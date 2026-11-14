@@ -12,6 +12,7 @@ bool supersavage_display_supported(const struct fb_device *d,uint16_t mode)
 { (void)d; (void)mode; return false; }
 int supersavage_display_prepare(const struct fb_device *d,uint16_t mode)
 { (void)d; (void)mode; return -EOPNOTSUPP; }
+int supersavage_display_set_mode(uint16_t mode) { (void)mode; return -EOPNOTSUPP; }
 int supersavage_display_begin(uint16_t mode) { (void)mode; return -EOPNOTSUPP; }
 int supersavage_display_write(uint32_t off,const void *p,uint32_t n)
 { (void)off; (void)p; (void)n; return -EOPNOTSUPP; }

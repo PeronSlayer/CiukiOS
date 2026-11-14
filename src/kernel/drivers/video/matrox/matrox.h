@@ -21,6 +21,7 @@ struct matrox_engine {
     uint32_t pitch, maccess, cursor_offset;
     volatile uint8_t *cursor;
     bool active, quarantined, cpu_safe, touched, shape, cursor_hidden;
+    bool dma_pending; /* Released only by the primary+secondary+WARP idle proof. */
     const char *reason;
     uint64_t operations, waits, failures;
     int (*pause)(void *);
@@ -42,5 +43,7 @@ int matrox_mono(struct matrox_engine *, const struct fb_rect *, const uint8_t *,
  * quarantines like any 2D packet. */
 int matrox_engine_reserve(struct matrox_engine *, unsigned slots);
 int matrox_engine_sync(struct matrox_engine *);
+int matrox_engine_dma_sync(struct matrox_engine *);
+int matrox_dma_master(struct matrox_engine *,bool,uint16_t *);
 extern const struct display_driver matrox_driver;
 #endif

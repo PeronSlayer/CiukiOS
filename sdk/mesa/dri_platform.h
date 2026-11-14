@@ -10,6 +10,7 @@ struct cm_dri_device {
     int (*command)(void *,unsigned,void *,size_t);
     volatile unsigned *lock;
     unsigned major,minor,patch;
+    void *buffers; /* Optional family-owned RAM buffer map, never device mmap. */
 };
 int cm_dri_open(struct cm_dri_device *);
 void cm_dri_close(int);

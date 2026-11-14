@@ -1,0 +1,8 @@
+{
+  "linux": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/mga?h=v6.1.100",
+  "uapi": "include/uapi/drm/mga_drm.h",
+  "excluded": {
+    "mga_ioc32.c": "32/64-bit Linux compat ioctl translation; CiukiOS uses a fixed-width copied protocol",
+    "mga_ioc32.c sha256": "5eef1820a5ef9f9dc01c2b371c85e10bf536c83e7a0f70192b1c07efe639a5b5"
+  }
+}

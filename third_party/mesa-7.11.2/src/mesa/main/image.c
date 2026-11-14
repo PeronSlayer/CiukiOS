@@ -1182,10 +1182,10 @@ _mesa_image_address( GLuint dimensions,
 
       bytes_per_image = bytes_per_row * rows_per_image;
 
-      pixel_addr = (GLubyte *) image
+      pixel_addr = (GLubyte *) ((uintptr_t) image
                  + (skipimages + img) * bytes_per_image
                  + (skiprows + row) * bytes_per_row
-                 + (skippixels + column) / 8;
+                 + (skippixels + column) / 8);
    }
    else {
       /* Non-BITMAP data */
@@ -1216,11 +1216,11 @@ _mesa_image_address( GLuint dimensions,
       }
 
       /* compute final pixel address */
-      pixel_addr = (GLubyte *) image
+      pixel_addr = (GLubyte *) ((uintptr_t) image
                  + (skipimages + img) * bytes_per_image
                  + topOfImage
                  + (skiprows + row) * bytes_per_row
-                 + (skippixels + column) * bytes_per_pixel;
+                 + (skippixels + column) * bytes_per_pixel);
    }
 
    return (GLvoid *) pixel_addr;

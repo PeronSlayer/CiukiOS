@@ -121,13 +121,15 @@ static bool eligible(const struct fb_device *d)
 static uint32_t hw_read(void *ctx,unsigned reg,unsigned width)
 {
     (void)ctx;
+    if (width==8) return registers[reg];
     if (width==16) return *(volatile uint16_t *)(registers+reg);
     return *(volatile uint32_t *)(registers+reg);
 }
 static void hw_write(void *ctx,unsigned reg,unsigned width,uint32_t value)
 {
     (void)ctx;
-    if (width==16) *(volatile uint16_t *)(registers+reg)=(uint16_t)value;
+    if (width==8) registers[reg]=(uint8_t)value;
+    else if (width==16) *(volatile uint16_t *)(registers+reg)=(uint16_t)value;
     else *(volatile uint32_t *)(registers+reg)=value;
 }
 static uint8_t hw_index_read(void *ctx,bool cr,uint8_t index)

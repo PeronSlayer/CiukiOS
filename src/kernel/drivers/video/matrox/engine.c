@@ -146,9 +146,33 @@ static int fault(struct matrox_engine *s,int error)
     matrox_engine_quarantine(s,error==-ETIMEDOUT ? "engine_timeout" : "engine_fault");
     return error;
 }
+/* Linux mga_do_wait_for_idle and G400 spec 4.1.9.2: ENDPDMA is
+ * asserted only when primary, secondary and setup DMA have all completed.
+ * The older 2D DWGENGSTS proof alone must never release pinned DMA RAM. */
+int matrox_engine_dma_sync(struct matrox_engine *s)
+{
+    if(!s) return -EINVAL;
+    if(!s->dma_pending) return 0;
+    s->cpu_safe=false;s->io.drain(s->io.ctx);
+    uint64_t start=s->io.now_us(s->io.ctx),slice=start;
+    for(unsigned i=0;i<WAIT_POLLS;i++) {
+        uint32_t status=rd(s,M_STATUS);
+        if(status==UINT32_MAX) return -EIO;
+        if((status&0x30001u)==0x20000u) {
+            status=rd(s,M_STATUS);
+            if(status!=UINT32_MAX && (status&0x30001u)==0x20000u) { s->dma_pending=false;return 0; }
+        }
+        uint64_t now=s->io.now_us(s->io.ctx);
+        if(now-start>=WAIT_US) return -ETIMEDOUT;
+        if(s->pause && now-slice>=SLICE_US) { int e=s->pause(s->pause_arg);if(e) return e;slice=now; }
+        __asm__ volatile("pause" ::: "memory");
+    }
+    return -ETIMEDOUT;
+}
 int matrox_engine_prove(struct matrox_engine *s)
 {
     s->cpu_safe=false;
+    if(s->dma_pending) { int e=matrox_engine_dma_sync(s);if(e) return e; }
     if (!s->touched) { s->cpu_safe=true; return 0; }
     if (!dac_write(s,XCURCTRL,0)) return -EIO;
     s->cursor_hidden=true;
@@ -161,6 +185,7 @@ static int sync_engine(void *ctx)
     struct matrox_engine *s=ctx;
     s->io.drain(s->io.ctx);
     if (s->quarantined) return matrox_engine_prove(s);
+    if(s->dma_pending) { int e=matrox_engine_dma_sync(s);if(e) return fault(s,e); }
     int e=poll(s,M_FIFO_EMPTY,M_BUSY);
     if (e) return fault(s,e);
     s->cpu_safe=true;

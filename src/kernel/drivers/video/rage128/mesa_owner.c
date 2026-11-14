@@ -1,0 +1,104 @@
+/* SPDX-License-Identifier: MIT
+ * Dispatcher registration for the existing owner. Its default backend remains
+ * installed by the existing display owner after its private transport setup. */
+#include <ciuki/kernel.h>
+#include <ciuki/abi.h>
+#include <ciuki/fbdev.h>
+#include "rage3d.h"
+#include "mesa_drm.h"
+#include "../drm/drm.h"
+struct client {
+    struct render3d_service *service;
+    struct r128_mesa_owner *owner;
+    struct r128_mesa_config config;
+    struct r128_mesa *verifier;
+};
+static void *allocate(void *ctx,size_t n) {
+    struct client *c=ctx;return c->service->host.alloc(c->service->host.ctx,n);
+}
+static void deallocate(void *ctx,void *p) {
+    struct client *c=ctx;c->service->host.free(c->service->host.ctx,p);
+}
+static void quarantine(struct client *c) {
+    c->owner->ready=0;c->service->admission=false;c->service->quarantined=true;
+    if(c->service->backend->quarantine)c->service->backend->quarantine(c->service->device);
+}
+static int submit(void *ctx,const uint32_t *p,unsigned n,const void *vertices,unsigned bytes) {
+    struct client *c=ctx;struct r128_mesa_owner *o=c->owner;
+    if(!o->ready || o->generation!=c->service->generation) return -EACCES;
+    int e=o->transport.submit(o->transport.ctx,p,n,vertices,bytes);
+    if(e)quarantine(c);
+    return e;
+}
+static int memory(void *ctx,uint32_t at,void *data,uint32_t bytes,int write) {
+    struct client *c=ctx;int e=c->owner->transport.memory(c->owner->transport.ctx,at,data,bytes,write);
+    if(e)quarantine(c);return e;
+}
+static int idle(void *ctx) {
+    struct client *c=ctx;int e=c->owner->transport.idle(c->owner->transport.ctx);
+    if(e)quarantine(c);return e;
+}
+static uint32_t page(uint32_t n) { return (n+4095u)&~4095u; }
+static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **out) {
+    struct r1283d_device *d=s->device;struct r128_mesa_owner *o=d?d->mesa_owner:NULL;
+    if(!o || !o->ready || o->generation!=s->generation || !o->transport.submit || !o->transport.idle ||
+       !o->initialize || !o->guards || !o->transfer || !o->present ||
+       (a->format!=16 && a->format!=32) || (a->levels!=16 && a->levels!=24) ||
+       !a->width || !a->height || a->width>2048 || a->height>2048 ||
+       s->heap_first>=s->heap_end || (s->heap_first&4095u) || (s->heap_end&4095u) ||
+       s->heap_end>32u*1024*1024) return -EOPNOTSUPP;
+    struct r128_mesa_config config={.chipset=o->chipset,.width=a->width,.height=a->height,.color_bits=a->format,
+        .depth_bits=a->levels,.heap_first=s->heap_first,.heap_bytes=s->heap_end-s->heap_first};
+    config.color_pitch=(a->width*(a->format/8)+31u)&~31u;
+    config.depth_pitch=(a->width*(a->levels==16?2:4)+31u)&~31u;
+    unsigned rows=(a->height+15)&~15u,color=page(config.color_pitch*rows),depth=page(config.depth_pitch*rows);
+    config.front=s->heap_first+4096;config.back=config.front+color+8192;
+    config.depth=config.back+color+8192;config.dma_first=config.depth+depth+8192;
+    config.texture=config.dma_first+16384+8192;
+    if(config.texture+4096>=s->heap_end) return -ENOMEM;
+    config.texture_bytes=(s->heap_end-config.texture-4096)&~4095u;
+    if(config.texture_bytes<65536) return -ENOMEM;
+    *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=6,.chipset=o->chipset,.generation=s->generation,
+        .width=a->width,.height=a->height,.color_bits=a->format,.depth_bits=a->levels,
+        .heap_first=config.heap_first,.heap_bytes=config.heap_bytes,.front=config.front,.back=config.back,.depth=config.depth,
+        .color_pitch=config.color_pitch,.depth_pitch=config.depth_pitch,.texture=config.texture,.texture_bytes=config.texture_bytes,
+        .aperture_pitch=8192};
+    if(a->kind==CIUKI_DRM_QUERY) { *out=NULL;return 0; }
+    struct client *c=s->host.alloc(s->host.ctx,sizeof(*c));if(!c) return -ENOMEM;
+    *c=(struct client){.service=s,.owner=o,.config=config};
+    struct r128_mesa_host h={.ctx=c,.alloc=allocate,.free=deallocate,.submit=submit,.idle=idle,
+        .dma_address=o->transport.dma_address,.memory=o->transport.memory?memory:NULL};
+    c->verifier=r128_mesa_create(&h,&config);
+    if(!c->verifier) { s->host.free(s->host.ctx,c);return -ENOMEM; }
+    int e=o->initialize(o->transport.ctx,&config);
+    if(e) { r128_mesa_destroy(c->verifier);s->host.free(s->host.ctx,c);return e; }
+    *out=c;return 0;
+}
+static int close_device(void *ctx) {
+    struct client *c=ctx;if(!c) return 0;
+    if(c->service->busy || c->service->queued) return -EBUSY;
+    int e=idle(c);
+    if(!e) e=c->owner->guards(c->owner->transport.ctx,&c->config);
+    if(e) { quarantine(c);return e; } /* Retain client, heap and owner resources. */
+    r128_mesa_destroy(c->verifier);c->service->host.free(c->service->host.ctx,c);return 0;
+}
+static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
+    struct client *c=ctx;if(a->format) return -EINVAL;
+    return r128_mesa_control(c->verifier,a->resource,data,bytes,&a->sequence_lo,&a->sequence_hi);
+}
+static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write) {
+    struct client *c=ctx;
+    uint32_t limit=plane==CIUKI_DRM_TEXTURE?c->config.texture_bytes:
+        (plane>=CIUKI_DRM_FRONT && plane<=CIUKI_DRM_DEPTH)?c->config.width*c->config.height*
+        (plane==CIUKI_DRM_DEPTH?(c->config.depth_bits==16?2:4):c->config.color_bits/8):0;
+    if(!limit || bytes>limit || at>limit-bytes)return -EINVAL;
+    if(c->owner->transport.memory)return r128_mesa_transfer(c->verifier,plane,at,data,bytes,write);
+    return c->owner->transfer(c->owner->transport.ctx,&c->config,plane,at,data,bytes,write);
+}
+static int present(void *ctx,const struct fb_device *fb) {
+    struct client *c=ctx;int e=idle(c);
+    if(!e) e=c->owner->guards(c->owner->transport.ctx,&c->config);
+    if(!e)e=c->owner->present(c->owner->transport.ctx,&c->config,fb);
+    if(e)quarantine(c);return e;
+}
+const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present};

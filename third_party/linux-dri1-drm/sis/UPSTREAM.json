@@ -1,0 +1,12 @@
+{
+  "version": "Linux stable v6.1.100",
+  "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/sis?h=v6.1.100",
+  "uapi": "include/uapi/drm/sis_drm.h",
+  "original_files": {
+    "sis_drm.h": "adcefd79c9a2bc66512df3444e82a81e3193c764cc9c310287e7cb7b8ef51848",
+    "sis_drv.c": "2a933abc89511deb5554d7a7b0b05190dd8144eb6909b21054237cadb2f0e486",
+    "sis_drv.h": "65b1e83fb6e06fad12899d78039b8a382649b98ae5648fcf14d60b20cbb2a341",
+    "sis_mm.c": "ce0bf3601179fcfb05b1b11e4c3e41de4b50184a48f246d4d43c65e3cc0dfded"
+  },
+  "build": "sis_mm.c and non-PCI lifecycle from sis_drv.c included exactly once by src/kernel/drivers/video/sis/mesa_drm.c; existing CiukiOS owner handles PCI and idle"
+}

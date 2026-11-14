@@ -1,0 +1,293 @@
+/* SPDX-License-Identifier: MIT
+ * Complete Linux state emitter behind copied preflight and transactional
+ * staging. The separate owner CCE personality runs the original PCI lifecycle. */
+#include "mesa_drm.h"
+#define CIUKI_R128_DRM_PORT 1
+#include "mesa_drm_port.h"
+#include "../../../../../sdk/mesa/drivers/r128/wire.h"
+#include "../../../../../third_party/linux-dri1-drm/r128/r128_drv.h"
+#define RING_WORDS 65536u
+struct r128_mesa {
+    struct r128_mesa_host host;
+    struct r128_mesa_config config;
+    struct r128_mesa_stats stats;
+    drm_r128_private_t upstream;
+    drm_r128_sarea_t state;
+    drm_r128_buf_priv_t buffer_private;
+    struct drm_buf buffer;
+    struct drm_buf *buffer_list[1];
+    struct drm_device_dma dma;
+    drm_local_map_t map;
+    struct drm_device device;
+    struct drm_file file;
+    struct firmware firmware;
+    uint32_t *ring;
+    unsigned char *vertices,*temp;
+    unsigned temp_used;
+    uint32_t last_frame,last_dispatch;
+    int error;
+};
+_Static_assert(sizeof(struct r128_mesa)+(RING_WORDS+32u)*4u+2u*CM_R128_BUFFER_BYTES<384u*1024u,"verifier resident reservation");
+uint32_t r128_mesa_read(struct r128_mesa *m,unsigned reg) {
+    return m->host.read?m->host.read(m->host.ctx,reg):0;
+}
+void r128_mesa_write(struct r128_mesa *m,unsigned reg,uint32_t value) {
+    /* COMMIT_RING commits only to staging RAM. No accepted draw can program
+     * a register outside the owner's later transport. */
+    if(m->error || reg==R128_PM4_BUFFER_DL_WPTR) return;
+    if(m->host.write) {
+        int e=m->host.write(m->host.ctx,reg,value);if(e) m->error=e;
+    } else m->error=-EOPNOTSUPP;
+}
+void *r128_mesa_tmp(struct r128_mesa *m,const void *p,size_t n) {
+    if(n>CM_R128_BUFFER_BYTES-m->temp_used)return (void *)(intptr_t)-ENOMEM;
+    void *out=m->temp+m->temp_used;m->temp_used+=(n+3u)&~3u;
+    if(p)memcpy(out,p,n);return out;
+}
+int r128_wait_ring(drm_r128_private_t *p,int n) { (void)p;(void)n;return -EBUSY; }
+int r128_do_cce_idle(drm_r128_private_t *p) {
+    return p->port->host.idle?p->port->host.idle(p->port->host.ctx):-EOPNOTSUPP;
+}
+void r128_freelist_reset(struct drm_device *dev) { (void)dev; }
+static int r128_do_wait_for_idle(drm_r128_private_t *p) { return r128_do_cce_idle(p); }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wunused-variable"
+#pragma clang diagnostic ignored "-Wunused-parameter"
+#pragma clang diagnostic ignored "-Wsign-compare"
+#include "../../../../../third_party/linux-dri1-drm/r128/r128_cce.c"
+#include "../../../../../third_party/linux-dri1-drm/r128/r128_state.c"
+#pragma clang diagnostic pop
+
+static int contained(uint32_t first,uint32_t bytes,uint32_t at,uint64_t n) {
+    return n && at>=first && (uint64_t)at+n<=(uint64_t)first+bytes;
+}
+static int config_valid(const struct r128_mesa_config *c) {
+    if(!c || !c->width || !c->height || c->width>2048 || c->height>2048 ||
+       (c->color_bits!=16 && c->color_bits!=32) || (c->depth_bits!=16 && c->depth_bits!=24) ||
+       !c->heap_first || (c->heap_first&4095u) || (c->heap_bytes&4095u) ||
+       (uint64_t)c->heap_first+c->heap_bytes>32u*1024*1024 ||
+       c->color_pitch< c->width*(c->color_bits/8) || (c->color_pitch&31u) ||
+       c->depth_pitch< c->width*(c->depth_bits==16?2:4) || (c->depth_pitch&31u) ||
+       c->color_pitch>8192 || c->depth_pitch>8192 || c->texture_bytes<65536) return 0;
+    uint32_t at[5]={c->front,c->back,c->depth,c->texture,c->dma_first};
+    uint64_t n[5]={(uint64_t)c->color_pitch*((c->height+15)&~15u),
+        (uint64_t)c->color_pitch*((c->height+15)&~15u),
+        (uint64_t)c->depth_pitch*((c->height+15)&~15u),c->texture_bytes,CM_R128_BUFFER_BYTES};
+    for(unsigned i=0;i<5;i++) {
+        if((at[i]&4095u) || !contained(c->heap_first,c->heap_bytes,at[i],n[i])) return 0;
+        for(unsigned j=0;j<i;j++) if(!((uint64_t)at[i]+n[i]<=at[j] || (uint64_t)at[j]+n[j]<=at[i])) return 0;
+    }
+    return 1;
+}
+static uint32_t pitch_offset(uint32_t at,uint32_t pitch,uint32_t bpp) {
+    return ((pitch/(bpp/8)/8)<<21)|(at>>5);
+}
+static int texture_valid(const struct r128_mesa_config *c,const drm_r128_sarea_t *s,unsigned unit) {
+    if(!(s->context_state.tex_cntl_c&(0x10u<<unit))) return 1;
+    const drm_r128_texture_regs_t *t=&s->tex_state[unit];
+    unsigned desc=s->context_state.tex_size_pitch_c>>(unit*16);
+    unsigned w=desc&15u,max=(desc>>4)&15u,h=(desc>>8)&15u,min=(desc>>12)&15u;
+    if(w>10 || h>10 || max!=(w>h?w:h) || min>max || (t->tex_cntl&0x80000000u)) return 0;
+    unsigned fmt=(t->tex_cntl>>16)&15u,bpp;
+    switch(fmt) {
+    case 3:case 4:case 11:case 12:case 15:bpp=2;break;
+    case 6:bpp=4;break;
+    case 8:case 9:bpp=1;break;
+    default:return 0; /* Reject palette/VQ/system-memory formats. */
+    }
+    unsigned levels=(t->tex_cntl&0x80u)?1:max-min+1;
+    for(unsigned level=0;level<levels;level++) {
+        unsigned width=1u<<(w>level?w-level:0),height=1u<<(h>level?h-level:0);
+        unsigned bank=levels==1?0:levels-level-1;
+        uint32_t at=t->tex_offset[bank];
+        uint64_t bytes=((uint64_t)width*height*bpp+31u)&~(uint64_t)31u;
+        if((at&31u) || !contained(c->texture,c->texture_bytes,at,bytes)) return 0;
+    }
+    return 1;
+}
+static int state_valid(const struct r128_mesa_config *c,const drm_r128_sarea_t *s) {
+    const drm_r128_context_regs_t *r=&s->context_state;
+    uint32_t front=pitch_offset(c->front,c->color_pitch,c->color_bits),back=pitch_offset(c->back,c->color_pitch,c->color_bits);
+    return (r->dst_pitch_offset_c==front || r->dst_pitch_offset_c==back) &&
+        r->z_offset_c==c->depth && r->z_pitch_c==((c->depth_pitch/(c->depth_bits==16?2:4)/8)|0x10000u) &&
+        ((r->dp_gui_master_cntl_c>>8)&15u)==(c->color_bits==16?4u:6u) &&
+        (r->z_sten_cntl_c&6u)==(c->depth_bits==16?0u:2u) &&
+        !r->window_xy_offset && texture_valid(c,s,0) && texture_valid(c,s,1);
+}
+static int vertex_valid(const drm_r128_sarea_t *s,const uint32_t *v) {
+    /* Position, reciprocal-W and texture coordinates must be finite; packed
+     * colors are deliberately not interpreted as floating-point values. */
+    if((v[0]&0x7fffffffu)>0x45800000u || (v[1]&0x7fffffffu)>0x45800000u ||
+       (v[2]&0x7f800000u)==0x7f800000u ||
+       ((s->vc_format&1u) && (v[3]&0x7f800000u)==0x7f800000u)) return 0;
+    unsigned start=4+!!(s->vc_format&1u)+!!(s->vc_format&0x40u);
+    for(unsigned i=start;i<s->vertsize;i++) if((v[i]&0x7f800000u)==0x7f800000u) return 0;
+    return 1;
+}
+static int preflight(struct r128_mesa *m,unsigned cmd,const struct cm_r128_wire *w,uint32_t bytes) {
+    if(bytes<sizeof(*w) || w->version!=CM_R128_WIRE_VERSION ||
+       w->vertex_bytes>CM_R128_BUFFER_BYTES || bytes-sizeof(*w)!=w->vertex_bytes ||
+       w->state.nbox>R128_NR_SAREA_CLIPRECTS || w->state.pfCurrentPage || w->state.pfAllowPageFlip ||
+       (w->state.dirty&~R128_UPLOAD_ALL)) return -EINVAL;
+    const drm_r128_sarea_t *s=&w->state;
+    for(unsigned i=0;i<s->nbox;i++) {
+        const struct drm_clip_rect *b=&s->boxes[i];
+        if(b->x1>=b->x2 || b->y1>=b->y2 || b->x2>m->config.width || b->y2>m->config.height) return -EINVAL;
+    }
+    const uint32_t *a=w->argument;
+    unsigned used=0,expected=0;
+    switch(cmd) {
+    case DRM_R128_CCE_IDLE:used=0;break;
+    case DRM_R128_SWAP:if(!s->nbox) return -EINVAL;break;
+    case DRM_R128_CLEAR:used=5;if(!s->nbox || (a[0]&~7u)) return -EINVAL;break;
+    case DRM_R128_STIPPLE:expected=128;break;
+    case DRM_R128_VERTEX:case DRM_R128_INDICES: {
+        used=cmd==DRM_R128_VERTEX?3:4;
+        if(!s->nbox || !state_valid(&m->config,s) || a[0]<1 || a[0]>7 ||
+           (s->vc_format&~0x1c9u) || !(s->vc_format&8u) ||
+           s->vertsize!=4u+!!(s->vc_format&1u)+!!(s->vc_format&0x40u)+2*!!(s->vc_format&0x80u)+2*!!(s->vc_format&0x100u)) return -EINVAL;
+        const uint32_t *v=(const void *)(w+1);unsigned nv;
+        if(cmd==DRM_R128_VERTEX) {
+            uint64_t n=(uint64_t)a[1]*s->vertsize*4;
+            if(n>CM_R128_BUFFER_BYTES || a[2]>1) return -EINVAL;
+            expected=(unsigned)n;nv=a[1];
+        } else {
+            if(a[1]<20 || (a[1]-20)&7u || a[2]<a[1] || a[2]>CM_R128_BUFFER_BYTES-4 ||
+               (a[1]&1u) || (a[2]&1u) || a[3]>1) return -EINVAL;
+            expected=CM_R128_BUFFER_BYTES;nv=(a[1]-20)/(s->vertsize*4);
+            if(w->vertex_bytes!=expected) return -EINVAL;
+            const uint16_t *ix=(const void *)((const unsigned char *)v+a[1]);
+            for(unsigned i=0;i<(a[2]-a[1])/2;i++) if(ix[i]>=nv) return -EINVAL;
+        }
+        if(w->vertex_bytes!=expected) return -EINVAL;
+        for(unsigned i=0;i<nv;i++) if(!vertex_valid(s,v+i*s->vertsize)) return -EINVAL;
+        break;
+    }
+    case DRM_R128_BLIT: {
+        used=7;expected=CM_R128_BUFFER_BYTES;
+        unsigned bpp=a[2]==6?4:(a[2]==3 || a[2]==4 || a[2]==11 || a[2]==12 || a[2]==15)?2:(a[2]==8 || a[2]==9)?1:0;
+        uint64_t pitch=(uint64_t)a[0]*8,span;
+        if(!bpp || !a[0] || a[0]>128 || !a[5] || !a[6] || a[5]>1024 || a[6]>1024 ||
+           a[3]>1024 || a[4]>1024 || (uint64_t)a[3]+a[5]>pitch ||
+           (uint64_t)a[5]*a[6]*bpp>CM_R128_BUFFER_BYTES-32 || ((uint64_t)a[5]*a[6]*bpp&3u) || (a[1]&31u)) return -EINVAL;
+        span=((uint64_t)(a[4]+a[6]-1)*pitch+a[3]+a[5])*bpp;
+        if(!contained(m->config.texture,m->config.texture_bytes,a[1],span)) return -EINVAL;
+        break;
+    }
+    default:return -EOPNOTSUPP;
+    }
+    if(w->vertex_bytes!=expected) return -EINVAL;
+    for(unsigned i=used;i<8;i++) if(a[i]) return -EINVAL;
+    return 0;
+}
+struct r128_mesa *r128_mesa_create(const struct r128_mesa_host *h,const struct r128_mesa_config *c) {
+    if(!h || !h->alloc || !h->free || !h->submit || !config_valid(c)) return NULL;
+    struct r128_mesa *m=h->alloc(h->ctx,sizeof(*m));if(!m) return NULL;
+    memset(m,0,sizeof(*m));m->host=*h;m->config=*c;
+    m->ring=h->alloc(h->ctx,(RING_WORDS+32)*4);m->vertices=h->alloc(h->ctx,CM_R128_BUFFER_BYTES);m->temp=h->alloc(h->ctx,CM_R128_BUFFER_BYTES);
+    if(!m->ring || !m->vertices || !m->temp) { r128_mesa_destroy(m);return NULL; }
+    drm_r128_private_t *p=&m->upstream;p->port=m;p->sarea_priv=&m->state;p->usec_timeout=1;
+    p->front_offset=c->front;p->back_offset=c->back;p->depth_offset=c->depth;
+    p->front_pitch=p->back_pitch=c->color_pitch/(c->color_bits/8);p->depth_pitch=c->depth_pitch/(c->depth_bits==16?2:4);
+    p->front_pitch_offset_c=pitch_offset(c->front,c->color_pitch,c->color_bits);
+    p->back_pitch_offset_c=pitch_offset(c->back,c->color_pitch,c->color_bits);
+    p->depth_pitch_offset_c=pitch_offset(c->depth,c->depth_pitch,c->depth_bits==16?16:32)|R128_DST_TILE;
+    p->span_offset=c->dma_first;p->span_pitch_offset_c=pitch_offset(c->dma_first,c->depth_pitch,c->depth_bits==16?16:32);
+    p->color_fmt=c->color_bits==16?4:6;p->depth_fmt=c->depth_bits==16?4:6;
+    p->ring=(drm_r128_ring_buffer_t){.start=m->ring,.end=m->ring+RING_WORDS,.size=RING_WORDS*4,
+        .tail_mask=RING_WORDS-1,.space=RING_WORDS*4,.high_mark=128};
+    m->buffer=(struct drm_buf){.idx=0,.total=CM_R128_BUFFER_BYTES,.bus_address=h->dma_address?h->dma_address:c->dma_first,
+        .dev_private=&m->buffer_private,.file_priv=&m->file};
+    m->buffer_list[0]=&m->buffer;m->dma=(struct drm_device_dma){m->buffer_list,1};
+    m->map=(drm_local_map_t){.offset=h->dma_address?h->dma_address:c->dma_first,.size=CM_R128_BUFFER_BYTES,.handle=m->vertices};
+    m->device=(struct drm_device){.dev_private=p,.dma=&m->dma,.agp_buffer_map=&m->map};
+    return m;
+}
+void r128_mesa_destroy(struct r128_mesa *m) {
+    if(!m) return;struct r128_mesa_host h=m->host;
+    if(m->temp) h.free(h.ctx,m->temp);
+    if(m->ring) h.free(h.ctx,m->ring);if(m->vertices) h.free(h.ctx,m->vertices);h.free(h.ctx,m);
+}
+int r128_mesa_control(struct r128_mesa *m,unsigned cmd,void *data,uint32_t bytes,uint32_t *frame,uint32_t *dispatch) {
+    if(!m || !data || ((uintptr_t)data&3u) || !frame || !dispatch) return -EINVAL;
+    const struct cm_r128_wire *w=data;
+    int e=preflight(m,cmd,w,bytes);if(e) { m->stats.rejected++;return e; }
+    m->error=0;m->temp_used=0;m->state=w->state;m->state.last_frame=m->last_frame;m->state.last_dispatch=m->last_dispatch;
+    /* Each copied submission is self-contained, including first-client clips. */
+    m->state.dirty=R128_UPLOAD_ALL;
+    m->upstream.ring.tail=0;m->upstream.ring.space=RING_WORDS*4;
+    m->buffer.used=m->buffer.pending=0;memset(&m->buffer_private,0,sizeof(m->buffer_private));
+    if(w->vertex_bytes) memcpy(m->vertices,w+1,w->vertex_bytes);
+    const uint32_t *a=w->argument;
+    switch(cmd) {
+    case DRM_R128_VERTEX: {
+        drm_r128_vertex_t v={(int)a[0],0,(int)a[1],(int)a[2]};e=r128_cce_vertex(&m->device,&v,&m->file);break;
+    }
+    case DRM_R128_INDICES: {
+        drm_r128_indices_t i={(int)a[0],0,(int)a[1],(int)a[2],(int)a[3]};e=r128_cce_indices(&m->device,&i,&m->file);break;
+    }
+    case DRM_R128_BLIT: {
+        drm_r128_blit_t b={0,(int)a[0],(int)a[1],(int)a[2],(uint16_t)a[3],(uint16_t)a[4],(uint16_t)a[5],(uint16_t)a[6]};
+        e=r128_cce_blit(&m->device,&b,&m->file);break;
+    }
+    case DRM_R128_CLEAR: {
+        drm_r128_clear_t c;memcpy(&c,a,sizeof(c));e=r128_cce_clear(&m->device,&c,&m->file);break;
+    }
+    case DRM_R128_SWAP:e=r128_cce_swap(&m->device,NULL,&m->file);break;
+    case DRM_R128_STIPPLE: {
+        drm_r128_stipple_t s={(void *)m->vertices};e=r128_cce_stipple(&m->device,&s,&m->file);break;
+    }
+    case DRM_R128_CCE_IDLE:e=m->host.idle?m->host.idle(m->host.ctx):0;break;
+    default:e=-EOPNOTSUPP;break;
+    }
+    if(!e) e=m->error;
+    if(!e && m->upstream.ring.tail) e=m->host.submit(m->host.ctx,m->ring,m->upstream.ring.tail,m->vertices,CM_R128_BUFFER_BYTES);
+    if(e) { m->stats.rejected++;return e; }
+    m->last_frame=m->state.last_frame;m->last_dispatch=m->state.last_dispatch;
+    *frame=m->last_frame;*dispatch=m->last_dispatch;
+    m->stats.submissions++;m->stats.words+=m->upstream.ring.tail;
+    if(cmd==DRM_R128_VERTEX || cmd==DRM_R128_INDICES) m->stats.draws++;
+    return 0;
+}
+void r128_mesa_get_stats(const struct r128_mesa *m,struct r128_mesa_stats *s) { *s=m->stats; }
+int r128_mesa_load_microcode(const struct r128_mesa_host *h,const void *data,size_t bytes) {
+    if(!h || !h->idle || !h->read || !h->write || !data || bytes!=2048) return -EINVAL;
+    struct r128_mesa m={.host=*h,.firmware={data,bytes}};m.upstream.port=&m;
+    int e=r128_cce_load_microcode(&m.upstream);return e?e:m.error;
+}
+/* The shared attachment wire is packed rows. ATI depth is tiled; the original
+ * DRM commands copy one checked row into the reserved linear scratch extent. */
+int r128_mesa_transfer(struct r128_mesa *m,uint32_t plane,uint32_t at,void *data,uint32_t bytes,int write) {
+    if(!m || !m->host.memory || !m->host.idle || (bytes && !data))return -EINVAL;
+    const struct r128_mesa_config *c=&m->config;
+    unsigned bpp=plane==4?(c->depth_bits==16?2:4):c->color_bits/8;
+    uint32_t limit=plane==1?c->texture_bytes:plane>=2 && plane<=4?c->width*c->height*bpp:0;
+    if(!limit || bytes>limit || at>limit-bytes || (plane==4 && ((at|bytes)&(bpp-1))))return -EINVAL;
+    int e=m->host.idle(m->host.ctx);if(e)return e;
+    if(plane==1)return m->host.memory(m->host.ctx,c->texture+at,data,bytes,write);
+    uint8_t *p=data;unsigned row=c->width*bpp;
+    while(bytes) {
+        unsigned y=at/row,x=at%row,n=row-x;if(n>bytes)n=bytes;
+        if(plane!=4) {
+            uint32_t offset=(plane==2?c->front:c->back)+y*c->color_pitch+x;
+            e=m->host.memory(m->host.ctx,offset,p,n,write);
+        } else {
+            int sx=(int)(x/bpp),sy=(int)y;
+            uint32_t *values=(void *)m->vertices;
+            if(write) for(unsigned j=0;j<n/bpp;j++) {
+                values[j]=0;memcpy(&values[j],p+j*bpp,bpp);
+            }
+            drm_r128_depth_t d={.func=write?R128_WRITE_SPAN:R128_READ_SPAN,.n=n/bpp,.x=&sx,.y=&sy,.buffer=values};
+            m->temp_used=0;m->error=0;m->upstream.ring.tail=0;m->upstream.ring.space=RING_WORDS*4;
+            e=write?r128_cce_dispatch_write_span(&m->device,&d):r128_cce_dispatch_read_span(&m->device,&d);
+            if(!e)e=m->error;
+            if(!e)e=m->host.submit(m->host.ctx,m->ring,m->upstream.ring.tail,NULL,0);
+            if(!e)e=m->host.idle(m->host.ctx);
+            if(!e && !write)e=m->host.memory(m->host.ctx,c->dma_first,p,n,0);
+        }
+        if(e)return e;
+        at+=n;p+=n;bytes-=n;
+    }
+    return 0;
+}

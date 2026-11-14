@@ -268,7 +268,7 @@
    PUT_VALUE(_x, _y, ((r << 16) |					\
 		      (g << 8) |					\
 		      (b << 0) |					\
-		      (a << 24)))
+		      ((GLuint)a << 24)))
 
 #define WRITE_PIXEL(_x, _y, p) PUT_VALUE(_x, _y, p)
 
@@ -381,7 +381,7 @@
    PUT_VALUE(_x, _y, ((r << 16) |					\
 		      (g << 8) |					\
 		      (b << 0) |					\
-		      (0xff << 24)))
+		      (0xffu << 24)))
 
 #define WRITE_PIXEL(_x, _y, p) PUT_VALUE(_x, _y, p)
 

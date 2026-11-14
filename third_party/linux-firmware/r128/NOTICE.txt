@@ -1,0 +1,1 @@
+r128/r128_cce.bin, Copyright 2000 Advanced Micro Devices, Inc., MIT (see WHENCE). Source: https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/r128/r128_cce.bin . Original supplied WHENCE retained verbatim.

@@ -220,9 +220,10 @@ static void query_caps(void *owner,struct ciuki_r3d_caps *out)
         .filters=1u<<R3D_NEAREST,.max_pixel_work=4*d->width*d->height};
 }
 extern int i8103d_owner_attach(struct render3d_service *,const struct render3d_host *,uint32_t) __attribute__((weak));
+extern const struct drm_driver i810_mesa_drm_driver __attribute__((weak));
 const struct render3d_backend *i8103d_backend(void)
 {
-    static const struct render3d_backend backend={.features=R3D_ALL_FEATURES,
+    static const struct render3d_backend backend={.drm=&i810_mesa_drm_driver,.features=R3D_ALL_FEATURES,
         .qualified=qualified,.layout=layout,.validate=validate,.enter=enter,.leave=leave,
         .execute=execute,.idle=idle,.quarantine=quarantine,.attach=i8103d_owner_attach,
         .detach=detach,.texture_pool_bytes=texture_pool,.query_caps=query_caps,

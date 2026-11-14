@@ -11,10 +11,13 @@ import os
 import re
 import subprocess
 import shlex
+import runpy
+import fcntl
 
 ROOT = Path(__file__).resolve().parents[2]
 MESA = ROOT / 'third_party/mesa-7.11.2'
 HERE = Path(__file__).resolve().parent
+FAMILY = runpy.run_path(str(HERE / 'drivers/r128/recipe.py'))
 
 
 def variables(path):
@@ -36,20 +39,41 @@ def sources():
     util = variables(MESA / 'src/mapi/mapi/sources.mak')
     result += [MESA / 'src/mapi/mapi' / p for p in util('MAPI_UTIL_SOURCES')]
     result += sorted((MESA / 'src/mesa/drivers/dri/savage').glob('*.c'))
+    result += [MESA / 'src/mesa/drivers/dri/mga' / p for p in variables(MESA / 'src/mesa/drivers/dri/mga/Makefile')('DRIVER_SOURCES')]
+    result += [HERE / 'drivers/mga/mga.c', HERE / 'drivers/mga/mga_wire.c']
+    result += sorted((MESA / 'src/mesa/drivers/dri/sis').glob('*.c'))
+    result += [HERE / "drivers/sis/sis.c"]
+    result += sorted((MESA / 'src/mesa/drivers/dri/i810').glob('*.c'))
+    result += [HERE / "drivers/i810/i810.c", HERE / "drivers/i810/i810_wire.c"]
+    result += [MESA / 'src/mesa/drivers/dri/unichrome' / p for p in variables(MESA / 'src/mesa/drivers/dri/unichrome/Makefile')('DRIVER_SOURCES')]
+    result += [HERE / 'drivers/unichrome/unichrome.c', HERE / 'drivers/unichrome/unichrome_wire.c']
     result += [MESA / 'src/mesa/drivers/dri/common' / p for p in ('utils.c','vblank.c','dri_util.c','texmem.c','drirenderbuffer.c')]
-    return result + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c"]
+    return result + FAMILY['sources'](ROOT, variables) + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c"]
 
 
 def includes():
     return [str(p) for p in (HERE, HERE / 'compat', ROOT / 'third_party/libdrm-headers',
-            ROOT / 'third_party/linux-savage-drm', MESA / 'include', MESA / 'src/mapi',
+            ROOT / 'third_party/linux-savage-drm', ROOT / 'third_party/linux-dri1-drm/mga', MESA / 'src/mesa/drivers/dri/mga', MESA / 'src/mesa/drivers/dri/mga/server', MESA / 'include', MESA / 'src/mapi',
             MESA / 'src/mesa', MESA / 'src/glsl', MESA / 'src/mesa/drivers/dri/common',
+            MESA / 'src/mesa/drivers/dri/sis', MESA / 'src/mesa/drivers/dri/sis/server',
             MESA / 'src/mesa/drivers/dri/savage', MESA / 'src/mesa/drivers/dri/savage/server',
-            MESA / 'src/gallium/include', MESA / 'src/gallium/auxiliary', ROOT / 'src/kernel/include')]
+            MESA / 'src/mesa/drivers/dri/i810', MESA / 'src/mesa/drivers/dri/i810/server',
+            HERE / 'drivers/i810',
+            MESA / 'src/mesa/drivers/dri/unichrome', MESA / 'src/mesa/drivers/dri/unichrome/server', ROOT / 'third_party/linux-dri1-drm/via', HERE / 'drivers/unichrome',
+            MESA / 'src/gallium/include', MESA / 'src/gallium/auxiliary', ROOT / 'src/kernel/include')] + FAMILY['includes'](ROOT)
 
 
 def build(folder, sdk=None, sanitize=False, pe=False):
     folder = Path(folder); folder.mkdir(parents=True, exist_ok=True)
+    # Several family tests share one archive folder. Serialize builders of a
+    # folder; each object is reused only when its exact command signature and
+    # dependency times match, so objects compiled with other flags rebuild.
+    with open(folder/'.build.lock','w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _build(folder, sdk, sanitize, pe)
+
+
+def _build(folder, sdk, sanitize, pe):
     env = dict(os.environ)
     for key in ('CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH'):
         env.pop(key, None)
@@ -95,7 +119,12 @@ def build(folder, sdk=None, sanitize=False, pe=False):
         obj = folder / ('_'.join(src.relative_to(ROOT).parts)+'.o')
         language = ['-std=gnu++98','-fno-exceptions','-fno-rtti','-fno-threadsafe-statics'] if src.suffix=='.cpp' else ['-std=gnu99']
         dep = obj.with_suffix('.d')
-        extra = []
+        extra = FAMILY['flags'](ROOT, src)
+        if 'mga' in src.parts: extra += ['-DdriDriverAPI=cm_mga_DriverAPI', '-D__driConfigOptions=cm_mga_ConfigOptions', '-D__driDriverExtensions=cm_mga_DriverExtensions']
+        if "sis" in src.parts and src.is_relative_to(MESA):
+            extra += ["-DdriDriverAPI=cm_sis_driDriverAPI", "-D__driDriverExtensions=cm_sis_driDriverExtensions",
+                      "-D__driConfigOptions=cm_sis_driConfigOptions", "-DdrmAgpBase=cm_sis_agp_base",
+                      "-I", str(MESA / "src/mesa/drivers/dri/sis/server")]
         if pe and src.name in ('program_parse.tab.c','glcpp-parse.c'): extra += ['-Dmalloc=cm_parser_malloc','-Dfree=cm_parser_free']
         if pe and src.name in ('context.c','ralloc.c'): extra += ['-Datexit=cm_atexit']
         cmd = [cc,*flags,*extra,*language,'-MMD','-MF',str(dep),'-c',str(src),'-o',str(obj)]
@@ -122,8 +151,12 @@ def build(folder, sdk=None, sanitize=False, pe=False):
         # Every object has a unique name even when source basenames coincide.
         objs.append(str(obj))
     library=folder/'libmesa-savage.a'
-    library.unlink(missing_ok=True)
-    subprocess.run(['llvm-ar','rcsD',str(library),*objs],check=True,env=env)
+    # Write a fresh archive beside the old one and rename it into place, so a
+    # concurrent link of the previous archive never reads a partial file.
+    staging=folder/'libmesa-savage.a.new'
+    staging.unlink(missing_ok=True)
+    subprocess.run(['llvm-ar','rcsD',str(staging),*objs],check=True,env=env)
+    os.replace(staging, library)
     print(f'Mesa Savage: {len(objs)} translation units -> {library}',flush=True)
     return library
 

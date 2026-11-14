@@ -365,3 +365,23 @@ const struct display_driver matrox_driver={
     .attempt_failed=attempt_failed,.desktop_presented=matrox3d_desktop_presented,.record=record,.quarantine=quarantine,
     .recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test
 };
+
+/* One already-qualified PCI owner; 16-bit config writes never acknowledge
+ * adjacent W1C status. Restore its exact command only after DMA idle proof. */
+int matrox_dma_master(struct matrox_engine *s,bool enable,uint16_t *saved)
+{
+    const struct pci_func *p=display_driver_owner();
+    if(s!=&engine || !p || !saved || !engine.active || engine.quarantined) return -ENODEV;
+    uint32_t flags=irq_save();
+    outl(0xcf8,0x80000004u|((uint32_t)p->bus<<16)|((uint32_t)p->dev<<11)|((uint32_t)p->fn<<8));
+    uint16_t command=cpu_inw(0xcfc);
+    int e=0;
+    if(command==0xffff || (command&3)!=3) e=-EIO;
+    else {
+        uint16_t value=enable?(uint16_t)(command|4u):*saved;
+        if(enable) *saved=command;
+        cpu_outw(0xcfc,value);
+        if(cpu_inw(0xcfc)!=value) e=-EIO;
+    }
+    irq_restore(flags);return e;
+}

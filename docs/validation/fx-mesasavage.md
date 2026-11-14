@@ -269,3 +269,10 @@ submissions= words= draws= rejected= ... scanouts=`. opengl32 writes
 `[gl] mesa frame= submissions= draws= software_spans= command_bytes=
 vertex_bytes= upload_bytes= fallback=` for frames 1, 60 and every 600th
 without `CIUKI_GL_CENSUS` (figures of that one frame).
+- Shared archive folders (2026-11-14): the family tests share
+  `build/host/mesa-savage-sanitize` and other per-family folders. `sdk/mesa/build.py`
+  takes an exclusive `flock` on `<folder>/.build.lock` for the whole build, reuses an
+  object only when its full command signature and dependency times match (so an
+  object built with other sanitizer or target flags is recompiled), and renames a
+  freshly written archive into place, so a concurrent link never reads a partial
+  `libmesa-savage.a`.

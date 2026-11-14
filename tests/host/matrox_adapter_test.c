@@ -1,6 +1,21 @@
 /* Actual adapter, registry, durable-marker and lifecycle paths with fake I/O.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "matrox_fixture.h"
+#include <ciuki/cpu.h>
+#undef irq_save
+#define irq_save fixture_irq_save
+#define irq_restore fixture_irq_restore
+#define outl fixture_outl
+#define cpu_inw fixture_inw
+#define cpu_outw fixture_outw
+static uint16_t config_command=3;
+static uint32_t config_address;
+static bool config_refuses;
+static uint32_t irq_save(void) { return 0x200; }
+static void irq_restore(uint32_t flags) { assert(flags==0x200); }
+static void outl(uint16_t port,uint32_t value) { assert(port==0xcf8);config_address=value; }
+static uint16_t cpu_inw(uint16_t port) { assert(port==0xcfc);return config_command; }
+static void cpu_outw(uint16_t port,uint16_t value) { assert(port==0xcfc);if(!config_refuses) config_command=value; }
 #include "../../src/kernel/drivers/video/matrox/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"
 
@@ -224,4 +239,15 @@ static void charged_loss(void)
     fake.wedge=false; assert(!runtime_stop(&engine));
     puts("PASS Matrox charged loss: idle stop, cursor off, production reactivation; busy stop guarded");
 }
-int main(void) { pci_paths(); lifecycle(); marker_paths(); charged_loss(); return 0; }
+static void dma_master(void) {
+    boot();assert(activate_fake());config_command=3;config_refuses=false;
+    uint16_t command=0;
+    assert(!matrox_dma_master(&engine,true,&command) && command==3 && config_command==7 && config_address==0x80000004u);
+    assert(!matrox_dma_master(&engine,false,&command) && config_command==3);
+    config_refuses=true;assert(matrox_dma_master(&engine,true,&command)==-EIO && config_command==3);
+    config_refuses=false;config_command=0xffff;assert(matrox_dma_master(&engine,true,&command)==-EIO);
+    config_command=2;assert(matrox_dma_master(&engine,true,&command)==-EIO);
+    assert(!runtime_stop(&engine));
+    puts("Matrox DMA: exact existing PCI owner, 16-bit command enable/restore, failed readback refusal PASS");
+}
+int main(void) { pci_paths(); lifecycle(); marker_paths(); charged_loss(); dma_master();return 0; }

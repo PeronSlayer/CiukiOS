@@ -120,9 +120,18 @@ static int idle(struct r128_engine *s)
     if (!e && (!s->quarantined || s->cursor_hidden)) s->cpu_safe=true;
     return e;
 }
+int r128_engine_idle_2d(struct r128_engine *s)
+{
+    if(!s || !valid(s))return -ENODEV;
+    return idle(s);
+}
 static int sync_engine(void *ctx)
 {
     struct r128_engine *s=ctx;
+    if(s->dma_idle) {
+        int e=s->dma_idle(s->dma_context);
+        if(e){s->cpu_safe=false;return fault(s,e,"cce_idle_timeout");}
+    }
     if (!s->touched) return s->cpu_safe ? 0 : -EIO;
     /* A completed quarantine proof stays cached. A still unsafe guard may
      * only allow CPU access after another bounded idle/disable proof. */
