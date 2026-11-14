@@ -53,6 +53,8 @@
 #define ETHARP_SUPPORT_VLAN 0
 #define MEM_ALIGNMENT 4
 #define MEM_SIZE 1048576
+extern void *ciuki_lwip_heap;
+#define LWIP_RAM_HEAP_POINTER ciuki_lwip_heap
 #define MEM_LIBC_MALLOC 0
 #define MEMP_MEM_MALLOC 0
 #define PBUF_POOL_SIZE 128

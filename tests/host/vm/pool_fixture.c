@@ -6,10 +6,11 @@
 #include "lwip/memp.h"
 #include "lwip/tcpip.h"
 #include "lwip/priv/tcp_priv.h"
+#include "../../../src/kernel/net/lwip/workspace.h"
 #include <stdlib.h>
 struct tcp_pcb *tcp_active_pcbs;
 void tcp_free_ooseq(struct tcp_pcb *pcb) { (void)pcb; abort(); }
 err_t tcpip_try_callback(tcpip_callback_fn fn, void *arg)
 { (void)fn; (void)arg; return ERR_MEM; }
 __attribute__((constructor)) void pool_fixture_start(void)
-{ mem_init(); memp_init(); }
+{ if (cu_workspace_init()) abort(); mem_init(); memp_init(); }

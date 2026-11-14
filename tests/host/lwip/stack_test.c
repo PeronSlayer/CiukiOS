@@ -11,6 +11,7 @@
 #include "lwip/memp.h"
 #include "lwip/stats.h"
 #include "lwip/mem.h"
+#include "../../../src/kernel/net/lwip/workspace.h"
 #include <ciuki/net_stack.h>
 #include <ciuki/net_control.h>
 #include <ciuki/ipx_config.h>
@@ -28,6 +29,14 @@
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"FAIL line %u: %s\n",__LINE__,#e); abort(); } } while (0)
 struct task *g_current;
 struct desktop_ledger desktop_objects;
+static bool workspace_refused;
+static unsigned workspace_allocations;
+void *cu_test_calloc(size_t count, size_t bytes)
+{
+    CHECK(count == 1 && bytes == sizeof(struct cu_workspace));
+    workspace_allocations++;
+    return workspace_refused ? NULL : calloc(count, bytes);
+}
 static struct process client;
 static struct proc_fd fds[CIUKI_OPEN_MAX];
 static _Thread_local struct proc_thread thread;
@@ -717,7 +726,23 @@ int main(int argc,char **argv)
     setvbuf(stdout,NULL,_IOLBF,0);
     client=(struct process){.pid=1,.state=PROC_LIVE,.fds=fds};
     security_fixture_identity(&client,1000,1,true,0);arch_tests();
+    if (argc == 2 && !strcmp(argv[1], "--fx-bootmap")) {
+        workspace_refused = true;
+        CHECK(net_stack_init() == -ENOMEM);
+        CHECK(!cu_workspace && !ciuki_lwip_heap && workspace_allocations == 1);
+        CHECK(net_socket_rw(&client, 0, 0, 1, false) == -ENOMEM);
+        CHECK(net_stack_init() == -ENOMEM && workspace_allocations == 1);
+        /* Failure returned the pre-start semaphore and started no core. */
+        sys_sem_t available[128];
+        for (unsigned i = 0; i < 128; i++) CHECK(sys_sem_new(&available[i], 0) == ERR_OK);
+        for (unsigned i = 0; i < 128; i++) sys_sem_free(&available[i]);
+        cu_host_shutdown();
+        puts("PASS fx-bootmap: workspace refusal before core startup; no publication, retry or semaphore leak");
+        return 0;
+    }
     ciuki_lwip_seed(0x12345678);CHECK(!net_stack_init());
+    CHECK(cu_workspace && ciuki_lwip_heap == cu_workspace->heap && workspace_allocations == 1);
+    CHECK(!net_stack_init() && !cu_workspace_init() && workspace_allocations == 1);
     CHECK(entropy_before_transport);
     if(argc==2 && !strcmp(argv[1],"--fx-dialup-ppp")) {
         CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
