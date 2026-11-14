@@ -97,9 +97,19 @@ static int worker_cursor_show(void *ctx,bool show)
 static const struct accel_ops worker_ops={.capabilities=worker_caps,.cpu_ready=worker_ready,
     .stop=worker_stop,.sync=worker_sync,.fill_rect=worker_fill,.copy_rect=worker_copy,
     .cursor_set=worker_cursor_set,.cursor_move=worker_cursor_move,.cursor_show=worker_cursor_show};
+static bool worker_begin_race; /* fx-accelrace: a client sets a mode during BEGIN */
 static int worker_begin(struct vfs *v)
 {
     bool previous=false; worker_begins++;
+    if (worker_begin_race) {
+        /* T23 86da3c02: Quake III's second ChangeDisplaySettings removed the
+         * framebuffer while the marker worker ran; the driver declined with
+         * framebuffer_absent. The transaction is still open on return. */
+        worker_begin_race=false;
+        struct fb_device next=device;
+        assert(!fbdev_change_begin() && !fbdev_change_commit(&next) && changing);
+        return -EIO;
+    }
     int e=display_attempt_marker(v,worker_driver.id,worker_gpu.vendor,worker_gpu.device,0,false,&previous,0);
     return e ? e : previous ? -EIO : 0;
 }
@@ -252,7 +262,7 @@ int main(void)
     assert(render3d_scanout_bytes(&scanout_test)==scanout_test.size);
     scanout_test.size=UINT32_MAX;
     assert(render3d_scanout_bytes(&scanout_test)==UINT32_MAX);
-    for (unsigned f=0;f<ARRAY_SIZE(families);f++) for (unsigned scenario=0;scenario<6;scenario++) {
+    for (unsigned f=0;f<ARRAY_SIZE(families);f++) for (unsigned scenario=0;scenario<7;scenario++) {
         reset(); storage_observer=worker_observe;
         memset(&g_boot,0,sizeof(g_boot)); nres=0; memset(&counters,0,sizeof(counters));
         device=(struct fb_device){.phys=0xe0000000,.width=640,.height=480,.pitch=2560,.size=640*480*4,
@@ -284,6 +294,7 @@ int main(void)
         changing=accel_queued=accel_initializing=accel_inflight=accel_blocked=quarantine_block=false;
         accel_recovered_2d=0; accel_marker_request=ACCEL_MARKER_IDLE; accel_marker_task=0;
         accel_vfs=&storage; drawing=console_rows=0; batch_owner=0; change_window=0;
+        worker_begin_race=false;
         if (scenario==1) { /* Cold boot: no recovery grant. */
             worker_quarantined=false; acceleration=0; fbdev_accel_schedule(&storage); worker_run();
             assert(accel_blocked && !worker_begins && !worker_starts &&
@@ -307,6 +318,20 @@ int main(void)
                 for (unsigned i=0;!(families[f].mask&(1u<<i));i++)
                     if (families[f].paths[i]) fail_step++;
             }
+            if (scenario==6) {
+                /* A mode set during BEGIN defers the attempt instead of
+                 * blocking acceleration for the boot; the transaction's
+                 * own end schedules the next attempt, which attaches. */
+                worker_begin_race=true;
+                fbdev_change_end(); worker_run();
+                assert(!accel_blocked && !accel_queued && changing && worker_begins==1 && !worker_starts && !worker_clears);
+                fbdev_change_end(); worker_run();
+                assert(worker_begins==2 && worker_starts==1 && worker_clears==1 &&
+                    acceleration==&worker_ops && acceleration->capabilities(0)==3 && !accel_blocked && !size_of(key));
+                assert(size_of(three)==26 && !memcmp(files[file(three)].disk,"accel=attempt\nstatus=lost\n",26));
+                assert(!memcmp(&retained_heap,registry_get(heap),sizeof(retained_heap)));
+                continue;
+            }
             fbdev_change_end(); worker_run();
             if (!scenario) assert(worker_begins==1 && worker_starts==1 && worker_clears==1 &&
                 acceleration==&worker_ops && acceleration->capabilities(0)==3 && !accel_blocked && !size_of(key));
@@ -325,6 +350,6 @@ int main(void)
         assert(size_of(three)==26 && !memcmp(files[file(three)].disk,"accel=attempt\nstatus=lost\n",26));
         assert(!memcmp(&retained_heap,registry_get(heap),sizeof(retained_heap)));
     }
-    printf("PASS marker worker: six families, restore/larger registry claim, cold and 2D guards, unsafe stop, storage errors; failures=%u\n",failures);
+    printf("PASS marker worker: six families, mode set during BEGIN deferred (fx-accelrace), restore/larger registry claim, cold and 2D guards, unsafe stop, storage errors; failures=%u\n",failures);
     return failures ? 1 : 0;
 }

@@ -15,7 +15,7 @@ int main(void)
     prepare(32);struct savage2d *s=&test_engine;s->io.write32=mesa_write;
     uint32_t words[64]={0x9603001e,0,0,0,0x800300c8};
     unsigned n=26; /* SET_REG + 3 vertices with seven words each. */
-    const uint32_t tail[]={0x4bcc8c00,0,0,0,0,0,0x4bcc0cc0,0,0,0,0,0,0,0,0xc0030000,0x40000000};
+    const uint32_t tail[]={0x4bcc8c00,0,0,0,0,0,0x960400e2,0x1000,0x10000280,0x2000,0x10000280,0x4bcc0900,0,0,0x01e00280,0xc0030000,0x40000000};
     memcpy(words+n,tail,sizeof(tail));n+=sizeof(tail)/4;
     unsigned consumed=99;
     CHECK(savage2d_drm_stream(s,words,n,&consumed)==-EOPNOTSUPP && !consumed && !emitted);

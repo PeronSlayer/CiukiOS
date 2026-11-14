@@ -14,6 +14,7 @@ struct mock {
     struct mesa_drm *drm;
     unsigned submits,words,triangles,swaps,rejected,states;
     uint32_t state[64];
+    uint32_t bitmap[4]; /* E2-E5: PBD offset/descriptor, SBD offset/descriptor */
 };
 static void *allocate(void *ctx,size_t bytes) { (void)ctx; return calloc(1,bytes); }
 static void deallocate(void *ctx,void *p) { (void)ctx; free(p); }
@@ -26,13 +27,20 @@ static int submit(void *ctx,const uint32_t *words,unsigned count) {
             unsigned reg=h&0xffff,n=(h>>16)&255;
             assert(n<=count-at);
             for(unsigned i=0;i<n;i++) if(reg+i<64) m->state[reg+i]=words[at+i];
+            for(unsigned i=0;i<n;i++) if(reg+i>=0xe2 && reg+i<=0xe5) m->bitmap[reg+i-0xe2]=words[at+i];
             m->states++; at+=n;
         } else if((h&0xf8000000u)==0x80000000u) {
             unsigned n=(h>>16)&255,stride=10-popcount(h&255);
             assert(n && n*stride<=count-at); m->triangles+=n/3; at+=n*stride;
         } else if((h&0xff000000u)==0x4b000000u) {
-            unsigned size=h==0x4bcc0cc0u?7:5;
-            assert(size<=count-at); if(h==0x4bcc0cc0u) m->swaps++; at+=size;
+            /* fx-q3swap: a swap is the EXA copy (E2/E3 PBD destination,
+             * E4/E5 SBD source, set just before); an explicit-PBD clear
+             * carries its own descriptor. Source and destination differ. */
+            assert(h!=0x4bcc0cc0u);
+            unsigned size=h==0x4bcc0900u?3:5;
+            assert(size<=count-at);
+            if(h==0x4bcc0900u) { assert(m->bitmap[1] && m->bitmap[3] && m->bitmap[0]!=m->bitmap[2]); m->swaps++; }
+            at+=size;
         } else {
             if((h&0xffff0000u)!=0x98000000u && (h&0xfffcffffu)!=0xc0000000u && h!=0x40000000u) fprintf(stderr,"unexpected packet=%08x at=%u/%u\n",h,at-1,count);
             assert((h&0xffff0000u)==0x98000000u || (h&0xfffcffffu)==0xc0000000u || h==0x40000000u);

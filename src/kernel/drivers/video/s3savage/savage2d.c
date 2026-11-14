@@ -742,10 +742,16 @@ static unsigned mesa_packet_words(uint32_t h)
         return n ? 1+n*stride : 0;
     }
     if(h==0x4bcc8c00u) return 6; /* clear to explicit PBD */
-    if(h==0x4bcc0cc0u) return 8; /* swap: explicit destination and source */
     if((h&0xffff0000u)==0x98000000u || h==0x40000000u ||
        (h&0xfffcffffu)==0xc0000000u) return 1;
     return 0;
+}
+/* fx-q3swap: the swap is the X.Org EXA copy, one packet so a window close
+ * or yield cannot separate its E2-E5 descriptors from the blit. */
+static unsigned mesa_packet_size(const uint32_t *w,unsigned left)
+{
+    if(w[0]==0x960400e2u && left>=9 && w[5]==0x4bcc0900u) return 9;
+    return mesa_packet_words(w[0]);
 }
 static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed,bool mesa)
 {
@@ -755,7 +761,7 @@ static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,u
     if (!s || !words || !n || n>(mesa ? 131072u : 256u*28u) || !consumed) return -EINVAL;
     unsigned triangles=0;
     for (unsigned at=0;at<n;) {
-        unsigned size=mesa ? mesa_packet_words(words[at]) : words[at]==0x800300c8u ? 22 : words[at]==0x80030008u ? 28 : 0;
+        unsigned size=mesa ? mesa_packet_size(words+at,n-at) : words[at]==0x800300c8u ? 22 : words[at]==0x80030008u ? 28 : 0;
         if (!size || size>n-at || (!mesa && ++triangles>256)) return -EINVAL;
         at+=size;
     }
@@ -783,7 +789,7 @@ static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,u
             /* The window is a submission limit checked between commands
              * only; the first command always goes (progress per window). */
             if (at && window_closed(s,&window)) { s->stream.closed=true; break; }
-            unsigned size=mesa ? mesa_packet_words(words[at]) : words[at]==0x800300c8u ? 22 : 28;
+            unsigned size=mesa ? mesa_packet_size(words+at,n-at) : words[at]==0x800300c8u ? 22 : 28;
             struct bci_budget command={.start=s->io.now_us(s->io.ctx),.untimed=true,.deadline=deadline,.yield_after=yield_after};
             e=fifo_send_budget(s,words+at,size,&command);
             stream_merge(s,&command);
