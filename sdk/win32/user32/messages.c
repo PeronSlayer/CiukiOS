@@ -754,11 +754,20 @@ BOOL W32API KillTimer(HWND h, uintptr_t id) {
   U32_GUARD;
   return u32_kill_timer(h, id, 0);
 }
+static UINT taskbar_created_message;
 UINT W32API RegisterWindowMessageA(const char *name) {
   U32_GUARD;
   if (!name || w32_strlen(name) > 255)
     return u32_fail(87);
+  static const char taskbar_name[]="TaskbarCreated";
+  UINT at=0;
+  while (at<sizeof(taskbar_name) && name[at]==taskbar_name[at]) at++;
+  BOOL taskbar=at==sizeof(taskbar_name);
+  /* The application already knows this durable global atom. Recovery can
+   * notify it while the replacement registry broker is still starting. */
+  if (taskbar && taskbar_created_message) return taskbar_created_message;
   struct w32r_reply r;
-  return u32_directory(W32R_ATOM_ADD, 0, 0, 0, 0, name, 0, 0, &r, 0, 0) ? r.key
-                                                                        : 0;
+  UINT message=u32_directory(W32R_ATOM_ADD, 0, 0, 0, 0, name, 0, 0, &r, 0, 0) ? r.key : 0;
+  if (taskbar && message) taskbar_created_message=message;
+  return message;
 }

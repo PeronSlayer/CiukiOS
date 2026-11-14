@@ -207,7 +207,7 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
     case W32_MESSAGE: {const struct ciuki_w32_message_args *a=record;return a->result||a->error||a->action<1||a->action>W32_MSG_INPUT_IDLE||a->bits&~W32_QS_ALL?-EINVAL:0;}
     case W32_SECTION: {const struct ciuki_w32_section_args *a=record;return a->result||a->error||a->flags&~1u?-EINVAL:0;}
     case W32_VIEW: {const struct ciuki_w32_view_args *a=record;return a->reserved||a->result||a->error||a->action<1||a->action>3?-EINVAL:0;}
-    case W32_SERVICE: {const struct ciuki_w32_service_args *a=record;return a->result||a->error||a->action<1||a->action>W32_SVC_LISTEN?-EINVAL:0;}
+    case W32_SERVICE: {const struct ciuki_w32_service_args *a=record;return a->result||a->error||a->action<1||a->action>W32_SVC_RECONNECT?-EINVAL:0;}
     case W32_RENDER3D: {
         const struct ciuki_w32_render3d_args *a=record;
         return render3d_wire_valid(a) ? 0 : -EINVAL;

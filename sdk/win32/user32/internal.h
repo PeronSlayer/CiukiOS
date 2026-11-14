@@ -219,6 +219,7 @@ extern struct u32_class u32_classes[U32_CLASSES];
 extern struct u32_timer u32_timers[U32_TIMERS];
 extern const struct u32_gdi *u32_gdi;
 extern struct du3_connection u32_desktop;
+void u32_shell_changed(DWORD pid);
 extern HWND u32_capture, u32_foreground;
 extern POINT u32_pointer;
 extern UINT u32_screen_w, u32_screen_h, u32_layout;

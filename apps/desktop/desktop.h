@@ -227,6 +227,7 @@ struct desk_client {
      * Win32 broker delivered WM_ENDSESSION (no close message); close_sent_ns:
      * when the pending close request was sent (hung-program detection). */
     int session_aware, session_end;
+    uint32_t session_serial; /* query serial echoed by this window's END_SESSION */
     int power_aware, power_pending, power_granted;
     uint32_t power_serial;
     uint64_t close_sent_ns;

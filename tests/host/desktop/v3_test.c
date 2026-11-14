@@ -21,7 +21,7 @@ static void check_packet(struct ciuki_message *m, int direction, const struct ci
     struct ciuki_message bad=*m;
     bad.length--; assert(!desk_parse(&bad,direction,s,&p));
     bad=*m; bad.length++; assert(!desk_parse(&bad,direction,s,&p));
-    bad=*m; bad.data[2]=1; assert(!desk_parse(&bad,direction,s,&p));
+    bad=*m; bad.data[2]=2; assert(!desk_parse(&bad,direction,s,&p));
     bad=*m; bad.data[3]=1; assert(!desk_parse(&bad,direction,s,&p));
     bad=*m; bad.reserved=1; assert(!desk_parse(&bad,direction,s,&p));
     bad=*m; bad.data[255]=1; assert(!desk_parse(&bad,direction,s,&p));
@@ -198,6 +198,88 @@ static void web_admission(void)
 }
 static void flush(void)
 { for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i); }
+static struct desk_packet tray_event(unsigned op)
+{
+    struct desk_packet p;
+    for (unsigned k=fake_sent;k;k--) if (fake_messages[k-1].data[1]==op) {
+        assert(desk_parse(&fake_messages[k-1],0,NULL,&p)); return p;
+    }
+    assert(0); return (struct desk_packet){0};
+}
+static void native_session(void)
+{
+    for (unsigned action=1;action<=3;action++) {
+        setup(); fake_channel(10); int root=desk_add_client(&d,10); assert(root>=0);
+        struct ciuki_message m; desk_v3_message(&m,DESK_HELLO,0,0,0,0);
+        m.sender_pid=42; m.data[2]=DESK_V3_SESSION_MINOR;
+        check_packet(&m,1,NULL); assert(!desk_v3_receive(&d,root,&m)); flush();
+        assert(!tray_event(DESK_V3_SHELL_READY).window_id);
+        int w=create_state(root,20,1,1,DESK_V3_OVERLAPPED,0,2);
+        assert(d.clients[w].minor==DESK_V3_SESSION_MINOR && d.clients[w].minimized);
+        msg(&m,DESK_SESSION_ANSWER,8,1,1); desk_put32(m.data+20,DESK_SESSION_AGREE);
+        check_packet(&m,1,NULL); assert(!desk_v3_receive(&d,root,&m)); assert(d.clients[w].session_aware);
+        desk_session_begin(&d,(int)action); flush();
+        struct desk_packet q=tray_event(DESK_QUERY_END_SESSION);
+        assert(q.serial && q.flags==(action==3 ? DESK_ENDSESSION_LOGOFF : 0));
+        msg(&m,DESK_SESSION_ANSWER,8,1,1); desk_put32(m.data+16,q.serial+1); desk_put32(m.data+20,DESK_SESSION_AGREE);
+        assert(!desk_v3_receive(&d,root,&m)); assert(d.session.state==DESK_SESSION_QUERY && !d.power.state);
+        desk_put32(m.data+16,q.serial); desk_put32(m.data+20,DESK_SESSION_ASKING);
+        assert(!desk_v3_receive(&d,root,&m)); desk_session_cancel(&d); flush();
+        struct desk_packet end=tray_event(DESK_END_SESSION);
+        assert(!end.focused && !d.clients[w].closing && !d.power.state);
+        uint32_t cancelled=q.serial;
+        desk_session_begin(&d,(int)action); flush(); q=tray_event(DESK_QUERY_END_SESSION);
+        assert(q.serial!=cancelled);
+        msg(&m,DESK_SESSION_ANSWER,8,1,1); desk_put32(m.data+16,cancelled); desk_put32(m.data+20,DESK_SESSION_AGREE);
+        assert(!desk_v3_receive(&d,root,&m)); assert(d.session.state==DESK_SESSION_QUERY && !d.power.state);
+        msg(&m,DESK_SESSION_ANSWER,8,1,1); desk_put32(m.data+16,q.serial); desk_put32(m.data+20,DESK_SESSION_AGREE);
+        assert(!desk_v3_receive(&d,root,&m)); flush(); end=tray_event(DESK_END_SESSION);
+        assert(end.focused && end.flags==q.flags && d.clients[w].closing);
+        cleanup();
+        setup(); root=peer(10,42); d.clients[root].minor=DESK_V3_SESSION_MINOR;
+        w=create_state(root,20,1,1,DESK_V3_OVERLAPPED,0,2);
+        desk_session_begin(&d,(int)action); flush();
+        struct desk_packet close=tray_event(DESK_CLOSE_REQUEST);
+        assert(close.index==action && close.flags==(action==3 ? DESK_ENDSESSION_LOGOFF : 0));
+        cleanup();
+    }
+    for (unsigned ending=0;ending<2;ending++) {
+        setup(); int root=peer(10,42); d.clients[root].minor=DESK_V3_SESSION_MINOR;
+        struct ciuki_message m;
+        for (unsigned id=1;id<=2;id++) {
+            create_state(root,19+(int)id,id,1,0,0,2);
+            msg(&m,DESK_SESSION_ANSWER,8,id,1); desk_put32(m.data+20,DESK_SESSION_AGREE);
+            assert(!desk_v3_receive(&d,root,&m));
+        }
+        desk_session_begin(&d,3); uint32_t serials[3]={0};
+        for (unsigned turn=0;turn<2;turn++) {
+            flush(); struct desk_packet q=tray_event(DESK_QUERY_END_SESSION); serials[q.window_id]=q.serial;
+            msg(&m,DESK_SESSION_ANSWER,8,q.window_id,q.generation);
+            desk_put32(m.data+16,q.serial); desk_put32(m.data+20,!ending && turn==1 ? DESK_SESSION_ASKING : DESK_SESSION_AGREE);
+            assert(!desk_v3_receive(&d,root,&m));
+        }
+        if (!ending) desk_session_cancel(&d);
+        flush(); unsigned ends=0;
+        for (unsigned k=0;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_END_SESSION) {
+            struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p));
+            assert(p.window_id<=2 && p.serial==serials[p.window_id] && p.focused==ending); ends++;
+        }
+        assert(ends==2); cleanup();
+    }
+    setup(); int root=peer(10,42); d.clients[root].minor=DESK_V3_SESSION_MINOR;
+    int ordinary=create_state(root,20,1,1,0,0,2); desk_request_close(&d,ordinary); flush();
+    assert(tray_event(DESK_CLOSE_REQUEST).index==DESK_CLOSE_USER); cleanup();
+    setup(); fake_channel(10); root=desk_add_client(&d,10);
+    struct ciuki_message m; desk_v3_message(&m,DESK_HELLO,0,0,0,0);
+    m.sender_pid=42; m.data[2]=DESK_V3_SESSION_MINOR;
+    assert(!desk_v3_receive(&d,root,&m)); flush(); (void)tray_event(DESK_V3_SHELL_READY);
+    int w=create_state(root,20,1,1,0,0,2);
+    msg(&m,DESK_V3_TRAY_ICON,24,1,1);
+    desk_put32(m.data+16,0); desk_put32(m.data+20,7); desk_put32(m.data+24,5);
+    desk_put32(m.data+28,0x400); desk_put32(m.data+32,4); memcpy(m.data+36,"Tray",4);
+    assert(!desk_v3_receive(&d,root,&m)); assert(d.clients[w].minimized); cleanup();
+    puts("PASS native tray session: hidden query, stale answer, cancel, orderly logoff/shutdown/restart, close reasons, new-shell tray re-add");
+}
 /* fx-bc-w32q round 4: at least 256 top-level windows (Windows 98 keeps
  * hundreds). The desktop closes each window surface's descriptor once it is
  * mapped (the mapping holds the surface), so one program's windows cost its
@@ -1225,6 +1307,9 @@ static void bridge(void)
     desk_v3_message(&bridge_wire,DESK_PING,4,0,1,1); desk_put32(bridge_wire.data+16,99);
     struct desk_packet p; assert(du3_next(&c,&p)==1 && p.serial==99 && bridge_sends==before);
     assert(!du3_ui_progress(&c,1,1,99)); assert(bridge_wire.data[1]==DESK_PONG);
+    assert(du3_session_answer(&c,1,1,0,DESK_SESSION_AGREE));
+    assert(bridge_wire.data[1]==DESK_SESSION_ANSWER && !desk_get32(bridge_wire.data+16));
+    assert(!du3_session_answer(&c,1,1,0,DESK_SESSION_VETO) && errno==EINVAL);
     /* q3exec3: a PONG never names window or generation 0. */
     before=bridge_sends;
     assert(du3_ui_progress(&c,0,3,99)<0 && errno==EINVAL && du3_ui_progress(&c,1,0,99)<0 && bridge_sends==before);
@@ -1477,10 +1562,11 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_GUEST_FIXTURE
     assert(argc==2);guest_fixture_run(argv[1]);return 0;
 #endif
+    if(argc==2 && !strcmp(argv[1],"--tray-session-only")){native_session();return 0;}
     assert(argc==3); FILE *f=fopen(argv[1],"rb"); assert(f && fread(portrait,4,256*256,f)==256*256); fclose(f);
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
+    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

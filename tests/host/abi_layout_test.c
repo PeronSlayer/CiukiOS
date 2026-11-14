@@ -859,6 +859,11 @@ _Static_assert(W32_SVC_WAIT == 7u, "fx-w32idle native service wait");
 _Static_assert(W32_SVC_NOTIFY == 8u, "fx-w32idle session notification");
 _Static_assert(W32_SVC_SESSION == 9u, "fx-w32idle consume notification");
 _Static_assert(W32_SVC_LISTEN == 10u, "fx-acceptwake W32 listening descriptor");
+_Static_assert(W32_SVC_RECONNECT == 11u, "authenticated desktop reconnect");
+_Static_assert(DESK_V3_SESSION_MINOR == 1u, "v3 session minor");
+_Static_assert(DESK_V3_SHELL_READY == 112u, "native shell-ready event");
+_Static_assert(DESK_CLOSE_USER == 0u && DESK_CLOSE_RESTART == 1u &&
+    DESK_CLOSE_SHUTDOWN == 2u && DESK_CLOSE_LOGOFF == 3u && DESK_CLOSE_DOSMODE == 4u, "close reasons");
 /* sec-k06: additive token kind; transport reuses the existing object record. */
 _Static_assert(W32_OBJ_TOKEN == 15, "sec-k06 query-token object kind");
 _Static_assert(W32_MSG_INPUT_IDLE == 13u, "fx-q3hang input-idle query action");
@@ -1495,6 +1500,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_SYSTEM_FONT_PATH", CIUKI_SYSTEM_FONT_PATH, 260u},
     {"constant.CIUKI_SYSTEM_FONT_MAX", CIUKI_SYSTEM_FONT_MAX, 16777216u},
     {"constant.CIUKI_SYSTEM_FONT_PENDING", CIUKI_SYSTEM_FONT_PENDING, 2u},
+    {"constant.CIUKI_SYSTEM_SHELL_PENDING", CIUKI_SYSTEM_SHELL_PENDING, 4u},
     {"sizeof.ciuki_system_font", sizeof(struct ciuki_system_font), 404u},
     {"alignof.ciuki_system_font", _Alignof(struct ciuki_system_font), 4u},
     {"offsetof.ciuki_system_font.version", __builtin_offsetof(struct ciuki_system_font, version), 0u},
@@ -3304,6 +3310,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_security_args.reserved", __builtin_offsetof(struct ciuki_security_args, reserved), 56u},
     /* fx-bc-ax8 round 4: call 102 named pipes, record version 1. */
     {"constant.CIUKI_SYS_NPIPE", CIUKI_SYS_NPIPE, 102u},
+    {"constant.CIUKI_SYS_SURFACE_REOPEN", CIUKI_SYS_SURFACE_REOPEN, 103u},
     {"constant.CIUKI_NPIPE_VERSION", CIUKI_NPIPE_VERSION, 1u},
     {"constant.CIUKI_NPIPE_NAME_MAX", CIUKI_NPIPE_NAME_MAX, 256u},
     {"constant.CIUKI_NPIPE_INSTANCES_MAX", CIUKI_NPIPE_INSTANCES_MAX, 255u},

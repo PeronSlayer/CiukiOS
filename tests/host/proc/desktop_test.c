@@ -368,11 +368,24 @@ static void test_desktop_surfaces(void)
         put_word(p->memory, a, 0x12345678); CHECK(get_word(p->memory, b) == 0x12345678);
         CHECK(!desktop_close(p, fd) && !desktop_close(p, dup) && !desktop_close(p, received));
         CHECK(desktop_objects.surfaces == 1 && get_word(p->memory, b) == 0x12345678);
+        struct trap_frame reopen={.eax=CIUKI_SYS_SURFACE_REOPEN,.ebx=a};
+        int reopened=desktop_syscall(&reopen); CHECK(reopened>=0);
+        CHECK(desktop_fd(p,reopened)->u.surface==s && p->fds[reopened].flags==FD_CLOEXEC);
+        CHECK(desktop_fcntl(p,reopened,F_GETFL,0)==O_RDWR);
+        CHECK(surface_reopen(p,b)==-EINVAL && surface_reopen(p,a+4)==-EINVAL);
+        reopen.ecx=1; CHECK(desktop_syscall(&reopen)==-EINVAL); reopen.ecx=0;
+        struct process *foreign; (void)make_process(proc_supervisor(),&foreign);
+        CHECK(surface_reopen(foreign,a)==-EINVAL); stop_collect(foreign); desktop_select(t);
+        CHECK(!desktop_close(p,reopened));
+        uint32_t refs=s->references;
+        alloc_fail=0; CHECK(surface_reopen(p,a)==-ENOMEM); alloc_fail=-1;
+        CHECK(s->references==refs);
         CHECK(ua_mprotect(p->memory, b, PAGE_SIZE, PROT_READ | PROT_WRITE) == -EACCES);
         CHECK(ua_mprotect(p->memory, a, PAGE_SIZE, PROT_READ | PROT_EXEC) == -EACCES);
         CHECK(!ua_mprotect(p->memory, a + PAGE_SIZE, PAGE_SIZE, PROT_NONE));
         CHECK(!ua_mprotect(p->memory, a + PAGE_SIZE, PAGE_SIZE, PROT_READ | PROT_WRITE));
         CHECK(!ua_munmap(p->memory, a + PAGE_SIZE, PAGE_SIZE));
+        CHECK(surface_reopen(p,a)==-EINVAL);
         CHECK(!ua_munmap(p->memory, a, PAGE_SIZE));
         CHECK(!ua_munmap(p->memory, a + 2*PAGE_SIZE, info.allocation_bytes - 2*PAGE_SIZE));
         CHECK(desktop_objects.surfaces == 1);
@@ -1988,6 +2001,12 @@ int CIUKI_DESKTOP_HOST_MAIN(int argc, char **argv)
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
     controller.state = T_RUNNING; g_current = &controller;
     proc_init();
+    if (argc==2 && !strcmp(argv[1],"--surfaces")) {
+        test_desktop_surfaces();
+        CHECK(!pages_used && !g_user_mappings && heap_blocks==1);
+        CHECK(!desktop_objects.descriptions && !desktop_objects.surfaces);
+        free(ram); puts("PASS surface reopen: same backing, descriptor lifetime, mapping rights and process isolation"); return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"--isolation-records")) {
         test_native_v3_reports();
         uint8_t pixels[4]={0};device.present=true;device.mapped=pixels;device.size=sizeof(pixels);

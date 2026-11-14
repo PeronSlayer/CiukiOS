@@ -295,6 +295,26 @@ int surface_write(struct surface *s, uint32_t offset, const void *data, uint32_t
 
 static void surface_mapping_retain(void *object) { surface_retain(object); }
 static void surface_mapping_release(void *object) { surface_release(object); }
+int surface_reopen(struct process *p, uint32_t base)
+{
+    if (!p || !p->memory) return -EINVAL;
+    struct ua_extent *e=ua_find(p->memory,base);
+    if (e) {
+        if (e->base!=base || e->kind!=UA_SHARED || e->preparing || e->page_index ||
+            e->shared.release!=surface_mapping_release || e->shared.page!=surface_page ||
+            e->prot!=(PROT_READ|PROT_WRITE)) return -EINVAL;
+        struct surface *s=e->shared.object;
+        if (e->end-e->base!=s->info.allocation_bytes || s->managed) return -EINVAL;
+        surface_retain(s);
+        struct desktop_description *d=desktop_description_new(DESKTOP_SURFACE,O_RDWR);
+        if (!d) { surface_release(s); return -ENOMEM; }
+        d->u.surface=s; d->maximum=PROT_READ|PROT_WRITE; d->owner=p->pid;
+        int fd=desktop_fd_install(p,d,FD_CLOEXEC);
+        if (fd<0) d->object.release(&d->object);
+        return fd;
+    }
+    return -EINVAL;
+}
 
 int32_t surface_map(struct process *p, int32_t fd, uint32_t prot)
 {

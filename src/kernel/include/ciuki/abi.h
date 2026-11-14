@@ -987,6 +987,9 @@ enum ciuki_syscall {
     CIUKI_SYS_SECURITY = 101,
     /* fx-bc-ax8 round 4: Win32 named pipes; ebx = struct ciuki_npipe_args *. */
     CIUKI_SYS_NPIPE = 102,
+    /* Reopen the caller's complete writable surface mapping, ebx=base;
+     * ecx/edx=0. Returns a close-on-exec descriptor of that same backing. */
+    CIUKI_SYS_SURFACE_REOPEN = 103,
 };
 /* f5-03a: additive Win32 family, outside the native numbering (78-95 stay
  * free for F6). Only Win32-personality processes may use it. */
@@ -3328,6 +3331,7 @@ _Static_assert(sizeof(struct ciuki_component_job) == 564, "component job ABI");
 #define CIUKI_SYSTEM_FONT_PATH 260u
 #define CIUKI_SYSTEM_FONT_MAX 16777216u
 #define CIUKI_SYSTEM_FONT_PENDING 2u
+#define CIUKI_SYSTEM_SHELL_PENDING 4u /* desktop registration: USER reconnects and posts TaskbarCreated */
 struct ciuki_system_font {
     uint32_t version;
     uint32_t size;
