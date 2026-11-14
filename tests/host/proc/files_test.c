@@ -113,8 +113,7 @@ bool setup_mode(void) { return setup_test_mode; }
 #include "../../../src/kernel/proc/setup_clock.c"
 static unsigned setup_rtc_writes;
 static uint16_t setup_rtc_date,setup_rtc_time;
-static uint8_t setup_rtc_hundredths;
-bool fs_rtc_store(uint16_t d,uint16_t t,uint8_t tenths) { CHECK(tenths<200);setup_rtc_writes++;setup_rtc_date=d;setup_rtc_time=t;setup_rtc_hundredths=tenths;return true; }
+bool fs_rtc_store(uint16_t d,uint16_t t,uint8_t tenths) { CHECK(tenths<200);setup_rtc_writes++;setup_rtc_date=d;setup_rtc_time=t;return true; }
 /* fx-bc-nw1: net_dev.c serializes its interface query with the device
  * mutex. Single-threaded fixtures get a checked owner; harnesses with
  * their own lock model (audio_test.c, sync.c users) define
