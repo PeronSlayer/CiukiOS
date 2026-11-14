@@ -2091,10 +2091,13 @@ static void test_power_resume(void)
     CHECK(!input_power_resume());
     puts("PASS PS/2 deep sleep: verified stop, fresh controller/mouse protocol and generation after reset, queue resync, no double suspend");
 }
+#include "../../tests/host/i8042_dukekeys_test.inc"
+
 int main(int argc, char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"power-resume")){test_power_resume();return failures ? 1 : 0;}
     setvbuf(stdout,NULL,_IONBF,0);
+    if(argc==2 && !strcmp(argv[1],"dukekeys")){test_dukekeys_physical();return failures ? 1 : 0;}
     if(argc==2 && !strcmp(argv[1],"g12-settings")){test_g12_preferences();return failures ? 1 : 0;}
     if (argc == 2) {
         if (!strncmp(argv[1], "input-", 6)) {
@@ -2132,6 +2135,7 @@ int main(int argc, char **argv)
     test_fault_probe_refusals();
     test_firmware_mapping();
     test_usb_shared_queue();
+    test_dukekeys_physical();
     i8042_fault_end();
     printf("i8042: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;

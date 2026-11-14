@@ -275,7 +275,6 @@ static void pit_advance_clock(struct dosvm *v, uint64_t us, uint64_t exec_us)
         if (i == 1) v->pit.refresh_edges += edges;
     }
     if (clocks) dosvm_bios_clock(v);
-    dosvm_kbd_clock(v); /* fx-keyhold: a paced break may load now */
     irq_restore(flags);
 }
 /* Wall and VM time together: the uncalibrated tick path, park credit. */

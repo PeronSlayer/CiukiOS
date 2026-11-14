@@ -3,9 +3,7 @@
 #define CIUKI_DOSVM_DEVICES_H
 #include <ciuki/dosvm.h>
 #define DOSVM_KBD_BYTES 1152u /* legacy cvgp capacity: all held-key releases fit */
-/* fx-keyhold: minimum guest time a key reads as down (dosvm_kbd.c) and the
- * keys tracked for it at once. */
-#define DOSVM_KBD_HOLD_US 200000u
+/* Bounded observational make-to-break exposure records (dosvm_kbd.c). */
 #define DOSVM_KBD_DOWN 8u
 #define DOSVM_KBD_EXPOSURES 8u
 enum dosvm_key_reason { DOSVM_KEY_BIOS, DOSVM_KEY_UNCALIBRATED, DOSVM_KEY_QUEUED,
@@ -43,8 +41,8 @@ struct dosvm_pit {
     uint64_t wall_at, lead;
     bool wall_set;          /* wall_at holds a calibrated stamp */
     /* fx-duke-t23: the VM's own time, the previous oscillator clock (native
-     * guest and I/O execution, ISA credit, HLT, parked I/O credit): the
-     * keyboard's held-break pacing measures guest exposure, not wall time. */
+     * guest and I/O execution, ISA credit, HLT, parked I/O credit): keyboard
+     * diagnostics measure guest exposure, not wall time. */
     uint64_t exec_us, exec_fraction;
 };
 struct dosvm_kbd {
@@ -62,7 +60,7 @@ struct dosvm_kbd {
      * BIOS INT 9 see it) until the handler returns; then the next byte
      * loads. serial numbers each loaded byte; bios_seen marks the current
      * one as translated by the synthetic INT 9. Counters feed [dosvm] kbd. */
-    bool consumed, bios_seen;
+    bool consumed, bios_seen, signaled; /* one IRQ request per output byte */
     uint32_t serial;
     struct dosvm_kbd_stats {
         uint32_t events, queued, reads60, reads64, repeats, bios, raised, delivered, eoi, drops, flushed, paced, partial;
@@ -76,11 +74,9 @@ struct dosvm_kbd {
      * after the release was already queued, collapsing the physical press.
      * guest/foreground also detect a make read in IRQ1 with no foreground
      * execution before its break reaches the head (fx-acc21). A live press
-     * with foreground progress keeps its release timing. While
-     * hold_until is set the break waits in the keyboard: no OBF, no IRQ 1,
-     * port 60h keeps its last byte. */
+     * with foreground progress is recorded separately. These fields only
+     * classify exposure; they never delay a break (fx-dukekeys). */
     uint32_t head_seq;
-    uint64_t hold_until;
     /* One decision per break reaching the head, never per poll/IRQ.
      * IRQ-side producers only copy scalars; the ordinary reporter drains
      * this bounded FIFO, counting overwritten diagnostics separately. */
@@ -130,7 +126,6 @@ int dosvm_kbd_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *)
 bool dosvm_kbd_event(struct dosvm *, unsigned code, int value);
 void dosvm_kbd_release(struct dosvm *);
 void dosvm_kbd_settle(struct dosvm *);
-void dosvm_kbd_clock(struct dosvm *); /* fx-keyhold: guest time advanced (dosvm_pit.c) */
 void dosvm_kbd_report(struct dosvm *);
 int dosvm_kbd_bios(struct dosvm *);
 bool dosvm_kbd_irq_ready(const struct dosvm *);

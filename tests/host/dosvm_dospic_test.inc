@@ -402,10 +402,11 @@ static void test_dospic_cancellation(void)
     device_out(v, 0x21, 0xFD); /* IRQ1 */
     CHECK(dosvm_kbd_event(v, 0x1E, 1)); step(v, 0x20, 0);
     CHECK(dosvm_irq_held(v, 1)); dospic_eoi_sti(v, 1);
-    CHECK(dosvm_kbd_event(v, 0x30, 1) && (v->irq.owed & 2));
+    CHECK(dosvm_kbd_event(v, 0x30, 1) && !(v->irq.owed & 2));
     /* fx-dosvm-beta1: the 8042 data register keeps 1Eh while its handler
-     * runs (a second read is not the next key). Reading it cancels the
-     * owed raise; the handler's IRET loads 30h, which raises IRQ 1 anew. */
+     * runs (a second read is not the next key). fx-dukekeys: appending 30h
+     * cannot request the current byte again. The handler's IRET loads 30h,
+     * which raises IRQ1 anew. */
     CHECK(device_in(v, 0x60) == 0x1E && device_in(v, 0x60) == 0x1E);
     CHECK(!(v->irq.owed & 2)); dospic_iret(v, 0);
     CHECK(v->monitor.stats.delivered[1] == 2 && dosvm_irq_held(v, 1));

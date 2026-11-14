@@ -160,23 +160,17 @@ static void test_menu_pm_devices(void)
         /* fx-gameport: PIT catch-up waits after completion, allowing the
          * already-pending keyboard and SB IRQs to run at this boundary. */
         CHECK(cur.tf.eip == 0x800 && v->monitor.stats.delivered[0] == 1);
-        /* fx-keyhold: the handler read Esc's make (01h) from port 60h; the
-         * break (81h), queued behind it while IF was clear, waits
-         * DOSVM_KBD_HOLD_US of guest time, so the SB IRQ runs first. */
+        /* fx-dukekeys: both queued keyboard bytes precede the lower-priority
+         * SB IRQ. A released Esc must not be held for guest CPU time. */
         CHECK(cur.tf.eip == 0x800 && !v->monitor.vif);
         exec(v, in, sizeof(in), 13, 0); CHECK((cur.tf.eax & 255) == 0x01);
         cur.tf.eax = 0x20; exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
-        CHECK(cur.tf.eip == 0x900 && v->kbd.count == 1 && v->kbd.hold_until && v->kbd.reads == 1);
-        a_in(v, SB + 0xE);
-        cur.tf.eax = 0x20; exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
-        CHECK(v->monitor.vif && v->kbd.hold_until && !(v->monitor.pic[0].irr & 2));
-        /* The guest runs on (IRQ 1 alone unmasked): the break loads after the hold. */
-        device_out(v, 0x21, 0xFD); ms(DOSVM_KBD_HOLD_US / 1000u);
-        CHECK(!v->kbd.hold_until && (v->monitor.pic[0].irr & 2));
-        step(v, 0x20, 0); CHECK(cur.tf.eip == 0x800 && !v->monitor.vif);
+        CHECK(cur.tf.eip == 0x800 && v->kbd.count == 1 && v->kbd.reads == 1);
         exec(v, in, sizeof(in), 13, 0); CHECK((cur.tf.eax & 255) == 0x81);
         cur.tf.eax = 0x20; exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
-        CHECK(!v->kbd.count && v->kbd.reads == 2 && v->kbd.stats.paced == 1);
+        CHECK(cur.tf.eip == 0x900 && !v->kbd.count && v->kbd.reads == 2 && !v->kbd.stats.paced);
+        a_in(v, SB + 0xE);
+        cur.tf.eax = 0x20; exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
         CHECK(v->monitor.vif && v->monitor.stats.delivered[0] == 1 && v->monitor.stats.delivered[1] == 2 &&
               v->monitor.stats.delivered[7] == 1 && !v->monitor.pic[0].isr);
         destroy(v, true); empty();
