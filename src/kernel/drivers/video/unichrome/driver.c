@@ -195,9 +195,12 @@ static const struct uc_io native_io={0,io_read,io_write,io_indexed,io_now,io_dra
 
 static bool release_idle(int handle, gen_t generation)
 {
-    (void)handle; (void)generation;
-    /* Only pre-I/O rollback or authoritative successful engine stop. */
-    return !registers && !scratch_mapping;
+    /* Each claim is independent during pre-I/O rollback. A failed optional
+     * scratch map was never submitted to the engine, even if register MMIO
+     * is live. Used mappings are revoked only after authoritative stop. */
+    if (handle==scratch_claim && generation==scratch_gen) return !scratch_mapping;
+    if (handle==register_claim && generation==register_gen) return !registers;
+    return false;
 }
 static int release_claim(int *handle, gen_t generation)
 {

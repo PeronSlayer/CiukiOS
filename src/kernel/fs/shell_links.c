@@ -174,7 +174,7 @@ static int current(struct work *w, uint8_t h[32], bool *present)
     size_t n; memset(h, 0, 32);
     int r = read_file(w, w->path, w->bytes, sizeof(w->bytes), &n);
     *present = r != -FS_ENOENT;
-    if (r == -FS_ENOENT || r == -FS_EINVAL) return 0;
+    if (r == -FS_ENOENT || r == -FS_EINVAL || r == -FS_EISDIR) return 0;
     if (!r) sha256(w->bytes, n, h);
     return r;
 }
@@ -221,6 +221,16 @@ static int finish(struct work *w, struct item *a)
     } else if (present) { a->status = USER_OWNED; return save(w); }
     if (installing) {
         size_t n; r = read_file(w, PENDING, w->bytes, sizeof(w->bytes), &n);
+        if (r == -FS_ENOENT) {
+            /* A cut after the cross-directory rename's source tombstone
+             * loses pending.lnk as well as the target. The committed intent
+             * still identifies immutable staged bytes; verify before reuse. */
+            struct wanted want = {.group = a->group};
+            memcpy(want.hash, a->next, 32);
+            r = object(w, &want, &n);
+            if (!r) r = write_file(w, PENDING, w->bytes, n);
+            target(w, a->name); /* object() used the shared path buffer */
+        }
         if (r) return r;
         sha256(w->bytes, n, h); if (!same(h, a->next)) return -FS_EILSEQ;
         if ((r = parents(w, w->path))) return r;
@@ -270,7 +280,7 @@ int shell_links_install(struct vfs_table *t)
         size_t n; if ((r = object(w, want, &n))) break;
         if ((r = write_file(w, PENDING, w->bytes, n))) break;
         if (!present) memset(a->hash, 0, 32);
-        a->status = INSTALLING; memcpy(a->next, want->hash, 32);
+        a->status = INSTALLING; a->group = want->group; memcpy(a->next, want->hash, 32);
         if (!(r = save(w))) r = finish(w, a);
     }
     for (unsigned i = 0; !r && i < w->state.count; i++) {

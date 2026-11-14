@@ -112,6 +112,7 @@ struct fat_volume {
     /* Startup Skip/autoscan=0: prove integrity but leave repairs and the
      * historical dirty/error indication for a completed ScanDisk. */
     bool skip_recovery;
+    bool unproved_tails; /* prefix scan stopped before allocation EOF; Skip must gate writes */
     /* fx-17b: background count of the active FAT while free_unknown (see
      * fat_census_step). Owned by the mounted volume; freed at removal. */
     struct fat_census *census;

@@ -40,6 +40,7 @@ static int background_begin(struct fat_volume *v) {
     if (!b) { v->diagnostic="background ownership memory unavailable";return -FS_ENOMEM; }
     memset(b,0,sizeof(*b));b->phase=BG_ALLOC;
     b->loaded=b->directory_loaded=UINT32_MAX;
+    v->unproved_tails=false;
     v->scan_needed_bytes=(v->scan_extent+7)/8;
     b->wanted=(v->scan_needed_bytes+4095)/4096;if (b->wanted>SCAN_PAGES) b->wanted=SCAN_PAGES;
     v->log_directory=UINT32_MAX;v->census->background=b;return 0;
@@ -189,7 +190,10 @@ static int background_chain_advance(struct fat_volume *v,struct fat_background *
     if (!b->repair && scan_owned(v,&b->scan,c,true)) return corrupt(v,"chain_owner",c);
     b->length++;
     if (c>=b->scan.begin && c<b->scan.end && a!=other) {
-        if (!b->directory && b->length==b->needed && eof_detach(v,c,a,other)) v->ro_reasons|=FAT_RO_DIRTY;
+        if (!b->directory && b->length==b->needed && eof_detach(v,c,a,other)) {
+            v->ro_reasons|=FAT_RO_DIRTY;
+            if (!b->log_file) v->unproved_tails=true;
+        }
         else v->ro_reasons|=FAT_RO_COPIES;
     }
     if (!b->directory && b->length==b->needed && b->log<3) b->scan.log_eof[b->log]=c;
@@ -209,6 +213,7 @@ static int background_chain_advance(struct fat_volume *v,struct fat_background *
     }
     if (!valid(v,a)) return corrupt(v,"chain_link",c);
     if (!b->directory && !b->log_file && b->length==b->needed) {
+        v->unproved_tails=true;
         v->ro_reasons|=FAT_RO_DIRTY;b->phase=BG_TREE;return 0;
     }
     if (a==b->anchor) return corrupt(v,"chain_link",c);
@@ -222,6 +227,7 @@ static int background_chain(struct fat_volume *v,struct fat_background *b) {
      * ordinary files claim only their published prefix. Repair walks every
      * directory chain too, even if a 00 slot hides its interrupted growth. */
     if (!b->directory && !b->log_file && !b->needed) {
+        v->unproved_tails=true;
         v->ro_reasons|=FAT_RO_DIRTY;b->phase=BG_TREE;return 0;
     }
     int e=background_pair(v,c,&a,&other);if (e) return e;

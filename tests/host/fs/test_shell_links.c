@@ -7,12 +7,16 @@
 #include <ciuki/sha256.h>
 #include <ciuki/update.h>
 #define ROOT "C:/System/Assets/shell-links/"
-static bool fail_publication;
+static bool fail_publication, lose_pending;
 int __real_vfs_rename(struct vfs_table *, const char *, const char *);
 int __wrap_vfs_rename(struct vfs_table *t, const char *from, const char *to)
 {
     if (fail_publication && !strcmp(from, "C:/System/Settings/ShellLinks/pending.lnk")) {
-        fail_publication = false; return -FS_EIO;
+        fail_publication = false;
+        /* Model the durable source tombstone before destination publish.
+         * The old fault stopped before the source disappeared. */
+        if (lose_pending) { OK(vfs_delete(t, from)); lose_pending = false; }
+        return -FS_EIO;
     }
     return __real_vfs_rename(t, from, to);
 }
@@ -110,6 +114,11 @@ static void malformed(void)
     char text[1024]; size_t n = record(text, "Desktop/Same.lnk", "object", false);
     n += record(text + n, "Desktop/same.lnk", "object", false); put(ROOT "public.lst", text, n);
     CHECK(shell_links_install(&table) == -FS_EINVAL);
+    n = record(text, "Desktop/Hash.lnk", "object", false);
+    put(ROOT "public.lst", text, n - 1); /* no terminating newline */
+    CHECK(shell_links_install(&table) == -FS_EINVAL);
+    text[65] = 0; put(ROOT "public.lst", text, n); /* embedded NUL */
+    CHECK(shell_links_install(&table) == -FS_EINVAL);
     n = record(text, "Desktop/Hash.lnk", "object", false); text[0] = text[0] == '0' ? '1' : '0'; put(ROOT "public.lst", text, n);
     CHECK(shell_links_install(&table) == -FS_ENOENT);
     n = record(text, "Desktop/Hash.lnk", "object", false);
@@ -146,6 +155,56 @@ static void interrupted_publication(void)
     OK(shell_links_install(&table)); CHECK(is("C:/Windows/Desktop/Resume.lnk", "user after error"));
     stop(s, true); reset();
     puts("PASS committed intent resumes after rename EIO/cold mount; checksum fallback and later user collision preserved");
+}
+static void missing_pending(void)
+{
+    for (unsigned group = 0; group < 2; group++) {
+        struct storage *s = start(); OK(storage_enable_write(s, 2));
+        char text[1024]; size_t n = record(text, "Desktop/Resume.lnk", "first", false);
+        put(ROOT "public.lst", text, n); OK(shell_links_install(&table));
+        n = record(text, "Desktop/Resume.lnk", "replacement", group != 0);
+        put(group ? ROOT "private.lst" : ROOT "public.lst", text, n);
+        if (group) put(ROOT "public.lst", "", 0); /* intent must remember the new group */
+        fail_publication = lose_pending = true;
+        CHECK(shell_links_install(&table) == -FS_EIO);
+        CHECK(is("C:/Windows/Desktop/Resume.lnk", 0));
+        CHECK(is("C:/System/Settings/ShellLinks/pending.lnk", 0));
+        stop(s, true); s = start(); OK(storage_enable_write(s, 2));
+        OK(shell_links_install(&table)); CHECK(is("C:/Windows/Desktop/Resume.lnk", "replacement"));
+        /* Another boot is idempotent, and unrelated links still install. */
+        n += record(text + n, "Desktop/Other.lnk", "other", group != 0);
+        put(group ? ROOT "private.lst" : ROOT "public.lst", text, n);
+        stop(s, true); s = start(); OK(storage_enable_write(s, 2));
+        OK(shell_links_install(&table)); CHECK(is("C:/Windows/Desktop/Other.lnk", "other"));
+        stop(s, true); reset();
+    }
+    puts("PASS missing rename source reconstructed from verified staged object across cold mounts, including public/private group change");
+}
+static void directory_collisions(void)
+{
+    struct storage *s = start(); OK(storage_enable_write(s, 2));
+    put("C:/Windows/Desktop/Directory.lnk/keep", "user", 4);
+    char text[2048]; size_t n = record(text, "Desktop/Directory.lnk", "builder", false);
+    n += record(text + n, "Desktop/Owned.lnk", "owned", false);
+    n += record(text + n, "Desktop/Other.lnk", "other", false);
+    put(ROOT "public.lst", text, n); OK(shell_links_install(&table));
+    CHECK(is("C:/Windows/Desktop/Directory.lnk/keep", "user"));
+    CHECK(is("C:/Windows/Desktop/Other.lnk", "other"));
+    OK(vfs_delete(&table, "C:/Windows/Desktop/Owned.lnk"));
+    OK(vfs_mkdir(&table, "C:/Windows/Desktop/Owned.lnk", 0));
+    stop(s, true); s = start(); OK(storage_enable_write(s, 2));
+    OK(shell_links_install(&table));
+    struct fat_entry e; OK(vfs_stat(&table, "C:/Windows/Desktop/Owned.lnk", &e)); CHECK(e.attr & FAT_ATTR_DIR);
+    /* Removing a blocked directory does not grant ownership on next boot. */
+    OK(vfs_delete(&table, "C:/Windows/Desktop/Directory.lnk/keep"));
+    OK(vfs_rmdir(&table, "C:/Windows/Desktop/Directory.lnk"));
+    n = record(text, "Desktop/Directory.lnk", "new-builder", false);
+    n += record(text + n, "Desktop/New.lnk", "new", false);
+    put(ROOT "public.lst", text, n); OK(shell_links_install(&table));
+    CHECK(is("C:/Windows/Desktop/Directory.lnk", 0)); CHECK(is("C:/Windows/Desktop/New.lnk", "new"));
+    OK(vfs_stat(&table, "C:/Windows/Desktop/Owned.lnk", &e)); CHECK(e.attr & FAT_ATTR_DIR);
+    stop(s, true); reset();
+    puts("PASS directory collisions stay blocked/user-owned across reboot, catalogue change and removal; unrelated links reconcile");
 }
 /* Same signature stub as the existing FAT update harness; the separate
  * signed-package suite exercises the real BearSSL verifier. */
@@ -208,9 +267,15 @@ static void ota_rollback(void)
 }
 int main(int argc, char **argv)
 {
-    CHECK(argc == 4);
+    CHECK(argc == 4 || argc == 5);
     for (unsigned i = 0; i < 3; i++) OK(fake_open(&media[i], argv[i + 1]));
-    baseline(); lifecycle(); malformed(); interrupted_publication(); ota_rollback();
+    baseline();
+    if (argc == 5) {
+        if (!strcmp(argv[4], "missing-pending")) missing_pending();
+        else { CHECK(!strcmp(argv[4], "directory")); directory_collisions(); }
+    } else {
+        lifecycle(); malformed(); interrupted_publication(); missing_pending(); directory_collisions(); ota_rollback();
+    }
     for (unsigned i = 0; i < 3; i++) fake_close(&media[i]);
     printf("shell_links: %u checks PASS (fresh/absent, deleted, renamed, modified, upgraded, retired, restored, private, Unicode, invalid paths/state)\n", checks);
     return 0;

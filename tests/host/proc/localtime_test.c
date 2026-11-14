@@ -175,12 +175,29 @@ static void test_default_migration(void)
         timezone_reset(); file_clock_start(42, true);
         CHECK(!store_writes && !strcmp(store, saved[i]));
     }
-    /* Failed persistence retains the old interpretation and the RTC. */
-    store_n = 0; store_writes = 0; store_error = -EIO;
-    timezone_reset(); int64_t wall = rtc_get(); unsigned w = rtc_writes(); file_clock_start(42, true);
-    CHECK(now() == wall && !store_writes && rtc_writes() == w && strstr(klog_text, "result=deferred"));
+    /* Fresh read-only Setup media retains the fallback interpretation but
+     * reports that its RTC convention is unset, unlike explicit RTC UTC. */
+    int64_t wall = rtc_get(); unsigned w = rtc_writes();
+    const int errors[] = {-EIO, -EROFS};
+    for (unsigned i = 0; i < sizeof(errors)/sizeof(*errors); i++) {
+        store_n = 0; store_writes = 0; store_error = errors[i];
+        timezone_reset(); file_clock_start(42, true);
+        CHECK(now() == wall && !store_writes && rtc_writes() == w && strstr(klog_text, "result=deferred"));
+        CHECK(!op(CIUKI_TIME_GET, &q) && (q.flags & CIUKI_TIME_RTC_UNSET));
+        CHECK(!(q.flags & CIUKI_TIME_RTC_LOCAL) && q.local_seconds == wall);
+    }
     store_error = 0; timezone_reset(); file_clock_start(42, true);
     CHECK(now() == wall - 3600 && store_writes == 1);
+    CHECK(!op(CIUKI_TIME_GET, &q) && !(q.flags & CIUKI_TIME_RTC_UNSET));
+    configure("Etc/UTC", "UTC0", 0, 0);
+    timezone_reset(); file_clock_start(42, true);
+    CHECK(!op(CIUKI_TIME_GET, &q) && !(q.flags & (CIUKI_TIME_RTC_LOCAL | CIUKI_TIME_RTC_UNSET)));
+    store_n = 0; store_error = -EROFS; timezone_reset(); file_clock_start(42, true);
+    store_error = 0; time_test_authority(true);
+    q = (struct ciuki_time_zone){.flags = CIUKI_TIME_AUTO_DST};
+    strcpy(q.zone, "Etc/UTC"); strcpy(q.rule, "UTC0");
+    CHECK(!op(CIUKI_TIME_SET_ZONE, &q) && !(q.flags & CIUKI_TIME_RTC_UNSET));
+    time_test_authority(false);
     /* A bad RTC cannot persist a bias derived from the build epoch. */
     store_n = 0; store_writes = 0; timezone_reset(); file_clock_start(42, false);
     CHECK(!store_writes);

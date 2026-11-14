@@ -175,7 +175,7 @@ static int rtc_offset(void *c,int32_t *seconds)
 {
     (void)c; struct ciuki_time_zone q;
     if (ciuki_time_zone(&q,CIUKI_TIME_GET)) return -errno;
-    if (!(q.flags&CIUKI_TIME_RTC_LOCAL)) return -ENOTSUP;
+    if (!(q.flags&(CIUKI_TIME_RTC_LOCAL|CIUKI_TIME_RTC_UNSET))) return -ENOTSUP;
     *seconds=(int32_t)(q.local_seconds-q.utc_seconds); return 0;
 }
 static void idle(void *c,uint64_t ns){(void)c;struct timespec t={.tv_sec=(time_t)(ns/1000000000ull),.tv_nsec=(long)(ns%1000000000ull)};nanosleep(&t,NULL);}
