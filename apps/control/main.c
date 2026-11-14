@@ -14,6 +14,7 @@
 #include "programs.h"
 #include "decoder.h"
 #include "job.h"
+#include "display_status.h"
 #include "fonts_service.h"
 #include "printing.h"
 #include <ciuki/runtime.h>
@@ -61,6 +62,7 @@
 
 enum { CP_SETTINGS_NONE, CP_SETTINGS_APPLET, CP_SETTINGS_REMOVAL };
 struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generation() shown */ struct users_worker users_worker; char settings_temp[160]; struct cp_network_worker network_worker; struct cp_app app; struct du_ui ui; struct du_window window; struct cfg_writer writer;
+    struct cp_display_status display_status;
     struct cp_job mm_job;
     char mm_path[260];
     struct cp_mm_view mm_result;
@@ -785,6 +787,29 @@ static int refresh_query(void *ctx,struct ciuki_display_refresh *q) { (void)ctx;
 static int refresh_request_query(void *ctx,struct ciuki_display_refresh *q) { (void)ctx; return ciuki_display_refresh_request(q); }
 static int display_query(void *ctx, struct ciuki_display_info *info)
 { (void)ctx; return ciuki_display_query(info); }
+/* Same personality-neutral copied query used by native libGL. It allocates
+ * no GL context and submits no rendering; the existing kernel service owns
+ * any deferred preparation and qualification. */
+static int render3d_exchange(void *ctx,const struct cp_display_status_key *key,struct ciuki_r3d_caps *caps)
+{
+    (void)ctx;
+#ifdef __i386__
+    struct ciuki_w32_render3d_args q={.header={1,sizeof(q),W32_RENDER3D,0},
+        .action=CIUKI_R3D_QUERY,.width=key->width,.height=key->height,.kind=CIUKI_R3D_D16,
+        .format=key->bpp==16 ? CIUKI_R3D_RGB565 : CIUKI_R3D_ARGB8888,
+        .address=(uint32_t)(uintptr_t)caps,.bytes=sizeof(*caps)};
+    int e=(int32_t)ciuki_syscall(CIUKI_SYS_W32,(uint32_t)(uintptr_t)&q,sizeof(q),0,0,0,0);
+    return e<0 ? e : q.error ? -(int)q.error : q.result ? 0 : -EIO;
+#else
+    (void)key;(void)caps;return -ENOSYS;
+#endif
+}
+static int render3d_query(void *ctx,unsigned width,unsigned height,unsigned bpp,struct ciuki_r3d_caps *caps)
+{
+    struct cp_main *m=ctx;
+    struct cp_display_status_key key={width,height,bpp,m->generic_engine.generation};
+    return cp_display_status_read(&m->display_status,key,caps,du_now(),render3d_exchange,m,notify_completion,m);
+}
 static int generic_engine_query(void *ctx,struct ciuki_display_engine_info *info)
 {
     struct cp_main *m=ctx;
@@ -1178,6 +1203,7 @@ static void idle(void *arg)
     struct cp_main *m=arg;
     cp_panel_print_poll(m->printing, &m->ui);
     settings_poll(m);
+    if (cp_display_status_poll(&m->display_status,du_now())) cp_engine_refresh(&m->app);
     if (m->app.page==CP_DISPLAY || m->app.page==CP_SYSTEM || m->app.page==CP_DEVICES || m->app.page==CP_DRIVERS) m->assets_requested=1;
     if (m->window.configured && m->ui.frame_count) { registration_poll(m); removal_poll(m); programs_poll(m); }
     unsigned icons=du_file_icons_generation();   /* fx-exeicons: program icons the worker published */
@@ -1748,7 +1774,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->np_begin=network_admin_start;h->np_poll=network_admin_result;
     h->dun_begin=dialup_start;h->dun_poll=dialup_result;h->notify=control_notify;
     h->cert_begin=certificate_start;h->cert_poll=certificate_result;
-    h->engine=engine_query; h->engine_info=generic_engine_query; h->accel_retry=accel_retry;
+    h->engine=engine_query; h->engine_info=generic_engine_query; h->render3d_info=render3d_query; h->accel_retry=accel_retry;
     h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->power_events=read_power_events; h->power_capabilities=power_capabilities; h->log_read=log_read;
     h->open_applet=open_applet; h->open_telephony=open_telephony; h->disk_management=disk_management; h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->log_read=log_read;
     h->autoplay_list=autoplay_list; h->autoplay_forget=autoplay_forget;
@@ -1807,6 +1833,7 @@ static void control_destroy(struct cp_main *m)
     cp_job_finish(&m->game_job);
     cp_job_finish(&m->setup_job);
     codec_stop(m);
+    cp_job_finish(&m->display_status.job);
     cp_job_finish(&m->mm_job);
     cp_job_finish(&m->np_job);cp_provider_wipe(&m->np_request,sizeof(m->np_request));
     cp_job_finish(&m->dun_job);cp_provider_wipe(&m->dun_request,sizeof(m->dun_request));

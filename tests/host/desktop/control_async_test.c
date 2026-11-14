@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <poll.h>
 void cp_channel_host_cleanup(void);
+void cp_test_display_status(void);
 static int real_begin(void *c, const struct cp_preview_req *r) { (void)c; return cp_decoder_begin(r); }
 static int real_take(void *c, struct cp_preview_done *r) { (void)c; return cp_decoder_poll(r); }
 static void real_cancel(void *c) { (void)c; cp_decoder_cancel(); }
@@ -79,6 +80,7 @@ static void settle(unsigned ticks)
 }
 int main(int argc, char **argv)
 {
+    cp_test_display_status();
     assert(argc == 3);
     static const struct { int engine, async, fails; unsigned slow; } cases[] = {
         {0, 1, 0, 0}, {1, 1, 0, 5}, {1, 1, 0, 40}, {0, 1, 1, 3}};

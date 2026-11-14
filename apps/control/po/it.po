@@ -556,7 +556,7 @@ msgstr "Scegliere una combinazione a contrasto elevato:"
 msgid "Scheme"
 msgstr "Combinazione"
 
-#: apps/control/access.inc apps/control/app.c
+#: apps/control/access.inc
 msgid "Colours"
 msgstr "Colori"
 
@@ -1592,6 +1592,34 @@ msgid "Enter a valid page URL and rectangle (width 300..1024, height 200..768)."
 msgstr "Immettere un URL di pagina e un rettangolo validi (larghezza 300..1024, altezza 200..768)."
 
 #: apps/control/app.c
+msgid "Reopen windows after applying the new font size."
+msgstr "Riaprire le finestre dopo aver applicato la nuova dimensione dei caratteri."
+
+#: apps/control/app.c
+msgid "Only administrators can retry acceleration."
+msgstr "Solo gli amministratori possono ritentare l'accelerazione."
+
+#: apps/control/app.c
+msgid "Could not re-arm acceleration; the marker was retained."
+msgstr "Impossibile riattivare l'accelerazione; l'indicatore è stato mantenuto."
+
+#: apps/control/app.c
+msgid "Acceleration will be retried after you restart CiukiOS."
+msgstr "L'accelerazione verrà ritentata dopo il riavvio di CiukiOS."
+
+#: apps/control/app.c
+msgid "Basic"
+msgstr "Di base"
+
+#: apps/control/app.c
+msgid "Most"
+msgstr "Quasi completa"
+
+#: apps/control/app.c
+msgid "Full"
+msgstr "Completa"
+
+#: apps/control/app.c
 #, c-format
 msgid "Custom font size: %u dpi"
 msgstr "Dimensione caratteri personalizzata: %u dpi"
@@ -1617,6 +1645,18 @@ msgid "The font settings could not be saved."
 msgstr "Impossibile salvare le impostazioni dei caratteri."
 
 #: apps/control/app.c
+msgid "Adapter"
+msgstr "Scheda"
+
+#: apps/control/app.c
+msgid "Monitor"
+msgstr "Schermo"
+
+#: apps/control/app.c
+msgid "Performance"
+msgstr "Prestazioni"
+
+#: apps/control/app.c
 msgid "Advanced Display Properties"
 msgstr "Proprietà avanzate dello schermo"
 
@@ -1633,16 +1673,8 @@ msgid "Large Fonts (120 dpi)"
 msgstr "Caratteri grandi (120 dpi)"
 
 #: apps/control/app.c
-msgid "Reopen windows after applying the new font size."
-msgstr "Riaprire le finestre dopo aver applicato la nuova dimensione dei caratteri."
-
-#: apps/control/app.c
-msgid "Acceleration: None / Basic / Most / Full (restart)"
-msgstr "Accelerazione: Nessuna / Di base / Quasi completa / Completa (riavvio)"
-
-#: apps/control/app.c apps/control/hardware.inc
-msgid "Hardware acceleration"
-msgstr "Accelerazione hardware"
+msgid "Hardware acceleration (changes take effect after restart):"
+msgstr "Accelerazione hardware (effettiva dopo il riavvio):"
 
 #: apps/control/app.c
 msgid "Change adapter driver..."
@@ -1655,6 +1687,105 @@ msgstr "Predefinita della scheda"
 #: apps/control/app.c
 msgid "Refresh rate:"
 msgstr "Frequenza di aggiornamento:"
+
+#: apps/control/app.c apps/control/display.c
+#, c-format
+msgid "Adapter: %s"
+msgstr "Scheda: %s"
+
+#: apps/control/app.c
+#, c-format
+msgid "Chip: %s"
+msgstr "Chip: %s"
+
+#: apps/control/app.c
+#, c-format
+msgid "Video memory: %u KiB"
+msgstr "Memoria video: %u KiB"
+
+#: apps/control/app.c
+#, c-format
+msgid "VBE version: %x.%02x"
+msgstr "Versione VBE: %x.%02x"
+
+#: apps/control/app.c
+#, c-format
+msgid "Driver: %s"
+msgstr "Driver: %s"
+
+#: apps/control/app.c
+#, c-format
+msgid "Manufacturer: %s"
+msgstr "Produttore: %s"
+
+#: apps/control/app.c apps/control/display.c
+msgid "Not reported"
+msgstr "Non disponibile"
+
+#: apps/control/app.c
+msgid "Software version: not reported by the driver"
+msgstr "Versione software: non comunicata dal driver"
+
+#: apps/control/app.c
+msgid "Current files: built into VMM.ELF"
+msgstr "File correnti: integrati in VMM.ELF"
+
+#: apps/control/app.c
+msgid "Detection: Plug and Play (EDID)"
+msgstr "Rilevamento: Plug and Play (EDID)"
+
+#: apps/control/app.c
+msgid "Detection: built-in LCD panel; no EDID"
+msgstr "Rilevamento: pannello LCD integrato; EDID assente"
+
+#: apps/control/app.c
+msgid "Detection: no monitor information available"
+msgstr "Rilevamento: informazioni sul monitor non disponibili"
+
+#: apps/control/app.c
+#, c-format
+msgid "Native size: %u x %u pixels"
+msgstr "Risoluzione nativa: %u x %u pixel"
+
+#: apps/control/app.c
+msgid "Native size: not reported"
+msgstr "Risoluzione nativa: non disponibile"
+
+#: apps/control/app.c
+#, c-format
+msgid "Supported refresh: %u to %u Hz"
+msgstr "Frequenze supportate: da %u a %u Hz"
+
+#: apps/control/app.c
+msgid "Supported refresh: firmware timings"
+msgstr "Frequenze supportate: definite dal firmware"
+
+#: apps/control/app.c
+msgid "Retry after restart"
+msgstr "Riprova dopo il riavvio"
+
+#: apps/control/app.c apps/control/hardware.inc
+msgctxt "acceleration"
+msgid "None"
+msgstr "Nessuna"
+
+#: apps/control/app.c apps/control/hardware.inc
+msgctxt "acceleration"
+msgid "Full"
+msgstr "Completa"
+
+#: apps/control/app.c
+msgid "Reduce acceleration to troubleshoot display problems. Full uses all available hardware features."
+msgstr "Ridurre l'accelerazione per risolvere problemi video. Completa usa tutte le funzioni hardware disponibili."
+
+#: apps/control/app.c
+#, c-format
+msgid "EDID: %s %04x; serial %u; %u/%u"
+msgstr "EDID: %s %04x; serie %u; %u/%u"
+
+#: apps/control/app.c
+msgid "EDID: not available"
+msgstr "EDID: non disponibile"
 
 #: apps/control/app.c
 msgid "Choose a cursor (.cur or .ani)"
@@ -1781,18 +1912,6 @@ msgstr "Apertura di Proprietà di composizione in corso..."
 #: apps/control/app.c
 msgid "Disk Management could not be opened."
 msgstr "Impossibile aprire Gestione disco."
-
-#: apps/control/app.c
-msgid "Only administrators can retry acceleration."
-msgstr "Solo gli amministratori possono ritentare l'accelerazione."
-
-#: apps/control/app.c
-msgid "Could not re-arm acceleration; the marker was retained."
-msgstr "Impossibile riattivare l'accelerazione; l'indicatore è stato mantenuto."
-
-#: apps/control/app.c
-msgid "Acceleration will be retried after you restart CiukiOS."
-msgstr "L'accelerazione verrà ritentata dopo il riavvio di CiukiOS."
 
 #: apps/control/app.c
 msgid "Correct the Web item before changing pages."
@@ -2361,10 +2480,6 @@ msgstr "Registri"
 msgid "Drivers"
 msgstr "Driver"
 
-#: apps/control/app.c
-msgid "Performance"
-msgstr "Prestazioni"
-
 #: apps/control/app.c apps/control/hardware.inc
 msgid "Hardware Profiles"
 msgstr "Profili hardware"
@@ -2868,40 +2983,16 @@ msgid "Configure monitor power saving."
 msgstr "Configurare il risparmio energia del monitor."
 
 #: apps/control/app.c
-msgid "Resolution:"
-msgstr "Risoluzione:"
-
-#: apps/control/app.c
-msgid "Screen area"
-msgstr "Area dello schermo"
-
-#: apps/control/app.c
-msgid "Colour depth:"
+msgid "Colors:"
 msgstr "Colori:"
 
 #: apps/control/app.c
-msgid "Advanced font size:"
-msgstr "Dimensione caratteri avanzata:"
-
-#: apps/control/app.c
-msgid "Small (96 dpi)"
-msgstr "Piccoli (96 dpi)"
-
-#: apps/control/app.c
-msgid "Large (120 dpi)"
-msgstr "Grandi (120 dpi)"
+msgid "Screen area:"
+msgstr "Area dello schermo:"
 
 #: apps/control/app.c
 msgid "Advanced..."
 msgstr "Avanzate..."
-
-#: apps/control/app.c
-msgid "Retry acceleration after restart"
-msgstr "Ritenta l'accelerazione dopo il riavvio"
-
-#: apps/control/app.c
-msgid "Retry re-arms the boot test; a restart is required."
-msgstr "Ritenta riattiva il test di avvio; è necessario un riavvio."
 
 #: apps/control/app.c
 msgid "Installed fonts and preview"
@@ -3703,12 +3794,77 @@ msgid "Current time zone: %s"
 msgstr "Fuso orario corrente: %s"
 
 #: apps/control/datetime.inc
+msgid "Internet Time is unavailable."
+msgstr "Ora Internet non è disponibile."
+
+#: apps/control/datetime.inc
+msgid "Clock correction accepted (slew)."
+msgstr "Correzione graduale dell’ora accettata."
+
+#: apps/control/datetime.inc
+msgid "The clock was synchronized."
+msgstr "L’orologio è stato sincronizzato."
+
+#: apps/control/datetime.inc
+msgid "The server refused synchronization (KoD)."
+msgstr "Il server ha rifiutato la sincronizzazione (KoD)."
+
+#: apps/control/datetime.inc
+msgid "The time server did not respond."
+msgstr "Il server di riferimento ora non ha risposto."
+
+#: apps/control/datetime.inc
+msgid "The time server sent an invalid reply."
+msgstr "Il server di riferimento ora ha inviato una risposta non valida."
+
+#: apps/control/datetime.inc
+msgid "The time server could not be resolved."
+msgstr "Impossibile risolvere il nome del server di riferimento ora."
+
+#: apps/control/datetime.inc
+msgid "The clock or settings could not be saved."
+msgstr "Impossibile salvare l’ora o le impostazioni."
+
+#: apps/control/datetime.inc
+msgid "No synchronization yet."
+msgstr "Nessuna sincronizzazione effettuata."
+
+#: apps/control/datetime.inc
+msgid "Synchronization or settings update in progress..."
+msgstr "Sincronizzazione o aggiornamento impostazioni in corso..."
+
+#: apps/control/datetime.inc
+msgid "Waiting for a network connection."
+msgstr "In attesa di una connessione di rete."
+
+#: apps/control/datetime.inc
+#, c-format
+msgid "Last synchronization (UTC): %04d-%02d-%02d %02d:%02d:%02d"
+msgstr "Ultima sincronizzazione (UTC): %04d-%02d-%02d %02d:%02d:%02d"
+
+#: apps/control/datetime.inc
+msgid "Last synchronization: never"
+msgstr "Ultima sincronizzazione: mai"
+
+#: apps/control/datetime.inc
+msgid "Internet Time settings could not be applied."
+msgstr "Impossibile applicare le impostazioni di Ora Internet."
+
+#: apps/control/datetime.inc
+msgid "Internet Time settings queued."
+msgstr "Impostazioni di Ora Internet in attesa di applicazione."
+
+#: apps/control/datetime.inc
 msgid "Date & Time"
 msgstr "Data/ora"
 
 #: apps/control/datetime.inc
 msgid "Time Zone"
 msgstr "Fuso orario"
+
+#: apps/control/datetime.inc
+msgid "Internet Time"
+msgstr "Ora Internet"
 
 #: apps/control/datetime.inc apps/control/regional.inc
 msgid "Date"
@@ -3757,6 +3913,26 @@ msgstr "&Regola automaticamente l'orologio per l'ora legale"
 #: apps/control/datetime.inc
 msgid "The battery clock keeps local time; CiukiOS moves it at each daylight saving change."
 msgstr "L'orologio a batteria mantiene l'ora locale; CiukiOS lo sposta a ogni cambio dell'ora legale."
+
+#: apps/control/datetime.inc
+msgid "Automatically synchronize with an Internet time server"
+msgstr "Sincronizza automaticamente con un server ora Internet"
+
+#: apps/control/datetime.inc
+msgid "Server"
+msgstr "Server"
+
+#: apps/control/datetime.inc apps/control/network_admin.inc
+msgid "Server:"
+msgstr "Server:"
+
+#: apps/control/datetime.inc
+msgid "Update Now"
+msgstr "Aggiorna ora"
+
+#: apps/control/datetime.inc
+msgid "Automatic synchronization runs weekly when connected."
+msgstr "Sincronizzazione automatica settimanale quando connesso."
 
 #: apps/control/datetime.inc
 msgid "The time zone service is not available: the clock is shown in UTC."
@@ -3828,6 +4004,10 @@ msgstr "Data, ora e fuso orario sono stati applicati."
 #: apps/control/datetime.inc
 msgid "No changes to apply."
 msgstr "Nessuna modifica da applicare."
+
+#: apps/control/datetime.inc
+msgid "Synchronization could not start; check the network and try again later."
+msgstr "Impossibile avviare la sincronizzazione; verifica la rete e riprova più tardi."
 
 #: apps/control/datetime.inc
 msgid "Choose Apply to use this time zone."
@@ -4013,11 +4193,6 @@ msgstr "VBE: %x.%02x   Memoria video: %u KiB"
 
 #: apps/control/display.c
 #, c-format
-msgid "Adapter: %s"
-msgstr "Scheda: %s"
-
-#: apps/control/display.c
-#, c-format
 msgid "PCI: %04x:%04x"
 msgstr "PCI: %04x:%04x"
 
@@ -4042,78 +4217,125 @@ msgid "Display %u x %u, %u-bit colour"
 msgstr "Schermo %u x %u, colori a %u bit"
 
 #: apps/control/display.c
-msgid "Monitor: Plug and Play Monitor (no EDID yet)"
-msgstr "Monitor: Monitor Plug and Play (EDID non ancora letto)"
+msgid "the previous startup test did not finish"
+msgstr "il test di avvio precedente non si è completato"
+
+#: apps/control/display.c
+msgid "disabled in Performance settings"
+msgstr "disattivata nelle impostazioni Prestazioni"
+
+#: apps/control/display.c
+msgid "disabled in this hardware profile"
+msgstr "disattivata in questo profilo hardware"
+
+#: apps/control/display.c
+msgid "CiukiOS is running in Safe Mode"
+msgstr "CiukiOS è in modalità provvisoria"
+
+#: apps/control/display.c
+msgid "disabled at startup"
+msgstr "disattivata all'avvio"
+
+#: apps/control/display.c
+msgid "the startup test has not completed"
+msgstr "il test di avvio non è ancora completato"
+
+#: apps/control/display.c
+msgid "no compatible hardware driver"
+msgstr "nessun driver hardware compatibile"
+
+#: apps/control/display.c
+msgid "this configuration has not passed the hardware test"
+msgstr "la configurazione non ha superato il test hardware"
+
+#: apps/control/display.c
+msgid "the driver stopped after a hardware error"
+msgstr "il driver si è fermato dopo un errore hardware"
+
+#: apps/control/display.c
+msgid "the driver could not enable hardware acceleration"
+msgstr "il driver non ha potuto attivare l'accelerazione hardware"
+
+#: apps/control/display.c
+msgid "Software renderer"
+msgstr "Rendering software"
+
+#: apps/control/display.c
+msgid "2D acceleration: enabled"
+msgstr "Accelerazione 2D: attivata"
 
 #: apps/control/display.c
 #, c-format
-msgid "%s: %s (%s); engine %llu, software %llu"
-msgstr "%s: %s (%s); motore %llu, software %llu"
+msgid "2D acceleration: disabled: %s"
+msgstr "Accelerazione 2D: disattivata: %s"
 
 #: apps/control/display.c
-msgctxt "engine state"
-msgid "quarantined"
-msgstr "in quarantena"
+msgid "2D acceleration: status unavailable"
+msgstr "Accelerazione 2D: stato non disponibile"
 
 #: apps/control/display.c
-msgctxt "engine state"
-msgid "active"
-msgstr "attivo"
+msgid "2D acceleration: disabled after a hardware error"
+msgstr "Accelerazione 2D: disattivata dopo un errore hardware"
 
 #: apps/control/display.c
-msgctxt "engine state"
-msgid "software"
-msgstr "software"
-
-#: apps/control/display.c
-msgid "2D engine: status unavailable"
-msgstr "Motore 2D: stato non disponibile"
+msgid "2D acceleration: disabled: no compatible hardware driver"
+msgstr "Accelerazione 2D: disattivata: nessun driver hardware compatibile"
 
 #: apps/control/display.c
 #, c-format
-msgid "2D engine: %s; capabilities 0x%X"
-msgstr "Motore 2D: %s; funzionalità 0x%X"
+msgid "Display: %s on %s"
+msgstr "Schermo: %s su %s"
 
 #: apps/control/display.c
-msgctxt "engine state"
-msgid "available"
-msgstr "disponibile"
+msgid "3D / OpenGL: hardware status unavailable"
+msgstr "3D / OpenGL: stato hardware non disponibile"
 
 #: apps/control/display.c
-msgctxt "engine state"
-msgid "software rendering"
-msgstr "rendering software"
+msgid "3D / OpenGL: hardware acceleration available"
+msgstr "3D / OpenGL: accelerazione hardware disponibile"
+
+#: apps/control/display.c
+msgid "3D / OpenGL: software rendering; hardware has not passed qualification"
+msgstr "3D / OpenGL: rendering software; hardware non qualificato"
+
+#: apps/control/display.c
+msgid " (native)"
+msgstr " (nativa)"
+
+#: apps/control/display.c
+msgid "Plug and Play Monitor"
+msgstr "Monitor Plug and Play"
 
 #: apps/control/display.c
 #, c-format
-msgid "Monitor: %.24s; EDID / active %u.%03u Hz"
-msgstr "Monitor: %.24s; EDID / attiva %u.%03u Hz"
+msgid "LCD panel %u x %u"
+msgstr "Pannello LCD %u x %u"
+
+#: apps/control/display.c
+msgid "Monitor not detected"
+msgstr "Monitor non rilevato"
 
 #: apps/control/display.c
 #, c-format
-msgid "Monitor: %.31s; refresh: firmware default"
-msgstr "Monitor: %.31s; frequenza: predefinita del firmware"
+msgid "Monitor: %s"
+msgstr "Monitor: %s"
 
 #: apps/control/display.c
 #, c-format
-msgid "Monitor: LCD panel %u x %u; firmware timings"
-msgstr "Monitor: pannello LCD %u x %u; temporizzazioni del firmware"
+msgid "Refresh rate: %u.%03u Hz"
+msgstr "Frequenza: %u.%03u Hz"
 
 #: apps/control/display.c
-msgid "Monitor: not detected; refresh: firmware default"
-msgstr "Monitor: non rilevato; frequenza: predefinita del firmware"
+msgid "Refresh rate: firmware default (not reported)"
+msgstr "Frequenza: predefinita dal firmware (non disponibile)"
 
 #: apps/control/display.c
-msgid "Unavailable."
-msgstr "Non disponibile."
+msgid "The current mode cannot be restored safely."
+msgstr "Impossibile ripristinare la modalità corrente in sicurezza."
 
 #: apps/control/display.c
-msgid "No safe restore."
-msgstr "Ripristino sicuro impossibile."
-
-#: apps/control/display.c
-msgid "15s to confirm."
-msgstr "15 s per confermare."
+msgid "Apply tests the new settings before saving."
+msgstr "Applica prova le nuove impostazioni prima di salvarle."
 
 #: apps/control/display.c
 msgid "The previous mode could not be requested. Try Cancel again."
@@ -5357,14 +5579,8 @@ msgid "Full; Most: software cursor; Basic: safe software blits; None: DIB.\nRest
 msgstr "Completa; Quasi completa: cursore software; Di base: copie software sicure; Nessuna: DIB.\nRiavviare il computer per applicare l'impostazione."
 
 #: apps/control/hardware.inc
-msgctxt "acceleration"
-msgid "None"
-msgstr "Nessuna"
-
-#: apps/control/hardware.inc
-msgctxt "acceleration"
-msgid "Full"
-msgstr "Completa"
+msgid "Hardware acceleration"
+msgstr "Accelerazione hardware"
 
 #: apps/control/hardware.inc
 msgid "Restart required. Manual settings use the selected fixed FAT drive.\nDisabling virtual memory reduces available program memory."
@@ -6964,10 +7180,6 @@ msgstr "Client per reti Microsoft rimosso. Fare clic su Applica per salvare."
 msgid "Microsoft Network password (remote account)"
 msgstr "Password di Rete Microsoft (account remoto)"
 
-#: apps/control/network_admin.inc
-msgid "Server:"
-msgstr "Server:"
-
 #: apps/control/network_admin.inc apps/control/provider.inc
 msgid "Current password:"
 msgstr "Password attuale:"
@@ -7959,88 +8171,3 @@ msgstr "Elimina utente"
 #: apps/control/users.inc
 msgid "Remove this user from the logon list?\nThe profile's files will be kept."
 msgstr "Rimuovere l'utente dall'elenco di accesso?\nI file del profilo verranno conservati."
-
-#: apps/control/datetime.inc
-msgid "Internet Time"
-msgstr "Ora Internet"
-
-#: apps/control/datetime.inc
-msgid "Internet Time is unavailable."
-msgstr "Ora Internet non è disponibile."
-
-#: apps/control/datetime.inc
-msgid "Clock correction accepted (slew)."
-msgstr "Correzione graduale dell’ora accettata."
-
-#: apps/control/datetime.inc
-msgid "The clock was synchronized."
-msgstr "L’orologio è stato sincronizzato."
-
-#: apps/control/datetime.inc
-msgid "The server refused synchronization (KoD)."
-msgstr "Il server ha rifiutato la sincronizzazione (KoD)."
-
-#: apps/control/datetime.inc
-msgid "The time server did not respond."
-msgstr "Il server di riferimento ora non ha risposto."
-
-#: apps/control/datetime.inc
-msgid "The time server sent an invalid reply."
-msgstr "Il server di riferimento ora ha inviato una risposta non valida."
-
-#: apps/control/datetime.inc
-msgid "The time server could not be resolved."
-msgstr "Impossibile risolvere il nome del server di riferimento ora."
-
-#: apps/control/datetime.inc
-msgid "The clock or settings could not be saved."
-msgstr "Impossibile salvare l’ora o le impostazioni."
-
-#: apps/control/datetime.inc
-msgid "No synchronization yet."
-msgstr "Nessuna sincronizzazione effettuata."
-
-#: apps/control/datetime.inc
-msgid "Synchronization or settings update in progress..."
-msgstr "Sincronizzazione o aggiornamento impostazioni in corso..."
-
-#: apps/control/datetime.inc
-msgid "Waiting for a network connection."
-msgstr "In attesa di una connessione di rete."
-
-#: apps/control/datetime.inc
-#, c-format
-msgid "Last synchronization (UTC): %04d-%02d-%02d %02d:%02d:%02d"
-msgstr "Ultima sincronizzazione (UTC): %04d-%02d-%02d %02d:%02d:%02d"
-
-#: apps/control/datetime.inc
-msgid "Last synchronization: never"
-msgstr "Ultima sincronizzazione: mai"
-
-#: apps/control/datetime.inc
-msgid "Internet Time settings could not be applied."
-msgstr "Impossibile applicare le impostazioni di Ora Internet."
-
-#: apps/control/datetime.inc
-msgid "Internet Time settings queued."
-msgstr "Impostazioni di Ora Internet in attesa di applicazione."
-
-#: apps/control/datetime.inc
-msgid "Automatically synchronize with an Internet time server"
-msgstr "Sincronizza automaticamente con un server ora Internet"
-
-#: apps/control/datetime.inc
-msgid "Server"
-msgstr "Server"
-
-#: apps/control/datetime.inc
-msgid "Update Now"
-msgstr "Aggiorna ora"
-
-#: apps/control/datetime.inc
-msgid "Automatic synchronization runs weekly when connected."
-msgstr "Sincronizzazione automatica settimanale quando connesso."
-
-#: apps/control/datetime.inc
-msgid "Synchronization could not start; check the network and try again later."
-msgstr "Impossibile avviare la sincronizzazione; verifica la rete e riprova più tardi."

@@ -554,7 +554,20 @@ static void paint(struct du_ui *u, void *user)
     certificates_paint(a);
     dun_paint(a);
     np_paint(a);
-    if (a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SAVER) saver_monitor(a,c);
+    if (a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SETTINGS) {
+        /* A monitor preview, like the Settings sheet in Windows 98. */
+        int width=160,height=112;
+        if(a->display.width && a->display.height) {
+            height=width*(int)a->display.height/(int)a->display.width;
+            if(height>112) {height=112;width=height*(int)a->display.width/(int)a->display.height;}
+        }
+        int x=(c->width-width)/2,y=44;
+        du_raised(c,(struct du_rect){x-8,y-8,width+16,height+16},0,0);
+        put(c,x,y,width,height,chosen(a)->desktop);
+        du_edge(c,(struct du_rect){x-2,y-2,width+4,height+4},DU_SUNKEN);
+        put(c,c->width/2-16,y+height+8,32,8,DU_SHADOW);
+        du_raised(c,(struct du_rect){c->width/2-32,y+height+16,64,6},0,0);
+    } else if (a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SAVER) saver_monitor(a,c);
     else if (a->page == CP_DISPLAY && a->display_tab == CP_BACKGROUND) {
         if (!a->preview_valid) {
             /* An image wallpaper not decoded yet: paint the desktop colour now and
@@ -1155,9 +1168,38 @@ static void advanced_snapshot(struct cp_app *a)
     a->advanced_refresh=a->cfg.display_refresh;
     a->advanced_dirty=a->display_dirty; a->advanced_colour=a->cfg.desktop_color;
 }
+static void advanced_page(struct cp_app *a, unsigned page)
+{
+    struct du_dialog *d=&a->ui->dialog;
+    d->items[3].active=page;
+    for (unsigned i=4;i<d->count;i++) {
+        int owner=i<=8 ? 0 : i==9 ? -1 : i==10 || i==11 || (i>=31 && i<=34) ? 3 :
+            i==13 || i==14 || i==35 || (i>=25 && i<=29) ? 2 : 1;
+        d->items[i].hidden=owner>=0 && (unsigned)owner!=page;
+    }
+    if (d->focus>=4 && (unsigned)d->focus<d->count && d->items[d->focus].hidden) d->focus=3;
+    if (!strcmp(d->items[9].text,_("Reopen windows after applying the new font size.")) || !d->items[9].text[0])
+        du_set_text(&d->items[9],page==0 ? _("Reopen windows after applying the new font size.") : "");
+    a->ui->dirty=1;
+}
 static void advanced_change(struct du_ui *u,const struct du_event *e,void *ctx)
 {
     struct cp_app *a=ctx; struct du_event changed=*e;
+    if (e->id==u->dialog.items[3].id && e->type==DU_EV_SELECT && e->index>=0 && e->index<4) {
+        advanced_page(a,(unsigned)e->index); return;
+    }
+    if (e->id==976 && e->type==DU_EV_ACTIVATE && a->host.accel_retry) {
+        int r=a->host.accel_retry(a->host.ctx);
+        du_set_text(&u->dialog.items[9],r==-EPERM ? _("Only administrators can retry acceleration.") :
+            r ? _("Could not re-arm acceleration; the marker was retained.") :
+                _("Acceleration will be retried after you restart CiukiOS."));
+        u->dirty=1; return;
+    }
+    if(e->id==4154 && e->type==DU_EV_CHANGE) {
+        static const char *const levels[]={N_("None"),N_("Basic"),N_("Most"),N_("Full")};
+        if (e->index>=0 && e->index<4) du_set_text(&u->dialog.items[33],_(levels[e->index]));
+        return;
+    }
     if(e->id==4155 && e->type==DU_EV_ACTIVATE) {
         du_dialog_close(u);cp_open(a,CP_DEVICES);
         a->collapsed &= ~(1u | (2u << CIUKI_DEVICE_DISPLAY));a->selected_device_id=0;
@@ -1215,28 +1257,33 @@ static int advanced_accept(struct du_ui *u,int button,void *ctx)
 }
 static void advanced_open(struct cp_app *a)
 {
-    static struct du_item pages[1];   /* the sheet keeps the pointer */
-    pages[0].text[0]=_("General");
+    static struct du_item pages[4]; /* labels remain live until the sheet closes */
+    const char *const names[]={_("General"),_("Adapter"),_("Monitor"),_("Performance")};
+    for (unsigned i=0;i<4;i++) pages[i].text[0]=names[i];
     advanced_snapshot(a);
+    cp_engine_refresh(a);
     if (!a->perf_ready) {
         a->perf_settings=system_perf_default(); a->perf_ready=1;
         if (a->host.perf_load) (void)a->host.perf_load(a->host.ctx,&a->perf_settings);
     }
-    du_property_sheet(a->ui,4134,_("Advanced Display Properties"),500,420,pages,1);
+    int line=desk_font_line(desk_theme->font_ui), row=line+6;
+    if (row<22) row=22;
+    du_property_sheet(a->ui,4134,_("Advanced Display Properties"),520,420,pages,4);
     a->ui->dialog.changed=advanced_change; a->ui->dialog.accept=advanced_accept;
     a->ui->dialog.accept_ctx=a; a->ui->dialog.sheet_ctx=a;
-    du_property_control(a->ui,4,DU_LABEL,4150,(struct du_rect){24,42,440,20},_("Font size:"));
-    du_property_control(a->ui,5,DU_BUTTON,A_SMALL,(struct du_rect){24,70,204,26},_("Small Fonts (96 dpi)"));
-    du_property_control(a->ui,6,DU_BUTTON,A_LARGE,(struct du_rect){244,70,224,26},_("Large Fonts (120 dpi)"));
-    struct du_widget *w=du_property_control(a->ui,7,DU_TRACKBAR,A_DPI,(struct du_rect){24,106,444,30},"");
+    du_property_control(a->ui,4,DU_LABEL,4150,(struct du_rect){24,42,472,row},_("Font size:"));
+    int small=du_label_width(_("Small Fonts (96 dpi)"))+24;
+    du_property_control(a->ui,5,DU_BUTTON,A_SMALL,(struct du_rect){24,72,small,26},_("Small Fonts (96 dpi)"));
+    du_property_control(a->ui,6,DU_BUTTON,A_LARGE,(struct du_rect){40+small,72,456-small,26},_("Large Fonts (120 dpi)"));
+    struct du_widget *w=du_property_control(a->ui,7,DU_TRACKBAR,A_DPI,(struct du_rect){24,112,472,30},"");
     du_trackbar_set(w,0,192,a->cfg.appearance.dpi-48,1,24,24);
-    char label[64]; snprintf(label,sizeof(label),_("Custom font size: %u dpi"),a->cfg.appearance.dpi);
-    du_property_control(a->ui,8,DU_LABEL,4151,(struct du_rect){24,142,444,20},label);
-    du_property_control(a->ui,9,DU_LABEL,4152,(struct du_rect){24,170,444,20},_("Reopen windows after applying the new font size."));
-    du_property_control(a->ui,10,DU_LABEL,4153,(struct du_rect){24,202,444,20},_("Acceleration: None / Basic / Most / Full (restart)"));
-    w=du_property_control(a->ui,11,DU_TRACKBAR,4154,(struct du_rect){24,232,444,30},_("Hardware acceleration"));
+    char label[160]; snprintf(label,sizeof(label),_("Custom font size: %u dpi"),a->cfg.appearance.dpi);
+    du_property_control(a->ui,8,DU_LABEL,4151,(struct du_rect){24,150,472,row},label);
+    du_property_control(a->ui,9,DU_LABEL,4152,(struct du_rect){24,316,472,2*(line+1)},_("Reopen windows after applying the new font size."));
+    du_property_control(a->ui,10,DU_LABEL,4153,(struct du_rect){24,42,472,2*(line+1)},_("Hardware acceleration (changes take effect after restart):"));
+    w=du_property_control(a->ui,11,DU_TRACKBAR,4154,(struct du_rect){24,94,472,30},"");
     du_trackbar_set(w,0,3,(int)system_graphics_position(a->perf_settings.graphics),1,1,1); w->disabled=!a->host.perf_save;
-    du_property_control(a->ui,12,DU_BUTTON,4155,(struct du_rect){24,274,240,24},_("Change adapter driver..."));
+    du_property_control(a->ui,12,DU_BUTTON,4155,(struct du_rect){24,288,216,26},_("Change adapter driver..."));
     a->rate_count=1;a->rate_values[0]=0;strcpy(a->rate_labels[0],_("Adapter default"));
     struct ciuki_display_refresh rates={.version=CIUKI_MONITOR_VERSION,.size=sizeof(rates),.mode_id=cp_display_selected_mode(a)};
     if(rates.mode_id && a->host.refresh_rates && !a->host.refresh_rates(a->host.ctx,&rates) &&
@@ -1246,10 +1293,49 @@ static void advanced_open(struct cp_app *a)
             unsigned n=a->rate_count++;a->rate_values[n]=rates.rates_millihz[i];
             snprintf(a->rate_labels[n],32,"%u.%03u Hz",a->rate_values[n]/1000,a->rate_values[n]%1000);
         }
-    du_property_control(a->ui,13,DU_LABEL,4156,(struct du_rect){24,310,200,20},_("Refresh rate:"));
-    w=du_property_control(a->ui,14,DU_COMBO,4157,(struct du_rect){224,306,244,26},"");
+    du_property_control(a->ui,13,DU_LABEL,4156,(struct du_rect){24,220,472,row},_("Refresh rate:"));
+    w=du_property_control(a->ui,14,DU_COMBO,4157,(struct du_rect){24,248,280,26},"");
     for(unsigned i=0;i<a->rate_count;i++) {a->rate_items[i]=(struct du_item){0};a->rate_items[i].text[0]=a->rate_labels[i];if(a->rate_values[i]==a->cfg.display_refresh)w->value=(int)i;}
     w->items=a->rate_items;w->count=a->rate_count;w->disabled=a->rate_count<2;
+    const char *const formats[]={_("Adapter: %s"),_("Chip: %s"),_("Video memory: %u KiB"),_("VBE version: %x.%02x"),_("Driver: %s")};
+    for (unsigned i=0;i<5;i++) {
+        if(i==2) snprintf(label,sizeof(label),formats[i],a->display.vram_bytes/1024);
+        else if(i==3) snprintf(label,sizeof(label),formats[i],a->display.vbe_version>>8,a->display.vbe_version&255);
+        else snprintf(label,sizeof(label),formats[i],i==0 ? a->adapter_name : i==1 ? a->chip_name : a->driver_name);
+        du_property_control(a->ui,15+i,DU_LABEL,4160+(int)i,(struct du_rect){24,42+(int)i*row,472,row},label);
+    }
+    snprintf(label,sizeof(label),_("Manufacturer: %s"),a->display.vendor[0] ? a->display.vendor : _("Not reported"));
+    du_property_control(a->ui,20,DU_LABEL,4165,(struct du_rect){24,42+5*row,472,row},label);
+    du_property_control(a->ui,21,DU_LABEL,4166,(struct du_rect){24,42+6*row,472,row},_("Software version: not reported by the driver"));
+    du_property_control(a->ui,22,DU_LABEL,4167,(struct du_rect){24,42+7*row,472,row},_("Current files: built into VMM.ELF"));
+    du_property_control(a->ui,23,DU_LABEL,4168,(struct du_rect){24,42+8*row,472,2*(line+1)},a->engine_line);
+    du_property_control(a->ui,24,DU_LABEL,4169,(struct du_rect){24,48+8*row+2*line,472,2*(line+1)},a->render3d_line);
+    du_property_control(a->ui,25,DU_LABEL,4170,(struct du_rect){24,42,472,2*(line+1)},a->monitor_line);
+    const struct ciuki_monitor_info *m=&a->host.monitor_info;
+    const char *source=m->flags&CIUKI_MONITOR_EDID_VALID ? _("Detection: Plug and Play (EDID)") :
+        m->flags&CIUKI_MONITOR_PANEL ? _("Detection: built-in LCD panel; no EDID") : _("Detection: no monitor information available");
+    du_property_control(a->ui,26,DU_LABEL,4171,(struct du_rect){24,82,472,row},source);
+    if(m->native_width && m->native_height) snprintf(label,sizeof(label),_("Native size: %u x %u pixels"),m->native_width,m->native_height);
+    else snprintf(label,sizeof(label),_("Native size: not reported"));
+    du_property_control(a->ui,27,DU_LABEL,4172,(struct du_rect){24,82+row,472,row},label);
+    if(m->minimum_hz && m->maximum_hz) snprintf(label,sizeof(label),_("Supported refresh: %u to %u Hz"),m->minimum_hz,m->maximum_hz);
+    else snprintf(label,sizeof(label),_("Supported refresh: firmware timings"));
+    du_property_control(a->ui,28,DU_LABEL,4173,(struct du_rect){24,82+2*row,472,row},label);
+    du_property_control(a->ui,29,DU_LABEL,4174,(struct du_rect){24,82+3*row,472,2*(line+1)},a->refresh_line);
+    w=du_property_control(a->ui,30,DU_BUTTON,976,(struct du_rect){256,288,240,26},_("Retry after restart"));
+    w->disabled=!a->retry_available;
+    du_property_control(a->ui,31,DU_LABEL,4176,(struct du_rect){24,132,180,row},C_("acceleration","None"));
+    int full=du_text_width(C_("acceleration","Full"));
+    du_property_control(a->ui,32,DU_LABEL,4177,(struct du_rect){496-full,132,full,row},C_("acceleration","Full"));
+    static const char *const levels[]={N_("None"),N_("Basic"),N_("Most"),N_("Full")};
+    du_property_control(a->ui,33,DU_LABEL,4178,(struct du_rect){24,172,472,row},_(levels[system_graphics_position(a->perf_settings.graphics)]));
+    du_property_control(a->ui,34,DU_LABEL,4179,(struct du_rect){24,210,472,3*line},_("Reduce acceleration to troubleshoot display problems. Full uses all available hardware features."));
+    if (m->flags&CIUKI_MONITOR_EDID_VALID)
+        snprintf(label,sizeof(label),_("EDID: %s %04x; serial %u; %u/%u"),m->manufacturer,m->product,m->serial,m->manufacture_week,m->manufacture_year);
+    else snprintf(label,sizeof(label),_("EDID: not available"));
+    du_property_control(a->ui,35,DU_LABEL,4180,(struct du_rect){24,82+3*row+2*line+4,472,2*(line+1)},label);
+    advanced_page(a,0);
+
 }
 static void event(struct du_ui *u, const struct du_event *e, void *user)
 {
@@ -2639,28 +2725,22 @@ static void build(struct cp_app *a)
             add(a,DU_BUTTON,CP_SAVER_POWER,400,330,104,24,_("Settings..."))->disabled=!a->host.open_applet;
             if (choice>1) du_timer_start(u,CP_T_SAVER,100000000ull,1);
         } else {
-            add(a,DU_LABEL,CP_AREA_LABEL,24,44,232,16,_("Resolution:"));
-            w=add(a,DU_LISTVIEW,CP_AREA,24,64,232,100,""); w->items=a->area_items; list_style(w,_("Screen area"));
-            add(a,DU_LABEL,CP_DEPTH_LABEL,272,44,248,16,_("Colour depth:"));
-            w=add(a,DU_LISTVIEW,CP_DEPTH,272,64,CP_WIDTH-296,100,""); w->items=a->depth_items; list_style(w,_("Colours")); w->anchors=DU_ANCHOR_GROW_X;
-            add(a,DU_LABEL,CP_MODE_NOTE,24,174,400,16,"");
-            add(a,DU_LABEL,972,24,202,CP_WIDTH-48,16,a->adapter_lines[4]);
-            add(a,DU_LABEL,973,24,228,CP_WIDTH-48,16,a->adapter_lines[2]);
-            add(a,DU_LABEL,974,24,254,CP_WIDTH-48,16,a->monitor_line);
-            add(a,DU_LABEL,975,24,280,232,18,_("Advanced font size:"));
-            add(a,DU_BUTTON,A_SMALL,24,306,112,24,_("Small (96 dpi)"));
-            add(a,DU_BUTTON,A_LARGE,142,306,112,24,_("Large (120 dpi)"));
-            char dpi[64]; snprintf(dpi,sizeof(dpi),_("Custom: %u dpi"),a->cfg.appearance.dpi);
-            add(a,DU_LABEL,4198,272,286,240,18,dpi);
-            w=slider(a,A_DPI,272,308,240,192,0); w->value=a->cfg.appearance.dpi-48;
-            add(a,DU_BUTTON,CP_REFRESH,24,342,88,24,_("Refresh"));
-            add(a,DU_BUTTON,4133,400,342,112,24,_("Advanced..."));
-            if(a->host.accel_retry){
-                /* The sentence used to replace the "Advanced font size:" label and ran past its 232 px; the button and its
-                 * tip carry it instead, so no line of this page is wider than its box. */
-                w=add(a,DU_BUTTON,976,128,342,252,24,_("Retry acceleration after restart"));
-                snprintf(w->tip,sizeof(w->tip),_("Retry re-arms the boot test; a restart is required."));
-            }
+            int line=desk_font_line(desk_theme->font_ui), label_h=line+6;
+            int gap=24, column=(CP_WIDTH-3*gap)/2;
+            add(a,DU_LABEL,972,gap,180,CP_WIDTH-2*gap,3*(line+1),a->display_line);
+            add(a,DU_LABEL,CP_DEPTH_LABEL,gap,236,column,label_h,_("Colors:"));
+            w=add(a,DU_COMBO,CP_DEPTH,gap,236+label_h,column,26,"");
+            w->items=a->depth_items;w->count=a->depth_count;w->value=(int)a->depth;
+            add(a,DU_LABEL,CP_AREA_LABEL,2*gap+column,236,column,label_h,_("Screen area:"));
+            w=add(a,DU_TRACKBAR,CP_AREA,2*gap+column,236+label_h,column,28,"");
+            du_trackbar_set(w,0,a->area_count ? (int)a->area_count-1 : 0,(int)a->area,1,1,1);
+            add(a,DU_LABEL,973,2*gap+column,270+label_h,column,label_h,"");
+            add(a,DU_LABEL,CP_MODE_NOTE,gap,316,CP_WIDTH-2*gap,label_h,"");
+            int advanced=du_label_width(_("Advanced..."))+28;
+            add(a,DU_BUTTON,4133,CP_WIDTH-gap-advanced,340,advanced,26,_("Advanced..."));
+            int refresh=du_label_width(_("Refresh"))+28;
+            add(a,DU_BUTTON,CP_REFRESH,gap,340,refresh,26,_("Refresh"));
+
         }
     } else if (a->page == CP_INTERNET) {
         internet_build(a);

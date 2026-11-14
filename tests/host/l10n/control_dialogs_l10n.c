@@ -21,6 +21,7 @@ static void capture(const char *folder,const char *name)
     (void)la_audit(&ui,name,CP_WIDTH);
     du_dialog_close_all(&ui);
 }
+#include "control_display_states.inc"
 int main(int argc,char **argv)
 {
     const char *folder=argc>1 ? argv[1] : NULL;
@@ -46,5 +47,6 @@ int main(int argc,char **argv)
     fixture.devices_ok=1;dm_report_open(&fixture);capture(folder,"control-dialog-print-devices");
     if(fixture.hp.count){hp_properties(&fixture);capture(folder,"control-dialog-hardware-profile");}
     cp_open(&fixture,CP_DISPLAY);advanced_open(&fixture);capture(folder,"control-dialog-advanced-display");
+    display_states(folder);
     cp_detach(&fixture);puts("PASS production Control Panel form constructors");
 }
