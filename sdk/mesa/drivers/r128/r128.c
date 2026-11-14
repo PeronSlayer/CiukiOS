@@ -11,6 +11,7 @@
 #include "glapi/glapi.h"
 #include "main/context.h"
 #include "main/hash.h"
+#include "main/simple_list.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -199,11 +200,64 @@ static void *create(const struct cm_display *d,void *sharing) {
     return c;
 fail:destroy(c);return NULL;
 }
+/* Mesa 7.11.2 r128CreateContext creates texture heaps per context, but
+ * r128DestroyContext (r128_context.c) destroys them only when
+ * Shared->RefCount==1: a context that leaves a live share group loses its
+ * heaps, placeholders and memory blocks (upstream leak found by
+ * LeakSanitizer). Destroying them with driDestroyTextureHeap would clear the
+ * shared objects' DriverData, which the r128 texture paths require. Retire
+ * them while the closing context's callbacks are alive instead: resident GL
+ * objects are swapped out (their images stay in the share group and upload
+ * again on next use), placeholders are destroyed, swapped objects move to a
+ * surviving context's list, and peers revalidate texture state. */
+static void retire_shared_heaps(struct context *c) {
+    r128ContextPtr closing=c->context.driverPrivate;
+    struct gl_shared_state *group=closing->glCtx->Shared;
+    if(group->RefCount<2) return; /* upstream releases the last context's heaps */
+    r128ContextPtr survivor=NULL;
+    for(unsigned i=0;i<16 && !survivor;i++) if(slots[i] && slots[i]!=c && slots[i]->context_live) {
+        r128ContextPtr peer=slots[i]->context.driverPrivate;
+        if(peer->glCtx->Shared==group) survivor=peer;
+    }
+    if(!survivor) return;
+    struct gl_context *current=_mesa_get_current_context();
+    if(current && current->Shared==group) current->Driver.Flush(current);
+    for(unsigned h=0;h<closing->nr_heaps;h++) {
+        driTexHeap *heap=closing->texture_heaps[h];
+        if(!heap) continue;
+        while(!is_empty_list(&heap->texture_objects)) {
+            driTextureObject *t=heap->texture_objects.next;
+            if(!t->tObj) { driDestroyTextureObject(t);continue; }
+            driSwapOutTextureObject(t);
+            if(heap->texture_objects.next==t) move_to_tail(&closing->swapped,t);
+        }
+    }
+    /* A swapped-out object loses its memory block, so a later delete skips
+     * r128DestroyTexObj and cannot clear CurrentTexObj. Unbind every unit
+     * of the group (as r128DestroyTexObj would) and let r128UpdateTextureState
+     * rebind and upload again on each peer's next validation. */
+    for(unsigned i=0;i<16;i++) if(slots[i] && slots[i]->context_live) {
+        r128ContextPtr member=slots[i]->context.driverPrivate;
+        if(member->glCtx->Shared!=group) continue;
+        for(unsigned u=0;u<2;u++) if(member->CurrentTexObj[u]) {
+            member->CurrentTexObj[u]->base.bound&=~(1u<<u);member->CurrentTexObj[u]=NULL;
+        }
+        if(member!=closing) member->NewGLState|=_NEW_TEXTURE;
+    }
+    while(!is_empty_list(&closing->swapped)) {
+        driTextureObject *t=closing->swapped.next;
+        move_to_tail(&survivor->swapped,t);
+    }
+    for(unsigned h=0;h<closing->nr_heaps;h++) {
+        driDestroyTextureHeap(closing->texture_heaps[h]);closing->texture_heaps[h]=NULL;
+    }
+}
 static void destroy(void *opaque) {
     struct context *c=opaque;if(!c) return;
     if(c->context_live) {
         if(_mesa_get_current_context()==((r128ContextPtr)c->context.driverPrivate)->glCtx) _mesa_make_current(NULL,NULL,NULL);
         if(c->drawable_live) driDriverAPI.DestroyBuffer(&c->drawable);
+        retire_shared_heaps(c);
         driDriverAPI.DestroyContext(&c->context);
     }
     if(c->screen_live) driDriverAPI.DestroyScreen(&c->screen);

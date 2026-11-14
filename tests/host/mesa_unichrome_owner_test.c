@@ -17,7 +17,7 @@ int main(void) {
     assert(drm_dispatch(s,7,&a,&info,sizeof(info),&uc_framebuffer,false)==-EACCES);
     assert(!uc_allocations && uc_fake.writes==writes);
     assert(!drm_dispatch(s,7,&a,&info,sizeof(info),&uc_framebuffer,true));
-    assert(info.driver==2 && info.chipset==0x3122 && !uc_allocations && uc_fake.writes==writes);
+    assert(info.driver==5 && info.chipset==0x3122 && !uc_allocations && uc_fake.writes==writes);
     assert((uint64_t)info.heap_first+info.heap_bytes==32u*1024u*1024u);
     a.kind=CIUKI_DRM_OPEN;
     assert(!drm_dispatch(s,7,&a,&info,sizeof(info),&uc_framebuffer,true) && a.context==1);

@@ -65,7 +65,7 @@ static void ownership(void) {
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_QUERY,.width=640,.height=480,.format=16,.levels=16,
         .token=model.token,.generation=model.generation,.bytes=sizeof(struct ciuki_drm_info)};
     struct ciuki_drm_info info;
-    assert(!gl_mesa_host_exchange(&a,&info) && info.driver==2 && !model.initializes && !model.service->drm);
+    assert(!gl_mesa_host_exchange(&a,&info) && info.driver==4 && !model.initializes && !model.service->drm);
     a.kind=CIUKI_DRM_OPEN;assert(!gl_mesa_host_exchange(&a,&info) && model.initializes==1);
     a.kind=CIUKI_DRM_PRESENT;a.bytes=0;unsigned count=model.presents;
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};

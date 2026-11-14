@@ -5,6 +5,7 @@
 #include "dri_platform.h"
 #include "dri_util.h"
 #include "main/context.h"
+#include "main/texobj.h"
 #include "sis_context.h"
 #include "sis_alloc.h"
 #include "sis_common.h"
@@ -105,6 +106,17 @@ void cm_sis_span(sisContextPtr smesa,int write) {
     }
 }
 unsigned long cm_sis_agp_base(int fd) { (void)fd;return 0; }
+/* Mesa 7.11.2 sisDeleteTexture (sis_tex.c) returns early when DriverData is
+ * NULL, so _mesa_delete_texture_object never runs for the shared default
+ * textures, the per-context proxy textures or any object never given an
+ * image (LeakSanitizer: 8 + 8 objects per context/share group). Run the
+ * original callback unchanged, then perform the core free it skipped. */
+static void (*sis_upstream_delete)(struct gl_context *,struct gl_texture_object *);
+static void sis_delete_texture(struct gl_context *ctx,struct gl_texture_object *t) {
+    int skipped=!t->DriverData;
+    sis_upstream_delete(ctx,t);
+    if(skipped) _mesa_delete_texture_object(ctx,t);
+}
 static int command(void *p,unsigned cmd,void *data,size_t bytes) {
     struct loader *c=p;
     return c->display.ioctl(c->display.opaque,cmd,data,bytes);
@@ -161,7 +173,14 @@ static void *create(const struct cm_display *d,void *share) {
         .alphaBits=d->alpha_bits,.rgbBits=d->color_bits,.depthBits=d->depth_bits,.stencilBits=d->stencil_bits};
     c->context.driScreenPriv=&c->screen;c->context.hHWContext=slot+1;
     if(!cm_sis_driDriverAPI.CreateContext(API_OPENGL,&visual,&c->context,peer?peer->context.driverPrivate:NULL)) goto fail;
-    c->context_live=1;c->stamp=1;c->clip=(drm_clip_rect_t){0,0,d->width,d->height};
+    c->context_live=1;
+    {
+        struct gl_context *gl=((sisContextPtr)c->context.driverPrivate)->glCtx;
+        if(gl->Driver.DeleteTexture!=sis_delete_texture) {
+            sis_upstream_delete=gl->Driver.DeleteTexture;gl->Driver.DeleteTexture=sis_delete_texture;
+        }
+    }
+    c->stamp=1;c->clip=(drm_clip_rect_t){0,0,d->width,d->height};
     c->drawable=(__DRIdrawable){.driScreenPriv=&c->screen,.driContextPriv=&c->context,.w=d->width,.h=d->height,
         .pStamp=&c->stamp,.lastStamp=1,.numClipRects=1,.pClipRects=&c->clip,.numBackClipRects=1,.pBackClipRects=&c->clip};
     if(!cm_sis_driDriverAPI.CreateBuffer(&c->screen,&c->drawable,&visual,GL_FALSE)) goto fail;

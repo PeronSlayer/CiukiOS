@@ -8,6 +8,7 @@
 #define CM_I810_USER 1
 #include "wire.h"
 #include "main/context.h"
+#include "math/m_matrix.h"
 #include "main/hash.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -121,7 +122,13 @@ static void destroy(void *ctx) {
          * outlive that context. Keep one heap and stable swapped-list head
          * per shared group, with a live callback context. */
         driver->nr_heaps=0;
+        /* Mesa 7.11.2 i810CreateContext calls _math_matrix_ctr on
+         * imesa->ViewportMatrix, but i810DestroyContext frees imesa without
+         * _math_matrix_dtr (64 bytes per context, upstream leak found by
+         * LeakSanitizer). Free the storage after the original teardown. */
+        GLmatrix viewport=driver->ViewportMatrix;
         cm_i810_driDriverAPI.DestroyContext(&c->context);
+        _math_matrix_dtr(&viewport);
         if(c->textures && --c->textures->refs) {
             for(unsigned i=0;i<16;i++) if(slots[i] && slots[i]!=c && slots[i]->textures==c->textures)
                 heap->driverContext=slots[i]->context.driverPrivate;
@@ -208,4 +215,4 @@ static int share(void *a,void *b) {
     return 1;
 }
 extern int cm_i810_wire_control(void *,cm_exchange,unsigned,void *,size_t);
-const struct cm_driver cm_i810_driver={2,create,destroy,make_current,swap,finish,cost,cm_i810_wire_control,share};
+const struct cm_driver cm_i810_driver={4,create,destroy,make_current,swap,finish,cost,cm_i810_wire_control,share};

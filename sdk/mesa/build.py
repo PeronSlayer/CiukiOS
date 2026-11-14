@@ -12,6 +12,7 @@ import re
 import subprocess
 import shlex
 import runpy
+import fcntl
 
 ROOT = Path(__file__).resolve().parents[2]
 MESA = ROOT / 'third_party/mesa-7.11.2'
@@ -64,6 +65,15 @@ def includes():
 
 def build(folder, sdk=None, sanitize=False, pe=False):
     folder = Path(folder); folder.mkdir(parents=True, exist_ok=True)
+    # Several family tests share one archive folder. Serialize builders of a
+    # folder; each object is reused only when its exact command signature and
+    # dependency times match, so objects compiled with other flags rebuild.
+    with open(folder/'.build.lock','w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _build(folder, sdk, sanitize, pe)
+
+
+def _build(folder, sdk, sanitize, pe):
     env = dict(os.environ)
     for key in ('CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH'):
         env.pop(key, None)
@@ -134,8 +144,12 @@ def build(folder, sdk=None, sanitize=False, pe=False):
         # Every object has a unique name even when source basenames coincide.
         objs.append(str(obj))
     library=folder/'libmesa-savage.a'
-    library.unlink(missing_ok=True)
-    subprocess.run(['llvm-ar','rcsD',str(library),*objs],check=True,env=env)
+    # Write a fresh archive beside the old one and rename it into place, so a
+    # concurrent link of the previous archive never reads a partial file.
+    staging=folder/'libmesa-savage.a.new'
+    staging.unlink(missing_ok=True)
+    subprocess.run(['llvm-ar','rcsD',str(staging),*objs],check=True,env=env)
+    os.replace(staging, library)
     print(f'Mesa Savage: {len(objs)} translation units -> {library}',flush=True)
     return library
 

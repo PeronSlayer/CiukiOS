@@ -124,3 +124,13 @@ A sanitizer exit caused by that restriction is not reported as leak-clean eviden
 The lead must rerun those checks outside the sandbox and supply canonical build,
 acceptance and G200/G400-class hardware evidence. No image, QEMU or systemd scope
 was run by the implementer.
+
+## Lead integration notes (2026-11-14): archive symbol audit
+
+- After the five-family merge the shared ASan archive has 368 objects, each with
+  one common (`C`) `___asan_globals_registered` guard emitted by AddressSanitizer
+  for instrumented globals. Common symbols are merged by the linker, and the Mesa
+  sources build with clang's default `-fno-common`, so no program symbol is common.
+  `test_mesa_mga.py` now skips only common symbols in the sanitizer namespaces
+  (`___asan_`, `__asan_`, `__odr_asan`); every other strong definition is still
+  rejected when duplicated.

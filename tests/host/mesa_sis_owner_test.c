@@ -57,7 +57,7 @@ int main(void) {
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_OPEN,.token=4,.generation=42,.width=640,.height=480,
         .format=32,.levels=24,.bytes=sizeof(info)};
     assert(drm_dispatch(s,10,&a,&info,sizeof(info),&engine.fb,false)==-13 && !hw.allocations);
-    int opened=drm_dispatch(s,10,&a,&info,sizeof(info),&engine.fb,true);if(opened) fprintf(stderr,"owner open error=%d qualified=%d\n",opened,s->backend->qualified(&device,42));assert(!opened);assert(info.driver==2 && a.context==1);
+    int opened=drm_dispatch(s,10,&a,&info,sizeof(info),&engine.fb,true);if(opened) fprintf(stderr,"owner open error=%d qualified=%d\n",opened,s->backend->qualified(&device,42));assert(!opened);assert(info.driver==3 && a.context==1);
     assert(hw.vram[info.front]==0 && hw.vram[info.texture]==0 && hw.vram[0xfffff]==0x7d);
     uint8_t data[3]={1,2,3};a.kind=CIUKI_DRM_UPLOAD;a.bytes=3;a.resource=1;a.format=CIUKI_DRM_TEXTURE;
     assert(!drm_dispatch(s,10,&a,data,3,&engine.fb,true));

@@ -59,7 +59,7 @@ int main(void) {
         .width=640,.height=480,.format=32,.levels=24,.bytes=sizeof(info)};
     assert(drm_dispatch(s,10,&a,&info,sizeof(info),&fb,false)==-13 && !m.allocations);
     o.ready=0;assert(drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true)==-13);o.ready=1;
-    a.kind=CIUKI_DRM_QUERY;assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && info.driver==2 && !s->drm && !m.allocations);
+    a.kind=CIUKI_DRM_QUERY;assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && info.driver==6 && !s->drm && !m.allocations);
     a.kind=CIUKI_DRM_OPEN;assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && a.context==1);
     assert(!memory[active.front] && !memory[active.back] && !memory[active.depth] && !memory[active.texture]);
     assert(drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true)==-16);

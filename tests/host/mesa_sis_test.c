@@ -60,7 +60,7 @@ int main(void) {
     struct sis_mesa_host host={&m,allocate,deallocate,submit,gpu_idle};m.drm=sis_mesa_create(&host,&c);assert(m.drm);
     unsigned char *rawfb=calloc(1,0x1000000+8),*ap=calloc(1,640*480*4*5);assert(rawfb && ap);
     unsigned char *fb=rawfb+8; /* Target malloc need not align RAM shadows to 16. */
-    struct cm_display d={.driver=2,.chipset=0x0300,.width=640,.height=480,.color_bits=32,.depth_bits=24,
+    struct cm_display d={.driver=3,.chipset=0x0300,.width=640,.height=480,.color_bits=32,.depth_bits=24,
         .stencil_bits=8,.double_buffer=1,.front=c.front,.back=c.back,.depth=c.depth,
         .color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,.texture=c.texture,.texture_bytes=c.texture_bytes,
         .framebuffer=fb,.aperture=ap,.framebuffer_bytes=0x1000000,.aperture_bytes=640*480*4*5,.aperture_pitch=2560,.opaque=&m,.ioctl=control};

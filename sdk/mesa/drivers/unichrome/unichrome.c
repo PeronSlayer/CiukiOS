@@ -17,6 +17,7 @@
 #include "via_dri.h"
 #include "glapi/glapi.h"
 #include "main/context.h"
+#include "math/m_matrix.h"
 #include "main/hash.h"
 #include "main/simple_list.h"
 #include <errno.h>
@@ -186,7 +187,13 @@ static void unichrome_loader_destroy(struct unichrome_loader_context *c) {
         if (_mesa_get_current_context()==((struct via_context *)c->context.driverPrivate)->glCtx)
             _mesa_make_current(NULL,NULL,NULL);
         if (c->drawable_live) driDriverAPI.DestroyBuffer(&c->drawable);
+        /* Mesa 7.11.2 viaCreateContext calls _math_matrix_ctr on
+         * vmesa->ViewportMatrix, but viaDestroyContext frees vmesa without
+         * _math_matrix_dtr (64 bytes per context, upstream leak found by
+         * LeakSanitizer). Free the storage after the original teardown. */
+        GLmatrix viewport=v->ViewportMatrix;
         driDriverAPI.DestroyContext(&c->context);
+        _math_matrix_dtr(&viewport);
     }
     if (c->screen_live) driDriverAPI.DestroyScreen(&c->screen);
     if (c->configs) { for(unsigned i=0;c->configs[i];i++) free((void *)c->configs[i]); free(c->configs); }
@@ -303,4 +310,4 @@ static int share(void *a,void *b) {
     return _mesa_share_state(dst,src);
 }
 extern int cm_unichrome_wire_control(void *,cm_exchange,unsigned,void *,size_t);
-const struct cm_driver cm_unichrome_driver={2,create,destroy,make_current,swap,finish,cost,cm_unichrome_wire_control,share};
+const struct cm_driver cm_unichrome_driver={5,create,destroy,make_current,swap,finish,cost,cm_unichrome_wire_control,share};

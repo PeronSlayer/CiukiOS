@@ -205,7 +205,7 @@ static int open(struct render3d_service *s,const struct ciuki_w32_render3d_args 
     struct i810_mesa_config config={.chipset=d->heap.device_id,.width=a->width,.height=a->height,.heap_first=s->heap_first,.heap_bytes=s->heap_end-s->heap_first};
     int e=i810_mesa_plan(&config);if(e)return e;
     const struct i810_mesa_config *c=&config;
-    *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=2,.chipset=c->chipset,.generation=s->generation,
+    *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=4,.chipset=c->chipset,.generation=s->generation,
         .width=c->width,.height=c->height,.color_bits=16,.depth_bits=16,.heap_first=c->heap_first,.heap_bytes=c->heap_bytes,
         .front=c->front,.back=c->back,.depth=c->depth,.color_pitch=c->pitch,.depth_pitch=c->pitch,
         .texture=c->texture,.texture_bytes=c->texture_bytes,.aperture_pitch=c->pitch<4096?4096:c->pitch};
@@ -231,5 +231,5 @@ static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t byt
     struct client *m=ctx;return i8103d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
 }
 static int present(void *ctx,const struct fb_device *fb) { struct client *m=ctx;return i8103d_mesa_present(m->device,&m->config,fb); }
-const struct drm_driver i810_mesa_drm_driver={.id=2,.open=open,.close=close,.control=control,.transfer=transfer,.present=present};
+const struct drm_driver i810_mesa_drm_driver={.id=4,.open=open,.close=close,.control=control,.transfer=transfer,.present=present};
 #endif

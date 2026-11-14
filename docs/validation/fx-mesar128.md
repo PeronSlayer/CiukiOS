@@ -184,3 +184,37 @@ Exact command results and sanitizer limitations are in
 `build/codex/fx-mesar128-report.md`. Host evidence is not raster, hardware timing,
 mode/power-transition or hardware qualification. The lead supplies canonical
 build, acceptance and real-chip validation. No guest/image build runs here.
+
+## Lead integration notes (2026-11-14): shared-group texture heaps
+
+- Upstream Mesa 7.11.2 leak, fixed in the glue without changing upstream files:
+  `r128CreateContext` creates texture heaps per context
+  (`third_party/mesa-7.11.2/src/mesa/drivers/dri/r128/r128_context.c:168`), but
+  `r128DestroyContext` (`r128_context.c:282`) destroys them only when
+  `Shared->RefCount == 1`
+  ([mesa-7.11.2 tag](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-7.11.2/src/mesa/drivers/dri/r128/r128_context.c)).
+  A context leaving a live share group loses its heap, memory manager and the
+  `driTexturesGone` placeholders (LeakSanitizer: 13 allocations, 2,080 bytes).
+  Worse, shared texture objects resident in that heap keep a `driTextureObject`
+  whose heap names the freed context, so a later delete calls
+  `r128DestroyTexObj` on freed driver state and the survivor never re-uploads.
+- Calling `driDestroyTextureHeap` alone is wrong for a live group: it clears the
+  shared objects' `DriverData`, which `r128NewTextureObject` allocates once and the
+  r128 texture paths dereference without a check. `retire_shared_heaps` in
+  `sdk/mesa/drivers/r128/r128.c` follows the MGA adapter's retirement
+  (`sdk/mesa/drivers/mga/mga.c`, same upstream pattern in `mga_xmesa.c:660`) using
+  only texmem's own primitives (`texmem.c`): while the closing context is alive it
+  flushes the current group context, swaps out resident GL objects
+  (`driSwapOutTextureObject`), destroys placeholders (`driDestroyTextureObject`),
+  unbinds every group context's `CurrentTexObj` as `r128DestroyTexObj` would
+  (a swapped-out object has no memory block, so a later delete would not clear
+  it), moves the swapped list to a surviving context, destroys the now-empty heaps
+  and sets `_NEW_TEXTURE` in each survivor's `NewGLState` so
+  `r128UpdateTextureState` rebinds and uploads again. The last context of a group
+  keeps upstream's own release path. The r128 classic driver was removed in Mesa
+  8.0; no later upstream fix exists.
+- Regression: `tests/host/mesa_r128_test.c` uploads a texture from the share
+  partner, destroys the partner and draws it from the survivor, asserting a new
+  upload, no fallback/software span and no GL error. On the previous glue the
+  upload assertion fails; the default LeakSanitizer runs of `test_mesa_r128.py`
+  and `test_mesa_r128_wgl.py` also fail there.

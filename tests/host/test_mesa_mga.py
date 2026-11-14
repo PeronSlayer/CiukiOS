@@ -63,6 +63,11 @@ if '--owner-only' not in sys.argv:
         parts=line.split()
         if len(parts)>=3 and parts[-2] not in ('W','V'):
             name=parts[-1]
+            # AddressSanitizer emits one common (C) ___asan_globals_registered
+            # guard in every instrumented object; the linker merges commons.
+            # Sources build with clang's default -fno-common, so no program
+            # symbol is exempt.
+            if parts[-2]=='C' and name.startswith(('___asan_','__asan_','__odr_asan')): continue
             if name in seen: raise RuntimeError('duplicate library symbol '+name+' in '+line+' and '+seen[name])
             seen[name]=line
     print('Complete shared Mesa archive: unique external symbols PASS',flush=True)

@@ -58,7 +58,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     if(config.texture+4096>=s->heap_end) return -ENOMEM;
     config.texture_bytes=(s->heap_end-config.texture-4096)&~4095u;
     if(config.texture_bytes<65536) return -ENOMEM;
-    *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=2,.chipset=o->chipset,.generation=s->generation,
+    *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=6,.chipset=o->chipset,.generation=s->generation,
         .width=a->width,.height=a->height,.color_bits=a->format,.depth_bits=a->levels,
         .heap_first=config.heap_first,.heap_bytes=config.heap_bytes,.front=config.front,.back=config.back,.depth=config.depth,
         .color_pitch=config.color_pitch,.depth_pitch=config.depth_pitch,.texture=config.texture,.texture_bytes=config.texture_bytes,
@@ -101,4 +101,4 @@ static int present(void *ctx,const struct fb_device *fb) {
     if(!e)e=c->owner->present(c->owner->transport.ctx,&c->config,fb);
     if(e)quarantine(c);return e;
 }
-const struct drm_driver r128_mesa_drm_driver={2,open_device,close_device,control,transfer,present};
+const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present};

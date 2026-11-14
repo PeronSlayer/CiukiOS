@@ -141,3 +141,21 @@ must supply that interface/acceptance contract or explicitly amend the scope.
 There is no claim that retained source is a completed platform port. Canonical
 image/acceptance/hardware and real Windows runtime validation remain with the
 lead. No QEMU, systemd scope, image build, commit or diary edit was performed.
+
+## Lead integration notes (2026-11-14): teardown leak
+
+- Upstream Mesa 7.11.2 leak, fixed in the glue without changing upstream files:
+  `viaCreateContext` calls `_math_matrix_ctr(&vmesa->ViewportMatrix)`
+  (`third_party/mesa-7.11.2/src/mesa/drivers/dri/unichrome/via_context.c:623`), but
+  `viaDestroyContext` (`via_context.c:680`) frees `vmesa` without
+  `_math_matrix_dtr`
+  ([mesa-7.11.2 tag](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-7.11.2/src/mesa/drivers/dri/unichrome/via_context.c)).
+  LeakSanitizer reported one 64-byte block per context. `unichrome_loader_destroy`
+  copies the matrix descriptor before the original `DestroyContext` and frees it
+  afterwards. Upstream's own create-failure paths after line 623 (`FREE(vmesa)` at
+  lines 630 and 643) still drop that block; the glue cannot reach them without
+  editing upstream, and they run only when context creation fails. The UniChrome
+  classic driver was removed in Mesa 8.0; no later upstream fix exists.
+- The default-policy LeakSanitizer runs of `test_mesa_unichrome.py` (all eight
+  chipset/depth runs) and `test_mesa_unichrome_wgl.py` are the regression: both
+  fail on the previous glue.

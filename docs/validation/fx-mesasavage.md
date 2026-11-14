@@ -194,3 +194,10 @@ hashes and the lead's canonical-image/acceptance/T23 validation requirements.
   `savageDestroyContext` (savage_xmesa.c) never calls `driDestroyOptionCache`; LeakSanitizer
   reported 40 bytes per context outside the implementer's sandbox. `savage_loader_destroy`
   now releases that cache before `DestroyContext`.
+- Shared archive folders (2026-11-14): the family tests share
+  `build/host/mesa-savage-sanitize` and other per-family folders. `sdk/mesa/build.py`
+  takes an exclusive `flock` on `<folder>/.build.lock` for the whole build, reuses an
+  object only when its full command signature and dependency times match (so an
+  object built with other sanitizer or target flags is recompiled), and renames a
+  freshly written archive into place, so a concurrent link never reads a partial
+  `libmesa-savage.a`.

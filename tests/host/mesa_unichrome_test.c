@@ -142,7 +142,7 @@ int main(int argc,char **argv) {
     assert(!uc_control(&m,DRM_VIA_FREEMEM,&holes[1],sizeof(holes[1])));
     assert(!uc_control(&m,DRM_VIA_FREEMEM,&holes[3],sizeof(holes[3])));
     unsigned char *fb=calloc(1,0x1000000),*aperture=calloc(1,8192u*480*5);assert(fb && aperture);
-    struct cm_display d={.driver=2,.chipset=c.chipset,.width=640,.height=480,.color_bits=32,.depth_bits=c.depth_bits,
+    struct cm_display d={.driver=5,.chipset=c.chipset,.width=640,.height=480,.color_bits=32,.depth_bits=c.depth_bits,
         .double_buffer=1,.alpha_bits=8,.stencil_bits=c.depth_bits==24?8:0,.front=c.front,.back=c.back,.depth=c.depth,
         .color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,.texture=c.texture,.texture_bytes=c.texture_bytes,
         .framebuffer=fb,.aperture=aperture,.framebuffer_bytes=0x1000000,.aperture_bytes=8192u*480*5,

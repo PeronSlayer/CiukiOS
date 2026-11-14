@@ -5,7 +5,7 @@
 #define CM_R128_WIRE_H
 #include <stdint.h>
 #include "../../../../third_party/linux-dri1-drm/r128/r128_drm.h"
-#define CM_R128_DRIVER_ID 2u
+#define CM_R128_DRIVER_ID 6u
 #define CM_R128_WIRE_VERSION 1u
 #define CM_R128_BUFFER_BYTES 16384u
 struct cm_r128_wire {

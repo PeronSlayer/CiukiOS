@@ -36,7 +36,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     c->texture_bytes=c->texture<end && end-c->texture>4096?
         (end-c->texture-4096)&~4095u:0;
     if(c->texture_bytes<UC3D_TEXTURE_MIN) { s->host.free(s->host.ctx,m);return -ENOMEM; }
-    *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=2,.chipset=c->chipset,.generation=s->generation,
+    *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=5,.chipset=c->chipset,.generation=s->generation,
         .width=c->width,.height=c->height,.color_bits=c->color_bits,.depth_bits=c->depth_bits,.heap_first=c->heap_first,
         .heap_bytes=c->heap_bytes,.front=c->front,.back=c->back,.depth=c->depth,.color_pitch=c->color_pitch,
         .depth_pitch=c->depth_pitch,.texture=c->texture,.texture_bytes=c->texture_bytes,.aperture_pitch=8192};
@@ -59,4 +59,4 @@ static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t n,b
     struct uc_client *m=ctx;return uc3d_mesa_transfer(m->device,&m->config,plane,at,data,n,write);
 }
 static int present(void *ctx,const struct fb_device *fb) { struct uc_client *m=ctx;return uc3d_mesa_present(m->device,&m->config,fb); }
-const struct drm_driver unichrome_mesa_drm_driver={2,open_device,close_device,control,transfer,present};
+const struct drm_driver unichrome_mesa_drm_driver={5,open_device,close_device,control,transfer,present};

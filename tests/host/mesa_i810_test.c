@@ -52,7 +52,7 @@ int main(void) {
     struct i810_mesa_host host={&m,allocate,deallocate,submit};m.drm=i810_mesa_create(&host,&m.config);assert(m.drm);
     struct i810_mesa_config *c=&m.config;
     unsigned char *fb=calloc(1,c->heap_first+c->heap_bytes),*aperture=calloc(1,8192*480*5);assert(fb && aperture);
-    struct cm_display display={.driver=2,.chipset=c->chipset,.width=640,.height=480,.color_bits=16,.depth_bits=16,.double_buffer=1,
+    struct cm_display display={.driver=4,.chipset=c->chipset,.width=640,.height=480,.color_bits=16,.depth_bits=16,.double_buffer=1,
         .front=c->front,.back=c->back,.depth=c->depth,.color_pitch=c->pitch,.depth_pitch=c->pitch,.texture=c->texture,.texture_bytes=c->texture_bytes,
         .framebuffer=fb,.framebuffer_bytes=c->heap_first+c->heap_bytes,.aperture=aperture,.aperture_bytes=8192*480*5,.aperture_pitch=8192,
         .opaque=&m,.ioctl=control,.upload=upload,.span=spans};

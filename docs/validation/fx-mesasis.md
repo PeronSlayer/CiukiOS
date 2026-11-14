@@ -236,3 +236,21 @@ shared memory limit. The real-owner fixture checks that QUERY geometry.
 RAM-shadow pointers are only word-aligned; attachments retain their exact
 kernel-aligned offsets instead of rounding a RAM pointer to GPU alignment.
 The GL fixture deliberately offsets its RAM shadow by eight bytes.
+
+## Lead integration notes (2026-11-14): teardown leak
+
+- Upstream Mesa 7.11.2 leak, fixed in the glue without changing upstream files:
+  `sisDeleteTexture` (`third_party/mesa-7.11.2/src/mesa/drivers/dri/sis/sis_tex.c:197`;
+  [mesa-7.11.2 tag](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-7.11.2/src/mesa/drivers/dri/sis/sis_tex.c))
+  returns before `_mesa_delete_texture_object` whenever `DriverData` is NULL. The
+  default textures of every share group, the proxy textures of every context and any
+  object never given an image are therefore never freed: LeakSanitizer reported 8
+  `_mesa_alloc_shared_state` and 8 `alloc_proxy_textures` objects per context (16
+  objects in `mesa_sis_test`, 40 allocations in the WGL fixture). Every other
+  classic driver in the archive (Savage, MGA, i810, r128) frees the core object
+  unconditionally. `sdk/mesa/drivers/sis/sis.c` installs `sis_delete_texture` as
+  `ctx->Driver.DeleteTexture` right after `CreateContext`: it calls the original
+  callback unchanged and then performs only the core free it skipped. The SiS
+  classic driver was removed in Mesa 8.0, so no later upstream fix exists.
+- The default-policy LeakSanitizer runs of `test_mesa_sis.py` and
+  `test_mesa_sis_wgl.py` are the regression: both fail on the previous glue.

@@ -97,7 +97,7 @@ int main(void) {
     struct r128_mesa_host h={.ctx=&m,.alloc=allocate,.free=deallocate,.submit=submit,.idle=idle,.dma_address=m.dma_gpu};
     m.drm=r128_mesa_create(&h,&m.config);assert(m.drm);
     unsigned char *fb=calloc(1,0x1000000);assert(fb);
-    struct cm_display d={.driver=2,.chipset=0x5046,.width=640,.height=480,.color_bits=32,.depth_bits=24,
+    struct cm_display d={.driver=6,.chipset=0x5046,.width=640,.height=480,.color_bits=32,.depth_bits=24,
         .double_buffer=1,.alpha_bits=8,.stencil_bits=8,.front=m.config.front,.back=m.config.back,.depth=m.config.depth,
         .color_pitch=2560,.depth_pitch=2560,.texture=m.config.texture,.texture_bytes=m.config.texture_bytes,
         .framebuffer=fb,.framebuffer_bytes=0x1000000,.opaque=&m,.ioctl=control};
@@ -129,7 +129,23 @@ int main(void) {
     uint64_t uploaded=m.uploaded;triangle();assert(!cm_finish(c) && m.uploaded==uploaded);
     hostile(&m);indexed(&m);
     printf("Mesa r128 Q3 states: %u draws, %u texture blits, %llu upload bytes, zero software spans/fallback PASS\n",m.draws,m.blits,(unsigned long long)m.uploaded);
-    struct cm_context *shared=cm_create(&d,c);assert(shared && cm_share(shared,c));cm_destroy(shared);assert(cm_make_current(c));
-    glDeleteTextures(2,textures);cm_destroy(c);cm_platform_shutdown();r128_mesa_destroy(m.drm);
+    struct cm_context *shared=cm_create(&d,c);assert(shared && cm_share(shared,c));
+    /* A texture first uploaded by the share partner is resident in that
+     * context's own heap. Destroying the partner must retire its heap (no
+     * leak, no callback into freed driver state) and the survivor must
+     * upload the still-shared texture again on its next bind. */
+    GLuint partner;glGenTextures(1,&partner);
+    glActiveTextureARB(GL_TEXTURE0_ARB);glBindTexture(GL_TEXTURE_2D,partner);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,64,64,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);glEnable(GL_TEXTURE_2D);
+    triangle();assert(!cm_finish(shared));
+    uint64_t partner_upload=m.uploaded;
+    cm_destroy(shared);assert(cm_make_current(c));
+    glActiveTextureARB(GL_TEXTURE0_ARB);glBindTexture(GL_TEXTURE_2D,partner);
+    triangle();assert(!cm_finish(c) && m.uploaded>partner_upload);
+    cm_get_cost(c,&cost);assert(!cost.software_spans && !cost.fallback_mask && !cost.error);
+    assert(glGetError()==GL_NO_ERROR);
+    printf("Mesa r128 share group: partner heap retired, shared texture uploaded again by survivor PASS\n");
+    glDeleteTextures(1,&partner);glDeleteTextures(2,textures);cm_destroy(c);cm_platform_shutdown();r128_mesa_destroy(m.drm);
     assert(!m.allocations);free(m.saved);free(pixels);free(fb);return 0;
 }

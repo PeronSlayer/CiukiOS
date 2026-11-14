@@ -46,7 +46,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     c.depth_bits=a->levels;c.depth_pitch=a->levels==16?1280:2560;
     struct sis_mesa_host h={&model.gpu,allocate,deallocate,submit,gpu_idle};
     model.gpu.drm=sis_mesa_create(&h,&c); assert(model.gpu.drm);
-    *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=2,.chipset=0x0300,.generation=model.generation,
+    *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=3,.chipset=0x0300,.generation=model.generation,
         .width=640,.height=480,.color_bits=32,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
         .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=2560};
@@ -81,7 +81,7 @@ int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={2,open_device,close_device,command,transfer,present};
+    const struct drm_driver driver={3,open_device,close_device,command,transfer,present};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;

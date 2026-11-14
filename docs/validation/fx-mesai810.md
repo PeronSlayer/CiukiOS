@@ -164,3 +164,19 @@ Linear private extents, 16-bit GPU presentation, 32-bit conversion, deadline
 and raster precision remain hardware evidence. The report also records two
 separate shared-code findings (Mesa PBO pointer arithmetic and sibling visual
 presence flags) for lead assignment.
+
+## Lead integration notes (2026-11-14): teardown leak
+
+- Upstream Mesa 7.11.2 leak, fixed in the glue without changing upstream files:
+  `i810CreateContext` calls `_math_matrix_ctr(&imesa->ViewportMatrix)`
+  (`third_party/mesa-7.11.2/src/mesa/drivers/dri/i810/i810context.c:317`), which
+  allocates 64 aligned bytes, but `i810DestroyContext` (`i810context.c:338`) frees
+  `imesa` without `_math_matrix_dtr`
+  ([mesa-7.11.2 tag](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-7.11.2/src/mesa/drivers/dri/i810/i810context.c)).
+  LeakSanitizer reported one 64-byte block per context. `destroy` in
+  `sdk/mesa/drivers/i810/i810.c` copies the matrix descriptor before the original
+  `DestroyContext` and calls `_math_matrix_dtr` on the copy afterwards, so no
+  upstream teardown code sees freed storage. The i810 classic driver was removed in
+  Mesa 8.0; no later upstream fix exists.
+- The default-policy LeakSanitizer runs of `test_mesa_i810.py` and
+  `test_mesa_i810_wgl.py` are the regression: both fail on the previous glue.
