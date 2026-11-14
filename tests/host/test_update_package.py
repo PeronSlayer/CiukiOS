@@ -414,8 +414,28 @@ class UpdatePackageTests(unittest.TestCase):
         return header, [l for l in manifest if l.startswith("file ")]
 
     def test_budget_split(self):
+        for dirty in ("", "-dirty"):
+            with self.subTest(dirty=dirty):
+                self.budget_split("1.0.0-beta.1+build.0123456789ab.gabcdef012345" + dirty)
+
+    def test_package_version_bounds(self):
+        version_label = runpy.run_path(str(MAKE))["package_version"]
+        version = "1.0.0-beta.1+build.0123456789ab.gabcdef012345"
+        self.assertEqual(version_label(version), version)
+        self.assertEqual(version_label("v1", 1, 2), "v1~1/2")
+        self.assertEqual(version_label(version, 1, 2), "1.0.0-beta.1+b01234567.gabcdef01~1/2")
+        self.assertEqual(version_label(version + "-dirty", 1, 12), "1.0.0-beta.1+b01234567.gabcdef01-dirty~1/12")
+        self.assertEqual(version_label("x" * 47), "x" * 47)
+        self.assertEqual(version_label(version + "-dirty"), "1.0.0-beta.1+b01234567.gabcdef01-dirty")
+        self.assertLessEqual(len(version_label(version + "-dirty", 99, 100)), 47)
+        for bad, part, total in (("x" * 48, 1, 1), ("x" * 47, 1, 2),
+                                 ("x" * 30 + version, 1, 2), (version + " unknown", 1, 2), ("é", 1, 1)):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                version_label(bad, part, total)
+
+    def budget_split(self, version):
         h = HARNESS
-        work = h.dir / "split"
+        work = h.dir / ("split-dirty" if version.endswith("-dirty") else "split")
         work.mkdir(exist_ok=True)
         make = runpy.run_path(str(MAKE))
         rng = random.Random(1111)
@@ -427,9 +447,12 @@ class UpdatePackageTests(unittest.TestCase):
                                "/Programs/newtool": b"T" * 800}, b"\x7fELF" + rng.randbytes(7000))
         base_img, new_img = work / "base.img", work / "new" / "ciukios.img"
         new_img.parent.mkdir(exist_ok=True)
+        new["/System/BUILD.TXT"] += f"version_full={version}\n".encode("ascii")
         self.fat_image(base_img, old, mib=32)
         self.fat_image(new_img, new, mib=32)
-        (new_img.parent / "build-manifest.json").write_text(json.dumps(self.manifest_for(new, "cd" * 32, "1.0.3 split")))
+        manifest = self.manifest_for(new, "cd" * 32, version)
+        manifest["version_full"] = version
+        (new_img.parent / "build-manifest.json").write_text(json.dumps(manifest))
         budget = 11 * 1024 * 1024
         # too small for the code part: refused, nothing written
         small = self.build("--base", base_img, "--image", new_img, "--out", work / "small.cup", "--budget", 4 * 1024 * 1024, check=False)
@@ -448,12 +471,23 @@ class UpdatePackageTests(unittest.TestCase):
         parts = sorted(work.glob("upd-*of*.cup"))
         self.assertGreaterEqual(len(parts), 2, result.stderr)
         self.assertEqual(len(parts), int(parts[0].stem.rsplit("of", 1)[1]))
+        rejected = self.build("--base", base_img, "--image", new_img, "--out", work / "invalid.cup",
+                              "--budget", budget, "--delta", "never", "--version", "x" * 48, check=False)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("cannot fit", rejected.stderr)
+        self.assertFalse(list(work.glob("invalid*")), "validate labels before writing any part")
         state = dict(old)
         free, rollback = budget, 0
         identities = []
         for k, part in enumerate(parts, 1):
             before = {p.casefold(): len(d) for p, d in state.items()}
             header, lines = self.apply_model(state, part)
+            self.assertLessEqual(len(header["version"].encode("ascii")), 47)
+            if k < len(parts):
+                self.assertTrue(header["version"].endswith(f"~{k}/{len(parts)}"))
+            else:
+                self.assertEqual(header["version"], make["package_version"](version))
+            self.assertIn(f"version_full={version}\n".encode("ascii"), state["/System/BUILD.TXT"])
             identities.append((header["base_identity"], header["target_identity"]))
             parsed = [(l.split(" ")[1], int(l.split(" ")[2]), l.split(" ")[3], l.split(" ", 4)[4]) for l in lines]
             need, copies, used = make["space_model"](parsed, before, part.stat().st_size, rollback, 4096,
@@ -466,12 +500,14 @@ class UpdatePackageTests(unittest.TestCase):
             if k == 1:
                 for core in ("/System/VMM.ELF", "/Programs/newtool", "/Programs/oldtool", "/System/BUILD.TXT"):
                     self.assertIn(core, paths, "code, services and BUILD.TXT change together in the first part")
-                self.assertIn("part 1/", header["version"])
+                self.assertIn("compact manifest version:", result.stderr)
             else:
                 self.assertTrue(all(p.casefold().startswith(make["DEFERRABLE"]) or p == "/System/SFC.LST" for p in paths), paths)
             # the state file is the next part's --base
             state_file = part.with_suffix(".state.json")
-            records = {r["path"]: (r["sha256"], r["size"]) for r in json.loads(state_file.read_text())["payloads"]}
+            saved = json.loads(state_file.read_text())
+            self.assertEqual(saved["version_full"], version)
+            records = {r["path"]: (r["sha256"], r["size"]) for r in saved["payloads"]}
             self.assertEqual(records, {p: (sha256(d), len(d)) for p, d in state.items() if p.casefold().startswith(make["INCLUDE"])})
         for (_, target), (base, _) in zip(identities, identities[1:]):
             self.assertEqual(target, base, "each part is built for the identity the previous one installs")
@@ -484,6 +520,7 @@ class UpdatePackageTests(unittest.TestCase):
         deferred = self.build("--base", base_img, "--image", new_img, "--out", work / "defer1.cup", "--defer", "/System/DOS/",
                               "--state-out", work / "defer1.json", "--delta", "never")
         self.assertIn("files=", deferred.stdout)
+        self.assertEqual(json.loads((work / "defer1.json").read_text())["version_full"], version)
         state = dict(old)
         _, lines = self.apply_model(state, work / "defer1.cup")
         self.assertFalse(any("/System/DOS/" in l for l in lines))

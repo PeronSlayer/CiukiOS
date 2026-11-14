@@ -769,7 +769,17 @@ a completed start clears the count.
   `DEFERRABLE` (`/System/DOS/`, fonts, icons, cursors, sounds, wallpapers,
   assets, NetSurf, Web, `/Windows/Fonts/`) and `BUILD.TXT` stay in the first
   part, so code and services change together; each part writes
-  `<out>-<k>of<n>.state.json`, the next part's base. Intermediate `SFC.LST`
+  `<out>-<k>of<n>.state.json`, the next part's base. State records retain the
+  unabridged `version_full`; BUILD.TXT remains the image's original payload.
+  The device's `char version[48]` accepts at most 47 ASCII bytes. Intermediate
+  labels append `~k/n`; the final label has no part marker. If necessary,
+  recognized `<release>+build.<12 hex>.g<12 hex>[-dirty]` versions use the
+  explicit display form `<release>+b<8 hex>.g<8 hex>[-dirty]` with a stderr
+  diagnostic. All part labels are checked before any package is written;
+  other overlong labels are refused, never sliced. Abbreviation does not
+  affect the SHA-256 identity or signature. The complete build grammar is
+  checked with Python's [re.fullmatch](https://docs.python.org/3/library/re.html#re.fullmatch).
+  Intermediate `SFC.LST`
   files carry a `; partial update ...` comment line, so every part has its own
   identity even when it changes only `/System/DOS/` (outside the SFC
   baseline). `--defer` keeps the manual split. A base `ciukios.img` now lists

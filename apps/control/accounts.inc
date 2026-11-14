@@ -22,7 +22,7 @@ static const struct cpa_record *accounts_target(const struct cp_app *a) { return
 static const char *account_type(const struct cpa_record *r)
 { return r->groups==4u || r->uid==CPA_UID_GUEST ? _("Guest") : (r->flags&CPA_ADMIN) ? _("Computer administrator") : _("Standard user"); }
 static const char *account_list_type(const struct cpa_record *r)
-{ return r->groups==4u || r->uid==CPA_UID_GUEST ? _("Guest") : (r->flags&CPA_ADMIN) ? _("Admin") : _("Standard"); }
+{ return r->groups==4u || r->uid==CPA_UID_GUEST ? _("Guest") : (r->flags&CPA_ADMIN) ? _("Administrator") : _("Standard"); }
 static struct du_widget *accounts_widget(struct cp_app *a, int id)
 {
     struct du_dialog *d=&a->ui->dialog;
@@ -125,7 +125,7 @@ static void accounts_build(struct cp_app *a)
      * reservation for 31 'W' pushed Status out of the list with the Italian labels. */
     int name=0, type=du_text_width(_("Standard"))+12;
     int status=du_text_width(C_("account status","Inactive"))+14;
-    if (type<du_text_width(_("Admin"))+12) type=du_text_width(_("Admin"))+12;
+    if (type<du_text_width(_("Administrator"))+12) type=du_text_width(_("Administrator"))+12;
     if (type<du_text_width(_("Guest"))+12) type=du_text_width(_("Guest"))+12;
     if (status<du_text_width(C_("account status","Active"))+14) status=du_text_width(C_("account status","Active"))+14;
     if (status<du_text_width(_("Status"))+14) status=du_text_width(_("Status"))+14;
