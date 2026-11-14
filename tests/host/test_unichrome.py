@@ -65,6 +65,8 @@ class UniChromeTests(unittest.TestCase):
                                           'uc3d_probe_minimum','uc3d_probe_precision','uc3d_probe_fullsize',
                                           'uc3d_boot_diagnostic','uc3d_desktop_presented','uc3d_owner_stop',
                                           'uc3d_owner_prepare','uc3d_owner_attach',
+                                          'uc3d_mesa_submit','uc3d_mesa_initialize','uc3d_mesa_retire',
+                                          'uc3d_mesa_transfer','uc3d_mesa_present',
                                           'uc3d_precision_gate'})  # fx-trust-hw: oracle gate flag
         builder = (ROOT / 'scripts/build_kernel.py').read_text()
         for name in ('unichrome/engine.c', 'unichrome/driver.c', 'unichrome/unichrome3d.c'):

@@ -1,0 +1,10 @@
+{
+  "linux": "stable v6.1.100 (git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git)",
+  "paths": [
+    "drivers/gpu/drm/via/via_dri1.c",
+    "drivers/gpu/drm/via/via_3d_reg.h",
+    "include/uapi/drm/via_drm.h"
+  ],
+  "fetched": "2026-11-14",
+  "note": "DRI1 sources from stable v6.1.100; via is consolidated in via_dri1.c since 6.0."
+}

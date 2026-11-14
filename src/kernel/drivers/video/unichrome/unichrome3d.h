@@ -105,6 +105,7 @@ struct uc3d_device {
     struct uc3d_memory memory;
     struct render3d_extent heap;
     uint32_t generation, mode_width, mode_height, texture_bytes;
+    uint32_t mesa_chipset;
     bool qualified, fullsize_qualified, perspective_qualified, probing, locked, lost;
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
@@ -172,4 +173,10 @@ void uc3d_desktop_presented(uint32_t);
 int uc3d_owner_stop(struct uc_engine *);
 int uc3d_owner_prepare(uint32_t);
 int uc3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
+struct uc_mesa_config;
+int uc3d_mesa_submit(struct uc3d_device *,const struct uc_mesa_config *,const uint32_t *,unsigned);
+int uc3d_mesa_initialize(struct uc3d_device *,const struct uc_mesa_config *);
+int uc3d_mesa_retire(struct uc3d_device *,const struct uc_mesa_config *);
+int uc3d_mesa_transfer(struct uc3d_device *,const struct uc_mesa_config *,unsigned,uint32_t,void *,uint32_t,bool);
+int uc3d_mesa_present(struct uc3d_device *,const struct uc_mesa_config *,const struct fb_device *);
 #endif
