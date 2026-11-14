@@ -450,6 +450,22 @@ def kernel_reads_patches(old_files, sources: Sources) -> bool | None:
     return None
 
 
+def package_version(version: str, part: int = 1, total: int = 1) -> str:
+    """Bounded display label; full provenance stays in state and BUILD.TXT."""
+    suffix = f"~{part}/{total}" if part < total else ""
+    label = version + suffix
+    if len(label) > 47:
+        build = re.fullmatch(r"(.+)\+build\.([0-9a-f]{12})\.g([0-9a-f]{12})(-dirty)?", version)
+        if build:
+            release, build_hash, commit, dirty = build.groups()
+            label = f"{release}+b{build_hash[:8]}.g{commit[:8]}{dirty or ''}{suffix}"
+    if not label.isascii() or len(label) > 47:
+        raise SystemExit(f"package version cannot fit the update agent's 47 ASCII bytes: {version}{suffix}")
+    if label != version + suffix:
+        print(f"make_update: compact manifest version: {version}{suffix} -> {label}; full version retained in state and BUILD.TXT", file=sys.stderr)
+    return label
+
+
 def manifest_text(version: str, base_image: str, base_identity: str, target_identity: str, entries) -> str:
     created = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     patches = any(e[0] == "patch" for e in entries)
@@ -630,8 +646,9 @@ def write_package(builder: Builder, entries, out: Path, key: Path, pub: Path, ve
     return out
 
 
-def write_state(path: Path, base_image: str, files, private=frozenset()):
-    path.write_text(json.dumps({"image_sha256": base_image, "payloads": [
+def write_state(path: Path, base_image: str, files, private=frozenset(), version: str | None = None):
+    path.write_text(json.dumps({**({"version_full": version} if version is not None else {}),
+                                "image_sha256": base_image, "payloads": [
         {"path": p, "sha256": digest, "size": size, **({"private": True} if p.casefold() in private else {})}
         for p, (digest, size) in sorted(files.items())]}, indent=1) + "\n")
 
@@ -662,7 +679,7 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
         carried = {} if with_private_payloads else {
             p: r for p, r in manifest_files(prior, True).items() if p.casefold() in prior_private
             and p.casefold() not in folded}
-        write_state(path, image_sha, {**carried, **files}, private | {p.casefold() for p in carried})
+        write_state(path, image_sha, {**carried, **files}, private | {p.casefold() for p in carried}, version)
 
     overrides: dict[str, bytes] = {}
     if defer and budget is not None:
@@ -697,22 +714,20 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
     stem = out or image.parent / "update" / f"{version.replace(' ', '_')}-{target_identity[:8]}{marker}.cup"
     if budget is None:
         entries = builder.with_patches(diff_entries(old_files, new_files), old_files)
-        package = write_package(builder, entries, stem, key, pub, version, base_image, base_identity, target_identity)
+        package = write_package(builder, entries, stem, key, pub, package_version(version), base_image, base_identity, target_identity)
         if state_out:
             # The installed file set after this package: the --base of the next
             # package of a split update (--defer).
             save_state(state_out, base_image, new_files)
         return [(package, state_out)]
     parts = plan_split(image, builder, old_files, new_files, budget, rollback_bytes, cluster, private)
+    labels = [package_version(version, k, len(parts)) for k in range(1, len(parts) + 1)]
     results = []
     state, identity = old_files, base_identity
     for k, (files, entries) in enumerate(parts, 1):
         name = stem if len(parts) == 1 else stem.with_name(f"{stem.stem}-{k}of{len(parts)}.cup")
         target = identity_of(files)
-        label = version
-        if k < len(parts):
-            suffix = f" part {k}/{len(parts)}"
-            label = version[:47 - len(suffix)] + suffix     # the manifest's version field holds 47 characters
+        label = labels[k - 1]
         package = write_package(builder, entries, name, key, pub, label, base_image, identity, target)
         state_path = state_out if (len(parts) == 1 and state_out) else name.with_suffix(".state.json")
         save_state(state_path, base_image, files)

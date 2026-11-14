@@ -692,7 +692,7 @@ msgid "Standard user"
 msgstr "Utente standard"
 
 #: apps/control/accounts.inc
-msgid "Admin"
+msgid "Administrator"
 msgstr "Amministratore"
 
 #: apps/control/accounts.inc
