@@ -884,26 +884,39 @@ static int savage_dispatch_swap(drm_savage_private_t * dev_priv,
 	if (nbox == 0)
 		return 0;
 
-	swap_cmd = BCI_CMD_RECT | BCI_CMD_RECT_XP | BCI_CMD_RECT_YP |
-	    BCI_CMD_SRC_PBD_COLOR_NEW |
 #ifdef CIUKI_DRM_PORT
-        BCI_CMD_DEST_PBD_NEW;
-#else
-        BCI_CMD_DEST_GBD;
-#endif
+	/* CiukiOS change (fx-q3swap, T23 86da3c02 black screen): the private
+	 * front buffer replaces Linux's GBD destination. SRC_PBD_COLOR_NEW with
+	 * DEST_PBD_NEW loads the single PBD twice, so the blit never reached the
+	 * front buffer. Use the X.Org EXA copy (xf86-video-savage 2.3.9
+	 * savage_exa.c SavagePrepareCopy/SavageCopy): E2/E3 = PBD destination,
+	 * E4/E5 = SBD source, then RECT | DEST_PBD | SRC_SBD_COLOR, ROP copy. */
+	swap_cmd = BCI_CMD_RECT | BCI_CMD_RECT_XP | BCI_CMD_RECT_YP |
+	    BCI_CMD_DEST_PBD | BCI_CMD_SRC_SBD_COLOR;
 	BCI_CMD_SET_ROP(swap_cmd, 0xCC);
 
 	for (i = 0; i < nbox; ++i) {
-		#ifdef CIUKI_DRM_PORT
-        BEGIN_DMA(8);
-#else
-        BEGIN_DMA(6);
-#endif
+		BEGIN_DMA(9);
+		DMA_SET_REGISTERS(0xE2, 4);
+		DMA_WRITE(dev_priv->front_offset);
+		DMA_WRITE(dev_priv->front_bd);
+		DMA_WRITE(dev_priv->back_offset);
+		DMA_WRITE(dev_priv->back_bd);
 		DMA_WRITE(swap_cmd);
-#ifdef CIUKI_DRM_PORT
-        DMA_WRITE(dev_priv->front_offset);
-        DMA_WRITE(dev_priv->front_bd);
-#endif
+		DMA_WRITE(BCI_X_Y(boxes[i].x1, boxes[i].y1));
+		DMA_WRITE(BCI_X_Y(boxes[i].x1, boxes[i].y1));
+		DMA_WRITE(BCI_W_H(boxes[i].x2 - boxes[i].x1,
+				  boxes[i].y2 - boxes[i].y1));
+		DMA_COMMIT();
+	}
+#else
+	swap_cmd = BCI_CMD_RECT | BCI_CMD_RECT_XP | BCI_CMD_RECT_YP |
+	    BCI_CMD_SRC_PBD_COLOR_NEW | BCI_CMD_DEST_GBD;
+	BCI_CMD_SET_ROP(swap_cmd, 0xCC);
+
+	for (i = 0; i < nbox; ++i) {
+		BEGIN_DMA(6);
+		DMA_WRITE(swap_cmd);
 		DMA_WRITE(dev_priv->back_offset);
 		DMA_WRITE(dev_priv->back_bd);
 		DMA_WRITE(BCI_X_Y(boxes[i].x1, boxes[i].y1));
@@ -912,6 +925,7 @@ static int savage_dispatch_swap(drm_savage_private_t * dev_priv,
 				  boxes[i].y2 - boxes[i].y1));
 		DMA_COMMIT();
 	}
+#endif
 
 	return 0;
 }
