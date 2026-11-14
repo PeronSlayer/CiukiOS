@@ -91,7 +91,7 @@ and the F0 acceptance criteria). In short:
 
 ## Driver method (owner decision 2026-11-10)
 
-CiukiOS keeps its own kernel (option D of dev diary 2026-11-10-02). Two rules
+CiukiOS keeps its own kernel (option D of dev diary 2026-11-10-02). Three rules
 apply to every driver, now and in every directive:
 
 1. **Trust the hardware as Windows 98 and Linux do.** A device is enabled when
@@ -103,6 +103,17 @@ apply to every driver, now and in every directive:
    Mesa, XFree86/X.Org drivers and the manufacturer's documentation do, step
    by step, instead of deriving behaviour from measurements. Record the
    source file and version for each sequence.
+3. **Port complete upstream graphics drivers; never reinvent them** (owner
+   decision 2026-11-14, mandatory). For every graphics card family the 3D
+   driver is the complete Mesa driver for that chip (classic DRI from Mesa
+   7.11.2 where the chip was last supported there, Gallium where it lives
+   there) together with its complete Linux DRM module, ported as a whole;
+   2D comes from the X.Org/XFree86 DDX driver. CiukiOS writes only the
+   platform glue (kernel DRM interface on its own driver ownership, leases,
+   quarantine and security model; WGL/opengl32 front-end), and lists every
+   change to upstream code. No state-by-state reimplementation of upstream
+   logic. The first port is the S3 Savage (directive fx-mesasavage); the
+   shared Mesa core and DRM layer it builds are reused for every other family.
 
 ## Research before implementation
 
