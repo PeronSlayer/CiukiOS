@@ -258,6 +258,7 @@ static void test_matrix(void)
     /* Independent literal rights oracle: bits correspond to the five subjects
      * above. Do not infer expected rights from the implementation's labels. */
     static const struct { const char *path; unsigned read,write; } expected[]={
+        {"/RECYCLER",31,3},{"/RECYCLED",3,3},
         {"/Windows",31,3},{"/Windows/Profiles",31,1},{"/Windows/Profiles/Default",31,3},
         {"/Windows/Profiles/All Users",31,3},{"/System",31,3},{"/System/Security",1,1},
         {"/System/Services",31,1},{"/System/Drivers",31,1},{"/System/Registry",1,1},
@@ -280,6 +281,19 @@ static void test_matrix(void)
             CHECK((policy_check(&v,&label,subjects[who],POLICY_READ)==0)==!!(expected[rule].read&(1u<<who)));
             CHECK((policy_check(&v,&label,subjects[who],POLICY_WRITE)==0)==!!(expected[rule].write&(1u<<who)));
             CHECK((policy_check(&v,&label,subjects[who],POLICY_RENAME)==0)==(who==0));
+        }
+    }
+    static const struct { const char *path; unsigned read,write; } bins[]={
+        {"/RECYCLER/u000003e8/INFO2",7,7},
+        {"/RECYCLER/u000003e9/Dc1.txt",11,11},
+        {"/RECYCLER/u000001f5/Dc1.txt",19,3},
+        {"/RECYCLER/uFFFFFFFF",0,0},{"/RECYCLER/1000",0,0}
+    };
+    for(unsigned i=0;i<sizeof(bins)/sizeof(*bins);i++) {
+        struct policy_label label=policy_path(&v,bins[i].path,0);
+        for(unsigned who=0;who<5;who++) {
+            CHECK((policy_check(&v,&label,subjects[who],POLICY_READ)==0)==!!(bins[i].read&(1u<<who)));
+            CHECK((policy_check(&v,&label,subjects[who],POLICY_WRITE)==0)==!!(bins[i].write&(1u<<who)));
         }
     }
     struct policy_label profile=policy_path(&v,"/Windows/Profiles/u000003e8",s->profiles[2].binding.locator);

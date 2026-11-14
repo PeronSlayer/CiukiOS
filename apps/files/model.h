@@ -35,6 +35,8 @@ struct fm_meta {
     uint64_t allocated;
     int allocated_known;
     int64_t created, accessed;
+    uint32_t uid;
+    int owner_known;
     unsigned time_mask; /* Unknown creation time must not become Unix ctime. */
 };
 /* bin: 0, or index + 1 of the entry's record in fm_model.bin (G2: the Recycle
@@ -252,10 +254,10 @@ void fm_drag_free(char **paths, char *types, unsigned count);
 #define RB_INFO "INFO2"
 #define RB_PATH 260                    /* Windows 9x MAX_PATH: the INFO2 original-path field */
 #define RB_NAME 64
-#define RB_DIRLEN 32                   /* "/mnt/x/RECYCLED" */
+#define RB_DIRLEN 48                   /* "/mnt/x/RECYCLER/u12345678" */
 #define RB_RECORD 280                  /* INFO2 record size of Windows 95/98/ME */
 #define RB_HEADER 20
-#define RB_POLICY_FILE "/system/settings/recycle.cfg"
+#define RB_POLICY_FILE rb_policy_file()
 #define RB_DEFAULT_PERCENT 10          /* Windows' default maximum size of the bin, percent of the drive */
 
 /* fx-settings-save-2: the per-user state files Files keeps (Folder Options,
@@ -263,16 +265,15 @@ void fm_drag_free(char **paths, char *types, unsigned count);
  * clipboard, the shell hand-off files) live in the session's personal directory (apps/desktop/
  * personal_dir.h: <profile>/Settings, the HKCU class); the machine folder
  * only for a profile-less process. Resolved once per translation unit from
- * the environment, which does not change during a process. The Recycle Bin
- * policy above stays machine-wide (Windows 98 and XP keep it in
- * HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket). */
+ * the environment, which does not change during a process. fx-recyclebin
+ * includes each user's Recycle Bin preferences in this personal state. */
 #include "../desktop/personal_dir.h"
-enum { FM_SESSION_DIR, FM_SESSION_UNDO, FM_SESSION_UNDO_LOCK, FM_SESSION_VIEW, FM_SESSION_DRAG, FM_SESSION_CLIP, FM_SESSION_FILES };
+enum { FM_SESSION_DIR, FM_SESSION_UNDO, FM_SESSION_UNDO_LOCK, FM_SESSION_VIEW, FM_SESSION_DRAG, FM_SESSION_CLIP, FM_SESSION_RECYCLE, FM_SESSION_FILES };
 static inline const char *fm_session_file(unsigned which)
 {
     static char paths[FM_SESSION_FILES][FM_PATH];
     static int ready;   /* 0 unresolved, 1 resolving, 2 ready */
-    static const char *const leaves[FM_SESSION_FILES]={NULL,"files.undo","files.undo.lck","files.view","files.drag","files.clip"};
+    static const char *const leaves[FM_SESSION_FILES]={NULL,"files.undo","files.undo.lck","files.view","files.drag","files.clip","recycle.cfg"};
     if (__atomic_load_n(&ready,__ATOMIC_ACQUIRE)!=2) {
         int expected=0;
         if (__atomic_compare_exchange_n(&ready,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
@@ -289,6 +290,7 @@ struct rb_item {
     uint32_t index;                    /* INFO2 record number, also in the stored name */
     char drive;                        /* 'C'..'Z' */
     uint8_t directory;
+    uint8_t legacy; /* administrator-only old managed RECYCLED */
     int64_t deleted, modified;         /* Unix seconds: deletion time; the stored item's own time */
     uint64_t deleted_filetime;         /* exact INFO2 ticks, retained for publication and eviction */
     uint64_t size;
@@ -324,9 +326,13 @@ int rb_policy_nuke(const struct rb_policy *, char drive);
 /* Test seams: the clock (Unix seconds) and the volume capacity in bytes. */
 extern int64_t (*rb_clock_hook)(void);
 extern uint64_t (*rb_capacity_hook)(char drive);
+/* Returns 1 managed, 0 ownerless FAT, or -errno; authenticated uid/admin. */
+extern int (*rb_context_hook)(char drive, uint32_t *uid, int *admin);
+const char *rb_policy_file(void);
 uint64_t rb_capacity(char drive);
 uint64_t rb_limit(const struct rb_policy *, char drive);
 int rb_dir(char drive, char out[RB_DIRLEN]);
+int rb_item_dir(const struct rb_item *, char out[RB_DIRLEN]);
 /* A non-metadata item directly inside a fixed drive's RECYCLED folder. */
 int rb_stored_path(const char *);
 /* Desktop startup worker: recover only locks with a proven dead owner. */

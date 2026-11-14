@@ -32,6 +32,7 @@ static int metadata_stat(void *ctx, const char *path, struct fm_meta *m)
     *m = (struct fm_meta){.type=S_ISDIR(s.st_mode) ? FM_DIR : S_ISREG(s.st_mode) ? FM_FILE : FM_OTHER,
         .size=(uint64_t)s.st_size, .ino=(uint64_t)s.st_ino, .dev=(uint32_t)s.st_dev,
         .mode=(uint32_t)s.st_mode, .modified=(int64_t)s.st_mtime,
+        .uid=(uint32_t)s.st_uid, .owner_known=(uint32_t)s.st_uid!=UINT32_MAX,
         .allocated=(uint64_t)s.st_blocks * 512u, .allocated_known=1,
         .accessed=(int64_t)s.st_atime, .time_mask=FM_TIME_ACCESSED};
 #if defined(__ciuki__) || defined(__i386__)
@@ -131,6 +132,7 @@ static int cleanup_metadata_stat(void *ctx, const char *path, struct fm_meta *m)
     *m = (struct fm_meta){.type=S_ISDIR(s.st_mode) ? FM_DIR : S_ISREG(s.st_mode) ? FM_FILE : FM_OTHER,
         .size=(uint64_t)s.st_size, .ino=(uint64_t)s.st_ino, .dev=(uint32_t)s.st_dev,
         .mode=(uint32_t)s.st_mode, .modified=(int64_t)s.st_mtime,
+        .uid=(uint32_t)s.st_uid, .owner_known=(uint32_t)s.st_uid!=UINT32_MAX,
         .attributes=(s.st_mode & 0200 ? 0u : 1u) | (S_ISDIR(s.st_mode) ? 16u : 0u),
         .allocated=(uint64_t)s.st_blocks * 512u, .allocated_known=1,
         .accessed=(int64_t)s.st_atime, .time_mask=FM_TIME_ACCESSED};

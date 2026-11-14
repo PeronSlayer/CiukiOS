@@ -95,8 +95,11 @@ int ciuki_devctl(int fd,uint32_t op,void *data,uint32_t size)
     sp->cluster_bytes=4096;sp->total_clusters=sp->drive==2 ? 16384 : 33554432;
     return 0;
 }
+static int ownerless_context(char drive,uint32_t *uid,int *admin)
+{ (void)drive;*uid=0;*admin=1;return 0; }
 int main(void)
 {
+    rb_context_hook=ownerless_context;
     assert(rb_capacity('C')==(64ull<<20));assert(rb_capacity('d')==(128ull<<30));
     missing=1;assert(!rb_capacity('C'));missing=2;assert(!rb_capacity('D'));
     assert(opens==4 && queries==3 && closes==3);assert(!rb_capacity('?'));

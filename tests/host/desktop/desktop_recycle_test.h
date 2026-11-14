@@ -14,6 +14,9 @@ static int menu_flags(const char *label)
     for (int i=0;i<d.sh.menus[0].count;i++) if (!strcmp(d.sh.menus[0].items[i].label,label)) return d.sh.menus[0].items[i].flags;
     return -1;
 }
+static uint32_t bin_test_uid=1000;
+static int bin_private_context(char drive,uint32_t *uid,int *admin)
+{ *uid=__atomic_load_n(&bin_test_uid,__ATOMIC_ACQUIRE);*admin=0;return drive=='C'; }
 static void recycle_desktop_cases(void)
 {
     close_message(); for (int k=0;k<d.sh.icon_count;k++) d.sh.icons[k].selected=0;
@@ -101,5 +104,20 @@ static void recycle_desktop_cases(void)
     struct rb_usage u; assert(!rb_usage(&fake_vfs,'C',&u) && fake_lookup(DESK_TRASH)<0);
     assert(in_bin("legacy.txt")==1 && in_bin("Legacy Dir")==1);
     puts("PASS desktop Recycle Bin migration: the pre-G2 Trash folder's items become bin records");
+    /* The same desktop worker and icon menu follow the authenticated uid.
+     * Existing legacy contents must not make a standard user's icon full. */
+    rb_context_hook=bin_private_context;
+    __atomic_store_n(&bin_test_uid,1000,__ATOMIC_RELEASE);bin_poll();assert(!bin_icon_full());
+    fake_file(DESK_FOLDER "/private-admin.txt",7,1);command(DF_REFRESH,-1);
+    delete_command(named("private-admin.txt")-3);assert(bin_icon_full());
+    __atomic_store_n(&bin_test_uid,1001,__ATOMIC_RELEASE);bin_poll();assert(!bin_icon_full());
+    fake_file(DESK_FOLDER "/private-standard.txt",11,2);command(DF_REFRESH,-1);
+    delete_command(named("private-standard.txt")-3);assert(bin_icon_full());
+    desk_folder_empty_request(&d);confirm();settle();assert(!bin_icon_full());
+    assert(fake_lookup("/RECYCLER/u000003e8/Dc1.txt")>=0);
+    __atomic_store_n(&bin_test_uid,1000,__ATOMIC_RELEASE);bin_poll();assert(bin_icon_full());
+    desk_folder_empty_request(&d);confirm();settle();assert(!bin_icon_full());
+    rb_context_hook=NULL;bin_poll();assert(bin_icon_full());
+    puts("PASS private desktop Recycle Bin: two uid contexts, per-user full/empty pictures and Empty menu, other user's item preserved, legacy contents hidden");
     d.sound_event=NULL;
 }

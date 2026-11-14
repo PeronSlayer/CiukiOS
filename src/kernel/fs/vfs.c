@@ -3626,7 +3626,7 @@ int vfs_rmdir(struct vfs_table *t, const char *p) { return remove_path(t,p,true)
 static __attribute__((noinline)) int ro_mkdir(struct vfs_table *t, const char *p, uint8_t attr) {
     int admission=path_lock(t,p,0,0); if (admission) return admission; operation_tag(t->vfs,"mkdir");
     struct vfs_policy_target grant; struct fs_ro_node n, parent; unsigned d=26; char leaf[FS_NAME_BYTES];
-    int e=table_authorize(t,p,VFS_POLICY_MISSING,0,&grant);
+    int e=table_authorize(t,p,VFS_POLICY_MISSING|VFS_POLICY_CREATE_DIR,0,&grant);
     if (!e && t->subject && grant.exists) e=-FS_EEXIST;
     if (!e) { e=ro_path(t,p,&d,&n,0); e=!e ? -FS_EEXIST : e==-FS_ENOENT ? 0 : e; }
     if (!e) e=ro_parent(t,p,&d,&parent,leaf);
@@ -3640,7 +3640,7 @@ int vfs_mkdir(struct vfs_table *t, const char *p, uint8_t attr) {
     if (ro) return ro_mkdir(t,p,attr);
     uint32_t turn; int admission=path_lock_writer(t,p,0,0,&turn); if (admission) return admission; operation_tag(t->vfs,"mkdir"); struct resolved r; struct fat_entry ent;
     struct vfs_policy_target grant; /* sec-k03: ADD on the actual parent and the name's rule */
-    int e=table_authorize(t,p,VFS_POLICY_MISSING,0,&grant);
+    int e=table_authorize(t,p,VFS_POLICY_MISSING|VFS_POLICY_CREATE_DIR,0,&grant);
     if (!e && t->subject && grant.exists) e=-FS_EEXIST;
     if (!e) e=resolve(t,p,&r);
     if (!e && !r.name[0]) e=-FS_EEXIST;

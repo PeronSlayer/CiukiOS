@@ -1,5 +1,77 @@
 # Recycle Bin (G2)
 
+## fx-recyclebin: private bins (2026-11-14)
+
+The lead's fx-recyclebin decision supersedes the single shared bin below on
+volumes with a ready CiukiOS OWNER store. Microsoft engineer Raymond Chen's
+[FAT/NTFS layout explanation](https://devblogs.microsoft.com/oldnewthing/20060131-00/?p=32453)
+explicitly separates the shared FAT `RECYCLED` from NTFS `RECYCLER/<SID>`:
+the distinction is security, not the filesystem spelling alone. CiukiOS uses
+its authenticated numeric uid, `RECYCLER/u%08x`, on managed volumes including
+managed FAT32. Ownerless FAT keeps `RECYCLED`; no folder name supplies authority.
+
+Microsoft [KB 136517, archived original](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/136/517.HTM)
+describes INFO2, renamed objects, original-path restore, quota eviction and
+the Recycle Bin desktop.ini CLSID. It does **not** establish the per-SID NT
+layout; Chen is the primary source for that distinction. Microsoft's
+[Desktop.ini documentation](https://learn.microsoft.com/en-us/windows/win32/shell/how-to-customize-folders-with-desktop-ini)
+describes shell presentation metadata, not an access-control mechanism.
+The existing 280-byte INFO2 format remains CiukiOS's format; adopting the NT
+security layout does not claim binary compatibility with XP's Unicode records.
+The local Windows 98 Resource Kit `wrkc10_5.htm`, “Managing the Recycle Bin to
+Free Disk Space”, was rechecked: drive percentages, Properties, explicit
+Shift+Delete and explicit bypass remain supported. A failure to create a
+private bin, acquire its lock, query capacity or move an object is an error,
+never an implicit permanent delete.
+
+Private bin labels derive from resolved components under a pinned RECYCLER
+root. Only the matching uid or an administrator can access a user's subtree;
+the shell enumerates its own bin even for administrators. Legacy managed
+RECYCLED contents are restricted to administrators until ownership can be
+established. Do not infer ownership from the uid of the old shared bin's
+creator, or assume that a hexadecimal profile basename is its owner's uid:
+the committed OWNER profile record is authoritative. Migration preserves
+original paths and exact FILETIME values, and does not overwrite collisions.
+
+Implementation details for review:
+
+- The existing `stat.st_uid` reports the resolved OWNER uid for profile,
+  creator and private-bin objects; unknown ownership is `CIUKI_UID_INVALID`.
+  A ready managed volume root reports SYSTEM uid 0. Both shell implementations
+  query that root to select the layout, failing on query errors. No ABI layout,
+  public header, syscall number or new credential transport is needed.
+- The new kernel labels pin RECYCLER and its uid roots. Standard users can
+  stat/traverse the common parent and create their own uid directory, but cannot
+  enumerate it. Native getdents and DOS/Win32 find enforce that restriction;
+  guessed paths and aliases still check the resolved private uid. Directory
+  creation is distinguished from file creation so the first user cannot claim
+  RECYCLER as a regular file. Existing open/cwd/mapping exclusion remains in
+  force for changes of policy class.
+- Preferences now live in `<profile>/Settings/recycle.cfg`, matching the
+  private quota and permitting standard users to save Properties. The
+  profile-less bootstrap keeps the machine path. INFO2 and desktop.ini are
+  separate per uid, with the existing lock/publication protocol. The NT layout
+  uses KB 136517's ASCII CLSID-only desktop.ini; it contains no localized text.
+- At the first **administrator** access, legacy INFO2 records whose original
+  paths name a still-committed profile move to that OWNER uid's bin. Dot
+  components are refused for ownership inference. A profile basename is not
+  decoded as a uid. Removed/unknown profiles, shared paths, creator roots that
+  might have been recreated, and orphans remain administrator-only. Standard
+  users cannot inspect the old aggregate INFO2, whose other original paths are
+  private data. Automatic migration on a standard user's first access, before
+  any administrator access, would require a privileged migration service;
+  this implementation does not introduce one. This timing requires lead review.
+- Shell listings, full/empty state, Empty, Restore, properties and quota refer
+  to the caller's bin. Administrators additionally see unresolved legacy
+  objects, with distinct selection keys even when stored names collide with
+  their private bin. They do not aggregate other users' private bins.
+- Existing Windows 98 removable-media semantics remain: normal deletion on
+  removable/optical media is explicit permanent deletion, without creating a
+  bin. An ownerless fixed FAT volume uses RECYCLED. The same directory helper
+  returns RECYCLED for ownerless removable FAT; changing the removable-delete
+  policy is outside this layout/security transition.
+
+
 Written 2026-10-23 21:30 CEST for directive G2
 (`docs/directives/g1-g6-os-gaps-batch-1.md`). Rows closed in
 `os-feature-inventory.md`: FM-13, FM-23, DT-1, DD-6, MM-2 and DT-5 (Shift+Del).

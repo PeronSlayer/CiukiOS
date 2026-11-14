@@ -460,6 +460,7 @@ struct vfs_policy_target {
 };
 #define VFS_POLICY_MISSING 1u   /* the leaf may be absent: ADD on its parent */
 #define VFS_POLICY_DIRECTORY 2u /* authorize the directory of a find pattern */
+#define VFS_POLICY_CREATE_DIR 4u /* missing leaf is a directory */
 /* ---- end sec-k03 ----------------------------------------------------- */
 int vfs_open(struct vfs_table *, const char *path, unsigned flags, enum vfs_share, uint8_t create_attr);
 /* Same atomic namespace transaction as native open; mode 0..4 is DOS sharing,

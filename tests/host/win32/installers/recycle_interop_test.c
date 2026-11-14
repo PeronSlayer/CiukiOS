@@ -458,6 +458,31 @@ static void session_cleanup(void)
     assert(!nunlink(NULL,"/mnt/z/RECYCLED/INFO2.lck"));
     puts("PASS startup cleanup: dead generation removed, live/unidentified locks retained, failed owner query preserves locks, missing drives tolerated, INFO2/items preserved, idempotent");
 }
+static int private_context(char drive,uint32_t *uid,int *admin)
+{ *admin=host_recycle_uid==1000;*uid=host_recycle_uid;return drive=='C' && host_recycle_managed; }
+static void private_bins(void)
+{
+    host_recycle_managed=1;host_recycle_uid=1000;rb_context_hook=private_context;
+    assert(CreateDirectoryA("C:\\Work",0));host_sparse("C:\\Work\\admin.bin",17);
+    win_delete("C:\\Work\\admin.bin");
+    assert(GetFileAttributesA("C:\\RECYCLER\\u000003e8\\Dc1.bin")!=~0u);
+    host_recycle_uid=1001;assert(!rb_full(&native,1u<<2));
+    host_sparse("C:\\Work\\standard.bin",23);win_delete("C:\\Work\\standard.bin");
+    struct rb_usage usage;assert(!rb_usage(&native,'C',&usage) && usage.items==1 && usage.bytes==23);
+    struct fm_job *job=calloc(1,sizeof(*job));assert(job);
+    char *stored[]={"/RECYCLER/u000003e9/Dc1.bin"};
+    assert(!rb_restore_job(job,&native,stored,1));finish(job);assert(job->state==FM_DONE);destroy(job);
+    assert(GetFileAttributesA("C:\\Work\\standard.bin")!=~0u && !rb_full(&native,1u<<2));
+    host_recycle_uid=1000;assert(rb_full(&native,1u<<2));
+    job=calloc(1,sizeof(*job));assert(job);assert(!rb_empty_job(job,&native,1u<<2));finish(job);
+    assert(job->state==FM_DONE && !rb_full(&native,1u<<2));destroy(job);
+    host_recycle_error=-5;host_sparse("C:\\Work\\keep.bin",5);
+    static const char source[]="C:\\Work\\keep.bin\0";
+    SHELL_FILEOP op={.operation=3,.from=source,.flags=0x54};
+    assert(SHFileOperationA(&op) && GetFileAttributesA("C:\\Work\\keep.bin")!=~0u);
+    host_recycle_error=0;host_recycle_managed=0;rb_context_hook=NULL;
+    puts("PASS native/Win32 private bins: shared INFO2 paths, independent uid numbering/quota/icon, original-folder restore, per-user Empty, context failure preserves original");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2 || argc==3);host_init(argv[1]);base=fm_native_vfs();native=*base;
@@ -466,6 +491,7 @@ int main(int argc,char **argv)
     fm_transaction_guard_hook=transaction_guard;
     assert(shell_mkdirs("C:\\system\\settings"));
     if(argc==3) {
+        if(!strcmp(argv[2],"private")) { private_bins();host_finish();return 0; }
         assert(!strcmp(argv[2],"metadata-native") || !strcmp(argv[2],"metadata-win32"));
         metadata_recovery(!strcmp(argv[2],"metadata-win32"));host_finish();return 0;
     }

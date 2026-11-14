@@ -332,7 +332,7 @@ static void test_io(void)
     CHECK(!locked_sync(file_fd(client,a)));
     struct ciuki_stat st; CHECK(!locked_stat(file_fd(client,a)->node,&st));
     CHECK(st.st_dev==3 && st.st_mode==(S_IFREG|0666) && st.st_size==100 && st.st_nlink==1 && st.st_blocks==volumes[0].spc);
-    CHECK(st.st_blksize==volumes[0].spc*512 && !st.st_uid && !st.st_gid && !st.reserved);
+    CHECK(st.st_blksize==volumes[0].spc*512 && st.st_uid==CIUKI_UID_INVALID && !st.st_gid && !st.reserved);
     uint64_t inode=st.st_ino;
     all_closed(); a=file_open(client,"/io.bin",O_RDONLY,0); CHECK(a>=0);
     CHECK(!locked_stat(file_fd(client,a)->node,&st) && st.st_ino==inode);

@@ -57,6 +57,9 @@ class InstallerShellTests(unittest.TestCase):
             self.assertEqual(p.returncode,0,p.stdout+p.stderr)
             print(p.stdout,end='')
 
+    def test_private_recycle_interop(self):
+        self.recycle_metadata('private')
+
     def test_recycle_metadata_native(self):
         self.recycle_metadata('metadata-native')
 

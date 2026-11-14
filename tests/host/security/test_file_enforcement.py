@@ -21,6 +21,12 @@ OWNER = [f'src/kernel/fs/{name}.c' for name in (
 
 class FileEnforcementTests(unittest.TestCase):
     def test_production_enforcement(self):
+        self.run_enforcement('address,undefined')
+
+    def test_production_enforcement_ubsan(self):
+        self.run_enforcement('undefined')
+
+    def run_enforcement(self, sanitizers):
         OUT.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, TMPDIR=str(OUT))
         subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, env=env)
@@ -34,7 +40,7 @@ class FileEnforcementTests(unittest.TestCase):
         program = OUT / 'file_enforcement'
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        f'-fsanitize={sanitizers}', '-fno-sanitize-recover=all',
                         '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=env)

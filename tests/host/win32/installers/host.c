@@ -157,6 +157,10 @@ BOOL W32API FlushFileBuffers(HANDLE h){
   host_file_model_us+=100000;host_file_barriers++;return !fsync((int)(intptr_t)h-16);}
 /* G2: drives C: and E: are fixed disks, D: is a CD-ROM, everything else removable; the clock is fixed. */
 DWORD W32API GetDriveTypeA(const char *w){return w && (w[0]=='C' || w[0]=='E')?3:w && w[0]=='D'?5:2;}
+int host_recycle_managed,host_recycle_error;
+uint32_t host_recycle_uid;
+int shell_recycle_host_context(char drive,uint32_t *uid)
+{ *uid=host_recycle_uid;return host_recycle_error?host_recycle_error:drive=='C' && host_recycle_managed; }
 uint64_t host_capacity=512ull<<20,host_secondary_capacity;
 BOOL W32API GetDiskFreeSpaceExA(const char *root,uint64_t *available,uint64_t *total,uint64_t *free){
   uint64_t capacity=root && root[0]=='E' && host_secondary_capacity?host_secondary_capacity:host_capacity;
