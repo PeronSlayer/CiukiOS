@@ -904,6 +904,32 @@ static void text(const char *font_path) {
   assert(GetTextExtentPoint32A(dc, "A\x80\xe9", 3, &a));
   assert(GetTextExtentPoint32W(dc, (WCHAR[]){'A', 0x20ac, 0xe9}, 3, &b));
   assert(a.cx == b.cx && a.cy == b.cy);
+  /* fx-accents: CP1252 ANSI and UTF-16 must select the same real glyph and
+   * produce identical pixels. Include uppercase accents and smart quotes. */
+  const unsigned char ansi_letters[]={0xe0,0xe8,0xe9,0xec,0xed,0xf2,0xf3,0xf9,0xfa,
+                                    0xc0,0xc8,0xc9,0xcc,0xd2,0xd9,0x92,0xab,0xbb};
+  struct ciuki_font_face *face;
+  assert(!ciuki_font_open(font_path,&face));
+  uint32_t ansi_pixels[160*100];
+  SetTextColor(dc,RGB(255,255,255));SetBkMode(dc,TRANSPARENT);
+  for(unsigned i=0;i<sizeof(ansi_letters);i++) {
+    char ansi_text[2]={(char)ansi_letters[i],0};
+    WCHAR wide_text[2]={ansi_letters[i]==0x92 ? 0x2019 : ansi_letters[i],0};
+    unsigned glyph;assert(!ciuki_font_lookup(face,wide_text[0],&glyph) && glyph);
+    assert(GetTextExtentPoint32A(dc,ansi_text,1,&a));
+    assert(GetTextExtentPoint32W(dc,wide_text,1,&b) && a.cx==b.cx && a.cy==b.cy);
+    memset(pixels,0,sizeof(pixels));assert(TextOutA(dc,16,16,ansi_text,1));
+    memcpy(ansi_pixels,pixels,sizeof(pixels));
+    unsigned ink=0;for(unsigned k=0;k<160*100;k++)ink+=pixels[k]!=0;assert(ink);
+    memset(pixels,0,sizeof(pixels));assert(TextOutW(dc,16,16,wide_text,1));
+    assert(!memcmp(ansi_pixels,pixels,sizeof(pixels)));
+    RECT ra={16,16,150,90},rw=ra;
+    memset(pixels,0,sizeof(pixels));assert(w32_gdi_draw_text(dc,ansi_text,1,&ra,0,0,NULL));
+    memcpy(ansi_pixels,pixels,sizeof(pixels));
+    memset(pixels,0,sizeof(pixels));assert(w32_gdi_draw_text(dc,wide_text,1,&rw,0,1,NULL));
+    assert(!memcmp(ansi_pixels,pixels,sizeof(pixels)));
+  }
+  ciuki_font_close(face);
   assert(SetTextAlign(dc, TA_RIGHT | TA_BASELINE) == 0);
   assert(TextOutA(dc, 100, 30, "Ciuki", 5));
   assert(GetTextAlign(dc) == (TA_RIGHT | TA_BASELINE));

@@ -228,6 +228,12 @@ static void test_sanitize(void)
     char c1[] = "a\x9b" "2Jb\x85" "c\x80\x9f\xa0\xe9";
     ciuki_ssh_sanitize(c1);
     CHECK(!strcmp(c1, "a.2Jb.c..\xa0\xe9"));
+    char italian[]="à è é ì í ò ó ù ú À È É Ì Ò Ù ’ « »";
+    ciuki_ssh_sanitize(italian);
+    CHECK(!strcmp(italian,"à è é ì í ò ó ù ú À È É Ì Ò Ù ’ « »"));
+    char encoded_c1[]="a\xc2\x9b" "2J\xc2\x85";
+    ciuki_ssh_sanitize(encoded_c1);
+    CHECK(!strcmp(encoded_c1,"a..2J.."));
 }
 
 int main(void)

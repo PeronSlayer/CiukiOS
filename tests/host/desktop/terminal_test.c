@@ -394,6 +394,43 @@ int main(int argc,char **argv)
     command("REG ADD System\\Tools Message STRING \"hello world\"",0,"registry request");
     command("PING 127.0.0.1",0,"raw ICMP provider");
     command("POP3 peer",0,"mail/news provider");command("SMTP peer",0,"mail/news provider");command("NEWS peer",0,"mail/news provider");
+    /* Every required accent survives arbitrary pipe reads and output copy.
+     * A three-byte punctuation scalar exercises clipboard sizing as well. */
+    const char *italian="à è é ì í ò ó ù ú À È É Ì Ò Ù ’ « »";
+    for(size_t split=0;split<=strlen(italian);split++) {
+        term_execute(&app,"CLS");
+        char left[128];memcpy(left,italian,split);left[split]=0;
+        term_write(&app,left);term_write(&app,italian+split);
+        assert(!strchr(app.pending,'?') && !app.output_utf8_used);
+        app.anchor=app.cursor=0;app.selection_a=0;app.selection_b=app.used;
+        term_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=3},&app);
+        assert(!strcmp(du_clipboard_get(),italian));
+        du_render(&ui);
+    }
+    term_execute(&app,"CLS");term_write(&app,"\xc3");term_write(&app,"x\n");
+    assert(!strcmp(app.lines[app.first],"?x"));
+    term_execute(&app,"CLS");term_write(&app,"\xe2\x80");term_execute(&app,"CLS");term_write(&app,"ok");
+    assert(!strcmp(app.pending,"ok"));
+    term_execute(&app,"CLS");app.input[0]=0;app.anchor=app.cursor=0;
+    term_event(&ui,&(struct du_event){.type=DU_EV_KEY,.ch=0xe8},&app);
+    term_event(&ui,&(struct du_event){.type=DU_EV_KEY,.ch=0x2019},&app);
+    assert(!strcmp(app.input,"è’") && app.cursor==5);
+    du_render(&ui);assert(strlen(app.prompt_text)==strlen("C:\\Documents> ")+2);
+    app.anchor=0;term_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=3},&app);
+    assert(!strcmp(du_clipboard_get(),"è’"));
+    strcpy(app.input,"ECHO caffè più");app.anchor=app.cursor=strlen(app.input);term_submit(&app);
+    assert(!strcmp(app.history[app.history_count-1],"ECHO caffè più"));
+    unsigned saved_history=app.history_count;
+    assert(!term_history_load(&app));assert(app.history_count>=saved_history);
+    assert(!strcmp(app.history[app.history_count-1],"ECHO caffè più"));
+    assert(fake_create("/Documents/caffè",FM_DIR)>=0);
+    command("CD /Documents/caffè",0,NULL);term_execute(&app,"CLS");du_render(&ui);
+    app.selection_a=0;app.selection_b=strlen(app.prompt_text);
+    term_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=3},&app);
+    assert(!strcmp(du_clipboard_get(),"C:\\Documents\\caffè> "));
+    command("CD /Documents",0,NULL);
+    file("/Documents/caffé","coffee");strcpy(app.input,"TYPE caf");app.anchor=app.cursor=strlen(app.input);
+    term_complete(&app);assert(!strcmp(app.input,"TYPE caff"));
     /* Deterministic review scene: the production fixed-cell painter, accents,
      * descenders, cursor and selection. Independent of previous command output. */
     term_execute(&app,"CLS"); term_write(&app,"CiukiOS Terminal\nClassic computing, one woof at a time.\nAVATAR To Wa 0123456789 gjpqy\n");

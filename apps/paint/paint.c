@@ -4,6 +4,7 @@
  * 0.8 implementation. Flat heap images and libdeskui replace DOS/XMS and CAPP.
  * One editor per process, with the same implementation in the host harness. */
 #include "paint.h"
+#include "../desktop/caption.h"
 #include "l10n.h"
 #if defined(__i386__) || defined(CIUKI_SYSTEM_CLIPBOARD)
 #define SYSTEM_CLIPBOARD 1
@@ -1191,7 +1192,7 @@ static void update_title(void)
 {
     const char *name = strrchr(path, '/'); name = name ? name + 1 : path;
     snprintf(status_title, sizeof(status_title), "%.70s - CiukPaint", path[0] ? name : _("Untitled"));
-    for (char *p=status_title; *p; p++) if ((unsigned char)*p<32 || (unsigned char)*p>126) *p='?';
+    desk_caption_clean(status_title);
     if (title_cb) title_cb(callback_host, status_title);
 }
 static void message(const char *msg) { du_message(ui, 999, "CiukPaint", msg, DU_DLG_ICON_INFO, NULL, 0, 0, 0); }

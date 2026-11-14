@@ -27,10 +27,30 @@ void term_row(const struct terminal *t,unsigned index,char *out,size_t size)
         if(length>=size)length=size-1; memcpy(out,s+start,length); out[length]=0; return;
     }
 }
-static void prompt(struct terminal *t,char *out,size_t size)
+static unsigned output_cell(unsigned);
+/* Cursor/selection offsets stay UTF-8 byte offsets, as in deskui editors;
+ * the fixed grid and its scrollback use one cell per Unicode scalar. */
+static size_t input_columns(const struct terminal *t,size_t bytes)
+{
+    size_t at=0,cells=0;
+    while(t->input[at] && at<bytes) { size_t n;desk_utf8_decode(t->input+at,&n);at+=n;cells++; }
+    return cells;
+}
+static size_t input_offset(const struct terminal *t,size_t cells)
+{
+    size_t at=0;
+    while(t->input[at] && cells--) { size_t n;desk_utf8_decode(t->input+at,&n);at+=n; }
+    return at;
+}
+static int valid_input(const char *s)
+{
+    while(*s) { size_t n;if(desk_utf8_decode(s,&n)==0xfffd)return 0;s+=n; }
+    return 1;
+}
+static void prompt_utf8(struct terminal *t,char *out,size_t size)
 {
     if(t->foreground) {
-        if(t->input_secret) { size_t n=strlen(t->input);if(n>=size)n=size-1;memset(out,'*',n);out[n]=0; }
+        if(t->input_secret) { size_t n=input_columns(t,strlen(t->input));if(n>=size)n=size-1;memset(out,'*',n);out[n]=0; }
         else snprintf(out,size,"%s",t->foreground==TERM_FOREGROUND_CHILD ? t->input : "");
         return;
     }
@@ -38,6 +58,13 @@ static void prompt(struct terminal *t,char *out,size_t size)
     if(fm_display_path(cwd,t->cwd))snprintf(cwd,sizeof(cwd),"%s",t->cwd);
     snprintf(out,size,"%s%s",t->lua_mode ? (t->chunk_length ? ">> " : "lua> ") : cwd,t->lua_mode ? t->input : "> ");
     if(!t->lua_mode)strncat(out,t->input,size-strlen(out)-1);
+}
+static void prompt(struct terminal *t,char *out,size_t size)
+{
+    prompt_utf8(t,out,size);
+    char *dst=out;const char *s=out;
+    while(*s) { size_t n;unsigned cp=desk_utf8_decode(s,&n);s+=n;*dst++=(char)output_cell(cp); }
+    *dst=0;
 }
 static unsigned total(struct terminal *t)
 { char *p=t->prompt_text; prompt(t,p,sizeof(t->prompt_text)); return term_visual_rows(t)+wrapped(t,p); }
@@ -97,25 +124,26 @@ static int finish_line(struct terminal *t)
     }
     t->lines[(t->first+t->count++)%TERM_SCROLLBACK]=s; t->used=0; t->pending[0]=0; return 0;
 }
-/* Italian output: the cell grid holds one byte per cell, so the accented
- * letters the catalogs use are kept as cell codes 0x14..0x1F (the term_write
- * filter never stores a control code otherwise) and drawn and copied as UTF-8. */
-static const char *const cell_letters[]={"\xc3\xa0","\xc3\xa8","\xc3\xa9","\xc3\xac","\xc3\xb2","\xc3\xb9",
-    "\xc3\x80","\xc3\x88","\xc3\x89","\xc3\x8c","\xc3\x92","\xc3\x99"};
-#define CELL_FIRST 0x14u
-static unsigned fold_utf8(const char **sp,unsigned c)
+/* One byte per grid cell: Latin-1 retains its value, C1 slots encode the
+ * shared atlas extras. These are internal cells, never emitted as bytes to
+ * a pipe/clipboard. Decode the stream across pipe-read boundaries. */
+_Static_assert(sizeof(desk_font_extra_codes)/sizeof(*desk_font_extra_codes)<=32,"terminal cell extras");
+static unsigned output_cell(unsigned cp)
 {
-    const char *s=*sp;
-    if(c==0xc3 && ((unsigned char)s[0]&0xc0)==0x80)
-        for(unsigned i=0;i<sizeof(cell_letters)/sizeof(*cell_letters);i++)
-            if((unsigned char)cell_letters[i][1]==(unsigned char)s[0]) { *sp=s+1; return CELL_FIRST+i; }
-    while(((unsigned char)*s&0xc0)==0x80)s++;
-    *sp=s; return '?';
+    if(cp>=0x20 && cp<=0xff && !(cp>=0x7f && cp<0xa0))return cp;
+    for(unsigned i=0;i<sizeof(desk_font_extra_codes)/sizeof(*desk_font_extra_codes);i++)
+        if(cp==desk_font_extra_codes[i])return 0x80+i;
+    return '?';
 }
 static const char *cell_text(unsigned char cell,char *one)
 {
-    if(cell>=CELL_FIRST && cell<CELL_FIRST+sizeof(cell_letters)/sizeof(*cell_letters)) return cell_letters[cell-CELL_FIRST];
-    one[0]=(char)cell; one[1]=0; return one;
+    unsigned cp=cell;
+    if(cell>=0x80 && cell<0x80+sizeof(desk_font_extra_codes)/sizeof(*desk_font_extra_codes))cp=desk_font_extra_codes[cell-0x80];
+    unsigned n=0;
+    if(cp<0x80)one[n++]=(char)cp;
+    else if(cp<0x800) { one[n++]=(char)(0xc0|(cp>>6)); one[n++]=(char)(0x80|(cp&63)); }
+    else { one[n++]=(char)(0xe0|(cp>>12)); one[n++]=(char)(0x80|((cp>>6)&63)); one[n++]=(char)(0x80|(cp&63)); }
+    one[n]=0; return one;
 }
 void term_write(struct terminal *t,const char *s)
 {
@@ -126,13 +154,28 @@ void term_write(struct terminal *t,const char *s)
     t->output_serial++;
     while(*s) {
         unsigned c=(unsigned char)*s++;
-        if(c>=0xc2 && c<0xf8)c=fold_utf8(&s,c);
+        if(t->output_utf8_used) {
+            if((c&0xc0)==0x80) {
+                t->output_utf8[t->output_utf8_used++]=(char)c;
+                if(t->output_utf8_used<t->output_utf8_need)continue;
+                t->output_utf8[t->output_utf8_used]=0;
+                size_t used; unsigned cp=desk_utf8_decode(t->output_utf8,&used);
+                c=used==t->output_utf8_need ? output_cell(cp) : '?';
+                t->output_utf8_used=t->output_utf8_need=0;
+            } else {
+                /* Replace the incomplete scalar, then process this byte. */
+                s--; c='?'; t->output_utf8_used=t->output_utf8_need=0;
+            }
+        } else if(c>=0xc2 && c<=0xf4) {
+            t->output_utf8[0]=(char)c;t->output_utf8_used=1;
+            t->output_utf8_need=c<0xe0 ? 2 : c<0xf0 ? 3 : 4;continue;
+        } else if(c>=0x7f)c='?';
         if(c=='\n') { if(finish_line(t))break; }
         else if(c=='\r')continue;
         else if(c=='\t') { unsigned n=8-t->used%8; while(n--)term_write(t," "); }
         else {
             if(t->used==TERM_LINE && finish_line(t))break;
-            t->pending[t->used++]=(char)((c<32 && !(c>=CELL_FIRST && c<CELL_FIRST+12)) || c>=127 ? '?' : c); t->pending[t->used]=0;
+            t->pending[t->used++]=(char)(c<32 ? '?' : c); t->pending[t->used]=0;
         }
     }
     if(t->ui)update(t);
@@ -174,17 +217,17 @@ int term_history_load(struct terminal *t)
     char line[DU_TEXT_MAX], buf[512]; unsigned used=0; int overflow=0,r;
     while((r=t->host.fs.read(t->host.fs.ctx,fd,buf,sizeof(buf)))>0)for(int i=0;i<r;i++) {
         unsigned c=(unsigned char)buf[i];
-        if(c=='\n') { line[used]=0; if(!overflow)remember(t,line); used=0; overflow=0; }
-        else if(c>=32 && c<127) { if(used+1<sizeof(line))line[used++]=(char)c; else overflow=1; }
+        if(c=='\n') { line[used]=0; if(!overflow && valid_input(line))remember(t,line); used=0; overflow=0; }
+        else if(c>=32 && c!=127) { if(used+1<sizeof(line))line[used++]=(char)c; else overflow=1; }
         else if(c!='\r' && c!='\t')overflow=1;
     }
-    if(used && !overflow) { line[used]=0; remember(t,line); }
+    if(used && !overflow) { line[used]=0; if(valid_input(line))remember(t,line); }
     int c=t->host.fs.close(t->host.fs.ctx,fd); t->history_at=t->history_count; return r<0 ? r : c;
 }
 void term_submit(struct terminal *t)
 {
     if(t->busy)return;
-    char line[DU_TEXT_MAX], *p=t->prompt_text; strcpy(line,t->input); prompt(t,p,sizeof(t->prompt_text));
+    char line[DU_TEXT_MAX], *p=t->prompt_text; strcpy(line,t->input); prompt_utf8(t,p,sizeof(t->prompt_text));
     if(t->used)term_write(t,"\n"); term_write(t,p); term_write(t,"\n");
     t->input[0]=0; t->cursor=t->anchor=0; t->follow=1; t->selection_a=t->selection_b=0; t->output_focus=0;
     remember(t,line); t->history_at=t->history_count; t->draft[0]=0;
@@ -204,7 +247,9 @@ static int completion_entry(const char *name,const struct fm_meta *meta,void *ct
     if(strlen(name)<n || !strcmp(name,".") || !strcmp(name,".."))return 0;
     for(size_t i=0;i<n;i++) { char a=c->prefix[i],b=name[i]; if(a>='A'&&a<='Z')a+=32; if(b>='A'&&b<='Z')b+=32; if(a!=b)return 0; }
     if(!c->count) { snprintf(c->common,sizeof(c->common),"%s",name); c->directory=meta->type==FM_DIR; }
-    else { size_t i=0; while(c->common[i] && name[i]) { char a=c->common[i],b=name[i]; if(a>='A'&&a<='Z')a+=32; if(b>='A'&&b<='Z')b+=32; if(a!=b)break; i++; } c->common[i]=0; }
+    else { size_t i=0; while(c->common[i] && name[i]) { char a=c->common[i],b=name[i]; if(a>='A'&&a<='Z')a+=32; if(b>='A'&&b<='Z')b+=32; if(a!=b)break; i++; }
+        while(i && ((unsigned char)c->common[i]&0xc0)==0x80)i--;
+        c->common[i]=0; }
     c->count++; return 0;
 }
 void term_complete(struct terminal *t)
@@ -246,7 +291,7 @@ static void view_row(struct terminal *t,unsigned row,char *out,size_t size)
 static size_t input_start(struct terminal *t)
 {
     prompt(t,t->prompt_text,sizeof(t->prompt_text));
-    return (size_t)term_visual_rows(t)*t->columns+strlen(t->prompt_text)-strlen(t->input);
+    return (size_t)term_visual_rows(t)*t->columns+strlen(t->prompt_text)-input_columns(t,strlen(t->input));
 }
 static void copy_selection(struct terminal *t)
 {
@@ -257,12 +302,12 @@ static void copy_selection(struct terminal *t)
     size_t a=t->selection_a,b=t->selection_b; if(a>b) { size_t x=a; a=b; b=x; }
     unsigned rows=total(t); if(a==b || a/t->columns>=rows)return;
     if(b>(size_t)rows*t->columns)b=(size_t)rows*t->columns;
-    char *s=malloc(2*(b-a)+rows+1); if(!s)return; size_t used=0;
+    char *s=malloc(3*(b-a)+rows+1); if(!s)return; size_t used=0;
     for(unsigned row=(unsigned)(a/t->columns);row<rows && (size_t)row*t->columns<b;row++) {
         char text[TERM_LINE+1]; view_row(t,row,text,sizeof(text)); size_t n=strlen(text);
         size_t left=row==a/t->columns ? a%t->columns : 0, right=b/t->columns==row ? b%t->columns : t->columns;
         if(right>n)right=n;
-        for(size_t k=left;k<right;k++) { char one[2]; const char *u=cell_text((unsigned char)text[k],one); while(*u)s[used++]=*u++; }
+        for(size_t k=left;k<right;k++) { char one[4]; const char *u=cell_text((unsigned char)text[k],one); while(*u)s[used++]=*u++; }
         if((size_t)(row+1)*t->columns<=b && row+1<rows)s[used++]='\n';
     }
     s[used]=0; du_clipboard_set(s); free(s);
@@ -287,23 +332,29 @@ static void paint(struct du_ui *u,void *ctx)
         else { size_t start=(size_t)(row-output)*t->columns; size_t n=strlen(p); if(start>=n)text[0]=0;
             else { n-=start; if(n>t->columns)n=t->columns; if(n>TERM_LINE)n=TERM_LINE; memcpy(text,p+start,n); text[n]=0; } }
         for(unsigned x=0;text[x] && x<t->columns;x++) {
-            size_t cell=(size_t)row*t->columns+x, start=(size_t)output*t->columns+strlen(p)-strlen(t->input);
-            size_t lo=t->anchor<t->cursor?t->anchor:t->cursor,hi=t->anchor>t->cursor?t->anchor:t->cursor;
+            size_t cell=(size_t)row*t->columns+x, start=(size_t)output*t->columns+strlen(p)-input_columns(t,strlen(t->input));
+            size_t lo=input_columns(t,t->anchor<t->cursor?t->anchor:t->cursor),hi=input_columns(t,t->anchor>t->cursor?t->anchor:t->cursor);
             int selected=(cell>=a && cell<b) || (cell>=start+lo && cell<start+hi);
             if(selected)du_fill(&c,(struct du_rect){box.x+(int)x*TERM_CELL_W,box.y+(int)y*TERM_CELL_H,TERM_CELL_W,TERM_CELL_H},DU_SELECT);
-            char one[2]; du_text_font(&c,DESK_FONT_MONO,box.x+(int)x*TERM_CELL_W,box.y+(int)y*TERM_CELL_H+2,cell_text((unsigned char)text[x],one),selected ? DU_SELECT_INK : 0xe8f0e8);
+            char one[4]; du_text_font(&c,DESK_FONT_MONO,box.x+(int)x*TERM_CELL_W,box.y+(int)y*TERM_CELL_H+2,cell_text((unsigned char)text[x],one),selected ? DU_SELECT_INK : 0xe8f0e8);
         }
     }
     if((!t->busy || (t->foreground==TERM_FOREGROUND_CHILD && !t->child_eof)) && t->follow && t->anchor==t->cursor && a==b) {
-        size_t at=strlen(p)-strlen(t->input)+t->cursor; unsigned row=output+(unsigned)(at/t->columns);
+        size_t at=strlen(p)-input_columns(t,strlen(t->input))+input_columns(t,t->cursor); unsigned row=output+(unsigned)(at/t->columns);
         if(row>=t->top && row-t->top<t->rows)du_fill(&c,(struct du_rect){box.x+(int)(at%t->columns)*TERM_CELL_W,box.y+(int)(row-t->top)*TERM_CELL_H+13,TERM_CELL_W,2},0xe8f0e8);
     }
 }
 static void insert(struct terminal *t,unsigned ch)
 {
     size_t n=strlen(t->input),a=t->anchor<t->cursor?t->anchor:t->cursor,b=t->anchor>t->cursor?t->anchor:t->cursor;
-    if(ch<32 || ch>=127 || n-(b-a)+1>=sizeof(t->input))return;
-    memmove(t->input+a+1,t->input+b,n-b+1); t->input[a]=(char)ch; t->anchor=t->cursor=a+1;
+    if(ch<32 || (ch>=127 && ch<160) || ch>0x10ffff || (ch>=0xd800 && ch<=0xdfff))return;
+    char encoded[4];size_t bytes;
+    if(ch<0x80) { encoded[0]=(char)ch;bytes=1; }
+    else if(ch<0x800) { encoded[0]=(char)(0xc0|(ch>>6));encoded[1]=(char)(0x80|(ch&63));bytes=2; }
+    else if(ch<0x10000) { encoded[0]=(char)(0xe0|(ch>>12));encoded[1]=(char)(0x80|((ch>>6)&63));encoded[2]=(char)(0x80|(ch&63));bytes=3; }
+    else { encoded[0]=(char)(0xf0|(ch>>18));encoded[1]=(char)(0x80|((ch>>12)&63));encoded[2]=(char)(0x80|((ch>>6)&63));encoded[3]=(char)(0x80|(ch&63));bytes=4; }
+    if(n-(b-a)+bytes>=sizeof(t->input))return;
+    memmove(t->input+a+bytes,t->input+b,n-b+1);memcpy(t->input+a,encoded,bytes);t->anchor=t->cursor=a+bytes;
     t->selection_a=t->selection_b=0; t->output_focus=0;
 }
 /* Commit a complete line atomically. If the pipe/queue is full, preserve the
@@ -338,13 +389,13 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
         struct du_rect b=du_get(u,GRID)->box; int x=(e->x-b.x)/TERM_CELL_W,y=(e->y-b.y)/TERM_CELL_H;
         if(x<0)x=0; if(y<0)y=0; if((unsigned)x>t->columns)x=(int)t->columns; if((unsigned)y>=t->rows)y=(int)t->rows-1;
         size_t at=(size_t)(t->top+(unsigned)y)*t->columns+(unsigned)x;
-        size_t start=input_start(t),limit=start+strlen(t->input);
+        size_t start=input_start(t),limit=start+input_columns(t,strlen(t->input));
         if(e->index==DU_POINTER_DOWN && e->key==1) {
             t->selecting=at>=start && (!t->busy || t->foreground==TERM_FOREGROUND_CHILD)?2:1;
             t->output_focus=t->selecting==1;
             if(t->selecting==2) {
                 t->selection_a=t->selection_b=0;
-                du_select_click(&t->text_selection,t->input,at>limit?strlen(t->input):at-start,
+                du_select_click(&t->text_selection,t->input,at>limit?strlen(t->input):input_offset(t,at-start),
                                 (e->modifiers&DU_SHIFT)!=0,u->now,e->x,e->y,&t->anchor,&t->cursor);
             } else {
                 t->anchor=t->cursor;
@@ -358,7 +409,7 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
                 t->selection_b=base+hi;
             }
         } else if((e->index==DU_POINTER_MOVE || e->index==DU_POINTER_UP) && t->selecting) {
-            if(t->selecting==2)du_select_drag(&t->text_selection,t->input,at<start?0:at>limit?strlen(t->input):at-start,&t->anchor,&t->cursor);
+            if(t->selecting==2)du_select_drag(&t->text_selection,t->input,at<start?0:at>limit?strlen(t->input):input_offset(t,at-start),&t->anchor,&t->cursor);
             else {
                 char row[TERM_LINE+1]; unsigned index=(unsigned)(at/t->columns); view_row(t,index,row,sizeof(row));
                 size_t lo,hi; du_text_unit(row,at%t->columns,t->text_selection.clicks,&lo,&hi);

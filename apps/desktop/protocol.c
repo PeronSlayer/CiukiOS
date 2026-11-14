@@ -1066,10 +1066,8 @@ int desk_parse(const struct ciuki_message *m, int client,
             (p->flags & ~DESK_WINDOW_FLAGS)) return 0;
         if (!p->count ? p->index || p->window_id || p->pid || p->flags || t :
             p->index >= p->count || !p->window_id) return 0;
-        for (unsigned i = 0; i < t; i++) {
-            if (m->data[32+i] < 32 || m->data[32+i] > 126) return 0;
-            p->title[i] = (char)m->data[32+i];
-        }
+        if(t && !desk_utf8_valid(m->data+32,t))return 0;
+        memcpy(p->title,m->data+32,t);
         n = 32 + t;
         /* fx-progicon: optional length-prefixed native executable path,
          * carried in the already existing argument field. */

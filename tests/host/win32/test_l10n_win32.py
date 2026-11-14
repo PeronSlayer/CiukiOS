@@ -11,6 +11,7 @@
   tests/host/win32/adapter/runtime_tests.c, test_loader.py).
 """
 import os
+import importlib.util
 from pathlib import Path
 import re
 import subprocess
@@ -18,6 +19,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 CORE = ROOT / "sdk/win32"
+_spec = importlib.util.spec_from_file_location("win32_accent_lint", ROOT / "scripts/l10n.py")
+_l10n = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_l10n)
 PAIR = re.compile(r'W32_TEXT\(\s*("(?:[^"\\]|\\.)*")\s*,\s*("(?:[^"\\]|\\.)*")\s*\)')
 CONVERSION = re.compile(r"%[-+ #0]*\d*(?:\.\d+)?[hlI]*[diouxXscp%]")
 # DLL source directory -> build recipe whose kernel32 import list must name the export.
@@ -61,6 +65,7 @@ class Win32L10nTests(unittest.TestCase):
                 self.assertEqual(e.endswith("..."), i.endswith("..."), where)
                 self.assertEqual(CONVERSION.findall(e), CONVERSION.findall(i), where)
                 self.assertNotIn("\\x", i, where)
+                self.assertFalse(_l10n.italian_accent_errors(i), where)
         self.assertGreater(pairs, 30)
 
     def test_users_of_the_helper_import_it(self):

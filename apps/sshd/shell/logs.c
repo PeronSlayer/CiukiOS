@@ -18,6 +18,7 @@
  * (SFC.LST and /System/Update are SEALED, BUILD.TXT is PROGRAM).
  * SPDX-License-Identifier: MIT */
 #include "shell.h"
+#include "../port/text_utf8.h"
 #include "l10n.h"
 #include <ciuki/abi.h>
 #include <ciuki/devices.h>
@@ -102,27 +103,34 @@ int shell_status(struct shell *s)
 
 static int print_log(struct shell *s, const char *name)
 {
-    static char buffer[4096];
+    static char buffer[4096 + 3];
     static char text[sizeof(buffer) + 1];
     uint32_t offset = 0, total = 0;
+    size_t carry=0;
     for (;;) {
         size_t got = 0;
-        if (ciuki_system_log_read(CIUKI_SYSTEM_LOG_MACHINE, name, offset, buffer, sizeof(buffer), &got, &total) < 0) {
+        if (ciuki_system_log_read(CIUKI_SYSTEM_LOG_MACHINE, name, offset, buffer+carry, sizeof(buffer)-carry, &got, &total) < 0) {
             shell_printf(s, _("ciuki-logs: %s: %s\n"), name, ciuki_strerror(errno));
             return 1;
         }
-        if (!got) break;
-        /* Logs may hold binary bytes: keep printable ASCII, tabs and line ends. */
-        for (size_t i = 0; i < got; i++) {
+        offset+=(uint32_t)got;
+        size_t bytes=carry+got,i=0;
+        /* Printable UTF-8, tabs and line ends survive; raw/encoded controls
+         * and malformed bytes do not. Keep a split scalar for the next read. */
+        while(i<bytes) {
+            int span=ssh_text_span((const unsigned char *)buffer+i,bytes-i);
+            if(span<0 && got && offset<total)break;
+            if(span>0) { memcpy(text+i,buffer+i,(size_t)span);i+=(size_t)span;continue; }
             unsigned char c = (unsigned char)buffer[i];
             if (c == '\r') c = ' ';
-            else if (c != '\n' && c != '\t' && (c < 0x20 || c > 0x7e)) c = '.';
-            text[i] = (char)c;
+            else if (c != '\n' && c != '\t') c = '.';
+            text[i++] = (char)c;
         }
-        text[got] = 0;
+        text[i] = 0;
         shell_write(s, text);
-        offset += (uint32_t)got;
-        if (offset >= total) break;
+        carry=bytes-i;
+        if(carry)memmove(buffer,buffer+i,carry);
+        if (!got || offset >= total) break;
     }
     shell_write(s, "\n");
     return 0;

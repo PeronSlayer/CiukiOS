@@ -10,6 +10,7 @@
 #pragma clang diagnostic ignored "-Wmacro-redefined"
 #endif
 #include "app.h"
+#include "../desktop/caption.h"
 #ifdef __clang__
 #pragma clang diagnostic pop
 #endif
@@ -180,7 +181,7 @@ static void idle(void *arg)
     char display[FM_PATH], title[DESK_TITLE_MAX + 1];
     if (!files_display_path(&m->app,display, m->app.model.path)) {
         snprintf(title, sizeof(title), "%s - %.*s", m->app.model.searching ? _("Find") : _("Files"), (int)sizeof(title) - 9, display);
-        for (unsigned i = 0; title[i]; i++) if ((unsigned char)title[i] < 32 || (unsigned char)title[i] > 126) title[i] = '?';
+        desk_caption_clean(title);
         if (strcmp(title, m->title) && !du_window_set_title(&m->window, title)) strcpy(m->title, title);
     }
     if (m->checkpoint > m->sent && !m->window.damaged && !m->ui.dirty &&
@@ -488,7 +489,7 @@ int main(int argc, char **argv)
     char display[FM_PATH], title[DESK_TITLE_MAX + 1];
     if (files_display_path(&m->app,display, path)) { free(m); return 2; }
     snprintf(title, sizeof(title), _("Files - %.*s"), (int)sizeof(title) - 9, display);
-    for (unsigned i = 0; title[i]; i++) if ((unsigned char)title[i] < 32 || (unsigned char)title[i] > 126) title[i] = '?';
+    desk_caption_clean(title);
     strcpy(m->title, title);
     if (du_window_open_resizable(&m->window, &m->ui, channel, width, height, title, 600, 360)) {
         fprintf(stderr, "Files: desktop connection failed: %s\n", strerror(errno));

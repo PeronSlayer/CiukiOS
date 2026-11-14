@@ -1213,6 +1213,15 @@ static void mdi_misc(HWND kid[3]) {
         mdi_wide_title[0] == 'W' && !mdi_wide_title[6]);
   char text[32];
   CHECK(GetWindowTextA(w1, text, sizeof(text)) == 6 && !strcmp(text, "Wide \xe9"));
+  /* fx-accents: the ANSI/Unicode title boundary is CP1252, including the
+   * smart apostrophe; none of the accented bytes is an ASCII placeholder. */
+  const WCHAR accents[]={0xe0,0xe8,0xe9,0xec,0xed,0xf2,0xf3,0xf9,0xfa,0xc0,0xc8,0xc9,0xcc,0xd2,0xd9,0x2019,0xab,0xbb,0};
+  const char ansi_accents[]="\xe0\xe8\xe9\xec\xed\xf2\xf3\xf9\xfa\xc0\xc8\xc9\xcc\xd2\xd9\x92\xab\xbb";
+  WCHAR wide_text[32];
+  CHECK(SendMessageW(w1,WM_SETTEXT,0,(LPARAM)accents));
+  CHECK(GetWindowTextA(w1,text,sizeof(text))==18 && !strcmp(text,ansi_accents));
+  CHECK(GetWindowTextW(w1,wide_text,32)==18 && !memcmp(wide_text,accents,sizeof(accents)));
+  CHECK(SendMessageW(w1,WM_SETTEXT,0,(LPARAM)u"Wide é"));
   HWND w2 = CreateMDIWindowW((const WCHAR *)u"MDI wide", (const WCHAR *)u"Second", 0, MDI_DEFAULT,
                              MDI_DEFAULT, MDI_DEFAULT, MDI_DEFAULT, mdi_client, 0, 5);
   mdi_pump();

@@ -43,13 +43,14 @@ static void test_taskmgr_utf8(void)
             memset(d.clients[i].title,'W',DESK_TITLE_MAX);
             d.clients[i].title[DESK_TITLE_MAX]=0;
         }
-        /* The legacy list remains ASCII, accepted by the production parser. */
+        /* The list preserves the same UTF-8 as the actual window caption. */
         for (int k=0;k<DESK_CLIENTS;k++) desk_flush(&d,k);
         unsigned start=fake_sent; desk_task_windows(&d,i,19); desk_flush(&d,i);
         unsigned listed=0;
         for (unsigned k=start;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_WINDOW_INFO) {
             assert(desk_parse(&fake_messages[k],0,NULL,&p)); listed++;
             assert(p.window_id==d.clients[i].window_id && p.pid==42);
+            if(t!=1)assert(!strcmp(p.title,d.clients[i].title));
             assert(!strcmp(p.argument,d.clients[i].application_path));
             if (t==1) assert(fake_messages[k].length==CIUKI_MESSAGE_PAYLOAD_MAX && strlen(p.title)==60);
             if (t==0) {
@@ -61,7 +62,20 @@ static void test_taskmgr_utf8(void)
                 bad=fake_messages[k]; bad.data[tail+5]=0; assert(!desk_parse(&bad,0,NULL,&p));
             }
         }
-        assert(listed==1); cleanup();
+        assert(listed==1);
+        if(t==1) {
+            /* A full launch-path tail leaves only 60 caption bytes. Cut
+             * before the two-byte vowel at byte 59, not inside it. */
+            memset(d.clients[i].title,'W',59);memcpy(d.clients[i].title+59,"èXX",5);
+            unsigned begin=fake_sent;desk_task_windows(&d,i,20);desk_flush(&d,i);
+            unsigned checked=0;
+            for(unsigned k=begin;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_WINDOW_INFO) {
+                assert(desk_parse(&fake_messages[k],0,NULL,&p));
+                assert(strlen(p.title)==59 && !memcmp(p.title,d.clients[i].title,59));checked++;
+            }
+            assert(checked==1);
+        }
+        cleanup();
     }
     puts("PASS fx-taskmgr native captions: translated UTF-8 CREATE/SET_TITLE, invalid encodings and controls refused, list round trip");
 }

@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../../apps/dosbox/textfont.h"
+#include "../../../apps/dosbox/oem.h"
 
 /* Code page 437, 80h-FFh (apps/dosbox/clipboard.h db_cp437). */
 static const uint16_t upper[128]={
@@ -56,6 +57,16 @@ int main(int argc, char **argv)
             if (g.coverage[0xDC][y*DB_GLYPH_W+x]>=128) bottom+=y>=g.ch/2;
         }
         assert(top && bottom && top>=covered(&g,0xDF)*3/4 && bottom>=covered(&g,0xDC)*3/4);
+    }
+    /* Italian CP850-only uppercase vowels select their real glyphs too.
+     * CP437 deliberately has box-drawing glyphs at these byte positions. */
+    assert(!db_glyphs_build(&g,face,8,16,db_cp850));
+    const unsigned char italian[]={0x85,0x8a,0x82,0x8d,0xa1,0x95,0xa2,0x97,0xa3,
+                                   0xb7,0xd4,0x90,0xde,0xe3,0xeb,0xae,0xaf};
+    for(unsigned i=0;i<sizeof(italian);i++) {
+        unsigned code=italian[i],glyph;
+        assert(!ciuki_font_lookup(face,db_cp850[code-128],&glyph) && glyph);
+        assert(inked(&g,code));
     }
     /* A text screen: grey on blue, a yellow word on red, the cursor. */
     assert(!db_glyphs_build(&g,face,8,16,upper));

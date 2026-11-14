@@ -2,6 +2,7 @@
  * /Programs/wordpad: a WordPad-class rich text editor on libdeskui (G28).
  * Usage: wordpad [--channel-fd=N] [path] */
 #include "fonts.h"
+#include "../desktop/caption.h"
 #include "l10n.h"
 #include "image.h"
 #include "objects.h"
@@ -224,8 +225,8 @@ int main(int argc, char **argv)
     if (!m) return 1;
     char title[64] = "WordPad";
     if (path) {   /* the protocol has no title update: the file's name is part of the creation title */
-        size_t n = (size_t)snprintf(title, sizeof(title), "WordPad - %s", cn_basename(path));  /* l10n-ignore: product name */
-        for (size_t i = 0; i < n && i < sizeof(title) - 1; i++) if ((unsigned char)title[i] < 0x20 || (unsigned char)title[i] > 0x7e) title[i] = '?';
+        snprintf(title, sizeof(title), "WordPad - %s", cn_basename(path));  /* l10n-ignore: product name */
+        desk_caption_clean(title);
     }
     long dw = 640, dh = 480;
     const char *d = getenv("CIUKI_DISPLAY");
