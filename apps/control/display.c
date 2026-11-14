@@ -205,7 +205,15 @@ void cp_engine_refresh(struct cp_app *a)
         _("3D / OpenGL: hardware status unavailable") : caps.features ?
         _("3D / OpenGL: hardware acceleration available") :
         _("3D / OpenGL: software rendering; hardware has not passed qualification"));
-    label(a,972,a->display_line);
+    char card[160],driver[96];
+    snprintf(card,sizeof(card),_("Adapter: %s"),a->adapter_name);
+    snprintf(driver,sizeof(driver),_("Driver: %s"),a->driver_name);
+    label(a,972,card);
+    label(a,CP_SETTINGS_DRIVER,driver);
+    label(a,CP_SETTINGS_MONITOR,a->monitor_line);
+    label(a,CP_SETTINGS_REFRESH,a->refresh_line);
+    label(a,CP_SETTINGS_2D,a->engine_line);
+    label(a,CP_SETTINGS_3D,a->render3d_line);
     if (du_dialog_id(a->ui)==4134) {
         struct du_dialog *d=&a->ui->dialog;
         du_set_text(&d->items[23],a->engine_line);
@@ -273,7 +281,6 @@ int cp_display_refresh(struct cp_app *a)
     info_lines(a);
     snprintf(a->adapter_lines[4],sizeof(a->adapter_lines[4]),_("Adapter: %s"),a->adapter_name);
     snprintf(a->adapter_lines[9],sizeof(a->adapter_lines[9]),"%s",a->monitor_line);
-    label(a,972,a->display_line);
     cp_display_sync(a);
     return a->display_ok ? 0 : -1;
 }

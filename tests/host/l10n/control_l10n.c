@@ -21,7 +21,7 @@ static int display(void *c, struct ciuki_display_info *d) { (void)c; display_fix
 static const char *const pages[] = {"home", "display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers",
     "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional",
     "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications"};
-static uint32_t portrait[256 * 256], pixels[CP_WIDTH * CP_HEIGHT];
+static uint32_t portrait[256 * 256], pixels[1024 * 768];
 static struct cp_app a; static struct du_ui u;
 static int account_read;
 static int account_capacity;
@@ -64,10 +64,18 @@ static const struct du_widget *tabs_widget(void)
 }
 static unsigned frame(const char *folder, const char *name)
 {
+    la_prepare();
     u.dirty = 1; du_render(&u);
-    la_save(folder, name, pixels, CP_WIDTH, CP_HEIGHT);
-    return la_audit(&u, name, CP_WIDTH);
+    la_save(folder, name, pixels, u.canvas.width, u.canvas.height);
+    unsigned issues=la_audit(&u, name, CP_WIDTH);
+#ifdef CIUKI_CPUI
+    cpui_dialog_pages(&u,folder,name,pixels);
+#endif
+    return issues;
 }
+#ifdef CIUKI_CPUI
+#include "control_geometry.inc"
+#endif
 /* Probe every visible page action from a fresh copy of that page/tab. All
  * host writes are the in-memory save() above; external services are absent.
  * This covers owned forms and the older panels which replace the page body. */
@@ -105,6 +113,9 @@ int main(int argc, char **argv)
                                   .screen_w = 1024, .screen_h = 768, .version = "0.9.0-prealpha", .build = "host-preview",
                                   .machine = "i686", .mem_total_k = 511u * 1024, .mem_free_k = 480u * 1024, .processes = 6};
         du_init(&u, pixels, CP_WIDTH, CP_HEIGHT);
+#ifdef CIUKI_CPUI
+        a.host.fonts_path=getenv("CIUKI_CPUI_FONTS");
+#endif
         u.focused_window = 1;
         assert(!cp_attach(&a, &u, cp_page_index(pages[p])));
         char name[64]; snprintf(name, sizeof(name), "control-%s", pages[p]);
@@ -177,5 +188,8 @@ int main(int argc, char **argv)
 #endif
     cp_detach(&a);
     printf("FRAMES %u ISSUES %u\n", frames, issues);
+#ifdef CIUKI_CPUI
+    geometry_frames(folder);
+#endif
     return 0;
 }

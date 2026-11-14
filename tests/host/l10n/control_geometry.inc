@@ -1,0 +1,48 @@
+/* fx-cpui browser layout across initial, rebuilt, resized and restored sizes.
+ * SPDX-License-Identifier: MIT */
+static void geometry_check(const char *name)
+{
+    const struct du_widget *tree=du_get(&u,CP_CATEGORY), *list=NULL, *status=NULL;
+    for (unsigned i=0;i<u.count;i++) {
+        if (u.widgets[i].kind==DU_LISTVIEW) list=&u.widgets[i];
+        if (u.widgets[i].kind==DU_STATUS) status=&u.widgets[i];
+    }
+    assert(tree && list && status);
+    int ok=tree->box.x==8 && tree->box.y==8 && list->box.y==8 &&
+        list->box.x==tree->box.x+tree->box.w+8 &&
+        list->box.x+list->box.w==u.canvas.width-8 &&
+        tree->box.h==u.canvas.height-36 && list->box.h==tree->box.h &&
+        status->box.x==0 && status->box.w==u.canvas.width && status->box.h==20 &&
+        status->box.y==u.canvas.height-20 && tree->box.y+tree->box.h==status->box.y-8;
+    if (!ok) printf("GEOMETRY %s tree=%d,%d,%d,%d list=%d,%d,%d,%d status=%d,%d,%d,%d\n",
+        name,tree->box.x,tree->box.y,tree->box.w,tree->box.h,list->box.x,list->box.y,list->box.w,list->box.h,
+        status->box.x,status->box.y,status->box.w,status->box.h);
+    /* Baseline runs retain broken frames and diagnostics for review. */
+    if (!getenv("CIUKI_CPUI_BASELINE")) assert(ok);
+}
+static void geometry_frames(const char *folder)
+{
+    static const int sizes[][2]={{560,436},{561,437},{640,480},{738,540},{800,600},{1018,708}};
+    for (unsigned s=0;s<sizeof(sizes)/sizeof(*sizes);s++) {
+        memset(&a,0,sizeof(a));saved_n=0;
+        a.host=(struct cp_host){.load=load,.save=save,.portrait=portrait};
+        du_init(&u,pixels,sizes[s][0],sizes[s][1]);assert(!cp_attach(&a,&u,CP_HOME));
+        for (int category=0;category<CP_CATEGORIES;category++) {
+            du_post(&u,DU_EV_SELECT,CP_CATEGORY,category);
+            if (!getenv("CIUKI_CPUI_BASELINE") && category==CP_CAT_APPEARANCE && ciuki_intl_language()==CIUKI_LANG_IT)
+                assert(!strcmp(a.applet_items[1].text[0],"Barra delle applicazioni e menu Avvio"));
+            char name[96];snprintf(name,sizeof(name),"browser-%dx%d-category%d",sizes[s][0],sizes[s][1],category);
+            geometry_check(name);frame(folder,name);geometry_check(name);
+        }
+        cp_open(&a,CP_MOUSE);
+        static struct du_menu_item popup[]={{"Fixture popup",9999,0,0,0}};
+        du_popup(&u,popup,1,32,32,9999);cp_open(&a,CP_HOME);
+        if (!getenv("CIUKI_CPUI_BASELINE")) assert(!u.popup && u.menu<0);
+        geometry_check("applet-return");
+        du_resize(&u,pixels,1018,708);geometry_check("maximize");
+        cp_open(&a,CP_HOME);geometry_check("maximized-rebuild");
+        du_resize(&u,pixels,sizes[s][0],sizes[s][1]);geometry_check("restore");
+        cp_open(&a,CP_HOME);geometry_check("restored-rebuild");cp_detach(&a);
+    }
+    puts("PASS browser geometry: six sizes, seven categories, applet return, maximize/rebuild/restore");
+}

@@ -556,17 +556,17 @@ static void paint(struct du_ui *u, void *user)
     np_paint(a);
     if (a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SETTINGS) {
         /* A monitor preview, like the Settings sheet in Windows 98. */
-        int width=160,height=112;
+        int width=120,height=84;
         if(a->display.width && a->display.height) {
             height=width*(int)a->display.height/(int)a->display.width;
-            if(height>112) {height=112;width=height*(int)a->display.width/(int)a->display.height;}
+            if(height>84) {height=84;width=height*(int)a->display.width/(int)a->display.height;}
         }
-        int x=(c->width-width)/2,y=44;
+        int center=104,x=center-width/2,y=52;
         du_raised(c,(struct du_rect){x-8,y-8,width+16,height+16},0,0);
         put(c,x,y,width,height,chosen(a)->desktop);
         du_edge(c,(struct du_rect){x-2,y-2,width+4,height+4},DU_SUNKEN);
-        put(c,c->width/2-16,y+height+8,32,8,DU_SHADOW);
-        du_raised(c,(struct du_rect){c->width/2-32,y+height+16,64,6},0,0);
+        put(c,center-16,y+height+8,32,8,DU_SHADOW);
+        du_raised(c,(struct du_rect){center-32,y+height+16,64,6},0,0);
     } else if (a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SAVER) saver_monitor(a,c);
     else if (a->page == CP_DISPLAY && a->display_tab == CP_BACKGROUND) {
         if (!a->preview_valid) {
@@ -2348,7 +2348,7 @@ static void system_pages(struct cp_app *a)
         w = add(a, DU_LISTVIEW, C_DRIVERS, 24, 58, 452, 128, ""); w->items = a->driver_items; w->count = n; w->view = DU_DETAILS;
         w->inactive_selection = 1; w->column_count = 4; w->anchors = DU_ANCHOR_GROW_X;
         w->columns[0] = (struct du_column){_("Driver"), 115, 0}; w->columns[1] = (struct du_column){_("Build"), 110, 0};
-        w->columns[2] = (struct du_column){_("Bound"), 48, 1}; w->columns[3] = (struct du_column){_("State"), 110, 0};
+        w->columns[2] = (struct du_column){_("Bound"), du_text_width(_("Bound"))+18, 1}; w->columns[3] = (struct du_column){_("State"), 110, 0};
 
         add(a, DU_LABEL, C_SYS1, 24, 196, 452, 14, _("Loader, firmware and native resource leases"));
         n = a->devices_ok ? a->devices.lease_count : 0;
@@ -2590,7 +2590,7 @@ static void build(struct cp_app *a)
      * made the next Tab navigate a control instead of the next page. */
     uint8_t held_keys[sizeof(u->keys)]; memcpy(held_keys,u->keys,sizeof(held_keys));
     unsigned held_modifiers=u->modifiers, held_dead=u->input_dead;
-    du_release(u); du_dialog_close(u);
+    du_menu_close(u); du_release(u); du_dialog_close(u);
     memcpy(u->keys,held_keys,sizeof(held_keys));
     u->modifiers=held_modifiers; u->input_dead=held_dead;
     u->count = 0; u->focus = -1; u->menus=NULL;u->menu_count=0;
@@ -2617,6 +2617,7 @@ static void build(struct cp_app *a)
         /* A Win98 Control Panel is a folder window: the applets are large icons, the status bar counts them. */
         w=add(a,DU_LISTVIEW,C_APPLETS,pane+16,8,CP_WIDTH-pane-24,CP_HEIGHT-36,"");
         w->items=a->applet_items; w->count=count; w->view=DU_ICONS;
+        w->wrap=1; /* Fit every applet caption in two complete lines on a uniform grid. */
         w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
         snprintf(a->status,sizeof(a->status),P_("%u object(s)","%u object(s)",count),count);
     } else {
@@ -2727,19 +2728,25 @@ static void build(struct cp_app *a)
         } else {
             int line=desk_font_line(desk_theme->font_ui), label_h=line+6;
             int gap=24, column=(CP_WIDTH-3*gap)/2;
-            add(a,DU_LABEL,972,gap,180,CP_WIDTH-2*gap,3*(line+1),a->display_line);
-            add(a,DU_LABEL,CP_DEPTH_LABEL,gap,236,column,label_h,_("Colors:"));
-            w=add(a,DU_COMBO,CP_DEPTH,gap,236+label_h,column,26,"");
+            add(a,DU_LABEL,972,184,44,CP_WIDTH-208,2*(line+1),a->adapter_lines[4]);
+            char driver[96];snprintf(driver,sizeof(driver),_("Driver: %s"),a->driver_name);
+            add(a,DU_LABEL,CP_SETTINGS_DRIVER,184,80,CP_WIDTH-208,24,driver);
+            add(a,DU_LABEL,CP_SETTINGS_MONITOR,184,110,CP_WIDTH-208,2*(line+1),a->monitor_line);
+            add(a,DU_LABEL,CP_SETTINGS_REFRESH,184,144,CP_WIDTH-208,2*(line+1),a->refresh_line);
+            add(a,DU_LABEL,CP_SETTINGS_2D,gap,180,CP_WIDTH-2*gap,2*(line+1),a->engine_line);
+            add(a,DU_LABEL,CP_SETTINGS_3D,gap,218,CP_WIDTH-2*gap,2*(line+1),a->render3d_line);
+            add(a,DU_LABEL,CP_DEPTH_LABEL,gap,256,column,label_h,_("Colors:"));
+            w=add(a,DU_COMBO,CP_DEPTH,gap,256+label_h,column,26,"");
             w->items=a->depth_items;w->count=a->depth_count;w->value=(int)a->depth;
-            add(a,DU_LABEL,CP_AREA_LABEL,2*gap+column,236,column,label_h,_("Screen area:"));
-            w=add(a,DU_TRACKBAR,CP_AREA,2*gap+column,236+label_h,column,28,"");
+            add(a,DU_LABEL,CP_AREA_LABEL,2*gap+column,256,column,label_h,_("Screen area:"));
+            w=add(a,DU_TRACKBAR,CP_AREA,2*gap+column,256+label_h,column,28,"");
             du_trackbar_set(w,0,a->area_count ? (int)a->area_count-1 : 0,(int)a->area,1,1,1);
-            add(a,DU_LABEL,973,2*gap+column,270+label_h,column,label_h,"");
-            add(a,DU_LABEL,CP_MODE_NOTE,gap,316,CP_WIDTH-2*gap,label_h,"");
+            add(a,DU_LABEL,973,2*gap+column,310,column,label_h,"");
+            add(a,DU_LABEL,CP_MODE_NOTE,gap,310,column,2*(line+1),"");
             int advanced=du_label_width(_("Advanced..."))+28;
-            add(a,DU_BUTTON,4133,CP_WIDTH-gap-advanced,340,advanced,26,_("Advanced..."));
+            add(a,DU_BUTTON,4133,CP_WIDTH-gap-advanced,344,advanced,24,_("Advanced..."));
             int refresh=du_label_width(_("Refresh"))+28;
-            add(a,DU_BUTTON,CP_REFRESH,gap,340,refresh,26,_("Refresh"));
+            add(a,DU_BUTTON,CP_REFRESH,gap,344,refresh,24,_("Refresh"));
 
         }
     } else if (a->page == CP_INTERNET) {
@@ -3036,10 +3043,14 @@ static void build(struct cp_app *a)
     int dx = u->canvas.width - CP_WIDTH, dy = u->canvas.height - CP_HEIGHT;
     for (unsigned k = 0; k < u->count; k++) {
         struct du_widget *v = &u->widgets[k];
-        if (v->anchors & DU_ANCHOR_RIGHT) v->box.x += dx;
-        if (v->anchors & DU_ANCHOR_BOTTOM) v->box.y += dy;
-        if (v->anchors & DU_ANCHOR_GROW_X) v->box.w += dx;
-        if (v->anchors & DU_ANCHOR_GROW_Y) v->box.h += dy;
+        if (v->anchors & DU_ANCHOR_RIGHT) {
+            if (v->anchors & DU_ANCHOR_LEFT) v->box.w += dx;
+            else v->box.x += dx;
+        }
+        if (v->anchors & DU_ANCHOR_BOTTOM) {
+            if (v->anchors & DU_ANCHOR_TOP) v->box.h += dy;
+            else v->box.y += dy;
+        }
     }
     a->building=0;
     /* build() replaces the whole widget list: the previous page's pixels (tabs, controls, status line) must not

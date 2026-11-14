@@ -9,7 +9,7 @@
 static const char *const desk_l10n_shared[] __attribute__((unused)) = {
     /* Settings categories and applets (settings_catalog.h) */
     N_("Appearance"), N_("Sound"), N_("Input"), N_("Time"), N_("Connections"), N_("Power and devices"), N_("System"),
-    N_("Display"), N_("Taskbar && Start Menu"), N_("Sounds and Audio"), N_("Multimedia"), N_("Keyboard"), N_("Mouse"),
+    N_("Display"), N_("Taskbar & Start Menu"), N_("Sounds and Audio"), N_("Multimedia"), N_("Keyboard"), N_("Mouse"),
     N_("Game controllers"), N_("Accessibility Options"), N_("Date and Time"), N_("Regional Settings"), N_("Internet"),
     N_("Network"), N_("Modems"), N_("Telephony"), N_("Power"), N_("Storage and removable devices"),
     N_("Add New Hardware"), N_("Add/Remove Programs"), N_("User Accounts"), N_("Notifications"),

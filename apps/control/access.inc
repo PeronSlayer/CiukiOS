@@ -278,7 +278,7 @@ static void ac_refresh_from_file(struct cp_app *a)
 /* Labels do not wrap: the note is broken at word boundaries into one label per line. */
 static char ac_lines[16][128];
 static unsigned ac_line_count;
-static void ac_note(struct cp_app *a, int id, int x, int y, int w, const char *s)
+static int ac_note(struct cp_app *a, int id, int x, int y, int w, const char *s)
 {
     char line[128]; size_t length = 0;
     int first = 1;
@@ -305,6 +305,7 @@ static void ac_note(struct cp_app *a, int id, int x, int y, int w, const char *s
         first = 0; y += 14;
         s = end; while (*s == ' ') s++;
     }
+    return y;
 }
 static void ac_ok_cancel(struct cp_app *a)
 {
@@ -386,11 +387,12 @@ static void ac_build_main(struct cp_app *a)
 static void ac_wiz_radio(struct cp_app *a, int id, int x, int y, int w, const char *label, int group, int value)
 { struct du_widget *r = add(a, DU_RADIO, id, x, y, w, 22, label); r->total = group; r->value = value; }
 /* A Yes/No question: two radios C_AC_WZ_YES0 + 2 * row (+1 for No). */
-static void ac_wiz_question(struct cp_app *a, unsigned row, int y, const char *question, int yes)
+static int ac_wiz_question(struct cp_app *a, unsigned row, int y, const char *question, int yes)
 {
-    ac_note(a, C_AC_NOTE0 + (int)row % 5, 28, y, 500, question);
-    ac_wiz_radio(a, C_AC_WZ_YES0 + 2 * (int)row, 48, y + 18, 120, _("Yes"), 10 + (int)row, yes);
-    ac_wiz_radio(a, C_AC_WZ_YES0 + 2 * (int)row + 1, 180, y + 18, 120, _("No"), 10 + (int)row, !yes);
+    int choices=ac_note(a, C_AC_NOTE0 + (int)row % 5, 28, y, 500, question)+4;
+    ac_wiz_radio(a, C_AC_WZ_YES0 + 2 * (int)row, 48, choices, 120, _("Yes"), 10 + (int)row, yes);
+    ac_wiz_radio(a, C_AC_WZ_YES0 + 2 * (int)row + 1, 180, choices, 120, _("No"), 10 + (int)row, !yes);
+    return choices+30;
 }
 static void ac_build_wizard(struct cp_app *a)
 {
@@ -428,15 +430,17 @@ static void ac_build_wizard(struct cp_app *a)
             ac_wiz_radio(a, C_AC_WZ_POINTER0 + (int)k, 40 + 250 * (int)(k % 2), 212 + 24 * (int)(k / 2), 240, _(acc_pointer_names[k]), 3, s->pointer == k);
         break;
     }
-    case WZ_SOUND:
-        ac_wiz_question(a, 0, 50, _("Do you want visual warnings when the computer makes a sound (SoundSentry)?"), (s->sentry & ACC_ON) != 0);
-        ac_wiz_question(a, 1, 110, _("Do you want programs to show captions for the speech and sounds they make (ShowSounds)?"), s->show_sounds != 0);
+    case WZ_SOUND: {
+        int y=ac_wiz_question(a, 0, 50, _("Do you want visual warnings when the computer makes a sound (SoundSentry)?"), (s->sentry & ACC_ON) != 0);
+        ac_wiz_question(a, 1, y, _("Do you want programs to show captions for the speech and sounds they make (ShowSounds)?"), s->show_sounds != 0);
         break;
-    case WZ_KEYS:
-        ac_wiz_question(a, 0, 46, _("Do you want to press Shift, Ctrl or Alt one key at a time (StickyKeys)?"), (s->sticky & ACC_ON) != 0);
-        ac_wiz_question(a, 1, 98, _("Do you want to ignore quickly repeated keystrokes (BounceKeys)?"), (s->filter & ACC_ON) && s->filter_bounce);
-        ac_wiz_question(a, 2, 150, _("Do you want to hear a tone when pressing Caps Lock, Num Lock or Scroll Lock (ToggleKeys)?"), (s->toggle & ACC_ON) != 0);
+    }
+    case WZ_KEYS: {
+        int y=ac_wiz_question(a, 0, 46, _("Do you want to press Shift, Ctrl or Alt one key at a time (StickyKeys)?"), (s->sticky & ACC_ON) != 0);
+        y=ac_wiz_question(a, 1, y, _("Do you want to ignore quickly repeated keystrokes (BounceKeys)?"), (s->filter & ACC_ON) && s->filter_bounce);
+        ac_wiz_question(a, 2, y, _("Do you want to hear a tone when pressing Caps Lock, Num Lock or Scroll Lock (ToggleKeys)?"), (s->toggle & ACC_ON) != 0);
         break;
+    }
     case WZ_MOUSE:
         ac_wiz_question(a, 3, 46, _("Do you want to move the pointer with the numeric keypad (MouseKeys)?"), (s->mouse & ACC_ON) != 0);
         ac_note(a, C_AC_NOTE2, 28, 104, 500, _("Which hand do you use for the mouse?"));
@@ -445,9 +449,9 @@ static void ac_build_wizard(struct cp_app *a)
         break;
     case WZ_ADMIN:
         ac_wiz_question(a, 5, 46, _("Do you want to turn off the accessibility features when the computer is idle?"), (s->timeout & ACC_ATF_ON) != 0);
-        add(a, DU_LABEL, 2150, 48, 110, 160, 14, _("Idle time:"));
+        add(a, DU_LABEL, 2150, 48, 116, 120, 16, _("Idle time:"));
         { struct du_widget *w = ac_slider(a, C_AC_WZ_TIMEOUT, 180, 110, 220, 6, s->timeout_ms / 300000u ? s->timeout_ms / 300000u - 1 : 0); w->disabled = !(s->timeout & ACC_ATF_ON); }
-        add(a, DU_LABEL, C_AC_WZ_TIMEOUT_V, 410, 110, 110, 17, "");
+        add(a, DU_LABEL, C_AC_WZ_TIMEOUT_V, 410, 116, 110, 17, "");
         ac_note(a, C_AC_NOTE3, 28, 160, 500, _("To use these settings on another computer, save them to a file and open the file there."));
         fit(add(a, DU_BUTTON, C_AC_WZ_SAVE, 48, 204, 150, 24, _("&Save Settings...")));
         break;

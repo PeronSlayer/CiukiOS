@@ -470,7 +470,10 @@ static void setup(struct printers *a)
     w=du_add(u,DU_LISTVIEW,JOBS,(struct du_rect){12,158,636,174},"");w->view=DU_DETAILS;w->column_count=7;
     const char *headings[]={_("Job"),_("Document Name"),_("Status / progress"),_("Owner"),_("Pages"),_("Size"),_("Submitted (UTC)")};
     unsigned widths[]={32,146,112,72,44,62,144};
-    for(unsigned i=0;i<7;i++)w->columns[i]=(struct du_column){headings[i],widths[i],0};
+    for(unsigned i=0;i<7;i++) {
+        unsigned need=(unsigned)du_text_width(headings[i])+18;
+        w->columns[i]=(struct du_column){headings[i],widths[i]>need ? widths[i] : need,0};
+    }
     du_add(u,DU_BUTTON,PAUSE,(struct du_rect){12,342,100,26},_("Pause Job"));du_add(u,DU_BUTTON,RESUME,(struct du_rect){120,342,100,26},_("Resume Job"));du_add(u,DU_BUTTON,CANCEL,(struct du_rect){228,342,100,26},_("Cancel Job"));
     du_add(u,DU_BUTTON,OFFLINE,(struct du_rect){336,342,204,26},_("Use Printer Offline"));
     du_add(u,DU_BUTTON,PROPERTIES,(struct du_rect){548,342,100,26},_("Properties..."));
@@ -481,6 +484,13 @@ static void setup(struct printers *a)
     du_add(u,DU_LABEL,NAME_LABEL,(struct du_rect){12,54,450,16},_("Printer name:"));
     du_add(u,DU_LABEL,PORT_LABEL,(struct du_rect){12,112,610,16},_("Port or output file:"));
     du_add(u,DU_BUTTON,KIND,(struct du_rect){472,74,176,26},"");
+    /* Keep the attachment label complete in either language and preserve
+     * the row's right margin, with the name field taking the remaining room. */
+    int local=du_label_width(_("Attached: Local printer"));
+    int network=du_label_width(_("Attached: Network printer"));
+    int kind=(local>network ? local : network)+16;if(kind<176)kind=176;
+    du_get(u,KIND)->box=(struct du_rect){648-kind,74,kind,26};
+    du_get(u,NAME)->box.w=648-kind-20;
     du_add(u,DU_LABEL,PASSWORD_LABEL,(struct du_rect){244,170,404,16},_("Password, if the printer asks for one:"));
     du_add(u,DU_EDIT,PASSWORD,(struct du_rect){244,190,404,26},"")->secret=1;
     du_add(u,DU_CHECKBOX,CAPTURE_NEW,(struct du_rect){12,226,636,18},_("I print from CiukiDOS-mode programs: capture LPT1 to this printer"));
