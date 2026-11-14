@@ -101,8 +101,8 @@ def devctl(root):
 
 def vfs(root):
     h = _read(root, 'src/kernel/fs/security_policy.h')
-    access = re.findall(r'(POLICY_[A-Z]+)=\d+u', _block(h, 'enum policy_access {', '};'))
-    kinds = re.findall(r'(POLICY_[A-Z]+)', _block(h, 'enum policy_kind {', '};'))
+    access = re.findall(r'\b(POLICY_[A-Z0-9_]+)=\d+u\b', _block(h, 'enum policy_access {', '};'))
+    kinds = re.findall(r'\bPOLICY_[A-Z0-9_]+\b', _block(h, 'enum policy_kind {', '};'))
     return access, kinds
 
 
@@ -506,6 +506,9 @@ MAP['vfs-kind'] = {
     'POLICY_CREATOR': ('creator-owner full control, others read/execute (Q7)', H13N + '::POLICY_CREATOR'),
     'POLICY_REMOVABLE': ('Users read/write; Guest read-only', H13N + '::POLICY_REMOVABLE'),
     'POLICY_READONLY': ('read-only for everyone (EROFS)', H13N + '::POLICY_READONLY'),
+    'POLICY_RECYCLERS': ('managed RECYCLER parent: stat/traverse; Standard users add their own uid directory, administrators enumerate; Guest cannot add', H13N + '::POLICY_RECYCLERS'),
+    'POLICY_RECYCLE': ('managed private bin: matching uid and administrators read/write; Guest read-only; uid root pinned', H13N + '::POLICY_RECYCLE'),
+    'POLICY_LEGACY_BIN': ('managed legacy RECYCLED: SYSTEM and administrators only', H13N + '::POLICY_LEGACY_BIN'),
     'POLICY_DENY': (DENY + ' (every subject, SYSTEM included)', H13N + '::POLICY_DENY'),
 }
 

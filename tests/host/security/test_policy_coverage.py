@@ -27,6 +27,7 @@ from pathlib import Path
 import re
 import subprocess
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/security/policy-coverage'
@@ -48,6 +49,18 @@ def run(cmd, env, timeout=300):
 
 class PolicyCensusTests(unittest.TestCase):
     """Source-derived census; no compilation."""
+
+    def test_vfs_selector_names_are_complete(self):
+        """Underscores/digits must not turn a new selector into a mapped prefix."""
+        c = census_module()
+        header = ('enum policy_access { POLICY_READ=1u, POLICY_TEST_2=2u };\n'
+                  'enum policy_kind { POLICY_PUBLIC, POLICY_LEGACY_BIN, POLICY_TEST_2, POLICY_DENY };\n')
+        with mock.patch.object(c, '_read', return_value=header):
+            access, kinds = c.vfs(ROOT)
+        self.assertEqual(access, ['POLICY_READ', 'POLICY_TEST_2'])
+        self.assertEqual(kinds, ['POLICY_PUBLIC', 'POLICY_LEGACY_BIN', 'POLICY_TEST_2', 'POLICY_DENY'])
+        problems = c.check(ROOT, {'vfs-access': access, 'vfs-kind': kinds})
+        self.assertIn('vfs-kind: POLICY_TEST_2 has no policy/test mapping', problems)
 
     def test_every_selector_has_one_mapping(self):
         c = census_module()

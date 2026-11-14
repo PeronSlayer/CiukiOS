@@ -42,6 +42,56 @@ included (`fs/security_policy.c`).
 
 ## 2. Adversarial harness H13 (`tests/host/security/test_policy_coverage.py`)
 
+### fx-policycov: private Recycle Bin coverage
+
+The private-bin expectations follow [recycle-bin.md](../design/recycle-bin.md)'s
+fx-recyclebin section and [user-security-kernel.md](../design/user-security-kernel.md)'s
+rule table. Research rechecked Microsoft's [FAT/NTFS Recycle Bin explanation](https://devblogs.microsoft.com/oldnewthing/20060131-00/?p=32453/):
+NTFS separates bins by user SID while FAT uses one shared directory. Microsoft's
+[least-privileged file access guidance](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/gaming-with-least-privileged-user-accounts)
+distinguishes NTFS permissions from FAT32's lack of file security. CiukiOS's
+managed-FAT uid enforcement and administrator-only unresolved legacy contents
+are explicit project contract choices, not claims about Windows FAT permissions.
+[Microsoft KB 136517](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/136/517.HTM)
+confirms that INFO2 retains original paths, supporting confidentiality for legacy
+aggregate metadata; it is not the source for the per-user layout. The local
+Resource Kit `wrkc10_5.htm`, lines 347–378, was checked for existing deletion and
+quota semantics; it does not define these private-bin access rights.
+
+H13 now covers the three new kinds with expectations independent of
+`policy_check`. Subject order is SYSTEM, administrator, owner (Alice), other
+Standard user (Bob), Guest; the private label belongs to Alice.
+
+| Kind | Read allowed | Write allowed |
+| --- | --- | --- |
+| `POLICY_RECYCLERS` | All five | SYSTEM, administrator |
+| `POLICY_RECYCLE` | SYSTEM, administrator, owner | SYSTEM, administrator, owner |
+| `POLICY_LEGACY_BIN` | SYSTEM, administrator | SYSTEM, administrator |
+
+Additional common-parent cases cover traversal, ADD, combined traversal/ADD,
+enumeration (`READ|EXEC`), metadata, removal and rename. Both Standard users may
+request ADD; the prospective child's uid check restricts actual creation to
+their own directory (also exercised by H04). Guest cannot ADD. Pinned common
+and uid roots deny removal/rename to all ordinary subjects, including owners
+and administrators; SYSTEM retains maintenance access. These expectations match
+the kernel, so no kernel-policy change is needed.
+
+The census previously used `[A-Z]+`, truncating `POLICY_LEGACY_BIN` to
+`POLICY_LEGACY`. VFS identifier extraction now includes underscores/digits and
+word boundaries. A parser regression verifies complete names and that a new
+underscored selector without a mapping fails coverage. All three kinds map to
+the H13 native matrix. The historical census totals above describe the original
+sec-k08 baseline; the fx-policycov census has 350 selectors across nine families.
+
+Host verification: `scripts/test/host_fs_tests.sh --owner-policy` and
+`--file-enforcement` each pass three tests; the new focused `--policy-coverage`
+entry point passes all eleven H13 tests (527 native cases). It uses the same
+group function as the full runner and preserves its existing ASan/UBSan-on,
+LSan-off sandbox policy. The direct unittest command was also run without
+sanitizer overrides: its five census tests pass, but all six instrumented
+frontends exit with LeakSanitizer's fatal ptrace restriction after functional
+checks pass. No successful LSan result is claimed.
+
 Each frontend runs on its existing production fixture with an H13 block compiled in by
 `-DCIUKI_POLICY_COVERAGE`; every attempt is made once (warm) and three more times, and the
 second snapshot must equal the first; then the fixture's own teardown requires zero of each

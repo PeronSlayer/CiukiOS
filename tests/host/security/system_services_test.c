@@ -1140,7 +1140,8 @@ static void h13_native(void)
         }
         /* Every label kind against SYSTEM, an administrator, the owner
          * (Alice), another Standard user (Bob) and Guest, read and write,
-         * expected from the contract's rule table (user-security-kernel.md),
+         * expected from the contracts (user-security-kernel.md rule table
+         * and recycle-bin.md private bins),
          * not from policy_check. 1 allowed, 0 EACCES, 2 EROFS. */
         static const struct { unsigned kind; const char *name; uint8_t read[5], write[5]; } kinds[] = {
             {POLICY_PUBLIC, "POLICY_PUBLIC", {1,1,1,1,1}, {1,1,0,0,0}},
@@ -1153,6 +1154,9 @@ static void h13_native(void)
             {POLICY_CREATOR, "POLICY_CREATOR", {1,1,1,1,1}, {1,1,1,0,0}},
             {POLICY_REMOVABLE, "POLICY_REMOVABLE", {1,1,1,1,1}, {1,1,1,1,0}},
             {POLICY_READONLY, "POLICY_READONLY", {1,1,1,1,1}, {2,2,2,2,2}},
+            {POLICY_RECYCLERS, "POLICY_RECYCLERS", {1,1,1,1,1}, {1,1,0,0,0}},
+            {POLICY_RECYCLE, "POLICY_RECYCLE", {1,1,1,0,0}, {1,1,1,0,0}},
+            {POLICY_LEGACY_BIN, "POLICY_LEGACY_BIN", {1,1,0,0,0}, {1,1,0,0,0}},
             {POLICY_DENY, "POLICY_DENY", {0,0,0,0,0}, {0,0,0,0,0}}};
         struct actor *five[] = {&systemp, &admin, &alice, &bob, &guest};
         for (unsigned k = 0; k < sizeof(kinds) / sizeof(*kinds); k++) for (unsigned i = 0; i < 5; i++) {
@@ -1161,6 +1165,34 @@ static void h13_native(void)
             int er = kinds[k].read[i] == 1 ? 0 : -EACCES, ew = kinds[k].write[i] == 1 ? 0 : kinds[k].write[i] == 2 ? -EROFS : -EACCES;
             if (r != er || w != ew) printf("H13 %s %s: read %d (%d) write %d (%d)\n", kinds[k].name, five[i]->name, r, er, w, ew);
             CHECK(r == er && w == ew); h13_cases += 2;
+        }
+        /* RECYCLER is a pinned common parent, not a writable shared bin.
+         * Standard users may stat/traverse and request creation of their
+         * own uid directory (the resolved child's policy checks that uid).
+         * Enumeration uses READ|EXEC in the native/DOS/Win32 adapters. */
+        static const struct { unsigned access; uint8_t allowed[5]; } recycler_ops[] = {
+            {POLICY_TRAVERSE, {1,1,1,1,1}},
+            {POLICY_READ | POLICY_TRAVERSE, {1,1,1,1,1}},
+            {POLICY_ADD, {1,1,1,1,0}},
+            {POLICY_READ | POLICY_TRAVERSE | POLICY_ADD, {1,1,1,1,0}},
+            {POLICY_READ | POLICY_EXEC, {1,1,0,0,0}},
+            {POLICY_META, {1,1,0,0,0}},
+            {POLICY_REMOVE, {1,0,0,0,0}},
+            {POLICY_RENAME, {1,0,0,0,0}}};
+        struct policy_label bin = root; bin.kind = POLICY_RECYCLERS; bin.anchor = 1;
+        for (unsigned op = 0; op < sizeof(recycler_ops) / sizeof(*recycler_ops); op++) for (unsigned i = 0; i < 5; i++) {
+            int expected = recycler_ops[op].allowed[i] ? 0 : -EACCES;
+            CHECK(policy_check(&policy, &bin, five[i]->p->subject, recycler_ops[op].access) == expected);
+            h13_cases++;
+        }
+        /* Private uid roots stay pinned even for their owner/admin. Their
+         * ordinary descendants are covered by the read/write matrix above. */
+        bin.kind = POLICY_RECYCLE; bin.uid = 1007;
+        for (unsigned i = 0; i < 5; i++) {
+            int expected = i == 0 ? 0 : -EACCES;
+            CHECK(policy_check(&policy, &bin, five[i]->p->subject, POLICY_REMOVE) == expected);
+            CHECK(policy_check(&policy, &bin, five[i]->p->subject, POLICY_RENAME) == expected);
+            h13_cases += 2;
         }
         /* POLICY_ROOT: Standard users add (creator-owned top-level entries,
          * lead decision Q7) but change nothing else; Guest adds nothing. */

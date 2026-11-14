@@ -82,6 +82,17 @@ if [[ ${1:-} == --file-enforcement ]]; then
     python3 -B -m unittest discover -s tests/host/security -p test_file_enforcement.py
     exit 0
 fi
+group_policy_coverage() {
+# Integration img34: the policy census (every syscall/devctl selector maps to
+# one policy class and the test that covers it) was in no suite and rotted.
+python3 -B -m unittest discover -s tests/host/security -p test_policy_coverage.py
+}
+if [[ ${1:-} == --policy-coverage ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group policy-coverage group_policy_coverage
+    host_summary filesystem-policy-coverage
+    exit 0
+fi
 if [[ ${1:-} == --pwst ]]; then
     ((missing == 0)) || exit 1
     python3 -B tests/host/fs/pwst.py
@@ -875,12 +886,6 @@ python3 -B -m unittest discover -s tests/host/security -p test_file_enforcement.
 
 }
 host_run_group file-enforcement group_file_enforcement
-group_policy_coverage() {
-# Integration img34: the policy census (every syscall/devctl selector maps to
-# one policy class and the test that covers it) was in no suite and rotted.
-python3 -B -m unittest discover -s tests/host/security -p test_policy_coverage.py
-
-}
 host_run_group policy-coverage group_policy_coverage
 group_runtime_protocol() {
 # fx-netnbhd: sec-runtime1 production clients, CSC1 fragmentation and service
