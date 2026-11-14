@@ -5,4 +5,5 @@
 extern const struct cm_driver cm_savage_driver;
 extern const struct cm_driver cm_mga_driver;
 extern const struct cm_driver cm_sis_driver;
-const struct cm_driver *const cm_drivers[]={&cm_savage_driver,&cm_mga_driver,&cm_sis_driver,0};
+extern const struct cm_driver cm_i810_driver;
+const struct cm_driver *const cm_drivers[]={&cm_savage_driver,&cm_mga_driver,&cm_sis_driver,&cm_i810_driver,0};
