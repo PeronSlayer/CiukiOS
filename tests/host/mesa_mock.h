@@ -14,6 +14,9 @@ struct mock {
     struct mesa_drm *drm;
     unsigned submits,words,triangles,swaps,rejected,states;
     uint32_t state[64];
+    /* fx-q3mesa2: called for every draw packet with its header and vertex words. */
+    void (*on_draw)(struct mock *,uint32_t header,const uint32_t *vertices,unsigned count,unsigned stride);
+    unsigned draws,delta_draws; /* delta_draws: draws relying on register state of an earlier submission */
     uint32_t bitmap[4]; /* E2-E5: PBD offset/descriptor, SBD offset/descriptor */
 };
 static void *allocate(void *ctx,size_t bytes) { (void)ctx; return calloc(1,bytes); }
@@ -21,6 +24,8 @@ static void deallocate(void *ctx,void *p) { (void)ctx; free(p); }
 static unsigned popcount(unsigned x) { unsigned n=0; for(;x;x>>=1) n+=x&1; return n; }
 static int submit(void *ctx,const uint32_t *words,unsigned count) {
     struct mock *m=ctx; m->submits++; m->words+=count;
+    if(getenv("MOCK_DUMP")) { printf("SUBMIT %u words:",count); for(unsigned i=0;i<count && i<120;i++) printf(" %08x",words[i]); puts(""); }
+    unsigned state_block=0,clip_block=0;
     for(unsigned at=0;at<count;) {
         uint32_t h=words[at++];
         if((h&0xff000000u)==0x96000000u) {
@@ -28,10 +33,17 @@ static int submit(void *ctx,const uint32_t *words,unsigned count) {
             assert(n<=count-at);
             for(unsigned i=0;i<n;i++) if(reg+i<64) m->state[reg+i]=words[at+i];
             for(unsigned i=0;i<n;i++) if(reg+i>=0xe2 && reg+i<=0xe5) m->bitmap[reg+i-0xe2]=words[at+i];
+            /* fx-q3mesa2: the complete S4 block (0x1e..0x34) and the scissor
+             * pair must precede the first draw of every submission. */
+            if(reg<=0x1e && reg+n>0x34) state_block=1;
+            if(reg<=0x35 && reg+n>0x36) clip_block=1;
             m->states++; at+=n;
         } else if((h&0xf8000000u)==0x80000000u) {
             unsigned n=(h>>16)&255,stride=10-popcount(h&255);
-            assert(n && n*stride<=count-at); m->triangles+=n/3; at+=n*stride;
+            assert(n && n*stride<=count-at); m->triangles+=n/3; m->draws++;
+            if(!state_block || !clip_block) m->delta_draws++;
+            if(m->on_draw) m->on_draw(m,h,words+at,n,stride);
+            at+=n*stride;
         } else if((h&0xff000000u)==0x4b000000u) {
             /* fx-q3swap: a swap is the EXA copy (E2/E3 PBD destination,
              * E4/E5 SBD source, set just before); an explicit-PBD clear

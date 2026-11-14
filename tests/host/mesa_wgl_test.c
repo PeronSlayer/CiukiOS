@@ -75,6 +75,265 @@ static void triangle(void) {
     w32_glMultiTexCoord2fARB(GL_TEXTURE0_ARB,0,1);w32_glMultiTexCoord2fARB(GL_TEXTURE1_ARB,0,1);w32_glVertex3f(-.5f,.5f,0);
     w32_glEnd();
 }
+/* fx-q3mesa2: Quake III's 2D path as tr_backend.c/tr_shade.c/tr_image.c issue
+ * it. RB_SetGL2D, R_CreateImage (upload, filters, clamp, unbind), then
+ * RB_StageIteratorGeneric with locked arrays and glDrawElements. */
+static struct { unsigned draws,empty,alpha_zero,verbose,cva; uint32_t descr,ctrl,addr,blend,local; } q3;
+static void q3_draw(struct mock *m,uint32_t header,const uint32_t *v,unsigned count,unsigned stride) {
+    (void)header;(void)v;(void)count;(void)stride;
+    q3.draws++;
+    q3.descr=m->state[0x27];q3.ctrl=m->state[0x20];q3.addr=m->state[0x22];q3.blend=m->state[0x24];q3.local=m->state[0x1e];
+    if(q3.verbose) printf("  draw header=%08x count=%u stride=%u local=%08x texctrl0=%08x addr0=%08x blend0=%08x descr=%08x zctrl=%08x dest=%08x draw0=%08x draw1=%08x x=%08x y=%08x z=%08x\n",
+        header,count,stride,m->state[0x1e],m->state[0x20],m->state[0x22],m->state[0x24],m->state[0x27],m->state[0x32],m->state[0x34],m->state[0x35],m->state[0x36],v[0],v[1],v[2]);
+    if(!(q3.descr&(1u<<25))) return;
+    struct mesa_drm_config c=layout();
+    uint32_t at=(q3.addr&~7u)-c.texture; unsigned bytes=0,zero_alpha=1,any=0;
+    unsigned w=1u<<(q3.descr&15),h=1u<<((q3.descr>>4)&15),fmt=(q3.descr>>8)&15;
+    bytes=w*h*(fmt==3?4:fmt>=12?1:2);
+    for(unsigned i=0;i<bytes;i++) if(model.texture[at+i]) { any=1; break; }
+    if(fmt==3) for(unsigned i=3;i<bytes;i+=4) if(model.texture[at+i]) { zero_alpha=0; break; }
+    if(!any) q3.empty++;
+    if(fmt==3 && zero_alpha) q3.alpha_zero++;
+}
+static GLuint q3_image(unsigned w,unsigned h,int internal,int mip,uint32_t pixel) {
+    GLuint id;w32_glGenTextures(1,&id);w32_glBindTexture(GL_TEXTURE_2D,id);
+    uint32_t *data=malloc(w*h*4);assert(data);
+    for(unsigned level=0;;level++) {
+        for(unsigned i=0;i<w*h;i++) data[i]=pixel;
+        w32_glTexImage2D(GL_TEXTURE_2D,level,internal,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,data);
+        if(!mip || (w==1 && h==1)) break;
+        w=w>1?w/2:1;h=h>1?h/2:1;
+    }
+    free(data);
+    assert(w32_glGetError()==GL_NO_ERROR);
+    w32_glTexParameterf(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,mip?GL_LINEAR_MIPMAP_NEAREST:GL_LINEAR);
+    w32_glTexParameterf(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    w32_glTexParameterf(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,mip?GL_REPEAT:GL_CLAMP);
+    w32_glTexParameterf(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,mip?GL_REPEAT:GL_CLAMP);
+    w32_glBindTexture(GL_TEXTURE_2D,0);
+    return id;
+}
+static void q3_stretch(GLuint image,float x,float y,float w,float h,float s1,float t1,float s2,float t2) {
+    static float xyz[4][4],st[4][2];static unsigned char colors[4][4];
+    static const unsigned indexes[6]={3,0,2,2,0,1};
+    float px[4]={x,x+w,x+w,x},py[4]={y,y,y+h,y+h},ps[4]={s1,s2,s2,s1},pt[4]={t1,t1,t2,t2};
+    for(unsigned i=0;i<4;i++) {
+        xyz[i][0]=px[i];xyz[i][1]=py[i];xyz[i][2]=0;st[i][0]=ps[i];st[i][1]=pt[i];
+        memset(colors[i],255,4);
+    }
+    w32_glEnableClientState(GL_COLOR_ARRAY);w32_glColorPointer(4,GL_UNSIGNED_BYTE,0,colors);
+    w32_glEnableClientState(GL_TEXTURE_COORD_ARRAY);w32_glTexCoordPointer(2,GL_FLOAT,0,st);
+    w32_glVertexPointer(3,GL_FLOAT,16,xyz);
+    if(q3.cva) w32_glLockArraysEXT(0,4);
+    w32_glBindTexture(GL_TEXTURE_2D,image);
+    w32_glDrawElements(GL_TRIANGLES,6,GL_UNSIGNED_INT,indexes);
+    if(q3.cva) w32_glUnlockArraysEXT();
+}
+static void q3_2d(void) {
+    model.gpu.on_draw=q3_draw;model.gpu.delta_draws=0;
+    GLint max_size=0;w32_glGetIntegerv(GL_MAX_TEXTURE_SIZE,&max_size);
+    q3.cva=strstr((const char *)w32_glGetString(GL_EXTENSIONS),"GL_EXT_compiled_vertex_array")!=0;
+    printf("Q3 limits: max_texture=%d compiled_vertex_array=%u\n",max_size,q3.cva);
+    /* GL_SetDefaultState */
+    w32_glActiveTextureARB(GL_TEXTURE1_ARB);w32_glDisable(GL_TEXTURE_2D);
+    w32_glActiveTextureARB(GL_TEXTURE0_ARB);w32_glEnable(GL_TEXTURE_2D);
+    w32_glTexEnvf(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+    w32_glClearDepth(1.0f);w32_glCullFace(GL_FRONT);w32_glColor4f(1,1,1,1);
+    w32_glShadeModel(GL_SMOOTH);w32_glDepthFunc(GL_LEQUAL);
+    w32_glEnableClientState(GL_VERTEX_ARRAY);
+    w32_glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);w32_glDepthMask(GL_TRUE);
+    w32_glDisable(GL_DEPTH_TEST);w32_glEnable(GL_SCISSOR_TEST);w32_glDisable(GL_CULL_FACE);w32_glDisable(GL_BLEND);
+    GLuint levelshot=q3_image(256,256,GL_RGB8,0,0xff806040u),levelshot3=q3_image(512,512,3,0,0xff806040u);
+    GLuint font=q3_image(256,256,GL_RGBA8,0,0x80ffffffu),font4=q3_image(256,256,4,0,0x80ffffffu);
+    GLuint world=q3_image(128,128,GL_RGB8,1,0xff204060u),huge=q3_image(max_size,max_size,GL_RGB8,0,0xff806040u);
+    GLuint odd=q3_image(512,256,GL_RGB8,0,0xff806040u),tiny=q3_image(8,8,GL_RGBA8,0,0xffffffffu);
+    assert(w32_glGetError()==GL_NO_ERROR);
+    struct cm_cost before;cm_get_cost(gl_mesa_context(gl_current()),&before);
+    unsigned triangles=model.gpu.triangles,expected=0;
+    for(unsigned frame=0;frame<3;frame++) {
+        /* RB_SetGL2D */
+        w32_glViewport(0,0,640,480);w32_glScissor(0,0,640,480);
+        w32_glMatrixMode(GL_PROJECTION);w32_glLoadIdentity();w32_glOrtho(0,640,480,0,0,1);
+        w32_glMatrixMode(GL_MODELVIEW);w32_glLoadIdentity();
+        w32_glEnable(GL_BLEND);w32_glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        w32_glDepthMask(GL_FALSE);w32_glDisable(GL_DEPTH_TEST);
+        w32_glDisable(GL_CULL_FACE);w32_glDisable(GL_CLIP_PLANE0);
+        q3.verbose=!frame && getenv("Q3_VERBOSE");
+        if(q3.verbose) puts(" levelshot RGB8 256:");
+        q3_stretch(levelshot,0,0,640,480,0,0,1,1);expected+=2;
+        if(q3.verbose) puts(" levelshot internal=3 512:");
+        q3_stretch(levelshot3,0,0,640,480,0,0,1,1);expected+=2;
+        if(q3.verbose) puts(" detail mip repeat:");
+        q3_stretch(world,0,0,640,480,0,0,2.5f,2);expected+=2;
+        if(q3.verbose) puts(" 1024 RGB:");
+        q3_stretch(huge,0,0,640,480,0,0,1,1);expected+=2;
+        if(q3.verbose) puts(" 512x256 RGB:");
+        q3_stretch(odd,0,0,640,480,0,0,1,1);expected+=2;
+        if(q3.verbose) puts(" 8x8:");
+        q3_stretch(tiny,300,200,32,32,0,0,1,1);expected+=2;
+        if(q3.verbose) puts(" font:");
+        for(unsigned i=0;i<20;i++) { q3_stretch(i&1?font4:font,16+i*16,64,16,16,i/16.f,.25f,(i+1)/16.f,.3125f);expected+=2; }
+        assert(w32_glGetError()==GL_NO_ERROR && w32_gl_swap(model.dc));
+    }
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);
+    printf("Q3 2D: draws=%u triangles=%u expected=%u empty_textures=%u zero_alpha=%u fallback=%x spans=%llu rejected=%u submissions=%llu\n",
+        q3.draws,model.gpu.triangles-triangles,expected,q3.empty,q3.alpha_zero,cost.fallback_mask,
+        (unsigned long long)(cost.software_spans-before.software_spans),model.gpu.rejected,(unsigned long long)(cost.submissions-before.submissions));
+    assert(model.gpu.triangles-triangles==expected && !q3.empty && !q3.alpha_zero && !cost.error && !cost.fallback_mask &&
+        cost.software_spans==before.software_spans && !model.gpu.rejected);
+    /* Three frames: uploads on the first, then draws + swap + swap event. */
+    assert(cost.submissions-before.submissions<=20 && !model.gpu.delta_draws);
+    GLuint all[]={levelshot,levelshot3,font,font4,world,huge,odd,tiny};
+    w32_glDeleteTextures(8,all);
+    model.gpu.on_draw=0;
+}
+/* fx-q3mesa2: Quake III's in-game states (tr_backend.c RB_BeginDrawingView,
+ * tr_shade.c RB_StageIteratorLightmappedMultitexture / Generic /
+ * DrawMultitextured / ProjectDlightTexture / RB_FogPass, tr_sky.c, marks
+ * with polygon offset, weapon depth range, alpha-tested and additive
+ * stages, both cull faces, portal clip plane). Owner gate: every state
+ * runs in hardware, zero software spans, zero rejected submissions. */
+static unsigned q3_fallback_check(const char *name) {
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);
+    if(cost.fallback_mask || cost.error) printf("Q3 state \"%s\": fallback_mask=%x error=%d\n",name,cost.fallback_mask,cost.error);
+    assert(w32_glGetError()==GL_NO_ERROR);
+    return cost.fallback_mask || cost.error;
+}
+static float q3_xyz[64][4],q3_st0[64][2],q3_st1[64][2];static unsigned char q3_colors[64][4];
+static unsigned q3_surface(float z,float size,unsigned quads) {
+    static unsigned indexes[96];unsigned n=0;
+    for(unsigned q=0;q<quads;q++) {
+        float x=-size+q*size*.5f,y=-size*.5f;
+        float px[4]={x,x+size,x+size,x},py[4]={y,y,y+size,y+size};
+        for(unsigned i=0;i<4;i++) {
+            unsigned v=q*4+i;
+            q3_xyz[v][0]=px[i];q3_xyz[v][1]=py[i];q3_xyz[v][2]=z-q*4.f;
+            q3_st0[v][0]=px[i]/64;q3_st0[v][1]=py[i]/64;q3_st1[v][0]=(i==1||i==2)?.9f:.1f;q3_st1[v][1]=i>1?.9f:.1f;
+            q3_colors[v][0]=200;q3_colors[v][1]=180;q3_colors[v][2]=160;q3_colors[v][3]=128;
+        }
+        unsigned base=q*4;unsigned order[6]={3,0,2,2,0,1};
+        for(unsigned i=0;i<6;i++) indexes[n++]=base+order[i];
+    }
+    if(q3.cva) w32_glLockArraysEXT(0,quads*4);
+    w32_glDrawElements(GL_TRIANGLES,n,GL_UNSIGNED_INT,indexes);
+    if(q3.cva) w32_glUnlockArraysEXT();
+    return quads*2;
+}
+static void q3_select(unsigned unit) { w32_glActiveTextureARB(GL_TEXTURE0_ARB+unit);w32_glClientActiveTextureARB(GL_TEXTURE0_ARB+unit); }
+static void q3_world(void) {
+    GLuint wall=q3_image(256,256,3,1,0xff8090a0u),lightmap=q3_image(128,128,GL_RGB,0,0xff404040u);
+    GLuint glow=q3_image(64,64,4,1,0x80ffc080u),fog=q3_image(256,32,4,0,0x40ffffffu),dlight=q3_image(128,128,3,0,0xff303030u);
+    GLuint sky=q3_image(256,256,3,0,0xff6080c0u),hud=q3_image(64,64,4,0,0xc0ffffffu),console=q3_image(256,256,4,0,0xa0202020u);
+    GLuint luminance=q3_image(64,64,GL_RGB5,1,0xff808080u),rgba4=q3_image(64,64,GL_RGBA4,1,0x80808080u);
+    static const float projection[16]={1.f,0,0,0, 0,1.3333f,0,0, 0,0,-1.002f,-1, 0,0,-8.008f,0};
+    struct cm_cost before;cm_get_cost(gl_mesa_context(gl_current()),&before);
+    unsigned failures=0,triangles=0,rejected=model.gpu.rejected,presents=model.presents;
+    unsigned long long first_submissions=0;
+    for(unsigned frame=0;frame<4;frame++) {
+        /* RE_BeginFrame / RB_DrawBuffer */
+        w32_glDrawBuffer(GL_BACK);w32_glDisable(GL_STENCIL_TEST);
+        /* RB_BeginDrawingView */
+        w32_glMatrixMode(GL_PROJECTION);w32_glLoadMatrixf(projection);w32_glMatrixMode(GL_MODELVIEW);w32_glLoadIdentity();
+        w32_glViewport(0,0,640,480);w32_glScissor(0,0,640,480);
+        w32_glDepthMask(GL_TRUE);w32_glEnable(GL_DEPTH_TEST);w32_glDepthFunc(GL_LEQUAL);w32_glDisable(GL_BLEND);w32_glDisable(GL_ALPHA_TEST);
+        w32_glClear(GL_DEPTH_BUFFER_BIT);
+        w32_glDisable(GL_CLIP_PLANE0);w32_glEnable(GL_CULL_FACE);w32_glCullFace(GL_FRONT);
+        w32_glDisable(GL_POLYGON_OFFSET_FILL);w32_glPolygonOffset(-1,-2);w32_glColorMask(1,1,1,1);
+        failures+=q3_fallback_check("begin view, depth-only clear");
+        /* sky: depth range 1..1, immediate-mode strips, then clouds */
+        w32_glDepthRange(1,1);w32_glDisable(GL_CULL_FACE);w32_glDepthMask(GL_FALSE);
+        w32_glColor3f(1,1,1);w32_glBindTexture(GL_TEXTURE_2D,sky);
+        w32_glPushMatrix();w32_glTranslatef(0,0,0);
+        w32_glBegin(GL_TRIANGLE_STRIP);
+        for(unsigned i=0;i<6;i++) { w32_glTexCoord2f(i*.2f,i&1);w32_glVertex3f(-300+i*120.f,i&1?200.f:-200.f,-100); }
+        w32_glEnd();w32_glPopMatrix();triangles+=4;
+        w32_glDepthRange(0,1);w32_glEnable(GL_CULL_FACE);w32_glDepthMask(GL_TRUE);
+        failures+=q3_fallback_check("sky box (depth range 1..1, triangle strip)");
+        /* lightmapped multitexture world */
+        w32_glVertexPointer(3,GL_FLOAT,16,q3_xyz);
+        w32_glEnableClientState(GL_COLOR_ARRAY);w32_glColorPointer(4,GL_UNSIGNED_BYTE,0,q3_colors);
+        q3_select(0);w32_glEnableClientState(GL_TEXTURE_COORD_ARRAY);w32_glBindTexture(GL_TEXTURE_2D,wall);w32_glTexCoordPointer(2,GL_FLOAT,0,q3_st0);
+        static const int env[]={GL_MODULATE,GL_ADD,GL_DECAL,GL_REPLACE};
+        static const char *const env_name[]={"multitexture lightmap MODULATE","multitexture ADD","multitexture DECAL","multitexture REPLACE (r_lightmap)"};
+        for(unsigned e=0;e<4;e++) {
+            q3_select(1);w32_glEnable(GL_TEXTURE_2D);w32_glTexEnvf(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,env[e]);
+            w32_glEnableClientState(GL_TEXTURE_COORD_ARRAY);w32_glBindTexture(GL_TEXTURE_2D,lightmap);w32_glTexCoordPointer(2,GL_FLOAT,0,q3_st1);
+            triangles+=q3_surface(-60-e*10.f,400,4); /* crosses every frustum plane: tnl clipping */
+            w32_glDisable(GL_TEXTURE_2D);w32_glDisableClientState(GL_TEXTURE_COORD_ARRAY);q3_select(0);
+            failures+=q3_fallback_check(env_name[e]);
+        }
+        /* generic stages: blend pairs, alpha tests, depth func equal, cull modes */
+        static const struct { const char *name;int src,dst,alpha,ref_half,equal,mask,cull,offset,texture; } stage[]={
+            {"opaque single texture",0,0,0,0,0,1,GL_FRONT,0,0},
+            {"filter DST_COLOR/ZERO lightmap pass, depth EQUAL",GL_DST_COLOR,GL_ZERO,0,0,1,0,GL_FRONT,0,1},
+            {"additive ONE/ONE",GL_ONE,GL_ONE,0,0,0,0,GL_FRONT,0,2},
+            {"blend SRC_ALPHA/ONE_MINUS_SRC_ALPHA",GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,0,0,0,0,0,0,2},
+            {"ZERO/SRC_COLOR",GL_ZERO,GL_SRC_COLOR,0,0,0,0,GL_BACK,0,1},
+            {"DST_COLOR/SRC_COLOR detail",GL_DST_COLOR,GL_SRC_COLOR,0,0,0,0,GL_FRONT,0,8},
+            {"ONE/ONE_MINUS_SRC_COLOR",GL_ONE,GL_ONE_MINUS_SRC_COLOR,0,0,0,0,GL_FRONT,0,2},
+            {"SRC_ALPHA/ONE",GL_SRC_ALPHA,GL_ONE,0,0,0,0,GL_FRONT,0,2},
+            {"ZERO/ONE_MINUS_SRC_COLOR",GL_ZERO,GL_ONE_MINUS_SRC_COLOR,0,0,0,0,GL_FRONT,0,2},
+            {"ONE_MINUS_DST_COLOR/ONE",GL_ONE_MINUS_DST_COLOR,GL_ONE,0,0,0,0,GL_FRONT,0,2},
+            {"DST_COLOR/ONE dlight, depth EQUAL",GL_DST_COLOR,GL_ONE,0,0,1,0,GL_FRONT,0,4},
+            {"alpha test GT0",0,0,GL_GREATER,0,0,1,0,0,2},
+            {"alpha test LT128",0,0,GL_LESS,1,0,1,0,0,2},
+            {"alpha test GE128, blended",GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_GEQUAL,1,0,1,GL_FRONT,0,2},
+            {"mark with polygon offset",GL_ZERO,GL_ONE_MINUS_SRC_COLOR,0,0,0,0,GL_FRONT,1,2},
+            {"fog pass, depth EQUAL",GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,0,0,1,0,GL_FRONT,0,3},
+            {"RGB5 texture",0,0,0,0,0,1,GL_FRONT,0,9},
+            {"RGBA4 texture blended",GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,0,0,0,0,GL_FRONT,0,10}};
+        GLuint images[]={wall,lightmap,glow,fog,dlight,sky,hud,console,wall,luminance,rgba4};
+        for(unsigned i=0;i<sizeof(stage)/sizeof(stage[0]);i++) {
+            if(stage[i].cull) { w32_glEnable(GL_CULL_FACE);w32_glCullFace(stage[i].cull); } else w32_glDisable(GL_CULL_FACE);
+            if(stage[i].src) { w32_glEnable(GL_BLEND);w32_glBlendFunc(stage[i].src,stage[i].dst); } else w32_glDisable(GL_BLEND);
+            if(stage[i].alpha) { w32_glEnable(GL_ALPHA_TEST);w32_glAlphaFunc(stage[i].alpha,stage[i].ref_half?.5f:0); } else w32_glDisable(GL_ALPHA_TEST);
+            w32_glDepthFunc(stage[i].equal?GL_EQUAL:GL_LEQUAL);w32_glDepthMask(stage[i].mask?GL_TRUE:GL_FALSE);
+            if(stage[i].offset) w32_glEnable(GL_POLYGON_OFFSET_FILL); else w32_glDisable(GL_POLYGON_OFFSET_FILL);
+            w32_glBindTexture(GL_TEXTURE_2D,images[stage[i].texture]);
+            triangles+=q3_surface(-40-i*3.f,20+i,2);
+            failures+=q3_fallback_check(stage[i].name);
+        }
+        w32_glDisable(GL_POLYGON_OFFSET_FILL);w32_glDisable(GL_ALPHA_TEST);w32_glDisable(GL_BLEND);w32_glDepthFunc(GL_LEQUAL);w32_glDepthMask(GL_TRUE);
+        /* portal clip plane and an entity with its own modelview */
+        static const double plane[4]={0,0,-1,-10};
+        w32_glEnable(GL_CLIP_PLANE0);w32_glClipPlane(GL_CLIP_PLANE0,plane);
+        w32_glBindTexture(GL_TEXTURE_2D,wall);triangles+=q3_surface(-30,30,2);
+        w32_glDisable(GL_CLIP_PLANE0);
+        failures+=q3_fallback_check("portal user clip plane");
+        static const float entity[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 5,-3,-20,1};
+        w32_glLoadMatrixf(entity);w32_glDepthRange(0,.3);
+        triangles+=q3_surface(-5,6,2);
+        w32_glDepthRange(0,1);w32_glLoadIdentity();
+        failures+=q3_fallback_check("weapon model (depth range 0..0.3, entity matrix)");
+        /* HUD and console: RB_SetGL2D */
+        w32_glViewport(0,0,640,480);w32_glScissor(0,0,640,480);
+        w32_glMatrixMode(GL_PROJECTION);w32_glLoadIdentity();w32_glOrtho(0,640,480,0,0,1);
+        w32_glMatrixMode(GL_MODELVIEW);w32_glLoadIdentity();
+        w32_glEnable(GL_BLEND);w32_glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        w32_glDepthMask(GL_FALSE);w32_glDisable(GL_DEPTH_TEST);w32_glDisable(GL_CULL_FACE);w32_glDisable(GL_CLIP_PLANE0);
+        q3_stretch(console,0,0,640,240,0,0,1,1);triangles+=2;
+        for(unsigned i=0;i<12;i++) { q3_stretch(hud,8+i*40,440,32,32,0,0,1,1);triangles+=2; }
+        failures+=q3_fallback_check("HUD and console 2D");
+        assert(w32_gl_swap(model.dc));
+        failures+=q3_fallback_check("swap");
+        if(!frame) { struct cm_cost c;cm_get_cost(gl_mesa_context(gl_current()),&c);first_submissions=c.submissions-before.submissions; }
+    }
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);
+    unsigned long long steady=(cost.submissions-before.submissions-first_submissions)/3;
+    printf("Q3 world: frames=4 draws=%llu fallback=%x software_spans=%llu rejected=%u submissions_first_frame=%llu submissions_per_steady_frame=%llu state_failures=%u\n",
+        (unsigned long long)(cost.draws-before.draws),cost.fallback_mask,(unsigned long long)(cost.software_spans-before.software_spans),
+        model.gpu.rejected-rejected,first_submissions,steady,failures);
+    (void)triangles;
+    assert(!failures && !cost.error && !cost.fallback_mask && cost.software_spans==before.software_spans &&
+        model.gpu.rejected==rejected && model.presents==presents+4 && cost.draws>before.draws);
+    /* Mesa's own batching: a steady frame is a handful of command buffers
+     * (scissor changes, the swap and its event), never one per surface. */
+    assert(steady<=8 && !model.gpu.delta_draws);
+    GLuint all[]={wall,lightmap,glow,fog,dlight,sky,hud,console,luminance,rgba4};
+    w32_glDeleteTextures(10,all);
+    w32_glDisableClientState(GL_COLOR_ARRAY);w32_glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    w32_glEnable(GL_DEPTH_TEST);w32_glDepthMask(GL_TRUE);w32_glMatrixMode(GL_PROJECTION);w32_glLoadIdentity();w32_glMatrixMode(GL_MODELVIEW);
+}
 int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
@@ -131,6 +390,7 @@ int main(int argc,char **argv) {
     assert((model.gpu.state[0x27]&255u)==0x99u && ((model.gpu.state[0x27]>>12)&255u)==0x33u);
     assert((model.gpu.state[0x32]&7u)==6u); /* Mesa reverses LEQUAL to GEQUAL. */
     assert((model.gpu.state[0x1e]&0x77u)==0x45u); /* SAM_SrcAlpha / DAM_1SrcAlpha. */
+    { unsigned t=model.gpu.triangles,p=model.presents; q3_2d(); q3_world(); model.gpu.triangles=t;model.presents=p; }
     HGLRC peer=wglCreateContext(model.dc);assert(peer && wglShareLists(rc,peer));
     assert(wglMakeCurrent(model.dc,peer) && w32_glIsTexture(textures[0]));
     w32_glViewport(0,0,640,480);w32_glBindTexture(GL_TEXTURE_2D,textures[0]);w32_glEnable(GL_TEXTURE_2D);

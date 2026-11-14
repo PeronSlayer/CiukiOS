@@ -1488,6 +1488,9 @@ struct savage_mesa_client {
     struct savage3d_device *device;
     struct mesa_drm_config config;
     struct mesa_drm *drm;
+    /* fx-q3mesa2 diagnostics (rate-limited records, no per-frame output). */
+    uint64_t frames,control_errors,scanouts_at_open;
+    int last_error; uint32_t last_command;
 };
 static int mesa_submit(void *ctx,const uint32_t *words,unsigned count)
 {
@@ -1548,7 +1551,18 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     }
     if(!e) e=savage3d_mesa_guards(d,c,true);
     if(e) { mesa_drm_destroy(m->drm); s->host.free(s->host.ctx,m); return e; }
+    m->scanouts_at_open=d->scanouts;
+    klog("[3d] mesa open width=%u height=%u color=%u depth=%u front=%08x back=%08x zbuf=%08x texture=%08x texture_bytes=%u pitch=%u",
+        c->width,c->height,c->color_bits,c->depth_bits,c->front,c->back,c->depth,c->texture,c->texture_bytes,c->color_pitch);
     *out=m; return 0;
+}
+static void mesa_totals(const struct savage_mesa_client *m,const char *state,int error)
+{
+    struct mesa_drm_stats t={0};
+    if(m->drm) mesa_drm_get_stats(m->drm,&t);
+    klog("[3d] mesa %s frames=%llu submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu last_command=%u last_error=%d scanouts=%llu error=%d",
+        state,m->frames,t.submissions,t.words,t.draws,t.rejected,m->control_errors,m->last_command,m->last_error,
+        m->device->scanouts-m->scanouts_at_open,error);
 }
 static int mesa_close(void *ctx)
 {
@@ -1557,14 +1571,24 @@ static int mesa_close(void *ctx)
     if(m->service->busy || m->service->queued) return -EBUSY;
     int e=m->service->backend->idle(m->device);
     if(!e) e=savage3d_mesa_retire(m->device,&m->config);
-    if(e) return e;
+    if(e) { mesa_totals(m,"close_refused",e); return e; }
+    mesa_totals(m,"close",0);
     struct render3d_service *s=m->service;
     mesa_drm_destroy(m->drm); s->host.free(s->host.ctx,m); return 0;
 }
 static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes)
 {
     struct savage_mesa_client *m=ctx;
-    return mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
+    int e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
+    if(e) {
+        /* The first refused control and every 1024th: Mesa treats a refused
+         * command buffer as fatal, so this names what ended the client. */
+        m->last_error=e; m->last_command=a->resource;
+        if(!(m->control_errors++&1023u))
+            klog("[3d] mesa control_error count=%llu command=%u flags=%u bytes=%u error=%d",
+                m->control_errors,a->resource,a->format,bytes,e);
+    }
+    return e;
 }
 static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write)
 {
@@ -1574,8 +1598,25 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
 static int mesa_present(void *ctx,const struct fb_device *fb)
 {
     struct savage_mesa_client *m=ctx;
-    int e=savage3d_mesa_guards(m->device,&m->config,false);
-    return e ? e : savage3d_mesa_present(m->device,&m->config,fb);
+    /* fx-q3mesa2: sampled guards per frame (the complete pages are checked
+     * at open and at close, and scanout checks the front buffer's own). */
+    int e=savage3d_mesa_guards_sample(m->device,&m->config);
+    if(!e) e=savage3d_mesa_present(m->device,&m->config,fb);
+    uint64_t frame=++m->frames;
+    if(e || frame<=2 || frame==60 || !(frame%600)) {
+        uint32_t front=0,back=0,screen=0; int read=0;
+        if(!e) {
+            read=savage3d_mesa_pixel(m->device,&m->config,CIUKI_DRM_FRONT,&front);
+            if(!read) read=savage3d_mesa_pixel(m->device,&m->config,CIUKI_DRM_BACK,&back);
+            unsigned bytes=fb->bpp/8,ox=(fb->width-m->config.width)/2,oy=(fb->height-m->config.height)/2;
+            if(fb->mapped && (bytes==2 || bytes==4))
+                memcpy(&screen,fb->mapped+(oy+m->config.height/2)*fb->pitch+(ox+m->config.width/2)*bytes,bytes);
+        }
+        struct mesa_drm_stats t; mesa_drm_get_stats(m->drm,&t);
+        klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d",
+            frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e);
+    }
+    return e;
 }
 const struct drm_driver savage_mesa_drm_driver={.id=1,.open=mesa_open,.close=mesa_close,
     .control=mesa_control,.transfer=mesa_transfer,.present=mesa_present};

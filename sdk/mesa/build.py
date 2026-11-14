@@ -76,7 +76,14 @@ def build(folder, sdk=None, sanitize=False, pe=False):
     elif not pe:
         flags += ['-fPIC','-D_GNU_SOURCE']
     if sanitize:
-        flags += ['-fsanitize='+(sanitize if isinstance(sanitize,str) else 'address,undefined'),'-fno-sanitize-recover=undefined']
+        flags += ['-fsanitize='+(sanitize if isinstance(sanitize,str) else 'address,undefined'),'-fno-sanitize-recover=undefined',
+                  # fx-q3mesa2: upstream Mesa 7.11.2 sets bit 31 with `1 << 31`
+                  # (vbo_exec_array.c:462 const_inputs, reached by every
+                  # glDrawElements with client arrays); the unchanged source
+                  # and t_draw.c:361 adds a client-array address to a null
+                  # buffer base (ADD_POINTERS). The unchanged source stays;
+                  # the host tier does not trap on those two idioms.
+                  '-fno-sanitize=shift,pointer-overflow']
     flags += [a for p in includes() for a in ('-I',p)]
     flags += ['-Wno-deprecated-register','-Wno-unused-parameter','-Wno-unused-variable',
               '-Wno-unused-function','-Wno-sign-compare','-Wno-constant-conversion',

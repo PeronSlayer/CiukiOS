@@ -60,7 +60,10 @@ get_static_proc( const char * n )
       const char *testName = gl_string_table + static_functions[i].Name_offset;
 #ifdef MANGLE
       /* skip the prefix on the name */
-      if (strcmp(testName, n + 1) == 0)
+      /* CiukiOS (fx-q3mesa2): Mesa's remap table (main/remap.c) passes the
+       * unmangled "gl" names of remap_helper.h; accept both spellings so a
+       * mangled static build maps every non-ABI function instead of none. */
+      if (strcmp(testName, n[0] == 'm' ? n + 1 : n) == 0)
 #else
       if (strcmp(testName, n) == 0)
 #endif
