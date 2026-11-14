@@ -1354,7 +1354,7 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
     if (v->fullscreen_hold || fullscreen_return) {
         if (type==INPUT_KEY) { dosvm_kbd_event(v,code,value); dosvm_idle_wake(v); }
         /* Keep system modifiers balanced while the return is pending too. */
-        return !(type==INPUT_KEY && (code==0x38 || code==0x138 || code==0x1D || code==0x11D));
+        return !(type==INPUT_KEY && value!=2 && (code==0x38 || code==0x138 || code==0x1D || code==0x11D));
     }
     if (type==INPUT_KEY) dosvm_kbd_event(v,code,value);
     else if (type==INPUT_REL && code==INPUT_WHEEL)
@@ -1364,7 +1364,10 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
     else if (type==INPUT_BTN && code<=INPUT_MIDDLE)
         dosvm_mouse_event(v,0,0,value ? v->mouse.buttons|(1u<<code) : v->mouse.buttons&~(1u<<code));
     dosvm_idle_wake(v);
-    return !(type==INPUT_KEY && (code==0x38 || code==0x138 || code==0x1D || code==0x11D));
+    /* Modifier edges also balance the desktop's shortcut state. Their
+     * typematic bytes already reached the VM above: forwarding a repeat
+     * through the focused DOS Box would make it a second guest make. */
+    return !(type==INPUT_KEY && value!=2 && (code==0x38 || code==0x138 || code==0x1D || code==0x11D));
 }
 bool dosvm_fullscreen_desktop_event(struct ciuki_input_event *out)
 {

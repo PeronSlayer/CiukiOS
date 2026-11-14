@@ -715,7 +715,13 @@ static void capture_at(struct controller *c, uint8_t status, uint8_t b, uint64_t
         q->stats.errors++;
         q->stats.state_lost = true;
         if (aux) { q->mouse_pos = 0; touchpad_loss(c); }
-        else { q->extended = q->breaking = false; q->pause_pos = 0; }
+        else {
+            q->extended = q->breaking = false; q->pause_pos = 0;
+            /* fx-dukekeys: the corrupt byte may have been a release.
+             * Notify consumers, including the direct full-screen hook;
+             * a diagnostic flag alone leaves their key table held. */
+            queue_resync(c, tick);
+        }
         if (c->stats.pending_command && aux == c->reply_aux) {
             c->reply_error = -I8042_EIO;
             c->reply_ready = true;
@@ -1239,11 +1245,18 @@ static void input_work(void *arg)
     uint32_t f = irq_save();
     if (raw_lost) {
         if (native.accepting && raw_generation == native.stats.generation) {
+            /* fx-dukekeys: after a raw FIFO cut its remaining prefix is
+             * uncertain too. Do not replay an old make after RESYNC has
+             * released it. Drop that prefix, then resume with fresh bytes. */
+            uint64_t lost = (uint64_t)raw_lost + raw_count;
+            raw_read = raw_count = 0;
             native.queue.mouse_pos = 0;
+            native.queue.extended = native.queue.breaking = false;
+            native.queue.pause_pos = 0;
             touchpad_loss(&native);
-            native.queue.stats.overflow += raw_lost;
-            native.queue.stats.bytes += raw_lost;
-            native.queue.stats.state_lost = true;
+            native.queue.stats.overflow += lost;
+            native.queue.stats.bytes += lost;
+            queue_resync(&native, g_ticks);
         }
         raw_lost = 0;
     }

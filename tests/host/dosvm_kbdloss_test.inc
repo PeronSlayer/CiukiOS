@@ -35,16 +35,14 @@ static unsigned kbdloss_take(struct dosvm *v, unsigned mode, unsigned style, uin
     kbdloss_iret(v, mode);
     return 1;
 }
-/* Run the guest until no IRQ 1 is due: host timer exits deliver it. A
- * break paced by fx-keyhold waits for guest time: the guest runs on, 1 ms
- * of PIT timeline per spin, and its timer handler acknowledges IRQ 0. */
+/* Run the guest until no IRQ 1 is due: host timer exits deliver it.
+ * No guest-time advance is needed to make a break available. */
 static unsigned kbdloss_drain(struct dosvm *v, unsigned mode, unsigned style, uint8_t *got, unsigned at)
 {
     for (unsigned spin = 0; spin < 4096; spin++) {
         if (kbdloss_take(v, mode, style, got, at)) { at++; continue; }
         if (dosvm_irq_held(v, 0)) { device_out(v, 0x20, 0x20); kbdloss_iret(v, mode); continue; }
         if (!v->kbd.count) break;
-        if (v->kbd.hold_until) dosvm_pit_advance(v, 1);
         step(v, 0x20, 0);
     }
     return at;

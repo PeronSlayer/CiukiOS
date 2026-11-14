@@ -1450,6 +1450,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_dpmiconf_test.inc"
 #include "dosvm_kbdloss_test.inc"
 #include "dosvm_keyhold_test.inc"
+#include "dosvm_dukekeys_test.inc"
 #include "dosvm_livekey_test.inc"
 #include "dosvm_keycollapse_test.inc"
 #include "dosvm_acc19_test.inc"
@@ -1495,6 +1496,7 @@ int main(void)
         free(ram); fflush(stdout); return 0;
     }
     if (getenv("CIUKI_VM_KEYBOARD")) {
+        test_dukekeys(); test_dukekeys_boundaries(); test_dukekeys_fullscreen(); test_dukekeys_overflow();
         test_device_input(); test_device_irq_delivery(); test_kbdloss();
         test_keyhold(); test_livekey(); test_keycollapse(); test_keycollapse_live(); test_keycollapse_worker(); test_keycollapse_returns(); test_key_exposure(); test_acc19_idle_keyboard(); test_wackyesc(); test_raptorkbd();
         printf("DOS VM keyboard checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
@@ -1673,6 +1675,7 @@ int main(void)
     test_irq0int();
     test_kbdloss();
     test_keyhold();
+    test_dukekeys(); test_dukekeys_boundaries(); test_dukekeys_fullscreen(); test_dukekeys_overflow();
     test_livekey();
     test_keycollapse();
     test_keycollapse_live();

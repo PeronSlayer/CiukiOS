@@ -16,7 +16,6 @@ static void wackyesc_irq(struct dosvm *v, unsigned mode, uint8_t *last, unsigned
 }
 static void test_wackyesc(void)
 {
-    CHECK(DOSVM_KBD_HOLD_US < 250000u); /* no synthetic typematic-sized hold */
     uint64_t calibration = g_tsc_per_ms; g_tsc_per_ms = 0;
     static const unsigned periods[] = {160000, 180000};
     unsigned cases = 0;
@@ -25,30 +24,23 @@ static void test_wackyesc(void)
         struct dosvm *v = keyhold_vm(mode, &unused);
         for (unsigned p = 0; p < sizeof(periods) / sizeof(periods[0]); p++) {
             unsigned period = periods[p];
-            /* Sweep every half-ms phase, including simultaneous break and
-             * sample (IRQ delivery happens first). Each press is queued
-             * while off CPU; changing only host time must not expire it. */
+            /* Sweep the former slow-poller phases. Input queued off CPU
+             * is released before the sampler, with no policy hold. */
             for (unsigned phase = 500; phase <= period; phase += 500) {
                 uint8_t last = 0x81; unsigned bytes = 0, seen = 0;
                 CHECK(dosvm_kbd_event(v, 1, 1) && dosvm_kbd_event(v, 1, 0));
-                unsigned next = phase;
-                for (unsigned t = 0; t <= 400000; t += 500) {
+                /* fx-dukekeys: service the physical make and break before
+                 * sampling. A last-scan poller may miss the tap; the VM
+                 * must not stretch it or manufacture another make. */
+                for (unsigned spin = 0; spin < 4 && v->kbd.count; spin++) {
                     step(v, 0x20, 0);
                     wackyesc_irq(v, mode, &last, &bytes);
-                    if (!t) {
-                        CHECK(last == 1 && bytes == 1 && v->kbd.hold_until);
-                        uint64_t host = g_ticks; g_ticks += 1000;
-                        dosvm_kbd_clock(v);
-                        CHECK(v->kbd.hold_until && !(device_in(v, 0x64) & 1));
-                        g_ticks = host;
-                    }
-                    if (t == next) { seen += last == 1; next += period; }
-                    if (t == 200000) CHECK(bytes == 2 && last == 0x81 && !v->kbd.count);
-                    pit_advance_us(v, 500);
                 }
-                if (!seen) fprintf(stderr, "wackyesc missed Esc: mode=%u period_us=%u phase_us=%u bytes=%u last=%02x\n",
-                                   mode, period, phase, bytes, last);
-                CHECK(seen && bytes == 2 && last == 0x81 && !v->kbd.count && !v->kbd.hold_until);
+                CHECK(bytes == 2 && last == 0x81 && !v->kbd.count);
+                pit_advance_us(v, phase);
+                step(v, 0x20, 0);
+                seen += last == 1;
+                CHECK(!seen && bytes == 2 && last == 0x81 && !v->kbd.count);
                 cases++;
             }
         }
@@ -57,5 +49,5 @@ static void test_wackyesc(void)
         destroy(v, true); empty();
     }
     g_tsc_per_ms = calibration;
-    printf("fx-wackyesc: last-scan race sampler, %u phases at 160/180 ms across six IRQ routes; ordered make/break, no repeat, off-CPU time excluded PASS\n", cases);
+    printf("fx-wackyesc: last-scan race sampler, %u phases at 160/180 ms across six IRQ routes; ordered make/break, no synthetic hold/repeat for slow pollers PASS\n", cases);
 }

@@ -1594,9 +1594,8 @@ static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, cons
     if (block) {
         /* fx-acc19: a monitor input/idle wait is the BIOS's IRQ wait
          * (SeaBIOS dequeue_key/yield_toirq), not a runnable VM losing its
-         * CPU slice. Keep devices running as for HLT, including a paced
-         * keyboard break ahead of the next key. Otherwise INT16 can wait
-         * for that key while freezing the very clock that releases it.
+         * CPU slice. Keep devices running as for HLT so pending device
+         * interrupts can wake the BIOS input wait.
          * Preserve an architectural HLT's existing interval. */
         if (clock_wait) dosvm_pit_halt(v, true);
         until = idle_deadline(v);

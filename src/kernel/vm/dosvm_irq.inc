@@ -6,11 +6,16 @@ bool dosvm_irq_held(const struct dosvm *v, unsigned irq)
     if (irq >= 16) return false;
     uint32_t flags = irq_save();
     uint64_t now = v->fullscreen_parked ? v->fullscreen_park_tick : g_ticks;
-    bool held = v->irq.rm[irq].active && now - v->irq.rm[irq].tick < DPMI_ISR_WAIT_MS;
+    /* fx-dukekeys: the keyboard data latch belongs to the active IRQ1
+     * handler until its real return, including after early EOI/STI. An
+     * accounting timeout is not proof of completion: advancing the byte
+     * here lets a second read take the next scan or re-enter the handler.
+     * Other devices retain their existing timeout recovery policy. */
+    bool held = v->irq.rm[irq].active && (irq == 1 || now - v->irq.rm[irq].tick < DPMI_ISR_WAIT_MS);
     for (unsigned i = 0; !held && i < v->dpmi.depth; i++) {
         const struct dpmi_record *r = &v->dpmi.rec[i];
-        held = (r->flags & DPMI_RF_HWINT) && r->isr_measured && !r->isr_expired &&
-               r->isr_irq == irq && now - r->isr_tick < DPMI_ISR_WAIT_MS;
+        held = (r->flags & DPMI_RF_HWINT) && r->isr_irq == irq &&
+               (irq == 1 || (r->isr_measured && !r->isr_expired && now - r->isr_tick < DPMI_ISR_WAIT_MS));
     }
     irq_restore(flags);
     return held;

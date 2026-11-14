@@ -1,4 +1,5 @@
 /* fx-acc21: reading a make in IRQ1 is not foreground application progress.
+ * fx-dukekeys: exposure remains diagnostic; every release stays prompt.
  * Independent sampled-state model; production keyboard, PIC, reflection,
  * port I/O, IRET, scheduler accounting and PIT. No game bytes or detection.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -44,7 +45,12 @@ static void test_keycollapse(void)
                      * the first application instruction; reflected returns
                      * still have the worker bridge ahead of them. */
                     fake_tsc += 10;
-                    if (mode == 3 || mode == 4) CHECK(left && in_pm());
+                    /* A queued release can already reflect the next IRQ1
+                     * into V86 before the worker resumes the PM client. */
+                    if (mode == 3 || mode == 4) {
+                        if (released) CHECK(!in_pm() && dosvm_irq_held(v, 1));
+                        else CHECK(left && in_pm());
+                    }
                     else step(v, 0x27, 0);
                 }
                 perf_switch(0); fake_tsc += 300000; g_ticks += 300;
@@ -60,22 +66,17 @@ static void test_keycollapse(void)
                 kbdloss_iret(v, mode);
             }
         }
-        if (!v->kbd.hold_until)
-            fprintf(stderr, "keycollapse mode=%u style=%u schedule=%u code=%03x: break escaped without an application interval\n",
-                    mode, style, schedule, code);
-        CHECK(v->kbd.hold_until && !(device_in(v, 0x64) & 1));
+        CHECK(device_in(v, 0x64) & 1);
         for (unsigned i = 0; i < g.at; i++) {
             uint8_t b = g.got[i];
             if (b == 0xE0) { g.extended = 0x80; continue; }
             g.table[(b & 0x7F) | g.extended] = !(b & 0x80); g.extended = 0;
         }
         uint8_t watch = (code & 0x7F) | (code & 0x100 ? 0x80 : 0);
-        /* A frame samples the key while it is down; the complete break
-         * then arrives once, with no prefix or later byte overtaking it. */
-        keyhold_run(v, mode, &g, DOSVM_KBD_HOLD_US - 500, watch, &down);
-        CHECK(down && g.table[watch] && g.at == make_bytes);
-        keyhold_run(v, mode, &g, 1500, watch, &down);
-        CHECK(!g.table[watch] && !v->kbd.count && !v->kbd.hold_until);
+        /* A released physical key must be up before the next frame even
+         * if no application interval occurred after the make. */
+        keyhold_run(v, mode, &g, KEYHOLD_WINDOW_US, watch, &down);
+        CHECK(!down && !g.table[watch] && !v->kbd.count);
         CHECK(g.at == 2 * make_bytes && !v->kbd.stats.drops);
         if (code == 0x137) {
             static const uint8_t expected[] = {0xE0,0x2A,0xE0,0x37,0xE0,0xB7,0xE0,0xAA};
@@ -84,10 +85,10 @@ static void test_keycollapse(void)
             CHECK(g.got[0] == 0xE0 && g.got[1] == (code & 0x7F));
             CHECK(g.got[2] == 0xE0 && g.got[3] == ((code & 0x7F) | 0x80));
         } else CHECK(g.got[0] == code && g.got[1] == (code | 0x80));
-        CHECK(v->kbd.stats.paced == 1 && v->kbd.stats.partial == !released);
+        CHECK(!v->kbd.stats.paced && v->kbd.stats.partial == !released);
         CHECK(v->kbd.exposure_count == 1);
         const struct dosvm_key_exposure *e = &v->kbd.exposure[v->kbd.exposure_head];
-        CHECK(e->code == code && e->foreground == 0 && e->hold == DOSVM_KBD_HOLD_US);
+        CHECK(e->code == code && e->foreground == 0 && !e->hold);
         CHECK(e->reason == (released ? DOSVM_KEY_QUEUED : DOSVM_KEY_NO_FOREGROUND));
         perf_switch(0); destroy(v, true); empty(); cases++;
     }
@@ -127,7 +128,7 @@ static void test_keycollapse_live(void)
             fake_tsc += 10;
         } else if (progress == 2) g_tsc_per_ms = 0; /* no calibrated evidence: preserve live */
         CHECK(dosvm_kbd_event(v, 0x10, 0));
-        CHECK(!v->kbd.hold_until && !v->kbd.stats.partial);
+        CHECK((device_in(v, 0x64) & 1) && !v->kbd.stats.partial);
         CHECK(v->kbd.exposure_count == 1);
         const struct dosvm_key_exposure *e = &v->kbd.exposure[v->kbd.exposure_head];
         CHECK(e->reason == (progress < 2 ? DOSVM_KEY_LIVE : progress == 2 ? DOSVM_KEY_UNCALIBRATED : DOSVM_KEY_BIOS));
@@ -159,7 +160,7 @@ static void keycollapse_worker_prepare(void)
     CHECK(dosvm_foreground_clock(v) == keycollapse_worker_foreground);
     fake_tsc += 300000; g_ticks += 300;
     CHECK(dosvm_kbd_event(v, 0x15, 0));
-    CHECK(v->kbd.hold_until && v->kbd.stats.partial == 1);
+    CHECK((device_in(v, 0x64) & 1) && v->kbd.stats.partial == 1);
     perf_switch(v);
 }
 static void keycollapse_worker_enter(const struct v86_frame *initial)
@@ -167,7 +168,7 @@ static void keycollapse_worker_enter(const struct v86_frame *initial)
     struct dosvm *v = keycollapse_worker_vm;
     CHECK(!preempt_hook && !(initial->tf.eflags & V86_VM));
     CHECK(v->perf.phase == 1 && dosvm_foreground_clock(v) == keycollapse_worker_foreground);
-    CHECK(v->kbd.hold_until && !(device_in(v, 0x64) & 1));
+    CHECK(device_in(v, 0x64) & 1);
     timer_cpu(v, 10); /* actual application CPU must still count */
     CHECK(dosvm_foreground_clock(v) == keycollapse_worker_foreground + 10);
     CHECK(!dosvm_stop(v->info.key, DOSVM_EXIT));
@@ -201,7 +202,7 @@ static void test_keycollapse_worker(void)
         perf_switch(0); destroy(v, true); empty();
     }
     g_tsc_per_ms = calibration; fake_tsc = stamp;
-    puts("fx-acc21 worker bridge: PM16/PM32 reflected IRQ1 return, moving stack-prefault clock, release off CPU, catch-up before application re-entry PASS");
+    puts("fx-dukekeys worker bridge: PM16/PM32 reflected IRQ1 return, moving stack-prefault clock, prompt release off CPU PASS");
 }
 
 /* Every production guest-return route, followed by a physical interrupt
@@ -239,10 +240,7 @@ static void keycollapse_return_probe(struct dosvm *v, unsigned progress, unsigne
     CHECK(v->pit.foreground_cycles == raw + 10); /* total CPU accounting retained */
     perf_switch(0); fake_tsc += 300000; g_ticks += 300;
     CHECK(dosvm_kbd_event(v, code, 0));
-    if (!progress && !v->kbd.hold_until)
-        fprintf(stderr, "keycollapse immediate IRQ: kernel return tail suppressed catch-up code=%03x cs=%04x ss=%04x bits=%u outgoing_esp=%08x resumed_esp=%08x\n",
-            code, cur.tf.cs, cur.tf.user_ss, kbd_stack_bits(v, &cur.tf), cur.tf.user_esp, hw.tf.user_esp);
-    CHECK(!!v->kbd.hold_until == !progress);
+    CHECK(device_in(v, 0x64) & 1);
     CHECK(v->kbd.stats.partial == !progress);
     CHECK(unconfirmed == before);
     CHECK(observed == before + (progress ? 10 : 0));
@@ -250,12 +248,8 @@ static void keycollapse_return_probe(struct dosvm *v, unsigned progress, unsigne
     const struct dosvm_key_exposure *e = &v->kbd.exposure[v->kbd.exposure_head];
     CHECK(e->code == code && e->foreground == (progress ? 10u : 0u));
     CHECK(e->reason == (progress ? DOSVM_KEY_LIVE : DOSVM_KEY_NO_FOREGROUND));
-    CHECK(e->hold == (progress ? 0 : DOSVM_KBD_HOLD_US));
+    CHECK(!e->hold);
     CHECK(e->return_bits == kbd_stack_bits(v, &hw.tf));
-    if (!progress) {
-        CHECK(v->kbd.hold_until - v->pit.exec_us == DOSVM_KBD_HOLD_US);
-        CHECK(!(device_in(v, 0x64) & 1));
-    }
     perf_switch(v); g_current = saved; sti();
 }
 static void keycollapse_return_enter(const struct v86_frame *initial)
