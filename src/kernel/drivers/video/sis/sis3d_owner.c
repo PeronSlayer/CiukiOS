@@ -21,6 +21,7 @@ static uint32_t memory_read(void *ctx,uint32_t offset,unsigned bytes)
 {
     (void)ctx;
     volatile uint8_t *p=linear+offset-device.heap.first;
+    if (bytes==1) return *p;
     if (bytes==2) return *(volatile uint16_t *)p;
     return *(volatile uint32_t *)p;
 }
@@ -28,7 +29,8 @@ static void memory_write(void *ctx,uint32_t offset,uint32_t value,unsigned bytes
 {
     (void)ctx;
     volatile uint8_t *p=linear+offset-device.heap.first;
-    if (bytes==2) *(volatile uint16_t *)p=(uint16_t)value;
+    if (bytes==1) *p=(uint8_t)value;
+    else if (bytes==2) *(volatile uint16_t *)p=(uint16_t)value;
     else *(volatile uint32_t *)p=value;
 }
 static int enter(void *ctx,uint32_t generation)
