@@ -172,6 +172,33 @@ run_ordered_write_tests() {
     rm build/host/fs/test_ordered_write
     python3 tests/host/fs/fixtures.py
 }
+run_directory_growth_tests() {
+    python3 tests/host/fs/fixtures.py
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c \
+        src/kernel/fs/cache.c src/kernel/fs/partition.c src/kernel/fs/path.c src/kernel/fs/fat.c \
+        src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c \
+        tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_directory_growth.c \
+        -o build/host/fs/test_directory_growth
+    truncate -s 80M build/host/fs/directory-lazy32.img
+    mkfs.fat --invariant -F 32 -S 512 -s 1 -f 2 -i 00C1A026 build/host/fs/directory-lazy32.img
+    mcopy -i build/host/fs/directory-lazy32.img build/host/fs/seed.bin ::SHORT.BIN
+    # Sparse host-only fixture: 8-sector clusters require several budget=1
+    # turns to validate the zero data beyond the intent sector.
+    truncate -s 1G build/host/fs/directory-lazy8.img
+    mkfs.fat --invariant -F 32 -S 512 -s 8 -f 2 -i 00C1A027 build/host/fs/directory-lazy8.img
+    mcopy -i build/host/fs/directory-lazy8.img build/host/fs/seed.bin ::SHORT.BIN
+    build/host/fs/test_directory_growth build/host/fs/fat16.img build/host/fs/fat32.img build/host/fs/directory-lazy32.img build/host/fs/directory-lazy8.img
+    rm build/host/fs/directory-lazy32.img build/host/fs/directory-lazy8.img
+    rm build/host/fs/test_directory_growth
+}
+if [[ ${1:-} == --directory-growth ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group directory-growth run_directory_growth_tests
+    host_summary filesystem-directory-growth
+    exit
+fi
 if [[ ${1:-} == --ordered-write ]]; then
     run_ordered_write_tests
     exit 0
@@ -529,6 +556,7 @@ python3 tests/host/fs/fixtures.py
 }
 host_run_group fixtures group_fixtures
 host_run_group ordered-write run_ordered_write_tests
+host_run_group directory-growth run_directory_growth_tests
 group_files_holds() {
 # Native desktop path/fd adapters must meet the same cold-device hold bound;
 # f1-93 adds stat, executable image read, readdir and open at 106 ms.

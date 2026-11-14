@@ -1316,6 +1316,91 @@ static int zero_chain(struct fat_volume *v, uint32_t c) {
     }
     return corrupt(v,"chain_cycle",c);
 }
+/* A one-sector growth intent lives behind the new directory's 00 entry.
+ * It is durable before either live FAT link changes, and is erased only
+ * after both links are durable. No visible entries can coexist with it.
+ * See docs/validation/fx-fatdirgrowth.md. */
+static uint32_t dir_growth_crc(const uint8_t *b) {
+    uint32_t crc=~0u;
+    for (unsigned i=0;i<508;i++) {
+        crc^=b[i];
+        for (unsigned bit=0;bit<8;bit++) crc=(crc>>1)^(0xedb88320u&(0u-(crc&1)));
+    }
+    return ~crc;
+}
+static void dir_growth_record(struct fat_volume *v, uint32_t dir, uint32_t tail,
+                              uint32_t next, uint32_t old, uint8_t b[512]) {
+    memset(b,0,512); memcpy(b+32,"CDGROW1",8);
+    fs_wr32(b+40,1); fs_wr32(b+44,v->volume_serial);
+    fs_wr32(b+48,v->clusters); fs_wr32(b+52,v->fat_sectors);
+    fs_wr32(b+56,dir); fs_wr32(b+60,tail); fs_wr32(b+64,next); fs_wr32(b+68,old);
+    fs_wr32(b+72,v->type); fs_wr32(b+76,v->spc);
+    fs_wr32(b+80,v->data_sector); fs_wr32(b+84,v->reserved); fs_wr32(b+88,v->fats);
+    fs_wr32(b+508,dir_growth_crc(b));
+}
+/* 1: exact interrupted growth; 0: no proof; negative: I/O error. Accept
+ * either persisted mirror, never infer authority from the copy number.
+ * The caller must still prove sole ownership of the entire volume. */
+static uint32_t dir_growth_target(struct fat_volume *v, uint32_t dir, uint32_t tail, uint32_t a, uint32_t b) {
+    uint32_t target=valid(v,a) ? a : b;
+    if (!valid(v,target) || target==tail || target==dir || split12(v,tail) ||
+        (a!=b && !((eoc(v,a) && b==target) || (eoc(v,b) && a==target)))) return 0;
+    return target;
+}
+static bool dir_growth_header(struct fat_volume *v, uint32_t dir, uint32_t tail,
+                              uint32_t a, uint32_t b, uint32_t target, const uint8_t record[512]) {
+    if (memcmp(record+32,"CDGROW1",8)) return 0;
+    uint32_t old=fs_rd32(record+68);
+    if (!eoc(v,old) || (a!=target && a!=old) || (b!=target && b!=old)) return 0;
+    uint8_t expected[512];
+    dir_growth_record(v,dir,tail,target,old,expected);
+    return !memcmp(record,expected,512);
+}
+static int dir_growth_intent(struct fat_volume *v, uint32_t dir, uint32_t tail,
+                             uint32_t a, uint32_t b, uint32_t *next) {
+    uint32_t target=dir_growth_target(v,dir,tail,a,b); if (!target) return 0;
+    uint8_t record[512];
+    int e=readsec(v,cluster_sector(v,target),record); if (e) return e;
+    if (!dir_growth_header(v,dir,tail,a,b,target,record)) return 0;
+    for (unsigned f=0;f<v->fats;f++) {
+        uint32_t n; if ((e=get_copy(v,f,target,&n))) return e;
+        if (n!=mask(v)) return 0;
+    }
+    for (unsigned s=1;s<v->spc;s++) {
+        if ((e=readsec(v,cluster_sector(v,target)+s,record))) return e;
+        for (unsigned i=0;i<512;i++) if (record[i]) return 0;
+    }
+    *next=target; return 1;
+}
+static int finish_directory_growth(struct fat_volume *v, uint32_t tail, uint32_t next) {
+    int e=publication_stage(v,FAT_P_LINK);
+    if (!e) e=set_cluster(v,tail,next);
+    if (!e) e=barrier(v);
+    if (e) return e;
+    /* Re-publish even an already accepted link before erasing the intent:
+     * a previous transaction may have lost its durability wait to a retryable
+     * cancellation. This transaction must own a real barrier of its own. */
+    uint8_t zero[512]={0};
+    if ((e=publication_stage(v,FAT_P_DATA)) || (e=writesec(v,cluster_sector(v,next),zero))) return e;
+    return barrier(v);
+}
+/* A live caller may retry after a timeout without remounting. Do not let
+ * slots erase the remaining intent while the preceding link still owes a
+ * flush. The old mount proof and serialized writer turn retain ownership. */
+static int settle_directory_growth(struct fat_volume *v, uint32_t dir, uint32_t index) {
+    uint32_t sector;int e=dir_sector(v,dir,index,&sector);if (e) return e;
+    if (sector<v->data_sector) return 0; /* FAT12/16 fixed root */
+    uint8_t record[512];if ((e=readsec(v,sector,record))) return e;
+    if (memcmp(record+32,"CDGROW1",8)) return 0;
+    uint32_t tail=fs_rd32(record+60),next,a,b;
+    if (!valid(v,tail)) return 0;
+    if ((e=get_copy(v,0,tail,&a))) return e;
+    b=a;if (v->fats==2 && (e=get_copy(v,1,tail,&b))) return e;
+    e=dir_growth_intent(v,dir ? dir : v->root,tail,a,b,&next);
+    if (e<=0) return e;
+    if (cluster_sector(v,next)!=sector) return 0;
+    return finish_directory_growth(v,tail,next);
+}
 static int grow_directory(struct fat_volume *v, uint32_t dir) {
     if (!dir && v->type!=32) return -FS_ENOSPC;
     uint32_t c=dir ? dir : v->root;
@@ -1328,8 +1413,12 @@ static int grow_directory(struct fat_volume *v, uint32_t dir) {
             if (split12(v,c)) return -FS_EOPNOTSUPP;
             uint32_t newc; if ((e=allocate(v,1,true,&newc))) return e;
             if ((e=zero_chain(v,newc))) return e;
-            if ((e=publication_stage(v,FAT_P_LINK)) || (e=set_cluster(v,c,newc))) return e;
-            return barrier(v);
+            uint8_t record[512];
+            dir_growth_record(v,dir ? dir : v->root,c,newc,n,record);
+            if ((e=writesec(v,cluster_sector(v,newc),record)) || (e=barrier(v))) return e;
+            /* Both live links are stable before slots()/publish() may put
+             * an LFN or alias in this cluster, including a spanning LFN. */
+            return finish_directory_growth(v,c,newc);
         }
         if (!valid(v,n)) return corrupt(v,"chain_link",n); c=n;
     }
@@ -1343,6 +1432,7 @@ static int slots(struct fat_volume *v, uint32_t dir, unsigned need, uint32_t *st
         uint8_t b[32]; int e=dir_read(v,dir,i,b);
         if (e==-FS_ENOENT) { if ((e=grow_directory(v,dir))) return e; if ((e=dir_read(v,dir,i,b))) return e; }
         else if (e) return e;
+        if (!b[0] && !(i%((uint32_t)v->spc*16)) && (e=settle_directory_growth(v,dir,i))) return e;
         if (!b[0] && !end) { end=true; first_zero=i; }
         if (end || b[0]==0xe5) {
             if (!run) *start=i;
@@ -2373,6 +2463,27 @@ static int scan_pair(struct fat_volume *v, uint32_t c, uint32_t *a, uint32_t *b)
 static bool eof_detach(struct fat_volume *v, uint32_t c, uint32_t a, uint32_t b) {
     return !split12(v,c) && ((eoc(v,a) && (eoc(v,b)||valid(v,b))) || (eoc(v,b) && valid(v,a)));
 }
+/* Called only after the complete read-only ownership proof. The proof
+ * follows a recorded growth in either mirror, including its empty target;
+ * finishing that link therefore changes no ownership. Retain the intent
+ * through the mirror barrier so recovery can itself be interrupted. */
+static int repair_directory_growth(struct fat_volume *v, uint32_t first) {
+    if (!first) return 0; /* FAT12/16 fixed root */
+    uint32_t c=first;
+    for (uint32_t i=0;i<v->clusters;i++) {
+        uint32_t a,b,next; int e=scan_pair(v,c,&a,&b); if (e) return e;
+        int intent=dir_growth_intent(v,first,c,a,b,&next); if (intent<0) return intent;
+        if (intent) {
+            if (a!=b) v->repaired_copies++;
+            return finish_directory_growth(v,c,next);
+        }
+        if (a!=b) { v->ro_reasons|=FAT_RO_COPIES;fat_revoke_write(v,"fat_copies",c);return -FS_EUCLEAN; }
+        if (eoc(v,a)) return 0;
+        if (!valid(v,a)) return corrupt(v,"chain_link",a);
+        c=a;
+    }
+    return corrupt(v,"chain_cycle",c);
+}
 static int scan_chain(struct fat_volume *v, struct fat_scan_state *s, uint32_t first, uint32_t size, bool dir, bool reserved_log) {
     if (!first) return size || dir ? corrupt(v,"missing_chain",first) : 0;
     uint32_t cb=(uint32_t)v->spc*512, needed=size/cb+(size%cb!=0);
@@ -2389,14 +2500,19 @@ static int scan_chain(struct fat_volume *v, struct fat_scan_state *s, uint32_t f
         if (!(length&127)) fs_service();
         if (!valid(v,c) || scan_owned(v,s,c,true)) return corrupt(v,"chain_owner",c);
         uint32_t n; int e=fat_get_cluster(v,c,&n); if (e) return e;
-        if (c>=s->begin && c<s->end) {
+        /* A directory intent must be followed in EVERY bitmap window,
+         * even when the active copy still says EOC outside this window. */
+        if (dir || (c>=s->begin && c<s->end)) {
             uint32_t other;
             if ((e=scan_pair(v,c,&n,&other))) return e;
             if (n!=other) {
                 /* The file length identifies EOF during this traversal;
                  * no second per-cluster bitmap is needed. Every other
                  * owned disagreement within the proven prefix gates writes. */
-                if (!dir && length+1==needed && eof_detach(v,c,n,other)) v->ro_reasons|=FAT_RO_DIRTY;
+                uint32_t next; int intent=dir ? dir_growth_intent(v,first,c,n,other,&next) : 0;
+                if (intent<0) return intent;
+                if (intent) { n=next;v->ro_reasons|=FAT_RO_DIRTY; }
+                else if (!dir && length+1==needed && eof_detach(v,c,n,other)) v->ro_reasons|=FAT_RO_DIRTY;
                 else { v->ro_reasons|=FAT_RO_COPIES;fat_revoke_write(v,"fat_copies",c); }
             }
         }
@@ -2532,6 +2648,7 @@ static int scan_tree(struct fat_volume *v, struct fat_scan_state *s, bool repair
     unsigned depth=1; int e;
     stack[0].dir=v->type==32 ? v->root : 0;stack[0].cursor=0;
     if (!repair && v->type==32 && (e=scan_chain(v,s,v->root,0,true,false))) return e;
+    if (repair && (e=repair_directory_growth(v,stack[0].dir))) return e;
     while (depth) {
         fs_service();
         struct fat_entry file;
@@ -2545,6 +2662,7 @@ static int scan_tree(struct fat_volume *v, struct fat_scan_state *s, bool repair
         if (!repair && (e=scan_chain(v,s,file.first,file.size,(file.attr&FAT_ATTR_DIR)!=0,boot_log(v,dir,&file)))) return e;
         if (file.attr&FAT_ATTR_DIR) {
             if (depth==SCAN_DEPTH) return corrupt(v,"directory_depth_limit",file.first);
+            if (repair && (e=repair_directory_growth(v,file.first))) return e;
             stack[depth].dir=file.first;stack[depth++].cursor=0;
         } else if (repair) {
             if ((e=repair_file_tail(v,dir,&file))) return e;
