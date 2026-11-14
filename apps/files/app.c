@@ -2011,7 +2011,9 @@ static void scan_poll(struct files_app *a)
         memcpy(a->tree, b->tree, FILES_TREE * sizeof(*a->tree)); a->tree_count = b->tree_count;
         memcpy(a->expanded,b->expanded,sizeof(a->expanded)); a->expanded_count=b->expanded_count;
         memcpy(a->leaf, b->leaf, sizeof(a->leaf)); a->leaf_count = b->leaf_count;
-        places_build(a); files_layout(a);
+        /* files_update rebuilds row labels before layout measures them.
+         * The old rows may still name the model entries freed above. */
+        places_build(a);
     }
     a->tree_dirty = tree_changed; a->select_created = 0;
     files_update(a);

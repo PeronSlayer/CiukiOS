@@ -866,8 +866,11 @@ static void file_drag_tests(void)
     struct du_rect saved_box=LIST()->box;
     for (unsigned v=0;v<3;v++) {
         enum du_view modes[]={DU_ICONS,DU_LIST,DU_DETAILS};
-        LIST()->view=modes[v]; LIST()->box.w=220; LIST()->box.h=150;
+        LIST()->view=modes[v];
         LIST()->scroll=LIST()->hscroll=0; files_update(&app);
+        /* Row updates lay out the window. Apply the deliberately small
+         * viewport afterwards so every mode still exercises edge scrolling. */
+        LIST()->box.w=220; LIST()->box.h=150;
         save_drag("/mnt/e/Other.txt",'F'); body=du_list_body(LIST());
         int ex=modes[v]==DU_LIST ? body.x+body.w-2 : body.x+body.w/2;
         int ey=modes[v]==DU_LIST ? body.y+body.h/2 : body.y+body.h-2;
