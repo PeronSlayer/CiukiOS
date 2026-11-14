@@ -595,6 +595,8 @@ static void idle_policy_test(void)
  * ends (<=10 ms) and is shown by the next frame slot: the small-damage cap
  * never applies to a desktop with recent input. The stall observer counts a
  * hardware-cursor-only frame (no row written) as a frame. */
+static uint64_t idle_watchdog_ns;
+static uint64_t idle_watchdog_clock(void) { return idle_watchdog_ns; }
 static void idle_wake_test(void)
 {
     struct desktop *d=calloc(1,sizeof(*d)); assert(d);
@@ -639,10 +641,15 @@ static void idle_wake_test(void)
      * pending input and renews the frame stamp; no record follows. */
     memset(&desktop_watchdog,0,sizeof(desktop_watchdog));
     memset(&d->damage,0,sizeof(d->damage)); d->cursor_dirty=0;
-    uint32_t base=(uint32_t)(monotonic()/1000000ull);
-    __atomic_store_n(&desktop_watchdog.frame_ms,base-600,__ATOMIC_RELEASE);
+    uint32_t base=10000;
+    desktop_watchdog.desktop=d; d->time_ns=idle_watchdog_clock;
+    /* fx-idlewatch: publish input before aging its debt. The first input
+     * after idle starts a fresh budget, regardless of the last frame age. */
+    idle_watchdog_ns=(uint64_t)(base-600)*1000000ull;
+    desktop_input_pending();
+    idle_watchdog_ns=(uint64_t)base*1000000ull;
     __atomic_store_n(&desktop_watchdog.loop_ms,base,__ATOMIC_RELEASE);
-    desktop_input_pending(); desktop_stage(STALL_IDLE);
+    desktop_stage(STALL_IDLE);
     char line[512];
     assert(desktop_stall_record(base,line,sizeof(line))>0 && strstr(line,"stage=idle")); /* a stale stamp reports */
     d->now_ns=(uint64_t)base*1000000ull; errno=0; desktop_watchdog_frame(d,d->presents,0);
