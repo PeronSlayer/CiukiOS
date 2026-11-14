@@ -2737,7 +2737,11 @@ int savage3d_mesa_present(struct savage3d_device *d,const struct mesa_drm_config
     leave(d); return e;
 }
 
-static int mesa_guards(struct savage3d_device *d,const struct mesa_drm_config *c,bool initialize,bool yield)
+/* fx-q3mesa2: `step` is 4 for the complete pages (open, close) and 256 for
+ * the per-frame sample, the same 16 words per page as guards_sample: an
+ * engine overrun of a span is still caught on the frame it happens without
+ * 8192 uncached reads before every presentation. */
+static int mesa_guards(struct savage3d_device *d,const struct mesa_drm_config *c,bool initialize,bool yield,unsigned step)
 {
     uint32_t base[4]={c->front,c->back,c->depth,c->texture};
     uint32_t count[4]={c->color_pitch*((c->height+15)&~15u),c->color_pitch*((c->height+15)&~15u),
@@ -2746,7 +2750,7 @@ static int mesa_guards(struct savage3d_device *d,const struct mesa_drm_config *c
     for(unsigned plane=0;plane<4 && !e;plane++) for(unsigned side=0;side<2 && !e;side++) {
         uint32_t at=side ? base[plane]+((count[plane]+4095u)&~4095u) : base[plane]-4096u;
         if(at<d->heap.first || (uint64_t)at+4096>(uint64_t)d->heap.first+d->heap.bytes) { e=-EINVAL; break; }
-        for(unsigned i=0;i<4096;i+=4) {
+        for(unsigned i=0;i<4096;i+=step) {
             if(initialize) memory_write(d,false,at+i,0xa55ac33cu,4);
             else if(memory_read(d,false,at+i,4)!=0xa55ac33cu) {
                 d->guard_offset=at+i; quarantine(d); e=-EIO; break;
@@ -2760,8 +2764,24 @@ int savage3d_mesa_guards(struct savage3d_device *d,const struct mesa_drm_config 
 {
     if(!d || !qualified(d,d->generation)) return -ENODEV;
     int e=enter(d); if(e) return e;
-    e=mesa_guards(d,c,initialize,true);
+    e=mesa_guards(d,c,initialize,true,4);
     leave(d);return e;
+}
+int savage3d_mesa_guards_sample(struct savage3d_device *d,const struct mesa_drm_config *c)
+{
+    if(!d || !qualified(d,d->generation)) return -ENODEV;
+    int e=enter(d); if(e) return e;
+    e=mesa_guards(d,c,false,false,256);
+    leave(d);return e;
+}
+/* fx-q3mesa2 diagnostics: one colour pixel of the private front or back
+ * buffer through the tiled alias (the transfer path), engine idle. */
+int savage3d_mesa_pixel(struct savage3d_device *d,const struct mesa_drm_config *c,unsigned region,uint32_t *value)
+{
+    unsigned bpp=c->color_bits/8;
+    uint32_t at=((c->height/2)*c->width+c->width/2)*bpp;
+    *value=0;
+    return savage3d_mesa_transfer(d,c,region,at,value,bpp,false);
 }
 int savage3d_mesa_retire(struct savage3d_device *d,const struct mesa_drm_config *c)
 {
@@ -2771,5 +2791,5 @@ int savage3d_mesa_retire(struct savage3d_device *d,const struct mesa_drm_config 
      * never enter/yield the drawing domain or submit another command. */
     if(!d || !c || !d->engine || d->locked || d->lost || d->dirty || !d->engine->active ||
         !d->engine->cpu_safe || d->engine->event_pending || d->engine->quarantined) return -EIO;
-    return mesa_guards(d,c,false,false);
+    return mesa_guards(d,c,false,false,4);
 }

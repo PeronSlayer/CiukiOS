@@ -55,6 +55,7 @@ every non-generated changed hunk in the vendored tree.
 | `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:279`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:310`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:434`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:651`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:1067`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:1831` | Unsigned bit-31 dirty/alpha shifts, exact texture-format callback return type and a dirty-object upload notification after original texture tiling. |
 | `third_party/mesa-7.11.2/src/mesa/main/colormac.h:175`, `third_party/mesa-7.11.2/src/mesa/main/colormac.h:178` | Unsigned alpha shifts in packed colors (UBSan). |
 | `third_party/mesa-7.11.2/src/mesa/main/compiler.h:63` | Clang/MSVC target uses the CRT fixed-width typedefs rather than conflicting handwritten ones. |
+| `third_party/mesa-7.11.2/src/mapi/glapi/glapi_getproc.c:63` | fx-q3mesa2: `get_static_proc` accepts the unmangled `gl` names that Mesa's own remap table (`main/remap.c`, `remap_helper.h`) passes. The static build defines `USE_MGL_NAMESPACE` with `IN_DRI_DRIVER`; upstream compared `n + 1` only, so all 521 remap entries failed (`Mesa warning: failed to remap index 0..520`) and every non-ABI entry point (`glLockArraysEXT`, `glUnlockArraysEXT`, point parameters, compressed textures, buffer objects, `glBlendFuncSeparate`, ...) was a silent no-op although its extension was advertised. |
 | `third_party/mesa-7.11.2/src/mesa/main/querymatrix.c:39`, `third_party/mesa-7.11.2/src/mesa/main/querymatrix.c:73` | Use Ciuki/newlib fpclassify and avoid the legacy MSVC-only classification branch under Clang. |
 | `third_party/mesa-7.11.2/src/mesa/vbo/vbo_exec_draw.c:248` | Unsigned bit-31 vertex-attribute mask (UBSan). |
 
@@ -194,3 +195,77 @@ hashes and the lead's canonical-image/acceptance/T23 validation requirements.
   `savageDestroyContext` (savage_xmesa.c) never calls `driDestroyOptionCache`; LeakSanitizer
   reported 40 bytes per context outside the implementer's sandbox. `savage_loader_destroy`
   now releases that cache before `DestroyContext`.
+
+## fx-q3mesa2 (2026-11-14): Quake III on the trial hardware, image 943cc342
+
+Hardware report: frames visible after fx-q3swap; menu 15-20 fps, in-game very
+slow, full-screen backgrounds (level-shot of the loading screen, menu
+background) not drawn. Sources read: Mesa 7.11.2 `savageioctl.c`
+(`savageFlushCmdBufLocked`, `savageSwapBuffers`, `FLUSH_BATCH`), `savagetex.c`
+(`savageUploadTexImages` 1040-1050, `savageTimestampTextures` 1733-1748),
+`savage_xmesa.c` (`savageGetLock` 824-890, fast-path version check 498),
+`savagestate.c` (`savageDDScissor`), Linux v6.1 `savage_state.c`
+(`savage_emit_clip_rect_s4`, `savage_dispatch_state`), Quake III 1.32
+`tr_backend.c`/`tr_shade.c`/`tr_image.c`/`tr_sky.c` for the call sequences of
+the host scenes.
+
+Findings (host reproduction through the production WGL front end,
+`tests/host/mesa_wgl_test.c` `q3_2d` and `q3_world`):
+
+| Finding | Evidence | Change |
+| --- | --- | --- |
+| One command buffer **and** one event per texture change | With Savage DRM 2.4 reported, `savageTimestampTextures` runs `FLUSH_BATCH` + `savageEmitEvent` whenever the bound texture changes: 78 Quake 2D draws produced 81 kernel submissions; each submission is a save/power-on/fenced stream/restore transaction of the PIO owner. | The loader reports Savage DRM 2.2.0 (`sdk/mesa/drivers/savage/savage.c`): Mesa's own pre-2.3 path, no texture-heap event aging, uploads flush and wait idle (`savagetex.c:1045-1049`), ELTS and the fast path stay. Same scene: 13 submissions for three frames; in-game scene 4 per steady frame. |
+| Register deltas across submissions | Mesa emits only changed registers; the kernel hands the engine back to 2D after every submission (shared registers restored, MM48C24 back to the firmware value) and presents with a 2D blit. The qualified render3d path always wrote the whole S4 block per job. `ctxOwner=0` in the loader was meant to force a re-emission but was never read: the lock was never contended, so `savageGetLock` never ran. | The loader leaves the lock word not owned after each command; unchanged `LOCK_HARDWARE` takes `savageGetLock`, sets `lostContext` and the next command buffer starts with the complete register block (`9617001e` + `96030037`), as on Linux after another DRM client. `mesa_drm.c` invalidates the Linux DRAWCTRL0/1 cache per command buffer so the scissor pair is written again too. The mock counts draws that rely on an earlier submission's registers (`delta_draws`): zero. |
+| Remap table dead in the mangled static build | see the `glapi_getproc.c` row above | upstream one-line change |
+| 10240 uncached VRAM reads per presentation | `mesa_present` checked all eight guard pages completely before every frame, `scanout` two more | per frame the sampled check of `guards_sample` (16 words per page); complete pages at open and close |
+
+The undrawn full-screen elements were not reproduced on the host: with the
+image's code every Quake 2D draw (level-shot RGB 256/512, detail, font, HUD)
+reaches the mock with a populated texture and the expected state. What the
+host shows is that those draws reached the chip as register deltas after a
+3D power cycle, which no qualified sequence on this chip ever did; the
+complete-state change removes that difference. The kernel records below
+decide it on the next hardware run.
+
+Fallback census, upstream `SAVAGE_FALLBACK_*` bits and Quake III:
+
+| Bit | Upstream trigger | Quake III |
+| --- | --- | --- |
+| 0x001 TEXTURE | 3D/cube texture or texture border on a unit; Savage3D only: `GL_BLEND` env, different S/T wrap | never: 2D textures without border; SuperSavage uses the `_s4` paths |
+| 0x002 DRAW_BUFFER | `GL_FRONT_AND_BACK`, `GL_NONE`, more than one colour buffer | `GL_BACK` (default `r_drawBuffer`) |
+| 0x004 READ_BUFFER | unused by 7.11.2 | - |
+| 0x008 COLORMASK | some but not all channels masked | all or none |
+| 0x010 SPECULAR | unused by 7.11.2 | - |
+| 0x020 LOGICOP | colour logic op other than COPY | not used |
+| 0x040 STENCIL | stencil enabled without hardware stencil (16-bit depth) | D24S8 visual: hardware stencil; stencil test off unless `cg_shadows 2` |
+| 0x080 RENDERMODE | `GL_SELECT`/`GL_FEEDBACK` | not used |
+| 0x100 BLEND_EQ | blend equation other than ADD | not used |
+| 0x200 NORAST | driconf `no_rast` | default false |
+| 0x400 PROJ_TEXTURE | 4-component texture coordinates on unit 1, or on unit 0 with unit 1 enabled | 2-component arrays only |
+
+No driver option has to change for Quake III: defaults (`texture_depth`
+follows the 32-bit screen, `float_depth` false, `enable_fastpath` true) plus
+the loader's existing `enable_vdma=0`, `texture_heaps=1`. Maximum texture
+size is 512 (`GL_MAX_TEXTURE_SIZE`); Quake resamples larger images itself.
+The host gate (`q3_world`) asserts, for sky (depth range 1..1, strips),
+multitexture lightmaps with MODULATE/ADD/DECAL/REPLACE, eleven blend pairs,
+three alpha tests, depth EQUAL passes, polygon offset marks, fog and dlight
+passes, RGB5/RGBA4 textures, portal clip plane, weapon depth range, HUD and
+console: fallback mask 0, zero software spans, zero rejected submissions,
+at most 8 submissions per steady frame.
+
+Host build: `sdk/mesa/build.py` adds `-fno-sanitize=shift,pointer-overflow`
+to the sanitized tier only; unchanged upstream `vbo_exec_array.c:462`
+(`1 << 31`) and `t_draw.c:361` (`ADD_POINTERS` on a null buffer base) are
+reached by every `glDrawElements` with client arrays, a path the earlier
+fixtures (immediate mode only) never entered.
+
+Kernel log records added (all rate-limited): `[3d] mesa open ...`;
+`[3d] mesa frame=N front= back= screen= submissions= words= draws= rejected=
+control_errors= error=` on frames 1, 2, 60, every 600th and on a failed
+presentation; `[3d] mesa control_error count= command= flags= bytes= error=`
+for the first refused control and every 1024th; `[3d] mesa close frames=
+submissions= words= draws= rejected= ... scanouts=`. opengl32 writes
+`[gl] mesa frame= submissions= draws= software_spans= command_bytes=
+vertex_bytes= upload_bytes= fallback=` for frames 1, 60 and every 600th
+without `CIUKI_GL_CENSUS` (figures of that one frame).

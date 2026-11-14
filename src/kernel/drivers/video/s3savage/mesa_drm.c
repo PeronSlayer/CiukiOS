@@ -248,6 +248,12 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
         if(!m->initialized || bytes!=sizeof(drm_savage_cmdbuf_t)) { e=-EINVAL; break; }
         drm_savage_cmdbuf_t b=*(const drm_savage_cmdbuf_t *)data;
         e=preflight(m,&b,&draws);
+        /* fx-q3mesa2: the owner returned the engine to 2D (and the 3D clock
+         * to its firmware value) after the previous submission. Linux keeps
+         * DRAWCTRL0/1 cached across ioctls because nothing else programs
+         * them; here the cache describes hardware this client no longer
+         * owned, so the unchanged emitter writes both registers again. */
+        m->upstream.state.s4.drawctrl0=m->upstream.state.s4.drawctrl1=UINT32_MAX;
         if(!e) e=savage_bci_cmdbuf(&device,&b,&file);
         break;
     }

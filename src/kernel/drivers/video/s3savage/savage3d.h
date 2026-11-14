@@ -24,6 +24,8 @@ int savage3d_plan_vram(uint32_t, const struct render3d_extent *, unsigned,
 struct savage3d_device;
 struct mesa_drm_config;
 int savage3d_mesa_guards(struct savage3d_device *,const struct mesa_drm_config *,bool);
+int savage3d_mesa_guards_sample(struct savage3d_device *,const struct mesa_drm_config *);
+int savage3d_mesa_pixel(struct savage3d_device *,const struct mesa_drm_config *,unsigned,uint32_t *);
 int savage3d_mesa_retire(struct savage3d_device *,const struct mesa_drm_config *);
 int savage3d_mesa_submit(struct savage3d_device *,const struct mesa_drm_config *,const uint32_t *,unsigned);
 int savage3d_mesa_transfer(struct savage3d_device *,const struct mesa_drm_config *,unsigned,uint32_t,void *,uint32_t,bool);

@@ -128,10 +128,15 @@ int gl_mesa_present(struct gl_context *c,int front) {
     c->hardware_draws+=now.draws-m->previous.draws;
     c->software_draws+=now.software_spans-m->previous.software_spans;
     m->frames++;
-    if(c->census && (m->frames==1 || m->frames%60==0)) {
+    /* fx-q3mesa2: the owner's hardware runs need the software-fallback and
+     * batching figures without setting CIUKI_GL_CENSUS: frames 1 and 60 and
+     * every 600th go to the kernel log by default (one bounded line; the
+     * figures are for that one frame). The census keeps its 60-frame rate. */
+    if(m->frames==1 || m->frames==60 || m->frames%600==0 || (c->census && m->frames%60==0)) {
         char line[256]; unsigned at=0;
-        text(line,&at,"MESA_FRAME");
+        text(line,&at,c->census?"MESA_FRAME":"[gl] mesa");
         number(line,&at," frame=",m->frames);
+        number(line,&at," submissions=",now.submissions-m->previous.submissions);
         number(line,&at," draws=",now.draws-m->previous.draws);
         number(line,&at," software_spans=",now.software_spans-m->previous.software_spans);
         number(line,&at," command_bytes=",now.command_bytes-m->previous.command_bytes);

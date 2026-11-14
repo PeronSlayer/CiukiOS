@@ -58,7 +58,18 @@ static int savage_command(void *ctx,unsigned command,void *data,size_t size) {
             }
         }
     }
+    /* fx-q3mesa2: every kernel submission ends by giving the engine back
+     * to the 2D owner (shared registers restored, 3D clock back to the
+     * firmware value) and PRESENT blits with the 2D engine. For Mesa that is
+     * exactly another DRM client holding the hardware lock in between:
+     * leave the lock word not owned by this context, so the unchanged
+     * LOCK_HARDWARE takes its contended path (savageGetLock), finds
+     * ctxOwner != me and re-emits the complete register state at the start
+     * of the next command buffer (savageFlushCmdBufLocked lostContext),
+     * as on Linux after the X server used the chip. ctxOwner alone was
+     * never read: the lock was never contended. */
     c->area->driver.ctxOwner=0;
+    c->area->common.lock.lock=0;
     return e;
 }
 static struct savage_loader_context *savage_loader_create(const struct cm_display *d,struct savage_loader_context *share) {
@@ -86,9 +97,17 @@ static struct savage_loader_context *savage_loader_create(const struct cm_displa
     c->screen.DriverAPI=driDriverAPI;
     c->screen.ddx_version=(__DRIversion){2,0,0};
     c->screen.dri_version=(__DRIversion){4,0,0};
-    c->screen.drm_version=(__DRIversion){2,4,1};
+    /* fx-q3mesa2: the PIO DRM completes every accepted submission before
+     * it returns, so Mesa's 32-bit event texture-heap aging (Savage DRM
+     * 2.3+: savageTimestampTextures emits an event and flushes the command
+     * buffer on every texture change, two kernel round trips per Quake III
+     * surface) has nothing to wait for. Report Savage DRM 2.2: ELTS and the
+     * fast path stay (savage_xmesa.c:498 needs minor >= 2), texture uploads
+     * take Mesa's own flush + wait-idle path (savagetex.c:1045), and draws
+     * batch until the command buffer fills, a scissor change or the swap. */
+    c->screen.drm_version=(__DRIversion){2,2,0};
     c->platform=(struct cm_dri_device){.display=&c->display,.private=c,.command=savage_command,
-        .lock=&c->area->common.lock.lock,.major=2,.minor=4,.patch=1};
+        .lock=&c->area->common.lock.lock,.major=2,.minor=2,.patch=0};
     c->screen.fd=cm_dri_open(&c->platform);
     if(c->screen.fd<0) goto fail;
     c->screen.pSAREA=&c->area->common;
