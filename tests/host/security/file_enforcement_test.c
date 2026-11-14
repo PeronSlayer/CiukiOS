@@ -248,12 +248,22 @@ static void test_profiles_native(void)
         CHECK(sys_rename(a,ALICE_HOME "/private.txt","/Documents/stolen.txt")==-EACCES);
         CHECK(sys_info_set(a,ALICE_HOME "/private.txt",CIUKI_FILE_INFO_ATTRIBUTES,0)==-EACCES);
         CHECK(proc_get_file_ops()->open(a->p->cwd,ALICE_HOME "/app.elf",&(struct ciuki_file){0})==-EACCES);
+        CHECK(file_stream_open_as(a->p->cwd,a->p->subject,ALICE_HOME "/private.txt",&(struct ciuki_file){0})==-EACCES);
+        CHECK(file_stream_open_as(a->p->cwd,a->p->subject,alias,&(struct ciuki_file){0})==-EACCES);
     }
     CHECK(sys_open(&bob,dotdot,O_RDONLY)==-EACCES); /* not collapsed before traversal */
     spy_end("profile denial");
     CHECK(!kernel_exists("C:/Documents/stolen.txt") && kernel_size("C:" ALICE_HOME "/private.txt")==18);
     struct ciuki_file image={0}; as(&alice);
     CHECK(!proc_get_file_ops()->open(alice.p->cwd,ALICE_HOME "/app.elf",&image)); image.close(image.cookie);
+    CHECK(!file_stream_open_as(alice.p->cwd,alice.p->subject,ALICE_HOME "/private.txt",&image));
+    char stream_bytes[4];
+    CHECK(!image.read(image.cookie,0,stream_bytes,sizeof(stream_bytes)));
+    alice.p->subject->live=false;
+    CHECK(image.read(image.cookie,0,stream_bytes,sizeof(stream_bytes))==-EACCES);
+    alice.p->subject->live=true;
+    as(&bob); CHECK(image.read(image.cookie,0,stream_bytes,sizeof(stream_bytes))==-EACCES);
+    image.close(image.cookie);
     struct process *child; CHECK(!proc_prepare(bob.p,&child)); CHECK(child->cwd==space->root);
     CHECK(security_exec_open(child,ALICE_HOME "/app.elf",&image)==-EACCES);
     CHECK(!security_exec_open(child,"/Program Files/tool.exe",&image)); image.close(image.cookie);

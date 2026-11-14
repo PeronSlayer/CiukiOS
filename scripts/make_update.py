@@ -22,7 +22,11 @@
       kernel's own space check: the code (kernel, programs, services) stays
       in the first package, data trees (DEFERRABLE) move to later ones;
       each part gets <out>-<k>of<n>.cup and <out>-<k>of<n>.state.json (the
-      next part's --base). --defer splits by hand as before.
+      next part's --base). --max-part-bytes also splits by complete package
+      size (default: installed agent's limit; 32 MiB through img48 or when
+      base bytes are unknown). A package-stream=u32 agent accepts containers
+      up to 4,294,967,295 bytes subject to volume space and manifest limits.
+      --defer keeps selected base data as before.
   make_update.py inspect <package.cup> [--pub config/update-public-key.pem] [--base-image ciukios.img]
       Print the manifest and verify the signature and every payload hash
       (with --base-image, also every patch's result).
@@ -79,6 +83,11 @@ DELTA_THRESHOLD = 0.5             # a patch only when its delta is below this fr
 DELTA_OP_MAX = 0x7FFFFFFF
 DELTA_OPS_MAX = 1 << 22           # UPDATE_DELTA_OPS_MAX
 CAPABILITY = b"patch=cdl1"        # UPDATE_CAPABILITIES in the kernel image
+STREAM_CAPABILITY = b"package-stream=u32"
+OLD_AGENT_MAX = 32 << 20         # whole container, agents through img48
+PACKAGE_MAX = (1 << 32) - 1      # update_source.bytes and FAT file length
+MANIFEST_MAX = 256 << 10
+FILES_MAX = 4096
 # The kernel's space model (fs/update.c plan_space, update_in_place).
 INPLACE_MIN_BYTES = 8 << 20
 LOADER_FILES = ("/system/vmm.elf", "/system/dos/kernel.sys")
@@ -450,6 +459,29 @@ def kernel_reads_patches(old_files, sources: Sources) -> bool | None:
     return None
 
 
+def installed_package_limit(old_files, sources: Sources) -> int:
+    """Unknown base bytes must remain deployable to agents through img48."""
+    for path, (digest, size) in old_files.items():
+        if path.casefold() == "/system/vmm.elf":
+            data = sources.find(path, digest, size)
+            if data is not None and STREAM_CAPABILITY in data:
+                return PACKAGE_MAX
+    print("make_update: installed agent has no verified package-stream=u32 capability; "
+          "agents up to img48 accept at most 32 MiB (33554432 bytes), splitting to that limit", file=sys.stderr)
+    return OLD_AGENT_MAX
+
+
+def package_extent(entries, payload_of) -> tuple[int, int]:
+    """Conservative complete-container size: longest label/header, 80-byte signature."""
+    manifest = len(manifest_text("x" * 47, "0" * 64, "0" * 64, "0" * 64, entries))
+    return HEADER.size + manifest + 80 + sum(payload_of(e) for e in entries), manifest
+
+
+def package_fits(entries, payload_of, limit: int) -> bool:
+    package, manifest = package_extent(entries, payload_of)
+    return package <= limit and manifest <= MANIFEST_MAX and len(entries) <= FILES_MAX
+
+
 def package_version(version: str, part: int = 1, total: int = 1) -> str:
     """Bounded display label; full provenance stays in state and BUILD.TXT."""
     suffix = f"~{part}/{total}" if part < total else ""
@@ -477,8 +509,12 @@ def manifest_text(version: str, base_image: str, base_identity: str, target_iden
              f"base_identity={base_identity}", f"target_identity={target_identity}"]
     for e in entries:
         action, size, digest, path = e[:4]
+        if not 0 <= size <= PACKAGE_MAX:
+            raise SystemExit(f"make_update: file size outside the manifest's u32 format: {path}")
         if action == "patch":
             base_size, base_digest, delta = e[4], e[5], e[6]
+            if not 0 <= base_size <= PACKAGE_MAX or len(delta) > PACKAGE_MAX:
+                raise SystemExit(f"make_update: patch size outside the manifest's u32 format: {path}")
             lines.append(f"file patch {size} {digest} {base_size} {base_digest} {len(delta)} {sha256_bytes(delta)} {path}")
         else:
             lines.append(f"file {action} {size} {digest if action != 'remove' else '-'} {path}")
@@ -621,15 +657,17 @@ def space_model(entries, before, package_bytes: int, rollback_bytes: int, cluste
 
 
 def write_package(builder: Builder, entries, out: Path, key: Path, pub: Path, version: str, base_image: str,
-                  base_identity: str, target_identity: str) -> Path:
+                  base_identity: str, target_identity: str, max_part_bytes: int = PACKAGE_MAX) -> Path:
     text = manifest_text(version, base_image, base_identity, target_identity, entries).encode("ascii")
-    if len(text) > 256 * 1024 or len(entries) > 4096:
+    if len(text) > MANIFEST_MAX or len(entries) > FILES_MAX:
         raise SystemExit("make_update: the manifest exceeds the kernel's limits (256 KiB, 4096 files); use --budget or --defer")
     signature = sign(text, key)
     if not verify(text, signature, pub):
         raise SystemExit("make_update: the signature does not verify with config/update-public-key.pem (key pair mismatch)")
-    out.parent.mkdir(parents=True, exist_ok=True)
     payload_bytes = sum(builder.payload_of(e) for e in entries)
+    if HEADER.size + len(text) + len(signature) + payload_bytes > max_part_bytes:
+        raise SystemExit(f"make_update: package exceeds --max-part-bytes ({max_part_bytes})")
+    out.parent.mkdir(parents=True, exist_ok=True)
     temp = out.with_suffix(".cup.part")
     with temp.open("wb") as stream:
         stream.write(HEADER.pack(MAGIC, len(text), len(signature), payload_bytes))
@@ -658,7 +696,7 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
                    defer: tuple[str, ...] = (), state_out: Path | None = None, base_image_file: Path | None = None,
                    delta: str = "auto", delta_threshold: float = DELTA_THRESHOLD, budget: int | None = None,
                    rollback_bytes: int = 0, cluster: int = 4096,
-                   with_private_payloads: bool = False) -> list[tuple[Path, Path | None]]:
+                   with_private_payloads: bool = False, max_part_bytes: int | None = None) -> list[tuple[Path, Path | None]]:
     manifest_path = image.parent / "build-manifest.json"
     manifest = json.loads(manifest_path.read_text())
     # The file set and cup=1/2 path roots stay unchanged. Prior private
@@ -699,6 +737,12 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
     sources = Sources(images)
     for data in overrides.values():
         sources.add(data)
+    installed_limit = installed_package_limit(old_files, sources)
+    if max_part_bytes is not None and not HEADER.size < max_part_bytes <= PACKAGE_MAX:
+        raise SystemExit(f"make_update: --max-part-bytes must be between {HEADER.size + 1} and {PACKAGE_MAX}")
+    if max_part_bytes is not None and max_part_bytes > installed_limit:
+        print(f"make_update: --max-part-bytes capped at installed agent limit {installed_limit}", file=sys.stderr)
+    part_limit = min(installed_limit, max_part_bytes if max_part_bytes is not None else installed_limit)
     if delta not in ("auto", "always", "never"):
         raise SystemExit("make_update: --delta is auto, always or never")
     use_deltas = delta == "always"
@@ -712,15 +756,17 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
     builder = Builder(image, sources, use_deltas, delta_threshold, overrides)
     marker = "-private" if private or (with_private_payloads and prior_private) else ""      # a package with private payloads says so in its name
     stem = out or image.parent / "update" / f"{version.replace(' ', '_')}-{target_identity[:8]}{marker}.cup"
-    if budget is None:
-        entries = builder.with_patches(diff_entries(old_files, new_files), old_files)
-        package = write_package(builder, entries, stem, key, pub, package_version(version), base_image, base_identity, target_identity)
+    entries = builder.with_patches(diff_entries(old_files, new_files), old_files)
+    if budget is None and package_fits(entries, builder.payload_of, part_limit):
+        package = write_package(builder, entries, stem, key, pub, package_version(version), base_image, base_identity, target_identity,
+                                part_limit)
         if state_out:
             # The installed file set after this package: the --base of the next
             # package of a split update (--defer).
             save_state(state_out, base_image, new_files)
         return [(package, state_out)]
-    parts = plan_split(image, builder, old_files, new_files, budget, rollback_bytes, cluster, private)
+    print(f"make_update: planning parts with maximum {part_limit} bytes each", file=sys.stderr)
+    parts = plan_split(image, builder, old_files, new_files, budget, rollback_bytes, cluster, private, part_limit)
     labels = [package_version(version, k, len(parts)) for k in range(1, len(parts) + 1)]
     results = []
     state, identity = old_files, base_identity
@@ -728,26 +774,26 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
         name = stem if len(parts) == 1 else stem.with_name(f"{stem.stem}-{k}of{len(parts)}.cup")
         target = identity_of(files)
         label = labels[k - 1]
-        package = write_package(builder, entries, name, key, pub, label, base_image, identity, target)
-        state_path = state_out if (len(parts) == 1 and state_out) else name.with_suffix(".state.json")
+        package = write_package(builder, entries, name, key, pub, label, base_image, identity, target, part_limit)
+        state_path = state_out if (k == len(parts) and state_out) else name.with_suffix(".state.json")
         save_state(state_path, base_image, files)
         results.append((package, state_path))
         state, identity = files, target
     return results
 
 
-def plan_split(image: Path, builder: Builder, old_files, new_files, budget: int, rollback_bytes: int, cluster: int,
-               exclude=frozenset()):
-    """Budget-driven split: [(file set after the part, its entries)], each
-    part passing the kernel's staging check (space_model) on the free space
-    the previous parts leave. The first part holds every change outside
+def plan_split(image: Path, builder: Builder, old_files, new_files, budget: int | None, rollback_bytes: int, cluster: int,
+               exclude=frozenset(), max_part_bytes: int = PACKAGE_MAX):
+    """Size-driven split: [(file set after the part, its entries)], each part
+    within container/manifest limits and, when budget is given, passing the
+    staging space check on the room previous parts leave. The first part holds every change outside
     DEFERRABLE (code and services move together, like the identity), then as
     many deferrable changes as fit; later parts take the rest in path order.
     Intermediate parts regenerate SFC.LST for their file set (defer_files);
     BUILD.TXT changes with the first part."""
     sfc_key = next(p for p in new_files if p.casefold() == "/system/sfc.lst")
     if sfc_list_text(new_files, exclude).encode("ascii") != mcopy_out(image, sfc_key):
-        raise SystemExit("make_update: --budget needs sfc_list_text to reproduce the image's SFC.LST")
+        raise SystemExit("make_update: automatic splitting needs sfc_list_text to reproduce the image's SFC.LST")
     changes = [e for e in diff_entries(old_files, new_files) if e[3].casefold() not in IDENTITY_LAST]
     core = [e for e in changes if not e[3].casefold().startswith(DEFERRABLE)]
     pool = [e for e in changes if e[3].casefold().startswith(DEFERRABLE)]
@@ -783,39 +829,49 @@ def plan_split(image: Path, builder: Builder, old_files, new_files, budget: int,
         files = files_after(state, chosen, first)
         entries = builder.with_patches(diff_entries(state, files), state)
         before = {p.casefold(): size for p, (_, size) in state.items()}
-        manifest = len(manifest_text("x" * 47, "0" * 64, "0" * 64, "0" * 64, entries))
-        package = HEADER.size + manifest + 80 + sum(builder.payload_of(e) for e in entries)
+        package, _ = package_extent(entries, builder.payload_of)
         need, copies, used = space_model(entries, before, package, rollback, cluster, builder.payload_of)
         return files, entries, need, copies, used
 
     parts = []
     chosen_all: list = []
     state, free, rollback = old_files, budget, rollback_bytes
+    def fits(result):
+        return (free is None or result[2] <= free) and package_fits(result[1], builder.payload_of, max_part_bytes)
+
+    def refusal(result, what):
+        if not package_fits(result[1], builder.payload_of, max_part_bytes):
+            size, manifest = package_extent(result[1], builder.payload_of)
+            return (f"make_update: {what} exceeds package/manifest limits: {size} bytes, maximum {max_part_bytes}; "
+                    f"manifest={manifest}/{MANIFEST_MAX}, files={len(result[1])}/{FILES_MAX}. "
+                    "Bootstrap a streaming agent (agents up to img48: 32 MiB) or supply a usable delta; "
+                    "individual files and the code group cannot be fragmented")
+        return f"make_update: {what} needs {result[2]} bytes free, the budget is {free}"
+
     first = True
     while first or len(chosen_all) < len(changes):
         chosen = list(core) if first else []
         result = attempt(state, chosen, first, rollback)
-        if result[2] > free:
-            if first:
-                raise SystemExit(f"make_update: the code part of the update needs {result[2]} bytes free, the budget is {free}")
+        if first and not fits(result):
+            raise SystemExit(refusal(result, "the code part of the update"))
         for e in (pool if first else [c for c in changes if c not in chosen_all]):
             if e in chosen:
                 continue
             trial = attempt(state, chosen + [e], first, rollback)
-            if trial[2] <= free:
+            if fits(trial):
                 chosen.append(e)
                 result = trial
         if not first and not chosen:
-            left = [c[3] for c in changes if c not in chosen_all]
-            raise SystemExit(f"make_update: {left[0]} does not fit the budget even alone ({free} bytes free)")
-        if first and result[2] > free:
-            raise SystemExit(f"make_update: the code part of the update needs {result[2]} bytes free, the budget is {free}")
+            left = [c for c in changes if c not in chosen_all]
+            alone = attempt(state, [left[0]], first, rollback)
+            raise SystemExit(refusal(alone, f"{left[0][3]} even alone"))
         chosen_all += chosen
         files, entries, need, copies, used = attempt(state, chosen, first, rollback)
         print(f"make_update: part {len(parts) + 1}: files={len(entries)} needs={need} free={free} rollback_set={copies}",
               file=sys.stderr)
         parts.append((files, entries))
-        free -= used
+        if free is not None:
+            free -= used
         state, rollback, first = files, copies, False
     return parts
 
@@ -947,6 +1003,8 @@ def main(argv=None):
                    help="CDL1 patches for replaced files: auto = when the installed kernel reads them")
     b.add_argument("--delta-threshold", type=float, default=DELTA_THRESHOLD, help="largest delta, as a fraction of the file")
     b.add_argument("--budget", type=int, help="free bytes on the system volume before the upload: split automatically to fit")
+    b.add_argument("--max-part-bytes", type=int, help="maximum complete package bytes; default: installed agent's limit "
+                   "(32 MiB through img48 or unknown base, u32 container with package-stream=u32)")
     b.add_argument("--rollback-bytes", type=int, default=0, help="bytes of the rollback set already on the machine (purged by the next apply)")
     b.add_argument("--cluster-bytes", type=int, default=4096, help="the system volume's cluster size")
     b.add_argument("--with-private-payloads", action="store_true",
@@ -968,7 +1026,8 @@ def main(argv=None):
                        tuple(args.defer), Path(args.state_out) if args.state_out else None,
                        base_image_file=Path(args.base_image) if args.base_image else None, delta=args.delta,
                        delta_threshold=args.delta_threshold, budget=args.budget, rollback_bytes=args.rollback_bytes,
-                       cluster=args.cluster_bytes, with_private_payloads=args.with_private_payloads)
+                       cluster=args.cluster_bytes, with_private_payloads=args.with_private_payloads,
+                       max_part_bytes=args.max_part_bytes)
     elif args.command == "inspect":
         return inspect(args)
     elif args.command == "serve":
