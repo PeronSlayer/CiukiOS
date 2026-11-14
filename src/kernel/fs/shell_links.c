@@ -5,7 +5,7 @@
 #include "vfs.h"
 #include <ciuki/sha256.h>
 #include <stddef.h>
-#include <string.h>
+#include <ciuki/kernel.h>   /* memcpy/memset/memcmp/strlen/strncmp: freestanding kernel, no <string.h> */
 
 #define ROOT "C:/System/Assets/shell-links/"
 #define STATE "C:/System/Settings/ShellLinks/"
@@ -14,6 +14,9 @@
 #define NAME_BYTES 741u
 #define LINK_BYTES 4096u
 #define TEXT_BYTES (LIMIT * (65u + NAME_BYTES))
+static char *sl_copy(char *d, const char *s) { size_t n = strlen(s); memcpy(d, s, n + 1); return d; }
+static const void *sl_mem(const void *v, int c, size_t n) { const unsigned char *p = v; for (size_t i = 0; i < n; i++) if (p[i] == (unsigned char)c) return p + i; return NULL; }
+static char *sl_find(const char *s, int c) { for (;; s++) { if (*s == (char)c) return (char *)s; if (!*s) return NULL; } }
 enum { INSTALLED = 1, BLOCKED, RETIRED, USER_OWNED, INSTALLING, REMOVING };
 struct item {
     char name[NAME_BYTES];
@@ -70,7 +73,7 @@ static bool valid_name(const char *s)
     if (!strncmp(s, "Desktop/", 8)) { start = 8; depth = 1; }
     else if (!strncmp(s, "Start Menu/Programs/", 20)) { start = 20; depth = 3; }
     else return false;
-    char full[FS_PATH_BYTES]; strcpy(full, "/Windows/"); append(full, s);
+    char full[FS_PATH_BYTES]; sl_copy(full, "/Windows/"); append(full, s);
     uint16_t units[FS_PATH_CHARS + 1]; unsigned length;
     if (path_to_ucs2(full, units, FS_PATH_CHARS, &length)) return false;
     const char *part = s + start;
@@ -132,7 +135,7 @@ static int load_state(struct work *w)
         bool valid = true; unsigned pending = 0;
         for (unsigned i = 0; i < s->count; i++) {
             struct item *a = &s->items[i];
-            if (!memchr(a->name, 0, NAME_BYTES) || !valid_name(a->name) || a->group > 1 ||
+            if (!sl_mem(a->name, 0, NAME_BYTES) || !valid_name(a->name) || a->group > 1 ||
                 a->status < INSTALLED || a->status > REMOVING) { valid = false; break; }
             if (a->status >= INSTALLING) pending++;
             for (unsigned j = 0; j < i; j++) if (path_equal(a->name, s->items[j].name)) valid = false;
@@ -154,7 +157,7 @@ static int save(struct work *w)
 }
 static int parents(struct work *w, const char *path)
 {
-    strcpy(w->temp, path);
+    sl_copy(w->temp, path);
     for (unsigned i = 3; w->temp[i]; i++) if (w->temp[i] == '/') {
         w->temp[i] = 0; int r = vfs_mkdir(w->t, w->temp, 0); w->temp[i] = '/';
         if (r && r != -FS_EEXIST) return r;
@@ -163,7 +166,7 @@ static int parents(struct work *w, const char *path)
 }
 static void target(struct work *w, const char *name)
 {
-    strcpy(w->path, "C:/Windows/"); append(w->path, name);
+    sl_copy(w->path, "C:/Windows/"); append(w->path, name);
 }
 /* Large or non-file user objects are conflicts, never errors to overwrite. */
 static int current(struct work *w, uint8_t h[32], bool *present)
@@ -178,7 +181,7 @@ static int current(struct work *w, uint8_t h[32], bool *present)
 static int object(struct work *w, const struct wanted *want, size_t *n)
 {
     char h[65]; hex(want->hash, h);
-    strcpy(w->path, ROOT); append(w->path, want->group ? "private/" : "public/");
+    sl_copy(w->path, ROOT); append(w->path, want->group ? "private/" : "public/");
     append(w->path, h); append(w->path, ".lnk");
     int r = read_file(w, w->path, w->bytes, sizeof(w->bytes), n);
     uint8_t digest[32]; if (r) return r;
@@ -191,15 +194,15 @@ static int catalogue(struct work *w, unsigned group)
     if (r == -FS_ENOENT) return 0; /* previous image may predate catalogues */
     if (r) return r;
     w->text[n] = 0;
-    if (memchr(w->text, 0, n)) return -FS_EINVAL;
+    if (sl_mem(w->text, 0, n)) return -FS_EINVAL;
     char *p = w->text;
     while (*p) {
-        char *end = strchr(p, '\n');
+        char *end = sl_find(p, '\n');
         if (!end || end - p < 67 || p[64] != ' ' || w->count == LIMIT) return -FS_EINVAL;
         *end = 0;
         if (!valid_name(p + 65)) return -FS_EINVAL;
         for (unsigned i = 0; i < w->count; i++) if (path_equal(p + 65, w->wanted[i].name)) return -FS_EINVAL;
-        struct wanted *a = &w->wanted[w->count++]; strcpy(a->name, p + 65); a->group = (uint8_t)group;
+        struct wanted *a = &w->wanted[w->count++]; sl_copy(a->name, p + 65); a->group = (uint8_t)group;
         if ((r = unhex(p, a->hash))) return r;
         size_t bytes; if ((r = object(w, a, &bytes))) return r;
         p = end + 1;
@@ -249,7 +252,7 @@ int shell_links_install(struct vfs_table *t)
         bool unseen = !a;
         if (!a) {
             if (w->state.count == LIMIT) { r = -FS_ENOSPC; break; }
-            a = &w->state.items[w->state.count++]; strcpy(a->name, want->name); a->group = want->group;
+            a = &w->state.items[w->state.count++]; sl_copy(a->name, want->name); a->group = want->group;
         }
         if (a->status == BLOCKED || a->status == USER_OWNED) continue;
         uint8_t h[32]; bool present; target(w, a->name);
