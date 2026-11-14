@@ -279,7 +279,7 @@ static void quarantine_and_check(void)
 }
 int main(void)
 {
-    CHECK(rage128_driver.render3d && rage128_driver.render3d->status==R3D_NOT_IMPLEMENTED);
+    CHECK(rage128_driver.render3d && rage128_driver.render3d->status==R3D_UNQUALIFIED);
     CHECK(rage128_driver.render3d->backend==r1283d_backend);
     CHECK(!rage128_driver.render3d->backend()->qualified(NULL,42));
     discovery(); lifecycle(); marker_failures(); setup_failures(); quarantine_and_check();

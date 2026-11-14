@@ -1,0 +1,206 @@
+/* SPDX-License-Identifier: MIT
+ * Kernel personality for the complete Linux PCI GART and CCE lifecycle.
+ * No PCI discovery, client addresses, Linux fd or user mappings. */
+#include "mesa_cce.h"
+#define CIUKI_R128_DRM_PORT 1
+#define CIUKI_R128_HW_PORT 1
+#define r128_mesa r128_cce
+#define r128_mesa_read r128_cce_mmio_read
+#define r128_mesa_write r128_cce_mmio_write
+#define r128_do_cce_idle r128_hw_do_cce_idle
+#define r128_do_cleanup_cce r128_hw_do_cleanup_cce
+#define r128_cce_init r128_hw_cce_init
+#define r128_cce_start r128_hw_cce_start
+#define r128_cce_stop r128_hw_cce_stop
+#define r128_cce_reset r128_hw_cce_reset
+#define r128_cce_idle r128_hw_cce_idle
+#define r128_engine_reset r128_hw_engine_reset
+#define r128_fullscreen r128_hw_fullscreen
+#define r128_freelist_reset r128_hw_freelist_reset
+#define drm_ati_pcigart_init r128_hw_ati_pcigart_init
+#define drm_ati_pcigart_cleanup r128_hw_ati_pcigart_cleanup
+#include "mesa_drm_port.h"
+#include "../../../../../third_party/linux-dri1-drm/r128/r128_drv.h"
+struct page { uint32_t phys; };
+struct drm_sg_mem { void *virtual;unsigned long pages;struct page **pagelist;dma_addr_t *busaddr; };
+struct dma_device { struct r128_cce *owner; };
+struct pci_dev { struct dma_device dev; };
+struct drm_dma_handle { uint32_t size,busaddr;void *vaddr; };
+typedef struct drm_dma_handle drm_dma_handle_t;
+struct r128_cce {
+    struct r128_cce_host host;
+    struct firmware firmware;
+    struct drm_device device;
+    struct pci_dev pci;
+    struct drm_sg_mem sg;
+    struct page pages[R128_CCE_DMA_BYTES/4096];
+    struct page *pagelist[R128_CCE_DMA_BYTES/4096];
+    dma_addr_t busaddr[R128_CCE_DMA_BYTES/4096];
+    drm_local_map_t maps[4];
+    drm_r128_sarea_t sarea;
+    uint32_t physical,saved_chunk,saved_aperture;
+    int aperture_installed;
+    int error,started;
+};
+_Static_assert(sizeof(struct r128_cce)+sizeof(drm_r128_private_t)+R128_CCE_DMA_BYTES+32768u<512u*1024u,"transport resident reservation");
+uint32_t r128_cce_mmio_read(struct r128_cce *c,unsigned reg) {
+    return c->host.io.read(c->host.io.ctx,reg);
+}
+void r128_cce_mmio_write(struct r128_cce *c,unsigned reg,uint32_t value) {
+    if(!c->error) c->error=c->host.io.write(c->host.io.ctx,reg,value);
+}
+void r128_cce_mmio_write_byte(struct r128_cce *c,unsigned reg,uint8_t value) {
+    if(!c->error)c->error=c->host.write_byte(c->host.io.ctx,reg,value);
+}
+static void *zalloc(struct drm_device *dev,size_t n) {
+    struct r128_cce *c=dev->port;void *p=c->host.io.alloc(c->host.io.ctx,n);
+    if(p) memset(p,0,n);return p;
+}
+static void dealloc(struct drm_device *dev,void *p) {
+    struct r128_cce *c=dev->port;if(p)c->host.io.free(c->host.io.ctx,p);
+}
+static drm_local_map_t *findmap(struct drm_device *dev,uintptr_t at) {
+    for(unsigned i=1;i<4;i++) if(dev->port->maps[i].offset==at) return &dev->port->maps[i];
+    return NULL;
+}
+static void *dma_alloc(struct dma_device *dev,uint32_t bytes,uint32_t *bus,unsigned flags) {
+    (void)flags;return dev->owner->host.dma_alloc(dev->owner->host.io.ctx,bytes,bus);
+}
+static void dma_free(struct dma_device *dev,uint32_t bytes,void *p,uint32_t bus) {
+    dev->owner->host.dma_free(dev->owner->host.io.ctx,p,bytes,bus);
+}
+static dma_addr_t dma_map(struct dma_device *dev,struct page *page,unsigned at,unsigned bytes,unsigned direction) {
+    (void)direction;struct r128_cce *c=dev->owner;
+    if(at || bytes!=4096 || page<c->pages || page>=c->pages+R128_CCE_DMA_BYTES/4096) return 0;
+    return page->phys;
+}
+static void delay(struct r128_cce *c,unsigned us) { c->host.delay_us(c->host.io.ctx,us); }
+#undef kmalloc
+#undef kfree
+#undef udelay
+#define kmalloc(n,f) zalloc(dev,(n))
+#define kzalloc(n,f) zalloc(dev,(n))
+#define kfree(p) dealloc(dev,(p))
+#define udelay(n) delay(dev_priv->port,(n))
+#define IS_ENABLED(n) 0
+#define PAGE_SIZE 4096u
+#define DMA_BIDIRECTIONAL 0
+#define DMA_BIT_MASK(n) UINT32_MAX
+#define to_pci_dev(p) ((struct pci_dev *)(p))
+#define atomic_set(p,v) (*(p)=(v))
+/* The pinned x86 PCI owner has a fixed 32-bit physical DMA aperture. */
+#define dma_set_mask(d,m) ((void)(d),(m)!=UINT32_MAX)
+#define dma_alloc_coherent(d,n,b,f) dma_alloc((d),(n),(b),(f))
+#define dma_free_coherent(d,n,p,b) dma_free((d),(n),(p),(b))
+#define dma_map_page(d,p,a,n,f) dma_map((d),(p),(a),(n),(f))
+#define dma_mapping_error(d,a) ((void)(d),!(a))
+#define dma_unmap_page(d,a,n,f) ((void)(d),(void)(a),(void)(n),(void)(f))
+/* Only MAIN/PCI is admitted; these VRAM helpers are unreachable. */
+#define memset_io(d,v,n) memset((d),(v),(n))
+#define writel(v,p) (*(volatile uint32_t *)(p)=(v))
+#define drm_legacy_getsarea(d) (&(d)->port->maps[0])
+#define drm_legacy_findmap(d,a) findmap((d),(a))
+#define drm_legacy_irq_uninstall(d) ((d)->irq_enabled=0)
+static unsigned order_base_2(unsigned n) { unsigned bits=0;while((1u<<bits)<n)bits++;return bits; }
+void r128_hw_freelist_reset(struct drm_device *dev) { (void)dev; }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wunused-variable"
+#pragma clang diagnostic ignored "-Wunused-parameter"
+#pragma clang diagnostic ignored "-Wsign-compare"
+#include "../../../../../third_party/linux-dri1-drm/r128/ati_pcigart.c"
+#include "../../../../../third_party/linux-dri1-drm/r128/r128_cce.c"
+#pragma clang diagnostic pop
+
+struct r128_cce *r128_cce_create(const struct r128_cce_host *h,const void *fw,size_t bytes) {
+    if(!h || !h->io.alloc || !h->io.free || !h->io.read || !h->io.write || !h->io.idle ||
+       !h->dma_alloc || !h->dma_free || !h->write_byte || !h->master || !h->barrier || !h->delay_us || !fw || bytes!=2048) return NULL;
+    struct r128_cce *c=h->io.alloc(h->io.ctx,sizeof(*c));if(!c)return NULL;
+    memset(c,0,sizeof(*c));c->host=*h;c->firmware=(struct firmware){fw,bytes};c->pci.dev.owner=c;
+    c->device=(struct drm_device){.sg=&c->sg,.dev=&c->pci.dev,.port=c};
+    c->sg.virtual=h->dma_alloc(h->io.ctx,R128_CCE_DMA_BYTES,&c->physical);
+    if(!c->sg.virtual || !c->physical || (c->physical&4095u) || c->physical>UINT32_MAX-R128_CCE_DMA_BYTES) {
+        if(c->sg.virtual) h->dma_free(h->io.ctx,c->sg.virtual,R128_CCE_DMA_BYTES,c->physical);
+        h->io.free(h->io.ctx,c);return NULL;
+    }
+    memset(c->sg.virtual,0,R128_CCE_DMA_BYTES);
+    c->sg.pages=R128_CCE_DMA_BYTES/4096;c->sg.pagelist=c->pagelist;c->sg.busaddr=c->busaddr;
+    for(unsigned i=0;i<c->sg.pages;i++) { c->pages[i].phys=c->physical+i*4096;c->pagelist[i]=&c->pages[i]; }
+    c->maps[0]=(drm_local_map_t){.handle=&c->sarea,.size=sizeof(c->sarea)};
+    c->maps[1]=(drm_local_map_t){.offset=(uintptr_t)c->sg.virtual,.handle=c->sg.virtual,.size=R128_CCE_RING_BYTES};
+    c->maps[2]=(drm_local_map_t){.offset=(uintptr_t)c->sg.virtual+R128_CCE_RING_BYTES,.size=4096};
+    c->maps[3]=(drm_local_map_t){.offset=(uintptr_t)c->sg.virtual+R128_CCE_VERTEX_OFFSET,.size=16384};
+    return c;
+}
+int r128_cce_begin(struct r128_cce *c) {
+    if(!c || c->started || c->error || c->device.dev_private) return -EINVAL;
+    int e=c->host.io.idle(c->host.io.ctx);if(e)return e;
+    e=c->host.master(c->host.io.ctx,0);if(e)return e;
+    /* ATI section 2.6.6: force private PCI GART even on AGP-capable chips.
+     * Save shared aperture routing and restore it only after DMA is disabled. */
+    c->saved_chunk=r128_cce_mmio_read(c,0x0a18);
+    c->saved_aperture=r128_cce_mmio_read(c,0x0178);
+    if(c->saved_chunk==UINT32_MAX || c->saved_aperture==UINT32_MAX)return -EFAULT;
+    c->aperture_installed=1;
+    r128_cce_mmio_write(c,0x0a18,c->saved_chunk|0x00e00000u);
+    r128_cce_mmio_write(c,0x0178,R128_AGP_OFFSET);
+    if(c->error)return c->error;
+    /* The MMIO map is private metadata; original init resolves its token. */
+    drm_r128_init_t i={.is_pci=1,.usec_timeout=20000,.cce_mode=R128_PM4_64BM_64VCBM_64INDBM,
+        .ring_size=R128_CCE_RING_BYTES,.ring_offset=c->maps[1].offset,.ring_rptr_offset=c->maps[2].offset,
+        .buffers_offset=c->maps[3].offset,.mmio_offset=c->maps[2].offset};
+    e=r128_do_init_cce(&c->device,&i);
+    if(e || c->error) return e?e:c->error;
+    drm_r128_private_t *p=c->device.dev_private;
+    /* Flush table/page stores before any bus-master command can run. */
+    c->host.barrier(c->host.io.ctx);
+    e=r128_do_wait_for_idle(p);if(e)return e;
+    e=c->host.master(c->host.io.ctx,1);if(e)return e;
+    r128_do_cce_start(p);if(c->error)return c->error;
+    r128_do_cce_stop(p);if(c->error)return c->error;
+    c->started=1;return 0;
+}
+int r128_cce_wait_private(struct r128_cce *c) {
+    if(!c || c->error)return c?c->error:-EINVAL;
+    if(!c->started || !((drm_r128_private_t *)c->device.dev_private)->cce_running) return c->host.io.idle(c->host.io.ctx);
+    int e=r128_hw_cce_idle(&c->device,NULL,NULL);
+    return e?e:c->error;
+}
+int r128_cce_submit_private(struct r128_cce *c,const uint32_t *words,unsigned n,const void *vertices,unsigned bytes) {
+    if(!c || !c->started || !words || !n || n>=R128_CCE_RING_BYTES/4 ||
+       bytes>16384 || (bytes && !vertices))return -EINVAL;
+    /* Callers pass the verifier's completed private staging only. Nothing is
+     * published until its entire request has passed preflight/emission. */
+    int e=r128_cce_wait_private(c);if(e)return e;
+    drm_r128_private_t *p=c->device.dev_private;
+    if(bytes)memcpy((uint8_t *)c->sg.virtual+R128_CCE_VERTEX_OFFSET,vertices,bytes);
+    for(unsigned j=0;j<n;j++) { p->ring.start[p->ring.tail]=words[j];p->ring.tail=(p->ring.tail+1)&p->ring.tail_mask; }
+    /* Original ADVANCE_RING workaround: early silicon prefetches 32 dwords
+     * beyond the ring end before wrapping. The reserved page holds the mirror. */
+    memcpy(p->ring.end,p->ring.start,32u*sizeof(uint32_t));
+    c->host.barrier(c->host.io.ctx);
+    r128_do_cce_start(p);if(c->error)return c->error;
+    r128_cce_mmio_write(c,R128_PM4_BUFFER_DL_WPTR,p->ring.tail);
+    e=r128_cce_wait_private(c);if(e)return e;
+    r128_do_cce_stop(p);return c->error;
+}
+int r128_cce_destroy_private(struct r128_cce *c) {
+    if(!c)return 0;
+    int e=r128_cce_wait_private(c);if(e)return e;
+    if(c->device.dev_private) {
+        drm_r128_cce_stop_t stop={.flush=1,.idle=1};
+        e=r128_hw_cce_stop(&c->device,&stop,NULL);if(e || c->error)return e?e:c->error;
+        /* The owner disables PCI bus mastering before freeing any backing. */
+        e=c->host.master(c->host.io.ctx,0);if(e)return e;
+        r128_cce_mmio_write(c,R128_PCI_GART_PAGE,1);
+        if(c->error)return c->error;
+        r128_hw_do_cleanup_cce(&c->device);
+    }
+    if(c->aperture_installed) {
+        r128_cce_mmio_write(c,0x0178,c->saved_aperture);
+        r128_cce_mmio_write(c,0x0a18,c->saved_chunk);
+        if(c->error)return c->error;
+    }
+    c->host.dma_free(c->host.io.ctx,c->sg.virtual,R128_CCE_DMA_BYTES,c->physical);
+    c->host.io.free(c->host.io.ctx,c);return 0;
+}

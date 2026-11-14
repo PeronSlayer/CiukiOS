@@ -1,0 +1,284 @@
+/* SPDX-License-Identifier: MIT
+ * Platform glue extending the qualified 2D display owner. The dispatcher owns
+ * process/lease exclusion. Only this file allocates physical DMA backing. */
+#include <ciuki/kernel.h>
+#include <ciuki/cpu.h>
+#include <ciuki/mm.h>
+#include <ciuki/desktop.h>
+#include <ciuki/fbdev.h>
+#include "../../../fs/vfs.h"
+#include "rage128.h"
+#include "rage3d.h"
+#include "mesa_cce.h"
+#include "../drm/drm.h"
+static struct {
+    struct r128_mesa_owner owner;
+    struct r1283d_device device;
+    struct r128_engine *engine;
+    struct render3d_service *service;
+    struct r128_cce *cce;
+    volatile uint8_t *linear;
+    void *window;
+    uint32_t capacity;
+    int claim;
+    gen_t claim_generation;
+    struct { void *pointer;uint32_t physical,bytes;struct mm_pin pin; } dma[2];
+    uint8_t firmware[2048];
+    bool firmware_loaded,reserved,lost;
+} platform={.claim=-1};
+static bool valid(void) {
+    return platform.engine && platform.engine->io.valid(platform.engine->io.ctx) &&
+        platform.engine->fb.generation==platform.owner.generation;
+}
+static uint32_t read_register(void *ctx,unsigned reg) {
+    (void)ctx;if(!valid() || reg>=R128_MMIO_BYTES || (reg&3u))return UINT32_MAX;
+    return platform.engine->io.read(platform.engine->io.ctx,reg);
+}
+static int write_register(void *ctx,unsigned reg,uint32_t value) {
+    (void)ctx;if(!valid() || reg>=R128_MMIO_BYTES || (reg&3u))return -ENODEV;
+    platform.engine->io.write(platform.engine->io.ctx,reg,value);return 0;
+}
+static int engine_idle(void *ctx) {
+    (void)ctx;if(!valid())return -ENODEV;
+    return r128_engine_idle_2d(platform.engine);
+}
+static void *allocate(void *ctx,size_t bytes) {
+    (void)ctx;if(!bytes || bytes>512u*1024u-16)return NULL;
+    uint32_t *p=desktop_buffer_alloc((uint32_t)bytes+16,MM_IO_REQUEST);
+    if(p){*p=(uint32_t)bytes+16;return p+4;}return NULL;
+}
+static void deallocate(void *ctx,void *pointer) {
+    (void)ctx;if(pointer){uint32_t *p=(uint32_t *)pointer-4;desktop_buffer_free(p,*p,MM_IO_REQUEST);}
+}
+static void *dma_allocate(void *ctx,uint32_t bytes,uint32_t *physical) {
+    (void)ctx;if(!bytes || (bytes&4095u) || bytes>R128_CCE_DMA_BYTES)return NULL;
+    unsigned slot=0;while(slot<2 && platform.dma[slot].pointer)slot++;
+    if(slot==2 || !mm_pin || !mm_unpin)return NULL;
+    uint32_t p=pmm_alloc_contig(bytes/PAGE_SIZE);if(!p)return NULL;
+    if((uint64_t)p+bytes>0x40000000ull || !vmm_cache_alias_ok(p,bytes,0))goto fail;
+    for(unsigned i=0;i<bytes/PAGE_SIZE;i++) {
+        uint32_t phys=p+i*PAGE_SIZE,pte=vmm_kernel_pte((uint32_t)(uintptr_t)P2V(phys));
+        if((pte&~4095u)!=phys || (pte&(PTE_P|PTE_W|PTE_U))!=(PTE_P|PTE_W))goto fail;
+    }
+    mm_claim(p,bytes/PAGE_SIZE,MM_DMA);
+    struct mm_pin pin={.generation=platform.owner.generation,.first_pfn=p/PAGE_SIZE,.pages=bytes/PAGE_SIZE,
+        .address_mask=UINT32_MAX,.alignment=PAGE_SIZE,.direction=MM_PIN_BIDIRECTIONAL};
+    if(mm_pin(&pin)){mm_release(p,bytes/PAGE_SIZE,MM_DMA);goto fail;}
+    platform.dma[slot].pointer=P2V(p);platform.dma[slot].physical=p;platform.dma[slot].bytes=bytes;platform.dma[slot].pin=pin;
+    *physical=p;return P2V(p);
+fail:
+    for(unsigned i=0;i<bytes/PAGE_SIZE;i++)pmm_free(p+i*PAGE_SIZE);
+    return NULL;
+}
+static void dma_release(void *ctx,void *pointer,uint32_t bytes,uint32_t physical) {
+    (void)ctx;
+    for(unsigned slot=0;slot<2;slot++) if(platform.dma[slot].pointer==pointer &&
+        platform.dma[slot].physical==physical && platform.dma[slot].bytes==bytes) {
+        if(mm_unpin(&platform.dma[slot].pin,platform.owner.generation)){platform.lost=true;return;}
+        for(unsigned i=0;i<bytes/PAGE_SIZE;i++)mm_free(physical+i*PAGE_SIZE,MM_DMA);
+        memset(&platform.dma[slot],0,sizeof(platform.dma[slot]));return;
+    }
+    platform.lost=true;
+}
+static void barrier(void *ctx) {
+    (void)ctx;/* x86 PCI is coherent; serialize WB table/page stores before MMIO. */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+static void delay_us(void *ctx,unsigned us) {
+    (void)ctx;uint64_t start=platform.engine->io.now(platform.engine->io.ctx);
+    /* Both a time bound and iteration bound: a stopped host clock cannot hang. */
+    for(unsigned i=0;i<4096 && platform.engine->io.now(platform.engine->io.ctx)-start<us;i++)
+        __asm__ volatile("pause" ::: "memory");
+}
+static int write_byte(void *ctx,unsigned reg,uint8_t value) { (void)ctx;return valid()?r128_mesa_display_write_byte(reg,value):-ENODEV; }
+static int master(void *ctx,int enabled) { (void)ctx;return r128_mesa_display_master(enabled); }
+static int wait_private(void *ctx) {
+    (void)ctx;return platform.cce?r128_cce_wait_private(platform.cce):engine_idle(NULL);
+}
+static void lost(void) {
+    platform.lost=true;platform.owner.ready=0;
+    if(platform.engine){platform.engine->cpu_safe=false;r128_quarantine(platform.engine,"mesa_cce_failure");}
+    if(platform.service){platform.service->quarantined=true;platform.service->admission=false;}
+}
+void r128_mesa_owner_lost(void *ctx) { (void)ctx;lost(); }
+static int memory(void *ctx,uint32_t at,void *data,uint32_t bytes,int write) {
+    (void)ctx;struct render3d_extent h=platform.device.heap;
+    if(!valid() || !platform.linear || at<h.first || bytes>h.bytes || at-h.first>h.bytes-bytes)return -EINVAL;
+    int e=wait_private(NULL);if(e){lost();return e;}
+    volatile uint8_t *p=platform.linear+at-h.first;uint8_t *d=data;
+    if(write)for(unsigned i=0;i<bytes;i++)p[i]=d[i];else for(unsigned i=0;i<bytes;i++)d[i]=p[i];
+    platform.engine->io.drain(platform.engine->io.ctx);return 0;
+}
+/* CCE's 2D blits share these registers with the existing rectangle engine. */
+static const unsigned shared_registers[]={0x1a00,0x146c,0x16cc,0x16c0,0x1640,0x1644,0x1648,0x164c,
+    0x16e0,0x16e4,0x16e8,0x16ec,0x16f0,0x1660,0x16c4,0x1428,0x142c,0x1430,0x1434};
+static int submit(void *ctx,const uint32_t *words,unsigned n,const void *vertices,unsigned bytes) {
+    (void)ctx;if(!platform.cce || !valid() || platform.lost)return -EACCES;
+    uint32_t saved[ARRAY_SIZE(shared_registers)];
+    for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)saved[i]=read_register(NULL,shared_registers[i]);
+    platform.engine->cpu_safe=false;
+    int e=r128_cce_submit_private(platform.cce,words,n,vertices,bytes);
+    if(e){lost();return e;}
+    for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)if((e=write_register(NULL,shared_registers[i],saved[i])))break;
+    if(!e)e=engine_idle(NULL);
+    if(e)lost();return e;
+}
+static void extents(const struct r128_mesa_config *c,uint32_t at[5],uint32_t bytes[5]) {
+    unsigned rows=(c->height+15u)&~15u;
+    at[0]=c->front;at[1]=c->back;at[2]=c->depth;at[3]=c->dma_first;at[4]=c->texture;
+    bytes[0]=bytes[1]=PAGE_ALIGN_UP(c->color_pitch*rows);bytes[2]=PAGE_ALIGN_UP(c->depth_pitch*rows);
+    bytes[3]=16384;bytes[4]=c->texture_bytes;
+}
+static int guards(void *ctx,const struct r128_mesa_config *c) {
+    (void)ctx;int e=wait_private(NULL);if(e)return e;
+    if(!valid() || !platform.linear)return -ENODEV;
+    uint32_t at[5],bytes[5];extents(c,at,bytes);
+    for(unsigned i=0;i<5;i++)for(unsigned j=0;j<4096;j++)
+        if(platform.linear[at[i]-c->heap_first-4096+j]!=0x5a || platform.linear[at[i]-c->heap_first+bytes[i]+j]!=0x5a)return -EIO;
+    return 0;
+}
+static int initialize(void *ctx,const struct r128_mesa_config *c) {
+    (void)ctx;if(!platform.reserved || !platform.linear || platform.cce)return -EBUSY;
+    int e=engine_idle(NULL);if(e)return e;
+    for(uint32_t j=0;j<c->heap_bytes;j++) {
+        platform.linear[j]=0;
+        if((j&65535u)==65535u) {
+            fbdev_render3d_yield();
+            if(!valid() || fbdev_render3d_interrupted())return -EINTR;
+        }
+    }
+    uint32_t at[5],bytes[5];extents(c,at,bytes);
+    for(unsigned i=0;i<5;i++)for(unsigned j=0;j<4096;j++) {
+        platform.linear[at[i]-c->heap_first-4096+j]=0x5a;
+        platform.linear[at[i]-c->heap_first+bytes[i]+j]=0x5a;
+    }
+    platform.engine->io.drain(platform.engine->io.ctx);
+    struct r128_cce_host h={.io={.alloc=allocate,.free=deallocate,.read=read_register,.write=write_register,.idle=engine_idle},
+        .dma_alloc=dma_allocate,.dma_free=dma_release,.write_byte=write_byte,.master=master,.barrier=barrier,.delay_us=delay_us};
+    platform.cce=r128_cce_create(&h,platform.firmware,sizeof(platform.firmware));if(!platform.cce)return -ENOMEM;
+    platform.engine->dma_idle=wait_private;
+    uint32_t saved[ARRAY_SIZE(shared_registers)];
+    for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++)saved[j]=read_register(NULL,shared_registers[j]);
+    e=r128_cce_begin(platform.cce);
+    if(!e)for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++) {
+        e=write_register(NULL,shared_registers[j],saved[j]);if(e)break;
+    }
+    if(e){lost();return e;}
+    e=guards(NULL,c);if(e)lost();return e;
+}
+static int transfer(void *ctx,const struct r128_mesa_config *c,uint32_t plane,uint32_t at,void *data,uint32_t bytes,int write) {
+    (void)ctx;(void)c;(void)plane;(void)at;(void)data;(void)bytes;(void)write;
+    /* Client verifier's transfer handles packed color and original tiled depth. */
+    return -EOPNOTSUPP;
+}
+static int present(void *ctx,const struct r128_mesa_config *c,const struct fb_device *fb) {
+    (void)ctx;if(!fb || fb->generation!=platform.owner.generation || fb->bpp!=c->color_bits ||
+        fb->width<c->width || fb->height<c->height || !valid())return -EACCES;
+    /* Trusted source and destination descriptors; visible framebuffer is
+     * addressed only here after the shared dispatcher's lease check. */
+    uint32_t p[]={0xc0059b00u,0x72cc0000u|3u|(15u<<4)|((c->color_bits==16?4u:6u)<<8)|(3u<<12),
+        ((c->color_pitch/(c->color_bits/8)/8)<<21)|(c->front>>5),
+        ((fb->pitch/(fb->bpp/8)/8)<<21),0,0,(c->width<<16)|c->height};
+    return submit(NULL,p,ARRAY_SIZE(p),NULL,0);
+}
+static bool release_proof(int handle,gen_t generation) {
+    if(handle!=platform.claim || generation!=platform.claim_generation || platform.cce)return false;
+    if(platform.linear){vmm_revoke_mmio((void *)platform.linear,platform.device.heap.bytes);platform.linear=NULL;}
+    return true;
+}
+int r128_mesa_owner_reserve(void *ctx) {
+    (void)ctx;if(platform.reserved || platform.lost || !valid())return -EBUSY;
+    struct render3d_extent h=platform.device.heap;uint32_t physical=platform.engine->fb.phys+h.first;
+    if(physical<platform.engine->fb.phys || h.bytes>UINT32_MAX-physical)return -EINVAL;
+    platform.claim=registry_claim(RES_MMIO,physical,physical+h.bytes,"rage128-mesa-heap",false);
+    if(platform.claim<0)return platform.claim;
+    platform.claim_generation=registry_get((unsigned)platform.claim)->generation;
+    int e=registry_activate(platform.claim,platform.claim_generation);if(e)goto fail;
+    if(!platform.window) {
+        /* Reserve VA once for every admitted mode; repeated mode switches
+         * replace this window instead of leaking successively larger windows. */
+        platform.capacity=32u*1024u*1024u;
+        platform.window=vmm_reserve_mmio(platform.capacity);
+    }
+    platform.linear=platform.window?vmm_replace_mmio(platform.window,platform.capacity,physical,h.bytes):NULL;
+    if(!platform.linear){e=-ENOMEM;goto fail;}
+    platform.reserved=true;return 0;
+fail:
+    (void)registry_quiesce(platform.claim,platform.claim_generation,release_proof);
+    if(!registry_release(platform.claim,platform.claim_generation))platform.claim=-1;
+    return e;
+}
+void r128_mesa_owner_unreserve(void *ctx) {
+    (void)ctx;if(platform.cce) {
+        uint32_t saved[ARRAY_SIZE(shared_registers)];
+        for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++)saved[j]=read_register(NULL,shared_registers[j]);
+        int e=r128_cce_destroy_private(platform.cce);if(e){lost();return;}platform.cce=NULL;
+        platform.engine->dma_idle=NULL;
+        for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++) {
+            e=write_register(NULL,shared_registers[j],saved[j]);if(e){lost();return;}
+        }
+        e=engine_idle(NULL);if(e){lost();return;}
+    }
+    if(platform.lost && (platform.dma[0].pointer || platform.dma[1].pointer))return;
+    if(platform.claim>=0) {
+        const struct resource *r=registry_get((unsigned)platform.claim);
+        int e=r && r->state==RS_ACTIVE?registry_quiesce(platform.claim,platform.claim_generation,release_proof):0;
+        if(!e)e=registry_release(platform.claim,platform.claim_generation);
+        if(e){lost();return;}platform.claim=-1;
+    }
+    platform.reserved=false;
+}
+int r128_mesa_owner_stop(void) {
+    if(platform.service && platform.service->drm)return -EBUSY;
+    r128_mesa_owner_unreserve(NULL);if(platform.cce || platform.reserved)return -EBUSY;
+    platform.owner.ready=0;
+    if(platform.service)render3d_device_lost(platform.service);
+    platform.service=NULL;platform.engine=NULL;return 0;
+}
+int r128_mesa_owner_prepare(uint32_t generation) {
+    struct vfs *vfs=NULL;uint32_t memory_bytes=0;
+    struct r128_engine *engine=r128_mesa_display(generation,&vfs,&memory_bytes);
+    if(!engine || platform.lost)return -ENODEV;
+    if(platform.engine && platform.owner.generation!=generation)return -EBUSY;
+    if(!platform.firmware_loaded) {
+        if(!vfs)return -ENODEV;
+        struct vfs_table *table=allocate(NULL,sizeof(*table));if(!table)return -ENOMEM;
+        int e=vfs_table_init(vfs,table,2),fd=-1;size_t done=0;bool initialized=!e;
+        if(!e){fd=vfs_open(table,"C:/System/firmware/r128_cce.bin",VFS_READ,VFS_DENY_WRITE,0);if(fd<0)e=fd;}
+        if(!e)e=vfs_read(table,fd,platform.firmware,sizeof(platform.firmware),&done);
+        if(!e && done!=sizeof(platform.firmware))e=-EIO;
+        if(fd>=0){int closed=vfs_close(table,fd);if(!e)e=closed;}
+        if(initialized)vfs_table_destroy(table);deallocate(NULL,table);if(e)return e;
+        platform.firmware_loaded=true;
+    }
+    uint32_t first=PAGE_ALIGN_UP(engine->fb.size),end=memory_bytes&~4095u;
+    if(end<=first || end-first<2u*1024u*1024u)return -ENOMEM;
+    platform.engine=engine;
+    platform.owner=(struct r128_mesa_owner){.transport={.submit=submit,.idle=wait_private,.dma_address=R128_CCE_VERTEX_GPU,.memory=memory},
+        .chipset=display_driver_owner()->device,.generation=generation,.ready=1,
+        .initialize=initialize,.guards=guards,.transfer=transfer,.present=present};
+    platform.device=(struct r1283d_device){.heap={first,end-first},.width=engine->fb.width,.height=engine->fb.height,
+        .texture_bytes=R1283D_TEXTURE_MIN,.mesa_owner=&platform.owner};
+    return 0;
+}
+int r128_mesa_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation) {
+    int e=r128_mesa_owner_prepare(generation);if(e)return e;
+    if(platform.service)return -EBUSY;
+    render3d_init(s,host,generation,r1283d_backend(),&platform.device,platform.device.heap);platform.service=s;return 0;
+}
+
+int r128_mesa_display_master(int enabled)
+{
+    const struct pci_func *p=display_driver_owner();
+    if(!p || !valid())return -ENODEV;
+    uint32_t f=irq_save();
+    outl(0xcf8,0x80000004u|(uint32_t)p->bus<<16|(uint32_t)p->dev<<11|(uint32_t)p->fn<<8);
+    uint16_t old=cpu_inw(0xcfc),next=enabled?(old|4u):(old&~4u);
+    int e=old==0xffffu || !(old&2u)?-EIO:0;
+    if(!e) { cpu_outw(0xcfc,next);if(cpu_inw(0xcfc)!=next)e=-EIO; }
+    irq_restore(f);return e;
+}
+
+void r128_mesa_owner_detach(struct render3d_service *s,void *ctx) {
+    (void)ctx;if(platform.service==s && !platform.reserved && !platform.cce)platform.service=NULL;
+}
