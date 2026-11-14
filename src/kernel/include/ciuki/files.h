@@ -245,6 +245,11 @@ int file_description_authorize_locked(struct file_description *, unsigned access
  * object, before any byte is read or a cached snapshot is reused). */
 int file_image_open_as(struct px_node *cwd, const struct security_subject *, const char *, bool whole,
                        struct ciuki_file *);
+/* Non-executable regular file, READ as subject, no snapshot/loader limit.
+ * Holds write/delete denial until close; read is exact, positioned and
+ * internally chunked. bytes is u32 (larger files return -EFBIG). */
+int file_stream_open_as(struct px_node *cwd, const struct security_subject *, const char *,
+                        struct ciuki_file *);
 /* Same resolution/authorization without a snapshot (cached-image reuse). */
 int file_image_authorize(struct px_node *cwd, const struct security_subject *, const char *);
 /* The process's retained subject; NULL (denied) when it has none. Only a

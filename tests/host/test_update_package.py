@@ -22,11 +22,13 @@ import sys
 import random
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build/host"
 MAKE = ROOT / "scripts/make_update.py"
 sys.path.insert(0, str(ROOT / "scripts"))
+import make_update as make
 
 
 def run(*cmd, **kw):
@@ -466,6 +468,25 @@ class UpdatePackageTests(unittest.TestCase):
         parsed = [(l.split(" ")[1], int(l.split(" ")[2]), l.split(" ")[3], l.split(" ", 4)[4]) for l in entries]
         need, _, _ = make["space_model"](parsed, before, whole_pkg.stat().st_size, 0, 4096, lambda e: 0 if e[0] == "remove" else e[1])
         self.assertGreater(need, budget)
+        # Size alone also plans and signs a complete identity chain.
+        max_part = 1700000
+        sized = self.build("--base", base_img, "--image", new_img, "--out", work / "sized.cup",
+                           "--max-part-bytes", max_part, "--delta", "never")
+        size_parts = sorted(work.glob("sized-*of*.cup"))
+        self.assertGreaterEqual(len(size_parts), 2, sized.stderr)
+        size_state = dict(old)
+        for part in size_parts:
+            self.assertLessEqual(part.stat().st_size, max_part)
+            self.apply_model(size_state, part)
+            check = run(sys.executable, "-I", MAKE, "inspect", part, "--pub", h.pub)
+            self.assertIn("signature=valid", check.stdout)
+        self.assertEqual(size_state, new)
+        # An indivisible data file is diagnosed before any part is written.
+        tiny = self.build("--base", base_img, "--image", new_img, "--out", work / "tiny.cup",
+                          "--max-part-bytes", 500000, "--delta", "never", check=False)
+        self.assertNotEqual(tiny.returncode, 0)
+        self.assertIn("cannot be fragmented", tiny.stderr)
+        self.assertFalse(list(work.glob("tiny*")))
         # the automatic split
         result = self.build("--base", base_img, "--image", new_img, "--out", work / "upd.cup", "--budget", budget, "--delta", "never")
         parts = sorted(work.glob("upd-*of*.cup"))
@@ -548,6 +569,122 @@ class UpdatePackageTests(unittest.TestCase):
     def test_pure_checks_without_a_key(self):
         check = run(HARNESS.binary)
         self.assertIn("update_test: 0 failures", check.stdout)
+
+
+class UpdateSizePlannerTests(unittest.TestCase):
+    def fixture(self, sizes, core_size=1024):
+        old = {"/System/VMM.ELF": ("11" * 32, 1000), "/System/SFC.LST": ("22" * 32, 80)}
+        new = {"/System/VMM.ELF": ("33" * 32, core_size)}
+        new.update({f"/System/assets/{i}.bin": ("44" * 32, size) for i, size in enumerate(sizes)})
+        sfc = make.sfc_list_text(new).encode("ascii")
+        new["/System/SFC.LST"] = (sha256(sfc), len(sfc))
+        builder = make.Builder(Path("unused.img"), make.Sources([]), False, 0.5, {})
+        builder.sources.add(sfc)
+        return old, new, builder, sfc
+
+    def plan(self, sizes, limit, budget=None, core_size=1024):
+        old, new, builder, sfc = self.fixture(sizes, core_size)
+        with patch.object(make, "mcopy_out", return_value=sfc):
+            parts = make.plan_split(Path("unused.img"), builder, old, new, budget, 0, 4096,
+                                    max_part_bytes=limit)
+        state, free, rollback = old, budget, 0
+        for files, entries in parts:
+            self.assertTrue(make.package_fits(entries, builder.payload_of, limit))
+            if free is not None:
+                package, _ = make.package_extent(entries, builder.payload_of)
+                need, copies, used = make.space_model(entries, {p.casefold(): s for p, (_, s) in state.items()},
+                                                    package, rollback, 4096, builder.payload_of)
+                self.assertLessEqual(need, free)
+                free -= used
+                rollback = copies
+            self.assertEqual(entries[-1][3], "/System/SFC.LST")
+            state = files
+        self.assertEqual(state, new)
+        return parts
+
+    def test_size_only_over_32_mib(self):
+        parts = self.plan([17 << 20, 17 << 20], make.OLD_AGENT_MAX)
+        self.assertEqual(len(parts), 2)
+        self.assertTrue(any(e[3] == "/System/VMM.ELF" for e in parts[0][1]))
+        self.assertFalse(any(e[3] == "/System/VMM.ELF" for e in parts[1][1]))
+
+    def test_size_and_disk_budget(self):
+        self.assertEqual(len(self.plan([5 << 20] * 3, 11 << 20, 32 << 20)), 3)
+
+    def test_new_agent_single_large_package(self):
+        self.assertEqual(len(self.plan([40 << 20], make.PACKAGE_MAX)), 1)
+
+    def test_indivisible_file_and_core_refused(self):
+        with self.assertRaisesRegex(SystemExit, "cannot be fragmented"):
+            self.plan([33 << 20], make.OLD_AGENT_MAX)
+        with self.assertRaisesRegex(SystemExit, "code part.*exceeds"):
+            self.plan([], make.OLD_AGENT_MAX, core_size=33 << 20)
+
+    def test_container_boundaries(self):
+        entries = [("add", 1, "aa" * 32, "/System/assets/a")]
+        extent, _ = make.package_extent(entries, lambda e: e[1])
+        self.assertTrue(make.package_fits(entries, lambda e: e[1], extent))
+        self.assertFalse(make.package_fits(entries, lambda e: e[1], extent - 1))
+        self.assertFalse(make.package_fits(entries, lambda e: make.PACKAGE_MAX, make.PACKAGE_MAX))
+        many = entries * 4097
+        self.assertFalse(make.package_fits(many, lambda e: 0, make.PACKAGE_MAX))
+        manifest_full = [("remove", 0, "-", "/System/assets/" + str(i).zfill(4) + "x" * 135) for i in range(2000)]
+        self.assertFalse(make.package_fits(manifest_full, lambda e: 0, make.PACKAGE_MAX))
+        with self.assertRaisesRegex(SystemExit, "u32 format"):
+            make.package_extent([("add", make.PACKAGE_MAX + 1, "aa" * 32, "/System/assets/a")], lambda e: e[1])
+
+    def test_installed_capability_gate(self):
+        kernel = "/System/VMM.ELF"
+        for data, expected in ((b"img48 patch=cdl1", make.OLD_AGENT_MAX),
+                               (b"cup=1,2 patch=cdl1 package-stream=u32", make.PACKAGE_MAX)):
+            sources = make.Sources([])
+            sources.add(data)
+            self.assertEqual(make.installed_package_limit({kernel: (sha256(data), len(data))}, sources), expected)
+        self.assertEqual(make.installed_package_limit({kernel: ("00" * 32, 1000)}, make.Sources([])), make.OLD_AGENT_MAX)
+
+    def test_build_default_splits_for_old_agent(self):
+        old, new, _, sfc = self.fixture([17 << 20, 17 << 20])
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            work = Path(tmp)
+            (work / "build-manifest.json").write_text(json.dumps({"version": "size-default", "payloads": [
+                {"path": p, "sha256": digest, "size": size} for p, (digest, size) in new.items()]}))
+            for cap in (None, make.PACKAGE_MAX):
+                with patch.object(make, "base_files", return_value=(old, "unknown")), \
+                        patch.object(make.Sources, "find", return_value=None), \
+                        patch.object(make, "mcopy_out", return_value=sfc), \
+                        patch.object(make, "write_package", side_effect=lambda *args: args[2]) as write:
+                    parts = make.build_packages(work / "ciukios.img", work / "missing.json", work / "out.cup",
+                                                work / "key.pem", None, delta="never", max_part_bytes=cap)
+                    self.assertEqual(len(parts), 2)
+                    self.assertEqual(write.call_count, 2)
+                    for call in write.call_args_list:
+                        self.assertEqual(call.args[-1], make.OLD_AGENT_MAX)
+                        self.assertTrue(make.package_fits(call.args[1], lambda e: 0 if e[0] == "remove" else e[1],
+                                                          make.OLD_AGENT_MAX))
+                    states = [json.loads(state.read_text()) for _, state in parts]
+                    self.assertEqual(make.identity_of(make.manifest_files(states[-1])), make.identity_of(new))
+
+    def test_deploy_parts_order_and_stop(self):
+        import ciuki_deploy as deploy
+        from types import SimpleNamespace
+        args = SimpleNamespace(package=None, base=str(MAKE), image="new.img", key_update="key.pem",
+                               base_image_sha256=None, base_image=None, delta="auto", budget=None,
+                               rollback_bytes=0, with_private_payloads=False, max_part_bytes=12345)
+        parts = [(Path(f"part-{i}.cup"), Path(f"part-{i}.state.json")) for i in range(1, 4)]
+        for fails in (False, True):
+            runner = object.__new__(deploy.Deploy)  # no journal or network effects
+            runner.args = args
+            with patch.object(deploy.make_update, "build_packages", return_value=parts) as build, \
+                    patch.object(runner, "deploy_one", side_effect=[(True, "ok"), (not fails, "second"), (True, "ok")]) as one, \
+                    patch.object(deploy.shutil, "copyfile") as copied, \
+                    patch.object(runner, "finish", return_value=0):
+                runner.run()
+                self.assertEqual(build.call_args.kwargs["max_part_bytes"], 12345)
+                count = 2 if fails else 3
+                self.assertEqual([c.args for c in one.call_args_list],
+                                 [(p, f"{k}/3") for k, (p, _) in enumerate(parts[:count], 1)])
+                self.assertEqual([c.args[0] for c in copied.call_args_list],
+                                 [s for _, s in parts[:1 if fails else 3]])
 
 
 if __name__ == "__main__":

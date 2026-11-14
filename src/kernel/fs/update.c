@@ -512,7 +512,8 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
     if (!pkg || !pkg->read || pkg->bytes < UPDATE_HEADER_BYTES) { say(reason, "not a CiukiOS update package"); return -FS_EINVAL; }
     struct work *w = work_new(t, drive);
     if (!w) return -FS_ENOMEM;
-    uint8_t head[UPDATE_HEADER_BYTES];
+    bool staging_started = false;
+    uint8_t head[UPDATE_HEADER_BYTES] = {0};
     int e = pkg->read(pkg->ctx, 0, head, sizeof(head));
     uint32_t m = fs_rd32(head + 4), s = fs_rd32(head + 8), p = fs_rd32(head + 12);
     if (!e && (__builtin_memcmp(head, UPDATE_MAGIC, 4) || !m || m > UPDATE_MANIFEST_MAX || !s || s > UPDATE_SIGNATURE_MAX ||
@@ -562,7 +563,10 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
             if (free_bytes < need) { say(reason, "not enough free space on the system volume for the staged files and the rollback set"); e = -FS_ENOSPC; }
         }
     }
-    if (!e) e = update_cancel(t, drive); /* leftovers of an earlier staging */
+    if (!e) {
+        staging_started = true;
+        e = update_cancel(t, drive); /* leftovers of an earlier staging */
+    }
     if (!e) e = join(w->a, drive, UPDATE_STAGE_DIR, 0);
     if (!e) {
         e = make_parents(w, w->a);                           /* C:/System/Update */
@@ -607,8 +611,9 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
     }
     if (!e) { e = write_text(w, UPDATE_PENDING, "staged\n", 7); if (e) say(reason, "cannot arm the pending update"); }
     if (!e) (void)vfs_flush_drive(w->t, drive);
-    if (e) (void)update_cancel(t, drive);
-    else say(reason, "staged; the update is applied at the next start");
+    if (e) {
+        if (staging_started) (void)update_cancel(t, drive);
+    } else say(reason, "staged; the update is applied at the next start");
     work_free(w);
     return e;
 }

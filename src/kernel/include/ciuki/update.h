@@ -29,7 +29,7 @@ enum update_action { UPDATE_REPLACE = 1, UPDATE_ADD = 2, UPDATE_REMOVE = 3,
  * kernel image (the refusal reason of a newer format): scripts/make_update.py
  * looks for "patch=cdl1" in the installed VMM.ELF before it emits patches. */
 #define UPDATE_CUP_MAX 2u
-#define UPDATE_CAPABILITIES "cup=1,2 patch=cdl1"
+#define UPDATE_CAPABILITIES "cup=1,2 patch=cdl1 package-stream=u32"
 
 /* Header lines of the manifest (key=value, LF-terminated, in this order;
  * unknown keys are ignored, "file" lines follow). */
@@ -110,8 +110,11 @@ int update_delta_apply(const struct update_delta_io *, uint32_t target_bytes, ui
 
 /* ---- VFS side ---- */
 struct vfs_table;
-/* A package as the kernel reads it: the caller's frozen file (ciuki_file) or
- * a host buffer. read(ctx, at, buf, n) copies exactly n bytes or fails. */
+/* A package as the kernel reads it: a caller-authorized, write/delete-denied
+ * stream (ciuki_file) or a host buffer. No executable loader size limit.
+ * Total container <= UINT32_MAX including header/manifest/signature; disk
+ * space and manifest limits also apply (docs/validation/fx-cupsize.md).
+ * read(ctx, at, buf, n) copies exactly n bytes or fails. */
 struct update_source {
     void *ctx;
     uint32_t bytes;

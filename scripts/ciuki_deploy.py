@@ -23,7 +23,8 @@ Steps, each logged to the deployment journal legacy/local/deploy/journal.jsonl:
      legacy/local/physical/<identity>/net/) into
      legacy/local/physical/<identity>/deploy-<timestamp>/;
   6. one line: "deploy OK identity=<hex> ..." or "deploy FAILED ...".
-fx-delta-update: with --budget, make_update.build_packages splits the update
+fx-cupsize: --max-part-bytes (default: installed agent's package limit) and
+--budget select automatic parts. make_update.build_packages splits the update
 into the packages that fit the volume (CDL1 patches where the installed
 kernel reads them, --base-image for the bases); steps 2-5 run for each part
 in order, and after each confirmed part its file set (<part>.state.json)
@@ -132,7 +133,7 @@ class Deploy:
                 parts = make_update.build_packages(Path(a.image), base, None, Path(a.key_update), a.base_image_sha256,
                                                    base_image_file=Path(a.base_image) if a.base_image else None,
                                                    delta=a.delta, budget=a.budget, rollback_bytes=a.rollback_bytes,
-                                                   with_private_payloads=a.with_private_payloads)
+                                                   with_private_payloads=a.with_private_payloads, max_part_bytes=a.max_part_bytes)
             summary = ""
             for k, (package, state) in enumerate(parts, 1):
                 ok, summary = self.deploy_one(package, f"{k}/{len(parts)}")
@@ -246,6 +247,7 @@ def main(argv=None):
     parser.add_argument("--base-image", help="the installed image: the bases of CDL1 patches")
     parser.add_argument("--delta", default="auto", choices=("auto", "always", "never"))
     parser.add_argument("--budget", type=int, help="free bytes on the system volume: split the update to fit")
+    parser.add_argument("--max-part-bytes", type=int, help="maximum complete package bytes (default: installed agent's limit)")
     parser.add_argument("--rollback-bytes", type=int, default=0, help="bytes of the rollback set already on the machine")
     parser.add_argument("--with-private-payloads", action="store_true",
                         help="also ship the image's private payloads (owner's own machine; docs/design/private-payloads.md)")

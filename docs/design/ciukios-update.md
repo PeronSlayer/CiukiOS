@@ -418,6 +418,12 @@ offset 16  manifest text (ASCII, LF lines)
 
 `src/kernel/include/ciuki/update.h` defines the limits; `scripts/make_update.py`
 writes it; `fs/update.c` reads it through a bounded `update_source`.
+The complete container is at most `UINT32_MAX` (4,294,967,295) bytes,
+including header, manifest and signature; payload and file sizes are u32.
+System-volume space for upload, staging and rollback further limits usable
+packages. Agents through img48 had a 32 MiB executable-snapshot ceiling;
+fx-cupsize replaces that path with a bounded file stream and advertises
+`package-stream=u32`. Research and limits: `docs/validation/fx-cupsize.md`.
 
 ### 3.2 Manifest
 
@@ -527,8 +533,9 @@ block OTA needs a stash because it patches the source blocks themselves).
 The kernel (`proc/syscalls_sysvc.c` -> `fs/update.c update_stage`):
 
 1. checks the caller is a live administrator or SYSTEM (`sysvc_admin`), opens
-   the package **as the caller** (`file_image_open_as`: the frozen whole-file
-   snapshot, so a file the caller may not read is refused);
+   the package **as the caller** (`file_stream_open_as`: a retained regular-file
+   description with READ authorization and write/delete denial until close,
+   chunked positioned reads, no executable snapshot or loader size limit);
 2. verifies the header, the signature, parses the manifest, checks the payload
    total, every path (3.3), the base identity against the installed one
    (`ESTALE` otherwise, unless `base_identity=any`), the base image against
@@ -761,7 +768,13 @@ a completed start clears the count.
   files from the new image with `mcopy`, signs, verifies with the public PEM and
   writes `build/f0/update/<version>-<identity8>.cup`. fx-delta-update:
   `--base-image`, `--delta auto|always|never` and `--delta-threshold` (3.4;
-  `auto` only when the installed kernel reads patches); `--budget <free bytes
+  `auto` only when the installed kernel reads patches). `--max-part-bytes`
+  limits complete package bytes and splits even without `--budget`; its
+  default is the installed kernel's capability (32 MiB through img48 or
+  unknown base bytes, u32 container with `package-stream=u32`). An explicit
+  limit can lower, but cannot raise, that ceiling. Manifest/file-count limits
+  also apply. An indivisible file or code group that cannot fit is refused
+  before any package is written. `--budget <free bytes
   before the upload>` (with `--rollback-bytes`, `--cluster-bytes`) splits the
   update automatically into `<out>-<k>of<n>.cup` packages that each pass the
   kernel's staging check (its space model, mirrored as `space_model`) on the
@@ -793,7 +806,7 @@ a completed start clears the count.
   `legacy/local/physical/<identity>/deploy-<timestamp>/`, one result line, and a
   JSON line per deployment in `legacy/local/deploy/journal.jsonl`. Plain
   `ssh`/`scp` with the lead key (`legacy/local/ssh/lead_ed25519`).
-  fx-delta-update: `--budget`, `--base-image`, `--delta`, `--rollback-bytes`
+  fx-delta-update/fx-cupsize: `--budget`, `--max-part-bytes`, `--base-image`, `--delta`, `--rollback-bytes`
   pass to `make_update.build_packages`; the parts are deployed in order (stage,
   reboot, identity, confirm), and after each confirmed part its state file
   becomes the installed manifest; `--package` takes several files.

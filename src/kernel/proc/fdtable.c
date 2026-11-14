@@ -1052,6 +1052,62 @@ static int image_open_whole(void *cwd, const char *path, struct ciuki_file *out)
 int file_image_open_as(struct px_node *cwd, const struct security_subject *subject, const char *path, bool whole,
                        struct ciuki_file *out)
 { return image_snapshot_open(cwd, subject, path, out, whole); }
+
+/* fx-cupsize: packages are data, not executable snapshots. Keep a normal
+ * description (including caller policy, mandatory locks and FAT identity)
+ * and exclude writers/removal throughout signature checking and staging. */
+static int stream_read(void *cookie, uint32_t at, void *buffer, uint32_t bytes)
+{
+    struct file_description *d = cookie;
+    struct vfs *v = d->node->space->vfs;
+    int e = 0;
+    vfs_lock(v, 0);
+    uint64_t size = d->node->ro ? d->node->ro_size : d->node->entry.size;
+    if (d->node->network) size = d->node->network->info.size;
+    if (at > size || bytes > size - at) e = -EINVAL;
+    for (uint32_t done = 0; !e && done < bytes;) {
+        uint32_t want = bytes - done;
+        if (want > BLKDEV_READ_BYTES) want = BLKDEV_READ_BYTES;
+        size_t got = 0;
+        e = file_io_locked(d, (uint8_t *)buffer + done, want, false, true, (uint64_t)at + done, &got);
+        if (!e && got != want) e = -EIO;
+        if (!e) done += want;
+    }
+    vfs_unlock(v);
+    return e;
+}
+static void stream_close(void *cookie)
+{ (void)file_description_close(cookie); }
+
+int file_stream_open_as(struct px_node *cwd, const struct security_subject *subject, const char *path,
+                        struct ciuki_file *out)
+{
+    if (!out) return -EINVAL;
+    *out = (struct ciuki_file){0};
+    if (!cwd) return -ENOENT;
+    if (!subject) return -EACCES;
+    int e = px_validate(path);
+    if (e) return e;
+    struct file_description *d = file_description_new(O_RDONLY);
+    if (!d) return -ENOMEM;
+    d->deny = VFS_DENY_WRITE | 4u; /* shared delete/rename access bit */
+    struct vfs *v = cwd->space->vfs;
+    vfs_lock(v, 0);
+    e = px_open_as_locked(cwd->space, cwd, path, O_RDONLY, d, subject);
+    uint64_t bytes = 0;
+    if (!e && d->node->kind != PX_FILE) e = -EACCES;
+    if (!e) {
+        bytes = d->node->network ? d->node->network->info.size :
+                d->node->ro ? d->node->ro_size : d->node->entry.size;
+        if (bytes > UINT32_MAX) e = -EFBIG;
+    }
+    if (!e && d->node->volume && !d->node->ro)
+        e = px_error(vfs_identity_get(v, d->node->volume, &d->node->entry, &d->identity));
+    vfs_unlock(v);
+    if (e) { stream_close(d); return e; }
+    *out = (struct ciuki_file){ d, (uint32_t)bytes, stream_read, stream_close };
+    return 0;
+}
 int file_image_authorize(struct px_node *cwd, const struct security_subject *subject, const char *path)
 {
     if (!cwd) return -ENOENT;

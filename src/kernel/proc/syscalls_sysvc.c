@@ -2,8 +2,8 @@
  * records and rules in abi.h, CIUKI_RECOVERY_BOOT_CONFIG/LOG/DRIVER_PACK).
  * It copies the caller's record and data into kernel memory, hands the
  * retained subject to the service and copies the result back. Package files
- * are read through the caller's own namespace and subject (the frozen whole
- * file snapshot of fdtable.c); the device observations are the NDIS gate's.
+ * are read through the caller's own namespace and subject (driver snapshots
+ * or a write/delete-denied stream for updates); device observations are the NDIS gate's.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
@@ -377,7 +377,7 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
         while (n < sizeof(r->path) && r->path[n]) n++;
         if (!n || n == sizeof(r->path) || r->path[0] != '/' || !p || !p->cwd) { e = -EINVAL; update_say(r, "the package path must be a native absolute path"); break; }
         struct ciuki_file f = { 0 };
-        e = file_image_open_as(p->cwd, s, r->path, true, &f);
+        e = file_stream_open_as(p->cwd, s, r->path, &f);
         if (e) { update_say(r, "cannot read the package file as the caller"); break; }
         struct update_source src = { .ctx = &f, .bytes = f.bytes, .read = package_read };
         char reason[96];
