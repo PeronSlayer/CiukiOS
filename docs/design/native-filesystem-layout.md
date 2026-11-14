@@ -1,5 +1,13 @@
 # Native CiukiOS filesystem layout
 
+L0 follow-up: the lead approved D1–D4 with the amendments in
+[fx-nativelayout-l0](../directives/fx-nativelayout-l0.md). The exact private
+formats, folder table and policy budget now live in
+[native-layout-contract](native-layout-contract.md); implementation lane
+drafts are in [native-layout-lanes](native-layout-lanes.md). The phase 1
+proposal below remains the rationale and acceptance catalogue, not a runtime
+switch authorization.
+
 Phase 1 proposal for lead review, 2026-11-14. Implements the design and
 inventory requirements of [fx-nativelayout](../directives/fx-nativelayout.md).
 It does not authorize a production layout switch or claim migration evidence.

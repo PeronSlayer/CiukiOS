@@ -5,6 +5,7 @@ Run: nice -n 19 python3 -B -m unittest discover -s tests/host -p test_native_lay
 SPDX-License-Identifier: GPL-2.0-only
 """
 import importlib.util
+import copy
 import json
 from pathlib import Path
 import subprocess
@@ -128,13 +129,17 @@ class NativeLayoutInventoryTests(unittest.TestCase):
         self.assertNotIn("build", command)
 
     def test_cli_reproducible_from_another_directory(self):
-        command = [sys.executable, "-B", str(ROOT / audit.SELF), "--format", "json"]
+        command = [sys.executable, "-B", str(ROOT / audit.SELF), "--format", "json", "--check-classes"]
         first = subprocess.run(command, cwd="/", check=True, capture_output=True).stdout
         second = subprocess.run(command, cwd=ROOT, check=True, capture_output=True).stdout
         self.assertEqual(first, second)
         result = json.loads(first)
         self.assertFalse(result["include_docs"])
         self.assertGreater(result["scanned_files"], 0)
+        self.assertEqual(result["classification"]["unclassified"], [])
+        self.assertEqual(result["classification"]["stale"], [])
+        self.assertEqual(sum(result["classification"]["counts"].values()),
+                         sum(audit.source_hit(row) for row in result["findings"]))
         # Regression anchors across every high-risk lane, not just synthetic matches.
         expected = {("src/kernel/fs/owner_wire.c", "owner-policy"),
                     ("src/kernel/fs/security_policy.c", "owner-policy"),
@@ -149,6 +154,38 @@ class NativeLayoutInventoryTests(unittest.TestCase):
                     ("scripts/shell_links.py", "windows-path")}
         observed = {(row["path"], tag) for row in result["findings"] for tag in row["tags"]}
         self.assertTrue(expected <= observed, expected - observed)
+
+    def test_classification_gate_new_changed_duplicate_removed_and_shifted(self):
+        root = self.fixture({"apps/a.c": '"/Windows/Profiles/u%08x"\n',
+                             "tests/a.c": '"/Documents"\n'})
+        result = audit.inventory(root, ["apps/a.c", "tests/a.c"])
+        row = next(row for row in result["findings"] if audit.source_hit(row))
+        manifest = {"schema": 1, "basis": "fixture reviewed", "files": {"apps/a.c": [
+            {"action": "move", "folders": ["PROFILE"], "reason": "persist allocation",
+             "hits": [[audit.fingerprint(row), [1]]]}]}}
+        self.assertTrue(audit.classify(result, manifest, {"PROFILE"}))
+        shifted = copy.deepcopy(result)
+        shifted["findings"][0]["line"] += 100
+        self.assertTrue(audit.classify(shifted, manifest, {"PROFILE"}))
+        for text in ('"/Windows/Profiles/u%08x"\n"/Documents"\n',
+                     '"/Windows/Profiles/u%08x"\n' * 2,
+                     '"/Windows/Profiles/u%09x"\n', 'int no_hits;\n'):
+            (root / "apps/a.c").write_text(text)
+            self.assertFalse(audit.classify(audit.inventory(root, ["apps/a.c"]), manifest, {"PROFILE"}))
+        (root / "apps/b.c").write_text(row["text"] + "\n")
+        self.assertFalse(audit.classify(audit.inventory(root, ["apps/b.c"]), manifest, {"PROFILE"}))
+
+    def test_classification_rejects_unknown_action_folder_duplicate_and_version(self):
+        root = self.fixture({"apps/a.c": '"/System"\n'})
+        result = audit.inventory(root, ["apps/a.c"])
+        hit = [audit.fingerprint(result["findings"][0]), [1]]
+        group = {"action": "move", "folders": ["SYSTEM"], "reason": "native root", "hits": [hit]}
+        for changed in (dict(group, action="ignore"), dict(group, folders=["UNKNOWN"]),
+                        dict(group, reason=""), dict(group, hits=[hit, hit])):
+            with self.assertRaises(ValueError):
+                audit.classify(result, {"schema": 1, "basis": "test", "files": {"apps/a.c": [changed]}}, {"SYSTEM"})
+        with self.assertRaises(ValueError):
+            audit.classify(result, {"schema": 2}, {"SYSTEM"})
 
 
 if __name__ == "__main__":

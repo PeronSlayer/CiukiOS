@@ -21,6 +21,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SCOPES = ("Makefile", "apps", "src", "sdk", "scripts", "tests", "config", "assets", "patches")
 DOC_SCOPES = ("docs/design", "docs/directives", "docs/validation")
 SELF = "scripts/native_layout_inventory.py"
+CLASSES = "config/native-layout-classes.json"
+FOLDERS = "config/native-layout-folders.json"
+# Contract inputs are audited by the contract tests, not recursively as source
+# hits. In particular a fingerprint manifest must not inventory its own text.
+CONTRACT_INPUTS = frozenset((SELF, CLASSES, FOLDERS, "config/native-layout-policy.json",
+                             "scripts/native_layout_schema.py"))
 # A denylist avoids silently missing extensionless SDK commands, import .def
 # files, translated .po paths or a newly introduced textual fixture format.
 BINARY_EXTENSIONS = frozenset((".bin", ".png", ".ogg", ".ttf", ".cfn", ".com", ".wav",
@@ -117,8 +123,8 @@ def inventory(root, paths):
         relative = Path(path)
         if relative.is_absolute() or ".." in relative.parts:
             raise ValueError(f"non-relative input: {path}")
-        if path == SELF:
-            excluded.append({"path": path, "reason": "inventory rule definitions (self)"})
+        if path in CONTRACT_INPUTS:
+            excluded.append({"path": path, "reason": "inventory/schema definitions or classified contract input"})
             continue
         if relative.suffix.lower() in BINARY_EXTENSIONS:
             excluded.append({"path": path, "reason": "opaque binary extension"})
@@ -168,9 +174,67 @@ def render_text(result, summary_only=False):
                 if row["subsystem"] == group:
                     # Keep nonprinting source bytes from controlling a terminal.
                     source = "".join(c if c.isprintable() or c == "\t" else repr(c)[1:-1] for c in row["text"])
-                    lines.append(f"{row['path']}:{row['line']}: [{','.join(row['tags'])}] {source}")
+                    decision = row.get("classification")
+                    label = (f" {decision['action']}:{','.join(decision['folders'])}" if decision else "")
+                    lines.append(f"{row['path']}:{row['line']}: [{','.join(row['tags'])}]{label} {source}")
     lines.append(f"\nTotal: {result['total_lines']} matching lines; {len(result['excluded'])} excluded inputs")
+    if "classification" in result:
+        c = result["classification"]
+        lines.append(f"Classes: {json.dumps(c['counts'], sort_keys=True)}; "
+                     f"unclassified={len(c['unclassified'])}; stale={len(c['stale'])}")
     return "\n".join(lines) + "\n"
+
+
+def source_hit(row):
+    return not (row["subsystem"].startswith("tests/") or row["subsystem"] in
+                ("historical-reference", "upstream-reference", "documentation"))
+
+
+def fingerprint(row):
+    # Line numbers are evidence, not identity: adding an unrelated line must
+    # not require reapproving every later finding. Tags bind the rule coverage.
+    return hashlib.sha256(json.dumps([row["text"], row["tags"]], ensure_ascii=True,
+                                    separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def classify(result, manifest, folder_keys):
+    """Join an explicit reviewed snapshot. No catch-all or auto-accept rule.
+
+    A new/edited hit, extra occurrence, removed hit, or malformed classification
+    fails the gate. Recorded line numbers are advisory for shifted source.
+    """
+    if manifest.get("schema") != 1 or set(manifest) != {"schema", "basis", "files"}:
+        raise ValueError("unsupported classification schema")
+    decisions, remaining = {}, Counter()
+    for path, groups in manifest["files"].items():
+        for group in groups:
+            if set(group) != {"action", "folders", "reason", "hits"}:
+                raise ValueError(f"malformed classification: {path}")
+            if group["action"] not in ("move", "view", "retain", "reference"):
+                raise ValueError(f"unknown action: {path}")
+            if not group["reason"] or not group["folders"] or not set(group["folders"]) <= folder_keys:
+                raise ValueError(f"missing reason/unknown folder ID: {path}")
+            for digest, lines in group["hits"]:
+                key = (path, digest)
+                if key in decisions or not re.fullmatch(r"[0-9a-f]{64}", digest) or not lines or any(type(n) is not int or n < 1 for n in lines):
+                    raise ValueError(f"duplicate/malformed classified hit: {path}")
+                decisions[key] = {k: group[k] for k in ("action", "folders", "reason")}
+                remaining[key] = len(lines)
+    missing = []
+    counts = Counter()
+    for row in result["findings"]:
+        if not source_hit(row):
+            continue
+        key = (row["path"], fingerprint(row))
+        if remaining[key] <= 0:
+            missing.append(f"{row['path']}:{row['line']}")
+            continue
+        remaining[key] -= 1
+        row["classification"] = decisions[key]
+        counts[decisions[key]["action"]] += 1
+    stale = [f"{path}:{digest[:12]} ({n})" for (path, digest), n in sorted(remaining.items()) if n]
+    result["classification"] = {"counts": dict(sorted(counts.items())), "unclassified": missing, "stale": stale}
+    return not missing and not stale
 
 
 def main(argv=None):
@@ -179,16 +243,22 @@ def main(argv=None):
     parser.add_argument("--include-docs", action="store_true", help="also audit maintained design/directive/validation text")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument("--summary", action="store_true", help="text counts only; JSON retains full evidence")
+    parser.add_argument("--check-classes", action="store_true", help="fail on unclassified or stale source hits")
     args = parser.parse_args(argv)
     try:
         root = args.root.resolve()
         result = inventory(root, source_paths(root, args.include_docs))
+        classified = classify(result, json.loads((root / CLASSES).read_text()),
+                              {row["key"] for row in json.loads((root / FOLDERS).read_text())["folders"]})
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"native layout inventory: {error}", file=sys.stderr)
         return 1
     result["include_docs"] = args.include_docs
     print(json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True) if args.format == "json"
           else render_text(result, args.summary), end="\n" if args.format == "json" else "")
+    if args.check_classes and not classified:
+        print("native layout classification failed: " + json.dumps(result["classification"], sort_keys=True), file=sys.stderr)
+        return 1
     return 0
 
 
