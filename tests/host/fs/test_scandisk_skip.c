@@ -117,6 +117,63 @@ static void refused(void)
         stop(s,false); reset();
     }
 }
+static void unproved_tails(bool lazy)
+{
+    for (unsigned kind=0;kind<4;kind++) {
+        struct block_cache cache; struct fat_volume seed; struct fat_entry a,b;
+        OK(cache_init(&cache,128*1024));
+        OK(fat_mount(&seed,&cache,&media[0].dev,0,media[0].dev.capacity,true));
+        OK(fat_create(&seed,0,"TAIL.BIN",FAT_ATTR_ARCHIVE,&a));
+        OK(fat_create(&seed,0,"PEER.BIN",FAT_ATTR_ARCHIVE,&b));
+        char bytes[512]; memset(bytes,0x5a,sizeof(bytes)); size_t done;
+        OK(fat_write(&seed,&a,0,bytes,sizeof(bytes),&done)); CHECK(done==sizeof(bytes));
+        OK(fat_write(&seed,&b,0,bytes,sizeof(bytes),&done)); CHECK(done==sizeof(bytes));
+        uint32_t peer=b.first;
+        OK(fat_unmount(&seed)); cache_destroy(&cache);
+        uint8_t sector[512];
+        if (kind==1) {
+            /* Empty file whose nonzero first cluster points at another
+             * file: no published ownership, still unsafe to delete. */
+            uint64_t lba=seed.data_sector+(seed.root-2)*seed.spc+a.index/16;
+            OK(fake_raw_read(&media[0],lba,sector)); unsigned at=(a.index%16)*32;
+            fs_wr16(sector+at+26,(uint16_t)peer); fs_wr16(sector+at+20,(uint16_t)(peer>>16));
+            fs_wr32(sector+at+28,0); OK(fake_raw_write(&media[0],lba,sector));
+        } else for (unsigned f=0;f<2;f++) {
+            uint32_t lba=seed.reserved+f*seed.fat_sectors+a.first/128;
+            OK(fake_raw_read(&media[0],lba,sector));
+            /* kind 0: shared tail; kind 2: EOF only in active copy;
+             * kind 3: EOF only in the other copy. */
+            fs_wr32(sector+(a.first%128)*4,(kind==2 && !f) || (kind==3 && f) ? 0x0fffffffu : peer);
+            OK(fake_raw_write(&media[0],lba,sector));
+        }
+        mark_dirty(false);
+        unsigned writes=media[0].writes;
+        struct storage *s=start(); struct storage_volume *v=storage_volume(s,2); CHECK(v);
+        CHECK(v->fat.mount_pending==lazy);
+        storage_scandisk_policy(s,CBI_F_SCANDISK_SKIP,false);
+        int e=storage_enable_write(s,2); storage_system_volume_settle(s,v);
+        CHECK(e<0 || v->fat.readonly);
+        CHECK(v->fat.readonly && !v->fat.writable_session && media[0].writes==writes);
+        CHECK(vfs_delete(&table,"C:/TAIL.BIN")==-FS_EROFS);
+        CHECK(vfs_open(&table,"C:/TAIL.BIN",VFS_WRITE,VFS_DENY_NONE,0)==-FS_EROFS);
+        uint32_t value; OK(fat_get_cluster(&v->fat,peer,&value)); CHECK(value==0x0fffffffu);
+        int fd=vfs_open(&table,"C:/PEER.BIN",VFS_READ,VFS_DENY_NONE,0); CHECK(fd>=0);
+        char got[512]; OK(vfs_read(&table,fd,got,sizeof(got),&done));
+        CHECK(done==sizeof(got) && !memcmp(got,bytes,sizeof(got))); OK(vfs_close(&table,fd));
+        stop(s,false);
+        /* Ordinary recovery still detaches the unsafe tail without
+         * following/freeing the peer's proved cluster. */
+        s=start(); v=storage_volume(s,2); CHECK(v);
+        OK(storage_enable_write(s,2)); storage_system_volume_settle(s,v);
+        CHECK(!v->fat.readonly);
+        OK(vfs_delete(&table,"C:/TAIL.BIN"));
+        OK(fat_get_cluster(&v->fat,peer,&value)); CHECK(value==0x0fffffffu);
+        fd=vfs_open(&table,"C:/PEER.BIN",VFS_READ,VFS_DENY_NONE,0); CHECK(fd>=0);
+        OK(vfs_read(&table,fd,got,sizeof(got),&done)); CHECK(done==sizeof(got) && !memcmp(got,bytes,sizeof(got)));
+        OK(vfs_close(&table,fd)); stop(s,true); reset();
+    }
+    puts("PASS Skip gates unproved shared/empty/mirror-split tails before any write; normal recovery preserves peer data");
+}
 int main(int argc,char **argv)
 {
     CHECK(argc==4); OK(fake_open(&media[0],argv[1]));
@@ -132,6 +189,7 @@ int main(int argc,char **argv)
     skipped(lazy,true,false,false,NULL);
     skipped(lazy,false,true,false,NULL);
     skipped(lazy,false,false,true,NULL);
+    unproved_tails(lazy);
     refused(); fake_close(&media[0]);
     puts("PASS ScanDisk Skip: writable dirty C:, durable registry write, flags retained across shutdown/reboot, actual ScanDisk clears flags, hard gates and Setup retained");
     return 0;

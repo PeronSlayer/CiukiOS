@@ -2493,6 +2493,7 @@ static int scan_chain(struct fat_volume *v, struct fat_scan_state *s, uint32_t f
      * Reserved boot logs still prove their whole text-recovery chain. */
     if (!dir && !reserved_log && !needed) {
         if (!valid(v,first)) return corrupt(v,"chain_owner",first);
+        v->unproved_tails=true;
         v->ro_reasons|=FAT_RO_DIRTY; return 0;
     }
     uint32_t c=first, anchor=first, power=1, distance=0;
@@ -2512,7 +2513,10 @@ static int scan_chain(struct fat_volume *v, struct fat_scan_state *s, uint32_t f
                 uint32_t next; int intent=dir ? dir_growth_intent(v,first,c,n,other,&next) : 0;
                 if (intent<0) return intent;
                 if (intent) { n=next;v->ro_reasons|=FAT_RO_DIRTY; }
-                else if (!dir && length+1==needed && eof_detach(v,c,n,other)) v->ro_reasons|=FAT_RO_DIRTY;
+                else if (!dir && length+1==needed && eof_detach(v,c,n,other)) {
+                    v->ro_reasons|=FAT_RO_DIRTY;
+                    if (!reserved_log) v->unproved_tails=true;
+                }
                 else { v->ro_reasons|=FAT_RO_COPIES;fat_revoke_write(v,"fat_copies",c); }
             }
         }
@@ -2523,6 +2527,7 @@ static int scan_chain(struct fat_volume *v, struct fat_scan_state *s, uint32_t f
         }
         if (!valid(v,n)) return corrupt(v,"chain_link",n);
         if (!dir && !reserved_log && length+1==needed && !split12(v,c)) {
+            v->unproved_tails=true;
             v->ro_reasons|=FAT_RO_DIRTY; return 0;
         }
         /* Brent cycle detection also bounds a cycle outside this pass. */
@@ -2761,6 +2766,7 @@ static int scan_reclaim(struct fat_volume *v, struct fat_scan_state *s) {
 }
 static int scan_after_census(struct fat_volume *v, bool repair, bool explicit_check, bool agree) {
     int e;
+    v->unproved_tails=false;
     if (!repair && !explicit_check && cleanbit(v) && agree &&
         !(v->ro_reasons&(FAT_RO_DIRTY|FAT_RO_IO_FLAG|FAT_RO_CORRUPT|FAT_RO_ACTIVE_ONLY))) {
         v->scan_fast=true;v->scan_complete=true;return 0;
@@ -2996,6 +3002,14 @@ static int enable_write(struct fat_volume *v) {
         if ((e=fat_scan(v))) return e;
     }
     if (!v->scan_complete || v->ro_reasons&~(FAT_RO_REQUEST|FAT_RO_DURABILITY|FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG)) return -FS_EROFS;
+    /* Delete, shrink and extension follow allocation links past published
+     * EOF. Skip leaves those links intact, so the prefix proof alone cannot
+     * authorize writes (a tail can lead into another file's proved data). */
+    if (v->skip_recovery && v->unproved_tails) {
+        v->readonly=true;
+        v->diagnostic="read-only; ScanDisk skipped with unproved file tails";
+        return -FS_EROFS;
+    }
     if(v->defrag_redo_count && (e=defrag_redo_apply(v)))return e;
     bool recover=(v->ro_reasons&(FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG))!=0;
     if (recover && !v->skip_recovery) {

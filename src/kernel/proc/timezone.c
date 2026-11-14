@@ -192,7 +192,7 @@ static void tz_leave(const struct tzr_config *c, const struct tzr *r, bool chang
     uint32_t f = irq_save();
     if (c) tz_config = *c;
     if (r) tz_rule = *r;
-    if (changed) tz_generation++;
+    if (changed) { tz_unset = false; tz_generation++; }
     tz_busy = false;
     irq_restore(f);
 }
@@ -262,6 +262,7 @@ static void tz_fill(struct process *p, struct ciuki_time_zone *q, uint32_t opera
     uint32_t f = irq_save();
     r = tz_rule; c = tz_config;
     bool adj = tz_adjusted;
+    bool unset = tz_unset;
     uint32_t gen = tz_generation;
     irq_restore(f);
     uint32_t ms;
@@ -275,7 +276,8 @@ static void tz_fill(struct process *p, struct ciuki_time_zone *q, uint32_t opera
         .rtc_bias_minutes = c.rtc_local ? c.rtc_bias_minutes : 0, .generation = gen};
     q->flags = (c.auto_dst ? CIUKI_TIME_AUTO_DST : 0) | (c.rtc_local ? CIUKI_TIME_RTC_LOCAL : 0) |
                (daylight ? CIUKI_TIME_DAYLIGHT : 0) | (adj ? CIUKI_TIME_ADJUSTED : 0) |
-               (security_device_admin(p) ? CIUKI_TIME_AUTHORITY : 0);
+               (security_device_admin(p) ? CIUKI_TIME_AUTHORITY : 0) |
+               (unset ? CIUKI_TIME_RTC_UNSET : 0);
     if (tzr_next_change(&r, utc, &next)) q->next_change = next;
     tz_copy_name(q->zone, sizeof(q->zone), c.zone);
     tz_copy_name(q->rule, sizeof(q->rule), c.tz);

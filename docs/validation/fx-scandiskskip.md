@@ -42,6 +42,12 @@ clusters remain allocated; the allocator cannot reuse them as free space.
 The compaction redo protocol still replays committed transactions before writes.
 No memory limit or publication/journal ordering changes are required.
 
+The fx-review46 correction retains the write gate if that proof stopped at
+an ordinary file's published EOF with allocation tails still unproved.
+Without recovery, delete or extension could otherwise follow those links
+into another file. Both immediate and deferred scans retain this condition;
+see [the cross-review correction record](fx-review46.md).
+
 The deferred system-volume settle must finish the resumable proof rather than
 stop at a FAT-size-derived turn estimate: directory/ownership work is not
 bounded by that estimate. Each underlying step retains its existing work and
@@ -53,6 +59,7 @@ graph traversal bounds. This can still take time on a large damaged volume.
 | --- | --- |
 | FAT_RO_DIRTY, FAT_RO_IO_FLAG | Historical warning only after the integrity proof; retain on disk and on shutdown. |
 | FAT_RO_LOST | Keep allocated orphans, without reclaiming them or marking the volume checked. |
+| Unproved ordinary file tails | Read-only until normal recovery detaches them; a prefix ownership proof cannot authorize delete or extension through the remaining chain. |
 | FAT_RO_CORRUPT | Read-only: invalid BPB/reserved entries, cross-links, malformed or short chains, or other proved corruption. |
 | FAT_RO_COPIES | Read-only: unreconciled FAT disagreement; Skip does not select an authoritative copy. |
 | FAT_RO_WRITE_ERROR | Read-only: current write/flush failure or quarantined device. |

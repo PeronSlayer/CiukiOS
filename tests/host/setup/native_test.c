@@ -48,10 +48,12 @@ int __wrap_waitpid(pid_t pid,int *status,int options){assert(pid==77&&options==W
 static uint32_t removable;
 static unsigned power_calls, presents;
 static int power_errno, power_query_result;
+static uint32_t source_time_flags=CIUKI_TIME_RTC_LOCAL;
+static int32_t source_time_offset=3600;
 int ciuki_time_zone(struct ciuki_time_zone *q,uint32_t operation)
 {
     assert(operation==CIUKI_TIME_GET);
-    *q=(struct ciuki_time_zone){.flags=CIUKI_TIME_RTC_LOCAL,.local_seconds=1792713600,.utc_seconds=1792710000}; return 0;
+    *q=(struct ciuki_time_zone){.flags=source_time_flags,.local_seconds=1792710000+source_time_offset,.utc_seconds=1792710000}; return 0;
 }
 int ciuki_display_info(int fd,struct ciuki_framebuffer_info *v){assert(fd==61);v->width=800;v->height=600;v->bpp=32;return 0;}
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t fmt){assert(w==800&&h==600&&fmt==CIUKI_SURFACE_XRGB8888);return open("/dev/null",O_RDWR);}
@@ -92,6 +94,23 @@ void native_tests(const uint32_t *portrait)
     put("mnt/d/CDMANIFE.JSN",manifest,strlen(manifest));
     struct st_host h;assert(!st_native_open(&h,61,62));removable=1u<<5;
     int32_t offset=0;assert(h.rtc_offset && !h.rtc_offset(h.ctx,&offset) && offset==3600);
+    source_time_flags=CIUKI_TIME_RTC_UNSET;
+    assert(!h.rtc_offset(h.ctx,&offset) && offset==3600);
+    source_time_offset=0; /* read-only fresh CD: kernel still uses UTC0 */
+    assert(!h.rtc_offset(h.ctx,&offset) && offset==0);
+    struct st_app clock_app={.h=h,.tz=st_zone_find("Europe/Rome")};
+    const int64_t walls[]={1794657600,1782907200}; /* 12:00 CET / CEST calendars */
+    const int32_t biases[]={3600,7200};
+    for (unsigned i=0;i<2;i++) {
+        int64_t instant=st_clock_basis(&clock_app,walls[i]);
+        assert(instant==walls[i]-biases[i]);
+        assert(instant+st_zone_offset(clock_app.tz,60,instant)==walls[i]);
+        clock_app.clock_utc=1; assert(st_clock_basis(&clock_app,walls[i])==walls[i]); clock_app.clock_utc=0;
+    }
+    source_time_flags=0; /* explicit UTC source must preserve its instant */
+    assert(h.rtc_offset(h.ctx,&offset)==-ENOTSUP);
+    assert(st_clock_basis(&clock_app,walls[0])==walls[0]);
+    source_time_flags=CIUKI_TIME_RTC_LOCAL; source_time_offset=3600;
     char data[4096];size_t n=0;
     assert(h.read_file(NULL,"E:\\SYSTEM\\SETUP.STATE",data,sizeof(data),&n)==0&&n==strlen(state));
     assert(h.read_file(NULL,"E:\\SYSTEM\\SETUP.STATE",data,4,&n)==-EFBIG);
