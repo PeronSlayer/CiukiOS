@@ -256,8 +256,13 @@ int storage_enable_write(struct storage *s, unsigned drive)
 uint32_t rec_premature_records(void) { return 0; }
 /* img35: storage_init settles a large system volume's census before the boot
  * services; this harness mounts no FAT, so the settle is a recorded no-op. */
-static void storage_system_volume_settle(struct storage *s, struct storage_volume *v)
+void storage_system_volume_settle(struct storage *s, struct storage_volume *v)
 { (void)s; (void)v; }
+/* fx-scandiskskip: storage_init records the ScanDisk Skip/autoscan policy;
+ * this harness boots without options and mounts no FAT. */
+static bool boot_option(const char *option) { (void)option; return false; }
+void storage_scandisk_policy(struct storage *s, uint32_t boot_flags, bool autoscan_disabled)
+{ (void)s; (void)boot_flags; (void)autoscan_disabled; }
 /* fx-diskmgmt2 moved the boot log and pagefile starts behind one storage
  * service entry; this harness covers storage_init's ordering, not them. */
 void storage_boot_services_start(struct storage *s, bool disk_log, bool paging)
