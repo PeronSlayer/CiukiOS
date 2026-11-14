@@ -397,8 +397,27 @@ static void t23_admission_sequence(void)
     assert(!admitted && refused==ARRAY_SIZE(modes));
     puts("PASS img20 provider mode coverage: planar 12h, packed 103h/111h/114h retain exact LCD diagnosis and clean firmware handoff");
 }
+static void fullscreen_mode_chain(void)
+{
+    runtime_fixture();
+    assert(!supersavage_display_prepare(&desktop,0x13) && !supersavage_display_begin(0x13));
+    struct supersavage_mode snapshot=saved_mode;
+    const uint16_t modes[]={0x101,0x13,0x101,0x13};
+    for (unsigned i=0;i<ARRAY_SIZE(modes);i++) {
+        assert(!supersavage_display_set_mode(modes[i]));
+        assert(saved_mode.saved && register_mapping && aperture_mapping);
+        assert(!memcmp(saved_mode.cr,snapshot.cr,sizeof(snapshot.cr)));
+        assert(!memcmp(saved_mode.sr,snapshot.sr,sizeof(snapshot.sr)));
+        assert(!memcmp(&saved_mode.vga,&snapshot.vga,sizeof(snapshot.vga)));
+        assert(linear_mode==(dos_video_mode(modes[i]) ? modes[i] : 0));
+    }
+    assert(!supersavage_display_end()); supersavage_display_complete(true);
+    assert(!register_mapping && !aperture_mapping && !linear_mapping && !native_strikes);
+    puts("PASS fx-dosfsmode native: VGA/packed mode changes retain claims and original desktop register/plane snapshot; one final restore");
+}
 int main(void)
 {
+    fullscreen_mode_chain();
     t23_admission_sequence();present_handoff();ownership();accelerator_quarantine();img29_quarantined_accelerator();packed_ownership();refusal_and_recovery();strikes_and_retry();
     runtime_fixture(); card.cr[0x6B]=2;
     for (unsigned n=0;n<4;n++) {

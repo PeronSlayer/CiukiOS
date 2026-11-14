@@ -78,6 +78,7 @@ int biosvm_video_dpms(unsigned state); /* VBE states 0, 1, 4 */
 /* Standard VGA or one of dos_video_mode's fixed VBE modes. VBE requires
  * info for validated LFB transport; this remains a kernel-only service. */
 int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256]);
+int biosvm_video_fullscreen_set_mode(uint16_t mode, uint8_t info[256]);
 int biosvm_video_fullscreen_end(uint16_t desktop_mode, uint8_t info[256]);
 int biosvm_video_power_state(bool restore);
 int biosvm_input_power_pause(bool pause);

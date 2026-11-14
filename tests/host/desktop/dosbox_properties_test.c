@@ -1313,6 +1313,8 @@ static void placement_profile_tests(void)
 #include "dos2_test.h"
 int main(int argc, char **argv)
 {
+    for (unsigned i=0;i<DESK_GAME_COUNT;i++) assert(desk_games[i].fullscreen);
+
     setvbuf(stdout,NULL,_IONBF,0);
     char clip[192]; snprintf(clip,sizeof(clip),DOSBOX_SETTINGS_DIR "/clipboard");
     assert(!mkdir(DOSBOX_SETTINGS_DIR,0755) || errno==EEXIST); assert(!du_clipboard_path(clip));

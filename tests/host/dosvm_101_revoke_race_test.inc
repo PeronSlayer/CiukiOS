@@ -109,6 +109,25 @@ static void test_101_revoke_races(void)
             native_race_switch(&native_race_main,&native_race_guest,v->task);
             fs_checkpoint_hook=0; preempt_hook=0; sleep_hook=0;
             CHECK(native_race_guest_done && !fullscreen_busy);
+            if (poll) {
+                /* The display poll finished before the guest reprogrammed
+                 * its mode. Its lease and new direct mapping stay active. */
+                CHECK(v->fullscreen && fs_display && fs_ends==native_race_ends);
+                CHECK(!fullscreen_return && !v->fullscreen_hold && v->vbe_direct.pages);
+                CHECK(!fullscreen_mode_vm && !v->vbe_direct.copying);
+                uint8_t value=0xFF;
+                CHECK(!dosvm_read(v,v->vbe_buffer.base,&value,1) && !value);
+                CHECK(*(uint8_t *)P2V(fs_direct_phys)==0);
+                v->fullscreen_parked=true;
+                CHECK(!dosvm_fullscreen_leave(key,false));
+                CHECK(used_pages==used && g_user_mappings==mappings &&
+                    v->memory.pool.resident==resident && v->memory.pool.pinned==pinned);
+                v->started=false; v->task->state=T_BLOCKED;
+                CHECK(!dosvm_destroy(key,true));
+                free(guest_stack); free(display_stack);
+                printf("PASS fx-dosfsmode poll/mode race cache=%s: retained lease, copy-back before clear, regrant after worker\n",cache ? "UC" : "WC");
+                continue;
+            }
             CHECK(!v->vbe_direct.pages && !v->vbe_direct.copying && !v->vbe_direct.lfb.mapped);
             CHECK(fs_display && fs_ends==native_race_ends && fullscreen_return && v->fullscreen_hold);
             for (unsigned i=0;i<256;i++) {

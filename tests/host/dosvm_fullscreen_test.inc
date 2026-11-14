@@ -563,6 +563,9 @@ static void test_fullscreen_dosfull(void)
     uint8_t mono=7; CHECK(!dosvm_write(v,0x449,&mono,1)); CHECK(!(dosfull_status(key)&CIUKI_DOSVM_GRAPHICS));
     uint8_t text=3; CHECK(!dosvm_write(v,0x449,&text,1));
     tweak_mode(&v->vga,320,240,false); CHECK(dosfull_status(key)&CIUKI_DOSVM_GRAPHICS);
+    CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen);
+    CHECK(dosfull_status(key)&CIUKI_DOSVM_GRAPHICS);
+    CHECK(!dosvm_fullscreen_leave(key,false));
     int10(v,0x0003,0,0,0); dosvm_vga_sync(v,true); CHECK(!(dosfull_status(key)&CIUKI_DOSVM_GRAPHICS));
     v->vbe_mode=0x101; CHECK(dosfull_status(key)&CIUKI_DOSVM_GRAPHICS); v->vbe_mode=0;
     struct ciuki_dosvm_command close=command_for(key.id,key.generation);
@@ -587,8 +590,8 @@ static void vbe_saved_vga_restore(struct dosvm *v,struct dosvm_key key,bool full
     f=vf(0x4F02,saved,0,0);
     CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F && !v->vbe_mode);
     if (fullscreen) {
-        CHECK(fullscreen_return && v->fullscreen_hold && fs_display);
-        dosvm_fullscreen_poll();
+        CHECK(v->fullscreen && !fullscreen_return && !v->fullscreen_hold && fs_display);
+        CHECK(!dosvm_fullscreen_leave(key,false));
     }
     CHECK(!v->fullscreen && !v->fullscreen_hold && !fs_display);
     f=vf(0x4F03,0,0,0);
@@ -769,19 +772,57 @@ static void test_fullscreen_vbe(void)
     f=vf(0x0800,0xFEC0,0,0);f.tf.edi=4096;CHECK(dosvm_vbe_map(v,&f,0x0800)==1);
     f=vf(0x0801,v->vbe_buffer.base>>16,v->vbe_buffer.base&65535,0);
     CHECK(!dosvm_vbe_map(v,&f,0x0801) && dosvm_vbe_map(v,&f,0x0801)==1);v->dpmi.clients=0;
-    /* Mode changes while full-screen park and return through the same worker. */
-    CHECK(!dosvm_fullscreen_enter(key));f=vf(0x4F02,0x4101,0,0);
-    CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F && v->fullscreen_hold);
-    dosvm_fullscreen_poll();CHECK(!v->fullscreen && !v->fullscreen_hold && v->vbe_mode==0x101);
-    CHECK(!dosvm_fullscreen_enter(key));int10(v,3,0,0,0);
-    CHECK(fullscreen_return && v->fullscreen_hold && !v->vbe_mode);
-    dosvm_fullscreen_poll();CHECK(!v->fullscreen && !v->fullscreen_hold && !fs_display);
-    int10(v,0x13,0,0,0);CHECK(!dosvm_fullscreen_enter(key));hardware=card_bus;
-    vga_hardware_load(&v->vga,&hardware);f=vf(0x4F02,0x4114,0,0);
-    CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F && v->fullscreen_hold);
-    dosvm_fullscreen_poll();CHECK(!v->fullscreen && !v->fullscreen_hold && v->vbe_mode==0x114);
-    fs_linear_error=-EIO;CHECK(dosvm_fullscreen_enter(key)==DISPLAY_FULLSCREEN_WINDOWED && !fs_display && !v->fullscreen_hold);
-    fs_linear_error=0;
+    /* The same lease spans 13h -> 101h -> 13h, in each provider profile.
+     * Neither a transient busy response nor a text screen restores desktop. */
+    for (unsigned native=0;native<2;native++) {
+        fs_native=native;
+        int10(v,0x13,0,0,0);
+        fs_begin_busy=10000;
+        unsigned refused=v->fullscreen_refusals;
+        uint64_t requested=g_ticks;
+        CHECK(dosvm_fullscreen_enter(key)==-EBUSY && !v->fullscreen && !v->fullscreen_hold);
+        CHECK(g_ticks-requested==FS_MODE_RETRY_MS && !v->fullscreen_error && v->fullscreen_refusals==refused);
+        fs_begin_busy=3;
+        unsigned refusals=v->fullscreen_refusals;
+        CHECK(!dosvm_fullscreen_enter(key) && !fs_begin_busy);
+        CHECK(v->fullscreen_refusals==refusals);
+        unsigned begins=fs_begins,ends=fs_ends,sets=fs_mode_sets;
+        const unsigned chain[]={0x4101,0x13,0x101,0x13,3,0x13};
+        for (unsigned i=0;i<ARRAY_SIZE(chain);i++) {
+            fs_mode_busy=i==0 ? 3 : 0;
+            uint64_t switched=g_ticks;
+            v->irq.rm[3].active=true; v->irq.rm[3].tick=switched-10;
+            v->dpmi.depth=1; v->dpmi.rec[0]=(struct dpmi_record){.flags=DPMI_RF_HWINT,
+                .isr_measured=true,.isr_tick=switched-20};
+            f=vf(0x4F02,chain[i],0,0);
+            CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F);
+            CHECK(v->irq.rm[3].tick==g_ticks-10 && v->dpmi.rec[0].isr_tick==g_ticks-20);
+            v->irq.rm[3].active=false; v->dpmi.depth=0;
+            CHECK(v->fullscreen && fs_display && !v->fullscreen_hold && !fullscreen_return);
+            CHECK(!fullscreen_busy && !fullscreen_mode_vm && !fullscreen_revoked);
+            CHECK(fs_begins==begins && fs_ends==ends && !v->fullscreen_refusals);
+            CHECK(fs_mode_sets==sets+i+1+3 && !fs_mode_busy);
+            dosvm_fullscreen_poll(); CHECK(v->fullscreen && fs_ends==ends);
+            if (!v->vbe_mode) { hardware=card_bus; vga_hardware_load(&v->vga,&hardware); }
+        }
+        dosfull_hotkey(v); CHECK(!v->fullscreen && fs_ends==ends+1);
+        dosfull_hotkey(v); CHECK(v->fullscreen && fs_begins==begins+1);
+        CHECK(!dosvm_fullscreen_leave(key,false));
+    }
+    fs_native=false;
+    int10(v,0x13,0,0,0); CHECK(!dosvm_fullscreen_enter(key));
+    unsigned ends=fs_ends;
+    fs_mode_busy=10000;
+    uint64_t began=g_ticks;
+    f=vf(0x4F02,0x4101,0,0);
+    CHECK(!dosvm_vga_bios(v,&f) && v->fullscreen && fullscreen_return);
+    CHECK(g_ticks-began==FS_MODE_RETRY_MS && fs_ends==ends && v->fullscreen_error==-EBUSY);
+    fs_mode_busy=0; dosvm_fullscreen_poll(); CHECK(!v->fullscreen && fs_ends==ends+1);
+    CHECK(!dosvm_fullscreen_enter(key));
+    fs_linear_error=-EIO; f=vf(0x4F02,0x4114,0,0);
+    CHECK(!dosvm_vga_bios(v,&f) && fullscreen_return && v->fullscreen_error==-EIO);
+    fs_linear_error=0; dosvm_fullscreen_poll(); CHECK(!v->fullscreen && !fs_display);
+    puts("PASS fx-dosfsmode: retained 13h/101h/13h and text mode chains, both providers, bounded EBUSY retries, paused IRQ guards, Alt+Enter both ways, contained failure");
     struct ciuki_dosvm_command close=command_for(key.id,key.generation);
     CHECK(!finish_test_vm(&close,sizeof(close)));empty();
     v=create();f=vf(0x4F02,0x4101,0,0);

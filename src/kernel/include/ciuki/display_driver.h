@@ -39,6 +39,8 @@ struct display_mode_provider {
     /* Actual component precision programmed and checked by begin for
      * indexed packed modes (6 or 8); unrelated to framebuffer bpp. */
     uint8_t indexed_dac_bits;
+    /* Reprogram an existing DOS lease without replacing its desktop snapshot. */
+    int (*set_mode)(uint16_t);
 };
 struct display_selftest_result {
     unsigned tried, passed, skipped, timeouts, completed;

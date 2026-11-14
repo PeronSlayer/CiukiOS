@@ -55,8 +55,10 @@ int game_stored_usage(void)
     struct dosbox_profile p; dosbox_profile_default(&p, "\\DOOM\\DOOM.EXE");
     /* fx-bc-dos "Restore settings on startup" (Win98 default) stores the
      * window view on close; only a usage other than the program default
-     * (graphics full screen) is a remembered choice. */
-    return dosbox_profile_load(&p) == 1 && !p.command[0] && p.screen != DOSBOX_SCREEN_GRAPHICS ? (int)p.screen : -1;
+     * (catalogue Full-screen) is a remembered choice. */
+    if (dosbox_profile_load(&p)!=1) return -1;
+    unsigned x,y; dosbox_profile_view_restore(&p,&x,&y);
+    return !p.command[0] && p.screen!=DOSBOX_SCREEN_FULL ? (int)p.screen : -1;
 }
 uint64_t game_window_closed(void) { return window_closed_at; }
 /* fx-pif mode "pif": the program's stored PIF settings (Memory, Misc keys,
@@ -69,6 +71,18 @@ void game_pif_profile(void)
     p.windows_keys = DOSBOX_WINDOWS_KEYS & ~CIUKI_DOSVM_KEY_ALT_ENTER; p.run = DOSBOX_RUN_MINIMIZED;
     p.hotkey = 'D' | 0x600u; p.screen_saver = 0; p.mouse_exclusive = 1;
     assert(!dosbox_profile_save(&p));
+}
+/* Exercise the binary PIF Full-screen bit through the production import. */
+void game_pif_fullscreen_profile(void)
+{
+    struct dosbox_profile p,q;
+    uint8_t data[DOSBOX_PIF_BYTES];
+    dosbox_profile_default(&p,"\\DOOM\\DOOM.EXE"); p.screen=DOSBOX_SCREEN_FULL;
+    assert(dosbox_pif_export(&p,"DOOM",data)==DOSBOX_PIF_BYTES);
+    dosbox_profile_default(&q,p.key);
+    assert(!dosbox_pif_import(data,sizeof(data),&q) && q.screen==DOSBOX_SCREEN_FULL);
+    q.command[0]=0;
+    assert(!dosbox_profile_save(&q));
 }
 static unsigned policies, policies_before_window; static struct desk_packet first_policy, last_policy; static int window_created;
 static uint64_t last_policy_at;

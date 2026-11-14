@@ -575,7 +575,12 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
     if (bytes && (bytes > 65536 || offset > 65536 - bytes || f->es > 0xFFFF ||
         !dosvm_range(v, (f->es << 4) + offset, bytes, output) ||
         (output && !dosvm_user_buffer(v, (f->es << 4) + offset, bytes)))) return -EFAULT;
-    if (hardware_mode && !linear_mode) { v->fullscreen_transfer_ax = (uint16_t)ax; dosvm_fullscreen_model_begin(v); }
+    bool mode_change=hardware_mode && !function && cvga_find_mode(ax&0x7F);
+    if (mode_change) {
+        int e=dosvm_fullscreen_mode_begin(v);
+        if (e) { dosvm_fullscreen_mode_changed(v); return e; }
+    }
+    if (hardware_mode && !linear_mode && !mode_change) { v->fullscreen_transfer_ax = (uint16_t)ax; dosvm_fullscreen_model_begin(v); }
     cvbios_regs r = {f->tf.eax, f->tf.ebx, f->tf.ecx, f->tf.edx,
                      f->tf.esi, f->tf.edi, f->tf.ebp, (uint16_t)f->es, (uint16_t)f->ds};
     v->video_bus_fault = false;
@@ -590,13 +595,13 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
          * transport alone), so A0000h would keep aliasing the old bank. */
         if (v->video_direct == VIDEO_BANK) dosvm_vga_sync(v, true);
         v->vbe_mode=0; v->vbe_linear=false; v->vbe_bank=0; v->video_presented=false;
-        if (hardware_mode && linear_mode) dosvm_fullscreen_mode_changed(v);
     }
     if (handled && (!function || function == 0x0E || function == 9 || function == 0x0A || function == 0x13))
         dosvm_launch_video(v);
     dosvm_vga_direct(v);                          /* f3-06: the mode set may close the window */
     if (v->video_bus_fault) {
-        if (hardware_mode && !linear_mode) dosvm_fullscreen_model_end(v);
+        if (mode_change) dosvm_fullscreen_mode_changed(v);
+        else if (hardware_mode && !linear_mode) dosvm_fullscreen_model_end(v);
         return -EFAULT;
     }
     f->tf.eax = r.eax; f->tf.ebx = r.ebx; f->tf.ecx = r.ecx; f->tf.edx = r.edx;
@@ -610,7 +615,8 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
     }
     uint16_t pos;
     if (!dosvm_read(v, 0x450, &pos, 2)) v->cursor = (pos >> 8) * 80 + (pos & 255);
-    if (hardware_mode && !linear_mode) dosvm_fullscreen_model_end(v);
+    if (mode_change) dosvm_fullscreen_mode_changed(v);
+    else if (hardware_mode && !linear_mode) dosvm_fullscreen_model_end(v);
     return 0;
 }
 

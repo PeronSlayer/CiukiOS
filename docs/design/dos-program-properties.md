@@ -167,7 +167,7 @@ in a window (Dosprmpt.pif), as the owner's decision keeps it.
 Decision (`apps/dosbox/program.h`, `dosbox.c`, `window.h`):
 
 * The profile's `screen` field is the Screen tab's Usage, now four values:
-  Window (0), Full screen (1, the whole session from its first frame),
+  Window (0), Full screen (1, the whole session before command launch),
   Exclusive full screen (2, also paused in the background, the G17 MS-DOS mode
   equivalent) and **Full screen for graphics** (3), the default of every
   program: its text screens stay in the window and its first graphics mode
@@ -196,8 +196,9 @@ Decision (`apps/dosbox/program.h`, `dosbox.c`, `window.h`):
   `dosbox: fullscreen auto ... result=refused ... continuation=windowed`
   record beside the kernel's one `fullscreen_refused` record, is not retried
   in that session and changes no setting. A busy display or a focus race is
-  retried after 1 s. A return the user did not ask for (a VBE mode change,
-  Alt+Tab, another window taking the focus) enters again when the window has
+  retried after 1 s within a 3 s busy retry period. A guest video mode change
+  keeps the existing lease and programs its mode in place (fx-dosfsmode).
+  A return the user did not ask for (Alt+Tab, another window taking the focus) enters again when the window has
   the focus, 1 s after the return at the earliest (Alt+Tab's focus change
   reaches the desktop after the return) and at most 16 times per session.
   A safely restored watchdog return waits for the same VM's next mode set
@@ -207,6 +208,14 @@ Decision (`apps/dosbox/program.h`, `dosbox.c`, `window.h`):
   progress watchdog, recovery policy and loader qualification limits.
   When the program ends and the window stays ("Finished - <name>"), the DOS
   Box leaves full screen so its last screen is readable.
+* Explicit PIF Full-screen (or Exclusive) usage enters before typing the
+  program command, without waiting for a graphics frame. The shipped Games
+  catalogue sets Full-screen for its five DOS titles, including Warcraft II;
+  Games edition shortcuts pass `--screen=full` as their default. A stored
+  profile or adopted PIF takes precedence over a launcher default. Graphics-only
+  usage returns to its window on a text mode; Full-screen usage retains text
+  and graphics modes. See [fx-dosfsmode](../validation/fx-dosfsmode.md) for the
+  primary sources and the retained-provider transition contract.
 * Files' Properties for an MS-DOS program (MZ without a PE header, or a
   non-empty .COM/.BAT, as `desk_w32_identify` decides) has a Screen page with
   the Usage choices, stored in the same profile under the key of the command
@@ -783,4 +792,3 @@ completes Protected; the dos2 INT 21h checks and structural re-checks stay.
   kernel=...` at arming (or `protected_pages refused`), and
   `[dosvm] protected_pages_stats ... opens=... closes=... system_faults=...
   violations=...` before the VM's stop record.
-

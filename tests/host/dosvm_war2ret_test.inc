@@ -199,8 +199,9 @@ static void test_war2ret_vbe(void)
     CHECK(!in_pm() && cur.tf.cs == 0xF000 && cur.tf.eip == 0x10 * 16);
     step(v, 13, 0);                              /* INT FEh: 4F02h in full screen, VM parks */
     sleep_hook = 0;
-    CHECK(w2r_worker_runs == 1 && !v->fullscreen && !fs_display && !v->fullscreen_hold);
-    CHECK(v->fullscreen_cause == DOSVM_FS_MODE_CHANGE && v->vbe_mode == 0x101 && !v->vbe_linear);
+    CHECK(!w2r_worker_runs && v->fullscreen && fs_display && !v->fullscreen_hold);
+    CHECK(!fullscreen_return && v->vbe_mode==0x101 && !v->vbe_linear);
+    v->fullscreen_parked=true; CHECK(!dosvm_fullscreen_leave(key,false));
     step(v, 13, 0);                              /* IRET of the ROM stub */
     CHECK(!in_pm() && cur.tf.cs == 0xF000 && cur.tf.eip == DPMI_RM_RETURN);
     step(v, 13, 0);
@@ -210,11 +211,11 @@ static void test_war2ret_vbe(void)
     memset(frame_buffer, 0, sizeof(frame_buffer));
     (void)dosvm_vga_present(v, capture_row, frame_buffer, g_ticks, &d);
     uint64_t want = 1ull << 63 | (uint64_t)0x101 << 32 | (uint64_t)640 << 16 | (uint64_t)480 << 1;
-    printf("fx-war2ret vbe: PM INT 10h 4F02h 0101h in full screen: cause=mode-change, window record %s\n",
+    printf("fx-war2ret vbe: PM INT 10h 4F02h 0101h in full screen: retained lease then explicit leave, window record %s\n",
            v->window_video_key == want ? "vbe=101 640x480 text=0" : "wrong");
     CHECK(v->window_video_key == want);
     w2r_close(v);
-    puts("PASS fx-war2ret vbe: a protected-mode VBE mode set in full screen returns to a window that states and shows 101h");
+    puts("PASS fx-war2ret vbe: a protected-mode VBE mode set retains full screen; explicit leave states and shows 101h");
 }
 
 static void test_war2ret(const char *only)

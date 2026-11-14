@@ -1583,6 +1583,29 @@ static int fullscreen_call(struct biosvm_regs *r, uint32_t *budget, bool vbe, bo
     if (!e && !recovery) e=logged;
     return e;
 }
+/* Set/query under the retained ownership claim; never overwrite the desktop's
+ * 4F04h snapshot during a guest mode change (VBE Core 3.0, functions 02/04). */
+static int fullscreen_set_mode(uint16_t mode, bool packed, uint8_t info[256], uint32_t *budget)
+{
+    int e;
+    struct biosvm_regs r;
+    /* The fixed synthetic inventory is selected by the display service;
+     * guest registers/firmware pointers are never forwarded. */
+    r=(struct biosvm_regs){.interrupt=0x10,.eax=packed ? 0x4F02 : mode,.ebx=packed ? mode|0x4000 : 0};
+    e=fullscreen_call(&r,budget,packed,false);
+    if (!e) {
+        r=(struct biosvm_regs){.interrupt=0x10,.eax=packed ? 0x4F03 : 0x0F00};
+        e=fullscreen_call(&r,budget,packed,false);
+        if (!e && (packed ? (r.ebx&0x7FFF)!=(mode|0x4000) : (r.eax&0x7F)!=mode)) e=-V86_EIO;
+    }
+    if (!e && packed) {
+        memset(P2V(BIOSVM_SCRATCH+0x800),0,256);
+        r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4F01,.ecx=mode,
+            .es=BIOSVM_SCRATCH>>4,.edi=0x800};
+        if (!(e=fullscreen_call(&r,budget,true,false))) memcpy(info,P2V(BIOSVM_SCRATCH+0x800),256);
+    }
+    return e;
+}
 int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
 {
     bool standard=mode<=3 || mode==0x0D || mode==0x0E || mode==0x10 || mode==0x11 || mode==0x12 || mode==0x13;
@@ -1616,21 +1639,7 @@ int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
     if (e) goto revoke_fs;
     memcpy(fullscreen_saved,P2V(BIOSVM_VIDEO_STATE),bytes);
     fullscreen_bytes=bytes;
-    /* The fixed synthetic inventory is selected by the display service;
-     * guest registers/firmware pointers are never forwarded. */
-    r=(struct biosvm_regs){.interrupt=0x10,.eax=packed ? 0x4F02 : mode,.ebx=packed ? mode|0x4000 : 0};
-    e=fullscreen_call(&r,&budget,packed,false);
-    if (!e) {
-        r=(struct biosvm_regs){.interrupt=0x10,.eax=packed ? 0x4F03 : 0x0F00};
-        e=fullscreen_call(&r,&budget,packed,false);
-        if (!e && (packed ? (r.ebx&0x7FFF)!=(mode|0x4000) : (r.eax&0x7F)!=mode)) e=-V86_EIO;
-    }
-    if (!e && packed) {
-        memset(P2V(BIOSVM_SCRATCH+0x800),0,256);
-        r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4F01,.ecx=mode,
-            .es=BIOSVM_SCRATCH>>4,.edi=0x800};
-        if (!(e=fullscreen_call(&r,&budget,true,false))) memcpy(info,P2V(BIOSVM_SCRATCH+0x800),256);
-    }
+    e=fullscreen_set_mode(mode,packed,info,&budget);
     /* Even a failed mode set may have touched hardware: retain the saved
      * state and leases for rollback if execution is still safe. A fatal
      * fault pins the leases without keeping an active transaction. */
@@ -1639,6 +1648,29 @@ revoke_fs:
     fullscreen_aperture(false);
     if (!fullscreen_video && !family_disabled(BIOS_VIDEO) && release_video()) e=-V86_EIO;
 done_fs:
+    kmutex_unlock(&request_mutex);
+    return e;
+}
+int biosvm_video_fullscreen_set_mode(uint16_t mode, uint8_t info[256])
+{
+    bool standard=mode<=3 || mode==0x0D || mode==0x0E || mode==0x10 || mode==0x11 || mode==0x12 || mode==0x13;
+    bool packed=dos_video_native_legacy(mode);
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++)
+        if (g_boot.display.modes[i].id==mode) packed=true;
+    if ((!standard && !packed) || (packed && !info) || !g_current ||
+        g_current==vm_thread || !(read_eflags()&V86_IF)) return -EINVAL;
+    kmutex_lock(&request_mutex);
+    int e=-V86_EIO;
+    if (family_disabled(BIOS_VIDEO) || video_recovering) goto done_mode;
+    if (!fullscreen_video || !fullscreen_bytes || !video_claimed) goto done_mode;
+    if ((e=video_owner("fullscreen_set_mode"))) goto done_mode;
+    fullscreen_aperture(true);
+    uint32_t budget=2000;
+    e=fullscreen_set_mode(mode,packed,info,&budget);
+    fullscreen_aperture(false);
+    /* A fault retains/quarantines the same claims and saved desktop state;
+     * the caller uses the existing end/recovery path. */
+done_mode:
     kmutex_unlock(&request_mutex);
     return e;
 }

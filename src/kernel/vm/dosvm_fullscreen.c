@@ -598,28 +598,67 @@ static int map_aperture(struct dosvm *v, bool grant)
     }
     return 0;
 }
-void dosvm_fullscreen_mode_changed(struct dosvm *v)
+#define FS_MODE_RETRY_MS 750u
+static const struct task *fullscreen_mode_service;
+static uint64_t fullscreen_mode_tick,fullscreen_mode_cycles;
+static void mode_clock_resume(struct dosvm *v)
+{
+    /* Same fx-biosvm2 guard policy as fullscreen_checkpoint: firmware and
+     * display waits are not execution inside a guest IRQ handler. */
+    uint32_t flags=irq_save();
+    uint64_t paused=g_ticks-fullscreen_mode_tick;
+    uint64_t cycles=dosvm_perf_clock()-fullscreen_mode_cycles;
+    for (unsigned irq=0;irq<16;irq++)
+        if (v->irq.rm[irq].active) v->irq.rm[irq].tick+=paused;
+    for (unsigned i=0;i<v->dpmi.depth;i++) {
+        struct dpmi_record *r=&v->dpmi.rec[i];
+        if ((r->flags&DPMI_RF_HWINT) && r->isr_measured) {
+            r->isr_tick+=paused; r->isr_tsc+=cycles;
+        }
+    }
+    irq_restore(flags);
+}
+/* The guest's BIOS continuation owns this pin, separately from a sleeping
+ * display worker. It closes old direct mappings before any buffer clear or
+ * geometry change, and never releases the provider's desktop snapshot. */
+int dosvm_fullscreen_mode_begin(struct dosvm *v)
 {
     uint32_t flags=irq_save();
-    if (fullscreen_owner!=v || !v->fullscreen) { irq_restore(flags); return; }
-    /* Keep transient SoundSentry registers out of the mode transition. */
-    sentry_clear();
-    /* Copy-back can yield. Pin the global owner and aperture snapshot until
-     * this VM's mode-change continuation has queued the ordered return. */
+    if (fullscreen_owner!=v || !v->fullscreen) { irq_restore(flags); return 0; }
     fullscreen_mode_vm=v;
-    irq_restore(flags);
-    /* A display worker may already be copying after a park timeout. Let it
-     * finish before the guest can clear/reuse the retained RAM buffer. Its
-     * leave must defer while this independent pin remains held. */
-    while (!dosvm_vbe_direct_revoke(v)) task_sleep_ms(1);
-    /* A guest worker cannot synchronously park itself. Finish the synthetic
-     * operation, then park at its normal checkpoint for the display worker. */
-    arch_vga_io(false); map_aperture(v,false);
-    fullscreen_model_changed=true; fullscreen_return=true; return_cause(DOSVM_FS_MODE_CHANGE);
-    fullscreen_revoked=true; if (transfer_vm==v) transfer_vm=0;
     v->fullscreen_hold=true;
-    display_fullscreen_return_request();
-    flags=irq_save(); fullscreen_mode_vm=0; irq_restore(flags);
+    fullscreen_mode_tick=g_ticks; fullscreen_mode_cycles=dosvm_perf_clock();
+    irq_restore(flags);
+    uint64_t until=deadline_after_ms(FS_MODE_RETRY_MS);
+    while (!dosvm_vbe_direct_revoke(v) || fullscreen_busy) {
+        if (deadline_passed(until)) {
+            v->fullscreen_error=-ETIMEDOUT;
+            fullscreen_return=true; return_cause(DOSVM_FS_PRESENT_ERROR);
+            v->fullscreen_hold=true; arch_vga_io(false);
+            mode_clock_resume(v);
+            fullscreen_mode_vm=0;
+            display_fullscreen_return_request();
+            return -ETIMEDOUT;
+        }
+        task_sleep_ms(1);
+    }
+    fullscreen_busy=true;
+    fullscreen_mode_service=fullscreen_service_task;
+    fullscreen_service_task=g_current;
+    sentry_clear();
+    dosvm_vga_sync(v,true); /* close a bank window using the old geometry */
+    if (!fullscreen_linear) {
+        v->fullscreen_transfer_ax=0;
+        dosvm_fullscreen_model_begin(v);
+        transfer_restore(v);
+        sr_guard_restore(v->info.key);
+    }
+    arch_vga_io(false);
+    int e=map_aperture(v,false); /* uses the OLD transport kind */
+    fullscreen_model_changed=true; fullscreen_revoked=true;
+    v->fullscreen_model=true; /* BIOS memory cycles address the shadow */
+    if (transfer_vm==v) transfer_vm=0;
+    return e;
 }
 /* The DAC and mask last loaded into the adapter by the VBE transport. */
 static uint8_t fullscreen_dac[256][3],fullscreen_mask;
@@ -696,6 +735,79 @@ static bool linear_palette(struct dosvm *v,bool force)
     fullscreen_palette=changes;
     return true;
 }
+/* Complete a BIOS mode set in the same full-screen session. A real error
+ * queues the normal contained return; transient EBUSY never becomes a
+ * windowed continuation and cannot spin indefinitely. */
+void dosvm_fullscreen_mode_changed(struct dosvm *v)
+{
+    if (fullscreen_mode_vm!=v) return;
+    uint8_t bios_mode=0;
+    int e=dosvm_read(v,0x449,&bios_mode,1);
+    uint16_t mode=v->vbe_mode ? v->vbe_mode : bios_mode;
+    uint64_t until=deadline_after_ms(FS_MODE_RETRY_MS);
+    struct fs_boost boost=boost_begin();
+    if (!e) do {
+        if (fullscreen_return || fullscreen_power || !dosvm_valid(v->info.key) ||
+            !same_key(v->info.key,dosvm_focused_key())) { e=-EINTR; break; }
+        e=display_fullscreen_set_mode(mode);
+        if (e!=-EBUSY || deadline_passed(until)) break;
+        task_sleep_ms(1);
+    } while (true);
+    if (!e && (fullscreen_return || fullscreen_power || !dosvm_valid(v->info.key))) e=-EINTR;
+    fullscreen_linear=v->vbe_mode!=0;
+    fullscreen_direct=!fullscreen_linear && !display_fullscreen_native();
+    fullscreen_status_virtual=false;
+    fullscreen_dac_cursor=false;
+    if (!e && fullscreen_linear) {
+        const struct dos_video_mode *m=dos_video_mode(mode);
+        unsigned bits=display_fullscreen_dac_bits();
+        fullscreen_dac_bits=m && m->bpp==8 ? bits : 0;
+        if (!m || (m->bpp==8 && bits!=6 && bits!=8)) e=-EOPNOTSUPP;
+        if (!e) { (void)linear_palette(v,true); e=dosvm_vbe_flush(v,true); if (e>0) e=0; }
+        if (!e) (void)dosvm_vbe_direct_enter(v);
+    } else if (!e) {
+        if (!fullscreen_mapping) {
+            fullscreen_mapping=vmm_map_mmio(0xA0000,0x20000,true);
+            hardware=(struct vga_hardware_bus){fullscreen_mapping,fs_in,fs_out,fs_read,fs_write,false};
+        }
+        if (!fullscreen_mapping) e=-ENOMEM;
+        else {
+            fullscreen_status_virtual=status_toggles(&hardware)==FS_STATUS_READS-1;
+            vga_hardware_load(&v->vga,&hardware);
+            unsigned bad=vga_hardware_verify(&v->vga,&hardware);
+            if (vga_hardware_verify_decide(bad,&v->vga,&hardware)) e=-EIO;
+        }
+    }
+    if (!e && (fullscreen_return || fullscreen_power || !dosvm_valid(v->info.key) ||
+               !same_key(v->info.key,dosvm_focused_key()))) e=-EINTR;
+    if (!e) {
+        sr_guard_save();
+        e=map_aperture(v,true);
+    }
+    if (!e) {
+        fullscreen_dirty=0; fullscreen_revoked=false; fullscreen_model_changed=false;
+        v->video_presented=false; v->video_lut_valid=false; v->window_video_key=0;
+        v->fullscreen_progress=g_ticks; v->fullscreen_ip=UINT32_MAX;
+        fullscreen_guest_cycles=dosvm_guest_clock(v);
+        fullscreen_frame_seen=mode<=3; fullscreen_palette_frame=false;
+        fullscreen_sample_tick=g_ticks; fullscreen_sample_frame=false;
+        fullscreen_frame_deadline=deadline_after_ms(FS_FIRST_FRAME_MAX_MS);
+        klog("[dosvm] fullscreen_mode vm=%u generation=%u mode=%u result=0",
+            v->info.key.id,v->info.key.generation,mode);
+    } else {
+        if (e!=-EINTR) v->fullscreen_error=e;
+        fullscreen_return=true; return_cause(DOSVM_FS_PRESENT_ERROR);
+        v->fullscreen_hold=true; fullscreen_revoked=true; arch_vga_io(false);
+        display_fullscreen_return_request();
+    }
+    v->fullscreen_model=false;
+    mode_clock_resume(v);
+    fullscreen_service_task=fullscreen_mode_service;
+    fullscreen_busy=false; fullscreen_mode_vm=0;
+    boost_end(&boost);
+    if (!e) unhold(v);
+    else dosvm_present_notify(v);
+}
 int dosvm_fullscreen_enter(struct dosvm_key key)
 {
     struct dosvm *v=dosvm_lookup(key);
@@ -741,8 +853,15 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     if (!fullscreen_linear && !fullscreen_mapping) fullscreen_mapping=vmm_map_mmio(0xA0000,0x20000,true);
     if (!fullscreen_linear && !fullscreen_mapping) { e=-ENOMEM; goto resume; }
     hardware=(struct vga_hardware_bus){fullscreen_mapping,fs_in,fs_out,fs_read,fs_write,false};
-    if ((e=display_fullscreen_begin(mode))) {
-        recovery_failed=e<0;
+    uint64_t until=deadline_after_ms(FS_MODE_RETRY_MS);
+    do {
+        if (fullscreen_power || !dosvm_valid(key) || !same_key(key,dosvm_focused_key())) { e=-EINTR; break; }
+        e=display_fullscreen_begin(mode);
+        if (e!=-EBUSY || deadline_passed(until)) break;
+        task_sleep_ms(1);
+    } while (true);
+    if (e) {
+        recovery_failed=e<0 && e!=-EBUSY && e!=-EINTR;
         if (recovery_failed) fullscreen_restore_error=e;
         goto resume;
     }
@@ -837,6 +956,7 @@ resume:
     unhold(v);
     fullscreen_busy=false;
     boost_end(&boost);
+    if (e==-EBUSY || e==-EINTR) { entry_error(key,0); return e; }
     if (e && !recovery_failed) return entry_windowed(key,e);
     entry_error(key,e);
     return e;

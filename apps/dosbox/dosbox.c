@@ -253,25 +253,18 @@ static int name_valid(const char *name)
     for (size_t i = 0; i < n; i++) if (name[i] < 32 || name[i] > 126) return 0;
     return 1;
 }
-/* fx-dosfull (owner decision 2026-10-27): every DOS game starts full screen,
- * as Windows 98 runs "a game that uses graphics modes" full screen (Resource
- * Kit ch. 25, "Running Games"; Screen tab "Usage"). The profile's usage says
- * when the session enters full screen by itself: GRAPHICS at the program's
- * first graphics mode (STATUS CIUKI_DOSVM_GRAPHICS), FULL and EXCLUSIVE once
- * the program shows its first frame. A refusal (QEMU's standard VGA, f3-29;
- * a quarantined BIOS video family) keeps the game in its window with no
- * message, one record and no retry in this session, and changes no setting.
- * A kernel return the user did not ask for (a VBE mode change, Alt+Tab, the
- * window losing the focus) enters again once the window has the focus; a
- * watchdog return waits for new mode/store evidence; display errors stop
- * automatic entry for the session. */
+/* Screen Usage belongs to the session (Windows 98 Resource Kit ch. 25).
+ * FULL/EXCLUSIVE enter before typing the program; GRAPHICS enters on its
+ * first graphics mode. The kernel retains ownership through mode changes.
+ * Background and contained fault returns retain their existing backoff. */
 #define DOSBOX_AUTO_RETRY_MS 1000u   /* after a busy display or a focus race */
-#define DOSBOX_AUTO_ENTRIES 16u      /* automatic entries per session (mode changes) */
+#define DOSBOX_AUTO_BUSY_MS 3000u
+#define DOSBOX_AUTO_ENTRIES 16u      /* automatic entries per session */
 /* After a return the DOS Box did not ask for, Alt+Tab or another window takes
  * the focus a moment later (the kernel's synthetic Alt+Tab reaches the
  * desktop after the return); entering again before that would undo it. */
 #define DOSBOX_AUTO_RETURN_MS 1000u
-static struct { int refused, stopped, watchdog; unsigned entries; uint64_t next_at; } fs_auto;
+static struct { int refused, stopped, watchdog; unsigned entries; uint64_t next_at, busy_until; } fs_auto;
 static int fs_graphics;              /* the last STATUS: a graphics mode */
 /* 1 entered; 0 the kernel kept the window (DISPLAY_FULLSCREEN_WINDOWED is
  * success with the session still windowed); -1 busy or not focused (try
@@ -512,7 +505,7 @@ int main(int argc, char **argv)
      * conversion separately; every DOS Box record ends with a newline. */
     setvbuf(stderr, NULL, _IOLBF, BUFSIZ);
 #endif
-    int channel = 3, result = 1, pause_background = 0, properties_requested=0;
+    int channel = 3, result = 1, pause_background = 0, properties_requested=0, full_start=0;
     const char *name = "CiukiDOS", *settings_path=NULL,*startup_profile=NULL;
     const char *physical_executable=NULL,*physical_directory=NULL;
     const char *kernel_override=NULL, *network_override=NULL;
@@ -526,6 +519,7 @@ int main(int argc, char **argv)
         } else if (!strncmp(argv[i], "--name=", 7)) name = argv[i] + 7;
         else if (!strncmp(argv[i],"--dos-kernel=",13)) kernel_override=argv[i]+13;
         else if (!strncmp(argv[i],"--network=",10)) network_override=argv[i]+10;
+        else if (!strcmp(argv[i], "--screen=full")) full_start=1;
         else if (!strcmp(argv[i], "--pause-background")) pause_background = 1;
         else if (!strcmp(argv[i], "--properties")) properties_requested=1;
         else if (!strcmp(argv[i], "--dos-mode")) dos_mode_session=1;
@@ -572,6 +566,7 @@ int main(int argc, char **argv)
     if(startup_profile && dosbox_profile_default_key(&window.profile,startup_profile))return 2;
     if(startup.executable)window.profile.command[0]=0;
     window.profile.memory=game ? dosbox_memory_load(game) : 0;
+    if (full_start || (game && desk_games[game-1].fullscreen)) window.profile.screen=DOSBOX_SCREEN_FULL;
     int loaded=dosbox_profile_load(&window.profile);
     if (loaded<0) db_notice(&window,_("Invalid program properties. Using defaults."));
     else if (!loaded) {
@@ -1090,13 +1085,23 @@ int main(int argc, char **argv)
             fullscreen_notice_until=now_ms()+3000;
             notice_painted=0;
         }
-        if (!fullscreen && !failure && !loading && configured && focused && c.state==CIUKI_DOSVM_RUNNING &&
-            window.profile.screen!=DOSBOX_SCREEN_WINDOW && (window.profile.screen!=DOSBOX_SCREEN_GRAPHICS || fs_graphics) &&
-            (!typed_length || (autorun_launch_sent && !(c.changed&CIUKI_DOSVM_PROGRAM_RETURNED))) && autorun_next>=autorun_count &&
+        if (fullscreen && !fs_graphics && window.profile.screen==DOSBOX_SCREEN_GRAPHICS) {
+            struct ciuki_dosvm_command leave;
+            command(&leave,id,generation);
+            if (!ciuki_dosvm(CIUKI_DOSVM_FULLSCREEN,&leave)) fullscreen=fullscreen_seen=0;
+        }
+        int full_start_pending=window.profile.screen==DOSBOX_SCREEN_FULL || window.profile.screen==DOSBOX_SCREEN_EXCLUSIVE;
+        if (!fullscreen && !failure && configured && focused && c.state==CIUKI_DOSVM_RUNNING && !returned_seen && !pipe_mode &&
+            window.profile.screen!=DOSBOX_SCREEN_WINDOW && (full_start_pending || (!loading && fs_graphics)) &&
+            (full_start_pending || ((!typed_length || autorun_launch_sent) && autorun_next>=autorun_count)) &&
             !window.properties && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting() &&
             !fs_auto.refused && !fs_auto.stopped && !fs_auto.watchdog && fs_auto.entries<DOSBOX_AUTO_ENTRIES && now_ms()>=fs_auto.next_at) {
             fs_auto.next_at=now_ms()+DOSBOX_AUTO_RETRY_MS;
             int entered=fullscreen_enter(id,generation);
+            if (entered==-1) {
+                if (!fs_auto.busy_until) fs_auto.busy_until=now_ms()+DOSBOX_AUTO_BUSY_MS;
+                else if (now_ms()>=fs_auto.busy_until) entered=-2;
+            } else fs_auto.busy_until=0;
             if (entered>0) {
                 fs_auto.entries++; fullscreen=fullscreen_seen=1;
                 fprintf(stderr,"dosbox: fullscreen auto vm=%u generation=%u usage=%s graphics=%d result=entered\n",
@@ -1109,6 +1114,17 @@ int main(int argc, char **argv)
             }
         }
         if (fullscreen) {
+            /* Full-screen usage starts before the command, so its launcher
+             * continues here while the window renderer is bypassed. */
+            if (c.state==CIUKI_DOSVM_RUNNING && autorun_next<autorun_count && focused &&
+                !window.properties && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting()) {
+                if (!autorun_at) autorun_at=now_ms();
+                if (autorun_step(id,generation,focused,!!(c.changed&CIUKI_DOSVM_SHELL_READY))) goto done;
+                if (autorun_launch_sent && !launch_at) {
+                    launch_at=now_ms();
+                    if (policy_run!=launch_run) { policy_run=launch_run; if (send_policy(channel,&window.profile)) goto done; }
+                }
+            }
             if (!fullscreen_painted && configured) {
                 dosbox_panel(&canvas,name,icon,NULL,_("Running full screen — Alt+Enter to return"),0);
                 desk_message(&m,DESK_DAMAGE,20);
@@ -1167,7 +1183,8 @@ int main(int argc, char **argv)
             result = 1;
             goto panel;
         }
-        if (c.state == CIUKI_DOSVM_RUNNING && autorun_next < autorun_count && !window.properties && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting()) {
+        if (c.state == CIUKI_DOSVM_RUNNING && autorun_next < autorun_count && !window.properties && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting() &&
+            (!full_start_pending || fs_auto.refused || fs_auto.stopped || fs_auto.watchdog || fs_auto.entries>=DOSBOX_AUTO_ENTRIES)) {
             if (!autorun_at) autorun_at = now_ms();
             if (autorun_step(id, generation, focused, !!(c.changed&CIUKI_DOSVM_SHELL_READY))) {
                 failure = _("Unable to start");

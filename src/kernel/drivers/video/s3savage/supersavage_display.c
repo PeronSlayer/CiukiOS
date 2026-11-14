@@ -262,6 +262,31 @@ failed:
     int released=release_claims();
     return released ? released : e;
 }
+int supersavage_display_set_mode(uint16_t mode)
+{
+    if (!saved_mode.saved || !register_mapping || !aperture_mapping || published) return -EIO;
+    if (!supersavage_mode_supported(mode)) return -EOPNOTSUPP;
+    const struct dos_video_mode *m=dos_video_mode(mode);
+    if (m && framebuffer_bytes<DOS_VBE_LEGACY_BYTES) return -EOPNOTSUPP;
+    const struct resource *fb=registry_get(framebuffer_handle);
+    if (!fb || fb->generation!=framebuffer_generation || fb->state!=RS_QUIESCING ||
+        fb->type!=RES_MMIO || fb->start!=linear_phys || fb->end-linear_phys<framebuffer_bytes) return -EIO;
+    if (linear_mapping) vmm_revoke_mmio((void *)linear_mapping,DOS_VBE_LEGACY_BYTES);
+    linear_mapping=0; linear_mode=0;
+    linear_bytes=m ? DOS_VBE_LEGACY_BYTES : 0;
+    if (m) {
+        if (!linear_window) linear_window=vmm_reserve_mmio(DOS_VBE_LEGACY_BYTES);
+        if (!linear_window) return -ENOMEM;
+        linear_mapping=vmm_replace_framebuffer(linear_window,DOS_VBE_LEGACY_BYTES,linear_phys,DOS_VBE_LEGACY_BYTES);
+        if (!linear_mapping) return -ENOMEM;
+    }
+    /* saved_mode remains the desktop snapshot across the entire session. */
+    int e=supersavage_mode_enter(&saved_mode,&io,mode);
+    if (!e && m) linear_mode=mode;
+    if (e) strike();
+    outcome("mode",e);
+    return e;
+}
 int supersavage_display_end(void)
 {
     linear_mode=0;

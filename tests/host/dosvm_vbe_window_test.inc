@@ -204,7 +204,7 @@ static void vbe_window_function_cpu(void)
  * Warcraft II demo's full-screen sequence on the SuperSavage provider,
  * replayed on the production VM, full-screen state machine and monitor with
  * the fake adapter: Alt+Enter on the mode 13h logo, 4F02h 0101h while full
- * screen (mode-change return), banked title screen in the window, Alt+Enter
+ * screen (retained lease, then explicit leave), banked title screen in the window, Alt+Enter
  * into the VBE (linear transport) full screen, a palette load per retrace
  * (DOOM-style OUT 3C9h loop, fx-27 replay), Alt+Enter back to the window.
  * Each check below failed on main 50a843517:
@@ -254,15 +254,16 @@ static void test_vbe_native_war2_t23(void)
     v->fullscreen_parked = false; /* resume the modeled guest after entry */
     CHECK(v->fullscreen && fs_display && !fullscreen_linear && dosvm_vga_ports_batchable(v));
     CHECK(fs_entry_requests == requests + 1);
-    /* 2. 4F02h BX=0101h in full screen: ordered return, windowed 101h. */
+    /* 2. 4F02h BX=0101h retains ownership; explicitly switch to the window
+     * to exercise the rest of this window/palette replay. */
     struct v86_frame f = vf(0x4F02, 0x0101, 0, 0);
-    CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && v->fullscreen_hold);
-    CHECK(v->vbe_mode == 0x101 && !v->vbe_linear);
-    dosvm_fullscreen_poll();
+    CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && !v->fullscreen_hold);
+    CHECK(v->vbe_mode == 0x101 && !v->vbe_linear && v->fullscreen && fs_display);
+    CHECK(!fullscreen_return && dosvm_vga_ports_batchable(v));
+    v->fullscreen_parked=true; CHECK(!dosvm_fullscreen_leave(key,false));
     CHECK(!v->fullscreen && !v->fullscreen_hold && !fs_display && !v->fullscreen_error);
-    CHECK(v->fullscreen_cause == DOSVM_FS_MODE_CHANGE && dosvm_vga_ports_batchable(v));
     /* The title screen through the bank window: banks 0 and 2. */
-    CHECK(dosvm_vga_retry(v, 0xA0000, 0x30000, false)); vbe_window_maps(v, 0);
+    CHECK(v->video_direct==VIDEO_BANK || dosvm_vga_retry(v, 0xA0000, 0x30000, false)); vbe_window_maps(v, 0);
     vbe_window_store(v, 0x100, 0x21);
     f = vf(0x4F05, 0, 0, 2); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F);
     vbe_window_maps(v, 2); vbe_window_store(v, 0x200, 0x22);
@@ -350,7 +351,7 @@ static void test_vbe_native_war2_t23(void)
     fs_expected_owner = 0; fs_vbe_available = available;
     (void)dosvm_fullscreen_input(INPUT_RESYNC, 0, 0);
     destroy(v, true); empty();
-    puts("PASS T23 c42f556e war2: 13h full screen, 4F02h 0101h mode-change return, banked window, VBE full screen with "
+    puts("PASS T23 c42f556e war2: 13h full screen, 4F02h 0101h retained lease, explicit leave to banked window, VBE full screen with "
          "lean/burst palette loads, non-blocking first-frame record, palette-only first frame, hotkey return to the window, "
          "CRTC-only loop returned by the first-frame watchdog");
 }
@@ -586,14 +587,15 @@ static void test_vbe_window(void)
     f = vf(0x4F05, 0, 0, 1); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x034F);
     *(uint8_t *)P2V(fs_direct_phys + 2 * 65536 + 9) = 0x66;   /* a guest store through the lease */
     /* A windowed mode set in full screen (D15): the lease is revoked with
-     * its copy-back before the mode changes, the VM returns to the window,
-     * and the bank window then shows the RAM copy of the leased frame. */
+     * its copy-back before the mode changes, and ownership stays full screen.
+     * Explicitly leave next to verify the window's retained RAM copy. */
     f = vf(0x4F02, 0x8101, 0, 0);
     CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && !v->vbe_linear);
-    CHECK(!v->vbe_direct.pages && !v->vbe_direct.copying && v->fullscreen_hold && !v->video_direct);
-    dosvm_fullscreen_poll();
+    CHECK(!v->vbe_direct.pages && !v->vbe_direct.copying && !v->fullscreen_hold);
+    CHECK(v->fullscreen && !fullscreen_return && fs_display);
+    CHECK(!dosvm_fullscreen_leave(key,false));
     CHECK(!v->fullscreen && !v->fullscreen_hold && !fs_display);
-    CHECK(dosvm_vga_retry(v, 0xA0000, 0x30000, false));
+    CHECK(v->video_direct==VIDEO_BANK || dosvm_vga_retry(v, 0xA0000, 0x30000, false));
     vbe_window_maps(v, 0);
     f = vf(0x4F05, 0, 0, 2); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F);
     vbe_window_maps(v, 2);
@@ -611,13 +613,15 @@ static void test_vbe_window(void)
     vbe_window_store(v, 0x20, 0x5E);                             /* a pending bank store */
     uint8_t banked = 0; CHECK(!dosvm_read(v, v->vbe_buffer.base + 2 * 65536 + 5, &banked, 1));
     int10(v, 0x13, 0, 0, 0);
-    CHECK(!v->vbe_mode && v->video_direct != VIDEO_BANK && v->fullscreen_hold);
+    CHECK(!v->vbe_mode && v->video_direct != VIDEO_BANK && !v->fullscreen_hold && v->fullscreen);
     for (unsigned page = 0; page < 16; page++) {
-        uint32_t pte = *window_pte(v, 0xA0000 + page * PAGE_SIZE);
-        CHECK(!(pte & PTE_U) && (pte & ~0xFFFu) == v->frames[0xA0 + page]);
+        uint32_t address=0xA0000+page*PAGE_SIZE;
+        uint32_t pte=*window_pte(v,address);
+        CHECK((pte&PTE_U) && (pte&~0xFFFu)==address);
     }
-    CHECK(*vbe_pte(v, 32) & PTE_D);                              /* the bank store was harvested */
-    dosvm_fullscreen_poll();
+    CHECK(*vbe_pte(v, 32) & PTE_D); /* bank store harvested before the mode changes */
+    hardware=card_bus; vga_hardware_load(&v->vga,&hardware);
+    CHECK(!dosvm_fullscreen_leave(key,false));
     CHECK(!v->fullscreen && !v->fullscreen_hold && !fs_display);
     CHECK(!(*window_pte(v, 0xA0000) & PTE_U) && (*window_pte(v, 0xA0000) & ~0xFFFu) == v->frames[0xA0]);
     CHECK(dosvm_vga_retry(v, 0xA0005, 0x30000, false) && v->video_direct == VIDEO_LINEAR);

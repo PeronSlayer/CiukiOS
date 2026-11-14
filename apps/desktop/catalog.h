@@ -71,19 +71,20 @@ static const struct desk_application_entry desk_applications[] = {
  * releases on the bundled games disk (C:\GAMES\CIUKIGAM.IMG, built by
  * scripts/build_games_disk.py), which every /Programs/dosbox window boots.
  * Programs > Games starts "/Programs/dosbox --name=<title> <command>"; dosbox
- * types the command at the DOS prompt (apps/dosbox/autorun.h). Commands
+ * applies its Full-screen default before typing at the DOS prompt
+ * (apps/dosbox/autorun.h). Commands
  * use only characters autorun.h can type; title is the window title.
  * Icon: Tango input-gaming (a game), distinct from the Games folder
  * (applications-games) and from the Ciuki Demo. */
-struct desk_game_entry { const char *label, *title, *command, *tango; };
+struct desk_game_entry { const char *label, *title, *command, *tango; int fullscreen; };
 static const struct desk_game_entry desk_games[] = {
-    {"Wolfenstein 3D (shareware)", "Wolfenstein 3D", "\\WOLF3D\\WOLF3D.EXE", "input-gaming"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"DOOM (shareware)", "DOOM", "\\DOOM\\DOOM.EXE -config CIUKI.CFG", "input-gaming"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"Quake (shareware)", "Quake", "\\QUAKE\\QUAKE.EXE", "input-gaming"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"Wolfenstein 3D (shareware)", "Wolfenstein 3D", "\\WOLF3D\\WOLF3D.EXE", "input-gaming", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"DOOM (shareware)", "DOOM", "\\DOOM\\DOOM.EXE -config CIUKI.CFG", "input-gaming", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"Quake (shareware)", "Quake", "\\QUAKE\\QUAKE.EXE", "input-gaming", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     /* Blizzard's Warcraft II demo (owner 2026-10-25). WAR2.BAT starts WAR2.EXE, which uses the DOS VM's
      * VESA BIOS (640x480x256 in the window, war2vbe); DIG.INI/MDI.INI are generated for the VM's Sound Blaster. */
-    {"Warcraft II (demo)", "Warcraft II", "\\WAR2\\WAR2.BAT", "input-gaming"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"Duke Nukem 3D (shareware)", "Duke Nukem 3D", "\\DUKE3D\\DUKE3D.BAT", "input-gaming"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"Warcraft II (demo)", "Warcraft II", "\\WAR2\\WAR2.BAT", "input-gaming", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"Duke Nukem 3D (shareware)", "Duke Nukem 3D", "\\DUKE3D\\DUKE3D.BAT", "input-gaming", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
 };
 #define DESK_GAME_COUNT (sizeof(desk_games) / sizeof(desk_games[0]))
 static inline const struct desk_catalog_entry *desk_catalog_find(const char *name)

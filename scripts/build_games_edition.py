@@ -100,7 +100,7 @@ def install_path(title, name):
 def shortcut(title):
     """Existing DOSC inventory/removal recognizes this exact private-C: token."""
     command = "C:\\GAME\\" + title["target"] + "\\" + title["executable"]
-    fields = [title["name"] + " (Games edition)", "/Programs/dosbox", '"--name=' + title["name"] + '" "' + command + '"', "", ""]
+    fields = [title["name"] + " (Games edition)", "/Programs/dosbox", '"--name=' + title["name"] + '" --screen=full "' + command + '"', "", ""]
     parts = [field.encode("utf-8") for field in fields]
     return b"CIUKLNK3" + struct.pack("<7Ii", 1, 0, *(len(p) for p in parts), 0) + b"".join(parts)
 
