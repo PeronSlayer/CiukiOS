@@ -36,13 +36,15 @@ def sources():
     util = variables(MESA / 'src/mapi/mapi/sources.mak')
     result += [MESA / 'src/mapi/mapi' / p for p in util('MAPI_UTIL_SOURCES')]
     result += sorted((MESA / 'src/mesa/drivers/dri/savage').glob('*.c'))
+    result += [MESA / 'src/mesa/drivers/dri/mga' / p for p in variables(MESA / 'src/mesa/drivers/dri/mga/Makefile')('DRIVER_SOURCES')]
+    result += [HERE / 'drivers/mga/mga.c', HERE / 'drivers/mga/mga_wire.c']
     result += [MESA / 'src/mesa/drivers/dri/common' / p for p in ('utils.c','vblank.c','dri_util.c','texmem.c','drirenderbuffer.c')]
     return result + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c"]
 
 
 def includes():
     return [str(p) for p in (HERE, HERE / 'compat', ROOT / 'third_party/libdrm-headers',
-            ROOT / 'third_party/linux-savage-drm', MESA / 'include', MESA / 'src/mapi',
+            ROOT / 'third_party/linux-savage-drm', ROOT / 'third_party/linux-dri1-drm/mga', MESA / 'src/mesa/drivers/dri/mga', MESA / 'src/mesa/drivers/dri/mga/server', MESA / 'include', MESA / 'src/mapi',
             MESA / 'src/mesa', MESA / 'src/glsl', MESA / 'src/mesa/drivers/dri/common',
             MESA / 'src/mesa/drivers/dri/savage', MESA / 'src/mesa/drivers/dri/savage/server',
             MESA / 'src/gallium/include', MESA / 'src/gallium/auxiliary', ROOT / 'src/kernel/include')]
@@ -89,6 +91,7 @@ def build(folder, sdk=None, sanitize=False, pe=False):
         language = ['-std=gnu++98','-fno-exceptions','-fno-rtti','-fno-threadsafe-statics'] if src.suffix=='.cpp' else ['-std=gnu99']
         dep = obj.with_suffix('.d')
         extra = []
+        if 'mga' in src.parts: extra += ['-DdriDriverAPI=cm_mga_DriverAPI', '-D__driConfigOptions=cm_mga_ConfigOptions', '-D__driDriverExtensions=cm_mga_DriverExtensions']
         if pe and src.name in ('program_parse.tab.c','glcpp-parse.c'): extra += ['-Dmalloc=cm_parser_malloc','-Dfree=cm_parser_free']
         if pe and src.name in ('context.c','ralloc.c'): extra += ['-Datexit=cm_atexit']
         cmd = [cc,*flags,*extra,*language,'-MMD','-MF',str(dep),'-c',str(src),'-o',str(obj)]

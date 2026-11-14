@@ -129,4 +129,10 @@ void matrox3d_bind_vfs(struct vfs *);
 void matrox3d_boot_diagnostic(struct matrox_engine *, const struct fb_device *);
 int matrox3d_owner_stop(struct matrox_engine *);
 int matrox3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
+struct mga_mesa_config;
+struct mga_mesa_drm;
+int matrox3d_mesa_submit(struct matrox3d_device *,const struct mga_mesa_config *,struct mga_mesa_drm *,const uint32_t *,unsigned);
+int matrox3d_mesa_transfer(struct matrox3d_device *,const struct mga_mesa_config *,unsigned,uint32_t,void *,uint32_t,bool);
+int matrox3d_mesa_present(struct matrox3d_device *,const struct mga_mesa_config *,const struct fb_device *);
+int matrox3d_mesa_guards(struct matrox3d_device *,const struct mga_mesa_config *,bool,bool);
 #endif
