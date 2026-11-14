@@ -36,9 +36,14 @@ int drmMap(int fd,drm_handle_t handle,drmSize size,drmAddressPtr address) {
     *address=d->display->aperture;return 0;
 }
 int drmUnmap(drmAddress address,drmSize size) { (void)address;(void)size;return 0; }
-drmBufMapPtr drmMapBufs(int fd) { (void)fd;return NULL; }
-int drmUnmapBufs(drmBufMapPtr bufs) { (void)bufs;return -ENOTSUP; }
-int drmDMA(int fd,drmDMAReqPtr request) { (void)fd;(void)request;return -ENOTSUP; }
+drmBufMapPtr drmMapBufs(int fd) {
+    struct cm_dri_device *d=lookup(fd);return d?d->buffers:NULL;
+}
+int drmUnmapBufs(drmBufMapPtr bufs) { (void)bufs;return 0; }
+int drmDMA(int fd,drmDMAReqPtr request) {
+    struct cm_dri_device *d=lookup(fd);
+    return d && d->buffers?drmCommandWrite(fd,0x10001,request,sizeof(*request)):-ENOTSUP;
+}
 int drmWaitVBlank(int fd,drmVBlankPtr vbl) { (void)fd;(void)vbl;return -ENOTSUP; }
 void drmCloseOnce(int fd) { (void)fd; }
 drmVersionPtr drmGetVersion(int fd) {
@@ -48,3 +53,5 @@ drmVersionPtr drmGetVersion(int fd) {
     return v;
 }
 void drmFreeVersion(drmVersionPtr version) { free(version); }
+
+int drmCommandNone(int fd,unsigned long command) { return drmCommandWrite(fd,command,NULL,0); }

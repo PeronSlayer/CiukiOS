@@ -806,7 +806,7 @@ static void leave(void *device)
 static int idle(void *device)
 {
     struct matrox3d_device *d=device;
-    return d->engine->cpu_safe && !d->engine->quarantined ? 0 : -EIO;
+    return d->engine->cpu_safe && !d->engine->dma_pending && !d->engine->quarantined ? 0 : -EIO;
 }
 /* fx-3dquar: the fx-savage3d2 rule (render3d_contained). The 2D engine is
  * charged only when the job left drawing state unrestored, overwrote a
@@ -854,6 +854,7 @@ static uint32_t texture_pool_bytes(void *owner)
     const struct matrox3d_device *d=owner;
     return d && d->texture_bytes ? d->texture_bytes : MATROX3D_TEXTURE_MIN;
 }
+extern const struct drm_driver matrox_mesa_drm_driver __attribute__((weak));
 const struct render3d_backend *matrox3d_backend(void)
 {
     static const struct ciuki_r3d_caps capabilities={
@@ -862,7 +863,7 @@ const struct render3d_backend *matrox3d_backend(void)
         .depth_formats=CIUKI_R3D_D16,.color_formats=CIUKI_R3D_ARGB8888,
         .texture_formats=63,.depth_functions=253,.alpha_functions=255,
         .blend_factors=15,.combine_modes=15,.filters=31,.max_pixel_work=4096};
-    static const struct render3d_backend backend={.features=R3D_ALL_FEATURES,.qualified=qualified,
+    static const struct render3d_backend backend={.drm=&matrox_mesa_drm_driver,.features=R3D_ALL_FEATURES,.qualified=qualified,
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=matrox3d_owner_attach,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
@@ -1262,4 +1263,119 @@ int matrox3d_fullsize_probe(struct matrox3d_device *d,struct render3d_service *r
     if (!e) d->failed_phase=0;
     else if (!d->precision_error) d->precision_error=e;
     return e;
+}
+
+/* The complete Linux stream must execute through primary DMA: the Matrox
+ * specifications prohibit CPU writes to SECADDRESS/SECEND. The existing
+ * owner's pinned primary buffer contains only already-verified packets. */
+#include "mesa_drm.h"
+extern int mga_mesa_warp_initialize(struct mga_mesa_drm *,void *,uint32_t (*)(void *,unsigned),void (*)(void *,unsigned,uint32_t)) __attribute__((weak));
+int matrox3d_mesa_submit(struct matrox3d_device *d,const struct mga_mesa_config *c,struct mga_mesa_drm *module,const uint32_t *words,unsigned count)
+{
+    if(!d || !c || !words || !count || count%5 || count>16384u/4u || !qualified(d,d->generation)) return -EINVAL;
+    int e=enter(d);if(e) return e;
+    d->slice_started=d->engine->io.now_us(d->engine->io.ctx);pending_count=0;
+    e=matrox_engine_sync(d->engine);
+    if(!e) {
+        d->dirty|=MATROX3D_DIRTY_STATE;
+        e=matrox_engine_reserve(d->engine,5);
+        if(!e) e=mga_mesa_warp_initialize ? mga_mesa_warp_initialize(module,d->engine->io.ctx,d->engine->io.read32,d->engine->io.write32) : -EOPNOTSUPP;
+        if(!e) e=emit(d,M_MACCESS,(c->color_bits==16?1u:2u)|(c->depth_bits==16?0u:24u));
+        if(!e) e=emit(d,M_PITCH,c->color_pitch/(c->color_bits/8));
+        if(!e) e=emit(d,M_YDSTORG,0);
+        if(!e) e=emit(d,M_DSTORG,c->front);
+        if(!e) e=emit(d,M3D_ZORG,c->depth);
+        if(!e) e=emit(d,M_CXBNDRY,(c->width-1u)<<16);
+        if(!e) e=emit(d,M_YTOP,0);
+        if(!e) e=emit(d,M_YBOT,(c->height-1u)*(c->color_pitch/(c->color_bits/8)));
+        if(!e) e=flush(d);
+        if(!e) {
+            /* Disable status DMA writes; no firmware-supplied pointer may
+             * survive into the authenticated command stream (Linux PRIMPTR). */
+            d->engine->io.write32(d->engine->io.ctx,0x1e50,0);
+            d->engine->io.write32(d->engine->io.ctx,0x1e58,c->primary_bus);
+            d->engine->io.drain(d->engine->io.ctx);
+            d->engine->cpu_safe=false;d->engine->dma_pending=true;
+            d->engine->io.write32(d->engine->io.ctx,0x1e5c,c->primary_bus+count*4u);
+            e=matrox_engine_dma_sync(d->engine);
+        }
+        if(!e) e=sync(d);
+        if(d->engine->cpu_safe && !d->engine->dma_pending && !d->engine->quarantined) {
+            pending_count=0;d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
+            int restored=emit(d,c->chipset==1?0x1dc0:0x1dd8,0);
+            if(!restored) restored=flush(d);
+            if(!restored) {
+                d->engine->io.write32(d->engine->io.ctx,0x1e70,0);
+                restored=restore_state(d);
+            }
+            if(!restored) d->dirty=0;else e=restored;
+        }
+    }
+    if(e && (d->dirty || !d->engine->cpu_safe || d->engine->dma_pending)) fault(d,true);
+    leave(d);return e;
+}
+int matrox3d_mesa_transfer(struct matrox3d_device *d,const struct mga_mesa_config *c,unsigned region,
+    uint32_t first,void *data,uint32_t bytes,bool write)
+{
+    if(!d || !c || !data || !bytes || bytes>65536 || region<CIUKI_DRM_TEXTURE || region>CIUKI_DRM_DEPTH || !qualified(d,d->generation)) return -EINVAL;
+    unsigned bpp=region==CIUKI_DRM_DEPTH?(c->depth_bits==16?2u:4u):c->color_bits/8;
+    uint32_t pitch=region==CIUKI_DRM_DEPTH?c->depth_pitch:c->color_pitch;
+    uint32_t total=region==CIUKI_DRM_TEXTURE?c->texture_bytes:c->width*c->height*bpp;
+    uint32_t base_offset=region==CIUKI_DRM_TEXTURE?c->texture:region==CIUKI_DRM_FRONT?c->front:region==CIUKI_DRM_BACK?c->back:c->depth;
+    if(first>total || bytes>total-first || ((first|bytes)&(bpp-1u))) return -EINVAL;
+    int e=enter(d);if(e) return e;
+    e=matrox_engine_sync(d->engine);
+    for(unsigned i=0;!e && i<bytes;i+=bpp) {
+        uint32_t pos=first+i;
+        uint32_t at=base_offset+(region==CIUKI_DRM_TEXTURE?pos:(pos/(c->width*bpp))*pitch+pos%(c->width*bpp));
+        uint32_t v=0;
+        if(write) { memcpy(&v,(unsigned char *)data+i,bpp);memory_write(d,at,v,bpp); }
+        else { v=memory_read(d,at,bpp);memcpy((unsigned char *)data+i,&v,bpp); }
+    }
+    if(write) d->engine->io.drain(d->engine->io.ctx);
+    leave(d);return e;
+}
+int matrox3d_mesa_guards(struct matrox3d_device *d,const struct mga_mesa_config *c,bool init,bool retirement)
+{
+    if(!d || !c || !d->engine || d->dirty || d->lost || d->locked || !d->engine->cpu_safe || d->engine->dma_pending || d->engine->quarantined) return -EIO;
+    int e=retirement?0:enter(d);if(e) return e;
+    uint32_t offsets[4]={c->front,c->back,c->depth,c->texture};
+    uint32_t sizes[4]={c->color_pitch*c->height,c->color_pitch*c->height,c->depth_pitch*c->height,c->texture_bytes};
+    for(unsigned plane=0;!e && plane<4;plane++) for(unsigned side=0;!e && side<2;side++) {
+        uint32_t at=side?offsets[plane]+((sizes[plane]+4095u)&~4095u):offsets[plane]-4096u;
+        for(unsigned i=0;i<4096;i+=4) {
+            if(init) memory_write(d,at+i,0xa55ac33cu,4);
+            else if(memory_read(d,at+i,4)!=0xa55ac33cu) { d->guard_offset=at+i;fault(d,true);e=-EIO;break; }
+        }
+    }
+    if(!retirement) leave(d);return e;
+}
+int matrox3d_mesa_present(struct matrox3d_device *d,const struct mga_mesa_config *c,const struct fb_device *fb)
+{
+    if(!d || !c || !fb || fb->generation!=d->generation || c->color_bits!=fb->bpp || c->width>fb->width || c->height>fb->height) return -EINVAL;
+    int e=enter(d);if(e) return e;
+    d->slice_started=d->engine->io.now_us(d->engine->io.ctx);pending_count=0;
+    e=matrox_engine_sync(d->engine);
+    if(!e) { d->dirty|=MATROX3D_DIRTY_STATE;e=emit(d,M_DSTORG,0); }
+    if(!e) e=emit(d,M_SRCORG,c->front);
+    if(!e) e=emit(d,M_MACCESS,d->engine->maccess);
+    if(!e) e=emit(d,M_PITCH,fb->pitch/(fb->bpp/8));
+    if(!e) e=emit(d,M3D_AR5,c->color_pitch/(fb->bpp/8));
+    if(!e) e=emit(d,M_YDSTORG,0);
+    if(!e) e=emit(d,M_YTOP,0);
+    if(!e) e=emit(d,M_YBOT,(c->height-1)*(fb->pitch/(fb->bpp/8)));
+    if(!e) e=emit(d,M_CXBNDRY,(c->width-1)<<16);
+    if(!e) e=emit(d,M_PLNWT,UINT32_MAX);
+    if(!e) e=emit(d,M_DWGCTL,M_DWG_BITBLT|M_DWG_SGNZERO|M_DWG_SHIFTZERO|M_DWG_BFCOL|M_DWG_REPLACE);
+    if(!e) e=emit(d,M_AR0,c->width-1);
+    if(!e) e=emit(d,M_AR3,0);
+    if(!e) e=emit(d,M_FXBNDRY,(c->width-1)<<16);
+    if(!e) e=launch(d,M_YDSTLEN,c->height);
+    if(!e) e=sync(d);
+    if(d->dirty && d->engine->cpu_safe && !d->engine->quarantined) {
+        pending_count=0;d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
+        int restored=restore_state(d);if(!restored) d->dirty=0;else e=restored;
+    }
+    if(e && (d->dirty || !d->engine->cpu_safe)) fault(d,true);
+    leave(d);return e;
 }

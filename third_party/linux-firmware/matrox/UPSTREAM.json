@@ -1,0 +1,10 @@
+{
+  "firmware": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/matrox",
+  "license_source": "https://kernel.googlesource.com/pub/scm/linux/kernel/git/ralf/linux/+/refs/heads/linux-2.6.37-stable/firmware/WHENCE",
+  "files": {
+    "LICENSE.mga": "eaa1bd5f7d8065ab79c18467ba645feb9f432704e4629e7e09ebfbbfd0985282",
+    "WHENCE": "f63275407fe37fdd307a9dd91a70a826a0cef09c8f6703b4efb34d69869a378a",
+    "g200_warp.fw": "6f97edeb331aeb3b061d9582392a381d446bc310065ee636fd469cc388829c8d",
+    "g400_warp.fw": "8fae68f17a2d398ee92bd1e95f290ed9488109994bb3a544ce7812881e7c8253"
+  }
+}
