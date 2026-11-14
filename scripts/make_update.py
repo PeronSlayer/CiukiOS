@@ -768,7 +768,7 @@ def plan_split(image: Path, builder: Builder, old_files, new_files, budget: int,
         files = files_after(state, chosen, first)
         entries = builder.with_patches(diff_entries(state, files), state)
         before = {p.casefold(): size for p, (_, size) in state.items()}
-        manifest = len(manifest_text("x" * 48, "0" * 64, "0" * 64, "0" * 64, entries))
+        manifest = len(manifest_text("x" * 47, "0" * 64, "0" * 64, "0" * 64, entries))
         package = HEADER.size + manifest + 80 + sum(builder.payload_of(e) for e in entries)
         need, copies, used = space_model(entries, before, package, rollback, cluster, builder.payload_of)
         return files, entries, need, copies, used
