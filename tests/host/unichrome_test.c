@@ -25,7 +25,7 @@ static uint8_t cr[256], sr[256];
 static bool stalled, stall_launch, dead, dead_mode, corrupt, hide_failure, invalid_lease;
 static bool queue_empty;
 static bool activation_failure, release_failure_test;
-static bool claim_failure, map_failure, pause_cancel, expire_on_pause;
+static bool claim_failure, map_failure, scratch_map_failure, pause_cancel, expire_on_pause;
 static uint64_t test_now, time_step;
 static uint32_t nb_size;
 struct ciuki_boot_info g_boot;
@@ -125,7 +125,7 @@ void *vmm_reserve_mmio(uint32_t n) { CHECK(n==UC_MMIO_BYTES || n==UC_SCRATCH_BYT
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t n)
 {
     CHECK(capacity==n && window && phys>=0xe0000000u); maps++;
-    return map_failure ? 0 : n==UC_MMIO_BYTES ? mmio : scratch_bytes;
+    return map_failure || (scratch_map_failure && n==UC_SCRATCH_BYTES) ? 0 : n==UC_MMIO_BYTES ? mmio : scratch_bytes;
 }
 void vmm_revoke_mmio(void *p,uint32_t n) { CHECK(p && n); revokes++; }
 const struct fb_device *fbdev_get(void) { return &framebuffer; }
@@ -195,7 +195,7 @@ static void reset(unsigned bpp)
     stalled=stall_launch=dead=dead_mode=corrupt=hide_failure=invalid_lease=false;
     queue_empty=true;
     activation_failure=release_failure_test=false;
-    claim_failure=map_failure=pause_cancel=expire_on_pause=false;
+    claim_failure=map_failure=scratch_map_failure=pause_cancel=expire_on_pause=false;
     test_now=0; time_step=1; g_ticks=0; g_cpu_tsc=false; g_tsc_per_ms=0;
     registers=0; register_window=scratch_window=0; scratch_mapping=0;
     register_claim=scratch_claim=-1; engine_stop=0;
@@ -449,6 +449,13 @@ static void test_runtime(void)
     CHECK(resources[register_claim].state==RS_QUARANTINED && resources[scratch_claim].state==RS_QUARANTINED);
     reset(32); marker_persisted=true; map_failure=true;
     CHECK(!start(&framebuffer,0) && releases==1 && !writes && !fallback());
+    reset(32); marker_persisted=true; scratch_map_failure=true;
+    const struct accel_ops *no_upload=start(&framebuffer,0);
+    CHECK(no_upload && !no_upload->write_rect && registers && !scratch_mapping);
+    CHECK(scratch_claim<0 && releases==1 && resource_count==3 && resources[2].state==RS_RELEASED);
+    CHECK(!release_idle(register_claim,register_gen)); /* live register lease still protected */
+    CHECK(!no_upload->stop(no_upload->ctx) && releases==2 && revokes==1);
+    CHECK(!registers && register_claim<0 && resources[1].state==RS_RELEASED && resources[0].state==RS_ACTIVE);
     reset(32); marker_persisted=true; cr[0x0c]=1;
     CHECK(!start(&framebuffer,0) && !writes && releases==2 && !fallback());
     reset(32); marker_persisted=true; nb_size=0;

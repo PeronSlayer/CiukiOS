@@ -1742,6 +1742,9 @@ struct ciuki_setup_net {
 #define CIUKI_TIME_DAYLIGHT 4u
 #define CIUKI_TIME_ADJUSTED 8u
 #define CIUKI_TIME_AUTHORITY 16u
+/* Query only: no configured RTC convention; Setup may interpret the source
+ * wall calendar in its selected local zone. Explicit UTC never sets this. */
+#define CIUKI_TIME_RTC_UNSET 32u
 #define CIUKI_TIME_ZONE_MAX 48u
 #define CIUKI_TIME_RULE_MAX 64u
 #define CIUKI_TIME_NAME_MAX 16u

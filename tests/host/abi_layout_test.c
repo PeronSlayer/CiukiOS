@@ -2951,6 +2951,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_TIME_DAYLIGHT", CIUKI_TIME_DAYLIGHT, 4u},
     {"constant.CIUKI_TIME_ADJUSTED", CIUKI_TIME_ADJUSTED, 8u},
     {"constant.CIUKI_TIME_AUTHORITY", CIUKI_TIME_AUTHORITY, 16u},
+    {"constant.CIUKI_TIME_RTC_UNSET", CIUKI_TIME_RTC_UNSET, 32u},
     {"constant.CIUKI_TIME_ZONE_MAX", CIUKI_TIME_ZONE_MAX, 48u},
     {"constant.CIUKI_TIME_RULE_MAX", CIUKI_TIME_RULE_MAX, 64u},
     {"constant.CIUKI_TIME_NAME_MAX", CIUKI_TIME_NAME_MAX, 16u},
