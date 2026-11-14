@@ -271,7 +271,7 @@ static void test_services(struct proc_thread *client)
     CHECK(!w32_wait_call(client,&gui_wait) && !gui_wait.error && gui_wait.result==W32_WAIT_SERVICE);
     struct ciuki_w32_service_args consume={.action=W32_SVC_SESSION,.service=2};
     CHECK(!w32_service_call(client,&consume) && !consume.error && consume.result);
-    consume.result=0;
+    consume.result=0; consume.pid=0;
     CHECK(!w32_service_call(client,&consume) && !consume.error && !consume.result);
     /* Real desktop channel input wakes USER independently of queue bits.
      * A reused fd is not a retained service endpoint; session-only waits
@@ -399,8 +399,13 @@ static void test_services(struct proc_thread *client)
     struct proc_thread *ndt = make_process(proc_supervisor(), &next_desktop);
     CHECK(ndt);
     w32_service_delegate(proc_supervisor(), next_desktop, "/Programs/desktop");
+    int old_desktop_fd=desktop_link->client_fd;
     proc_stop(desktop, 0, 0);
     proc_collect();
+    /* The client owns its old desktop fd through HUP, so it can poll it
+     * safely and close it before reattachment (no recycled-fd race). */
+    CHECK(channel_poll_events(desktop_fd(client->process,old_desktop_fd)) & POLLHUP);
+    CHECK(!desktop_close(client->process,old_desktop_fd));
     CHECK(server->state == PROC_LIVE && server->ppid == proc_supervisor()->pid);
     fake_desktop_pid = next_desktop->pid;
     struct proc_thread *nst = make_process(next_desktop, &next_server);

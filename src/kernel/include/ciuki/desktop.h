@@ -44,6 +44,7 @@ void channel_release(struct desktop_description *d);
 void grant_release(struct desktop_description *d);
 
 int surface_create(struct process *p, uint32_t width, uint32_t height, uint32_t format);
+int surface_reopen(struct process *, uint32_t base);
 int32_t surface_map(struct process *p, int32_t fd, uint32_t prot);
 int surface_info(struct process *p, int32_t fd, struct ciuki_surface_info *out);
 int surface_attachment(struct process *p, int32_t fd, struct desktop_description **out);

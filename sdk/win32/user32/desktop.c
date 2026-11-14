@@ -3,6 +3,14 @@
 #include <w32/controls.h>
 static BOOL connected;
 static DWORD generation;
+static DWORD shell_pid;
+static BOOL shell_pending, recovering;
+void u32_shell_changed(DWORD pid) {
+  if (!pid || pid==shell_pid) return;
+  shell_pid=pid; shell_pending=connected;
+  if (!shell_pending) for (UINT i=0;i<U32_WINDOWS;i++)
+    if (u32_windows[i].handle && !u32_windows[i].parent && u32_windows[i].surface.pixels) { shell_pending=1; break; }
+}
 struct request {
   struct request *next;
   DWORD token, window, generation, tid;
@@ -12,6 +20,7 @@ struct request {
 static struct request *requests;
 void u32_desktop_cleanup(DWORD tid) {
   if (!tid) u32_startup_reset();
+  if (!tid) { shell_pid=0; shell_pending=0; }
   struct request **at = &requests;
   while (*at) {
     if (!tid || (*at)->tid == tid) *at = (*at)->next;
@@ -198,7 +207,14 @@ BOOL u32_create_wire(struct u32_window *w) {
   /* The surface holds the client area and the personality-owned bands. */
   UINT width, height;
   u32_surface_size(w, &width, &height);
-  if (!u32_backend.surface(width, height, &w->surface)) {
+  BOOL retained=w->surface.pixels!=0;
+  if (retained) { width=w->surface.width; height=w->surface.height; }
+  if (retained && w->surface.fd<0) {
+    int fd=(int)u32_backend.gate(CIUKI_SYS_SURFACE_REOPEN,U32_PTR(w->surface.pixels),0,0);
+    if (fd<0) { w->wire=0; return u32_fail(8); }
+    w->surface.fd=fd;
+  }
+  if (!retained && !u32_backend.surface(width, height, &w->surface)) {
     w->wire = 0;
     return 0;
   }
@@ -222,7 +238,7 @@ BOOL u32_create_wire(struct u32_window *w) {
   desk_put32(data + 40 + n, !(w->style & WS_VISIBLE) ? 2 :
              IsIconic(w->handle) ? 1 : IsZoomed(w->handle) ? 3 : 0);
   if (!u32_wire(w, DESK_CREATE_WINDOW, data, 44 + n, w->surface.fd)) {
-    u32_backend.drop_surface(&w->surface);
+    if (!retained) u32_backend.drop_surface(&w->surface);
     w->wire = 0;
     return 0;
   }
@@ -381,6 +397,7 @@ static struct u32_window *event_window(const struct desk_packet *p)
   return 0;
 }
 static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
+  if (p->opcode==DESK_V3_SHELL_READY) return; /* restore completes before TaskbarCreated */
   if(p->opcode==DESK_V3_CONTRAST) { u32_contrast_load(p->flags,p->index,1); return; }
   if(p->opcode==DESK_INPUT_STATE) {
     BOOL changed=0;
@@ -563,8 +580,62 @@ static void deferred_drain(struct u32_thread *t) {
     event_dispatch(&packet, 1);
   }
 }
+static void restore_shell(void) {
+  if (!shell_pending || recovering) return;
+  shell_pending=0; /* one attempt per publication; a failed connection never starts polling */
+  recovering=1;
+  struct ciuki_w32_service_args a={.header=K32_HEADER(W32_SERVICE,a),
+      .action=W32_SVC_RECONNECT,.service=W32_SERVICE_DESKTOP};
+  if (u32_backend.call(&a,sizeof(a)) || a.error || !a.result) {
+    w32_diag("warning","user32.dll","desktop-reconnect-failed"); recovering=0; return;
+  }
+  /* Complete old waiters before any new request can reuse their tokens. */
+  for (struct request *r=requests;r;r=r->next) { r->done=1; r->error=-EPIPE; }
+  if (connected) u32_desktop.transport.close(u32_desktop.channel);
+  struct du3_transport transport={tx,rx,info,close_fd};
+  connected=0;
+  if (du3_connect(&u32_desktop,(int)a.endpoint,&transport)<0) {
+    close_fd((int)a.endpoint); recovering=0; return;
+  }
+  connected=1;
+  shell_pending=0;
+  u32_capture=0;
+  for (UINT i=0;i<U32_WINDOWS;i++) {
+    struct u32_window *w=&u32_windows[i];
+    if (!w->handle) continue;
+    struct u32_thread *t=u32_existing_thread(w->tid);
+    if (t) {
+      while (t->events) {
+        struct u32_pending_event *e=t->events; t->events=e->next;
+        u32_event_release(&e->packet); u32_free(e);
+      }
+      t->events_tail=0; t->event_count=0;
+    }
+    w->wire=w->generation=w->serial=w->ping=0;
+    w32_fill(w->limits,0,sizeof(w->limits));
+    w32_fill(&w->lease,0,sizeof(w->lease));
+  }
+  BOOL complete=1;
+  for (UINT i=0;i<U32_WINDOWS;i++) {
+    struct u32_window *w=&u32_windows[i];
+    if (w->handle && !w->parent && !w->destroying && !w->closing &&
+        !u32_create_wire(w)) complete=0;
+  }
+  if (complete) {
+    UINT message=RegisterWindowMessageA("TaskbarCreated");
+    for (UINT i=0;i<U32_WINDOWS;i++) {
+      struct u32_window *w=&u32_windows[i];
+      if (w->handle && !w->parent && !w->destroying && !w->closing) {
+        (void)u32_order_wire(w,0,w->owner,DESK_V3_ORDER_OWNER);
+        if (message) PostMessageA(w->handle,message,0,0);
+      }
+    }
+  } else w32_diag("warning","user32.dll","desktop-window-restore-failed");
+  recovering=0;
+}
 void u32_pump(void) {
   u32_session_pump();
+  restore_shell();
   u32_palette_deliver();
   if (!connected)
     return;

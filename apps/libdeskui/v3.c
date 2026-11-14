@@ -7,7 +7,14 @@ int du3_connect(struct du3_connection *c, int channel, const struct du3_transpor
     if (!c || !t || !t->send || !t->recv || !t->info || !t->close || channel<0) { errno=EINVAL; return -1; }
     memset(c,0,sizeof(*c)); c->channel=channel; c->transport=*t;
     struct ciuki_message m; desk_v3_message(&m,DESK_HELLO,0,0,0,0);
+    m.data[2]=DESK_V3_SESSION_MINOR;
     return t->send(channel,&m,DONTWAIT);
+}
+uint32_t du3_session_answer(struct du3_connection *c, uint32_t id,
+    uint32_t generation, uint32_t serial, uint32_t answer)
+{
+    uint8_t b[8]; desk_put32(b,serial); desk_put32(b+4,answer);
+    return du3_request(c,DESK_SESSION_ANSWER,id,generation,b,sizeof(b),-1);
 }
 uint32_t du3_request(struct du3_connection *c, unsigned op, uint32_t id,
                      uint32_t generation, const void *payload, unsigned bytes, int fd)

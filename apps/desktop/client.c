@@ -53,6 +53,7 @@ static void power_target(struct desktop *, uint32_t, const char *, int owned, in
 static void v3_configure(struct desktop *, int);
 static int window_by_id(const struct desktop *, uint32_t);
 static void session_answer(struct desktop *, int, uint32_t, uint32_t);
+static void session_send_end(struct desktop *, int, int);
 static void v3_lease_event(struct desktop *, int, unsigned);
 static int lease_request(struct desktop *, int, const struct desk_packet *);
 static void v2_lease_refused(struct desktop *, int, const struct desk_packet *, int);
@@ -468,6 +469,12 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
             desk_v3_message(&wire,op,payload,0,c->v3_id,c->v3_generation);
             memcpy(wire.data+16,m->data+4,m->length-4);
             if (op==DESK_V3_ACTIVATE) desk_put32(wire.data+20,desk_get32(m->data+4));
+            if (op==DESK_CLOSE_REQUEST && c->minor>=DESK_V3_SESSION_MINOR) {
+                desk_v3_message(&wire,op,8,0,c->v3_id,c->v3_generation);
+                unsigned reason=d->power.state ? (unsigned)d->power.action : DESK_CLOSE_USER;
+                desk_put32(wire.data+16,reason);
+                desk_put32(wire.data+20,reason==DESK_CLOSE_LOGOFF ? DESK_ENDSESSION_LOGOFF : 0);
+            }
         }
         struct desk_client *peer=c->v3_peer ? &d->clients[c->v3_peer-1] : c;
         int pi=(int)(peer-d->clients);
@@ -3119,10 +3126,7 @@ void desk_power_begin(struct desktop *d, int action)
         struct desk_client *c=&d->clients[i];
         if (!c->window) continue;
         if (c->session_end==1 && c->channel>=0 && !c->closing) {
-            struct ciuki_message m;
-            desk_message(&m,DESK_END_SESSION,16); desk_put32(m.data+4,d->session.serial ? d->session.serial : 1);
-            desk_put32(m.data+8,1); desk_put32(m.data+12,d->session.flags);
-            desk_queue(d,i,&m); c->closing=1; desk_caption_damage(d,i);
+            session_send_end(d,i,1); c->closing=1; desk_caption_damage(d,i);
         } else if (c->session_end==2) { c->closing=1; desk_caption_damage(d,i); }
         else desk_request_close(d,i);
     }
@@ -3428,7 +3432,7 @@ static struct desk_session_part *session_current(struct desktop *d)
 static void session_send_end(struct desktop *d, int i, int ending)
 {
     struct ciuki_message m;
-    desk_message(&m,DESK_END_SESSION,16); desk_put32(m.data+4,d->session.serial ? d->session.serial : 1);
+    desk_message(&m,DESK_END_SESSION,16); desk_put32(m.data+4,d->clients[i].session_serial);
     desk_put32(m.data+8,(uint32_t)ending); desk_put32(m.data+12,d->session.flags);
     desk_queue(d,i,&m);
 }
@@ -3460,7 +3464,9 @@ void desk_session_cancel(struct desktop *d)
     session_close_dialog(d);
     fprintf(stderr,"[desktop] end-session cancelled action=%d at=%u of=%u\n",s->action,s->at,s->count);
     if (s->action==DESK_ACTION_DOSMODE && d->dosmode.state==DESK_DOSMODE_PENDING) d->dosmode.state=DESK_DOSMODE_IDLE;   /* fx-dosmode: a veto keeps the desktop */
+    uint32_t serial=s->serial;
     memset(s,0,sizeof(*s));
+    s->serial=serial; /* a late answer to a cancelled query cannot agree to the next session */
     for (int i=0; i<DESK_CLIENTS; i++) d->clients[i].session_end=0;
     desk_cursor_update(d);
 }
@@ -3568,6 +3574,7 @@ static void session_step(struct desktop *d)
                 struct ciuki_message m;
                 if (!++s->serial) ++s->serial;
                 p->serial=s->serial; p->sent_ns=d->now_ns; p->state=DESK_PART_QUERIED; p->ping=0;
+                c->session_serial=p->serial;
                 desk_message(&m,DESK_QUERY_END_SESSION,12); desk_put32(m.data+4,p->serial); desk_put32(m.data+8,s->flags);
                 desk_queue(d,i,&m);
                 if (!c->ping_pending && c->tx_count<DESK_TX_MAX) {
@@ -3662,8 +3669,12 @@ void desk_session_begin(struct desktop *d, int action)
         if (c->version==DESK_V3_VERSION) {
             /* Win32 windows: one broker turn; another v3 program (NetSurf)
              * has no query handler and agrees, as DefWindowProc does. */
-            if (!c->v3_win32_hwnd || w32) continue;
-            w32=1; p->kind=DESK_PART_WIN32;
+            if (c->v3_win32_hwnd) {
+                if (w32) continue;
+                w32=1; p->kind=DESK_PART_WIN32;
+            } else {
+                p->kind=DESK_PART_WINDOW; p->window_id=c->window_id; p->pid=c->pid;
+            }
         } else {
             p->kind=c->version==DESK_VERSION ? DESK_PART_LEGACY : DESK_PART_WINDOW;
             p->window_id=c->window_id; p->pid=c->pid;
@@ -4478,6 +4489,11 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     }
     if (p.opcode==DESK_HELLO) {
         anchor->pid=m->sender_pid; anchor->hello=1; anchor->version=DESK_V3_VERSION;
+        anchor->minor=m->data[2];
+        if (anchor->minor>=DESK_V3_SESSION_MINOR) {
+            struct ciuki_message ready; desk_v3_message(&ready,DESK_V3_SHELL_READY,0,0,0,0);
+            desk_queue(d,peer,&ready);
+        }
         contrast_state(d,peer); return 0;
     }
     if(p.opcode==DESK_INPUT_SETTINGS && !id && !generation) {
@@ -4529,7 +4545,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                     i=slot; struct desk_client *c=&d->clients[i]; memset(c,0,sizeof(*c));
                     c->slot_tier=tier;
                     c->channel=anchor->channel; c->surface=adopt_surface(d,c,m->fds[0]); c->pixels=pixels; c->info=info;
-                    c->hello=1; c->version=DESK_V3_VERSION; c->window=1; c->pid=anchor->pid;
+                    c->hello=1; c->version=DESK_V3_VERSION; c->minor=anchor->minor; c->window=1; c->pid=anchor->pid;
                     c->launch_origin=anchor->launch_origin;
                     memcpy(c->application_path,anchor->application_path,sizeof(c->application_path));
                     c->v3_peer=(unsigned)peer+1; c->v3_id=id; c->v3_generation=generation; c->v3_scale=p.scale;
@@ -4558,6 +4574,11 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     if (error) { close_attachments(d,m,-1); if (p.request) v3_reply(d,peer,&p,error); return error; }
     struct desk_client *c=&d->clients[i];
     switch (p.opcode) {
+    case DESK_SESSION_ANSWER:
+        if (c->minor<DESK_V3_SESSION_MINOR || c->v3_win32_hwnd) { error=-EINVAL; break; }
+        if (!p.serial) c->session_aware=1;
+        else session_answer(d,i,p.serial,p.flags);
+        break;
     case DESK_LAUNCH: {
         if (!strcmp(p.title,"netsurf")) {
             /* G26: URL-only launch from NetSurf (a link opened in a new browser window). */

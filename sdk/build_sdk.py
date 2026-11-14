@@ -130,6 +130,8 @@ def main():
         objects[family]=[]
         for path in sorted((ROOT/'sdk'/family).glob('*.c')):
             extra=ft.includes(ft_src) if family=='libfont' else ()
+            if family=='libciuki' and path.name=='posix.c':
+                extra=('-I',ROOT/'src/kernel/include')
             if family=='libciuki' and path.name=='locale.c':
                 extra=('-I',src/'newlib/libc/locale')
             obj=work/(family+'_'+path.stem+'.o'); compile(path,obj,extra); objects[family].append(obj)

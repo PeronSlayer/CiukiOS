@@ -24,6 +24,7 @@ void u32_session_pump(void)
     struct ciuki_w32_service_args wake={.header=K32_HEADER(W32_SERVICE,wake),
         .action=W32_SVC_SESSION,.service=W32_SERVICE_W32SRV};
     if(!u32_backend.call(&wake,sizeof(wake)) && !wake.error) {
+        if (wake.result & CIUKI_SYSTEM_SHELL_PENDING) u32_shell_changed(wake.pid);
         if(wake.result & CIUKI_SYSTEM_FONT_PENDING) {
             for(unsigned i=0;i<U32_WINDOWS;i++) {
                 struct u32_window *w=&u32_windows[i];
