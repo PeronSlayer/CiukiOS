@@ -195,8 +195,10 @@ void desk_emoji_paint(struct desk_paint *p, int cell, int x, int baseline, int s
     if(cell<0 || (unsigned)cell>=EMOJI_COUNT(emoji_keys) || size<=0) return;
     int top=baseline-size+2;
     int64_t left=x, right=(int64_t)x+size, y0=top, y1=(int64_t)top+size;
-    if(left<p->cx)left=p->cx;if(left<0)left=0;
-    if(y0<p->cy)y0=p->cy;if(y0<0)y0=0;
+    if(left<p->cx)left=p->cx;
+    if(left<0)left=0;
+    if(y0<p->cy)y0=p->cy;
+    if(y0<0)y0=0;
     if(right>(int64_t)p->cx+p->cw)right=(int64_t)p->cx+p->cw;
     if(right>p->width)right=p->width;
     if(y1>(int64_t)p->cy+p->ch)y1=(int64_t)p->cy+p->ch;

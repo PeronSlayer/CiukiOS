@@ -91,6 +91,7 @@ static uint64_t fs_until;
  * fx-fsframe 45/46: timeout then first store/mode, 47: remembered Window,
  * 48: display fault, 49: timeout without new drawing evidence. */
 static unsigned fs_calls,fs_user_in;
+static int shipped_full, full_mode_change;
 static int fs_hotkey,fs_error;
 static uint64_t fs_first_call,fs_entered_at[4],fs_return_at;
 static unsigned settings_phase, close_declined, f12_forwarded;
@@ -327,7 +328,7 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
             fs_entered_at[fs_calls-1]=clock_ms;
             fs_error=0;
             fs_active=1; fs_hotkey=0;
-            fs_until=clock_ms+(scenario==36 || (scenario>=45 && fs_calls==1) ? 400u : scenario==33 || (scenario==43 && fs_calls==1) ? 1000u : 100000u);
+            fs_until=clock_ms+(shipped_full ? 100000u : scenario==36 || (scenario>=45 && fs_calls==1) ? 400u : scenario==33 || (scenario==43 && fs_calls==1) ? 1000u : 100000u);
             return 0;
         }
         assert(scenario==8 && c->focused); fs_active=1; fs_until=clock_ms+100; return 0;
@@ -341,11 +342,15 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
             else if (scenario != 5) { c->changed = CIUKI_DOSVM_VIDEO_READY; c->video_mode = scenario == 4 ? 3 : 19; }
         }
         if (scenario>=33) {
-            if (c->video_mode==19) c->changed|=CIUKI_DOSVM_GRAPHICS;
+            if (c->video_mode==19) {
+                c->changed|=CIUKI_DOSVM_GRAPHICS;
+                if (shipped_full && fs_active) { assert(fs_calls==1); full_mode_change=1; }
+            }
             if (scenario==34 && !fs_user_in && entered && clock_ms>enter_ms+700) {
                 /* The user's Alt+Enter in the window (the kernel's input path). */
                 fs_user_in=1; fs_active=1; fs_hotkey=1; fs_until=clock_ms+300;
             }
+            if (shipped_full && fs_active && entered && clock_ms>enter_ms+1000) fs_until=clock_ms;
             if (fs_active && clock_ms>=fs_until) {
                 fs_active=0; if (!fs_return_at) fs_return_at=clock_ms;
                 if (scenario==33 || scenario==43) fs_hotkey=1;     /* the user's Alt+Enter back */
@@ -470,7 +475,8 @@ int main(int argc, char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc == 2 || argc == 3); scenario = atoi(argv[1]);
     if (argc==3) { nonvideo=(unsigned)atoi(argv[2]); assert(nonvideo==1 || nonvideo==2); }
-    assert(scenario>=0 && scenario<=57);
+    assert(scenario>=0 && scenario<=58);
+    if (scenario==58) { shipped_full=1; scenario=33; }
     if(scenario>=50) {
         struct dosbox_profile p;char path[192];
         assert(!dosbox_profile_default_key(&p,"C:\\LONG FOLDER\\GAME.EXE"));
@@ -579,9 +585,30 @@ int main(int argc, char **argv)
         if (scenario==24 || scenario==30) profile.close_on_exit=0; else profile.warn=0;
         assert(!dosbox_profile_save(&profile));
     }
+    /* These cases exercise window/graphics policy, not the shipped game's
+     * FULL default (fx-dosfsmode). Select that policy through real properties;
+     * do not mutate the production catalog or bypass profile loading. */
+    int baseline_profile=!shipped_full && scenario!=6 && scenario!=34 && scenario!=47 &&
+        !((scenario>=24 && scenario<=26) || scenario==30);
+    struct dosbox_profile baseline;
+    if (baseline_profile) {
+        dosbox_profile_default(&baseline,network_custom ? "\\TRIAL\\GAME.EXE" : "\\DOOM\\DOOM.EXE");
+        baseline.screen=DOSBOX_SCREEN_GRAPHICS; baseline.command[0]=0;
+        assert(!dosbox_profile_save(&baseline));
+    }
     int selected=scenario==9 || scenario==10;
     int result = dosbox_main(network_scenario || selected ? 6 : scenario == 6 ? 1 : 5,
                             network_scenario ? network_launch : selected ? reference : launch);
+    if (baseline_profile) {
+        struct dosbox_profile after; char path[192];
+        dosbox_profile_default(&after,baseline.key);
+        assert(dosbox_profile_load(&after)==1);
+        if (!after.saved_view) {
+            /* Automatic entry/refusal/recovery never rewrites user properties. */
+            assert(!memcmp(&after,&baseline,sizeof(after)));
+            assert(!dosbox_profile_path(after.key,path,sizeof(path)) && !unlink(path));
+        }
+    }
     if (network_scenario==39) assert(!unlink(network_path) && !rmdir(DOSBOX_SETTINGS_DIR));
     if ((scenario>=24 && scenario<=26) || scenario==30) {
         char path[192]; assert(!dosbox_profile_path(profile.key,path,sizeof(path)) && !unlink(path));
@@ -661,14 +688,17 @@ int main(int argc, char **argv)
         int loaded=dosbox_profile_load(&stored);
         if (scenario==8) {
             /* The window menu's Full screen at a text frame: the whole session. */
-            assert(loaded==1 && stored.screen==DOSBOX_SCREEN_FULL && !stored.command[0]);
+            assert(loaded==1 && stored.screen==DOSBOX_SCREEN_GRAPHICS && stored.saved_view &&
+                   stored.saved_screen==DOSBOX_SCREEN_FULL && !stored.command[0]);
         } else if (scenario==22) {
             /* Orderly end-session persists the current view before VM close. */
             assert(loaded==1 && stored.saved_view && stored.saved_screen==DOSBOX_SCREEN_GRAPHICS && !stored.command[0]);
         } else if (scenario==33) {
             /* Entered by itself at the graphics mode; Alt+Enter back: Window. */
-            assert(fs_calls==1 && fs_entered_at[0]>enter_ms+500 && fs_entered_at[0]<=enter_ms+600 && fs_panel_seen);
-            assert(loaded==1 && stored.screen==DOSBOX_SCREEN_GRAPHICS && stored.saved_view &&
+            assert(fs_calls==1 && fs_panel_seen);
+            if (shipped_full) assert(fs_entered_at[0]<enter_ms && full_mode_change);
+            else assert(fs_entered_at[0]>enter_ms+500 && fs_entered_at[0]<=enter_ms+600);
+            assert(loaded==1 && stored.screen==(shipped_full ? DOSBOX_SCREEN_WINDOW : DOSBOX_SCREEN_GRAPHICS) && stored.saved_view &&
                    stored.saved_screen==DOSBOX_SCREEN_WINDOW && !stored.command[0] && !notice_seen);
         } else if (scenario==34) {
             assert(fs_user_in && fs_calls==1 && loaded==1 && stored.screen==DOSBOX_SCREEN_GRAPHICS && stored.saved_view &&

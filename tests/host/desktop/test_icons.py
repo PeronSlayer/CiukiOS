@@ -233,7 +233,7 @@ class IconStoreTests(unittest.TestCase):
         for name, label, tango, _ in applications:
             self.assertEqual(rows_by_name[name], (name, label, tango, "programs"), name)
             self.assertEqual(table[f"program:{name}"], tango, name)
-        games = re.findall(r'\{"[^"]+", "[^"]+", "[^"]+", "([a-z-]+)"\}', catalog)
+        games = re.findall(r'\{"[^"]+", "[^"]+", "[^"]+", "([a-z-]+)", [01]\}', catalog)
         self.assertEqual(len(games), 5)  # Four existing demos plus Duke Nukem 3D
         self.assertEqual(set(games), {table["menu:game"]})
         # Keep the final literal fallback for renamed desktop objects and
