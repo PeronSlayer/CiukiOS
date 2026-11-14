@@ -202,6 +202,7 @@ struct cp_host {
     int (*display)(void *, struct ciuki_display_info *);              /* ciuki_display_query: 0 or -errno */
     int (*engine)(void *, struct ciuki_accel_info *);
     int (*engine_info)(void *, struct ciuki_display_engine_info *);
+    int (*render3d_info)(void *, unsigned, unsigned, unsigned, struct ciuki_r3d_caps *);
     int (*accel_retry)(void *); /* re-arm existing marker; restart required */
     int (*network)(void *, struct ciuki_net_state *);
     int (*network_begin)(void *, unsigned, const struct ciuki_net_control *, const char *);
@@ -407,6 +408,9 @@ struct cp_app {
     int category, applet_pages[CP_PAGES];
     struct du_item category_items[CP_CATEGORIES], display_tabs[CP_DISPLAY_TABS];
     char engine_line[160];
+    char adapter_name[128], chip_name[64], driver_name[48];
+    char display_line[256], monitor_name[80], refresh_line[96], render3d_line[160];
+    int engine_bound, retry_available;
     struct du_textarea log; uint32_t log_offset, log_total; char log_status[96];
     struct ap_preference autoplay[AP_PREFS];
     struct du_item autoplay_items[AP_PREFS];

@@ -335,11 +335,21 @@ static void hibernate_properties(void)
     for(unsigned i=0;i<tabs->count;i++)assert(strcmp(tabs->items[i].text[0],"Hibernate"));
     puts("PASS Hibernate properties: firmware-gated tab, enable/disable and per-user persistence");
 }
+static void advanced_tab(unsigned page)
+{
+    struct du_widget *tabs=&ui.dialog.items[3];
+    for(int x=tabs->box.x;x<tabs->box.x+tabs->box.w;x++)
+        if(du_tabs_hit(tabs,x,tabs->box.y+8)==(int)page) {
+            at_click(&ui,x,tabs->box.y+8);assert(tabs->active==page);return;
+        }
+    assert(!"advanced tab");
+}
 static void display_acceleration(void)
 {
     reset_file();attach(CP_DISPLAY);tab(CP_SCREEN_SETTINGS);click("Advanced...");
     assert(du_dialog_id(&ui)==4134 && ui.dialog.items[11].kind==DU_TRACKBAR);
     assert(ui.dialog.items[11].lo==0 && ui.dialog.items[11].hi==3 && ui.dialog.items[11].value==3);
+    advanced_tab(3);assert(!ui.dialog.items[11].hidden);
     render("g30-display-acceleration");
     ui.dialog.items[11].value=0;
     assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1 && !perf_saved.graphics && !app.perf_settings.graphics);
@@ -348,6 +358,7 @@ static void display_acceleration(void)
     assert(strstr(ui.dialog.items[9].text,"could not be saved"));
     fail_save=0;assert(ui.dialog.accept(&ui,1,ui.dialog.accept_ctx)==1 && !app.perf_settings.graphics);
     reset_file();attach(CP_DISPLAY);tab(CP_SCREEN_SETTINGS);click("Advanced...");
+    advanced_tab(1);
     struct du_widget *driver=&ui.dialog.items[12];assert(driver->id==4155);
     at_click(&ui,driver->box.x+driver->box.w/2,driver->box.y+driver->box.h/2);
     assert(app.page==CP_DEVICES && !du_dialog_id(&ui));

@@ -164,13 +164,22 @@ static void check_layout(void)
         }
     }
 }
+static void advanced_tab(unsigned page)
+{
+    struct du_widget *tabs=&u.dialog.items[3];
+    for(int x=tabs->box.x;x<tabs->box.x+tabs->box.w;x++)
+        if(du_tabs_hit(tabs,x,tabs->box.y+8)==(int)page) {
+            at_click(&u,x,tabs->box.y+8);assert(tabs->active==page);return;
+        }
+    assert(!"advanced tab");
+}
 static void refresh_transactions(const char *renders)
 {
     init();rates_enabled=1;a.host.refresh_rates=rates;cp_open(&a,CP_DISPLAY);
     select(CP_DISPLAY_TABS_ID,CP_SCREEN_SETTINGS);assert(!cp_display_refresh(&a));
     at_click_widget(&u,4133);assert(du_dialog_id(&u)==4134);
     assert(!u.dialog.items[14].disabled && u.dialog.items[14].count==3);
-    u.dialog.focus=14;at_tap(&u,DU_KEY_DOWN);assert(u.dialog.items[14].value==1);
+    advanced_tab(2);u.dialog.focus=14;at_tap(&u,DU_KEY_DOWN);assert(u.dialog.items[14].value==1);
     du_invalidate(&u,u.dialog.box);
     du_render(&u);at_save(renders,"control-display-refresh",&u);
     assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1);
@@ -214,12 +223,12 @@ static void selected_refresh_transactions(void)
     select(CP_AREA,1); /* 800x600, while 1024x768 remains active. */
     at_click_widget(&u,4133);assert(du_dialog_id(&u)==4134);
     assert(rate_query_mode==0x114 && a.rate_count==2 && a.rate_values[1]==59940);
-    u.dialog.focus=14;at_tap(&u,DU_KEY_DOWN);
+    advanced_tab(2);u.dialog.focus=14;at_tap(&u,DU_KEY_DOWN);
     assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1);
     assert(a.mode_state==CP_MODE_WAIT && requested==0x114 && requested_rate==59940);
     cp_display_result(&a,-EOPNOTSUPP);
     select(CP_AREA,1);at_click_widget(&u,4133);assert(du_dialog_id(&u)==4134);
-    u.dialog.focus=14;at_tap(&u,DU_KEY_DOWN);rates_error=1;
+    advanced_tab(2);u.dialog.focus=14;at_tap(&u,DU_KEY_DOWN);rates_error=1;
     unsigned stale_before=requests;uint32_t old_rate=a.cfg.display_refresh;
     assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1 && du_dialog_id(&u)==4134);
     assert(requests==(int)stale_before && a.cfg.display_refresh==old_rate && a.mode_state==CP_MODE_IDLE);
@@ -351,10 +360,14 @@ int main(int argc, char **argv)
     save_error=0; choose(2); assert(du_dialog_id(&u)==4134 && a.cfg.appearance.dpi==120);
     choose(1); assert(!du_dialog_id(&u) && a.cfg.appearance.dpi==120);
     at_click_widget(&u,4133); choose(0); assert(!du_dialog_id(&u));
-    at_click_widget(&u,4118); assert(a.cfg.appearance.dpi==120);
-    at_click_widget(&u,4117); assert(a.cfg.appearance.dpi==96);
-    struct du_event custom={.type=DU_EV_CHANGE,.id=4119,.index=96}; u.event(&u,&custom,u.user);
-    assert(a.cfg.appearance.dpi==144);
+    at_click_widget(&u,4133);
+    large_font=u.dialog.items[6].box;at_click(&u,large_font.x+10,large_font.y+10);
+    assert(a.cfg.appearance.dpi==120);
+    struct du_rect small_font=u.dialog.items[5].box;at_click(&u,small_font.x+10,small_font.y+10);
+    assert(a.cfg.appearance.dpi==96);
+    struct du_event custom={.type=DU_EV_CHANGE,.id=4119,.index=96};
+    u.dialog.changed(&u,&custom,u.dialog.sheet_ctx);
+    assert(a.cfg.appearance.dpi==144);choose(0);
     assert(cp_close(&a)); cp_detach(&a);
     puts("PASS G23 Control Panel: every Appearance item, Effects toggles, Advanced 96/120/custom DPI and tab geometry");
     init(); cp_open(&a,CP_HOME);
@@ -366,8 +379,8 @@ int main(int argc, char **argv)
     assert(a.area_count == 4 && !strcmp(a.area_items[2].text[0], "1024 x 768") && a.area == 2);
     assert(a.depth_count == 2 && a.depths[0] == 16 && a.depths[1] == 32 && a.depth == 1);
     struct du_widget *area = du_get(&u, CP_AREA);
-    struct du_rect row = du_list_label(area, area->active), body = du_list_body(area);
-    assert(row.y >= body.y && row.y + row.h <= body.y + body.h);
+    assert(area->kind==DU_TRACKBAR && area->lo==0 && area->hi==3 && area->value==2);
+    assert(du_get(&u,CP_DEPTH)->kind==DU_COMBO);
     du_focus(&u, CP_AREA); at_tap(&u, DU_KEY_UP);
     assert(a.area == 1 && a.depth_count == 1 && a.depths[0] == 24);
     at_tap(&u, DU_KEY_DOWN); assert(a.area == 2);
