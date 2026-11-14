@@ -87,6 +87,36 @@ static struct {
     const char *recover_trigger, *recover_why;
 } evidence;
 static void accel_block(void) { accel_blocked=true; quarantine_block=false; evidence.blocks++; }
+/* fx-accelrace (T23 86da3c02, 2026-11-14): a full-screen client that sets a
+ * mode right after a lease revoke (Quake III: 1024x768 -> 640x480 twice)
+ * removes the framebuffer while the marker worker runs this attempt. The
+ * driver sees "framebuffer_absent"; that is a mode transaction in flight,
+ * not a device failure, and must not block acceleration for the boot.
+ * Windows 98 likewise re-enables the display driver after each mode set.
+ * Clear this attempt's marker, release the queue and let fbdev_change_end
+ * (or this call, when the change already ended) schedule a fresh attempt. */
+static void presenter_unlock(void);
+static bool accel_mode_transient(gen_t generation)
+{
+    kmutex_lock(&presenter);
+    bool transient = changing || !device.present || device.generation != generation;
+    presenter_unlock();
+    return transient;
+}
+static void accel_defer(const char *stage, bool marker_written)
+{
+    if (marker_written && adapter->attempt_end) (void)adapter->attempt_end(accel_vfs);
+    kmutex_lock(&presenter);
+    accel_initializing = false;
+    presenter_unlock();
+    accel_queued = false;
+    accel_class_end();
+    kmutex_lock(&presenter);
+    bool settled = !changing && device.present && !acceleration;
+    presenter_unlock();
+    klog("[accel] attempt deferred stage=%s reason=mode_change settled=%u", stage, settled);
+    if (settled && accel_vfs) fbdev_accel_schedule(accel_vfs);
+}
 static void presenter_unlock(void)
 {
     if (!accel_initializing && display_driver_refresh() && !accel_blocked) {
@@ -282,8 +312,10 @@ static void accel_initialize(void)
      * attempt marker. This phase owns register access, never file I/O. */
     kmutex_lock(&presenter);
     bool run = !changing && device.present && !acceleration;
+    bool transient = !run && !acceleration && (changing || !device.present);
     if (run) accel_initializing = true;
     presenter_unlock();
+    if (transient) { accel_defer("init", true); return; }
     if (run) {
         /* No engine command is submitted during setup. CPU rendering and
          * console output remain available across reset, polls and logging. */
@@ -360,10 +392,18 @@ static void accel_marker_run(void)
          * Same-boot 2D recovery may preserve declared 3D
          * evidence; retained 2D attempts never reach the driver. */
         bool retained = false;
+        kmutex_lock(&presenter);
+        gen_t generation = device.generation;
+        presenter_unlock();
         int status = adapter->attempt_retire ? adapter->attempt_retire(accel_vfs) : 0;
         if (!status) status = display_attempt_prepare(accel_vfs, adapter, display_driver_owner(),
             accel_recovered_2d==adapter, &retained);
-        if (status || retained || !adapter->attempt_begin || adapter->attempt_begin(accel_vfs)) {
+        int begun = !status && !retained && adapter->attempt_begin ? adapter->attempt_begin(accel_vfs) : -1;
+        if (begun && !status && !retained && adapter->attempt_begin && accel_mode_transient(generation)) {
+            accel_defer("begin", false);
+            return;
+        }
+        if (begun) {
             accel_queued = false;
             accel_class_end();
             accel_block();
