@@ -1023,6 +1023,9 @@ static int fullscreen_map(uint16_t mode,const uint8_t info[256])
 }
 static int fullscreen_windowed(int error)
 {
+    /* Admission can race the last desktop repaint. The VM retries while
+     * parked; a transient refusal is not a windowed continuation. */
+    if (error==-EBUSY) return error;
     fullscreen_refusal=error;
     fullscreen_refusals++;
     klog("[display] fullscreen=0 continuation=windowed error=%d",error);
@@ -1141,6 +1144,39 @@ int display_fullscreen_begin(uint16_t mode)
     }
     klog("[display] fullscreen=1 mode=%u desktop_mode=%u provider=%s",mode,previous.mode_id,native ? "native-driver" : "firmware-video");
     return 0;
+}
+int display_fullscreen_set_mode(uint16_t mode)
+{
+    if (!fullscreen_display) return -EIO;
+    if (switching) return -EBUSY;
+    const struct dos_video_mode *m=dos_video_mode(mode);
+    if (m && !dos_video_native_legacy(mode) && !m->firmware_mode) return -EOPNOTSUPP;
+    if (mode>=DOS_VBE_DETECTED_FIRST && mode<DOS_VBE_DETECTED_FIRST+DOS_VBE_DETECTED_COUNT &&
+        !dos_video_hardware_available(mode)) return -EOPNOTSUPP;
+    if (m && !fullscreen_window) {
+        fullscreen_window=vmm_reserve_mmio(DOS_VBE_BYTES);
+        if (!fullscreen_window) return -ENOMEM;
+    }
+    switching=true;
+    if (fullscreen_lfb.mapped) {
+        vmm_revoke_mmio((void *)fullscreen_lfb.mapped,fullscreen_lfb.bytes);
+        memset(&fullscreen_lfb,0,sizeof(fullscreen_lfb));
+    }
+    int e;
+    if (fullscreen_native) {
+        e=fullscreen_provider->set_mode ? fullscreen_provider->set_mode(mode) : -EOPNOTSUPP;
+    } else {
+        uint8_t info[256];
+        uint16_t firmware=m && m->firmware_mode ? m->firmware_mode : mode;
+        e=biosvm_video_fullscreen_set_mode(firmware,info);
+        if (!e && m) e=fullscreen_map(mode,info);
+    }
+    switching=false;
+    klog("[display] fullscreen_mode mode=%u provider=%s result=%d",mode,
+        fullscreen_native ? "native-driver" : "firmware-video",e);
+    /* No restore here: the VM retains ownership through a retry or an
+     * ordered fault return. previous and the suspended desktop are intact. */
+    return e;
 }
 int display_fullscreen_end(void)
 {

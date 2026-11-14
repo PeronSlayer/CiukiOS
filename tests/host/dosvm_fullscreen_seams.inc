@@ -7,6 +7,8 @@ static cvga_state fs_card;
 static bool fs_ports,fs_display,fs_refuse;
 static bool fs_stuck_blank;
 static unsigned fs_begins,fs_ends;
+static unsigned fs_mode_sets,fs_mode_busy,fs_begin_busy;
+static int fs_mode_error;
 static int fs_end_result;
 static unsigned fs_exit_stage;
 static bool fs_return_order;
@@ -150,7 +152,17 @@ void arch_vga_grant(const struct arch_vga_grant *g) { fs_grant=*g; fs_ports=g->o
 void *vmm_map_mmio(uint32_t p,uint32_t bytes,bool uncached)
 { CHECK(p==0xA0000 && bytes==0x20000 && uncached); return P2V(p); }
 int display_fullscreen_begin(uint16_t mode)
-{ CHECK(cvga_find_mode(mode) || (fs_vbe_available && dos_video_mode(mode))); fs_begins++; if (fs_refuse) return DISPLAY_FULLSCREEN_WINDOWED; CHECK(!fs_display); fs_display=true; return 0; }
+{ CHECK(cvga_find_mode(mode) || (fs_vbe_available && dos_video_mode(mode))); fs_begins++;
+  if (fs_begin_busy) { fs_begin_busy--; return -EBUSY; }
+  if (fs_refuse) return DISPLAY_FULLSCREEN_WINDOWED; CHECK(!fs_display); fs_display=true; return 0; }
+int display_fullscreen_set_mode(uint16_t mode)
+{
+    CHECK(fs_display && (cvga_find_mode(mode) || (fs_vbe_available && dos_video_mode(mode))));
+    CHECK(!fs_expected_owner || fs_expected_owner->fullscreen);
+    fs_mode_sets++;
+    if (fs_mode_busy) { fs_mode_busy--; return -EBUSY; }
+    return fs_mode_error;
+}
 int display_fullscreen_end(void) {
     CHECK(fs_display);
     if (fs_direct_available && fs_expected_owner)

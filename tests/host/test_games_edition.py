@@ -25,6 +25,35 @@ def run(*args):
     return result
 
 
+class ShortcutTests(unittest.TestCase):
+    def test_fullscreen_start_option(self):
+        data=edition.shortcut({"name": "Fixture", "target": "FIX0", "executable": "GAME.EXE"})
+        self.assertEqual(data[:8], b"CIUKLNK3")
+        fields=struct.unpack_from("<7Ii",data,8)
+        start=40
+        strings=[]
+        for size in fields[2:7]:
+            strings.append(data[start:start+size].decode("utf-8")); start+=size
+        self.assertEqual(strings[1],"/Programs/dosbox")
+        self.assertEqual(strings[2], '\"--name=Fixture\" --screen=full \"C:\\GAME\\FIX0\\GAME.EXE\"')
+        self.assertEqual(start,len(data))
+
+    def test_fullscreen_shortcut_inventory_and_removal(self):
+        parent=ROOT/"build/host"; parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=parent,prefix="fullscreen-shortcut-") as tmp:
+            native=Path(tmp)/"native"
+            for name in ("Games","Programs","Windows/Start Menu/Programs/Games","System","system/settings"):
+                (native/name).mkdir(parents=True,exist_ok=True)
+            link=native/"Windows/Start Menu/Programs/Games/FIX0.lnk"
+            link.write_bytes(edition.shortcut({"name":"Fixture","target":"FIX0","executable":"GAME.EXE"}))
+            helper=Path(tmp)/"inventory-test"
+            run("clang","-std=c17","-O1","-g","-Wall","-Wextra","-Werror","-D_POSIX_C_SOURCE=200809L",
+                "-fsanitize=undefined","-fno-sanitize-recover=undefined","-include",ROOT/"tests/host/desktop/replay_base.h",
+                "-I"+str(ROOT/"src/kernel/include"),ROOT/"apps/control/programs.c",ROOT/"apps/desktop/protocol.c",
+                ROOT/"tests/host/desktop/games_edition_test.c","-o",helper)
+            self.assertIn(b"PASS",run(helper,native).stdout)
+
+
 @unittest.skipUnless(all(shutil.which(t) for t in ("mkfs.fat", "mcopy", "mmd", "mdir", "fsck.fat", "mattrib")), "requires FAT tools")
 class GamesEditionTests(unittest.TestCase):
     def setUp(self):

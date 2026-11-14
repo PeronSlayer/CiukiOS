@@ -137,7 +137,8 @@ static void test_101_native(void)
         native_copy_vm=v; native_copy_preempts=0; preempt_hook=native_copy_preempt;
         f=vf(0x4F02,modes[mode]|0x4000,0,0); CHECK(!dosvm_vga_bios(v,&f));
         preempt_hook=0; CHECK(native_copy_preempts);
-        dosvm_fullscreen_poll(); CHECK(!fs_display);
+        dosvm_fullscreen_poll(); CHECK(v->fullscreen && fs_display && !fullscreen_return);
+        CHECK(!dosvm_fullscreen_leave(key,false) && !fs_display);
         CHECK(!dosvm_read(v,v->vbe_buffer.base,&value,1) && !value);
         /* A post-grant entry failure rolls all borrowed mappings back. */
         v->fullscreen_parked=true; fs_fail_checkpoint="watchdog-armed";

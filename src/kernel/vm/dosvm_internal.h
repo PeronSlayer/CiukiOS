@@ -973,6 +973,7 @@ void dosvm_vbe_mark(struct dosvm *, unsigned page, uint32_t pages);
 void dosvm_vga_bank_collect(struct dosvm *);
 int dosvm_vbe_capture(struct dosvm *, int (*)(void *, unsigned, const void *, unsigned),
                       void *, uint64_t, struct ciuki_rect *);
+int dosvm_fullscreen_mode_begin(struct dosvm *);
 void dosvm_fullscreen_mode_changed(struct dosvm *);
 /* fx-22: true when the calling task may use the physical aperture for this
  * full-screen owner now (its continuation before the revoke, or the switch

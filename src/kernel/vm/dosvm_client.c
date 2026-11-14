@@ -397,7 +397,7 @@ static void video_mode(struct dosvm *v, struct ciuki_dosvm_command *c)
 /* fx-dosfull: Windows 98 runs a game "that uses graphics modes" full screen
  * (Resource Kit ch. 25, Running Games); the DOS Box enters full screen at the
  * first one. Graphics: an active VBE mode, a BIOS graphics mode in the BDA
- * (0049h other than the text modes 0-3 and 7), or a windowed VGA model a
+ * (0049h other than the text modes 0-3 and 7), or a retained VGA model a
  * program set to a graphics layout through the registers alone. Read in the
  * STATUS call only: the BDA read may fault in a page, which the WAIT_PRESENT
  * predicate (status_flags) must never do. */
@@ -407,7 +407,10 @@ static bool status_graphics(struct dosvm *v, uint32_t bios_mode)
     bios_mode &= 0x7Fu;
     if (bios_mode > 3 && bios_mode != 7) return true;
     cvga_geometry g;
-    return !v->fullscreen && cvga_get_geometry(&v->vga, &g) && !g.text;
+    /* The window's register-only graphics layout survives entry. Otherwise
+     * graphics-only Usage would immediately mistake its full screen for
+     * text (the BDA can still say 3). BIOS text returns reset this model. */
+    return cvga_get_geometry(&v->vga, &g) && !g.text;
 }
 
 int32_t dosvm_client_syscall(struct trap_frame *tf)

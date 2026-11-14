@@ -173,7 +173,7 @@ int dosvm_vbe_bios(struct dosvm *v,struct v86_frame *f)
         int e=vbe_output(v,f,info,256); if (e) return e; ok=true;
     } else if (ax==0x4F02 && !(bx&~0x81FFu) &&
                vbe_vga_mode(bx&0x1FF) && vbe_available(v,0x101)) {
-        /* Reuse the VGA BIOS transaction, including ordered native return,
+        /* Reuse the VGA BIOS transaction, including retained full-screen mode sets,
          * BDA updates, font/palette setup and presenter invalidation. */
         struct v86_frame mode=*f;
         vm_low(&mode.tf.eax,(bx&0x1FF)|((bx&0x8000)>>8));
@@ -186,10 +186,11 @@ int dosvm_vbe_bios(struct dosvm *v,struct v86_frame *f)
             ctl=(ctl&0x7F)|((bx&0x8000)>>8);
             if (dosvm_write(v,0x487,&ctl,1)) return -EFAULT;
             dosvm_vga_sync(v,true);
-            /* Capture the old VGA transport before changing its model. */
-            if (v->fullscreen && !v->vbe_mode) { v->fullscreen_transfer_ax=(uint16_t)ax; dosvm_fullscreen_model_begin(v); }
-            /* Save the old frame before a clear or new geometry can replace it. */
-            if (v->fullscreen) dosvm_fullscreen_mode_changed(v);
+            /* Withdraw the old transport before clearing/reusing guest RAM. */
+            if (v->fullscreen) {
+                int e=dosvm_fullscreen_mode_begin(v);
+                if (e) { dosvm_fullscreen_mode_changed(v); return e; }
+            }
             if (!(bx&0x8000)) dosvm_pool_zero(v,v->vbe_buffer.base,v->vbe_buffer.pages);
             v->vbe_mode=bx&0x1FF; v->video_presented=false;
             v->vbe_linear=(bx&0x4000)!=0; v->vbe_bank=0;

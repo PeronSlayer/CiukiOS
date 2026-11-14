@@ -187,10 +187,11 @@ static void game_fullscreen_tick(void)
     struct dosvm *v = game_vm;
     if (game_mode != 3 || !v || game_fs_returned || ticking || fullscreen_busy) return;
     if (v->fullscreen && !game_fs_entered) {
+        CHECK(!game_execs && !game_vm->vbe_mode); /* PIF Full-screen before EXEC */
         game_fs_entered = g_ticks; hardware = card_bus;
         printf("kernel: full screen entered at t=%llu ms\n", (unsigned long long)g_ticks);
     }
-    if (!game_fs_entered || !v->fullscreen || g_ticks - game_fs_entered < 1500) return;
+    if (!game_fs_entered || !v->fullscreen || !game_exec_at || g_ticks-game_exec_at<1500) return;
     struct ciuki_input_event out;
     ticking = true;
     CHECK(!dosvm_fullscreen_input(INPUT_KEY, 0x38, 1));
@@ -214,6 +215,7 @@ void game_sleep(unsigned ms)
 int game_dosbox_main(int, char **);
 int game_stored_usage(void);
 void game_pif_profile(void);
+void game_pif_fullscreen_profile(void);
 unsigned game_policy(uint32_t out[4], uint32_t *last_run, uint64_t *last_at, unsigned *total);
 void game_debug_surfaces(void);
 uint64_t game_window_closed(void), game_close_requested(void);
@@ -244,6 +246,7 @@ int main(int argc, char **argv)
     char *game_argv[] = {"dosbox", "--name=DOOM", "\\DOOM\\DOOM.EXE -config CIUKI.CFG", 0};
     char *plain_argv[] = {"dosbox", 0};
     if (game_mode == 4) game_pif_profile();
+    if (game_mode == 3) game_pif_fullscreen_profile();
     int result = game_mode == 2 ? game_dosbox_main(1, plain_argv) : game_dosbox_main(3, game_argv);
     struct dosvm *v = game_vm;
     if (game_mode == 1 || game_mode == 2) {
@@ -284,10 +287,10 @@ int main(int argc, char **argv)
         /* Entered by itself, returned by the user's Alt+Enter, remembered as
          * Window (the DOS Box stored only the usage), never entered again. */
         CHECK(game_fs_entered && game_fs_returned && fs_begins == 1 && fs_ends == 1 && !v->fullscreen_refusals && game_draws_after);
-        CHECK(game_fs_entered - game_exec_at < 1000 && game_stored_usage() == DOSBOX_SCREEN_WINDOW_VALUE);
-        printf("PASS DOS game full screen: entered at the first graphics mode %llu ms after EXEC, Alt+Enter back to the "
+        CHECK(game_fs_entered <= game_exec_at && game_stored_usage() == DOSBOX_SCREEN_WINDOW_VALUE);
+        printf("PASS DOS game full screen: PIF entered %llu ms before EXEC, retained the graphics mode change, Alt+Enter back to the "
                "window remembered as Window, frames in the window, no second entry\n",
-               (unsigned long long)(game_fs_entered - game_exec_at));
+               (unsigned long long)(game_exec_at - game_fs_entered));
     } else if (game_mode == 4) {
         /* The kernel holds the program's Windows shortcut keys; the desktop
          * had Run, the shortcut key, no screen saver and the exclusive mouse
@@ -303,7 +306,7 @@ int main(int argc, char **argv)
              "shortcut key, screen saver and exclusive mouse to the desktop before CREATE_WINDOW, Run minimised once the program was typed");
     } else {
         CHECK(fs_begins == 1 && v->fullscreen_refusals == 1 && !v->fullscreen && game_stored_usage() < 0 && game_draws_after);
-        puts("PASS DOS game refused full screen: one automatic request at mode 13h, refused, the game continued in its window, no usage stored");
+        puts("PASS DOS game refused full screen: one automatic full-screen start request, refused, the game continued in its window, no usage stored");
     }
     /* The window closed while the game ran: CLOSE asked it to quit (Ctrl+C);
      * the test ends the session as the owner's exit does. */

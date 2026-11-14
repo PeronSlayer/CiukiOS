@@ -1685,6 +1685,32 @@ static void test_fullscreen_calls(void)
     CHECK(!biosvm_video_fullscreen_end(0x118,info) && !video_claimed);
     puts("PASS biosvm full-screen: bounded 4F04(000F) save/restore, standard VGA and fixed VBE LFB set/query/readback, persistent leases, restore after set failure");
 }
+static void test_fullscreen_mode_chain(void)
+{
+    boot_fixture(true); video_rom=true;
+    ivt(0x10,0xF000,0x700); ram[0xF0700]=0xCF;
+    video_current_mode=0x118;
+    uint8_t info[256];
+    CHECK(!biosvm_video_fullscreen_begin(0x13,info));
+    CHECK(video_saved_mode==0x118);
+    unsigned saves=video_state.saves,restores=video_state.restores;
+    unsigned leases=video_lease_count,bytes=fullscreen_bytes;
+    const uint16_t modes[]={0x101,0x13,0x101};
+    for (unsigned i=0;i<ARRAY_SIZE(modes);i++) {
+        video_call_count=0;
+        CHECK(!biosvm_video_fullscreen_set_mode(modes[i],info));
+        CHECK(fullscreen_video && video_claimed && video_lease_count==leases && fullscreen_bytes==bytes);
+        CHECK(video_current_mode==modes[i] && video_saved_mode==0x118);
+        CHECK(video_state.saves==saves && video_state.restores==restores);
+        CHECK(!video_active && !firmware.io && !vm_memory(0,0xA0000,1,false));
+        for (unsigned j=0;j<video_call_count;j++) CHECK(video_calls[j]!=0x4F04);
+    }
+    video_fail_ax=0x4F02; video_call_count=0;
+    CHECK(biosvm_video_fullscreen_set_mode(0x101,info)==-V86_EIO && fullscreen_video && video_claimed);
+    video_fail_ax=0; video_call_count=0;
+    CHECK(!biosvm_video_fullscreen_end(0x118,info) && video_current_mode==0x118 && !video_claimed);
+    puts("PASS fx-dosfsmode firmware: retained claims and original 4F04 desktop snapshot through 13h/101h/13h; bounded firmware failure and recovery");
+}
 static void test_fullscreen_large_state(void)
 {
     const unsigned sizes[]={1,0x3B,BIOSVM_VIDEO_STATE_SIZE/64};
@@ -2436,6 +2462,7 @@ int main(int argc,char **argv)
     test_video_timing_limits();test_video_indexed();
     test_video_power_transactions();
     test_fullscreen_calls();
+    test_fullscreen_mode_chain();
     test_fullscreen_large_state();
     test_fullscreen_fault_apm();
     test_video_timeout_recovery();

@@ -278,6 +278,15 @@ int supersavage_mode_enter(struct supersavage_mode *s, const struct supersavage_
 {
     if (!s->saved || !s->planes_saved || !supersavage_mode_supported(mode)) return -EOPNOTSUPP;
     int e=step(s,b,"native-streams-off"); if (e) return e;
+    /* A subsequent guest mode set starts from running scanout, whereas the
+     * first entry inherits save's blank. X.Org SavageWriteMode protects the
+     * display before programming; keep the original desktop snapshot. */
+    unlock(b);
+    uint8_t clock=rd(b,0x3C4,1);
+    if (!(clock&0x20)) {
+        sr(b,1,clock|0x20);
+        if ((e=delay(s,b,"native-mode-blank-delay"))) return e;
+    }
     if ((e=streams_off(s,b,false))) return e;
     e=step(s,b,"native-panel-clock"); if (e) return e;
     const struct dos_video_mode *packed=dos_video_mode(mode);

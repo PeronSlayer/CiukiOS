@@ -33,9 +33,12 @@ int display_worker_start(void);
 /* Publish queued work before notifying; the predicate closes the sleep race. */
 void display_worker_wake(void);
 /* Entry refused safely: desktop is still/restored writable. No guest lease.
- * Negative entry results mean recovery failed; zero grants full screen. */
+ * -EBUSY asks the parked caller to retry; other negative entry results mean
+ * recovery failed. Zero grants full screen. */
 #define DISPLAY_FULLSCREEN_WINDOWED 1
 int display_fullscreen_begin(uint16_t mode);
+/* Same owner/snapshot; an error retains the lease for retry or ordered end. */
+int display_fullscreen_set_mode(uint16_t mode);
 int display_fullscreen_end(void);
 bool display_fullscreen_supported(uint16_t mode);
 int display_fullscreen_write(uint32_t offset, const void *, uint32_t bytes);
