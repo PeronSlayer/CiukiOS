@@ -208,8 +208,13 @@ static size_t wrap_line(int font, const char *s, int room)
 }
 static void wrap_copy(char *dst, const char *s, size_t n)
 {
-    if (n > 63) { n = 63; while (n && ((unsigned char)s[n] & 0xc0) == 0x80) n--; }
-    memcpy(dst, s, n); dst[n] = 0;
+    size_t copy=0;
+    while(copy<n) {
+        size_t next=du_utf8_next(s,copy);
+        if(next>n || next>63) break;
+        copy=next;
+    }
+    memcpy(dst,s,copy);dst[copy]=0;
 }
 static unsigned wrap(const char *s, char lines[DU_LABEL_LINES][64], int width, int full)
 {
@@ -227,7 +232,11 @@ static unsigned wrap(const char *s, char lines[DU_LABEL_LINES][64], int width, i
             /* Text remains past the last allowed line: fit it with an ellipsis. */
             int space = room - desk_text_measure(font, dots);
             size_t fit = space > 0 ? desk_text_fit_chars(font, s, space) : 0, k = 0, m = 0;
-            while (s[k] && m < fit && k < 56) { k = du_utf8_next(s, k); m++; }
+            while (s[k] && m < fit && k < 56) {
+                size_t next=du_utf8_next(s,k);
+                if(next>sizeof(lines[n])-sizeof(dots)) break;
+                k=next;m++;
+            }
             memcpy(lines[n], s, k); strcpy(lines[n] + k, dots); n++; break;
         }
         wrap_copy(lines[n++], s, len);

@@ -96,6 +96,8 @@ def inputs():
                                  ROOT / "apps/ciukide", ROOT / "apps/wordpad", ROOT / "apps/regedit", ROOT / "apps/hwreport", ROOT / "apps/systools", ROOT / "apps/accessories", ROOT / "apps/paint",
                                  ROOT / "apps/music", ROOT / "apps/mplayer", ROOT / "apps/terminal", ROOT / "apps/printers", ROOT / "apps/libprint", ROOT / "apps/games", ROOT / "apps/serial", ROOT / "apps/mail", ROOT / "apps/sysrecovery", ROOT / "apps/logon", ROOT / "apps/update", ROOT / "third_party/minimp3", ROOT / "third_party/stb", ROOT / "assets/fonts/native")
              for p in directory.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+    files.extend(p for p in (ROOT / "assets/emoji").iterdir() if p.is_file())
+    files.append(ROOT / "scripts/build_emoji.py")
     files.extend(ROOT / name for name in ("scripts/build_sounds.py", "assets/sounds/LICENSE.txt",
                  "assets/sounds/CREDITS.TXT", "assets/sounds/kenney-interface/UPSTREAM.json",
                  "assets/sounds/kenney-interface/upstream.zip"))
@@ -160,6 +162,7 @@ def validate_payloads():
     icons = module("desktop_icon_check", ROOT / "apps/desktop/system_icons.py")
     icons.check()
     module("desktop_font_check", ROOT / "apps/desktop/convert_fonts.py").check()
+    module("desktop_emoji_check", ROOT / "scripts/build_emoji.py").build(check=True)
     if not current_build(inputs()):
         raise ValueError("missing/stale desktop payloads; run make desktop")
     m = json.loads((OUT / "manifest.json").read_text())
@@ -217,6 +220,7 @@ def build():
     icons = module("desktop_icon_build", ROOT / "apps/desktop/system_icons.py")
     icons.check()
     module("desktop_font_build", ROOT / "apps/desktop/convert_fonts.py").check()
+    module("desktop_emoji_build", ROOT / "scripts/build_emoji.py").build()
     c = module("desktop_portrait", ROOT / "apps/desktop/convert_portrait.py")
     c.check_geometry()
     data = c.convert(ROOT / "assets/brand/ciuki-logo.png")

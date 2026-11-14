@@ -31,7 +31,9 @@ enum du_ta_motion { DU_TA_LEFT, DU_TA_RIGHT, DU_TA_UP, DU_TA_DOWN, DU_TA_HOME, D
 enum du_ta_drag { DU_TA_DRAG_NONE, DU_TA_DRAG_SELECT, DU_TA_DRAG_VTHUMB, DU_TA_DRAG_HTHUMB };
 
 /* Optional scalable text adapter. Width is the whole-pixel advance of one
- * UTF-8 character; painting uses that exact same advance (no pair kerning).
+ * UTF-8 display cluster; painting uses that exact same advance (no pair kerning).
+ * Emoji bypass the adapter with one colour square of line_height pixels.
+ * The default fixed-cell mode uses two cells and a 12 px emoji in its 13 px row.
  * With an adapter, layout columns/left are pixels; otherwise legacy cells. */
 struct du_ta_font {
     void *ctx;

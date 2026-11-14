@@ -91,6 +91,8 @@ static inline unsigned ciuki_input_utf8(unsigned cp, char out[5])
 {
     if(cp<128){out[0]=(char)cp;out[1]=0;return 1;}
     if(cp<2048){out[0]=(char)(0xc0|(cp>>6));out[1]=(char)(0x80|(cp&63));out[2]=0;return 2;}
+    if(cp>0x10ffff || (cp>=0xd800 && cp<=0xdfff)) {out[0]=0;return 0;}
+    if(cp>=0x10000) {out[0]=(char)(0xf0|(cp>>18));out[1]=(char)(0x80|((cp>>12)&63));out[2]=(char)(0x80|((cp>>6)&63));out[3]=(char)(0x80|(cp&63));out[4]=0;return 4;}
     out[0]=(char)(0xe0|(cp>>12));out[1]=(char)(0x80|((cp>>6)&63));out[2]=(char)(0x80|(cp&63));out[3]=0;return 3;
 }
 #endif

@@ -22,9 +22,13 @@ int du_text_wrap(struct du_canvas *c, struct du_rect box, const char *text, uint
     if (c) c->clip = du_intersection(old, box);
     do {
         char line[512]; size_t n = 0, word = 0, used = 0;
-        const char *start = s;
+        const char *start = s, *long_cluster = NULL;
         while (*s && *s != '\n' && n + 5 < sizeof(line)) {
-            desk_utf8_decode(s, &used); if (!used) used = 1;
+            used=du_emoji_cluster(s,(size_t)-1);
+            if (used>=sizeof(line)-n) {
+                if (!n) { long_cluster=s; s+=used; }
+                break;
+            }
             memcpy(line + n, s, used); line[n + used] = 0;
             if (du_text_width(line) > box.w && n) break;
             if (*s == ' ' || *s == '\t') word = n;
@@ -34,7 +38,8 @@ int du_text_wrap(struct du_canvas *c, struct du_rect box, const char *text, uint
         line[n] = 0;
         if (c) {
             int y=box.y+lines*pitch;
-            if (!strncmp(line,"---",3)) {
+            if (long_cluster) du_text_n(c,box.x,y,long_cluster,1,ink);
+            else if (!strncmp(line,"---",3)) {
                 du_hline(c,box.x,y+3,box.w,DU_SHADOW);
                 du_hline(c,box.x,y+4,box.w,DU_HILITE);
             } else {
@@ -295,24 +300,13 @@ void du_triangle(struct du_canvas *c, int cx, int cy, int dir, int size, uint32_
 }
 
 size_t du_utf8_prev(const char *s, size_t n)
-{
-    if (!n) return 0;
-    do n--; while (n && ((unsigned char)s[n] & 0xc0) == 0x80);
-    return n;
-}
-
+{ return du_emoji_previous(s,n); }
 size_t du_utf8_next(const char *s, size_t n)
-{
-    if (!s[n]) return n;
-    n++;
-    while (((unsigned char)s[n] & 0xc0) == 0x80) n++;
-    return n;
-}
-
+{ return n+du_emoji_cluster(s+n,(size_t)-1); }
 size_t du_cells(const char *s)
 {
-    size_t n = 0;
-    for (; *s; s++) if (((unsigned char)*s & 0xc0) != 0x80) n++;
+    size_t n=0;
+    while(*s) { s+=du_emoji_cluster(s,(size_t)-1);n++; }
     return n;
 }
 
@@ -334,10 +328,18 @@ static void text_font_rows(struct du_canvas *c, int font, int x, int y, const ch
      * left bearing (at most 2 px in every built-in face) reaches left of
      * the pen; a clip ending inside those pixels must still receive them,
      * or repainting a strip differs from repainting the whole window. */
-    if (x - 8 > c->clip.x + c->clip.w || baseline - f->ascent >= c->clip.y + c->clip.h) return;
+    int ascent=f->ascent;
+    if(ascent<desk_emoji_size(font)-2) ascent=desk_emoji_size(font)-2;
+    if (x - 8 > c->clip.x + c->clip.w || baseline - ascent >= c->clip.y + c->clip.h) return;
     struct desk_paint p = painter(c);
     for (size_t n=0; *s && n<chars; n++) {
-        size_t used; unsigned ch=desk_utf8_decode(s,&used); s+=used;
+        size_t used, scalar; int cell=du_emoji_lookup(s,(size_t)-1,&used);
+        unsigned ch=desk_utf8_decode(s,&scalar); s+=used;
+        if(cell>=0) {
+            int size=desk_emoji_size(font);desk_emoji_paint(&p,cell,x,baseline,size,colour);x+=size;
+            if(x>p.cx+p.cw+64) break;
+            continue;
+        }
         int index=desk_font_code_index(ch);
         if (index<0) index='?'-0x20;
         const struct desk_glyph *g=&f->glyphs[index];
@@ -402,15 +404,21 @@ void du_text_disabled(struct du_canvas *c, int x, int y, const char *s)
 
 static void strip_mnemonic(const char *s, char *plain, size_t size, int *mark)
 {
-    size_t n = 0; int chars = 0;
-    *mark = -1;
-    for (; *s && n + 1 < size; s++) {
-        if (*s == '&' && s[1] && s[1] != '&') { *mark = chars; continue; }
-        if (*s == '&' && s[1] == '&') s++;
-        if (((unsigned char)*s & 0xc0) != 0x80) chars++;
-        plain[n++] = *s;
+    size_t n=0;
+    *mark=-1;
+    while(*s) {
+        if(*s=='&' && s[1] && s[1]!='&') { *mark=(int)n;s++;continue; }
+        if(*s=='&' && s[1]=='&') s++;
+        size_t used=du_emoji_cluster(s,(size_t)-1);
+        if(used>=size-n) break;
+        memcpy(plain+n,s,used);n+=used;s+=used;
     }
-    plain[n] = 0;
+    plain[n]=0;
+    if(*mark>=0) {
+        size_t at=0;int clusters=0;
+        while(at<(size_t)*mark && plain[at]) {at=du_utf8_next(plain,at);clusters++;}
+        *mark=clusters;
+    }
 }
 
 int du_label_width(const char *s)
@@ -425,8 +433,7 @@ void du_label(struct du_canvas *c, int x, int y, const char *s, uint32_t colour,
         int font = desk_theme->font_ui, at = desk_text_measure_n(font, plain, (size_t)mark);
         size_t skip = 0;
         for (int k = 0; k < mark && plain[skip]; k++) skip = du_utf8_next(plain, skip);
-        size_t used; unsigned ch = desk_utf8_decode(plain + skip, &used);
-        int w = desk_text_advance(font, ch) - 1;
+        size_t used; int w=desk_text_cluster_advance(font,plain+skip,&used)-1;
         du_hline(c, x + at, y + DU_GLYPH_H + 2, w > 1 ? w : 1, colour);
     }
 }
@@ -548,6 +555,10 @@ void du_text_unit(const char *text, size_t at, unsigned granularity, size_t *lo,
     size_t len = strlen(text);
     if (at > len) at = len;
     while (at && at < len && ((unsigned char)text[at] & 0xc0) == 0x80) at--;
+    if(at<len && at) {
+        size_t prev=du_utf8_prev(text,at);
+        if(du_utf8_next(text,prev)>at) at=prev;
+    }
     *lo = *hi = at;
     if (granularity <= 1 || !len) return;
     if (granularity == 3) {

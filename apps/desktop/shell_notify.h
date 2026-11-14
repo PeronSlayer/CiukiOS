@@ -97,7 +97,8 @@ static void nv_wrap_line(const char *text, size_t at, size_t n, int width, size_
             if (fit==at) {                                        /* one word wider than the column */
                 size_t cut=word;
                 while (cut<after) {
-                    size_t step=1; while (cut+step<after && ((unsigned char)text[cut+step]&0xc0u)==0x80u) step++;
+                    size_t step=du_emoji_cluster(text+cut,after-cut);
+                    if(!step) step=1;
                     if (cut>word && nv_measure(NV_FONT_BODY,text+at,cut+step-at)>width) break;
                     cut+=step;
                 }
