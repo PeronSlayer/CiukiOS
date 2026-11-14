@@ -874,7 +874,8 @@ class DesktopTests(unittest.TestCase):
                                         "/system/sounds/scheme.cfg", "/system/cursors/hourglass.ani", "/system/cursors/working.ani",
                                         *(f"/System/cache/wallpaper/{n}" for n in metadata["wallpaper_cache"]["files"]),
                                         *(f"/System/cache/wallpaper/thumbnails/{n}" for n in metadata["wallpaper_thumbnails"]["files"]),
-                                        *(f"/system/sounds/{n}" for n in metadata["sounds"]["files"] if n != "scheme.cfg")}
+                                        *(f"/system/sounds/{n}" for n in metadata["sounds"]["files"] if n != "scheme.cfg"),
+                                        *build.module("image_emoji_assets", ROOT / "scripts/build_emoji.py").payloads()}  # fx-emoji: colour emoji atlases and Twemoji/CLDR notices
         self.assertEqual(set(sources), expected_paths)
         self.assertTrue({"/Programs", "/System", "/System/Win32", "/System/cache", "/System/cache/wallpaper", "/system/assets", "/system/icons", "/system/settings", "/system/wallpapers", "/Documents/Music", "/Documents/Pictures"} <= directories)
         self.assertEqual(metadata["portrait"]["array_sha256"], m["files"]["ciuki-portrait.xrgb"])
