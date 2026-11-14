@@ -156,12 +156,14 @@ def loader_extent(raw):
 
 def assign(path, components):
     """The longest matching entry wins: '/dir/' and 'name*' are prefixes,
-    any other entry is one exact path."""
+    any other entry is one exact path. FAT names are case-insensitive, so the
+    comparison is too (/System/Fonts/ and /System/fonts/ are one folder)."""
     best, length = None, -1
+    folded = path.casefold()
     for component in components:
         for entry in component["paths"]:
-            prefix = entry[:-1] if entry.endswith("*") else entry
-            match = path.startswith(prefix) if entry.endswith(("/", "*")) else path == entry
+            prefix = (entry[:-1] if entry.endswith("*") else entry).casefold()
+            match = folded.startswith(prefix) if entry.endswith(("/", "*")) else folded == entry.casefold()
             if match and len(prefix) > length:
                 best, length = component, len(prefix)
     return best
