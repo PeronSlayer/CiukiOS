@@ -5,6 +5,7 @@
 #pragma weak desk_schedsvc_exited
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
+#include "caption.h"
 #include "../libdeskui/deskui.h"
 #include "gate.h"
 #include "help_request.h"
@@ -2688,7 +2689,10 @@ static void task_windows_refill(struct desktop *d,int index)
         const struct desk_task_row *r=&s->rows[s->next];
         unsigned n=(unsigned)strlen(r->title);
         unsigned path_n=(unsigned)strlen(r->path);
-        if (path_n && n+36+path_n>CIUKI_MESSAGE_PAYLOAD_MAX) n=CIUKI_MESSAGE_PAYLOAD_MAX-36-path_n;
+        if (path_n && n+36+path_n>CIUKI_MESSAGE_PAYLOAD_MAX) {
+            n=CIUKI_MESSAGE_PAYLOAD_MAX-36-path_n;
+            while(n && ((unsigned char)r->title[n]&0xc0)==0x80)n--;
+        }
         struct ciuki_message m; desk_message(&m,DESK_WINDOW_INFO,32+n+(path_n ? 4+path_n : 0));
         desk_put32(m.data+4,s->serial); desk_put32(m.data+8,s->next); desk_put32(m.data+12,s->count);
         desk_put32(m.data+16,r->id); desk_put32(m.data+20,r->pid);
@@ -2722,11 +2726,8 @@ void desk_task_windows(struct desktop *d, int index, uint32_t serial)
         if (!c->window) continue;
         struct desk_task_row *row=&snapshot->rows[at++];
         char *title=row->title; unsigned n=0;
-        for (unsigned k=0;k<DESK_TITLE_MAX && c->title[k];k++) {
-            unsigned char ch=(unsigned char)c->title[k];
-            if (ch<128) title[n++]=(char)ch;
-            else if ((ch&0xc0)!=0x80) title[n++]='?';
-        }
+        snprintf(title,sizeof(row->title),"%s",c->title);
+        desk_caption_clean(title);n=(unsigned)strlen(title);
         if (!n) { const char *w=_("Windows program"); n=strlen(w); if (n>DESK_TITLE_MAX) n=DESK_TITLE_MAX; memcpy(title,w,n); }
         row->flags=(c->unresponsive ? DESK_WINDOW_UNRESPONSIVE : 0) | (c->minimized ? DESK_WINDOW_MINIMIZED : 0) |
             (d->focus==i ? DESK_WINDOW_FOCUSED : 0) | (c->internal ? DESK_WINDOW_INTERNAL : 0) |

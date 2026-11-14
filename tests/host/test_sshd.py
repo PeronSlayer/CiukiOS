@@ -27,6 +27,25 @@ PIN = json.loads((ROOT / "config/dropbear.json").read_text())
 
 
 class PortLayer(unittest.TestCase):
+    def test_log_text_read_boundaries(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / "sshd_log_text_test"
+        include = OUT / "sshd-log-include"
+        (include / "ciuki").mkdir(parents=True, exist_ok=True)
+        for name in ("devices.h", "net.h", "recovery.h"):
+            shutil.copyfile(ROOT / "sdk/sysroot-overlay/include/ciuki" / name, include / "ciuki" / name)
+        subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                        "-D_POSIX_C_SOURCE=200809L", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                        "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                        "-I", str(include), "-I", str(ROOT / "src/kernel/include"),
+                        "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                        "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
+                        str(ROOT / "tests/host/sshd/log_text_test.c"), str(ROOT / "apps/sshd/shell/logs.c"),
+                        "-o", str(binary)], check=True)
+        result = subprocess.run([str(binary)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS SSH log UTF-8", result.stdout)
+
     def test_port_unit_tests(self):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT / "sshd_port_test"

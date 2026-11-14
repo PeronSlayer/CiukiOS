@@ -353,7 +353,7 @@ int term_command(struct terminal *t,const char *line)
     else if(equal(a[0],"VER")) { if(n!=1)r=-EINVAL; else term_write(t,_("CiukiOS native Terminal\nClassic computing, one woof at a time.\n")); }
     else if(equal(a[0],"EXIT")) { if(n!=1)r=-EINVAL; else if(t->capture)r=-EPERM; else { t->quit=1; if(t->host.quit)t->host.quit(t->host.ctx); } }
     else if(equal(a[0],"CLS") || equal(a[0],"clear")) {
-        if(n!=1)r=-EINVAL; else if(!t->capture) { for(unsigned i=0;i<t->count;i++)free(t->lines[(t->first+i)%TERM_SCROLLBACK]); t->first=t->count=t->used=t->top=0; t->pending[0]=0; t->selection_a=t->selection_b=0; }
+        if(n!=1)r=-EINVAL; else if(!t->capture) { for(unsigned i=0;i<t->count;i++)free(t->lines[(t->first+i)%TERM_SCROLLBACK]); t->first=t->count=t->used=t->top=0; t->output_utf8_used=t->output_utf8_need=0; t->pending[0]=0; t->selection_a=t->selection_b=0; }
     }
     else if(term_recovery && term_recovery(t,n,a,&r)) { } /* G14: SCANREG, SCANDISK, SFC, WIN */
     else if(equal(a[0],"RUN"))r=t->host.run ? t->host.run(t,n-1,a+1) : -ENOSYS;

@@ -1,17 +1,26 @@
 /* fx-ota ssh: log text hygiene and scp record names. No SDK dependency:
  * tests/host/sshd compiles this file on the host. SPDX-License-Identifier: MIT */
 
+#include "text_utf8.h"
+#include <string.h>
+
 /* A remote command line is logged verbatim; a newline or escape sequence
  * inside it could forge a second record or drive the operator's terminal, so
  * every byte below 0x20 and from 0x7f to 0x9f (DEL and the C1 controls, which
  * a terminal in an 8-bit mode reads as CSI and friends) becomes '.' before the
- * line reaches the kernel log or SSH.LOG. */
+ * line reaches the kernel log or SSH.LOG. Recognise printable UTF-8 scalars
+ * first: their continuation bytes are not standalone C1 controls. */
 void ciuki_ssh_sanitize(char *text)
 {
     if (!text) return;
-    for (; *text; text++) {
+    size_t left=strlen(text);
+    while(left) {
+        int span=ssh_text_span((const unsigned char *)text,left);
+        if(span>0) { text+=span;left-=(size_t)span;continue; }
         unsigned char c = (unsigned char)*text;
-        if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) *text = '.';
+        if (c < 0x20 || (c >= 0x7f && c <= 0x9f) ||
+            (c==0xc2 && left>1 && (unsigned char)text[1]>=0x80 && (unsigned char)text[1]<0xa0)) *text = '.';
+        text++;left--;
     }
 }
 

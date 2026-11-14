@@ -70,6 +70,7 @@ struct terminal {
     char *history[TERM_HISTORY]; unsigned history_count, history_at;
     char *lines[TERM_SCROLLBACK]; unsigned first, count;
     char pending[TERM_LINE + 1]; unsigned used;
+    char output_utf8[5]; unsigned output_utf8_used, output_utf8_need;
     unsigned columns, rows, top;
     unsigned view_top, output_serial, updated_serial;
     int follow, busy, interrupted, lua_mode, quit, history_error;

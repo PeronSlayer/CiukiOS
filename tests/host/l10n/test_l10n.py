@@ -126,6 +126,18 @@ class ToolTests(unittest.TestCase):
     def test_check_refuses_lost_accelerator(self):
         self.checked_after(lambda t: t.replace('msgstr "&Apri"', 'msgstr "Apri"'), "accelerator")
 
+    def test_check_refuses_missing_italian_accents(self):
+        for word, correct in L10N.ITALIAN_ACCENTS.items():
+            with self.subTest(word=word):
+                self.assertTrue(L10N.italian_accent_errors(word))
+                self.assertTrue(L10N.italian_accent_errors(word.upper()))
+                self.assertFalse(L10N.italian_accent_errors(correct))
+        self.assertTrue(L10N.italian_accent_errors("Proprie&ta"))
+        self.assertTrue(L10N.italian_accent_errors("E' pronto. e’ disponibile."))
+        self.assertFalse(L10N.italian_accent_errors("È pronto e disponibile. Si usa da qui. "
+                         "La connessione stabilita, l'unità e un'altra proprietà, un po' di più."))
+        self.checked_after(lambda t: t.replace('msgstr "Apri"', 'msgstr "Proprieta"'), "Italian accent")
+
     def test_check_refuses_duplicate_accelerator_in_a_menu(self):
         self.checked_after(lambda t: t.replace('msgstr "&Esci"', 'msgstr "&Chiudi tutto"'), "accelerator 'c' used twice")
 

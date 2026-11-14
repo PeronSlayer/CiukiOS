@@ -387,6 +387,39 @@ def accelerators(s: str) -> list[str]:
     return keys
 
 
+# Unambiguous Italian words only: e/è, si/sì, da/dà, la/là and ne/né need
+# grammatical context. Do not flag legitimate elisions (l'unità, po').
+ITALIAN_ACCENTS = dict(pair.split(":") for pair in (
+    "gia:già verra:verrà proprieta:proprietà perche:perché piu:più puo:può "
+    "citta:città unita:unità modalita:modalità attivita:attività qualita:qualità "
+    "velocita:velocità capacita:capacità disponibilita:disponibilità identita:identità "
+    "possibilita:possibilità necessita:necessità validita:validità sara:sarà cosi:così "
+    "pero:però giu:giù nonche:nonché affinche:affinché finche:finché anziche:anziché "
+    "cioe:cioè lunedi:lunedì martedi:martedì mercoledi:mercoledì giovedi:giovedì "
+    "venerdi:venerdì realta:realtà utilita:utilità priorita:priorità quantita:quantità "
+    "entita:entità responsabilita:responsabilità funzionalita:funzionalità "
+    "compatibilita:compatibilità accessibilita:accessibilità visibilita:visibilità "
+    "profondita:profondità difficolta:difficoltà integrita:integrità "
+    "elettricita:elettricità luminosita:luminosità intensita:intensità "
+    "connettivita:connettività autenticita:autenticità autorita:autorità "
+    "continuita:continuità vulnerabilita:vulnerabilità"
+).split())
+
+
+def italian_accent_errors(text: str) -> list[str]:
+    # Accelerators can occur inside a word, e.g. Propriet&à / Proprie&ta.
+    text = text.replace("&&", "\0").replace("&", "")
+    errors = []
+    for match in re.finditer(r"\b[^\W\d_]+\b", text):
+        word = match.group()
+        correct = ITALIAN_ACCENTS.get(word.lower())
+        if correct:
+            errors.append(f"Italian accent: {word!r} must be {correct!r}")
+    for match in re.finditer(r"\b[eE]['’](?=\s|[.,;:!?]|$)", text):
+        errors.append(f"Italian accent: {match.group()!r} must be 'è' (or 'È')")
+    return errors
+
+
 def check_entry(where: str, e: Entry, nplurals: int) -> list[str]:
     errors = []
     sources = [e.msgid] if e.plural is None else [e.msgid] + [e.plural] * (nplurals - 1)
@@ -474,6 +507,9 @@ def check_domain(root: Path, cfg, name: str, lang: str = "it"):
         except UnicodeEncodeError:
             errors.append(f"{where}: {e.msgid!r}: translation is not valid UTF-8")
         errors += check_entry(where, e, nplurals)
+        if lang == "it":
+            for target in e.strs:
+                errors += [f"{where}: {e.msgid!r}: {error}" for error in italian_accent_errors(target)]
     for key, m in wanted.items():
         if key not in seen:
             errors.append(f"{where}: missing entry {m.msgid!r}" + (f" (context {m.context!r})" if m.context else "") + " (run scripts/l10n.py extract)")
