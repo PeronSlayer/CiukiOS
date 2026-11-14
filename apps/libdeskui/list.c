@@ -9,7 +9,30 @@
 #define CELL_H 68
 #define THUMB_CELL 96
 static int grid(enum du_view v) { return v == DU_ICONS || v == DU_THUMBS; }
-static int cell_w(const struct du_widget *w) { return w->view == DU_THUMBS ? THUMB_CELL : CELL_W; }
+static size_t wrap_line(int font, const char *s, int room);
+static int cell_w(const struct du_widget *w)
+{
+    if (w->view==DU_THUMBS) return THUMB_CELL;
+    int width=CELL_W;
+    /* Opt-in folder grids reserve two complete caption lines, including
+     * translated applet names. Every cell keeps the same width and origin. */
+    if (w->wrap && w->view==DU_ICONS) {
+        for (unsigned i=0;i<w->count;i++) {
+            const char *text=w->items[i].text[0];
+            if (!text) continue;
+            for (;;) {
+                const char *p=text;
+                for (int line=0;line<2 && *p;line++) {
+                    p+=wrap_line(desk_theme->font_ui,p,width-12);
+                    while (*p==' ') p++;
+                }
+                if (!*p || width>=w->box.w-4) break;
+                width+=4;
+            }
+        }
+    }
+    return width;
+}
 static int cell_h(const struct du_widget *w) { return w->view == DU_THUMBS ? THUMB_CELL : CELL_H; }
 #define SB (desk_appearance_active ? desk_metric(AP_SCROLLBAR,16) : 16)
 

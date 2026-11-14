@@ -963,7 +963,7 @@ msgid "Display"
 msgstr "Schermo"
 
 #: apps/desktop/l10n_shared.inc
-msgid "Taskbar && Start Menu"
+msgid "Taskbar & Start Menu"
 msgstr "Barra delle applicazioni e menu Avvio"
 
 #: apps/desktop/l10n_shared.inc

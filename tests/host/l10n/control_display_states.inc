@@ -72,12 +72,23 @@ static void display_states(const char *folder)
     assert(!strcmp(fixture.render3d_line,_("3D / OpenGL: hardware acceleration available")));
     fixture.display_tab=CP_SCREEN_SETTINGS;build(&fixture);
     assert(du_get(&ui,CP_AREA)->kind==DU_TRACKBAR && du_get(&ui,CP_DEPTH)->kind==DU_COMBO);
-    ui.dirty=1;du_render(&ui);la_save(folder,"control-display-bound-panel",pixels,CP_WIDTH,CP_HEIGHT);
+#ifdef CIUKI_CPUI
+    if (!getenv("CIUKI_CPUI_BASELINE")) {
+        assert(strstr(du_get(&ui,CP_SETTINGS_DRIVER)->text,"s3savage"));
+        assert(!strcmp(du_get(&ui,CP_SETTINGS_MONITOR)->text,fixture.monitor_line));
+        assert(!strcmp(du_get(&ui,CP_SETTINGS_REFRESH)->text,fixture.refresh_line));
+        assert(!strcmp(du_get(&ui,CP_SETTINGS_2D)->text,fixture.engine_line));
+    }
+#endif
+    la_prepare();ui.dirty=1;du_render(&ui);la_save(folder,"control-display-bound-panel",pixels,CP_WIDTH,CP_HEIGHT);
     assert(!la_audit(&ui,"control-display-bound-panel",CP_WIDTH));
     display_capture(folder,"control-display-adapter-on",1);
     advanced_open(&fixture);advanced_page(&fixture,1);display_3d_ready=0;
     cp_engine_refresh(&fixture);
     assert(!strcmp(ui.dialog.items[24].text,fixture.render3d_line));
+#ifdef CIUKI_CPUI
+    if (!getenv("CIUKI_CPUI_BASELINE")) assert(!strcmp(du_get(&ui,CP_SETTINGS_3D)->text,fixture.render3d_line));
+#endif
     capture(folder,"control-display-live-status");display_3d_ready=1;
     display_capture(folder,"control-display-monitor-panel",2);
     display_capture(folder,"control-display-performance",3);

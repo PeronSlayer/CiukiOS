@@ -332,7 +332,7 @@ struct du_widget {
      * drives; wrap makes an up-down wrap at the ends; editable turns a combo
      * box into an edit field with a list. tip is the tooltip text. */
     int lo, hi, line, big, tick, buddy;
-    uint8_t wrap, editable;
+    uint8_t wrap, editable;                 /* wrap: up-down cycles; icons fit captions in two lines */
     char tip[96];
     const char *help;
     /* Optional count unscrolled icon positions, owned by the caller. Divider

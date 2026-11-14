@@ -12479,7 +12479,12 @@ box into an edit field with a list. tip is the tooltip text.
 ```c
 int lo, hi, line, big, tick, buddy;
     uint8_t wrap, editable;
-    char tip[96];
+```
+
+wrap: up-down cycles; icons fit captions in two lines
+
+```c
+char tip[96];
     const char *help;
 ```
 

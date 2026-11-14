@@ -17,11 +17,44 @@ static int fixture_display(void *ctx,struct ciuki_display_info *info)
 static void capture(const char *folder,const char *name)
 {
     assert(ui.dialog.kind);
+    la_prepare();
     ui.dirty=1;du_render(&ui);la_save(folder,name,pixels,CP_WIDTH,CP_HEIGHT);
     (void)la_audit(&ui,name,CP_WIDTH);
+#ifdef CIUKI_CPUI
+    cpui_dialog_pages(&ui,folder,name,pixels);
+#endif
     du_dialog_close_all(&ui);
 }
 #include "control_display_states.inc"
+#ifdef CIUKI_CPUI
+static int review_power_caps(void *ctx) { (void)ctx;return CIUKI_POWER_CAN_HIBERNATE|CIUKI_POWER_CAN_STANDBY; }
+static int review_power(void *ctx,struct ciuki_power_status *p)
+{
+    (void)ctx;*p=(struct ciuki_power_status){.version=CIUKI_POWER_VERSION,.size=sizeof(*p),
+        .ac_online=1,.lid_open=1,.battery_count=1};
+    p->batteries[0].present=1;p->batteries[0].remaining=75;p->batteries[0].full=100;return 0;
+}
+static void capture_page(const char *folder,const char *name)
+{
+    la_prepare();ui.dirty=1;du_render(&ui);la_save(folder,name,pixels,CP_WIDTH,CP_HEIGHT);la_audit(&ui,name,CP_WIDTH);
+}
+static void extra_pages(const char *folder)
+{
+    cp_open(&fixture,CP_ACCESS);fixture.ac_view=AC_V_WIZARD;fixture.ac_wiz_options=15;
+    for(int page=0;page<WZ_PAGES;page++) {
+        fixture.ac_wiz_page=page;build(&fixture);char name[64];snprintf(name,sizeof(name),"access-wizard-page%d",page);capture_page(folder,name);
+    }
+    cp_open(&fixture,CP_ADDHW);
+    for(int page=AW_WELCOME;page<=AW_DONE;page++) {
+        fixture.aw.page=(enum aw_page)page;build(&fixture);char name[64];snprintf(name,sizeof(name),"hardware-wizard-page%d",page);capture_page(folder,name);
+    }
+    fixture.host.power_status=review_power;fixture.host.power_capabilities=review_power_caps;
+    cp_open(&fixture,CP_POWER);
+    for(int tab=0;tab<5;tab++) {
+        fixture.pw_tab=tab;build(&fixture);char name[64];snprintf(name,sizeof(name),"power-battery-tab%d",tab);capture_page(folder,name);
+    }
+}
+#endif
 int main(int argc,char **argv)
 {
     const char *folder=argc>1 ? argv[1] : NULL;
@@ -48,5 +81,8 @@ int main(int argc,char **argv)
     if(fixture.hp.count){hp_properties(&fixture);capture(folder,"control-dialog-hardware-profile");}
     cp_open(&fixture,CP_DISPLAY);advanced_open(&fixture);capture(folder,"control-dialog-advanced-display");
     display_states(folder);
+#ifdef CIUKI_CPUI
+    extra_pages(folder);
+#endif
     cp_detach(&fixture);puts("PASS production Control Panel form constructors");
 }

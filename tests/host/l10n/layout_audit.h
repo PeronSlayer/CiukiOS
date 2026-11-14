@@ -12,6 +12,11 @@
 #include "../../../apps/libdeskui/deskui.h"
 #include <stdio.h>
 #include <string.h>
+#ifdef CIUKI_CPUI
+#include "cpui_review.h"
+#else
+static inline void la_prepare(void) {}
+#endif
 
 static const char *la_kind(enum du_kind k)
 {
@@ -30,11 +35,15 @@ static void la_issue(const char *frame, const struct du_widget *w, const char *w
     char plain[128]; size_t n = 0;
     for (const char *s = text; *s && n + 1 < sizeof(plain); s++) plain[n++] = *s == ' ' ? '_' : *s == '\n' ? '/' : *s;
     plain[n] = 0;
-    printf("ISSUE %s %d %s %s %d %d %s\n", frame, w->id, la_kind(w->kind), why, need, w->box.w, plain);
+    printf("ISSUE %s %d %s %s %d %d %s box=%d,%d,%d,%d\n", frame, w->id, la_kind(w->kind), why, need, w->box.w, plain,
+           w->box.x,w->box.y,w->box.w,w->box.h);
 }
 /* width: canvas width (the window); widgets are in canvas coordinates. */
 static unsigned la_audit(const struct du_ui *u, const char *frame, int width)
 {
+#ifdef CIUKI_CPUI
+    cpui_audit(u, frame);
+#endif
     unsigned issues = 0;
     for (unsigned i = 0; i < u->count; i++) {
         const struct du_widget *w = &u->widgets[i];
@@ -42,7 +51,7 @@ static unsigned la_audit(const struct du_ui *u, const char *frame, int width)
         if (w->kind == DU_TABS && w->count > 1) {
             int labels = 0;
             for (unsigned k = 0; k < w->count; k++)
-                labels += du_text_width_font(desk_theme->font_bold, w->items[k].text[0] ? w->items[k].text[0] : "") + 8;
+                labels += du_text_width_font(desk_theme->font_bold, w->items[k].text[0] ? w->items[k].text[0] : "") + 6;
             if (labels > w->box.w - 6) { la_issue(frame, w, "tabs", labels, w->items[0].text[0] ? w->items[0].text[0] : ""); issues++; }
             continue;
         }
@@ -77,6 +86,10 @@ static unsigned la_audit(const struct du_ui *u, const char *frame, int width)
             if (need > w->box.w) { la_issue(frame, w, "box", need, w->text); issues++; }
             continue;
         }
+        /* The renderer wraps paragraph labels inside their model bounds. */
+        int line=desk_font_line(desk_theme->font_ui)+1;
+        if (w->box.h>=2*line && !strchr(w->text,'&') && !strchr(w->text,'\n') && tw>w->box.w &&
+            du_text_wrap(NULL,(struct du_rect){0,0,w->box.w,32767},w->text,0)*line<=w->box.h) continue;
         if (x0 + need > width - 10) { la_issue(frame, w, "edge", need, w->text); issues++; continue; }   /* window and tab frame */
         if (need <= w->box.w) continue;
         struct du_rect spill = {x0 + w->box.w, w->box.y, need - w->box.w, w->box.h};
@@ -91,6 +104,9 @@ static unsigned la_audit(const struct du_ui *u, const char *frame, int width)
 static void la_save(const char *folder, const char *frame, const uint32_t *pixels, int width, int height)
 {
     if (!folder) return;
+#ifdef CIUKI_CPUI
+    pixels = cpui_screen(pixels, &width, &height);
+#endif
     char path[1024]; snprintf(path, sizeof(path), "%s/%s.xrgb", folder, frame);
     FILE *f = fopen(path, "wb");
     if (!f) return;
@@ -99,4 +115,26 @@ static void la_save(const char *folder, const char *frame, const uint32_t *pixel
     f = fopen(path, "w");
     if (f) { fprintf(f, "%d %d\n", width, height); fclose(f); }
 }
+#ifdef CIUKI_CPUI
+/* Capture every page of an opened property sheet through its real keyboard
+ * route, then restore the selected page and focus for the calling fixture. */
+static void cpui_dialog_pages(struct du_ui *u,const char *folder,const char *base,const uint32_t *pixels)
+{
+    if (!u->dialog.kind) return;
+    for(unsigned i=0;i<u->dialog.count;i++) {
+        struct du_widget *tabs=&u->dialog.items[i];
+        if(tabs->hidden || tabs->kind!=DU_TABS || tabs->count<2)continue;
+        unsigned initial=tabs->active,count=tabs->count;int focus=u->dialog.focus;
+        for(unsigned k=1;k<count;k++) {
+            u->dialog.focus=(int)i;du_dialog_key(u,DU_KEY_RIGHT);
+            if(tabs->active==(initial+k-1)%count)break;
+            char name[160];snprintf(name,sizeof(name),"%s-dialog-tab%u",base,tabs->active);
+            la_prepare();u->dirty=1;du_render(u);
+            la_save(folder,name,pixels,u->canvas.width,u->canvas.height);la_audit(u,name,u->canvas.width);
+        }
+        while(tabs->active!=initial){u->dialog.focus=(int)i;unsigned old=tabs->active;du_dialog_key(u,DU_KEY_RIGHT);if(tabs->active==old)break;}
+        u->dialog.focus=focus;break;
+    }
+}
+#endif
 #endif

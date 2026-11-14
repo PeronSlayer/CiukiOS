@@ -121,7 +121,9 @@ class DesktopLaneTests(unittest.TestCase):
         labels += [x for p in re.findall(r'X\("([^"]+)", "([^"]+)", \d+\)', read("high_contrast.h")) for x in p]
         labels += re.findall(r'X\(\w+, "[^"]+", "([^"]+)"', read("layout_catalog.h"))
         labels += re.findall(r'"([^"]+)"', read("credits.inc").split("#define CREDIT_GROUPS")[1].split("\n")[0])
-        missing = sorted({l.replace("&", "&&") for l in labels} - listed)
+        # Shared tables are looked up verbatim with D_("desktop", label).
+        # Escaping the ampersand here hid the mismatched Taskbar catalog key.
+        missing = sorted(set(labels) - listed)
         self.assertEqual(missing, [])
 
     # ---- renders ----------------------------------------------------------
