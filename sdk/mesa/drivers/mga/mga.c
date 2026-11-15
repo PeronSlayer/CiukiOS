@@ -4,6 +4,7 @@
 #include "driver.h"
 #include "dri_platform.h"
 #include "dri_util.h"
+#include "drirenderbuffer.h"
 #include "mgacontext.h"
 #include "mga_xmesa.h"
 #include "mga_dri.h"
@@ -105,6 +106,11 @@ static int mga_command(void *ctx,unsigned command,void *data,size_t size) {
         const drm_mga_iload_t *v=data;if(v->idx<0 || v->idx>=4 || v->length>CM_MGA_BUFFER_BYTES) return -EINVAL;
         payload=v->length;index=(unsigned)v->idx;discard=1;
     }
+    /* Clear/swap may precede the first vertex batch. Linux restores the
+     * context after these commands; publish the real upstream setup now
+     * rather than sending a zero/unrelated SAREA restore state. */
+    if(command==DRM_MGA_CLEAR || command==DRM_MGA_SWAP)
+        mgaEmitHwStateLocked((mgaContextPtr)c->context.driverPrivate);
     size_t bytes=sizeof(struct cm_mga_wire)+size+sizeof(c->area->driver)+payload;
     unsigned char *wire=malloc(bytes);if(!wire) return -ENOMEM;
     struct cm_mga_wire header={(uint32_t)size,sizeof(c->area->driver),payload,0};
@@ -172,7 +178,9 @@ static struct mga_loader_context *mga_loader_create(const struct cm_display *d,s
     struct gl_config visual={.rgbMode=GL_TRUE,.doubleBufferMode=d->double_buffer?GL_TRUE:GL_FALSE,
         .redBits=d->color_bits==16?5:8,.greenBits=d->color_bits==16?6:8,
         .blueBits=d->color_bits==16?5:8,.alphaBits=d->alpha_bits,
-        .rgbBits=d->color_bits,.depthBits=d->depth_bits,.stencilBits=d->stencil_bits};
+        .rgbBits=d->color_bits,.depthBits=d->depth_bits,.stencilBits=d->stencil_bits,
+        .haveDepthBuffer=d->depth_bits?GL_TRUE:GL_FALSE,
+        .haveStencilBuffer=d->stencil_bits?GL_TRUE:GL_FALSE};
     c->context.driScreenPriv=&c->screen; c->context.hHWContext=slot+1;
     if (!driDriverAPI.CreateContext(API_OPENGL,&visual,&c->context,share?share->context.driverPrivate:NULL)) goto fail;
     c->context_live=1;
@@ -187,6 +195,10 @@ static struct mga_loader_context *mga_loader_create(const struct cm_display *d,s
     if (!driDriverAPI.CreateBuffer(&c->screen,&c->drawable,&visual,GL_FALSE)) goto fail;
     c->drawable_live=1;
     if (!mga_loader_make_current(c)) goto fail;
+    /* glClear returns before taking the driver's first drawable lock if
+     * Width/Height are still zero. Initialize storage before the first GL
+     * call, using the same upstream helper as mgaGetLock. */
+    driUpdateFramebufferSize(m->glCtx, &c->drawable);
     _mesa_check_init_viewport(((mgaContextPtr)c->context.driverPrivate)->glCtx,d->width,d->height);
     return c;
 fail:

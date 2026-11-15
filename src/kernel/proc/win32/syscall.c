@@ -136,7 +136,7 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
             struct ciuki_w32_diagnostic *a = (void *)record;
             a->pid = self->process->pid; a->tid = self->tid;
             uint32_t enabled=0;
-            if (play_runtime_diagnostic && play_runtime_diagnostic(self->process,(const char *)a->payload,&enabled)) {
+            if (a->kind != CIUKI_W32_DIAG_UI && play_runtime_diagnostic && play_runtime_diagnostic(self->process,(const char *)a->payload,&enabled)) {
                 a->tid=enabled ? PLAY_QUERY_REPLY : 0u; /* private query, zero PID/TID on input */
                 break;
             }

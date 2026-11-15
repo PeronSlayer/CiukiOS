@@ -159,9 +159,41 @@ static void win16_faults(void) {
     w32_fault_count=w32_fault_head=0;destroy_win32(p);diagnostic_log[0]=0;
     puts("PASS Win16 fault transport: authority, record validation, full USE32 EIP/ESP and crash cleanup");
 }
+static void ui_evidence(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_UI};
+    struct ciuki_w32_ui_diagnostic ui={.event=CIUKI_W32_UI_MESSAGE|CIUKI_W32_UI_RESULT,.hwnd=0x1234,.buttons=(1u<<6)|(1u<<7),.result=7};
+    memset(ui.title,'T',sizeof(ui.title));memset(ui.text,'x',sizeof(ui.text));ui.text[3]='\n';ui.text[4]='"';ui.text[5]='\\';
+    memcpy(a.payload,&ui,sizeof(ui));CHECK(!w32_record_validate(&a,sizeof(a),true));
+    a.pid=99;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);a.pid=0;
+    w32_diagnostic_record(t,&a);
+    CHECK(strstr(diagnostic_log,"api=MessageBox") && strstr(diagnostic_log,"hwnd=00001234"));
+    CHECK(strstr(diagnostic_log,"buttons=000000c0 result=7") && strstr(diagnostic_log,"xxx   xxx"));
+    CHECK(strchr(diagnostic_log,'\n')==diagnostic_log+strlen(diagnostic_log)-1);
+    ui.event=CIUKI_W32_UI_DIALOG;ui.result=0;memcpy(a.payload,&ui,sizeof(ui));
+    w32_diagnostic_record(t,&a);CHECK(strstr(diagnostic_log,"api=DialogBox") && strstr(diagnostic_log,"result=pending"));
+    ui.event=CIUKI_W32_UI_DIALOG|CIUKI_W32_UI_RESULT;ui.result=0x80000000u;memcpy(a.payload,&ui,sizeof(ui));
+    w32_diagnostic_record(t,&a);CHECK(strstr(diagnostic_log,"result=-2147483648"));
+    struct w32_diagnostic_state *state=p->w32->diagnostics;
+    for(unsigned i=0;i<140;i++){diagnostic_log[0]=0;w32_diagnostic_record(t,&a);}
+    CHECK(state->ui_dialogs==129);CHECK(!diagnostic_log[0]);
+    ui.event=CIUKI_W32_UI_SHOW;strcpy(ui.text,"#32770");memcpy(a.payload,&ui,sizeof(ui));
+    diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK(strstr(diagnostic_log,"class=\"#32770\""));
+    ui.event=CIUKI_W32_UI_DESTROY;memcpy(a.payload,&ui,sizeof(ui));
+    diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK(strstr(diagnostic_log,"event=destroy"));
+    for(unsigned i=2;i<512;i++){diagnostic_log[0]=0;w32_diagnostic_record(t,&a);}
+    diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK(strstr(diagnostic_log,"category=window suppressed"));
+    diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0] && state->ui_windows==513);
+    ui.event=0;memcpy(a.payload,&ui,sizeof(ui));CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
+    destroy_win32(p);diagnostic_log[0]=0;
+    t=new_win32(&p);ui.event=CIUKI_W32_UI_CREATE;memcpy(a.payload,&ui,sizeof(ui));w32_diagnostic_record(t,&a);
+    CHECK(strstr(diagnostic_log,"api=CreateDialog") && p->w32->diagnostics->ui_dialogs==1);
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS typed UI evidence: 160 bytes, full arrays, one sanitized line, kernel PID, independent 128/512 process caps and lifecycle reset");
+}
 int main(void){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
-    fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+    ui_evidence();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
 }

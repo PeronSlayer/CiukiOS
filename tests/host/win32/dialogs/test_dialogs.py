@@ -355,7 +355,14 @@ class DialogTests(unittest.TestCase):
         self.execute('menus')
 
     def test_message_boxes(self):
-        self.execute('msgbox')
+        text = self.execute('msgbox')
+        self.assertIn('api=MessageBox title="Question" text="Save changes before closing?" buttons=000000c4 result=7', text)
+        self.assertIn('api=MessageBox title="Error" text="'+''.join(' ' if i % 7 == 6 else chr(ord('a')+i % 26) for i in range(160))+'" buttons=00000006 result=2', text)
+
+    def test_bounded_ui_evidence(self):
+        text = self.execute('ui-evidence')
+        self.assertIn('event=show title="Evidence Title" class="#32770"', text)
+        self.assertNotRegex(text, r'\[win32\] ui [^\n]*PASSWORD_MUST_NOT_APPEAR')
 
     def test_g15_wm_help_f1_and_whats_this(self):
         self.execute('help')

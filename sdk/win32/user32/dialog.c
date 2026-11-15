@@ -20,10 +20,37 @@ struct dialog {
   HWND focus;
   UINT defid;
   HANDLE menu;
+  UINT diagnostic_kind;
+  BOOL diagnostic_shown, diagnostic_done, initializing;
 };
 static struct dialog *dialog(HWND h) {
   struct u32_window *w = u32_window(h);
   return w ? w->dialog : 0;
+}
+/* Capture initialized visible STATIC controls only, never edit/password
+ * contents. Template/control order is creation order in this window table.
+ * One 160-byte aggregate and standard button ID bits bound all scanning. */
+void u32_dialog_log(struct u32_window *w, BOOL shown, UINT result) {
+  struct dialog *d = w ? w->dialog : 0;
+  if (!d || d->initializing || (shown ? d->diagnostic_shown : d->diagnostic_done)) return;
+  if (shown && d->ended) return;
+  if (!shown && !d->diagnostic_shown && !d->ended) return;
+  if (!shown && !d->ended && d->modal) result=(UINT)-1;
+  if (shown) d->diagnostic_shown = 1;
+  else d->diagnostic_done = 1;
+  char text[161] = {0};
+  UINT at=0, buttons=0;
+  for (UINT i=0; i<U32_WINDOWS; i++) {
+    struct u32_window *c=&u32_windows[i];
+    if (!c->handle || c->parent!=w->handle || !(c->style & WS_VISIBLE)) continue;
+    if (!u32_stricmp(c->cls->name,"BUTTON")) buttons |= 1u << (c->id<31 ? c->id : 31);
+    if (u32_stricmp(c->cls->name,"STATIC")) continue;
+    const char *label=u32_static_text(c);
+    if (!label) continue;
+    if (label[0] && at && at<160) text[at++]=' ';
+    for (UINT j=0; label[j] && at<160; j++) text[at++]=label[j];
+  }
+  u32_ui_log(w, d->diagnostic_kind | (shown ? 0 : CIUKI_W32_UI_RESULT), buttons, result, text);
 }
 /* The desktop's end-of-session turn recognises a program's prompt as a
  * modal dialog (DialogBox, MessageBox) owned by one of its windows
@@ -655,6 +682,8 @@ HWND u32_dialog_create_ex(HINSTANCE instance, const struct u32_template *t,
   d->base_x = bx;
   d->base_y = by;
   d->modal = modal;
+  d->diagnostic_kind = t->diagnostic_kind ? t->diagnostic_kind : modal ? CIUKI_W32_UI_DIALOG : CIUKI_W32_UI_CREATE;
+  d->initializing = 1;
   d->menu = menu;
   d->owns_menu = menu != 0;
   w->dialog = d;
@@ -721,6 +750,9 @@ HWND u32_dialog_create_ex(HINSTANCE instance, const struct u32_template *t,
   }
   if (!IsWindow(h))
     return 0;
+  if ((d = dialog(h))) d->initializing = 0;
+  if ((w = u32_window(h)) && (w->style & WS_VISIBLE) && d && !d->ended)
+    u32_dialog_log(w, 1, 0);
   if ((t->style & WS_VISIBLE) && !(GetWindowLongA(h, GWL_STYLE) & WS_VISIBLE)) {
     ShowWindow(h, 5);
     UpdateWindow(h);
@@ -880,6 +912,9 @@ BOOL W32API EndDialog(HWND h, intptr_t result) {
     return u32_fail(1400);
   d->result = result;
   d->ended = 1;
+  /* EndDialog during WM_INITDIALOG still has the initialized controls. */
+  d->initializing = 0;
+  u32_dialog_log(u32_window(h), 0, (UINT)result);
   if (d->modal) {
     struct u32_window *w = u32_window(h);
     HWND owner = w ? w->owner : 0;

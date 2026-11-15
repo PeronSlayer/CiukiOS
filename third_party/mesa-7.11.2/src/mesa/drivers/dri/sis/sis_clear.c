@@ -124,7 +124,11 @@ sisDDClear( struct gl_context * ctx, GLbitfield mask )
       MASK_ColorMaskWriteEnable) &&
       (mask & (BUFFER_BIT_BACK_LEFT | BUFFER_BIT_FRONT_LEFT)) != 0) ||
       ((ctx->Stencil.WriteMask[0] & 0xff) != 0xff && 
-       (mask & BUFFER_BIT_STENCIL) != 0) )
+       (mask & BUFFER_BIT_STENCIL) != 0) ||
+      /* fx-t23follow: a 2D fill cannot preserve half of packed Z24/S8. */
+      (smesa->zFormat == SiS_ZFORMAT_S8Z24 &&
+       ((mask & (BUFFER_BIT_DEPTH | BUFFER_BIT_STENCIL)) == BUFFER_BIT_DEPTH ||
+        (mask & (BUFFER_BIT_DEPTH | BUFFER_BIT_STENCIL)) == BUFFER_BIT_STENCIL)) )
    {
       mask = sis_3D_Clear( ctx, mask, x1, y1, width1, height1 );
    }
@@ -188,7 +192,7 @@ sis_3D_Clear( struct gl_context * ctx, GLbitfield mask,
    float left, top, right, bottom, zClearVal;
    GLboolean bClrColor, bClrDepth, bClrStencil;
    GLint dwPrimitiveSet;
-   GLint dwEnable1 = 0, dwEnable2 = MASK_ColorMaskWriteEnable;
+   GLint dwEnable1 = 0, dwEnable2 = MASK_ColorMaskWriteEnable | MASK_AlphaMaskWriteEnable;
    GLint dwDepthMask = 0, dwSten1 = 0, dwSten2 = 0;
    GLint dirtyflags = GFLAG_ENABLESETTING | GFLAG_ENABLESETTING2 |
       GFLAG_CLIPPING | GFLAG_DESTSETTING;
@@ -230,10 +234,18 @@ sis_3D_Clear( struct gl_context * ctx, GLbitfield mask,
    MMIO(REG_3D_TEnable2, dwEnable2);
    if (bClrDepth || bClrStencil) {
       MMIO(REG_3D_ZSet, (current->hwZ & ~MASK_ZTestMode) | SiS_Z_COMP_ALWAYS);
+      /* The mask computed for this clear differs from normal depth-test
+       * state (glClear ignores GL_DEPTH_TEST). Publish it explicitly. */
+      MMIO(REG_3D_ZStWriteMask, dwDepthMask);
       dirtyflags |= GFLAG_ZSETTING;
    }
    if (bClrColor) {
       MMIO(REG_3D_DstSet, (current->hwDstSet & ~MASK_ROP2) | LOP_COPY);
+      MMIO(REG_3D_DstAlphaWriteMask,
+         (ctx->Color.ColorMask[0][0] ? smesa->redMask : 0) |
+         (ctx->Color.ColorMask[0][1] ? smesa->greenMask : 0) |
+         (ctx->Color.ColorMask[0][2] ? smesa->blueMask : 0) |
+         (ctx->Color.ColorMask[0][3] ? smesa->alphaMask : 0));
    } else {
       MMIO(REG_3D_DstAlphaWriteMask, 0L);
    }
@@ -262,22 +274,23 @@ sis_3D_Clear( struct gl_context * ctx, GLbitfield mask,
 
          x1 = pExtents->x1 - smesa->driDrawable->x;
          y1 = pExtents->y1 - smesa->driDrawable->y;
-         x2 = pExtents->x2 - smesa->driDrawable->x - 1;
-         y2 = pExtents->y2 - smesa->driDrawable->y - 1;
+         x2 = pExtents->x2 - smesa->driDrawable->x;
+         y2 = pExtents->y2 - smesa->driDrawable->y;
 
          left = (left > x1) ? left : x1;
          right = (right > x2) ? x2 : right;
          top = (top > y1) ? top : y1;
          bottom = (bottom > y2) ? y2 : bottom;
          pExtents++;
-         if (left > right || top > bottom)
+         if (left >= right || top >= bottom)
             continue;
       }
 
       mWait3DCmdQueue(20);
 
-      MMIO(REG_3D_ClipTopBottom, ((GLint)top << 13) | (GLint)bottom);
-      MMIO(REG_3D_ClipLeftRight, ((GLint)left << 13) | (GLint)right);
+      /* Geometry uses exclusive edges, hardware scissor inclusive edges. */
+      MMIO(REG_3D_ClipTopBottom, ((GLint)top << 13) | ((GLint)bottom - 1));
+      MMIO(REG_3D_ClipLeftRight, ((GLint)left << 13) | ((GLint)right - 1));
 
       /* the first triangle */
       dwPrimitiveSet = OP_3D_TRIANGLE_DRAW | OP_3D_FIRE_TSARGBc | 

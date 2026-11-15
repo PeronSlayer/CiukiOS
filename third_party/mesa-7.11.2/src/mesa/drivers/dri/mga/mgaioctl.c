@@ -242,7 +242,8 @@ mgaClear( struct gl_context *ctx, GLbitfield mask )
    if ( (mask & BUFFER_BIT_STENCIL) && mmesa->hw_stencil ) {
       flags |= MGA_DEPTH;
       clear_depth |= (ctx->Stencil.Clear & mmesa->stencil_clear_mask);
-      depth_mask |= mmesa->stencil_clear_mask;
+      /* fx-t23follow: glClear obeys the application's stencil write mask. */
+      depth_mask |= mmesa->stencil_clear_mask & ctx->Stencil.WriteMask[0];
       mask &= ~BUFFER_BIT_STENCIL;
    }
 

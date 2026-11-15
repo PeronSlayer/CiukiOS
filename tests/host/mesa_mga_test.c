@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #define USE_MGL_NAMESPACE
-#include "mesa_mga_mock.h"
 #include <GL/gl.h>
 #include <GL/glext.h>
+#include "mesa_mga_mock.h"
+#include "mesa_clear_rectangles.inc"
 static void triangle(void) {
     glBegin(GL_TRIANGLES);glColor4f(1,.5f,.25f,.5f);
     glMultiTexCoord2fARB(GL_TEXTURE0_ARB,0,0);glMultiTexCoord2fARB(GL_TEXTURE1_ARB,0,0);glVertex3f(-.5f,-.5f,0);
@@ -88,6 +89,12 @@ int main(int argc,char **argv) {
             .aperture_bytes=8192*480*5,.aperture_pitch=8192,.opaque=&m,.ioctl=mga_mock_control};
         d.framebuffer=calloc(1,d.framebuffer_bytes);d.aperture=calloc(1,d.aperture_bytes);assert(d.framebuffer && d.aperture);
         struct cm_context *ctx=cm_create(&d,NULL);assert(ctx);
+        struct clear_oracle oracle={.offsets={d.front,d.back,d.depth},.color_bits=d.color_bits,.depth_bits=d.depth_bits};
+        clear_oracle_init(&oracle);m.oracle=&oracle;
+        clear_rectangles(ctx,&oracle,d.depth_bits==16?0xffffu:0xffffff00u,d.stencil_bits);
+        clear_masks(&oracle,d.stencil_bits,0);
+        m.oracle=NULL;clear_oracle_free(&oracle);
+        puts("PASS MGA repeated clear/swap pixels, scissor/empty clip, depth disable, colour/stencil masks and values, front/back and packed Z/S isolation");
         glViewport(0,0,640,480);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);
         glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         GLuint textures[2];glGenTextures(2,textures);

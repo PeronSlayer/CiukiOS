@@ -825,8 +825,16 @@ static void fm_render(struct vm_slot *s,int32_t *out,unsigned frames)
     if (s->midi_used && (s->midi_port==4 || (s->midi_port<2 && !(midi_service_ready && midi_service_ready())))) {
         for (unsigned chip=0;chip<2;chip++) {
             opl3_set_light(&s->midi_chip[chip], light);
-            opl3_generate(&s->midi_chip[chip],midi_buf,frames);
-            for (unsigned i=0;i<frames*2;i++) out[i]+=sat16(midi_buf[i]);
+            /* frames counts stereo frames, not samples or bytes. The
+             * caller's output can exceed our fixed scratch quantum. */
+            const unsigned capacity = sizeof(midi_buf) / sizeof(midi_buf[0]) / 2;
+            for (unsigned at = 0; at < frames;) {
+                unsigned n = frames - at;
+                if (n > capacity) n = capacity;
+                opl3_generate(&s->midi_chip[chip], midi_buf, n);
+                for (unsigned i = 0; i < n * 2; i++) out[at * 2 + i] += sat16(midi_buf[i]);
+                at += n;
+            }
         }
     }
 }
