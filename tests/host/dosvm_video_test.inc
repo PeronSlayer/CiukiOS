@@ -719,7 +719,9 @@ static void test_client_boundary(void)
      * is own-session for every user class (no applet grant); a caller
      * without an interactive session (SYSTEM, revoked) is refused first. */
     fake_current=&fake_proc[2];
-    for (unsigned op=CIUKI_DOSVM_SAVE_QUERY;op<=CIUKI_DOSVM_SAVE_EXPORT;op++) {
+    const unsigned data_ops[]={CIUKI_DOSVM_SAVE_QUERY,CIUKI_DOSVM_SAVE_RESET,CIUKI_DOSVM_SAVE_EXPORT,CIUKI_DOSVM_SAVE_MIGRATE};
+    for (unsigned index=0;index<sizeof(data_ops)/sizeof(data_ops[0]);index++) {
+        unsigned op=data_ops[index];
         struct ciuki_dosvm_command data=command_for(0,0); data.launch.game=1;
         fake_proc[2].subject=0; CHECK(dosvm_call(op,&data,sizeof(data))==-EPERM);
         fake_proc[2].subject=&fake_subject[2]; fake_subject[2].live=false;
@@ -734,6 +736,10 @@ static void test_client_boundary(void)
         data=command_for(0,0); data.launch.game=1;
         CHECK(!dosvm_call(op,&data,sizeof(data)) && game_data_uid==1001 && !fake_subject[2].refs &&
               !strcmp(game_data_root,"C:\\Windows\\Profiles\\u000003e9\\Settings\\DOS"));
+        if (op==CIUKI_DOSVM_SAVE_MIGRATE) {
+            data=command_for(0,0); data.launch.game=0;
+            CHECK(!dosvm_call(op,&data,sizeof(data)) && game_data_uid==1001 && !fake_subject[2].refs);
+        }
         fake_identity(2,false,false);
     }
     fake_proc[2].subject=0;

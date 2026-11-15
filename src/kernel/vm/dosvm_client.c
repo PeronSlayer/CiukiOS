@@ -431,7 +431,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         if (dosvm_image_query) dosvm_image_query(&c.state,&c.changed,&c.reason);
         return copy_to_user(tf->ecx,&c,sizeof(c));
     }
-    if (op>=CIUKI_DOSVM_SAVE_QUERY && op<=CIUKI_DOSVM_SAVE_EXPORT) {
+    if ((op>=CIUKI_DOSVM_SAVE_QUERY && op<=CIUKI_DOSVM_SAVE_EXPORT) || op==CIUKI_DOSVM_SAVE_MIGRATE) {
         /* Own-session: the caller's own store only, for every user class
          * (Guest included: its data lives in its own profile). */
         if (!dos_process_interactive(p)) return -EPERM;
@@ -440,7 +440,8 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         int e=copy_from_user(&c,tf->ecx,sizeof(c)); if (e) return e;
         if (c.version!=CIUKI_DOSVM_VERSION) return -EOPNOTSUPP;
         valid.version=CIUKI_DOSVM_VERSION; valid.size=sizeof(valid); valid.launch.game=c.launch.game;
-        if (!c.launch.game || c.launch.game>CIUKI_DOSVM_GAME_COUNT || memcmp(&c,&valid,sizeof(c))) return -EINVAL;
+        if ((!c.launch.game && op!=CIUKI_DOSVM_SAVE_MIGRATE) ||
+            c.launch.game>CIUKI_DOSVM_GAME_COUNT || memcmp(&c,&valid,sizeof(c))) return -EINVAL;
         struct ua_pin pin; e=ua_pin(p->memory,&pin,tf->ecx,sizeof(c),true); if (e) return e;
         struct dos_identity owner;
         e=dos_identity_capture(&owner,p);

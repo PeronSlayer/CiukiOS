@@ -39,6 +39,31 @@
 #include "dosvm_image.h"
 
 #define IMAGE_BASE "C:\\SYSTEM\\DOS\\UNIFIED.IMG"
+int dosvm_image_verify(struct vfs_table *t,int fd,const char expected[65],bool (*cancelled)(void *),void *arg)
+{
+    struct vfs_file_version version,after; struct vfs_version_pin pin={0}; char actual[65];
+    int e=vfs_handle_version(t,fd,&version); if (e) return e;
+    if (dosvm_game_digest_find(&version,actual)) return memcmp(actual,expected,65) ? -FS_EIO : 0;
+    e=vfs_version_pin(t,fd,&version,&pin); if (e) return e;
+    uint8_t *buffer=fs_contig_alloc(4096);
+    if (!buffer) { vfs_version_unpin(&pin); return -FS_ENOMEM; }
+    struct sha256_ctx hash; sha256_init(&hash); uint64_t pos;
+    e=vfs_seek(t,fd,0,VFS_SEEK_SET,&pos);
+    for (uint32_t at=0;!e && at<version.size;) {
+        if (cancelled && cancelled(arg)) { e=-EINTR; break; }
+        size_t n=version.size-at,got=0; if (n>4096) n=4096;
+        e=vfs_read(t,fd,buffer,n,&got);
+        if (!e && got!=n) e=-FS_EIO;
+        if (!e) { sha256_update(&hash,buffer,n); at+=(uint32_t)n; }
+        fs_service();
+    }
+    uint8_t digest[32]; sha256_final(&hash,digest); sha256_hex(digest,actual);
+    if (!e) e=vfs_handle_version(t,fd,&after);
+    if (!e && !vfs_file_version_equal(&version,&after)) e=-FS_EAGAIN;
+    if (!e && memcmp(actual,expected,65)) e=-FS_EIO;
+    if (!e) dosvm_game_digest_publish(t,fd,&version,actual);
+    fs_contig_free(buffer,4096); vfs_version_unpin(&pin); return e;
+}
 #define IMAGE_SIDECAR "C:\\SYSTEM\\DOS\\UNIFIED.SHA"
 #define STAMP_MAGIC "CIUVFY01"
 #define STAMP_BYTES 128u

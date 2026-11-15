@@ -24,16 +24,19 @@ class UnifiedOnlyBuildTests(unittest.TestCase):
         games = SimpleNamespace(PACKAGES=("fixture",), GAMES=Path("synthetic/packages"),
                                 package_files=Mock(return_value=({"archive": "fixture.zip"}, [], [("COPYING.TXT", b"notice")])),
                                 free_hashes=Mock(return_value={"pinned-shareware-hash"}))
-        reference = SimpleNamespace(module=lambda name, path: games if name=="build_games_disk" else SimpleNamespace())
+        system = SimpleNamespace(system_disk_payloads=Mock(return_value=({}, {"synthetic": True})))
+        reference = SimpleNamespace(module=lambda name, path: games if name=="build_games_disk" else system)
         modules = {"build_dos_image": builder, "dos_conformance": reference}
         spec = lambda name, path: SimpleNamespace(name=name, loader=SimpleNamespace(exec_module=lambda module: None))
         physical={"/system/dos/"+name: Path("synthetic/"+name) for name in ("KERNEL.SYS","COMMAND.COM","REALDOS.COM","WIN.COM")}
         with patch.object(image,"dos_realmode_payloads",return_value=physical) as realmode, \
+             patch.object(image,"startup_disk_payloads",return_value={}) as startup, \
              patch.object(importlib.util, "spec_from_file_location", side_effect=spec), \
              patch.object(importlib.util, "module_from_spec", side_effect=lambda spec: modules[spec.name]):
             result = image.dos_payloads(Path("synthetic/ciukios.img"))
         builder.build.assert_called_once_with()
         realmode.assert_called_once_with(Path("synthetic/UNIFIED.IMG"),Path("synthetic"),reference)
+        startup.assert_called_once_with(Path("synthetic/UNIFIED.IMG"),identity,Path("synthetic/licenses"),Path("synthetic/rescue"))
         return result
 
     def test_canonical_payload_plan_has_one_unified_base_and_all_notices(self):

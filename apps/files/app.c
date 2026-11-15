@@ -80,7 +80,7 @@ enum { FAV_ITEM_BASE=0x10000, FAV_ITEM_SPAN=0x1000, FAV_MORE_INDEX=0xfff };
 
 #include "object_summary.h"
 #include "../libdeskui/internal.h"
-enum scan_kind { SCAN_NAVIGATE, SCAN_REFRESH, SCAN_HISTORY, SCAN_TREE, SCAN_MEDIA, SCAN_OPEN, SCAN_SEARCH, SCAN_COMPLETE, SCAN_PREFS, SCAN_ADDRESS, SCAN_FAVORITES, SCAN_FAVORITE_OPEN, SCAN_NETWORK, SCAN_TYPES };
+enum scan_kind { SCAN_NAVIGATE, SCAN_REFRESH, SCAN_HISTORY, SCAN_TREE, SCAN_MEDIA, SCAN_OPEN, SCAN_SEARCH, SCAN_COMPLETE, SCAN_PREFS, SCAN_ADDRESS, SCAN_FAVORITES, SCAN_FAVORITE_OPEN, SCAN_NETWORK, SCAN_TYPES, SCAN_DOS_UPDATE };
 static void network_dialog(struct files_app *,int);
 static void folder_options_changed(struct files_app *,const struct du_event *);
 static int folder_options_accept(struct files_app *,int);
@@ -1895,6 +1895,7 @@ static void *scan_run(void *arg)
         else if (s->kind==SCAN_ADDRESS) { /* Launch on publication, through the existing shell resolver. */ }
         else if (s->kind==SCAN_PREFS) { /* storage-only request */ }
         else if (s->kind==SCAN_TYPES) s->error=types_read(s);
+        else if (s->kind==SCAN_DOS_UPDATE) s->error=a->dos_update ? a->dos_update(a->property_game) : -ENOSYS;
         else if(s->kind==SCAN_NETWORK) s->error=a->network_action?a->network_action(&a->network):-ENOSYS;
         else if (s->kind==SCAN_FAVORITES || s->kind==SCAN_FAVORITE_OPEN) s->error=favorites_work(s);
         else if (s->kind == SCAN_SEARCH) s->error = fm_search(&a->model, &a->find_edit);
@@ -2012,6 +2013,7 @@ static int scan_start(struct files_app *a)
 }
 static int scan_submit(struct files_app *a, enum scan_kind kind, const char *path, int delta)
 {
+    if (a->dos_updating) return -EBUSY;
     struct files_worker *w = a->worker;
     if (!w) return -EIO;
     if (kind==SCAN_MEDIA) {
@@ -2024,6 +2026,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     if (!s->state.tree) { free(s); return -ENOMEM; }
     struct files_app *b = &s->state;
     b->network_action=a->network_action;
+    b->dos_update=a->dos_update; b->property_game=a->property_game;
     if(kind==SCAN_NETWORK)b->network=a->network;
     b->tree_all=a->tree_all; strcpy(b->tree_all_path,a->tree_all_path);
     if (kind==SCAN_TREE) a->tree_all=0;
@@ -2087,7 +2090,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     a->tree_dirty = 0; a->tree_scanning=kind==SCAN_TREE;
     a->reading = 1;
     a->find_running = kind == SCAN_SEARCH || (kind == SCAN_REFRESH && a->model.searching);
-    if (kind == SCAN_NAVIGATE || kind == SCAN_HISTORY || kind == SCAN_REFRESH || kind == SCAN_SEARCH || kind==SCAN_ADDRESS || kind==SCAN_NETWORK) {
+    if (kind == SCAN_NAVIGATE || kind == SCAN_HISTORY || kind == SCAN_REFRESH || kind == SCAN_SEARCH || kind==SCAN_ADDRESS || kind==SCAN_NETWORK || kind==SCAN_DOS_UPDATE) {
         a->loading = 1;
         snprintf(a->loading_path, sizeof(a->loading_path), "%s", (kind == SCAN_REFRESH || kind == SCAN_SEARCH) ? a->model.path : s->target);
         if (kind == SCAN_HISTORY) {
@@ -2172,6 +2175,14 @@ static void scan_poll(struct files_app *a)
     a->reading = a->find_running = a->tree_scanning = 0;
     du_timer_stop(a->ui, T_BROWSER);
     if (s->kind==SCAN_TYPES) { types_publish(a,s); scan_free(s); navigation_flush(a); return; }
+    if (s->kind==SCAN_DOS_UPDATE) {
+        a->loading=0; a->dos_updating=0;
+        if (s->error) error_box(a,_("Update CiukiDOS"),
+            s->error==-EBUSY || s->error==-EACCES ? _("Close all DOS windows before updating CiukiDOS.") :
+            _("CiukiDOS could not be updated. Your previous DOS data has been kept."),s->error);
+        else du_message(a->ui,D_INFO,_("Update CiukiDOS"),_("CiukiDOS is up to date. Your DOS files have been kept."),DU_DLG_ICON_INFO,NULL,0,0,0);
+        files_update(a); scan_free(s); navigation_flush(a); return;
+    }
     if(s->kind==SCAN_NETWORK) {
         a->loading=0;
         a->network=b->network;a->network.query=0;network_secret_clear(a->network.password,sizeof(a->network.password));
@@ -4185,6 +4196,7 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
 /* The toolkit acknowledges the shell request while confirmation/cleanup waits. */
 int files_close_request(struct files_app *a)
 {
+    if (a->dos_updating) return 0;
     if (files_disk_busy(a)) return disk_close_request(a);
     if (!a->job_active && a->navigation_dirty) {
         a->navigation_closing=1; navigation_flush(a); return 0;

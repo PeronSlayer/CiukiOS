@@ -108,7 +108,8 @@ performs filesystem activation at this same boundary, in one transaction:
    existing f3-47 provider/cache/overlay and native FAT/VFS adapter.
 3. Register/admit guest SFT slots, the root PSP/JFT, live SDA fields, CDS array,
    device headers and process hooks atomically. Convert the C: drive view to
-   the redirected/IFS route; publish D: read-only and E: according to policy.
+   the redirected/IFS route; publish D:/E: according to the fx-dosrebase
+   amendment below.
 4. Publish the active binding only after both owners can unwind. After activation,
    COM/MZ/overlay loads, CONFIG shell loads and all FCB/handle I/O on managed
    drives use the VMM. No transparent local-FAT fallback is permitted on a
@@ -238,7 +239,17 @@ and injected negative/partial transfers, with no DTA or FCB scribble.
 
 ### Redirected-drive classification matrix
 
-Managed C: (private writable FAT16 view), D: (read-only system view), and E:
+**fx-dosrebase amendment, owner decision 2026-11-15:**
+[The directive](../directives/fx-dosrebase.md) supersedes earlier statements
+that force every host view read-only. User-session D:/E: writes use the VM
+owner's retained subject and the same shared VFS/cache as native programs;
+SEALED/SECRET paths and read-only media deny with DOS 05h. Internal/system
+VMs retain read-only host mappings. Raw-sector restrictions are unchanged.
+The same amendment preserves old private-C journals on verified retained
+bases and offers explicit file-level migration in Properties / Program.
+See [research and implementation decisions](../validation/fx-dosrebase.md).
+
+Managed C: (private writable FAT16 view), D: (host system file view), and E:
 (present removable view, policy-controlled read/write) use `CDSNETWDRV` with
 the IFS `CDSPHYSDRV` bit. They do not expose a writable DOS DPB. In pristine
 K2043 that network bit makes `get_dpb()` NULL (`fatfs.c:86–93`), rejects

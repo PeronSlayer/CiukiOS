@@ -1,5 +1,10 @@
 # Users, logon and passwords (G32)
 
+The [fx-dosrebase owner amendment](../directives/fx-dosrebase.md) supersedes
+read-only DOS host-view summaries below: unified user sessions use native user
+file permissions; private C:, internal VMs and media restrictions follow
+[contract 8.4](user-security-contract.md#84-native-libc-and-dos).
+
 Security-model supersession: the owner's real-user decision is specified in
 [user-security-contract.md](user-security-contract.md) and its
 [kernel enforcement/ABI half](user-security-kernel.md), reconciled under

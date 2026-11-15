@@ -119,6 +119,22 @@ HANDLE W32API CreateFileA(const char *p, DWORD access, DWORD share, SECURITY_ATT
 }
 BOOL W32API CloseHandle(HANDLE h) { (void)h; CHECK(handles); handles--; return 1; }
 BOOL W32API WriteFile(HANDLE h, const void *d, DWORD n, DWORD *done, OVERLAPPED *o) { (void)h; (void)d; (void)o; if (done) *done = n; return 1; }
+/* The shell's current folder resolver also uses wide filesystem imports.
+ * Keep them on this fixture's existing ASCII/empty-file model. */
+static int fake_wide_path(const WCHAR *p,char out[200])
+{
+    unsigned n=0; while (p[n] && n<199) n++;
+    if (p[n] || !w32_utf16_path(p,n,out,200)) { last_error=206; return 0; }
+    return 1;
+}
+DWORD W32API GetFileAttributesW(const WCHAR *p)
+{ char path[200]; return fake_wide_path(p,path) ? GetFileAttributesA(path) : ~0u; }
+BOOL W32API CreateDirectoryW(const WCHAR *p,SECURITY_ATTRIBUTES *sa)
+{ char path[200]; return fake_wide_path(p,path) ? CreateDirectoryA(path,sa) : 0; }
+HANDLE W32API CreateFileW(const WCHAR *p,DWORD access,DWORD share,SECURITY_ATTRIBUTES *sa,DWORD create,DWORD flags,HANDLE t)
+{ char path[200]; return fake_wide_path(p,path) ? CreateFileA(path,access,share,sa,create,flags,t) : K32_INVALID; }
+BOOL W32API ReadFile(HANDLE h,void *data,DWORD bytes,DWORD *done,OVERLAPPED *o)
+{ (void)h; (void)data; (void)bytes; (void)o; CHECK(handles); if (done) *done=0; return 1; }
 int W32API WideCharToMultiByte(DWORD cp, DWORD f, const WCHAR *s, int n, char *o, int cap, const char *d, BOOL *u)
 { (void)cp; (void)f; (void)d; (void)u; int i = 0; for (; (n < 0 || i < n) && i < cap; i++) { o[i] = (char)s[i]; if (n < 0 && !s[i]) return i + 1; } return i; }
 int W32API MultiByteToWideChar(DWORD cp, DWORD f, const char *s, int n, WCHAR *o, int cap)

@@ -60,6 +60,12 @@ static int dos_settings(struct files_app *a,const char *path)
 static char game_settings_command[97];
 static int game_settings(struct files_app *a,const char *command)
 { (void)a;snprintf(game_settings_command,sizeof(game_settings_command),"%s",command);return 0; }
+static unsigned dos_updates,dos_update_game;
+static int dos_update(unsigned game)
+{
+    assert(!pthread_equal(main_thread,pthread_self()));
+    dos_updates++; dos_update_game=game; return 0;
+}
 static uint32_t source_generation=33;
 static int source_media(struct ciuki_media_state *out)
 { memset(out,0,sizeof(*out));out->generation[2]=source_generation;return 0; }
@@ -268,6 +274,12 @@ static void composed_cases(void)
     strcpy(dos_saved.key,"C:\\DUKE3D\\DUKE3D.BAT");
     fake_file("/Documents/Duke.pif",369,1);sheet("/Documents/Duke.pif");assert(ui.dialog.items[3].count==7 && app.property_dos_page==1);
     select_page(1);assert(!strcmp(dos_control(801)->text,"C:\\DUKE3D"));cancel();
+    app.dos_update=dos_update;
+    sheet(link); select_page((unsigned)app.property_dos_page);
+    assert(!dos_control(998)->disabled && !strcmp(dos_control(998)->text,"Update CiukiDOS"));
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=998},&app);
+    assert(app.dos_updating && !files_close_request(&app)); files_test_wait(&app);
+    assert(!app.dos_updating && dos_updates==1 && dos_update_game==5 && strstr(ui.dialog.text,"up to date")); cancel();
     app.dos_profile_read=NULL; app.dos_profile_write=NULL;
     /* Files uses the private provider to select exactly that directory entry. */
     struct fm_dos_vfs provider; fm_dos_init(&provider,query_private);
