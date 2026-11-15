@@ -143,6 +143,7 @@ static int vbe_hardware_call(struct dosvm *v,unsigned ax,unsigned bx,uint32_t cx
 /* Reconstitute a retained VDD image after mode setting or Alt+Enter. The
  * bank window remains VM RAM; physical scanout uses identical byte offsets.
  * The broker retains the original desktop snapshot across every call. */
+static bool vbe_crtc_physical_valid(const struct dos_video_mode *,const uint8_t *,const uint8_t *);
 int dosvm_vbe_fullscreen_restore(struct dosvm *v,bool restore_crtc)
 {
     v->vbe_hardware=false;
@@ -157,6 +158,7 @@ int dosvm_vbe_fullscreen_restore(struct dosvm *v,bool restore_crtc)
     const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
     if (!vbe_view_valid(m,v->vbe_pitch,v->vbe_start,v->vbe_hw_bytes)) return -EOPNOTSUPP;
     if (v->vbe_custom_crtc && restore_crtc) {
+        if (!vbe_crtc_physical_valid(m,v->vbe_crtc,v->vbe_hw_info)) return -EOPNOTSUPP;
         e=display_fullscreen_vbe_mode(v->vbe_mode,v->vbe_crtc);
         if (e) return e;
     }
@@ -185,7 +187,7 @@ int dosvm_vbe_fullscreen_restore(struct dosvm *v,bool restore_crtc)
 }
 /* Validate the byte-encoded CRTC record before any firmware transaction.
  * Window mode consumes the exact virtual cadence without programming a PLL. */
-static bool vbe_crtc_valid(struct dosvm *v,const struct dos_video_mode *m,const uint8_t *p)
+static bool vbe_crtc_valid(const struct dos_video_mode *m,const uint8_t *p)
 {
     unsigned ht=vm_u16(p),hs=vm_u16(p+2),he=vm_u16(p+4);
     unsigned vt=vm_u16(p+6),vs=vm_u16(p+8),ve=vm_u16(p+10),height=m->height;
@@ -193,11 +195,17 @@ static bool vbe_crtc_valid(struct dosvm *v,const struct dos_video_mode *m,const 
     if (p[12]&1) height*=2;
     if (hs<m->width || he<=hs || ht<he || vs<height || ve<=vs || vt<ve || !vm_u32(p+13) || !vm_u16(p+17) || (uint64_t)ht*vt*1000000u<vm_u32(p+13)) return false;
     for (unsigned i=19;i<59;i++) if (p[i]) return false;
-    if (v->fullscreen) {
-        if (g_boot.display.vbe_version<0x300) return false;
-        if ((g_boot.flags&CBI_F_EDID_VALID) && !vbe_timing_limits(g_boot.edid,vm_u32(p+13),ht,vt)) return false;
-    }
     return true;
+}
+/* Entry has not published v->fullscreen yet. Physical admission must not
+ * depend on that flag, nor on whether a guest supplied the block this call. */
+static bool vbe_crtc_physical_valid(const struct dos_video_mode *m,const uint8_t *p,const uint8_t *hw)
+{
+    unsigned flags=vm_u16(hw);
+    return vbe_crtc_valid(m,p) && g_boot.display.vbe_version>=0x300 && (flags&1) &&
+        (!(g_boot.flags&CBI_F_EDID_VALID) || vbe_timing_limits(g_boot.edid,vm_u32(p+13),vm_u16(p),vm_u16(p+6))) &&
+        (!(p[12]&1) || (flags&0x100)) && (!(p[12]&2) || (flags&0x200)) &&
+        (!vm_u32(hw+62) || vm_u32(p+13)<=vm_u32(hw+62));
 }
 static uint64_t vbe_next_retrace(const struct dosvm *v)
 {
@@ -339,10 +347,16 @@ static int vbe_state(struct dosvm *v,struct v86_frame *f)
         if (dosvm_read(v,address,&saved,sizeof(saved))) return -EFAULT;
         const struct dos_video_mode *m=dos_video_mode(saved.mode);
         if (saved.magic!=0x33534256 || (mask&~saved.mask) || saved.linear>1 || saved.custom>1 || saved.stereo>1 ||
+            (!saved.mode && (saved.custom || saved.linear || saved.stereo)) ||
             (saved.mode && (!m || !vbe_available(v,saved.mode) || !vbe_view_valid(m,saved.pitch,saved.start,vbe_memory(v)) ||
              (saved.stereo && !vbe_view_valid(m,saved.pitch,saved.right,vbe_memory(v))) ||
-             saved.bank>=v->vbe_bytes/65536 || (saved.custom && !vbe_crtc_valid(v,m,saved.crtc)) ||
+             saved.bank>=v->vbe_bytes/65536 || (saved.custom && !vbe_crtc_valid(m,saved.crtc)) ||
              (v->fullscreen && !display_fullscreen_supported(saved.mode))))) return 0;
+        if (saved.custom && v->fullscreen) {
+            uint8_t hw[256]={0};
+            if (vbe_hardware_call(v,0x4F01,0,m->number,0,hw,256,NULL) ||
+                !vbe_crtc_physical_valid(m,saved.crtc,hw)) return 0;
+        }
         unsigned bits=saved.registers[offsetof(cvga_state,dac_bits)-offsetof(cvga_state,latch)];
         if ((mask&4) && bits!=6 && bits!=8) return 0;
         if (saved.registers[offsetof(cvga_state,dac_component)-offsetof(cvga_state,latch)]>2) return 0;
@@ -485,14 +499,12 @@ static int vbe_bios(struct dosvm *v,struct v86_frame *f)
         if (!vbe_view_valid(m,m->pitch,0,vbe_memory(v))) { vm_low(&f->tf.eax,0x014F);return 0; }
         if (bx&0x800) {
             if (!vm_buffer(v,f->es,f->tf.edi,59,false) || dosvm_read(v,vm_ptr(f->es,f->tf.edi),crtc,59)) return -EFAULT;
-            if (!vbe_crtc_valid(v,m,crtc)) { vm_low(&f->tf.eax,0x014F);return 0; }
+            if (!vbe_crtc_valid(m,crtc)) { vm_low(&f->tf.eax,0x014F);return 0; }
         }
         if ((bx&0x800) && v->fullscreen) {
             uint8_t hw[256]={0};
             int e=vbe_hardware_call(v,0x4F01,0,m->number,0,hw,256,NULL);
-            unsigned flags=vm_u16(hw);
-            if (e || ((crtc[12]&1) && !(flags&0x100)) || ((crtc[12]&2) && !(flags&0x200)) ||
-                (vm_u32(hw+62) && vm_u32(crtc+13)>vm_u32(hw+62))) { vm_low(&f->tf.eax,0x014F);return 0; }
+            if (e || !vbe_crtc_physical_valid(m,crtc,hw)) { vm_low(&f->tf.eax,0x014F);return 0; }
         }
         /* D14 selects the linear model, else the windowed (banked) one. */
         if (dosvm_vbe_backing(v)) {
@@ -582,7 +594,10 @@ static int vbe_bios(struct dosvm *v,struct v86_frame *f)
                 r.ecx=pitch/((m->bpp+7u)/8u);
             }
             if (!pitch || ((bl==0 || bl==2) && !vbe_view_valid(m,pitch,v->vbe_start,vbe_memory(v)))) {
-                (void)vbe_hardware_call(v,0x4F06,2,v->vbe_pitch,0,NULL,0,NULL);
+                struct biosvm_regs restored;
+                e=vbe_hardware_call(v,0x4F06,2,v->vbe_pitch,0,NULL,0,&restored);
+                if (e || (uint16_t)restored.ebx!=v->vbe_pitch)
+                    v->fullscreen_error=e ? e : -EIO;
                 vm_low(&f->tf.eax,0x024F);return 0;
             }
             if (bl==0 || bl==2) { v->vbe_pitch=pitch;v->vbe_flip_pending=false;v->video_presented=false;v->vga.display_changes++; }

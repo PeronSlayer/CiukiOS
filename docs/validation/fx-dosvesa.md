@@ -135,3 +135,29 @@ the lead. The recipes are not added to `acc-t23` before that qualification.
 Host results and exact commands are recorded in
 `build/codex/fx-dosvesa-report.md`. No QEMU, hardware, image or release result
 is inferred from these tests.
+
+## Cross-review corrections (fx-rfix-vesa)
+
+Research before implementation confirms these decisions:
+
+- [VBE Core 3.0](https://pdos.csail.mit.edu/6.828/2012/readings/hardware/vbe3.pdf),
+  pp. 7–8, 15, 40–45, 48 and 54: validate guest state before applying it;
+  use the same monitor, BIOS version, timing flag and clock admission for
+  retained CRTC replay as for a direct mode request. Verify the actual
+  rollback pitch. If it differs or firmware fails, hold the guest for the
+  existing ordered desktop return. Restore the DAC mask only on VGA-compatible
+  modes; on NonVGA modes reproduce its effect through the firmware palette.
+- [SeaBIOS VBE palette service](https://github.com/coreboot/seabios/blob/master/vgasrc/vbe.c)
+  calls `stdvga_dac_write` for each entry. Its
+  [register helpers](https://github.com/coreboot/seabios/blob/master/vgasrc/stdvgaio.c)
+  move the physical DAC cursor. Firmware transactions and worker palette
+  replay must invalidate the direct-port cursor cache, including failed calls.
+- Windows 98 Resource Kit, chapter 28, `wrkc28_3.htm`, “The Virtualization
+  Driver” (owner's read-only `build/rskt`): preserve each application's
+  device state and restore its mode when it resumes. Recovery retains VM RAM
+  and withdraws physical access before restoring the desktop.
+
+Regression coverage and verification commands belong to
+`build/codex/fx-rfix-vesa-report.md`. Host seams model BIOS DAC cursor
+mutation, mode-set mask reset, and failed or differently rounded pitch
+rollback; they provide no physical timing or hardware evidence.

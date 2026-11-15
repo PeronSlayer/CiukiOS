@@ -26,6 +26,7 @@ static unsigned fs_end_sleeps; /* fx-22: safe points inside the native restore *
 static bool fs_vbe_available;
 static unsigned fs_dac_bits=8;
 static unsigned fs_palette_writes;
+static unsigned fs_mask_writes;
 static uint8_t fs_palette_bytes[256*3];
 static void (*fs_dac_hook)(void);
 unsigned display_fullscreen_dac_bits(void) { CHECK(fs_display); return fs_dac_bits; }
@@ -124,6 +125,7 @@ static uint8_t inb(uint16_t p)
     return fs_stuck_blank && p==0x3C5 && fs_card.seq_index==1 ? byte|0x20 : byte;
 }
 static void outb(uint16_t p,uint8_t b) {
+    if (p==0x3C6) fs_mask_writes++;
     if (p==0x3C9) fs_palette_bytes[fs_palette_writes++%sizeof(fs_palette_bytes)]=b;
     if (fs_port_out) fs_port_out(p,b);
     else cvga_write_port(&fs_card,p,b);
@@ -137,6 +139,10 @@ static bool fs_native,fs_vbe_passthrough;
 static unsigned fs_bios_calls[12],fs_bios_fail,fs_bios_pitch,fs_bios_start,fs_bios_pending;
 static uint64_t fs_bios_due;
 static unsigned fs_bios_mode_flags=0x049B,fs_bios_crtc_sets,fs_bios_prepares,fs_bios_page_limit;
+/* One oversized pitch, followed by an exact, failed or rounded rollback. */
+static unsigned fs_bios_pitch_fault;
+static unsigned fs_bios_max_clock=135000000;
+static bool fs_bios_palette_fail;
 static uint8_t fs_bios_crtc[59];
 static struct arch_vga_grant fs_grant;
 static const char *fs_driver_id; /* "s3savage" arms the sequencer guard */
@@ -160,14 +166,15 @@ void *vmm_map_mmio(uint32_t p,uint32_t bytes,bool uncached)
 int display_fullscreen_begin(uint16_t mode)
 { CHECK(cvga_find_mode(mode) || (fs_vbe_available && dos_video_mode(mode))); fs_begins++;
   if (fs_begin_busy) { fs_begin_busy--; return -EBUSY; }
-  if (fs_refuse) return DISPLAY_FULLSCREEN_WINDOWED; CHECK(!fs_display); fs_display=true;fs_current_mode=mode; return 0; }
+  if (fs_refuse) return DISPLAY_FULLSCREEN_WINDOWED; CHECK(!fs_display); fs_display=true;fs_current_mode=mode;
+  fs_card.dac_mask=255;return 0; }
 int display_fullscreen_set_mode(uint16_t mode)
 {
     CHECK(fs_display && (cvga_find_mode(mode) || (fs_vbe_available && dos_video_mode(mode))));
-    CHECK(!fs_expected_owner || fs_expected_owner->fullscreen);
+    CHECK(!fs_expected_owner || fs_expected_owner->fullscreen || fs_expected_owner->fullscreen_hold);
     fs_mode_sets++;
     if (fs_mode_busy) { fs_mode_busy--; return -EBUSY; }
-    if (!fs_mode_error) fs_current_mode=mode;
+    if (!fs_mode_error) { fs_current_mode=mode;fs_card.dac_mask=255; }
     return fs_mode_error;
 }
 int display_fullscreen_vbe_prepare(uint16_t mode)
@@ -187,10 +194,14 @@ int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
         unsigned pages=DOS_VBE_BYTES/(((unsigned)m->pitch*m->height+65535u)&~65535u);
         if (fs_bios_page_limit && pages>fs_bios_page_limit) pages=fs_bios_page_limit;
         p[29]=p[52]=p[53]=(uint8_t)(pages>256 ? 255 : pages-1);
-        vm_w32(p+62,135000000); /* triple buffering, no stereo */
+        vm_w32(p+62,fs_bios_max_clock); /* triple buffering, no stereo */
     } else if (ax==0x4F06) {
         if (!fs_bios_pitch) fs_bios_pitch=m->pitch;
-        if (bl==0 || bl==2) fs_bios_pitch=(r->ecx*(bl==0 ? (m->bpp+7u)/8u : 1u)+7u)&~7u;
+        if (bl==0 || bl==2) {
+            if (fs_bios_pitch_fault==2 && fs_bios_pitch==65528) { r->eax=0x014F;return 0; }
+            unsigned extra=fs_bios_pitch_fault==3 && fs_bios_pitch==65528 ? 8 : 0;
+            fs_bios_pitch=((r->ecx*(bl==0 ? (m->bpp+7u)/8u : 1u)+7u)&~7u)+extra;
+        }
         r->ebx=bl==3 ? 4096 : fs_bios_pitch;r->ecx=r->ebx/((m->bpp+7)/8);r->edx=DOS_VBE_BYTES/r->ebx;
     } else if (ax==0x4F07) {
         if (bl==4) { if (g_ticks>=fs_bios_due) fs_bios_start=fs_bios_pending;r->ecx=g_ticks>=fs_bios_due; }
@@ -205,7 +216,17 @@ int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
     } else if (ax==0x4F08) {
         if (!bl) fs_dac_bits=(r->ebx>>8)>=8 ? 8 : 6;
         r->ebx=(fs_dac_bits<<8)|bl;
-    } else if (ax==0x4F09) { CHECK(bytes==r->ecx*4);if (bl==0x80) task_sleep_ms(17); }
+    } else if (ax==0x4F09) {
+        CHECK(bytes==r->ecx*4);if (bl==0x80) task_sleep_ms(17);
+        /* SeaBIOS vbe_104f09/stdvga_dac_write: each entry selects 3C8h,
+         * then writes RGB through 3C9h, disturbing the physical cursor. */
+        const uint8_t *palette=data;fs_card.dac_bits=fs_dac_bits;
+        for (unsigned i=0;i<r->ecx;i++) {
+            cvga_write_port(&fs_card,0x3C8,(uint8_t)(r->edx+i));
+            for (unsigned k=0;k<3;k++) cvga_write_port(&fs_card,0x3C9,palette[4*i+2-k]);
+        }
+        if (fs_bios_palette_fail) { r->eax=0x014F;return 0; }
+    }
     r->eax=0x004F;return 0;
 }
 int display_fullscreen_end(void) {

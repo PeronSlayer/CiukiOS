@@ -7,6 +7,176 @@ static struct v86_frame vesa_call(struct dosvm *v,unsigned ax,unsigned bx,unsign
     CHECK((uint16_t)f.tf.eax==0x004F);
     return f;
 }
+static void vesa_rfix_state(struct dosvm *v)
+{
+    (void)vesa_call(v,0x4F02,3,0,0);
+    (void)vesa_call(v,0x4F04,0x1000,15,1);
+    struct vbe_saved_state original,malformed;
+    CHECK(!dosvm_read(v,0x21000,&original,sizeof(original)) && !original.mode);
+    cvga_state before=v->vga;
+    /* Every hardware/register restore mask used by the vulnerable divide. */
+    const unsigned masks[]={1,8,9,15};
+    for (unsigned n=0;n<ARRAY_SIZE(masks);n++) {
+        malformed=original;malformed.custom=1;memset(malformed.crtc,0,59);
+        CHECK(!dosvm_write(v,0x21000,&malformed,sizeof(malformed)));
+        struct v86_frame f=vf(0x4F04,0x1000,masks[n],2);f.es=0x2000;
+        CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x014F);
+        CHECK(!memcmp(&before,&v->vga,sizeof(before)) && !v->vbe_mode && !v->vbe_custom_crtc);
+    }
+    for (unsigned n=0;n<3;n++) {
+        malformed=original;
+        if (!n) malformed.linear=1;
+        else if (n==1) malformed.stereo=1;
+        else { malformed.mode=0x101;malformed.custom=1;malformed.pitch=640;memset(malformed.crtc,0,59); }
+        CHECK(!dosvm_write(v,0x21000,&malformed,sizeof(malformed)));
+        struct v86_frame f=vf(0x4F04,0x1000,15,2);f.es=0x2000;
+        CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x014F && !memcmp(&before,&v->vga,sizeof(before)));
+    }
+    CHECK(!dosvm_write(v,0x21000,&original,sizeof(original)));
+    (void)vesa_call(v,0x4F04,0x1000,15,2);
+    puts("PASS fx-rfix-vesa 1: malformed VGA/VBE state rejected before mutation or division");
+}
+static void vesa_rfix_timing(struct dosvm *v,struct dosvm_key key)
+{
+    struct ciuki_boot_info saved=g_boot;
+    fs_vbe_passthrough=true;fs_direct_available=true;fs_direct_phys=0x300000;fs_direct_cache=0;
+    for (unsigned scenario=0;scenario<7;scenario++) {
+        uint8_t timing[59]={0};
+        vm_w16(timing,800);vm_w16(timing+2,656);vm_w16(timing+4,752);
+        vm_w16(timing+6,525);vm_w16(timing+8,490);vm_w16(timing+10,492);
+        timing[12]=12;vm_w32(timing+13,25175000);vm_w16(timing+17,5994);
+        g_boot.flags&=~CBI_F_EDID_VALID;g_boot.display.vbe_version=0x300;
+        fs_bios_max_clock=135000000;fs_bios_mode_flags=0x049B;
+        if (scenario==0) {
+            memset(g_boot.edid,0,128);
+            const uint8_t header[]={0,255,255,255,255,255,255,0};
+            memcpy(g_boot.edid,header,8);g_boot.edid[8]=4;g_boot.edid[9]=0x43;
+            g_boot.edid[18]=1;g_boot.edid[19]=3;
+            uint8_t *range=g_boot.edid+54;range[3]=0xFD;
+            range[5]=70;range[6]=80;range[7]=30;range[8]=40;range[9]=14;
+            unsigned sum=0;for (unsigned i=0;i<127;i++) sum+=g_boot.edid[i];
+            g_boot.edid[127]=(uint8_t)-sum;CHECK(ciuki_edid_valid(g_boot.edid));
+            g_boot.flags|=CBI_F_EDID_VALID; /* virtual 59.94 Hz, physical minimum 70 */
+        } else if (scenario==1) g_boot.display.vbe_version=0x200;
+        else if (scenario==2) timing[12]|=2; /* unsupported interlace */
+        else if (scenario==3) {
+            timing[12]|=1;vm_w16(timing+6,1050);vm_w16(timing+8,980);vm_w16(timing+10,984);
+        } else if (scenario==4) fs_bios_max_clock=25000000;
+        else if (scenario==5) fs_bios_mode_flags&=~1u;
+        CHECK(!dosvm_write(v,0x20000,timing,59));
+        (void)vesa_call(v,0x4F02,0x4901,0,0);
+        (void)vesa_call(v,0x4F04,0x1000,15,1);
+        unsigned sets=fs_bios_crtc_sets;
+        int e=dosvm_fullscreen_enter(key);
+        if (scenario<6) {
+            CHECK(e==DISPLAY_FULLSCREEN_WINDOWED && !v->fullscreen && !fs_display && !v->vbe_direct.pages);
+            CHECK(fs_bios_crtc_sets==sets && v->vbe_custom_crtc && !memcmp(v->vbe_crtc,timing,59));
+        } else {
+            CHECK(!e && v->fullscreen && fs_bios_crtc_sets==sets+1 && !memcmp(fs_bios_crtc,timing,59));
+            CHECK(!dosvm_fullscreen_leave(key,false));
+        }
+        /* The same retained record must also be admitted before a
+         * fullscreen Function 04h restore changes the current VM state. */
+        (void)vesa_call(v,0x4F02,0x4101,0,0);
+        CHECK(!dosvm_fullscreen_enter(key));
+        sets=fs_bios_crtc_sets;
+        struct v86_frame f=vf(0x4F04,0x1000,15,2);f.es=0x2000;
+        CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==(scenario<6 ? 0x014F : 0x004F));
+        CHECK(v->fullscreen && v->vbe_custom_crtc==(scenario==6));
+        CHECK(fs_bios_crtc_sets==sets+(scenario==6));
+        CHECK(!dosvm_fullscreen_leave(key,false));
+    }
+    fs_direct_available=false;fs_vbe_passthrough=false;fs_bios_max_clock=135000000;fs_bios_mode_flags=0x049B;
+    g_boot=saved;
+    puts("PASS fx-rfix-vesa 2: retained CRTC admission covers EDID, BIOS version, flags, clock and supported mode before BIOS replay");
+}
+static void vesa_rfix_pitch(struct dosvm *v,struct dosvm_key key)
+{
+    fs_vbe_passthrough=true;fs_direct_available=true;fs_direct_phys=0x300000;fs_direct_cache=0;
+    for (unsigned fault=1;fault<=3;fault++) {
+        fs_bios_pitch=0;fs_bios_pitch_fault=0;
+        (void)vesa_call(v,0x4F02,0x4101,0,0);
+        for (unsigned i=0;i<32;i++) CHECK(as_lookup(&v->as,0xA0000+i*4096,&fs_expected_ptes[i]));
+        CHECK(!dosvm_fullscreen_enter(key) && v->vbe_direct.pages);
+        uint8_t pixel=37;vbe_test_store(v,0,&pixel,1);
+        unsigned pitch=v->vbe_pitch,ends=fs_ends;
+        fs_bios_pitch_fault=fault;
+        struct v86_frame f=vf(0x4F06,2,65528,0);
+        CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x024F && v->vbe_pitch==pitch);
+        if (fault==1) {
+            CHECK(!v->fullscreen_error && !v->fullscreen_hold && fs_bios_pitch==pitch && v->fullscreen);
+            CHECK(!dosvm_fullscreen_leave(key,false));
+        } else {
+            CHECK(v->fullscreen_error && v->fullscreen_hold && fullscreen_return && !fullscreen_busy);
+            CHECK(fs_bios_pitch!=pitch && fs_ends==ends);
+            fs_return_order=true;fs_exit_stage=0;
+            dosvm_fullscreen_poll();
+            CHECK(fs_exit_stage==3 && fs_ends==ends+1 && !v->fullscreen && !fs_display && !v->vbe_direct.pages && !v->fullscreen_hold);
+            CHECK(v->fullscreen_cause==DOSVM_FS_PRESENT_ERROR && v->vbe_pitch==pitch);
+            fs_return_order=false;
+        }
+        CHECK(!dosvm_read(v,v->vbe_buffer.base,&pixel,1) && pixel==37);
+    }
+    fs_bios_pitch_fault=0;fs_bios_pitch=0;fs_direct_available=false;fs_vbe_passthrough=false;
+    puts("PASS fx-rfix-vesa 3: exact rollback retains fullscreen; failed/rounded rollback holds guest for ordered recovery, preserving pixels");
+}
+static void vesa_rfix_mask(struct dosvm *v,struct dosvm_key key)
+{
+    fs_vbe_passthrough=true;fs_direct_available=true;fs_direct_phys=0x300000;fs_direct_cache=0;
+    for (unsigned nonvga=0;nonvga<2;nonvga++) {
+        fs_bios_mode_flags=0x049B|(nonvga ? 0x20 : 0);
+        (void)vesa_call(v,0x4F02,0x4101,0,0);
+        uint32_t mask=0x0F;CHECK(!dosvm_vga_port(v,0x3C6,1,true,&mask,0));
+        v->vga.dac[1][0]=63;v->vga.dac[17][0]=7;v->vga.display_changes++;
+        unsigned writes=fs_mask_writes;
+        CHECK(!dosvm_fullscreen_enter(key));
+        if (!nonvga) CHECK(fs_card.dac_mask==0x0F && fs_mask_writes>writes);
+        else CHECK(fs_mask_writes==writes && fs_card.dac[17][0]==fs_card.dac[1][0]);
+        (void)vesa_call(v,0x4F02,0x4103,0,0);
+        CHECK(v->vga.dac_mask==0x0F && (nonvga ? fs_mask_writes==writes : fs_card.dac_mask==0x0F));
+        CHECK(!dosvm_fullscreen_leave(key,false));
+        CHECK(!dosvm_fullscreen_enter(key));
+        CHECK(v->vga.dac_mask==0x0F && (nonvga ? fs_mask_writes==writes : fs_card.dac_mask==0x0F));
+        CHECK(!dosvm_fullscreen_leave(key,false));
+    }
+    fs_bios_mode_flags=0x049B;fs_direct_available=false;fs_vbe_passthrough=false;
+    puts("PASS fx-rfix-vesa 4: DAC mask survives mode set and Alt+Enter; NonVGA palette mapping avoids VGA mask ports");
+}
+static void vesa_rfix_cursor(struct dosvm *v,struct dosvm_key key)
+{
+    fs_vbe_passthrough=true;fs_direct_available=true;fs_direct_phys=0x300000;fs_direct_cache=0;
+    (void)vesa_call(v,0x4F02,0x4101,0,0);CHECK(!dosvm_fullscreen_enter(key));
+    (void)vesa_call(v,0x4F08,0x0800,0,0);
+    /* RM BIOS, relocatable PM gateway, worker replay, and failed BIOS call. */
+    for (unsigned service=0;service<4;service++) {
+        g_current=v->task;
+        port_out(v,0x3C8,1,4);port_out(v,0x3C9,1,0xE7);
+        g_current=&caller;
+        uint8_t palette[]={0x19,0x83,0x43,0};CHECK(!dosvm_write(v,0x20000,palette,4));
+        if (service==1) {
+            v->dpmi.clients=1;v->dpmi.active=true;
+            int index=dpmi_alloc_ldt(v,1,DPMI_CLIENT,0);CHECK(index>=0);
+            dpmi_desc_set(v->dpmi.ldt[index],0x20000,3,0xF2,0);
+            struct v86_frame f=vf(0,0,1,9);f.tf.es=DPMI_SEL(index);
+            CHECK(!dosvm_vbe_pm_palette(v,&f));
+            dpmi_free_ldt(v,(unsigned)index);v->dpmi.clients=0;v->dpmi.active=false;
+        } else if (service==2) {
+            v->vga.dac[9][0]^=1;v->vga.display_changes++;
+            CHECK(linear_palette(v,false));
+        } else {
+            fs_bios_palette_fail=service==3;
+            struct v86_frame f=vf(0x4F09,0,1,9);f.es=0x2000;
+            CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==(service==3 ? 0x014F : 0x004F));
+            fs_bios_palette_fail=false;
+        }
+        CHECK(fs_card.dac_index!=4 || fs_card.dac_component!=1);
+        g_current=v->task;port_out(v,0x3C9,1,0x83);port_out(v,0x3C9,1,0x19);g_current=&caller;
+        CHECK(fs_card.dac[4][0]==0xE7 && fs_card.dac[4][1]==0x83 && fs_card.dac[4][2]==0x19);
+        CHECK(!memcmp(fs_card.dac[4],v->vga.dac[4],3) && v->vga.dac_index==5 && !v->vga.dac_component);
+    }
+    CHECK(!dosvm_fullscreen_leave(key,false));fs_direct_available=false;fs_vbe_passthrough=false;
+    puts("PASS fx-rfix-vesa 5: firmware RM/PM, worker and failed palette operations preserve interleaved direct DAC triplets");
+}
 static void test_dosvesa(void)
 {
     struct ciuki_boot_info saved=g_boot;
@@ -20,10 +190,20 @@ static void test_dosvesa(void)
     memcpy(g_boot.display.modes,modes,sizeof(modes));
     g_boot.panel_width=1024; g_boot.panel_height=768; g_boot.vbe_mode=0x118;
     edid_inventory=true;
-    window_fixtures(); fs_vbe_available=true; fs_direct_available=false;
+    window_fixtures(); fs_vbe_available=true; fs_direct_available=false;fs_native=false;
     struct dosvm *v; CHECK(!dosvm_create(0,&v));
     struct dosvm_key key=dosvm_key(v); v->owner_pid=10; fs_expected_owner=v;
     CHECK(dosvm_input_focus(key,true)); v->fullscreen_parked=true;
+    const char *rfix=getenv("CIUKI_VM_DOSVESA_RFIX");
+    unsigned finding=rfix ? (unsigned)atoi(rfix) : 0;
+    if (!finding || finding==1) vesa_rfix_state(v);
+    if (!finding || finding==2) vesa_rfix_timing(v,key);
+    if (!finding || finding==3) vesa_rfix_pitch(v,key);
+    if (!finding || finding==4) vesa_rfix_mask(v,key);
+    if (!finding || finding==5) vesa_rfix_cursor(v,key);
+    if (rfix) {
+        destroy(v,true);empty();fs_expected_owner=0;edid_inventory=false;g_boot=saved;return;
+    }
     CHECK(!dosvm_write(v,0x20000,"VBE2",4));
     (void)vesa_call(v,0x4F00,0,0,0);
     uint8_t info[512]; CHECK(!dosvm_read(v,0x20000,info,sizeof(info)));
