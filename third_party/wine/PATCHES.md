@@ -3,9 +3,10 @@
 ## fx-winhelp viewer port
 
 `scripts/win32/wine_help.py` applies the existing upper patches and patches
-0026–0037 to the pinned Wine 10.0 archive. It compiles every upstream
-implementation unit in WINHLP32, HHCTRL, ITSS, HH, URLMON and PROPSYS; no substitute
-HLP/CHM parser replaces them. All six PEs use the system MSVCRT.
+0026–0038 to the pinned Wine 10.0 archive. It compiles every upstream
+implementation unit in WINHLP32, HHCTRL, ITSS, HH, URLMON, PROPSYS and WININET;
+no substitute HLP/CHM parser replaces them. All seven PEs use
+the system MSVCRT. WININET retains patch 0016's explicit TLS failure.
 
 - 0026 selects MSVCRT for the help modules and programs.
 - 0027 connects copied WinHelp commands to the original reader, macro
@@ -35,6 +36,8 @@ HLP/CHM parser replaces them. All six PEs use the system MSVCRT.
   module reference until every storage and stream reference is released.
 - 0037 bounds CHM navigation URLs, handles an absent topic as an empty
   suffix, and corrects the archive-prefix comparison used by HH_SYNC.
+- 0038 removes WININET's unused NT-only SetThreadDescription diagnostic.
+  It changes neither collection nor connection-cache behavior.
 
 Canonical private glue under `sdk/win32/help/` is copied into the isolated
 Wine source extraction; every copied input and patch is hashed. The small
@@ -43,7 +46,8 @@ NTDLL IPv6 text conversion helpers needed by URLMON are adapted from Wine
 add no IPv6 socket capability. The isolated import audit includes OCX
 providers, complete URLMON and both EXEs. It records static binding and W21
 stub evidence separately from runtime qualification. These source changes
-do not promote unqualified candidates into the production builtin store.
+are staged through the normal image store under the lead's round 3 directive;
+the deployment manifest never claims runtime qualification from static imports.
 See `docs/validation/fx-winhelp.md` for decisions and verification limits.
 
 ## fx-bc-d3d candidate patches

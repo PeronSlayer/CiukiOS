@@ -54,6 +54,24 @@ Their qualification status is recorded in config/wine-upper.json; a build
 alone does not authorize distribution as a qualified system DLL. The exact
 patch, archive, recipe and notices are part of their corresponding source.
 
+The fx-winhelp production recipe installs Wine 10.0 winhlp32.exe and hh.exe
+under /WINDOWS, and hhctrl.ocx, itss.dll, urlmon.dll, propsys.dll, wininet.dll
+in the builtin store (also visible in /WINDOWS/SYSTEM). SHCORE comes from
+the existing qualified upper build.
+Their corresponding source includes the same pinned archive and upper patch
+set, patches 0026-0038, scripts/win32/wine_help.py, sdk/win32/help/,
+apps/w32srv/help_defaults.inc and the hosted NetSurf port (sdk/netsurf/,
+including patch 0032-help-hosted-view.patch). build/win32/help/build.json
+records every PE, patch and overlay hash; help-deployment.json records the
+installed providers and states runtime qualification separately. Retain the
+source archive, complete recipe and glue with any binary distribution. The
+native NetSurf renderer has its own GPL-2.0 source and library notices in
+the NetSurf source component; it is a separate hosted process.
+The acceptance payload's complete source is scripts/win32/help_fixture.py,
+tests/host/desktop/help_fixtures.py, tests/host/win32/wine/help_fixtures.py
+and tests/host/win32/wine/whole_viewer.c; the CD source archive includes
+these individual files as well.
+
 The fx-bc-d3d recipe builds unqualified WineD3D, D3D8, D3D9 and DirectDraw
 candidates from the same pinned archive. They are not staged in an OS image.
 Their corresponding source includes that complete archive, patches 0019–0022

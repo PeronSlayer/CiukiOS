@@ -87,6 +87,7 @@ struct help_app {
     void (*printing)(void *host, const char *title, const char *text, size_t length);
     int (*reopen_back)(struct help_app *, const struct help_location *);
     int (*reload_current)(struct help_app *, const struct help_location *);
+    int (*external_open)(struct help_app *, const char *); /* 0 native, 1 handed off, -errno */
     struct du_menu menus[4]; struct du_menu_item file_items[5], edit_items[2], help_items[3], option_items[6];
     struct du_item tabs[3];
 };

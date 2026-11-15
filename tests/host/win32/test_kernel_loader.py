@@ -352,7 +352,7 @@ class KernelLoaderTests(unittest.TestCase):
         # not a product defect: skip with the remedy instead of failing
         # obscurely inside the image builder.
         import hashlib
-        from scripts.win32 import upper_dlls
+        from scripts.win32 import upper_dlls, wine_help, help_fixture
         record=json.loads((ROOT/'config/wine-upper.json').read_text())
         stale=sorted(n for n,r in record['dlls'].items() if r['qualified'] is True and
                      (not (upper_dlls.UPPER_PE/n).is_file() or
@@ -361,6 +361,11 @@ class KernelLoaderTests(unittest.TestCase):
             self.skipTest(f'cached reused Wine PEs in build/win32/upper/pe are missing or differ from '
                           f'config/wine-upper.json ({len(stale)}, first {stale[0]}); run "make upper" '
                           '(scripts/win32/wine_upper.py cached-build) to rebuild them')
+        try:
+            wine_help.verify_candidates(wine_help.OUTPUT)
+            help_fixture.verify(wine_help.OUTPUT)
+        except (OSError, ValueError):
+            self.skipTest('complete Help/acceptance payload absent or stale; run the upper build')
         spec=importlib.util.spec_from_file_location('image_builder',ROOT/'scripts/build_image.py')
         image=importlib.util.module_from_spec(spec);spec.loader.exec_module(image)
         with tempfile.TemporaryDirectory(dir=self.out) as temporary:
@@ -373,15 +378,17 @@ class KernelLoaderTests(unittest.TestCase):
             self.assertIn('/system/licenses/IS5-blast.txt',sources)
             self.assertEqual((folder/'is5boot.exe').read_bytes()[:2],b'MZ')
             # fx-bc-ax: Windows Script Host and TWAIN place their components in
-            # C:\WINDOWS\SYSTEM as Windows 98 does; nothing else of the Win32
-            # store goes there (the store itself stays under /System/Win32).
+            # C:\WINDOWS\SYSTEM as Windows 98 does. The complete Help DLLs
+            # also have Windows aliases; their builtin paths stay in the store.
             system={p for p in sources if p.startswith('/WINDOWS/SYSTEM/')}
             wsh_twain={'/WINDOWS/SYSTEM/'+n for n in ('jscript.dll','vbscript.dll','scrrun.dll','wshom.ocx','twain_32.dll')}
             # fx-bc-oleoop: RPCSS.EXE, the COM service process, is a program
             # (scripts/win32/wine_upper.py PROGRAM_INSTALL), not a builtin.
             programs=system&{'/WINDOWS/SYSTEM/RPCSS.EXE'}
             system-=programs
-            self.assertIn(system,(set(),wsh_twain))
+            help_names={d['name'] for d in meta['builtins'] if d.get('wine_help') is True}
+            help_system={'/WINDOWS/SYSTEM/'+n for n in help_names}
+            self.assertEqual(system,wsh_twain|help_system)
             combined=directories|{'/System','/system/licenses'}
             self.assertEqual(len(combined),len({d.casefold() for d in combined}))
             # f5-20C: 32 + nine absent-DLL W21 stubs (+ mciavi32.dll, f5-12B);
@@ -393,7 +400,14 @@ class KernelLoaderTests(unittest.TestCase):
             replaced={d['name'] for d in core if d['name'] in staged}
             # Includes ciukishell, OpenGL, G26 Winsock 2 and G15B HTML Help.
             self.assertEqual(len(core),56)  # fx-beta-glu GLU; then imm32, mpr (fx-bc-nw1), netapi32 (fx-bc-nw3), tapi32 (fx-tapi), winspool.drv (printing), wab32 (fx-bc-net7 round 4); the test skips in a worktree without the upper cache, so the count went stale
-            self.assertEqual(len(meta['builtins']),len(core)-len(replaced)+len(staged)+len(system))  # + the fx-bc-ax WSH/TWAIN components in C:\WINDOWS\SYSTEM
+            expected_names={d['name'] for d in core}|staged|help_names|{Path(p).name for p in wsh_twain}
+            self.assertEqual({d['name'] for d in meta['builtins']},expected_names)
+            self.assertEqual(len(meta['builtins']),len(expected_names))
+            for name in ('/WINDOWS/WINHLP32.EXE','/WINDOWS/HH.EXE',
+                         '/System/Win32/Fixtures/Help/whole-viewer.exe',
+                         '/System/Win32/Fixtures/Help/authored.hlp',
+                         '/System/Win32/Fixtures/Help/authored.chm'):
+                self.assertIn(name,sources)
             self.assertIn('/System/Win32/ws2_32.dll',sources)
             self.assertIn('/System/Win32/hhctrl.ocx',sources)
             self.assertIn('/System/Win32/opengl32.dll',sources)

@@ -1,14 +1,58 @@
 # fx-winhelp: complete-source viewer port and host evidence
 
 Checked on 2026-11-15 against `docs/directives/fx-winhelp.md`, including the
-lead decisions at 04:15. Those decisions authorize missing-command additions
-and the hosted NetSurf integration; no scope decision remains pending.
+lead decisions at 04:15 and the round 3 note at 06:15. They authorize missing
+commands, hosted NetSurf, production staging and whole-viewer acceptance;
+no scope decision remains pending.
 This record describes source and host evidence, not an accepted OS image.
 
 ## Implementation
 
+Round 3 staging decision (2026-11-15): keep the native Start > Help system
+topics, and hand foreign files from that window to the installed Wine viewers.
+Register `.hlp` with `WINHLP32.EXE` and `.chm` with `HH.EXE` in the broker's
+versioned component defaults, preserving user changes on subsequent boots.
+The normal upper build produces all seven help PEs; image assembly verifies
+their recorded bytes, imports and fixed-base spans before extending the
+builtin store. Replace only the known HHCTRL forwarder and URLMON absent-DLL
+stub. URLMON's WININET imports require the complete dependency: using only
+the qualified upper store exposed missing `CommitUrlCacheEntryW` (WININET
+was absent there). The Help recipe builds the original WININET module with
+the existing CRT/TLS adaptation; it does not change its upper qualification
+flag. SHCORE comes from the existing qualified upper build. The
+[pinned SHLWAPI export specification](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/shlwapi/shlwapi.spec)
+confirms its SHCORE forwarders. Runtime qualification stays separate from
+static deployment evidence, as required for the existing WSH staging path.
+This follows [Microsoft WinHelpA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-winhelpa),
+the pinned [Wine HHCTRL source](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/hhctrl.ocx/hhctrl.c)
+and its `programs/hh/main.c` launcher (LoadLibrary/real doWinMain), checked
+against this tree's USER resolver and image/store pipeline. The read-only
+Resource Kit `wrkapph_5.htm`, lines 337–375, confirms system Help's
+Contents/Index/Search browser navigation. Authored runtime fixtures follow
+the [helpdeco format notes](https://raw.githubusercontent.com/pmachapman/helpdeco/master/helpfile.txt)
+and the already cited upstream CHM reader structures. Host acceptance must
+execute the complete PEs; an H0 bind or parser seam alone does not qualify UI.
+
+Patch 0038 omits the collector's diagnostic thread name:
+[Microsoft SetThreadDescription](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreaddescription)
+requires Windows 10 1607, and [Wine's collector](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/wininet/http.c)
+does not use its return value. There is no eager W21 import after that
+adaptation. WININET's existing delayed Schannel/certificate/DHCP/IP-helper
+failure imports remain recorded, and patch 0016 still rejects unavailable
+TLS. CHM resources use ITSS and NetSurf; no networking qualification follows
+from deploying this dependency.
+
+The build also produces a standalone `whole-viewer.exe` and original
+`authored.hlp`/`authored.chm` under `/System/Win32/Fixtures/Help`, with an
+input/output hash manifest. The PE requires real WinHelp RichEdit text,
+CreateButton/DisableButton effects, contents/keyword lookup, positioning,
+HLP and HTML popups, populated CHM contents/binary index, ALink/See Also,
+search results, A/W window types, NetSurf-painted CSS pixels and teardown.
+Tests never replace the viewer entry points with host success callbacks.
+The confined H1 preflight remains required before any host PE execution.
+
 The SHA-256-pinned Wine 10.0 archive supplies the complete WINHLP32, HHCTRL,
-ITSS, HH, URLMON and PROPSYS modules. The isolated recipe retains every upstream C,
+ITSS, HH, URLMON, PROPSYS and WININET modules. The isolated recipe retains every upstream C,
 header and lexer unit and compiles them all. The original HLP reader,
 macro lexer/table, RichEdit layout, CHM storage, TOC, sitemap index and search
 remain in their viewers. Patches and canonical private glue are identified
@@ -151,7 +195,11 @@ entire UI has run on CiukiOS.
 
 Keep sanitizer leak detection unchanged. A subprocess that prints functional
 PASS and then fails at LeakSanitizer shutdown is a failed test. The sandbox
-ptrace restriction prevents clean leak evidence. Guest PE load/COM activation,
-real HWND surface/input integration, full Wine contents/index/search and popup
-acceptance, and production builtin/image staging remain unqualified. No QEMU,
-image build, hardware run or promotion is performed by this worktree.
+ptrace restriction prevents clean leak evidence. Production store assembly,
+exact hashes/imports, binary manifest, Windows aliases, file associations and
+real H0 loader binding are host tested. H0 observes DllMain without running
+PE instructions. Whole-viewer execution stops at the demonstrated i386
+confinement preflight before mapping any PE. Guest COM activation, real HWND
+surface/input integration and whole Wine UI acceptance therefore remain
+unqualified. No QEMU, image build or hardware run is performed by this
+worktree; static staging never sets `runtime_qualified` to true.

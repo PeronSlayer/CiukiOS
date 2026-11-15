@@ -79,6 +79,7 @@ apps: $(SDK_MANIFEST)
 upper:
 	@$(CAP) python3 scripts/win32/wine_upper.py cached-build
 	@$(CAP) python3 scripts/win32/wsh.py build/win32/wsh --cached --providers build/apps/win32 --providers build/win32/upper/pe
+	@$(CAP) python3 scripts/win32/wine_help.py cached-build
 
 kernel:
 	@python3 scripts/build_kernel.py
