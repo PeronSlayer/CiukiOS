@@ -57,6 +57,7 @@ static void shell_edit_sync(struct desktop *d,int mode,struct du_ui *u)
     size_t cap=0;unsigned *cursor=NULL;int *all=NULL;
     char *text=shell_edit_value(d,mode,&cap,&cursor,&all);if(!text)return;
     struct du_widget *w=&u->widgets[0];
+    if(mode==1 && d->sh.run && strcmp(text,w->text))d->sh.run->edited=1;
     snprintf(text,cap,"%s",w->text);*cursor=(unsigned)w->cursor;
     *all=w->anchor==0 && w->cursor==strlen(w->text) && w->cursor!=0;
     if(mode==1)d->sh.run_length=(unsigned)strlen(text);
