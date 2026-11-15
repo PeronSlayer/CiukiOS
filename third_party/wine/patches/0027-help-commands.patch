@@ -1,0 +1,235 @@
+CiukiOS Wine 10.0: documented remote WinHelp commands and popup macros
+LGPL-2.1-or-later. Complete upstream viewer remains compiled.
+Glue overlays: sdk/win32/help/winhelp_remote.c and winhelp_wire.h.
+
+--- a/programs/winhlp32/winhelp.c
++++ b/programs/winhlp32/winhelp.c
+@@ -254,7 +254,7 @@
+     unsigned int     i;
+ 
+     if (!name || !name[0])
+-        name = Globals.active_win->info->name;
++        name = Globals.active_win && Globals.active_win->info ? Globals.active_win->info->name : "main";
+ 
+     if (hlpfile)
+         for (i = 0; i < hlpfile->numWindows; i++)
+@@ -264,7 +264,6 @@
+     if (strcmp(name, "main") != 0)
+     {
+         WINE_FIXME("Couldn't find window info for %s\n", debugstr_a(name));
+-        assert(0);
+         return NULL;
+     }
+     if (!mwi.name[0])
+@@ -335,97 +334,10 @@
+     WORD ofsData;
+ } WINHELP,*LPWINHELP;
+ 
+-static BOOL WINHELP_HasWorkingWindow(void)
+-{
+-    if (!Globals.active_win) return FALSE;
+-    if (Globals.active_win->next || Globals.win_list != Globals.active_win) return TRUE;
+-    return Globals.active_win->page != NULL && Globals.active_win->page->file != NULL;
+-}
+-
+-/******************************************************************
+- *		WINHELP_HandleCommand
+- *
+- *
+- */
+-static LRESULT  WINHELP_HandleCommand(HWND hSrcWnd, LPARAM lParam)
+-{
+-    COPYDATASTRUCT*     cds = (COPYDATASTRUCT*)lParam;
+-    WINHELP*            wh;
+-
+-    if (cds->dwData != 0xA1DE505)
+-    {
+-        WINE_FIXME("Wrong magic number (%08Ix)\n", cds->dwData);
+-        return 0;
+-    }
+-
+-    wh = cds->lpData;
+-
+-    if (wh)
+-    {
+-        char*   ptr = (wh->ofsFilename) ? (LPSTR)wh + wh->ofsFilename : NULL;
+-
+-        WINE_TRACE("Got[%u]: cmd=%u data=%08lx fn=%s\n",
+-                   wh->size, wh->command, wh->data, debugstr_a(ptr));
+-        switch (wh->command)
+-        {
+-        case HELP_CONTEXT:
+-            if (ptr)
+-            {
+-                MACRO_JumpContext(ptr, "main", wh->data);
+-            }
+-            if (!WINHELP_HasWorkingWindow()) MACRO_Exit();
+-            break;
+-        case HELP_QUIT:
+-            MACRO_Exit();
+-            break;
+-        case HELP_CONTENTS:
+-            if (ptr)
+-            {
+-                MACRO_JumpContents(ptr, "main");
+-            }
+-            if (!WINHELP_HasWorkingWindow()) MACRO_Exit();
+-            break;
+-        case HELP_HELPONHELP:
+-            MACRO_HelpOn();
+-            if (!WINHELP_HasWorkingWindow()) MACRO_Exit();
+-            break;
+-        /* case HELP_SETINDEX: */
+-        case HELP_SETCONTENTS:
+-            if (ptr)
+-            {
+-                MACRO_SetContents(ptr, wh->data);
+-            }
+-            break;
+-        case HELP_CONTEXTPOPUP:
+-            if (ptr)
+-            {
+-                MACRO_PopupContext(ptr, wh->data);
+-            }
+-            break;
+-        /* case HELP_FORCEFILE:*/
+-        /* case HELP_CONTEXTMENU: */
+-        case HELP_FINDER:
+-            /* in fact, should be the topic dialog box */
+-            WINE_FIXME("HELP_FINDER: stub\n");
+-            if (ptr)
+-            {
+-                MACRO_JumpHash(ptr, "main", 0);
+-            }
+-            break;
+-        /* case HELP_WM_HELP: */
+-        /* case HELP_SETPOPUP_POS: */
+-        /* case HELP_KEY: */
+-        /* case HELP_COMMAND: */
+-        /* case HELP_PARTIALKEY: */
+-        /* case HELP_MULTIKEY: */
+-        /* case HELP_SETWINPOS: */
+-        default:
+-            WINE_FIXME("Unhandled command (%x) for remote winhelp control\n", wh->command);
+-            break;
+-        }
+-    }
+-    /* Always return success for now */
+-    return 1;
++/* CiukiOS: validated COPYDATA commands, implemented against Wine's viewer. */
++static LRESULT WINHELP_HandleCommand(HWND sender, LPARAM data)
++{
++    return WINHELP_RemoteCommand(sender, (const COPYDATASTRUCT *)data);
+ }
+ 
+ void            WINHELP_LayoutMainWindow(WINHELP_WINDOW* win)
+--- a/programs/winhlp32/hlpfile.c
++++ b/programs/winhlp32/hlpfile.c
+@@ -501,7 +501,7 @@
+  *
+  *           HLPFILE_FindSubFile
+  */
+-static BOOL HLPFILE_FindSubFile(HLPFILE* hlpfile, LPCSTR name, BYTE **subbuf, BYTE **subend)
++BOOL HLPFILE_FindSubFile(HLPFILE* hlpfile, LPCSTR name, BYTE **subbuf, BYTE **subend)
+ {
+     BYTE *ptr;
+ 
+--- a/programs/winhlp32/hlpfile.h
++++ b/programs/winhlp32/hlpfile.h
+@@ -176,6 +176,7 @@
+  */
+ typedef void (*HLPFILE_BPTreeCallback)(void *p, void **next, void *cookie);
+ 
++BOOL HLPFILE_FindSubFile(HLPFILE *, LPCSTR, BYTE **, BYTE **);
+ HLPFILE*      HLPFILE_ReadHlpFile(LPCSTR lpszPath);
+ HLPFILE_PAGE* HLPFILE_PageByHash(HLPFILE* hlpfile, LONG lHash, ULONG* relative);
+ HLPFILE_PAGE* HLPFILE_PageByMap(HLPFILE* hlpfile, LONG lMap, ULONG* relative);
+--- a/programs/winhlp32/winhelp.h
++++ b/programs/winhlp32/winhelp.h
+@@ -37,6 +37,7 @@
+ #include "hlpfile.h"
+ #include "windef.h"
+ #include "winbase.h"
++#include "winuser.h"
+ #include "macro.h"
+ #include "winhelp_res.h"
+ 
+@@ -167,6 +168,10 @@
+                             HLPFILE*, LONG, HLPFILE_WINDOWINFO*, int);
+ BOOL WINHELP_GetOpenFileName(LPSTR, int);
+ BOOL WINHELP_CreateIndexWindow(BOOL);
++LRESULT WINHELP_RemoteCommand(HWND, const COPYDATASTRUCT *);
++BOOL WINHELP_RemotePopup(HLPFILE_PAGE *(*)(HLPFILE *,LONG,ULONG *), const char *, LONG);
++BOOL WINHELP_RemotePosition(const char *, const char *, int, int, int, int, int);
++BOOL WINHELP_RemoteKeyword(const char *, const char *, const char *, char, BOOL);
+ void WINHELP_DeleteBackSet(WINHELP_WINDOW*);
+ HLPFILE* WINHELP_LookupHelpFile(LPCSTR lpszFile);
+ HLPFILE_WINDOWINFO* WINHELP_GetWindowInfo(HLPFILE* hlpfile, LPCSTR name);
+--- a/programs/winhlp32/Makefile.in
++++ b/programs/winhlp32/Makefile.in
+@@ -11,5 +11,6 @@
+ 	macro.lex.l \
+ 	string.c \
+ 	winhelp.c \
++	winhelp_remote.c \
+ 	winhelp.svg \
+ 	winhlp32.rc
+--- a/programs/winhlp32/macro.c
++++ b/programs/winhlp32/macro.c
+@@ -626,7 +626,7 @@
+  */
+ static void CALLBACK MACRO_JumpKeyword(LPCSTR lpszPath, LPCSTR lpszWindow, LPCSTR keyword)
+ {
+-    WINE_FIXME("(%s, %s, %s)\n", debugstr_a(lpszPath), debugstr_a(lpszWindow), debugstr_a(keyword));
++    WINHELP_RemoteKeyword(lpszPath, lpszWindow ? lpszWindow : "main", keyword, 'K', FALSE);
+ }
+ 
+ static void CALLBACK MACRO_KLink(LPCSTR str1, LONG u, LPCSTR str2, LPCSTR str3)
+@@ -671,22 +671,22 @@
+ 
+ void CALLBACK MACRO_PopupContext(LPCSTR str, LONG u)
+ {
+-    WINE_FIXME("(%s, %lu)\n", debugstr_a(str), u);
++    WINHELP_RemotePopup(HLPFILE_PageByMap, str, u);
+ }
+ 
+ static void CALLBACK MACRO_PopupHash(LPCSTR str, LONG u)
+ {
+-    WINE_FIXME("(%s, %lu)\n", debugstr_a(str), u);
++    WINHELP_RemotePopup(HLPFILE_PageByHash, str, u);
+ }
+ 
+ static void CALLBACK MACRO_PopupId(LPCSTR str1, LPCSTR str2)
+ {
+-    WINE_FIXME("(%s, %s)\n", debugstr_a(str1), debugstr_a(str2));
++    WINHELP_RemotePopup(HLPFILE_PageByHash, str1, HLPFILE_Hash(str2));
+ }
+ 
+ static void CALLBACK MACRO_PositionWindow(LONG i1, LONG i2, LONG u1, LONG u2, LONG u3, LPCSTR str)
+ {
+-    WINE_FIXME("(%li, %li, %lu, %lu, %lu, %s)\n", i1, i2, u1, u2, u3, debugstr_a(str));
++    WINHELP_RemotePosition(NULL, str && *str ? str : "main", i1, i2, u1, u2, u3);
+ }
+ 
+ static void CALLBACK MACRO_Prev(void)
+--- a/programs/winhlp32/winhelp.h
++++ b/programs/winhlp32/winhelp.h
+@@ -169,6 +169,7 @@
+ BOOL WINHELP_GetOpenFileName(LPSTR, int);
+ BOOL WINHELP_CreateIndexWindow(BOOL);
+ LRESULT WINHELP_RemoteCommand(HWND, const COPYDATASTRUCT *);
++BOOL WINHELP_RemoteSetContents(const char *,LONG);
+ BOOL WINHELP_RemotePopup(HLPFILE_PAGE *(*)(HLPFILE *,LONG,ULONG *), const char *, LONG);
+ BOOL WINHELP_RemotePosition(const char *, const char *, int, int, int, int, int);
+ BOOL WINHELP_RemoteKeyword(const char *, const char *, const char *, char, BOOL);
+--- a/programs/winhlp32/macro.c
++++ b/programs/winhlp32/macro.c
+@@ -823,7 +823,7 @@
+ 
+ void CALLBACK MACRO_SetContents(LPCSTR str, LONG u)
+ {
+-    WINE_FIXME("(%s, %lu)\n", debugstr_a(str), u);
++    WINHELP_RemoteSetContents(str,u);
+ }
+ 
+ static void CALLBACK MACRO_SetHelpOnFile(LPCSTR str)

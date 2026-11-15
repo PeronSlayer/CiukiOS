@@ -1,0 +1,44 @@
+CiukiOS Wine 10.0: help-msvcrt
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+Modified by CiukiOS, 2026-11-15 (fx-winhelp). LGPL-2.1-or-later.
+
+Use the Windows 98 system CRT, as the other reused Wine modules do.
+No viewer, macro, layout, storage or decompression units are removed.
+
+--- a/programs/winhlp32/Makefile.in
++++ b/programs/winhlp32/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = winhlp32.exe
+-IMPORTS   = user32 gdi32
++IMPORTS   = user32 gdi32 msvcrt
+ DELAYIMPORTS = shell32 comctl32 comdlg32
+ 
+ EXTRADLLFLAGS = -mwindows
+--- a/dlls/hhctrl.ocx/Makefile.in
++++ b/dlls/hhctrl.ocx/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = hhctrl.ocx
+ IMPORTLIB = htmlhelp
+-IMPORTS   = uuid advapi32 comctl32 shlwapi ole32 oleaut32 user32 gdi32
++IMPORTS   = uuid advapi32 comctl32 shlwapi ole32 oleaut32 user32 gdi32 msvcrt
+ 
+ SOURCES = \
+ 	chm.c \
+--- a/dlls/itss/Makefile.in
++++ b/dlls/itss/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = itss.dll
+-IMPORTS   = uuid urlmon shlwapi ole32
++IMPORTS   = uuid urlmon shlwapi ole32 msvcrt
+ 
+ SOURCES = \
+ 	chm_lib.c \
+--- a/programs/hh/Makefile.in
++++ b/programs/hh/Makefile.in
+@@ -1,5 +1,6 @@
+ MODULE    = hh.exe
++IMPORTS   = msvcrt
+ 
+ EXTRADLLFLAGS = -mwindows
+ 
+ SOURCES = \

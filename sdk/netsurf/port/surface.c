@@ -40,7 +40,7 @@ static void drop(struct ciuki_browser_surface *s,struct ciuki_browser_storage *b
 }
 static int allocate(struct ciuki_browser_surface *s,struct ciuki_browser_storage *b,int w,int h)
 {
-    if(w<300 || w>1024 || h<200+CIUKI_BROWSER_TOP+CIUKI_BROWSER_STATUS || h>768) { errno=EINVAL; return -1; }
+    if(w<(ciuki_browser_embedded()?1:300) || w>1024 || h<(ciuki_browser_embedded()?1:200+CIUKI_BROWSER_TOP+CIUKI_BROWSER_STATUS) || h>768) { errno=EINVAL; return -1; }
     memset(b,0,sizeof(*b)); b->fd=-1;
     b->fd=s->ops.create(w,h,CIUKI_SURFACE_XRGB8888);
     if(b->fd<0) return -1;

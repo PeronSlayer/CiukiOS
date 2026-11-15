@@ -33,6 +33,7 @@ static int model_poll(struct pollfd *fds,nfds_t n,int timeout)
     return 1;
 }
 #define poll model_poll
+#include "sdk/netsurf/port/help_embed.h"
 #include "fetch_event_wait.inc"
 #undef poll
 int main(void)

@@ -1,0 +1,24 @@
+HTML Help control-to-text-popup maps, per Microsoft TP commands.
+Base: Wine 10.0 plus help patches 0026-0033; LGPL-2.1-or-later.
+
+--- a/dlls/hhctrl.ocx/hhctrl.c
++++ b/dlls/hhctrl.ocx/hhctrl.c
+@@ -171,6 +171,8 @@
+ 
+     if (command==HH_SAFE_DISPLAY_TOPIC) command=HH_DISPLAY_TOPIC;
+     if (command==HH_DISPLAY_TEXT_POPUP) return HH_TextPopup(caller,filename,(const HH_POPUPW *)data);
++    if (command==HH_TP_HELP_WM_HELP || command==HH_TP_HELP_CONTEXTMENU)
++        return HH_ControlPopup(caller,filename,(const DWORD *)data);
+     if (command==HH_INITIALIZE) { if (data) *(DWORD *)data=1; return NULL; }
+     if (command==HH_UNINITIALIZE) return NULL;
+     switch (command)
+--- a/dlls/hhctrl.ocx/hhctrl.h
++++ b/dlls/hhctrl.ocx/hhctrl.h
+@@ -228,6 +228,7 @@
+ IndexItem *HH_BinaryIndex(HHInfo *, BOOL);
+ void HH_FreeBinaryIndex(IndexItem *);
+ LRESULT OnTopicChange(HHInfo *, void *);
++HWND HH_ControlPopup(HWND,const WCHAR *,const DWORD *);
+ HWND HH_TextPopup(HWND, const WCHAR *, const HH_POPUPW *);
+ void HH_CloseTextPopup(void);
+ void ReleaseIndex(HHInfo*);

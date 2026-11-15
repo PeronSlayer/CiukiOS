@@ -1,0 +1,48 @@
+Instantiate the real ITSS class factory for private CiukiOS help deployments before global registry integration.
+Base: Wine 10.0 plus help patches 0026-0035; LGPL-2.1-or-later.
+
+--- a/dlls/hhctrl.ocx/hhctrl.h
++++ b/dlls/hhctrl.ocx/hhctrl.h
+@@ -97,6 +97,7 @@
+ typedef struct CHMInfo
+ {
+     IITStorage *pITStorage;
++    HMODULE itss_module;
+     IStorage *pStorage;
+     WCHAR *szFile;
+ 
+--- a/dlls/hhctrl.ocx/chm.c
++++ b/dlls/hhctrl.ocx/chm.c
+@@ -647,6 +647,22 @@
+ 
+     hres = CoCreateInstance(&CLSID_ITStorage, NULL, CLSCTX_INPROC_SERVER,
+             &IID_IITStorage, (void **) &ret->pITStorage) ;
++    if (FAILED(hres) && GetProcAddress(GetModuleHandleA("ntdll.dll"),"w32_ciuki_call")) {
++        /* The private help deployment can precede global COM registration.
++         * Instantiate the real complete ITSS server through its own factory,
++         * retaining the module until every storage/stream reference is gone. */
++        HRESULT (WINAPI *get_factory)(REFCLSID,REFIID,void **);
++        IClassFactory *factory=NULL;
++        ret->itss_module=LoadLibraryW(L"itss.dll");
++        get_factory=ret->itss_module ? (void *)GetProcAddress(ret->itss_module,"DllGetClassObject") : NULL;
++        if (get_factory) {
++            hres=get_factory(&CLSID_ITStorage,&IID_IClassFactory,(void **)&factory);
++            if (SUCCEEDED(hres)) {
++                hres=IClassFactory_CreateInstance(factory,NULL,&IID_IITStorage,(void **)&ret->pITStorage);
++                IClassFactory_Release(factory);
++            }
++        }
++    }
+     if(FAILED(hres)) {
+         WARN("Could not create ITStorage: %08lx\n", hres);
+         return CloseCHM(ret);
+@@ -683,6 +699,9 @@
+ 
+     if(chm->strings_stream)
+         IStream_Release(chm->strings_stream);
++
++    if(chm->itss_module)
++        FreeLibrary(chm->itss_module);
+ 
+     if(chm->strings_size) {
+         DWORD i;

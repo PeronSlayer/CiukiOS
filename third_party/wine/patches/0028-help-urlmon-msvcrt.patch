@@ -1,0 +1,34 @@
+CiukiOS Wine 10.0: complete URLMON dependency; LGPL-2.1-or-later.
+
+--- a/dlls/urlmon/Makefile.in
++++ b/dlls/urlmon/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = urlmon.dll
+ IMPORTLIB = urlmon
+-IMPORTS   = uuid ole32 oleaut32 shell32 rpcrt4 shlwapi wininet user32 advapi32
++IMPORTS   = uuid ole32 oleaut32 shell32 rpcrt4 shlwapi wininet user32 advapi32 msvcrt
+ DELAYIMPORTS = advpack
+ 
+ SOURCES = \
+--- a/dlls/urlmon/sec_mgr.c
++++ b/dlls/urlmon/sec_mgr.c
+@@ -1572,11 +1572,18 @@
+ 
+     /* try to double the number of pointers in the array */
+     new_map_count = This->zonemaps ? This->zonemap_count * 2 : 2;
+-    new_maps = _recalloc(This->zonemaps, new_map_count, sizeof(DWORD*));
++    /* The Windows 98 CRT has realloc, not the later _recalloc export. */
++    if (new_map_count < This->zonemap_count || new_map_count > ~(size_t)0 / sizeof(*new_maps)) {
++        free(data);
++        return E_OUTOFMEMORY;
++    }
++    new_maps = realloc(This->zonemaps, new_map_count * sizeof(*new_maps));
+     if (!new_maps) {
+         free(data);
+         return E_FAIL;
+     }
++    memset(new_maps + This->zonemap_count, 0,
++           (new_map_count - This->zonemap_count) * sizeof(*new_maps));
+     This->zonemaps = new_maps;
+     This->zonemap_count = new_map_count;
+     This->zonemaps[i] = data;

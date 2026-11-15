@@ -6,6 +6,7 @@
 #include "../../../../sdk/win32/user32/unicode.h"
 #include "../../../../apps/desktop/high_contrast.h"
 #include "../../../../apps/desktop/help_request.h"
+#include "../../../../sdk/win32/help/winhelp_wire.h"
 #include "../../../../apps/desktop/sounds.h"
 #include <assert.h>
 #include "../../desktop/legacy_dib_fixtures.h"
@@ -253,6 +254,7 @@ static BOOL host_modules, real_gdi, test_regions;
 static BOOL edid_display_inventory;
 #ifndef U32_TEST_EXTERNAL_MODULES
 static BOOL host_help;
+static BOOL host_wine_help;
 #endif
 #define HOST_GDI ((HANDLE)(uintptr_t)0x6d000000)
 #define HOST_USER ((HANDLE)(uintptr_t)0x6e000000)
@@ -268,6 +270,12 @@ static DWORD W32API help_fullpath(const char *input,DWORD size,char *out,char **
 }
 static DWORD W32API help_attributes(const char *path)
 { if (strstr(path,"missing")) { SetLastError(2); return UINT32_MAX; } return 0x20; }
+static DWORD W32API help_windows_directory(char *path,UINT size)
+{
+    static const char value[]="C:\\WINDOWS";
+    if(!host_wine_help || size<sizeof(value))return 0;
+    memcpy(path,value,sizeof(value));return sizeof(value)-1;
+}
 #endif
 /* Weak: tests/host/win32/input reuses this harness without gdi32/ddraw. */
 __attribute__((weak)) void *host_gdi_proc(const char *);
@@ -283,7 +291,8 @@ HANDLE W32API GetModuleHandleA(const char *s) {
 }
 #define USER_EXPORT(name) {#name, (void *)name}
 void *W32API GetProcAddress(HANDLE h, const char *s) {
-  if (h==HOST_KERNEL) return !strcmp(s,"GetFullPathNameA") ? (void *)help_fullpath : !strcmp(s,"GetFileAttributesA") ? (void *)help_attributes : 0;
+  if (h==HOST_KERNEL) return !strcmp(s,"GetFullPathNameA") ? (void *)help_fullpath : !strcmp(s,"GetFileAttributesA") ? (void *)help_attributes :
+      !strcmp(s,"GetWindowsDirectoryA") ? (void *)help_windows_directory : 0;
   static const struct {
     const char *name;
     void *proc;
@@ -1770,6 +1779,18 @@ extern BOOL W32API WinHelpW(HWND,const WCHAR *,UINT,uintptr_t);
 extern HWND W32API CiukiHtmlHelpA(HWND,const char *,UINT,uintptr_t);
 extern HWND W32API CiukiHtmlHelpW(HWND,const WCHAR *,UINT,uintptr_t);
 #ifndef U32_TEST_EXTERNAL_MODULES
+static unsigned char help_wire_copy[1024];
+static size_t help_wire_size;
+static LRESULT W32API help_wine_receiver(HWND h,UINT message,WPARAM wp,LPARAM lp)
+{
+    (void)wp;
+    if(message==WM_COPYDATA) {
+        const COPYDATASTRUCT *copy=(const void *)lp;
+        CHECK(copy && copy->dwData==CIUKI_WINHELP_MAGIC && copy->cbData<=sizeof(help_wire_copy));
+        help_wire_size=copy->cbData;memcpy(help_wire_copy,copy->lpData,copy->cbData);return 1;
+    }
+    return DefWindowProcA(h,message,wp,lp);
+}
 static void test_help_requests(void)
 {
     host_help=1;
@@ -1791,7 +1812,7 @@ static void test_help_requests(void)
     CHECK(WinHelpA(child,"guide.hlp",0xc,(uintptr_t)controls));
     CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r) && r.command==8 && r.context==42);
     before=outgoing_count;
-    CHECK(WinHelpA(child,"guide.hlp",0xd,0x00200010u) && outgoing_count==before);
+    CHECK(!WinHelpA(child,"guide.hlp",0xd,0x00200010u) && GetLastError()==120 && outgoing_count==before);
     controls[1]=UINT32_MAX;
     CHECK(!WinHelpA(child,"guide.hlp",0xc,(uintptr_t)controls) && GetLastError()==2);
     CHECK(!WinHelpA(child,"guide.hlp",0xa,(uintptr_t)controls) && GetLastError()==2);
@@ -1830,8 +1851,8 @@ static void test_help_requests(void)
     multikey.table='1';
     CHECK(!WinHelpA(windows[0],"guide.hlp",0x201,(uintptr_t)&multikey) && GetLastError()==87);
     int wininfo[7]={(int)sizeof(wininfo),0,0,512,512,1,0};
-    CHECK(WinHelpA(windows[0],"guide.hlp",0x203,(uintptr_t)wininfo));   /* HELP_SETWINPOS */
-    CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r) && r.command==0x203);
+    before=outgoing_count;
+    CHECK(!WinHelpA(windows[0],"guide.hlp",0x203,(uintptr_t)wininfo) && GetLastError()==120 && outgoing_count==before);
     CHECK(WinHelpA(windows[0],0,2,0));
     HWND proxy=CiukiHtmlHelpA(windows[0],"guide.chm::/first.htm",0,0);
     CHECK(proxy && IsWindow(proxy));
@@ -1861,6 +1882,33 @@ static void test_help_requests(void)
     CHECK(!CiukiHtmlHelpA(0,0,0x1d,cookie));
     CHECK(!CiukiHtmlHelpA(windows[0],0,18,0) && !IsWindow(proxy));
     CHECK(UnregisterClassA("CiukiHtmlHelpProxy",0));
+    /* The installed Wine receiver uses copied argument bytes, including the
+     * ANSI conversion of pointer-bearing Unicode structures. */
+    WNDCLASSA help_class={.lpfnWndProc=help_wine_receiver,.lpszClassName="MS_WINHELP"};
+    CHECK(RegisterClassA(&help_class));
+    HWND wine=CreateWindowExA(0,"MS_WINHELP","Help",WS_POPUP,0,0,400,300,0,0,0,0);
+    CHECK(wine);host_wine_help=1;
+    struct ciuki_winhelp_request received;
+    CHECK(WinHelpA(windows[0],"guide.hlp",0x102,(uintptr_t)"Contents();Back()"));
+    CHECK(ciuki_wh_decode(help_wire_copy,help_wire_size,&received) && received.command==0x102 &&
+          !received.value && !strcmp(received.filename,"C:\\Help\\guide.hlp") &&
+          !strcmp((const char *)received.data,"Contents();Back()"));
+    struct { int size,x,y,dx,dy,show;WCHAR member[8]; } position={sizeof(position),256,128,512,256,1,{'s','i','d','e',0}};
+    CHECK(WinHelpW(windows[0],widefile,0x203,(uintptr_t)&position));
+    CHECK(ciuki_wh_decode(help_wire_copy,help_wire_size,&received) && received.command==0x203 && received.data_bytes==29 &&
+          ciuki_wh_u32(received.data)==29 && ciuki_wh_u32(received.data+4)==256 &&
+          !strcmp((const char *)received.data+24,"side"));
+    CHECK(WinHelpW(windows[0],widefile,0x201,(uintptr_t)&multiwide));
+    CHECK(ciuki_wh_decode(help_wire_copy,help_wire_size,&received) && received.data[4]=='V' &&
+          !strcmp((const char *)received.data+5,"Run"));
+    controls[1]=42;
+    CHECK(WinHelpA(child,"guide.hlp",0xc,(uintptr_t)controls));
+    CHECK(ciuki_wh_decode(help_wire_copy,help_wire_size,&received) && received.command==8 && received.value==42 && !received.data_bytes);
+    CHECK(WinHelpA(child,0,0xd,0x00200010));
+    CHECK(ciuki_wh_decode(help_wire_copy,help_wire_size,&received) && received.command==0xd && received.value==0x00200010);
+    CHECK(WinHelpA(windows[0],0,2,0));
+    CHECK(DestroyWindow(wine) && UnregisterClassA("MS_WINHELP",0));host_wine_help=0;
+    puts("PASS fx-winhelp USER Wine COPYDATA routing, macros, control maps and structured Unicode arguments");
     host_help=0;
     puts("TRACE WinHelp A/W and HtmlHelp A/W native topic, context, keyword, missing file, reuse and close bridge");
 }
