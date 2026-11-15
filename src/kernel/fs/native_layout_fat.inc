@@ -14,6 +14,20 @@ uint64_t fat_layout_base(const struct fat_volume *v) {
     }
     return base>=d->capacity || v->sectors>d->capacity-base ? UINT64_MAX : base;
 }
+int fat_layout_measure_free(struct fat_volume *v,uint32_t *out) {
+    if(!v || !out || !v->mounted || v->type!=32 || v->fats<2) return -FS_EINVAL;
+    uint64_t sequence=v->mutation_sequence;uint32_t media=v->dev->media_generation,free=0;
+    for(uint32_t c=2;c<v->clusters+2;c++) {
+        uint32_t value;int e=get_copy(v,0,c,&value);if(e) return e;
+        for(unsigned copy=1;copy<v->fats;copy++) {
+            uint32_t other;e=get_copy(v,copy,c,&other);if(e) return e;
+            if(value!=other) return -FS_EUCLEAN;
+        }
+        if(!value) free++;
+    }
+    if(sequence!=v->mutation_sequence || media!=v->dev->media_generation || v->dev->quarantined) return -FS_EAGAIN;
+    *out=free;return 0;
+}
 void fat_layout_refresh(struct fat_volume *v) {
     cache_invalidate(v->cache,v->dev,false);
     if (v->prepare_cache) memset(v->prepare_cache->count,0,sizeof(v->prepare_cache->count));

@@ -1409,6 +1409,17 @@ def build_with_stage(kernel, out, boot_cfg, stage):
         directories.update(provision_directories)
         refuse_shared_executables(sources)
         sources.update({"/system/VMM.ELF": installed_kernel, "/system/BOOT.CFG": cfg})
+        # Stage final installed bytes after stripping and provisioning. SFC,
+        # BUILD and SETUP describe this map later; including them here would
+        # create a digest cycle. The active bridge remains on layout zero.
+        layout_spec = importlib.util.spec_from_file_location("image_native_payloads", ROOT / "scripts/native_layout_payloads.py")
+        layout_payloads = importlib.util.module_from_spec(layout_spec); layout_spec.loader.exec_module(layout_payloads)
+        bundled = []
+        for name, source in sources.items():
+            if name.casefold().startswith("/programs/") and name.casefold() not in private_paths and is_native_elf(source):
+                bundled.append("/Programs/" + name.split("/")[2])
+        metadata["native_layout"] = layout_payloads.stage(sources, stage / "native-layout", bundled=bundled, exclude=private_paths)
+        directories.update(("/System", "/System/Assets", "/System/Assets/native-layout"))
         stage_sfc(scratch / "sfc", sources, exclude=private_paths)
         # /System/BUILD.TXT: provenance quoted by the Hardware Report. It
         # carries no image hash (an image cannot contain its own SHA-256).

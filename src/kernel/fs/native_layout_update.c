@@ -3,6 +3,7 @@
 #include <ciuki/abi.h>
 #include "fs_port.h"
 #include "native_layout_update.h"
+#include <ciuki/update.h>
 static const char *const keys[]={"cup","version","created","base_image_sha256","base_identity","target_identity",
     "capability","layout_schema","layout_from","layout_to","recovery_floor","bridge_sha256","recovery_sha256",
     "system_volume","account_generation","owner_generation","plan_sha256","operation"};
@@ -93,7 +94,20 @@ int nl_migration_match(const struct nl_migration_request *r,const struct nl_migr
 {
     if(!r || !measured) return -FS_EINVAL;
     if(r->volume!=measured->volume || r->accounts!=measured->accounts || r->owners!=measured->owners ||
+       strncmp(r->version,measured->version,sizeof(r->version)) || strncmp(r->base_image,measured->base_image,sizeof(r->base_image)) ||
        memcmp(r->identity,measured->identity,32) || memcmp(r->bridge,measured->bridge,32) ||
        memcmp(r->recovery,measured->recovery,32) || memcmp(r->plan,measured->plan,32)) return -ESTALE;
     return 0;
+}
+int nl_migration_authenticate(const char *text,size_t bytes,const uint8_t *signature,size_t signature_bytes,
+                              const struct nl_migration_request *measured,struct nl_migration_request *out)
+{
+    if(!text || !signature || !measured || !out || !bytes || bytes>UPDATE_MANIFEST_MAX ||
+       !signature_bytes || signature_bytes>UPDATE_SIGNATURE_MAX) return -FS_EINVAL;
+    int e=update_verify_signature((const uint8_t *)text,bytes,signature,signature_bytes);
+    struct nl_migration_request request={0};
+    if(!e) e=nl_migration_parse(text,bytes,&request);
+    if(!e) e=nl_migration_match(&request,measured);
+    if(!e) *out=request;
+    return e;
 }

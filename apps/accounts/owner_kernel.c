@@ -22,6 +22,7 @@
 #include "accounts.h"
 #include "kernel_sys.h"
 #include "wire.h"
+#include "../../src/shared/native_locations.h"
 #include <ciuki/abi.h>
 #include <ciuki/sha256.h>
 #include <errno.h>
@@ -541,7 +542,10 @@ int acct_dos_saves_migrate(const struct acct_tree_io *t, const char *profile_roo
     unsigned done=0, left=0;
     if (moved) *moved=0;
     if (kept) *kept=0;
-    if (!t || !profile_root || strncmp(profile_root,"/Windows/Profiles/",18)) return -EINVAL;
+    if (!t || !profile_root) return -EINVAL;
+    size_t length=strlen(profile_root); if(length>=64) return -EINVAL;
+    char committed[64]={0}; memcpy(committed,profile_root,length);
+    if(!acct_profile_root_valid(committed)) return -EINVAL;
     int directory=0; uint64_t size=0;
     int e=t->inspect(t->ctx,DOS_LEGACY_STORE,&directory,&size);
     if (e==-ENOENT) return 0;

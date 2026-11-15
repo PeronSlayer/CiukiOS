@@ -1,6 +1,8 @@
 /* Real FAT media and durable journal fault injection. No image boot.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "native_layout_fat.h"
+#include "native_migration.h"
+#include "native_layout_measure.h"
 #include "fake.h"
 #include "scan.h"
 #include "vfs.h"
@@ -28,8 +30,9 @@ static const char *expected_data="current user data";
 static struct blkdev *geometry_front,*geometry_back;
 static unsigned guarded_writes;
 struct blkdev *fat_layout_backing_device(struct blkdev *d) { return d==geometry_front ? geometry_back : 0; }
-static const char source_name[]="Source profile with a long persistent name crossing a directory sector boundary";
-static const char target_name[]="Allocated profile with another very long persistent name crossing the directory boundary";
+static const char *source_name="Source profile with a long persistent name crossing a directory sector boundary";
+static const char *target_name="Allocated profile with another very long persistent name crossing the directory boundary";
+static bool populated_profile;
 static char long_name[256];
 static void header(uint8_t *p,uint64_t sequence) {
     nl_put64(p+16,sequence);nl_put64(p+24,77);nl_put64(p+32,9);nl_put64(p+40,1);
@@ -70,7 +73,7 @@ static int pin_object(void *ctx,const uint8_t *p,bool hold) {
     if(hold) pins++;else releases++;return 0;
 }
 static int metadata_agreement(void *ctx,const uint8_t *p) {
-    (void)ctx;return nl_get64(p+24)==77 && nl_get64(p+40)==1 ? 0 : -FS_EUCLEAN;
+    (void)ctx;return nl_get64(p+24)==77 && (nl_get64(p+40)==1 || nl_get64(p+40)==2) ? 0 : -FS_EUCLEAN;
 }
 static void bind(void) {
     OK(nl_fat_bind(&adapter,&volume,files,&hooks,&io));
@@ -109,7 +112,7 @@ static void ownership(void) {
     char bytes[32]={0};size_t done=0;OK(fat_read(&volume,&data,0,bytes,sizeof(bytes),&done));
     assert(done==17 && !memcmp(bytes,expected_data,17));
     OK(fat_lookup(&volume,original_first,long_name,&data));
-    assert(data.lfn_count==20 && data.size==6 && (data.attr&7)==7);
+    assert(data.lfn_count==(strlen(long_name)+12)/13 && data.size==6 && (data.attr&7)==7);
     char short_name[40];strcpy(short_name,data.alias);struct fat_entry alias;OK(fat_lookup(&volume,original_first,short_name,&alias));
     assert(alias.first==data.first && alias.index==data.index);
     if(expect_extra) { OK(fat_lookup(&volume,original_first,"New after trial.txt",&data));assert(data.size==14); }
@@ -125,7 +128,28 @@ static void seed(const char *image) {
     }
     source=mkdir_at(old_parent.first,source_name);original_first=source.first;
     put(source.first,"User bytes.bin","current user data",17);
-    memset(long_name,'L',250);memcpy(long_name+250,".data",6);
+    if(populated_profile) {
+        struct fat_entry documents=mkdir_at(source.first,"Documents"),desktop=mkdir_at(documents.first,"Desktop");
+        put(desktop.first,"Personal note.txt","personal desktop",16);
+        struct fat_entry saves=mkdir_at(documents.first,"Saves");put(saves.first,"game.sav","latest game save",16);
+        struct fat_entry start=mkdir_at(source.first,"Start Menu"),programs=mkdir_at(start.first,"Programs");
+        const char *local="C:\\Games\\Fixture\\GAME.EXE\nC:\\Games\\Fixture\n";
+        const char *external="E:\\Games\\External\\GAME.EXE\nE:\\Games\\External\n";
+        put(programs.first,"Fixture game.lnk",local,strlen(local));
+        put(programs.first,"External game.lnk",external,strlen(external));
+        struct fat_entry app=mkdir_at(source.first,"Application Data"),telegram=mkdir_at(app.first,"Telegram");
+        put(telegram.first,"settings.bin","opaque telegram",15);
+        struct fat_entry settings=mkdir_at(source.first,"Settings"),dos=mkdir_at(settings.first,"DOS");
+        put(settings.first,"preferences.cfg","theme=classic\n",14);
+        put(dos.first,"export.sav","dos export data",15);
+        struct fat_entry games=mkdir_at(volume.root,"Games"),game=mkdir_at(games.first,"Fixture");
+        put(game.first,"GAME.EXE","redistributable fixture only",27);
+        put(game.first,"save.dat","C game data",11);
+        /* E: is a separate real FAT fixture supplied by the Python runner;
+         * the opaque external link is retained, never copied across volumes. */
+    }
+    size_t long_prefix=populated_profile?180:250;
+    memset(long_name,'L',long_prefix);memcpy(long_name+long_prefix,".data",6);
     struct fat_entry long_file=put(source.first,long_name,"secret",6);
     OK(fat_set_metadata(&volume,&long_file,FAT_ATTR_RO|FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM,0));
     put(target.first,"Allocated profile already here","occupied",8);
@@ -159,7 +183,7 @@ static void seed(const char *image) {
     header(intent,1);nl_put64(intent+80,123);nl_put64(intent+88,456);nl_put64(intent+112,789);intent[448]=42;
     snprintf((char *)intent+128,160,"/Windows/Profiles/%s",source_name);snprintf((char *)intent+288,160,"/CiukiOS/Users/%s",target_name);
     OK(fat_layout_relocation(&volume,&source,target.first,target_name,intent));OK(nl_seal(NL_INTENT,intent,sizeof(intent)));
-    assert(fs_rd32(intent+76)>=5); /* source AND destination LFN sets cross sectors */
+    if(!populated_profile) assert(fs_rd32(intent+76)>=5); /* both LFN sets cross sectors */
     OK(fat_layout_validate(&volume,intent));OK(fat_commit(&volume));
     uint8_t fat_sector[512];OK(fake_raw_read(&media,volume.start+volume.reserved+original_first/128,fat_sector));
     retained_next=fs_rd32(fat_sector+(original_first%128)*4)&0x0fffffff;
@@ -438,8 +462,17 @@ static void growth_test(void) {
     }
     free(inverse);free(growth);printf("H02 L2 inverse capacity: all %u cuts, empty allocation detached/released through every mirror before receipt\n",inverse_events);
 }
+#include "native_migration_test.inc"
 int main(int argc,char **argv) {
-    setvbuf(stdout,0,_IONBF,0);assert(argc==2);seed(argv[1]);cut_matrix();repeated_resume();inverse_cuts();inverse_resume_cuts();publication_cuts();record_tears();rejection_tests();empty_file_test();partition_test();deferred_admission_test();disabled_cache_test();growth_test();
+    setvbuf(stdout,0,_IONBF,0);assert(argc==2 || argc==3);
+    if(argc==3) {
+        static const char *const old_names[]={"u000001f4","u000001f5","u000003e8","500","501","1000"};
+        static const char *const names[]={"CiukiAdministrator","Guest","CiukiUser"};
+        unsigned i=(unsigned)atoi(argv[2]); assert(i<6); populated_profile=true;
+        source_name=old_names[i]; target_name=names[i%3]; seed(argv[1]); coordinator_matrix();
+    } else {
+        seed(argv[1]);cut_matrix();repeated_resume();inverse_cuts();inverse_resume_cuts();publication_cuts();record_tears();rejection_tests();empty_file_test();partition_test();deferred_admission_test();disabled_cache_test();growth_test();
+    }
     reset();struct vfs space;vfs_init(&space);assert(vfs_attach(&space,2,&volume)==-FS_EUCLEAN);vfs_destroy(&space);
     cache_destroy(&cache);fake_power_loss(&media);fake_reset(&media);fake_close(&media);
     printf("H02 L2 footprint: journal=%zu adapter=%zu replay scratch=131072 bytes + bounded stack; no persistent per-volume allocation\n",sizeof(journal),sizeof(adapter));

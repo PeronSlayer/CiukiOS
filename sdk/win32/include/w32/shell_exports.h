@@ -5,7 +5,7 @@
 #define W32_SHELL_EXPORTS(X) \
  X(SHGetSpecialFolderPathA) X(SHGetSpecialFolderPathW) \
  X(SHGetSpecialFolderLocation) X(SHGetPathFromIDListA) X(SHGetPathFromIDListW) \
- X(SHGetFolderPathA) X(SHGetFolderPathW) X(SHFileOperationA) \
+ X(SHGetFolderPathA) X(SHGetFolderPathW) X(SHGetKnownFolderPath) X(SHFileOperationA) \
  X(ShellExecuteA) X(ShellExecuteW) X(ShellExecuteExA) X(ShellExecuteExW) \
  X(FindExecutableA) X(SHAppBarMessage) X(Shell_NotifyIconA) X(Shell_NotifyIconW) \
  X(SHChangeNotify) X(DllGetClassObject) X(SHGetMalloc) X(SHGetFileInfoA) \

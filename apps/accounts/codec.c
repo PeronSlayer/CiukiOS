@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "accounts.h"
+#include "../../src/shared/native_locations.h"
 #include <ciuki/sha256.h>
 #include <errno.h>
 #include <string.h>
@@ -53,6 +54,7 @@ int acct_picture_syntax(const char *s)
 }
 int acct_profile_root_valid(const char root[64])
 {
+    if(nl_location_native_root(root)) return 1;
     static const char prefix[] = "/Windows/Profiles/u";
     const size_t start = sizeof(prefix) - 1;
     if (memcmp(root, prefix, start)) return 0;

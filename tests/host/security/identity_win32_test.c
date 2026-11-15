@@ -157,21 +157,38 @@ DWORD W32API GetEnvironmentVariableA(const char *name, char *out, DWORD cap)
 }
 static const char *hkcu_local_appdata; /* HKCU Shell Folders "Local AppData", or NULL */
 static const char *hkcu_internet_name, *hkcu_internet_path;
+static const char *hklm_common;
+static LONG registry_query_error;
+static int registry_embedded_nul;
 LONG W32API RegOpenKeyExA(DWORD key, const char *path, DWORD o, DWORD a, DWORD *out)
-{ (void)o; (void)a; CHECK(key == 0x80000001u && strstr(path, "Shell Folders")); *out = 7; return 0; }
+{ (void)o; (void)a; CHECK((key == 0x80000001u || key==0x80000002u) && strstr(path, "Shell Folders")); *out = key==0x80000002u?8:7; return 0; }
 LONG W32API RegQueryValueExA(DWORD key, const char *name, void *r, DWORD *type, void *data, DWORD *n)
 {
-    (void)r; CHECK(key == 7);
-    const char *value = !strcmp(name, "Local AppData") ? hkcu_local_appdata :
+    (void)r; CHECK(key == 7 || key==8);
+    if(registry_query_error)return registry_query_error;
+    const char *value = key==8?hklm_common:!strcmp(name, "Local AppData") ? hkcu_local_appdata :
         hkcu_internet_name && !strcmp(name, hkcu_internet_name) ? hkcu_internet_path : NULL;
     if (!value) return 2;
-    size_t len = strlen(value) + 1; if (*n < len) return 234;
-    memcpy(data, value, len); *n = (DWORD)len; *type = 1; return 0;
+    size_t len = strlen(value) + 1; if (*n < len+(registry_embedded_nul?2:0)) return 234;
+    memcpy(data, value, len);
+    if(registry_embedded_nul){((char *)data)[len++]='x';((char *)data)[len++]=0;}
+    *n = (DWORD)len; *type = 1; return 0;
 }
-LONG W32API RegCloseKey(DWORD key) { CHECK(key == 7); return 0; }
+LONG W32API RegCloseKey(DWORD key) { CHECK(key == 7 || key==8); return 0; }
 HANDLE W32API GetProcessHeap(void) { return (HANDLE)1; }
 void *W32API HeapAlloc(HANDLE h, DWORD f, DWORD n) { (void)h; (void)f; return calloc(1, n); }
 BOOL W32API HeapFree(HANDLE h, DWORD f, void *p) { (void)h; (void)f; free(p); return 1; }
+static int missing_task_allocator;
+static void *W32API task_allocate(DWORD n) { return malloc(n); }
+static void W32API task_free(void *p) { free(p); }
+HANDLE W32API GetModuleHandleA(const char *name) { CHECK(!strcmp(name,"ole32.dll")); return (HANDLE)1; }
+HANDLE W32API LoadLibraryA(const char *name) { CHECK(!strcmp(name,"ole32.dll")); return (HANDLE)1; }
+void *W32API GetProcAddress(HANDLE module,const char *name)
+{
+    CHECK(module==(HANDLE)1);
+    if(missing_task_allocator)return NULL;
+    return !strcmp(name,"CoTaskMemAlloc")?(void *)task_allocate:!strcmp(name,"CoTaskMemFree")?(void *)task_free:NULL;
+}
 static int admin_member, membership_calls;
 BOOL W32API CheckTokenMembership(HANDLE token, const void *sid, BOOL *member)
 {
@@ -239,6 +256,13 @@ int main(void)
                          "TMP=C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp"));
     startup("USERPROFILE=/CiukiOS/Users/CiukiUser\0\0",0,block);
     CHECK(!strcmp(block,"USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser|TMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp|TEMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp"));
+    startup("USERPROFILE=/CiukiOS/Users/CiukiUser\0HOME=/CiukiOS/Users/CiukiUser/Documents\0"
+            "APPDATA=/CiukiOS/Users/CiukiUser/AppData/Roaming\0LOCALAPPDATA=/CiukiOS/Users/CiukiUser/AppData/Local\0"
+            "ALLUSERSPROFILE=/CiukiOS/Shared\0HOMEPATH=/CiukiOS/Users/CiukiUser\0\0",0,block);
+    CHECK(strstr(block,"HOME=C:\\CiukiOS\\Users\\CiukiUser\\Documents"));
+    CHECK(strstr(block,"APPDATA=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Roaming"));
+    CHECK(strstr(block,"ALLUSERSPROFILE=C:\\CiukiOS\\Shared"));
+    CHECK(strstr(block,"HOMEPATH=\\CiukiOS\\Users\\CiukiUser"));
     puts("H11 Win32 startup environment: profile-less defaults, DOS-spelled profile USERPROFILE/TEMP/TMP, derived private Temp, inherited values PASS");
 
     /* Console backing for a Standard user with the shared TEMP denied. */
@@ -299,6 +323,46 @@ int main(void)
     CHECK(SHGetSpecialFolderPathA(0,path,26,0) && !strcmp(path,"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Roaming"));
     CHECK(SHGetSpecialFolderPathA(0,path,28,0) && !strcmp(path,"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local"));
     CHECK(SHGetSpecialFolderPathA(0,path,32,0) && !strcmp(path,"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temporary Internet Files"));
+    CHECK(SHGetSpecialFolderPathA(0,path,25,0) && !strcmp(path,"C:\\CiukiOS\\Shared\\Desktop"));
+    CHECK(SHGetSpecialFolderPathA(0,path,23,0) && !strcmp(path,"C:\\CiukiOS\\Shared\\Start Menu\\Programs"));
+    CHECK(SHGetSpecialFolderPathA(0,path,35,0) && !strcmp(path,"C:\\CiukiOS\\Shared\\AppData"));
+    hklm_common="E:\\Shared redirects";
+    CHECK(SHGetSpecialFolderPathA(0,path,25,0) && !strcmp(path,hklm_common));
+    CHECK(!SHGetFolderPathA(0,25|0x4000,0,1,path) && !strcmp(path,"C:\\CiukiOS\\Shared\\Desktop"));
+    hklm_common="C:\\WINDOWS\\Desktop";
+    CHECK(SHGetSpecialFolderPathA(0,path,25,0) && !strcmp(path,"C:\\CiukiOS\\Shared\\Desktop"));
+    hklm_common="invalid";CHECK(!SHGetSpecialFolderPathA(0,path,25,0) && last_error==13);hklm_common=NULL;
+    hkcu_local_appdata="E:\\Redirected\\Local";
+    registry_query_error=5;
+    CHECK(SHGetFolderPathA(0,28|0x4000,0,0,path)==(HRESULT)0x80070005u && !path[0]);
+    CHECK(!SHGetFolderPathA(0,28|0x4000,0,1,path));
+    registry_query_error=234;
+    CHECK(SHGetFolderPathA(0,28|0x4000,0,0,path)==(HRESULT)0x800700eau && !path[0]);
+    registry_query_error=0;registry_embedded_nul=1;
+    CHECK(SHGetFolderPathA(0,28|0x4000,0,0,path)==(HRESULT)0x8007000du && !path[0]);
+    registry_embedded_nul=0;
+    CHECK(SHGetFolderPathA(0,28,0,0,path)==1 && !path[0]);
+    CHECK(!SHGetFolderPathA(0,28|0x4000,0,0,path) && !strcmp(path,hkcu_local_appdata));
+    CHECK(!SHGetFolderPathA(0,28|0x4000,0,1,path) && !strcmp(path,"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local"));
+    hkcu_local_appdata=NULL;
+    CHECK(SHGetFolderPathA(0,0,0,0,path)==(HRESULT)0x80070057u && !path[0]);
+    CHECK(SHGetFolderPathA(0,5,(HANDLE)42,0,path)==(HRESULT)0x80004001u && !path[0]);
+    CHECK(SHGetFolderPathA(0,5,0,2,path)==(HRESULT)0x80070057u && !path[0]);
+    admin_member=0;
+    CHECK(SHGetFolderPathA(0,16,(HANDLE)(uintptr_t)~(uintptr_t)0,0,path)==(HRESULT)0x80070005u && !path[0]);
+    admin_member=1;
+    CHECK(!SHGetFolderPathA(0,16|0x4000,(HANDLE)(uintptr_t)~(uintptr_t)0,0,path) &&
+          !strcmp(path,"C:\\CiukiOS\\System\\Profiles\\Default\\Desktop"));
+    admin_member=0;
+    CHECK(!SHGetSpecialFolderPathW(0,NULL,5,0));
+    static const SHELL_GUID documents={0xfdd39ad0,0x238f,0x46af,{0xad,0xb4,0x6c,0x85,0x48,0x03,0x69,0xc7}};
+    WCHAR *known=(WCHAR *)(uintptr_t)1;
+    CHECK(SHGetKnownFolderPath(&documents,0,0,&known)==(HRESULT)0x80070002u && !known);
+    CHECK(!SHGetKnownFolderPath(&documents,0x4000,0,&known) && known && known[0]=='C');free(known);
+    missing_task_allocator=1;CHECK(SHGetKnownFolderPath(&documents,0x4000,0,&known)==(HRESULT)0x80004001u && !known);missing_task_allocator=0;
+    SHELL_GUID unknown=documents;unknown.a++;
+    CHECK(SHGetKnownFolderPath(&unknown,0,0,&known)==(HRESULT)0x80070057u && !known);
+    CHECK(SHGetKnownFolderPath(&documents,1,0,&known)==(HRESULT)0x80004001u && !known);
     /* Without a profile: the Windows 98 single-user layout; no CSIDL_PROFILE. */
     environment_profile[0] = 0;
     CHECK(SHGetSpecialFolderPathA(0, path, 28, 0) && !strcmp(path, "C:\\WINDOWS\\Application Data"));
@@ -312,7 +376,7 @@ int main(void)
     snprintf(environment_profile, sizeof(environment_profile), "C:\\Windows\\Profiles\\..\\..\\Program Files");
     CHECK(!SHGetSpecialFolderPathA(0, path, 40, 0));
     admin_member = 1; CHECK(IsUserAnAdmin());
-    admin_member = 0; CHECK(!IsUserAnAdmin() && membership_calls == 2);
+    admin_member = 0; CHECK(!IsUserAnAdmin() && membership_calls == 4);
     puts("H11 shell folders: CSIDL_PROFILE/LOCAL_APPDATA and the XP per-user Programs/Desktop/StartUp/Start Menu from the profile, HKCU value wins, CSIDL_COMMON_* machine, no-profile layout, IsUserAnAdmin membership PASS");
     printf("H11 Win32 facades: checks=%u PASS\n", checks);
     fflush(stdout);

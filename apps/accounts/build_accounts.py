@@ -46,6 +46,7 @@ def inputs():
               ROOT / 'apps/desktop/users.h', ROOT / 'src/kernel/lib/sha256.c', ROOT / 'src/kernel/include/ciuki/abi.h',
               ROOT / 'src/kernel/include/ciuki/sha256.h', SDK / 'manifest.json']
     paths += [ROOT / s for s in SHARED_SOURCES[3:]]  # fx-bc-st2
+    paths += [ROOT / 'src/shared/native_locations.h', ROOT / 'src/shared/native_machine_locations.inc']
     paths += [ROOT / p for p in ('apps/sysrecovery/recovery_set.h', 'apps/sysrecovery/recovery_files.h', 'apps/files/backup.h',
                                  'apps/files/backup_qic.inc', 'apps/files/qic_codec.h', 'apps/files/model.h', 'apps/desktop/profile.h')]
     return {str(p.relative_to(ROOT)): digest(p) for p in sorted(set(paths))}

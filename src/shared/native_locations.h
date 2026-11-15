@@ -5,6 +5,17 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+/* No activation or identity inference here: these are paths for consumers
+ * already given their committed session layout by the common resolver. */
+static inline const char *nl_name_machine_path(uint32_t id,bool native)
+{
+    static const struct { uint32_t id; const char *native,*legacy; } paths[]={
+#include "native_machine_locations.inc"
+    };
+    for(size_t i=0;i<sizeof(paths)/sizeof(*paths);i++)
+        if(paths[i].id==id) return native?paths[i].native:paths[i].legacy;
+    return NULL;
+}
 /* Location suffixes keyed by the immutable folder IDs. This header carries
  * no credentials, OWNER keys or publication authority. All clients still
  * authorize the resulting object through the common filesystem boundary. */

@@ -97,17 +97,25 @@ static int environment_key(const char *entry, const char *key) {
 }
 /* Native absolute value of a profile key: "/x/y" becomes "C:\x\y". */
 static int environment_native(const char *entry) {
-    static const char *const keys[] = {"USERPROFILE", "TEMP", "TMP"};
-    for (unsigned k = 0; k < 3; k++)
-        if (environment_key(entry, keys[k]))
+    static const char *const keys[] = {"USERPROFILE", "TEMP", "TMP", "TMPDIR", "HOME", "APPDATA", "LOCALAPPDATA", "ALLUSERSPROFILE"};
+    if(environment_key(entry,"HOMEPATH") && entry[9]=='/') return -9;
+    for (unsigned k = 0; k < sizeof(keys)/sizeof(*keys); k++)
+        if (environment_key(entry, keys[k])) {
+            if(k>=3) {
+                static const char base[]="/CiukiOS/";const char *value=entry+w32_strlen(keys[k])+1;
+                unsigned j=0;while(base[j] && value[j]==base[j])j++;
+                if(base[j])return 0;
+            }
             return entry[w32_strlen(keys[k]) + 1] == '/' ? (int)w32_strlen(keys[k]) + 1 : 0;
+        }
     return 0;
 }
 static ULONG environment_emit(WCHAR *out, const char *entry) {
     int at = environment_native(entry);
+    int drive=at>0; if(at<0) at=-at;
     ULONG n = 0;
     for (const char *c = entry; *c; c++) {
-        if (at && c == entry + at) {
+        if (drive && c == entry + at) {
             if (out) { out[n] = 'C'; out[n + 1] = ':'; }
             n += 2;
         }

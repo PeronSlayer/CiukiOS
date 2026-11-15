@@ -37,6 +37,8 @@ static inline const char *profile_root_path(void)
 }
 static inline bool profile_native(const char *root)
 { return root && !strncmp(root,"/CiukiOS/Users/",15); }
+static inline const char *profile_common_folder(uint32_t id)
+{ return nl_name_machine_path(id,profile_native(profile_root_path())); }
 static inline const char *profile_temp(void)
 {
     const char *root=profile_root_path(),*s=getenv("TMPDIR");

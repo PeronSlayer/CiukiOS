@@ -7,6 +7,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+static unsigned verifications;
+static bool signature_ok;
+int update_verify_signature(const uint8_t *p,size_t n,const uint8_t *s,size_t bytes)
+{ assert(p && n && s && bytes); verifications++; return signature_ok?0:-EACCES; }
 int main(int argc,char **argv)
 {
     assert(argc==2); setvbuf(stdout,0,_IONBF,0);
@@ -21,6 +25,16 @@ int main(int argc,char **argv)
     assert(!nl_migration_match(&r,&r));
     struct nl_migration_request changed=r; changed.owners++;
     assert(nl_migration_match(&r,&changed)==-ESTALE);
+    changed=r; changed.version[0]^=1; assert(nl_migration_match(&r,&changed)==-ESTALE);
+    changed=r; changed.base_image[0]^=1; assert(nl_migration_match(&r,&changed)==-ESTALE);
+    uint8_t signature=1;
+    assert(nl_migration_authenticate(p,n,&signature,1,&r,&sentinel)==-EACCES && verifications==1);
+    struct nl_migration_request empty={0}; assert(!memcmp(&sentinel,&empty,sizeof(empty)));
+    signature_ok=true;
+    assert(!nl_migration_authenticate(p,n,&signature,1,&r,&changed) && verifications==2);
+    assert(!memcmp(&r,&changed,sizeof(r)));
+    changed=r; changed.plan[0]^=1;
+    assert(nl_migration_authenticate(p,n,&signature,1,&changed,&sentinel)==-ESTALE);
     for(size_t i=0;i<n;i++) {
         struct nl_migration_request before=sentinel;
         assert(nl_migration_parse(p,i,&sentinel)); assert(!memcmp(&sentinel,&before,sizeof(before)));

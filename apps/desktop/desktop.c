@@ -3347,14 +3347,16 @@ static void links_directory(struct links_scan *s, const char *path, unsigned des
 static int links_list(struct links_scan *s)
 {
     s->count=0;
-    if (s->programs[0] && strcmp(s->programs,links_roots[0])) {
+    const char *common=profile_common_folder(36);
+    if (s->programs[0] && strcmp(s->programs,common)) {
         /* sec-user-05: the user's Programs leave the All Users Start Menu at
          * least a quarter of the snapshot (Quake III, installed games). */
         s->budget=128; links_directory(s,s->programs,0,s->cap/4,3);
     }
     for (unsigned r=0;r<sizeof(links_roots)/sizeof(*links_roots);r++) {
         s->budget=links_budget[r];
-        links_directory(s,links_roots[r],links_on_desktop[r],r ? s->cap : s->cap/2,links_depth[r]);
+        const char *root=r==0?common:r==1 && profile_native(profile_root_path())?profile_common_folder(34):links_roots[r];
+        links_directory(s,root,links_on_desktop[r],r ? s->cap : s->cap/2,links_depth[r]);
     }
     /* Stable labels independent of FAT enumeration order. */
     struct desk_link_entry *temp=s->count>1 ? malloc(sizeof(*temp)) : NULL;

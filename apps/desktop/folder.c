@@ -7,6 +7,7 @@
 #include "folder.h"
 #include "../files/transfer_ui.h"
 #include "desktop_union.h"
+#include "profile.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -267,8 +268,9 @@ static int folder_init(struct desktop *d, const struct fm_vfs *fs,int deferred)
 {
     struct desk_folder *f = calloc(1, sizeof(*f)); if (!f) return -ENOMEM;
     /* sec-user-05: a profile desktop merges the folder every user sees. */
-    if (strcmp(folder_path(d),DESK_FOLDER)) {
-        f->merged=desk_union_create(fs,folder_path(d),DESK_FOLDER);
+    const char *common=profile_common_folder(34);
+    if (strcmp(folder_path(d),common)) {
+        f->merged=desk_union_create(fs,folder_path(d),common);
         if (!f->merged) { free(f); return -ENOMEM; }
         fs=&f->merged->vfs;
     }

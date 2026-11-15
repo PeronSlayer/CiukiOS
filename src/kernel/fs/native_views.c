@@ -4,6 +4,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/security.h>
 #include "native_views.h"
+#include "native_layout_names.h"
 
 static const struct nl_table *aliases(const struct nl_views *v)
 { return &v->generation->bundle.tables[NL_ALIASES-NL_ALIASES]; }
@@ -18,7 +19,7 @@ static bool prefix(const char *path,const char *base)
 static int allocation(const struct nl_generation *g,uint32_t uid,uint64_t key,uint64_t generation,
                        struct nl_allocation *out)
 {
-    int e=nl_allocation_find(&g->bundle,uid,out); if(e) return e;
+    int e=nl_allocation_find(&g->bundle,uid,out); if(e) return e==-ENOENT?-EACCES:e;
     if(out->state!=1 || memcmp(out->sid,g->sid,sizeof(g->sid)) ||
        out->account_generation!=g->account_generation || !out->owner_generation || out->owner_generation>g->owner_generation ||
        (key && out->owner_key!=key) || (generation && out->owner_generation!=generation)) return -EACCES;
@@ -29,6 +30,11 @@ static int target(const struct nl_views *v,const uint8_t *p,uint32_t uid,char ou
     if(nl_u32(p+428)&1u) return -EACCES;
     const char *s=(const char *)p+224;
     if(nl_u32(p+424)==3) {
+        if(!uid) {
+            if(nl_u32(p+388)!=18 || !nl_text_equal(s+10,nl_name_profile_suffix(18,true))) return -EACCES;
+            const char *temporary=nl_name_machine_path(68,true);
+            memcpy(out,temporary,strlen(temporary)+1); return 0;
+        }
         struct nl_allocation a; int e=allocation(v->generation,uid,0,0,&a); if(e) return e;
         size_t n=strlen(a.root),m=strlen(s+10);
         if(n+m>=160) return -ENAMETOOLONG;
@@ -88,6 +94,9 @@ int nl_views_prepare(struct nl_views *out,const struct nl_generation *g,const st
                 found=true; e=acyclic(&v,i,nl_u32(row+64),stack,0); if(e) return e;
             }
             if(!found) return -EACCES;
+            if(nl_u32(p+388)==18 && nl_text_equal((const char *)p+234,nl_name_profile_suffix(18,true))) {
+                e=acyclic(&v,i,0,stack,0); if(e) return e;
+            }
         } else { e=acyclic(&v,i,0,stack,0); if(e) return e; }
     }
     const struct nl_table *policy=&g->bundle.tables[NL_POLICIES-NL_ALIASES];
@@ -119,16 +128,25 @@ static int walk(const struct nl_views *v,const struct security_subject *s,const 
     struct nl_view_cursor *c=&r->cursor;
     memset(r,0,sizeof(*r));
     if(*path!='/' && *path!='\\' && cwd) {
-        if(cwd->generation!=v->generation->bundle.header.identity.generation || cwd->depth>NL_VIEW_DEPTH ||
+        const struct ciuki_credential *cred=security_subject_credential(s);
+        if(!cred || cwd->subject!=s || cwd->uid!=cred->uid || cwd->session!=cred->session_id ||
+           cwd->generation!=v->generation->bundle.header.identity.generation || cwd->depth>NL_VIEW_DEPTH ||
            cwd->ends[cwd->depth]>=sizeof(cwd->logical) || !nl_padded(cwd->logical,sizeof(cwd->logical))) return -ESTALE;
         for(unsigned i=0;i<=cwd->depth;i++)
             if(!cwd->nodes[i] || cwd->ends[i]>=sizeof(cwd->logical) ||
                (i && cwd->ends[i]<=cwd->ends[i-1])) return -ESTALE;
         if(strlen(cwd->logical)!=cwd->ends[cwd->depth]) return -ESTALE;
         *c=*cwd;
+        for(uint32_t i=0;i<aliases(v)->count;i++) {
+            struct nl_record r;int e=nl_table_record(aliases(v),i,&r);if(e) return e;
+            if(prefix(c->logical,(const char *)r.data+64) && (e=v->ops.source(v->ops.ctx,&r,s))) return e;
+        }
     } else {
         int e=v->ops.root(v->ops.ctx,&c->nodes[0]); if(e) return e;
         c->generation=v->generation->bundle.header.identity.generation;
+        const struct ciuki_credential *cred=security_subject_credential(s);
+        if(!cred) return -EACCES;
+        c->subject=s;c->uid=cred->uid;c->session=cred->session_id;
         c->logical[0]='/'; c->ends[0]=1;
     }
     const char *p=path;
@@ -203,6 +221,61 @@ int nl_view_walk(const struct nl_views *v,const struct security_subject *s,const
     unsigned expansions=0; int e=walk(v,s,cwd,path,missing,r,&expansions);
     if(!e) *out=*r;
     fs_free(r); return e;
+}
+int nl_view_next(const struct nl_views *v,const struct security_subject *s,const struct nl_view_cursor *directory,
+                  struct nl_view_iterator *position,struct nl_view_result *out)
+{
+    if(!v || !v->ready || !s || !directory || !position || !out) return -EINVAL;
+    if(!v->ops.next) return -EOPNOTSUPP;
+    uint64_t generation=v->generation->bundle.header.identity.generation;
+    if(directory->generation!=generation || (position->generation && position->generation!=generation)) return -ESTALE;
+    /* Walk '.' to validate both the held cursor and its current subject. */
+    struct nl_view_result *held=fs_alloc(sizeof(*held)); if(!held) return -ENOMEM;
+    int e=nl_view_walk(v,s,directory,"./",false,held);
+    if(e) { fs_free(held); return e; }
+    void *node=held->node; fs_free(held);
+    char *name=fs_alloc(FS_NAME_BYTES); if(!name) return -ENOMEM;
+    position->generation=generation;
+    for(unsigned budget=0;budget<64;budget++) {
+        struct nl_view_iterator before=*position;
+        if(!position->physical_done) {
+            memset(name,0,FS_NAME_BYTES); uint32_t physical=position->physical;
+            e=v->ops.next(v->ops.ctx,node,&position->physical,name);
+            if(e==-ENOENT) { position->physical_done=true; continue; }
+            if(e) goto retry_row;
+            if(position->physical<=physical || !name[0] || !nl_padded(name,FS_NAME_BYTES) ||
+               path_equal(name,".") || path_equal(name,"..")) { e=-EIO; goto retry_row; }
+            uint16_t units[256]; unsigned count;
+            if(path_validate_name(name,units,&count)) { e=-EIO; goto retry_row; }
+            char logical[FS_PATH_BYTES]; size_t n=strlen(directory->logical),m=strlen(name);
+            if(m+1>=sizeof(logical)-n) { e=-ENAMETOOLONG; goto retry_row; }
+            memcpy(logical,directory->logical,n+1);
+            if(n>1) logical[n++]='/'; memcpy(logical+n,name,m+1);
+            struct nl_record alias; e=match(v,logical,&alias); if(e<0) goto retry_row;
+            if(e) { e=0; continue; } /* merged once by the alias phase */
+        } else {
+            const struct nl_table *t=aliases(v);
+            if(position->alias>=t->count) { e=-ENOENT; break; }
+            struct nl_record r; e=nl_table_record(t,position->alias++,&r); if(e) goto retry_row;
+            const char *source=(const char *)r.data+64,*leaf=source;
+            for(const char *p=source;*p;p++) if(*p=='/') leaf=p+1;
+            size_t parent=(size_t)(leaf-source); if(parent>1) parent--;
+            char path[160]={0}; memcpy(path,source,parent);
+            if(!path_equal(path,directory->logical)) continue;
+            size_t n=strlen(leaf); if(n>=FS_NAME_BYTES) { e=-ENAMETOOLONG; goto retry_row; }
+            memcpy(name,leaf,n+1);
+        }
+        e=nl_view_walk(v,s,directory,name,false,out);
+        if(!e) { fs_free(name); return 0; }
+        if(e==-ENOENT && position->physical_done) e=-EIO; /* dangling CALI is not end-of-directory */
+        if(e==-EACCES) continue;
+retry_row:
+        /* A failed lookup has not consumed the candidate. Retrying must
+         * encounter the same damaged/missing alias instead of skipping it. */
+        *position=before;
+        break;
+    }
+    fs_free(name); return e==0 || e==-EACCES?-EAGAIN:e;
 }
 int nl_view_exception(const struct nl_views *v,const char *path,uint64_t key,uint64_t generation,
                       const uint8_t proof[32],struct policy_label *label)

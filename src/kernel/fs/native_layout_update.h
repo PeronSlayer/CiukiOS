@@ -24,4 +24,8 @@ int nl_migration_parse(const char *,size_t,struct nl_migration_request *);
 /* Compare with independent measured/confirmed bridge state, never a package's
  * own copies. Both state objects must have passed signature and plan checks. */
 int nl_migration_match(const struct nl_migration_request *,const struct nl_migration_request *measured);
+/* Verify ORIGINAL manifest bytes with the ordinary pinned update key, then
+ * parse and bind to independent measured state. Output is atomic on error. */
+int nl_migration_authenticate(const char *,size_t,const uint8_t *,size_t,
+                              const struct nl_migration_request *,struct nl_migration_request *);
 #endif

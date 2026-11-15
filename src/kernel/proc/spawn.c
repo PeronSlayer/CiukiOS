@@ -392,7 +392,8 @@ static void credential_text(char *out, const char *key, const char *root, const 
 static int credential_environment(struct proc_strings **strings, struct credential_copy *c,
                                    const struct ciuki_security_profile *profile, struct process *child, bool remote)
 {
-    static const char *const keys[] = {"USER", "LOGNAME", "HOME", "USERPROFILE", "CIUKI_PROFILE", "TEMP", "TMP", "TMPDIR", "PATH", "LC_ALL", "TZ", "CIUKI_PROFILE_SETTINGS"};
+    static const char *const keys[] = {"USER", "LOGNAME", "HOME", "USERPROFILE", "CIUKI_PROFILE", "TEMP", "TMP", "TMPDIR", "PATH", "LC_ALL", "TZ", "CIUKI_PROFILE_SETTINGS",
+        "APPDATA", "LOCALAPPDATA", "ALLUSERSPROFILE", "HOMEDRIVE", "HOMEPATH", "windir", "SystemRoot", "winbootdir", "COMSPEC"};
     char timezone[CIUKI_TIME_RULE_MAX]={0};
     int tzerr=security_profile_timezone ? security_profile_timezone(child->subject,profile,timezone,sizeof(timezone)) : -ENOENT;
     if (tzerr && tzerr!=-ENOENT && !remote) return tzerr;
@@ -404,6 +405,7 @@ static int credential_environment(struct proc_strings **strings, struct credenti
     if (tzr_parse ? !tzr_parse(timezone,&rule) : strncmp(timezone,"UTC0",5)!=0) return -EINVAL;
     bool seen[ARRAY_SIZE(keys)] = {0};
     bool native_profile=nl_name_native_root(profile->path);
+    unsigned key_count=native_profile?ARRAY_SIZE(keys):12;
     const char *temporary=nl_name_profile_suffix(18,native_profile);
     const char *search=native_profile?"/CiukiOS/System/Commands:/CiukiOS/System/Applications:/Programs":"/Programs:/System";
     struct proc_strings *old = *strings, *clean = proc_strings_new();
@@ -431,11 +433,11 @@ static int credential_environment(struct proc_strings **strings, struct credenti
         if (c->text[n - 1]) { err = -EINVAL; break; }
         if (env) {
             unsigned key = 0;
-            for (; key < ARRAY_SIZE(keys); key++) {
+            for (; key < key_count; key++) {
                 unsigned k = (unsigned)strlen(keys[key]);
                 if (!strncmp(c->text, keys[key], k) && c->text[k] == '=') break;
             }
-            if (key == ARRAY_SIZE(keys) && remote) {
+            if (key == key_count && remote) {
                 /* fx-ota ssh: the SSH service's session facts (TERM, SSH_*,
                  * CIUKI_SSH_*, CIUKI_PTY, COLUMNS, LINES); the fixed keys
                  * below are still checked against the profile, and no other
@@ -446,7 +448,7 @@ static int credential_environment(struct proc_strings **strings, struct credenti
                 err = proc_strings_add(clean, c->text, n, true);
                 continue;
             }
-            if (key == ARRAY_SIZE(keys) || seen[key]) { err = -EINVAL; break; }
+            if (key == key_count || seen[key]) { err = -EINVAL; break; }
             seen[key] = true;
             const char *value = c->text + strlen(keys[key]) + 1;
             if (key < 2) {
@@ -462,18 +464,28 @@ static int credential_environment(struct proc_strings **strings, struct credenti
                 else if (key==9) memcpy(expected,"C",2);
                 else if (key==10) memcpy(expected,timezone,tn+1);
                 else if (key==11) credential_text(expected,0,profile->path,"/Settings/desktop.cfg");
+                else if (key==12 || key==13) credential_text(expected,0,profile->path,nl_name_profile_suffix(key==12?16:17,true));
+                else if (key==14) credential_text(expected,0,nl_name_machine_path(33,true),"");
+                else if (key==15) credential_text(expected,0,"C:","");
+                else if (key>=17 && key<=19) credential_text(expected,0,"C:\\WINDOWS","");
+                else if (key==20) credential_text(expected,0,"C:\\WINDOWS\\COMMAND\\COMMAND.COM","");
                 else credential_text(expected, 0, profile->path, suffix);
                 if (strncmp(value, expected, strlen(expected) + 1)) err = -EINVAL;
             }
         }
         if (!err) err = proc_strings_add(clean, c->text, n, env);
     }
-    for (unsigned i = 2; i < ARRAY_SIZE(keys) && !err; i++) if (!seen[i]) {
+    for (unsigned i = 2; i < key_count && !err; i++) if (!seen[i]) {
         const char *suffix = i == 2 ? "/Documents" : i >= 5 && i <= 7 ? temporary : "";
         if (i == 8) credential_text(c->text, keys[i], search, "");
         else if (i==9) credential_text(c->text,keys[i],"C","");
         else if (i==10) credential_text(c->text,keys[i],timezone,"");
         else if (i==11) credential_text(c->text,keys[i],profile->path,"/Settings/desktop.cfg");
+        else if (i==12 || i==13) credential_text(c->text,keys[i],profile->path,nl_name_profile_suffix(i==12?16:17,true));
+        else if (i==14) credential_text(c->text,keys[i],nl_name_machine_path(33,true),"");
+        else if (i==15) credential_text(c->text,keys[i],"C:","");
+        else if (i>=17 && i<=19) credential_text(c->text,keys[i],"C:\\WINDOWS","");
+        else if (i==20) credential_text(c->text,keys[i],"C:\\WINDOWS\\COMMAND\\COMMAND.COM","");
         else credential_text(c->text, keys[i], profile->path, suffix);
         err = proc_strings_add(clean, c->text, (uint32_t)strlen(c->text) + 1, true);
     }
