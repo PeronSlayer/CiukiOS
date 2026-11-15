@@ -1122,3 +1122,27 @@ bytes. Its screen history decodes UTF-8 Latin-1 letters and renders an
 additional deterministic Inconsolata CFN range; it does not translate logs.
 Host evidence belongs in `build/codex/fx-doscp850-report.md`; runtime QEMU,
 image construction and integration remain the lead's responsibility.
+
+### fx-rfix-dos cross-review correction
+
+The [correction record](../validation/fx-rfix-dos.md) qualifies the pinned
+table above: replace the upstream `ucase_850[98h] = 99` typo with `98h` in
+both the guest and the binding oracle. U+0178 is absent from CP850; retaining
+ÿ preserves filename identity and restores idempotent uppercasing.
+
+A legacy CP437 alias that CP850 cannot represent receives a collision-checked
+session alias of the form `_~000123.EXT`: the six decimal digits encode the
+native directory entry index plus one. Candidate prefix characters vary on a
+collision with a real name or a directly representable session name. Different
+native indices retain different numeric tails, including after another file is
+deleted. The same component resolver serves classic and LFN input paths;
+enumeration, canonical short paths and SFT names share its presentation rule.
+Native aliases remain the addresses used for access filtering and wildcard
+mutation. No disk alias is rewritten and no persistent session alias cache is
+introduced. All scratch belongs to the serialized binding. Exhausted candidates
+or a provider without a usable FAT entry index return an explicit error.
+
+USER32 OEM conversions select KERNEL32's `GetOEMCP` once per conversion.
+Italian keyboard translation preserves the existing left-Alt BIOS number-row
+words; AltGr and Ctrl+Alt retain their separate layout rules. VGA console text
+cells convert Latin-1 history to CP437, using `?` when the ROM page has no glyph.

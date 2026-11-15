@@ -7,7 +7,8 @@
 #include <ciuki/task.h>
 #include <ciuki/fbdev.h>
 #define CIUKI_CPU_H
-#define P2V(p) ((void *)(uintptr_t)(p))
+static uint16_t text_cells[80*25];
+#define P2V(p) ((p)==0xB8000 ? (void *)text_cells : (void *)(uintptr_t)(p))
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"console:%d: %s\n",__LINE__,#c);exit(1); } } while (0)
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
@@ -53,6 +54,15 @@ static unsigned finish_frame(void)
 }
 int main(void)
 {
+    /* The screen history stores Latin-1, but a ROM VGA cell takes CP437. */
+    con_kind=CON_TEXT; cols=80; rows=25;
+    console_write("\xc3\xa8\xc3\xa0\xc3\xa9\xc3\xac\xc3\xb2\xc3\xb9\xc3\x89\xc3\x80",16);
+    CHECK(linelen==8 && (uint8_t)linebuf[0]==0xe8);
+    for (unsigned i=0;i<linelen;i++) draw_cell(i,0,linebuf[i]);
+    static const uint8_t expected[]={0x8a,0x85,0x82,0x8d,0x95,0x97,0x90,'?'};
+    for (unsigned i=0;i<sizeof(expected);i++) CHECK(text_cells[i]==(0x1f00|expected[i]));
+    memset(text_cells,0,sizeof(text_cells));
+    linelen=cur_col=cur_row=0; linebuf[0]=0;
     g_boot=(struct ciuki_boot_info){.fb_phys=1,.fb_pitch=640*4,.fb_width=640,.fb_height=480,.fb_bpp=32,
         .fb_red_pos=16,.fb_green_pos=8,.fb_blue_pos=0,.fb_red_size=8,.fb_green_size=8,.fb_blue_size=8};
     CHECK(console_init_lfb());claims=points=0;

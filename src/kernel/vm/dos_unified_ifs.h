@@ -102,6 +102,13 @@ struct dfv2_ifs {
     uint8_t io[4096];
     char oem_short[35]; /* transient uppercase Unicode 8.3 presentation */
     char oem_pattern[FS_NAME_BYTES]; /* original DOS mask during native enumeration */
+    /* Serialized session-alias resolution/collision walks, off kernel stack.
+     * No persistent alias cache: the native entry index is the numeric tail. */
+    struct {
+        char walk[FS_PATH_BYTES],component[FS_NAME_BYTES];
+        struct vfs_find find,collision_find;
+        struct fat_entry entry,collision;
+    } oem;
     /* Serialized direct-call scratch, kept off the bounded kernel stack.
      * Paths are transient resolver input/output, never a second name store. */
     struct {

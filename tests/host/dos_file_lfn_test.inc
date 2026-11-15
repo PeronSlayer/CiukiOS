@@ -339,6 +339,117 @@ static void lfn_copy_tests(struct dfv2_backend *b) {
     OK(vfs_delete(&native_table,"C:\\Copy Preallocated.txt"));
     puts("fx-lfn Amendment 5: PASS action 12 create/replace, preallocation/rewind, patterned ordinary writes/close");
 }
+static void cp850_dta_leaf(char out[13],const uint8_t raw[11]) {
+    unsigned n=0;
+    for (unsigned i=0;i<8 && raw[i]!=' ';i++) out[n++]=(char)raw[i];
+    if (raw[8]!=' ') {
+        out[n++]='.';
+        for (unsigned i=8;i<11 && raw[i]!=' ';i++) out[n++]=(char)raw[i];
+    }
+    out[n]=0;
+}
+static void cp850_legacy_alias_tests(struct dfv2_backend *b) {
+    struct dfv2_ifs *ifs=b->arg; unsigned country=ifs->ops.country; ifs->ops.country=39;
+    OK(vfs_mkdir(&native_table,"C:/OEMOLD",0));
+    lfn_native_file("C:/OEMOLD/α.TXT","ALPHA");
+    lfn_native_file("C:/OEMOLD/_.TXT","UNDER");
+    lfn_native_file("C:/OEMOLD/Γ.TXT","GAMMA");
+    lfn_native_file("C:/OEMOLD/ÿ.TXT","YFILE");
+    lfn_native_file("C:/OEMOLD/C.TXT","CFILE");
+    /* Reserve the first generated spelling to force a real-name collision. */
+    struct fat_entry ent; OK(vfs_stat(&native_table,"C:/OEMOLD/α.TXT",&ent));
+    char blocker[80]; snprintf(blocker,sizeof(blocker),"C:/OEMOLD/_~%06u.TXT",ent.index+1);
+    lfn_native_file(blocker,"BLOCK");
+    char names[6][13]; unsigned sizes[6],count=0;
+    fs_wr16(guest+0x92000+DFV2_SDA_DTA,0x300); fs_wr16(guest+0x92000+DFV2_SDA_DTA+2,0x9800);
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\OEMOLD\\*.TXT");
+    guest[0x92000+DFV2_SDA_ATTR]=0;
+    struct dfv2_call k={.ax=0x111b}; struct dfv2_critical c={0};
+    while (true) {
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE);
+        if (k.flags&1) { CHECK(k.ax==18); break; }
+        CHECK(count<6); cp850_dta_leaf(names[count],guest+0x98315);
+        sizes[count]=fs_rd32(guest+0x98331);
+        for (unsigned i=0;i<count;i++) CHECK(strcmp(names[count],names[i]));
+        count++; k=(struct dfv2_call){.ax=0x111c};
+    }
+    CHECK(count==6);
+    /* LFN enumeration reports a usable short name even when the long OEM
+     * name carries the documented replacement flag. Canonicalise and open
+     * that same name through the direct 71xx route. */
+    char *input=(char *)guest+0x98000,*output=(char *)guest+0x99000;
+    strcpy(input,"C:\\OEMOLD\\*");
+    k=lfn_call(b,0x714e,0,0,0,1); CHECK(!(k.flags&1)); unsigned search=k.ax;
+    CHECK((k.cx&1) && !(k.cx&2) && !strcmp(output+0x130,names[0]));
+    k=lfn_call(b,0x71a1,search,0,0,0); CHECK(!(k.flags&1));
+    snprintf(input,128,"C:\\OEMOLD\\%s",names[0]);
+    k=lfn_call(b,0x7160,0,1,0,0); CHECK(!(k.flags&1) && !strcmp(input,output));
+    k=lfn_call(b,0x716c,0x40,0,1,0); CHECK(!(k.flags&1)); lfn_close(b);
+    for (unsigned i=0;i<count;i++) {
+        char *fn=(char *)guest+0x92000+DFV2_SDA_FN1;
+        snprintf(fn,128,"C:\\OEMOLD\\%s",names[i]); fs_wr16(guest+0x95002,0x40);
+        guest[0x92000+DFV2_SDA_ATTR]=0; k=(struct dfv2_call){.ax=0x111b};
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+        char literal[13]; cp850_dta_leaf(literal,guest+0x98315); CHECK(!strcmp(literal,names[i]));
+        k=(struct dfv2_call){.ax=0x1116,.es=0x9500,.arg=0x40};
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+        k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=5};
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+        const char *expected=i==0 ? "ALPHA" : i==1 ? "UNDER" : i==2 ? "GAMMA" : i==3 ? "YFILE" : i==4 ? "CFILE" : "BLOCK";
+        CHECK(sizes[i]==5 && k.cx==5 && !memcmp(guest+0x98300,expected,5)); lfn_close(b);
+    }
+    /* A returned spelling must delete that entry, leaving colliding native
+     * spellings and another generated alias usable after the deletion. */
+    for (unsigned i=0;i<3;i+=2) {
+        snprintf((char *)guest+0x92000+DFV2_SDA_FN1,128,"C:\\OEMOLD\\%s",names[i]);
+        k=(struct dfv2_call){.ax=0x1113};
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+    }
+    CHECK(vfs_stat(&native_table,"C:/OEMOLD/α.TXT",&ent)==-FS_ENOENT);
+    CHECK(vfs_stat(&native_table,"C:/OEMOLD/Γ.TXT",&ent)==-FS_ENOENT);
+    OK(vfs_stat(&native_table,"C:/OEMOLD/_.TXT",&ent)); OK(vfs_stat(&native_table,blocker,&ent));
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\OEMOLD\\\x98.TXT");
+    k=(struct dfv2_call){.ax=0x1113};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(vfs_stat(&native_table,"C:/OEMOLD/ÿ.TXT",&ent)==-FS_ENOENT);
+    OK(vfs_stat(&native_table,"C:/OEMOLD/C.TXT",&ent));
+    /* Generated directory components use the same resolution, without
+     * confusing the ordinary underscore directory or its children. */
+    OK(vfs_mkdir(&native_table,"C:/OEMOLD/α",0));
+    OK(vfs_mkdir(&native_table,"C:/OEMOLD/_",0));
+    lfn_native_file("C:/OEMOLD/α/KID.TXT","NEST");
+    lfn_native_file("C:/OEMOLD/_/KID.TXT","SAFE");
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\OEMOLD\\*");
+    guest[0x92000+DFV2_SDA_ATTR]=16; k=(struct dfv2_call){.ax=0x111b};
+    char directory[13]={0};
+    for (;;) {
+        CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+        char name[13]; cp850_dta_leaf(name,guest+0x98315);
+        if ((guest[0x98320]&16) && name[0]!='.' && strcmp(name,"_")) { strcpy(directory,name); break; }
+        k=(struct dfv2_call){.ax=0x111c};
+    }
+    snprintf((char *)guest+0x92000+DFV2_SDA_FN1,128,"C:\\OEMOLD\\%s\\KID.TXT",directory);
+    fs_wr16(guest+0x95002,0x40); k=(struct dfv2_call){.ax=0x1116,.es=0x9500,.arg=0x40};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=4};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(k.cx==4 && !memcmp(guest+0x98300,"NEST",4)); lfn_close(b);
+    k=(struct dfv2_call){.ax=0x1113};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(vfs_stat(&native_table,"C:/OEMOLD/α/KID.TXT",&ent)==-FS_ENOENT);
+    OK(vfs_stat(&native_table,"C:/OEMOLD/_/KID.TXT",&ent));
+    OK(vfs_mkdir(&native_table,"C:/OEMWILD",0));
+    lfn_native_file("C:/OEMWILD/α.TXT","A"); lfn_native_file("C:/OEMWILD/Γ.TXT","G");
+    lfn_native_file("C:/OEMWILD/_.TXT","SAFE");
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\OEMWILD\\_~*.TXT");
+    k=(struct dfv2_call){.ax=0x1113};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&c)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(vfs_stat(&native_table,"C:/OEMWILD/α.TXT",&ent)==-FS_ENOENT);
+    CHECK(vfs_stat(&native_table,"C:/OEMWILD/Γ.TXT",&ent)==-FS_ENOENT);
+    OK(vfs_stat(&native_table,"C:/OEMWILD/_.TXT",&ent));
+    ifs->ops.country=country;
+    puts("fx-rfix-dos OEM identity: unique legacy aliases, collision, enumerate/open/delete and ÿ/C isolation PASS");
+}
 static void lfn_cp850_tests(struct dfv2_backend *b) {
     struct dfv2_ifs *ifs=b->arg; unsigned country=ifs->ops.country;
     uint8_t *input=guest+0x98000,*output=guest+0x99000;
@@ -403,6 +514,7 @@ static void lfn_cp850_tests(struct dfv2_backend *b) {
     CHECK(!(k.flags&1) && !strcmp((char *)output,"\xb7.TXT"));
     /* Opening another locale leaves the native disk names unchanged. */
     ifs->ops.country=country; OK(vfs_stat(&native_table,"C:/CP850/àèìòù.txt",&ent));
+    cp850_legacy_alias_tests(b);
     puts("fx-doscp850 IFS: PASS native/DOS accented 8.3 round trip, SFT/DTA, literal/wildcard find/next/delete, LFN and 71A8 OEM basis");
 }
 static void unified_lfn_tests(struct dfv2_backend *b,struct dos_unified *u) {

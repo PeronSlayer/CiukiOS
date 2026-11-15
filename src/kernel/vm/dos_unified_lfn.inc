@@ -133,7 +133,7 @@ static int lfn_path(struct dfv2_ifs *s,struct dos_file_far p,char *out,unsigned 
     memcpy(out,s->lfn.root,root); out[0]=(char)('A'+s->view[backing].drive);
     memcpy(out+root,s->lfn.normalized,suffix+1);
     for (char *c=out+2;*c;c++) if (*c=='/') *c='\\';
-    *g=backing; return 0;
+    *g=backing; return oem_resolve(s,use(s,s->view[backing].table,lfn_psp(s)),out);
 }
 static int lfn_gate(struct dfv2_ifs *s,unsigned g,struct vfs_table *t,const char *name) {
     const struct dos_host_gate *gate=gate_of(s,g);
@@ -168,7 +168,8 @@ static int lfn_resolve(struct dfv2_ifs *s,unsigned g,const char *name,bool short
             e=vfs_find_first(t,walk,0x37,&find,&s->lfn.entry);
         } else e=vfs_stat(t,walk,&s->lfn.entry);
         if (e) return *end && (e==-FS_ENOENT || e==-FS_ENOTDIR) ? IFS_BAD_PARENT : path_error(t,walk,e);
-        const char *component=short_form ? short_name(s,&s->lfn.entry) : s->lfn.entry.name;
+        if (short_form && (e=short_path(s,t,walk,&s->lfn.entry))) return e;
+        const char *component=short_form ? s->oem_short : s->lfn.entry.name;
         n=(unsigned)strlen(component); if (used+n+2>FS_PATH_BYTES) return -FS_ENAMETOOLONG;
         memcpy(out+used,component,n); used+=n; out[used]=0;
         walked=(unsigned)strlen(walk);
@@ -357,7 +358,8 @@ static int lfn_open(struct dfv2_ifs *s,struct dfv2_call *k,char *name,unsigned g
     f.b[4]=s->lfn.entry.attr; w16(f.b+5,SFT_FSHARED|SFT_FCLEAN|g);
     w16(f.b+0xd,s->lfn.entry.times.write_time); w16(f.b+0xf,s->lfn.entry.times.write_date);
     w32(f.b+0x11,s->lfn.entry.size); w32(f.b+0x1b,r->nonce); w16(f.b+0x31,psp);
-    fcb_name(s,short_name(s,&s->lfn.entry),f.b+0x20); uint8_t entry=(uint8_t)index;
+    if ((e=short_path(s,t,name,&s->lfn.entry))) { release_file(s,r); return e; }
+    fcb_name(s,s->oem_short,f.b+0x20); uint8_t entry=(uint8_t)index;
     /* Both destinations were checked before the native open. */
     if (!sft_write(s,index,&f) || !gwr(s,plus(jft,handle),&entry,1)) { release_file(s,r); return IFS_BAD_POINTER; }
     k->ax=(uint16_t)handle; k->cx=(uint16_t)status; s->stats.opens++; return 0;
@@ -373,12 +375,13 @@ static int lfn_find_entry(struct dfv2_ifs *s,struct dfv2_ifs_search *c,int e) {
     }
     return e==-FS_ENOENT ? IFS_DOS(18) : e;
 }
-static int lfn_find_data(struct dfv2_ifs *s,struct dfv2_call *k) {
+static int lfn_find_data(struct dfv2_ifs *s,struct dfv2_call *k,const struct dfv2_ifs_search *c) {
     uint8_t *b=s->lfn.record; unsigned flags=0; memset(b,0,318);
     w32(b,s->lfn.entry.attr); lfn_times(b+4,&s->lfn.entry,k->si==1); w32(b+0x20,s->lfn.entry.size);
     int e=lfn_oem(s,s->lfn.entry.name,b+0x2c,260,&flags,1); if (e<0) return e;
-    if (s->lfn.entry.lfn_count || !path_equal(s->lfn.entry.name,short_name(s,&s->lfn.entry))) {
-        e=lfn_oem(s,short_name(s,&s->lfn.entry),b+0x130,14,&flags,2); if (e<0) return e;
+    e=short_name(s,c->table,&c->find,&s->lfn.entry); if (e) return e;
+    if (s->lfn.entry.lfn_count || !path_equal(s->lfn.entry.name,s->oem_short)) {
+        e=lfn_oem(s,s->oem_short,b+0x130,14,&flags,2); if (e<0) return e;
     }
     if (!ugwr(s,at(k->es,k->di),b,318)) return IFS_BAD_POINTER;
     k->cx=(uint16_t)flags; s->stats.finds++; return 0;
@@ -404,7 +407,7 @@ static int lfn_find(struct dfv2_ifs *s,struct dfv2_call *k,bool first) {
         e=vfs_find_first(c->table,name,(uint8_t)((k->cx&0x3f)|VFS_FIND_LFN),&c->find,&s->lfn.entry);
         e=lfn_find_entry(s,c,e);
         if (e==IFS_DOS(18)) { int pe=path_error(c->table,name,-FS_ENOENT); if (pe!=-FS_ENOENT) e=pe; }
-        if (!e) e=lfn_find_data(s,k);
+        if (!e) e=lfn_find_data(s,k,c);
         if (e) { search_drop(s,c); return e; }
         /* A live handle is never evicted to make room for another search. */
         bool clash;
@@ -422,7 +425,7 @@ static int lfn_find(struct dfv2_ifs *s,struct dfv2_call *k,bool first) {
     int e=view_live(s,c->guest); if (e) return e;
     use(s,c->table,psp); struct vfs_find old=c->find;
     e=lfn_find_entry(s,c,vfs_find_next(c->table,&c->find,&s->lfn.entry));
-    if (!e) e=lfn_find_data(s,k);
+    if (!e) e=lfn_find_data(s,k,c);
     if (e) c->find=old; else k->ax=(uint16_t)(0x4f00|(k->bx&255));
     return e;
 }
@@ -466,7 +469,8 @@ static int lfn_delete(struct dfv2_ifs *s,struct dfv2_call *k,char *name,unsigned
             e=vfs_find_next(t,&find,&s->lfn.entry);
         if (e) break;
         size_t n=(size_t)(leaf(name)-name); memcpy(s->lfn.walk,name,n);
-        const char *alias=short_name(s,&s->lfn.entry); if (n+strlen(alias)+1>FS_PATH_BYTES) return -FS_ENAMETOOLONG;
+        const char *alias=s->lfn.entry.alias[0] ? s->lfn.entry.alias : s->lfn.entry.name;
+        if (n+strlen(alias)+1>FS_PATH_BYTES) return -FS_ENAMETOOLONG;
         memcpy(s->lfn.walk+n,alias,strlen(alias)+1);
         e=vfs_delete(t,s->lfn.walk); if (e) return e; deleted++;
     }

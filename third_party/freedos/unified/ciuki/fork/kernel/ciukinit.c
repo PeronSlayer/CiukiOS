@@ -109,12 +109,13 @@ STATIC VOID putfar(unsigned at, VOID FAR * p)
 /* DGROUP objects are addressed relative to LoL's segment, as dyninit.c does. */
 #define DOSDATA(x) MK_FP(FP_SEG(LoL), FP_OFF(x))
 
-/* fx-doscp850: exact K2043 country.asm ucase_850 / it_collate_850.
+/* fx-doscp850: K2043 country.asm ucase_850 / it_collate_850, with
+   the upstream 98h -> 'c' typo corrected: uppercase U+0178 is not CP850.
    Initialise the existing package before publishing its DFV2 snapshot.
    No external NLSFUNC is needed for a fixed session code page. */
 static const UBYTE ciuki_upper850[128] = {
     128,154,144,182,142,183,143,128,210,211,212,216,215,222,142,143,
-    144,146,146,226,153,227,234,235,99,153,154,157,156,157,158,159,
+    144,146,146,226,153,227,234,235,152,153,154,157,156,157,158,159,
     181,214,224,233,165,165,166,167,168,169,170,171,172,173,174,175,
     176,177,178,179,180,181,182,183,184,185,186,187,188,189,190,191,
     192,193,194,195,196,197,199,199,200,201,202,203,204,205,206,207,

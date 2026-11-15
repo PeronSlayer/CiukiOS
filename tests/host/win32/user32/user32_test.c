@@ -351,6 +351,9 @@ void w32_diag(const char *a, const char *b, const char *c) {
   if (!strcmp(b,"imm32.dll") || !strncmp(c,"Imm",3)) imm_diagnostics++;
   printf("[win32] %s %s!%s\n", a, b, c);
 }
+/* This shared USER fixture models the English installation. The focused
+ * OEM fixture links the real KERNEL32 selector for both installations. */
+DWORD W32API GetOEMCP(void) { return 437; }
 int W32API MultiByteToWideChar(DWORD page, DWORD flags, const char *s, int n,
                                WCHAR *out, int cap) {
   (void)page;
