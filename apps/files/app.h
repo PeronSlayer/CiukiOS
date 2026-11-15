@@ -229,6 +229,7 @@ struct files_app {
     unsigned select_revision;
     char property_rows[3][64]; /* drive General page: used, free, capacity as "N bytes M MB" */
     char insert_path[1040]; int insert_drive;
+    char recreate_path[1040];   /* fx-deskbasics: the missing profile folder offered for re-creation */
     char removal_label[96];
     /* G2 Recycle Bin: the policy read when a delete starts, the rows of the
      * bin view, its File menu, the Properties dialog's edit state. */

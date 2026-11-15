@@ -290,6 +290,35 @@ static void insert_disk_prompt(struct files_app *a, int drive, const char *path)
     du_message(a->ui, D_INSERT, _("Files"), text, DU_DLG_ICON_WARNING, buttons, 2, 0, 1);
 }
 
+/* fx-deskbasics: a missing standard folder of the session's profile (My
+ * Documents, Pictures, Music, Videos, Desktop, Start Menu...: profile.h
+ * profile_shell_folder_path). The Windows shell recreates its special folders
+ * on demand (SHGetFolderPath with CSIDL_FLAG_CREATE); Files asks first, in
+ * Windows 98 words, and Yes recreates the profile's standard set as the user. */
+enum { D_RECREATE = 220, FILES_RECREATE = 1 };
+static int files_profile_kind(void *ctx, const char *path)
+{
+    const struct fm_vfs *fs = ctx; struct fm_meta m;
+    int e = fs->stat_path(fs->ctx, path, &m);
+    return e == -ENOENT ? 0 : e ? e : m.type == FM_DIR ? 1 : -ENOTDIR;
+}
+static int files_profile_mkdir(void *ctx, const char *path)
+{ const struct fm_vfs *fs = ctx; return fs->mkdir(fs->ctx, path); }
+/* Worker only: the session's profile root, through the Files table. */
+static int files_profile_repair(const struct fm_vfs *fs)
+{
+    struct profile_folder_io io = {(void *)fs, files_profile_kind, files_profile_mkdir};
+    return profile_folders_repair_io(&io, profile_root_path());
+}
+static void recreate_prompt(struct files_app *a, const char *path)
+{
+    char shown[FM_PATH], text[FM_PATH+200];
+    snprintf(a->recreate_path, sizeof(a->recreate_path), "%s", path);
+    fm_display_path(shown, path);
+    snprintf(text, sizeof(text), _("%s is not accessible.\n\nThe folder was moved or removed. Do you want to create it again?"), shown);
+    du_message(a->ui, D_RECREATE, _("Files"), text, DU_DLG_ICON_QUESTION, yes_no, 2, 0, 1);
+}
+
 /* fx-17b: A:/B: drives the controller found, listed with or without a disk. */
 static int floppy_drive(const struct files_app *a, int d)
 { return d>=0 && d<2 && a->media.type[d]==CIUKI_MEDIA_FLOPPY; }
@@ -1645,6 +1674,10 @@ static void *scan_run(void *arg)
             }
             a->model.drive_slots = floppy_slots(a);
             if (s->kind == SCAN_NAVIGATE) {
+                if (s->delta == FILES_RECREATE && profile_shell_folder_path(s->target)) {
+                    int made = files_profile_repair(&s->source);
+                    fprintf(stderr, "[files] profile folders recreate=%d\n", made);
+                }
                 s->error = fm_navigate(&a->model, s->target);
                 /* fx-17b: Windows 98 reads a diskette when its drive is opened;
                  * there is no insertion event. Read it once, then retry. */
@@ -1960,6 +1993,8 @@ static void scan_poll(struct files_app *a)
             (a->media.type[floppy]==CIUKI_MEDIA_FLOPPY || a->media.type[floppy]==CIUKI_MEDIA_USB) &&
             fm_drive_root(s->target) && s->kind==SCAN_NAVIGATE) (void)files_disk_open(a,(unsigned)floppy,1);
         else if ((floppy_drive(a, floppy) || empty_drive(a, floppy)) && s->kind == SCAN_NAVIGATE) insert_disk_prompt(a, floppy, s->target);
+        else if (s->error == -ENOENT && s->kind == SCAN_NAVIGATE && s->delta != FILES_RECREATE && profile_shell_folder_path(s->target))
+            recreate_prompt(a, s->target);
         else if (s->error != -ENOENT || s->kind != SCAN_HISTORY)
             error_box(a, _("Files"), s->kind == SCAN_SEARCH ? _("Cannot search this location:") : _("Cannot open the folder."), s->error);
         /* fx-menuhold: the folder Files was started on cannot be read (beta-img10: the
@@ -3496,6 +3531,14 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
         if (a->job_active) progress(a);
         break;
     case D_PROGRESS: transfer_command(a, 1, -1); if (a->job_active) progress(a); break;
+    case D_RECREATE:
+        if (e->index == 0) {
+            char p[FM_PATH]; snprintf(p, sizeof(p), "%s", a->recreate_path);
+            if (a->rename_index >= 0) rename_hide(a);
+            int r = scan_submit(a, SCAN_NAVIGATE, p, FILES_RECREATE);
+            if (r) error_box(a, _("Files"), _("Cannot open the folder."), r);
+        }
+        break;
     case D_INSERT: if (e->index == 0) { char p[FM_PATH]; snprintf(p, sizeof(p), "%s", a->insert_path); files_navigate(a, p); } break;
     case D_CANCEL_JOB:
         if (e->index==0) { a->close_pending=1; transfer_command(a,1,-1); }

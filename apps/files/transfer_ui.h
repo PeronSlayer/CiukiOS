@@ -62,6 +62,9 @@ static inline const char *fm_error_reason(int error)
     case EMFILE: case ENFILE: return D_("files", N_("Too many files are open."));
     case ENOEXEC: return D_("files", N_("The file is not a CiukiOS program."));
     case EXDEV: return D_("files", N_("The destination is on another disk."));
+    /* fx-deskbasics: the desktop's captured item changed after the user acted
+     * (apps/desktop/file_item.h; newlib has no ESTALE, the shell uses 116). */
+    case 116: return D_("files", N_("The file or folder has changed since it was selected.\nPress F5 to refresh the view and try again."));
     default: return D_("files", N_("The operation failed."));
     }
 }

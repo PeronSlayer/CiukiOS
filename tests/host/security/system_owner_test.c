@@ -485,6 +485,9 @@ static void test_first_boot(void)
         ksnprintf(path,sizeof(path),"%s/Documents/Desktop",roots[i]); CHECK(exists_at(path));
         ksnprintf(path,sizeof(path),"%s/Settings",roots[i]); CHECK(exists_at(path));
         ksnprintf(path,sizeof(path),"%s/Start Menu/Programs/StartUp",roots[i]); CHECK(exists_at(path));
+        /* fx-deskbasics: My Documents' media folders the desktop and Start menu open. */
+        static const char *const media[]={"Pictures","Music","Videos"};
+        for (unsigned k=0;k<3;k++) { ksnprintf(path,sizeof(path),"%s/Documents/%s",roots[i],media[k]); CHECK(exists_at(path)); }
     }
     char staged[96]; ksnprintf(staged,sizeof(staged),"/System/Security/Staging/g%016llx/p000003e8",(unsigned long long)d->generation);
     CHECK(!exists_at(staged) && !exists_at("/System/Security/accounts.db.txn"));

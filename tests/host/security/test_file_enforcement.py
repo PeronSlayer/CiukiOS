@@ -26,7 +26,20 @@ class FileEnforcementTests(unittest.TestCase):
     def test_production_enforcement_ubsan(self):
         self.run_enforcement('undefined')
 
-    def run_enforcement(self, sanitizers):
+    def test_desktop_operations(self):
+        """fx-deskbasics: a standard user's and an administrator's desktop
+        session through the merged view, the Files model and the policy."""
+        program = self.build('address,undefined', 'file_enforcement_desktop')
+        for mode in ('--desktop-standard', '--desktop-administrator'):
+            with self.subTest(mode=mode):
+                result = subprocess.run([str(program), str(ROOT / 'build/host/fs/fat32.img'),
+                                         str(ROOT / 'build/host/fs/fat16.img'), mode],
+                                        env=dict(os.environ, TMPDIR=str(OUT)), capture_output=True, text=True, timeout=300)
+                print(result.stdout, end='')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('fx-deskbasics production desktop as', result.stdout)
+
+    def build(self, sanitizers, name='file_enforcement'):
         OUT.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, TMPDIR=str(OUT))
         subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, env=env)
@@ -36,14 +49,19 @@ class FileEnforcementTests(unittest.TestCase):
                    'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
                    'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
                    'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
-                   'apps/files/model.c', *OWNER]
-        program = OUT / 'file_enforcement'
+                   'apps/files/model.c', 'apps/files/transfer.c', *OWNER]
+        program = OUT / name
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         f'-fsanitize={sanitizers}', '-fno-sanitize-recover=all',
                         '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=env)
+        return program
+
+    def run_enforcement(self, sanitizers):
+        env = dict(os.environ, TMPDIR=str(OUT))
+        program = self.build(sanitizers)
         result = subprocess.run([str(program), str(ROOT / 'build/host/fs/fat32.img'),
                                  str(ROOT / 'build/host/fs/fat16.img')],
                                 env=env, capture_output=True, text=True, timeout=300)

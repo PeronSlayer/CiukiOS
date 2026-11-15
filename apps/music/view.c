@@ -1,9 +1,19 @@
 /* SPDX-License-Identifier: MIT */
 #include "view.h"
 #include "l10n.h"
+#include "../desktop/profile.h"   /* fx-deskbasics: the session's My Documents\Music */
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+/* fx-deskbasics: the user's own Music folder (<profile>\Documents\Music in a
+ * profile session, /Documents/Music otherwise), as Windows Media Player opens
+ * My Music; the logon repairs it (apps/desktop/profile_folders.h). */
+static const char *music_home(void)
+{
+    static char path[128];
+    snprintf(path,sizeof(path),"%s/Music",profile_home()); /* l10n-ignore: folder name */
+    return path;
+}
 static void layout(struct du_ui *u, void *ctx)
 {
     (void)ctx; int w=u->canvas.width,h=u->canvas.height;
@@ -173,14 +183,14 @@ void music_event(struct du_ui *u, const struct du_event *e, void *ctx)
             {
                 const struct du_file_filter types[]={{_("Music and Playlists (*.wav;*.mp3;*.ogg;*.m3u)"),"*.wav;*.mp3;*.ogg;*.m3u"},{_("All Files (*.*)"),"*.*"}};
                 struct du_file_options o={.flags=DU_FILE_FILE_MUST_EXIST,.title=e->id==M_OPEN ? _("Open Music or Playlist") : _("Add Music or Playlist"),
-                    .folder="/Documents/Music",.name="",.filters=types,.filter_count=2};
+                    .folder=music_home(),.name="",.filters=types,.filter_count=2};
                 du_file_open(u,e->id==M_OPEN ? M_D_OPEN : M_D_ADD,&o);
             } break;
-        case M_FOLDER: du_input_box(u,M_D_FOLDER,_("Add Folder"),_("Folder path (including subfolders):"),"/Documents/Music"); break;
+        case M_FOLDER: du_input_box(u,M_D_FOLDER,_("Add Folder"),_("Folder path (including subfolders):"),music_home()); break;
         case M_SAVE:
             {
                 const struct du_file_filter types[]={{_("Playlists (*.m3u)"),"*.m3u"},{_("All Files (*.*)"),"*.*"}};
-                struct du_file_options o={.flags=DU_FILE_SAVE|DU_FILE_OVERWRITE_PROMPT,.title=_("Save Playlist"),.folder="/Documents/Music",
+                struct du_file_options o={.flags=DU_FILE_SAVE|DU_FILE_OVERWRITE_PROMPT,.title=_("Save Playlist"),.folder=music_home(),
                     .name="playlist.m3u",.filters=types,.filter_count=2,.default_ext="m3u"};
                 du_file_open(u,M_D_SAVE,&o);
             } break;

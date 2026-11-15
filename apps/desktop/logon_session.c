@@ -132,6 +132,15 @@ void desk_logon_profile(struct desktop *d)
     const char *temp_root=profile_root_path();
     if (temp_root && profile_temp_ready_at(temp_root,profile_temp()))
         fprintf(stderr,"[desktop] profile temp unavailable error=%d\n",-errno);
+    /* fx-deskbasics: the profile's standard folders (profile_folders.h), made
+     * by the session itself so that the user owns them. A profile created by
+     * an older release, or one whose Pictures/Music/Videos the user removed,
+     * gets them back at logon, as Windows 98 creates a missing user-profile
+     * folder from its default (Resource Kit, "How User Profiles Work"). */
+    if (temp_root) {
+        int made=profile_folders_ready_at(temp_root);
+        if (made) fprintf(stderr,"[desktop] profile folders root=%s %s=%d\n",temp_root,made<0 ? "error" : "created",made);
+    }
     struct lgn_session_event ev;
     if (!event(LGN_NOTICE_QUERY,&ev)) {
         memcpy(p->name,ev.name,sizeof(p->name)-1);

@@ -358,6 +358,7 @@ class DeskuiTests(unittest.TestCase):
         for case in ("presentation", "tree", "Computer", "Favorites"):
             self.assertIn("PASS surface " + case, stdout)
         self.assertIn("PASS missing start folder", stdout)   # fx-menuhold
+        self.assertIn("PASS fx-deskbasics missing profile folder", stdout)
         self.check_frames(digests, NAVIGATION_FRAMES, "NAVIGATION")
 
     def test_files_explorer_fm1(self):

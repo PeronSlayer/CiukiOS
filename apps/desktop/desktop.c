@@ -287,6 +287,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         if (desk_access_wake) { uint64_t access=desk_access_wake(d,now); if (access) loop_deadline(now,access,&wait); }
         if (desk_serialkeys_wake) { uint64_t serial=desk_serialkeys_wake(d,now); if (serial) loop_deadline(now,serial,&wait); }
         reason=PAUSE_HOVER;
+        if (d->sh.rename_click_ns) loop_deadline(now,d->sh.rename_click_ns,&wait);   /* fx-deskbasics: slow-click rename */
         if (!d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
             !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open)
             loop_deadline(now,d->sh.hover_since+600000000ull,&wait);
@@ -4059,8 +4060,12 @@ static void shell_setup(struct desktop *d, int gate)
     d->dosmode_restricted=getgid()==CIUKI_GID_GUESTS;
     if (!gate) {settings_load(d);d->sh.cfg.keyboard=d->sh.cfg.keyboard_default;}
     if (!gate) startup_stage("settings_read");
-    struct stat pictures;
-    d->pictures_exists = !stat("/Documents/Pictures", &pictures) && S_ISDIR(pictures.st_mode);
+    /* fx-deskbasics: the Pictures icon opens the session's own
+     * <Documents>/Pictures; the machine's /Documents/Pictures existing said
+     * nothing about it (a standard user's icon led to a missing folder). */
+    struct stat pictures; char pictures_path[USERS_PATH+16];
+    snprintf(pictures_path,sizeof(pictures_path),"%s/Pictures",d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents"); /* l10n-ignore */
+    d->pictures_exists = !stat(pictures_path, &pictures) && S_ISDIR(pictures.st_mode);
     desk_shell_enable(d);
     /* A repair failure belongs to profile startup, never a fresh balloon at
      * each attempt to end this session. Successful writes re-arm the notice. */

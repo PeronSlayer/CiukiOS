@@ -430,6 +430,11 @@ msgid "Files"
 msgstr "Files"
 
 #: apps/files/app.c
+#, c-format
+msgid "%s is not accessible.\n\nThe folder was moved or removed. Do you want to create it again?"
+msgstr "%s non è accessibile.\n\nLa cartella è stata spostata o rimossa. Crearla di nuovo?"
+
+#: apps/files/app.c
 msgid "Control Panel"
 msgstr "Pannello di controllo"
 
@@ -3813,10 +3818,6 @@ msgid "The file operation service is unavailable. Please try again."
 msgstr "Il servizio per le operazioni sui file non è disponibile. Riprovare."
 
 #: apps/files/transfer_ui.h
-msgid "Too many files are open."
-msgstr "Troppi file aperti."
-
-#: apps/files/transfer_ui.h
 msgid "The path does not name a folder."
 msgstr "Il percorso non indica una cartella."
 
@@ -3833,12 +3834,20 @@ msgid "There is not enough memory."
 msgstr "Memoria insufficiente."
 
 #: apps/files/transfer_ui.h
+msgid "Too many files are open."
+msgstr "Troppi file aperti."
+
+#: apps/files/transfer_ui.h
 msgid "The file is not a CiukiOS program."
 msgstr "Il file non è un programma CiukiOS."
 
 #: apps/files/transfer_ui.h
 msgid "The destination is on another disk."
 msgstr "La destinazione si trova su un altro disco."
+
+#: apps/files/transfer_ui.h
+msgid "The file or folder has changed since it was selected.\nPress F5 to refresh the view and try again."
+msgstr "Il file o la cartella è cambiato dopo la selezione.\nPremere F5 per aggiornare la visualizzazione e riprovare."
 
 #: apps/files/transfer_ui.h
 msgid "The operation failed."

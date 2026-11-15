@@ -202,6 +202,7 @@ static void layout(void)
     kernel_file("C:" ALICE_HOME "/Settings/Registry/hive.dat","alice registry");
 }
 #include "files_operations_test.inc"
+#include "desktop_operations_test.inc"
 static void bind_policy(void)
 {
     owners=calloc(1,sizeof(*owners)); CHECK(owners);
@@ -598,7 +599,11 @@ static void test_remote_administrator(void)
 }
 int main(int argc,char **argv)
 {
-    CHECK(argc==3); setvbuf(stdout,0,_IONBF,0);
+    /* fx-deskbasics: argv[3] "--desktop-standard" / "--desktop-administrator"
+     * runs one profile session's desktop operations (one per process). */
+    CHECK(argc==3 || argc==4); setvbuf(stdout,0,_IONBF,0);
+    int desktop_mode=argc==4 ? !strcmp(argv[3],"--desktop-standard") ? 1 : !strcmp(argv[3],"--desktop-administrator") ? 2 : -1 : 0;
+    CHECK(desktop_mode>=0);
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram); controller.state=T_RUNNING; g_current=&controller; proc_init();
     CHECK(!fake_open(&disk[0],argv[1]) && !fake_open(&disk[1],argv[2])); disk[0].undo_enabled=disk[1].undo_enabled=true;
     real_read=disk[0].dev.read; real_write=disk[0].dev.write; disk[0].dev.read=spy_read; disk[0].dev.write=spy_write;
@@ -608,15 +613,21 @@ int main(int argc,char **argv)
     client_thread=make_process(proc_supervisor(),&client); g_current=client_thread->task; g_current->state=T_RUNNING;
     CHECK(client->cwd==space->root);
     layout();
+    if (desktop_mode) desktop_layout();
     identity(&alice,"alice",1007,1,545,0); identity(&bob,"bob",1001,1,545,0); identity(&admin,"admin",1000,2,544,545);
     identity(&guest,"guest",501,1,546,0); identity(&systemp,"system",0,0,0,0);
     identity(&remote,"remote",1000,2,544,545); remote.p->subject->credential.flags=0; /* fx-ota ssh: SPAWN_REMOTE's template */
+    if (desktop_mode) {
+        bind_policy();
+        if (desktop_mode==1) test_desktop_session(&bob,BOB_HOME,0); else test_desktop_session(&admin,ADMIN_HOME,1);
+    } else {
     test_unbound_win32_ban();
     bind_policy();
     test_files_profile_operations();
     test_private_recycle();
     test_profiles_native(); test_descriptions(); test_creator_roots(); test_moves(); test_unmanaged_and_guest();
     test_win32(); test_legacy_tables(); test_lease(); test_missing_subject(); test_remote_administrator();
+    }
     struct actor *all[]={&alice,&bob,&admin,&guest,&systemp,&remote};
     for(unsigned i=0;i<6;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }
     g_current=client_thread->task; all_closed(); stop_collect(client);
