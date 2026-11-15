@@ -426,6 +426,7 @@ struct desk_arrange_undo {
 #define DESK_HUNG_NS 5000000000ull
 #define DESK_SESSION_POLL_NS 20000000ull  /* Win32 broker status cadence */
 enum { DESK_SESSION_IDLE, DESK_SESSION_QUERY };
+#define DESK_DIALOG_DISPLAY_RECOVERY 4
 enum { DESK_PART_WINDOW, DESK_PART_LEGACY, DESK_PART_WIN32 };
 enum { DESK_PART_WAITING, DESK_PART_QUERIED, DESK_PART_ASKING, DESK_PART_AGREED, DESK_PART_GONE };
 struct desk_session_part {
@@ -575,6 +576,10 @@ struct desktop {
     struct desk_lease_tuple v3_lease_tuple;
     uint32_t v3_lease_preferred_mode;
     int v3_lease_error, v3_reactivate_pending;
+    int (*display_recovery)(struct ciuki_display_recovery *);
+    int (*display_retry)(struct ciuki_display_recovery *);
+    uint32_t display_recovery_serial, display_recovery_state;
+    uint64_t display_recovery_after;
     uint64_t v3_lease_started, v3_restore_started, v3_restore_presents;
     unsigned v3_restoring, v3_restore_reported;
     unsigned v3_revoke_attempts; /* state 2: timed retry; state 3: restore refused */
@@ -587,7 +592,7 @@ struct desktop {
                     uint32_t w, uint32_t h, uint32_t bpp, uint32_t generation);
     int (*v3_restart)(struct desktop *, uint32_t pid, uint32_t flags);
     uint32_t v3_dialog_pid, v3_restart_flags;
-    int v3_dialog_kind; /* 1 crash, 2 restart confirmation */
+    int v3_dialog_kind; /* 1 crash, 2 restart, 3 launch refusal, 4 display recovery */
     int v3_details_open;
     char v3_details[640];
     int (*v3_fault_close)(uint32_t);
@@ -1132,6 +1137,8 @@ static inline void desk_sound(struct desktop *d, unsigned e)
 void desk_init(struct desktop *, const struct desk_ops *, uint32_t, uint32_t);
 int desk_v3_receive(struct desktop *, int, const struct ciuki_message *);
 void desk_v3_revoke(struct desktop *);
+void desk_display_recovery_poll(struct desktop *);
+int desk_display_retry(struct desktop *);
 void desk_v3_pointer_release(struct desktop *);
 void desk_v3_restack(struct desktop *);
 void desk_native_flags(struct desktop *, int, unsigned);

@@ -867,6 +867,12 @@ void desk_input_replay(struct desktop *d, const struct ciuki_input_event *in)
 }
 void desk_input_unfiltered(struct desktop *d, const struct ciuki_input_event *in)
 {
+    if ((d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT || d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_BLOCKED) &&
+        in->type==CIUKI_INPUT_KEY && in->code==0x3f) {
+        if (in->value==1) (void)desk_display_retry(d);
+        return;
+    }
+    if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT) return;
     desk_startup_key(&d->startup,in);
     if (desk_saver_input(d,in)) return;
     input(d,in); desk_cursor_update(d);

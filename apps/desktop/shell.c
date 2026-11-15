@@ -5293,7 +5293,7 @@ static struct desk_box end_task_box(const struct desktop *d, struct desk_box con
 #include "run_ui.inc"
 static struct desk_box message_button_box(const struct desktop *d, struct desk_box content, int index)
 {
-    int count=d->v3_dialog_kind==1||d->v3_dialog_kind==2||d->sh.confirm==SH_CONFIRM_CLEANUP ? 2 : 1;
+    int count=d->v3_dialog_kind==1||d->v3_dialog_kind==2||d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY||d->sh.confirm==SH_CONFIRM_CLEANUP ? 2 : 1;
     if (!d->v3_dialog_kind && d->sh.confirm!=SH_CONFIRM_CLEANUP) return button_box(content,index,count);
     return (struct desk_box){content.x+content.w-12-(count-index)*140-(count-index-1)*8,
                             content.y+content.h-33,140,23};
@@ -5697,8 +5697,9 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
             break;
         }
         push_button(&c, message_button_box(d,content,0),
-                    d->v3_dialog_kind==1 ? _("Close") : d->v3_dialog_kind==2 ? _("Restart CiukiOS") : _("OK"),1);
+                    d->v3_dialog_kind==1 ? _("Close") : d->v3_dialog_kind==2 ? _("Restart CiukiOS") : d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY ? _("Retry") : _("OK"),1);
         if (d->v3_dialog_kind==1) push_button(&c,message_button_box(d,content,1),_("Details"),0);
+        if (d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) push_button(&c,message_button_box(d,content,1),_("Close"),0);
         if (d->v3_dialog_kind==2) push_button(&c,message_button_box(d,content,1),_("Cancel"),0);
         break;
     }
@@ -5848,7 +5849,7 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
             d->v3_details_open=!d->v3_details_open;
             uint32_t w,h;internal_size(d,DESK_INTERNAL_MESSAGE,&w,&h);
             cl->frame=desk_frame(w,h,cl->frame.x,cl->frame.y);damage_all(d);
-        } else if (d->v3_dialog_kind==2 && desk_contains(message_button_box(d,content,1),x,y)) {
+        } else if ((d->v3_dialog_kind==2 || d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) && desk_contains(message_button_box(d,content,1),x,y)) {
             d->v3_dialog_kind=0; desk_request_close(d,index);
         }
         return 1;

@@ -35,7 +35,6 @@ static bool active, transfer;
 static bool restore_pending;
 static unsigned restore_attempts;
 static uint64_t restore_retry_after;
-static int restore_error;
 static uint32_t retired_holder;
 static uint32_t holder, desktop_pid, token, fb_generation, scale;
 static uint16_t saved_mode;
@@ -212,25 +211,30 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     }
     if (transfer) { kmutex_unlock(&lease_lock); return -EBUSY; }
     if (!active && !restore_pending) { kmutex_unlock(&lease_lock); return expected_token ? 1 : 0; }
-    if (restore_pending && (restore_attempts>=3 || !deadline_passed(restore_retry_after))) {
-        int e=restore_attempts>=3 ? restore_error : -EAGAIN;
+    if (restore_pending && !deadline_passed(restore_retry_after)) {
+        int e=-EAGAIN;
         kmutex_unlock(&lease_lock); return e;
     }
     if (active) { restore_attempts=0; restore_pending=true; }
     active=false; transfer=true; /* invalid before a parked pin/copy can resume */
-    restore_attempts++;
+    bool fallback=restore_attempts>=3;
+    if (restore_attempts<3) restore_attempts++;
     uint32_t pid=desktop_pid, key=token;
     uint16_t mode=saved_mode;
     struct present_record summary=record;
     kmutex_unlock(&lease_lock);
     if (summary.frames && restore_attempts==1) present_log(&summary,"revoke",false);
     struct process *d=proc_find(pid);
-    int e=d ? display_set_for_present(d,mode,true) : -ESRCH;
+    int e=d ? (fallback ? display_recover_for_present(d,mode) : display_set_for_present(d,mode,true)) : -ESRCH;
+    if (e && !fallback && restore_attempts>=3 && d) e=display_recover_for_present(d,mode);
     if (!e) e=grants_display_suspend(false);
-    if (!e) display_present_returned();
+    if (!e) {
+        struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
+        if (display_recovery_query(&q) || q.state!=CIUKI_DISPLAY_RECOVERY_TEXT) display_present_returned();
+    }
     kmutex_lock(&lease_lock);
     if (!e) { retired_holder=holder; holder=desktop_pid=0; restore_pending=false; }
-    else { restore_error=e; restore_retry_after=deadline_after_ms(50u*restore_attempts); }
+    else { restore_retry_after=deadline_after_ms(restore_attempts>=3 ? 1000u : 50u*restore_attempts); }
     transfer=false;
     kmutex_unlock(&lease_lock);
     klog("[display] present_lease=revoke token=%u result=%d",key,e);
@@ -249,7 +253,7 @@ void display_present_poll(void)
 {
     kmutex_lock(&lease_lock);
     uint32_t key=token, generation=fb_generation, pid=holder;
-    bool needed=(restore_pending && restore_attempts<3 && deadline_passed(restore_retry_after)) ||
+    bool needed=(restore_pending && deadline_passed(restore_retry_after)) ||
         (active && (!owner_live(holder) || !owner_live(desktop_pid) ||
         !grants_display_owner(proc_find(desktop_pid)) ||
         !present_client(proc_find(desktop_pid),holder) ||
@@ -260,6 +264,8 @@ void display_present_poll(void)
 extern int render3d_native_prepare(void) __attribute__((weak));
 static int grant(struct process *d, struct ciuki_w32_display_args *a)
 {
+    struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
+    if (display_recovery_query(&q) || q.state!=CIUKI_DISPLAY_RECOVERY_NORMAL) return -EBUSY;
     struct process *p=proc_find(a->pid);
     if (!p || (p->personality!=PROC_WIN32 && p->personality!=PROC_NATIVE) || p->state!=PROC_LIVE) return -ESRCH;
     if (!cvp_surface_valid(&a->surface) || a->scale>3 || a->mode>UINT16_MAX) return -EINVAL;

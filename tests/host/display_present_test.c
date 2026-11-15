@@ -56,6 +56,11 @@ int display_set_for_present(struct process *p,uint16_t mode,bool delegated){
     if(device.mode_id!=mode){device.mode_id=mode;device.generation++;}
     return 0;
 }
+static unsigned recovery_calls;
+int display_recover_for_present(struct process *p,uint16_t mode)
+{ recovery_calls++; return mode_fail_sticky ? -EBUSY : display_set_for_present(p,mode,true); }
+int display_recovery_query(struct ciuki_display_recovery *q)
+{ q->state=CIUKI_DISPLAY_RECOVERY_NORMAL; return 0; }
 int grants_display_suspend(bool on){assert(!on||!suspended);suspended=on;return 0;}
 gen_t gen_alloc(void){return ++fresh;}
 static pthread_mutex_t host_mutex=PTHREAD_MUTEX_INITIALIZER;
@@ -426,9 +431,11 @@ int main(void)
     assert(mode_calls==attempts+3 && display_present_active() && suspended && !active);
     q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(q.error==EACCES);
     q=grant_args();w32_display_call(&dt,&q);assert(q.error==EBUSY);
-    assert(display_present_revoke_kernel()==-EIO && mode_calls==attempts+3);
+    assert(display_present_revoke_kernel()==-EAGAIN && mode_calls==attempts+3 && recovery_calls==5);
+    mode_fail_sticky=false; g_ticks+=1000; display_present_poll();
+    assert(!display_present_active() && !suspended && recovery_calls==6);
     complete();
-    puts("PASS fx-hlhang persistent restore refusal: three shared attempts, no watchdog spin, old frames/new grants fenced");
+    puts("PASS fx-displayfallback: three shared restore attempts, bounded recovery cadence, invalid frames fenced, late writer completion resumes desktop");
     return 0;
 }
 #ifdef DESKTOP_ADAPTER_FIXTURE

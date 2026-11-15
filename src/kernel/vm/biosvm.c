@@ -1473,6 +1473,38 @@ done:
 int biosvm_video_switch(uint16_t mode,uint8_t info[256])
 { return biosvm_video_switch_timing(mode,NULL,info,NULL); }
 
+/* Last-resort VGA console. Use the same serialized VM, port leases and
+ * deadline as VBE; never resurrect a quarantined firmware family. */
+int biosvm_video_text(void)
+{
+    if (!g_current || g_current==vm_thread || !(read_eflags()&V86_IF)) return -EINVAL;
+    /* VBE controller capabilities D1 means the controller is not VGA compatible. */
+    if (!(g_boot.flags&CBI_F_VBE_CTRL_VALID) || (g_boot.vbe_ctrl[10]&2)) return -EOPNOTSUPP;
+    int e=biosvm_init_for(drivers_input_firmware());
+    if (e) return e;
+    kmutex_lock(&request_mutex);
+    if (fullscreen_video || family_disabled(BIOS_VIDEO)) { e=-V86_EIO; goto done_text; }
+    if ((e=video_owner("text")) || (e=claim_video())) goto done_text;
+    bool recovery=video_recovering;
+    uint32_t *pt=P2V(low_pt);
+    for (uint32_t p=0xA0000;p<0xC0000;p+=PAGE_SIZE) pt[p>>12]=p|PTE_P|PTE_U|PTE_W|PTE_PCD|PTE_PWT;
+    video_active=true; firmware.io=video_io; firmware.max_call_ms=2000;
+    uint64_t deadline=deadline_after_ms(2000);
+    struct biosvm_regs r={.interrupt=0x10,.eax=3};
+    e=submit(&r,2000,0);
+    if (!e && !deadline_passed(deadline)) {
+        r=(struct biosvm_regs){.interrupt=0x10,.eax=0x0f00};
+        e=submit(&r,(uint32_t)(deadline-deadline_after_ms(0)),0);
+        if (!e && ((r.eax&0x7f)!=3 || ((r.eax>>8)&255)!=80 || ((r.ebx>>8)&255)!=0)) e=-V86_EIO;
+    } else if (!e) e=-V86_ETIMEDOUT;
+    video_active=false; firmware.io=0; firmware.max_call_ms=0;
+    for (uint32_t p=0xA0000;p<0xC0000;p+=PAGE_SIZE) pt[p>>12]=0;
+    e=video_finish(e,recovery);
+done_text:
+    kmutex_unlock(&request_mutex);
+    return e;
+}
+
 /* G10: caller has stopped acceleration and suspended scanout ownership.
  * Query and set are bounded by the existing firmware VM call budget. */
 int biosvm_video_dpms(unsigned state)

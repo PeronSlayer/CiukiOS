@@ -3183,6 +3183,9 @@ int desk_redraw(struct desktop *d)
 }
 static int redraw_frame(struct desktop *d)
 {
+    if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT) {
+        d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0;
+    }
     /* Retain damage for lease return without cursor synchronization, fence
      * polls or composition against a display owned by another process. */
     if (d->v3_lease_state) return 0;
