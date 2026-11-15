@@ -57,12 +57,22 @@
                  sti                             ; Enable interrupts
 --- a/kernel/fatfs.c
 +++ b/kernel/fatfs.c
-@@ -90 +90 @@
+@@ -31,0 +32 @@
++#include "ciuki.h"
+@@ -90 +91 @@
 -  if (cdsp == NULL || cdsp->cdsFlags & CDSNETWDRV)
 +  if (cdsp == NULL || CDSREDIR(cdsp))
-@@ -255 +255 @@
+@@ -255 +256 @@
 -  if (get_cds(path[0]-'A')->cdsFlags & CDSNETWDRV)
 +  if (CDSREDIR(get_cds(path[0]-'A')))
+@@ -429,0 +431 @@
++  if (ciuki_view_anchor(path)) return DE_ACCESS;
+@@ -451,0 +454 @@
++  if (ciuki_view_anchor(path)) return DE_ACCESS;
+@@ -510,0 +514 @@
++  if (ciuki_view_anchor(path1) || ciuki_view_anchor(path2)) return DE_ACCESS;
+@@ -1531,0 +1536 @@
++  if (ciuki_view_anchor(name)) return DE_ACCESS;
 --- a/kernel/fcbfns.c
 +++ b/kernel/fcbfns.c
 @@ -28,6 +28,7 @@
@@ -993,12 +1003,70 @@
  /* mode = LOAD or EXECUTE
 --- a/kernel/config.c
 +++ b/kernel/config.c
-@@ -803,1 +803,3 @@
-+extern UBYTE ASM CiukiRealMode;
+@@ -32,0 +33 @@
++#include "ciuki.h"
+@@ -261,0 +263,58 @@
++/* Pass 2 has a real DOS data arena. Bound and check it before KernelAlloc:
++ * failed projections stop local path admission rather than wrapping an MCB. */
++STATIC BOOL ciuki_view_valid(const char *path)
++{
++  unsigned base = 0, ext = 0, dot = 0, n = 3;
++  if (path[0] != 'C' || path[1] != ':' || path[2] != '\\' || !path[3])
++    return FALSE;
++  for (path += 3; ; path++, n++)
++  {
++    unsigned char c = *path;
++    if (n >= CIUKI_VIEW_PATH) return FALSE;
++    if (!c || c == '\\')
++    {
++      if (!base || (dot && !ext)) return FALSE;
++      if (!c) return TRUE;
++      base = ext = dot = 0;
++    }
++    else if (c == '.')
++    {
++      if (dot || !base) return FALSE;
++      dot = 1;
++    }
++    else
++    {
++      if (c <= 32 || c >= 127 || strchr("\"*+,/:;<=>?[]|", c)) return FALSE;
++      if (dot) { if (++ext > 3) return FALSE; }
++      else if (++base > 8) return FALSE;
++    }
++  }
++}
 +
- VOID DoConfig(int nPass)
-@@ -844,3 +846,12 @@
-   /* also process MEMDISK passed config options if present).      */
++STATIC VOID CiukiView(BYTE *line)
++{
++  char *target;
++  unsigned size, paras;
++  struct ciuki_view FAR *v;
++  if (CiukiRealMode != 0xc7) return;
++  target = strchr(line, '|');
++  if (!target) goto bad;
++  *target++ = 0;
++  if (!ciuki_view_valid(line) || !ciuki_view_valid(target)) goto bad;
++  size = sizeof(struct ciuki_view) + strlen(line) + strlen(target) + 1;
++  paras = (size + 15) / 16 + 1;
++  if (CiukiViewCount >= CIUKI_VIEW_LIMIT ||
++      paras * 16 > CIUKI_VIEW_BYTES - CiukiViewBytes ||
++      !LoL->first_mcb || para2far(base_seg)->m_size <= paras) goto bad;
++  v = KernelAlloc(size, 'V', 0);
++  v->source_bytes = strlen(line);
++  fmemcpy(v->data, line, v->source_bytes + 1);
++  fmemcpy(v->data + v->source_bytes + 1, target, strlen(target) + 1);
++  v->next = CiukiViews; CiukiViews = v;
++  CiukiViewCount++; CiukiViewBytes += paras * 16;
++  return;
++bad:
++  CiukiViewBad = TRUE;
++  CfgFailure(line);
++}
++
+@@ -302,0 +362 @@
++  {"CIUKIVIEW", 2, CiukiView},
+@@ -845 +905,10 @@
 -  if ((nFileDesc = open("fdconfig.sys", 0)) >= 0)
 +  /* Physical DOS boot leaves the user's root boot files untouched. */
 +  if (CiukiRealMode == 0xc7)
@@ -1010,7 +1078,6 @@
 +    }
 +  }
 +  else if ((nFileDesc = open("fdconfig.sys", 0)) >= 0)
-   {
 --- a/kernel/kernel.asm
 +++ b/kernel/kernel.asm
 @@ -196,1 +196,31 @@
@@ -1045,3 +1112,41 @@
 +                popf
 +ciuki_physical_boot_end:
                  mov     byte [_BootDrive],bl ; tell where we came from
+--- a/kernel/fatdir.c
++++ b/kernel/fatdir.c
+@@ -31,0 +32 @@
++#include "ciuki.h"
+@@ -61 +62 @@
+-f_node_ptr dir_open(register const char *dirname, BOOL split, f_node_ptr fnp)
++f_node_ptr ciuki_dir_open_physical(register const char *dirname, BOOL split, f_node_ptr fnp)
+@@ -135,0 +137,8 @@
++}
++
++f_node_ptr dir_open(const char *dirname, BOOL split, f_node_ptr fnp)
++{
++  char physical[CIUKI_VIEW_PATH];
++  COUNT mapped = ciuki_view_map(dirname, physical);
++  if (mapped < 0) return (f_node_ptr)0;
++  return ciuki_dir_open_physical(mapped ? physical : dirname, split, fnp);
+@@ -305 +314,4 @@
+-  if ((fnp = split_path(name, &fnode[0])) == NULL)
++  CiukiViewSearch = TRUE;
++  fnp = split_path(name, &fnode[0]);
++  CiukiViewSearch = FALSE;
++  if (fnp == NULL)
+@@ -346 +358 @@
+-  fnp->f_dpb = get_dpb(dmp->dm_drive);
++  fnp->f_dpb = get_dpb(dmp->dm_drive & 0x1f);
+@@ -350,0 +363 @@
++  if (dmp->dm_drive & 0x20) return ciuki_view_find();
+@@ -360,0 +374,5 @@
++      if (CiukiRealMode == 0xc7 && CiukiViews && dmp->dm_drive == 2 &&
++          dmp->dm_dircluster == (ISFAT32(fnp->f_dpb) ? fnp->f_dpb->dpb_xrootclst : 0) &&
++          (!memcmp(fnp->f_dir.dir_name, "SYSTEM     ", 11) ||
++           !memcmp(fnp->f_dir.dir_name, "WINDOWS    ", 11) ||
++           !memcmp(fnp->f_dir.dir_name, "PROGRA~1   ", 11))) continue;
+@@ -396,0 +415,2 @@
++  if (dmp->dm_dircluster == (ISFAT32(fnp->f_dpb) ? fnp->f_dpb->dpb_xrootclst : 0))
++    return ciuki_view_find();
+@@ -482 +501,0 @@
+-

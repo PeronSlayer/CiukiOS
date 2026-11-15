@@ -680,6 +680,14 @@ def main():
         return 1
     print("H57 install: kernel=unified guest = fork kernel + CIUKIDF.SYS + DEVICE line; tampered records and "
           "a corrupted driver refused", flush=True)
+    # Boot the shipped FreeCOM/FDAUTO chain, with no pre-existing TEMP.
+    # DOSREADY's EXEC child checks the inherited environment and writes a
+    # temporary file which the parent reads and deletes through the live IFS.
+    temporary = h56.assemble(ROOT / "tests/host/dos/h57/temp.asm", OUT / "programs/TEMP.COM")
+    run = boot(cpu, "temporary", kernel, "CIUKISH.COM", installed | {"/DOSREADY.COM": temporary},
+               args=("--stop-on=H57 temporary PASS",))
+    boots += 1
+    check(passed(run, "temporary"), "temporary: FDAUTO/FreeCOM/EXEC TEMP/TMP and private file lifecycle")
     production_vm(installed, identity)
     cdslash(installed, identity)
     if failures:

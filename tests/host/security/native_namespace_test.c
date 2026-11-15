@@ -10,6 +10,7 @@
 #include "../../../src/kernel/fs/owner_internal.h"
 #include "../../../src/kernel/fs/owner_vfs.h"
 #include "../../../apps/files/model.h"
+#include "../../../src/kernel/vm/dos_identity.h"
 
 /* ---- Win32 object table stub (same shape as kernel32_files.c) ---------- */
 void w32_refusal_queue(struct process *p,uint32_t why,const char *name,uint32_t error){(void)p;(void)why;(void)name;(void)error;}
@@ -298,6 +299,37 @@ static void test_native(void)
     expect(&bob,"Windows/SYSTEM/kernel32.dll","builtin"); /* relative to the root: the view still applies */
     puts("L3 native resolver: root/nested/case/short-name/bundled views, logical '..', pinned anchor, cwd-relative PASS");
 }
+static void test_native_dos_stores(void)
+{
+    struct actor *actors[]={&alice,&bob};
+    const char *roots[]={USERS "/Alice",USERS "/Bob"};
+    for(unsigned i=0;i<2;i++) {
+        struct dos_identity id={.subject=actors[i]->p->subject};
+        id.credential=*security_subject_credential(id.subject);
+        memcpy(id.profile,roots[i],strlen(roots[i])+1);
+        struct vfs_table table;CHECK(!vfs_table_init_subject(&vfs,&table,2,id.subject));
+        char root[DOS_IDENTITY_PATH],file[DOS_IDENTITY_PATH+16];
+        as(actors[i]);
+        CHECK(!dos_identity_root(&id,DOS_ROOT_STORE,root,sizeof(root)));
+        CHECK(!dos_identity_prepare(&id,&table,DOS_ROOT_STORE));
+        CHECK(strstr(root,"\\Settings\\DOS") && !strstr(root,"\\System\\DOS"));
+        snprintf(file,sizeof(file),"%s\\PRIVATE.COW",root);
+        int fd=vfs_open(&table,file,VFS_CREATE|VFS_WRITE,VFS_DENY_NONE,0);CHECK(fd>=0);CHECK(!vfs_close(&table,fd));
+        CHECK(!dos_identity_prepare(&id,&table,DOS_ROOT_EXPORT));
+        const char *other=i?"C:" USERS "/Alice/Settings/DOS/PRIVATE.COW":"C:" USERS "/Bob/private.txt";
+        CHECK(vfs_open(&table,other,VFS_READ,VFS_DENY_NONE,0)==-FS_EACCES);
+        vfs_table_destroy(&table);
+    }
+    as(&systemp);
+    struct dos_identity internal={.system=true};char root[DOS_IDENTITY_PATH];
+    struct vfs_table table;CHECK(!vfs_table_init(&vfs,&table,2));
+    CHECK(!dos_identity_prepare(&internal,&table,DOS_ROOT_STORE));
+    CHECK(!dos_identity_root(&internal,DOS_ROOT_STORE,root,sizeof(root)) && !strcmp(root,"C:\\CiukiOS\\System\\Temp\\DOS\\Saves"));
+    struct dos_identity bootstrap={.admin=true};
+    CHECK(dos_identity_root(&bootstrap,DOS_ROOT_STORE,root,sizeof(root))==-FS_EACCES && !root[0]);
+    vfs_table_destroy(&table);
+    puts("L3 DOS stores: native profiles stay private; internal overlays use System/Temp; profile-less interactive store refused PASS");
+}
 static void test_policy(void)
 {
     /* The target's policy decides, by either spelling. */
@@ -441,7 +473,7 @@ int main(int argc,char **argv)
     admin.p->subject->credential.session_id=13; guest.p->subject->credential.session_id=14;
     test_layout_zero();
     bind();
-    test_table(); test_native(); test_policy(); test_sessions(); test_win32_and_tables();
+    test_table(); test_native(); test_policy(); test_sessions(); test_win32_and_tables();test_native_dos_stores();
     struct actor *all[]={&alice,&bob,&admin,&guest,&systemp};
     for(unsigned i=0;i<5;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }
     g_current=client_thread->task; all_closed(); stop_collect(client);

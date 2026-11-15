@@ -57,4 +57,27 @@ VOID ciuki_exec_unwind(UWORD child, UWORD parent);
 COUNT ciuki_fcb_close_size(int sft_idx, ULONG size);
 BOOL ciuki_asciz_fits(const char FAR * s);
 
+/* Physical-mode namespace projection from the sealed native view table.
+ * No allocation or mapping in an ordinary VMM guest. */
+#define CIUKI_VIEW_PATH 128
+#define CIUKI_VIEW_LIMIT 320
+#define CIUKI_VIEW_BYTES 16384
+struct ciuki_view {
+  struct ciuki_view FAR *next;
+  UWORD source_bytes;
+  char data[1];                /* source NUL, physical target NUL */
+};
+#ifdef __WATCOMC__
+typedef char ciuki_view_header_size[(sizeof(struct ciuki_view) == 7) ? 1 : -1];
+#endif
+extern UBYTE DOSFAR ASM CiukiRealMode;
+extern struct ciuki_view FAR * DOSFAR CiukiViews;
+extern UWORD DOSFAR CiukiViewCount;
+extern UWORD DOSFAR CiukiViewBytes;
+extern BOOL DOSFAR CiukiViewBad;
+extern BOOL DOSFAR CiukiViewSearch;
+COUNT ciuki_view_map(const char *path, char *out);
+BOOL ciuki_view_anchor(const char *path);
+COUNT ciuki_view_find(void);
+
 #endif

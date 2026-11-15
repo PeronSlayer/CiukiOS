@@ -99,6 +99,7 @@ def inputs():
     files.extend(p for p in (ROOT / "assets/emoji").iterdir() if p.is_file())
     files.append(ROOT / "scripts/build_emoji.py")
     files.extend(ROOT / p for p in ("src/shared/native_locations.h", "src/shared/native_machine_locations.inc"))
+    files.append(ROOT / "src/kernel/fs/native_namespace.inc")  # real-mode DOS view projection
     files.extend(ROOT / name for name in ("scripts/build_sounds.py", "assets/sounds/LICENSE.txt",
                  "assets/sounds/CREDITS.TXT", "assets/sounds/kenney-interface/UPSTREAM.json",
                  "assets/sounds/kenney-interface/upstream.zip"))

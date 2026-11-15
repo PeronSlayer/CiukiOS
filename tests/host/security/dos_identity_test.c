@@ -273,6 +273,8 @@ static void record_profile(struct owner_store *owners,unsigned index,const struc
 
 static struct actor alice,bob,admin,guest_actor;
 static char a_alias[16],b_alias[16];
+static bool identity_native;
+bool native_layout_active(void) { return identity_native; }
 
 static void test_identity_capture(void)
 {
@@ -318,7 +320,17 @@ static void test_identity_capture(void)
     boot.subject.session->refs++; boot.process=(struct process){.pid=950,.state=PROC_LIVE,.subject=&boot.subject}; boot.session=sid;
     CHECK(!dos_identity_capture(&id,&boot.process) && id.admin && !id.profile[0]);
     CHECK(!dos_identity_root(&id,DOS_ROOT_STORE,root,sizeof(root)) && !strcmp(root,DOS_SAVE_ROOT));
-    dos_identity_release(&id); logoff(&boot);
+    dos_identity_release(&id);
+    identity_native=true;
+    CHECK(dos_identity_capture(&id,&boot.process)==-EACCES && !id.subject);
+    CHECK(boot.subject.refs==1);
+    struct dos_identity internal;dos_identity_internal(&internal);
+    CHECK(!dos_identity_root(&internal,DOS_ROOT_STORE,root,sizeof(root)) && !strcmp(root,"C:\\CiukiOS\\System\\Temp\\DOS\\Saves"));
+    CHECK(!dos_identity_root(&internal,DOS_ROOT_SCRATCH,root,sizeof(root)) && !strcmp(root,"C:\\CiukiOS\\System\\Temp\\DOS"));
+    CHECK(!dos_identity_root(&internal,DOS_ROOT_EXPORT,root,sizeof(root)) && !strcmp(root,"C:\\CiukiOS\\Shared\\Documents\\Saves"));
+    CHECK(!dos_identity_export_name(&internal,"C:\\CiukiOS\\Shared\\Documents\\Saves\\G1-0",name) && !strcmp(name,"Shared\\Documents\\Saves\\G1-0"));
+    dos_identity_release(&internal);
+    identity_native=false;logoff(&boot);
     c=credential_of(&BOB); none.uid=1001; CHECK(!session_reserve(&c,&none,&sid));
     struct actor plain={.subject={.credential=session_find(sid)->credential,.session=session_find(sid),.refs=1,.live=true}};
     plain.subject.session->refs++; plain.process=(struct process){.pid=951,.state=PROC_LIVE,.subject=&plain.subject}; plain.session=sid;

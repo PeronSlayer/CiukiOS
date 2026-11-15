@@ -37,6 +37,7 @@ class NativeNamespaceTests(unittest.TestCase):
                    'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
                    'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
                    'apps/files/model.c', *OWNER]
+        sources.append('src/kernel/vm/dos_identity.c')
         program = OUT / 'native_namespace'
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
