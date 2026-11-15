@@ -63,9 +63,12 @@ static void test_native_roots(void)
     /* Syntax the layout-1 codec refuses: device names, folded duplicates in
      * one batch, an overlong folder, a root outside the users folder. */
     static const char *const refused[]={"/CiukiOS/Users/CON","/CiukiOS/Users/lpt1","/CiukiOS/Users/",
-        "/CiukiOS/Users/a/b","/CiukiOS/Users/a.b","/CiukiOS/Shared/Alice","/CiukiOS/Users/abcdefghijklmnopqrstuvwxyz01234-000003e99"};
+        "/CiukiOS/Users/a/b","/CiukiOS/Users/a..b","/CiukiOS/Users/a ","/CiukiOS/Users/nul.b","/CiukiOS/Shared/Alice","/CiukiOS/Users/abcdefghijklmnopqrstuvwxyz01234-000003e99"};
     for(unsigned i=0;i<sizeof(refused)/sizeof(*refused);i++) { single(&f,1001,2,refused[i],s); CHECK(encodes(&f.request)==-EINVAL); }
     native_batch(&f,2); set_root(&f,2,"/CiukiOS/Users/GUEST"); CHECK(encodes(&f.request)==-EINVAL);
+    /* img53L: inner spaces and dots spell a folder (Windows XP profiles). */
+    single(&f,1001,2,"/CiukiOS/Users/John Smith",s); CHECK(!encodes(&f.request));
+    single(&f,1001,2,"/CiukiOS/Users/a.b",s); CHECK(!encodes(&f.request));
     /* The longest allocation (31-byte login and the uid suffix) is admitted. */
     single(&f,1001,2,"/CiukiOS/Users/abcdefghijklmnopqrstuvwxyz01234-000003e9",s); CHECK(!encodes(&f.request));
 

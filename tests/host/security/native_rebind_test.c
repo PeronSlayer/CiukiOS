@@ -160,6 +160,15 @@ static void verify_records(bool inverse)
 static void service_restart(bool native,bool make_receipt)
 {
     struct acct_store tables=service_tables(); layout_fact=native;
+    /* img53L: a layout-1 volume carries its sealed baseline marker in the
+     * pinned /System/Update anchor (the executor or the image builder writes
+     * it); the allocation table reads it for each native root. */
+    if(native) {
+        static const char marker[]="CIUKI-NATIVE-LAYOUT 1\nend\n"; struct fat_entry entry;
+        int made=vfs_mkdir(&service_table,"C:/System/Update",0); CHECK(!made || made==-EEXIST || made==-FS_EEXIST);
+        if(vfs_stat(&service_table,"C:/System/Update/NATIVE.LAY",&entry))
+            CHECK(!t_write(NULL,"/System/Update/NATIVE.LAY",0,marker,sizeof(marker)-1));
+    }
     CHECK(!acct_owner_kernel_identity(&owner_link,NULL,NULL)); CHECK(tables.owner.layout(tables.owner.ctx)==(int)native);
     CHECK(!acct_server_init(&service_server,&tables,0)); service_server.tree=&service_tree;
     CHECK(acct_server_open(&service_server,0)==1 && service_server.service.available);

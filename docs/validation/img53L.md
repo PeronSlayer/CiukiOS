@@ -126,6 +126,44 @@ view), not migrated. Nothing is committed here; the lead commits.
     `static int rename_entry(` for the policy call and that `vfs_rename` and
     `vfs_rename_relocate` delegate to it.
 
+11. **Native profile folders follow the account name rule** (lead decision
+    2026-11-15). img52's `account_rules.h` (MS-SAMR sAMAccountName rules:
+    1-20 characters, inner spaces allowed, none of `" / \ [ ] : | < > + = ; ? , *`)
+    collided with the layout lane's folder rule (`nl_location_native_root`:
+    `[A-Za-z0-9_-]` only), so `acct_profile_root(1,uid,"a b")` refused and
+    a login with a space, a dot or an accent could not get a profile.
+    Windows XP keeps the account name, spaces included, as the profile
+    folder name (`C:\Documents and Settings\<user name>`, lead decision
+    of 2026-11-15); FAT long names allow spaces and the 8.3 basis name
+    drops them (Microsoft FAT32 File System Specification 1.03,
+    "Long Directory Entries" and "The Basis-Name Generation Algorithm",
+    https://download.microsoft.com/download/1/6/1/161ba512-40e2-4cc9-843a-923143f3456c/fatgen103.doc). Decision:
+    `nl_location_native_root` (the one validator, also behind the kernel's
+    `nl_name_native_root`) accepts printable ASCII with inner spaces, refuses
+    the account-rule characters, a leading blank, a trailing blank or dot,
+    `..`, control bytes, bytes outside ASCII, and every MS-DOS device name
+    (CON PRN AUX NUL CLOCK$ COM1-9 LPT1-9) alone or before an extension.
+    A login the folder rule cannot spell (an accented or `..` login) takes
+    `/CiukiOS/Users/u<uid>`; the allocation table (`allocation_store.inc`)
+    accepts that spelling. The DOS side reaches such a folder through the
+    FAT alias the filesystem generates (`fat_alias_basis_oem`: spaces
+    dropped, `~n` tail, e.g. `JOHNSM~1`), which `acfr_sfn` and
+    `acct_profile_short_raw` accept. Two kernel byte checks that refused
+    any space in a committed profile path (`dos_identity.c` profile root,
+    `joystick_storage.c` personal store) now allow inner spaces of a native
+    root.
+12. **Rebind test fixture.** `test_native_account_rebind` stopped at
+    `first-boot step=recover error=-22` (the step name is the default
+    label; the error came from `acct_store_allocations`): the shared H15
+    tree fixture had no `short_name`/`profile_fixup`, so `k_profile_names`
+    returned EINVAL, and the fixture had no `/System/Update/NATIVE.LAY`.
+    Production (`tree_posix.c`) has both and the layout-1 image builder
+    writes the marker in the pinned `/System/Update` anchor, so a fresh
+    layout-1 first boot does not take this path through the fixture gap.
+    The fixture now reads the host FAT alias and the test writes the
+    marker; the same failure was recorded as pre-existing on
+    `wt/fx-layout-exec2` (`build/codex/fx-layout-exec-report.md`).
+
 ## Evidence
 
 Host only; see `build/codex/img53L-report.md` for the commands and counts.

@@ -67,10 +67,13 @@ static int profile_root(struct dos_identity *id, const struct ciuki_security_pro
     if (!p->path_bytes) return 0; /* interim bootstrap session: legacy machine store */
     if (p->path_bytes > sizeof(id->profile) || p->path[p->path_bytes - 1]) return -EIO;
     static const char prefix[] = "/Windows/Profiles/";
-    if (strncmp(p->path, prefix, sizeof(prefix) - 1) && !nl_name_native_root(p->path)) return -EIO;
+    bool native = nl_name_native_root(p->path);
+    if (strncmp(p->path, prefix, sizeof(prefix) - 1) && !native) return -EIO;
     for (unsigned i = 0; i + 1 < p->path_bytes; i++) {
         char c = p->path[i];
-        if (c < 33 || c > 126 || c == '\\' || c == ':' || (c == '/' && p->path[i + 1] == '/')) return -EIO;
+        /* img53L: a native folder keeps the login's inner spaces (Windows XP
+         * profile folders); DOS reaches it through the FAT alias. */
+        if ((c < 33 && !(native && c == ' ')) || c > 126 || c == '\\' || c == ':' || (c == '/' && p->path[i + 1] == '/')) return -EIO;
     }
     memcpy(id->profile, p->path, p->path_bytes);
     return 0;

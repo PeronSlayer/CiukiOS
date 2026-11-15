@@ -111,8 +111,25 @@ static void helper(void)
     /* Layout 1: stored spelling, zero padded. */
     memset(root,0x5a,64); memset(want,0,64); strcpy(want,"/CiukiOS/Users/CiukiUser");
     assert(!acct_profile_root(1,1000,"CiukiUser",NULL,root) && !memcmp(root,want,64));
-    assert(acct_profile_root(1,1000,"",NULL,root)==-EINVAL && acct_profile_root(1,1000,"a b",NULL,root)==-EINVAL &&
-           acct_profile_root(1,1000,NULL,NULL,root)==-EINVAL);
+    assert(acct_profile_root(1,1000,"",NULL,root)==-EINVAL && acct_profile_root(1,1000,NULL,NULL,root)==-EINVAL &&
+           acct_profile_root(1,1000,"a/b",NULL,root)==-EINVAL && acct_profile_root(1,1000," a",NULL,root)==-EINVAL &&
+           acct_profile_root(1,1000,"a.",NULL,root)==-EINVAL && acct_profile_root(1,1000,"a\tb",NULL,root)==-EINVAL);
+    /* img53L: inner spaces are a folder name (Windows XP profile folders). */
+    memset(want,0,64); strcpy(want,"/CiukiOS/Users/John Smith");
+    assert(!acct_profile_root(1,1000,"a b",NULL,root) && !strcmp(root,"/CiukiOS/Users/a b"));
+    assert(!acct_profile_root(1,1000,"John Smith",NULL,root) && !memcmp(root,want,64) && nl_location_native_root(root));
+    /* The folder rule alone refuses what no folder can be. */
+    static const char *const bad[]={"/CiukiOS/Users/a/b","/CiukiOS/Users/..","/CiukiOS/Users/a..b","/CiukiOS/Users/ a",
+        "/CiukiOS/Users/a ","/CiukiOS/Users/a.","/CiukiOS/Users/a\tb","/CiukiOS/Users/a\\b","/CiukiOS/Users/a:b",
+        "/CiukiOS/Users/nul.txt","/CiukiOS/Users/CON .x","/CiukiOS/Users/clock$","/CiukiOS/Users/Jos\xc3\xa9",
+        "/CiukiOS/Users/a*b","/CiukiOS/Users/"};
+    for (unsigned i=0;i<sizeof(bad)/sizeof(*bad);++i) {
+        char padded[64]={0}; memcpy(padded,bad[i],strlen(bad[i]));
+        if (nl_location_native_root(padded)) { fprintf(stderr,"accepted '%s'\n",bad[i]); abort(); }
+    }
+    /* A login outside the folder rule (non-ASCII, "..") takes u<uid>. */
+    assert(!acct_profile_root(1,0x3ea,"Jos\xc3\xa9",NULL,root) && !strcmp(root,"/CiukiOS/Users/u000003ea"));
+    assert(!acct_profile_root(1,0x3ea,"a..b",NULL,root) && !strcmp(root,"/CiukiOS/Users/u000003ea"));
     /* Every DOS device name, any case, takes the uid suffix without asking. */
     static const char *const devices[]={"CON","prn","Aux","NUL","COM1","com9","LPT1","lpt9"};
     for (unsigned i=0;i<sizeof(devices)/sizeof(*devices);++i) {
@@ -181,6 +198,13 @@ static void first_boot(const char *output)
     strcpy(f.occupied[f.occupied_count++],"/CiukiOS/Users/BOB");
     assert(!create(&s,"bob")); uint32_t bob=uid_of(&s,"bob");
     expect_root(&f,bob,"/CiukiOS/Users/bob-%08x",bob);
+    /* img53L: an inner space is the folder name; a login no folder can
+     * spell gets u<uid>, and the allocation table accepts both. */
+    assert(!create(&s,"John Smith")); uint32_t john=uid_of(&s,"John Smith");
+    expect_root(&f,john,"/CiukiOS/Users/John Smith");
+    assert(!create(&s,"Jos\xc3\xa9")); uint32_t jose=uid_of(&s,"Jos\xc3\xa9");
+    expect_root(&f,jose,"/CiukiOS/Users/u%08x",jose);
+    restart(&f,&s); expect_root(&f,john,"/CiukiOS/Users/John Smith"); expect_root(&f,jose,"/CiukiOS/Users/u%08x",jose);
     /* An occupied fallback refuses the request before any reservation: no
      * generation, uid or OWNER receipt is consumed and the service stays up. */
     uint32_t next=s.store.high_uid; uint64_t generation=s.db.generation; unsigned reserves=f.reserve_calls;
@@ -215,14 +239,16 @@ static void first_boot(const char *output)
     assert(!create(&s,"dave")); uint32_t third=uid_of(&s,"dave"); assert(third>again);
     expect_root(&f,third,"/CiukiOS/Users/dave-%08x",third);
 
-    /* A 31-byte login fits, alone and with the suffix, through PROFILE. */
-    const char *longest="abcdefghijklmnopqrstuvwxyz01234";
+    /* img53L: a new login is at most 20 characters (account_rules.h); one
+     * more is refused, 20 fit alone and with the suffix through PROFILE. */
+    assert(create(&s,"abcdefghijklmnopqrstu")==-EINVAL);
+    const char *longest="abcdefghij klmnopqrs"; assert(strlen(longest)==20);
     fake_request(&q,ACCT_DELETE,s.db.generation,third,NULL,NULL); assert(!fake_run(&s,1,&q,&r));
     assert(!create(&s,longest)); uint32_t wide=uid_of(&s,longest);
     expect_root(&f,wide,"/CiukiOS/Users/%s",longest); profile_reply(&s,wide,root_of(&f,wide));
     fake_request(&q,ACCT_DELETE,s.db.generation,wide,NULL,NULL); assert(!fake_run(&s,1,&q,&r));
     assert(!create(&s,longest)); uint32_t wider=uid_of(&s,longest);
-    expect_root(&f,wider,"/CiukiOS/Users/%s-%08x",longest,wider); assert(strlen(root_of(&f,wider))==55);
+    expect_root(&f,wider,"/CiukiOS/Users/%s-%08x",longest,wider); assert(strlen(root_of(&f,wider))==44);
     profile_reply(&s,wider,root_of(&f,wider));
     restart(&f,&s);
     /* No two records, live or retired, share a folder. */

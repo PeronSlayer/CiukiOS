@@ -86,18 +86,24 @@ int acct_profile_root(unsigned layout, uint32_t uid, const char *login,
     }
     if (!acct_name_valid(login)) return -EINVAL;
     size_t length = strlen(login);
-    for (unsigned fallback = 0; fallback < 2; ++fallback) {
+    int spelled = 0; /* the suffixed login is a valid folder name */
+    for (unsigned fallback = 0; fallback < 3; ++fallback) {
+        if (fallback == 2 && spelled) break; /* occupied suffix: an error */
         char root[64] = {0};
         size_t at = sizeof(users) - 1;
-        memcpy(root, users, at); memcpy(root + at, login, length); at += length;
+        memcpy(root, users, at);
+        if (fallback < 2) { memcpy(root + at, login, length); at += length; }
+        else root[at++] = 'u'; /* img53L: a login the folder rule cannot spell */
         if (fallback) {
-            root[at++] = '-';
+            if (fallback < 2) root[at++] = '-';
             for (unsigned i = 0; i < 8; ++i) root[at++] = hex[(uid >> (28 - 4 * i)) & 15];
         }
-        /* The shared syntax rule refuses DOS device names (and nothing else
-         * a valid login can spell): such a login goes straight to the suffix. */
-        int taken = !nl_location_native_root(root) ? 1 :
-            names && names->taken ? names->taken(names->ctx, root) : 0;
+        /* The shared syntax rule refuses DOS device names, "..", bytes
+         * outside ASCII: such a login goes to the suffix, and when even
+         * the suffix cannot be spelled, to the u<uid> folder. */
+        int valid = nl_location_native_root(root);
+        if (fallback == 1) spelled = valid;
+        int taken = !valid ? 1 : names && names->taken ? names->taken(names->ctx, root) : 0;
         if (taken < 0) return taken;
         if (!taken) { memcpy(out, root, 64); return 0; }
     }

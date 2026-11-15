@@ -77,7 +77,11 @@ static int acfr_validate(const uint8_t *p,size_t n,uint64_t volume)
            !acfr_legacy((const char *)r+256) || azero(r+320,32)) return -EIO;
         if(strcmp((const char *)r+108,(const char *)r+140)) {
             char fallback[41];int k=snprintf(fallback,sizeof(fallback),"%s-%08x",(const char *)r+108,uid);
-            if(k<0 || (size_t)k>=sizeof(fallback) || strcmp(fallback,(const char *)r+140)) return -EIO;
+            /* img53L: a login the folder rule cannot spell (bytes outside
+             * ASCII, "..") has the u<uid> folder (acct_profile_root). */
+            char plain[16];snprintf(plain,sizeof(plain),"u%08x",uid);
+            if(k<0 || (size_t)k>=sizeof(fallback)) return -EIO;
+            if(strcmp(fallback,(const char *)r+140) && strcmp(plain,(const char *)r+140)) return -EIO;
         }
         for(unsigned j=0;j<i;j++) {
             const uint8_t *a=p+512*(j+1);
