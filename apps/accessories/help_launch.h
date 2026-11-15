@@ -14,8 +14,8 @@ static inline int help_viewer_command(const char *path, const char **program, ch
     if (!extension || (strcasecmp(extension,".hlp") && strcasecmp(extension,".chm"))) return 0;
     if (path[0]!='/') return -EINVAL;
     char drive='C'; const char *rest=path;
-    if (!strncmp(path,"/mnt/",5) && path[5]>='a' && path[5]<='z' && path[6]=='/') {
-        drive=(char)(path[5]-'a'+'A'); rest=path+6;
+    if (!strncmp(path,"/mnt/",5) && ((path[5]>='a' && path[5]<='z') || (path[5]>='A' && path[5]<='Z')) && path[6]=='/') {
+        drive=path[5]>='a' ? (char)(path[5]-'a'+'A') : path[5]; rest=path+6;
     }
     if (strchr(rest,'"') || strchr(rest,'\\') || strchr(rest,'\r') || strchr(rest,'\n')) return -EINVAL;
     char windows[260]; size_t n=strlen(rest);

@@ -4982,6 +4982,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
         desk_sound(d,kind == DESK_INTERNAL_SHUTDOWN ? SOUND_QUESTION : kind==DESK_INTERNAL_END_TASK ? du_message_sound(DU_DLG_ICON_WARNING) : SOUND_WINDOW_OPEN);
     if (!++d->next_window_id) ++d->next_window_id;
     c->window_id = d->next_window_id;
+    c->task_order=++d->next_task_order;
     c->info.width = w; c->info.height = h;
     snprintf(c->title, sizeof(c->title), "%s", kind==DESK_INTERNAL_SHORTCUT_WIZARD ? _("Create Shortcut") : kind == DESK_INTERNAL_ABOUT ? _("About CiukiOS") : kind == DESK_INTERNAL_RUN ? C_("dialog title","Run") :
              kind == DESK_INTERNAL_SHUTDOWN ? _("Shut Down CiukiOS") : kind == DESK_INTERNAL_POWER ? _("Shutting down...") : kind == DESK_INTERNAL_AUTOPLAY ? _("AutoPlay") : kind==DESK_INTERNAL_PROGRAMS ? _("Programs") :
@@ -5765,7 +5766,10 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
         int row=(y-content.y-40)/22+d->sh.programs_scroll;
         if (y<content.y+40 || programs_entry(d,row)<0) return 1;
         if (d->sh.programs_click==row && d->now_ns-d->sh.programs_click_ns<(uint64_t)d->sh.cfg.double_click_ms*1000000ull) {
-            d->sh.programs_selected=row; programs_open_selected(d); d->sh.programs_click_ns=0;
+            d->sh.programs_selected=row;
+            if (d->sh.modifiers&DU_ALT) desk_shortcut_properties(d,(unsigned)programs_entry(d,row),0);
+            else programs_open_selected(d);
+            d->sh.programs_click_ns=0;
         } else {
             d->sh.programs_selected=row; d->sh.programs_click=row; d->sh.programs_click_ns=d->now_ns;
         }
@@ -6175,13 +6179,16 @@ int desk_shell_button(struct desktop *d, int button, int down)
     if (button == CIUKI_BUTTON_LEFT) {
         /* fx-explorer: Web style opens at the release of an unmodified press
          * (no drag); there is no double click and no slow-click rename. */
-        if (d->sh.cfg.folder_single_click && icon >= 0 && !(mods & (DU_CTRL | DU_SHIFT))) d->sh.web_press_icon = icon;
-        if (!d->sh.cfg.folder_single_click && icon >= 0 && icon == d->sh.click_icon && d->now_ns - d->sh.click_ns <= (uint64_t)d->sh.cfg.double_click_ms * 1000000ull) {
+        if (d->sh.cfg.folder_single_click && icon >= 0 && !(mods & (DU_CTRL | DU_SHIFT | DU_ALT))) d->sh.web_press_icon = icon;
+        if ((!d->sh.cfg.folder_single_click || (mods&DU_ALT)) && icon >= 0 && icon == d->sh.click_icon && d->now_ns - d->sh.click_ns <= (uint64_t)d->sh.cfg.double_click_ms * 1000000ull) {
             d->sh.click_icon = -1; d->sh.icon_drag = -1; d->sh.icon_pending = 0; d->sh.rename_click_armed = 0;
             const struct sh_icon *ic=&d->sh.icons[icon];
             int directory=icon_is_entry(d,icon) && d->sh.folder &&
                 (unsigned)(icon-3)<d->sh.folder->model.count && d->sh.folder->model.entries[icon-3].meta.type==FM_DIR;
-            if((mods&DU_SHIFT) && !(mods&DU_ALT) && (directory ||
+            if (mods&DU_ALT) {
+                struct sh_item properties={.action=SH_ACT_ICON_PROPERTIES,.arg=icon};
+                act(d,&properties);
+            } else if((mods&DU_SHIFT) && (directory ||
                 (ic->action==SH_ACT_LAUNCH && !strcmp(ic->program,"files") &&
                  (icon==0 || ic->argument[0]=='/'))))
                 shell_explore(d,ic->argument[0] ? ic->argument : "Computer");
@@ -6577,11 +6584,42 @@ void desk_shell_menu_keys_service(struct desktop *d)
     if (s->snap_active && (!s->levels || (!s->held_count && (s->snap_capped || !(desk_snapshot_pending && desk_snapshot_pending(d))))))
         snap_finish(d);
 }
+static int menu_properties(struct desktop *d)
+{
+    if (!d->sh.levels) return 0;
+    struct sh_menu *m=&d->sh.menus[d->sh.levels-1];
+    if (m->hot<0 || m->hot>=m->count || (m->items[m->hot].flags&(SH_ITEM_DISABLED|SH_ITEM_SEPARATOR))) return 0;
+    struct sh_item chosen=m->items[m->hot];
+    int custom=custom_index(d,&chosen);
+    if (custom>=0) { d->sh.custom_item=custom; chosen.action=SH_ACT_START_PROPERTIES; }
+    else switch (chosen.action) {
+    case SH_ACT_LAUNCH: chosen.action=SH_ACT_BUILTIN_PROPERTIES; break;
+    case SH_ACT_WIN32_LINK: chosen.action=SH_ACT_LINK_PROPERTIES; break;
+    case SH_ACT_WIN32_PROGRAM: chosen.action=SH_ACT_WIN32_PROPERTIES; break;
+    case SH_ACT_GAME: chosen.action=SH_ACT_GAME_SETTINGS; break;
+    case SH_ACT_DOCUMENT:
+        if (chosen.arg>=0 && (unsigned)chosen.arg<d->sh.cfg.recent_count) {
+            char argument[CFG_PATH_MAX+16];
+            snprintf(argument,sizeof(argument),"--properties=%s",d->sh.cfg.recent[chosen.arg]);
+            desk_menu_close(d); launch_named(d,"files",argument); return 1;
+        }
+        return 0;
+    default: return 0;
+    }
+    desk_menu_close(d); act(d,&chosen); return 1;
+}
 static int menu_key(struct desktop *d, int code)
 {
     int l = d->sh.levels - 1;
     struct sh_menu *m = &d->sh.menus[l];
-    if (code==DU_KEY_F10 && (d->sh.modifiers&DU_SHIFT) && m->hot>=0 &&
+    if ((code==0x15d || (code==DU_KEY_F10 && (d->sh.modifiers&DU_SHIFT))) && m->hot>=0) {
+        int custom=custom_index(d,&m->items[m->hot]);
+        if (custom>=0) {
+            struct desk_box box=m->box; d->sh.custom_item=custom;
+            desk_menu_close(d); desk_menu_open(d,SH_MENU_START_ITEM,box.x,box.y); return 1;
+        }
+    }
+    if ((code==0x15d || (code==DU_KEY_F10 && (d->sh.modifiers&DU_SHIFT))) && m->hot>=0 &&
         (m->items[m->hot].action==SH_ACT_WIN32_PROGRAM || m->items[m->hot].action==SH_ACT_LAUNCH || m->items[m->hot].action==SH_ACT_GAME || m->items[m->hot].action==SH_ACT_WIN32_LINK)) {
         int kind=m->items[m->hot].action==SH_ACT_GAME ? SH_MENU_GAME_ITEM : m->items[m->hot].action==SH_ACT_LAUNCH ? SH_MENU_BUILTIN_ITEM : m->items[m->hot].action==SH_ACT_WIN32_PROGRAM ? SH_MENU_WIN32_ITEM : SH_MENU_LINK_ITEM;
         int owner=m->items[m->hot].arg;struct desk_box box=m->box;
@@ -6894,6 +6932,11 @@ static int task_step(const struct desktop *d, int from, int dir, int with_start)
     int list[DESK_CLIENTS + 1], n = 0, at = -1;
     if (with_start) list[n++] = DESK_CLIENTS;
     for (int i = 0; i < DESK_CLIENTS; i++) if (desk_task_visible(&d->clients[i])) list[n++] = i;
+    for (int k=with_start;k<n;k++) {
+        int task=list[k],at=k;
+        while (at>with_start && d->clients[list[at-1]].task_order>d->clients[task].task_order) {list[at]=list[at-1];at--;}
+        list[at]=task;
+    }
     for (int k = 0; k < n; k++) if (list[k] == from) at = k;
     if (!n) return -1;
     if (at < 0) return dir > 0 ? list[0] : list[n - 1];
@@ -7185,6 +7228,10 @@ int desk_shell_key(struct desktop *d, int code, int value)
         d->sh.alt_used=1; return 1;
     }
     if (d->sh.modifiers & DU_ALT) {
+        if (code==DU_KEY_ENTER && d->sh.levels) {
+            if (value==1) (void)menu_properties(d);
+            d->sh.alt_used=1; return 1;
+        }
         if ((code==DU_KEY_SPACE && dos_key_passes(d,CIUKI_DOSVM_KEY_ALT_SPACE)) ||
             (code==DU_KEY_TAB && !d->sh.switcher && dos_key_passes(d,CIUKI_DOSVM_KEY_ALT_TAB)) ||
             (code==DU_KEY_ESC && !d->sh.switcher && dos_key_passes(d,CIUKI_DOSVM_KEY_ALT_ESC))) return dos_key_route(d,value);

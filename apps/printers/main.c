@@ -88,7 +88,7 @@ struct printers {
     char **handlers;
     unsigned handler_count,handler_next;
     uint32_t pending_serial;
-    int requested,close_pending;
+    int requested,close_pending,requested_properties;
     char requested_name[64];
     char shortcut[FM_PATH];
     int (*dispatch)(struct printers *,const char *);
@@ -324,6 +324,14 @@ static void wizard(struct printers *a,int show)
     a->network=0;wizard_kind(a);
     du_invalidate(&a->ui,(struct du_rect){0,0,660,430});
 }
+static void printer_properties(struct printers *a)
+{
+    if(a->wizard || a->handlers || !a->printers || a->selected>=CP_PRINTERS || !a->config.printers[a->selected].present)return;
+    if(a->work.started){
+        a->requested=1;a->requested_properties=1;
+        snprintf(a->requested_name,sizeof(a->requested_name),"%s",a->config.printers[a->selected].name);
+    }else{a->property.root=a->root;cp_ui_properties(&a->property,&a->ui,a->selected);}
+}
 static void event(struct du_ui *u,const struct du_event *e,void *v)
 {
     struct printers *a=v;
@@ -364,6 +372,15 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
     }
     if(e->type==DU_EV_TICK){if(!a->wizard)schedule(a,0);return;}
     if(e->type==DU_EV_SELECT && e->id==LIST && !a->work.started && !a->handlers){a->requested=0;refresh(a);schedule(a,0);return;}
+    if(!a->wizard && !a->handlers && a->printers &&
+       e->id==LIST && e->index>=0 && (unsigned)e->index<a->printers &&
+       (e->type==DU_EV_CONTEXT || (e->type==DU_EV_OPEN && (e->modifiers&DU_ALT)))){
+        du_get(u,LIST)->active=(unsigned)e->index;a->requested=0;refresh(a);
+        if(e->type==DU_EV_CONTEXT){if(!a->work.started)du_popup(u,a->printer_menu,8,e->x,e->y,LIST);}
+        else printer_properties(a);
+        return;
+    }
+    if(e->type==DU_EV_ACTIVATE && e->id==PROPERTIES){printer_properties(a);return;}
     if(e->type!=DU_EV_ACTIVATE || a->work.started || a->handlers)return;
     if(e->id==ADD){wizard(a,1);return;}
     if(e->id==BACK){wizard(a,0);return;}
@@ -380,7 +397,6 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
         du_input_box(u,CAPTURE_DIALOG,_("Capture Printer Port"),_("Send this CiukiDOS-mode port to the selected printer (LPT1, LPT2 or LPT3). Leave it empty to end the capture."),"LPT1");
         return;
     }
-    if(e->id==PROPERTIES){a->property.root=a->root;cp_ui_properties(&a->property,u,a->selected);return;}
     if(e->id==ABOUT){du_message(u,33000,_("Printers"),_("Documents print in the background. Use Printer Offline keeps jobs on this computer. Resume or Restart a document from the Document menu."),DU_DLG_ICON_INFO,NULL,0,0,0);return;}
     if(e->id==DRIVER){const char *const names[]={_("Driver: Generic Text"),_("Driver: PostScript"),_("Driver: PCL 5")};a->driver=(a->driver+1)%3;du_set_text(du_get(u,DRIVER),names[a->driver]);return;}
     if(e->id==FINISH){
@@ -402,6 +418,13 @@ static void idle(void *v)
     struct printers *a=v;
     if(du_job_ready(&a->work)){
         du_job_finish(&a->work);memcpy(a->capture,a->loaded_capture,sizeof(a->capture));a->config=a->loaded_config;a->offline_mask=a->loaded_offline_mask;a->count=a->loaded_count;memcpy(a->jobs,a->loaded_jobs,a->count*sizeof(a->jobs[0]));memcpy(a->details,a->loaded_details,a->count*sizeof(a->details[0]));refresh(a);
+        if(a->requested_properties){
+            a->requested_properties=0;
+            if(!a->error && a->requested && a->selected<CP_PRINTERS && a->config.printers[a->selected].present &&
+               !strcmp(a->requested_name,a->config.printers[a->selected].name)){
+                a->property.root=a->root;cp_ui_properties(&a->property,&a->ui,a->selected);
+            }else du_set_text(du_get(&a->ui,STATUS),_("The selected printer is no longer available."));
+        }
         if(a->command==PRINT_DROP){
             char status[256];snprintf(status,sizeof(status),P_("%u of %u document queued%s%s","%u of %u documents queued%s%s",a->drop_count),a->drop_submitted,a->drop_count,a->error?": ":".",a->error?ciuki_strerror(a->error):"");
             du_set_text(du_get(&a->ui,STATUS),status);
@@ -455,7 +478,7 @@ static void setup(struct printers *a)
     a->printer_menu[4]=(struct du_menu_item){C_("menu:printers printer", "Cancel All &Documents"),PURGE,0,0,0};
     a->printer_menu[5]=(struct du_menu_item){C_("menu:printers printer", "Co&nnect..."),CONNECT,0,0,0};
     a->printer_menu[6]=(struct du_menu_item){C_("menu:printers printer", "Capture Printer Por&t..."),CAPTURE,0,0,0};
-    a->printer_menu[7]=(struct du_menu_item){C_("menu:printers printer", "P&roperties"),PROPERTIES,0,0,0};
+    a->printer_menu[7]=(struct du_menu_item){C_("menu:printers printer", "P&roperties"),PROPERTIES,DU_KEY_ENTER,DU_ALT,0};
     a->document_menu[0]=(struct du_menu_item){C_("menu:printers document", "&Pause"),PAUSE,0,0,0};a->document_menu[1]=(struct du_menu_item){C_("menu:printers document", "&Resume"),RESUME,0,0,0};
     a->document_menu[2]=(struct du_menu_item){C_("menu:printers document", "R&estart"),RESTART,0,0,0};a->document_menu[3]=(struct du_menu_item){C_("menu:printers document", "&Cancel"),CANCEL,0,0,0};
     a->view_menu[0]=(struct du_menu_item){C_("menu:printers view", "&Refresh"),REFRESH,DU_KEY_F5,0,0};a->help_menu[0]=(struct du_menu_item){C_("menu:printers help", "&About Printing"),ABOUT,0,0,0};
@@ -503,6 +526,7 @@ int main(int argc,char **argv)
     for(int i=1;i<argc;i++){
         if(!strncmp(argv[i],"--channel-fd=",13)){char *end;long n=strtol(argv[i]+13,&end,10);if(*end || n<3 || n>=128){free(a);return 2;}channel=(int)n;}
         else if(!strcmp(argv[i],"--test=printers"))continue;
+        else if(!strcmp(argv[i],"--properties"))a->requested_properties=1;
         else if(!strncmp(argv[i],"--printer=",10)){
             char *end;unsigned long n=strtoul(argv[i]+10,&end,10);
             if(a->requested || end==argv[i]+10 || *end!=':' || !end[1] || strlen(end+1)>=sizeof(a->requested_name) || n>=CP_PRINTERS){free(a);return 2;}

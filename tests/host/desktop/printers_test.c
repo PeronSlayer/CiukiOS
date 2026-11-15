@@ -46,6 +46,10 @@ static void click(struct printers *a,int id)
     struct du_event e={.type=DU_EV_ACTIVATE,.id=id};
     event(&a->ui,&e,a);assert(a->work.started);du_job_finish(&a->work);publish(a);
 }
+static void printer_key(struct printers *a,int code,int down)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=down};du_input(&a->ui,&e);
+}
 static void finish_drop(struct printers *a)
 {
     for(unsigned i=0;!du_job_ready(&a->work);i++){
@@ -62,6 +66,13 @@ int main(void)
     a->dispatch=launch_handler;
     du_init(&a->ui,pixels,660,430);setup(a);assert(du_get(&a->ui,LIST)->hidden==0 && du_get(&a->ui,NAME)->hidden);
     background(a);publish(a);assert(a->printers==1 && strstr(a->labels[0],"Default"));
+    a->requested=1;a->requested_properties=1;strcpy(a->requested_name,a->config.printers[0].name);
+    schedule(a,0);while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}idle(a);
+    assert(a->property.active==4 && !a->requested_properties);
+    du_dialog_key(&a->ui,DU_KEY_ESC);assert(!a->property.active);
+    a->requested_properties=1;strcpy(a->requested_name,"Replaced printer");
+    schedule(a,0);while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}idle(a);
+    assert(!a->property.active && strstr(du_get(&a->ui,STATUS)->text,"no longer available"));a->requested=0;
     a->ui.dirty=0;struct du_event e={.type=DU_EV_ACTIVATE,.id=ADD};event(&a->ui,&e,a);assert(a->wizard && a->ui.dirty && !du_get(&a->ui,NAME)->hidden && du_get(&a->ui,LIST)->hidden);
     e.id=DRIVER;event(&a->ui,&e,a);assert(a->driver==CP_POSTSCRIPT);event(&a->ui,&e,a);assert(a->driver==CP_PCL);
     du_set_text(du_get(&a->ui,PORT),"relative");e.id=FINISH;event(&a->ui,&e,a);assert(a->wizard && !a->work.started && strstr(du_get(&a->ui,STATUS)->text,"absolute"));
@@ -137,7 +148,9 @@ int main(void)
     assert(!unlink(drag) && !unlink(unsupported));assert(!du_drop_source(DESK_DRAG_FILE));
     puts("PASS fx-bc printer drop: text/image, hit target, worker, queue metadata, source preserved, unsupported document and invalid target");
     a->ui.dirty=0;e.type=DU_EV_ACTIVATE;e.id=ADD;event(&a->ui,&e,a);assert(a->wizard && a->ui.dirty);frame(a,"printers-add");e.id=BACK;a->ui.dirty=0;event(&a->ui,&e,a);assert(!a->wizard && a->ui.dirty);
-    e.id=PROPERTIES;event(&a->ui,&e,a);assert(a->property.active==4 && a->ui.dialog.items[2].kind==DU_TABS);
+    du_focus(&a->ui,LIST);printer_key(a,DU_KEY_LALT,1);printer_key(a,DU_KEY_ENTER,1);
+    printer_key(a,DU_KEY_ENTER,0);printer_key(a,DU_KEY_LALT,0);
+    assert(a->property.active==4 && a->ui.dialog.items[2].kind==DU_TABS);
     frame(a,"printer-properties-general");
     a->ui.dialog.focus=2;du_dialog_key(&a->ui,DU_KEY_RIGHT);assert(a->ui.dialog.items[2].active==1 && !a->ui.dialog.items[22].hidden);
     frame(a,"printer-properties-details");
@@ -147,6 +160,14 @@ int main(void)
     frame(a,"printer-properties-graphics");
     du_set_text(&a->ui.dialog.items[21],"Cancelled rename");du_dialog_key(&a->ui,DU_KEY_ESC);
     assert(!a->property.active && !a->work.started && !strcmp(a->config.printers[1].name,"Office Laser"));
+    du_focus(&a->ui,LIST);printer_key(a,DU_KEY_MENU,1);printer_key(a,DU_KEY_MENU,0);
+    assert(a->ui.popup && a->ui.popup_count==8);printer_key(a,DU_KEY_ESC,1);printer_key(a,DU_KEY_ESC,0);
+    /* Alt+double-click can arrive while selection is refreshing the queue. */
+    schedule(a,0);
+    struct du_event inspect={.type=DU_EV_OPEN,.id=LIST,.index=1,.modifiers=DU_ALT};event(&a->ui,&inspect,a);
+    assert(a->requested_properties && !a->property.active);
+    while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}idle(a);
+    assert(a->property.active==4);du_dialog_key(&a->ui,DU_KEY_ESC);
     e.id=PROPERTIES;event(&a->ui,&e,a);du_set_text(&a->ui.dialog.items[3],"595");du_set_text(&a->ui.dialog.items[15],"842");
     a->ui.dialog.focus=0;du_dialog_key(&a->ui,DU_KEY_ENTER);assert(a->work.started);du_job_finish(&a->work);publish(a);
     assert(a->config.printers[1].page.width==595 && a->config.printers[1].page.height==842);

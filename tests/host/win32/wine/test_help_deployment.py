@@ -162,6 +162,14 @@ int main(void) {
     assert(!strcmp(cmd,"\"C:\\WINDOWS\\WINHLP32.EXE\" \"C:\\Help\\My File.HLP\""));
     assert(help_viewer_command("/mnt/d/docs/Guide.chm",&exe,cmd,sizeof(cmd))==1);
     assert(!strcmp(exe,"/WINDOWS/HH.EXE"));assert(strstr(cmd,"D:\\docs\\Guide.chm"));
+    for(char drive='A';drive<='Z';drive++) {
+        char source[64],expected[64];
+        snprintf(expected,sizeof(expected),"%c:\\docs\\Guide.chm",drive);
+        snprintf(source,sizeof(source),"/mnt/%c/docs/Guide.chm",drive);
+        assert(help_viewer_command(source,&exe,cmd,sizeof(cmd))==1 && strstr(cmd,expected));
+        source[5]=(char)(drive-'A'+'a');
+        assert(help_viewer_command(source,&exe,cmd,sizeof(cmd))==1 && strstr(cmd,expected));
+    }
     assert(help_viewer_command("/bad\"name.hlp",&exe,cmd,sizeof(cmd))==-EINVAL);
     assert(help_viewer_command("/guide.chm",&exe,cmd,8)==-ENAMETOOLONG);
     puts("PASS Start Help native topics and quoted Windows-viewer handoff, removable paths, rejected quote/truncation");

@@ -10,6 +10,10 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: apps/printers/main.c
+msgid "The selected printer is no longer available."
+msgstr "La stampante selezionata non è più disponibile."
+
+#: apps/printers/main.c
 msgid "Cannot start print queue worker."
 msgstr "Impossibile avviare il processo della coda di stampa."
 
