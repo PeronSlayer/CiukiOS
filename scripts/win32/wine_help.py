@@ -45,12 +45,15 @@ REGISTRATION = ROOT / 'apps/w32srv/help_defaults.inc'
 
 
 def candidate_output(output):
-    output = Path(output).resolve()
-    for protected in (wu.CACHE.resolve(), wu.CORE_DIR.resolve(),
-                      (ROOT / 'build/external/wine-10.0').resolve()):
-        if output == protected or output in protected.parents or protected in output.parents:
-            raise ValueError('help candidates must be separate from the core, upper cache and staged sources')
-    return output
+    absolute = Path(output).absolute()
+    resolved = absolute.resolve()
+    for configured in (wu.CACHE, wu.CORE_DIR, ROOT / 'build/external/wine-10.0'):
+        # A cache may be a symlink to another worktree. Its configured
+        # ancestors still contain that cache and must not be deleted either.
+        for candidate, protected in ((absolute, configured.absolute()), (resolved, configured.resolve())):
+            if candidate == protected or candidate in protected.parents or protected in candidate.parents:
+                raise ValueError('help candidates must be separate from the core, upper cache and staged sources')
+    return resolved
 
 
 def build(output=OUTPUT, archive=wu.ARCHIVE):

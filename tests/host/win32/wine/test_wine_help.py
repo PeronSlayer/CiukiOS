@@ -16,6 +16,24 @@ from scripts.win32 import census, wine_help as wh, wine_upper as wu
 
 
 class WineHelpTests(unittest.TestCase):
+    def test_symlinked_cache_roots_and_ancestors_are_protected(self):
+        from unittest.mock import patch
+        parent=wh.ROOT/'build/host'; parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='help-paths-',dir=parent) as name:
+            root=Path(name)
+            aliases=(root/'aliases/upper',root/'aliases/core',root/'build/external/wine-10.0')
+            targets=tuple(root/'targets'/n for n in ('upper','core','source'))
+            for alias,target in zip(aliases,targets):
+                target.mkdir(parents=True)
+                alias.parent.mkdir(parents=True,exist_ok=True)
+                alias.symlink_to(target,target_is_directory=True)
+            with patch.object(wu,'CACHE',aliases[0]), patch.object(wu,'CORE_DIR',aliases[1]), patch.object(wh,'ROOT',root):
+                for alias,target in zip(aliases,targets):
+                    for path in (alias,alias/'child',alias.parent,target,target/'child',target.parent):
+                        with self.subTest(path=path),self.assertRaises(ValueError):
+                            wh.candidate_output(path)
+                self.assertEqual(wh.candidate_output(root/'candidate'),(root/'candidate').resolve())
+
     def test_production_caches_are_protected(self):
         for path in (wu.CACHE, wu.CACHE / 'child', wu.CACHE.parent,
                      wu.CORE_DIR, wu.CORE_DIR / 'child',

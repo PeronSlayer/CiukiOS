@@ -118,6 +118,16 @@ HANDLE W32API CreateFileA(const char *p, DWORD access, DWORD share, SECURITY_ATT
     handles++; return (HANDLE)(uintptr_t)(0x100 + nfiles);
 }
 BOOL W32API CloseHandle(HANDLE h) { (void)h; CHECK(handles); handles--; return 1; }
+/* The document-redirection merge uses wide filesystem boundaries. This
+ * fixture has no documents.target contents; ordinary profile lookup applies. */
+BOOL W32API CreateDirectoryW(const WCHAR *w, SECURITY_ATTRIBUTES *sa)
+{ char p[260]; CHECK(shell_ansi(w,p,sizeof(p))); return CreateDirectoryA(p,sa); }
+DWORD W32API GetFileAttributesW(const WCHAR *w)
+{ char p[260]; CHECK(shell_ansi(w,p,sizeof(p))); return GetFileAttributesA(p); }
+HANDLE W32API CreateFileW(const WCHAR *w, DWORD a, DWORD share, SECURITY_ATTRIBUTES *sa, DWORD c, DWORD f, HANDLE t)
+{ char p[260]; CHECK(shell_ansi(w,p,sizeof(p))); return CreateFileA(p,a,share,sa,c,f,t); }
+BOOL W32API ReadFile(HANDLE h, void *d, DWORD n, DWORD *done, OVERLAPPED *o)
+{ (void)h; (void)d; (void)n; (void)o; if(done) *done=0; return 1; }
 BOOL W32API WriteFile(HANDLE h, const void *d, DWORD n, DWORD *done, OVERLAPPED *o) { (void)h; (void)d; (void)o; if (done) *done = n; return 1; }
 int W32API WideCharToMultiByte(DWORD cp, DWORD f, const WCHAR *s, int n, char *o, int cap, const char *d, BOOL *u)
 { (void)cp; (void)f; (void)d; (void)u; int i = 0; for (; (n < 0 || i < n) && i < cap; i++) { o[i] = (char)s[i]; if (n < 0 && !s[i]) return i + 1; } return i; }

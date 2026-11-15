@@ -18,7 +18,7 @@ class Win32BrokerTests(unittest.TestCase):
                         '-fsanitize='+sanitizers,'-fno-sanitize-recover=all',
                         '-I'+str(ROOT/'src/kernel/include'),
                         *[str(ROOT/s) for s in sources],'-o',str(program)],check=True,env=env)
-        for mode,marker in [('--service-records','fx-t26 W32 service records:'),
+        for mode,marker in [('--service-records','W32 service records:'),
                             ('--session-services','fx-t26 W32 session services:')]:
             with self.subTest(mode=mode):
                 result=subprocess.run([str(program),mode],capture_output=True,text=True,env=env,timeout=60)

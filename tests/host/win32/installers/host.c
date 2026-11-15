@@ -210,6 +210,8 @@ HANDLE W32API CreateFileW(const WCHAR *w,DWORD a,DWORD share,SECURITY_ATTRIBUTES
 { char p[260];return wide_path(w,p)?CreateFileA(p,a,share,sa,d,flags,t):K32_INVALID; }
 DWORD W32API GetFileAttributesW(const WCHAR *w)
 { char p[260];return wide_path(w,p)?GetFileAttributesA(p):~0u; }
+BOOL W32API CreateDirectoryW(const WCHAR *w,SECURITY_ATTRIBUTES *sa)
+{ char p[260];return wide_path(w,p)?CreateDirectoryA(p,sa):0; }
 BOOL W32API GetFileInformationByHandle(HANDLE h,BY_HANDLE_FILE_INFORMATION *out)
 {
   struct stat st;if(fstat((int)(intptr_t)h-16,&st))return fail();

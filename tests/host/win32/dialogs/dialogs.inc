@@ -1020,32 +1020,52 @@ static void test_win98_input_and_events(void) {
   CHECK(!SetWinEventHook(10, 5, 0, record_win_event, 0, 0, 0) && GetLastError() == 1426);
   HWND parent = CreateWindowExA(0, "Input Parent", "Input", WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
                                 20, 40, 400, 300, 0, 0, FIXTURE, 0);
+  /* OUTOFCONTEXT events are dispatched by the registering message loop. */
+  drain_input();
   CHECK(parent && saw_win_event(0x8000, parent));
   HWND edit = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE, 8, 8, 200, 22, parent,
                               (HANDLE)61, FIXTURE, 0);
+  drain_input();
   CHECK(edit && saw_win_event(0x8000, edit));
   SetActiveWindow(parent);
   SetFocus(edit);
+  drain_input();
   CHECK(saw_win_event(0x8005, edit));
   drain_input();
   /* keybd_event: 'C' down/up (VK and scan code); SendInput: 'I' and a
    * KEYEVENTF_UNICODE character. */
   keybd_event('C', 0, 0, 0);
   keybd_event('C', 0, 2 /* KEYUP */, 0);
-  uint8_t inputs[3 * 28] = {0};
+  uint8_t inputs[4 * 28] = {0};
   w32_put32(inputs, 1); inputs[4] = 'I';
   w32_put32(inputs + 28, 1); inputs[32] = 'I'; w32_put32(inputs + 36, 2);
   w32_put32(inputs + 56, 1); w32_put16(inputs + 62, '!'); w32_put32(inputs + 64, 4 /* UNICODE */);
-  CHECK(SendInput(3, inputs, 28) == 3);
+  w32_put32(inputs + 84, 1); w32_put16(inputs + 90, '!'); w32_put32(inputs + 92, 6 /* UNICODE | KEYUP */);
+  CHECK(SendInput(4, inputs, 28) == 4);
   CHECK(SendInput(1, inputs, 24) == 0 && GetLastError() == 87);
-  drain_input();
+  uint8_t invalid[28]; memcpy(invalid,inputs+56,sizeof(invalid));
+  w32_put16(invalid+4,'A');
+  CHECK(!SendInput(1,invalid,28) && GetLastError()==87); /* Unicode requires vk=0. */
+  w32_put16(invalid+4,0); w32_put32(invalid+8,5);
+  CHECK(!SendInput(1,invalid,28) && GetLastError()==87); /* No EXTENDEDKEY combination. */
+  MSG msg;
+  CHECK(!PeekMessageA(&msg,0,WM_CHAR,WM_CHAR,PM_NOREMOVE));
+  unsigned packet_down=0,packet_up=0;
+  while (PeekMessageA(&msg,0,0,0,PM_REMOVE)) {
+    if (msg.wParam==0xe7 && msg.message==WM_KEYDOWN) packet_down++;
+    if (msg.wParam==0xe7 && msg.message==WM_KEYUP) packet_up++;
+    TranslateMessage(&msg); DispatchMessageA(&msg);
+  }
+  CHECK(packet_down==1 && packet_up==1);
   char text[32];
   GetWindowTextA(edit, text, sizeof(text));
+  if (strcmp(text,"ci!")) fprintf(stderr,"synthesized edit text: '%s'\n",text);
   CHECK(!strcmp(text, "ci!"));
   win_event_count = 0;
-  CHECK(SetWindowTextA(parent, "Renamed") && saw_win_event(0x800C, parent));
-  CHECK(SetWindowPos(parent, 0, 30, 50, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) &&
-        saw_win_event(0x800B, parent));
+  CHECK(SetWindowTextA(parent, "Renamed"));
+  drain_input(); CHECK(saw_win_event(0x800C, parent));
+  CHECK(SetWindowPos(parent, 0, 30, 50, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
+  drain_input(); CHECK(saw_win_event(0x800B, parent));
   /* GetMenuBarInfo on a menu bar. */
   HMENU bar = CreateMenu();
   CHECK(bar && AppendMenuA(bar, MF_STRING, 1, "&File") && AppendMenuA(bar, MF_STRING, 2, "&Edit"));
@@ -1062,7 +1082,8 @@ static void test_win98_input_and_events(void) {
   info.cbSize = sizeof(info);
   CHECK(!GetMenuBarInfo(edit, -3, 0, &info));
   win_event_count = 0;
-  CHECK(DestroyWindow(edit) && saw_win_event(0x8001, edit));
+  CHECK(DestroyWindow(edit));
+  drain_input(); CHECK(saw_win_event(0x8001, edit));
   CHECK(UnhookWinEvent(hook) && !UnhookWinEvent(hook));
   win_event_count = 0;
   DestroyWindow(parent);

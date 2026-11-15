@@ -44,8 +44,8 @@ class KernelLoaderTests(unittest.TestCase):
             '-pthread','-o',str(cls.program)],check=True)
         cls._prepared = True
 
-    def command(self,mode,image,expected=0):
-        result=subprocess.run([self.program,self.images,mode,'/'+image.name,'/','observe'],
+    def command(self,mode,image,expected=0,root=None):
+        result=subprocess.run([self.program,self.images if root is None else root,mode,'/'+image.name,'/','observe'],
             capture_output=True,text=True,env=self.env,timeout=30)
         self.assertEqual(result.returncode,expected,result.stdout+result.stderr)
         self.assertIn('KERNEL_MODEL teardown PASS',result.stdout)
@@ -175,16 +175,34 @@ class KernelLoaderTests(unittest.TestCase):
 
     def test_gl_result_page_is_free_after_actual_imports(self):
         import shutil
-        builtins.build(self.images/'System/Win32')
-        target=self.images/'System/Win32/Fixtures';target.mkdir(exist_ok=True)
-        image='gl-exercise.exe'
-        shutil.copyfile(self.images/'System/Win32/fixtures'/image,target/image)
-        out=self.command('gl-startup',target/image)
-        self.assertIn('new result free commit RW zero GetModuleHandleA',out)
-        store=json.loads((self.images/'System/Win32/builtin-store.json').read_text())
-        self.assertEqual(sum(d['name']=='opengl32.dll' for d in store['dlls']),1)
-        self.assertEqual(sum(d['name']=='glu32.dll' for d in store['dlls']),1)
-        self.assertIn('PASS GLU builtin static import closure and kernel32 GetProcAddress; NURBS absent',out)
+        from scripts.win32 import upper_dlls
+        # Mesa's merged OpenGL provider imports the qualified Wine CRT.
+        # Use the image's verified stager, including its real dependency
+        # closure, rather than bind against an incomplete core-only store.
+        record=json.loads(upper_dlls.UPPER_RECORD.read_text())
+        qualified={n for n,r in record['dlls'].items() if r['qualified'] is True}
+        if not all((upper_dlls.UPPER_PE/n).is_file() for n in qualified):
+            self.skipTest('qualified Wine upper providers required for Mesa OpenGL; tests do not rebuild them')
+        # Core rebuilds reject unlisted PEs. Keep staged Wine providers out
+        # of the shared core store used by subsequent loader/dialog tests.
+        with tempfile.TemporaryDirectory(prefix='gl-imports-',dir=self.out) as name:
+            root=Path(name)
+            folder=root/'System/Win32'
+            builtins.build(folder)
+            store=json.loads((folder/'builtin-store.json').read_text())
+            _,staged=upper_dlls.stage_reused(folder,store)
+            self.assertIsNotNone(staged)
+            for path in staged.iterdir():
+                shutil.copyfile(path,folder/path.name)
+            target=folder/'Fixtures';target.mkdir(exist_ok=True)
+            image='gl-exercise.exe'
+            shutil.copyfile(folder/'fixtures'/image,target/image)
+            out=self.command('gl-startup',target/image,root=root)
+            self.assertIn('new result free commit RW zero GetModuleHandleA',out)
+            store=json.loads((folder/'builtin-store.json').read_text())
+            self.assertEqual(sum(d['name']=='opengl32.dll' for d in store['dlls']),1)
+            self.assertEqual(sum(d['name']=='glu32.dll' for d in store['dlls']),1)
+            self.assertIn('PASS GLU builtin static import closure and kernel32 GetProcAddress; NURBS absent',out)
 
     def test_fixed_address_virtualalloc_on_kernel_model(self):
         self.assertIn('PASS kernel32 fixed VirtualAlloc exact rounding collision=487 invalid=87 zero RW release',

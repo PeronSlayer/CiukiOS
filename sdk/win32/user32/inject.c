@@ -2,9 +2,9 @@
  * USER; Microsoft "keybd_event", "mouse_event", "SendInput", "INPUT",
  * "KEYBDINPUT", "MOUSEINPUT"; Wine 10.0 dlls/win32u/input.c
  * NtUserSendInput and dlls/user32/input.c keybd_event/mouse_event).
- * The events enter the same path as the desktop's input records
- * (u32_input), so the caller's windows see the usual WM_KEY*, WM_CHAR,
- * WM_MOUSE* sequence and the async key state follows. CiukiOS delivers to
+ * Physical events enter the desktop input path (u32_input); Unicode
+ * packets queue VK_PACKET and text for TranslateMessage. The caller's
+ * windows see the usual WM_KEY*, WM_CHAR, WM_MOUSE* sequence. CiukiOS delivers to
  * the windows of the calling thread's process: the target is the active
  * window of the calling thread (keyboard) or the root window under the
  * pointer (mouse); input for another process is dropped, as the desktop owns
@@ -54,9 +54,28 @@ static BOOL key(UINT vk, UINT scan, DWORD flags) {
   if (!root)
     return 0;
   if (flags & KEYEVENTF_UNICODE) {
-    /* A Unicode packet carries a character, not a key (vk 0). */
-    if (!(flags & KEYEVENTF_KEYUP)) /* source 2: a character with no key of its own */
-      deliver_from(root, 2, CIUKI_INPUT_TEXT, (int)(scan & 0xffff), 0, 0);
+    /* KEYBDINPUT: Unicode input is a VK_PACKET keystroke. Posting WM_CHAR
+     * here overtakes preceding keys whose text awaits TranslateMessage. */
+    if (vk || (flags & ~(KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)))
+      return u32_fail(87);
+    struct u32_thread *t = u32_thread();
+    if (!t) return 0;
+    BOOL down = !(flags & KEYEVENTF_KEYUP);
+    if (down && t->text_count >= 64) return u32_fail(1816);
+    HWND h = t->focus && u32_root(u32_window(t->focus)) == root ? t->focus : root->handle;
+    DWORD time = u32_ticks();
+    LPARAM lp = u32_key_lparam(scan & 255, down, !down, 0);
+    if (!u32_queue(t->id, h, down ? WM_KEYDOWN : WM_KEYUP, 0xe7 /* VK_PACKET */,
+                   lp, QS_KEY, time, u32_pointer)) return 0;
+    if (down) {
+      t->text[t->text_count++] = (MSG){h, WM_CHAR, (WPARAM)u32_ansi(scan & 0xffff), lp, time, u32_pointer};
+      /* Retain the Unicode text notification for subscribed input clients. */
+      struct ciuki_input_event e = {.source=2,.type=CIUKI_INPUT_TEXT,.code=(int)(scan & 0xffff),
+                                    .monotonic_ns=(uint64_t)time*1000000u};
+      u32_input_depth++;
+      u32_input_notify(root->handle,&e,0);
+      u32_input_depth--;
+    }
     return 1;
   }
   if (!(flags & KEYEVENTF_SCANCODE) || !scan)
