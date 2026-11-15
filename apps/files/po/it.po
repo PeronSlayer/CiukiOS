@@ -1305,6 +1305,10 @@ msgid "&Open"
 msgstr "&Apri"
 
 #: apps/files/app.c
+msgid "Install SoundFont"
+msgstr "Installa SoundFont"
+
+#: apps/files/app.c
 msgctxt "files popup item"
 msgid "E&xplore"
 msgstr "Esplora &risorse"
@@ -2709,6 +2713,10 @@ msgid "MIDI Sequence"
 msgstr "Sequenza MIDI"
 
 #: apps/files/model.c
+msgid "SoundFont Bank"
+msgstr "Banco SoundFont"
+
+#: apps/files/model.c
 msgid "MS-DOS Application"
 msgstr "Applicazione MS-DOS"
 
@@ -3813,10 +3821,6 @@ msgid "The file operation service is unavailable. Please try again."
 msgstr "Il servizio per le operazioni sui file non è disponibile. Riprovare."
 
 #: apps/files/transfer_ui.h
-msgid "Too many files are open."
-msgstr "Troppi file aperti."
-
-#: apps/files/transfer_ui.h
 msgid "The path does not name a folder."
 msgstr "Il percorso non indica una cartella."
 
@@ -3831,6 +3835,10 @@ msgstr "Si è verificato un errore del disco (errore di I/O)."
 #: apps/files/transfer_ui.h
 msgid "There is not enough memory."
 msgstr "Memoria insufficiente."
+
+#: apps/files/transfer_ui.h
+msgid "Too many files are open."
+msgstr "Troppi file aperti."
 
 #: apps/files/transfer_ui.h
 msgid "The file is not a CiukiOS program."

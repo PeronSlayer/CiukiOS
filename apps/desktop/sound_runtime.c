@@ -7,6 +7,9 @@
 #include "sounds.h"
 #include "sound_runtime.h"
 #include "sound_storage.h"
+/* fx-midisf: the system MIDI synthesizer's worker (midi_runtime.c); absent
+ * from harnesses that link the sound worker alone. */
+extern void desk_midi_start(void) __attribute__((weak));
 #include "access.h"
 /* The tone synthesiser is part of the accessibility engine (access.c); harnesses that link the worker alone have none. */
 extern unsigned access_tone_render(unsigned, int16_t *, unsigned, unsigned) __attribute__((weak));
@@ -264,4 +267,5 @@ void desk_sound_init(struct desktop *d)
     pthread_detach(thread);
     d->sound_event = notify; d->sound_request = request; d->sound_tone = tone;
     d->sound_shutdown = shutdown_wait; d->sound_cancel = cancel;
+    if (desk_midi_start) desk_midi_start();
 }

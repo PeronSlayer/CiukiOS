@@ -30,7 +30,7 @@ build_test() {
  "$root/apps/desktop/settings_io.c" "$out/audio_preference_store.o" "$out/audio_preference_transport.o" \
  "$root/tests/host/audio/audio_test.c" "$root/tests/host/proc/signal_legacy.c" \
  "$root/src/kernel/audio/registry_master.c" \
- "$root/src/kernel/audio/midi.c" "$root/src/kernel/audio/opl3.c" \
+ "$root/src/kernel/audio/midi.c" "$root/src/kernel/audio/midi_service.c" "$root/src/kernel/audio/opl3.c" \
  "$root/src/kernel/lib/sha256.c" \
  "$root/tests/host/proc/desktop_legacy.c" "$root/src/kernel/fs/fs_port.c" \
  "$root/src/kernel/fs/blkreq.c" "$root/src/kernel/fs/cache.c" "$root/src/kernel/fs/path.c" "$root/src/kernel/fs/fat.c" \
@@ -132,6 +132,7 @@ group_midi_bank() {
  "$out/midi_bank_test"
 }
 host_run_group midi-bank group_midi_bank
+host_run_group midi-soundfont python3 -m unittest tests.host.audio.test_midisf
 # Inspect the actual kernel target: x86_64 host division timings alone hide
 # the i686 runtime-helper overhead that caused the double-refill misses.
 

@@ -66,6 +66,9 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     struct cp_job mm_job;
     char mm_path[260];
     struct cp_mm_view mm_result;
+    struct cp_job sf_job;
+    struct cp_sf_request sf_request;
+    struct cp_sf_view sf_result;
     struct cp_job np_job;
     struct ciuki_network_admin2 np_request;
     struct cp_np_result np_result;
@@ -872,6 +875,65 @@ static int multimedia_result(void *ctx,struct cp_mm_view *v)
 {
     struct cp_main *m=ctx;if(!cp_job_ready(&m->mm_job))return 0;cp_job_finish(&m->mm_job);*v=m->mm_result;return 1;
 }
+/* Play test: a short built-in General MIDI phrase (piano arpeggio and
+ * chord over a bass note) through the native MIDI endpoint, so it reaches
+ * the CiukiOS Wavetable Synth exactly as every other client does. */
+static int sf_test(void)
+{
+    int fd=open("/dev/audio",O_WRONLY|O_NONBLOCK|O_CLOEXEC);if(fd<0)return -errno;
+    static const struct {uint8_t bytes[3];unsigned ms;} phrase[]={
+        {{0xc0,0,0},0},{{0xc1,32,0},0},{{0xb0,7,110},0},{{0xb1,7,100},0},
+        {{0x91,36,90},0},{{0x90,60,100},220},{{0x90,64,96},220},{{0x90,67,96},220},
+        {{0x90,72,104},700},{{0x80,60,0},0},{{0x80,64,0},0},{{0x80,67,0},0},{{0x80,72,0},0},{{0x81,36,0},0}};
+    int error=0;
+    for(unsigned i=0;i<sizeof(phrase)/sizeof(phrase[0]) && !error;i++) {
+        unsigned n=(phrase[i].bytes[0]&0xf0)==0xc0 ? 2 : 3;
+        for(unsigned tries=0;;tries++) {
+            int r=ciuki_midi_write(fd,phrase[i].bytes,n);
+            if(r==(int)n)break;
+            if(r<0 && errno!=EAGAIN){error=-errno;break;}
+            if(tries>=50){error=-ETIMEDOUT;break;}
+            struct timespec retry={.tv_sec=0,.tv_nsec=10000000};nanosleep(&retry,NULL);
+        }
+        if(phrase[i].ms){struct timespec delay={.tv_sec=0,.tv_nsec=(long)phrase[i].ms*1000000L};nanosleep(&delay,NULL);}
+    }
+    close(fd);return error;
+}
+static void soundfont_work(void *ctx)
+{
+    struct cp_main *m=ctx;struct cp_sf_request *q=&m->sf_request;struct cp_sf_view *v=&m->sf_result;
+    char user[200],settings[260];struct sf_store store;
+    memset(v,0,sizeof(*v));v->admin=self_admin(m);sf_session_store(&store,user,settings,v->admin);
+    int e=sf_options_load(&store,&v->options);
+    uint64_t total_k=0,free_k=0;int memory=memory_query(m,&total_k,&free_k);
+    if(q->action==CP_SF_INSTALL)e=memory ? memory : sf_install(&store,q->path,(int)q->system,free_k*1024u);
+    else if(q->action==CP_SF_DELETE)e=sf_remove(&store,q->path);
+    else if(q->action==CP_SF_SET) {
+        /* Only a catalogued (validated) bank; the result's own list is the scratch space. */
+        int count=sf_catalog(&store,v->fonts,SF_MAX_FONTS),found=0;
+        for(int i=0;i<count;i++)if(!strcmp(v->fonts[i].path,q->path))found=1;
+        if(!found)e=-ENOENT;
+        else if(!e){snprintf(v->options.path,sizeof(v->options.path),"%s",q->path);e=sf_options_save(&store,&v->options);}
+    }else if(q->action==CP_SF_OPTIONS) {
+        /* Effects and gain only: the bank choice is changed by SET alone. */
+        struct sf_options o=v->options;o.gain=q->options.gain;o.reverb=q->options.reverb;o.chorus=q->options.chorus;
+        e=e ? e : sf_options_save(&store,&o);
+    }else if(q->action==CP_SF_PLAY)e=sf_test();
+    v->error=e;
+    if(sf_options_load(&store,&v->options))sf_options_default(&v->options);
+    int count=sf_catalog(&store,v->fonts,SF_MAX_FONTS);v->count=count>0 ? (unsigned)count : 0;
+    if(v->options.path[0])snprintf(v->active,sizeof(v->active),"%s",v->options.path);
+    else (void)sf_default_bank(&store,total_k*1024u,free_k*1024u,v->active,sizeof(v->active));
+}
+static int soundfont_start(void *ctx,const struct cp_sf_request *q)
+{
+    struct cp_main *m=ctx;if(m->sf_job.started)return -EBUSY;
+    if(q->action<CP_SF_CATALOG || q->action>CP_SF_PLAY || q->system>1 || !memchr(q->path,0,sizeof(q->path)) ||
+       !memchr(q->options.path,0,sizeof(q->options.path)))return -EINVAL;
+    m->sf_request=*q;return cp_job_start(&m->sf_job,soundfont_work,m,notify_completion,m);
+}
+static int soundfont_result(void *ctx,struct cp_sf_view *v)
+{struct cp_main *m=ctx;if(!cp_job_ready(&m->sf_job))return 0;cp_job_finish(&m->sf_job);*v=m->sf_result;return 1;}
 static void network_admin_work(void *ctx)
 {
     struct cp_main *m=ctx;m->np_result.record=m->np_request;
@@ -1771,6 +1833,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->network_begin=network_begin; h->network_poll=network_poll;
     if(cp_provider_available()) { h->provider_begin=provider_start;h->provider_poll=provider_result; }
     h->mm_begin=multimedia_start;h->mm_poll=multimedia_result;
+    h->sf_begin=soundfont_start;h->sf_poll=soundfont_result;
     h->np_begin=network_admin_start;h->np_poll=network_admin_result;
     h->dun_begin=dialup_start;h->dun_poll=dialup_result;h->notify=control_notify;
     h->cert_begin=certificate_start;h->cert_poll=certificate_result;
@@ -1835,6 +1898,7 @@ static void control_destroy(struct cp_main *m)
     codec_stop(m);
     cp_job_finish(&m->display_status.job);
     cp_job_finish(&m->mm_job);
+    cp_job_finish(&m->sf_job);
     cp_job_finish(&m->np_job);cp_provider_wipe(&m->np_request,sizeof(m->np_request));
     cp_job_finish(&m->dun_job);cp_provider_wipe(&m->dun_request,sizeof(m->dun_request));
     cp_job_finish(&m->provider_job);cp_provider_wipe(&m->provider_request,sizeof(m->provider_request));
@@ -1852,7 +1916,7 @@ static void control_destroy(struct cp_main *m)
 int main(int argc, char **argv)
 {
     int channel = 3, page = CP_HOME;
-    const char *set_wallpaper=NULL;
+    const char *set_wallpaper=NULL,*install_soundfont=NULL;
     unsigned game=0;
     for (int i = 1; i < argc; i++) {
         if (!strncmp(argv[i], "--channel-fd=", 13)) {
@@ -1861,6 +1925,7 @@ int main(int argc, char **argv)
             channel = (int)n;
         } else if (!strncmp(argv[i], "--panel=", 8)) page = cp_page_index(argv[i] + 8);
         else if (!strncmp(argv[i],"--set-wallpaper=",16)) { set_wallpaper=argv[i]+16; page=CP_DISPLAY; }
+        else if (!strncmp(argv[i],"--install-soundfont=",20)) {install_soundfont=argv[i]+20;page=CP_MULTIMEDIA;}
         else if (!strncmp(argv[i],"--game=",7)) {
             char *end;unsigned long n=strtoul(argv[i]+7,&end,10);
             if (!argv[i][7] || *end || !n || n>DESK_GAME_COUNT) return 2;
@@ -1878,6 +1943,7 @@ int main(int argc, char **argv)
     struct cp_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
     if (control_init(m,channel,page,game,set_wallpaper)) { free(m); return 1; }
+    if(install_soundfont)cp_soundfont_install(&m->app,install_soundfont);
     int r = control_run(m);
     control_destroy(m); free(m);
     return r < 0 ? 1 : 0;

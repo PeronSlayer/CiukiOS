@@ -793,6 +793,32 @@ static void test_mpu_uart_exit(void)
     puts("fx-mpuuart: UART shutdown status loop ends without data/IRQ/tick, stale ACK flushed, command class and GM restart PASS");
 }
 
+/* fx-midisf: the SB DSP MIDI port (38h, UART mode 34h) feeds the same MIDI
+ * output as the MPU-401 data port: timestamped bytes for the system synth
+ * and the in-VM FM converter. Before fx-midisf both only counted bytes. */
+static void test_sb_midi(void)
+{
+    struct dosvm *v=audio_vm_create(); uint32_t token;
+    CHECK(!dosvm_audio_attach(v->info.key,&token));
+    dsp_reset(v);
+    static const uint8_t on[]={0x92,62,110},off[]={0x82,62,0};
+    for (unsigned i=0;i<3;i++) { dsp(v,0x38); dsp(v,on[i]); }
+    CHECK(v->audio.sb.midi_bytes==3 && v->audio.midi.voice[0].key && v->audio.midi.voice[0].note==62);
+    dsp(v,0x34); CHECK(v->audio.sb.uart);
+    for (unsigned i=0;i<3;i++) a_out(v,SB+0xC,off[i]);
+    CHECK(v->audio.sb.midi_bytes==6 && !v->audio.midi.voice[0].key);
+    dsp_reset(v); CHECK(!v->audio.sb.uart);
+    dsp(v,0xE1); CHECK(dsp_read(v)==4 && dsp_read(v)==5); /* commands again after the reset */
+    CHECK(v->audio.sb.midi_bytes==6);
+    struct dosvm_audio_event events[128]; uint8_t seen[8]; unsigned bytes=0;
+    for (int n; (n=dosvm_audio_events(v->info.key,token,events,128))>0;)
+        for (int i=0;i<n;i++) if (events[i].kind==DOSVM_EVENT_MIDI_BYTE) {
+            CHECK(!events[i].reg && bytes<sizeof(seen)); seen[bytes++]=events[i].value;
+        }
+    CHECK(bytes==6 && !memcmp(seen,on,3) && !memcmp(seen+3,off,3));
+    destroy(v,true); empty();
+    puts("fx-midisf SB DSP MIDI: 38h and UART mode 34h reach the MIDI output (synth bytes + FM), reset leaves UART mode PASS");
+}
 static void test_mpu_reset_log(void)
 {
     struct dosvm *v=audio_vm_create();
@@ -852,7 +878,7 @@ static void test_audio(void)
     printf("F1-87 window presenter absent=300ms SB16 blocks=%u IRQ_latency_max_us=%u parked=0 PASS\n",
         guest.serviced,busy->audio.sb.cadence.irq_latency_max_us);
     destroy(busy,true); empty();
-    test_mpu_uart();
+    test_mpu_uart(); test_sb_midi();
     test_mpu_uart_exit(); test_mpu_reset_log();
     test_vm_late();
     test_audio_tiny_auto_init();

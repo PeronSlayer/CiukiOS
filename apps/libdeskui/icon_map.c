@@ -224,7 +224,7 @@ const struct du_icon_map du_icon_map[] = {
     {"type:.jpeg", "image-x-generic"}, {"type:.tga", "image-x-generic"}, {"type:.ico", "image-x-generic"},
     {"type:.ppm", "image-x-generic"}, {"type:.lbm", "image-x-generic"}, {"type:.tif", "image-x-generic"},
     {"type:.tiff", "image-x-generic"}, {"type:.svg", "image-x-generic"},
-    {"type:.wav", "audio-x-generic"}, {"type:.mid", "audio-x-generic"}, {"type:.midi", "audio-x-generic"},
+    {"type:.wav", "audio-x-generic"}, {"type:.mid", "audio-x-generic"}, {"type:.midi", "audio-x-generic"}, {"type:.rmi", "audio-x-generic"},
     {"type:.voc", "audio-x-generic"}, {"type:.mod", "audio-x-generic"}, {"type:.s3m", "audio-x-generic"},
     {"type:.xm", "audio-x-generic"}, {"type:.it", "audio-x-generic"}, {"type:.mp3", "audio-x-generic"},
     {"type:.ogg", "audio-x-generic"}, {"type:.m3u", "audio-x-generic"}, {"type:.au", "audio-x-generic"}, {"type:.aif", "audio-x-generic"},

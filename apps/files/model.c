@@ -365,6 +365,7 @@ static const struct { const char *ext, *type; enum fm_kind kind; } types[] = {
     {"mp3", N_("MP3 Audio"), FM_KIND_AUDIO}, {"ogg", N_("Ogg Vorbis Audio"), FM_KIND_AUDIO},
     {"m3u", N_("Music Playlist"), FM_KIND_AUDIO},
     {"wav", N_("Wave Sound"), FM_KIND_AUDIO}, {"mid", N_("MIDI Sequence"), FM_KIND_AUDIO},
+    {"rmi", N_("MIDI Sequence"), FM_KIND_AUDIO}, {"sf2", N_("SoundFont Bank"), FM_KIND_FILE},
     {"com", N_("MS-DOS Application"), FM_KIND_APP}, {"exe", N_("Application"), FM_KIND_APP},
     {"elf", N_("ELF Program"), FM_KIND_FILE}, {"img", N_("Disk Image"), FM_KIND_FILE},
     {"lnk", N_("Shortcut"), FM_KIND_FILE}, {"pif", N_("MS-DOS Shortcut"), FM_KIND_APP},

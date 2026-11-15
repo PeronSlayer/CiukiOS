@@ -5,6 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef CIUKI_MIDISF_ROUTE_TEST
+#include <ciuki/midi_service.h>
+#endif
 static struct wa_engine engine;
 static uint32_t messages[20], at[20], count, done_count;
 static uint8_t wire[4096];
@@ -28,6 +31,9 @@ int wa_capture_native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t b
   assert(q->bytes && q->bytes<=128 && !q->accepted);
   if(!tx_budget)return -EAGAIN;
   unsigned take=q->bytes;if(tx_budget>0 && take>(unsigned)tx_budget)take=tx_budget;
+#ifdef CIUKI_MIDISF_ROUTE_TEST
+  if(midi_service_ready() && selected_port==123)for(unsigned i=0;i<take;i++)assert(!midi_service_byte((void *)(uintptr_t)77,q->data[i]));
+#endif
   assert(wire_count+take<=sizeof(wire));memcpy(wire+wire_count,q->data,take);wire_count+=take;
   if(tx_budget>0)tx_budget-=take;q->accepted=take;return 0;
 }
@@ -203,5 +209,14 @@ int main(void) {
   assert(!midiOutShortMsg(h,0x7f4090));assert(!midiOutClose(h));wa_dispatch(&engine);
   external_ports=1;
   puts("PASS multiple actual MIDI endpoint identities and explicit auxiliary UART open/GetID");
+#ifdef CIUKI_MIDISF_ROUTE_TEST
+  struct file_description *renderer=(void *)(uintptr_t)1;
+  struct ciuki_synth_batch batch={.action=CIUKI_SYNTH_CLAIM,.enabled=1};
+  assert(!midi_service_control(renderer,&batch));
+  assert(!midiOutOpen(&h,0,0,0,0));assert(!midiOutShortMsg(h,0x643c90));assert(!midiOutClose(h));wa_dispatch(&engine);
+  batch=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};assert(!midi_service_control(renderer,&batch) && batch.count>=6);
+  assert(batch.events[3].byte==0x90 && batch.events[4].byte==60 && batch.events[5].byte==100);
+  midi_service_detach(renderer);puts("PASS Win32 midiOut uses same system service endpoint as native and DOS UART");
+#endif
   return 0;
 }

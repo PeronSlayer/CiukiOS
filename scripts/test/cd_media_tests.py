@@ -89,7 +89,7 @@ PAYLOAD = {
     "/Games/CIUKIGAM.IMG": bytes(10240),
     "/system/dos/DOSBOOT.IMG": bytes([0xEB, 0x3C, 0x90]) + bytes(8189),
     "/WINDOWS/FONTS/LiberationMono-Regular.ttf": b"font fixture" * 50,
-    "/WINDOWS/SYSTEM/soundfonts.json": b"{}\n",
+    "/system/SoundFonts/soundfonts.json": b"{}\n",
     "/Documents/empty.txt": b"",
     "/Documents/A long Mixed Case name.txt": b"long name\n",
     # sec-user-02: the ready image's seed and state (excluded from the CD).
@@ -106,7 +106,7 @@ PAYLOAD["/system/SETUP.LST"] = _components.catalogue(
     [{"path": p, "sha256": hashlib.sha256(d).hexdigest(), "size": len(d)} for p, d in sorted(PAYLOAD.items())])[0]
 DIRECTORIES = ["/Documents", "/Documents/Desktop", "/Games", "/Program Files", "/Program Files/Common Files",
                "/Programs", "/System", "/System/Win32", "/System/licenses", "/System/dos", "/System/sdk",
-               "/System/sdk/include", "/WINDOWS", "/WINDOWS/FONTS", "/WINDOWS/SYSTEM", "/System/Security", "/System/Services"]
+               "/System/sdk/include", "/WINDOWS", "/WINDOWS/FONTS", "/WINDOWS/SYSTEM", "/System/SoundFonts", "/System/Security", "/System/Services"]
 PROVISIONING = {"kind": "ready", "origin": 1, "seed": "/System/Security/provision.seed", "state": "/System/Security/bootstrap.state"}
 CD_PAYLOAD = {p: d for p, d in PAYLOAD.items() if not p.casefold().startswith("/system/security/")}  # what Setup media carry
 
@@ -271,7 +271,7 @@ class EligibilityTests(unittest.TestCase):
         war2 = next(c for c in self.config["components"] if c["id"] == "war2-demo")
         self.assertEqual((war2["class"], war2["package"]), ("bundled-shareware", "war2-demo"))
         self.assertIn("PRIOR signed written permission", war2["conditions"])
-        self.assertEqual(assignment["/WINDOWS/SYSTEM/soundfonts.json"], "soundfont")
+        self.assertEqual(assignment["/system/SoundFonts/soundfonts.json"], "soundfont")
         self.assertIn("WINE100.TXZ", required)
         self.assertIn("NETSURF.TGZ", required)
         self.assertIn("CIUKIOS.ZIP", required)

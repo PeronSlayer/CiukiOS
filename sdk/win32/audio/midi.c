@@ -41,8 +41,10 @@ struct midi {
 };
 static struct midi *device;
 static uint32_t midi_volume = 0xffffffffu;
+#ifdef W32_HOST_MODEL
 static const void *bank;
 static HANDLE section;
+#endif
 /* Missing SoundFont: use the existing per-descriptor native FM renderer.
  * No synth implementation or SMF parser is duplicated here. */
 static int fm_fd=-1;
@@ -164,6 +166,11 @@ static void synth_reset(void) {
 }
 static uint32_t load_bank(uint32_t id) {
   if(id && id!=UINT32_MAX){uint32_t identity=native_endpoint(id);return identity ? fm_open(identity) : 2;}
+#ifndef W32_HOST_MODEL
+  /* All production clients use the system service. The native endpoint
+   * supplies FM when its desktop SoundFont renderer is unavailable. */
+  return fm_open(id==UINT32_MAX ? 0 : native_endpoint(0));
+#else
   if (id==UINT32_MAX && preferred_fm()) return fm_open(0);
   if (bank)
     return 0;
@@ -199,6 +206,7 @@ static uint32_t load_bank(uint32_t id) {
            full ? "v=1 bank=FluidR3_GM threshold_mib=384 cache=0 voices=64"
                 : "v=1 bank=FluidR3_Ciuki threshold_mib=384 cache=0 voices=64");
   return 0;
+#endif
 }
 static struct midi *get(uintptr_t h) {
   return h == (uintptr_t)device ? device : 0;
@@ -246,16 +254,16 @@ static uint32_t caps(uintptr_t id, void *out, uint32_t n, int wide) {
   w32_put16(p, 1);
   w32_put16(p + 2, 1);
   w32_put32(p + 4, 0x100);
-  const char *s = external ? "AudioPCI external MIDI port" : "CiukiOS General MIDI";
+  const char *s = external ? "AudioPCI external MIDI port" : "CiukiOS Wavetable Synth";
   for (unsigned i = 0; s[i]; i++)
     if (wide)
       w32_put16(p + 8 + i * 2, s[i]);
     else
       p[8 + i] = (uint8_t)s[i];
   unsigned at = wide ? 72 : 40;
-  w32_put16(p + at, external ? 1 : 2);
-  w32_put16(p + at + 2, external ? 0 : 64);
-  w32_put16(p + at + 4, external ? 0 : 64);
+  w32_put16(p + at, external ? 1 : 7); /* MOD_SWSYNTH */
+  w32_put16(p + at + 2, external ? 0 : 32);
+  w32_put16(p + at + 4, external ? 0 : 32);
   w32_put16(p + at + 6, 65535);
   w32_put32(p + at + 8, external ? 0 : 3);
   uint32_t size = wide ? 84 : 52;
@@ -421,6 +429,12 @@ uint32_t W32API midiOutSetVolume(uintptr_t h, uint32_t v) {
   if(d && d->id){CiukiAudioUnlock();return 8;}
   midi_volume = v;
   wa_synth_volume(v);
+#if !defined(W32_HOST_MODEL) || defined(MPLAYER_TEST_FM)
+  if(fm_fd>=0) {
+    struct ciuki_audio_gain gain={.version=1,.size=sizeof(gain),.left=(v&65535u)*100u/65535u,.right=(v>>16)*100u/65535u};
+    if(wa_capture_native(CIUKI_SYS_DEVCTL,fm_fd,AUDIO_SET_GAIN,(uintptr_t)&gain,sizeof(gain))) {CiukiAudioUnlock();return 6;}
+  }
+#endif
   CiukiAudioUnlock();
   return 0;
 }

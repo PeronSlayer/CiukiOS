@@ -34,6 +34,7 @@
 #include "thumbnail_decode.inc"
 
 enum {
+    C_INSTALL_SF=7460,
     C_BACK = 1, C_FORWARD, C_UP, C_CUT, C_COPY, C_PASTE, C_DELETE, C_PROPERTIES, C_VIEWS,
     C_OPEN, C_OPEN_NOTE, C_NEW_FOLDER, C_NEW_TEXT, C_RENAME, C_CLOSE, C_SELECT_ALL, C_INVERT,
     C_ICONS, C_LIST, C_DETAILS, C_SORT_NAME, C_SORT_SIZE, C_SORT_TYPE, C_SORT_MODIFIED, C_REFRESH,
@@ -2108,6 +2109,14 @@ static int spawn(struct files_app *a, const char *program, char *const argv[])
     if (!a->spawn) return -ENOSYS;
     return a->spawn(a, program, argv);
 }
+static int soundfont_file(const char *name)
+{size_t n=strlen(name);return n>4 && !strcasecmp(name+n-4,".sf2");}
+static void install_soundfont(struct files_app *a,unsigned index)
+{
+    char path[FM_PATH],argument[FM_PATH+24];if(fm_entry_path(&a->model,index,path))return;
+    snprintf(argument,sizeof(argument),"--install-soundfont=%s",path);
+    char *argv[]={"control",argument,NULL};int r=spawn(a,"/Programs/control",argv);if(r<0)files_launch_failed(a,r);
+}
 
 static void open_item(struct files_app *a, unsigned index, int with_note)
 {
@@ -2127,6 +2136,7 @@ static void open_item(struct files_app *a, unsigned index, int with_note)
     if (e->bin) { bin_item_properties(a, index); return; }   /* G2: an item in the bin opens its properties */
     if (fm_entry_path(&a->model, index, path)) return;
     if (e->meta.type == FM_DIR && !with_note) { files_navigate(a, path); return; }
+    if(!with_note && soundfont_file(e->name)){install_soundfont(a,index);return;}
     if (e->meta.type == FM_FILE) history_document(a, path);   /* fx-bc-fm1 round 2: the History bar */
     if (!with_note && a->shell_open) { int r=a->shell_open(a,path); if (r<0) files_launch_failed(a,r); return; }
     if (!with_note && !classified && e->meta.type==FM_FILE && !e->meta.exec && !strchr(e->name,'.')) {
@@ -3075,6 +3085,7 @@ static void context(struct files_app *a, const struct du_event *e)
         int autoplay = n == 1 ? autoplay_drive(a, (unsigned)e->index) : -1;
         if (autoplay >= 0) popup_add(a, C_("files popup item", "Auto&Play"), C_AUTOPLAY, DU_ITEM_DEFAULT);
         popup_add(a, C_("files popup item", "&Open"), C_OPEN, autoplay >= 0 ? 0 : DU_ITEM_DEFAULT);
+        if(n==1 && it->meta.type==FM_FILE && soundfont_file(it->name))popup_add(a,_("Install SoundFont"),C_INSTALL_SF,0);
         if (it->meta.type==FM_DIR) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
         if (n==1 && it->meta.type==FM_DIR && !fm_is_recycle(m->path)) popup_add(a,C_("files popup item", "S&haring..."),C_SHARING,a->sharing?0:DU_ITEM_DISABLED);
         if (m->searching) popup_add(a, C_("files popup item", "Open Containing &Folder"), C_FIND_FOLDER, 0);
@@ -3414,6 +3425,13 @@ static void command(struct files_app *a, int id)
         if (r) error_box(a, _("Files"), _("Cannot refresh the folder:"), r);
         break;
     }
+    case C_INSTALL_SF:
+        if (fm_selected(m,NULL)==1) {
+            unsigned at=m->active<m->count && m->entries[m->active].selected ? m->active : 0;
+            while (at<m->count && !m->entries[at].selected) at++;
+            if (at<m->count && m->entries[at].meta.type==FM_FILE && soundfont_file(m->entries[at].name)) install_soundfont(a,at);
+        }
+        break;
     case C_EXPLORE_SELECTION: command(a,C_EXPLORE); /* fall through */
     case C_OPEN:
         if (fm_selected(m,NULL)) {

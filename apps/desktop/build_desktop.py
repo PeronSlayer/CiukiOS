@@ -287,7 +287,8 @@ def build():
     sources["regedit"] = ["../regedit/main.c", "../regedit/app.c", "../accessories/acc.c"]
     sources["control"].append("../control/provider.c")
     sources["control"].append("../control/dialup.c")
-    sources["control"] += ["../control/multimedia.c", "../../sdk/pe/pe.c"]
+    sources["control"] += ["../control/multimedia.c", "../../sdk/pe/pe.c", "soundfont.c"]
+    sources["desktop"] += ["soundfont.c", "midi_synth.c", "midi_runtime.c"]
     sources["control"].append("../control/certificates.c")
     sources["control"] += ["../../"+n for n in runpy.run_path(str(ROOT / "apps/control/certificate_sources.py"))["CRYPTO"]]
     # nw2 owns these interfaces. Link its protected store when the service
@@ -321,7 +322,7 @@ def build():
                           *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),
                           *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
                           *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name == "terminal" else []),
-                          *( ["-ldisk"] if name in ("terminal", "diskmgmt") else []), *( ["-lm"] if name in ACCESSORIES else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
+                          *( ["-ldisk"] if name in ("terminal", "diskmgmt") else []), *( ["-lm"] if name in (*ACCESSORIES,"desktop") else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
         subprocess.run(commands[name], check=True, cwd=ROOT, env=env)
         evidence[name] = lua.checker().inspect(OUT / name)
     # Toolkit/compositor remain integer-only; TinyGL's scene uses the SDK x87 ABI.

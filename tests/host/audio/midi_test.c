@@ -14,6 +14,7 @@
 #include <ciuki/audio.h>
 #include <ciuki/midi_fm.h>
 #include <ciuki/opl3.h>
+
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL %u: %s\n",__LINE__,#x); exit(1); } } while (0)
 struct audio_state audio;
 static unsigned allocations,wakes;
@@ -270,11 +271,86 @@ static void gm_sound_set(void)
     gm_bytes(&m,(const uint8_t[]){0xff},1); CHECK(!notes(&m));
     puts("PASS fx-bc GM sound set: 128 melodic and 47 percussion patches audible; 36 voices across 16 channels; bank two/reset/active-patch lifetime");
 }
+#ifdef CIUKI_MIDISF_ROUTE_TEST
+#include <ciuki/midi_service.h>
+static unsigned signals;
+void midi_service_signal(void) { signals++; }
+static struct ciuki_synth_batch poll_batch(struct file_description *renderer)
+{
+    struct ciuki_synth_batch b={.version=1,.size=sizeof(b),.action=CIUKI_SYNTH_POLL};
+    CHECK(!midi_service_control(renderer,&b));return b;
+}
+/* fx-midisf: a native MIDI stream (Win32 midiOut/midiStream/MCI and native
+ * apps all write AUDIO_MIDI_WRITE) reaches the system synth service as
+ * copied bytes after its volume, falls back to FM without a renderer, and
+ * the service's bounds hold. */
+static void shared_service(void)
+{
+    struct file_description *renderer=(void *)(uintptr_t)1,*other=(void *)(uintptr_t)2;
+    struct ciuki_synth_batch b={.version=1,.size=sizeof(b),.action=CIUKI_SYNTH_CLAIM,.enabled=1,.wait_ms=5};
+    CHECK(midi_service_control(renderer,&b)==-EINVAL); /* a wait belongs to POLL only */
+    b=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};CHECK(midi_service_control(renderer,&b)==-EACCES);
+    b=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_CLAIM,.enabled=1};
+    CHECK(!midi_service_control(renderer,&b) && midi_service_ready() && b.generation);
+    unsigned generation=b.generation;
+    CHECK(!midi_service_pending(renderer) && midi_service_pending(other));
+    b=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL,.wait_ms=CIUKI_SYNTH_WAIT_MAX+1};CHECK(midi_service_control(renderer,&b)==-EINVAL);
+    b=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL,.count=1};CHECK(midi_service_control(renderer,&b)==-EINVAL);
+    b=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};b.events[3].byte=1;CHECK(midi_service_control(renderer,&b)==-EINVAL);
+    struct audio_stream stream={.gain={80,60}};audio.caps.output_rate=48000;
+    struct ciuki_midi_data d={.bytes=3,.data={0x90,60,100}};
+    CHECK(!audio_midi_write(&stream,&d));int64_t sum[AUDIO_QUANTUM][2]={{0}};
+    unsigned before=signals;audio_midi_mix(&stream,sum,AUDIO_QUANTUM);
+    CHECK(signals==before+1 && midi_service_pending(renderer)); /* one wake per empty->pending */
+    b=poll_batch(renderer);CHECK(b.count==4 && b.generation==generation);
+    CHECK(b.events[0].byte==(CIUKI_SYNTH_GAIN|(80u<<8)|60u) && b.events[1].byte==0x90 && b.events[2].byte==60 && b.events[3].byte==100);
+    for(unsigned i=0;i<AUDIO_QUANTUM;i++)CHECK(!sum[i][0] && !sum[i][1]); /* no local FM while the synth renders */
+    CHECK(stream.last_output>=AUDIO_QUANTUM);
+    /* A volume change is one event; a new generation resends it. */
+    stream.gain[0]=stream.gain[1]=100;audio_midi_mix(&stream,sum,AUDIO_QUANTUM);
+    b=poll_batch(renderer);CHECK(b.count==1 && b.events[0].byte==(CIUKI_SYNTH_GAIN|(100u<<8)|100u));
+    b=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_CLAIM,.enabled=0};CHECK(!midi_service_control(renderer,&b) && !midi_service_ready());
+    /* Paused (a bank reload): the stream renders FM itself. */
+    d=(struct ciuki_midi_data){.bytes=3,.data={0x91,64,110}};CHECK(!audio_midi_write(&stream,&d));
+    int64_t fm[AUDIO_QUANTUM][2]={{0}};unsigned loud=0;
+    for(unsigned q=0;q<8;q++){memset(fm,0,sizeof(fm));audio_midi_mix(&stream,fm,AUDIO_QUANTUM);for(unsigned i=0;i<AUDIO_QUANTUM;i++)loud+=fm[i][0]!=0;}
+    CHECK(loud);
+    b=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_CLAIM,.enabled=1};CHECK(!midi_service_control(renderer,&b) && b.generation!=generation);
+    d=(struct ciuki_midi_data){.bytes=1,.data={0xf8}};CHECK(!audio_midi_write(&stream,&d));audio_midi_mix(&stream,sum,AUDIO_QUANTUM);
+    b=poll_batch(renderer);CHECK(b.count==2 && b.events[0].byte==(CIUKI_SYNTH_GAIN|(100u<<8)|100u) && b.events[1].byte==0xf8);
+    audio_midi_close(&stream);
+    b=poll_batch(renderer);CHECK(b.count==1 && b.events[0].byte==CIUKI_SYNTH_CLOSE);
+    /* Bounded queue: backpressure, a close still gets through and purges only its owner's bytes. */
+    int source=0,keep=0;CHECK(midi_service_byte(&source,CIUKI_SYNTH_CLOSE)==-EINVAL);
+    CHECK(midi_service_byte(&source,CIUKI_SYNTH_GAIN|(101u<<8))==-EINVAL && midi_service_byte(NULL,0x90)==-EINVAL);
+    CHECK(!midi_service_byte(&keep,0xfe));
+    for(unsigned i=0;i<2047;i++)CHECK(!midi_service_byte(&source,0xf8));
+    CHECK(midi_service_byte(&source,0xf8)==-EAGAIN);midi_service_close(&source);
+    CHECK(midi_service_byte(&source,0xf8)==-EAGAIN); /* a reused address waits for its CLOSE */
+    b=poll_batch(renderer);CHECK(b.count==2 && b.events[0].byte==CIUKI_SYNTH_CLOSE && b.events[1].byte==0xfe);
+    CHECK(!midi_service_byte(&source,0x90)); /* after the CLOSE: a fresh source */
+    /* 64 sources at most: the 65th waits. */
+    static int owners[CIUKI_SYNTH_SOURCES+1];
+    for(unsigned i=0;i<CIUKI_SYNTH_SOURCES-2;i++)CHECK(!midi_service_byte(&owners[i],0xfe));
+    CHECK(midi_service_byte(&owners[CIUKI_SYNTH_SOURCES],0xfe)==-EAGAIN);
+    b=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_CLAIM,.enabled=1};CHECK(midi_service_control(other,&b)==-EBUSY);
+    b=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_RELEASE};CHECK(midi_service_control(other,&b)==-EACCES);
+    midi_service_detach(other);CHECK(midi_service_ready());
+    midi_service_detach(renderer);CHECK(!midi_service_ready() && midi_service_byte(&source,0x90)==-ENODEV);
+    b=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_CLAIM,.enabled=1};CHECK(!midi_service_control(other,&b));
+    b=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_RELEASE};CHECK(!midi_service_control(other,&b) && !midi_service_ready());
+    puts("PASS native shared MIDI service: stream volume then copied bytes, no local FM while claimed, FM while paused, "
+         "generation resend, close/purge, bounded queue and sources, exclusive renderer, detach/release FM fallback");
+}
+#endif
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     parser(); bank(); native_output(); resampling();
     universal_messages(); controllers(); gm_sound_set(); gm_minimum();
+#ifdef CIUKI_MIDISF_ROUTE_TEST
+    shared_service();
+#endif
     printf("MIDI parser/native FM: running status/realtime/GM reset/master volume/SysEx bounds/sustain/bend/voice bound/fuzz/queue/backpressure/close/44100+48000 partition invariance PASS; controller=%zu chip=%zu bytes\n",sizeof(struct midi_fm),sizeof(struct opl3_chip));
     return 0;
 }

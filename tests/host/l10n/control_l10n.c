@@ -18,6 +18,7 @@ static int mixer(void *c, int *v, int *m) { (void)c; *v = 70; *m = 0; return 0; 
 static int apply(void *c, unsigned r, int v, int m) { (void)c; (void)r; (void)v; (void)m; return 0; }
 static uint64_t now(void *c) { (void)c; return 1791763200ull + 20 * 3600 + 46 * 60 + 12; }
 static int display(void *c, struct ciuki_display_info *d) { (void)c; display_fixture(d); return 0; }
+static int sf_begin(void *c,const struct cp_sf_request *q) {(void)c;(void)q;return -ENOSYS;}
 static const char *const pages[] = {"home", "display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers",
     "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional",
     "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications"};
@@ -120,6 +121,24 @@ int main(int argc, char **argv)
         assert(!cp_attach(&a, &u, cp_page_index(pages[p])));
         char name[64]; snprintf(name, sizeof(name), "control-%s", pages[p]);
         issues += frame(folder, name); frames++;
+        if(a.page==CP_MULTIMEDIA) {
+            /* fx-midisf: the MIDI tab with two catalogued banks (one the
+             * default), then Tab order list -> Add SoundFont... */
+            a.host.sf_begin=sf_begin;a.sf.admin=1;a.sf.count=3;a.sf.options.gain=70;a.sf.options.reverb=1;
+            strcpy(a.sf.fonts[0].info.name,"FluidR3 GM");a.sf.fonts[0].info.bytes=148398306;a.sf.fonts[0].info.presets=189;
+            a.sf.fonts[0].location=SF_SYSTEM;strcpy(a.sf.fonts[0].path,"/system/SoundFonts/FluidR3_GM.sf2");
+            strcpy(a.sf.fonts[1].info.name,"FluidR3 Ciuki");a.sf.fonts[1].info.bytes=18726708;a.sf.fonts[1].info.presets=189;
+            a.sf.fonts[1].location=SF_SYSTEM;strcpy(a.sf.fonts[1].path,"/system/SoundFonts/FluidR3_Ciuki.sf2");
+            strcpy(a.sf.fonts[2].info.name,"Orchestral Strings");a.sf.fonts[2].info.bytes=10*1024*1024;a.sf.fonts[2].info.presets=64;
+            a.sf.fonts[2].location=SF_USER;strcpy(a.sf.fonts[2].path,"/Users/test/Application Data/SoundFonts/strings.sf2");
+            strcpy(a.sf.active,a.sf.fonts[1].path);
+            du_post(&u,DU_EV_ACTIVATE,CP_SF_OPEN,0);issues+=frame(folder,"control-multimedia-midi");frames++;
+            du_focus(&u,CP_SF_LIST);
+            struct ciuki_input_event tab={.type=CIUKI_INPUT_KEY,.code=DU_KEY_TAB,.value=1};
+            du_input(&u,&tab);assert(u.focus>=0 && u.widgets[u.focus].id==CP_SF_ADD);
+            struct du_event audio={.type=DU_EV_SELECT,.id=CP_SF_TABS,.index=0};du_post(&u,audio.type,audio.id,audio.index);
+            assert(!a.sf_active);
+        }
         const struct du_widget *t = tabs_widget();
         unsigned count = t ? t->count : 0;
         page_actions(folder,cp_page_index(pages[p]),0,name);

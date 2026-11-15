@@ -6,6 +6,9 @@
 #include <ciuki/security_device.h>
 #include <ciuki/cpu.h>
 #include <ciuki/audio.h>
+#include <ciuki/midi_service.h>
+#pragma weak midi_service_control
+#pragma weak midi_service_detach
 #include <ciuki/ac97.h>
 #include <ciuki/audio_backend.h>
 #include <ciuki/power_sleep.h>
@@ -72,6 +75,10 @@ static struct {
 };
 _Static_assert(__builtin_offsetof(__typeof__(audio_lock), service) <
                __builtin_offsetof(__typeof__(audio_lock), control), "audio lock order: service, then control");
+/* fx-midisf: the MIDI worker's POLL wait; midi_service.c signals it. */
+static struct kwait synth_changed;
+void midi_service_signal(void) { kwait_wake_all(&synth_changed); }
+static bool synth_pending(void *arg) { return midi_service_pending && midi_service_pending(arg); }
 static void audio_locks_init(void)
 {
     kmutex_init_level(&audio_lock.service, "audio.service", KMUTEX_LEVEL_OUTER);
@@ -857,7 +864,7 @@ static void audio_init_log(int err)
 void audio_init(struct vfs *v)
 {
     if (audio.initialized) return;
-    kwait_init(&audio.changed); audio_locks_init();
+    kwait_init(&audio.changed); kwait_init(&synth_changed); audio_locks_init();
     /* fx-3: audio_ec_attach (acpi-power task) runs once the inventory has
      * settled and may race this init; both serialize on audio_lock.control,
      * and the locks exist before initialized is published. */
@@ -920,6 +927,11 @@ bool audio_refill_reader(struct process *p,uint32_t bytes)
 }
 void audio_device_close(struct file_description *d)
 {
+    /* Every description closes through here: only a mixer handle can be the
+     * synth renderer. Its departure restores FM for every MIDI client. */
+    if (midi_service_detach && d->node && d->node->kind==PX_MIXER) {
+        kmutex_lock(&audio_lock.service); midi_service_detach(d); kmutex_unlock(&audio_lock.service);
+    }
     struct audio_dma_device *capture=d->capture_device?d->capture_device:&audio_dma;
     if (d->capture_generation || capture->capture_owner==d) {
         kmutex_lock(&audio_lock.control);
@@ -930,7 +942,9 @@ void audio_device_close(struct file_description *d)
         if (capture->capture_owner==d) { capture->capture_owner=NULL; capture->capture_reserved=false; }
         kmutex_unlock(&audio_lock.control);
     }
-    if (d->audio) { audio_stream_close(d->audio); d->audio = 0; }
+    /* The worker mixes (and routes MIDI to the synth service) under the
+     * service lock: retire the stream under it too. */
+    if (d->audio) { kmutex_lock(&audio_lock.service); audio_stream_close(d->audio); d->audio = 0; kmutex_unlock(&audio_lock.service); }
 }
 int audio_mixer_delegate(struct process *supervisor, struct process *trusted)
 {
@@ -1052,6 +1066,7 @@ static uint32_t record_size(uint32_t op)
     case AUDIO_NOTIFY_SOUND: case MIXER_GET_SOUND: case MIXER_REPORT_SOUND: return sizeof(struct ciuki_sound_event);
     case MIXER_SET_SENTRY: return sizeof(struct ciuki_sentry_policy);
     case AUDIO_MIDI_WRITE: return sizeof(struct ciuki_midi_data);
+    case MIXER_SYNTH_CONTROL: return sizeof(struct ciuki_synth_batch);
     case AUDIO_CAPTURE_SELECT: case AUDIO_PLAYBACK_SELECT: case AUDIO_MIDI_SELECT: return sizeof(struct ciuki_audio_endpoint);
     case MIXER_GET_LINE: case MIXER_SET_LINE: return sizeof(struct ciuki_mixer_line);
     case AUDIO_CAPTURE_CAPS: case AUDIO_CAPTURE_START: case AUDIO_CAPTURE_STOP:
@@ -1071,6 +1086,7 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
     struct file_description *d = file_fd(p, fd);
     if (!d || (d->node->kind != PX_AUDIO && d->node->kind != PX_MIXER)) return -ENOTTY;
     if (!security_process_live(p)) return -EACCES;
+    if(op==MIXER_SYNTH_CONTROL && !security_device_desktop(p) && !security_device_system(p))return -EACCES;
     if ((op==MIXER_SET_MASTER || op==MIXER_REFRESH_MASTER || op==MIXER_SET_LINE || op==MIXER_SET_DEFAULTS) &&
         !security_device_desktop(p) && !security_device_system(p)) return -EACCES;
     unsigned size = record_size(op);
@@ -1087,6 +1103,7 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
         op == AUDIO_SET_PRODUCER_TARGET ? 1 : observation ? 0 : 2);
     if (op==AUDIO_NOTIFY_SOUND || op==MIXER_REPORT_SOUND) reserved=size/4-1;
     if (op==MIXER_ENUM_ENDPOINT) reserved=4; /* role/index in, rest zero */
+    if (op==MIXER_SYNTH_CONTROL) reserved=size/4-1;
     for (unsigned i = reserved; !err && i < size / 4; i++) if (record[i]) err = -EINVAL;
     if (!err) { err = ua_pin(p->memory, &o->pin, address, size, true); o->pinned = !err; }
     struct audio_stream *s = d->audio;
@@ -1102,6 +1119,21 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
     if (!err && capture_op && (d->flags&O_ACCMODE)!=O_RDONLY) err=-EACCES;
     if (!err && s && !observation && stream_error(s)) err = -EIO;
     if (!err) switch (op) {
+    case MIXER_SYNTH_CONTROL: {
+        struct ciuki_synth_batch *b=(void *)record;
+        if (!midi_service_control) { err=-EOPNOTSUPP; break; }
+        /* A bounded wait for the renderer's next event, outside the lock;
+         * the locked POLL below validates the request and copies events. */
+        if (b->action==CIUKI_SYNTH_POLL && b->wait_ms && b->wait_ms<=CIUKI_SYNTH_WAIT_MAX) {
+            uint64_t end=deadline_after_ms(b->wait_ms);
+            while (!synth_pending(d) && !deadline_passed(end) && !interrupted())
+                kwait_wait_until(&synth_changed,synth_pending,d,end);
+            if (interrupted()) { err=-EINTR; break; }
+        }
+        kmutex_lock(&audio_lock.service);
+        err=midi_service_control(d,b);
+        kmutex_unlock(&audio_lock.service);break;
+    }
     case MIXER_SET_SENTRY:
         if (record[2]!=CIUKI_SENTRY_NONE && record[2]!=CIUKI_SENTRY_BORDER && record[2]!=CIUKI_SENTRY_DISPLAY) err=-EINVAL;
         else sentry_effect=record[2];
@@ -1282,7 +1314,7 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
             .boost_us=stats.cycles_per_ms ? stats.boost_cycles * 1000 / stats.cycles_per_ms : 0 };
         memcpy(record, &producer, size); break;
     }
-    case AUDIO_RESET: audio_stream_reset(s); break;
+    case AUDIO_RESET: kmutex_lock(&audio_lock.service); audio_stream_reset(s); kmutex_unlock(&audio_lock.service); break;
     case AUDIO_DRAIN: {
         if (s->midi) { err=-EOPNOTSUPP; break; } /* send note-offs or RESET */
         if (s->draining) { err = -EBUSY; break; }

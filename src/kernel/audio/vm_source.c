@@ -12,6 +12,7 @@
 #include "dosproof.h"
 #include <ciuki/dosvm_audio.h>
 #include <ciuki/opl3.h>
+#include <ciuki/midi_service.h>
 #include <ciuki/work.h>
 #include <ciuki/cpustat.h>
 #pragma weak cpu_totals_snapshot /* fx-opl3-adaptive: absent in host fixtures */
@@ -103,6 +104,10 @@ struct vm_slot {
     uint64_t midi_resync_clock;
     struct audio_dma_device *midi_device;
     unsigned midi_port; /* 0 unresolved, 1 FM, 2 physical UART, 3 failed */
+    /* fx-midisf: the system synth source's volume (percent, the same VM
+     * volume/mute and SB master/FM levels as the FM fallback) and the
+     * service generation it was last sent in (0: never). */
+    unsigned synth_epoch, synth_gain[2], synth_want[2];
     bool opl_used, resync;
     uint64_t resync_clock;
     struct dosvm_audio_event ev[VM_EVENTS];
@@ -368,6 +373,8 @@ static void revoke(struct vm_slot *s, uint32_t epoch)
  * detach/VM-generation cleanup. V86 port I/O only queues timestamped bytes. */
 static void midi_release(struct vm_slot *s)
 {
+    if(midi_service_close)midi_service_close(s);
+    s->synth_epoch=0;
     if(s->midi_port==2 && es137x_midi_close)es137x_midi_close(s->midi_device,s);
     s->midi_port=0;s->midi_device=NULL;
 }
@@ -384,6 +391,7 @@ static void slot_reset(struct vm_slot *s, uint32_t epoch)
     s->chip = chip_template;
     for (unsigned i=0;i<2;i++) s->midi_chip[i] = chip_template;
     s->midi_used = s->midi_resync = false;
+    s->synth_epoch = 0; s->synth_want[0] = s->synth_want[1] = 100;
     s->quiet = s->sounding = 0; s->held_logged = false; s->release_log_at = 0;
 }
 /* Both calls fail with -EINVAL once the token is revoked (VM stopped,
@@ -669,6 +677,27 @@ static void apply_event(struct vm_slot *s, const struct dosvm_audio_event *e)
         s->stats.dac_events++;
     }
 }
+/* fx-midisf: send this VM's synth volume before its first byte of a service
+ * generation and whenever it changes. -EAGAIN retains the pending byte. */
+static int synth_gain(struct vm_slot *s)
+{
+    unsigned epoch=midi_service_epoch ? midi_service_epoch() : 0;
+    if (s->synth_epoch==epoch && s->synth_gain[0]==s->synth_want[0] && s->synth_gain[1]==s->synth_want[1]) return 0;
+    int error=midi_service_byte(s,CIUKI_SYNTH_GAIN | (s->synth_want[0]<<8) | s->synth_want[1]);
+    if (!error) { s->synth_epoch=epoch; s->synth_gain[0]=s->synth_want[0]; s->synth_gain[1]=s->synth_want[1]; }
+    return error;
+}
+static void synth_volume(struct vm_slot *s, const struct dosvm_audio_info *info)
+{
+    for (unsigned c=0;c<2;c++) {
+        uint32_t g=combined_gain(info->master[c], info->fm[c], info->output_gain[c], s->muted ? 0 : s->gain[c]);
+        uint32_t percent=(g*100u+32768u)>>16; /* g <= 520571: no 64-bit helper */
+        s->synth_want[c]=percent>100 ? 100 : percent;
+    }
+    /* Only a source the service already knows needs an update. */
+    if (s->midi_port==1 && s->synth_epoch && midi_service_ready && midi_service_ready() &&
+        s->synth_epoch==midi_service_epoch()) (void)synth_gain(s);
+}
 /* Applies every event due at or before next_t (in write order) and returns
  * the timeline frame of the next pending one. */
 static uint64_t events_due(struct vm_slot *s, uint32_t token)
@@ -701,7 +730,11 @@ static uint64_t events_due(struct vm_slot *s, uint32_t token)
                     s->midi_port=error ? 3 : 2;
                 }
             }
-            if(s->midi_port==2) {
+            if(s->midi_port==1 && midi_service_ready && midi_service_ready()) {
+                int error=synth_gain(s);
+                if(!error)error=midi_service_byte(s,e->reg ? CIUKI_SYNTH_RESET : e->value);
+                if(error==-EAGAIN)return UINT64_MAX; /* retain the exact byte */
+            }else if(s->midi_port==2) {
                 int error=0;
                 if(e->reg) {
                     es137x_midi_close(s->midi_device,s);error=es137x_midi_open(s->midi_device,s);
@@ -761,7 +794,7 @@ static void fm_render(struct vm_slot *s,int32_t *out,unsigned frames)
 {
     bool light = (s->opl_used || s->midi_used) && audio_opl_adapt();
     if (s->opl_used) { opl3_set_light(&s->chip, light); opl3_generate(&s->chip,out,frames); }
-    if (s->midi_used && s->midi_port<2) {
+    if (s->midi_used && s->midi_port<2 && !(midi_service_ready && midi_service_ready())) {
         for (unsigned chip=0;chip<2;chip++) {
             opl3_set_light(&s->midi_chip[chip], light);
             opl3_generate(&s->midi_chip[chip],midi_buf,frames);
@@ -872,6 +905,7 @@ static void render(struct vm_slot *s, uint32_t token, uint32_t epoch, int64_t (*
     }
     struct dosvm_audio_info info;
     if (!dosvm_audio_info(s->key, &info)) { revoke(s, epoch); return; }
+    synth_volume(s, &info);
     uint64_t now = info.clock;
     uint64_t queued = output > played ? output - played : 0;
     unsigned lead_periods = audio.lead_periods ? audio.lead_periods : AUDIO_VM_LEAD;

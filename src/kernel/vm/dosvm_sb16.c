@@ -532,6 +532,7 @@ static void sb_set_pause(struct dosvm *v, bool bits16, bool paused)
     if (!paused) s->pos = v->audio.clock;
     dosvm_sb_record_state(v, DOSVM_SB_DSP, s->base + 0xC);
 }
+static void midi_out(struct dosvm *v, uint8_t value);
 static void sb_execute(struct dosvm *v)
 {
     struct dosvm_sb16 *s = &v->audio.sb;
@@ -562,7 +563,7 @@ static void sb_execute(struct dosvm *v)
     case 0x80: sb_start(v, sb_spec(s, DOSVM_SB_SILENCE, false, false, false, false, length + 1, 1), false); break;
     case 0x20: sb_reply(s, 0x80); s->unsupported++; break; /* direct ADC: midpoint, recording not advertised */
     case 0x34: case 0x35: case 0x36: case 0x37: s->uart = true; break;
-    case 0x38: s->midi_bytes++; break;
+    case 0x38: midi_out(v, a[0]); break; /* MIDI output: one byte to the MIDI port */
     case 0x40: s->rate = 1000000u / (256u - a[0]); s->rate_from_tc = true; break;
     case 0x41: case 0x42: {
         uint32_t rate = ((uint32_t)a[0] << 8) | a[1];
@@ -602,7 +603,7 @@ static void sb_dsp_write(struct dosvm *v, uint8_t value)
 {
     struct dosvm_sb16 *s = &v->audio.sb;
     if (s->reset_high) return;
-    if (s->uart) { s->midi_bytes++; return; }        /* MIDI UART: data until reset */
+    if (s->uart) { midi_out(v, value); return; }     /* MIDI UART (34h-37h): data until DSP reset */
     if (s->x.active && s->x.highspeed) { s->unsupported++; return; } /* no commands in high-speed mode */
     if (!s->in_need) {
         s->command = value; s->in_count = 0; s->in_need = (uint8_t)sb_args(value);
@@ -669,6 +670,15 @@ static void mpu_register(void *ctx,unsigned reg,uint8_t value)
     if ((reg&0xff)>=0xb0 && (reg&0xff)<=0xb8 && (value&32)) v->audio.opl_key_writes++;
     dosvm_audio_event(v,DOSVM_EVENT_MIDI,(uint16_t)reg,value);
 }
+/* fx-midisf: one MIDI output for the MPU-401 data port and the SB DSP's
+ * MIDI commands (38h, UART mode 34h-37h), as DOSBox's sblaster.cpp routes
+ * both to MIDI_RawOutByte. The byte reaches the system synth (or an
+ * external UART) and the in-VM FM converter that serves as fallback. */
+static void midi_out(struct dosvm *v, uint8_t value)
+{
+    dosvm_audio_event(v,DOSVM_EVENT_MIDI_BYTE,0,value);
+    v->audio.sb.midi_bytes++; midi_fm_byte(&v->audio.midi,value,mpu_register,v);
+}
 static uint8_t mpu_byte(struct dosvm *v,unsigned port,bool write,uint8_t value)
 {
     struct dosvm_audio *a=&v->audio;
@@ -702,8 +712,7 @@ static uint8_t mpu_byte(struct dosvm *v,unsigned port,bool write,uint8_t value)
          * passes every data byte to MIDI out whether or not 3Fh was sent.
          * Descent II's HMI driver writes its notes without a prior 3Fh that
          * reached us (run 880309cd: 0330h/0331h pairs, every note dropped). */
-        dosvm_audio_event(v,DOSVM_EVENT_MIDI_BYTE,0,value);
-        a->sb.midi_bytes++; midi_fm_byte(&a->midi,value,mpu_register,v);
+        midi_out(v,value);
     }
     return 0xff;
 }

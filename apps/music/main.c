@@ -10,6 +10,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <strings.h>
+#include <ciuki/spawn.h>
+extern char **environ;
 struct music_main {
     struct du_window window; struct du_ui ui; struct music_app app;
     struct music_runtime *runtime; struct music_output output; struct music_ui_backend backend;
@@ -146,6 +149,12 @@ int main(int argc, char **argv)
 {
     int channel,test; const char *path;
     if (acc_args(argc,argv,"music",&channel,&test,&path)) return 2;
+    if(path) {
+        const char *ext=strrchr(path,'.');
+        if(ext && (!strcasecmp(ext,".mid") || !strcasecmp(ext,".rmi"))) {
+            char *args[]={"mplayer",(char *)path,NULL};return ciuki_spawn("/Programs/mplayer",args,environ,NULL,0,0)<0 ? 1 : 0;
+        }
+    }
     struct music_main *m=calloc(1,sizeof(*m)); if (!m) return 1;
     m->audio=m->mixer=-1;
     m->output=(struct music_output){audio_open,audio_write,audio_status,audio_close,now,m,audio_refill,audio_producer};
