@@ -71,7 +71,9 @@ HEADER = struct.Struct("<4sIII")
 INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", "/system/assets/",
            "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
            "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe",
-           "/windows/dialer.exe", "/system/services/", "/windows/command/", "/system/locale/", "/system/dos/", "/system/web/", "/system/build.txt", "/system/sfc.lst")
+           "/windows/dialer.exe", "/system/services/", "/windows/command/", "/system/locale/",
+           "/system/soundfonts/fluidr3_gm.sf2", "/system/soundfonts/fluidr3_ciuki.sf2",   # fx-midisf: same SFC rows as build_image SFC_INCLUDE
+           "/system/dos/", "/system/web/", "/system/build.txt", "/system/sfc.lst")
 IDENTITY_LAST = ("/system/build.txt", "/system/sfc.lst")   # the identity switches last
 PATH_MAX = 159
 HEX = re.compile(r"^[0-9a-f]{64}$")

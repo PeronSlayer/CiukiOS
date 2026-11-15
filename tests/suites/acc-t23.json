@@ -15538,10 +15538,6 @@
        "pause": 2.5
       },
       {
-       "keys": "tab",
-       "pause": 0.4
-      },
-      {
        "text": "Ciuki-pass-2026"
       },
       {
@@ -15555,7 +15551,7 @@
        "keys": "ret"
       }
      ],
-     "note": "User Accounts: Change the password (current, new, confirm)"
+     "note": "User Accounts: Set Password (fx-accounts2: a blank-password account has no Current field; New is focused, then Confirm)"
     },
     {
      "name": "cp1-pw-done",
