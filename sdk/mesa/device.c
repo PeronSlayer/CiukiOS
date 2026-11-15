@@ -13,9 +13,10 @@ struct cm_device {
     struct ciuki_drm_info info;
     struct cm_display display;
     unsigned char *scratch;
-    int error;
+    int error,probe;
 };
 static int exchange(struct cm_device *d,struct ciuki_w32_render3d_args *a,void *data) {
+    if(d->probe) return -13; /* No hardware operation on capability contexts. */
     if(d->error && a->kind!=CIUKI_DRM_CLOSE) return d->error;
     a->header=(struct ciuki_w32_header){1,sizeof(*a),W32_RENDER3D,0};
     a->action=CIUKI_R3D_DRM; a->context=d->request.context;
@@ -66,19 +67,19 @@ static int control(void *opaque,unsigned command,void *data,size_t bytes)
     struct cm_device *d=opaque;
     return d->driver->wire_control(d,control_exchange,command,data,bytes);
 }
-struct cm_device *cm_device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *request) {
+static struct cm_device *device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *request,int probe) {
     if(!call || !request) return NULL;
     struct cm_device *d=calloc(1,sizeof(*d)); if(!d) return NULL;
     d->exchange=call; d->opaque=opaque; d->request=*request;
     struct ciuki_w32_render3d_args a=*request;
-    a.kind=CIUKI_DRM_OPEN; a.bytes=sizeof(d->info);
+    a.kind=probe?CIUKI_DRM_QUERY:CIUKI_DRM_OPEN; a.bytes=sizeof(d->info);
     if(exchange(d,&a,&d->info)) { free(d); return NULL; }
-    d->request.context=a.context;
+    d->request.context=a.context; d->probe=probe;
     const struct ciuki_drm_info *i=&d->info;
     for(unsigned n=0;cm_drivers[n];n++) if(cm_drivers[n]->id==i->driver) d->driver=cm_drivers[n];
     uint64_t end=(uint64_t)i->heap_first+i->heap_bytes;
     uint64_t alias=(uint64_t)i->aperture_pitch*i->height*5;
-    if(i->version!=CIUKI_DRM_VERSION || !d->driver || i->generation!=request->generation ||
+    if(i->version!=CIUKI_DRM_VERSION || !d->driver || (!probe && i->generation!=request->generation) ||
         i->width!=request->width || i->height!=request->height || i->color_bits!=request->format ||
         i->depth_bits!=request->levels || !i->width || !i->height || i->width>2048 || i->height>2048 ||
         !i->aperture_pitch || i->aperture_pitch<i->width*4u || end>32u*1024u*1024u ||
@@ -87,16 +88,18 @@ struct cm_device *cm_device_open(cm_exchange call,void *opaque,const struct ciuk
         .color_bits=i->color_bits,.depth_bits=i->depth_bits,.front=i->front,.back=i->back,.depth=i->depth,
         .color_pitch=i->color_pitch,.depth_pitch=i->depth_pitch,.texture=i->texture,.texture_bytes=i->texture_bytes,
         .framebuffer_bytes=(uint32_t)end,.aperture_bytes=(uint32_t)alias,.aperture_pitch=i->aperture_pitch,
-        .opaque=d,.ioctl=control,.upload=upload,.span=spans};
+        .read_only=probe,.opaque=d,.ioctl=control,.upload=probe?NULL:upload,.span=probe?NULL:spans};
     d->display.framebuffer=calloc(1,(size_t)end);
     d->display.aperture=calloc(1,(size_t)alias); d->scratch=malloc(65536);
     if(!d->display.framebuffer || !d->display.aperture || !d->scratch) { cm_device_close(d); return NULL; }
     return d;
 }
+struct cm_device *cm_device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,0); }
+struct cm_device *cm_device_probe(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,1); }
 void cm_device_close(struct cm_device *d) {
     if(!d) return;
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_CLOSE};
-    (void)exchange(d,&a,NULL);
+    if(!d->probe) (void)exchange(d,&a,NULL);
     free(d->scratch); free(d->display.aperture); free(d->display.framebuffer); free(d);
 }
 struct cm_context *cm_device_context(struct cm_device *d,struct cm_context *share,int double_buffer,unsigned alpha,unsigned stencil) {

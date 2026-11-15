@@ -1,0 +1,56 @@
+# Complete Wine 9 graphics acceptance fixture
+
+Build candidates from the approved archive before running host acceptance:
+
+```sh
+nice -n 19 python3 -m scripts.win32.wine9_d3d --archive /path/to/wine-9.0.tar.xz
+nice -n 19 python3 -m unittest tests.host.win32.d3d9.test_recipe -v
+nice -n 19 python3 -m tests.host.win32.d3d9.build --driver mga --sanitize
+nice -n 19 python3 -m tests.host.win32.d3d9.build --driver mga --ubsan
+```
+
+`--driver` selects `savage` (default), `mga`, `i810`, `unichrome`, `sis` or
+`r128`; `--mga` remains an alias. By default the runner executes versions 7, 8 and
+9 sequentially and fails if any version fails. It does not turn unsupported
+families into expected-success cases. `--ubsan` is an independent tier;
+`--sanitize` still enables ASan, UBSan and default LeakSanitizer behavior.
+The sandbox's LeakSanitizer ptrace failure is not a leak-clean pass.
+
+Every upstream WineD3D/D3D8/D3D9/DirectDraw C translation unit and matching
+VKD3D compiler is retained. Host window/DC storage and physical transport are
+fixtures; production opengl32, the complete Mesa driver and kernel DRM verifier
+execute normally. The gate requires sampled uploads, flushed draw packets,
+zero GL errors consumed by Wine during the scene, zero fallback, and zero
+software spans. Single-texture, multitexture and alpha scenes are followed by
+retained default-pool Reset rejection, lease loss, recovery and managed-texture
+content checks. Factories run with lease availability disabled and assert no
+GPU client was opened. Hidden capability windows cannot be visible popups.
+
+D3D7 runs its draw gate before Flip as well as after it, so a presentation
+failure cannot masquerade as a depth failure. Direct binary option
+`7 --draw-only` is diagnostic only: it omits Flip and cannot qualify complete
+D3D7 acceptance. Capability/command-stream evidence is not silicon pixels or
+PE32 calling-convention evidence. Source decisions and limitations are in
+`docs/design/wine9-direct3d-port.md`; exact outcomes are in
+`build/codex/fx-d3d-report.md`. No retail title is qualified by this fixture.
+
+`--formats` enumerates the real COM texture/depth capabilities. D3D8/9
+enumeration needs no GPU client; D3D7 texture enumeration needs a device.
+`--version 8 --version 9` selects focused versions. `--texture 23` selects
+RGB565 (21 ARGB8888, 22 XRGB8888, 24 XRGB1555, 25 ARGB1555, 26 ARGB4444);
+`--depth 77` selects D24X8 (80 D16). The unchanged default runs all versions,
+all three scenes, and complete Flip/Present. Unsupported formats are reported
+by their actual HRESULT; enumeration is not sampled-format qualification.
+Direct binary `--scene=0`, `--scene=1`, `--scene=2` isolates single texture,
+multitexture and alpha blending so a family's first failure cannot hide the
+later state sets. The assertions stay enabled for unsupported families.
+Direct binary `--xyz` uses XYZ vertices with world/view/projection matrices
+instead of the default pretransformed XYZRHW vertices, including after Reset.
+
+The scene gate also requires an actual PRESENT dispatch, verifies that a lost
+Present dispatches none, and samples/presents the managed texture after Reset.
+D3D7 diagnostic recovery delivers WM_ACTIVATEAPP through Wine's actual window
+procedure, checks the lost primary and rejected Flip, restores the implicit
+chain and explicit depth attachment, and checks managed texture bytes. The
+native window facade stores each window's procedure/style separately; hidden
+capability-window registration cannot overwrite the fullscreen window hook.

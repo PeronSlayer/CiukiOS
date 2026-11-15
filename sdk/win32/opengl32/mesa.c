@@ -6,6 +6,7 @@
 #if defined(W32_HOST_MODEL) && !defined(CIUKI_MESA_HOST)
 /* Existing provider fixtures supply their own simulated GL driver. The real
  * Mesa/DRM fixture opts into the production bridge with CIUKI_MESA_HOST. */
+BOOL W32API w32_gl_caps_format(HDC dc,int format) { (void)dc;(void)format;return 0; }
 int gl_mesa_bind(struct gl_context *c) { (void)c; return 0; }
 void gl_mesa_unbind(struct gl_context *c) { (void)c; }
 void gl_mesa_close(struct gl_context *c) { (void)c; }
@@ -33,14 +34,42 @@ static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload
     return e<0?e:a->error?-(int)a->error:a->result?0:-5;
 #endif
 }
+/* Private Wine capability enumeration: one bounded read-only layout query. */
+BOOL W32API w32_gl_caps_format(HDC dc,int format) {
+    GL_GUARD;
+    PIXELFORMATDESCRIPTOR pfd;
+    unsigned w,h,window;
+    if(!gl_target(dc,&w,&h,&window) || !DescribePixelFormat(dc,format,sizeof(pfd),&pfd)) return 0;
+    if(pfd.cStencilBits && pfd.cDepthBits!=24) return 0;
+    struct ciuki_drm_info info={0};
+    struct ciuki_w32_render3d_args a={.header={1,sizeof(a),W32_RENDER3D,0},
+        .action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_QUERY,.width=w,.height=h,
+        .format=pfd.cColorBits,.levels=pfd.cDepthBits,.bytes=sizeof(info)};
+    return !exchange(0,&a,&info) && info.version==CIUKI_DRM_VERSION &&
+        info.color_bits==a.format && info.depth_bits==a.levels;
+}
 void *gl_mesa_context(struct gl_context *c) {
     struct mesa_state *m=c->mesa_private; return m?m->context:0;
 }
 int gl_mesa_bind(struct gl_context *c) {
     struct ciuki_w32_render3d_args a={0};
     struct mesa_state *m=c->mesa_private;
-    if(!m && c->mesa_selected) return 0;
+    if(!m && c->mesa_selected) return c->capability?-1:0;
     c->mesa_selected=1;
+    if(c->capability) {
+        if(m) return cm_make_current(m->context)?1:-1;
+        /* Query the nominated driver for this DC's color/depth configuration. */
+        a.width=c->sw.width;a.height=c->sw.height;a.format=c->sw.rgb565?16:32;a.levels=c->depth_bits;
+        struct cm_device *device=cm_device_probe(exchange,0,&a);
+        if(!device) return -1;
+        struct shared_device *local=gl_alloc(sizeof(*local));
+        m=gl_alloc(sizeof(*m));
+        if(!local || !m) { gl_dealloc(local);gl_dealloc(m);cm_device_close(device);return -1; }
+        local->device=device;local->refs=1;m->shared=local;
+        m->context=cm_device_context(device,0,c->doublebuffer,c->alpha_bits,c->stencil_bits);
+        if(!m->context) { cm_device_close(device);gl_dealloc(local);gl_dealloc(m);return -1; }
+        c->mesa_private=m;return 1;
+    }
     if(!gl_mesa_lease(c,&a)) return m?-1:0;
     if(m) return cm_device_matches(m->shared->device,&a) && cm_make_current(m->context)?1:-1;
     if(shared && !cm_device_matches(shared->device,&a)) return 0;
@@ -77,15 +106,16 @@ void gl_mesa_close(struct gl_context *c) {
     struct mesa_state *m=c->mesa_private; if(!m) return;
     cm_destroy(m->context); c->mesa_private=0;
     if(!--m->shared->refs) {
-        cm_device_close(m->shared->device); gl_dealloc(m->shared); shared=0;
+        cm_device_close(m->shared->device); if(shared==m->shared) shared=0; gl_dealloc(m->shared);
     }
     gl_dealloc(m);
 }
 void gl_mesa_unbind(struct gl_context *c) {
     struct mesa_state *m=c->mesa_private;
-    if(m) { (void)cm_finish(m->context); (void)cm_make_current(NULL); }
+    if(m) { if(!c->capability) (void)cm_finish(m->context); (void)cm_make_current(NULL); }
 }
 int gl_mesa_share(struct gl_context *s,struct gl_context *d) {
+    if(s->capability || d->capability) return 0;
     struct mesa_state *src=s->mesa_private,*dst=d->mesa_private;
     if(!dst) return 1;
     return src && src->shared==dst->shared && cm_share(dst->context,src->context);
@@ -93,6 +123,15 @@ int gl_mesa_share(struct gl_context *s,struct gl_context *d) {
 int gl_mesa_extension(const char *name) { return cm_get_proc(name)!=0; }
 int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,union gl_arg *result) {
     if(!c->mesa_private) return 0;
+    if(c->capability && (id==ID_glBegin || id==ID_glDrawArrays || id==ID_glDrawElements ||
+        id==ID_glRectd || id==ID_glRectdv || id==ID_glRectf || id==ID_glRectfv ||
+        id==ID_glRecti || id==ID_glRectiv || id==ID_glRects || id==ID_glRectsv ||
+        id==ID_glEvalMesh1 || id==ID_glEvalMesh2 || id==ID_glReadPixels ||
+        id==ID_glClear || id==ID_glDrawPixels || id==ID_glCopyPixels || id==ID_glBitmap ||
+        id==ID_glCopyTexImage1D || id==ID_glCopyTexImage2D || id==ID_glCopyTexSubImage1D ||
+        id==ID_glCopyTexSubImage2D || id==ID_glCallList || id==ID_glCallLists)) {
+        gl_error(c,GL_INVALID_OPERATION);return 1;
+    }
     struct mesa_state *m=c->mesa_private;
     if(!cm_make_current(m->context)) { gl_error(c,GL_INVALID_OPERATION); return 1; }
     if(id==ID_glGetError && c->error) { result->i=c->error; c->error=0; return 1; }

@@ -1,0 +1,82 @@
+/* SPDX-License-Identifier: MIT
+ * Production WGL stdcall front end -> shared Mesa -> copied DRM -> verifier.
+ * Display lease and actual MMIO are mocked; no hardware timing is inferred. */
+#include "sdk/win32/opengl32/internal.h"
+#include "sdk/win32/opengl32/mesa.h"
+#undef NDEBUG
+#include <assert.h>
+#include <ciuki/w32_diagnostics.h>
+#include <ciuki/present_abi.h>
+#define GL_TEXTURE1_ARB (GL_TEXTURE0_ARB+1)
+#include "tests/host/win32/gdi32/support.h"
+#include "mesa_mga_mock.h"
+#include "src/kernel/drivers/video/drm/drm.h"
+#include "src/kernel/drivers/video/render3d.h"
+#include <ciuki/fbdev.h>
+static struct {
+    struct mga_mock gpu;
+    struct render3d_service *service;
+    unsigned uploads,uploaded,reads,presents,opens,closes;
+    unsigned token,generation;
+    int qualified,no_lease;
+    HDC dc;
+    unsigned char *texture;
+} model;
+static HDC extra_dc[16];
+static void *extra_pixels[16];
+static const struct ciuki_w32_compat empty_compat;
+const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
+int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
+void w32_diag(const char *event,const char *module,const char *detail) { (void)event;(void)module;(void)detail; }
+BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
+    if(dc!=model.dc) { unsigned i;for(i=0;i<16;i++)if(extra_dc[i]==dc)break;if(i==16)return 0; }
+    v[0]=320;v[1]=240;v[2]=7;v[3]=1;return 1;
+}
+BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
+BOOL w32_user_display_mode(DWORD *v) { v[0]=320;v[1]=240;v[2]=32;return 1; }
+extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
+struct gl_lease { DWORD active,token,generation,width,height,bpp,pitch; };
+int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct gl_lease *l) {
+    assert(window>=7 && window<24); *l=(struct gl_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8)};return 0;
+}
+void w32_user_display_release(uintptr_t window) { assert(window>=7 && window<24); }
+int32_t gl_host_display_frame(struct ciuki_w32_display_args *a,const void *p) { (void)p;a->result=1;return 0; }
+static bool qualified(void *ctx,uint32_t generation) { (void)ctx;return model.qualified && generation==model.generation; }
+static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
+    (void)s; if(a->format!=32 || (a->levels!=16 && a->levels!=24)) return -95;
+    struct mga_mesa_config c=mga_layout(2);
+    c.width=320;c.height=240;c.color_pitch=1280;c.depth_bits=a->levels;c.depth_pitch=a->levels==16?640:1280;
+    *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=2,.chipset=2,.generation=model.generation,
+        .width=320,.height=240,.color_bits=32,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
+        .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
+        .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
+    if(a->kind==CIUKI_DRM_QUERY) { *p=NULL;return 0; }
+    model.gpu.config=c;
+    struct mga_mesa_host h={&model.gpu,mga_allocate,mga_free,mga_decode};
+    model.gpu.drm=mga_mesa_create(&h,&c);assert(model.gpu.drm);
+    model.opens++; *p=&model.gpu;return 0;
+}
+static int close_device(void *p) { struct mga_mock *m=p;mga_mesa_destroy(m->drm);m->drm=0;model.closes++;return 0; }
+static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
+    struct mga_mock *m=p;return mga_mesa_control(m->drm,a->resource,data,bytes);
+}
+static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t bytes,bool write) {
+    (void)p;
+    assert(region==CIUKI_DRM_TEXTURE && write); /* Strict gate: no CPU attachment spans. */
+    struct mga_mesa_config c=mga_layout(2); assert(at<=c.texture_bytes && bytes<=c.texture_bytes-at);
+    memcpy(model.texture+at,data,bytes); model.uploads++;model.uploaded+=bytes;return 0;
+}
+static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
+int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
+    struct fb_device fb={.width=320,.height=240,.generation=model.generation};
+    int lease=a->token==model.token && a->generation==model.generation;
+    return drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
+}
+
+#define allocate mga_allocate
+#define deallocate mga_free
+#define layout() mga_layout(2)
+#define D3D_DRIVER_ID 2
+#define D3D_REJECTED 0u
+#define D3D_TEXTURE_UPLOADS model.gpu.uploads
+#include "mesa_common.inc"

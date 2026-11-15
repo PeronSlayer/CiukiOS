@@ -28,6 +28,7 @@ struct loader {
     unsigned stamp,count,frame;
     int screen_live,context_live,drawable_live;
     struct cm_cost cost;
+    struct { unsigned offset,size; } probe_memory[64];
     struct { uint32_t count,reserved; struct cm_sis_pair pairs[CM_SIS_MAX_PAIRS]; } buffer;
 };
 static struct loader *slots[16];
@@ -38,6 +39,7 @@ static struct loader *lookup(sisContextPtr smesa) {
 static void failed(struct loader *c,int e) { c->cost.error=e; exit(1); }
 void cm_sis_flush(sisContextPtr smesa) {
     struct loader *c=lookup(smesa);
+    if(c->display.read_only) { c->buffer.count=0;return; } /* Discard constructor register setup; queries grant no rendering. */
     if(!c->buffer.count) return;
     unsigned bytes=8+c->buffer.count*sizeof(struct cm_sis_pair);
     int e=c->display.ioctl(c->display.opaque,CM_SIS_SUBMIT,&c->buffer,bytes);
@@ -119,6 +121,32 @@ static void sis_delete_texture(struct gl_context *ctx,struct gl_texture_object *
 }
 static int command(void *p,unsigned cmd,void *data,size_t bytes) {
     struct loader *c=p;
+    if(c->display.read_only) {
+        /* Format probing needs only process-local texture storage. These
+         * offsets address the cloned RAM framebuffer, never the device. */
+        if((cmd!=DRM_SIS_FB_ALLOC && cmd!=DRM_SIS_FB_FREE) || bytes!=sizeof(drm_sis_mem_t)) return -EINVAL;
+        drm_sis_mem_t *m=data;
+        if(cmd==DRM_SIS_FB_FREE) {
+            uintptr_t key=(uintptr_t)m->free;
+            if(!key || key>64 || !c->probe_memory[key-1].size) return -EINVAL;
+            c->probe_memory[key-1].size=0;return 0;
+        }
+        if(!m->size || m->size>c->display.texture_bytes) return -ENOMEM;
+        unsigned n=((unsigned)m->size+15u)&~15u,slot,at=c->display.texture;
+        for(slot=0;slot<64 && c->probe_memory[slot].size;slot++) {}
+        if(slot==64) return -ENOMEM;
+        for(unsigned pass=0;pass<65;pass++) {
+            unsigned next=at;
+            for(unsigned i=0;i<64;i++) if(c->probe_memory[i].size &&
+                at<c->probe_memory[i].offset+c->probe_memory[i].size && at+n>c->probe_memory[i].offset)
+                next=c->probe_memory[i].offset+c->probe_memory[i].size;
+            if(next==at) break;
+            at=next;
+        }
+        if(at-c->display.texture>c->display.texture_bytes-n) return -ENOMEM;
+        c->probe_memory[slot].offset=at;c->probe_memory[slot].size=n;
+        m->offset=at;m->size=n;m->free=(void *)(uintptr_t)(slot+1);return 0;
+    }
     return c->display.ioctl(c->display.opaque,cmd,data,bytes);
 }
 static int make_current(void *p) {

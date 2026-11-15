@@ -1,0 +1,273 @@
+/* Native Windows-boundary fixture. Wine COM and WineD3D are upstream code;
+ * window storage and all GL/GDI rendering are CiukiOS production code.
+ * SPDX-License-Identifier: MIT */
+#include "wined3d_private.h"
+extern void *WINAPI d3d8_native_Direct3DCreate8(UINT);
+extern void *WINAPI d3d9_native_Direct3DCreate9(UINT);
+#include <ddraw.h>
+extern HRESULT WINAPI ddraw_native_DirectDrawCreateEx(GUID *, void **, REFIID, IUnknown *);
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <pthread.h>
+#include <assert.h>
+
+void d3d_native_surface_open(int);
+void d3d_native_surface_close(int);
+unsigned int d3d_native_surface_dc(void);
+extern unsigned d3d_native_color_bits(void);
+static DWORD last_error;
+static TEB host_teb;
+static PEB host_peb;
+static WNDPROC class_proc;
+static struct { WNDPROC proc;LONG_PTR style,exstyle; } windows[24];
+static HWND foreground_window=(HWND)7;
+static struct { const void *key; pthread_mutex_t mutex; RTL_CRITICAL_SECTION_DEBUG debug; } locks[32];
+
+TEB *NtCurrentTeb(void) { return &host_teb; }
+HANDLE GetProcessHeap(void) { return (HANDLE)1; }
+DWORD d3d_native_GetLastError(void) { return last_error; }
+void d3d_native_SetLastError(DWORD value) { last_error = value; }
+DWORD WINAPI d3d_native_GetVersion(void) { return 0xc0000a04; }
+HANDLE WINAPI GetStdHandle(DWORD which) { (void)which; return (HANDLE)1; }
+BOOL WINAPI d3d_native_WriteFile(HANDLE h, const void *data, DWORD n, DWORD *written, OVERLAPPED *o)
+{ (void)h; (void)o; *written = fwrite(data, 1, n, stdout); return *written == n; }
+void WINAPI d3d_native_ExitProcess(UINT code) { exit(code); }
+HMODULE WINAPI d3d_native_LoadLibraryA(const char *name) { (void)name; return (HMODULE)1; }
+HMODULE WINAPI d3d_native_LoadLibraryW(const WCHAR *name) { (void)name; return (HMODULE)1; }
+HMODULE WINAPI d3d_native_GetModuleHandleA(const char *name) { (void)name; return (HMODULE)1; }
+HMODULE WINAPI d3d_native_GetModuleHandleW(const WCHAR *name) { (void)name; return (HMODULE)1; }
+BOOL WINAPI d3d_native_FreeLibrary(HMODULE module) { (void)module; return TRUE; }
+FARPROC WINAPI d3d_native_GetProcAddress(HMODULE module, const char *name)
+{
+    (void)module;
+    if (!strcmp(name, "Direct3DCreate8")) return (FARPROC)d3d8_native_Direct3DCreate8;
+    if (!strcmp(name, "Direct3DCreate9")) return (FARPROC)d3d9_native_Direct3DCreate9;
+    if (!strcmp(name, "DirectDrawCreateEx")) return (FARPROC)ddraw_native_DirectDrawCreateEx;
+    extern void *d3d_mesa_proc(const char *);
+    return (FARPROC)d3d_mesa_proc(name);
+}
+size_t d3d_native_wcslen(const WCHAR *s) { size_t n = 0; while (s[n]) ++n; return n; }
+WCHAR *d3d_native_wcscpy(WCHAR *d, const WCHAR *s) { WCHAR *p = d; while ((*p++ = *s++)) {} return d; }
+int d3d_native_wcscmp(const WCHAR *a, const WCHAR *b) { while (*a && *a == *b) ++a, ++b; return *a - *b; }
+int d3d_native_wcsncmp(const WCHAR *a, const WCHAR *b, size_t n)
+{ while (n && *a && *a == *b) ++a, ++b, --n; return n ? *a - *b : 0; }
+WCHAR *d3d_native_wcsncpy(WCHAR *d, const WCHAR *s, size_t n)
+{ size_t i = 0; for (; i < n && s[i]; ++i) d[i] = s[i]; for (; i < n; ++i) d[i] = 0; return d; }
+WCHAR *d3d_native_wcschr(const WCHAR *s, WCHAR c) { do { if (*s == c) return (WCHAR *)s; } while (*s++); return NULL; }
+WCHAR *d3d_native_wcsrchr(const WCHAR *s, WCHAR c) { WCHAR *p = NULL; do { if (*s == c) p = (WCHAR *)s; } while (*s++); return p; }
+static pthread_mutex_t *lock_for(const void *key)
+{
+    unsigned int i;
+    for (i = 0; i < ARRAY_SIZE(locks); ++i) if (locks[i].key == key) return &locks[i].mutex;
+    for (i = 0; i < ARRAY_SIZE(locks); ++i) if (!locks[i].key)
+    {
+        pthread_mutexattr_t attr; pthread_mutexattr_init(&attr);
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+        pthread_mutex_init(&locks[i].mutex, &attr); pthread_mutexattr_destroy(&attr);
+        locks[i].key = key; return &locks[i].mutex;
+    }
+    abort();
+}
+void WINAPI EnterCriticalSection(CRITICAL_SECTION *cs) { pthread_mutex_lock(lock_for(cs)); }
+void WINAPI LeaveCriticalSection(CRITICAL_SECTION *cs) { pthread_mutex_unlock(lock_for(cs)); }
+void WINAPI InitializeCriticalSection(CRITICAL_SECTION *cs) {
+    unsigned int i; (void)lock_for(cs);
+    for (i=0;i<ARRAY_SIZE(locks);++i) if(locks[i].key==cs) { cs->DebugInfo=&locks[i].debug;cs->DebugInfo->CriticalSection=cs;break; }
+}
+BOOL WINAPI InitializeCriticalSectionEx(CRITICAL_SECTION *cs, DWORD spin, DWORD flags)
+{ (void)spin; (void)flags; InitializeCriticalSection(cs); return TRUE; }
+BOOL WINAPI InitializeCriticalSectionAndSpinCount(CRITICAL_SECTION *cs, DWORD spin)
+{ return InitializeCriticalSectionEx(cs, spin, 0); }
+void WINAPI DeleteCriticalSection(CRITICAL_SECTION *cs)
+{ unsigned int i; for (i = 0; i < ARRAY_SIZE(locks); ++i) if (locks[i].key == cs)
+    { pthread_mutex_destroy(&locks[i].mutex); locks[i].key = NULL; return; } }
+void *WINAPI HeapAlloc(HANDLE heap, DWORD flags, SIZE_T size)
+{ (void)heap; return flags & HEAP_ZERO_MEMORY ? calloc(1, size) : malloc(size); }
+BOOL WINAPI HeapFree(HANDLE heap, DWORD flags, void *p) { (void)heap; (void)flags; free(p); return TRUE; }
+void *WINAPI HeapReAlloc(HANDLE heap, DWORD flags, void *p, SIZE_T size)
+{ (void)heap; if (flags & HEAP_ZERO_MEMORY) abort(); return realloc(p, size); }
+extern unsigned d3d_host_window_create(void);
+extern unsigned d3d_host_window_dc(unsigned);
+extern void d3d_host_window_destroy(unsigned);
+HDC WINAPI GetDC(HWND window) { return (HDC)(uintptr_t)d3d_host_window_dc((uintptr_t)window); }
+HDC WINAPI GetDCEx(HWND window, HRGN region, DWORD flags) { (void)region; (void)flags; return GetDC(window); }
+int WINAPI ReleaseDC(HWND window, HDC dc) { (void)window; return (uintptr_t)dc == d3d_host_window_dc((uintptr_t)window); }
+ATOM WINAPI RegisterClassA(const WNDCLASSA *wc) { class_proc = wc->lpfnWndProc; return 1; }
+BOOL WINAPI UnregisterClassA(const char *name, HINSTANCE instance) { (void)name; (void)instance; return TRUE; }
+HWND WINAPI CreateWindowExA(DWORD ex, const char *cls, const char *title, DWORD style,
+    int x, int y, int w, int h, HWND parent, HMENU menu, HINSTANCE instance, void *param)
+{ (void)cls; (void)title; (void)x; (void)y; (void)w; (void)h; (void)parent; (void)menu; (void)instance; (void)param;
+    if(!strcmp(title,"WineD3D fake window")) assert(!(style & (WS_VISIBLE|WS_POPUP)));
+    unsigned id=d3d_host_window_create();windows[id].proc=class_proc;windows[id].style=style;windows[id].exstyle=ex;
+    return (HWND)(uintptr_t)id; }
+BOOL WINAPI DestroyWindow(HWND window) { d3d_host_window_destroy((uintptr_t)window);return TRUE; }
+BOOL WINAPI IsWindow(HWND window) { return (uintptr_t)window>=7 && (uintptr_t)window<24 && d3d_host_window_dc((uintptr_t)window); }
+BOOL WINAPI IsWindowVisible(HWND window) { return IsWindow(window) && (windows[(uintptr_t)window].style & WS_VISIBLE); }
+BOOL WINAPI IsWindowUnicode(HWND window) { (void)window; return FALSE; }
+LRESULT WINAPI DefWindowProcA(HWND w, UINT m, WPARAM p, LPARAM l) { (void)w; (void)m; (void)p; (void)l; return 0; }
+LRESULT WINAPI DefWindowProcW(HWND w, UINT m, WPARAM p, LPARAM l) { return DefWindowProcA(w,m,p,l); }
+BOOL WINAPI AdjustWindowRect(RECT *r, DWORD s, BOOL menu) { (void)r; (void)s; (void)menu; return TRUE; }
+BOOL WINAPI AdjustWindowRectEx(RECT *r, DWORD s, BOOL menu, DWORD ex) { (void)ex; return AdjustWindowRect(r,s,menu); }
+BOOL WINAPI GetClientRect(HWND window, RECT *r) { (void)window; *r = (RECT){0,0,320,240}; return TRUE; }
+BOOL WINAPI GetWindowRect(HWND window, RECT *r) { return GetClientRect(window,r); }
+BOOL WINAPI ClientToScreen(HWND w, POINT *p) { (void)w; (void)p; return TRUE; }
+BOOL WINAPI ScreenToClient(HWND w, POINT *p) { return ClientToScreen(w,p); }
+LONG_PTR WINAPI GetWindowLongPtrW(HWND w, int index)
+{ assert((uintptr_t)w<ARRAY_SIZE(windows));
+    return index == GWL_STYLE ? windows[(uintptr_t)w].style : index == GWL_EXSTYLE ? windows[(uintptr_t)w].exstyle : (LONG_PTR)windows[(uintptr_t)w].proc; }
+LONG_PTR WINAPI GetWindowLongPtrA(HWND w, int index) { return GetWindowLongPtrW(w,index); }
+LONG_PTR WINAPI SetWindowLongPtrW(HWND w, int index, LONG_PTR value)
+{ LONG_PTR old = GetWindowLongPtrW(w,index); if (index == GWL_STYLE) windows[(uintptr_t)w].style = value;
+    else if (index == GWL_EXSTYLE) windows[(uintptr_t)w].exstyle = value; else windows[(uintptr_t)w].proc = (WNDPROC)value; return old; }
+LONG_PTR WINAPI SetWindowLongPtrA(HWND w, int i, LONG_PTR v) { return SetWindowLongPtrW(w,i,v); }
+BOOL WINAPI EnumDisplayDevicesW(const WCHAR *name, DWORD index, DISPLAY_DEVICEW *d, DWORD flags)
+{ (void)name; (void)flags; if (index) return FALSE; memset(d,0,sizeof(*d)); d->cb=sizeof(*d);
+    d3d_native_wcscpy(d->DeviceName,L"\\\\.\\DISPLAY1");
+    d3d_native_wcscpy(d->DeviceString,L"CiukiOS host display fixture");
+    d->StateFlags=DISPLAY_DEVICE_ATTACHED_TO_DESKTOP|DISPLAY_DEVICE_PRIMARY_DEVICE; return TRUE; }
+BOOL WINAPI EnumDisplaySettingsExW(const WCHAR *name, DWORD index, DEVMODEW *m, DWORD flags)
+{ (void)name; (void)flags; if (index != ENUM_CURRENT_SETTINGS && index != ENUM_REGISTRY_SETTINGS && index) return FALSE;
+    memset(m,0,sizeof(*m)); m->dmSize=sizeof(*m); m->dmPelsWidth=320; m->dmPelsHeight=240;
+    m->dmBitsPerPel=d3d_native_color_bits(); m->dmDisplayFrequency=60; m->dmFields=DM_PELSWIDTH|DM_PELSHEIGHT|DM_BITSPERPEL|DM_DISPLAYFREQUENCY;
+    return TRUE; }
+LONG WINAPI ChangeDisplaySettingsExW(const WCHAR *n, DEVMODEW *m, HWND w, DWORD f, void *p)
+{ (void)n; (void)m; (void)w; (void)f; (void)p; return DISP_CHANGE_SUCCESSFUL; }
+HMONITOR WINAPI MonitorFromPoint(POINT p, DWORD flags) { (void)p; (void)flags; return (HMONITOR)1; }
+HMONITOR WINAPI MonitorFromWindow(HWND w, DWORD flags) { (void)w; (void)flags; return (HMONITOR)1; }
+BOOL WINAPI GetMonitorInfoW(HMONITOR h, MONITORINFO *m)
+{ (void)h; m->rcMonitor=m->rcWork=(RECT){0,0,320,240}; m->dwFlags=MONITORINFOF_PRIMARY; return TRUE; }
+/* Only the modeled Windows boundary is below. Unsupported facilities return
+ * their documented failure; a path which would require SEH cannot recover in
+ * this native fixture. PE32 retains CiukiOS's real exception implementation. */
+#include <time.h>
+#include <unistd.h>
+unsigned char __wine_dbg_get_channel_flags(struct __wine_debug_channel *channel)
+{ (void)channel; return 1u << __WINE_DBCL_ERR; }
+const char *__wine_dbg_strdup(const char *s) { static _Thread_local char b[1024]; snprintf(b,sizeof(b),"%s",s); return b; }
+int __wine_dbg_output(const char *s) { return fputs(s,stderr); }
+int __wine_dbg_header(enum __wine_debug_class c, struct __wine_debug_channel *ch, const char *f)
+{ if (c != __WINE_DBCL_ERR) return 0; fprintf(stderr,"wine:%s:%s: ", ch->name, f); return 1; }
+int __wine_setjmpex(void *buf, void *frame) { (void)buf; (void)frame; return 0; }
+DWORD __wine_exception_handler_page_fault(void *a, void *b, void *c, void *d)
+{ (void)a; (void)b; (void)c; (void)d; abort(); }
+BOOL WINAPI QueryPerformanceFrequency(LARGE_INTEGER *f) { f->QuadPart=1000000000; return TRUE; }
+BOOL WINAPI QueryPerformanceCounter(LARGE_INTEGER *t)
+{ struct timespec n; clock_gettime(CLOCK_MONOTONIC,&n); t->QuadPart=(LONGLONG)n.tv_sec*1000000000+n.tv_nsec; return TRUE; }
+BOOL WINAPI GlobalMemoryStatusEx(MEMORYSTATUSEX *s)
+{ s->ullTotalPhys=(ULONGLONG)sysconf(_SC_PHYS_PAGES)*sysconf(_SC_PAGESIZE);
+    s->ullAvailPhys=(ULONGLONG)sysconf(_SC_AVPHYS_PAGES)*sysconf(_SC_PAGESIZE);
+    s->ullTotalVirtual=s->ullAvailVirtual=2ull*1024*1024*1024; return TRUE; }
+BOOL WINAPI IsBadReadPtr(const void *p, UINT_PTR n) { return !p && n; }
+BOOL WINAPI GetVersionExW(OSVERSIONINFOW *v)
+{ v->dwMajorVersion=4; v->dwMinorVersion=10; v->dwBuildNumber=2222; v->dwPlatformId=VER_PLATFORM_WIN32_WINDOWS; v->szCSDVersion[0]=0; return TRUE; }
+BOOL WINAPI SystemParametersInfoW(UINT action, UINT p, void *out, UINT flags)
+{ (void)p; (void)flags; if (action==SPI_GETSCREENSAVEACTIVE) { *(BOOL *)out=FALSE; return TRUE; }
+    if (action==SPI_GETWORKAREA) { *(RECT *)out=(RECT){0,0,320,240}; return TRUE; }
+    if (action==SPI_SETSCREENSAVEACTIVE) return TRUE; return FALSE; }
+BOOL WINAPI EnumDisplaySettingsW(const WCHAR *n, DWORD i, DEVMODEW *m) { return EnumDisplaySettingsExW(n,i,m,0); }
+BOOL WINAPI EnumDisplayMonitors(HDC dc, RECT *clip, MONITORENUMPROC fn, LPARAM p)
+{ RECT r={0,0,320,240}; if (clip && !IntersectRect(&r,&r,clip)) return TRUE; return fn((HMONITOR)1,dc,&r,p); }
+BOOL WINAPI IntersectRect(RECT *r, const RECT *a, const RECT *b)
+{ LONG l=max(a->left,b->left), t=max(a->top,b->top), x=min(a->right,b->right), y=min(a->bottom,b->bottom);
+    if (l>=x || t>=y) { memset(r,0,sizeof(*r)); return FALSE; } *r=(RECT){l,t,x,y}; return TRUE; }
+int WINAPI GetSystemMetrics(int which)
+{ switch(which) { case SM_CXSCREEN:return 320; case SM_CYSCREEN:return 240; case SM_CMONITORS:return 1; default:return 0; } }
+HWND WINAPI GetDesktopWindow(void) { return (HWND)1; }
+HWND WINAPI GetForegroundWindow(void) { return foreground_window; }
+void d3d_native_focus(int active) {
+    assert(windows[7].proc);foreground_window=active?(HWND)7:(HWND)1;
+    windows[7].proc((HWND)7,WM_ACTIVATEAPP,active,0);
+}
+DWORD WINAPI GetWindowThreadProcessId(HWND w, DWORD *process) { (void)w; if(process)*process=1; return 1; }
+LONG WINAPI GetWindowLongW(HWND w, int i) { return GetWindowLongPtrW(w,i); }
+LONG WINAPI SetWindowLongW(HWND w, int i, LONG v) { return SetWindowLongPtrW(w,i,v); }
+BOOL WINAPI SetWindowPos(HWND w, HWND order, int x, int y, int width, int height, UINT flags)
+{ (void)w;(void)order;(void)x;(void)y;(void)width;(void)height;(void)flags;return TRUE; }
+BOOL WINAPI MoveWindow(HWND w,int x,int y,int width,int height,BOOL repaint)
+{ (void)repaint;return SetWindowPos(w,0,x,y,width,height,0); }
+BOOL WINAPI ShowWindow(HWND w, int show) { assert((uintptr_t)w<ARRAY_SIZE(windows));
+    if(show)windows[(uintptr_t)w].style|=WS_VISIBLE;else windows[(uintptr_t)w].style&=~WS_VISIBLE;return TRUE; }
+BOOL WINAPI RedrawWindow(HWND w,const RECT *r,HRGN region,UINT flags) { (void)w;(void)r;(void)region;(void)flags;return TRUE; }
+int WINAPI MapWindowPoints(HWND a,HWND b,POINT *p,UINT n) { (void)a;(void)b;(void)p;(void)n;return 0; }
+LRESULT WINAPI CallWindowProcA(WNDPROC proc,HWND w,UINT m,WPARAM p,LPARAM l) { return proc(w,m,p,l); }
+LRESULT WINAPI CallWindowProcW(WNDPROC proc,HWND w,UINT m,WPARAM p,LPARAM l) { return proc(w,m,p,l); }
+HHOOK WINAPI SetWindowsHookExW(int id,HOOKPROC proc,HINSTANCE instance,DWORD tid)
+{ (void)id;(void)proc;(void)instance;(void)tid;return (HHOOK)1; }
+BOOL WINAPI UnhookWindowsHookEx(HHOOK h) { return h==(HHOOK)1; }
+LRESULT WINAPI CallNextHookEx(HHOOK h,int c,WPARAM w,LPARAM l) { (void)h;(void)c;(void)w;(void)l;return 0; }
+UINT_PTR WINAPI SetTimer(HWND w,UINT_PTR id,UINT ms,TIMERPROC proc) { (void)w;(void)ms;(void)proc;return id ? id : 1; }
+BOOL WINAPI KillTimer(HWND w,UINT_PTR id) { (void)w;return id!=0; }
+BOOL WINAPI ClipCursor(const RECT *r) { (void)r;return TRUE; }
+BOOL WINAPI GetCursorPos(POINT *p) { *p=(POINT){0,0};return TRUE; }
+BOOL WINAPI SetCursorPos(int x,int y) { (void)x;(void)y;return TRUE; }
+HCURSOR WINAPI SetCursor(HCURSOR c) { return c; }
+HICON WINAPI CreateIconIndirect(ICONINFO *i) { (void)i;return NULL; }
+BOOL WINAPI DestroyCursor(HCURSOR c) { (void)c;return FALSE; }
+HANDLE WINAPI LoadImageA(HINSTANCE i,const char *n,UINT t,int x,int y,UINT f) { (void)i;(void)n;(void)t;(void)x;(void)y;(void)f;return NULL; }
+DWORD WINAPI GetModuleFileNameA(HMODULE m,char *out,DWORD n)
+{ const char *name="C:\\D3d\\fixture.exe"; DWORD len=strlen(name);(void)m;if(n<=len)return 0;memcpy(out,name,len+1);return len; }
+BOOL WINAPI GetModuleHandleExA(DWORD flags,const char *name,HMODULE *m) { (void)flags;(void)name;*m=(HMODULE)1;return TRUE; }
+BOOL WINAPI GetModuleHandleExW(DWORD flags,const WCHAR *name,HMODULE *m) { (void)flags;(void)name;*m=(HMODULE)1;return TRUE; }
+void WINAPI FreeLibraryAndExitThread(HMODULE m,DWORD code) { (void)m;(void)code;abort(); }
+HRSRC WINAPI FindResourceA(HMODULE m,const char *name,const char *type) { (void)m;(void)name;(void)type;return NULL; }
+HGLOBAL WINAPI LoadResource(HMODULE m,HRSRC r) { (void)m;(void)r;return NULL; }
+void *WINAPI LockResource(HGLOBAL m) { (void)m;return NULL; }
+BOOL WINAPI FreeResource(HGLOBAL m) { (void)m;return FALSE; }
+DWORD WINAPI SizeofResource(HMODULE m,HRSRC r) { (void)m;(void)r;return 0; }
+int WINAPI lstrcmpiW(const WCHAR *a,const WCHAR *b)
+{ while(*a && *b) { WCHAR x=*a++,y=*b++;if(x>='A'&&x<='Z')x+=32;if(y>='A'&&y<='Z')y+=32;if(x!=y)return x-y; }return *a-*b; }
+int WINAPI WideCharToMultiByte(UINT cp,DWORD flags,const WCHAR *in,int count,char *out,int size,const char *def,BOOL *used)
+{ int n=0;(void)cp;(void)flags;(void)def;if(used)*used=FALSE;if(count<0)count=d3d_native_wcslen(in)+1;
+    if(!out)return count;if(size<count)return 0;for(;n<count;n++)out[n]=in[n]<128?in[n]:'?';return count; }
+HANDLE WINAPI CreateThread(SECURITY_ATTRIBUTES *a,SIZE_T stack,LPTHREAD_START_ROUTINE proc,void *p,DWORD flags,DWORD *id)
+{ (void)a;(void)stack;(void)proc;(void)p;(void)flags;(void)id;return NULL; }
+HANDLE WINAPI CreateEventW(SECURITY_ATTRIBUTES *a,BOOL manual,BOOL initial,const WCHAR *name)
+{ (void)a;(void)manual;(void)initial;(void)name;return NULL; }
+BOOL WINAPI SetEvent(HANDLE h) { (void)h;return FALSE; }
+DWORD WINAPI WaitForSingleObject(HANDLE h,DWORD timeout) { (void)h;(void)timeout;return WAIT_FAILED; }
+NTSTATUS WINAPI NtWaitForSingleObject(HANDLE h,BOOLEAN alert,const LARGE_INTEGER *time)
+{ (void)h;(void)alert;(void)time;return (NTSTATUS)0xc0000008; }
+NTSTATUS WINAPI NtDelayExecution(BOOLEAN alert,const LARGE_INTEGER *time)
+{ (void)alert;(void)time;return (NTSTATUS)0xc0000002; }
+BOOL WINAPI RtlIsCriticalSectionLockedByThread(RTL_CRITICAL_SECTION *cs) { (void)cs;return FALSE; }
+HRESULT WINAPI SetThreadDescription(HANDLE h,const WCHAR *s) { (void)h;(void)s;return E_NOTIMPL; }
+const char *const vkd3d_dbg_env_name = "VKD3D_SHADER_DEBUG";
+HANDLE WINAPI HeapCreate(DWORD flags,SIZE_T initial,SIZE_T maximum)
+{ (void)flags;(void)initial;(void)maximum;return malloc(1); }
+BOOL WINAPI HeapDestroy(HANDLE heap) { if(!heap || heap==(HANDLE)1)return FALSE;free(heap);return TRUE; }
+static _Thread_local void *tls_values[64];
+void *WINAPI TlsGetValue(DWORD slot) { return slot<ARRAY_SIZE(tls_values)?tls_values[slot]:NULL; }
+BOOL WINAPI TlsSetValue(DWORD slot,void *value)
+{ if(slot>=ARRAY_SIZE(tls_values))return FALSE;tls_values[slot]=value;return TRUE; }
+HWND WINAPI WindowFromDC(HDC dc)
+{ for(unsigned w=7;w<24;w++)if(d3d_host_window_dc(w)==(uintptr_t)dc)return (HWND)(uintptr_t)w;return NULL; }
+
+int d3d_expected_rejection, d3d_draw_only, d3d_formats_only;
+int d3d_selected_scene=-1;
+int d3d_xyz;
+unsigned d3d_texture_format=21, d3d_depth_format=80;
+extern void scene7(void),scene8(void),scene9(void);
+int main(int argc,char **argv) {
+    assert(argc>=2);int version=atoi(argv[1]);setbuf(stdout,NULL);
+    for(int i=2;i<argc;i++) {
+        if(!strcmp(argv[i],"--draw-only"))d3d_draw_only=1;
+        else if(!strcmp(argv[i],"--expect-unsupported"))d3d_expected_rejection=1;
+        else if(!strcmp(argv[i],"--formats"))d3d_formats_only=1;
+        else if(!strcmp(argv[i],"--xyz"))d3d_xyz=1;
+        else if(!strncmp(argv[i],"--texture=",10))d3d_texture_format=strtoul(argv[i]+10,NULL,0);
+        else if(!strncmp(argv[i],"--depth=",8))d3d_depth_format=strtoul(argv[i]+8,NULL,0);
+        else if(!strncmp(argv[i],"--scene=",8)) { d3d_selected_scene=atoi(argv[i]+8);assert(d3d_selected_scene>=0 && d3d_selected_scene<=2); }
+        else { fprintf(stderr,"Unknown fixture option: %s\n",argv[i]);return 2; }
+    }
+    memset(&host_teb,0,sizeof(host_teb));memset(&host_peb,0,sizeof(host_peb));
+    host_teb.Peb=&host_peb;host_teb.ClientId.UniqueProcess=(HANDLE)1;host_teb.ClientId.UniqueThread=(HANDLE)1;
+    windows[7].proc=DefWindowProcA;windows[7].style=WS_OVERLAPPEDWINDOW|WS_VISIBLE;
+    d3d_native_surface_open(1);
+    if(version==7)scene7();else if(version==8)scene8();else {assert(version==9);scene9();}
+    d3d_native_surface_close(1);
+    for(unsigned i=0;i<ARRAY_SIZE(locks);i++)if(locks[i].key)DeleteCriticalSection((void *)locks[i].key);
+    return 0;
+}
+
+void WINAPI DebugBreak(void) { abort(); }

@@ -10,6 +10,7 @@ case ${1:-} in
   --help|-h)
     cat <<'EOF'
 Usage: build-wine-dlls.sh [SOURCE_DIRECTORY [OUTPUT_DIRECTORY]]
+       build-wine-dlls.sh --d3d9-build [OUTPUT_DIRECTORY [ARCHIVE]]
        build-wine-dlls.sh --d3d-build [OUTPUT_DIRECTORY]
        build-wine-dlls.sh --d3d-audit [OUTPUT_DIRECTORY]
        build-wine-dlls.sh --d3d-fixtures [OUTPUT_DIRECTORY]
@@ -35,6 +36,8 @@ scripts/win32/wine_upper.py record/render/check update and verify the record.
 --upper-source-audit compares pinned source candidates with actual core PEs.
 The latter is discovery evidence, not proof of linked imports or runtime loads.
 --d3d-build uses that same recipe for WineD3D/D3D8/D3D9/DirectDraw candidates.
+--d3d9-build builds the complete approved Wine 9 graphics lane separately;
+its failing acceptance gates are documented in docs/design/wine9-direct3d-port.md.
 --d3d-audit audits candidates against build/apps/win32 and the upper PEs.
 --d3d-fixtures builds the real D3D8/D3D9 device/texture/depth/present gates.
 These unqualified candidates never replace the image's DirectDraw builtin.
@@ -48,6 +51,12 @@ EOF
     exit 0 ;;
 esac
 case ${1:-} in
+  --d3d9-build)
+    [[ $# -le 3 ]] || { echo 'Too many arguments' >&2; exit 2; }
+    exec nice -n 19 python3 "$repo/scripts/win32/wine9_d3d.py" \
+        --output "${2:-$repo/build/win32/d3d9}" \
+        --archive "${3:-$repo/build/downloads/wine9/wine-9.0.tar.xz}"
+    ;;
   --d3d-build|--d3d-audit|--d3d-fixtures)
     [[ $# -le 2 ]] || { echo 'Too many arguments' >&2; exit 2; }
     command=${1#--d3d-}

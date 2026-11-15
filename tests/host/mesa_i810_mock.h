@@ -33,7 +33,12 @@ static int submit(void *ctx,const uint32_t *p,unsigned n) {
         else if(op==0x7d010000u || op==0x7d830000u)count=1;
         else if(op==0x7d000002u) {
             unsigned unit=p[at]>>28;assert(unit<2);
-            unsigned pitch=8u<<(p[at]&15),h=1u<<((p[at+1]>>16)&15);
+            /* MI2 supports both log2 dimensions and exact (dimension-1)
+             * fields; D3D7's offscreen copy exercises the latter. Mesa's
+             * i810_3d_reg.h / i810texstate.c define both encodings. */
+            unsigned sizes=p[at+1],log2=sizes>>31;
+            assert(!(sizes & (log2?~0x800f000fu:~0x01ff01ffu)));
+            unsigned pitch=8u<<(p[at]&15),h=log2?1u<<((sizes>>16)&15):((sizes>>16)&511u)+1u;
             assert(p[at+2]>=m->config.texture && (uint64_t)p[at+2]+pitch*h<=m->config.texture+m->config.texture_bytes);
             m->tex[unit]++;count=3;
         } else if((op&0xff000000u)==0x7f000000u) {

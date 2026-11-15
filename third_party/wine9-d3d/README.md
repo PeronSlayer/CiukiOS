@@ -1,0 +1,97 @@
+# Wine 9.0 Direct3D
+
+The fx-d3d lead decision selects the complete Wine 9.0 `dlls/wined3d`,
+`dlls/d3d8`, `dlls/d3d9`, `dlls/ddraw` directories and their private WineD3D
+headers. Their original bytes, including upstream tests, are retained here.
+`UPSTREAM.json` records every file hash and the approved archive SHA-256.
+Other system Wine modules stay at 10.0. DXGI is not needed by these modules.
+
+Source: <https://dl.winehq.org/wine/source/9.0/wine-9.0.tar.xz>.
+License: LGPL-2.1-or-later; see COPYING.LIB, LICENSE, AUTHORS and the source
+copyright notices. The source archive also supplies the matching headers,
+build tools, VKD3D compiler, UUIDs and musl math dependency. Their original
+notices remain in the extracted source and must accompany distributed builds.
+The complete corresponding source, this platform patch and build recipe
+must remain available with any binary distribution; the candidate DLL build
+does not authorize release or qualify a system image.
+
+`ciuki-platform.patch` is the complete change list, applied with zero fuzz:
+
+- WineD3D `directx.c`, `utils.c`: use USER display enumeration and its stable
+  single-display ID instead of WDDM adapter/ownership handles. DXGI exclusive
+  ownership reports unsupported; D3D7/8/9 use the existing USER mode lease.
+  Clear windowed-rendering and fullscreen-gamma capability bits while the
+  Mesa bridge requires exclusive leases and blocks GDI software gamma.
+- WineD3D `swapchain.c`: GDI presentation uses a DIB with the upstream
+  downloaded resource's actual masks/pitch, instead of WDDM DC creation.
+  Ordinary OpenGL presentation retains Wine's complete swapchain pipeline.
+- WineD3D `adapter_gl.c`: a hidden overlapped window uses private read-only
+  `opengl32!gl_caps_context` / `gl_caps_format` entries for the nominated Mesa
+  driver. No visible popup, display lease or GPU client is needed. Reject
+  software providers. Missing combiners retain upstream behavior; the extra
+  round 1 rejection is removed according to the lead decision.
+- WineD3D `wined3d_main.c`: synchronous command stream, GL renderer, maximum
+  legacy GL 1.5, upstream backbuffer offscreen mode. Shader backend stays
+  automatic (FFP/ARB/NV/ATI selected from actual extensions). Registry and
+  environment options remain available.
+- Module and dependency Makefiles: use the one system MSVCRT. Restrict musl
+  to missing C99 math functions and their dependencies; do not override
+  functions already exported by MSVCRT. `hlsl_constant_ops.c` declares the
+  two missing float helpers and binds those local C99 implementations.
+- WineD3D `wined3d_private.h`, `swapchain.c`, D3D8/9 `swapchain.c` and D3D9
+  `device.c`: return the synchronous WGL presentation error and enter the
+  wrapper's Reset-required state. Native lifecycle gates are separate from
+  PE32 and hardware qualification.
+- `include/wine/rbtree.h`: return a null container for a null iterator,
+  preserving empty-tree iteration without undefined pointer subtraction.
+- WineD3D `arb_program_shader.c`: clear the freed shader-private pointer and
+  allow context removal after private teardown, fixing the ASan-observed
+  use after free during synchronous Reset. Other backend context destructors
+  were checked for the same access pattern.
+- WineD3D `cs.c`: skip zero-length rectangle copies with null input.
+- WineD3D `cs.c`, `directx.c`, `swapchain.c`: omit NT thread-description calls;
+  Windows 98 has no such naming service. No success stub is imported.
+- DirectDraw `surface.c`: apply the existing non-texture shader-binding retry
+  to the separate draw allocation too, retaining D16 depth/stencil binding.
+- WineD3D `utils.c`: remove mutual sampler/color-op deferral, using the mapped
+  texture unit. This repairs the retained FFP handler dependency; it adds no
+  replacement state translator.
+- WineD3D `device.c`: guard null stream/index buffers before comparing their
+  embedded resource addresses during teardown.
+- WineD3D `context_gl.c`: validate fallback pixel formats against the same
+  nominated-driver read-only query as enumeration, preventing unsupported D24
+  selection on the RGB565/D16 i810 path. Skip MAX_LEVEL changes on the
+  single-level rectangle target in both retained blit helpers; Mesa 7.11
+  rejects that parameter on rectangles.
+- WineD3D `context.c`, `context_gl.c`, `buffer.c`: combine encoded buffer
+  offsets and addresses as integers instead of adding to a null pointer.
+  These compiler adaptations preserve the upstream offset representation
+  and remove the observed UBSan failures without disabling checks.
+- WineD3D `context_gl.c`: refuse a software context after hardware capability
+  probing, including the backup-context path. Adapter rejection frees its
+  enumerated outputs. D3D8/9 state updates preserve an existing focus-loss
+  state; 9Ex presentation maps transport loss to device removal.
+
+The private CiukiOS `opengl32/mesa_extensions.c` thunks are generated from
+the retained upstream `include/wine/wgl_driver.h` declarations. They forward
+the additional WineD3D GL procedures to Mesa under the existing GL lock and
+stdcall ABI. Capability-only contexts reject rendering/copy extension calls.
+They introduce no public SDK records or Direct3D state logic.
+
+The shared Mesa platform loader supplies missing meta-state lifetime and the
+VIA loader releases framebuffer attachment references before freeing VIA's
+embedded renderbuffers, while retaining the drawable shell for upstream
+retirement. These platform changes live under `sdk/mesa/`, outside the
+pristine Wine/Mesa trees. The native fixture additionally checks six sampled
+RGB/alpha formats, the actual depth/compression query matrix, XYZ and XYZRHW
+vertices, managed-resource sampling after Reset, real PRESENT dispatches,
+and DirectDraw's focus-loss/Restore lifecycle. Its draw-only D3D7 option
+cannot qualify Flip; no failed fallback or GL-error check becomes a pass.
+
+The Wine 9 recipe uses `CROSSCFLAGS`/`CROSSLDFLAGS`, including an explicit
+i686 Windows target for configure's initial cross-compiler probe. It checks
+the resulting Makefile against the canonical Pentium Pro/no-SSE/no-MMX flags;
+Wine 10's configure argument names do not select those flags in Wine 9.
+
+No authored Direct3D state translator, no removed rendering backend, no
+fabricated GL capabilities and no new panic path are introduced.

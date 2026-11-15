@@ -4,9 +4,10 @@
 #include "driver.h"
 #include "glapi/glapi.h"
 #include "main/context.h"
+#include "drivers/common/meta.h"
 #include <stdlib.h>
 #include <string.h>
-struct cm_context { const struct cm_driver *driver; void *private; };
+struct cm_context { const struct cm_driver *driver; void *private; struct gl_context *gl; int meta_owned; };
 struct cm_context *cm_create(const struct cm_display *d,struct cm_context *share) {
     if(!d) return NULL;
     cm_platform_initialize();
@@ -15,9 +16,12 @@ struct cm_context *cm_create(const struct cm_display *d,struct cm_context *share
     if(!driver || (share && share->driver!=driver)) return NULL;
     struct cm_context *c=calloc(1,sizeof(*c)); if(!c) return NULL;
     c->driver=driver; c->private=driver->create(d,share?share->private:NULL);
-    if(!c->private) { free(c); return NULL; } return c;
+    if(!c->private) { free(c); return NULL; }
+    c->gl=_mesa_get_current_context();
+    if(c->gl && !c->gl->Meta) { _mesa_meta_init(c->gl);c->meta_owned=1; }
+    return c;
 }
-void cm_destroy(struct cm_context *c) { if(c) { c->driver->destroy(c->private); free(c); } }
+void cm_destroy(struct cm_context *c) { if(c) { if(c->meta_owned) _mesa_meta_free(c->gl); c->driver->destroy(c->private); free(c); } }
 int cm_make_current(struct cm_context *c) { return c?c->driver->make_current(c->private):_mesa_make_current(NULL,NULL,NULL); }
 int cm_finish(struct cm_context *c) { return c?c->driver->finish(c->private):-22; }
 int cm_swap(struct cm_context *c) { return c?c->driver->swap(c->private):-22; }

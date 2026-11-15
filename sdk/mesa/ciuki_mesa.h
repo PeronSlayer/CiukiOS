@@ -8,6 +8,7 @@ struct cm_context;
 struct cm_display {
     uint32_t driver,chipset,width,height,color_bits,depth_bits;
     int double_buffer;
+    int read_only; /* Capability context: no renderer submission or device memory. */
     uint32_t alpha_bits,stencil_bits;
     uint32_t front,back,depth,color_pitch,depth_pitch,texture,texture_bytes;
     unsigned char *framebuffer;
