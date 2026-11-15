@@ -4232,6 +4232,7 @@ struct ciuki_pthread_condattr {
  * Empty name means end of directory. EBUSY while a DOS VM writes the view.
  * No journal is created or changed. No native C: paths are accepted. */
 #define CIUKI_DOSVM_PRIVATE_ENTRY 28u
+#define CIUKI_DOSVM_SAVE_MIGRATE 29u /* own idle namespace (launch.game, 0 desktop): file-level upgrade; changed=files */
 #define CIUKI_DOSVM_PRIVATE_STAT 0xffffffffu
 struct ciuki_dosvm_private_entry {
     uint32_t version;

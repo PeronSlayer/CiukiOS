@@ -13,6 +13,9 @@ void dosvm_image_release(void);
 int dosvm_image_lookup(struct vfs_table *, const struct vfs_file_version *, char sha[65],
                        const char **source, bool (*cancelled)(void *), void *arg);
 void dosvm_image_publish(struct vfs_table *, const struct vfs_file_version *, const char sha[65]);
+/* Content-addressed retained base, on a CREATE/maintenance worker, never a
+ * window thread. Shares version pins and the session digest cache. */
+int dosvm_image_verify(struct vfs_table *,int,const char expected[65],bool (*)(void *),void *);
 void dosvm_image_query(uint32_t *state, uint32_t *progress, uint32_t *error);
 /* sec-wire: the storage shutdown preflight stops the background check
  * (0, or -EBUSY past wait_ms) and resumes it when the shutdown is refused. */

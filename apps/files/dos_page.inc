@@ -4,6 +4,7 @@
 #include "../dosbox/fields.h"
 #define PROP_DOS_FIRST 800
 #define PROP_DOS_LAST 999
+#define PROP_DOS_UPDATE 998
 /* Use Files' existing Windows argument parser. DOS Box joins command words
  * after its launch options; a command remains data and is never executed. */
 static int property_dos_command(const char *arguments,char out[97])
@@ -101,6 +102,10 @@ static void property_dos_controls(struct files_app *a,int page)
     }
     struct du_widget *w=du_property_control(a->ui,slot++,DU_BUTTON,PROP_LINK_FIND,(struct du_rect){24,326,180,26},_("Find Target..."));
     w->disabled=!a->target_open;
+    if (page==0) {
+        w=du_property_control(a->ui,slot++,DU_BUTTON,PROP_DOS_UPDATE,(struct du_rect){222,326,190,26},_("Update CiukiDOS"));
+        w->disabled=!a->dos_update || a->dos_updating;
+    }
 }
 static void property_dos_switch(struct files_app *a)
 {
@@ -121,6 +126,15 @@ static void property_dos_switch(struct files_app *a)
 }
 static void property_dos_action(struct files_app *a,int id)
 {
+    if (id==PROP_DOS_UPDATE) {
+        int e=scan_submit(a,SCAN_DOS_UPDATE,NULL,0);
+        if (e) files_launch_failed(a,e);
+        else {
+            a->dos_updating=1;
+            du_message(a->ui,D_INFO,_("Update CiukiDOS"),_("Updating CiukiDOS and keeping your DOS files..."),DU_DLG_ICON_INFO,NULL,0,0,0);
+        }
+        return;
+    }
     if (id==PROP_DOS_LAST) {
         int e=a->property_game && a->dos_command_settings ? a->dos_command_settings(a,desk_games[a->property_game-1].command) :
             a->dos_settings ? a->dos_settings(a,a->property_link_dos ? a->property_dos_target : a->job.sources[0]) : -ENOSYS;

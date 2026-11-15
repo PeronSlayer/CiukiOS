@@ -125,7 +125,7 @@ void dfv2_ifs_init(struct dfv2_ifs *,struct dos_unified *,const struct dos_file_
                    const struct dfv2_ifs_host *,uint32_t vm,uint32_t generation);
 /* During host.mount only: guest drive -> native VFS drive of a table. */
 int dfv2_ifs_map(struct dfv2_ifs *,unsigned guest,struct vfs_table *,unsigned native,bool readonly);
-/* sec-k05: a read-only host view (D:/E:) whose every path, enumeration and
+/* sec-k05/fx-dosrebase: a host view (D:/E:) whose every path, enumeration and
  * transfer is authorized through gate as the VM's retained subject. A host
  * view without a gate is refused. */
 int dfv2_ifs_map_host(struct dfv2_ifs *,unsigned guest,struct vfs_table *,unsigned native,

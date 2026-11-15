@@ -445,6 +445,7 @@ void dosvm_network_process_exit(struct dosvm *v, uint16_t psp) { (void)v; (void)
 void fs_service(void) { }
 #endif
 /* Explicit guest fixtures have no native persistent title store. */
+#include "dos/save_store_absent.inc"
 int dos_save_store_open(struct dos_save_file *f,struct dos_save *s,const struct dos_save_identity *id,
                         const char *root,char path[DOS_SAVE_PATH],unsigned *archived)
 {

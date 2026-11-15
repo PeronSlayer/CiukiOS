@@ -71,7 +71,7 @@ HEADER = struct.Struct("<4sIII")
 INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", "/system/assets/",
            "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
            "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe",
-           "/windows/dialer.exe", "/system/services/", "/windows/command/", "/system/locale/",
+           "/windows/dialer.exe", "/system/services/", "/windows/command/", "/system/locale/", "/system/dos/bases/",
            "/system/soundfonts/fluidr3_gm.sf2", "/system/soundfonts/fluidr3_ciuki.sf2",   # fx-midisf: same SFC rows as build_image SFC_INCLUDE
            "/system/dos/", "/system/web/", "/system/build.txt", "/system/sfc.lst")
 IDENTITY_LAST = ("/system/build.txt", "/system/sfc.lst")   # the identity switches last
@@ -192,6 +192,56 @@ def identity_of(files: dict[str, tuple[str, int]]) -> str:
         if name.casefold() == "/system/sfc.lst":
             return digest
     raise SystemExit("make_update: the manifest has no /System/SFC.LST record")
+
+
+def retain_dos_bases(new_files, old_files, sources, overrides, images=(), exclude=frozenset()):
+    """Never retire a journal's immutable base during a system update.
+
+    No package builder can census all installed profiles, so carry every
+    existing BASES record forward. A changed UNIFIED requires verified old
+    bytes, even when the caller supplied only a manifest.
+    """
+    current = "/system/dos/unified.img"
+    old = {p.casefold(): (p, r) for p, r in old_files.items()}
+    new = {p.casefold(): (p, r) for p, r in new_files.items()}
+    changed = False
+    for folded, (path, record) in old.items():
+        if folded.startswith("/system/dos/bases/"):
+            if folded in new and new[folded][1] != record:
+                raise SystemExit(f"make_update: immutable DOS base changed: {path}")
+            if folded not in new:
+                # It is already installed and unchanged: retain its signed
+                # record, without reshipping it or requiring a disk dump.
+                new_files[path] = record
+                changed = True
+
+    payloads = []
+    if current in old and current in new and old[current][1] != new[current][1]:
+        path, record = old[current]
+        data = sources.find(path, *record)
+        if data is None:
+            raise SystemExit("make_update: replaced DOS base bytes unavailable; pass --base-image")
+        payloads.append(data)
+    for image in images:
+        payloads.append(mcopy_out(image, "/System/DOS/UNIFIED.IMG"))
+    for data in payloads:
+        if not data or len(data) % 512:
+            raise SystemExit("make_update: retained DOS base must contain whole 512-byte sectors")
+        digest = sha256_bytes(data)
+        path = f"/System/DOS/BASES/{digest}.IMG"
+        existing = next((p for p in new_files if p.casefold() == path.casefold()), None)
+        record = (digest, len(data))
+        if existing and new_files[existing] != record:
+            raise SystemExit(f"make_update: retained DOS base record mismatch: {existing}")
+        new_files[existing or path] = record
+        overrides[existing or path] = data
+        changed = True
+    if changed:
+        path = next(p for p in new_files if p.casefold() == "/system/sfc.lst")
+        data = sfc_list_text(new_files, exclude).encode("ascii")
+        overrides[path] = data
+        new_files[path] = (sha256_bytes(data), len(data))
+    return changed
 
 
 def fat_volume(image: Path) -> str:
@@ -583,9 +633,11 @@ class Builder:
         self.delta_cache: dict[tuple[str, str], bytes | None] = {}
 
     def new_bytes(self, path: str, digest: str, size: int) -> bytes:
-        data = self.overrides.get(path)
+        # Intermediate split identities and the final retained-base SFC
+        # share a path, but are different content-addressed payloads.
+        data = self.sources.known.get(digest)
         if data is None:
-            data = self.sources.known.get(digest)
+            data = self.overrides.get(path)
         if data is None:
             data = mcopy_out(self.image, path)
         if len(data) != size or sha256_bytes(data) != digest:
@@ -698,7 +750,8 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
                    defer: tuple[str, ...] = (), state_out: Path | None = None, base_image_file: Path | None = None,
                    delta: str = "auto", delta_threshold: float = DELTA_THRESHOLD, budget: int | None = None,
                    rollback_bytes: int = 0, cluster: int = 4096,
-                   with_private_payloads: bool = False, max_part_bytes: int | None = None) -> list[tuple[Path, Path | None]]:
+                   with_private_payloads: bool = False, max_part_bytes: int | None = None,
+                   retain_dos_base: tuple[Path, ...] = ()) -> list[tuple[Path, Path | None]]:
     manifest_path = image.parent / "build-manifest.json"
     manifest = json.loads(manifest_path.read_text())
     # The file set and cup=1/2 path roots stay unchanged. Prior private
@@ -726,6 +779,9 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
         raise SystemExit("make_update: --defer and --budget are two ways to split; pass one")
     if defer:
         new_files = defer_files(image, new_files, old_files, defer, overrides, private)
+    images = [base_image_file or (base if base.suffix == ".img" else None), image]
+    sources = Sources(images)
+    retained = retain_dos_bases(new_files, old_files, sources, overrides, retain_dos_base, private)
     if base_image_override:
         base_image = base_image_override
     base_image = base_image or "unknown"
@@ -735,8 +791,6 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
     if base_identity == target_identity and not allow_same:
         raise SystemExit("make_update: the base already has this identity; nothing to update")
     version = version or manifest.get("version_full") or manifest.get("version", "unknown")
-    images = [base_image_file or (base if base.suffix == ".img" else None), image]
-    sources = Sources(images)
     for data in overrides.values():
         sources.add(data)
     installed_limit = installed_package_limit(old_files, sources)
@@ -762,6 +816,10 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
     if budget is None and package_fits(entries, builder.payload_of, part_limit):
         package = write_package(builder, entries, stem, key, pub, package_version(version), base_image, base_identity, target_identity,
                                 part_limit)
+        if retained and state_out is None:
+            # This installed identity includes historical bases absent from
+            # the pristine canonical image. Preserve the next update's base.
+            state_out = stem.with_suffix(".state.json")
         if state_out:
             # The installed file set after this package: the --base of the next
             # package of a split update (--defer).
@@ -794,7 +852,7 @@ def plan_split(image: Path, builder: Builder, old_files, new_files, budget: int 
     Intermediate parts regenerate SFC.LST for their file set (defer_files);
     BUILD.TXT changes with the first part."""
     sfc_key = next(p for p in new_files if p.casefold() == "/system/sfc.lst")
-    if sfc_list_text(new_files, exclude).encode("ascii") != mcopy_out(image, sfc_key):
+    if sfc_list_text(new_files, exclude).encode("ascii") != builder.new_bytes(sfc_key, *new_files[sfc_key]):
         raise SystemExit("make_update: automatic splitting needs sfc_list_text to reproduce the image's SFC.LST")
     changes = [e for e in diff_entries(old_files, new_files) if e[3].casefold() not in IDENTITY_LAST]
     core = [e for e in changes if not e[3].casefold().startswith(DEFERRABLE)]
@@ -839,6 +897,15 @@ def plan_split(image: Path, builder: Builder, old_files, new_files, budget: int 
     chosen_all: list = []
     state, free, rollback = old_files, budget, rollback_bytes
     def fits(result):
+        folded = {p.casefold(): r for p, r in result[0].items()}
+        # A split may install bases earlier, but never switch UNIFIED before
+        # the bases required for that switch have reached the installed set.
+        current = "/system/dos/unified.img"
+        prior_current = next((r for p, r in old_files.items() if p.casefold() == current), None)
+        if current in folded and current in fold_new and prior_current != new_files[fold_new[current]] and folded[current] == new_files[fold_new[current]]:
+            if any(folded.get(p.casefold()) != r for p, r in new_files.items()
+                   if p.casefold().startswith("/system/dos/bases/")):
+                return False
         return (free is None or result[2] <= free) and package_fits(result[1], builder.payload_of, max_part_bytes)
 
     def refusal(result, what):
@@ -1001,6 +1068,8 @@ def main(argv=None):
     b.add_argument("--defer", action="append", default=[], help="split update: keep the base version of paths under this prefix")
     b.add_argument("--state-out", help="split update: write the installed file set after this package (the next --base)")
     b.add_argument("--base-image", help="the installed image (its files are the bases of patches; default: --base when it is an image)")
+    b.add_argument("--retain-dos-base", action="append", default=[],
+                   help="also retain UNIFIED.IMG from this older OS image (repeatable)")
     b.add_argument("--delta", default="auto", choices=("auto", "always", "never"),
                    help="CDL1 patches for replaced files: auto = when the installed kernel reads them")
     b.add_argument("--delta-threshold", type=float, default=DELTA_THRESHOLD, help="largest delta, as a fraction of the file")
@@ -1029,7 +1098,7 @@ def main(argv=None):
                        base_image_file=Path(args.base_image) if args.base_image else None, delta=args.delta,
                        delta_threshold=args.delta_threshold, budget=args.budget, rollback_bytes=args.rollback_bytes,
                        cluster=args.cluster_bytes, with_private_payloads=args.with_private_payloads,
-                       max_part_bytes=args.max_part_bytes)
+                       max_part_bytes=args.max_part_bytes, retain_dos_base=tuple(Path(p) for p in args.retain_dos_base))
     elif args.command == "inspect":
         return inspect(args)
     elif args.command == "serve":

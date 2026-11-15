@@ -239,6 +239,8 @@ struct files_app {
     struct dosbox_profile *property_dos, *property_dos_saved;
     int (*dos_profile_read)(const char *,const char *,struct dosbox_profile *);
     int (*dos_profile_write)(const struct dosbox_profile *);
+    int (*dos_update)(unsigned game); /* worker: 0 is the desktop DOS namespace */
+    int dos_updating;
     int property_dos_page, property_last_page;
     unsigned property_page_count;
     /* fx-dosfull: the Screen page of an MS-DOS program (Windows 98 "Usage"),

@@ -639,6 +639,16 @@ may finish, but no fresh request receives the old user's authority.
 
 ### Removable media, DOS and Win32
 
+**Owner amendment, fx-dosrebase (2026-11-15):**
+[fx-dosrebase](../directives/fx-dosrebase.md) supersedes the read-only D:/E:
+host-view statements below and historical A1-7. User VM host-file operations
+receive the user's native VFS permissions on the retained subject-bound table,
+including writes, creates, deletes, renames and directory changes. The shared
+VFS/cache provides native/DOS coherence. SEALED/SECRET and foreign-profile
+denials map to DOS 05h; Guest and read-only-media limits remain. Internal VMs
+retain read-only views. Raw-sector denial and private C: isolation remain.
+See [the validation record](../validation/fx-dosrebase.md).
+
 Removable media is shared local data: Users may read/write files; enabled
 Guest has read-only access (M-Q7). Both may launch programs as themselves,
 use CD audio and request safe removal after the existing blockers/flush checks. No media grants
@@ -1816,6 +1826,7 @@ and actual native owner, not a guest PSP or matching uid alone.
 | CIUKI_DOSVM_SAVE_QUERY (14) | Public save-state query | own-session current uid's save tree; no other user's names/usage disclosure. |
 | CIUKI_DOSVM_SAVE_RESET (15) | programs_capability, idle title | own-session current user's saves and confirmation; never machine-wide implicit deletion. |
 | CIUKI_DOSVM_SAVE_EXPORT (16) | programs_capability, idle title | own-session current user's saves; destination must also pass path policy. |
+| CIUKI_DOSVM_SAVE_MIGRATE (29) | own-session, idle namespace; 0 desktop or bundled title | fx-dosrebase: file-level migration from a verified retained base; old journal preserved as archive. |
 | CIUKI_DOSVM_IMAGE_QUERY (17) | Public verification state | anyone; does not confer image modification permission. |
 | CIUKI_DOSVM_TEXT (18) | Flag + owner | own-session; no cross-user screen text. |
 | CIUKI_DOSVM_MARK (19) | Flag + owner | own-session. |

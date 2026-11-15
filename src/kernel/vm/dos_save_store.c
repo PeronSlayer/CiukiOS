@@ -4,9 +4,11 @@
 #include <ciuki/blkpart.h>
 #ifdef FS_HOST
 #include <stdio.h>
+#include <errno.h>
 #define save_format snprintf
 #else
 #include <ciuki/kernel.h>
+#include <ciuki/abi.h>
 #define save_format ksnprintf
 #endif
 static int save_file_read(void *arg,uint32_t at,void *buf,unsigned n)
@@ -44,7 +46,7 @@ static int save_root_valid(const char *root)
     size_t n=root ? strlen(root) : 0;
     return n<3 || n>SAVE_ROOT_MAX || root[1]!=':' || root[n-1]=='\\' ? -FS_EINVAL : 0;
 }
-static int save_archive(struct vfs_table *t,const char *root,const char *path,unsigned game)
+int dos_save_store_archive(struct vfs_table *t,const char *root,const char *path,unsigned game)
 {
     uint16_t date,time; uint8_t tenths; fs_timestamp(&date,&time,&tenths);
     char to[DOS_SAVE_PATH];
@@ -57,6 +59,116 @@ static int save_archive(struct vfs_table *t,const char *root,const char *path,un
         return vfs_rename(t,path,to);
     }
     return -FS_ENOSPC;
+}
+#define save_archive dos_save_store_archive
+static bool save_sha_valid(const char *sha)
+{
+    if (sha[64]) return false;
+    for (unsigned i=0;i<64;i++) if (!((sha[i]>='0' && sha[i]<='9') || (sha[i]>='a' && sha[i]<='f'))) return false;
+    return true;
+}
+/* A checked header identifies the base independently of a renamed archive. */
+static __attribute__((noinline)) int save_identity(struct vfs_table *t,const char *path,struct dos_save_identity *id)
+{
+    int fd=vfs_open_claim(t,path,VFS_READ,VFS_DENY_WRITE,0,2,0); if (fd<0) return fd;
+    uint8_t header[512],digest[32]; size_t got=0;
+    int e=vfs_read(t,fd,header,sizeof(header),&got),ce=vfs_close(t,fd);
+    if (e || ce) return e ? e : ce;
+    if (got!=sizeof(header)) return -FS_EINVAL;
+    struct sha256_ctx hash; sha256_init(&hash); sha256_update(&hash,header,480); sha256_final(&hash,digest);
+    if (memcmp(header,"CSAVE01",8) || fs_rd32(header+8)!=1 ||
+        memcmp(header+24,"DFV2-FAT16-1",12) || memcmp(header+480,digest,32)) return -FS_EINVAL;
+    id->game=fs_rd32(header+12); id->kernel=fs_rd32(header+16); memcpy(id->base,header+64,65);
+    return save_sha_valid(id->base) ? 0 : -FS_EINVAL;
+}
+static int save_name_order(const char *a,const char *b)
+{
+    /* Archive collisions within FAT's two-second timestamp resolution are
+     * numbered: -10 is newer than -9, regardless of lexical ordering. */
+    const char *x=0,*y=0;
+    for (const char *p=a;*p;p++) if (*p=='-') x=p;
+    for (const char *p=b;*p;p++) if (*p=='-') y=p;
+    if (x && y && x-a==y-b && !strncmp(a,b,(size_t)(x-a))) {
+        unsigned left=0,right=0; x++; y++;
+        while (*x>='0' && *x<='9' && left<4096) left=left*10u+(unsigned)(*x++-'0');
+        while (*y>='0' && *y<='9' && right<4096) right=right*10u+(unsigned)(*y++-'0');
+        if (!strncmp(x,".BAK",5) && !strncmp(y,".BAK",5) && left!=right) return left>right ? 1 : -1;
+    }
+    return strncmp(a,b,FS_NAME_BYTES);
+}
+static __attribute__((noinline)) bool save_reset_marker(const struct fat_entry *entry,const struct dos_save_identity *id)
+{
+    if (entry->size || (entry->attr&FAT_ATTR_DIR)) return false;
+    char prefix[32]; save_format(prefix,sizeof(prefix),"G%uK%u",id->game,id->kernel);
+    size_t n=strlen(prefix);
+    if (strlen(entry->name)!=n+68u || strncmp(entry->name,prefix,n) || strncmp(entry->name+n+64u,".COW",5)) return false;
+    char sha[65]; memcpy(sha,entry->name+n,64); sha[64]=0;
+    return save_sha_valid(sha);
+}
+int dos_save_store_select(struct vfs_table *t,const char *root,struct dos_save_identity *id,
+                          dos_save_base_verify verify,void *arg,char path[DOS_SAVE_PATH])
+{
+    if (save_root_valid(root) || !save_sha_valid(id->base)) return -FS_EINVAL;
+    save_format(path,DOS_SAVE_PATH,"%s\\G%uK%u%s.COW",root,id->game,id->kernel,id->base);
+    struct fat_entry entry;
+    int e=vfs_stat(t,path,&entry);
+    if (e!=-FS_ENOENT) return e;
+    if (!verify) return -FS_ENOENT;
+    /* Repeated ordered selection needs bounded scratch regardless of how
+     * many archives exist. Ties use the full name for deterministic order. */
+    char pattern[DOS_SAVE_PATH],upper[DOS_SAVE_PATH]={0};
+    save_format(pattern,sizeof(pattern),"%s\\G%u*",root,id->game);
+    uint32_t upper_time=UINT32_MAX; int refused=0;
+    for (unsigned budget=0;budget<4096;budget++) {
+        struct vfs_find find; struct fat_entry best={0}; bool have=false;
+        e=vfs_find_first(t,pattern,0,&find,&entry);
+        while (!e) {
+            /* Reset must also win when the RTC was corrected backwards:
+             * archive timestamps do not override an explicit fresh view. */
+            if (save_reset_marker(&entry,id)) return -FS_ENOENT;
+            size_t n=strlen(entry.name); uint32_t time=(uint32_t)entry.times.write_date<<16|entry.times.write_time;
+            bool type=n>4 && (!strncmp(entry.name+n-4,".COW",5) || !strncmp(entry.name+n-4,".BAK",5));
+            bool below=!upper[0] || time<upper_time || (time==upper_time && save_name_order(entry.name,upper)<0);
+            uint32_t best_time=(uint32_t)best.times.write_date<<16|best.times.write_time;
+            if (type && !(entry.attr&FAT_ATTR_DIR) && below &&
+                (!have || time>best_time || (time==best_time && save_name_order(entry.name,best.name)>0))) { best=entry; have=true; }
+            e=vfs_find_next(t,&find,&entry);
+        }
+        if (e!=-FS_ENOENT) return e;
+        if (!have) return refused ? refused : -FS_ENOENT;
+        int count=save_format(path,DOS_SAVE_PATH,"%s\\%s",root,best.name);
+        if (count<0 || (unsigned)count>=DOS_SAVE_PATH) return -FS_ENAMETOOLONG;
+        memcpy(upper,best.name,strlen(best.name)+1); upper_time=(uint32_t)best.times.write_date<<16|best.times.write_time;
+        struct dos_save_identity candidate;
+        e=save_identity(t,path,&candidate);
+        if (e==-FS_EINVAL) continue;
+        if (e) return e;
+        if (candidate.game!=id->game || candidate.kernel!=id->kernel) continue;
+        e=verify(arg,candidate.base);
+        if (e==-FS_ENOENT) continue;
+        if (e) {
+            /* An older verified base may still be usable. If none is,
+             * propagate the refusal instead of archiving on an I/O error. */
+            if (e==-EINTR) return e;
+            if (!refused) refused=e;
+            continue;
+        }
+        *id=candidate; return 0;
+    }
+    return -FS_ELOOP;
+}
+int dos_save_store_restore(struct vfs_table *t,const char *root,const struct dos_save_identity *id,const char *selected)
+{
+    if (save_root_valid(root) || !save_sha_valid(id->base)) return -FS_EINVAL;
+    char active[DOS_SAVE_PATH];
+    save_format(active,sizeof(active),"%s\\G%uK%u%s.COW",root,id->game,id->kernel,id->base);
+    if (!strncmp(active,selected,sizeof(active))) return 0;
+    struct fat_entry entry; int e=vfs_stat(t,active,&entry);
+    if (!e) e=save_archive(t,root,active,id->game);
+    else if (e==-FS_ENOENT) e=0;
+    if (e) return e;
+    e=vfs_rename(t,selected,active);
+    return e==-FS_ENOSPC ? vfs_rename_relocate(t,selected,active) : e;
 }
 static void save_pattern(char out[DOS_SAVE_PATH],const char *root,unsigned game)
 { save_format(out,DOS_SAVE_PATH,"%s\\G%uK*.COW",root,game); }
@@ -75,7 +187,7 @@ int dos_save_store_open(struct dos_save_file *file,struct dos_save *s,
     struct vfs_find find; struct fat_entry entry;
     /* Only the matching active identity remains a .COW. Archives are never
      * auto-deleted/reused. Restart a search after every namespace mutation. */
-    for (unsigned budget=0;budget<4096;budget++) {
+    for (unsigned budget=0;!file->preserve_mismatch && budget<4096;budget++) {
         e=vfs_find_first(t,pattern,0,&find,&entry);
         while (!e) {
             if (strlen(entry.name)>=DOS_SAVE_PATH-1-strlen(root)) return -FS_ENAMETOOLONG;
@@ -107,6 +219,7 @@ int dos_save_store_open(struct dos_save_file *file,struct dos_save *s,
      * and closed since then. Only the held handle gives the replay size. */
     e=vfs_handle_stat(t,file->fd,&entry,0);
     if (!e) e=dos_save_open(s,&io,id,entry.size);
+    if (e==DOS_SAVE_MISMATCH && file->preserve_mismatch) e=-FS_EIO;
     if (e==DOS_SAVE_MISMATCH) {
         int ce=vfs_close(t,file->fd); file->fd=-1; if (ce) return ce;
         e=save_archive(t,root,path,id->game); if (e) return e; (*archived)++;
@@ -147,6 +260,13 @@ int dos_save_store_reset(struct vfs_table *t,const char *root,unsigned game)
     }
     return -FS_ELOOP;
 }
+struct save_walk_frame {
+    uint32_t directory,base,cursor;
+    size_t length;
+    struct fat_times times;
+    uint8_t attr;
+    bool metadata;
+};
 struct save_export {
     struct fat_volume view,base;
     struct blkpart partition[2];
@@ -155,6 +275,8 @@ struct save_export {
     char destination[DOS_SAVE_PATH],relative[FS_PATH_BYTES],path[FS_PATH_BYTES];
     uint8_t bytes[4096],original[4096];
     uint32_t files,budget;
+    bool migrate;
+    struct save_walk_frame stack[FS_PATH_CHARS/2u+1u];
 };
 static int save_mount(struct save_export *x,struct fat_volume *v,struct blkdev *d,
                       struct block_cache *cache,unsigned which)
@@ -176,15 +298,24 @@ static int save_mount(struct save_export *x,struct fat_volume *v,struct blkdev *
 /* Bounded depth and total entries; no recursion or kernel-stack file buffers. */
 static int save_export_walk(struct save_export *x)
 {
-    struct { uint32_t directory,base,cursor; size_t length; } stack[16];
-    unsigned depth=1; memset(stack,0,sizeof(stack));
+    struct save_walk_frame *stack=x->stack;
+    unsigned depth=1; memset(stack,0,sizeof(x->stack));
     stack[0].directory=x->view.root; stack[0].base=x->base.root;
     while (depth) {
         unsigned top=depth-1; struct fat_entry entry,old;
         int e=fat_next(&x->view,stack[top].directory,&stack[top].cursor,&entry);
-        if (e==-FS_ENOENT) { depth--; continue; }
+        if (e==-FS_ENOENT) {
+            if (x->migrate && stack[top].metadata) {
+                x->relative[stack[top].length]=0;
+                save_format(x->path,sizeof(x->path),"%s%s",x->destination,x->relative);
+                e=vfs_times(x->target,x->path,&stack[top].times);
+                if (!e) e=vfs_attrib(x->target,x->path,stack[top].attr);
+                if (e) return e;
+            }
+            depth--; continue;
+        }
         if (e) return e;
-        if (++x->budget>65536) return -FS_ELOOP;
+        if (++x->budget>(x->migrate ? x->view.sectors*16u : 65536u)) return -FS_ELOOP;
         if (!strncmp(entry.name,".",sizeof(entry.name)) || !strncmp(entry.name,"..",sizeof(entry.name)) || (entry.attr&FAT_ATTR_VOLUME)) continue;
         size_t len=stack[top].length,n=strlen(entry.name);
         if (len+n+2>=sizeof(x->relative)) return -FS_ENAMETOOLONG;
@@ -192,9 +323,18 @@ static int save_export_walk(struct save_export *x)
         int found=stack[top].base==UINT32_MAX ? -FS_ENOENT : fat_lookup(&x->base,stack[top].base,entry.name,&old);
         if (found && found!=-FS_ENOENT) return found;
         if (entry.attr&FAT_ATTR_DIR) {
-            if (depth==16) return -FS_ELOOP;
+            if (depth==sizeof(x->stack)/sizeof(x->stack[0])) return -FS_ELOOP;
+            bool metadata=found || !(old.attr&FAT_ATTR_DIR) || old.attr!=entry.attr ||
+                memcmp(&old.times,&entry.times,sizeof(entry.times));
+            if (x->migrate) {
+                save_format(x->path,sizeof(x->path),"%s%s",x->destination,x->relative);
+                e=vfs_mkdir(x->target,x->path,0);
+                if (e && e!=-FS_EEXIST) return e;
+            }
             stack[depth].directory=entry.first; stack[depth].base=!found && (old.attr&FAT_ATTR_DIR) ? old.first : UINT32_MAX;
-            stack[depth].cursor=0; stack[depth].length=len+n+1; depth++; continue;
+            stack[depth].cursor=0; stack[depth].length=len+n+1;
+            stack[depth].times=entry.times; stack[depth].attr=entry.attr; stack[depth].metadata=metadata;
+            depth++; continue;
         }
         bool changed=found || (old.attr&FAT_ATTR_DIR) || old.size!=entry.size ||
             old.times.create_date!=entry.times.create_date || old.times.create_time!=entry.times.create_time ||
@@ -215,7 +355,13 @@ static int save_export_walk(struct save_export *x)
             if (e && e!=-FS_EEXIST) return e;
             e=0;
         }
-        int fd=vfs_open(x->target,x->path,VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
+        if (x->migrate) {
+            struct fat_entry target; e=vfs_stat(x->target,x->path,&target);
+            if (!e && (target.attr&FAT_ATTR_RO)) e=vfs_attrib(x->target,x->path,(uint8_t)(target.attr&~FAT_ATTR_RO));
+            if (e && e!=-FS_ENOENT) return e;
+            e=0;
+        }
+        int fd=vfs_open(x->target,x->path,VFS_WRITE|VFS_CREATE|(x->migrate ? VFS_TRUNCATE : VFS_EXCLUSIVE),VFS_DENY_ALL,0);
         if (fd<0) return fd;
         for (uint32_t at=0;!e && at<entry.size;) {
             size_t nbytes=entry.size-at,got=0,done=0; if (nbytes>4096) nbytes=4096;
@@ -226,9 +372,30 @@ static int save_export_walk(struct save_export *x)
         }
         if (!e) e=vfs_commit(x->target,fd);
         int ce=vfs_close(x->target,fd); if (e || ce) return e ? e : ce;
+        if (x->migrate) {
+            e=vfs_times(x->target,x->path,&entry.times);
+            if (!e) e=vfs_attrib(x->target,x->path,entry.attr);
+            if (e) return e;
+        }
         x->files++; fs_service();
     }
     return 0;
+}
+int dos_save_store_migrate(struct vfs_table *target,struct blkdev *merged,struct blkdev *base,
+                           struct block_cache *cache,uint32_t *files)
+{
+    *files=0;
+    struct save_export *x=fs_contig_alloc(sizeof(*x)); if (!x) return -FS_ENOMEM;
+    memset(x,0,sizeof(*x)); x->target=target; x->migrate=true;
+    memcpy(x->destination,"C:",3);
+    bool view_open=false,base_open=false;
+    int e=save_mount(x,&x->view,merged,cache,0); view_open=!e;
+    if (!e) { e=save_mount(x,&x->base,base,cache,1); base_open=!e; }
+    if (!e) e=save_export_walk(x);
+    if (base_open) { int ce=fat_unmount(&x->base); if (!e) e=ce; }
+    if (view_open) { int ce=fat_unmount(&x->view); if (!e) e=ce; }
+    if (!e) *files=x->files;
+    fs_contig_free(x,sizeof(*x)); return e;
 }
 int dos_save_store_export(struct vfs_table *t,struct blkdev *merged,struct blkdev *base,
                           struct block_cache *cache,unsigned game,const char *destination,
@@ -237,6 +404,7 @@ int dos_save_store_export(struct vfs_table *t,struct blkdev *merged,struct blkde
     *files=0; path[0]=0;
     if (save_root_valid(destination)) return -FS_EINVAL;
     struct save_export *x=fs_contig_alloc(sizeof(*x)); if (!x) return -FS_ENOMEM;
+    memset(x,0,sizeof(*x));
     x->target=t;
     int e=vfs_mkdir(t,destination,0);
     if (e==-FS_EEXIST) e=0;

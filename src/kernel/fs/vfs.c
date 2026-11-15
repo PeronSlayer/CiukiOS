@@ -3670,7 +3670,7 @@ static __attribute__((noinline)) int ro_rename(struct vfs_table *t, const char *
     if (!e) namespace_changed();
     vfs_unlock(t->vfs); return e;
 }
-int vfs_rename(struct vfs_table *t, const char *from, const char *to) {
+static int rename_entry(struct vfs_table *t, const char *from, const char *to,bool relocate) {
     int handled=0,net=vn_stat_mutate(t,from,to,3,0,&handled); if(handled) return net;
     int ro=ro_target(t,from); if (ro<0) return ro;
     int ro_to=ro_target(t,to); if (ro_to<0) return ro_to;
@@ -3692,12 +3692,14 @@ int vfs_rename(struct vfs_table *t, const char *from, const char *to) {
         if (!e && (ent.attr&FAT_ATTR_DIR)) { e=contains(t->vfs,v,ent.first,b.parent); if (e>0) e=-FS_EINVAL; }
         if (!e) {
             struct fat_entry before=ent;
-            e=vfs_fat_transaction_locked(t->vfs,v,(struct fat_transaction_args){.op=FAT_TX_RENAME,.entry=&ent,.directory=b.parent,.name=b.name,.borrowed=true});
+            e=vfs_fat_transaction_locked(t->vfs,v,(struct fat_transaction_args){.op=relocate ? FAT_TX_RENAME_REPLACE : FAT_TX_RENAME,.entry=&ent,.directory=b.parent,.name=b.name,.borrowed=true});
             if (!e && px_legacy_changed) px_legacy_changed(t->vfs,v,&before,&ent,false);
         }
     }
     writer_unlock(t->vfs,turn); return e;
 }
+int vfs_rename(struct vfs_table *t,const char *from,const char *to) { return rename_entry(t,from,to,false); }
+int vfs_rename_relocate(struct vfs_table *t,const char *from,const char *to) { return rename_entry(t,from,to,true); }
 int vfs_chdir(struct vfs_table *t, const char *p) {
     int ro=ro_target(t,p); if (ro<0) return ro;
     if (ro) {

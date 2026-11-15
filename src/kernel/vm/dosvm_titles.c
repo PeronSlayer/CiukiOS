@@ -29,6 +29,7 @@
 #include "../fs/program_tree.h"
 extern int dosvm_image_lookup(struct vfs_table *, const struct vfs_file_version *, char sha[65], const char **source,
                               bool (*)(void *), void *) __attribute__((weak));
+extern int dosvm_image_verify(struct vfs_table *,int,const char [65],bool (*)(void *),void *) __attribute__((weak));
 bool dosvm_game_digest_find(const struct vfs_file_version *, char out[65]);
 #define TITLES_BASE "C:\\SYSTEM\\DOS\\UNIFIED.IMG"
 #define TITLES_KERNEL CIUKI_DOSVM_UNIFIED
@@ -85,6 +86,20 @@ static void manager_end(struct title_manager *m)
     if (m->base_open) { (void)vfs_close(&m->table,m->base); m->base_open=false; }
     if (m->table_ready) { vfs_table_destroy(&m->table); m->table_ready=false; }
 }
+static int title_retained(void *arg,const char sha[65])
+{
+    struct title_manager *m=arg; char path[DOS_SAVE_PATH];
+    ksnprintf(path,sizeof(path),"%s\\%s.IMG",DOS_SAVE_BASES,sha);
+    struct fat_entry entry; int e=vfs_stat(&m->table,path,&entry); if (e) return e;
+    if ((entry.attr&FAT_ATTR_DIR) || !entry.size || entry.size%512u || entry.size/512u>DOS_SAVE_MAX_SECTORS) return -FS_EIO;
+    int fd=vfs_open(&m->table,path,VFS_READ,VFS_DENY_WRITE,0); if (fd<0) return fd;
+    int previous=m->base; m->base=fd;
+    char previous_sha[65]; memcpy(previous_sha,m->sha,65);
+    if (dosvm_image_verify) e=dosvm_image_verify(&m->table,fd,sha,0,0);
+    else { e=base_identity(m,entry.size); if (!e && memcmp(sha,m->sha,65)) e=-FS_EIO; }
+    if (e) { m->base=previous; memcpy(m->sha,previous_sha,65); (void)vfs_close(&m->table,fd); return e; }
+    (void)vfs_close(&m->table,previous); memcpy(m->sha,sha,65); m->sectors=entry.size/512u; return 0;
+}
 /* known_sha: the caller's already established base digest (the VM's). */
 static int manager_begin(struct title_manager *m,struct storage *s,const struct dos_identity *owner,unsigned game,const char *known_sha)
 {
@@ -99,14 +114,17 @@ static int manager_begin(struct title_manager *m,struct storage *s,const struct 
     m->base=vfs_open(&m->table,TITLES_BASE,VFS_READ,VFS_DENY_WRITE,0);
     if (m->base<0) return m->base;
     m->base_open=true;
-    /* fx-relbeta2: the journal space the VM gives this base's C:. */
+    if ((e=base_identity(m,entry.size))) return e;
+    struct dos_save_identity id={.game=game,.kernel=TITLES_KERNEL}; memcpy(id.base,m->sha,65);
+    e=dos_save_store_select(&m->table,m->root,&id,title_retained,m,m->path);
+    if (e && e!=-FS_ENOENT) return e;
+    if (known_sha && memcmp(known_sha,m->sha,65)) return -FS_EIO;
+    /* fx-relbeta2: the journal space the VM gives the selected base's C:. */
     uint32_t start,total;
     if (dos_save_base_layout(base_read,m,m->sectors,m->buffer,&start,&total)) return -FS_EIO;
     m->space=dos_save_space(start+total);
-    if (known_sha) memcpy(m->sha,known_sha,65);
-    else if ((e=base_identity(m,entry.size))) return e;
     m->sha[64]=0;
-    ksnprintf(m->path,sizeof(m->path),"%s\\G%uK%u%s.COW",m->root,game,TITLES_KERNEL,m->sha);
+    if (e==-FS_ENOENT) ksnprintf(m->path,sizeof(m->path),"%s\\G%uK%u%s.COW",m->root,game,TITLES_KERNEL,m->sha);
     ksnprintf(m->sidecar,sizeof(m->sidecar),"%s\\G%uK%u%s.GON",m->root,game,TITLES_KERNEL,m->sha);
     m->disk=(struct dos_titles_disk){.base_read=base_read,.base_ctx=m,.base_sectors=m->sectors,.cache=&s->cache};
     return 0;
@@ -134,7 +152,9 @@ static int journal_open(struct title_manager *m,unsigned game,bool writable,bool
     struct dos_save_io io; dos_save_file_io(&m->file,&io);
     memset(&m->save,0,sizeof(m->save)); /* no struct temporary on the kernel stack */
     m->save.sectors=m->space;
-    e=dos_save_open(&m->save,&io,&id,entry.size);
+    /* Read-only browsing must not initialize a zero-byte Reset barrier. */
+    if (entry.size || writable) e=dos_save_open(&m->save,&io,&id,entry.size);
+    else e=0;
     if (e==DOS_SAVE_MISMATCH) return -FS_EIO;   /* never archived here: the launch path owns that */
     if (e) return e;
     m->save_open=true;

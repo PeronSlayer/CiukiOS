@@ -767,6 +767,18 @@ a completed start clears the count.
   whose `SFC.LST`/`BUILD.TXT` are read with `mcopy`), extracts the changed
   files from the new image with `mcopy`, signs, verifies with the public PEM and
   writes `build/f0/update/<version>-<identity8>.cup`. fx-delta-update:
+  fx-dosrebase ([owner directive](../directives/fx-dosrebase.md)): a replaced
+  `/System/DOS/UNIFIED.IMG` carries the verified previous image as
+  `/System/DOS/BASES/<sha256>.IMG`. `--retain-dos-base <older OS image>` adds
+  another historical base (repeatable). Existing retained bases are carried
+  forward; without a census of all users' journals they are never removed.
+  Retained bases are SEALED system files and belong to both builders' SFC
+  baseline. A split installs them before switching UNIFIED. A manifest-only
+  base needs `--base-image` to supply their bytes. The installed SFC identity
+  includes the retained files, so it may differ from the pristine image.
+  A retention update always emits its `.state.json` file, including a single
+  package; use that installed state as the following update's `--base`.
+  See [the implementation record](../validation/fx-dosrebase.md).
   `--base-image`, `--delta auto|always|never` and `--delta-threshold` (3.4;
   `auto` only when the installed kernel reads patches). `--max-part-bytes`
   limits complete package bytes and splits even without `--budget`; its

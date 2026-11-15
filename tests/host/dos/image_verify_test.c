@@ -433,6 +433,25 @@ int main(int argc, char **argv)
     dosvm_image_hold();
     puts("PASS fx-t26 verifier: end-session cancels before storage shutdown, no new hash blocks, independent holds and Cancel resumes pending work");
 
+    /* A content-addressed retained image uses the same pinned digest cache
+     * without the current-image sidecar or verifier's global state. */
+    uint8_t retained_bytes[512]; memset(retained_bytes,0x6b,sizeof(retained_bytes));
+    uint8_t retained_hash[32]; char retained_sha[65],retained_path[160];
+    struct sha256_ctx retained_ctx; sha256_init(&retained_ctx); sha256_update(&retained_ctx,retained_bytes,sizeof(retained_bytes));
+    sha256_final(&retained_ctx,retained_hash); sha256_hex(retained_hash,retained_sha);
+    OK(vfs_mkdir(&table,"C:\\SYSTEM\\DOS\\BASES",0));
+    snprintf(retained_path,sizeof(retained_path),"C:\\SYSTEM\\DOS\\BASES\\%s.IMG",retained_sha);
+    write_at(retained_path,0,retained_bytes,sizeof(retained_bytes),true);
+    fd=vfs_open(&table,retained_path,VFS_READ,VFS_DENY_WRITE,0); assert(fd>=0); digest_sha[0]=0;
+    cancel_calls=0; cancel_at=1;
+    assert(dosvm_image_verify(&table,fd,retained_sha,cancel_after,0)==-EINTR && !watch_refs());
+    OK(dosvm_image_verify(&table,fd,retained_sha,0,0)); unsigned published=digest_publishes;
+    OK(dosvm_image_verify(&table,fd,retained_sha,0,0)); assert(digest_publishes==published && !watch_refs());
+    OK(vfs_close(&table,fd)); retained_bytes[0]^=1;
+    write_at(retained_path,0,retained_bytes,sizeof(retained_bytes),false);
+    fd=vfs_open(&table,retained_path,VFS_READ,VFS_DENY_WRITE,0); assert(fd>=0);
+    assert(dosvm_image_verify(&table,fd,retained_sha,0,0)==-FS_EIO && !watch_refs()); OK(vfs_close(&table,fd));
+    puts("PASS fx-dosrebase retained digest: cancellation, pinned hash, cache hit, changed bytes refused, no leaked pin");
     assert(block_allocs == block_frees && !stamp_errors && records && digest_publishes && !watch_refs());
     vfs_table_destroy(&table); OK(vfs_detach(&storage.vfs, 2)); vfs_destroy(&storage.vfs);
     cache_destroy(&storage.cache); fake_close(&disk); assert(!fs_host_contig_live);

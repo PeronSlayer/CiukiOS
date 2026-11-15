@@ -333,7 +333,8 @@ static int lfn_open(struct dfv2_ifs *s,struct dfv2_call *k,char *name,unsigned g
     }
     uint16_t psp=lfn_psp(s); struct dos_file_far jft; unsigned handle,index;
     int e=lfn_free_handle(s,&handle,&index,&jft); if (e) return e;
-    struct vfs_table *t=use(s,s->view[g].table,psp); if ((e=lfn_gate(s,g,t,name))) return e;
+    struct vfs_table *t=use(s,s->view[g].table,psp);
+    if ((e=lfn_gate(s,g,t,name)) && !(e==-FS_ENOENT && ((flags&VFS_CREATE) || open_first))) return e;
     static const enum vfs_share shares[]={VFS_DENY_ALL,VFS_DENY_ALL,VFS_DENY_WRITE,VFS_DENY_READ,VFS_DENY_NONE};
     unsigned status;
     int h=vfs_open_lfn_claim(t,name,native_access|flags,shares[(mode>>4)&7],(uint8_t)k->cx,
@@ -346,7 +347,7 @@ static int lfn_open(struct dfv2_ifs *s,struct dfv2_call *k,char *name,unsigned g
     }
     if (h<0) return path_error(t,name,h);
     void *object=0; const struct dos_host_gate *gate=gate_of(s,g);
-    if (gate && (e=gate->retain(gate,t,name,POLICY_READ,h,&object))) { (void)vfs_close(t,h); return gate_denied(s,e); }
+    if (gate && (e=gate->retain(gate,t,name,POLICY_READ|(native_access&VFS_WRITE ? POLICY_WRITE : 0),h,&object))) { (void)vfs_close(t,h); return gate_denied(s,e); }
     uint64_t position;
     if ((e=vfs_handle_stat(t,h,&s->lfn.entry,&position))) {
         (void)vfs_close(t,h); if (object) gate->release(gate,t,object); return e;
