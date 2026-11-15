@@ -227,7 +227,25 @@ static void hardware(const char *dir)
     full_inventory = 0;
     reg_close_root(r); puts("PASS registry: read-only Hardware, PCI/class summaries, resource extents, full 64-device inventory, generation refresh");
 }
+int reg_profile_settings_path(const char *);
+/* img53L: the personal Desktop root of a session of either layout. A
+ * layout-1 session's CIUKI_PROFILE_SETTINGS (/CiukiOS/Users/<login>/...)
+ * was refused with EACCES and the startup snapshot failed at logon. */
+static void profile_settings(void)
+{
+    assert(reg_profile_settings_path("/Windows/Profiles/u000003e8/Settings/desktop.cfg"));
+    assert(reg_profile_settings_path("/CiukiOS/Users/CiukiUser/Settings/desktop.cfg"));
+    assert(reg_profile_settings_path("/CiukiOS/Users/CiukiAdministrator/Settings/desktop.cfg"));
+    assert(reg_profile_settings_path("/CiukiOS/Users/Guest/Settings/desktop.cfg"));
+    assert(reg_profile_settings_path("/CiukiOS/Users/Mario Rossi/Settings/desktop.cfg"));
+    assert(!reg_profile_settings_path(NULL) && !reg_profile_settings_path("") && !reg_profile_settings_path("/Windows/Profiles/"));
+    assert(!reg_profile_settings_path("/CiukiOS/Users/CiukiUser") && !reg_profile_settings_path("/CiukiOS/Users/CiukiUser/"));
+    assert(!reg_profile_settings_path("/CiukiOS/Users/../System/Settings/desktop.cfg"));
+    assert(!reg_profile_settings_path("/CiukiOS/Users/NUL/Settings/desktop.cfg"));
+    assert(!reg_profile_settings_path("/CiukiOS/System/Settings/desktop.cfg") && !reg_profile_settings_path("/system/settings/desktop.cfg"));
+    puts("PASS registry: personal Desktop root settings of both profile layouts");
+}
 int main(int argc, char **argv)
 {
-    assert(argc == 2); roundtrip(argv[1]); parser(argv[1]); recover(argv[1]); limits(argv[1]); hardware(argv[1]); return 0;
+    assert(argc == 2); profile_settings(); roundtrip(argv[1]); parser(argv[1]); recover(argv[1]); limits(argv[1]); hardware(argv[1]); return 0;
 }

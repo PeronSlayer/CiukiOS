@@ -10,6 +10,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
+#include "../../../src/shared/native_locations.h"
 #include <unistd.h>
 #include <libnsfb.h>
 #include <libnsfb_event.h>
@@ -189,9 +190,12 @@ static bool ensure_tree(char *path)
 static void select_user_paths(void)
 {
     const char *root=getenv("USERPROFILE");
-    if(!root || strncmp(root,"/Windows/Profiles/",18) || !root[18] || strlen(root)>=96 || strstr(root,"/.."))return;
-    snprintf(user_profile_path,sizeof(user_profile_path),"%s/Application Data/NetSurf",root);
-    snprintf(user_log_dir,sizeof(user_log_dir),"%s/Local Settings/Application Data/CiukiOS/Logs",root);
+    /* img53L: either layout's committed root; a native profile keeps the
+     * same folders under its contract names (16 Roaming, 19 user logs). */
+    bool native=root && nl_location_native_path(root);
+    if(!root || (!native && (strncmp(root,"/Windows/Profiles/",18) || !root[18])) || strlen(root)>=96 || strstr(root,"/.."))return;
+    snprintf(user_profile_path,sizeof(user_profile_path),"%s%s/NetSurf",root,nl_name_profile_suffix(16,native));
+    snprintf(user_log_dir,sizeof(user_log_dir),"%s%s",root,nl_name_profile_suffix(19,native));
     snprintf(user_log_path,sizeof(user_log_path),"%s/NETSURF.LOG",user_log_dir);
     profile_path=user_profile_path;
     ciuki_netsurf_log_path=user_log_path;

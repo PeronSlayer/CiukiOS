@@ -3369,7 +3369,9 @@ static int links_list(struct links_scan *s)
     /* Synthetic legacy shell entries have private link records too. Keep
      * them in the worker snapshot for icons/hotkeys without adding another
      * Programs or desktop item for each record. */
-    char builtin[260]; const char *suffix=!strncmp(s->programs,"/Windows/Profiles/",18) ? strstr(s->programs,"/Start Menu/Programs") : NULL;
+    /* img53L: a profile of either layout (profile_path_tail); a native
+     * session's records were looked for in the machine folder only. */
+    char builtin[260]; const char *suffix=profile_path_tail(s->programs) ? strstr(s->programs,"/Start Menu/Programs") : NULL;
     /* l10n-ignore: profile folder paths, never shown */
     int n=suffix ? snprintf(builtin,sizeof(builtin),"%.*s/Settings/Shell Links",(int)(suffix-s->programs),s->programs) :
         snprintf(builtin,sizeof(builtin),"/system/Settings/Shell Links");

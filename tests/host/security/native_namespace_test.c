@@ -457,6 +457,67 @@ static void test_refused_marker(void)
     vfs_table_destroy(&t);
     puts("L3 boot decision: no marker = layout 0, marker on a native tree = layout 1, damaged marker withholds the volume PASS");
 }
+/* img53L: every location the session desktop and shell read at logon, by
+ * the spellings they use on layout 1 (profile_machine_folder, profile_folder,
+ * the compatibility views of config/native-layout-folders.json), opened for
+ * reading by a Standard user, an administrator and Guest exactly as on
+ * layout 0 (Windows XP: All Users Start Menu readable by every user,
+ * writable by administrators; each profile private to its owner). */
+static void dir_readable(struct actor *a,const char *path)
+{
+    int32_t fd=sys_open(a,path,O_RDONLY);
+    if(fd<0) { printf("logon dir %s as %s = %d\n",path,a->name,fd); CHECK(fd>=0); return; }
+    CHECK(!sys_close(a,fd));
+}
+static void test_logon_paths(void)
+{
+    static const char *const machine_dirs[]={SHARED "/Start Menu/Programs",SHARED "/Start Menu/Programs/StartUp",
+        SHARED "/Favorites",SHARED "/Templates",SYS "/Wallpapers",SYS "/Fonts",SYS "/Icons",SYS "/Sounds",SYS "/Cursors",
+        SYS "/Locale",SYS "/Assets"};
+    for(unsigned i=0;i<sizeof(machine_dirs)/sizeof(*machine_dirs);i++) { int e=make_dir(machine_dirs[i]); CHECK(!e || e==-EEXIST); }
+    static const char *const leaves[]={"/Desktop","/Start Menu","/Start Menu/Programs","/Start Menu/Programs/StartUp",
+        "/Recent","/SendTo","/Favorites","/Templates","/Settings","/Documents","/AppData","/AppData/Roaming"};
+    const char *roots[]={USERS "/Bob",USERS "/Admin"};
+    char path[160];
+    for(unsigned r=0;r<2;r++) for(unsigned i=0;i<sizeof(leaves)/sizeof(*leaves);i++) {
+        snprintf(path,sizeof(path),"%s%s",roots[r],leaves[i]); int e=make_dir(path); CHECK(!e || e==-EEXIST);
+    }
+    kernel_file("C:" SHARED "/Start Menu/Programs/StartUp/common.lnk","common startup");
+    kernel_file("C:" SYS "/Wallpapers/ciuki.bmp","wallpaper");
+    kernel_file("C:" SYS "/Fonts/ciuki.fnt","font");
+    kernel_file("C:" USERS "/Bob/Start Menu/Programs/StartUp/bob.lnk","bob startup");
+    kernel_file("C:" USERS "/Bob/Settings/Desktop.reg","bob desktop root");
+    kernel_file("C:" USERS "/Admin/Settings/Desktop.reg","admin desktop root");
+    /* Machine folders: native spelling and the layout-0 spelling the views keep. */
+    static const char *const shared_dirs[]={SHARED "/Start Menu/Programs/StartUp","/WINDOWS/Start Menu/Programs/StartUp",
+        SHARED "/Start Menu",SHARED "/Start Menu/Programs","/Windows/Start Menu/Programs",SHARED "/Desktop","/Windows/Desktop",
+        SHARED "/Favorites",SHARED "/Templates",SYS "/Wallpapers","/System/Wallpapers",SYS "/Fonts","/System/Fonts",
+        SYS "/Icons",SYS "/Sounds",SYS "/Cursors",SYS "/Locale",SYS "/Assets",SYS "/Settings"};
+    struct actor *everyone[]={&bob,&admin,&guest};
+    for(unsigned a=0;a<3;a++) {
+        for(unsigned i=0;i<sizeof(shared_dirs)/sizeof(*shared_dirs);i++) dir_readable(everyone[a],shared_dirs[i]);
+        expect(everyone[a],SHARED "/Start Menu/Programs/StartUp/common.lnk","common startup");
+        expect(everyone[a],"/WINDOWS/Start Menu/Programs/StartUp/common.lnk","common startup");
+        expect(everyone[a],"/System/Wallpapers/ciuki.bmp","wallpaper");
+        expect(everyone[a],SYS "/Fonts/ciuki.fnt","font");
+        /* All Users StartUp: administrators add, everyone else reads. */
+        int32_t fd=sys_open(everyone[a],SHARED "/Start Menu/Programs/StartUp/new.lnk",O_WRONLY|O_CREAT);
+        if(everyone[a]==&admin) { CHECK(fd>=0); CHECK(!sys_close(everyone[a],fd)); }
+        else CHECK(fd==-EACCES);
+    }
+    /* Each profile's own folders, for its owner (and the administrator). */
+    struct actor *owners_[]={&bob,&admin};
+    for(unsigned r=0;r<2;r++) for(unsigned i=0;i<sizeof(leaves)/sizeof(*leaves);i++) {
+        snprintf(path,sizeof(path),"%s%s",roots[r],leaves[i]); dir_readable(owners_[r],path);
+    }
+    expect(&bob,USERS "/Bob/Start Menu/Programs/StartUp/bob.lnk","bob startup");
+    expect(&bob,USERS "/Bob/Settings/Desktop.reg","bob desktop root");
+    expect(&admin,USERS "/Admin/Settings/Desktop.reg","admin desktop root");
+    create(&bob,USERS "/Bob/Settings/Desktop.reg","bob saved"); physical("C:" USERS "/Bob/Settings/Desktop.reg","bob saved");
+    CHECK(sys_open(&guest,USERS "/Bob/Start Menu/Programs/StartUp/bob.lnk",O_RDONLY)==-EACCES);
+    CHECK(sys_open(&bob,USERS "/Admin/Settings/Desktop.reg",O_RDONLY)==-EACCES);
+    puts("L3 logon paths: shared/own StartUp, Start Menu, Desktop, Recent, SendTo, Favorites, Templates, Desktop root, wallpapers, fonts for Standard/administrator/Guest PASS");
+}
 int main(int argc,char **argv)
 {
     CHECK(argc==3); setvbuf(stdout,0,_IONBF,0);
@@ -474,6 +535,7 @@ int main(int argc,char **argv)
     test_layout_zero();
     bind();
     test_table(); test_native(); test_policy(); test_sessions(); test_win32_and_tables();test_native_dos_stores();
+    test_logon_paths();
     struct actor *all[]={&alice,&bob,&admin,&guest,&systemp};
     for(unsigned i=0;i<5;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }
     g_current=client_thread->task; all_closed(); stop_collect(client);

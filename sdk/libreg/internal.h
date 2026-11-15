@@ -21,5 +21,6 @@ int reg_load(struct reg_root *);
 int reg_commit(struct reg_root *, struct rt *, uint64_t);
 int reg_file_read(const char *, char **, size_t *);
 int reg_recover(const char *, const char *);
+int reg_profile_settings_path(const char *);
 int reg_file_write(const char *, const char *, const char *, size_t, uint64_t);
 #endif

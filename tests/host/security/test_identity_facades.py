@@ -138,6 +138,9 @@ class IdentityFacadeTests(unittest.TestCase):
         redirect = redirect[:redirect.index('#endif')]
         self.assertIn('reg_settings_directory(settings,personal,sizeof(personal))', redirect)
         self.assertIn('directory=personal;', redirect)
+        # img53L: either layout's committed profile (layout 1: /CiukiOS/Users).
+        self.assertIn('reg_profile_settings_path(settings)', redirect)
+        self.assertNotIn('"/Windows/Profiles/"', redirect)
         build = (ROOT / 'apps/desktop/build_desktop.py').read_text()
         self.assertIn('"master_storage.c"', build)
         self.assertIn('"logon_session.c"', build)

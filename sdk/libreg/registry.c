@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #endif
 #include "casefold.h"
+#include "../../src/shared/native_locations.h"
 
 int reg_fail(int error) { errno = error; return -1; }
 /* Reject invalid UTF-8 before comparison or serialization. */
@@ -369,6 +370,26 @@ static __attribute__((unused)) int reg_settings_directory(const char *settings, 
     if (n >= cap) return reg_fail(ENAMETOOLONG);
     memcpy(out, settings, n); out[n] = 0; return 0;
 }
+/* img53L: the settings file of a committed profile of either layout, as the
+ * kernel launch names it (src/kernel/proc/spawn.c CIUKI_PROFILE_SETTINGS):
+ * "/Windows/Profiles/<x>/..." on layout 0, "/CiukiOS/Users/<login>/..." on
+ * the native layout (contract folder 29, P/Settings). Before this the
+ * native spelling failed with EACCES, so every personal Desktop root of a
+ * layout-1 session (startup snapshot, Welcome, desktop selections) was
+ * refused before any file access. A shape check only: the kernel decides
+ * access to the file. 1 when SETTINGS has that shape. */
+int reg_profile_settings_path(const char *settings)
+{
+    if (!settings) return 0;
+    if (!strncmp(settings, "/Windows/Profiles/", 18)) return settings[18] != 0;
+    static const char base[] = "/CiukiOS/Users/";
+    if (strncmp(settings, base, sizeof(base) - 1)) return 0;
+    const char *end = strchr(settings + sizeof(base) - 1, '/');
+    char root[64] = {0};
+    if (!end || !end[1] || (size_t)(end - settings) >= sizeof(root)) return 0;
+    memcpy(root, settings, (size_t)(end - settings));
+    return nl_location_native_root(root);
+}
 struct reg_root *reg_open_root_at(const char *name, const char *directory)
 {
     static const char *const names[] = {"System", "Desktop", "Programs", "Users", "Hardware"};
@@ -383,8 +404,8 @@ struct reg_root *reg_open_root_at(const char *name, const char *directory)
          * receive the same desktop.cfg as CIUKI_SETTINGS. Both name the
          * user's own profile, so both find the same personal root. */
         const char *settings=getenv("CIUKI_PROFILE_SETTINGS");
-        if(!settings||strncmp(settings,"/Windows/Profiles/",18))settings=getenv("CIUKI_SETTINGS");
-        if(!settings||strncmp(settings,"/Windows/Profiles/",18)){reg_fail(EACCES);return NULL;}
+        if(!reg_profile_settings_path(settings))settings=getenv("CIUKI_SETTINGS");
+        if(!reg_profile_settings_path(settings)){reg_fail(EACCES);return NULL;}
         if(reg_settings_directory(settings,personal,sizeof(personal)))return NULL;
         directory=personal;
     }

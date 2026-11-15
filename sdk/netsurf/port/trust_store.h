@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../../../src/shared/native_locations.h"
 #define CIUKI_TRUST_MAX 16
 #define CIUKI_TRUST_DER 16384
 struct ciuki_trust_cert {
@@ -30,7 +31,10 @@ static inline int ciuki_trust_path(char out[256],int create)
     }
 #endif
     const char *profile=getenv("USERPROFILE");
-    if(!profile || strncmp(profile,"/Windows/Profiles/",18) || !profile[18] || strchr(profile+18,'/') || strstr(profile,"..") || strlen(profile)>100)return -EACCES;
+    /* img53L: the committed root of either layout (layout 1: /CiukiOS/Users/<login>,
+     * contract folder 29 Settings below it); only layout 0 was accepted. */
+    if(!profile || ((strncmp(profile,"/Windows/Profiles/",18) || !profile[18] || strchr(profile+18,'/')) && !nl_location_native_path(profile)) ||
+       strstr(profile,"..") || strlen(profile)>100)return -EACCES;
     snprintf(out,256,"%s/Settings/Security",profile);
     if(create && mkdir(out,0700) && errno!=EEXIST)return -errno;
     strcat(out,"/Trusted Roots");
