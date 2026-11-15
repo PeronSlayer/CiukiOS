@@ -12,3 +12,8 @@ font_cfn_regular:
 global font_cfn_sans
 font_cfn_sans:
     incbin "assets/fonts/native/CIUKIOS.CFN", 64, 95 + 95 * 32
+
+; fx-doscp850: deterministic Latin-1 A0h-FFh extension, same OFL font.
+global font_cfn_latin1
+font_cfn_latin1:
+    incbin "assets/fonts/native/INCONLAT.CFN", 64, 96 + 96 * 32

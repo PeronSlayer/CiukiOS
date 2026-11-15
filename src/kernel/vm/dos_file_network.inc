@@ -7,6 +7,9 @@
 #define DNET_STATE struct dos_file
 #define DNET_FRAME struct dos_file_frame
 #endif
+#ifndef DNET_NAME
+#define DNET_NAME(d,in,out,cap,upper) dos_name(in,out,cap,upper)
+#endif
 static struct vfs_table *network_table(DNET_STATE *d)
 {
     for(unsigned i=0;i<26;i++) if(d->view[i].table && d->view[i].table->subject && d->view[i].table->vfs->network) return d->view[i].table;
@@ -20,7 +23,7 @@ static int network_string(DNET_STATE *d,struct dos_file_far from,char *out,unsig
         struct dos_file_far a={(uint16_t)(from.off+i),from.seg}; uint8_t c;
         if(!check(d,a,1,false)) return BAD_POINTER; read_guest(d,a,&c,1);
         if(!c) { out[at]=0; if(consumed) *consumed=i+1; return 0; }
-        uint16_t u=path_from_cp437(c); char encoded[4]; int e=path_from_ucs2(&u,1,encoded,sizeof(encoded)); if(e) return e;
+        uint16_t u=path_from_oem(c,d->ops.country==39 ? 850 : 437); char encoded[4]; int e=path_from_ucs2(&u,1,encoded,sizeof(encoded)); if(e) return e;
         unsigned n=(unsigned)strlen(encoded); if(at+n>=cap) return -FS_ENAMETOOLONG;
         memcpy(out+at,encoded,n); at+=n;
     }
@@ -39,7 +42,7 @@ static int network_service(DNET_STATE *d,DNET_FRAME *f)
         if(e==-FS_ENOENT) e=NO_MORE;
         if(!e) {
             local[0]=(char)m->letter; local[1]=':';
-            e=dos_name(m->target,remote,128,false);
+            e=DNET_NAME(d,m->target,remote,128,false);
             if(!e && (!check(d,a,strlen(local)+1,true) || !check(d,b,strlen(remote)+1,true))) e=BAD_POINTER;
             if(!e) { write_guest(d,a,local,strlen(local)+1); write_guest(d,b,remote,strlen(remote)+1);
                 f->bx=(uint16_t)((connected ? 0 : 0x100)|4); f->cx=(uint16_t)m->dos_data; }

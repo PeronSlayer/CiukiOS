@@ -12,7 +12,10 @@
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
 static uint8_t pixels[640*480*4];
+#ifndef CONSOLE_REAL_FONTS
+const uint8_t font_cfn_latin1[96+96*32]={0};
 const uint8_t font_cfn_regular[95+95*32]={0};
+#endif
 static uint32_t flags=0x200;
 static unsigned claims,moves,points,locks;
 static bool take_display, claim_held, deny_claim;
@@ -53,6 +56,26 @@ int main(void)
     g_boot=(struct ciuki_boot_info){.fb_phys=1,.fb_pitch=640*4,.fb_width=640,.fb_height=480,.fb_bpp=32,
         .fb_red_pos=16,.fb_green_pos=8,.fb_blue_pos=0,.fb_red_size=8,.fb_green_size=8,.fb_blue_size=8};
     CHECK(console_init_lfb());claims=points=0;
+    console_write("\xc3",1); CHECK(!linelen);
+    console_write("\xa8 \xc3\x80\xc3\x89\xc3\x8c\xc3\x92\xc3\x99",12);
+    CHECK(linelen==7 && !memcmp(linebuf,"\xe8 \xc0\xc9\xcc\xd2\xd9",7));
+#ifdef CONSOLE_REAL_FONTS
+    /* Real CFN, through draw_cell: Italian accents use their own ink. */
+    bool different=false,ink=false;
+    draw_enabled=true;
+    for(unsigned c=0;c<7;c++) draw_cell(c,0,linebuf[c]);
+    for(unsigned y=0;y<CELL_H;y++) for(unsigned x=0;x<CELL_W;x++) {
+        unsigned at=y*640*4+x*4; uint32_t pixel; memcpy(&pixel,pixels+at,4);
+        const uint8_t *g=font_cfn_latin1+96+(0xe8-160)*32+2*y;
+        uint16_t bits=(uint16_t)(g[0]|g[1]<<8);
+        CHECK(pixel==pack((bits&(0x8000u>>x)) ? fg : bg));
+        ink|=!!bits;
+        const uint8_t *q=font_cfn_regular+95+('?' -32)*32+2*y;
+        different|=g[0]!=q[0] || g[1]!=q[1];
+    }
+    CHECK(ink && different);
+#endif
+    console_write("\n",1); CHECK(!linelen);
     char cr[257];memset(cr,'\r',sizeof(cr));
     unsigned before_cr=locks;console_write(cr,sizeof(cr));
     CHECK(locks-before_cr>=5 && !linelen && flags==0x200);

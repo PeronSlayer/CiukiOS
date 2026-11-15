@@ -1472,7 +1472,7 @@ static __attribute__((noinline)) int alias_exists(struct fat_volume *v, uint32_t
     }
     return e==-FS_ENOENT ? 0 : e;
 }
-int fat_alias_basis(const uint16_t *u,unsigned n,uint8_t basis[11]) {
+int fat_alias_basis_oem(const uint16_t *u,unsigned n,uint8_t basis[11],unsigned page) {
     memset(basis,' ',11); unsigned begin=0,last=n;
     while (begin<n && (u[begin]==' ' || u[begin]=='.')) begin++;
     for (unsigned i=begin;i<n;i++) if (u[i]=='.') last=i;
@@ -1480,10 +1480,15 @@ int fat_alias_basis(const uint16_t *u,unsigned n,uint8_t basis[11]) {
     for (unsigned i=begin;i<n;i++) {
         if (u[i]=='.') { if (i!=last) lossy=true; dot=true; continue; }
         if (u[i]==' ') { lossy=true; continue; }
-        uint16_t upper=path_upper(u[i]); int cp=path_cp437(upper);
-        /* A case counterpart absent in CP437 retains the representable glyph.
-         * A UCS-2 glyph absent in CP437 is rejected by the F1 contract. */
-        if (cp<0) cp=path_cp437(u[i]); if (cp<0) return cp;
+        uint16_t upper=path_upper(u[i]); int cp=path_oem(upper,page);
+        /* A case counterpart absent in the page retains the representable glyph. */
+        if (cp<0) cp=path_oem(u[i],page);
+        /* CP850 sessions can create e.g. uppercase A-grave, absent from
+         * the disk's CP437 aliases. Preserve it in the Unicode LFN and use
+         * the FAT specification's lossy basis plus a collision-checked tail.
+         * Names beyond the supported OEM repertoire retain their error. */
+        if (cp<0 && page==437 && path_oem(u[i],850)>=0) { cp='_'; lossy=true; }
+        if (cp<0) return cp;
         if (!short_ok(upper)) { cp='_'; lossy=true; }
         if (i<last) { if (!dot && b<8) basis[b++]=(uint8_t)cp; else lossy=true; }
         else { if (x<3) basis[8+x++]=(uint8_t)cp; else lossy=true; }
@@ -1491,6 +1496,9 @@ int fat_alias_basis(const uint16_t *u,unsigned n,uint8_t basis[11]) {
     if (!b) { basis[0]='_'; b=1; lossy=true; }
     if (basis[0]==0xe5) basis[0]=5;
     return lossy ? 1 : 0;
+}
+int fat_alias_basis(const uint16_t *u,unsigned n,uint8_t basis[11]) {
+    return fat_alias_basis_oem(u,n,basis,437);
 }
 static int make_alias(struct fat_volume *v, uint32_t dir, const uint16_t *u, unsigned n, uint8_t alias[11], const struct fat_entry *ignore, unsigned hint) {
     uint8_t basis[11]; int lossy=fat_alias_basis(u,n,basis); if (lossy<0) return lossy;

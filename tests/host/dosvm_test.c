@@ -1497,7 +1497,7 @@ int main(void)
     }
     if (getenv("CIUKI_VM_KEYBOARD")) {
         test_dukekeys(); test_dukekeys_boundaries(); test_dukekeys_fullscreen(); test_dukekeys_overflow();
-        test_device_input(); test_device_irq_delivery(); test_kbdloss();
+        test_device_input(); test_italian_keyboard(); test_device_irq_delivery(); test_kbdloss();
         test_keyhold(); test_livekey(); test_keycollapse(); test_keycollapse_live(); test_keycollapse_worker(); test_keycollapse_returns(); test_key_exposure(); test_acc19_idle_keyboard(); test_wackyesc(); test_raptorkbd();
         printf("DOS VM keyboard checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
@@ -1550,6 +1550,7 @@ int main(void)
     if (getenv("CIUKI_VM_DPMI_MEMORY")) { test_dpmi_memory(); printf("DPMI memory checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ROTTIRQ")) { test_rottirq(); printf("fx-rottirq checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CP437")) { test_cp437(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_CP850")) { test_italian_keyboard(); test_cp850(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMI_LOCK")) { test_dpmi_lock(); printf("DPMI lock checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSMOUSE")) { test_dos_mouse(); free(ram); fflush(stdout); return 0; }
 #ifndef FX_DOSWIN3_BASELINE

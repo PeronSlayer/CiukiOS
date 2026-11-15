@@ -517,7 +517,11 @@ static void test_irq_restore(uint32_t f) {
         out.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='console-latency-', dir=out) as directory:
             binary = Path(directory) / 'console'
+            font = Path(directory) / 'font.o'
+            subprocess.run(['nasm', '-f', 'elf64', str(ROOT / 'src/kernel/arch/font.asm'), '-o', str(font)],
+                           cwd=ROOT, check=True)
             subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                            '-fsanitize=address,undefined', '-I', str(ROOT / 'src/kernel/include'),
-                            str(ROOT / 'tests/host/console_latency_test.c'), '-o', str(binary)], check=True)
+                            '-fsanitize=address,undefined', '-DCONSOLE_REAL_FONTS', '-Wl,-z,noexecstack',
+                            '-I', str(ROOT / 'src/kernel/include'),
+                            str(ROOT / 'tests/host/console_latency_test.c'), str(font), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True, env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})

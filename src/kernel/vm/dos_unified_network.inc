@@ -7,12 +7,12 @@ static void ifs_network_read(struct dfv2_ifs *s,struct dos_file_far p,void *out,
 { s->ops.read(s->ops.arg,lin(p),out,n); }
 static void ifs_network_write(struct dfv2_ifs *s,struct dos_file_far p,const void *in,size_t n)
 { s->ops.write(s->ops.arg,lin(p),in,n); }
-static int ifs_network_name(const char *in,char *out,unsigned capacity,bool upper)
+static int ifs_network_name(struct dfv2_ifs *s,const char *in,char *out,unsigned capacity,bool upper)
 {
     unsigned n=0;
     while(*in) {
         uint16_t c;if(path_decode(&in,&c))return -FS_EILSEQ;
-        if(upper)c=path_upper(c);int byte=path_cp437(c);
+        if(upper)c=path_upper(c);int byte=path_oem(c,s->ops.country==39 ? 850 : 437);
         if(byte<0||n+1>=capacity)return -FS_ENAMETOOLONG;
         out[n++]=c=='/'?'\\':(char)byte;
     }
@@ -23,13 +23,13 @@ static int ifs_network_name(const char *in,char *out,unsigned capacity,bool uppe
 #define check ifs_network_check
 #define read_guest ifs_network_read
 #define write_guest ifs_network_write
-#define dos_name ifs_network_name
+#define DNET_NAME(d,in,out,cap,upper) ifs_network_name(d,in,out,cap,upper)
 #define BAD_POINTER IFS_BAD_POINTER
 #define NO_MORE IFS_NO_MORE
 #include "dos_file_network.inc"
 #undef NO_MORE
 #undef BAD_POINTER
-#undef dos_name
+#undef DNET_NAME
 #undef write_guest
 #undef read_guest
 #undef check

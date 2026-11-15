@@ -530,6 +530,7 @@ static int gate(void) {
     return 1;
 }
 
+static bool italian_session;
 static int intr(x86emu_t *e,u8 n,unsigned type) {
     (void)e;
     if (type&INTR_TYPE_FAULT) { faults++; fail("CPU exception"); return 1; }
@@ -541,6 +542,11 @@ static int intr(x86emu_t *e,u8 n,unsigned type) {
     }
     if (n==0xfe) return gate();
     if (E->x86.R_CS==0xf000 && E->x86.R_IP>=BIOS_STUBS && E->x86.R_IP<BIOS_STUBS+0x800) return bios(n);
+    if (n==0x2f && opt.host && E->x86.R_AX==0xc149 && E->x86.R_BX==0x4853 && E->x86.R_CX==1) {
+        E->x86.R_AX=0; E->x86.R_CX=1024; E->x86.R_DX=italian_session ? 39 : 1;
+        if (trace_ints) { struct dos_file_frame f=live_frame(); trace_return(trace_count-1,&f); }
+        return 1;
+    }
     if (n==0x2f && opt.host) {
         struct dos_file_frame f=live_frame();
         if (dos_unified_discover(&f)) {
@@ -666,6 +672,7 @@ int main(int argc,char **argv) {
         else if (!strcmp(argv[i],"--dosperf-cut")) perf_enabled=perf_cut=true;
         else if (!strcmp(argv[i],"--dosperf-notify")) perf_enabled=perf_threaded=true;
         else if (!strcmp(argv[i],"--dosperf-no-kick")) perf_enabled=perf_threaded=perf_no_kick=true;
+        else if (!strcmp(argv[i],"--italian")) italian_session=true;
         else if (!strcmp(argv[i],"--dosperf-hard-cap")) perf_enabled=perf_threaded=perf_no_kick=perf_hard_cap=true;
         else if (!strcmp(argv[i],"--dosperf-space")) perf_enabled=perf_threaded=perf_no_kick=perf_hard_cap=perf_real_space=true;
         else if (!strcmp(argv[i],"--dosperf-exhaust")) perf_enabled=perf_threaded=perf_no_kick=perf_hard_cap=perf_real_space=perf_exhaust=true;
@@ -709,7 +716,7 @@ int main(int argc,char **argv) {
         page[opt.patch_at[i]-0x1000u]=opt.patch_byte[i];
     }
     for (unsigned i=0x1c00;i<0x1c40;i++) x86emu_write_byte(E,0xf0000+i,page[i-0x1000]);
-    struct dos_file_ops ops={.check=m_check,.read=m_read,.write=m_write,.release=m_release};
+    struct dos_file_ops ops={.check=m_check,.read=m_read,.write=m_write,.release=m_release,.country=italian_session ? 39 : 1};
     if (L.claims) { L.claim[0x61>>3]|=(uint8_t)(1u<<(0x61&7)); L.claim[0x6e>>3]|=(uint8_t)(1u<<(0x6e&7)); L.claim[0x6f>>3]|=(uint8_t)(1u<<(0x6f&7)); }
     struct dfv2_backend backend={b_prepare,b_commit,b_request,b_complete,b_destroy,L.claims ? L.claim : 0,0};
 #ifdef H57_IFS

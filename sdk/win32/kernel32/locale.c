@@ -371,8 +371,9 @@ typedef struct {
   DWORD code_page;
   WCHAR name[260];
 } CPINFOEXW;
+extern DWORD W32API GetOEMCP(void);
 static DWORD code_page(DWORD cp) {
-  cp = cp == 0 || cp == 3 ? 1252 : cp == 1 ? 437 : cp;
+  cp = cp == 0 || cp == 3 ? 1252 : cp == 1 ? GetOEMCP() : cp;
   return cp == 437 || cp == 850 || cp == 1252 ? cp : 0;
 }
 BOOL W32API GetCPInfoExW(DWORD cp, DWORD flags, CPINFOEXW *out) {

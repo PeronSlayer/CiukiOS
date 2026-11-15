@@ -100,6 +100,8 @@ struct dfv2_ifs {
     uint64_t slow_log_next;    /* ifs-slow: first eight, then at most one/second */
     const char *why;
     uint8_t io[4096];
+    char oem_short[35]; /* transient uppercase Unicode 8.3 presentation */
+    char oem_pattern[FS_NAME_BYTES]; /* original DOS mask during native enumeration */
     /* Serialized direct-call scratch, kept off the bounded kernel stack.
      * Paths are transient resolver input/output, never a second name store. */
     struct {

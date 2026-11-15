@@ -51,8 +51,7 @@ static void h50_nls(void) {
     f=frame(0x6602); f.bx=f.dx=850; f=call(f); CHECK(f.flags&1);
     f=frame(0x3800); f.dx=0x800; f=call(f); CHECK(!(f.flags&1) && f.ax==1 && f.bx==1 && guest[0x50802]=='$');
     f=frame(0x3802); f.dx=0x800; f=call(f); CHECK(f.flags&1);
-    /* fx-l10n: an Italian VM reports country 039 (FreeDOS COUNTRY.SYS
-     * it_437) over the kernel's table; code page 437 and the tables stay. */
+    /* fx-doscp850: the Italian session reports country 039 and page 850. */
     uint8_t us[34]; memcpy(us,guest+0x50800,34);
     bridge.ops.country=39;
     f=frame(0x3800); f.dx=0x800; f=call(f);
@@ -63,13 +62,16 @@ static void h50_nls(void) {
     f=frame(0x3827); f.dx=0x800; f=call(f); CHECK(!(f.flags&1) && f.bx==39);
     f=frame(0x38ff); f.bx=39; f.dx=0x800; f=call(f); CHECK(!(f.flags&1));
     f=frame(0x3801); f.dx=0x800; f=call(f); CHECK(f.flags&1);
-    memset(guest+0x50800,0xa7,46); f=frame(0x6501); f.bx=437; f.dx=39; f.cx=41; f.di=0x801; f=call(f);
-    CHECK(!(f.flags&1) && f.cx==41 && fs_rd16(guest+0x50804)==39 && fs_rd16(guest+0x50806)==437 &&
+    memset(guest+0x50800,0xa7,46); f=frame(0x6501); f.bx=850; f.dx=39; f.cx=41; f.di=0x801; f=call(f);
+    CHECK(!(f.flags&1) && f.cx==41 && fs_rd16(guest+0x50804)==39 && fs_rd16(guest+0x50806)==850 &&
           fs_rd16(guest+0x50808)==1 && guest[0x5080a]=='E');
     f=frame(0x6501); f.bx=437; f.dx=1; f.cx=41; f.di=0x801; f=call(f); CHECK(f.flags&1);
     f=frame(0x6523); f.dx='s'; f=call(f); CHECK(f.ax==1 && !(f.flags&1));
     f=frame(0x6523); f.dx='y'; f=call(f); CHECK(f.ax==2);
-    f=call(frame(0x6601)); CHECK(f.bx==437 && f.dx==437);
+    f=call(frame(0x6601)); CHECK(f.bx==850 && f.dx==850);
+    f=frame(0x6602); f.bx=f.dx=850; f=call(f); CHECK(!(f.flags&1));
+    f=frame(0x6602); f.bx=f.dx=437; f=call(f); CHECK(f.flags&1);
+    f=frame(0x6520); f.dx=0x85; f=call(f); CHECK(f.dx==0xb7); /* a-grave -> A-grave */
     bridge.ops.country=0;
     f=frame(0x3800); f.dx=0x800; f=call(f); CHECK(!(f.flags&1) && f.bx==1 && !memcmp(guest+0x50800,us,34));
     puts("H50-04 NLS: PASS subfunctions=11 bytes=256 guards/count/NUL/country/page/38/66 Italian-039");

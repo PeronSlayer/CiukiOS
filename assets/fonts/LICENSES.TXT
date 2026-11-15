@@ -331,7 +331,7 @@ given a different name.
 $Id$
 
 
-DOS VM CP437 (8x8, 8x14, 8x16)
+DOS VM CP437/CP850 (8x8, 8x14, 8x16)
 FreeDOS CPIDOS v3.0, Copyright (C) 2002-2011 Henrique Peron.
 Licence: GPL-2.0-or-later. Native hand-drawn bitmaps, no ROM extraction.
 Source: upstream/freedos/EGA.CPI; generator: scripts/build_cp437.py.

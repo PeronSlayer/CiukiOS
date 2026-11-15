@@ -339,6 +339,72 @@ static void lfn_copy_tests(struct dfv2_backend *b) {
     OK(vfs_delete(&native_table,"C:\\Copy Preallocated.txt"));
     puts("fx-lfn Amendment 5: PASS action 12 create/replace, preallocation/rewind, patterned ordinary writes/close");
 }
+static void lfn_cp850_tests(struct dfv2_backend *b) {
+    struct dfv2_ifs *ifs=b->arg; unsigned country=ifs->ops.country;
+    uint8_t *input=guest+0x98000,*output=guest+0x99000;
+    struct dfv2_call k; struct dfv2_critical critical={0}; struct fat_entry ent;
+    ifs->ops.country=39;
+    OK(vfs_mkdir(&native_table,"C:/CP850",0));
+    lfn_native_file("C:/CP850/àèìòù.txt","NATIVE");
+    lfn_native_file("C:/CP850/Caffè più lungo.txt","LONG");
+    strcpy((char *)input,"C:\\CP850\\\x85\x8a\x8d\x95\x97.txt");
+    k=lfn_call(b,0x7160,0,1,0,0); CHECK(!(k.flags&1));
+    CHECK(!strcmp((char *)output,"C:\\CP850\\\xb7\xd4\xde\xe3\xeb.TXT"));
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,(char *)output);
+    fs_wr16(guest+0x95002,0x40);
+    k=(struct dfv2_call){.ax=0x1116,.es=0x9500,.arg=0x40};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&critical)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(!memcmp(guest+0x95020,"\xb7\xd4\xde\xe3\xeb   TXT",11));
+    fs_wr16(guest+0x92000+DFV2_SDA_DTA,0x300); fs_wr16(guest+0x92000+DFV2_SDA_DTA+2,0x9800);
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=6};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&critical)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(k.cx==6 && !memcmp(input+0x300,"NATIVE",6)); lfn_close(b);
+    /* DOS creates an accented 8.3 name; Files and Win32 see its UTF-8 name. */
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\CP850\\DOS\xb7.TXT");
+    fs_wr16(guest+0x95002,0x42);
+    k=(struct dfv2_call){.ax=0x1117,.es=0x9500,.arg=0};
+    int result=b->request(b->arg,DFV2_ROLE_LOCAL,&k,&critical);
+    if (result!=DOS_FILE_DONE || (k.flags&1)) fprintf(stderr,"CP850 create: result=%d ax=%u critical=%u\n",result,k.ax,critical.raise);
+    CHECK(result==DOS_FILE_DONE && !(k.flags&1));
+    memcpy(input+0x300,"DOS",3); k=(struct dfv2_call){.ax=0x1109,.es=0x9500,.cx=3};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&critical)==DOS_FILE_DONE && !(k.flags&1));
+    lfn_close(b); OK(vfs_stat(&native_table,"C:/CP850/DOSÀ.TXT",&ent)); CHECK(ent.size==3);
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\CP850\\DOS\xb7.TXT");
+    guest[0x92000+DFV2_SDA_ATTR]=0; k=(struct dfv2_call){.ax=0x111b};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&critical)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(!memcmp(input+0x315,"DOS\xb7    TXT",11));
+    lfn_native_file("C:/CP850/DOSÀ2.TXT","SECOND");
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\CP850\\DOS\xb7*.TXT");
+    k=(struct dfv2_call){.ax=0x111b};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&critical)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(!memcmp(input+0x315,"DOS\xb7    TXT",11));
+    k=(struct dfv2_call){.ax=0x111c};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&critical)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(!memcmp(input+0x315,"DOS\xb7" "2   TXT",11));
+    k=(struct dfv2_call){.ax=0x111c};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&critical)==DOS_FILE_DONE && (k.flags&1) && k.ax==18);
+    k=(struct dfv2_call){.ax=0x1113};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&critical)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(vfs_stat(&native_table,"C:/CP850/DOSÀ.TXT",&ent)==-FS_ENOENT);
+    CHECK(vfs_stat(&native_table,"C:/CP850/DOSÀ2.TXT",&ent)==-FS_ENOENT);
+    strcpy((char *)input,"C:\\CP850\\Caff\x8a pi\x97 lungo.txt");
+    k=lfn_call(b,0x7160,0,1,0,0); CHECK(!(k.flags&1));
+    CHECK(!strcmp((char *)output,"C:\\CP850\\CAFF\xd4" "P~1.TXT"));
+    k=lfn_call(b,0x714e,0,0,0,1); CHECK(!(k.flags&1)); unsigned search=k.ax;
+    CHECK(!strcmp((char *)output+0x2c,"Caff\x8a pi\x97 lungo.txt") && !(k.cx&1));
+    CHECK(!strcmp((char *)output+0x130,"CAFF\xd4" "P~1.TXT"));
+    k=lfn_call(b,0x71a1,search,0,0,0); CHECK(!(k.flags&1));
+    /* DIR's classic DTA carries the same uppercase CP850 SFN. */
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\CP850\\\xb7\xd4\xde\xe3\xeb.TXT");
+    guest[0x92000+DFV2_SDA_ATTR]=0; k=(struct dfv2_call){.ax=0x111b};
+    CHECK(b->request(b->arg,DFV2_ROLE_LOCAL,&k,&critical)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(!memcmp(input+0x315,"\xb7\xd4\xde\xe3\xeb   TXT",11));
+    strcpy((char *)input,"\xb7.TXT"); k=lfn_call(b,0x71a8,0,0,0x111,0);
+    CHECK(!(k.flags&1) && !strcmp((char *)output,"\xb7.TXT"));
+    /* Opening another locale leaves the native disk names unchanged. */
+    ifs->ops.country=country; OK(vfs_stat(&native_table,"C:/CP850/àèìòù.txt",&ent));
+    puts("fx-doscp850 IFS: PASS native/DOS accented 8.3 round trip, SFT/DTA, literal/wildcard find/next/delete, LFN and 71A8 OEM basis");
+}
 static void unified_lfn_tests(struct dfv2_backend *b,struct dos_unified *u) {
     uint8_t *input=guest+0x98000,*output=guest+0x99000,*psp=guest+0x20000;
     u->layout.field[DFV2_PSP]=(struct dos_file_far){DFV2_SDA_PSP,0x9200};
@@ -493,5 +559,6 @@ static void unified_lfn_tests(struct dfv2_backend *b,struct dos_unified *u) {
     lfn_amendment_tests(b);
     lfn_round5_tests(b);
     lfn_copy_tests(b);
+    lfn_cp850_tests(b);
     puts("fx-lfn native: PASS create/ordinary I/O/alias collision/find/rename/truename/delete, CDS, metadata, FILETIME, D: and pointers");
 }

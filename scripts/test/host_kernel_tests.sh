@@ -13,6 +13,11 @@ if [[ ${1:-} == --abi ]]; then
 fi
 dosvm_exceptions=0  # --dosvm-exceptions: shared fixtures, focused exception checks only
 dosvm_keyboard=0
+dosvm_cp850=0
+if [[ ${1:-} == --dosvm-cp850 ]]; then
+    dosvm_cp850=1
+    set -- --dosvm
+fi
 dosvm_adpcm=0
 dosvm_t26=0
 dosvm_war2lag=0
@@ -67,6 +72,7 @@ bash "$root/scripts/test/host_floppy_tests.sh"
 
 # f3-49: standalone production DOS bridge/FAT/VFS harness, no guest image.
 bash "$root/tests/host/dos/run_file_api.sh"
+python3 -B "$root/tests/host/dos/test_cp850.py"
 bash "$root/tests/host/dos/run_persistent_saves.sh"
 python3 "$root/tests/host/entropy/run.py"
 python3 "$root/tests/host/entropy/run.py" --kernel
@@ -577,6 +583,8 @@ elif ((dosvm_t26)); then
     CIUKI_VM_T26=all "$out/dosvm_test"
 elif ((dosvm_adpcm)); then
     CIUKI_VM_ACC18_AUDIO=1 "$out/dosvm_test"
+elif ((dosvm_cp850)); then
+    CIUKI_VM_CP850=1 "$out/dosvm_test"
 elif ((dosvm_keyboard)); then
     CIUKI_VM_KEYBOARD=1 "$out/dosvm_test"
 elif ((dosvm_edid)); then
@@ -608,6 +616,11 @@ fi
 if ((dosvm_adpcm)); then
     host_run_group dosvm-adpcm group_dosvm_default
     host_summary dosvm-adpcm
+    exit
+fi
+if ((dosvm_cp850)); then
+    host_run_group dosvm-cp850 group_dosvm_default
+    host_summary dosvm-cp850
     exit
 fi
 if ((dosvm_keyboard)); then
