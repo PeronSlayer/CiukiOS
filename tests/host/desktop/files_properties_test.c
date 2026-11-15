@@ -9,6 +9,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include "files_wait.h"
+#undef _SC_ARG_MAX
+#undef _SC_OPEN_MAX
+#undef _SC_PAGESIZE
+#undef _SC_THREAD_KEYS_MAX
+#undef _SC_THREAD_STACK_MIN
+#include <unistd.h>
+#include "../../../apps/dosbox/program.h"
+#include "../../../apps/files/dos_vfs.h"
+#include "../../../apps/files/builtin_source.h"
 static struct files_app app;
 static struct du_ui ui;
 static uint32_t pixels[760*520];
@@ -48,6 +57,15 @@ static int set_dos_usage(const char *path,unsigned usage)
 static unsigned dos_settings_calls; static char dos_settings_path[256];
 static int dos_settings(struct files_app *a,const char *path)
 { (void)a; dos_settings_calls++; snprintf(dos_settings_path,sizeof(dos_settings_path),"%s",path); return 0; }
+static char game_settings_command[97];
+static int game_settings(struct files_app *a,const char *command)
+{ (void)a;snprintf(game_settings_command,sizeof(game_settings_command),"%s",command);return 0; }
+static uint32_t source_generation=33;
+static int source_media(struct ciuki_media_state *out)
+{ memset(out,0,sizeof(*out));out->generation[2]=source_generation;return 0; }
+static char opened_target[FM_PATH];
+static int target_open(struct files_app *a,const char *path)
+{ (void)a;snprintf(opened_target,sizeof(opened_target),"%s",path);return 0; }
 static unsigned sharing_calls;
 static int sharing(struct files_app *a,const char *path)
 { (void)a;assert(!strcmp(path,"/Documents/Sub"));sharing_calls++;return 0; }
@@ -57,7 +75,7 @@ static int attributes(const char *path,uint32_t bits)
     int i=fake_lookup(path); assert(i>=0); fake_nodes[i].meta.attributes=bits; return 0;
 }
 static int space(unsigned drive,struct ciuki_media_space *s)
-{ assert(drive==2); *s=(struct ciuki_media_space){.cluster_bytes=volume_cluster,.total_clusters=volume_total,.free_clusters=volume_free,.flags=counting ? 1 : 0}; return 0; }
+{ assert(drive>=2 && drive<26); *s=(struct ciuki_media_space){.cluster_bytes=volume_cluster,.total_clusters=volume_total,.free_clusters=volume_free,.flags=counting ? 1 : 0}; return 0; }
 static int get_label(unsigned drive,char out[33]) { assert(drive==2); strcpy(out,label); return 0; }
 static int set_label(unsigned drive,const char *text)
 { assert(drive==2); label_sets++; if (strlen(text)>11) return -EINVAL; strcpy(label,text); return 0; }
@@ -92,6 +110,174 @@ static void same_as_full(const char *what)
     ui.dirty=1; du_render(&ui);
     if (memcmp(partial,pixels,sizeof(partial))) { fprintf(stderr,"incremental paint differs from a full repaint: %s\n",what); abort(); }
 }
+static void select_page(unsigned n)
+{
+    ui.dialog.items[3].active=n;
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT},&app);
+}
+static void link_fixture(const char *path,const char *target,const char *args)
+{
+    struct desk_launch_record r={.show=1}; uint8_t bytes[DESK_LINK_BYTES];
+    strcpy(r.label,"Fixture comment"); strcpy(r.target,target); strcpy(r.arguments,args);
+    strcpy(r.directory,"C:\\Documents"); r.hotkey=0x645;
+    unsigned n=desk_link_encode(&r,bytes,sizeof(bytes)); assert(n && !fm_write_new(&fake_vfs,path,bytes,n));
+    int node=fake_lookup(path); assert(node>=0); fake_nodes[node].meta.allocated=4096; fake_nodes[node].meta.allocated_known=1;
+}
+static void fx_props_cases(const char *frames)
+{
+    files_test_wait(&app); app.dos_command_settings=game_settings;
+    link_fixture("/Documents/Editor.lnk","/Documents/Long name.txt","--fixture");
+    sheet("/Documents/Editor.lnk"); assert(app.property_have_link && ui.dialog.items[3].count==2);
+    assert(!strcmp(app.property_general[1],"Shortcut"));
+    assert(strstr(app.property_general[4],"bytes") && strstr(app.property_general[5],"bytes"));
+    assert(!strcmp(ui.dialog.items[31].text,"C:\\Documents"));
+    select_page(1); assert(!ui.dialog.items[13].hidden && ui.dialog.items[4].hidden);
+    assert(!strcmp(ui.dialog.items[13].text,"/Documents/Long name.txt") && !strcmp(ui.dialog.items[15].text,"--fixture"));
+    assert(!strcmp(ui.dialog.items[19].text,"Ctrl+Alt+E"));
+    ui.dialog.focus=13;
+    const int tab_slots[]={15,17,19,21,23,25,27,28,29};
+    for (unsigned k=0;k<sizeof(tab_slots)/sizeof(*tab_slots);k++) { press(DU_KEY_TAB); assert(ui.dialog.focus==tab_slots[k]); }
+    ui.dialog.focus=13;
+    dump(frames,"fx-props-shortcut");
+    /* Cancel leaves every field unchanged. Apply persists all launch fields. */
+    du_set_text(&ui.dialog.items[15],"--cancelled"); cancel();
+    sheet("/Documents/Editor.lnk"); select_page(1); assert(!strcmp(ui.dialog.items[15].text,"--fixture"));
+    du_set_text(&ui.dialog.items[15],"--edited"); du_set_text(&ui.dialog.items[23],"Edited comment");
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=473},&app);
+    apply(); assert(app.property_link_saved.show==7 && !strcmp(app.property_link_saved.arguments,"--edited"));
+    assert(!strcmp(app.property_link_saved.label,"Edited comment"));
+    /* Change Icon is an owned child and preserves other unsaved edits. */
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=481},&app);
+    assert(ui.dialog_depth==1 && ui.dialog.id==484);
+    du_set_text(&ui.dialog.items[5],"/Documents/fixture.ico"); du_set_text(&ui.dialog.items[7],"-2");
+    ui.dialog.focus=0; press(DU_KEY_ENTER);
+    assert(ui.dialog.sheet && ui.dialog_depth==0 && !strcmp(ui.dialog.items[25].text,"/Documents/fixture.ico"));
+    apply(); assert(app.property_link_saved.icon_index==-2);
+    /* A later source edit refuses the old draft, and Cancel still works. */
+    struct desk_launch_record before=app.property_link_saved,after=before;
+    strcpy(after.arguments,"--external"); assert(!fm_link_update(&fake_vfs,"/Documents/Editor.lnk",&before,&after));
+    du_set_text(&ui.dialog.items[15],"--stale");
+    ui.dialog.focus=2; press(DU_KEY_ENTER);
+    assert(strstr(ui.dialog.text,"Cannot save the shortcut")); press(DU_KEY_ESC); cancel();
+    sheet("/Documents/Editor.lnk"); select_page(1);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    files_test_wait(&app); assert(!strcmp(app.model.path,"/Documents"));
+    assert(app.model.active<app.model.count && !strcmp(app.model.entries[app.model.active].name,"Long name.txt") && app.model.entries[app.model.active].selected);
+    /* Identical bytes on replaced media must never bind to the old sheet. */
+    app.media_read=source_media;sheet("/Documents/Editor.lnk");select_page(1);
+    du_set_text(&ui.dialog.items[15],"--wrong-medium");source_generation++;
+    ui.dialog.focus=2;press(DU_KEY_ENTER);assert(strstr(ui.dialog.text,"Cannot save the shortcut"));
+    press(DU_KEY_ESC);cancel();app.media_read=NULL;
+    /* Runtime opens a second Files window and preserves this sheet's draft. */
+    sheet("/Documents/Editor.lnk");select_page(1);du_set_text(&ui.dialog.items[15],"--pending");
+    app.target_open=target_open;
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    assert(ui.dialog.sheet && !strcmp(ui.dialog.items[15].text,"--pending") && !strcmp(opened_target,"/Documents/Long name.txt"));
+    cancel();app.target_open=NULL;
+    /* The same command from the Files context menu, including another drive. */
+    fake_create("/mnt",FM_DIR); fake_create("/mnt/d",FM_DIR); fake_file("/mnt/d/Target.exe",8,1);
+    link_fixture("/Documents/Other.ciuki","D:\\Target.exe","");
+    files_test_wait(&app); assert(!files_navigate(&app,"/Documents")); files_test_wait(&app);
+    assert(fm_select_name(&app.model,"Other.ciuki",0)>=0);
+    files_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=599},&app);
+    while (app.job_active) { files_event(&ui,&(struct du_event){.type=DU_EV_TICK,.id=1},&app); struct timespec pause={0,1000000}; nanosleep(&pause,NULL); }
+    files_test_wait(&app); assert(!strcmp(app.model.path,"/mnt/d"));
+    assert(app.model.active<app.model.count && !strcmp(app.model.entries[app.model.active].name,"Target.exe"));
+    /* A Start-menu game link reveals the real guest command and namespace. */
+    fake_create("/Documents/Start Menu",FM_DIR);
+    link_fixture("/Documents/Start Menu/Duke Nukem 3D.lnk","/Programs/dosbox","--name=Duke \\DUKE3D\\DUKE3D.BAT");
+    sheet("/Documents/Start Menu/Duke Nukem 3D.lnk"); select_page(1);
+    assert(app.property_game==5 && strstr(ui.dialog.items[11].text,"C:\\DUKE3D (CiukiDOS C:)"));
+    assert(strstr(ui.dialog.items[15].text,"DUKE3D.BAT")); dump(frames,"fx-props-duke");
+    app.dos_command_settings=game_settings;
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=485},&app);
+    assert(!strcmp(game_settings_command,"\\DUKE3D\\DUKE3D.BAT") && !du_dialog_id(&ui));
+    /* Account metadata is a real stat result, never guessed from HOME. */
+    int node=fake_lookup("/Documents/Long name.txt"); fake_nodes[node].meta.uid=42;
+    fake_nodes[node].meta.owner_known=1; fake_nodes[node].meta.mode=0100600;
+    sheet("/Documents/Long name.txt"); assert(app.property_have_owner && app.property_owner_page==1);
+    select_page(1); assert(strstr(ui.dialog.text,"42") && strstr(ui.dialog.text,"600"));
+    dump(frames,"fx-props-permissions"); cancel();
+    puts("PASS fx-props file/folder, native link, Start-menu Duke fixture, staged shortcut edits, stale source refusal, owned icon dialog, permissions and Find Target folder/selection on C and D");
+}
+static struct dosbox_profile dos_saved;
+static unsigned composed_saves;
+static int profile_read(const char *path,const char *command,struct dosbox_profile *p)
+{
+    if (!command && !strstr(path,".pif") && !strstr(path,"GAME.EXE")) return -ENOEXEC;
+    dosbox_profile_default(p,command ? command : "C:\\DUKE3D\\DUKE3D.BAT");
+    if (dos_saved.magic && !strcmp(p->key,dos_saved.key)) *p=dos_saved;
+    return 0;
+}
+static int profile_write(const struct dosbox_profile *p)
+{ assert(dosbox_profile_valid(p)); dos_saved=*p; composed_saves++; return 0; }
+static struct du_widget *dos_control(int id)
+{
+    for (unsigned i=8;i<ui.dialog.count;i++) if (ui.dialog.items[i].id==id) return &ui.dialog.items[i];
+    assert(0);return NULL;
+}
+static int query_private(struct ciuki_dosvm_private_entry *r)
+{
+    if (!strcmp(r->path,"C:\\")) { r->attributes=16; if (r->cursor==CIUKI_DOSVM_PRIVATE_STAT) strcpy(r->name,"C:"); else if (!r->cursor) { strcpy(r->name,"DUKE3D"); r->cursor=1; } return 0; }
+    assert(!strcmp(r->path,"C:\\DUKE3D") || !strcmp(r->path,"C:\\DUKE3D\\DUKE3D.BAT"));
+    r->cluster_bytes=2048; r->attributes=strstr(r->path,".BAT") ? 32 : 16;
+    r->file_size=123; r->first=42;
+    if (r->cursor==CIUKI_DOSVM_PRIVATE_STAT) strcpy(r->name,strstr(r->path,".BAT") ? "DUKE3D.BAT" : "DUKE3D");
+    else if (!r->cursor) { strcpy(r->name,"DUKE3D.BAT"); r->cursor=1; r->attributes=32; }
+    return 0;
+}
+static void composed_cases(void)
+{
+    app.dos_profile_read=profile_read; app.dos_profile_write=profile_write; app.target_open=target_open;
+    const char *link="/Documents/Start Menu/Duke Nukem 3D.lnk";
+    sheet(link);assert(ui.dialog.items[3].count==8 && app.property_dos_page==2);
+    select_page(2); assert(!strcmp(dos_control(800)->text,"C:\\DUKE3D\\DUKE3D.BAT"));
+    du_set_text(dos_control(801),"C:\\DUKE3D");
+    du_set_text(dos_control(802),"C:\\PREP.BAT");
+    du_set_text(dos_control(803),"Ctrl+Alt+D");
+    select_page(4); /* Memory, then back to Program: drafts survive tab changes. */
+    select_page(2); assert(!strcmp(dos_control(802)->text,"C:\\PREP.BAT"));
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    assert(!strcmp(opened_target,FM_DOS_ROOT "/DUKE3D/DUKE3D.BAT") && ui.dialog.sheet);
+    apply(); assert(composed_saves==1 && dos_saved.hotkey==('D'|0x600) && !strcmp(dos_saved.directory,"C:\\DUKE3D"));
+    du_set_text(dos_control(802),"C:\\CANCEL.BAT");cancel();assert(!strcmp(dos_saved.batch,"C:\\PREP.BAT"));
+    link_fixture("/Documents/Custom DOS.lnk","C:\\Programs\\DOSBOX","--name=Fixture \"C:\\WORK\\RUN.BAT -x\"");
+    sheet("/Documents/Custom DOS.lnk");assert(!app.property_game && app.property_dos && ui.dialog.items[3].count==8);
+    select_page(1);ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    assert(!strcmp(opened_target,FM_DOS_ROOT "/WORK/RUN.BAT"));
+    du_set_text(&ui.dialog.items[13],"/Documents/Long name.txt");
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    assert(!strcmp(opened_target,"/Documents/Long name.txt"));
+    du_set_text(&ui.dialog.items[13],"/Programs/dosbox");du_set_text(&ui.dialog.items[15],"C:\\OTHER\\NEXT.BAT");
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    assert(!strcmp(opened_target,FM_DOS_ROOT "/OTHER/NEXT.BAT"));cancel();
+    strcpy(opened_target,FM_DOS_ROOT "/DUKE3D/DUKE3D.BAT");
+    strcpy(dos_saved.key,"C:\\DUKE3D\\DUKE3D.BAT");
+    fake_file("/Documents/Duke.pif",369,1);sheet("/Documents/Duke.pif");assert(ui.dialog.items[3].count==7 && app.property_dos_page==1);
+    select_page(1);assert(!strcmp(dos_control(801)->text,"C:\\DUKE3D"));cancel();
+    app.dos_profile_read=NULL; app.dos_profile_write=NULL;
+    /* Files uses the private provider to select exactly that directory entry. */
+    struct fm_dos_vfs provider; fm_dos_init(&provider,query_private);
+    struct fm_meta m; assert(!provider.fs.stat_path(provider.fs.ctx,opened_target,&m) && m.size==123);
+    assert(provider.fs.unlink(provider.fs.ctx,opened_target)==-EROFS);
+    files_destroy(&app);memset(&app,0,sizeof(app));du_init(&ui,pixels,760,520);
+    assert(!files_setup(&app,&ui,&provider.fs,FM_DOS_ROOT "/DUKE3D")); files_test_wait(&app);
+    assert(!files_select_target(&app,opened_target)); files_test_wait(&app);
+    assert(!strcmp(app.model.path,FM_DOS_ROOT "/DUKE3D") && app.model.active<app.model.count && app.model.entries[app.model.active].selected);
+    assert(!strcmp(app.model.entries[app.model.active].name,"DUKE3D.BAT"));
+    char display[FM_PATH];assert(!fm_display_path(display,opened_target) && !strcmp(display,"CiukiDOS C:\\DUKE3D\\DUKE3D.BAT"));
+    files_destroy(&app);memset(&app,0,sizeof(app));du_init(&ui,pixels,760,520);assert(!files_setup(&app,&ui,&fake_vfs,"/Documents"));files_test_wait(&app);
+    char source[260],again[260];
+    assert(!fm_builtin_source(&fake_vfs,source,"/Documents","ciuknote","", "Editor"));
+    struct desk_launch_record before,after;assert(!fm_link_read(&fake_vfs,source,&before));after=before;strcpy(after.arguments,"--persisted");
+    assert(!fm_link_update(&fake_vfs,source,&before,&after));
+    assert(!fm_builtin_source(&fake_vfs,again,"/Documents","ciuknote","", "Translated label") && !strcmp(source,again));
+    assert(!fm_link_read(&fake_vfs,again,&before) && !strcmp(before.arguments,"--persisted"));
+    assert(!fm_builtin_source(&fake_vfs,again,"/Documents","win32","C:\\Games\\TEST.EXE", "Win32"));
+    assert(!fm_link_read(&fake_vfs,again,&before) && !strcmp(before.target,"C:\\Games\\TEST.EXE") && !before.arguments[0]);
+    assert(fm_builtin_source(&fake_vfs,again,"/Documents","../bad","", "Bad")==-EINVAL);
+    puts("PASS fx-props composed General/PIF tabs, staged cross-tab edits, Apply/Cancel, private DOS Find Target selection, synthetic link persistence");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2); main_thread=pthread_self(); fake_reset(); fake_image_tree();
@@ -109,7 +295,7 @@ int main(int argc,char **argv)
     files_test_wait(&app);app.show_folder_options=1;assert(ui.service);ui.service(&ui,ui.user);
     assert(!app.show_folder_options && ui.dialog.sheet && app.property_options);cancel();
     sheet("/Documents/Long name.txt");
-    assert(strstr(ui.dialog.text,"LONGNA~1.TXT") && strstr(ui.dialog.text,"4.00 KB") && strstr(ui.dialog.text,"Created:"));
+    assert(strstr(app.property_text,"LONGNA~1.TXT") && strstr(app.property_text,"4.00 KB") && strstr(app.property_text,"Created:"));
     assert(ui.dialog.items[6].value==1 && !ui.dialog.items[4].disabled);
     dump(argv[1],"g6-file");
     ui.dialog.items[4].value=1; cancel(); assert(!sets);
@@ -258,6 +444,8 @@ int main(int argc,char **argv)
     assert(fake_nodes[wsh].meta.size==sizeof(reset)-1 && !memcmp(fake_nodes[wsh].data,reset,sizeof(reset)-1));
     strcpy(fake_readonly,"/Documents"); ui.dialog.items[8].value=1; du_set_text(&ui.dialog.items[10],"5"); apply();
     assert(strstr(ui.dialog.text,"Cannot apply changes:") && app.property_script_timeout==0); fake_readonly[0]=0; cancel();
+    fx_props_cases(argv[1]);
+    composed_cases();
     files_destroy(&app); du_dialog_close(&ui); fake_assert_clean();
     puts("PASS G6 Properties: file/folder/drive, allocation, alias/dates, Cancel/Apply/OK, error retry, read-only, labels, Tools, Ctrl+Tab, hidden/system and raw totals; script Script page and .wsh");
     return 0;

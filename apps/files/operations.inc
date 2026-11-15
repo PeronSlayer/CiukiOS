@@ -670,6 +670,7 @@ int fm_link_decode(const uint8_t *p,unsigned n,const char *source,struct desk_la
     static const uint8_t clsid[16]={1,0x14,2,0,0,0,0,0,0xc0,0,0,0,0,0,0,0x46};
     if (n<76 || n>DESK_LINK_BYTES || desk_link_get32(p)!=76 || memcmp(p+4,clsid,16)) return -EINVAL;
     memset(r,0,sizeof(*r)); r->show=desk_link_get32(p+60); r->icon_index=(int32_t)desk_link_get32(p+56);
+    r->hotkey=p[64]|(uint32_t)p[65]<<8;
     if (r->show!=1 && r->show!=3 && r->show!=7) r->show=1;
     uint32_t flags=desk_link_get32(p+20); unsigned at=76; int e=0;
     if (flags&1) { if (n-at<2) return -EINVAL; unsigned size=p[at]|(unsigned)p[at+1]<<8; at+=2; if (size>n-at) return -EINVAL; at+=size; }
@@ -722,6 +723,23 @@ int fm_link_read(const struct fm_vfs *fs,const char *path,struct desk_launch_rec
 {
     uint8_t *p; unsigned n; int e=op_read(fs,path,&p,DESK_LINK_BYTES,&n); if (e) return e;
     e=fm_link_decode(p,n,path,r); free(p); return e;
+}
+/* Properties must not recreate a deleted link or replace a later edit. */
+int fm_link_update(const struct fm_vfs *fs,const char *path,const struct desk_launch_record *before,struct desk_launch_record *after)
+{
+    struct desk_launch_record *current=malloc(sizeof(*current));
+    uint8_t *bytes=malloc(DESK_LINK_BYTES);
+    if (!current || !bytes) { free(current); free(bytes); return -ENOMEM; }
+    int e=fm_link_read(fs,path,current);
+    if (!e && memcmp(current,before,sizeof(*current))) e=-EBUSY;
+    if (!e && !desk_launch_valid(after)) e=-EINVAL;
+    if (!e) {
+        fm_link_identity(fs,after);
+        unsigned n=desk_link_encode(after,bytes,DESK_LINK_BYTES);
+        e=n ? op_publish(fs,path,bytes,n) : -EINVAL;
+        if (!e && du_file_icons_invalidate) du_file_icons_invalidate();
+    }
+    free(current); free(bytes); return e;
 }
 /* Resolve into a private candidate. A unique saved inode/metadata match is
  * automatic; weaker name/time matches require confirmation. Both use the
@@ -1171,7 +1189,7 @@ int fm_association_uses_dde(const char *path,const char *verb)
     e=fm_registry_get(key,"",command,sizeof(command));
     return e==-ENOENT ? 0 : e ? e : command[0]!=0;
 }
-static int op_pif(const struct fm_vfs *fs,const char *path,struct desk_launch_record *r)
+int fm_pif_read(const struct fm_vfs *fs,const char *path,struct desk_launch_record *r)
 {
     uint8_t *p; unsigned n; int e=op_read(fs,path,&p,DESK_LINK_BYTES,&n); if (e) return e;
     /* Windows PIF's original 369-byte standard block: executable[63] at
@@ -1232,7 +1250,7 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
         const char *ext=suffix(fm_basename(current));
         if (ext && (!compare(ext,"lnk") || !compare(ext,"pif"))) {
             if (depth==8) { e=-EINVAL; break; }
-            e=!compare(ext,"lnk") ? fm_link_read(fs,current,link) : op_pif(fs,current,link); if (e) break;
+            e=!compare(ext,"lnk") ? fm_link_read(fs,current,link) : fm_pif_read(fs,current,link); if (e) break;
             struct fm_link_resolution local=resolution ? *resolution : (struct fm_link_resolution){0};
             e=!compare(ext,"lnk") ? fm_link_repair(fs,current,link,&local) : fm_link_recover(fs,link,&local);
             if(resolution && (local.result!=FM_LINK_UNCHANGED || resolution->result!=FM_LINK_REPAIRED))*resolution=local;

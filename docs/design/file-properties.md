@@ -120,3 +120,85 @@ use exactly the same two top colours. Counting omits the disc and swatches, keep
 capacity visible and reports calculating for used/free; unknown space remains
 unavailable. Free clusters are clamped to total for both numbers and the disc.
 See [fx-28's researched contract](screenshot-review-fx-28.md).
+
+## fx-props: inspection routes
+
+Research rechecked on 2026-11-15: Microsoft's [Shell Links](https://learn.microsoft.com/en-us/windows/win32/shell/links),
+[IShellPropSheetExt](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-ishellpropsheetext),
+[property sheets](https://learn.microsoft.com/en-us/windows/win32/controls/property-sheets),
+[VS_VERSIONINFO](https://learn.microsoft.com/en-us/windows/win32/menurc/vs-versioninfo) and
+[PifMgr_OpenProperties](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-pifmgr_openproperties).
+The owner's read-only Windows 98 Resource Kit chapter 25, `wrkc25_3.htm`,
+Changing PIF Files / Changing Memory Settings / Setting Paths, remains the
+reference for Windows 98 DOS sessions; the modern PifMgr reference does not
+establish Windows NT's VM implementation as the model for CiukiDOS.
+
+General uses aligned rows, a file icon, full location, association, exact
+logical and allocated byte counts and the existing FAT metadata. Permissions
+is an information page only when stat supplies an owner; its UID and octal
+mode are real account/filesystem data, not an owner inferred from the path.
+The kernel remains the access authority. Missing owner information produces
+no fictional permissions page.
+
+Files now extends General with Shortcut for native `.lnk` / `.ciuki` and
+supported MS-SHLLINK records. Target and Arguments remain distinct fields,
+matching IShellLink; their opaque argument tail is preserved. Comment is the
+existing record's IShellLink description (`label`), bounded to 63 UTF-8 bytes;
+the shortcut disk format stays unchanged. Saves compare the
+original record and publish a synced temporary through replacing rename.
+Deleted or changed sources fail rather than being recreated or overwritten.
+Change Icon is an owned child with staged path and signed resource index.
+Find Target reuses Files' existing native path mapping and asynchronous
+folder/selection completion. Desktop and Start filesystem entries use this
+same sheet. The existing repair editor remains available after launch failure.
+
+General, Shortcut (when the source is a link), Program, Font, Memory, Screen,
+Misc and Ports now share one Files property sheet. The DOS pages reuse DOS
+Box's `fields.h` table and profile codec; tab changes retain their draft,
+Apply saves it, and Cancel discards unapplied values. Program's Advanced
+button opens the existing complete DOS editor for the modelled DOS-mode
+configuration and PIF export. Preparing either editor never creates a VM.
+An explicitly selected PIF is imported using its executable's profile key.
+PE version information includes the StringTable's language identifier.
+
+A bundled game's C: is the private CiukiDOS volume backed by
+`/system/dos/UNIFIED.IMG`, distinct from native C:. `PRIVATE_ENTRY` (DOSVM
+operation 28) adds read-only stat and one-entry FAT-slot enumeration, using
+the caller's captured DOS identity, unified base and namespace-0 journal,
+with the same deny-write journal opening as `PRIVATE_FILE`. It neither
+creates nor changes a journal and returns EBUSY while a DOS window owns the
+writer. Paths are absolute C: paths with at most eight validated 8.3
+components. Records are fixed-width, versioned and covered field-by-field
+by the ABI oracle. Enumeration omits dot and volume-label records; an empty
+name denotes EOF. Unsupported versions fail rather than becoming another
+operation. No new panic path or memory-limit policy is introduced.
+
+Files uses a dedicated read-only provider for `/dos-c` and presents it as
+`CiukiDOS C:`. Its native provider is never used to interpret a private DOS
+C: target. Typed DOS Box command links use Files' existing Windows argument parser,
+including quoted commands and launcher options, beyond the bundled catalogue.
+Pending target/argument edits are inspected without publishing them.
+The Program command and working folder determine DOS Find
+Target; guest D: maps to the native system root, as the existing DOS guest
+mount model specifies. Native targets keep their normal drive mapping.
+The selected folder and filename use Files' asynchronous completion path.
+Metadata keeps FAT local creation/write/access fields; conversion follows
+[Microsoft File Times](https://learn.microsoft.com/en-us/windows/win32/sysinfo/file-times).
+The provider refuses mutation and does not expose another user's journal.
+It is an inspection view; opening/copying DOS file contents is outside the
+Properties/Find Target operation.
+
+Synthetic native menu entries and game icons acquire an ordinary `.lnk` at
+first inspection under `<profile>/Settings/Shell Links` (profile-less system:
+`/system/Settings/Shell Links`). The identity uses the original program and
+argument tuple, never a translated label or the editable target. Reopening
+Properties preserves that source; a changed target, arguments, directory,
+run mode or icon remains in the existing link codec. The shortcut worker
+scans these records as a distinct internal origin: they participate in
+hotkeys and icon extraction without adding duplicate desktop/Programs
+entries. Their existing menu/icon consumes the record, and activation
+re-reads it through the usual shortcut launch path. This is CiukiOS's
+persistence location for the shell objects described by Microsoft's
+[Shell Links](https://learn.microsoft.com/en-us/windows/win32/shell/links),
+not a new PIF or link format. Existing native and installed Start-menu link
+paths retain their physical source identity.

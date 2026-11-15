@@ -23,6 +23,7 @@
 #define FM_CREATED 64
 /* Empty is a virtual location, never a filesystem pathname. */
 #define FM_COMPUTER ""
+#define FM_DOS_ROOT "/dos-c"
 enum fm_type { FM_FILE, FM_DIR, FM_OTHER };
 enum fm_kind { FM_KIND_FOLDER, FM_KIND_TEXT, FM_KIND_APP, FM_KIND_IMAGE, FM_KIND_AUDIO, FM_KIND_SCRIPT, FM_KIND_FILE };
 enum { FM_TIME_CREATED = 1u, FM_TIME_ACCESSED = 2u };

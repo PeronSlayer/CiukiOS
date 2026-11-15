@@ -20,8 +20,8 @@ static void fixture(void)
 {
     memset(file,0,sizeof(file)); file[0]='M'; file[1]='Z'; put32(60,64);
     put32(64,0x4550); put16(68,0x14c); put16(70,1); put16(84,224); put16(88,0x10b);
-    put32(64+116,16); put32(64+136,0x1000); put32(64+140,512);
-    put32(312+12,0x1000); put32(312+16,512); put32(312+20,512);
+    put32(64+116,16); put32(64+136,0x1000); put32(64+140,1024);
+    put32(312+12,0x1000); put32(312+16,1024); put32(312+20,512);
     put16(512+14,1); put32(512+16,16); put32(512+20,0x80000018);
     put16(512+24+14,1); put32(512+40,1); put32(512+44,0x80000030);
     put16(512+48+14,1); put32(512+64,1033); put32(512+68,80);
@@ -33,7 +33,14 @@ static void fixture(void)
     put16(table+4,1); unsigned company=align4(key(table+6,"040904B0"));
     put16(company+4,1); put16(company+2,5); unsigned value=align4(key(company+6,"CompanyName"));
     put16(value,'C'); put16(value+2,'a'); put16(value+4,'f'); put16(value+6,0xe9); put16(value+8,0);
-    unsigned end=value+10; put16(company,end-company); put16(table,end-table); put16(strings,end-strings); put16(root,end-root);
+    unsigned end=value+10; put16(company,end-company);
+    unsigned description=align4(end); put16(description+4,1); put16(description+2,17);
+    value=align4(key(description+6,"FileDescription")); end=key(value,"Version fixture");
+    put16(description+2,16); put16(description,end-description);
+    unsigned copyright=align4(end); put16(copyright+4,1); put16(copyright+2,15);
+    value=align4(key(copyright+6,"LegalCopyright")); end=key(value,"CiukiOS fixture");
+    put16(copyright+2,16); put16(copyright,end-copyright);
+    put16(table,end-table); put16(strings,end-strings); put16(root,end-root);
     put32(512+84,end-root);
 }
 static void save(int fd) { assert(pwrite(fd,file,sizeof(file),0)==sizeof(file)); }
@@ -43,6 +50,7 @@ int main(void)
     snprintf(path,sizeof(path),"%s/version-XXXXXX",tmp); int fd=mkstemp(path); assert(fd>=0);
     fixture(); save(fd); assert(!fm_native_version(path,out,sizeof(out)));
     assert(strstr(out,"1.2.3.4") && strstr(out,"5.6.7.8") && strstr(out,"Caf\xc3\xa9"));
+    assert(strstr(out,"Description:\tVersion fixture") && strstr(out,"Copyright:\tCiukiOS fixture") && strstr(out,"Language:\t0x0409"));
     char tiny[1]; assert(!fm_native_version(path,tiny,sizeof(tiny)) && !tiny[0]);
     /* Corrupt headers, resource trees, RVA ranges and version lengths never escape bounds. */
     const unsigned offsets[]={60,70,64+136,312+20,512+20,512+68,512+84,768};

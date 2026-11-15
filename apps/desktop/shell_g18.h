@@ -64,6 +64,11 @@ static int shortcut_hotkey(struct desktop *d,int code,int value)
 void desk_shortcut_properties(struct desktop *d,unsigned link,int repair)
 {
     if (link>=d->v3_link_count) return;
+    if (!repair && program_index(d,"files")>=0) {
+        char argument[FM_PATH+16];
+        snprintf(argument,sizeof(argument),"--properties=%s",d->v3_links[link].source);
+        desk_menu_close(d); launch_named(d,"files",argument); return;
+    }
     d->sh.shortcut_record=d->v3_links[link].launch;
     d->sh.shortcut_item=d->v3_links[link].source_item;
     if (!d->sh.shortcut_item.path[0]) (void)desk_folder_capture_path(d,d->v3_links[link].source,&d->sh.shortcut_item);

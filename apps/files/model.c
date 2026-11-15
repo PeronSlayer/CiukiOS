@@ -75,6 +75,7 @@ int fm_volume(const char *path)
 {
     if (!path || path[0] != '/') return 0;
     if(unc_root(path))return 0;
+    if (!strncmp(path,FM_DOS_ROOT,sizeof(FM_DOS_ROOT)-1) && (!path[sizeof(FM_DOS_ROOT)-1] || path[sizeof(FM_DOS_ROOT)-1]=='/')) return 0;
     int c = mnt_letter(path);
     return c ? c - 'a' + 'A' : 'C';
 }
@@ -148,6 +149,11 @@ int fm_posix_path(char *out, const char *in)
     if (!in) return -EINVAL;
     char path[FM_PATH]; size_t used = 0;
     const char *p = in;
+    if (!strncasecmp(in,"CiukiDOS C:",11)) {
+        int n=snprintf(path,sizeof(path),FM_DOS_ROOT "/%s",in+11);
+        if (n<0 || (size_t)n>=sizeof(path)) return -ENAMETOOLONG;
+        return fm_posix_path(out,path);
+    }
     if (!*in || !compare(in, "Computer")) { out[0] = 0; return 0; }  /* l10n-ignore */
     if (!compare(in, "Recycle Bin") || !compare(in, FM_RECYCLE)) { strcpy(out, FM_RECYCLE); return 0; }  /* l10n-ignore */
     int unc=(in[0]=='/'||in[0]=='\\')&&(in[1]=='/'||in[1]=='\\');
@@ -183,6 +189,13 @@ int fm_display_path(char *out, const char *in)
     if (!path[0]) { strcpy(out, "Computer"); return 0; }  /* l10n-ignore */
     if (!compare(path, FM_RECYCLE)) { strcpy(out, "Recycle Bin"); return 0; }  /* l10n-ignore */
     if(unc_root(path)) { for(size_t i=0;i<=strlen(path);i++)out[i]=path[i]=='/'?'\\':path[i];return 0; }
+    if (!strncmp(path,FM_DOS_ROOT,sizeof(FM_DOS_ROOT)-1) && (!path[sizeof(FM_DOS_ROOT)-1] || path[sizeof(FM_DOS_ROOT)-1]=='/')) {
+        const char *tail=path+sizeof(FM_DOS_ROOT)-1; if (*tail=='/') tail++;
+        size_t n=strlen(tail); if (n+14>FM_PATH) return -ENAMETOOLONG;
+        strcpy(out,"CiukiDOS C:\\"); size_t at=strlen(out);
+        for (size_t i=0;i<=n;i++) out[at+i]=tail[i]=='/' ? '\\' : tail[i];
+        return 0;
+    }
     const char *p = path + 1; char drive = 'C';
     if (mnt_letter(path)) {
         drive = (char)(fold((unsigned char)path[5]) - 'a' + 'A');
@@ -468,6 +481,7 @@ int fm_canonical(const struct fm_vfs *fs, const char *in, char *out)
     if (in && fm_is_recycle(in)) { strcpy(out, FM_RECYCLE); return 0; }
     if (!in || in[0] != '/' || strlen(in) >= FM_PATH) return in && in[0] && in[0] != '/' ? -ENOENT : -EINVAL;
     char result[FM_PATH] = "/";size_t root=unc_root(in);
+    if (!strncmp(in,FM_DOS_ROOT,sizeof(FM_DOS_ROOT)-1) && (!in[sizeof(FM_DOS_ROOT)-1] || in[sizeof(FM_DOS_ROOT)-1]=='/')) root=sizeof(FM_DOS_ROOT)-1;
     if(in[1]=='/'&&!root)return -EINVAL;
     if(root) { memcpy(result,in,root);result[root]=0; }
     for (const char *p = in+(root?root:0); *p;) {

@@ -145,6 +145,7 @@ struct files_app {
     char **shell_paths; unsigned shell_count;
     int (*shell_open)(struct files_app *, const char *);
     int (*folder_open)(struct files_app *, const char *);
+    int (*target_open)(struct files_app *, const char *);
     int (*shell_record)(struct files_app *, const struct desk_launch_record *);
     int (*spawn)(struct files_app *, const char *program, char *const argv[]);
     void (*close)(struct files_app *);
@@ -201,6 +202,25 @@ struct files_app {
     int (*set_label)(unsigned, const char *);
     int (*version_info)(const char *, char *, size_t);
     char property_version[768];
+    struct desk_launch_record property_link, property_link_saved;
+    unsigned property_game;
+    int property_link_dos;
+    char property_dos_target[FM_PATH];
+    char property_dos_command[97];
+    struct fm_meta property_link_source;
+    uint32_t property_source_generation;
+    int property_source_media;
+    int (*dos_command_settings)(struct files_app *,const char *);
+    int property_have_link, property_have_owner, property_owner_page, property_find_pending;
+    char property_owner[256], property_opens[260];
+    char property_target_kind[48], property_target_folder[FM_PATH];
+    char property_general[11][260];
+    struct du_item property_pages[10];
+    struct dosbox_profile *property_dos, *property_dos_saved;
+    int (*dos_profile_read)(const char *,const char *,struct dosbox_profile *);
+    int (*dos_profile_write)(const struct dosbox_profile *);
+    int property_dos_page, property_last_page;
+    unsigned property_page_count;
     /* fx-dosfull: the Screen page of an MS-DOS program (Windows 98 "Usage"),
      * stored in the program's DOS Box profile (apps/dosbox/program.h).
      * dos_usage returns 0 and the usage for a DOS program, -ENOEXEC for any

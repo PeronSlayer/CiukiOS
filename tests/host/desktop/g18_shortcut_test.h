@@ -2,6 +2,7 @@
  * Included by window_model_test.c; production shell paths, five presenters. */
 #ifndef CIUKI_G18_SHORTCUT_TEST_H
 #define CIUKI_G18_SHORTCUT_TEST_H
+#include "../../../apps/desktop/builtin_link.h"
 static unsigned g18_shortcut_saves,g18_hotkey_launches;
 static struct desk_launch_record g18_saved_record;
 static uint32_t g18_icon16[256],g18_icon32[1024];
@@ -87,7 +88,17 @@ static void row_g18_shortcuts(unsigned m)
     desk_menu_close(&d);
     desk_links_refresh(&d); assert(g18_snapshot_polls==1); d.v3_links_list=NULL;
     d.v3_link_save=g18_save_shortcut; g18_shortcut_saves=0;
+    int (*properties_launch)(struct desktop *,const struct desk_program *)=d.launch;
+    d.launch=g18_find_target_launch;g18_find_folder[0]=0;
     desk_shortcut_properties(&d,0,0);
+    assert(!strcmp(g18_find_folder,"--properties=/Users/Test/Start Menu/Programs/Vendor/Tools/Editor.lnk"));
+    d.sh.menu_owner=0;desk_menu_open(&d,SH_MENU_LINK_ITEM,20,60);step("installed shortcut context menu");
+    assert(d.sh.menus[0].count==3 && !strcmp(d.sh.menus[0].items[1].label,"Find Target..."));
+    d.sh.menus[0].hot=1;tap(DU_KEY_ENTER);
+    assert(!strcmp(g18_find_folder,"--find-target=/Users/Test/Start Menu/Programs/Vendor/Tools/Editor.lnk"));
+    d.launch=properties_launch;
+    /* Failed launches retain the captured-source repair editor. */
+    desk_shortcut_properties(&d,0,1);
     int index=d.focus; assert(index>=0 && d.clients[index].internal==DESK_INTERNAL_SHORTCUT);
     assert(!strcmp(d.sh.shortcut_source,d.v3_links[0].source));
     strcpy(d.sh.shortcut_number,"-2"); step("shortcut properties opened");
@@ -181,6 +192,21 @@ static void row_g18_shortcuts(unsigned m)
     /* The classic Windows-style games sit in Games > Classic Games, never in Programs or directly in Games. */
     assert(!g18_menu_count(&d.sh.menus[0],"Minesweeper") && !g18_menu_count(&d.sh.menus[0],"Solitaire"));
     desk_menu_close(&d);
+    /* A synthetic game's original identity survives target/argument edits.
+     * Its saved icon/hotkey and launch use the ordinary link snapshot. */
+    strcpy(d.sh.profile.root,"/Users/Test"); char source[260];
+    assert(!desk_builtin_path(source,d.sh.profile.root,"dosbox",desk_games[4].command));
+    g18_menu_link(0,source,"Edited Duke comment","C:\\Programs\\EDITOR.EXE","--custom");
+    d.v3_links[0].desktop=2;d.v3_links[0].launch.hotkey=0x645;d.v3_link_count=1;
+    d.v3_launch=g18_launch_shortcut;d.v3_link_read=g18_read_shortcut;
+    desk_menu_open(&d,SH_MENU_GAMES,60,80);step("persisted synthetic game menu");
+    int game=-1;
+    for (int i=0;i<d.sh.menus[0].count;i++) if (!strcmp(d.sh.menus[0].items[i].label,desk_games[4].label)) game=i;
+    assert(game>=0 && d.sh.menus[0].items[game].action==SH_ACT_WIN32_LINK && d.sh.menus[0].items[game].arg==0);
+    unsigned launches=g18_hotkey_launches;d.sh.menus[0].hot=game;tap(DU_KEY_ENTER);step("synthetic game launches persisted target");
+    assert(g18_hotkey_launches==launches+1);
+    key(0x1d,1);key(0x38,1);tap(0x12);key(0x38,0);key(0x1d,0);step("synthetic shortcut hotkey");
+    assert(g18_hotkey_launches==launches+2);
     d.v3_launch=NULL;
     d.v3_link_read=NULL;
     wm_end();

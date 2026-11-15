@@ -39,6 +39,8 @@ int fm_shortcut(struct fm_model *, const struct desk_launch_record *, char out[F
  * taken), as Add Favorite names it; fm_shortcut uses "Shortcut to <label>". */
 int fm_shortcut_named(struct fm_model *, const struct desk_launch_record *, const char *title, char out[FM_PATH]);
 int fm_link_read(const struct fm_vfs *, const char *, struct desk_launch_record *);
+int fm_link_update(const struct fm_vfs *, const char *, const struct desk_launch_record *, struct desk_launch_record *);
+int fm_pif_read(const struct fm_vfs *, const char *, struct desk_launch_record *);
 int fm_link_decode(const uint8_t *, unsigned, const char *source, struct desk_launch_record *);
 int fm_link_selection(struct fm_model *, char *const *, unsigned);
 /* Shared HKCR, via the existing w32srv copied RPC. NULL in a model-only host

@@ -109,17 +109,18 @@ msgid "The TrueType font is unavailable; showing the VGA raster."
 msgstr "Il carattere TrueType non è disponibile: viene usato il raster VGA."
 
 #: apps/dosbox/dosbox.c
-msgid "Invalid program properties. Showing the defaults."
-msgstr "Proprietà del programma non valide. Vengono mostrati i valori predefiniti."
+msgid "Invalid program properties. Using defaults."
+msgstr "Proprietà del programma non valide. Vengono usati i valori predefiniti."
+
+#: apps/dosbox/dosbox.c
+#, c-format
+msgid "%s Properties"
+msgstr "Proprietà di %s"
 
 #: apps/dosbox/dosbox.c
 #, c-format
 msgid "Settings imported from %s."
 msgstr "Impostazioni importate da %s."
-
-#: apps/dosbox/dosbox.c
-msgid "Invalid program properties. Using defaults."
-msgstr "Proprietà del programma non valide. Vengono usati i valori predefiniti."
 
 #: apps/dosbox/dosbox.c
 msgid "Preparing..."
@@ -456,6 +457,278 @@ msgstr "Scheda audio"
 msgid "Uses the sound card settings and drivers of this computer's own configuration."
 msgstr "Usa le impostazioni e i driver della scheda audio della configurazione di questo computer."
 
+#: apps/dosbox/fields.h
+msgid "Fit"
+msgstr "Adatta"
+
+#: apps/dosbox/fields.h
+msgid "Automatic (paged)"
+msgstr "Automatico (paginato)"
+
+#: apps/dosbox/fields.h
+msgid "Locked (compatibility)"
+msgstr "Bloccato (compatibilità)"
+
+#: apps/dosbox/fields.h
+msgid "Window"
+msgstr "Finestra"
+
+#: apps/dosbox/fields.h apps/dosbox/window.h
+msgid "Full screen"
+msgstr "Schermo intero"
+
+#: apps/dosbox/fields.h
+msgid "Exclusive full screen"
+msgstr "Schermo intero esclusivo"
+
+#: apps/dosbox/fields.h
+msgid "Full screen for graphics"
+msgstr "Schermo intero per la grafica"
+
+#: apps/dosbox/fields.h
+msgid "Normal window"
+msgstr "Finestra normale"
+
+#: apps/dosbox/fields.h
+msgid "Minimized"
+msgstr "Ridotta a icona"
+
+#: apps/dosbox/fields.h
+msgid "Maximized"
+msgstr "Ingrandita"
+
+#: apps/dosbox/fields.h
+msgid "Default"
+msgstr "Predefinita"
+
+#: apps/dosbox/fields.h
+msgid "Null port"
+msgstr "Porta nulla"
+
+#: apps/dosbox/fields.h
+msgid "Disabled"
+msgstr "Disattivata"
+
+#: apps/dosbox/fields.h
+msgid "Physical COM at 3F8h"
+msgstr "COM fisica a 3F8h"
+
+#: apps/dosbox/fields.h
+msgid "Physical COM at 2F8h"
+msgstr "COM fisica a 2F8h"
+
+#: apps/dosbox/fields.h
+msgid "Physical COM at 3E8h"
+msgstr "COM fisica a 3E8h"
+
+#: apps/dosbox/fields.h
+msgid "Physical COM at 2E8h"
+msgstr "COM fisica a 2E8h"
+
+#: apps/dosbox/fields.h
+msgid "System COM1"
+msgstr "COM1 di sistema"
+
+#: apps/dosbox/fields.h
+msgid "System COM2"
+msgstr "COM2 di sistema"
+
+#: apps/dosbox/fields.h
+msgid "System COM3"
+msgstr "COM3 di sistema"
+
+#: apps/dosbox/fields.h
+msgid "System COM4"
+msgstr "COM4 di sistema"
+
+#: apps/dosbox/fields.h
+msgid "System COM5"
+msgstr "COM5 di sistema"
+
+#: apps/dosbox/fields.h
+msgid "System COM6"
+msgstr "COM6 di sistema"
+
+#: apps/dosbox/fields.h
+msgid "System COM7"
+msgstr "COM7 di sistema"
+
+#: apps/dosbox/fields.h
+msgid "System COM8"
+msgstr "COM8 di sistema"
+
+#: apps/dosbox/fields.h
+msgid "VGA raster (the program's own)"
+msgstr "Raster VGA (quello del programma)"
+
+#: apps/dosbox/fields.h
+msgid "TrueType: Liberation Mono"
+msgstr "TrueType: Liberation Mono"
+
+#: apps/dosbox/fields.h
+msgid "Auto"
+msgstr "Auto"
+
+#: apps/dosbox/fields.h apps/dosbox/program.h
+msgid "None"
+msgstr "Nessuno"
+
+#: apps/dosbox/fields.h
+msgid "Command line"
+msgstr "Riga di comando"
+
+#: apps/dosbox/fields.h
+msgid "Working directory"
+msgstr "Cartella di lavoro"
+
+#: apps/dosbox/fields.h
+msgid "Batch file"
+msgstr "File batch"
+
+#: apps/dosbox/fields.h
+msgid "Shortcut key"
+msgstr "Tasto di scelta rapida"
+
+#: apps/dosbox/fields.h
+msgid "Run"
+msgstr "Esegui"
+
+#: apps/dosbox/fields.h
+msgid "Close on exit"
+msgstr "Chiudi all'uscita"
+
+#: apps/dosbox/fields.h
+msgid "Prevent MS-DOS-based programs from detecting Windows"
+msgstr "Impedisci ai programmi basati su DOS di rilevare Windows"
+
+#: apps/dosbox/fields.h
+msgid "Write .PIF file"
+msgstr "Scrivi file .PIF"
+
+#: apps/dosbox/fields.h apps/dosbox/window.h
+msgid "Font size"
+msgstr "Dimensione carattere"
+
+#: apps/dosbox/fields.h
+msgid "Font"
+msgstr "Carattere"
+
+#: apps/dosbox/fields.h
+msgid "Conventional memory (KB)"
+msgstr "Memoria convenzionale (KB)"
+
+#: apps/dosbox/fields.h
+msgid "Expanded (EMS) memory (KB)"
+msgstr "Memoria espansa (EMS) (KB)"
+
+#: apps/dosbox/fields.h
+msgid "Extended (XMS) memory (KB)"
+msgstr "Memoria estesa (XMS) (KB)"
+
+#: apps/dosbox/fields.h
+msgid "MS-DOS protected-mode (DPMI) (KB)"
+msgstr "Modalità protetta DOS (DPMI) (KB)"
+
+#: apps/dosbox/fields.h
+msgid "XMS / EMS / DPMI pool"
+msgstr "Pool XMS / EMS / DPMI"
+
+#: apps/dosbox/fields.h
+msgid "Initial environment (bytes)"
+msgstr "Ambiente iniziale (byte)"
+
+#: apps/dosbox/fields.h
+msgid "Uses HMA"
+msgstr "Usa HMA"
+
+#: apps/dosbox/fields.h
+msgid "Protected"
+msgstr "Protetta"
+
+#: apps/dosbox/fields.h
+msgid "Usage"
+msgstr "Utilizzo"
+
+#: apps/dosbox/fields.h
+msgid "Display toolbar"
+msgstr "Visualizza barra degli strumenti"
+
+#: apps/dosbox/fields.h
+msgid "Restore settings on startup"
+msgstr "Ripristina impostazioni all'avvio"
+
+#: apps/dosbox/fields.h
+msgid "Fast ROM emulation"
+msgstr "Emulazione ROM veloce"
+
+#: apps/dosbox/fields.h
+msgid "Dynamic video memory allocation"
+msgstr "Allocazione dinamica della memoria video"
+
+#: apps/dosbox/fields.h
+msgid "Continue in background"
+msgstr "Continua in background"
+
+#: apps/dosbox/fields.h
+msgid "Allow screen saver"
+msgstr "Consenti screen saver"
+
+#: apps/dosbox/fields.h
+msgid "Exclusive mode (mouse)"
+msgstr "Modalità esclusiva (mouse)"
+
+#: apps/dosbox/fields.h
+msgid "Allow fast pasting"
+msgstr "Consenti incollamento rapido"
+
+#: apps/dosbox/fields.h
+msgid "Warn if still active"
+msgstr "Avvisa se ancora attivo"
+
+#: apps/dosbox/fields.h
+msgid "Idle sensitivity (0-100)"
+msgstr "Sensibilità di inattività (0-100)"
+
+#: apps/dosbox/fields.h
+msgid "Windows shortcut keys (cleared: the program gets the key)"
+msgstr "Tasti di scelta rapida di Windows (se deselezionati, il tasto va al programma)"
+
+#: apps/dosbox/fields.h
+msgid "COM1 modem / serial"
+msgstr "COM1 modem / seriale"
+
+#: apps/dosbox/fields.h
+msgid "COM2 modem / serial"
+msgstr "COM2 modem / seriale"
+
+#: apps/dosbox/fields.h
+msgid "COM3 modem / serial"
+msgstr "COM3 modem / seriale"
+
+#: apps/dosbox/fields.h
+msgid "COM4 modem / serial"
+msgstr "COM4 modem / seriale"
+
+#: apps/dosbox/fields.h
+msgid "Program"
+msgstr "Programma"
+
+#: apps/dosbox/fields.h
+msgid "Memory"
+msgstr "Memoria"
+
+#: apps/dosbox/fields.h
+msgid "Screen"
+msgstr "Schermo"
+
+#: apps/dosbox/fields.h
+msgid "Misc"
+msgstr "Varie"
+
+#: apps/dosbox/fields.h
+msgid "Ports"
+msgstr "Porte"
+
 #: apps/dosbox/loading.h
 msgid "The game stopped updating the full screen. It is still running in this window."
 msgstr "Il gioco ha smesso di aggiornare lo schermo intero. È ancora in esecuzione in questa finestra."
@@ -480,10 +753,6 @@ msgstr "IPX (LAN)"
 #: apps/dosbox/network_settings.h
 msgid "off (default)"
 msgstr "disattivata (predefinito)"
-
-#: apps/dosbox/program.h apps/dosbox/window.h
-msgid "None"
-msgstr "Nessuno"
 
 #: apps/dosbox/program.h
 msgid "Page Up"
@@ -532,274 +801,6 @@ msgstr "Spazio"
 #: apps/dosbox/program.h
 msgid "Shift+"
 msgstr "Maiusc+"
-
-#: apps/dosbox/window.h
-msgid "Fit"
-msgstr "Adatta"
-
-#: apps/dosbox/window.h
-msgid "Automatic (paged)"
-msgstr "Automatico (paginato)"
-
-#: apps/dosbox/window.h
-msgid "Locked (compatibility)"
-msgstr "Bloccato (compatibilità)"
-
-#: apps/dosbox/window.h
-msgid "Window"
-msgstr "Finestra"
-
-#: apps/dosbox/window.h
-msgid "Full screen"
-msgstr "Schermo intero"
-
-#: apps/dosbox/window.h
-msgid "Exclusive full screen"
-msgstr "Schermo intero esclusivo"
-
-#: apps/dosbox/window.h
-msgid "Full screen for graphics"
-msgstr "Schermo intero per la grafica"
-
-#: apps/dosbox/window.h
-msgid "Normal window"
-msgstr "Finestra normale"
-
-#: apps/dosbox/window.h
-msgid "Minimized"
-msgstr "Ridotta a icona"
-
-#: apps/dosbox/window.h
-msgid "Maximized"
-msgstr "Ingrandita"
-
-#: apps/dosbox/window.h
-msgid "Default"
-msgstr "Predefinita"
-
-#: apps/dosbox/window.h
-msgid "Null port"
-msgstr "Porta nulla"
-
-#: apps/dosbox/window.h
-msgid "Disabled"
-msgstr "Disattivata"
-
-#: apps/dosbox/window.h
-msgid "Physical COM at 3F8h"
-msgstr "COM fisica a 3F8h"
-
-#: apps/dosbox/window.h
-msgid "Physical COM at 2F8h"
-msgstr "COM fisica a 2F8h"
-
-#: apps/dosbox/window.h
-msgid "Physical COM at 3E8h"
-msgstr "COM fisica a 3E8h"
-
-#: apps/dosbox/window.h
-msgid "Physical COM at 2E8h"
-msgstr "COM fisica a 2E8h"
-
-#: apps/dosbox/window.h
-msgid "System COM1"
-msgstr "COM1 di sistema"
-
-#: apps/dosbox/window.h
-msgid "System COM2"
-msgstr "COM2 di sistema"
-
-#: apps/dosbox/window.h
-msgid "System COM3"
-msgstr "COM3 di sistema"
-
-#: apps/dosbox/window.h
-msgid "System COM4"
-msgstr "COM4 di sistema"
-
-#: apps/dosbox/window.h
-msgid "System COM5"
-msgstr "COM5 di sistema"
-
-#: apps/dosbox/window.h
-msgid "System COM6"
-msgstr "COM6 di sistema"
-
-#: apps/dosbox/window.h
-msgid "System COM7"
-msgstr "COM7 di sistema"
-
-#: apps/dosbox/window.h
-msgid "System COM8"
-msgstr "COM8 di sistema"
-
-#: apps/dosbox/window.h
-msgid "VGA raster (the program's own)"
-msgstr "Raster VGA (quello del programma)"
-
-#: apps/dosbox/window.h
-msgid "TrueType: Liberation Mono"
-msgstr "TrueType: Liberation Mono"
-
-#: apps/dosbox/window.h
-msgid "Auto"
-msgstr "Auto"
-
-#: apps/dosbox/window.h
-msgid "Command line"
-msgstr "Riga di comando"
-
-#: apps/dosbox/window.h
-msgid "Working directory"
-msgstr "Cartella di lavoro"
-
-#: apps/dosbox/window.h
-msgid "Batch file"
-msgstr "File batch"
-
-#: apps/dosbox/window.h
-msgid "Shortcut key"
-msgstr "Tasto di scelta rapida"
-
-#: apps/dosbox/window.h
-msgid "Run"
-msgstr "Esegui"
-
-#: apps/dosbox/window.h
-msgid "Close on exit"
-msgstr "Chiudi all'uscita"
-
-#: apps/dosbox/window.h
-msgid "Prevent MS-DOS-based programs from detecting Windows"
-msgstr "Impedisci ai programmi basati su DOS di rilevare Windows"
-
-#: apps/dosbox/window.h
-msgid "Write .PIF file"
-msgstr "Scrivi file .PIF"
-
-#: apps/dosbox/window.h
-msgid "Font size"
-msgstr "Dimensione carattere"
-
-#: apps/dosbox/window.h
-msgid "Font"
-msgstr "Carattere"
-
-#: apps/dosbox/window.h
-msgid "Conventional memory (KB)"
-msgstr "Memoria convenzionale (KB)"
-
-#: apps/dosbox/window.h
-msgid "Expanded (EMS) memory (KB)"
-msgstr "Memoria espansa (EMS) (KB)"
-
-#: apps/dosbox/window.h
-msgid "Extended (XMS) memory (KB)"
-msgstr "Memoria estesa (XMS) (KB)"
-
-#: apps/dosbox/window.h
-msgid "MS-DOS protected-mode (DPMI) (KB)"
-msgstr "Modalità protetta DOS (DPMI) (KB)"
-
-#: apps/dosbox/window.h
-msgid "XMS / EMS / DPMI pool"
-msgstr "Pool XMS / EMS / DPMI"
-
-#: apps/dosbox/window.h
-msgid "Initial environment (bytes)"
-msgstr "Ambiente iniziale (byte)"
-
-#: apps/dosbox/window.h
-msgid "Uses HMA"
-msgstr "Usa HMA"
-
-#: apps/dosbox/window.h
-msgid "Protected"
-msgstr "Protetta"
-
-#: apps/dosbox/window.h
-msgid "Usage"
-msgstr "Utilizzo"
-
-#: apps/dosbox/window.h
-msgid "Display toolbar"
-msgstr "Visualizza barra degli strumenti"
-
-#: apps/dosbox/window.h
-msgid "Restore settings on startup"
-msgstr "Ripristina impostazioni all'avvio"
-
-#: apps/dosbox/window.h
-msgid "Fast ROM emulation"
-msgstr "Emulazione ROM veloce"
-
-#: apps/dosbox/window.h
-msgid "Dynamic video memory allocation"
-msgstr "Allocazione dinamica della memoria video"
-
-#: apps/dosbox/window.h
-msgid "Continue in background"
-msgstr "Continua in background"
-
-#: apps/dosbox/window.h
-msgid "Allow screen saver"
-msgstr "Consenti screen saver"
-
-#: apps/dosbox/window.h
-msgid "Exclusive mode (mouse)"
-msgstr "Modalità esclusiva (mouse)"
-
-#: apps/dosbox/window.h
-msgid "Allow fast pasting"
-msgstr "Consenti incollamento rapido"
-
-#: apps/dosbox/window.h
-msgid "Warn if still active"
-msgstr "Avvisa se ancora attivo"
-
-#: apps/dosbox/window.h
-msgid "Idle sensitivity (0-100)"
-msgstr "Sensibilità di inattività (0-100)"
-
-#: apps/dosbox/window.h
-msgid "Windows shortcut keys (cleared: the program gets the key)"
-msgstr "Tasti di scelta rapida di Windows (se deselezionati, il tasto va al programma)"
-
-#: apps/dosbox/window.h
-msgid "COM1 modem / serial"
-msgstr "COM1 modem / seriale"
-
-#: apps/dosbox/window.h
-msgid "COM2 modem / serial"
-msgstr "COM2 modem / seriale"
-
-#: apps/dosbox/window.h
-msgid "COM3 modem / serial"
-msgstr "COM3 modem / seriale"
-
-#: apps/dosbox/window.h
-msgid "COM4 modem / serial"
-msgstr "COM4 modem / seriale"
-
-#: apps/dosbox/window.h
-msgid "Program"
-msgstr "Programma"
-
-#: apps/dosbox/window.h
-msgid "Memory"
-msgstr "Memoria"
-
-#: apps/dosbox/window.h
-msgid "Screen"
-msgstr "Schermo"
-
-#: apps/dosbox/window.h
-msgid "Misc"
-msgstr "Varie"
-
-#: apps/dosbox/window.h
-msgid "Ports"
-msgstr "Porte"
 
 #: apps/dosbox/window.h
 msgid "Mark text"

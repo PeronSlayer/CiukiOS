@@ -2308,6 +2308,10 @@ msgid "&Delete"
 msgstr "&Elimina"
 
 #: apps/desktop/shell.c
+msgid "Find Target..."
+msgstr "Trova destinazione..."
+
+#: apps/desktop/shell.c
 msgctxt "menu:drag"
 msgid "&Move Here"
 msgstr "&Sposta qui"
@@ -2495,8 +2499,20 @@ msgid "Open"
 msgstr "Apri"
 
 #: apps/desktop/shell.c
+msgid "Game data..."
+msgstr "Dati di gioco..."
+
+#: apps/desktop/shell.c
 msgid "Delete"
 msgstr "Elimina"
+
+#: apps/desktop/shell.c
+msgid "Cannot open shortcut or item"
+msgstr "Impossibile aprire il collegamento o l'elemento"
+
+#: apps/desktop/shell.c
+msgid "The Properties window could not be opened."
+msgstr "Impossibile aprire la finestra Proprietà."
 
 #: apps/desktop/shell.c
 #, c-format
@@ -2574,16 +2590,6 @@ msgstr "Impossibile passare gli elementi selezionati a Files."
 #: apps/desktop/shell.c
 msgid "This path is too long for the desktop launch channel."
 msgstr "Il percorso è troppo lungo per il canale di avvio del desktop."
-
-#: apps/desktop/shell.c
-#, c-format
-msgid "%.60s\n\nType: Shortcut\nTarget: /Programs/%.24s%s%.60s"
-msgstr "%.60s\n\nTipo: Collegamento\nDestinazione: /Programs/%.24s%s%.60s"
-
-#: apps/desktop/shell.c
-#, c-format
-msgid "%.60s\n\nType: System folder"
-msgstr "%.60s\n\nTipo: Cartella di sistema"
 
 #: apps/desktop/shell.c
 msgid "Sunday"
@@ -2925,10 +2931,6 @@ msgstr "Risorse di rete"
 #: apps/desktop/shell.c
 msgid "The item could not be opened."
 msgstr "Impossibile aprire l'elemento."
-
-#: apps/desktop/shell.c
-msgid "Cannot open shortcut or item"
-msgstr "Impossibile aprire il collegamento o l'elemento"
 
 #: apps/desktop/shell.c
 msgid "Cannot prepare drag"

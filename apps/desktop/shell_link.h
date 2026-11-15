@@ -58,7 +58,7 @@ static inline int desk_link_inherit(const struct desk_launch_record *outer,struc
 struct desk_link_entry {
     struct desk_launch_record launch;
     char source[260]; /* re-read at activation; never launch stale cached bytes */
-    unsigned desktop;
+    unsigned desktop; /* 0 Programs, 1 Desktop, 2 persisted synthetic shell source */
     struct desk_file_item source_item;
     uint64_t source_size;
     int64_t source_modified;
