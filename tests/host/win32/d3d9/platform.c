@@ -2,6 +2,7 @@
  * window storage and all GL/GDI rendering are CiukiOS production code.
  * SPDX-License-Identifier: MIT */
 #include "wined3d_private.h"
+#include "wined3d_gl.h"
 extern void *WINAPI d3d8_native_Direct3DCreate8(UINT);
 extern void *WINAPI d3d9_native_Direct3DCreate9(UINT);
 #include <ddraw.h>
@@ -249,6 +250,7 @@ int d3d_xyz;
 int d3d_readback;
 int d3d_unbound_flip;
 unsigned d3d_texture_format=21, d3d_depth_format=80;
+#include "legacy_texenv.inc"
 extern void scene7(void),scene8(void),scene9(void);
 int main(int argc,char **argv) {
     assert(argc>=2);int version=atoi(argv[1]);setbuf(stdout,NULL);
@@ -269,6 +271,7 @@ int main(int argc,char **argv) {
     assert(!d3d_unbound_flip || (version==7 && !d3d_draw_only && !d3d_readback));
     memset(&host_teb,0,sizeof(host_teb));memset(&host_peb,0,sizeof(host_peb));
     host_teb.Peb=&host_peb;host_teb.ClientId.UniqueProcess=(HANDLE)1;host_teb.ClientId.UniqueThread=(HANDLE)1;
+    legacy_texenv_checks();
     windows[7].proc=DefWindowProcA;windows[7].style=WS_OVERLAPPEDWINDOW|WS_VISIBLE;
     d3d_native_surface_open(1);
     if(version==7)scene7();else if(version==8)scene8();else {assert(version==9);scene9();}

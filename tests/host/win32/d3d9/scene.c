@@ -50,6 +50,7 @@ extern unsigned d3d_native_presents(void);
 extern unsigned d3d_native_selected_presents(void);
 extern void d3d_native_check_flip(unsigned,int);
 extern void d3d_native_check_draw(int);
+extern void d3d_native_check_legacy(unsigned);
 extern void d3d_native_fail_present(int),d3d_native_swap_guard(void);
 extern void d3d_native_lease(int),d3d_native_caps_only(void),d3d_native_start_scene(void);
 extern void d3d_native_focus(int);
@@ -80,6 +81,7 @@ static void vertex_state(SceneDevice *device) {
     }
 }
 #include "formats.inc"
+#include "limited_caps.inc"
 
 #if D3D_VERSION == 7
 static void application_readback(IDirectDrawSurface7 *target) {
@@ -123,6 +125,11 @@ void scene(void) {
     CHECK(IDirectDraw7_CreateSurface(dd,&desc,&depth,NULL));
     CHECK(IDirectDrawSurface7_AddAttachedSurface(target,depth));
     CHECK(IDirect3D7_CreateDevice(d3d,&IID_IDirect3DHALDevice,target,&device));
+    D3DDEVICEDESC7 device_caps;CHECK(CALL(GetCaps,&device_caps));
+    check_texture_caps(device_caps.dwTextureOpCaps,device_caps.wMaxTextureBlendStages,
+        device_caps.wMaxSimultaneousTextures,device_caps.dpcTriCaps.dwSrcBlendCaps,
+        device_caps.dpcTriCaps.dwDestBlendCaps,device_caps.dpcTriCaps.dwAlphaCmpCaps,
+        device_caps.dpcTriCaps.dwRasterCaps,device_caps.dpcTriCaps.dwTextureFilterCaps);
     if(d3d_formats_only) {
         unsigned count=0;CHECK(IDirect3D7_EnumZBufferFormats(d3d,&IID_IDirect3DHALDevice,enum_format,&count));assert(count);
         count=0;CHECK(CALL(EnumTextureFormats,enum_format,&count));assert(count);
@@ -153,6 +160,8 @@ void scene(void) {
         .EnableAutoDepthStencil=TRUE,.AutoDepthStencilFormat=d3d_depth_format};
     CHECK(DX(,CreateDevice)(d3d,0,D3DDEVTYPE_HAL,(HWND)7,D3DCREATE_SOFTWARE_VERTEXPROCESSING,&pp,&device));
     TYPE(D3DCAPS) caps;CHECK(CALL(GetDeviceCaps,&caps));
+    check_texture_caps(caps.TextureOpCaps,caps.MaxTextureBlendStages,caps.MaxSimultaneousTextures,
+        caps.SrcBlendCaps,caps.DestBlendCaps,caps.AlphaCmpCaps,caps.RasterCaps,caps.TextureFilterCaps);
     printf("D3D%d caps stages=%u textures=%u VS=%x PS=%x\n",D3D_VERSION,caps.MaxTextureBlendStages,caps.MaxSimultaneousTextures,caps.VertexShaderVersion,caps.PixelShaderVersion);
     printf("D3D%d max_texture=%u,%u\n",D3D_VERSION,caps.MaxTextureWidth,caps.MaxTextureHeight);
     assert(caps.MaxSimultaneousTextures>=2 && !(caps.PixelShaderVersion&0xffff));
@@ -188,12 +197,36 @@ void scene(void) {
         CHECK(CALL(SetTextureStageState,stage,D3DTSS_ALPHAARG1,D3DTA_TEXTURE));
         CHECK(CALL(SetTextureStageState,stage,D3DTSS_ALPHAARG2,stage?D3DTA_CURRENT:D3DTA_DIFFUSE));
     }
+    limited_validation(device);
     unsigned flip_count=0;
-    for(unsigned frame=0;frame<3;frame++) {
+    for(unsigned frame=0;frame<(limited_texenv()?8u:3u);frame++) {
         if(d3d_selected_scene>=0 && frame!=(unsigned)d3d_selected_scene)continue;
+        if(frame==4 && d3d_native_driver()==3)continue; /* Mesa SiS has no ADD. */
         unsigned presented=d3d_native_presents();
         CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_MODULATE));
-        CHECK(CALL(SetTextureStageState,1,D3DTSS_COLOROP,frame?D3DTOP_MODULATE:D3DTOP_DISABLE));
+        CHECK(CALL(SetTextureStageState,1,D3DTSS_COLOROP,frame && frame<3?D3DTOP_MODULATE:D3DTOP_DISABLE));
+        CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_MODULATE));
+        CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE));
+        if(frame==3) {
+            CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_SELECTARG1));
+            CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_SELECTARG1));
+            CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAARG1,
+                (d3d_texture_format==21 || d3d_texture_format==25 || d3d_texture_format==26)?D3DTA_TEXTURE:D3DTA_CURRENT));
+        } else if(frame==4) {
+            CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_ADD));
+            CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE));
+        } else if(frame==5) {
+            CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_BLENDTEXTUREALPHA));
+            CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_SELECTARG1));
+            CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAARG1,D3DTA_CURRENT));
+        } else if(frame==6) {
+            CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_SELECTARG2));
+            CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_SELECTARG2));
+            CHECK(CALL(SetTextureStageState,1,D3DTSS_COLOROP,D3DTOP_MODULATE));
+        } else if(frame==7) {
+            CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_SELECTARG2));
+            CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_SELECTARG2));
+        }
         CHECK(CALL(SetRenderState,STATE(ALPHABLENDENABLE),frame==2));
         DWORD passes;CHECK(CALL(ValidateDevice,&passes));assert(passes==1);
         CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
@@ -206,6 +239,7 @@ void scene(void) {
         CHECK(CALL(EndScene));
 #if D3D_VERSION == 7
         d3d_scene_cost();
+        d3d_native_check_legacy(frame);
         d3d_native_check_draw(!(flip_count&1));
         if(d3d_readback)application_readback(target);
         if(!d3d_draw_only) {
@@ -222,10 +256,16 @@ void scene(void) {
             d3d_native_check_flip(before,!(flip_count++&1));
         }
 #else
+        d3d_scene_cost();d3d_native_check_legacy(frame);
         CHECK(CALL(Present,NULL,NULL,NULL,NULL));
         assert(d3d_native_presents()>presented);
 #endif
         d3d_scene_cost();
+    }
+    if(limited_texenv()) {
+        CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_MODULATE));
+        CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_MODULATE));
+        CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE));
     }
 #if D3D_VERSION == 7
     unsigned before_loss=d3d_native_presents();

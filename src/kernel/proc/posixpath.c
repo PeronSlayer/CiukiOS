@@ -11,6 +11,8 @@
 #pragma weak native_layout_views /* harnesses without the layout-1 view table */
 #pragma weak nl_namespace_join
 #pragma weak native_layout_map
+#pragma weak nl_namespace_child_view
+#pragma weak nl_namespace_child_hidden
 /* Standalone legacy harnesses do not link the new policy engine. Its
  * subject-aware entry points still deny when the engine is unavailable. */
 #pragma weak policy_epoch
@@ -2426,6 +2428,56 @@ static int rename_commit(struct px_namespace *s, struct px_path *pa, struct px_p
     return px_error(err);
 }
 
+/* img53L: a layout-1 directory also lists the nested machine views of its
+ * logical name (/Programs/<bundled entry> onto /CiukiOS/System/Applications,
+ * a native command out of /Windows/COMMAND): the names that open, stat and
+ * spawn of "<folder>/<name>" already resolve. Cursor values from
+ * PX_VIEW_CURSOR index those views after the physical entries. */
+#define PX_VIEW_CURSOR 0xffff0000u
+static __attribute__((noinline)) char *listing_views(struct px_node *dir,const struct nl_namespace **views)
+{
+    *views=0;
+    if(!nl_namespace_child_view || !nl_namespace_child_hidden || !px_native_volume(dir) || !dir->volume || dir->ro) return 0;
+    const struct nl_namespace *table=native_layout_views(dir->space->vfs,dir->drive);
+    if(!table) return 0;
+    struct px_node *chain[FS_PATH_CHARS+1]; unsigned count=0;
+    struct px_node *at=dir;
+    for(;!at->mountpoint;at=at->parent) {
+        if(count==FS_PATH_CHARS || !at->linked || !at->parent) return 0;
+        chain[count++]=at;
+    }
+    if(at!=dir->space->root) return 0; /* the views name paths below the native root */
+    char *path=kzalloc(CIUKI_PATH_MAX); if(!path) return 0;
+    size_t used=0;
+    while(count) {
+        const char *name=chain[--count]->entry.name; size_t k=strlen(name);
+        if(used+k+2>=CIUKI_PATH_MAX) { kfree(path); return 0; }
+        path[used++]='/'; memcpy(path+used,name,k); used+=k;
+    }
+    if(!used) path[used++]='/';
+    path[used]=0; *views=table;
+    return path;
+}
+static int view_node(struct px_namespace *s,const char *target,struct px_node **out)
+{
+    for(unsigned attempt=0;attempt<2;attempt++) {
+        struct px_node *n=s->root; const char *p=target; int e=0;
+        while(*p && !e) {
+            while(*p=='/') p++;
+            if(!*p) break;
+            char name[FS_NAME_BYTES]; size_t k=0;
+            while(p[k] && p[k]!='/') k++;
+            if(k>=sizeof(name)) return -ENAMETOOLONG;
+            memcpy(name,p,k); name[k]=0; p+=k;
+            if(!directory(n)) return -ENOTDIR;
+            e=child_lookup(n,name,&n,attempt>0);
+            if(!e && !node_available(n)) e=-ENOENT;
+        }
+        if(e==-EINPROGRESS) e=-EAGAIN;
+        if(e!=-EAGAIN) { if(!e) *out=n; return e; }
+    }
+    return -EAGAIN;
+}
 int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
 {
     /* A RECYCLER root is traversable/stat-able so mkdir on an existing root
@@ -2488,25 +2540,46 @@ int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
         if (err) { px_ro_check_locked(dir); return err==-FS_ENOENT ? 0 : px_error(err); }
         n=ro_node_entry(dir->space,dir,&entry); if (!n) return -ENOMEM; name=n->entry.name;
     } else {
-        struct fat_entry entry; int err;
-        for (;;) {
+        struct fat_entry entry; int err=0;
+        const struct nl_namespace *views; char *logical=listing_views(dir,&views);
+        while (cursor < PX_VIEW_CURSOR) {
             /* f1-93: never a cold directory sector under the reservation.
              * f1-93b: nor a preemption point; the description keeps the
              * walk position so a step does not walk the chain from its start. */
             err = vfs_dir_walk_locked ? vfs_dir_walk_locked(dir->space->vfs, dir->volume, dir->entry.first, 0, &cursor, &entry, false, &d->dir_hint) :
                 vfs_dir_step_locked ? vfs_dir_step_locked(dir->space->vfs, dir->volume, dir->entry.first, 0, &cursor, &entry, false) :
                 VFS_IO(dir->space->vfs,fat_next(dir->volume, dir->entry.first, &cursor, &entry));
-            if (err) return err == -FS_ENOENT ? 0 : px_error(err);
+            if (err == -FS_ENOENT && views) { err = 0; cursor = PX_VIEW_CURSOR; break; }
+            if (err) { kfree(logical); return err == -FS_ENOENT ? 0 : px_error(err); }
             if (path_equal(entry.name, ".") || path_equal(entry.name, "..")) continue;
             if (dir == dir->space->root && (path_equal(entry.name, "mnt") || path_equal(entry.name, "dev"))) continue;
+            /* img53L: a physical name behind a nested view is listed as the view. */
+            if (views && nl_namespace_child_hidden(views, logical, entry.name)) continue;
             break;
         }
-        n = node_entry(dir->space, dir, &entry); if (!n) return -ENOMEM;
-        name = n->entry.name;
-        listed_type = entry.attr & FAT_ATTR_DIR ? DT_DIR : DT_REG;
-        listed_attr = entry.attr & (CIUKI_ATTR_SETTABLE | CIUKI_ATTR_DIRECTORY);
-        listed_size = entry.attr & FAT_ATTR_DIR ? 0 : entry.size;
-        clock_fat_utc(entry.times.write_date, entry.times.write_time, &listed_mtime);
+        if (cursor >= PX_VIEW_CURSOR) {
+            if (!views) { kfree(logical); return 0; }
+            for (;;) {
+                const char *target = 0;
+                const char *leaf = cursor == UINT32_MAX ? 0 : nl_namespace_child_view(views, logical, cursor - PX_VIEW_CURSOR, &target);
+                if (!leaf) { kfree(logical); return 0; }
+                cursor++;
+                err = view_node(dir->space, target, &n);
+                if (err == -ENOENT || err == -ENOTDIR) continue; /* a view without its target is not listed */
+                if (err) { kfree(logical); return px_error(err); }
+                name = leaf; /* the view's logical name; the table outlives the listing */
+                break;
+            }
+            kfree(logical);
+        } else {
+            kfree(logical);
+            n = node_entry(dir->space, dir, &entry); if (!n) return -ENOMEM;
+            name = n->entry.name;
+            listed_type = entry.attr & FAT_ATTR_DIR ? DT_DIR : DT_REG;
+            listed_attr = entry.attr & (CIUKI_ATTR_SETTABLE | CIUKI_ATTR_DIRECTORY);
+            listed_size = entry.attr & FAT_ATTR_DIR ? 0 : entry.size;
+            clock_fat_utc(entry.times.write_date, entry.times.write_time, &listed_mtime);
+        }
     }
     if (d->position == INT64_MAX) return -EIO;
     memset(out, 0, sizeof(*out));

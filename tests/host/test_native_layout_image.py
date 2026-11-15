@@ -137,6 +137,57 @@ class NativeImageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 image.plan({'/CiukiOS/Users/x/y': a}, set())
 
+    def test_setup_helper_matches_image_planner(self):
+        cd = load('build_cd')
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            sources, _ = self.plan(work)
+            # Exercise the CD helper's real ELF detection, including a native
+            # command, a directory bundle and the CD-only Setup executable.
+            for logical, source in sources.items():
+                if logical in NATIVE or any(logical.startswith(p + '/') for p in BUNDLED):
+                    source.write_bytes(b'\x7fELF' + logical.encode())
+            sources.pop('/Programs/setup/setup')
+            sources['/Programs/setup'] = work / 'setup'
+            sources['/Programs/setup'].write_bytes(b'\x7fELFsetup')
+            logical_dirs = DIRECTORIES | {'/WINDOWS/Profiles', '/System/Rollback'}
+            physical, directories, marker, report = image.plan(
+                sources, logical_dirs, bundled=BUNDLED,
+                is_native=lambda p: p.read_bytes().startswith(b'\x7fELF'))
+            # The helper consumes logical file names even when mtools supplies
+            # an already-native directory inventory from the source image.
+            for inventory in (logical_dirs, directories):
+                with self.subTest(native_inventory=inventory is directories):
+                    files = dict(sources)
+                    planned, placed = cd.native_boot_payloads(files, inventory, work, 1234567890)
+                    self.assertEqual({d.casefold() for d in planned}, {d.casefold() for d in directories})
+                    self.assertEqual(placed, dict(report['placed'], **{image.MARKER: image.MARKER}))
+                    self.assertEqual(files[image.MARKER].read_bytes(), marker)
+                    self.assertEqual({placed[p]: s for p, s in files.items() if p != image.MARKER}, physical)
+                    assignment = dict.fromkeys(files, 'system')
+                    records, folders = cd.boot_manifest_records(
+                        files, planned, {'/System': {'H', 'S'}}, assignment, placed)
+                    self.assertEqual({r['path']: r['physical_path'] for r in records}, placed)
+                    self.assertEqual(next(r['attributes'] for r in folders if r['path'] == '/System') & 6, 6)
+                    # Logical names remain usable through the exact marker
+                    # the fresh Setup transaction publishes on the destination.
+                    self.assertIn(b'view\t/Programs/setup\t/CiukiOS/System/Applications/setup\n', marker)
+                    self.assertNotIn('/WINDOWS', planned)
+                    self.assertNotIn('/Documents', planned)
+
+    def test_setup_helper_does_not_migrate_installed_profiles(self):
+        cd = load('build_cd')
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            source = work / 'personal'
+            source.write_bytes(b'existing user data')
+            files = {'/Windows/Profiles/u000003e8/Documents/save.dat': source}
+            with self.assertRaisesRegex(ValueError, 'personal payload requires committed allocation'):
+                cd.native_boot_payloads(files, set(), work, 1234567890)
+            self.assertFalse((work / 'NATIVE.LAY').exists())
+            self.assertEqual(source.read_bytes(), b'existing user data')
+            self.assertEqual(len(files), 1)
+
     def test_configuration_selects_the_image_layout(self):
         value = json.loads((ROOT / 'config/native-layout-image.json').read_text())
         self.assertEqual(set(value), {'schema', 'image_layout'})

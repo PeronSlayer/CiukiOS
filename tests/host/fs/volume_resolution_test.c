@@ -95,16 +95,17 @@ static ssize_t stream_io(void *cookie,char *buf,size_t n,bool write)
     int e=file_io_locked(d,buf,n,write,false,0,&done);
     vfs_unlock(test_space->vfs);return e ? host_result(e) : (ssize_t)done;
 }
-static ssize_t stream_read(void *s,char *buf,size_t n) { return stream_io(s,buf,n,false); }
-static ssize_t stream_write(void *s,const char *buf,size_t n) { return stream_io(s,(char *)buf,n,true); }
-static int stream_seek(void *cookie,off64_t *off,int whence)
+/* Distinct from the kernel stream callbacks included through fdtable.c. */
+static ssize_t cookie_read(void *s,char *buf,size_t n) { return stream_io(s,buf,n,false); }
+static ssize_t cookie_write(void *s,const char *buf,size_t n) { return stream_io(s,(char *)buf,n,true); }
+static int cookie_seek(void *cookie,off64_t *off,int whence)
 {
     struct stream *s=cookie;int64_t result=0;
     vfs_lock(test_space->vfs,0);
     int e=file_seek_locked(file_fd(&supervisor,s->fd),*off,(uint32_t)whence,&result);
     vfs_unlock(test_space->vfs);*off=result;return host_result(e);
 }
-static int stream_close(void *cookie)
+static int cookie_close(void *cookie)
 {
     struct stream *s=cookie;int e=file_close(&supervisor,s->fd);s->file=NULL;return host_result(e);
 }
@@ -117,7 +118,7 @@ FILE *__wrap_fopen(const char *p,const char *mode)
     if (fd<0) return NULL;
     for (unsigned i=0;i<ARRAY_SIZE(streams);i++) if (!streams[i].file) {
         struct stream *s=&streams[i];s->fd=fd;
-        s->file=fopencookie(s,mode,(cookie_io_functions_t){stream_read,stream_write,stream_seek,stream_close});
+        s->file=fopencookie(s,mode,(cookie_io_functions_t){cookie_read,cookie_write,cookie_seek,cookie_close});
         CHECK(s->file);return s->file;
     }
     CHECK(false);return NULL;
