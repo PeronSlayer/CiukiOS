@@ -166,7 +166,7 @@ class FolderPolicyTests(unittest.TestCase):
         prefixes = {tuple(r['path'].lower().strip('/').split('/')[:i])
                     for r in rules for i in range(1, len(r['path'].strip('/').split('/')) + 1)}
         needed = len(prefixes) + 1
-        self.assertEqual((capacity, needed), (48, 49))
+        self.assertEqual((capacity, needed), (64, 49))
         out = ROOT / 'build/host/native-layout'
         out.mkdir(parents=True, exist_ok=True)
         # Copy just the private header and production trie source to let the
@@ -201,7 +201,7 @@ int main(void) {
 }
 ''')
             runtime_errors = []
-            for limit in (capacity, needed):
+            for limit in (48, needed, capacity):
                 (work / 'security_policy.h').write_text(header.replace(f'#define POLICY_RULES {capacity}u', f'#define POLICY_RULES {limit}u'))
                 exe = work / 'measure'
                 command = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
@@ -215,7 +215,8 @@ int main(void) {
                 result = run.stdout
                 print(result, end='', flush=True)
                 self.assertIn(f'capacity={limit}', result)
-                self.assertIn('result=-28' if limit == capacity else f'count={needed} result=0', result)
+                self.assertIn('old=37 ', result)
+                self.assertIn('result=-28' if limit < needed else f'count={needed} result=0', result)
                 if run.returncode:
                     runtime_errors.append(f'capacity={limit} exit={run.returncode}\n' + run.stderr)
             # Still fail on any sanitizer/runtime error. Collect both sizes
@@ -228,8 +229,8 @@ int main(void) {
         out.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=out) as temporary:
             work = Path(temporary)
-            for limit in (48, 49):
-                (work / 'security_policy.h').write_text(header.replace('#define POLICY_RULES 48u', f'#define POLICY_RULES {limit}u'))
+            for limit in (48, 49, 64):
+                (work / 'security_policy.h').write_text(re.sub(r'#define POLICY_RULES \d+u', f'#define POLICY_RULES {limit}u', header))
                 # No 32-bit libc, boot or image is involved.
                 (work / 'sizes.c').write_text('#include "security_policy.h"\n'
                     'char measured_rule[sizeof(struct policy_rule)];\n'

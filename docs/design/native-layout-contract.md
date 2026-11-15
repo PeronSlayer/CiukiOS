@@ -251,6 +251,13 @@ policy admission. Target i686 measurements: sizeof(policy_rule)=68,
 sizeof(policy_volume)=3304 at 48 and 3372 at 49. Cost is **68 bytes per
 policy_volume**, plus **2 bytes** in policy_rule_add's automatic u16 node
 array. No per-account rule array. Host x86-64 padding is measured separately.
+L1 lead amendment: the runtime capacity is **64 nodes**. The 49-node minimum
+remains an admission test; 48 must refuse atomically. The target measurements
+are 68-byte rules, 4392-byte volumes and a 128-byte automatic node array at
+64, versus 3304/96 bytes at 48: **1088 resident bytes per volume and 32 stack
+bytes** additional. Host x86-64 volume size at 64 is 4400 bytes. Only the
+legacy table is installed by production initialization.
+
 This is not measured free hardware memory or authority to change memory
 limits. The host experiment also records the installed legacy table count.
 That table uses 37 nodes with the system-volume OWNER store present. Host
@@ -287,6 +294,61 @@ PROFILE. CiukiOS/Users/System anchors remain SYSTEM-maintained; the System
 PROGRAM subtree retains current administrator installation semantics.
 
 ## Disk format and placement
+
+### L1 implementation research and boundary
+
+The L1 reader checks the sources above against the existing ACCOUNT v2 and
+OWNER checkpoint v1/v2 codecs. ACCOUNT has no path field: the immutable CAFR
+table and CBND digests bind its identity to the OWNER path rather than changing
+ACCOUNT bytes. Native generation readers remain private and uninstalled;
+the existing legacy validators and writers keep their original defaults.
+The credential-bound folder lookup is a location query, not a path-policy
+authorization or a registry/environment setter. L3 supplies view traversal.
+
+[Microsoft path naming](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
+requires folded long-name and actual short-name reservations and device-name
+rejection. Allocation therefore queries the actual directory/reservation
+provider for both namespaces, never predicts an SFN. Ordinary renames retain
+the allocation; deleted allocations remain reserved. Imported device/collision
+names use only the approved eight-hex uid suffix.
+[CSIDL](https://learn.microsoft.com/en-us/windows/win32/shell/csidl) and
+[SHGetFolderPath](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetfolderpatha)
+support stable personal/common identities; native folder IDs stay separate
+from API numbers and missing identity fails closed.
+[desktop.ini guidance](https://learn.microsoft.com/en-us/windows/win32/shell/how-to-customize-folders-with-desktop-ini)
+supports presentation metadata without changing physical paths. The supplied
+Resource Kit `wrkc07_3.htm:12–52` and `wrkc10_7.htm:57–96` were checked in
+place for profile contents, case preservation, unique aliases and path limits.
+No Resource Kit text is copied. The remaining compatibility sources above
+continue to constrain later lanes; L1 changes no Windows API result.
+
+L1's private handoff is `acct_layout_generation`: its caller supplies sealed,
+immutable CBND and six referenced blobs, an expected volume/transaction/
+generation, and a bounded allocator. It verifies the ACCOUNT codec, either
+CIUKIOWN v1 or CIUKIOCP v1/v2, CAFR ownership/digests and table envelopes before
+returning a borrowed `nl_generation`. The caller retains the blobs and excludes
+generation changes for the entire lookup. This metadata result is not mount
+admission: L2 verifies durable selection, L3 verifies views/object exceptions,
+and L6 owns activation. No live service calls this preparation API in L1.
+`acct_layout_allocate` requires the actual collision-checked SFN from its
+directory/reservation provider; it emits CAFR bytes without choosing a durable
+publication protocol. L2/L4 supply that protocol. Renames keep the original
+CAFR login/folder allocation even when ACCOUNT's current login changes.
+
+The root-depth and buffer audit keeps the following gates explicit:
+
+| Current caller | L1 result / later activation prerequisite |
+| --- | --- |
+| ACCOUNT `codec`, `service`, `store`, `migration`, `enrollment`, `recovery`, `owner_kernel` | Existing `u` + eight-hex root allocation and 18-byte legacy prefix checks stay layout-zero-only. The new reader never feeds native paths into those writers. PROFILE's 64-byte root and 96-byte Documents result fit the 55-byte maximum allocated root plus suffix/NUL. Staging/tree joins already return errors at their 520-byte limit. |
+| OWNER `wire`, `store`, `checkpoint` | Legacy entry points retain their validators. Explicit detached layout-aware request codecs accept native paths; snapshot validation joins them to CAFR without loading/publishing the live store. OWNER root transactions are single-component unmanaged roots, not profile-prefix parsers. |
+| `proc/security.c:profile_template` | The 112-byte descriptor and zero-tailed 64-byte path stay unchanged. Its numeric/hex legacy syntax gate remains closed to native sessions pending the L3/L5 credential-bound integration. |
+| `proc/spawn.c`, `vm/dos_identity.c`, `drivers/joystick_storage.c` | Remote synthetic numeric root, DOS profile prefix and joystick prefix are retained blockers for L3/L5; they are not made authoritative by accepting new record syntax. |
+| `apps/desktop/profile.h`, SDK/service consumers | The 18-byte prefix tests, 96/128-byte root/settings buffers, private Temp/Logs suffixes and environment bounds remain on the classified L5 checklist. New location queries use bounded 160-byte outputs; the maximum approved root is 55 bytes and no suffix is truncated. |
+
+The classified inventory covers all new definition/reader lines as retained
+private metadata and records the unchanged legacy consumers separately. The
+location query rejects missing, reserved, retired or foreign-user allocations;
+it does not infer an OWNER key from a login, path, translated label or env var.
 
 All integers are unsigned little-endian. UTF-8 strings are NUL terminated
 with zero tails; byte limits include NUL. Login grammar remains ASCII

@@ -20359,9 +20359,9 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["b9f48b4f0075c933439b4d1ce70d09e616b4c5e4b8b39858a1521330cc4f4db6", [78]]
        ]},
-      {"action": "move", "folders": ["SYSTEM", "USERS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["f6ffeb782d9e6c7c8cdfaa97fcae04b15e308038f1cb6e1311e5c1ef3185eb1a", [24]]
+      {"action": "retain", "folders": ["PROFILE"],
+       "reason": "Additive detached native validation; production wrappers retain layout zero.", "hits": [
+         ["7eb411b26c78e312f19a2e11b6fccd1d9559601f3be8d534b3df831d1fc1edd7", [26]]
        ]}
     ],
     "src/kernel/fs/scandisk.c": [
@@ -20481,10 +20481,6 @@
        ]}
     ],
     "src/kernel/fs/security_policy.h": [
-      {"action": "move", "folders": ["ROLLBACK", "SYSTEM", "UPDATE", "USERS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["9d7a42b2a08d704693c9173f3f728f00952f6a015edb4e59bf5fc5d17148df8f", [13]]
-       ]},
       {"action": "move", "folders": ["SYSTEM", "USERS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["429231c6a4e6a0bb32da5e89d3b1497beaa15090f4a4eeccf156b80cf080b814", [43]],
@@ -20492,6 +20488,10 @@
          ["5aea9235f8d69e7b365fd74fdc8cb1077242ba36cc0fc4123ccfbda11e9dcba3", [15]],
          ["992390e7b0931e2cd0ab63fca2dce6965fc2eaee037fabbfe69bf70810766b44", [47]],
          ["be560946e0af43ccb13d99d361da7791202093644181be0ba3424f387a20060e", [16]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Lead-approved 64-node private capacity; installed legacy table stays 37 nodes.", "hits": [
+         ["c52693263930e6761246839cff917d52bdb4f720b7712469de1c6357a9c1482d", [13]]
        ]}
     ],
     "src/kernel/fs/shell_links.c": [
@@ -23887,6 +23887,569 @@
          ["7839155e5381a9bd2136ee22611debf97734166a348d508abb215784e59508bd", [269]],
          ["7f1cda3ca2c37eb57c607fdd795db350c8ea3c1acc599d774a932ceca1f964fe", [273]],
          ["94fae4bc638e6babe01cbd2556d5b9e554969483d01fa9d1d679f70e718e0f03", [272]]
+       ]}
+    ],
+    "apps/accounts/native_layout.c": [
+      {"action": "retain", "folders": ["PROFILE"],
+       "reason": "Detached allocation and ACCOUNT/OWNER validation; no active path writer.", "hits": [
+         ["11bc99e9d90c85cf54ad901819b5470a1d1b0456ed70b72e70c317d29d33adc4", [39]],
+         ["401a45a0f64ff33a6a01f251edb92b432d92bb89db9f4ee9ae6a71678fe5b9e2", [53]],
+         ["f20351e5d701d367ca4141ee2b522643d4654246acffef17f7f105fdc5d27d90", [94]]
+       ]}
+    ],
+    "src/kernel/fs/native_folders.c": [
+      {"action": "retain", "folders": ["PROFILE"],
+       "reason": "Inactive folder-ID resolver; explicit old personal suffixes retain layout-zero semantics.", "hits": [
+         ["fb928a60903d0084c2d76da6eda86790709e63fc97ac649fc03e4d11486702a0", [33]],
+         ["9bb5be6e90d187b46c2023f2399f57b71141c3fb92dfd3a10f5132386c66a53b", [37]],
+         ["398fa500948fab02b6eb146833e472240f5ff4973f57fccb7dbd3979d036e321", [38]],
+         ["4ad6e7e1d96eeaadb95e0eefa332e04e030a636470328ff6d95b12d18eb57ced", [39]],
+         ["f196033d0ffc13c7f24f44a1bfd9e7ffde56710d026bd86f9e43036468424fdc", [40]],
+         ["117d622fa06edfa2748603f2a5ee8aab5bdca3ab2b994dd68a510b3497533d20", [41]],
+         ["30d3ff32989fb8840c661ba42af3b272672f7b6a4c65f261dbb1e357dc471b73", [42]],
+         ["92fba3a85507519219fae9b6528ad0da61da6559b67d48c54f1aa77e8f118a00", [43]],
+         ["39fd0195c9db6b7e447f5c6fa8445f6bbe9c4c151ea97a883c5416e240daed4b", [44]],
+         ["2ee8c0116642d243e618a3e58bc4119d984c9e147ae0b5158f5c52793b88f352", [45]],
+         ["7befeedcbc05d8ed2c16fcbda56ff90254d435fe002441e6911db75a379ba2b8", [46]],
+         ["7c88cbbc1002ccafeafc35ac333ed05250af004da85057da98982bfbec091b9b", [54]],
+         ["ffc543b5f78bb6e7e31b1d04e348c2bc3b387c631b934ac05cb0894c64c8eb16", [55]]
+       ]},
+      {"action": "retain", "folders": ["NATIVE"],
+       "reason": "Explicit detached-reader validation gate; never synthesize native physical locations in layout zero.", "hits": [
+         ["23cb223d7aea966aeb20f387edb87a2d4f6675c8ae0ad5c1de39cdef12d8eb8a", [54]]
+       ]}
+    ],
+    "src/kernel/fs/native_folders.h": [
+      {"action": "retain", "folders": ["PROFILE"],
+       "reason": "Private folder model only; no installed generation publication.", "hits": [
+         ["d10f48d3d0304f3b4c4df3787febddd6989fce54c01c47f75e6233a97bec0121", [36]]
+       ]}
+    ],
+    "src/kernel/fs/native_folders.inc": [
+      {"action": "retain", "folders": ["VOLUME"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["0c84750af76e5a8d8abf768981545f69ad5604cee7de0af79be72d34bde7a57a", [2]]
+       ]},
+      {"action": "retain", "folders": ["NATIVE"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["2ce29d1e8cb0f652e76e27821e2abe4b1a3373677398b15c0784a57e0a04d23c", [3]]
+       ]},
+      {"action": "retain", "folders": ["USERS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["58fb18046e1a723e9caa552767c489c793e4672d671cbc282fbc051dcf20c595", [4]]
+       ]},
+      {"action": "retain", "folders": ["PROFILE"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["20b77f2a3d8d7c194ef4e767fc57208640a5ebfec9c6d1c51dd383a6e0fd2591", [5]]
+       ]},
+      {"action": "retain", "folders": ["DESKTOP"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["9b0b33113fa1e398e7e792ac5824db088ad61897cf416a18dc9d67b9f3e0aebf", [6]]
+       ]},
+      {"action": "retain", "folders": ["DOCUMENTS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["27dea425f846c7d274938950076bf4db58e683b1b62093d8c1b18a31cb053fd9", [7]]
+       ]},
+      {"action": "retain", "folders": ["SAVES"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["50d776357e196c792565829e9129db2c86c3a2f069bf921b52e7f8b119b39b90", [8]]
+       ]},
+      {"action": "retain", "folders": ["PICTURES"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["6c3f11ff4d982b9e5ebe8ed846764189f81e280a7ec848b22e53581f8b63acef", [9]]
+       ]},
+      {"action": "retain", "folders": ["MUSIC"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["0e8c55cb45e7b3b848ca2d8f4cf180428861135dbf2f8e3b288092f2a1b4301a", [10]]
+       ]},
+      {"action": "retain", "folders": ["VIDEOS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["83eb5fb05d304b9fceaee5bb476737f35d43b2efc31d78601e766ea1d8275f27", [11]]
+       ]},
+      {"action": "retain", "folders": ["DOWNLOADS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["57b5e4bb546c66ce4807c3ce29630f81f9b5fb554c9ce389a768cd6a78bf2c3c", [12]]
+       ]},
+      {"action": "retain", "folders": ["START_MENU"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["d481a81338e501dbc2e3357024a3d3f2a9224ba4fd26d1a78d04da0ce2fb303c", [13]]
+       ]},
+      {"action": "retain", "folders": ["USER_PROGRAMS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["a342559522fcf6c12c189dc8bbb6627daede49877231c65fd3740fae24992244", [14]]
+       ]},
+      {"action": "retain", "folders": ["STARTUP"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["b5081103ccccf6dacce03fed2e6cd09626a88c18fa40783c286a8640834329d0", [15]]
+       ]},
+      {"action": "retain", "folders": ["APPDATA"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["987e119db0dfffb97fab2c016347ae33c921abf3d63f438b8c8d364319c54595", [16]]
+       ]},
+      {"action": "retain", "folders": ["ROAMING"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["28739b2555c62702b7572faf9e40f4c07ab65b7113e9f9cf786e3d6a7a720d63", [17]]
+       ]},
+      {"action": "retain", "folders": ["LOCAL"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["a1188ad154ff99e3922342a62e84f44f3db1fa3538fbed404e6f9fa8cfb5c462", [18]]
+       ]},
+      {"action": "retain", "folders": ["TEMP"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["8bed7d15126c55b0898d74f4ab8082a04e7e3f357da3897b7bad769ae1c4af05", [19]]
+       ]},
+      {"action": "retain", "folders": ["USER_LOGS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["0c8a5ccd604105a10a9111683ad039297791afea37c9884d81658ab03620600f", [20]]
+       ]},
+      {"action": "retain", "folders": ["CACHE"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["43789f795202f0bb68c56fd10fdb1c0c94f030f41f2c112322689a0761c9e6ae", [21]]
+       ]},
+      {"action": "retain", "folders": ["COOKIES"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["d381ecc5a3905de16e30a0e09bfa0034b9cba1dde1bd995f5bc315a3ea33ec96", [22]]
+       ]},
+      {"action": "retain", "folders": ["HISTORY"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["dd175a0d2933cd9a92a73b1995e7f808ccd90c37630dc483592991103afa0e13", [23]]
+       ]},
+      {"action": "retain", "folders": ["FAVORITES"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["5c023ac1a5916bad667ae26df7f35b96a18ce1525a87865053549c03ee133340", [24]]
+       ]},
+      {"action": "retain", "folders": ["RECENT"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["763eef88f416911e6ad303fdbc8c1cb712b70af85958cbbcafe792b1b8c33cd7", [25]]
+       ]},
+      {"action": "retain", "folders": ["SENDTO"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["411d5cd573b3e9c48acbe0a5141c1fed8c799c28bf09639c6433fb1bd381f88a", [26]]
+       ]},
+      {"action": "retain", "folders": ["TEMPLATES"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["4180bfc9aed4c620352c42de6ccdd94d352394df187287be17708b81aef0eff4", [27]]
+       ]},
+      {"action": "retain", "folders": ["NETHOOD"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["6ba377d347a18d8b7df844a2abe49ec5eb176edad6d869f9d114f9b71d440a4b", [28]]
+       ]},
+      {"action": "retain", "folders": ["PRINTHOOD"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["b6eb2bf02c99338e8db0f4c7c03508b548c7e1ef00dad2eee329bbf05882bd21", [29]]
+       ]},
+      {"action": "retain", "folders": ["USER_SETTINGS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["55ab666d2088e922e0fbdd4edfc5505f2f9fcc04fc73680ddcb113654c85e885", [30]]
+       ]},
+      {"action": "retain", "folders": ["USER_REGISTRY"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["d5266fed523ddfbca850b125ccba5b327cbe92b9029f65900fa3969e10b8c894", [31]]
+       ]},
+      {"action": "retain", "folders": ["RESTART"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["2ef6f724308582cbe4faeb3bdff5c9a9a82c81b77ceb0d03adbd0cf3a7f537d2", [32]]
+       ]},
+      {"action": "retain", "folders": ["USER_DOS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["d5e0b9eef0cfa103fae5978638a1b9c22faa621c894fdac6fc31d3c6c9a0a516", [33]]
+       ]},
+      {"action": "retain", "folders": ["SHARED"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["eedd9cfb98e0b590a5c8a84ada16de85acce5c909c3d5302f5ffd3b3aaf05161", [34]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_DESKTOP"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["a74b8cc60769868b19d2be66937ffb8b9ae4d5fc373594b3ff4861fba1e505a9", [35]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_START_MENU"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["8a41e27465d3b25bb4e69126d4e9aca90069834757a26842c529d5d6567bd773", [36]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_PROGRAMS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["8dbcc710951eeded9aba6de33e5a9ef033e703220740dbf2cf5788853774a776", [37]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_STARTUP"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["43fe8b50611d5de2897e57a4279e638af873c39a753c3d7549c7a16cd8a4d0a5", [38]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_DOCUMENTS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["7e87cf8d89b9bf552e2c373d5637bd45871a705ef0f874b8a8fca780d13291d0", [39]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_PICTURES"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["e0b4dff93f837f79f90103287c771977b4cfbce54459266190cb435a9ea2cda9", [40]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_MUSIC"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["a2fbe72582d45163cec091fdfc68f06d3664eeeaa56184b6fbcf7914e614a856", [41]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_VIDEOS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["5eca395b533e548b905aa3da7223a7d8b1087d358ce2adf64696abe30adfb147", [42]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_FAVORITES"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["5be13f98f6e80bbf5adb52e60b7a1bd2e06f83a872f6226120a2ce1bc08bf5b3", [43]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_TEMPLATES"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["988ae354563577ee5a848ded804a62af7db703eb61f651d61ac1231cf7a8ed1e", [44]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_APPDATA"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["f82d9559a66cb97fc8fe2bda1539b62ea426250c3d220fd3f139c7a55d28f3f7", [45]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["0ae5083ff50696766ef0bb9cd93b4a10473deb2d562b8ff7fdef1ad4db2653e2", [46]]
+       ]},
+      {"action": "retain", "folders": ["COMMANDS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["c3f346524f1ba07df42f953d5f224bef3d88b8ec28655f54f55184d4f4fa8f89", [47]]
+       ]},
+      {"action": "retain", "folders": ["APPLICATIONS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["1566386c6cc14a12b3f1f5021cbaa3efe303480816ecd09cb921f9e4dfd3dafd", [48]]
+       ]},
+      {"action": "retain", "folders": ["SERVICES"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["e5a28846cf5cc93681843e0d3cba8d4bf30ab787c0dc0c96e34b1f332d3adb34", [49]]
+       ]},
+      {"action": "retain", "folders": ["DRIVERS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["0ad5c9325d227561ee4cb27150f0d68fcf264434abb36ae2762ef53e4c962c89", [50]]
+       ]},
+      {"action": "retain", "folders": ["SETTINGS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["f15d58a9898c9893c3032d23926e127c2179c10963361989c5ae7f8661810415", [51]]
+       ]},
+      {"action": "retain", "folders": ["SECURITY"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["b1a5efd21e1d784883afc00d718824cf136b9cd373b52bdfc22293d77aaf4df8", [52]]
+       ]},
+      {"action": "retain", "folders": ["REGISTRY"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["0297214dd809c2f0b67c8f1fc81a8a236466ae9cc6a4f9140f9eeef3d477be14", [53]]
+       ]},
+      {"action": "retain", "folders": ["ASSETS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["6b243d0de620fe3a8eb427944dc84371b201745efeab63e7b3be4e08196fe928", [54]]
+       ]},
+      {"action": "retain", "folders": ["ICONS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["6323527c9704650acea68db85e299030eeaa27adf5167607beb7e3b803cfafa6", [55]]
+       ]},
+      {"action": "retain", "folders": ["FONTS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["08ded3ed1cbc197e658d9a11c9abc012da6475080a67347eeb0c7fc6a1d987c3", [56]]
+       ]},
+      {"action": "retain", "folders": ["LOCALE"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["a32d14b06104a6f48217f346b637f5f3835882c75e0b9d3eabe1f3e5024bda2b", [57]]
+       ]},
+      {"action": "retain", "folders": ["LICENSES"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["6429c94376d32cb896e141ce8318a92b53c7c30b48a6292ee160dd3f764df183", [58]]
+       ]},
+      {"action": "retain", "folders": ["SOUNDS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["d1888e6bd954cc3196472a13fa9bd6dcc8e4aa7702cbc66e6be5451609103bb7", [59]]
+       ]},
+      {"action": "retain", "folders": ["CURSORS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["34d17f6e35343ba3d26a00e49beb5d109d919a9b40a74e6936bf37b225542e12", [60]]
+       ]},
+      {"action": "retain", "folders": ["WALLPAPERS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["69fe0256f075ff3dda999b7b7d54b82a73be2dfcf719a71fad2268dea5aaabc7", [61]]
+       ]},
+      {"action": "retain", "folders": ["HARDWARE"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["9d467ada752693fbaf39312b674938c5709c22d4a5a546c7c0709653daa89b75", [62]]
+       ]},
+      {"action": "retain", "folders": ["FIRMWARE"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["dad8be9033b0c4a4326a94067068b7cb097e76eb154f2c4572910fe9f023c13b", [63]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM_CACHE"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["757eb3a2aa451600601c738b2e48bf105fa45e07cee6c054e48b9540aa6e4b48", [64]]
+       ]},
+      {"action": "retain", "folders": ["LOGS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["89eb8560e4c34a9d8c31330b87c8301f0d4dc8926d6de67e6fefe21841855a78", [65]]
+       ]},
+      {"action": "retain", "folders": ["UPDATE"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["cacae5957630da60801ae95be7e7eb6dc611ca15afda289dd4494b66b685aede", [66]]
+       ]},
+      {"action": "retain", "folders": ["ROLLBACK"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["e6e36932f391fcaabef68b86105f41fb85a3c95bdbf7af30b2a69a75141b9906", [67]]
+       ]},
+      {"action": "retain", "folders": ["SYSBCKUP"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["a7d1f94c7bdf7825be94cd828d91ed9adecaebf18b13beec65657f3ba1da38cf", [68]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM_TEMP"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["5e53c8b868796dfe96e4deff277f61292ee531a6016476317eedf0f8d0244a7d", [69]]
+       ]},
+      {"action": "retain", "folders": ["SPOOL"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["b3d4a7062d74d26254a992fc5f5be212eeb4acdd584b00c41ae47e280ed484b3", [70]]
+       ]},
+      {"action": "retain", "folders": ["DOS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["d46cf5ce76c2af45f1ad0ecdb2637af0c6ea563ea385ebcfd812867b2bcf7f1f", [71]]
+       ]},
+      {"action": "retain", "folders": ["WIN16"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["b697204c2d27513a956ccf6ffd34ea824445cbd3e7b0a03979b9de56b6862477", [72]]
+       ]},
+      {"action": "retain", "folders": ["WIN32"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["2f7f0bf33d5aa6762026cb622cfe1b18e26f81910987d8d355b96915a9bd3d34", [73]]
+       ]},
+      {"action": "retain", "folders": ["WEB"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["168ad3c600b8a4ccefed663ad42991a01b9a11b72cafd04ae2231515290103b8", [74]]
+       ]},
+      {"action": "retain", "folders": ["NETSURF"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["79f70567c5bc2296486556d27a444ad99db7868895cddf42676619ff2815a91f", [75]]
+       ]},
+      {"action": "retain", "folders": ["RESCUE"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["f48523892d1444c0b464957b629f53571365d81cfc2fb44311c88b43c370a6ad", [76]]
+       ]},
+      {"action": "retain", "folders": ["DEFAULT_PROFILE"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["62b575e52baba63272a83ade7abdcb741d573e229ac1a2673816b32cb5cd7a89", [77]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["0fdc9e58cb570e3ce223454ced6b1c8a59bd09a33b595e63adf1356cbb86c31b", [78]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_SYSTEM"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["01efa4f2c8c9742dd8302a9abc828f6413fbcb3065779a2187fe3ff11bc014ce", [79]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_FONTS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["91e1b92bf6052ab690c1c18510ad5667732386b26e26c5fe29a67b8c340a6672", [80]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_INF"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["4906f887ba4b112f3a62ae8d8957ba9831fd2a3a88b72f0444e9e33cc537384e", [81]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_HELP"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["69d36d60e6b99d4cb7bab2c3c213d26b4674a9740bb4927a7b222f02db9e7696", [82]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_MEDIA"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["60d7a152fdd351ffcbcfbf2fd4091d7f314b73ad074ec8c3b2e1c5615e6f309f", [83]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_CURSORS"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["e4dedc67f43eb1ad8f8eb3c7ddbb56d20dc5bd398f6474a916ea938ed3d2d074", [84]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_COMMAND"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["1542c28181a42f72fbbe7bd5649e9ce3708e4857a6473de4c07b82c39f8be83f", [85]]
+       ]},
+      {"action": "retain", "folders": ["PROGRAM_FILES"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["2da22345fa8a32a166d9dac082b0a2106904edfbd7cd409c2fe13b7bf714398a", [86]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_FILES"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["2631d2fa18330e755e0cfbdc003e968707b3154c56cdb8060fa5c09c5c61b0c5", [87]]
+       ]},
+      {"action": "retain", "folders": ["BOOT"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["bd421f28e7eb927e99c6bc8964aad7a2dc0d2129278ac0b7fce3fc3318756aa8", [88]]
+       ]},
+      {"action": "retain", "folders": ["PUBLIC"],
+       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
+         ["2a064a234a1aa70c35e4c40c434c6f57bacc3a85bcc929c4e9c736f5dda128f1", [90]]
+       ]}
+    ],
+    "src/kernel/fs/native_layout.h": [
+      {"action": "retain", "folders": ["PROFILE"],
+       "reason": "Private CAFR path field retains the 64-byte profile budget.", "hits": [
+         ["e5d8ecc22799a1f6a6eac18da3d705d88939846bcb0a17bda2c272631b464fd2", [46]]
+       ]}
+    ],
+    "src/kernel/fs/native_layout_names.h": [
+      {"action": "retain", "folders": ["USERS"],
+       "reason": "Native root syntax for detached codecs; committed CAFR/OWNER remains authority.", "hits": [
+         ["e2db9c1725c672d6cda08cb7a563d6ab73b6423d7205ad15ff91a9a72d4c7051", [20]]
+       ]}
+    ],
+    "src/kernel/fs/native_layout_wire.c": [
+      {"action": "retain", "folders": ["PROFILE"],
+       "reason": "Exact legacy root validation in the detached revision-1 reader.", "hits": [
+         ["d0a9396d7de5f688d085502a8f8e2087d3d211c3b6df73c8052bbfa57a7a357e", [88]]
+       ]}
+    ],
+    "src/kernel/fs/native_policy.c": [
+      {"action": "retain", "folders": ["NATIVE"],
+       "reason": "Offline native policy construction; ready remains false.", "hits": [
+         ["a36adffbd8276c8db89054cd277015b81bec4a43948543da0f39c26133218672", [12]]
+       ]}
+    ],
+    "src/kernel/fs/native_policy.inc": [
+      {"action": "retain", "folders": ["NATIVE"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["3727534f4b02bab7bb3c10e66f0bdcde8992beb47a36a7c30a5bc59ef5a2339b", [4]]
+       ]},
+      {"action": "retain", "folders": ["USERS"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["41d87f27518698bbfab16a1a3aeaf1fa1371b24a2caf6ad4001c4113d2dd8530", [5]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["d54e3710ba1a7ea3d9ce94d650eed389856b1092f61d5e83629c054c47176f13", [6]],
+         ["32cae4c4f596a43ef026072380b5b5d60117e0e23242831bac5375ad0f0958c0", [18]],
+         ["157e356997a52b1eb0b370ab3f7003f95ae6bebd27c2e6728009875482f2ac5c", [19]],
+         ["cd4c41f35c6599454b02a73713614ab962f5de6d205f3be057549af9215da089", [20]],
+         ["329cb251c2ebff5f371dabfc7c5b55f89581395c7b3cceee8f960685cdc64946", [21]],
+         ["d5ca6f3ce5309079964441cbf09a55012a35a68dd0b7d94ca5ba5dd9764b5407", [24]],
+         ["7ccae93d05ce90e76ba39c4f38e5ce847adcaea28a1666c5a472d7c9c18d3c70", [25]]
+       ]},
+      {"action": "retain", "folders": ["SECURITY"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["1528e08385d68456d8a2478afaa4d72055c0004488751388f5254e147ef6a3f9", [7]]
+       ]},
+      {"action": "retain", "folders": ["SERVICES"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["34ef82062dc9e05165fccc59e7b1585b2c8e2b52881ceea0042a14d38b27c737", [8]]
+       ]},
+      {"action": "retain", "folders": ["DRIVERS"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["ee9c3dbfb310b5c0fb8fc5da5b7b667497dae0a0c582647719c5970cd51b6801", [9]]
+       ]},
+      {"action": "retain", "folders": ["REGISTRY"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["ffe900181cabb425d4283a7e100985cba34e38d7f67d07aadf8bc76bd71aae9e", [10]]
+       ]},
+      {"action": "retain", "folders": ["SETTINGS"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["b15a64a0b88b8d985a2bcbdf93f7266861d19d50259465943b5731af6a5f43cd", [11]],
+         ["838811cb7de1805eb77cd79932dd7448d572cac94497383482ca90d1afe5feb0", [13]],
+         ["ab482d1a297ecb58e502fc50ee8091fea0722dda014d3cad8bc1c215596fe778", [14]],
+         ["dd05716d5700151e501a2471cb0092e9edb796978b2aaf99ca88f584de1c1393", [15]],
+         ["0b4640bdb61b8d83bedde0897893636da46f4b669b53bbee3963e2505288c7a9", [16]],
+         ["110c51309ddc11326723f950e6ee963eaa8a93db95293abc9779f8da53a2c16f", [17]]
+       ]},
+      {"action": "retain", "folders": ["LOGS"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["39b8e0b30c51012d980071f772dee5f18b281013fd6ab8ce6651472462a0ff67", [12]]
+       ]},
+      {"action": "retain", "folders": ["UPDATE"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["f86e6543199cb57c8ecce62de905bf0166238f86366ba40865348244255a098e", [22]]
+       ]},
+      {"action": "retain", "folders": ["ROLLBACK"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["2170d2193040ed1646dcfca50a51ce09ef1a1340d81b7afaa95972993e17c418", [23]]
+       ]},
+      {"action": "retain", "folders": ["SYSBCKUP"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["8b52908148bc7aa1d00f2204e3f223ee0de0976f0690d22da6b5d4f336ff758f", [26]]
+       ]},
+      {"action": "retain", "folders": ["DOS"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["56406a8b085485e15f35b7bcd4f0e20d441ce8f81e1db613f50fbfcff5c0d90b", [27]]
+       ]},
+      {"action": "retain", "folders": ["HARDWARE"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["99bea404e32aa781102f48969b5d35c21257e997e3e7f74f5f75626f5d0dd7f8", [28]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["b9041d56e77842818a3a5c76baaad8180181d23ca2ec6951ad130c9e35d9d135", [29]],
+         ["fcfdd4cf55e1911b2c0173cf7dbf21722f3c757eb044b970ed53101cbf564cee", [30]]
+       ]},
+      {"action": "retain", "folders": ["DEFAULT_PROFILE"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["02eaef756cdfbaba851dea4b1817713d9f41737f093e0a737b0bee705d758378", [31]]
+       ]},
+      {"action": "retain", "folders": ["APPLICATIONS"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["f74afbb58d1b9cc8270c8c9a7a1b2e5a52571c98d5684926f30de2efb5618c21", [32]],
+         ["286c0efd6ab5c86e87ade670c0637760a9620ff0d52b381524e9e8e31a0cebdf", [33]]
+       ]},
+      {"action": "retain", "folders": ["SHARED"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["6443e72a8233671667d4fc4da9217f64bb5fa6b25eb66b95ddcf5e9918823db4", [34]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_DESKTOP"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["efdc731a65c8f7c3ed5f81f8a2f569fcf1a0832914ff3fe1f21f8a7dfa859603", [35]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_START_MENU"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["b34e1e0f96e3d4e7eac74a9a3ff08bb827116aaafd5aa56b90055a86a7d05ea0", [36]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_DOCUMENTS"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["33b0f3965fc5b51677cedce420086081cc0628abe986624cd8b1fedceb81b3a1", [37]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_PICTURES"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["f1a5f9238e3f72a737f83b516f16f132daedbcc27cde2220a02f15232534af2a", [38]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_MUSIC"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["0fb61e145520ab0cd5d7c2e350281eb26f58d8ab8b0e6899d28cb7555e8c3fdd", [39]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_VIDEOS"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["c24f6292a73226cabbc2c605ddb7b5e8374a9523999fbef7a33f393d70dff606", [40]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_FAVORITES"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["a5a8c01702c60a165d523f00d87f2c4eb689ed5b416284cab8c797f3235db23a", [41]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_TEMPLATES"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["1d7a74e1191dc5ae0e737688dc99d9b496f2cd38448b0d2cec5fdb5350937973", [42]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_APPDATA"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["fe53323c4c44372fcb68db841c950d15246078f9ce319ef4e3aa3df1b61049cb", [43]]
+       ]},
+      {"action": "retain", "folders": ["PROGRAM_FILES"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["9ebb65b85dec65e11f6537564fff836b07d6079d2a8a95ede502e20dca1061a0", [44]]
+       ]},
+      {"action": "retain", "folders": ["BOOT"],
+       "reason": "Exact normative native prefix in the detached policy table; no legacy/native union or activation.", "hits": [
+         ["0d5c21a554a3f0c6fd95f5dbd73f56dab44ee83ffec2828ac20f82e617114216", [45]],
+         ["269adf3fd09abce92cda5479cf3ab34c92c5b662c8e8ae71b296e27c64b9b7b5", [46]],
+         ["53c9061113cfb73a4342f573bfb4701687f78cea0a35323a63b1e85f94220299", [47]]
+       ]}
+    ],
+    "src/kernel/fs/owner_layout.c": [
+      {"action": "retain", "folders": ["PROFILE"],
+       "reason": "Read-only OWNER snapshot validation bound by CBND; active store is untouched.", "hits": [
+         ["27cc2cc20e6972a42f013821173e34244b7b87221e7871e4a5ff6029f35a1b37", [70]],
+         ["43ebc5b5433e55232a2fb63c67e301c08adc16b01b2642fd241c99feffc55476", [75]],
+         ["09b1ff797d6098d869f68aea2be0018332e3b6ffda3251dea709ae703ed3dca1", [80]],
+         ["635272b0b4798c0d0031aae8b46e6465b39c3a33f26ba3d21db525823caabd20", [121]],
+         ["14222ac2043bbdd7515ebb175d3b02b8ca9a82ea08c10e3881b7fdddfdb10b53", [127]]
+       ]}
+    ],
+    "src/kernel/fs/owner_layout.h": [
+      {"action": "retain", "folders": ["PROFILE"],
+       "reason": "Private borrowed snapshot view; no public record or active-store setter.", "hits": [
+         ["8ee0785ca2c05b7ded435d330c5a28fd3b7af310c258e765d5cd5433e571746f", [8]]
        ]}
     ]
   }
