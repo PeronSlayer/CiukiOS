@@ -8,8 +8,73 @@ static void rebase_image(const char *path,const uint8_t *data)
     size_t done=0; OK(vfs_write(&table,fd,data,sizeof(base_disk),&done)); assert(done==sizeof(base_disk));
     OK(vfs_commit(&table,fd)); OK(vfs_close(&table,fd));
 }
+static unsigned rebase_archive_count(unsigned game,const char sha[65])
+{
+    char pattern[DOS_SAVE_PATH]; snprintf(pattern,sizeof(pattern),"%s\\G%u-*.BAK",DOS_SAVE_ROOT,game);
+    struct vfs_find find; struct fat_entry entry; unsigned count=0;
+    int e=vfs_find_first(&table,pattern,0,&find,&entry);
+    while (!e) {
+        char path[DOS_SAVE_PATH]; snprintf(path,sizeof(path),"%s\\%s",DOS_SAVE_ROOT,entry.name);
+        int fd=vfs_open(&table,path,VFS_READ,VFS_DENY_WRITE,0); assert(fd>=0);
+        uint8_t header[512]; size_t got=0; OK(vfs_read(&table,fd,header,sizeof(header),&got)); OK(vfs_close(&table,fd));
+        if (got==sizeof(header) && !memcmp(header+64,sha,65)) count++;
+        e=vfs_find_next(&table,&find,&entry);
+    }
+    assert(e==-FS_ENOENT); return count;
+}
+static int rebase_unavailable(void *arg,const char sha[65])
+{ (void)arg; (void)sha; return -FS_ENOENT; }
+static void rebase_current_cases(const struct dos_save_identity *new_base)
+{
+    struct dos_save_identity old=*new_base,current=*new_base; old.game=current.game=1;
+    memcpy(old.base,rebase_old_sha,65);
+    char old_path[DOS_SAVE_PATH],current_path[DOS_SAVE_PATH],selected[DOS_SAVE_PATH],empty[DOS_SAVE_PATH]; unsigned archived;
+    uint8_t sector[512]; memset(sector,0x6d,sizeof(sector));
+    namespace_open(&old,old_path,&archived); OK(dos_save_write(&save,77,sector)); namespace_close(true);
+    OK(dos_save_store_archive(&table,DOS_SAVE_ROOT,old_path,old.game));
+    assert(rebase_archive_count(1,old.base)==1);
+    namespace_open(&current,current_path,&archived); assert(!save.rows && save.committed==1024);
+    struct dos_save_identity id=current; unsigned calls=0;
+    assert(dos_save_store_select(&table,DOS_SAVE_ROOT,&id,rebase_verify,&calls,selected,empty)==-VFS_ESHARE);
+    assert(!calls); namespace_close(true);
+    struct fat_entry empty_entry; OK(vfs_stat(&table,current_path,&empty_entry));
+    /* No verified retained base: keep the empty current without mutation. */
+    OK(dos_save_store_select(&table,DOS_SAVE_ROOT,&id,rebase_unavailable,0,selected,empty));
+    assert(!strcmp(selected,current_path) && !empty[0] && !strcmp(id.base,current.base));
+    OK(dos_save_store_select(&table,DOS_SAVE_ROOT,&id,rebase_verify,&calls,selected,empty));
+    assert(calls==1 && !strcmp(id.base,old.base) && !strcmp(empty,current_path));
+    char archive[DOS_SAVE_PATH]; memcpy(archive,selected,strlen(selected)+1);
+    struct fat_entry entry; OK(vfs_stat(&table,current_path,&entry)); assert(entry.size==empty_entry.size);
+    /* A write after selection must refuse displacement, even if its bytes
+     * happen to match the base. No automatic divergence choice is allowed. */
+    namespace_open(&current,current_path,&archived); memset(sector,0,sizeof(sector));
+    OK(dos_save_write(&save,77,sector)); namespace_close(true);
+    assert(dos_save_store_restore(&table,DOS_SAVE_ROOT,&id,selected,empty)==-FS_EBUSY);
+    OK(vfs_stat(&table,archive,&entry)); OK(vfs_stat(&table,current_path,&entry));
+    id=current; calls=0;
+    OK(dos_save_store_select(&table,DOS_SAVE_ROOT,&id,rebase_verify,&calls,selected,empty));
+    assert(!calls && !empty[0] && !strcmp(selected,current_path) && !strcmp(id.base,current.base));
+    assert(rebase_archive_count(1,old.base)==1 && rebase_archive_count(1,current.base)==0);
+    OK(dos_save_store_archive(&table,DOS_SAVE_ROOT,current_path,1));
+    namespace_open(&current,current_path,&archived); namespace_close(true);
+    id=current; calls=0;
+    OK(dos_save_store_select(&table,DOS_SAVE_ROOT,&id,rebase_verify,&calls,selected,empty));
+    /* The newer written archive for the current base cannot displace the
+     * empty current; the older archive on the retained base is selected. */
+    assert(calls==1 && !strcmp(id.base,old.base) && !strcmp(selected,archive));
+    OK(dos_save_store_restore(&table,DOS_SAVE_ROOT,&id,selected,empty));
+    assert(vfs_stat(&table,current_path,&entry)==-FS_ENOENT);
+    assert(rebase_archive_count(1,current.base)==2); /* written and empty BAKs */
+    namespace_open(&old,old_path,&archived); assert(!archived && save.rows==1);
+    OK(dos_save_read(&save,77,sector)); for (unsigned i=0;i<512;i++) assert(sector[i]==0x6d);
+    namespace_close(true);
+    OK(dos_save_store_archive(&table,DOS_SAVE_ROOT,old_path,1));
+    assert(rebase_archive_count(1,old.base)==1 && rebase_archive_count(1,current.base)==2);
+    puts("PASS fx-dosrebase2: empty current restores retained archive; written current and concurrent write win; unavailable base and sharing preserve current; written/empty/retained journals kept");
+}
 static void rebase_tests(void)
 {
+    empty_probe_tests();
     format(system_disk,SYSTEM_SECTORS); format(base_disk,DISK_SECTORS);
     system_device=(struct blkdev){.read=memory_read,.write=memory_write,.flush=memory_flush,
         .capacity=SYSTEM_SECTORS,.sector_size=512,.write_cache_state=BLKDEV_CACHE_DISABLED,.ctx=system_disk};
@@ -50,6 +115,7 @@ static void rebase_tests(void)
     write_file(&guest->table,"C:\\KERNEL.SYS","new CiukiDOS kernel"); write_file(&guest->table,"C:\\KEEP.TXT","new base default");
     OK(dos_file_volume_close(guest)); rebase_image("C:\\SYSTEM\\DOS\\UNIFIED.IMG",base_disk);
     struct dos_save_identity current={.kernel=2}; sha256(base_disk,sizeof(base_disk),digest); sha256_hex(digest,current.base);
+    rebase_current_cases(&current);
     /* A newer candidate whose base verification fails must not hide an
      * older verified candidate, or cause either archive to be deleted. */
     struct dos_save_identity rejected=identity(0,'f'); unsigned rejected_archived;
@@ -60,8 +126,8 @@ static void rebase_tests(void)
      * transactional relocation path. No copy or sector replay is involved. */
     write_file(&table,DOS_SAVE_ROOT "\\OCCUPIED.TXT","occupied");
     struct dos_save_identity recover=current; char recovered[DOS_SAVE_PATH]; unsigned recover_calls=0;
-    OK(dos_save_store_select(&table,DOS_SAVE_ROOT,&recover,rebase_verify,&recover_calls,recovered));
-    OK(dos_save_store_restore(&table,DOS_SAVE_ROOT,&recover,recovered));
+    OK(dos_save_store_select(&table,DOS_SAVE_ROOT,&recover,rebase_verify,&recover_calls,recovered,0));
+    OK(dos_save_store_restore(&table,DOS_SAVE_ROOT,&recover,recovered,0));
     struct fat_entry restored; OK(vfs_stat(&table,paths[0],&restored));
     OK(dos_save_store_archive(&table,DOS_SAVE_ROOT,paths[0],0));
     /* A corrupt retained image must refuse migration without touching the
@@ -74,15 +140,21 @@ static void rebase_tests(void)
     OK(vfs_write(&table,damaged,&bad,1,&written)); OK(vfs_close(&table,damaged));
     for (unsigned i=0;i<3;i++) {
         current.game=games[i]; struct dos_save_identity selected=current; char path[DOS_SAVE_PATH]; unsigned calls=0;
-        OK(dos_save_store_select(&table,DOS_SAVE_ROOT,&selected,rebase_verify,&calls,path));
+        /* Browsing/export/migration share recovery when a failed launch
+         * initialized an otherwise empty current journal. */
+        unsigned initialized; char fresh[DOS_SAVE_PATH],empty[DOS_SAVE_PATH];
+        namespace_open(&current,fresh,&initialized); assert(!initialized && !save.rows); namespace_close(true);
+        OK(dos_save_store_select(&table,DOS_SAVE_ROOT,&selected,rebase_verify,&calls,path,empty));
         assert(calls==(i ? 1u : 2u) && !strcmp(selected.base,rebase_old_sha) && strstr(path,".BAK"));
+        assert(!strcmp(empty,fresh));
         struct fat_entry archive; OK(vfs_stat(&table,path,&archive));
         struct ciuki_dosvm_command c={0};
         manager_busy=true; assert(game_data(current.game,CIUKI_DOSVM_SAVE_MIGRATE,&c)==-FS_EBUSY); manager_busy=false;
         OK(game_data(current.game,CIUKI_DOSVM_SAVE_EXPORT,&c)); assert(c.changed==2);
         OK(game_data(current.game,CIUKI_DOSVM_SAVE_MIGRATE,&c)); assert(c.changed==2 && !reservations);
+        assert(rebase_archive_count(current.game,current.base)==1);
         struct fat_entry preserved; OK(vfs_stat(&table,path,&preserved)); assert(preserved.size==archive.size);
-        selected=current; calls=0; OK(dos_save_store_select(&table,DOS_SAVE_ROOT,&selected,rebase_verify,&calls,path));
+        selected=current; calls=0; OK(dos_save_store_select(&table,DOS_SAVE_ROOT,&selected,rebase_verify,&calls,path,0));
         assert(!calls && !strcmp(selected.base,current.base) && strstr(path,".COW"));
         c.changed=0; OK(game_data(current.game,CIUKI_DOSVM_SAVE_MIGRATE,&c)); assert(!c.changed);
         unsigned archived; namespace_open(&current,path,&archived); assert(!archived);
@@ -104,13 +176,13 @@ static void rebase_tests(void)
     struct ciuki_dosvm_command reset={0}; OK(game_data(5,CIUKI_DOSVM_SAVE_RESET,&reset));
     uint32_t bytes=1; OK(dos_save_store_query(&table,DOS_SAVE_ROOT,5,&bytes)); assert(!bytes);
     current.game=5; struct dos_save_identity after_reset=current; char reset_path[DOS_SAVE_PATH]; unsigned reset_calls=0;
-    OK(dos_save_store_select(&table,DOS_SAVE_ROOT,&after_reset,rebase_verify,&reset_calls,reset_path));
+    OK(dos_save_store_select(&table,DOS_SAVE_ROOT,&after_reset,rebase_verify,&reset_calls,reset_path,0));
     struct fat_entry marker; OK(vfs_stat(&table,reset_path,&marker)); assert(!marker.size && !reset_calls);
     reset.changed=1; OK(game_data(5,CIUKI_DOSVM_SAVE_EXPORT,&reset)); assert(!reset.changed);
     OK(game_data(5,CIUKI_DOSVM_SAVE_MIGRATE,&reset)); assert(!reset.changed);
     OK(vfs_stat(&table,reset_path,&marker)); assert(!marker.size);
     after_reset=identity(5,'d');
-    assert(dos_save_store_select(&table,DOS_SAVE_ROOT,&after_reset,rebase_verify,&reset_calls,reset_path)==-FS_ENOENT && !reset_calls);
+    assert(dos_save_store_select(&table,DOS_SAVE_ROOT,&after_reset,rebase_verify,&reset_calls,reset_path,0)==-FS_ENOENT && !reset_calls);
     OK(game_data(0,CIUKI_DOSVM_SAVE_RESET,&reset));
     uint32_t bytes_out,count_out,journal_out;
     OK(dosvm_titles_list(&legacy_owner,0x1000,sizeof(manager_text),&bytes_out,&count_out,&journal_out));

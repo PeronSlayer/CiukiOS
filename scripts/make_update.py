@@ -9,6 +9,7 @@
                        [--out build/f0/update/<version>.cup] [--key ...] [--base-image-sha256 HEX]
                        [--base-image <installed ciukios.img>] [--delta auto|always|never]
                        [--delta-threshold 0.5] [--budget BYTES [--rollback-bytes N] [--cluster-bytes 4096]]
+                       [--free-bytes BYTES]
       Diff the canonical build (its build-manifest.json beside the image)
       against the base image's file set, extract the changed system files
       from the image with mcopy, write and sign the package, then verify it
@@ -27,6 +28,9 @@
       base bytes are unknown). A package-stream=u32 agent accepts containers
       up to 4,294,967,295 bytes subject to volume space and manifest limits.
       --defer keeps selected base data as before.
+      Every build prints its conservative staging space requirement, including
+      the uploaded package. --free-bytes refuses a plan exceeding that available
+      space before writing any package; --budget separately requests splitting.
   make_update.py inspect <package.cup> [--pub config/update-public-key.pem] [--base-image ciukios.img]
       Print the manifest and verify the signature and every payload hash
       (with --base-image, also every patch's result).
@@ -235,6 +239,7 @@ def retain_dos_bases(new_files, old_files, sources, overrides, images=(), exclud
             raise SystemExit(f"make_update: retained DOS base record mismatch: {existing}")
         new_files[existing or path] = record
         overrides[existing or path] = data
+        print(f"make_update: retained DOS base {existing or path} raw-payload={len(data)} bytes", file=sys.stderr)
         changed = True
     if changed:
         path = next(p for p in new_files if p.casefold() == "/system/sfc.lst")
@@ -710,6 +715,25 @@ def space_model(entries, before, package_bytes: int, rollback_bytes: int, cluste
     return need, copies, net + copies - rollback_bytes
 
 
+def check_staging_space(parts, builder: Builder, old_files, free_bytes: int | None, rollback_bytes: int, cluster: int):
+    """Preflight all parts before publication. --free-bytes is a refusal
+    limit; it does not implicitly choose a different package split."""
+    state, free, rollback = old_files, free_bytes, rollback_bytes
+    for k, (files, entries) in enumerate(parts, 1):
+        package, _ = package_extent(entries, builder.payload_of)
+        need, copies, used = space_model(entries, {p.casefold(): s for p, (_, s) in state.items()},
+                                        package, rollback, cluster, builder.payload_of)
+        print(f"make_update: part {k}/{len(parts)} staging-required={need} bytes "
+              f"free-bytes={free if free is not None else 'unspecified'} "
+              f"package-upper-bound={package} rollback-set={copies}", file=sys.stderr)
+        if free is not None:
+            if need > free:
+                raise SystemExit(f"make_update: part {k}/{len(parts)} staging requires {need} bytes free; "
+                                 f"--free-bytes leaves {free}; no packages written")
+            free -= used
+        state, rollback = files, copies
+
+
 def write_package(builder: Builder, entries, out: Path, key: Path, pub: Path, version: str, base_image: str,
                   base_identity: str, target_identity: str, max_part_bytes: int = PACKAGE_MAX) -> Path:
     text = manifest_text(version, base_image, base_identity, target_identity, entries).encode("ascii")
@@ -751,7 +775,9 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
                    delta: str = "auto", delta_threshold: float = DELTA_THRESHOLD, budget: int | None = None,
                    rollback_bytes: int = 0, cluster: int = 4096,
                    with_private_payloads: bool = False, max_part_bytes: int | None = None,
-                   retain_dos_base: tuple[Path, ...] = ()) -> list[tuple[Path, Path | None]]:
+                   retain_dos_base: tuple[Path, ...] = (), free_bytes: int | None = None) -> list[tuple[Path, Path | None]]:
+    if free_bytes is not None and free_bytes < 0:
+        raise SystemExit("make_update: --free-bytes must be nonnegative")
     manifest_path = image.parent / "build-manifest.json"
     manifest = json.loads(manifest_path.read_text())
     # The file set and cup=1/2 path roots stay unchanged. Prior private
@@ -814,6 +840,7 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
     stem = out or image.parent / "update" / f"{version.replace(' ', '_')}-{target_identity[:8]}{marker}.cup"
     entries = builder.with_patches(diff_entries(old_files, new_files), old_files)
     if budget is None and package_fits(entries, builder.payload_of, part_limit):
+        check_staging_space([(new_files, entries)], builder, old_files, free_bytes, rollback_bytes, cluster)
         package = write_package(builder, entries, stem, key, pub, package_version(version), base_image, base_identity, target_identity,
                                 part_limit)
         if retained and state_out is None:
@@ -827,6 +854,7 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
         return [(package, state_out)]
     print(f"make_update: planning parts with maximum {part_limit} bytes each", file=sys.stderr)
     parts = plan_split(image, builder, old_files, new_files, budget, rollback_bytes, cluster, private, part_limit)
+    check_staging_space(parts, builder, old_files, free_bytes, rollback_bytes, cluster)
     labels = [package_version(version, k, len(parts)) for k in range(1, len(parts) + 1)]
     results = []
     state, identity = old_files, base_identity
@@ -1074,6 +1102,8 @@ def main(argv=None):
                    help="CDL1 patches for replaced files: auto = when the installed kernel reads them")
     b.add_argument("--delta-threshold", type=float, default=DELTA_THRESHOLD, help="largest delta, as a fraction of the file")
     b.add_argument("--budget", type=int, help="free bytes on the system volume before the upload: split automatically to fit")
+    b.add_argument("--free-bytes", type=int,
+                   help="refuse before writing packages if staging (including upload) exceeds this free space; does not request splitting")
     b.add_argument("--max-part-bytes", type=int, help="maximum complete package bytes; default: installed agent's limit "
                    "(32 MiB through img48 or unknown base, u32 container with package-stream=u32)")
     b.add_argument("--rollback-bytes", type=int, default=0, help="bytes of the rollback set already on the machine (purged by the next apply)")
@@ -1098,7 +1128,8 @@ def main(argv=None):
                        base_image_file=Path(args.base_image) if args.base_image else None, delta=args.delta,
                        delta_threshold=args.delta_threshold, budget=args.budget, rollback_bytes=args.rollback_bytes,
                        cluster=args.cluster_bytes, with_private_payloads=args.with_private_payloads,
-                       max_part_bytes=args.max_part_bytes, retain_dos_base=tuple(Path(p) for p in args.retain_dos_base))
+                       max_part_bytes=args.max_part_bytes, retain_dos_base=tuple(Path(p) for p in args.retain_dos_base),
+                       free_bytes=args.free_bytes)
     elif args.command == "inspect":
         return inspect(args)
     elif args.command == "serve":

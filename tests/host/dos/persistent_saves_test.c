@@ -51,6 +51,37 @@ static struct dos_save_identity identity(unsigned game,char content)
 }
 static struct dos_save_io cut_ops(struct cut_file *f)
 { return (struct dos_save_io){cut_read,cut_write,cut_flush,cut_resize,f}; }
+static void empty_probe_tests(void)
+{
+    struct cut_file *f=calloc(1,sizeof(*f)); assert(f);
+    struct dos_save s={0}; struct dos_save_identity id=identity(0,'a'); struct dos_save_io io=cut_ops(f);
+    bool data=false;
+    assert(dos_save_has_data(&io,&id,0,&data)==DOS_SAVE_MISMATCH && data);
+    OK(dos_save_open(&s,&io,&id,0));
+    OK(dos_save_has_data(&io,&id,f->size,&data)); assert(!data && f->size==1024);
+    /* More than one empty commit is still initialization without data. */
+    s.sealed=false; OK(dos_save_commit(&s,true)); assert(f->size==1536);
+    unsigned events=f->events; uint32_t size=f->size;
+    uint8_t before[32],after[32]; sha256(f->live,size,before);
+    OK(dos_save_has_data(&io,&id,size,&data)); assert(!data && f->size==size && f->events==events);
+    sha256(f->live,size,after); assert(!memcmp(before,after,32));
+    struct dos_save_identity other=id; other.base[0]='b';
+    assert(dos_save_has_data(&io,&other,size,&data)==DOS_SAVE_MISMATCH && data);
+    assert(dos_save_has_data(&io,&id,size+512,&data)==-FS_EIO && data);
+    uint8_t sector[512]={0}; OK(dos_save_write(&s,42,sector));
+    size=f->size; events=f->events; sha256(f->live,size,before);
+    OK(dos_save_has_data(&io,&id,size,&data)); assert(!data && f->size==size && f->events==events);
+    sha256(f->live,size,after); assert(!memcmp(before,after,32)); /* no tail trim */
+    OK(dos_save_commit(&s,false));
+    OK(dos_save_has_data(&io,&id,f->size,&data)); assert(data);
+    f->live[f->size-32]^=1; /* torn last commit leaves the empty frontier */
+    OK(dos_save_has_data(&io,&id,f->size,&data)); assert(!data);
+    f->live[f->size-32]^=1;
+    f->live[512+480]^=1; /* no valid initialization commit: fail closed */
+    assert(dos_save_has_data(&io,&id,f->size,&data)==DOS_SAVE_MISMATCH && data);
+    dos_save_release(&s); free(f);
+    puts("PASS fx-dosrebase2 empty probe: shared commit validation, repeated initialization, committed/uncommitted/torn rows, corrupt identity/commit and read error, no writes or truncation");
+}
 static void crash_tests(void)
 {
     struct cut_file *baseline=calloc(1,sizeof(*baseline)),*f=calloc(1,sizeof(*f)); assert(f && baseline);

@@ -85,7 +85,7 @@ static int manager_open(struct save_manager *m,unsigned game,bool exclusive)
 {
     m->id.game=game; m->id.kernel=CIUKI_DOSVM_UNIFIED;
     int e=manager_base(m,"C:\\SYSTEM\\DOS\\UNIFIED.IMG",0); if (e) return e;
-    e=dos_save_store_select(&m->table,m->root,&m->id,manager_retained,m,m->path);
+    e=dos_save_store_select(&m->table,m->root,&m->id,manager_retained,m,m->path,0);
     if (e) return e;
     struct blkdev layout={.read=manager_base_read,.capacity=m->sectors,.sector_size=512,.logical=true,.ctx=m};
     e=dos_save_base_layout(manager_layout_read,&layout,m->sectors,m->buffer,&m->start,&m->total);
@@ -197,6 +197,12 @@ static int manager_migrate(struct save_manager *old,unsigned game,struct ciuki_d
         step="publish";
         size_t n=strlen(old->path);
         if (n<4 || strncmp(old->path+n-4,".BAK",5)) e=dos_save_store_archive(&old->table,old->root,old->path,game);
+        struct fat_entry entry;
+        if (!e) {
+            int se=vfs_stat(&next->table,current,&entry);
+            if (!se) e=dos_save_store_archive_empty(&next->table,old->root,current,game);
+            else if (se!=-FS_ENOENT) e=se;
+        }
         if (!e) e=vfs_rename(&next->table,next->path,current);
         if (!e) klog("[dosvm] game-data game=%u action=migrate base=%s files=%u",game,next->id.base,c->changed);
     }
