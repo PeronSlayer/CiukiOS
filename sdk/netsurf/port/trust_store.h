@@ -11,7 +11,13 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+/* The NetSurf build copies this port into its own tree (repository root on
+ * the include path); the CiukiOS apps include it in place. */
+#if __has_include("src/shared/native_locations.h")
+#include "src/shared/native_locations.h"
+#else
 #include "../../../src/shared/native_locations.h"
+#endif
 #define CIUKI_TRUST_MAX 16
 #define CIUKI_TRUST_DER 16384
 struct ciuki_trust_cert {

@@ -10,7 +10,13 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
+/* The NetSurf build copies this port into its own tree (repository root on
+ * the include path); the CiukiOS apps include it in place. */
+#if __has_include("src/shared/native_locations.h")
+#include "src/shared/native_locations.h"
+#else
 #include "../../../src/shared/native_locations.h"
+#endif
 #include <unistd.h>
 #include <libnsfb.h>
 #include <libnsfb_event.h>
