@@ -291,11 +291,8 @@ static inline int desk_task_visible(const struct desk_client *c)
  * (menus, combo lists, tooltips; protocol.h DESK_OWNED_NOACTIVATE). */
 static inline int desk_noactivate(const struct desk_client *c)
 { return c->window && c->owned_sub && (c->v3_style&DESK_OWNED_NOACTIVATE); }
-static inline int desk_ping_tracked(const struct desk_client *c)
-{
-    return c->channel>=0 && c->hello && c->minimized!=2 && !c->owned_sub &&
-        (c->version!=DESK_V3_VERSION || c->window);
-}
+struct desktop;
+int desk_ping_tracked(const struct desktop *, const struct desk_client *);
 struct desk_ops {
     int (*send)(int, const struct ciuki_message *, uint32_t);
     int (*info)(int, struct ciuki_surface_info *);

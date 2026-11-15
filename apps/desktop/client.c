@@ -372,6 +372,33 @@ static struct ciuki_message *v3_trailing(struct desk_client *p)
     if (p->tx_count) return &p->tx[(p->tx_head+p->tx_count-1)%DESK_TX_MAX];
     return NULL;
 }
+static int exclusive_client(const struct desktop *d, const struct desk_client *c)
+{
+    return d->v3_lease_state && c->pid && c->pid==d->v3_lease_pid;
+}
+int desk_ping_tracked(const struct desktop *d, const struct desk_client *c)
+{
+    return c->channel>=0 && c->hello && c->minimized!=2 && !c->owned_sub &&
+        (c->version!=DESK_V3_VERSION || c->window) && !exclusive_client(d,c);
+}
+/* An exclusive renderer can leave ordinary window messages queued while it
+ * draws. Neither that backlog nor a normal window PING is a hang verdict.
+ * Reset the old verdict/deadline for every window of the process, including
+ * its invisible lease carrier. Delivery and explicit close still operate. */
+static void exclusive_liveness(struct desktop *d)
+{
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        struct desk_client *c=&d->clients[i];
+        if (c->channel<0 || !exclusive_client(d,c)) continue;
+        c->ping_pending=c->ping_queued=0;
+        c->next_ping_ns=d->now_ns+1000000000ull;
+        c->v3_busy_mark=0;
+        if (c->unresponsive) {
+            c->unresponsive=0;
+            unresponsive_record(d,c,0,"exclusive");
+        }
+    }
+}
 static void v3_set_busy(struct desktop *d, int pi, int busy)
 {
     struct desk_client *p=&d->clients[pi];
@@ -380,7 +407,7 @@ static void v3_set_busy(struct desktop *d, int pi, int busy)
     for (int j=0;j<DESK_CLIENTS;j++) {
         struct desk_client *w=&d->clients[j];
         if (w->channel<0 || (j!=pi && w->v3_peer!=(unsigned)pi+1) || !w->window || w->minimized==2) continue;
-        if (busy && !w->unresponsive) { w->unresponsive=1; w->v3_busy_mark=1; unresponsive_record(d,w,1,"busy"); }
+        if (busy && !w->unresponsive && !exclusive_client(d,w)) { w->unresponsive=1; w->v3_busy_mark=1; unresponsive_record(d,w,1,"busy"); }
         else if (!busy && w->v3_busy_mark) { w->unresponsive=0; w->v3_busy_mark=0; unresponsive_record(d,w,0,"drained"); }
         else continue;
         desk_damage_add(&d->damage,desk_outer(w),d->width,d->height);
@@ -1918,6 +1945,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     desk_saver_tick(d);
     desk_modal_alert_tick(d);   /* fx-owned-dialogs */
     if (d->v3_lease_poll) d->v3_lease_poll(d);
+    if (d->v3_lease_state) exclusive_liveness(d);
     if (d->v3_lease_state==2) desk_v3_revoke(d);
     v3_restore_poll(d,now,0);
     if(d->v3_reactivate_pending && !d->v3_restoring) {
@@ -1935,7 +1963,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     }
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_client *c = &d->clients[i];
-        if (!desk_ping_tracked(c)) continue;
+        if (!desk_ping_tracked(d,c)) continue;
         if (!c->ping_pending && now >= c->next_ping_ns && c->tx_count < DESK_TX_MAX) {
             struct ciuki_message m;
             desk_message(&m, DESK_PING, 8); desk_put32(m.data + 4, ++c->serial);
@@ -4080,6 +4108,7 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
         error=d->v3_lease(d,c->pid,1,p->width,p->height,p->bpp,d->v3_lease_generation);
         if (!error) { c->v3_lease_wanted=1; c->v3_lease_w=p->width; c->v3_lease_h=p->height; c->v3_lease_bpp=p->bpp;
             d->v3_lease_started=d->now_ns; d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
+            exclusive_liveness(d);
             d->v3_lease_carrier=p->flags==DESK_V3_LEASE_CARRIER ? c->window_id : 0;
             d->v3_lease_w=p->width; d->v3_lease_h=p->height; d->v3_lease_bpp=p->bpp; c->v3_lease_mode=d->v3_lease_tuple.mode; v3_lease_event(d,i,1); }
     }
@@ -4101,6 +4130,7 @@ void desk_v3_revoke(struct desktop *d)
         __atomic_store_n(&d->v3_restore_watchdog_reported,0,__ATOMIC_RELEASE);
         __atomic_store_n(&d->v3_restore_watchdog_pending,1,__ATOMIC_RELEASE);
     }
+    exclusive_liveness(d);
     d->v3_lease_state=2;
     if (d->v3_lease && d->v3_lease(d,d->v3_lease_pid,0,
         d->v3_lease_w,d->v3_lease_h,d->v3_lease_bpp,d->v3_lease_generation)) return;
@@ -4921,6 +4951,7 @@ void desk_v3_reactivate(struct desktop *d, int i)
     if (error) {d->v3_lease_error=error;v3_lease_event(d,i,0);return;}
     d->v3_lease_started=d->now_ns;
     d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
+    exclusive_liveness(d);
     d->v3_lease_carrier=0;
     d->v3_lease_w=c->v3_lease_w; d->v3_lease_h=c->v3_lease_h; d->v3_lease_bpp=c->v3_lease_bpp;
     v3_lease_event(d,i,1);

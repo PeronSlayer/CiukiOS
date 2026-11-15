@@ -259,7 +259,15 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
     }
     case DRM_SAVAGE_BCI_EVENT_EMIT:
         if(!m->initialized || bytes!=sizeof(drm_savage_event_emit_t) || (((drm_savage_event_emit_t *)data)->flags&~3u)) e=-EINVAL;
-        else e=savage_bci_event_emit(&device,data,&file);
+        else {
+            e=savage_bci_event_emit(&device,data,&file);
+            /* Each accepted host submission returns only after its owner
+             * fence completed both engines. Keep upstream's logical event
+             * allocation/wrap, but an event-only ioctl has no outstanding
+             * work to fence again. Never enter/power/restore the GPU merely
+             * to mark already completed work. Rejections still propagate. */
+            m->output_count=0;
+        }
         break;
     case DRM_SAVAGE_BCI_EVENT_WAIT:
         if(!m->initialized || bytes!=sizeof(drm_savage_event_wait_t) ||

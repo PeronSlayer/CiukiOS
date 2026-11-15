@@ -870,6 +870,46 @@ static void slow_client_storm(void)
     cleanup();
     puts("PASS v3 slow client: merged motion, ordered keys/buttons, busy mark, drop only after the deadline");
 }
+static void exclusive_liveness_test(void)
+{
+    setup();
+    int root=peer(10,42),a=create(root,20,1,1,0,0),b=create(root,21,2,1,0,0);
+    int other=peer(11,43),c=create(other,22,1,1,0,0);
+    desk_focus(&d,a);flush();d.now_ns=1000000000ull;d.v3_lease=lease;
+    d.clients[a].unresponsive=d.clients[a].v3_busy_mark=1;
+    d.clients[a].ping_pending=1;
+    request_lease(root,1);flush();
+    assert(d.v3_lease_state==1 && !d.clients[a].unresponsive && !d.clients[a].ping_pending);
+    assert(!desk_ping_tracked(&d,&d.clients[a]) && !desk_ping_tracked(&d,&d.clients[b]));
+    assert(desk_ping_tracked(&d,&d.clients[c]));
+    fake_block=1;
+    struct ciuki_message m;
+    for(unsigned k=0;k<DESK_TX_MAX+4;k++) {
+        struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x1e,.value=(int)(k&1)};
+        desk_event_message(&m,DESK_KEY,&e);desk_queue(&d,a,&m);
+    }
+    assert(d.clients[root].v3_busy && d.clients[root].v3_over_count);
+    desk_heartbeat(&d,11000000000ull);
+    assert(!d.clients[a].unresponsive && !d.clients[b].unresponsive);
+    assert(!d.clients[a].ping_pending && !d.clients[b].ping_pending && d.clients[c].ping_pending);
+    assert(d.clients[a].window && !d.clients[root].v3_failed);
+    /* A pending revoke still owns scanout. Resume ordinary PINGs only
+     * after completion, with a new one-second deadline. */
+    lease_error=-EBUSY;desk_v3_revoke(&d);assert(d.v3_lease_state==2);
+    assert(!desk_ping_tracked(&d,&d.clients[a]));
+    lease_error=0;desk_v3_revoke(&d);assert(!d.v3_lease_state);
+    assert(desk_ping_tracked(&d,&d.clients[a]) && d.clients[a].next_ping_ns==12000000000ull);
+    fake_block=0;for(unsigned k=0;k<8;k++)flush();
+    assert(!d.clients[root].v3_busy && !d.clients[root].tx_count && !d.clients[root].v3_over_count);
+    desk_heartbeat(&d,11999000000ull);assert(!d.clients[a].ping_pending);
+    desk_heartbeat(&d,12000000000ull);assert(d.clients[a].ping_pending);
+    /* Delivery backlog becomes a normal window's liveness signal again. */
+    fake_block=1;
+    for(unsigned k=0;k<DESK_TX_MAX+4;k++)desk_queue(&d,a,&m);
+    assert(d.clients[a].unresponsive && d.clients[b].unresponsive);
+    fake_block=0;flush();cleanup();
+    puts("PASS fx-t23q3 exclusive lease: process-wide ping/busy exemption, ordered delivery retained, pending revoke, fresh normal liveness after release");
+}
 static void order_msg(struct ciuki_message *m, unsigned id, unsigned flags, unsigned after,
                       unsigned after_gen, unsigned owner, unsigned owner_gen)
 {
@@ -1644,6 +1684,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
+    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

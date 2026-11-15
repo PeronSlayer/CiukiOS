@@ -363,10 +363,12 @@ static void savageDDClear( struct gl_context *ctx, GLbitfield mask )
 				  ctx->Color.ColorMask[0][2]);
        break;
    case 4:
+       /* Ciuki fx-t23q3: ClearColor is ARGB, so match its channel order.
+        * PACK_COLOR_8888 places its arguments in bits 24,16,8,0. */
        colorMask = PACK_COLOR_8888(ctx->Color.ColorMask[0][3],
-				   ctx->Color.ColorMask[0][2],
-				   ctx->Color.ColorMask[0][1],
-				   ctx->Color.ColorMask[0][0]);
+                                   ctx->Color.ColorMask[0][0],
+                                   ctx->Color.ColorMask[0][1],
+                                   ctx->Color.ColorMask[0][2]);
        break;
    }
 
@@ -392,7 +394,11 @@ static void savageDDClear( struct gl_context *ctx, GLbitfield mask )
    if((mask & BUFFER_BIT_STENCIL) && imesa->hw_stencil)
    {
       flags |= SAVAGE_DEPTH;
-      depthMask |= 0xff000000;
+      /* Ciuki fx-t23q3: the packed S8_Z24 attachment shares this clear.
+       * Preserve stencil bits excluded by glStencilMask and use the
+       * requested glClearStencil value rather than an implicit zero. */
+      depthMask |= (ctx->Stencil.WriteMask[0] & 0xff) << 24;
+      clearDepth |= (GLuint)(ctx->Stencil.Clear & 0xff) << 24;
       mask &= ~BUFFER_BIT_STENCIL;
    }
 

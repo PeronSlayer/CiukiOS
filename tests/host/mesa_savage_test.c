@@ -113,18 +113,24 @@ static void verifier_rejections(struct mock *m) {
     assert(m->submits==submits);
 }
 static void event_wrap(struct mock *m) {
-    drm_savage_event_emit_t event={0};unsigned previous=0;
+    drm_savage_event_emit_t event={0};unsigned previous=0,submits=m->submits,words=m->words;
     for(unsigned i=0;i<65540;i++) {
         assert(!control(m,DRM_SAVAGE_BCI_EVENT_EMIT,&event,sizeof(event)));
         assert(event.count>previous);previous=event.count;
     }
     assert(event.count>65536 && !control(m,DRM_SAVAGE_BCI_EVENT_WAIT,&event,sizeof(event)));
-    puts("DRM logical completion: 65540 events, original 16-bit wrap/aging PASS");
+    assert(m->submits==submits && m->words==words);
+    event.flags=SAVAGE_WAIT_2D|SAVAGE_WAIT_3D;
+    assert(!control(m,DRM_SAVAGE_BCI_EVENT_EMIT,&event,sizeof(event)));
+    assert(!control(m,DRM_SAVAGE_BCI_EVENT_WAIT,&event,sizeof(event)) && m->submits==submits);
+    puts("DRM logical completion: 65540 events, original 16-bit wrap/aging, zero redundant GPU fences PASS");
 }
+#include "mesa_savage_frames.inc"
 int main(int argc,char **argv) {
     setbuf(stdout,NULL);
     if(argc==2 && !strcmp(argv[1],"scissor")) { initial_scissor(); return 0; }
     if(argc==1) initial_scissor();
+    if(argc==1) clear_frames();
     option_defaults();
     struct mock m={0}; struct mesa_drm_config c=layout();
     struct mesa_drm_host host={&m,allocate,deallocate,submit};
