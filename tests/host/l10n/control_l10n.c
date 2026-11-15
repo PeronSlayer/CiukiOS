@@ -1,3 +1,4 @@
+#include "../desktop/tabnav_walk.h"
 /* fx-l10n control lane: every Control Panel page and tab rendered in the
  * session language, with the layout_audit.h text-fit audit.
  * usage: control_l10n portrait.xrgb [out-folder]
@@ -67,6 +68,7 @@ static unsigned frame(const char *folder, const char *name)
     la_prepare();
     u.dirty = 1; du_render(&u);
     la_save(folder, name, pixels, u.canvas.width, u.canvas.height);
+    tabnav_walk(&u,name);
     unsigned issues=la_audit(&u, name, CP_WIDTH);
 #ifdef CIUKI_CPUI
     cpui_dialog_pages(&u,folder,name,pixels);

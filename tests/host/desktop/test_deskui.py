@@ -228,6 +228,10 @@ class DeskuiTests(unittest.TestCase):
         self.assertEqual(len(digests), 9)
         self.check_frames(digests, TOOLKIT_FRAMES, "TOOLKIT")
 
+    def test_keyboard_navigation(self):
+        stdout, _ = self.run_harness("tabnav", ["tests/host/desktop/tabnav_test.c", *TOOLKIT])
+        self.assertIn("PASS fx-tabnav", stdout)
+
     def test_help_toolkit(self):
         """G15: tooltips, F1 WM_HELP, What's This?, the dialog ? button and the LAUNCH of CiukiOS Help."""
         stdout, digests = self.run_harness("help-toolkit", ["tests/host/desktop/help_toolkit_test.c", *TOOLKIT,

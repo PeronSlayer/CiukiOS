@@ -311,9 +311,92 @@ void du_control_help(struct du_widget *w)
 int du_focusable(const struct du_widget *w)
 {
     return !w->hidden && !w->disabled && (w->kind == DU_EDIT || w->kind == DU_LISTVIEW ||
-           w->kind == DU_TREE || w->kind == DU_BUTTON || w->kind == DU_TABS || w->kind == DU_TEXTAREA ||
+           w->kind == DU_TREE || w->kind == DU_BUTTON || w->kind == DU_TOOLBUTTON || w->kind == DU_TABS || w->kind == DU_TEXTAREA ||
            w->kind == DU_CHECKBOX || w->kind == DU_RADIO || w->kind == DU_CANVAS ||
            w->kind == DU_COMBO || w->kind == DU_TRACKBAR);
+}
+
+/* Native tab order follows the layout, even when a footer was registered first.
+ * Radio groups have one position and one entry point. No allocation or cached
+ * indices: pages may rebuild their controls from inside an event callback. */
+static int nav_before(const struct du_widget *items, int a, int b)
+{
+    if (items[a].box.y != items[b].box.y) return items[a].box.y < items[b].box.y;
+    if (items[a].box.x != items[b].box.x) return items[a].box.x < items[b].box.x;
+    return a < b;
+}
+static int nav_anchor(const struct du_widget *items, unsigned count, int at)
+{
+    if (items[at].kind != DU_RADIO) return at;
+    int first = at;
+    for (unsigned i = 0; i < count; i++)
+        if (items[i].kind == DU_RADIO && items[i].total == items[at].total &&
+            du_focusable(&items[i]) && nav_before(items, (int)i, first)) first = (int)i;
+    return first;
+}
+static int nav_stop(const struct du_widget *items, unsigned count, unsigned at)
+{
+    if (!du_focusable(&items[at]) || items[at].no_tabstop) return 0;
+    if (items[at].kind != DU_RADIO) return 1;
+    int chosen = (int)at;
+    for (unsigned i = 0; i < count; i++) {
+        if (items[i].kind == DU_RADIO && items[i].total == items[at].total &&
+            du_focusable(&items[i]) && !items[i].no_tabstop) {
+            if (items[i].value) { chosen = (int)i; break; }
+            if (nav_before(items,(int)i,chosen)) chosen = (int)i;
+        }
+    }
+    return chosen == (int)at;
+}
+int du_nav_next(const struct du_widget *items, unsigned count, int focus, int back)
+{
+    int next = -1, wrap = -1;
+    int from = focus >= 0 && (unsigned)focus < count ? nav_anchor(items, count, focus) : -1;
+    for (unsigned i = 0; i < count; i++) {
+        if (!nav_stop(items, count, i)) continue;
+        int at = nav_anchor(items, count, (int)i);
+        if (wrap < 0 || (back ? nav_before(items, nav_anchor(items,count,wrap), at) :
+                               nav_before(items, at, nav_anchor(items,count,wrap)))) wrap = (int)i;
+        if (from < 0 || (back ? nav_before(items, at, from) : nav_before(items, from, at)))
+            if (next < 0 || (back ? nav_before(items, nav_anchor(items,count,next), at) :
+                                   nav_before(items, at, nav_anchor(items,count,next)))) next = (int)i;
+    }
+    return next >= 0 ? next : wrap;
+}
+unsigned du_mnemonic(const char *text)
+{
+    for (; text && *text; text++) if (*text == '&') {
+        if (text[1] == '&') { text++; continue; }
+        unsigned ch = (unsigned char)text[1];
+        return ch >= 'A' && ch <= 'Z' ? ch + 32 : ch;
+    }
+    return 0;
+}
+int du_nav_mnemonic(const struct du_widget *items, unsigned count, int focus, unsigned ch)
+{
+    if (ch >= 'A' && ch <= 'Z') ch += 32;
+    if (!ch) return -1;
+    int start = focus >= 0 && (unsigned)focus < count ? focus : -1;
+    for (unsigned k = 1; k <= count; k++) {
+        unsigned at = (unsigned)(start + (int)k) % count;
+        const struct du_widget *w = &items[at];
+        if (w->hidden || w->disabled || du_mnemonic(w->text) != ch) continue;
+        if (w->kind == DU_LABEL || w->kind == DU_GROUP) {
+            if (w->buddy) {
+                for (unsigned j = 0; j < count; j++)
+                    if (items[j].id == w->buddy && du_focusable(&items[j])) return (int)j;
+                continue;
+            }
+            for (unsigned j = at + 1; j < count; j++) if (nav_stop(items,count,j)) return (int)j;
+        } else if (du_focusable(w)) return (int)at;
+    }
+    return -1;
+}
+void du_nav_select(struct du_widget *w)
+{
+    if (w->kind == DU_EDIT || (w->kind == DU_COMBO && w->editable)) {
+        w->anchor = 0; w->cursor = strlen(w->text);
+    }
 }
 
 int du_hit(const struct du_ui *u, int x, int y)
@@ -1187,7 +1270,10 @@ void du_draw_widget(struct du_ui *u, struct du_widget *w, int focused)
         else { du_hline(c, w->box.x, w->box.y, w->box.w, DU_SHADOW); du_hline(c, w->box.x, w->box.y + 1, w->box.w, DU_HILITE); }
         break;
     case DU_BUTTON: du_draw_button(c, w, focused); break;
-    case DU_TOOLBUTTON: draw_toolbutton(c, w); break;
+    case DU_TOOLBUTTON:
+        draw_toolbutton(c,w);
+        if (focused && u->focused_window) du_dotted(c,(struct du_rect){w->box.x+2,w->box.y+2,w->box.w-4,w->box.h-4});
+        break;
     case DU_EDIT: draw_caret_visible=u->input_caret_on;du_draw_edit(c,w,focused && u->focused_window);draw_caret_visible=1;break;
     case DU_LISTVIEW: du_draw_list(c, w, focused, u->focused_window); break;
     case DU_TREE: du_draw_tree(c, w, focused, u->focused_window); break;
@@ -1670,10 +1756,32 @@ int du_widget_key(struct du_ui *u, struct du_widget *w, unsigned code)
     }
     case DU_COMBO: return du_combo_key(u, w, code);
     case DU_TRACKBAR: return du_trackbar_key(u, w, code);
-    case DU_BUTTON:
+    case DU_BUTTON: case DU_TOOLBUTTON:
         if (code == DU_KEY_SPACE || code == DU_KEY_ENTER) { du_post(u, DU_EV_ACTIVATE, w->id, 0); return 1; }
         return 0;
     case DU_CHECKBOX: case DU_RADIO:
+        if (w->kind == DU_RADIO && !(u->modifiers & (DU_CTRL | DU_ALT)) &&
+            (code == DU_KEY_LEFT || code == DU_KEY_UP || code == DU_KEY_RIGHT || code == DU_KEY_DOWN)) {
+            struct du_widget *items = u->widgets; unsigned count = u->count; int dialog = 0;
+            for (unsigned i = 0; i < u->dialog.count; i++) if (&u->dialog.items[i] == w) {
+                items = u->dialog.items; count = u->dialog.count; dialog = 1; break;
+            }
+            int at = (int)(w - items), next = -1, wrap = -1;
+            int back = code == DU_KEY_LEFT || code == DU_KEY_UP;
+            for (unsigned i = 0; i < count; i++) {
+                if (items[i].kind != DU_RADIO || items[i].total != w->total || !du_focusable(&items[i])) continue;
+                if (wrap < 0 || (back ? nav_before(items,wrap,(int)i) : nav_before(items,(int)i,wrap))) wrap = (int)i;
+                if (back ? nav_before(items,(int)i,at) : nav_before(items,at,(int)i))
+                    if (next < 0 || (back ? nav_before(items,next,(int)i) : nav_before(items,(int)i,next))) next = (int)i;
+            }
+            if (next < 0) next = wrap;
+            if (next >= 0) {
+                du_invalidate(u,w->box);
+                if (dialog) u->dialog.focus = next; else du_focus(u,items[next].id);
+                toggle(u,&items[next]);
+            }
+            return 1;
+        }
         if (code != DU_KEY_SPACE) return 0;
         toggle(u, w); return 1;
     case DU_TABS:
@@ -1860,11 +1968,10 @@ static int help_key(struct du_ui *u)
 /* ---- dispatch ---- */
 static void focus_next(struct du_ui *u, int back)
 {
-    if (!u->count) return;
-    int i = u->focus;
-    for (unsigned n = 0; n < u->count; n++) {
-        i = back ? (i <= 0 ? (int)u->count - 1 : i - 1) : (i + 1) % (int)u->count;
-        if (du_focusable(&u->widgets[i])) { du_focus(u,u->widgets[i].id); return; }
+    int next = du_nav_next(u->widgets,u->count,u->focus,back);
+    if (next >= 0) {
+        du_focus(u,u->widgets[next].id); du_nav_select(&u->widgets[next]);
+        du_invalidate(u,u->widgets[next].box);
     }
 }
 
@@ -1888,25 +1995,30 @@ static void key_down(struct du_ui *u, unsigned code)
         unsigned saved = u->modifiers; u->modifiers = 0;
         unsigned ch = du_key_char(u, code); u->modifiers = saved;
         if (ch && du_menu_mnemonic(u, ch)) return;
-        /* f2-33: Alt plus a button's underlined (&) letter presses it. */
-        if (ch >= 'A' && ch <= 'Z') ch += 32;
-        for (unsigned i = 0; ch && i < u->count; i++) {
-            const struct du_widget *b = &u->widgets[i];
-            const char *amp = (b->kind == DU_BUTTON || b->kind == DU_CHECKBOX || b->kind == DU_RADIO) && !b->hidden && !b->disabled ? strchr(b->text, '&') : NULL;
-            unsigned m = amp && amp[1] && amp[1] != '&' ? (unsigned char)amp[1] : 0;
-            if (m >= 'A' && m <= 'Z') m += 32;
-            if (m == ch) {
-                if (b->kind == DU_BUTTON) du_post(u, DU_EV_ACTIVATE, b->id, 0); else toggle(u, &u->widgets[i]);
-                return;
-            }
+        int next = du_nav_mnemonic(u->widgets,u->count,u->focus,ch);
+        if (next >= 0) {
+            struct du_widget *b = &u->widgets[next];
+            du_focus(u,b->id);
+            du_nav_select(b);
+            du_invalidate(u,b->box);
+            if (b->kind == DU_BUTTON || b->kind == DU_TOOLBUTTON) du_post(u,DU_EV_ACTIVATE,b->id,0);
+            else if (b->kind == DU_CHECKBOX || b->kind == DU_RADIO) toggle(u,b);
+            return;
         }
     }
     struct du_widget *f = u->focus >= 0 && (unsigned)u->focus < u->count ? &u->widgets[u->focus] : NULL;
     if (f && (f->hidden || f->disabled)) f = NULL;
+    if (code == DU_KEY_ENTER && !(u->modifiers & (DU_CTRL | DU_ALT)) &&
+        !(f && (f->kind == DU_BUTTON || f->kind == DU_TOOLBUTTON || f->kind == DU_TEXTAREA || f->kind == DU_CANVAS))) {
+        for (unsigned i = 0; i < u->count; i++) {
+            struct du_widget *b = &u->widgets[i];
+            if (b->kind == DU_BUTTON && b->def && du_focusable(b)) { du_post(u,DU_EV_ACTIVATE,b->id,0); return; }
+        }
+    }
     if (f && (code==DU_KEY_MENU || (code==DU_KEY_F10 && u->modifiers==DU_SHIFT)) && du_text_menu(u,f,1,0,0)) return;
     if (f && f->kind==DU_EDIT && du_edit_key(u,f,code)) return;
     if (f && f->kind==DU_COMBO && f->editable && du_combo_key(u,f,code)) return;
-    if (f && f->kind == DU_TEXTAREA && f->data && ((struct du_textarea *)f->data)->readonly &&
+    if (f && code != DU_KEY_TAB && f->kind == DU_TEXTAREA && f->data && ((struct du_textarea *)f->data)->readonly &&
         du_widget_key(u, f, code)) return;
     if (du_menu_accelerator(u, code)) return;
     /* f2-33: Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PgDn/PgUp cycle the first visible tab control. */
@@ -1918,7 +2030,7 @@ static void key_down(struct du_ui *u, unsigned code)
             select_tab(u, t, (int)(t->active + (back ? t->count - 1 : 1)) % (int)t->count);
             return;
         }
-    if (code == DU_KEY_TAB && !(u->modifiers & (DU_CTRL | DU_ALT)) && !(f && (f->kind == DU_TEXTAREA || (f->kind == DU_CANVAS && f->accepts_tab)))) { focus_next(u, (u->modifiers & DU_SHIFT) != 0); return; }
+    if (code == DU_KEY_TAB && !(u->modifiers & (DU_CTRL | DU_ALT)) && !(f && f->accepts_tab && (f->kind == DU_TEXTAREA || f->kind == DU_CANVAS))) { focus_next(u, (u->modifiers & DU_SHIFT) != 0); return; }
     if (f && (code == DU_KEY_MENU || (code == DU_KEY_F10 && u->modifiers == DU_SHIFT)) && (f->kind == DU_LISTVIEW || f->kind == DU_TREE)) {
         struct du_rect r = f->count && f->active < f->count ? du_list_label(f, f->active) : du_list_body(f);
         du_emit(u, (struct du_event){.type = DU_EV_CONTEXT, .id = f->id, .index = f->count ? (int)f->active : -1,
@@ -2029,7 +2141,7 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
             return;
         }
         struct du_widget *w = &u->widgets[hit];
-        if (du_focusable(w)) { if (u->focus != hit) { if (u->focus>=0) du_invalidate(u,u->widgets[u->focus].box); du_invalidate(u,w->box); } u->focus = hit; }
+        if (du_focusable(w) && w->kind != DU_TOOLBUTTON) { if (u->focus != hit) { if (u->focus>=0) du_invalidate(u,u->widgets[u->focus].box); du_invalidate(u,w->box); } u->focus = hit; }
         if (button == 1 || (w->kind == DU_CANVAS && !w->drag) ||
             (button == 2 && (w->kind == DU_LISTVIEW || w->kind == DU_TREE) && w->file_drag)) u->capture = hit;
         du_widget_press(u, w, button, u->mouse_x, u->mouse_y);

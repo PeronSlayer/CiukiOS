@@ -1,3 +1,4 @@
+#include "tabnav_walk.h"
 /* WordPad application host tests (G28): the production application logic against a fake file system and
  * fixed-advance fonts, driven through libdeskui's input path and renderer.
  *
@@ -209,6 +210,7 @@ static void click(int x, int y) { click_button(1, x, y); }
 static void screen(const char *name)
 {
     settle();
+    tabnav_walk(&ui,name);
     if (!dump_prefix) return;
     char path[1040]; snprintf(path, sizeof(path), "%s-%s.xrgb", dump_prefix, name);
     FILE *f = fopen(path, "wb"); assert(f); assert(fwrite(canvas, 4, sizeof(canvas) / 4, f) == sizeof(canvas) / 4); fclose(f);

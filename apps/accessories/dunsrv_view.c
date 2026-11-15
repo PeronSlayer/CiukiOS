@@ -200,7 +200,7 @@ void dunsrv_attach(struct dunsrv_app *a, struct du_ui *u, const struct dunsrv_ba
     du_add(u, DU_LABEL, DUNSRV_COMMENT_LABEL, (struct du_rect){ 20, 182, 90, 20 }, _("Co&mment:"));
     du_add(u, DU_EDIT, DUNSRV_COMMENT, (struct du_rect){ 110, 178, 330, 24 }, a->settings.comment);
     du_add(u, DU_LABEL, DUNSRV_STATUS_LABEL, (struct du_rect){ 20, 218, 70, 20 }, _("Status:"));
-    du_add(u, DU_CANVAS, DUNSRV_STATUS, (struct du_rect){ 90, 218, 350, 40 }, "");
+    du_add(u, DU_CANVAS, DUNSRV_STATUS, (struct du_rect){ 90, 218, 350, 40 }, "")->no_tabstop=1;
     du_add(u, DU_BUTTON, DUNSRV_DISCONNECT, (struct du_rect){ 20, 266, 150, 26 }, _("&Disconnect User"));
     du_add(u, DU_BUTTON, DUNSRV_TYPE, (struct du_rect){ 180, 266, 150, 26 }, _("Server &Type..."));
     w = du_add(u, DU_BUTTON, DUNSRV_OK, (struct du_rect){ 176, 318, 84, 26 }, "OK"); w->def = 1;

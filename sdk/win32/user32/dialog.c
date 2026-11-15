@@ -467,8 +467,13 @@ HWND W32API GetNextDlgGroupItem(HWND dlg, HWND ctl, BOOL previous) {
   for (UINT i = 0; i < n; i++)
     if (list[i] == ctl)
       at = (int)i;
-  if (at < 0)
-    return n ? list[0] : 0;
+  if (at < 0) {
+    for (UINT k = 0; k < n; k++) {
+      HWND candidate = list[previous ? n - 1 - k : k];
+      if (usable(candidate)) return candidate;
+    }
+    return 0;
+  }
   int first = at, last = at;
   while (first > 0 && !(u32_window(list[first])->style & WS_GROUP))
     first--;
@@ -1097,7 +1102,7 @@ static BOOL mnemonic(HWND dlg, UINT ch) {
       continue;
     if (u32_mnemonic(text) != ch)
       continue;
-    if ((code & DLGC_STATIC) && !(code & DLGC_BUTTON)) {
+    if (code & DLGC_STATIC) {
       /* The control after the label in tab order, skipping statics. */
       int at = -1;
       for (UINT j = 0; j < n; j++)
@@ -1105,8 +1110,8 @@ static BOOL mnemonic(HWND dlg, UINT ch) {
           at = (int)j;
       for (UINT j = 1; j < n; j++) {
         HWND candidate = list[(UINT)(at + (int)j) % n];
-        UINT cc = dlg_code(candidate, 0);
-        if (usable(candidate) && !(cc & DLGC_STATIC)) {
+        struct u32_window *cw = u32_window(candidate);
+        if (usable(candidate) && cw && (cw->style & WS_TABSTOP)) {
           u32_dialog_focus(dlg, candidate);
           return 1;
         }

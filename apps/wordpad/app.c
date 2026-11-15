@@ -3191,14 +3191,15 @@ int wp_attach(struct wp_app *a, struct du_ui *u)
     for (unsigned i = 0; i < 6; i++) du_add(u, DU_BUTTON, pv[i].id, zero, pv[i].label);
     for(unsigned i=0;i<2;i++) {
         struct du_widget *grip=du_add(u,DU_CANVAS,i?W_FBGRIP:W_TBGRIP,zero,"");
-        if(!grip)return -ENOMEM;du_set_tip(grip,_("Drag to dock the bar at a window edge, or away from the edges to float it"));
+        if(!grip)return -ENOMEM;
+        grip->no_tabstop=1;du_set_tip(grip,_("Drag to dock the bar at a window edge, or away from the edges to float it"));
     }
     struct du_widget *doc = du_add(u, DU_CANVAS, W_DOC, zero, "");
     if (!doc) return -ENOMEM;
     doc->accepts_tab = 1; doc->wheel_events = 1; doc->pointer_cursor = DESK_CURSOR_TEXT;
     du_set_tip(doc, NULL); doc->help = _("Type your document here. Use the Format menu or the format bar to change how it looks.");
     struct du_widget *ruler = du_add(u, DU_CANVAS, W_RULER, zero, "");
-    if (ruler) { du_set_tip(ruler, NULL); ruler->help = _("Drag the markers to change the indents of the paragraph; click to add a tab stop and drag it off the ruler to remove it."); }
+    if (ruler) { ruler->no_tabstop=1; du_set_tip(ruler, NULL); ruler->help = _("Drag the markers to change the indents of the paragraph; click to add a tab stop and drag it off the ruler to remove it."); }
     struct du_widget *sb = du_add(u, DU_SCROLLBAR, W_SCROLL, zero, ""); if (sb) sb->vertical = 1;
     struct du_widget *hb = du_add(u, DU_SCROLLBAR, W_HSCROLL, zero, ""); if (hb) { hb->vertical = 0; hb->hidden = 1; }
     du_add(u, DU_STATUS, W_STATUS, zero, "");

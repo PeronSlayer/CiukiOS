@@ -297,7 +297,8 @@ int ide_attach(struct ide_app *a,struct du_ui *u)
     du_add(u,DU_HEADER,IDE_HDR_PROJECT,(struct du_rect){0},_("Project")); du_add(u,DU_HEADER,IDE_HDR_EDITOR,(struct du_rect){0},_("Editor"));
     du_add(u,DU_HEADER,IDE_HDR_ERRORS,(struct du_rect){0},_("Errors")); du_add(u,DU_HEADER,IDE_HDR_OUTPUT,(struct du_rect){0},_("Output"));
     du_add(u,DU_LISTVIEW,IDE_FILES,(struct du_rect){0},"")->view=DU_LIST;
-    du_add(u,DU_TEXTAREA,IDE_EDITOR,(struct du_rect){0},"")->data=&a->editor;
+    struct du_widget *editor = du_add(u,DU_TEXTAREA,IDE_EDITOR,(struct du_rect){0},"");
+    editor->data=&a->editor; editor->accepts_tab=1;
     du_add(u,DU_LISTVIEW,IDE_ERROR_LIST,(struct du_rect){0},"")->view=DU_LIST;
     du_add(u,DU_TEXTAREA,IDE_OUTPUT,(struct du_rect){0},"")->data=&a->output;
     struct du_widget *st=du_add(u,DU_STATUS,IDE_STATUS,(struct du_rect){0},"");

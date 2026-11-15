@@ -571,6 +571,10 @@ void lui_input(struct lui *u, const struct ciuki_input_event *e)
             submit(u);
         } else if (it) { struct lui_item copy=*it; activate(u,&copy); }
         break;
+    case DU_KEY_SPACE:
+        if (it && !field_action(it->action)) { struct lui_item copy=*it; activate(u,&copy); }
+        else type_key(u,code);
+        break;
     case DU_KEY_ESC: {
         /* Esc clears the attempt or returns; it never starts a session. */
         int back=u->state.mode==LGN_MODE_SECURITY ? LUI_CANCEL : LUI_BACK;

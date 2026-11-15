@@ -2,6 +2,7 @@
  * Production editor/project/job logic; only OS and file boundaries are fake. */
 #define _POSIX_C_SOURCE 200809L
 #include "app.h"
+#include "tabnav_walk.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -143,6 +144,16 @@ static void editor(void)
     a->model.state=IDE_READY; a->model.built=1; a->editor.modified=1; fail_save=1;
     ide_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=IDE_BUILD},a);
     assert(!a->model.built && a->model.state==IDE_FAILED); fail_save=0;
+    assert(u->dialog.kind); tabnav_walk(u,"CiukIDE save error");
+    tn_edge(u,DU_KEY_ESC,1); tn_edge(u,DU_KEY_ESC,0); assert(!u->dialog.kind);
+    ide_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=IDE_OPEN},a);
+    assert(u->dialog.kind); tabnav_walk(u,"CiukIDE Open Project");
+    tn_edge(u,DU_KEY_ESC,1); tn_edge(u,DU_KEY_ESC,0); assert(!u->dialog.kind);
+    du_focus(u,IDE_EDITOR); a->editor.anchor=a->editor.cursor;
+    size_t old_len=a->editor.len, at=a->editor.cursor;
+    tn_tab(u); assert(du_focused(u)==IDE_EDITOR && a->editor.len==old_len+1 && a->editor.text[at]=='\t');
+    assert(!du_ta_undo(&a->editor) && a->editor.len==old_len);
+    du_focus(u,IDE_OUTPUT); tn_tab(u); assert(du_focused(u)!=IDE_OUTPUT);
     ide_detach(a); free(a); free(u); free(pixels);
 }
 static void syntax(void)

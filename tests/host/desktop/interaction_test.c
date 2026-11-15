@@ -298,10 +298,28 @@ static void console_shortcuts(void)
     clean();assert(!console_live);puts("PASS console shell Alt+Enter, raw modifier/function-key routing and ordinary stacking/minimization");
 }
 #endif
+static void tab_navigation(void)
+{
+    setup(); int a=window_new(10,11,42), b=window_new(12,13,43);
+    desk_focus(&d,-1); d.shell_test=d.tasks_test=d.app_test=0;
+    tap(DU_KEY_TAB); assert(d.sh.taskbar_key && d.sh.task_pick==DESK_CLIENTS);
+    tap(DU_KEY_TAB); assert(d.sh.taskbar_key && d.sh.task_pick==a);
+    tap(DU_KEY_TAB); assert(d.sh.taskbar_key && d.sh.task_pick==b);
+    tap(DU_KEY_TAB); assert(!d.sh.taskbar_key && d.focus<0);
+    event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,1,0);
+    tap(DU_KEY_TAB); assert(d.sh.taskbar_key && d.sh.task_pick==b);
+    tap(DU_KEY_TAB); assert(d.sh.task_pick==a);
+    tap(DU_KEY_TAB); assert(d.sh.task_pick==DESK_CLIENTS);
+    tap(DU_KEY_TAB); assert(!d.sh.taskbar_key && d.focus<0);
+    event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,0,0);
+    /* Application keys still belong to the application. */
+    desk_focus(&d,a); tap(DU_KEY_TAB); assert(d.focus==a && !d.sh.taskbar_key);
+    clean();
+}
 int main(int argc,char **argv)
 {
     frames=argc>1 ? argv[1] : NULL;
-    geometry(); windows(); cursors(); application_focus();
+    geometry(); windows(); cursors(); application_focus(); tab_navigation();
 #ifdef DESK_CONSOLE_WINDOWS
     console_shortcuts();
 #endif

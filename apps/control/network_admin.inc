@@ -91,7 +91,7 @@ static void np_configuration(struct cp_app *a)
     du_combo_set(w,a->np_logons,client ? 2 : 1,client && a->np_record.primary_logon==CIUKI_NETWORK_LOGON_WINDOWS ? 1 : 0);
     if(a->host.sharing_open)add(a,DU_BUTTON,CP_NP_SHARING,24,286,180,24,_("File and Print Sharing..."));
     add(a,DU_BUTTON,CP_NP_WINS,212,286,180,24,_("WINS Configuration..."));
-    add(a,DU_CANVAS,CP_NP_DESCRIPTION,24,318,312,44,""); /* wrapped by np_paint */
+    add(a,DU_CANVAS,CP_NP_DESCRIPTION,24,318,312,44,"")->no_tabstop=1; /* wrapped by np_paint */
     static const char *const node[]={"","b-node","p-node","","m-node","","","","h-node"};
     char line[64];snprintf(line,sizeof(line),_("Node type: %s"),a->np_record.node_type<9 && node[a->np_record.node_type][0] ? node[a->np_record.node_type] : C_("node","unknown"));
     add(a,DU_LABEL,9182,400,290,132,18,line);

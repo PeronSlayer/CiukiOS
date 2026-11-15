@@ -1,3 +1,4 @@
+#include "../desktop/tabnav_walk.h"
 /* SPDX-License-Identifier: MIT */
 #include "../../../apps/setup/setup.h"
 #include "../../../sdk/libsetup/fake/fake.h"
@@ -102,7 +103,7 @@ static int native_path(void *c,const char *dos,char *out,size_t cap){
     if(n<0||(size_t)n>=cap)return -ENAMETOOLONG;out[n]=0;return 0;
 }
 static void frame(const char *name){
-    st_render(&a);char path[1024];snprintf(path,sizeof(path),"%s/%s.frame",folder,name);
+    st_render(&a);tabnav_walk(&ui,name);char path[1024];snprintf(path,sizeof(path),"%s/%s.frame",folder,name);
     FILE *fp=fopen(path,"wb");assert(fp);assert(fwrite(pixels,4,ST_W*ST_H,fp)==ST_W*ST_H);assert(!fclose(fp));
 }
 static void present(void *c,const uint32_t *p,int w,int h){(void)c;(void)p;assert(w==ST_W&&h==ST_H);f.frames++;}
