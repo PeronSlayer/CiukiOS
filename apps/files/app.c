@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: MIT
  * Files controller: layout, menus, panes, selection, operations and jobs. */
 #include "app.h"
-#include "../desktop/profile.h"
+#include "../desktop/documents.h"
 #include "../desktop/customize.h"
 #include "../desktop/icon_labels.h"
 #include "../desktop/settings.h"
@@ -672,7 +672,8 @@ static void places_build(struct files_app *a)
     for (unsigned i = 0; i < 7; i++) {
         if (i == 4 && !a->games_available) continue;
         struct files_place *p = &a->places[a->place_count++];
-        snprintf(p->name, sizeof(p->name), "%s", _(names[i])); snprintf(p->path, sizeof(p->path), "%s", i==2 ? profile_home() : paths[i]);
+        char documents[161];
+        snprintf(p->name, sizeof(p->name), "%s", _(names[i])); snprintf(p->path, sizeof(p->path), "%s", i==2 ? profile_documents(documents) : paths[i]);
         if ((i==0 || i==2) && a->system_labels[i==0 ? 0 : 1][0])
             snprintf(p->name,sizeof(p->name),"%s",a->system_labels[i==0 ? 0 : 1]);
         if (i==6) profile_child(p->path,sizeof(p->path),"Desktop");  /* l10n-ignore */
@@ -1589,10 +1590,15 @@ static void *scan_run(void *arg)
             (void)fm_navigation_load(&s->source,&a->navigation); a->navigation_loaded=1;
         }
         system_labels_read(a,&s->source);
-        if (!a->view_loaded) {
+        {
+            int old_hidden=a->model.show_hidden, old_system=a->model.hide_system, old_extensions=a->model.hide_extensions;
+            int old_single=a->model.single_click, old_separate=a->model.separate_windows, old_columns=a->attribute_column;
             struct fm_vfs adapter=a->model.fs; a->model.fs=s->source;
             (void)fm_view_load(&a->model,&a->attribute_column);
             a->model.fs=adapter; a->view_loaded=1;
+            if (s->kind==SCAN_MEDIA && (old_hidden!=a->model.show_hidden || old_system!=a->model.hide_system ||
+                old_extensions!=a->model.hide_extensions || old_single!=a->model.single_click ||
+                old_separate!=a->model.separate_windows || old_columns!=a->attribute_column)) s->kind=SCAN_REFRESH;
         }
 #ifndef __i386__
         if (s->kind==SCAN_MEDIA && a->poll_clipboard && !scan_cancelled(s)) {
@@ -1755,6 +1761,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     b->view_loaded=a->view_loaded; b->attribute_column=a->attribute_column;
     b->model.show_hidden = a->model.show_hidden; b->model.hide_system = a->model.hide_system;
     b->model.hide_extensions = a->model.hide_extensions;
+    b->model.single_click=a->model.single_click; b->model.separate_windows=a->model.separate_windows;
     if (kind==SCAN_MEDIA && a->model.count) {
         b->model.entries=malloc(a->model.count*sizeof(*b->model.entries));
         if (!b->model.entries) { scan_free(s); return -ENOMEM; }
@@ -1845,10 +1852,12 @@ static void scan_poll(struct files_app *a)
         if (!fm_clipboard_load(&a->model) && before!=clipboard_key(&a->model)) files_update(a);
     }
 #endif
-    if (!a->view_loaded && b->view_loaded) {
+    if (b->view_loaded) {
         a->view_loaded=1; a->attribute_column=b->attribute_column;
         a->model.show_hidden=b->model.show_hidden; a->model.hide_system=b->model.hide_system;
         a->model.hide_extensions=b->model.hide_extensions;
+        a->model.single_click=b->model.single_click; a->model.separate_windows=b->model.separate_windows;
+        W(a,W_LIST)->single_click=a->model.single_click;
     }
     a->reading = a->find_running = a->tree_scanning = 0;
     du_timer_stop(a->ui, T_BROWSER);
@@ -2238,7 +2247,7 @@ static struct du_item screen_pages[] = {{.text={N_("General")}}, {.text={N_("Scr
 static const unsigned property_usages[4] = {3, 1, 2, 0};
 static const char property_screen_text[] = N_("How this MS-DOS program uses the screen in its DOS window.\n"
     "Alt+Enter switches between full screen and a window;\nthe DOS window remembers the last choice for this program.");
-static struct du_item option_pages[] = {{.text={N_("View")}}};
+static struct du_item option_pages[] = {{.text={N_("View")}}, {.text={N_("General")}}};
 #include "script_page.inc"
 static const uint32_t property_bits[] = {CIUKI_ATTR_READONLY, CIUKI_ATTR_HIDDEN, CIUKI_ATTR_ARCHIVE, CIUKI_ATTR_SYSTEM};
 /* Runs on the transfer worker before its recursive count. The completion
@@ -2248,6 +2257,11 @@ static int property_prepare(void *ctx)
     struct files_app *a=ctx; struct fm_job *j=&a->job; const char *path=j->sources[0];
     struct ciuki_file_info *info=&a->property_info; memset(info,0,sizeof(*info));
     int have=a->file_info && !a->file_info(path,info);
+    snprintf(a->property_filesystem,sizeof(a->property_filesystem),"%s",_("Unknown"));
+    if (fm_drive_root(path) && a->media_filesystem) {
+        unsigned drive=!strcmp(path,"/") ? 2u : (unsigned)fold_drive(path[5]);
+        char name[16]; if (!a->media_filesystem(drive,name)) snprintf(a->property_filesystem,sizeof(a->property_filesystem),"%s",name);
+    }
     uint32_t common=info->attributes,either=info->attributes;
     for (unsigned k=1;have && k<j->count;k++) {
         struct ciuki_file_info other;
@@ -2325,6 +2339,23 @@ static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
         du_dialog_close(u);
         if (r<0) files_launch_failed(a,r);
         return;
+    }
+    if (a->property_options && e->type==DU_EV_SELECT && e->id==-7000) {
+        int general=u->dialog.items[3].active==1;
+        for (unsigned i=4;i<u->dialog.count;i++) u->dialog.items[i].hidden=(i<8 ? general : !general);
+        du_invalidate(u,u->dialog.box);
+    }
+    if (a->property_options && e->type==DU_EV_SELECT && e->id==412) {
+        unsigned style=u->dialog.items[12].active;
+        if (style<2) {
+            u->dialog.items[8].value=style==1; u->dialog.items[9].value=style==0;
+            u->dialog.items[10].value=style==0; u->dialog.items[11].value=style==1;
+        }
+        du_invalidate(u,u->dialog.box);
+    }
+    if (a->property_options && e->type==DU_EV_ACTIVATE && e->id>=404 && e->id<=407) {
+        u->dialog.items[12].active=2; /* independently edited custom preferences */
+        du_invalidate(u,u->dialog.box);
     }
     if (e->type==DU_EV_SELECT && !a->property_options) property_page(a);
     if (a->property_have_script && !a->property_options && (e->type==DU_EV_CHANGE || e->type==DU_EV_ACTIVATE) &&
@@ -2407,7 +2438,7 @@ static void property_paint(struct du_ui *u,void *ctx)
     du_text(c,bx+PD_X,by+98,_("Type:"),DU_INK);
     du_text(c,bx+PD_X+120,by+98,floppy ? _("3.5-Inch Floppy Disk") : optical ? _("CD-ROM Drive") : removable ? _("Removable Drive") : _("Local Disk"),DU_INK);
     du_text(c,bx+PD_X,by+116,_("File system:"),DU_INK);
-    du_text(c,bx+PD_X+120,by+116,floppy ? "FAT12" : optical ? "CDFS" : drive==2 ? "FAT32" : "FAT",DU_INK);
+    du_text(c,bx+PD_X+120,by+116,a->property_filesystem,DU_INK);
     drive_sep(u,bx,by,138);
     drive_row(u,bx,by,148,_("Used space:"),a->property_rows[0],blue);
     drive_row(u,bx,by,166,_("Free space:"),a->property_rows[1],purple);
@@ -2444,15 +2475,20 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
     if (button==1) return 0;
     if (a->property_options) {
         int hidden=a->model.show_hidden,system=a->model.hide_system,extensions=a->model.hide_extensions;
+        int single=a->model.single_click,separate=a->model.separate_windows;
         a->model.show_hidden=u->dialog.items[4].value;
         a->model.hide_system=u->dialog.items[5].value;
         a->model.hide_extensions=u->dialog.items[6].value;
+        a->model.single_click=u->dialog.items[8].value;
+        a->model.separate_windows=u->dialog.items[10].value;
         int error=fm_view_save(&a->model,a->attribute_column);
         if (error) {
             fm_operation_result("properties",a->job.count?a->job.sources[0]:a->model.path,error);
             a->model.show_hidden=hidden; a->model.hide_system=system; a->model.hide_extensions=extensions;
+            a->model.single_click=single; a->model.separate_windows=separate;
             snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot save Folder Options: %s"),ciuki_strerror(-error)); return 1;
         }
+        W(a,W_LIST)->single_click=a->model.single_click;
         unsigned map=u->dialog.items[7].value ? FM_SHOW_MAP_DRIVE : 0;
         if ((a->navigation.hidden&FM_SHOW_MAP_DRIVE)!=map) {   /* the per-user navigation record keeps it */
             a->navigation.hidden=(a->navigation.hidden&~(unsigned)FM_SHOW_MAP_DRIVE)|map;
@@ -2605,7 +2641,7 @@ static void properties_dialog(struct files_app *a)
 static void folder_options(struct files_app *a)
 {
     a->property_options=1;
-    du_property_sheet(a->ui,D_INFO,_("Folder Options"),440,270,option_pages,1);
+    du_property_sheet(a->ui,D_INFO,_("Folder Options"),440,270,option_pages,2);
     struct du_dialog *d=&a->ui->dialog; d->accept=property_accept; d->accept_ctx=a;
     d->changed=property_changed; d->sheet_ctx=a;
     /* fx-bc-fm1: Windows 98's Advanced setting "Show Map Network Drive button in toolbar". */
@@ -2616,6 +2652,19 @@ static void folder_options(struct files_app *a)
         struct du_widget *w=du_property_control(a->ui,4+i,DU_CHECKBOX,400+(int)i,(struct du_rect){24,56+(int)i*30,360,24},C_("dialog:files-options", labels[i]));
         w->value=values[i];
     }
+    static const char *const general[]={"&Single-click to open an item", "&Double-click to open an item", "Open each folder in a &separate window", "Open folders in the sa&me window"};
+    int chosen[]={a->model.single_click,!a->model.single_click,a->model.separate_windows,!a->model.separate_windows};
+    for (unsigned i=0;i<4;i++) {
+        struct du_widget *w=du_property_control(a->ui,8+i,DU_RADIO,404+(int)i,(struct du_rect){24,86+(int)i*30,380,24},_(general[i]));
+        w->value=chosen[i]; w->total=i<2 ? 4100 : 4101; w->hidden=1;
+    }
+    static struct du_item styles[]={{.text={N_("Classic")}}, {.text={N_("Web")}}, {.text={N_("Custom")}}};
+    struct du_widget *style=du_property_control(a->ui,12,DU_COMBO,412,(struct du_rect){140,56,264,24},"");
+    style->items=styles; style->count=3; style->hidden=1;
+    style->active=a->model.single_click && !a->model.separate_windows ? 1 :
+        !a->model.single_click && a->model.separate_windows ? 0 : 2;
+    struct du_widget *label=du_property_control(a->ui,13,DU_LABEL,413,(struct du_rect){24,56,112,24},_("Folder &style:"));
+    label->hidden=1; label->buddy=412;
     d->items[2].disabled=1;
 }
 
@@ -3365,7 +3414,7 @@ static void command(struct files_app *a, int id)
     case C_BIN_PROPS: bin_properties(a); break;
     case C_GO_BIN: files_navigate(a, "/Programs"); break;
     case C_GO_DESKTOP: { char path[FM_PATH]; profile_child(path,sizeof(path),"Desktop"); files_navigate(a,path); break; }  /* l10n-ignore */
-    case C_GO_DOCUMENTS: files_navigate(a, profile_home()); break;
+    case C_GO_DOCUMENTS: { char documents[161]; files_navigate(a, profile_documents(documents)); break; }
     case C_GO_GAMES: files_navigate(a, "/Games"); break;
     case C_GO_SYSTEM: files_navigate(a, "/system"); break;
     case C_TREE_OPEN: command(a,C_PRESENT_OPEN); break;
@@ -3903,7 +3952,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         if (e->id == T_JOB) job_tick(a);
         else if (e->id == T_DRAG_REFRESH) drag_refresh(a);
         else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); favorites_service(a); }
-        else if (e->id == T_MEDIA && a->media_read && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui)) {
+        else if (e->id == T_MEDIA && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui)) {
             struct files_worker *w = a->worker;
             if (w && !pthread_mutex_trylock(&w->lock)) {
                 int idle = !w->busy && !w->pending && !w->result;
@@ -3979,7 +4028,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         /* fx-autorun: double-click/Enter runs a drive's default verb, which
          * is AutoPlay when its AUTORUN.INF names a program (autoplay_drive). */
         if (e->id == W_LIST && e->index >= 0 && !a->loading &&
-            (unsigned)e->index < a->model.count && (e->modifiers & DU_CTRL) && !e->keyboard &&
+            (unsigned)e->index < a->model.count && (((e->modifiers & DU_CTRL) && !e->keyboard) || a->model.separate_windows) &&
             a->model.entries[e->index].meta.type == FM_DIR && !a->model.entries[e->index].bin) {
             char path[FM_PATH];
             int r=fm_entry_path(&a->model,(unsigned)e->index,path);
@@ -4047,7 +4096,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
         pages_translated = 1;
         yes_no[0] = _(yes_no[0]); yes_no[1] = _(yes_no[1]);
         translate_pages(property_pages, 2); translate_pages(sharing_pages, 2); translate_pages(drive_sharing_pages, 3);
-        translate_pages(version_pages, 2); translate_pages(screen_pages, 2); translate_pages(script_pages, 2); translate_pages(option_pages, 1);
+        translate_pages(version_pages, 2); translate_pages(screen_pages, 2); translate_pages(script_pages, 2); translate_pages(option_pages, 2);
     }
     copy_menu(a->file_items, file_template, sizeof(file_template)/sizeof(*file_template), "menu:files-file"); copy_menu(a->bin_items, bin_template, BIN_ITEMS, "menu:files-bin"); copy_menu(a->edit_items, edit_template, sizeof(edit_template)/sizeof(*edit_template), "menu:files-edit");
     copy_menu(a->view_items, view_template, sizeof(view_template)/sizeof(*view_template), "menu:files-view"); copy_menu(a->go_items, go_template, 14, "menu:files-go"); copy_menu(a->help_items, help_template, 3, "menu:files-help");
@@ -4136,7 +4185,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
         du_dialog_close(u);
         if (files_navigate(a, FM_COMPUTER)) return -EIO;
     }
-    if (a->media_read && !a->test) du_timer_start(u,T_MEDIA,1000000000u,1);
+    if (!a->test) du_timer_start(u,T_MEDIA,1000000000u,1);
     uint64_t end=setup_clock();
     struct du_icon_stats icons; du_icon_snapshot(&icons);
     fprintf(stderr,"[files] startup pid=%u window=%p widgets_us=%llu portrait_us=%llu layout_us=%llu scan_us=%llu total_us=%llu icon_reads=%llu icon_bytes=%llu\n",

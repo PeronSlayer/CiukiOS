@@ -151,6 +151,9 @@ static void rich_pages(const char *folder)
     assert(desk_help_encode(argument,1,8,41,hlp,""));
     assert(!help_open_argument(a,argument) && u->dialog.id==H_D_POPUP && a->topic==base_topic && a->back_count==base_history && !a->document);
     frame(u); du_dialog_close(u); frame(u);
+    assert(desk_help_encode(argument,1,8,41,hlp,"@0028001E"));
+    assert(!help_open_argument(a,argument) && u->dialog.popup==2 && u->dialog.box.x==30 && u->dialog.box.y==56);
+    du_dialog_close(u); assert(desk_help_encode(argument,1,8,41,hlp,""));
     unsigned quits=0; a->quit=count_popup_quit; a->host=&quits; a->popup_only=1;
     assert(!help_open_argument(a,argument)); du_dialog_close(u);
     assert(quits==1 && !a->popup_only); a->quit=NULL; a->host=NULL;

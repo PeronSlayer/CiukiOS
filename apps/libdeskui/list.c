@@ -748,7 +748,7 @@ int du_list_press(struct du_ui *u, struct du_widget *w, int button, int x, int y
         du_invalidate(u, l.area);
         return 1;
     }
-    int dbl = index >= 0 && u->last_click_widget == w->id && u->last_click_index == index &&
+    int dbl = !w->single_click && index >= 0 && u->last_click_widget == w->id && u->last_click_index == index &&
               u->now - u->last_click_ns < ((uint64_t)u->input_double_ms*1000000ull) &&
               x - u->last_click_x <= 4 && u->last_click_x - x <= 4 && y - u->last_click_y <= 4 && u->last_click_y - y <= 4;
     if (index >= 0) w->active = (unsigned)index;
@@ -760,7 +760,7 @@ int du_list_press(struct du_ui *u, struct du_widget *w, int button, int x, int y
         u->last_click_widget = -1;
         du_emit(u, (struct du_event){.type = DU_EV_OPEN, .id = w->id, .index = index});
     } else {
-        if (w->file_drag && index>=0) { w->drag=50; w->file_drag_button=1; w->file_drag_x=x; w->file_drag_y=y; w->file_drag_pending=pending; }
+        if ((w->file_drag || w->single_click) && index>=0) { w->drag=50; w->file_drag_button=1; w->file_drag_x=x; w->file_drag_y=y; w->file_drag_pending=pending; }
         u->last_click_widget = w->id; u->last_click_index = index; u->last_click_ns = u->now;
         u->last_click_x = x; u->last_click_y = y;
     }
@@ -787,6 +787,7 @@ void du_list_motion(struct du_ui *u, struct du_widget *w, int x, int y)
      * square of 4 pixels on either side of the press point (DragDetect). */
     if ((w->drag==50 || w->drag==52) && (abs(x-w->file_drag_x)>4 || abs(y-w->file_drag_y)>4)) {
         w->drag++; u->last_click_widget=-1; w->file_drag_pending=0;
+        if (!w->file_drag) return;
         du_emit(u,(struct du_event){.type=DU_EV_DRAG,.id=w->id,.index=(int)w->active,.key=(unsigned)w->file_drag_button,
                                     .x=w->file_drag_x,.y=w->file_drag_y});
         return;
@@ -812,6 +813,11 @@ void du_list_release(struct du_ui *u, struct du_widget *w)
         du_emit(u,(struct du_event){.type=DU_EV_CHANGE,.id=w->id,.index=drag-30});
     }
     if (drag==50 && pending && w->active<w->count) select_event(u,w,(int)w->active,0,DU_SELECT_RELEASE);
+    if (drag==50 && w->single_click && !(u->modifiers & (DU_CTRL|DU_SHIFT|DU_ALT)) &&
+        w->active<w->count && du_list_hit(w,u->mouse_x,u->mouse_y)==(int)w->active) {
+        u->last_click_widget=-1;
+        du_emit(u,(struct du_event){.type=DU_EV_OPEN,.id=w->id,.index=(int)w->active});
+    }
     if (drag==52) {
         if (pending && w->active<w->count) select_event(u,w,(int)w->active,0,DU_SELECT_RELEASE);
         du_emit(u,(struct du_event){.type=DU_EV_CONTEXT,.id=w->id,.index=(int)w->active,.x=u->mouse_x,.y=u->mouse_y});

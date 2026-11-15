@@ -253,6 +253,13 @@ static int media_label_key(unsigned drive,struct files_label_key *key)
     if (!key->inf_status) { key->size=meta.size; key->ino=meta.ino; key->modified=meta.modified; }
     return 0;
 }
+static int media_filesystem(unsigned drive,char out[16])
+{
+    struct ciuki_media_filesystem v={.version=CIUKI_MEDIA_VERSION,.size=sizeof(v),.drive=drive};
+    int fd=open("/dev/media",O_RDONLY|O_CLOEXEC); if (fd<0) return -errno;
+    int e=ciuki_devctl(fd,MEDIA_GET_FILESYSTEM,&v,sizeof(v)) ? -errno : 0; close(fd);
+    if (!e) { memcpy(out,v.name,16); out[15]=0; } return e;
+}
 static int media_read(struct ciuki_media_state *s)
 {
     *s=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(*s)};
@@ -420,7 +427,7 @@ static int find_people(int channel)
 int main(int argc, char **argv)
 {
     (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
-    int channel = 3, test = 0, bin_properties = 0, find = 0, people=0, computer=0, dialup=0, shell_action=0, folder_options=0, cleanup_drive=-1, presentation=0, network_drive=0;
+    int channel = 3, test = 0, bin_properties = 0, find = 0, people=0, computer=0, dialup=0, shell_action=0, folder_options=0, documents_properties=0, cleanup_drive=-1, presentation=0, network_drive=0;
     int disk_tool=FM_TOOL_NONE, disk_tool_drive=-1;
     const char *shell_path=NULL,*open_document=NULL,*select_target=NULL; char shell_parent[FM_PATH];
     char **shell_paths=NULL; unsigned shell_count=0;
@@ -443,6 +450,7 @@ int main(int argc, char **argv)
             presentation=files_presentation_argument(argv[i]);
         }
         else if (!strcmp(argv[i],"--folder-options")) folder_options=1;
+        else if (!strcmp(argv[i],"--documents-properties")) documents_properties=1;
         else if (!strcmp(argv[i],"--map-drive")) network_drive=1;          /* fx-bc-ux1: My Computer / Network Neighborhood menus */
         else if (!strcmp(argv[i],"--disconnect-drive")) network_drive=2;
         else if (!strncmp(argv[i],"--select=",9)) {
@@ -507,7 +515,7 @@ int main(int argc, char **argv)
     a->global_resource_warnings=!test;
     a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined;
     a->poll_clipboard=1; a->media_label_key=media_label_key; a->media_label=media_label; a->media_autoplay=media_autoplay; a->media_read=media_read; a->media_remove=media_remove; a->media_blockers=media_blockers;
-    a->media_load=media_load; a->media_space=media_space; a->ntfs_status=ntfs_status;
+    a->media_load=media_load; a->media_space=media_space; a->media_filesystem=media_filesystem; a->ntfs_status=ntfs_status;
     a->media_defrag=media_defrag; a->media_convert=media_convert; a->media_format=media_format; a->media_format_status=media_format_status; a->cleanup_fs=fm_native_cleanup_vfs();
     a->backup_call=native_backup; a->media_image=media_image; a->media_format=media_format; a->cleanup_fs=fm_native_cleanup_vfs();
     a->file_info=native_info; a->set_attributes=native_attributes; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
@@ -524,6 +532,7 @@ int main(int argc, char **argv)
     if (!test && du_file_icons_start(m->ui.wake, m->ui.wake_ctx)) fprintf(stderr, "Files: icon worker unavailable\n");
     if (cleanup_drive>=2) { a->disk_drive=cleanup_drive; a->disk_pending=1; }
     a->disk_tool_request=disk_tool; a->disk_tool_drive=disk_tool_drive;
+    if (documents_properties) files_documents_properties(a);
     if (shell_action) files_shell_action(a,shell_action,shell_path);
     if (open_document) files_open_document(a,open_document);
     if (select_target) (void)files_select_target(a,select_target);

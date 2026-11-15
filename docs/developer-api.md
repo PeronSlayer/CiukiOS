@@ -2213,6 +2213,20 @@ struct ciuki_media_state_v1 {
 };
 ```
 
+Mounted filesystem identity: input version/size/drive; other fields zero.
+Returns ENOENT for an absent/stale mount. Does no device I/O.
+
+```c
+#define MEDIA_GET_FILESYSTEM 0x4d26u
+struct ciuki_media_filesystem {
+    uint32_t version;
+    uint32_t size;
+    uint32_t drive;
+    uint32_t generation;
+    char name[16];
+};
+```
+
 F2-51: independent per-letter arrival metadata; safe-removal ABI is unchanged.
 
 ```c
@@ -10354,6 +10368,12 @@ close requires all callers to have stopped using the face.
 ```c
 int ciuki_font_open(const char *path, struct ciuki_font_face **out);
 void ciuki_font_close(struct ciuki_font_face *);
+```
+
+Declared OS/2 code-page ranges; missing/version-0 table returns ENOENT.
+
+```c
+int ciuki_font_codepages(struct ciuki_font_face *, uint32_t out[2]);
 int ciuki_font_get_metrics(struct ciuki_font_face *, struct ciuki_font_metrics *);
 int ciuki_font_get_classification(struct ciuki_font_face *, struct ciuki_font_classification *);
 int ciuki_font_get_size_metrics(struct ciuki_font_face *, unsigned em_size, struct ciuki_font_size_metrics *);
@@ -12492,6 +12512,12 @@ char tip[96];
 exclude decorative/pointer-only controls from Tab
 
 ```c
+uint8_t single_click;
+```
+
+list activation on an unmodified release, retained drag support
+
+```c
 const char *help;
 ```
 
@@ -12608,7 +12634,13 @@ enum du_dialog_icon { DU_DLG_ICON_NONE, DU_DLG_ICON_INFO, DU_DLG_ICON_WARNING, D
 Directory entries for the open/save dialog, from a replaceable lister.
 
 ```c
-struct du_file_entry { char name[256]; int directory; uint64_t size; };
+#define DU_FILE_NAME 766
+```
+
+255 UTF-16 units in UTF-8, matching the native file model
+
+```c
+struct du_file_entry { char name[DU_FILE_NAME]; int directory; uint64_t size; };
 typedef int (*du_lister)(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count);
 int du_posix_lister(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count);
 
@@ -12694,7 +12726,8 @@ items from this index on are drawn by on_draw (0: none)
 
 fx-owned-dialogs: a modeless dialog (Find, Replace) leaves its owner
 usable; popup: a frameless pop-up (Help pop-ups) whose box is given
-in the owner's client coordinates.
+in the owner's client coordinates; popup==2 requests physical screen
+coordinates, applied by an owned MOVE before the first presentation.
 
 ```c
 int modeless, popup;
@@ -13176,6 +13209,8 @@ enum { DU_FILE_SAVE = 1, DU_FILE_OVERWRITE_PROMPT = 2, DU_FILE_FILE_MUST_EXIST =
        DU_FILE_ALLOW_MULTIPLE = 32, DU_FILE_READONLY_BOX = 64, DU_FILE_READONLY = 128,
        DU_FILE_CREATE_PROMPT = 256 };
 typedef int (*du_mkdir_fn)(void *ctx, const char *path);
+typedef int (*du_rename_fn)(void *ctx, const char *from, const char *to);
+typedef int (*du_remove_fn)(void *ctx, const char *path);
 ```
 
 Optional caller-owned output, valid until the dialog ends. files receives a
@@ -13208,6 +13243,9 @@ struct du_file_options {
     du_mkdir_fn make_dir;
     void *make_dir_ctx;
     struct du_file_result *result;
+    du_rename_fn rename_item;
+    du_remove_fn remove_item;
+    void *operation_ctx;
 };
 int du_file_open(struct du_ui *, int id, const struct du_file_options *);
 ```
@@ -13222,14 +13260,39 @@ int du_pattern_match(const char *patterns, const char *name);
 G16 Font dialog (ChooseFont). initial may be NULL. families lists the face
 names offered (NULL, 0: a built-in list of the UI faces). The result text of
 DU_EV_DIALOG index 0 is du_font_format()'s form; du_font_parse reads it. The
-Script lists the supported native character sets (currently Western). The
+Script lists character sets reported by the font catalog (legacy callers
+without coverage metadata retain Western). The
 sample line uses the UI face, bold for DU_FONT_BOLD, unless the application
 draws it: sample, when set, paints the preview in the given rectangle.
 
 ```c
 #define DU_FONT_BOLD   1u
 #define DU_FONT_ITALIC 2u
-struct du_font_choice { char family[64]; unsigned style, points, underline, strikeout; uint32_t color; };
+struct du_font_choice {
+    char family[64];
+    unsigned style;
+    unsigned points;
+    unsigned underline;
+    unsigned strikeout;
+    uint32_t color;
+    unsigned charset;
+};
+```
+
+Script mask bits: Western, Central European, Greek, Cyrillic, Hebrew,
+Arabic, Turkish, Baltic, Vietnamese, Thai, Japanese, Korean, Simplified
+Chinese, Traditional Chinese, Johab, OEM, Symbol.
+A catalog comes from the installed font/printer provider, not guessed names.
+
+```c
+#define DU_FONT_SCREEN 1u
+#define DU_FONT_PRINTER 2u
+struct du_font_face {
+    const char *family;
+    uint32_t scripts;
+    unsigned sources;
+};
+
 #define DU_FONT_NO_EFFECTS 1u
 #define DU_FONT_FIXED_CELL 2u
 ```
@@ -13238,6 +13301,8 @@ only the initial size/face, Regular and Bold
 
 ```c
 typedef void (*du_sample_fn)(struct du_canvas *, struct du_rect, const struct du_font_choice *, void *ctx);
+int du_font_dialog_catalog(struct du_ui *, int id, const struct du_font_choice *,
+    const struct du_font_face *, unsigned count, unsigned source, unsigned flags, du_sample_fn, void *);
 int du_font_dialog(struct du_ui *, int id, const struct du_font_choice *initial,
                    const char *const *families, unsigned family_count, unsigned flags,
                    du_sample_fn sample, void *sample_ctx);
@@ -13284,14 +13349,16 @@ void du_rgb_to_hsl(uint32_t rgb, unsigned *h, unsigned *s, unsigned *l);
 uint32_t du_hsl_to_rgb(unsigned h, unsigned s, unsigned l);
 ```
 
-G16 Browse for Folder (SHBrowseForFolder with BIF_RETURNONLYFSDIRS). The
-tree starts at root ("/" when NULL) and opens initial. prompt is shown above
+Browse for Folder returns filesystem directories. NULL, "Desktop" and
+"Computer" expose shell roots; an absolute root restricts the tree.
+DU_FOLDER_EDITBOX enables a typed destination with validation. The
+tree starts at root and opens initial. prompt is shown above
 the tree. F2 and Make New Folder edit the selected non-root name in place;
 rename_dir defaults to POSIX rename, Enter commits and Escape cancels.
 Result: DU_EV_DIALOG index 0, text the folder path.
 
 ```c
-typedef int (*du_rename_fn)(void *ctx, const char *from, const char *to);
+#define DU_FOLDER_EDITBOX 0x1000u
 struct du_folder_options {
     const char *title;
     const char *prompt;
@@ -13300,7 +13367,7 @@ struct du_folder_options {
     unsigned flags;
 ```
 
-DU_FILE_NO_NEW_FOLDER
+DU_FILE_NO_NEW_FOLDER | DU_FOLDER_EDITBOX
 
 ```c
 du_lister lister;

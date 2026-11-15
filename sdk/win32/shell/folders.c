@@ -118,7 +118,50 @@ static int profile_root(char out[200])
   while(n>3 && out[n-1]=='\\')out[--n]=0;
   return 1;
 }
+/* The native My Documents Target page persists independently of HOME. Read
+ * the same per-session record through normal Win32 file access; permissions
+ * remain enforced by the kernel. No profile migration or file movement. */
+static int document_dos_path(const char *native,char out[260])
+{
+  const char *rest=native; unsigned drive='C',at=0;
+  if(native[0]=='/') {
+    if(native[1]=='m' && native[2]=='n' && native[3]=='t' && native[4]=='/' &&
+       ((native[5]>='a' && native[5]<='z') || (native[5]>='A' && native[5]<='Z')) && native[6]=='/') { drive=(unsigned char)native[5]; rest=native+7; }
+    else rest=native+1;
+    out[at++]=(char)drive; out[at++]=':'; out[at++]='\\';
+  }
+  for(;*rest;rest++) { if(at==259)return 0; out[at++]=*rest=='/' ? '\\' : *rest; }
+  out[at]=0; return 1;
+}
+extern HANDLE W32API CreateFileW(const WCHAR *,DWORD,DWORD,SECURITY_ATTRIBUTES *,DWORD,DWORD,HANDLE);
+extern BOOL W32API CreateDirectoryW(const WCHAR *,SECURITY_ATTRIBUTES *);
+extern DWORD W32API GetFileAttributesW(const WCHAR *);
+static int redirected_documents(char out[260])
+{
+  char settings[200],record[260],dos[260],bytes[161];
+  DWORD n=GetEnvironmentVariableA("CIUKI_SETTINGS",settings,sizeof(settings));
+  if(!n) shell_copy(settings,sizeof(settings),"/system/settings/desktop.cfg");
+  else if(n>=sizeof(settings))return 0;
+  unsigned end=0;
+  for(unsigned i=0;settings[i];i++)if(settings[i]=='/' || settings[i]=='\\')end=i+1;
+  if(!end || end+17>=sizeof(record))return 0;
+  w32_copy(record,settings,end); shell_copy(record+end,sizeof(record)-end,"documents.target");
+  if(!document_dos_path(record,dos))return 0;
+  WCHAR wide[260]; if(!shell_utf8_decode(dos,wide,260))return 0;
+  HANDLE f=CreateFileW(wide,0x80000000u,7,0,3,0,0); if(f==(HANDLE)~0u)return 0;
+  DWORD used=0; BOOL read=ReadFile(f,bytes,sizeof(bytes),&used,0); CloseHandle(f);
+  if(!read || used<2 || used==sizeof(bytes) || bytes[0]!='/' || bytes[used-1]!='\n')return 0;
+  bytes[used-1]=0;
+  for(unsigned i=0;i<used-1;i++)if((unsigned char)bytes[i]<32 || bytes[i]=='\\')return 0;
+  if(!document_dos_path(bytes,dos) || !shell_utf8_decode(dos,wide,260))return 0;
+  return shell_copy(out,260,dos); /* UTF-8 until the public A/W boundary */
+}
 static int personal_folder(unsigned id,char out[260]) {
+  char redirected[260]; WCHAR wide[260];
+  if(id==5 && redirected_documents(redirected)) {
+    if(shell_utf8_decode(redirected,wide,260) && shell_ansi(wide,out,260))return 1;
+    SetLastError(1113);return -1;
+  }
   for(unsigned i=0;i<sizeof(personal)/sizeof(*personal);i++)if(personal[i].id==id){
     if(personal[i].name){
       DWORD h,type=0,n=260;
@@ -163,9 +206,28 @@ HRESULT W32API SHGetFolderPathA(HANDLE w,int id,HANDLE token,DWORD flags,char *o
   return SHGetSpecialFolderPathA(w,out,id,0)?0:(HRESULT)(0x80070000u|GetLastError());
 }
 BOOL W32API SHGetSpecialFolderPathW(HANDLE w,WCHAR *out,int id,BOOL create) {
+  if(!out){SetLastError(87);return 0;}
+  char redirected[260];
+  if(((unsigned)id&255)==5 && redirected_documents(redirected)) {
+    if(!shell_utf8_decode(redirected,out,260)){SetLastError(1113);return 0;}
+    if(create || (id&0x8000)) {
+      WCHAR path[260];unsigned n=0;
+      do {path[n]=out[n];}while(out[n++] && n<260);
+      for(unsigned i=3;;i++) {
+        if(path[i]!='\\' && path[i])continue;
+        WCHAR saved=path[i];path[i]=0;
+        if(!CreateDirectoryW(path,0)) {
+          DWORD e=GetLastError(),attr=GetFileAttributesW(path);
+          if((e!=183 && e!=80) || attr==UINT32_MAX || !(attr&16)){SetLastError(e);return 0;}
+        }
+        path[i]=saved;if(!saved)break;
+      }
+    }
+    return 1;
+  }
   char a[260];return SHGetSpecialFolderPathA(w,a,id,create) && shell_wide(a,out,260);
 }
 HRESULT W32API SHGetFolderPathW(HANDLE w,int id,HANDLE token,DWORD flags,WCHAR *out) {
-  char a[260];HRESULT r=SHGetFolderPathA(w,id,token,flags,a);
-  return r?r:shell_wide(a,out,260)?0:(HRESULT)0x80070057u;
+  if(token || flags>1)return (HRESULT)0x80070057u;
+  return SHGetSpecialFolderPathW(w,out,id,0)?0:(HRESULT)(0x80070000u|GetLastError());
 }

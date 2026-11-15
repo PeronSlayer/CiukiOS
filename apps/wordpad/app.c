@@ -2,6 +2,8 @@
  * WordPad application logic. Layout of the file: helpers, editing core,
  * view and painting, find, files, dialogs, commands, events, lifecycle. */
 #include "app.h"
+#include "../desktop/documents.h"
+#undef stat /* SDK sys/stat.h aliases stat; cn_fs.stat is an application callback. */
 #include "l10n.h"
 #include "ole.h"
 #include "../libdeskui/clipboard.h"
@@ -1716,7 +1718,10 @@ static void font_dialog(struct wp_app *a)
         .style = (current.flags & WP_BOLD ? DU_FONT_BOLD : 0) | (current.flags & WP_ITALIC ? DU_FONT_ITALIC : 0),
         .underline = !!(current.flags & WP_UNDERLINE), .strikeout = !!(current.flags & WP_STRIKE), .color = a->doc.colors[current.color]};
     snprintf(c.family, sizeof(c.family), "%s", a->doc.fonts[current.font].name);
-    if (du_font_dialog(a->ui, D_FONT, &c, faces, a->doc.nfonts, 0, font_sample, a))
+    struct du_font_face catalog[WP_FONTS];
+    for (unsigned i=0;i<a->doc.nfonts;i++) catalog[i]=(struct du_font_face){faces[i],
+        a->draw->scripts ? a->draw->scripts(a->draw->text.ctx,a->doc.fonts[i].family,current.flags) : 1,DU_FONT_SCREEN|DU_FONT_PRINTER};
+    if (du_font_dialog_catalog(a->ui,D_FONT,&c,catalog,a->doc.nfonts,DU_FONT_SCREEN,0,font_sample,a))
         failure(a, _("The Font dialog could not be opened:"), "", ENOMEM);
     else du_font_size_limits(a->ui, WP_SIZE_MIN / 2, WP_SIZE_MAX / 2);
 }
@@ -3139,7 +3144,8 @@ int wp_attach(struct wp_app *a, struct du_ui *u)
     a->ui = u; u->event = wp_event; u->user = a; u->layout = resize_layout; u->paint = paint_hook; u->text_caret = document_caret;
     if (wp_init(&a->doc) || wp_init(&a->clip)) return -ENOMEM;
     wp_layout_init(&a->lay); wp_layout_init(&a->plo);
-    a->crlf = 1; a->show_toolbar = a->show_format = a->show_ruler = a->show_status = 1; strcpy(a->dir, "/"); strcpy(a->filter, TEXT_FILTER);
+    char documents[161];
+    a->crlf = 1; a->show_toolbar = a->show_format = a->show_ruler = a->show_status = 1; snprintf(a->dir,sizeof(a->dir),"%s",profile_documents(documents)); strcpy(a->filter, TEXT_FILTER);
     a->page = wp_default_page_setup(a->a4); a->dirty_para = NO_PARA; a->caret_on = 1;
     memcpy(a->file_items, file_template, sizeof(file_template)); memcpy(a->edit_items, edit_template, sizeof(edit_template));
     memcpy(a->view_items, view_template, sizeof(view_template)); memcpy(a->insert_items, insert_template, sizeof(insert_template));

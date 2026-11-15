@@ -47,6 +47,8 @@ static void folder_transfer_cases(struct fm_model *other)
             view.kind=(enum fm_job_kind)kind; view.state=FM_RUNNING;
             pthread_mutex_lock(&f->transfer->lock); f->transfer->view=view; pthread_mutex_unlock(&f->transfer->lock);
             f->transfer->started_at=job_now()-3000000000ull; f->progress_ns=0; desk_folder_service(&d);
+            assert((f->dialog->dialog.on_draw!=NULL)==(kind==FM_COPY || kind==FM_MOVE));
+            f->dialog->now=1000000000ull; f->dialog->dirty=1;
             char name[64]; snprintf(name,sizeof(name),"desktop-transfer-%u-%u",theme,kind); capture(name);
         }
         view.existing=(struct fm_meta){.type=FM_FILE,.size=100}; view.meta=(struct fm_meta){.type=FM_FILE,.size=200};

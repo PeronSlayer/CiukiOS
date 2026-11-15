@@ -59,7 +59,8 @@ struct help_row { int topic, book; };                     /* contents row: topic
 struct help_location {
     int topic, scroll;
     unsigned page;
-    size_t offset, cursor;
+    size_t offset, cursor, anchor;
+    unsigned top, left;
     char path[256];
 };
 struct help_app {
@@ -70,7 +71,10 @@ struct help_app {
     struct help_index_entry *index; struct du_item *index_rows; char (*index_labels)[HELP_KEYWORD_MAX + 64]; unsigned index_count;
     struct help_hit hits[HELP_HITS_MAX]; struct du_item hit_rows[HELP_HITS_MAX]; unsigned hit_count; char hit_status[64];
     int topic;                                            /* -1: a file is shown */
-    struct help_location back[HELP_BACK_MAX]; unsigned back_count;
+    struct help_location back[HELP_BACK_MAX], forward[HELP_BACK_MAX], history_origin;
+    unsigned back_count, forward_count;
+    int history_forward, pane_hidden;
+    int popup_position_set, popup_x, popup_y;
     char path[256], note[160];
     struct hf_document *document; unsigned external_page; size_t external_offset;
     int page_scroll, page_height, restoring, popup_only, page_select_dragged;
@@ -80,11 +84,13 @@ struct help_app {
     int wizard, wizard_step, wizard_answer;
     unsigned wizard_history[16], wizard_depth;
     void (*quit)(void *host); void *host;
+    void (*printing)(void *host, const char *title, const char *text, size_t length);
     int (*reopen_back)(struct help_app *, const struct help_location *);
-    struct du_menu menus[3]; struct du_menu_item file_items[5], edit_items[2], help_items[3];
+    int (*reload_current)(struct help_app *, const struct help_location *);
+    struct du_menu menus[4]; struct du_menu_item file_items[5], edit_items[2], help_items[3], option_items[6];
     struct du_item tabs[3];
 };
-enum { H_M_OPEN = 1, H_M_EXIT, H_M_COPY, H_M_SELALL, H_M_ABOUT, H_M_BACK, H_M_HELP,
+enum { H_M_OPEN = 1, H_M_EXIT, H_M_COPY, H_M_SELALL, H_M_ABOUT, H_M_BACK, H_M_HELP, H_M_FORWARD, H_M_PRINT, H_M_REFRESH, H_M_PANE, H_M_LOCATE,
        H_TABS = 100, H_TREE, H_INDEX_EDIT, H_INDEX_LIST, H_SEARCH_EDIT, H_SEARCH_GO, H_SEARCH_LIST, H_TEXT, H_STATUS, H_BACK,
        H_LINKS, H_LINK_LABEL, H_WIZARD, H_WIZ_BACK, H_WIZ_NEXT, H_WIZ_CANCEL, H_WIZ_YES, H_WIZ_NO,
        H_PAGE_SCROLL, H_D_OPEN = 200, H_D_INFO, H_D_POPUP };
@@ -93,7 +99,10 @@ int help_attach(struct help_app *, struct du_ui *);
 void help_detach(struct help_app *);
 void help_show_topic(struct help_app *, int topic);        /* also expands its book and records Back */
 void help_back(struct help_app *);
+void help_forward(struct help_app *);
 int help_back_restore(struct help_app *, struct hf_document *, const struct help_location *);
+int help_back_text_restore(struct help_app *,const char *,const char *,size_t,const struct help_location *);
+int help_reload_restore(struct help_app *,struct hf_document *,const char *,const char *,size_t,const struct help_location *);
 void help_tab(struct help_app *, int tab);
 void help_search_run(struct help_app *);                   /* the Search tab's query */
 /* "topic:<id>" opens that topic, anything else is a text file path. */

@@ -1164,7 +1164,8 @@ int main(int argc, char **argv)
     raw_files_event(&ui,&paste_batch,&app);assert(app.pending_command==6);
     files_test_wait(&app);
     assert(fm_same_path(app.model.path, "/system/Ciuki") && app.model.count == 0 && app.job_active);
-    dump("copy-progress");
+    uint64_t progress_time=ui.now; ui.now=1000000000ull; du_invalidate(&ui,ui.dialog.box);
+    dump("copy-progress"); ui.now=progress_time;
     tick();
     assert(!app.job_active && checkpoint_count == 4 && fake_lookup("/system/Ciuki/BOOT.CFG") >= 0);
     assert(app.model.count == 1 && app.model.entries[0].selected);

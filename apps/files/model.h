@@ -89,6 +89,7 @@ struct fm_model {
     char find[FM_NAME]; size_t find_length; uint64_t find_deadline;
     char **clipboard; unsigned clipboard_count; int cut;
     int show_hidden, hide_system, hide_extensions;
+    int single_click, separate_windows;
     /* G2: records behind the Recycle Bin view's entries, and the drives whose
      * volumes are fixed disks (bit 0 = A:; C: always counts). */
     struct rb_item *bin; unsigned bin_count; uint32_t fixed;

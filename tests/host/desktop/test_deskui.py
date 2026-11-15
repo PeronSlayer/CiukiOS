@@ -69,7 +69,7 @@ FILES_FRAMES = {'files-about.xrgb': 'ea5e4a113cc535de849163245cad0287bdf77ccccc6
  'files-confirm-delete.xrgb': 'c7b78cee347ce2fc291a31d5c41a1b4f4773d9f32fe182860c11a627387774f6',
  'files-context-background.xrgb': '8e1472e3be06334b561c77e3c311c1124d38ee794f1de8367266fd72d390fe34',
  'files-context-item.xrgb': 'fcd2c7ee802b9f729b2a1210db0bcf3a9e58f9e6b87c5c8b6ab65d70407b5345',
- 'files-copy-progress.xrgb': '813f02fe89bab3d25c864f7da3ff9224defd97e502debd5fe04d97c196184d44',
+ 'files-copy-progress.xrgb': 'b98aefc70d57dab1b99552daf814372e061d2c11c312b491d0c4c5912a71e650',
  'files-cp1-system.xrgb': 'adae3ec3e11f03d0fd5b3496d1a2d77e517a5969ae70866f071151fde67c791e',
  'files-cp2-new-folder.xrgb': 'b0ce518d1edfe9d788c8b989660d22974a3c9a52b808f00195c3fdb8f045ea83',
  'files-cp3-renamed.xrgb': 'fb9e009e253f937b4e42824f910214f412aca7009ee3e4e8eb951b203f650143',
@@ -240,6 +240,28 @@ class DeskuiTests(unittest.TestCase):
             frames=True, cflags=("-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-pthread"))
         self.assertIn("PASS G15 libdeskui help", stdout)
         self.check_frames(digests, HELP_TOOLKIT_FRAMES, "HELP_TOOLKIT")
+
+    def test_winhelp_popup_position(self):
+        stdout, _ = self.run_harness("help-popup-position", ["tests/host/desktop/help_popup_position_test.c",
+            "sdk/win32/user32/help.c", "sdk/win32/services/bytes.c"],
+            cflags=("-DW32_HOST_MODEL", "-I"+str(ROOT/"sdk/win32/include"), "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
+        self.assertIn("PASS Y03", stdout)
+
+    def test_documents_win32_location(self):
+        stdout, _ = self.run_harness("documents-shell", ["tests/host/desktop/documents_shell_test.c"],
+            cflags=("-DW32_HOST_MODEL", "-I"+str(ROOT/"sdk/win32/include"), "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
+        self.assertIn("PASS S02 Win32",stdout)
+
+    def test_office_thumbnails(self):
+        stdout, _ = self.run_harness("office-preview", ["tests/host/desktop/office_preview_test.c",
+            "apps/files/office_preview.c", "apps/wordpad/ole.c", "apps/libdeskui/metafile.c",
+            "apps/libdeskui/clipstore.c", "tests/host/desktop/fake_vfs.c", "apps/files/app.c",
+            "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT], cflags=("-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
+        self.assertIn("PASS S32", stdout)
+
+    def test_documents_location(self):
+        stdout, _ = self.run_harness("documents-location", ["tests/host/desktop/documents_test.c", "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT], lambda folder: folder)
+        self.assertIn("PASS S02", stdout)
 
     def test_dialog_places(self):
         sources = ['tests/host/desktop/dialog_places_test.c',

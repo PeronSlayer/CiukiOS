@@ -13,6 +13,7 @@
 #include "shell_icons.h"
 #include "../files/link_recovery.h"
 #include "input_text.h"
+#include "documents.h"
 #include "catalog.h"
 #include "quickview.h"
 #include "l10n.h"
@@ -23,6 +24,12 @@
 #include <string.h>
 #include <sys/mman.h>
 
+static const char *shell_documents(struct desktop *d)
+{
+    static char path[161]; /* desktop event thread only; callers copy immediately */
+    return documents_read_at(path,d->sh.profile.settings[0] ? d->sh.profile.settings : profile_settings(),
+        d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents");
+}
 static int shortcut_hotkey(struct desktop *,int,int);
 static void shortcut_programs_menu(struct desktop *,struct sh_menu *,int);
 
@@ -1592,11 +1599,12 @@ static void act(struct desktop *d, const struct sh_item *it)
         break;
     case SH_ACT_ICON_OPEN: icon_open(d, it->arg); break;
     case SH_ACT_ICON_EXPLORE:
-        if (it->arg>=0 && it->arg<=2 && it->arg<d->sh.icon_count) shell_explore(d,d->sh.icons[it->arg].argument);
+        if (it->arg>=0 && it->arg<=2 && it->arg<d->sh.icon_count) shell_explore(d,it->arg==1 ? shell_documents(d) : d->sh.icons[it->arg].argument);
         break;
     case SH_ACT_ICON_FIND: desk_shell_find(d, it->arg); break;
     case SH_ACT_NET_DRIVE: shell_files_args(d,it->arg ? "--disconnect-drive" : "--map-drive","Computer"); break; /* l10n-ignore: the Files argument */
     case SH_ACT_ICON_PROPERTIES:
+        if (it->arg==1 && d->sh.icon_count>1) { launch_named(d,"files","--documents-properties"); break; }
         if (it->arg==0 && d->sh.icon_count>0 && !strcmp(d->sh.icons[0].argument,"Computer")) { launch_named(d,"control","--panel=system"); break; }   /* My Computer */
         if (network_icon(d,it->arg)) { launch_named(d,"control","--panel=network"); break; }
         if (it->arg==2 && d->sh.icon_count>2) { launch_named(d,"files","recycle:properties"); break; }   /* G2 */
@@ -3008,7 +3016,7 @@ static void icons_build(struct desktop *d)
     desktop_icon_sort(d);
     icon_add(d, _("My Computer"), "files", "Computer", "ciuki-computer", SH_ACT_LAUNCH, 1); /* l10n-ignore: "Computer" is the Files argument */
     if (d->sh.icon_count!=1) return;
-    icon_add(d, _("My Documents"), "files", d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents", d->sh.cfg.document_icon ? "folder" : "user-home", SH_ACT_LAUNCH, 0);
+    icon_add(d, _("My Documents"), "files", shell_documents(d), d->sh.cfg.document_icon ? "folder" : "user-home", SH_ACT_LAUNCH, 0);
     if (d->sh.icon_count!=2) return;
     icon_add(d, _("Recycle Bin"), "files", "Recycle Bin", d->sh.cfg.recycle_icon ? "edit-delete" : "user-trash", SH_ACT_LAUNCH, 0); /* l10n-ignore: the second "Recycle Bin" is the Files argument */
     if (d->sh.icon_count!=3) return;
@@ -3144,6 +3152,8 @@ int desk_shell_open_record(struct desktop *d, const struct desk_launch_record *r
 static void icon_open(struct desktop *d, int index)
 {
     if (index < 0 || index >= d->sh.icon_count) return;
+    if (index==1 && !strcmp(d->sh.icons[index].program,"files"))
+        snprintf(d->sh.icons[index].argument,sizeof(d->sh.icons[index].argument),"%s",shell_documents(d));
     const struct sh_icon *ic = &d->sh.icons[index];
     if (icon_is_entry(d,index) && d->open_path) {
         int e=d->open_path(d,ic->argument);

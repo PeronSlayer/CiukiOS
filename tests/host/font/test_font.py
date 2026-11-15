@@ -196,6 +196,17 @@ class FontTests(unittest.TestCase):
                 self.assertEqual(self.lib.ciuki_font_hmetrics(face, m.glyph_count - 1, C.byref(advance), C.byref(bearing)), 0)
                 self.assertEqual((advance.value, bearing.value), hmetrics(t, m.glyph_count - 1))
 
+    def test_declared_codepages(self):
+        fn=self.lib.ciuki_font_codepages
+        fn.argtypes=[C.c_void_p,C.POINTER(C.c_uint32)]; fn.restype=C.c_int
+        out=(C.c_uint32*2)()
+        for file in sorted(FONTS.glob("*.ttf")):
+            t=tables(file)["OS/2"]; face=self.face(file)
+            self.assertEqual(fn(face,out),0)
+            self.assertEqual(tuple(out),(u32(t,78),u32(t,82)))
+        self.assertEqual(fn(None,out),-1)
+        self.assertEqual(fn(face,None),-1)
+
     def test_font_classification_and_optional_os2(self):
         for file in sorted(FONTS.glob("*.ttf")):
             with self.subTest(file=file.name):

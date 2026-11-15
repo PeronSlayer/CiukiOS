@@ -551,4 +551,29 @@ static void favorites_tests(void)
     files_destroy(&app); fake_assert_clean();
     puts("PASS surface Favorites: shared/profile-isolated shortcuts, add/organize/open folder, missing targets/links and read-only errors");
 }
-int main(int argc,char **argv) { setvbuf(stdout,NULL,_IONBF,0); frame_dir=argc>1?argv[1]:NULL; model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); return 0; }
+static void click_preference_tests(void)
+{
+    fake_image_tree(); fake_file("/Documents/one.txt",5,1);
+    start("/Documents"); files_test_wait(&app);
+    app.model.single_click=1; files_update(&app); widget(LIST)->single_click=1;
+    int row=-1;
+    for (unsigned i=0;i<app.model.count;i++) if (!strcmp(app.model.entries[i].name,"one.txt")) row=(int)i;
+    assert(row>=0); struct du_rect r=du_list_label(widget(LIST),(unsigned)row);
+    int before=opened; click(r.x+4,r.y+r.h/2);
+    assert(opened==before+1 && !strcmp(opened_path,"/Documents/one.txt"));
+    event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0); click(r.x+4,r.y+r.h/2); event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
+    assert(opened==before+1); /* modified click only selects */
+    motion(r.x+4,r.y+r.h/2); button(1); motion(r.x+24,r.y+r.h/2); button(0);
+    assert(opened==before+1); /* a drag is never a single-click open */
+    app.model.single_click=0; widget(LIST)->single_click=0; ui.last_click_widget=-1;
+    click(r.x+4,r.y+r.h/2); assert(opened==before+1);
+    files_destroy(&app);
+    fake_image_tree(); fake_create("/Documents/Sub",FM_DIR); start("/Documents"); files_test_wait(&app);
+    app.model.separate_windows=1;
+    for (unsigned i=0;i<app.model.count;i++) if (!strcmp(app.model.entries[i].name,"Sub")) fm_select(&app.model,i,0);
+    files_update(&app); du_focus(&ui,LIST); before=opened; key(DU_KEY_ENTER);
+    assert(opened==before+1 && !strcmp(opened_path,"/Documents/Sub") && !strcmp(app.model.path,"/Documents"));
+    files_destroy(&app);
+    puts("PASS S28/S29: raw single-click open, modifier and drag preservation, classic click, separate-window keyboard open");
+}
+int main(int argc,char **argv) { setvbuf(stdout,NULL,_IONBF,0); frame_dir=argc>1?argv[1]:NULL; model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); click_preference_tests(); return 0; }

@@ -56,6 +56,8 @@ static int attributes(const char *path,uint32_t bits)
     sets++; if (refuse) return -EROFS;
     int i=fake_lookup(path); assert(i>=0); fake_nodes[i].meta.attributes=bits; return 0;
 }
+static int filesystem(unsigned drive,char out[16])
+{ assert(drive==2); strcpy(out,"FAT32"); return 0; }
 static int space(unsigned drive,struct ciuki_media_space *s)
 { assert(drive==2); *s=(struct ciuki_media_space){.cluster_bytes=volume_cluster,.total_clusters=volume_total,.free_clusters=volume_free,.flags=counting ? 1 : 0}; return 0; }
 static int get_label(unsigned drive,char out[33]) { assert(drive==2); strcpy(out,label); return 0; }
@@ -75,7 +77,7 @@ static void press(unsigned key)
     struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)key,.value=1};
     du_input(&ui,&e); e.value=0; du_input(&ui,&e);
 }
-static void apply(void) { ui.dialog.focus=2; press(DU_KEY_ENTER); assert(ui.dialog.sheet); }
+static void apply(void) { ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_CHANGE},&app); ui.dialog.focus=2; press(DU_KEY_ENTER); assert(ui.dialog.sheet); }
 static void cancel(void) { press(DU_KEY_ESC); assert(!du_dialog_id(&ui)); }
 static void dump(const char *dir,const char *name)
 {
@@ -104,7 +106,7 @@ int main(int argc,char **argv)
     fake_nodes[hidden].meta.attributes=CIUKI_ATTR_HIDDEN;
     fake_nodes[hidden].meta.allocated=4096; fake_nodes[hidden].meta.allocated_known=1;
     du_init(&ui,pixels,760,520); assert(!files_setup(&app,&ui,&fake_vfs,"/Documents"));
-    app.file_info=info; app.set_attributes=attributes; app.media_space=space; app.media_label=get_label; app.set_label=set_label; app.version_info=version_info;
+    app.file_info=info; app.set_attributes=attributes; app.media_space=space; app.media_filesystem=filesystem; app.media_label=get_label; app.set_label=set_label; app.version_info=version_info;
     app.dos_usage=dos_usage; app.set_dos_usage=set_dos_usage; app.dos_settings=dos_settings;
     files_test_wait(&app);app.show_folder_options=1;assert(ui.service);ui.service(&ui,ui.user);
     assert(!app.show_folder_options && ui.dialog.sheet && app.property_options);cancel();
@@ -213,6 +215,25 @@ int main(int argc,char **argv)
     strcpy(fake_readonly,"/system/settings"); ui.dialog.items[4].value=0; apply();
     assert(ui.dialog.sheet && app.model.show_hidden && strstr(ui.dialog.text,"Cannot save Folder Options"));
     fake_readonly[0]=0; cancel();
+    /* A second already-open window reloads global options on its idle poll. */
+    struct files_app *other=calloc(1,sizeof(*other)); struct du_ui *other_ui=calloc(1,sizeof(*other_ui));
+    uint32_t *other_pixels=calloc(760*520,4); assert(other && other_ui && other_pixels);
+    du_init(other_ui,other_pixels,760,520); assert(!files_setup(other,other_ui,&fake_vfs,"/Documents")); files_test_wait(other);
+    assert(other->model.show_hidden && other->model.hide_extensions);
+    struct du_event reopen={.type=DU_EV_ACTIVATE,.id=310}; files_event(&ui,&reopen,&app);
+    ui.dialog.items[3].active=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT,.id=-7000},&app);
+    assert(!ui.dialog.items[12].hidden && ui.dialog.items[4].hidden);
+    ui.dialog.items[12].active=0; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT,.id=412},&app);
+    assert(!ui.dialog.items[8].value && ui.dialog.items[10].value);
+    ui.dialog.items[12].active=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT,.id=412},&app);
+    assert(ui.dialog.items[8].value && !ui.dialog.items[10].value);
+    ui.dialog.items[4].value=0; ui.dialog.items[8].value=1; ui.dialog.items[9].value=0;
+    ui.dialog.items[10].value=1; ui.dialog.items[11].value=0; apply(); cancel(); files_test_wait(&app);
+    files_event(other_ui,&(struct du_event){.type=DU_EV_TICK,.id=2},other); files_test_wait(other);
+    assert(!other->model.show_hidden && other->model.hide_extensions && other->model.single_click && other->model.separate_windows);
+    files_destroy(other); free(other); free(other_ui); free(other_pixels);
+    files_event(&ui,&reopen,&app); ui.dialog.items[8].value=0; ui.dialog.items[9].value=1;
+    ui.dialog.items[10].value=0; ui.dialog.items[11].value=1; apply(); cancel(); files_test_wait(&app);
     int settings=fake_lookup("/system/settings/files.view"); assert(settings>=0);
     fake_nodes[settings].data[0]='X'; fresh->show_hidden=0; assert(fm_view_load(fresh,&columns)==-EINVAL && !fresh->show_hidden);
     fm_destroy(fresh); free(fresh);

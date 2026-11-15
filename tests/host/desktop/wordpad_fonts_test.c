@@ -8,10 +8,12 @@
 static unsigned ink(const uint32_t *p, int w, int h) { unsigned n = 0; for (int i = 0; i < w * h; i++) n += (p[i] & 0xffffff) != 0xffffff; return n; }
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     assert(argc == 2);
     wp_fonts_directory(argv[1]);
     const struct wp_draw_ops *f = wp_fonts();
     const struct wp_text_ops *t = &f->text;
+    assert(f->scripts && (f->scripts(t->ctx,WP_SANS,0)&13u)==13u); /* Western, Greek, Cyrillic */
     /* Proportional sans: i is narrower than m; bold wider than regular; mono is fixed; serif differs from sans */
     int wi = t->width(t->ctx, WP_SANS, 0, 20, "iiii", 4), wm = t->width(t->ctx, WP_SANS, 0, 20, "mmmm", 4);
     assert(wi > 0 && wm > wi * 2);

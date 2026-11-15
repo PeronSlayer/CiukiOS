@@ -200,7 +200,15 @@ int main(int argc,char **argv)
     assert(!fm_clipboard(&app.model,0) && !fm_clipboard_save(&app.model));
     action(FILES_PASTE_SHORTCUT); settle(); assert(fake_lookup("/work/Shortcut to a.txt (2).lnk")>=0);
     action(FILES_NEW_SHORTCUT); assert(du_dialog_id(&ui)==241);
-    du_set_text(&ui.dialog.items[2],"\"/work/b.txt\""); accept(); assert(fake_lookup("/work/Shortcut to b.txt.lnk")>=0);
+    ui.dialog.focus=5; key(DU_KEY_ENTER); assert(ui.dialog.kind==DU_DLG_OPEN);
+    for (unsigned i=0;i<ui.dialog.count;i++) if (ui.dialog.items[i].id==-4000) du_set_text(&ui.dialog.items[i],"/work/b.txt");
+    key(DU_KEY_ENTER); assert(du_dialog_id(&ui)==241 && strstr(ui.dialog.items[4].text,"/work/b.txt"));
+    du_set_text(&ui.dialog.items[4],"\"/work/b.txt\""); accept();
+    assert(ui.dialog.kind && ui.dialog.items[5].hidden);
+    du_set_text(&ui.dialog.items[4],"bad/name"); accept(); assert(ui.dialog.kind);
+    ui.dialog.focus=2; accept(); assert(!ui.dialog.items[5].hidden && strstr(ui.dialog.items[4].text,"b.txt"));
+    ui.dialog.focus=0; accept();
+    du_set_text(&ui.dialog.items[4],"Named shortcut"); accept(); settle(); assert(fake_lookup("/work/Named shortcut.lnk")>=0);
     select_name("Shortcut to a.txt.lnk"); event(DU_EV_OPEN,107,(int)app.model.active,NULL);
     assert(launches && !strcmp(launched,"/Programs/ciuknote") && !strcmp(argument,"/work/a.txt"));
     /* FM-32: Quick View starts /Programs/quickview with the selected file (C_QUICKVIEW of apps/files/app.c). */

@@ -179,6 +179,8 @@ struct files_app {
      * 0 mounted, -ENXIO no disk. space: volume capacity and free count. */
     int (*media_load)(unsigned drive);
     int (*media_space)(unsigned drive, struct ciuki_media_space *);
+    int (*media_filesystem)(unsigned drive, char out[16]);
+    char property_filesystem[16];
     int (*media_format)(int write, struct ciuki_media_format *);
     int (*media_format_status)(int cancel, struct ciuki_media_format_status *);
     int (*media_image)(int write, struct ciuki_floppy_image *, void *);
@@ -246,6 +248,7 @@ void files_shell_action(struct files_app *, int action, const char *path);
 void files_open_document(struct files_app *,const char *);
 int files_select_target(struct files_app *,const char *);
 
+void files_documents_properties(struct files_app *);
 void files_properties_path(struct files_app *, const char *);
 /* G29: asynchronous disk dialogs; drive is zero-based (C: = 2). */
 int files_disk_open(struct files_app *, unsigned drive, int format);

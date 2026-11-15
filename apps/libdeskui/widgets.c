@@ -1985,7 +1985,10 @@ static void key_down(struct du_ui *u, unsigned code)
         if (help_key(u)) return;
     }
     if (u->combo_open) { du_combo_overlay_key(u, code); return; }
-    if (u->menu >= 0 || u->popup) { du_menu_key(u, code); return; }
+    if (u->menu >= 0 || u->popup) {
+        if (u->popup && du_dialog_active(u)) du_dialog_menu_key(u, code); else du_menu_key(u, code);
+        return;
+    }
     if (du_dialog_active(u)) { du_dialog_key(u, code); return; }
     if (code == DU_KEY_F10 && !(u->modifiers & ~DU_SHIFT)) {
         if (u->modifiers & DU_SHIFT) { /* Shift+F10: context menu of the focus */ }
@@ -2128,7 +2131,7 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
     du_tip_hide(u);
     if (e->value) { du_help_tip_hide(u); if (u->whats_this) { context_click(u); return; } }
     if (u->combo_open) { du_combo_overlay_button(u, button, e->value != 0); return; }
-    if (u->popup && du_dialog_active(u)) { if (e->value) du_menu_press(u,button); else du_menu_release(u,button); return; }
+    if (u->popup && du_dialog_active(u)) { du_dialog_menu_button(u,button,e->value != 0); return; }
     if (du_dialog_active(u)) { if (e->value) du_dialog_press(u, button); else du_dialog_release(u, button); return; }
     if (e->value) {
         /* A second button cannot steal an application's drawing capture. */

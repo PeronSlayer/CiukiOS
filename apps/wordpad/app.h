@@ -28,6 +28,7 @@ struct wp_draw_ops {
     /* Draws UTF-8 text of n bytes with its baseline at `baseline`; em is the size in 26.6 pixels. */
     void (*draw)(void *ctx, struct du_canvas *, unsigned family, unsigned flags, unsigned em, int x, int baseline,
                  const char *s, size_t n, uint32_t rgb);
+    uint32_t (*scripts)(void *ctx, unsigned family, unsigned flags);
 };
 
 /* Commands (menu items and tool buttons; the same identifiers). */
