@@ -338,6 +338,18 @@ static int save_mount(struct save_export *x,struct fat_volume *v,struct blkdev *
     }
     return fat_mount(v,cache,view,0,view->capacity,false);
 }
+/* Classify the pristine inventories, never the private journal's mutable
+ * attributes. Shipped programs/drivers and boot scripts belong to the new
+ * installation; changed data and user-added executables remain migratable. */
+static bool save_runtime_file(const struct fat_entry *entry)
+{
+    if (entry->attr&FAT_ATTR_DIR) return false;
+    if (entry->attr&FAT_ATTR_SYSTEM) return true;
+    const char *ext=0;
+    for (const char *p=entry->name;*p;p++) if (*p=='.') ext=p;
+    return (ext && (path_equal(ext,".COM") || path_equal(ext,".EXE") || path_equal(ext,".SYS"))) ||
+        path_equal(entry->name,"AUTOEXEC.BAT") || path_equal(entry->name,"FDAUTO.BAT");
+}
 /* Bounded depth and total entries; no recursion or kernel-stack file buffers. */
 static int save_export_walk(struct save_export *x)
 {
@@ -365,6 +377,16 @@ static int save_export_walk(struct save_export *x)
         x->relative[len]='\\'; memcpy(x->relative+len+1,entry.name,n+1);
         int found=stack[top].base==UINT32_MAX ? -FS_ENOENT : fat_lookup(&x->base,stack[top].base,entry.name,&old);
         if (found && found!=-FS_ENOENT) return found;
+        if (x->migrate) {
+            if (!found && save_runtime_file(&old)) continue;
+            /* Also protect runtime files introduced by the new base. Do this
+             * before descending: an old directory may now name a driver. */
+            int count=save_format(x->path,sizeof(x->path),"%s%s",x->destination,x->relative);
+            if (count<0 || (unsigned)count>=sizeof(x->path)) return -FS_ENAMETOOLONG;
+            struct fat_entry target; e=vfs_stat(x->target,x->path,&target);
+            if (!e && save_runtime_file(&target)) continue;
+            if (e && e!=-FS_ENOENT) return e;
+        }
         if (entry.attr&FAT_ATTR_DIR) {
             if (depth==sizeof(x->stack)/sizeof(x->stack[0])) return -FS_ELOOP;
             bool metadata=found || !(old.attr&FAT_ATTR_DIR) || old.attr!=entry.attr ||
