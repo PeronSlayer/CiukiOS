@@ -110,16 +110,17 @@ void ws_log(struct ws_shell *s, const char *fmt, ...)
     char line[240]; va_list ap; va_start(ap, fmt); vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
     if (s->fs.log) s->fs.log(s->fs.opaque, line);
 }
-/* "C:\X" -> "/X"; "X" (relative) -> "<windows>/X"; other drives refused. */
+/* Match the native/Win32 loader namespace: C: is /, other local drives
+ * are /mnt/<letter>. The VFS resolves their on-disk long and 8.3 names. */
 int ws_native(const struct ws_shell *s, const char *path, char *out, size_t cap)
 {
-    const char *rest = path; int n;
+    int n;
     if (path[0] && path[1] == ':' && (path[2] == '\\' || path[2] == '/')) {
-        if (path[0] != 'C' && path[0] != 'c') return 15; /* ERROR_INVALID_DRIVE */
-        n = snprintf(out, cap, "%s", path + 2); rest = NULL;
-    } else if (path[0] == '\\' || path[0] == '/') { n = snprintf(out, cap, "%s", path); rest = NULL; }
+        char drive=path[0];if(drive>='A' && drive<='Z')drive=(char)(drive+'a'-'A');
+        if(drive<'a' || drive>'z')return 15; /* ERROR_INVALID_DRIVE */
+        n = drive=='c' ? snprintf(out,cap,"%s",path+2) : snprintf(out,cap,"/mnt/%c%s",drive,path+2);
+    } else if (path[0] == '\\' || path[0] == '/') { n = snprintf(out, cap, "%s", path); }
     else n = snprintf(out, cap, "%s/%s", s->windows, path);
-    (void)rest;
     if (n < 0 || (size_t)n >= cap) return 206; /* ERROR_FILENAME_EXCED_RANGE */
     char *write=out;
     for(char *p=out;*p;p++){char c=*p=='\\'?'/':*p;if(c=='/' && write>out && write[-1]=='/')continue;*write++=c;}

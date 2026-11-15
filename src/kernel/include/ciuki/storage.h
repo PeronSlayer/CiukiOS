@@ -157,6 +157,9 @@ void storage_system_volume_settle(struct storage *, struct storage_volume *);
 /* disk is the IDE slot, independent of discovery order. Only MBR primary
  * entry 1 on slot 0 may become C:, all other FAT partitions start at D:. */
 int storage_add_disk(struct storage *, unsigned disk, struct blkdev *);
+/* Boot batch: all fixed disks in physical slot order, with first-primary,
+ * logical and remaining-primary passes before removable/optical media. */
+int storage_add_disks(struct storage *, struct blkdev *const [STORAGE_DISKS]);
 /* USB records/views are retained for the boot. Letters are E: onward and
  * never reused. Dirty removable media stay read-only; no recovery writes. */
 int storage_add_removable(struct storage *, struct blkdev *);

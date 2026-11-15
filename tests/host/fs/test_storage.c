@@ -138,6 +138,60 @@ static struct storage *start(void) {
     host_mount_snapshot(s);
     OK(vfs_table_init(&s->vfs,&table,2)); return s;
 }
+/* Two disks, each with two primaries and one EBR logical drive. Sector
+ * views reuse the read-only formatted fixture without copying an image. */
+static int ordered_read(struct blkdev *dev,uint64_t lba,uint32_t count,void *data)
+{
+    uint64_t n=media[0].dev.capacity;
+    const uint64_t starts[]={2048,n+4096,2*n+8192};uint8_t *b=data;
+    for(unsigned j=0;j<count;j++,lba++,b+=512) {
+        if(!lba || lba==2*n+6144) {
+            memset(b,0,512);fs_wr16(b+510,0xaa55);
+            if(!lba) {
+                b[446]=0x80;
+                for(unsigned i=0;i<3;i++) {
+                    uint8_t *p=b+446+i*16;p[4]=i==2?0x0f:(!i && dev->ctx)?7:0x0c;
+                    fs_wr32(p+8,(uint32_t)(i==2?2*n+6144:starts[i]));
+                    fs_wr32(p+12,(uint32_t)(n+(i==2?2048:0)));
+                }
+            } else {b[450]=0x0c;fs_wr32(b+454,2048);fs_wr32(b+458,(uint32_t)n);}
+            continue;
+        }
+        bool found=false;
+        for(unsigned i=0;i<3;i++)if(lba>=starts[i] && lba-starts[i]<n) {
+            int e=media[0].dev.read(&media[0].dev,lba-starts[i],1,b);if(e)return e;found=true;break;
+        }
+        if(!found)return -FS_EIO;
+    }
+    (void)dev;return 0;
+}
+static void drive_order_tests(void)
+{
+    const unsigned disks_expected[]={0,1,0,1,0,1},parts_expected[]={1,1,3,3,2,2};
+    unsigned writes=media[0].writes,flushes=media[0].flushes;
+    for(unsigned boot=0;boot<4;boot++) {
+        struct storage *s=storage_get();OK(storage_setup(s,0));
+        struct blkdev dev[2];struct blkdev *devices[STORAGE_DISKS]={0};
+        for(unsigned d=0;d<2;d++) {
+            dev[d]=(struct blkdev){.read=ordered_read,.capacity=3*media[0].dev.capacity+8192,.sector_size=512,.ctx=boot==3 && d?(void *)1:0};devices[d]=&dev[d];
+        }
+        unsigned first=boot==2?4:2;
+        if(boot==2){s->setup_mode=true;s->next_drive=4;}
+        OK(storage_add_disks(s,devices));
+        unsigned count=boot==3?5:6;
+        for(unsigned i=0;i<count;i++) {
+            struct storage_volume *v=storage_volume(s,first+i);
+            unsigned part=boot==3 && i==1?2:parts_expected[i];
+            CHECK(v && !v->error && v->fat.mounted && v->fat.readonly && v->disk==disks_expected[i] && v->partition==part);
+            CHECK(s->vfs.volumes[first+i]==&v->fat);
+        }
+        CHECK(!s->disk_errors[0] && !s->disk_errors[1] && s->next_drive==first+count);
+        CHECK(storage_add_disks(s,devices)==-FS_EINVAL);
+        storage_destroy(s);
+    }
+    CHECK(media[0].writes==writes && media[0].flushes==flushes);
+    puts("PASS fx-hlfix fixed-drive order twice across boot: C/D first primaries, E/F logical, G/H remaining primaries; Setup E: onward, non-NTFS 07h skipped, no writes");
+}
 static void stop(struct storage *s,bool clean) {
     vfs_table_destroy(&table); if(clean) OK(storage_shutdown(s)); storage_destroy(s);
 }
@@ -889,7 +943,7 @@ static void idle_writer_deadlines(void)
 int main(int argc,char **argv) {
     CHECK(argc==4);
     for(unsigned i=0;i<3;i++) OK(fake_open(&media[i],argv[i+1]));
-    baseline(); superfloppy_tests(); mount_tests(); dirty_recovery_tests(); reserved_log_io(); log_tests(); log_writer_wakeup(); failure_tests(); writeback_isolation(); cfg_tests(); sweep_write_tests(); unsupported_flush_views(); cache_fault_recorder(); shutdown_recorder(); shutdown_busy_tests(); shutdown_background_reader_tests(); probe_tests(); mount_probe_tests(); stall_record_tests(); idle_writer_deadlines();
+    baseline(); drive_order_tests(); superfloppy_tests(); mount_tests(); dirty_recovery_tests(); reserved_log_io(); log_tests(); log_writer_wakeup(); failure_tests(); writeback_isolation(); cfg_tests(); sweep_write_tests(); unsupported_flush_views(); cache_fault_recorder(); shutdown_recorder(); shutdown_busy_tests(); shutdown_background_reader_tests(); probe_tests(); mount_probe_tests(); stall_record_tests(); idle_writer_deadlines();
     for(unsigned i=0;i<3;i++) fake_close(&media[i]);
     printf("STORAGE RESULT checks=%u records=%u max_record=%u failures=0 ASan/UBSan=enabled\n",checks,records,max_record);
     return 0;

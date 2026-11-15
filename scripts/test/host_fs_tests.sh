@@ -39,6 +39,12 @@ if [[ ${1:-} == --storage ]]; then
     host_summary filesystem-storage
     exit
 fi
+if [[ ${1:-} == --hlfix ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group hlfix python3 -B tests/host/fs/is5hl.py "$2"
+    host_summary filesystem-hlfix
+    exit
+fi
 if [[ ${1:-} == --is5hl ]]; then
     ((missing == 0)) || exit 1
     host_run_group is5hl python3 -B tests/host/fs/is5hl.py

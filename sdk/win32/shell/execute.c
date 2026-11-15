@@ -7,6 +7,8 @@ extern LONG W32API RegOpenKeyExA(DWORD,const char *,DWORD,DWORD,DWORD *);
 extern LONG W32API RegQueryValueExA(DWORD,const char *,DWORD *,DWORD *,void *,DWORD *);
 extern LONG W32API RegCloseKey(DWORD);
 extern LONG W32API RegEnumKeyExA(DWORD,DWORD,char *,DWORD *,void *,char *,DWORD *,void *);
+extern char *W32API GetEnvironmentStringsA(void);
+extern BOOL W32API FreeEnvironmentStringsA(char *);
 #ifdef W32_HOST_MODEL
 #define DDE_OPTIONAL __attribute__((weak))
 #else
@@ -64,6 +66,56 @@ static DWORD refused(const char *file){
 }
 static int append(char *out,DWORD cap,DWORD *at,const char *s){
   while(*s){if(*at+1>=cap)return 0;out[(*at)++]=*s++;}out[*at]=0;return 1;
+}
+/* Windows 98 machine App Paths is a ShellExecute fallback after ordinary
+ * executable search. Never redirect a qualified shortcut or a document's
+ * registered handler through a basename from an unrelated installation. */
+static DWORD app_path(const char *file,char target[260],char path[2048])
+{
+  if(base(file)!=file || !*file)return 2;
+  for(const char *p=file;*p;p++)if(*p==':' || *p=='"')return 2;
+  char key[384];DWORD at=0,h=0;
+  if(!append(key,sizeof(key),&at,"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\") ||
+     !append(key,sizeof(key),&at,file) || (!*extension(file) && !append(key,sizeof(key),&at,".exe")))return 206;
+  DWORD e=(DWORD)RegOpenKeyExA(0x80000002u,key,0,0x20019,&h);if(e)return e;
+  DWORD n=260,type=0;e=(DWORD)RegQueryValueExA(h,"",0,&type,target,&n);
+  if(!e && (type!=1 || !n || n>260 || target[n-1]))e=13;
+  if(!e)for(DWORD i=0;i+1<n;i++)if(!target[i]){e=13;break;}
+  if(!e && target[0]=='"'){
+    if(n<3 || target[n-2]!='"')e=13;
+    else {for(DWORD i=1;i<n-1;i++)target[i-1]=target[i];target[n-3]=0;}
+  }
+  if(!e && (!(target[0]>='A' && target[0]<='Z') && !(target[0]>='a' && target[0]<='z')))e=13;
+  if(!e && (target[1]!=':' || (target[2]!='\\' && target[2]!='/')))e=13;
+  if(!e)for(const char *p=target;*p;p++)if(*p=='"'){e=13;break;}
+  path[0]=0;
+  if(!e){n=2048;type=0;DWORD r=(DWORD)RegQueryValueExA(h,"Path",0,&type,path,&n);
+    if(r==2)path[0]=0;
+    else if(r)e=r;
+    else if(type!=1 || !n || n>2048 || path[n-1])e=13;
+    else for(DWORD i=0;i+1<n;i++)if(!path[i]){e=13;break;}
+  }
+  RegCloseKey(h);return e;
+}
+static int path_variable(const char *s)
+{return (s[0]=='P'||s[0]=='p') && (s[1]=='A'||s[1]=='a') && (s[2]=='T'||s[2]=='t') && (s[3]=='H'||s[3]=='h') && s[4]=='=';}
+static DWORD app_environment(const char *prefix,char **result)
+{
+  *result=0;if(!*prefix)return 0;
+  char *old=GetEnvironmentStringsA();if(!old)return 8;
+  DWORD size=0;while(size<32767 && (old[size] || old[size+1]))size++;
+  if(size==32767){FreeEnvironmentStringsA(old);return 206;}size+=2;
+  DWORD extra=w32_strlen(prefix)+7;
+  if(size>32767-extra){FreeEnvironmentStringsA(old);return 206;}
+  char *env=shell_alloc(size+extra);if(!env){FreeEnvironmentStringsA(old);return 8;}
+  DWORD at=0;const char *value="";
+  for(const char *p=old;*p;){DWORD n=w32_strlen(p)+1;
+    if(n>=6 && path_variable(p))value=p+5;
+    else {w32_copy(env+at,p,n);at+=n;}p+=n;
+  }
+  w32_copy(env+at,"PATH=",5);at+=5;DWORD n=w32_strlen(prefix);w32_copy(env+at,prefix,n);at+=n;
+  if(*value){env[at++]=';';n=w32_strlen(value);w32_copy(env+at,value,n);at+=n;}
+  env[at++]=0;env[at]=0;FreeEnvironmentStringsA(old);*result=env;return 0;
 }
 /* printto's extra operands are printer, driver and port, as individually
  * quoted Windows arguments. Reject malformed input before starting a task. */
@@ -161,7 +213,7 @@ static DWORD dde_execute(struct shell_dde *d,const char *file,const char *parame
 }
 static DWORD command_for(const char *file,const char *verb,const char *parameters,char *exe,char *command){
   const char *ext=extension(file);char templ[2048];
-  if(!w32_stricmp(ext,".exe") || !w32_stricmp(ext,".com") || !w32_stricmp(ext,".bat")){
+  if(!w32_stricmp(ext,".exe") || !w32_stricmp(ext,".com") || !w32_stricmp(ext,".bat") || (!*ext && base(file)==file)){
     if(w32_stricmp(verb,"open"))return 1155;
     if(!shell_copy(exe,260,file))return 206;
     DWORD at=0;command[0]=0;
@@ -291,8 +343,20 @@ BOOL W32API ShellExecuteExA(SHELL_EXECUTE *a){
   if(!e && handled==1)a->instance=(HANDLE)(uintptr_t)33;
   if(!e && !handled){
     struct shell_startup s={.size=sizeof(s),.flags=1,.show=(uint16_t)a->show};struct shell_process p={0};
-    if(!CreateProcessA(exe,command,0,0,0,0,0,a->directory,&s,&p))e=GetLastError();
-    else {
+    BOOL started=CreateProcessA(exe,command,0,0,0,0,0,a->directory,&s,&p);
+    if(!started){
+      e=GetLastError();
+      if((e==2 || e==3) && base(a->file)==a->file && !w32_strcmp(exe,a->file) && !w32_stricmp(verb,"open")){
+        char target[260],extra[2048];DWORD lookup=app_path(a->file,target,extra);
+        if(!lookup){
+          char *environment=0;e=command_for(target,verb,a->parameters,exe,command);
+          if(!e)e=app_environment(extra,&environment);
+          if(!e){started=CreateProcessA(exe,command,0,0,0,0,environment,a->directory,&s,&p);if(!started)e=GetLastError();}
+          shell_free(environment);
+        }else if(lookup!=2)e=lookup;
+      }
+    }
+    if(started){
       CloseHandle(p.thread);
       if(dde->instance) {
         DWORD begin=GetTickCount();

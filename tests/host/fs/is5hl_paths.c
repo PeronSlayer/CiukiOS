@@ -5,6 +5,7 @@
 #include "../win32/kernel32_files.c"
 #include <ciuki/blkpart.h>
 #include <time.h>
+#include "../../../apps/desktop/shell_link.h"
 /* One physical device with two offset FAT32 partitions. Backing sectors
  * come from independent fake disks; no full disk/image copy is made. */
 static struct blkdev physical;
@@ -115,8 +116,65 @@ static void copy_loop(uint32_t user,char drive) {
         CHECK(!transactions && !lookups);
     }
 }
+/* Import real DDE/COM producer bytes, then discard every cached namespace
+ * and FAT object before reading them and their long/short targets again. */
+static void shortcut_reboot(uint32_t user,const char *directory) {
+    const char *folders[]={"E:\\Sierra\\Half-Life","E:\\Sierra Games\\Half-Life"};
+    char aliases[2][260];
+    CHECK(!path_request("E:\\Sierra",W32_F_MKDIR));
+    CHECK(!path_request("E:\\Sierra Games",W32_F_MKDIR));
+    CHECK(!path_request("C:\\Links",W32_F_MKDIR));
+    for(unsigned k=0;k<2;k++) {
+        CHECK(!path_request(folders[k],W32_F_MKDIR));char target[260];snprintf(target,sizeof(target),"%s\\hl.exe",folders[k]);
+        struct ciuki_w32_file_args a=open_request(target,0x40000000u,7,2);CHECK(!a.error);
+        uint32_t h=a.result;const char marker[]="MZ authored hlfix fixture";
+        CHECK(!ua_write(client->memory,user,marker,sizeof(marker)-1));
+        a=request(0,(struct ciuki_w32_file_args){.action=W32_F_WRITE,.handle=h,.buffer=user,.bytes=sizeof(marker)-1});
+        CHECK(!a.error && a.result==sizeof(marker)-1);close_handle(h);
+        a=request(target,(struct ciuki_w32_file_args){.action=W32_F_FULLPATH,.flags=1,.buffer=USER2,.bytes=260});
+        CHECK(!a.error && !ua_read(client->memory,aliases[k],USER2,a.result));
+    }
+    for(unsigned i=0;i<4;i++) {
+        char input[1400],name[80];snprintf(input,sizeof(input),"%s/Link%u.lnk",directory,i);
+        FILE *f=fopen(input,"rb");CHECK(f);uint8_t bytes[4096];size_t n=fread(bytes,1,sizeof(bytes),f);CHECK(!ferror(f) && !fclose(f));
+        struct desk_launch_record r;CHECK(desk_link_decode(bytes,(unsigned)n,&r));
+        snprintf(name,sizeof(name),"C:\\Links\\Link%u.lnk",i);
+        struct ciuki_w32_file_args a=open_request(name,0x40000000u,7,2);CHECK(!a.error);uint32_t h=a.result;
+        CHECK(!ua_write(client->memory,user,bytes,n));
+        a=request(0,(struct ciuki_w32_file_args){.action=W32_F_WRITE,.handle=h,.buffer=user,.bytes=n});CHECK(!a.error && a.result==n);close_handle(h);
+    }
+    struct w32_process *state=client->w32;
+    for(unsigned d=0;d<26;d++)if(state->drive_cwd[d]){px_release(state->drive_cwd[d]);state->drive_cwd[d]=0;}
+    px_release(client->cwd);client->cwd=0;
+    CHECK(!vfs_detach(&vfs,2) && !vfs_detach(&vfs,4));vfs_destroy(&vfs);cache_destroy(&cache);
+    memset(volumes,0,sizeof(volumes));CHECK(!cache_init(&cache,8u*1024u*1024u));vfs_init(&vfs);cache.refresh=refresh_partition;
+    for(unsigned i=0;i<2;i++) {
+        CHECK(!fat_mount(&volumes[i],&cache,blkpart_device(&partitions[i]),0,partitions[i].block.capacity,true));
+        CHECK(!vfs_attach(&vfs,2+i*2,&volumes[i]));
+    }
+    CHECK(!files_attach(&vfs,&space));client->cwd=space->root;px_retain(client->cwd);
+    for(unsigned i=0;i<4;i++) {
+        char name[80];snprintf(name,sizeof(name),"C:\\Links\\Link%u.lnk",i);
+        struct ciuki_w32_file_args a=open_request(name,0x80000000u,7,3);CHECK(!a.error);uint32_t h=a.result;
+        a=request(0,(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=4096});CHECK(!a.error);
+        uint8_t bytes[4096];CHECK(!ua_read(client->memory,bytes,user,a.result));close_handle(h);
+        struct desk_launch_record r;CHECK(desk_link_decode(bytes,a.result,&r));
+        char expected[260];snprintf(expected,sizeof(expected),"%s\\hl.exe",folders[i/2]);CHECK(!strcmp(r.target,expected));
+        CHECK(!strcmp(r.directory,folders[i/2]) && !strcmp(r.icon,r.target));
+        a=open_request(r.target,0x80000000u,7,3);CHECK(!a.error);close_handle(a.result);
+        CHECK(!path_request(r.directory,W32_F_CHDIR));
+        char short_path[260];a=request(r.target,(struct ciuki_w32_file_args){.action=W32_F_FULLPATH,.flags=1,.buffer=USER2,.bytes=260});
+        CHECK(!a.error && !ua_read(client->memory,short_path,USER2,a.result));
+        CHECK(!strcmp(short_path,aliases[i/2]));
+        fullpath(short_path,2,r.target);a=open_request(short_path,0x80000000u,7,3);CHECK(!a.error);close_handle(a.result);
+        char output[1400];snprintf(output,sizeof(output),"%s/Link%u.lnk",directory,i);FILE *f=fopen(output,"wb");CHECK(f);
+        unsigned n=desk_link_encode(&r,bytes,sizeof(bytes));CHECK(n && fwrite(bytes,1,n,f)==n && !fclose(f));
+    }
+    CHECK(!path_request("C:\\",W32_F_CHDIR));
+    puts("PASS fx-hlfix DDE/COM bytes survived cold FAT32/cache/namespace remount; E: long/SFN targets, icon and Start In resolve");
+}
 int main(int argc,char **argv) {
-    CHECK(argc==3); setvbuf(stdout,0,_IONBF,0);
+    CHECK(argc==3 || argc==4); setvbuf(stdout,0,_IONBF,0);
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram); controller.state=T_RUNNING; g_current=&controller; proc_init();
     CHECK(!cache_init(&cache,8u*1024u*1024u)); vfs_init(&vfs);
     for (unsigned i=0;i<2;i++) { CHECK(!fake_open(&disk[i],argv[1+i])); disk[i].undo_enabled=true; }
@@ -145,6 +203,7 @@ int main(int argc,char **argv) {
     CHECK(!path_request("E:",W32_F_CHDIR));
     fullpath("C:",0,"C:\\Giochi lunghi\\Half-Life");
     copy_loop(user,'C'); copy_loop(user,'E');
+    if(argc==4)shortcut_reboot(user,argv[3]);
     struct ciuki_w32_file_args isolated=open_request("C:\\Giochi lunghi\\Half-Life\\FILE1.DAT",0x80000000u,3,3);
     CHECK(!isolated.error);
     struct ciuki_w32_file_args one=request(0,(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=isolated.result,.buffer=user,.bytes=1});

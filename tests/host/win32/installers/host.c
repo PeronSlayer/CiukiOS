@@ -28,6 +28,9 @@ static DWORD error;
 unsigned host_info_failure;
 static HANDLE info_handle;
 char host_last_exe[260],host_last_command[32768];
+char host_last_environment[4096];
+unsigned host_spawn_failures;
+DWORD host_spawn_error;
 static struct wr_server registry;
 static unsigned registry_live;
 static int guard_fd=-1;
@@ -233,6 +236,9 @@ void shell_progress_end(struct shell_progress *p){assert(!p);}
 BOOL W32API CreateProcessA(const char *exe,char *command,SECURITY_ATTRIBUTES *ps,SECURITY_ATTRIBUTES *ts,BOOL inherit,DWORD flags,void *env,const char *cwd,struct shell_startup *s,struct shell_process *p){
   (void)ps;(void)ts;(void)inherit;(void)flags;(void)env;
   assert(s->size==sizeof(*s));assert(exe && command && !strstr(command,"/bin/sh"));
+  if(host_spawn_failures){host_spawn_failures--;error=host_spawn_error;return 0;}
+  host_last_environment[0]=0;
+  if(env){unsigned at=0;for(const char *v=env;*v;v+=strlen(v)+1){size_t n=strlen(v);assert(at+n+2<sizeof(host_last_environment));memcpy(host_last_environment+at,v,n);at+=(unsigned)n;host_last_environment[at++]='\n';host_last_environment[at]=0;}}
   assert(strlen(exe)<sizeof(host_last_exe) && strlen(command)<sizeof(host_last_command));
   strcpy(host_last_exe,exe);strcpy(host_last_command,command);
   FILE *f=fopen(hive_path,"a");assert(f);fprintf(f,"spawn exe=%s command=%s cwd=%s\n",exe,command,cwd?cwd:"");fclose(f);
@@ -301,6 +307,9 @@ void host_init(const char *root){
   snprintf(hive_path,sizeof(hive_path),"%s/spawn.txt",root);
 }
 void host_finish(void){if(registry_live){assert(!wr_flush(&registry));wr_destroy(&registry);registry_live=0;}}
+void host_registry_reboot(void){host_finish();static struct wr_io io;wr_posix_io(&io,hive_directory);assert(wr_init(&registry,&io,0));registry.process_owner=process_owner;registry_live=1;}
+char *W32API GetEnvironmentStringsA(void){static const char env[]="PATH=C:\\WINDOWS;C:\\WINDOWS\\SYSTEM\0KEEP=unchanged\0\0";char *p=malloc(sizeof(env));assert(p);memcpy(p,env,sizeof(env));return p;}
+BOOL W32API FreeEnvironmentStringsA(char *p){free(p);return 1;}
 void host_sparse(const char *w,uint64_t size){char p[1400];assert(path(w,p));int fd=open(p,O_WRONLY|O_CREAT|O_TRUNC,0600);assert(fd>=0);assert(!ftruncate(fd,(off_t)size));assert(!close(fd));}
 void host_put(const char *w,const char *s){char p[1400];assert(path(w,p));FILE *f=fopen(p,"wb");assert(f);assert(fwrite(s,1,strlen(s),f)==strlen(s));assert(!fclose(f));}
 

@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def main():
+def main(shortcuts=None):
     out = ROOT / 'build/host/fs/is5hl'
     out.mkdir(parents=True, exist_ok=True)
     sources = ['tests/host/fs/is5hl_paths.c', 'tests/host/proc/signal_legacy.c',
@@ -32,7 +33,7 @@ def main():
             subprocess.run(['mkfs.fat', '--invariant', '-F', '32', '-s', '1',
                             '-R', '160', '-i', f'00C1A00{index+1}', '-n', 'IS5_' + 'CE'[index],
                             str(image)], cwd=ROOT, check=True)
-        subprocess.run([binary, *images], cwd=ROOT, check=True, timeout=90)
+        subprocess.run([binary, *images, *([shortcuts] if shortcuts else [])], cwd=ROOT, check=True, timeout=90)
         for image in images:
             subprocess.run(['fsck.fat', '-n', image], cwd=ROOT, check=True)
     finally:
@@ -41,4 +42,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    main(Path(sys.argv[1]) if len(sys.argv)>1 else None)

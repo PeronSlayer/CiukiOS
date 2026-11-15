@@ -316,13 +316,19 @@ int storage_ntfs_unmount(struct storage *s, unsigned slot)
     VFS_IO_VOID(&s->vfs,fs_ro_unmount(&n->ro)); vfs_unlock(&s->vfs);
     return 0;
 }
-int storage_add_disk(struct storage *s, unsigned disk, struct blkdev *dev)
-{
-    if (!s || !s->ready || s->stopped || disk >= STORAGE_DISKS || !dev || s->disks[disk]) return -FS_EINVAL;
-    s->disks[disk] = true;
-    s->raw[disk].dev = dev; /* f9-02: the raw node of this slot */
+/* A boot scan owns its partition metadata until all fixed disks have been
+ * enumerated. One allocation fits the small heap; no large kernel stack. */
+struct boot_disk_scan {
     struct partition_table table;
-    int e = partition_scan(dev, &table);
+    uint32_t boot_start,boot_count;
+    bool superfloppy;
+    bool eligible[PARTITION_MAX];
+};
+_Static_assert(sizeof(struct boot_disk_scan)<=KHEAP_MAX_REQUEST,"boot disk scan must fit the small heap");
+static int scan_disk(struct storage *s,unsigned disk,struct blkdev *dev,struct boot_disk_scan *scan,bool classify)
+{
+    s->disks[disk]=true;s->raw[disk].dev=dev;
+    int e = partition_scan(dev, &scan->table);
     if (e && (!disk || e != -FS_EINVAL)) return s->disk_errors[disk] = e;
     uint8_t mbr[512];
     int read = dev->read(dev, 0, 1, mbr);
@@ -331,63 +337,125 @@ int storage_add_disk(struct storage *s, unsigned disk, struct blkdev *dev)
      * only selects the candidate; fat_mount performs every BPB/scan check.
      * Never hide GPT, EBR limits or issued I/O errors behind this fallback.
      * Microsoft FAT spec: Boot Sector/BPB and FAT Type Determination. */
-    bool superfloppy = disk && !table.count && !table.ebr_reads && fs_rd16(mbr + 510) == 0xaa55 &&
+    scan->superfloppy = disk && !scan->table.count && !scan->table.ebr_reads && fs_rd16(mbr + 510) == 0xaa55 &&
         fs_rd16(mbr + 11) == 512 && (mbr[0] == 0xe9 || (mbr[0] == 0xeb && mbr[2] == 0x90));
-    if (superfloppy) {
-        table.count = 1;
-        table.entries[0] = (struct partition){ .start = 0, .count = dev->capacity };
+    if (scan->superfloppy) {
+        scan->table.count = 1;
+        scan->table.entries[0] = (struct partition){ .start = 0, .count = dev->capacity };
     } else if (e) return s->disk_errors[disk] = e;
-    uint32_t boot_start = fs_rd32(mbr + 454), boot_count = fs_rd32(mbr + 458);
-    for (unsigned i = 0; i < table.count; i++) {
-        struct partition *part = &table.entries[i];
-        if (!superfloppy && part->type == 0x07) {
-            e = ntfs_add(s, disk, i + 1, dev, part);
-            if (e) return s->disk_errors[disk] = e;
-            continue;
+    scan->boot_start=fs_rd32(mbr+454);scan->boot_count=fs_rd32(mbr+458);
+    for(unsigned i=0;i<scan->table.count;i++) {
+        const struct partition *p=&scan->table.entries[i];
+        scan->eligible[i]=scan->superfloppy || fat_partition(p->type);
+        /* Type 07h also contains HPFS/exFAT. As in ntfs_ops.probe, only
+         * an NTFS signature may nominate a primary for the first pass. */
+        if(classify && p->type==7) {
+            int probe=dev->read(dev,p->start,1,mbr);
+            if(probe)return s->disk_errors[disk]=probe;
+            scan->eligible[i]=!memcmp(mbr+3,"NTFS    ",8) && fs_rd16(mbr+510)==0xaa55;
         }
-        if (!superfloppy && !fat_partition(part->type)) continue;
-        /* f9-01: in Setup mode C: is the boot CD's image; disk 0 is data. */
-        bool boot = !s->setup_mode && !disk && !part->logical && part->start == boot_start && part->count == boot_count;
-        /* Raw replay precedes FAT scanning and every writable activation. */
-        unsigned d = boot ? 2 : s->next_drive++;
-        if (d >= 26) return s->disk_errors[disk] = -FS_ENOSPC;
-        struct storage_volume *v = &s->volumes[d];
-        v->present = true; v->drive = d; v->disk = disk; v->partition = superfloppy ? 0 : i + 1;
-        e = blkpart_init(&v->part, dev, part);
-        if (e) { v->error = e; continue; }
-        v->io = (struct blkdev){ .read = volume_read, .write = volume_write,
-            .capacity = part->count, .sector_size = 512, .ctx = v };
-        refresh_volume(v);
-        /* G29b: a committed conversion locator blocks ordinary FAT parsing.
-         * Replay is idempotent and must precede dirty-volume recovery. */
-        e = !superfloppy ? fat_convert_recover(dev,part->start,part->count) : 0;
-        bool pending=false;
-        if (!e && boot) e=fat_convert_boot_pending(dev,part->start,part->count,&pending);
-        if (!e) e = fat_mount_lazy(&v->fat, &s->cache, &v->io, 0, part->count);
-        if (!e && pending) {
-            int conversion=fat_convert_boot(&v->fat,dev,part->start);
-            fat_census_end(&v->fat);
-            cache_invalidate(&s->cache,&v->io,true);
-            e=conversion;
-            if (conversion && !fat_convert_boot_cancel(dev,part->start)) e=0;
-            if (!e) e=fat_mount(&v->fat,&s->cache,&v->io,0,part->count,false);
-            klog("[storage] boot FAT32 conversion result=%d mount=%d",conversion,e);
-        }
-        if (!e && boot && s==&system_storage && blackbox_bind)
-            blackbox_bind(dev,part->start,part->count,blackbox_serial_replay);
-        if (!e && boot && s==&system_storage && bootstat_bind && v->fat.type==32) {
-            int status=bootstat_bind(dev,part->start,part->count);
-            if (status) klog("[bootstat] unavailable error=%d",status);
-        }
-        v->writes_before_gate = v->writes;
-        if (!e) {
-            v->read_gate = !(v->fat.ro_reasons & ~(FAT_RO_REQUEST | FAT_RO_DURABILITY | FAT_RO_DIRTY | FAT_RO_LOST | FAT_RO_IO_FLAG));
-            if (v->read_gate) v->read_sequence = ++s->sequence;
-            e = vfs_attach(&s->vfs, d, &v->fat);
-        }
-        v->error = e;
     }
     return 0;
+}
+static int add_scanned_partition(struct storage *s,unsigned disk,struct blkdev *dev,
+                                 struct boot_disk_scan *scan,unsigned i)
+{
+    struct partition *part=&scan->table.entries[i];int e;
+    if (!scan->superfloppy && part->type == 0x07) {
+        e = ntfs_add(s, disk, i + 1, dev, part);
+        if (e) return s->disk_errors[disk] = e;
+        return 0;
+    }
+    if (!scan->superfloppy && !fat_partition(part->type)) return 0;
+    /* f9-01: in Setup mode C: is the boot CD's image; disk 0 is data. */
+    bool boot = !s->setup_mode && !disk && !part->logical && part->start == scan->boot_start && part->count == scan->boot_count;
+    /* Raw replay precedes FAT scanning and every writable activation. */
+    unsigned d = boot ? 2 : s->next_drive++;
+    if (d >= 26) return s->disk_errors[disk] = -FS_ENOSPC;
+    struct storage_volume *v = &s->volumes[d];
+    v->present = true; v->drive = d; v->disk = disk; v->partition = scan->superfloppy ? 0 : i + 1;
+    e = blkpart_init(&v->part, dev, part);
+    if (e) { v->error = e; return 0; }
+    v->io = (struct blkdev){ .read = volume_read, .write = volume_write,
+        .capacity = part->count, .sector_size = 512, .ctx = v };
+    refresh_volume(v);
+    /* G29b: a committed conversion locator blocks ordinary FAT parsing.
+     * Replay is idempotent and must precede dirty-volume recovery. */
+    e = !scan->superfloppy ? fat_convert_recover(dev,part->start,part->count) : 0;
+    bool pending=false;
+    if (!e && boot) e=fat_convert_boot_pending(dev,part->start,part->count,&pending);
+    if (!e) e = fat_mount_lazy(&v->fat, &s->cache, &v->io, 0, part->count);
+    if (!e && pending) {
+        int conversion=fat_convert_boot(&v->fat,dev,part->start);
+        fat_census_end(&v->fat);
+        cache_invalidate(&s->cache,&v->io,true);
+        e=conversion;
+        if (conversion && !fat_convert_boot_cancel(dev,part->start)) e=0;
+        if (!e) e=fat_mount(&v->fat,&s->cache,&v->io,0,part->count,false);
+        klog("[storage] boot FAT32 conversion result=%d mount=%d",conversion,e);
+    }
+    if (!e && boot && s==&system_storage && blackbox_bind)
+        blackbox_bind(dev,part->start,part->count,blackbox_serial_replay);
+    if (!e && boot && s==&system_storage && bootstat_bind && v->fat.type==32) {
+        int status=bootstat_bind(dev,part->start,part->count);
+        if (status) klog("[bootstat] unavailable error=%d",status);
+    }
+    v->writes_before_gate = v->writes;
+    if (!e) {
+        v->read_gate = !(v->fat.ro_reasons & ~(FAT_RO_REQUEST | FAT_RO_DURABILITY | FAT_RO_DIRTY | FAT_RO_LOST | FAT_RO_IO_FLAG));
+        if (v->read_gate) v->read_sequence = ++s->sequence;
+        e = vfs_attach(&s->vfs, d, &v->fat);
+    }
+    v->error = e;
+    return 0;
+}
+int storage_add_disk(struct storage *s,unsigned disk,struct blkdev *dev)
+{
+    if(!s || !s->ready || s->stopped || disk>=STORAGE_DISKS || !dev || s->disks[disk])return -FS_EINVAL;
+    struct boot_disk_scan scan;int e=scan_disk(s,disk,dev,&scan,false);
+    for(unsigned i=0;!e && i<scan.table.count;i++)e=add_scanned_partition(s,disk,dev,&scan,i);
+    return e;
+}
+/* IO.SYS order (Microsoft Q51978): a primary on each physical disk,
+ * logical drives on each disk, then additional primaries. Optical and
+ * removable enumeration follows this complete fixed-disk pass. */
+int storage_add_disks(struct storage *s,struct blkdev *const devices[STORAGE_DISKS])
+{
+    if(!s || !s->ready || s->stopped || !devices)return -FS_EINVAL;
+    struct boot_disk_scan *scans[STORAGE_DISKS]={0};unsigned primary[STORAGE_DISKS];
+    int error=0;
+    for(unsigned d=0;d<STORAGE_DISKS;d++)if(devices[d]) {
+        if(s->disks[d]){error=-FS_EINVAL;goto done;}
+        scans[d]=fs_alloc(sizeof(*scans[d]));if(!scans[d]){error=-FS_ENOMEM;goto done;}
+    }
+    for(unsigned d=0;d<STORAGE_DISKS;d++)if(scans[d]) {
+        struct boot_disk_scan *scan=scans[d];primary[d]=PARTITION_MAX;
+        if(scan_disk(s,d,devices[d],scan,true))continue;
+        for(unsigned pass=0;pass<2 && primary[d]==PARTITION_MAX;pass++)
+            for(unsigned i=0;i<scan->table.count;i++) {
+                const struct partition *p=&scan->table.entries[i];
+                if(!p->logical && scan->eligible[i] && (pass || p->bootable)) {
+                    primary[d]=i;break;
+                }
+            }
+        /* CBI1 fixes C: to disk 0, MBR entry 1, regardless of active bits. */
+        if(!s->setup_mode && !d)for(unsigned i=0;i<scan->table.count;i++) {
+            const struct partition *p=&scan->table.entries[i];
+            if(!p->logical && p->start==scan->boot_start && p->count==scan->boot_count && fat_partition(p->type))primary[d]=i;
+        }
+    }
+    for(unsigned phase=0;phase<3;phase++)for(unsigned d=0;d<STORAGE_DISKS;d++) {
+        if(!scans[d] || s->disk_errors[d])continue;
+        struct boot_disk_scan *scan=scans[d];
+        for(unsigned i=0;i<scan->table.count;i++) {
+            const struct partition *p=&scan->table.entries[i];
+            bool selected=phase==0 ? i==primary[d] : phase==1 ? p->logical : !p->logical && i!=primary[d];
+            if(selected && add_scanned_partition(s,d,devices[d],scan,i))break;
+        }
+    }
+done:
+    for(unsigned d=0;d<STORAGE_DISKS;d++)fs_free(scans[d]);
+    return error;
 }
 /* f9-02 DISK_PUBLISH: mount primary partition 1 of a leased disk at the
  * reserved free letter d with the same read gate as storage_add_disk, then
@@ -2459,10 +2527,14 @@ void storage_init(void)
     for (unsigned slot = 0; slot < STORAGE_DISKS; slot++)
         devices[slot] = ata_device_get(slot / 2, slot % 2);
     if (s->setup_mode) storage_setup_media(s, devices);
+    struct blkdev *fixed[STORAGE_DISKS]={0};
+    for(unsigned slot=0;slot<STORAGE_DISKS;slot++)if(devices[slot] && !devices[slot]->atapi)fixed[slot]=&devices[slot]->block;
+    e=storage_add_disks(s,fixed);
+    if(e){klog("[storage] fixed enumeration unavailable error=%d",e);return;}
     for (unsigned slot = 0; slot < STORAGE_DISKS; slot++) {
         struct ata_device *dev = devices[slot];
         if (!dev || dev->atapi) continue;
-        e = storage_add_disk(s, slot, &dev->block);
+        e = s->disk_errors[slot];
         /* f9-02 DISK_GET_INFO identity, copied once (data only). */
         memcpy(s->raw[slot].model, dev->model, sizeof(s->raw[slot].model));
         memcpy(s->raw[slot].serial, dev->serial, sizeof(s->raw[slot].serial));
