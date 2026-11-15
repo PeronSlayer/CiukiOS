@@ -391,7 +391,8 @@ int desk_task_pages(const struct desktop *d,int *capacity,int *page)
     }
     *page=current>=0 && current<DESK_CLIENTS && desk_task_visible(&d->clients[current]) ? (int)task_position(d,current)/ *capacity : 0;
     if (d->sh.task_page_manual && !d->sh.taskbar_key) *page=d->sh.task_page;
-    if(*page<0)*page=0;if(*page>=pages)*page=pages-1;
+    if(*page<0)*page=0;
+    if(*page>=pages)*page=pages-1;
     return pages;
 }
 struct desk_box desk_task_pager(const struct desktop *d,int direction)

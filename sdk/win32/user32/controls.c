@@ -3199,9 +3199,11 @@ static LRESULT control_proc_for(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT kind)
     DefWindowProcA(h, m, wp, lp && w32_strlen((const char *)lp) <= 255
                                  ? lp
                                  : (LPARAM) "");
-    if (c->kind == STATIC && (w = u32_window(h)) && static_text_style(w))
+    if (c->kind == STATIC && (w = u32_window(h)) && static_text_style(w)) {
+      struct u32_window *owner=u32_window(w->parent);
+      if (owner && (owner->style & WS_VISIBLE)) u32_dialog_log(owner,1,0);
       static_paint_now(h); /* fx-hlrun */
-    else
+    } else
       changed(h);
     return 1;
   }

@@ -149,7 +149,9 @@ static void marker_thread_step(void)
 {
     CHECK(!marker_thread_running && marker_worker.prio==P_NORMAL);
     marker_thread_running=true;
+    struct task *was=g_current; g_current=&marker_worker;
     accel_marker_run();
+    g_current=was;
     marker_thread_running=false;
 }
 

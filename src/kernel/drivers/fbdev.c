@@ -1248,12 +1248,16 @@ static bool change_idle(int handle, gen_t generation)
 
 int fbdev_change_begin(void)
 {
+    /* A probe callback cannot wait for the initialization it is running.
+     * External callers wait below with neither the presenter nor its pin. */
+    if (accel_initializing && ((accel_marker_task && g_current==accel_marker_task) ||
+        (drawing & PRESENT_BUSY) || (presenter.owner && presenter.owner==g_current))) return -EBUSY;
     if (batch_owner) {
         batch_owner->cancel=true;
         klog("[display] mode_refused step=admission reason=batch generation=%u",device.generation);
         return -EBUSY;
     }
-    if (!initialized || changing || render3d_mode_waiting || accel_initializing || accel_inflight || !live()) {
+    if (!initialized || changing || render3d_mode_waiting || accel_inflight || !live()) {
         klog("[display] mode_refused step=admission initialized=%u changing=%u mode_waiting=%u accel_init=%u accel_inflight=%u live=%u generation=%u",
             initialized,changing,render3d_mode_waiting,accel_initializing,accel_inflight,live(),device.generation);
         return -EBUSY;
@@ -1263,19 +1267,20 @@ int fbdev_change_begin(void)
      * Reserve the next mode change while leaving the current pin usable:
      * its owner must still enter the engine to restore/return its cache.
      * Never sleep with the presenter held or revoke an unproven writer. */
-    if (render3d_preparing) {
+    if (render3d_preparing || accel_initializing) {
         const unsigned bound_ms=5000;
         uint64_t started=g_ticks;
         unsigned sleeps=0;
         render3d_mode_waiting=true;
         if (render3d_cancel_prepare) render3d_cancel_prepare();
-        while (render3d_preparing && sleeps<bound_ms && g_ticks-started<bound_ms) {
+        while ((render3d_preparing || accel_initializing) && sleeps<bound_ms && g_ticks-started<bound_ms) {
             sleeps++;
             task_sleep_ms(1);
         }
+        bool pending=render3d_preparing || accel_initializing;
         klog("[display] mode_prepare_wait waited_ms=%llu sleeps=%u bound_ms=%u result=%s",
-            g_ticks-started,sleeps,bound_ms,render3d_preparing ? "timeout" : "finished");
-        if (render3d_preparing) { render3d_mode_waiting=false; return -ETIMEDOUT; }
+            g_ticks-started,sleeps,bound_ms,pending ? "timeout" : "finished");
+        if (pending) { render3d_mode_waiting=false; return -ETIMEDOUT; }
         if (!initialized || changing || accel_initializing || accel_inflight || !live()) {
             render3d_mode_waiting=false; return -EBUSY;
         }
