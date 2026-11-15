@@ -490,15 +490,16 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
         disk_gate_take(v);
         if (!e) e=dos_identity_prepare(&v->identity,&v->disk_table,DOS_ROOT_STORE);
         disk_gate_drop(v);
-        char selected[DOS_SAVE_PATH];
+        char selected[DOS_SAVE_PATH],empty_current[DOS_SAVE_PATH];
         if (!e) {
-            e=dos_save_store_select(&v->disk_table,root,&identity,retained_base,v,selected);
+            e=dos_save_store_select(&v->disk_table,root,&identity,retained_base,v,selected,empty_current);
             if (e==-FS_ENOENT) e=0;
             else if (!e && memcmp(identity.base,v->base_sha256,65)) e=-FS_EIO;
             if (!e && !strncmp(v->base_source,"retained-base",sizeof("retained-base"))) {
                 v->save_file.preserve_mismatch=true;
-                e=dos_save_store_restore(&v->disk_table,root,&identity,selected);
-                if (!e) klog("[dosvm] game-data game=%u action=retained-base base=%s",v->game,identity.base);
+                e=dos_save_store_restore(&v->disk_table,root,&identity,selected,empty_current);
+                if (!e) klog("[dosvm] game-data game=%u action=retained-base%s base=%s",v->game,
+                             empty_current[0] ? " reason=empty-current" : "",identity.base);
             }
         }
         /* fx-accuninst G10: removed bundled titles leave this view as one

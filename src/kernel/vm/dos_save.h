@@ -73,6 +73,9 @@ struct dos_save {
  * A mismatch never writes, truncates or frees the caller's source file. */
 int dos_save_open(struct dos_save *, const struct dos_save_io *,
                   const struct dos_save_identity *, uint32_t file_size);
+/* Validate without writing, truncating or allocating an index. Zero-byte
+ * Reset markers are not initialized empty journals and return MISMATCH. */
+int dos_save_has_data(const struct dos_save_io *,const struct dos_save_identity *,uint32_t file_size,bool *has_data);
 int dos_save_read(struct dos_save *, uint32_t lba, void *); /* ENOENT = base */
 /* fx-relbeta2: where the managed C: FAT16 volume lies in a base image of
  * stored sectors (trailing zeros may be cut, metadata never): a superfloppy

@@ -20,15 +20,18 @@ struct dos_save_file {
     struct fat_cursor read_cursor; /* reader-owned, independent of append */
 };
 void dos_save_file_io(struct dos_save_file *,struct dos_save_io *);
-/* Select without mutation. Current COW takes precedence; otherwise search
- * valid active and archived identities newest first. verify returns 0 for
- * an available verified base, ENOENT for an unavailable one. */
+/* Select without mutation. Written current COWs and Reset markers win.
+ * An initialized empty current may yield to an archive on a verified retained
+ * base; empty_current (optional) receives the path to preserve before restore.
+ * Otherwise search active/archived identities newest first. verify returns 0
+ * for an available verified base, ENOENT for an unavailable one. */
 typedef int (*dos_save_base_verify)(void *,const char sha[65]);
 int dos_save_store_select(struct vfs_table *,const char *root,struct dos_save_identity *,
-                          dos_save_base_verify,void *,char path[DOS_SAVE_PATH]);
+                          dos_save_base_verify,void *,char path[DOS_SAVE_PATH],char empty_current[DOS_SAVE_PATH]);
 int dos_save_store_restore(struct vfs_table *,const char *root,const struct dos_save_identity *,
-                           const char *selected);
+                           const char *selected,const char *empty_current);
 int dos_save_store_archive(struct vfs_table *,const char *root,const char *path,unsigned game);
+int dos_save_store_archive_empty(struct vfs_table *,const char *root,const char *path,unsigned game);
 /* Archive stale namespaces before returning the new/current file. root is a
  * DOS-spelled directory on the table's volume, at most 96 bytes. Sharing
  * conflicts return -VFS_ESHARE/-VFS_ECRITICAL_SHARE; other denials propagate. */

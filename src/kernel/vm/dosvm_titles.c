@@ -116,7 +116,7 @@ static int manager_begin(struct title_manager *m,struct storage *s,const struct 
     m->base_open=true;
     if ((e=base_identity(m,entry.size))) return e;
     struct dos_save_identity id={.game=game,.kernel=TITLES_KERNEL}; memcpy(id.base,m->sha,65);
-    e=dos_save_store_select(&m->table,m->root,&id,title_retained,m,m->path);
+    e=dos_save_store_select(&m->table,m->root,&id,title_retained,m,m->path,0);
     if (e && e!=-FS_ENOENT) return e;
     if (known_sha && memcmp(known_sha,m->sha,65)) return -FS_EIO;
     /* fx-relbeta2: the journal space the VM gives the selected base's C:. */

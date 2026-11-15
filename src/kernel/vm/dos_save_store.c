@@ -105,15 +105,41 @@ static __attribute__((noinline)) bool save_reset_marker(const struct fat_entry *
     char sha[65]; memcpy(sha,entry->name+n,64); sha[64]=0;
     return save_sha_valid(sha);
 }
-int dos_save_store_select(struct vfs_table *t,const char *root,struct dos_save_identity *id,
-                          dos_save_base_verify verify,void *arg,char path[DOS_SAVE_PATH])
+static int save_is_empty(struct vfs_table *t,const char *path,const struct dos_save_identity *id,bool *empty)
 {
+    *empty=false;
+    struct dos_save_file file={.table=t,.writable=false};
+    file.fd=vfs_open_claim(t,path,VFS_READ,VFS_DENY_WRITE,0,2,0); if (file.fd<0) return file.fd;
+    struct fat_entry entry; int e=vfs_handle_stat(t,file.fd,&entry,0);
+    if (!e && entry.size && !(entry.attr&FAT_ATTR_DIR)) {
+        struct dos_save_io io; dos_save_file_io(&file,&io); bool data=true;
+        e=dos_save_has_data(&io,id,entry.size,&data);
+        if (!e) *empty=!data;
+        if (e==DOS_SAVE_MISMATCH) e=0;
+    }
+    int ce=vfs_close(t,file.fd); return e ? e : ce;
+}
+int dos_save_store_archive_empty(struct vfs_table *t,const char *root,const char *path,unsigned game)
+{
+    struct dos_save_identity id; int e=save_identity(t,path,&id); if (e) return e;
+    if (id.game!=game) return -FS_EINVAL;
+    bool empty; e=save_is_empty(t,path,&id,&empty); if (e) return e;
+    return empty ? save_archive(t,root,path,game) : -FS_EBUSY;
+}
+int dos_save_store_select(struct vfs_table *t,const char *root,struct dos_save_identity *id,
+                          dos_save_base_verify verify,void *arg,char path[DOS_SAVE_PATH],char empty_current[DOS_SAVE_PATH])
+{
+    if (empty_current) empty_current[0]=0;
     if (save_root_valid(root) || !save_sha_valid(id->base)) return -FS_EINVAL;
     save_format(path,DOS_SAVE_PATH,"%s\\G%uK%u%s.COW",root,id->game,id->kernel,id->base);
-    struct fat_entry entry;
+    struct fat_entry entry; bool empty=false;
     int e=vfs_stat(t,path,&entry);
-    if (e!=-FS_ENOENT) return e;
+    if (!e && verify && entry.size && !(entry.attr&FAT_ATTR_DIR)) {
+        e=save_is_empty(t,path,id,&empty); if (e) return e;
+    }
+    if (e!=-FS_ENOENT && !empty) return e;
     if (!verify) return -FS_ENOENT;
+    char current[DOS_SAVE_PATH]; memcpy(current,path,strlen(path)+1);
     /* Repeated ordered selection needs bounded scratch regardless of how
      * many archives exist. Ties use the full name for deterministic order. */
     char pattern[DOS_SAVE_PATH],upper[DOS_SAVE_PATH]={0};
@@ -125,9 +151,15 @@ int dos_save_store_select(struct vfs_table *t,const char *root,struct dos_save_i
         while (!e) {
             /* Reset must also win when the RTC was corrected backwards:
              * archive timestamps do not override an explicit fresh view. */
-            if (save_reset_marker(&entry,id)) return -FS_ENOENT;
+            if (save_reset_marker(&entry,id)) {
+                if (empty) { memcpy(path,current,strlen(current)+1); return 0; }
+                return -FS_ENOENT;
+            }
             size_t n=strlen(entry.name); uint32_t time=(uint32_t)entry.times.write_date<<16|entry.times.write_time;
             bool type=n>4 && (!strncmp(entry.name+n-4,".COW",5) || !strncmp(entry.name+n-4,".BAK",5));
+            /* Recovery over a current journal needs an archived different
+             * base; the current empty COW must not select itself. */
+            if (empty) type=n>4 && !strncmp(entry.name+n-4,".BAK",5);
             bool below=!upper[0] || time<upper_time || (time==upper_time && save_name_order(entry.name,upper)<0);
             uint32_t best_time=(uint32_t)best.times.write_date<<16|best.times.write_time;
             if (type && !(entry.attr&FAT_ATTR_DIR) && below &&
@@ -135,7 +167,10 @@ int dos_save_store_select(struct vfs_table *t,const char *root,struct dos_save_i
             e=vfs_find_next(t,&find,&entry);
         }
         if (e!=-FS_ENOENT) return e;
-        if (!have) return refused ? refused : -FS_ENOENT;
+        if (!have) {
+            if (empty) { memcpy(path,current,strlen(current)+1); return 0; }
+            return refused ? refused : -FS_ENOENT;
+        }
         int count=save_format(path,DOS_SAVE_PATH,"%s\\%s",root,best.name);
         if (count<0 || (unsigned)count>=DOS_SAVE_PATH) return -FS_ENAMETOOLONG;
         memcpy(upper,best.name,strlen(best.name)+1); upper_time=(uint32_t)best.times.write_date<<16|best.times.write_time;
@@ -144,6 +179,7 @@ int dos_save_store_select(struct vfs_table *t,const char *root,struct dos_save_i
         if (e==-FS_EINVAL) continue;
         if (e) return e;
         if (candidate.game!=id->game || candidate.kernel!=id->kernel) continue;
+        if (empty && !memcmp(candidate.base,id->base,65)) continue;
         e=verify(arg,candidate.base);
         if (e==-FS_ENOENT) continue;
         if (e) {
@@ -153,13 +189,20 @@ int dos_save_store_select(struct vfs_table *t,const char *root,struct dos_save_i
             if (!refused) refused=e;
             continue;
         }
+        if (empty && empty_current) memcpy(empty_current,current,strlen(current)+1);
         *id=candidate; return 0;
     }
     return -FS_ELOOP;
 }
-int dos_save_store_restore(struct vfs_table *t,const char *root,const struct dos_save_identity *id,const char *selected)
+int dos_save_store_restore(struct vfs_table *t,const char *root,const struct dos_save_identity *id,
+                           const char *selected,const char *empty_current)
 {
     if (save_root_valid(root) || !save_sha_valid(id->base)) return -FS_EINVAL;
+    if (empty_current && empty_current[0]) {
+        /* Recheck before mutation: a now-written current journal wins. The
+         * caller owns the namespace CREATE/maintenance reservation. */
+        int e=dos_save_store_archive_empty(t,root,empty_current,id->game); if (e) return e;
+    }
     char active[DOS_SAVE_PATH];
     save_format(active,sizeof(active),"%s\\G%uK%u%s.COW",root,id->game,id->kernel,id->base);
     if (!strncmp(active,selected,sizeof(active))) return 0;

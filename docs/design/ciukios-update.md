@@ -778,6 +778,15 @@ a completed start clears the count.
   includes the retained files, so it may differ from the pristine image.
   A retention update always emits its `.state.json` file, including a single
   package; use that installed state as the following update's `--base`.
+  The [fx-dosrebase2 lead decision](../directives/fx-dosrebase2.md) keeps
+  these additions as raw payloads: the installed CUP2 patch syntax has only
+  one path, and staging/apply use that same file as the source. It cannot
+  reconstruct BASES from UNIFIED at a different path. The builder prints each
+  retained raw payload's size and every package's conservative staging space
+  requirement, including upload, staged files, apply peak and margin.
+  `--free-bytes N` refuses before writing any package if a part exceeds the
+  available space (accounting for preceding parts and rollback credit).
+  This option does not request splitting; `--budget` still does.
   See [the implementation record](../validation/fx-dosrebase.md).
   `--base-image`, `--delta auto|always|never` and `--delta-threshold` (3.4;
   `auto` only when the installed kernel reads patches). `--max-part-bytes`

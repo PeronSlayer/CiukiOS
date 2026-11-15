@@ -47,6 +47,64 @@ static void save_check(uint8_t *block)
 { sha256(block,480,block+480); }
 static bool save_valid(const uint8_t *block)
 { uint8_t hash[32]; sha256(block,480,hash); return !memcmp(hash,block+480,32); }
+static void save_header(uint8_t header[512],const struct dos_save_identity *id,uint32_t sectors)
+{
+    memset(header,0,512); memcpy(header,"CSAVE01",8); fs_wr32(header+8,1); fs_wr32(header+12,id->game);
+    fs_wr32(header+16,id->kernel); fs_wr32(header+20,sectors);
+    memcpy(header+24,"DFV2-FAT16-1",12); memcpy(header+64,id->base,65); save_check(header);
+}
+struct save_frontier {
+    struct sha256_ctx hash;
+    uint32_t committed;
+    bool sealed, data;
+};
+/* The same commit-chain validator serves replay and the read-only empty
+ * probe. The probe may stop at the first committed sector: written current
+ * journals always win, regardless of any subsequent torn tail. */
+static int save_scan(const struct dos_save_io *io,uint32_t sectors,const uint8_t header[512],
+                     uint32_t size,struct save_frontier *frontier,bool probe)
+{
+    uint8_t block[512],data[512];
+    int e=io->read(io->arg,0,block,512); if (e) return e;
+    if (memcmp(header,block,512)) return DOS_SAVE_MISMATCH;
+    struct sha256_ctx hash; sha256_init(&hash); sha256_update(&hash,header,512);
+    bool data_seen=false;
+    for (uint32_t at=512;at<=size-512u;) {
+        e=io->read(io->arg,at,block,512); if (e) return e;
+        if (!save_valid(block) || fs_rd32(block+8)!=at) break;
+        if (!memcmp(block,"CSDAT01",8)) {
+            if (size-at<1024 || fs_rd32(block+12)>=sectors) break;
+            e=io->read(io->arg,at+512,data,512); if (e) return e;
+            uint8_t digest[32]; sha256(data,512,digest);
+            if (memcmp(digest,block+32,32)) break;
+            sha256_update(&hash,block,512); sha256_update(&hash,data,512); at+=1024;
+            data_seen=true;
+        } else if (!memcmp(block,"CSCOM01",8)) {
+            uint8_t digest[32]; save_digest(&hash,digest);
+            if (fs_rd32(block+12)!=frontier->committed || fs_rd32(block+16)>1 || memcmp(digest,block+32,32)) break;
+            sha256_update(&hash,block,512); at+=512;
+            frontier->hash=hash; frontier->committed=at;
+            frontier->sealed=fs_rd32(block+16)!=0; frontier->data=data_seen;
+            if (probe && data_seen) return 0;
+        } else break;
+        fs_service();
+    }
+    return frontier->committed ? 0 : DOS_SAVE_MISMATCH;
+}
+int dos_save_has_data(const struct dos_save_io *io,const struct dos_save_identity *id,uint32_t size,bool *has_data)
+{
+    *has_data=true; /* Refusal/corruption must never qualify a journal as empty. */
+    if (size<1024 || id->kernel>2) return DOS_SAVE_MISMATCH;
+    uint8_t header[512]; int e=io->read(io->arg,0,header,512); if (e) return e;
+    uint32_t sectors=fs_rd32(header+20);
+    if (sectors<DOS_SAVE_SECTORS || sectors>DOS_SAVE_MAX_SECTORS ||
+        size>(id->game==DOS_SAVE_DESKTOP ? sectors*1024u : DOS_SAVE_QUOTA)) return DOS_SAVE_MISMATCH;
+    save_header(header,id,sectors);
+    struct save_frontier frontier={0};
+    e=save_scan(io,sectors,header,size,&frontier,true);
+    if (!e) *has_data=frontier.data;
+    return e;
+}
 static int save_failed(struct dos_save *s,int e)
 {
     /* Space can be freed without replacing the media. Keep an immutable
@@ -294,10 +352,8 @@ int dos_save_open(struct dos_save *s,const struct dos_save_io *io,
     uint32_t bound=id->game==DOS_SAVE_DESKTOP ? s->sectors*1024u : DOS_SAVE_QUOTA;
     if (!s->quota) s->quota=bound;
     if (s->quota<2048 || s->quota>bound || id->kernel>2) return -FS_EINVAL;
-    uint8_t header[512]={0},block[512],data[512];
-    memcpy(header,"CSAVE01",8); fs_wr32(header+8,1); fs_wr32(header+12,id->game);
-    fs_wr32(header+16,id->kernel); fs_wr32(header+20,s->sectors);
-    memcpy(header+24,"DFV2-FAT16-1",12); memcpy(header+64,id->base,65); save_check(header);
+    uint8_t header[512],block[512];
+    save_header(header,id,s->sectors);
     sha256_init(&s->hash);
     if (!size) {
         int e=save_io(s,0,header,512,true); if (e) return e;
@@ -305,33 +361,13 @@ int dos_save_open(struct dos_save *s,const struct dos_save_io *io,
         return dos_save_commit(s,true);
     }
     if (size<1024 || size>s->quota) return DOS_SAVE_MISMATCH;
-    int e=save_io(s,0,block,512,false); if (e) return e;
-    if (memcmp(header,block,512)) return DOS_SAVE_MISMATCH;
-    sha256_update(&s->hash,header,512);
-    struct sha256_ctx committed_hash=s->hash;
-    uint32_t at=512;
     /* Validate the complete chain first. No tentative index is published. */
-    while (at<=size-512u) {
-        e=save_io(s,at,block,512,false); if (e) return e;
-        if (!save_valid(block) || fs_rd32(block+8)!=at) break;
-        if (!memcmp(block,"CSDAT01",8)) {
-            if (size-at<1024 || fs_rd32(block+12)>=s->sectors) break;
-            e=save_io(s,at+512,data,512,false); if (e) return e;
-            uint8_t digest[32]; sha256(data,512,digest);
-            if (memcmp(digest,block+32,32)) break;
-            sha256_update(&s->hash,block,512); sha256_update(&s->hash,data,512); at+=1024;
-        } else if (!memcmp(block,"CSCOM01",8)) {
-            uint8_t digest[32]; save_digest(&s->hash,digest);
-            if (fs_rd32(block+12)!=s->committed || fs_rd32(block+16)>1 || memcmp(digest,block+32,32)) break;
-            sha256_update(&s->hash,block,512); at+=512;
-            s->committed=at; committed_hash=s->hash; s->sealed=fs_rd32(block+16)!=0;
-        } else break;
-        fs_service();
-    }
-    if (!s->committed) return DOS_SAVE_MISMATCH;
-    s->hash=committed_hash; s->end=s->committed; s->recovered_bytes=size-s->committed;
+    struct save_frontier frontier={0};
+    int e=save_scan(io,s->sectors,header,size,&frontier,false); if (e) return e;
+    s->hash=frontier.hash; s->end=s->committed=frontier.committed; s->sealed=frontier.sealed;
+    s->recovered_bytes=size-s->committed;
     /* Replay only records covered by a validated commit. */
-    for (at=512;at<s->committed;) {
+    for (uint32_t at=512;at<s->committed;) {
         e=save_io(s,at,block,512,false); if (e) goto fail;
         if (!memcmp(block,"CSDAT01",8)) {
             uint32_t *slot=save_slot(s,fs_rd32(block+12),true);

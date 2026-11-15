@@ -11,7 +11,9 @@ split checked against the kernel's space model and replayed on a host model
 of the file set, and --defer kept.
 SPDX-License-Identifier: GPL-2.0-only"""
 from pathlib import Path
+import contextlib
 import hashlib
+import io
 import json
 import os
 import runpy
@@ -311,7 +313,9 @@ class UpdatePackageTests(unittest.TestCase):
         # Retention adds the old image; the replacement's patch stays small.
         self.assertLess(len(data)-len(old_unified), 256 * 1024)
         retained = f"/System/DOS/BASES/{sha256(old_unified)}.IMG"
-        self.assertTrue(any(l.endswith(" " + retained) for l in lines))
+        self.assertTrue(any(l.startswith(f"file add {len(old_unified)} ") and l.endswith(" " + retained) for l in lines))
+        self.assertIn(f"raw-payload={len(old_unified)} bytes", result.stderr)
+        self.assertIn("staging-required=", result.stderr)
         # the kernel's own decoder (fs/update_delta.c) rebuilds the image from the delta
         names = [l.split(" ")[1] for l in lines if l.startswith("file ")]
         offset = 16 + m + s
@@ -674,6 +678,53 @@ class UpdateSizePlannerTests(unittest.TestCase):
                                                           make.OLD_AGENT_MAX))
                     states = [json.loads(state.read_text()) for _, state in parts]
                     self.assertEqual(make.identity_of(make.manifest_files(states[-1])), make.identity_of(new))
+
+    def test_free_bytes_single_and_split_preflight(self):
+        # Check the public build path and that a later-part refusal cannot
+        # publish an earlier package or state file. No payload/image writes.
+        for sizes, limit in (([100000], make.OLD_AGENT_MAX), ([5 << 20, 5 << 20], 6 << 20)):
+            old, new, _, sfc = self.fixture(sizes)
+            with self.subTest(sizes=sizes), tempfile.TemporaryDirectory(dir=OUT) as tmp:
+                work=Path(tmp)
+                (work / "build-manifest.json").write_text(json.dumps({"version": "free-space", "payloads": [
+                    {"path": p, "sha256": digest, "size": size} for p, (digest, size) in new.items()]}))
+                with patch.object(make, "base_files", return_value=(old, "unknown")), \
+                        patch.object(make.Sources, "find", return_value=None), \
+                        patch.object(make, "mcopy_out", return_value=sfc), \
+                        patch.object(make, "write_package", side_effect=lambda *args: args[2]) as write:
+                    def build(free):
+                        return make.build_packages(work / "ciukios.img", work / "missing.json", work / "out.cup",
+                                                   work / "key.pem", None, delta="never", max_part_bytes=limit,
+                                                   free_bytes=free)
+                    with self.assertRaisesRegex(SystemExit, "--free-bytes.*nonnegative"):
+                        build(-1)
+                    log=io.StringIO()
+                    with contextlib.redirect_stderr(log), self.assertRaisesRegex(SystemExit, "no packages written"):
+                        build(0)
+                    write.assert_not_called()
+                    self.assertIn("staging-required=",log.getvalue())
+                    self.assertFalse(list(work.glob("*.state.json")))
+                    # Discover the conservative bound printed to the lead,
+                    # then test its exact pass/fail boundary.
+                    need=int(log.getvalue().split("staging-required=",1)[1].split()[0])
+                    with self.assertRaisesRegex(SystemExit, "staging requires"):
+                        build(need-1)
+                    write.assert_not_called()
+                    if len(sizes)==1:
+                        self.assertEqual(len(build(need)),1)
+                    else:
+                        # Part one fits at this boundary. Part two sees the
+                        # space consumed by it and refuses before any writes.
+                        with self.assertRaisesRegex(SystemExit, "part 2/2.*no packages written"):
+                            build(need)
+                        write.assert_not_called()
+                        self.assertFalse(list(work.glob("*.state.json")))
+                        self.assertEqual(len(build(100 << 20)),2)
+
+    def test_free_bytes_cli_is_forwarded(self):
+        with patch.object(make,"build_packages") as build:
+            self.assertEqual(make.main(["build","--base","old.json","--free-bytes","123456"]),0)
+            self.assertEqual(build.call_args.kwargs["free_bytes"],123456)
 
     def test_deploy_parts_order_and_stop(self):
         import ciuki_deploy as deploy
