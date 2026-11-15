@@ -24,7 +24,7 @@ static inline int help_viewer_command(const char *path, const char **program, ch
     for (size_t i=0;i<=n;i++) windows[i+2]=rest[i]=='/' ? '\\' : rest[i];
     *program=!strcasecmp(extension,".hlp") ? "/WINDOWS/WINHLP32.EXE" : "/WINDOWS/HH.EXE";
     const char *exe=!strcasecmp(extension,".hlp") ? "WINHLP32.EXE" : "HH.EXE";
-    int count=snprintf(command,cap,"\"C:\\WINDOWS\\%s\" \"%s\"",exe,windows);
+    int count=snprintf(command,cap,"\"C:\\WINDOWS\\%s\" \"%s\"",exe,windows);   /* l10n-ignore: Win32 command line */
     return count<0 || (size_t)count>=cap ? -ENAMETOOLONG : 1;
 }
 #endif

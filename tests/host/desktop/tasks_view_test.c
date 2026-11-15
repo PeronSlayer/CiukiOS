@@ -103,6 +103,9 @@ int main(int argc, char **argv)
     key(&ui, DU_KEY_LALT, 1); tap(&ui, 0x2f); key(&ui, DU_KEY_LALT, 0); assert(ui.menu == 1); tap(&ui, DU_KEY_ESC); assert(ui.menu < 0);
     key(&ui, DU_KEY_LALT, 1); tap(&ui, 0x23); key(&ui, DU_KEY_LALT, 0); assert(ui.menu == 2); tap(&ui, DU_KEY_ESC);
     event_count = 0; tap(&ui, DU_KEY_F5); assert(fired(M_REFRESH));
+    /* fx-tabnav: a button mnemonic moves the focus to the button, as BM_CLICK
+     * does in Windows; Alt+S left it on Switch To. Delete belongs to the list. */
+    assert(du_focused(&ui) == A_SWITCH); du_focus(&ui, A_APPS);
     event_count = 0; tap(&ui, DU_KEY_DELETE); assert(last()->type == DU_EV_KEY && last()->key == DU_KEY_DELETE && last()->id == A_APPS);
     du_render(&ui); assert(pixels[TV_WIDTH * TV_HEIGHT] == 0x5a5a5a5au); save(folder, "applications", pixels);
     /* Tabs: strip hit test, then Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+PgUp. */

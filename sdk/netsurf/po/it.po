@@ -408,6 +408,26 @@ msgstr "Memoria insufficiente per il buffer di lettura del file"
 msgid "Unexpected EOF or read error in local file"
 msgstr "Fine del file imprevista o errore di lettura nel file locale"
 
+#: sdk/netsurf/port/help_fetch.c
+msgid "Unable to map HTML Help content"
+msgstr "Impossibile mappare il contenuto della Guida HTML"
+
+#: sdk/netsurf/port/help_fetch.c
+msgid "Invalid HTML Help content surface"
+msgstr "Superficie del contenuto della Guida HTML non valida"
+
+#: sdk/netsurf/port/help_fetch.c
+msgid "HTML Help content was not found"
+msgstr "Contenuto della Guida HTML non trovato"
+
+#: sdk/netsurf/port/help_fetch.c
+msgid "HTML Help storage connection closed"
+msgstr "Connessione all'archivio della Guida HTML chiusa"
+
+#: sdk/netsurf/port/help_fetch.c
+msgid "Unable to request HTML Help content"
+msgstr "Impossibile richiedere il contenuto della Guida HTML"
+
 #: sdk/netsurf/port/http.c
 msgid "Truncated compressed HTTP response."
 msgstr "Risposta HTTP compressa troncata."

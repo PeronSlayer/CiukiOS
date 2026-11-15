@@ -459,12 +459,12 @@ static const struct du_menu_item file_template[] = {
     {NC_("menu:help-file", "&Back"), H_M_BACK, DU_KEY_LEFT, DU_ALT, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:help-file", "&Open..."), H_M_OPEN, 0x18, DU_CTRL, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:help-file", "E&xit"), H_M_EXIT, 0, 0, 0} };
 static const struct du_menu_item option_template[] = {
-    {"&Topics pane",H_M_PANE,0,0,DU_ITEM_CHECKED},
-    {"&Back",H_M_BACK,DU_KEY_LEFT,DU_ALT,DU_ITEM_DISABLED},
-    {"&Forward",H_M_FORWARD,DU_KEY_RIGHT,DU_ALT,DU_ITEM_DISABLED},
-    {"&Print...",H_M_PRINT,0x19,DU_CTRL,0},
-    {"&Refresh",H_M_REFRESH,DU_KEY_F5,0,0},
-    {"&Locate in Contents",H_M_LOCATE,0,0,0}
+    {NC_("menu:help-options", "&Topics pane"),H_M_PANE,0,0,DU_ITEM_CHECKED},
+    {NC_("menu:help-options", "&Back"),H_M_BACK,DU_KEY_LEFT,DU_ALT,DU_ITEM_DISABLED},
+    {NC_("menu:help-options", "&Forward"),H_M_FORWARD,DU_KEY_RIGHT,DU_ALT,DU_ITEM_DISABLED},
+    {NC_("menu:help-options", "&Print..."),H_M_PRINT,0x19,DU_CTRL,0},
+    {NC_("menu:help-options", "&Refresh"),H_M_REFRESH,DU_KEY_F5,0,0},
+    {NC_("menu:help-options", "&Locate in Contents"),H_M_LOCATE,0,0,0}
 };
 static const struct du_menu_item edit_template[] = {
     {NC_("menu:help-edit", "&Copy"), H_M_COPY, 0x2e, DU_CTRL, 0}, {NC_("menu:help-edit", "Select &All"), H_M_SELALL, 0x1e, DU_CTRL, 0} };
@@ -499,10 +499,11 @@ int help_attach(struct help_app *a, struct du_ui *u)
     translate_items(a->file_items, sizeof(file_template) / sizeof(*file_template), "menu:help-file");
     translate_items(a->edit_items, sizeof(edit_template) / sizeof(*edit_template), "menu:help-edit");
     translate_items(a->help_items, sizeof(help_template) / sizeof(*help_template), "menu:help-help");
+    translate_items(a->option_items, sizeof(option_template) / sizeof(*option_template), "menu:help-options");
     a->menus[0] = (struct du_menu){C_("menu:help-bar", "&File"), a->file_items, 5};
     a->menus[1] = (struct du_menu){C_("menu:help-bar", "&Edit"), a->edit_items, 2};
     a->menus[2] = (struct du_menu){C_("menu:help-bar", "&Help"), a->help_items, 3};
-    a->menus[3] = (struct du_menu){"&Options",a->option_items,6};
+    a->menus[3] = (struct du_menu){C_("menu:help-bar", "&Options"),a->option_items,6};
     u->menus = a->menus; u->menu_count = 4;
     du_help_topic(u, "help");
     struct du_rect zero = {0, 0, 0, 0};

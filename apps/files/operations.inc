@@ -1465,14 +1465,16 @@ int fm_type_verbs(const char *path,struct fm_verb_name *out,unsigned cap)
     unsigned n=0;
     for (unsigned i=0;i<256 && n<cap;i++) {
         char name[64]; e=fm_registry_enum(key,i,name,sizeof(name));
-        if (e==-ENOENT) break; if (e) return e;
+        if (e==-ENOENT) break;
+        if (e) return e;
         if (!op_verb_valid(name)) continue;
-        char sub[400],command[8]; snprintf(sub,sizeof(sub),"%s\\%s\\command",key,name);
+        char sub[400],command[8];
+        if ((size_t)snprintf(sub,sizeof(sub),"%s\\%s\\command",key,name)>=sizeof(sub)) continue;   /* never a truncated key */
         unsigned type=0; int c=op_registry_string(W32R_HKCR,sub,"",command,sizeof(command),&type);
         if (c==-ENOENT) continue;   /* a key without a command is not an action */
         snprintf(out[n].name,sizeof(out[n].name),"%s",name);
-        snprintf(sub,sizeof(sub),"%s\\%s",key,name);
-        if (fm_registry_get(sub,"",out[n].label,sizeof(out[n].label))) out[n].label[0]=0;
+        if ((size_t)snprintf(sub,sizeof(sub),"%s\\%s",key,name)>=sizeof(sub) ||
+            fm_registry_get(sub,"",out[n].label,sizeof(out[n].label))) out[n].label[0]=0;
         if (standard[0] && !compare(name,standard) && n) { struct fm_verb_name t=out[n]; memmove(out+1,out,n*sizeof(*out)); out[0]=t; }
         n++;
     }

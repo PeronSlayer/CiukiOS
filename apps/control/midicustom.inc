@@ -20,7 +20,7 @@ static void mc_choices(struct cp_app *a)
 {
     a->mc_outputs=2;a->mc_detected=0;
     a->mc_ids[0]=CIUKI_MIDI_SYNTH;a->mc_ids[1]=CIUKI_MIDI_FM;
-    snprintf(a->mc_labels[0],96,"%s","CiukiOS Wavetable Synth");
+    snprintf(a->mc_labels[0],96,"%s","CiukiOS Wavetable Synth");   /* l10n-ignore: device name, the same in every language (fx-midisf) */
     snprintf(a->mc_labels[1],96,"%s",_("FM synthesizer"));
     for(unsigned i=0;i<12;i++) {
         struct ciuki_audio_endpoint ep={.version=1,.size=sizeof(ep),.role=CIUKI_ENDPOINT_MIDI,.index=i};

@@ -198,7 +198,7 @@ class WordpadTests(unittest.TestCase):
         for source in ("ole.c", "msword.c", "write.c", "image.c"):   # G28b: the importers and the picture codec are part of the program
             self.assertIn(f"../wordpad/{source}", build.ACCESSORIES["wordpad"])
         builder = (ROOT / "apps/desktop/build_desktop.py").read_text()
-        self.assertIn('for name in ("ciuknote", "paint", "viewer", "wordpad", "control"):', builder)   # and so is the shared printing code (G31; cp adds the Control Panel)
+        self.assertIn('for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help"):', builder)   # and so is the shared printing code (G31; cp adds the Control Panel; fx-gaps-b/fx-winhelp: Help printing)
         self.assertIn("apps/wordpad", (ROOT / "apps/desktop/build_desktop.py").read_text())
         self.assertIn('-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote")', (ROOT / "apps/desktop/build_desktop.py").read_text())
         image = (ROOT / "scripts/build_image.py").read_text()

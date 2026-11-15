@@ -465,7 +465,13 @@ int main(int argc, char **argv)
     assert(hwid_calls && !strcmp(cp_adapter_name(0x5333,0x8c2e,name,sizeof(name)),"Unknown adapter (5333:8c2e)"));
     assert(!strcmp(cp_adapter_name(0xdead, 0xbeef, name, sizeof(name)), "Unknown adapter (dead:beef)"));
     info.pci_vendor = 0xdead; info.pci_device = 0xbeef; cp_open(&a, CP_ADAPTER); du_render(&u); at_save(argv[1], "control-adapter-unknown", &u);
-    query_error = 1; at_click_widget(&u, CP_REFRESH); du_render(&u); at_save(argv[1], "control-adapter-unavailable", &u); cp_detach(&a);
+    query_error = 1; at_click_widget(&u, CP_REFRESH); du_render(&u);
+    {   /* The monitor preview changes aspect with the display information: the
+         * partial render must already show what a full repaint shows. */
+        static uint32_t partial[CP_WIDTH * CP_HEIGHT]; memcpy(partial, pixels, sizeof(partial));
+        u.dirty = 1; du_render(&u); assert(!memcmp(partial, pixels, sizeof(partial)));
+    }
+    at_save(argv[1], "control-adapter-unavailable", &u); cp_detach(&a);
     /* Multiple mode previews still roll back to the entry mode on Cancel. */
     init(); start(); ack(); choose(0); assert(info.width==640 && a.display_preview);
     select(CP_AREA,1); at_click_widget(&u,CP_APPLY); ack(); choose(0); assert(info.width==800);

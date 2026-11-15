@@ -224,6 +224,7 @@ void cp_engine_refresh(struct cp_app *a)
 }
 int cp_display_refresh(struct cp_app *a)
 {
+    uint32_t shown_w=a->display.width, shown_h=a->display.height;
     struct ciuki_display_info d = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(d)};
     a->display_ok = a->host.display && !a->host.display(a->host.ctx, &d) &&
         d.version == CIUKI_DISPLAY_VERSION && d.size == sizeof(d) && d.mode_count <= CIUKI_DISPLAY_MAX_MODES;
@@ -281,6 +282,11 @@ int cp_display_refresh(struct cp_app *a)
     info_lines(a);
     snprintf(a->adapter_lines[4],sizeof(a->adapter_lines[4]),_("Adapter: %s"),a->adapter_name);
     snprintf(a->adapter_lines[9],sizeof(a->adapter_lines[9]),"%s",a->monitor_line);
+    /* The preview is painted by the page, not by a widget: a new aspect (another
+     * mode, or no display information) must repaint it, or a partial render keeps
+     * the old bezel. */
+    if (a->ui && a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SETTINGS &&
+        (shown_w!=a->display.width || shown_h!=a->display.height)) du_invalidate(a->ui,CP_MONITOR_BOX);
     cp_display_sync(a);
     return a->display_ok ? 0 : -1;
 }

@@ -616,7 +616,8 @@ static void font_script_rows(struct du_ui *u)
     unsigned count=0,selected=0;
     for (unsigned i=0;i<17;i++) if (mask&(1u<<i)) {
         f->script_rows[count]=(struct du_item){.text={_(font_scripts[i].name)}}; f->script_ids[count]=i;
-        if (f->c.charset==font_scripts[i].charset) selected=count; count++;
+        if (f->c.charset==font_scripts[i].charset) selected=count;
+        count++;
     }
     du_combo_set(w,f->script_rows,count,(int)selected); w->disabled=!count;
     if (count) f->c.charset=font_scripts[f->script_ids[selected]].charset;
@@ -1077,7 +1078,8 @@ static int folder_accept(struct du_ui *u, int button, void *arg)
             if (!n || (n == 1 && part[0] == '.')) continue;
             if (n == 2 && part[0] == '.' && part[1] == '.') {
                 while (used > 1 && path[used-1] != '/') used--;
-                if (used > 1) used--; path[used] = 0; continue;
+                if (used > 1) used--;
+                path[used] = 0; continue;
             }
             if (used + n + 2 >= sizeof(path)) { error = -ENAMETOOLONG; break; }
             if (used > 1) path[used++] = '/';
@@ -1180,7 +1182,7 @@ int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
             } else computer = folder_add_root(s, 0, _("My Computer"), NULL);
             if (computer >= 0) {
                 s->nodes[computer].loaded = s->nodes[computer].expanded = 1;
-                folder_add_root(s, computer, "CiukiOS (C:)", "/");
+                folder_add_root(s, computer, "CiukiOS (C:)", "/");   /* l10n-ignore: volume label and drive letter */
                 struct du_file_entry *drives = calloc(DU_FILE_ENTRIES, sizeof(*drives)); unsigned count = 0;
                 if (drives && !s->lister(s->lister_ctx, "/mnt", drives, DU_FILE_ENTRIES, &count))
                     for (unsigned i = 0; i < count; i++) if (drives[i].directory && strlen(drives[i].name) == 1) {
@@ -1194,6 +1196,7 @@ int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
         }
     } else {
         struct node *root = &s->nodes[s->count++];
+        /* l10n-ignore: volume label and drive letter */
         copy_str(root->name, sizeof(root->name), !strcmp(s->root, "/") ? "CiukiOS (C:)" : strrchr(s->root, '/') ? strrchr(s->root, '/') + 1 : s->root);
         root->has_children = 1;
     }

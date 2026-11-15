@@ -2326,6 +2326,36 @@ msgid "E&xit"
 msgstr "&Esci"
 
 #: apps/accessories/help_view.c
+msgctxt "menu:help-options"
+msgid "&Topics pane"
+msgstr "&Riquadro argomenti"
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-options"
+msgid "&Back"
+msgstr "&Indietro"
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-options"
+msgid "&Forward"
+msgstr "&Avanti"
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-options"
+msgid "&Print..."
+msgstr "&Stampa..."
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-options"
+msgid "&Refresh"
+msgstr "A&ggiorna"
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-options"
+msgid "&Locate in Contents"
+msgstr "Individua nel s&ommario"
+
+#: apps/accessories/help_view.c
 msgctxt "menu:help-edit"
 msgid "&Copy"
 msgstr "&Copia"
@@ -2359,6 +2389,11 @@ msgstr "&Modifica"
 msgctxt "menu:help-bar"
 msgid "&Help"
 msgstr "&?"
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-bar"
+msgid "&Options"
+msgstr "&Opzioni"
 
 #: apps/accessories/help_view.c
 msgid "&Back"

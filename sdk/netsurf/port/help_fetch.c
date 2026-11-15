@@ -19,6 +19,7 @@
 #include "content/fetch.h"
 #include "content/fetchers.h"
 #include "help_embed.h"
+#include "l10n.h"
 #include "sdk/win32/help/help_bridge.h"
 extern int ciuki_help_store;
 struct help_fetch {
@@ -104,14 +105,14 @@ static void receive_body(void)
                     if (!bytes || (map && map!=MAP_FAILED)) {
                         f->body=map;f->bytes=bytes;f->mapped=info.allocation_bytes;
                         memcpy(f->mime,m.data+28,length);f->phase=2;
-                    } else f->error="Unable to map HTML Help content";
-                } else f->error="Invalid HTML Help content surface";
-            } else f->error="HTML Help content was not found";
+                    } else f->error=_("Unable to map HTML Help content");
+                } else f->error=_("Invalid HTML Help content surface");
+            } else f->error=_("HTML Help content was not found");
         }
         for (unsigned i=0;i<m.fd_count && i<CIUKI_MESSAGE_FD_MAX;i++) close(m.fds[i]);
     }
     if (!got || (got<0 && errno!=EAGAIN && errno!=EINTR)) {
-        for (struct help_fetch *f=jobs;f;f=f->next) f->error="HTML Help storage connection closed";
+        for (struct help_fetch *f=jobs;f;f=f->next) f->error=_("HTML Help storage connection closed");
     }
 }
 static void poll_fetch(lwc_string *scheme)
@@ -139,7 +140,7 @@ static void poll_fetch(lwc_string *scheme)
             ciuki_wh_put32(request.data+12,total);ciuki_wh_put32(request.data+16,f->sent);
             memcpy(request.data+20,f->url+f->sent,n);request.length+=n;
             if (ciuki_channel_send(ciuki_help_store,&request,1)) {
-                if (errno!=EAGAIN && errno!=EINTR) f->error="Unable to request HTML Help content";
+                if (errno!=EAGAIN && errno!=EINTR) f->error=_("Unable to request HTML Help content");
                 goto done;
             }
             f->sent+=n;
@@ -147,7 +148,7 @@ static void poll_fetch(lwc_string *scheme)
         f->phase=1;
     } else if (f->phase==2) {
         char header[160];
-        int count=snprintf(header,sizeof(header),"Content-Type: %s",f->mime);
+        int count=snprintf(header,sizeof(header),"Content-Type: %s",f->mime);   /* l10n-ignore: HTTP header */
         fetch_set_http_code(f->parent,200);
         message=(fetch_msg){.type=FETCH_HEADER};message.data.header_or_data.buf=(const uint8_t *)header;message.data.header_or_data.len=count;
         fetch_send_callback(&message,f->parent);f->phase=3;

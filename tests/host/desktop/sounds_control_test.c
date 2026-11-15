@@ -164,25 +164,35 @@ int main(int argc,char **argv)
     cp_open(&a,CP_MULTIMEDIA); assert(cp_page_index("multimedia")==CP_MULTIMEDIA);
     assert(find(&u,"Preferred recording:"));
     mm_frame(&u,pixels,argv[1],"multimedia");
-    assert(a.endpoint_count[0]==2 && a.endpoint_count[1]==2 && a.endpoint_count[2]==1);
-    struct du_widget *capture_combo=NULL,*playback_combo=NULL,*midi_combo=NULL,*gain=NULL;
+    /* fx-midicustom: like Windows 98 the Audio tab offers playback and recording
+     * only; the MIDI output is the MIDI tab's Single instrument choice. */
+    assert(a.endpoint_count[0]==2 && a.endpoint_count[1]==2);
+    struct du_widget *capture_combo=NULL,*playback_combo=NULL,*gain=NULL;
     for (unsigned i=0;i<u.count;i++) {
         struct du_widget *w=&u.widgets[i];
         if (w->items==a.endpoint_items[0]) playback_combo=w;
         if (w->items==a.endpoint_items[1]) capture_combo=w;
-        if (w->items==a.endpoint_items[2]) midi_combo=w;
+        assert(w->items!=a.endpoint_items[2]);   /* no competing preferred-MIDI selector */
         if (w->kind==DU_TRACKBAR && !gain) gain=w;
     }
-    assert(capture_combo && playback_combo && midi_combo && gain && !capture_combo->disabled && midi_combo->disabled);
+    assert(capture_combo && playback_combo && gain && !capture_combo->disabled);
     unsigned capture_id=capture_combo->id, playback_id=playback_combo->id, gain_id=gain->id;
-    unsigned midi_id=midi_combo->id;
-    midi_limit=2;cp_device_refresh(&a);
-    assert(a.endpoint_count[2]==2 && !du_get(&u,midi_id)->disabled);
-    ev=(struct du_event){.type=DU_EV_SELECT,.id=midi_id,.index=1};u.event(&u,&ev,u.user);
-    assert(a.cfg.audio_preferred[2]==121 && request==DESK_SETTINGS_RELOAD);
-    midi_limit=1;cp_device_refresh(&a);
-    assert(a.endpoint_selected[2]==0 && a.cfg.audio_preferred[2]==121);
-    midi_limit=2;cp_device_refresh(&a);assert(a.endpoint_selected[2]==1);
+    struct du_widget *tabs=NULL;
+    for (unsigned i=0;i<u.count;i++) if (u.widgets[i].kind==DU_TABS) tabs=&u.widgets[i];
+    assert(tabs && tabs->count==3 && tabs->active==0);
+    int tabs_id=tabs->id;
+    midi_limit=2;
+    ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(&u,"MIDI settings...")->id};u.event(&u,&ev,u.user);
+    assert(a.sf_active==1 && find(&u,"Single instrument") && find(&u,"Custom configuration"));
+    struct du_widget *midi_combo=NULL;
+    for (unsigned i=0;i<u.count;i++) if (u.widgets[i].items==a.mc_devices) midi_combo=&u.widgets[i];
+    assert(midi_combo && !midi_combo->disabled && a.mc_outputs>=3 && a.mc_detected==1);
+    assert(!strcmp(a.mc_labels[0],"CiukiOS Wavetable Synth") && !strcmp(a.mc_labels[1],"FM synthesizer") &&
+           !strcmp(a.mc_labels[2],"Fake MIDI B"));   /* the detected external port; MIDI A is the synth itself */
+    mm_frame(&u,pixels,argv[1],"midi");
+    midi_limit=1;
+    ev=(struct du_event){.type=DU_EV_SELECT,.id=tabs_id,.index=0};u.event(&u,&ev,u.user);
+    assert(!a.sf_active && find(&u,"MIDI settings..."));
     mm_frame(&u,pixels,argv[1],"multimedia");
     ev=(struct du_event){.type=DU_EV_SELECT,.id=capture_id,.index=1};u.event(&u,&ev,u.user);
     assert(a.cfg.audio_preferred[1]==111 && request==DESK_SETTINGS_RELOAD);

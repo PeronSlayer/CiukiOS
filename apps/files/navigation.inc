@@ -322,7 +322,7 @@ int fm_positions_save(const struct fm_vfs *f,const char *folder,const struct fm_
     if (r) return r;
     size_t cap=64+strlen(folder)+(size_t)count*(FM_NAME+64)+old_used; char *out=malloc(cap);
     if (!out) { free(old); return -ENOMEM; }
-    size_t at=(size_t)snprintf(out,cap,"CIUKPOS1\nF\t%s\n",folder);
+    size_t at=(size_t)snprintf(out,cap,"CIUKPOS1\nF\t%s\n",folder);   /* l10n-ignore: icon-position file format */
     for (unsigned i=0;i<count;i++) {
         if (!items[i].name[0] || !pos_text(items[i].name) || !(items[i].flags&(FM_POSITION_LARGE|FM_POSITION_SMALL))) continue;
         at+=(size_t)snprintf(out+at,cap-at,"%u\t%d\t%d\t%d\t%d\t%s\n",items[i].flags&3u,items[i].x,items[i].y,items[i].small_x,items[i].small_y,items[i].name);

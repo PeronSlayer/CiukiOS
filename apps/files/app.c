@@ -704,7 +704,12 @@ void files_layout(struct files_app *a)
     }
     struct du_widget *status = W(a, W_STATUS);
     status->box = (struct du_rect){0, h - STATUS_H, w, STATUS_H};
-    status->panels[0] = w - 350; status->panels[1] = 90; status->panels[2] = 140; status->panels[3] = 0;
+    /* The last panel is the zone (My Computer / Local intranet, fx-explorer); it
+     * keeps the whole translated name (draw_status insets text by 5 px a side). */
+    int zone = du_text_width(_("My Computer")), intranet = du_text_width(_("Local intranet"));
+    if (intranet > zone) zone = intranet;
+    zone += 12; if (zone < 120) zone = 120;
+    status->panels[0] = w - 230 - zone; status->panels[1] = 90; status->panels[2] = 140; status->panels[3] = 0;
     if (a->rename_index >= 0) {
         W(a, W_RENAME)->box = rename_box(list, (unsigned)a->rename_index);
     }
@@ -4759,6 +4764,14 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
     a->ui = u; u->item_tip=files_infotip; u->event = files_event; u->user = a; u->layout = resize_layout;
     a->width = u->canvas.width; a->height = u->canvas.height;
     a->rename_index = -1; a->split = a->width >= 700 ? 180 : 150;
+    if (a->width >= 700) {
+        /* fx-l10nfit: the default Folders pane shows the My Computer children
+         * (tree depth 2) whole in every language, as the English layout does;
+         * 90 px = depth-2 indent, expander, icon, gaps, scroll bar and frame. */
+        int name = du_text_width(_("Control Panel")), printers = du_text_width(_("Printers"));
+        if (printers > name) name = printers;
+        if (90 + name > a->split) a->split = 90 + name;
+    }
     fm_init(&a->model, fs);
     namespaces_install(a);
     a->view_loaded=0;

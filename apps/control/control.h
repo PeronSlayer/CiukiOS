@@ -62,6 +62,14 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #define CP_WIDTH 560
 #define CP_HEIGHT 436   /* tab body 356 high, a 10 px hint strip, then the 24 px button row with a 10 px margin */
 #define CP_WALLPAPERS 40
+/* Settings tab monitor preview (app.c paint): centre x, screen top and the
+ * largest screen; its aspect follows the display, so a changed display mode
+ * must repaint the whole box (bezel x-8..x+w+8, stand down to y+h+22). */
+#define CP_MONITOR_CX 104
+#define CP_MONITOR_Y 52
+#define CP_MONITOR_W 120
+#define CP_MONITOR_H 84
+#define CP_MONITOR_BOX ((struct du_rect){CP_MONITOR_CX-CP_MONITOR_W/2-8,CP_MONITOR_Y-8,CP_MONITOR_W+16,CP_MONITOR_H+30})
 enum { CP_BACKGROUND, CP_APPEARANCE, CP_SCREEN_SETTINGS, CP_SCREEN_SAVER, CP_EFFECTS, CP_THEMES, CP_WEB, CP_DISPLAY_TABS };
 enum { CP_DISPLAY_TABS_ID = 960, CP_OK, CP_CANCEL, CP_CATEGORY, CP_POWER_ACTION, CP_OPEN_LOG, CP_LOG_PREV, CP_LOG_NEXT, CP_LOG_VIEW, CP_LOG_STATUS };
 enum { CP_WALL_PATTERN=2001 };

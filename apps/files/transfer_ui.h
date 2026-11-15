@@ -31,7 +31,8 @@ static inline void fm_progress_dialog(struct du_ui *ui, int id, enum fm_job_kind
         int animate=kind==FM_COPY || kind==FM_MOVE;
         du_progress(ui,id,title,animate ? D_("files", N_("\n\nPreparing the selected items...")) : D_("files", N_("Preparing the selected items...")),0,100);
         ui->dialog.on_draw=animate ? fm_progress_animation : NULL;
-        if (animate) du_invalidate(ui,ui->dialog.box); return;
+        if (animate) du_invalidate(ui,ui->dialog.box);
+        return;
     }
     v->elapsed=job_now()-started_at;
 

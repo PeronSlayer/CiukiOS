@@ -369,23 +369,25 @@ static void ac_build_main(struct cp_app *a)
         fit(add(a, DU_BUTTON, C_AC_MOUSE_SET, 436, 66, 88, 24, _("Se&ttings...")));
         break;
     default:   /* AC_GENERAL */
-        add(a, DU_GROUP, 2100, 20, 40, 516, 100, _("Automatic reset"));
+        /* fx-gaps-a added a third Notification row; the groups share the
+         * 40..328 band so the two-line SerialKey note stays inside its frame. */
+        add(a, DU_GROUP, 2100, 20, 40, 516, 84, _("Automatic reset"));
         ac_check(a, C_AC_TIMEOUT_ON, 32, 60, 500, _("Turn off accessibility features after &idle for:"), s->timeout, ACC_ATF_ON);
         ac_slider(a, C_AC_TIMEOUT_MIN, 48, 90, 300, 6, 0);
         add(a, DU_LABEL, C_AC_TIMEOUT_V, 360, 90, 120, 17, "");
-        add(a, DU_GROUP, 2101, 20, 148, 516, 112, _("Notification"));
-        ac_check(a, C_AC_FEEDBACK, 32, 168, 500, _("Give warning when turning a feature off by the time-out"), s->timeout, ACC_ATF_FEEDBACK);
-        ac_check(a, C_AC_STATUS_ON, 32, 192, 500, _("Show &status indicator on screen"), s->status ? ACC_ON : 0, ACC_ON);
-        ac_check(a,C_AC_STATUS_FLOAT,32,216,300,_("Show in a &floating window"),s->status_floating ? ACC_ON : 0,ACC_ON);
+        add(a, DU_GROUP, 2101, 20, 132, 516, 108, _("Notification"));
+        ac_check(a, C_AC_FEEDBACK, 32, 152, 500, _("Give warning when turning a feature off by the time-out"), s->timeout, ACC_ATF_FEEDBACK);
+        ac_check(a, C_AC_STATUS_ON, 32, 176, 500, _("Show &status indicator on screen"), s->status ? ACC_ON : 0, ACC_ON);
+        ac_check(a,C_AC_STATUS_FLOAT,32,200,300,_("Show in a &floating window"),s->status_floating ? ACC_ON : 0,ACC_ON);
         a->ac_items[0]=(struct du_item){.text={_("Small")}};
         a->ac_items[1]=(struct du_item){.text={_("Medium")}};
         a->ac_items[2]=(struct du_item){.text={_("Large")}};
-        w=add(a,DU_COMBO,C_AC_STATUS_SIZE,360,216,164,22,"");
+        w=add(a,DU_COMBO,C_AC_STATUS_SIZE,360,200,164,22,"");
         w->items=a->ac_items;w->count=3;w->active=s->status_size>=1 && s->status_size<=3 ? s->status_size-1 : 0;
-        add(a, DU_GROUP, 2102, 20, 264, 516, 64, _("SerialKey devices"));
-        ac_check(a, C_AC_SERIAL, 32, 282, 380, _("Support &SerialKey devices"), s->serial, ACC_ON);
-        ac_note(a, C_AC_NOTE1, 32, 306, 390, _("SerialKey devices allow alternative access to keyboard and mouse features."));
-        fit(add(a, DU_BUTTON, C_AC_SERIAL_SET, 436, 284, 88, 24, _("Se&ttings...")));
+        add(a, DU_GROUP, 2102, 20, 248, 516, 80, _("SerialKey devices"));
+        ac_check(a, C_AC_SERIAL, 32, 268, 380, _("Support &SerialKey devices"), s->serial, ACC_ON);
+        ac_note(a, C_AC_NOTE1, 32, 292, 390, _("SerialKey devices allow alternative access to keyboard and mouse features."));
+        fit(add(a, DU_BUTTON, C_AC_SERIAL_SET, 436, 274, 88, 24, _("Se&ttings...")));
         fit(add(a, DU_BUTTON, C_AC_WIZ_START, 20, 336, 200, 24, _("Accessibility &Wizard...")));
         break;
     }

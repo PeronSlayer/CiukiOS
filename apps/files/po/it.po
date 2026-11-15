@@ -565,6 +565,14 @@ msgstr "Capacità"
 msgid "Free Space"
 msgstr "Spazio disponibile"
 
+#: apps/files/app.c apps/files/namespace.inc
+msgid "My Computer"
+msgstr "Risorse del computer"
+
+#: apps/files/app.c
+msgid "Local intranet"
+msgstr "Intranet locale"
+
 #: apps/files/app.c apps/files/explorer_bars.inc apps/files/namespace.inc apps/files/network_objects.inc
 msgid "Computer"
 msgstr "Risorse del computer"
@@ -732,14 +740,6 @@ msgstr[1] "%u oggetti"
 #, c-format
 msgid ", %s free"
 msgstr ", %s disponibili"
-
-#: apps/files/app.c
-msgid "Local intranet"
-msgstr "Intranet locale"
-
-#: apps/files/app.c apps/files/namespace.inc
-msgid "My Computer"
-msgstr "Risorse del computer"
 
 #: apps/files/app.c
 msgid "Folder contents"
@@ -3536,6 +3536,10 @@ msgstr "Impossibile creare il collegamento: %s"
 #: apps/files/operations_ui.inc
 msgid "Browse"
 msgstr "Sfoglia"
+
+#: apps/files/operations_ui.inc
+msgid "< &Back"
+msgstr "< &Indietro"
 
 #: apps/files/operations_ui.inc
 msgid "Create Shortcut"

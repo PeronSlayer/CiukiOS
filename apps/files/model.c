@@ -209,7 +209,7 @@ int fm_display_path(char *out, const char *in)
     if (!strncmp(path,FM_DOS_ROOT,sizeof(FM_DOS_ROOT)-1) && (!path[sizeof(FM_DOS_ROOT)-1] || path[sizeof(FM_DOS_ROOT)-1]=='/')) {
         const char *tail=path+sizeof(FM_DOS_ROOT)-1; if (*tail=='/') tail++;
         size_t n=strlen(tail); if (n+14>FM_PATH) return -ENAMETOOLONG;
-        strcpy(out,"CiukiDOS C:\\"); size_t at=strlen(out);
+        strcpy(out,"CiukiDOS C:\\"); size_t at=strlen(out);   /* l10n-ignore: product name and drive letter, the same in every language */
         for (size_t i=0;i<=n;i++) out[at+i]=tail[i]=='/' ? '\\' : tail[i];
         return 0;
     }

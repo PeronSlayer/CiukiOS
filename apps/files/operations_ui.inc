@@ -135,7 +135,7 @@ static void shortcut_changed(struct du_ui *u,const struct du_event *e,void *ctx)
 static void shortcut_wizard(struct files_app *a)
 {
     struct files_operations *o=a->operations; o->action=FILES_NEW_SHORTCUT; o->shortcut_stage=0; memset(&o->shortcut,0,sizeof(o->shortcut));
-    static const char *const buttons[]={"&Next >","Cancel","< &Back"};
+    const char *const buttons[]={_("&Next >"),_("Cancel"),_("< &Back")};
     du_form_dialog(a->ui,D_OP_LINK,_("Create Shortcut"),"",460,220,buttons,3,1);
     struct du_dialog *d=&a->ui->dialog;
     d->accept=shortcut_accept; d->accept_ctx=a; d->changed=shortcut_changed; d->sheet_ctx=a;

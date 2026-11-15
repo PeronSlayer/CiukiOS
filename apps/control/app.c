@@ -558,12 +558,12 @@ static void paint(struct du_ui *u, void *user)
     np_paint(a);
     if (a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SETTINGS) {
         /* A monitor preview, like the Settings sheet in Windows 98. */
-        int width=120,height=84;
+        int width=CP_MONITOR_W,height=CP_MONITOR_H;
         if(a->display.width && a->display.height) {
             height=width*(int)a->display.height/(int)a->display.width;
-            if(height>84) {height=84;width=height*(int)a->display.width/(int)a->display.height;}
+            if(height>CP_MONITOR_H) {height=CP_MONITOR_H;width=height*(int)a->display.width/(int)a->display.height;}
         }
-        int center=104,x=center-width/2,y=52;
+        int center=CP_MONITOR_CX,x=center-width/2,y=CP_MONITOR_Y;
         du_raised(c,(struct du_rect){x-8,y-8,width+16,height+16},0,0);
         put(c,x,y,width,height,chosen(a)->desktop);
         du_edge(c,(struct du_rect){x-2,y-2,width+4,height+4},DU_SUNKEN);
