@@ -3,6 +3,7 @@
  * Usage: help [--channel-fd=N] [--test=help] [topic:<id> | text file]
  * A program's F1 and Help menu start it as "help topic:<program>". */
 #include "help.h"
+#include "../libprint/dialog.h"
 #include "l10n.h"
 #include "../libdeskui/job.h"
 #include "../desktop/help_request.h"
@@ -12,7 +13,7 @@
 #include <string.h>
 #include <strings.h>
 struct help_main {
-    struct du_window window; struct du_ui ui; struct help_app app; struct du_job opening;
+    struct du_window window; struct du_ui ui; struct help_app app; struct du_job opening; struct cp_ui printing;
     char pending[256], working[256], path[256]; char *text; size_t length;
     struct help_location pending_back,working_back;
     int back_pending,opening_back;
@@ -20,10 +21,19 @@ struct help_main {
     int error; uint64_t open_revision,request_revision,opening_revision;
 };
 static void quit(void *host) { du_window_close(&((struct help_main *)host)->window); }
+static void print_request(void *host,const char *title,const char *text,size_t length)
+{
+    struct help_main *m=host; cp_ui_text(&m->printing,&m->ui,title,text,length);
+}
+static void print_event(struct du_ui *u,const struct du_event *e,void *host)
+{
+    struct help_app *a=host; struct help_main *m=a->host;
+    if (!cp_ui_event(&m->printing,u,e)) help_event(u,e,a);
+}
 static void read_help(void *arg)
 {
     struct help_main *m=arg;
-    if (m->opening_back) {
+    if (m->opening_back && m->working_back.topic==-2) {
         const struct help_location *b=&m->working_back;
         m->error=hf_open_file(&m->document,b->path);
         if (!m->error) m->error=hf_page_images(m->document,b->page);
@@ -46,17 +56,21 @@ static void read_help(void *arg)
 static void idle(void *arg)
 {
     struct help_main *m=arg;
+    cp_ui_poll(&m->printing,&m->ui);
     if (du_job_ready(&m->opening)) {
         du_job_finish(&m->opening);
         int current=m->opening_revision==m->request_revision && m->open_revision==m->app.ta.revision;
         int r=current ? m->error : 0;
         if (!r && current) {
-            if (m->document) {
+            if (m->opening_back==2) {
+                r=help_reload_restore(&m->app,m->document,m->path,m->text,m->length,&m->working_back);
+                if (!r) m->document=NULL;
+            } else if (m->document) {
                 r=m->opening_back ? help_back_restore(&m->app,m->document,&m->working_back) :
                     help_accept_document(&m->app,m->document,m->page,m->path,m->working);
                 if (!r) m->document=NULL;
             }
-            else r=help_open_bytes(&m->app,m->path,m->text,m->length);
+            else r=m->opening_back ? help_back_text_restore(&m->app,m->path,m->text,m->length,&m->working_back) : help_open_bytes(&m->app,m->path,m->text,m->length);
 
         }
         if (r) du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),r==-ENOSYS ? _("This help command is not supported.") : r==-ENOENT ? _("The requested help file or topic was not found.") : r==-EINVAL ? _("This help file is invalid or damaged.") : r==-EFBIG ? _("This help file is too large to display.") : ciuki_strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
@@ -76,6 +90,12 @@ static int reopen_back(struct help_app *a,const struct help_location *b)
     struct help_main *m=a->host;
     m->request_revision++; m->pending_back=*b; m->back_pending=1;
     snprintf(m->pending,sizeof(m->pending),"%s",b->path); return 0;
+}
+static int reload_current(struct help_app *a,const struct help_location *b)
+{
+    int r=reopen_back(a,b);
+    if (!r) ((struct help_main *)a->host)->back_pending=2;
+    return r;
 }
 static void request(struct help_main *m,const char *argument)
 {
@@ -116,6 +136,7 @@ int main(int argc, char **argv)
     }
     if (help_attach(&m->app, &m->ui)) { du_window_destroy(&m->window); free(m); return 1; }
     m->app.quit = quit; m->app.host = m; m->app.reopen_back=reopen_back;
+    m->app.printing=print_request; m->app.reload_current=reload_current; m->ui.event=print_event;
     m->window.message=message; m->window.user=m;
     if (path) {
         struct desk_help_request initial;
@@ -125,6 +146,7 @@ int main(int argc, char **argv)
     if (test) du_window_move(&m->window, 24, 48);
     int r = du_run(&m->window,idle,m);
     du_job_finish(&m->opening); free(m->text); hf_close(m->document);
+    cp_ui_destroy(&m->printing);
     help_detach(&m->app); du_window_destroy(&m->window); free(m);
     return r < 0 ? 1 : 0;
 }

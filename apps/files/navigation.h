@@ -8,6 +8,7 @@
 struct fm_folder_view {
     char path[FM_PATH];
     unsigned search, auto_arrange;
+    unsigned mode, sort, descending, columns; /* classic view id, sort key, direction, visible column bits */
     int widths[FM_VIEW_COLUMNS]; /* Name, Size, Type, Modified, Attributes, Location; bin uses its own order */
 };
 enum { FM_HIDE_TREE=1, FM_HIDE_TOOLBAR=2, FM_HIDE_ADDRESS=4, FM_HIDE_STATUS=8,
@@ -26,7 +27,11 @@ enum { FM_HIDE_TREE=1, FM_HIDE_TOOLBAR=2, FM_HIDE_ADDRESS=4, FM_HIDE_STATUS=8,
 #define FM_VISITS 96
 #define FM_HISTORY_DAYS 20
 struct fm_visit { int64_t when; unsigned document; char path[FM_PATH]; };
+enum { FM_SINGLE_CLICK=1, FM_FULL_TITLE=2, FM_FORGET_VIEWS=4, FM_WEB_VIEW=8, FM_DEFAULT_VIEW=16 };
+#define FM_FOLDER_OPTIONS 31u
 struct fm_navigation {
+    unsigned options, style; /* Classic 0, Web 1, Custom 2 */
+    struct fm_folder_view defaults;
     unsigned hidden;
     unsigned count, folders;
     char addresses[FM_ADDRESSES][FM_PATH]; /* newest first, canonical paths */
@@ -44,6 +49,19 @@ void fm_history_visit(struct fm_navigation *, const char *, int document, int64_
  * its weekday (0 Sunday). */
 long fm_local_day(int64_t when, int *weekday);
 int fm_navigation_infotips(const struct fm_vfs *); /* worker-side shared Folder/Desktop preference */
+/* fx-explorer: icons placed by hand stay where they were put, per folder
+ * (Windows 98 keeps each folder's icon positions with its view settings).
+ * Large and Small Icons positions are separate; FM_POSITION_FOLDERS
+ * folders are kept, the most recently arranged first. */
+#define FM_POSITION_FOLDERS 64
+#define FM_POSITION_ITEMS 1024
+enum { FM_POSITION_LARGE = 1, FM_POSITION_SMALL = 2 };
+struct fm_position { char name[FM_NAME]; int x, y, small_x, small_y; unsigned flags; };
+/* The record read once and kept while its size and time are unchanged. */
+struct fm_position_cache { char *text; unsigned used; uint64_t size, ino; int64_t modified; };
+void fm_position_cache_free(struct fm_position_cache *);
+int fm_positions_load(const struct fm_vfs *, struct fm_position_cache *, const char *folder, struct fm_entry *, unsigned count);
+int fm_positions_save(const struct fm_vfs *, const char *folder, const struct fm_position *, unsigned count);
 int fm_navigation_load(const struct fm_vfs *, struct fm_navigation *);
 int fm_navigation_save(const struct fm_vfs *, const struct fm_navigation *);
 int fm_complete(const struct fm_model *, const char *, struct fm_completions *);

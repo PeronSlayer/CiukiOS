@@ -76,7 +76,8 @@ int main(int argc,char **argv)
     assert(!fm_posix_path(path,"\\\\server\\share\\folder"));assert(!strcmp(path,"//server/share/folder"));
     assert(!fm_display_path(path,path)&&!strcmp(path,"\\\\server\\share\\folder"));
     assert(!fm_parent(path,"//server/share")&&!strcmp(path,"//server/share"));assert(fm_drive_root(path));
-    assert(fm_posix_path(path,"//server")==-EINVAL);
+    /* fx-explorer: \\\\server alone is the server whose shares Explorer lists. */
+    assert(!fm_posix_path(path,"\\\\server") && !strcmp(path,"//server") && fm_posix_path(path,"//server/")==0);
     fake_create("//server/share",FM_DIR);fake_create("//server/share/folder",FM_DIR);
     assert(!fm_canonical(&fake_vfs,"//server/share/folder/..",path)&&!strcmp(path,"//server/share"));
     assert(fm_canonical(&fake_vfs,"//server/share/../escape",path)==-EACCES);

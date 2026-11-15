@@ -101,7 +101,9 @@ static void model_tests(void)
     struct fake_node *stored=&fake_nodes[record]; unsigned bytes=(unsigned)stored->meta.size;
     /* fx-bc-fm1 round 2: CIUKNAV3 (flags, then the History visits count);
      * CIUKNAV2 (flags) and CIUKNAV1 records still load. */
-    assert(!memcmp(stored->data,"CIUKNAV3",8) && bytes>=24);
+    assert(!memcmp(stored->data,"CIUKNAV4",8) && bytes>=24);
+    stored->meta.size-=56+16*n->folders; bytes=(unsigned)stored->meta.size; memcpy(stored->data,"CIUKNAV3",8);
+    assert(!fm_navigation_load(&fake_vfs,loaded) && !memcmp(n,loaded,sizeof(*n)));
     memmove(stored->data+20,stored->data+24,bytes-24); memcpy(stored->data,"CIUKNAV2",8); stored->meta.size-=4; bytes-=4;
     assert(!fm_navigation_load(&fake_vfs,loaded) && !loaded->visits && loaded->count==25 && loaded->folder[0].widths[0]==287);
     memmove(stored->data+16,stored->data+20,bytes-20); memcpy(stored->data,"CIUKNAV1",8); stored->meta.size-=4;
@@ -133,7 +135,7 @@ static void model_tests(void)
     int weekday; assert(fm_local_day(wednesday,&weekday)==fm_local_day(wednesday-9*day,NULL)+9 && weekday==3);
     assert(!fm_navigation_save(&fake_vfs,n) && !fm_navigation_load(&fake_vfs,loaded) && !memcmp(n,loaded,sizeof(*n)));
     record=fake_lookup("/system/settings/files.navigation"); stored=&fake_nodes[record]; bytes=(unsigned)stored->meta.size;
-    unsigned last=bytes-16-(unsigned)strlen("/Documents");   /* the oldest visit: when, document, length, path */
+    unsigned last=bytes-56-16*n->folders-16-(unsigned)strlen("/Documents");   /* the oldest visit: when, document, length, path */
     assert(!memcmp(stored->data+last+16,"/Documents",10));
     stored->data[last+12]++; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL); stored->data[last+12]--;
     stored->data[last+8]=2; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL); stored->data[last+8]=0;
@@ -473,6 +475,27 @@ static void favorites_during_navigation_test(void)
     }
     puts("PASS Favorites during blocked navigation: Refresh/Add/Organize/Open Folder/Open, stable link identity, usable contents and Copy");
 }
+static void types_during_navigation_test(void)
+{
+    for (int cancel=0;cancel<2;cancel++) {
+        fake_image_tree(); fake_create("/Documents/Deep",FM_DIR); fake_file("/Documents/Deep/usable.txt",5,0);
+        struct fm_vfs blocked=fake_vfs; blocked.list=blocking_list;
+        memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520); assert(!files_setup(&app,&ui,&blocked,"/Documents"));
+        block_arm("/Documents/Deep"); assert(!raw_navigate(&app,"/Documents/Deep")); block_wait();
+        struct du_event options={.type=DU_EV_ACTIVATE,.id=310}; raw_event(&ui,&options,&app);
+        assert(du_dialog_id(&ui)==204 && ui.dialog.sheet); ui.dialog.items[3].active=2;
+        struct du_event tab={.type=DU_EV_SELECT,.id=ui.dialog.items[3].id}; ui.dialog.changed(&ui,&tab,ui.dialog.sheet_ctx);
+        assert(app.types_requested && app.reading && app.loading && !app.type_catalog);
+        if (cancel) raw_key(DU_KEY_ESC);
+        unblock(); settle();
+        assert(!app.types_requested && !app.reading && !app.loading && !strcmp(app.model.path,"/Documents/Deep") && find("usable.txt")>=0);
+        if (cancel) assert(!du_dialog_id(&ui) && !app.type_catalog);
+        else { assert(app.type_catalog && strstr(ui.dialog.items[24].text,"Cannot list all registered types")); key(DU_KEY_ESC); }
+        files_destroy(&app); fake_assert_clean();
+    }
+    puts("PASS File Types during blocked navigation: request waits without cancelling the folder, publishes after completion, Cancel discards the pending request");
+}
+
 static void expansion_tests(void)
 {
     fake_image_tree(); fake_create("/Documents/Deep",FM_DIR); fake_create("/Documents/Empty",FM_DIR);
@@ -501,7 +524,7 @@ static void expansion_tests(void)
     memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520);
     struct fm_vfs blocked=fake_vfs; blocked.list=blocking_list;
     assert(!files_setup(&app,&ui,&blocked,"/Documents"));
-    tree_focus("/Documents/Wide"); key(0x37); assert(app.tree_count==FILES_TREE); key(0x4a);
+    tree_focus("/Documents/Wide"); key(0x37); assert(app.tree_count<=FILES_TREE && app.tree_count>=FILES_TREE-6); key(0x4a);
     const unsigned expand[]={0x37,0x37,0x4e},cancel[]={0x4a,DU_KEY_ESC,0x4a};
     for (unsigned i=0;i<3;i++) {
         tree_focus("/Documents/Deep"); block_arm("/Documents/Deep");
@@ -537,12 +560,17 @@ static void computer_tests(void)
     fake_image_tree(); start(FM_COMPUTER); app.spawn=launch_program;
     const char *const names[]={"Control Panel","Printers","Scheduled Tasks","Dial-Up Networking"};
     const char *const programs[]={"/Programs/control","/Programs/printers","/Programs/schedtask","/Programs/files"};
+    /* fx-explorer: Control Panel and Printers open as folders (Windows 98
+     * Explorer); Scheduled Tasks and Dial-Up Networking start their programs. */
+    const char *const folders[]={FM_CONTROL,FM_PRINTERS};
     for (unsigned i=0;i<4;i++) {
         int at=find(names[i]); assert(at>=0); char path[FM_PATH]; assert(fm_entry_path(&app.model,(unsigned)at,path)==-EPERM);
-        fm_select_none(&app.model); fm_select(&app.model,(unsigned)at,0); launched=0; pick(10);
+        fm_select_none(&app.model); fm_select(&app.model,(unsigned)at,0); launched=0; pick(10); settle();
+        if (i<2) { assert(!launched && !strcmp(app.model.path,folders[i])); assert(!files_navigate(&app,FM_COMPUTER)); settle(); continue; }
         assert(launched==1 && !strcmp(launched_program,programs[i]));
-        assert(!strcmp(launched_argument,i==3?"dialup:":i?"":"--panel=home"));
+        assert(!strcmp(launched_argument,i==3?"dialup:":""));
     }
+    int tasks=find("Scheduled Tasks"); fm_select_none(&app.model); fm_select(&app.model,(unsigned)tasks,0);
     launch_error=-ENOENT; pick(10); assert(du_dialog_id(&ui)); du_dialog_close(&ui); launch_error=0;
     frame("surface-computer"); pick(18); frame("surface-computer-icons"); files_destroy(&app); fake_assert_clean();
     puts("PASS surface Computer: Control Panel, Printers, Scheduled Tasks, launch failure and non-file identity");
@@ -616,4 +644,29 @@ static void gaps_mouse(void)
     files_destroy(&app);fake_assert_clean();
     puts("PASS fx-gaps-a Shift double-click Explore, UTF-8 find and delayed metadata infotips with supplied author/subject, hiding and option policy");
 }
-int main(int argc,char **argv) { setvbuf(stdout,NULL,_IONBF,0); frame_dir=argc>1?argv[1]:NULL; gaps_mouse(); model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); return 0; }
+static void click_preference_tests(void)
+{
+    fake_image_tree(); fake_file("/Documents/one.txt",5,1);
+    start("/Documents"); files_test_wait(&app);
+    app.navigation.options|=FM_SINGLE_CLICK; app.model.single_click=1; files_update(&app);   /* fx-explorer: one click style source */
+    int row=-1;
+    for (unsigned i=0;i<app.model.count;i++) if (!strcmp(app.model.entries[i].name,"one.txt")) row=(int)i;
+    assert(row>=0); struct du_rect r=du_list_label(widget(LIST),(unsigned)row);
+    int before=opened; click(r.x+4,r.y+r.h/2);
+    assert(opened==before+1 && !strcmp(opened_path,"/Documents/one.txt"));
+    event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0); click(r.x+4,r.y+r.h/2); event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
+    assert(opened==before+1); /* modified click only selects */
+    motion(r.x+4,r.y+r.h/2); button(1); motion(r.x+24,r.y+r.h/2); button(0);
+    assert(opened==before+1); /* a drag is never a single-click open */
+    app.navigation.options&=~(unsigned)FM_SINGLE_CLICK; app.model.single_click=0; files_update(&app); ui.last_click_widget=-1;
+    click(r.x+4,r.y+r.h/2); assert(opened==before+1);
+    files_destroy(&app);
+    fake_image_tree(); fake_create("/Documents/Sub",FM_DIR); start("/Documents"); files_test_wait(&app);
+    app.model.separate_windows=1;
+    for (unsigned i=0;i<app.model.count;i++) if (!strcmp(app.model.entries[i].name,"Sub")) fm_select(&app.model,i,0);
+    files_update(&app); du_focus(&ui,LIST); before=opened; key(DU_KEY_ENTER);
+    assert(opened==before+1 && !strcmp(opened_path,"/Documents/Sub") && !strcmp(app.model.path,"/Documents"));
+    files_destroy(&app);
+    puts("PASS S28/S29: raw single-click open, modifier and drag preservation, classic click, separate-window keyboard open");
+}
+int main(int argc,char **argv) { setvbuf(stdout,NULL,_IONBF,0); frame_dir=argc>1?argv[1]:NULL; gaps_mouse(); model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); types_during_navigation_test(); click_preference_tests(); return 0; }

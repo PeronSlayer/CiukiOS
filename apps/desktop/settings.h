@@ -126,6 +126,10 @@ struct ciuki_settings {
      * not written: notifications and sounds on, do-not-disturb in full screen. */
     int notify_off, notify_silent, notify_fullscreen;
     char notify_mute[CFG_NOTIFY_MUTES][32];
+    /* fx-explorer: Folder Options' "Single-click to open an item (point to
+     * select)" for the desktop's icons (Windows 98 Web style/Custom); Files
+     * sends it with DESK_SETTINGS_FOLDER_CLICK. Zero, double-click, is not written. */
+    int folder_single_click;
     char extra[CFG_EXTRA_MAX];      /* unknown "key=value" lines, newline separated */
 };
 _Static_assert(CFG_TEXT_MAX==REG_FILE_MAX && CFG_TEXT_MAX==AP_SETTINGS_MAX,"one desktop.cfg ceiling for every reader");

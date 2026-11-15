@@ -67,7 +67,7 @@ static int ft_meta(const struct ft_key *key, const struct fm_meta *m)
 { return m->type == FM_FILE && m->size == key->size && m->modified == key->modified; }
 static void ft_job_free(struct ft_job *job)
 { if (job) { free(job->pixels); free(job); } }
-static uint32_t *ft_decode(const unsigned char *data, size_t size)
+static uint32_t *ft_picture(const unsigned char *data, size_t size)
 {
     int w=0,h=0,n=0;
     if (!data || !size || size>FT_BYTES || !stbi_info_from_memory(data,(int)size,&w,&h,&n) ||
@@ -90,6 +90,17 @@ static uint32_t *ft_decode(const unsigned char *data, size_t size)
     }
     stbi_image_free(rgba);
     return out;
+}
+/* Kept optional for small controller-only host harnesses; the native Files
+ * program always links the provider and its existing OLE/metafile readers. */
+extern uint32_t *files_office_thumbnail(const void *,size_t,
+    uint32_t *(*)(const unsigned char *,size_t)) __attribute__((weak));
+static uint32_t *ft_decode(const unsigned char *data,size_t size)
+{
+    static const unsigned char ole[]={0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1};
+    if (size>=8 && !memcmp(data,ole,8))
+        return files_office_thumbnail ? files_office_thumbnail(data,size,ft_picture) : NULL;
+    return ft_picture(data,size);
 }
 /* Called only on the existing scan worker. Stat twice to refuse a file that
  * changed between enumeration, the read and publication. No writes. */

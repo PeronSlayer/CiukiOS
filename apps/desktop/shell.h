@@ -228,6 +228,9 @@ struct desk_shell {
      * the label of the only selected icon renames it once the double-click
      * time has passed (rename_click_ns: deadline, 0 none). */
     uint64_t rename_click_ns; int rename_click_icon, rename_click_armed;
+    /* fx-explorer: Web style single click (cfg.folder_single_click): the
+     * pressed icon opens at the release; pointing selects after the hover time. */
+    int web_press_icon, web_point_icon; uint64_t web_point_ns;
     int volume_open, volume, muted, mixer_state;   /* mixer_state: 0 unknown, 1 read-only, 2 controllable, -1 absent */
     int volume_drag;
     struct ciuki_net_state network;
@@ -489,5 +492,8 @@ void desk_shell_drag_cancel(struct desktop *);
 struct desk_launch_record;
 int desk_shell_open_record(struct desktop *, const struct desk_launch_record *, unsigned);
 int desk_shell_icon_marked(const struct desktop *, int index);
+/* fx-explorer: Files' Folder Options click style for desktop icons (1 single-click); saved with the settings. */
+int desk_shell_folder_click(struct desktop *, int single);
+#define DESK_WEB_POINT_NS 400000000ull   /* point-to-select hover time (Windows 98 SPI_GETMOUSEHOVERTIME) */
 struct desk_box desk_shell_icon_extent(const struct desktop *, int index);   /* cell plus a full label's extra lines */
 #endif

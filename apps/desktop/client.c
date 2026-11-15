@@ -1619,7 +1619,10 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
          * the shutdown guard with the other preference requests. */
         /* G3: Task Manager may open the Shut Down dialog (its File > Shut Down). */
         int taskman_power = c->taskman && p.request == DESK_SETTINGS_OPEN_POWER;
-        int32_t result = (c->program != DESK_APP_CONTROL && !taskman_power) || !d->shell ? -EPERM : desk_session_busy(d) ? -EBUSY : 0;
+        /* fx-explorer: Files' Folder Options set the desktop icons' click style. */
+        int files_click = c->program == DESK_APP_FILES && p.request == DESK_SETTINGS_FOLDER_CLICK;
+        int32_t result = (c->program != DESK_APP_CONTROL && !taskman_power && !files_click) || !d->shell ? -EPERM : desk_session_busy(d) ? -EBUSY : 0;
+        if (!result && p.request == DESK_SETTINGS_FOLDER_CLICK) result = desk_shell_folder_click(d, (int)p.values[0]);
         if (!result && p.request == DESK_SETTINGS_OPEN_POWER && desk_internal_open(d,DESK_INTERNAL_SHUTDOWN)<0) result=-ENOMEM;
         if (!result && p.request==DESK_SETTINGS_SAVER_PREVIEW) result=desk_saver_start(d,p.values[0]);
         if (!result && p.request==DESK_SETTINGS_PASSWORD_SET) result=desk_session_password_set(d);   /* sec-user-04 */
@@ -1997,6 +2000,7 @@ void desk_shell_enable(struct desktop *d)
     if (!d->sh.cfg.theme[0]) desk_shell_reset(d);
     desk_shell_prepare_icons(d);
     d->sh.icon_selected = d->sh.click_icon = -1;
+    d->sh.web_press_icon = d->sh.web_point_icon = -1;   /* fx-explorer */
     for (int i=0; i<DESK_CLIENTS; i++) if (d->clients[i].window)
         desk_move(d,i,d->clients[i].frame.x,d->clients[i].frame.y);
     desk_shell_apply(d);

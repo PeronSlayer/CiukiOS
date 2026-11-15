@@ -45,6 +45,8 @@ struct ciuki_font_cache_stats {
  * close requires all callers to have stopped using the face. */
 int ciuki_font_open(const char *path, struct ciuki_font_face **out);
 void ciuki_font_close(struct ciuki_font_face *);
+/* Declared OS/2 code-page ranges; missing/version-0 table returns ENOENT. */
+int ciuki_font_codepages(struct ciuki_font_face *, uint32_t out[2]);
 int ciuki_font_get_metrics(struct ciuki_font_face *, struct ciuki_font_metrics *);
 int ciuki_font_get_classification(struct ciuki_font_face *, struct ciuki_font_classification *);
 int ciuki_font_get_size_metrics(struct ciuki_font_face *, unsigned em_size, struct ciuki_font_size_metrics *);

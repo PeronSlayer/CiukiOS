@@ -44,7 +44,7 @@ class DesktopFolderTests(unittest.TestCase):
             converter=importlib.util.module_from_spec(spec);spec.loader.exec_module(converter)
             portrait=folder / 'portrait.xrgb';portrait.write_bytes(converter.convert(ROOT / 'assets/brand/ciuki-logo.png'))
             frames=folder / 'frames';frames.mkdir()
-            for kind in ('rename','delete','copy','move','new','properties','wizard','browse','rename-volume','delete-volume','copy-volume','move-volume','browse-edit','next-edit','native-listing'):
+            for kind in ('rename','delete','copy','move','new','properties','wizard','browse','rename-volume','delete-volume','copy-volume','move-volume','browse-edit','next-edit','native-listing','web-click'):
                 with self.subTest(accepted=kind):
                     accepted=subprocess.run([str(binary),'--accepted',kind],capture_output=True,text=True,env=env,timeout=30)
                     self.assertEqual(accepted.returncode,0,accepted.stdout+'\n'+accepted.stderr)

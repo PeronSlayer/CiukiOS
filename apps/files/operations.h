@@ -55,13 +55,31 @@ int fm_registry_enum(const char *key, unsigned index, char *out, unsigned cap);
 struct fm_convert_compat { unsigned version,found,incomplete; int blocked; char text[1024]; };
 int fm_convert_compatibility(const struct fm_vfs *,unsigned drive,struct fm_convert_compat *);
 void fm_registered_types(struct fm_entry *, unsigned);
+/* fx-explorer: any further action of a type (HKCR\<ProgID>\shell\<verb>),
+ * as Windows 98's Edit File Type dialog adds, edits and removes them. */
+#define FM_VERBS 12
+struct fm_verb {
+    char name[64], label[128], command[1024]; /* verb key, displayed name (shell\verb default), template */
+    unsigned command_type;                     /* 0/new and 1 = REG_SZ; 2 = REG_EXPAND_SZ */
+    struct { char command[1024], application[260], topic[260], ifexec[1024]; } dde;
+};
 struct fm_filetype {
     char extension[64], progid[260], description[260], icon[260], verb[64];
     char commands[3][1024]; /* open, edit, print; raw registry templates */
     unsigned command_types[3]; /* 0/new and 1 = REG_SZ; 2 = REG_EXPAND_SZ */
     struct { char command[1024], application[260], topic[260], ifexec[1024]; } dde[3];
     uint32_t edit_flags;
+    /* fx-explorer: the other verbs; fm_filetype_set deletes a loaded verb
+     * absent here and a standard verb whose removed[] flag is set. */
+    struct fm_verb verbs[FM_VERBS]; unsigned verb_count;
+    char loaded[FM_VERBS][64]; unsigned loaded_count;
+    uint8_t removed[3];
+    char labels[3][128];    /* displayed names of open, edit, print (shell\verb default), may be empty */
 };
+/* A file's actions for its shortcut menu: names and displayed labels of
+ * every verb of its registered type, the default first. Returns the count. */
+struct fm_verb_name { char name[64], label[128]; };
+int fm_type_verbs(const char *path, struct fm_verb_name *out, unsigned cap);
 int fm_filetype_get(struct fm_filetype *);
 int fm_filetype_set(const struct fm_filetype *);
 int fm_filetype_remove(const char *extension);
@@ -80,6 +98,9 @@ int fm_launch_resolve(const struct fm_vfs *, const char *path, const char *verb,
 int fm_command_record(const char *, const char *, struct desk_launch_record *);
 int fm_launch_arguments(char *, char **, unsigned);
 int fm_shellnew(struct fm_model *, const char *extension, char out[FM_PATH]);
+/* fx-explorer: also ShellNew\\Command (returns 1 with *command) and Data. */
+int fm_shellnew_ex(struct fm_model *, const char *extension, char out[FM_PATH], struct desk_launch_record *command);
+int fm_shellnew_label(const char *extension, char *out, unsigned cap);
 /* Output paths are empty on failure; success transfers a newly created file. */
 int fm_shell_selection_write(const struct fm_vfs *, char *const *, unsigned, char out[FM_PATH]);
 int fm_shell_selection_read(const struct fm_vfs *, const char *, char ***, unsigned *);

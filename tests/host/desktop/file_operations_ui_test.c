@@ -200,7 +200,15 @@ int main(int argc,char **argv)
     assert(!fm_clipboard(&app.model,0) && !fm_clipboard_save(&app.model));
     action(FILES_PASTE_SHORTCUT); settle(); assert(fake_lookup("/work/Shortcut to a.txt (2).lnk")>=0);
     action(FILES_NEW_SHORTCUT); assert(du_dialog_id(&ui)==241);
-    du_set_text(&ui.dialog.items[2],"\"/work/b.txt\""); accept(); assert(fake_lookup("/work/Shortcut to b.txt.lnk")>=0);
+    ui.dialog.focus=5; key(DU_KEY_ENTER); assert(ui.dialog.kind==DU_DLG_OPEN);
+    for (unsigned i=0;i<ui.dialog.count;i++) if (ui.dialog.items[i].id==-4000) du_set_text(&ui.dialog.items[i],"/work/b.txt");
+    key(DU_KEY_ENTER); assert(du_dialog_id(&ui)==241 && strstr(ui.dialog.items[4].text,"/work/b.txt"));
+    du_set_text(&ui.dialog.items[4],"\"/work/b.txt\""); accept();
+    assert(ui.dialog.kind && ui.dialog.items[5].hidden);
+    du_set_text(&ui.dialog.items[4],"bad/name"); accept(); assert(ui.dialog.kind);
+    ui.dialog.focus=2; accept(); assert(!ui.dialog.items[5].hidden && strstr(ui.dialog.items[4].text,"b.txt"));
+    ui.dialog.focus=0; accept();
+    du_set_text(&ui.dialog.items[4],"Named shortcut"); accept(); settle(); assert(fake_lookup("/work/Named shortcut.lnk")>=0);
     select_name("Shortcut to a.txt.lnk"); event(DU_EV_OPEN,107,(int)app.model.active,NULL);
     assert(launches && !strcmp(launched,"/Programs/ciuknote") && !strcmp(argument,"/work/a.txt"));
     /* FM-32: Quick View starts /Programs/quickview with the selected file (C_QUICKVIEW of apps/files/app.c). */
@@ -223,18 +231,72 @@ int main(int argc,char **argv)
     static struct desk_launch_record r; assert(!fm_association("/work/a.txt",NULL,&r) && !strcmp(r.target,"/Programs/ciuknote"));
     action(FILES_OPEN_WITH); du_set_text(&ui.dialog.items[3],"/Programs/paint"); ui.dialog.items[4].value=1; ui.dialog.focus=0; accept();
     assert(!fm_association("/work/a.txt",NULL,&r) && !strcmp(r.target,"/Programs/paint"));
-    action(FILES_TYPES); assert(du_dialog_id(&ui)==244);
+    /* fx-explorer: the File Types tab lists real HKCR entries on the worker
+     * and delegates Edit/New to the same action/icon editor. */
+    action(310); assert(du_dialog_id(&ui)==204); ui.dialog.items[3].active=2;
+    struct du_event tab={.type=DU_EV_SELECT,.id=ui.dialog.items[3].id};
+    ui.dialog.changed(&ui,&tab,ui.dialog.sheet_ctx); settle();
+    int text_type=-1;
+    for (unsigned i=0;i<ui.dialog.items[21].count;i++)
+        if (!strcmp(ui.dialog.items[21].items[i].text[1],".txt")) text_type=(int)i;
+    assert(text_type>=0); ui.dialog.items[21].active=(unsigned)text_type;
+    ui.dialog.focus=19; key(DU_KEY_ENTER);
+    assert(du_dialog_id(&ui)==244 && !strcmp(ui.dialog.items[5].text,".txt")); cancel();
+    action(310); ui.dialog.items[3].active=2; ui.dialog.changed(&ui,&tab,ui.dialog.sheet_ctx); settle();
+    ui.dialog.focus=22; key(DU_KEY_ENTER); assert(du_dialog_id(&ui)==244 && !strcmp(ui.dialog.items[5].text,"."));
+    du_set_text(&ui.dialog.items[5],".fxexplorer"); du_set_text(&ui.dialog.items[6],"Explorer test type");
+    ui.dialog.focus=0; accept(); assert(!fm_filetype_remove(".fxexplorer"));
+    puts("PASS fx-explorer File Types: real HKCR list, selected Edit, New independent type, shared actions/icon editor and removal");
+    /* fx-explorer: Windows 98's Edit File Type: the Actions list with New,
+     * Edit (application and DDE), Remove and Set Default, saved to HKCR. */
+    action(FILES_TYPES); assert(du_dialog_id(&ui)==244 && ui.dialog.items[8].count>=1);
     du_set_text(&ui.dialog.items[6],"Ciuki edited text"); du_set_text(&ui.dialog.items[7],"C:\\Windows\\Paint.exe,2");
-    du_set_text(&ui.dialog.items[8],"edit"); du_set_text(&ui.dialog.items[10],"\"/Programs/ciuknote\" \"%1\"");
-    ui.dialog.items[12].value=0; ui.dialog.focus=20; key(DU_KEY_ENTER); assert(du_dialog_id(&ui)==245);
-    du_set_text(&ui.dialog.items[2],"[Open(\"%1\")]");du_set_text(&ui.dialog.items[3],"FM2SERVER");
-    du_set_text(&ui.dialog.items[4],"System");du_set_text(&ui.dialog.items[5],"[First(\"%1\")]");
+    ui.dialog.items[13].value=0;
+    ui.dialog.focus=9; key(DU_KEY_ENTER); assert(du_dialog_id(&ui)==245 && !ui.dialog.items[2].text[0] && ui.dialog.items[5].disabled);
+    du_set_text(&ui.dialog.items[2],"&Edit"); du_set_text(&ui.dialog.items[3],"\"/Programs/ciuknote\" \"%1\""); ui.dialog.items[4].value=1;
+    du_set_text(&ui.dialog.items[5],"[Open(\"%1\")]");du_set_text(&ui.dialog.items[6],"FM2SERVER");
+    du_set_text(&ui.dialog.items[7],"[First(\"%1\")]");du_set_text(&ui.dialog.items[8],"System");
+    ui.dialog.focus=0;accept();assert(du_dialog_id(&ui)==244 && !strcmp(ui.dialog.items[6].text,"Ciuki edited text"));
+    int edit_row=-1;
+    for (unsigned i=0;i<ui.dialog.items[8].count;i++) if (!strcmp(ui.dialog.items[8].items[i].text[0],"Edit")) edit_row=(int)i;
+    assert(edit_row>=0);
+    ui.dialog.items[8].active=(unsigned)edit_row; ui.dialog.focus=12; key(DU_KEY_ENTER);
+    assert(strstr(ui.dialog.items[8].items[edit_row].text[0],"(default)"));
+    ui.dialog.focus=9; key(DU_KEY_ENTER); du_set_text(&ui.dialog.items[2],"&Compile"); du_set_text(&ui.dialog.items[3],"\"/Programs/tcc\" \"%1\"");
     ui.dialog.focus=0;accept();assert(du_dialog_id(&ui)==244);
-    assert(!strcmp(ui.dialog.items[8].text,"edit"));ui.dialog.focus=0;accept();
+    ui.dialog.focus=9; key(DU_KEY_ENTER); du_set_text(&ui.dialog.items[2],"Compile"); du_set_text(&ui.dialog.items[3],"x");
+    ui.dialog.focus=0;accept();assert(du_dialog_id(&ui)==245 && strstr(ui.dialog.text,"already exists")); cancel(); assert(du_dialog_id(&ui)==244);
+    ui.dialog.focus=9; key(DU_KEY_ENTER); du_set_text(&ui.dialog.items[2],"&Print"); du_set_text(&ui.dialog.items[3],"\"/Programs/ciuknote\" /p \"%1\"");
+    ui.dialog.focus=0;accept();assert(du_dialog_id(&ui)==244);
+    ui.dialog.focus=0;accept();
     struct fm_filetype *type=calloc(1,sizeof(*type)); assert(type); strcpy(type->extension,".txt"); assert(!fm_filetype_get(type));
     assert(!strcmp(type->description,"Ciuki edited text") && !strcmp(type->verb,"edit") && (type->edit_flags&0x10000));
-    assert(!strcmp(type->dde[1].command,"[Open(\"%1\")]") && !strcmp(type->dde[1].application,"FM2SERVER") && !strcmp(type->dde[1].ifexec,"[First(\"%1\")]"));
-    memset(type->dde,0,sizeof(type->dde));assert(!fm_filetype_set(type));free(type);
+    assert(!strcmp(type->dde[1].command,"[Open(\"%1\")]") && !strcmp(type->dde[1].application,"FM2SERVER") && !strcmp(type->dde[1].ifexec,"[First(\"%1\")]") && !strcmp(type->dde[1].topic,"System"));
+    assert(type->verb_count==1 && !strcmp(type->verbs[0].name,"Compile") && !strcmp(type->verbs[0].label,"&Compile"));
+    assert(!fm_association("/work/a.txt","Compile",&r) && !strcmp(r.target,"/Programs/tcc"));
+    assert(!fm_association("/work/a.txt","print",&r) && strstr(r.arguments,"/p"));
+    struct fm_verb_name verbs[8]; int verb_count=fm_type_verbs("/work/a.txt",verbs,8);
+    assert(verb_count>=4 && !strcmp(verbs[0].name,"edit"));
+    /* The shortcut menu lists the type's actions; choosing one runs it. */
+    select_name("a.txt"); struct du_event context={.type=DU_EV_CONTEXT,.id=107,.index=(int)app.model.active,.x=200,.y=200};
+    files_event(&ui,&context,&app); settle();
+    int compile_item=0,print_item=0;
+    for (unsigned i=0;i<app.popup_count;i++) if (app.popup[i].label && !strcmp(app.popup[i].label,"&Compile")) compile_item=app.popup[i].id;
+    for (unsigned i=0;i<app.popup_count;i++) if (app.popup[i].label && !strcmp(app.popup[i].label,"&Print")) print_item=app.popup[i].id;
+    assert(compile_item && print_item); du_menu_close(&ui); unsigned before_compile=launches; action(compile_item); settle();
+    assert(launches==before_compile+1 && !strcmp(launched,"/Programs/tcc"));
+    /* A second session removes a saved custom action and a standard one. */
+    action(FILES_TYPES); assert(du_dialog_id(&ui)==244);
+    for (int round=0;round<2;round++) {
+        int row=-1;
+        for (unsigned i=0;i<ui.dialog.items[8].count;i++) if (!strcmp(ui.dialog.items[8].items[i].text[0],round ? "Print" : "Compile")) row=(int)i;
+        assert(row>=0); ui.dialog.items[8].active=(unsigned)row; ui.dialog.focus=11; key(DU_KEY_ENTER);
+    }
+    ui.dialog.focus=0;accept();
+    memset(type,0,sizeof(*type)); strcpy(type->extension,".txt"); assert(!fm_filetype_get(type) && !type->verb_count && !type->commands[2][0]);
+    assert(fm_association("/work/a.txt","Compile",&r)==-ENOEXEC && fm_association("/work/a.txt","print",&r)==-ENOEXEC);
+    memset(type->dde,0,sizeof(type->dde)); assert(!fm_filetype_set(type)); free(type);
+    puts("PASS fx-explorer File Types actions: list, new/edit with DDE, set default, new verb, duplicate refused, saved removal, shortcut-menu verbs");
     char type_buffer[80]; assert(!strcmp(fm_type_name(&app.model.entries[app.model.active],type_buffer,sizeof(type_buffer)),"Ciuki edited text"));
     action(FILES_TYPES); ui.dialog.focus=3; key(DU_KEY_ENTER);
     assert(du_dialog_id(&ui)==244 && ui.dialog.items[5].text[0]=='.');
@@ -243,6 +305,12 @@ int main(int argc,char **argv)
     /* A new extension must not overwrite .txt's loaded ProgID. */
     action(FILES_TYPES); du_set_text(&ui.dialog.items[5],".fm2"); du_set_text(&ui.dialog.items[6],"New independent type");
     ui.dialog.focus=0; accept();
+    fake_file("/work/custom.fm2",1,1); action(25); settle(); app.model.hide_extensions=1; files_update(&app);
+    select_name("custom.fm2"); assert(!strcmp(app.rows[app.model.active].text[0],"custom")); action(14);
+    assert(!strcmp(du_get(&ui,109)->text,"custom")); du_set_text(du_get(&ui,109),"renamed"); key(DU_KEY_ENTER); settle();
+    assert(fake_lookup("/work/renamed.fm2")>=0 && !du_dialog_id(&ui));
+    assert(!fake_vfs.unlink(fake_vfs.ctx,"/work/renamed.fm2")); app.model.hide_extensions=0; action(25); settle();
+    puts("PASS fx-explorer registered extension: real HKCR classification hides a custom suffix and inline rename preserves it");
     type=calloc(1,sizeof(*type)); assert(type); strcpy(type->extension,".txt"); assert(!fm_filetype_get(type));
     assert(!strcmp(type->description,"Ciuki edited text"));
     strcpy(type->extension,".fm2"); assert(!fm_filetype_get(type) && !strcmp(type->progid,"CiukiOS.fm2")); free(type);
@@ -350,8 +418,9 @@ int main(int argc,char **argv)
     assert(launches==launch_count+1 && !strcmp(launched,"/Programs/ciuknote") && !strcmp(argument2,"/work/b.txt"));
     assert(!unsetenv("USERPROFILE"));
     assert(!fm_registry_set(".ciuki\\ShellNew","NullFile","")); action(FILES_NEW_REGISTERED);
-    assert(app.popup_count==1); action(460); settle();
-    assert(fake_lookup("/work/New Document.ciuki")>=0);
+    char new_label[260]; assert(!fm_shellnew_label(".ciuki",new_label,sizeof(new_label)));
+    assert(app.popup_count==1 && !strcmp(app.popup[0].label,new_label)); action(460); settle();
+    char new_path[FM_PATH]; snprintf(new_path,sizeof(new_path),"/work/New %s.ciuki",new_label); assert(fake_lookup(new_path)>=0);
     files_destroy(&app); du_release(&ui); wr_destroy(&registry); fm_registry_exchange=NULL; fake_assert_clean(); fake_reset();
     free(pixels); free(reference);
     printf("PASS G8 UI: Copy To/Move To folder browser and cancellation, Undo, SendTo/user folder, create/paste/new shortcuts, Bitmap, Open With once/always, File Types and ShellNew; %u frames equal full redraw\n",frames);

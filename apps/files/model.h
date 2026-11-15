@@ -43,7 +43,9 @@ struct fm_meta {
 /* bin: 0, or index + 1 of the entry's record in fm_model.bin (G2: the Recycle
  * Bin view lists stored items under their stored names; the record has the
  * original name, location and deletion date). */
-struct fm_entry { char name[FM_NAME]; struct fm_meta meta; unsigned selected; uint32_t bin; unsigned result; char registered_type[80]; int icon_x, icon_y, icon_placed; };
+struct fm_entry { char name[FM_NAME]; struct fm_meta meta; unsigned selected; uint32_t bin; unsigned result, registered; char registered_type[80]; int icon_x, icon_y, icon_placed;
+    uint32_t shell; /* fx-explorer: 0, or index + 1 of its fm_model.shell namespace item */
+    int small_x, small_y, small_placed; /* fx-explorer: Small Icons position, separate from Large Icons */ };
 typedef int (*fm_emit)(const char *, const struct fm_meta *, void *);
 /* Cheap enumeration metadata (type/size/mtime/ino); METADATA fills missing
  * portable-host metadata without opening contents. SNIFF also classifies ELF.
@@ -72,6 +74,46 @@ struct fm_vfs {
     int (*remove_if)(void *, const char *, const struct fm_meta *);
     int (*internet_cache)(void *, char out[FM_PATH]); /* current user only, no creation */
 };
+/* fx-explorer: the shell namespace folders Windows 98 Explorer shows beside
+ * the file system (shell32 junction CLSIDs, like FM_RECYCLE): Control Panel,
+ * Printers and Network Neighborhood. A server without a share ("//NAME")
+ * lists the server's shares. Their items are fm_shell_item records supplied
+ * by user-space providers (struct fm_namespace); the kernel ABI is unchanged.
+ * A namespace item is never a file: fm_entry_path refuses it, so copy,
+ * rename and delete cannot reach it; opening it goes to its target folder or
+ * starts its program. */
+#define FM_CONTROL "/::{21EC2020-3AEA-1069-A2DD-08002B30309D}"
+#define FM_PRINTERS "/::{2227A280-3AEA-1069-A2DE-08002B30309D}"
+#define FM_NETWORK "/::{208D2C60-3AEA-1069-A2D7-08002B30309D}"
+#define FM_ENTIRE_NETWORK FM_NETWORK "/Entire Network"
+#define FM_SHELL_ARGS 2
+struct fm_shell_item {
+    char name[FM_NAME];          /* displayed and sorted name (unique in its folder) */
+    char target[FM_PATH];        /* location Files opens, or empty for a program */
+    char program[FM_PATH];       /* program started when target is empty */
+    char argument[FM_SHELL_ARGS][FM_PATH]; /* its arguments, empty when absent */
+    char icon[48];               /* du_icon_name() name */
+    char type[80];               /* Type column (already localized) */
+    char comment[128];           /* Comment / description (already localized) */
+    unsigned rank;               /* lower ranks first ("Entire Network", "Add Printer"), then by the sort column */
+    unsigned folder;             /* target expands in the folder tree */
+};
+typedef int (*fm_shell_emit)(void *, const struct fm_shell_item *);
+/* One provider per virtual folder family. claims: 1 when list answers for
+ * this location; augment: list adds items before the file system listing of
+ * a real folder (the Desktop's My Computer, Network Neighborhood...). list
+ * runs on Files' scan worker and may block; -errno on failure. */
+struct fm_namespace {
+    void *ctx;
+    int (*claims)(void *, const char *path, int *augment);
+    int (*list)(void *, const char *path, const struct fm_vfs *, fm_shell_emit, void *);
+    int (*parent)(void *, const char *path, char out[FM_PATH]); /* optional: 0 and the parent location, 1 at the root */
+};
+#define FM_NAMESPACES 6
+struct fm_model;
+int fm_is_namespace(const char *path); /* one of the junctions above, beneath one, or a "//NAME" server */
+int fm_namespace_claim(const struct fm_model *, const char *path, int *augment);
+const struct fm_shell_item *fm_entry_shell(const struct fm_model *, unsigned index);
 /* G7: private Files search criteria, never a public ABI record. */
 struct fm_search_query {
     char named[FM_NAME], containing[256], look_in[FM_PATH], type[80];
@@ -90,6 +132,7 @@ struct fm_model {
     char find[FM_NAME]; size_t find_length; uint64_t find_deadline;
     char **clipboard; unsigned clipboard_count; int cut;
     int show_hidden, hide_system, hide_extensions;
+    int single_click, separate_windows;
     /* G2: records behind the Recycle Bin view's entries, and the drives whose
      * volumes are fixed disks (bit 0 = A:; C: always counts). */
     struct rb_item *bin; unsigned bin_count; uint32_t fixed;
@@ -98,6 +141,10 @@ struct fm_model {
     char (*result_paths)[FM_PATH]; unsigned result_count;
     uint32_t clipboard_sequence;
     uint32_t drive_slots; /* fx-17b: drives listed in Computer without a medium (floppies) */
+    /* fx-explorer: installed namespace providers (none in other programs
+     * sharing this model) and the items behind the current listing. */
+    struct fm_namespace namespaces[FM_NAMESPACES]; unsigned namespace_count;
+    struct fm_shell_item *shell; unsigned shell_count;
 };
 enum fm_job_kind { FM_COPY, FM_MOVE, FM_DELETE, FM_PROPERTIES };
 enum fm_job_state { FM_IDLE, FM_RUNNING, FM_REPLACE, FM_DONE, FM_CANCELLED, FM_FAILED };
@@ -173,6 +220,7 @@ int fm_operation_result(const char *operation, const char *path, int result);
 const char *fm_basename(const char *);
 const char *fm_type_name(const struct fm_entry *, char *buffer, size_t size);
 enum fm_kind fm_kind(const struct fm_entry *);
+int fm_hidden_extension(const struct fm_model *, const struct fm_entry *);
 int fm_canonical(const struct fm_vfs *, const char *in, char *out);
 void fm_init(struct fm_model *, const struct fm_vfs *);
 void fm_destroy(struct fm_model *);
@@ -184,6 +232,7 @@ int fm_search_date(const char *text, int end_of_day, int64_t *out);
 int fm_search_size(const char *text, uint64_t *out);
 int fm_history(struct fm_model *, int);
 int fm_up(struct fm_model *);
+int fm_up_path(const struct fm_model *, const char *from, char out[FM_PATH]); /* 0 and out, 1 at the top */
 void fm_sort(struct fm_model *, unsigned, int);
 void fm_select(struct fm_model *, unsigned, unsigned modifiers); /* 1 Shift range, 2 Ctrl toggle */
 void fm_focus(struct fm_model *, unsigned);

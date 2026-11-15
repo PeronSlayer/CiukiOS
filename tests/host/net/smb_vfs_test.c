@@ -49,6 +49,9 @@ static int fake_close(int fd)
 int fm_join(char *out,const char *parent,const char *name)
 { int n=snprintf(out,FM_PATH,"%s/%s",parent,name);return n<0||n>=FM_PATH?-ENAMETOOLONG:0; }
 static int found;
+struct share_list { unsigned count,disk,printer; };
+static int emit_share(const char *name,const struct fm_meta *m,void *ctx)
+{ struct share_list *l=ctx;l->count++;if(!strcmp(name,"Data")&&m->type==FM_DIR)l->disk++;if(!strcmp(name,"Laser")&&m->type==FM_OTHER)l->printer++;assert(strcmp(name,"IPC$"));return 0; }
 static int emit_file(const char *name,const struct fm_meta *m,void *ctx)
 { assert(ctx==&found);assert(!strcmp(name,"hello")&&m->size==5);found++;return 0; }
 int main(int argc,char **argv)
@@ -102,6 +105,23 @@ int main(int argc,char **argv)
     assert(fm_network_action(&q)==-EINTR&&(unsigned)connects==before+1); /* no fallback after cancellation */
     interrupt_connect=0;
     q=(struct files_network_request){.drive="C:",.password="secret"};assert(fm_network_action(&q)==-EINVAL&&!q.password[0]);
+    /* fx-explorer: a server alone lists its shares (NetShareEnum over IPC$). */
+    fm_network_shutdown();memset(&server,0,sizeof(server));server.security=3;server.caps=4|8|16|64|512;server.directory=1;
+    q=(struct files_network_request){.drive="W:",.unc="\\\\127.0.0.1\\Share",.user="User",.password="Password",.domain="Domain"};
+    assert(!fm_network_action(&q));
+    struct share_list shares={0};assert(!fs->list(NULL,"//127.0.0.1",FM_LIST_NAMES_ONLY,emit_share,&shares));
+    assert(shares.count==2&&shares.disk==1&&shares.printer==1);
     fm_network_shutdown();
+    /* fx-explorer: the native adapter keeps a copy's modification time and
+     * read-only attribute (CopyFile semantics), for files and folders. */
+    char local[FM_PATH];snprintf(local,sizeof(local),"%s/copied.txt",argv[1]);
+    f=fopen(local,"w");assert(f);fputs("x",f);fclose(f);
+    struct fm_meta meta={.type=FM_FILE,.modified=1000000000,.attributes=1};
+    assert(!fs->metadata(NULL,local,&meta));struct stat st;assert(!stat(local,&st)&&st.st_mtime==1000000000&&!(st.st_mode&0200));
+    meta.attributes=0x20;assert(!fs->metadata(NULL,local,&meta)&&!stat(local,&st)&&(st.st_mode&0200));
+    char folder[FM_PATH];snprintf(folder,sizeof(folder),"%s/copied-folder",argv[1]);assert(!mkdir(folder,0777));
+    meta=(struct fm_meta){.type=FM_DIR,.modified=1,.attributes=0x11};time_t started=time(NULL);
+    assert(!fs->metadata(NULL,folder,&meta)&&!stat(folder,&st)&&!(st.st_mode&0200)&&st.st_mtime>=started-5);
+    meta.attributes=0x10;assert(!fs->metadata(NULL,folder,&meta));assert(!rmdir(folder)&&!unlink(local));
     puts("PASS SMB Files VFS: authenticated map, no saved password, UNC/letter routing, read/write/mutations, busy disconnect, uncertain I/O, lazy reconnect and cleanup");
 }

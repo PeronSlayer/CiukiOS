@@ -33,6 +33,8 @@ struct files_favdir {
 };
 struct files_barref { int16_t dir; uint16_t index; uint8_t kind, group; };
 struct files_organize;
+struct files_type_catalog;
+struct ns_browser;
 /* fx-bc-fm1: network drive commands for the Map/Disconnect toolbar buttons
  * and Tools menu. files_app.network_command is NULL until the SMB client
  * (lane nw1) installs it; the commands are disabled meanwhile. */
@@ -42,7 +44,9 @@ struct files_row { char label[80], size[32], type[40], modified[24], attributes[
 /* G2: the Recycle Bin view's extra columns. */
 struct files_bin_row { char name[FM_NAME], where[RB_PATH], deleted[24]; };
 struct files_place { char name[64], path[FM_PATH]; };
-struct files_node { char name[FM_NAME], path[FM_PATH]; unsigned depth; uint8_t expanded, children; };
+enum files_tree_kind { FILES_NODE_FOLDER, FILES_NODE_DESKTOP, FILES_NODE_COMPUTER, FILES_NODE_DRIVE, FILES_NODE_NETWORK, FILES_NODE_RECYCLE, FILES_NODE_CONTROL, FILES_NODE_PRINTERS,
+                       FILES_NODE_SHELL /* fx-explorer: a namespace folder (Entire Network, a workgroup, a server) */ };
+struct files_node { char name[FM_NAME], path[FM_PATH]; unsigned depth, kind; uint8_t expanded, children; };
 
 /* Cheap label sources observed on media ticks, never selection/layout. */
 struct files_label_key {
@@ -71,6 +75,9 @@ struct files_app {
     struct fm_meta summary_meta;
     const char *(*object_description)(struct files_app *,unsigned); /* resident provider metadata */
     struct files_network_request network;
+    /* fx-explorer: Network Neighborhood's browse list (default: the netshare
+     * daemon's published view for this session); scan worker only. */
+    int (*network_view)(struct files_app *, struct ns_browser *);
     int (*network_action)(struct files_network_request *); /* worker only */
     int presentation; /* 0 saved choice, 1 Open, 2 Explore */
     int tree_all, tree_scanning; char tree_all_path[FM_PATH];
@@ -107,6 +114,8 @@ struct files_app {
     struct du_item address_items[FM_ADDRESSES];
     char address_text[FM_ADDRESSES][FM_PATH];
     struct du_icon_position *icon_positions;
+    int positions_dirty;   /* fx-explorer: hand-placed icon positions wait for the worker to save them */
+    struct files_background *background; int background_read;   /* fx-explorer: the shown folder's desktop.ini picture */
     unsigned icon_capacity, navigation_revision;
     int navigation_loaded, navigation_dirty, navigation_closing, undo_available, address_completing;
     char history_labels[FM_HISTORY][FM_PATH];
@@ -141,6 +150,10 @@ struct files_app {
     struct fm_search_query find_edit;
     int find_page, find_initial, find_again, find_running;
     char find_from[16], find_to[16], find_size[32];
+    /* fx-explorer: Windows 98 Find's Date choices (0 all files, 1 between,
+     * 2 previous months, 3 previous days) and its registered-type list. */
+    int find_date_mode; char find_months[8], find_days[8];
+    struct du_item *find_type_items; char (*find_type_labels)[96]; char (*find_type_values)[256]; unsigned find_type_count;
     struct du_menu_item file_items[20], edit_items[12], view_items[24], go_items[14], help_items[3];
     struct du_menu_item popup[64]; unsigned popup_count;
     struct files_operations *operations;
@@ -152,6 +165,8 @@ struct files_app {
     int (*shell_record)(struct files_app *, const struct desk_launch_record *);
     int (*spawn)(struct files_app *, const char *program, char *const argv[]);
     void (*close)(struct files_app *);
+    /* fx-explorer: Folder Options changed single/double click: tell the desktop. */
+    void (*click_style)(struct files_app *, int single);
     void (*close_declined)(struct files_app *);
     void (*checkpoint)(struct files_app *, int stage);
     int (*portrait)(uint32_t *pixels256);
@@ -183,6 +198,8 @@ struct files_app {
      * 0 mounted, -ENXIO no disk. space: volume capacity and free count. */
     int (*media_load)(unsigned drive);
     int (*media_space)(unsigned drive, struct ciuki_media_space *);
+    int (*media_filesystem)(unsigned drive, char out[16]);
+    char property_filesystem[16];
     int (*media_format)(int write, struct ciuki_media_format *);
     int (*media_format_status)(int cancel, struct ciuki_media_format_status *);
     int (*media_image)(int write, struct ciuki_floppy_image *, void *);
@@ -245,6 +262,16 @@ struct files_app {
     int property_have_info, property_have_version;
     uint32_t property_common, property_either;
     int view_loaded;
+    unsigned column_keys[DU_COLUMNS];
+    int options_reset, options_like;
+    struct files_type_catalog *type_catalog;
+    int types_requested;
+    struct du_item *type_rows;
+    char type_extension[64];
+    int hover_index; uint64_t hover_since;
+    /* fx-explorer: the selected file's registered actions in its shortcut menu (C_VERB_BASE + index). */
+    struct fm_verb_name verb_menu[FM_VERBS]; unsigned verb_menu_count; char verb_path[FM_PATH];
+    char tree_target[FM_PATH]; unsigned tree_target_kind; int tree_pending;
     struct ciuki_media_space property_space;
     int property_drive, property_have_space, property_options, attribute_column;
     char property_text[DU_DIALOG_TEXT], property_label[12], property_request[FM_PATH];
@@ -270,6 +297,7 @@ void files_shell_action(struct files_app *, int action, const char *path);
 void files_open_document(struct files_app *,const char *);
 int files_select_target(struct files_app *,const char *);
 
+void files_documents_properties(struct files_app *);
 void files_properties_path(struct files_app *, const char *);
 /* G29: asynchronous disk dialogs; drive is zero-based (C: = 2). */
 int files_disk_open(struct files_app *, unsigned drive, int format);
@@ -292,6 +320,7 @@ void files_find(struct files_app *);
 void files_launch_failed(struct files_app *, int error);
 void files_layout(struct files_app *);
 void files_update(struct files_app *);
+void files_window_title(const struct files_app *, char *, size_t);
 int files_display_path(const struct files_app *, char *, const char *);
 int files_navigate(struct files_app *, const char *);
 void files_size_text(char *out, size_t n, uint64_t bytes);

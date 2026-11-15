@@ -1,12 +1,12 @@
 {
-  "recycle-bin-confirm-empty.xrgb": "bace9d1607b0498c5a6c2d3c76c4431d3a23de4db59692e03fb3daa6ee75609b",
-  "recycle-bin-details.xrgb": "632e9e03599c6d0fc36de97acc6bbc78cb69c845b0855ad393993a3d1d632f73",
-  "recycle-bin-drag-out.xrgb": "2fc871b253997fb6e44563f27c35863919777663e8826c345ce5a3ab068fbd2a",
-  "recycle-bin-empty.xrgb": "d2c221872cfd8979f505c1e915d8107824b2c2e094e30688e087b02404ca2ef0",
-  "recycle-bin-item-properties.xrgb": "9720c259bef56ee05e1392d6218807aa7ce4c2ce42272722ac73b073e3ad7298",
-  "recycle-bin-menu-file.xrgb": "076b330c2eed1ae0e0bc1bab9e519cf2dc83a6144526ee339bf50d553ed90257",
-  "recycle-bin-properties-global.xrgb": "36303be0930d357484ca086d1cb3f07aa5e85007ef0faef3524d4e8a27d4a481",
-  "recycle-bin-properties.xrgb": "0f9ba323f22373717aa0c22ee0f6871ec51b3dd4236c931bd56e7e55a2ae3cec",
-  "recycle-confirm-permanent.xrgb": "d072aa41afc63612ba333e14b9dd28891f683a061a7f9f902ed8e91125880728",
-  "recycle-confirm-recycle.xrgb": "7f5f2855ec814c7a4db4e5137407cf9cc085d86c45c68dcc41ba5ac74e9f1487"
+  "recycle-bin-confirm-empty.xrgb": "e787777a5bf91c957c05f9399ff45725da15477471c9de0165207edfced7d90e",
+  "recycle-bin-details.xrgb": "e25d9dbea0fd5d4f0d453c8c0812abb32da3dfd561c4e6b7380237cf4ba5a1e8",
+  "recycle-bin-drag-out.xrgb": "4e92231cfcdd8c375de485133cd8e6e18cd4b05793e9a20819a43dab146ae872",
+  "recycle-bin-empty.xrgb": "068bd8f522ba73bfcad41416948e62862ffe63b4c082413142bc3d26c3bd1243",
+  "recycle-bin-item-properties.xrgb": "d32b82a8ee77e761153465c602488b24d76e76c1df85638e6e80fe052ba97bb5",
+  "recycle-bin-menu-file.xrgb": "7b2f7e04bfa9da0839307121a42a682d4446e739b3c9c2257c63fa97e3726e0a",
+  "recycle-bin-properties-global.xrgb": "325fefff6c08d9c47418dd87c9345a0291fb7499172da2677f82e26d5e9632cf",
+  "recycle-bin-properties.xrgb": "19cc3c513672e0f4df5598f4fc2719f017ad6124791ce699a03b902051bdb83b",
+  "recycle-confirm-permanent.xrgb": "2e55c6359af0a2c87de88b651d16434b50bea9e6480d3d6b3f40bc13a47b2112",
+  "recycle-confirm-recycle.xrgb": "aea030fda452ced151863de367e58fe6f94a9869c5c56e02f18aafaec7736345"
 }

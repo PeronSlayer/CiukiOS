@@ -8,6 +8,7 @@
 #include "operations.h"
 #include "system_disk.h"
 #include "entry_order.h"
+#include "text.h"
 #include "../desktop/catalog.h"
 #if defined(__ciuki__) || defined(__i386__)
 #include <ciuki/media.h>
@@ -157,6 +158,14 @@ int fm_posix_path(char *out, const char *in)
     }
     if (!*in || !compare(in, "Computer")) { out[0] = 0; return 0; }  /* l10n-ignore */
     if (!compare(in, "Recycle Bin") || !compare(in, FM_RECYCLE)) { strcpy(out, FM_RECYCLE); return 0; }  /* l10n-ignore */
+    /* fx-explorer: the namespace folders by their English names. */
+    static const char *const junction_names[][2]={{"Control Panel",FM_CONTROL},{"Printers",FM_PRINTERS},  /* l10n-ignore */
+        {"Network Neighborhood",FM_NETWORK},{"Entire Network",FM_ENTIRE_NETWORK}};  /* l10n-ignore */
+    for (unsigned i=0;i<4;i++) if (!compare(in,junction_names[i][0])) { strcpy(out,junction_names[i][1]); return 0; }
+    if (fm_is_namespace(in) && in[1]==':') {
+        size_t n=strlen(in); if (n>=FM_PATH) return -ENAMETOOLONG;
+        memcpy(out,in,n+1); return 0;
+    }
     int unc=(in[0]=='/'||in[0]=='\\')&&(in[1]=='/'||in[1]=='\\');
     if(unc) {
         path[used++]='/';path[used++]='/';p+=2;
@@ -177,7 +186,8 @@ int fm_posix_path(char *out, const char *in)
     }
     while (used > 1 && path[used - 1] == '/') used--;
     path[used] = 0;
-    if(unc&&!unc_root(path))return -EINVAL;
+    /* fx-explorer: \\NAME alone is the server, whose shares Explorer lists. */
+    if(unc&&!unc_root(path)&&strchr(path+2,'/'))return -EINVAL;
     memcpy(out, path, used + 1);
     return 0;
 }
@@ -189,6 +199,12 @@ int fm_display_path(char *out, const char *in)
     if (r) return r;
     if (!path[0]) { strcpy(out, "Computer"); return 0; }  /* l10n-ignore */
     if (!compare(path, FM_RECYCLE)) { strcpy(out, "Recycle Bin"); return 0; }  /* l10n-ignore */
+    if (!compare(path, FM_CONTROL)) { strcpy(out, "Control Panel"); return 0; }  /* l10n-ignore */
+    if (!compare(path, FM_PRINTERS)) { strcpy(out, "Printers"); return 0; }  /* l10n-ignore */
+    if (!compare(path, FM_NETWORK)) { strcpy(out, "Network Neighborhood"); return 0; }  /* l10n-ignore */
+    if (!compare(path, FM_ENTIRE_NETWORK)) { strcpy(out, "Entire Network"); return 0; }  /* l10n-ignore */
+    if (fm_beneath(path, FM_ENTIRE_NETWORK)) { snprintf(out, FM_PATH, "%s", fm_basename(path)); return 0; }
+    if (path[0]=='/' && path[1]=='/' && !unc_root(path)) { for(size_t i=0;i<=strlen(path);i++)out[i]=path[i]=='/'?'\\':path[i];return 0; }
     if(unc_root(path)) { for(size_t i=0;i<=strlen(path);i++)out[i]=path[i]=='/'?'\\':path[i];return 0; }
     if (!strncmp(path,FM_DOS_ROOT,sizeof(FM_DOS_ROOT)-1) && (!path[sizeof(FM_DOS_ROOT)-1] || path[sizeof(FM_DOS_ROOT)-1]=='/')) {
         const char *tail=path+sizeof(FM_DOS_ROOT)-1; if (*tail=='/') tail++;
@@ -263,7 +279,7 @@ const char *fm_computer_program(const struct fm_model *m,unsigned index)
 int fm_entry_path(const struct fm_model *m, unsigned index, char *out)
 {
     if (index >= m->count) return -ENOENT;
-    if (fm_computer_program(m,index)) return -EPERM;
+    if (fm_computer_program(m,index) || m->entries[index].shell) return -EPERM;
     if (m->entries[index].result) {
         unsigned n = m->entries[index].result - 1;
         if (n >= m->result_count || !m->result_paths) return -ENOENT;
@@ -395,6 +411,14 @@ enum fm_kind fm_kind(const struct fm_entry *e)
     return FM_KIND_FILE;
 }
 
+int fm_hidden_extension(const struct fm_model *m,const struct fm_entry *e)
+{
+    if (e->meta.type!=FM_FILE) return 0;
+    const char *ext=strrchr(e->name,'.');
+    if (!ext || ext==e->name) return 0;
+    return !strcasecmp(ext,".lnk") || (m->hide_extensions && (e->registered || fm_kind(e)!=FM_KIND_FILE));
+}
+
 const char *fm_type_name(const struct fm_entry *e, char *buffer, size_t size)
 {
     if (e->meta.type == FM_DIR) return _("File Folder");
@@ -411,7 +435,8 @@ const char *fm_type_name(const struct fm_entry *e, char *buffer, size_t size)
     return buffer;
 }
 
-struct listing { struct fm_entry *entries; unsigned count, capacity; struct rb_item *bin; unsigned bin_count; };
+struct listing { struct fm_entry *entries; unsigned count, capacity; struct rb_item *bin; unsigned bin_count;
+                 struct fm_shell_item *shell; unsigned shell_count, shell_capacity; };
 static int rb_list_into(const struct fm_vfs *fs, uint32_t fixed, struct listing *l);
 static int collect(const char *name, const struct fm_meta *meta, void *ctx)
 {
@@ -439,9 +464,80 @@ static int listing(struct fm_vfs *fs, const char *path, struct listing *l)
 
 /* Jobs use raw listing(): hiding belongs only to the browser, not to copies
  * or recursive deletion/properties. */
-static int browser_listing(struct fm_vfs *fs, const char *path, uint32_t fixed, struct listing *l, uint32_t slots, int show_hidden, int hide_system)
+/* fx-explorer: shell namespace items become entries with a record behind
+ * them. Names stay unique so refresh and selection keep their identity. */
+static int collect_shell(void *ctx, const struct fm_shell_item *item)
 {
-    int r;
+    struct listing *l = ctx;
+    if (!item || !item->name[0] || strlen(item->name) >= FM_NAME) return -EIO;
+    /* The entry name is only a key: a displayed name may contain '/' ("Add/
+     * Remove Programs", "Generic / Text Only"); rows show item->name. */
+    char key[FM_NAME]; snprintf(key, sizeof(key), "%s", item->name);
+    for (char *p = key; *p; p++) if (*p == '/') *p = '\\';
+    for (unsigned i = 0; i < l->count; i++) if (!compare(l->entries[i].name, key)) return 0;
+    if (l->shell_count == l->shell_capacity) {
+        unsigned cap = l->shell_capacity ? l->shell_capacity * 2 : 16;
+        if (cap > FM_ENTRIES) return -E2BIG;
+        struct fm_shell_item *p = realloc(l->shell, cap * sizeof(*p));
+        if (!p) return -ENOMEM;
+        l->shell = p; l->shell_capacity = cap;
+    }
+    struct fm_meta meta = {.type = item->target[0] || item->folder ? FM_DIR : FM_OTHER};
+    int r = collect(key, &meta, l);
+    if (r) return r;
+    l->shell[l->shell_count] = *item;
+    l->entries[l->count - 1].shell = ++l->shell_count;
+    return 0;
+}
+static void listing_free(struct listing *l) { free(l->entries); free(l->bin); free(l->shell); memset(l, 0, sizeof(*l)); }
+int fm_is_namespace(const char *path)
+{
+    if (!path) return 0;
+    static const char *const roots[] = {FM_CONTROL, FM_PRINTERS, FM_NETWORK};
+    for (unsigned i = 0; i < 3; i++) if (!compare(path, roots[i]) || fm_beneath(path, roots[i])) return 1;
+    return path[0] == '/' && path[1] == '/' && path[2] && path[2] != '/' && !strchr(path + 2, '/');
+}
+int fm_namespace_claim(const struct fm_model *m, const char *path, int *augment)
+{
+    int dummy; if (!augment) augment = &dummy;
+    for (unsigned i = 0; m && path && i < m->namespace_count; i++) {
+        *augment = 0;
+        if (m->namespaces[i].claims && m->namespaces[i].claims(m->namespaces[i].ctx, path, augment) > 0) return (int)i + 1;
+    }
+    *augment = 0; return 0;
+}
+const struct fm_shell_item *fm_entry_shell(const struct fm_model *m, unsigned index)
+{
+    if (!m || index >= m->count || !m->entries[index].shell || m->entries[index].shell > m->shell_count) return NULL;
+    return &m->shell[m->entries[index].shell - 1];
+}
+static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const char *path, uint32_t fixed, struct listing *l, uint32_t slots, int show_hidden, int hide_system)
+{
+    int r, augment = 0, provider = fm_namespace_claim(m, path, &augment);
+    if (provider) {
+        const struct fm_namespace *ns = &m->namespaces[provider - 1];
+        memset(l, 0, sizeof(*l));
+        r = ns->list ? ns->list(ns->ctx, path, fs, collect_shell, l) : -ENOSYS;
+        if (r) { listing_free(l); return r; }
+        if (!augment) { fm_registered_types(l->entries, l->count); return 0; }
+        struct listing files;
+        memset(&files, 0, sizeof(files));
+        r = fs->list(fs->ctx, path, FM_LIST_NAMES_ONLY, collect, &files);
+        if (r) { listing_free(&files); listing_free(l); return r; }
+        for (unsigned i = 0; !r && i < files.count; i++) {
+            const struct fm_entry *e = &files.entries[i];
+            if (fm_hidden(path, e->name) || (!show_hidden && (e->meta.attributes & 2u)) || (hide_system && (e->meta.attributes & 4u))) continue;
+            int duplicate = 0;
+            for (unsigned j = 0; j < l->count; j++) if (!compare(l->entries[j].name, e->name)) duplicate = 1;
+            if (!duplicate) r = collect(e->name, &e->meta, l);
+        }
+        listing_free(&files);
+        if (r) { listing_free(l); return r; }
+        fm_registered_types(l->entries, l->count);
+        for (unsigned i = 0; i < l->count; i++) if (l->entries[i].shell) l->entries[i].registered = 0;
+        return 0;
+    }
+    if (fm_is_namespace(path)) { memset(l, 0, sizeof(*l)); return -ENOENT; }
     if (fm_is_recycle(path)) {
         memset(l, 0, sizeof(*l));
         return rb_list_into(fs, fixed, l);   /* its entries are never hidden */
@@ -481,6 +577,7 @@ static int match(const char *name, const struct fm_meta *meta, void *ctx)
 int fm_canonical(const struct fm_vfs *fs, const char *in, char *out)
 {
     if (in && fm_is_recycle(in)) { strcpy(out, FM_RECYCLE); return 0; }
+    if (in && fm_is_namespace(in) && strlen(in) < FM_PATH) { if (out != in) strcpy(out, in); return 0; }
     if (!in || in[0] != '/' || strlen(in) >= FM_PATH) return in && in[0] && in[0] != '/' ? -ENOENT : -EINVAL;
     char result[FM_PATH] = "/";size_t root=unc_root(in);
     if (!strncmp(in,FM_DOS_ROOT,sizeof(FM_DOS_ROOT)-1) && (!in[sizeof(FM_DOS_ROOT)-1] || in[sizeof(FM_DOS_ROOT)-1]=='/')) root=sizeof(FM_DOS_ROOT)-1;
@@ -518,7 +615,7 @@ void fm_clipboard_clear(struct fm_model *m)
     for (unsigned i = 0; i < m->clipboard_count; i++) free(m->clipboard[i]);
     free(m->clipboard); m->clipboard = NULL; m->clipboard_count = 0; m->cut = 0;
 }
-void fm_destroy(struct fm_model *m) { free(m->entries); free(m->bin); free(m->result_paths); fm_clipboard_clear(m); memset(m, 0, sizeof(*m)); }
+void fm_destroy(struct fm_model *m) { free(m->entries); free(m->bin); free(m->shell); free(m->result_paths); fm_clipboard_clear(m); memset(m, 0, sizeof(*m)); }
 
 static int result_location_order(const char *a, const char *b)
 {
@@ -535,6 +632,16 @@ static int result_location_order(const char *a, const char *b)
  * 4 the original location, 5 the deletion time. */
 static int order(const struct fm_model *m, const struct fm_entry *a, const struct fm_entry *b, unsigned column, int descending)
 {
+    /* fx-explorer: namespace items precede files (the Desktop's My Computer,
+     * Network Neighborhood...), lower ranks first ("Entire Network", "Add
+     * Printer"); equal ranks follow the chosen column like other items. */
+    if (!!a->shell != !!b->shell) return a->shell ? -1 : 1;
+    if (a->shell && b->shell && a->shell <= m->shell_count && b->shell <= m->shell_count) {
+        unsigned ra = m->shell[a->shell - 1].rank, rb = m->shell[b->shell - 1].rank;
+        if (ra != rb) return ra < rb ? -1 : 1;
+        if (column == 2) { int r = compare(m->shell[a->shell - 1].type, m->shell[b->shell - 1].type); if (r) return descending ? -r : r; }
+        int r = compare(a->name, b->name); return descending && column == 0 ? -r : r;
+    }
     if (a->meta.type == FM_DIR && b->meta.type != FM_DIR) return -1;
     if (a->meta.type != FM_DIR && b->meta.type == FM_DIR) return 1;
     int result = 0;
@@ -589,11 +696,12 @@ void fm_sort(struct fm_model *m, unsigned column, int descending)
 static int load(struct fm_model *m, const char *path)
 {
     struct listing l;
-    int r = browser_listing(&m->fs, path, m->fixed, &l, m->drive_slots, m->show_hidden, m->hide_system);
+    int r = browser_listing(m, &m->fs, path, m->fixed, &l, m->drive_slots, m->show_hidden, m->hide_system);
     if (r) return r;
-    free(m->entries); free(m->bin);
+    free(m->entries); free(m->bin); free(m->shell);
     free(m->result_paths); m->result_paths = NULL; m->result_count = 0; m->searching = 0;
     m->entries = l.entries; m->count = l.count; m->capacity = l.capacity; m->bin = l.bin; m->bin_count = l.bin_count;
+    m->shell = l.shell; m->shell_count = l.shell_count;
     m->active = m->anchor = 0; m->find_length = 0; m->find[0] = 0;
     /* Key 4 changes meaning across the bin boundary; do not carry it over. */
     if (m->sort > 3 && fm_is_recycle(m->path) != fm_is_recycle(path)) m->sort = 0;
@@ -609,6 +717,7 @@ int fm_navigate(struct fm_model *m, const char *path)
     if (r) return r;
     if (!canonical[0] || fm_same_path(canonical, "/mnt")) canonical[0] = 0;
     else if (fm_is_recycle(canonical)) strcpy(canonical, FM_RECYCLE);
+    else if (fm_is_namespace(canonical)) { if (!fm_namespace_claim(m, canonical, NULL)) return -ENOENT; }
     else r = fm_canonical(&m->fs, canonical, canonical);
     if (r) return r;
     if (fm_same_path(canonical, "/mnt")) canonical[0] = 0;
@@ -635,14 +744,15 @@ int fm_refresh(struct fm_model *m)
 {
     if (m->searching) return fm_search(m, &m->query);
     struct listing l;
-    int r = browser_listing(&m->fs, m->path, m->fixed, &l, m->drive_slots, m->show_hidden, m->hide_system);
+    int r = browser_listing(m, &m->fs, m->path, m->fixed, &l, m->drive_slots, m->show_hidden, m->hide_system);
     if (r) return r;
     char active[FM_NAME] = "";
     if (m->active < m->count) strcpy(active, m->entries[m->active].name);
     for (unsigned i = 0; i < l.count; i++) for (unsigned j = 0; j < m->count; j++)
         if (!strcmp(l.entries[i].name, m->entries[j].name)) l.entries[i].selected = m->entries[j].selected;
-    free(m->entries); free(m->bin);
+    free(m->entries); free(m->bin); free(m->shell);
     m->entries = l.entries; m->count = l.count; m->capacity = l.capacity; m->bin = l.bin; m->bin_count = l.bin_count; m->active = m->anchor = 0;
+    m->shell = l.shell; m->shell_count = l.shell_count;
     for (unsigned i = 0; i < m->count; i++) if (!strcmp(active, m->entries[i].name)) m->active = m->anchor = i;
     fm_sort(m, m->sort, m->descending);
     return 0;
@@ -667,13 +777,29 @@ int fm_history(struct fm_model *m, int delta)
     return 0;
 }
 
+/* The location Up shows from `from`: 0 and out, or 1 at the top. */
+int fm_up_path(const struct fm_model *m, const char *from, char out[FM_PATH])
+{
+    /* fx-explorer: a provider names its folders' parents (Network
+     * Neighborhood above a server, the Desktop above Computer). */
+    for (unsigned i = 0; i < m->namespace_count; i++) {
+        int r = m->namespaces[i].parent ? m->namespaces[i].parent(m->namespaces[i].ctx, from, out) : -ENOENT;
+        if (r > 0) return 1;   /* the namespace root (the Desktop) */
+        if (!r) return 0;
+    }
+    if (!from[0]) return 1;
+    if (from[0] == '/' && from[1] == '/' && unc_root(from) == strlen(from)) {
+        size_t n = (size_t)(strchr(from + 2, '/') - from); memcpy(out, from, n); out[n] = 0;
+        if (fm_namespace_claim(m, out, NULL)) return 0;
+    }
+    if (fm_drive_root(from) || fm_is_recycle(from) || !strcmp(from, FM_CONTROL) || !strcmp(from, FM_PRINTERS)) { out[0] = 0; return 0; }
+    if (strlen(from) >= FM_PATH) return 1;
+    return fm_parent(out, from) ? 1 : 0;
+}
 int fm_up(struct fm_model *m)
 {
-    if (!m->path[0]) return 0;
-    if (fm_drive_root(m->path) || fm_is_recycle(m->path)) return fm_navigate(m, FM_COMPUTER);
-    char path[FM_PATH];
-    fm_parent(path, m->path);
-    return fm_navigate(m, path);
+    char path[FM_PATH], from[FM_PATH]; strcpy(from, m->path);
+    return fm_up_path(m, from, path) ? 0 : fm_navigate(m, path);
 }
 
 void fm_select(struct fm_model *m, unsigned index, unsigned modifiers)
@@ -716,11 +842,13 @@ unsigned fm_selected(const struct fm_model *m, uint64_t *bytes)
 
 int fm_find(struct fm_model *m, unsigned ch, uint64_t now)
 {
-    if (ch<32 || ch==127 || ch>0x10ffff || !m->count) return -EINVAL;
+    if (ch<32 || ch==127 || ch>0x10ffff || (ch>=0xd800 && ch<=0xdfff) || !m->count) return -EINVAL;
     char encoded[5];unsigned bytes=ciuki_input_utf8(ch,encoded);if(!bytes)return -EINVAL;
     if (now>m->find_deadline || m->find_length+bytes>=sizeof(m->find))m->find_length=0;
     memcpy(m->find+m->find_length,encoded,bytes);m->find_length+=bytes;m->find[m->find_length]=0;
     m->find_deadline=now+1000000000u;
+    /* One shared Latin type-ahead (apps/desktop/utf8_match.h): case pairs
+     * including accented letters; a repeated letter cycles its matches. */
     size_t need=ciuki_match_repeated(m->find,m->find_length);
     unsigned start=need<m->find_length ? m->active+1 : 0;
     for(unsigned k=0;k<m->count;k++) {
@@ -751,7 +879,7 @@ int fm_clipboard(struct fm_model *m, int cut)
 
 int fm_unique(struct fm_model *m, const char *base, const char *ext, char *out)
 {
-    if (!m->path[0] || fm_is_recycle(m->path)) return -EPERM;
+    if (!m->path[0] || fm_is_recycle(m->path) || fm_is_namespace(m->path)) return -EPERM;
     for (unsigned n = 1; n < 1000; n++) {
         char name[FM_NAME], path[FM_PATH]; struct fm_meta meta;
         int length=n==1 ? snprintf(name,sizeof(name),"%s%s",base,ext) :

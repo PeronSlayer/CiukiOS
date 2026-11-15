@@ -142,6 +142,13 @@ static void model_tests(void)
     q->date_kind=0;
     q->date_from_set=q->date_to_set=0; strcpy(q->type,"folders"); assert(!fm_search(m,q) && m->count==1);
     strcpy(q->type,"files"); assert(!fm_search(m,q) && m->count==4);
+    /* fx-explorer: a registered type matches any of its extensions. */
+    strcpy(q->type,"txt"); assert(!fm_search(m,q)); unsigned txt=m->count; assert(txt>0);
+    strcpy(q->type,".nope;.TXT"); assert(!fm_search(m,q) && m->count==txt);
+    strcpy(q->type,".nope;*.zz"); assert(!fm_search(m,q) && !m->count);
+    int64_t previous; assert(!find_previous(0,"2",&previous) && files_now()-previous>=2*86400-3600 && files_now()-previous<=2*86400+3600);
+    assert(!find_previous(1,"1",&previous) && files_now()-previous>=28*86400 && files_now()-previous<=31*86400+3600);
+    assert(find_previous(0,"0",&previous)==-EINVAL && find_previous(1,"x",&previous)==-EINVAL);
     q->look_in[0]=0; q->type[0]=0; strcpy(q->named,"same.txt"); assert(!fm_search(m,q) && m->count==2);
     m->active=1; m->anchor=1; unsigned identity=m->entries[1].result; fm_sort(m,1,1);
     assert(m->entries[m->active].result==identity && m->entries[m->anchor].result==identity);
@@ -196,7 +203,11 @@ static void ui_tests(void)
     assert(!strcmp(ui.dialog.items[8].text,"C:\\one"));
     du_set_text(&ui.dialog.items[4],"*.txt"); du_set_text(&ui.dialog.items[8],"Computer");
     button(2); assert(app.find_page==1); frame();
-    assert(ui.dialog.count==11 && ui.dialog.items[8].value && !ui.dialog.items[9].value && !ui.dialog.items[10].value);
+    assert(ui.dialog.count==17 && ui.dialog.items[8].value && !ui.dialog.items[9].value && !ui.dialog.items[10].value);
+    assert(ui.dialog.items[12].value && !ui.dialog.items[11].value && ui.dialog.items[12].total==2 && ui.dialog.items[8].total==1);
+    ui.dialog.items[12].value=0; ui.dialog.items[15].value=1; du_set_text(&ui.dialog.items[16],"x"); button(0);
+    assert(ui.dialog.id==D_FIND && strstr(ui.dialog.title,"Check dates"));
+    du_set_text(&ui.dialog.items[16],"2"); ui.dialog.items[15].value=0; ui.dialog.items[12].value=1;
     struct du_rect date=ui.dialog.items[9].box;
     struct ciuki_input_event choose={.type=CIUKI_INPUT_MOTION,.value=date.x+12,.value2=date.y+12}; du_input(&ui,&choose);
     choose=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1}; du_input(&ui,&choose);
@@ -205,7 +216,8 @@ static void ui_tests(void)
     save_frame("find-date-created");
     du_set_text(&ui.dialog.items[4],"2023-02-29"); button(0); assert(ui.dialog.id==D_FIND && strstr(ui.dialog.title,"Check dates"));
     du_set_text(&ui.dialog.items[4],""); button(2); assert(app.find_page==2); frame();
-    assert(app.find_edit.date_kind==1);
+    assert(app.find_edit.date_kind==1 && app.find_date_mode==1 && !strcmp(app.find_days,"2"));
+    assert(ui.dialog.items[4].kind==DU_COMBO && ui.dialog.items[4].count>=2 && !strcmp(ui.dialog.items[4].items[1].text[0],"Folder"));
     du_set_text(&ui.dialog.items[4],"files"); button(0); assert(app.loading);
     du_menu_open(&ui,5,1); wait_worker(); assert(ui.menu==-1);
     assert(app.model.searching && app.model.count==4); assert(W(&app,W_LIST)->column_count==5); frame();
@@ -260,7 +272,10 @@ static void ui_tests(void)
     struct du_event dest={.type=DU_EV_DIALOG,.id=D_OP_DEST,.index=0,.text="C:\\out"};
     files_event(&ui,&dest,&app); wait_worker(); assert(fake_lookup("/out/changed.txt")>=0);
     command(&app,FILES_UNDO); wait_worker(); assert(fake_lookup("/out/changed.txt")<0);
-    b=row("/two/changed.txt"); fm_select(&app.model,b,0); command(&app,C_PROPERTIES); wait_worker(); assert(ui.dialog.id==D_PROPERTIES); frame(); du_dialog_close(&ui);
+    /* fx-props' 600x454 sheet opens as its own owned window in the guest
+     * (fx-owned-dialogs); this 620x380 host window emulates that placement. */
+    b=row("/two/changed.txt"); fm_select(&app.model,b,0); ui.dialog_owned=1; command(&app,C_PROPERTIES); wait_worker(); assert(ui.dialog.id==D_PROPERTIES);
+    assert(ui.dialog.box.h==454); frame(); du_dialog_close(&ui); ui.dialog_owned=0; ui.dirty=1;
     char **paths; unsigned count;
     assert(!selection_paths(&app,&paths,&count) && count==1);
     assert(!start_job(&app,FM_COPY,paths,count,"/out"));

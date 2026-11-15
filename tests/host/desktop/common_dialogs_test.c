@@ -71,7 +71,7 @@ static void frame(const char *name)
 }
 
 /* ---- fake file system ---- */
-static struct { char path[96]; int dir; uint64_t size; } fs[64]; static unsigned fs_count;
+static struct { char path[DU_TEXT_MAX]; int dir; uint64_t size; } fs[64]; static unsigned fs_count;
 static char made[96];
 static void fs_add(const char *path, int dir, uint64_t size)
 { snprintf(fs[fs_count].path, sizeof(fs[0].path), "%s", path); fs[fs_count].dir = dir; fs[fs_count].size = size; fs_count++; }
@@ -739,6 +739,68 @@ static void folder_dialog(void)
     puts("PASS G16 Browse for Folder: lazy tree, initial folder, expand/collapse, Make New Folder, root restriction, no-new-folder flag, cancel");
 }
 
+static int fs_remove(void *ctx,const char *path)
+{
+    (void)ctx; int at=fs_find(path); if (at<0) return -ENOENT;
+    if (strstr(path,"Denied")) return -EACCES;
+    for (unsigned i=(unsigned)at+1;i<fs_count;i++) fs[i-1]=fs[i]; fs_count--; return 0;
+}
+static void picker_actions(void)
+{
+    fs_reset(); count=0;
+    struct du_file_filter filter={"Text","*.txt"};
+    struct du_file_options o={.folder="/docs",.lister=fs_lister,.filters=&filter,.filter_count=1,
+        .rename_item=fs_rename,.remove_item=fs_remove};
+    assert(!du_file_open(&u,190,&o));
+    struct du_widget *list=dlg(ID_LIST); click_row(list,1); /* a.txt */
+    du_set_text(dlg(ID_NAME),"unsaved filename"); unsigned before=list->count;
+    fs_add("/docs/new.txt",0,10); focus_item(list); key(DU_KEY_F5);
+    assert(u.dialog.kind && list->count==before+1 && !strcmp(dlg(ID_NAME)->text,"unsaved filename"));
+    assert(!strcmp(list->items[list->active].text[0],"a.txt") && list->items[list->active].selected);
+    key(DU_KEY_F2); assert(!dlg(ID_SUB_EDIT)->hidden);
+    du_set_text(dlg(ID_SUB_EDIT),"renamed.txt"); key(DU_KEY_ENTER);
+    assert(fs_find("/docs/renamed.txt")>=0 && fs_find("/docs/a.txt")<0 && u.dialog.kind);
+    /* Context menu commands go back to the picker, not the parent window. */
+    focus_item(list); hold(DU_KEY_LSHIFT,1); key(DU_KEY_F10); hold(DU_KEY_LSHIFT,0);
+    assert(u.popup && u.popup_count==4); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_ENTER);
+    assert(!u.popup && u.dialog.sub); key(DU_KEY_ESC); assert(fs_find("/docs/renamed.txt")>=0);
+    focus_item(list); key(DU_KEY_DELETE); key(DU_KEY_ESC); assert(fs_find("/docs/renamed.txt")>=0);
+    focus_item(list); key(DU_KEY_DELETE); click_widget(dlg(ID_SUB_YES)); assert(fs_find("/docs/renamed.txt")<0 && u.dialog.kind);
+    du_dialog_close(&u);
+    /* Full component identity, including two equal 71-byte prefixes. */
+    char one[DU_FILE_NAME],two[DU_FILE_NAME],path[DU_TEXT_MAX];
+    memset(one,'x',200); one[200]='a'; one[201]=0; strcpy(two,one); two[200]='b';
+    snprintf(path,sizeof(path),"/docs/%s",one); fs_add(path,1,0);
+    snprintf(path,sizeof(path),"/docs/%s",two); fs_add(path,1,0);
+    struct du_folder_options folder={.root="/docs",.initial=path,.lister=fs_lister,.flags=DU_FOLDER_EDITBOX};
+    assert(!du_folder_dialog(&u,191,&folder)); click_widget(dlg(ID_ACCEPT)); assert(!strcmp(last()->text,path));
+    assert(!du_folder_dialog(&u,191,&folder));
+    focus_item(dlg(-10603)); du_set_text(dlg(-10603),"/docs/../other"); key(DU_KEY_ENTER); assert(u.dialog.kind);
+    du_set_text(dlg(-10603),path); key(DU_KEY_ENTER); assert(!u.dialog.kind && !strcmp(last()->text,path));
+    fs_add("/mnt",1,0); fs_add("/mnt/d",1,0); fs_add("/mnt/d/folder",1,0);
+    folder=(struct du_folder_options){.root="Computer",.initial="/mnt/d/folder",.lister=fs_lister,.flags=DU_FOLDER_EDITBOX};
+    assert(!du_folder_dialog(&u,192,&folder)); click_widget(dlg(ID_ACCEPT)); assert(!strcmp(last()->text,"/mnt/d/folder"));
+    assert(!du_folder_dialog(&u,192,&folder)); click_row(dlg(BID_TREE),0); assert(dlg(ID_ACCEPT)->disabled); key(DU_KEY_ESC);
+    /* Refuse an overflowing full path even when the component is legal. */
+    char long_folder[DU_TEXT_MAX];
+    for (unsigned i=0;i<900;i++) long_folder[i]=i%111 ? 'l' : '/';
+    long_folder[900]=0; fs_add(long_folder,1,0);
+    snprintf(path,sizeof(path),"%s/old.txt",long_folder); fs_add(path,0,1);
+    o.folder=long_folder;
+    assert(!du_file_open(&u,194,&o)); focus_item(dlg(ID_LIST)); key(DU_KEY_F2);
+    du_set_text(dlg(ID_SUB_EDIT),one); key(DU_KEY_ENTER);
+    assert(u.dialog.kind && u.dialog.sub && fs_find(path)>=0);
+    du_dialog_close(&u);
+    /* A device catalog: printer-only faces cannot leak into screen selection. */
+    const struct du_font_face faces[]={{"Screen",1,DU_FONT_SCREEN},{"Printer",(1u<<2)|(1u<<3),DU_FONT_PRINTER}};
+    assert(!du_font_dialog_catalog(&u,193,NULL,faces,2,DU_FONT_PRINTER,0,NULL,NULL));
+    assert(dlg(NID_FACES)->count==1 && !strcmp(dlg(NID_FACE)->text,"Printer") && dlg(NID_SCRIPT)->count==2);
+    focus_item(dlg(NID_SCRIPT)); key(DU_KEY_DOWN); click_widget(dlg(ID_ACCEPT));
+    struct du_font_choice choice; assert(!du_font_parse(last()->text,&choice) && choice.charset==204);
+    assert(!du_font_dialog_catalog(&u,193,NULL,faces,1,DU_FONT_SCREEN,0,NULL,NULL)); key(DU_KEY_ESC); assert(last()->index==1);
+    assert(du_font_dialog_catalog(&u,193,NULL,faces,1,DU_FONT_PRINTER,0,NULL,NULL)==-ENOENT);
+    puts("PASS fx-gaps-b D04/D05/D07/D08/D09/D11: raw refresh, selection, context rename/delete/cancel, long identity, root validation, namespace drives and printer scripts");
+}
 static void dialogs(void)
 {
     find_dialogs(); font_dialog(); color_dialog(); folder_dialog();
@@ -752,7 +814,7 @@ int main(int argc, char **argv)
     patterns(); colours_and_fonts(); find_search();
     controls();
     file_dialog(); file_multiple(); create_prompt();
-    dialogs(); folder_rename();
+    dialogs(); folder_rename(); picker_actions();
     puts("PASS G16 common controls and dialogs");
     return 0;
 }

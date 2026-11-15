@@ -566,7 +566,14 @@ static int owned_open(struct du_window *w)
     dialog_size(d, &width, &height);
     /* fx-owned-dialogs-2: a dialog of a dialog is owned by that dialog's window. */
     unsigned owner = u->dialog_depth && w->owned_levels[u->dialog_depth - 1].state > 0 ? w->owned_levels[u->dialog_depth - 1].n : 0;
-    if (owned_create(w, o, width, height, owner, dialog_style(d), popup, d->box.x, d->box.y, d->box.x, d->box.y, d->title)) return -1;
+    int screen=popup && d->popup==2;
+    if (screen && w->count+4>DU_TX_MAX) { errno=EAGAIN; return -1; }
+    if (owned_create(w, o, width, height, owner, dialog_style(d), popup && !screen, d->box.x, d->box.y, d->box.x, d->box.y, d->title)) return -1;
+    if (screen) {
+        struct ciuki_message move; desk_message(&move,DESK_MOVE,12);
+        desk_put32(move.data+4,(uint32_t)d->box.x); desk_put32(move.data+8,(uint32_t)d->box.y);
+        (void)owned_queue(w,o,&move);
+    }
     o->serial = d->serial; o->popup = (struct du_popup_box){0};
     o->origin_x = d->box.x; o->origin_y = d->box.y;
     if (popup) du_dialog_shift(u, -d->box.x, -d->box.y);

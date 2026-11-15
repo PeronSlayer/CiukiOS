@@ -80,7 +80,7 @@ static void fd(void *c, struct du_canvas *cv, unsigned fam, unsigned fl, unsigne
     int px = (int)em / 64, w = chars * px / 2;
     du_fill(cv, (struct du_rect){x + 1, base - px * 3 / 4, w > 2 ? w - 2 : w, px * 3 / 4}, rgb);
 }
-static const struct wp_draw_ops fake_draw = {{NULL, fw, fv}, fd};
+static const struct wp_draw_ops fake_draw = {{NULL, fw, fv}, fd, NULL};
 
 /* ---- fake pictures (G28b): a decoder that reads the size from the header, an encoder that writes a PNG header ----------- */
 static unsigned char png_head[33] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 16, 0, 0, 0, 8, 8, 2, 0, 0, 0, 1, 2, 3, 4};
@@ -149,6 +149,8 @@ static void reset(void)
     ui.help_open = fake_help; du_help_topic(&ui, "wordpad");
     test_floats = NULL; memset(fhost, 0, sizeof(fhost)); fhost_fail = 0;
     assert(!wp_attach(&app, &ui));
+    assert(!strcmp(app.dir,"/Documents")); /* S02: fresh editor destination. */
+    snprintf(app.dir,sizeof(app.dir),"/"); /* explicit root for historical file replays */
 }
 /* A new session on the same file system: the settings are read again. */
 static void reattach(void)
@@ -1449,6 +1451,7 @@ static void test_roundtrip_options(void)
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     if (argc==3) { assert(!strcmp(argv[2],"emf-small") || !strcmp(argv[2],"emf-large"));
         test_emf_paste_size(!strcmp(argv[2],"emf-large"));return 0; }
     if (argc > 1) dump_prefix = argv[1];

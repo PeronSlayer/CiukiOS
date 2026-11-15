@@ -95,9 +95,25 @@ static int popup_request(const char *argument)
     return desk_help_decode(argument,&r) && r.format==1 &&
         (r.command==8 || (r.command==0x102 && popup_macro(r.query)));
 }
+/* HELP_SETPOPUP_POS's packed signed screen coordinates travel with the popup
+ * request, so simultaneous callers never share mutable viewer position state. */
+static void popup_position(struct help_app *a,const char *argument)
+{
+    struct desk_help_request r; a->popup_position_set=0;
+    if (!desk_help_decode(argument,&r) || r.format!=1 || r.command!=DESK_WH_CONTEXTPOPUP ||
+        r.query[0]!='@' || strlen(r.query)!=9) return;
+    uint32_t packed=0;
+    for (unsigned i=1;i<9;i++) {
+        unsigned c=(unsigned char)r.query[i];
+        unsigned n=c>='0' && c<='9' ? c-'0' : c>='A' && c<='F' ? c-'A'+10 : 16;
+        if (n==16) return; packed=(packed<<4)|n;
+    }
+    a->popup_x=(int16_t)(packed&65535); a->popup_y=(int16_t)(packed>>16); a->popup_position_set=1;
+}
 int help_accept_document(struct help_app *a,struct hf_document *d,unsigned page,const char *path,const char *argument)
 {
     int popup=popup_request(argument);
+    if (popup) popup_position(a,argument);
     int e=popup ? help_popup(a,d,page,1) : help_document_adopt(a,d,page,path);
     if (!e && !popup) { int restoring=a->restoring; a->restoring=1; help_request_ui(a,argument); a->restoring=restoring; }
     return e;
@@ -126,7 +142,7 @@ int help_request_current(struct help_app *a,const char *argument)
     if (request_stays(a->document,&r)) { help_request_ui(a,argument); return 0; }
     int selected=select_request(a->document,&r); if (selected<0) return selected;
     int fragment_error=request_fragment(a->document,(unsigned)selected,&r); if (fragment_error) return fragment_error;
-    if (popup_request(argument)) return help_popup(a,a->document,(unsigned)selected,0);
+    if (popup_request(argument)) { popup_position(a,argument); return help_popup(a,a->document,(unsigned)selected,0); }
     int e=help_document_show(a,(unsigned)selected); if (!e) help_request_ui(a,argument); return e;
 }
 static void index_show(struct help_app *a,const char *keyword)

@@ -389,6 +389,7 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
     if (!strcmp(key, "notify_show")) { int on; if (!flag(v,&on)) return 0; s->notify_off=!on; return 1; }
     if (!strcmp(key, "notify_sounds")) { int on; if (!flag(v,&on)) return 0; s->notify_silent=!on; return 1; }
     if (!strcmp(key, "notify_fullscreen")) return flag(v,&s->notify_fullscreen);
+    if (!strcmp(key, "folder_single_click")) return flag(v,&s->folder_single_click);
     if (!strcmp(key, "notify_mute")) {
         memset(s->notify_mute,0,sizeof(s->notify_mute));
         unsigned k=0; const char *at=v;
@@ -562,6 +563,11 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
     if (s->notify_off || s->notify_silent || s->notify_fullscreen) {
         n=snprintf(out+used,size-used,"%s%s%s",s->notify_off ? "notify_show=0\n" : "",s->notify_silent ? "notify_sounds=0\n" : "",
                    s->notify_fullscreen ? "notify_fullscreen=1\n" : "");
+        if (n<0 || (size_t)n>=size-used) return 0;
+        used+=(size_t)n;
+    }
+    if (s->folder_single_click) {
+        n=snprintf(out+used,size-used,"folder_single_click=1\n");
         if (n<0 || (size_t)n>=size-used) return 0;
         used+=(size_t)n;
     }

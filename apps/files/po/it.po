@@ -222,7 +222,17 @@ msgstr "&Tipi di file..."
 #: apps/files/app.c
 msgctxt "menu:files-view"
 msgid "&Attributes column"
-msgstr "&Colonna Attributi"
+msgstr "Colonna attrib&uti"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "Choose &Columns..."
+msgstr "Scegli &colonne..."
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "Customize this &Folder..."
+msgstr "Personali&zza cartella..."
 
 #: apps/files/app.c
 msgctxt "menu:files-toolbars"
@@ -288,6 +298,11 @@ msgstr "&Disconnetti unità di rete..."
 msgctxt "menu:files-tools"
 msgid "&Go to..."
 msgstr "&Vai a..."
+
+#: apps/files/app.c
+msgctxt "menu:files-tools"
+msgid "Folder &Options..."
+msgstr "&Opzioni cartella..."
 
 #: apps/files/app.c
 msgctxt "menu:files-find"
@@ -416,7 +431,7 @@ msgstr "%llu byte"
 msgid "&Retry"
 msgstr "&Riprova"
 
-#: apps/files/app.c apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/shortcut_page.inc apps/files/transfer_ui.h
+#: apps/files/app.c apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/folder_custom.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/shortcut_page.inc apps/files/transfer_ui.h
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -425,7 +440,7 @@ msgstr "Annulla"
 msgid "Please insert a disk into drive %c:"
 msgstr "Inserire un disco nell'unità %c:."
 
-#: apps/files/app.c apps/files/disk_ui.inc apps/files/files.c apps/files/operations.inc apps/files/operations_ui.inc
+#: apps/files/app.c apps/files/disk_ui.inc apps/files/operations.inc apps/files/operations_ui.inc
 msgid "Files"
 msgstr "Files"
 
@@ -438,7 +453,7 @@ msgstr "%s non è accessibile.\n\nLa cartella è stata spostata o rimossa. Crear
 msgid "Control Panel"
 msgstr "Pannello di controllo"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/namespace.inc
 msgid "Printers"
 msgstr "Stampanti"
 
@@ -518,45 +533,57 @@ msgstr "Posizione originale"
 msgid "Date Deleted"
 msgstr "Data eliminazione"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/folder_options.inc
 msgid "Type"
 msgstr "Tipo"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/folder_options.inc
 msgid "Size"
 msgstr "Dimensione"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/folder_options.inc
 msgid "Modified"
 msgstr "Data modifica"
 
-#: apps/files/app.c apps/files/people.c apps/files/sendto_ui.inc
+#: apps/files/app.c apps/files/folder_options.inc apps/files/people.c apps/files/sendto_ui.inc
 msgid "Name"
 msgstr "Nome"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/folder_options.inc
 msgid "Attributes"
 msgstr "Attributi"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/folder_options.inc
 msgid "In Folder"
 msgstr "Nella cartella"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/folder_options.inc
 msgid "Capacity"
 msgstr "Capacità"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/folder_options.inc
 msgid "Free Space"
 msgstr "Spazio disponibile"
 
-#: apps/files/app.c apps/files/explorer_bars.inc apps/files/network_objects.inc
+#: apps/files/app.c apps/files/explorer_bars.inc apps/files/namespace.inc apps/files/network_objects.inc
 msgid "Computer"
 msgstr "Risorse del computer"
 
-#: apps/files/app.c apps/files/disk_ui.inc
+#: apps/files/app.c apps/files/disk_ui.inc apps/files/namespace.inc
 msgid "Recycle Bin"
 msgstr "Cestino"
+
+#: apps/files/app.c apps/files/namespace.inc
+msgid "Network Neighborhood"
+msgstr "Risorse di rete"
+
+#: apps/files/app.c apps/files/namespace.inc
+msgid "Entire Network"
+msgstr "Rete globale"
+
+#: apps/files/app.c
+msgid "Find"
+msgstr "Trova"
 
 #: apps/files/app.c
 msgid "Programs"
@@ -644,7 +671,7 @@ msgstr "Compact disc (%s)"
 msgid "(unknown)"
 msgstr "(sconosciuta)"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/namespace.inc
 msgid "System Folder"
 msgstr "Cartella di sistema"
 
@@ -705,6 +732,22 @@ msgstr[1] "%u oggetti"
 #, c-format
 msgid ", %s free"
 msgstr ", %s disponibili"
+
+#: apps/files/app.c
+msgid "Local intranet"
+msgstr "Intranet locale"
+
+#: apps/files/app.c apps/files/namespace.inc
+msgid "My Computer"
+msgstr "Risorse del computer"
+
+#: apps/files/app.c
+msgid "Folder contents"
+msgstr "Contenuto cartella"
+
+#: apps/files/app.c
+msgid "Select an item to see its details."
+msgstr "Seleziona un elemento per vederne i dettagli."
 
 #: apps/files/app.c apps/files/explorer_bars.inc
 msgid "Rename"
@@ -847,9 +890,21 @@ msgstr "Impossibile ripristinare gli elementi selezionati:"
 msgid "How this MS-DOS program uses the screen in its DOS window.\nAlt+Enter switches between full screen and a window;\nthe DOS window remembers the last choice for this program."
 msgstr "Modo in cui questo programma MS-DOS usa lo schermo nella finestra di DOS.\nAlt+Invio passa dallo schermo intero alla finestra e viceversa;\nla finestra di DOS ricorda l'ultima scelta per questo programma."
 
+#: apps/files/app.c apps/files/network_objects.inc apps/files/script_page.inc
+msgid "General"
+msgstr "Generale"
+
 #: apps/files/app.c
 msgid "View"
 msgstr "Visualizzazione"
+
+#: apps/files/app.c
+msgid "File Types"
+msgstr "Tipi di file"
+
+#: apps/files/app.c
+msgid "Unknown"
+msgstr "Sconosciuto"
 
 #: apps/files/app.c
 #, c-format
@@ -962,11 +1017,6 @@ msgid "Drive %c"
 msgstr "Unità %c"
 
 #: apps/files/app.c
-#, c-format
-msgid "Cannot save Folder Options: %s"
-msgstr "Impossibile salvare le Opzioni cartella: %s"
-
-#: apps/files/app.c
 msgid "Cannot save the shortcut. Check its fields and whether the source changed."
 msgstr "Impossibile salvare il collegamento. Controllare i campi e verificare che il file originale non sia cambiato."
 
@@ -1024,10 +1074,6 @@ msgstr "%s (%llu byte)"
 #, c-format
 msgid "%llu Files, %llu Folders"
 msgstr "%llu file, %llu cartelle"
-
-#: apps/files/app.c apps/files/network_objects.inc apps/files/script_page.inc
-msgid "General"
-msgstr "Generale"
 
 #: apps/files/app.c apps/files/model.c apps/files/operations_ui.inc
 msgid "Shortcut"
@@ -1121,35 +1167,6 @@ msgstr "Utilizzo"
 msgctxt "dialog:files-prop-dos"
 msgid "&Program, Memory and Misc settings..."
 msgstr "Impostazioni &Programma, Memoria e Varie..."
-
-#: apps/files/app.c
-msgid "Folder Options"
-msgstr "Opzioni cartella"
-
-#: apps/files/app.c
-msgctxt "dialog:files-options"
-msgid "Show &hidden files"
-msgstr "Mostra file &nascosti"
-
-#: apps/files/app.c
-msgctxt "dialog:files-options"
-msgid "Hide &system files"
-msgstr "Nascondi file di &sistema"
-
-#: apps/files/app.c
-msgctxt "dialog:files-options"
-msgid "Hide known file &extensions"
-msgstr "Nascondi le &estensioni dei tipi di file conosciuti"
-
-#: apps/files/app.c
-msgctxt "dialog:files-options"
-msgid "Show &Map Network Drive button in toolbar"
-msgstr "Mostra il pulsante &Connetti unità di rete nella barra degli strumenti"
-
-#: apps/files/app.c
-msgctxt "dialog:files-options"
-msgid "Show pop-up &descriptions for folder items"
-msgstr "Mostra &descrizioni a comparsa per gli elementi delle cartelle"
 
 #: apps/files/app.c apps/files/operations_ui.inc
 msgid "Cannot undo the last file operation:"
@@ -1376,6 +1393,11 @@ msgid "&Open"
 msgstr "&Apri"
 
 #: apps/files/app.c
+msgctxt "files popup item"
+msgid "E&xplore"
+msgstr "Esplora &risorse"
+
+#: apps/files/app.c
 msgctxt "menu:files-popup-binitem"
 msgid "R&estore"
 msgstr "&Ripristina"
@@ -1406,8 +1428,13 @@ msgstr "Installa SoundFont"
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "E&xplore"
-msgstr "Esplora &risorse"
+msgid "&Print"
+msgstr "&Stampa"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&Edit"
+msgstr "&Modifica"
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1659,6 +1686,30 @@ msgid "E&xplore"
 msgstr "&Esplora risorse"
 
 #: apps/files/app.c
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/files/app.c
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/files/app.c apps/files/network_objects.inc
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/files/app.c
+msgid "Rena&me"
+msgstr "&Rinomina"
+
+#: apps/files/app.c
+msgid "&Paste"
+msgstr "&Incolla"
+
+#: apps/files/app.c
+msgid "&Format..."
+msgstr "&Formatta..."
+
+#: apps/files/app.c
 msgctxt "menu:files-popup-tree"
 msgid "P&roperties"
 msgstr "&Proprietà"
@@ -1668,8 +1719,8 @@ msgid "Files Help"
 msgstr "Guida di Files"
 
 #: apps/files/app.c
-msgid "Enter\tOpen the selection\nBackspace\tUp one level\nAlt+Left/Right\tBack and Forward\nAlt+D, F4, Ctrl+G\tAddress bar\nF6\tNext pane\nNum +, -, *\tExpand, collapse, expand all\nF2\tRename\nF5\tRefresh\nDel\tMove to the Recycle Bin\nShift+Del\tDelete permanently\nAlt+Enter\tProperties\nCtrl+C/X/V\tCopy, Cut, Paste\nCtrl+Z\tUndo (the last 10 operations)\nCtrl+A\tSelect all\n---\nType the first letters of a name to select it.\nCopies cannot keep dates and attributes in this release."
-msgstr "Invio\tApre la selezione\nCanc. indietro\tLivello superiore\nAlt+Sinistra/Destra\tIndietro e Avanti\nAlt+D, F4, Ctrl+G\tBarra degli indirizzi\nF6\tRiquadro successivo\nNum +, -, *\tEspandi, comprimi, espandi tutto\nF2\tRinomina\nF5\tAggiorna\nCanc\tSposta nel Cestino\nMaiusc+Canc\tElimina definitivamente\nAlt+Invio\tProprietà\nCtrl+C/X/V\tCopia, Taglia, Incolla\nCtrl+Z\tAnnulla (le ultime 10 operazioni)\nCtrl+A\tSeleziona tutto\n---\nDigitare le prime lettere di un nome per selezionarlo.\nIn questa versione le copie non conservano date e attributi."
+msgid "Enter\tOpen the selection\nBackspace\tUp one level\nAlt+Left/Right\tBack and Forward\nAlt+D, F4, Ctrl+G\tAddress bar\nF6\tNext pane\nNum +, -, *\tExpand, collapse, expand all\nF2\tRename\nF5\tRefresh\nDel\tMove to the Recycle Bin\nShift+Del\tDelete permanently\nAlt+Enter\tProperties\nCtrl+C/X/V\tCopy, Cut, Paste\nCtrl+Z\tUndo (the last 10 operations)\nCtrl+A\tSelect all\n---\nType the first letters of a name to select it.\nCopies keep the modification date and the attributes."
+msgstr "Invio\tApre la selezione\nCanc. indietro\tLivello superiore\nAlt+Sinistra/Destra\tIndietro e Avanti\nAlt+D, F4, Ctrl+G\tBarra degli indirizzi\nF6\tRiquadro successivo\nNum +, -, *\tEspandi, comprimi, espandi tutto\nF2\tRinomina\nF5\tAggiorna\nCanc\tSposta nel Cestino\nMaiusc+Canc\tElimina definitivamente\nAlt+Invio\tProprietà\nCtrl+C/X/V\tCopia, Taglia, Incolla\nCtrl+Z\tAnnulla (le ultime 10 operazioni)\nCtrl+A\tSeleziona tutto\n---\nDigitare le prime lettere di un nome per selezionarlo.\nLe copie conservano la data di modifica e gli attributi."
 
 #: apps/files/app.c
 msgid "About Files"
@@ -1680,8 +1731,8 @@ msgid "CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicated to 
 msgstr "CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicato a Ciuki.\nIcone Tango 0.8.90: pubblico dominio.\nRitratto di Ciuki: risorsa separata del progetto.\nlibdeskui e Files: licenza MIT."
 
 #: apps/files/app.c
-msgid "Cannot open Control Panel:"
-msgstr "Impossibile aprire il Pannello di controllo:"
+msgid "The selected files could not be copied to the clipboard."
+msgstr "Impossibile copiare i file selezionati negli Appunti."
 
 #: apps/files/app.c apps/files/operations_ui.inc
 msgid "&OK"
@@ -1715,9 +1766,9 @@ msgstr "Trova persone"
 msgid "Cannot open Find People:"
 msgstr "Impossibile aprire Trova persone:"
 
-#: apps/files/app.c
-msgid "The selected files could not be copied to the clipboard."
-msgstr "Impossibile copiare i file selezionati negli Appunti."
+#: apps/files/app.c apps/files/folder_options.inc
+msgid "Folder Options"
+msgstr "Opzioni cartella"
 
 #: apps/files/app.c
 msgid "Cannot save the Attributes column:"
@@ -1734,10 +1785,6 @@ msgstr "Impossibile avviare Visualizzazione rapida:"
 #: apps/files/app.c
 msgid "Cannot start Music Player:"
 msgstr "Impossibile avviare Music Player:"
-
-#: apps/files/app.c apps/files/files.c
-msgid "Find"
-msgstr "Trova"
 
 #: apps/files/app.c
 msgid "Cannot start the search:"
@@ -1831,6 +1878,10 @@ msgstr "Altri collegamenti"
 #: apps/files/app.c
 msgid "Places"
 msgstr "Risorse"
+
+#: apps/files/app.c
+msgid "Information"
+msgstr "Informazioni"
 
 #: apps/files/app.c
 msgid "Cannot read the file clipboard:"
@@ -2570,6 +2621,159 @@ msgstr "Impossibile eliminare l'elemento."
 msgid "Files - %.*s"
 msgstr "Files - %.*s"
 
+#: apps/files/folder_custom.inc
+msgid "Type the text colour as 0x00BBGGRR, or leave it empty."
+msgstr "Digitare il colore del testo come 0x00BBGGRR o lasciarlo vuoto."
+
+#: apps/files/folder_custom.inc
+msgid "The icon index is a number."
+msgstr "L'indice dell'icona è un numero."
+
+#: apps/files/folder_custom.inc
+msgid "The path contains a character that is not allowed."
+msgstr "Il percorso contiene un carattere non consentito."
+
+#: apps/files/folder_custom.inc
+#, c-format
+msgid "Cannot customize this folder: %s"
+msgstr "Impossibile personalizzare la cartella: %s"
+
+#: apps/files/folder_custom.inc
+msgid "Choose a background picture"
+msgstr "Scegliere un'immagine di sfondo"
+
+#: apps/files/folder_custom.inc apps/files/shortcut_page.inc
+msgid "OK"
+msgstr "OK"
+
+#: apps/files/folder_custom.inc
+msgid "&Remove Customization"
+msgstr "&Rimuovi personalizzazione"
+
+#: apps/files/folder_custom.inc
+msgid "Customize this Folder"
+msgstr "Personalizza cartella"
+
+#: apps/files/folder_custom.inc
+msgid "&Background picture:"
+msgstr "Immagine di &sfondo:"
+
+#: apps/files/folder_custom.inc
+msgid "Bro&wse..."
+msgstr "S&foglia..."
+
+#: apps/files/folder_custom.inc
+msgid "Icon caption &colour (0x00BBGGRR, empty for the default):"
+msgstr "&Colore delle etichette (0x00BBGGRR, vuoto per il predefinito):"
+
+#: apps/files/folder_custom.inc
+msgid "Folder &icon (an .ico, .exe or .dll file) and its index:"
+msgstr "&Icona della cartella (file .ico, .exe o .dll) e relativo indice:"
+
+#: apps/files/folder_options.inc
+#, c-format
+msgid "Cannot save Folder Options: %s"
+msgstr "Impossibile salvare le Opzioni cartella: %s"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Show &hidden files"
+msgstr "Mostra file &nascosti"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Hide &system files"
+msgstr "Nascondi file di &sistema"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Hide known file &extensions"
+msgstr "Nascondi le &estensioni dei tipi di file conosciuti"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Show &Map Network Drive button in toolbar"
+msgstr "Mostra il pulsante &Connetti unità di rete nella barra degli strumenti"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Display the &full path in the title bar"
+msgstr "Mostra il percorso completo nel &titolo"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "&Remember each folder's view settings"
+msgstr "&Ricorda le impostazioni di ogni cartella"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Show pop-up &descriptions for folder items"
+msgstr "Mostra &descrizioni a comparsa per gli elementi delle cartelle"
+
+#: apps/files/folder_options.inc
+msgid "&Like Current Folder"
+msgstr "&Usa la cartella corrente"
+
+#: apps/files/folder_options.inc
+msgid "Reset &All Folders"
+msgstr "Reimposta tutte le c&artelle"
+
+#: apps/files/folder_options.inc
+msgid "&Classic style"
+msgstr "Stile &classico"
+
+#: apps/files/folder_options.inc
+msgid "&Web style"
+msgstr "Stile &Web"
+
+#: apps/files/folder_options.inc
+msgid "C&ustom"
+msgstr "&Personalizzato"
+
+#: apps/files/folder_options.inc
+msgid "&Single-click to open an item (point to select)"
+msgstr "Apri con un &clic (seleziona al passaggio del mouse)"
+
+#: apps/files/folder_options.inc
+msgid "&Double-click to open an item (single click to select)"
+msgstr "Apri con un &doppio clic (un clic per selezionare)"
+
+#: apps/files/folder_options.inc
+msgid "Show folder &information in Web view"
+msgstr "Mostra &informazioni nella visualizzazione Web"
+
+#: apps/files/folder_options.inc
+msgid "Choose how items are selected and opened."
+msgstr "Scegli come selezionare e aprire gli elementi."
+
+#: apps/files/folder_options.inc
+msgid "Open each folder in the sa&me window"
+msgstr "Apri ogni cartella nella &stessa finestra"
+
+#: apps/files/folder_options.inc
+msgid "Open each folder in its &own window"
+msgstr "Apri ogni cartella in una finestra &distinta"
+
+#: apps/files/folder_options.inc
+msgid "&Edit registered file types..."
+msgstr "&Modifica tipi di file registrati..."
+
+#: apps/files/folder_options.inc
+msgid "Change file types, actions and icons."
+msgstr "Modifica tipi di file, azioni e icone."
+
+#: apps/files/folder_options.inc apps/files/operations_ui.inc
+msgid "Extension:"
+msgstr "Estensione:"
+
+#: apps/files/folder_options.inc
+msgid "&New Type..."
+msgstr "&Nuovo tipo..."
+
+#: apps/files/folder_options.inc
+msgid "Choose Columns"
+msgstr "Scegli colonne"
+
 #: apps/files/maintenance_ui.inc
 msgid "White Free   Blue Used   Red Fragmented"
 msgstr "Bianco: libero   Blu: utilizzato   Rosso: frammentato"
@@ -2860,7 +3064,7 @@ msgstr "Periferica"
 msgid "File"
 msgstr "File"
 
-#: apps/files/model.c
+#: apps/files/model.c apps/files/operations.inc
 #, c-format
 msgid "%s File"
 msgstr "File %s"
@@ -2874,6 +3078,54 @@ msgstr "Copia di %s"
 #, c-format
 msgid "Copy (%u) of %s"
 msgstr "Copia (%u) di %s"
+
+#: apps/files/namespace.inc apps/files/operations_ui.inc
+msgid "My Documents"
+msgstr "Documenti"
+
+#: apps/files/namespace.inc
+msgid "Control Panel applet"
+msgstr "Applicazione del Pannello di controllo"
+
+#: apps/files/namespace.inc
+msgid "Add, remove and configure printers"
+msgstr "Aggiunge, rimuove e configura le stampanti"
+
+#: apps/files/namespace.inc
+msgid "Add Printer"
+msgstr "Aggiungi stampante"
+
+#: apps/files/namespace.inc
+msgid "Printer wizard"
+msgstr "Installazione guidata stampante"
+
+#: apps/files/namespace.inc
+msgid "Installs a local or network printer"
+msgstr "Installa una stampante locale o di rete"
+
+#: apps/files/namespace.inc
+msgid " (Default)"
+msgstr " (predefinita)"
+
+#: apps/files/namespace.inc
+msgid "Printer"
+msgstr "Stampante"
+
+#: apps/files/namespace.inc
+msgid "Network share"
+msgstr "Risorsa condivisa di rete"
+
+#: apps/files/namespace.inc
+msgid "Network printer"
+msgstr "Stampante di rete"
+
+#: apps/files/namespace.inc
+msgid "Network"
+msgstr "Rete"
+
+#: apps/files/namespace.inc
+msgid "Workgroup"
+msgstr "Gruppo di lavoro"
 
 #: apps/files/network_objects.inc
 msgid "NetBIOS name service"
@@ -3014,10 +3266,6 @@ msgstr "Crea &nuova connessione"
 #: apps/files/network_objects.inc
 msgid "&Properties..."
 msgstr "&Proprietà..."
-
-#: apps/files/network_objects.inc
-msgid "&Delete"
-msgstr "&Elimina"
 
 #: apps/files/network_objects.inc
 msgid "&Disconnect"
@@ -3256,12 +3504,63 @@ msgid "Web page"
 msgstr "Pagina Web"
 
 #: apps/files/operations.inc
-msgid "New Document"
-msgstr "Nuovo documento"
+#, c-format
+msgid "New %s"
+msgstr "Nuovo %s"
 
 #: apps/files/operations_ui.inc
 msgid "Cannot complete the file operation:"
 msgstr "Impossibile completare l'operazione sui file:"
+
+#: apps/files/operations_ui.inc
+msgid "&Next >"
+msgstr "&Avanti >"
+
+#: apps/files/operations_ui.inc
+msgid "Type the target path and any arguments, or click Browse."
+msgstr "Digitare il percorso della destinazione ed eventuali argomenti, oppure scegliere Sfoglia."
+
+#: apps/files/operations_ui.inc
+msgid "&Finish"
+msgstr "&Fine"
+
+#: apps/files/operations_ui.inc
+msgid "Type a name for this shortcut, then click Finish."
+msgstr "Digitare un nome per il collegamento, quindi scegliere Fine."
+
+#: apps/files/operations_ui.inc
+#, c-format
+msgid "Cannot create the shortcut: %s"
+msgstr "Impossibile creare il collegamento: %s"
+
+#: apps/files/operations_ui.inc
+msgid "Browse"
+msgstr "Sfoglia"
+
+#: apps/files/operations_ui.inc
+msgid "Create Shortcut"
+msgstr "Crea collegamento"
+
+#: apps/files/operations_ui.inc
+msgid "&Browse..."
+msgstr "S&foglia..."
+
+#: apps/files/operations_ui.inc
+#, c-format
+msgid "Cannot change the document folder: %s"
+msgstr "Impossibile cambiare la cartella dei documenti: %s"
+
+#: apps/files/operations_ui.inc
+msgid "Select a document folder"
+msgstr "Selezionare una cartella per i documenti"
+
+#: apps/files/operations_ui.inc
+msgid "My Documents Properties"
+msgstr "Proprietà - Documenti"
+
+#: apps/files/operations_ui.inc
+msgid "&Target folder for new documents:"
+msgstr "Cartella di &destinazione per i nuovi documenti:"
 
 #: apps/files/operations_ui.inc
 #, c-format
@@ -3271,10 +3570,6 @@ msgstr "Impossibile aprire il file o salvare l'associazione: %s (%d)"
 #: apps/files/operations_ui.inc
 msgid "&Open"
 msgstr "&Apri"
-
-#: apps/files/operations_ui.inc
-msgid "&Browse..."
-msgstr "S&foglia..."
 
 #: apps/files/operations_ui.inc
 msgid "Open With"
@@ -3293,6 +3588,18 @@ msgid "&Always use this program to open this type of file"
 msgstr "Usa &sempre questo programma per aprire questo tipo di file"
 
 #: apps/files/operations_ui.inc
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/files/operations_ui.inc
+msgid "&Print"
+msgstr "&Stampa"
+
+#: apps/files/operations_ui.inc
+msgid " (default)"
+msgstr " (predefinita)"
+
+#: apps/files/operations_ui.inc
 msgid "The extension is too long."
 msgstr "L'estensione è troppo lunga."
 
@@ -3307,46 +3614,65 @@ msgid "Cannot read this registered type: %s (%d)"
 msgstr "Impossibile leggere questo tipo registrato: %s (%d)"
 
 #: apps/files/operations_ui.inc
-msgid "The application command is too long."
-msgstr "Il comando dell'applicazione è troppo lungo."
-
-#: apps/files/operations_ui.inc
 #, c-format
 msgid "Cannot save this file type: %s (%d)"
 msgstr "Impossibile salvare questo tipo di file: %s (%d)"
+
+#: apps/files/operations_ui.inc
+msgid "Type the action's name and the application that performs it."
+msgstr "Digitare il nome dell'azione e l'applicazione che la esegue."
+
+#: apps/files/operations_ui.inc
+msgid "The application command is too long."
+msgstr "Il comando dell'applicazione è troppo lungo."
 
 #: apps/files/operations_ui.inc
 msgid "The DDE field is too long."
 msgstr "Il campo DDE è troppo lungo."
 
 #: apps/files/operations_ui.inc
-msgid "Select Open, Edit or Print in Default action to edit its DDE settings."
-msgstr "Selezionare Apri, Modifica o Stampa in Azione predefinita per modificarne le impostazioni DDE."
+msgid "An action with this name already exists."
+msgstr "Esiste già un'azione con questo nome."
 
 #: apps/files/operations_ui.inc
-#, c-format
-msgid "File Types - %s DDE"
-msgstr "Tipi di file - DDE di %s"
+msgid "This file type cannot have more actions."
+msgstr "Questo tipo di file non può avere altre azioni."
 
 #: apps/files/operations_ui.inc
-msgid "Leave DDE command empty to use only the application command."
-msgstr "Lasciare vuoto il comando DDE per usare solo il comando dell'applicazione."
+msgid "New Action"
+msgstr "Nuova azione"
 
 #: apps/files/operations_ui.inc
-msgid "DDE command:"
-msgstr "Comando DDE:"
+msgid "Editing action for type"
+msgstr "Modifica azione per il tipo"
 
 #: apps/files/operations_ui.inc
-msgid "Application:"
-msgstr "Applicazione:"
+msgid "&Action:"
+msgstr "&Azione:"
 
 #: apps/files/operations_ui.inc
-msgid "Topic:"
-msgstr "Argomento:"
+msgid "A&pplication used to perform action:"
+msgstr "A&pplicazione utilizzata per eseguire l'azione:"
 
 #: apps/files/operations_ui.inc
-msgid "If not running:"
-msgstr "Se non è in esecuzione:"
+msgid "&Use DDE"
+msgstr "&Usa DDE"
+
+#: apps/files/operations_ui.inc
+msgid "DDE &Message:"
+msgstr "&Messaggio DDE:"
+
+#: apps/files/operations_ui.inc
+msgid "Appl&ication:"
+msgstr "Appl&icazione:"
+
+#: apps/files/operations_ui.inc
+msgid "DDE Application &Not Running:"
+msgstr "Applicazione DDE &non in esecuzione:"
+
+#: apps/files/operations_ui.inc
+msgid "&Topic:"
+msgstr "Ar&gomento:"
 
 #: apps/files/operations_ui.inc
 msgid "&Load"
@@ -3365,10 +3691,6 @@ msgid "Folder Options - File Types"
 msgstr "Opzioni cartella - Tipi di file"
 
 #: apps/files/operations_ui.inc
-msgid "Extension:"
-msgstr "Estensione:"
-
-#: apps/files/operations_ui.inc
 msgid "Description:"
 msgstr "Descrizione:"
 
@@ -3377,36 +3699,32 @@ msgid "Icon:"
 msgstr "Icona:"
 
 #: apps/files/operations_ui.inc
-msgid "Default action:"
-msgstr "Azione predefinita:"
+msgid "&Actions:"
+msgstr "&Azioni:"
 
 #: apps/files/operations_ui.inc
-msgid "Open command:"
-msgstr "Comando di apertura:"
+msgid "&New..."
+msgstr "&Nuova..."
 
 #: apps/files/operations_ui.inc
-msgid "Edit command:"
-msgstr "Comando di modifica:"
+msgid "&Edit..."
+msgstr "&Modifica..."
 
 #: apps/files/operations_ui.inc
-msgid "Print command:"
-msgstr "Comando di stampa:"
+msgid "Re&move"
+msgstr "&Rimuovi"
+
+#: apps/files/operations_ui.inc
+msgid "&Set Default"
+msgstr "Imposta &predefinita"
 
 #: apps/files/operations_ui.inc
 msgid "&Confirm open after download"
 msgstr "&Conferma apertura dopo il download"
 
 #: apps/files/operations_ui.inc
-msgid "&DDE for default action..."
-msgstr "&DDE per l'azione predefinita..."
-
-#: apps/files/operations_ui.inc
 msgid "Desktop (create shortcut)"
 msgstr "Desktop (crea collegamento)"
-
-#: apps/files/operations_ui.inc
-msgid "My Documents"
-msgstr "Documenti"
 
 #: apps/files/operations_ui.inc
 msgid "Floppy (A:)"
@@ -3419,11 +3737,6 @@ msgstr "Destinatario di posta"
 #: apps/files/operations_ui.inc apps/files/sendto_ui.inc
 msgid "Briefcase"
 msgstr "Valigetta"
-
-#: apps/files/operations_ui.inc
-#, c-format
-msgid "New %s document"
-msgstr "Nuovo documento %s"
 
 #: apps/files/operations_ui.inc apps/files/people.c
 msgid "New"
@@ -3440,14 +3753,6 @@ msgstr "Impossibile aprire l'operazione sui file:"
 #: apps/files/operations_ui.inc
 msgid "Cannot open the Briefcase:"
 msgstr "Impossibile aprire la Valigetta:"
-
-#: apps/files/operations_ui.inc
-msgid "Create Shortcut"
-msgstr "Crea collegamento"
-
-#: apps/files/operations_ui.inc
-msgid "Type the target path (quote a program path followed by arguments):"
-msgstr "Digitare il percorso di destinazione (racchiudere tra virgolette il percorso di un programma seguito dagli argomenti):"
 
 #: apps/files/operations_ui.inc
 msgid "New Bitmap Image"
@@ -3649,6 +3954,14 @@ msgid "Enter a number of seconds from 1 to 32767."
 msgstr "Immettere un numero di secondi compreso tra 1 e 32767."
 
 #: apps/files/search_ui.inc
+msgid "All Files and Folders"
+msgstr "Tutti i file e le cartelle"
+
+#: apps/files/search_ui.inc
+msgid "Folder"
+msgstr "Cartella"
+
+#: apps/files/search_ui.inc
 msgid "Find - Check dates (YYYY-MM-DD) and size (KiB)"
 msgstr "Trova - Controllare le date (AAAA-MM-GG) e la dimensione (KiB)"
 
@@ -3714,8 +4027,24 @@ msgid "Last &accessed"
 msgstr "Ultimo &accesso"
 
 #: apps/files/search_ui.inc
-msgid "Of &type (all, folders, files, .txt or *.txt):"
-msgstr "Di &tipo (tutti, cartelle, file, .txt o *.txt):"
+msgid "All f&iles"
+msgstr "Tutti i f&ile"
+
+#: apps/files/search_ui.inc
+msgid "Bet&ween the dates above"
+msgstr "Tra le &date indicate sopra"
+
+#: apps/files/search_ui.inc
+msgid "Previous m&onths:"
+msgstr "Mesi &precedenti:"
+
+#: apps/files/search_ui.inc
+msgid "Previous da&ys:"
+msgstr "&Giorni precedenti:"
+
+#: apps/files/search_ui.inc
+msgid "Of &type (a registered type, or .txt or *.txt):"
+msgstr "Di &tipo (un tipo registrato, oppure .txt o *.txt):"
 
 #: apps/files/search_ui.inc
 msgid "&Size in KiB (blank for any size):"
@@ -3899,10 +4228,6 @@ msgid "Enter an absolute file or folder target."
 msgstr "Immettere una destinazione assoluta per il file o la cartella."
 
 #: apps/files/shortcut_page.inc
-msgid "OK"
-msgstr "OK"
-
-#: apps/files/shortcut_page.inc
 msgid "Change Icon"
 msgstr "Cambia icona"
 
@@ -3921,6 +4246,10 @@ msgstr "Spostamento in corso..."
 #: apps/files/transfer_ui.h
 msgid "Deleting..."
 msgstr "Eliminazione in corso..."
+
+#: apps/files/transfer_ui.h
+msgid "\n\nPreparing the selected items..."
+msgstr "\n\nPreparazione degli elementi selezionati..."
 
 #: apps/files/transfer_ui.h
 msgid "Preparing the selected items..."
@@ -4155,3 +4484,16 @@ msgstr "Conferma sostituzione file"
 #, c-format
 msgid "'%.60s' was copied to %.80s, but the original on %c: could not be deleted:\n%s\n\nBoth copies are kept."
 msgstr "'%.60s' è stato copiato in %.80s, ma non è stato possibile eliminare l'originale su %c::\n%s\n\nLe due copie sono state conservate."
+
+#: apps/files/types_catalog.inc
+#, c-format
+msgid "Cannot list all registered types: %s"
+msgstr "Impossibile elencare tutti i tipi registrati: %s"
+
+#: apps/files/types_catalog.inc
+msgid "Select a type to edit its actions and icon."
+msgstr "Seleziona un tipo per modificarne azioni e icona."
+
+#: apps/files/types_catalog.inc
+msgid "Loading registered file types..."
+msgstr "Caricamento dei tipi di file registrati..."

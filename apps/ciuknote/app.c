@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "app.h"
+#include "../desktop/documents.h"
+#undef stat /* SDK sys/stat.h aliases stat; cn_fs.stat is an application callback. */
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -500,7 +502,11 @@ static void menu_command(struct cn_app *a, int id)
             unsigned count = a->fonts ? a->fonts->families(a->font_ctx, faces, 32) : 1;
             struct du_font_choice c = a->font_choice;
             if (!a->fonts) c = (struct du_font_choice){.family="Inconsolata",.points=9,.style=a->ta.bold ? DU_FONT_BOLD : 0};
-            if (du_font_dialog(a->ui, D_FONT, &c, faces, count, DU_FONT_NO_EFFECTS | (a->fonts ? 0 : DU_FONT_FIXED_CELL), a->fonts ? a->fonts->sample : NULL, a->font_ctx))
+            struct du_font_face catalog[32];
+            unsigned n=a->fonts && a->fonts->catalog ? a->fonts->catalog(a->font_ctx,catalog,32) : 0;
+            int font_error=n ? du_font_dialog_catalog(a->ui,D_FONT,&c,catalog,n,DU_FONT_SCREEN,DU_FONT_NO_EFFECTS,a->fonts->sample,a->font_ctx) :
+                du_font_dialog(a->ui,D_FONT,&c,faces,count,DU_FONT_NO_EFFECTS | (a->fonts ? 0 : DU_FONT_FIXED_CELL),a->fonts ? a->fonts->sample : NULL,a->font_ctx);
+            if (font_error)
                 failure(a, _("The Font dialog could not be opened:"), "", ENOMEM);
             if (a->fonts && a->ui->dialog.kind==DU_DLG_FONT) {
                 du_font_size_limits(a->ui,6,72);
@@ -639,7 +645,8 @@ int cn_attach(struct cn_app *a, struct du_ui *u)
     a->ui = u; u->event = cn_event; u->user = a; u->layout = resize_layout;
     if (du_ta_init(&a->ta, CN_LIMIT)) return -ENOMEM;
     if (a->fonts) (void)a->fonts->apply(a->font_ctx, &a->ta, &a->font_choice);
-    a->crlf = 1; a->show_status = 1; strcpy(a->dir, "/");
+    char documents[161];
+    a->crlf = 1; a->show_status = 1; snprintf(a->dir,sizeof(a->dir),"%s",profile_documents(documents));
     memcpy(a->file_items, file_template, sizeof(file_template));
     memcpy(a->edit_items, edit_template, sizeof(edit_template));
     memcpy(a->format_items, format_template, sizeof(format_template));

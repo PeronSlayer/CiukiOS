@@ -16,6 +16,7 @@
 #include "shell_icons.h"
 #include "../files/link_recovery.h"
 #include "input_text.h"
+#include "documents.h"
 #include "catalog.h"
 #include "builtin_link.h"
 #include "quickview.h"
@@ -27,6 +28,12 @@
 #include <string.h>
 #include <sys/mman.h>
 
+static const char *shell_documents(struct desktop *d)
+{
+    static char path[161]; /* desktop event thread only; callers copy immediately */
+    return documents_read_at(path,d->sh.profile.settings[0] ? d->sh.profile.settings : profile_settings(),
+        d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents");
+}
 static int shortcut_hotkey(struct desktop *,int,int);
 static void shortcut_programs_menu(struct desktop *,struct sh_menu *,int);
 
@@ -1674,7 +1681,7 @@ static void act(struct desktop *d, const struct sh_item *it)
         break;
     case SH_ACT_ICON_OPEN: icon_open(d, it->arg); break;
     case SH_ACT_ICON_EXPLORE:
-        if (it->arg>=0 && it->arg<=2 && it->arg<d->sh.icon_count) shell_explore(d,d->sh.icons[it->arg].argument);
+        if (it->arg>=0 && it->arg<=2 && it->arg<d->sh.icon_count) shell_explore(d,it->arg==1 ? shell_documents(d) : d->sh.icons[it->arg].argument);
         break;
     case SH_ACT_ICON_FIND: desk_shell_find(d, it->arg); break;
     case SH_ACT_NET_DRIVE: shell_files_args(d,it->arg ? "--disconnect-drive" : "--map-drive","Computer"); break; /* l10n-ignore: the Files argument */
@@ -1714,6 +1721,7 @@ static void act(struct desktop *d, const struct sh_item *it)
         break;
     }
     case SH_ACT_ICON_PROPERTIES:
+        if (it->arg==1 && d->sh.icon_count>1) { launch_named(d,"files","--documents-properties"); break; }
         if (it->arg==0 && d->sh.icon_count>0 && !strcmp(d->sh.icons[0].argument,"Computer")) { launch_named(d,"control","--panel=system"); break; }   /* My Computer */
         if (network_icon(d,it->arg)) { launch_named(d,"control","--panel=network"); break; }
         if (it->arg==2 && d->sh.icon_count>2) { launch_named(d,"files","recycle:properties"); break; }   /* G2 */
@@ -3139,7 +3147,7 @@ static void icons_build(struct desktop *d)
     desktop_icon_sort(d);
     icon_add(d, _("My Computer"), "files", "Computer", "ciuki-computer", SH_ACT_LAUNCH, 1); /* l10n-ignore: "Computer" is the Files argument */
     if (d->sh.icon_count!=1) return;
-    icon_add(d, _("My Documents"), "files", d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents", d->sh.cfg.document_icon ? "folder" : "user-home", SH_ACT_LAUNCH, 0);
+    icon_add(d, _("My Documents"), "files", shell_documents(d), d->sh.cfg.document_icon ? "folder" : "user-home", SH_ACT_LAUNCH, 0);
     if (d->sh.icon_count!=2) return;
     icon_add(d, _("Recycle Bin"), "files", "Recycle Bin", d->sh.cfg.recycle_icon ? "edit-delete" : "user-trash", SH_ACT_LAUNCH, 0); /* l10n-ignore: the second "Recycle Bin" is the Files argument */
     if (d->sh.icon_count!=3) return;
@@ -3275,6 +3283,8 @@ int desk_shell_open_record(struct desktop *d, const struct desk_launch_record *r
 static void icon_open(struct desktop *d, int index)
 {
     if (index < 0 || index >= d->sh.icon_count) return;
+    if (index==1 && !strcmp(d->sh.icons[index].program,"files"))
+        snprintf(d->sh.icons[index].argument,sizeof(d->sh.icons[index].argument),"%s",shell_documents(d));
     const struct sh_icon *ic = &d->sh.icons[index];
     if (icon_is_entry(d,index) && d->open_path) {
         int e=d->open_path(d,ic->argument);
@@ -5941,6 +5951,10 @@ int desk_shell_button(struct desktop *d, int button, int down)
                 d->sh.rename_click_icon=index; d->sh.rename_click_ns=(d->now_ns+wait) ? d->now_ns+wait : 1;
             }
             d->sh.rename_click_armed=0;
+            if (button==CIUKI_BUTTON_LEFT && d->sh.cfg.folder_single_click && index==d->sh.web_press_icon && !d->sh.icon_dragged &&
+                index<d->sh.icon_count && icon_hit(d,x,y)==index) {
+                d->sh.web_press_icon=-1; d->sh.click_icon=-1; open_selection(d,index); return 1;
+            }
             if (button==CIUKI_BUTTON_RIGHT && index<d->sh.icon_count) {
                 d->sh.menu_owner=index; desk_menu_open(d,SH_MENU_ICON,x,y); return 1;
             }
@@ -6154,8 +6168,12 @@ int desk_shell_button(struct desktop *d, int button, int down)
     int icon = icon_hit(d, x, y);
     unsigned mods = d->sh.modifiers;
     d->sh.rename_click_ns = 0;   /* fx-deskbasics: any press cancels a pending slow-click rename */
+    d->sh.web_press_icon = -1;
     if (button == CIUKI_BUTTON_LEFT) {
-        if (icon >= 0 && icon == d->sh.click_icon && d->now_ns - d->sh.click_ns <= (uint64_t)d->sh.cfg.double_click_ms * 1000000ull) {
+        /* fx-explorer: Web style opens at the release of an unmodified press
+         * (no drag); there is no double click and no slow-click rename. */
+        if (d->sh.cfg.folder_single_click && icon >= 0 && !(mods & (DU_CTRL | DU_SHIFT))) d->sh.web_press_icon = icon;
+        if (!d->sh.cfg.folder_single_click && icon >= 0 && icon == d->sh.click_icon && d->now_ns - d->sh.click_ns <= (uint64_t)d->sh.cfg.double_click_ms * 1000000ull) {
             d->sh.click_icon = -1; d->sh.icon_drag = -1; d->sh.icon_pending = 0; d->sh.rename_click_armed = 0;
             const struct sh_icon *ic=&d->sh.icons[icon];
             int directory=icon_is_entry(d,icon) && d->sh.folder &&
@@ -6170,7 +6188,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
         /* fx-deskbasics: a click on the label of the icon that is already the
          * only one selected arms Windows 98's slow-click rename (completed at
          * the release, started after the double-click time). */
-        d->sh.rename_click_armed = icon >= 0 && !(mods & (DU_CTRL | DU_SHIFT)) && d->sh.icon_selected == icon &&
+        d->sh.rename_click_armed = icon >= 0 && !d->sh.cfg.folder_single_click && !(mods & (DU_CTRL | DU_SHIFT)) && d->sh.icon_selected == icon &&
             desk_shell_icon_marked(d, icon) && marked_count(d, 0) == 1 && slow_rename_target(d, icon, x, y) ? icon + 1 : 0;
         /* Windows 98 desktop list view: Shift extends from the anchor, Ctrl
          * toggles; a press on a selected icon keeps the selection for a
@@ -6301,10 +6319,29 @@ static void web_sync(struct desktop *d)
         return;
     }
 }
+/* fx-explorer: Web style "point to select": an icon the pointer rests on
+ * for the hover time (Windows 98 SPI_GETMOUSEHOVERTIME, 400 ms) is selected. */
+static void web_point_tick(struct desktop *d)
+{
+    if (!d->sh.cfg.folder_single_click || d->sh.levels || d->sh.band || d->sh.dnd.active || d->sh.icon_drag>=0 || d->focus>=0 ||
+        desk_hit(d,d->mouse_x,d->mouse_y)>=0) { d->sh.web_point_icon=-1; return; }
+    int icon=icon_hit(d,d->mouse_x,d->mouse_y);
+    if (icon!=d->sh.web_point_icon) { d->sh.web_point_icon=icon; d->sh.web_point_ns=d->now_ns; return; }
+    if (icon>=0 && d->now_ns-d->sh.web_point_ns>=DESK_WEB_POINT_NS && !(d->sh.icon_selected==icon && desk_shell_icon_marked(d,icon) && marked_count(d,0)==1))
+        select_only(d,icon);
+}
+int desk_shell_folder_click(struct desktop *d, int single)
+{
+    if (single!=0 && single!=1) return -EINVAL;
+    if (d->sh.cfg.folder_single_click!=single) { d->sh.cfg.folder_single_click=single; d->sh.want_save=1; }
+    d->sh.web_press_icon=d->sh.web_point_icon=-1; d->sh.rename_click_ns=0; d->sh.rename_click_armed=0;
+    return 0;
+}
 void desk_shell_tick(struct desktop *d)
 {
     if (!d->shell) return;
     web_sync(d);
+    web_point_tick(d);
     service_notice_next(d);
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];

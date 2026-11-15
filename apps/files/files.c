@@ -38,6 +38,7 @@
 #include "../dosbox/properties.h"
 #include "../desktop/profile.h" /* sec-user-05 */
 #include "../desktop/builtin_link.h"
+#include "../desktop/settings_catalog.h" /* fx-explorer: DESK_SETTINGS_FOLDER_CLICK */
 #include "builtin_source.h"
 #include "../sysrecovery/recovery.h" /* fx-bc-st2: System Recovery set requests */
 /* fx-bc-st2: weak, so host builds of Files without the Registry Checker
@@ -167,6 +168,15 @@ static int launch(struct files_app *a, const char *program, char *const argv[])
 }
 
 static void close_window(struct files_app *a) { du_window_close(&((struct files_main *)a->user)->window); }
+/* fx-explorer: Folder Options' click style for the desktop icons (the
+ * desktop saves it in its settings; protocol request FOLDER_CLICK). */
+static void click_style(struct files_app *a, int single)
+{
+    static uint32_t serial; struct ciuki_message msg;
+    desk_message(&msg, DESK_SETTINGS, 24); msg.data[0] = DESK_SHELL_VERSION;
+    desk_put32(msg.data + 4, ++serial); desk_put32(msg.data + 8, DESK_SETTINGS_FOLDER_CLICK); desk_put32(msg.data + 12, single ? 1u : 0u);
+    if (du_window_queue(&((struct files_main *)a->user)->window, &msg)) fprintf(stderr, "[files] click style not sent errno=%d\n", errno);
+}
 
 /* Test-only milestones: a PING whose serial names the completed stage. It
  * is queued after the turn that rendered the stage and queued its DAMAGE,
@@ -197,12 +207,9 @@ static void idle(void *arg)
         !files_folder_publish(path,folder,folder_queue,&m->window)) {
         strcpy(m->folder_path,path); m->folder_kind=folder; m->folder_published=1;
     }
-    char display[FM_PATH], title[DESK_TITLE_MAX + 1];
-    if (!files_display_path(&m->app,display, m->app.model.path)) {
-        snprintf(title, sizeof(title), "%s - %.*s", m->app.model.searching ? _("Find") : _("Files"), (int)sizeof(title) - 9, display);
-        desk_caption_clean(title);
-        if (strcmp(title, m->title) && !du_window_set_title(&m->window, title)) strcpy(m->title, title);
-    }
+    char title[DESK_TITLE_MAX + 1];
+    files_window_title(&m->app,title,sizeof(title)); desk_caption_clean(title);
+    if (strcmp(title,m->title) && !du_window_set_title(&m->window,title)) strcpy(m->title,title);
     if (m->checkpoint > m->sent && !m->window.damaged && !m->ui.dirty &&
         !du_window_ping(&m->window, CHECKPOINT_SERIAL + (unsigned)m->sent + 1)) m->sent++;
 }
@@ -271,6 +278,13 @@ static int media_label_key(unsigned drive,struct files_label_key *key)
     if (key->inf_status && key->inf_status!=-ENOENT) return key->inf_status;
     if (!key->inf_status) { key->size=meta.size; key->ino=meta.ino; key->modified=meta.modified; }
     return 0;
+}
+static int media_filesystem(unsigned drive,char out[16])
+{
+    struct ciuki_media_filesystem v={.version=CIUKI_MEDIA_VERSION,.size=sizeof(v),.drive=drive};
+    int fd=open("/dev/media",O_RDONLY|O_CLOEXEC); if (fd<0) return -errno;
+    int e=ciuki_devctl(fd,MEDIA_GET_FILESYSTEM,&v,sizeof(v)) ? -errno : 0; close(fd);
+    if (!e) { memcpy(out,v.name,16); out[15]=0; } return e;
 }
 static int media_read(struct ciuki_media_state *s)
 {
@@ -459,7 +473,7 @@ static int find_people(int channel)
 int main(int argc, char **argv)
 {
     (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
-    int channel = 3, find_target = 0, test = 0, bin_properties = 0, find = 0, people=0, computer=0, dialup=0, shell_action=0, folder_options=0, cleanup_drive=-1, presentation=0, network_drive=0;
+    int channel = 3, find_target = 0, test = 0, bin_properties = 0, find = 0, people=0, computer=0, dialup=0, shell_action=0, folder_options=0, documents_properties=0, cleanup_drive=-1, presentation=0, network_drive=0;
     int disk_tool=FM_TOOL_NONE, disk_tool_drive=-1;
     const char *shell_path=NULL,*open_document=NULL,*select_target=NULL; char shell_parent[FM_PATH];
     char **shell_paths=NULL; unsigned shell_count=0;
@@ -484,6 +498,7 @@ int main(int argc, char **argv)
             presentation=files_presentation_argument(argv[i]);
         }
         else if (!strcmp(argv[i],"--folder-options")) folder_options=1;
+        else if (!strcmp(argv[i],"--documents-properties")) documents_properties=1;
         else if (!strcmp(argv[i],"--map-drive")) network_drive=1;          /* fx-bc-ux1: My Computer / Network Neighborhood menus */
         else if (!strcmp(argv[i],"--disconnect-drive")) network_drive=2;
         else if (!strncmp(argv[i],"--select=",9)) {
@@ -556,9 +571,9 @@ int main(int argc, char **argv)
     a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder;a->target_open=target_open; a->dos_settings=dos_settings;a->dos_command_settings=dos_command_settings;a->sharing=sharing;
     a->shell_paths=shell_paths; a->shell_count=shell_count;
     a->global_resource_warnings=!test;
-    a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined;
+    a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined; a->click_style=click_style;
     a->poll_clipboard=1; a->media_label_key=media_label_key; a->media_label=media_label; a->media_autoplay=media_autoplay; a->media_read=media_read; a->media_remove=media_remove; a->media_blockers=media_blockers;
-    a->media_load=media_load; a->media_space=media_space; a->ntfs_status=ntfs_status;
+    a->media_load=media_load; a->media_space=media_space; a->media_filesystem=media_filesystem; a->ntfs_status=ntfs_status;
     a->media_defrag=media_defrag; a->media_convert=media_convert; a->media_format=media_format; a->media_format_status=media_format_status; a->cleanup_fs=fm_native_cleanup_vfs();
     a->backup_call=native_backup; a->media_image=media_image; a->media_format=media_format; a->cleanup_fs=fm_native_cleanup_vfs();
     a->file_info=native_info; a->set_attributes=native_attributes; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
@@ -583,6 +598,7 @@ int main(int argc, char **argv)
     if (!test && du_file_icons_start(m->ui.wake, m->ui.wake_ctx)) fprintf(stderr, "Files: icon worker unavailable\n");
     if (cleanup_drive>=2) { a->disk_drive=cleanup_drive; a->disk_pending=1; }
     a->disk_tool_request=disk_tool; a->disk_tool_drive=disk_tool_drive;
+    if (documents_properties) files_documents_properties(a);
     if (shell_action) files_shell_action(a,shell_action,shell_path);
     if (open_document) files_open_document(a,open_document);
     if (select_target) (void)files_select_target(a,select_target);

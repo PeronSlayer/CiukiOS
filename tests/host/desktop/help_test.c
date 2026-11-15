@@ -90,8 +90,35 @@ static void type(struct du_ui *u, const char *s)
     static const int base[] = {0x10, 0x1e, 0x2c};
     for (; *s; s++) for (int r = 0; r < 3; r++) for (int k = 0; rows[r][k]; k++) if (rows[r][k] == *s) at_tap(u, base[r] + k);
 }
+static unsigned printed;
+static void print_topic(void *ctx,const char *title,const char *text,size_t n)
+{ (void)ctx; assert(title[0] && n==strlen(text) && strstr(text,"CiukiOS")); printed++; }
+static void help_options(struct help_app *a,struct du_ui *u)
+{
+    int first=help_topic_find("help"),second=help_topic_find("keys");
+    help_show_topic(a,first); du_ta_select(&a->ta,2,8); a->ta.top=1;
+    help_show_topic(a,second); help_back(a);
+    assert(a->topic==first && a->ta.anchor==2 && a->ta.cursor==8 && a->forward_count);
+    help_forward(a); assert(a->topic==second);
+    help_back(a); help_show_topic(a,0); assert(!a->forward_count);
+    a->printing=print_topic;
+    help_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_PRINT},a); assert(printed==1);
+    int x=du_get(u,H_TEXT)->box.x;
+    help_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_PANE},a);
+    assert(a->pane_hidden && du_get(u,H_TABS)->hidden && du_get(u,H_TEXT)->box.x<x);
+    help_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_LOCATE},a);
+    assert(!a->pane_hidden && !du_get(u,H_TREE)->hidden && du_focused(u)==H_TREE);
+    help_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_REFRESH},a);
+    assert(a->topic==0 && u->menu_count==4);
+    /* Keyboard route specified in Windows 98 General.txt: Alt+O, then T. */
+    at_key(u,DU_KEY_LALT,1); at_tap(u,0x18); at_key(u,DU_KEY_LALT,0); at_tap(u,0x14);
+    assert(a->pane_hidden); help_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_PANE},a);
+    a->printing=NULL;
+    puts("PASS fx-gaps-b Y01/Y02: printing callback, Options mnemonic, Forward, preserved selection, pane toggle, Locate and Refresh");
+}
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     assert(argc >= 2);
     const char *scratch = argv[1], *folder = argc > 2 ? argv[2] : NULL;
     setenv("HOME", scratch, 1);
@@ -187,6 +214,7 @@ int main(int argc, char **argv)
     assert(du_get(&ui, H_STATUS)->box.y == 500 && du_get(&ui, H_STATUS)->box.h == 20);
     du_render(&ui); assert(large[760 * 520] == 0xdeadbeef);
     du_resize(&ui, pixels, HELP_W, HELP_H); free(large);
+    help_options(&app,&ui);
     help_detach(&app);
     puts("help: PASS");
     return 0;

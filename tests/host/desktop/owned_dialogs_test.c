@@ -397,6 +397,15 @@ static void test_help_popup(void)
     assert(c->pixels[0] == 0x202020u && c->pixels[(size_t)40 * (c->info.stride / 4) + 100] == 0xffffe1u);
     desk_focus(d, anchor); pump();   /* deactivated: gone */
     assert(popup_closed && !ui.dialog.kind && dialog_slot() < 0);
+    popup_closed=0;
+    du_message(&ui,9007,"","",DU_DLG_ICON_NONE,NULL,0,0,0);
+    ui.dialog.popup=2; ui.dialog.box=(struct du_rect){30,40,220,80}; ui.dialog.count=ui.dialog.buttons=0;
+    ui.dialog.on_draw=popup_draw; ui.dialog.on_press=popup_press; ui.dialog.free_state=popup_free;
+    pump(); i=dialog_slot(); assert(i>=0); c=&d->clients[i];
+    assert((c->v3_style&3)==DESK_V3_POPUP && !(c->v3_style&DESK_V3_MODAL));
+    assert(c->frame.x==30 && c->frame.y==40 && c->frame.w==220 && c->frame.h==80);
+    desk_focus(d,anchor); pump(); assert(popup_closed && !ui.dialog.kind && dialog_slot()<0);
+    puts("PASS Y03 screen popup: toolkit CREATE/MOVE and desktop placement preserve caller coordinates independently of owner");
     puts("PASS help pop-up: frameless owned window at its owner-relative place, closed when deactivated");
 }
 

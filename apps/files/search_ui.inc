@@ -2,6 +2,50 @@
  * G7 criteria use the existing modal controls; Next Page keeps edits. */
 static void find_text(char *out, size_t size, const struct du_dialog *d, unsigned index)
 { snprintf(out, size, "%s", d->items[index].text); }
+/* fx-explorer: "Of type" lists the registered types like Windows 98's Find:
+ * each description once with all its extensions (".htm;.html"). */
+static void find_types_build(struct files_app *a)
+{
+    free(a->find_type_items); free(a->find_type_labels); free(a->find_type_values);
+    a->find_type_items=NULL; a->find_type_labels=NULL; a->find_type_values=NULL; a->find_type_count=0;
+    const struct files_type_catalog *t=a->type_catalog; unsigned cap=2+(t ? t->count : 0);
+    a->find_type_items=calloc(cap,sizeof(*a->find_type_items)); a->find_type_labels=calloc(cap,sizeof(*a->find_type_labels));
+    a->find_type_values=calloc(cap,sizeof(*a->find_type_values));
+    if (!a->find_type_items || !a->find_type_labels || !a->find_type_values) {
+        free(a->find_type_items); free(a->find_type_labels); free(a->find_type_values);
+        a->find_type_items=NULL; a->find_type_labels=NULL; a->find_type_values=NULL; return;
+    }
+    snprintf(a->find_type_labels[0],96,"%s",_("All Files and Folders")); strcpy(a->find_type_values[0],"all");
+    snprintf(a->find_type_labels[1],96,"%s",_("Folder")); strcpy(a->find_type_values[1],"folders");
+    unsigned n=2;
+    for (unsigned i=0;t && i<t->count;i++) {
+        unsigned k=2; while (k<n && strcasecmp(a->find_type_labels[k],t->names[i].description)) k++;
+        if (k==n) { snprintf(a->find_type_labels[n],96,"%.95s",t->names[i].description); a->find_type_values[n][0]=0; n++; }
+        size_t used=strlen(a->find_type_values[k]);
+        if (used+strlen(t->names[i].extension)+2<256) snprintf(a->find_type_values[k]+used,256-used,"%s%s",used ? ";" : "",t->names[i].extension);
+    }
+    for (unsigned i=0;i<n;i++) a->find_type_items[i]=(struct du_item){.text={a->find_type_labels[i]}};
+    a->find_type_count=n;
+}
+static void find_types_value(struct files_app *a, const char *text)
+{
+    for (unsigned i=0;i<a->find_type_count;i++) if (!strcmp(text,a->find_type_labels[i])) {
+        snprintf(a->find_edit.type,sizeof(a->find_edit.type),"%s",a->find_type_values[i]); return;
+    }
+    snprintf(a->find_edit.type,sizeof(a->find_edit.type),"%s",text);
+}
+/* "During the previous N month(s)/day(s)": calendar months, whole days. */
+static int find_previous(int months, const char *text, int64_t *out)
+{
+    char *end; long n=strtol(text,&end,10);
+    if (!*text || *end || n<1 || n>999) return -EINVAL;
+    time_t now=(time_t)files_now(); struct tm tm;
+    if (!localtime_r(&now,&tm)) return -EINVAL;
+    if (months) tm.tm_mon-=(int)n; else tm.tm_mday-=(int)n;
+    tm.tm_isdst=-1; time_t from=mktime(&tm);
+    if (from==(time_t)-1) return -EINVAL;
+    *out=(int64_t)from; return 0;
+}
 static int find_accept(struct du_ui *u, int button, void *ctx)
 {
     struct files_app *a = ctx; struct du_dialog *d = &u->dialog;
@@ -14,15 +58,24 @@ static int find_accept(struct du_ui *u, int button, void *ctx)
     } else if (a->find_page == 1) {
         find_text(a->find_from, sizeof(a->find_from), d, 4); find_text(a->find_to, sizeof(a->find_to), d, 6);
         a->find_edit.date_kind=d->items[9].value ? 1u : d->items[10].value ? 2u : 0u;
+        a->find_date_mode=d->items[11].value ? 0 : d->items[13].value ? 2 : d->items[15].value ? 3 : 1;
+        find_text(a->find_months, sizeof(a->find_months), d, 14); find_text(a->find_days, sizeof(a->find_days), d, 16);
     } else {
-        find_text(a->find_edit.type, sizeof(a->find_edit.type), d, 4); find_text(a->find_size, sizeof(a->find_size), d, 6);
+        find_types_value(a, d->items[4].text); find_text(a->find_size, sizeof(a->find_size), d, 6);
         a->find_edit.size_mode = d->items[7].value ? 2 : 1;
     }
     if (button == 2) return 0;
-    a->find_edit.date_from_set = !!*a->find_from; a->find_edit.date_to_set = !!*a->find_to;
-    int invalid = (a->find_edit.date_from_set && fm_search_date(a->find_from, 0, &a->find_edit.date_from)) ||
-        (a->find_edit.date_to_set && fm_search_date(a->find_to, 1, &a->find_edit.date_to)) ||
-        (a->find_edit.date_from_set && a->find_edit.date_to_set && a->find_edit.date_from > a->find_edit.date_to);
+    int invalid = 0;
+    if (a->find_date_mode == 0) a->find_edit.date_from_set = a->find_edit.date_to_set = 0;
+    else if (a->find_date_mode >= 2) {
+        a->find_edit.date_to_set = 0; a->find_edit.date_from_set = 1;
+        invalid = !!find_previous(a->find_date_mode == 2, a->find_date_mode == 2 ? a->find_months : a->find_days, &a->find_edit.date_from);
+    } else {
+        a->find_edit.date_from_set = !!*a->find_from; a->find_edit.date_to_set = !!*a->find_to;
+        invalid = (a->find_edit.date_from_set && fm_search_date(a->find_from, 0, &a->find_edit.date_from)) ||
+            (a->find_edit.date_to_set && fm_search_date(a->find_to, 1, &a->find_edit.date_to)) ||
+            (a->find_edit.date_from_set && a->find_edit.date_to_set && a->find_edit.date_from > a->find_edit.date_to);
+    }
     if (!*a->find_size) a->find_edit.size_mode = 0;
     else {
         if (!a->find_edit.size_mode) a->find_edit.size_mode = 1;
@@ -55,14 +108,27 @@ static void find_dialog(struct files_app *a)
         bin_control(a, 9, DU_CHECKBOX, _("Include &subfolders"), 16, 210, w-32, 24)->value = (uint8_t)a->find_edit.recursive;
     } else if (a->find_page == 1) {
         find_pair(a, 3, _("&From (YYYY-MM-DD, inclusive):"), a->find_from, 36);
-        find_pair(a, 5, _("&Through (YYYY-MM-DD, inclusive):"), a->find_to, 96);
-        bin_control(a, 7, DU_LABEL, _("Leave either date empty for no limit."), 16, 152, w-32, 20);
+        find_pair(a, 5, _("&Through (YYYY-MM-DD, inclusive):"), a->find_to, 84);
+        bin_control(a, 7, DU_LABEL, _("Leave either date empty for no limit."), 16, 132, w-32, 20);
         static const char *const dates[]={N_("&Modified"),N_("&Created"),N_("Last &accessed")};
         int column=(w-32)/3;
         for (unsigned i=0;i<3;i++)
-            bin_control(a,8+i,DU_RADIO,_(dates[i]),16+(int)i*column,186,column,24)->value=a->find_edit.date_kind==i;
+            bin_control(a,8+i,DU_RADIO,_(dates[i]),16+(int)i*column,156,column,24)->value=a->find_edit.date_kind==i;
+        /* fx-explorer: Windows 98's All files / between / previous months / previous days. */
+        int half=(w-32)/2;
+        struct du_widget *r=bin_control(a,11,DU_RADIO,_("All f&iles"),16,190,half,24); r->total=2; r->value=a->find_date_mode==0;
+        r=bin_control(a,12,DU_RADIO,_("Bet&ween the dates above"),16+half,190,half,24); r->total=2; r->value=a->find_date_mode==1;
+        r=bin_control(a,13,DU_RADIO,_("Previous m&onths:"),16,220,half-70,24); r->total=2; r->value=a->find_date_mode==2;
+        bin_control(a,14,DU_EDIT,a->find_months[0] ? a->find_months : "1",16+half-66,220,56,24);
+        r=bin_control(a,15,DU_RADIO,_("Previous da&ys:"),16+half,220,half-70,24); r->total=2; r->value=a->find_date_mode==3;
+        bin_control(a,16,DU_EDIT,a->find_days[0] ? a->find_days : "1",16+2*half-66,220,56,24);
     } else {
-        find_pair(a, 3, _("Of &type (all, folders, files, .txt or *.txt):"), a->find_edit.type, 36);
+        bin_control(a, 3, DU_LABEL, _("Of &type (a registered type, or .txt or *.txt):"), 16, 36, w-32, 20);
+        struct du_widget *type = bin_control(a, 4, DU_COMBO, "", 16, 56, w-32, 24);
+        find_types_build(a); type->editable = 1; du_combo_set(type, a->find_type_items, a->find_type_count, -1);
+        const char *shown = a->find_edit.type[0] ? a->find_edit.type : a->find_type_count ? a->find_type_labels[0] : "";
+        for (unsigned i=0;i<a->find_type_count;i++) if (!strcmp(a->find_edit.type,a->find_type_values[i])) shown=a->find_type_labels[i];
+        du_set_text(type, shown);
         find_pair(a, 5, _("&Size in KiB (blank for any size):"), a->find_size, 104);
         bin_control(a, 7, DU_CHECKBOX, _("At &most (unchecked: at least)"), 16, 176, w-32, 24)->value = a->find_edit.size_mode == 2;
     }
@@ -87,10 +153,11 @@ void files_find(struct files_app *a)
     if (a->loading) { a->find_initial = 1; return; }
     if (du_dialog_id(a->ui) || a->job_active) return;
     if (!a->find_again) {
-        memset(&a->find_edit, 0, sizeof(a->find_edit)); a->find_edit.recursive = 1;
+        memset(&a->find_edit, 0, sizeof(a->find_edit)); a->find_edit.recursive = 1; a->find_date_mode = 1;
         fm_display_path(a->find_edit.look_in, fm_is_recycle(a->model.path) ? FM_COMPUTER : a->model.path);
         a->find_again = 1;
     }
-    if (!a->model.searching) fm_display_path(a->find_edit.look_in, fm_is_recycle(a->model.path) ? FM_COMPUTER : a->model.path);
+    if (!a->model.searching) fm_display_path(a->find_edit.look_in, fm_is_recycle(a->model.path) || fm_is_namespace(a->model.path) ? FM_COMPUTER : a->model.path);
+    if (!a->type_catalog && !a->reading) (void)scan_submit(a, SCAN_TYPES, NULL, 0);   /* the Of type list */
     a->find_page = 0; find_dialog(a);
 }

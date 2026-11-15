@@ -264,10 +264,44 @@ static int net_stat(const char *path,struct fm_meta *m,int *handled)
     if(r>0) { struct smb_info i;r=net_ready(c);if(!r)r=smb_stat(&c->client,remote,&i);if(!r)*m=net_meta(&i,c); }
     pthread_mutex_unlock(&net_mutex);return r;
 }
+/* fx-explorer: "//NAME" alone lists the server's shares (RAP NetShareEnum
+ * over IPC$), disk shares as folders and print queues as other items. */
+static int net_share_emit(void *v,const char *name,const struct smb_info *i)
+{
+    struct net_emit_context *e=v;
+    struct fm_meta m={.type=i->attributes&16?FM_DIR:FM_OTHER,.mode=i->attributes&16?S_IFDIR|0777:S_IFREG|0666,.attributes=i->attributes&16};
+    return e->emit(name,&m,e->ctx);
+}
 static int net_list(const char *path,fm_emit emit,void *ctx,int *handled)
 {
+    if(path[0]=='/'&&path[1]=='/'&&path[2]&&path[2]!='/'&&!strchr(path+2,'/')) {
+        char ipc[SMB_PATH];if(snprintf(ipc,sizeof(ipc),"%s/IPC$",path)>=(int)sizeof(ipc)) { *handled=1;return -ENAMETOOLONG; }
+        pthread_mutex_lock(&net_mutex);struct net_connection *c;char remote[SMB_PATH];int r=net_lookup(ipc,&c,remote);*handled=1;
+        if(r>0) {
+            /* The server's IPC$ session uses the credentials of a share already
+             * connected on it, as one Windows session per server does. */
+            if(c->socket<0&&!c->user[0])for(unsigned k=0;k<NET_CONNECTIONS;k++) {
+                struct net_connection *o=net_connections[k];
+                if(o&&o!=c&&o->user[0]&&!strcasecmp(o->path.server,c->path.server)) { memcpy(c->user,o->user,sizeof(c->user));memcpy(c->password,o->password,sizeof(c->password));memcpy(c->domain,o->domain,sizeof(c->domain));break; }
+            }
+            r=net_ready(c);struct net_emit_context e={c,emit,ctx};if(!r)r=smb_shares(&c->client,net_share_emit,&e);
+        }
+        else if(!r)r=-ENOENT;
+        pthread_mutex_unlock(&net_mutex);return r;
+    }
     pthread_mutex_lock(&net_mutex);struct net_connection *c;char remote[SMB_PATH];int r=net_lookup(path,&c,remote);*handled=r!=0;
     if(r>0) { r=net_ready(c);struct net_emit_context e={c,emit,ctx};if(!r)r=smb_list(&c->client,remote,net_emit,&e); }
+    pthread_mutex_unlock(&net_mutex);return r;
+}
+/* fx-explorer: a copied item keeps its modification time and attributes on
+ * a share too (MS-CIFS SET_FILE_BASIC_INFO / SET_INFORMATION). */
+static int net_metadata(const char *path,const struct fm_meta *m,int *handled)
+{
+    pthread_mutex_lock(&net_mutex);net_load();struct net_connection *c;char remote[SMB_PATH];int r=net_lookup(path,&c,remote);*handled=r!=0;
+    if(r>0) {
+        struct smb_info i={.modified=m->type==FM_FILE?m->modified:0,.attributes=m->attributes&(m->type==FM_DIR?0x17u:0x27u)};
+        r=net_ready(c);if(!r)r=smb_set_basic(&c->client,remote,-1,&i,SMB_SET_ATTRIBUTES|(m->type==FM_FILE?SMB_SET_MODIFIED:0u));
+    }
     pthread_mutex_unlock(&net_mutex);return r;
 }
 static int net_volumes(fm_emit emit,void *ctx)

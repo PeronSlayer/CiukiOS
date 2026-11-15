@@ -237,10 +237,52 @@ static void rename_ux_case(void)
     stall_destroy(); stall_nodev=0;
     printf("PASS fx-deskbasics rename UX (%s): slow click, double click, picture click, unchanged, empty, extension No/Yes, refusal in words, system icon F2\n",it ? "it" : "en");
 }
+/* fx-explorer: Folder Options' Web style (Files sends DESK_SETTINGS_FOLDER_CLICK)
+ * on the desktop icons: an unmodified click opens at the release, Ctrl/Shift
+ * clicks only select, a drag never opens, pointing selects after the hover
+ * time, no slow-click rename; the double-click style returns afterwards. */
+static char web_opened[FM_PATH];
+static int web_open(struct desktop *desktop, const char *path) { (void)desktop; snprintf(web_opened,sizeof(web_opened),"%s",path); return 0; }
+static void web_click_case(void)
+{
+    const char *user="/Documents/PersonalDesktop";
+    stall_nodev=1; stall_profile=user; stall_init(1024,768); stall_profile=NULL; stall_guard=0;
+    fake_file("/Documents/PersonalDesktop/nota.txt",5,2); fake_file("/Documents/PersonalDesktop/altro.txt",5,3);
+    command(DF_REFRESH,-1); stall_settle();
+    int i=named("nota.txt"), j=named("altro.txt"); assert(i>=3 && j>=3);
+    assert(desk_shell_folder_click(&d,2)==-EINVAL);
+    d.sh.want_save=0; assert(!desk_shell_folder_click(&d,1) && d.sh.cfg.folder_single_click && d.sh.want_save);
+    char text[CFG_TEXT_MAX]; assert(cfg_format(&d.sh.cfg,text,sizeof(text)) && strstr(text,"folder_single_click=1\n"));
+    struct ciuki_settings parsed; cfg_defaults(&parsed); assert(!cfg_parse(&parsed,text,strlen(text)) && parsed.folder_single_click);
+    uint64_t t=folder_clock(CLOCK_MONOTONIC), dbl=(uint64_t)d.sh.cfg.double_click_ms*1000000ull;
+    web_opened[0]=0; d.open_path=web_open; label_click(i,t); stall_settle();
+    assert(strstr(web_opened,"nota.txt") && !d.sh.rename_click_ns);   /* one click opened it */
+    /* Ctrl+click selects without opening. */
+    web_opened[0]=0; d.sh.modifiers=DU_CTRL; label_click(j,t+4*dbl); d.sh.modifiers=0;
+    assert(!web_opened[0] && desk_shell_icon_marked(&d,j));
+    /* A drag from an icon never opens it. */
+    d.mouse_x=d.sh.icons[i].box.x+d.sh.icons[i].box.w/2; d.mouse_y=d.sh.icons[i].box.y+20; d.now_ns=t+8*dbl;
+    desk_shell_button(&d,CIUKI_BUTTON_LEFT,1); d.mouse_x+=40; d.mouse_y+=40; desk_shell_motion(&d);
+    d.mouse_x-=40; d.mouse_y-=40; desk_shell_button(&d,CIUKI_BUTTON_LEFT,0); stall_settle();
+    if (d.sh.dnd.active || d.sh.dnd.loading) { desk_shell_key(&d,DU_KEY_ESC,1); desk_shell_key(&d,DU_KEY_ESC,0); stall_settle(); }
+    assert(!web_opened[0]);
+    /* Pointing selects after the hover time, without opening. */
+    for (int k=0;k<d.sh.icon_count;k++) d.sh.icons[k].selected=0;
+    d.sh.icon_selected=-1; d.mouse_x=d.sh.icons[j].box.x+d.sh.icons[j].box.w/2; d.mouse_y=d.sh.icons[j].box.y+20;
+    d.now_ns=t+20*dbl; desk_shell_motion(&d); desk_shell_tick(&d); assert(!desk_shell_icon_marked(&d,j));
+    d.now_ns+=DESK_WEB_POINT_NS/2; desk_shell_tick(&d); assert(!desk_shell_icon_marked(&d,j));
+    d.now_ns+=DESK_WEB_POINT_NS; desk_shell_tick(&d); assert(desk_shell_icon_marked(&d,j) && d.sh.icon_selected==j && !web_opened[0]);
+    /* Double-click style again: one click only selects. */
+    assert(!desk_shell_folder_click(&d,0) && !d.sh.cfg.folder_single_click);
+    t+=40*dbl; label_click(i,t); stall_settle(); assert(!web_opened[0] && desk_shell_icon_marked(&d,i));
+    d.open_path=NULL; stall_destroy(); stall_nodev=0;
+    printf("PASS fx-explorer desktop click style: single click opens, Ctrl selects, drag never opens, point-to-select, settings line, double click restored\n");
+}
 static void accepted_command_case(const char *kind)
 {
     if (!strcmp(kind,"native-listing")) { native_listing_case(); return; }
     if (!strcmp(kind,"rename-ux")) { rename_ux_case(); return; }
+    if (!strcmp(kind,"web-click")) { web_click_case(); return; }
     const char *user="/Documents/PersonalDesktop";
     stall_profile=user; stall_init(1024,768); stall_profile=NULL;
     int source=named("source.txt"); assert(source>=3);

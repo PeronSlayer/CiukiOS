@@ -108,6 +108,9 @@ static void reset(int test_mode)
     app.fs = &fake_fs; app.now = host_now; app.quit = host_quit; app.portrait = host_portrait; app.test = test_mode;
     if (test_mode) app.checkpoint = host_checkpoint;
     assert(!cn_attach(&app, &ui));
+    assert(!strcmp(app.dir,"/Documents")); /* S02: a fresh editor uses My Documents. */
+    /* The historical file-workflow replays explicitly start at the drive root. */
+    snprintf(app.dir,sizeof(app.dir),"/");
 }
 static void ev(int type, int code, int value, int value2)
 {
@@ -911,6 +914,7 @@ static int real_fonts(const char *directory)
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
 #ifdef CN_REAL_FONTS
     if (argc==3 && !strcmp(argv[1],"fonts")) return real_fonts(argv[2]);
 #endif

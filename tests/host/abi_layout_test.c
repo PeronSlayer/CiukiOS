@@ -6,6 +6,25 @@
 #include <ciuki/abi.h>
 #include "../../apps/desktop/protocol.h"
 #include "../../apps/libdeskui/emoji.h"
+#include "../../apps/libdeskui/deskui.h"
+/* fx-explorer: opt-in list options use the widget's existing alignment
+ * padding. The complete i686 du_widget/du_ui oracles below remain unchanged. */
+_Static_assert(DU_LIST_SINGLE_CLICK==1u,"deskui single-click option");
+_Static_assert(DU_LIST_SCROLL_COLUMNS==2u,"deskui horizontal column scrolling option");
+_Static_assert((DU_LIST_SINGLE_CLICK&DU_LIST_SCROLL_COLUMNS)==0u,"deskui list options are distinct");
+_Static_assert(sizeof(((struct du_widget *)0)->list_options)==1,"deskui list options width");
+_Static_assert(__builtin_offsetof(struct du_widget,list_options)==__builtin_offsetof(struct du_widget,no_tabstop)+1,"deskui list options follow no_tabstop");
+#if defined(__i386__)
+_Static_assert(__builtin_offsetof(struct du_widget,list_options)==1531,"deskui i686 list options occupy padding");
+#endif
+/* fx-explorer round 2: the list view background record (du_widget.data of a
+ * DU_LISTVIEW); one pointer then four 32-bit fields on both native widths. */
+_Static_assert(__builtin_offsetof(struct du_list_background,pixels)==0,"list background pixels offset");
+_Static_assert(__builtin_offsetof(struct du_list_background,width)==sizeof(void *),"list background width offset");
+_Static_assert(__builtin_offsetof(struct du_list_background,height)==sizeof(void *)+4,"list background height offset");
+_Static_assert(__builtin_offsetof(struct du_list_background,text_set)==sizeof(void *)+8,"list background text_set offset");
+_Static_assert(__builtin_offsetof(struct du_list_background,text)==sizeof(void *)+12,"list background text offset");
+_Static_assert(sizeof(struct du_list_background)==(sizeof(void *)==4 ? 20 : 24),"list background size");
 /* fx-emoji: picker record has no kernel/wire pointers; both native widths. */
 _Static_assert(sizeof(struct du_emoji_entry)==8+3*sizeof(void *),"emoji entry size");
 _Static_assert(_Alignof(struct du_emoji_entry)==_Alignof(void *),"emoji entry alignment");
@@ -1178,6 +1197,25 @@ _Static_assert(sizeof(((struct du_widget *)0)->find)==16,"fx-shotfix1 du_widget.
 _Static_assert(__builtin_offsetof(struct du_widget,find_len)==1568,"fx-shotfix1 du_widget.find_len");
 _Static_assert(__builtin_offsetof(struct du_widget,find_ns)==1572,"fx-shotfix1 du_widget.find_ns");
 #endif
+_Static_assert(sizeof(struct du_font_choice)==88,"fx-gaps-b font choice size");
+_Static_assert(_Alignof(struct du_font_choice)==4,"fx-gaps-b font choice alignment");
+_Static_assert(__builtin_offsetof(struct du_font_choice,family)==0,"font choice family");
+_Static_assert(__builtin_offsetof(struct du_font_choice,style)==64,"font choice style");
+_Static_assert(__builtin_offsetof(struct du_font_choice,points)==68,"font choice points");
+_Static_assert(__builtin_offsetof(struct du_font_choice,underline)==72,"font choice underline");
+_Static_assert(__builtin_offsetof(struct du_font_choice,strikeout)==76,"font choice strikeout");
+_Static_assert(__builtin_offsetof(struct du_font_choice,color)==80,"font choice color");
+_Static_assert(__builtin_offsetof(struct du_font_choice,charset)==84,"font choice charset");
+_Static_assert(DU_FILE_NAME==766u,"native maximum UTF-8 component");
+_Static_assert(DU_FONT_SCREEN==1u,"native screen font source");
+_Static_assert(DU_FONT_PRINTER==2u,"native printer font source");
+#if defined(__i386__)
+_Static_assert(sizeof(struct du_font_face)==12,"native font catalog face");
+_Static_assert(_Alignof(struct du_font_face)==4,"native font catalog alignment");
+_Static_assert(__builtin_offsetof(struct du_font_face,family)==0,"font catalog family");
+_Static_assert(__builtin_offsetof(struct du_font_face,scripts)==4,"font catalog scripts");
+_Static_assert(__builtin_offsetof(struct du_font_face,sources)==8,"font catalog sources");
+#endif
 /* G16B native common-dialog contracts; no kernel or wire IDs added. */
 _Static_assert(DU_FILE_ALLOW_MULTIPLE==32u,"G16B DU_FILE_ALLOW_MULTIPLE");
 _Static_assert(DU_FILE_READONLY_BOX==64u,"G16B DU_FILE_READONLY_BOX");
@@ -1191,7 +1229,11 @@ _Static_assert(__builtin_offsetof(struct du_file_result,capacity)==4,"G16B du_fi
 _Static_assert(__builtin_offsetof(struct du_file_result,required)==8,"G16B du_file_result.required");
 _Static_assert(__builtin_offsetof(struct du_file_result,count)==12,"G16B du_file_result.count");
 _Static_assert(__builtin_offsetof(struct du_file_result,read_only)==16,"G16B du_file_result.read_only");
-_Static_assert(sizeof(struct du_file_options)==52,"G16B du_file_options size");
+_Static_assert(sizeof(struct du_file_entry)==780,"native UTF-8 file entry size");
+_Static_assert(__builtin_offsetof(struct du_file_entry,name)==0,"native file entry name");
+_Static_assert(__builtin_offsetof(struct du_file_entry,directory)==768,"native file entry kind");
+_Static_assert(__builtin_offsetof(struct du_file_entry,size)==772,"native file entry size field");
+_Static_assert(sizeof(struct du_file_options)==64,"G16B du_file_options size");
 _Static_assert(__builtin_offsetof(struct du_file_options,flags)==0,"G16B du_file_options.flags");
 _Static_assert(__builtin_offsetof(struct du_file_options,title)==4,"G16B du_file_options.title");
 _Static_assert(__builtin_offsetof(struct du_file_options,folder)==8,"G16B du_file_options.folder");
@@ -1205,6 +1247,12 @@ _Static_assert(__builtin_offsetof(struct du_file_options,lister_ctx)==36,"G16B d
 _Static_assert(__builtin_offsetof(struct du_file_options,make_dir)==40,"G16B du_file_options.make_dir");
 _Static_assert(__builtin_offsetof(struct du_file_options,make_dir_ctx)==44,"G16B du_file_options.make_dir_ctx");
 _Static_assert(__builtin_offsetof(struct du_file_options,result)==48,"G16B du_file_options.result");
+_Static_assert(__builtin_offsetof(struct du_file_options,rename_item)==52,"fx-gaps-b du_file_options.rename_item");
+_Static_assert(__builtin_offsetof(struct du_file_options,remove_item)==56,"fx-gaps-b du_file_options.remove_item");
+_Static_assert(__builtin_offsetof(struct du_file_options,operation_ctx)==60,"fx-gaps-b du_file_options.operation_ctx");
+/* fx-gaps-b single-click activation is fx-explorer's DU_LIST_SINGLE_CLICK bit of the one padding byte. */
+_Static_assert(__builtin_offsetof(struct du_widget,list_options)==1531,"fx-gaps-b/fx-explorer du_widget list options padding");
+_Static_assert(DU_FOLDER_EDITBOX==4096u,"fx-gaps-b DU_FOLDER_EDITBOX");
 _Static_assert(sizeof(struct du_folder_options)==44,"G16B du_folder_options size");
 _Static_assert(__builtin_offsetof(struct du_folder_options,title)==0,"G16B du_folder_options.title");
 _Static_assert(__builtin_offsetof(struct du_folder_options,prompt)==4,"G16B du_folder_options.prompt");
@@ -3903,6 +3951,14 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_MEDIA_NONE", CIUKI_MEDIA_NONE, 0u},
     {"constant.CIUKI_MEDIA_USB", CIUKI_MEDIA_USB, 1u},
     {"constant.CIUKI_MEDIA_OPTICAL", CIUKI_MEDIA_OPTICAL, 2u},
+    {"constant.MEDIA_GET_FILESYSTEM", MEDIA_GET_FILESYSTEM, 19750u},
+    {"sizeof.ciuki_media_filesystem", sizeof(struct ciuki_media_filesystem), 32u},
+    {"alignof.ciuki_media_filesystem", _Alignof(struct ciuki_media_filesystem), 4u},
+    {"offsetof.ciuki_media_filesystem.version", __builtin_offsetof(struct ciuki_media_filesystem, version), 0u},
+    {"offsetof.ciuki_media_filesystem.size", __builtin_offsetof(struct ciuki_media_filesystem, size), 4u},
+    {"offsetof.ciuki_media_filesystem.drive", __builtin_offsetof(struct ciuki_media_filesystem, drive), 8u},
+    {"offsetof.ciuki_media_filesystem.generation", __builtin_offsetof(struct ciuki_media_filesystem, generation), 12u},
+    {"offsetof.ciuki_media_filesystem.name", __builtin_offsetof(struct ciuki_media_filesystem, name), 16u},
     {"constant.MEDIA_GET_VOLUME", MEDIA_GET_VOLUME, 19715u},
     {"constant.CIUKI_MEDIA_REMOVABLE", CIUKI_MEDIA_REMOVABLE, 1u},
     {"sizeof.ciuki_media_volume", sizeof(struct ciuki_media_volume), 96u},
