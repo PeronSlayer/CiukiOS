@@ -88,6 +88,7 @@ static inline int dosbox_real_lines(struct dosbox_real_text *out,const char *tex
     }
     return dr_puts("\r\n",out)==EOF ? -1 : 0;
 }
+#include "realmode_views.h"
 /* Build the actual files, not a whitelist translated into typed SETs. DEVICE,
  * INSTALL, DOS, buffers and menus are interpreted by the real DOS kernel.
  * The owned primary wrapper always makes EXIT return to the GUI. */
@@ -117,7 +118,9 @@ static inline int dosbox_real_prepare_startup(const char *command,const char *ke
     int error=0,italian=0;
     if(!error){
         int custom=command[0] && p->dosmode.custom;
-        if(custom ? dosbox_real_lines(cfg,p->dosmode.config) : dosbox_real_copy_text(cfg,DOSBOX_REAL_ROOT "/CONFIG.SYS"))error=errno;
+        int native=error?0:dosbox_real_views(cfg);
+        if(native<0)error=errno;
+        if(!error && (custom ? dosbox_real_lines(cfg,p->dosmode.config) : dosbox_real_copy_text(cfg,DOSBOX_REAL_ROOT "/CONFIG.SYS")))error=errno;
         /* fx-l10n: an Italian UI language boots CiukiDOS mode with country
          * 039 (FreeDOS hard-coded entry, code page 437) and FreeCOM's Italian
          * build (REALDOS.COM /IT -> C:\SYSTEM\DOS\IT\COMMAND.COM). */
@@ -128,12 +131,14 @@ static inline int dosbox_real_prepare_startup(const char *command,const char *ke
         if(!error && dr_puts(italian ? "\r\nSHELL=C:\\SYSTEM\\DOS\\REALDOS.COM /IT\r\n" : "\r\nSHELL=C:\\SYSTEM\\DOS\\REALDOS.COM\r\n",cfg)==EOF)error=EIO;   /* l10n-ignore */
         if(dr_puts(italian ? "@ECHO OFF\r\nSET COMSPEC=C:\\SYSTEM\\DOS\\IT\\COMMAND.COM\r\nPATH C:\\SYSTEM\\DOS;%PATH%\r\n"   /* l10n-ignore */
                            : "@ECHO OFF\r\nSET COMSPEC=C:\\SYSTEM\\DOS\\COMMAND.COM\r\nPATH C:\\SYSTEM\\DOS;%PATH%\r\n",bat)==EOF)error=EIO;   /* l10n-ignore */
+        if(!error && native>0 && dr_puts("SET windir=C:\\WINDOWS\r\nSET SystemRoot=C:\\WINDOWS\r\nSET winbootdir=C:\\WINDOWS\r\n"   /* l10n-ignore */
+                                        "SET TEMP=C:\\WINDOWS\\TEMP\r\nSET TMP=C:\\WINDOWS\\TEMP\r\n",bat)==EOF)error=EIO;   /* l10n-ignore */
         if(!error && custom && dosbox_real_lines(bat,p->dosmode.autoexec))error=errno;
         /* fx-layout L5: real mode sees the volume's physical names, never
          * the kernel's C:\WINDOWS view. On a native session the Windows
          * directory's backing folder is the contract's COMPAT_WINDOWS (77),
          * C:\CIUKIOS\SYSTEM\COMPAT\WINDOWS, every component an 8.3 name. */
-        if(!custom && profile_native(profile_root_path())){
+        if(!custom && native>0){
             char windows[80];const char *backing=nl_name_machine_path(77,true);size_t n=0;
             for(;backing[n] && n+1<sizeof(windows);n++)windows[n]=backing[n]=='/'?'\\':backing[n]>='a'&&backing[n]<='z'?(char)(backing[n]-32):backing[n];
             windows[n]=0;

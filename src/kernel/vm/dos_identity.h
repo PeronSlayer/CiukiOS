@@ -29,8 +29,8 @@ struct dos_identity {
 };
 /* Data roots, DOS-spelled on the system volume (drive C: of the host VFS).
  * With a committed profile every location is inside PROFILE(uid); the
- * legacy machine locations remain only for the interim bootstrap session
- * (no committed profile, an administrator) and kernel-internal VMs. */
+ * legacy machine locations remain on layout 0 only. Layout 1 refuses an
+ * interactive session without a profile; internal VMs use System/Temp/DOS. */
 enum dos_identity_root {
     DOS_ROOT_STORE,     /* persistent per-title COW, the desktop C: (fx-dosc)
                          * and their archives */

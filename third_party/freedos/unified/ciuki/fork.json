@@ -5,11 +5,11 @@
       "source": "ciuki/fork/drivers/ciukidf.asm"
     },
     "hdr/ciuki.h": {
-      "sha256": "40aea577f91322e8edfd2b3ecb8990470dcbb4c212df905a42f0cafac0e1d118",
+      "sha256": "c17fe017d17ca2fbe51656da2200286a8a3d307d090ee9395de0fd47a672de7c",
       "source": "ciuki/fork/hdr/ciuki.h"
     },
     "kernel/ciuki.c": {
-      "sha256": "56236fddf024358f33e5a9e64ed74d6108293738e258f18b530f081189fb7dbd",
+      "sha256": "6a039953bf2d2dd55043d685149c03b41a79c45de2b812738fcfae430c1af49d",
       "source": "ciuki/fork/kernel/ciuki.c"
     },
     "kernel/ciukinit.c": {
@@ -20,10 +20,11 @@
   "base": "unmodified except patch 0001 (reproducible date)",
   "changed": {
     "hdr/cds.h": "5c9640d2701eec2f2f43cde6ec37aa16f837aa185eb679fa1a1ed28849f11924",
-    "kernel/config.c": "b6aeaa77f1f9b5f8c7b0c4217b92a4f492d4fb11739d00445f7144fe5d78356a",
+    "kernel/config.c": "9ed548fa89e4a4fee90d9cbbf10d7b38e166fc714ecc5bf93f248827fbd53cc1",
     "kernel/dosfns.c": "9090c3b435dcb5b3736fac9cf3dad906da00c62bd33f45f0f5fd67e3b0c99ce9",
     "kernel/entry.asm": "1341ab747a790e05960acd8ad34c4b4ef26efbe70fa813c51f57e1baa8f7c92b",
-    "kernel/fatfs.c": "92569cfd60265d32e862b8565a90bec608263bb25543ee9dabce9433a1f935ef",
+    "kernel/fatdir.c": "f5c07eb62b4d0a3322f943ae3df8ceb5573a3a5e7cee6a2ba81c1ad681e054f5",
+    "kernel/fatfs.c": "953d1102e591503d4629e3234760c043a26ca99e1b879a3b42026b441cb7ff91",
     "kernel/fcbfns.c": "65b8769c5293c12749c84d3bd0d798de0a11bbf48227f67df17883fc4997cc7a",
     "kernel/int2f.asm": "ddbc1d55bb3395303f1993afec4ba453bc9891e3c47d357ca645381f56bd97f6",
     "kernel/inthndlr.c": "7ec5bfad2d2e0a31dd386e9f710f0854b6d8215ffaa2926e982d78a7d12252d6",
@@ -39,10 +40,10 @@
   },
   "identity": "CIUKIDOS K2043 3",
   "license": "GPL-2.0-or-later",
-  "modification": "CiukiDOS fork: patch 0001 (reproducible date), patch 0002 (DFV2 binding, lifecycle, FCB and NLS) and added fork files",
+  "modification": "CiukiDOS fork: patch 0001 (reproducible date), patch 0002 (DFV2 binding, lifecycle, FCB, NLS and native layout views) and added fork files",
   "patch": {
     "path": "ciuki/patches/0002-ciukidos-dfv2-binding.patch",
-    "sha256": "02031a43a7ee9e67f5519a56c7adc7ea20b51b129c6075446cca89444b9bd5af"
+    "sha256": "1ff84971028a1f9876ae5d39defbef4a6083ae1785da8e852643a385af3fa62c"
   },
   "schema": 1
 }

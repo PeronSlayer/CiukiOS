@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "dos_identity.h"
 #include "../fs/native_layout_names.h"
+#include "../fs/native_namespace.h"
 #include <ciuki/security.h>
 #include <ciuki/files.h>
 #ifdef FS_HOST
@@ -22,6 +23,7 @@
 #pragma weak security_subject_matches
 #pragma weak security_subject_credential
 #pragma weak security_session_profile
+#pragma weak native_layout_active
 #pragma weak proc_supervisor
 #pragma weak vfs_resolve_subject_locked
 #pragma weak px_policy_check_locked
@@ -38,6 +40,10 @@
 static const char legacy_store[] = "C:\\SYSTEM\\DOS\\SAVES";
 static const char legacy_scratch[] = "C:\\SYSTEM\\DOS";
 static const char legacy_export[] = "C:\\Documents\\Saves";
+/* Internal diagnostics have no user data. Never write overlays into the
+ * layout-1 bootstrap anchor; interactive VMs require a committed profile. */
+static bool native_machine(void)
+{ return native_layout_active && native_layout_active(); }
 
 static bool administrator(const struct ciuki_credential *c)
 {
@@ -90,6 +96,7 @@ int dos_identity_capture(struct dos_identity *id, struct process *p)
     /* The interim bootstrap desktop (no committed profile) is an
      * administrator; any other session without a profile is refused. */
     if (!next.profile[0] && !next.admin) return -EACCES;
+    if (!next.profile[0] && native_machine()) return -EACCES;
     if ((e = security_subject_get(s))) return e;
     next.subject = s;
     *id = next;
@@ -162,6 +169,13 @@ int dos_identity_root(const struct dos_identity *id, enum dos_identity_root whic
     out[0] = 0;
     size_t used = 0;
     if (!id->profile[0]) {
+        if (native_machine()) {
+            if (!id->system) return -FS_EACCES;
+            const char *native = which == DOS_ROOT_STORE ? "C:\\CiukiOS\\System\\Temp\\DOS\\Saves" :
+                                 which == DOS_ROOT_SCRATCH ? "C:\\CiukiOS\\System\\Temp\\DOS" :
+                                 "C:\\CiukiOS\\Shared\\Documents\\Saves";
+            return append(out, size, &used, native);
+        }
         const char *legacy = which == DOS_ROOT_STORE ? legacy_store :
                              which == DOS_ROOT_SCRATCH ? legacy_scratch : legacy_export;
         return append(out, size, &used, legacy);
@@ -182,7 +196,8 @@ int dos_identity_export_name(const struct dos_identity *id, const char *folder, 
     if (e) return e;
     size_t n = strlen(root);
     if (strncmp(folder, root, n) || (folder[n] && folder[n] != '\\')) return -FS_EINVAL;
-    const char *label = id->profile[0] ? "Documents\\Saves" : root;
+    const char *label = id->profile[0] ? "Documents\\Saves" :
+                        id->system && native_machine() ? "Shared\\Documents\\Saves" : root;
     int count = identity_format(out, 32, "%s%s", label, folder + n);
     return count < 0 || count >= 32 ? -FS_ENAMETOOLONG : 0;
 }
@@ -194,7 +209,10 @@ int dos_identity_prepare(const struct dos_identity *id, struct vfs_table *t, enu
     /* Create only below the profile root (or the legacy parent), which
      * the account/owner service provisions; never the profile itself. */
     size_t base = id->profile[0] ? 2 + strlen(id->profile) : strlen(root);
-    if (!id->profile[0]) {
+    if (!id->profile[0] && id->system && native_machine() && which != DOS_ROOT_EXPORT) {
+        /* Temp is provisioned by the native image; DOS and Saves are ours. */
+        base = strlen("C:\\CiukiOS\\System\\Temp");
+    } else if (!id->profile[0]) {
         while (base > 2 && root[base - 1] != '\\') base--;
         if (base > 2) base--;
     }
