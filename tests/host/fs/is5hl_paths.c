@@ -152,6 +152,8 @@ static void shortcut_reboot(uint32_t user,const char *directory) {
     px_release(client->cwd);client->cwd=0;
     CHECK(!vfs_detach(&vfs,2) && !vfs_detach(&vfs,4));vfs_destroy(&vfs);cache_destroy(&cache);
     memset(volumes,0,sizeof(volumes));CHECK(!cache_init(&cache,8u*1024u*1024u));vfs_init(&vfs);cache.refresh=refresh_partition;
+    /* Reboot reconstructs the same nonblocking partition coherency policy. */
+    cache.lookup_current=partition_current;
     for(unsigned i=0;i<2;i++) {
         CHECK(!fat_mount(&volumes[i],&cache,blkpart_device(&partitions[i]),0,partitions[i].block.capacity,true));
         CHECK(!vfs_attach(&vfs,2+i*2,&volumes[i]));

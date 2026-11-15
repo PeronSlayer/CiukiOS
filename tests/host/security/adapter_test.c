@@ -545,7 +545,8 @@ static int verify(const struct ciuki_security_link *l, uint32_t op, uint64_t id,
     uint8_t request[ACCT_AUTH_BODY_BYTES]={0}; uint32_t bytes=0;
     CHECK(!acct_challenge_encode(issued,0,request,64));
     uint8_t *s=request+64;
-    wr32(s,2); wr64(s+8,issued->attempt); wr32(s+16,issued->session); wr32(s+20,issued->console);
+    /* SUBMIT_AUTH v3 carries the current ACCT_SECRET-sized fields. */
+    wr32(s,3); wr64(s+8,issued->attempt); wr32(s+16,issued->session); wr32(s+20,issued->console);
     wr32(s+24,(uint32_t)strlen(name)); wr32(s+28,(uint32_t)strlen(secret)); strcpy((char *)s+48,name); strcpy((char *)s+80,secret);
     wr32(s+36,issued->uid); wr64(s+40,issued->accounts_generation);
     frame_generation=issued->accounts_generation;

@@ -70,6 +70,7 @@ __attribute__((weak)) DWORD W32API GetEnvironmentVariableA(const char *name,char
 }
 static BOOL message_drive_held, use_appearance_snapshot;
 static unsigned gaps_publications;
+static BOOL access_subscribed;
 static UINT message_file_requests, appearance_fixture_serial;
 static char snapshot_appearance[AP_HEX_BYTES+1];
 static char g23_config[65536],g23_pending[65536];
@@ -537,7 +538,19 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   }
   if (call == CIUKI_SYS_CHANNEL_SEND) {
     struct ciuki_message *publication=(void *)(uintptr_t)b;
-    if(publication->data[1]==DESK_ACCESS_PUBLISH) { gaps_publications++; return 0; }
+    if(publication->data[1]==DESK_ACCESS_SUBSCRIBE)
+      access_subscribed=desk_get32(publication->data+16)!=0;
+    if(publication->data[1]==DESK_ACCESS_PUBLISH) {
+      gaps_publications++;
+      if(access_subscribed) {
+        CHECK(in_tail-in_head<256);
+        struct ciuki_message *event=&incoming[in_tail++%256];
+        desk_v3_message(event,DESK_ACCESS_EVENT,28,0,0,0);
+        memcpy(event->data+16,publication->data+16,28);
+        desk_put32(event->data+40,u32_pid()); /* authenticated publisher */
+      }
+      return 0;
+    }
     CHECK(outgoing_count < sizeof(outgoing) / sizeof(outgoing[0]));
     struct ciuki_message *sent = (void *)(uintptr_t)b;
     outgoing[outgoing_count++] = *sent;
