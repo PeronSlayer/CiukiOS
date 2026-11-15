@@ -441,7 +441,7 @@ void u32_child_outline_resume(struct u32_child_outline **saved) {
  * window does not move or size, a minimized one does not size. */
 void u32_child_track(HWND h, UINT command, LPARAM lp) {
   struct u32_window *w = u32_window(h);
-  if (!child(w) || (w->style & WS_MAXIMIZE))
+  if (!w || (w->style & WS_MAXIMIZE))
     return;
   BOOL size = (command & 0xfff0u) == SC_SIZE;
   UINT low = command & 0x0fu, edge = size ? low : 0;
@@ -456,10 +456,12 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
     return;
   HWND parent = w->parent;
   RECT start = w->rect, pending = start, area;
+  if (!child(w)) { GetWindowRect(h,&start); pending=start; }
   BOOL full = 1, changed = 0, accept = 0;
   SystemParametersInfoA(38 /* SPI_GETDRAGFULLWINDOWS */, 0, &full, 0);
-  GetClientRect(w->parent, &area);
-  POINT po = u32_origin(u32_window(w->parent));
+  if (child(w)) GetClientRect(w->parent, &area);
+  else { SystemParametersInfoA(48 /* SPI_GETWORKAREA */,0,&area,0); full=1; }
+  POINT po = child(w) ? u32_origin(u32_window(w->parent)) : (POINT){0,0};
   OffsetRect(&area, po.x, po.y);
   POINT anchor = {(int16_t)lp, (int16_t)(lp >> 16)};
   if (!mouse)

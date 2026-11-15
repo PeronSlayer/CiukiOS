@@ -107,9 +107,9 @@ PIN = "PIN-FROM-FIRST-RUN"
 # (reviewed 2026-10-29: the button sits below the Usage group, inside the page).
 # fx-pins46: reviewed Properties backgrounds with fitted Details columns; sheets unchanged.
 # fx-props: aligned General, Shortcut, Permissions and shared game settings; rendered frames inspected.
-G6_FRAMES = {'fx-props-duke.xrgb': 'd25a4582b64832e55f1fe2304260ef9a5eb8c37f659f6fce6bc6b7394bdb6ac5',
+G6_FRAMES = {'fx-props-duke.xrgb': '7738ed6d1a4db0d96bfcecb77ad89c4bfa248cd16c5ba3fb7aeaa104fea63268',
  'fx-props-permissions.xrgb': '31dca110c8fdc706ad14ec30ab6bf3b164a1a0a248d4d5e37d5ea857c615537f',
- 'fx-props-shortcut.xrgb': '05bbeb43c04dee29a88d507efbeb9eb347e3c09c08f31931964987563e6e97cf',
+ 'fx-props-shortcut.xrgb': 'f0496ec28b02dd8b5ab2d436bbfe78863efacfc8186120676bb8a9113c689a86',
  'g6-attributes.xrgb': 'ef381979439011ce9934ff17ca626a10b7dc4a597e30fbd6f16172b956de9c2c',
  'g6-counting.xrgb': 'ed81a6b516cf3836c1ecf50a2f8f7b8e496bccebf16b4e9e596012eaa312868f',
  'g6-dos-screen.xrgb': '42bd88384772927fe4def8a07a1eeeab4e7a22a4848c7db081dd8d41f44ff5af',

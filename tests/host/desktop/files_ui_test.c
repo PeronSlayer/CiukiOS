@@ -981,6 +981,27 @@ static void file_drag_tests(void)
     key(DU_KEY_ENTER); assert(du_dialog_id(&ui) && strstr(ui.dialog.text,"KeepTwo.txt"));
     key(DU_KEY_ENTER); assert(!du_dialog_id(&ui)); fake_readonly[0]=0;
     puts("PASS fx-dnd2 DD-7 Files drop: both copies retained, summary followed by each named warning on acknowledgement");
+    /* Unmapped UNC shares participate through the same live target pipeline.
+     * Kept after the pinned rubber-band frames: its completed copies change Undo state. */
+    char unc_back[FM_PATH];snprintf(unc_back,sizeof(unc_back),"%s",app.model.path);
+    fake_create("//server",FM_DIR);fake_create("//server/share",FM_DIR);fake_file("//server/share/Remote.txt",7,1);
+    assert(!files_navigate(&app,"//server/share"));files_test_wait(&app);
+    body=du_list_body(LIST());int bx=body.x+body.w-30,by=body.y+body.h-30;
+    save_drag("/Documents/Desktop/Third.txt",'F');
+    assert(over(140,bx,by,0)==FM_EFFECT_COPY && (status_allowed&FM_EFFECT_COPY));
+    files_drag_drop(&app,140,bx,by,FM_EFFECT_COPY);tick();files_test_wait(&app);
+    assert(fake_lookup("//server/share/Third.txt")>=0 && fake_lookup("/Documents/Desktop/Third.txt")>=0);
+    /* A right drag receives all permitted choices and can complete Copy. */
+    save_drag("//server/share/Remote.txt",'F');assert(!files_navigate(&app,"/Documents/Target"));files_test_wait(&app);
+    body=du_list_body(LIST());bx=body.x+body.w-30;by=body.y+body.h-30;
+    assert(over(141,bx,by,0)==FM_EFFECT_COPY && status_allowed==FM_EFFECTS);
+    files_drag_drop(&app,141,bx,by,FM_EFFECT_COPY);tick();files_test_wait(&app);
+    assert(fake_lookup("/Documents/Target/Remote.txt")>=0 && fake_lookup("//server/share/Remote.txt")>=0);
+    /* Later frames show /Documents/Target: drop the fixture's network copies again. */
+    const char *made[]={"/Documents/Target/Remote.txt","//server/share/Third.txt","//server/share/Remote.txt","//server/share","//server"};
+    for(unsigned k=0;k<sizeof(made)/sizeof(*made);k++) { int n=fake_lookup(made[k]);assert(n>=0);fake_nodes[n].live=0; }
+    assert(!files_navigate(&app,unc_back));files_test_wait(&app);app.note[0]=0;
+    puts("PASS fx-w98func2 live Files UNC drops both directions copy data and preserve sources");
     files_destroy(&app); fake_assert_clean();
 }
 

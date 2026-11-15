@@ -3,6 +3,7 @@
  * Behaviour and sources: docs/design/common-dialogs.md. Integer-only, no
  * allocation; transient overlays (combo list, tooltip) are drawn last. */
 #include "internal.h"
+#include "l10n.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -174,7 +175,7 @@ int du_combo_key(struct du_ui *u, struct du_widget *w, unsigned code)
 
 int du_combo_press(struct du_ui *u, struct du_widget *w, int button, int x, int y)
 {
-    (void)y;
+    if (button == 2 && w->editable) return du_text_menu(u,w,0,x,y);
     if (button != 1) return 1;
     int on_button = x >= w->box.x + w->box.w - COMBO_BTN - 2 || !w->editable;
     if (!on_button) {      /* caret placement in the edit field */
@@ -599,29 +600,69 @@ void du_repeat_tick(struct du_ui *u)
     du_timer_start(u, DU_TIMER_REPEAT, REPEAT_NEXT_NS, 0);
 }
 
+/* Hot key entry uses the same scan/VK mapping as USER and desktop launch. */
+#include "../desktop/input_vk.h"
+void du_hotkey_format(char *out,size_t cap,unsigned key)
+{
+    if(!key) {if(cap)out[0]=0;return;}
+    unsigned vk=key&255u,mods=key>>8;
+    char name[32];
+    /* Key names share du_format_key's "key" catalogue entries. */
+    static const char *const arrows[]={NC_("key","Left"),NC_("key","Up"),NC_("key","Right"),NC_("key","Down")};
+    if (vk>=0x70 && vk<=0x87) snprintf(name,sizeof(name),"F%u",vk-0x6f);
+    else if (vk>=0x25 && vk<=0x28) snprintf(name,sizeof(name),"%s",C_("key",arrows[vk-0x25]));
+    else if (vk==0x21) snprintf(name,sizeof(name),"%s",C_("key","PgUp"));
+    else if (vk==0x22) snprintf(name,sizeof(name),"%s",C_("key","PgDn"));
+    else if (vk==0x23) snprintf(name,sizeof(name),"%s",C_("key","End"));
+    else if (vk==0x24) snprintf(name,sizeof(name),"%s",C_("key","Home"));
+    else if (vk==0x2d) snprintf(name,sizeof(name),"Ins");
+    else if (vk==0x2e) snprintf(name,sizeof(name),"%s",C_("key","Del"));
+    else if (vk==0x20) snprintf(name,sizeof(name),"%s",C_("key","Space"));
+    else if ((vk>='0' && vk<='9') || (vk>='A' && vk<='Z')) snprintf(name,sizeof(name),"%c",(char)vk);
+    else snprintf(name,sizeof(name),_("Key %u"),vk);
+    snprintf(out,cap,"%s%s%s%s",mods&2?"Ctrl+":"",mods&4?"Alt+":"",mods&1?C_("key","Shift+"):"",name);
+}
+int du_hotkey_key(struct du_ui *u,struct du_widget *w,unsigned code)
+{
+    if (!w || !w->hotkey_capture || w->disabled || code==DU_KEY_TAB ||
+        code==DU_KEY_ENTER || code==DU_KEY_ESC || code==DU_KEY_SPACE) return 0;
+    if (code==DU_KEY_BACKSPACE || code==DU_KEY_DELETE) { w->value=0; w->text[0]=0; }
+    else {
+        unsigned vk=ciuki_input_vk(u->input_layout,code);
+        if (!vk || vk==0x10 || vk==0x11 || vk==0x12) return 1;
+        unsigned mods=(u->modifiers&DU_SHIFT?1u:0u)|(u->modifiers&DU_CTRL?2u:0u)|(u->modifiers&DU_ALT?4u:0u);
+        if (!(mods&6u)) mods|=6u;
+        if (code&0x100) mods|=8u;
+        w->value=(int)(vk|(mods<<8));
+        du_hotkey_format(w->text,sizeof(w->text),(unsigned)w->value);
+    }
+    w->anchor=0; w->cursor=strlen(w->text);
+    du_invalidate(u,w->box);du_post(u,DU_EV_CHANGE,w->id,0);return 1;
+}
+
 /* ---- edit undo (EM_UNDO) ---------------------------------------------- */
 enum { UNDO_TYPING = 1, UNDO_OTHER = 2, UNDO_DELETING = 3 };
 
-void du_undo_note(struct du_ui *u, const struct du_widget *w, const char *old_text, size_t old_cursor, size_t old_anchor, int kind)
+void du_undo_note(struct du_ui *u, struct du_widget *w, const char *old_text, size_t old_cursor, size_t old_anchor, int kind)
 {
     /* Consecutive typing, or consecutive Backspace/Delete, is one undo step. */
-    if (u->undo.w == w && u->undo.kind == kind && kind != UNDO_OTHER) return;
-    u->undo.w = w; u->undo.kind = kind; u->undo.cursor = old_cursor; u->undo.anchor = old_anchor;
-    snprintf(u->undo.text, sizeof(u->undo.text), "%s", old_text);
+    if (u->undo.w == w && w->edit_undo.kind == kind && kind != UNDO_OTHER) return;
+    u->undo.w = w; w->edit_undo.kind = kind; w->edit_undo.cursor = old_cursor; w->edit_undo.anchor = old_anchor;
+    snprintf(w->edit_undo.text, sizeof(w->edit_undo.text), "%s", old_text);
 }
 
 int du_edit_undo(struct du_ui *u, struct du_widget *w)
 {
-    if (w->disabled || u->undo.w != w) return 0;
+    if (w->disabled || !w->edit_undo.kind) return 0;
     char now[DU_TEXT_MAX]; snprintf(now, sizeof(now), "%s", w->text);
     size_t cursor = w->cursor, anchor = w->anchor;
-    snprintf(w->text, sizeof(w->text), "%s", u->undo.text);
-    w->cursor = u->undo.cursor; w->anchor = u->undo.anchor;
+    snprintf(w->text, sizeof(w->text), "%s", w->edit_undo.text);
+    w->cursor = w->edit_undo.cursor; w->anchor = w->edit_undo.anchor;
     size_t len = strlen(w->text);
     if (w->cursor > len) w->cursor = len;
     if (w->anchor > len) w->anchor = len;
-    snprintf(u->undo.text, sizeof(u->undo.text), "%s", now);
-    u->undo.cursor = cursor; u->undo.anchor = anchor; u->undo.kind = UNDO_OTHER;   /* the next undo redoes */
+    snprintf(w->edit_undo.text, sizeof(w->edit_undo.text), "%s", now);
+    w->edit_undo.cursor = cursor; w->edit_undo.anchor = anchor; w->edit_undo.kind = UNDO_OTHER;   /* the next undo redoes */
     w->offset = 0;
     du_invalidate(u, w->box);
     du_post(u, DU_EV_CHANGE, w->id, 0);

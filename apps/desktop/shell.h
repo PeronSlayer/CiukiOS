@@ -280,11 +280,15 @@ struct desk_shell {
     int notify_history_open, notify_history_row, notify_history_part, notify_history_press;
     unsigned notify_history_top, notify_tray_shown;
     uint32_t notify_drawn_id[NC_VISIBLE]; struct desk_box notify_drawn[NC_VISIBLE];   /* last damaged panel boxes */
-    int switcher, switch_pick, switch_count, switch_list[16];
+    int desktop_raised;
+    int task_page_manual, task_page;
+    int switcher, switch_pick, switch_count, switch_list[DESK_CLIENTS];
     int about_tab, about_scroll, shutdown_choice, shutdown_sel, message_kind;   /* shutdown_sel: SD_STANDBY/SD_SHUTDOWN/SD_RESTART radio */
     int confirm;                    /* G2: SH_CONFIRM_*, the message window asks Yes or No */
     char run_text[DESK_RUN_MAX]; unsigned run_length;
     struct desk_run_ui *run;
+    struct du_ui *text_editor, *shutdown_ui;
+    int text_editor_mode, shutdown_ui_window;
     unsigned run_history_request;
     char run_saves[DESK_RUN_MRU][DESK_RUN_MAX];
     unsigned run_save_count;

@@ -58,45 +58,11 @@ static int custom_seed(struct custom_worker *w)
     if (!error) error=sh_write_atomic(marker,"1\n",2);
     return error;
 }
+static int custom_launch_record(const struct desk_launch_record *record)
+{ return ciuki_win32_shell_launch(record); }
 static int custom_open_path(const char *path)
 {
-    struct desk_launch_record *r=calloc(1,sizeof(*r));
-    if (!r) return -ENOMEM;
-    int error=0;size_t n=strlen(path);
-    if (n>4 && !strcasecmp(path+n-4,".lnk")) error=sh_shortcut_read(path,r);
-    else {
-        snprintf(r->target,sizeof(r->target),"%s",path);
-        snprintf(r->label,sizeof(r->label),"%.*s",63,sh_basename(path));r->show=1;
-    }
-    if (!error) {
-        char native[260];snprintf(native,sizeof(native),"%s",r->target);
-        if ((native[0]=='C' || native[0]=='c') && native[1]==':') memmove(native,native+2,strlen(native+2)+1);
-        for (char *p=native;*p;p++) if (*p=='\\') *p='/';
-        struct stat st;
-        const char *program=NULL;size_t length=strlen(native);
-        if (length>4 && !strcasecmp(native+length-4,".url")) {
-            error=sh_url_read(native,r->target,sizeof(r->target));
-            if (!error) program="netsurf";
-        }
-        if (!strncasecmp(r->target,"http://",7) || !strncasecmp(r->target,"https://",8) || !strncasecmp(r->target,"ftp://",6)) program="netsurf";
-        else if (!stat(native,&st) && S_ISDIR(st.st_mode)) program="files";
-        else {
-            const struct desk_catalog_entry *app=desk_catalog_file(native);
-            if (app) program=app->name;
-        }
-        if (program) {
-            if (strchr(r->target,'"')) error=-EINVAL;
-            else {
-                snprintf(r->arguments,sizeof(r->arguments),"\"%s\"",!strcmp(program,"netsurf") ? r->target : native);
-                snprintf(r->target,sizeof(r->target),"/Programs/%s",program);
-            }
-        }
-        if (!error) {
-            int pid=ciuki_win32_shell_launch(r);
-            if (pid<0) error=pid;
-        }
-    }
-    free(r);return error;
+    return sh_open_path(fm_native_vfs(),path,custom_launch_record);
 }
 /* fx-menuhold: the open Start or folder menu still waits for a scan requested
  * at or after its opening. Opening a submenu (Programs asks for a refresh of

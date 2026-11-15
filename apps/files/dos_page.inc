@@ -61,7 +61,8 @@ static int property_dos_collect(struct files_app *a)
             if (strlen(d->items[k].text)>f->maximum) return -ENAMETOOLONG;
             strcpy(db_text(a->property_dos,(unsigned)field),d->items[k].text);
         } else if (f->kind==DB_KIND_HOTKEY) {
-            if (property_parse_hotkey(d->items[k].text,&a->property_dos->hotkey)) return -EINVAL;
+            a->property_dos->hotkey=(uint32_t)d->items[k].value;
+            if (!dosbox_hotkey_valid(a->property_dos->hotkey)) return -EINVAL;
         } else if (f->kind==DB_KIND_CHECK) *db_value(a->property_dos,(unsigned)field)=(uint32_t)!!d->items[k].value;
         else if (f->kind==DB_KIND_BIT) {
             uint32_t *v=db_value(a->property_dos,(unsigned)field);
@@ -98,6 +99,8 @@ static void property_dos_controls(struct files_app *a,int page)
         struct du_widget *w=du_property_control(a->ui,slot++,kind==DB_KIND_TEXT || kind==DB_KIND_HOTKEY ? DU_EDIT : DU_BUTTON,
             PROP_DOS_FIRST+(int)i,(struct du_rect){320,y,254,24},text);
         w->disabled=!a->dos_profile_write;
+        if(kind==DB_KIND_HOTKEY) {w->hotkey_capture=1;w->value=(int)a->property_dos->hotkey;
+            w->help=_("Press the key combination that will open this shortcut. Backspace clears it.");}
     }
     struct du_widget *w=du_property_control(a->ui,slot++,DU_BUTTON,PROP_LINK_FIND,(struct du_rect){24,326,180,26},_("Find Target..."));
     w->disabled=!a->target_open;

@@ -343,6 +343,7 @@ void desk_folder_rename(struct desktop *d, int index)
     struct desk_folder *f = d->sh.folder;
     if (!f || f->busy || f->wizard || index < 3 || index>=d->sh.icon_count || (unsigned)(index-3) >= f->model.count) return;
     d->sh.rename_click_ns=0; d->sh.rename_click_armed=0;
+    d->sh.text_editor_mode=0;
     f->editing = index-3; f->select_all = 1; f->extension_pending = 0;
     snprintf(f->edit, sizeof(f->edit), "%s", f->model.entries[f->editing].name);
     f->cursor = (unsigned)strlen(f->edit);

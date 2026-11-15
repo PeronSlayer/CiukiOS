@@ -3,6 +3,7 @@
  * menu subset and accelerator tables.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "unicode.h"
+#include <w32/ui_language.h>
 #define MENUS 256u
 #define ITEMS_MAX 512u
 #define ACCELS 64u
@@ -1705,21 +1706,21 @@ HMENU W32API GetSystemMenu(HWND h, BOOL revert) {
       return 0;
     struct menu *m = menu(s);
     m->system = 1;
-    AppendMenuA(s, MF_STRING, SC_RESTORE, "&Restore");
-    AppendMenuA(s, MF_STRING, SC_MOVE, "&Move");
-    AppendMenuA(s, MF_STRING, SC_SIZE, "&Size");
-    AppendMenuA(s, MF_STRING, SC_MINIMIZE, "Mi&nimize");
-    AppendMenuA(s, MF_STRING, SC_MAXIMIZE, "Ma&ximize");
+    AppendMenuA(s, MF_STRING, SC_RESTORE, W32_TEXT("&Restore", "&Ripristina"));
+    AppendMenuA(s, MF_STRING, SC_MOVE, W32_TEXT("&Move", "&Sposta"));
+    AppendMenuA(s, MF_STRING, SC_SIZE, W32_TEXT("&Size", "Ri&dimensiona"));
+    AppendMenuA(s, MF_STRING, SC_MINIMIZE, W32_TEXT("Mi&nimize", "Riduci a &icona"));
+    AppendMenuA(s, MF_STRING, SC_MAXIMIZE, W32_TEXT("Ma&ximize", "I&ngrandisci"));
     AppendMenuA(s, MF_SEPARATOR, 0, 0);
     /* fx-mdi: an MDI child's window menu closes with Ctrl+F4 and has Next
      * (Ctrl+F6), SC_NEXTWINDOW (Wine 10.0 user32.rc SYSMENUMDI; Microsoft
      * Learn, "Multiple Document Accelerators"). */
     if (w->exstyle & WS_EX_MDICHILD) {
-      AppendMenuA(s, MF_STRING | MF_DEFAULT, SC_CLOSE, "&Close\tCtrl+F4");
+      AppendMenuA(s, MF_STRING | MF_DEFAULT, SC_CLOSE, W32_TEXT("&Close\tCtrl+F4", "&Chiudi\tCtrl+F4"));
       AppendMenuA(s, MF_SEPARATOR, 0, 0);
-      AppendMenuA(s, MF_STRING, SC_NEXTWINDOW, "Nex&t\tCtrl+F6");
+      AppendMenuA(s, MF_STRING, SC_NEXTWINDOW, W32_TEXT("Nex&t\tCtrl+F6", "S&uccessiva\tCtrl+F6"));
     } else
-      AppendMenuA(s, MF_STRING | MF_DEFAULT, SC_CLOSE, "&Close\tAlt+F4");
+      AppendMenuA(s, MF_STRING | MF_DEFAULT, SC_CLOSE, W32_TEXT("&Close\tAlt+F4", "&Chiudi\tAlt+F4"));
     if (w->cls && (w->cls->c.style & 0x200u)) /* CS_NOCLOSE */
       DeleteMenu(s, SC_CLOSE, MF_BYCOMMAND);
     w->system_menu = s;
@@ -1738,10 +1739,9 @@ static HMENU system_popup(HWND h, const POINT *at, POINT *p) {
        maximized = !!(w->style & WS_MAXIMIZE);
   BOOL sizable = !!(w->style & WS_THICKFRAME);
   EnableMenuItem(s, SC_RESTORE, minimized || maximized ? 0 : MF_GRAYED);
-  /* fx-mdi: USER moves and sizes child windows; a top-level window is moved
-   * and sized by the desktop, which has no request for it. */
-  EnableMenuItem(s, SC_MOVE, is_child && !maximized ? 0 : MF_GRAYED);
-  EnableMenuItem(s, SC_SIZE, is_child && sizable && !minimized && !maximized ? 0 : MF_GRAYED);
+  /* Both top-level and child windows use USER's tracked SetWindowPos path. */
+  EnableMenuItem(s, SC_MOVE, !maximized && !minimized ? 0 : MF_GRAYED);
+  EnableMenuItem(s, SC_SIZE, sizable && !minimized && !maximized ? 0 : MF_GRAYED);
   EnableMenuItem(s, SC_MINIMIZE,
                  !minimized && (w->style & 0x20000u) ? 0 : MF_GRAYED);
   EnableMenuItem(s, SC_MAXIMIZE,

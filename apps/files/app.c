@@ -3828,6 +3828,22 @@ static void command(struct files_app *a, int id)
     if (du_dialog_id(a->ui)) return;
     /* Alt+Enter and the File menu must inspect the focused tree/place
      * object, just as its context menu does, even if the list selects a file. */
+    if (id==C_PROPERTIES && !a->loading && du_focused(a->ui)==W_BAR) {
+        unsigned row=W(a,W_BAR)->active;
+        if (row>=a->bar_count) return;
+        struct files_barref r=a->bar_refs[row];
+        const struct files_favdir *dir=r.dir>=0 ? a->favdirs[r.dir] : NULL;
+        a->tree_target[0]=0;
+        if (r.kind==BAR_ROOT && r.index<a->favorite_count)
+            snprintf(a->tree_target,sizeof(a->tree_target),"%s",a->favorite_paths[r.index]);
+        else if (r.kind==BAR_ENTRY && dir && r.index<dir->count)
+            (void)fm_join(a->tree_target,dir->path,dir->v[r.index].name);
+        else if (r.kind==BAR_VISIT && r.index<a->navigation.visits)
+            snprintf(a->tree_target,sizeof(a->tree_target),"%s",a->navigation.visit[r.index].path);
+        else return; /* day/site headings have no filesystem Properties */
+        a->tree_target_kind=FILES_NODE_FOLDER;
+        id=C_TREE_PROPERTIES;
+    }
     if (id==C_PROPERTIES && !a->loading && (du_focused(a->ui)==W_TREE || du_focused(a->ui)==W_PLACES)) {
         int focus=du_focused(a->ui); unsigned index=W(a,focus)->active;
         if ((focus==W_TREE && index>=a->tree_count) || (focus==W_PLACES && index>=a->place_count)) return;

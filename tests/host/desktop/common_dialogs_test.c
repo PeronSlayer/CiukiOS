@@ -339,13 +339,14 @@ static void edit_undo(void)
     ctrl_key(0x2c); assert(!strcmp(e->text, "abc"));
     key(DU_KEY_HOME); hold(DU_KEY_LSHIFT, 1); key(DU_KEY_RIGHT); hold(DU_KEY_LSHIFT, 0); ctrl_key(0x2d); assert(!strcmp(e->text, "bc"));
     ctrl_key(0x2c); assert(!strcmp(e->text, "abc") && e->cursor == 1 && e->anchor == 0);
-    /* A second edit control has its own history only for the control last edited. */
+    /* Editing a second control preserves the first control's independent Undo. */
     struct du_widget *other = du_add(&u, DU_EDIT, 72, (struct du_rect){300, 190, 160, 22}, "");
     du_focus(&u, 72); key(0x1e); assert(!strcmp(other->text, "a"));
-    du_focus(&u, 71); ctrl_key(0x2c); assert(!strcmp(e->text, "abc") && !strcmp(other->text, "a"));
+    du_focus(&u, 71); ctrl_key(0x2c); assert(!strcmp(e->text, "bc") && !strcmp(other->text, "a"));
+    ctrl_key(0x2c); assert(!strcmp(e->text,"abc")); /* independent redo restores the pinned presentation */
     du_focus(&u, 72); ctrl_key(0x2c); assert(!strcmp(other->text, ""));
     equivalent("edit undo");
-    puts("PASS G16 edit undo: typing and deleting runs, cut, paste, redo by a second undo, Alt+Backspace, last edited control");
+    puts("PASS G16 edit undo: typing and deleting runs, cut, paste, redo by a second undo, Alt+Backspace, independent controls");
 }
 
 static void create_prompt(void)

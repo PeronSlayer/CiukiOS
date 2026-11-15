@@ -5,22 +5,9 @@
 #include "desk_tr.h"   /* fx-l10n */
 #define SH_LINK_MENU_BASE 128
 #define SH_LINK_MENU_DEPTH 16
-static unsigned shortcut_vk(int code)
-{
-    unsigned ch=ciuki_keymap_char(CFG_KEYS_US,(unsigned)code,0);
-    if (ch>='a' && ch<='z') return ch-'a'+'A';
-    if ((ch>='0' && ch<='9') || ch==' ') return ch;
-    if (code>=0x3b && code<=0x44) return 0x70u+(unsigned)code-0x3b;
-    if (code==0x57 || code==0x58) return 0x7au+(unsigned)code-0x57;
-    switch (code) {
-    case DU_KEY_LEFT: return 0x25; case DU_KEY_UP: return 0x26;
-    case DU_KEY_RIGHT: return 0x27; case DU_KEY_DOWN: return 0x28;
-    case DU_KEY_HOME: return 0x24; case DU_KEY_END: return 0x23;
-    case DU_KEY_PGUP: return 0x21; case DU_KEY_PGDN: return 0x22;
-    case DU_KEY_INSERT: return 0x2d; case DU_KEY_DELETE: return 0x2e;
-    default: return 0;
-    }
-}
+#include "input_vk.h"
+static unsigned shortcut_vk(const struct desktop *d,int code)
+{ return ciuki_input_vk((unsigned)d->sh.cfg.keyboard,(unsigned)code); }
 static unsigned shortcut_modifiers(const struct desktop *d,int code)
 {
     return (d->sh.modifiers&DU_SHIFT ? 1u : 0u) |
@@ -30,7 +17,7 @@ static unsigned shortcut_modifiers(const struct desktop *d,int code)
 static int shortcut_hotkey(struct desktop *d,int code,int value)
 {
     if (d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_SHORTCUT) return 0;
-    unsigned vk=shortcut_vk(code), mods=shortcut_modifiers(d,code);
+    unsigned vk=shortcut_vk(d,code), mods=shortcut_modifiers(d,code);
     if (code==0x153 && (mods&6u)==6u) return 0; /* system Ctrl+Alt+Del */
     if (!vk || !(mods&7u)) return 0;
     uint32_t key=vk|(mods<<8);
@@ -168,13 +155,8 @@ static int shortcut_pointer(struct desktop *d,int button,int down)
 }
 static void shortcut_hotkey_text(uint32_t key,char *out,size_t cap)
 {
-    unsigned vk=key&255u,mods=key>>8;
-    if (!vk) { snprintf(out,cap,"%s",DESK_TR(N_("None"))); return; }
-    char name[24];
-    if (vk>=0x70 && vk<=0x7b) snprintf(name,sizeof(name),"F%u",vk-0x6f);
-    else if ((vk>='A' && vk<='Z') || (vk>='0' && vk<='9')) snprintf(name,sizeof(name),"%c",(char)vk);
-    else snprintf(name,sizeof(name),"VK %02X",vk); /* l10n-ignore */
-    snprintf(out,cap,"%s%s%s%s",mods&2 ? "Ctrl+" : "",mods&4 ? "Alt+" : "",mods&1 ? DESK_TRC("key",NC_("key","Shift+")) : "",name);
+    if (!(key&255u)) { snprintf(out,cap,"%s",DESK_TR(N_("None"))); return; }
+    du_hotkey_format(out,cap,key);   /* the same names as Files' hot key control */
 }
 /* A page holds eighteen group previews; file I/O and group enumeration use
  * libdeskui's existing worker. The sheet retains only paths and indices. */
@@ -394,9 +376,9 @@ static int shortcut_key(struct desktop *d,int index,int code,int value)
     else if (code==DU_KEY_TAB) d->sh.shortcut_field=(field+(d->sh.modifiers&DU_SHIFT ? 12u : 1u))%13u;
     else if (code==DU_KEY_ENTER) shortcut_action(d,index,field>=7 ? field : 10u);
     else if (field==3) {
-        unsigned vk=shortcut_vk(code);
+        unsigned vk=shortcut_vk(d,code);
         if (code==DU_KEY_BACKSPACE || code==DU_KEY_DELETE) d->sh.shortcut_record.hotkey=0;
-        else if (vk) {
+        else if (vk && vk!=0x10 && vk!=0x11 && vk!=0x12) {   /* a modifier alone is not a chord */
             unsigned mods=shortcut_modifiers(d,code); if (!(mods&6u)) mods|=6u;
             d->sh.shortcut_record.hotkey=vk|(mods<<8);
         }
