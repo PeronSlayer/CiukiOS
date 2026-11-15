@@ -264,6 +264,9 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         else if (c->ping_pending && !c->ping_queued && !c->unresponsive) loop_deadline(now,c->ping_sent_ns+5000000000ull,&wait);
     }
     if (desk_modal_alert_deadline(d)!=UINT64_MAX) { reason=PAUSE_TIMER; loop_deadline(now,desk_modal_alert_deadline(d),&wait); }
+    if (d->v3_lease_state==2 || (d->v3_lease_state==3 && d->v3_lease_poll)) {
+        reason=PAUSE_TIMER; loop_deadline(now,d->v3_revoke_after,&wait);
+    }
     if (d->shell && !d->power.state) {
         reason=PAUSE_TIMER;
         for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].notice_flash_ns)

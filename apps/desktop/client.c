@@ -4134,9 +4134,12 @@ void desk_v3_revoke(struct desktop *d)
         memset(&d->v3_lease_tuple,0,sizeof(d->v3_lease_tuple));
         return;
     }
+    uint64_t now=d->time_ns ? d->time_ns() : d->now_ns;
+    if (d->v3_lease_state==3 || (d->v3_lease_state==2 && now<d->v3_revoke_after)) return;
     int i=-1;
     for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window_id==d->v3_lease_window) i=k;
     if (!d->v3_restoring) {
+        d->v3_revoke_attempts=0;
         d->v3_restoring=1; d->v3_restore_reported=0;
         d->v3_restore_started=d->time_ns ? d->time_ns() : d->now_ns;
         d->v3_restore_presents=d->presents;
@@ -4146,13 +4149,34 @@ void desk_v3_revoke(struct desktop *d)
     }
     exclusive_liveness(d);
     d->v3_lease_state=2;
-    if (d->v3_lease && d->v3_lease(d,d->v3_lease_pid,0,
-        d->v3_lease_w,d->v3_lease_h,d->v3_lease_bpp,d->v3_lease_generation)) return;
-    if (i>=0) v3_lease_event(d,i,3);
+    int error=d->v3_lease ? d->v3_lease(d,d->v3_lease_pid,0,
+        d->v3_lease_w,d->v3_lease_h,d->v3_lease_bpp,d->v3_lease_generation) : 0;
+    if (error) {
+        if (!d->v3_revoke_attempts) {
+            /* Invalidate the application's surfaces even if hardware recovery
+             * is still pending. Never let it render through the old tuple. */
+            if (i>=0) v3_lease_event(d,i,3);
+            desk_v3_pointer_release(d);
+        }
+        if (++d->v3_revoke_attempts>=3) {
+            d->v3_lease_state=3; d->v3_lease_error=error;
+            now=d->time_ns ? d->time_ns() : d->now_ns;
+            d->v3_revoke_after=now+1000000000ull;
+            if (i>=0) d->clients[i].v3_lease_wanted=0;
+            fprintf(stderr,"[win32] display restore=failed pid=%u attempts=%u error=%d\n",
+                d->v3_lease_pid,d->v3_revoke_attempts,error);
+        } else {
+            now=d->time_ns ? d->time_ns() : d->now_ns;
+            d->v3_revoke_after=now+(50000000ull << (d->v3_revoke_attempts-1));
+        }
+        return;
+    }
+    if (i>=0 && !d->v3_revoke_attempts) v3_lease_event(d,i,3);
     /* Publish the final event before retiring its tuple. Failed restores
      * retain the complete owner above so the retry cannot repaint early. */
     d->v3_lease_state=0; d->v3_lease_window=0; d->v3_lease_carrier=0; d->v3_lease_pid=0;
     d->v3_lease_w=d->v3_lease_h=d->v3_lease_bpp=0; d->v3_lease_started=0;
+    d->v3_revoke_attempts=0; d->v3_revoke_after=0;
     memset(&d->v3_lease_tuple,0,sizeof(d->v3_lease_tuple));
     desk_v3_pointer_release(d); d->cursor_dirty=1; d->scanout_valid=0;
     desk_accel_reset(d,0); d->cursor_loaded=DESK_CURSOR_COUNT; d->hw_cursor=0;

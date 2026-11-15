@@ -429,7 +429,7 @@ static void high_contrast_snapshot(void)
     }
     cleanup(); puts("PASS fx-hicontrast initial snapshot and theme notifications before persistence");
 }
-static unsigned leases, revokes, restart_count, terminated;
+static unsigned leases, revokes, revoke_calls, restart_count, terminated;
 static int lease_error;
 static uint64_t lease_clock;
 static uint64_t lease_time(void) { return lease_clock; }
@@ -445,7 +445,7 @@ static void restored_first_frame(struct desktop *p,const struct desk_client *c,u
 }
 #endif
 static int lease(struct desktop *p,uint32_t pid,int acquire,uint32_t w,uint32_t h,uint32_t bpp,uint32_t gen)
-{ assert(p==&d && (pid==42 || pid==84) && w==320 && h==200 && bpp==8 && gen); if (lease_error) return lease_error; if (acquire) {leases++;p->v3_lease_tuple=(struct desk_lease_tuple){.token=leases,.generation=gen,.mode=0x112,.scale=2,
+{ assert(p==&d && (pid==42 || pid==84) && w==320 && h==200 && bpp==8 && gen); if (!acquire) revoke_calls++; if (lease_error) return lease_error; if (acquire) {leases++;p->v3_lease_tuple=(struct desk_lease_tuple){.token=leases,.generation=gen,.mode=0x112,.scale=2,
     .surface={320,200,320,64000,CIUKI_PRESENT_INDEX8},.native_width=640,.native_height=400,.native_bpp=32};} else revokes++; return 0; }
 static int restart(struct desktop *p,uint32_t pid,uint32_t flags)
 { assert(p==&d && pid==42 && flags==2); restart_count++; return 0; }
@@ -462,6 +462,8 @@ static void request_lease(int root,unsigned id)
 int ciuki_win32_presenter_lease(struct desktop *,uint32_t,int,int,uint32_t,uint32_t,uint32_t,uint32_t);
 void desk_w32_presenter_poll(struct desktop *);
 void presenter_adapter_init(void),presenter_adapter_failure(int),presenter_adapter_timeout(void),presenter_adapter_frame(void);
+void presenter_adapter_advance(unsigned);
+unsigned presenter_adapter_mode_calls(void);
 int presenter_desktop_info(int,struct ciuki_framebuffer_info *),presenter_adapter_suspended(void);
 static int real_lease(struct desktop *p,uint32_t pid,int acquire,uint32_t w,uint32_t h,uint32_t bpp,uint32_t gen)
 {
@@ -505,6 +507,26 @@ static void production_lease_replay(void)
         assert(!desk_redraw(&d));cleanup();
     }
     puts("PASS fx-q3lease: 640x480x16 CDS tool carrier, drawable handoff, first frame, restore; invalid style/owner/focus refused");
+    /* HL creates a dialog while its 640x480x16 lease is active. The failed
+     * restore used to retire the kernel tuple and spin EACCES forever. */
+    setup();presenter_adapter_init();int hl_root=peer(10,42);
+    int hl=create_size(hl_root,20,1,1,DESK_V3_POPUP,0,640,480);
+    d.v3_lease=real_lease; d.display_info=presenter_desktop_info; d.ops.present=ordered_present;
+    struct ciuki_message hl_request;msg(&hl_request,DESK_V3_LEASE,16,1,1);
+    desk_put32(hl_request.data+16,1);desk_put32(hl_request.data+20,640);
+    desk_put32(hl_request.data+24,480);desk_put32(hl_request.data+28,16);
+    assert(!desk_v3_receive(&d,hl_root,&hl_request) && d.v3_lease_state==1);
+    presenter_adapter_failure(1);
+    int prompt=create(hl_root,21,2,1,DESK_V3_OVERLAPPED,0);desk_focus(&d,prompt);
+    assert(d.v3_lease_state==2 && presenter_adapter_suspended());
+    unsigned calls=presenter_adapter_mode_calls();
+    for(unsigned n=0;n<4000;n++)desk_v3_revoke(&d);
+    assert(presenter_adapter_mode_calls()==calls && !desk_redraw(&d));
+    presenter_adapter_advance(50);d.now_ns+=50000000ull;desk_v3_revoke(&d);
+    assert(!d.v3_lease_state && !presenter_adapter_suspended() && presenter_adapter_mode_calls()==calls+1);
+    assert(!desk_redraw(&d) && !d.v3_restoring && d.clients[hl].window);
+    cleanup();
+    puts("PASS fx-hlhang production desktop/presenter: 640x480x16 lease, dialog focus, failed restore, 4000 bounded turns, same-tuple recovery and desktop repaint");
     for(unsigned path=0;path<11;path++) {
         setup();presenter_adapter_init();int root=peer(10,42),a=create(root,20,1,1,0,0);
         create(root,21,2,1,0,0);desk_focus(&d,a);flush();
@@ -899,12 +921,12 @@ static void exclusive_liveness_test(void)
      * after completion, with a new one-second deadline. */
     lease_error=-EBUSY;desk_v3_revoke(&d);assert(d.v3_lease_state==2);
     assert(!desk_ping_tracked(&d,&d.clients[a]));
-    lease_error=0;desk_v3_revoke(&d);assert(!d.v3_lease_state);
-    assert(desk_ping_tracked(&d,&d.clients[a]) && d.clients[a].next_ping_ns==12000000000ull);
+    d.now_ns+=50000000ull;lease_error=0;desk_v3_revoke(&d);assert(!d.v3_lease_state);
+    assert(desk_ping_tracked(&d,&d.clients[a]) && d.clients[a].next_ping_ns==12050000000ull);
     fake_block=0;for(unsigned k=0;k<8;k++)flush();
     assert(!d.clients[root].v3_busy && !d.clients[root].tx_count && !d.clients[root].v3_over_count);
     desk_heartbeat(&d,11999000000ull);assert(!d.clients[a].ping_pending);
-    desk_heartbeat(&d,12000000000ull);assert(d.clients[a].ping_pending);
+    desk_heartbeat(&d,12050000000ull);assert(d.clients[a].ping_pending);
     /* Delivery backlog becomes a normal window's liveness signal again. */
     fake_block=1;
     for(unsigned k=0;k<DESK_TX_MAX+4;k++)desk_queue(&d,a,&m);
@@ -1111,7 +1133,26 @@ static void input_and_lease(void)
     cleanup();
     setup(); root=peer(10,42); a=create(root,20,1,1,0,0); d.v3_lease=lease; request_lease(root,1);
     lease_error=-EBUSY; desk_v3_revoke(&d); assert(d.v3_lease_state==2 && d.v3_lease_pid==42 && !desk_redraw(&d));
-    lease_error=0; desk_v3_revoke(&d); assert(!d.v3_lease_state && !d.v3_lease_pid && !d.v3_lease_tuple.token); cleanup();
+    d.now_ns+=50000000ull; lease_error=0; desk_v3_revoke(&d); assert(!d.v3_lease_state && !d.v3_lease_pid && !d.v3_lease_tuple.token); cleanup();
+    /* boot38's failed restore followed by a stream of EACCES results must
+     * stay bounded even when thousands of event-loop turns are ready. */
+    setup(); root=peer(10,42); a=create(root,20,1,1,0,0); d.v3_lease=lease;
+    request_lease(root,1); unsigned attempts=revoke_calls;
+    lease_error=-EIO; desk_v3_revoke(&d);
+    for (unsigned turn=0;turn<4000;turn++) desk_v3_revoke(&d);
+    assert(revoke_calls==attempts+1 && d.v3_lease_state==2 && !desk_redraw(&d));
+    d.now_ns+=50000000ull; lease_error=-EACCES; desk_v3_revoke(&d);
+    for (unsigned turn=0;turn<4000;turn++) desk_v3_revoke(&d);
+    assert(revoke_calls==attempts+2 && d.v3_lease_state==2);
+    d.now_ns+=100000000ull; desk_v3_revoke(&d);
+    assert(revoke_calls==attempts+3 && d.v3_lease_state==3 && !d.clients[a].v3_lease_wanted);
+    for (unsigned turn=0;turn<4000;turn++) { d.now_ns+=1000000ull; desk_v3_revoke(&d); }
+    assert(revoke_calls==attempts+3 && !desk_redraw(&d));
+    flush(); unsigned lost=0;
+    for (unsigned k=0;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_V3_LEASE_EVENT &&
+        desk_get32(fake_messages[k].data+16)==3) lost++;
+    assert(lost==1); lease_error=0; cleanup();
+    puts("PASS fx-hlhang: EIO then EACCES across 12000 ready turns makes three timed attempts, one lost-surface event, terminal failure keeps composition fenced");
     /* Normal exit, End Task, fault, channel loss, and window destruction
      * share authoritative cleanup; another process must acquire next. */
     for (unsigned path=0;path<5;path++) {

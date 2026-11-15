@@ -19,7 +19,22 @@ static void header(uint8_t *b,const struct reg_remote *r,uint32_t offset,uint32_
 #include <ciuki/channel.h>
 #include <unistd.h>
 #include <time.h>
+#include <poll.h>
 static uint64_t monotonic(void){struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;return (uint64_t)t.tv_sec*1000+(uint32_t)t.tv_nsec/1000000;}
+/* An RPC is a dependency on the server, not a periodic timer. Blocking in
+ * poll lets channel_poll_depend donate priority through REGISTRY to ACCOUNTS.
+ * Keep one deadline across fragments, EINTR and spurious readiness. */
+static int remote_wait(int fd,short events,uint64_t deadline)
+{
+    for(;;){
+        uint64_t now=monotonic();if(now>=deadline){errno=ETIMEDOUT;return -1;}
+        struct pollfd p={.fd=fd,.events=events};
+        int r=poll(&p,1,(int)(deadline-now));
+        if(r>0){if(p.revents&events)return 0;errno=p.revents&POLLNVAL?EBADF:EPIPE;return -1;}
+        if(!r){errno=ETIMEDOUT;return -1;}
+        if(errno!=EINTR)return -1;
+    }
+}
 void reg_remote_close(struct reg_remote *r){if(r->fd>=0)close(r->fd);r->fd=-1;r->endpoint=r->service_generation=r->peer_pid=0;}
 static int connect_registry(struct reg_remote *r)
 {
@@ -46,18 +61,16 @@ int reg_registry_rpc(struct reg_remote *r,unsigned op,const void *in,size_t n,vo
         if(r->service==2&&n==312)wr64(h+40,rd64((const uint8_t *)in+40));
         if(take)memcpy(h+64,(const uint8_t *)in+at,take);m.length=(uint32_t)(64+take);
         while(ciuki_channel_send(r->fd,&m,1)<0){
-            if(errno!=EAGAIN||monotonic()>=deadline)goto transport_error;
-            struct timespec pause={.tv_nsec=1000000};nanosleep(&pause,NULL);
+            if(errno!=EAGAIN||remote_wait(r->fd,POLLOUT,deadline))goto transport_error;
         }
         at+=take;
     }while(at<n);
     at=0;uint32_t total=0;uint64_t generation=0;
     do{
         struct ciuki_message m={0};int got;
-        while((got=ciuki_channel_recv(r->fd,&m,1))<0&&errno==EAGAIN&&monotonic()<deadline){
-            struct timespec pause={.tv_nsec=1000000};nanosleep(&pause,NULL);
-        }
-        if(got!=1)goto transport_error;
+        while((got=ciuki_channel_recv(r->fd,&m,1))<0&&errno==EAGAIN)
+            if(remote_wait(r->fd,POLLIN,deadline))goto transport_error;
+        if(got!=1){if(!got)errno=EPIPE;goto transport_error;}
         if(m.fd_count){for(unsigned i=0;i<m.fd_count;i++)close(m.fds[i]);goto malformed;}
         const uint8_t *h=m.data;uint32_t count=rd32(h+36),length=rd32(h+52);
         if(m.sender_pid!=r->peer_pid||m.length<64||rd32(h)!=0x31435343||rd32(h+4)!=1||rd32(h+8)!=64||
