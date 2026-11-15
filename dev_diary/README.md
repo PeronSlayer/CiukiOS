@@ -214,3 +214,4 @@ Documenti di design, validazione, fonti esterne.
 | [Download HTTPS, attesa idle delle VM DOS e candidato img42](2026-11-12-02-download-https-idle-wait-img42.md) | 12 novembre 2026 | correzione, integrazione, decisione |
 | [Immagine di prova img43 e chiusura di img42](2026-11-13-01-img43-consegna.md) | 13 novembre 2026 | integrazione, prova, consegna |
 | [Aggiornamenti img44, img45b e candidato img46 per la macchina di prova](2026-11-13-02-aggiornamenti-img44-img46.md) | 13-14 novembre 2026 | integrazione, prova hardware, correzione, decisione |
+| [img52a sulla macchina di prova, img53 e prima immagine nel layout nativo](2026-11-15-01-img52a-img53-layout-nativo.md) | 15 novembre 2026 | prova hardware, correzione, integrazione, decisione |
