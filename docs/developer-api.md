@@ -9413,7 +9413,14 @@ Server to USER, authenticated window tuple, signed screen x/y (8 bytes).
 Open the application's own system menu at its task button.
 
 ```c
-DESK_V3_SYSTEM_MENU = 116
+DESK_V3_SYSTEM_MENU = 116,
+```
+
+Client to desktop: visible (0/1), signed screen x/y, outer w/h.
+Composited preview only; no window placement or surface change.
+
+```c
+DESK_V3_TRACK_OUTLINE = 117
 };
 ```
 

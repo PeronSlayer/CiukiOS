@@ -1003,6 +1003,7 @@ static void mdi_drag_policy(HWND kid[3]) {
         mdi_track_full = full;
         mdi_track_proposals = mdi_track_checks = 0;
         mdi_logged = 0;
+        if(size)PostMessageA(h, WM_KEYDOWN, VK_RIGHT, 0); /* select the sizing edge */
         PostMessageA(h, WM_KEYDOWN, VK_RIGHT, 0);
         PostMessageA(h, MDI_TRACK_CHECK, 0, 0);
         PostMessageA(h, WM_KEYDOWN, accept ? VK_RETURN : VK_ESCAPE, 0);

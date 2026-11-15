@@ -619,6 +619,8 @@ struct desktop {
     struct desk_box resize_start;
     struct desk_box geometry_preview;
     int geometry_outline;
+    int v3_outline_window; /* slot + 1; cleared on disconnect */
+    struct desk_box v3_outline;
     int keyboard_geometry;       /* 1 move, 2 size; drag identifies the window */
     int geometry_zoomed;
     struct desk_box geometry_restore;

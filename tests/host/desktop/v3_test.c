@@ -1692,6 +1692,36 @@ static void zero_token_requests(void)
     cleanup();
     puts("PASS zero-token actions rejected without invalid RESULT; requested results preserve success/errors");
 }
+/* Top-level tracking previews are ordinary compositor overlays, never PLACE. */
+static void tracking_outline(void)
+{
+    setup();int root=peer(10,42),w=create(root,20,1,1,DESK_V3_OVERLAPPED,0);
+    struct desk_box frame=d.clients[w].frame;assert(!desk_redraw(&d));
+    uint32_t *before=malloc(800*600*4),*incremental=malloc(800*600*4);assert(before && incremental);
+    memcpy(before,d.pixels,800*600*4);
+    struct ciuki_message m;msg(&m,DESK_V3_TRACK_OUTLINE,20,1,1);
+    desk_put32(m.data+16,1);desk_put32(m.data+20,20);desk_put32(m.data+24,60);
+    desk_put32(m.data+28,320);desk_put32(m.data+32,190);check_packet(&m,1,NULL);
+    struct desk_packet p;struct ciuki_message bad=m;
+    desk_put32(bad.data+16,2);assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m;desk_put32(bad.data+28,0);assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m;desk_put32(bad.data+32,8193);assert(!desk_parse(&bad,1,NULL,&p));
+    assert(!desk_v3_receive(&d,root,&m) && d.v3_outline_window==w+1);
+    assert(!memcmp(&frame,&d.clients[w].frame,sizeof(frame)) && !desk_redraw(&d));
+    assert(memcmp(before,d.pixels,800*600*4) && d.pixels[60*800+20]==0x101010);
+    memcpy(incremental,d.pixels,800*600*4);desk_composite(&d,(struct desk_box){0,0,800,600});
+    assert(!memcmp(incremental,d.pixels,800*600*4));
+    bad=m;desk_put32(bad.data+12,2);assert(desk_v3_receive(&d,root,&bad)==-ENOENT && d.v3_outline_window==w+1);
+    desk_put32(m.data+20,50);assert(!desk_v3_receive(&d,root,&m) && !desk_redraw(&d));
+    memcpy(incremental,d.pixels,800*600*4);desk_composite(&d,(struct desk_box){0,0,800,600});
+    assert(!memcmp(incremental,d.pixels,800*600*4));
+    desk_put32(m.data+16,0);assert(!desk_v3_receive(&d,root,&m) && !d.v3_outline_window && !desk_redraw(&d));
+    assert(!memcmp(before,d.pixels,800*600*4));
+    desk_put32(m.data+16,1);assert(!desk_v3_receive(&d,root,&m));desk_drop_client(&d,w);
+    assert(!d.v3_outline_window && !desk_redraw(&d));
+    free(before);free(incremental);cleanup();
+    puts("PASS revfix 4 desktop tracking outline paints, moves, erases, rejects stale tuples and clears on teardown without geometry changes");
+}
 int main(int argc,char **argv)
 {
     zero_token_requests();
@@ -1703,6 +1733,7 @@ int main(int argc,char **argv)
 #endif
     if(argc==2 && !strcmp(argv[1],"--tray-session-only")){native_session();return 0;}
     assert(argc==3); FILE *f=fopen(argv[1],"rb"); assert(f && fread(portrait,4,256*256,f)==256*256); fclose(f);
+    tracking_outline();
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
