@@ -3082,6 +3082,28 @@
     "status": "retained"
   },
   {
+    "icon": "audio-x-generic",
+    "object": "apps/files/app.c:audio-x-generic",
+    "previous": "audio-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/files/app.c",
+    "status": "retained"
+  },
+  {
+    "icon": "image-x-generic",
+    "object": "apps/files/app.c:image-x-generic",
+    "previous": "image-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/files/app.c",
+    "status": "retained"
+  },
+  {
     "icon": "network-wired",
     "object": "apps/files/app.c:network-wired",
     "previous": "network-wired",
@@ -3096,6 +3118,17 @@
     "icon": "printer",
     "object": "apps/files/app.c:printer",
     "previous": "printer",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/files/app.c",
+    "status": "retained"
+  },
+  {
+    "icon": "video-x-generic",
+    "object": "apps/files/app.c:video-x-generic",
+    "previous": "video-x-generic",
     "previous_derived_sizes": [
       48
     ],
@@ -3250,6 +3283,17 @@
     "icon": "media-floppy",
     "object": "apps/libdeskui/dialog.c:media-floppy",
     "previous": "media-floppy",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/dialog.c",
+    "status": "retained"
+  },
+  {
+    "icon": "video-x-generic",
+    "object": "apps/libdeskui/dialog.c:video-x-generic",
+    "previous": "video-x-generic",
     "previous_derived_sizes": [
       48
     ],
