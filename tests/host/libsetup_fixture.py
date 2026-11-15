@@ -6,6 +6,58 @@ import json
 from pathlib import Path
 import sys
 out = Path(sys.argv[1])
+if '--native' in sys.argv:
+    import importlib.util
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location('setup_image', root/'scripts/native_layout_image.py')
+    image = importlib.util.module_from_spec(spec); spec.loader.exec_module(image)
+    paths = ['/system/VMM.ELF', '/System/HWPROF.CFG', '/System/DOSBOOT.CFG', '/System/DOS/KERNEL.SYS',
+             '/System/DOS/COMMAND.COM', '/system/SFC.LST', '/system/SETUP.LST', '/System/BUILD.TXT',
+             '/System/Win32/kernel32.dll', '/System/Win16/KRNL386.EXE', '/System/Services/accounts',
+             '/system/licenses/GPL-2.0.txt', '/system/fonts/ui.ttf', '/system/icons/computer.png',
+             '/System/hwids/pci.ids', '/System/Security/Registry/Machine/SYSTEM.CRG',
+             '/WINDOWS/SYSTEM/KERNEL32.DLL', '/WINDOWS/FONTS/arial.ttf',
+             '/WINDOWS/WIN.INI', '/WINDOWS/COMMAND/EDIT.COM', '/WINDOWS/COMMAND/ls',
+             '/WINDOWS/Start Menu/Programs/Tools.lnk', '/Windows/Profiles/Default/Settings/desktop.cfg',
+             '/Programs/terminal/terminal', '/Programs/ThirdParty/readme.txt',
+             '/Program Files/Common Files/shared.dll', '/Documents/Readme.txt',
+             '/Documents/Desktop/Welcome.lnk', '/Documents/Music/tune.mid', '/tmp/keep.txt']
+    raw = out/'native-source'; raw.mkdir(exist_ok=True)
+    sources = {}
+    for i,p in enumerate(paths):
+        source=raw/str(i); source.write_text(p); sources[p]=source
+    cfg=raw/'cfg'; cfg.write_text('version=1 serial=1 setup=1\n'); sources['/system/BOOT.CFG']=cfg
+    release=raw/'release'; release.write_text('{"disk_image_sha256":"'+'1'*64+'"}\n'); sources['/system/RELEASE.JSON']=release
+    _, dirs, marker, report=image.plan(sources, set(), bundled=['/Programs/terminal'],
+                                      is_native=lambda p: p==sources['/WINDOWS/COMMAND/ls'])
+    mark=raw/'marker'; mark.write_bytes(marker); sources[image.MARKER]=mark; report['placed'][image.MARKER]=image.MARKER
+    records=[]
+    for logical,source in sources.items():
+        physical=report['placed'][logical]
+        host='system'+physical[7:] if physical.startswith('/System/') else physical[1:]
+        target=out/'C'/host; target.parent.mkdir(parents=True,exist_ok=True); target.write_bytes(source.read_bytes())
+        records.append(dict(path=logical,physical_path=physical,size=source.stat().st_size,
+                            sha256=hashlib.sha256(source.read_bytes()).hexdigest(),component='system',attributes=32))
+    for directory in dirs:
+        host='system'+directory[7:] if directory.startswith('/System/') else 'system' if directory=='/System' else directory[1:]
+        (out/'C'/host).mkdir(parents=True,exist_ok=True)
+    loader=(out/'loader.bin').read_bytes()
+    (out/'D').mkdir(exist_ok=True); (out/'D/CIUKBOOT.IMG').write_bytes(bytes(512)+loader)
+    archive=b'corresponding sources fixture\n'
+    (out/'D/SOURCES').mkdir(exist_ok=True)
+    (out/'D/SOURCES/CIUKIOS.ZIP').write_bytes(archive)
+    manifest=dict(schema_version=1,build=dict(disk_image_sha256='1'*64,loader_sha256=hashlib.sha256(loader).hexdigest()),
+                  boot_image=dict(image_layout=1,iso_path='CIUKBOOT.IMG',bytes=512+len(loader),
+                  boot_options=cfg.read_text(),boot_cfg_template='version=1 serial=1\n',
+                  boot_cfg_sha256=hashlib.sha256(b'version=1 serial=1\n').hexdigest(),files=records,
+                  directories=[dict(path=p,attributes=22 if p=='/System' else 16,component='system')
+                               for p in sorted(dirs,key=lambda p:(p.count('/'),p))]),iso_tree=[dict(
+                      path='SOURCES/CIUKIOS.ZIP',physical_path='/CiukiOS/System/Sources/CIUKIOS.ZIP',
+                      size=len(archive),sha256=hashlib.sha256(archive).hexdigest(),attributes=32)])
+    (out/'D/CDMANIFE.JSN').write_text(json.dumps(manifest,sort_keys=True))
+    (out/'logical.txt').write_text(''.join(p+'\n' for p in paths))
+    print('PASS native Setup fixture: image planner, pinned anchors, native command and bundled entry views')
+    sys.exit(0)
 (out / 'C/system').mkdir(parents=True, exist_ok=True)
 (out / 'D/SOURCES').mkdir(parents=True, exist_ok=True)
 records = []

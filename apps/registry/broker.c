@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #include "broker.h"
+#include "../../src/shared/native_locations.h"
 #include "../../sdk/libreg/internal.h"
 #include <errno.h>
 #include <stdio.h>
@@ -151,7 +152,7 @@ int rb_connect(struct rb_broker *b,uintptr_t retained,unsigned *slot)
 int rb_bind_hive(struct rb_broker *b,const struct rb_identity *c)
 {
     if(!b->win32||!c||!c->uid||!c->session||!memchr(c->profile,0,sizeof(c->profile))||
-       strncmp(c->profile,"/Windows/Profiles/",18))return -EINVAL;
+       (strncmp(c->profile,"/Windows/Profiles/",18)&&!nl_location_native_path(c->profile)))return -EINVAL; /* fx-layout L5: either layout's committed root */
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(b->links[i].retained&&b->links[i].win32&&
         (b->links[i].identity.uid!=c->uid||b->links[i].identity.session!=c->session))return -EBUSY;
     struct wr_server *s=b->win32;if(!s->secured)return -EACCES;

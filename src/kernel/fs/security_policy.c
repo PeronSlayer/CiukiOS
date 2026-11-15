@@ -5,6 +5,7 @@
 #include "owner.h"
 #include "path.h"
 #include "vfs.h"
+#include "native_layout_names.h"
 
 static bool administrator(const struct ciuki_credential *c)
 {
@@ -34,8 +35,20 @@ static bool node_named(const struct policy_volume *v,uint16_t trie,const char *c
 {
     if (trie>=v->count || !trie || !path_equal(v->rules[trie].component,component)) return false;
     uint16_t up=v->rules[trie].parent;
-    if (!parent) return up==0;
-    return up && up<v->count && v->rules[up].parent==0 && path_equal(v->rules[up].component,parent);
+    if (parent) {
+        if (!up || up>=v->count || !path_equal(v->rules[up].component,parent)) return false;
+        up=v->rules[up].parent;
+    }
+    if (!v->native_layout) return up==0;
+    return up && up<v->count && v->rules[up].parent==0 && path_equal(v->rules[up].component,"CiukiOS");
+}
+static bool windows_backing(const struct policy_volume *v,uint16_t trie)
+{
+    if (!v->native_layout) return node_named(v,trie,"Windows",0);
+    if (trie>=v->count || !trie || !path_equal(v->rules[trie].component,"Windows")) return false;
+    uint16_t up=v->rules[trie].parent;
+    return up && up<v->count && path_equal(v->rules[up].component,"Compat") &&
+        node_named(v,v->rules[up].parent,"System",0);
 }
 static bool boot_input(const struct policy_volume *v,const struct policy_label *p,const char *name)
 {
@@ -209,7 +222,9 @@ int policy_child(const struct policy_volume *v,const struct policy_label *p,
         const char *leaf=record.binding.path+1;
         for(const char *q=leaf;*q;q++) if(*q=='/') leaf=q+1;
         if(record.binding.volume!=v->id || !path_equal(leaf,name) ||
-           (p->kind==POLICY_PROFILES?!owner_profile_path(record.binding.path):leaf!=record.binding.path+1)) return -EIO;
+           (p->kind==POLICY_PROFILES?
+            !(v->native_layout?nl_name_native_root(record.binding.path):owner_profile_path(record.binding.path)):
+            leaf!=record.binding.path+1)) return -EIO;
         /* Installed anchors and explicit shared/program prefixes always win
          * over any historical creator record for the same root object. */
         if(l.trie==UINT16_MAX) {
@@ -221,8 +236,7 @@ int policy_child(const struct policy_volume *v,const struct policy_label *p,
     /* Fixed child rules keep all real hive slots and migration inputs sealed
      * without spending the bounded trie on individual slot filenames. Match
      * resolved names, including when reached through an 8.3 alias. */
-    bool windows=p->trie<v->count && v->rules[p->trie].parent==0 &&
-                 path_equal(v->rules[p->trie].component,"Windows");
+    bool windows=windows_backing(v,p->trie);
     if((windows || (p->kind==POLICY_PROFILE && p->anchor)) && hive_backing(name)) {
         l.kind=POLICY_SECRET; l.anchor=1;
     }

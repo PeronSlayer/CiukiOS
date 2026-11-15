@@ -149,6 +149,20 @@ class UpdatePackageTests(unittest.TestCase):
         self.assertEqual(lines[0], "cup=1")
         self.assertIn("version=1.0.1 test full", lines)
         self.assertIn("base_image_sha256=" + "ab" * 32, lines)
+        self.assertNotIn("capability=layout-migration=nlm1", lines)
+        # fx-layout-exec: the same package with the layout migration capability: one signed
+        # header line before the file lines, accepted by the same verifier.
+        native = work / "native.cup"
+        run(sys.executable, "-I", MAKE, "build", "--base", base_manifest, "--image", image, "--out", native,
+            "--key", h.key, "--pub", h.pub, "--layout-migration")
+        native_data = native.read_bytes()
+        native_lines = native_data[16:16 + struct.unpack_from("<I", native_data, 4)[0]].decode("ascii").splitlines()
+        self.assertEqual(native_lines[6], "capability=layout-migration=nlm1")
+        self.assertTrue(native_lines[7].startswith("file "))
+        self.assertEqual([l for l in native_lines if not l.startswith(("created=", "capability="))],
+                         [l for l in lines if not l.startswith("created=")])
+        check = run(sys.executable, "-I", MAKE, "inspect", native, "--pub", h.pub)
+        self.assertIn("signature=valid", check.stdout)
         self.assertIn(f"base_identity={sha256(old_files['/System/SFC.LST'])}", lines)
         self.assertIn(f"target_identity={sha256(new['/System/SFC.LST'])}", lines)
         files = [l for l in lines if l.startswith("file ")]

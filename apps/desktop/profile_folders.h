@@ -42,22 +42,45 @@ struct profile_folder_io {
     int (*kind)(void *ctx, const char *path);
     int (*mkdir)(void *ctx, const char *path);
 };
-static inline int profile_root_valid(const char *root)
+/* fx-layout (img53L): the native profile root /CiukiOS/Users/<name>
+ * (docs/validation/fx-layout.md) carries the same set at its native
+ * locations: Desktop, Pictures, Music and Videos are the profile's own
+ * folders and Application Data is AppData/Roaming (native_locations.h,
+ * contract folder IDs 5, 8-10, 16). Parents precede children. */
+static const char *const profile_native_shell_folders[]={
+    "Documents", "Desktop", "Pictures", "Music", "Videos", "Downloads",                            /* l10n-ignore */
+    "Favorites", "AppData", "AppData/Roaming", "Recent", "SendTo", "Templates",                    /* l10n-ignore */
+    "Start Menu", "Start Menu/Programs", "Start Menu/Programs/StartUp"                             /* l10n-ignore */
+};
+#define PROFILE_NATIVE_SHELL_FOLDER_COUNT (sizeof(profile_native_shell_folders)/sizeof(*profile_native_shell_folders))
+/* 1 a layout-0 root, 2 a native root, 0 neither. */
+static inline int profile_root_kind(const char *root)
 {
-    static const char prefix[]="/Windows/Profiles/";
+    static const char prefix[]="/Windows/Profiles/", native[]="/CiukiOS/Users/";
     size_t n=root ? strlen(root) : 0;
-    return n>sizeof(prefix)-1 && n<200 && !strncmp(root,prefix,sizeof(prefix)-1) && !strstr(root,"/..") &&
-           !strchr(root+sizeof(prefix)-1,'/');
+    if (!n || n>=200 || strstr(root,"/..")) return 0;
+    if (n>sizeof(prefix)-1 && !strncmp(root,prefix,sizeof(prefix)-1) && !strchr(root+sizeof(prefix)-1,'/')) return 1;
+    if (n>sizeof(native)-1 && !strncmp(root,native,sizeof(native)-1) && !strchr(root+sizeof(native)-1,'/')) return 2;
+    return 0;
+}
+static inline int profile_root_valid(const char *root) { return profile_root_kind(root)!=0; }
+/* The folder set of ROOT's layout (NULL for an invalid root). */
+static inline const char *const *profile_shell_folder_set(const char *root,unsigned *count)
+{
+    int kind=profile_root_kind(root);
+    *count=kind==2 ? (unsigned)PROFILE_NATIVE_SHELL_FOLDER_COUNT : kind==1 ? (unsigned)PROFILE_SHELL_FOLDER_COUNT : 0;
+    return kind==2 ? profile_native_shell_folders : kind==1 ? profile_shell_folders : NULL;
 }
 /* Creates every missing folder of the set below root. Returns the number
  * created (0: nothing was missing) or the first negative errno; a failure
  * stops nothing else than the folders below the failed one. */
 static inline int profile_folders_repair_io(const struct profile_folder_io *io, const char *root)
 {
-    if (!io || !io->kind || !io->mkdir || !profile_root_valid(root)) return -EINVAL;
+    unsigned count=0; const char *const *set=profile_shell_folder_set(root,&count);
+    if (!io || !io->kind || !io->mkdir || !set) return -EINVAL;
     int made=0, first=0;
-    for (unsigned i=0;i<PROFILE_SHELL_FOLDER_COUNT;i++) {
-        char path[256]; int n=snprintf(path,sizeof(path),"%s/%s",root,profile_shell_folders[i]);
+    for (unsigned i=0;i<count;i++) {
+        char path[256]; int n=snprintf(path,sizeof(path),"%s/%s",root,set[i]);
         if (n<0 || (size_t)n>=sizeof(path)) { if (!first) first=-ENAMETOOLONG; continue; }
         int k=io->kind(io->ctx,path);
         if (k==1) continue;

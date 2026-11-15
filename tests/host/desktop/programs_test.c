@@ -311,5 +311,37 @@ int main(int argc,char **argv)
     for(int k=0;k<listed;k++)assert(entries[k].kind!=DESK_PROGRAM_DOSC);
     assert(!strcmp(cp_program_kind(DESK_PROGRAM_DOSC),"dos-c"));
     puts("PASS fx-accuninst DOS Box programs: listed, removed by the kernel transaction with their DOS Box shortcuts, hidden while a DOS window holds C:");
+    /* fx-layout L5: a native session. The shortcut folders are the native
+     * All Users folders (C:\\CiukiOS\\Shared\\Start Menu\\Programs, ...\\Desktop)
+     * and the user's own (C:\\CiukiOS\\Users\\<name>\\Start Menu\\Programs,
+     * ...\\Desktop); another user's profile and the layout-0 personal
+     * folders are not this session's. */
+    dos_state=0;store.profile="/CiukiOS/Users/Alice";
+    static const char *const native_dirs[]={"/CiukiOS","/CiukiOS/Shared","/CiukiOS/Shared/Start Menu","/CiukiOS/Shared/Start Menu/Programs",
+        "/CiukiOS/Shared/Start Menu/Programs/Native Group","/CiukiOS/Shared/Start Menu/Programs/StartUp","/CiukiOS/Shared/Desktop",
+        "/CiukiOS/Users","/CiukiOS/Users/Alice","/CiukiOS/Users/Alice/Start Menu","/CiukiOS/Users/Alice/Start Menu/Programs",
+        "/CiukiOS/Users/Alice/Start Menu/Programs/Mine","/CiukiOS/Users/Alice/Desktop","/CiukiOS/Users/Bob","/CiukiOS/Users/Bob/Desktop",
+        "/Games/NativeGame"};
+    for(unsigned k=0;k<sizeof(native_dirs)/sizeof(*native_dirs);k++){snprintf(dir,sizeof(dir),"%s%s",store.root,native_dirs[k]);assert(!mkdir(dir,0700) || errno==EEXIST);}
+    file("/Games/NativeGame/RUN.BAT","@echo off\r\n",11);
+    link_file("/CiukiOS/Shared/Start Menu/Programs/Native Group/Play.lnk","Native game","C:\\Games\\NativeGame\\RUN.BAT","");
+    link_file("/CiukiOS/Shared/Start Menu/Programs/StartUp/Native.lnk","Native game","C:\\Games\\NativeGame\\RUN.BAT","");
+    link_file("/CiukiOS/Shared/Desktop/Native.lnk","Native game","C:\\Games\\NativeGame\\RUN.BAT","");
+    link_file("/CiukiOS/Shared/Desktop/Kept.lnk","Kept","C:\\Games\\Elsewhere\\RUN.BAT","");
+    link_file("/CiukiOS/Users/Alice/Start Menu/Programs/Mine/Play.lnk","Native game","C:\\Games\\NativeGame\\RUN.BAT","");
+    link_file("/CiukiOS/Users/Alice/Desktop/Native.lnk","Native game","C:\\Games\\NativeGame\\RUN.BAT","");
+    link_file("/CiukiOS/Users/Bob/Desktop/Native.lnk","Native game","C:\\Games\\NativeGame\\RUN.BAT","");
+    link_file("/Windows/Profiles/u000003e8/Documents/Desktop/Native.lnk","Native game","C:\\Games\\NativeGame\\RUN.BAT","");
+    listed=cp_program_list(&store,entries,96);unsigned native_rows=0;
+    for(int k=0;k<listed;k++)if(!strcmp(entries[k].name,"Native game"))native_rows++;
+    assert(native_rows==1); /* one program, however many shortcut folders name it */
+    i=find("Native game");assert(entries[i].kind==DESK_PROGRAM_DOS && !entries[i].system_component && !strcmp(entries[i].location,"/Games/NativeGame"));
+    assert(!cp_program_remove(&store,&entries[i]) && !exists("/Games/NativeGame"));
+    assert(!exists("/CiukiOS/Shared/Start Menu/Programs/Native Group") && !exists("/CiukiOS/Users/Alice/Start Menu/Programs/Mine"));
+    assert(!exists("/CiukiOS/Shared/Desktop/Native.lnk") && !exists("/CiukiOS/Users/Alice/Desktop/Native.lnk"));
+    assert(exists("/CiukiOS/Shared/Start Menu/Programs/StartUp") && !exists("/CiukiOS/Shared/Start Menu/Programs/StartUp/Native.lnk"));
+    assert(exists("/CiukiOS/Shared/Desktop/Kept.lnk") && exists("/CiukiOS/Shared/Start Menu/Programs") && exists("/CiukiOS/Users/Alice/Start Menu/Programs"));
+    assert(exists("/CiukiOS/Users/Bob/Desktop/Native.lnk") && exists("/Windows/Profiles/u000003e8/Documents/Desktop/Native.lnk"));
+    puts("PASS fx-layout Add/Remove on a native session: native All Users and personal shortcut folders, emptied groups removed, other profiles untouched");
     fflush(stdout);return 0;
 }

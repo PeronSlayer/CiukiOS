@@ -270,13 +270,14 @@ static inline void sh_folder_scan(struct sh_folder_snapshot *s,unsigned folder)
 static inline void sh_snapshot_load_user(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg,const char *user_programs)
 {
     memset(s,0,sizeof(*s)); s->folders_count=SH_ROOTS;
-    struct stat seeded;s->native_seeded=!stat(SH_START_FOLDER "/.g20-seeded",&seeded);
-    const char *roots[]={SH_START_FOLDER,SH_PROGRAMS_FOLDER,SH_QUICK_FOLDER,SH_LINKS_FOLDER,SH_DESKTOP_FOLDER};
+    char marker[CFG_PATH_MAX],quick[CFG_PATH_MAX],links[CFG_PATH_MAX];
+    struct stat seeded;s->native_seeded=snprintf(marker,sizeof(marker),"%s/.g20-seeded",sh_start_folder())<(int)sizeof(marker) && !stat(marker,&seeded);
+    const char *roots[]={sh_start_folder(),sh_programs_folder(),sh_quick_folder(quick,sizeof(quick)),sh_links_folder(links,sizeof(links)),sh_desktop_folder()};
     for (unsigned k=0;k<SH_ROOT_CUSTOM;k++) snprintf(s->folders[k],CFG_PATH_MAX,"%s",roots[k]);
     for (unsigned k=0;k<CFG_TOOLBARS;k++) strcpy(s->folders[SH_ROOT_CUSTOM+k],cfg->toolbar_folder[k]);
     sh_favorites_path(s->folders[SH_ROOT_FAVORITES],CFG_PATH_MAX);
     if (user_programs && *user_programs && strlen(user_programs)<CFG_PATH_MAX && sh_path_valid(user_programs) &&
-        strcasecmp(user_programs,SH_PROGRAMS_FOLDER))
+        strcasecmp(user_programs,sh_programs_folder()))
         strcpy(s->folders[SH_ROOT_USER_PROGRAMS],user_programs);
     for (unsigned k=0;k<s->folders_count;k++) sh_folder_scan(s,k);
 }
@@ -288,6 +289,22 @@ static inline void sh_snapshot_load(struct sh_folder_snapshot *s,const struct ci
 static inline const char *sh_recent_path(char *out,size_t cap)
 {
     const char *home=getenv("HOME");
+    /* fx-layout L5: a native session keeps the list in its Recent folder
+     * (contract folder 24), where libdeskui du_recent_file writes it. */
+    const char *root=profile_root_path();
+    if (profile_native(root)) {
+        int w=snprintf(out,cap,"%s%s/recent.lst",root,nl_name_profile_suffix(24,true));
+        if (w<=0 || (size_t)w>=cap) return SH_RECENT_FILE;
+        /* A migrated profile's list is still in Documents until the first
+         * program stores it again (libdeskui recent.c). */
+        struct stat st;
+        if (stat(out,&st) && errno==ENOENT) {
+            char legacy[CFG_PATH_MAX];
+            int v=snprintf(legacy,sizeof(legacy),"%s%s/recent.lst",root,nl_name_profile_suffix(6,true));
+            if (v>0 && (size_t)v<sizeof(legacy) && (size_t)v<cap && !stat(legacy,&st)) memcpy(out,legacy,(size_t)v+1);
+        }
+        return out;
+    }
     /* Only a profile session's HOME (never a host or bootstrap HOME). */
     if (!home || strncmp(home,"/Windows/Profiles/",18) || strstr(home,"/..")) return SH_RECENT_FILE;
     size_t n=strlen(home);

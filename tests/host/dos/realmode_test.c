@@ -3,6 +3,20 @@
 #include "../../../apps/dosbox/realmode.h"
 #include <assert.h>
 #include <x86emu.h>
+/* Fixture FAT metadata: deliberately non-first aliases for long components. */
+int ciuki_file_info_get(const char *path,struct ciuki_file_info *out)
+{
+    const char *leaf=strrchr(path,'/');assert(leaf);leaf++;
+    static const struct { const char *long_name,*short_name; } names[]={
+        {"Documents","DOCS~7"},{"Start Menu","STMENU~4"},{"Application Data","APPDAT~3"},
+        {"Temporary Internet Files","CACHE~6"},{"CiukiAdministrator","CIUKIA~9"}};
+    const char *short_name=leaf;
+    for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++)if(!strcmp(leaf,names[i].long_name))short_name=names[i].short_name;
+    assert(dr_short_component(short_name,strlen(short_name)));
+    memset(out,0,sizeof(*out));out->mask=CIUKI_FILE_INFO_SHORT_NAME;
+    for(size_t i=0;i<=strlen(short_name);i++)out->short_name[i]=short_name[i]>='a'&&short_name[i]<='z'?(char)(short_name[i]-32):short_name[i];
+    return 0;
+}
 static char *read_text(const char *name)
 {
     FILE *f=fopen(name,"rb");assert(f);char *s=calloc(1,40000);assert(s);
@@ -104,5 +118,41 @@ int main(int argc,char **argv)
     assert(strstr(bat,"SET COMSPEC=C:\\SYSTEM\\DOS\\IT\\COMMAND.COM\r\n"));free(cfg);free(bat);
     assert(!ciuki_intl_set_language("en"));assert(!dosbox_real_selection(0));
     italian_shell=1;execute(argv[1],1,0);italian_shell=0;
+    /* fx-layout L5: a native session. COMSPEC, SHELL and PATH stay on the
+     * physical DOS anchor C:\\SYSTEM\\DOS; DOSSTART.BAT is looked up in the
+     * Windows directory's physical backing folder, 8.3 components only. */
+    assert(!dosbox_real_selection(0));
+    assert(!setenv("USERPROFILE","/CiukiOS/Users/Alice",1));
+    assert(!mkdir(DOSBOX_REAL_ROOT "/System",0700));
+    assert(!mkdir(DOSBOX_REAL_ROOT "/System/Update",0700));
+    const char *marker=DOSBOX_REAL_ROOT "/System/Update/NATIVE.LAY";
+    write_text(marker,"CIUKI-NATIVE-LAYOUT 1\nview\t/PROGRA~1\t/Programs\nview\t/DOCUME~1\t/CiukiOS/Shared/Documents\n"
+                      "view\t/Windows/Profiles/U00000~7\t/CiukiOS/Users/Alice\nend\n");
+    assert(!dosbox_real_prepare(""));cfg=read_text(DOSBOX_REAL_DIR "/CONFIG.SYS");bat=read_text(DOSBOX_REAL_DIR "/AUTOEXEC.BAT");
+    assert(strstr(cfg,"\r\nSHELL=C:\\SYSTEM\\DOS\\REALDOS.COM\r\n"));
+    assert(strstr(bat,"@ECHO OFF\r\nSET COMSPEC=C:\\SYSTEM\\DOS\\COMMAND.COM\r\nPATH C:\\SYSTEM\\DOS;%PATH%\r\n"));
+    assert(strstr(bat,"IF EXIST C:\\CIUKIOS\\SYSTEM\\COMPAT\\WINDOWS\\DOSSTART.BAT CALL C:\\CIUKIOS\\SYSTEM\\COMPAT\\WINDOWS\\DOSSTART.BAT\r\n"
+                      "IF NOT EXIST C:\\CIUKIOS\\SYSTEM\\COMPAT\\WINDOWS\\DOSSTART.BAT IF EXIST C:\\DOSSTART.BAT CALL C:\\DOSSTART.BAT\r\n"));
+    assert(strstr(bat,"SET TEMP=C:\\WINDOWS\\TEMP\r\nSET TMP=C:\\WINDOWS\\TEMP\r\n"));free(cfg);free(bat);
+    cfg=read_text(DOSBOX_REAL_DIR "/CONFIG.SYS");
+    assert(strstr(cfg,"CIUKIVIEW=C:\\WINDOWS|C:\\CIUKIOS\\SYSTEM\\COMPAT\\WINDOWS\r\n"));
+    assert(strstr(cfg,"CIUKIVIEW=C:\\PROGRA~1|C:\\PROGRAMS\r\n"));
+    assert(strstr(cfg,"CIUKIVIEW=C:\\DOCUME~1|C:\\CIUKIOS\\SHARED\\DOCS~7\r\n"));
+    assert(strstr(cfg,"CIUKIVIEW=C:\\WINDOWS\\PROFILES\\U00000~7|C:\\CIUKIOS\\USERS\\ALICE\r\n"));
+    assert(strstr(cfg,"CIUKIVIEW=C:\\WINDOWS\\TEMP|C:\\CIUKIOS\\USERS\\ALICE\\APPDATA\\LOCAL\\TEMP\r\n"));
+    assert(strstr(cfg,"CIUKIVIEW=")<strstr(cfg,"DEVICE=C:\\GLOBAL.SYS"));free(cfg);
+    assert(!unsetenv("USERPROFILE"));
+    assert(dosbox_real_prepare("")<0 && errno==EACCES);
+    assert(!setenv("USERPROFILE","/CiukiOS/Users/Alice",1));
+    /* A malformed or incomplete marker never arms a partial native startup. */
+    write_text(marker,"CIUKI-NATIVE-LAYOUT 1\nview\t/PROGRA~1\t/Programs\n");
+    assert(dosbox_real_prepare("")<0 && errno==EINVAL);
+    cfg=read_text(DOSBOX_REAL_SELECT);assert(!memcmp(cfg,"CDOSB0010DOSBOOT",16));free(cfg);
+    assert(!unlink(marker));
+    assert(!unsetenv("USERPROFILE"));assert(!dosbox_real_selection(0));
+    assert(!dosbox_real_prepare(""));bat=read_text(DOSBOX_REAL_DIR "/AUTOEXEC.BAT");
+    assert(strstr(bat,"IF EXIST C:\\WINDOWS\\DOSSTART.BAT CALL C:\\WINDOWS\\DOSSTART.BAT\r\n") && !strstr(bat,"CIUKIOS"));free(bat);
+    assert(!dosbox_real_selection(0));
+    puts("PASS fx-layout real DOS on a native session: physical DOS anchor kept, DOSSTART in the Windows backing folder, layout 0 unchanged");
     puts("PASS real DOS: custom DEVICE/config/autoexec, global DOSSTART, unchanged root files, one-shot, missing payload, EXIT/program end/WIN flush before BIOS reset; Italian COUNTRY=039 and IT shell");return 0;
 }

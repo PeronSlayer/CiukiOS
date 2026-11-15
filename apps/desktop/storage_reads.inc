@@ -28,7 +28,7 @@ static void shell_reads_work(void *unused)
     }
     if (shell_reads.mask&SHELL_READ_PICTURES) {
         char path[USERS_PATH+16]; struct stat st;
-        snprintf(path,sizeof(path),"%s/Pictures",shell_reads.documents[0] ? shell_reads.documents : "/Documents");
+        profile_pictures(path,sizeof(path),shell_reads.documents);
         shell_reads.pictures=!stat(path,&st) && S_ISDIR(st.st_mode);
     }
     fprintf(stderr,"[desktop] storage-result kind=shell mask=%u ms=%llu error=%d\n",

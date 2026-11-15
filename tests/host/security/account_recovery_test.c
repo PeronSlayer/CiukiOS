@@ -87,9 +87,10 @@ static void barrier_case(void)
     puts("PASS account recovery barrier: broker-only freeze, coherent ACCOUNT/OWNER copies, management EAGAIN while held, incoherent thaw retried, unfinished intent refused");
 }
 
-static void import_case(void)
+/* fx-layout R3-6: layout 1 names the folders after the logins. */
+static void import_case(int layout)
 {
-    struct fake f; fake_init(&f); struct acct_service s; fake_boot(&f, &s); first_password(&s);
+    struct fake f; fake_init(&f); f.layout = layout; struct acct_service s; fake_boot(&f, &s); first_password(&s);
     assert(!create(&s, "Bob") && !create(&s, "Carol"));
     struct acct_subject b; broker(&f, &s, &b);
     if (!f.owner_generation) f.owner_generation = 1;
@@ -128,10 +129,19 @@ static void import_case(void)
     assert(acct_verify(&next.records[carol], "password1"));
     unsigned mapped = 0;
     for (unsigned i = 0; i < count; ++i) if (map[i].source_uid == 1002) {
-        char root[64]; snprintf(root, 64, "/Windows/Profiles/u%08x", next.records[carol].uid);
+        /* Layout 1: her retired folder stays reserved, so the returning
+         * account takes the approved uid suffix. */
+        char root[64]; snprintf(root, 64, layout ? "/CiukiOS/Users/Carol-%08x" : "/Windows/Profiles/u%08x", next.records[carol].uid);
         assert(map[i].uid == next.records[carol].uid && !strcmp(map[i].root, root)); ++mapped;
     }
     assert(mapped == 1 && count == 5);
+    /* Every planned root is the root OWNER committed (the profile restore
+     * moves files there), and kept accounts keep theirs. */
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned j = 0; while (j < f.profile_count && (f.profiles[j].uid != map[i].uid)) ++j;
+        assert(j < f.profile_count && f.profiles[j].action != ACCT_OWNER_RETIRE && !strcmp(f.profiles[j].root, map[i].root));
+    }
+    if (layout) for (unsigned i = 0; i < count; ++i) if (map[i].source_uid == 1001) assert(!strcmp(map[i].root, "/CiukiOS/Users/Bob"));
     /* The store is coherent after the batch: the service restarts on it and
      * the watermarks never went down. */
     acct_service_close(&s);
@@ -145,7 +155,7 @@ static void import_case(void)
     free(saved);
     s.store.kernel.release_peer(s.store.kernel.ctx, &b);
     acct_service_close(&s); fake_destroy(&f);
-    puts("PASS account recovery import: another installation's SID refused, destination G/uid watermarks, live credentials kept, retired uid remapped with its profile root, deleted-after-backup accounts retired, restart coherent");
+    printf("PASS account recovery import (layout %d): another installation's SID refused, destination G/uid watermarks, live credentials kept, retired uid remapped with its profile root, deleted-after-backup accounts retired, restart coherent\n", layout);
 }
 
 /* The kernel-routed wire (ACCOUNTS ops 10..13) as the registry broker sends it. */
@@ -207,7 +217,8 @@ int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
     barrier_case();
-    import_case();
+    import_case(0);
+    import_case(1);
     wire_case();
     return 0;
 }

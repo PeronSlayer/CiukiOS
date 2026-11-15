@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "accounts.h"
 #include "account_rules.h"
+#include "../../src/shared/native_locations.h"
 #include <ciuki/sha256.h>
 #include <errno.h>
 #include <string.h>
@@ -40,17 +41,67 @@ int acct_picture_syntax(const char *s)
     }
     return component != 0;
 }
-int acct_profile_root_valid(const char root[64])
+static const char legacy_prefix[] = "/Windows/Profiles/u";
+int acct_profile_root_legacy_id(const char root[64], uint32_t *id)
 {
-    static const char prefix[] = "/Windows/Profiles/u";
-    const size_t start = sizeof(prefix) - 1;
-    if (memcmp(root, prefix, start)) return 0;
+    const size_t start = sizeof(legacy_prefix) - 1;
+    uint32_t value = 0;
+    if (!root || memcmp(root, legacy_prefix, start)) return -EINVAL;
     for (unsigned i = 0; i < 8; ++i) {
         char c = root[start + i];
-        if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return 0;
+        if (c >= '0' && c <= '9') value = value << 4 | (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') value = value << 4 | (uint32_t)(c - 'a' + 10);
+        else return -EINVAL;
     }
-    for (size_t i = start + 8; i < 64; ++i) if (root[i]) return 0;
-    return 1;
+    for (size_t i = start + 8; i < 64; ++i) if (root[i]) return -EINVAL;
+    if (id) *id = value;
+    return 0;
+}
+int acct_profile_root_valid(const char root[64])
+{
+    return nl_location_native_root(root) || !acct_profile_root_legacy_id(root, NULL);
+}
+/* img53L: profile roots are ASCII paths; img52 moved the name folding to
+ * account_rules.h (acct_rule_fold), so the root compare keeps its own. */
+static unsigned root_lower(unsigned c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+int acct_root_equal(const char *a, const char *b)
+{
+    for (unsigned i = 0; i < 64; ++i) {
+        if (root_lower((unsigned char)a[i]) != root_lower((unsigned char)b[i])) return 0;
+        if (!a[i]) return 1;
+    }
+    return 0;
+}
+int acct_profile_root(unsigned layout, uint32_t uid, const char *login,
+                      const struct acct_root_names *names, char out[64])
+{
+    static const char hex[] = "0123456789abcdef", users[] = "/CiukiOS/Users/";
+    if (!out || layout > 1) return -EINVAL;
+    memset(out, 0, 64);
+    if (!layout) {
+        size_t at = sizeof(legacy_prefix) - 1;
+        memcpy(out, legacy_prefix, at);
+        for (unsigned i = 0; i < 8; ++i) out[at + i] = hex[(uid >> (28 - 4 * i)) & 15];
+        return 0;
+    }
+    if (!acct_name_valid(login)) return -EINVAL;
+    size_t length = strlen(login);
+    for (unsigned fallback = 0; fallback < 2; ++fallback) {
+        char root[64] = {0};
+        size_t at = sizeof(users) - 1;
+        memcpy(root, users, at); memcpy(root + at, login, length); at += length;
+        if (fallback) {
+            root[at++] = '-';
+            for (unsigned i = 0; i < 8; ++i) root[at++] = hex[(uid >> (28 - 4 * i)) & 15];
+        }
+        /* The shared syntax rule refuses DOS device names (and nothing else
+         * a valid login can spell): such a login goes straight to the suffix. */
+        int taken = !nl_location_native_root(root) ? 1 :
+            names && names->taken ? names->taken(names->ctx, root) : 0;
+        if (taken < 0) return taken;
+        if (!taken) { memcpy(out, root, 64); return 0; }
+    }
+    return -EEXIST;
 }
 static int zero(const void *p, size_t n)
 {

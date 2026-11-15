@@ -71,6 +71,21 @@ int acct_name_equal(const char *, const char *);
 int acct_reserved_name(const char *);
 int acct_picture_syntax(const char *);
 int acct_profile_root_valid(const char[64]);
+/* fx-layout R3-6: the one profile-root writer and its legacy parser.
+ * Layout 0: "/Windows/Profiles/u" + eight lowercase hex digits of uid; login
+ * and names are unused. Layout 1: "/CiukiOS/Users/<login>" (stored
+ * spelling); a login that is a DOS device name, or whose root names->taken
+ * reports occupied (1), gets "<login>-<8 lowercase hex uid>"; an occupied
+ * fallback is EEXIST (nothing is overwritten or reused). taken answers for
+ * the folded long name and the short name of every existing, reserved or
+ * retired folder: 1 occupied, 0 free, -errno. out is zero padded; the
+ * longest result is 55 bytes. */
+struct acct_root_names { void *ctx; int (*taken)(void *, const char *root); };
+int acct_profile_root(unsigned layout, uint32_t uid, const char *login,
+                      const struct acct_root_names *names, char out[64]);
+/* The numeric id of a legacy root (padded 64-byte field), EINVAL otherwise. */
+int acct_profile_root_legacy_id(const char root[64], uint32_t *id);
+int acct_root_equal(const char *, const char *); /* ASCII case-insensitive, 64 bytes */
 int acct_derive(const char *, const uint8_t[16], uint32_t, uint8_t[32]);
 int acct_validate(const struct acct_db *, int seed);
 int acct_encode(const struct acct_db *, int seed, void *, size_t, size_t *);
@@ -153,6 +168,14 @@ int acct_store_bootstrap(struct acct_store *, struct acct_db *);
 int acct_boot_identity(struct acct_store *, struct acct_db *, int create);
 int acct_owner_requests(struct acct_store *, const struct acct_db *,
                         struct acct_owner_request *, unsigned *);
+/* fx-layout R3-5/R3-6: the system volume's layout from the OWNER link (0, 1
+ * or -errno), and the root of a new account on it: acct_profile_root with
+ * OWNER's root_occupied (records, reservations, retired roots and the real
+ * directory) joined to the roots already chosen in the same batch. */
+int acct_store_layout(struct acct_store *);
+int acct_store_allocations(struct acct_store *, const struct acct_db *);
+int acct_store_profile_root(struct acct_store *, uint32_t uid, const char *login,
+                            const struct acct_root_names *batch, char out[64]);
 
 enum acct_operation {
     ACCT_LIST = 1, ACCT_AUTH, ACCT_UNLOCK, ACCT_CREATE, ACCT_DELETE,

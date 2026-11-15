@@ -1,5 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "vfs.h"
+#include "native_layout.h"
+#include "native_namespace.h"
+#pragma weak native_layout_views /* storage harnesses without the view table */
+#pragma weak native_layout_map
+#pragma weak nl_namespace_root_view
+#pragma weak nl_namespace_root_target
+#pragma weak nl_namespace_root_hidden
 #include <ciuki/system_settings.h>
 #include "network_legacy.h"
 #pragma weak np_close
@@ -215,7 +222,7 @@ static void lookup_cache_free(struct vfs *v)
 }
 static bool cached_volume(struct vfs *v,unsigned drive,struct fat_volume *vol,uint64_t sequence,uint32_t generation,uint32_t media,uint64_t epoch)
 {
-    return epoch==v->lookup_epoch && vol && vol==v->volumes[drive] && vol->mutation_sequence==sequence &&
+    return epoch==v->lookup_epoch && vol && !vol->layout_recovery && !vol->layout_probe_pending && vol==v->volumes[drive] && vol->mutation_sequence==sequence &&
         v->generation[drive]==generation && vol->dev->media_generation==media;
 }
 void vfs_init(struct vfs *v) {
@@ -704,7 +711,7 @@ int vfs_identity_get(struct vfs *v, struct fat_volume *vol, struct fat_entry *en
     fs_lock_take(&v->identity_lock);
     int e=0; uint64_t generation=identity_generation(v,vol);
     struct vfs_file_identity *id=identity_find(v,vol,entry);
-    if (!vol->mounted || vol->dev->quarantined || !vol->identity_mount_generation) e=-FS_EIO;
+    if (!vol->mounted || vol->layout_recovery || vol->layout_probe_pending || vol->dev->quarantined || !vol->identity_mount_generation) e=-FS_EIO;
     if (!e && !id) {
         /* A retained serial cannot silently acquire a replacement identity. */
         if (entry->index==UINT32_MAX) e=-FS_EIO;
@@ -724,7 +731,7 @@ int vfs_identity_get(struct vfs *v, struct fat_volume *vol, struct fat_entry *en
 bool vfs_identity_live(struct vfs *v, struct vfs_file_identity *id) {
     if (!id) return true; /* read-only providers have their existing generation checks */
     fs_lock_take(&v->identity_lock);
-    bool live=id->valid && id->generation==identity_generation(v,id->volume) && !id->volume->dev->quarantined;
+    bool live=id->valid && !id->volume->layout_recovery && !id->volume->layout_probe_pending && id->generation==identity_generation(v,id->volume) && !id->volume->dev->quarantined;
     fs_lock_drop(&v->identity_lock); return live;
 }
 uint64_t vfs_identity_file_id(struct vfs *v, struct vfs_file_identity *id,
@@ -733,7 +740,7 @@ uint64_t vfs_identity_file_id(struct vfs *v, struct vfs_file_identity *id,
     if (!id) return 0;
     fs_lock_take(&v->identity_lock);
     uint64_t file_id=0;
-    if (id->valid && id->volume->mounted &&
+    if (id->valid && id->volume->mounted && !id->volume->layout_recovery && !id->volume->layout_probe_pending &&
         id->generation==identity_generation(v,id->volume) && !id->volume->dev->quarantined) {
         /* FAT clusters use at most 28 bits. Bit 63 is reserved for retained
          * unlinked generations, which cannot collide with owning locations.
@@ -753,7 +760,7 @@ int vfs_page_get(struct vfs *v, struct vfs_file_identity *id, uint64_t index,
     fs_lock_take(&v->identity_lock); int e=0;
     struct vfs_page_identity *page=0,*free=0;
     if (!id->valid || (!id->refs && !id->pages) || id->generation!=identity_generation(v,id->volume) ||
-        id->volume->dev->quarantined) e=-FS_EIO;
+        id->volume->dev->quarantined || id->volume->layout_recovery || id->volume->layout_probe_pending) e=-FS_EIO;
     for (unsigned i=0;!e && i<VFS_PAGE_IDENTITIES;i++) {
         struct vfs_page_identity *p=&v->page_identities[i];
         if (!p->refs) { if (!free) free=p; }
@@ -945,6 +952,7 @@ static void identity_change(void *ctx, struct fat_volume *vol, const struct fat_
 }
 int vfs_attach_locked(struct vfs *v, unsigned d, struct fat_volume *vol) {
     if (d>=26 || !vol || !vol->mounted) return -FS_EINVAL;
+    if (vol->layout_recovery) return -FS_EUCLEAN;
     /* Publication is namespace-only. A preparer/teardown that owns this
      * letter must finish first; queued, unadmitted operations borrow no
      * identity yet and will inspect the new publication when admitted. */
@@ -1346,12 +1354,26 @@ void vfs_table_destroy(struct vfs_table *t) {
     t->vfs=0; t->subject=0; vfs_unlock(v);
     if (subject && security_subject_put) security_subject_put(subject);
 }
+/* fx-layout R3-2: the table's normalized path is the LOGICAL one; on a
+ * layout-1 system volume the longest view replaces its prefix by the physical
+ * directory. noinline: the copy stays out of the callers' frames. */
+static __attribute__((noinline)) int layout_view(struct vfs_table *t,unsigned drive,char out[FS_PATH_BYTES]) {
+    const struct nl_namespace *views=native_layout_views && native_layout_map ? native_layout_views(t->vfs,drive) : 0;
+    if (!views) return 0;
+    char physical[FS_PATH_BYTES];
+    int e=native_layout_map(views,t->subject,out,physical,sizeof(physical));
+    if (e<=0) return e; /* FS_ codes are the errno values */
+    unsigned count=2; const char *check=physical;
+    while (*check) { uint16_t c; if (path_decode(&check,&c)) return -FS_EINVAL; if (++count>FS_PATH_CHARS) return -FS_ENAMETOOLONG; }
+    memcpy(out,physical,strlen(physical)+1); return 0;
+}
 static int normalize(struct vfs_table *t, const char *s, unsigned *drive, char out[FS_PATH_BYTES]) {
     if (!s || !*s) return -FS_EINVAL;
     unsigned d=t->vfs->default_drive;
     if (s[1]==':') { d=(unsigned)(path_upper((uint8_t)s[0])-'A'); if (d>=26) return -FS_EINVAL; }
     int e=path_normalize(s,d,t->cwd[d],drive,out); if (e) return e;
-    if (t->vfs->volumes[*drive]) return 0;
+    if ((e=layout_view(t,*drive,out))) return e;
+    if (t->vfs->volumes[*drive]) return t->vfs->volumes[*drive]->layout_recovery ? -FS_EUCLEAN : 0;
     /* fx-emptydrive: an empty CD-ROM or floppy drive is "not ready". */
     return !t->vfs->ro_volumes[*drive] && vfs_drive_slot(t->vfs,*drive) ? -FS_ENXIO : -FS_ENOENT;
 }
@@ -1708,11 +1730,23 @@ static bool transaction_read_only(enum fat_transaction_op op) {
     return op==FAT_TX_LOOKUP || op==FAT_TX_NEXT || op==FAT_TX_COMMIT;
 }
 static int transaction_once(struct vfs *,struct fat_volume *,struct fat_transaction_args,unsigned);
+/* A deferred header has done no directory IO. A cold foreground lookup may
+ * finish discovery under the same exclusive turn as the background worker;
+ * it never reads an ordinary entry while the journal's presence is unknown. */
+__attribute__((noinline)) static int layout_ready(struct vfs *v,struct fat_volume *vol,unsigned drive) {
+    if (vol->layout_recovery) return -FS_EUCLEAN;
+    if (!vol->layout_probe_pending) return 0;
+    if (!(v->active&vfs_drive_mask(drive))) return -FS_EIO;
+    uint32_t taken=0;int e=vfs_turn_take_locked(v,vfs_drive_mask(drive),&taken);
+    if (!e) e=VFS_IO(v,fat_layout_probe(vol));
+    vfs_turn_drop_locked(v,taken);return e;
+}
 /* noinline: callers such as vfs_log_rotate keep the i686 4 KiB frame. */
 __attribute__((noinline)) int vfs_fat_transaction_locked(struct vfs *v, struct fat_volume *vol, struct fat_transaction_args a) {
     unsigned drive=26;
     for (unsigned d=0;d<26;d++) if (v->volumes[d]==vol) { drive=d; break; }
     if (drive==26 || !(v->active&(1u<<drive))) return -FS_EIO;
+    int layout=layout_ready(v,vol,drive);if (layout) return layout;
     if (a.guarded && !vol->dev->logical && (a.op==FAT_TX_LOOKUP || a.op==FAT_TX_NEXT)) {
         /* Reader restart fallback (f1-89 Amendment 1 item 5): the short
          * guard excludes every publication step, and the lookup reads only
@@ -1978,6 +2012,7 @@ static uint32_t root(struct fat_volume *v) { return v->type==32 ? v->root : 0; }
 static int resolve_uncached(struct vfs_table *t, const char *path, struct resolved *r, bool guarded) {
     char full[FS_PATH_BYTES]; int e=normalize(t,path,&r->drive,full); if (e) return e;
     struct fat_volume *v=t->vfs->volumes[r->drive]; r->parent=root(v); const char *s=full+1;
+    e=layout_ready(t->vfs,v,r->drive);if (e) return e;
     r->dep_parent=0; r->dep_index=UINT32_MAX;
     if (!*s) { r->name[0]=0; return 0; }
     while (*s) {
@@ -3425,6 +3460,50 @@ bool vfs_dos_match(const char *pattern,const char *name) {
     for (unsigned i=0;i<11;i++) if (mask[i]!='?' && mask[i]!=text[i]) return false;
     return true;
 }
+/* fx-layout R3-7: the root of a layout-1 system volume lists its two
+ * compatibility views (Windows, Program Files) after the physical entries,
+ * each as its backing directory under the view's name, and does not list the
+ * bootstrap anchor. A DOS or Win32 program that finds C:\WINDOWS by a
+ * directory search (the usual existence test) therefore finds it. */
+#define FIND_VIEW_BASE 0xffffff00u
+static const struct nl_namespace *find_views(struct vfs_table *t,const struct vfs_find *f) {
+    struct fat_volume *vol=t->vfs->volumes[f->drive];
+    if (!native_layout_views || !nl_namespace_root_view || !nl_namespace_root_target || !nl_namespace_root_hidden) return 0;
+    return f->directory==(vol->type==32 ? vol->root : 0) ? native_layout_views(t->vfs,f->drive) : 0;
+}
+static __attribute__((noinline)) int find_view(struct vfs_table *t,struct vfs_find *f,const struct nl_namespace *views,struct fat_entry *ent) {
+    struct fat_volume *vol=t->vfs->volumes[f->drive];
+    for (;;) {
+        unsigned index=f->cursor-FIND_VIEW_BASE;
+        const char *leaf=nl_namespace_root_view(views,index),*target=nl_namespace_root_target(views,index);
+        if (!leaf || !target || f->cursor==UINT32_MAX) return -FS_ENOENT;
+        f->cursor++;
+        uint32_t dir=vol->type==32 ? vol->root : 0; int e=0; const char *s=target+1;
+        while (*s && !e) {
+            char name[FS_NAME_BYTES]; unsigned n=0;
+            while (*s && *s!='/') { if (n+1>=sizeof(name)) { e=-FS_ENAMETOOLONG; break; } name[n++]=*s++; }
+            name[n]=0; if (e) break;
+            e=vfs_dir_step_locked(t->vfs,vol,dir,name,0,ent,false);
+            if (!e && !(ent->attr&FAT_ATTR_DIR)) e=-FS_ENOTDIR;
+            dir=ent->first; if (*s) s++;
+        }
+        if (e==-FS_ENOENT || e==-FS_ENOTDIR) continue; /* a view without its backing directory is not listed */
+        if (e) return e;
+        /* The backing directory under the view's name and its first 8.3 alias. */
+        size_t k=strlen(leaf); if (k>=sizeof(ent->name)) continue;
+        memcpy(ent->name,leaf,k+1);
+        unsigned a=0; bool fits=k<=8;
+        for (size_t i=0;i<k && fits;i++) if (leaf[i]==' ' || leaf[i]=='.') fits=false;
+        for (size_t i=0;i<k && a<(fits ? 8u : 6u);i++) if (leaf[i]!=' ' && leaf[i]!='.') ent->alias[a++]=(char)path_upper((uint8_t)leaf[i]);
+        if (!fits) { ent->alias[a++]='~'; ent->alias[a++]='1'; }
+        ent->alias[a]=0;
+        ent->attr=FAT_ATTR_DIR;
+        if ((f->attr_mask&VFS_FIND_DOS) && (f->attr_mask&0x3f)==FAT_ATTR_VOLUME) continue;
+        if (FAT_ATTR_DIR & ~f->attr_mask) continue;
+        if ((f->attr_mask&VFS_FIND_DOS) ? vfs_dos_match(f->pattern,ent->alias) :
+            (path_wildcard(f->pattern,ent->name) || path_wildcard(f->pattern,ent->alias))) return 0;
+    }
+}
 static int find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *ent) {
     if (f->ro) {
         if (f->drive>=26 || f->generation!=t->vfs->generation[f->drive]) return -FS_EIO;
@@ -3441,8 +3520,10 @@ static int find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *
     }
 
     if (f->drive>=26 || !t->vfs->volumes[f->drive] || f->generation!=t->vfs->generation[f->drive]) return -FS_EIO;
-    int e;
-    while (!(e=vfs_dir_step_locked(t->vfs,t->vfs->volumes[f->drive],f->directory,0,&f->cursor,ent,(f->attr_mask&(VFS_FIND_DOS|VFS_FIND_LFN))!=0))) {
+    int e=-FS_ENOENT;
+    const struct nl_namespace *views=find_views(t,f);
+    while (f->cursor<FIND_VIEW_BASE && !(e=vfs_dir_step_locked(t->vfs,t->vfs->volumes[f->drive],f->directory,0,&f->cursor,ent,(f->attr_mask&(VFS_FIND_DOS|VFS_FIND_LFN))!=0))) {
+        if (views && !(ent->attr&FAT_ATTR_VOLUME) && nl_namespace_root_hidden(views,ent->name)) continue;
         if ((f->attr_mask&VFS_FIND_DOS) && ((f->attr_mask&0x3f)==FAT_ATTR_VOLUME ? !(ent->attr&FAT_ATTR_VOLUME) : (ent->attr&FAT_ATTR_VOLUME)!=0)) continue;
         if ((f->attr_mask&VFS_FIND_LFN) && (ent->attr&FAT_ATTR_VOLUME) && !(f->attr_mask&FAT_ATTR_VOLUME)) continue;
         if (ent->attr & (FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM|FAT_ATTR_DIR) & ~f->attr_mask) continue;
@@ -3450,7 +3531,31 @@ static int find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *
             if (vfs_dos_match(f->pattern,ent->alias)) return 0;
         } else if (path_wildcard(f->pattern,ent->name) || path_wildcard(f->pattern,ent->alias)) return 0;
     }
-    return e;
+    if (!views || e!=-FS_ENOENT) return e;
+    if (f->cursor<FIND_VIEW_BASE) f->cursor=FIND_VIEW_BASE;
+    return find_view(t,f,views,ent);
+}
+/* The directory a search runs in. On a layout-1 volume the pattern's own
+ * leaf is not a view to substitute ("C:\WINDOWS" searches C:\ for WINDOWS,
+ * "C:\WINDOWS\*.INI" searches the view's backing directory): only the
+ * parent is resolved, exactly as the search was authorized. */
+static __attribute__((noinline)) int find_parent(struct vfs_table *t,const char *p,struct resolved *r) {
+    unsigned d=t->vfs->default_drive;
+    if (p[0] && p[1]==':') d=(unsigned)(path_upper((uint8_t)p[0])-'A');
+    if (d>=26 || !native_layout_views || !native_layout_views(t->vfs,d)) return resolve(t,p,r);
+    char parent[FS_PATH_BYTES]; size_t n=strlen(p); if (n>=sizeof(parent)) return -FS_ENAMETOOLONG;
+    memcpy(parent,p,n+1); char *leaf=parent;
+    for (char *a=parent;*a;a++) if (*a=='/' || *a=='\\' || *a==':') leaf=a+1;
+    size_t k=strlen(leaf); if (!k || k>=sizeof(r->name)) return k ? -FS_ENAMETOOLONG : -FS_EINVAL;
+    char name[FS_NAME_BYTES]; memcpy(name,leaf,k+1);
+    if (leaf==parent) memcpy(parent,".",2);
+    else if (leaf[-1]==':') { leaf[0]='.'; leaf[1]=0; }
+    else if (leaf-1==parent || (leaf-1==parent+2 && parent[1]==':')) *leaf=0;
+    else leaf[-1]=0;
+    struct fat_entry directory; int e=lookup(t,parent,r,&directory); if (e) return e;
+    if (!(directory.attr&FAT_ATTR_DIR)) return -FS_ENOTDIR;
+    r->parent=directory.first; memcpy(r->name,name,k+1);
+    return 0;
 }
 int vfs_find_first(struct vfs_table *t, const char *p, uint8_t mask, struct vfs_find *f, struct fat_entry *ent) {
     f->network=false; int handled=0,net=vn_find_first(t,p,mask,f,ent,&handled); if(handled) return net;
@@ -3477,7 +3582,7 @@ int vfs_find_first(struct vfs_table *t, const char *p, uint8_t mask, struct vfs_
      * search then behaves as a retained directory description. */
     struct vfs_policy_target grant;
     int e=table_authorize(t,p,VFS_POLICY_DIRECTORY,POLICY_READ,&grant);
-    if (!e) e=resolve(t,p,&r);
+    if (!e) e=find_parent(t,p,&r);
     if (!e && !r.name[0]) e=-FS_EINVAL;
     if (!e && !grant.ro && t->subject && (!grant.exists || grant.volume!=t->vfs->volumes[r.drive] || grant.directory!=r.parent)) e=-FS_EBUSY;
     if (!e) { memset(f,0,sizeof(*f)); f->drive=r.drive; f->directory=r.parent; f->generation=t->vfs->generation[r.drive]; f->attr_mask=mask; memcpy(f->pattern,r.name,strlen(r.name)+1); e=find_next(t,f,ent); }
@@ -3700,6 +3805,19 @@ static int rename_entry(struct vfs_table *t, const char *from, const char *to,bo
 }
 int vfs_rename(struct vfs_table *t,const char *from,const char *to) { return rename_entry(t,from,to,false); }
 int vfs_rename_relocate(struct vfs_table *t,const char *from,const char *to) { return rename_entry(t,from,to,true); }
+/* fx-layout R3-3: when a view was substituted the table keeps the LOGICAL
+ * text as its cwd (C:\WINDOWS, not the backing directory), so '..' and
+ * TRUENAME behave as the program expects; the cluster is the physical one.
+ * DOS tables get it upper-cased, as DOS reports a current directory. */
+static __attribute__((noinline)) int cwd_logical(struct vfs_table *t,const char *p,const char *physical,char canonical[FS_PATH_BYTES]) {
+    unsigned d=t->vfs->default_drive, drive;
+    if (p[1]==':') d=(unsigned)(path_upper((uint8_t)p[0])-'A');
+    char logical[FS_PATH_BYTES]; int e=path_normalize(p,d,t->cwd[d],&drive,logical); if (e) return e;
+    if (!strncmp(logical,physical,FS_PATH_BYTES)) return 0; /* no view: keep the on-disk spelling */
+    bool dos=t->owner_type==VFS_OWNER_DOS || (!t->owner_registered && t->owner && t->owner!=(uintptr_t)t);
+    if (dos) for (char *c=logical;*c;c++) if (*c>='a' && *c<='z') *c-=32;
+    memcpy(canonical,logical,strlen(logical)+1); return 0;
+}
 int vfs_chdir(struct vfs_table *t, const char *p) {
     int ro=ro_target(t,p); if (ro<0) return ro;
     if (ro) {
@@ -3732,7 +3850,8 @@ int vfs_chdir(struct vfs_table *t, const char *p) {
                 if (used+n>=sizeof(canonical)) { e=-FS_ENAMETOOLONG; break; }
                 memcpy(canonical+used,component,n+1); used+=n; dir=ent.first; if (*s) s++;
             }
-            if (!e) { memcpy(t->cwd[d],canonical,used+1); t->cwd_cluster[d]=dir; }
+            if (!e) e=cwd_logical(t,p,full,canonical);
+            if (!e) { memcpy(t->cwd[d],canonical,strlen(canonical)+1); t->cwd_cluster[d]=dir; }
         }
     }
     vfs_unlock(t->vfs); return e;

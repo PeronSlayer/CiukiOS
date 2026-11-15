@@ -4,6 +4,8 @@
  * See tests/host/fs/STORAGE-VALIDATION.md for integration decisions.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/storage.h>
+#include "native_layout.h"
+bool native_migrate_hold(void) __attribute__((weak));
 #ifdef FS_HOST
 /* Hosted stdlib/time also define ABI clock/wait macros (disklease.c). */
 #pragma clang diagnostic push
@@ -66,6 +68,7 @@ static uint8_t floppy_reserve_pending;
 static uint64_t system_sweep_writes;
 static struct storage_volume *cursor_volume;
 static int volume_flush(struct blkdev *);
+static int volume_read(struct blkdev *,uint64_t,uint32_t,void *);
 static int volume_write(struct blkdev *, uint64_t, uint32_t, const void *);
 /* One pagefile per boot, on the configured fixed FAT volume. It remains
  * an active volume dependency through shutdown and standby. */
@@ -116,6 +119,12 @@ static struct blkdev *refresh_volume(struct storage_volume *v)
     v->io.write = p->write ? volume_write : 0;
     v->io.flush = p->flush ? volume_flush : 0;
     return p;
+}
+/* Only expose geometry to the private layout journal. Using request_parent
+ * on v->io itself would bypass volume_write's gate/trace in blkdev_request. */
+struct blkdev *fat_layout_backing_device(struct blkdev *d)
+{
+    return d && d->read==volume_read ? refresh_volume(d->ctx) : 0;
 }
 
 /* fx-bc-ntfsw: the NTFS view forwards writes and flushes only where a
@@ -1413,6 +1422,18 @@ static int log_directory(struct fat_volume *fat)
     if (e) return e;
     if (!(directory.attr & FAT_ATTR_DIR)) return -FS_ENOTDIR;
     uint32_t parent = directory.first;
+    /* fx-layout R3-1: a layout-1 volume (the sealed baseline marker in the
+     * bootstrap anchor) keeps its logs in \CiukiOS\System\Logs, where the
+     * view of /System/Logs leads; nothing but loader inputs enters the anchor. */
+    struct fat_entry marker;
+    if (!fat_lookup(fat, parent, "UPDATE", &marker) && (marker.attr & FAT_ATTR_DIR) &&
+        !fat_lookup(fat, marker.first, "NATIVE.LAY", &marker) && !(marker.attr & FAT_ATTR_DIR)) {
+        e = fat_lookup(fat, fat->type == 32 ? fat->root : 0, "CIUKIOS", &directory);
+        if (!e && (directory.attr & FAT_ATTR_DIR)) e = fat_lookup(fat, directory.first, "SYSTEM", &directory);
+        if (e) return e;
+        if (!(directory.attr & FAT_ATTR_DIR)) return -FS_ENOTDIR;
+        parent = directory.first;
+    }
     e = fat_lookup(fat, parent, "LOGS", &directory);
     if (e == -FS_ENOENT) return fat_create(fat, parent, "LOGS", FAT_ATTR_DIR, &directory);
     if (!e && !(directory.attr & FAT_ATTR_DIR)) e = -FS_ENOTDIR;
@@ -1645,6 +1666,9 @@ static bool census_owned(struct storage *s,struct storage_volume *v,unsigned d)
 void storage_boot_services_service(struct storage *s)
 {
     if (!s || !s->ready || s->stopped || s->setup_mode) return;
+    /* fx-layout-exec: no log or pagefile is opened on the system volume
+     * until the layout executor has had its turn (it moves their folder). */
+    if (native_migrate_hold && native_migrate_hold()) return;
     if (!__atomic_load_n(&s->bootlog_pending,__ATOMIC_RELAXED) &&
         !__atomic_load_n(&s->pagefile_pending,__ATOMIC_RELAXED)) return;
     const struct system_perf *perf=system_performance ? system_performance() : 0;
@@ -1726,7 +1750,7 @@ uint32_t storage_writer_wait_ms(struct storage *s, uint32_t now)
     vfs_lock(&s->vfs,0);
     for (unsigned d=0;d<26;d++) {
         const struct storage_volume *v=&s->volumes[d];
-        if (!v->present || !v->fat.census || !v->fat.mounted) continue;
+        if (!v->present || (!v->fat.census && !v->fat.layout_probe_pending) || !v->fat.mounted) continue;
         int32_t left=(int32_t)(v->census_next_ms-now);
         uint32_t delay=!v->census_next_ms || left<=0 ? 1u : (uint32_t)left;
         if (delay<wait) wait=delay;
@@ -1743,16 +1767,16 @@ unsigned storage_census_service(struct storage *s, uint32_t now)
         if (!__atomic_load_n(&s->volumes[d].present,__ATOMIC_RELAXED)) continue;
         vfs_lock(&s->vfs,0);
         struct storage_volume *v=&s->volumes[d];
-        bool due=v->present && v->fat.census && v->fat.mounted &&
+        bool due=v->present && (v->fat.census || v->fat.layout_probe_pending) && v->fat.mounted &&
             (!v->census_next_ms || (int32_t)(now-v->census_next_ms)>=0);
-        bool counting=v->present && v->fat.census;
+        bool counting=v->present && (v->fat.census || v->fat.layout_probe_pending);
         bool contended=due && s->vfs.diagnostic_waiters[d];
         if (contended) { v->census_next_ms=now+CENSUS_YIELD_MS; v->census_yields++; }
         vfs_unlock(&s->vfs);
         if (!due || contended) { running+=counting; continue; }
         vfs_lock(&s->vfs,vfs_drive_mask(d)); vfs_tag_locked(&s->vfs,"census"); vfs_site_locked(&s->vfs,"mount");
         int e=1; uint32_t began=fs_now_ms();
-        if (v->fat.census && census_owned(s,v,d)) {
+        if ((v->fat.census || v->fat.layout_probe_pending) && census_owned(s,v,d)) {
             refresh_volume(v);
             struct fs_request_scope scope; fs_request_enter(&scope,&census_request);
             bool integrity=v->fat.mount_pending;

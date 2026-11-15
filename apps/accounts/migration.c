@@ -54,7 +54,10 @@ int acct_import_g32(const void *bytes, size_t n, const struct acct_import_option
         acct_wipe(blank, sizeof(blank));
         if (e) break;
         mapping[i].legacy_id = source->id; mapping[i].uid = r->uid;
-        snprintf(mapping[i].root, 64, "/Windows/Profiles/u%08x", source->id);
+        /* The G32 profile keeps the root it has: the legacy numeric root of
+         * its old id, on either layout (a retained import, never a new one). */
+        e = acct_profile_root(0, source->id, NULL, NULL, mapping[i].root);
+        if (e) break;
     }
     if (!e) for (unsigned i = 2; i < draft.count; ++i)
         for (unsigned j = 2; j < i; ++j)

@@ -29,7 +29,7 @@ enum update_action { UPDATE_REPLACE = 1, UPDATE_ADD = 2, UPDATE_REMOVE = 3,
  * kernel image (the refusal reason of a newer format): scripts/make_update.py
  * looks for "patch=cdl1" in the installed VMM.ELF before it emits patches. */
 #define UPDATE_CUP_MAX 2u
-#define UPDATE_CAPABILITIES "cup=1,2 patch=cdl1 package-stream=u32"
+#define UPDATE_CAPABILITIES "cup=1,2 patch=cdl1 package-stream=u32 layout-migration=nlm1"
 
 /* Header lines of the manifest (key=value, LF-terminated, in this order;
  * unknown keys are ignored, "file" lines follow). */
@@ -41,6 +41,7 @@ struct update_header {
     char base_identity[UPDATE_HEX];     /* SHA-256 of the current SFC.LST, or "any" */
     char target_identity[UPDATE_HEX];   /* SHA-256 of the new SFC.LST */
     uint32_t files;                     /* "file" lines */
+    bool layout_migration;              /* capability=layout-migration=nlm1: confirm, then migrate to the native layout */
     size_t first_file;                  /* offset of the first "file" line */
 };
 struct update_entry {
@@ -137,6 +138,7 @@ struct update_status {
     char target[UPDATE_HEX];      /* pending package's target identity, or "" */
     char version[48];             /* pending package's version */
     bool pending, rollback_set;
+    bool layout_migration;        /* the applied package (the rollback set's manifest) carries the capability */
     uint32_t pending_files;
 };
 int update_status(struct vfs_table *t, unsigned drive, struct update_status *out);
@@ -191,12 +193,16 @@ void update_trial_defaults(struct update_trial *out);
 void update_boot_service(void);
 /* The storage writer's one-second turn (core/bootstat.c): trial boot watchdog. */
 void update_watchdog_poll(void);
+/* fx-layout-exec: a start that ran the native layout executor is exempt
+ * from the trial boot watchdog. */
+void update_watchdog_suspend(void);
 /* The trial settings this start read (NULL: no trial.cfg). */
 const struct update_trial *update_trial_settings(void);
 /* core/fatal.c: seconds before an automatic restart from the fatal screen. */
 extern uint32_t fatal_restart_seconds;
 #pragma weak update_boot_service
 #pragma weak update_watchdog_poll
+#pragma weak update_watchdog_suspend
 #pragma weak update_trial_settings
 #pragma weak fatal_restart_seconds
 #endif

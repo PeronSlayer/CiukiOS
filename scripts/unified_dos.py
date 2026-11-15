@@ -681,12 +681,20 @@ def fork_config(ref):
 
 
 def fork_auto(ref):
-    """kernel=unified FDAUTO.BAT: the reference autoexec with SHARE loaded
-    into the upper memory blocks (FreeCOM LOADHIGH); the conformance
-    reference profile keeps ref.AUTO unchanged."""
+    """Unified FDAUTO.BAT: private TEMP/TMP before children, SHARE high.
+    The conformance reference profile keeps ref.AUTO unchanged."""
     if ref.AUTO.count(SHARE_REFERENCE) != 1:
         raise ValueError("reference FDAUTO.BAT layout changed")
-    return ref.AUTO.replace(SHARE_REFERENCE, SHARE_HIGH)
+    auto = ref.AUTO.replace(SHARE_REFERENCE, SHARE_HIGH)
+    # Guest C: is the private writable DOS volume, not the host system drive.
+    # Provision before publishing the environment or running DOSREADY/children.
+    temporary = (b"IF NOT EXIST C:\\TEMP\\NUL MD C:\\TEMP\r\n"
+                 b"IF NOT EXIST C:\\TEMP\\NUL GOTO CIUKI_TEMP_ERROR\r\n"
+                 b"SET TEMP=C:\\TEMP\r\nSET TMP=C:\\TEMP\r\n")
+    auto = auto.replace(SHARE_HIGH, b"\r\n" + temporary + SHARE_HIGH[2:])
+    return auto + (b"GOTO CIUKI_AUTO_DONE\r\n:CIUKI_TEMP_ERROR\r\n"
+                   b"ECHO CiukiDOS: Cannot create private temporary directory C:\\TEMP.\r\n"
+                   b"EXIT\r\n:CIUKI_AUTO_DONE\r\n")
 
 
 # fx-l10n: FreeCOM 0.85a's official Italian build, the XMS-swap twin of the
@@ -1031,7 +1039,7 @@ def install(out, system_files, directories, games_files, *, source_output):
     """Called only by the canonical image builder when qualification exists."""
     ref = reference_module()
     files, identity = fork_guest_files()
-    identity = ref.build_reference(out, system_files, directories, games_files, guest=(files, identity))
+    identity = ref.build_reference(out, system_files, (*directories, "TEMP"), games_files, guest=(files, identity))
     source = corresponding_source(source_output)
     license_files, metadata = notices(identity, source)
     license_dir = build_path(Path(out).parent / "unified-licenses")

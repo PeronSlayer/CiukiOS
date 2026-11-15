@@ -11,6 +11,7 @@
  * (docs/validation/sec-sysvc2.md). */
 #include "logview.h"
 #include "l10n.h"
+#include "../desktop/profile.h"
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -112,7 +113,11 @@ static void display(char out[256], unsigned scope, const char *name)
     char shown[LV_NAME]; size_t n = 0;
     for (; name[n] && n < sizeof(shown) - 1; n++) shown[n] = name[n] == '/' ? '\\' : name[n];
     shown[n] = 0;
-    snprintf(out, 256, "%s%s", scope == LV_MACHINE ? "C:\\SYSTEM\\LOGS\\" : "%USERPROFILE%\\Local Settings\\Application Data\\CiukiOS\\Logs\\", shown);
+    /* fx-layout L5: a native session names the native log folders
+     * (contract folders 64 and 19); layout 0 keeps its spellings. */
+    int native = profile_native(profile_root_path());
+    snprintf(out, 256, "%s%s", scope == LV_MACHINE ? (native ? "C:\\CiukiOS\\System\\Logs\\" : "C:\\SYSTEM\\LOGS\\")
+        : native ? "%USERPROFILE%\\AppData\\Local\\CiukiOS\\Logs\\" : "%USERPROFILE%\\Local Settings\\Application Data\\CiukiOS\\Logs\\", shown);
 }
 /* "CiukiOS crash sequence=N" and "Executable: NAME": the first two lines of
  * a crash file (apps/desktop/win32_crash.c); 0 when it is not one. */

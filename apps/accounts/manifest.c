@@ -52,8 +52,8 @@ int acct_manifest_validate(const struct acct_owner_request *q, const void *v, si
             !apadded(b+144,64) || strcmp((const char *)b+144,staging) || azero(b+208,32) ||
             a64(b+240)!=q->bindings[i].key || a64(b+248)) return -EINVAL;
         if(old) {
-            char prior[64]; snprintf(prior,64,"/Windows/Profiles/u%08x",old);
-            if(strcmp(prior,(const char *)b+80) || (!!strcmp(prior,(const char *)b+16)!=!!(flags&4))) return -EINVAL;
+            char prior[64];
+            if(acct_profile_root(0,old,NULL,NULL,prior) || strcmp(prior,(const char *)b+80) || (!!strcmp(prior,(const char *)b+16)!=!!(flags&4))) return -EINVAL;
         }
     }
     return 0;

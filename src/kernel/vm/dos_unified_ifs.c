@@ -883,6 +883,33 @@ static void search_drop(struct dfv2_ifs *s,struct dfv2_ifs_search *c) {
     if (c->directory && gate) gate->release(gate,c->table,c->directory);
     c->directory=0; c->used=false;
 }
+/* img53L: a DOS device name in an existing directory ("IF EXIST
+ * C:\TEMP\NUL", the batch idiom FDAUTO.BAT uses for C:\TEMP). FreeDOS
+ * DosFindFirst (kernel/dosfns.c, K2043) hands a redirected drive's search to
+ * the redirector before its own IS_DEVICE branch, so the IFS answers for its
+ * drives as the kernel does for local ones: one D_DEVICE (40h) entry named
+ * by the device, no wildcards, and the next search ends (index FFh). */
+static bool device_leaf(const char *native) {
+    static const char *const names[]={"NUL","CON","AUX","PRN","CLOCK$","COM1","COM2","COM3","COM4","LPT1","LPT2","LPT3"};
+    const char *l=leaf(native); size_t n=0;
+    for (const char *x=l;*x;x++) if (*x=='*' || *x=='?') return false;
+    while (l[n] && l[n]!='.') n++;
+    for (unsigned i=0;i<sizeof(names)/sizeof(*names);i++) {
+        size_t k=strlen(names[i]),j=0; if (k!=n) continue;
+        for (;j<k;j++) { char c=l[j]; if (c>='a' && c<='z') c=(char)(c-32); if (c!=names[i][j]) break; }
+        if (j==k) return true;
+    }
+    return false;
+}
+static int put_device(struct dfv2_ifs *s,struct dos_file_far dta,unsigned g,const char *native,uint8_t attr) {
+    uint8_t b[53]; memset(b,0,sizeof(b));
+    b[0]=(uint8_t)(0x80|g); memset(b+1,' ',11);
+    const char *l=leaf(native);
+    for (unsigned i=0;i<8 && l[i] && l[i]!='.';i++) { char c=l[i]; if (c>='a' && c<='z') c=(char)(c-32); b[1+i]=(uint8_t)c; }
+    memcpy(b+21,b+1,11); b[12]=attr&0x3f; b[13]=0xff; b[32]=0x40;
+    s->stats.finds++;
+    return gwr(s,dta,b,sizeof(b)) ? 0 : IFS_BAD_POINTER;
+}
 static int do_find(struct dfv2_ifs *s,bool first) {
     uint8_t d[4]; if (!grd(s,sda(s,DFV2_SDA_DTA),d,4)) return IFS_BAD_POINTER;
     struct dos_file_far dta=at(u16(d+2),u16(d)); struct fat_entry ent; int e;
@@ -913,7 +940,9 @@ static int do_find(struct dfv2_ifs *s,bool first) {
         if (gate) e=find_filtered(s,gate,t,directory,&find,&ent,e);
         if (e) {
             if (directory) gate->release(gate,t,directory);
-            if (e!=-FS_ENOENT) return e; e=path_error(t,native,e); return e==-FS_ENOENT ? IFS_DOS(18) : e;
+            if (e!=-FS_ENOENT) return e; e=path_error(t,native,e);
+            if (e==-FS_ENOENT && device_leaf(native)) return put_device(s,dta,g,native,attr);
+            return e==-FS_ENOENT ? IFS_DOS(18) : e;
         }
         struct dfv2_ifs_search *c=0; unsigned index=0;
         for (unsigned i=0;i<DFV2_IFS_SEARCHES;i++) {
@@ -942,6 +971,7 @@ static int do_find(struct dfv2_ifs *s,bool first) {
     }
     uint8_t b[21]; if (!grd(s,dta,b,sizeof(b))) return IFS_BAD_POINTER;
     unsigned index=b[13]; uint32_t cursor=u32(b+15);
+    if ((b[0]&0x80) && index==0xff) return IFS_DOS(18);   /* after a device entry (put_device) */
     if (!(b[0]&0x80) || index>=DFV2_IFS_SEARCHES) return IFS_CHAIN;
     struct dfv2_ifs_search *c=&s->search[index];
     if (!c->used || c->lfn || (uint8_t)(c->nonce>>24)!=b[14] || u16(b+19)!=search_check(c,cursor) || cursor>c->find.cursor ||

@@ -147,6 +147,12 @@ struct acct_owner {
     /* RESERVE alone allocates durable keys/locators/generation and a receipt
      * slot, including early ABORT. PREPARE requires RESERVED. */
     int (*call)(void *, const void *request, size_t, void *reply, size_t, size_t *);
+    /* fx-layout R3-5 (optional; NULL means layout 0): the layout of the
+     * system volume as the kernel OWNER reports it on this link: 0 legacy,
+     * 1 native, -errno. Never derived from a directory or the environment. */
+    int (*layout)(void *);
+    /* Actual filesystem SFN and retained old root from the sealed move map. */
+    int (*profile_names)(void *, const char *root, uint8_t short_name[11], char old_root[64]);
 };
 
 /* Names are constants below the SYSTEM-only /System/Security directory.

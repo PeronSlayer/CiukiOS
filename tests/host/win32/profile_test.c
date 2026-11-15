@@ -249,6 +249,32 @@ int main(void) {
   CHECK(!strcmp(disk,"[other]\r\nx=kept\r\n[rename]\r\nNUL=C:\\old.exe\r\n[last]\r\ny=kept\r\n"));
   CHECK(!k32_delay_move("C:\\source.tmp","C:\\target.dll",5) && GetLastError()==120);
   CHECK(!allocations);
+  /* fx-layout L5: WIN.INI, SYSTEM.INI and every private profile named
+   * without a path are files of the Windows directory C:\\WINDOWS (Microsoft
+   * Learn, GetPrivateProfileStringA: "If this parameter does not contain a
+   * full path to the file, the system searches for the file in the Windows
+   * directory"); the session's layout and environment play no part, so a
+   * native session reaches them through the compatibility directory. A
+   * name with a path is used as given. */
+  extern DWORD W32API GetProfileStringA(const char *, const char *, const char *, char *, DWORD);
+  extern BOOL W32API WriteProfileStringA(const char *, const char *, const char *);
+  char ini[32];
+  expected_path="C:\\WINDOWS\\WIN.INI";
+  seed("[windows]\r\nload=\r\ndevice=Printer,WINSPOOL,LPT1:\r\n");
+  CHECK(GetProfileStringA("windows", "device", "", ini, sizeof(ini)) == 22 && !strcmp(ini, "Printer,WINSPOOL,LPT1:"));
+  CHECK(GetPrivateProfileStringA("windows", "device", "", ini, sizeof(ini), 0) == 22);
+  CHECK(GetPrivateProfileStringA("windows", "device", "", ini, sizeof(ini), "WIN.INI") == 22);
+  CHECK(WriteProfileStringA("windows", "load", "x"));
+  CHECK(DISK_IS("[windows]\r\nload=x\r\ndevice=Printer,WINSPOOL,LPT1:\r\n"));
+  expected_path="C:\\WINDOWS\\SYSTEM.INI";
+  seed("[boot]\r\nshell=progman.exe\r\n");
+  CHECK(GetPrivateProfileStringA("boot", "shell", "", ini, sizeof(ini), "SYSTEM.INI") == 11 && !strcmp(ini, "progman.exe"));
+  CHECK(GetPrivateProfileIntA("boot", "missing", 7, "SYSTEM.INI") == 7);
+  expected_path="C:\\CiukiOS\\Users\\Alice\\AppData\\Roaming\\App\\app.ini";
+  seed("[s]\r\nk=v\r\n");
+  CHECK(GetPrivateProfileStringA("s", "k", "", ini, sizeof(ini), expected_path) == 1 && !strcmp(ini, "v"));
+  CHECK(!allocations);
+  puts("PASS profile fx-layout: WIN.INI, SYSTEM.INI and relative private profiles in C:\\WINDOWS, explicit paths as given");
   puts("PASS profile first-match quotes comments CR LF defaults enumeration "
        "deletion growth bounds");
   return 0;

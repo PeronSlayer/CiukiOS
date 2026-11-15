@@ -43,6 +43,7 @@
     {"id": "system", "title": "CiukiOS system (kernel, loader, native programs, desktop, libdeskui, SDK runtime)", "class": "copyleft",
      "licence": "GPL-2.0-only (kernel SPDX identifiers); MIT (SDK runtime, apps/build tooling); bundled permissive notices in \\system\\licenses",
      "paths": ["/system/VMM.ELF", "/system/boot/", "/system/BOOT.CFG", "/system/RELEASE.JSON", "/System/BUILD.TXT", "/system/SETUP.LST", "/System/SFC.LST", "/System/printspool", "/Programs/", "/System/Locale/", "/WINDOWS/COMMAND/ciuki-shell", "/WINDOWS/COMMAND/scp", "/WINDOWS/COMMAND/ciuki-update", "/Documents/", "/System/Registry/", "/System/Security/Registry/Machine/", "/System/hwids/", "/System/Services/", "/System/Assets/shell-links/",
+               "/System/Update/NATIVE.LAY",
                "/System/cache/", "/System/fonts/", "/system/assets/", "/system/icons/", "/system/fonts/", "/system/sounds/", "/system/cursors/", "/system/wallpapers/",
                "/system/licenses/", "/system/tests/", "/WINDOWS/FONTS/", "/WINDOWS/USER.CRG.0", "/WINDOWS/SYSTEM.CRG.0"],
      "archives": ["CIUKIOS.ZIP"], "licence_files": ["LICENSE", "sdk/LICENSE"], "decision": "plan 10, row System"},

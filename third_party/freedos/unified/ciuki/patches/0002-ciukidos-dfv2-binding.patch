@@ -1,28 +1,183 @@
 --- a/hdr/cds.h
 +++ b/hdr/cds.h
-@@ -80,0 +81,4 @@
+@@ -78,6 +78,10 @@
+    1       0               networked file system (UNC naming convention)
+    1       1               installable file system (IFS)
+ */
 +/* CiukiDOS: local IFS transport is independent of network identity.
 + * get_dpb() still excludes it from the guest FAT/raw-sector backend. */
 +#define CDSREDIR(p) (((p)->cdsFlags & CDSNETWDRV) || (p)->cdsNetFlag1 == 2)
 +
+ #define CDSMODEMASK        (CDSNETWDRV | CDSPHYSDRV)
+  
+ /* #define CDSVALID        (CDSNETWDRV | CDSPHYSDRV) */
+--- a/hdr/nls.h
++++ b/hdr/nls.h
+@@ -489,7 +489,8 @@
+ #endif
+ };
+ 
+-extern struct nlsInfoBlock ASM nlsInfo;
++/* CiukiDOS fork: DOSFAR, so INIT code reaches the resident block. */
++extern struct nlsInfoBlock DOSFAR ASM nlsInfo;
+ extern struct nlsPackage      DOSFAR ASM nlsPackageHardcoded;
+ extern BYTE FAR hcTablesStart[], hcTablesEnd[];
+ 
+--- a/kernel/config.c
++++ b/kernel/config.c
+@@ -30,6 +30,7 @@
+ #include "portab.h"
+ #include "init-mod.h"
+ #include "dyndata.h"
++#include "ciuki.h"
+ 
+ #ifdef VERSION_STRINGS
+ static BYTE *RcsId =
+@@ -259,6 +260,64 @@
+   config_sys_func_t *func;
+ };
+ 
++/* Pass 2 has a real DOS data arena. Bound and check it before KernelAlloc:
++ * failed projections stop local path admission rather than wrapping an MCB. */
++STATIC BOOL ciuki_view_valid(const char *path)
++{
++  unsigned base = 0, ext = 0, dot = 0, n = 3;
++  if (path[0] != 'C' || path[1] != ':' || path[2] != '\\' || !path[3])
++    return FALSE;
++  for (path += 3; ; path++, n++)
++  {
++    unsigned char c = *path;
++    if (n >= CIUKI_VIEW_PATH) return FALSE;
++    if (!c || c == '\\')
++    {
++      if (!base || (dot && !ext)) return FALSE;
++      if (!c) return TRUE;
++      base = ext = dot = 0;
++    }
++    else if (c == '.')
++    {
++      if (dot || !base) return FALSE;
++      dot = 1;
++    }
++    else
++    {
++      if (c <= 32 || c >= 127 || strchr("\"*+,/:;<=>?[]|", c)) return FALSE;
++      if (dot) { if (++ext > 3) return FALSE; }
++      else if (++base > 8) return FALSE;
++    }
++  }
++}
++
++STATIC VOID CiukiView(BYTE *line)
++{
++  char *target;
++  unsigned size, paras;
++  struct ciuki_view FAR *v;
++  if (CiukiRealMode != 0xc7) return;
++  target = strchr(line, '|');
++  if (!target) goto bad;
++  *target++ = 0;
++  if (!ciuki_view_valid(line) || !ciuki_view_valid(target)) goto bad;
++  size = sizeof(struct ciuki_view) + strlen(line) + strlen(target) + 1;
++  paras = (size + 15) / 16 + 1;
++  if (CiukiViewCount >= CIUKI_VIEW_LIMIT ||
++      paras * 16 > CIUKI_VIEW_BYTES - CiukiViewBytes ||
++      !LoL->first_mcb || para2far(base_seg)->m_size <= paras) goto bad;
++  v = KernelAlloc(size, 'V', 0);
++  v->source_bytes = strlen(line);
++  fmemcpy(v->data, line, v->source_bytes + 1);
++  fmemcpy(v->data + v->source_bytes + 1, target, strlen(target) + 1);
++  v->next = CiukiViews; CiukiViews = v;
++  CiukiViewCount++; CiukiViewBytes += paras * 16;
++  return;
++bad:
++  CiukiViewBad = TRUE;
++  CfgFailure(line);
++}
++
+ STATIC struct table commands[] = {
+   /* first = switches! this one is special; some options will
+      always be ran, others depends on F5/F8 and ? processing */
+@@ -300,6 +359,7 @@
+   {"IDLEHALT", 1, SetIdleHalt},   /* ea  */
+ 
+   {"DEVICE", 2, Device},
++  {"CIUKIVIEW", 2, CiukiView},
+   {"DEVICEHIGH", 2, DeviceHigh},
+   {"INSTALL", 2, CmdInstall},
+   {"INSTALLHIGH", 2, CmdInstallHigh},
+@@ -799,6 +859,8 @@
+ 
+ #endif
+ 
++/* Resident (ciuki.c): DOSFAR from INIT code, like HaltCpuWhileIdle. */
++extern UBYTE DOSFAR ASM CiukiRealMode;
+ 
+ VOID DoConfig(int nPass)
+ {
+@@ -842,7 +904,16 @@
+   /* Check to see if we have a config.sys file.  If not, just     */
+   /* exit since we don't force the user to have one (but 1st      */
+   /* also process MEMDISK passed config options if present).      */
+-  if ((nFileDesc = open("fdconfig.sys", 0)) >= 0)
++  /* Physical DOS boot leaves the user's root boot files untouched. */
++  if (CiukiRealMode == 0xc7)
++  {
++    if ((nFileDesc = open("C:\\SYSTEM\\DOS\\CONFIG.SYS", 0)) < 0)
++    {
++      printf("CiukiDOS: real-mode CONFIG.SYS missing\n");
++      return;
++    }
++  }
++  else if ((nFileDesc = open("fdconfig.sys", 0)) >= 0)
+   {
+     DebugPrintf(("Reading FDCONFIG.SYS...\n"));
+   }
 --- a/kernel/dosfns.c
 +++ b/kernel/dosfns.c
-@@ -145 +145 @@
+@@ -142,7 +142,7 @@
+     return 0;
+   }
+   dpb = cdsp->cdsDpb;
 -  if (dpb == 0 || cdsp->cdsFlags & CDSNETWDRV)
 +  if (dpb == 0 || CDSREDIR(cdsp))
-@@ -770 +770 @@
+   {
+     *rc = DE_INVLDDRV;
+     return 0;
+@@ -767,7 +767,7 @@
+     return spc;
+ 
+   current_ldt = cdsp;
 -  if (cdsp->cdsFlags & CDSNETWDRV)
 +  if (CDSREDIR(cdsp))
-@@ -885 +885 @@
+   {
+     if (remote_getfree(cdsp, rg) != SUCCESS)
+       return spc;
+@@ -882,12 +882,13 @@
+   if (cdsp == NULL) /* either error, really bad string, or network name */
+     return DE_INVLDDRV;
+ 
 -  if (cdsp->cdsFlags & CDSNETWDRV)
 +  if (CDSREDIR(cdsp))
-@@ -890 +890,2 @@
+   {
+     if (remote_getfree(cdsp, rg) != SUCCESS)
+       return DE_INVLDDRV;
+ 
 -    xfsp->xfs_clussize = rg[0];
 +    /* 110Ch returns the media descriptor in AH, not a cluster-size bit. */
 +    xfsp->xfs_clussize = rg[0] & 0xff;
-@@ -1218 +1219 @@
+     xfsp->xfs_totalclusters = rg[1];
+     xfsp->xfs_secsize = rg[2];
+     xfsp->xfs_freeclusters = rg[3];
+@@ -1215,7 +1216,7 @@
+   {
+     return DE_DEVICE; /* not same device */
+   }
 -  if (FP_OFF(current_ldt) == 0xFFFF || (current_ldt->cdsFlags & CDSNETWDRV))
 +  if (FP_OFF(current_ldt) == 0xFFFF || (CDSREDIR(current_ldt)))
+     return network_redirector(REM_RENAME);
+ 
+   return dos_rename(path1, path2, attrib);
 --- a/kernel/entry.asm
 +++ b/kernel/entry.asm
 @@ -564,6 +564,16 @@
@@ -55,14 +210,152 @@
                  mov     bp, sp
                  mov     ah, byte [bp+4+4]       ; restore old AH from nFlags
                  sti                             ; Enable interrupts
+--- a/kernel/fatdir.c
++++ b/kernel/fatdir.c
+@@ -29,6 +29,7 @@
+ 
+ #include "portab.h"
+ #include "globals.h"
++#include "ciuki.h"
+ 
+ #ifdef VERSION_STRINGS
+ static BYTE *fatdirRcsId =
+@@ -58,7 +59,7 @@
+   fnp->f_cluster = fnp->f_dmp->dm_dircluster = dirstart;
+ }
+ 
+-f_node_ptr dir_open(register const char *dirname, BOOL split, f_node_ptr fnp)
++f_node_ptr ciuki_dir_open_physical(register const char *dirname, BOOL split, f_node_ptr fnp)
+ {
+   int i;
+   char *fcbname;
+@@ -133,6 +134,14 @@
+     }
+   }
+   return fnp;
++}
++
++f_node_ptr dir_open(const char *dirname, BOOL split, f_node_ptr fnp)
++{
++  char physical[CIUKI_VIEW_PATH];
++  COUNT mapped = ciuki_view_map(dirname, physical);
++  if (mapped < 0) return (f_node_ptr)0;
++  return ciuki_dir_open_physical(mapped ? physical : dirname, split, fnp);
+ }
+ 
+ /* swap internal and external delete flags */
+@@ -302,7 +311,10 @@
+ 
+   /* Now open this directory so that we can read the      */
+   /* fnode entry and do a match on it.                    */
+-  if ((fnp = split_path(name, &fnode[0])) == NULL)
++  CiukiViewSearch = TRUE;
++  fnp = split_path(name, &fnode[0]);
++  CiukiViewSearch = FALSE;
++  if (fnp == NULL)
+     return DE_PATHNOTFND;
+ 
+   /* Now search through the directory to find the entry...        */
+@@ -343,11 +355,12 @@
+   /* searches...                                                  */
+   fnp = &fnode[0];
+   dmp = &sda_tmp_dm;
+-  fnp->f_dpb = get_dpb(dmp->dm_drive);
++  fnp->f_dpb = get_dpb(dmp->dm_drive & 0x1f);
+   if (media_check(fnp->f_dpb) < 0)
+     return DE_NFILES;
+ 
+   dir_init_fnode(fnp, dmp->dm_dircluster);
++  if (dmp->dm_drive & 0x20) return ciuki_view_find();
+ 
+   /* Search through the directory to find the entry, but do a     */
+   /* seek first.                                                  */
+@@ -358,6 +371,11 @@
+     if (fnp->f_dir.dir_name[0] != DELETED
+         && (fnp->f_dir.dir_attrib & D_LFN) != D_LFN)
+     {
++      if (CiukiRealMode == 0xc7 && CiukiViews && dmp->dm_drive == 2 &&
++          dmp->dm_dircluster == (ISFAT32(fnp->f_dpb) ? fnp->f_dpb->dpb_xrootclst : 0) &&
++          (!memcmp(fnp->f_dir.dir_name, "SYSTEM     ", 11) ||
++           !memcmp(fnp->f_dir.dir_name, "WINDOWS    ", 11) ||
++           !memcmp(fnp->f_dir.dir_name, "PROGRA~1   ", 11))) continue;
+       if (fcmp_wild(dmp->dm_name_pat, fnp->f_dir.dir_name, FNAME_SIZE + FEXT_SIZE))
+       {
+         /*
+@@ -394,6 +412,8 @@
+   printf("dos_findnext: %11s\n", fnp->f_dir.dir_name);
+ #endif
+   /* return the result                                            */
++  if (dmp->dm_dircluster == (ISFAT32(fnp->f_dpb) ? fnp->f_dpb->dpb_xrootclst : 0))
++    return ciuki_view_find();
+   return DE_NFILES;
+ }
+ #endif
+@@ -479,4 +499,3 @@
+   }
+   return dirname;
+ }
+-
 --- a/kernel/fatfs.c
 +++ b/kernel/fatfs.c
-@@ -90 +90 @@
+@@ -29,6 +29,7 @@
+ 
+ #include "portab.h"
+ #include "globals.h"
++#include "ciuki.h"
+ 
+ #ifdef VERSION_STRINGS
+ BYTE *RcsId = "$Id: fatfs.c 1632 2011-06-13 16:29:14Z bartoldeman $";
+@@ -87,7 +88,7 @@
+ {
+   register struct cds FAR *cdsp = get_cds(dsk);
+   
 -  if (cdsp == NULL || cdsp->cdsFlags & CDSNETWDRV)
 +  if (cdsp == NULL || CDSREDIR(cdsp))
-@@ -255 +255 @@
+     return NULL;
+   return cdsp->cdsDpb;
+ }
+@@ -252,7 +253,7 @@
+ 
+  */
+ #ifdef DEBUG
 -  if (get_cds(path[0]-'A')->cdsFlags & CDSNETWDRV)
 +  if (CDSREDIR(get_cds(path[0]-'A')))
+   {
+     printf("split path called for redirected file: `%s'\n", path);
+     return (f_node_ptr) 0;
+@@ -427,6 +428,7 @@
+   /* Check that we don't have a duplicate name, so if we  */
+   /* find one, it's an error.                             */
+   int ret = find_fname(path, attrib, fnp);
++  if (ciuki_view_anchor(path)) return DE_ACCESS;
+   if (ret == SUCCESS)
+   {
+     /* Do not delete directories or r/o files       */
+@@ -449,6 +451,7 @@
+ 
+   /* prevent removal of the current directory of that drive */
+   register struct cds FAR *cdsp = get_cds(path[0] - 'A');
++  if (ciuki_view_anchor(path)) return DE_ACCESS;
+   if (!fstrcmp(path, cdsp->cdsCurrentPath))
+     return DE_RMVCUDIR;
+ 
+@@ -508,6 +511,7 @@
+ 
+   /* prevent renaming of the current directory of that drive */
+   register struct cds FAR *cdsp = get_cds(path1[0] - 'A');
++  if (ciuki_view_anchor(path1) || ciuki_view_anchor(path2)) return DE_ACCESS;
+   if (!fstrcmp(path1, cdsp->cdsCurrentPath))
+     return DE_RMVCUDIR;
+ 
+@@ -1529,6 +1533,7 @@
+ {
+   f_node_ptr fnp;
+   int rc;
++  if (ciuki_view_anchor(name)) return DE_ACCESS;
+ 
+   /* JPP-If user tries to set VOLID or RESERVED bits, return error.
+      We used to also check for D_DIR here, but causes issues with deltree
 --- a/kernel/fcbfns.c
 +++ b/kernel/fcbfns.c
 @@ -28,6 +28,7 @@
@@ -505,22 +798,49 @@
                  jmp     short ret_set_ax_to_carry
 --- a/kernel/inthndlr.c
 +++ b/kernel/inthndlr.c
-@@ -32,0 +33 @@
+@@ -30,6 +30,7 @@
+ 
+ #include "portab.h"
+ #include "globals.h"
 +#include "ciuki.h"
-@@ -186,0 +188,3 @@
+ #include "nls.h"
+ 
+ #ifdef VERSION_STRINGS
+@@ -184,6 +185,9 @@
+ 
+       /* Set PSP                                                      */
+     case 0x50:
 +      /* CiukiDOS fork: selection only; native ancestry is unchanged.
 +         DOS reports no error for AH=50h, so a refusal is not visible. */
 +      ciuki_event(CIUKI_EV_PSP_SELECT, irp->BX, 0, 0);
-@@ -424,0 +429,5 @@
+       cu_psp = irp->BX;
+       break;
+ 
+@@ -422,6 +426,11 @@
+   lr.DS = r->DS;
+   lr.ES = r->ES;
+ 
 +  /* CiukiDOS fork: a function claimed by the bound VMM is served once,
 +     before dispatch; the driver applied the complete result to *r. */
 +  if (ciuki_direct(r))
 +    goto real_exit;
 +
-@@ -706,0 +716,2 @@
+ dispatch:
+ 
+ #ifdef DEBUG
+@@ -704,6 +713,8 @@
+       /* Dos Create New Psp                                           */
+     case 0x26:
+       new_psp(lr.DX, r->CS);
 +      /* CiukiDOS fork: bookkeeping only; new_psp() clones no handle. */
 +      ciuki_event(CIUKI_EV_PSP_CREATE, lr.DX, cu_psp, 0x26);
-@@ -1172,0 +1184,9 @@
+       break;
+ 
+       /* Read random record(s) using FCB */
+@@ -1170,6 +1181,15 @@
+       child_psp(lr.DX, cu_psp, lr.SI);
+       /* copy command line from the parent (required for some device loaders) */
+       fmemcpy(MK_FP(lr.DX, 0x80), MK_FP(cu_psp, 0x80), 128);
 +      /* CiukiDOS fork: publish before selection; a refusal releases the
 +         cloned references once and leaves the caller selected. */
 +      rc = ciuki_event(CIUKI_EV_PSP_CREATE, lr.DX, cu_psp, 0x55);
@@ -530,7 +850,13 @@
 +        lr.AX = rc;
 +        goto error_carry;
 +      }
-@@ -1431,0 +1452,7 @@
+       cu_psp = lr.DX;
+       break;
+ 
+@@ -1429,6 +1449,13 @@
+ 
+       /* Extended country info                                        */
+     case 0x65:
 +      /* CiukiDOS fork: a buffer or string may not wrap its segment */
 +      if (((lr.AL == 0x21 || lr.AL == 0xA1) && (ULONG)lr.DX + lr.CX > 0x10000UL) ||
 +          ((lr.AL == 0x22 || lr.AL == 0xA2) && !ciuki_asciz_fits(FP_DS_DX)))
@@ -538,10 +864,22 @@
 +        rc = DE_INVLDPARM;
 +        goto error_exit;
 +      }
-@@ -1457 +1484 @@
+       switch (lr.AL)
+       {
+         case 0x20:             /* upcase single character */
+@@ -1454,7 +1481,7 @@
+           break;
+         default:
+ #ifdef NLS_DEBUG
 -          if ((rc = DosGetData(lr.AL, lr.BX, lr.DX, lr.CX, FP_ES_DI)) < 0)
 +          if ((rc = DosGetData(lr.AL, lr.BX, lr.DX, lr.CX, FP_ES_DI, &lr.CX)) < 0)
-@@ -1465 +1492,7 @@
+           {
+             printf("DosGetData() := %d\n", rc);
+             goto error_exit;
+@@ -1462,7 +1489,13 @@
+           printf("DosGetData() returned successfully\n");
+           break;
+ #else
 -          rc = DosGetData(lr.AL, lr.BX, lr.DX, lr.CX, FP_ES_DI);
 +          {
 +            /* CiukiDOS fork: CX returns the length copied (f3-50) */
@@ -550,19 +888,37 @@
 +            if (rc >= SUCCESS)
 +              lr.CX = count;
 +          }
-@@ -2070,0 +2104 @@
+           goto short_check;
+ #endif
+       }
+@@ -2068,7 +2101,13 @@
+         lr.DI = r.DI;
+         lr.SI = r.SI;
+         lr.DS = r.DS;
 +        lr.ES = r.ES;
-@@ -2071,0 +2106,5 @@
+         rc = DosDevIOctl(&lr);      /* can set critical error code! */
 +        /* fx-dosdrive: 122Bh returns the same query registers as 44xxh,
 +           AX and DX: no 44xxh path (upstream or the VMM's) changes others. */
 +        r.AX = lr.AX; r.DX = lr.DX;
 +        if (rc >= SUCCESS)
 +          r.FLAGS &= ~FLG_CARRY;
+       }
+ 
+       if (rc < SUCCESS)
 --- a/kernel/ioctl.c
 +++ b/kernel/ioctl.c
-@@ -30,0 +31 @@
+@@ -28,6 +28,7 @@
+ 
+ #include "portab.h"
+ #include "globals.h"
 +#include "ciuki.h"
-@@ -80,0 +82,19 @@
+ 
+ #ifdef VERSION_STRINGS
+ static BYTE *RcsId =
+@@ -78,6 +79,25 @@
+ {
+   struct dhdr FAR *dev;
+ 
 +  /* INT 2Fh/122Bh enters here without the INT 21h direct hook. Use the
 +     same owned-drive query path; the native floppy still chains. */
 +  if (r->AL == 8 || r->AL == 9 || r->AL == 0x0d || r->AL == 0x0e || r->AL == 0x11)
@@ -582,7 +938,13 @@
 +    }
 +  }
 +
-@@ -111,0 +132,9 @@
+   if (r->AL > 0x11)
+     return DE_INVLDFUNC;
+ 
+@@ -109,6 +129,15 @@
+         return DE_INVLDHNDL;
+ 
+       flags = s->sft_flags;
 +      /* fx-dosdrive: SFT_FSHARED selects IFS transport internally. A local
 +         provider is not a remote file in IOCTL 4400h/440Ah results. */
 +      if (!(flags & SFT_FDEVICE) && (flags & SFT_FSHARED) &&
@@ -592,6 +954,48 @@
 +        if (cdsp != NULL && cdsp->cdsNetFlag1 == 2)
 +          flags &= ~SFT_FSHARED;
 +      }
+ 
+       switch (r->AL)
+       {
+--- a/kernel/kernel.asm
++++ b/kernel/kernel.asm
+@@ -193,6 +193,36 @@
+                 popf
+                 pop bx
+ 
++                extern  _CiukiRealMode
++ciuki_physical_boot:
++                mov     byte [_CiukiRealMode],0
++                pushf
++                push    ax
++                push    es
++                xor     ax,ax
++                mov     es,ax
++                ; BH is undefined in ordinary DOS bootloaders. Require the
++                ; private loader cookie too, and consume it before CONFIG.
++                cmp     bh,0c7h
++                jne     .done
++                cmp     word [es:05e2h],'CD'
++                jne     .done
++                cmp     word [es:05e4h],'OS'
++                jne     .done
++                cmp     word [es:05e6h],'RE'
++                jne     .done
++                cmp     word [es:05e8h],'AL'
++                jne     .done
++                mov     byte [_CiukiRealMode],bh
++                mov     word [es:05e2h],0
++                mov     word [es:05e4h],0
++                mov     word [es:05e6h],0
++                mov     word [es:05e8h],0
++.done:
++                pop     es
++                pop     ax
++                popf
++ciuki_physical_boot_end:
+                 mov     byte [_BootDrive],bl ; tell where we came from
+ 
+ ;!!             int     11h
 --- a/kernel/main.c
 +++ b/kernel/main.c
 @@ -57,6 +57,7 @@
@@ -650,15 +1054,33 @@
  	$(NASM) -D$(COMPILER) -D_INIT -f obj $(NASMFLAGS) -o $@ asmsupt.asm
 --- a/kernel/newstuff.c
 +++ b/kernel/newstuff.c
-@@ -326 +326 @@
+@@ -323,7 +323,7 @@
+   /* is the current_ldt thing necessary for compatibly??
+      -- 2001/09/03 ska*/
+   current_ldt = cdsEntry;
 -  if (TempCDS.cdsFlags & CDSNETWDRV)
 +  if (CDSREDIR(&TempCDS))
-@@ -405 +405 @@
+     result |= IS_NETWORK;
+   
+   if (dhp)
+@@ -402,7 +402,7 @@
+     cp = TempCDS.cdsCurrentPath;
+     /* ensure termination of strcpy */
+     cp[MAX_CDSPATH - 1] = '\0';
 -    if ((TempCDS.cdsFlags & CDSNETWDRV) == 0)
 +    if ((CDSREDIR(&TempCDS)) == 0)
-@@ -606 +606 @@
+     {
+       if (media_check(TempCDS.cdsDpb) < 0)
+         return DE_PATHNOTFND;
+@@ -603,7 +603,7 @@
+         result = (result & 0xffe0) | i; /* tweak drive letter (JOIN) */
+         current_ldt = cdsp;
+         result &= ~IS_NETWORK;
 -        if (cdsp->cdsFlags & CDSNETWDRV)
 +        if (CDSREDIR(cdsp))
+           result |= IS_NETWORK;
+ 	tn_printf(("JOINed path: \"%s\"\n", dest));
+         return result;
 --- a/kernel/nls.c
 +++ b/kernel/nls.c
 @@ -299,10 +299,38 @@
@@ -991,64 +1413,3 @@
  }
  
  /* mode = LOAD or EXECUTE
---- a/kernel/config.c
-+++ b/kernel/config.c
-@@ -803,1 +803,4 @@
-+/* Resident (ciuki.c): DOSFAR from INIT code, like HaltCpuWhileIdle. */
-+extern UBYTE DOSFAR ASM CiukiRealMode;
-+
- VOID DoConfig(int nPass)
-@@ -844,3 +847,12 @@
-   /* also process MEMDISK passed config options if present).      */
--  if ((nFileDesc = open("fdconfig.sys", 0)) >= 0)
-+  /* Physical DOS boot leaves the user's root boot files untouched. */
-+  if (CiukiRealMode == 0xc7)
-+  {
-+    if ((nFileDesc = open("C:\\SYSTEM\\DOS\\CONFIG.SYS", 0)) < 0)
-+    {
-+      printf("CiukiDOS: real-mode CONFIG.SYS missing\n");
-+      return;
-+    }
-+  }
-+  else if ((nFileDesc = open("fdconfig.sys", 0)) >= 0)
-   {
---- a/kernel/kernel.asm
-+++ b/kernel/kernel.asm
-@@ -196,1 +196,31 @@
-+                extern  _CiukiRealMode
-+ciuki_physical_boot:
-+                mov     byte [_CiukiRealMode],0
-+                pushf
-+                push    ax
-+                push    es
-+                xor     ax,ax
-+                mov     es,ax
-+                ; BH is undefined in ordinary DOS bootloaders. Require the
-+                ; private loader cookie too, and consume it before CONFIG.
-+                cmp     bh,0c7h
-+                jne     .done
-+                cmp     word [es:05e2h],'CD'
-+                jne     .done
-+                cmp     word [es:05e4h],'OS'
-+                jne     .done
-+                cmp     word [es:05e6h],'RE'
-+                jne     .done
-+                cmp     word [es:05e8h],'AL'
-+                jne     .done
-+                mov     byte [_CiukiRealMode],bh
-+                mov     word [es:05e2h],0
-+                mov     word [es:05e4h],0
-+                mov     word [es:05e6h],0
-+                mov     word [es:05e8h],0
-+.done:
-+                pop     es
-+                pop     ax
-+                popf
-+ciuki_physical_boot_end:
-                 mov     byte [_BootDrive],bl ; tell where we came from
---- a/hdr/nls.h
-+++ b/hdr/nls.h
-@@ -492,1 +492,2 @@
--extern struct nlsInfoBlock ASM nlsInfo;
-+/* CiukiDOS fork: DOSFAR, so INIT code reaches the resident block. */
-+extern struct nlsInfoBlock DOSFAR ASM nlsInfo;

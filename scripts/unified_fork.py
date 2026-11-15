@@ -22,7 +22,7 @@ import unified_dos as u  # noqa: E402
 FORK = u.VENDOR / "ciuki/fork.json"
 IDENTITY = "CIUKIDOS K2043 3"
 MODIFICATION = ("CiukiDOS fork: patch 0001 (reproducible date), patch 0002 "
-                "(DFV2 binding, lifecycle, FCB and NLS) and added fork files")
+                "(DFV2 binding, lifecycle, FCB, NLS and native layout views) and added fork files")
 
 
 def sha(data):

@@ -7,6 +7,10 @@
 #include <ciuki/security.h>
 #include "../fs/network_native.h"
 #include "../fs/owner.h"
+#include "../fs/native_namespace.h"
+#pragma weak native_layout_views /* harnesses without the layout-1 view table */
+#pragma weak nl_namespace_join
+#pragma weak native_layout_map
 /* Standalone legacy harnesses do not link the new policy engine. Its
  * subject-aware entry points still deny when the engine is unavailable. */
 #pragma weak policy_epoch
@@ -635,6 +639,8 @@ static int resolve_once(struct px_namespace *s, struct px_node *cwd, const char 
                         const struct security_subject *subject,struct px_node *root);
 static int resolve_subject_common(struct px_namespace *,struct px_node *,const char *,bool,
                                   const struct security_subject *,struct px_path *,struct px_node *);
+static int resolve_walk(struct px_namespace *,struct px_node *,const char *,bool,
+                        const struct security_subject *,struct px_path *,struct px_node *);
 int px_resolve_locked(struct px_namespace *s, struct px_node *cwd, const char *path,
                       bool missing_leaf, struct px_path *out)
 { return resolve_subject_common(s,cwd,path,missing_leaf,0,out,0); }
@@ -644,6 +650,68 @@ int px_resolve_subject_locked(struct px_namespace *s,struct px_node *cwd,const c
     if(!subject) return -EACCES;
     return resolve_subject_common(s,cwd,path,missing_leaf,subject,out,0);
 }
+/* fx-layout R3-2/R3-3: on a layout-1 system volume a logical spelling
+ * (C:\WINDOWS, /System/Settings, /Documents) is a view onto a physical
+ * directory. The logical path is made absolute on the text ('.' and '..'
+ * collapse as Windows does), the longest view is substituted, and the
+ * physical result is walked from the volume root with the usual per-component
+ * policy checks. No view applies: the caller's path is walked unchanged.
+ * Returns 0 (unchanged), 1 (*physical is a kmalloc'd absolute path) or -errno.
+ * noinline: keeps the 1 KiB path buffer out of the resolver's frame. */
+static __attribute__((noinline)) int layout_view(struct px_namespace *s,struct px_node *cwd,const char *path,
+    const struct security_subject *subject,struct px_node *root,char **physical,bool *dot)
+{
+    if(!native_layout_views || !nl_namespace_join || !native_layout_map) return 0;
+    struct px_node *start=*path=='/' ? (root ? root : s->root) : cwd ? cwd : s->root;
+    if(!start || (!start->volume && !start->ro) || start->drive>=26) return 0;
+    const struct nl_namespace *views=native_layout_views(s->vfs,start->drive);
+    if(!views) return 0;
+    if(!root && *path=='/') {
+        /* /mnt and /dev are synthetic children of the native root. */
+        const char *p=path; while(*p=='/') p++;
+        size_t k=0; while(p[k] && p[k]!='/') k++;
+        char first[4]={0}; if(k==3) memcpy(first,p,3);
+        if(k==3 && (path_equal(first,"mnt") || path_equal(first,"dev"))) return 0;
+    }
+    char *logical=kzalloc(CIUKI_PATH_MAX); if(!logical) return -ENOMEM;
+    char *mapped=kzalloc(CIUKI_PATH_MAX); if(!mapped) { kfree(logical); return -ENOMEM; }
+    int e=0; size_t used=0;
+    if(*path!='/') {
+        /* The cwd is a physical object; its physical path is a logical one. */
+        struct px_node *chain[FS_PATH_CHARS+1]; unsigned count=0;
+        for(struct px_node *at=start;!at->mountpoint;at=at->parent) {
+            if(count==FS_PATH_CHARS || !at->linked || !at->parent) { e=-EIO; break; }
+            chain[count++]=at;
+        }
+        while(!e && count) {
+            const char *name=chain[--count]->entry.name; size_t k=strlen(name);
+            if(used+k+2>=CIUKI_PATH_MAX) { e=-ENAMETOOLONG; break; }
+            mapped[used++]='/'; memcpy(mapped+used,name,k); used+=k;
+        }
+    }
+    if(!used) mapped[used++]='/';
+    mapped[used]=0;
+    if(!e) e=nl_namespace_join(mapped,path,logical,CIUKI_PATH_MAX,dot);
+    if(!e) {
+        /* One byte is kept for a trailing separator. */
+        e=native_layout_map(views,subject==PX_KERNEL?0:subject,logical,mapped,CIUKI_PATH_MAX-1);
+    }
+    kfree(logical);
+    if(!e) {
+        /* No view applies. A '..' may still have left one ("/Windows/.."):
+         * then the collapsed text is the path; otherwise walk as given. */
+        for(const char *p=path;*p && !e;) {
+            while(*p=='/') p++;
+            if(p[0]=='.' && p[1]=='.' && (!p[2] || p[2]=='/')) e=1;
+            while(*p && *p!='/') p++;
+        }
+    }
+    if(e<=0) { kfree(mapped); return e; }
+    size_t n=strlen(mapped),in=strlen(path);
+    if(in && path[in-1]=='/' && mapped[n-1]!='/') { mapped[n++]='/'; mapped[n]=0; }
+    *physical=mapped;
+    return 1;
+}
 static int resolve_subject_common(struct px_namespace *s,struct px_node *cwd,const char *path,
                               bool missing_leaf,const struct security_subject *subject,struct px_path *out,struct px_node *root)
 {
@@ -651,6 +719,22 @@ static int resolve_subject_common(struct px_namespace *s,struct px_node *cwd,con
     if(!root) { int handled=0; int net=pn_resolve(s,cwd,path,missing_leaf,subject ? subject : PX_KERNEL,out,&handled); if(handled) return net; }
     int err = px_validate(path);
     if (err) return err;
+    char *physical=0; bool dot=false;
+    err=layout_view(s,cwd,path,subject,root,&physical,&dot);
+    if(err<0) return err;
+    if(err) {
+        err=resolve_walk(s,0,physical,missing_leaf,subject,out,root);
+        kfree(physical);
+        /* A final '.' or '..' named a directory, never a creatable leaf. */
+        if(!err && dot) { out->dot=true; if(!out->node) err=-ENOENT; }
+        return err;
+    }
+    return resolve_walk(s,cwd,path,missing_leaf,subject,out,root);
+}
+static int resolve_walk(struct px_namespace *s,struct px_node *cwd,const char *path,
+                        bool missing_leaf,const struct security_subject *subject,struct px_path *out,struct px_node *root)
+{
+    int err;
     for (unsigned attempt=0;;) {
         struct px_node *busy=0;
         err=resolve_once(s,cwd,path,missing_leaf,out,attempt>=PX_RESOLVE_UNGUARDED,&busy,subject,root);
@@ -711,6 +795,21 @@ static int resolve_once(struct px_namespace *s, struct px_node *cwd, const char 
     return 0;
 }
 
+static bool px_child_of_root(const struct px_node *n,const char *name)
+{ return n && n->drive==2 && n->parent && n->parent!=n && n->parent->mountpoint && path_equal(n->entry.name,name); }
+static bool px_native_volume(const struct px_node *n)
+{ return n && n->drive<26 && native_layout_views && native_layout_views(n->space->vfs,n->drive); }
+bool px_system_directory(const struct px_node *n)
+{
+    if(!px_native_volume(n)) return px_child_of_root(n,"System");
+    return n->drive==2 && n->parent && path_equal(n->entry.name,"System") && px_child_of_root(n->parent,"CiukiOS");
+}
+bool px_windows_directory(const struct px_node *n)
+{
+    if(!px_native_volume(n)) return px_child_of_root(n,"WINDOWS");
+    return n->drive==2 && n->parent && path_equal(n->entry.name,"Windows") && n->parent->parent &&
+        path_equal(n->parent->entry.name,"Compat") && px_system_directory(n->parent->parent);
+}
 int px_object_proof_locked(struct px_node *n,uint8_t proof[32])
 {
     if(!n || !proof || !owner_object_proof || !node_available(n) || !n->volume || n->mountpoint) return -EIO;
@@ -1248,6 +1347,21 @@ int vfs_resolve_subject_locked(struct vfs_table *t,const struct security_subject
         if(!cluster && cwd.node->volume && cwd.node->volume->type==32) cluster=cwd.node->volume->root;
         if(cwd.node->volume && cwd.node->entry.first!=cluster) return -EIO;
         start=cwd.node;
+        /* fx-layout R3-3: a table keeps its LOGICAL cwd text (C:\WINDOWS);
+         * on a layout-1 volume '..' leaves a view by that text, exactly as
+         * vfs.c normalizes the same request. */
+        if(native_layout_views && nl_namespace_join && native_layout_views(t->vfs,drive)) {
+            char *absolute=kzalloc(CIUKI_PATH_MAX); if(!absolute) return -ENOMEM;
+            bool dot=false; size_t n=strlen(path);
+            e=nl_namespace_join(t->cwd[drive][0]?t->cwd[drive]:"/",path,absolute,CIUKI_PATH_MAX-1,&dot);
+            if(!e) {
+                size_t k=strlen(absolute);
+                if(n && (path[n-1]=='/' || path[n-1]=='\\') && absolute[k-1]!='/') { absolute[k++]='/'; absolute[k]=0; }
+                e=px_resolve_volume_subject_locked(s,drive,s->root,absolute,win32,missing,subject,out);
+                if(!e && dot) { out->dot=true; if(!out->node) e=-ENOENT; }
+            }
+            kfree(absolute); return e;
+        }
     }
     return px_resolve_volume_subject_locked(s,drive,start,path,win32,missing,subject,out);
 }

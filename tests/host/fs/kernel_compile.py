@@ -55,6 +55,8 @@ sources += [root/'src/kernel/vm'/name for name in
 # and affected runtime probes must also compile with the freestanding ABI.
 sources += [root/'src/kernel/vm'/name for name in ('dosvm_client.c', 'dosvm_programs.c')]
 sources += [root/'src/kernel/lib/sha256.c']
+# fx-layout-exec: the executor's callers outside fs/ (boot order, update job routing).
+sources += [root/'src/kernel/core/init.c', root/'src/kernel/proc/syscalls_sysvc.c']
 sources += [root/'src/kernel/probes'/name for name in
             ('f3_probes_dos_conformance.c', 'f3_probes_video.c', 'f3_probes_workloads.c', 'f3_probes_titles.c')]
 # fx-ota: update_sign.c takes the BearSSL headers, as the kernel build adds them for that file.

@@ -555,6 +555,9 @@ def package_version(version: str, part: int = 1, total: int = 1) -> str:
     return label
 
 
+LAYOUT_MIGRATION = False  # set by `build --layout-migration`
+
+
 def manifest_text(version: str, base_image: str, base_identity: str, target_identity: str, entries) -> str:
     created = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     patches = any(e[0] == "patch" for e in entries)
@@ -564,6 +567,11 @@ def manifest_text(version: str, base_image: str, base_identity: str, target_iden
         raise SystemExit(f"package version too long for the update agent ({len(version)} > 47): {version}")
     lines = [f"cup={2 if patches else 1}", f"version={version}", f"created={created}", f"base_image_sha256={base_image}",
              f"base_identity={base_identity}", f"target_identity={target_identity}"]
+    # fx-layout-exec: the one package that installs the bridge also asks for the native layout. The agent
+    # seals the request when this version is confirmed and the executor runs at the next start. Agents
+    # without the executor ignore the key (unknown header keys are signed but not interpreted).
+    if LAYOUT_MIGRATION:
+        lines.append("capability=layout-migration=nlm1")
     for e in entries:
         action, size, digest, path = e[:4]
         if not 0 <= size <= PACKAGE_MAX:
@@ -1088,6 +1096,8 @@ def main(argv=None):
     b.add_argument("--base", required=True, help="the base image's build-manifest.json or ciukios.img")
     b.add_argument("--image", default=str(ROOT / "build/f0/ciukios.img"), help="the new canonical image (its build-manifest.json beside it)")
     b.add_argument("--out")
+    b.add_argument("--layout-migration", action="store_true",
+                   help="add capability=layout-migration=nlm1: the confirmed update migrates the volume to the native layout")
     b.add_argument("--key", default=str(DEFAULT_KEY))
     b.add_argument("--pub", default=str(PUBLIC_PEM))
     b.add_argument("--base-image-sha256", help="the SHA-256 of the installed base image when the base manifest lacks it")
@@ -1122,6 +1132,8 @@ def main(argv=None):
     if args.command == "keygen":
         keygen(args)
     elif args.command == "build":
+        global LAYOUT_MIGRATION
+        LAYOUT_MIGRATION = args.layout_migration
         build_packages(Path(args.image), Path(args.base), Path(args.out) if args.out else None, Path(args.key),
                        args.base_image_sha256, Path(args.pub), args.version, args.allow_same_identity,
                        tuple(args.defer), Path(args.state_out) if args.state_out else None,

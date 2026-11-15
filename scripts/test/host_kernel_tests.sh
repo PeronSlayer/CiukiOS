@@ -11,6 +11,29 @@ if [[ ${1:-} == --abi ]]; then
     bash "$root/scripts/test/host_abi_tests.sh"
     exit 0
 fi
+group_native_layout() {
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_inventory.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_contract.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_readers.py"
+    # fx-layout-exec: the kernel executor on the installed-system fixture.
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_executor.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_payloads.py"
+    # fx-layout round 3: installed view table, boot decision, native policy,
+    # account roots, image placement and the L5 consumers.
+    nice -n 19 python3 -B "$root/tests/host/security/test_native_namespace.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_image.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_migrate.py"
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.security.test_native_accounts)
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.security.test_native_account_rebind)
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.win32.test_native_session)
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_native_folders)
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_link_fixup)
+}
+if [[ ${1:-} == --native-layout ]]; then
+    host_run_group native-layout group_native_layout
+    host_summary native-layout
+    exit 0
+fi
 dosvm_exceptions=0  # --dosvm-exceptions: shared fixtures, focused exception checks only
 dosvm_keyboard=0
 dosvm_cp850=0
@@ -62,6 +85,7 @@ if [[ ${1:-} == --dosvm-exceptions ]]; then
     set -- --dosvm
 fi
 if [[ ${1:-} != --dosvm ]]; then
+host_run_group native-layout group_native_layout
 python3 -B "$root/tests/host/test_play_observer.py"
 python3 -B "$root/tests/host/test_kheap_limits.py"
 python3 -B "$root/tests/host/test_kernel_boot_memory.py"

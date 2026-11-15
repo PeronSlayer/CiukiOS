@@ -12,6 +12,7 @@
 #ifndef CIUKI_NETSHARE_BROWSE_VIEW_H
 #define CIUKI_NETSHARE_BROWSE_VIEW_H
 #include "share.h"
+#include "../../src/shared/native_locations.h"
 #include <stdio.h>
 #include <string.h>
 #ifndef NS_PROFILES
@@ -24,7 +25,8 @@
 static inline const char *ns_view_path(const char *profile,char out[NS_PATH])
 {
     size_t prefix=sizeof(NS_PROFILES)-1;
-    if (!profile || strncmp(profile,NS_PROFILES,prefix) || !profile[prefix] || strchr(profile+prefix,'/') || strstr(profile,"..") ||
+    /* fx-layout L5: the committed root of either layout. */
+    if (!profile || ((strncmp(profile,NS_PROFILES,prefix) || !profile[prefix] || strchr(profile+prefix,'/')) && !nl_location_native_path(profile)) || strstr(profile,"..") ||
         snprintf(out,NS_PATH,"%s/Settings/browse.cache",profile)>=NS_PATH) { snprintf(out,NS_PATH,"%s",NS_CACHE);return out; }
     return out;
 }

@@ -21,6 +21,9 @@
 #include "owner_vfs.h"
 #include "owner_channel.h"
 #include "owner_system.h"
+#include "native_namespace.h"
+#pragma weak native_layout_views /* harnesses without the layout-1 view table */
+#pragma weak policy_native_prepare
 #include "security_policy.h"
 #include "path.h"
 #include "fat.h"
@@ -58,6 +61,13 @@ static struct owner_system {
 
 int owner_system_state(void) { return sys.state; }
 uint64_t owner_system_volume(void) { return sys.state==OWNER_SYSTEM_NONE?0:sys.volume; }
+/* fx-layout-exec: the committed OWNER and ACCOUNT generations the update
+ * agent seals into a layout migration request. -EAGAIN: no open store. */
+int owner_system_generations(uint64_t *accounts,uint64_t *owners)
+{
+    if(sys.state!=OWNER_SYSTEM_OPEN) return -EAGAIN;
+    *accounts=sys.store.committed_accounts_high; *owners=sys.store.generation; return 0;
+}
 
 /* ---- protected evidence reads (kernel table, never written here) ---- */
 static int sec_path(const char *name,char out[FS_PATH_BYTES])
@@ -295,7 +305,14 @@ bool owner_system_provisioning(void)
 /* ---- store, service and policy binding ---- */
 static int bind_policy(void)
 {
-    int e=policy_init(&sys.policy,sys.volume,sys.mount,true,false,sys.readonly,&sys.store);
+    int e;
+    if(native_layout_views && policy_native_prepare && native_layout_views(sys.vfs,sys.drive)) {
+        /* fx-layout R3-1: one generation's table, never a legacy/native
+         * union. The semantic child rules (hive slots, boot inputs, profile
+         * Settings) are policy_child's, shared with layout 0. */
+        e=policy_native_prepare(&sys.policy,sys.volume,sys.mount,&sys.store);
+        if(!e) { sys.policy.readonly=sys.readonly; sys.policy.ready=true; }
+    } else e=policy_init(&sys.policy,sys.volume,sys.mount,true,false,sys.readonly,&sys.store);
     if(e) return e;
     sys.policy.lease=&sys.backend;
     vfs_lock(sys.vfs,0);
@@ -516,6 +533,9 @@ static int query(const struct security_subject *subject,const uint8_t *q,size_t 
      * the store is unavailable. Recovery EAGAIN above still withholds admission. */
     fs_wr32(r+12,open?1:sys.state==OWNER_SYSTEM_UNPROVISIONED?0:2); op64(r+16,sys.volume);
     if(open) { op64(r+24,sys.store.generation); op64(r+32,sys.store.floor); fs_wr32(r+40,sys.store.receipt_count); }
+    /* fx-layout R3-5: ACCOUNT learns the system volume's layout here, on the
+     * role-bound link, never from a directory or the environment. */
+    if(op==OWNER_IDENTITY) fs_wr32(r+136,owner_layout());
     if(op!=OWNER_IDENTITY && sys.state!=OWNER_SYSTEM_UNPROVISIONED && !open) return -EIO;
     switch(op) {
     case OWNER_IDENTITY: case OWNER_GENERATION: case OWNER_CHECKPOINT_FLOOR: break;

@@ -3,6 +3,8 @@
  * Files controller: layout, menus, panes, selection, operations and jobs. */
 #include "app.h"
 #include "../desktop/documents.h"
+#include "../desktop/profile.h"
+#include "../libdeskui/folder_labels.h"
 #include "../desktop/customize.h"
 #include "../desktop/icon_labels.h"
 #include "../desktop/settings.h"
@@ -817,15 +819,27 @@ static void places_build(struct files_app *a)
         if (i == 4 && !a->games_available) continue;
         struct files_place *p = &a->places[a->place_count++];
         char documents[161];
-        snprintf(p->name, sizeof(p->name), "%s", _(names[i])); snprintf(p->path, sizeof(p->path), "%s", i==2 ? profile_documents(documents) : paths[i]);
+        snprintf(p->name, sizeof(p->name), "%s", _(names[i])); snprintf(p->path, sizeof(p->path), "%s", i==2 ? profile_documents(documents) : i==3 ? profile_machine_folder(45,paths[i]) : paths[i]);
         if ((i==0 || i==2) && a->system_labels[i==0 ? 0 : 1][0])
             snprintf(p->name,sizeof(p->name),"%s",a->system_labels[i==0 ? 0 : 1]);
         if (i==6) profile_child(p->path,sizeof(p->path),"Desktop");  /* l10n-ignore */
+    }
+    /* fx-layout L5: a native session's own media and download folders
+     * (contract folders 8-11), labelled by the shared folder-label table. */
+    unsigned fixed_places=a->place_count;
+    static const uint32_t personal[]={8,9,10,11};
+    for (unsigned i=0;i<4 && profile_native(profile_root_path()) && a->place_count<FILES_PLACES;i++) {
+        struct files_place *p=&a->places[a->place_count];
+        if (!profile_location(personal[i],p->path,sizeof(p->path))) continue;
+        snprintf(p->name,sizeof(p->name),"%s",du_folder_label(personal[i]));
+        a->place_count++;
     }
     for (unsigned i = 0; i < a->place_count; i++) {
         struct du_item *it = &a->place_items[i];
         memset(it, 0, sizeof(*it));
         it->text[0] = a->places[i].name;
+        static const char *const personal_icons[]={"image-x-generic","audio-x-generic","video-x-generic","place:folder"};
+        if (i>=fixed_places) { it->icon16=named(personal_icons[i-fixed_places<4 ? i-fixed_places : 3],16); continue; }
         it->icon16 = i == 0 && a->ciuki ? a->ciuki16 : named(!strcmp(a->places[i].path, FM_CONTROL) ? "menu:control-panel" : !strcmp(a->places[i].name,_("Desktop")) ? "place:desktop" : !strcmp(a->places[i].path,"/Games") ? "place:folder" : icons[i], 16);
     }
     struct du_widget *w = W(a, W_PLACES);
@@ -1268,6 +1282,13 @@ void files_update(struct files_app *a)
             snprintf(t->label,sizeof(t->label),"%s",e->name);
             char *dot=strrchr(t->label,'.'); if (dot && dot!=t->label) *dot=0;
         } else t->label[0]=0;
+        /* fx-layout L5: a known folder of a native session shows its display
+         * label (Documenti, Immagini, Utenti...); the entry keeps its name. */
+        if (!computer && !bin && !m->searching && e->meta.type==FM_DIR) {
+            char known[FM_PATH]; const char *label=NULL;
+            if (!fm_join(known,m->path,e->name)) label=du_folder_label(profile_folder_id(known));
+            if (label && strcmp(label,e->name)) snprintf(t->label,sizeof(t->label),"%s",label);
+        }
         if (volume_label[0]) snprintf(t->label,sizeof(t->label),"%s (%s)",volume_label,e->name);
         /* fx-emptydrive: Windows 98 My Computer names an empty CD-ROM drive. */
         else if (computer && optical && !removable) snprintf(t->label,sizeof(t->label),_("Compact Disc (%s)"),e->name);
@@ -4091,7 +4112,7 @@ static void command(struct files_app *a, int id)
     case C_GO_DESKTOP: { char path[FM_PATH]; profile_child(path,sizeof(path),"Desktop"); files_navigate(a,path); break; }  /* l10n-ignore */
     case C_GO_DOCUMENTS: { char documents[161]; files_navigate(a, profile_documents(documents)); break; }
     case C_GO_GAMES: files_navigate(a, "/Games"); break;
-    case C_GO_SYSTEM: files_navigate(a, "/system"); break;
+    case C_GO_SYSTEM: files_navigate(a, profile_machine_folder(45,"/system")); break;
     case C_TREE_OPEN: command(a,C_PRESENT_OPEN); break;
     case C_ADDRESS: { if (a->navigation.hidden&FM_HIDE_ADDRESS) { a->navigation.hidden&=~FM_HIDE_ADDRESS; navigation_changed(a); files_layout(a); } struct du_widget *e = W(a, W_ADDRESS); du_focus(a->ui, W_ADDRESS); e->anchor = 0; e->cursor = strlen(e->text); break; }
     case C_CUT: case C_COPY: {

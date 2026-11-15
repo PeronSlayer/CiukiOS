@@ -10,6 +10,7 @@
 #include "entry_order.h"
 #include "text.h"
 #include "../desktop/catalog.h"
+#include "../desktop/profile.h"
 #if defined(__ciuki__) || defined(__i386__)
 #include <ciuki/media.h>
 #include <ciuki/proc.h>

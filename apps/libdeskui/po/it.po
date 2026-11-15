@@ -398,11 +398,11 @@ msgstr "Cerca cartella"
 msgid "Select a folder:"
 msgstr "Selezionare una cartella:"
 
-#: apps/libdeskui/commdlg.c apps/libdeskui/dialog.c
+#: apps/libdeskui/commdlg.c apps/libdeskui/dialog.c apps/libdeskui/folder_labels.h
 msgid "Documents"
 msgstr "Documenti"
 
-#: apps/libdeskui/commdlg.c apps/libdeskui/dialog.c
+#: apps/libdeskui/commdlg.c apps/libdeskui/dialog.c apps/libdeskui/folder_labels.h
 msgid "Desktop"
 msgstr "Desktop"
 
@@ -479,13 +479,21 @@ msgctxt "key"
 msgid "Shift+"
 msgstr "Maiusc+"
 
-#: apps/libdeskui/dialog.c
+#: apps/libdeskui/dialog.c apps/libdeskui/folder_labels.h
 msgid "Music"
 msgstr "Musica"
 
-#: apps/libdeskui/dialog.c
+#: apps/libdeskui/dialog.c apps/libdeskui/folder_labels.h
 msgid "Pictures"
 msgstr "Immagini"
+
+#: apps/libdeskui/dialog.c apps/libdeskui/folder_labels.h
+msgid "Videos"
+msgstr "Video"
+
+#: apps/libdeskui/dialog.c apps/libdeskui/folder_labels.h
+msgid "Downloads"
+msgstr "Download"
 
 #: apps/libdeskui/dialog.c
 #, c-format
@@ -794,6 +802,70 @@ msgstr "Invio"
 msgctxt "key"
 msgid "Backspace"
 msgstr "Backspace"
+
+#: apps/libdeskui/folder_labels.h
+msgid "Users"
+msgstr "Utenti"
+
+#: apps/libdeskui/folder_labels.h
+msgid "Saved games"
+msgstr "Salvataggi"
+
+#: apps/libdeskui/folder_labels.h
+msgid "Start Menu"
+msgstr "Menu Start"
+
+#: apps/libdeskui/folder_labels.h
+msgid "Programs"
+msgstr "Programmi"
+
+#: apps/libdeskui/folder_labels.h
+msgid "Startup"
+msgstr "Esecuzione automatica"
+
+#: apps/libdeskui/folder_labels.h
+msgid "Application data"
+msgstr "Dati applicazioni"
+
+#: apps/libdeskui/folder_labels.h
+msgid "Roaming application data"
+msgstr "Dati applicazioni mobili"
+
+#: apps/libdeskui/folder_labels.h
+msgid "Local application data"
+msgstr "Dati applicazioni locali"
+
+#: apps/libdeskui/folder_labels.h
+msgid "Temporary files"
+msgstr "File temporanei"
+
+#: apps/libdeskui/folder_labels.h
+msgid "Favorites"
+msgstr "Preferiti"
+
+#: apps/libdeskui/folder_labels.h
+msgid "Recent"
+msgstr "Recenti"
+
+#: apps/libdeskui/folder_labels.h
+msgid "SendTo"
+msgstr "Invia a"
+
+#: apps/libdeskui/folder_labels.h
+msgid "Templates"
+msgstr "Modelli"
+
+#: apps/libdeskui/folder_labels.h
+msgid "Settings"
+msgstr "Impostazioni"
+
+#: apps/libdeskui/folder_labels.h
+msgid "Shared"
+msgstr "Condivisi"
+
+#: apps/libdeskui/folder_labels.h
+msgid "System"
+msgstr "Sistema"
 
 #: apps/libdeskui/power_refusal.h
 msgid "the disk cache (storage flush)"

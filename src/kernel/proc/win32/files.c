@@ -248,13 +248,11 @@ uint32_t w32_native_path(struct process *p, const char *name,
   return 0;
 }
 static bool windows_fonts(const struct px_node *n) {
-  return n && n->drive==2 && n->parent && n->parent->parent &&
-    n->parent->parent->mountpoint && path_equal(n->entry.name,"FONTS") &&
-    path_equal(n->parent->entry.name,"WINDOWS");
+  return n && n->drive==2 && n->parent && path_equal(n->entry.name,"FONTS") &&
+    px_windows_directory(n->parent);
 }
 static bool windows_root(const struct px_node *n) {
-  return n && n->drive==2 && n->parent && n->parent->mountpoint &&
-    path_equal(n->entry.name,"WINDOWS");
+  return px_windows_directory(n);
 }
 static bool optical_path(struct vfs *v,const char *full) {
   if(!full[0])return false;
@@ -277,8 +275,7 @@ static bool system_node(const struct px_node *n) {
   bool managed = system_managed(n);
   const struct px_node *child = 0;
   while (n && n->parent && n != n->parent) {
-    if (n->drive == 2 && n->parent->mountpoint &&
-        path_equal(n->entry.name, "System"))
+    if (px_system_directory(n))
       return !managed || (child && path_equal(child->entry.name, "Win32"));
     child = n;
     n = n->parent;
@@ -302,13 +299,13 @@ static bool protected_path(struct px_namespace *s, struct px_node *cwd,
     return true;
   if(!e && !r.node && windows_fonts(r.parent) && w32_system_font_name(r.name))return true;
   bool managed = s->root && system_managed(s->root);
-  if (!e && !r.node && managed && r.parent && r.parent->drive == 2 && r.parent->parent &&
-      r.parent->parent->mountpoint && path_equal(r.parent->entry.name, "System") &&
+  if (!e && !r.node && managed && px_system_directory(r.parent) &&
       path_equal(r.name, "Win32"))
     return true;
   /* Guard missing children as well as aliases, including a missing System. */
   if (path[0] != '/')
     return false;
+  if (lexical_prefix(path, "/CIUKIOS/SYSTEM/WIN32")) return true; /* fx-layout: the layout-1 backing */
   return managed ? lexical_prefix(path, "/SYSTEM/WIN32") : lexical_prefix(path, "/SYSTEM");
 }
 static void file_info(struct ciuki_w32_file_info *f, const struct fat_entry *e,

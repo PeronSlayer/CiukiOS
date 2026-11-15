@@ -27,8 +27,41 @@ static int profile_folders_repair(const struct fm_vfs *fs,const char *root)
     return profile_folders_repair_io(&io,root);
 }
 
+/* img53L: a layout-1 profile root (/CiukiOS/Users/<name>) is valid and gets
+ * the native set (Desktop, Pictures, Music, Videos at the profile root,
+ * AppData/Roaming); before the fix profile_root_valid refused it (-EINVAL),
+ * so the logon repair and Files' recreate never ran on a native session. */
+struct native_folder_io { char made[32][96]; unsigned count; };
+static int native_kind(void *ctx,const char *path)
+{
+    struct native_folder_io *n=ctx;
+    if (!strcmp(path,"/CiukiOS/Users/alice")) return 1;
+    for (unsigned i=0;i<n->count;i++) if (!strcmp(n->made[i],path)) return 1;
+    return 0;
+}
+static int native_mkdir(void *ctx,const char *path)
+{ struct native_folder_io *n=ctx; if (n->count>=32) return -ENOSPC; snprintf(n->made[n->count++],96,"%s",path); return 0; }
+static void test_profile_folders_native(void)
+{
+    struct native_folder_io n={0}; struct profile_folder_io io={&n,native_kind,native_mkdir};
+    CHECK(profile_root_kind("/CiukiOS/Users/alice")==2 && profile_root_kind("/Windows/Profiles/u000003e8")==1);
+    CHECK(!profile_root_valid("/CiukiOS/Users/../System") && !profile_root_valid("/CiukiOS/Users/a/b") &&
+          !profile_root_valid("/CiukiOS/Users/"));
+    CHECK(profile_folders_repair_io(&io,"/CiukiOS/Users/alice")==(int)PROFILE_NATIVE_SHELL_FOLDER_COUNT);
+    bool pictures=false,nested=false,roaming=false;
+    for (unsigned i=0;i<n.count;i++) {
+        pictures|=!strcmp(n.made[i],"/CiukiOS/Users/alice/Pictures");
+        roaming|=!strcmp(n.made[i],"/CiukiOS/Users/alice/AppData/Roaming");
+        nested|=!strcmp(n.made[i],"/CiukiOS/Users/alice/Documents/Pictures");
+    }
+    CHECK(pictures && roaming && !nested);
+    CHECK(!profile_folders_repair_io(&io,"/CiukiOS/Users/alice"));   /* idempotent */
+    printf("img53L native profile repair=%u PASS\n",n.count);
+}
+
 static void test_desktop_session(struct actor *a,const char *home,int administrator)
 {
+    test_profile_folders_native();
     const char *who=administrator ? "administrator" : "standard";
     char settings[FM_PATH],documents[FM_PATH],desktop[FM_PATH],path[FM_PATH];
     snprintf(settings,sizeof(settings),"%s/Settings/desktop.cfg",home);

@@ -63,6 +63,7 @@ int acct_service_resume(struct acct_service *s)
     s->store.firstboot_step=ACCT_BOOT_RECOVER;
     int e = s->store.owner.authenticate(s->store.owner.ctx);
     if (!e) e = acct_store_recover(&s->store, &s->db);
+    if (!e) e = acct_store_allocations(&s->store, &s->db);
     if (!e && !pictures_valid(&s->store.kernel, &s->db)) e = -EIO;
     if (!e) e=acct_results_open(s);
     if (!e) s->available = 1;
@@ -273,9 +274,17 @@ static int enable_blank(struct acct_service *s, struct acct_record *r)
 }
 static int skip_occupied_roots(struct acct_service *s, const struct acct_request *q)
 {
-    int skipped=0;
+    int skipped=0, layout=acct_store_layout(&s->store);
+    if(layout<0) return layout;
+    if(layout) {
+        /* fx-layout R3-6: the folder is named after the login; an occupied
+         * name takes the uid suffix and an occupied suffix refuses the
+         * request here, before any reservation. No uid is skipped. */
+        char root[64];
+        return s->store.high_uid==UINT32_MAX?-ENOSPC:acct_store_profile_root(&s->store,s->store.high_uid,q->name,NULL,root);
+    }
     while(s->store.high_uid!=UINT32_MAX) {
-        char root[64]; snprintf(root,sizeof(root),"/Windows/Profiles/u%08x",s->store.high_uid);
+        char root[64]; int made=acct_profile_root(0,s->store.high_uid,NULL,NULL,root); if(made) return made;
         int occupied=s->store.owner.root_occupied(s->store.owner.ctx,s->store.volume,root);
         if(occupied<0) return occupied;
         if(!occupied) return skipped?acct_results_replan(s,q):0;

@@ -188,11 +188,20 @@ static int write_all(struct terminal *t,int fd,const char *p,unsigned size)
 {
     while(size) { int n=t->host.fs.write(t->host.fs.ctx,fd,p,size); if(n<=0)return n ? n : -EIO; p+=n; size-=(unsigned)n; } return 0;
 }
+/* fx-layout L5: the command history is the user's own setting on a native
+ * session (<profile>/Settings, contract folder 29); layout 0 keeps the
+ * shared /Documents file unchanged. */
+static const char *history_file(char out[160])
+{
+    static const char legacy[]="/Documents/.terminal_history";
+    if(!profile_native(profile_root_path()) || !profile_location(29,out,160-24)) return legacy;
+    strcat(out,"/.terminal_history"); return out;
+}
 int term_history_save(struct terminal *t)
 {
-    char temporary[80]; int fd=-EEXIST;
+    char temporary[200],name[160]; int fd=-EEXIST; const char *history=history_file(name);
     for(unsigned i=0;i<1000 && fd==-EEXIST;i++) {
-        snprintf(temporary,sizeof(temporary),"/Documents/.terminal_history.%u.new",i); fd=t->host.fs.open(t->host.fs.ctx,temporary,1);
+        snprintf(temporary,sizeof(temporary),"%s.%u.new",history,i); fd=t->host.fs.open(t->host.fs.ctx,temporary,1);
     }
     if(fd<0)return fd;
     int r=0;
@@ -201,7 +210,7 @@ int term_history_save(struct terminal *t)
     }
     if(!r)r=t->host.fs.sync(t->host.fs.ctx,fd);
     int c=t->host.fs.close(t->host.fs.ctx,fd); if(!r)r=c;
-    if(!r)r=t->host.fs.rename(t->host.fs.ctx,temporary,"/Documents/.terminal_history");
+    if(!r)r=t->host.fs.rename(t->host.fs.ctx,temporary,history);
     if(r)t->host.fs.unlink(t->host.fs.ctx,temporary); return r;
 }
 static void remember(struct terminal *t,const char *line)
@@ -213,7 +222,7 @@ static void remember(struct terminal *t,const char *line)
 }
 int term_history_load(struct terminal *t)
 {
-    int fd=t->host.fs.open(t->host.fs.ctx,"/Documents/.terminal_history",0); if(fd<0)return fd==-ENOENT ? 0 : fd;
+    char name[160]; int fd=t->host.fs.open(t->host.fs.ctx,history_file(name),0); if(fd<0)return fd==-ENOENT ? 0 : fd;
     char line[DU_TEXT_MAX], buf[512]; unsigned used=0; int overflow=0,r;
     while((r=t->host.fs.read(t->host.fs.ctx,fd,buf,sizeof(buf)))>0)for(int i=0;i<r;i++) {
         unsigned c=(unsigned char)buf[i];

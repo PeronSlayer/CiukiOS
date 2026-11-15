@@ -2931,7 +2931,7 @@ static void user_service(struct desktop *d)
         if (d->wake) shell_reads_request(SHELL_READ_PICTURES);
         else {
             char path[USERS_PATH+16]; struct stat st;
-            snprintf(path,sizeof(path),"%s/Pictures",s->profile.documents[0] ? s->profile.documents : "/Documents");
+            profile_pictures(path,sizeof(path),s->profile.documents);
             d->pictures_exists=!stat(path,&st) && S_ISDIR(st.st_mode);
         }
     }
@@ -3355,14 +3355,16 @@ static void links_directory(struct links_scan *s, const char *path, unsigned des
 static int links_list(struct links_scan *s)
 {
     s->count=0;
-    if (s->programs[0] && strcmp(s->programs,links_roots[0])) {
+    const char *common=profile_common_folder(36);
+    if (s->programs[0] && strcmp(s->programs,common)) {
         /* sec-user-05: the user's Programs leave the All Users Start Menu at
          * least a quarter of the snapshot (Quake III, installed games). */
         s->budget=128; links_directory(s,s->programs,0,s->cap/4,3);
     }
     for (unsigned r=0;r<sizeof(links_roots)/sizeof(*links_roots);r++) {
         s->budget=links_budget[r];
-        links_directory(s,links_roots[r],links_on_desktop[r],r ? s->cap : s->cap/2,links_depth[r]);
+        const char *root=r==0?common:r==1 && profile_native(profile_root_path())?profile_common_folder(34):links_roots[r];
+        links_directory(s,root,links_on_desktop[r],r ? s->cap : s->cap/2,links_depth[r]);
     }
     /* Synthetic legacy shell entries have private link records too. Keep
      * them in the worker snapshot for icons/hotkeys without adding another
@@ -4077,9 +4079,10 @@ static void shell_setup(struct desktop *d, int gate)
     if (!gate) startup_stage("settings_read");
     /* fx-deskbasics: the Pictures icon opens the session's own
      * <Documents>/Pictures; the machine's /Documents/Pictures existing said
-     * nothing about it (a standard user's icon led to a missing folder). */
+     * nothing about it (a standard user's icon led to a missing folder).
+     * fx-layout: on a native session the profile's own Pictures. */
     struct stat pictures; char pictures_path[USERS_PATH+16];
-    snprintf(pictures_path,sizeof(pictures_path),"%s/Pictures",d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents"); /* l10n-ignore */
+    profile_pictures(pictures_path,sizeof(pictures_path),d->sh.profile.documents);
     d->pictures_exists = !stat(pictures_path, &pictures) && S_ISDIR(pictures.st_mode);
     desk_shell_enable(d);
     /* A repair failure belongs to profile startup, never a fresh balloon at

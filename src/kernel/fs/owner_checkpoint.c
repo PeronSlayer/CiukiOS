@@ -37,7 +37,8 @@ int owner_checkpoint_image(struct owner_store *s,uint64_t accounts_generation,co
         if(r->state!=OWNER_COMMITTED && r->state!=OWNER_ABORTED) { e=-EBUSY; break; }
         fs_wr32(p+at,r->request_bytes); fs_wr32(p+at+4,96+32*r->count); at+=8;
         memcpy(p+at,r->body,r->request_bytes); at+=r->request_bytes;
-        e=owner_request_decode(q,&op,r->body,r->request_bytes);
+        /* Settled history can span a native trial and its inverse. */
+        e=owner_request_decode_layout(q,&op,r->body,r->request_bytes,1);
         if(!e) e=owner_reply(q,r,r->state,p+at,cap-at,&reply_bytes);
         at+=reply_bytes;
     }

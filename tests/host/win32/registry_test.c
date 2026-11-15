@@ -1182,13 +1182,221 @@ static void user_profiles(void)
     CHECK(!wr_select_profile(&s,long_name,""));CHECK(!strcmp(s.user_name,long_name));
     WCHAR wide[32];n=5;CHECK(!GetUserNameW(wide,&n) && n==6 && last_error==122);
     n=32;CHECK(GetUserNameW(wide,&n) && n==6);for(unsigned i=0;i<6;i++)CHECK(wide[i]==(uint8_t)"Ciuki"[i]);
+    CHECK(wr_select_profile(&s,"","/CiukiOS/Users/CiukiUser")==87);
+    CHECK(!wr_select_profile(&s,"CiukiUser","/CiukiOS/Users/CiukiUser"));
+    const char *native_names[]={"Desktop","AppData","Local AppData","My Pictures","My Music","My Video"};
+    const char *native_suffix[]={"\\Desktop","\\AppData\\Roaming","\\AppData\\Local","\\Pictures","\\Music","\\Videos"};
+    for(unsigned u=0;u<2;u++) {
+        char path[160];snprintf(path,sizeof(path),"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\%sShell Folders",u?"User ":"");
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCU,path,"",0,NULL,0,0));key=r.key;
+        for(unsigned i=0;i<sizeof(native_names)/sizeof(*native_names);i++) {
+            CHECK(!get(&s,key,native_names[i]) && r.type==(u?2u:1u));
+            char expected[260];snprintf(expected,sizeof(expected),"%s%s",u?"%USERPROFILE%":"C:\\CiukiOS\\Users\\CiukiUser",native_suffix[i]);
+            CHECK(r.data_bytes==(strlen(expected)+1)*2);
+            for(unsigned b=0;b<r.data_bytes/2;b++) CHECK(result[40+b*2]==(uint8_t)expected[b] && !result[41+b*2]);
+        }
+        CHECK(!rpc(&s,10,W32R_CLOSE,key,"","",0,NULL,0,0));
+    }
+    puts("PASS native registry folders: personal Desktop/AppData/media, expanded shadows and expandable defaults, empty-name refusal");
     wr_destroy(&s);clear(&d);current=NULL;
     puts("PASS g32b identity: default error, authenticated publication, buffers, seeded isolated durable HKCU, live identity, personal folder keys, failed/corrupt switch preserves session");
+}
+/* fx-layout L5: both Explorer key families follow the session's layout.
+ * A legacy machine's hives stay byte-identical; a native session moves only
+ * the values that still are layout-0 managed defaults; a layout-0 session
+ * after the inverse migration gets them back. Application redirections,
+ * deleted values and deleted keys are never restored or rewritten. */
+static void folder_value(struct wr_server *s,uint32_t root,int user,const char *name,uint32_t type,const char *expected)
+{
+    char path[160];snprintf(path,sizeof(path),"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\%sShell Folders",user?"User ":"");
+    CHECK(!rpc(s,10,W32R_OPEN,root,path,"",0,NULL,0,0));uint32_t key=r.key;
+    if(!expected)CHECK(get(s,key,name)==2);
+    else {
+        CHECK(!get(s,key,name));
+        if(r.type!=type || r.data_bytes!=(strlen(expected)+1)*2){fprintf(stderr,"%s: type %u bytes %u\n",name,r.type,r.data_bytes);abort();}
+        for(unsigned b=0;b<r.data_bytes/2;b++)CHECK(result[40+b*2]==(uint8_t)expected[b] && !result[41+b*2]);
+    }
+    CHECK(!rpc(s,10,W32R_CLOSE,key,"","",0,NULL,0,0));
+}
+static void folder_set(struct wr_server *s,uint32_t root,int user,const char *name,const char *text)
+{
+    char path[160];snprintf(path,sizeof(path),"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\%sShell Folders",user?"User ":"");
+    CHECK(!rpc(s,10,W32R_OPEN,root,path,"",0,NULL,0,0));uint32_t key=r.key;
+    if(!text)CHECK(!rpc(s,10,W32R_DELETE_VALUE,key,"",name,0,NULL,0,0));
+    else {
+        uint8_t wide[520];size_t n=strlen(text)+1;for(size_t i=0;i<n;i++){wide[i*2]=(uint8_t)text[i];wide[i*2+1]=0;}
+        CHECK(!rpc(s,10,W32R_SET,key,"",name,1,wide,(uint32_t)n*2,0));
+    }
+    CHECK(!rpc(s,10,W32R_CLOSE,key,"","",0,NULL,0,0));
+}
+static void move_file(struct disk *d,const char *from,const char *to)
+{
+    uint8_t *bytes;size_t n;
+    if(read_memory(d,from,&bytes,&n)!=1)return;
+    int event=d->event;CHECK(!write_memory(d,to,bytes,n));d->event=event;free(bytes);
+    struct file *old=file(d,from);free(old->data);memset(old,0,sizeof(*old));
+}
+static void layout_projection(void)
+{
+    static const struct { const char *name,*legacy,*native; } personal[]={
+        {"Personal","\\Documents","\\Documents"},{"Desktop","\\Documents\\Desktop","\\Desktop"},
+        {"Programs","\\Start Menu\\Programs","\\Start Menu\\Programs"},{"Start Menu","\\Start Menu","\\Start Menu"},
+        {"Favorites","\\Favorites","\\Favorites"},{"AppData","\\Application Data","\\AppData\\Roaming"},
+        {"Recent","\\Recent","\\Recent"},{"SendTo","\\SendTo","\\SendTo"},{"Templates","\\Templates","\\Templates"},
+        {"Startup","\\Start Menu\\Programs\\StartUp","\\Start Menu\\Programs\\StartUp"},
+        {"Local AppData","\\Local Settings\\Application Data","\\AppData\\Local"},
+        {"Cache","\\Temporary Internet Files","\\AppData\\Local\\Temporary Internet Files"},
+        {"Cookies","\\Cookies","\\AppData\\Local\\Cookies"},{"History","\\History","\\AppData\\Local\\History"}};
+    static const struct { const char *name,*legacy,*native; } common[]={
+        {"Common Desktop","C:\\WINDOWS\\Desktop","\\Desktop"},{"Common Programs","C:\\WINDOWS\\Start Menu\\Programs","\\Start Menu\\Programs"},
+        {"Common Start Menu","C:\\WINDOWS\\Start Menu","\\Start Menu"},
+        {"Common Startup","C:\\WINDOWS\\Start Menu\\Programs\\StartUp","\\Start Menu\\Programs\\StartUp"},
+        {"Common AppData","C:\\WINDOWS\\Application Data","\\AppData"},{"Common Documents","C:\\Documents","\\Documents"},
+        {"Common Favorites",NULL,"\\Favorites"},{"Common Templates",NULL,"\\Templates"},{"CommonMusic",NULL,"\\Music"},
+        {"CommonPictures",NULL,"\\Pictures"},{"CommonVideo",NULL,"\\Videos"}};
+    static const char *const fixed[][2]={{"ProgramFilesDir","C:\\Program Files"},{"CommonFilesDir","C:\\Program Files\\Common Files"},
+        {"SystemRoot","C:\\WINDOWS"},{"MediaPath","C:\\WINDOWS\\MEDIA"}};
+    struct disk d={0},before={0};struct wr_server s;start(&s,&d);s.compat_writer_pid=99;
+    char expected[260];
+    /* 1. Layout 0: selecting, leaving and re-selecting a legacy profile
+     *    writes the machine hive never and the user hive once (creation). */
+    CHECK(!wr_select_profile(&s,"Alice","/Windows/Profiles/u00000001"));
+    CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    clone(&before,&d);
+    for(unsigned again=0;again<2;again++) {
+        CHECK(!wr_select_profile(&s,"Alice","/Windows/Profiles/u00000001"));
+        CHECK(!s.hive[0].dirty && !s.hive[1].dirty);
+        for(unsigned u=0;u<2;u++) {
+            for(unsigned i=0;i<sizeof(personal)/sizeof(*personal);i++) {
+                snprintf(expected,sizeof(expected),"C:\\Windows\\Profiles\\u00000001%s",personal[i].legacy);
+                folder_value(&s,W32R_HKCU,(int)u,personal[i].name,1,expected);
+            }
+            for(unsigned i=0;i<sizeof(common)/sizeof(*common);i++)folder_value(&s,W32R_HKLM,(int)u,common[i].name,1,common[i].legacy);
+        }
+        CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+        if(again){wr_destroy(&s);start(&s,&d);s.compat_writer_pid=99;}
+    }
+    for(unsigned i=0;i<16;i++)if(before.f[i].name[0]) {
+        struct file *now=file(&d,before.f[i].name);
+        CHECK(now->n==before.f[i].n && !memcmp(now->data,before.f[i].data,now->n));
+    }
+    clear(&before);
+    puts("PASS fx-layout registry: layout-0 selection leaves both hives byte-identical");
+    /* 2. The user's and an installer's own changes before the migration. */
+    CHECK(!wr_select_profile(&s,"Alice","/Windows/Profiles/u00000001"));
+    folder_set(&s,W32R_HKCU,0,"Personal","E:\\Docs");
+    folder_set(&s,W32R_HKCU,1,"History","C:\\Windows\\Profiles\\u00000001\\Elsewhere");
+    folder_set(&s,W32R_HKCU,0,"Cache",NULL);
+    folder_set(&s,W32R_HKLM,0,"Common Documents","E:\\Shared");
+    folder_set(&s,W32R_HKLM,1,"Common Startup",NULL);
+    CHECK(!rpc(&s,10,W32R_CREATE,W32R_HKCU,"Software\\Vendor\\App","",0,NULL,0,0));uint32_t app=r.key;
+    static const uint8_t opaque[]={'C',0,':',0,'\\',0,'W',0,'i',0,'n',0,'d',0,'o',0,'w',0,'s',0,'\\',0,'P',0,'r',0,'o',0,'f',0,'i',0,'l',0,'e',0,'s',0,
+        '\\',0,'u',0,'0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'1',0,'\\',0,'D',0,'o',0,'c',0,'u',0,'m',0,'e',0,'n',0,'t',0,'s',0,0,0};
+    CHECK(!rpc(&s,10,W32R_SET,app,"","Folder",1,opaque,sizeof(opaque),0));
+    CHECK(!rpc(&s,10,W32R_CLOSE,app,"","",0,NULL,0,0));
+    CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    /* 3. The migration moved the profile; the first native logon projects. */
+    move_file(&d,"/Windows/Profiles/u00000001/USER.CRG.0","/CiukiOS/Users/Alice/USER.CRG.0");
+    move_file(&d,"/Windows/Profiles/u00000001/USER.CRG.1","/CiukiOS/Users/Alice/USER.CRG.1");
+    for(unsigned restart=0;restart<3;restart++) {
+        CHECK(!wr_select_profile(&s,"Alice","/CiukiOS/Users/Alice"));
+        if(restart)CHECK(!s.hive[0].dirty && !s.hive[1].dirty); /* idempotent */
+        for(unsigned u=0;u<2;u++) {
+            for(unsigned i=0;i<sizeof(personal)/sizeof(*personal);i++) {
+                snprintf(expected,sizeof(expected),"%s%s",u?"%USERPROFILE%":"C:\\CiukiOS\\Users\\Alice",personal[i].native);
+                if(!u && !strcmp(personal[i].name,"Personal"))folder_value(&s,W32R_HKCU,0,"Personal",1,"E:\\Docs");
+                else if(!u && !strcmp(personal[i].name,"Cache"))folder_value(&s,W32R_HKCU,0,"Cache",1,NULL);
+                else if(u && !strcmp(personal[i].name,"History"))folder_value(&s,W32R_HKCU,1,"History",1,"C:\\Windows\\Profiles\\u00000001\\Elsewhere");
+                else folder_value(&s,W32R_HKCU,(int)u,personal[i].name,u?2:1,expected);
+            }
+            for(unsigned i=0;i<sizeof(common)/sizeof(*common);i++) {
+                snprintf(expected,sizeof(expected),"%s%s",u?"%ALLUSERSPROFILE%":"C:\\CiukiOS\\Shared",common[i].native);
+                if(!u && !strcmp(common[i].name,"Common Documents"))folder_value(&s,W32R_HKLM,0,common[i].name,1,"E:\\Shared");
+                else if(u && !strcmp(common[i].name,"Common Startup"))folder_value(&s,W32R_HKLM,1,common[i].name,1,NULL);
+                else folder_value(&s,W32R_HKLM,(int)u,common[i].name,u?2:1,expected);
+            }
+        }
+        /* Values never published on layout 0 are not invented for an old hive. */
+        folder_value(&s,W32R_HKCU,0,"My Pictures",1,NULL);
+        /* The compatibility spellings and an application's own value stay. */
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion","",0,NULL,0,0));uint32_t cv=r.key;
+        for(unsigned i=0;i<4;i++) {
+            CHECK(!get(&s,cv,fixed[i][0]) && r.type==1 && r.data_bytes==(strlen(fixed[i][1])+1)*2);
+            for(unsigned b=0;b<r.data_bytes/2;b++)CHECK(result[40+b*2]==(uint8_t)fixed[i][1][b]);
+        }
+        CHECK(!rpc(&s,10,W32R_CLOSE,cv,"","",0,NULL,0,0));
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCU,"Software\\Vendor\\App","",0,NULL,0,0));app=r.key;
+        CHECK(!get(&s,app,"Folder") && r.data_bytes==sizeof(opaque) && !memcmp(result+40,opaque,sizeof(opaque)));
+        CHECK(!rpc(&s,10,W32R_CLOSE,app,"","",0,NULL,0,0));
+        CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+        if(restart==1){wr_destroy(&s);start(&s,&d);s.compat_writer_pid=99;}
+    }
+    puts("PASS fx-layout registry: native projection of HKCU/HKLM Shell Folders and User Shell Folders, redirections and deletions kept, idempotent across restart");
+    /* 4. A profile created on the native machine: complete native families. */
+    CHECK(!wr_select_profile(&s,"Bob","/CiukiOS/Users/Bob"));
+    for(unsigned u=0;u<2;u++) {
+        for(unsigned i=0;i<sizeof(personal)/sizeof(*personal);i++) {
+            snprintf(expected,sizeof(expected),"%s%s",u?"%USERPROFILE%":"C:\\CiukiOS\\Users\\Bob",personal[i].native);
+            folder_value(&s,W32R_HKCU,(int)u,personal[i].name,u?2:1,expected);
+        }
+        snprintf(expected,sizeof(expected),"%s\\NetHood",u?"%USERPROFILE%":"C:\\CiukiOS\\Users\\Bob");
+        folder_value(&s,W32R_HKCU,(int)u,"NetHood",u?2:1,expected);
+        snprintf(expected,sizeof(expected),"%s\\Pictures",u?"%USERPROFILE%":"C:\\CiukiOS\\Users\\Bob");
+        folder_value(&s,W32R_HKCU,(int)u,"My Pictures",u?2:1,expected);
+    }
+    CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    /* 5. Inverse migration (rollback to layout 0): managed native values
+     *    return to the layout-0 defaults, the rest is kept. */
+    move_file(&d,"/CiukiOS/Users/Alice/USER.CRG.0","/Windows/Profiles/u00000001/USER.CRG.0");
+    move_file(&d,"/CiukiOS/Users/Alice/USER.CRG.1","/Windows/Profiles/u00000001/USER.CRG.1");
+    CHECK(!wr_select_profile(&s,"Alice","/Windows/Profiles/u00000001"));
+    for(unsigned u=0;u<2;u++) {
+        for(unsigned i=0;i<sizeof(personal)/sizeof(*personal);i++) {
+            snprintf(expected,sizeof(expected),"C:\\Windows\\Profiles\\u00000001%s",personal[i].legacy);
+            if(!u && !strcmp(personal[i].name,"Personal"))folder_value(&s,W32R_HKCU,0,"Personal",1,"E:\\Docs");
+            else if(!u && !strcmp(personal[i].name,"Cache"))folder_value(&s,W32R_HKCU,0,"Cache",1,NULL);
+            else if(u && !strcmp(personal[i].name,"History"))folder_value(&s,W32R_HKCU,1,"History",1,"C:\\Windows\\Profiles\\u00000001\\Elsewhere");
+            else folder_value(&s,W32R_HKCU,(int)u,personal[i].name,1,expected);
+        }
+        for(unsigned i=0;i<sizeof(common)/sizeof(*common);i++) {
+            if(!u && !strcmp(common[i].name,"Common Documents"))folder_value(&s,W32R_HKLM,0,common[i].name,1,"E:\\Shared");
+            else if(u && !strcmp(common[i].name,"Common Startup"))folder_value(&s,W32R_HKLM,1,common[i].name,1,NULL);
+            else folder_value(&s,W32R_HKLM,(int)u,common[i].name,1,common[i].legacy);
+        }
+    }
+    CHECK(!wr_select_profile(&s,"",""));
+    /* 6. The SYSTEM broker keeps a bound user's keys below the account SID
+     *    instead of .DEFAULT (apps/registry/broker.c rb_bind_hive renames the
+     *    branch after selection). The projection follows the hive's branch. */
+    CHECK(!wr_select_profile(&s,"Carol","/Windows/Profiles/u000003ea"));
+    struct wr_key *branch=wr_child(&s,s.roots[1],".DEFAULT");CHECK(branch);
+    static const char sid[]="S-1-5-21-1-2-3-1002";unsigned depth=0;
+    for(struct wr_key *k=s.keys;k;k=k->next){struct wr_key *p=k;while(p&&p!=branch)p=p->parent;if(p)depth++;}
+    size_t old_name=strlen(branch->name);free(branch->name);branch->name=strdup(sid);CHECK(branch->name);
+    s.hive[1].text+=depth*(strlen(sid)-old_name);s.hive[1].dirty=1;
+    CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    move_file(&d,"/Windows/Profiles/u000003ea/USER.CRG.0","/CiukiOS/Users/Carol/USER.CRG.0");
+    move_file(&d,"/Windows/Profiles/u000003ea/USER.CRG.1","/CiukiOS/Users/Carol/USER.CRG.1");
+    CHECK(!wr_select_profile(&s,"Carol","/CiukiOS/Users/Carol"));
+    CHECK(!wr_child(&s,s.roots[1],".DEFAULT"));
+    for(unsigned u=0;u<2;u++) {
+        char path[200];snprintf(path,sizeof(path),"%s\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\%sShell Folders",sid,u?"User ":"");
+        struct wr_key *folders=wr_walk(&s,1,path);CHECK(folders);
+        for(unsigned i=0;i<sizeof(personal)/sizeof(*personal);i++) {
+            snprintf(expected,sizeof(expected),"%s%s",u?"%USERPROFILE%":"C:\\CiukiOS\\Users\\Carol",personal[i].native);
+            struct wr_value *v=folders->values;while(v&&!wr_equal(v->name,personal[i].name))v=v->next;
+            CHECK(v && v->type==(u?2u:1u) && v->bytes==(strlen(expected)+1)*2);
+            for(unsigned b=0;b<v->bytes/2;b++)CHECK(v->data[b*2]==(uint8_t)expected[b] && !v->data[b*2+1]);
+        }
+    }
+    CHECK(!wr_select_profile(&s,"",""));
+    wr_destroy(&s);clear(&d);current=NULL;
+    puts("PASS fx-layout registry: new native profile families, inverse projection back to layout 0, SID-named broker branch");
 }
 int main(int argc,char **argv)
 {
     CHECK(argc>=2);
-    if(!strcmp(argv[1],"users"))user_profiles();else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
+    if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
     else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;

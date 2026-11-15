@@ -60,6 +60,12 @@ struct fake {
     int cancel_on_prepare;
     int write_error;
     char write_error_name[32];
+    /* fx-layout: the layout OWNER reports (0 legacy, 1 native) and folders
+     * that exist on the volume without an OWNER record (leftovers, short
+     * names): layout 1 compares roots case-insensitively, as the kernel. */
+    int layout;
+    char occupied[8][64];
+    unsigned occupied_count;
     pthread_mutex_t peer_lock;
 };
 void fake_init(struct fake *);

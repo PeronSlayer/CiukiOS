@@ -259,7 +259,7 @@ static int backend_occupied(void *ctx,const char *root)
 static int backend_verify(void *ctx,const struct owner_record *r)
 {
     uint8_t proof[32]; int e=entry_proof(ctx,r->binding.path,proof);
-    if(e==-ENOENT && r->retired && !owner_profile_path(r->binding.path)) return 0;
+    if(e==-ENOENT && r->retired && !owner_profile_root(r->binding.path)) return 0;
     return e?e:memcmp(proof,r->proof,32)?-EIO:0;
 }
 int owner_vfs_backend(struct owner_vfs *b,struct vfs_table *t,uint64_t volume,const struct owner_account_evidence *a,struct owner_backend *out)

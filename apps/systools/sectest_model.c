@@ -138,7 +138,7 @@ static void groups_text(const struct st_identity *id, char *out, size_t size)
 static int run_check(const struct st_ops *ops, const struct st_options *o, int role, enum st_check c)
 {
     switch (c) {
-    case ST_ENVIRONMENT: { char leaf[16]; return ops->environment(ops->ctx, leaf, sizeof(leaf)); }
+    case ST_ENVIRONMENT: { char leaf[ST_PROFILE_LEAF]; return ops->environment(ops->ctx, leaf, sizeof(leaf)); }
     case ST_OWN_PROFILE: return ops->own_profile(ops->ctx);
     case ST_OTHER_PROFILE: return ops->other_profile(ops->ctx);
     case ST_PROGRAMS: return ops->programs(ops->ctx);
@@ -165,7 +165,7 @@ int st_run(const struct st_ops *ops, const struct st_options *o, struct st_summa
     s->role = e ? ST_UNKNOWN : st_role_of(&id);
     s->system = !e && s->role == ST_SYSTEM;
     int identity_ok = !e && !s->system && s->role != ST_UNKNOWN && (o->expect < 0 || o->expect == s->role);
-    char leaf[16] = "-";
+    char leaf[ST_PROFILE_LEAF] = "-";
     if (!e && ops->environment(ops->ctx, leaf, sizeof(leaf)) == -ENOENT) snprintf(leaf, sizeof(leaf), "-");
     emit(ops, "sectest begin version=1 uid=%u gid=%u session=%u groups=%s role=%s expect=%s profile=%s result=%d verdict=%s", /* l10n-ignore: sectest console diagnostics */
          (unsigned)id.uid, (unsigned)id.gid, (unsigned)id.session, groups, st_role_name(s->role),

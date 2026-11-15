@@ -28,7 +28,8 @@ NAMES = (*SYMBOLS, 'startup_menu', 'startup_apply', 'startup_scan', 'startup_hot
          'startup_choice', 'startup_secs', 'screen_char', 'startup_prompt', 'screen_quiet',
          'menu_tick', 'menu_polls', 'selector_source',
          'startup_trial', 'update_fallback', 'rollback_kernel', 'directory_find',
-         'found_attr', 'rollback_name', 'system_name', 'kernel_name')
+         'found_attr', 'rollback_name', 'system_name', 'kernel_name',
+         'layout_no_fallback', 'bootstat_state')
 INFO = 0x20000
 FLAGS = 8
 PART = 2048
@@ -573,6 +574,41 @@ class StartupMenuTests(unittest.TestCase):
         self.assertTrue(m.run('bootstat_read'))
         self.assertTrue(m.run('bootstat_write'))
         self.assertEqual(m.writes[0][1][4], 0x01)
+
+    def test_layout_floor_hides_and_ignores_previous_menu_choice(self):
+        m = self.m
+        m.setup(keys=[(1, ord('0'), 0), (2, 13, 0)])
+        m.var('layout_no_fallback', 1, 8)
+        self.assertTrue(m.run('startup_menu'))
+        self.assertNotIn('Previous CiukiOS version', m.joined())
+        self.assertEqual(m.var('startup_choice', bits=8), ord('1'))
+        self.assertEqual(m.var('update_fallback', bits=8), 0)
+        self.assertTrue(m.joined().endswith('L:STARTUP=1\r\n'))
+        for number, (label, _) in model.STARTUP_CHOICES.items():
+            self.assertIn(f'  {number}. {label}\r\n', m.joined())
+
+    def test_layout_floor_suppresses_persistent_and_counted_fallback(self):
+        m = self.m
+        for state in (1, 0x81):
+            for update in (1, 2):
+                with self.subTest(state=state, update=update):
+                    record = bootstat_sector(state=state, update_state=update,
+                                             update_fails=7, update_limit=3)
+                    m.setup(disk={PART + 9: record})
+                    m.var('layout_no_fallback', 1, 8)
+                    self.assertTrue(m.run('bootstat_read'))
+                    self.assertEqual(m.var('update_fallback', bits=8), 0)
+                    self.assertEqual(m.var('bootstat_state', bits=8) & 0x80, 0)
+                    # Even stale in-memory requests cannot be written as a
+                    # rollback request for the primary bridge to consume.
+                    m.var('update_fallback', 1, 8)
+                    m.var('bootstat_state', 0xf1, 8)
+                    self.assertTrue(m.run('bootstat_write'))
+                    self.assertEqual(m.var('update_fallback', bits=8), 0)
+                    self.assertEqual(len(m.writes), 1)
+                    expected = bytearray(record)
+                    expected[4] = 0x71
+                    self.assertEqual(m.writes[0], (PART + 9, bytes(expected)))
 
     def test_trial_flag_skips_the_failure_menu(self):
         m = self.m

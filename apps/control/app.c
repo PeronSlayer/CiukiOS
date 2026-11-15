@@ -175,7 +175,7 @@ static int uninstall_locked(const struct cp_app *a, const struct desk_uninstall_
     if (r->kind==DESK_PROGRAM_WIN32) return strncmp(r->key,"HKCU/",5)!=0;
     if (r->kind==DESK_PROGRAM_DOSC) return 0;   /* fx-accuninst: the caller's own DOS Box C: */
     const char *profile=getenv("USERPROFILE");
-    size_t n=profile && !strncmp(profile,"/Windows/Profiles/",18) ? strlen(profile) : 0;
+    size_t n=profile && (!strncmp(profile,"/Windows/Profiles/",18) || profile_native(profile_root_path())) ? strlen(profile) : 0;
     return r->kind==DESK_PROGRAM_GAME || !n || strncmp(r->location,profile,n) ||
            (r->location[n] && r->location[n]!='/');
 }
@@ -1030,10 +1030,10 @@ static void menu_refresh(struct cp_app *a)
  * All Users folder is the machine's (an administrator's). Without a session
  * profile the All Users folder is the only one. */
 static const char *menu_programs_folder(char out[CFG_PATH_MAX])
-{ return profile_folder(out,CFG_PATH_MAX,"Start Menu/Programs") ? out : SH_PROGRAMS_FOLDER; } /* l10n-ignore: profile folder names */
+{ return profile_folder(out,CFG_PATH_MAX,"Start Menu/Programs") ? out : sh_programs_folder(); } /* l10n-ignore: profile folder names */
 static int menu_folder_allowed(const char *folder)
 {
-    char own[CFG_PATH_MAX]; const char *roots[2]={SH_PROGRAMS_FOLDER,menu_programs_folder(own)};
+    char own[CFG_PATH_MAX]; const char *roots[2]={sh_programs_folder(),menu_programs_folder(own)};
     if (strstr(folder,"/../")) return 0;
     for (unsigned i=0;i<2;i++) {
         size_t n=strlen(roots[i]);
@@ -1100,7 +1100,7 @@ static int taskbar_event(struct cp_app *a,const struct du_event *e)
         }return 1;
     case CP_START_ADVANCED:
         if (e->type==DU_EV_ACTIVATE) {
-            char own[CFG_PATH_MAX]; const char *start=profile_folder(own,sizeof(own),"Start Menu") ? own : SH_START_FOLDER; /* l10n-ignore: profile folder name */
+            char own[CFG_PATH_MAX]; const char *start=profile_folder(own,sizeof(own),"Start Menu") ? own : sh_start_folder(); /* l10n-ignore: profile folder name */
             if (!a->host.menu_explore || a->host.menu_explore(a->host.ctx,start)) text(a,C_STATUS,_("The Start Menu folder could not be opened."));
         }
         return 1;

@@ -4,6 +4,7 @@
 #include <ciuki/sha256.h>
 #include <errno.h>
 #include <stdio.h>
+#include "allocation_store.inc"
 
 #define DB "accounts.db"
 #define NEW "accounts.db.new"
@@ -97,6 +98,35 @@ static int bindings(struct acct_store *s, const struct acct_db *d)
     }
     return 0;
 }
+int acct_store_layout(struct acct_store *s)
+{
+    if(!s) return -EINVAL;
+    if(!s->owner.layout) return 0;
+    int layout=s->owner.layout(s->owner.ctx);
+    return layout<0?layout:layout>1?-EIO:layout;
+}
+struct root_scope { struct acct_store *s; const struct acct_root_names *batch; };
+static int root_taken(void *ctx, const char *root)
+{
+    struct root_scope *scope=ctx;
+    if(scope->batch && scope->batch->taken) {
+        int taken=scope->batch->taken(scope->batch->ctx,root); if(taken) return taken;
+    }
+    return scope->s->owner.root_occupied(scope->s->owner.ctx,scope->s->volume,root);
+}
+int acct_store_profile_root(struct acct_store *s, uint32_t uid, const char *login,
+                            const struct acct_root_names *batch, char out[64])
+{
+    int layout=acct_store_layout(s); if(layout<0) return layout;
+    struct root_scope scope={s,batch}; struct acct_root_names names={&scope,root_taken};
+    return acct_profile_root((unsigned)layout,uid,login,layout?&names:NULL,out);
+}
+static int request_taken(void *ctx, const char *root)
+{
+    const struct acct_owner_request *q=ctx;
+    for(unsigned i=0;i<q->count;++i) if(q->bindings[i].root[0] && acct_root_equal(q->bindings[i].root,root)) return 1;
+    return 0;
+}
 int acct_owner_requests(struct acct_store *s, const struct acct_db *d, struct acct_owner_request *q, unsigned *count)
 {
     if(!s || !d || !q || !count || d->count<2 || d->count>ACCT_MAX) return -EINVAL;
@@ -107,7 +137,8 @@ int acct_owner_requests(struct acct_store *s, const struct acct_db *d, struct ac
         e=s->owner.binding(s->owner.ctx,s->volume,b->uid,b->root,b);
         if(e==-ENOENT) {
             memset(b,0,sizeof(*b)); b->uid=d->records[i].uid; b->volume=s->volume; b->action=ACCT_OWNER_CREATE;
-            snprintf(b->root,64,"/Windows/Profiles/u%08x",b->uid); e=0;
+            struct acct_root_names batch={q,request_taken};
+            e=acct_store_profile_root(s,b->uid,d->records[i].name,&batch,b->root);
         } else if(!e) { b->action=ACCT_OWNER_KEEP; b->locator=0; }
         if(e) acct_boot_result(s,ACCT_BOOT_BINDING,e);
     }
@@ -280,7 +311,9 @@ static int run_intent(struct acct_store *s, struct acct_store_workspace *w)
         if(!e) e=s->io.rename(s->io.ctx,NEW,DB);
         if(!e) e=s->io.flush(s->io.ctx,DB); if(!e) e=s->io.barrier(s->io.ctx); if(e) return e;
     }
-    e=bindings(s,&w->next); if(!e) e=advance_boot(s,w,ACCT_CONSUMED);
+    e=bindings(s,&w->next);
+    if(!e) e=acfr_store(s,&w->next,&w->r);
+    if(!e) e=advance_boot(s,w,ACCT_CONSUMED);
     if(!e) e=marker(s,w,"acct.done",1);
     if(!e) e=cleanup(s,w);
     return e;
@@ -498,7 +531,8 @@ static int local_run(struct acct_store *s, struct acct_store_workspace *w)
     if(b.state!=ACCT_CONSUMED || (b.accounts_generation!=old && b.accounts_generation!=w->next.generation) ||
         memcmp(b.sid,w->next.sid,12) || ((b.flags&4) && !(w->next.flags&4))) return -EIO;
     b.transaction=b.accounts_generation=w->next.generation; b.next_uid=w->next.next_uid; b.flags|=w->next.flags&4;
-    e=acct_boot_write(s,&b);
+    e=acct_store_allocations(s,&w->next);
+    if(!e) e=acct_boot_write(s,&b);
     if(!e) e=rm(s,BAK); if(!e) e=rm(s,NEW);
     if(!e) e=s->io.barrier(s->io.ctx);
     if(!e) e=rm(s,"accounts.local");

@@ -641,8 +641,9 @@ static int rb_migrate_recycled(const struct fm_vfs *fs, char drive)
     for(unsigned i=0;i<old.count && !r;i++) {
         struct rb_item item=old.items[i];
         if(!item.original[0] || fm_posix_path(original,item.original)) continue;
-        static const char profiles[]="/Windows/Profiles/";
-        if(strncasecmp(original,profiles,sizeof(profiles)-1)) continue;
+        /* fx-layout L5: a profile root of either layout (profile.h). */
+        const char *profile_end=profile_path_tail(original);
+        if(!profile_end) continue;
         int clean=1;
         for(const char *part=original;*part;) {
             while(*part=='/') part++;
@@ -651,8 +652,8 @@ static int rb_migrate_recycled(const struct fm_vfs *fs, char drive)
             part+=n;
         }
         if(!clean) continue;
-        char *end=strchr(original+sizeof(profiles)-1,'/');
-        if(!end) continue;
+        char *end=original+(profile_end-original);
+        if(!*end) continue;
         *end=0;
         int owner=fs->stat_path(fs->ctx,original,&meta);
         if(owner || !meta.owner_known || !meta.uid || meta.uid==UINT32_MAX || meta.type!=FM_DIR) continue;

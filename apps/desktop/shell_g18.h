@@ -391,7 +391,7 @@ static int shortcut_key(struct desktop *d,int index,int code,int value)
  * depth, rather than the visible (possibly duplicate/truncated) folder name. */
 static const char *shortcut_programs_path(const struct desktop *d,const struct desk_link_entry *e)
 {
-    const char *roots[]={d->sh.profile.programs,"/Windows/Start Menu/Programs"};
+    const char *roots[]={d->sh.profile.programs,profile_common_folder(36)};
     for (unsigned k=0;k<2;k++) {
         size_t n=strlen(roots[k]);
         if (n && !strncmp(e->source,roots[k],n) && e->source[n]=='/') return e->source+n+1;

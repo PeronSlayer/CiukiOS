@@ -10,7 +10,7 @@ struct px_node;
 struct px_namespace;
 struct px_path;
 struct vfs_table;
-#define POLICY_RULES 48u  /* img34: 32 was full once fx-ota added /System/Update and /System/Rollback */
+#define POLICY_RULES 64u  /* L1: 49 native nodes, with bridge-period headroom. */
 enum policy_kind {
     POLICY_PUBLIC, POLICY_ROOT, POLICY_PROGRAM, POLICY_SECRET, POLICY_SEALED,
     POLICY_PROFILES, POLICY_PROFILE, POLICY_SHARED, POLICY_CREATOR,
@@ -46,7 +46,7 @@ struct policy_volume {
     const struct owner_vfs *lease;
     struct policy_rule rules[POLICY_RULES];
     unsigned count;
-    bool system, removable, readonly, ready;
+    bool system, removable, readonly, ready, native_layout;
 };
 struct policy_reference {
     struct policy_label label;
@@ -59,6 +59,9 @@ int policy_init(struct policy_volume *, uint64_t id, uint64_t mount,
 /* Adding a sealed boot/service manifest prefix protects its ancestors as well.
  * Called under namespace synchronization before a mount becomes available. */
 int policy_rule_add(struct policy_volume *, const char *, enum policy_kind);
+/* Detached/unbound native table, ready=false even on success. L3 must supply
+ * semantic child protections before L6 can authorize native policy binding. */
+int policy_native_prepare(struct policy_volume *, uint64_t id, uint64_t mount, struct owner_store *);
 int policy_bind_locked(struct vfs *, unsigned drive, struct policy_volume *);
 void policy_unbind_locked(struct vfs *, unsigned drive);
 int policy_root(const struct policy_volume *, uint64_t object, struct policy_label *);

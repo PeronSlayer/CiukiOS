@@ -179,4 +179,4 @@ int desk_startup_begin_at(int skip, const char *folder, const char *registry)
     pthread_t thread; if (!error) error=pthread_create(&thread,&attr,startup_thread,(void *)paths);
     pthread_attr_destroy(&attr); return -error;
 }
-int desk_startup_begin(int skip) { return desk_startup_begin_at(skip,DESK_STARTUP_FOLDER,REG_DIRECTORY); }
+int desk_startup_begin(int skip) { return desk_startup_begin_at(skip,desk_startup_folder(),REG_DIRECTORY); }

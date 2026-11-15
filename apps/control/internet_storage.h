@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include "internet_options.h"
 #include "../desktop/personal_dir.h"
+#include "../desktop/profile.h"
 static __attribute__((unused,noinline)) int internet_load_file(const char *path,struct cp_internet_options *out)
 {
     internet_defaults(out);FILE *f=fopen(path,"r");if(!f)return errno==ENOENT?0:-1;
@@ -126,8 +127,11 @@ static inline int internet_save_file(const char *path,const struct cp_internet_o
 static inline int internet_proxy_path(char path[600],int create)
 {
     const char *root=getenv("USERPROFILE");
-    if(!root || strncmp(root,"/Windows/Profiles/",18) || !root[18] || strlen(root)>=96 || strstr(root,"/..")) { errno=EACCES;return -1; }
-    snprintf(path,600,"%s/Application Data/NetSurf",root);
+    /* fx-layout L5: a native session's roaming application data
+     * (contract folder 16); layout 0 keeps <profile>/Application Data. */
+    int native=profile_native(profile_root_path());
+    if(!native && (!root || strncmp(root,"/Windows/Profiles/",18) || !root[18] || strlen(root)>=96 || strstr(root,"/.."))) { errno=EACCES;return -1; }
+    snprintf(path,600,"%s%s/NetSurf",root,nl_name_profile_suffix(16,native));
     if(create) {
         for(char *p=path+1;*p;p++)if(*p=='/') {
             *p=0;int error=mkdir(path,0700) && errno!=EEXIST;*p='/';if(error)return -1;

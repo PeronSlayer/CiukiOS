@@ -11,7 +11,7 @@ static void menu_work(void *ctx)
     char own_programs[CFG_PATH_MAX],own_start[CFG_PATH_MAX];
     int own=profile_folder(own_programs,sizeof(own_programs),"Start Menu/Programs") && profile_folder(own_start,sizeof(own_start),"Start Menu"); /* l10n-ignore: profile folder names */
     cfg_defaults(cfg);sh_snapshot_load_user(s,cfg,own ? own_programs : NULL);
-    const char *starts[2]={SH_START_FOLDER,own ? own_start : NULL};
+    const char *starts[2]={sh_start_folder(),own ? own_start : NULL};
     for (unsigned k=0;k<s->count && out->count<CP_MENU_MAX;k++) {
         const struct sh_folder_item *e=&s->entries[k];
         for (unsigned i=0;i<2;i++) {

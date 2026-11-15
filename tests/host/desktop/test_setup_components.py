@@ -19,6 +19,27 @@ def generator():
 
 
 class SetupComponentsTests(unittest.TestCase):
+    def test_native_placement_keeps_optional_catalogue_logical(self):
+        spec=importlib.util.spec_from_file_location('setup_cd',ROOT/'scripts/build_cd.py')
+        cd=importlib.util.module_from_spec(spec);spec.loader.exec_module(cd)
+        g=generator(); config=json.loads((ROOT/'config/cd-components.json').read_text())
+        with tempfile.TemporaryDirectory() as temporary:
+            work=Path(temporary); files={}
+            for p in ('/Programs/calc','/WINDOWS/COMMAND/scp','/system/VMM.ELF'):
+                source=work/p.rsplit('/',1)[1];source.write_bytes(b'\x7fELF fixture');files[p]=source
+            g.stage(config,files,work/'catalogue')
+            data=files[g.CATALOG].read_bytes()
+            records=[dict(path=p,size=s.stat().st_size,sha256=g.digest(s)) for p,s in files.items()]
+            _,placed=cd.native_boot_payloads(files,[],work,1792590978)
+            self.assertEqual(placed['/Programs/calc'],'/CiukiOS/System/Applications/calc')
+            self.assertEqual(placed['/WINDOWS/COMMAND/scp'],'/CiukiOS/System/Commands/scp')
+            self.assertEqual(placed[g.CATALOG],'/CiukiOS/System/SETUP.LST')
+            self.assertEqual(files[g.CATALOG].read_bytes(),data)
+            self.assertIn(b'/Programs/calc',data)
+            self.assertNotIn(b'/CiukiOS/',data)
+            g.stage_cd(config,records,files,work/'iso')
+            self.assertEqual((work/'iso/COMPONEN/SETUP.LST').read_bytes(),data)
+
     def test_catalogue_uses_only_manifest_payloads(self):
         g = generator()
         config = json.loads((ROOT / "config/cd-components.json").read_text())

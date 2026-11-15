@@ -347,6 +347,15 @@ static int sfc_call(struct process *p, struct security_subject *s, struct trap_f
 /* ---- fx-ota: CiukiOS update packages (fs/update.c, fs/update_boot.c) ---- */
 #include <ciuki/update.h>
 #include <ciuki/bootstat.h>
+#include "../fs/native_executor.h"
+#pragma weak nl_exec_trial
+#pragma weak nl_exec_request_write
+/* fx-layout-exec: a migrated volume whose journal is kept (the trial). */
+static int layout_request(struct vfs_table *t, unsigned drive, unsigned action)
+{
+    struct nl_exec_request q = { .action = action };
+    return nl_exec_request_write ? nl_exec_request_write(t, drive, &q) : -ENOSYS;
+}
 static int package_read(void *ctx, uint32_t at, void *buf, uint32_t n)
 {
     struct ciuki_file *f = ctx;
@@ -384,6 +393,9 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
         e = update_stage(t, drive, &src, st.identity, b.update_state == BOOTSTAT_UPDATE_ARMED, reason);
         e = sysvc_error(e);
         update_say(r, reason);
+        /* The next version is installed on a settled layout: the journal of
+         * a migrated volume is retired at the next start, before the apply. */
+        if (!e && nl_exec_trial && nl_exec_trial(t, drive) == 1) (void)layout_request(t, drive, NL_EXEC_FINALIZE);
         if (f.close) f.close(f.cookie);
         break;
     }
@@ -398,6 +410,15 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
         update_say(r, e ? "cannot remove the staged package" : "the staged package was removed");
         break;
     case CIUKI_UPDATE_ROLLBACK:
+        if (nl_exec_trial && nl_exec_trial(t, drive) == 1) {
+            /* The previous version cannot read the native layout: the next
+             * start first returns every object to its old place (files made
+             * since then included), then restores the previous version. */
+            e = st.pending ? -EBUSY : sysvc_error(layout_request(t, drive, NL_EXEC_ROLLBACK));
+            update_say(r, e == -EBUSY ? "remove the staged package first" : e ? "cannot write the layout request" :
+                       "the previous layout and version are restored at the next start");
+            break;
+        }
         if (!st.rollback_set) { e = -ENOENT; update_say(r, "no previous version is kept"); break; }
         e = sysvc_error(bootstat_update_request_fallback());
         update_say(r, e ? "cannot write the boot status" : "the previous version is restored at the next start");

@@ -63,6 +63,45 @@ class DOSBootMachine(LoaderParserMachine):
 
 
 class DOSRealModeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        (ROOT/'build/host').mkdir(parents=True,exist_ok=True)
+
+    def test_actual_fork_native_views(self):
+        import sys
+        sys.path.insert(0,str(ROOT/'scripts'))
+        import unified_fork
+        members=unified_fork.fork_sources()
+        def span(name,start,end):
+            return members['kernel/'+name].decode('latin1').replace('\r\n','\n').split(start,1)[1].split(end,1)[0]
+        code='struct ciuki_view FAR *CiukiViews'+span('ciuki.c','struct ciuki_view FAR *CiukiViews','/* fx-dosmem:')
+        code+='STATIC BOOL ciuki_view_valid('+span('config.c','STATIC BOOL ciuki_view_valid(','STATIC struct table commands[]')
+        code+='f_node_ptr ciuki_dir_open_physical('+span('fatdir.c','f_node_ptr ciuki_dir_open_physical(','/* swap internal')
+        code+='COUNT dos_findnext(void)'+span('fatdir.c','COUNT dos_findnext(void)','\n#endif\n/*')
+        with tempfile.TemporaryDirectory(prefix='dos-views-',dir=ROOT/'build/host') as tmp:
+            folder=Path(tmp);(folder/'native_views.inc').write_text(code)
+            binary=folder/'views-test'
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                            '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I',str(folder),
+                            str(ROOT/'tests/host/dos/native_views_test.c'),'-o',str(binary)],check=True)
+            subprocess.run([binary],check=True)
+
+    def test_private_vm_temporary_startup(self):
+        import sys
+        sys.path.insert(0,str(ROOT/'scripts'))
+        import unified_dos
+        ref=unified_dos.reference_module();before=ref.AUTO
+        auto=unified_dos.fork_auto(ref)
+        self.assertEqual(ref.AUTO,before)
+        self.assertEqual(auto.count(b'SET TEMP=C:\\TEMP\r\n'),1)
+        self.assertEqual(auto.count(b'SET TMP=C:\\TEMP\r\n'),1)
+        self.assertLess(auto.index(b'MD C:\\TEMP'),auto.index(b'SET TEMP='))
+        self.assertLess(auto.index(b'GOTO CIUKI_TEMP_ERROR'),auto.index(b'SET TEMP='))
+        self.assertIn(b':CIUKI_TEMP_ERROR\r\nECHO ',auto)
+        self.assertIn(b'EXIT\r\n:CIUKI_AUTO_DONE\r\n',auto)
+        self.assertLess(auto.index(b'SET TMP='),auto.index(b'LH C:\\SHARE.COM'))
+        self.assertLess(auto.index(b'SET TMP='),auto.index(b'C:\\DOSREADY.COM'))
+
     def test_loader_consumes_exactly_one_boot_and_refuses_failed_consume(self):
         out = ROOT/'build/host'
         out.mkdir(parents=True, exist_ok=True)

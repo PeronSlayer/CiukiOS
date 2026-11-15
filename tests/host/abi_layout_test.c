@@ -519,6 +519,7 @@ enum { W32_SHELL_EXPORTS(ABI_SHELL_EXPORT) };
 #undef ABI_SHELL_EXPORT
 _Static_assert(ABI_SHELL_EXPORT_DragQueryFileW==1,"DragQueryFileW platform forwarding");
 _Static_assert(ABI_SHELL_EXPORT_DragQueryPoint==1,"DragQueryPoint platform forwarding");
+_Static_assert(ABI_SHELL_EXPORT_SHGetKnownFolderPath==1,"SHGetKnownFolderPath platform export");
 #include "../../sdk/win32/include/w32/mpr.h"
 _Static_assert(RESOURCE_CONNECTED==1u,"RESOURCE_CONNECTED");
 _Static_assert(RESOURCE_GLOBALNET==2u,"RESOURCE_GLOBALNET");

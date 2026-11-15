@@ -3,6 +3,7 @@
  * mutation entry point is supplied: linking one would defeat this boundary. */
 #include "../../../apps/setup/native.h"
 #include "../../../sdk/libdisk/include/libdisk.h"
+#include "../../../apps/accounts/adapter.h"
 #include "../../../apps/hwreport/report.h"
 #include "../../../apps/hwreport/textframe.h"
 #include <ciuki/channel.h>
@@ -138,6 +139,13 @@ void native_tests(const uint32_t *portrait)
     assert(!h.read_file(NULL,"E:\\SYSTEM\\SETUP.STATE",data,sizeof(data),&n)&&n==strlen(state)&&!memcmp(data,state,n));
     struct st_size s[SETUP_COMP_COUNT];assert(!h.catalogue(NULL,s));assert(s[0].bytes==4097&&s[0].alloc_bytes==8192&&s[1].bytes==1024&&s[7].bytes==8180);
     struct st_disk d[4];assert(h.disks(NULL,d,4)==1&&d[0].install==ST_INSTALL_DONE&&strlen(d[0].release)==64);
+    directory("mnt/e/CiukiOS");directory("mnt/e/CiukiOS/System");directory("mnt/e/CiukiOS/System/Security");
+    put("mnt/e/CiukiOS/System/SETUP.STATE",state,strlen(state));
+    put("mnt/e/CiukiOS/System/Security/probe","native",6);
+    snprintf(p,sizeof(p),ST_NATIVE_ROOT "/mnt/e/SYSTEM/SETUP.STATE");assert(!unlink(p));
+    assert(h.disks(NULL,d,4)==1&&d[0].install==ST_INSTALL_DONE&&strlen(d[0].release)==64);
+    struct acct_io io;assert(!h.repair_io(NULL,'E',&io));
+    assert(!io.read(io.ctx,"probe",data,sizeof(data),&n)&&n==6&&!memcmp(data,"native",6));
     struct st_cd cd;assert(!h.cd(NULL,&cd)&&cd.slot==1&&cd.unit==0&&cd.ready);assert(!h.eject(NULL));assert(h.media_present(NULL)==1);
     struct st_volume v[26];int count=h.volumes(NULL,v,26);assert(count==4);int found=0;for(int i=0;i<count;i++)if(v[i].letter=='F'){assert(v[i].usb&&v[i].writable);found=1;}assert(found);
     uint64_t mem=0;assert(!h.memory(NULL,&mem)&&mem==128*1024);

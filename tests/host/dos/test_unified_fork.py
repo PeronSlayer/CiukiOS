@@ -67,8 +67,8 @@ class ForkInputs(unittest.TestCase):
         self.assertEqual(set(data["changed"]), {
             "kernel/entry.asm", "kernel/fcbfns.c", "kernel/int2f.asm", "kernel/inthndlr.c", "kernel/main.c", "kernel/makefile",
             "kernel/nls.c", "kernel/nls_hc.asm", "kernel/proto.h", "kernel/task.c",
-            "kernel/kernel.asm", "kernel/config.c", "hdr/cds.h", "hdr/nls.h", "kernel/dosfns.c", "kernel/fatfs.c",
-            "kernel/newstuff.c", "kernel/ioctl.c"})
+            "kernel/kernel.asm", "kernel/config.c", "hdr/cds.h", "hdr/nls.h", "kernel/dosfns.c", "kernel/fatdir.c",
+            "kernel/fatfs.c", "kernel/newstuff.c", "kernel/ioctl.c"})
         for blob in added.values():
             self.assertIn(b"SPDX-License-Identifier: GPL-2.0-or-later", blob)
             self.assertIn(b"either version 2, or (at your option) any later version", blob)

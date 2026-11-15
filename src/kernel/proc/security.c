@@ -7,6 +7,7 @@
 #include <ciuki/boot_info.h>
 #include <ciuki/signal.h>
 #include <ciuki/setup_mode.h>
+#include "../fs/native_layout_names.h"
 #pragma weak desktop_close
 #include <ciuki/desktop.h>
 extern struct ciuki_boot_info g_boot __attribute__((weak));
@@ -294,6 +295,9 @@ static int profile_template(const struct ciuki_security_profile *p, uint32_t uid
         if (i < p->path_bytes - 1) { if (!p->path[i]) return -EINVAL; }
         else if (p->path[i]) return -EINVAL;
     }
+    /* Syntax alone grants nothing: session creation still independently
+     * verifies this complete descriptor through security_owner_verify. */
+    if(nl_name_native_root(p->path)) return 0;
     /* k02 resolves retained G32 numeric roots as well as the new u<hex> form. */
     static const char prefix[] = "/Windows/Profiles/";
     unsigned n = sizeof(prefix) - 1;

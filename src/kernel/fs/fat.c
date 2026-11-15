@@ -1,6 +1,7 @@
 /* On-disk rules researched in fatgen103; see tests/host/fs/VALIDATION.md.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "fat.h"
+#include "native_layout.h"
 #include <ciuki/hardware_check.h>
 #include <ciuki/blackbox.h>
 #include <ciuki/bootlog.h>
@@ -437,6 +438,7 @@ static void logical_retire(struct fat_volume *,unsigned *,unsigned);
 static int finish_delete(struct fat_volume *);
 static int finish_mirrors(struct fat_volume *v);
 static int writable(struct fat_volume *v) {
+    if (v->layout_recovery || v->layout_probe_pending) return -FS_EUCLEAN;
     int e=v->dev->logical ? 0 : cache_error(v->cache,v->dev); if (e) return write_error(v,e);
     if (!v->mounted || v->readonly) return -FS_EROFS;
     if (!v->dev->write) return write_error(v,-FS_EROFS);
@@ -2802,6 +2804,8 @@ out:
     scan_release(v,&s);return e;
 }
 static int scan_volume(struct fat_volume *v, bool repair, bool explicit_check) {
+    if (v->layout_recovery) return -FS_EUCLEAN;
+    if (!v->layout_checked) { int e=fat_layout_probe(v);if (e) return e; }
     v->scan_complete=false;v->scan_fast=false;v->scan_passes=0;
     v->ro_reasons&=~(FAT_RO_LOST|FAT_RO_COPIES);v->lost_clusters=0;
     bool agree=true;int e=scan_census(v,repair,&agree);if (e) return e;
@@ -2809,6 +2813,7 @@ static int scan_volume(struct fat_volume *v, bool repair, bool explicit_check) {
 }
 /* Explicit diagnostics always check ownership, including clean volumes. */
 int fat_scan(struct fat_volume *v) {
+    if (v->layout_recovery) return -FS_EUCLEAN;
     if (v->mount_pending) {
         fat_census_end(v); v->mount_pending=false;
     }
@@ -2923,11 +2928,18 @@ static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct 
     if (!dev->write) v->ro_reasons|=FAT_RO_WRITE_PROTECTED;
     if (!blkdev_durable(dev)) v->ro_reasons|=FAT_RO_DURABILITY;
     v->readonly=v->ro_reasons!=0; v->mounted=true;
+    /* Before defrag redo, ownership census, orphan reclamation, or any
+     * writable admission (also header/lazy/removable/repair mounts). */
     /* Only the removable header path has no windows. No full FAT read or
      * ownership proof is needed to publish a deliberately read-only drive. */
     v->mount_pending=lazy && !preparing && v->type==32 &&
         ((uint64_t)(v->clusters+2)*4>FAT_MOUNT_CENSUS_BYTES || v->sectors>1048576u);
     v->scan_deferred=(preparing && !private) || v->mount_pending;
+    v->layout_cluster=v->root;
+    v->layout_probe_pending=v->scan_deferred;
+    e=v->scan_deferred ? 0 : fat_layout_probe(v);
+    if (e<0) { v->mounted=false;return e; }
+    if (v->layout_probe_pending) v->readonly=true;
     /* A compaction redo log is replayed before any ownership proof. Header
      * mounts whose proof is deferred (lazy fixed, removable) read no
      * directory here: the census finds the log in bounded turns, and
@@ -2997,6 +3009,7 @@ static int repair_volume(struct fat_volume *v) {
 }
 static int enable_write(struct fat_volume *v) {
     if (!v || !v->mounted) return -FS_EINVAL;
+    if (v->layout_recovery) return -FS_EUCLEAN;
     context(v,0);
     int e=(v->preparing || v->dev->logical) ? (v->dev->quarantined ? -FS_EIO : 0) : cache_error(v->cache,v->dev); if (e) return write_error(v,e);
     if (!v->readonly && v->writable_session) return 0;
@@ -3115,11 +3128,20 @@ static int census_read(struct fat_volume *v,uint64_t sector,unsigned count,void 
 #include "fat_census.inc"
 int fat_census_step(struct fat_volume *v, unsigned budget) {
     struct fat_census *c=v ? v->census : 0;
-    if (!c || !v->mounted) return 1;
+    if (!v || !v->mounted) return 1;
     if (v->dev->quarantined) return -FS_EIO;
     if (!budget) return 0;
     context(v,0);
     if (budget>64) budget=64;
+    if (v->layout_probe_pending) {
+        int e=fat_layout_probe_step(v,budget);
+        if (e<0) { v->mount_pending=v->scan_deferred=false;fat_census_end(v);v->mounted=false; }
+        if (e<=0 || budget<4 || !c) return e<0 ? e : 0;
+        /* Finish the ordinary one-sector compaction-log probe in this
+         * turn, without counting a FAT window or exceeding the IO budget. */
+        budget=1;
+    }
+    if (!c) return 1;
     if (v->defrag_find) {
         int e=defrag_find_step(v,budget);
         if (e<0) { v->mount_pending=v->scan_deferred=false;fat_census_end(v); }
@@ -3220,6 +3242,8 @@ int fat_census_start(struct fat_volume *v) {
  * corrupt metadata and DMF disks keep the volume read-only. */
 int fat_enable_write_removable(struct fat_volume *v) {
     if (!v || !v->mounted) return -FS_EINVAL;
+    if (v->layout_recovery) return -FS_EUCLEAN;
+    if (!v->layout_checked) { int e=fat_layout_probe(v);if (e) return e; }
     if (!v->readonly && v->writable_session) return 0;
     if (!v->scan_deferred) return fat_enable_write(v);
     context(v,0);
@@ -4057,3 +4081,4 @@ int fat_defrag_startup_step(struct fat_volume *v,uint32_t ordinal,uint64_t expec
 }
 
 #include "fat_convert.inc"
+#include "native_layout_fat.inc"

@@ -5,9 +5,48 @@ uses numbered 8.3 names because the installed OS mounts the ISO, not its
 El Torito FAT image. SPDX-License-Identifier: MIT
 """
 import hashlib
+import importlib.util
 from pathlib import Path
 
 CATALOG = "/system/SETUP.LST"
+NATIVE_CATALOG = "/System/Assets/native-layout/SETUP.LST"
+
+
+def native_catalogue(data, payload_map):
+    """Detached Setup projection, used only after layout qualification.
+
+    Classify components with the old builder catalogue first. Only paths
+    whose size/hash match the staged builder map can change. No scan of the
+    installed system, user paths or new optional-component discovery.
+    """
+    spec=importlib.util.spec_from_file_location('setup_native_payloads',Path(__file__).with_name('native_layout_payloads.py'))
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    mapping = module.read_manifest(payload_map)
+    rows = {}
+    for row in mapping['files']:
+        if set(row) != {'source', 'target', 'folder_id', 'bytes', 'sha256'} or row['source'].casefold() in rows:
+            raise ValueError('malformed/duplicate payload projection')
+        rows[row['source'].casefold()] = row
+    lines = data.decode('ascii').splitlines()
+    if not lines or lines[0] != 'CIUKICMP1':
+        raise ValueError('unsupported Setup catalogue')
+    targets = set()
+    for i, line in enumerate(lines):
+        fields = line.split('\t')
+        if fields[0] != 'F':
+            continue
+        if len(fields) != 6:
+            raise ValueError('malformed Setup file record')
+        row = rows.get(fields[5].casefold())
+        if row is None or str(row['bytes']) != fields[3] or row['sha256'] != fields[4]:
+            raise ValueError('stale Setup payload projection')
+        target = row['target']
+        if (not isinstance(target, str) or not target.startswith('/') or len(target) >= 250 or
+                any(c in target for c in '\r\n\t\\:') or
+                any(p in ('', '.', '..') for p in target[1:].split('/')) or target.casefold() in targets):
+            raise ValueError('unsafe/colliding Setup destination')
+        targets.add(target.casefold()); fields[5] = target; lines[i] = '\t'.join(fields)
+    return ('\n'.join(lines)+'\n').encode('ascii')
 
 
 def matches(path, entry):
@@ -87,6 +126,11 @@ def stage(config, sources, folder):
     output = folder / "SETUP.LST"
     output.write_bytes(data)
     sources[CATALOG] = output
+    payload_map=sources.get('/System/Assets/native-layout/payload-map.json')
+    if payload_map is not None:
+        detached=folder/'NATIVE.LST'
+        detached.write_bytes(native_catalogue(data,Path(payload_map).read_bytes()))
+        sources[NATIVE_CATALOG]=detached
 
 
 def stage_cd(config, records, sources, folder):

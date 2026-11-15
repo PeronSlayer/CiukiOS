@@ -2,9 +2,9 @@
 #include "disk_tools.h"
 static int defrag_settings_path(char *out)
 {
-    const char *root=profile_root_path();
-    int n=root ? snprintf(out,FM_PATH,"%s/Application Data/CiukiOS/Files/defrag.dat",root) :
-        snprintf(out,FM_PATH,"/system/settings/defrag.dat");
+    /* fx-layout L5: roaming application data by folder ID (profile.h). */
+    if(profile_root_path()) return profile_appdata(out,FM_PATH,"CiukiOS/Files/defrag.dat",1) ? 0 : -ENAMETOOLONG;
+    int n=snprintf(out,FM_PATH,"/system/settings/defrag.dat");
     return n<0 || n>=FM_PATH ? -ENAMETOOLONG : 0;
 }
 int fm_defrag_settings_load(const struct fm_vfs *fs,unsigned *flags)

@@ -128,9 +128,13 @@ class FileEnforcementTests(unittest.TestCase):
             body = vfs[vfs.index(function):]
             body = body[:body.index('\n}\n')]
             self.assertIn('return open_claim(', body, function)
+        # img53L: vfs_rename and vfs_rename_relocate delegate to rename_entry().
+        for function in ('int vfs_rename(', 'int vfs_rename_relocate('):
+            line = vfs[vfs.index(function):].split('\n', 1)[0]
+            self.assertIn('return rename_entry(', line, function)
         for function in ('static int open_claim(', 'int vfs_stat(', 'static int metadata(',
                          'int vfs_find_first(', 'static int remove_path(', 'int vfs_mkdir(',
-                         'int vfs_rename(', 'int vfs_chdir('):
+                         'static int rename_entry(', 'int vfs_chdir('):
             body = vfs[vfs.index(function):]
             body = body[:body.index('\n}\n')]
             self.assertTrue('table_authorize(' in body or 'px_table_rename_locked' in body, function)

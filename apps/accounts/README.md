@@ -188,6 +188,16 @@ Conflicting uids are durably consumed through the allocation watermarks and
 allocation retries the next uid. The pending client receipt is durably replanned
 to the actual commit generation after skips. OWNER still resolves/reserves the
 destination; this read-only query never supplies a key, locator or other identity.
+On a layout-1 (native) system volume the folder is named after the login instead
+(`acct_profile_root`, the one root writer; fx-layout R3-6): the stored spelling
+below the native users folder, or the login followed by `-` and the eight
+lowercase hex digits of the uid when the login is a DOS device name or
+`root_occupied` reports the folder taken (any case, any existing, reserved or
+retired folder). An occupied fallback refuses the request with EEXIST before
+any reservation; no uid is skipped, a rename keeps the folder and a retired
+folder is never reused. ACCOUNT learns the layout from OWNER's IDENTITY reply
+on the role-bound link (`acct_owner.layout`), never from a directory or the
+environment. Retained roots of imported G32 profiles keep their legacy spelling.
 Storage faults close queued authentication and invalidate all outstanding
 attempts; close/open recovery is required before verification resumes.
 

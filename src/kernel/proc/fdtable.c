@@ -132,7 +132,7 @@ static bool win32_protected_file(const struct file_description *d)
     bool managed = d->node && d->node->drive < 26 && d->node->space->vfs->policy[d->node->drive];
     const struct px_node *child = 0;
     for (const struct px_node *n=d->node;n && n->parent && n!=n->parent;child=n,n=n->parent)
-        if (n->drive==2 && n->parent->mountpoint && path_equal(n->entry.name,"System"))
+        if (px_system_directory(n))
             return !managed || (child && path_equal(child->entry.name,"Win32"));
     return false;
 }

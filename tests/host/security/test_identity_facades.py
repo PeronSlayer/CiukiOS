@@ -54,7 +54,7 @@ class IdentityFacadeTests(unittest.TestCase):
     def test_win32_environment_console_and_folders(self):
         program = OUT / 'win32-identity'
         sources = ['tests/host/security/identity_win32_test.c', 'sdk/win32/services/start.c',
-                   'sdk/win32/shell/folders.c', 'sdk/win32/services/bytes.c']
+                   'sdk/win32/shell/folders.c', 'sdk/win32/shell/pidl.c', 'sdk/win32/services/bytes.c']
         self.compile([ROOT / s for s in sources], program,
                      ['-DW32_HOST_MODEL', '-D_GNU_SOURCE', '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'src/kernel/include')])
         result = run(program)

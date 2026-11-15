@@ -287,7 +287,7 @@ static int t_remove(void *ctx, const char *path)
 static int t_rmdir(void *ctx, const char *path)
 { (void)ctx; char p[FS_PATH_BYTES]; int e=native(path,p); return e?e:vfs_rmdir(&service_table,p); }
 static int t_sync(void *ctx, const char *path) { (void)ctx; (void)path; return vfs_flush_drive(&service_table,2); }
-static const struct acct_tree_io service_tree={ NULL, t_stat, t_mkdir, t_list, t_read, t_write, t_rename, t_remove, t_rmdir, t_sync };
+static const struct acct_tree_io service_tree={ NULL, t_stat, t_mkdir, t_list, t_read, t_write, t_rename, t_remove, t_rmdir, t_sync, NULL, NULL };
 
 /* acct_io: plain names below /System/Security or absolute staging names. */
 static int io_path(const char *name, char out[FS_PATH_BYTES])
@@ -370,14 +370,24 @@ static struct proc_thread *role_fixture(uint32_t role, struct process **out)
 }
 static struct acct_server service_server;
 static struct acct_owner_link owner_link;
+/* fx-layout R3-5: the kernel's layout fact, owned by this harness (--wrap). */
+static bool layout_fact;
+bool __wrap_native_layout_active(void);
+bool __wrap_native_layout_active(void) { return layout_fact; }
 static struct acct_store service_tables(void)
 {
     refusal_count=promotion_logs=0;
     struct acct_store tables; memset(&tables,0,sizeof(tables));
     CHECK(!acct_owner_kernel(&owner_link,&service_tree,&tables.owner));
+    /* fx-layout R3-5: OWNER's IDENTITY reply carries the system volume's
+     * layout to ACCOUNT on the role-bound link, and nothing else does. */
+    layout_fact=true;
+    CHECK(tables.owner.layout && tables.owner.layout(tables.owner.ctx)==1 && owner_link.identified && owner_link.layout==1);
+    layout_fact=false;
     uint64_t v=0; uint32_t open=9; int identity=acct_owner_kernel_identity(&owner_link,&v,&open);
     if (identity) printf("identity=%d\n",identity);
     CHECK(!identity); CHECK(v==volume_id);
+    CHECK(tables.owner.layout(tables.owner.ctx)==0 && !owner_link.layout);
     tables.volume=v;
     tables.io=(struct acct_io){ .ctx=NULL, .real=1, .read=io_read, .write=io_write, .flush=io_flush, .barrier=io_barrier,
         .rename=io_rename, .remove=io_remove };

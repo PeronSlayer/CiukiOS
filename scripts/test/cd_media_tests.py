@@ -119,7 +119,7 @@ def assemble(work):
     return mbr.read_bytes(), bytes(bi.prepare_loader(loader.read_bytes()))
 
 
-def make_disk_image(work):
+def make_disk_image(work, native=False):
     """A canonical-style disk image: MBR + signature, loader at LBA 1, FAT32 at 2048."""
     directory = work / "disk"
     directory.mkdir(parents=True)
@@ -129,15 +129,31 @@ def make_disk_image(work):
     with volume.open("wb") as f:
         f.truncate(sectors * 512)
     run("mkfs.fat", "--invariant", "-F", "32", "-s", "1", "-n", "CIUKIOS", volume, stdout=subprocess.DEVNULL)
-    for d in DIRECTORIES:
-        run("mmd", "-i", volume, "::" + d)
     staging = work / "payload"
+    sources = {}
     for path, data in sorted(PAYLOAD.items()):
         source = staging / path.lstrip("/")
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_bytes(data)
-        run("mcopy", "-i", volume, source, "::" + path)
-    run("mattrib", "-i", volume, "+r", "::/WINDOWS/FONTS/LiberationMono-Regular.ttf")
+        sources[path] = source
+    placed = {p:p for p in sources}
+    directories = DIRECTORIES
+    layout_report = {}
+    if native:
+        layout = module('cd_fixture_native', ROOT/'scripts/native_layout_image.py')
+        _, directories, marker, layout_report = layout.plan(sources, DIRECTORIES,
+            bundled=[p for p,s in sources.items() if p.startswith('/Programs/') and s.read_bytes()[:4]==b'\x7fELF'])
+        placed = layout_report.pop('placed')
+        layout_report['placement'] = placed
+        source = staging/'NATIVE.LAY'; source.write_bytes(marker)
+        sources[layout.MARKER] = source; placed[layout.MARKER] = layout.MARKER
+    for d in sorted(directories,key=lambda p:(p.count('/'),p)):
+        run("mmd", "-i", volume, "::" + d)
+    for path,source in sources.items():
+        run("mcopy", "-i", volume, source, "::" + placed[path])
+    if native:
+        run("mattrib", "-i", volume, "+h", "+s", "::/System")
+    run("mattrib", "-i", volume, "+r", "::" + placed["/WINDOWS/FONTS/LiberationMono-Regular.ttf"])
     mbr = bytearray(mbr_code)
     struct.pack_into("<I", mbr, 440, 0x4B554943)
     struct.pack_into("<B3sB3sII", mbr, 446, 0x80, b"\x20\x21\0", 0x0C, b"\xfe\xff\xff", 2048, sectors)
@@ -160,6 +176,8 @@ def make_disk_image(work):
                 "build_epoch": EPOCH, "payloads": [{"path": p, "sha256": sha(d), "size": len(d)} for p, d in sorted(PAYLOAD.items())],
                 "games": {"packages": [{"name": n} for n in ("wolf3d-shareware", "doom-shareware", "quake-shareware", "war2-demo", "duke3d-shareware")]},
                 "provisioning": PROVISIONING}
+    if native:
+        manifest['native_layout'] = layout_report
     (directory / "build-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     (directory / "build-clock.json").write_text(json.dumps({"utc_epoch": EPOCH, "kernel_sha256": full_kernel, "version": version}) + "\n")
     volume.unlink()
@@ -656,7 +674,7 @@ class KernelModelTests(unittest.TestCase):
         blank, fat, ntfs = make_fixture_disks(disks)
         fs = ROOT / "src/kernel/fs"
         sources = [fs / n for n in ("fs_port.c", "blkreq.c", "cache.c", "partition.c", "path.c", "fat.c", "vfs.c", "fs_ro.c",
-                                    "iso9660.c", "ntfs_fs.c", "ntfs_ro.c", "mount.c", "cdview.c")]
+                                    "iso9660.c", "ntfs_fs.c", "ntfs_ro.c", "mount.c", "cdview.c", "native_namespace.c", "native_activation.c")]
         sources += [ROOT / "src/kernel/core/bootlog.c", ROOT / "src/kernel/core/blackbox.c", ROOT / "src/kernel/drivers/blkpart.c",
                     ROOT / "src/kernel/lib/sha256.c", ROOT / "src/kernel/lib/fmt.c", ROOT / "tests/host/fs/fake.c",
                     ROOT / "apps/setup/setup_info.c", ROOT / "tests/host/cd_media_test.c"]
@@ -678,6 +696,51 @@ class KernelModelTests(unittest.TestCase):
         for disk_number in range(3):
             self.assertIn(f"[setup] writes disk={disk_number} count=0", result.stdout)
         self.assertIn(", 0 failures", result.stdout)
+
+    def test_native_cd_placement_and_raw_boot_verification(self):
+        f = Fixture.get()
+        work = WORK/'native-input'; work.mkdir(exist_ok=True)
+        image, _, _ = make_disk_image(work,native=True)
+        target = WORK/'native-cd'
+        manifest = cd.build(image,target,f['setup'],config_path=f['config_path'],allow_source_mismatch=True)
+        self.assertEqual(manifest['boot_image']['image_layout'],1)
+        volume = f"{target/'ciukios-setup-boot.img'}@@{2048*512}"
+        records = manifest['boot_image']['files']
+        by_path = {r['path']:r for r in records}
+        self.assertEqual(by_path['/Programs/setup']['physical_path'],'/CiukiOS/System/Applications/setup')
+        self.assertEqual(by_path['/System/Services/accounts']['physical_path'],'/CiukiOS/System/Services/accounts')
+        for r in manifest['iso_tree']:
+            if r['path'].startswith('SOURCES/'):
+                self.assertEqual(r['physical_path'],'/CiukiOS/System/Sources/'+r['path'][8:])
+        for r in records:
+            data=run('mcopy','-i',volume,'::'+r.get('physical_path',r['path']),'-',capture_output=True).stdout
+            self.assertEqual(sha(data),r['sha256'],r['path'])
+        listing=run('mdir','-a','-b','-s','-i',volume,'::/',capture_output=True,text=True).stdout.casefold()
+        self.assertNotIn('::/windows/',listing)
+        self.assertNotIn('::/documents/',listing)
+        self.assertNotIn('provision.seed',listing)
+        self.assertNotIn('bootstrap.state',listing)
+        marker=run('mcopy','-i',volume,'::/System/Update/NATIVE.LAY','-',capture_output=True).stdout
+        self.assertIn(b'view\t/Programs/setup\t/CiukiOS/System/Applications/setup\n',marker)
+        attrs=run('mattrib','-i',volume,'::/System',capture_output=True,text=True).stdout.split('::')[0]
+        self.assertIn('H',attrs); self.assertIn('S',attrs)
+        # The existing production cdview verifier reads the pinned anchor
+        # directly; reuse its full media/storage model on the native CD.
+        binary=WORK/'cd_media_test'
+        if not binary.exists():
+            self.test_cdview_identification_and_setup_storage()
+        disk=json.loads((image.parent/'build-manifest.json').read_text())
+        record=(f"[setup] media ok iso={manifest['content_digest']} image={disk['image_sha256']} "
+                f"payload={len(records)} mode=placeholder")
+        result=subprocess.run(['nice','-n','19',str(binary),str(target/'ciukios-setup.iso'),
+            'safe=0 serial=1 setup=1\n',hex(IDENTITY_ADDRESS),IDENTITY,
+            *(str(WORK/'disks'/p) for p in ('blank.img','fat.img','ntfs.img')),record],
+            capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn(', 0 failures',result.stdout)
+        again=cd.build(image,WORK/'native-cd-again',f['setup'],config_path=f['config_path'],allow_source_mismatch=True)
+        self.assertEqual(again['boot_image']['sha256'],manifest['boot_image']['sha256'])
+        self.assertEqual(again['iso']['sha256'],manifest['iso']['sha256'])
 
 
 class SuiteDefinitionTests(unittest.TestCase):

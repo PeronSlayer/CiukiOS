@@ -19,6 +19,19 @@ static inline void sh_favorites_path(char *out, size_t cap)
 #define SH_LINKS_FOLDER "/Windows/Favorites/Links"
 #define SH_DESKTOP_FOLDER "/Documents/Desktop"
 #define SH_RECENT_FILE "/Documents/recent.lst"
+/* fx-layout L5: the All Users shell folders of this session by contract
+ * folder ID (profile.h). The macros above are the layout-0 spellings and
+ * are what a layout-0 or profile-less desktop still gets, unchanged; a
+ * native session gets C:\CiukiOS\Shared\... (Start Menu 35, Programs 36,
+ * Desktop 34, Quick Launch below common AppData 44, Links below common
+ * Favorites 42). */
+static inline const char *sh_start_folder(void) { return profile_machine_folder(35,SH_START_FOLDER); }
+static inline const char *sh_programs_folder(void) { return profile_machine_folder(36,SH_PROGRAMS_FOLDER); }
+static inline const char *sh_desktop_folder(void) { return profile_machine_folder(34,SH_DESKTOP_FOLDER); }
+static inline const char *sh_quick_folder(char *out,size_t cap)
+{ return profile_machine_child(44,"Microsoft/Internet Explorer/Quick Launch",SH_QUICK_FOLDER,out,cap); }
+static inline const char *sh_links_folder(char *out,size_t cap)
+{ return profile_machine_child(42,"Links",SH_LINKS_FOLDER,out,cap); }
 #define SH_FOLDERS 32
 #define SH_ENTRIES 256
 #define SH_FOLDER_ITEMS 24
