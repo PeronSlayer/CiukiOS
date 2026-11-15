@@ -249,6 +249,24 @@ int storage_add_disk(struct storage *s, unsigned slot, struct blkdev *dev)
         .fat = { .readonly = true, .type = 32 } };
     return 0;
 }
+/* fx-hlfix (fs/mount.c): storage_init enumerates every fixed disk in one
+ * call. Per-disk scan failures are recorded in s->disk_errors and the call
+ * returns 0, also with no fixed disk; it fails only before any disk is
+ * scanned (arguments, scan allocation), which add_disks_error injects. */
+static int add_disks_error;
+static unsigned add_disks_calls;
+int storage_add_disks(struct storage *s, struct blkdev *const devices[STORAGE_DISKS])
+{
+    CHECK(s && s->ready && devices);
+    add_disks_calls++;
+    if (add_disks_error) return add_disks_error;
+    for (unsigned slot = 0; slot < STORAGE_DISKS; slot++)
+        if (devices[slot]) {
+            int e = storage_add_disk(s, slot, devices[slot]);
+            if (e) s->disk_errors[slot] = e;
+        }
+    return 0;
+}
 struct storage_volume *storage_volume(struct storage *s, unsigned drive)
 { return s->volumes[drive].present ? &s->volumes[drive] : 0; }
 int storage_enable_write(struct storage *s, unsigned drive)
@@ -508,7 +526,24 @@ int main(void)
     storage_init();
     CHECK(setup_media_calls == 1 && setup_record_calls == 1 && optical_starts == 1);
     setup_requested = false;
+    CHECK(add_disks_calls == 1);
     puts("Setup storage_init: no writer/write enable/disk log/pagefile, optical poller retained, discovery before zero-write records, idempotent PASS");
+    /* fx-hlfix fallback: a fixed-disk enumeration that cannot start (scan
+     * allocation) is a scan failure of each fixed disk, as a per-disk error
+     * was before; the rest of storage_init (activation records, optical
+     * poller, boot services, writer) still runs. */
+    reset(0, false, true); disk = true; add_disks_error = -FS_ENOMEM;
+    unsigned creates = writer_creates, starts = writer_starts, opticals = optical_starts;
+    storage_init();
+    CHECK(add_disks_calls == 2 && system_storage.disk_errors[0] == -FS_ENOMEM && !system_storage.volumes[2].present);
+    CHECK(writer_creates == creates + 2 && writer_starts == starts + 2 && optical_starts == opticals + 1);
+    CHECK(drivers_activation_count() == 2);
+    const struct activation_entry *scan = drivers_activation_get(0), *identity = drivers_activation_get(1);
+    CHECK(scan && scan->kind == ACTIVATION_STORAGE && !scan->disk && scan->error == -FS_ENOMEM &&
+          scan->reason && !strcmp(scan->reason, "disk_scan"));
+    CHECK(identity && identity->kind == ACTIVATION_STORAGE_IDENTITY);
+    add_disks_error = 0;
+    puts("storage_init: failed fixed enumeration recorded per disk, identity/optical/writer steps kept PASS");
     input_decision_table();
     safe_sweep_tests();
     reset(0, false, true); disk = true; verify("FNA", 2, "ready", "ready", "ready", 0);
