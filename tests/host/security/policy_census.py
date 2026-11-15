@@ -265,6 +265,7 @@ MAP = {
     'call99': {
         'CIUKI_RECOVERY_STATUS': (ANY + '; authority bit from the credential', DEV),
         'CIUKI_RECOVERY_REPORT': (ANY, DEV),
+        'CIUKI_RECOVERY_SCAN_PROGRESS': (ANY + '; Skip/Start require administrator and storage broker permission', DEV),
         'CIUKI_RECOVERY_SET': (ADMIN, DEV),
         'CIUKI_RECOVERY_ENABLE': (ADMIN, DEV),
         'CIUKI_RECOVERY_SCANDISK': (ADMIN + '; system volume through the SYSTEM broker', DEV),

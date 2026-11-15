@@ -26,28 +26,37 @@ int fat_layout_probe_step(struct fat_volume *v,unsigned budget) {
     static const char *const parts[]={"SYSTEM     ","UPDATE     ","NLAY       "};
     struct fat_prepare_cache *windows=v->prepare_cache;bool bounded=v->bounded_io;
     v->prepare_cache=0;v->bounded_io=true;v->layout_probe_pending=true;
-    int e=0;unsigned used=0;
-    /* Three transport calls per cooperative turn; a FAT continuation costs
-     * budget too. No read-ahead/windows may expand a one-sector budget. */
-    while (used<budget && used<3 && !v->layout_checked) {
+    int e=0;unsigned used=0,calls=0;
+    uint8_t one[512];uint8_t *b=v->census ? v->census->runs : one;
+    unsigned capacity=v->census ? 64u : 1u;
+    /* A large root must not pay one worker delay and one command per sector
+     * before ScanDisk even starts. Borrow the census window for contiguous
+     * directory sectors, bounded by both the sector and transport budgets.
+     * Standalone probes retain their one-sector stack buffer. */
+    while (used<budget && calls<3 && !v->layout_checked) {
         bool fixed=!v->layout_cluster && v->type!=32;
-        uint32_t sector;
+        uint32_t sector;unsigned count;
         if (fixed) {
             if (v->layout_sector>=v->root_entries/16) { v->layout_checked=true;break; }
-            sector=v->root_sector+v->layout_sector++;
+            sector=v->root_sector+v->layout_sector;
+            count=v->root_entries/16-v->layout_sector;
         } else {
             if (v->layout_sector>=v->spc) {
-                uint32_t next;e=get_copy(v,v->active_fat,v->layout_cluster,&next);used++;
+                uint32_t next;e=get_copy(v,v->active_fat,v->layout_cluster,&next);used++;calls++;
                 if (e) break;
                 if (eoc(v,next)) { v->layout_checked=true;break; }
                 if (!valid(v,next) || ++v->layout_clusters>v->clusters) { e=-FS_EUCLEAN;break; }
                 v->layout_cluster=next;v->layout_sector=0;
                 continue;
             }
-            sector=cluster_sector(v,v->layout_cluster)+v->layout_sector++;
+            sector=cluster_sector(v,v->layout_cluster)+v->layout_sector;
+            count=v->spc-v->layout_sector;
         }
-        uint8_t b[512];e=readsec(v,sector,b);used++;if (e) break;
-        for (unsigned i=0;i<16;i++) {
+        if (count>capacity) count=capacity;
+        if (count>budget-used) count=budget-used;
+        e=count==1 ? readsec(v,sector,b) : census_read(v,sector,count,b);
+        used+=count;calls++;if (e) break;v->layout_sector+=count;
+        for (unsigned i=0;i<count*16u;i++) {
             const uint8_t *entry=b+i*32;
             if (!entry[0]) { v->layout_checked=true;break; }
             if (entry[0]==0xe5 || entry[11]==15 || memcmp(entry,parts[v->layout_depth],11)) continue;

@@ -3732,3 +3732,35 @@ msgstr "Impossibile avviare il programma con gli argomenti o la cartella di lavo
 #: apps/desktop/win32_storage.inc
 msgid "The Windows session broker could not complete the request. Try again."
 msgstr "Il gestore delle sessioni Windows non ha potuto completare la richiesta. Riprovare."
+
+#: apps/desktop/desktop.c
+#, c-format
+msgid "ScanDisk is checking drive %c: - %u%%.\nThis drive is read-only until the check finishes. You can keep using other drives."
+msgstr "ScanDisk sta controllando l’unità %c: - %u%%.\nL’unità è in sola lettura fino al termine del controllo. È possibile usare le altre unità."
+
+#: apps/desktop/desktop.c
+#, c-format
+msgid "ScanDisk was skipped for drive %c:.\nThis drive stays read-only. Click ScanDisk to finish checking and enable saving."
+msgstr "Il controllo ScanDisk dell’unità %c: è stato ignorato.\nL’unità rimane in sola lettura. Fare clic su ScanDisk per completare il controllo e abilitare il salvataggio."
+
+#: apps/desktop/desktop.c
+#, c-format
+msgid "ScanDisk has finished checking drive %c:.\nYou can now save files to this drive."
+msgstr "ScanDisk ha terminato il controllo dell’unità %c:.\nOra è possibile salvare i file su questa unità."
+
+#: apps/desktop/desktop.c
+#, c-format
+msgid "ScanDisk could not finish checking drive %c:.\nThis drive stays read-only. Open ScanDisk to review the problem."
+msgstr "ScanDisk non ha potuto completare il controllo dell’unità %c:.\nL’unità rimane in sola lettura. Aprire ScanDisk per esaminare il problema."
+
+#: apps/desktop/desktop.c
+msgid "The drive is busy or you do not have permission to change this check. Please try again."
+msgstr "L’unità è occupata o non si dispone dell’autorizzazione per modificare il controllo. Riprovare."
+
+#: apps/desktop/desktop.c
+msgid "Skip"
+msgstr "Ignora"
+
+#: apps/desktop/desktop.c
+msgid "ScanDisk"
+msgstr "ScanDisk"

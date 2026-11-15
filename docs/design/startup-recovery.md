@@ -366,6 +366,10 @@ Files drive sheet's Check Now (`files_properties_test.c`, frame
 
 ## 6. Not delivered (gaps)
 
+The fixed-volume dirty-check and Skip behavior below is superseded by
+[fx-scandiskboot](../validation/fx-scandiskboot.md): Skip leaves a dirty fixed
+volume read-only, with a live progress query and a ScanDisk resume action.
+
 - The kernel's own dirty-mount repair still frees lost clusters when the
   user skipped ScanDisk (Esc, `autoscan=0`); only the ScanDisk engine
   saves `.CHK` files.

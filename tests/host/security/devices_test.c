@@ -36,6 +36,12 @@ int storage_scandisk(unsigned drive,struct ciuki_scandisk *r,bool *schedule)
 { (void)drive;(void)r;*schedule=false;backend_calls++;return -FS_EOPNOTSUPP; }
 int storage_scandisk_report(unsigned drive,struct ciuki_scandisk *r)
 { (void)drive;memset(r->found,0,sizeof(r->found));return 0; }
+int storage_scan_progress(struct storage *s,unsigned drive,struct ciuki_scan_progress *r)
+{
+    (void)s;(void)drive;
+    if (r->action!=CIUKI_SCAN_QUERY) backend_calls++;
+    r->state=CIUKI_SCAN_CHECKING;r->percent=42;return 0;
+}
 int bootstat_schedule_scan(bool thorough) { (void)thorough;config_calls++;return 0; }
 void bootstat_status(struct ciuki_recovery_status *s)
 { *s=(struct ciuki_recovery_status){.version=1,.size=sizeof(*s)}; }
@@ -245,6 +251,7 @@ static void management_tests(void)
     format.version=convert.version=defrag.version=CIUKI_MEDIA_VERSION;
     struct ciuki_scandisk scan={.version=CIUKI_SCANDISK_VERSION,.size=sizeof(scan),.drive=2};
     struct ciuki_recovery_status status={.version=1,.size=sizeof(status)};
+    struct ciuki_scan_progress progress={.version=CIUKI_SCAN_PROGRESS_VERSION,.size=sizeof(progress),.drive=2};
     for(unsigned kind=0;kind<2;kind++) {
         identity(client,kind ? 501 : 1001,false);
         client->time_capability=client->recovery_capability=true;
@@ -265,6 +272,10 @@ static void management_tests(void)
         CHECK(recovery(CIUKI_RECOVERY_ENABLE,&status,sizeof(status))==-EPERM);
         CHECK(!recovery(CIUKI_RECOVERY_STATUS,&status,sizeof(status)) && !(status.flags&CIUKI_RECOVERY_AUTHORITY));
         CHECK(!recovery(CIUKI_RECOVERY_REPORT,&scan,sizeof(scan)));
+        progress.action=CIUKI_SCAN_QUERY;
+        CHECK(!recovery(CIUKI_RECOVERY_SCAN_PROGRESS,&progress,sizeof(progress)) && progress.percent==42);
+        progress.action=CIUKI_SCAN_SKIP;CHECK(recovery(CIUKI_RECOVERY_SCAN_PROGRESS,&progress,sizeof(progress))==-EPERM);
+        progress.action=CIUKI_SCAN_START;CHECK(recovery(CIUKI_RECOVERY_SCAN_PROGRESS,&progress,sizeof(progress))==-EPERM);
         CHECK(backend_calls+config_calls==before);
         CHECK(device(fd,MEDIA_GET_FORMAT_STATUS,&format_status,sizeof(format_status))==-EOPNOTSUPP);
         struct ciuki_media_label label={.version=CIUKI_MEDIA_VERSION,.size=sizeof(label),.drive=2,.label="SECURITY"};
@@ -284,6 +295,17 @@ static void management_tests(void)
     CHECK(device(fd,MEDIA_DEFRAG_ANALYZE,&defrag,sizeof(defrag))==-EOPNOTSUPP);
     CHECK(device(fd,MEDIA_CONVERT,&convert,sizeof(convert))==-EOPNOTSUPP);
     CHECK(!recovery(CIUKI_RECOVERY_SCANDISK,&scan,sizeof(scan)));
+    unsigned progress_calls=backend_calls;
+    progress.action=CIUKI_SCAN_SKIP;CHECK(!recovery(CIUKI_RECOVERY_SCAN_PROGRESS,&progress,sizeof(progress)));
+    progress.action=CIUKI_SCAN_START;CHECK(!recovery(CIUKI_RECOVERY_SCAN_PROGRESS,&progress,sizeof(progress)));
+    CHECK(backend_calls==progress_calls+2);progress_calls=backend_calls;
+    progress.action=99;CHECK(recovery(CIUKI_RECOVERY_SCAN_PROGRESS,&progress,sizeof(progress))==-EINVAL);
+    progress.action=CIUKI_SCAN_QUERY;progress.version++;
+    CHECK(recovery(CIUKI_RECOVERY_SCAN_PROGRESS,&progress,sizeof(progress))==-EINVAL);
+    progress.version=CIUKI_SCAN_PROGRESS_VERSION;progress.drive=26;
+    CHECK(recovery(CIUKI_RECOVERY_SCAN_PROGRESS,&progress,sizeof(progress))==-EINVAL);
+    progress.drive=2;CHECK(recovery(CIUKI_RECOVERY_SCAN_PROGRESS,&progress,sizeof(progress)-1)==-EINVAL);
+    CHECK(backend_calls==progress_calls);
     CHECK(device(fd,MEDIA_FORMAT,&format,sizeof(format))==-EOPNOTSUPP); /* admitted to fake engine */
     CHECK(device(fd,MEDIA_CANCEL_FORMAT,&format_status,sizeof(format_status))==-EOPNOTSUPP);
     defrag.drive=4;CHECK(device(fd,MEDIA_DEFRAG_ANALYZE,&defrag,sizeof(defrag))==-EOPNOTSUPP);

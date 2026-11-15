@@ -4416,6 +4416,75 @@ none). boot_flags are this start's CIUKI_BOOT_* bits.
 #define CIUKI_RECOVERY_ENABLE 2u
 #define CIUKI_RECOVERY_SCANDISK 3u
 #define CIUKI_RECOVERY_REPORT 4u
+#define CIUKI_RECOVERY_SCAN_PROGRESS 14u
+```
+
+Live fixed-volume integrity gate. QUERY is unprivileged. SKIP and START
+require administrator/SYSTEM and storage broker permission. START resumes
+a skipped check; it never overrides a hard read-only cause. No disk I/O
+is performed by these controls; the storage worker owns bounded steps.
+
+```c
+#define CIUKI_SCAN_PROGRESS_VERSION 1u
+#define CIUKI_SCAN_QUERY 0u
+#define CIUKI_SCAN_SKIP 1u
+#define CIUKI_SCAN_START 2u
+#define CIUKI_SCAN_IDLE 0u
+#define CIUKI_SCAN_CHECKING 1u
+#define CIUKI_SCAN_SKIPPED 2u
+#define CIUKI_SCAN_READY 3u
+#define CIUKI_SCAN_FAILED 4u
+struct ciuki_scan_progress {
+    uint32_t version;
+```
+
+0
+
+```c
+uint32_t size;
+```
+
+4
+
+```c
+uint32_t drive;
+```
+
+8: 0 = A:
+
+```c
+uint32_t action;
+```
+
+12: QUERY, SKIP, START
+
+```c
+uint32_t state;
+```
+
+16: IDLE, CHECKING, SKIPPED, READY, FAILED
+
+```c
+uint32_t percent;
+```
+
+20: monotonic per check, 100 only after write admission
+
+```c
+uint32_t elapsed_ms;
+```
+
+24: wall time since this check started
+
+```c
+int32_t result;
+```
+
+28: 0 or negative filesystem error
+
+```c
+};
+
 #define CIUKI_RECOVERY_VALID 1u
 #define CIUKI_RECOVERY_AUTHORITY 2u
 #define CIUKI_RECOVERY_COMPLETE 4u
@@ -11273,6 +11342,13 @@ The check that ran on drive at this start (RAN clear: none).
 
 ```c
 int ciuki_scandisk_report(unsigned drive, struct ciuki_scandisk *out);
+```
+
+Live startup integrity check: QUERY, SKIP, START. Mutations require an
+administrator; Skip keeps the volume read-only until Start completes.
+
+```c
+int ciuki_scan_progress(unsigned drive, unsigned action, struct ciuki_scan_progress *out);
 ```
 
 sec-sysvc: SYSTEM services of call 99 (abi.h "SYSTEM services"). Each

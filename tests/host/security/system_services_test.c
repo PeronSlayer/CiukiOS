@@ -1110,7 +1110,7 @@ static void h13_native(void)
     /* fx-ota ssh: 16 (SPAWN_REMOTE) is the SSH service lineage's alone. */
     H13_REFUSED(&alice, "remote session spawn", h13_security(&alice, CIUKI_SECURITY_SPAWN_REMOTE, 0, 0), -EPERM, -EPERM);
     H13_REFUSED(&admin, "remote session spawn", h13_security(&admin, CIUKI_SECURITY_SPAWN_REMOTE, 0, 0), -EPERM, -EPERM);
-    static const uint32_t unknown_99[] = {14, 64, 0x7fffffffu, 0xffffffffu};
+    static const uint32_t unknown_99[] = {15, 64, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_99) / sizeof(*unknown_99); i++)
         H13_REFUSED(&admin, "unknown call-99 service", h13_recovery(&admin, unknown_99[i], 32), -ENOSYS, -ENOSYS);
     H13_REFUSED(&admin, "unknown SETTING", setting(&admin, 99, "x\n", 2), -EINVAL, -EINVAL);
