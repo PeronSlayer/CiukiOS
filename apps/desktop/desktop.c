@@ -4554,6 +4554,11 @@ int main(int argc, char **argv)
             desk_display_reply(d,d->display_reply_mode && d->display_reply_mode!=d->display_mode ? -EIO : 0);
         }
         if (!gate) performance_sample(d,d->now_ns); /* f2-95: the turn's clock, 2 s cadence */
+        if (!gate) {
+            /* fx-t23desk: one record per finished drag or menu session. */
+            char line[400]; int n=desk_interaction_line(d,line,sizeof(line));
+            if (n) (void)write(STDERR_FILENO,line,(size_t)n);
+        }
         /* The controller hashes the framebuffer during this report: send it
          * only after the checkpoint frame has been presented completely. */
         if (gate && d->app_test && d->app_checkpoint>d->app_reported && !d->damage.count) {

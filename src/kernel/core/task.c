@@ -656,9 +656,15 @@ static void priority_update(struct task *t)
 }
 
 static void task_timer_event(void *, uint32_t, unsigned);
+/* The 100 ms starvation dispatch (Windows' balance-set boost applies to
+ * every variable-priority thread). fx-t23desk: a user thread of the
+ * compositor class (the session desktop, P_INTERACTIVE since fx-t23desk)
+ * keeps the protection it had as P_NORMAL; kernel tasks are unchanged. */
+static bool starvation_eligible(const struct task *t)
+{ return t->prio == P_NORMAL || (t->prio == P_INTERACTIVE && t->process); }
 static void task_ready_timer(struct task *t)
 {
-    if (t->state == T_READY && t->prio == P_NORMAL && !t->boosted)
+    if (t->state == T_READY && starvation_eligible(t) && !t->boosted)
         ktimer_arm(&t->ready_timer, t->ready_since + 100, 2, t, &t->generation, task_timer_event);
     else ktimer_cancel(&t->ready_timer);
 }
@@ -695,7 +701,7 @@ static void task_timer_event(void *owner, uint32_t generation, unsigned kind)
         t->input_forwarded=false;
         if (input_proxy==t) input_proxy=0;
         scheduler_stats.input_expired++; priority_update(t);
-    } else if (kind == 2 && t->state == T_READY && t->prio == P_NORMAL && !t->boosted) {
+    } else if (kind == 2 && t->state == T_READY && starvation_eligible(t) && !t->boosted) {
         t->boosted = true; priority_update(t);
         g_starvation_boosts++; scheduler_stats.starvation_granted++; g_need_resched = true;
     }
@@ -808,7 +814,7 @@ static void rq_push(struct task *t)
 {
     priority_init(t);
     t->ready_since = g_ticks;
-    if (t->prio == P_NORMAL && !t->boosted)
+    if (starvation_eligible(t) && !t->boosted)
         ktimer_arm(&t->ready_timer, g_ticks + 100, 2, t, &t->generation, task_timer_event);
     rq_link(t);
 }

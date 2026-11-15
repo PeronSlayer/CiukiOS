@@ -789,6 +789,9 @@ int proc_security_launch_prepare(struct process *parent, struct ciuki_security_l
     if ((err=security_exec_open(op->child,path,&op->file))) goto done;
     if (w32_is_pe && w32_is_pe(&op->file)) { err=-ENOEXEC; goto done; }
     if ((err=prepare_image(op->child,&op->file,op->strings,0))) goto done;
+    /* fx-t23desk: the session desktop's input/compositor thread keeps the
+     * interim desktop's class (supervisor.c: P_INTERACTIVE). */
+    if (l->purpose==CIUKI_SECURITY_LAUNCH_DESKTOP) proc_compositor_class(op->child);
     if (op->file.close) op->file.close(op->file.cookie);
     op->file.close=0;
     if (!security_logon(parent) || parent->state!=PROC_LIVE || !security_process_live(op->child) ||

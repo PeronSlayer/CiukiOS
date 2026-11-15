@@ -101,6 +101,7 @@ struct desk_frame_stats {
     uint64_t accel_fills, accel_copies, accel_writes, accel_fallback, cache_rows;
     uint64_t copy_bytes, compare_px; /* clipped RAM copies and pixel equality proofs */
     uint64_t direct_px; /* fx-doswin3 round 3: presented straight from a DOS window's surface */
+    uint64_t cache_check_px; /* fx-t23desk: client pixels the offscreen-cache check converted/compared */
 };
 /* f2-92: an unchanged surface kept in engine-only video memory below the
  * scanout (CIUKI_ACCEL_OFFSCREEN rows): the wallpaper/icon background, or a
@@ -114,6 +115,12 @@ struct desk_vram_entry {
     uint32_t row, width, height, uploaded, serial;
     uint32_t *shadow;
     uint64_t dirty_ns, order;
+    /* fx-t23desk (window entries): the client box to compare with the
+     * shadow (rows check_first..check_end, columns check_left..check_right;
+     * marked where the window is repainted, never polled), shadow rows not
+     * yet in video memory, and the client surface the shadow was taken from. */
+    uint32_t check_first, check_end, check_left, check_right, stale_first, stale_end;
+    const uint32_t *source;
 };
 #define DESK_LATENCY_BUCKETS 256
 #define DESK_DOS_HOTKEYS 32u
@@ -692,6 +699,12 @@ struct desktop {
     uint64_t (*time_ns)(void);
     struct desk_frame_stats frame_stats, stats;
     struct desk_frame_stats sample; uint64_t sample_ns, sample_begin_ns;
+    /* fx-t23desk: one window drag or menu session, from its first frame to
+     * its end (desk_interaction_line publishes it once, for trial logs). */
+    struct desk_interaction {
+        int kind; uint64_t start_ns, end_ns, last_end_ns, frames, composite_ns, present_ns, frame_max_ns,
+            interval_max_ns, input_lag_max_ns, requests, engine_ops, lfb_bytes, scene_px;
+    } interaction;
     struct desk_client clients[DESK_CLIENTS];
     /* fx-bc-w32q round 4: the connections' transmit rings. A connection
      * holds at least one of the table's DESK_CLIENT_DESCRIPTORS, so this
@@ -1191,6 +1204,8 @@ void desk_saver_tick(struct desktop *);
 int desk_saver_start(struct desktop *, unsigned kind);
 int desk_saver_input(struct desktop *, const struct ciuki_input_event *);
 void desk_input(struct desktop *, const struct ciuki_input_event *);
+/* fx-t23desk: the record of a finished drag/menu interaction, or 0. */
+int desk_interaction_line(struct desktop *, char *line, size_t size);
 void desk_input_unfiltered(struct desktop *, const struct ciuki_input_event *);   /* G25: after the accessibility filters */
 void desk_input_replay(struct desktop *, const struct ciuki_input_event *);   /* fx-menuhold: a held keyboard event, through the whole input path */
 int desk_drain_input(struct desktop *, int (*read_events)(int, struct ciuki_input_event *, uint32_t));

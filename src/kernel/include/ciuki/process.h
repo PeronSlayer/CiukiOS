@@ -147,6 +147,9 @@ void proc_thread_discard(struct proc_thread *thread);
 /* f1-98: mark p and its existing threads as members of the desktop's
  * minimum-share group; later threads inherit it in task_create_native. */
 void proc_share_group(struct process *p);
+/* fx-t23desk: the compositor class (P_INTERACTIVE) for every thread the
+ * process has now; the session desktop's input/compositor thread. */
+void proc_compositor_class(struct process *p);
 void proc_thread_collect(struct proc_thread *thread);
 void proc_thread_cleanup(struct proc_thread *thread);
 int proc_thread_create(uint32_t args);
