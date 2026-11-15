@@ -209,11 +209,20 @@ static void changed(struct cp_app *a)
     else if (a->page==CP_MULTIMEDIA) {
         memcpy(now.audio_preferred,a->cfg.audio_preferred,sizeof(now.audio_preferred));
     }
-    else if (a->page==CP_KEYBOARD) { now.keyboard=a->cfg.keyboard;
-        now.keyboard_mask=a->cfg.keyboard_mask;now.keyboard_default=a->cfg.keyboard_default;
-        now.language_indicator=a->cfg.language_indicator;
-        now.repeat_delay=a->cfg.repeat_delay; now.repeat_speed=a->cfg.repeat_speed;
-        now.cursor_blink_ms=a->cfg.cursor_blink_ms; now.layout_switch=a->cfg.layout_switch; }
+    else if (a->page==CP_KEYBOARD) {
+        /* A second applet may have selected IT since this page opened.
+         * Changing repeat speed must not write back this page's old US default. */
+        static const unsigned keys[]={1,2,3,4,11,12,13,14};
+        for(unsigned k=0;k<sizeof(keys)/sizeof(keys[0]);k++) {
+            unsigned key=keys[k];int value=*cfg_input_field(&a->cfg,key);
+            if(key==DESK_INPUT_INSTALLED) {
+                unsigned edited=(unsigned)(value^a->keyboard_loaded[key-1]);
+                now.keyboard_mask=(now.keyboard_mask&~edited)|(value&edited);
+            } else if(value!=a->keyboard_loaded[key-1])*cfg_input_field(&now,key)=value;
+        }
+        cfg_keyboard_sanitize(&now);
+        now.keyboard=now.keyboard_default;
+    }
     else if (a->page==CP_DISPLAY) {
         snprintf(now.wallpaper,sizeof(now.wallpaper),"%s",a->cfg.wallpaper);
         now.wallpaper_mode=a->cfg.wallpaper_mode; now.wallpaper_pattern=a->cfg.wallpaper_pattern; now.desktop_color=a->cfg.desktop_color;
@@ -232,6 +241,10 @@ static void changed(struct cp_app *a)
     size_t n = cfg_format(&now, out, sizeof(out));
     if (!n || !a->host.save || a->host.save(a->host.ctx, out, n)) { text(a, C_STATUS, _("The settings could not be saved.")); return; }
     a->cfg_loaded=1;
+    if(a->page==CP_KEYBOARD) {
+        a->cfg=now;
+        for(unsigned k=1;k<=14;k++)a->keyboard_loaded[k-1]=*cfg_input_field(&now,k);
+    }
     a->menu_cleared=0;
     int r = a->host.apply ? a->host.apply(a->host.ctx, DESK_SETTINGS_RELOAD, 0, 0) : -1;
     text(a, C_STATUS, a->host.save_async ? _("Saving settings...") : r ? _("Saved. The desktop applies it at its next start.") : _("Saved and applied."));
@@ -3085,6 +3098,10 @@ void cp_open(struct cp_app *a, int page)
     if (a->setup_busy) { text(a,C_STATUS,_("Waiting for component changes to finish...")); return; }
     if (a->regional_saving) { text(a,C_STATUS,_("Waiting for regional settings to finish saving...")); return; }
     a->sf_active=0; /* fx-midisf: every page opens on its first tab */
+    if(page==CP_KEYBOARD && a->page!=CP_KEYBOARD) {
+        load(a,&a->cfg);
+        for(unsigned k=1;k<=14;k++)a->keyboard_loaded[k-1]=*cfg_input_field(&a->cfg,k);
+    }
     if (page==CP_REGIONAL && a->page!=CP_REGIONAL) {
         load(a,&a->cfg); a->regional_edit=a->cfg.regional;
         reg_sanitize(&a->regional_edit); a->regional_tab=0;

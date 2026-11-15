@@ -151,6 +151,7 @@ struct desk_client {
     uint32_t gl_present_request; /* result waits for completed compositor frame */
     unsigned play_dirty,play_drawn; /* selected observer only, no per-frame output */
     uint32_t v3_win32_tid; /* copied WIN32_HWND identity; activation counterpart */
+    unsigned input_layout; /* session locale + 1; zero inherits the user default */
     uint32_t v3_win32_hwnd; /* f5-07B: copied identity for session z-order */
     unsigned v3_failed, v3_last[DESK_CLIENTS], v3_pointer;
     unsigned channel_invalid;   /* poll said POLLNVAL: the number is not ours to close */
@@ -667,6 +668,8 @@ struct desktop {
     struct { int x, y; uint64_t until; } pointer_trail[7];
     unsigned pointer_trail_count;
     unsigned layout_alt, layout_shift, layout_ctrl, layout_right_alt, layout_chord, text_dead;
+    unsigned layout_blocked, layout_shell;
+    uint8_t layout_keys[0x201]; /* physical edges, including keys consumed by the shell */
     unsigned text_scan, text_caps, text_routed;
     uint32_t input_saved[DESK_INPUT_VALUES];
     uint64_t input_volatile_mask;
@@ -1164,6 +1167,10 @@ void desk_window_record(const struct desktop *, int index, const char *state);
 const char *desk_window_state(const struct desktop *, int index);
 int desk_next_window(const struct desktop *, int excluded, uint32_t pid, const char *application);
 void desk_preferences_changed(struct desktop *);
+void desk_layout_cancel(struct desktop *);
+unsigned desk_layout_for(const struct desktop *, int);
+void desk_layout_select(struct desktop *, int, unsigned);
+void desk_layout_reload(struct desktop *, int previous_default);
 void desk_preferences_persistent(const struct desktop *, struct ciuki_settings *);
 void desk_cursor_update(struct desktop *);
 void desk_geometry_begin(struct desktop *, int index, int size);

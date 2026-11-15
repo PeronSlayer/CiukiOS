@@ -14,8 +14,43 @@ struct users_worker {
     struct users_request request;
     struct users_view view;
     int error, publish_profile; /* desktop logon boundary only; never an unlock */
+    int settings_present, settings_rejected;
     struct ciuki_settings settings;
 };
+static inline int users_settings_load(struct users_worker *w,const struct user_profile *p)
+{
+    cfg_defaults(&w->settings);
+    w->settings_present=w->settings_rejected=0;
+    const char *files[]={CFG_FILE,p->settings[0] ? p->settings : CFG_FILE};
+    for(unsigned k=0;k<2;k++) {
+        if(k && !strcmp(files[0],files[1]))break;
+        char path[512];snprintf(path,sizeof(path),"%s%s",w->root ? w->root : "",files[k]);
+        FILE *f=fopen(path,"rb");
+        if(!f) { if(errno!=ENOENT)return -errno;continue; }
+        if(k || !strcmp(files[0],files[1]))w->settings_present=1;
+        if(k) {
+            /* Only keyboard policy inherits into an existing partial profile.
+             * Keep the established defaults for its other preferences, and
+             * never concatenate two copies of opaque extra records. */
+            int active=w->settings.keyboard,preferred=w->settings.keyboard_default;
+            int mask=w->settings.keyboard_mask,toggle=w->settings.layout_switch,indicator=w->settings.language_indicator;
+            cfg_defaults(&w->settings);
+            w->settings.keyboard=active;w->settings.keyboard_default=preferred;
+            w->settings.keyboard_mask=mask;w->settings.layout_switch=toggle;w->settings.language_indicator=indicator;
+        }
+        char *text=malloc(CFG_TEXT_MAX+1);
+        if(!text) { fclose(f);return -ENOMEM; }
+        errno=0;
+        size_t n=fread(text,1,CFG_TEXT_MAX+1,f);
+        int error=ferror(f) ? -(errno ? errno : EIO) : n>=CFG_TEXT_MAX ? -EFBIG : 0;
+        if(!error)w->settings_rejected+=cfg_parse(&w->settings,text,n);
+        free(text);
+        if(fclose(f) && !error)error=-(errno ? errno : EIO);
+        if(error)return error;
+    }
+    w->settings.keyboard=w->settings.keyboard_default;
+    return 0;
+}
 static inline void users_work(void *ctx)
 {
     struct users_worker *w=ctx;
@@ -27,20 +62,7 @@ static inline void users_work(void *ctx)
         /* Use the stored spelling, even when logon matched case-insensitively. */
         for (unsigned i=0;i<w->view.count;i++) if (w->view.ids[i]==w->view.authenticated)
             snprintf(p.name,sizeof(p.name),"%s",w->view.names[i]);
-        cfg_defaults(&w->settings);
-        char path[512]; snprintf(path,sizeof(path),"%s%s",w->root ? w->root : "",p.settings);
-        FILE *f=fopen(path,"rb");
-        if (f) {
-            char *text=malloc(CFG_TEXT_MAX+1);
-            if (!text) w->error=-ENOMEM;
-            else {
-                size_t n=fread(text,1,CFG_TEXT_MAX+1,f);
-                if (ferror(f) || n>CFG_TEXT_MAX) w->error=-EIO;
-                else cfg_parse(&w->settings,text,n);
-                free(text);
-            }
-            fclose(f);
-        } else if (errno!=ENOENT) w->error=-errno;
+        w->error=users_settings_load(w,&p);
         if (!w->error && w->publish_profile && desk_w32_profile) w->error=desk_w32_profile(&p);
     }
     users_erase(&w->request,sizeof(w->request));

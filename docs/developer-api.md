@@ -9377,6 +9377,12 @@ query opt-in to accessibility values 22..34
 
 ```c
 #define DESK_INPUT_APPEARANCE 4u
+#define DESK_INPUT_THREAD_LAYOUT 16u
+```
+
+window-scoped session locale; never persisted
+
+```c
 #define DESK_APPEARANCE_PARTS 4u
 #define DESK_APPEARANCE_PART_BYTES 88u
 enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,

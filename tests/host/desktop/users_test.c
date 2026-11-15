@@ -80,6 +80,30 @@ static void worker_test(const char *root,unsigned operation)
     assert(!w.request.password[0] && users_poll(&w,&v,&error)==0);
     assert(operation==USERS_AUTH ? v.authenticated==1 : !v.authenticated);
 }
+static void locale_profiles(const char *root)
+{
+    static struct users_worker w;w.root=root;
+    struct user_profile p;users_profile(&p,"",0,0);
+    char machine[512],user[512];
+    snprintf(machine,sizeof(machine),"%s%s",root,CFG_FILE);
+    FILE *f=fopen(machine,"wb");assert(f);
+    assert(fputs("keyboard=it\nkeyboard_default=1\nkeyboard_mask=3\n",f)>0 && !fclose(f));
+    assert(!users_settings_load(&w,&p) && w.settings.keyboard==CFG_KEYS_IT && w.settings_present);
+    snprintf(p.settings,sizeof(p.settings),"/system/settings/locale-user.cfg");
+    snprintf(user,sizeof(user),"%s%s",root,p.settings);
+    assert(!users_settings_load(&w,&p) && w.settings.keyboard==CFG_KEYS_IT && !w.settings_present);
+    f=fopen(user,"wb");assert(f);assert(fputs("clock_24h=0\nkeyboard_default=99\n",f)>0 && !fclose(f));
+    assert(!users_settings_load(&w,&p) && w.settings.keyboard_default==CFG_KEYS_IT && w.settings.keyboard==CFG_KEYS_IT && w.settings_present && w.settings_rejected==1);
+    f=fopen(user,"wb");assert(f);
+    assert(fputs("keyboard=it\nkeyboard_default=0\nkeyboard_mask=3\n",f)>0 && !fclose(f));
+    assert(!users_settings_load(&w,&p) && w.settings.keyboard==CFG_KEYS_US && w.settings.keyboard_default==CFG_KEYS_US);
+    users_profile(&p,"",0,0);
+    assert(!users_settings_load(&w,&p) && w.settings.keyboard==CFG_KEYS_IT);
+    assert(!unlink(user));assert(!mkdir(user,0755));
+    snprintf(p.settings,sizeof(p.settings),"/system/settings/locale-user.cfg");
+    assert(users_settings_load(&w,&p)==-EISDIR);assert(!rmdir(user));
+    puts("PASS fx-kbdlayout profiles: Italian logon, missing/partial user inheritance, explicit user default, isolated logon, read failure");
+}
 static void io(const char *root)
 {
     request(USERS_READ,"",""); assert(!users_execute(root,&q,&v) && !v.count && !v.flags);
@@ -126,6 +150,7 @@ static void io(const char *root)
     snprintf(path,sizeof(path),"%s/system/settings/users.dat",root); f=fopen(path,"wb"); assert(f); fputs("corrupt",f); fclose(f);
     request(USERS_READ,"",""); assert(users_execute(root,&q,&v)==-EINVAL);
     worker_test(root,USERS_DEFAULT);
+    locale_profiles(root);
     puts("PASS G32 I/O: optional default, salted durable accounts, profile seed, lock contention, retained files, corruption rejected");
 }
 int main(int argc,char **argv) { setvbuf(stdout,NULL,_IONBF,0); assert(argc==2); model(); io(argv[1]); return 0; }

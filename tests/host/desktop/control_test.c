@@ -1222,6 +1222,29 @@ int main(int argc, char **argv)
         puts("PASS fx-layouts Language page: Add, Remove, Properties, Set as Default, switch and persisted preferences");
     }
     render_settled(&u); at_save(renders, "control-keyboard", &u); cp_detach(&a);
+    attach(CP_KEYBOARD);
+    {
+        /* Another writer changes the user's default while this applet retains
+         * its opening snapshot. Repeat speed only owns the repeat-speed key. */
+        cfg_defaults(&parsed);assert(!cfg_parse(&parsed,saved,saved_n));
+        parsed.keyboard=parsed.keyboard_default=CFG_KEYS_IT;
+        saved_n=cfg_format(&parsed,saved,sizeof(saved));assert(saved_n);
+        struct du_event e={.type=DU_EV_CHANGE,.id=1501,.index=17};
+        u.event(&u,&e,u.user);
+        cfg_defaults(&parsed);assert(!cfg_parse(&parsed,saved,saved_n));
+        assert(parsed.keyboard_default==CFG_KEYS_IT && parsed.keyboard==CFG_KEYS_IT && parsed.repeat_speed==17);
+        parsed.keyboard_mask|=1u<<CFG_KEYS_FR;
+        saved_n=cfg_format(&parsed,saved,sizeof(saved));assert(saved_n);
+        struct du_widget *choice=NULL;
+        for(unsigned k=0;k<u.count;k++)if(u.widgets[k].kind==DU_COMBO && u.widgets[k].count==CFG_KEYS_COUNT)choice=&u.widgets[k];
+        assert(choice);
+        e=(struct du_event){.type=DU_EV_SELECT,.id=choice->id,.index=CFG_KEYS_DE};u.event(&u,&e,u.user);
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(DU_BUTTON,"&Add")->id};u.event(&u,&e,u.user);
+        cfg_defaults(&parsed);assert(!cfg_parse(&parsed,saved,saved_n));
+        assert((parsed.keyboard_mask&(1u<<CFG_KEYS_FR)) && (parsed.keyboard_mask&(1u<<CFG_KEYS_DE)) && parsed.keyboard_default==CFG_KEYS_IT);
+        puts("PASS fx-kbdlayout stale Keyboard page: repeat-speed save preserves another writer's Italian default");
+    }
+    cp_detach(&a);
     attach(CP_TASKBAR);
     {
         unsigned tabs = 0, visible = 0;

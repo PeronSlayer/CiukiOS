@@ -1027,6 +1027,7 @@ _Static_assert(AUDIO_SET_PRODUCER_TARGET!=AUDIO_NOTIFY_SOUND,"Beta audio operati
 _Static_assert(CIUKI_RECOVERY_COMPONENT!=CIUKI_RECOVERY_FONT,"Beta recovery operations distinct");
 _Static_assert(DESK_APPEARANCE_PART_BYTES==88u,"fx-q3resp appearance part extent");
 _Static_assert(DESK_INPUT_APPEARANCE==4u,"fx-q3resp appearance snapshot negotiation");
+_Static_assert(DESK_INPUT_THREAD_LAYOUT==16u,"fx-kbdlayout window-scoped session locale flag");
 _Static_assert(sizeof(((struct desk_packet *)0)->appearance)==88u,"fx-q3resp appearance bytes");
 _Static_assert(__builtin_offsetof(struct desk_packet,appearance)==__builtin_offsetof(struct desk_packet,input_settings)+DESK_INPUT_VALUES*4u,"fx-q3resp appearance offset");
 _Static_assert(__builtin_offsetof(struct desk_packet,appearance_serial)==((__builtin_offsetof(struct desk_packet,appearance)+91u)&~3u),"fx-q3resp appearance serial offset");

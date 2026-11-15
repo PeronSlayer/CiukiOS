@@ -6000,7 +6000,10 @@ int desk_shell_button(struct desktop *d, int button, int down)
         desk_menu_close(d);
     }
     if(button==CIUKI_BUTTON_LEFT && d->sh.cfg.language_indicator && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_LANGUAGE),x,y)) {
-        d->sh.cfg.keyboard=cfg_keyboard_next(&d->sh.cfg,1);d->text_dead=0;desk_preferences_changed(d);return 1;
+        unsigned layout=(unsigned)cfg_keyboard_next(&d->sh.cfg,1);
+        d->sh.cfg.keyboard_default=(int)layout;
+        d->sh.want_save=1;
+        desk_layout_select(d,d->focus,layout);return 1;
     }
     /* G22: handle the second click before the popup's outside-click path. */
     if (button==CIUKI_BUTTON_LEFT && desk_contains(volume_icon_box(d),x,y)) {

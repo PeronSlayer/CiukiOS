@@ -57,8 +57,44 @@ void desk_route_key(struct desktop *d, int code, int value)
     d->keys[code] = (uint8_t)(value != 0 && d->focus >= 0);
     route(d, d->focus, DESK_KEY, &e);
 }
+void desk_layout_cancel(struct desktop *d)
+{
+    d->layout_chord=0;
+    d->layout_blocked=0;
+    for(unsigned k=0;k<sizeof(d->layout_keys);k++)if(d->layout_keys[k])d->layout_blocked=1;
+}
+static void layout_key(struct desktop *d,const struct ciuki_input_event *e)
+{
+    /* Only genuine makes begin a gesture; repeats after a stream cut cannot
+     * resurrect an Alt held by a game. Track shell-consumed keys as well. */
+    if(e->value!=2)d->layout_keys[e->code]=(uint8_t)(e->value!=0);
+    d->layout_alt=d->layout_keys[0x38];d->layout_right_alt=d->layout_keys[0x138];
+    d->layout_ctrl=d->layout_keys[0x1d]|(d->layout_keys[0x11d]<<1);
+    d->layout_shift=d->layout_keys[0x2a]|(d->layout_keys[0x36]<<1);
+    int held=0,other=0;
+    for(unsigned k=0;k<sizeof(d->layout_keys);k++)if(d->layout_keys[k]) {
+        held=1;
+        if(k!=0x2a && k!=0x36 &&
+           !(d->sh.cfg.layout_switch==CFG_SWITCH_ALT_SHIFT && k==0x38) &&
+           !(d->sh.cfg.layout_switch==CFG_SWITCH_CTRL_SHIFT && (k==0x1d || k==0x11d)))other=1;
+    }
+    int multiple=(d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))!=0;
+    if(other || !multiple || d->sh.cfg.layout_switch==CFG_SWITCH_NONE ||
+       d->v3_lease_state || desk_display_refused(d) || d->buttons || d->drag>=0 ||
+       d->sh.dnd.active || d->sh.user_gate || d->power.state || d->saver_active || d->monitor_off)desk_layout_cancel(d);
+    if(!d->layout_blocked && e->value==1 && d->layout_shift &&
+       (d->sh.cfg.layout_switch==CFG_SWITCH_ALT_SHIFT ? d->layout_alt!=0 : d->layout_ctrl!=0))
+        d->layout_chord=1;
+    if(d->layout_chord)d->sh.alt_used=1;
+    if(!held) {
+        int change=d->layout_chord && !d->layout_blocked;
+        d->layout_chord=d->layout_blocked=0;
+        if(change)desk_layout_select(d,d->focus,(unsigned)cfg_keyboard_next(&d->sh.cfg,1));
+    }
+}
 static void release(struct desktop *d, const struct ciuki_input_event *base)
 {
+    desk_layout_cancel(d);
     d->text_dead=0;d->shell_caret_hidden=0;d->shell_caret_next=0;
     struct ciuki_input_event e = *base;
     e.type = CIUKI_INPUT_KEY; e.value = e.value2 = 0; e.lost_count = 0;
@@ -235,6 +271,11 @@ void desk_focus(struct desktop *d, int i)
         d->clients[d->focus].text_caret_stamp=0;
     }
     d->focus = i;
+    int layout=(int)desk_layout_for(d,i);
+    if(d->sh.cfg.keyboard!=layout) {
+        d->sh.cfg.keyboard=layout;
+        if(d->shell)desk_preferences_changed(d);
+    }
     if (i<0) d->acc.focus_window=0;
     desk_track_sources(d);
     focus_record(d, i);
@@ -542,6 +583,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
             d->sh.logo_down=0; d->sh.logo_keys=0; memset(d->sh.chord,0,sizeof(d->sh.chord));
         }
         d->layout_alt=d->layout_shift=d->layout_ctrl=d->layout_right_alt=d->layout_chord=d->text_dead=0;
+        memset(d->layout_keys,0,sizeof(d->layout_keys));d->layout_blocked=0;
         d->buttons = (uint32_t)e.value & 7u;
         if(d->shell && d->sh.cfg.mouse_swap)d->buttons=(d->buttons&~3u)|((d->buttons&1)<<1)|((d->buttons&2)>>1);
         route(d, d->focus, DESK_KEY, &e);
@@ -550,31 +592,6 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
         if (e.code < 0 || e.code > 0x200 || e.value < 0 || e.value > 2) break;
         d->text_routed=0;
         if(e.value==1 && e.code==0x3a)d->text_caps^=1;
-        if(d->shell && (e.code==0x38 || e.code==0x138 || e.code==0x1d || e.code==0x11d || e.code==0x2a || e.code==0x36)) {
-            if(e.code==0x38)d->layout_alt=e.value!=0;
-            else if(e.code==0x138)d->layout_right_alt=e.value!=0;
-            else if(e.code==0x1d || e.code==0x11d) {
-                unsigned bit=e.code==0x1d ? 1u : 2u;
-                if(e.value)d->layout_ctrl|=bit;else d->layout_ctrl&=~bit;
-            } else {
-                unsigned bit=e.code==0x2a ? 1u : 2u;
-                if(e.value)d->layout_shift|=bit;else d->layout_shift&=~bit;
-            }
-            int chord=d->layout_shift && !d->layout_right_alt &&
-                (d->sh.cfg.layout_switch==CFG_SWITCH_ALT_SHIFT ? d->layout_alt && !d->layout_ctrl :
-                 d->sh.cfg.layout_switch==CFG_SWITCH_CTRL_SHIFT ? d->layout_ctrl && !d->layout_alt : 0);
-            if(!chord)d->layout_chord=0;
-            else if(e.value==1 && !d->layout_chord) {
-                /* Mouse gestures own the modifiers (Ctrl+Shift means link).
-                 * Latch even a suppressed chord: ending the drag must not
-                 * turn a still-held chord into a deferred layout switch. */
-                d->layout_chord=1;
-                if(!d->buttons && d->drag<0 && !d->sh.dnd.active) {
-                    d->sh.cfg.keyboard=cfg_keyboard_next(&d->sh.cfg,1);d->text_dead=0;
-                    d->sh.alt_used=1;desk_preferences_changed(d);
-                }
-            }
-        }
         if (e.code < 0 || e.code > 0x200 || e.value < 0 || e.value > 2) break;
         if (d->drag>=0 && !d->keyboard_geometry && e.code==0x01 && e.value) { desk_geometry_end(d,1); break; }
         if (d->keyboard_geometry) {
@@ -695,6 +712,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
         }
         break;
     case CIUKI_INPUT_BUTTON: {
+        desk_layout_cancel(d);
         if(d->shell && d->sh.cfg.mouse_swap && (e.code==CIUKI_BUTTON_LEFT || e.code==CIUKI_BUTTON_RIGHT))
             e.code=e.code==CIUKI_BUTTON_LEFT ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT;
         if (e.code < 1 || e.code > 3 || (e.value != 0 && e.value != 1)) break;
@@ -840,6 +858,11 @@ void desk_input_unfiltered(struct desktop *d, const struct ciuki_input_event *in
 }
 void desk_input(struct desktop *d, const struct ciuki_input_event *in)
 {
+    /* Observe physical edges before accessibility consumes a key (for
+     * example Alt+Shift+PrintScreen). Replayed/sticky modifier events must
+     * neither hide the intervening key nor create a second layout gesture. */
+    if(d->shell && in->type==CIUKI_INPUT_KEY && in->source!=DESK_ACCESS_SOURCE &&
+       in->code>=0 && in->code<=0x200 && in->value>=0 && in->value<=2)layout_key(d,in);
     /* G25: StickyKeys, FilterKeys, ToggleKeys, MouseKeys and hot keys see the stream first. */
     if (d->shell && desk_access_filter && desk_access_filter(d,in)) { desk_cursor_update(d); return; }
     desk_input_unfiltered(d,in);

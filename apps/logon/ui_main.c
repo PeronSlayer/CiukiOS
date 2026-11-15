@@ -13,6 +13,7 @@
 #include "sys_ciuki.h"
 #include "../desktop/theme.h"
 #include "../libdeskui/keymap.h"
+#include "keyboard.h"
 #include <ciuki/surface.h>
 #include <ciuki/channel.h>
 #include <errno.h>
@@ -221,20 +222,17 @@ static void load_portrait(const uint32_t **out)
     if (fread(portrait_pixels,1,sizeof(portrait_pixels),f)==sizeof(portrait_pixels)) *out=portrait_pixels;
     fclose(f);
 }
-/* The machine keyboard layout (desktop.cfg keyboard=us|it), US otherwise. */
+/* The saved machine default, rather than a previous session's active locale. */
 static int machine_layout(void)
 {
     FILE *f=fopen("/system/settings/desktop.cfg","r");
     if (!f) return DU_LAYOUT_US;
-    char line[128]; int layout=DU_LAYOUT_US;
+    char line[128]; struct logon_keyboard keyboard={DU_LAYOUT_US,-1};
     while (fgets(line,sizeof(line),f)) {
-        if (strncmp(line,"keyboard=",9)) continue;
-        line[strcspn(line,"\r\n")]=0;
-        int found=du_layout_find(line+9);
-        if (found>=0) layout=found;
+        logon_keyboard_line(&keyboard,line);
     }
     fclose(f);
-    return layout;
+    return logon_keyboard_layout(&keyboard);
 }
 static void sleep_ms(unsigned ms)
 { struct timespec t={.tv_sec=(time_t)(ms/1000u),.tv_nsec=(long)(ms%1000u)*1000000L}; nanosleep(&t,NULL); }

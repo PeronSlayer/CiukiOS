@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "../../../apps/desktop/keymap.h"
 #include <w32/controls.h>
 static BOOL connected;
 static DWORD generation;
@@ -245,6 +246,8 @@ BOOL u32_create_wire(struct u32_window *w) {
   u32_surface_shared(&w->surface);
   uint8_t identity[8];desk_put32(identity,U32_PTR(w->handle));desk_put32(identity+4,w->tid);
   if(!u32_wire(w,DESK_V3_WIN32_HWND,identity,8,-1))return 0;
+  struct u32_thread *locale_thread=u32_existing_thread(w->tid);
+  if(locale_thread && locale_thread->keyboard_layout)u32_layout_publish(locale_thread,0);
   if (w->exstyle&0x10u) {
     desk_put32(identity,1);
     if (!u32_wire(w,DESK_ACCEPT_FILES,identity,4,-1)) return 0;
@@ -406,7 +409,21 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
       if((!p->index || p->index>=DESK_INPUT_STICKY || k==p->index) && u32_input_value(k)!=p->input_settings[k-1])changed=1;
     UINT values[DESK_INPUT_VALUES];
     for(UINT k=0;k<DESK_INPUT_VALUES;k++)values[k]=k<p->count ? p->input_settings[k] : u32_input_value(k+1);
+    /* A per-window locale is not a new global default. Applying it as the
+     * global snapshot erased every other GUI thread's HKL on focus changes. */
+    if(p->flags&DESK_INPUT_THREAD_LAYOUT)values[0]=values[DESK_INPUT_DEFAULT_LAYOUT-1];
     u32_input_snapshot(values);
+    if(p->flags&DESK_INPUT_THREAD_LAYOUT) {
+      struct u32_window *locale_window=event_window(p);
+      struct u32_thread *t=locale_window ? u32_existing_thread(locale_window->tid) : 0;
+      UINT layout=p->input_settings[0];
+      if(t && layout<CIUKI_LAYOUT_COUNT && (values[DESK_INPUT_INSTALLED-1]&(1u<<layout)) &&
+         u32_thread_layout(t)!=layout) {
+        t->keyboard_layout=layout+1;t->dead_accent=t->dead_layout=0;
+        for(UINT i=0;i<U32_WINDOWS;i++)if(u32_windows[i].handle && !u32_windows[i].parent && u32_windows[i].tid==t->id)
+          SendNotifyMessageA(u32_windows[i].handle,0x51,0,ciuki_keymap_info(layout)->hkl);
+      }
+    }
     if(p->appearance_serial) u32_appearance_snapshot(p);
     if(changed && (p->flags&2)) {
       static const UINT actions[DESK_INPUT_VALUES+1]={0,0,23,11,0,33,93,105,87,113,32,91,
