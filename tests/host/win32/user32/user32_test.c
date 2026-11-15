@@ -23,6 +23,7 @@
 #include "../../../../apps/w32srv/registry.h"
 #include "session.h"
 #include <unistd.h>
+extern pid_t waitpid(pid_t, int *, int);
 #include <pthread.h>
 #include <sched.h>
 #include <sys/syscall.h>
@@ -68,6 +69,7 @@ __attribute__((weak)) DWORD W32API GetEnvironmentVariableA(const char *name,char
   strcpy(out,g23_profile); return n;
 }
 static BOOL message_drive_held, use_appearance_snapshot;
+static unsigned gaps_publications;
 static UINT message_file_requests, appearance_fixture_serial;
 static char snapshot_appearance[AP_HEX_BYTES+1];
 static char g23_config[65536],g23_pending[65536];
@@ -532,7 +534,7 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   }
   if (call == CIUKI_SYS_CHANNEL_SEND) {
     struct ciuki_message *publication=(void *)(uintptr_t)b;
-    if(publication->data[1]==DESK_ACCESS_PUBLISH) return 0; /* no subscriber by default */
+    if(publication->data[1]==DESK_ACCESS_PUBLISH) { gaps_publications++; return 0; }
     CHECK(outgoing_count < sizeof(outgoing) / sizeof(outgoing[0]));
     struct ciuki_message *sent = (void *)(uintptr_t)b;
     outgoing[outgoing_count++] = *sent;
@@ -3654,6 +3656,8 @@ static LRESULT W32API hook_count(int code, WPARAM wp, LPARAM lp) {
 }
 extern HANDLE W32API SetWinEventHook(DWORD,DWORD,HINSTANCE,void (W32API *)(HANDLE,DWORD,HWND,LONG,LONG,DWORD,DWORD),DWORD,DWORD,DWORD);
 extern BOOL W32API UnhookWinEvent(HANDLE);
+extern BOOL W32API IsWinEventHookInstalled(DWORD);
+extern void W32API NotifyWinEvent(DWORD,HWND,LONG,LONG);
 static void W32API terminated_event(HANDLE hook,DWORD event,HWND window,LONG object,LONG child,DWORD tid,DWORD time) {
   (void)hook;(void)event;(void)window;(void)object;(void)child;(void)tid;(void)time;
   CHECK(0); /* The victim never pumped its queued event before termination. */
@@ -4984,23 +4988,65 @@ void host_app_shell_init(const char *root) {
 void host_app_shell_done(void) {ws_destroy(server.shell);server.shell=0;server.shell_call=0;server.shell_exit=0;}
 #endif
 static unsigned gaps_events;
+static _Thread_local DWORD gaps_host_tid;
+static unsigned gaps_helper_done;
+static DWORD gaps_tid(void) { return gaps_host_tid ? gaps_host_tid : ui_kernel_tid(); }
+static void *gaps_helper(void *unused)
+{
+  (void)unused; gaps_host_tid=0x7ffffffe;
+  CHECK(!IsWindow(0)); /* acquires USER on a different real host thread */
+  __atomic_store_n(&gaps_helper_done,1,__ATOMIC_RELEASE);
+  return 0;
+}
+static void gaps_callback_helper(void)
+{
+  pthread_t helper; __atomic_store_n(&gaps_helper_done,0,__ATOMIC_RELEASE);
+  CHECK(!pthread_create(&helper,0,gaps_helper,0));
+  for(unsigned ms=0;ms<2000 && !__atomic_load_n(&gaps_helper_done,__ATOMIC_ACQUIRE);ms++) usleep(1000);
+  CHECK(__atomic_load_n(&gaps_helper_done,__ATOMIC_ACQUIRE));
+  CHECK(!pthread_join(helper,0));
+}
 static DWORD gaps_event_tid;
 static void W32API gaps_callback(HANDLE hook,DWORD event,HWND window,LONG object,LONG child,DWORD tid,DWORD time)
 {
   CHECK(hook && event==0x8005 && window==(HWND)(uintptr_t)0x1234 && object==-4 && child==7);
   CHECK(tid==9876 && time==123 && u32_tid()==gaps_event_tid);gaps_events++;
+  gaps_callback_helper();
+}
+static void W32API gaps_incontext(HANDLE h,DWORD event,HWND w,LONG object,LONG child,DWORD tid,DWORD time)
+{
+  (void)h;(void)event;(void)w;(void)object;(void)child;(void)tid;(void)time;
+  gaps_callback_helper();
 }
 static void test_gaps_events(void)
 {
+  DWORD (*saved_tid)(void)=u32_backend.tid; u32_backend.tid=gaps_tid;
   gaps_event_tid=u32_tid();gaps_events=0;
   HANDLE hook=SetWinEventHook(0x8005,0x8005,0,gaps_callback,4567,9876,2);
   CHECK(hook);
+  /* An emitter in another host process has no local hooks. Its documented
+   * IsWinEventHookInstalled guard must still let NotifyWinEvent publish. */
+  int pipefd[2]; CHECK(!pipe(pipefd)); pid_t emitter=fork(); CHECK(emitter>=0);
+  if (!emitter) {
+    close(pipefd[0]); u32_winevent_cleanup(0);
+    unsigned before=gaps_publications;
+    if (IsWinEventHookInstalled(0x8005)) NotifyWinEvent(0x8005,0,-4,0);
+    char published=gaps_publications>before;
+    CHECK(write(pipefd[1],&published,1)==1); close(pipefd[1]); _exit(0);
+  }
+  close(pipefd[1]); char published=0; CHECK(read(pipefd[0],&published,1)==1);close(pipefd[0]);
+  int status;CHECK(waitpid(emitter,&status,0)==emitter && status==0 && published);
   uint32_t event[]={0x8005,0x1234,(DWORD)-4,7,9876,123,4567};
   u32_winevent_receive(event);u32_winevent_receive(event);CHECK(!gaps_events);
   MSG message;PeekMessageA(&message,0,0,0,PM_REMOVE);CHECK(gaps_events==2);
   event[6]=u32_pid();u32_winevent_receive(event);PeekMessageA(&message,0,0,0,PM_REMOVE);CHECK(gaps_events==2);
   event[6]=4567;u32_winevent_receive(event);CHECK(UnhookWinEvent(hook));
   PeekMessageA(&message,0,0,0,PM_REMOVE);CHECK(gaps_events==2);
+  HANDLE immediate=SetWinEventHook(0x8006,0x8006,(HINSTANCE)(uintptr_t)1,gaps_incontext,0,0,4);
+  CHECK(immediate);u32_lock();u32_lock();NotifyWinEvent(0x8006,0,-4,0);
+  UINT depth=u32_suspend();CHECK(depth==2);u32_resume(depth);u32_unlock(0);u32_unlock(0);
+  CHECK(UnhookWinEvent(immediate)); u32_backend.tid=saved_tid;
+  puts("PASS fx-rfix-gaps WinEvents: real callback/helper threads, recursive lock restoration, separate-process guarded emitter");
   puts("PASS fx-gaps-a external accessibility callbacks: ordered deferred delivery, emitter identity, filters and unhook cancellation");
 }
 static void run(void) {

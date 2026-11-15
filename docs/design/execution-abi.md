@@ -1554,6 +1554,16 @@ MUST allocate fresh CLOEXEC fds in the receiver. It MUST copy bytes/fds and
 dequeue as one transaction; bad buffers or insufficient fd slots MUST leave
 the head message queued. Oversize length/count MUST return EMSGSIZE.
 
+**fx-rfix-gaps amendment (lead integration review):** the 288-byte layout is
+retained, with offset 28 now named `sender_tid`. Both identity words MUST be
+zero on send; the kernel stamps the native calling thread's TID as well as its
+PID. Kernel-generated/aggregated messages may have TID zero when no individual
+native sender exists. This supersedes the reserved-word description above.
+Desktop parsers accept authenticated metadata; accessibility publications MUST
+have a nonzero TID matching their payload, preventing forged thread filters.
+Rebuild the native consumers together with this kernel. The independent oracle
+checks offset 28 under its new name. See [the validation](../validation/fx-rfix-gaps.md).
+
 **[F2]** Send MUST copy/pin the entire message before waiting and MUST retain
 attachment references while queued; closing the sender's fd MUST NOT invalidate
 them. O_NONBLOCK or DONTWAIT MUST select EAGAIN on full/empty queues. Closing

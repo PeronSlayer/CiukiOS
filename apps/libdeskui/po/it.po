@@ -637,8 +637,14 @@ msgid "The folder could not be created:\n%.100s\n%.100s"
 msgstr "Impossibile creare la cartella:\n%.100s\n%.100s"
 
 #: apps/libdeskui/dialog.c
-msgid "Rename"
-msgstr "Rinomina"
+#, c-format
+msgid "The folder could not be refreshed:\n%s"
+msgstr "Impossibile aggiornare la cartella:\n%s"
+
+#: apps/libdeskui/dialog.c
+#, c-format
+msgid "%u items selected\nSize: %llu bytes"
+msgstr "%u elementi selezionati\nDimensione: %llu byte"
 
 #: apps/libdeskui/dialog.c
 msgid "New name:"
@@ -646,12 +652,23 @@ msgstr "Nuovo nome:"
 
 #: apps/libdeskui/dialog.c
 #, c-format
-msgid "Permanently delete \"%.255s\"?"
-msgstr "Eliminare definitivamente \"%.255s\"?"
+msgid "Permanently delete the folder \"%.200s\" and all its contents?\nThis action cannot be undone."
+msgstr "Eliminare definitivamente la cartella \"%.200s\" e tutto il suo contenuto?\nQuesta azione non può essere annullata."
 
 #: apps/libdeskui/dialog.c
-msgid "A file or folder with that name already exists."
-msgstr "Esiste già un file o una cartella con questo nome."
+#, c-format
+msgid "Permanently delete \"%.200s\"?\nThis action cannot be undone."
+msgstr "Eliminare definitivamente \"%.200s\"?\nQuesta azione non può essere annullata."
+
+#: apps/libdeskui/dialog.c
+#, c-format
+msgid "Name: %.200s\nType: %s\nSize: %llu bytes"
+msgstr "Nome: %.200s\nTipo: %s\nDimensione: %llu byte"
+
+#: apps/libdeskui/dialog.c
+#, c-format
+msgid "The selected item has changed or no longer exists: %s"
+msgstr "L'elemento selezionato è cambiato o non esiste più: %s"
 
 #: apps/libdeskui/dialog.c
 msgid "The path is too long."
@@ -659,24 +676,54 @@ msgstr "Il percorso è troppo lungo."
 
 #: apps/libdeskui/dialog.c
 #, c-format
-msgid "The operation failed: %s"
-msgstr "Operazione non riuscita: %s"
+msgid "The name is not valid: %s"
+msgstr "Il nome non è valido: %s"
+
+#: apps/libdeskui/dialog.c
+#, c-format
+msgid "A file or folder with that name already exists: %s"
+msgstr "Esiste già un file o una cartella con questo nome: %s"
+
+#: apps/libdeskui/dialog.c
+#, c-format
+msgid "The item could not be changed:\n%s"
+msgstr "Impossibile modificare l'elemento:\n%s"
 
 #: apps/libdeskui/dialog.c
 msgid "&Open"
 msgstr "&Apri"
 
 #: apps/libdeskui/dialog.c
-msgid "&Rename"
-msgstr "&Rinomina"
+msgid "&Rename..."
+msgstr "&Rinomina..."
 
 #: apps/libdeskui/dialog.c
-msgid "&Delete"
-msgstr "&Elimina"
+msgid "&Delete Permanently..."
+msgstr "&Elimina definitivamente..."
+
+#: apps/libdeskui/dialog.c
+msgid "Propert&ies"
+msgstr "Proprie&tà"
+
+#: apps/libdeskui/dialog.c
+msgid "&New Folder..."
+msgstr "&Nuova cartella..."
 
 #: apps/libdeskui/dialog.c
 msgid "Re&fresh"
 msgstr "A&ggiorna"
+
+#: apps/libdeskui/dialog.c
+msgid "&List"
+msgstr "E&lenco"
+
+#: apps/libdeskui/dialog.c
+msgid "De&tails"
+msgstr "&Dettagli"
+
+#: apps/libdeskui/dialog.c
+msgid "Rename"
+msgstr "Rinomina"
 
 #: apps/libdeskui/draw.c
 msgctxt "key"

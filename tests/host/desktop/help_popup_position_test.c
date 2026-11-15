@@ -27,6 +27,14 @@ BOOL W32API AppendMenuA(HMENU m,UINT f,uintptr_t id,const char *t) { (void)m; (v
 BOOL W32API GetCursorPos(POINT *p) { (void)p; return 0; }
 BOOL W32API TrackPopupMenu(HMENU m,UINT f,int x,int y,int r,HWND h,const RECT *rc) { (void)m; (void)f; (void)x; (void)y; (void)r; (void)h; (void)rc; return 0; }
 BOOL W32API DestroyMenu(HMENU m) { (void)m; return 0; }
+/* fx-winhelp: the Wine WinHelp viewer route probes for MS_WINHELP first; with
+ * no GetWindowsDirectoryA in this model it returns before using the rest. */
+HWND W32API FindWindowA(const char *c,const char *t) { (void)c; (void)t; return 0; }
+BOOL W32API IsWindow(HWND h) { (void)h; assert(0); return 0; }
+void *u32_alloc(DWORD n) { (void)n; assert(0); return 0; }
+void u32_text_free(const void *p) { (void)p; assert(0); }
+LRESULT W32API SendMessageTimeoutA(HWND h,UINT m,WPARAM w,LPARAM l,UINT f,UINT t,uintptr_t *r)
+{ (void)h;(void)m;(void)w;(void)l;(void)f;(void)t;(void)r; assert(0); return 0; }
 UINT u32_utf8(char *out,UINT capacity,const char *in)
 {
     UINT n=w32_strlen(in); if (n>=capacity) return 0;

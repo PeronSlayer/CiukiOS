@@ -1247,9 +1247,9 @@ _Static_assert(__builtin_offsetof(struct du_file_options,lister_ctx)==36,"G16B d
 _Static_assert(__builtin_offsetof(struct du_file_options,make_dir)==40,"G16B du_file_options.make_dir");
 _Static_assert(__builtin_offsetof(struct du_file_options,make_dir_ctx)==44,"G16B du_file_options.make_dir_ctx");
 _Static_assert(__builtin_offsetof(struct du_file_options,result)==48,"G16B du_file_options.result");
-_Static_assert(__builtin_offsetof(struct du_file_options,rename_item)==52,"fx-gaps-b du_file_options.rename_item");
-_Static_assert(__builtin_offsetof(struct du_file_options,remove_item)==56,"fx-gaps-b du_file_options.remove_item");
-_Static_assert(__builtin_offsetof(struct du_file_options,operation_ctx)==60,"fx-gaps-b du_file_options.operation_ctx");
+_Static_assert(__builtin_offsetof(struct du_file_options,rename_item)==52,"fx-gaps-b D05/fx-rfix-gaps M02 du_file_options.rename_item");
+_Static_assert(__builtin_offsetof(struct du_file_options,remove_item)==56,"fx-gaps-b D05/fx-rfix-gaps M02 du_file_options.remove_item");
+_Static_assert(__builtin_offsetof(struct du_file_options,operation_ctx)==60,"fx-gaps-b D05/fx-rfix-gaps M02 du_file_options.operation_ctx");
 /* fx-gaps-b single-click activation is fx-explorer's DU_LIST_SINGLE_CLICK bit of the one padding byte. */
 _Static_assert(__builtin_offsetof(struct du_widget,list_options)==1531,"fx-gaps-b/fx-explorer du_widget list options padding");
 _Static_assert(DU_FOLDER_EDITBOX==4096u,"fx-gaps-b DU_FOLDER_EDITBOX");
@@ -1266,6 +1266,7 @@ _Static_assert(__builtin_offsetof(struct du_folder_options,make_dir_ctx)==32,"G1
 _Static_assert(__builtin_offsetof(struct du_folder_options,rename_dir)==36,"G16B du_folder_options.rename_dir");
 _Static_assert(__builtin_offsetof(struct du_folder_options,rename_dir_ctx)==40,"G16B du_folder_options.rename_dir_ctx");
 _Static_assert(sizeof(du_rename_fn)==4,"G16B folder rename callback");
+_Static_assert(sizeof(du_remove_fn)==4,"picker remove callback");
 #endif
 #if defined(__i386__)
 /* Extent/offsets of the integrated toolkit; the older oracle was stale. */
@@ -5834,7 +5835,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_message.fd_count", (uint32_t)(__builtin_offsetof(struct ciuki_message, fd_count)), 4u},
     {"offsetof.ciuki_message.fds", (uint32_t)(__builtin_offsetof(struct ciuki_message, fds)), 8u},
     {"offsetof.ciuki_message.sender_pid", (uint32_t)(__builtin_offsetof(struct ciuki_message, sender_pid)), 24u},
-    {"offsetof.ciuki_message.reserved", (uint32_t)(__builtin_offsetof(struct ciuki_message, reserved)), 28u},
+    {"offsetof.ciuki_message.sender_tid", (uint32_t)(__builtin_offsetof(struct ciuki_message, sender_tid)), 28u},
     {"offsetof.ciuki_message.data", (uint32_t)(__builtin_offsetof(struct ciuki_message, data)), 32u},
     {"sizeof.ciuki_pthread_mutex", (uint32_t)(sizeof(struct ciuki_pthread_mutex)), 32u},
     {"alignof.ciuki_pthread_mutex", (uint32_t)(_Alignof(struct ciuki_pthread_mutex)), 4u},

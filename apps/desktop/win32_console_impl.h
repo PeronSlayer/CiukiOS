@@ -514,7 +514,7 @@ static int dc_key(struct desktop *d, int index, int code, int value) {
     }
     return 1;
   }
-  unsigned ch = ciuki_keymap_char(d->sh.cfg.keyboard, (unsigned)code,
+  unsigned ch = d->sh.text_insert ? d->sh.text_insert : ciuki_keymap_char(d->sh.cfg.keyboard, (unsigned)code,
                                   keymap_mods(d) |
                                       (d->text_caps ? CIUKI_KEYMAP_CAPS : 0));
   unsigned vk = ciuki_input_vk((unsigned)d->sh.cfg.keyboard, (unsigned)code);

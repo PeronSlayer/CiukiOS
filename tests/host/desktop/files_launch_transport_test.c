@@ -16,7 +16,7 @@ static int queue_error;
 int ciuki_dosvm(uint32_t operation,struct ciuki_dosvm_command *command)
 {
     (void)operation;(void)command;
-    assert(!"launch transport must not enter the DOS VM backend");return -1;
+    assert(!"launch transport (Files, native system and SoundFont launches) must not enter the DOS VM backend");return -1;
 }
 int ciuki_devctl(int fd,uint32_t op,void *record,uint32_t size)
 {
@@ -27,11 +27,6 @@ int ciuki_dialup_control(unsigned operation,struct ciuki_dialup *record)
 {
     (void)operation;(void)record;
     assert(!"launch transport must not enter the VPN tunnel backend");return -1;
-}
-int ciuki_dosvm(uint32_t operation,struct ciuki_dosvm_command *record)
-{
-    (void)operation;(void)record;
-    assert(!"native system/SoundFont launch must not enter the DOS VM backend");return -1;
 }
 int du_window_queue(struct du_window *w,struct ciuki_message *message)
 {

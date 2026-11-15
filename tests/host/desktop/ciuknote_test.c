@@ -920,7 +920,13 @@ int main(int argc, char **argv)
 #endif
     if (argc == 4 && !strcmp(argv[1], "replay")) return replay(argv[2], argv[3]);
     dump_prefix = argc > 1 ? argv[1] : NULL;
-    test_startup(); test_typing(); test_clipboard_and_undo(); test_save_and_open(); test_unsaved_prompt();
+    test_startup();
+    reset(0);
+    struct ciuki_input_event committed={.type=CIUKI_INPUT_TEXT,.source=2,.code=0x20ac};
+    du_input(&ui,&committed);
+    assert(!ui.dialog.kind && has_text("\xe2\x82\xac"));
+    puts("PASS fx-rfix-gaps committed Alt+0128 inserts in production CiukNote without Save As");
+    test_typing(); test_clipboard_and_undo(); test_save_and_open(); test_unsaved_prompt();
     test_save_errors_and_replace(); test_find_replace(); test_goto_wrap_status(); test_time_log_encoding();
     test_limits(); test_open_argument(); test_file_dialogs(); test_menus_and_context(); test_mouse_text();
     test_wrap_navigation(); test_screens(); test_resize(); test_random_input(); test_print_commands(); test_wordpad_handoff();

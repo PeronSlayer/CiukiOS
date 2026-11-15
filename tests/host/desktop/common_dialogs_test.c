@@ -760,9 +760,17 @@ static void picker_actions(void)
     key(DU_KEY_F2); assert(!dlg(ID_SUB_EDIT)->hidden);
     du_set_text(dlg(ID_SUB_EDIT),"renamed.txt"); key(DU_KEY_ENTER);
     assert(fs_find("/docs/renamed.txt")>=0 && fs_find("/docs/a.txt")<0 && u.dialog.kind);
+    /* One accept path: D05's control-character refusal survives in the M02 accept. */
+    focus_item(list); key(DU_KEY_F2); du_set_text(dlg(ID_SUB_EDIT),"bad\001.txt"); key(DU_KEY_ENTER);
+    assert(u.dialog.sub && fs_find("/docs/renamed.txt")>=0); key(DU_KEY_ENTER); assert(!u.dialog.sub);
+    /* Plain Delete on a folder raises the permanent prompt; No is the default. */
+    for (unsigned i=0;i<list->count;i++) if (!strcmp(list->items[i].text[0],"sub")) { list->active=i; break; }
+    focus_item(list); key(DU_KEY_DELETE); assert(u.dialog.sub && dlg(ID_SUB_NO)==&u.dialog.items[u.dialog.focus]);
+    key(DU_KEY_ENTER); assert(!u.dialog.sub && fs_find("/docs/sub")>=0);
+    for (unsigned i=0;i<list->count;i++) if (!strcmp(list->items[i].text[0],"renamed.txt")) { list->active=i; break; }
     /* Context menu commands go back to the picker, not the parent window. */
     focus_item(list); hold(DU_KEY_LSHIFT,1); key(DU_KEY_F10); hold(DU_KEY_LSHIFT,0);
-    assert(u.popup && u.popup_count==4); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_ENTER);
+    assert(u.popup && u.popup_count==8 && u.popup[2].id==-9500+2); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_ENTER);
     assert(!u.popup && u.dialog.sub); key(DU_KEY_ESC); assert(fs_find("/docs/renamed.txt")>=0);
     focus_item(list); key(DU_KEY_DELETE); key(DU_KEY_ESC); assert(fs_find("/docs/renamed.txt")>=0);
     focus_item(list); key(DU_KEY_DELETE); click_widget(dlg(ID_SUB_YES)); assert(fs_find("/docs/renamed.txt")<0 && u.dialog.kind);
@@ -806,6 +814,70 @@ static void dialogs(void)
     find_dialogs(); font_dialog(); color_dialog(); folder_dialog();
 }
 
+static unsigned item_mutations;
+static int item_failure;
+static int fs_rename_entry(void *ctx,const char *from,const char *to)
+{
+    (void)ctx; item_mutations++;
+    if (item_failure) return -EACCES;
+    int i=fs_find(from); if (i<0) return -ENOENT;
+    if (fs_find(to)>=0) return -EEXIST;
+    snprintf(fs[i].path,sizeof(fs[i].path),"%s",to);return 0;
+}
+static int fs_remove_entry(void *ctx,const char *path)
+{
+    (void)ctx; item_mutations++;
+    if (item_failure) return -EACCES;
+    int i=fs_find(path); if (i<0) return -ENOENT;
+    fs[i]=fs[--fs_count];return 0;
+}
+static void picker_context_actions(void)
+{
+    for (unsigned save=0;save<2;save++) {
+        fs_reset();item_mutations=0;item_failure=0;count=0;
+        struct du_file_options o={.flags=save ? DU_FILE_SAVE : 0,.folder="/docs",.lister=fs_lister,.make_dir=fs_mkdir,
+            .rename_item=fs_rename_entry,.remove_item=fs_remove_entry};
+        assert(!du_file_open(&u,901,&o));
+        struct du_widget *list=dlg(ID_LIST);u.dialog.focus=(int)(list-u.dialog.items);
+        fs_add("/docs/external.txt",0,42);unsigned before=list->count;key(DU_KEY_F5);assert(list->count==before+1 && !count);
+        unsigned row=0;while(row<list->count && strcmp(list->items[row].text[0],"a.txt"))row++;assert(row<list->count);
+        list->active=row;key(DU_KEY_MENU);assert(u.popup && u.popup_in_dialog && !count);
+        equivalent("picker item menu");
+        key(DU_KEY_ESC);assert(!u.popup);
+        hold(DU_KEY_LSHIFT,1);key(DU_KEY_F10);hold(DU_KEY_LSHIFT,0);assert(u.popup);key(DU_KEY_ESC);
+        struct du_rect label=du_list_label(list,row);motion(label.x+4,label.y+4);down(2);up(2);assert(u.popup);key(DU_KEY_ESC);
+        motion(list->box.x+list->box.w-10,list->box.y+list->box.h-10);down(2);up(2);
+        assert(u.popup && u.popup[0].id==ID_NEWDIR);equivalent("picker background menu");key(DU_KEY_ESC);
+        key(DU_KEY_MENU);key(0x17);assert(u.dialog.sub && !u.popup);
+        /* The inline prompt keeps its own text, with the picker still open. */
+        assert(!dlg(ID_SUB_YES)->hidden && !count);key(DU_KEY_ENTER);
+        u.dialog.focus=(int)(list-u.dialog.items);
+        key(DU_KEY_F2);key(DU_KEY_ENTER);assert(!u.dialog.sub && !item_mutations);
+        key(DU_KEY_F2);du_set_text(dlg(ID_SUB_EDIT),"A.txt");key(DU_KEY_ENTER);
+        assert(!u.dialog.sub && fs_find("/docs/A.txt")>=0 && item_mutations==1);
+        key(DU_KEY_F2);du_set_text(dlg(ID_SUB_EDIT),"a.txt");key(DU_KEY_ENTER);
+        assert(!u.dialog.sub && fs_find("/docs/a.txt")>=0 && item_mutations==2);
+        item_mutations=0;
+        key(DU_KEY_F2);assert(u.dialog.sub && !dlg(ID_SUB_EDIT)->hidden);
+        du_set_text(dlg(ID_SUB_EDIT),"renamed.txt");key(DU_KEY_ENTER);
+        assert(!u.dialog.sub && fs_find("/docs/renamed.txt")>=0 && fs_find("/docs/a.txt")<0 && item_mutations==1 && !count);
+        assert(!strcmp(list->items[list->active].text[0],"renamed.txt"));
+        u.dialog.focus=(int)(list-u.dialog.items);key(DU_KEY_MENU);key(0x13); /* R: Rename */
+        assert(u.dialog.sub);du_set_text(dlg(ID_SUB_EDIT),"b.log");key(DU_KEY_ENTER);
+        assert(u.dialog.sub && item_mutations==1);key(DU_KEY_ENTER);
+        u.dialog.focus=(int)(list-u.dialog.items);hold(DU_KEY_LSHIFT,1);key(DU_KEY_DELETE);hold(DU_KEY_LSHIFT,0);
+        assert(u.dialog.sub && dlg(ID_SUB_NO)==&u.dialog.items[u.dialog.focus]);key(DU_KEY_ENTER);
+        assert(fs_find("/docs/renamed.txt")>=0 && item_mutations==1);
+        u.dialog.focus=(int)(list-u.dialog.items);key(DU_KEY_MENU);key(0x20); /* D: Delete Permanently */
+        assert(u.dialog.sub);item_failure=1;key(0x15);assert(u.dialog.sub && item_mutations==2);key(DU_KEY_ENTER);item_failure=0;
+        u.dialog.focus=(int)(list-u.dialog.items);key(DU_KEY_MENU);key(0x20);key(0x15);
+        assert(fs_find("/docs/renamed.txt")<0 && item_mutations==3 && !u.dialog.sub && !count);
+        /* Filename context menus retain the native editor's selection and clipboard. */
+        u.dialog.focus=(int)(dlg(ID_NAME)-u.dialog.items);key(DU_KEY_MENU);assert(u.popup);key(DU_KEY_ESC);
+        key(DU_KEY_ESC);assert(!u.dialog.kind);
+    }
+    puts("PASS fx-rfix-gaps Open/Save picker mouse and keyboard menus, F5, rename, collision, delete cancel/error/confirm, filename menu");
+}
 int main(int argc, char **argv)
 {
     out = argc > 1 ? argv[1] : NULL;
@@ -815,6 +887,7 @@ int main(int argc, char **argv)
     controls();
     file_dialog(); file_multiple(); create_prompt();
     dialogs(); folder_rename(); picker_actions();
+    picker_context_actions();
     puts("PASS G16 common controls and dialogs");
     return 0;
 }

@@ -9,6 +9,10 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: apps/music/main.c
+msgid "Opening MIDI sequence"
+msgstr "Apertura della sequenza MIDI"
+
 #: apps/music/main.c apps/music/view.c
 msgid "Music Player"
 msgstr "Lettore musicale"

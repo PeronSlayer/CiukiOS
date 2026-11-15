@@ -616,6 +616,13 @@ static void gaps_mouse(void)
     int office_node=fake_file("/Documents/summary.doc",(unsigned)office_bytes,0);assert(office_node>=0);
     memcpy(fake_nodes[office_node].data,office,office_bytes);free(office);
     start("/Documents");struct du_widget *list=widget(LIST);
+    int selected_file=find("café.txt");assert(selected_file>=0);
+    struct du_rect selected_box=du_list_label(list,(unsigned)selected_file);
+    click(selected_box.x+4,selected_box.y+4);
+    int opened_before=opened;
+    struct ciuki_input_event committed={.type=CIUKI_INPUT_TEXT,.source=2,.code=0x20ac};
+    du_focus(&ui,LIST);du_input(&ui,&committed);files_test_wait(&app);
+    assert(opened==opened_before && !ui.dialog.kind && !strcmp(app.model.path,"/Documents"));
     int folder=find("Explore");assert(folder>=0);
     struct du_event open={.type=DU_EV_OPEN,.id=LIST,.index=folder,.modifiers=DU_SHIFT};
     files_event(&ui,&open,&app);files_test_wait(&app);
@@ -669,4 +676,10 @@ static void click_preference_tests(void)
     files_destroy(&app);
     puts("PASS S28/S29: raw single-click open, modifier and drag preservation, classic click, separate-window keyboard open");
 }
-int main(int argc,char **argv) { setvbuf(stdout,NULL,_IONBF,0); frame_dir=argc>1?argv[1]:NULL; gaps_mouse(); model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); types_during_navigation_test(); click_preference_tests(); return 0; }
+int main(int argc,char **argv) {
+    setvbuf(stdout,NULL,_IONBF,0); frame_dir=argc>1?argv[1]:NULL;
+    gaps_mouse();
+    const char *regression=getenv("CIUKI_RFIX_CASE");
+    if (regression && !strcmp(regression,"files-text")) return 0;
+    model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); types_during_navigation_test(); click_preference_tests(); return 0;
+}

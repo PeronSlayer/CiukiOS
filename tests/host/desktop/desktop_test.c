@@ -178,7 +178,7 @@ static void test_protocol(void)
         bad=m; bad.data[0]=3; assert(!desk_parse(&bad,inbound,&s,&p));
         bad=m; bad.data[2]=1; assert(!desk_parse(&bad,inbound,&s,&p));
         bad=m; bad.data[255]=1; assert(!desk_parse(&bad,inbound,&s,&p));
-        bad=m; bad.reserved=1; assert(!desk_parse(&bad,inbound,&s,&p));
+        bad=m; bad.sender_tid=123; assert(desk_parse(&bad,inbound,&s,&p));
         bad=m; bad.fd_count=5; assert(!desk_parse(&bad,inbound,&s,&p));
         bad=m; bad.fd_count=op==DESK_CREATE_WINDOW ? 0 : 1;
         assert(!desk_parse(&bad,inbound,&s,&p));

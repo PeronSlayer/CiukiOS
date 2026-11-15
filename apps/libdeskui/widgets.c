@@ -2043,7 +2043,7 @@ static void key_down(struct du_ui *u, unsigned code)
     if (f && f->kind==DU_COMBO && f->editable && du_combo_key(u,f,code)) return;
     if (f && code != DU_KEY_TAB && f->kind == DU_TEXTAREA && f->data && ((struct du_textarea *)f->data)->readonly &&
         du_widget_key(u, f, code)) return;
-    if (du_menu_accelerator(u, code)) return;
+    if (code && du_menu_accelerator(u, code)) return;
     /* f2-33: Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PgDn/PgUp cycle the first visible tab control. */
     if ((u->modifiers & DU_CTRL) && !(u->modifiers & DU_ALT) && (code == DU_KEY_TAB || code == DU_KEY_PGUP || code == DU_KEY_PGDN))
         for (unsigned i = 0; i < u->count; i++) {

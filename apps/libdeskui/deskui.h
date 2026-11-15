@@ -818,6 +818,10 @@ struct du_file_options {
     du_mkdir_fn make_dir;
     void *make_dir_ctx;
     struct du_file_result *result;
+    /* Native picker item actions (Open/Save item and background menus,
+     * F2, Delete). NULL uses POSIX rename and a POSIX removal that also
+     * removes a folder's contents; removal is labelled permanent, is
+     * confirmed with No as the default and refreshes before it acts. */
     du_rename_fn rename_item;
     du_remove_fn remove_item;
     void *operation_ctx;

@@ -38,7 +38,10 @@ class TaskbarTests(unittest.TestCase):
             result = subprocess.run([str(binary)], env=env, text=True, capture_output=True)
             print(result.stdout, end="")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
-            self.assertIn("PASS G4 taskbar", result.stdout)
+            focused = os.environ.get("CIUKI_RFIX_CASE")
+            marker = "PASS fx-rfix-gaps raw numeric Alt" if focused == "numeric" else (
+                "PASS fx-gaps-a raw Alt+numpad" if focused == "indicator" else "PASS G4 taskbar")
+            self.assertIn(marker, result.stdout)
 
 
 if __name__ == "__main__":

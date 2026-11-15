@@ -402,6 +402,8 @@ MAP['devctl'] = {
     'MIXER_SET_MASTER': ('designated desktop or SYSTEM with the control fd; session value not persisted to the machine (k04)', AUD + '::MIXER_SET_MASTER'),
     'MIXER_ENUM_ENDPOINT': (ANY + ' (mixer fd, admitted ports only)', AUD + '::audio_endpoint_control'),
     'MIXER_GET_DEFAULTS': (ANY + ' (mixer fd, session preferences)', AUD + '::audio_defaults_control'),
+    'MIXER_GET_MIDI_MAP': (ANY + ' (mixer fd, session MIDI scheme)', AUD + '::MIXER_GET_MIDI_MAP'),
+    'MIXER_SET_MIDI_MAP': ('designated desktop or SYSTEM with the control fd; session MIDI scheme (fx-midicustom)', AUD + '::MIXER_SET_MIDI_MAP'),
     'MIXER_SET_DEFAULTS': ('designated desktop or SYSTEM, transient session preferences', AUD + '::MIXER_SET_DEFAULTS'),
     # fx-midisf: one system synth renderer; clients only reach it through their own MIDI streams/VMs.
     'MIXER_SYNTH_CONTROL': ('designated desktop or SYSTEM (mixer fd); one renderer, copied bounded events', AUD + '::MIXER_SYNTH_CONTROL'),
@@ -455,6 +457,7 @@ MAP['devctl'] = {
     **{n: (ANY + ' (copied media inventory)', FILES + '::' + n) for n in (
         'MEDIA_GET_STATE', 'MEDIA_GET_VOLUME', 'MEDIA_GET_BLOCKERS', 'MEDIA_GET_LABEL', 'MEDIA_CD_POSITION')},
     'MEDIA_GET_SPACE': (ANY + ' (copied media inventory)', 'tests/host/fs/test_storage_namespace.c::MEDIA_GET_SPACE'),
+    'MEDIA_GET_FILESYSTEM': (ANY + ' (copied mounted-filesystem name)', 'tests/host/fs/test_storage_namespace.c::MEDIA_GET_FILESYSTEM'),
     'MEDIA_GET_NTFS_STATUS': (ANY + ' (copied mount state)', DEV + '::MEDIA_GET_NTFS_STATUS'),
     'MEDIA_GET_FORMAT': (ANY + ' (format progress)', H13N + '::MEDIA_GET_FORMAT'),
     'MEDIA_GET_CONVERT': (ANY + ' (conversion progress)', H13N + '::MEDIA_GET_CONVERT'),

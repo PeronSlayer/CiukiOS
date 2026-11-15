@@ -3,6 +3,7 @@
 #ifndef CIUKI_DESKUI_INTERNAL_H
 #define CIUKI_DESKUI_INTERNAL_H
 #include "deskui.h"
+int du_file_menu_command(struct du_ui *, int command, int owner);
 void du_control_help(struct du_widget *);
 int du_tree_command(struct du_ui *, struct du_widget *, unsigned);
 

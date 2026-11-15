@@ -70,8 +70,12 @@ void u32_winevent_dispatch(void) {
     u32_free(d);
     for(UINT i=0;i<32;i++) if(hooks[i].id==hook) {
       struct winevent_hook k=hooks[i];
-      thread->winevent_depth++; k.proc((HANDLE)(uintptr_t)hook,event[0],(HWND)(uintptr_t)event[1],
-          (LONG)event[2],(LONG)event[3],event[4],event[5]); thread->winevent_depth--;
+      thread->winevent_depth++;
+      UINT saved=u32_suspend();
+      k.proc((HANDLE)(uintptr_t)hook,event[0],(HWND)(uintptr_t)event[1],
+          (LONG)event[2],(LONG)event[3],event[4],event[5]);
+      u32_resume(saved);
+      thread->winevent_depth--;
       break;
     }
     at=&pending;
@@ -143,11 +147,10 @@ BOOL W32API UnhookWinEvent(HANDLE h) {
   return u32_fail(6 /* ERROR_INVALID_HANDLE */);
 }
 BOOL W32API IsWinEventHookInstalled(DWORD event) {
-  U32_GUARD;
-  for (UINT i = 0; i < 32; i++)
-    if (hooks[i].id && event >= hooks[i].min && event <= hooks[i].max)
-      return 1;
-  return 0;
+  /* Microsoft permits false positives, never false negatives. Subscribers
+   * live in other processes too; the local hook array cannot rule them out. */
+  (void)event;
+  return 1;
 }
 void W32API NotifyWinEvent(DWORD event, HWND h, LONG object, LONG child) {
   U32_GUARD;
@@ -166,7 +169,9 @@ void W32API NotifyWinEvent(DWORD event, HWND h, LONG object, LONG child) {
         ((k.flags & WINEVENT_SKIPOWNTHREAD) && k.owner_tid == tid) ||
         (k.flags & WINEVENT_SKIPOWNPROCESS))
       continue;
+    UINT saved=u32_suspend();
     k.proc((HANDLE)(uintptr_t)k.id, event, h, object, child, tid, time);
+    u32_resume(saved);
   }
   thread->winevent_depth--;
 }

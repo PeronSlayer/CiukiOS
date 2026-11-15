@@ -403,7 +403,7 @@ static int channel_send_locked(int fd, const struct ciuki_message *m, uint32_t f
         if (!c->open[to]) { errno = EPIPE; return -1; }
         if (c->count[to] < CIUKI_CHANNEL_QUEUE_MAX) {
             struct qmsg *q = &c->q[to][(c->head[to] + c->count[to]++) % CIUKI_CHANNEL_QUEUE_MAX];
-            q->m = *m; q->m.sender_pid = (uint32_t)cur->pid; q->m.reserved = 0;
+            q->m = *m; q->m.sender_pid = (uint32_t)cur->pid; q->m.sender_tid = (uint32_t)cur->pid;
             if (trace > 1 && m->length >= 2 && m->data[1] != DESK_DAMAGE && m->data[1] != DESK_MOTION)
                 note("msg pid=%d op=%u len=%u fds=%u", cur->pid, m->data[1], m->length, m->fd_count);
             for (unsigned k = 0; k < m->fd_count; k++) { q->attached[k] = attached[k]; attached[k]->refs++; q->m.fds[k] = -1; }

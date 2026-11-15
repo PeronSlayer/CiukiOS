@@ -8,6 +8,7 @@
 #include "replay_base.h"
 #include <deskui.h>
 #include "../../../apps/desktop/folder.h"
+#include "../../../apps/w32srv/console_protocol.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +27,25 @@ static struct desktop d;
 static unsigned checked;
 static char launched[64], launched_arg[96];
 static unsigned launch_count;
+static unsigned console_active,console_chars;
+void desk_console_poll(struct desktop *);
+uint32_t desk_w32_exchange(const void *input,uint32_t bytes,void *output,uint32_t capacity,uint32_t *used)
+{
+    (void)bytes;
+    if (!console_active) return 1062;
+    const struct w32r_request *request=input;
+    struct w32r_reply reply={.version=1};
+    if (request->index==W32C_ENUM) {
+        if (request->key) reply.error=259; else { reply.key=77; reply.type=1; }
+    } else if (request->index==W32C_INJECT) {
+        INPUT_RECORD record; memcpy(&record,(const char *)input+sizeof(*request)+2,sizeof(record));
+        if (record.Event.KeyEvent.uChar.UnicodeChar==0x20ac) {
+            assert(record.Event.KeyEvent.bKeyDown && !record.Event.KeyEvent.wVirtualKeyCode);
+            console_chars++;
+        }
+    }
+    assert(capacity>=sizeof(reply)); memcpy(output,&reply,sizeof(reply)); *used=sizeof(reply); return 0;
+}
 static char last_launch_args[2][CFG_PATH_MAX];
 
 static void event(unsigned type,int code,int value,int value2)
@@ -879,17 +899,50 @@ static void gaps_input(void)
     d.clients[a].v3_win32_hwnd=101;alt(DU_KEY_SPACE);assert(!d.sh.levels);d.clients[a].v3_win32_hwnd=0;
     d.clients[a].version=DESK_VERSION;
     d.sh.cfg.access.sticky|=ACC_ON;d.sh.cfg.access.status_floating=1;d.sh.cfg.access.status_size=3;
+    unsigned queued=d.clients[a].tx_count;
+    d.v3_lease_state=1;d.v3_lease_window=d.clients[a].window_id;d.v3_lease_pid=d.clients[a].pid;
+    d.v3_pointer_window=a+1;d.keys[0x1e]=1;
     desk_access_tick(&d);
     int indicator=-1;for(int k=0;k<DESK_CLIENTS;k++)if(d.clients[k].internal==DESK_INTERNAL_ACCESS_STATUS)indicator=k;
-    assert(indicator>=0 && d.focus==a && d.clients[indicator].info.width==80);frame_matches("large floating accessibility status");
+    assert(indicator>=0 && d.focus==a && d.clients[indicator].info.width==80);
+    assert(d.clients[a].tx_count==queued && d.v3_lease_state==1 && d.v3_pointer_window==a+1 && d.keys[0x1e]);
+    d.v3_lease_state=0;d.v3_pointer_window=0;d.keys[0x1e]=0;
+    frame_matches("large floating accessibility status");
     d.sh.cfg.access.status_size=1;desk_access_settings_changed(&d);assert(d.clients[indicator].info.width==48);frame_matches("small floating accessibility status");
     desk_move(&d,indicator,123,140);assert(d.clients[indicator].frame.x==123);frame_matches("moved accessibility status");
     desk_drop_client(&d,indicator);assert(!d.sh.cfg.access.status_floating);
     clean();
     puts("PASS fx-gaps-a raw Alt+numpad, resync cancellation, owned Alt+F6 and USER system-menu routing");
 }
+static void numeric_euro(void)
+{ key(DU_KEY_LALT,1);tap(0x52);tap(0x4f);tap(0x50);tap(0x48);key(DU_KEY_LALT,0); }
+static void numeric_internal_fields(void)
+{
+    setup();
+    d.sh.folder=calloc(1,sizeof(*d.sh.folder));assert(d.sh.folder);d.sh.folder->editing=-1;
+    desk_folder_shortcut_begin(&d);assert(d.sh.folder->wizard==1);
+    numeric_euro();assert(!strcmp(d.sh.folder->shortcut_target,"\xe2\x82\xac"));
+    tap(DU_KEY_BACKSPACE);assert(!d.sh.folder->shortcut_target[0]);
+    d.sh.folder->wizard=2;numeric_euro();assert(!strcmp(d.sh.folder->shortcut_name,"\xe2\x82\xac"));
+    d.sh.folder->picker=calloc(1,sizeof(*d.sh.folder->picker));assert(d.sh.folder->picker);
+    d.sh.folder->wizard=3;numeric_euro();assert(!strcmp(d.sh.folder->picker_path,"\xe2\x82\xac"));
+    d.sh.folder->wizard=1;desk_folder_shortcut_close(&d);
+    int run=desk_internal_open(&d,DESK_INTERNAL_RUN);assert(run>=0);
+    alt(0x30);assert(d.sh.run && d.sh.run->browser);
+    struct du_ui *browser=d.sh.run->browser;
+    browser->dialog.focus=5;numeric_euro();assert(!strcmp(browser->dialog.items[5].text,"\xe2\x82\xac"));
+    tap(DU_KEY_ESC);assert(!d.sh.run->browser);desk_drop_client(&d,run);
+    console_active=1;console_chars=0;d.console_dirty=1;desk_console_poll(&d);
+    assert(d.focus>=0 && d.clients[d.focus].internal==DESK_INTERNAL_CONSOLE);
+    numeric_euro();assert(console_chars==1);console_active=0;
+    clean();puts("PASS fx-rfix-gaps raw numeric Alt reaches console INPUT_RECORD, wizard target/name/path and Run Browse filename");
+}
 int main(void)
 {
+    const char *regression=getenv("CIUKI_RFIX_CASE");
+    if (regression && !strcmp(regression,"numeric")) { numeric_internal_fields(); return 0; }
+    if (regression && !strcmp(regression,"indicator")) { gaps_input(); return 0; }
+    numeric_internal_fields();
     gaps_input();
     ux1_shell();
     topmost_bands();

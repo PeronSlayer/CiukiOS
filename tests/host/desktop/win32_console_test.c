@@ -198,6 +198,14 @@ int main(int argc, char **argv) {
   assert(dc_key(d, i, 0x1e, 1));
   assert(!client(10, W32C_PEEK, W32C_INPUT_HANDLE, 1, NULL, 0, line,
                  sizeof(line), &reply));
+  assert(!client(10,W32C_FLUSH,W32C_INPUT_HANDLE,0,NULL,0,NULL,0,&reply));
+  d->sh.text_insert=0x20ac;
+  assert(dc_key(d,i,0,1)); d->sh.text_insert=0;
+  INPUT_RECORD committed={0};
+  assert(!client(10,W32C_EVENTS,W32C_INPUT_HANDLE,1,NULL,0,&committed,sizeof(committed),&reply));
+  assert(reply.count==1 && committed.EventType==KEY_EVENT && committed.Event.KeyEvent.bKeyDown &&
+         committed.Event.KeyEvent.uChar.UnicodeChar==0x20ac && !committed.Event.KeyEvent.wVirtualKeyCode);
+  puts("PASS fx-rfix-gaps committed console Unicode reaches the production service input queue");
   assert(!wr_exit(&server, 10));
   d->now_ns += 100000001;
   desk_console_poll(d);

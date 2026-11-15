@@ -476,7 +476,7 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
     if (err) return channel_end(op, err);
     if (w->length > CIUKI_MESSAGE_PAYLOAD_MAX || w->fd_count > CIUKI_MESSAGE_FD_MAX)
         return channel_end(op, -EMSGSIZE);
-    if (w->sender_pid || w->reserved) return channel_end(op, -EINVAL);
+    if (w->sender_pid || w->sender_tid) return channel_end(op, -EINVAL);
     if (d->u.endpoint.channel->service && (w->fd_count || hints)) return channel_end(op,-EPERM);
     if (d->u.endpoint.channel->readiness && (d->u.endpoint.side!=1 || w->fd_count || hints))
         return channel_end(op,-EPERM);
@@ -490,6 +490,8 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
         w->fds[i] = 0;
     }
     w->sender_pid = p->pid;
+    struct proc_thread *sender=proc_thread_for(g_current);
+    w->sender_tid=sender && sender->process==p ? sender->tid : 0;
     struct channel *c = d->u.endpoint.channel;
     unsigned peer = d->u.endpoint.side ^ 1;
     for (;;) {
