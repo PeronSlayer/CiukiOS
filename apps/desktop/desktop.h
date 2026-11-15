@@ -869,6 +869,8 @@ struct desktop {
     int (*joystick_control)(struct desktop *, struct ciuki_joystick_control *);
     int (*mixer_set)(struct desktop *, uint32_t left, uint32_t right, uint32_t mute);
     int (*mixer_line)(struct desktop *, const struct ciuki_mixer_line *);
+    int mixer_async, mixer_reply_active, mixer_reply_client;
+    uint32_t mixer_reply_pid, mixer_reply_serial, mixer_reply_request;
     /* Title-bar double-click (maximize and restore). */
     uint64_t title_click_ns; int title_click_window; int32_t title_click_x, title_click_y;
     /* G4: the caption icon's double click closes (WM-11); the taskbar's Undo record. */
@@ -1246,6 +1248,7 @@ void desk_gfx_complete(struct desktop *, int index, int result, uint64_t complet
 void desk_direct_settle(struct desktop *) __attribute__((weak));
 void desk_stats_sample(struct desktop *);
 void desk_display_reply(struct desktop *, int result);
+void desk_mixer_reply(struct desktop *, int result);
 uint64_t desk_launch_wait(const struct desktop *, uint64_t now); /* ns; short startup polling only */
 int desk_load_portrait(uint32_t *pixels);
 #endif

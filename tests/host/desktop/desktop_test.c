@@ -1969,8 +1969,10 @@ static void test_web_desktop_layer(void)
     puts("PASS Web desktop: under ordinary windows, no task button, live exposure repaint, page hit, trusted gate");
 }
 
+#include "control_audio_completion_test.h"
 int main(void)
 {
+    test_control_audio_completion();
     test_taskmgr_utf8(); test_taskmgr_single_instance(); test_taskmgr_large_list();
     test_web_desktop_layer();
     test_creation_typeahead();

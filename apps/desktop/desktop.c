@@ -1376,6 +1376,7 @@ static int master_candidate_save(int fd);
 #endif
 static int mixer_apply(struct desktop *d, uint32_t left, uint32_t right, uint32_t mute)
 {
+    if (d->mixer_reply_active) return -EBUSY;
     if (d->power.state) return -EBUSY;
     if (d->mixer_fd<0) return -ENODEV;
     if (!settings_writer_started) return -EIO;
@@ -1386,6 +1387,7 @@ static int mixer_apply(struct desktop *d, uint32_t left, uint32_t right, uint32_
 }
 static int mixer_line_apply(struct desktop *d,const struct ciuki_mixer_line *line)
 {
+    if (d->mixer_reply_active) return -EBUSY;
     if (d->power.state) return -EBUSY;
     int fd=d->mixer_fd>=0 ? d->mixer_fd : line->recording ? d->mixer_observer_fd : -1;
     if (fd<0 || !settings_writer_started) return -ENODEV;
@@ -1502,7 +1504,7 @@ static void custom_stop(void);
 static int shutdown_wait(struct desktop *d)
 {
     master_candidate_latest(d); /* fx-9b: a press after the last mixer poll too */
-    if (master_candidate_save(d->mixer_fd)) return 0; /* fx-9b: the last key change first */
+    if (d->mixer_reply_active || master_candidate_save(d->mixer_fd)) return 0; /* fx-9b: the last key change first */
     if (custom_busy() || media_busy() || media_remove_busy() || observer_repair_busy() || shell_reads.job.started) return 0;
     if (desk_autoplay_busy(d)) return 0;
     if (desk_folder_busy(d)) return 0;
@@ -2185,7 +2187,7 @@ static void mixer_read(struct desktop *d)
             int32_t packed=ciuki_master_pack(m.left,m.right,m.mute);
             if (m.save_state==CIUKI_MIXER_UNSAVED && !m.save_error && packed!=last_ec_preference) {
                 if (packed!=ec_candidate) { ec_candidate=packed; ec_candidate_ns=d->now_ns; ec_candidate_master=m; }
-                else if (d->now_ns-ec_candidate_ns>=MASTER_QUIET_NS && !d->power.state) master_candidate_save(fd);
+                else if (d->now_ns-ec_candidate_ns>=MASTER_QUIET_NS && !d->power.state && !d->mixer_reply_active) master_candidate_save(fd);
             }
         }
     }
@@ -3017,9 +3019,10 @@ static void shell_service(struct desktop *d)
         if (job_size!=sizeof(job)) job_error=EIO;
         if ((job.mask & 1) && !job_error && job.master.save_state==CIUKI_MIXER_SAVED)
             last_ec_preference=ciuki_master_pack(job.master.left,job.master.right,job.master.mute);
-        if (job_error) desk_shell_notify_error(d,_("Volume change failed"),job_error);
-        else if ((job.mask & 1) && job.master.save_state==CIUKI_MIXER_UNSAVED)
+        desk_mixer_reply(d,-job_error);
+        if ((job.mask & 1) && job.master.save_state==CIUKI_MIXER_UNSAVED)
             desk_shell_notify_error(d,_("Volume applied but not saved"),(int)job.master.save_error);
+        else if (job_error) desk_shell_notify_error(d,_("Volume change failed"),job_error);
         if (!job_error && (!job.save_only || (job.mask & ~1u))) desk_sound(d,SOUND_VOLUME);
         if (job.serial==mixer_serial) mixer_pending.mask=0;
         if (job.serial == mixer_serial && !sh->volume_drag && !sh->want_mixer) sh->want_reload|=4;
@@ -4053,7 +4056,7 @@ static void shell_setup(struct desktop *d, int gate)
     observers_prepare(d);
     if (mixer_session_restore(d->mixer_fd,d->mixer_observer_fd)<0)
         fprintf(stderr,"[desktop] warning check=mixer-preference-restore error=%d\n",errno);
-    d->mixer_set=mixer_apply; d->mixer_line=mixer_line_apply;
+    d->mixer_set=mixer_apply; d->mixer_line=mixer_line_apply; d->mixer_async=1;
     d->joystick_control=desktop_joystick_control;
     d->touchpad_query=desktop_touchpad_query;
     struct utsname u;

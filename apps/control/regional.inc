@@ -11,7 +11,7 @@ static const char *const regional_labels[REG_FIELDS]={
 };
 static int regional_dirty(struct cp_app *a)
 {
-    if(memcmp(&a->regional_edit,&a->cfg.regional,sizeof(a->regional_edit)) || a->regional_language!=a->regional_language_saved) return 1;
+    if(a->settings_reload_error || memcmp(&a->regional_edit,&a->cfg.regional,sizeof(a->regional_edit)) || a->regional_language!=a->regional_language_saved) return 1;
     for(unsigned k=0;k<REG_FIELDS;k++) {
         struct du_widget *w=du_get(a->ui,C_REG_FIELD+(int)k);
         if(w && w->kind!=DU_COMBO && strcmp(w->text,a->regional_edit.value[k])) return 1;
@@ -123,17 +123,24 @@ static void regional_save(struct cp_app *a,int accept)
 {
     if(!regional_pull(a)) return;
     if(!regional_dirty(a)) { if(accept) a->quit=1; return; }
+    if(a->settings_reload_error && !memcmp(&a->regional_edit,&a->cfg.regional,sizeof(a->regional_edit)) &&
+        a->regional_language==a->regional_language_saved) {
+        cp_settings_reload_result(a,!a->host.apply || a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0));
+        text(a,C_STATUS,a->settings_reload_error ? _("Settings saved. Choose Apply to retry updating the desktop.") : _("Settings saved and applied."));
+        regional_sync(a); if(!a->settings_reload_error && accept) a->quit=1; return;
+    }
     static struct ciuki_settings current; static char out[CFG_TEXT_MAX];
-    if (load(a,&current)) return;
+    if (load_for_save(a,&current)) return;
     current.regional=a->regional_edit;
     /* fx-l10n: write ui_language only when the user changed it, so the
      * machine default (Setup) keeps applying to everyone who never chose. */
     if(a->regional_language!=a->regional_language_saved &&
        cim_cfg_store(current.extra,sizeof(current.extra),a->regional_language==CIUKI_LANG_IT ? "it" : "en")) {
+        if(a->host.settings_end) a->host.settings_end(a->host.ctx);
         text(a,C_STATUS,_("Regional settings could not be saved.")); return;
     }
     size_t n=cfg_format(&current,out,sizeof(out));
-    if(!n || !a->host.save || a->host.save(a->host.ctx,out,n)) { text(a,C_STATUS,_("Regional settings could not be saved.")); return; }
+    if(save_settings(a,out,n)) { text(a,C_STATUS,_("Regional settings could not be saved.")); return; }
     a->cfg_loaded=1;
     a->regional_accept=accept;
     a->regional_saving=a->host.save_async;
