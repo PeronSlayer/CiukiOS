@@ -521,13 +521,16 @@ def validate_case(case, root=ROOT):
             raise res.Refusal(str(error)) from error
     if 'dos_game' in case:
         spec = case['dos_game']
-        refuse(isinstance(spec, dict) and set(spec) == {'title', 'role'} and spec['role'] in ('single', 'host', 'join'), 'dos_game title/role')
+        refuse(isinstance(spec, dict) and set(spec) in ({'title', 'role'}, {'title', 'role', 'video_mode'}) and spec['role'] in ('single', 'host', 'join'), 'dos_game title/role')
         try:
             title, _ = dos_games.title_for(spec['title'], root)
         except (ValueError, OSError) as error:
             raise res.Refusal(str(error)) from error
         refuse(spec['role'] == 'single' or title['lan'] is not None, 'IPX title required')
-        recipe = dos_games.acceptance_case(title, spec['role'])
+        try:
+            recipe = dos_games.acceptance_case(title, spec['role'], dos_games.video_mode(spec))
+        except (ValueError, OSError) as error:
+            raise res.Refusal(str(error)) from error
         refuse({k: v for k, v in case.items() if k not in ('_run_id', '_prune_keep', '_lan')} == recipe,
                'DOS title case must use the complete menu/screen/audio/gameplay/exit recipe (dos_games.py write-cases)')
     if '_lan' in case:

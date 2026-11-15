@@ -79,6 +79,10 @@ int biosvm_video_dpms(unsigned state); /* VBE states 0, 1, 4 */
  * info for validated LFB transport; this remains a kernel-only service. */
 int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256]);
 int biosvm_video_fullscreen_set_mode(uint16_t mode, uint8_t info[256]);
+int biosvm_video_fullscreen_timing(uint16_t mode, const uint8_t crtc[59], uint8_t info[256]);
+/* Retained full-screen lease only. Fixed VBE services and kernel scratch;
+ * data is 256-byte mode info, a 59-byte CRTC, or up to 256 BGR0 entries. */
+int biosvm_video_fullscreen_vbe(struct biosvm_regs *, void *data, unsigned bytes);
 int biosvm_video_fullscreen_end(uint16_t desktop_mode, uint8_t info[256]);
 int biosvm_video_power_state(bool restore);
 int biosvm_input_power_pause(bool pause);

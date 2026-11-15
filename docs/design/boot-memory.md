@@ -920,8 +920,14 @@ The boot desktop resolution is first, ensuring Quake can enumerate its indexed
 version even if the physical BIOS lists only direct colour. Exact hardware
 counterparts retain their BIOS ID privately; other formats use the VM buffer
 and window presenter. Native register programmers retain their existing mode
-admissions. One lazy buffer covers the largest admitted frame, rounded to
-64 KiB (at least the previous 1 MiB); the 16 MiB ceiling covers 2048x2048x32.
+admissions. One lazy buffer covers the larger of the admitted frame inventory and the
+BIOS-reported VRAM, rounded to 64 KiB (at least the previous 1 MiB), with
+the existing 16 MiB ceiling. DOS VBE page counts round each frame to 64 KiB.
+Full-screen DOS VBE uses the exact physical BIOS tuple; offscreen access
+requires a separate registry claim next to the stopped desktop framebuffer.
+If that claim conflicts, only the already-owned extent is reported.
+See [DOS VBE validation](../validation/fx-dosvesa.md) for CRTC, retrace and
+retained-state semantics.
 The existing VM memory commitment and allocation failures govern admission.
 No global RAM limit or physical memory reservation is raised.
 

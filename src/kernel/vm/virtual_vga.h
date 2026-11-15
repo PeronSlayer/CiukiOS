@@ -33,7 +33,7 @@
 #define CVGA_PLANE_SIZE 65536UL
 #define CVGA_DIRTY_GRANULE 8u       /* plane bytes represented by one dirty bit */
 #define CVGA_DIRTY_BYTES 1024u      /* 65536 / 8 / 8 per plane */
-#define CVGA_STATE_BYTES 267096UL
+#define CVGA_STATE_BYTES 267100UL
 #define CVGA_BLINK_VISIBLE 1u
 #define CVGA_CURSOR_VISIBLE 2u
 
@@ -47,7 +47,8 @@ typedef struct cvga_state {
     uint8_t plane[4][CVGA_PLANE_SIZE];
     uint8_t latch[4];
     uint8_t seq[5], gc[9], crtc[25], attr[21];
-    uint8_t dac[256][3];              /* guest: six bits; native snapshot: six/eight */
+    uint8_t dac[256][3];              /* guest/native: six or eight bits */
+    uint8_t dac_bits;                 /* 8 for VBE 4F08h; otherwise standard six */
     uint8_t seq_index, gc_index, crtc_index, attr_index, attr_data_phase;
     uint8_t misc, feature, enable;
     uint8_t dac_mask, dac_index, dac_component, dac_read_mode;

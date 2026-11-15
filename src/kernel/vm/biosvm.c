@@ -1585,13 +1585,18 @@ static int fullscreen_call(struct biosvm_regs *r, uint32_t *budget, bool vbe, bo
 }
 /* Set/query under the retained ownership claim; never overwrite the desktop's
  * 4F04h snapshot during a guest mode change (VBE Core 3.0, functions 02/04). */
-static int fullscreen_set_mode(uint16_t mode, bool packed, uint8_t info[256], uint32_t *budget)
+static int fullscreen_set_mode(uint16_t mode, bool packed, const uint8_t crtc[59], uint8_t info[256], uint32_t *budget)
 {
     int e;
     struct biosvm_regs r;
     /* The fixed synthetic inventory is selected by the display service;
      * guest registers/firmware pointers are never forwarded. */
     r=(struct biosvm_regs){.interrupt=0x10,.eax=packed ? 0x4F02 : mode,.ebx=packed ? mode|0x4000 : 0};
+    if (crtc) {
+        if (!packed || g_boot.display.vbe_version<0x300) return -EOPNOTSUPP;
+        memcpy(P2V(BIOSVM_SCRATCH+0x900),crtc,59);
+        r.ebx|=0x800; r.es=BIOSVM_SCRATCH>>4; r.edi=0x900;
+    }
     e=fullscreen_call(&r,budget,packed,false);
     if (!e) {
         r=(struct biosvm_regs){.interrupt=0x10,.eax=packed ? 0x4F03 : 0x0F00};
@@ -1639,7 +1644,7 @@ int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
     if (e) goto revoke_fs;
     memcpy(fullscreen_saved,P2V(BIOSVM_VIDEO_STATE),bytes);
     fullscreen_bytes=bytes;
-    e=fullscreen_set_mode(mode,packed,info,&budget);
+    e=fullscreen_set_mode(mode,packed,NULL,info,&budget);
     /* Even a failed mode set may have touched hardware: retain the saved
      * state and leases for rollback if execution is still safe. A fatal
      * fault pins the leases without keeping an active transaction. */
@@ -1651,7 +1656,7 @@ done_fs:
     kmutex_unlock(&request_mutex);
     return e;
 }
-int biosvm_video_fullscreen_set_mode(uint16_t mode, uint8_t info[256])
+int biosvm_video_fullscreen_timing(uint16_t mode, const uint8_t crtc[59], uint8_t info[256])
 {
     bool standard=mode<=3 || mode==0x0D || mode==0x0E || mode==0x10 || mode==0x11 || mode==0x12 || mode==0x13;
     bool packed=dos_video_native_legacy(mode);
@@ -1666,11 +1671,69 @@ int biosvm_video_fullscreen_set_mode(uint16_t mode, uint8_t info[256])
     if ((e=video_owner("fullscreen_set_mode"))) goto done_mode;
     fullscreen_aperture(true);
     uint32_t budget=2000;
-    e=fullscreen_set_mode(mode,packed,info,&budget);
+    e=fullscreen_set_mode(mode,packed,crtc,info,&budget);
     fullscreen_aperture(false);
     /* A fault retains/quarantines the same claims and saved desktop state;
      * the caller uses the existing end/recovery path. */
 done_mode:
+    kmutex_unlock(&request_mutex);
+    return e;
+}
+int biosvm_video_fullscreen_set_mode(uint16_t mode, uint8_t info[256])
+{ return biosvm_video_fullscreen_timing(mode,NULL,info); }
+/* This entry never accepts a guest address or opens a new device lease.
+ * Keep AH failures as BIOS status; transport faults use the existing ordered
+ * full-screen recovery, and never introduce a panic path. */
+int biosvm_video_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
+{
+    if (!r || !g_current || g_current==vm_thread || !(read_eflags()&V86_IF)) return -EINVAL;
+    unsigned ax=(uint16_t)r->eax,bl=r->ebx&255;
+    bool output=false;
+    switch (ax) {
+    case 0x4F01:
+        if (bytes!=256 || !data) return -EINVAL;
+        output=true;
+        break;
+    case 0x4F06: if (bl>3 || bytes) return -EINVAL; break;
+    case 0x4F07:
+        if ((r->ebx&0xFF00) || (bl>6 && bl!=0x80 && bl!=0x82 && bl!=0x83) || bytes) return -EINVAL;
+        break;
+    case 0x4F08: if (bl>1 || bytes) return -EINVAL; break;
+    case 0x4F09:
+        if ((bl>3 && bl!=0x80) || r->ecx>256 || r->edx>256-r->ecx || bytes!=r->ecx*4 || (bytes && !data)) return -EINVAL;
+        output=bl==1 || bl==3;
+        break;
+    case 0x4F0B: if (bl || bytes) return -EINVAL; break;
+    default: return -EINVAL;
+    }
+    if (ax==0x4F01 || ax==0x4F0B) {
+        unsigned mode=(uint16_t)(ax==0x4F01 ? r->ecx : r->edx);
+        bool found=dos_video_native_legacy(mode);
+        for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++)
+            if (g_boot.display.modes[i].id==mode) found=true;
+        if (!found) return -EOPNOTSUPP;
+    }
+    kmutex_lock(&request_mutex);
+    int e=-V86_EIO;
+    if (!fullscreen_video || !fullscreen_bytes || !video_claimed || family_disabled(BIOS_VIDEO) || video_recovering) goto done_vbe;
+    if ((e=video_owner("fullscreen_vbe"))) goto done_vbe;
+    struct biosvm_regs call=*r;
+    call.interrupt=0x10; call.ds=call.es=call.fs=call.gs=0;
+    if (bytes) {
+        if (output) memset(P2V(BIOSVM_SCRATCH+0x900),0,bytes);
+        else memcpy(P2V(BIOSVM_SCRATCH+0x900),data,bytes);
+        call.es=BIOSVM_SCRATCH>>4; call.edi=0x900;
+    }
+    fullscreen_aperture(true);
+    /* submit's deadline contains a BIOS retrace wait, including broken or
+     * disconnected displays. Do not replace it with a synthetic timer. */
+    e=submit(&call,2000,0);
+    fullscreen_aperture(false);
+    if (!e) {
+        r->eax=call.eax; r->ebx=call.ebx; r->ecx=call.ecx; r->edx=call.edx;
+        if (output && (uint16_t)call.eax==0x004F && bytes) memcpy(data,P2V(BIOSVM_SCRATCH+0x900),bytes);
+    }
+done_vbe:
     kmutex_unlock(&request_mutex);
     return e;
 }

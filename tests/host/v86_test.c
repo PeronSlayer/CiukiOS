@@ -370,7 +370,7 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
             video_set_bx = (uint16_t)initial->tf.ebx;
             video_current_mode = initial->tf.ebx & 0x1FF;
         } else if (ax == 0x4F01) {
-            CHECK(initial->es == BIOSVM_SCRATCH >> 4 && initial->tf.edi == 0x800);
+            CHECK(initial->es == BIOSVM_SCRATCH >> 4 && (initial->tf.edi == 0x800 || initial->tf.edi == 0x900));
             CHECK(initial->tf.ecx == video_current_mode);
             uint8_t *m = vm_memory(0, (initial->es << 4) + initial->tf.edi, 256, true);
             CHECK(m != 0); memset(m, 0, 256); m[0] = 0x91; m[24] = 1; m[25] = 32; m[27] = 6;
@@ -378,7 +378,10 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
             putword(m + 18, 2, 640); putword(m + 20, 2, 480); putword(m + 50, 2, 2560);
             if (video_indexed) putword(m+50,2,640);
             putword(m + 40, 4, 0xE0000000);
-        } else if (ax==0x4f09) {
+        } else if (ax==0x4F06) { live.tf.ebx=640;live.tf.ecx=640;live.tf.edx=1024; }
+        else if (ax==0x4F07) { if (initial->tf.ebx==0x80) g_ticks+=17; }
+        else if (ax==0x4F08) { live.tf.ebx=0x800; }
+        else if (ax==0x4f09) {
             CHECK(video_indexed && !initial->tf.ebx && initial->tf.ecx==256 && !initial->tf.edx);
             CHECK(initial->es==BIOSVM_SCRATCH>>4 && initial->tf.edi==0x900);
             const uint8_t *p=ram+BIOSVM_SCRATCH+0x900;
@@ -1711,6 +1714,39 @@ static void test_fullscreen_mode_chain(void)
     CHECK(!biosvm_video_fullscreen_end(0x118,info) && video_current_mode==0x118 && !video_claimed);
     puts("PASS fx-dosfsmode firmware: retained claims and original 4F04 desktop snapshot through 13h/101h/13h; bounded firmware failure and recovery");
 }
+static void video_fixture(void);
+static void test_fullscreen_vbe_services(void)
+{
+    video_fixture();video_current_mode=0x118;
+    uint8_t info[256];CHECK(!biosvm_video_fullscreen_begin(0x101,info));
+    unsigned leases=video_lease_count;
+    struct biosvm_regs r={.eax=0x4F01,.ecx=0x101,.es=0xDEAD,.edi=0xFFFFFFFF};
+    CHECK(!biosvm_video_fullscreen_vbe(&r,info,256) && (uint16_t)r.eax==0x004F);
+    r=(struct biosvm_regs){.eax=0x4F06,.ebx=1};
+    CHECK(!biosvm_video_fullscreen_vbe(&r,NULL,0) && r.ebx==640 && r.edx==1024);
+    uint64_t before=g_ticks;r=(struct biosvm_regs){.eax=0x4F07,.ebx=0x80,.edx=480};
+    CHECK(!biosvm_video_fullscreen_vbe(&r,NULL,0) && g_ticks>=before+17);
+    r=(struct biosvm_regs){.eax=0x4F08,.ebx=0x800};
+    CHECK(!biosvm_video_fullscreen_vbe(&r,NULL,0) && r.ebx==0x800);
+    g_boot.display.vbe_version=0x300;
+    g_boot.display.mode_count=1;g_boot.display.modes[0].id=0x118;
+    uint8_t timing[59]={0};
+    putword(timing,2,800);putword(timing+2,2,656);putword(timing+4,2,752);
+    putword(timing+6,2,525);putword(timing+8,2,490);putword(timing+10,2,492);
+    timing[12]=12;putword(timing+13,4,25175000);putword(timing+17,2,5994);
+    CHECK(!biosvm_video_fullscreen_timing(0x101,timing,info) && !memcmp(video_crtc,timing,59));
+    r=(struct biosvm_regs){.eax=0x4F0B,.edx=0x118,.ecx=25175000};
+    CHECK(!biosvm_video_fullscreen_vbe(&r,NULL,0) && r.ecx==25175000);
+    CHECK(fullscreen_video && video_lease_count==leases && !video_active && !firmware.io);
+    unsigned calls=video_call_count;
+    r=(struct biosvm_regs){.eax=0x4F02};CHECK(biosvm_video_fullscreen_vbe(&r,NULL,0)==-EINVAL);
+    r=(struct biosvm_regs){.eax=0x4F01,.ecx=0x1FF};CHECK(biosvm_video_fullscreen_vbe(&r,info,256)==-EOPNOTSUPP);
+    r=(struct biosvm_regs){.eax=0x4F09,.ecx=257};CHECK(biosvm_video_fullscreen_vbe(&r,info,256)==-EINVAL);
+    CHECK(video_call_count==calls);
+    CHECK(!biosvm_video_fullscreen_end(0x118,info));
+    r=(struct biosvm_regs){.eax=0x4F06,.ebx=1};CHECK(biosvm_video_fullscreen_vbe(&r,NULL,0)==-V86_EIO);
+    puts("PASS fx-dosvesa firmware: private scratch, actual BIOS retrace wait, retained leases, bounded VBE service allowlist, no calls after end");
+}
 static void test_fullscreen_large_state(void)
 {
     const unsigned sizes[]={1,0x3B,BIOSVM_VIDEO_STATE_SIZE/64};
@@ -2463,6 +2499,7 @@ int main(int argc,char **argv)
     test_video_power_transactions();
     test_fullscreen_calls();
     test_fullscreen_mode_chain();
+    test_fullscreen_vbe_services();
     test_fullscreen_large_state();
     test_fullscreen_fault_apm();
     test_video_timeout_recovery();

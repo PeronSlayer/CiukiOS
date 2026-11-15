@@ -24,7 +24,8 @@ if __name__ == '__main__':
         flags=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['CFLAGS']
         for name in ('drivers/video/panelprobe/panel_detect.c','core/bootinfo.c','core/display.c','core/main.c',
                      'core/selftest_checks.c','core/display_present.c','drivers/fbdev.c','drivers/video/swdib.c',
-                     'vm/dosvm_vga_vbe.c','vm/vga_presenter.c','vm/biosvm.c',
+                     'vm/dosvm_vga_vbe.c','vm/vga_presenter.c','vm/biosvm.c','vm/dosvm_fullscreen.c',
+                     'vm/dosvm_vga.c','vm/dpmi.c','vm/dpmi_dos.c','vm/virtual_vga.c','vm/virtual_vga_bios.c','vm/vga_hardware.c',
                      'drivers/video/s3savage/supersavage_mode.c','drivers/video/s3savage/supersavage_display.c'):
             subprocess.run(['clang',*flags,'-I',str(ROOT/'src/kernel/include'),'-c',str(ROOT/'src/kernel'/name),
                             '-o',str(out/(name.replace('/','-')+'.o'))],check=True,env=env)

@@ -204,6 +204,7 @@ int cvga_set_bios_mode(cvga_state *v, unsigned mode, int preserve_vram)
     const cvga_mode_params *m = cvga_find_mode(mode);
     if (!m || (mode & ~0x80u) > 0x13) return 0;
     preserve_vram = preserve_vram || (mode & 0x80);
+    v->dac_bits = 6; /* VBE: every mode set restores the VGA DAC width. */
     if (!preserve_vram) {
         zero_bytes(&v->plane[0][0], 4UL * CVGA_PLANE_SIZE);
         fill_bytes(&v->dirty[0][0], 0xff, sizeof(v->dirty));
@@ -344,7 +345,7 @@ void cvga_write_port(cvga_state *v, uint16_t port, uint8_t value)
         /* S3 RE046-B pp. 36-38 (standard VGA DAC): the third component
          * commits the whole RGB latch. Preserve its prefix across ownership
          * changes; it cannot be recovered from CLUT readback. */
-        v->dac_pending[v->dac_component] = value & 63;
+        v->dac_pending[v->dac_component] = value & (v->dac_bits == 8 ? 255 : 63);
         if (v->dac_component==2) for (unsigned k=0;k<3;k++)
             display |= set_reg(&v->dac[v->dac_index][k],v->dac_pending[k]);
         dac_advance(v);

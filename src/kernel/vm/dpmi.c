@@ -355,6 +355,8 @@ int dpmi_terminate(struct dosvm *v, bool from_pm)
     dpmi_cli_sites_reset(v);
     unsigned c = d->clients - 1;
     v->vbe_mapped[c]=false;
+    memset(v->vbe_map_address[c],0,sizeof(v->vbe_map_address[c]));
+    memset(v->vbe_map_refs[c],0,sizeof(v->vbe_map_refs[c]));
     uint8_t id = (uint8_t)(c + 1);
     if (d->return_steps && d->return_client == id) dpmi_return_cancel(v);
     struct dpmi_client *cl = &d->client[c];

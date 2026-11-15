@@ -92,6 +92,9 @@ static unsigned flip_hold_ms(uint64_t gap_us, uint64_t period_us)
 }
 uint8_t dosvm_vga_status(struct dosvm *v, uint64_t tick)
 {
+    uint8_t physical;
+    if (dosvm_fullscreen_vbe_status(v,&physical)) return physical;
+    if (!v->fullscreen || !v->vbe_hardware) dosvm_vbe_update(v);
     uint64_t now = tick * 1000u;
     if (v->video_blank || now >= v->video_vblank_us) {
         unsigned step = v->video_blank++;
@@ -102,7 +105,7 @@ uint8_t dosvm_vga_status(struct dosvm *v, uint64_t tick)
          * next due time after now when polling stopped for longer. */
         v->video_blank = 0;
         const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
-        uint64_t period = m ? dos_video_frame_us(m) : vga_frame_us(&v->vga);
+        uint64_t period = m ? (v->vbe_frame_us ? v->vbe_frame_us : dos_video_frame_us(m)) : vga_frame_us(&v->vga);
         uint64_t next = v->video_vblank_us + period;
         v->video_vblank_us = next > now ? next : now + period - (now - next) % period;
     }
@@ -595,6 +598,7 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
          * transport alone), so A0000h would keep aliasing the old bank. */
         if (v->video_direct == VIDEO_BANK) dosvm_vga_sync(v, true);
         v->vbe_mode=0; v->vbe_linear=false; v->vbe_bank=0; v->video_presented=false;
+        v->vbe_flip_pending=false; v->vbe_copy_scanout=false; v->vbe_start=0; v->vbe_hardware=false; v->vbe_custom_crtc=false; v->vbe_stereo=false;
     }
     if (handled && (!function || function == 0x0E || function == 9 || function == 0x0A || function == 0x13))
         dosvm_launch_video(v);
@@ -1287,6 +1291,7 @@ bool dosvm_video_info(struct dosvm_key key, struct dosvm_video_info *out)
 static uint32_t rgb(const cvga_state *g, uint8_t index)
 {
     const uint8_t *p = g->dac[index];
+    if (g->dac_bits==8) return ((uint32_t)p[0]<<16)|((uint32_t)p[1]<<8)|p[2];
     uint32_t r = (p[0] << 2) | (p[0] >> 4), gr = (p[1] << 2) | (p[1] >> 4), b = (p[2] << 2) | (p[2] >> 4);
     return (r << 16) | (gr << 8) | b;
 }
@@ -1389,7 +1394,7 @@ uint64_t dosvm_vga_period_us(struct dosvm *v, uint64_t tick)
     uint64_t period = vga_frame_us(&v->vga);
     const struct dos_video_mode *mode = dos_video_mode(v->vbe_mode);
     cvga_geometry g = {0};
-    if (mode) period = dos_video_frame_us(mode);
+    if (mode) period = v->vbe_frame_us ? v->vbe_frame_us : dos_video_frame_us(mode);
     else if (cvga_get_geometry(&v->vga, &g) && !g.text && (v->vga.gc[5] & 0x40) &&
              !(v->video_flip_run >= 2 && tick * 1000u - v->video_flip_us <= period * 2)) period *= 2;
     return period;

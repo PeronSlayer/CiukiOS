@@ -26,9 +26,11 @@ static int valid_channel(unsigned size, unsigned pos, unsigned bytes)
     return size >= 1 && size <= 8 && pos + size <= bytes * 8u;
 }
 
-static uint32_t pack(const cvp_format *f, unsigned r6, unsigned g6, unsigned b6)
+static uint32_t pack(const cvp_format *f, unsigned r6, unsigned g6, unsigned b6, unsigned bits)
 {
-    unsigned r = (r6 << 2) | (r6 >> 4), g = (g6 << 2) | (g6 >> 4), b = (b6 << 2) | (b6 >> 4);
+    unsigned r = bits==8 ? r6 : (r6 << 2) | (r6 >> 4);
+    unsigned g = bits==8 ? g6 : (g6 << 2) | (g6 >> 4);
+    unsigned b = bits==8 ? b6 : (b6 << 2) | (b6 >> 4);
     return ((uint32_t)(r >> (8 - f->red_size)) << f->red_pos) |
            ((uint32_t)(g >> (8 - f->green_size)) << f->green_pos) |
            ((uint32_t)(b >> (8 - f->blue_size)) << f->blue_pos);
@@ -191,7 +193,7 @@ int cvp_present(cvp_state *s, cvga_state *v, const cvp_format *f, const cvp_requ
     window_changed = !s->initialised || !same_rect(&q->window, &s->window) ||
                      !same_format(f, &s->format);
     if (!s->initialised || v->display_changes != s->lut_changes || window_changed) {
-        for (i = 0; i < 256; ++i) s->lut[i] = pack(f, v->dac[i][0], v->dac[i][1], v->dac[i][2]);
+        for (i = 0; i < 256; ++i) s->lut[i] = pack(f, v->dac[i][0], v->dac[i][1], v->dac[i][2], v->dac_bits);
         s->lut_changes = v->display_changes;
     }
     if (geometry_changed || window_changed) {
@@ -457,7 +459,7 @@ int CVGA_CALL cvp_retained_capture(cvp_retained_state *s, const cvga_state *live
     if (!old_valid || display_changed || format_changed) {
         for (x = 0; x < 256; ++x)
             s->lut[x] = pack(f, s->snapshot->dac[x][0],
-                             s->snapshot->dac[x][1], s->snapshot->dac[x][2]);
+                             s->snapshot->dac[x][1], s->snapshot->dac[x][2], s->snapshot->dac_bits);
     }
     ++s->captured_images;
     s->magic = CVP_RETAINED_MAGIC;
