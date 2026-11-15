@@ -166,6 +166,10 @@ struct fm_job {
     int trash; char trash_name[FM_NAME]; /* trash 2: a free name per item (fx-19) */
     struct fm_frame frames[FM_DEPTH];
     int input, output, error, cleanup_error, yes_all, cancel, skip_seen, prompt_dir;
+    /* Private worker callback: retry a refused I/O before advancing its frame.
+     * A zero answer cancels; noninteractive model users retain terminal errors. */
+    int (*retry_io)(void *, int);
+    void *retry_ctx;
     unsigned used, written, chunk, batch; int eof; unsigned char *buffer; /* FM_WRITE_BATCH bytes while copying */
     uint64_t bytes, files, folders, total_bytes;
     uint64_t allocated; int allocated_unknown;

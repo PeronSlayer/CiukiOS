@@ -92,6 +92,17 @@ static inline const char *fm_error_reason(int error)
     default: return D_("files", N_("The operation failed."));
     }
 }
+static inline void fm_retry_dialog(struct du_ui *ui,int id,const struct transfer_view *v)
+{
+    const char *buttons[]={D_("files", N_("&Retry")),D_("files", N_("Cancel"))};
+    char text[DU_DIALOG_TEXT];
+    const char *title=v->kind==FM_COPY ? D_("files", N_("Error Copying File or Folder")) :
+        v->kind==FM_MOVE ? D_("files", N_("Error Moving File or Folder")) :
+        v->kind==FM_DELETE ? D_("files", N_("Error Deleting File or Folder")) : D_("files", N_("Error Reading File or Folder"));
+    snprintf(text,sizeof(text),D_("files", N_("Cannot process '%.120s':\n%s\n\nCorrect the problem and click Retry, or click Cancel to stop the operation.")),
+        fm_basename(v->source),fm_error_reason(v->retry_error));
+    du_message(ui,id,title,text,DU_DLG_ICON_ERROR,buttons,2,0,1);
+}
 /* fx-17: the outcome of a finished copy/move/delete, Windows 98 Explorer
  * style. A failure names the item and the reason; a removed medium names
  * its drive; a move whose originals could not be deleted reports both copies

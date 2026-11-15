@@ -437,7 +437,7 @@ static int folder_link_create(const struct fm_vfs *fs, const char *directory, co
 int desk_folder_link_create(struct desktop *d, const char *directory, const char *name,
                             const struct desk_launch_record *record)
 { return d->sh.folder ? folder_link_create(folder_physical_fs(d->sh.folder),directory,name,record) : -EINVAL; }
-enum { F_PROGRESS=850, F_REPLACE };
+enum { F_PROGRESS=850, F_REPLACE, F_RETRY };
 static int transfer_prepare(void *arg)
 {
     struct desk_folder *f=arg;
@@ -483,6 +483,7 @@ static void dialog_event(struct du_ui *ui, const struct du_event *e, void *arg)
     (void)ui; struct desktop *d=arg; struct desk_folder *f=d->sh.folder;
     if (e->type!=DU_EV_DIALOG || !f->busy) return;
     if (e->id==F_REPLACE) fm_transfer_command(f->transfer,0,e->index==0 ? FM_YES : e->index==1 ? FM_YES_ALL : e->index==2 ? FM_NO : FM_CANCEL);
+    else if (e->id==F_RETRY) fm_transfer_command(f->transfer,e->index!=0,e->index==0 ? FM_YES : -1);
     else if (e->id==F_PROGRESS) fm_transfer_command(f->transfer,1,-1);
     f->progress_ns=0;
 }
@@ -490,7 +491,8 @@ static void dialog_update(struct desktop *d, struct transfer_view *v)
 {
     struct desk_folder *f=d->sh.folder; struct du_ui *u=f->dialog;
     if (!u) return;
-    if (v->state==FM_REPLACE) { if (du_dialog_id(u)!=F_REPLACE) fm_replace_dialog(u,F_REPLACE,v); }
+    if (v->retry_error) { if (du_dialog_id(u)!=F_RETRY) fm_retry_dialog(u,F_RETRY,v); }
+    else if (v->state==FM_REPLACE) { if (du_dialog_id(u)!=F_REPLACE) fm_replace_dialog(u,F_REPLACE,v); }
     else fm_progress_dialog(u,F_PROGRESS,f->display_kind,f->destination,v,f->transfer->started_at);
     int i=f->dialog_window;
     if (i<0 || !d->clients[i].window) i=f->dialog_window=desk_internal_notice(d,DESK_INTERNAL_TRANSFER);
@@ -542,6 +544,7 @@ static int job_begin(struct desktop *d)
     fm_destroy(&f->clipboard_io); fm_init(&f->clipboard_io,folder_physical_fs(f));
     int created=!f->transfer;
     int r=fm_transfer_create(&f->transfer,&f->job); if (r) return r;
+    f->transfer->interactive_errors=1;
     if (created) { f->transfer->notify=d->wake; f->transfer->notify_ctx=d->wake_ctx; }
     f->transfer->prepare=transfer_prepare; f->transfer->complete=transfer_complete; f->transfer->ctx=f;
     fm_job_destroy(&f->job);
@@ -1006,7 +1009,8 @@ void desk_folder_service(struct desktop *d)
             if (fm_job_report(&f->job,title,sizeof(title),text,sizeof(text),&icon)) desk_shell_notice_class(d,title,text,icon);
             else if (v->state==FM_FAILED) file_error(d,-f->job.error,1);
             else if (f->result_error) file_error(d,f->result_error,1);
-        } else if (!f->progress_ns || d->now_ns-f->progress_ns>=100000000ull || (v->state==FM_REPLACE && du_dialog_id(f->dialog)!=F_REPLACE)) {
+        } else if (!f->progress_ns || d->now_ns-f->progress_ns>=100000000ull ||
+                   (v->retry_error && du_dialog_id(f->dialog)!=F_RETRY) || (v->state==FM_REPLACE && du_dialog_id(f->dialog)!=F_REPLACE)) {
             dialog_update(d,v); f->progress_ns=d->now_ns;
         }
     }

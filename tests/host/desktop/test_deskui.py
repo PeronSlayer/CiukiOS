@@ -441,6 +441,21 @@ class DeskuiTests(unittest.TestCase):
                         self.assertIn("PASS fx-explorer layout", stdout)
                         self.assertEqual(len(digests), 12)
 
+    def test_files_explorer_second_pass(self):
+        l10n = load("explorer2_l10n", ROOT / "scripts/l10n.py")
+        with tempfile.TemporaryDirectory(prefix="explorer2-l10n-", dir=self.parent) as tmp:
+            l10n.compile_all(ROOT, Path(tmp) / "locale")
+            for language in ("en", "it"):
+                with self.subTest(language=language), patch.dict(os.environ, {
+                        "LC_ALL": "en_US" if language == "en" else "it_IT.UTF-8",
+                        "CIUKI_LOCALE_DIR": str(Path(tmp) / "locale")}):
+                    stdout, digests = self.run_harness("files-explorer", ["tests/host/desktop/files_explorer_test.c",
+                        "tests/host/desktop/fake_vfs.c", "apps/files/app.c", "apps/files/model.c",
+                        "apps/files/transfer.c", "apps/desktop/settings.c", *TOOLKIT,
+                        "tests/host/l10n/fit/overlap_test.c"], "--second-pass", frames=True)
+                    self.assertEqual(stdout.count("PASS fx-explorer2 "), 3, stdout)
+                    self.assertEqual(len(digests), 5)
+
     def explorer_regression(self, case):
         stdout, _ = self.run_harness("files-explorer", ["tests/host/desktop/files_explorer_test.c",
             "tests/host/desktop/fake_vfs.c", "apps/files/app.c", "apps/files/model.c",
