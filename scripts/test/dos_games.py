@@ -786,9 +786,15 @@ def desktop_c(stream, base_sha=None, profile=None):
     require(base_sha is None or base_sha == actual_sha, 'explicit base_sha does not match base bytes')
     base_sha = actual_sha
     name = journal_name(base_sha).upper()
-    found = sorted(path for path in entries if path.startswith('C:\\WINDOWS\\PROFILES\\')
+    # Layout 0 roots are C:\WINDOWS\Profiles\U<uid>; layout 1 roots are
+    # C:\CiukiOS\Users\<login> (img53L, native_paths).
+    import native_paths
+    layout = native_paths.Layout(native_paths.detect_entries(entries))
+    roots = ('C:\\WINDOWS\\PROFILES\\',) if not layout.layout else ('C:\\CIUKIOS\\USERS\\',)
+    folders = None if profile is None else layout.profile_folders(profile)
+    found = sorted(path for path in entries if path.startswith(roots)
                    and path.endswith('\\SETTINGS\\DOS\\' + name) and path.count('\\') == 6
-                   and (profile is None or path.split('\\')[3] == profile.upper()))
+                   and (folders is None or path.split('\\')[3] in folders))
     if not found:
         return None
     require(len(found) == 1, 'several profiles hold a desktop C: for this base: ' + ', '.join(found))
@@ -807,9 +813,17 @@ def desktop_c(stream, base_sha=None, profile=None):
 
 
 def copy_files(volume, files, scratch, cancel_event=None):
-    """mtools on an offline overlay slice. Verify every resulting byte."""
+    """mtools on an offline overlay slice. Verify every resulting byte.
+
+    files are keyed by logical path; on a layout-1 image each lands at the
+    physical path the kernel's views resolve it to (img53L, native_paths),
+    never in a physical /Windows tree. Records keep the logical path."""
+    import native_paths
+    layout = native_paths.detect(volume)
+    physical = {path: layout.physical(path) for path in files}
+    require(len({p.casefold() for p in physical.values()}) == len(physical), 'fixture paths collide on this layout')
     dirs = set()
-    for path in files:
+    for path in physical.values():
         parent = str(Path(path).parent)
         while parent not in ('/', '.'):
             dirs.add(parent); parent = str(Path(parent).parent)
@@ -827,8 +841,8 @@ def copy_files(volume, files, scratch, cancel_event=None):
         temporary = Path(scratch) / 'stage-file.bin'
         try:
             temporary.write_bytes(data)
-            dos_fixtures.run(['mcopy', '-o', '-i', volume, temporary, '::' + path])
-            require(dos_fixtures.run(['mtype', '-i', volume, '::' + path]).stdout == data, 'fixture readback: ' + path)
+            dos_fixtures.run(['mcopy', '-o', '-i', volume, temporary, '::' + physical[path]])
+            require(dos_fixtures.run(['mtype', '-i', volume, '::' + physical[path]]).stdout == data, 'fixture readback: ' + path)
         finally:
             temporary.unlink(missing_ok=True)
         records.append({'path': path, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
@@ -877,12 +891,14 @@ def stage_install_media(host, title, pin, plan, members, image, overlay, directo
         files[folder + '/CALCOPY.BAT'] = ('\r\n'.join(commands) + '\r\n').encode('ascii')
     offset, size = partition(image)
     with host.export_writable(overlay, directory, offset, size) as volume:
+        import native_paths
+        layout = native_paths.detect(volume)
         with open(volume, 'rb') as stream:
             existing = FatVolume(stream).walk()
-        require(('C:' + folder.replace('/', '\\')).upper() not in existing,
+        require(('C:' + layout.physical(folder).replace('/', '\\')).upper() not in existing,
                 'D:\\SYSTEM\\MEDIA\\' + title['target'] + ' already exists in the system volume of the canonical image')
-        base_sha = dos_fixtures.stream_sha(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.IMG'])
-        require(dos_fixtures.run(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.SHA']).stdout ==
+        base_sha = dos_fixtures.stream_sha(['mtype', '-i', volume, '::' + layout.physical('/SYSTEM/DOS/UNIFIED.IMG')])
+        require(dos_fixtures.run(['mtype', '-i', volume, '::' + layout.physical('/SYSTEM/DOS/UNIFIED.SHA')]).stdout ==
                 (base_sha + '\n').encode(), 'UNIFIED.SHA does not match base bytes')
         if not optical:
             records = copy_files(volume, files, directory)
@@ -968,13 +984,15 @@ def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cance
     offset, size = partition(image)
     from win32_inventory import FatVolume
     with host.export_writable(overlay, directory, offset, size) as volume:
+        import native_paths
+        layout = native_paths.detect(volume)
         with open(volume, 'rb') as stream:
-            require(('C:' + folder.replace('/', '\\')).upper() not in FatVolume(stream).walk(),
+            require(('C:' + layout.physical(folder).replace('/', '\\')).upper() not in FatVolume(stream).walk(),
                     media_dos(title) + ' already exists in the system volume of the canonical image')
         # The base and its sidecar are only read: the DOS Box's C: writes go to the
         # desktop journal (fx-dosc); a cut base (fx-calstage) stays as shipped.
-        base_sha = dos_fixtures.stream_sha(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.IMG'])
-        require(dos_fixtures.run(['mtype', '-i', volume, '::/SYSTEM/DOS/UNIFIED.SHA']).stdout ==
+        base_sha = dos_fixtures.stream_sha(['mtype', '-i', volume, '::' + layout.physical('/SYSTEM/DOS/UNIFIED.IMG')])
+        require(dos_fixtures.run(['mtype', '-i', volume, '::' + layout.physical('/SYSTEM/DOS/UNIFIED.SHA')]).stdout ==
                 (base_sha + '\n').encode(), 'UNIFIED.SHA does not match base bytes')
         records = copy_files(volume, staged, directory, cancel_event)
         dos_fixtures.run(['fsck.fat', '-n', volume])

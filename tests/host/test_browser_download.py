@@ -217,7 +217,9 @@ class DownloadAcceptance(unittest.TestCase):
                     self.assertEqual(args[0],'mcopy')
                     self.assertEqual(Path(args[3]).stat().st_size,12*1024*1024)
                     if failure:raise ValueError('injected copy failure')
+                import native_paths  # img53L: the synthetic volume is a layout-0 one
                 with patch.object(dos_games,'partition',return_value=(512,32*1024*1024)), \
+                     patch.object(native_paths,'detect',return_value=native_paths.Layout(0)), \
                      patch.object(dos_fixtures,'run',side_effect=copy),patch.object(win32_inventory,'FatVolume',Fat):
                     if failure:
                         with self.assertRaisesRegex(ValueError,'injected'):dl.stage(host,case,Path('canonical'),overlay,directory)

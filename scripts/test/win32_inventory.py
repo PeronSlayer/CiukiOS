@@ -339,6 +339,8 @@ def probe(volume, files, keys, spec):
     {image, paths} inside a nested FAT image and `dos_c` {absent, present}
     paths on the desktop DOS Box's C:."""
     out = {}
+    import native_paths  # img53L: logical C:\\ paths read at their layout-1 physical place
+    layout = native_paths.from_fat(volume, files)
     if spec.get('absent'):
         out['absent'] = []
         for pattern in spec['absent']:
@@ -354,7 +356,7 @@ def probe(volume, files, keys, spec):
     if spec.get('text_absent'):
         out['text_absent'] = []
         for row in spec['text_absent']:
-            record = files.get(row['path'].upper())
+            record = files.get(native_paths.dos_physical(layout, row['path']).upper())
             text = volume.content(record).decode('utf-8', errors='replace') if record and not record['directory'] else None
             found = [m.group(0)[:120] for m in re.finditer(row['pattern'], text or '', re.I | re.M)]
             out['text_absent'].append({'path': row['path'], 'pattern': row['pattern'], 'exists': text is not None,
@@ -363,7 +365,7 @@ def probe(volume, files, keys, spec):
     if nested:
         result = {'image': nested['image'], 'paths': []}
         try:
-            inner = nested_volume(volume, files, nested['image']).walk()
+            inner = nested_volume(volume, files, native_paths.dos_physical(layout, nested['image'])).walk()
             for path in nested['paths']:
                 result['paths'].append({'path': path, 'present': path.upper() in inner})
         except ValueError as error:

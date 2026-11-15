@@ -1,0 +1,141 @@
+"""img53L: offline fixture staging on a layout-1 image never creates a
+physical /Windows tree (src/kernel/fs/native_activation.c refuses it) and
+lands every logical path where the kernel's views resolve it.
+
+Host only: small throwaway FAT volumes, no QEMU, no runner lock.
+"""
+import ast
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts/test'))
+import dos_games
+import native_paths
+
+TOOLS = all(shutil.which(t) for t in ('mkfs.fat', 'mcopy', 'mtype', 'mmd', 'mdir', 'fsck.fat'))
+MARKER = (b'CIUKI-NATIVE-LAYOUT 1\nview\t/Documents/Music\t/CiukiOS/Shared/Music\n'
+          b'view\t/Programs/calc\t/CiukiOS/System/Applications/calc\nend\n')
+STAGED = {'/SYSTEM/MEDIA/DOOM/DOOM.EXE': b'MZ synthetic',
+          '/SYSTEM/MEDIA/DOOM/G20RUN.BAT': b'@ECHO OFF\r\n',
+          '/Windows/Start Menu/Programs/Games/Trial.lnk': b'shortcut',
+          '/System/NETID.BIN': bytes(range(1, 17)),
+          '/Documents/beta-duplicate.txt': b'duplicate'}
+EXPECTED = {'/SYSTEM/MEDIA/DOOM/DOOM.EXE': '/CiukiOS/System/MEDIA/DOOM/DOOM.EXE',
+            '/SYSTEM/MEDIA/DOOM/G20RUN.BAT': '/CiukiOS/System/MEDIA/DOOM/G20RUN.BAT',
+            '/Windows/Start Menu/Programs/Games/Trial.lnk': '/CiukiOS/Shared/Start Menu/Programs/Games/Trial.lnk',
+            '/System/NETID.BIN': '/CiukiOS/System/NETID.BIN',
+            '/Documents/beta-duplicate.txt': '/CiukiOS/Shared/Documents/beta-duplicate.txt'}
+
+
+class Mapping(unittest.TestCase):
+    def test_layout1_rules(self):
+        layout = native_paths.Layout(1, native_paths.parse_marker(MARKER))
+        for logical, physical in EXPECTED.items():
+            self.assertEqual(layout.physical(logical), physical)
+        self.assertEqual(layout.physical('/SYSTEM/DOS/UNIFIED.IMG'), '/System/DOS/UNIFIED.IMG')  # loader-pinned
+        self.assertEqual(layout.physical('/Documents/Music/a.mid'), '/CiukiOS/Shared/Music/a.mid')  # marker view
+        self.assertEqual(layout.physical('/WINDOWS/Profiles/U000003E8/Settings/DOS/J.COW'),
+                         '/CiukiOS/Users/CiukiUser/Settings/DOS/J.COW')
+        self.assertEqual(layout.physical('/WINDOWS/Profiles/U000001F4'), '/CiukiOS/Users/CiukiAdministrator')
+        self.assertEqual(layout.physical('/WINDOWS/Profiles/All Users/Desktop'), '/CiukiOS/Shared/Desktop')
+        self.assertEqual(layout.physical('/Windows/TEMP/x', profile='/CiukiOS/Users/Guest'),
+                         '/CiukiOS/Users/Guest/AppData/Local/Temp/x')
+        self.assertEqual(layout.physical('/TESTS/LAN/W.EXE'), '/TESTS/LAN/W.EXE')
+        with self.assertRaises(ValueError):
+            layout.physical('/WINDOWS/Profiles/U00000BAD/x')
+        for logical in list(STAGED) + ['/Windows/COMMAND/X.COM', '/WINDOWS/Profiles/U000003E8/x']:
+            self.assertFalse(layout.physical(logical).casefold().startswith('/windows'), logical)
+
+    def test_layout0_is_identity(self):
+        layout = native_paths.Layout(0)
+        for logical in list(STAGED) + ['/WINDOWS/Profiles/U000003E8/x']:
+            self.assertEqual(layout.physical(logical), logical)
+        self.assertEqual(layout.profile_folders('U000003E8'), {'U000003E8'})
+        self.assertEqual(native_paths.Layout(1).profile_folders('U000003E8'), {'U000003E8', 'CIUKIUSER'})
+
+    def test_marker_format(self):
+        with self.assertRaises(ValueError):
+            native_paths.parse_marker(b'CIUKI-NATIVE-LAYOUT 2\nend\n')
+        with self.assertRaises(ValueError):
+            native_paths.parse_marker(b'CIUKI-NATIVE-LAYOUT 1\nview\t/a\n')
+        layout_image = (ROOT / 'scripts/native_layout_image.py').read_text()
+        self.assertIn("MARKER = '%s'" % native_paths.MARKER, layout_image)
+        self.assertIn("HEADER = '%s\\n'" % native_paths.HEADER, layout_image)
+
+    def test_reader_helpers(self):
+        class Volume:
+            def content(self, record):
+                return MARKER
+        marker = {'C:\\SYSTEM\\UPDATE\\NATIVE.LAY': {'directory': False}}
+        layout = native_paths.from_fat(Volume(), marker)
+        self.assertEqual(layout.layout, 1)
+        self.assertEqual(native_paths.from_fat(Volume(), {}).layout, 0)
+        self.assertEqual(native_paths.dos_physical(layout, 'C:\\SYSTEM\\LOGS\\SELFTEST.LOG'),
+                         'C:\\CiukiOS\\System\\LOGS\\SELFTEST.LOG')
+        self.assertEqual(native_paths.dos_physical(layout, 'C:\\SYSTEM\\DOS\\UNIFIED.IMG'), 'C:\\System\\DOS\\UNIFIED.IMG')
+        self.assertEqual(native_paths.dos_physical(native_paths.Layout(0), 'C:\\SYSTEM\\LOGS\\X'), 'C:\\SYSTEM\\LOGS\\X')
+        self.assertEqual(native_paths.mtools_physical(layout, '::/SYSTEM/TESTS'), '::/CiukiOS/System/TESTS')
+        self.assertEqual(native_paths.mtools_physical(layout, '::/Windows/'), '::/CiukiOS/System/Compat/Windows/')
+        with tempfile.TemporaryDirectory() as folder:
+            missing = Path(folder) / 'not-fat.img'
+            missing.write_bytes(b'fixture')
+            with self.assertRaises(ValueError):
+                native_paths.detect(missing)  # fail closed, as the kernel probe
+            self.assertEqual(native_paths.detect(missing, strict=False).layout, 0)
+
+    def test_accounts_match_the_image_seed(self):
+        tree = ast.parse((ROOT / 'scripts/build_image.py').read_text())
+        records = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
+                       and any(getattr(t, 'id', None) == 'READY_RECORDS' for t in node.targets))
+        self.assertEqual({r[0]: r[3] for r in records}, native_paths.ACCOUNTS)
+
+
+@unittest.skipUnless(TOOLS, 'mtools/dosfstools required')
+class Staging(unittest.TestCase):
+    def volume(self, folder, layout):
+        volume = Path(folder) / 'volume.img'
+        with volume.open('wb') as stream:
+            stream.truncate(8 * 1024 * 1024)
+        subprocess.run(['mkfs.fat', '--invariant', str(volume)], check=True, stdout=subprocess.DEVNULL)
+        if layout:
+            marker = Path(folder) / 'NATIVE.LAY'
+            marker.write_bytes(MARKER)
+            for d in ('/System', '/System/Update', '/CiukiOS', '/CiukiOS/System', '/CiukiOS/Users', '/CiukiOS/Shared'):
+                subprocess.run(['mmd', '-i', str(volume), '::' + d], check=True)
+            subprocess.run(['mcopy', '-i', str(volume), str(marker), '::/System/Update/NATIVE.LAY'], check=True)
+        return str(volume)
+
+    def listing(self, volume):
+        out = subprocess.run(['mdir', '-/', '-a', '-b', '-i', volume, '::/'], check=True, capture_output=True,
+                             env={'MTOOLS_SKIP_CHECK': '1', 'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}).stdout
+        return out.decode(errors='replace').casefold()
+
+    def test_layout1_stage_leaves_no_physical_windows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            volume = self.volume(folder, 1)
+            records = dos_games.copy_files(volume, STAGED, folder)
+            self.assertEqual({r['path'] for r in records}, set(STAGED))  # evidence keeps logical paths
+            listing = self.listing(volume)
+            self.assertNotIn('::/windows/', listing)
+            self.assertNotIn('::/system/media', listing)
+            for logical, physical in EXPECTED.items():
+                data = subprocess.run(['mtype', '-i', volume, '::' + physical], check=True, capture_output=True).stdout
+                self.assertEqual(data, STAGED[logical], physical)
+            subprocess.run(['fsck.fat', '-n', volume], check=True, stdout=subprocess.DEVNULL)
+
+    def test_layout0_stage_keeps_logical_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            volume = self.volume(folder, 0)
+            dos_games.copy_files(volume, STAGED, folder)
+            for logical in STAGED:
+                data = subprocess.run(['mtype', '-i', volume, '::' + logical], check=True, capture_output=True).stdout
+                self.assertEqual(data, STAGED[logical], logical)
+
+
+if __name__ == '__main__':
+    unittest.main()

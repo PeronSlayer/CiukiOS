@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Layout-aware offline fixture paths (img53L).
+
+The harness names fixtures by their logical (Windows 98 / legacy) spelling:
+/WINDOWS/Start Menu/..., /SYSTEM/MEDIA/..., /Documents/...,
+/WINDOWS/Profiles/<uid>/.... A layout-1 image (baseline marker
+/System/Update/NATIVE.LAY, scripts/native_layout_image.py MARKER) has no
+physical /Windows: the kernel refuses a native tree that holds one
+(src/kernel/fs/native_activation.c, "native marker refused ... volume
+withheld"). Offline mtools writes therefore go to the physical path the
+kernel's view table resolves the logical one to: the built-in views
+(scripts/native_layout_views.py, the generator of
+src/kernel/fs/native_namespace.inc) plus the image's marker views, longest
+source wins (views.resolve, the kernel rule in Python). A committed profile
+root is /CiukiOS/Users/<login> on layout 1 (src/kernel/fs/owner_layout_roots.c
+native_layout_accounts) instead of /Windows/Profiles/U<uid hex>.
+On a layout-0 image every path is returned unchanged.
+SPDX-License-Identifier: GPL-2.0-only
+"""
+import importlib.util
+import os
+from pathlib import Path
+import re
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[2]
+MARKER = '/System/Update/NATIVE.LAY'
+HEADER = 'CIUKI-NATIVE-LAYOUT 1'
+USERS = '/CiukiOS/Users/'
+# The seeded accounts (scripts/build_image.py READY_RECORDS, checked by
+# tests/host/test_native_paths.py): uid -> login. The legacy profile folder
+# of a uid is U%08X (dos_games.nested_journal, 'U000003E8' = 1000).
+ACCOUNTS = {500: 'CiukiAdministrator', 501: 'Guest', 1000: 'CiukiUser'}
+PROFILE = re.compile(r'/windows/profiles/([^/]+)(/.*)?', re.IGNORECASE)
+MACHINE_PROFILES = ('all users', 'default')  # machine views, not personal roots
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location('np_' + name, ROOT / 'scripts' / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_views = None
+
+
+def views():
+    global _views
+    if _views is None:
+        _views = _load('native_layout_views')
+    return _views
+
+
+def login_for(folder):
+    """Login of a legacy profile folder: U<uid hex> or the login itself."""
+    match = re.fullmatch(r'U([0-9A-Fa-f]{8})', folder)
+    if match and int(match.group(1), 16) in ACCOUNTS:
+        return ACCOUNTS[int(match.group(1), 16)]
+    for login in ACCOUNTS.values():
+        if login.casefold() == folder.casefold():
+            return login
+    raise ValueError('no layout-1 profile root for ' + folder)
+
+
+def parse_marker(data):
+    """Extra views of a baseline marker (scripts/native_layout_image.plan)."""
+    text = data.decode('ascii')
+    lines = text.split('\n')
+    if lines[0] != HEADER or 'end' not in lines:
+        raise ValueError('unsupported native layout marker')
+    rows = []
+    for line in lines[1:lines.index('end')]:
+        kind, source, target = line.split('\t')
+        if kind != 'view' or not source.startswith('/') or not target.startswith('/'):
+            raise ValueError('native layout marker row: ' + line)
+        rows.append((source, target))
+    return rows
+
+
+class Layout:
+    """Logical -> physical path mapping of one volume."""
+
+    def __init__(self, layout=0, extra=()):
+        self.layout = layout
+        self.rows = []
+        if layout == 1:
+            v = views()
+            self.rows = [tuple(r) for r in v.views()] + [(s, t, v.MACHINE) for s, t in extra]
+
+    def physical(self, path, profile=None):
+        """Physical spelling of a logical path; profile is a committed root
+        for the session-scope views (None = a SYSTEM-less caller)."""
+        if not path.startswith('/'):
+            raise ValueError('absolute logical path required: ' + path)
+        if self.layout == 0:
+            return path
+        match = PROFILE.fullmatch(path)
+        if match and match.group(1).casefold() not in MACHINE_PROFILES:
+            return USERS + login_for(match.group(1)) + (match.group(2) or '')
+        resolved = views().resolve(self.rows, path, profile)
+        if '{profile}' in resolved:
+            raise ValueError('session view needs a profile: ' + path)
+        return resolved
+
+    def profile_folders(self, folder):
+        """Spellings a profile folder may have on this layout (journal lookup)."""
+        if self.layout == 0:
+            return {folder.upper()}
+        try:
+            return {folder.upper(), login_for(folder).upper()}
+        except ValueError:
+            return {folder.upper()}
+
+
+def detect(volume, strict=True):
+    """Layout of an mtools volume (file or file@@offset). Only a missing
+    marker selects layout 0; an unreadable volume fails closed, as the
+    kernel's probe does (native_activation.c native_layout_probe). A
+    reader whose next mtools step reports the same failure itself passes
+    strict=False."""
+    p = subprocess.run(['mtype', '-i', str(volume), '::' + MARKER], capture_output=True, timeout=120,
+                       env=dict(os.environ, LC_ALL='C', TZ='UTC', MTOOLS_SKIP_CHECK='1'))
+    if p.returncode:
+        if b'not found' in p.stderr or not strict:
+            return Layout(0)
+        raise ValueError('native layout probe failed: ' + p.stderr.decode(errors='replace')[-500:])
+    return Layout(1, parse_marker(p.stdout))
+
+
+def detect_entries(entries):
+    """Layout from a FatVolume.walk() mapping (read-only callers)."""
+    return 1 if ('C:' + MARKER.replace('/', '\\')).upper() in entries else 0
+
+
+def from_fat(volume, files):
+    """Layout of a walked win32_inventory.FatVolume (post-run host readers)."""
+    record = files.get(('C:' + MARKER.replace('/', '\\')).upper())
+    if record is None:
+        return Layout(0)
+    if record['directory']:
+        raise ValueError('native layout marker is a directory')
+    return Layout(1, parse_marker(volume.content(record)))
+
+
+def dos_physical(layout, path):
+    """C:\\logical\\path -> C:\\physical\\path (same layout rule)."""
+    if not path[:3].upper() == 'C:\\':
+        return path
+    return 'C:' + layout.physical('/' + path[3:].replace('\\', '/')).replace('/', '\\')
+
+
+def mtools_physical(layout, path):
+    """::/logical/path -> ::/physical/path."""
+    if not path.startswith('::/'):
+        return path
+    return '::' + layout.physical(path[2:].rstrip('/') or '/') + ('/' if path.endswith('/') and len(path) > 3 else '')

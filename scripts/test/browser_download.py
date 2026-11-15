@@ -90,7 +90,8 @@ def stage(host, case, image, overlay, directory):
         try:
             with filler.open('wb') as stream:
                 stream.truncate(fill)
-            dos_fixtures.run(['mcopy', '-i', volume, filler, '::/Documents/BETAFILL.BIN'])
+            import native_paths  # img53L: the physical spelling on a layout-1 image
+            dos_fixtures.run(['mcopy', '-i', volume, filler, '::' + native_paths.detect(volume).physical('/Documents/BETAFILL.BIN')])
         finally:
             filler.unlink(missing_ok=True)
         with open(volume, 'rb') as stream:

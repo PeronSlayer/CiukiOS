@@ -133,7 +133,9 @@ def extract(host, image, overlay, directory, spec, timeline):
         offset, size = inventory.partition(image)
         with host.export_readonly(overlay, directory, offset, size) as view, open(view, 'rb') as stream:
             volume = inventory.FatVolume(stream)
-            record = volume.walk().get(LOG_PATH)
+            files = volume.walk()
+            import native_paths  # img53L: the physical spelling on a layout-1 image
+            record = files.get(native_paths.dos_physical(native_paths.from_fat(volume, files), LOG_PATH).upper())
             if record is None or record['directory']:
                 raise ValueError('missing ' + LOG_PATH)
             if record['size'] > report.LIMIT:

@@ -2927,13 +2927,15 @@ def check_overlay(host,overlay,directory,checks,result):
             lines=[line for line in checked['output'].splitlines() if line.strip()]
             if not patterns or any(not any(re.fullmatch(p,line) for p in patterns) for line in lines):
                 raise EvidenceError('unclassified interrupted filesystem discrepancy')
-        listing=host.checker(['mdir','-i',str(volume),checks.get('listing_path','::/SYSTEM/TESTS')],directory)
+        import native_paths  # img53L: logical ::/ paths read at their layout-1 physical place
+        layout=native_paths.detect(volume,strict=False)
+        listing=host.checker(['mdir','-i',str(volume),native_paths.mtools_physical(layout,checks.get('listing_path','::/SYSTEM/TESTS'))],directory)
         result['checkers'].append({'kind':'mtools',**listing})
         if listing['returncode']!=0:raise EvidenceError('mtools listing failed')
         for expected in checks.get('listing_contains',[]):
             if expected not in listing['output']:raise EvidenceError('mtools names/sizes mismatch')
         for item in checks.get('files',[]):
-            checked=host.checker(['mtype','-i',str(volume),item['path']],directory)
+            checked=host.checker(['mtype','-i',str(volume),native_paths.mtools_physical(layout,item['path'])],directory)
             result['checkers'].append({'kind':'mtools-hash',**checked})
             if checked['returncode'] or ('sha256' in item and checked['output_sha256']!=item['sha256']):
                 raise EvidenceError('mtools file digest mismatch')
@@ -2943,7 +2945,7 @@ def check_overlay(host,overlay,directory,checks,result):
             if any(s not in checked['output'] for s in contains):
                 raise EvidenceError('mtools file content mismatch')
         for path in checks.get('empty_files',[]):
-            measured=host.file_digest(volume,directory,path.removeprefix('::'))
+            measured=host.file_digest(volume,directory,native_paths.mtools_physical(layout,path).removeprefix('::'))
             result['checkers'].append({'kind':'mtools-empty','path':path,**measured})
             if measured!={'size':0,'sha256':hashlib.sha256(b'').hexdigest()}:
                 raise EvidenceError('undeclared interrupted file outcome: '+path)
