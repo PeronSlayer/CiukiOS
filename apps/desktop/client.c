@@ -4824,7 +4824,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if (c->resizable && !c->collapsed && !c->minimized) desk_resize(d,i,c->frame);
         break;
     case DESK_V3_PLACE:
-        if ((p.style&DESK_V3_MODAL) && !c->owner_id) { error=-EINVAL; break; }
+        if ((p.style&(DESK_V3_MODAL|DESK_OWNED_NOACTIVATE)) && !c->owner_id) { error=-EINVAL; break; }
         if (c->owner_id) for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window_id==c->owner_id &&
             (d->clients[k].v3_style&DESK_V3_TOPMOST)) p.style|=DESK_V3_TOPMOST;
     {

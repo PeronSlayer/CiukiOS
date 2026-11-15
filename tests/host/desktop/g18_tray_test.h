@@ -51,6 +51,51 @@ static void row_g18_tray(unsigned m)
     struct desk_box language=desk_shell_tray_icon_box(&d,SH_TRAY_LANGUAGE);
     struct desk_box program=desk_shell_tray_box(&d);
     assert(program.x+SH_TRAY_MARGIN+SH_TRAY_ICON_SIZE<=language.x);
+    /* fx-tg2: an icon must contain visible pixels on the production bar,
+     * and native v3 menus preserve focus even for a hidden tray owner. */
+    struct desk_box icon_box=desk_shell_tray_box(&d);
+    assert((d.pixels[(icon_box.y+4)*d.width+icon_box.x+SH_TRAY_MARGIN]&0xffffffu)==0x00a040u);
+    struct ciuki_message shape;
+    struct desk_packet shape_packet;
+    struct ciuki_surface_info shape_info={.size=sizeof(shape_info),.width=16,.height=16,.stride=64,
+        .format=CIUKI_SURFACE_XRGB8888,.allocation_bytes=4096};
+    desk_v3_message(&shape,DESK_CREATE_WINDOW,36,1,1,1);
+    shape.fd_count=1; shape.fds[0]=42;
+    desk_put32(shape.data+16,DESK_V3_POPUP|DESK_OWNED_NOACTIVATE);
+    desk_put32(shape.data+20,1);desk_put32(shape.data+24,1);
+    desk_put32(shape.data+36,16);desk_put32(shape.data+40,16);desk_put32(shape.data+44,1);
+    assert(desk_parse(&shape,1,&shape_info,&shape_packet));
+    desk_put32(shape.data+20,0);desk_put32(shape.data+24,0);
+    assert(!desk_parse(&shape,1,&shape_info,&shape_packet));
+    desk_put32(shape.data+20,1);desk_put32(shape.data+24,1);
+    const unsigned invalid_styles[]={DESK_OWNED_NOACTIVATE,DESK_V3_TOOL|DESK_OWNED_NOACTIVATE,
+        DESK_V3_POPUP|DESK_V3_MODAL|DESK_OWNED_NOACTIVATE,DESK_V3_POPUP|DESK_V3_DESKTOP|DESK_OWNED_NOACTIVATE};
+    for(unsigned k=0;k<sizeof(invalid_styles)/sizeof(*invalid_styles);k++) {
+        desk_put32(shape.data+16,invalid_styles[k]);assert(!desk_parse(&shape,1,&shape_info,&shape_packet));
+    }
+    const struct desk_client *tray_owner=&d.clients[i];
+    uint32_t hide_owner[]={(uint32_t)tray_owner->frame.x,(uint32_t)tray_owner->frame.y,
+        tray_owner->info.width,tray_owner->info.height,1,2,tray_owner->v3_style};
+    assert(!g18_request(i,DESK_V3_PLACE,hide_owner,7,NULL,-1));
+    assert(d.clients[i].minimized==2);
+    int menu=wm_v3_window(DESK_V3_POPUP|DESK_OWNED_NOACTIVATE,i,500,40,160,80);
+    assert(menu>=0 && desk_noactivate(&d.clients[menu]) && d.focus==focus);
+    struct desk_packet configured; int found_configure=0;
+    for(int client=0;client<DESK_CLIENTS;client++) for(unsigned k=0;k<d.clients[client].tx_count;k++) {
+        struct ciuki_message *wire=&d.clients[client].tx[(d.clients[client].tx_head+k)%DESK_TX_MAX];
+        if(wire->data[0]==DESK_V3_VERSION && wire->data[1]==DESK_CONFIGURE &&
+            desk_get32(wire->data+8)==d.clients[menu].v3_id) {
+            assert(desk_parse(wire,0,NULL,&configured)); found_configure=1;
+        }
+    }
+    for(unsigned k=0;k<fake_sent && k<2048;k++) if(fake_messages[k].data[0]==DESK_V3_VERSION &&
+        fake_messages[k].data[1]==DESK_CONFIGURE && desk_get32(fake_messages[k].data+8)==d.clients[menu].v3_id) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&configured)); found_configure=1;
+    }
+    assert(found_configure);
+    step("native tray menu leaves hidden owner and foreground unchanged");
+    assert(!d.clients[menu].minimized && d.focus==focus);
+    assert(!g18_request(menu,DESK_CLOSE,NULL,0,NULL,-1)); step("native tray menu dismissed");
     uint32_t mod[]={1,123,4,0,5};
     assert(!g18_request(i,DESK_V3_TRAY_ICON,mod,5,"Ready",-1));
     assert(d.sh.program_tray[0].callback==0x450 && d.sh.program_tray[0].pixels[0]==0xff00a040u);
