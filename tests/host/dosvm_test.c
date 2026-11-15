@@ -944,6 +944,13 @@ int dosvm_game_data(unsigned game,unsigned op,struct ciuki_dosvm_command *c,cons
     c->changed=1024; c->reason=DOS_SAVE_QUOTA; return 0;
 }
 #include "../../src/kernel/vm/dosvm_client.c"
+int dosvm_save_versions(unsigned op,struct ciuki_dosvm_save_version *v,const struct dos_identity *owner)
+{
+    CHECK((op==CIUKI_DOSVM_SAVE_VERSIONS || op==CIUKI_DOSVM_SAVE_RESTORE) && owner && !owner->system);
+    if (v->version!=1 || v->size!=sizeof(*v) || v->game>CIUKI_DOSVM_GAME_COUNT) return -EINVAL;
+    CHECK(!dos_identity_root(owner,DOS_ROOT_STORE,game_data_root,sizeof(game_data_root)));
+    game_data_uid=owner->credential.uid; v->bytes=1024; return 0;
+}
 static unsigned title_lists,title_pages;
 int dosvm_titles_list(const struct dos_identity *owner,uint32_t text,uint32_t cap,uint32_t *bytes,uint32_t *count,uint32_t *journal)
 {

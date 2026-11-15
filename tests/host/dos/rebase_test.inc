@@ -45,10 +45,12 @@ static void rebase_current_cases(const struct dos_save_identity *new_base)
     assert(calls==1 && !strcmp(id.base,old.base) && !strcmp(empty,current_path));
     char archive[DOS_SAVE_PATH]; memcpy(archive,selected,strlen(selected)+1);
     struct fat_entry entry; OK(vfs_stat(&table,current_path,&entry)); assert(entry.size==empty_entry.size);
-    /* A write after selection must refuse displacement, even if its bytes
-     * happen to match the base. No automatic divergence choice is allowed. */
-    namespace_open(&current,current_path,&archived); memset(sector,0,sizeof(sector));
-    OK(dos_save_write(&save,77,sector)); namespace_close(true);
+    /* A user file written after selection must refuse displacement. */
+    namespace_open(&current,current_path,&archived);
+    struct dos_file_volume *guest=calloc(1,sizeof(*guest)); assert(guest);
+    OK(dos_file_volume_open(guest,&cache,&merged_device,true));
+    write_file(&guest->table,"C:\\USER.CFG","user data after selection");
+    OK(dos_file_volume_close(guest)); free(guest); namespace_close(true);
     assert(dos_save_store_restore(&table,DOS_SAVE_ROOT,&id,selected,empty)==-FS_EBUSY);
     OK(vfs_stat(&table,archive,&entry)); OK(vfs_stat(&table,current_path,&entry));
     id=current; calls=0;
@@ -72,6 +74,7 @@ static void rebase_current_cases(const struct dos_save_identity *new_base)
     assert(rebase_archive_count(1,old.base)==1 && rebase_archive_count(1,current.base)==2);
     puts("PASS fx-dosrebase2: empty current restores retained archive; written current and concurrent write win; unavailable base and sharing preserve current; written/empty/retained journals kept");
 }
+#include "restore_test.inc"
 static void rebase_tests(void)
 {
     empty_probe_tests();
@@ -116,6 +119,7 @@ static void rebase_tests(void)
     OK(dos_file_volume_close(guest)); rebase_image("C:\\SYSTEM\\DOS\\UNIFIED.IMG",base_disk);
     struct dos_save_identity current={.kernel=2}; sha256(base_disk,sizeof(base_disk),digest); sha256_hex(digest,current.base);
     rebase_current_cases(&current);
+    restore_classification_tests(&current);
     /* A newer candidate whose base verification fails must not hide an
      * older verified candidate, or cause either archive to be deleted. */
     struct dos_save_identity rejected=identity(0,'f'); unsigned rejected_archived;

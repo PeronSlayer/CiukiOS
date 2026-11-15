@@ -742,6 +742,22 @@ static void test_client_boundary(void)
         }
         fake_identity(2,false,false);
     }
+    for (unsigned op=CIUKI_DOSVM_SAVE_VERSIONS;op<=CIUKI_DOSVM_SAVE_RESTORE;op++) {
+        struct ciuki_dosvm_save_version version={.version=1,.size=sizeof(version),.game=0};
+        memcpy(user_mem+256,&version,sizeof(version));
+        struct ciuki_dosvm_command data=command_for(0,0); data.text.buffer=256; data.text.capacity=sizeof(version);
+        fake_proc[2].subject=0; CHECK(dosvm_call(op,&data,sizeof(data))==-EPERM);
+        fake_identity(2,true,true);
+        data.name[0]='x'; CHECK(dosvm_call(op,&data,sizeof(data))==-EINVAL); data.name[0]=0;
+        data.text.capacity--; CHECK(dosvm_call(op,&data,sizeof(data))==-EINVAL); data.text.capacity++;
+        data.text.buffer=4090; CHECK(dosvm_call(op,&data,sizeof(data))==-EFAULT); data.text.buffer=256;
+        CHECK(!dosvm_call(op,&data,sizeof(data)) && game_data_uid==1001 && !fake_subject[2].refs && !pins);
+        memcpy(&version,user_mem+256,sizeof(version)); CHECK(version.bytes==1024 && !version.game);
+        CHECK(!strcmp(game_data_root,"C:\\Windows\\Profiles\\u000003e9\\Settings\\DOS"));
+        version.version=2; memcpy(user_mem+256,&version,sizeof(version));
+        CHECK(dosvm_call(op,&data,sizeof(data))==-EINVAL && !pins && !fake_subject[2].refs);
+        fake_identity(2,false,false);
+    }
     fake_proc[2].subject=0;
     /* Query/remove use the actual syscall validation and fixture storage. */
     struct ciuki_dosvm_command q=command_for(0,0);q.launch.game=2;

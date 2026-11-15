@@ -1,5 +1,13 @@
 # DOS windows and per-program properties (G17)
 
+Properties / Program also offers **Previous versions** beside **Update
+CiukiDOS** (fx-dukerestore). The worker lists this user's archived title (or
+desktop DOS Box) journals by date, base and size, with pagination. **Restore**
+verifies the selected journal and base, keeps displaced active data as BAK,
+and retains the explicit selection for subsequent launches. Close DOS windows
+before restoring. English and Italian share the same controls and service.
+See [recovery validation and evidence](../validation/fx-dukerestore.md).
+
 **fx-dosrebase, owner decision 2026-11-15:** Properties / Program offers
 **Update CiukiDOS**, a worker operation that migrates the owner's private C:
 files and FAT metadata from a retained base to the current CiukiDOS base.

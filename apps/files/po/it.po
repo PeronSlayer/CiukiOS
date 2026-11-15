@@ -4588,3 +4588,40 @@ msgstr "Seleziona un tipo per modificarne azioni e icona."
 #: apps/files/types_catalog.inc
 msgid "Loading registered file types..."
 msgstr "Caricamento dei tipi di file registrati..."
+
+#: apps/files/app.c apps/files/dos_page.inc
+msgid "Previous versions"
+msgstr "Versioni precedenti"
+
+#: apps/files/dos_page.inc
+msgid "More versions"
+msgstr "Altre versioni"
+
+#: apps/files/dos_page.inc
+msgid "Choose a date, DOS base and size. Restoring keeps the current data as a previous version."
+msgstr "Scegli data, base DOS e dimensione. Il ripristino conserva i dati attuali come versione precedente."
+
+#: apps/files/dos_page.inc
+msgid "No previous versions are available on this page."
+msgstr "Non sono disponibili versioni precedenti in questa pagina."
+
+#: apps/files/app.c apps/files/dos_page.inc
+msgid "Opening the selected DOS data..."
+msgstr "Apertura dei dati DOS selezionati..."
+
+#: apps/files/app.c
+msgid "Close all DOS windows before restoring a previous version."
+msgstr "Chiudi tutte le finestre DOS prima di ripristinare una versione precedente."
+
+#: apps/files/app.c
+msgid "The previous version could not be opened or restored. Your DOS data has been kept."
+msgstr "Impossibile aprire o ripristinare la versione precedente. I dati DOS sono stati conservati."
+
+#: apps/files/app.c
+msgid "The selected version has been restored. The displaced DOS data is kept as a previous version."
+msgstr "La versione selezionata è stata ripristinata. I dati DOS sostituiti sono conservati come versione precedente."
+
+#: apps/files/dos_page.inc
+#, c-format
+msgid "%04u-%02u-%02u %02u:%02u:%02u   %.12s   %u bytes"
+msgstr "%04u-%02u-%02u %02u:%02u:%02u   %.12s   %u byte"
