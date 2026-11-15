@@ -10,10 +10,6 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: apps/printers/main.c
-msgid "The selected printer is no longer available."
-msgstr "La stampante selezionata non è più disponibile."
-
-#: apps/printers/main.c
 msgid "Cannot start print queue worker."
 msgstr "Impossibile avviare il processo della coda di stampa."
 
@@ -50,12 +46,8 @@ msgid "Pause Printer"
 msgstr "Sospendi stampante"
 
 #: apps/printers/main.c
-msgid "Attached: Network printer"
-msgstr "Collegamento: stampante di rete"
-
-#: apps/printers/main.c
-msgid "Attached: Local printer"
-msgstr "Collegamento: stampante locale"
+msgid "No printers are installed. Choose Add Printer to install one."
+msgstr "Nessuna stampante installata. Scegliere Aggiungi stampante per installarne una."
 
 #: apps/printers/main.c
 msgid "Network path or queue name, for example \\\\server\\printer:"
@@ -68,10 +60,6 @@ msgstr "Porta o file di output:"
 #: apps/printers/main.c
 msgid "My Printer"
 msgstr "La mia stampante"
-
-#: apps/printers/main.c
-msgid "Driver: Generic Text"
-msgstr "Driver: Generica solo testo"
 
 #: apps/printers/main.c
 msgid "The password is too long."
@@ -127,20 +115,16 @@ msgid "Documents print in the background. Use Printer Offline keeps jobs on this
 msgstr "I documenti vengono stampati in background. Utilizza stampante non in linea mantiene i processi su questo computer. Per riprendere o riavviare un documento, usare il menu Documento."
 
 #: apps/printers/main.c
-msgid "Driver: PostScript"
-msgstr "Driver: PostScript"
-
-#: apps/printers/main.c
-msgid "Driver: PCL 5"
-msgstr "Driver: PCL 5"
-
-#: apps/printers/main.c
 msgid "Enter a printer name and an absolute port/file path or a UNC printer name."
 msgstr "Immettere un nome di stampante e un percorso assoluto di porta/file oppure un nome UNC di stampante."
 
 #: apps/printers/main.c
 msgid "Enter the network path of the printer, for example \\\\server\\printer."
 msgstr "Immettere il percorso di rete della stampante, ad esempio \\\\server\\stampante."
+
+#: apps/printers/main.c
+msgid "The selected printer is no longer available."
+msgstr "La stampante selezionata non è più disponibile."
 
 #: apps/printers/main.c
 #, c-format
@@ -340,6 +324,10 @@ msgid "Reading print queue..."
 msgstr "Lettura della coda di stampa in corso..."
 
 #: apps/printers/main.c
+msgid "Generic Text"
+msgstr "Testo generico"
+
+#: apps/printers/main.c
 msgid "Finish"
 msgstr "Fine"
 
@@ -356,12 +344,28 @@ msgid "Printer name:"
 msgstr "Nome stampante:"
 
 #: apps/printers/main.c
+msgid "Local printer"
+msgstr "Stampante locale"
+
+#: apps/printers/main.c
+msgid "Network printer"
+msgstr "Stampante di rete"
+
+#: apps/printers/main.c
 msgid "Password, if the printer asks for one:"
 msgstr "Password, se richiesta dalla stampante:"
 
 #: apps/printers/main.c
 msgid "I print from CiukiDOS-mode programs: capture LPT1 to this printer"
 msgstr "Stampa da programmi in modalità CiukiDOS: cattura LPT1 su questa stampante"
+
+#: apps/printers/main.c
+msgid "&Driver:"
+msgstr "&Driver:"
+
+#: apps/printers/main.c
+msgid "&Attachment:"
+msgstr "&Collegamento:"
 
 #: apps/printers/spool_notify.c
 msgid "Document"
@@ -398,3 +402,7 @@ msgstr "Stampa non riuscita"
 #: apps/printers/spool_notify.c
 msgid "Open Printer"
 msgstr "Apri stampante"
+
+#: apps/printers/main.c
+msgid "Working..."
+msgstr "Operazione in corso..."

@@ -133,12 +133,12 @@ def control_frame(test, name, pixels, width, height):
     path=ROOT / "tests/host/desktop/control-goldens.json"
     expected=json.loads(path.read_text()) if path.exists() else {}
     digest=hashlib.sha256(pixels).hexdigest()
+    capture(name,pixels,width,height)  # retain the failing frame for review before changing a pin
     if os.environ.get("CIUKI_RECORD_CONTROL_GOLDENS") == "1":
         expected[name]=digest
         path.write_text(json.dumps(expected,indent=2,sort_keys=True)+"\n")
     else:
         test.assertEqual(digest,expected.get(name),name)
-    capture(name,pixels,width,height)
 
 
 class DesktopTests(unittest.TestCase):

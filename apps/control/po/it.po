@@ -548,7 +548,7 @@ msgstr "Fai lampeggiare il &desktop"
 msgid "Full-screen DOS (graphics uses a display flash):"
 msgstr "DOS a schermo intero (in grafica lampeggia lo schermo):"
 
-#: apps/control/access.inc apps/control/app.c apps/control/game_properties.inc apps/control/power.inc
+#: apps/control/access.inc apps/control/app.c apps/control/game_properties.inc apps/control/power.inc apps/control/regional.inc
 msgid "None"
 msgstr "Nessuno"
 
@@ -5151,6 +5151,14 @@ msgid "off at start"
 msgstr "disattivata all'avvio"
 
 #: apps/control/game_properties.inc
+msgid "Null device"
+msgstr "Periferica null"
+
+#: apps/control/game_properties.inc
+msgid "Controller discovery failed. Refresh to try again."
+msgstr "Rilevamento dei controller non riuscito. Aggiornare per riprovare."
+
+#: apps/control/game_properties.inc
 msgid "Changes apply at the next start of this game."
 msgstr "Le modifiche si applicano al prossimo avvio del gioco."
 
@@ -5199,10 +5207,6 @@ msgid "Game properties saved. Changes apply at the next start."
 msgstr "Proprietà del gioco salvate. Le modifiche si applicano al prossimo avvio."
 
 #: apps/control/game_properties.inc
-msgid "Controller discovery failed. Refresh to try again."
-msgstr "Rilevamento dei controller non riuscito. Aggiornare per riprovare."
-
-#: apps/control/game_properties.inc
 msgid "Ports saved; joystick change failed. Try Apply again."
 msgstr "Porte salvate; modifica del joystick non riuscita. Scegliere di nuovo Applica."
 
@@ -5217,10 +5221,6 @@ msgstr "Porte salvate; memorizzazione del joystick non riuscita. Scegliere di nu
 #: apps/control/game_properties.inc
 msgid "The output path is too long."
 msgstr "Il percorso di output è troppo lungo."
-
-#: apps/control/game_properties.inc
-msgid "Controller discovery unavailable."
-msgstr "Rilevamento dei controller non disponibile."
 
 #: apps/control/game_properties.inc
 msgid "Choose DOS stick A/B in Game controllers first."
@@ -5247,55 +5247,46 @@ msgid "&Game:"
 msgstr "&Gioco:"
 
 #: apps/control/game_properties.inc
-msgid "Joystick: loading..."
-msgstr "Joystick: caricamento..."
-
-#: apps/control/game_properties.inc
-msgid "Joystick: DOS default"
-msgstr "Joystick: predefinito DOS"
-
-#: apps/control/game_properties.inc
-msgid "Joystick: none"
-msgstr "Joystick: nessuno"
-
-#: apps/control/game_properties.inc
-msgid "Joystick: none (saved controller missing)"
-msgstr "Joystick: nessuno (controller salvato mancante)"
+msgid "DOS default"
+msgstr "Predefinito DOS"
 
 #: apps/control/game_properties.inc
 #, c-format
-msgid "Joystick: %s %u%s"
-msgstr "Joystick: %s %u%s"
+msgid "Analog controller %u"
+msgstr "Controller analogico %u"
 
 #: apps/control/game_properties.inc
-msgctxt "joystick"
-msgid "analog"
-msgstr "analogico"
+#, c-format
+msgid "USB controller %u"
+msgstr "Controller USB %u"
 
 #: apps/control/game_properties.inc
-msgid " + stick B"
-msgstr " + levetta B"
+msgid "Saved controller missing"
+msgstr "Controller salvato non presente"
+
+#: apps/control/game_properties.inc
+msgid "DOS selection (sticks A/B)"
+msgstr "Selezione DOS (joystick A/B)"
+
+#: apps/control/game_properties.inc
+msgid "&Joystick:"
+msgstr "&Joystick:"
 
 #: apps/control/game_properties.inc
 msgid "Use DOS selection"
 msgstr "Usa selezione DOS"
 
 #: apps/control/game_properties.inc
+msgid "Discovering connected controllers..."
+msgstr "Ricerca dei controller collegati..."
+
+#: apps/control/game_properties.inc
 msgid "Saved controller missing; first available joystick (or none) at start."
 msgstr "Controller salvato mancante; all'avvio il primo joystick disponibile (o nessuno)."
 
 #: apps/control/game_properties.inc
-msgid "Click to cycle default, none and connected controllers."
-msgstr "Fare clic per scorrere tra predefinito, nessuno e controller collegati."
-
-#: apps/control/game_properties.inc
-msgid "Null device"
-msgstr "Periferica null"
-
-#: apps/control/game_properties.inc
-#, c-format
-msgid "COM%u: %s"
-msgstr "COM%u: %s"
+msgid "Choose the DOS default, no joystick, or a connected controller."
+msgstr "Scegliere il predefinito DOS, nessun joystick o un controller collegato."
 
 #: apps/control/game_properties.inc
 msgid "Print spooler"
@@ -8146,16 +8137,16 @@ msgid "Digit grouping symbol:"
 msgstr "Simbolo raggruppamento cifre:"
 
 #: apps/control/regional.inc
-msgid "Decimal digits (0-9):"
-msgstr "Cifre decimali (0-9):"
+msgid "Decimal digits:"
+msgstr "Cifre decimali:"
 
 #: apps/control/regional.inc
 msgid "Negative number format:"
 msgstr "Formato numeri negativi:"
 
 #: apps/control/regional.inc
-msgid "Grouping size (0-9):"
-msgstr "Cifre per gruppo (0-9):"
+msgid "Grouping size:"
+msgstr "Cifre per gruppo:"
 
 #: apps/control/regional.inc
 msgid "Currency symbol:"
@@ -8238,16 +8229,12 @@ msgid "U.S."
 msgstr "Statunitense"
 
 #: apps/control/regional.inc
-msgid "Grouping size comes from Number (0 means no grouping)."
-msgstr "Le cifre per gruppo vengono da Numeri (0 indica nessun raggruppamento)."
+msgid "Digit grouping uses the size selected on the Number tab."
+msgstr "Il raggruppamento usa il numero di cifre scelto nella scheda Numeri."
 
 #: apps/control/regional.inc
-msgid "H=24-hour, h=12-hour, m=minute, s=second, tt=AM/PM."
-msgstr "H=24 ore, h=12 ore, m=minuti, s=secondi, tt=AM/PM."
-
-#: apps/control/regional.inc
-msgid "d=day, M=month, y=year. Use quotes around literal words."
-msgstr "d=giorno, M=mese, y=anno. Racchiudere tra virgolette le parole letterali."
+msgid "Choose how the example date or time should appear."
+msgstr "Scegliere come visualizzare la data o l'ora di esempio."
 
 #: apps/control/regional.inc
 msgid "Regional settings could not be saved."
@@ -8500,3 +8487,11 @@ msgstr "Elimina utente"
 #: apps/control/users.inc
 msgid "Remove this user from the logon list?\nThe profile's files will be kept."
 msgstr "Rimuovere l'utente dall'elenco di accesso?\nI file del profilo verranno conservati."
+
+#: apps/control/game_properties.inc
+msgid "&Output file:"
+msgstr "&File di output:"
+
+#: apps/control/game_properties.inc
+msgid "&Port:"
+msgstr "&Porta:"
