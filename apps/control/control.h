@@ -322,8 +322,9 @@ struct cp_app {
     struct cpa_view accounts;
     struct cpa_request account_request;
     struct du_item account_items[CPA_MAX];
-    char account_labels[CPA_MAX][64], account_note[192];
+    char account_labels[CPA_MAX][64], account_note[384];   /* fx-accounts2: room for the Italian reasons */
     int account_busy, account_notice_pending, account_loaded, account_task, account_password_page, machine_locked;
+    int account_remove;                      /* fx-accounts2: the password task removes the password */
     unsigned account_action, account_count;
     uint32_t account_uid, account_submitted_uid, account_shown[CPA_MAX];
     int secure_resume;                       /* LOGON session: secure_resume preference (Power page) */

@@ -6,6 +6,7 @@
  * the artboards: 28 px wallpaper margin, the wizard frame with its title
  * bar, the 164 px Ciuki sidebar and a 376 px content column. */
 #include "setup.h"
+#include "../accounts/account_rules.h"
 #include "../libdeskui/internal.h"
 #include "../desktop/theme.h"
 #include "l10n.h"
@@ -124,7 +125,7 @@ static const char RC_P[] = N_("Read-only tools: nothing is written to the hard d
 static const char RC_REPAIR[] = N_("Reset the recovery password of an installation\xe2\x80\xa6");
 /* sec-user-02: Passwords page and the confirmed account repair. */
 static const char A_H[] = N_("Passwords");
-static const char A_P[] = N_("Choose the password for your account. A password has 8 to 63 characters: letters, digits, spaces and symbols; capitals count.");
+static const char A_P[] = N_("Choose the password for your account: any password up to 127 characters, also a short one; capitals count. Without a password, logon works only at this computer.");
 static const char A_R[] = N_("CiukiAdministrator is the hidden recovery account. Its password lets you sign in to Safe Mode if you forget your own: write it down and keep it safe.");
 static const char A_BOX[] = N_("Setup never shows a password or writes it to the disk or the log: it stores only a salted hash. The summary says " "\001" "Password set" "\001" ".");
 static const char *const A_LABELS[ST_SECRET_FIELDS] = {N_("Your password"), N_("Confirm password"), N_("Recovery password"), N_("Confirm password")};
@@ -213,8 +214,8 @@ const char *st_help(enum st_page p)
     case ST_PAGE_HARDWARE: return _("A warning means the device works with a fallback. Setup stops only when the display, ATA disk 0, the CD drive or the disk itself cannot be used. The report can be saved to a USB drive.");
     case ST_PAGE_DISK: return _("This Beta installs only on the whole of ATA disk 0: every partition on it is erased. Nothing is written until you choose Install on the summary page.");
     case ST_PAGE_COMPONENTS: return _("Select components with Space. The games need the DOS personality. Sizes include the space the FAT32 file system needs.");
-    case ST_PAGE_USER: return _("Type your user name (1 to 31 letters, digits, hyphens or underscores; it becomes the first administrator account) and a computer name for the LAN (letters, digits and hyphens, up to 15 characters). Use the arrow keys to choose the keyboard layout and the time zone. The clock is written to the RTC only while Setup copies the files.");
-    case ST_PAGE_ACCOUNT: return _("Type each password twice. A password has 8 to 63 characters and capitals count. Tab moves between the fields and Backspace deletes. Back clears the passwords; nothing is written to the disk until Install.");
+    case ST_PAGE_USER: return _("Type your user name (up to 20 characters, spaces and accented letters allowed; it becomes the first administrator account) and a computer name for the LAN (letters, digits and hyphens, up to 15 characters). Use the arrow keys to choose the keyboard layout and the time zone. The clock is written to the RTC only while Setup copies the files.");
+    case ST_PAGE_ACCOUNT: return _("Type each password twice. A password can have up to 127 characters, or none, and capitals count. Tab moves between the fields and Backspace deletes. Back clears the passwords; nothing is written to the disk until Install.");
     case ST_PAGE_REPAIR: return _("Choose the installation with the arrow keys or the mouse, type the new recovery password twice and choose Reset password. Setup asks for confirmation before it writes anything. Afterwards start CiukiOS in Safe Mode and sign in as CiukiAdministrator.");
     case ST_PAGE_RECOVERY: return _("Choose the recovery set and the installation with the arrow keys or the mouse, then choose Restore. Setup verifies the whole set before it writes anything and asks for confirmation. Logon stays closed until CiukiOS has finished the restore at its next start.");
     case ST_PAGE_NETWORK: return _("Choose Automatic (DHCP) when a router assigns addresses. Choose Manual for a crossover cable or a switch without a router; the gateway and the DNS server may be left empty.");
@@ -1326,13 +1327,15 @@ static void paint_stop(struct st_app *a, struct du_canvas *c)
     wrap(c, F_UI, (struct du_rect){CX, y, CW, 0x7fff}, LS, a->status_line, SECONDARY);
 }
 
-/* A masked field: one '*' per typed byte, never the text itself. */
+/* A masked field: one '*' per typed character, never the text itself. */
 static void paint_secret(struct st_app *a, struct du_canvas *c, const struct du_widget *w, int focused)
 {
     unsigned field = (unsigned)(w->id - ST_ID_SECRET);
     size_t n = field < ST_SECRET_FIELDS ? secret_len(a->acct.secret[field]) : 0;
     du_well(c, w->box, w->disabled ? DU_FACE : DU_WINDOW);
-    char stars[ST_SECRET_BYTES]; memset(stars, '*', n); stars[n] = 0;
+    size_t chars = 0;
+    for (size_t i = 0; field < ST_SECRET_FIELDS && i < n; i++) chars += ((unsigned char)a->acct.secret[field][i] & 0xc0) != 0x80;
+    char stars[ST_SECRET_BYTES]; memset(stars, '*', chars); stars[chars] = 0;
     struct du_rect text = {w->box.x + 3, w->box.y + 3, w->box.w - 6, w->box.h - 6};
     struct du_rect old = c->clip;
     c->clip = du_intersection(old, text);
@@ -1575,19 +1578,21 @@ static void components_changed(struct st_app *a)
     a->ui->dirty = 1;
 }
 
-/* sec-user-02: typing into a masked field. Printable ASCII only (the
- * password policy's range); the text never reaches a widget, the log or the
- * clipboard. Enter is left to the page's default button. */
+/* sec-user-02: typing into a masked field. fx-accounts2: any printable
+ * character as UTF-8, up to 127 bytes (account_rules.h); the text never
+ * reaches a widget, the log or the clipboard. Enter is left to the page's
+ * default button. */
 static int secret_key(struct st_app *a, int id, unsigned code, unsigned ch)
 {
     unsigned field = (unsigned)(id - ST_ID_SECRET);
     if (field >= ST_SECRET_FIELDS) return 0;
     char *s = a->acct.secret[field];
     size_t n = secret_len(s);
-    if (code == DU_KEY_BACKSPACE) { if (n) s[n - 1] = 0; a->ui->dirty = 1; return 1; }
+    if (code == DU_KEY_BACKSPACE) { size_t k = acct_rule_last(s, n); while (k--) s[--n] = 0; a->ui->dirty = 1; return 1; }
     if (code == DU_KEY_ENTER || code == DU_KEY_TAB || code == DU_KEY_ESC) return 0;
-    if (ch >= 0x20 && ch <= 0x7e) {
-        if (n + 1 < ST_SECRET_BYTES) { s[n] = (char)ch; s[n + 1] = 0; }
+    char utf8[4]; unsigned len = acct_rule_encode(ch, utf8);
+    if (len) {
+        if (n + len < ST_SECRET_BYTES) { memcpy(s + n, utf8, len); s[n + len] = 0; }
         a->ui->dirty = 1;
         return 1;
     }

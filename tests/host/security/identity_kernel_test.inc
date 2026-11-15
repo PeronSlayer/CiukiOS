@@ -53,7 +53,8 @@ uint32_t w32r_machine(uint32_t sid[3])
 }
 /* ACCOUNTS LOOKUP=1 boundary fixture: public records only. */
 static const struct { uint32_t uid, groups; const char *name; } h11_accounts[] = {
-    {500, 3, "CiukiAdministrator"}, {501, 4, "Guest"}, {1000, 3, "Alice"}, {1001, 2, "Bob"}};
+    {500, 3, "CiukiAdministrator"}, {501, 4, "Guest"}, {1000, 3, "Alice"}, {1001, 2, "Bob"},
+    {1002, 2, "Nicol\xc3\xb2 \xe2\x82\xac"}};   /* fx-accounts2: a UTF-8 name ("Nicolò €") */
 int32_t w32r_accounts(uint32_t op, const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used)
 {
     h11_account_calls++;
@@ -280,6 +281,12 @@ static void test_identity_facades(void)
     const uint8_t *standard_groups[] = {h11_users};
     h11_check_view(1001, standard_groups, 1, h11_users, 16, 1, session);
     n = sizeof(name); CHECK(GetUserNameA(name, &n) && !strcmp(name, "Bob"));
+    /* fx-accounts2: the UTF-8 account name reaches A functions in code page
+     * 1252 (o grave 0xF2, euro 0x80) and W functions in UTF-16. */
+    h11_swap(alice, 1002, standard, 1, 545, session);
+    n = sizeof(name); CHECK(GetUserNameA(name, &n) && n == 9 && !strcmp(name, "Nicol\xf2 \x80"));
+    { H11_WCHAR utf16[32]; n = 1; CHECK(!GetUserNameW(utf16, &n) && h11_error == 122 && n == 9);
+      n = 32; CHECK(GetUserNameW(utf16, &n) && n == 9 && utf16[5] == 0xf2 && utf16[7] == 0x20ac && !utf16[8]); }
     h11_swap(alice, 501, guest, 1, 546, session);
     const uint8_t *guest_groups[] = {h11_guests};
     h11_check_view(501, guest_groups, 1, h11_guests, 16, 1, session);

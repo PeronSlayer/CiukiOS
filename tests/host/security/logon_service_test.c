@@ -309,9 +309,9 @@ static int ui_begin(uint32_t action, uint32_t uid, const char *name, uint32_t se
 }
 static int ui_submit(const uint8_t challenge[64], const char *name, const char *secret, struct lgn_progress *p)
 {
-    uint8_t body[208], reply[16]; size_t used = 0;
+    uint8_t body[LGN_SUBMIT_BYTES], reply[16]; size_t used = 0;
     CHECK(!lgn_submit_encode(challenge, name, secret, "", body));
-    int s = call(&ui_logon, LGN_OP_SUBMIT_AUTH, 0, body, 208, reply, 16, &used);
+    int s = call(&ui_logon, LGN_OP_SUBMIT_AUTH, 0, body, LGN_SUBMIT_BYTES, reply, 16, &used);
     lgn_wipe(body, sizeof(body));
     if (!s) CHECK(used == 16 && !lgn_progress_decode(p, reply, 16));
     return s;
@@ -692,8 +692,9 @@ static void scenario_ready(void)
     g_ticks += 1000;
     CHECK(ui_begin(2, 501, NULL, 0, 0, challenge) == -EACCES);
     g_ticks += 1000;
-    struct acct_begin bad = { .action = 2, .selector = 2 }; strcpy(bad.name, "bad name"); uint8_t body[64];
-    CHECK(acct_begin_encode(&bad, 0, body, 64) == -EINVAL && !lgn_name_syntax("bad name"));
+    struct acct_begin bad = { .action = 2, .selector = 2 }; strcpy(bad.name, "bad/name"); uint8_t body[64];
+    /* fx-accounts2: spaces are allowed in names; '/' never is (MS-SAMR). */
+    CHECK(acct_begin_encode(&bad, 0, body, 64) == -EINVAL && !lgn_name_syntax("bad/name") && lgn_name_syntax("good name"));
     CHECK(!logon.session.phase && gate_trusted());
     p = authenticate(2, 1000, NULL, "wrongpassword");
     CHECK(p.disposition == LGN_FAILED && p.status == -EACCES && p.retry_after_ms == 1000 && !logon.session.phase);

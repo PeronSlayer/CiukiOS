@@ -1,28 +1,17 @@
 /* SPDX-License-Identifier: MIT */
 #include "accounts.h"
+#include "account_rules.h"
 #include <ciuki/sha256.h>
 #include <errno.h>
 #include <string.h>
 
-static unsigned lower(unsigned c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
-int acct_name_equal(const char *a, const char *b)
-{
-    for (unsigned i = 0; i < 32; ++i) {
-        if (lower((unsigned char)a[i]) != lower((unsigned char)b[i])) return 0;
-        if (!a[i]) return 1;
-    }
-    return 0;
-}
-int acct_name_valid(const char *s)
-{
-    if (!s || !s[0]) return 0;
-    for (unsigned i = 0; i < 32; ++i) {
-        unsigned c = lower((unsigned char)s[i]);
-        if (!c) return 1;
-        if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '_' && c != '-') return 0;
-    }
-    return 0;
-}
+/* fx-accounts2: the shared name rule (account_rules.h): Windows-like names
+ * with spaces and accented letters, compared case-insensitively. */
+int acct_name_equal(const char *a, const char *b) { return acct_rule_name_equal(a, b); }
+int acct_name_valid(const char *s) { return s && acct_rule_name_stored(s); }
+int acct_name_new_valid(const char *s) { return s && acct_rule_name_new(s); }
+int acct_blank(const struct acct_record *r)
+{ return r && (r->flags & ACCT_PASSWORD_SET) && (r->flags & (ACCT_BLANK | ACCT_READY_BLANK)); }
 int acct_reserved_name(const char *s)
 {
     static const char *const names[] = {"SYSTEM", "CiukiAdministrator", "CiukiUser",
@@ -91,7 +80,7 @@ int acct_validate(const struct acct_db *d, int seed)
     unsigned enabled = 0;
     for (unsigned i = 0; i < d->count; ++i) {
         const struct acct_record *r = &d->records[i];
-        if ((i && d->records[i - 1].uid >= r->uid) || (r->flags & ~31u) ||
+        if ((i && d->records[i - 1].uid >= r->uid) || (r->flags & ~ACCT_RECORD_FLAGS) ||
             !acct_name_valid(r->name) || !padded(r->name, 32) ||
             !acct_picture_syntax(r->picture) || !padded(r->picture, 96)) return -EINVAL;
         if (i == 0) {
@@ -107,6 +96,10 @@ int acct_validate(const struct acct_db *d, int seed)
                                                        !strcmp(r->name, "CiukiUser")))) return -EINVAL;
         }
         if (r->legacy_id && (d->origin != ACCT_UPGRADE || r->uid < 1000)) return -EINVAL;
+        /* fx-accounts2: BLANK names a set (empty) verifier, never the
+         * first-boot READY_BLANK account or one still to be enrolled. */
+        if ((r->flags & ACCT_BLANK) &&
+            (!(r->flags & ACCT_PASSWORD_SET) || (r->flags & (ACCT_READY_BLANK | ACCT_CHANGE_REQUIRED)))) return -EINVAL;
         if ((r->flags & ACCT_CHANGE_REQUIRED) &&
             (!r->legacy_id || (r->flags & ACCT_ENABLED) || !(r->flags & ACCT_PASSWORD_SET))) return -EINVAL;
         enabled += !!(r->flags & ACCT_ENABLED);
@@ -141,8 +134,10 @@ int acct_validate(const struct acct_db *d, int seed)
                  (d->origin == ACCT_SETUP && (ready || d->auto_logon_uid || !(d->records[0].flags & ACCT_PASSWORD_SET))))) return -EINVAL;
     if (seed) {
         const struct acct_record *a = d->records;
-        if (a[0].flags != (d->origin == ACCT_READY ? 2u : 6u) || a[1].flags != 2 ||
-            a[2].flags != (d->origin == ACCT_READY ? 9u : 5u)) return -EINVAL;
+        /* fx-accounts2: Setup's two passwords may be blank (ACCT_BLANK). */
+        if ((a[0].flags & ~ACCT_BLANK) != (d->origin == ACCT_READY ? 2u : 6u) || a[1].flags != 2 ||
+            (a[2].flags & ~ACCT_BLANK) != (d->origin == ACCT_READY ? 9u : 5u) ||
+            (d->origin == ACCT_READY && ((a[0].flags | a[2].flags) & ACCT_BLANK))) return -EINVAL;
         for (unsigned i = 0; i < 3; ++i)
             if (a[i].legacy_id || a[i].picture[0]) return -EINVAL;
         if (d->origin == ACCT_SETUP && !memcmp(a[0].salt, a[2].salt, 16)) return -EINVAL;

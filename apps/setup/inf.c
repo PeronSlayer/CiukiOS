@@ -7,6 +7,7 @@
  * status id; nothing is guessed. */
 #include <ciuki/tzdata.h>
 #include "setup.h"
+#include "../accounts/account_rules.h"
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -55,21 +56,18 @@ void setup_answers_defaults(struct setup_answers *a)
 }
 
 /* sec-user-02: the Setup user is the first account (uid 1000), so its name
- * follows the account rules (user-security-contract.md 3.1): 1-31 ASCII
- * letters, digits, '_' or '-', and none of the reserved names, compared
- * case-insensitively. CiukiUser is reserved: Setup never creates it. */
+ * follows the account rules. fx-accounts2 (apps/accounts/account_rules.h):
+ * a Windows-like name of 1-20 characters (at most 31 bytes of UTF-8),
+ * spaces and accented letters allowed, none of " / \ [ ] : ; | = , + * ? < >,
+ * no leading/trailing blank or final '.', and none of the reserved names,
+ * compared case-insensitively. CiukiUser is reserved: Setup never creates it. */
 int setup_valid_user(const char *s)
 {
     static const char *const reserved[] = {"SYSTEM", "CiukiAdministrator", "CiukiUser", "Guest",
                                            "Administrators", "Users", "Guests"};
-    size_t n = strlen(s);
-    if (n < 1 || n > SETUP_USER_MAX) return 0;
-    for (size_t i = 0; i < n; i++) {
-        int c = (unsigned char)s[i];
-        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return 0;
-    }
+    if (!s || strlen(s) > SETUP_USER_MAX || !acct_rule_name_new(s)) return 0;
     for (unsigned i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++)
-        if (same(s, n, reserved[i])) return 0;
+        if (acct_rule_name_equal(s, reserved[i])) return 0;
     return 1;
 }
 

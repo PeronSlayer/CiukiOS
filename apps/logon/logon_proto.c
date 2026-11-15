@@ -4,6 +4,7 @@
  * canonical zero; unknown values fail EINVAL.
  */
 #include "logon_proto.h"
+#include "../accounts/account_rules.h"
 #include <ciuki/abi.h>
 #include <errno.h>
 #include <string.h>
@@ -26,26 +27,10 @@ void lgn_wipe(void *p, size_t n)
     volatile uint8_t *b=p;
     while (n--) *b++=0;
 }
-int lgn_name_syntax(const char *s)
-{
-    if (!s || !s[0]) return 0;
-    for (unsigned i=0;i<32;i++) {
-        unsigned c=(unsigned char)s[i];
-        if (!c) return 1;
-        if (!((c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='_' || c=='-')) return 0;
-    }
-    return 0;
-}
-int lgn_secret_syntax(const char *s)
-{
-    if (!s) return 0;
-    for (unsigned i=0;i<64;i++) {
-        unsigned c=(unsigned char)s[i];
-        if (!c) return 1;
-        if (c<0x20 || c>0x7e) return 0;
-    }
-    return 0;
-}
+/* fx-accounts2: one rule with the account service (account_rules.h). */
+int lgn_name_syntax(const char *s) { return acct_rule_name_stored(s); }
+int lgn_new_name_syntax(const char *s) { return acct_rule_name_new(s); }
+int lgn_secret_syntax(const char *s) { return acct_rule_password(s); }
 
 int lgn_ui_command_encode(const struct lgn_ui_command *c, void *v, size_t n)
 {
@@ -179,20 +164,21 @@ int lgn_progress_decode(struct lgn_progress *g, const void *v, size_t n)
     if (!e) *g=t;
     return e;
 }
-/* Offsets of contract 4.1: version@0 flags@4 attempt@8 session@16 console@20
- * name_bytes@24 secret_bytes@28 new_secret_bytes@32 target_uid@36
- * expected_accounts_generation@40 name[32]@48 secret[64]@80 new_secret[64]@144. */
+/* Offsets of contract 4.1, version 2 (fx-accounts2): version@0 flags@4
+ * attempt@8 session@16 console@20 name_bytes@24 secret_bytes@28
+ * new_secret_bytes@32 target_uid@36 expected_accounts_generation@40
+ * name[32]@48 secret[128]@80 new_secret[128]@208. */
 int lgn_submit_encode(const void *challenge, const char *name, const char *secret, const char *new_secret, void *out)
 {
     const uint8_t *c=challenge;
     if (!c || !out || !name || !secret || !new_secret || rd32(c)!=1) return -EINVAL;
-    size_t nn=strnlen(name,32), sn=strnlen(secret,64), xn=strnlen(new_secret,64);
-    if (nn>31 || sn>63 || xn>63 || (nn && !lgn_name_syntax(name)) || !lgn_secret_syntax(secret) ||
+    size_t nn=strnlen(name,32), sn=strnlen(secret,LGN_SECRET_BYTES), xn=strnlen(new_secret,LGN_SECRET_BYTES);
+    if (nn>31 || sn>=LGN_SECRET_BYTES || xn>=LGN_SECRET_BYTES || (nn && !lgn_name_syntax(name)) || !lgn_secret_syntax(secret) ||
         !lgn_secret_syntax(new_secret)) return -EINVAL;
     uint8_t *p=out; memset(p,0,LGN_SUBMIT_BYTES);
-    wr32(p,1); wr64(p+8,rd64(c+8)); wr32(p+16,rd32(c+20)); wr32(p+20,rd32(c+24));
+    wr32(p,2); wr64(p+8,rd64(c+8)); wr32(p+16,rd32(c+20)); wr32(p+20,rd32(c+24));
     wr32(p+24,(uint32_t)nn); wr32(p+28,(uint32_t)sn); wr32(p+32,(uint32_t)xn); wr32(p+36,rd32(c+16));
-    wr64(p+40,rd64(c+48)); memcpy(p+48,name,nn); memcpy(p+80,secret,sn); memcpy(p+144,new_secret,xn);
+    wr64(p+40,rd64(c+48)); memcpy(p+48,name,nn); memcpy(p+80,secret,sn); memcpy(p+80+LGN_SECRET_BYTES,new_secret,xn);
     return 0;
 }
 

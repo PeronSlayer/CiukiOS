@@ -11,10 +11,12 @@
  * service's SYSTEM lineage and enforces the administrator rule itself).
  * SPDX-License-Identifier: MIT */
 #include "ciuki_port.h"
+#include "../../accounts/account_rules.h"
 #include <ciuki/abi.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <syslog.h>
 
 int __ciuki_account_rpc(uint32_t, const void *, uint32_t, void *, uint32_t, uint32_t *);
 enum { ACCOUNTS_LOOKUP = 1 };
@@ -24,16 +26,8 @@ static uint32_t rd32(const uint8_t *p)
 { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static void wr32(uint8_t *p, uint32_t v)
 { for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
-static int same_name(const char *a, const char *b)
-{
-    for (;; a++, b++) {
-        int x = (unsigned char)*a, y = (unsigned char)*b;
-        if (x >= 'A' && x <= 'Z') x += 32;
-        if (y >= 'A' && y <= 'Z') y += 32;
-        if (x != y) return 0;
-        if (!x) return 1;
-    }
-}
+/* fx-accounts2: the account service's case-insensitive name comparison. */
+static int same_name(const char *a, const char *b) { return acct_rule_name_equal(a, b); }
 static int field(const uint8_t *p, size_t n)
 {
     const uint8_t *end = memchr(p, 0, n);
@@ -42,20 +36,16 @@ static int field(const uint8_t *p, size_t n)
     return 1;
 }
 
-/* Account names: 1-31 characters, letters, digits, '_', '-', '.', ' '
- * (acct_name_valid); the SSH user name is matched case-insensitively like
- * the logon screen does, and the stored spelling is returned. */
+/* Account names: the account service's rule (apps/accounts/account_rules.h:
+ * up to 31 bytes of UTF-8, spaces and accented letters allowed); the SSH
+ * user name is matched case-insensitively like the logon screen does, and
+ * the stored spelling is returned. */
 int ciuki_ssh_account_lookup(const char *name, struct ciuki_ssh_account *out)
 {
     if (!name || !out) return EINVAL;
     memset(out, 0, sizeof(*out));
     size_t n = strlen(name);
-    if (!n || n > 31) return ENOENT;
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)name[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-              c == '_' || c == '-' || c == '.' || c == ' ')) return ENOENT;
-    }
+    if (!n || n > 31 || !acct_rule_name_stored(name)) return ENOENT;
     if (same_name(name, "SYSTEM")) return ENOENT; /* SYSTEM is not an account */
     uint8_t body[312], reply[272];
     uint32_t used = 0;
@@ -78,6 +68,12 @@ int ciuki_ssh_account_lookup(const char *name, struct ciuki_ssh_account *out)
      * what the kernel denies it at the console. Unknown and refused accounts
      * are the same ENOENT to the client ("nonexistent user" in the log). */
     if (!(flags & 1u) || groups != 3u) return ENOENT; /* enabled and exactly ACCT_ADMIN */
+    /* fx-accounts2: Windows XP's "Limit local account use of blank passwords to
+     * console logon only" restricts network logons that present a blank
+     * password. This server has no password authentication at all
+     * (DROPBEAR_SVR_PASSWORD_AUTH 0, localoptions.h): only an administrator's
+     * authorized public key logs on, so a blank account password grants nothing
+     * over the network and key logons stay allowed. */
     memcpy(out->name, reply + 32, 32);
     snprintf(out->home, sizeof(out->home), "/Windows/Profiles/u%08x/Documents", (unsigned)out->uid);
     snprintf(out->shell, sizeof(out->shell), "/WINDOWS/COMMAND/ciuki-shell");

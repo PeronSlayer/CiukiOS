@@ -112,6 +112,24 @@ class DropbearPin(unittest.TestCase):
         self.assertIn("#define MAX_UNAUTH_CLIENTS 2", text)
         self.assertNotIn("RSA public keys of clients are still accepted", text)
 
+    def test_blank_password_key_only(self):
+        """fx-accounts2: the real ciuki_auth.c lookup against the account
+        service's own LOOKUP decoder and public encoder (protocol.c)."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / "sshd_auth_test"
+        accounts = [str(ROOT / "apps/accounts" / f"{n}.c") for n in ("protocol", "codec", "crypto", "auth")]
+        subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-macro-redefined",
+                        "-D_POSIX_C_SOURCE=200809L", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                        "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                        "-I", str(ROOT / "apps/accounts"), "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "src/kernel/include"),
+                        str(ROOT / "tests/host/sshd/auth_test.c"), str(ROOT / "apps/sshd/port/ciuki_auth.c"), *accounts,
+                        str(ROOT / "src/kernel/lib/sha256.c"), "-o", str(binary)], check=True)
+        result = subprocess.run([str(binary)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS SSH account lookup fx-accounts2", result.stdout)
+        # Key-only server (DROPBEAR_SVR_PASSWORD_AUTH 0): a blank account password grants nothing remotely.
+        self.assertIn("#define DROPBEAR_SVR_PASSWORD_AUTH 0", (ROOT / "apps/sshd/port/localoptions.h").read_text())
+
     def test_administrators_only(self):
         auth = (ROOT / "apps/sshd/port/ciuki_auth.c").read_text()
         self.assertIn("flags = rd32(reply + 24)", auth)

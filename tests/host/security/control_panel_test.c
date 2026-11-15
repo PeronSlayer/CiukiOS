@@ -262,6 +262,8 @@ int ciuki_display_refresh_request(struct ciuki_display_refresh *record)   /* fx-
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_power(uint32_t action)   /* fx-bc-pwst sleep capabilities */
 { (void)action; errno=ENOSYS; return -1; }
+int ciuki_sntp(struct ciuki_sntp *record, uint32_t operation)   /* fx-sntp Internet Time (main.c links it since fx-sntp) */
+{ (void)record; (void)operation; errno=ENOSYS; return -1; }
 int ciuki_driver_pack(struct ciuki_driver_pack_job *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_firmware_inventory(struct ciuki_firmware_page *record)

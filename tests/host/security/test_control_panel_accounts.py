@@ -128,6 +128,15 @@ class ControlPanelAccountsTests(unittest.TestCase):
         for marker in ('H12 Control Panel administrator:', 'H12 Control Panel Standard user:', 'H12 Control Panel Guest:'):
             self.assertIn(marker, result.stdout)
 
+    def test_simple_passwords_through_the_page(self):   # fx-accounts2
+        result = subprocess.run([str(self.program), 'control-panel-accounts2'], capture_output=True, text=True,
+                                env=self.env, timeout=900)
+        print(result.stdout, end='')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('H10 logon service control-panel-accounts2: PASS', result.stdout)
+        for marker in ('H12 Control Panel fx-accounts2 administrator:', 'H12 Control Panel fx-accounts2 Standard user:'):
+            self.assertIn(marker, result.stdout)
+
     def test_first_password_completion_reaches_logon(self):
         for case in ('close', 'selection', 'other', 'modal', 'capture', 'queue', 'accept'):
             with self.subTest(case=case):
