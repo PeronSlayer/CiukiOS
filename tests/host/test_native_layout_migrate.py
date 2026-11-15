@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -221,6 +222,77 @@ class MigrationTests(unittest.TestCase):
                          [('/Windows/Profiles/u000003e9/Documents/Desktop/New after trial.txt', False),
                           ('/Windows/Profiles/u000003e9/Documents/Saves/DOOM/DOOMSAV1.DSG', False)])
         self.assertEqual([e for e in self.original if e not in listing], [])
+
+    KERNEL = ('fs_port.c', 'blkreq.c', 'cache.c', 'path.c', 'fat.c', 'vfs.c', 'fs_ro.c', 'iso9660.c',
+              'native_namespace.c', 'native_activation.c', 'native_plan.c')
+
+    def build(self, name):
+        program = self.work / name
+        if not program.exists():
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                            '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                            '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
+                            '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
+                            '-I', str(ROOT / 'tests/host/fs'),
+                            str(ROOT / 'tests/host/fs' / (name + '.c')), str(ROOT / 'tests/host/fs/fake.c'),
+                            str(ROOT / 'src/kernel/lib/sha256.c'),
+                            *[str(ROOT / 'src/kernel/fs' / k) for k in self.KERNEL], '-o', str(program)], check=True)
+        return program
+
+    def kernel_plan(self, volume, mode):
+        program = self.build('native_plan_test')
+        accounts = self.work / 'accounts.txt'
+        accounts.write_text(''.join(f'{uid} {old} {migrate.USERS}/{folder}\n' for old, (uid, folder) in ACCOUNTS.items()))
+        bundled = self.work / 'bundled.txt'
+        bundled.write_text(''.join(entry + '\n' for entry in BUNDLED))
+        result = subprocess.run([str(program), str(volume), str(accounts), str(bundled), mode], capture_output=True,
+                                text=True, timeout=300, env=dict(os.environ, TMPDIR=str(self.work)))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return [tuple(line.split('\t')) for line in result.stdout.splitlines()]
+
+    def test_kernel_planner_is_the_host_planner(self):
+        """The kernel's next operation equals the host plan's first one on every intermediate tree."""
+        subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/native_layout_migrate.py'), '--check'], check=True)
+        fold = lambda row: tuple(x.casefold() for x in row)
+        # Dry run: no blocker, and the same view rows.
+        rows = self.kernel_plan(self.base, 'check')
+        host = migrate.plan_volume(self.base, ACCOUNTS, BUNDLED)
+        self.assertEqual(sorted(fold(r[1:]) for r in rows if r[0] == 'ROW'), sorted(fold(r) for r in host.rows))
+        self.assertEqual([r for r in rows if r[0] != 'ROW'], [])
+        volume = self.copy('oracle.img')
+        steps = 0
+        while True:
+            operations = migrate.plan_volume(volume, ACCOUNTS, BUNDLED).operations
+            kernel = self.kernel_plan(volume, 'next')
+            self.assertEqual(len(kernel), 1, kernel)
+            if not operations:
+                self.assertEqual(kernel[0], ('DONE',))
+                break
+            self.assertEqual(fold(kernel[0]), fold(operations[0]), steps)
+            migrate.apply(volume, operations[0])
+            steps += 1
+        self.assertGreater(steps, 100)
+        print(f'L6 kernel planner: {steps} operations, each equal to the host plan on the current tree')
+
+    def test_kernel_planner_reports_the_host_blockers(self):
+        cases = (('/Windows/Profiles/u000003ea/x.txt', 3, '/windows/profiles/u000003ea'),
+                 ('/Windows/Desktop/Welcome.lnk', 1, None),
+                 ('/Program Files/NetSurfExtra/readme.txt', 1, None))
+        source = self.work / 'extra'
+        source.write_text('x')
+        for path, code, where in cases:
+            volume = self.copy('blocked.img')
+            parent = path.rsplit('/', 1)[0]
+            if not any(p.casefold() == parent.casefold() for p, _ in self.original):
+                run('mmd', '-i', volume, '::' + parent)
+            run('mcopy', '-i', volume, source, '::' + path)
+            self.assertNotEqual(migrate.plan_volume(volume, ACCOUNTS, BUNDLED).blockers, [])
+            rows = self.kernel_plan(volume, 'check')
+            self.assertEqual([r[0] for r in rows], ['BLOCK'], path)
+            self.assertEqual(int(rows[0][1]), code, path)
+            if where:
+                self.assertEqual(rows[0][2].casefold(), where)
 
     def test_kernel_reads_the_migrated_volume_by_its_old_names(self):
         scratch = self.work / 'marker3.tmp'

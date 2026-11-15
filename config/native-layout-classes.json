@@ -25947,7 +25947,9 @@
          ["3daf3da5947ca338ee566e0d51a3378bdabddfc42de041782a65e0073b7a532a", [77]],
          ["c4067594e65035149f20380d2ce14ae61c552254e17b05484051334ec2783788", [80]],
          ["3b9c8721b202761eb5abb06bbd4d38c352a9ab3c6cb50da090f8b51ae32c8da4", [82]],
-         ["5faa790a034088ace4e5a855b83783e39bf9cf19fb77d3d8da13bf703a1983b3", [280]]
+         ["5faa790a034088ace4e5a855b83783e39bf9cf19fb77d3d8da13bf703a1983b3", [280]],
+         ["ea0a7af7757e7eb96b1862e3534fbcd68bcdcd1f438ab3e8ade9bbc040c75b23", [315]],
+         ["93902cbac370ec8e29a8f726ffaf441ad8106587d4cefeb3e7d0d020d14f887d", [325]]
        ]},
       {"action": "retain", "folders": ["APPLICATIONS"],
        "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
@@ -25966,6 +25968,10 @@
        "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
          ["d06f805f31e289817ddcd0d85febf0130d3ec29cedac9fc2f17f346f009678b1", [245]],
          ["8f94fe0abc5402cf80275bfd7b58592b32e5d28ca9edc5970429e49f7965df81", [281]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_COMMAND", "COMPAT_WINDOWS"],
+       "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
+         ["c4b74ff241bb0934edaf326058201d4f3033a91b424cd8455b30db01d5b811f4", [316]]
        ]}
     ],
     "apps/desktop/profile_path.h": [
@@ -25981,6 +25987,255 @@
        "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
          ["58a73b91b2df23a976af6df24111a2645c6bc11023863bfd666c4416c262082a", [12]],
          ["a42c078bf42206f6570a46bbc338181193afc97c1ba3bdfcc5b46bbbae18b74a", [18]]
+       ]}
+    ],
+    "src/kernel/fs/native_plan.c": [
+      {"action": "view", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["685aef05e298fca42f4a5ebeb644927718e90d258010f7be9c6c26213d20d5db", [30]]
+       ]},
+      {"action": "view", "folders": ["APPLICATIONS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["da7f333dd45a72d1d6b771484f34b0130f2e242fb4b4dc566522678962218064", [65]]
+       ]},
+      {"action": "view", "folders": ["SYSTEM", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["4199f0f4921bf1f3281d867965643a2121a3ff380420c377a87450d4781068a1", [67]]
+       ]},
+      {"action": "view", "folders": ["NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["b9cf6c0b1b85a8a30ba3be410baf03303b1ab1cbdffeeffea5e55b3b1b011037", [89]]
+       ]},
+      {"action": "view", "folders": ["PROFILE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["7947cf139329a77df6e630a07c853374dd30481bea6bd3087e9dfb7d2c4ce69d", [93]],
+         ["8b5d0a94b47241d8275c0f91543d0614054e7e542202da221c2843afc174b855", [95]],
+         ["7a73d1598ef5bdcb9735e31fe01bf2b2a35dbc97712aeca42b476021a509d4e9", [106]]
+       ]},
+      {"action": "view", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["40d55a32f00ebf019468ef9364ab88f28aea5fe4a6989c184cd829590f3c7f40", [140]]
+       ]}
+    ],
+    "src/kernel/fs/native_plan.h": [
+      {"action": "view", "folders": ["USERS", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["14a83ce3cae2825fca0d99cd42fd461a293691df4b52de127368520991ba6841", [18]]
+       ]},
+      {"action": "view", "folders": ["APPLICATIONS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["2e0b9ca1264100e6becf1c06f1a5e36c28652110f2b7e5fff6c177f7afaa7baf", [37]]
+       ]}
+    ],
+    "src/kernel/fs/native_plan.inc": [
+      {"action": "view", "folders": ["SHARED", "DOCUMENTS", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["f7fd73d7f481b5a616b24aa7837443ba1411d90d7b85ba46b756a2ca991d33e4", [4]],
+         ["74c173337d05224afa535ce5c966ca60ca81eca0b99631ca98a9f6cbcf6d14f7", [81]]
+       ]},
+      {"action": "view", "folders": ["SHARED", "DESKTOP", "DOCUMENTS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["96595c9949d8aea2ce8f4080ce981880f3c67bd8cdce9be2dcd19e6e7e56007e", [5]]
+       ]},
+      {"action": "view", "folders": ["SHARED", "MUSIC", "DOCUMENTS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["44aa41a1ccdbf3edfdd0234404d52278f2acd3992fab7807114a4a7cbb978326", [6]]
+       ]},
+      {"action": "view", "folders": ["SHARED", "PICTURES", "DOCUMENTS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["b8a867f5cd88ccd45a65e789221d59e4072e0de941ec171edb4bde5a6e580e47", [7]]
+       ]},
+      {"action": "view", "folders": ["SHARED", "VIDEOS", "DOCUMENTS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["f7616cd78e2ba839dae7c090127f86b355558d5d4699860a50136fa38b2deb74", [8]]
+       ]},
+      {"action": "view", "folders": ["PROGRAM_FILES", "APPLICATIONS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["f098406ec07a19151b8a373aa9179dd473f31dc00fb8918c30ce95c7615124d9", [9]],
+         ["7b45e406d5b0046ef449c5fef6c732749459b5cf1cab81bd0e0e5106c11faf85", [10]]
+       ]},
+      {"action": "view", "folders": ["SYSTEM", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["181ec1c96c10f956a7dd3fc7bad2ceb25e2c68987b8f50952d4f1c515a06cae5", [11]],
+         ["a34524f907e200939e7e5919ded068ce4c2f3a61883c2b9c8ae6b1fce7ec5c64", [12]],
+         ["e0e887f71520758087c4d803356af7cda6e92805fa9dd88b473f2c94e53ee3ba", [13]],
+         ["44de65970c27b76527c27031b0d980b453444542cfd0bf552b425f50580efac3", [14]],
+         ["cf3a7847ec2f31d0651fbeb896018ad33a471d9d1ab52e119ceb48265d615e6f", [15]],
+         ["60bc8f4ae41fdc53ee7d48ea5a6115074e2d92879e1de62356bd87e10e250725", [16]],
+         ["3b43f70d3e4d204eb65f560b81b716c06f3a5bb3f9f18ab9d4fee5098a91b275", [17]],
+         ["82d488284c7abba4fce3f8c508e8d8c6b032c536f67782028fce6ffb5cfcb81d", [18]],
+         ["d5f9e3898bf4dd11a127d478447393f91148eb9e7566eebba8fbb12bec089243", [19]],
+         ["3edc0df5ad5cfbee09ab1301a82b67302c76408e52e3e04e9bada7a8679b38ea", [20]],
+         ["6bf3c5329d07904fed90d7600eb2ba73cc5bea58418df3f870ff1685baf33263", [21]],
+         ["223c62f5618a7b8d3a17b642c8db919e2ede044a3a232957b7ab8cf04e655d6a", [22]],
+         ["fbb01a5e4ab2c09f360f221f37ab9f5f87eba74fb7424bed314184105be2c5d3", [23]],
+         ["e05c85ebbdb1f5ed0e83a17c50eb7ac7c191934d9a257dbfccbbaabf8d4f585b", [25]],
+         ["39563e399a8159fdbec1848811cd03f9ef67c84f3b98f15a25c2ae32a731b213", [26]],
+         ["92114c378dcdbc98823dce9a2160f4ab12b746d1b788597ebbf2b7da096248b5", [27]],
+         ["562320298694c6c50f69d178767601bbeb9e8f5dbea95a35a26e726074dec63c", [29]],
+         ["bbecce254226501c064d0908ae01a6af05c9657662c2d4ef3e5b6c97d8ebc89c", [30]],
+         ["63c3f9ef47439bb141c752a86c5b717aa24506c8702f192f0e748671a14a9924", [31]],
+         ["9c32ce0c6f5d41db31f27b095555e89d27cf3101e087641e3d8abf54dbcdd209", [32]],
+         ["2869908df4d97847e7b5b9d07d44fd0ea479c957ba1772fa422c2f2b623fa3ed", [33]],
+         ["c38ed6deb58eff0889f4f1659818ab3a479a2ab42d2e9f52593ff590f110c8e9", [34]],
+         ["5a929d6b7935bc971f20d41f822fb39b035b3f24992e04e69ffd7c4a11bbbbb5", [84]],
+         ["50c36e720fe09aa4fd1091ec789476a3c2b05f97cdaf367b1b21b06a59755671", [85]],
+         ["afeb57894c3f3a7bfdc5de398475a83852c64d86a910e57eb302353a5ce51674", [86]],
+         ["c31e8c8e2f5f509b6b267048523c6436fead430a1da768210cbc3dd10660a552", [87]]
+       ]},
+      {"action": "view", "folders": ["REGISTRY", "SYSTEM", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["f92e8f444a208b5d1b82b2642d776295d99cb3567f0747b4c10aa90544fd126a", [24]]
+       ]},
+      {"action": "view", "folders": ["SETTINGS", "SYSTEM", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["7b07fa6e4e1809d1da013ab0c8aef709941aebdc5c4028fb7a2c21abf113e477", [28]]
+       ]},
+      {"action": "view", "folders": ["TEMP", "SYSTEM_TEMP", "SYSTEM"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["a6d6bb4b5de40611c60bea734190d80c4db22c99857a6cd2d682a1a3899076cf", [35]]
+       ]},
+      {"action": "view", "folders": ["COMPAT_WINDOWS", "SYSTEM", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["5131c32a11910864e9b18e5633f1d2b80db07467e3fabb65024ebf4eca05b781", [36]],
+         ["1bb91ec96a28bcb449d81e0bbd45661736755fc3193d29848c2d39422f6bc1ca", [38]],
+         ["266737af507867b2c5b812f9e9cd1b44688d98e66b42545b55a4f6d40fbedcbb", [40]],
+         ["cdcc7a49e417601dc374a8da9a2541122bab7910da4be067c0694623fb031784", [41]],
+         ["16446e144773d52fd5049623163a70d96a48ec57f342f5d8c6cf4f1102cb713f", [42]],
+         ["edb625ea29a39cd8db9e9b710db02a02d3a6aa1e75f8c9b89c35d3d9d29772df", [43]],
+         ["677bf18162607b3c2d6902b61cee87fbe83a4f676ce353b9533670e038b63d5f", [47]],
+         ["8e020ff464ef017a8665c458301fa1a39e0875dd151e1979df752b5f321ee7f4", [49]],
+         ["ec693cd14dcc49c872306aad9e2ab3beaf221b523dcdb06fd92a8389cca31cb5", [88]]
+       ]},
+      {"action": "view", "folders": ["COMPAT_COMMAND", "COMPAT_WINDOWS", "SYSTEM"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["bc121af31d95b0cce07f57ca1cc47a242410ac88c7f61ec9adddd326c4e26eb5", [37]]
+       ]},
+      {"action": "view", "folders": ["SHARED", "DESKTOP", "COMPAT_WINDOWS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["52b6566e33441712d26638804df92ef53a46ed4ffe03edc0d5a574a75d124841", [39]]
+       ]},
+      {"action": "view", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["ceda915540bbed4b96b04792105e8bc863744272de38bb02174ae9199351ceb5", [44]]
+       ]},
+      {"action": "view", "folders": ["USERS", "SHARED", "COMPAT_WINDOWS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["c72ba3e271d7fb25c5b7e8a296f5f27033398ebf7a4d79ac8930fe7e7ca170f5", [45]]
+       ]},
+      {"action": "view", "folders": ["USERS", "COMPAT_WINDOWS", "SYSTEM"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["2833762c075aa40438bc56a78721886dd4f38ed385fe20f3faac7212cf1711d5", [46]]
+       ]},
+      {"action": "view", "folders": ["SHARED", "START_MENU", "COMPAT_WINDOWS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["51b208cc9ada9f6252298d3939077e1e1c9da9fc28d16b67a4003eb25b785482", [48]]
+       ]},
+      {"action": "view", "folders": ["SYSTEM"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["c7d744beabed394052ec25b18a4dff6dd51a58998b19ebbd9dcde110ddcd1b27", [50]],
+         ["f4f703381cc915b89cc9c6bc41db2c01645e9f23f78d5d7fbf0e3fce1e136a67", [51]],
+         ["5477397239cbcdcdaa630f57dcbf5b107e0acfdea7312deef5118c44bb974845", [52]],
+         ["9270d097fdc3f37a049c73a12f0c09bfbca1597efecb89b5b1b17a2fc3a3ea44", [53]],
+         ["26c5f20789096809bed4bf3e198fe30ac0a6ee7e70cdb5e6228a646c7b5a78f4", [54]],
+         ["6b4c6067cbb445df7f7674568bf484e7fd06331fad5c187dd5e964ede7095602", [94]]
+       ]},
+      {"action": "view", "folders": ["UPDATE", "SYSTEM"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["82e1a170993bd32ab67aea748259a166b924c253db9b014c1d8356d0ba2d14b5", [55]],
+         ["5a8e7d48bd9dc1fa5d14b98adc7ec89f04186d90b30c87b43cac938496a53e99", [95]]
+       ]},
+      {"action": "view", "folders": ["ROLLBACK", "SYSTEM"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["d6b8714426778b4da345a61198b8df1793332b6abcc6f2716be34caee5e67bda", [56]]
+       ]},
+      {"action": "view", "folders": ["LOCAL", "ROAMING", "SETTINGS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["bdc2478539fd5aa481c96ddec4cedea1c557cee121b7d17e48c006199a9a9e99", [59]]
+       ]},
+      {"action": "view", "folders": ["LOCAL", "ROAMING", "TEMP"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["8717600b2834ba732012781707d36e377a20a447a0642a337a7e707598e4be51", [60]],
+         ["843a758b6f6a2247a5bd77e5da6acbe3c40a550a4b07a81aeaadf264c9795c44", [61]]
+       ]},
+      {"action": "view", "folders": ["PICTURES", "DOCUMENTS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["4570473dfd699744a4a7e77cfa7e46d27ed3e6c8f27b996268454b57965751ab", [62]]
+       ]},
+      {"action": "view", "folders": ["DESKTOP", "DOCUMENTS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["0a2586c4e13df1e7148b4331313fe6aa3b523489cb6b9db653104565ef4ef3fa", [63]]
+       ]},
+      {"action": "view", "folders": ["VIDEOS", "DOCUMENTS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["2802404da4f924feba59bb737ffe748552fc421f48bb3bbf7fd886626b34730f", [64]]
+       ]},
+      {"action": "view", "folders": ["ROAMING"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["1b55ae603fcf4ce76fed9f8b20313447b6331a24d7967cfa623b2f138679f957", [65]]
+       ]},
+      {"action": "view", "folders": ["MUSIC", "DOCUMENTS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["fa779bc8462b7ade4d451115ba48d4ee13047a318231c665316abb3aa9aab2b9", [66]]
+       ]},
+      {"action": "view", "folders": ["LOCAL", "ROAMING"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["dc2f8a6c3d5a2b1e16b7226891bc08572a6adf50ac955cc81fd93b2334a74f6d", [67]],
+         ["4bcc80c2f43222ae66447a41cb6446d5acbf617b7d2348ec09e053751285426d", [68]]
+       ]},
+      {"action": "view", "folders": ["PROGRAM_FILES"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["767180a3dacdc2188f29719f6ec6ac86ec4945a80d2396d0c08e9b2c952b9f41", [71]],
+         ["b20f1e04afda552ef77e1ca584ca3888ee6c35193eb5b1a00e58966ca82e3db6", [74]]
+       ]},
+      {"action": "view", "folders": ["DOCUMENTS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["02a33326665615785d458d6ef7bd0e17aabcb86fdd407786ff6e17cc7a31c59e", [72]]
+       ]},
+      {"action": "view", "folders": ["START_MENU", "COMPAT_WINDOWS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["44dfbe6312dc8bc6145ba62d95f24f72a046243aa0879ae34aaec36b21ddd766", [73]]
+       ]},
+      {"action": "view", "folders": ["NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["1806e8f794cc391ee3994125a6cd64127311e9a47af3b935c44c1a626578fa71", [77]]
+       ]},
+      {"action": "view", "folders": ["USERS", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["e98ac25d8b516fd7f7739dd0f5b9420a5d0fba1a6d45b1a2a617218581d06606", [78]]
+       ]},
+      {"action": "view", "folders": ["SHARED", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["1323d17ad88194f0865103a2988cc907742db4541a75ab2ed84988fa82f43d70", [79]]
+       ]},
+      {"action": "view", "folders": ["SHARED", "DESKTOP", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["392a92851986e25792d164202ca547ee4821a58b167af3bf55de4337499f9dac", [80]]
+       ]},
+      {"action": "view", "folders": ["SHARED", "START_MENU", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["a641bdc16020c160d953492e7aeef52854c9e1369c9ee4b556912ea8267d0cd8", [82]]
+       ]},
+      {"action": "view", "folders": ["SHARED", "START_MENU", "APPLICATIONS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["6f89e554edd57b5fac2a5e5dbf9ce6fc0bc4c62e894c105ca124792237c87844", [83]]
+       ]},
+      {"action": "view", "folders": ["TEMP", "COMPAT_WINDOWS", "SYSTEM"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["a534bd30b24a7d0aee80eafba122650f4c8db5e658ded1ee2a72faf94e7b818f", [89]]
+       ]},
+      {"action": "view", "folders": ["TEMP", "SYSTEM", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["8ae052040701efdb76c7cae5334899233473f03ecb92c79e7b720a69f3c33178", [90]]
+       ]},
+      {"action": "view", "folders": ["SYSTEM", "PROFILE", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["41b9745b825e89bd862e8e18ab368f67bfbf32013075700f4ec84077b76d2fde", [91]],
+         ["3141810f59f1ba8ba310fa4d2f4835a7c987fd78a96e95f76f19e68ef910d8db", [92]]
+       ]},
+      {"action": "view", "folders": ["APPLICATIONS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["d59b6b734d5dc96d89f20871157d0c531d632afb0eaac7d09ae3a4c1d0af9072", [93]]
        ]}
     ]
   }
