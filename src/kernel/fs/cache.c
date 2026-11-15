@@ -1261,6 +1261,14 @@ int cache_reserve(struct block_cache *c, struct blkdev *d,
     struct cache_device *s=device(c,d);
     if (!s) { fs_lock_drop(&c->lock); return -FS_ENOSPC; }
     *r=(struct cache_reservation){.cache=c,.dev=d,.generation=d->media_generation,.epoch=s->epoch,.count=count};
+    /* The hot path bypasses get(), including its parent-view refresh.
+     * Admission owns no namespace lock; refresh here, then validate the
+     * identity captured before it, before either path can pin any bytes. */
+    if (c->refresh) c->refresh(c->refresh_ctx,d);
+    e=reservation_status(r,0);
+    if (!e) e=blkdev_range(d,set[0].lba,1);
+    if (!e && !d->read) e=-FS_EINVAL;
+    if (e) { memset(r,0,sizeof(*r)); fs_lock_drop(&c->lock); return e; }
     /* fx-is5hl: a metadata version often rewrites only resident dirty FAT,
      * directory or FSInfo sectors. It consumes no new dirty credits. Pin
      * the complete set atomically before any sleep; the general admission
@@ -1742,10 +1750,15 @@ int cache_ordered_tick(struct block_cache *c, struct blkdev *d) {
 }
 bool cache_lookup_version(struct block_cache *c, struct blkdev *d, uint64_t *accepted, uint32_t *epoch) {
     if (!c || !d || !accepted || !epoch || fs_request_check()) return false;
-    if (c->refresh) c->refresh(c->refresh_ctx,d); /* generation-only, before any hint hit */
-    fs_lock_take(&c->lock); /* same namespace -> cache FIFO order as cache_peek */
+    /* A contended cache owner may itself be refreshing a CD view. Hints
+     * are optional: fall back outside namespace ownership rather than wait. */
+    if (!fs_lock_try_take(&c->lock)) return false;
     struct cache_device *s=device(c,d);
-    bool valid=s && !s->error && current(s,d,s->epoch,d->media_generation) && !fs_request_check();
+    /* General refresh may wait behind a transport-held CD-view mutex.
+     * Only published scalars are safe under namespace ownership. Unknown
+     * refresh providers decline hints until they supply that predicate. */
+    bool valid=s && !s->error && current(s,d,s->epoch,d->media_generation) &&
+        (c->lookup_current ? c->lookup_current(c->refresh_ctx,d) : !c->refresh) && !fs_request_check();
     if (valid) { *accepted=s->accepted; *epoch=s->epoch; }
     fs_lock_drop(&c->lock); return valid;
 }

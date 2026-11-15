@@ -31,6 +31,10 @@ static void refresh_partition(void *ctx,struct blkdev *dev) {
     (void)ctx;
     for (unsigned i=0;i<2;i++) if (dev==&partitions[i].block) (void)blkpart_device(&partitions[i]);
 }
+static bool partition_current(void *ctx,struct blkdev *dev) {
+    (void)ctx;
+    return !physical.quarantined && dev->media_generation==physical.media_generation;
+}
 static uint32_t barriers, transactions, lookups;
 void cache_barrier_observer(uint32_t ms,uint64_t bytes,int error) {
     (void)ms; (void)bytes; (void)error; barriers++;
@@ -187,6 +191,7 @@ int main(int argc,char **argv) {
         CHECK(!vfs_attach(&vfs,2+i*2,&volumes[i]));
     }
     cache.refresh=refresh_partition;
+    cache.lookup_current=partition_current;
     CHECK(!files_attach(&vfs,&space));
     client_thread=make_process(proc_supervisor(),&client); g_current=client_thread->task; g_current->state=T_RUNNING;
     static struct w32_process state; client->w32=&state;
