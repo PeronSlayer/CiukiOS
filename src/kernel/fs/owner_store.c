@@ -18,7 +18,7 @@ static void record_put(uint8_t *p,const struct owner_record *r)
     op64(p+24,b->volume); op64(p+32,b->locator); memcpy(p+40,b->path,64); memcpy(p+112,r->proof,32);
     fs_wr32(p+144,r->retired|(r->pending?2u:0u));
 }
-static int record_get(struct owner_store *s,struct owner_record *r,const uint8_t *p,bool profile)
+static int record_get(struct owner_store *s,struct owner_record *r,const uint8_t *p,bool profile,unsigned layout)
 {
     memset(r,0,sizeof(*r)); struct owner_binding *b=&r->binding;
     b->uid=fs_rd32(p); b->action=fs_rd32(p+4); b->key=ow64(p+8); b->generation=ow64(p+16);
@@ -27,7 +27,7 @@ static int record_get(struct owner_store *s,struct owner_record *r,const uint8_t
     if(!b->key || b->key>s->key_high || !b->locator || b->locator>s->locator_high ||
        !b->generation || b->generation>s->generation_high || b->volume!=s->volume ||
        (b->uid!=500 && b->uid!=501 && (b->uid<1000 || b->uid==UINT32_MAX) && (profile || b->uid!=0)) ||
-       !opadded(p+40,64) || (profile && !owner_profile_root(b->path)) ||
+       !opadded(p+40,64) || (profile && !(owner_profile_path(b->path) || (layout && nl_name_native_root(b->path)))) ||
        b->action<1 || b->action>3 || fs_rd32(p+144)>3 || !ozero(p+104,8) || !ozero(p+148,12)) return -EIO;
     return 0;
 }
@@ -63,7 +63,7 @@ static int store_encode(const struct owner_store *s,uint8_t *p,size_t cap,size_t
     }
     sha256(p,n,p+128); *bytes=n; return 0;
 }
-static int store_decode(struct owner_store *s,uint8_t *p,size_t n)
+static int store_decode(struct owner_store *s,uint8_t *p,size_t n,unsigned layout)
 {
     if(n<STORE_HEADER || memcmp(p,"CIUKIOWN",8) || fs_rd32(p+8)!=1 || fs_rd32(p+12)!=STORE_HEADER ||
        !ow64(p+16) || memcmp(p+24,s->sid,12) || ow64(p+40)!=s->volume ||
@@ -90,19 +90,19 @@ static int store_decode(struct owner_store *s,uint8_t *p,size_t n)
     if(n-at<(size_t)RECORD_BYTES*total) return -EIO;
     for(unsigned i=0;i<total;i++,at+=RECORD_BYTES) {
         struct owner_record *r=i<s->profile_count?&s->profiles[i]:&s->roots[i-s->profile_count];
-        int e=record_get(s,r,p+at,i<s->profile_count); if(e) return e;
+        int e=record_get(s,r,p+at,i<s->profile_count,layout); if(e) return e;
         for(unsigned j=0;j<i;j++) {
             const struct owner_record *old=j<s->profile_count?&s->profiles[j]:&s->roots[j-s->profile_count];
             if(old->binding.key==r->binding.key || old->binding.locator==r->binding.locator ||
                (i<s->profile_count && (old->binding.uid==r->binding.uid ||
-                (owner_layout()?nl_name_fold_equal(old->binding.path,r->binding.path):osame(old->binding.path,r->binding.path))))) return -EIO;
+                (layout?nl_name_fold_equal(old->binding.path,r->binding.path):osame(old->binding.path,r->binding.path))))) return -EIO;
         }
     }
     /* Active proofs precede the receipt vector. Their count is in the
      * active receipt, so the header carries the exact byte span at 184. */
     unsigned pending=fs_rd32(p+184);
     if(pending>32 || ((active==UINT32_MAX)!=(!pending)) || n-at<(size_t)pending*RECORD_BYTES) return -EIO;
-    for(unsigned i=0;i<pending;i++,at+=RECORD_BYTES) { int e=record_get(s,&s->pending[i],p+at,true); if(e) return e; }
+    for(unsigned i=0;i<pending;i++,at+=RECORD_BYTES) { int e=record_get(s,&s->pending[i],p+at,true,layout); if(e) return e; }
     uint64_t prior=s->floor;
     struct owner_request *q=oalloc(sizeof(*q)); if(!q) return -ENOMEM;
     int error=0;
@@ -119,7 +119,10 @@ static int store_decode(struct owner_store *s,uint8_t *p,size_t n)
         r->transaction=g; r->generation=generation; r->state=state; r->count=count; r->request_bytes=bytes;
         at+=32; memcpy(r->body,p+at,bytes+32*count); at+=bytes+32*count;
         s->receipts[s->receipt_count++]=r; unsigned op;
-        error=owner_request_decode(q,&op,r->body,bytes);
+        /* Settled receipts are immutable history, including native requests
+         * retained after a physical inverse. Active requests still obey the
+         * selected layout's live syntax gate. */
+        error=owner_request_decode_layout(q,&op,r->body,bytes,i==active?layout:1u);
         if(!error && (q->volume!=s->volume || memcmp(q->sid,s->sid,12) || q->transaction!=g)) error=-EIO;
         if(error) break;
         for(unsigned j=0;j<count;j++) {
@@ -151,7 +154,10 @@ int owner_persist(struct owner_store *s)
     ofree(p,n); if(e) s->ready=false; return e;
 }
 int owner_load(struct owner_store *s,bool fresh)
+{ return owner_load_layout(s,fresh,owner_layout()); }
+int owner_load_layout(struct owner_store *s,bool fresh,unsigned layout)
 {
+    if(layout>1) return -EINVAL;
     uint8_t markers[2][48]; uint64_t sequence[2]={0};
     for(unsigned i=0;i<2;i++) {
         size_t n=0; int e=s->io.read(s->io.ctx,i+2,markers[i],48,&n);
@@ -167,7 +173,7 @@ int owner_load(struct owner_store *s,bool fresh)
     int e=s->io.read(s->io.ctx,slot,p,cap,&n); uint8_t digest[32];
     if(!e && n>cap) e=-EIO;
     if(!e) { sha256(p,n,digest); if(n!=cap || memcmp(digest,markers[slot]+16,32)) e=-EIO; }
-    if(!e) e=store_decode(s,p,n);
+    if(!e) e=store_decode(s,p,n,layout);
     if(!e && s->sequence!=sequence[slot]) e=-EIO;
     ofree(p,cap); return e;
 }

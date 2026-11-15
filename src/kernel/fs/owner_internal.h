@@ -39,6 +39,9 @@ static inline uint8_t *receipt_results(struct owner_receipt *r) { return r->body
 int owner_reply(const struct owner_request *,const struct owner_receipt *,unsigned state,void *,size_t,size_t *);
 int owner_persist(struct owner_store *);
 int owner_load(struct owner_store *,bool fresh);
+/* Maintenance reader: syntax only, no namespace verification or admission.
+ * The caller validates the complete moved set before publishing a snapshot. */
+int owner_load_layout(struct owner_store *,bool fresh,unsigned layout);
 int owner_save_records(struct owner_store *,const struct owner_request *,struct owner_receipt *);
 int owner_pending_records(const struct owner_store *,const struct owner_request *,const struct owner_receipt *,struct owner_record *);
 int owner_checkpoint_call(struct owner_store *,const struct owner_request *,unsigned,const void *);
