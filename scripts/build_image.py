@@ -874,7 +874,8 @@ def check_payloads(image, payloads, directories):
     display_names = {name for name in ("Programs", "Documents", "System", "Games")
                      if "/" + name in directories}
     if display_names:
-        listing = subprocess.run(["mdir", "-b", "-i", volume, "::/"], cwd=ROOT,
+        # -a: layout 1 keeps /System as a hidden anchor (native layout); its long name still counts.
+        listing = subprocess.run(["mdir", "-a", "-b", "-i", volume, "::/"], cwd=ROOT,
                                  check=True, capture_output=True, text=True).stdout
         names = {line.rstrip("/").rsplit("/", 1)[-1] for line in listing.splitlines()}
         for name in sorted(display_names):
