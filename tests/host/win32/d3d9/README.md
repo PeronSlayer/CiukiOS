@@ -85,3 +85,13 @@ GPU blit and i810's RGB565 ring packet. VIA's independent engine model copies
 distinct front/back bytes to scanout and checks that both allocations survive;
 there is one GPU copy per selected-plane presentation. These tests do not
 replace retail-title or physical rendering evidence.
+
+The fx-d3dcaps fixtures now also require exact TextureOpCaps, stage/texture
+counts and source/destination blend caps on Savage, SiS 300 and Rage 128.
+All versions test unsupported operations, arguments, modifiers, coupled alpha,
+later DIFFUSE, excess stages and Savage blend factors through ValidateDevice.
+The legacy families additionally draw REPLACE, DECAL, ADD where exposed, and a
+CURRENT-only stage before a sampled stage. Existing MODULATE, multitexture,
+alpha, selected-plane Flip/Present and resource lifecycle gates stay enabled.
+The host packet observer checks drawable destinations on these families too.
+No fixture certifies SiS 315 or original Windows 98 driver capability dumps.
