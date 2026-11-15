@@ -311,7 +311,7 @@ void du_control_help(struct du_widget *w)
 int du_focusable(const struct du_widget *w)
 {
     return !w->hidden && !w->disabled && (w->kind == DU_EDIT || w->kind == DU_LISTVIEW ||
-           w->kind == DU_TREE || w->kind == DU_BUTTON || w->kind == DU_TOOLBUTTON || w->kind == DU_TABS || w->kind == DU_TEXTAREA ||
+           w->kind == DU_TREE || w->kind == DU_BUTTON || w->kind == DU_TOOLBUTTON || (w->kind == DU_TABS && w->count) || w->kind == DU_TEXTAREA ||
            w->kind == DU_CHECKBOX || w->kind == DU_RADIO || w->kind == DU_CANVAS ||
            w->kind == DU_COMBO || w->kind == DU_TRACKBAR);
 }
@@ -1101,7 +1101,10 @@ int du_tabs_hit(const struct du_widget *w, int x, int y)
 static void draw_tabs(struct du_canvas *c, const struct du_widget *w, int focused)
 {
     struct du_rect b = w->box;
-    int base = b.y + DU_TAB_H - 1, platinum = desk_theme->control_style == DESK_CONTROLS_PLATINUM;
+    /* fx-w98ui (design language, "Pages"): a tab control without tabs is the
+     * bare page panel of a single-page sheet, so every Control Panel page
+     * keeps the same framed body whether or not it has sibling pages. */
+    int base = w->count ? b.y + DU_TAB_H - 1 : b.y, platinum = desk_theme->control_style == DESK_CONTROLS_PLATINUM;
     struct du_rect page = {b.x, base, b.w, b.y + b.h - base};
     du_fill(c, page, DU_FACE);
     if (platinum) {

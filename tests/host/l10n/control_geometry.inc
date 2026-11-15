@@ -2,16 +2,19 @@
  * SPDX-License-Identifier: MIT */
 static void geometry_check(const char *name)
 {
-    const struct du_widget *tree=du_get(&u,CP_CATEGORY), *list=NULL, *status=NULL;
+    const struct du_widget *tree=du_get(&u,CP_CATEGORY), *list=NULL, *status=NULL, *header=NULL;
     for (unsigned i=0;i<u.count;i++) {
         if (u.widgets[i].kind==DU_LISTVIEW) list=&u.widgets[i];
+        if (u.widgets[i].kind==DU_HEADER) header=&u.widgets[i];
         if (u.widgets[i].kind==DU_STATUS) status=&u.widgets[i];
     }
     assert(tree && list && status);
-    int ok=tree->box.x==8 && tree->box.y==8 && list->box.y==8 &&
-        list->box.x==tree->box.x+tree->box.w+8 &&
+    /* fx-w98ui: the right pane is the category header band, its description and the applet icons;
+     * the header and the list share the pane's edges and the list ends with the category tree. */
+    int ok=header && tree->box.x==8 && tree->box.y==8 && header->box.y==8 && list->box.y>header->box.y+header->box.h &&
+        list->box.x==tree->box.x+tree->box.w+8 && header->box.x==list->box.x && header->box.w==list->box.w &&
         list->box.x+list->box.w==u.canvas.width-8 &&
-        tree->box.h==u.canvas.height-36 && list->box.h==tree->box.h &&
+        tree->box.h==u.canvas.height-36 && list->box.y+list->box.h==tree->box.y+tree->box.h &&
         status->box.x==0 && status->box.w==u.canvas.width && status->box.h==20 &&
         status->box.y==u.canvas.height-20 && tree->box.y+tree->box.h==status->box.y-8;
     if (!ok) printf("GEOMETRY %s tree=%d,%d,%d,%d list=%d,%d,%d,%d status=%d,%d,%d,%d\n",

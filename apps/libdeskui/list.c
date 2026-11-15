@@ -40,8 +40,21 @@ static int cell_h(const struct du_widget *w) { return w->view == DU_THUMBS ? THU
 struct layout {
     struct du_rect body, area, header;
     struct du_sb v, h;
-    int has_v, has_h, rows, cols, visible, colw;
+    int has_v, has_h, rows, cols, visible, colw, gutter;
 };
+
+/* fx-w98ui (design language, "Lists"): a List, Small Icons or Details row
+ * keeps the 16 px icon slot only when some item has a small icon. A list of
+ * plain text (schemes, fonts, regions, sound events) starts its labels
+ * under the column header caption instead of 20 px to its right. */
+#define LIST_ICON_GUTTER 20
+#define LIST_TEXT_GUTTER 4
+static int list_gutter(const struct du_widget *w)
+{
+    if (w->kind != DU_LISTVIEW) return LIST_ICON_GUTTER;
+    for (unsigned i = 0; i < w->count; i++) if (w->items[i].icon16) return LIST_ICON_GUTTER;
+    return LIST_TEXT_GUTTER;
+}
 
 static int name_width(const struct du_widget *w)
 {
@@ -50,7 +63,7 @@ static int name_width(const struct du_widget *w)
         int t = w->items[i].text[0] ? du_text_width(w->items[i].text[0]) : 0;
         if (t > widest) widest = t;
     }
-    widest += 22 + 12;
+    widest += list_gutter(w) + 2 + 12;
     return widest < 90 ? 90 : widest > 240 ? 240 : widest;
 }
 
@@ -71,6 +84,7 @@ static struct layout compute(const struct du_widget *w)
     struct layout l; memset(&l, 0, sizeof(l));
     l.body = (struct du_rect){w->box.x + 2, w->box.y + 2, w->box.w - 4, w->box.h - 4};
     l.area = l.body;
+    l.gutter = list_gutter(w);
     int count = (int)w->count;
     if (w->kind == DU_LISTVIEW && w->view == DU_DETAILS) {
         l.header = (struct du_rect){l.body.x, l.body.y, l.body.w, HEADER_H};
@@ -326,9 +340,9 @@ static struct du_rect label_rect(const struct du_widget *w, const struct layout 
         int lw = du_text_width(lines[0]); for (unsigned k = 1; k < n; k++) if (du_text_width(lines[k]) > lw) lw = du_text_width(lines[k]);
         return (struct du_rect){r.x + (cell_w(w) - lw) / 2 - 2, r.y + (w->view == DU_THUMBS ? 67 : 38), lw + 4, (int)n * 13 + 3};
     }
-    int limit = (w->view == DU_DETAILS ? (w->column_count ? w->columns[0].width : r.w) : l->colw) - 26;
+    int limit = (w->view == DU_DETAILS ? (w->column_count ? w->columns[0].width : r.w) : l->colw) - l->gutter - 6;
     if (tw > limit) tw = limit;
-    return (struct du_rect){r.x + 20, r.y + 1, tw + 4, DU_ROW - 2};
+    return (struct du_rect){r.x + l->gutter, r.y + 1, tw + 4, DU_ROW - 2};
 }
 
 struct du_rect du_list_label(const struct du_widget *w, unsigned index)
@@ -579,7 +593,7 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
         }
         du_icon_blit(c, r.x + 2, r.y + (DU_ROW - 16) / 2, it->icon16, 16, mode);
         struct du_rect lab = label_rect(w, &l, i);
-        int limit = (w->view == DU_DETAILS && w->column_count ? w->columns[0].width : l.colw) - 26;
+        int limit = (w->view == DU_DETAILS && w->column_count ? w->columns[0].width : l.colw) - l.gutter - 6;
         draw_label(c, lab, name, limit, sel || drop, act, focused || drop, window || drop, w->inactive_selection, base_ink);
         if (w->view == DU_DETAILS) {
             int x = r.x;

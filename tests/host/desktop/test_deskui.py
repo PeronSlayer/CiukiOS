@@ -37,16 +37,18 @@ TOOLKIT = ["apps/libdeskui/draw.c", "apps/libdeskui/widgets.c", "apps/libdeskui/
 # G16 (2026-10-24): deskui-open and the four Places frames re-pinned for the toolkit Open/Save As (New Folder, List/Details, Files of type).
 # F4-30 (2026-10-18): only deskui-open changes for the shared Places pane;
 # the four dialog-places-goldens.json frames cover mounted media and Save.
+# fx-w98ui (2026-11-15): input, menu, message, popup, progress, view0 and view2 re-pinned after review for the
+# design-language list gutter (plain-text rows start under the column caption, no empty icon slot).
 TOOLKIT_FRAMES = {
-    'deskui-input.xrgb': '72e8a91f02bdb8b2b5ef0bafe23a9dc1332152aef2280790299cfb5951c16da6',
-    'deskui-menu.xrgb': 'a9ffa04ca2ea5565a6a7ca8a99b32dc3c3b3d7e0edba6646be7d7ee31946cea9',
-    'deskui-message.xrgb': '23bca4045904f0bdc3311b8578b025328a1baa30b2b202b2f872ec8242f36f41',
+    'deskui-input.xrgb': '833d4dbf7f61a84da24006e5bb644f203f63186de8553ac95539be5aa15d1f81',
+    'deskui-menu.xrgb': 'b3cb2e3686ac688a699a0e95bd33936d545c0f0d0b7c29de95727161ccd104f4',
+    'deskui-message.xrgb': 'c9fcf655d31c722e5c0ed3f36782cf58ab914d6373600a7a8f1cc7c7ac9d33a4',
     'deskui-open.xrgb': 'f61f579f436666299669297bff40d933716f316fc9a0e04c2acc2aeee214caae',
-    'deskui-popup.xrgb': '0d67abb32369b6a755ed7f5247dea1389049a56297cef185087485cd8ec8035c',
-    'deskui-progress.xrgb': 'af6ac5d3e8525d71376d9d0768b53a9d45c4b0403e0289a1d2aab3837e7c9b76',
-    'deskui-view0.xrgb': '9269da40f4bd59ba2b6331b8382dcd432b1dd1089456a608fbeef7986f823c05',
+    'deskui-popup.xrgb': 'dc2bad25cc14e3a8191eff607178b315ff63f76b5352d4a0f84b2e8682d72e90',
+    'deskui-progress.xrgb': '05051fda30a7244bd4df8c569daccb75a811e2b783caa6046d4edc4f5b23ee10',
+    'deskui-view0.xrgb': 'f9f97342914d1a1652e937a6887561bb4e410261d19fe478d4a3379def15b232',
     'deskui-view1.xrgb': '26cc77326b0cc117215cd2389e275852a86b5a4a34109881bb8bb99e5e05758b',
-    'deskui-view2.xrgb': 'dc03906560ba1b1543e63a6d5959f7541d75651eecde32496f6c21eb0d2fc8d0',
+    'deskui-view2.xrgb': 'f61c16b04aac94a38300e7f84e569ecb439907964b39b608fe2f5ed21ed10e4e',
 }
 # G15 help widget frames.
 HELP_TOOLKIT_FRAMES = {
@@ -502,14 +504,15 @@ class DeskuiTests(unittest.TestCase):
             "tests/host/desktop/network_objects_test.c", *TOOLKIT],
             lambda folder: folder, frames=True, cflags=("-pthread",))
         self.assertIn("PASS Files network objects", stdout)
+        # fx-w98ui: dialup-connected, dialup-folder and find-computer re-pinned after review (list gutter).
         self.assertEqual(digests, {
-            "dialup-connected.xrgb": "b5d79cf4ed370ac8bc7ba2c1fc2cac86f00cdf9ebfebbab6e00f1509847a1914",
-            "dialup-folder.xrgb": "fad08e33f52591e9e729761d62d8114a7ff1e9db5336f02b90178ba68d3f462b",
+            "dialup-connected.xrgb": "1985d0c1bc5edf6c8b9bf669ca9268055f299a3caab811c9b9f1bc61b570a892",
+            "dialup-folder.xrgb": "4b4a11426281643dc001611a0086a0bfe75e80411655c221f86fab09c77ef3c1",
             "dialup-properties.xrgb": "cd560076e59c0f4701a0cd74e7d256054a6a806d45c38bc692e3d99961c512da",
             "dialup-server-types.xrgb": "a5d79820a84182c8d36f42f40abfec2528cdd5cb54e9ca09550618a1b476e4f0",
             "dialup-tcpip.xrgb": "a8c335c2f62ccb688c47116438d6b7d3b44f8d8d4f479868445b58f2dfede4e0",
             "dialup-vpn.xrgb": "ed094932cd809c38e595e11949d5ad99412a150542d6de47530336a7f5c54a33",   # fx-net-scope: Microsoft VPN Adapter
-            "find-computer.xrgb": "3189a0ac0d78761a673b356594511f5607b61092ea0d6eb5d96d0cd18fae6999",
+            "find-computer.xrgb": "d161aa1edb57d6f21c48ac498f48c41105de8d1bdaac88f0d920e25cf3e6c781",
         })
         print("NETWORK_OBJECTS", json.dumps(digests, sort_keys=True))
 

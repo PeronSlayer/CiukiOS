@@ -2,6 +2,7 @@
  * libdeskui widgets: geometry and hit-testing, keyboard/mouse behaviour,
  * menus, dialogs, timers, clipboard, focus releases and rendering frames. */
 #include "deskui.h"
+#include "internal.h"   /* du_focusable (fx-w98ui page panel check) */
 #include "textarea.h"
 #include <assert.h>
 #include "resize_transport.h"
@@ -255,7 +256,20 @@ int main(int argc, char **argv)
     assert(du_header_hit(list, 20, 65) == 0 && du_header_hit(list, 130, 65) == 1 && du_list_hit(list, 20, 65) == -1);
     assert(du_list_hit(list, 20, 80 + 3) == 0 && du_list_hit(list, 20, 80 + 17 + 3) == 1);
     assert(du_list_page(list) == 7);
-    struct du_rect lab = du_list_label(list, 1); assert(lab.x == 10 + 20 && lab.y == 80 + 17 + 1);
+    /* fx-w98ui (design language "Lists"): plain-text rows start under the column caption (4 px gutter);
+     * the 20 px icon slot is kept only when some item has a small icon. The old code always used 20. */
+    struct du_rect lab = du_list_label(list, 1); assert(lab.x == 10 + 4 && lab.y == 80 + 17 + 1);
+    {
+        static const uint32_t dot[16 * 16];
+        rows[5].icon16 = dot; lab = du_list_label(list, 1); assert(lab.x == 10 + 20);
+        rows[5].icon16 = NULL; lab = du_list_label(list, 1); assert(lab.x == 10 + 4);
+        /* A tab control without tabs is the bare page panel of a single-page sheet: no tab stop. */
+        static struct du_item pages[2]; pages[0].text[0] = "One"; pages[1].text[0] = "Two";
+        struct du_widget panel; memset(&panel, 0, sizeof(panel));
+        panel.kind = DU_TABS; panel.box = (struct du_rect){0, 0, 100, 80}; panel.items = pages;
+        assert(!du_focusable(&panel) && du_tabs_hit(&panel, 10, 5) == -1);
+        panel.count = 2; assert(du_focusable(&panel) && du_tabs_hit(&panel, 10, 5) == 0);
+    }
     du_list_ensure(list, 11); assert(list->scroll == 5); du_list_ensure(list, 0); assert(list->scroll == 0);
     list->view = DU_ICONS; assert(du_list_page(list) == 2 * 3);   /* 260 px: 3 columns, 2 rows of 68 px */
     assert(du_list_hit(list, 10 + 22 + 10, 62 + 4 + 10) == 0 && du_list_hit(list, 10 + 76 + 30, 62 + 10) == 1);
