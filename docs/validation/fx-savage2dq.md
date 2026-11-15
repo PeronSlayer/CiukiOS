@@ -1,5 +1,11 @@
 # fx-savage2dq: queued desktop rectangles and bounded channel donation
 
+The [kernel review correction](fx-revfix-kernel.md) restores v1 per-record
+completion waits. The one-idle/event measurements below describe the earlier
+implementation and do not qualify the corrected executor. Request batching
+and bounded driver submission remain; current host evidence is in the
+fx-revfix-kernel report.
+
 Directive: `docs/directives/fx-savage2dq.md`, including its reference to the
 fx-t23desk report and validation. Host work only; hardware evidence belongs
 to the lead. Clock checked with `date -Is` before writing this record.

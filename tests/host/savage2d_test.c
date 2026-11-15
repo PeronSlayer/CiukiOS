@@ -2661,9 +2661,9 @@ static void queued_rectangles(void)
             test_engine.reason ? test_engine.reason : "none");
         if (variant<2) {
             CHECK(!e && job.reply.completed==23 && (job.reply.flags&CIUKI_FENCE_CPU_SAFE));
-            CHECK(test_engine.idle_waits-waits==1 && m.events-events==1);
+            CHECK(test_engine.idle_waits-waits==23 && m.events-events==23);
             CHECK(!test_engine.queue_pending && test_engine.cpu_safe && !m.fifo_overflow && m.fifo_peak<=32);
-            CHECK(variant!=1 || test_engine.event_tag==1);
+            CHECK(variant!=1 || test_engine.event_tag==23);
             for (unsigned y=0;y<23;y++) for (unsigned x=0;x<16;x++) CHECK(pixel_is(x,y,0x123456));
         } else {
             CHECK(e==-EIO && test_engine.quarantined && !job.reply.completed);
@@ -2718,7 +2718,7 @@ static void queued_rectangles(void)
     CHECK(!test_engine.ops.sync(&test_engine) && pixel_is(0,0,0xabcdef) && test_engine.cpu_safe && !m.deferred_count);
     finish();
     bound=saved_bound; adapter=saved_adapter;
-    puts("fx-savage2dq queued 16/32-bit frame: 23 dependent rectangles, one idle/event, FIFO <=32, tag wrap, delayed parser fenced, bounded wrong-event/full-FIFO containment, clean refusal PASS");
+    puts("fx-savage2dq queued 16/32-bit frame: 23 dependent rectangles with v1 per-record idle/event proof, FIFO <=32, tag wrap, delayed parser fenced, bounded wrong-event/full-FIFO containment, clean refusal PASS");
 }
 int main(void)
 {

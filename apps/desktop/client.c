@@ -4428,6 +4428,10 @@ void desk_layout_select(struct desktop *d,int i,unsigned layout)
     }
     d->sh.cfg.keyboard=(int)desk_layout_for(d,d->focus);
     desk_preferences_changed(d);
+    /* The connection snapshot carries the default. USER needs one window
+     * identity to update the selected GUI thread and all its windows. */
+    if(i>=0 && d->clients[i].version==DESK_V3_VERSION && d->clients[i].v3_win32_tid)
+        input_state(d,i,0);
 }
 void desk_layout_reload(struct desktop *d,int previous_default)
 {

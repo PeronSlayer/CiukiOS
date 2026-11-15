@@ -1558,7 +1558,9 @@ static void test_quake_pump(void) {
   puts("PASS Quake III pump: PeekMessage(PM_NOREMOVE)/GetMessage/TranslateMessage per message types every character of \"map q3dm17\" for six arrival points of the next key");
 }
 static UINT sent_count(UINT opcode);
+#include "layout_wire_test.inc"
 static void thread_input_locales(void) {
+  desktop_thread_locales();
   struct u32_window *w=u32_window(windows[0]);
   struct u32_thread *t=u32_existing_thread(w->tid),*other=u32_thread_for(8181);
   CHECK(t && other && t!=other);

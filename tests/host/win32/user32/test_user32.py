@@ -90,6 +90,26 @@ def run_fixture(out,binary):
     return result.returncode,trace.read_text()
 
 class User32Tests(unittest.TestCase):
+    def test_desktop_thread_layout(self):
+        from tests.host.desktop.test_window_model import build_fixture as build_desktop
+        from unittest.mock import patch
+        import tempfile
+        parent=ROOT/'build/host'; parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='layout-wire-',dir=parent) as temp:
+            out=Path(temp)
+            producer=build_desktop(out)
+            packets=out/'layout-packets.bin'
+            produced=subprocess.run([str(producer),'--layout-wire',str(packets)],capture_output=True,text=True)
+            print(produced.stdout+produced.stderr,end='')
+            self.assertIn('PASS fx-revfix layout producer:',produced.stdout,produced.stderr)
+            binary=build_fixture(out/'user')
+            with patch.dict(os.environ,CIUKI_LAYOUT_WIRE_PATH=str(packets)):
+                code,output=run_fixture(out,binary)
+            self.assertEqual(code,0,output)
+            self.assertIn('PASS fx-revfix desktop-to-USER:',output)
+            print(output,end='')
+            self.assertEqual(produced.returncode,0,produced.stdout+produced.stderr)
+
     def test_rectangular_icon_parser(self):
         out=ROOT/'build/host/win32/classaudit-icon'; out.mkdir(parents=True,exist_ok=True)
         user32.icon_header(out)

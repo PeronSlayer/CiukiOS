@@ -88,8 +88,15 @@ static void rebase_tests(void)
     OK(vfs_mkdir(&table,"C:\\SYSTEM",0)); OK(vfs_mkdir(&table,"C:\\SYSTEM\\DOS",0));
     OK(vfs_mkdir(&table,DOS_SAVE_BASES,0)); OK(vfs_mkdir(&table,"C:\\Documents",0));
     struct dos_file_volume *guest=calloc(1,sizeof(*guest)); assert(guest);
+    const char *runtime[]={"C:\\Command.com","C:\\CIUKIDF.SYS","C:\\CIUKIEMM.SYS",
+        "C:\\IT\\COMMAND.COM","C:\\FDCONFIG.SYS","C:\\FDAUTO.BAT","C:\\REMOVED.EXE",
+        "C:\\SYSTEM\\DOS4GW.EXE","C:\\SYSFILE.DAT"};
+    const unsigned runtime_count=sizeof(runtime)/sizeof(*runtime);
     OK(dos_file_volume_open(guest,&cache,&base_device,true));
     write_file(&guest->table,"C:\\KERNEL.SYS","old kernel"); write_file(&guest->table,"C:\\KEEP.TXT","base default");
+    OK(vfs_mkdir(&guest->table,"C:\\IT",0)); OK(vfs_mkdir(&guest->table,"C:\\SYSTEM",0));
+    for (unsigned k=0;k<runtime_count;k++) write_file(&guest->table,runtime[k],"old runtime");
+    OK(vfs_attrib(&guest->table,"C:\\SYSFILE.DAT",FAT_ATTR_SYSTEM));
     OK(dos_file_volume_close(guest));
     uint8_t digest[32]; sha256(base_disk,sizeof(base_disk),digest); sha256_hex(digest,rebase_old_sha);
     char retained[DOS_SAVE_PATH]; snprintf(retained,sizeof(retained),"%s\\%s.IMG",DOS_SAVE_BASES,rebase_old_sha);
@@ -101,6 +108,18 @@ static void rebase_tests(void)
     for (unsigned i=0;i<3;i++) {
         old.game=games[i]; unsigned archived; namespace_open(&old,paths[i],&archived); assert(!archived);
         OK(dos_file_volume_open(guest,&cache,&merged_device,true));
+        /* Runtime protection cannot depend on journal-controlled metadata.
+         * Cover timestamp-only, attributes-only and content replacement. */
+        if (i==0) OK(vfs_times(&guest->table,"C:\\KERNEL.SYS",&times));
+        if (i==1) OK(vfs_attrib(&guest->table,"C:\\KERNEL.SYS",FAT_ATTR_HIDDEN));
+        if (i==2) write_file(&guest->table,"C:\\KERNEL.SYS","private old kernel");
+        for (unsigned k=0;k<runtime_count;k++) {
+            write_file(&guest->table,runtime[k],"private changed runtime");
+            OK(vfs_times(&guest->table,runtime[k],&times));
+            OK(vfs_attrib(&guest->table,runtime[k],FAT_ATTR_HIDDEN));
+        }
+        write_file(&guest->table,"C:\\NEWDRV.SYS","old user driver");
+        write_file(&guest->table,"C:\\USER.EXE","user added executable");
         OK(vfs_mkdir(&guest->table,"C:\\User Folder",0)); OK(vfs_mkdir(&guest->table,"C:\\User Folder\\Empty",0));
         char deep[160]="C:\\User Folder";
         for (unsigned n=0;n<20;n++) { strcat(deep,"\\D"); OK(vfs_mkdir(&guest->table,deep,0)); }
@@ -113,9 +132,17 @@ static void rebase_tests(void)
         OK(dos_save_store_archive(&table,DOS_SAVE_ROOT,paths[i],old.game));
     }
     /* New file before KERNEL.SYS: sector replay would corrupt the new base. */
+    struct fat_times new_times[sizeof(runtime)/sizeof(*runtime)];
     format(base_disk,DISK_SECTORS); OK(dos_file_volume_open(guest,&cache,&base_device,true));
     write_file(&guest->table,"C:\\SHIFT.TXT","new base allocation");
     write_file(&guest->table,"C:\\KERNEL.SYS","new CiukiDOS kernel"); write_file(&guest->table,"C:\\KEEP.TXT","new base default");
+    OK(vfs_mkdir(&guest->table,"C:\\IT",0)); OK(vfs_mkdir(&guest->table,"C:\\SYSTEM",0));
+    for (unsigned k=0;k<runtime_count;k++) if (strcmp(runtime[k],"C:\\REMOVED.EXE")) {
+        write_file(&guest->table,runtime[k],"new runtime");
+        OK(vfs_attrib(&guest->table,runtime[k],FAT_ATTR_RO));
+        struct fat_entry pristine; OK(vfs_stat(&guest->table,runtime[k],&pristine)); new_times[k]=pristine.times;
+    }
+    write_file(&guest->table,"C:\\NEWDRV.SYS","new shipped driver");
     OK(dos_file_volume_close(guest)); rebase_image("C:\\SYSTEM\\DOS\\UNIFIED.IMG",base_disk);
     struct dos_save_identity current={.kernel=2}; sha256(base_disk,sizeof(base_disk),digest); sha256_hex(digest,current.base);
     rebase_current_cases(&current);
@@ -154,8 +181,8 @@ static void rebase_tests(void)
         struct fat_entry archive; OK(vfs_stat(&table,path,&archive));
         struct ciuki_dosvm_command c={0};
         manager_busy=true; assert(game_data(current.game,CIUKI_DOSVM_SAVE_MIGRATE,&c)==-FS_EBUSY); manager_busy=false;
-        OK(game_data(current.game,CIUKI_DOSVM_SAVE_EXPORT,&c)); assert(c.changed==2);
-        OK(game_data(current.game,CIUKI_DOSVM_SAVE_MIGRATE,&c)); assert(c.changed==2 && !reservations);
+        OK(game_data(current.game,CIUKI_DOSVM_SAVE_EXPORT,&c)); assert(c.changed==runtime_count+5);
+        OK(game_data(current.game,CIUKI_DOSVM_SAVE_MIGRATE,&c)); assert(c.changed==3 && !reservations);
         assert(rebase_archive_count(current.game,current.base)==1);
         struct fat_entry preserved; OK(vfs_stat(&table,path,&preserved)); assert(preserved.size==archive.size);
         selected=current; calls=0; OK(dos_save_store_select(&table,DOS_SAVE_ROOT,&selected,rebase_verify,&calls,path,0));
@@ -164,6 +191,17 @@ static void rebase_tests(void)
         unsigned archived; namespace_open(&current,path,&archived); assert(!archived);
         OK(dos_file_volume_open(guest,&cache,&merged_device,true));
         read_file(&guest->table,"C:\\KERNEL.SYS","new CiukiDOS kernel"); read_file(&guest->table,"C:\\SHIFT.TXT","new base allocation");
+        for (unsigned k=0;k<runtime_count;k++) {
+            struct fat_entry protected;
+            if (!strcmp(runtime[k],"C:\\REMOVED.EXE")) {
+                assert(vfs_stat(&guest->table,runtime[k],&protected)==-FS_ENOENT); continue;
+            }
+            read_file(&guest->table,runtime[k],"new runtime");
+            OK(vfs_stat(&guest->table,runtime[k],&protected));
+            assert(protected.attr==FAT_ATTR_RO && !memcmp(&protected.times,&new_times[k],sizeof(protected.times)));
+        }
+        read_file(&guest->table,"C:\\NEWDRV.SYS","new shipped driver");
+        read_file(&guest->table,"C:\\USER.EXE","user added executable");
         read_file(&guest->table,"C:\\KEEP.TXT","user config!");
         struct fat_entry entry; OK(vfs_stat(&guest->table,"C:\\User Folder\\Save.dat",&entry));
         assert(!memcmp(&entry.times,&times,sizeof(times)));
@@ -192,5 +230,5 @@ static void rebase_tests(void)
     OK(dosvm_titles_list(&legacy_owner,0x1000,sizeof(manager_text),&bytes_out,&count_out,&journal_out));
     assert(!count_out && journal_out==1);
     free(guest); vfs_table_destroy(&table); OK(vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache);
-    puts("PASS fx-dosrebase: desktop/DOOM/Duke archives, retained export, idle exclusion, two FAT allocations, migration, empty directories, attributes/timestamps, new kernel and archives preserved, idempotence");
+    puts("PASS fx-dosrebase: desktop/DOOM/Duke archives, retained export, idle exclusion, two FAT allocations, migration, empty directories, attributes/timestamps, metadata-only/content kernel changes, old/new runtime inventories, removed binaries, user executable and archives preserved, idempotence");
 }
