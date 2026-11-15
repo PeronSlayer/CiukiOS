@@ -875,11 +875,16 @@ static void tree_namespace(struct files_app *a, unsigned parent)
     struct tree_shell t={0};
     int error=ns->list ? ns->list(ns->ctx,p->path,&a->model.fs,tree_shell_emit,&t) : -ENOSYS;
     if (error) { free(t.v); p->children=0; return; }
-    for (unsigned i=1;i<t.count;i++) {   /* rank, then name: the folder view's order */
-        struct fm_shell_item key=t.v[i]; unsigned j=i;
-        while (j && (t.v[j-1].rank>key.rank || (t.v[j-1].rank==key.rank && name_order(t.v[j-1].name,key.name)>0))) { t.v[j]=t.v[j-1]; j--; }
-        t.v[j]=key;
+    /* rank, then name: the folder view's order. The insertion key lives on the
+     * heap: struct fm_shell_item exceeds the 4 KiB target stack-frame limit. */
+    struct fm_shell_item *key=t.count>1 ? malloc(sizeof(*key)) : NULL;
+    if (t.count>1 && !key) { free(t.v); p->children=0; return; }
+    for (unsigned i=1;i<t.count;i++) {
+        *key=t.v[i]; unsigned j=i;
+        while (j && (t.v[j-1].rank>key->rank || (t.v[j-1].rank==key->rank && name_order(t.v[j-1].name,key->name)>0))) { t.v[j]=t.v[j-1]; j--; }
+        t.v[j]=*key;
     }
+    free(key);
     p->children=t.count>0;
     for (unsigned i=0;i<t.count && a->tree_count<FILES_TREE-6;i++) {
         unsigned index=a->tree_count++; struct files_node *c=&a->tree[index]; memset(c,0,sizeof(*c));
