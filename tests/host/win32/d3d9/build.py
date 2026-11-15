@@ -136,14 +136,18 @@ if __name__=='__main__':
     parser.add_argument('--version',type=int,choices=(7,8,9),action='append',help='Focused version; default runs all three')
     parser.add_argument('--formats',action='store_true',help='Enumerate formats without drawing; not scene acceptance')
     parser.add_argument('--draw-only',action='store_true',help='D3D7 diagnostic: omit Flip, not presentation acceptance')
+    parser.add_argument('--readback',action='store_true',help='D3D7 draw-only diagnostic: application render-target Lock')
     parser.add_argument('--texture',type=lambda x:int(x,0),help='D3DFORMAT input number/FourCC')
     parser.add_argument('--depth',type=lambda x:int(x,0),help='D3D8/9 depth D3DFORMAT number')
     args=parser.parse_args()
+    if args.readback and (not args.draw_only or args.version!=[7]):
+        parser.error('--readback requires --draw-only --version 7')
     binary=build_runner('undefined' if args.ubsan else args.sanitize,args.mga,args.driver)
     failed=False
     options=[]
     if args.formats:options.append('--formats')
     if args.draw_only:options.append('--draw-only')
+    if args.readback:options.append('--readback')
     if args.texture is not None:options.append(f'--texture={args.texture}')
     if args.depth is not None:options.append(f'--depth={args.depth}')
     for version in args.version or (7,8,9):

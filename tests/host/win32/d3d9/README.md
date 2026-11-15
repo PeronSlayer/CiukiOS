@@ -54,3 +54,16 @@ procedure, checks the lost primary and rejected Flip, restores the implicit
 chain and explicit depth attachment, and checks managed texture bytes. The
 native window facade stores each window's procedure/style separately; hidden
 capability-window registration cannot overwrite the fullscreen window hook.
+
+`--version 7 --draw-only --readback` independently exercises application
+render-target Lock/Unlock after each draw. It checks every returned pixel
+against mock transport bytes, verifies that the paired Mesa span-end upload
+preserves all attachments, and reports these explicit readback spans separately.
+The raw Mesa span counter remains visible; draw gates still reject every
+unaccounted span and attachment transfer outside the scoped Lock operation.
+Readback mode requires draw-only mode so that an application Lock cannot
+prepopulate the source texture and conceal Flip's own internal copy.
+
+Format enumeration asserts that DXT1-5 are absent unless the actual Mesa
+capability context advertises S3TC. No compressed-format extension or software
+decompression route is fabricated to make the check pass.

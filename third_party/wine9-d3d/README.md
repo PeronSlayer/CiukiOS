@@ -88,6 +88,15 @@ vertices, managed-resource sampling after Reset, real PRESENT dispatches,
 and DirectDraw's focus-loss/Restore lifecycle. Its draw-only D3D7 option
 cannot qualify Flip; no failed fallback or GL-error check becomes a pass.
 
+The round 4 application-Lock gate additionally found two Mesa loader issues:
+i810's RGB565 attachments missed the original upstream span callbacks because
+of GL_RGB/GL_RGBA metadata selection, and VIA attached its embedded buffers
+after resizing their framebuffer, leaving their dimensions zero. The loaders
+now invoke the existing i810 callback installer and Mesa framebuffer resize
+respectively. The Wine patch and vendored source bytes are unchanged. Tests
+scope explicit Lock reads separately from rendering, keep the complete Flip
+gate independent, and compare DXT enumeration with actual Mesa S3TC support.
+
 The Wine 9 recipe uses `CROSSCFLAGS`/`CROSSLDFLAGS`, including an explicit
 i686 Windows target for configure's initial cross-compiler probe. It checks
 the resulting Makefile against the canonical Pentium Pro/no-SSE/no-MMX flags;

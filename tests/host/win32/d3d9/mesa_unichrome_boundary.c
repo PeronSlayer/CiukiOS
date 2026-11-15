@@ -13,6 +13,7 @@
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"
 #include <ciuki/fbdev.h>
+#include "attachments.inc"
 static struct {
     struct uc_mock gpu;
     struct render3d_service *service;
@@ -51,6 +52,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
         .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
     if(a->kind==CIUKI_DRM_QUERY) { *p=NULL;return 0; }
+    attachment_depth_bits=a->levels;
     struct uc_mesa_host h={&model.gpu,uc_allocate,uc_deallocate,uc_submit};
     model.gpu.drm=uc_mesa_create(&h,&c);assert(model.gpu.drm);
     model.gpu.units=1;
@@ -62,7 +64,8 @@ static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t
 }
 static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t bytes,bool write) {
     (void)p;
-    assert(region==CIUKI_DRM_TEXTURE && write); /* Strict gate: no CPU attachment spans. */
+    if(region!=CIUKI_DRM_TEXTURE)return attachment_transfer(region,at,data,bytes,write);
+    assert(write);
     struct uc_mesa_config c=uc_layout(); assert(at<=c.texture_bytes && bytes<=c.texture_bytes-at);
     memcpy(model.texture+at,data,bytes); model.uploads++;model.uploaded+=bytes;return 0;
 }

@@ -13,6 +13,14 @@
 void d3d_native_lease(int available) { model.no_lease=!available; }
 void d3d_native_caps_only(void) { assert(!model.opens && !model.service->drm && !model.service->next_handle); }
 static unsigned scene_errors;
+static int native_s3tc;
+int d3d_native_s3tc(void) { return native_s3tc; }
+static int has_extension(const char *list,const char *name) {
+    size_t size=strlen(name);
+    for(const char *p=list;(p=strstr(p,name));p+=size)
+        if((p==list || p[-1]==' ') && (!p[size] || p[size]==' '))return 1;
+    return 0;
+}
 void d3d_native_start_scene(void) { scene_errors=0; }
 static GLenum W32API d3d_scene_gl_error(void) { GLenum e=w32_glGetError();if(e)scene_errors++;return e; }
 unsigned d3d_native_color_bits(void) { return D3D_COLOR_BITS; }
@@ -28,6 +36,11 @@ static void capability_guard(void) {
     model.no_lease=1;
     HGLRC caps=w32_gl_caps_context(dc);assert(caps && wglMakeCurrent(dc,caps));
     assert(gl_current()->mesa_private && !model.opens && !model.service->drm);
+    const char *extensions=(const char *)w32_glGetString(GL_EXTENSIONS);
+    assert(extensions);
+    native_s3tc=has_extension(extensions,"GL_EXT_texture_compression_s3tc") ||
+        has_extension(extensions,"GL_S3_s3tc");
+    printf("D3D_MESA native_S3TC=%d\n",native_s3tc);
     w32_glClear(GL_COLOR_BUFFER_BIT);assert(w32_glGetError()==GL_INVALID_OPERATION);
     w32_glRectf(-1,-1,1,1);assert(w32_glGetError()==GL_INVALID_OPERATION);
     void (W32API *draw)(unsigned,int,unsigned,const void *,int)=wglGetProcAddress("glDrawElementsBaseVertex");
@@ -61,7 +74,24 @@ void d3d_scene_cost(void) {
         (unsigned long long)cost.submissions,D3D_TRIANGLES,D3D_REJECTED,
         D3D_TEXTURE_UPLOADS,model.uploaded,cost.error);
     printf("D3D_MESA GL_errors=%u\n",scene_errors);
-    assert(!scene_errors && D3D_TEXTURE_UPLOADS && cost.draws && !cost.error && !cost.fallback_mask && !cost.software_spans && D3D_TRIANGLES && !D3D_REJECTED);
+    printf("D3D_MESA application_read_spans=%llu\n",(unsigned long long)application_read_spans);
+    assert(!attachment_access && !scene_errors && D3D_TEXTURE_UPLOADS && cost.draws && !cost.error && !cost.fallback_mask && cost.software_spans==application_read_spans && D3D_TRIANGLES && !D3D_REJECTED);
+}
+void d3d_native_application_readback(int begin) {
+    static uint64_t before_spans,before_bytes;
+    w32_glFinish();
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);
+    assert(!cost.error && !cost.fallback_mask && !scene_errors);
+    if(begin) {
+        assert(!attachment_access && cost.software_spans==application_read_spans);
+        attachment_access=1;before_spans=cost.software_spans;before_bytes=attachment_read_bytes;
+    } else {
+        assert(attachment_access==1 && attachment_read_bytes>before_bytes && cost.software_spans>before_spans);
+        attachment_access=0;application_read_spans+=cost.software_spans-before_spans;
+        printf("PASS application Lock readback spans=%llu bytes=%llu paired_upload_bytes=%llu\n",
+            (unsigned long long)(cost.software_spans-before_spans),
+            (unsigned long long)(attachment_read_bytes-before_bytes),(unsigned long long)attachment_write_bytes);
+    }
 }
 void d3d_native_surface_close(int hardware) {
     extern int d3d_formats_only;

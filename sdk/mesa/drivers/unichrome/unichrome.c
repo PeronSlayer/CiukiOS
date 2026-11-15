@@ -18,6 +18,7 @@
 #include "glapi/glapi.h"
 #include "main/context.h"
 #include "main/renderbuffer.h"
+#include "main/framebuffer.h"
 #include "math/m_matrix.h"
 #include "main/hash.h"
 #include "main/simple_list.h"
@@ -163,7 +164,13 @@ static int unichrome_loader_make_current(struct unichrome_loader_context *c) {
     if (!c) return _mesa_make_current(NULL,NULL,NULL);
     if(_mesa_get_current_context()==((struct via_context *)c->context.driverPrivate)->glCtx) return 1;
     c->context.driDrawablePriv=&c->drawable; c->context.driReadablePriv=&c->drawable;
-    return driDriverAPI.MakeCurrent(&c->context,&c->drawable,&c->drawable);
+    int result=driDriverAPI.MakeCurrent(&c->context,&c->drawable,&c->drawable);
+    /* viaMakeCurrent attaches its embedded renderbuffers after the initial
+     * framebuffer resize. Give those new attachments their real dimensions;
+     * otherwise swrast readback clips every row against a zero-sized buffer. */
+    if(result) _mesa_resize_framebuffer(((struct via_context *)c->context.driverPrivate)->glCtx,
+        c->drawable.driverPrivate,c->drawable.w,c->drawable.h);
+    return result;
 }
 static void unichrome_loader_destroy(struct unichrome_loader_context *c) {
     if (!c) return;

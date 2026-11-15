@@ -51,6 +51,8 @@ static HRESULT CALLBACK enum_format(DDPIXELFORMAT *p,void *data) {
             (unsigned)p->dwStencilBitDepth,(unsigned)p->dwStencilBitMask);
         return D3DENUMRET_OK;
     }
+    if((p->dwFlags&DDPF_FOURCC) && p->dwFourCC>=MAKEFOURCC('D','X','T','1') &&
+        p->dwFourCC<=MAKEFOURCC('D','X','T','5'))assert(d3d_native_s3tc());
     printf("D3D7 format flags=%08x bits=%u R/Z=%08x G/stencil=%08x B=%08x A=%08x fourcc=%08x\n",
         (unsigned)p->dwFlags,(unsigned)p->dwRGBBitCount,(unsigned)p->dwRBitMask,
         (unsigned)p->dwGBitMask,(unsigned)p->dwBBitMask,(unsigned)p->dwRGBAlphaBitMask,(unsigned)p->dwFourCC);
@@ -77,6 +79,7 @@ static void formats(TYPE(IDirect3D) *d3d,D3DFORMAT color) {
         HRESULT hr=DX(,CheckDeviceFormat)(d3d,0,D3DDEVTYPE_HAL,color,0,D3DRTYPE_TEXTURE,texture_cases[i].format);
         printf("D3D%d texture %s query=%08x\n",D3D_VERSION,texture_cases[i].name,(unsigned)hr);
         assert(hr==D3D_OK || hr==D3DERR_NOTAVAILABLE);
+        if(texture_cases[i].format>0xffff && !d3d_native_s3tc())assert(hr==D3DERR_NOTAVAILABLE);
     }
     static const struct { D3DFORMAT format;const char *name; } depths[]={
         {D3DFMT_D16,"D16"},{D3DFMT_D15S1,"D15S1"},{D3DFMT_D24X8,"D24X8"},

@@ -223,3 +223,82 @@ these state fixtures alone does not qualify a title. The released
 uses WGL/OpenGL; a requested Quake3-engine Direct3D mode needs the specific
 game/renderer rather than being inferred from the engine name. Shader-required
 settings remain unavailable when the queried pixel-shader version is zero.
+
+## Round 4 readback and compression contract
+
+The final lead amendment permits an application's render-target Lock to use
+Wine's own readback. Source comparison with
+[Wine 9 surface Lock](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c)
+and [texture mapping](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/texture.c)
+confirms that this differs from rasterizing a primitive on the CPU. The host
+fixture will scope attachment access to that explicit API operation, verify
+the returned bytes independently of the command observer, and continue to
+reject attachment access during draws. Mesa's paired span-end synchronization
+must preserve the read-only attachment contents. Its total span counter stays
+visible; explicitly requested readback is accounted for separately.
+
+Wine's internal Flip target switch also calls CopyTexSubImage; the retained
+Mesa `drivers/common/meta.c` implementation calls Driver.ReadPixels. This is
+an internal resource-preservation copy rather than an application Lock. The
+request to clarify whether that internal readback is also permitted remains
+separate; it does not authorize silently widening the application-Lock gate.
+
+The DXT amendment resolves the previous codec decision: only real
+`GL_EXT_texture_compression_s3tc` / `GL_S3_s3tc` support permits advertised
+DXT formats. [Wine's format table](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/utils.c)
+already keys the DXT entries to S3TC. The
+[S3TC specification](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_compression_s3tc.txt)
+distinguishes these formats from generic texture compression. Tests must
+compare actual Mesa extension strings with the COM format queries/enumeration;
+there is no fabricated decompression path or requirement to enable a codec on
+the fixtures that do not advertise S3TC.
+
+The new Lock test exposes an upstream i810 span-initialization mismatch:
+`common/drirenderbuffer.c` overrides the two-byte color format to RGB565 and
+sets InternalFormat to GL_RGB, while `i810span.c:i810SetSpanFunctions` only
+installs its RGB565 callbacks for GL_RGBA. The official Mesa archive confirms
+both branches. The loader must invoke that original RGB565 callback installer
+for the actual RGB565 front/back attachments, retaining their real metadata.
+This supplies existing read functions; it implements no pixel conversion or
+rendering path of its own. The full draw/Reset and WGL gates must still pass.
+
+VIA's Lock path received the correct synchronized attachment bytes but returned
+zeros because its embedded color renderbuffer still had Width/Height zero.
+The original `viaMakeCurrent` resizes the framebuffer before adding those
+embedded attachments in `calculate_buffer_parameters`. The platform loader
+therefore calls Mesa's existing `_mesa_resize_framebuffer` after MakeCurrent,
+so its original AllocStorage callbacks receive the drawable dimensions. This
+fixes clipping metadata and also covers the newly attached depth buffer; no
+readback/conversion algorithm or vendor-source change is added.
+
+After the VIA size repair, Wine restores the locked target using its existing
+GPU quad. The independent host packet observer assumed every triangle packet
+was an unconnected triangle list. Mesa's original `via_tris.c` and
+`via_3d_reg.h` also encode triangle strips/fans using AFP vertex cycling. Decode
+those actual command bits and count N-2 triangles for those modes; retain the
+list multiple-of-three check and reject unknown modes. The production command
+verifier is unchanged. This is an observer correction, not a fallback waiver.
+
+The final UBSan matrix has 174 passing jobs: 120 D3D8/9 sampled-scene/Reset
+jobs, 36 separate D3D7 draw/Lock/Restore jobs, and 18 format enumerations.
+The sampled inputs, two geometry paths and supported depth pairings are the
+same as in round 3. Each D3D7 readback job checks all returned transport pixels
+after each scene and again after Restore. D3D8/9 and ordinary D3D7 draw jobs
+still require zero attachment access; only the explicitly scoped application
+Lock accounts for its readback spans. That mode cannot run with Flip enabled.
+
+All six fixtures lack S3TC and DXT1-5 remain absent from their actual D3D
+format capabilities. Under the final compression decision, this is supported
+enumeration behavior rather than an outstanding codec implementation request.
+The native fixtures still do not establish silicon pixels or retail titles.
+
+Complete default D3D7 Flip still fails the independent attachment-access gate
+on Matrox, i810 and VIA, while their D3D8/9 complete default gates pass. No
+internal Flip readback is implicitly permitted by the application-Lock test.
+Savage/SiS/Rage 128 retain their documented missing-combiner failures.
+
+The broader VIA owner regression still expected QUERY to require a lease,
+contrary to the already approved private query contract. Its assertion now
+checks successful lease-free metadata access with zero allocations, MMIO,
+client and handle changes, and separately checks that OPEN still requires a
+lease. No production permission or validation rule changed for that repair.

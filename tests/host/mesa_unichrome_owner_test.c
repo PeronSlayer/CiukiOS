@@ -14,12 +14,15 @@ int main(void) {
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_QUERY,.token=9,.generation=42,
         .width=64,.height=64,.format=32,.levels=24,.bytes=sizeof(info)};
     unsigned writes=uc_fake.writes;
-    assert(drm_dispatch(s,7,&a,&info,sizeof(info),&uc_framebuffer,false)==-EACCES);
-    assert(!uc_allocations && uc_fake.writes==writes);
+    /* The approved metadata query needs no presentation lease or client. */
+    assert(!drm_dispatch(s,7,&a,&info,sizeof(info),&uc_framebuffer,false));
+    assert(!s->drm && !s->next_handle && !uc_allocations && uc_fake.writes==writes);
     assert(!drm_dispatch(s,7,&a,&info,sizeof(info),&uc_framebuffer,true));
     assert(info.driver==5 && info.chipset==0x3122 && !uc_allocations && uc_fake.writes==writes);
     assert((uint64_t)info.heap_first+info.heap_bytes==32u*1024u*1024u);
     a.kind=CIUKI_DRM_OPEN;
+    assert(drm_dispatch(s,7,&a,&info,sizeof(info),&uc_framebuffer,false)==-EACCES);
+    assert(!s->drm && !s->next_handle && !uc_allocations && uc_fake.writes==writes);
     assert(!drm_dispatch(s,7,&a,&info,sizeof(info),&uc_framebuffer,true) && a.context==1);
     unsigned live=uc_allocations;assert(live>=4);
     uint32_t pixels[3]={0xaabbccdd,0x12345678,0x98765432},copy[3]={0};
