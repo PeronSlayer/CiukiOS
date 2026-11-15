@@ -430,6 +430,11 @@ msgid "Files"
 msgstr "Files"
 
 #: apps/files/app.c
+#, c-format
+msgid "%s is not accessible.\n\nThe folder was moved or removed. Do you want to create it again?"
+msgstr "%s non è accessibile.\n\nLa cartella è stata spostata o rimossa. Crearla di nuovo?"
+
+#: apps/files/app.c
 msgid "Control Panel"
 msgstr "Pannello di controllo"
 
@@ -4018,6 +4023,10 @@ msgstr "Il file non è un programma CiukiOS."
 #: apps/files/transfer_ui.h
 msgid "The destination is on another disk."
 msgstr "La destinazione si trova su un altro disco."
+
+#: apps/files/transfer_ui.h
+msgid "The file or folder has changed since it was selected.\nPress F5 to refresh the view and try again."
+msgstr "Il file o la cartella è cambiato dopo la selezione.\nPremere F5 per aggiornare la visualizzazione e riprovare."
 
 #: apps/files/transfer_ui.h
 msgid "The operation failed."

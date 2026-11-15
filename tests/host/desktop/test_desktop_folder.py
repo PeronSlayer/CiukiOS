@@ -44,11 +44,22 @@ class DesktopFolderTests(unittest.TestCase):
             converter=importlib.util.module_from_spec(spec);spec.loader.exec_module(converter)
             portrait=folder / 'portrait.xrgb';portrait.write_bytes(converter.convert(ROOT / 'assets/brand/ciuki-logo.png'))
             frames=folder / 'frames';frames.mkdir()
-            for kind in ('rename','delete','copy','move','new','properties','wizard','browse','rename-volume','delete-volume','copy-volume','move-volume','browse-edit','next-edit'):
+            for kind in ('rename','delete','copy','move','new','properties','wizard','browse','rename-volume','delete-volume','copy-volume','move-volume','browse-edit','next-edit','native-listing'):
                 with self.subTest(accepted=kind):
                     accepted=subprocess.run([str(binary),'--accepted',kind],capture_output=True,text=True,env=env,timeout=30)
                     self.assertEqual(accepted.returncode,0,accepted.stdout+'\n'+accepted.stderr)
                     print(accepted.stdout.strip())
+            # fx-deskbasics: the desktop's inline rename in both languages (compiled catalogs).
+            locale=folder / 'locale'
+            subprocess.run(['python3','-B',str(ROOT / 'scripts/l10n.py'),'compile','--out',str(locale)],check=True,env=env,capture_output=True)
+            for language,lc in (('en','en_US'),('it','it_IT.UTF-8')):
+                with self.subTest(rename_ux=language):
+                    lenv={k:v for k,v in env.items() if k not in ('LC_ALL','LANG','CIUKI_SETTINGS','CIUKI_PROFILE_SETTINGS')}
+                    lenv.update(LC_MESSAGES=lc,CIUKI_LOCALE_DIR=str(locale))
+                    ux=subprocess.run([str(binary),'--accepted','rename-ux'],capture_output=True,text=True,env=lenv,timeout=30)
+                    self.assertEqual(ux.returncode,0,ux.stdout+'\n'+ux.stderr)
+                    self.assertIn(f'PASS fx-deskbasics rename UX ({language})',ux.stdout)
+                    print(ux.stdout.strip())
             for kind in ('handoff-copy', 'handoff-move', 'handoff-send', 'handoff-copy-single', 'handoff-copy-stale',
                          'legacy-copy', 'legacy-move', 'legacy-stale', 'paste-device', 'paste-missing',
                          'drag-source', 'drag-destination', 'drag-link', 'link-result', 'wizard-target', 'generation-new', 'generation-copy', 'generation-finish', 'generation-undo',

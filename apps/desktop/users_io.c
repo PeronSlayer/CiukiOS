@@ -187,7 +187,8 @@ static __attribute__((noinline)) int prepare(const char *root,const struct users
     if (!(flags&USERS_PROFILES)) return 0;
     struct user_profile p; users_profile(&p,r->name,r->id,flags);
     char path[512];
-    const char *const paths[]={p.desktop,p.programs,"Favorites","Documents/Music","Documents/Pictures",
+    /* fx-deskbasics: the standard set of profile_folders.h (Videos too). */
+    const char *const paths[]={p.desktop,p.programs,"Favorites","Documents/Music","Documents/Pictures","Documents/Videos",
         "Application Data","Recent","SendTo","Templates","Start Menu/Programs/StartUp"}; /* l10n-ignore */
     for (unsigned i=0;i<sizeof(paths)/sizeof(*paths);i++) {
         if (i<2) snprintf(path,sizeof(path),"%s%s",root,paths[i]);

@@ -20,8 +20,19 @@ static void stall_vfs(void)
     }
     pthread_mutex_unlock(&stall_lock);
 }
+/* fx-deskbasics: CiukiOS's readdir (CIUKI_DIRENT_METADATA, apps/files/vfs.c
+ * list) carries type, size and time but no device; stat carries st_dev
+ * (drive+1). stall_nodev lists as the native table does. */
+static int stall_nodev;
+struct stall_nodev_emit { fm_emit emit; void *arg; };
+static int stall_nodev_entry(const char *name,const struct fm_meta *meta,void *arg)
+{ const struct stall_nodev_emit *n=arg; struct fm_meta m=*meta; m.dev=0; return n->emit(name,&m,n->arg); }
 static int stall_list(void *c,const char *p,unsigned f,fm_emit emit,void *arg)
-{ stall_vfs(); return fake_vfs.list(c,p,f,emit,arg); }
+{
+    stall_vfs();
+    if (stall_nodev) { struct stall_nodev_emit n={emit,arg}; return fake_vfs.list(c,p,f,stall_nodev_entry,&n); }
+    return fake_vfs.list(c,p,f,emit,arg);
+}
 static int stall_stat(void *c,const char *p,struct fm_meta *m)
 { stall_vfs(); return fake_vfs.stat_path(c,p,m); }
 static int stall_open(void *c,const char *p,int w)
@@ -110,8 +121,126 @@ static void stall_destroy(void)
     for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].channel>=0) desk_drop_client(&d,i);
     desk_render_release(&d); free(d.pixels);
 }
+/* fx-deskbasics: the owner's report, "I cannot rename a .txt file on the
+ * desktop, it gives an error". Every captured desktop item carried the
+ * listing's metadata, whose device is unknown (0) on CiukiOS, while the
+ * worker's stat returns st_dev: item_validate refused the item as stale
+ * (ESTALE, also FA_DRAG_SAVE command=-6 error=-116 in the hardware logs).
+ * Rename (Enter, F2 and a click outside the edit), delete to the bin,
+ * copy/cut/paste, drag to Files, create shortcut and properties run on a
+ * personal and on an All Users item with a native-like listing. */
+static void native_listing_case(void)
+{
+    const char *user="/Documents/PersonalDesktop";
+    stall_nodev=1; stall_profile=user; stall_init(1024,768); stall_profile=NULL; stall_guard=0;
+    fake_file("/Documents/PersonalDesktop/nota.txt",5,2);
+    struct desk_folder *f=d.sh.folder;
+    command(DF_REFRESH,-1); stall_settle();
+    /* F2 + typing + Enter on the user's own .txt. */
+    int i=named("nota.txt"); assert(i>=3); d.sh.icon_selected=i; d.sh.icons[i].selected=1;
+    key(DU_KEY_F2); assert(f->editing==i-3 && f->select_all);
+    strcpy(f->edit,"lettera.txt"); f->cursor=(unsigned)strlen(f->edit); f->select_all=0;
+    key(DU_KEY_ENTER); stall_settle();
+    if (d.sh.message_text[0]) printf("rename message: %s\n",d.sh.message_text);
+    assert(!d.sh.message_text[0]);
+    assert(fake_lookup("/Documents/PersonalDesktop/lettera.txt")>=0 && fake_lookup("/Documents/PersonalDesktop/nota.txt")<0);
+    /* The context menu's Rename on the All Users item, committed by a click outside. */
+    i=named("source.txt"); assert(i>=3);
+    desk_folder_rename(&d,i); assert(f->editing==i-3);
+    strcpy(f->edit,"origine.txt"); f->select_all=0;
+    desk_folder_command(&d,DF_RENAME,f->editing,0,0); stall_settle();
+    assert(!d.sh.message_text[0]);
+    assert(fake_lookup(DESK_FOLDER "/origine.txt")>=0 && fake_lookup(DESK_FOLDER "/source.txt")<0);
+    /* Copy, then paste into the desktop (a copy of the item). */
+    i=named("lettera.txt"); assert(i>=3);
+    desk_folder_command(&d,DF_COPY,i-3,0,0); stall_settle(); assert(!d.sh.message_text[0]);
+    desk_folder_command(&d,DF_PASTE,-1,0,0); stall_settle(); assert(!d.sh.message_text[0]);
+    assert(fake_lookup("/Documents/PersonalDesktop/Copy of lettera.txt")>=0 || fake_lookup("/Documents/PersonalDesktop/lettera (2).txt")>=0 ||
+           fake_lookup("/Documents/PersonalDesktop/Copia di lettera.txt")>=0);
+    /* Drag to Files: the drag object is saved (FA_DRAG_SAVE). */
+    char *paths[]={"/Documents/PersonalDesktop/lettera.txt"};
+    assert(!desk_folder_transfer(&d,paths,1,"/Documents",FM_EFFECT_COPY,0,0,0,0)); stall_settle();
+    assert(!d.sh.message_text[0] && fake_lookup("/Documents/lettera.txt")>=0);
+    /* Properties and permanent delete of the own item. */
+    i=named("lettera.txt"); assert(i>=3);
+    desk_folder_command(&d,DF_PROPERTIES,i-3,0,0); stall_settle(); assert(strstr(d.sh.message_text,"lettera.txt"));
+    d.sh.message_text[0]=0; close_message();
+    desk_folder_command(&d,DF_DELETE,i-3,0,RB_PERMANENT); desk_folder_service(&d); stall_settle();
+    if (d.sh.confirm) confirm();
+    stall_settle();
+    assert(fake_lookup("/Documents/PersonalDesktop/lettera.txt")<0);
+    stall_destroy(); stall_nodev=0;
+    printf("PASS fx-deskbasics native listing: rename own/All Users item, copy/paste, drag to Files, properties, delete with device-less listings\n");
+}
+/* fx-deskbasics: Windows 98 Explorer's inline rename on the desktop, in the
+ * session's language (LC_MESSAGES): the slow double click (a second single
+ * click on the selected icon's label renames after the double-click time; a
+ * double click opens; a click on the picture does not rename), an unchanged
+ * name, an empty name, the extension question (No keeps, Yes renames) and a
+ * refused rename named in words, never as an errno number. */
+static void label_click(int k,uint64_t at)
+{
+    d.mouse_x=d.sh.icons[k].box.x+d.sh.icons[k].box.w/2; d.mouse_y=d.sh.icons[k].box.y+60;
+    d.now_ns=at; desk_shell_button(&d,CIUKI_BUTTON_LEFT,1); desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);
+}
+static void rename_ux_case(void)
+{
+    const char *lang=getenv("LC_MESSAGES"); int it=lang && !strncmp(lang,"it",2);
+    const char *user="/Documents/PersonalDesktop";
+    stall_nodev=1; stall_profile=user; stall_init(1024,768); stall_profile=NULL; stall_guard=0;
+    fake_file("/Documents/PersonalDesktop/nota.txt",5,2); fake_file("/Documents/PersonalDesktop/altro.txt",5,3);
+    struct desk_folder *f=d.sh.folder;
+    command(DF_REFRESH,-1); stall_settle();
+    int i=named("nota.txt"); assert(i>=3);
+    uint64_t t=folder_clock(CLOCK_MONOTONIC), dbl=(uint64_t)d.sh.cfg.double_click_ms*1000000ull;
+    /* First click selects; a second one after the double-click time arms the rename. */
+    label_click(i,t); assert(d.sh.icon_selected==i && f->editing<0 && !d.sh.rename_click_ns);
+    t+=2*dbl; label_click(i,t); assert(d.sh.rename_click_ns && f->editing<0);
+    d.now_ns=t+dbl/2; desk_shell_tick(&d); assert(f->editing<0);              /* still a possible double click */
+    d.now_ns=t+dbl+1; desk_shell_tick(&d); assert(f->editing==i-3 && f->select_all && !d.sh.rename_click_ns);
+    /* An unchanged name closes the edit without a storage command. */
+    key(DU_KEY_ENTER); assert(f->editing<0 && !f->queued && !desk_folder_busy(&d));
+    /* A double click on the selected label opens the item and never renames. */
+    t+=4*dbl; label_click(i,t); launched[0]=0; label_click(i,t+dbl/4);
+    d.now_ns=t+3*dbl; desk_shell_tick(&d); assert(f->editing<0 && !d.sh.rename_click_ns);
+    close_message();
+    /* A second click on the picture (not the label) does not rename. */
+    t+=4*dbl; d.mouse_x=d.sh.icons[i].box.x+d.sh.icons[i].box.w/2; d.mouse_y=d.sh.icons[i].box.y+20; d.now_ns=t;
+    desk_shell_button(&d,CIUKI_BUTTON_LEFT,1); desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);
+    d.now_ns=t+2*dbl; desk_shell_tick(&d); assert(f->editing<0);
+    /* An empty name asks for one; the edit stays open. */
+    desk_folder_rename(&d,i); strcpy(f->edit,"   "); f->select_all=0; key(DU_KEY_ENTER);
+    assert(f->editing==i-3 && !f->queued && strstr(d.sh.message_text,it ? "È necessario digitare un nome di file." : "You must type a filename."));
+    close_message();
+    /* A changed extension asks first; closing the question (No) keeps the name. */
+    strcpy(f->edit,"nota.doc"); key(DU_KEY_ENTER);
+    assert(d.sh.confirm==SH_CONFIRM_EXTENSION && f->extension_pending && !f->queued && !desk_folder_busy(&d));
+    assert(strstr(d.sh.message_text,it ? "potrebbe non essere più utilizzabile" : "the file may become unusable"));
+    close_message(); assert(!d.sh.confirm && f->editing<0 && !f->extension_pending);
+    assert(fake_lookup("/Documents/PersonalDesktop/nota.txt")>=0 && fake_lookup("/Documents/PersonalDesktop/nota.doc")<0);
+    /* Yes renames with the new extension. */
+    i=named("nota.txt"); desk_folder_rename(&d,i); strcpy(f->edit,"nota.doc"); f->select_all=0; key(DU_KEY_ENTER);
+    assert(d.sh.confirm==SH_CONFIRM_EXTENSION); confirm(); d.sh.message_text[0]=0; stall_settle();
+    assert(fake_lookup("/Documents/PersonalDesktop/nota.doc")>=0 && fake_lookup("/Documents/PersonalDesktop/nota.txt")<0 && !d.sh.message_text[0]);
+    /* A refused rename names the item and the reason in words. */
+    i=named("nota.doc"); assert(i>=3); desk_folder_rename(&d,i); strcpy(f->edit,"altro.txt"); f->select_all=0;
+    key(DU_KEY_ENTER); confirm(); d.sh.message_text[0]=0; stall_settle();
+    printf("rename refusal: %s / %s\n",d.sh.message_title,d.sh.message_text);
+    assert(!strcmp(d.sh.message_title,it ? "Errore durante la ridenominazione del file" : "Error Renaming File"));
+    assert(strstr(d.sh.message_text,it ? "Impossibile rinominare nota.doc:" : "Cannot rename nota.doc:"));
+    assert(strstr(d.sh.message_text,it ? "Esiste già" : "already exists") && !strstr(d.sh.message_text,"(17)") && !strstr(d.sh.message_text,"(-17)"));
+    assert(f->editing==i-3);   /* Explorer leaves the edit open on the typed name */
+    close_message(); key(DU_KEY_ESC); assert(f->editing<0);
+    /* F2 on My Documents renames its label only (no storage command). */
+    d.sh.icon_selected=1; for (int k=0;k<d.sh.icon_count;k++) d.sh.icons[k].selected=k==1;
+    key(DU_KEY_F2); assert(d.sh.icon_editing==1); key(DU_KEY_ESC);
+    stall_destroy(); stall_nodev=0;
+    printf("PASS fx-deskbasics rename UX (%s): slow click, double click, picture click, unchanged, empty, extension No/Yes, refusal in words, system icon F2\n",it ? "it" : "en");
+}
 static void accepted_command_case(const char *kind)
 {
+    if (!strcmp(kind,"native-listing")) { native_listing_case(); return; }
+    if (!strcmp(kind,"rename-ux")) { rename_ux_case(); return; }
     const char *user="/Documents/PersonalDesktop";
     stall_profile=user; stall_init(1024,768); stall_profile=NULL;
     int source=named("source.txt"); assert(source>=3);

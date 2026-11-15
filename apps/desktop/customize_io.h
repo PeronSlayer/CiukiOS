@@ -307,7 +307,9 @@ static inline int sh_item_validate(const struct desk_file_item *item)
     if (!item->path[0]) return 0;
     struct stat st; if (stat(item->path,&st)) return -errno;
     struct fm_meta meta=sh_stat_meta(&st);
-    return item->known && (meta.type!=item->meta.type || meta.dev!=item->meta.dev) ? -ESTALE : 0;
+    /* fx-deskbasics: a desktop row's capture holds the listing's metadata,
+     * whose device is unknown (0) on CiukiOS (folder.c item_validate). */
+    return item->known && (meta.type!=item->meta.type || (item->meta.dev && meta.dev!=item->meta.dev)) ? -ESTALE : 0;
 }
 static inline int sh_edit_apply(const struct sh_edit_request *r)
 {

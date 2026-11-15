@@ -423,8 +423,13 @@ static int folder_async_service(struct desktop *d)
     if (a->error) {
         if (command==FA_DELETE || command==FA_EMPTY) pending_free(f);
         if (command==FA_PICKER || command==FA_CHECK || command==DF_SHORTCUT_FINISH) {
-            snprintf(f->wizard_error,sizeof(f->wizard_error),"%s (%d)",ciuki_strerror(-a->error),-a->error); shortcut_damage(d);
-        } else error(d,a->error);
+            snprintf(f->wizard_error,sizeof(f->wizard_error),"%s",fm_error_reason(a->error)); shortcut_damage(d);
+        } else {
+            /* fx-deskbasics: the message names the item the command acted on. */
+            const char *name=command==DF_RENAME && a->old_name[0] ? a->old_name : command_item_name(&f->model,command,a->index,a->name);
+            if (!name && a->count) name=fm_basename(a->paths[0]);
+            file_error_named(d,command==FA_DELETE ? DF_DELETE : command,name,a->error,0);
+        }
     } else if (command==FA_DELETE || command==FA_EMPTY) {
         f->policy=a->policy; f->model.fixed=a->model.fixed;
         if (d->power.state) { pending_free(f); action_free(a); return 0; }

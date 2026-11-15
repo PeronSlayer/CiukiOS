@@ -3117,6 +3117,7 @@ static void icons_build(struct desktop *d)
     if ((d->sh.dnd.active || d->sh.dnd.loading) && d->sh.dnd.source < 0) desk_shell_drag_cancel(d);
     d->sh.dnd.resolved_icon=-1;
     d->sh.band = 0; d->sh.icon_pending = 0; d->sh.icon_editing=-1;
+    d->sh.rename_click_ns = 0; d->sh.rename_click_armed = 0;   /* fx-deskbasics: indices change */
     d->sh.icon_count = 0; d->sh.icon_selected=-1; d->sh.focus_unselected=0; d->sh.anchor=-1; d->sh.icon_scroll=0;
     desktop_icon_sort(d);
     icon_add(d, _("My Computer"), "files", "Computer", "ciuki-computer", SH_ACT_LAUNCH, 1); /* l10n-ignore: "Computer" is the Files argument */
@@ -3652,6 +3653,23 @@ static int marked_count(const struct desktop *d, int files_only)
     int n = 0;
     for (int k = 0; k < d->sh.icon_count; k++) n += desk_shell_icon_marked(d, k) && (!files_only || icon_is_entry(d, k));
     return n;
+}
+/* fx-deskbasics: the slow-click rename target: a renameable icon (a desktop
+ * item, My Computer, My Documents, Network Neighborhood) hit on its label. */
+static int slow_rename_target(const struct desktop *d, int k, int32_t x, int32_t y)
+{
+    if (k<0 || k>=d->sh.icon_count || !(icon_is_entry(d,k) || icon_can_rename(d,k))) return 0;
+    struct desk_box b=d->sh.icons[k].box; b.y+=LABEL_TOP; b.h=LABEL_H;
+    return desk_contains(b,x,y);
+}
+static void slow_rename_tick(struct desktop *d)
+{
+    if (!d->sh.rename_click_ns || d->now_ns<d->sh.rename_click_ns) return;
+    int k=d->sh.rename_click_icon; d->sh.rename_click_ns=0;
+    if (k<0 || k>=d->sh.icon_count || d->focus>=0 || d->sh.levels || d->sh.band || d->sh.dnd.active || d->sh.confirm ||
+        d->sh.icon_selected!=k || !desk_shell_icon_marked(d,k) || marked_count(d,0)!=1) return;
+    if (icon_is_entry(d,k)) desk_folder_rename(d,k);
+    else if (icon_can_rename(d,k)) desktop_icon_rename_begin(d,k);
 }
 /* Shift: every icon inside the rectangle spanned by the anchor and k. */
 static void select_range(struct desktop *d, int k, int add)
@@ -5871,7 +5889,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
         struct desk_box b=d->sh.icons[f->editing+3].box;
         b.y+=LABEL_TOP; b.h=24;
         if (desk_contains(b,x,y)) return 1;
-        desk_folder_command(d,DF_RENAME,f->editing,0,0); return 1;
+        desk_folder_rename_commit(d); return 1;
     }
     if (!down) {
         if (button == CIUKI_BUTTON_LEFT && d->sh.band) { band_end(d); return 1; }
@@ -5880,6 +5898,11 @@ int desk_shell_button(struct desktop *d, int button, int down)
             int index=d->sh.icon_drag, pending=d->sh.icon_pending; d->sh.icon_drag=-1; d->sh.icon_pending=0;
             if (index<d->sh.icon_count && pending==2) mark(d,index,0);
             else if (index<d->sh.icon_count && pending==1) select_only(d,index);
+            if (button==CIUKI_BUTTON_LEFT && pending==1 && !d->sh.icon_dragged && d->sh.rename_click_armed==index+1) {
+                uint64_t wait=(uint64_t)d->sh.cfg.double_click_ms*1000000ull;
+                d->sh.rename_click_icon=index; d->sh.rename_click_ns=(d->now_ns+wait) ? d->now_ns+wait : 1;
+            }
+            d->sh.rename_click_armed=0;
             if (button==CIUKI_BUTTON_RIGHT && index<d->sh.icon_count) {
                 d->sh.menu_owner=index; desk_menu_open(d,SH_MENU_ICON,x,y); return 1;
             }
@@ -6092,12 +6115,18 @@ int desk_shell_button(struct desktop *d, int button, int down)
     if (desk_hit(d, x, y) >= 0) return 0;
     int icon = icon_hit(d, x, y);
     unsigned mods = d->sh.modifiers;
+    d->sh.rename_click_ns = 0;   /* fx-deskbasics: any press cancels a pending slow-click rename */
     if (button == CIUKI_BUTTON_LEFT) {
         if (icon >= 0 && icon == d->sh.click_icon && d->now_ns - d->sh.click_ns <= (uint64_t)d->sh.cfg.double_click_ms * 1000000ull) {
-            d->sh.click_icon = -1; d->sh.icon_drag = -1; d->sh.icon_pending = 0;
+            d->sh.click_icon = -1; d->sh.icon_drag = -1; d->sh.icon_pending = 0; d->sh.rename_click_armed = 0;
             open_selection(d, icon);
             return 1;
         }
+        /* fx-deskbasics: a click on the label of the icon that is already the
+         * only one selected arms Windows 98's slow-click rename (completed at
+         * the release, started after the double-click time). */
+        d->sh.rename_click_armed = icon >= 0 && !(mods & (DU_CTRL | DU_SHIFT)) && d->sh.icon_selected == icon &&
+            desk_shell_icon_marked(d, icon) && marked_count(d, 0) == 1 && slow_rename_target(d, icon, x, y) ? icon + 1 : 0;
         /* Windows 98 desktop list view: Shift extends from the anchor, Ctrl
          * toggles; a press on a selected icon keeps the selection for a
          * drag and applies the click at release. Empty space: rubber band. */
@@ -6236,6 +6265,7 @@ void desk_shell_tick(struct desktop *d)
         }
     }
     band_scroll(d);
+    slow_rename_tick(d);
     int run=-1,edited=d->sh.icon_editing>=0 ? d->sh.icon_editing :
         d->sh.folder && d->sh.folder->editing>=0 ? d->sh.folder->editing+3 : -1;
     int editing=edited>=0;
@@ -7201,7 +7231,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
         d->shell_caret_hidden=0;d->shell_caret_next=0;
         size_t n=strlen(f->edit);
         if (code==DU_KEY_ESC) f->editing=-1;
-        else if (code==DU_KEY_ENTER) desk_folder_command(d,DF_RENAME,f->editing,0,0);
+        else if (code==DU_KEY_ENTER) desk_folder_rename_commit(d);
         else if (code==0x1e && (d->sh.modifiers&DU_CTRL)) f->select_all=1;
         else if (code==DU_KEY_LEFT || code==DU_KEY_RIGHT || code==DU_KEY_HOME || code==DU_KEY_END) {
             if (code==DU_KEY_HOME) f->cursor=0;

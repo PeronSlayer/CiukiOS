@@ -39,6 +39,7 @@ struct desk_folder {
     uint32_t *dialog_pixels;
     uint64_t progress_ns;
     int busy, command, index, ready, editing, select_all;
+    int extension_pending;          /* fx-deskbasics: the rename waits for the extension question */
     int multi;                      /* fx-19: CUT/COPY/DELETE act on model.entries[].selected */
     int place; int32_t place_x, place_y; /* fx-19: position the dropped items at the drop point */
     unsigned cursor;
@@ -67,6 +68,10 @@ void desk_folder_destroy(struct desktop *);
 void desk_folder_service(struct desktop *);
 void desk_folder_command(struct desktop *, int command, int index, int multi, unsigned flags);
 void desk_folder_rename(struct desktop *, int);
+/* fx-deskbasics: ends the inline rename as Windows 98 Explorer does: an
+ * unchanged name just closes the edit, an empty one asks for a name, a
+ * changed extension asks first (SH_CONFIRM_EXTENSION), then DF_RENAME. */
+void desk_folder_rename_commit(struct desktop *);
 void desk_folder_drop(struct desktop *, int source, int copy);
 /* G2: Delete, Shift+Delete (flags RB_PERMANENT) and drops on the Recycle Bin icon. Asks first unless the
  * policy turned the confirmation off; desk_folder_confirmed starts the job. Empty Recycle Bin likewise. */

@@ -815,26 +815,63 @@ msgstr "Data e ora"
 msgid "System time: %s (%s). Change opens %s after Finish."
 msgstr "Ora di sistema: %s (%s). Cambia apre %s dopo Fine."
 
-#: apps/desktop/folder.c
-#, c-format
-msgid "Cannot complete the file operation.\n%s (%d)\n%s"
-msgstr "Impossibile completare l'operazione sul file.\n%s (%d)\n%s"
-
-#: apps/desktop/folder.c
-msgid "A name cannot contain \\ / : * ? \" < > | or end in a space or dot."
-msgstr "Un nome non può contenere \\ / : * ? \" < > | né terminare con uno spazio o un punto."
-
-#: apps/desktop/folder.c
-msgid "A file or folder with that name already exists."
-msgstr "Esiste già un file o una cartella con questo nome."
-
-#: apps/desktop/folder.c
-msgid "The original item is kept when the operation fails."
-msgstr "L'elemento originale viene mantenuto se l'operazione non riesce."
-
 #: apps/desktop/folder.c apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Desktop"
 msgstr "Desktop"
+
+#: apps/desktop/folder.c
+msgid "Error Renaming File"
+msgstr "Errore durante la ridenominazione del file"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "Cannot rename %s:"
+msgstr "Impossibile rinominare %s:"
+
+#: apps/desktop/folder.c
+msgid "Error Deleting File"
+msgstr "Errore durante l'eliminazione del file"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "Cannot delete %s:"
+msgstr "Impossibile eliminare %s:"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "Cannot create %s:"
+msgstr "Impossibile creare %s:"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "Cannot copy %s:"
+msgstr "Impossibile copiare %s:"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "Cannot move %s:"
+msgstr "Impossibile spostare %s:"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "Cannot read the properties of %s:"
+msgstr "Impossibile leggere le proprietà di %s:"
+
+#: apps/desktop/folder.c
+msgid "Cannot complete the file operation:"
+msgstr "Impossibile completare l'operazione sul file:"
+
+#: apps/desktop/folder.c apps/desktop/shell.c
+msgid "Rename"
+msgstr "Rinomina"
+
+#: apps/desktop/folder.c
+msgid "You must type a filename."
+msgstr "È necessario digitare un nome di file."
+
+#: apps/desktop/folder.c
+msgid "If you change a filename extension, the file may become unusable.\n\nAre you sure you want to change it?"
+msgstr "Se si cambia l'estensione del nome di un file, il file potrebbe non essere più utilizzabile.\n\nCambiarla comunque?"
 
 #: apps/desktop/folder.c apps/desktop/folder_async.inc apps/desktop/shell.c
 msgid "Recycle Bin"
@@ -1944,10 +1981,6 @@ msgstr "È in corso un'altra operazione della shell. Riprovare tra poco."
 #: apps/desktop/shell.c apps/desktop/taskbar_custom.inc
 msgid "Address"
 msgstr "Indirizzo"
-
-#: apps/desktop/shell.c
-msgid "Rename"
-msgstr "Rinomina"
 
 #: apps/desktop/shell.c
 msgctxt "menu:start"

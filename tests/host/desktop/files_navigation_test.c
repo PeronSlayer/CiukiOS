@@ -300,6 +300,31 @@ static void missing_start_tests(void)
     files_destroy(&app); start("/"); assert(!du_dialog_id(&ui) && app.model.count==listed);
     files_destroy(&app); fake_assert_clean();
     puts("PASS missing start folder: the error is shown and C:\\ is listed");
+    /* fx-deskbasics: the same folder in a profile session is one of the
+     * session's standard folders. Files asks to recreate it (No keeps C:\,
+     * Yes makes the profile's whole standard set and opens the folder). */
+    const char *root="/Windows/Profiles/u000003e8";
+    if (fake_lookup("/Windows")<0) assert(fake_create("/Windows",FM_DIR)>=0);
+    if (fake_lookup("/Windows/Profiles")<0) assert(fake_create("/Windows/Profiles",FM_DIR)>=0);
+    assert(fake_create(root,FM_DIR)>=0);
+    assert(!setenv("USERPROFILE",root,1));
+    start("/Windows/Profiles/u000003e8/Documents/Pictures");
+    assert(du_dialog_id(&ui)==220 && strstr(ui.dialog.text,"Pictures") && strstr(ui.dialog.text,"create it again"));
+    dialog_pick(1); files_test_wait(&app); assert(!du_dialog_id(&ui) && !strcmp(app.model.path,"/") && fake_lookup("/Windows/Profiles/u000003e8/Documents")<0);
+    files_destroy(&app);
+    start("/Windows/Profiles/u000003e8/Documents/Pictures");
+    assert(du_dialog_id(&ui)==220); dialog_pick(0); files_test_wait(&app);
+    assert(!du_dialog_id(&ui) && !strcmp(app.model.path,"/Windows/Profiles/u000003e8/Documents/Pictures"));
+    static const char *const made[]={"Documents","Documents/Desktop","Documents/Music","Documents/Videos","Start Menu/Programs/StartUp","Recent","SendTo"};
+    for (unsigned i=0;i<sizeof(made)/sizeof(*made);i++) {
+        char path[FM_PATH]; snprintf(path,sizeof(path),"%s/%s",root,made[i]); assert(fake_lookup(path)>=0);
+    }
+    files_destroy(&app);
+    /* Any other missing folder keeps the plain error (no offer to create it). */
+    start("/Windows/Profiles/u000003e8/Documents/Elsewhere");
+    assert(du_dialog_id(&ui) && du_dialog_id(&ui)!=220 && !strcmp(app.model.path,"/"));
+    files_destroy(&app); assert(!unsetenv("USERPROFILE")); fake_assert_clean();
+    puts("PASS fx-deskbasics missing profile folder: Windows 98 question, No keeps C:\\, Yes recreates the standard set and opens it");
 }
 enum { TREE=105,PLACES=103,STATUS=108,TOOLBARS=381,STATUS_BAR=382,
        BAR_NONE=383,BAR_FOLDERS=384,STANDARD_BAR=385,ADDRESS_BAR=386,
