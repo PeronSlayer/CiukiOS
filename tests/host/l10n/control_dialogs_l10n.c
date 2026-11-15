@@ -1,3 +1,4 @@
+#include "../desktop/tabnav_walk.h"
 /* SPDX-License-Identifier: MIT
  * Instantiate the production form constructors even when a page's fixture
  * has no live device/provider to enable its Properties button. app.c is
@@ -19,6 +20,7 @@ static void capture(const char *folder,const char *name)
     assert(ui.dialog.kind);
     la_prepare();
     ui.dirty=1;du_render(&ui);la_save(folder,name,pixels,CP_WIDTH,CP_HEIGHT);
+    tabnav_walk(&ui,name);
     (void)la_audit(&ui,name,CP_WIDTH);
 #ifdef CIUKI_CPUI
     cpui_dialog_pages(&ui,folder,name,pixels);
@@ -36,7 +38,7 @@ static int review_power(void *ctx,struct ciuki_power_status *p)
 }
 static void capture_page(const char *folder,const char *name)
 {
-    la_prepare();ui.dirty=1;du_render(&ui);la_save(folder,name,pixels,CP_WIDTH,CP_HEIGHT);la_audit(&ui,name,CP_WIDTH);
+    la_prepare();ui.dirty=1;du_render(&ui);la_save(folder,name,pixels,CP_WIDTH,CP_HEIGHT);tabnav_walk(&ui,name);la_audit(&ui,name,CP_WIDTH);
 }
 static void extra_pages(const char *folder)
 {

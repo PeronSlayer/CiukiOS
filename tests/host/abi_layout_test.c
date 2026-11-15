@@ -1121,12 +1121,16 @@ _Static_assert(DU_WINDOW_TOPMOST==1u,"fx-topmost toolkit band flag");
 _Static_assert(DU_WINDOW_TOPMOST_MENU==2u,"fx-topmost toolkit menu flag");
 _Static_assert(DU_THUMBS == 4,"fx-thumbnails appended view value");
 /* fx-files-nav: additive native toolkit layout, no kernel/wire record changes. */
+_Static_assert(sizeof(((struct du_widget *)0)->no_tabstop)==1,"fx-tabnav no_tabstop width");
+_Static_assert(__builtin_offsetof(struct du_widget,no_tabstop)==__builtin_offsetof(struct du_widget,tip)+96,"fx-tabnav no_tabstop offset (existing padding before help)");
 _Static_assert(sizeof(struct du_icon_position)==8,"fx-files-nav du_icon_position size");
 _Static_assert(_Alignof(struct du_icon_position)==4,"fx-files-nav du_icon_position alignment");
 _Static_assert(__builtin_offsetof(struct du_icon_position,x)==0,"fx-files-nav du_icon_position.x");
 _Static_assert(__builtin_offsetof(struct du_icon_position,y)==4,"fx-files-nav du_icon_position.y");
 #if defined(__i386__)
 _Static_assert(sizeof(struct du_widget)==1580,"fx-files-nav du_widget size");
+_Static_assert(__builtin_offsetof(struct du_widget,no_tabstop)==1530,"fx-tabnav i686 no_tabstop offset");
+_Static_assert(__builtin_offsetof(struct du_widget,help)==1532,"fx-tabnav existing help offset preserved");
 _Static_assert(__builtin_offsetof(struct du_widget,secret)==1176,"fx-bc nw1 password mask offset");
 _Static_assert(sizeof(((struct du_widget *)0)->secret)==4,"fx-bc nw1 password mask width");
 _Static_assert(__builtin_offsetof(struct du_widget,icon_positions)==1536,"fx-files-nav du_widget.icon_positions");

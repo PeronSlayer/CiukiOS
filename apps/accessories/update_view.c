@@ -208,14 +208,14 @@ void upd_attach(struct upd_app *a, struct du_ui *u, const struct upd_host *host)
 {
     memset(a, 0, sizeof(*a)); a->ui = u; a->host = host; a->selected = -1;
     du_add(u, DU_LABEL, UPD_HEADING, (struct du_rect){ 16, 10, 508, 20 }, _("CiukiOS Update keeps this computer up to date with signed CiukiOS packages."));
-    du_add(u, DU_CANVAS, UPD_STATUS, (struct du_rect){ 16, 34, 508, 54 }, "");
+    du_add(u, DU_CANVAS, UPD_STATUS, (struct du_rect){ 16, 34, 508, 54 }, "")->no_tabstop=1;
     du_add(u, DU_LABEL, UPD_LIST_LABEL, (struct du_rect){ 16, 94, 508, 18 }, _("&Available updates:"));
     struct du_widget *list = du_add(u, DU_LISTVIEW, UPD_LIST, (struct du_rect){ 16, 114, 508, 140 }, "");
     list->view = DU_DETAILS; list->inactive_selection = 1; list->column_count = 3;
     list->columns[0] = (struct du_column){ _("Version"), 170, 0 };
     list->columns[1] = (struct du_column){ _("Status"), 190, 0 };
     list->columns[2] = (struct du_column){ _("Package"), 140, 0 };
-    du_add(u, DU_CANVAS, UPD_DETAILS, (struct du_rect){ 16, 260, 508, 58 }, "");
+    du_add(u, DU_CANVAS, UPD_DETAILS, (struct du_rect){ 16, 260, 508, 58 }, "")->no_tabstop=1;
     int x = button(u, UPD_INSTALL, 16, 326, 100, _("&Install..."));
     x = button(u, UPD_BROWSE, x, 326, 100, _("&Browse..."));
     (void)button(u, UPD_SCAN, x, 326, 170, _("Check Removable &Disks"));

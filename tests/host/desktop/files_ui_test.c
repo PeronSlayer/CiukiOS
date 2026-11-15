@@ -1,3 +1,4 @@
+#include "tabnav_walk.h"
 /* SPDX-License-Identifier: MIT
  * Files controller and libdeskui rendering against the fake image tree.
  * Replays the files-qemu-t23 script in client coordinates, checks the
@@ -35,6 +36,7 @@ static void dump(const char *name)
     if (memcmp(partial,pixels,WIDTH*HEIGHT*4)) { fprintf(stderr,"Partial frame differs: %s\n",name); }
     assert(!memcmp(partial,pixels,WIDTH*HEIGHT*4)); free(partial);
     assert(pixels[WIDTH * HEIGHT] == 0xdeadbeefu);
+    tabnav_walk(&ui,name);
     if (!out_dir) return;
     char path[1024]; snprintf(path, sizeof(path), "%s/files-%s.xrgb", out_dir, name);
     FILE *f = fopen(path, "wb"); assert(f);

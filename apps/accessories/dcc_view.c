@@ -214,7 +214,7 @@ void dcc_attach(struct dcc_app *a, struct du_ui *u, const struct dcc_backend *b)
     for (unsigned i = 0; i < DCC_BAUDS; i++) { snprintf(bauds[i], sizeof(bauds[i]), "%u bps", dcc_bauds[i]); a->baud_items[i] = (struct du_item){ .text = { bauds[i] } }; }
     /* Setup page. */
     du_add(u, DU_CANVAS, DCC_INTRO, (struct du_rect){ 20, 12, 460, 40 },
-           _("Direct Cable Connection links two computers with a null-modem serial cable. The guest computer uses the folders the host computer shares."));
+           _("Direct Cable Connection links two computers with a null-modem serial cable. The guest computer uses the folders the host computer shares."))->no_tabstop=1;
     struct du_widget *w = du_add(u, DU_RADIO, DCC_ROLE_HOST, (struct du_rect){ 30, 60, 440, 22 }, C_("dialog:dcc-setup", "&Host: this computer has the information you want"));
     w->total = 1;
     w = du_add(u, DU_RADIO, DCC_ROLE_GUEST, (struct du_rect){ 30, 86, 440, 22 }, C_("dialog:dcc-setup", "&Guest: this computer uses the host's information"));
@@ -229,8 +229,8 @@ void dcc_attach(struct dcc_app *a, struct du_ui *u, const struct dcc_backend *b)
     w = du_add(u, DU_BUTTON, DCC_FINISH, (struct du_rect){ 280, 292, 96, 26 }, C_("dialog:dcc-setup", "&Finish")); w->def = 1;
     du_add(u, DU_BUTTON, DCC_CANCEL, (struct du_rect){ 384, 292, 96, 26 }, _("Cancel"));
     /* Status page. */
-    du_add(u, DU_CANVAS, DCC_STATUS, (struct du_rect){ 20, 24, 460, 60 }, "");
-    du_add(u, DU_CANVAS, DCC_DETAIL, (struct du_rect){ 20, 96, 460, 60 }, "");
+    du_add(u, DU_CANVAS, DCC_STATUS, (struct du_rect){ 20, 24, 460, 60 }, "")->no_tabstop=1;
+    du_add(u, DU_CANVAS, DCC_DETAIL, (struct du_rect){ 20, 96, 460, 60 }, "")->no_tabstop=1;
     du_add(u, DU_BUTTON, DCC_START, (struct du_rect){ 20, 292, 104, 26 }, C_("dialog:dcc-status", "&Connect"));
     du_add(u, DU_BUTTON, DCC_VIEW, (struct du_rect){ 132, 292, 104, 26 }, C_("dialog:dcc-status", "&View Host"));
     du_add(u, DU_BUTTON, DCC_CHANGE, (struct du_rect){ 244, 292, 104, 26 }, C_("dialog:dcc-status", "C&hange..."));

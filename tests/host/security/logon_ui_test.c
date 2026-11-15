@@ -168,6 +168,16 @@ static void frame(const char *name)
     struct du_canvas c = { pixels, LUI_W, LUI_H, { 0, 0, LUI_W, LUI_H } };
     lui_paint(&ui, &c);
     lui_presented(&ui,0);
+    /* Every rendered trusted-logon view gets a keyboard-only focus circuit. */
+    int saved_focus=ui.focus; unsigned saved_modifiers=ui.modifiers;
+    if (ui.item_count) {
+        ui.modifiers=0; ui.focus=(int)ui.item_count-1;
+        for (unsigned i=0;i<ui.item_count;i++) { key(DU_KEY_TAB); CHECK(ui.focus==(int)i); }
+        key(DU_KEY_TAB); CHECK(ui.focus==0); ui.modifiers=DU_SHIFT;
+        for (unsigned i=ui.item_count;i>0;i--) { key(DU_KEY_TAB); CHECK(ui.focus==(int)i-1); }
+    }
+    ui.focus=saved_focus; ui.modifiers=saved_modifiers;
+    lui_paint(&ui,&c); lui_presented(&ui,0);
     char path[512]; snprintf(path, sizeof(path), "%s/%s.ppm", frames, name);
     FILE *f = fopen(path, "wb"); CHECK(f);
     fprintf(f, "P6\n%d %d\n255\n", LUI_W, LUI_H);
@@ -194,7 +204,7 @@ int main(int argc, char **argv)
     set_mode(LGN_MODE_WELCOME);
     CHECK(ui.view == LUI_VIEW_LIST && ui.list_valid && ui.count == 2 && calls[15] == 1);
     frame("welcome");
-    press(LUI_TILE, 0);
+    ui.focus=0; key(DU_KEY_SPACE);
     CHECK(ui.view == LUI_VIEW_PASSWORD && ui.selected == 0);
     type("WrongPass1");
     CHECK(!strcmp(ui.password, "WrongPass1"));

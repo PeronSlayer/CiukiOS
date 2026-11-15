@@ -179,7 +179,7 @@ void welcome_attach(struct welcome_app *a, struct du_ui *u, const struct welcome
     struct du_widget *w;
     for (int i = 0; i < WELCOME_ITEMS; i++)
         du_add(u, DU_BUTTON, WELCOME_ITEM_BASE + i, (struct du_rect){ 20, 80 + i * 46, 200, 36 }, _(welcome_item_labels[i]));
-    du_add(u, DU_CANVAS, WELCOME_TEXT, (struct du_rect){ 240, 80, 340, 254 }, "");
+    du_add(u, DU_CANVAS, WELCOME_TEXT, (struct du_rect){ 240, 80, 340, 254 }, "")->no_tabstop=1;
     du_add(u, DU_LABEL, WELCOME_OWNER_LABEL, (struct du_rect){ 252, 210, 120, 20 }, _("&Name:"));
     du_add(u, DU_EDIT, WELCOME_OWNER, (struct du_rect){ 372, 206, 196, 24 }, "");
     du_add(u, DU_LABEL, WELCOME_ORG_LABEL, (struct du_rect){ 252, 242, 120, 20 }, _("&Organization:"));

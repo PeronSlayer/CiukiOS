@@ -223,6 +223,7 @@ static struct du_widget *item(struct du_dialog *d, unsigned i, enum du_kind kind
     struct du_widget *w = &d->items[i];
     memset(w, 0, sizeof(*w));
     w->kind = kind; w->id = id; w->vertical = 1; w->sort = -1; w->focus_rect = 1;
+    w->def = kind == DU_BUTTON && i == 0;
     du_set_text(w, text);
     if (i >= d->count) d->count = i + 1;
     return w;
@@ -384,7 +385,7 @@ void du_message(struct du_ui *u, int id, const char *title, const char *text, in
         char label[DU_TEXT_MAX];
         if (!strchr(buttons[i],'&')) snprintf(label,sizeof(label),"&%s",buttons[i]);
         else snprintf(label,sizeof(label),"%s",buttons[i]);
-        item(d, i, DU_BUTTON, ID_BUTTON - (int)i, label);
+        item(d, i, DU_BUTTON, ID_BUTTON - (int)i, label)->def = (int)i == d->focus;
     }
     int limit=u->dialog_owned ? 480 : u->canvas.width-8;
     int w,h; du_message_size(d->text,icon,count,limit,&w,&h);
@@ -845,6 +846,9 @@ int du_file_open(struct du_ui *u, int id, const struct du_file_options *o)
     item(d, F_LOOK, DU_LABEL, 0, C_("dialog:file","Look &in:"))->box = (struct du_rect){b.x + 14, y, 64, 22};
     item(d, F_FILE, DU_LABEL, 0, C_("dialog:file","File &name:"))->box = (struct du_rect){b.x + 14, row1, 78, 22};
     item(d, F_TYPE_LABEL, DU_LABEL, 0, C_("dialog:file","Files of &type:"))->box = (struct du_rect){b.x + 14, row2, 78, 22};
+    d->items[F_LOOK].buddy = ID_FOLDER;
+    d->items[F_FILE].buddy = ID_NAME;
+    d->items[F_TYPE_LABEL].buddy = ID_TYPE;
     struct du_widget *type = item(d, F_TYPE, DU_COMBO, ID_TYPE, "");
     type->box = (struct du_rect){b.x + 94, row2, right - BTN_W - 10 - (b.x + 94), 22};
     du_combo_set(type, f->type_rows, f->filter_count, f->filter);
@@ -1628,11 +1632,12 @@ static void dialog_key(struct du_ui *u, unsigned code)
 {
     struct du_dialog *d = &u->dialog;
     struct du_widget *f = d->focus >= 0 && (unsigned)d->focus < d->count ? &d->items[d->focus] : NULL;
+    if (f && !du_focusable(f)) f = NULL;
     int consumed = 0;
     if (d->on_key) FROM_DIALOG(u, consumed = d->on_key(u, code));
     if (consumed) return;
     if (code == DU_KEY_ESC) { finish(u, d->cancel); return; }
-    if (d->sheet && code == DU_KEY_TAB && (u->modifiers & DU_CTRL)) {
+    if (d->sheet && code == DU_KEY_TAB && (u->modifiers & DU_CTRL) && !(u->modifiers & DU_ALT)) {
         struct du_widget *tabs = &d->items[3];
         if (tabs->count) {
             tabs->active = (tabs->active + ((u->modifiers & DU_SHIFT) ? tabs->count - 1 : 1)) % tabs->count;
@@ -1641,14 +1646,32 @@ static void dialog_key(struct du_ui *u, unsigned code)
         }
         return;
     }
-    if (code == DU_KEY_TAB) {
-        for (unsigned n = 0; n < d->count; n++) {
-            d->focus = u->modifiers & DU_SHIFT ? (d->focus <= 0 ? (int)d->count - 1 : d->focus - 1) : (d->focus + 1) % (int)d->count;
-            if (focusable(&d->items[d->focus])) break;
-        }
+    if (code == DU_KEY_TAB && !(u->modifiers & (DU_CTRL | DU_ALT)) &&
+        !(f && f->accepts_tab && (f->kind == DU_TEXTAREA || f->kind == DU_CANVAS))) {
+        int next = du_nav_next(d->items,d->count,d->focus,(u->modifiers & DU_SHIFT) != 0);
+        if (next >= 0) { d->focus = next; du_nav_select(&d->items[next]); }
         dialog_damage(u); return;
     }
-    if (f && (f->kind == DU_EDIT || f->kind == DU_TEXTAREA || f->kind == DU_LISTVIEW || f->kind == DU_TREE || f->kind == DU_TABS ||
+    unsigned saved = u->modifiers; u->modifiers &= ~DU_ALT;
+    unsigned ch = du_key_char(u, code); u->modifiers = saved;
+    if (!(u->modifiers & DU_CTRL) && !u->keys[DU_KEY_RALT] &&
+        ((u->modifiers & DU_ALT) || !f || (f->kind != DU_EDIT && f->kind != DU_TEXTAREA &&
+          f->kind != DU_LISTVIEW && f->kind != DU_TREE && f->kind != DU_COMBO))) {
+        int next = du_nav_mnemonic(d->items,d->count,d->focus,ch);
+        if (next >= 0) {
+            d->focus = next;
+            struct du_widget *w = &d->items[next];
+            du_nav_select(w);
+            if (w->kind == DU_BUTTON && (unsigned)next < d->buttons) {
+                if ((d->kind == DU_DLG_OPEN || d->kind == DU_DLG_SAVE) && next == 0) accept_file(u);
+                else finish(u,next);
+            } else if (w->kind == DU_BUTTON || w->kind == DU_TOOLBUTTON || w->kind == DU_CHECKBOX || w->kind == DU_RADIO) {
+                DIALOG_CALL(du_widget_key(u,w,DU_KEY_SPACE));
+            }
+            dialog_damage(u); return;
+        }
+    }
+    if (f && !(code == DU_KEY_ENTER && f->kind == DU_EDIT) && (f->kind == DU_TOOLBUTTON || f->kind == DU_EDIT || f->kind == DU_TEXTAREA || f->kind == DU_LISTVIEW || f->kind == DU_TREE || f->kind == DU_TABS ||
               f->kind == DU_COMBO || f->kind == DU_TRACKBAR)) {
         int handled = 0; DIALOG_CALL(handled = du_widget_key(u, f, code)); if (handled) return;
     }
@@ -1663,38 +1686,22 @@ static void dialog_key(struct du_ui *u, unsigned code)
             DIALOG_CALL(du_widget_key(u,f,code)); return;
         }
         int index = f && f->kind == DU_BUTTON ? (f->id == ID_UP ? -1 : ID_BUTTON - f->id) : 0;
+        if (!f || f->kind != DU_BUTTON)
+            for (unsigned i = 0; i < d->buttons; i++) if (d->items[i].def) { index = (int)i; break; }
+        if (index >= 0 && (unsigned)index < d->buttons && !du_focusable(&d->items[index])) return;
         if (f && f->id == ID_UP) { parent_folder(u); return; }
         if ((d->kind == DU_DLG_OPEN || d->kind == DU_DLG_SAVE) && index == 0) accept_file(u); else finish(u, index);
         return;
     }
     if ((code == DU_KEY_LEFT || code == DU_KEY_RIGHT || code == DU_KEY_UP || code == DU_KEY_DOWN) && f && f->kind == DU_BUTTON && (unsigned)d->focus < d->buttons) {
         int step = code == DU_KEY_LEFT || code == DU_KEY_UP ? -1 : 1;
-        d->focus = (d->focus + step + (int)d->buttons) % (int)d->buttons; dialog_damage(u); return;
-    }
-    unsigned saved = u->modifiers; u->modifiers &= ~DU_ALT;
-    unsigned ch = du_key_char(u, code); u->modifiers = saved;
-    if (ch >= 'A' && ch <= 'Z') ch += 32;
-    if (ch && (!f || f->kind != DU_EDIT || (u->modifiers & DU_ALT))) {
-        for (unsigned i = 0; i < d->count; i++) {
-            const char *amp = strchr(d->items[i].text, '&');
-            unsigned m = amp && amp[1] ? (unsigned char)amp[1] : 0;
-            if (m >= 'A' && m <= 'Z') m += 32;
-            if (m != ch || d->items[i].hidden || d->items[i].disabled) continue;
-            if (d->items[i].kind == DU_BUTTON && i < d->buttons) {
-                if ((d->kind == DU_DLG_OPEN || d->kind == DU_DLG_SAVE) && i == 0) accept_file(u); else finish(u, (int)i);
-            } else if (d->sheet && d->items[i].kind==DU_BUTTON) {
-                d->focus=(int)i; DIALOG_CALL(du_widget_key(u,&d->items[i],DU_KEY_ENTER));
-            } else if (d->sheet && (d->items[i].kind == DU_CHECKBOX || d->items[i].kind == DU_RADIO)) {
-                d->focus=(int)i; DIALOG_CALL(du_widget_key(u,&d->items[i],DU_KEY_SPACE));
-            } else if (d->items[i].kind == DU_BUTTON) {
-                d->focus = (int)i; DIALOG_CALL(du_post(u, DU_EV_ACTIVATE, d->items[i].id, 0));
-            } else if (d->items[i].kind == DU_LABEL && i + 1 <= d->count) {
-                if (d->kind == DU_DLG_OPEN || d->kind == DU_DLG_SAVE) d->focus = i == F_LOOK ? F_FOLDER : i == F_TYPE_LABEL ? F_TYPE : F_NAME;
-                else for (unsigned j = i + 1; j < d->count; j++) if (focusable(&d->items[j])) { d->focus = (int)j; break; }   /* the control a label names follows it */
-            }
-            dialog_damage(u); return;
+        for (unsigned n = 0; n < d->buttons; n++) {
+            d->focus = (d->focus + step + (int)d->buttons) % (int)d->buttons;
+            if (du_focusable(&d->items[d->focus])) break;
         }
+        dialog_damage(u); return;
     }
+
 }
 
 /* The close button's hit box: the same place and size as on every window (theme.c). */
@@ -1747,7 +1754,7 @@ static void dialog_press(struct du_ui *u, int button)
     for (unsigned i = d->count; i > 0; i--) {
         struct du_widget *w = &d->items[i - 1];
         if (w->hidden || !du_contains(w->box, x, y)) continue;
-        if (focusable(w)) d->focus = (int)i - 1;
+        if (focusable(w) && w->kind != DU_TOOLBUTTON) d->focus = (int)i - 1;
         if (button == 1) d->capture = (int)i - 1;
         DIALOG_CALL(du_widget_press(u, w, button, x, y));
         dialog_damage(u);
@@ -1852,10 +1859,12 @@ void du_draw_dialog(struct du_ui *u)
     for (unsigned i = 0; i < d->count; i++) {
         struct du_widget *w = &d->items[i];
         if (w->hidden || (d->sheet && i == 3) || (d->overlay && i >= d->overlay)) continue;
-        if (w->kind == DU_BUTTON && i < d->buttons) w->def = focus_button ? (int)i == d->focus : i == 0;
+        uint8_t declared_default = w->def;
+        if (w->kind == DU_BUTTON && i < d->buttons && focus_button) w->def = (int)i == d->focus;
         struct du_rect old = c->clip;
         c->clip = du_intersection(old, w->box);
         du_draw_widget(u, w, d->focus == (int)i && u->focused_window);
+        w->def = declared_default;
         c->clip = old;
     }
     if (d->on_draw) { struct du_rect keep = c->clip; d->on_draw(u); c->clip = keep; }

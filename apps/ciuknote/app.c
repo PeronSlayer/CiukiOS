@@ -662,7 +662,7 @@ int cn_attach(struct cn_app *a, struct du_ui *u)
     struct du_rect zero = {0, 0, 0, 0};
     struct du_widget *text = du_add(u, DU_TEXTAREA, W_TEXT, zero, "");
     if (!text) return -ENOMEM;
-    text->data = &a->ta;
+    text->data = &a->ta; text->accepts_tab = 1;
     du_add(u, DU_STATUS, W_STATUS, zero, "");
     du_add(u, DU_LABEL, W_FLABEL, zero, _("Find &what:")); du_add(u, DU_EDIT, W_FIND, zero, "");
     du_add(u, DU_BUTTON, W_FNEXT, zero, _("Find &Next")); du_add(u, DU_BUTTON, W_FDIR, zero, _("&Down"));

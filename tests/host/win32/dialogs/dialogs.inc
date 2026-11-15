@@ -434,6 +434,68 @@ static void defid_script(HWND dlg, UINT why, UINT step) {
   } else
     CHECK(!"enter ignored");
 }
+/* fx-tabnav: modeless installer keys, skip/wrap, key ownership and explicit
+ * focus management, in addition to the modal keyboard script above. */
+static UINT nav_requested, nav_keys;
+static LRESULT W32API nav_control(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_GETDLGCODE) return nav_requested;
+  if (m == WM_KEYDOWN) { nav_keys++; return 0; }
+  return DefWindowProcA(h,m,wp,lp);
+}
+static intptr_t W32API nav_dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  (void)lp;
+  if (m == WM_INITDIALOG) { CheckRadioButton(h,103,105,103); return 1; }
+  if (m == WM_COMMAND) { if (command_count < 256) commands[command_count++]=(UINT)wp; return 1; }
+  return 0;
+}
+static void nav_send(HWND dlg, HWND target, UINT m, WPARAM wp) {
+  MSG msg={.hwnd=target,.message=m,.wParam=wp}; CHECK(IsDialogMessageA(dlg,&msg));
+}
+static void test_tabnav_modeless(void) {
+  HWND dlg=CreateDialogParamA(FIXTURE,(const char *)(uintptr_t)100,0,nav_dialog,0); CHECK(dlg);
+  HWND name=GetDlgItem(dlg,101), edit=GetDlgItem(dlg,102), radio=GetDlgItem(dlg,103);
+  HWND second=GetDlgItem(dlg,104), check=GetDlgItem(dlg,106);
+  SetWindowTextA(edit,"destination");
+  EnableWindow(edit,0);
+  SendMessageA(dlg,WM_NEXTDLGCTL,(WPARAM)name,1); CHECK(GetFocus()==name);
+  nav_send(dlg,name,WM_KEYDOWN,VK_TAB); CHECK(GetFocus()==radio);
+  command_count=0; nav_send(dlg,radio,WM_KEYDOWN,VK_DOWN);
+  CHECK(GetFocus()==second && got_command(104,BN_CLICKED));
+  CHECK((GetWindowLongA(second,GWL_STYLE)&WS_TABSTOP) && !(GetWindowLongA(radio,GWL_STYLE)&WS_TABSTOP));
+  nav_send(dlg,second,WM_KEYDOWN,VK_TAB); CHECK(GetFocus()==check);
+  uint8_t keys[256]={0}; keys[VK_SHIFT]=0x80; CHECK(SetKeyboardState(keys));
+  nav_send(dlg,check,WM_KEYDOWN,VK_TAB); CHECK(GetFocus()==second);
+  memset(keys,0,sizeof(keys)); CHECK(SetKeyboardState(keys));
+  CHECK(GetNextDlgGroupItem(dlg,radio,1)==GetDlgItem(dlg,105));
+  CHECK(GetNextDlgGroupItem(dlg,GetDlgItem(dlg,105),0)==radio);
+  ShowWindow(second,0); CHECK(GetNextDlgTabItem(dlg,name,0)==check); ShowWindow(second,5);
+  EnableWindow(edit,1); nav_send(dlg,check,WM_SYSCHAR,'f'); CHECK(GetFocus()==edit);
+  DWORD lo=99,hi=99; SendMessageA(edit,EM_GETSEL,(WPARAM)&lo,(LPARAM)&hi); CHECK(lo==0 && hi>0);
+  SendMessageA(dlg,DM_SETDEFID,IDCANCEL,0);
+  CHECK(SendMessageA(dlg,DM_GETDEFID,0,0)==(LRESULT)(IDCANCEL|(DC_HASDEFID<<16)));
+  command_count=0; nav_send(dlg,edit,WM_KEYDOWN,VK_RETURN); CHECK(got_command(IDCANCEL,BN_CLICKED));
+  command_count=0; nav_send(dlg,edit,WM_KEYDOWN,VK_ESCAPE); CHECK(got_command(IDCANCEL,BN_CLICKED));
+  HWND last=GetDlgItem(dlg,IDCANCEL); CHECK(GetNextDlgTabItem(dlg,last,0)==name);
+  CHECK(GetNextDlgTabItem(dlg,name,1)==last);
+  CHECK(GetNextDlgGroupItem(dlg,0,1)==last);
+  EnableWindow(last,0); CHECK(GetNextDlgGroupItem(dlg,0,1)==GetDlgItem(dlg,IDOK));
+  command_count=0; nav_send(dlg,edit,WM_KEYDOWN,VK_RETURN); CHECK(!command_count);
+  EnableWindow(last,1);
+  HWND group=CreateWindowExA(0,"BUTTON","&Extra",WS_CHILD|WS_VISIBLE|BS_GROUPBOX,1,1,40,40,dlg,(HMENU)801,FIXTURE,0);
+  HWND no_tab=CreateWindowExA(0,"EDIT","",WS_CHILD|WS_VISIBLE,2,2,20,20,dlg,(HMENU)802,FIXTURE,0);
+  HWND tab=CreateWindowExA(0,"EDIT","",WS_CHILD|WS_VISIBLE|WS_TABSTOP,3,3,20,20,dlg,(HMENU)803,FIXTURE,0);
+  CHECK(group && no_tab && tab); nav_send(dlg,edit,WM_SYSCHAR,'e'); CHECK(GetFocus()==tab);
+  DestroyWindow(group); DestroyWindow(no_tab); DestroyWindow(tab);
+  WNDCLASSA cls={.lpfnWndProc=nav_control,.hInstance=FIXTURE,.lpszClassName="Tab requester"}; CHECK(RegisterClassA(&cls));
+  HWND own=CreateWindowExA(0,"Tab requester","",WS_CHILD|WS_VISIBLE|WS_TABSTOP,1,1,20,20,dlg,(HMENU)800,FIXTURE,0); CHECK(own);
+  SetFocus(own); nav_keys=0; nav_requested=DLGC_WANTTAB;
+  nav_send(dlg,own,WM_KEYDOWN,VK_TAB); CHECK(GetFocus()==own && nav_keys==1);
+  nav_requested=DLGC_WANTALLKEYS; command_count=0;
+  nav_send(dlg,own,WM_KEYDOWN,VK_RETURN); nav_send(dlg,own,WM_KEYDOWN,VK_ESCAPE);
+  CHECK(GetFocus()==own && nav_keys==3 && !command_count);
+  nav_requested=0; nav_send(dlg,own,WM_KEYDOWN,VK_TAB); CHECK(GetFocus()==name);
+  DestroyWindow(dlg); CHECK(UnregisterClassA("Tab requester",FIXTURE));
+}
 static void test_keyboard(void) {
   keyboard_owner = owner_window("Owner", WS_CAPTION | 0x80000u, 600, 420);
   script(keyboard_script);
@@ -454,6 +516,7 @@ static void test_keyboard(void) {
                         record_proc, 0) == -1);
   script(0);
   DestroyWindow(keyboard_owner);
+  test_tabnav_modeless();
 }
 
 /* ---- EDIT ------------------------------------------------------------- */

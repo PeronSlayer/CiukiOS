@@ -263,8 +263,7 @@ static void button_click(HWND h) {
     c->check = (c->check + 1) % 3;
   else if (type == BS_AUTORADIOBUTTON) {
     radio_group_clear(h);
-    if ((c = control(h)))
-      c->check = BST_CHECKED;
+    SendMessageA(h, BM_SETCHECK, BST_CHECKED, 0);
   }
   changed(h);
   notify(h, BN_CLICKED);
@@ -291,8 +290,12 @@ static LRESULT button_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     if (c->check == BST_INDETERMINATE && type != BS_3STATE &&
         type != BS_AUTO3STATE)
       c->check = BST_CHECKED;
-    if (is_radio(type) && c->check)
-      w->style |= WS_TABSTOP;
+    /* A radio's check state owns its tab-stop state (Wine 10.0 button.c,
+     * BM_SETCHECK). Otherwise every arrow-selected radio stays a tab stop. */
+    if (is_radio(type)) {
+      if (c->check) w->style |= WS_TABSTOP;
+      else w->style &= ~WS_TABSTOP;
+    }
     changed(h);
     return 0;
   case BM_GETSTATE:

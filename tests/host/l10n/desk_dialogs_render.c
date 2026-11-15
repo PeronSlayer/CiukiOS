@@ -1,3 +1,4 @@
+#include "../desktop/tabnav_walk.h"
 /* fx-l10n (lane desktop): the libdeskui common dialogs and message boxes
  * rendered by the production toolkit in the session language (LC_MESSAGES,
  * CIUKI_LOCALE_DIR). Usage: desk_dialogs_render <out-dir>; writes one XRGB
@@ -37,6 +38,7 @@ static void frame(const char *name)
     char path[1024]; snprintf(path, sizeof(path), "%s/%s.xrgb", out, name);
     FILE *f = fopen(path, "wb"); assert(f);
     assert(fwrite(pixels, 4, (size_t)W * H, f) == (size_t)W * H); fclose(f);
+    tabnav_walk(&u,name);
     du_dialog_close(&u);
 }
 static void label(const char *what, const char *text) { printf("LABEL %s=%s\n", what, text); }

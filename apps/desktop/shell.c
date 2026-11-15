@@ -7147,6 +7147,14 @@ int desk_shell_key(struct desktop *d, int code, int value)
             d->clients[d->focus].internal!=DESK_INTERNAL_RUN_BROWSE) return 1;
         return internal_key(d, d->focus, code, value);
     }
+    /* Complete the desktop -> Start -> tasks -> desktop focus circuit. */
+    if (d->focus < 0 && value && code == DU_KEY_TAB && !(d->sh.modifiers & (DU_CTRL | DU_ALT)) &&
+        !d->sh.dnd.active && d->sh.icon_editing < 0 &&
+        (!d->sh.folder || d->sh.folder->editing < 0)) {
+        int pick = d->sh.modifiers & DU_SHIFT ? task_step(d,DESK_CLIENTS,-1,1) : DESK_CLIENTS;
+        if (pick >= 0) taskbar_set(d,pick);
+        swallow_press(d,code); return 1;
+    }
     if (d->focus<0 && value && code==DU_KEY_F5) { desktop_refresh(d); return 1; }
     if (d->focus < 0 && d->sh.cfg.desktop_icons && d->sh.icon_count && !d->shell_test && !d->tasks_test && !d->app_test) {
         if (!value) return 0;

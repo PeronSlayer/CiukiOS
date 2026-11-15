@@ -306,7 +306,7 @@ struct du_widget {
     const uint32_t *icon; int icon_size;    /* buttons, edit prefix icon */
     int edit_up_down;                       /* DU_EDIT: forward Up/Down as DU_EV_KEY for a spinner buddy */
     int secret;                             /* DU_EDIT: mask text; no copy, cut or undo history */
-    int accepts_tab;                        /* DU_CANVAS: deliver Tab as DU_EV_KEY */
+    int accepts_tab;                        /* explicitly retain Tab in DU_TEXTAREA or DU_CANVAS */
     int wheel_events;                       /* DU_CANVAS: deliver the wheel as DU_POINTER_WHEEL (G28; off keeps the old behaviour) */
     int dropdown;                           /* toolbutton split arrow width */
     const struct du_item *items;            /* list/tree */
@@ -329,11 +329,13 @@ struct du_widget {
      * range of a trackbar or up-down (hi < lo is allowed: "up" then moves
      * toward hi); line and big are the arrow-key and page steps; tick is the
      * tick-mark interval (0: none); buddy is the id of the edit an up-down
-     * drives; wrap makes an up-down wrap at the ends; editable turns a combo
+     * drives (a label/group may also name its mnemonic target with buddy);
+     * wrap makes an up-down wrap at the ends; editable turns a combo
      * box into an edit field with a list. tip is the tooltip text. */
     int lo, hi, line, big, tick, buddy;
     uint8_t wrap, editable;                 /* wrap: up-down cycles; icons fit captions in two lines */
     char tip[96];
+    uint8_t no_tabstop;                     /* exclude decorative/pointer-only controls from Tab */
     const char *help;
     /* Optional count unscrolled icon positions, owned by the caller. Divider
      * resize/auto-fit emits DU_EV_CHANGE with index = column. */
@@ -607,6 +609,9 @@ static inline void du_wake(struct du_ui *u)
 /* Core */
 void du_init(struct du_ui *, uint32_t *pixels, int width, int height);
 void du_resize(struct du_ui *, uint32_t *pixels, int width, int height);
+/* Keyboard tab order follows visible layout (y, x, registration tie-break).
+ * Radios sharing total form one stop, entered at the checked available member.
+ * Text areas/canvases retain Tab only with accepts_tab explicitly set. */
 struct du_widget *du_add(struct du_ui *, enum du_kind, int id, struct du_rect, const char *text);
 struct du_widget *du_get(struct du_ui *, int id);
 int du_hit(const struct du_ui *, int x, int y);
