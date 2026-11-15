@@ -237,24 +237,42 @@ int main(int argc,char **argv) {
         a=query(); w32_render3d_call(&thread,&a); assert(!a.error && a.result);
     }
     assert(dispatches==calls && sleep_count==sleeps);
-    /* Even cached QUERY and OPEN must wait before accepting capabilities;
-     * explicit timeout must not publish the previous positive snapshot. */
-    for (unsigned action=0;action<2;action++) {
-        preparation=-ETIMEDOUT; unsigned checked=prepares;
-        a=action ? (struct ciuki_w32_render3d_args){.action=CIUKI_R3D_OPEN,.generation=device.generation} : query();
-        w32_render3d_call(&thread,&a);
-        assert(prepares==checked+1 && a.error==ETIMEDOUT && !a.result && !pending && !staging);
+    /* wine9-direct3d-port.md, Private capability query: metadata QUERY never
+     * starts qualification. render3d-hardware-integration.md, amendment 1:
+     * repeated positive/negative snapshots need no scheduling or allocation.
+     * OPEN still waits and must propagate timeout/busy without authority. */
+    const int waits[]={-ETIMEDOUT,-EBUSY};
+    for (unsigned hardware=0;hardware<2;hardware++) {
+        service->backend=hardware ? &qualified_backend : 0;
+        service->heap_first=hardware ? 4096 : 0;
+        service->heap_end=hardware ? 8192 : 0;
+        for (unsigned i=0;i<ARRAY_SIZE(waits);i++) {
+            preparation=waits[i];
+            unsigned checked=prepares,dispatched=dispatches,slept=sleep_count,allocated=allocations;
+            a=query();w32_render3d_call(&thread,&a);
+            memcpy(&c,user_memory,sizeof(c));
+            assert(!a.error && a.result && !!c.features==hardware && c.generation==device.generation);
+            assert(prepares==checked && dispatches==dispatched && sleep_count==slept && allocations==allocated);
+            a=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_OPEN,.generation=device.generation};
+            w32_render3d_call(&thread,&a);
+            assert(prepares==checked+1 && a.error==(unsigned)-waits[i] && !a.result && !pending && !staging);
+            assert(dispatches==dispatched && sleep_count==slept && allocations==allocated);
+        }
     }
     preparation=-ENODEV;
     snapshots();
-    /* A software snapshot made before qualification must go through the
-     * worker once to attach; subsequent qualified queries stay cached. */
+    /* Background worker refresh attaches an empty software service after
+     * qualification. A metadata query itself must not trigger that work. */
     a=query(); w32_render3d_call(&thread,&a);
     memcpy(&c,user_memory,sizeof(c)); assert(!a.error && !c.features);
     calls=dispatches; preparation=0;
     a=query(); w32_render3d_call(&thread,&a);
     memcpy(&c,user_memory,sizeof(c));
-    assert(!a.error && c.features==R3D_FEATURES && dispatches==calls+1);
+    assert(!a.error && !c.features && dispatches==calls);
+    w32_render3d_poll();
+    a=query(); w32_render3d_call(&thread,&a);
+    memcpy(&c,user_memory,sizeof(c));
+    assert(!a.error && c.features==R3D_FEATURES && dispatches==calls);
     calls=dispatches;
     a=query(); w32_render3d_call(&thread,&a); assert(!a.error && dispatches==calls);
     preparation=-ENODEV; service->backend=0; service->heap_first=service->heap_end=0;
@@ -275,9 +293,15 @@ done:
         unsigned prepared=prepares,dispatched=dispatches,allocated=allocations;
         a=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_QUERY,
             .generation=device.generation,.token=1234,.address=1,.bytes=sizeof(struct ciuki_drm_info),.width=8,.height=8};
+        /* Read-only DRM metadata may reach the worker without a lease, but
+         * this fixture has no nominated DRM backend and cannot grant caps. */
+        assert(!w32_render3d_call(&thread,&a) && a.error==EACCES && !a.result);
+        assert(prepares==prepared && dispatches==dispatched+1 && allocations==allocated && !pending && !staging);
+        dispatched=dispatches;
+        a.kind=CIUKI_DRM_OPEN;a.error=0;
         assert(!w32_render3d_call(&thread,&a) && a.error==EACCES && !a.result);
         assert(prepares==prepared && dispatches==dispatched && allocations==allocated);
-        puts("PASS unleased DRM query: refused before qualification, staging allocation or worker wake");
+        puts("PASS unleased DRM: metadata query without qualification grants no caps; OPEN refused before preparation/allocation/worker wake");
     }
     assert(!render3d_close(service));rfree(0,service);service=0;
     assert(!allocations && !physical_bytes && !resident_bytes && !thread.cleanup && !thread.operation);

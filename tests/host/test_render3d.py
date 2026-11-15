@@ -332,7 +332,7 @@ class RenderTests(unittest.TestCase):
             's3savage': 'R3D_UNQUALIFIED',
             'i810': 'R3D_UNQUALIFIED',
             'intel2d': 'R3D_UNQUALIFIED',
-            'rage128': 'R3D_NOT_IMPLEMENTED',
+            'rage128': 'R3D_UNQUALIFIED',
             'radeon2d': 'R3D_UNQUALIFIED',
             'matrox': 'R3D_UNQUALIFIED',
             'mach64': 'R3D_UNQUALIFIED',
@@ -347,12 +347,25 @@ class RenderTests(unittest.TestCase):
             'trident': 'R3D_NOT_IMPLEMENTED',
         }
         expected=set(status)
+        # Static Mesa family registry (sdk/mesa/drivers.c): nomination requires
+        # a backend, but still grants no current-mode hardware qualification.
+        mesa_backends = {
+            's3savage': 'savage3d_backend',
+            'matrox': 'matrox3d_backend',
+            'sis': 'sis3d_backend',
+            'i810': 'i8103d_backend',
+            'unichrome': 'uc3d_backend',
+            'rage128': 'r1283d_backend',
+        }
         found=set()
         for folder in expected:
             descriptors=[p for p in (VIDEO/folder).glob('*.c') if 'render_family =' in p.read_text()]
             self.assertEqual(len(descriptors),1,folder)
             source=descriptors[0].read_text()
             self.assertIn(status[folder], source)
+            if folder in mesa_backends:
+                self.assertRegex(source, r'render_family\s*=\s*\{\s*(?:/\*.*?\*/\s*)?'
+                    r'\.status=R3D_UNQUALIFIED,[^}]*\.backend\s*=\s*'+mesa_backends[folder]+r'\s*\}')
             if folder=='intel2d':
                 self.assertRegex(source,r'render_family\s*=\s*\{\s*\.status=R3D_UNQUALIFIED,')
                 self.assertRegex(source,r'gen3_family\s*=\s*\{\.status=R3D_NOT_IMPLEMENTED\}')

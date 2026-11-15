@@ -243,10 +243,18 @@ void klog(const char *fmt,...)
         else if (strstr(line,"phase=sweep_pixel")) sweep_pixels3++;
         else sweep_lines3++;
     }
-    assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") ||
+    bool known=strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") ||
         strstr(line,"[3d] runtime") || strstr(line,"[3d] attachment") || strstr(line,"[accel] retry ") ||
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state=") ||
-        strstr(line,"[3d] engine_hang ") || strstr(line,"[3d] stream ") || strstr(line,"[3d] engine_hang_cleanup "));
+        strstr(line,"[3d] engine_hang ") || strstr(line,"[3d] stream ") || strstr(line,"[3d] engine_hang_cleanup ") ||
+        strstr(line,"[3d] mesa open ") || strstr(line,"[3d] mesa close ") || strstr(line,"[3d] mesa close_refused ");
+    if (!known) fprintf(stderr,"Unexpected owner log (variant %u): %s\n",variant3,line);
+    assert(known);
+    if (strstr(line,"[3d] mesa ")) {
+        assert(mesa_client3 && strlen(line)<254);
+        if (strstr(line,"[3d] mesa close_refused ")) assert(mesa_teardown3 && strstr(line,"error=-5"));
+        if (strstr(line,"[3d] mesa close ")) assert(mesa_teardown3 && strstr(line,"error=0"));
+    }
     if (strstr(line,"[3d] engine_hang_cleanup ")) memcpy(cleanup_record3,line,strlen(line)+1);
     if (strstr(line,"[3d] stream ")) { assert(!stream_record3[0]); memcpy(stream_record3,line,strlen(line)+1); }
     if (strstr(line,"[3d] stop_failed")) memcpy(stop_record3,line,strlen(line)+1);
