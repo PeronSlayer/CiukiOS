@@ -17,6 +17,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../libdeskui/publish.h"
+
 const char *const mail_standard_folders[MAIL_STANDARD] = {"Inbox", "Outbox", "Sent Items", "Deleted Items", "Drafts"}; /* l10n-ignore: on-disk names */
 #define ACCOUNTS_HEADER "CiukiOS Mail Accounts 2\n"   /* l10n-ignore; version 2 adds security and IMAP */
 #define ACCOUNTS_HEADER_V1 "CiukiOS Mail Accounts 1\n"   /* l10n-ignore */
@@ -133,7 +135,7 @@ static int write_all(int fd, const char *p, size_t n)
     while (n) { ssize_t w = write(fd, p, n); if (w < 0 && errno == EINTR) continue; if (w <= 0) return w ? -errno : -EIO; p += w; n -= (size_t)w; }
     return 0;
 }
-/* Atomic replacement of path with data. */
+/* Publish a synced stage with recovery on a non-replacing FAT backend. */
 static int replace_file(const char *path, const char *data, size_t n)
 {
     char tmp[600]; int k = snprintf(tmp, sizeof(tmp), "%s.tmp-XXXXXX", path);
@@ -142,7 +144,7 @@ static int replace_file(const char *path, const char *data, size_t n)
     int e = write_all(fd, data, n);
     if (!e && fsync(fd)) e = -errno;
     if (close(fd) && !e) e = -errno;
-    if (!e && rename(tmp, path)) e = -errno;
+    if (!e) e = du_publish_file(tmp, path);
     if (e) unlink(tmp);
     return e;
 }

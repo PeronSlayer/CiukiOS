@@ -1300,7 +1300,7 @@ static void new_document(struct wp_app *a)
     wp_reset(&a->doc);
     reset_document(a);
     a->path[0] = 0; a->named = 0; a->format = WP_FMT_RTF; a->crlf = 1;
-    a->legacy_save_selected=0;
+    a->legacy_save_selected=0; a->file_type=0; a->page=wp_default_page_setup(a->a4);
     relayout(a); reveal(a); invalidate_doc(a); wp_refresh(a);
 }
 /* PNG, JPEG, GIF and BMP files are not read as text. */
@@ -1344,9 +1344,10 @@ int wp_open_bytes(struct wp_app *a, const char *path, const char *raw, size_t n)
     else if (wp_is_word(raw, n)) { fmt = WP_FMT_WORD; e = wp_word_read(&fresh, (const uint8_t *)raw, n, &rep); }
     else if (wp_is_write(raw, n)) { fmt = WP_FMT_WRITE; e = wp_write_read(&fresh, (const uint8_t *)raw, n, &rep); }
     else if (is_picture_file(raw, n)) { e = -EINVAL; rep.reason = _("This file is a picture, not a document. Use Insert > Picture to put it in a document."); }
-    else e = wp_text_read(&fresh, raw, n);
+    else e = wp_text_read_as(&fresh, raw, n, a->open_encoding);
     if (e) { wp_free(&fresh); a->reason = rep.reason; return e; }
     wp_free(&a->doc); a->doc = fresh;
+    a->page = fresh.has_page ? fresh.page : wp_default_page_setup(a->a4);
     reset_document(a);
     snprintf(a->path, sizeof(a->path), "%s", path); a->named = 1; a->format = fmt;
     a->legacy_save_selected=0;
@@ -1357,17 +1358,29 @@ int wp_open_bytes(struct wp_app *a, const char *path, const char *raw, size_t n)
     open_notice(a, fmt, &rep);
     return 0;
 }
-static void load_failure(struct wp_app *a, const char *path, int r)
+void wp_open_failure(struct wp_app *a, const char *path, int r)
 {
-    if (r == -ENOTSUP || (r == -EINVAL && a->reason)) {
-        char shown[48]; shorten(shown, sizeof(shown), cn_basename(path), 44);
-        box(a, D_INFO, "WordPad", DU_DLG_ICON_ERROR, NULL, 0, 0, 0, "%s\n%s", a->reason ? a->reason : _("This kind of file cannot be opened."), shown);
+    const char *why = (r == -ENOTSUP || r == -EINVAL) && a->reason ? a->reason :
+        r == -ENOTSUP ? _("This kind of file cannot be opened.") :
+        r == -EINVAL ? _("The file name or document data is not valid.") :
+        r == -EILSEQ ? _("The text encoding is damaged or is not supported by this format.") :
+        r == -EFBIG ? _("The file exceeds WordPad's size limit (16 MiB file, 8 MiB text).") : ciuki_strerror(-r);
+    char shown[512];
+    size_t bytes = strlen(path);
+    if (bytes < sizeof(shown)) snprintf(shown, sizeof(shown), "%s", path);
+    else {
+        /* Keep the drive and final filename while reserving room for why. */
+        size_t head=200, tail=bytes-300;
+        while (head && ((unsigned char)path[head]&0xc0)==0x80) head--;
+        while (tail<bytes && ((unsigned char)path[tail]&0xc0)==0x80) tail++;
+        snprintf(shown, sizeof(shown), "%.*s...%s", (int)head, path, path+tail);
     }
-    else if (r == -EFBIG) box(a, D_INFO, "WordPad", DU_DLG_ICON_ERROR, NULL, 0, 0, 0, _("The file is larger than 16 MiB and cannot be opened:\n%s"), cn_basename(path));
-    else failure(a, _("The file could not be opened:"), cn_basename(path), r);
+    box(a, D_INFO, "WordPad", DU_DLG_ICON_ERROR, NULL, 0, 0, 0,
+        _("The file could not be opened:\n%s\n\n%s"), shown, why);
 }
 static int load_file(struct wp_app *a, const char *path)
 {
+    a->reason = NULL;
     size_t cap = (size_t)WP_FILE_MAX + 1, n = 0;
     char *raw = malloc(cap);
     int r = raw ? a->fs->load(a->fs->ctx, path, raw, cap, &n) : -ENOMEM;
@@ -1378,10 +1391,12 @@ static int load_file(struct wp_app *a, const char *path)
 }
 static int save_file(struct wp_app *a, const char *path, int format)
 {
+    a->doc.page = a->page; a->doc.has_page = 1;
     char *data = NULL; size_t n = 0;
     int e = format == WP_FMT_RTF ? wp_rtf_write(&a->doc, &data, &n) :
             format == WP_FMT_WORD ? wp_word_write(&a->doc, &data, &n) :
-            format == WP_FMT_WRITE ? wp_write_write(&a->doc, &data, &n) : wp_text_write(&a->doc, &data, &n, a->crlf);
+            format == WP_FMT_WRITE ? wp_write_write(&a->doc, &data, &n) : wp_text_write_as(&a->doc, &data, &n, a->crlf, a->doc.text_encoding);
+    if (!e && n > WP_FILE_MAX) e = -EFBIG;
     if (!e) e = a->fs->save(a->fs->ctx, path, data, n);
     free(data);
     if (!e) {
@@ -1437,6 +1452,7 @@ static void command_save(struct wp_app *a)
 {
     if (!a->named || imported(a)) { file_dialog(a, 1, ""); return; }   /* a Word or Write document is saved under a new .rtf name */
     if (a->format == WP_FMT_TEXT && has_formatting(&a->doc)) {
+        a->file_type = a->doc.text_encoding == WP_TEXT_UTF16 ? 5 : a->doc.text_encoding == WP_TEXT_DOS ? 6 : 4;
         snprintf(a->pending_path, sizeof(a->pending_path), "%s", a->path);
         box(a, D_TEXTWARN, _("Save"), DU_DLG_ICON_WARNING, yes_no, 2, 1, 1,
             _("You are about to save the document in a Text-Only format, which will remove all formatting.\nAre you sure you want to do this?"));
@@ -1500,7 +1516,17 @@ static void file_dialog(struct wp_app *a, int save, const char *name)
     }
     /* G28: WordPad appends .rtf and asks about replacing the resulting name itself (D_REPLACE), so the picker does
      * not prompt on the typed name (G16's du_file_dialog would). */
+    static struct du_file_filter filters[7];
+    filters[0] = (struct du_file_filter){_("Document files"), TEXT_FILTER};
+    filters[1] = (struct du_file_filter){_("Rich Text Format (*.rtf)"), "*.rtf"};
+    filters[2] = (struct du_file_filter){_("Word for Windows 6.0 (*.doc)"), "*.doc"};
+    filters[3] = (struct du_file_filter){_("Write (*.wri)"), "*.wri"};
+    filters[4] = (struct du_file_filter){_("Text (*.txt)"), "*.txt"};
+    filters[5] = (struct du_file_filter){_("Unicode Text (*.txt)"), "*.txt"};
+    filters[6] = (struct du_file_filter){_("MS-DOS Text (*.txt)"), "*.txt"};
+    a->file_type = 0;
     struct du_file_options o = {.flags = save ? DU_FILE_SAVE : 0, .title = save ? _("Save As") : _("Open"), .folder = folder,
+                                .filters = filters, .filter_count = 7,
                                 .name = name, .lister = lister, .lister_ctx = a};
     int r = du_file_open(a->ui, save ? D_SAVE : D_OPEN, &o);
     if (r) { failure(a, _("The folder could not be opened:"), folder, r); abandon(a); }
@@ -1515,14 +1541,24 @@ static void save_as_target(struct wp_app *a, const char *target)
     const char *ext=strrchr(cn_basename(target),'.');
     int format = ends_with_text_ext(cn_basename(target)) ? WP_FMT_TEXT :
                  ext && !strcasecmp(ext,".doc") ? WP_FMT_WORD : ext && !strcasecmp(ext,".wri") ? WP_FMT_WRITE : WP_FMT_RTF;
+    if (a->file_type) format = a->file_type == 1 ? WP_FMT_RTF : a->file_type == 2 ? WP_FMT_WORD : a->file_type == 3 ? WP_FMT_WRITE : WP_FMT_TEXT;
+    enum wp_text_encoding previous = a->doc.text_encoding;
+    if (a->file_type >= 4) a->doc.text_encoding = a->file_type == 5 ? WP_TEXT_UTF16 : a->file_type == 6 ? WP_TEXT_DOS : WP_TEXT_UTF8;
     int r = save_file(a, target, format);
-    if (r) { failure(a, _("The file could not be saved:"), cn_basename(target), r); abandon(a); return; }
+    if (r) {
+        a->doc.text_encoding = previous;
+        const char *why = r == -EILSEQ ? _("This format cannot represent some characters. Save as Unicode Text or Rich Text Format.") :
+                          r == -ENOTSUP ? _("This format cannot keep some formatting or objects. Save as Rich Text Format.") : ciuki_strerror(-r);
+        box(a, D_INFO, "WordPad", DU_DLG_ICON_ERROR, NULL, 0, 0, 0, _("The file could not be saved:\n%s\n\n%s"), target, why);
+        abandon(a); return;
+    }
     static char folder[CN_PATH]; folder_of(folder, sizeof(folder), target);
     snprintf(a->dir, sizeof(a->dir), "%s", folder);
     proceed(a);
 }
 static void file_chosen(struct wp_app *a, int save, const char *chosen)
 {
+    a->reason = NULL;
     static char target[CN_PATH], with[CN_PATH + 8], folder[CN_PATH];
     struct cn_stat st;
     if (cn_resolve(target, "/", chosen)) { failure(a, _("That file name is not valid:"), cn_basename(chosen), EINVAL); abandon(a); return; }
@@ -1543,14 +1579,17 @@ static void file_chosen(struct wp_app *a, int save, const char *chosen)
             if (!cn_resolve(target, "/", with)) r = a->fs->stat(a->fs->ctx, target, &st);
         }
         if (!r && st.dir) r = -EISDIR;
-        if (r) { failure(a, r == -ENOENT ? _("The file was not found:") : _("The file could not be opened:"), cn_basename(target), r); abandon(a); return; }
+        if (r) { wp_open_failure(a, target, r); abandon(a); return; }
+        a->open_encoding = a->file_type == 6 ? WP_TEXT_DOS : WP_TEXT_AUTO;
         r = load_file(a, target);
-        if (r) { load_failure(a, target, r); abandon(a); return; }
+        a->open_encoding = WP_TEXT_AUTO;
+        if (r) { wp_open_failure(a, target, r); abandon(a); return; }
         a->after = WP_AFTER_NONE;
         return;
     }
     if (default_extension) {
-        snprintf(with, sizeof(with), "%s.rtf", target);
+        const char *extension = a->file_type == 2 ? "doc" : a->file_type == 3 ? "wri" : a->file_type >= 4 ? "txt" : "rtf";
+        snprintf(with, sizeof(with), "%s.%s", target, extension);
         if (!cn_resolve(target, "/", with)) r = a->fs->stat(a->fs->ctx, target, &st);
     }
     if (!r && st.dir) { failure(a, _("That name is a folder:"), cn_basename(target), EISDIR); abandon(a); return; }
@@ -1560,7 +1599,7 @@ static void file_chosen(struct wp_app *a, int save, const char *chosen)
         box(a, D_REPLACE, _("Save As"), DU_DLG_ICON_WARNING, yes_no, 2, 1, 1, _("%s already exists.\n\nDo you want to replace it?"), shown);
         return;
     }
-    if (ends_with_text_ext(cn_basename(target)) && has_formatting(&a->doc)) {
+    if ((a->file_type >= 4 || (!a->file_type && ends_with_text_ext(cn_basename(target)))) && has_formatting(&a->doc)) {
         box(a, D_TEXTWARN, _("Save"), DU_DLG_ICON_WARNING, yes_no, 2, 1, 1,
             _("You are about to save the document in a Text-Only format, which will remove all formatting.\nAre you sure you want to do this?"));
         return;
@@ -1570,13 +1609,14 @@ static void file_chosen(struct wp_app *a, int save, const char *chosen)
 int wp_open_path(struct wp_app *a, const char *path)
 {
     static char target[CN_PATH]; struct cn_stat st;
+    a->reason = NULL;
     int r = cn_resolve(target, "/", path);
-    if (r) { failure(a, _("The file could not be opened:"), path, r); return r; }
+    if (r) { wp_open_failure(a, path, r); return r; }
     r = a->fs->stat(a->fs->ctx, target, &st);
-    if (r == -ENOENT) { failure(a, _("The file was not found:"), cn_basename(target), -r); return r; }
+    if (r == -ENOENT) { wp_open_failure(a, target, r); return r; }
     if (!r && st.dir) r = -EISDIR;
     if (!r) r = load_file(a, target);
-    if (r) load_failure(a, target, r);
+    if (r) wp_open_failure(a, target, r);
     wp_refresh(a);
     return r;
 }
@@ -1736,6 +1776,7 @@ static int page_accept(struct du_ui *u, int button, void *ctx)
     int pw = s.landscape ? s.paper_h : s.paper_w, ph = s.landscape ? s.paper_w : s.paper_h;
     if (s.left + s.right >= pw - 720 || s.top + s.bottom >= ph - 720) { snprintf(d->text, sizeof(d->text), _("The margins leave no room for text on the page.")); return 1; }
     a->page = s;
+    a->doc.page = s; a->doc.has_page = 1; a->doc.revision++; a->modified = 1;
     du_dialog_close(u);
     a->preview_valid = 0;
     return 0;
@@ -2432,6 +2473,7 @@ static void dialog_result(struct wp_app *a, int id, int index, const char *text)
         if (index == 0) {
             if (!a->named || imported(a)) { file_dialog(a, 1, ""); return; }
             if (a->format == WP_FMT_TEXT && has_formatting(&a->doc)) {
+                a->file_type = a->doc.text_encoding == WP_TEXT_UTF16 ? 5 : a->doc.text_encoding == WP_TEXT_DOS ? 6 : 4;
                 snprintf(a->pending_path, sizeof(a->pending_path), "%s", a->path);
                 box(a, D_TEXTWARN, _("Save"), DU_DLG_ICON_WARNING, yes_no, 2, 1, 1,
                     _("You are about to save the document in a Text-Only format, which will remove all formatting.\nAre you sure you want to do this?"));
@@ -2465,7 +2507,7 @@ static void dialog_result(struct wp_app *a, int id, int index, const char *text)
         break;
     case D_REPLACE:
         if (index == 0) {
-            if (ends_with_text_ext(cn_basename(a->pending_path)) && has_formatting(&a->doc))
+            if ((a->file_type >= 4 || (!a->file_type && ends_with_text_ext(cn_basename(a->pending_path)))) && has_formatting(&a->doc))
                 box(a, D_TEXTWARN, _("Save"), DU_DLG_ICON_WARNING, yes_no, 2, 1, 1,
                     _("You are about to save the document in a Text-Only format, which will remove all formatting.\nAre you sure you want to do this?"));
             else save_as_target(a, a->pending_path);
@@ -2473,7 +2515,7 @@ static void dialog_result(struct wp_app *a, int id, int index, const char *text)
         break;
     case D_TEXTWARN:
         if (index == 0) {
-            if (a->pending_path[0] && strcmp(a->pending_path, a->path)) save_as_target(a, a->pending_path);
+            if (a->pending_path[0]) save_as_target(a, a->pending_path);
             else {
                 int r = save_file(a, a->path, WP_FMT_TEXT);
                 if (r) { abandon(a); failure(a, _("The file could not be saved:"), document_name(a), r); }
@@ -3109,7 +3151,9 @@ void wp_event(struct du_ui *u, const struct du_event *e, void *ctx)
         else if (id == W_REPL) replace_one(a);
         return;
     case DU_EV_CANCEL: if (id == W_FIND || id == W_REPL) hide_find(a); return;
-    case DU_EV_DIALOG: dialog_result(a, id, e->index, e->text); break;
+    case DU_EV_DIALOG:
+        if ((id == D_SAVE || id == D_OPEN) && !e->index) a->file_type = e->key < 7 ? e->key : 0;
+        dialog_result(a, id, e->index, e->text); break;
     case DU_EV_DROPFILES:
         if (u->dialog.kind || du_drop_file(0, a->dropped, sizeof(a->dropped)) <= 0 || !a->dropped[0]) return;
         guard(a, WP_AFTER_DROP);

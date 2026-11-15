@@ -12,62 +12,9 @@
 int close(int);
 #endif
 
+#include "../libdeskui/publish.h"
 int acc_publish_file(const char *stage, const char *path)
-{
-    struct stat st;
-    char *backup = NULL;
-    int error = 0, backed_up = 0;
-    if (stat(path, &st)) {
-        if (errno != ENOENT) error = -errno;
-        else if (rename(stage, path)) error = -errno;
-        goto done;
-    }
-    if (!S_ISREG(st.st_mode)) { error = -EISDIR; goto done; }
-    size_t length = strlen(path) + sizeof(".bak.XXXXXX");
-    backup = malloc(length);
-    if (!backup) { error = -ENOMEM; goto done; }
-    snprintf(backup, length, "%s.bak.XXXXXX", path);
-    int fd = mkstemp(backup);
-    if (fd < 0) { error = -errno; goto done; }
-    if (close(fd)) error = -errno;
-    /* The reserved placeholder must be absent before renaming: replacing even
-     * an empty file invokes native FAT's destructive replacement path. */
-    if (remove(backup) && !error) error = -errno;
-    if (error) { remove(backup); goto done; }
-    if (rename(path, backup)) {
-        error = -errno;
-        /* A native late error can follow publication. Never delete a backup
-         * merely because rename returned failure. */
-        if (!stat(backup, &st)) backed_up = 1;
-        goto rollback;
-    }
-    backed_up = 1;
-    if (rename(stage, path)) { error = -errno; goto rollback; }
-    if (!remove(backup)) goto done;
-    error = -errno;
-rollback:
-    /* A removal error can follow deletion. Keep the complete destination in
-     * place unless the old backup is still available to restore. */
-    if (backed_up && !stat(backup, &st)) {
-        /* If publication completed, move the new file back to its stage before
-         * restoring. Do not replace either complete file during recovery. */
-        if (!stat(path, &st)) {
-            struct stat staged;
-            if (stat(stage, &staged) && errno == ENOENT) (void)rename(path, stage);
-        }
-        if (stat(path, &st) && errno == ENOENT) {
-            if (rename(backup, path) && stat(path, &st) && errno == ENOENT) {
-                /* If restoring fails too, a complete new file is preferable
-                 * to a missing destination. Keep the old backup for recovery. */
-                (void)rename(stage, path);
-            }
-        }
-    }
-done:
-    if (error) remove(stage);
-    free(backup);
-    return error;
-}
+{ return du_publish_file(stage, path); }
 
 int acc_set_wallpaper(struct du_window *window, const char *path)
 {
@@ -85,44 +32,9 @@ int acc_set_wallpaper(struct du_window *window, const char *path)
 
 /* A DOS-style name ("C:\\WINDOWS\\CDPLAYER.EXE", "d:/setup.exe") as the native path the programs open: C: is the root,
  * the other drives /mnt/<letter> (apps/files/model.c fm_posix_path). Native names and anything else pass unchanged. */
+#include "../libdeskui/native_path.h"
 int acc_native_path(const char *in, char *out, size_t cap)
-{
-    if (!in || !out || !cap) return -EINVAL;
-    size_t used = 0;
-    if (in[0] && in[1] == ':' && ((in[0] | 32) >= 'a' && (in[0] | 32) <= 'z') && (!in[2] || in[2] == '/' || in[2] == '\\')) {
-        char drive = (char)(in[0] | 32);
-        if (drive != 'c') { if (cap < 8) return -ENAMETOOLONG; memcpy(out, "/mnt/", 5); out[5] = drive; used = 6; }
-        in += 2;
-        if (used + 2 > cap) return -ENAMETOOLONG;
-        out[used++] = '/';
-        size_t root = used;
-        while (*in) {
-            while (*in == '/' || *in == '\\') in++;
-            const char *part = in;
-            while (*in && *in != '/' && *in != '\\') in++;
-            size_t n = (size_t)(in - part);
-            if (!n || (n == 1 && part[0] == '.')) continue;
-            if (n == 2 && part[0] == '.' && part[1] == '.') {
-                /* Normalize inside the selected drive, before the native resolver sees /mnt. */
-                while (used > root && out[used - 1] != '/') used--;
-                if (used > root) used--;
-                continue;
-            }
-            if (used > root) {
-                if (used + 1 >= cap) return -ENAMETOOLONG;
-                out[used++] = '/';
-            }
-            if (n >= cap - used) return -ENAMETOOLONG;
-            memcpy(out + used, part, n); used += n;
-        }
-        out[used] = 0;
-        return 1;
-    }
-    size_t n = strlen(in);
-    if (n >= cap) return -ENAMETOOLONG;
-    memcpy(out, in, n + 1);
-    return 0;
-}
+{ return du_native_path(in,out,cap); }
 
 int acc_args(int argc, char **argv, const char *test_name, int *channel, int *test, const char **path)
 {

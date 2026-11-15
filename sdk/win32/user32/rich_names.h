@@ -49,6 +49,9 @@
 #define wp_slice u32_wp_slice
 #define wp_style_chars u32_wp_style_chars
 #define wp_style_paras u32_wp_style_paras
+#define wp_page_valid u32_wp_page_valid
+#define wp_text_read_as u32_wp_text_read_as
+#define wp_text_write_as u32_wp_text_write_as
 #define wp_text_read u32_wp_text_read
 #define wp_text_write u32_wp_text_write
 #define wp_utf8_put u32_wp_utf8_put

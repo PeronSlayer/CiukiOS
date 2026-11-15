@@ -225,7 +225,9 @@ static int compound(struct bytes *b,char **out,size_t *len)
 }
 int wp_word_write(const struct wp_doc *d,char **out,size_t *len)
 {
-    *out=NULL;*len=0;struct bytes b={0};struct properties c={0},p={0};add(&b,NULL,512);
+    *out=NULL;*len=0;
+    if (d->has_page && !wp_page_valid(&d->page)) return -EINVAL;
+    struct bytes b={0};struct properties c={0},p={0};add(&b,NULL,512);
     int e=text(d,&b,&c,&p,1);uint32_t end=(uint32_t)b.n;
     for(unsigned i=0;!e && i<c.n;i++)if(c.p[i].pic) {
         struct property *v=&c.p[i];align(&b,2);w32(v->p+v->n-4,(uint32_t)b.n);
@@ -241,7 +243,20 @@ int wp_word_write(const struct wp_doc *d,char **out,size_t *len)
         add(&b,head,6);add(&b,d->fonts[i].name,n);
     }
     uint32_t fontlen=(uint32_t)b.n-fonts;
+    uint32_t sections=0;
+    if (d->has_page) {
+        const struct wp_page_setup *page=&d->page;
+        uint8_t sepx[22]={20,0,162,(uint8_t)page->landscape};
+        int values[]={page->landscape ? page->paper_h : page->paper_w,
+                      page->landscape ? page->paper_w : page->paper_h,
+                      page->left,page->right,page->top,page->bottom};
+        for (unsigned i=0;i<6;i++) { sepx[4+3*i]=(uint8_t)(164+i);w16(sepx+5+3*i,(unsigned)values[i]); }
+        uint32_t offset=(uint32_t)add(&b,sepx,sizeof(sepx));
+        uint8_t plc[20]={0};w32(plc+4,end-512);w32(plc+10,offset);w32(plc+16,UINT32_MAX);
+        sections=(uint32_t)add(&b,plc,sizeof(plc));
+    }
     if (!b.error) { w16(b.p+fonts,fontlen-2);w16(b.p,0xa5dc);w16(b.p+2,101);w16(b.p+6,0x409);w32(b.p+24,512);w32(b.p+28,end);w32(b.p+0x34,end-512);w32(b.p+184,cc);w32(b.p+188,cl);w32(b.p+192,pc);w32(b.p+196,pl);w32(b.p+208,fonts);w32(b.p+212,fontlen); }
+    if (!b.error && sections) { w32(b.p+0x88,sections);w32(b.p+0x8c,20); }
     if (!e) e=b.error;if (!e) e=compound(&b,out,len);
     free(b.p);free(c.p);free(p.p);return e;
 }
@@ -260,10 +275,32 @@ static int write_pages(struct bytes *b,const struct properties *v)
 }
 int wp_write_write(const struct wp_doc *d,char **out,size_t *len)
 {
-    *out=NULL;*len=0;struct bytes b={0};struct properties c={0},p={0};add(&b,NULL,128);
+    *out=NULL;*len=0;
+    if (d->has_page && !wp_page_valid(&d->page)) return -EINVAL;
+    struct bytes b={0};struct properties c={0},p={0};add(&b,NULL,128);
     int e=text(d,&b,&c,&p,0);uint32_t end=(uint32_t)b.n;align(&b,128);
     if (!e) e=write_pages(&b,&c);unsigned para=(unsigned)(b.n/128);
-    if (!e) e=write_pages(&b,&p);unsigned fonts=(unsigned)(b.n/128);
+    if (!e) e=write_pages(&b,&p);unsigned section=(unsigned)(b.n/128);
+    if (d->has_page) {
+        const struct wp_page_setup *page=&d->page;
+        unsigned w=(unsigned)(page->landscape ? page->paper_h : page->paper_w);
+        unsigned h=(unsigned)(page->landscape ? page->paper_w : page->paper_h);
+        uint8_t sep[128]={0};sep[0]=16;
+        w16(sep+3,h);w16(sep+5,w);w16(sep+7,65535);w16(sep+9,(unsigned)page->top);
+        w16(sep+11,h-(unsigned)page->top-(unsigned)page->bottom);
+        w16(sep+13,(unsigned)page->left);w16(sep+15,w-(unsigned)page->left-(unsigned)page->right);
+        add(&b,sep,sizeof(sep));
+    }
+    unsigned setb=(unsigned)(b.n/128);
+    if (d->has_page) {
+        /* Windows 3.1 SDK, Write File Format 8.3.3: one real section
+         * descriptor and a dummy descriptor whose fcSep is -1. */
+        uint8_t table[128]={0};w16(table,2);w16(table+2,2);
+        w32(table+4,end-128);w32(table+10,section*128);
+        w32(table+14,end-128);w32(table+20,UINT32_MAX);
+        add(&b,table,sizeof(table));
+    }
+    unsigned fonts=(unsigned)(b.n/128);
     uint8_t count[2];w16(count,d->nfonts);add(&b,count,2);
     for (unsigned i=0;i<d->nfonts;i++) {
         size_t n=strlen(d->fonts[i].name)+2;
@@ -276,6 +313,7 @@ int wp_write_write(const struct wp_doc *d,char **out,size_t *len)
     if (!e) {
         w16(b.p,0xbe31);w16(b.p+4,0xab00);w32(b.p+14,end);w16(b.p+18,para);
         for (unsigned at=20;at<=28;at+=2) w16(b.p+at,fonts);
+        w16(b.p+20,section);w16(b.p+22,section);w16(b.p+24,setb);
         w16(b.p+96,(unsigned)(b.n/128));*out=(char *)b.p;*len=b.n;b.p=NULL;
     }
     free(b.p);free(c.p);free(p.p);return e;

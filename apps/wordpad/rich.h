@@ -66,6 +66,16 @@ struct wp_pic {
     uint32_t *px; uint32_t pxw, pxh;  /* decoded 0x00RRGGBB, filled by the application */
 };
 
+/* Document page geometry, in twips. Internal model, not a wire/SDK ABI. */
+struct wp_page_setup {
+    int paper_w, paper_h;
+    int left, right, top, bottom;
+    int landscape;
+};
+int wp_page_valid(const struct wp_page_setup *);
+
+enum wp_text_encoding { WP_TEXT_AUTO, WP_TEXT_UTF8, WP_TEXT_UTF16, WP_TEXT_DOS };
+
 struct wp_doc {
     char *text; size_t len, cap;
     struct wp_run *runs; unsigned nruns, cruns;
@@ -74,6 +84,9 @@ struct wp_doc {
     uint32_t colors[WP_COLORS]; unsigned ncolors;   /* 0xRRGGBB; colors[0] is automatic */
     struct wp_pic **pics; unsigned npics, cpics; size_t pic_bytes;
     uint64_t revision;
+    struct wp_page_setup page;
+    int has_page;
+    enum wp_text_encoding text_encoding;
 };
 
 /* Character and paragraph changes: a field applies when its mask bit is set. */
@@ -164,6 +177,8 @@ int wp_write_read(struct wp_doc *, const uint8_t *buf, size_t n, struct wp_repor
  * ENOTSUP; the caller can offer RTF without silently losing document data. */
 int wp_word_write(const struct wp_doc *, char **out, size_t *n);
 int wp_write_write(const struct wp_doc *, char **out, size_t *n);
+int wp_text_read_as(struct wp_doc *, const char *buf, size_t n, enum wp_text_encoding);
+int wp_text_write_as(const struct wp_doc *, char **out, size_t *n, int crlf, enum wp_text_encoding);
 int wp_text_read(struct wp_doc *, const char *buf, size_t n);                  /* UTF-8 (BOM allowed) or Windows-1252, CRLF/CR/LF */
 int wp_text_write(const struct wp_doc *, char **out, size_t *n, int crlf);     /* UTF-8 */
 /* Windows-1252 byte 0x80..0x9f to Unicode (0 for the five undefined bytes). */

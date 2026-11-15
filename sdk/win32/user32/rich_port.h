@@ -8,6 +8,7 @@
 #define ENOMEM 12
 #define EFBIG 27
 #define EINVAL 22
+#define EILSEQ 84
 void *u32_rich_realloc(void *, size_t);
 void *u32_rich_calloc(size_t, size_t);
 int u32_rich_vsnprintf(char *, size_t, const char *, va_list);

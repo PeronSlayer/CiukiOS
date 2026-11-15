@@ -409,13 +409,17 @@ msgid "This kind of file cannot be opened."
 msgstr "Impossibile aprire questo tipo di file."
 
 #: apps/wordpad/app.c
-#, c-format
-msgid "The file is larger than 16 MiB and cannot be opened:\n%s"
-msgstr "Il file supera i 16 MiB e non può essere aperto:\n%s"
+msgid "The file name or document data is not valid."
+msgstr "Il nome del file o i dati del documento non sono validi."
 
 #: apps/wordpad/app.c
-msgid "The file could not be opened:"
-msgstr "Impossibile aprire il file:"
+msgid "The file exceeds WordPad's size limit (16 MiB file, 8 MiB text)."
+msgstr "Il file supera il limite di WordPad (16 MiB per il file, 8 MiB per il testo)."
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "The file could not be opened:\n%s\n\n%s"
+msgstr "Impossibile aprire il file:\n%s\n\n%s"
 
 #: apps/wordpad/app.c
 #, c-format
@@ -449,10 +453,6 @@ msgstr "Impossibile aprire la cartella:"
 #: apps/wordpad/app.c
 msgid "That file name is not valid:"
 msgstr "Nome di file non valido:"
-
-#: apps/wordpad/app.c
-msgid "The file was not found:"
-msgstr "File non trovato:"
 
 #: apps/wordpad/app.c
 msgid "That name is a folder:"
@@ -1199,10 +1199,6 @@ msgstr "Sostituisci &tutto"
 msgid "Untitled - WordPad"
 msgstr "Senza nome - WordPad"
 
-#: apps/wordpad/main.c
-msgid "The file is larger than 16 MiB."
-msgstr "Il file supera i 16 MiB."
-
 #: apps/wordpad/msword.c
 msgid "This is not a valid Word document."
 msgstr "Questo non è un documento Word valido."
@@ -1242,3 +1238,48 @@ msgstr "Questo è un documento Word, non un documento Write."
 #: apps/wordpad/write.c
 msgid "The Write document is damaged."
 msgstr "Il documento Write è danneggiato."
+
+#: apps/wordpad/app.c
+msgid "The text encoding is damaged or is not supported by this format."
+msgstr "La codifica del testo è danneggiata o non è supportata da questo formato."
+
+#: apps/wordpad/app.c
+msgid "Document files"
+msgstr "File di documento"
+
+#: apps/wordpad/app.c
+msgid "Rich Text Format (*.rtf)"
+msgstr "Rich Text Format (*.rtf)"
+
+#: apps/wordpad/app.c
+msgid "Word for Windows 6.0 (*.doc)"
+msgstr "Word per Windows 6.0 (*.doc)"
+
+#: apps/wordpad/app.c
+msgid "Write (*.wri)"
+msgstr "Write (*.wri)"
+
+#: apps/wordpad/app.c
+msgid "Text (*.txt)"
+msgstr "Testo (*.txt)"
+
+#: apps/wordpad/app.c
+msgid "Unicode Text (*.txt)"
+msgstr "Testo Unicode (*.txt)"
+
+#: apps/wordpad/app.c
+msgid "MS-DOS Text (*.txt)"
+msgstr "Testo MS-DOS (*.txt)"
+
+#: apps/wordpad/app.c
+msgid "This format cannot represent some characters. Save as Unicode Text or Rich Text Format."
+msgstr "Questo formato non può rappresentare alcuni caratteri. Salvare come testo Unicode o Rich Text Format."
+
+#: apps/wordpad/app.c
+msgid "This format cannot keep some formatting or objects. Save as Rich Text Format."
+msgstr "Questo formato non può conservare alcuni formati o oggetti. Salvare in formato Rich Text Format."
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "The file could not be saved:\n%s\n\n%s"
+msgstr "Impossibile salvare il file:\n%s\n\n%s"
