@@ -299,7 +299,7 @@ static inline int desk_task_visible(const struct desk_client *c)
 /* fx-owned-dialogs-2: an owned pop-up that never takes the activation
  * (menus, combo lists, tooltips; protocol.h DESK_OWNED_NOACTIVATE). */
 static inline int desk_noactivate(const struct desk_client *c)
-{ return c->window && c->owned_sub && (c->v3_style&DESK_OWNED_NOACTIVATE); }
+{ return c->window && (c->owned_sub || (c->v3_peer && c->owner_id)) && (c->v3_style&DESK_OWNED_NOACTIVATE); }
 struct desktop;
 int desk_ping_tracked(const struct desktop *, const struct desk_client *);
 struct desk_ops {
