@@ -92,6 +92,8 @@ struct task {
     uint64_t wake_tick;
     /* Voluntary scheduling and per-window CPU evidence (f0-21). */
     uint32_t preempt_holds;
+    uint32_t fs_bookkeeping_holds; /* defer service in short namespace/cache holds */
+    uint32_t fs_bookkeeping_since;
     bool device_demoted;
     /* f1-90: audio refill class (own bounded budget, never demoted by other
      * tasks' device consumption) and the device-window consumer slot hint. */

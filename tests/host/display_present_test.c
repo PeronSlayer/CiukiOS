@@ -285,6 +285,26 @@ static void screenshot_tests(void)
     revoked_writes=0;
     puts("PASS fx-keys2 completed-primary capture pixels, authority, stale token, first/busy frame, capacity, allocation and revoke cleanup");
 }
+static void process_owner_exit_tests(void)
+{
+    for (unsigned native_owner=0;native_owner<2;native_owner++)
+        for (unsigned path=0;path<3;path++) {
+            struct process *owner=native_owner ? &native : &game;
+            struct ciuki_w32_display_args a=grant_args();a.pid=owner->pid;
+            owner->state=PROC_LIVE;w32_display_call(&dt,&a);assert(!a.error && holder==owner->pid);
+            owner->raw_exit=0;owner->status=path==0 ? 0 : path==1 ? SIGKILL : SIGSEGV;
+            owner->fault_vector=path==2 ? 14 : 0;owner->state=PROC_STOPPING;
+            display_present_process_exit(owner);display_present_process_exit(owner);
+            assert(!active && !holder && !desktop_pid && !suspended);
+            owner->state=PROC_LIVE;
+            /* B uses the other personality and a distinct process identity. */
+            a=grant_args();a.pid=native_owner ? game.pid : native.pid;
+            w32_display_call(&dt,&a);assert(!a.error && active && holder==a.pid);
+            assert(display_present_revoke_kernel()==1);complete();
+        }
+    game.status=native.status=0;game.fault_vector=native.fault_vector=0;
+    puts("PASS fx-t23lease kernel owners: native/Win32 normal/kill/fault release, idempotent exit and another PID grants");
+}
 int main(void)
 {
     memset(user,1,sizeof(user));
@@ -389,6 +409,7 @@ int main(void)
     native_formats();race();render3d_frames();printf("PASS production lease: revoke at pin/read/copy/pacing, death, stale tokens, authority, mode failure/rollback, cleanup; writes=%u returns=%u\n",writes,returns);
     render3d_native_frame();
     screenshot_tests();
+    process_owner_exit_tests();
     return 0;
 }
 #ifdef DESKTOP_ADAPTER_FIXTURE

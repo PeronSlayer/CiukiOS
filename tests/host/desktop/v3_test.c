@@ -444,7 +444,7 @@ static void restored_first_frame(struct desktop *p,const struct desk_client *c,u
 }
 #endif
 static int lease(struct desktop *p,uint32_t pid,int acquire,uint32_t w,uint32_t h,uint32_t bpp,uint32_t gen)
-{ assert(p==&d && pid==42 && w==320 && h==200 && bpp==8 && gen); if (lease_error) return lease_error; if (acquire) {leases++;p->v3_lease_tuple=(struct desk_lease_tuple){.token=leases,.generation=gen,.mode=0x112,.scale=2,
+{ assert(p==&d && (pid==42 || pid==84) && w==320 && h==200 && bpp==8 && gen); if (lease_error) return lease_error; if (acquire) {leases++;p->v3_lease_tuple=(struct desk_lease_tuple){.token=leases,.generation=gen,.mode=0x112,.scale=2,
     .surface={320,200,320,64000,CIUKI_PRESENT_INDEX8},.native_width=640,.native_height=400,.native_bpp=32};} else revokes++; return 0; }
 static int restart(struct desktop *p,uint32_t pid,uint32_t flags)
 { assert(p==&d && pid==42 && flags==2); restart_count++; return 0; }
@@ -453,6 +453,7 @@ static int terminate(uint32_t pid,int signal)
 static void request_lease(int root,unsigned id)
 {
     struct ciuki_message m; msg(&m,DESK_V3_LEASE,16,id,1);
+    m.sender_pid=d.clients[root].pid;
     desk_put32(m.data+16,1); desk_put32(m.data+20,320); desk_put32(m.data+24,200); desk_put32(m.data+28,8);
     assert(!desk_v3_receive(&d,root,&m));
 }
@@ -1108,8 +1109,28 @@ static void input_and_lease(void)
     flush(); d.clients[a].v3_lease_wanted=0;
     cleanup();
     setup(); root=peer(10,42); a=create(root,20,1,1,0,0); d.v3_lease=lease; request_lease(root,1);
-    lease_error=-EBUSY; desk_v3_revoke(&d); assert(d.v3_lease_state==2 && !desk_redraw(&d));
-    lease_error=0; desk_v3_revoke(&d); assert(!d.v3_lease_state); cleanup();
+    lease_error=-EBUSY; desk_v3_revoke(&d); assert(d.v3_lease_state==2 && d.v3_lease_pid==42 && !desk_redraw(&d));
+    lease_error=0; desk_v3_revoke(&d); assert(!d.v3_lease_state && !d.v3_lease_pid && !d.v3_lease_tuple.token); cleanup();
+    /* Normal exit, End Task, fault, channel loss, and window destruction
+     * share authoritative cleanup; another process must acquire next. */
+    for (unsigned path=0;path<5;path++) {
+        setup(); root=peer(10,42); a=create(root,20,1,1,0,0); d.v3_lease=lease;
+        request_lease(root,1);
+        msg(&m,DESK_V3_POINTER,20,1,1);
+        desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_CLIP|DESK_V3_RELATIVE|DESK_V3_HIDDEN);
+        desk_put32(m.data+28,30); desk_put32(m.data+32,20);
+        assert(!desk_v3_receive(&d,root,&m) && d.v3_pointer_window==a+1);
+        if (path<3) desk_child_exited(&d,42,path==0 ? 0 : path==1 ? 9 : 11);
+        else desk_drop_client(&d,path==3 ? root : a);
+        assert(!d.v3_lease_state && !d.v3_lease_pid && !d.v3_lease_window && !d.v3_lease_carrier);
+        assert(!d.v3_lease_tuple.token && !d.v3_pointer_window && !d.v3_cursor_hidden);
+        desk_v3_revoke(&d); /* idempotent after death */
+        int next=peer(12,84), window=create(next,22,1,1,0,0);
+        desk_focus(&d,window); request_lease(next,1);
+        assert(d.v3_lease_state==1 && d.v3_lease_pid==84);
+        cleanup();
+    }
+    puts("PASS fx-t23lease: normal/kill/fault/disconnect/window close clear display, capture, clip and hidden cursor; next PID acquires");
     /* The event-loop snapshot may predate slow client work. The independent
      * watchdog's deadline starts at the live revoke time and is never reset
      * by a busy retry. A failed repaint must leave it armed. */

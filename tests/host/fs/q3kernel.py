@@ -32,7 +32,7 @@ def main():
     run('clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wl,--wrap=cache_reserve', '-Wl,--wrap=fs_page_alloc',
-        '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
+        '-DFS_HOST', '-D_GNU_SOURCE', '-D_POSIX_C_SOURCE=200809L', '-pthread',
         '-Isrc/kernel/include', '-Isrc/kernel/fs', *sources, '-o', str(binary))
     try:
         image.write_bytes(b'')

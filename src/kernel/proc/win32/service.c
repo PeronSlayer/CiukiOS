@@ -81,7 +81,6 @@ void w32_fonts_changed(void)
     }
     w32_changed_wake(); irq_restore(flags);
 }
-extern void display_present_process_exit(struct process *) __attribute__((weak));
 #pragma weak secure_service_notify /* sec-k07: w32srv accept notification */
 bool w32_service_desktop_client(struct process *desktop, uint32_t pid)
 {
@@ -220,7 +219,6 @@ void w32_services_desktop_died(uint32_t desktop_pid)
 }
 void w32_services_cleanup(struct process *p)
 {
-    if (display_present_process_exit) display_present_process_exit(p);
     for (unsigned i = 0; i < 2; i++)
         if (service_pid[i] == p->pid)
             service_pid[i] = 0;

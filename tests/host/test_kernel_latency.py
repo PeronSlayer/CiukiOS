@@ -376,6 +376,16 @@ static void test_irq_restore(uint32_t f) {
                           '__attribute__((weak)) void arch_io_install(const struct arch_io_range *r, unsigned n)'
                           ' { (void)r; (void)n; }\n')
             (temp / 'latency_scheduler.inc').write_text('#include <ciuki/sync.h>\n' + ndis_hooks + block)
+            # Exercise the target service policy verbatim (FS_HOST uses a
+            # pthread observer and cannot reproduce voluntary task handoffs).
+            port_source = (ROOT / 'src/kernel/fs/fs_port.c').read_text()
+            service_begin = port_source.index('void fs_service(void)\n{')
+            service_end = port_source.index('\n/* T23 trial', service_begin)
+            yield_begin = source.index('void task_yield(void)\n{')
+            yield_end = source.index('\nvoid task_sleep_ms(', yield_begin)
+            (temp / 'fs_service_policy.inc').write_text(
+                'static struct task *fs_worker;\nstatic uint32_t service_tick;\n' +
+                source[yield_begin:yield_end] + port_source[service_begin:service_end])
             timing = (ROOT / 'src/kernel/core/timing.c').read_text()
             begin = timing.index('static inline uint64_t rdtsc(void)')
             end = timing.index('\nvoid crit_begin(void)', begin)
@@ -430,6 +440,7 @@ static void test_irq_restore(uint32_t f) {
                 ('general_speed_irqoff_test.c', []),
                 ('acc_serialcap_test.c', []),
                 ('scheduler_priorities_test.c', []),
+                ('fs/cached_read_latency_test.c', []),
                 ('control_display_wait_test.c', ['apps/control/display.c']),
                 ('channel_donation_test.c', ['apps/control/display.c']),
                 ('timer_audio_load_test.c', []),
@@ -451,7 +462,7 @@ static void test_irq_restore(uint32_t f) {
                 ('t23_fullscreen_return_test.c', ['src/kernel/vm/vga_hardware.c']),
             ):
                 binary = temp / Path(unit).stem
-                subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                compile_unit = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                                 '-fsanitize=address,undefined', '-I', str(ROOT / 'src/kernel/include'),
                                 *(['-fsanitize-coverage=trace-pc-guard'] if unit == 'dos_foreground_share_test.c' else []),
@@ -460,8 +471,25 @@ static void test_irq_restore(uint32_t f) {
                                 *(['-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')] if unit in ('control_display_wait_test.c', 'channel_donation_test.c') else []),
                                 str(ROOT / 'tests/host' / unit),
                                 *(str(ROOT / path) for path in extra),
-                                str(ROOT / 'src/kernel/lib/fmt.c'), '-o', str(binary)], check=True)
+                                str(ROOT / 'src/kernel/lib/fmt.c'), '-o', str(binary)]
+                subprocess.run(compile_unit, check=True)
                 subprocess.run([str(binary)], check=True, env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
+                if unit == 'fs/cached_read_latency_test.c':
+                    policy = temp / 'fs_service_policy.inc'
+                    fixed = policy.read_text()
+                    guard = ('    if (g_current && g_current->fs_bookkeeping_holds &&\n'
+                             '        fs_now_ms()-g_current->fs_bookkeeping_since<2) return;\n')
+                    self.assertEqual(fixed.count(guard), 1)
+                    try:
+                        policy.write_text(fixed.replace(guard, ''))
+                        subprocess.run(compile_unit, check=True)
+                        old = subprocess.run([str(binary)], capture_output=True, text=True,
+                                             env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
+                        self.assertNotEqual(old.returncode, 0)
+                        self.assertIn('g_current==&normal && !switches_in_copy', old.stderr)
+                        print('PASS fx-t23lease negative control: original fs_service hands off a locked cached read')
+                    finally:
+                        policy.write_text(fixed)
 
             binary = temp / 't23_audio_replay_test'
             subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',

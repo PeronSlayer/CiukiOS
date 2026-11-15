@@ -342,10 +342,14 @@ bool proc_task_exiting(struct task *task, int code)
 }
 
 void usb_force_process_exit(struct process *) __attribute__((weak));
+void display_present_process_exit(struct process *) __attribute__((weak));
 void disk_process_exit(struct process *) __attribute__((weak));
 void net_resolve_process_exit(struct process *) __attribute__((weak));
 static void close_resources(struct process *p)
 {
+    /* Display ownership is process scoped for native and Win32 clients.
+     * Keep this before fd teardown while the desktop grant can restore. */
+    if (display_present_process_exit) display_present_process_exit(p);
     if (channel_process_abort) channel_process_abort(p);
     if(w32_process_cleanup)w32_process_cleanup(p);
     /* f9-02: death revokes a destination-disk lease (no disk I/O). */

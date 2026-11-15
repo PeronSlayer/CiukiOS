@@ -104,6 +104,8 @@ void w32_diag(const char *event,const char *module,const char *detail)
 const struct dd_backend dd_native_backend = {0};
 void dd_native_start(void) {}
 void dd_native_stop(void) {}
+DDRESULT dd_native_exclusive_window(uintptr_t h, BOOL changes) { (void)h; (void)changes; return 0; }
+BOOL dd_native_window_live(uintptr_t h) { return !!h; }
 DDRESULT dd_native_window_mode(uintptr_t h, DWORD w, DWORD y) {
   (void)h;
   (void)w;

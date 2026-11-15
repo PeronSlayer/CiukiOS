@@ -340,8 +340,20 @@ static DDRESULT API set_cooperative(DD *c, uintptr_t hwnd, DWORD flags) {
     return DDERR_INVALIDPARAMS;
   if (full && !hwnd)
     return DDERR_INVALIDPARAMS;
+  /* USER's CLOSED already revoked the real lease. A surviving DirectDraw
+   * object must not block another object after its window was destroyed. */
+  if (full && exclusive && exclusive != d && dd_backend == &dd_native_backend &&
+      !dd_native_window_live(exclusive->hwnd)) {
+    dd_lose(exclusive);
+    exclusive->mode_set=0; exclusive->coop=DDSCL_NORMAL; exclusive->hwnd=0;
+    exclusive=0;
+  }
   if (full && exclusive && exclusive != d)
     return DDERR_EXCLUSIVEMODEALREADYSET;
+  if (full && dd_backend == &dd_native_backend) {
+    DDRESULT error = dd_native_exclusive_window(hwnd, !(flags & DDSCL_NOWINDOWCHANGES));
+    if (error) return error;
+  }
   if (normal && (d->coop & DDSCL_EXCLUSIVE)) {
     if (dd_backend->release)
       dd_backend->release(d->hwnd);

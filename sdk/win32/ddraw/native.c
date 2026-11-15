@@ -19,6 +19,9 @@ static struct {
   LONG(API *get_window_long)(uintptr_t, int);
   BOOL(API *adjust)(RECT *, DWORD, BOOL, DWORD);
   BOOL(API *place)(uintptr_t, uintptr_t, int, int, int, int, DWORD);
+  BOOL(API *show)(uintptr_t, int);
+  BOOL(API *foreground)(uintptr_t);
+  DWORD(API *window_thread)(uintptr_t, DWORD *);
 } user;
 static BOOL bind_user(void) {
   if (user.get_dc)
@@ -38,6 +41,9 @@ static BOOL bind_user(void) {
   user.get_window_long = GetProcAddress(module, "GetWindowLongA");
   user.adjust = GetProcAddress(module, "AdjustWindowRectEx");
   user.place = GetProcAddress(module, "SetWindowPos");
+  user.show = GetProcAddress(module, "ShowWindow");
+  user.foreground = GetProcAddress(module, "SetForegroundWindow");
+  user.window_thread = GetProcAddress(module, "GetWindowThreadProcessId");
   return user.get_dc && user.release_dc && user.client_to_screen;
 }
 static BOOL display(struct dd_display *out) {
@@ -231,4 +237,22 @@ DDRESULT dd_native_window_mode(uintptr_t hwnd, DWORD width, DWORD height) {
                     client.bottom - client.top, 0x16)
              ? 0
              : DDERR_INVALIDPARAMS;
+}
+
+/* DirectDraw may receive the hidden launcher before the rendering window.
+ * Unless NOWINDOWCHANGES was requested, activate it through USER's normal
+ * desktop protocol before asking for exclusive display ownership. */
+DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes) {
+  extern DWORD API GetCurrentThreadId(void);
+  if (!bind_user() || !user.show || !user.foreground || !user.window_thread || !user.get_window_long)
+    return DDERR_UNSUPPORTED;
+  if (user.window_thread(hwnd, 0) != GetCurrentThreadId() ||
+      (user.get_window_long(hwnd,-16) & 0x40000000u /* WS_CHILD */))
+    return DDERR_INVALIDPARAMS;
+  if (!changes) return 0;
+  user.show(hwnd, 5 /* SW_SHOW */);
+  return user.foreground(hwnd) ? 0 : DDERR_NOEXCLUSIVEMODE;
+}
+BOOL dd_native_window_live(uintptr_t hwnd) {
+  return bind_user() && user.window_thread && user.window_thread(hwnd,0)!=0;
 }

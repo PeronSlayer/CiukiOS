@@ -214,6 +214,8 @@ static inline bool fs_ticket_ready(void *arg) {
 }
 static inline void fs_lock_owner_died(struct kwait *q) {
     fs_lock *l=(fs_lock *)((char *)q - __builtin_offsetof(fs_lock,wait));
+    if ((l->rank==1 || l->rank==3) && q->owner && q->owner->fs_bookkeeping_holds)
+        q->owner->fs_bookkeeping_holds--;
     l->held=false; l->serving++;
 }
 static inline void fs_lock_ticket_cancelled(struct kwait *q) {
@@ -227,7 +229,11 @@ static inline void fs_lock_init(fs_lock *l) {
 static inline void fs_lock_destroy(fs_lock *l) { (void)l; }
 static inline bool fs_lock_try_take(fs_lock *l) {
     uint32_t f=irq_save(); bool free=l->next==l->serving;
-    if (free) { l->next++; l->held=true; kwait_set_owner(&l->wait,g_current); kpreempt_hold(); }
+    if (free) {
+        l->next++; l->held=true; kwait_set_owner(&l->wait,g_current); kpreempt_hold();
+        if (g_current && (l->rank==1 || l->rank==3) && !g_current->fs_bookkeeping_holds++)
+            g_current->fs_bookkeeping_since=(uint32_t)g_ticks;
+    }
     irq_restore(f); return free;
 }
 /* T23 trial 2ca3b0b6: a task still waiting for a filesystem lock after
@@ -243,7 +249,12 @@ static inline void fs_lock_take(fs_lock *l) {
     if (cost) cost->locks++;
     for (;;) {
         f=irq_save();
-        if (fs_ticket_ready(&t)) { l->held=true; kwait_set_owner(&l->wait,g_current); kpreempt_hold(); irq_restore(f); return; }
+        if (fs_ticket_ready(&t)) {
+            l->held=true; kwait_set_owner(&l->wait,g_current); kpreempt_hold();
+            if (g_current && (l->rank==1 || l->rank==3) && !g_current->fs_bookkeeping_holds++)
+                g_current->fs_bookkeeping_since=(uint32_t)g_ticks;
+            irq_restore(f); return;
+        }
         irq_restore(f);
         if (cost && !started) cost->lock_waits++;
         /* The wait's own clock (deadline_after_ms(0): the tick now), taken
@@ -271,7 +282,9 @@ static inline uintptr_t fs_lock_holder(fs_lock *l) { return (uintptr_t)l->wait.o
  * drive's reservations. */
 static inline unsigned fs_lock_reason(fs_lock *l) { return l->rank==3 ? FS_DEPEND_CACHE : FS_DEPEND_DRIVE; }
 static inline void fs_lock_drop(fs_lock *l) {
-    uint32_t f=irq_save(); l->held=false; l->serving++; kwait_set_owner(&l->wait,0); kpreempt_release(); irq_restore(f);
+    uint32_t f=irq_save();
+    if (g_current && (l->rank==1 || l->rank==3)) g_current->fs_bookkeeping_holds--;
+    l->held=false; l->serving++; kwait_set_owner(&l->wait,0); kpreempt_release(); irq_restore(f);
     fs_depend_release(l); /* f1-98: polling requests stop lending their priority */
     kwait_wake_all(&l->wait);
 }
@@ -422,7 +435,8 @@ bool fs_rtc_write(const struct fs_rtc_writer *, void *, uint16_t, uint16_t, uint
 bool fs_rtc_store(uint16_t, uint16_t, uint8_t);
 void fs_calendar_init(void);
 /* Long cache/scan loops cooperate with the scheduler. Only the storage
- * callback brackets worker context; ordinary VFS callers use task_yield. */
+ * callback brackets worker context. Short namespace/cache bookkeeping
+ * defers service; long volume reservations retain their service points. */
 void fs_worker_enter(void);
 void fs_worker_leave(void);
 void fs_service(void);
