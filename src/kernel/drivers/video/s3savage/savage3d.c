@@ -2659,6 +2659,28 @@ int savage3d_color565_probe(struct savage3d_device *d,struct render3d_service *r
 
 /* Whole Mesa streams enter the same bounded PIO owner and use its qualified
  * power, shared-state restore, hang containment and quarantine sequences. */
+static int mesa_restore_state(struct savage3d_device *d,const struct saved_state *saved)
+{
+    if (d->dirty&SAVAGE3D_DIRTY_BCI) {
+        /* Ordered BCI register writes need one completion proof for the
+         * complete restore, rather than one proof for each register block.
+         * Keep every halfword readback and the original failure/dirty path. */
+        const uint32_t words[]={0x960100d7u,saved->write_mask,0x960400e2u,
+            saved->bitmap[0],saved->bitmap[1],saved->bitmap[2],saved->bitmap[3]};
+        int e=packet(d,words,ARRAY_SIZE(words));
+        for (unsigned i=0;!e && i<5;i++) {
+            uint32_t expected=i ? saved->bitmap[i-1] : saved->write_mask;
+            uint32_t read=bitmap_read(d,i ? 0x8170+(i-1)*4 : 0x8128);
+            if (read!=expected) {
+                if (!d->refusal) { d->expected=expected; d->actual=read; }
+                e=-EIO;
+            }
+        }
+        if (e) return e;
+        d->dirty&=~SAVAGE3D_DIRTY_BCI;
+    }
+    return restore_state(d,saved);
+}
 int savage3d_mesa_submit(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n)
 {
     if(!d || !qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
@@ -2670,19 +2692,19 @@ int savage3d_mesa_submit(struct savage3d_device *d,const struct mesa_drm_config 
     hook_job(d,&saved,0);
     d->engine->render3d_first=c->heap_first; d->engine->render3d_end=c->heap_first+c->heap_bytes;
     e=power_on(d,&saved);
-    if(!e) e=setreg(d,0xd7,UINT32_MAX);
     if(!e) d->dirty|=SAVAGE3D_DIRTY_BCI;
     unsigned at=0;
     while(!e && at<n) {
         unsigned done=0;
-        e=savage2d_drm_stream(d->engine,p+at,n-at,&done);
+        e=at ? savage2d_drm_continue(d->engine,p+at,n-at,&done) :
+            savage2d_drm_stream(d->engine,p+at,n-at,&done);
         if(!e && !done) e=-EIO;
         at+=done;
         if(!e && at<n && d->job_yield) d->job_yield(d->memory.ctx);
     }
     if(d->dirty && d->engine->cpu_safe && !d->engine->event_pending && !d->engine->quarantined) {
         d->slice_started=now_us(d);
-        int restored=restore_state(d,&saved);
+        int restored=mesa_restore_state(d,&saved);
         if(restored) { quarantine(d); e=restored; }
     }
     if(d->dirty && savage2d_render3d_contained(d->engine)) {

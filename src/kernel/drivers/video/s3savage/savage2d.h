@@ -227,6 +227,9 @@ int savage2d_start(struct savage2d *, const struct savage_io *, const struct fb_
  * Uses this exact 2D owner/status/quarantine; creates no mapping or reset. */
 int savage2d_render3d_packet(struct savage2d *, const uint32_t *, unsigned);
 int savage2d_drm_stream(struct savage2d *,const uint32_t *,unsigned,unsigned *);
+/* Later windows retain a preceding masked clear's write mask. The caller
+ * keeps the drawing claim across the completed-window presenter yield. */
+int savage2d_drm_continue(struct savage2d *,const uint32_t *,unsigned,unsigned *);
 int savage2d_render3d_batch(struct savage2d *, const uint32_t *, unsigned);
 /* fx-t29: one bounded window of a validated triangle stream. Whole commands
  * only: the 20 ms window is checked at command boundaries, a started command

@@ -3183,6 +3183,9 @@ int desk_redraw(struct desktop *d)
 }
 static int redraw_frame(struct desktop *d)
 {
+    /* Retain damage for lease return without cursor synchronization, fence
+     * polls or composition against a display owned by another process. */
+    if (d->v3_lease_state) return 0;
     int sync_error=desk_pointer_sync(d);
     if (sync_error) { errno=-sync_error; return -1; }
     desk_pointer_tick(d);
@@ -3197,9 +3200,6 @@ static int redraw_frame(struct desktop *d)
         command_query(d);
     }
 
-    /* f2-95: while a leased program owns the display, retained damage waits
-     * at the frame cadence (it is drawn when the lease ends). */
-    if (d->v3_lease_state) { d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0; }
     if (d->monitor_off) { d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0; }
     if (d->saver_active) {
         d->hw_cursor=0; pointer_hide(d);

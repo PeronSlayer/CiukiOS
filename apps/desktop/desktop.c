@@ -231,13 +231,13 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
      * (5 % beside a full-screen VM, kernel task.c); a 1 ms retry loop spent
      * it and starved the very worker that held the mailbox. */
     if (d->mailbox_retry) loop_deadline_for(now,now+DESK_MAILBOX_RETRY_NS,&wait,PAUSE_MAILBOX);
-    if (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty)
+    if (!d->v3_lease_state && (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty))
         loop_deadline(now,desk_frame_time(d,now),&wait);
     reason=PAUSE_ANIMATION;
-    if (d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
-    if (d->animation.active)
+    if (!d->v3_lease_state && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
+    if (!d->v3_lease_state && d->animation.active)
         loop_deadline(now,d->animation.started+(d->animation.step+1)*25000000ull,&wait);
-    for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
+    if (!d->v3_lease_state) for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
     reason=PAUSE_TIMER;
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
         loop_deadline(now,input_settings_retry_ns,&wait);
