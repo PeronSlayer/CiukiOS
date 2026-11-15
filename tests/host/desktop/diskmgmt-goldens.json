@@ -1,14 +1,14 @@
 {
-  "diskmgmt-create-confirm.xrgb": "f268086f979b2fef9b12577a77985dc6b41a22581efd2e35c235fb3f0e472f51",
-  "diskmgmt-delete-confirm.xrgb": "13245e19035d007386147897696131ccc44b62d83328ea55566f68bd699030bf",
-  "diskmgmt-deleted.xrgb": "37dd9bb7607c62e9cbb008350c525b6c24e202eaa47438b06f0ee98aedafb957",
-  "diskmgmt-format-confirm.xrgb": "cecc6b53d8f49bc11d83e0fa35cd1d6a9330036716558d4b89ab11a0853d39d9",
-  "diskmgmt-format-full.xrgb": "017488eca5acc2908ef1dd82e6cac4fa4414aa1f42bc1779998eca235cdf6af3",
-  "diskmgmt-formatted.xrgb": "ae31db257358c635a9fba0494a6f2fd497917dc457c119564d3ccbc563e7fdbf",
-  "diskmgmt-logical.xrgb": "ce6afbfe065f3404dbcde1ed1ba3d3454abe2cb28edbd596fbda22a424817475",
-  "diskmgmt-mounted.xrgb": "ae31db257358c635a9fba0494a6f2fd497917dc457c119564d3ccbc563e7fdbf",
-  "diskmgmt-new.xrgb": "93608ef7e31d29c64319d0b08f04035bfe90ea85310272bc18fbf0e54f51d1c6",
-  "diskmgmt-overview.xrgb": "1702a098900279e3679be4e2e099945a0e94286cbbd2d2e32b22345d112865ec",
-  "diskmgmt-refused.xrgb": "f5d63a2d5192385b3902c88abf0cd60a34a3930649c63a8477cc9e7f827a7fb7",
-  "diskmgmt-standard.xrgb": "d836618ebddd4d957531ba8b54597e6db920814405087f1ad1860470dfe81d08"
+  "diskmgmt-create-confirm.xrgb": "0ff08c6b83b4db160b8124813448dd4a03c8b988daf5661df6e137f5c7abf991",
+  "diskmgmt-delete-confirm.xrgb": "b7393b24b1bc4a3cfe64d58d23a883b07ba20cfbf05397a4840a323e63bedf29",
+  "diskmgmt-deleted.xrgb": "710fe1c56fb0d6a1d204f20b03d1c8eb2d26c4a8ba326b43f6242d6bc1d2b8c7",
+  "diskmgmt-format-confirm.xrgb": "aea8b26743f5cb409c56be3dd381c04980fc2b446578f9513a74d29387e45e41",
+  "diskmgmt-format-full.xrgb": "9e6319ed650ebc92ea52695ff359ecdc2b1c93942cd352a00ed0e08b61a294d7",
+  "diskmgmt-formatted.xrgb": "0f3073ad62f843ac2dc55f33167af5a257362a2f156f588312847710cb07e3d3",
+  "diskmgmt-logical.xrgb": "19a9564db8e3abb4b29d1f9d47608faa6ff5e69caf2d51c8f7889d505f2abd49",
+  "diskmgmt-mounted.xrgb": "0f3073ad62f843ac2dc55f33167af5a257362a2f156f588312847710cb07e3d3",
+  "diskmgmt-new.xrgb": "e228474c2430224f9c0d12ba4917ea2048b733f2210d4a25003194b6391a6e7c",
+  "diskmgmt-overview.xrgb": "84102aff4d3df9f7e8dfe95326200e644586d6e9699408e12e8954beee509c27",
+  "diskmgmt-refused.xrgb": "bd9b77420e550ab03823e02cdd5f1b77ff3cf3dba986d5e763f737247a528f32",
+  "diskmgmt-standard.xrgb": "c78edcbaf12baaec6136896e0a4c63c87c29f82ff8caf7b7a5dfd6ec923d2267"
 }

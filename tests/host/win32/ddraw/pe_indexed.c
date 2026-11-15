@@ -35,6 +35,10 @@ const struct dd_backend dd_native_backend={0};
 void dd_native_start(void) {}
 void dd_native_stop(void) {}
 DDRESULT dd_native_window_mode(uintptr_t h,DWORD w,DWORD y) { (void)h;(void)w;(void)y;return DDERR_UNSUPPORTED; }
+/* fx-t23lease native seam: unreachable here (the replay installs its own
+ * backend, never dd_native_backend); defined so the PE links. */
+DDRESULT dd_native_exclusive_window(uintptr_t h,BOOL changes) { (void)h;(void)changes;return DDERR_UNSUPPORTED; }
+BOOL dd_native_window_live(uintptr_t h) { return !!h; }
 static const struct dd_backend backend={.display=display,.lease=lease,.release=revoke,.poll=poll,
   .frame=frame,.palette=palette,.clock_ns=clock_ns,.wait_ns=wait_ns};
 static int golden(DWORD width,DWORD height,BOOL cycled) {
