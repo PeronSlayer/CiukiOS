@@ -37,7 +37,9 @@ static void visible_oracle(void)
     struct desk_box occluders[SH_OVERLAYS]; unsigned occluder_count=d.shell ? desk_shell_occluders(&d,occluders) : 0;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d.clients[i];
-        if (!c->window || c->minimized || c->collapsed || !c->pixels || c->internal) continue;
+        /* Show Desktop also covers unminimized tool/popup windows. Their
+         * backing stores are neither visible pixels nor visible occluders. */
+        if (!desk_scene_visible(&d,c) || c->collapsed || !c->pixels || c->internal) continue;
         struct desk_box b=desk_content(c);
         if (b.w!=(int)c->info.width || b.h!=(int)c->info.height || c->gfx_width) continue;
         for (int y=b.y;y<b.y+b.h;y++) for (int x=b.x;x<b.x+b.w;x++) {
@@ -49,7 +51,7 @@ static void visible_oracle(void)
                 if(desk_contains(q,x,y) && (x<q.x+3 || x>=q.x+q.w-3 || y<q.y+3 || y>=q.y+q.h-3)) continue;
             }
             int covered=0;
-            for (int j=0;j<DESK_CLIENTS && !covered;j++) if (j!=i && d.clients[j].window && !d.clients[j].minimized &&
+            for (int j=0;j<DESK_CLIENTS && !covered;j++) if (j!=i && desk_scene_visible(&d,&d.clients[j]) &&
                 d.clients[j].order>c->order && desk_contains(desk_outer(&d.clients[j]),x,y)) covered=1;
             for (unsigned k=0;k<occluder_count && !covered;k++) {
                 struct desk_box q=occluders[k]; q.x-=8; q.y-=16; q.w+=16; q.h+=32;
@@ -61,6 +63,8 @@ static void visible_oracle(void)
             if (got!=want) {
                 fprintf(stderr,"%s %s: window %d client pixel %d,%d on screen %06x, its surface %06x\n",
                         mode_names[mode],step_name,i,x,y,got,want);
+                fprintf(stderr,"desktop_raised=%d scene_visible=%d erased=%d\n",
+                        d.sh.desktop_raised,desk_scene_visible(&d,c),desk_client_erased(c));
                 abort();
             }
             visible_pixels_checked++;
