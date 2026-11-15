@@ -1,16 +1,275 @@
 import copy
 import json
 import shutil
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
 import sys
 import unittest
+import zlib
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'scripts/test'))
 import loader_model as model
 from loader_parser_machine import LoaderParserMachine, SYMBOLS
+
+
+def layout_selector(sequence=1, layout=0, state=1):
+    """Independent CLAY fixture, using the revision-1 contract's byte offsets."""
+    data = bytearray(512)
+    struct.pack_into('<4sHHIIQQQQ', data, 0, b'CLAY', 1, 64, 512, 0,
+                     sequence, 0x1234567800000800, 1, 1)
+    struct.pack_into('<I', data, 52, 288)
+    direction = 1 if state in (3, 4, 5) else 2 if state in (8, 9) else 0
+    struct.pack_into('<IIIIQQ', data, 64, layout, 1, state, direction, 1, 0)
+    data[96:224] = bytes(range(128))
+    for offset, path in ((224, b'/System/VMM.ELF'),
+                         (288, b'/System/Rollback/System/VMM.ELF')):
+        data[offset:offset + len(path)] = path
+    return seal_selector(data)
+
+
+def seal_selector(data):
+    data = bytearray(data)
+    struct.pack_into('<I', data, 48, 0)
+    struct.pack_into('<I', data, 48, zlib.crc32(data))
+    return bytes(data)
+
+
+@unittest.skipUnless(shutil.which('nasm') and shutil.which('ndisasm'), 'requires NASM')
+class LayoutSelectorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.symbols = (*SYMBOLS, 'layout_floor_check', 'layout_no_fallback',
+                       'layout_selected', 'update_fallback', 'rollback_kernel',
+                       'elf_load', 'print', 'cv_crc', 'dosboot_select',
+                       'dosboot_selected')
+        out = ROOT / 'build/host'
+        out.mkdir(parents=True, exist_ok=True)
+        cls.folder = tempfile.TemporaryDirectory(prefix='layout-selector-', dir=out)
+        asm, binary = Path(cls.folder.name) / 'loader.asm', Path(cls.folder.name) / 'loader.bin'
+        asm.write_text('%include "src/boot/ciukldr.asm"\nsection .parser_symbols align=1\ndw '
+                       + ','.join(cls.symbols) + '\n')
+        subprocess.run(['nasm', '-f', 'bin', str(asm), '-o', str(binary)], cwd=ROOT, check=True)
+        cls.machine = LoaderParserMachine(binary, cls.symbols)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def probe(self, slots=(None, None), update=16, anchor=16):
+        m = self.machine
+        m.reset()
+        m.var('system_cluster', 7, 32)
+        # Exercise initialization even on a second/warm probe.
+        m.var('layout_no_fallback', 1, 8)
+        self.lookups, self.reads = [], []
+        opened = None
+
+        def find():
+            nonlocal opened
+            at = m.read('si') + 0x20000
+            name = bytes(m.mem[at:at + 11])
+            self.lookups.append((m.read('eax'), name))
+            if name in (b'UPDATE     ', b'NLAY       '):
+                parent, cluster, attr = (7, 10, update) if name == b'UPDATE     ' else (10, 11, anchor)
+                self.assertEqual(m.read('eax'), parent)
+                m.carry = attr is None
+                m.write('eax', cluster, 32)
+                m.var('found_attr', attr or 0, 8)
+                return
+            self.assertEqual(m.read('eax'), 11)
+            self.assertIn(name, (b'SELECT  0  ', b'SELECT  1  '))
+            index = int(chr(name[8]))
+            item = slots[index]
+            m.carry = item is None
+            if item is not None:
+                attr, opened = item if isinstance(item, tuple) else (0x26, item)
+                m.var('found_attr', attr, 8)
+                m.var('found_size', len(opened), 32)
+                m.write('eax', 20 + index, 32)
+
+        def read():
+            self.assertEqual(m.read('cx'), 512)
+            self.assertEqual(m.read('es'), 0x2000)
+            self.assertEqual(len(opened), 512)
+            at = m.read('es') * 16 + m.read('di')
+            m.mem[at:at + 512] = opened
+            self.reads.append(opened)
+
+        m.hooks[m.symbols['directory_find']] = find
+        m.hooks[m.symbols['file_read']] = read
+        registers = m.regs.copy()
+        ok = m.run('layout_floor_check')
+        if ok:
+            self.assertEqual(m.regs, registers)
+        else:
+            at = 0x20000 + m.read('si')
+            message = b'L:LAYOUT_RECOVERY\0'
+            self.assertEqual(bytes(m.mem[at:at + len(message)]), message)
+        return ok
+
+    def selected(self):
+        m = self.machine
+        at = 0x20000 + m.symbols['layout_selected']
+        return bytes(m.mem[at:at + 512])
+
+    def test_absent_journal_and_malformed_anchors(self):
+        for update, anchor, ok in ((None, None, True), (16, None, True),
+                                    (0x20, None, False), (16, 0x20, False),
+                                    (16, 16, False)):
+            with self.subTest(update=update, anchor=anchor):
+                self.assertEqual(self.probe(update=update, anchor=anchor), ok)
+                self.assertEqual(self.reads, [])
+                if ok:
+                    self.assertEqual(self.machine.var('layout_no_fallback', bits=8), 0)
+
+    def test_each_slot_and_duplicate_records(self):
+        record = layout_selector(0x123456789abcdef0, 1, 6)
+        for slots in ((record, None), (None, record), (record, record)):
+            with self.subTest(slots=tuple(x is not None for x in slots)):
+                self.assertTrue(self.probe(slots))
+                self.assertEqual(self.selected(), record)
+                self.assertEqual(self.machine.var('layout_no_fallback', bits=8), 1)
+                self.assertEqual([name for _, name in self.lookups][-2:],
+                                 [b'SELECT  0  ', b'SELECT  1  '])
+
+    def test_unsigned_64_bit_newest_sequence_wins_in_either_slot(self):
+        for low, high in ((1, 2), (0x7fffffff, 0x80000000),
+                          (0xffffffff, 0x100000000),
+                          (0x7fffffffffffffff, 0x8000000000000000),
+                          (0xffffffff00000001, 0xffffffff00000002),
+                          (0xfffffffffffffffe, 0xffffffffffffffff)):
+            old, new = layout_selector(low), layout_selector(high, 1, 7)
+            for slots in ((old, new), (new, old)):
+                with self.subTest(sequences=(low, high), reversed=slots[0] == new):
+                    self.assertTrue(self.probe(slots))
+                    self.assertEqual(self.selected(), new)
+                    self.assertEqual(self.machine.var('layout_no_fallback', bits=8), 1)
+        # A newer complete inverse restores OLD and lifts the restriction.
+        self.assertTrue(self.probe((layout_selector(10, 1, 7), layout_selector(11))))
+        self.assertEqual(self.machine.var('layout_no_fallback', bits=8), 0)
+
+    def test_corrupt_slots_never_override_a_valid_older_record(self):
+        valid = layout_selector(1)
+        newer = layout_selector(2, 1, 6)
+        invalid = []
+        # Reseal each format error so the header checks are independent of CRC.
+        for at, form, value in ((0, '4s', b'CJCP'), (4, 'H', 2), (6, 'H', 63),
+                                (8, 'I', 511), (8, 'I', 513)):
+            data = bytearray(newer)
+            struct.pack_into('<' + form, data, at, value)
+            invalid.append(seal_selector(data))
+        # Cover envelope, body, checksum and final byte with actual torn bytes.
+        for at in (16, 20, 48, 51, 64, 72, 96, 224, 351, 511):
+            data = bytearray(newer)
+            data[at] ^= 0x80
+            invalid.append(bytes(data))
+        invalid.extend((newer[:511], newer + b'\0', (0x10, newer)))
+        for index, bad in enumerate(invalid):
+            for slots in ((valid, bad), (bad, valid)):
+                with self.subTest(corruption=index, reversed=slots[0] != valid):
+                    self.assertTrue(self.probe(slots))
+                    self.assertEqual(self.selected(), valid)
+                    self.assertEqual(self.machine.var('layout_no_fallback', bits=8), 0)
+            with self.subTest(both_bad=index):
+                self.assertFalse(self.probe((bad, bad)))
+
+    def test_equal_sequence_conflicts_require_recovery(self):
+        for at in (24, 64, 72, 96, 224, 511):
+            record = layout_selector(3)
+            changed = bytearray(record)
+            changed[at] ^= 1
+            with self.subTest(offset=at):
+                self.assertFalse(self.probe((record, seal_selector(changed))))
+
+    def test_all_states_boot_the_primary_and_fence_rollback(self):
+        m = self.machine
+        for state in range(1, 11):
+            for layout in (0, 1):
+                with self.subTest(state=state, layout=layout):
+                    self.assertTrue(self.probe((layout_selector(layout=layout, state=state), None)))
+                    allowed = state == 1 and layout == 0
+                    self.assertEqual(m.var('layout_no_fallback', bits=8), int(not allowed))
+                    seen = []
+
+                    def find():
+                        at = m.read('si') + 0x20000
+                        seen.append((m.read('eax'), bytes(m.mem[at:at + 11])))
+                        m.var('found_attr', 0, 8)
+                        m.var('found_size', 52, 32)
+                        m.write('eax', 25, 32)
+                        m.carry = False
+
+                    m.hooks[m.symbols['directory_find']] = find
+                    m.hooks[m.symbols['print']] = lambda: None
+                    self.assertTrue(m.run('elf_load', stop=m.symbols['file_open']))
+                    self.assertEqual(seen, [(7, b'VMM     ELF')])
+                    m.write('esp', 0x7c00)
+                    if allowed:
+                        continue
+                    # An inherited request cannot force an older kernel, and
+                    # a missing primary cannot enter the automatic fallback.
+                    m.var('update_fallback', 1, 8)
+                    seen.clear()
+                    self.assertTrue(m.run('elf_load', stop=m.symbols['file_open']))
+                    self.assertEqual(seen, [(7, b'VMM     ELF')])
+                    m.write('esp', 0x7c00)
+                    self.assertEqual(m.var('update_fallback', bits=8), 0)
+                    seen.clear()
+                    self.assertTrue(m.run('rollback_kernel'))
+                    self.assertTrue(m.carry)
+                    self.assertEqual(seen, [])
+                    m.hooks[m.symbols['directory_find']] = lambda: setattr(m, 'carry', True)
+                    self.assertFalse(m.run('elf_load'))
+                    self.assertEqual(m.var('update_fallback', bits=8), 0)
+
+    def test_protected_generation_cannot_enter_physical_dos_before_replay(self):
+        for state, layout in ((2, 0), (3, 0), (4, 0), (5, 0), (6, 1),
+                              (7, 1), (8, 1), (9, 1), (10, 1)):
+            with self.subTest(state=state):
+                self.assertTrue(self.probe((layout_selector(layout=layout, state=state), None)))
+                m = self.machine
+                m.var('dosboot_selected', 1, 8)
+                lookups = list(self.lookups)
+                self.assertTrue(m.run('dosboot_select'))
+                self.assertEqual(m.var('dosboot_selected', bits=8), 0)
+                self.assertEqual(self.lookups, lookups)
+
+    def test_old_selector_keeps_explicit_and_automatic_fallback(self):
+        for requested in (False, True):
+            with self.subTest(requested=requested):
+                self.assertTrue(self.probe((layout_selector(), None)))
+                m = self.machine
+                m.var('update_fallback', int(requested), 8)
+                seen = []
+
+                def find():
+                    at = m.read('si') + 0x20000
+                    name = bytes(m.mem[at:at + 11])
+                    seen.append((m.read('eax'), name))
+                    if name == b'VMM     ELF' and m.read('eax') == 7:
+                        m.carry = True  # missing primary, automatic fallback
+                        return
+                    parent, cluster, attr = {
+                        b'ROLLBACK   ': (7, 30, 16),
+                        b'SYSTEM     ': (30, 31, 16),
+                        b'VMM     ELF': (31, 32, 0),
+                    }[name]
+                    self.assertEqual(m.read('eax'), parent)
+                    m.var('found_attr', attr, 8)
+                    m.var('found_size', 52, 32)
+                    m.write('eax', cluster, 32)
+                    m.carry = False
+
+                m.hooks[m.symbols['directory_find']] = find
+                m.hooks[m.symbols['print']] = lambda: None
+                self.assertTrue(m.run('elf_load', stop=m.symbols['file_open']))
+                self.assertEqual(seen, ([] if requested else [(7, b'VMM     ELF')]) +
+                                 [(7, b'ROLLBACK   '), (30, b'SYSTEM     '), (31, b'VMM     ELF')])
+                self.assertEqual(m.read('eax'), 32)
+                self.assertEqual(m.var('update_fallback', bits=8), 1)
 
 
 class LoaderModelTests(unittest.TestCase):
@@ -42,14 +301,18 @@ class LoaderModelTests(unittest.TestCase):
                             machine.carry = not update
                             machine.write('eax', 10, 32)
                             machine.var('found_attr', 16 if directory else 0, 8)
-                        else:
-                            self.assertEqual(name, b'NLAY       ')
+                        elif name == b'NLAY       ':
                             self.assertEqual(machine.read('eax'), 10)
                             machine.carry = not anchor
+                            machine.write('eax', 11, 32)
+                        else:
+                            self.assertIn(name, (b'SELECT  0  ', b'SELECT  1  '))
+                            self.assertEqual(machine.read('eax'), 11)
+                            machine.carry = True
 
                     machine.hooks[machine.symbols['directory_find']] = directory_find
                     self.assertEqual(machine.run('layout_floor_check'), not update or (directory and not anchor))
-                    self.assertEqual(len(calls), 2 if update and directory else 1)
+                    self.assertEqual(len(calls), (4 if anchor else 2) if update and directory else 1)
         # The executed guard is called before config/startup/DOS/menu choices.
         disk = (ROOT / 'src/boot/ciukldr/disk.inc').read_text()
         mount = disk.split('fat_mount:', 1)[1].split('fat_error:', 1)[0]
