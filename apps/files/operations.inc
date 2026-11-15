@@ -1407,7 +1407,7 @@ int fm_shellnew(struct fm_model *m,const char *ext,char out[FM_PATH]) { return f
  * Windows 98 removes a whole branch; the server's DELETE_KEY wants leaves). */
 static int op_registry_delete_tree(uint32_t root,const char *key,unsigned depth)
 {
-    if (depth>8) return -ELOOP;
+    if (depth>8) return -ENAMETOOLONG;   /* the target libc has no ELOOP */
     char child[260],sub[700];
     for (unsigned guard=0;guard<256;guard++) {
         int e=op_registry_root_enum(root,key,0,child,sizeof(child));
