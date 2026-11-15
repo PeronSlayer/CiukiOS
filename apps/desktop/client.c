@@ -4090,7 +4090,11 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
 }
 void desk_v3_revoke(struct desktop *d)
 {
-    if (!d->v3_lease_state) return;
+    if (!d->v3_lease_state) {
+        d->v3_lease_pid=d->v3_lease_window=d->v3_lease_carrier=0;
+        memset(&d->v3_lease_tuple,0,sizeof(d->v3_lease_tuple));
+        return;
+    }
     int i=-1;
     for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window_id==d->v3_lease_window) i=k;
     if (!d->v3_restoring) {
@@ -4105,7 +4109,11 @@ void desk_v3_revoke(struct desktop *d)
     if (d->v3_lease && d->v3_lease(d,d->v3_lease_pid,0,
         d->v3_lease_w,d->v3_lease_h,d->v3_lease_bpp,d->v3_lease_generation)) return;
     if (i>=0) v3_lease_event(d,i,3);
-    d->v3_lease_state=0; d->v3_lease_window=0; d->v3_lease_carrier=0;
+    /* Publish the final event before retiring its tuple. Failed restores
+     * retain the complete owner above so the retry cannot repaint early. */
+    d->v3_lease_state=0; d->v3_lease_window=0; d->v3_lease_carrier=0; d->v3_lease_pid=0;
+    d->v3_lease_w=d->v3_lease_h=d->v3_lease_bpp=0; d->v3_lease_started=0;
+    memset(&d->v3_lease_tuple,0,sizeof(d->v3_lease_tuple));
     desk_v3_pointer_release(d); d->cursor_dirty=1; d->scanout_valid=0;
     desk_accel_reset(d,0); d->cursor_loaded=DESK_CURSOR_COUNT; d->hw_cursor=0;
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);

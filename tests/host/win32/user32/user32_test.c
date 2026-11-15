@@ -308,7 +308,10 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
               USER_EXPORT(ClientToScreen),
               USER_EXPORT(GetWindowLongA),
               USER_EXPORT(AdjustWindowRectEx),
-              USER_EXPORT(SetWindowPos)};
+              USER_EXPORT(SetWindowPos),
+              USER_EXPORT(ShowWindow),
+              USER_EXPORT(SetForegroundWindow),
+              USER_EXPORT(GetWindowThreadProcessId)};
   if (h == HOST_GDI)
     return host_gdi_proc ? host_gdi_proc(s) : 0;
   for (UINT i = 0; h == HOST_USER && i < sizeof(user) / sizeof(*user); i++)
@@ -4176,6 +4179,8 @@ struct seam_hooks {
   uint32_t (*pixel)(uintptr_t, int, int);
 };
 HOST_WEAK void host_ddraw_seam(uintptr_t, const struct seam_hooks *);
+HOST_WEAK void *host_ddraw_keep_exclusive(uintptr_t);
+HOST_WEAK void host_ddraw_replace_destroyed(void *,uintptr_t);
 static HWND dd_window, dd_cover;
 static void seam_deactivate(void) {
   UINT off[2] = {0, 0};
@@ -4570,7 +4575,7 @@ static void test_production_gdi(void) {
   test_draw_icon();
   test_legacy_icon();
   test_palette();
-  dd_window = CreateWindowExA(0, "USER fixture", "dd", WS_VISIBLE | WS_POPUP,
+  dd_window = CreateWindowExA(0, "USER fixture", "dd", WS_POPUP,
                               0, 0, 320, 200, 0, 0, 0, 0);
   CHECK(dd_window);
   ValidateRect(dd_window, 0);
@@ -4579,7 +4584,21 @@ static void test_production_gdi(void) {
                                    seam_token,      seam_cover,
                                    seam_pixel};
   host_ddraw_seam((uintptr_t)dd_window, &hooks);
+  CHECK(IsWindowVisible(dd_window));
+  CHECK(SetForegroundWindow(dd_window));
+  extern BOOL W32API CiukiUserInputPointer(HWND,UINT);
+  RECT clipped_cursor={0,0,32,32};CHECK(ClipCursor(&clipped_cursor));
+  CHECK(CiukiUserInputPointer(dd_window,3) && u32_input_exclusive==dd_window);
+  void *held_ddraw=host_ddraw_keep_exclusive((uintptr_t)dd_window);
   CHECK(DestroyWindow(dd_cover) && DestroyWindow(dd_window));
+  CHECK(!u32_input_exclusive && !GetCapture());
+  RECT released_clip;
+  CHECK(GetClipCursor(&released_clip) && released_clip.left==0 && released_clip.top==0 &&
+        released_clip.right==(LONG)u32_screen_w && released_clip.bottom==(LONG)u32_screen_h);
+  HWND successor=CreateWindowExA(0,"USER fixture","next exclusive owner",WS_POPUP,
+                                  0,0,640,480,0,0,0,0);
+  CHECK(successor);host_ddraw_replace_destroyed(held_ddraw,(uintptr_t)successor);
+  CHECK(DestroyWindow(successor));
   discard();
   u32_set_gdi(&test_gdi);
   real_gdi = 0;

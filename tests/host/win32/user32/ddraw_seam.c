@@ -70,6 +70,19 @@ static void paint(DD *s, uint32_t value, DWORD bytes_per_pixel) {
   CHECK(UNLOCK(s, 0) == 0);
 }
 static volatile int ticking;
+void *host_ddraw_keep_exclusive(uintptr_t hwnd) {
+  DD *d=0;CHECK(!DirectDrawCreateEx(0,(void **)&d,&dd_iids[3],0));
+  CHECK(!COOP(d,hwnd,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
+  CHECK(!SETMODE(d,640,480,16));return d;
+}
+void host_ddraw_replace_destroyed(void *old,uintptr_t hwnd) {
+  DD *d=host_ddraw_keep_exclusive(hwnd),*previous=old;
+  struct dd_device *retired=previous->owner;
+  CHECK(!(retired->coop&DDSCL_EXCLUSIVE) && !retired->mode_set);
+  CHECK(!RELEASE(previous) && !RELEASE(d));
+  w32_ddraw_process_exit();
+  puts("PASS fx-t23lease DirectDraw: destroyed exclusive window cannot block the next object");
+}
 static void *tick_worker(void *unused) {
   (void)unused;
   /* The pacing worker: polls USER's cached lease through dd_sync. */
@@ -79,10 +92,20 @@ static void *tick_worker(void *unused) {
   return 0;
 }
 void host_ddraw_seam(uintptr_t hwnd, const struct seam_hooks *h) {
+  extern BOOL API IsWindowVisible(uintptr_t);
   DWORD token = 0, generation = 0, refused = 0;
   DD *d = 0;
   CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  /* Half-Life's hidden launcher: default exclusive mode shows/activates
+   * it, whereas NOWINDOWCHANGES leaves the caller responsible for that. */
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN | DDSCL_NOWINDOWCHANGES) == 0);
+  CHECK(!IsWindowVisible(hwnd));
+  CHECK(COOP(d, hwnd, DDSCL_NORMAL) == 0);
   CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(IsWindowVisible(hwnd));
+  CHECK(SETMODE(d, 640, 480, 16) == 0);
+  CHECK(h->lease_token());
+  CHECK(METHOD(d,19,DDRESULT (*)(DD *))(d)==0); /* RestoreDisplayMode */
   /* SetDisplayMode leases through w32_user_display_lease on this thread. */
   CHECK(SETMODE(d, 320, 200, 8) == 0);
   DWORD first = h->lease_token();

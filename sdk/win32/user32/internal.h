@@ -329,6 +329,7 @@ void u32_key_state(uint8_t *, UINT, UINT, BOOL, BOOL);
 void u32_input_notify(HWND, const struct ciuki_input_event *, UINT);
 void u32_input_reset(void);
 void u32_input_focus(void);
+void u32_input_window_destroyed(HWND);
 BOOL u32_input_pointer(HWND, BOOL);
 extern HWND u32_input_exclusive;
 void u32_settings(void);

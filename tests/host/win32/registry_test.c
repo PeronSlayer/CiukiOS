@@ -258,7 +258,12 @@ static void lifecycle(void)
     CHECK(!rpc(&s,20,W32R_ATOM_FIND,0,"","ATOM",0,NULL,0,0)&&r.key==atom);
     CHECK(!rpc(&s,20,W32R_WINDOW_GET,window,"","",0,NULL,0,0)&&r.key==window);
     CHECK(rpc(&s,20,W32R_WINDOW_FREE,window,"","",0,NULL,0,0)==5);
+    CHECK(!rpc(&s,10,W32R_CLIP_OPEN,window,"","",0,NULL,0,123));
+    CHECK(rpc(&s,20,W32R_CLIP_OPEN,0,"","",0,NULL,0,124)==5);
     CHECK(!rpc(&s,10,W32R_WINDOW_FREE,window,"","",0,NULL,0,0));CHECK(rpc(&s,10,W32R_WINDOW_GET,window,"","",0,NULL,0,0)==1400);
+    CHECK(!rpc(&s,20,W32R_CLIP_OPEN,0,"","",0,NULL,0,124));
+    CHECK(!wr_exit(&s,20));
+    CHECK(!rpc(&s,10,W32R_CLIP_OPEN,0,"","",0,NULL,0,123));
     CHECK(!wr_exit(&s,10));CHECK(rpc(&s,10,W32R_ATOM_NAME,local,"","",0,NULL,0,1)==6);
     CHECK(!rpc(&s,20,W32R_ATOM_DELETE,atom,"","",0,NULL,0,0));CHECK(!rpc(&s,20,W32R_ATOM_DELETE,atom,"","",0,NULL,0,0));
     CHECK(!rpc(&s,20,W32R_ATOM_ADD,0,"","Another",0,NULL,0,0)&&r.key!=atom);wr_destroy(&s);clear(&d);

@@ -29,6 +29,7 @@
 #define CHAINCACHE_PATHS
 #include "../win32/kernel32_files.c"
 #include <time.h>
+#include <sched.h>
 #define ARCHIVE_BYTES (6u * 1024u * 1024u)
 #define FILES 48u
 #define READ_BYTES 2600u
@@ -184,6 +185,54 @@ static void bounds(void) {
     /* A 2.6 KB read touches at most 7 sectors (two lookups each) and one FAT sector pair. */
     CHECK(costs[K_READ].max_lookups <= 2 * 7 + 2);
 }
+static unsigned spin_stop;
+static uint64_t spin_turns;
+static void *cpu_sibling(void *arg) {
+    (void)arg;
+    while (!__atomic_load_n(&spin_stop,__ATOMIC_ACQUIRE))
+        __atomic_add_fetch(&spin_turns,1,__ATOMIC_RELAXED);
+    return 0;
+}
+static uint64_t wall_us(void) {
+    struct timespec t; CHECK(!clock_gettime(CLOCK_MONOTONIC,&t));
+    return (uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000;
+}
+static void cached_reads_with_sibling(uint32_t user,uint32_t archive) {
+    /* Both host threads run on one allowed CPU, in the same process. The
+     * scheduler regression separately executes target fs_service verbatim. */
+    cpu_set_t saved,one;
+    CHECK(!pthread_getaffinity_np(pthread_self(),sizeof(saved),&saved));
+    CPU_ZERO(&one);
+    for (int cpu=0;cpu<CPU_SETSIZE;cpu++) if (CPU_ISSET(cpu,&saved)) { CPU_SET(cpu,&one); break; }
+    CHECK(CPU_COUNT(&one)==1 && !pthread_setaffinity_np(pthread_self(),sizeof(one),&one));
+    struct ciuki_w32_file_args seek={.action=W32_F_SEEK,.handle=archive};
+    CHECK(!w32_file_call(client_thread,&seek) && !seek.error);
+    struct ciuki_w32_file_args read={.action=W32_F_READ,.handle=archive,.buffer=user,.bytes=8192};
+    CHECK(!w32_file_call(client_thread,&read) && !read.error && read.result==8192);
+    unsigned reads=disk[0].read_calls,flushes=disk[0].flush_calls;
+    spin_stop=0; spin_turns=0;
+    pthread_t sibling; CHECK(!pthread_create(&sibling,0,cpu_sibling,0));
+    while (!__atomic_load_n(&spin_turns,__ATOMIC_RELAXED)) sched_yield();
+    uint64_t start=wall_us(),max_read=0,max_seek=0;
+    for (unsigned i=0;i<256;i++) {
+        seek=(struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=archive};
+        uint64_t at=wall_us(); CHECK(!w32_file_call(client_thread,&seek) && !seek.error);
+        uint64_t duration=wall_us()-at; if (duration>max_seek) max_seek=duration;
+        read=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=archive,.buffer=user,.bytes=8192};
+        at=wall_us(); CHECK(!w32_file_call(client_thread,&read) && !read.error && read.result==8192);
+        duration=wall_us()-at; if (duration>max_read) max_read=duration;
+        CHECK(observed_read_hits>=16 && !observed_read_wait);
+        CHECK(!ua_read(client->memory,chunk,user,8192));
+        for (unsigned b=0;b<8192;b++) CHECK(chunk[b]==archive_byte(b));
+    }
+    uint64_t elapsed=wall_us()-start;
+    __atomic_store_n(&spin_stop,1,__ATOMIC_RELEASE); CHECK(!pthread_join(sibling,0));
+    CHECK(!pthread_setaffinity_np(pthread_self(),sizeof(saved),&saved));
+    CHECK(disk[0].read_calls==reads && disk[0].flush_calls==flushes);
+    printf("FX-T23LEASE cached 8192-byte reads=256 seeks=256 total_us=%llu max_read_us=%llu max_seek_us=%llu sibling_turns=%llu disk_reads=0 barriers=0\n",
+           (unsigned long long)elapsed,(unsigned long long)max_read,(unsigned long long)max_seek,(unsigned long long)spin_turns);
+    CHECK(max_read<100000 && max_seek<100000 && elapsed<5000000 && spin_turns);
+}
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     CHECK(argc == 2 || (argc == 3 && !strcmp(argv[2], "--baseline")));
@@ -205,6 +254,7 @@ int main(int argc, char **argv) {
     uint32_t archive = a.result, from = 0;
     memset(costs, 0, sizeof(costs));
     for (uint32_t i = 0; i < FILES; i++) install(user, archive, i, &from);
+    cached_reads_with_sibling(user,archive);
     close_handle(archive);
     report();
     if (argc == 2) bounds();

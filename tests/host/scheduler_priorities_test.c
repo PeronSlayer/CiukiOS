@@ -535,7 +535,10 @@ static void foreground_process_test(void)
     task_focus(0);
     puts("fx-fgproc foreground process: all its threads at 9, kernel/background at 7, worker and storage-io run within one quantum, focus moves the boost atomically PASS");
 }
-int main(int argc,char **argv)
+#ifndef SCHED_PRIORITIES_TEST_MAIN
+#define SCHED_PRIORITIES_TEST_MAIN main
+#endif
+int SCHED_PRIORITIES_TEST_MAIN(int argc,char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"--benchmark"))return benchmark();
     mappings();

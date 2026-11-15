@@ -330,12 +330,21 @@ void fs_worker_enter(void) { fs_worker = g_current; service_tick = fs_now_ms(); 
 void fs_worker_leave(void) { fs_worker = 0; }
 void fs_service(void)
 {
+    /* Resident reads must not hand the CPU to a spinning peer while they
+     * own namespace/cache bookkeeping. Besides delaying the memory copy,
+     * that parks every contender behind the voluntarily suspended holder.
+     * Defer at most 2 ms: long invalidation/victim scans must still service
+     * the scheduler while preserving their existing reservations. Actual
+     * I/O/event waits keep their own lock-release/wake boundaries. */
+    if (g_current && g_current->fs_bookkeeping_holds &&
+        fs_now_ms()-g_current->fs_bookkeeping_since<2) return;
     if (g_current && fs_now_ms() != service_tick) {
         if (g_current->cost) g_current->cost->yields++; /* fx-q3io */
         if (g_current == fs_worker) kwork_yield();
         else if (g_current->preempt_holds) task_yield();
         else kpreempt_point();
         service_tick = fs_now_ms();
+        if (g_current->fs_bookkeeping_holds) g_current->fs_bookkeeping_since=service_tick;
     }
 }
 /* T23 trial 2ca3b0b6 (fs_port.h): one record per long lock wait, in the

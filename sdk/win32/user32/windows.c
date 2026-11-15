@@ -713,6 +713,7 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
     SetFocus(0);
   if (callbacks && GetActiveWindow() == h)
     SetActiveWindow(0);
+  u32_input_window_destroyed(h);
   if (u32_foreground == h)
     u32_foreground = 0;
   u32_input_focus();

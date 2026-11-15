@@ -10,6 +10,9 @@
 #include <ciuki/audio_backend.h>
 #include <ciuki/registry_value.h>
 #include <ciuki/timing.h>
+static unsigned display_exit_calls;
+static uint32_t display_exit_pid;
+void display_present_process_exit(struct process *p) { display_exit_calls++; display_exit_pid=p->pid; }
 /* Storage maintenance is outside this audio fixture. media_dev.c now links
  * these paths through its devctl dispatch; refuse them at the fake boundary. */
 int storage_convert(struct storage *s,struct ciuki_media_convert *r,bool apply)
@@ -1899,6 +1902,30 @@ static void test_ich_input(void) {
     reserve=(struct ciuki_audio_capture){.version=1,.size=sizeof(reserve)};
     CHECK(!ctl(contender,AUDIO_CAPTURE_RELEASE,&reserve,sizeof(reserve)));
     CHECK(!file_close(client,contender) && !capture_reserved_owner);
+    /* Per-process exclusive ownership must retire through the real fd
+     * teardown, with no USER/DLL callback required on kill or fault. */
+    for (unsigned path=0;path<3;path++) {
+        struct process *parent=client,*owner;
+        struct proc_thread *parent_thread=client_thread;
+        client_thread=make_process(parent,&owner);client=owner;
+        g_current=client_thread->task;g_current->state=T_RUNNING;
+        int owned=file_open(owner,"/dev/audio",O_RDONLY,0);CHECK(owned>=0);
+        reserve=(struct ciuki_audio_capture){.version=1,.size=sizeof(reserve)};
+        CHECK(!ctl(owned,AUDIO_CAPTURE_ACQUIRE,&reserve,sizeof(reserve)) && capture_reserved_owner);
+        struct task *victim=client_thread->task;
+        unsigned display_before=display_exit_calls;uint32_t victim_pid=owner->pid;
+        client=parent;client_thread=parent_thread;g_current=&controller;
+        if(path==1)proc_stop(owner,0,SIGKILL);
+        else { if(path==2)victim->fault_vector=14;task_kill(victim,0); }
+        proc_collect();CHECK(owner->state==PROC_ZOMBIE && !capture_reserved_owner);
+        CHECK(display_exit_calls==display_before+1 && display_exit_pid==victim_pid);
+        CHECK(!proc_reap(parent,owner));g_current=parent_thread->task;
+        int next=file_open(parent,"/dev/audio",O_RDONLY,0);CHECK(next>=0);
+        reserve=(struct ciuki_audio_capture){.version=1,.size=sizeof(reserve)};
+        CHECK(!ctl(next,AUDIO_CAPTURE_ACQUIRE,&reserve,sizeof(reserve)));
+        CHECK(!file_close(parent,next) && !capture_reserved_owner);
+    }
+    puts("PASS fx-t23lease audio exclusive: normal/kill/fault fd teardown, next process acquires");
     uint32_t generation,other;
     struct ciuki_mixer_line wave={.version=1,.size=sizeof(wave),.line=CIUKI_MIXER_WAVE,.left=50,.right=25};
     CHECK(!audio_line_control(&wave,true) && wave.available);

@@ -12,6 +12,7 @@ static POINT click_pos;
 static UINT help_swallow; /* G15: buttons whose release belongs to a What's This? click */
 static RECT clip;
 static BOOL clipped;
+static HWND clip_window;
 HWND u32_input_exclusive;
 static HWND relative_window;
 static BOOL pointer_request(HWND, BOOL);
@@ -54,6 +55,7 @@ void u32_clear_input(void) {
   BOOL had_clip = clipped;
   u32_capture = 0;
   clipped = 0;
+  clip_window = 0;
   u32_clear_thread_input();
   u32_input_reset();
   if (captured || had_clip)
@@ -580,12 +582,15 @@ BOOL W32API ClipCursor(const RECT *r) {
     return 1;
   RECT old = clip;
   BOOL prev = clipped;
+  HWND old_window = clip_window;
   clipped = !!r;
+  clip_window = r ? u32_foreground : 0;
   if (r)
     clip = *r;
   if (!pointer_request(u32_foreground, !!u32_capture)) {
     clip = old;
     clipped = prev;
+    clip_window = old_window;
     return 0;
   }
   return 1;
@@ -602,6 +607,13 @@ BOOL W32API GetClipCursor(RECT *r) {
   } else
     *r = clipped ? clip : (RECT){0, 0, u32_screen_w, u32_screen_h};
   return 1;
+}
+void u32_input_window_destroyed(HWND h) {
+  /* The desktop retires the authoritative pointer at CLOSED. Retire USER's
+   * aliases too, so a later window cannot reissue a dead HWND's capture. */
+  if (relative_window == h) relative_window = 0;
+  if (u32_input_exclusive == h) u32_input_exclusive = 0;
+  if (clip_window == h) { clipped = 0; clip_window = 0; }
 }
 BOOL W32API SetCursorPos(int x, int y) {
   U32_GUARD;

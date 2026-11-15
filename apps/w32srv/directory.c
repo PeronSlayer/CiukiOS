@@ -264,7 +264,12 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         for(struct atom *a=d->atoms;a;a=a->next)if(a->id==w->value.class_atom&&(!a->pid||a->pid==w->value.pid)){out->data_bytes=(uint32_t)strlen(a->name)+1;memcpy(bytes,a->name,out->data_bytes);return 0;}return 1411;
     }
     if(w->value.pid!=pid)return 5;
-    if(r->op==W32R_WINDOW_FREE){if(d->clip_owner==w->value.hwnd)d->clip_owner=d->clip_owner_pid=0;if(d->clip_viewer==w->value.hwnd)d->clip_viewer=0;*at=w->next;d->bytes-=28+strlen(w->title)+1;free(w->title);free(w);touch(s);return 0;}
+    if(r->op==W32R_WINDOW_FREE){
+        if(d->clip_window==w->value.hwnd)d->clip_pid=d->clip_tid=d->clip_window=0;
+        if(d->clip_owner==w->value.hwnd)d->clip_owner=d->clip_owner_pid=0;
+        if(d->clip_viewer==w->value.hwnd)d->clip_viewer=0;
+        *at=w->next;d->bytes-=28+strlen(w->title)+1;free(w->title);free(w);touch(s);return 0;
+    }
     if(r->op==W32R_WINDOW_SET){
         if(r->data_bytes<25||r->data_bytes>24+W32R_NAME)return 87;
         struct w32r_window v;memcpy(&v,data,24);const char *title=(const char *)data+24;
