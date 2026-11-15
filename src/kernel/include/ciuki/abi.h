@@ -4111,7 +4111,7 @@ struct ciuki_message {
     uint32_t fd_count; /* 4 */
     int32_t fds[4]; /* 8 */
     uint32_t sender_pid; /* 24 */
-    uint32_t reserved; /* 28 */
+    uint32_t sender_tid; /* 28: kernel supplied; zero on send */
     uint8_t data[256]; /* 32 */
 };
 
@@ -4693,7 +4693,7 @@ _Static_assert(__builtin_offsetof(struct ciuki_message, length) == 0, "ciuki_mes
 _Static_assert(__builtin_offsetof(struct ciuki_message, fd_count) == 4, "ciuki_message.fd_count offset");
 _Static_assert(__builtin_offsetof(struct ciuki_message, fds) == 8, "ciuki_message.fds offset");
 _Static_assert(__builtin_offsetof(struct ciuki_message, sender_pid) == 24, "ciuki_message.sender_pid offset");
-_Static_assert(__builtin_offsetof(struct ciuki_message, reserved) == 28, "ciuki_message.reserved offset");
+_Static_assert(__builtin_offsetof(struct ciuki_message, sender_tid) == 28, "ciuki_message.sender_tid offset");
 _Static_assert(__builtin_offsetof(struct ciuki_message, data) == 32, "ciuki_message.data offset");
 _Static_assert(sizeof(struct ciuki_pthread_mutex) == 32, "ciuki_pthread_mutex size");
 _Static_assert(_Alignof(struct ciuki_pthread_mutex) == 4, "ciuki_pthread_mutex alignment");

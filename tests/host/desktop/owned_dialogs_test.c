@@ -892,6 +892,29 @@ static void test_tool_window(const char *dir)
     puts("PASS tool window: own controls, owned combo list, saved place, caption double-click, Close request");
 }
 
+static int picker_list(void *ctx,const char *folder,struct du_file_entry *entries,unsigned cap,unsigned *count)
+{
+    (void)ctx;(void)folder;*count=0;
+    if (cap) { entries[0]=(struct du_file_entry){.name="sample.txt",.size=42};*count=1; }
+    return 0;
+}
+static void test_picker_context_owned(void)
+{
+    struct du_file_options options={.folder="/docs",.lister=picker_list};
+    assert(!du_file_open(&ui,9510,&options));pump();
+    int parent=dialog_slot();assert(parent>=0);
+    struct du_widget *list=NULL;
+    for (unsigned k=0;k<ui.dialog.count;k++) if (ui.dialog.items[k].id==-3000) list=&ui.dialog.items[k];
+    assert(list);
+    ui.dialog.focus=(int)(list-ui.dialog.items);
+    key(DU_KEY_MENU);assert(ui.popup && ui.popup_in_dialog);
+    key(0x17); /* I: Properties, owned by the picker */
+    assert(ui.dialog_depth==1 && strstr(ui.dialog.text,"sample.txt"));
+    int child=dialog_slot();assert(child>=0 && child!=parent && d->clients[child].owner_id==d->clients[parent].window_id);
+    key(DU_KEY_ENTER);assert(!ui.dialog_depth && ui.dialog.id==9510 && dialog_slot()==parent);
+    key(DU_KEY_ESC);assert(!du_dialog_active(&ui));
+    puts("PASS fx-rfix-gaps owned picker context popup and nested Properties retain parent state and ownership");
+}
 int main(int argc, char **argv)
 {
     assert(argc == 2 || argc == 3);
@@ -920,6 +943,7 @@ int main(int argc, char **argv)
     cp_event = ui.event; ui.event = spy;
     pump();
     assert(d->clients[anchor].window && win.configured);
+    test_picker_context_owned();
     test_message_box();
     test_property_sheet(dir);
     test_minimize_restore();

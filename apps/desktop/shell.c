@@ -4926,9 +4926,10 @@ static int internal_find(const struct desktop *d, int kind)
 static int internal_open(struct desktop *d, int kind, int notice)
 {
     int foreground=d->menu_open ? d->menu_focus : d->focus;
-    int background=notice && ((foreground>=0 && foreground<DESK_CLIENTS &&
+    int status=kind==DESK_INTERNAL_ACCESS_STATUS;
+    int background=status || (notice && ((foreground>=0 && foreground<DESK_CLIENTS &&
         d->clients[foreground].window && !d->clients[foreground].minimized) ||
-        d->sh.levels || d->sh.switcher || d->v3_lease_state || d->sh.lowres.memory.fullscreen);
+        d->sh.levels || d->sh.switcher || d->v3_lease_state || d->sh.lowres.memory.fullscreen));
     if (!background) { desk_v3_revoke(d); desk_v3_pointer_release(d); }
     uint32_t owner=!notice && kind==DESK_INTERNAL_MESSAGE && d->focus>=0 ?
         (d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE ? d->clients[d->focus].owner_id : d->clients[d->focus].window_id) : 0;
@@ -4939,7 +4940,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
     }
     int i = kind==DESK_INTERNAL_CONSOLE ? -1 : internal_find(d, kind);
     if (i >= 0 && kind != DESK_INTERNAL_MESSAGE) {
-        if (!notice) {
+        if (!notice && !status) {
             if (d->clients[i].minimized) desk_minimize(d, i); else desk_focus(d, i);
         }
         return i;
@@ -4965,7 +4966,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
     internal_size(d, kind, &w, &h);
     c->internal = kind; c->window = 1; c->slot_tier = tier;
     c->owner_id=owner;
-    if (kind != DESK_INTERNAL_MESSAGE && kind != DESK_INTERNAL_POWER)
+    if (kind != DESK_INTERNAL_MESSAGE && kind != DESK_INTERNAL_POWER && !status)
         desk_sound(d,kind == DESK_INTERNAL_SHUTDOWN ? SOUND_QUESTION : kind==DESK_INTERNAL_END_TASK ? du_message_sound(DU_DLG_ICON_WARNING) : SOUND_WINDOW_OPEN);
     if (!++d->next_window_id) ++d->next_window_id;
     c->window_id = d->next_window_id;
@@ -5015,7 +5016,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
             d->clients[k].order++;
         if (d->sh.bar_order>=order) d->sh.bar_order++;
         d->order++; c->order=order;
-        c->flash=1; c->notice_flash_ns=d->now_ns+500000000ull;
+        if (!status) { c->flash=1; c->notice_flash_ns=d->now_ns+500000000ull; }
         desk_v3_restack(d);
     }
     damage(d, desk_outer(c));
@@ -6664,11 +6665,15 @@ static int internal_key(struct desktop *d, int index, int code, int value)
     if (c->internal==DESK_INTERNAL_SHORTCUT) return shortcut_key(d,index,code,value);
     if (c->internal==DESK_INTERNAL_TRANSFER) { desk_folder_dialog_key(d,code,value); return 1; }
     if (c->internal==DESK_INTERNAL_RUN_BROWSE) {   /* fx-owned-dialogs-2: the Browse window's keys, releases included */
-        if (d->sh.run && d->sh.run->browser) { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; run_browser_input(d,&e); }
+        if (d->sh.run && d->sh.run->browser) {
+            struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value};
+            if (d->sh.text_insert) e=(struct ciuki_input_event){.type=CIUKI_INPUT_TEXT,.source=2,.code=(int)d->sh.text_insert};
+            run_browser_input(d,&e);
+        }
         return 1;
     }
     if (value == 0) return 1;
-    if (c->internal==DESK_INTERNAL_SHORTCUT_WIZARD) { desk_folder_shortcut_key(d,code,ciuki_keymap_char(d->sh.cfg.keyboard,(unsigned)code,keymap_mods(d))); return 1; }
+    if (c->internal==DESK_INTERNAL_SHORTCUT_WIZARD) { desk_folder_shortcut_key(d,code,d->sh.text_insert ? d->sh.text_insert : ciuki_keymap_char(d->sh.cfg.keyboard,(unsigned)code,keymap_mods(d))); return 1; }
     switch (c->internal) {
     case DESK_INTERNAL_GAME_DATA:
         if (code==DU_KEY_ESC) {

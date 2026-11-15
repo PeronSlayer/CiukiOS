@@ -11,7 +11,7 @@ static char output[4096]; static size_t used;
 static int calls,fallback,failure,interrupt;
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
-    assert((fd==1 || fd==2) && !flags && !m->sender_pid && !m->fd_count && !m->reserved);
+    assert((fd==1 || fd==2) && !flags && !m->sender_pid && !m->fd_count && !m->sender_tid);
     assert(m->length<=CIUKI_MESSAGE_PAYLOAD_MAX);
     for (size_t i=m->length;i<sizeof(m->data);++i) assert(!m->data[i]);
     ++calls;

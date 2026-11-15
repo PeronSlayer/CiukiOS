@@ -365,6 +365,9 @@ Small/Medium/Large sizes, persisted as `access_indicator=<floating>,<size>`.
 The window paints the same live modifier/button state as the tray, creates without
 taking keyboard focus, and follows size changes. Closing it returns to tray feedback.
 `access_timeout_ms` preserves exact SPI timeout values alongside the older seconds key.
+The legacy seconds line stays within its parser's range so its enable/feedback
+flags also survive durations below one minute or above one hour. The following
+millisecond line restores the exact DWORD value in both desktop.cfg and .acw.
 
 USER WinEvents publish through authenticated desktop connections. Out-of-context
 callbacks remain in their registering process and run from that thread's message
@@ -372,6 +375,15 @@ retrieval, in publication order. Process/thread filters, skip-own options and
 unhook cancellation apply before callbacks. Local in-context callbacks remain
 synchronous; cross-process DLL injection is outside this change. See
 [fx-gaps-a validation](../validation/fx-gaps-a.md) for primary sources and host evidence.
+
+The integrated review fixes use kernel-authenticated message sender_tid (offset
+28, previously reserved) as well as sender_pid; publication payload TIDs must
+match. Application callbacks suspend and restore all recursive USER lock levels.
+IsWinEventHookInstalled conservatively returns true because other processes may
+have listeners; Microsoft's contract permits false positives and forbids false
+negatives. Floating status creation preserves activation notifications, held
+input, menus and display/pointer leases, with no transient activation/restore.
+See [fx-rfix-gaps validation](../validation/fx-rfix-gaps.md).
 
 ## Remaining qualification
 

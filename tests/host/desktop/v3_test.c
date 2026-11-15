@@ -23,7 +23,7 @@ static void check_packet(struct ciuki_message *m, int direction, const struct ci
     bad=*m; bad.length++; assert(!desk_parse(&bad,direction,s,&p));
     bad=*m; bad.data[2]=2; assert(!desk_parse(&bad,direction,s,&p));
     bad=*m; bad.data[3]=1; assert(!desk_parse(&bad,direction,s,&p));
-    bad=*m; bad.reserved=1; assert(!desk_parse(&bad,direction,s,&p));
+    bad=*m; bad.sender_tid=123; assert(desk_parse(&bad,direction,s,&p));
     bad=*m; bad.data[255]=1; assert(!desk_parse(&bad,direction,s,&p));
     bad=*m; bad.fd_count++; assert(!desk_parse(&bad,direction,s,&p));
     bad=*m; bad.fds[3]=99; assert(!desk_parse(&bad,direction,s,&p));
@@ -1564,10 +1564,15 @@ static void gaps_access(void)
     bad=m;desk_put32(bad.data+8,1);desk_put32(bad.data+12,1);assert(!desk_parse(&bad,1,NULL,&packet));
     assert(!desk_v3_receive(&d,observer,&m));flush();unsigned before=fake_sent;
     msg(&m,DESK_ACCESS_PUBLISH,28,0,0);m.sender_pid=43;
+    m.sender_tid=9876;
     const uint32_t values[]={0x8005,0x1234,(uint32_t)-4,7,9876,123,999};
     for(unsigned k=0;k<7;k++)desk_put32(m.data+16+k*4,values[k]);
     assert(desk_parse(&m,1,NULL,&packet) && !desk_parse(&m,0,NULL,&packet));
     bad=m;bad.length--;assert(!desk_parse(&bad,1,NULL,&packet));
+    bad=m;bad.sender_tid=9877;
+    assert(desk_v3_receive(&d,emitter,&bad)==-EACCES);flush();assert(fake_sent==before);
+    bad=m;bad.sender_tid=0;
+    assert(desk_v3_receive(&d,emitter,&bad)==-EACCES);flush();assert(fake_sent==before);
     assert(!desk_v3_receive(&d,emitter,&m));flush();unsigned seen=0;
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_ACCESS_EVENT) {
         assert(fake_destinations[k]==10 && desk_parse(&fake_messages[k],0,NULL,&packet));

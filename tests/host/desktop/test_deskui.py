@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import importlib.util as _review_util  # optional PNG review copies (frame_review.py, any import mode)
 _review_spec = _review_util.spec_from_file_location("frame_review", __file__.rsplit("/", 1)[0] + "/frame_review.py")
 _review = _review_util.module_from_spec(_review_spec); _review_spec.loader.exec_module(_review)
@@ -360,6 +361,14 @@ class DeskuiTests(unittest.TestCase):
             "tests/host/desktop/files_launch_transport_test.c", "apps/desktop/protocol.c"],
             cflags=("-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
         self.assertIn("PASS Files native launch transport", stdout)
+
+    def test_numeric_alt_files(self):
+        """Committed text reaches the production Files list without invoking Open."""
+        with patch.dict(os.environ, {"CIUKI_RFIX_CASE": "files-text"}):
+            stdout, _ = self.run_harness("files-numeric-alt", ["tests/host/desktop/files_navigation_test.c",
+                "tests/host/desktop/fake_vfs.c", "apps/files/app.c", "apps/files/model.c",
+                "apps/files/transfer.c", *TOOLKIT])
+        self.assertIn("PASS fx-gaps-a", stdout)
 
     def test_files_navigation(self):
         stdout, digests = self.run_harness("files-navigation", ["tests/host/desktop/files_navigation_test.c",

@@ -89,6 +89,26 @@ static void rejected_values(void)
     cfg_defaults(&s); assert(!cfg_parse(&s, text, strlen(text)) && s.access.sticky == 0x1ff);
 }
 
+static void timeout_dword_round_trip(void)
+{
+    static const uint32_t durations[]={0,1,500,59999,60000,3600001,7200500,UINT32_MAX};
+    for (unsigned i=0;i<sizeof(durations)/sizeof(*durations);i++) for (unsigned flags=0;flags<=3;flags++) {
+        struct ciuki_settings s,t; cfg_defaults(&s); cfg_defaults(&t);
+        s.access.timeout=flags; s.access.timeout_ms=durations[i];
+        char text[CFG_TEXT_MAX]; size_t n=cfg_format(&s,text,sizeof(text));
+        assert(n && !cfg_parse(&t,text,n));
+        assert(t.access.timeout==flags && t.access.timeout_ms==durations[i]);
+        struct acw_settings w={.access=s.access,.dpi=96},back={.access=t.access,.dpi=96};
+        back.access.timeout=flags^3u; back.access.timeout_ms=123;
+        n=acw_format(&w,text,sizeof(text)); assert(n && !acw_parse(&back,text,n));
+        assert(back.access.timeout==flags && back.access.timeout_ms==durations[i]);
+    }
+    struct ciuki_settings s; cfg_defaults(&s);
+    const char *bad="access_timeout_ms=4294967296\n";
+    assert(cfg_parse(&s,bad,strlen(bad))==1);
+    puts("PASS fx-rfix-gaps timeout flags and exact DWORD milliseconds in desktop.cfg and .acw");
+}
+
 static void shared_palette_tables(void)
 {
     /* Full tables are independently checked against retained upstream INF and
@@ -209,6 +229,7 @@ static void wizard_files(void)
 }
 int main(void)
 {
+    timeout_dword_round_trip();
     defaults_and_round_trip();
     wizard_files();
     rejected_values();

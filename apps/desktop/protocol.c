@@ -316,7 +316,7 @@ static int notify_parse(const uint8_t *b, unsigned len, int client, struct desk_
 static int v3_parse(const struct ciuki_message *m, int client,
                     const struct ciuki_surface_info *s, struct desk_packet *p)
 {
-    if (m->length<16 || m->length>256 || m->reserved || m->data[3] || m->fd_count>1) return 0;
+    if (m->length<16 || m->length>256 || m->data[3] || m->fd_count>1) return 0;
     if (m->data[2] && !(client && m->data[1]==DESK_HELLO && m->data[2]==DESK_V3_SESSION_MINOR)) return 0;
     for (unsigned k=m->length;k<256;k++) if (m->data[k]) return 0;
     for (unsigned k=m->fd_count;k<4;k++) if (m->fds[k]) return 0;
@@ -661,7 +661,7 @@ int desk_parse(const struct ciuki_message *m, int client,
                const struct ciuki_surface_info *s, struct desk_packet *p)
 {
     if (m->length && m->data[0]==DESK_V3_VERSION) return v3_parse(m,client,s,p);
-    if (m->length < 4 || m->length > 256 || m->fd_count > 4 || m->reserved ||
+    if (m->length < 4 || m->length > 256 || m->fd_count > 4 ||
         (m->data[0] != DESK_VERSION && m->data[0] != DESK_SHELL_VERSION) ||
         (m->data[3] && !owned_opcode(m, client)) || (m->data[2] &&
         (m->data[0] != DESK_SHELL_VERSION || (m->data[2] != DESK_RESIZE_MINOR && m->data[2] != DESK_PLACEMENT_MINOR)))) return 0;

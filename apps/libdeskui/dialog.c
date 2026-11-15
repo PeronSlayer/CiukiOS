@@ -31,7 +31,8 @@ enum { ID_BUTTON = -1000, ID_UP = -2000, ID_LIST = -3000, ID_NAME = -4000, ID_FO
 /* File dialog item slots. F_SUB_* form the overlay panel (confirmation, message, new folder name). */
 enum { F_ACCEPT, F_CANCEL, F_UP, F_FOLDER, F_LIST, F_NAME, F_LOOK, F_FILE, F_PLACES, F_PLACES_TITLE,
        F_NEWDIR, F_VLIST, F_VDETAILS, F_TYPE, F_TYPE_LABEL, F_VICONS, F_READONLY, F_SUB_YES, F_SUB_NO, F_SUB_EDIT, F_SUB_CANCEL };
-enum { SUB_NONE, SUB_CONFIRM, SUB_MESSAGE, SUB_NEWDIR, SUB_CREATE };
+enum { SUB_NONE, SUB_CONFIRM, SUB_MESSAGE, SUB_NEWDIR, SUB_CREATE, SUB_RENAME, SUB_DELETE };
+enum { FILE_OPEN = -9500, FILE_RENAME, FILE_DELETE, FILE_PROPERTIES, FILE_REFRESH };
 #define PLACE_MAX 31
 struct du_dialog_places {
     struct du_item rows[PLACE_MAX];
@@ -548,6 +549,10 @@ struct file_state {
     unsigned map[DU_FILE_ENTRIES], shown;  /* list row -> entry */
     char size_text[DU_FILE_ENTRIES][24], kind_text[DU_FILE_ENTRIES][16];
     du_mkdir_fn make_dir; void *make_dir_ctx;
+    du_rename_fn rename_entry; du_remove_fn remove_entry; void *entry_ctx;
+    struct du_menu_item menu[8];
+    char action_name[DU_TEXT_MAX]; /* stable identity across prompts/refresh */
+    int action_directory; uint64_t action_size;
     char pending[DU_TEXT_MAX];             /* the path accepted (or being confirmed) */
     char sub_text[320]; int sub_icon;
     struct du_item look_rows[LOOK_MAX];    /* Desktop > My Computer > drives > current ancestors */
@@ -784,6 +789,7 @@ int du_file_open(struct du_ui *u, int id, const struct du_file_options *o)
     d->state = f; d->free_state = file_free;
     profile_child(f->desktop, sizeof(f->desktop), "Desktop");
     f->flags = o->flags; f->result = o->result; f->anchor = -1; f->make_dir = o->make_dir ? o->make_dir : posix_mkdir; f->make_dir_ctx = o->make_dir ? o->make_dir_ctx : NULL;
+    f->rename_entry=o->rename_entry; f->remove_entry=o->remove_entry; f->entry_ctx=o->entry_ctx;
     snprintf(f->title, sizeof(f->title), "%s", title);
     const char *ext = o->default_ext;
     while (ext && *ext == '.') ext++;
@@ -1070,11 +1076,12 @@ static void sub_panel(struct du_ui *u, int kind, const char *text, int icon, con
     struct du_rect measure = {0, 0, pw - 28 - (icon ? 46 : 0), 4000};
     int th = du_text_wrap(NULL, measure, f->sub_text, 0) * (desk_font_line(desk_theme->font_ui) + 1);
     if (icon && th < 32) th = 32;
-    int ph = 16 + th + (kind == SUB_NEWDIR ? 8 + 22 : 0) + 14 + BTN_H + 12;
+    int editing=kind==SUB_NEWDIR || kind==SUB_RENAME;
+    int ph = 16 + th + (editing ? 8 + 22 : 0) + 14 + BTN_H + 12;
     f->panel_w = pw; f->panel_h = ph; f->panel_dx = (d->box.w - pw) / 2; f->panel_dy = (d->box.h - ph) / 2;
     struct du_rect pr = {d->box.x + f->panel_dx, d->box.y + f->panel_dy, pw, ph};
     int by = pr.y + ph - BTN_H - 12;
-    int confirm = kind == SUB_CONFIRM || kind == SUB_CREATE;
+    int confirm = kind == SUB_CONFIRM || kind == SUB_CREATE || kind==SUB_DELETE;
     du_set_text(&d->items[F_SUB_YES], confirm ? _("&Yes") : _("&OK"));
     du_set_text(&d->items[F_SUB_NO], confirm ? _("&No") : _("Cancel"));
     d->items[F_SUB_CANCEL].hidden = kind != SUB_CREATE;
@@ -1088,13 +1095,13 @@ static void sub_panel(struct du_ui *u, int kind, const char *text, int icon, con
         d->items[F_SUB_YES].box = (struct du_rect){pr.x + pr.w - 14 - 2 * BTN_W - 6, by, BTN_W, BTN_H};
     }
     d->items[F_SUB_YES].hidden = 0; d->items[F_SUB_NO].hidden = kind == SUB_MESSAGE;
-    d->items[F_SUB_EDIT].hidden = kind != SUB_NEWDIR;
-    if (kind == SUB_NEWDIR) {
+    d->items[F_SUB_EDIT].hidden = !editing;
+    if (editing) {
         du_set_text(&d->items[F_SUB_EDIT], edit ? edit : "");
         d->items[F_SUB_EDIT].anchor = 0;
         d->items[F_SUB_EDIT].box = (struct du_rect){pr.x + 14, pr.y + 16 + th + 8, pw - 28, 22};
     }
-    d->focus = confirm ? F_SUB_NO : kind == SUB_NEWDIR ? F_SUB_EDIT : F_SUB_YES;
+    d->focus = confirm ? F_SUB_NO : editing ? F_SUB_EDIT : F_SUB_YES;
     if (u->sound && icon) u->sound(u->sound_ctx, du_message_sound(icon));
     dialog_damage(u);
 }
@@ -1351,6 +1358,111 @@ static void file_newdir_accept(struct du_ui *u)
     }
 }
 
+static void file_refresh(struct du_ui *u, const char *selected)
+{
+    struct du_dialog *d=&u->dialog; struct file_state *f=FILE_STATE(d);
+    char folder[DU_TEXT_MAX],name[DU_TEXT_MAX];
+    snprintf(folder,sizeof(folder),"%s",d->folder);
+    snprintf(name,sizeof(name),"%s",selected ? selected : "");
+    int r=navigate(u,folder);
+    if (r) { sub_message(u,DU_DLG_ICON_ERROR,_("The folder could not be refreshed:\n%s"),ciuki_strerror(-r)); return; }
+    f->anchor=-1; f->selection_input=0;
+    for (unsigned k=0;k<f->shown;k++) if (!strcmp(d->entries[f->map[k]].name,name)) {
+        d->rows[k].selected=1; d->items[F_LIST].active=k; f->anchor=(int)k;
+        du_list_ensure(&d->items[F_LIST],k); break;
+    }
+    dialog_damage(u);
+}
+
+static void file_item_begin(struct du_ui *u, int command)
+{
+    struct du_dialog *d=&u->dialog; struct file_state *f=FILE_STATE(d);
+    unsigned row=d->items[F_LIST].active;
+    if (!d->folder[0] || row>=f->shown) return;
+    const struct du_file_entry *entry=&d->entries[f->map[row]];
+    unsigned selected=0; uint64_t bytes=0;
+    for (unsigned k=0;k<f->shown;k++) if (d->rows[k].selected) { selected++; bytes+=d->entries[f->map[k]].size; }
+    if (selected>1) {
+        if (command==FILE_PROPERTIES) {
+            char text[160];snprintf(text,sizeof(text),_("%u items selected\nSize: %llu bytes"),selected,(unsigned long long)bytes);
+            sub_open(u,SUB_MESSAGE,text,DU_DLG_ICON_INFO,NULL);
+        }
+        return; /* Rename/removal target one item; never silently change a subset. */
+    }
+    snprintf(f->action_name,sizeof(f->action_name),"%s",entry->name);
+    f->action_directory=entry->directory;f->action_size=entry->size;
+    if (command==FILE_RENAME) sub_open(u,SUB_RENAME,_("New name:"),0,f->action_name);
+    else if (command==FILE_DELETE) {
+        char text[320]; snprintf(text,sizeof(text),_("Permanently delete \"%.200s\"?\nThis action cannot be undone. Nonempty folders are not removed."),entry->name);
+        sub_open(u,SUB_DELETE,text,DU_DLG_ICON_WARNING,NULL);
+    } else if (command==FILE_PROPERTIES) {
+        char text[320]; snprintf(text,sizeof(text),_("Name: %.200s\nType: %s\nSize: %llu bytes"),entry->name,entry->directory ? _("Folder") : _("File"),(unsigned long long)entry->size);
+        sub_open(u,SUB_MESSAGE,text,DU_DLG_ICON_INFO,NULL);
+    }
+}
+
+static void file_item_accept(struct du_ui *u)
+{
+    struct du_dialog *d=&u->dialog; struct file_state *f=FILE_STATE(d);
+    int kind=d->sub;
+    char old[DU_TEXT_MAX],path[DU_TEXT_MAX],name[DU_TEXT_MAX];
+    snprintf(name,sizeof(name),"%s",d->items[F_SUB_EDIT].text);
+    sub_close(u);
+    /* Refresh before mutation: an item removed or changed while the prompt
+     * was open must not silently become another row's action target. */
+    file_refresh(u,f->action_name);
+    if (d->sub) return;
+    int found=entry_index(d,f->action_name);
+    if (found<0 || d->entries[found].directory!=f->action_directory || d->entries[found].size!=f->action_size) {
+        sub_message(u,DU_DLG_ICON_ERROR,_("The selected item has changed or no longer exists: %s"),f->action_name); return;
+    }
+    join(old,d->folder,f->action_name);
+    int r;
+    if (kind==SUB_RENAME) {
+        if (!name[0] || !strcmp(name,".") || !strcmp(name,"..") || strpbrk(name,"/\\:*?\"<>|") || name[strlen(name)-1]==' ' || name[strlen(name)-1]=='.' || strlen(d->folder)+strlen(name)+2>sizeof(path)) {
+            sub_message(u,DU_DLG_ICON_WARNING,_("The name is not valid: %s"),name); return;
+        }
+        int existing=entry_index(d,name);
+        if (existing>=0 && existing!=found) { sub_message(u,DU_DLG_ICON_WARNING,_("A file or folder with that name already exists: %s"),name); return; }
+        join(path,d->folder,name);
+        r=!strcmp(old,path) ? 0 : f->rename_entry ? f->rename_entry(f->entry_ctx,old,path) : rename(old,path) ? -errno : 0;
+    } else r=f->remove_entry ? f->remove_entry(f->entry_ctx,old) : remove(old) ? -errno : 0;
+    if (r) { sub_message(u,DU_DLG_ICON_ERROR,_("The item could not be changed:\n%s"),ciuki_strerror(r<0 ? -r : r)); return; }
+    if (kind==SUB_RENAME && !strcmp(d->items[F_NAME].text,f->action_name)) du_set_text(&d->items[F_NAME],name);
+    if (kind==SUB_DELETE) du_set_text(&d->items[F_NAME],"");
+    file_refresh(u,kind==SUB_RENAME ? name : NULL); d->focus=F_LIST;
+}
+
+static void file_context(struct du_ui *u, const struct du_event *e)
+{
+    struct du_dialog *d=&u->dialog; struct file_state *f=FILE_STATE(d);
+    int item=e->index>=0 && (unsigned)e->index<f->shown;
+    if (item) {
+        d->items[F_LIST].active=(unsigned)e->index;
+        /* The picker operates on one context target; preserve a selection
+         * when right-clicking within it, replace it outside it. */
+        if (!d->rows[e->index].selected) {
+            for (unsigned i=0;i<f->shown;i++) d->rows[i].selected=i==(unsigned)e->index;
+        }
+    }
+    unsigned n=0;
+    unsigned selected=0;for(unsigned k=0;k<f->shown;k++)selected+=!!d->rows[k].selected;
+    unsigned single=selected>1 ? DU_ITEM_DISABLED : 0;
+    if (item) f->menu[n++]=(struct du_menu_item){.label=_("&Open"),.id=FILE_OPEN,.flags=DU_ITEM_DEFAULT};
+    if (item && d->folder[0]) {
+        f->menu[n++]=(struct du_menu_item){.label=_("&Rename..."),.id=FILE_RENAME,.flags=single};
+        f->menu[n++]=(struct du_menu_item){.label=_("&Delete Permanently..."),.id=FILE_DELETE,.flags=single};
+        f->menu[n++]=(struct du_menu_item){.label=_("Propert&ies"),.id=FILE_PROPERTIES};
+    }
+    if (d->folder[0] && !(f->flags&DU_FILE_NO_NEW_FOLDER)) f->menu[n++]=(struct du_menu_item){.label=_("&New Folder..."),.id=ID_NEWDIR};
+    f->menu[n++]=(struct du_menu_item){.label=_("Re&fresh"),.id=FILE_REFRESH};
+    f->menu[n++]=(struct du_menu_item){.label=_("&List"),.id=ID_VLIST};
+    f->menu[n++]=(struct du_menu_item){.label=_("De&tails"),.id=ID_VDETAILS};
+    du_popup(u,f->menu,n,e->x,e->y,ID_LIST);
+    u->popup_in_dialog=1;
+    dialog_damage(u);
+}
+
 static void sub_yes(struct du_ui *u);
 static void sub_no(struct du_ui *u);
 /* fx-owned-dialogs-2: the owned prompt answered; the file dialog is current again. */
@@ -1362,7 +1474,7 @@ static void sub_result(struct du_ui *u, int index, const char *text, void *ctx)
     struct file_state *f = FILE_STATE(d);
     int kind = d->sub;
     f->sub_window = 0;
-    if (kind == SUB_NEWDIR && index == 0) du_set_text(&d->items[F_SUB_EDIT], text ? text : "");
+    if ((kind == SUB_NEWDIR || kind==SUB_RENAME) && index == 0) du_set_text(&d->items[F_SUB_EDIT], text ? text : "");
     if (index == 0 && kind != SUB_MESSAGE) sub_yes(u);
     else if (kind == SUB_CONFIRM || kind == SUB_CREATE) { f->pending[0] = 0; d->sub = SUB_NONE; d->focus = F_NAME; dialog_damage(u); }
     else { d->sub = SUB_NONE; d->focus = F_NAME; dialog_damage(u); }
@@ -1380,7 +1492,7 @@ static void sub_flush(struct du_ui *u)
     unsigned parent = d->serial;
     f->sub_window = 1;
     du_dialog_nest(u);
-    if (kind == SUB_NEWDIR) du_input_box(u, ID_SUB_EDIT, _("New Folder"), f->sub_text, f->deferred_edit);
+    if (kind == SUB_NEWDIR || kind==SUB_RENAME) du_input_box(u, ID_SUB_EDIT, kind==SUB_NEWDIR ? _("New Folder") : _("Rename"), f->sub_text, f->deferred_edit);
     else if (kind == SUB_MESSAGE) du_message(u, ID_SUB_YES, title, f->sub_text, f->sub_icon, NULL, 0, 0, 0);
     else {
         const char *yes_no[3]; yes_no[0] = _("&Yes"); yes_no[1] = _("&No"); yes_no[2] = _("Cancel");
@@ -1395,6 +1507,7 @@ static void sub_yes(struct du_ui *u)
     struct du_dialog *d = &u->dialog;
     if (d->sub == SUB_CONFIRM || d->sub == SUB_CREATE) finish(u, 0);
     else if (d->sub == SUB_NEWDIR) file_newdir_accept(u);
+    else if (d->sub==SUB_RENAME || d->sub==SUB_DELETE) file_item_accept(u);
     else sub_close(u);
 }
 static void sub_no(struct du_ui *u)
@@ -1473,7 +1586,14 @@ static int file_event(struct du_ui *u, const struct du_event *e)
 {
     struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d);
     struct du_widget *list = &d->items[F_LIST];
+    if (e->type==DU_EV_CONTEXT && e->id==ID_LIST && !d->sub) { file_context(u,e); return 1; }
     if (e->type == DU_EV_ACTIVATE) {
+        if (e->id==FILE_REFRESH) { file_refresh(u,NULL); return 1; }
+        if (e->id==FILE_RENAME || e->id==FILE_DELETE || e->id==FILE_PROPERTIES) { file_item_begin(u,e->id); return 1; }
+        if (e->id==FILE_OPEN) {
+            struct du_event open={.type=DU_EV_OPEN,.id=ID_LIST,.index=(int)list->active};
+            return file_event(u,&open);
+        }
         if (e->id == ID_SUB_YES) { sub_yes(u); return 1; }
         if (e->id == ID_SUB_NO) { sub_no(u); return 1; }
         if (e->id == ID_SUB_CANCEL) { sub_no(u); return 1; }
@@ -1543,7 +1663,16 @@ static int file_event(struct du_ui *u, const struct du_event *e)
 static int file_key(struct du_ui *u, unsigned code)
 {
     struct du_dialog *d = &u->dialog;
+    struct file_state *f=FILE_STATE(d);
     if (!d->sub) {
+        if (code==DU_KEY_F5) { file_refresh(u,NULL); return 1; }
+        if (d->focus==F_LIST && (code==DU_KEY_MENU || (code==DU_KEY_F10 && u->modifiers==DU_SHIFT))) {
+            struct du_rect box=du_list_body(&d->items[F_LIST]);
+            struct du_event context={.index=f->shown ? (int)d->items[F_LIST].active : -1,.x=box.x+8,.y=box.y+8,.keyboard=1};
+            file_context(u,&context); return 1;
+        }
+        if (d->focus==F_LIST && code==DU_KEY_F2) { file_item_begin(u,FILE_RENAME); return 1; }
+        if (d->focus==F_LIST && code==DU_KEY_DELETE && (u->modifiers&DU_SHIFT)) { file_item_begin(u,FILE_DELETE); return 1; }
         if (code == DU_KEY_F4) { du_combo_drop(u, &d->items[F_FOLDER], 1); return 1; }
         if (code == DU_KEY_BACKSPACE && (d->focus == F_LIST || d->focus == F_PLACES)) { parent_folder(u); return 1; }
         return 0;
@@ -1580,6 +1709,16 @@ static int file_key(struct du_ui *u, unsigned code)
     return 1;
 }
 
+int du_file_menu_command(struct du_ui *u, int command, int owner)
+{
+    if (owner!=ID_LIST || (u->dialog.kind!=DU_DLG_OPEN && u->dialog.kind!=DU_DLG_SAVE)) return 0;
+    struct du_event event={.type=DU_EV_ACTIVATE,.id=command,.index=owner};
+    int consumed=0;
+    FROM_DIALOG(u, consumed=file_event(u,&event));
+    sub_flush(u);
+    return consumed;
+}
+
 static int file_press(struct du_ui *u, int button, int x, int y)
 {
     (void)button;
@@ -1607,7 +1746,7 @@ static void file_draw(struct du_ui *u)
     for (unsigned i = F_SUB_YES; i <= F_SUB_CANCEL; i++) {
         struct du_widget *w = &d->items[i];
         if (w->hidden) continue;
-        if (w->kind == DU_BUTTON) w->def = d->sub == SUB_CONFIRM || d->sub == SUB_CREATE ? i == F_SUB_NO : i == F_SUB_YES;
+        if (w->kind == DU_BUTTON) w->def = d->sub == SUB_CONFIRM || d->sub == SUB_CREATE || d->sub==SUB_DELETE ? i == F_SUB_NO : i == F_SUB_YES;
         struct du_rect old = c->clip; c->clip = du_intersection(old, w->box);
         du_draw_widget(u, w, d->focus == (int)i && u->focused_window);
         c->clip = old;

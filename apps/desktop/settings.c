@@ -143,7 +143,8 @@ static void extra_add(struct ciuki_settings *s, const char *line)
  * access_sticky=<flags>, access_filter=<flags>,<wait>,<delay>,<repeat>,<bounce>,
  * access_toggle=<flags>, access_mouse=<flags>,<max>,<time>,<ctrl>,
  * access_sentry=<flags>,<effect>, access_contrast=<flags>,<scheme>,
- * access_timeout=<flags>,<ms>, access_general=<showsounds>,<status>,<pointer>,
+ * access_timeout=<flags>,<seconds>, access_timeout_ms=<milliseconds>,
+ * access_general=<showsounds>,<status>,<pointer>,
  * access_magnifier=<on>,<level>,<follow>,<invert>,<dock>,<percent>,
  * access_serial=<flags>,<port 1..4>,<baud> (fx-bc-acc1 SerialKeys).
  * Flags are hexadecimal Win32 values (access.h); the others decimal. */
@@ -160,7 +161,11 @@ static int hex_field(const char **p, uint32_t mask, uint32_t *out)
 static int dec_field(const char **p, uint32_t lo, uint32_t hi, uint32_t *out)
 {
     const char *v = *p; uint32_t n = 0; int digits = 0;
-    for (; *v >= '0' && *v <= '9'; v++, digits++) { n = n * 10 + (uint32_t)(*v - '0'); if (digits >= 9) return 0; }
+    for (; *v >= '0' && *v <= '9'; v++, digits++) {
+        uint32_t digit=(uint32_t)(*v-'0');
+        if (digits>=10 || n>(UINT32_MAX-digit)/10u) return 0;
+        n=n*10u+digit;
+    }
     if (!digits || n < lo || n > hi) return 0;
     *out = n; *p = v; return 1;
 }
@@ -452,13 +457,18 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
 /* The access_* lines after access_contrast (cfg_format writes that one near the top); also the .acw body. */
 static int access_lines(const struct access_settings *a, char *out, size_t size)
 {
+    /* The legacy seconds line carries flags even when SPI supplied a duration
+     * outside the applet's range. The following DWORD line keeps exact ms. */
+    unsigned seconds=a->timeout_ms/1000u;
+    if (seconds<ACC_TIMEOUT_MIN_MS/1000u) seconds=ACC_TIMEOUT_MIN_MS/1000u;
+    if (seconds>ACC_TIMEOUT_MAX_MS/1000u) seconds=ACC_TIMEOUT_MAX_MS/1000u;
     return snprintf(out, size,
         "access_sticky=%x\naccess_filter=%x,%u,%u,%u,%u\naccess_toggle=%x\naccess_mouse=%x,%u,%u,%u\naccess_sentry=%x,%u\naccess_sentry_dos=%u\n"
         "access_timeout=%x,%u\naccess_general=%u,%u,%u\naccess_magnifier=%u,%u,%u,%u,%u,%u\naccess_serial=%x,%u,%u\naccess_indicator=%u,%u\naccess_timeout_ms=%u\n",
         (unsigned)(a->sticky & 0x1ffu), (unsigned)(a->filter & 0x107fu), (unsigned)a->filter_wait, (unsigned)a->filter_delay,
         (unsigned)a->filter_repeat, (unsigned)a->filter_bounce, (unsigned)(a->toggle & 0x3fu), (unsigned)(a->mouse & 0xffu),
         (unsigned)a->mouse_max, (unsigned)a->mouse_time, (unsigned)a->mouse_ctrl, (unsigned)(a->sentry & 7u),
-        (unsigned)a->sentry_effect, (unsigned)a->sentry_dos, (unsigned)(a->timeout & 3u), (unsigned)(a->timeout_ms / 1000u), (unsigned)!!a->show_sounds,
+        (unsigned)a->sentry_effect, (unsigned)a->sentry_dos, (unsigned)(a->timeout & 3u), seconds, (unsigned)!!a->show_sounds,
         (unsigned)!!a->status, (unsigned)a->pointer, (unsigned)!!a->mag_on, (unsigned)a->mag_level, (unsigned)a->mag_follow,
         (unsigned)!!a->mag_invert, (unsigned)a->mag_dock, (unsigned)a->mag_percent,
         (unsigned)(a->serial & 7u), (unsigned)a->serial_port, (unsigned)a->serial_baud, (unsigned)!!a->status_floating,

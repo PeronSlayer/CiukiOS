@@ -438,7 +438,7 @@ static void test_desktop_channels(void)
     for (unsigned i = 0; i < CIUKI_CHANNEL_QUEUE_MAX; i++) {
         CHECK(channel_recv(p, pair[1], BUFFER, DONTWAIT) == 1);
         CHECK(!ua_read(p->memory, &got, BUFFER, sizeof(got)));
-        CHECK(got.sender_pid == p->pid && got.length == 3 && !memcmp(got.data, "abc", 3));
+        CHECK(got.sender_pid == p->pid && got.sender_tid==t->tid && got.length == 3 && !memcmp(got.data, "abc", 3));
     }
     CHECK(channel_recv(p, pair[1], BUFFER, 0) == 0);
     desktop_message(p, &m);
@@ -450,7 +450,9 @@ static void test_desktop_channels(void)
     m.length = 3; m.fd_count = 5; desktop_message(p, &m); CHECK(channel_send(p, pair[0], BUFFER, 0) == -EMSGSIZE);
     m.fd_count = 0; m.data[3] = 1; desktop_message(p, &m); CHECK(channel_send(p, pair[0], BUFFER, 0) == -EINVAL);
     m.data[3] = 0; m.sender_pid = p->pid; desktop_message(p, &m); CHECK(channel_send(p, pair[0], BUFFER, 0) == -EINVAL);
-    m.sender_pid = 0; m.fd_count = 1; m.fds[0] = pair[0]; desktop_message(p, &m);
+    m.sender_pid=0; m.sender_tid=t->tid; desktop_message(p,&m);
+    CHECK(channel_send(p,pair[0],BUFFER,0)==-EINVAL);
+    m.sender_tid = 0; m.fd_count = 1; m.fds[0] = pair[0]; desktop_message(p, &m);
     CHECK(channel_send(p, pair[0], BUFFER, 0) == -EBADF);
     int fd = surface_create(p, 1, 1, 1); CHECK(fd >= 0);
     m.fds[0] = fd; desktop_message(p, &m);

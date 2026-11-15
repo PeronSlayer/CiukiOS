@@ -773,6 +773,8 @@ enum { DU_FILE_SAVE = 1, DU_FILE_OVERWRITE_PROMPT = 2, DU_FILE_FILE_MUST_EXIST =
        DU_FILE_ALLOW_MULTIPLE = 32, DU_FILE_READONLY_BOX = 64, DU_FILE_READONLY = 128,
        DU_FILE_CREATE_PROMPT = 256 };
 typedef int (*du_mkdir_fn)(void *ctx, const char *path);
+typedef int (*du_rename_fn)(void *ctx, const char *from, const char *to);
+typedef int (*du_remove_fn)(void *ctx, const char *path);
 /* Optional caller-owned output, valid until the dialog ends. files receives a
  * full path plus two NULs for one file; directory\0name\0name\0\0 for several.
  * required includes all terminators; insufficient capacity leaves the box open.
@@ -800,6 +802,11 @@ struct du_file_options {
     du_mkdir_fn make_dir;
     void *make_dir_ctx;
     struct du_file_result *result;
+    /* Native picker item actions; NULL uses POSIX rename/remove. Remove is
+     * explicitly permanent and confirmed; nonempty directories are refused. */
+    du_rename_fn rename_entry;
+    du_remove_fn remove_entry;
+    void *entry_ctx;
 };
 int du_file_open(struct du_ui *, int id, const struct du_file_options *);
 /* Case-insensitive wildcard match of one name against ';'-separated patterns
@@ -844,7 +851,6 @@ uint32_t du_hsl_to_rgb(unsigned h, unsigned s, unsigned l);
  * the tree. F2 and Make New Folder edit the selected non-root name in place;
  * rename_dir defaults to POSIX rename, Enter commits and Escape cancels.
  * Result: DU_EV_DIALOG index 0, text the folder path. */
-typedef int (*du_rename_fn)(void *ctx, const char *from, const char *to);
 struct du_folder_options {
     const char *title;
     const char *prompt;

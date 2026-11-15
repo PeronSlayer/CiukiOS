@@ -4523,6 +4523,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         return 0;
     }
     if (!id && !generation && p.opcode==DESK_ACCESS_PUBLISH) {
+        /* Both identities come from channel_send, never the client's payload. */
+        if (!m->sender_tid || p.access_event[4]!=m->sender_tid) return -EACCES;
         for (int i=0;i<DESK_CLIENTS;i++) {
             struct desk_client *target=&d->clients[i];
             if (!target->hello || target->v3_peer || !target->access_events) continue;

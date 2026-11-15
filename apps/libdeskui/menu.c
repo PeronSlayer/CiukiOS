@@ -390,8 +390,10 @@ static void activate(struct du_ui *u, unsigned level, const struct du_menu_item 
     if (u->sound) u->sound(u->sound_ctx,SOUND_MENU_SELECT);
     int id = it->id, owner = u->popup ? u->popup_owner : -1;
     int text = items == u->text_menu;
+    int dialog=u->popup && u->popup_in_dialog;
     du_menu_close(u);
     if (text) du_text_menu_command(u, (unsigned)id);
+    else if (dialog && du_file_menu_command(u,id,owner)) return;
     else du_emit(u, (struct du_event){.type = DU_EV_ACTIVATE, .id = id, .index = owner});
 }
 
@@ -528,6 +530,7 @@ static int accelerator_in(struct du_ui *u, const struct du_menu_item *items, uns
 
 int du_menu_accelerator(struct du_ui *u, unsigned code)
 {
+    if (!code) return 0; /* committed text cannot match an absent accelerator */
     for (unsigned m = 0; m < u->menu_count; m++) if (accelerator_in(u, u->menus[m].items, u->menus[m].count, code, 0)) return 1;
     return 0;
 }

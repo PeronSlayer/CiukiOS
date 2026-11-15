@@ -35,9 +35,7 @@ static void indicator(struct desktop *d)
     for(int k=0;k<DESK_CLIENTS;k++)if(d->clients[k].window && d->clients[k].internal==DESK_INTERNAL_ACCESS_STATUS)window=k;
     int floating=visible && d->sh.cfg.access.status_floating;
     if(floating && window<0) {
-        int focus=d->focus;
         window=desk_internal_open(d,DESK_INTERNAL_ACCESS_STATUS);
-        if(window>=0)desk_focus(d,focus);
     }
     if(window>=0 && !floating) {
         /* Automatic hiding preserves the user's floating preference. */

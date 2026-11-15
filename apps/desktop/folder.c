@@ -6,6 +6,7 @@
  * Explicit Files operations and incremental jobs; idle polls run on a worker. */
 #include "desktop.h"
 #include "worker_role.h"
+#include "input_text.h"
 #include "folder.h"
 #include "../files/transfer_ui.h"
 #include "../files/navigation.h"   /* fx-deskbasics: fm_extension_changes */
@@ -1211,9 +1212,13 @@ void desk_folder_shortcut_key(struct desktop *d, int code, unsigned ch)
             else snprintf(f->wizard_error,sizeof(f->wizard_error),_("The pasted text is invalid or too long."));
         } else if (!(d->sh.modifiers&DU_CTRL)) {
             if (f->wizard==1) f->shortcut_args[0]=0;
-            if (f->wizard_select_all && (code==DU_KEY_BACKSPACE || code==DU_KEY_DELETE || (ch>=32 && ch<127))) { text[0]=0; n=0; f->wizard_select_all=0; }
-            if (code==DU_KEY_BACKSPACE && n) text[n-1]=0;
-            else if (ch>=32 && ch<127 && n+1<capacity) { text[n]=(char)ch; text[n+1]=0; }
+            char bytes[5]; unsigned count=ch>=32 && ch!=127 ? ciuki_input_utf8(ch,bytes) : 0;
+            size_t at=f->wizard_select_all ? 0 : n;
+            if (f->wizard_select_all && (code==DU_KEY_BACKSPACE || code==DU_KEY_DELETE || (count && at+count<capacity))) { text[0]=0; n=0; f->wizard_select_all=0; }
+            if (code==DU_KEY_BACKSPACE && n) {
+                do { n--; } while (n && ((unsigned char)text[n]&0xc0)==0x80);
+                text[n]=0;
+            } else if (count && n+count<capacity) { memcpy(text+n,bytes,count); text[n+count]=0; }
         }
     }
     if (f->wizard==3) { if ((int)f->picker->active<f->picker_scroll) f->picker_scroll=(int)f->picker->active;
