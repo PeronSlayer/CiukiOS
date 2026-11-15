@@ -192,7 +192,10 @@ class DesktopLaneTests(unittest.TestCase):
         """Regression (fx-l10n): keys and status classes compared English literals."""
         shell = (ROOT / "apps/desktop/shell.c").read_text()
         self.assertNotRegex(shell, r"code *== *0x1f\) sel = SD_SHUTDOWN")      # the old hard-wired S R B C H
-        self.assertIn('label_key(C_("dialog:shutdown",shutdown_names[SD_SHUTDOWN]),code)', shell)
+        shared = (ROOT / "apps/desktop/shell_text_controls.inc").read_text()
+        self.assertIn('du_form_dialog(', shared)
+        self.assertIn('DU_RADIO', shared)
+        self.assertIn('C_("dialog:shutdown",shutdown_names[k])', shared)
         ui = (ROOT / "apps/logon/ui.c").read_text()
         self.assertNotIn('strncmp(u->status,"The user name or password is incorrect"', ui)
         po = {e.key: e.strs[0] for e in L10N.parse_po((ROOT / "apps/desktop/po/it.po").read_text()) if e.msgid}

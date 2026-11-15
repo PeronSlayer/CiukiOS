@@ -951,7 +951,7 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
      * every drag frame a software recomposition of both outer boxes while
      * anything else on screen changed (T23 f441c5bd). */
     int copy = d->frame_valid && !d->present_damage.count && (continuing || (!d->copy_pending && clean)) && !d->power.state && !d->geometry_outline && !d->animation.active &&
-        !c->internal && !c->collapsed && !c->minimized && c->order>0;
+        !c->internal && !c->collapsed && desk_scene_visible(d,c) && c->order>0;
 
     if (frame.x < 0 || frame.y < 0 || frame.x+frame.w > (int32_t)d->width ||
         frame.y+frame.h > (int32_t)d->height) copy=0;
@@ -2492,17 +2492,23 @@ int desk_arrange_undo(struct desktop *d)
     arrange_settle(d);
     return n;
 }
-/* Win+D and the Show Desktop button: minimise everything; when nothing is
- * left to minimise and the last arrangement was Minimize All, bring the
- * windows back. */
+void desk_desktop_lower(struct desktop *d)
+{
+    if (!d->sh.desktop_raised) return;
+    d->sh.desktop_raised=0;d->frame_valid=0;
+    desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+}
 int desk_show_desktop(struct desktop *d)
 {
     if (!d->shell) return 0;
-    int n=0;
-    for (int i=0;i<DESK_CLIENTS;i++) n+=desk_minimizable(d,i);
-    if (n) return desk_minimize_all(d);
-    if (desk_arrange_undo_kind(d)==DESK_ARRANGE_MINIMIZE_ALL) return desk_arrange_undo(d);
-    return 0;
+    if (d->sh.desktop_raised) {
+        desk_desktop_lower(d);
+        return desk_arrange_undo_kind(d)==DESK_ARRANGE_MINIMIZE_ALL ? desk_arrange_undo(d) : 1;
+    }
+    int n=desk_minimize_all(d);
+    desk_focus(d,-1);d->sh.desktop_raised=1;d->frame_valid=0;
+    desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+    return n ? n : 1;
 }
 
 void desk_close_folder_parents(struct desktop *d, int i)

@@ -196,7 +196,10 @@ enum desk_v3_opcode {
      * All-zero rectangle hides the logical caret. Coordinates -32768..32767,
      * dimensions 1..2048. Existing connection/window authentication applies. */
     DESK_TEXT_CARET = 103,
-    DESK_V3_SHELL_READY = 112 /* 104..111 belong to the shared v2 opcode space */
+    DESK_V3_SHELL_READY = 112, /* 104..111 belong to the shared v2 opcode space */
+    /* Server to USER, authenticated window tuple, signed screen x/y (8 bytes).
+     * Open the application's own system menu at its task button. */
+    DESK_V3_SYSTEM_MENU = 116
 };
 /* G12: shared settings, v2/v3; no fds. Request: key (0=query), value,
  * flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 21 legacy values or 34 with DESK_INPUT_ACCESS, then changed key and flags.

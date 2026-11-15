@@ -1842,6 +1842,9 @@ static void dialog_key(struct du_ui *u, unsigned code)
     int consumed = 0;
     if (d->on_key) FROM_DIALOG(u, consumed = d->on_key(u, code));
     if (consumed) return;
+    if (f && f->hotkey_capture) {
+        int handled=0;DIALOG_CALL(handled=du_hotkey_key(u,f,code));if(handled)return;
+    }
     if (code == DU_KEY_ESC) { finish(u, d->cancel); return; }
     if (d->sheet && code == DU_KEY_TAB && (u->modifiers & DU_CTRL) && !(u->modifiers & DU_ALT)) {
         struct du_widget *tabs = &d->items[3];

@@ -17,35 +17,11 @@ static void property_add_page(struct files_app *a,const char *text)
 }
 static void property_hotkey(char out[64],uint32_t key)
 {
-    if (!key) { out[0]=0; return; }
-    unsigned vk=key&255u,mods=key>>8;
-    if ((vk>='A' && vk<='Z') || (vk>='0' && vk<='9'))
-        snprintf(out,64,"%s%s%s%c",mods&2 ? "Ctrl+" : "",mods&4 ? "Alt+" : "",mods&1 ? "Shift+" : "",vk);
-    else snprintf(out,64,"0x%04X",key);
-}
-static int property_parse_hotkey(const char *s,uint32_t *key)
-{
-    if (!*s) { *key=0; return 0; }
-    if (!strncasecmp(s,"0x",2)) {
-        char *end; errno=0; unsigned long k=strtoul(s,&end,16);
-        if (errno || *end || k>0xffff || !desk_link_hotkey_valid((uint32_t)k)) return -EINVAL;
-        *key=(uint32_t)k; return 0;
-    }
-    unsigned mods=0;
-    for (;;) {
-        if (!strncasecmp(s,"Ctrl+",5)) { mods|=2; s+=5; }
-        else if (!strncasecmp(s,"Alt+",4)) { mods|=4; s+=4; }
-        else if (!strncasecmp(s,"Shift+",6)) { mods|=1; s+=6; }
-        else break;
-    }
-    unsigned vk=(unsigned char)*s; if (vk>='a' && vk<='z') vk-=32;
-    if (!vk || s[1] || !((vk>='A' && vk<='Z') || (vk>='0' && vk<='9'))) return -EINVAL;
-    if (!(mods&6)) mods|=6;
-    *key=vk|(mods<<8); return 0;
+    du_hotkey_format(out,64,key);
 }
 static void property_link_controls(struct files_app *a)
 {
-    static const char *const labels[]={N_("Target type:"),N_("Target location:"),N_("Target:"),N_("Arguments:"),N_("Start in:"),N_("Shortcut key:"),N_("Run:"),N_("Comment:"),N_("Icon path:"),N_("Icon index:")};
+    static const char *const labels[]={N_("Target type:"),N_("Target location:"),N_("&Target:"),N_("&Arguments:"),N_("&Start in:"),N_("Shortcut &key:"),N_("&Run:"),N_("Co&mment:"),N_("&Icon path:"),N_("Icon inde&x:")};
     struct desk_launch_record *r=&a->property_link;
     char hotkey[64],number[16];
     property_hotkey(hotkey,r->hotkey);
@@ -58,11 +34,19 @@ static void property_link_controls(struct files_app *a)
         struct du_widget *w=du_property_control(a->ui,PROP_LINK_SLOT+i*2+1,i==6 ? DU_BUTTON : DU_EDIT,PROP_LINK_FIRST+(int)i*2+1,
             (struct du_rect){164,40+(int)i*26,410,23},values[i]);
         w->disabled=i<2;
+        static const char *const help[]={N_("Shows the type of object this shortcut opens."),N_("Shows the folder containing the target."),
+            N_("Specifies the program, document or folder that this shortcut opens."),N_("Specifies command-line arguments passed to the program."),
+            N_("Specifies the working directory used when the program starts."),N_("Press the key combination that will open this shortcut. Backspace clears it."),
+            N_("Chooses whether the program starts in a normal, minimized or maximized window."),N_("Describes this shortcut."),
+            N_("Specifies the file containing the shortcut icon."),N_("Selects an icon inside the icon file.")};
+        w->help=_(help[i]);
+        if (i==5) { w->hotkey_capture=1; w->value=(int)r->hotkey; }
+
     }
-    du_property_control(a->ui,28,DU_BUTTON,PROP_LINK_FIND,(struct du_rect){24,310,180,26},_("Find Target..."));
-    du_property_control(a->ui,29,DU_BUTTON,PROP_LINK_ICON,(struct du_rect){216,310,180,26},_("Change Icon..."));
+    du_property_control(a->ui,28,DU_BUTTON,PROP_LINK_FIND,(struct du_rect){24,310,180,26},_("&Find Target..."))->help=_("Opens the target folder and selects the object this shortcut opens.");
+    du_property_control(a->ui,29,DU_BUTTON,PROP_LINK_ICON,(struct du_rect){216,310,180,26},_("&Change Icon..."))->help=_("Chooses the picture used to display this shortcut.");
     if (a->property_game || a->property_link_dos) {
-        struct du_widget *w=du_property_control(a->ui,30,DU_BUTTON,PROP_LINK_PROGRAM,(struct du_rect){408,310,166,26},_("Program settings..."));
+        struct du_widget *w=du_property_control(a->ui,30,DU_BUTTON,PROP_LINK_PROGRAM,(struct du_rect){408,310,166,26},_("&Program settings..."));
         w->disabled=a->property_game ? !a->dos_command_settings : !a->dos_settings;
     }
 }
@@ -79,7 +63,8 @@ static int property_link_draft(struct files_app *a)
         if (strlen(s)>=caps[i]) return -ENAMETOOLONG;
         strcpy(fields[i],s);
     }
-    int e=property_parse_hotkey(w[PROP_LINK_SLOT+11].text,&r->hotkey); if (e) return e;
+    r->hotkey=(uint32_t)w[PROP_LINK_SLOT+11].value;
+    if (!desk_link_hotkey_valid(r->hotkey)) return -EINVAL;
     char *end; errno=0; long n=strtol(w[PROP_LINK_SLOT+19].text,&end,10);
     if (errno || !w[PROP_LINK_SLOT+19].text[0] || *end || n<INT32_MIN || n>INT32_MAX) return -EINVAL;
     r->icon_index=(int32_t)n;

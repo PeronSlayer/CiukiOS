@@ -368,7 +368,7 @@ msgstr "Riavvio non riuscito (errore %d): %s."
 msgid "Shut down failed (error %d): %s."
 msgstr "Arresto non riuscito (errore %d): %s."
 
-#: apps/desktop/client.c apps/desktop/shell.c
+#: apps/desktop/client.c apps/desktop/shell.c apps/desktop/shell_text_controls.inc
 msgid "Shut Down CiukiOS"
 msgstr "Chiudi sessione di CiukiOS"
 
@@ -942,7 +942,7 @@ msgstr "Su"
 msgid "< Back"
 msgstr "< Indietro"
 
-#: apps/desktop/folder.c apps/desktop/shell.c
+#: apps/desktop/folder.c apps/desktop/shell.c apps/desktop/shell_text_controls.inc
 msgid "OK"
 msgstr "OK"
 
@@ -950,7 +950,7 @@ msgstr "OK"
 msgid "Next >"
 msgstr "Avanti >"
 
-#: apps/desktop/folder.c apps/desktop/logon.inc apps/desktop/shell.c apps/desktop/shell_g18.h
+#: apps/desktop/folder.c apps/desktop/logon.inc apps/desktop/shell.c apps/desktop/shell_g18.h apps/desktop/shell_text_controls.inc
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -3253,10 +3253,6 @@ msgid "&Browse..."
 msgstr "&Sfoglia..."
 
 #: apps/desktop/shell.c
-msgid "&Help"
-msgstr "&Guida"
-
-#: apps/desktop/shell.c
 msgid "&Force"
 msgstr "&Forza"
 
@@ -3304,11 +3300,6 @@ msgstr "Impossibile avviare il programma MS-DOS."
 #: apps/desktop/shell_g18.h
 msgid "The target could not be started. Enter its new location, then Repair Target."
 msgstr "Impossibile avviare la destinazione. Immetterne il nuovo percorso, quindi fare clic su Ripara destinazione."
-
-#: apps/desktop/shell_g18.h
-msgctxt "key"
-msgid "Shift+"
-msgstr "Maiusc+"
 
 #: apps/desktop/shell_g18.h
 msgid "Change Icon"
@@ -3504,6 +3495,10 @@ msgstr "Nessun driver installato per %.200s e altre %u periferiche. Installarne 
 #, c-format
 msgid "No driver is installed for %.200s. Install one from a driver pack in Device Manager."
 msgstr "Nessun driver installato per %.200s. Installarne uno da un pacchetto driver in Gestione periferiche."
+
+#: apps/desktop/shell_text_controls.inc
+msgid "&Help"
+msgstr "&Guida"
 
 #: apps/desktop/sounds.c
 msgid "Startup"

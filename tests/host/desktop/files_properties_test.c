@@ -156,6 +156,26 @@ static void fx_props_cases(const char *frames)
     ui.dialog.focus=13;
     const int tab_slots[]={15,17,19,21,23,25,27,28,29};
     for (unsigned k=0;k<sizeof(tab_slots)/sizeof(*tab_slots);k++) { press(DU_KEY_TAB); assert(ui.dialog.focus==tab_slots[k]); }
+    ui.dialog.focus=19;
+    struct ciuki_input_event chord={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LCTRL,.value=1};du_input(&ui,&chord);
+    chord.code=DU_KEY_LALT;du_input(&ui,&chord);press(DU_KEY_F5);
+    assert(ui.dialog.items[19].hotkey_capture && ui.dialog.items[19].value==0x674 && !strcmp(ui.dialog.items[19].text,"Ctrl+Alt+F5"));
+    apply();assert(app.property_link_saved.hotkey==0x674);ui.dialog.focus=19;
+    press(DU_KEY_LEFT);assert(ui.dialog.items[19].value==0xe25 && strstr(ui.dialog.items[19].text,"Left"));
+    apply();assert(app.property_link_saved.hotkey==0xe25);ui.dialog.focus=19;
+    chord.value=0;du_input(&ui,&chord);chord.code=DU_KEY_LCTRL;du_input(&ui,&chord);
+    press(DU_KEY_BACKSPACE);assert(!ui.dialog.items[19].value);
+    chord.code=DU_KEY_LCTRL;chord.value=1;du_input(&ui,&chord);chord.code=DU_KEY_LALT;du_input(&ui,&chord);press(0x12);
+    chord.value=0;du_input(&ui,&chord);chord.code=DU_KEY_LCTRL;du_input(&ui,&chord);
+    assert(ui.dialog.items[19].value==0x645);
+    for(unsigned slot=13;slot<=27;slot+=2)assert(ui.dialog.items[slot].help && strlen(ui.dialog.items[slot].help)>20);
+    ui.dialog.focus=13;
+    chord.code=DU_KEY_LALT;chord.value=1;du_input(&ui,&chord);press(0x1f);chord.value=0;du_input(&ui,&chord);
+    assert(ui.dialog.focus==17); /* Alt+S: working directory */
+    ui.dialog.focus=19;chord.code=DU_KEY_LCTRL;chord.value=1;du_input(&ui,&chord);chord.code=DU_KEY_LALT;du_input(&ui,&chord);press(0x12);
+    chord.value=0;du_input(&ui,&chord);chord.code=DU_KEY_LCTRL;du_input(&ui,&chord);
+    /* Restore the fixture's Ctrl+Alt+E and let the folder refresh its rewrite. */
+    apply();assert(app.property_link_saved.hotkey==0x645);files_test_wait(&app);
     ui.dialog.focus=13;
     dump(frames,"fx-props-shortcut");
     /* Cancel leaves every field unchanged. Apply persists all launch fields. */
@@ -253,7 +273,12 @@ static void composed_cases(void)
     select_page(2); assert(!strcmp(dos_control(800)->text,"C:\\DUKE3D\\DUKE3D.BAT"));
     du_set_text(dos_control(801),"C:\\DUKE3D");
     du_set_text(dos_control(802),"C:\\PREP.BAT");
-    du_set_text(dos_control(803),"Ctrl+Alt+D");
+    struct du_widget *hot=dos_control(803);assert(hot->hotkey_capture);
+    ui.dialog.focus=(int)(hot-ui.dialog.items);
+    struct ciuki_input_event chord={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LCTRL,.value=1};du_input(&ui,&chord);
+    chord.code=DU_KEY_LALT;du_input(&ui,&chord);press(0x20);
+    chord.value=0;du_input(&ui,&chord);chord.code=DU_KEY_LCTRL;du_input(&ui,&chord);
+    assert(!strcmp(hot->text,"Ctrl+Alt+D"));
     select_page(4); /* Memory, then back to Program: drafts survive tab changes. */
     select_page(2); assert(!strcmp(dos_control(802)->text,"C:\\PREP.BAT"));
     ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
@@ -337,6 +362,19 @@ static void property_gestures(void)
     struct ciuki_input_event input={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LALT,.value=1}; du_input(&ui,&input);
     press(DU_KEY_ENTER); input.value=0; du_input(&ui,&input);
     finish_job(); assert(!strcmp(app.job.sources[0],"/Documents/Sub")); cancel();
+    /* Favorites and History Explorer Bar own the Properties target too. Closing a
+     * sheet rebuilds the bar from the real (empty) History, so each case reinstalls
+     * its one-row fixture. */
+    const char *targets[]={"/Documents/Sub","/Documents/Editor.lnk"};
+    for(unsigned k=0;k<2;k++) {
+        free(app.bar_rows);free(app.bar_refs);app.bar_rows=calloc(1,sizeof(*app.bar_rows));app.bar_refs=calloc(1,sizeof(*app.bar_refs));
+        assert(app.bar_rows && app.bar_refs);app.bar_count=1;
+        struct du_widget *bar=du_get(&ui,120);bar->hidden=0;bar->count=1;bar->active=0;bar->items=app.bar_rows;
+        struct fm_visit *visit=&app.navigation.visit[0];strcpy(visit->path,targets[k]);app.navigation.visits=1;
+        app.bar_refs[0]=(struct files_barref){.dir=-1,.index=0,.kind=6}; /* BAR_VISIT */
+        files_test_wait(&app);du_focus(&ui,120);input.value=1;du_input(&ui,&input);press(DU_KEY_ENTER);input.value=0;du_input(&ui,&input);
+        finish_job();assert(!strcmp(app.job.sources[0],targets[k]));cancel();
+    }
     puts("PASS fx-w98func raw Alt+double-click and Alt+Enter file/folder/link/PE/DOS/script identity, Cancel and focused tree Properties");
 }
 int main(int argc,char **argv)

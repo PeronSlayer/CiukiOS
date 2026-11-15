@@ -993,6 +993,8 @@ int desk_start_contains(const struct desktop *, int32_t, int32_t);
 int desk_shell_chrome_intersects(const struct desktop *, struct desk_box);
 int desk_title_code(const struct desktop *, int32_t x, int32_t y);   /* title button under (x, y): index*4+k+1, or 0 */
 struct desk_box desk_title_code_box(const struct desktop *, int code);
+int desk_task_pages(const struct desktop *,int *capacity,int *page);
+struct desk_box desk_task_pager(const struct desktop *,int direction);
 struct desk_box desk_task_button(const struct desktop *, int index);
 struct desk_box desk_quick_launch_button(const struct desktop *);
 struct desk_box desk_menu_box(const struct desktop *);
@@ -1018,6 +1020,7 @@ int desk_arrangeable(const struct desktop *, int index);
 int desk_minimizable(const struct desktop *, int index);   /* has a task button, is shown and not owned */
 int desk_arrange(struct desktop *, int kind);   /* DESK_ARRANGE_CASCADE, _TILE_H, _TILE_V */
 int desk_minimize_all(struct desktop *);        /* Win+M, Minimize All Windows */
+void desk_desktop_lower(struct desktop *);
 int desk_show_desktop(struct desktop *);        /* Win+D: minimise all, again restores */
 int desk_arrange_undo_kind(const struct desktop *);   /* DESK_ARRANGE_* the Undo item reverses, 0 none */
 int desk_arrange_undo(struct desktop *);        /* Shift+Win+M, Undo Cascade/Tile/Minimize All */
@@ -1129,6 +1132,8 @@ void desk_v3_pointer_release(struct desktop *);
 void desk_v3_restack(struct desktop *);
 void desk_native_flags(struct desktop *, int, unsigned);
 void desk_taskbar_raise(struct desktop *);
+static inline int desk_scene_visible(const struct desktop *d,const struct desk_client *c)
+{ return c->window && !c->minimized && (!d->sh.desktop_raised || (c->v3_style&DESK_V3_TOPMOST) || (c->native_flags&DESK_NATIVE_TOPMOST)); }
 int desk_taskbar_above(const struct desktop *, int);
 void desk_v3_reactivate(struct desktop *, int);
 void desk_v3_lease_failed(struct desktop *, int error);

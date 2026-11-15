@@ -76,7 +76,7 @@ int fm_drive_root(const char *path)
 int fm_volume(const char *path)
 {
     if (!path || path[0] != '/') return 0;
-    if(unc_root(path))return 0;
+    if(unc_root(path))return FM_VOLUME_NETWORK;
     if (!strncmp(path,FM_DOS_ROOT,sizeof(FM_DOS_ROOT)-1) && (!path[sizeof(FM_DOS_ROOT)-1] || path[sizeof(FM_DOS_ROOT)-1]=='/')) return 0;
     int c = mnt_letter(path);
     return c ? c - 'a' + 'A' : 'C';
@@ -91,7 +91,7 @@ unsigned fm_drop_effect(int source_volume, int target_volume, unsigned keys, uns
     else if (keys & FM_KEY_SHIFT) wanted = FM_EFFECT_MOVE;
     else if (keys & FM_KEY_CTRL) wanted = FM_EFFECT_COPY;
     else {
-        wanted = source_volume && source_volume == target_volume ? FM_EFFECT_MOVE : FM_EFFECT_COPY;
+        wanted = source_volume && source_volume != FM_VOLUME_NETWORK && source_volume == target_volume ? FM_EFFECT_MOVE : FM_EFFECT_COPY;
         if (!(allowed & wanted)) wanted = allowed & FM_EFFECT_COPY ? FM_EFFECT_COPY : allowed & FM_EFFECT_MOVE ? FM_EFFECT_MOVE : allowed & FM_EFFECT_LINK;
         return wanted;
     }
@@ -102,7 +102,8 @@ unsigned fm_drop_items_effect(char *const *paths, const char *types, unsigned co
                               int target_volume, unsigned keys, unsigned allowed)
 {
     if (!paths || !types || !count) return FM_EFFECT_NONE;
-    if (!(keys & (FM_KEY_CTRL | FM_KEY_SHIFT | FM_KEY_ALT)) && target_volume && (allowed & FM_EFFECT_LINK)) {
+    if (!(keys & (FM_KEY_CTRL | FM_KEY_SHIFT | FM_KEY_ALT)) && target_volume && target_volume!=FM_VOLUME_NETWORK &&
+        fm_volume(paths[0])!=FM_VOLUME_NETWORK && (allowed & FM_EFFECT_LINK)) {
         unsigned programs = 0;
         for (unsigned i = 0; i < count; i++) {
             if (!paths[i] || types[i] != 'F') break;
@@ -230,7 +231,7 @@ int fm_display_path(char *out, const char *in)
 char fm_drive_letter(const char *path)
 {
     if (!path || path[0] != '/') return 0;
-    return (char)fm_volume(path);
+    int volume=fm_volume(path);return volume>='A' && volume<='Z' ? (char)volume : 0;
 }
 struct volumes { struct fm_meta meta[26]; uint32_t seen; };
 static int collect_volume(const char *name, const struct fm_meta *meta, void *ctx)

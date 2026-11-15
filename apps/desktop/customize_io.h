@@ -5,6 +5,7 @@
 #define CIUKI_CUSTOMIZE_IO_H
 #include "customize.h"
 #include "shell_link.h"
+#include "../files/operations.h"
 #include "../libdeskui/deskui.h"
 #include <dirent.h>
 #include <errno.h>
@@ -15,6 +16,15 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+/* The asynchronous shell worker and Files resolve the same registered verb,
+ * Shell Link chain and DDE association. Never choose a viewer from a suffix. */
+static inline int sh_open_path(const struct fm_vfs *fs,const char *path,int (*launch)(const struct desk_launch_record *))
+{
+    struct desk_launch_record *r=calloc(1,sizeof(*r));if(!r)return -ENOMEM;
+    int result=fm_launch_resolve(fs,path,NULL,r);
+    if(result>=0) { result=launch(r);if(result>=0)result=0; }
+    free(r);return result;
+}
 static inline const char *sh_basename(const char *p)
 { const char *b=strrchr(p,'/'); return b ? b+1 : p; }
 static inline int sh_join(char *out,size_t cap,const char *dir,const char *name)

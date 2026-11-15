@@ -1499,7 +1499,7 @@ msgctxt "files popup item"
 msgid "&Format..."
 msgstr "&Formatta..."
 
-#: apps/files/app.c apps/files/dos_page.inc apps/files/shortcut_page.inc
+#: apps/files/app.c apps/files/dos_page.inc
 msgid "Find Target..."
 msgstr "Trova destinazione..."
 
@@ -4195,36 +4195,36 @@ msgid "Target location:"
 msgstr "Percorso:"
 
 #: apps/files/shortcut_page.inc
-msgid "Target:"
-msgstr "Destinazione:"
+msgid "&Target:"
+msgstr "&Destinazione:"
 
 #: apps/files/shortcut_page.inc
-msgid "Arguments:"
-msgstr "Argomenti:"
+msgid "&Arguments:"
+msgstr "Ar&gomenti:"
 
 #: apps/files/shortcut_page.inc
-msgid "Start in:"
-msgstr "Da:"
+msgid "&Start in:"
+msgstr "D&a:"
 
 #: apps/files/shortcut_page.inc
-msgid "Shortcut key:"
-msgstr "Tasti di scelta rapida:"
+msgid "Shortcut &key:"
+msgstr "&Tasti di scelta rapida:"
 
 #: apps/files/shortcut_page.inc
-msgid "Run:"
-msgstr "Esegui:"
+msgid "&Run:"
+msgstr "&Esegui:"
 
 #: apps/files/shortcut_page.inc
-msgid "Comment:"
-msgstr "Commento:"
+msgid "Co&mment:"
+msgstr "Co&mmento:"
 
 #: apps/files/shortcut_page.inc
-msgid "Icon path:"
-msgstr "File icona:"
+msgid "&Icon path:"
+msgstr "&File icona:"
 
 #: apps/files/shortcut_page.inc
-msgid "Icon index:"
-msgstr "Indice icona:"
+msgid "Icon inde&x:"
+msgstr "Indice ico&na:"
 
 #: apps/files/shortcut_page.inc
 msgid "Maximized"
@@ -4239,12 +4239,64 @@ msgid "Normal window"
 msgstr "Finestra normale"
 
 #: apps/files/shortcut_page.inc
-msgid "Change Icon..."
-msgstr "Cambia icona..."
+msgid "Shows the type of object this shortcut opens."
+msgstr "Mostra il tipo di oggetto aperto dal collegamento."
 
 #: apps/files/shortcut_page.inc
-msgid "Program settings..."
-msgstr "Programma..."
+msgid "Shows the folder containing the target."
+msgstr "Mostra la cartella che contiene la destinazione."
+
+#: apps/files/shortcut_page.inc
+msgid "Specifies the program, document or folder that this shortcut opens."
+msgstr "Specifica il programma, il documento o la cartella aperti dal collegamento."
+
+#: apps/files/shortcut_page.inc
+msgid "Specifies command-line arguments passed to the program."
+msgstr "Specifica gli argomenti della riga di comando passati al programma."
+
+#: apps/files/shortcut_page.inc
+msgid "Specifies the working directory used when the program starts."
+msgstr "Specifica la cartella di lavoro usata all’avvio del programma."
+
+#: apps/files/shortcut_page.inc
+msgid "Press the key combination that will open this shortcut. Backspace clears it."
+msgstr "Premere la combinazione di tasti che aprirà il collegamento. BACKSPACE la cancella."
+
+#: apps/files/shortcut_page.inc
+msgid "Chooses whether the program starts in a normal, minimized or maximized window."
+msgstr "Sceglie se avviare il programma in una finestra normale, ridotta a icona o ingrandita."
+
+#: apps/files/shortcut_page.inc
+msgid "Describes this shortcut."
+msgstr "Descrive il collegamento."
+
+#: apps/files/shortcut_page.inc
+msgid "Specifies the file containing the shortcut icon."
+msgstr "Specifica il file che contiene l’icona del collegamento."
+
+#: apps/files/shortcut_page.inc
+msgid "Selects an icon inside the icon file."
+msgstr "Seleziona un’icona nel file delle icone."
+
+#: apps/files/shortcut_page.inc
+msgid "&Find Target..."
+msgstr "Trova destina&zione..."
+
+#: apps/files/shortcut_page.inc
+msgid "Opens the target folder and selects the object this shortcut opens."
+msgstr "Apre la cartella di destinazione e seleziona l’oggetto aperto dal collegamento."
+
+#: apps/files/shortcut_page.inc
+msgid "&Change Icon..."
+msgstr "Cam&bia icona..."
+
+#: apps/files/shortcut_page.inc
+msgid "Chooses the picture used to display this shortcut."
+msgstr "Sceglie l’immagine usata per visualizzare il collegamento."
+
+#: apps/files/shortcut_page.inc
+msgid "&Program settings..."
+msgstr "Impostazioni &programma..."
 
 #: apps/files/shortcut_page.inc
 msgid "Enter a valid icon path and signed icon index."
@@ -4265,6 +4317,14 @@ msgstr "Cambia icona"
 #: apps/files/shortcut_page.inc
 msgid "Choose an icon file (.ico, .exe or .dll) and its index."
 msgstr "Scegliere un file icona (.ico, .exe o .dll) e il relativo indice."
+
+#: apps/files/shortcut_page.inc
+msgid "Icon path:"
+msgstr "File icona:"
+
+#: apps/files/shortcut_page.inc
+msgid "Icon index:"
+msgstr "Indice icona:"
 
 #: apps/files/transfer_ui.h
 msgid "Copying..."

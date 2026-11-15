@@ -40,10 +40,11 @@ static void frame(const char *folder,const char *name)
 static void text_menus(void)
 {
     struct du_textarea ta; assert(!du_ta_init(&ta,1024));
-    for (int area=0;area<2;area++) {
+    for (int area=0;area<3;area++) {
         du_init(&ui,pixels,400,300);
-        struct du_widget *w=du_add(&ui,area ? DU_TEXTAREA : DU_EDIT,1,(struct du_rect){10,30,350,200},"alpha");
-        if (area) { w->data=&ta; assert(!du_ta_set_text(&ta,"alpha",5)); }
+        struct du_widget *w=du_add(&ui,area==1 ? DU_TEXTAREA : area==2 ? DU_COMBO : DU_EDIT,1,(struct du_rect){10,30,350,200},"alpha");
+        w->editable=area==2;
+        if (area==1) { w->data=&ta; assert(!du_ta_set_text(&ta,"alpha",5)); }
         du_focus(&ui,1);
         for (int chord=0;chord<2;chord++) {
             if (chord) event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,1,0);
@@ -66,12 +67,12 @@ static void text_menus(void)
             ui.menu_item=(int)command;
             event(CIUKI_INPUT_KEY,DU_KEY_ENTER,1,0);
             assert(!ui.popup);
-            const char *text=area ? ta.text : w->text;
+            const char *text=area==1 ? ta.text : w->text;
             if (command==1 || command==4) assert(!text[0]);
             if (command==0 || command==3) assert(!strcmp(text,"alpha"));
             if (command==2) assert(!strcmp(du_clipboard_get(),"alpha"));
         }
-        if (area) {
+        if (area==1) {
             ta.readonly=1;
             event(CIUKI_INPUT_KEY,DU_KEY_MENU,1,0);
             for (unsigned k=0;k<5;k++) if (k!=2) assert(ui.text_menu[k].flags&DU_ITEM_DISABLED);

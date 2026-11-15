@@ -271,8 +271,9 @@ int fm_native_version(const char *, char *, size_t);
  * the chosen copy or move. Keys are FM_KEY_* bits sampled at each DragOver. */
 enum { FM_EFFECT_NONE = 0, FM_EFFECT_COPY = 1, FM_EFFECT_MOVE = 2, FM_EFFECT_LINK = 4, FM_EFFECTS = 7 };
 enum { FM_KEY_SHIFT = 1, FM_KEY_CTRL = 2, FM_KEY_ALT = 4 };
+enum { FM_VOLUME_NETWORK = 1 }; /* valid UNC share, never a DOS drive letter */
 /* Drive identity of an absolute path: 'C' for /, 'D'..'Z' for /mnt/d.. ;
- * 0 for the virtual Computer location or a relative path. */
+ * FM_VOLUME_NETWORK for a UNC share; 0 for virtual/invalid locations. */
 int fm_volume(const char *path);
 /* Effect for a drag of items from source_volume onto a target folder on
  * target_volume. allowed: effects both the source and the target permit.
