@@ -28,12 +28,15 @@ static uint32_t high(int64_t n) { return (uint64_t)n>>32; }
 int _open_r(struct _reent *r,const char *path,int flags,int mode) { return result(r,CU_CALL(OPEN,CU_PTR(path),flags,mode,0,0,0)); }
 int open(const char *path,int flags,...) { int mode=0;if(flags&O_CREAT) { va_list ap;va_start(ap,flags);mode=va_arg(ap,int);va_end(ap); }return _open_r(__getreent(),path,flags,mode); }
 int creat(const char *p,mode_t m) { return open(p,O_CREAT|O_WRONLY|O_TRUNC,m); }
-_ssize_t _read_r(struct _reent *r,int fd,void *buf,size_t n) { return result(r,CU_CALL(READ,fd,CU_PTR(buf),n,0,0,0)); }
-_ssize_t _write_r(struct _reent *r,int fd,const void *buf,size_t n) { return result(r,CU_CALL(WRITE,fd,CU_PTR(buf),n,0,0,0)); }
+/* POSIX permits short byte transfers. Keep each request within the kernel
+ * ABI, including newlib's direct/unbuffered stdio requests. Do not complete
+ * the transfer here: callers must still observe EINTR/EAGAIN and offsets. */
+_ssize_t _read_r(struct _reent *r,int fd,void *buf,size_t n) { return result(r,CU_CALL(READ,fd,CU_PTR(buf),n>CIUKI_IO_MAX ? CIUKI_IO_MAX : n,0,0,0)); }
+_ssize_t _write_r(struct _reent *r,int fd,const void *buf,size_t n) { return result(r,CU_CALL(WRITE,fd,CU_PTR(buf),n>CIUKI_IO_MAX ? CIUKI_IO_MAX : n,0,0,0)); }
 ssize_t read(int f,void *b,size_t n) { return _read_r(__getreent(),f,b,n); }
 ssize_t write(int f,const void *b,size_t n) { return _write_r(__getreent(),f,b,n); }
-ssize_t pread(int f,void *b,size_t n,off_t off) { return RET(CU_CALL(PREAD,f,CU_PTR(b),n,(uint32_t)off,high(off),0)); }
-ssize_t pwrite(int f,const void *b,size_t n,off_t off) { return RET(CU_CALL(PWRITE,f,CU_PTR(b),n,(uint32_t)off,high(off),0)); }
+ssize_t pread(int f,void *b,size_t n,off_t off) { return RET(CU_CALL(PREAD,f,CU_PTR(b),n>CIUKI_IO_MAX ? CIUKI_IO_MAX : n,(uint32_t)off,high(off),0)); }
+ssize_t pwrite(int f,const void *b,size_t n,off_t off) { return RET(CU_CALL(PWRITE,f,CU_PTR(b),n>CIUKI_IO_MAX ? CIUKI_IO_MAX : n,(uint32_t)off,high(off),0)); }
 _off_t _lseek_r(struct _reent *r,int fd,_off_t off,int whence) { int64_t out;return result(r,CU_CALL(LSEEK64,fd,(uint32_t)off,high(off),whence,CU_PTR(&out),0))<0?-1:out; }
 off_t lseek(int fd,off_t off,int whence) { return _lseek_r(__getreent(),fd,off,whence); }
 int _close_r(struct _reent *r,int fd) { return result(r,CU_CALL(CLOSE,fd,0,0,0,0,0)); }

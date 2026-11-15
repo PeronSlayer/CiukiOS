@@ -977,6 +977,35 @@ int wp_word_read(struct wp_doc *dst, const uint8_t *buf, size_t n, struct wp_rep
     e = wp_init(&work);
     if (e) goto out;
     w.doc = &work;
+    /* Word 6's first section describes the document Page Setup. Keep the
+     * existing single-section model; later section breaks are not rendered. */
+    if (!w.w97) {
+        uint32_t fc=g32(w.main,0x88), bytes=g32(w.main,0x8c);
+        if (bytes>=20 && (bytes-4)%16==0 && within(w.main,fc,bytes)) {
+            unsigned count=(bytes-4)/16;
+            uint32_t sepx=g32(w.main,(size_t)fc+4*(count+1)+2);
+            if (sepx!=UINT32_MAX && within(w.main,sepx,2)) {
+                unsigned cb=g16(w.main,sepx);
+                if (within(w.main,(size_t)sepx+2,cb)) {
+                    struct span props=sub(w.main,(size_t)sepx+2,cb);size_t at=0;struct sprm s;
+                    while (sprm_next(0,props,&at,&s)) {
+                        if (s.op==162) work.page.landscape=g8(s.arg,0)!=0;
+                        int v=(int)g16(s.arg,0);
+                        if (s.op==164) work.page.paper_w=v;
+                        else if (s.op==165) work.page.paper_h=v;
+                        else if (s.op==166) work.page.left=v;
+                        else if (s.op==167) work.page.right=v;
+                        else if (s.op==168) work.page.top=v;
+                        else if (s.op==169) work.page.bottom=v;
+                    }
+                    if (work.page.landscape && work.page.paper_w>work.page.paper_h) {
+                        int width=work.page.paper_w;work.page.paper_w=work.page.paper_h;work.page.paper_h=width;
+                    }
+                    work.has_page=wp_page_valid(&work.page);
+                }
+            }
+        }
+    }
     e = build_pieces(&w, fcmin, fcclx, lcbclx, (flags & 4) != 0);
     if (!e && ccp) e = decode_text(&w);
     if (e) { if (e == -EINVAL) rep->reason = _("The Word document is damaged."); goto out; }

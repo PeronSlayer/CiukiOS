@@ -1402,6 +1402,51 @@ static void test_locale_help_tips(void)
     assert(W(W_FONTBTN)->tip[0] && W(W_SIZEBTN)->tip[0] && W(W_DOC)->help && W(W_RULER)->help);
 }
 
+/* File picker reports its selected encoding in DU_EV_DIALOG.key. The
+ * automatic filter retains the extension-based behavior tested above. */
+static void chosen_type(int save,unsigned filter,const char *path)
+{
+    cmd(save?M_SAVEAS:M_OPEN);assert(dialog_is(save?D_SAVE:D_OPEN));du_dialog_close(&ui);
+    struct du_event e={.type=DU_EV_DIALOG,.id=save?D_SAVE:D_OPEN,.index=0,.key=filter,.text=path};
+    wp_event(&ui,&e,&app);settle();
+    if(dialog_is(D_TEXTWARN))answer(0);
+}
+static void test_roundtrip_options(void)
+{
+    reset();const char *italian="à è é ì ò ù; “Ciuki”\n";assert(!wp_insert(&app.doc,0,italian,strlen(italian),NULL));app.modified=1;wp_refresh(&app);
+    chosen_type(1,5,"/Documents/Lettera città");
+    struct node *n=find("/Documents/Lettera città.txt");assert(n && n->size>2 && (uint8_t)n->data[0]==255 && (uint8_t)n->data[1]==254);
+    assert(!app.modified && app.doc.text_encoding==WP_TEXT_UTF16);
+    assert(!wp_open_path(&app,n->path) && has_text(italian));
+    type("x");cmd(M_SAVE);assert(!app.modified && app.doc.text_encoding==WP_TEXT_UTF16);
+    chosen_type(1,6,"/Documents/Unrepresentable.txt");
+    assert(dialog_is(D_INFO) && strstr(ui.dialog.text,"/Documents/Unrepresentable.txt") && strstr(ui.dialog.text,"cannot represent"));
+    assert(!find("/Documents/Unrepresentable.txt") && app.doc.text_encoding==WP_TEXT_UTF16);ENTER;
+    reset();const char *dos="à è é ì ò ù\n";assert(!wp_insert(&app.doc,0,dos,strlen(dos),NULL));app.modified=1;wp_refresh(&app);chosen_type(1,6,"/Documents/DOS città.txt");
+    assert(!app.modified && app.doc.text_encoding==WP_TEXT_DOS);
+    chosen_type(0,6,"/Documents/DOS città.txt");assert(has_text(dos) && app.doc.text_encoding==WP_TEXT_DOS);
+    const char *names[]={"/Documents/pagina.rtf","/Documents/pagina.doc","/Documents/pagina.wri"};
+    for(unsigned i=0;i<3;i++) {
+        reset();assert(!wp_insert(&app.doc,0,"Città\nFine",strlen("Città\nFine"),NULL));app.modified=1;wp_refresh(&app);app.page=(struct wp_page_setup){11906,16838,720,1440,1080,720,1};
+        struct wp_page_setup before=app.page;chosen_type(1,i+1,names[i]);assert(!app.modified);
+        assert(!wp_open_path(&app,names[i]) && !memcmp(&before,&app.page,sizeof(before)));if(ui.dialog.kind)ENTER;
+    }
+    char malformed[]={ (char)255,(char)254,0 };add_file("/Documents/danneggiato.txt",malformed,sizeof(malformed));
+    assert(wp_open_path(&app,"/Documents/danneggiato.txt")==-EILSEQ && dialog_is(D_INFO));
+    assert(strstr(ui.dialog.text,"/Documents/danneggiato.txt") && strstr(ui.dialog.text,"encoding"));ENTER;
+    add_file("/Documents/Lettera città.rtf","testo",5);
+    assert(!wp_open_path(&app,"C:\\Documents\\Lettera città.rtf") && has_text("testo"));
+    add_dir("/mnt");add_dir("/mnt/e");add_file("/mnt/e/Lettera città.rtf","testo E",7);
+    assert(!wp_open_path(&app,"E:\\Lettera città.rtf") && has_text("testo E"));
+    wp_open_failure(&app,"E:/Lettera città.rtf",-EINVAL);
+    assert(strstr(ui.dialog.text,"E:/Lettera città.rtf") && strstr(ui.dialog.text,"document data") && !strstr(ui.dialog.text,"Invalid argument"));ENTER;
+    char long_path[CN_PATH];memset(long_path,'a',sizeof(long_path));long_path[0]='/';
+    strcpy(long_path+sizeof(long_path)-strlen("/Lettera città.rtf")-1,"/Lettera città.rtf");
+    wp_open_failure(&app,long_path,-EINVAL);
+    assert(strstr(ui.dialog.text,"Lettera città.rtf") && strstr(ui.dialog.text,"document data"));ENTER;
+    puts("PASS WordPad picker: Unicode/DOS, refusal preserves encoding, page setup in RTF/DOC/WRI, file and reason diagnostics");
+}
+
 int main(int argc, char **argv)
 {
     if (argc==3) { assert(!strcmp(argv[2],"emf-small") || !strcmp(argv[2],"emf-large"));
@@ -1412,7 +1457,9 @@ int main(int argc, char **argv)
     test_changes_prompts(); test_dialogs_insert_page_menu(); test_preview(); test_ruler_and_layout_ui();
     test_undo_levels(); test_justify_ui(); test_options_units_wrap(); test_ruler_drag(); test_pictures(); test_rich_clipboard(); test_media_embedding(); test_print();
     test_open_word_write(); test_locale_help_tips();test_object_bridge();test_registered_objects();test_links();test_toolbar_docking();test_floating_bars();
+    test_roundtrip_options();
     wp_detach(&app);
     puts("PASS wordpad");
+    fflush(stdout);
     return 0;
 }
