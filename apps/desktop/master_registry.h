@@ -27,6 +27,7 @@
 #define reg_open_root_at desktop_master_reg_open_root_at
 #define reg_parse desktop_master_reg_parse
 #define reg_path_valid desktop_master_reg_path_valid
+#define reg_profile_settings_path desktop_master_reg_profile_settings_path
 #define reg_put desktop_master_reg_put
 #define reg_read_only desktop_master_reg_read_only
 #define reg_recover desktop_master_reg_recover
