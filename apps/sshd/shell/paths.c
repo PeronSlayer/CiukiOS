@@ -16,7 +16,9 @@
  *   writes (scp -t, screenshot) only under /Documents/ or inside a profile;
  *   recursive scp only under /Documents or the profiles.
  *
- * Paths are normalised first ("\" to "/", repeated "/", no ".." or ".").
+ * Paths are normalised first ("\" to "/", repeated "/", no ".." or ".")
+ * and a native-layout spelling (/CiukiOS/...) is checked as its logical
+ * view (img53L).
  * No SDK dependency: tests/host/sshd compiles this file. SPDX-License-Identifier: MIT */
 #include "shell.h"
 #include "l10n.h"
@@ -96,10 +98,45 @@ static const char *component(const char *norm, unsigned index, size_t *n)
     }
 }
 
+/* img53L: the native layout's physical spellings of the folders above.
+ * On layout 1 the logical names (/System, /Windows, /Programs, /Documents,
+ * /Windows/Profiles) are views onto these (config/native-layout-folders.json,
+ * src/kernel/fs/native_namespace.inc); a native spelling is checked as its
+ * logical one, so the same rules hold whichever name reaches the shell.
+ * Longest prefix first. A normalised path; out has the same capacity. */
+static const struct { const char *native, *logical; } native_views[] = {
+    {"/CiukiOS/System/Compat/Windows", "/Windows"},
+    {"/CiukiOS/System/Applications", "/Programs"},
+    {"/CiukiOS/Shared/Documents", "/Documents"},
+    {"/CiukiOS/System", "/System"},
+    {"/CiukiOS/Users", "/Windows/Profiles"},
+};
+static int logical_spelling(const char *norm, char *out, size_t capacity)
+{
+    for (size_t i = 0; i < sizeof(native_views) / sizeof(*native_views); i++) {
+        if (!prefix_match(norm, native_views[i].native)) continue;
+        const char *rest = norm + strlen(native_views[i].native);
+        size_t a = strlen(native_views[i].logical), b = strlen(rest);
+        if (a + b >= capacity) return -1;
+        memcpy(out, native_views[i].logical, a); memcpy(out + a, rest, b + 1);
+        return 0;
+    }
+    if (strlen(norm) >= capacity) return -1;
+    memmove(out, norm, strlen(norm) + 1);
+    return 0;
+}
+/* Normalised and in its logical spelling. */
+static int shell_path_logical(const char *path, char *out, size_t capacity)
+{
+    char norm[512];
+    if (shell_path_normalize(path, norm, sizeof(norm))) return -1;
+    return logical_spelling(norm, out, capacity);
+}
+
 int shell_path_protected(const char *path)
 {
     char norm[512];
-    if (shell_path_normalize(path, norm, sizeof(norm))) return 1;
+    if (shell_path_logical(path, norm, sizeof(norm))) return 1;
     for (size_t i = 0; i < sizeof(protected_paths) / sizeof(*protected_paths); i++)
         if (prefix_match(norm, protected_paths[i])) return 1;
     size_t n0 = 0, n1 = 0, n2 = 0, n3 = 0, n4 = 0;
@@ -137,7 +174,7 @@ int shell_path_readable(const char *path)
 int shell_path_writable(const char *path)
 {
     char norm[512];
-    if (shell_path_normalize(path, norm, sizeof(norm)) || shell_path_protected(norm)) return 0;
+    if (shell_path_logical(path, norm, sizeof(norm)) || shell_path_protected(norm)) return 0;
     if (prefix_match(norm, "/Documents") && norm[10] == '/') return 1;
     if (prefix_match(norm, "/Windows/Profiles") && norm[17] == '/') {
         /* inside a profile, never the Profiles folder itself */
@@ -200,7 +237,7 @@ int shell_scp_allowed(int argc, char *argv[], const char **path, const char **wh
     if (recursive) {
         /* a recursive download walks the tree: only /Documents and profiles */
         char norm[512];
-        if (shell_path_normalize(*path, norm, sizeof(norm)) ||
+        if (shell_path_logical(*path, norm, sizeof(norm)) ||
             !(prefix_match(norm, "/Documents") || prefix_match(norm, "/Windows/Profiles"))) {
             *why = N_("recursive transfer outside /Documents or a profile"); return 0;
         }

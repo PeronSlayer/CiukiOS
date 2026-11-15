@@ -277,6 +277,25 @@ class SetupScript(unittest.TestCase):
         self.assertIn("update_confirm=manual", cfg)
         self.assertIn("SHA256:", result.stdout)
 
+    def test_native_layout_settings(self):
+        """img53L: on a native-layout image the keys and trial.cfg go to the
+        physical CiukiOS/System/Settings, which the logical /System/Settings
+        maps to; the kernel's early trial.cfg read takes it there too."""
+        key = ("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGxpZ2h0d2VpZ2h0IGtleSBmb3IgdGVzdGluZyBvbmx5ICAgICA= lead@test")
+        result, files = self.run_setup("--layout", "1", keys={"lead.pub": key})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(files["CiukiOS/System/Settings/SSH/u000003e8/authorized_keys"], key + "\n")
+        self.assertIn("ssh=1", files["CiukiOS/System/Settings/trial.cfg"].splitlines())
+        self.assertFalse([f for f in files if f.startswith("System/")])
+        script = (ROOT / "scripts/ciuki_ssh_setup.py").read_text()
+        self.assertIn('NATIVE_MARKER = "System/Update/NATIVE.LAY"', script)
+        self.assertIn("layout = image_layout(image)", script)
+        settings = (ROOT / "src/kernel/core/system_settings.c").read_text()
+        self.assertIn('"C:\\\\SYSTEM\\\\UPDATE\\\\NATIVE.LAY"', settings)
+        self.assertIn('"C:\\\\CIUKIOS\\\\SYSTEM\\\\SETTINGS\\\\"', settings)
+        self.assertIn('read_machine_setting("trial.cfg")', settings)
+        self.assertNotIn('read_setting("C:\\\\SYSTEM\\\\SETTINGS\\\\trial.cfg")', settings)
+
     def test_refuses_rsa_and_non_admin_uid(self):
         rsa = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC7dGVzdA== x@y"
         result, files = self.run_setup(keys={"rsa.pub": rsa})

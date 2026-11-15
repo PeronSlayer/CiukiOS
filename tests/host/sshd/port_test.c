@@ -190,6 +190,12 @@ static void test_review_b(void)
     CHECK(shell_scp_allowed(3, rdoc, &path, &why));
     char *rprof[] = {"-r", "-t", "/Windows/Profiles/u000001f4/Documents"};
     CHECK(shell_scp_allowed(3, rprof, &path, &why));
+    char *rnative[] = {"-r", "-t", "/CiukiOS/Users/CiukiUser/Documents"}; /* img53L */
+    CHECK(shell_scp_allowed(3, rnative, &path, &why));
+    char *rnsys[] = {"-r", "-f", "/CiukiOS/System"};
+    CHECK(!shell_scp_allowed(3, rnsys, &path, &why));
+    char *tnative[] = {"-t", "/CiukiOS/Shared/Documents/pkg.cup"};
+    CHECK(shell_scp_allowed(2, tnative, &path, &why));
     /* No '\\', ':' or '..' component in any argument. */
     CHECK(!shell_argument_clean("/Documents/..\\..\\System\\VMM.ELF") && !shell_argument_clean("C:/System"));
     CHECK(!shell_argument_clean("/Documents/../System") && !shell_argument_clean("..") && !shell_argument_clean("a/.."));
@@ -212,6 +218,19 @@ static void test_review_b(void)
     CHECK(shell_path_protected("/System/Settings/performance.cfg") && shell_path_protected("/System/Settings/clock.cfg") &&
           shell_path_protected("/System/Settings/accel.cfg") && shell_path_protected("/System/Settings/ACCEL-S3.CFG"));
     CHECK(!shell_path_writable("/Windows/Profiles/u000003e8/USER.CRG"));
+    /* img53L: the native layout's physical spellings follow the same rules. */
+    CHECK(shell_path_writable("/CiukiOS/Users/CiukiUser/Documents/shot.bmp"));
+    CHECK(shell_path_writable("/CiukiOS/Shared/Documents/Updates/pkg.cup"));
+    CHECK(!shell_path_writable("/CiukiOS/Users") && !shell_path_writable("/CiukiOS/Users/CiukiUser"));
+    CHECK(!shell_path_writable("/CiukiOS/System/Settings/x.cfg") && !shell_path_writable("/CiukiOS/Shared/Start Menu/x.lnk"));
+    CHECK(shell_path_protected("/CiukiOS/Users/CiukiUser/Settings/Registry/x") &&
+          shell_path_protected("/ciukios/users/CiukiUser/USER.CRG"));
+    CHECK(!shell_path_protected("/CiukiOS/Users/CiukiUser/Settings/desktop.cfg"));
+    CHECK(shell_path_protected("/CiukiOS/System/Security/x") && shell_path_protected("/CiukiOS/System/Settings/SSH/u000003e8/authorized_keys") &&
+          shell_path_protected("/CiukiOS/System/VMM.ELF") && shell_path_protected("/CiukiOS/System/Compat/Windows/USER.CRG") &&
+          shell_path_protected("/CiukiOS/System/Applications/setup/x") && shell_path_protected("/CiukiOS/System/PROGRA~1"));
+    CHECK(!shell_path_protected("/CiukiOS/System/Settings/desktop.cfg") && !shell_path_protected("/CiukiOS/Users/CiukiUser/Documents"));
+    CHECK(!shell_path_writable("/CiukiOS/Users/../System/VMM.ELF"));
     /* 8.3 aliases of system names. */
     CHECK(shell_path_protected("/System/Settings/PERFOR~1.CFG") && shell_path_protected("/SYSTEM/SYSBCK~1"));
     CHECK(!shell_path_protected("/Documents/REPORT~1.TXT"));

@@ -83,17 +83,39 @@ static int read_setting(const char *path)
     if (e || n >= sizeof(text)) return -FS_EIO;
     return (int)n;
 }
+/* img53L: the machine settings folder at this point of the boot. The
+ * settings are read before the native layout binds its views ([settings]
+ * precedes [layout] on the serial log), so on a layout-1 volume the logical
+ * C:\SYSTEM\SETTINGS is the hidden legacy anchor, not the folder Setup, the
+ * image builder and the SYSTEM SETTING service write
+ * (C:\CiukiOS\System\Settings, contract folder 50). The native folder is
+ * used only when the volume carries the layout marker
+ * (NL_NS_MARKER, /System/Update: SEALED, written by SYSTEM alone), so a
+ * root folder a user creates on a layout-0 volume is never read as a boot
+ * input. Pinned loader inputs (C:\SYSTEM\HWPROF.CFG) stay physical. */
+static int read_machine_setting(const char *leaf)
+{
+    static const char *const folders[] = {"C:\\CIUKIOS\\SYSTEM\\SETTINGS\\", "C:\\SYSTEM\\SETTINGS\\"};
+    int fd = vfs_open(&table, "C:\\SYSTEM\\UPDATE\\NATIVE.LAY", VFS_READ, VFS_DENY_NONE, 0);
+    bool native = fd >= 0;
+    if (fd >= 0) vfs_close(&table, fd);
+    char path[96];
+    size_t a = strlen(folders[native ? 0 : 1]), b = strlen(leaf);
+    if (a + b >= sizeof(path)) return -FS_EIO;
+    memcpy(path, folders[native ? 0 : 1], a); memcpy(path + a, leaf, b + 1);
+    return read_setting(path);
+}
 void system_settings_load(struct vfs *v)
 {
     performance = system_perf_default(); if (!boot_choices) choice_count = 0;
     if (!v || !v->volumes[2] || vfs_table_init(v, &table, 2)) return;
-    int n = read_setting("C:\\SYSTEM\\SETTINGS\\performance.cfg");
+    int n = read_machine_setting("performance.cfg");
     if (n > 0 && !system_perf_parse(&performance, text, (size_t)n)) klog("[settings] performance invalid; defaults");
     n = read_setting("C:\\SYSTEM\\HWPROF.CFG");
-    if (n == -FS_ENOENT) n = read_setting("C:\\SYSTEM\\SETTINGS\\hwprofiles.cfg");
+    if (n == -FS_ENOENT) n = read_machine_setting("hwprofiles.cfg");
     unsigned selected = boot_profile;
     if (n > 0) system_hw_parse(text, (size_t)n, selected);
-    n = read_setting("C:\\SYSTEM\\SETTINGS\\trial.cfg");
+    n = read_machine_setting("trial.cfg");
     ssh_enabled = (n > 0 && system_ssh_parse(text, (size_t)n)) ||
         (&g_boot && setup_option_token(g_boot.options, sizeof(g_boot.options), "ssh=1"));
     if (ssh_enabled) klog("[settings] ssh service enabled (%s)", n > 0 && system_ssh_parse(text, (size_t)n) ? "trial.cfg" : "boot option");

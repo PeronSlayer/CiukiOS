@@ -15,6 +15,15 @@
 struct ciuki_ssh_account { uint32_t uid; uint32_t gid; int admin; char name[32]; char home[96]; char shell[80]; };
 int ciuki_ssh_account_lookup(const char *name, struct ciuki_ssh_account *out);
 
+int ciuki_ssh_profile_home(uint32_t uid, const char *name, int (*isdir)(const char *), char *out, size_t capacity);
+/* img53L: a fake volume's directories for the home derivation. */
+static const char *const *dirs;
+static int fake_isdir(const char *path)
+{
+    for (unsigned i = 0; dirs && dirs[i]; i++) if (!strcmp(dirs[i], path)) return 1;
+    return 0;
+}
+
 static int failures;
 #define CHECK(x) do { if (!(x)) { failures++; fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #x); } } while (0)
 
@@ -55,8 +64,28 @@ int main(void)
     unsigned before = rpcs;
     CHECK(ciuki_ssh_account_lookup("a/b", &a) == ENOENT && rpcs == before);   /* refused before any request */
     CHECK(ciuki_ssh_account_lookup("Nessuno", &a) == ENOENT);
+    /* img53L: the session home follows the committed profile of either layout. */
+    char home[96];
+    static const char *const layout0[] = {"/Windows/Profiles", NULL};
+    dirs = layout0;
+    CHECK(!ciuki_ssh_profile_home(1000, "CiukiUser", fake_isdir, home, sizeof(home)) &&
+          !strcmp(home, "/Windows/Profiles/u000003e8/Documents"));
+    static const char *const native[] = {"/CiukiOS/Users", "/CiukiOS/Users/CiukiUser", "/CiukiOS/Users/Mario Rossi-000003e9",
+                                         "/CiukiOS/Users/Mario Rossi", "/CiukiOS/Users/u000003ea", NULL};
+    dirs = native;
+    CHECK(!ciuki_ssh_profile_home(1000, "CiukiUser", fake_isdir, home, sizeof(home)) &&
+          !strcmp(home, "/CiukiOS/Users/CiukiUser/Documents"));
+    /* a uid-keyed folder belongs to this uid only and wins over a retired same-name folder */
+    CHECK(!ciuki_ssh_profile_home(1001, "Mario Rossi", fake_isdir, home, sizeof(home)) &&
+          !strcmp(home, "/CiukiOS/Users/Mario Rossi-000003e9/Documents"));
+    CHECK(!ciuki_ssh_profile_home(1002, "NUL", fake_isdir, home, sizeof(home)) &&
+          !strcmp(home, "/CiukiOS/Users/u000003ea/Documents"));
+    CHECK(!ciuki_ssh_profile_home(1003, "Nessuno", fake_isdir, home, sizeof(home)) && !strcmp(home, "/Documents"));
+    CHECK(!ciuki_ssh_profile_home(1000, "../System", fake_isdir, home, sizeof(home)) && !strcmp(home, "/Documents"));
+    CHECK(ciuki_ssh_profile_home(1000, "CiukiUser", fake_isdir, home, 8) == ENAMETOOLONG);
     if (failures) return 1;
     puts("PASS SSH account lookup fx-accounts2: blank-password administrator keeps key-only SSH logon, "
-         "Windows-like names case-insensitive through the real LOOKUP codec, Standard users and malformed names refused");
+         "Windows-like names case-insensitive through the real LOOKUP codec, Standard users and malformed names refused; "
+         "img53L home on both profile layouts");
     return 0;
 }
