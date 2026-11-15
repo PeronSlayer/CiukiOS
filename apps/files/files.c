@@ -178,12 +178,9 @@ static void idle(void *arg)
         !files_folder_publish(path,folder,folder_queue,&m->window)) {
         strcpy(m->folder_path,path); m->folder_kind=folder; m->folder_published=1;
     }
-    char display[FM_PATH], title[DESK_TITLE_MAX + 1];
-    if (!files_display_path(&m->app,display, m->app.model.path)) {
-        snprintf(title, sizeof(title), "%s - %.*s", m->app.model.searching ? _("Find") : _("Files"), (int)sizeof(title) - 9, display);
-        desk_caption_clean(title);
-        if (strcmp(title, m->title) && !du_window_set_title(&m->window, title)) strcpy(m->title, title);
-    }
+    char title[DESK_TITLE_MAX + 1];
+    files_window_title(&m->app,title,sizeof(title)); desk_caption_clean(title);
+    if (strcmp(title,m->title) && !du_window_set_title(&m->window,title)) strcpy(m->title,title);
     if (m->checkpoint > m->sent && !m->window.damaged && !m->ui.dirty &&
         !du_window_ping(&m->window, CHECKPOINT_SERIAL + (unsigned)m->sent + 1)) m->sent++;
 }

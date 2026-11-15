@@ -222,7 +222,12 @@ msgstr "&Tipi di file..."
 #: apps/files/app.c
 msgctxt "menu:files-view"
 msgid "&Attributes column"
-msgstr "&Colonna Attributi"
+msgstr "Colonna attrib&uti"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "Choose &Columns..."
+msgstr "Scegli &colonne..."
 
 #: apps/files/app.c
 msgctxt "menu:files-toolbars"
@@ -288,6 +293,11 @@ msgstr "&Disconnetti unità di rete..."
 msgctxt "menu:files-tools"
 msgid "&Go to..."
 msgstr "&Vai a..."
+
+#: apps/files/app.c
+msgctxt "menu:files-tools"
+msgid "Folder &Options..."
+msgstr "&Opzioni cartella..."
 
 #: apps/files/app.c
 msgctxt "menu:files-find"
@@ -425,7 +435,7 @@ msgstr "Annulla"
 msgid "Please insert a disk into drive %c:"
 msgstr "Inserire un disco nell'unità %c:."
 
-#: apps/files/app.c apps/files/disk_ui.inc apps/files/files.c apps/files/operations.inc apps/files/operations_ui.inc
+#: apps/files/app.c apps/files/disk_ui.inc apps/files/operations.inc apps/files/operations_ui.inc
 msgid "Files"
 msgstr "Files"
 
@@ -513,35 +523,35 @@ msgstr "Posizione originale"
 msgid "Date Deleted"
 msgstr "Data eliminazione"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/folder_options.inc
 msgid "Type"
 msgstr "Tipo"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/folder_options.inc
 msgid "Size"
 msgstr "Dimensione"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/folder_options.inc
 msgid "Modified"
 msgstr "Data modifica"
 
-#: apps/files/app.c apps/files/people.c apps/files/sendto_ui.inc
+#: apps/files/app.c apps/files/folder_options.inc apps/files/people.c apps/files/sendto_ui.inc
 msgid "Name"
 msgstr "Nome"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/folder_options.inc
 msgid "Attributes"
 msgstr "Attributi"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/folder_options.inc
 msgid "In Folder"
 msgstr "Nella cartella"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/folder_options.inc
 msgid "Capacity"
 msgstr "Capacità"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/folder_options.inc
 msgid "Free Space"
 msgstr "Spazio disponibile"
 
@@ -552,6 +562,10 @@ msgstr "Risorse del computer"
 #: apps/files/app.c apps/files/disk_ui.inc
 msgid "Recycle Bin"
 msgstr "Cestino"
+
+#: apps/files/app.c
+msgid "Find"
+msgstr "Trova"
 
 #: apps/files/app.c
 msgid "Programs"
@@ -572,6 +586,10 @@ msgstr "Giochi"
 #: apps/files/app.c
 msgid "Desktop"
 msgstr "Desktop"
+
+#: apps/files/app.c
+msgid "Network Neighborhood"
+msgstr "Risorse di rete"
 
 #: apps/files/app.c
 msgctxt "files removal"
@@ -700,6 +718,22 @@ msgstr[1] "%u oggetti"
 #, c-format
 msgid ", %s free"
 msgstr ", %s disponibili"
+
+#: apps/files/app.c
+msgid "Local intranet"
+msgstr "Intranet locale"
+
+#: apps/files/app.c
+msgid "My Computer"
+msgstr "Risorse del computer"
+
+#: apps/files/app.c
+msgid "Folder contents"
+msgstr "Contenuto cartella"
+
+#: apps/files/app.c
+msgid "Select an item to see its details."
+msgstr "Seleziona un elemento per vederne i dettagli."
 
 #: apps/files/app.c apps/files/explorer_bars.inc
 msgid "Rename"
@@ -867,6 +901,10 @@ msgid "View"
 msgstr "Visualizzazione"
 
 #: apps/files/app.c
+msgid "File Types"
+msgstr "Tipi di file"
+
+#: apps/files/app.c
 msgctxt "dialog:files-prop-drive"
 msgid "&Defragment Now..."
 msgstr "&Deframmenta ora..."
@@ -921,11 +959,6 @@ msgstr "Capacità:"
 #, c-format
 msgid "Drive %c"
 msgstr "Unità %c"
-
-#: apps/files/app.c
-#, c-format
-msgid "Cannot save Folder Options: %s"
-msgstr "Impossibile salvare le Opzioni cartella: %s"
 
 #: apps/files/app.c
 #, c-format
@@ -1030,30 +1063,6 @@ msgstr "Utilizzo"
 msgctxt "dialog:files-prop-dos"
 msgid "&Program, Memory and Misc settings..."
 msgstr "Impostazioni &Programma, Memoria e Varie..."
-
-#: apps/files/app.c
-msgid "Folder Options"
-msgstr "Opzioni cartella"
-
-#: apps/files/app.c
-msgctxt "dialog:files-options"
-msgid "Show &hidden files"
-msgstr "Mostra file &nascosti"
-
-#: apps/files/app.c
-msgctxt "dialog:files-options"
-msgid "Hide &system files"
-msgstr "Nascondi file di &sistema"
-
-#: apps/files/app.c
-msgctxt "dialog:files-options"
-msgid "Hide known file &extensions"
-msgstr "Nascondi le &estensioni dei tipi di file conosciuti"
-
-#: apps/files/app.c
-msgctxt "dialog:files-options"
-msgid "Show &Map Network Drive button in toolbar"
-msgstr "Mostra il pulsante &Connetti unità di rete nella barra degli strumenti"
 
 #: apps/files/app.c apps/files/operations_ui.inc
 msgid "Cannot undo the last file operation:"
@@ -1555,6 +1564,30 @@ msgid "E&xplore"
 msgstr "&Esplora risorse"
 
 #: apps/files/app.c
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/files/app.c
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/files/app.c apps/files/network_objects.inc
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/files/app.c
+msgid "Rena&me"
+msgstr "&Rinomina"
+
+#: apps/files/app.c
+msgid "&Paste"
+msgstr "&Incolla"
+
+#: apps/files/app.c
+msgid "&Format..."
+msgstr "&Formatta..."
+
+#: apps/files/app.c
 msgctxt "menu:files-popup-tree"
 msgid "P&roperties"
 msgstr "&Proprietà"
@@ -1578,6 +1611,10 @@ msgstr "CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicato a C
 #: apps/files/app.c
 msgid "Cannot open Control Panel:"
 msgstr "Impossibile aprire il Pannello di controllo:"
+
+#: apps/files/app.c
+msgid "The selected files could not be copied to the clipboard."
+msgstr "Impossibile copiare i file selezionati negli Appunti."
 
 #: apps/files/app.c apps/files/operations_ui.inc
 msgid "&OK"
@@ -1611,9 +1648,9 @@ msgstr "Trova persone"
 msgid "Cannot open Find People:"
 msgstr "Impossibile aprire Trova persone:"
 
-#: apps/files/app.c
-msgid "The selected files could not be copied to the clipboard."
-msgstr "Impossibile copiare i file selezionati negli Appunti."
+#: apps/files/app.c apps/files/folder_options.inc
+msgid "Folder Options"
+msgstr "Opzioni cartella"
 
 #: apps/files/app.c
 msgid "Cannot save the Attributes column:"
@@ -1630,10 +1667,6 @@ msgstr "Impossibile avviare Visualizzazione rapida:"
 #: apps/files/app.c
 msgid "Cannot start Music Player:"
 msgstr "Impossibile avviare Music Player:"
-
-#: apps/files/app.c apps/files/files.c
-msgid "Find"
-msgstr "Trova"
 
 #: apps/files/app.c
 msgid "Cannot start the search:"
@@ -1727,6 +1760,10 @@ msgstr "Altri collegamenti"
 #: apps/files/app.c
 msgid "Places"
 msgstr "Risorse"
+
+#: apps/files/app.c
+msgid "Information"
+msgstr "Informazioni"
 
 #: apps/files/app.c
 msgid "Cannot read the file clipboard:"
@@ -2462,6 +2499,102 @@ msgstr "Impossibile eliminare l'elemento."
 msgid "Files - %.*s"
 msgstr "Files - %.*s"
 
+#: apps/files/folder_options.inc apps/files/types_catalog.inc
+#, c-format
+msgid "Cannot list all registered types: %s"
+msgstr "Impossibile elencare tutti i tipi registrati: %s"
+
+#: apps/files/folder_options.inc
+#, c-format
+msgid "Cannot save Folder Options: %s"
+msgstr "Impossibile salvare le Opzioni cartella: %s"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Show &hidden files"
+msgstr "Mostra file &nascosti"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Hide &system files"
+msgstr "Nascondi file di &sistema"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Hide known file &extensions"
+msgstr "Nascondi le &estensioni dei tipi di file conosciuti"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Show &Map Network Drive button in toolbar"
+msgstr "Mostra il pulsante &Connetti unità di rete nella barra degli strumenti"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Display the &full path in the title bar"
+msgstr "Mostra il percorso completo nel &titolo"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "&Remember each folder's view settings"
+msgstr "&Ricorda le impostazioni di ogni cartella"
+
+#: apps/files/folder_options.inc
+msgid "&Like Current Folder"
+msgstr "&Usa la cartella corrente"
+
+#: apps/files/folder_options.inc
+msgid "Reset &All Folders"
+msgstr "Reimposta tutte le c&artelle"
+
+#: apps/files/folder_options.inc
+msgid "&Classic style"
+msgstr "Stile &classico"
+
+#: apps/files/folder_options.inc
+msgid "&Web style"
+msgstr "Stile &Web"
+
+#: apps/files/folder_options.inc
+msgid "C&ustom"
+msgstr "&Personalizzato"
+
+#: apps/files/folder_options.inc
+msgid "&Single-click to open an item (point to select)"
+msgstr "Apri con un &clic (seleziona al passaggio del mouse)"
+
+#: apps/files/folder_options.inc
+msgid "&Double-click to open an item (single click to select)"
+msgstr "Apri con un &doppio clic (un clic per selezionare)"
+
+#: apps/files/folder_options.inc
+msgid "Show folder &information in Web view"
+msgstr "Mostra &informazioni nella visualizzazione Web"
+
+#: apps/files/folder_options.inc
+msgid "Choose how items are selected and opened."
+msgstr "Scegli come selezionare e aprire gli elementi."
+
+#: apps/files/folder_options.inc
+msgid "&Edit registered file types..."
+msgstr "&Modifica tipi di file registrati..."
+
+#: apps/files/folder_options.inc
+msgid "Change file types, actions and icons."
+msgstr "Modifica tipi di file, azioni e icone."
+
+#: apps/files/folder_options.inc apps/files/operations_ui.inc
+msgid "Extension:"
+msgstr "Estensione:"
+
+#: apps/files/folder_options.inc
+msgid "&New Type..."
+msgstr "&Nuovo tipo..."
+
+#: apps/files/folder_options.inc
+msgid "Choose Columns"
+msgstr "Scegli colonne"
+
 #: apps/files/maintenance_ui.inc
 msgid "White Free   Blue Used   Red Fragmented"
 msgstr "Bianco: libero   Blu: utilizzato   Rosso: frammentato"
@@ -2908,10 +3041,6 @@ msgid "&Properties..."
 msgstr "&Proprietà..."
 
 #: apps/files/network_objects.inc
-msgid "&Delete"
-msgstr "&Elimina"
-
-#: apps/files/network_objects.inc
 msgid "&Disconnect"
 msgstr "&Disconnetti"
 
@@ -3255,10 +3384,6 @@ msgstr "&Rimuovi"
 #: apps/files/operations_ui.inc
 msgid "Folder Options - File Types"
 msgstr "Opzioni cartella - Tipi di file"
-
-#: apps/files/operations_ui.inc
-msgid "Extension:"
-msgstr "Estensione:"
 
 #: apps/files/operations_ui.inc
 msgid "Description:"
@@ -3813,10 +3938,6 @@ msgid "The file operation service is unavailable. Please try again."
 msgstr "Il servizio per le operazioni sui file non è disponibile. Riprovare."
 
 #: apps/files/transfer_ui.h
-msgid "Too many files are open."
-msgstr "Troppi file aperti."
-
-#: apps/files/transfer_ui.h
 msgid "The path does not name a folder."
 msgstr "Il percorso non indica una cartella."
 
@@ -3831,6 +3952,10 @@ msgstr "Si è verificato un errore del disco (errore di I/O)."
 #: apps/files/transfer_ui.h
 msgid "There is not enough memory."
 msgstr "Memoria insufficiente."
+
+#: apps/files/transfer_ui.h
+msgid "Too many files are open."
+msgstr "Troppi file aperti."
 
 #: apps/files/transfer_ui.h
 msgid "The file is not a CiukiOS program."
@@ -3954,3 +4079,11 @@ msgstr "Conferma sostituzione file"
 #, c-format
 msgid "'%.60s' was copied to %.80s, but the original on %c: could not be deleted:\n%s\n\nBoth copies are kept."
 msgstr "'%.60s' è stato copiato in %.80s, ma non è stato possibile eliminare l'originale su %c::\n%s\n\nLe due copie sono state conservate."
+
+#: apps/files/types_catalog.inc
+msgid "Select a type to edit its actions and icon."
+msgstr "Seleziona un tipo per modificarne azioni e icona."
+
+#: apps/files/types_catalog.inc
+msgid "Loading registered file types..."
+msgstr "Caricamento dei tipi di file registrati..."

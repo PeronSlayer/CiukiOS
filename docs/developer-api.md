@@ -12292,6 +12292,18 @@ FM-1: Small Icons, row-major 16 px
 ```c
 , DU_THUMBS };
 
+#define DU_LIST_SINGLE_CLICK 1u
+```
+
+open on release; modified clicks select
+
+```c
+#define DU_LIST_SCROLL_COLUMNS 2u
+```
+
+pixel horizontal scrolling in Details
+
+```c
 enum du_kind { DU_LABEL, DU_BUTTON, DU_TOOLBUTTON, DU_EDIT, DU_LISTVIEW, DU_TREE,
                DU_SCROLLBAR, DU_STATUS, DU_SPLITTER, DU_PROGRESS, DU_HEADER, DU_SEPARATOR,
 ```
@@ -12490,6 +12502,12 @@ char tip[96];
 ```
 
 exclude decorative/pointer-only controls from Tab
+
+```c
+uint8_t list_options;
+```
+
+DU_LIST_* options; uses alignment padding, preserves following SDK offsets
 
 ```c
 const char *help;

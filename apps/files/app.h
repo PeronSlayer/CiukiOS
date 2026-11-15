@@ -33,6 +33,7 @@ struct files_favdir {
 };
 struct files_barref { int16_t dir; uint16_t index; uint8_t kind, group; };
 struct files_organize;
+struct files_type_catalog;
 /* fx-bc-fm1: network drive commands for the Map/Disconnect toolbar buttons
  * and Tools menu. files_app.network_command is NULL until the SMB client
  * (lane nw1) installs it; the commands are disabled meanwhile. */
@@ -42,7 +43,8 @@ struct files_row { char label[80], size[32], type[40], modified[24], attributes[
 /* G2: the Recycle Bin view's extra columns. */
 struct files_bin_row { char name[FM_NAME], where[RB_PATH], deleted[24]; };
 struct files_place { char name[64], path[FM_PATH]; };
-struct files_node { char name[FM_NAME], path[FM_PATH]; unsigned depth; uint8_t expanded, children; };
+enum files_tree_kind { FILES_NODE_FOLDER, FILES_NODE_DESKTOP, FILES_NODE_COMPUTER, FILES_NODE_DRIVE, FILES_NODE_NETWORK, FILES_NODE_RECYCLE, FILES_NODE_CONTROL, FILES_NODE_PRINTERS };
+struct files_node { char name[FM_NAME], path[FM_PATH]; unsigned depth, kind; uint8_t expanded, children; };
 
 /* Cheap label sources observed on media ticks, never selection/layout. */
 struct files_label_key {
@@ -222,6 +224,14 @@ struct files_app {
     int property_have_info, property_have_version;
     uint32_t property_common, property_either;
     int view_loaded;
+    unsigned column_keys[DU_COLUMNS];
+    int options_reset, options_like;
+    struct files_type_catalog *type_catalog;
+    int types_requested;
+    struct du_item *type_rows;
+    char type_extension[64];
+    int hover_index; uint64_t hover_since;
+    char tree_target[FM_PATH]; unsigned tree_target_kind; int tree_pending;
     struct ciuki_media_space property_space;
     int property_drive, property_have_space, property_options, attribute_column;
     char property_text[DU_DIALOG_TEXT], property_label[12], property_request[FM_PATH];
@@ -268,6 +278,7 @@ void files_find(struct files_app *);
 void files_launch_failed(struct files_app *, int error);
 void files_layout(struct files_app *);
 void files_update(struct files_app *);
+void files_window_title(const struct files_app *, char *, size_t);
 int files_display_path(const struct files_app *, char *, const char *);
 int files_navigate(struct files_app *, const char *);
 void files_size_text(char *out, size_t n, uint64_t bytes);

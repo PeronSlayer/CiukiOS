@@ -6,6 +6,17 @@
 #include <ciuki/abi.h>
 #include "../../apps/desktop/protocol.h"
 #include "../../apps/libdeskui/emoji.h"
+#include "../../apps/libdeskui/deskui.h"
+/* fx-explorer: opt-in list options use the widget's existing alignment
+ * padding. The complete i686 du_widget/du_ui oracles below remain unchanged. */
+_Static_assert(DU_LIST_SINGLE_CLICK==1u,"deskui single-click option");
+_Static_assert(DU_LIST_SCROLL_COLUMNS==2u,"deskui horizontal column scrolling option");
+_Static_assert((DU_LIST_SINGLE_CLICK&DU_LIST_SCROLL_COLUMNS)==0u,"deskui list options are distinct");
+_Static_assert(sizeof(((struct du_widget *)0)->list_options)==1,"deskui list options width");
+_Static_assert(__builtin_offsetof(struct du_widget,list_options)==__builtin_offsetof(struct du_widget,no_tabstop)+1,"deskui list options follow no_tabstop");
+#if defined(__i386__)
+_Static_assert(__builtin_offsetof(struct du_widget,list_options)==1531,"deskui i686 list options occupy padding");
+#endif
 /* fx-emoji: picker record has no kernel/wire pointers; both native widths. */
 _Static_assert(sizeof(struct du_emoji_entry)==8+3*sizeof(void *),"emoji entry size");
 _Static_assert(_Alignof(struct du_emoji_entry)==_Alignof(void *),"emoji entry alignment");

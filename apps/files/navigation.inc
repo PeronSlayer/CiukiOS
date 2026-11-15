@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT. Included by transfer.c: same VFS publication discipline. */
 #include "navigation.h"
+#include "text.h"
 #include "../desktop/profile.h"
 #include "../desktop/tz_env.h"
 #include <time.h>
@@ -12,7 +13,8 @@ struct fm_folder_view *fm_folder_view(struct fm_navigation *n, const char *path,
         memmove(n->folder,n->folder+1,(FM_FOLDER_VIEWS-1)*sizeof(*n->folder)); n->folders--;
     }
     struct fm_folder_view *v=&n->folder[n->folders++]; memset(v,0,sizeof(*v));
-    snprintf(v->path,sizeof(v->path),"%s",path); v->search=!!search; v->auto_arrange=1;
+    *v=n->defaults;
+    snprintf(v->path,sizeof(v->path),"%s",path); v->search=!!search; v->auto_arrange=(n->options&FM_DEFAULT_VIEW)?n->defaults.auto_arrange:1;
     return v;
 }
 void fm_address_visit(struct fm_navigation *n, const char *path)
@@ -61,7 +63,8 @@ void fm_history_visit(struct fm_navigation *n,const char *path,int document,int6
 
 /* Fixed-width little-endian records; no native padding/pointers enter storage.
  * The whole bounded record is validated before replacing the caller's state. */
-#define NAV_BYTES (24u + FM_ADDRESSES*FM_PATH + FM_FOLDER_VIEWS*(FM_PATH+8+4*FM_VIEW_COLUMNS) + FM_VISITS*(16u+FM_PATH))
+#define NAV_EXTRA (56u+16u*FM_FOLDER_VIEWS)
+#define NAV_BYTES (NAV_EXTRA + 24u + FM_ADDRESSES*FM_PATH + FM_FOLDER_VIEWS*(FM_PATH+8+4*FM_VIEW_COLUMNS) + FM_VISITS*(16u+FM_PATH))
 static void nav_put(unsigned char *p,unsigned v)
 { for (unsigned k=0;k<4;k++) p[k]=(unsigned char)(v>>(8*k)); }
 static unsigned nav_get(const unsigned char *p)
@@ -93,21 +96,39 @@ int fm_navigation_load(const struct fm_vfs *f,struct fm_navigation *n)
     }
     int closed=f->close(f->ctx,fd); if (!r) r=closed;
     /* CIUKNAV1: no flags; CIUKNAV2: flags; CIUKNAV3 (fx-bc-fm1 round 2):
-     * flags and the dated History visits after the folder views. */
-    unsigned version=used>=8 && !memcmp(p,"CIUKNAV3",8)?3:used>=8 && !memcmp(p,"CIUKNAV2",8)?2:1;
-    unsigned header=version==3?24:version==2?20:16;
-    unsigned count=used>=16?nav_get(p+8):0,folders=used>=16?nav_get(p+12):0,visits=version==3 && used>=24?nav_get(p+20):0;
+     * flags and the dated History visits after the folder views. CIUKNAV4
+     * appends validated preferences and per-folder modes/columns/sort. */
+    unsigned version=used>=8 && !memcmp(p,"CIUKNAV4",8)?4:used>=8 && !memcmp(p,"CIUKNAV3",8)?3:used>=8 && !memcmp(p,"CIUKNAV2",8)?2:1;
+    unsigned header=version>=3?24:version==2?20:16;
+    unsigned count=used>=16?nav_get(p+8):0,folders=used>=16?nav_get(p+12):0,visits=version>=3 && used>=24?nav_get(p+20):0;
     unsigned fixed=header+count*FM_PATH+folders*(FM_PATH+8+4*FM_VIEW_COLUMNS);
-    if (!r && (used<header || (memcmp(p,"CIUKNAV1",8) && memcmp(p,"CIUKNAV2",8) && memcmp(p,"CIUKNAV3",8)) || count>FM_ADDRESSES || folders>FM_FOLDER_VIEWS ||
+    if (!r && (used<header || (memcmp(p,"CIUKNAV1",8) && memcmp(p,"CIUKNAV2",8) && memcmp(p,"CIUKNAV3",8) && memcmp(p,"CIUKNAV4",8)) || count>FM_ADDRESSES || folders>FM_FOLDER_VIEWS ||
         visits>FM_VISITS || (version<3 ? used!=fixed : used<fixed))) r=-EINVAL;
     if (!r && version>1 && !FM_NAVIGATION_FLAGS_VALID(nav_get(p+16))) r=-EINVAL;
     /* Each visit: when (8), document (4), length (4), the path bytes. */
     unsigned end=fixed;
     for (unsigned i=0;!r && i<visits;i++) {
-        if (used-end<16) { r=-EINVAL; break; }
+        if (end>used || used-end<16) { r=-EINVAL; break; }
         unsigned length=nav_get(p+end+12);
         if (nav_get(p+end+8)>1 || !length || length>=FM_PATH || used-end-16<length || p[end+16]!='/' || memchr(p+end+16,0,length)) { r=-EINVAL; break; }
         end+=16+length;
+    }
+    unsigned extra=end;
+    if (!r && version==4) {
+        if (end>used || used-end!=56u+16u*folders || nav_get(p+end)&~FM_FOLDER_OPTIONS || nav_get(p+end+4)>2) r=-EINVAL;
+        if (!r) {
+            end+=8;
+            /* Default view (mode, sort, direction, columns, arrangement). */
+            if (nav_get(p+end)>4 || nav_get(p+end+4)>FM_SORT_LOCATION || nav_get(p+end+8)>1 ||
+                nav_get(p+end+12)>63 || (nav_get(p+end+12) && !(nav_get(p+end+12)&1)) || nav_get(p+end+16)>1) r=-EINVAL;
+            end+=20;
+            for (unsigned k=0;!r && k<FM_VIEW_COLUMNS;k++,end+=4) {
+                unsigned w=nav_get(p+end); if (w && (w<24 || w>16384)) r=-EINVAL;
+            }
+            for (unsigned i=0;!r && i<folders;i++,end+=16)
+                if (nav_get(p+end)>4 || nav_get(p+end+4)>FM_SORT_LOCATION || nav_get(p+end+8)>1 ||
+                    nav_get(p+end+12)>63 || (nav_get(p+end+12) && !(nav_get(p+end+12)&1))) r=-EINVAL;
+        }
     }
     if (!r && end!=used) r=-EINVAL;
     unsigned at=header;
@@ -133,12 +154,32 @@ int fm_navigation_load(const struct fm_vfs *f,struct fm_navigation *n)
             memcpy(v->path,p+at+16,length); v->path[length]=0; at+=16+length;
         }
         n->visits=visits;
+        if (version==4) {
+            at=extra; n->options=nav_get(p+at); n->style=nav_get(p+at+4); at+=8;
+            n->defaults.mode=nav_get(p+at); n->defaults.sort=nav_get(p+at+4);
+            n->defaults.descending=nav_get(p+at+8); n->defaults.columns=nav_get(p+at+12); n->defaults.auto_arrange=nav_get(p+at+16); at+=20;
+            for (unsigned k=0;k<FM_VIEW_COLUMNS;k++,at+=4) n->defaults.widths[k]=(int)nav_get(p+at);
+            for (unsigned i=0;i<folders;i++,at+=16) {
+                n->folder[i].mode=nav_get(p+at); n->folder[i].sort=nav_get(p+at+4);
+                n->folder[i].descending=nav_get(p+at+8); n->folder[i].columns=nav_get(p+at+12);
+            }
+        }
     }
     free(p); return r;
+}
+static int nav_view_valid(const struct fm_folder_view *v)
+{
+    if (!memchr(v->path,0,FM_PATH) || v->search>1 || v->auto_arrange>1 || v->mode>4 ||
+        v->sort>FM_SORT_LOCATION || v->descending>1 || v->columns>63 || (v->columns && !(v->columns&1))) return 0;
+    for (unsigned k=0;k<FM_VIEW_COLUMNS;k++) if (v->widths[k] && (v->widths[k]<24 || v->widths[k]>16384)) return 0;
+    return 1;
 }
 int fm_navigation_save(const struct fm_vfs *f,const struct fm_navigation *n)
 {
     if (n->count>FM_ADDRESSES || n->folders>FM_FOLDER_VIEWS || n->visits>FM_VISITS || !FM_NAVIGATION_FLAGS_VALID(n->hidden)) return -EINVAL;
+    if ((n->options&~FM_FOLDER_OPTIONS) || n->style>2 || n->defaults.path[0] || n->defaults.search || !nav_view_valid(&n->defaults)) return -EINVAL;
+    for (unsigned i=0;i<n->count;i++) if (!nav_string((const unsigned char *)n->addresses[i])) return -EINVAL;
+    for (unsigned i=0;i<n->folders;i++) if (!nav_string((const unsigned char *)n->folder[i].path) || !nav_view_valid(&n->folder[i])) return -EINVAL;
     for (unsigned i=0;i<n->visits;i++) if (n->visit[i].path[0]!='/' || !memchr(n->visit[i].path,0,FM_PATH)) return -EINVAL;
     if (!f->mkdir || !f->open || !f->write || !f->sync || !f->close || !f->rename || !f->unlink) return -ENOSYS;
     char path[FM_PATH],temp[FM_PATH+24]; int r=nav_path(path,sizeof(path)); if (r) return r;
@@ -146,10 +187,10 @@ int fm_navigation_save(const struct fm_vfs *f,const struct fm_navigation *n)
     for (char *p=parent+1;*p;p++) if (*p=='/') {
         *p=0; r=f->mkdir(f->ctx,parent); *p='/'; if (r && r!=-EEXIST) return r;
     }
-    unsigned size=24+n->count*FM_PATH+n->folders*(FM_PATH+8+4*FM_VIEW_COLUMNS);
+    unsigned size=24+n->count*FM_PATH+n->folders*(FM_PATH+8+4*FM_VIEW_COLUMNS)+56+16*n->folders;
     for (unsigned i=0;i<n->visits;i++) size+=16+(unsigned)strlen(n->visit[i].path);
     unsigned char *p=calloc(1,size); if (!p) return -ENOMEM;
-    memcpy(p,"CIUKNAV3",8); nav_put(p+8,n->count); nav_put(p+12,n->folders); nav_put(p+16,n->hidden); nav_put(p+20,n->visits); unsigned at=24;
+    memcpy(p,"CIUKNAV4",8); nav_put(p+8,n->count); nav_put(p+12,n->folders); nav_put(p+16,n->hidden); nav_put(p+20,n->visits); unsigned at=24;
     for (unsigned i=0;i<n->count;i++,at+=FM_PATH) memcpy(p+at,n->addresses[i],strlen(n->addresses[i])+1);
     for (unsigned i=0;i<n->folders;i++) {
         const struct fm_folder_view *v=&n->folder[i]; memcpy(p+at,v->path,strlen(v->path)+1); at+=FM_PATH;
@@ -160,6 +201,14 @@ int fm_navigation_save(const struct fm_vfs *f,const struct fm_navigation *n)
         const struct fm_visit *v=&n->visit[i]; unsigned length=(unsigned)strlen(v->path);
         nav_put(p+at,(unsigned)(uint64_t)v->when); nav_put(p+at+4,(unsigned)((uint64_t)v->when>>32));
         nav_put(p+at+8,v->document?1:0); nav_put(p+at+12,length); memcpy(p+at+16,v->path,length); at+=16+length;
+    }
+    nav_put(p+at,n->options); nav_put(p+at+4,n->style); at+=8;
+    nav_put(p+at,n->defaults.mode); nav_put(p+at+4,n->defaults.sort); nav_put(p+at+8,n->defaults.descending);
+    nav_put(p+at+12,n->defaults.columns); nav_put(p+at+16,n->defaults.auto_arrange); at+=20;
+    for (unsigned k=0;k<FM_VIEW_COLUMNS;k++,at+=4) nav_put(p+at,(unsigned)n->defaults.widths[k]);
+    for (unsigned i=0;i<n->folders;i++,at+=16) {
+        nav_put(p+at,n->folder[i].mode); nav_put(p+at+4,n->folder[i].sort);
+        nav_put(p+at+8,n->folder[i].descending); nav_put(p+at+12,n->folder[i].columns);
     }
     int fd=-EEXIST;
     for (unsigned i=0;i<1000 && fd==-EEXIST;i++) {
@@ -177,8 +226,7 @@ int fm_navigation_save(const struct fm_vfs *f,const struct fm_navigation *n)
 static unsigned nav_lower(unsigned c) { return c>='A' && c<='Z'?c+32:c; }
 static int nav_prefix(const char *name,const char *prefix)
 {
-    while (*prefix) { if (nav_lower((unsigned char)*name++)!=nav_lower((unsigned char)*prefix++)) return 0; }
-    return 1;
+    return fm_text_prefix(name,prefix);
 }
 struct nav_completion { const struct fm_model *model; struct fm_completions *out; char parent[FM_PATH], prefix[FM_NAME]; };
 static int nav_emit(const char *name,const struct fm_meta *meta,void *arg)
@@ -238,7 +286,7 @@ int fm_extension_changes(const struct fm_model *m,unsigned i,const char *name)
 {
     if (i>=m->count || m->entries[i].meta.type!=FM_FILE || fm_valid_name(name)) return 0;
     const struct fm_entry *e=&m->entries[i];
-    if (m->hide_extensions && fm_kind(e)!=FM_KIND_FILE) return 0;
+    if (fm_hidden_extension(m,e)) return 0;
     const char *a=strrchr(e->name,'.'),*b=strrchr(name,'.');
     if (!a || a==e->name) a="";
     if (!b || b==name) b="";

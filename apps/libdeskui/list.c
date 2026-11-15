@@ -126,6 +126,18 @@ static struct layout compute(const struct du_widget *w)
         l.visible = l.area.w / l.colw; if (l.visible < 1) l.visible = 1;
         l.h = (struct du_sb){{l.body.x, l.area.y + l.area.h, l.body.w, SB}, 0, w->hscroll, cols, l.visible};
     }
+    if (w->kind==DU_LISTVIEW && w->view==DU_DETAILS && (w->list_options & DU_LIST_SCROLL_COLUMNS)) {
+        int total=0;
+        for (unsigned c=0;c<w->column_count;c++) total+=w->columns[c].width;
+        l.has_h=total>l.area.w;
+        if (l.has_h) {
+            l.area.h-=SB; l.visible=l.area.h/DU_ROW; if (l.visible<1) l.visible=1;
+            if (count>l.visible && !l.has_v) { l.has_v=1; l.area.w-=SB; l.header.w-=SB; }
+        }
+        l.v=(struct du_sb){{l.area.x+l.area.w,l.body.y,SB,l.body.h-(l.has_h?SB:0)},1,w->scroll,count,l.visible};
+        l.h=(struct du_sb){{l.body.x,l.area.y+l.area.h,l.area.w,SB},0,w->hscroll,total,l.area.w};
+        l.colw=1;
+    }
     return l;
 }
 
@@ -134,6 +146,7 @@ struct du_rect du_list_body(const struct du_widget *w) { return compute(w).area;
 void du_list_scrolled(struct du_ui *u, struct du_widget *w, int old_v, int old_h)
 {
     struct layout l=compute(w);
+    if ((w->list_options & DU_LIST_SCROLL_COLUMNS) && w->view==DU_DETAILS && old_h!=w->hscroll) { du_invalidate(u,w->box); return; }
     int dy=(old_v-w->scroll)*(grid(w->view) && w->kind!=DU_TREE ? cell_h(w) : DU_ROW);
     int dx=(old_h-w->hscroll)*l.colw;
     if (!dx && !dy) return;
@@ -145,8 +158,9 @@ void du_list_scrolled(struct du_ui *u, struct du_widget *w, int old_v, int old_h
 int du_list_wheel(struct du_widget *w, int detents)
 {
     struct layout l=compute(w);
-    int *offset=l.has_h ? &w->hscroll : &w->scroll;
-    int next=du_wheel_value(*offset,detents,l.has_h ? l.cols : l.rows,l.visible);
+    int horizontal=l.has_h && w->view!=DU_DETAILS;
+    int *offset=horizontal ? &w->hscroll : &w->scroll;
+    int next=du_wheel_value(*offset,detents,horizontal ? l.cols : l.rows,l.visible);
     int changed=next!=*offset;
     *offset=next;
     return changed;
@@ -162,6 +176,8 @@ int du_list_page(const struct du_widget *w)
 
 static struct du_rect cell(const struct du_widget *w, const struct layout *l, unsigned i)
 {
+    if (w->kind == DU_LISTVIEW && w->view == DU_DETAILS && (w->list_options & DU_LIST_SCROLL_COLUMNS))
+        return (struct du_rect){l->area.x-w->hscroll,l->area.y+((int)i-w->scroll)*DU_ROW,l->h.total>l->area.w?l->h.total:l->area.w,DU_ROW};
     if (w->kind == DU_TREE || w->view == DU_DETAILS)
         return (struct du_rect){l->area.x, l->area.y + ((int)i - w->scroll) * DU_ROW, l->area.w, DU_ROW};
     if (w->view == DU_ICONS && w->icon_positions)
@@ -184,7 +200,7 @@ struct du_rect du_list_row(const struct du_widget *w, unsigned index)
  * view auto-scrolls as in the Windows list view. */
 static int vstep(const struct du_widget *w) { return w->kind != DU_TREE && grid(w->view) ? cell_h(w) : DU_ROW; }
 static int virtual_dx(const struct du_widget *w, const struct layout *l)
-{ return -l->area.x + (w->kind == DU_LISTVIEW && w->view == DU_LIST ? w->hscroll * l->colw : 0); }
+{ return -l->area.x + (w->kind == DU_LISTVIEW && w->view == DU_LIST ? w->hscroll * l->colw : w->kind==DU_LISTVIEW && w->view==DU_DETAILS && (w->list_options & DU_LIST_SCROLL_COLUMNS)?w->hscroll:0); }
 static int virtual_dy(const struct du_widget *w, const struct layout *l)
 { return -l->area.y + (w->kind == DU_LISTVIEW && w->view == DU_LIST ? 0 : w->scroll * vstep(w)); }
 static struct du_rect band_screen(const struct du_widget *w, const struct layout *l)
@@ -374,7 +390,7 @@ int du_header_hit(const struct du_widget *w, int x, int y)
     if (w->kind != DU_LISTVIEW || w->view != DU_DETAILS) return -1;
     struct layout l = compute(w);
     if (!du_contains(l.header, x, y)) return -1;
-    int at = l.header.x;
+    int at = l.header.x-((w->list_options & DU_LIST_SCROLL_COLUMNS)?w->hscroll:0);
     for (unsigned c = 0; c < w->column_count; c++) {
         if (x >= at && x < at + w->columns[c].width) return (int)c;
         at += w->columns[c].width;
@@ -384,8 +400,9 @@ int du_header_hit(const struct du_widget *w, int x, int y)
 
 void du_list_ensure(struct du_widget *w, unsigned index)
 {
-    if (index >= w->count) return;
     struct layout l = compute(w);
+    if (w->kind==DU_LISTVIEW && w->view==DU_DETAILS && (w->list_options & DU_LIST_SCROLL_COLUMNS)) w->hscroll=du_sb_clamp(w->hscroll,l.h.total,l.h.page);
+    if (index >= w->count) return;
     if (w->kind == DU_TREE || w->view == DU_DETAILS) {
         if ((int)index < w->scroll) w->scroll = (int)index;
         if ((int)index >= w->scroll + l.visible) w->scroll = (int)index - l.visible + 1;
@@ -445,7 +462,7 @@ static void draw_label(struct du_canvas *c, struct du_rect lab, const char *text
 
 static void draw_header(struct du_canvas *c, const struct du_widget *w, const struct layout *l)
 {
-    int x = l->header.x, platinum = desk_theme->control_style == DESK_CONTROLS_PLATINUM;
+    int x = l->header.x-((w->list_options & DU_LIST_SCROLL_COLUMNS)?w->hscroll:0), platinum = desk_theme->control_style == DESK_CONTROLS_PLATINUM;
     struct du_rect old = c->clip;
     c->clip = du_intersection(old, l->header);
     for (unsigned i = 0; i <= w->column_count; i++) {
@@ -479,6 +496,7 @@ static void draw_header(struct du_canvas *c, const struct du_widget *w, const st
 void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int window)
 {
     struct layout l = compute(w);
+    if (w->kind==DU_LISTVIEW && w->view==DU_DETAILS && (w->list_options & DU_LIST_SCROLL_COLUMNS)) w->hscroll=du_sb_clamp(w->hscroll,l.h.total,l.h.page);
     du_well(c, w->box, DU_WINDOW);
     if (w->view == DU_DETAILS) draw_header(c, w, &l);
     struct du_rect old = c->clip;
@@ -688,7 +706,7 @@ int du_list_press(struct du_ui *u, struct du_widget *w, int button, int x, int y
         du_list_scrolled(u,w,old_v,old_h); du_invalidate(u,l.has_v && w->drag<20 ? l.v.box : l.h.box); return 1;
     }
     if (w->kind == DU_LISTVIEW && w->view == DU_DETAILS && du_contains(l.header, x, y)) {
-        int at = l.header.x;
+        int at = l.header.x-((w->list_options & DU_LIST_SCROLL_COLUMNS)?w->hscroll:0);
         for (unsigned c = 0; c < w->column_count; c++) {
             at += w->columns[c].width;
             if (button == 1 && x >= at - 3 && x <= at + 3) {
@@ -748,7 +766,7 @@ int du_list_press(struct du_ui *u, struct du_widget *w, int button, int x, int y
         du_invalidate(u, l.area);
         return 1;
     }
-    int dbl = index >= 0 && u->last_click_widget == w->id && u->last_click_index == index &&
+    int dbl = !(w->list_options & DU_LIST_SINGLE_CLICK) && index >= 0 && u->last_click_widget == w->id && u->last_click_index == index &&
               u->now - u->last_click_ns < ((uint64_t)u->input_double_ms*1000000ull) &&
               x - u->last_click_x <= 4 && u->last_click_x - x <= 4 && y - u->last_click_y <= 4 && u->last_click_y - y <= 4;
     if (index >= 0) w->active = (unsigned)index;
@@ -760,7 +778,7 @@ int du_list_press(struct du_ui *u, struct du_widget *w, int button, int x, int y
         u->last_click_widget = -1;
         du_emit(u, (struct du_event){.type = DU_EV_OPEN, .id = w->id, .index = index});
     } else {
-        if (w->file_drag && index>=0) { w->drag=50; w->file_drag_button=1; w->file_drag_x=x; w->file_drag_y=y; w->file_drag_pending=pending; }
+        if ((w->file_drag || (w->list_options & DU_LIST_SINGLE_CLICK)) && index>=0) { w->drag=50; w->file_drag_button=1; w->file_drag_x=x; w->file_drag_y=y; w->file_drag_pending=pending; }
         u->last_click_widget = w->id; u->last_click_index = index; u->last_click_ns = u->now;
         u->last_click_x = x; u->last_click_y = y;
     }
@@ -787,7 +805,7 @@ void du_list_motion(struct du_ui *u, struct du_widget *w, int x, int y)
      * square of 4 pixels on either side of the press point (DragDetect). */
     if ((w->drag==50 || w->drag==52) && (abs(x-w->file_drag_x)>4 || abs(y-w->file_drag_y)>4)) {
         w->drag++; u->last_click_widget=-1; w->file_drag_pending=0;
-        du_emit(u,(struct du_event){.type=DU_EV_DRAG,.id=w->id,.index=(int)w->active,.key=(unsigned)w->file_drag_button,
+        if (w->file_drag) du_emit(u,(struct du_event){.type=DU_EV_DRAG,.id=w->id,.index=(int)w->active,.key=(unsigned)w->file_drag_button,
                                     .x=w->file_drag_x,.y=w->file_drag_y});
         return;
     }
@@ -812,6 +830,10 @@ void du_list_release(struct du_ui *u, struct du_widget *w)
         du_emit(u,(struct du_event){.type=DU_EV_CHANGE,.id=w->id,.index=drag-30});
     }
     if (drag==50 && pending && w->active<w->count) select_event(u,w,(int)w->active,0,DU_SELECT_RELEASE);
+    if (drag==50 && (w->list_options & DU_LIST_SINGLE_CLICK) && !u->modifiers && w->active<w->count && du_list_hit(w,u->mouse_x,u->mouse_y)==(int)w->active) {
+        u->last_click_widget=-1;
+        du_emit(u,(struct du_event){.type=DU_EV_OPEN,.id=w->id,.index=(int)w->active});
+    }
     if (drag==52) {
         if (pending && w->active<w->count) select_event(u,w,(int)w->active,0,DU_SELECT_RELEASE);
         du_emit(u,(struct du_event){.type=DU_EV_CONTEXT,.id=w->id,.index=(int)w->active,.x=u->mouse_x,.y=u->mouse_y});

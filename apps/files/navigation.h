@@ -8,6 +8,7 @@
 struct fm_folder_view {
     char path[FM_PATH];
     unsigned search, auto_arrange;
+    unsigned mode, sort, descending, columns; /* classic view id, sort key, direction, visible column bits */
     int widths[FM_VIEW_COLUMNS]; /* Name, Size, Type, Modified, Attributes, Location; bin uses its own order */
 };
 enum { FM_HIDE_TREE=1, FM_HIDE_TOOLBAR=2, FM_HIDE_ADDRESS=4, FM_HIDE_STATUS=8,
@@ -26,7 +27,11 @@ enum { FM_HIDE_TREE=1, FM_HIDE_TOOLBAR=2, FM_HIDE_ADDRESS=4, FM_HIDE_STATUS=8,
 #define FM_VISITS 96
 #define FM_HISTORY_DAYS 20
 struct fm_visit { int64_t when; unsigned document; char path[FM_PATH]; };
+enum { FM_SINGLE_CLICK=1, FM_FULL_TITLE=2, FM_FORGET_VIEWS=4, FM_WEB_VIEW=8, FM_DEFAULT_VIEW=16 };
+#define FM_FOLDER_OPTIONS 31u
 struct fm_navigation {
+    unsigned options, style; /* Classic 0, Web 1, Custom 2 */
+    struct fm_folder_view defaults;
     unsigned hidden;
     unsigned count, folders;
     char addresses[FM_ADDRESSES][FM_PATH]; /* newest first, canonical paths */

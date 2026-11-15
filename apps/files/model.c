@@ -7,6 +7,7 @@
 #include "operations.h"
 #include "system_disk.h"
 #include "entry_order.h"
+#include "text.h"
 #include "../desktop/catalog.h"
 #if defined(__ciuki__) || defined(__i386__)
 #include <ciuki/media.h>
@@ -380,6 +381,14 @@ enum fm_kind fm_kind(const struct fm_entry *e)
     return FM_KIND_FILE;
 }
 
+int fm_hidden_extension(const struct fm_model *m,const struct fm_entry *e)
+{
+    if (e->meta.type!=FM_FILE) return 0;
+    const char *ext=strrchr(e->name,'.');
+    if (!ext || ext==e->name) return 0;
+    return !strcasecmp(ext,".lnk") || (m->hide_extensions && (e->registered || fm_kind(e)!=FM_KIND_FILE));
+}
+
 const char *fm_type_name(const struct fm_entry *e, char *buffer, size_t size)
 {
     if (e->meta.type == FM_DIR) return _("File Folder");
@@ -700,20 +709,28 @@ unsigned fm_selected(const struct fm_model *m, uint64_t *bytes)
 
 int fm_find(struct fm_model *m, unsigned ch, uint64_t now)
 {
-    if (ch < 32 || ch > 126 || !m->count) return -EINVAL;
-    if (now > m->find_deadline) m->find_length = 0;
-    if (m->find_length + 1 >= sizeof(m->find)) m->find_length = 0;
-    m->find[m->find_length++] = (char)ch; m->find[m->find_length] = 0;
+    if (ch < 32 || ch==127 || ch>0x10ffff || (ch>=0xd800 && ch<=0xdfff) || !m->count) return -EINVAL;
+    char encoded[4]; unsigned length=0;
+    if (ch<0x80) encoded[length++]=(char)ch;
+    else {
+        unsigned bytes=ch<0x800?2:ch<0x10000?3:4;
+        encoded[length++]=(char)((bytes==2?0xc0:bytes==3?0xe0:0xf0)|(ch>>(6*(bytes-1))));
+        for (unsigned i=bytes-1;i;i--) encoded[length++]=(char)(0x80|((ch>>(6*(i-1)))&63));
+    }
+    if (now > m->find_deadline || m->find_length+length>=sizeof(m->find)) m->find_length=0;
+    memcpy(m->find+m->find_length,encoded,length); m->find_length+=length; m->find[m->find_length]=0;
     m->find_deadline = now + 1000000000u;
-    int repeat = 1;
-    for (size_t i = 1; i < m->find_length; i++) if (fold((unsigned char)m->find[i]) != fold((unsigned char)m->find[0])) repeat = 0;
-    /* Repeating one letter cycles through the names that start with it. */
-    size_t need = repeat && m->find_length > 1 ? 1 : m->find_length;
-    unsigned start = repeat && m->find_length > 1 ? m->active + 1 : 0;
-    for (unsigned k = 0; k < m->count; k++) {
-        unsigned i = (start + k) % m->count; size_t j = 0;
-        while (j < need && fold((unsigned char)m->find[j]) == fold((unsigned char)m->entries[i].name[j])) j++;
-        if (j == need) { fm_select(m, i, 0); return (int)i; }
+    const char *tail=m->find; unsigned first=fm_text_next(&tail), characters=1; int repeat=1;
+    while (*tail) { if (fm_text_fold(fm_text_next(&tail))!=fm_text_fold(first)) repeat=0; characters++; }
+    unsigned start=repeat && characters>1?m->active+1:0;
+    char prefix[5]; const char *wanted=m->find;
+    if (repeat && characters>1) {
+        const char *end=m->find; fm_text_next(&end); size_t bytes=(size_t)(end-m->find);
+        memcpy(prefix,m->find,bytes); prefix[bytes]=0; wanted=prefix;
+    }
+    for (unsigned k=0;k<m->count;k++) {
+        unsigned i=(start+k)%m->count;
+        if (fm_text_prefix(m->entries[i].name,wanted)) { fm_select(m,i,0); return (int)i; }
     }
     return -ENOENT;
 }

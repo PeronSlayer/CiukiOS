@@ -42,7 +42,7 @@ struct fm_meta {
 /* bin: 0, or index + 1 of the entry's record in fm_model.bin (G2: the Recycle
  * Bin view lists stored items under their stored names; the record has the
  * original name, location and deletion date). */
-struct fm_entry { char name[FM_NAME]; struct fm_meta meta; unsigned selected; uint32_t bin; unsigned result; char registered_type[80]; int icon_x, icon_y, icon_placed; };
+struct fm_entry { char name[FM_NAME]; struct fm_meta meta; unsigned selected; uint32_t bin; unsigned result, registered; char registered_type[80]; int icon_x, icon_y, icon_placed; };
 typedef int (*fm_emit)(const char *, const struct fm_meta *, void *);
 /* Cheap enumeration metadata (type/size/mtime/ino); METADATA fills missing
  * portable-host metadata without opening contents. SNIFF also classifies ELF.
@@ -172,6 +172,7 @@ int fm_operation_result(const char *operation, const char *path, int result);
 const char *fm_basename(const char *);
 const char *fm_type_name(const struct fm_entry *, char *buffer, size_t size);
 enum fm_kind fm_kind(const struct fm_entry *);
+int fm_hidden_extension(const struct fm_model *, const struct fm_entry *);
 int fm_canonical(const struct fm_vfs *, const char *in, char *out);
 void fm_init(struct fm_model *, const struct fm_vfs *);
 void fm_destroy(struct fm_model *);

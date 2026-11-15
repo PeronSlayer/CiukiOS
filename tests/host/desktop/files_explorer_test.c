@@ -651,8 +651,13 @@ static void undo_tests(void)
     puts("PASS fx-bc-fm1 Undo UI: named Edit/context Undo, two Ctrl+Z levels newest first, disabled when exhausted");
 }
 
+
+#include "files_parity_test.inc"
+
 int main(int argc,char **argv)
 {
+    if (argc>2 && !strcmp(argv[2],"--parity-layout")) { frame_dir=argv[1]; parity_layout_tests(); return 0; }
+    if (argc>2 && !strcmp(argv[2],"--parity")) { frame_dir=argv[1]; parity_tests(); return 0; }
     if (argc>1 && !strcmp(argv[1],"--reload-favorites")) { favorites_reload_tests(); return 0; }
     if (argc>1 && !strcmp(argv[1],"--reload-links")) { links_reload_tests(); return 0; }
     if (argc>1 && !strcmp(argv[1],"--cache-full")) { favorites_cache_tests(); return 0; }

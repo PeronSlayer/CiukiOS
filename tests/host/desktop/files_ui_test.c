@@ -628,8 +628,8 @@ static void computer_ui_tests(void)
     key(DU_KEY_DELETE); key(DU_KEY_ENTER); tick(); assert(fake_lookup("/mnt/d/Games/Created") < 0);
     address("C:\\"); assert(app.model.count == 4);
     for (unsigned i = 0; i < app.model.count; i++) assert(!fm_hidden("/", app.model.entries[i].name));
-    assert(!strcmp(app.tree[0].name, "Computer") && !strcmp(app.tree[1].name, "C:") && app.tree[1].depth == 1);
-    for (unsigned i = 0; i < app.tree_count; i++) if (app.tree[i].depth == 2) assert(!fm_hidden("/", app.tree[i].name));
+    assert(!strcmp(app.tree[0].name, "Desktop") && !strcmp(app.tree[1].name, "Computer") && !strcmp(app.tree[2].name,"C:") && app.tree[2].depth==2);
+    for (unsigned i = 0; i < app.tree_count; i++) if (app.tree[i].depth == 3) assert(!fm_hidden("/", app.tree[i].name));
     fake_create("/.config", FM_DIR); activate(25); assert(list_find(".config") >= 0);
     int dot=0; for (unsigned i = 0; i < app.tree_count; i++) dot |= !strcmp(app.tree[i].name, ".config");
     assert(dot); fake_nodes[fake_lookup("/.config")].live=0; activate(25);
@@ -1010,7 +1010,7 @@ static void system_name_tests(void)
     int node=fake_file("/system/settings/user-desktop.cfg",(unsigned)size,0);
     memcpy(fake_nodes[node].data,text,(size_t)size);
     du_init(&ui,pixels,WIDTH,HEIGHT); assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
-    assert(!strcmp(app.places[0].name,"Work & play") && !strcmp(app.tree[0].name,"Work & play"));
+    assert(!strcmp(app.places[0].name,"Work & play") && !strcmp(app.tree[1].name,"Work & play"));
     assert(!strcmp(app.go_items[6].label,"Work && play") && !strcmp(app.go_items[8].label,"My work"));
     assert(!strcmp(du_get(&ui,100)->text,"Work & play"));
     char display[FM_PATH]; assert(!files_display_path(&app,display,FM_COMPUTER) && !strcmp(display,"Work & play"));
@@ -1043,21 +1043,21 @@ static void system_name_tests(void)
         struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL);
         struct du_event tick_event={.type=DU_EV_TICK,.id=3}; files_event(&ui,&tick_event,&app);
     }
-    if (strcmp(app.tree[0].name,"Notebook") || strcmp(app.places[0].name,"Notebook"))
-        fprintf(stderr,"system labels: saved=%s tree=%s place=%s address=%s reading=%d\n",app.system_labels[0],app.tree[0].name,app.places[0].name,du_get(&ui,100)->text,app.reading);
-    assert(!strcmp(app.tree[0].name,"Notebook") && !strcmp(app.places[0].name,"Notebook"));
+    if (strcmp(app.tree[1].name,"Notebook") || strcmp(app.places[0].name,"Notebook"))
+        fprintf(stderr,"system labels: saved=%s tree=%s place=%s address=%s reading=%d\n",app.system_labels[0],app.tree[1].name,app.places[0].name,du_get(&ui,100)->text,app.reading);
+    assert(!strcmp(app.tree[1].name,"Notebook") && !strcmp(app.places[0].name,"Notebook"));
     assert(!strcmp(du_get(&ui,100)->text,"Current documents"));
     fake_nodes[node].meta.size=0; files_event(&ui,&poll,&app);
     for (unsigned i=0;app.system_labels[0][0] && i<5000;i++) {
         struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL);
         struct du_event tick_event={.type=DU_EV_TICK,.id=3}; files_event(&ui,&tick_event,&app);
     }
-    assert(!app.system_labels[0][0] && !strcmp(app.places[0].name,"Computer") && !strcmp(app.tree[0].name,"Computer"));
+    assert(!app.system_labels[0][0] && !strcmp(app.places[0].name,"Computer") && !strcmp(app.tree[1].name,"Computer"));
     /* Empty/reset records and another user's settings have independent defaults. */
     files_destroy(&app); fake_assert_clean(); memset(&app,0,sizeof(app));
     assert(!setenv("CIUKI_SETTINGS","/system/settings/other-desktop.cfg",1));
     du_init(&ui,pixels,WIDTH,HEIGHT); assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
-    assert(!strcmp(app.places[0].name,"Computer") && !strcmp(app.tree[0].name,"Computer"));
+    assert(!strcmp(app.places[0].name,"Computer") && !strcmp(app.tree[1].name,"Computer"));
     assert(!strcmp(du_get(&ui,100)->text,"Computer"));
     files_destroy(&app); fake_assert_clean(); assert(!unsetenv("CIUKI_SETTINGS"));
     puts("PASS fx-desk-arrange Files names: shared persisted labels in Places/tree/Go/address/title formatter, live worker reload, per-user isolation");
@@ -1182,7 +1182,7 @@ int main(int argc, char **argv)
     key(DU_KEY_BACKSPACE); assert(fm_same_path(app.model.path, "/system") && !strcmp(app.model.entries[app.model.active].name, "Ciuki"));
 
     /* Views, sorting, selection keys. */
-    click(du_get(&ui, 9)->box.x + 10, du_get(&ui, 9)->box.y + 10);
+    activate(20); /* fx-explorer: this folder retains its own view; choose Details explicitly. */
     assert(du_get(&ui, 107)->view == DU_DETAILS);
     struct du_widget *list = du_get(&ui, 107);
     dump("system-details");

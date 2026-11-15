@@ -1,12 +1,12 @@
 {
-  "recycle-bin-confirm-empty.xrgb": "bace9d1607b0498c5a6c2d3c76c4431d3a23de4db59692e03fb3daa6ee75609b",
-  "recycle-bin-details.xrgb": "632e9e03599c6d0fc36de97acc6bbc78cb69c845b0855ad393993a3d1d632f73",
-  "recycle-bin-drag-out.xrgb": "2fc871b253997fb6e44563f27c35863919777663e8826c345ce5a3ab068fbd2a",
-  "recycle-bin-empty.xrgb": "d2c221872cfd8979f505c1e915d8107824b2c2e094e30688e087b02404ca2ef0",
-  "recycle-bin-item-properties.xrgb": "9720c259bef56ee05e1392d6218807aa7ce4c2ce42272722ac73b073e3ad7298",
-  "recycle-bin-menu-file.xrgb": "076b330c2eed1ae0e0bc1bab9e519cf2dc83a6144526ee339bf50d553ed90257",
-  "recycle-bin-properties-global.xrgb": "36303be0930d357484ca086d1cb3f07aa5e85007ef0faef3524d4e8a27d4a481",
-  "recycle-bin-properties.xrgb": "0f9ba323f22373717aa0c22ee0f6871ec51b3dd4236c931bd56e7e55a2ae3cec",
-  "recycle-confirm-permanent.xrgb": "d072aa41afc63612ba333e14b9dd28891f683a061a7f9f902ed8e91125880728",
-  "recycle-confirm-recycle.xrgb": "7f5f2855ec814c7a4db4e5137407cf9cc085d86c45c68dcc41ba5ac74e9f1487"
+  "recycle-bin-confirm-empty.xrgb": "2529aae66c3e867e055305ad012c7ff73ae8600791ba5b247f156329ed49ee2b",
+  "recycle-bin-details.xrgb": "ba38d685a66b2818ea4e064aeba811008e913e4dfd5ec02c1b068386dffaf340",
+  "recycle-bin-drag-out.xrgb": "afd3c29ff2485b9ebd3eaaa77f68651be8faa2dc52157de036bba85b3a230c73",
+  "recycle-bin-empty.xrgb": "7c825b08cf93fc86f31ebed2fa39010c13ec34d66598270eb98c899eb1d68e58",
+  "recycle-bin-item-properties.xrgb": "829d02ef996871ec64f2b5f583915479bb70e7984580fd345742494083a352a5",
+  "recycle-bin-menu-file.xrgb": "7773c44d3b3afce5425ddcb68a8c349b15f22d48803879154ed9350a1c0ec38a",
+  "recycle-bin-properties-global.xrgb": "8d434022d978867257a81ad3550bf4a5c54a6b110e9478a29ac894ac7e950df1",
+  "recycle-bin-properties.xrgb": "1e3de2f595a87dd9238683222e9b2a2fa135d71c80deb19e08853e9b05cdb4a9",
+  "recycle-confirm-permanent.xrgb": "3c27a63cb4011320cc018c716a5391ead8f5813ee3621ced5f2efb7990c211e2",
+  "recycle-confirm-recycle.xrgb": "5171297ef9ac85b5c5d4a29d98df40ad7bc38406ccac64ad118fb10e15d008b1"
 }

@@ -223,6 +223,22 @@ int main(int argc,char **argv)
     static struct desk_launch_record r; assert(!fm_association("/work/a.txt",NULL,&r) && !strcmp(r.target,"/Programs/ciuknote"));
     action(FILES_OPEN_WITH); du_set_text(&ui.dialog.items[3],"/Programs/paint"); ui.dialog.items[4].value=1; ui.dialog.focus=0; accept();
     assert(!fm_association("/work/a.txt",NULL,&r) && !strcmp(r.target,"/Programs/paint"));
+    /* fx-explorer: the File Types tab lists real HKCR entries on the worker
+     * and delegates Edit/New to the same action/icon editor. */
+    action(310); assert(du_dialog_id(&ui)==204); ui.dialog.items[3].active=2;
+    struct du_event tab={.type=DU_EV_SELECT,.id=ui.dialog.items[3].id};
+    ui.dialog.changed(&ui,&tab,ui.dialog.sheet_ctx); settle();
+    int text_type=-1;
+    for (unsigned i=0;i<ui.dialog.items[21].count;i++)
+        if (!strcmp(ui.dialog.items[21].items[i].text[1],".txt")) text_type=(int)i;
+    assert(text_type>=0); ui.dialog.items[21].active=(unsigned)text_type;
+    ui.dialog.focus=19; key(DU_KEY_ENTER);
+    assert(du_dialog_id(&ui)==244 && !strcmp(ui.dialog.items[5].text,".txt")); cancel();
+    action(310); ui.dialog.items[3].active=2; ui.dialog.changed(&ui,&tab,ui.dialog.sheet_ctx); settle();
+    ui.dialog.focus=22; key(DU_KEY_ENTER); assert(du_dialog_id(&ui)==244 && !strcmp(ui.dialog.items[5].text,"."));
+    du_set_text(&ui.dialog.items[5],".fxexplorer"); du_set_text(&ui.dialog.items[6],"Explorer test type");
+    ui.dialog.focus=0; accept(); assert(!fm_filetype_remove(".fxexplorer"));
+    puts("PASS fx-explorer File Types: real HKCR list, selected Edit, New independent type, shared actions/icon editor and removal");
     action(FILES_TYPES); assert(du_dialog_id(&ui)==244);
     du_set_text(&ui.dialog.items[6],"Ciuki edited text"); du_set_text(&ui.dialog.items[7],"C:\\Windows\\Paint.exe,2");
     du_set_text(&ui.dialog.items[8],"edit"); du_set_text(&ui.dialog.items[10],"\"/Programs/ciuknote\" \"%1\"");
@@ -243,6 +259,12 @@ int main(int argc,char **argv)
     /* A new extension must not overwrite .txt's loaded ProgID. */
     action(FILES_TYPES); du_set_text(&ui.dialog.items[5],".fm2"); du_set_text(&ui.dialog.items[6],"New independent type");
     ui.dialog.focus=0; accept();
+    fake_file("/work/custom.fm2",1,1); action(25); settle(); app.model.hide_extensions=1; files_update(&app);
+    select_name("custom.fm2"); assert(!strcmp(app.rows[app.model.active].text[0],"custom")); action(14);
+    assert(!strcmp(du_get(&ui,109)->text,"custom")); du_set_text(du_get(&ui,109),"renamed"); key(DU_KEY_ENTER); settle();
+    assert(fake_lookup("/work/renamed.fm2")>=0 && !du_dialog_id(&ui));
+    assert(!fake_vfs.unlink(fake_vfs.ctx,"/work/renamed.fm2")); app.model.hide_extensions=0; action(25); settle();
+    puts("PASS fx-explorer registered extension: real HKCR classification hides a custom suffix and inline rename preserves it");
     type=calloc(1,sizeof(*type)); assert(type); strcpy(type->extension,".txt"); assert(!fm_filetype_get(type));
     assert(!strcmp(type->description,"Ciuki edited text"));
     strcpy(type->extension,".fm2"); assert(!fm_filetype_get(type) && !strcmp(type->progid,"CiukiOS.fm2")); free(type);

@@ -220,7 +220,8 @@ static void type_dde(struct files_app *a)
 static void file_types(struct files_app *a)
 {
     struct files_operations *o=operations(a); if (!o) return;
-    memset(&o->type,0,sizeof(o->type)); strcpy(o->type.extension,".txt");
+    memset(&o->type,0,sizeof(o->type));
+    strcpy(o->type.extension,a->type_extension[0]?a->type_extension:".txt"); a->type_extension[0]=0;
     (void)fm_filetype_get(&o->type); if (!o->type.verb[0]) strcpy(o->type.verb,"open");
     file_types_sheet(a);
 }

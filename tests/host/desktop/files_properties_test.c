@@ -75,7 +75,17 @@ static void press(unsigned key)
     struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)key,.value=1};
     du_input(&ui,&e); e.value=0; du_input(&ui,&e);
 }
-static void apply(void) { ui.dialog.focus=2; press(DU_KEY_ENTER); assert(ui.dialog.sheet); }
+static void apply(void) {
+    static unsigned calls; calls++;
+    /* Tests set draft values directly; deliver the same change notification
+     * a real checkbox/edit sends before choosing Apply. */
+    struct du_event changed={.type=DU_EV_CHANGE,.id=ui.dialog.items[4].id};
+    ui.dialog.changed(&ui,&changed,ui.dialog.sheet_ctx);
+    int id=du_dialog_id(&ui),options=app.property_options,disabled=ui.dialog.items[2].disabled;
+    ui.dialog.focus=2; press(DU_KEY_ENTER);
+    if (!ui.dialog.sheet) fprintf(stderr,"Apply closed sheet: call=%u id=%d options=%d disabled=%d\n",calls,id,options,disabled);
+    assert(ui.dialog.sheet);
+}
 static void cancel(void) { press(DU_KEY_ESC); assert(!du_dialog_id(&ui)); }
 static void dump(const char *dir,const char *name)
 {

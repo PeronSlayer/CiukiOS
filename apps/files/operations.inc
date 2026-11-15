@@ -1017,22 +1017,27 @@ void fm_registered_types(struct fm_entry *entries,unsigned count)
     if (!fm_registry_exchange) return;
     /* An explicit folder scan/Refresh observes external association edits. */
     if(du_file_icons_invalidate)du_file_icons_invalidate();
-    struct type_name { char extension[64],label[80]; };
-    struct type_name *cache=calloc(128,sizeof(*cache)); if (!cache) return;
-    unsigned used=0;
+    struct type_name { char extension[64],label[80]; int known; };
+    unsigned capacity=count<128?count:128;
+    if (!capacity) return;
+    struct type_name *cache=calloc(capacity,sizeof(*cache)); if (!cache) return;
+    unsigned used=0,replace=0;
     for (unsigned i=0;i<count;i++) {
-        struct fm_entry *e=&entries[i]; e->registered_type[0]=0;
+        struct fm_entry *e=&entries[i]; e->registered_type[0]=0; e->registered=0;
         if (e->meta.type!=FM_FILE) continue;
         char ext[64]; if (op_extension(e->name,ext)) continue;
         unsigned k=0; while (k<used && compare(ext,cache[k].extension)) k++;
         if (k==used) {
-            if (used==128) continue;
-            strcpy(cache[k].extension,ext); used++;
+            if (used==capacity) {
+                k=replace; replace=(replace+1)%capacity; memset(&cache[k],0,sizeof(cache[k]));
+            } else used++;
+            strcpy(cache[k].extension,ext);
             char cls[260];
-            if (!fm_registry_get(ext,"",cls,sizeof(cls)) && cls[0] && !strchr(cls,'\\') && !strchr(cls,'/'))
-                (void)fm_registry_get(cls,"",cache[k].label,sizeof(cache[k].label));
+            if (!fm_registry_get(ext,"",cls,sizeof(cls)) && cls[0] && !strchr(cls,'\\') && !strchr(cls,'/')) {
+                cache[k].known=1; (void)fm_registry_get(cls,"",cache[k].label,sizeof(cache[k].label));
+            }
         }
-        memcpy(e->registered_type,cache[k].label,sizeof(e->registered_type));
+        memcpy(e->registered_type,cache[k].label,sizeof(e->registered_type)); e->registered=(unsigned)cache[k].known;
     }
     free(cache);
 }

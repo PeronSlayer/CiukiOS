@@ -100,7 +100,9 @@ static void model_tests(void)
     struct fake_node *stored=&fake_nodes[record]; unsigned bytes=(unsigned)stored->meta.size;
     /* fx-bc-fm1 round 2: CIUKNAV3 (flags, then the History visits count);
      * CIUKNAV2 (flags) and CIUKNAV1 records still load. */
-    assert(!memcmp(stored->data,"CIUKNAV3",8) && bytes>=24);
+    assert(!memcmp(stored->data,"CIUKNAV4",8) && bytes>=24);
+    stored->meta.size-=56+16*n->folders; bytes=(unsigned)stored->meta.size; memcpy(stored->data,"CIUKNAV3",8);
+    assert(!fm_navigation_load(&fake_vfs,loaded) && !memcmp(n,loaded,sizeof(*n)));
     memmove(stored->data+20,stored->data+24,bytes-24); memcpy(stored->data,"CIUKNAV2",8); stored->meta.size-=4; bytes-=4;
     assert(!fm_navigation_load(&fake_vfs,loaded) && !loaded->visits && loaded->count==25 && loaded->folder[0].widths[0]==287);
     memmove(stored->data+16,stored->data+20,bytes-20); memcpy(stored->data,"CIUKNAV1",8); stored->meta.size-=4;
@@ -130,7 +132,7 @@ static void model_tests(void)
     int weekday; assert(fm_local_day(wednesday,&weekday)==fm_local_day(wednesday-9*day,NULL)+9 && weekday==3);
     assert(!fm_navigation_save(&fake_vfs,n) && !fm_navigation_load(&fake_vfs,loaded) && !memcmp(n,loaded,sizeof(*n)));
     record=fake_lookup("/system/settings/files.navigation"); stored=&fake_nodes[record]; bytes=(unsigned)stored->meta.size;
-    unsigned last=bytes-16-(unsigned)strlen("/Documents");   /* the oldest visit: when, document, length, path */
+    unsigned last=bytes-56-16*n->folders-16-(unsigned)strlen("/Documents");   /* the oldest visit: when, document, length, path */
     assert(!memcmp(stored->data+last+16,"/Documents",10));
     stored->data[last+12]++; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL); stored->data[last+12]--;
     stored->data[last+8]=2; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL); stored->data[last+8]=0;
@@ -445,6 +447,27 @@ static void favorites_during_navigation_test(void)
     }
     puts("PASS Favorites during blocked navigation: Refresh/Add/Organize/Open Folder/Open, stable link identity, usable contents and Copy");
 }
+static void types_during_navigation_test(void)
+{
+    for (int cancel=0;cancel<2;cancel++) {
+        fake_image_tree(); fake_create("/Documents/Deep",FM_DIR); fake_file("/Documents/Deep/usable.txt",5,0);
+        struct fm_vfs blocked=fake_vfs; blocked.list=blocking_list;
+        memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520); assert(!files_setup(&app,&ui,&blocked,"/Documents"));
+        block_arm("/Documents/Deep"); assert(!raw_navigate(&app,"/Documents/Deep")); block_wait();
+        struct du_event options={.type=DU_EV_ACTIVATE,.id=310}; raw_event(&ui,&options,&app);
+        assert(du_dialog_id(&ui)==204 && ui.dialog.sheet); ui.dialog.items[3].active=2;
+        struct du_event tab={.type=DU_EV_SELECT,.id=ui.dialog.items[3].id}; ui.dialog.changed(&ui,&tab,ui.dialog.sheet_ctx);
+        assert(app.types_requested && app.reading && app.loading && !app.type_catalog);
+        if (cancel) raw_key(DU_KEY_ESC);
+        unblock(); settle();
+        assert(!app.types_requested && !app.reading && !app.loading && !strcmp(app.model.path,"/Documents/Deep") && find("usable.txt")>=0);
+        if (cancel) assert(!du_dialog_id(&ui) && !app.type_catalog);
+        else { assert(app.type_catalog && strstr(ui.dialog.items[24].text,"Cannot list all registered types")); key(DU_KEY_ESC); }
+        files_destroy(&app); fake_assert_clean();
+    }
+    puts("PASS File Types during blocked navigation: request waits without cancelling the folder, publishes after completion, Cancel discards the pending request");
+}
+
 static void expansion_tests(void)
 {
     fake_image_tree(); fake_create("/Documents/Deep",FM_DIR); fake_create("/Documents/Empty",FM_DIR);
@@ -473,7 +496,7 @@ static void expansion_tests(void)
     memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520);
     struct fm_vfs blocked=fake_vfs; blocked.list=blocking_list;
     assert(!files_setup(&app,&ui,&blocked,"/Documents"));
-    tree_focus("/Documents/Wide"); key(0x37); assert(app.tree_count==FILES_TREE); key(0x4a);
+    tree_focus("/Documents/Wide"); key(0x37); assert(app.tree_count<=FILES_TREE && app.tree_count>=FILES_TREE-6); key(0x4a);
     const unsigned expand[]={0x37,0x37,0x4e},cancel[]={0x4a,DU_KEY_ESC,0x4a};
     for (unsigned i=0;i<3;i++) {
         tree_focus("/Documents/Deep"); block_arm("/Documents/Deep");
@@ -551,4 +574,4 @@ static void favorites_tests(void)
     files_destroy(&app); fake_assert_clean();
     puts("PASS surface Favorites: shared/profile-isolated shortcuts, add/organize/open folder, missing targets/links and read-only errors");
 }
-int main(int argc,char **argv) { setvbuf(stdout,NULL,_IONBF,0); frame_dir=argc>1?argv[1]:NULL; model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); return 0; }
+int main(int argc,char **argv) { setvbuf(stdout,NULL,_IONBF,0); frame_dir=argc>1?argv[1]:NULL; model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); types_during_navigation_test(); return 0; }

@@ -261,6 +261,9 @@ struct du_icon_position {
 };
 enum du_view { DU_DETAILS, DU_ICONS, DU_LIST, DU_SMALL /* FM-1: Small Icons, row-major 16 px */, DU_THUMBS };
 
+#define DU_LIST_SINGLE_CLICK 1u  /* open on release; modified clicks select */
+#define DU_LIST_SCROLL_COLUMNS 2u /* pixel horizontal scrolling in Details */
+
 enum du_kind { DU_LABEL, DU_BUTTON, DU_TOOLBUTTON, DU_EDIT, DU_LISTVIEW, DU_TREE,
                DU_SCROLLBAR, DU_STATUS, DU_SPLITTER, DU_PROGRESS, DU_HEADER, DU_SEPARATOR,
                /* f2-33: tab control (items[i].text[0] are the labels, active is the
@@ -336,6 +339,7 @@ struct du_widget {
     uint8_t wrap, editable;                 /* wrap: up-down cycles; icons fit captions in two lines */
     char tip[96];
     uint8_t no_tabstop;                     /* exclude decorative/pointer-only controls from Tab */
+    uint8_t list_options;                   /* DU_LIST_* options; uses alignment padding, preserves following SDK offsets */
     const char *help;
     /* Optional count unscrolled icon positions, owned by the caller. Divider
      * resize/auto-fit emits DU_EV_CHANGE with index = column. */
