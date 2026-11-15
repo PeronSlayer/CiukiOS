@@ -11,6 +11,7 @@ import argparse
 import importlib.util
 import io
 import os
+import re
 from pathlib import Path
 import subprocess
 import tarfile
@@ -62,11 +63,12 @@ def build(folder, sanitize, reference=None):
     return binary
 
 
-def run(binary, theme, check):
+def run(binary, theme, check, queued=False):
     portrait, store = assets()
     args = [str(binary), str(portrait), str(store), theme] + (["check"] if check else [])
     return subprocess.run(args, capture_output=True, text=True,
-                          env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+                          env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0",
+                               **({"CIUKI_BENCH_QUEUED": "1"} if queued else {})})
 
 
 class InteractionTests(unittest.TestCase):
@@ -76,10 +78,21 @@ class InteractionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="fx-t23desk-", dir=parent) as temp:
             binary = build(Path(temp), sanitize=True)
             for theme in THEMES:
-                with self.subTest(theme=theme):
-                    result = run(binary, theme, check=True)
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertIn("PASS interaction benchmark", result.stdout)
+                measurements = {}
+                for queued in (False, True):
+                    with self.subTest(theme=theme, queued=queued):
+                        result = run(binary, theme, check=True, queued=queued)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertIn("PASS interaction benchmark", result.stdout)
+                        measurements[queued] = {
+                            dict(re.findall(r"(\w+)=([^ ]+)", line))["scenario"]:
+                            dict(re.findall(r"(\w+)=([^ ]+)", line))
+                            for line in result.stdout.splitlines() if line.startswith("INTERACT ")}
+                for scenario in ("window-drag-760x520", "start-menu-open-hover-close"):
+                    old, new = measurements[False][scenario], measurements[True][scenario]
+                    for key in ("fills", "copies", "cpu_presents", "lfb_bytes_per_frame", "scene_px_per_frame", "engine_px_per_frame"):
+                        self.assertEqual(old[key], new[key], (theme, scenario, key))
+                    self.assertLess(float(new["requests_per_frame"]), float(old["requests_per_frame"]), (theme, scenario))
 
 
 if __name__ == "__main__":
@@ -93,10 +106,11 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="fx-t23desk-bench-", dir=parent) as temp:
             binary = build(Path(temp), sanitize=False, reference=args.reference)
             for theme in THEMES:
-                result = run(binary, theme, check=False)
-                print(result.stdout, end="")
-                if result.returncode:
-                    print(result.stderr)
-                    raise SystemExit(result.returncode)
+                for queued in (False, True):
+                    result = run(binary, theme, check=False, queued=queued)
+                    print(result.stdout, end="")
+                    if result.returncode:
+                        print(result.stderr)
+                        raise SystemExit(result.returncode)
     else:
         unittest.main(argv=[__file__, *rest])

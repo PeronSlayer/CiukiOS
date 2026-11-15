@@ -4,6 +4,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/abi.h>
+#include <ciuki/swdib.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/registry.h>
@@ -455,6 +456,8 @@ static int disable_bci(struct savage2d *s, uint32_t control)
     if (check == UINT32_MAX || (check & 0x0fu)) return fail(s, "bci_disable_failed");
     return 0;
 }
+static int queue_finish(struct savage2d *s);
+static int queue_send(struct savage2d *s, const uint32_t *words, unsigned n);
 static int sync_engine(void *ctx)
 {
     struct savage2d *s = ctx;
@@ -475,6 +478,7 @@ static int sync_engine(void *ctx)
     }
     if (s->cpu_safe) return 0;
     if (!s->status_ready) return s->cpu_safe ? 0 : -EIO;
+    if (s->queue_pending && queue_finish(s)) return fault(s);
     s->io.drain(s->io.ctx);
     if (wait_idle(s)) return fault(s);
     return 0;
@@ -631,7 +635,7 @@ int savage2d_render3d_packet(struct savage2d *s, const uint32_t *words, unsigned
 static int submit(struct savage2d *s, const uint32_t *words, unsigned n)
 {
     if (!s->active || s->quarantined) { s->fallbacks++; return -ENODEV; }
-    int err = send_bci(s, words, n);
+    int err = s->queueing ? queue_send(s, words, n) : send_bci(s, words, n);
     if (err) return err;
     s->operations++;
     if (s == &engine && !initializing && !probing) note_used();
@@ -709,6 +713,47 @@ static int fifo_send_budget(struct savage2d *s, const uint32_t *words, unsigned 
 }
 static int fifo_send(struct savage2d *s,const uint32_t *words,unsigned n)
 { return fifo_send_budget(s,words,n,0); }
+/* xf86-video-savage 2.3.9 savage_exa.c SavageSolid/SavageCopy:
+ * WaitQueue + BCI_SEND, no idle wait in DoneSolid/DoneCopy. The retained
+ * batch owns the engine until sync, including across FIFO wait slices. */
+static int queue_send(struct savage2d *s, const uint32_t *words, unsigned n)
+{
+    if (!s->queue_pending) {
+        if (sync_engine(s)) return -EIO;
+        s->queue_free=0;
+        s->queue_busy=false;
+        s->io.drain(s->io.ctx);
+    }
+    s->queue_pending=true; s->cpu_safe=false; s->submitted=true;
+    fifo_free=s->queue_free; fifo_busy=s->queue_busy;
+    int e=fifo_send(s,words,n);
+    s->queue_free=fifo_free;
+    s->queue_busy=fifo_busy;
+    fifo_free=0; fifo_busy=false;
+    return e ? fault(s) : 0;
+}
+static int queue_finish(struct savage2d *s)
+{
+    s->queue_pending=false;
+    if (s->supersavage) {
+        /* 2.3.9 savage_driver.c ShadowWait: one nonzero tag after the
+         * stream, never a tag per rectangle. MMIO instead of shadow DMA. */
+        s->event_before=s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS);
+        if (s->event_before==UINT32_MAX) { s->reason="dead_event_mmio"; return -EIO; }
+        s->event_tag=(uint16_t)(s->event_before+1u);
+        if (!s->event_tag) s->event_tag=1;
+        s->event_pending=true;
+        uint32_t fence[]={BCI_WAIT_2D,BCI_EVENT|s->event_tag};
+        fifo_free=s->queue_free; fifo_busy=s->queue_busy;
+        int e=fifo_send(s,fence,ARRAY_SIZE(fence));
+        s->queue_busy=fifo_busy;
+        fifo_free=0; fifo_busy=false; s->queue_free=0;
+        if (e) return e;
+    }
+    if (s->queue_busy && s->io.delay_us(s->io.ctx,POLL_US)) { s->reason="delay_failed"; return -EIO; }
+    s->queue_busy=false;
+    return 0;
+}
 /* fx-t29 (T23 img29 BOOT.LOG 342-350, 459-466): the 256-triangle full-size
  * scene (7168 words) ran into the old single 20 ms stream budget, which was
  * checked between FIFO chunks: the stream stopped inside a triangle and was
@@ -957,6 +1002,54 @@ static int pattern_rect(void *ctx, const struct fb_rect *r, const uint8_t patter
         fg, bg, xy(r->x,r->y), xy(r->width,r->height), lo, hi};
     return submit(s, packet, ARRAY_SIZE(packet));
 }
+static uint32_t command_bits(void *ctx)
+{
+    struct savage2d *s=ctx;
+    return s->active && !s->quarantined ? (1u<<CIUKI_CMD_FILL)|(1u<<CIUKI_CMD_COPY) : 0;
+}
+/* The batch resolver retains exactly this scanout or its offscreen lease.
+ * Do not accept arbitrary system surfaces, aliases, formats or descriptors. */
+static bool command_target(struct savage2d *s, const struct swdib_target *t, uint32_t *row)
+{
+    const struct fb_device *f=s->fb;
+    if (!t || !f || (t->kind!=CIUKI_TARGET_SCANOUT && t->kind!=CIUKI_TARGET_VIDEO) ||
+        !f->pitch || t->offset%f->pitch || t->offset/f->pitch>INT32_MAX ||
+        (uint64_t)f->phys+t->offset!=t->device.phys || t->device.pitch!=f->pitch ||
+        t->device.width!=f->width || t->device.bpp!=f->bpp ||
+        t->device.red_size!=f->red_size || t->device.red_pos!=f->red_pos ||
+        t->device.green_size!=f->green_size || t->device.green_pos!=f->green_pos ||
+        t->device.blue_size!=f->blue_size || t->device.blue_pos!=f->blue_pos ||
+        t->device.generation!=f->generation) return false;
+    *row=(uint32_t)(t->offset/f->pitch);
+    if (t->kind==CIUKI_TARGET_SCANOUT) return !*row && t->device.height==s->height;
+    return s->offscreen_ok && s->write_state>0 && *row>=s->offscreen_first &&
+        (uint64_t)*row+t->device.height<=s->rows;
+}
+static int command(void *ctx, const struct swdib_command *c)
+{
+    struct savage2d *s=ctx;
+    const struct ciuki_batch_record *r=c->record;
+    uint32_t dst_row,src_row=0;
+    if (!r || (r->opcode!=CIUKI_CMD_FILL && r->opcode!=CIUKI_CMD_COPY) ||
+        r->clip_count || !command_target(s,c->dst,&dst_row) ||
+        (r->opcode==CIUKI_CMD_COPY && !command_target(s,c->src,&src_row))) return -EOPNOTSUPP;
+    /* The generic executor handles clipping. Refuse before every write if
+     * the whole rectangle cannot use the engine's global descriptor. */
+    if (r->dx<0 || r->dy<0 || !r->dw || !r->dh ||
+        (uint64_t)(uint32_t)r->dx+r->dw>c->dst->device.width ||
+        (uint64_t)(uint32_t)r->dy+r->dh>c->dst->device.height ||
+        (r->opcode==CIUKI_CMD_COPY && (r->sx<0 || r->sy<0 ||
+         (uint64_t)(uint32_t)r->sx+r->dw>c->src->device.width ||
+         (uint64_t)(uint32_t)r->sy+r->dh>c->src->device.height))) return -EOPNOTSUPP;
+    struct fb_rect dst={r->dx,r->dy+(int32_t)dst_row,(int32_t)r->dw,(int32_t)r->dh};
+    struct fb_rect src={r->sx,r->sy+(int32_t)src_row,(int32_t)r->dw,(int32_t)r->dh};
+    if (!valid_rect(s,&dst) || (r->opcode==CIUKI_CMD_COPY && !valid_rect(s,&src))) return -EOPNOTSUPP;
+    s->queueing=true;
+    int e=r->opcode==CIUKI_CMD_FILL ? fill_rect(s,&dst,swdib_pack(s->fb,r->foreground)) :
+        copy_rect(s,&src,dst.x,dst.y);
+    s->queueing=false;
+    return e;
+}
 static int cursor_show(void *ctx, bool show)
 {
     struct savage2d *s = ctx;
@@ -1158,7 +1251,9 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
     s->descriptor = cfg.descriptor;
     s->ops = (struct accel_ops){s, sync_engine, copy_rect, fill_rect, pattern_rect,
         cursor_set, cursor_move, cursor_show, stop_engine, capabilities, cpu_ready,
-        write_rect, offscreen_rows, set_pause, .verify_write=verify_write, .cursor_off=cursor_off};
+        write_rect, offscreen_rows, set_pause, .verify_write=verify_write, .cursor_off=cursor_off,
+        .command_bits=command_bits, .command=command, .queued_commands=true};
+    s->queueing=s->queue_pending=false; s->queue_free=0;
     /* fx-t29: consumed by this attempt, successful or not. Until it
      * succeeds, the 3D-only containment (the hang, its offscreen target and
      * the graphics-engine-idle proof) stays: a failed re-initialisation

@@ -30,6 +30,7 @@
 enum { W = 1024, H = 768 };
 static const struct desk_box screen = {0, 0, W, H};
 static struct desktop *dk;
+static int queued_mode;
 
 static uint64_t ticks(void)
 {
@@ -47,6 +48,31 @@ static uint64_t fake_time(void) { return clock_ns; }
 static struct {
     uint64_t requests, fills, copies, writes, cursor, presents, lfb_bytes, engine_px, write_px;
 } eng;
+static int command_info(int display,uint32_t generation,struct ciuki_command_info *out)
+{
+    (void)display; (void)generation;
+    *out=(struct ciuki_command_info){.size=sizeof(*out),.version=1,.capabilities=CIUKI_CAP_BATCH,
+        .native_commands=(1u<<CIUKI_CMD_FILL)|(1u<<CIUKI_CMD_COPY)};
+    return 0;
+}
+static int engine_batch(int display,const void *blob,uint32_t bytes,struct ciuki_batch_reply *out)
+{
+    (void)display;
+    const struct ciuki_batch_header *h=blob;
+    const struct ciuki_batch_record *r=(const void *)((const uint8_t *)blob+h->records_offset);
+    assert(bytes==h->total_bytes && h->record_count<=64);
+    eng.requests++;
+    for (unsigned i=0;i<h->record_count;i++) {
+        assert(r[i].opcode==CIUKI_CMD_FILL || r[i].opcode==CIUKI_CMD_COPY);
+        if (r[i].opcode==CIUKI_CMD_FILL) eng.fills++; else eng.copies++;
+        eng.engine_px+=(uint64_t)r[i].dw*r[i].dh;
+    }
+    *out=(struct ciuki_batch_reply){.size=64,.version=1,.state=CIUKI_FENCE_SUCCEEDED,.flags=CIUKI_FENCE_CPU_SAFE,
+        .completed=h->record_count};
+    return 0;
+}
+static int engine_fence(int display,uint64_t id,uint16_t action,uint32_t timeout,struct ciuki_batch_reply *out)
+{ (void)display;(void)id;(void)action;(void)timeout;(void)out;assert(0);return -EIO; }
 static int engine(int display, const struct ciuki_accel_request *q)
 {
     (void)display;
@@ -126,6 +152,7 @@ static void setup(struct desktop *d, const char *portrait, const char *store, co
     d->order = 3;
     d->display_info = display_info;
     d->accel = engine;
+    if (queued_mode) { d->commands=command_info; d->batch=engine_batch; d->fence=engine_fence; }
     desk_accel_reset(d, 1);
     d->mouse_x = 600; d->mouse_y = 700;
     desk_damage_add(&d->damage, screen, W, H);
@@ -180,10 +207,10 @@ static void report(const char *theme, const char *name, const struct sample *s)
 {
     uint64_t n = s->frames ? s->frames : 1;
     uint64_t model = t23_ns(s) / n;
-    printf("INTERACT theme=%s scenario=%s frames=%llu host_cycles_per_frame=%llu host_max_cycles=%llu "
+    printf("INTERACT mode=%s theme=%s scenario=%s frames=%llu host_cycles_per_frame=%llu host_max_cycles=%llu "
            "scene_px_per_frame=%llu compare_px_per_frame=%llu requests_per_frame=%llu.%llu lfb_bytes_per_frame=%llu "
            "engine_px_per_frame=%llu fills=%llu copies=%llu cpu_presents=%llu t23_model_ms_per_frame=%llu.%02llu\n",
-           theme, name, (unsigned long long)s->frames, (unsigned long long)(s->cycles / n), (unsigned long long)s->max_cycles,
+           queued_mode ? "queued" : "synchronous", theme, name, (unsigned long long)s->frames, (unsigned long long)(s->cycles / n), (unsigned long long)s->max_cycles,
            (unsigned long long)(s->scene_px / n), (unsigned long long)(s->compare_px / n),
            (unsigned long long)(s->requests / n), (unsigned long long)(s->requests * 10 / n % 10),
            (unsigned long long)(s->lfb_bytes / n), (unsigned long long)(s->engine_px / n),
@@ -218,6 +245,7 @@ int main(int argc, char **argv)
     assert(argc == 4 || argc == 5);
     int check = argc == 5 && !strcmp(argv[4], "check");
     const char *theme = argv[3];
+    queued_mode=getenv("CIUKI_BENCH_QUEUED")!=NULL;
     struct desktop *d = calloc(1, sizeof(*d)); assert(d);
     setup(d, argv[1], argv[2], theme);
 

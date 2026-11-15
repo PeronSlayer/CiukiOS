@@ -2386,11 +2386,12 @@ static void f1_95_first_fill_after_reset(void)
  * presenter lock between 1 ms slices; this preemption point checks that no
  * lock is held, the request keeps its drawing claim and mode changes wait. */
 static unsigned preempt_calls, preempt_change_refusals;
+static bool queue_fixture;
 void grants_display_yield(void)
 {
     preempt_calls++;
     CHECK(!locks && drawing==PRESENT_BUSY && accel_inflight);
-    if (fbdev_change_begin()==-EBUSY) preempt_change_refusals++;
+    if (!queue_fixture && fbdev_change_begin()==-EBUSY) preempt_change_refusals++;
 }
 static uint8_t *service_storage;
 static void service_prepare(unsigned bpp, unsigned vram_rows, unsigned first)
@@ -2621,6 +2622,104 @@ void savage3d_boot_diagnostic(struct savage2d *s,const struct fb_device *fb)
     CHECK(!locks && !accel_initializing && !accel_queued && !disk_size);
     activation_notifications++;
 }
+static void queued_rectangles(void)
+{
+    /* prepare() supplies a standalone test_engine, not the production
+     * singleton the previously bound registry adapter snapshots. */
+    const struct display_driver *saved_bound=bound, *saved_adapter=adapter;
+    bound=adapter=NULL;
+    for (unsigned bpp=16;bpp<=32;bpp+=16) for (unsigned variant=0;variant<4;variant++) {
+        prepare(bpp);
+        queue_fixture=true;
+        accel_blocked=quarantine_block=false; batch_owner=NULL;
+        m.fifo_model=true; m.fifo_drain=8;
+        if (variant==1) m.reg[SAVAGE_EVENT_STATUS/4]=0xffffu;
+        if (variant==2) m.event_wrong=true;
+        if (variant==3) { m.fifo_used=32; m.fifo_drain=0; }
+        struct {
+            struct ciuki_batch_header h;
+            struct ciuki_batch_record r[23];
+            struct ciuki_batch_target t;
+        } wire={0};
+        wire.h=(struct ciuki_batch_header){CIUKI_BATCH_MAGIC,1,64,sizeof(wire),23,64,64+23*128,1,sizeof(wire),0,0,42,{0}};
+        wire.t=(struct ciuki_batch_target){.kind=CIUKI_TARGET_SCANOUT,.generation=42};
+        for (unsigned i=0;i<23;i++) {
+            wire.r[i]=(struct ciuki_batch_record){.record_bytes=128,.opcode=i ? CIUKI_CMD_COPY : CIUKI_CMD_FILL,
+                .dst=1,.dy=(int)i,.dw=16,.dh=1};
+            if (i) { wire.r[i].src=1; wire.r[i].sy=(int)i-1; }
+            else wire.r[i].foreground=0x123456;
+        }
+        struct display_batch job={.blob=(const uint8_t *)&wire};
+        CHECK(!display_batch_header(&wire,sizeof(wire),&job.header));
+        job.targets[0]=(struct swdib_target){.device=device,.identity=&device,.rights=3,.kind=CIUKI_TARGET_SCANOUT};
+        CHECK(!display_batch_validate(&job));
+        unsigned events=m.events;
+        uint64_t waits=test_engine.idle_waits;
+        int e=fbdev_batch_execute(&job);
+        printf("queued depth=%u variant=%u error=%d completed=%u idle_waits=%llu events=%u reason=%s\n",
+            bpp,variant,e,job.reply.completed,(unsigned long long)(test_engine.idle_waits-waits),m.events-events,
+            test_engine.reason ? test_engine.reason : "none");
+        if (variant<2) {
+            CHECK(!e && job.reply.completed==23 && (job.reply.flags&CIUKI_FENCE_CPU_SAFE));
+            CHECK(test_engine.idle_waits-waits==1 && m.events-events==1);
+            CHECK(!test_engine.queue_pending && test_engine.cpu_safe && !m.fifo_overflow && m.fifo_peak<=32);
+            CHECK(variant!=1 || test_engine.event_tag==1);
+            for (unsigned y=0;y<23;y++) for (unsigned x=0;x<16;x++) CHECK(pixel_is(x,y,0x123456));
+        } else {
+            CHECK(e==-EIO && test_engine.quarantined && !job.reply.completed);
+            CHECK(job.reply.flags&CIUKI_FENCE_PARTIAL_DIRTY);
+            CHECK(!m.fifo_overflow && test_engine.timeouts);
+            if (!test_engine.cpu_safe) CHECK(!(job.reply.flags&CIUKI_FENCE_CPU_SAFE));
+        }
+        /* Refusing clipped/foreign targets must never submit a fragment. */
+        struct swdib_command c={.record=&wire.r[0],.dst=&job.targets[0]};
+        wire.r[0].clip_count=1;
+        unsigned packets=m.packets;
+        CHECK(test_engine.ops.command(test_engine.ops.ctx,&c)==-EOPNOTSUPP && m.packets==packets);
+        /* Dispose this fake device even when recovery deliberately retains
+         * an unsafe drawing claim; the next variant starts a fresh device. */
+        batch_owner=NULL; accel_inflight=false; drawing=0;
+        accel_blocked=quarantine_block=false;
+        finish(); queue_fixture=false;
+    }
+    service_prepare(32,100,64); queue_fixture=true;
+    test_engine.write_state=1; test_engine.offscreen_ok=true;
+    struct {
+        struct ciuki_batch_header h;
+        struct ciuki_batch_record r[3];
+        struct ciuki_batch_target t[2];
+    } cache={0};
+    cache.h=(struct ciuki_batch_header){CIUKI_BATCH_MAGIC,1,64,sizeof(cache),3,64,64+3*128,2,sizeof(cache),0,0,42,{0}};
+    cache.t[0]=(struct ciuki_batch_target){.kind=CIUKI_TARGET_SCANOUT,.generation=42};
+    cache.t[1]=(struct ciuki_batch_target){.kind=CIUKI_TARGET_VIDEO,.generation=42,.reserved={video_cache_epoch}};
+    cache.r[0]=(struct ciuki_batch_record){.record_bytes=128,.opcode=CIUKI_CMD_FILL,.dst=2,.dw=16,.dh=4,.foreground=0xabcdef};
+    cache.r[1]=(struct ciuki_batch_record){.record_bytes=128,.opcode=CIUKI_CMD_COPY,.src=2,.dst=1,.dy=10,.dw=16,.dh=4};
+    cache.r[2]=(struct ciuki_batch_record){.record_bytes=128,.opcode=CIUKI_CMD_COPY,.src=1,.dst=1,.sy=10,.dx=1,.dy=11,.dw=16,.dh=4};
+    struct display_batch cached={.blob=(const uint8_t *)&cache};
+    CHECK(!display_batch_header(&cache,sizeof(cache),&cached.header));
+    cached.targets[0]=(struct swdib_target){.device=device,.identity=&device,.rights=3,.kind=CIUKI_TARGET_SCANOUT};
+    CHECK(!video_target_locked(42,&cached.targets[1]));
+    int cache_error=display_batch_validate(&cached);
+    uint32_t target_row=0;
+    CHECK(command_target(&test_engine,&cached.targets[0],&target_row));
+    CHECK(command_target(&test_engine,&cached.targets[1],&target_row) && target_row==64);
+    if (!cache_error) cache_error=fbdev_batch_execute(&cached);
+    printf("queued cache error=%d completed=%u reason=%s\n",cache_error,cached.reply.completed,test_engine.reason ? test_engine.reason : "none");
+    CHECK(!cache_error && cached.reply.completed==3);
+    for (unsigned y=11;y<15;y++) for (unsigned x=1;x<17;x++) CHECK(pixel_is(x,y,0xabcdef));
+    service_finish(100); queue_fixture=false;
+
+    prepare(32); m.async_parser=m.exact_clock=true;
+    struct swdib_target t={.device=device,.identity=&device,.rights=3,.kind=CIUKI_TARGET_SCANOUT};
+    struct ciuki_batch_record r={.opcode=CIUKI_CMD_FILL,.dw=16,.dh=1,.foreground=0xabcdef};
+    struct swdib_command c={.record=&r,.dst=&t};
+    CHECK(!test_engine.ops.command(&test_engine,&c));
+    CHECK(test_engine.queue_pending && !test_engine.cpu_safe && m.deferred_count==4 && !pixel_is(0,0,0xabcdef));
+    CHECK(!test_engine.ops.sync(&test_engine) && pixel_is(0,0,0xabcdef) && test_engine.cpu_safe && !m.deferred_count);
+    finish();
+    bound=saved_bound; adapter=saved_adapter;
+    puts("fx-savage2dq queued 16/32-bit frame: 23 dependent rectangles, one idle/event, FIFO <=32, tag wrap, delayed parser fenced, bounded wrong-event/full-FIFO containment, clean refusal PASS");
+}
 int main(void)
 {
     sweep_persistence();
@@ -2644,6 +2743,7 @@ int main(void)
     hardware_sweep_default();
     f1_95_first_fill_after_reset();
     f2_92_service(32); f2_92_service(16);
+    queued_rectangles();
     f2_92_offscreen_span(); f2_92_used_and_flip();
     boot_fixture_accel(false);
     for (int32_t id=-1;id<=96;id++) {

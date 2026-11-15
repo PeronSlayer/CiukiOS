@@ -1968,6 +1968,44 @@ static int command_submit_targets(struct desktop *d, const struct ciuki_batch_re
 static int command_submit(struct desktop *d, const struct ciuki_batch_record *records, unsigned count,
                            const void *payload, unsigned bytes)
 { return command_submit_targets(d,records,count,payload,bytes,0); }
+/* Keep the frame's engine operations ordered. A CPU present is an access
+ * boundary: retire the queued stream before it touches scanout. Each batch
+ * retains its video targets and synchronizes once before returning. */
+static int frame_flush(struct desktop *d)
+{
+    unsigned n=d->frame_command_count;
+    if (!n) return 0;
+    d->frame_command_count=d->frame_command_samples=0;
+    int video=d->frame_command_video; d->frame_command_video=0;
+    d->presents++; d->frame_stats.presents++;
+    return command_submit_targets(d,d->frame_commands,n,NULL,0,video);
+}
+static int frame_accel(struct desktop *d, struct ciuki_accel_request *q)
+{
+    unsigned op=q->operation==CIUKI_ACCEL_COPY ? CIUKI_CMD_COPY : CIUKI_CMD_FILL;
+    if (!d->frame_queueing || !(d->command_native&(1u<<op))) {
+        int e=frame_flush(d);
+        if (e) return e;
+        d->presents++; d->frame_stats.presents++;
+        return accel_call(d,q);
+    }
+    uint64_t samples=(uint64_t)q->rect.width*q->rect.height;
+    if (d->frame_command_count==64 || samples+d->frame_command_samples>CIUKI_BATCH_MAX_SAMPLES) {
+        int e=frame_flush(d); if (e) return e;
+    }
+    struct ciuki_batch_record r={.opcode=(uint16_t)op,.dst=1,
+        .dx=q->rect.dst_x,.dy=q->rect.dst_y,.dw=q->rect.width,.dh=q->rect.height};
+    if (op==CIUKI_CMD_FILL) r.foreground=q->colour;
+    else {
+        r.src=1; r.sx=q->rect.src_x; r.sy=q->rect.src_y;
+        if (r.sy>=(int)d->vram_first && d->vram_end>d->vram_first) {
+            r.src=2; r.sy-=(int)d->vram_first; d->frame_command_video=1;
+        }
+    }
+    d->frame_commands[d->frame_command_count++]=r;
+    d->frame_command_samples+=(unsigned)samples;
+    return 0;
+}
 /* f2-96: one pointer on screen. CURSOR_SET hides the hardware cursor before
  * loading the shape (native cursor_set), so a loaded cursor is hidden
  * until the frame's MOVE and SHOW. */
@@ -2122,7 +2160,7 @@ static void ram_copy(struct desktop *d, const struct ciuki_rect *r)
 static int screen_copy(struct desktop *d, const struct ciuki_rect *r)
 {
     struct ciuki_accel_request q={.operation=CIUKI_ACCEL_COPY,.rect=*r};
-    if (accel_call(d,&q)) {
+    if (frame_accel(d,&q)) {
         d->frame_stats.accel_fallback++;
         d->scanout_valid=0;
         d->accel_caps=accel_query(d);
@@ -2130,7 +2168,7 @@ static int screen_copy(struct desktop *d, const struct ciuki_rect *r)
         desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
         return -1;
     }
-    d->presents++; d->frame_stats.presents++; d->frame_stats.accel_copies++;
+    d->frame_stats.accel_copies++;
     return 0;
 }
 static int region_cut(pixman_region32_t *region, struct desk_box b)
@@ -2698,6 +2736,7 @@ static int present_box_raw(struct desktop *d, struct desk_box b)
     int cached=engine && d->vram_end && b.w>=DESK_VRAM_MIN_W;
     if (!engine || d->restore_cpu_frame) {
         struct ciuki_rect r={b.x,b.y,b.x,b.y,(uint32_t)b.w,(uint32_t)b.h};
+        if (frame_flush(d)) return engine_failed(d);
         if (d->ops.present(d->display,d->output,&r)) return -1;
         d->frame_stats.lfb_bytes+=(uint64_t)b.w*b.h*(d->lfb_bytes_per_pixel ? d->lfb_bytes_per_pixel : 4);
         d->presents++; d->frame_stats.presents++; return 0;
@@ -2716,8 +2755,8 @@ static int present_box_raw(struct desktop *d, struct desk_box b)
                    nx==hit_x && ny==hit_y+(bottom-y)) { bottom++; next=-1; }
             struct ciuki_accel_request q={.operation=CIUKI_ACCEL_COPY,
                 .rect={hit_x,hit_y,b.x,y,(uint32_t)b.w,(uint32_t)(bottom-y)}};
-            if (accel_call(d,&q)) return engine_failed(d);
-            d->presents++; d->frame_stats.presents++; d->frame_stats.accel_copies++;
+            if (frame_accel(d,&q)) return engine_failed(d);
+            d->frame_stats.accel_copies++;
             d->frame_stats.cache_rows+=(uint64_t)(bottom-y);
             y=bottom;
             if (y<b.y+b.h) {
@@ -2738,7 +2777,7 @@ static int present_box_raw(struct desktop *d, struct desk_box b)
                 struct ciuki_batch_record r={.opcode=CIUKI_CMD_SCALED,.src=1,
                     .sx=b.x,.sy=y-1,.sw=(unsigned)b.w,.sh=1,.dx=b.x,.dy=y,
                     .dw=(unsigned)b.w,.dh=(unsigned)(bottom-y),.filter=CIUKI_FILTER_NEAREST_EDGE};
-                if (command_submit(d,&r,1,NULL,0)) return engine_failed(d);
+                if (frame_flush(d) || command_submit(d,&r,1,NULL,0)) return engine_failed(d);
                 d->presents++; d->frame_stats.presents++;
                 y=bottom;
                 if (cached && y<b.y+b.h) hit=vram_lookup(d,b,y,&hit_x,&hit_y);
@@ -2774,14 +2813,16 @@ static int present_box_raw(struct desktop *d, struct desk_box b)
         int filled=0;
         if (solid) {
             struct ciuki_accel_request q={.operation=CIUKI_ACCEL_FILL,.colour=row[0],.rect=r};
-            if (accel_call(d,&q)) return engine_failed(d);
+            if (frame_accel(d,&q)) return engine_failed(d);
             filled=1; d->frame_stats.accel_fills++;
         }
         if (!filled) {
+            if (frame_flush(d)) return engine_failed(d);
             if (d->ops.present(d->display,d->output,&r)) return -1;
             d->frame_stats.lfb_bytes+=(uint64_t)r.width*r.height*(d->lfb_bytes_per_pixel ? d->lfb_bytes_per_pixel : 4);
         }
-        d->presents++; d->frame_stats.presents++; y=bottom;
+        if (!filled) { d->presents++; d->frame_stats.presents++; }
+        y=bottom;
     }
     return 0;
 }
@@ -3215,6 +3256,8 @@ static int redraw_frame(struct desktop *d)
      * its damage straight from its surface (direct_present). Otherwise a
      * frame that touches its older RAM pixels recomposes them first. */
     int direct=d->direct_settling ? -1 : direct_client(d), complete=1;
+    d->frame_queueing=d->batch && d->fence && (d->accel_caps&1u) &&
+        (d->command_caps&CIUKI_CAP_BATCH) && !d->restore_cpu_frame;
     if (direct<0) direct_settle_damage(d);
     if (direct>=0) {
         begin=time_now(d);
@@ -3290,6 +3333,9 @@ static int redraw_frame(struct desktop *d)
     pixman_region32_fini(&copied);pixman_region32_fini(&move_region); pixman_region32_fini(&damage_region);
     }
     d->direct_settling=0;
+    if (complete) { if (frame_flush(d)) { engine_failed(d); complete=0; } }
+    else d->frame_command_count=d->frame_command_samples=0;
+    d->frame_queueing=d->frame_command_video=0;
     /* Faults hide the hardware pointer (the kernel clears it when it stops
      * or quarantines the engine). Reconstruct with a software cursor before
      * acknowledging either launch or a display-mode change. fx-accellost: a

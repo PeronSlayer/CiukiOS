@@ -196,11 +196,13 @@ static uint32_t stretch_features(void *ctx) { (void)ctx; return CIUKI_CAP_STRETC
 static unsigned native_calls, accepted;
 static int cmd_error;
 static unsigned error_at;
+static bool queued_check;
 static void command_limits(void *ctx, uint32_t *w, uint32_t *h) { (void)ctx; *w=*h=64; }
 static uint32_t command_bits(void *ctx) { (void)ctx; return 0x7ffe; }
 static int command_native(void *ctx, const struct swdib_command *c)
 {
     (void)ctx; native_calls++;
+    if (queued_check) CHECK(!job.reply.completed && !syncs);
     CHECK(locks==1 && drawing==PRESENT_BUSY && accel_inflight);
     int error=error_at && native_calls!=error_at ? 0 : cmd_error;
     if (error==-EOPNOTSUPP) return error;
@@ -225,6 +227,23 @@ static void make_job(unsigned count)
 }
 static void batch_tests(void)
 {
+    setup(); activate(); make_job(3); command_ops.queued_commands=true; queued_check=true;
+    CHECK(!display_batch_validate(&job)); CHECK(!fbdev_batch_execute(&job));
+    queued_check=false;
+    CHECK(native_calls==3 && syncs==2 && job.reply.completed==3); /* final marker + recovery proof */
+    setup(); activate(); make_job(3); command_ops.queued_commands=true;
+    cmd_error=-EOPNOTSUPP; error_at=2;
+    CHECK(!display_batch_validate(&job)); CHECK(!fbdev_batch_execute(&job));
+    CHECK(native_calls==3 && syncs==3 && job.reply.completed==3); /* before CPU, final, recovery */
+    setup(); activate(); make_job(3); command_ops.queued_commands=true; sliced=true;
+    CHECK(!display_batch_validate(&job)); CHECK(fbdev_batch_execute(&job)==-ECANCELED);
+    CHECK(job.reply.completed==1 && !(job.reply.flags&CIUKI_FENCE_PARTIAL_DIRTY) &&
+        (job.reply.flags&CIUKI_FENCE_CPU_SAFE) && !quarantined);
+    setup(); activate(); make_job(3); command_ops.queued_commands=true;
+    cmd_error=-EIO; error_at=2; stop_fail=true;
+    CHECK(!display_batch_validate(&job)); CHECK(fbdev_batch_execute(&job)==-EIO);
+    CHECK(!job.reply.completed && (job.reply.flags&CIUKI_FENCE_PARTIAL_DIRTY) && !(job.reply.flags&CIUKI_FENCE_CPU_SAFE));
+    unsafe=false; stop_fail=false; CHECK(fbdev_batch_recover(&job));
     for (unsigned enabled=0;enabled<3;enabled++) {
         setup(); activate(); make_job(1);
         wire.r[0]=(struct ciuki_batch_record){.opcode=CIUKI_CMD_SCALED,.record_bytes=128,.src=1,.dst=1,

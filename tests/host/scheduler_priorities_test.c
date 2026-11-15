@@ -564,6 +564,29 @@ static void compositor_class_test(void)
     task_set_inherited(&middle,0); task_focus(0); ui.process=0; priority_update(&ui);
     puts("fx-t23desk compositor class: foreground level beside the focused application, starvation dispatch beside an inherited level 15, kernel tasks unchanged PASS");
 }
+/* fx-savage2dq: the trial's w32srv#46 -> hl.exe#125 level 15 must
+ * protect a live request only. Reply/revoke ends the transitive donation
+ * before the game becomes CPU bound for seconds. Other donors still win. */
+static void channel_request_lifetime(void)
+{
+    priority_reset();
+    ui.id=46; middle.id=125; strcpy(ui.name,"w32srv"); strcpy(middle.name,"hl.exe");
+    task_set_inherited(&ui,15);
+    running(&ui); ksync_depend(&middle,&locks[0],KSYNC_DEPEND_CHANNEL);
+    CHECK(middle.inherited_priority==15 && middle.effective_priority==15);
+    running(&middle); ksync_depend_revoke(&middle,&locks[0]);
+    CHECK(!ui.depends_on && !middle.inherited_priority && middle.effective_priority==7);
+    for (unsigned i=0;i<3000;i++) { run_tick(0); CHECK(middle.effective_priority==7); }
+    task_set_inherited(&ui,15);
+    running(&ui); ksync_depend(&middle,&locks[0],KSYNC_DEPEND_CHANNEL);
+    task_set_base(&hog,P_NORMAL,9);
+    running(&hog); ksync_depend(&middle,&locks[1],KSYNC_DEPEND_DRIVE);
+    CHECK(middle.effective_priority==15);
+    running(&middle); ksync_depend_revoke(&middle,&locks[0]);
+    CHECK(middle.inherited_priority==9);
+    ksync_depend_revoke(&middle,&locks[1]); CHECK(middle.effective_priority==7);
+    puts("fx-savage2dq channel lifetime: trial 46 -> 125 level 15, reply drops immediately, 3 s CPU work at base, independent donor retained PASS");
+}
 #ifndef SCHED_PRIORITIES_TEST_MAIN
 #define SCHED_PRIORITIES_TEST_MAIN main
 #endif
@@ -574,6 +597,6 @@ int SCHED_PRIORITIES_TEST_MAIN(int argc,char **argv)
     device_donation_recovery();
     input_and_io();completion_test();inversion_test();withdrawal_tests();cycle_test();fifo_test();fifo_cancellation();combined_load();saturation_test();
     input_forwarding();dosvm_wait_dependency_test();dosvm_wait_combined_load();
-    reservation_inheritance_test();holder_dispatch_test();foreground_process_test();compositor_class_test();
+    reservation_inheritance_test();holder_dispatch_test();foreground_process_test();compositor_class_test();channel_request_lifetime();
     return 0;
 }

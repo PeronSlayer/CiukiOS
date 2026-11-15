@@ -71,6 +71,8 @@ struct savage2d {
     /* submitted includes BCI register setup, before drawing is enabled. */
     bool mmio_saved, status_ready, submitted, final_idle_checked;
     bool event_pending;
+    bool queueing, queue_pending, queue_busy; /* native batch only, drained by sync */
+    unsigned queue_free; /* conservative FIFO credits for this 2D stream */
     /* Never set by normal 2D activation. Only a completed guarded offscreen
      * 3D qualification may enable this shared-owner transport. */
     bool render3d_qualified;

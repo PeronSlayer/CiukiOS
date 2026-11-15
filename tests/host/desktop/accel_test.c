@@ -36,7 +36,18 @@ static unsigned writes, cache_copies, fail_write;
 static uint64_t written_pixels, engine_copied_pixels;
 static struct ciuki_accel_request cursor;
 static unsigned stretches;
+static unsigned batch_requests, batch_operations;
 static int stretch_fail;
+static int queued_info(int fd,uint32_t generation,struct ciuki_command_info *out);
+static int queued_batch(int fd,const void *wire,uint32_t bytes,struct ciuki_batch_reply *reply);
+static int queued_info(int fd,uint32_t generation,struct ciuki_command_info *out)
+{
+    assert(fd==7 && generation==expected_generation);
+    *out=(struct ciuki_command_info){.size=sizeof(*out),.version=1,
+        .native_commands=(caps&1u) ? (1u<<CIUKI_CMD_FILL)|(1u<<CIUKI_CMD_COPY) : 0,
+        .capabilities=(caps&1u) ? CIUKI_CAP_BATCH : 0};
+    return 0;
+}
 static int stretch_info(int fd,uint32_t generation,struct ciuki_command_info *out)
 {
     assert(fd==7 && generation==55);
@@ -104,7 +115,12 @@ static int service(int display,const struct ciuki_accel_request *q)
 {
     assert(display==7 && q->size==sizeof(*q) && q->generation==expected_generation);
     if (q->operation==CIUKI_ACCEL_CACHE_EPOCH) return (int)cache_epoch;
-    if (q->operation==CIUKI_ACCEL_QUERY) return caps;
+    if (q->operation==CIUKI_ACCEL_QUERY) {
+        if (getenv("CIUKI_TEST_QUEUED") && !d.commands) {
+            d.commands=queued_info; d.batch=queued_batch; d.fence=stretch_fence;
+        }
+        return caps;
+    }
     if (q->operation==CIUKI_ACCEL_OFFSCREEN) return (caps&1u) && vram_end ? (int)(vram_end<<16|vram_first) : 0;
     if (q->operation==CIUKI_ACCEL_WRITE) {
         /* Uploads target engine-only rows only, never the visible frame. */
@@ -149,6 +165,26 @@ static int service(int display,const struct ciuki_accel_request *q)
         cursor_moves++; cursor_x=q->rect.dst_x; cursor_y=q->rect.dst_y;
     } else if (q->operation==CIUKI_ACCEL_CURSOR_SHOW) shown=q->colour!=0;
     return 0;
+}
+static int queued_batch(int fd,const void *wire,uint32_t bytes,struct ciuki_batch_reply *reply)
+{
+    const struct ciuki_batch_header *h=wire;
+    assert(fd==7 && bytes==h->total_bytes && h->record_count<=64);
+    const struct ciuki_batch_record *r=(const void *)((const uint8_t *)wire+h->records_offset);
+    int e=0;
+    batch_requests++;
+    for (unsigned i=0;i<h->record_count;i++) {
+        assert(r[i].opcode==CIUKI_CMD_FILL || r[i].opcode==CIUKI_CMD_COPY);
+        struct ciuki_accel_request q={.size=sizeof(q),.generation=expected_generation,
+            .operation=r[i].opcode==CIUKI_CMD_COPY ? CIUKI_ACCEL_COPY : CIUKI_ACCEL_FILL,
+            .colour=r[i].foreground,.rect={r[i].sx,r[i].sy,r[i].dx,r[i].dy,r[i].dw,r[i].dh}};
+        if (r[i].src==2) q.rect.src_y+=(int)vram_first;
+        e=service(fd,&q); if (e) break;
+        batch_operations++;
+    }
+    *reply=(struct ciuki_batch_reply){.size=64,.version=1,.state=e ? CIUKI_FENCE_STOPPED : CIUKI_FENCE_SUCCEEDED,
+        .flags=CIUKI_FENCE_CPU_SAFE};
+    return e;
 }
 static void identical_frame(void)
 {
@@ -231,6 +267,7 @@ static void dirty_client(int i)
 { desk_damage_add(&d.damage,desk_content(&d.clients[i]),d.width,d.height); }
 static void scenario(unsigned available)
 {
+    batch_requests=batch_operations=0;
     fake_reset();struct desk_ops ops=fake_ops;ops.present=upload;
     desk_init(&d,&ops,640,480);d.display=7;
     d.pixels=calloc((size_t)d.width*d.height,4);scanout=calloc((size_t)d.width*d.height,4);assert(d.pixels && scanout);
@@ -347,7 +384,7 @@ static void scenario(unsigned available)
     desk_drop_client(&d,j);redraw();
     printf("desktop accel=%u normal frames identical: copies=%u fills=%u uploads=%u uploaded_pixels=%llu cursor_motion_uploads=%u\n",
         available,copies,fills,uploads,(unsigned long long)uploaded_pixels,cursor_uploads);
-    assert(d.stats.presents==copies+fills+uploads);
+    assert(d.stats.presents==copies+fills+uploads-batch_operations+batch_requests);
     assert(d.stats.lfb_bytes==uploaded_pixels*4);
     /* Enlarged software frames repeat non-solid scanlines. Their first row
      * is CPU-uploaded; duplicates must use actual screen copies when present. */

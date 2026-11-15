@@ -889,6 +889,9 @@ struct desktop {
     uint64_t recovering_fence;
     int hw_colour_cursor;
     uint32_t command_native, command_video_row;
+    struct ciuki_batch_record frame_commands[64];
+    unsigned frame_command_count, frame_command_samples;
+    int frame_queueing, frame_command_video;
     int command_video_valid;
     struct ciuki_framebuffer_info command_format;
     struct desk_box command_old_box;

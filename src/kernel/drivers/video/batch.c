@@ -99,6 +99,7 @@ int display_batch_execute(struct display_batch *b, const struct display_batch_op
     struct ciuki_batch_reply *q=&b->reply;
     int e=ops->begin(ops->ctx,b); if (e) return e;
     q->state=CIUKI_FENCE_RUNNING; q->admitted=b->header.record_count; q->generation=b->header.generation;
+    unsigned submitted=0;
     for (unsigned i=0;i<b->header.record_count;i++) {
         q->first_uncompleted=i;
         if (b->cancel || (ops->cancelled && ops->cancelled(ops->ctx))) {
@@ -108,7 +109,10 @@ int display_batch_execute(struct display_batch *b, const struct display_batch_op
         unsigned op=c.record->opcode;
         bool native=op!=CIUKI_CMD_SYNC;
         if (b->noop[i]) { e=0; native=false; }
-        else if (op==CIUKI_CMD_SYNC) e=ops->sync(ops->ctx);
+        else if (op==CIUKI_CMD_SYNC) {
+            e=ops->sync(ops->ctx);
+            if (!e) q->completed=i;
+        }
         else if ((op==CIUKI_CMD_CURSOR_MOVE || op==CIUKI_CMD_CURSOR_SHOW) && !b->cursor_shape) { e=-EINVAL; break; }
         else {
             e=ops->native(ops->ctx,&c);
@@ -116,9 +120,12 @@ int display_batch_execute(struct display_batch *b, const struct display_batch_op
                 native=false;
                 /* A clean refusal is the ONLY replay path. Synchronize both
                  * endpoints (the full synchronous engine), never guess a map. */
-                if (!c.dst->device.mapped || (c.src && !c.src->device.mapped)) { e=-EAGAIN; break; }
                 e=ops->sync(ops->ctx);
-                if (!e) swdib_execute(&c,ops->tile,ops->ctx);
+                if (!e) {
+                    q->completed=i;
+                    if (!c.dst->device.mapped || (c.src && !c.src->device.mapped)) { e=-EAGAIN; break; }
+                    swdib_execute(&c,ops->tile,ops->ctx);
+                }
             } else if (e==-EOPNOTSUPP) break;
         }
         if (e) {
@@ -128,12 +135,31 @@ int display_batch_execute(struct display_batch *b, const struct display_batch_op
             e=e==-ETIMEDOUT ? e : -EIO; break;
         }
         if (op==CIUKI_CMD_CURSOR_MONO_SET || op==CIUKI_CMD_CURSOR_ARGB_SET) b->cursor_shape=true;
-        if ((e=ops->sync(ops->ctx))) { q->flags|=CIUKI_FENCE_PARTIAL_DIRTY; e=e==-ETIMEDOUT ? e : -EIO; break; }
-        q->completed=i+1;
+        submitted=i+1;
+        if (!ops->queued_native) {
+            if ((e=ops->sync(ops->ctx))) { q->flags|=CIUKI_FENCE_PARTIAL_DIRTY; e=e==-ETIMEDOUT ? e : -EIO; break; }
+            q->completed=i+1;
+        } else if (!native && q->completed==i) q->completed=i+1;
         if (ops->count) ops->count(ops->ctx,op,native);
         if (ops->tile) ops->tile(ops->ctx);
     }
+    /* EXA-style native streams retire together, never claim a submitted
+     * rectangle complete before its marker. A CPU fallback above retires
+     * the preceding prefix before it touches either endpoint. */
+    if (!e && ops->queued_native) {
+        e=ops->sync(ops->ctx);
+        if (e) { q->flags|=CIUKI_FENCE_PARTIAL_DIRTY; e=e==-ETIMEDOUT ? e : -EIO; }
+        else q->completed=b->header.record_count;
+    }
+    /* Cancellation and clean refusals stop at a command boundary. Retire
+     * the accepted prefix without quarantining a healthy queued engine. */
+    if (e && ops->queued_native && submitted>q->completed && !(q->flags&CIUKI_FENCE_PARTIAL_DIRTY)) {
+        int stopped=ops->sync(ops->ctx);
+        if (!stopped) q->completed=submitted;
+        else { q->flags|=CIUKI_FENCE_PARTIAL_DIRTY; e=stopped==-ETIMEDOUT ? stopped : -EIO; }
+    }
     if (b->cancel) q->flags|=CIUKI_FENCE_CANCEL_REQUESTED;
+    if (e && submitted>q->completed) q->flags|=CIUKI_FENCE_PARTIAL_DIRTY;
     q->error=e;
     q->first_uncompleted=e ? q->completed : UINT32_MAX;
     terminal(b,ops);

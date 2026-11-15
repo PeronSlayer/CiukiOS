@@ -309,7 +309,7 @@ int main(int argc,char **argv)
                 (packet.kind==W32R_BEGIN || packet.kind==W32R_WRITE) && clients[i].session.received==clients[i].session.total ?
                     clients[i].session.started:rpc_started);
             memset(&m,0,sizeof(m));m.length=256;memcpy(m.data,&reply,256);
-            if(ciuki_channel_send(clients[i].fd,&m,1)<0){wr_exit(&s,clients[i].session.pid);wr_session_close(&clients[i].session);close(clients[i].fd);clients[i].fd=-1;}
+            if(ciuki_channel_send(clients[i].fd,&m,DONTWAIT|CIUKI_CHANNEL_REPLY)<0){wr_exit(&s,clients[i].session.pid);wr_session_close(&clients[i].session);close(clients[i].fd);clients[i].fd=-1;}
         }
         uint64_t time=now();
         int restart_work=shell&&ws_restart_tick(shell); /* one WININIT.INI line per iteration */

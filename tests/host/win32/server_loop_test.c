@@ -127,7 +127,7 @@ int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
         uint32_t magic;memcpy(&magic,m->data,4);assert(magic==W32C_WATCH_MAGIC);
         console_notifications++;return 1;
     }
-    assert(fd==123 && flags==1 && m->length==256);
+    assert(fd==123 && flags==(DONTWAIT|CIUKI_CHANNEL_REPLY) && m->length==256);
     struct w32r_packet p;memcpy(&p,m->data,256);assert(!p.error);
     /* Reading the completed transaction below must succeed too. */
     assert(p.total==sizeof(struct w32r_reply));

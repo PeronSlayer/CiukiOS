@@ -943,6 +943,14 @@ these. No priority elevation is exposed to ordinary clients.
 #define CIUKI_CHANNEL_FOCUS 2u
 #define CIUKI_CHANNEL_UNFOCUS 4u
 #define CIUKI_CHANNEL_INPUT 8u
+```
+
+Ordinary RPC response: consume one peer request credit on delivery and
+create no reverse dependency. Unprivileged; does not alter the payload.
+Framed services/readiness channels reject it (their boundary is explicit).
+
+```c
+#define CIUKI_CHANNEL_REPLY 16u
 #define CIUKI_INPUT_KEY 1
 #define CIUKI_INPUT_TEXT 2
 #define CIUKI_INPUT_MOTION 3

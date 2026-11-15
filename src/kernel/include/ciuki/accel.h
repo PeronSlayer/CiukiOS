@@ -36,7 +36,8 @@ struct accel_ops {
     int (*verify_write)(void *);
     /* Part C: whole-record preparation/submission. Receives only immutable
      * kernel staging and retained targets, with one clip union. A refusal
-     * must precede ALL fragments and cursor changes. Success proves idle.
+     * must precede ALL fragments and cursor changes. Success proves idle,
+     * except when queued_commands is set: sync then proves completion.
      * Only scanout/video targets are eligible; system surfaces use swdib.
      * command_bits uses (1u << CIUKI_CMD_*). ARGB is exact premultiplied
      * composition at current bpp, otherwise it must not be advertised. */
@@ -51,8 +52,10 @@ struct accel_ops {
      * engine that no longer offers it (capability bit 1 cleared by a
      * quarantine). The cursor is not an engine writer. 0: hidden or none. */
     int (*cursor_off)(void *);
+    bool queued_commands; /* command() only; legacy entry points stay synchronous */
 };
 struct vfs;
-/* -EOPNOTSUPP guarantees no submission and no modified pixels. Success
- * proves completion. Any other error may have partially executed. */
+/* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy
+ * success proves completion; queued command success needs sync. Any other
+ * error may have partially executed. */
 #endif
