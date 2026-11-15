@@ -1751,6 +1751,7 @@ checks, including accesses through poll, mmap/sections, dup and inheritance.
 | AUDIO_CAPTURE_CAPS, AUDIO_CAPTURE_ACQUIRE, AUDIO_CAPTURE_RELEASE, AUDIO_CAPTURE_START, AUDIO_CAPTURE_READ, AUDIO_CAPTURE_STOP | Readable capture fd plus exclusive reservation; abi.h:1604–1607, :1646–1647; audio/audio_dev.c:1020–1081 | own-session active local capture owner; release/revoke at logoff before the next session. |
 | MIXER_GET_MASTER, MIXER_GET_DIAGNOSTICS, MIXER_GET_LINE | Public mixer read; abi.h:1638, :1640, :1662; audio/audio_dev.c:1101 and :1163–1171 | anyone nonsecret hardware state. |
 | MIXER_SET_MASTER, MIXER_REFRESH_MASTER, MIXER_SET_LINE | Supervisor-installed mixer_control; abi.h:1639, :1641, :1663; audio/audio_dev.c:1102, :1168–1173 | own-session designated mixer owner; administrator/SYSTEM only for persistent machine default. |
+| MIXER_SYNTH_CONTROL (fx-midisf) | Designated desktop or SYSTEM identity on a mixer fd; abi.h MIXER_SYNTH_CONTROL; audio/audio_dev.c, audio/midi_service.c | one system synth renderer; clients reach it only through their own MIDI stream or DOS VM; events are copied and bounded; the renderer handle's close restores FM. |
 
 ### Display/accelerator actions (call 77)
 

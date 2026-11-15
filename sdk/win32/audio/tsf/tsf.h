@@ -635,7 +635,7 @@ static void tsf_region_operator(struct tsf_region* region, tsf_u16 genOper, unio
 			case GEN_FLOAT:      ((       float*)region)[offset]  = amount->shortAmount;     return;
 			case GEN_INT:        ((         int*)region)[offset]  = amount->shortAmount;     return;
 			case GEN_UINT_ADD:   ((unsigned int*)region)[offset] += amount->shortAmount;     return;
-			case GEN_UINT_ADD15: ((unsigned int*)region)[offset] += amount->shortAmount<<15; return;
+			case GEN_UINT_ADD15: ((unsigned int*)region)[offset] += (unsigned int)((int)amount->shortAmount * 32768); return;
 			case GEN_KEYRANGE:   region->lokey = amount->range.lo; region->hikey = amount->range.hi; return;
 			case GEN_VELRANGE:   region->lovel = amount->range.lo; region->hivel = amount->range.hi; return;
 			case GEN_LOOPMODE:   region->loop_mode       = ((amount->wordAmount&3) == 3 ? TSF_LOOPMODE_SUSTAIN : ((amount->wordAmount&3) == 1 ? TSF_LOOPMODE_CONTINUOUS : TSF_LOOPMODE_NONE)); return;
@@ -839,11 +839,18 @@ static int tsf_load_presets(tsf* res, struct tsf_hydra *hydra, unsigned int font
 								zoneRegion.loop_end += pshdr->endLoop;
 								if (pshdr->endLoop > 0) zoneRegion.loop_end -= 1;
 								if (zoneRegion.loop_end > fontSampleCount) zoneRegion.loop_end = fontSampleCount;
-								if (zoneRegion.pitch_keycenter == -1) zoneRegion.pitch_keycenter = pshdr->originalPitch;
+								/* CiukiOS (SoundFont 2.01 7.10): an illegal (128-254) or unpitched (255) originalPitch means key 60. */
+								if (zoneRegion.pitch_keycenter == -1) zoneRegion.pitch_keycenter = (pshdr->originalPitch > 127 ? 60 : pshdr->originalPitch);
 								zoneRegion.tune += pshdr->pitchCorrection;
 								zoneRegion.sample_rate = pshdr->sampleRate;
 								if (zoneRegion.end && zoneRegion.end < fontSampleCount) zoneRegion.end++;
 								else zoneRegion.end = fontSampleCount;
+								/* CiukiOS: adversarial address generators may wrap. Keep
+								 * linear interpolation and loop reads inside smpl. */
+								if (zoneRegion.end >= fontSampleCount) zoneRegion.end = fontSampleCount - 1;
+								if (zoneRegion.offset >= zoneRegion.end) { zoneRegion.lokey = 1; zoneRegion.hikey = 0; }
+								if (zoneRegion.loop_start >= zoneRegion.loop_end || zoneRegion.loop_end >= zoneRegion.end)
+									zoneRegion.loop_mode = TSF_LOOPMODE_NONE;
 
 								preset->regions[region_index] = zoneRegion;
 								region_index++;
@@ -2146,4 +2153,3 @@ TSFDEF float tsf_channel_get_tuning(tsf* f, int channel)
 #endif
 
 #endif //TSF_IMPLEMENTATION
-

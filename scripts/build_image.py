@@ -32,7 +32,8 @@ SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons
                "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
                "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe", "/windows/dialer.exe",
                "/system/services/", "/windows/command/",   # img34: command tools; fx-ota M4: accounts, logon, logon-ui, registry follow the kernel ABI; in the identity
-               "/system/locale/")   # fx-l10n: compiled message catalogs (docs/design/localization.md)
+               "/system/locale/",   # fx-l10n: compiled message catalogs (docs/design/localization.md)
+               "/system/soundfonts/fluidr3_gm.sf2", "/system/soundfonts/fluidr3_ciuki.sf2")   # fx-midisf: bundled banks; user-installed banks are not system files
 IMAGE_BYTES = 512 * 1024 * 1024
 HEADER = struct.Struct("<4sHHIHH")
 DEFAULT_CONFIG = b"safe=0 serial=1\n"
@@ -1030,14 +1031,14 @@ def soundfont_payloads(folder=None):
     require(record.get("schema")==1 and record.get("archive_sha256")==recipe.ARCHIVE_SHA256, "FluidR3 source archive pin")
     banks=record.get("banks", [])
     require({b["file"] for b in banks}=={"FluidR3_GM.sf2", "FluidR3_Ciuki.sf2"} and len(banks)==2, "two FluidR3 banks required")
-    sources={"/WINDOWS/SYSTEM/soundfonts.json":inventory}
+    sources={"/system/SoundFonts/soundfonts.json":inventory}
     for bank in banks:
         name=bank["file"];path=folder/name
         require(path.is_file() and path.stat().st_size==bank["bytes"] and sha256(path)==bank["sha256"], "FluidR3 bank size/hash")
         require(bank.get("license")=="MIT" and bank.get("gm_programs")==128 and bank.get("drum_bank")==128, "FluidR3 GM coverage/licence")
         if name=="FluidR3_GM.sf2":require(bank["sha256"]==recipe.FULL_SHA256, "full FluidR3 pin")
         else:require(bank["bytes"]<=32*1024*1024, "reduced FluidR3 budget")
-        sources["/WINDOWS/SYSTEM/"+name]=path
+        sources["/system/SoundFonts/"+name]=path
     for name in ("LICENSE-FluidR3.txt", "AUTHORS-FluidR3.txt"):
         sources["/system/licenses/"+name]=folder/name
     return sources, record

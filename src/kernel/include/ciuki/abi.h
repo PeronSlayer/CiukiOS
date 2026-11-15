@@ -2445,6 +2445,43 @@ _Static_assert(sizeof(struct ciuki_audio_capture_data)==536,"audio capture data"
 #define AUDIO_CAPTURE_ACQUIRE 0x410eu
 #define AUDIO_CAPTURE_RELEASE 0x410fu
 #define AUDIO_MIDI_WRITE 0x4110u
+/* fx-midisf: one system MIDI synthesizer ("CiukiOS Wavetable Synth").
+ * The desktop's MIDI worker (desktop/system identity only) claims it on its
+ * /dev/mixer handle; native MIDI streams (Win32 midiOut/midiStream/MCI and
+ * native apps) and the DOS VMs' MPU-401/SB MIDI UARTs then reach it as copied,
+ * bounded byte events. Closing the handle or RELEASE restores the FM renderer.
+ * CLAIM enabled=0 pauses routing (FM) during a reload, enabled=1 publishes
+ * readiness. POLL returns up to 64 events; wait_ms (POLL only, at most 1000)
+ * blocks until an event is pending or the time passes. Event byte 0..255 is a
+ * MIDI byte, RESET (256) resets one source, CLOSE (257) retires it, and
+ * GAIN | (left percent << 8) | right percent (each 0..100) is the source's
+ * stream/VM volume. Source numbers are private to one generation. */
+#define MIXER_SYNTH_CONTROL 0x420eu
+#define CIUKI_SYNTH_CLAIM 1u
+#define CIUKI_SYNTH_POLL 2u
+#define CIUKI_SYNTH_RELEASE 3u
+#define CIUKI_SYNTH_RESET 256u
+#define CIUKI_SYNTH_CLOSE 257u
+#define CIUKI_SYNTH_GAIN 65536u
+#define CIUKI_SYNTH_EVENTS 64u
+#define CIUKI_SYNTH_SOURCES 64u
+#define CIUKI_SYNTH_WAIT_MAX 1000u
+struct ciuki_synth_event {
+    uint32_t source;
+    uint32_t byte;
+};
+struct ciuki_synth_batch {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t enabled;
+    uint32_t wait_ms;
+    uint32_t count;
+    uint32_t generation;
+    struct ciuki_synth_event events[64];
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_synth_batch)==544,"synth batch");
 #define AUDIO_SET_PRODUCER_TARGET 0x4112u /* declare this stream's refill target before producing */
 #define AUDIO_CAPTURE_SELECT 0x4115u /* ciuki_audio_endpoint: capture identity before reservation/start */
 #define AUDIO_PLAYBACK_SELECT 0x4114u /* ciuki_audio_endpoint: playback identity before first write; zero resolves preference */

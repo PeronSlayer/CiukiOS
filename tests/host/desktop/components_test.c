@@ -80,7 +80,7 @@ int main(int argc,char **argv)
     assert(win<CP_COMPONENT_MAX && q3<CP_COMPONENT_MAX && rows[q3].requires==(1u<<win));
     assert(cp_components_change(&s,"soundfont",0)==-ENOENT);
     assert(cp_components_change(&s,"soundfont",1)==-ENOENT);
-    assert(exists("/WINDOWS/SYSTEM/FluidR3_GM.sf2"));
+    assert(exists("/system/SoundFonts/FluidR3_GM.sf2"));
     puts("PASS soundfonts: installed system files excluded from removable catalogue; Windows installer dependency follows manifest");
     assert(cp_components_list(&s,rows,1)==-EOVERFLOW);
     link_file("Minesweeper","/Programs/mines"); link_file("Keep","/Programs/control");

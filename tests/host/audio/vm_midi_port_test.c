@@ -62,5 +62,37 @@ int main(void) {
     s->ev[0]=(struct dosvm_audio_event){.generation=7,.kind=DOSVM_EVENT_MIDI_BYTE,.value=0x90};
     CHECK(events_due(s,1)==UINT64_MAX && count==3 && opens==2);
     slot_reset(s,9);CHECK(closes==2);
+#ifdef CIUKI_MIDISF_ROUTE_TEST
+    /* fx-midisf: with the system synth claimed, the VM's MPU-401/SB MIDI
+     * bytes reach the same service after the VM's volume (VM volume/mute
+     * with the SB master and FM levels, as the FM fallback hears them). */
+    struct file_description *renderer=(void *)(uintptr_t)1;
+    struct ciuki_synth_batch batch={.action=CIUKI_SYNTH_CLAIM,.enabled=1};
+    CHECK(!midi_service_control(renderer,&batch));
+    s->ev_head=0;s->ev_count=3;s->probe_allow=true;s->next_t=200;
+    for(unsigned i=0;i<3;i++)s->ev[i]=(struct dosvm_audio_event){.clock=200,.generation=7,.kind=DOSVM_EVENT_MIDI_BYTE,.value=message[i]};
+    CHECK(events_due(s,1)==UINT64_MAX && s->midi_port==1);
+    batch=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};CHECK(!midi_service_control(renderer,&batch) && batch.count==4);
+    CHECK(batch.events[0].byte==(CIUKI_SYNTH_GAIN|(100u<<8)|100u));
+    for(unsigned i=0;i<3;i++)CHECK(batch.events[i+1].byte==message[i] && batch.events[i+1].source==batch.events[0].source);
+    struct dosvm_audio_info info={0};
+    for(unsigned c=0;c<2;c++){info.master[c]=31;info.fm[c]=31;info.output_gain[c]=0;}
+    s->gain[0]=50;s->gain[1]=100;synth_volume(s,&info);
+    batch=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};CHECK(!midi_service_control(renderer,&batch) && batch.count==1);
+    CHECK(batch.events[0].byte==(CIUKI_SYNTH_GAIN|(50u<<8)|100u));
+    s->muted=true;synth_volume(s,&info);s->muted=false;
+    batch=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};CHECK(!midi_service_control(renderer,&batch) && batch.count==1 && batch.events[0].byte==CIUKI_SYNTH_GAIN);
+    synth_volume(s,&info);synth_volume(s,&info); /* unchanged: one event */
+    batch=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};CHECK(!midi_service_control(renderer,&batch) && batch.count==1);
+    s->ev_head=0;s->ev_count=1;
+    s->ev[0]=(struct dosvm_audio_event){.clock=200,.generation=7,.kind=DOSVM_EVENT_MIDI_BYTE,.reg=1}; /* MPU reset */
+    CHECK(events_due(s,1)==UINT64_MAX);
+    batch=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};CHECK(!midi_service_control(renderer,&batch) && batch.count==1 && batch.events[0].byte==CIUKI_SYNTH_RESET);
+    slot_reset(s,10);batch=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};
+    CHECK(!midi_service_control(renderer,&batch) && batch.count==1 && batch.events[0].byte==CIUKI_SYNTH_CLOSE);
+    /* Without a renderer the VM's own FM converter plays again. */
+    midi_service_detach(renderer);CHECK(!midi_service_ready());
+    puts("PASS DOS MPU-401/SB MIDI UART bytes reach the shared service after the VM volume; reset, close, FM fallback");
+#endif
     puts("PASS DOS physical MIDI: due times, exact byte retry, busy owner, immutable route, stale generation, reset/detach cancellation, FM fallback");
 }

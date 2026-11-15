@@ -7,6 +7,7 @@
 #include <ciuki/midi_fm.h>
 #include <ciuki/opl3.h>
 #include <ciuki/audio_backend.h>
+#include <ciuki/midi_service.h>
 #pragma weak audio_midi_port
 #pragma weak es137x_midi_open
 #pragma weak es137x_midi_write
@@ -25,6 +26,8 @@ struct audio_midi {
     int32_t cached[2];
     bool have_cached;
     bool physical, failed;
+    bool service;
+    unsigned service_epoch,service_gain[2];
     struct audio_dma_device *device;
 };
 static void midi_register(void *ctx,unsigned reg,uint8_t value)
@@ -63,6 +66,7 @@ int audio_midi_write(struct audio_stream *s,struct ciuki_midi_data *data)
 void audio_midi_close(struct audio_stream *s)
 {
     if (!s || !s->midi) return;
+    if(midi_service_close)midi_service_close(s->midi);
     if(s->midi->physical && es137x_midi_close)es137x_midi_close(s->midi->device,s->midi);
     desktop_buffer_free(s->midi,sizeof(*s->midi),MM_IO_REQUEST); s->midi=0;
 }
@@ -92,10 +96,28 @@ void audio_midi_mix(struct audio_stream *s,int64_t (*sum)[2],unsigned frames)
         s->last_output=(audio_playback_output?audio_playback_output(s->playback_endpoint):audio.output)+frames;
         return;
     }
+    /* fx-midisf: with the system synth claimed, bytes leave as copied events
+     * (the stream's own volume first, again after each generation change);
+     * the worker's PCM stream carries the MIDI line. FM stays the fallback. */
+    bool service=midi_service_ready && midi_service_ready();
+    if(service!=m->service) {
+        for(unsigned i=0;i<MIDI_FM_CHIPS;i++)opl3_init(&m->chip[i]);
+        midi_fm_reset(&m->control,midi_register,m);m->service=service;m->have_cached=false;
+    }
+    if(service && (m->service_epoch!=midi_service_epoch() || m->service_gain[0]!=s->gain[0] || m->service_gain[1]!=s->gain[1])) {
+        if(midi_service_byte(m,CIUKI_SYNTH_GAIN | (s->gain[0]<<8) | s->gain[1]))return;
+        m->service_epoch=midi_service_epoch();m->service_gain[0]=s->gain[0];m->service_gain[1]=s->gain[1];
+    }
     unsigned pending=m->count;
     for (unsigned i=0;i<pending;i++) {
-        uint8_t byte=m->bytes[m->head]; m->head=(m->head+1)%sizeof(m->bytes); m->count--;
-        midi_fm_byte(&m->control,byte,midi_register,m);
+        uint8_t byte=m->bytes[m->head];
+        if(service && midi_service_byte(m,byte))break;
+        m->head=(m->head+1)%sizeof(m->bytes); m->count--;
+        if(!service)midi_fm_byte(&m->control,byte,midi_register,m);
+    }
+    if(service) {
+        s->last_output=(audio_playback_output?audio_playback_output(s->playback_endpoint):audio.output)+frames;
+        return;
     }
     unsigned end=m->phase+frames*OPL3_RATE, consumed=end/rate, count=consumed+1;
     unsigned cached=m->have_cached ? 1 : 0;

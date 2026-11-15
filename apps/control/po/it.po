@@ -114,7 +114,7 @@ msgstr "%s non è un file di impostazioni dell'Accesso facilitato guidato oppure
 msgid "OK"
 msgstr "OK"
 
-#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
+#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/midisf.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -1480,7 +1480,7 @@ msgstr "Digitare un nome per il collegamento:"
 msgid "Choose a shorter name without slashes."
 msgstr "Scegliere un nome più breve e senza barre."
 
-#: apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/dialup.inc apps/control/driver_pack_ui.c apps/control/network_admin.inc apps/control/ratings_ui.inc
+#: apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/dialup.inc apps/control/driver_pack_ui.c apps/control/midisf.inc apps/control/network_admin.inc apps/control/ratings_ui.inc
 msgid "Remove"
 msgstr "Rimuovi"
 
@@ -2839,6 +2839,10 @@ msgstr "Pulsanti e movimento"
 msgid "Pointers"
 msgstr "Puntatori"
 
+#: apps/control/app.c apps/control/codecs_ui.inc
+msgid "Audio"
+msgstr "Audio"
+
 #: apps/control/app.c apps/control/main.c
 msgid "Control Panel"
 msgstr "Pannello di controllo"
@@ -3175,7 +3179,7 @@ msgstr "Registrazione preferita:"
 msgid "Preferred MIDI:"
 msgstr "MIDI preferito:"
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/midisf.inc
 msgid "No available device"
 msgstr "Nessuna periferica disponibile"
 
@@ -3271,7 +3275,7 @@ msgstr "Volume suoni interfaccia:"
 msgid "Play system sounds"
 msgstr "Riproduci suoni di sistema"
 
-#: apps/control/app.c apps/control/hardware.inc
+#: apps/control/app.c apps/control/hardware.inc apps/control/midisf.inc
 msgid "Default"
 msgstr "Predefinito"
 
@@ -3323,7 +3327,7 @@ msgstr "Inventario programmi non disponibile. Aggiornare per riprovare."
 msgid "No programs are registered."
 msgstr "Nessun programma registrato."
 
-#: apps/control/app.c apps/control/driver_pack_ui.c
+#: apps/control/app.c apps/control/driver_pack_ui.c apps/control/midisf.inc
 msgid "Install"
 msgstr "Installa"
 
@@ -3639,10 +3643,6 @@ msgstr "Aggiornamento della registrazione dei codec di Windows in corso..."
 #: apps/control/codecs_ui.inc
 msgid " (unavailable)"
 msgstr " (non disponibile)"
-
-#: apps/control/codecs_ui.inc
-msgid "Audio"
-msgstr "Audio"
 
 #: apps/control/codecs_ui.inc
 msgid "Video"
@@ -6658,6 +6658,140 @@ msgstr "Registrazione del programma non riuscita. Controllare il manifesto e i f
 #: apps/control/main.c
 msgid "Program registered."
 msgstr "Programma registrato."
+
+#: apps/control/midisf.inc
+msgid "The SoundFont operation could not start."
+msgstr "Impossibile avviare l'operazione SoundFont."
+
+#: apps/control/midisf.inc
+msgid "Only an administrator can change SoundFonts installed for all users."
+msgstr "Solo un amministratore può modificare i SoundFont installati per tutti gli utenti."
+
+#: apps/control/midisf.inc
+msgid "The SoundFonts supplied with CiukiOS are system files and cannot be removed."
+msgstr "I SoundFont forniti con CiukiOS sono file di sistema e non possono essere rimossi."
+
+#: apps/control/midisf.inc
+msgid "A SoundFont with this file name is already installed."
+msgstr "È già installato un SoundFont con questo nome file."
+
+#: apps/control/midisf.inc
+msgid "Not enough free memory to load this SoundFont."
+msgstr "Memoria disponibile insufficiente per caricare questo SoundFont."
+
+#: apps/control/midisf.inc
+msgid "This SoundFont is larger than the synthesizer accepts (192 MB)."
+msgstr "Questo SoundFont supera la dimensione accettata dal sintetizzatore (192 MB)."
+
+#: apps/control/midisf.inc
+msgid "This file is not a valid SoundFont 2 bank."
+msgstr "Il file non è un banco SoundFont 2 valido."
+
+#: apps/control/midisf.inc
+msgid "Not enough disk space to install this SoundFont."
+msgstr "Spazio su disco insufficiente per installare questo SoundFont."
+
+#: apps/control/midisf.inc
+msgid "SoundFont operation failed. Check access, file format and free memory."
+msgstr "Operazione SoundFont non riuscita. Verificare file e memoria."
+
+#: apps/control/midisf.inc
+msgid "SoundFont installed. Select it and click Set as default to use it."
+msgstr "SoundFont installato. Selezionarlo e scegliere Imposta predefinito per utilizzarlo."
+
+#: apps/control/midisf.inc
+msgid "Test melody played through the CiukiOS Wavetable Synth."
+msgstr "Melodia di prova riprodotta con CiukiOS Wavetable Synth."
+
+#: apps/control/midisf.inc
+msgid "MIDI settings saved. Changes apply without restarting."
+msgstr "Impostazioni MIDI salvate. Non occorre riavviare."
+
+#: apps/control/midisf.inc
+msgid "Single instrument (MIDI output):"
+msgstr "Strumento singolo (uscita MIDI):"
+
+#: apps/control/midisf.inc
+msgid "SoundFonts for the CiukiOS Wavetable Synth:"
+msgstr "SoundFont di CiukiOS Wavetable Synth:"
+
+#: apps/control/midisf.inc
+msgid "Current user"
+msgstr "Utente corrente"
+
+#: apps/control/midisf.inc
+msgid "All users"
+msgstr "Tutti gli utenti"
+
+#: apps/control/midisf.inc
+msgid "Windows folder"
+msgstr "Cartella Windows"
+
+#: apps/control/midisf.inc
+#, c-format
+msgid "%u.%u MB"
+msgstr "%u,%u MB"
+
+#: apps/control/midisf.inc
+msgid "SoundFont"
+msgstr "SoundFont"
+
+#: apps/control/midisf.inc
+msgid "Size"
+msgstr "Dimensione"
+
+#: apps/control/midisf.inc
+msgid "Presets"
+msgstr "Preset"
+
+#: apps/control/midisf.inc
+msgid "Installed for"
+msgstr "Installato per"
+
+#: apps/control/midisf.inc
+msgid "Add SoundFont..."
+msgstr "Aggiungi SoundFont..."
+
+#: apps/control/midisf.inc
+msgid "Set as default"
+msgstr "Imposta predefinito"
+
+#: apps/control/midisf.inc
+msgid "Play test"
+msgstr "Prova"
+
+#: apps/control/midisf.inc
+msgid "Install for all users (administrators only)"
+msgstr "Installa per tutti gli utenti (solo amministratori)"
+
+#: apps/control/midisf.inc
+msgid "Reverb"
+msgstr "Riverbero"
+
+#: apps/control/midisf.inc
+msgid "Chorus"
+msgstr "Chorus"
+
+#: apps/control/midisf.inc
+msgid "Master gain:"
+msgstr "Guadagno generale:"
+
+#: apps/control/midisf.inc
+msgid "SoundFont banks (*.sf2)"
+msgstr "Banchi SoundFont (*.sf2)"
+
+#: apps/control/midisf.inc
+msgid "Add SoundFont"
+msgstr "Aggiungi SoundFont"
+
+#: apps/control/midisf.inc
+#, c-format
+msgid "Install the SoundFont \"%s\" for your user account?\nIt can then be chosen as the default bank of the CiukiOS Wavetable Synth."
+msgstr "Installare il SoundFont \"%s\" per il proprio account utente?\nPotrà poi essere scelto come banco predefinito di CiukiOS Wavetable Synth."
+
+#: apps/control/midisf.inc
+msgid "Install SoundFont"
+msgstr "Installa SoundFont"
 
 #: apps/control/multimedia.inc
 msgid "Available multimedia controllers and devices"

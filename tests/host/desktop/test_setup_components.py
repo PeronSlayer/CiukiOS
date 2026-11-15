@@ -26,7 +26,7 @@ class SetupComponentsTests(unittest.TestCase):
             "/Programs/mines", "/Programs/calc", "/Programs/netsurf", "/Programs/recorder",
             "/System/sdk/include/stdio.h", "/Programs/control", "/system/VMM.ELF",
             "/System/Security/provision.seed", "/system/licenses/example.txt",
-            "/WINDOWS/SYSTEM/FluidR3_GM.sf2", "/System/Win32/w32srv", "/system/dos/UNIFIED.IMG",
+            "/system/SoundFonts/FluidR3_GM.sf2", "/System/Win32/w32srv", "/system/dos/UNIFIED.IMG",
             "/system/dos/FREEDOS.IMG", "/System/firmware/R100_cp.bin", "/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe")]
         data, files = g.catalogue(config, records)
         self.assertEqual(len(files), 10)
@@ -57,7 +57,7 @@ class SetupComponentsTests(unittest.TestCase):
             sources = {}
             for p in ("/Programs/mines", "/Programs/hearts", "/Programs/calc", "/Programs/netsurf",
                       "/Programs/recorder", "/System/sdk/include/stdio.h", "/Programs/control",
-                      "/WINDOWS/SYSTEM/FluidR3_GM.sf2", "/System/Win32/w32srv", "/system/dos/UNIFIED.IMG",
+                      "/system/SoundFonts/FluidR3_GM.sf2", "/System/Win32/w32srv", "/system/dos/UNIFIED.IMG",
                       "/system/dos/FREEDOS.IMG", "/System/firmware/R100_cp.bin", "/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe"):
                 dest = installed / p[1:]
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -69,7 +69,7 @@ class SetupComponentsTests(unittest.TestCase):
             g.stage(config, sources, installed / "system")
             records = [{"path": p, "size": s.stat().st_size, "sha256": g.digest(s)} for p, s in sources.items()]
             g.stage_cd(config, records, sources, cd)
-            self.assertTrue(sources["/WINDOWS/SYSTEM/FluidR3_GM.sf2"].is_file())
+            self.assertTrue(sources["/system/SoundFonts/FluidR3_GM.sf2"].is_file())
             catalogue = (cd / "COMPONEN/SETUP.LST").read_bytes()
             self.assertNotIn(b"soundfont", catalogue)
             self.assertNotIn(b"FluidR3_GM.sf2", catalogue)

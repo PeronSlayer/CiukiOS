@@ -109,7 +109,7 @@
      "conditions": "Bundled by the owner's decision of 2026-10-25: the unmodified id Software installer Q3ADemo.exe (third_party/games/q3a-demo-installer/UPSTREAM.json), never run by the build, shipped free of charge with its Limited Use Software License Agreement (Q3A_EULA.txt) in the protected installer store /Programs/Installers/Quake III Arena Demo (sec-user-02, user-security-contract.md 8.3); the desktop folder Quake III Arena Demo holds only shortcuts to those files, from which the user (an administrator) runs the installer and then opens the game from the Start menu.",
      "decision": "owner request 2026-10-25"},
     {"id": "soundfont", "title": "FluidR3 General MIDI soundfonts", "class": "free", "licence": "MIT",
-     "paths": ["/WINDOWS/SYSTEM/", "/system/licenses/AUTHORS-FluidR3.txt", "/system/licenses/LICENSE-FluidR3.txt"],
+     "paths": ["/system/SoundFonts/", "/system/licenses/AUTHORS-FluidR3.txt", "/system/licenses/LICENSE-FluidR3.txt"],
      "archives": [], "licence_files": [], "decision": "plan 10, row Soundfont"},
     {"id": "radeon-firmware", "title": "ATI Radeon R100/R200 command-processor microcode (linux-firmware, unchanged)", "class": "free",
      "licence": "MIT (Advanced Micro Devices, Inc.; radeon-LICENSE.txt and radeon-WHENCE.txt beside the files)",

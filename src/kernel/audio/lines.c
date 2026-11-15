@@ -354,7 +354,7 @@ int audio_endpoint_control(struct ciuki_audio_endpoint *r)
         if (role==CIUKI_ENDPOINT_PLAYBACK) {if(index)return -ENOENT;identity=endpoint_identity(1);}
         else {
             unsigned physical=0;
-            if(!index){identity=endpoint_identity(2);name="DMXOPL3 General MIDI synthesizer";}
+            if(!index){identity=endpoint_identity(2);name="CiukiOS Wavetable Synth";}
             else {
                 unsigned at=0;struct audio_dma_device *device=NULL;
                 for(unsigned slot=0;slot<3;slot++){

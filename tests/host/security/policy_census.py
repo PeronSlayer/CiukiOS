@@ -403,6 +403,8 @@ MAP['devctl'] = {
     'MIXER_ENUM_ENDPOINT': (ANY + ' (mixer fd, admitted ports only)', AUD + '::audio_endpoint_control'),
     'MIXER_GET_DEFAULTS': (ANY + ' (mixer fd, session preferences)', AUD + '::audio_defaults_control'),
     'MIXER_SET_DEFAULTS': ('designated desktop or SYSTEM, transient session preferences', AUD + '::MIXER_SET_DEFAULTS'),
+    # fx-midisf: one system synth renderer; clients only reach it through their own MIDI streams/VMs.
+    'MIXER_SYNTH_CONTROL': ('designated desktop or SYSTEM (mixer fd); one renderer, copied bounded events', AUD + '::MIXER_SYNTH_CONTROL'),
     'MIXER_GET_LINE': (ANY + ' (mixer fd)', AUD + '::ciuki_mixer_line'),
     'MIXER_SET_LINE': ('designated desktop or SYSTEM; playback needs control fd, recording accepts observer (k04)', AUD + '::ciuki_mixer_line'),
     'NET_GET_STATE': (ANY + ' (net fd, copied state)', FILES + '::NET_GET_STATE'),

@@ -1644,10 +1644,23 @@ static void test_security_mixer(void)
     client->subject->credential.uid=501;client->subject->credential.groups[0]=546;
     m=(struct ciuki_mixer_master){.version=1,.size=sizeof(m),.left=40,.right=40};
     CHECK(!ctl(mixer,MIXER_SET_MASTER,&m,sizeof(m)) && saved_sequence==sequence && disk[0].writes==writes);
+    /* fx-midisf: only the designated desktop (or SYSTEM) renders the system
+     * synth; its mixer handle's close returns every client to FM. */
+    struct ciuki_synth_batch synth={.version=1,.size=sizeof(synth),.action=CIUKI_SYNTH_CLAIM,.enabled=1};
+    CHECK(!ctl(mixer,MIXER_SYNTH_CONTROL,&synth,sizeof(synth)) && midi_service_ready());
+    synth=(struct ciuki_synth_batch){.version=1,.size=sizeof(synth),.action=CIUKI_SYNTH_POLL};synth.reserved=1;
+    CHECK(ctl(mixer,MIXER_SYNTH_CONTROL,&synth,sizeof(synth))==-EINVAL);
+    synth.reserved=0;CHECK(!ctl(mixer,MIXER_SYNTH_CONTROL,&synth,sizeof(synth)) && !synth.count);
+    int second=file_open(client,"/dev/mixer",O_RDONLY,0);CHECK(second>=0);
+    synth=(struct ciuki_synth_batch){.version=1,.size=sizeof(synth),.action=CIUKI_SYNTH_CLAIM,.enabled=1};
+    CHECK(ctl(second,MIXER_SYNTH_CONTROL,&synth,sizeof(synth))==-EBUSY);
+    CHECK(!file_close(client,second) && midi_service_ready()); /* another handle's close keeps the renderer */
     fake_desktop_pid=0;m.save_state=m.save_error=0;
+    synth=(struct ciuki_synth_batch){.version=1,.size=sizeof(synth),.action=CIUKI_SYNTH_POLL};
+    CHECK(ctl(mixer,MIXER_SYNTH_CONTROL,&synth,sizeof(synth))==-EACCES);
     CHECK(ctl(mixer,MIXER_SET_MASTER,&m,sizeof(m))==-EACCES);
     CHECK(ctl(mixer,MIXER_SET_DEFAULTS,&defaults,sizeof(defaults))==-EACCES);
-    CHECK(!file_close(client,mixer));audio.initialized=false;
+    CHECK(!file_close(client,mixer) && !midi_service_ready());audio.initialized=false;
     puts("H05 mixer: Standard/Guest designated control changes current mixer only, no machine writes/flush; ordinary fd and lost owner denied PASS");
 }
 static void test_persistence(void)

@@ -85,7 +85,8 @@ static int on_spawn(struct files_app *a, const char *program, char *const argv[]
 {
     (void)a; spawned++; snprintf(launched,sizeof(launched),"%s",program);
     snprintf(launch_path,sizeof(launch_path),"%s",argv[1]?argv[1]:"");
-    return !strcmp(program,"/Programs/hello") || !strcmp(program,"/Programs/paint") || !strcmp(program,"/Programs/viewer") || !strcmp(program,"/Programs/music") ? 77 : -2;
+    return !strcmp(program,"/Programs/hello") || !strcmp(program,"/Programs/paint") || !strcmp(program,"/Programs/viewer") ||
+           !strcmp(program,"/Programs/music") || !strcmp(program,"/Programs/control") || !strcmp(program,"/Programs/mplayer") ? 77 : -2;
 }
 static int portrait(uint32_t *p)
 {
@@ -1338,6 +1339,28 @@ int main(int argc, char **argv)
     /* Desktop navigation remains distinct from the music context command. */
     assert(music_command!=303); fake_create("/Documents/Desktop",FM_DIR);
     activate(303); assert(!strcmp(app.model.path,"/Documents/Desktop"));
+    /* fx-midisf: .rmi is a MIDI sequence for Media Player; a .sf2 bank
+     * has its own type and opens (and offers) Install SoundFont through the
+     * Control Panel MIDI tab, which asks before installing. */
+    assert(!files_navigate(&app,"/Documents"));
+    fake_file("/Documents/Song.RMI",100,1); fake_file("/Documents/Bank.SF2",100,1); assert(!files_navigate(&app,"/Documents"));
+    int song=list_find("Song.RMI"),bank=list_find("Bank.SF2"); assert(song>=0 && bank>=0);
+    char type[48]; assert(!strcmp(fm_type_name(&app.model.entries[song],type,sizeof(type)),"MIDI Sequence"));
+    assert(!strcmp(fm_type_name(&app.model.entries[bank],type,sizeof(type)),"SoundFont Bank"));
+    fm_select(&app.model,(unsigned)song,0); app.model.active=(unsigned)song; files_update(&app); key(DU_KEY_ENTER);
+    assert(!ui.dialog.kind && !strcmp(launched,"/Programs/mplayer") && strstr(launch_path,"Song.RMI"));
+    bank=list_find("Bank.SF2"); fm_select(&app.model,(unsigned)bank,0); app.model.active=(unsigned)bank; files_update(&app); key(DU_KEY_ENTER);
+    assert(!ui.dialog.kind && !strcmp(launched,"/Programs/control") && !strcmp(launch_path,"--install-soundfont=/Documents/Bank.SF2"));
+    struct du_event bank_menu={.type=DU_EV_CONTEXT,.id=107,.index=bank,.x=200,.y=200};
+    files_event(&ui,&bank_menu,&app);
+    int install=0; for (unsigned i=0;i<app.popup_count;i++) if (app.popup[i].label && !strcmp(app.popup[i].label,"Install SoundFont")) install=app.popup[i].id;
+    assert(install); du_popup(&ui,NULL,0,0,0,0); launched[0]=launch_path[0]=0;
+    struct du_event install_bank={.type=DU_EV_ACTIVATE,.id=install}; files_event(&ui,&install_bank,&app);
+    assert(!strcmp(launched,"/Programs/control") && !strcmp(launch_path,"--install-soundfont=/Documents/Bank.SF2"));
+    int folder_row=list_find("Music"); struct du_event folder_menu={.type=DU_EV_CONTEXT,.id=107,.index=folder_row,.x=200,.y=200};
+    files_event(&ui,&folder_menu,&app);
+    for (unsigned i=0;i<app.popup_count;i++) assert(!app.popup[i].label || strcmp(app.popup[i].label,"Install SoundFont"));
+    du_popup(&ui,NULL,0,0,0,0);
     files_destroy(&app); fake_assert_clean();
     file_drag_tests();
     system_name_tests();

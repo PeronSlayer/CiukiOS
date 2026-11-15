@@ -9,6 +9,7 @@
 #include "provider.h"
 #include "dialup.h"
 #include "multimedia.h"
+#include "midisf.h"
 #include "network_admin.h"
 #include "certificates.h"
 struct cp_setup_result {
@@ -210,6 +211,8 @@ struct cp_host {
     int (*network_poll)(void *, struct cp_network_result *);
     int (*mm_begin)(void *,const char *); /* NULL refresh, exact catalogued path configure */
     int (*mm_poll)(void *,struct cp_mm_view *);
+    int (*sf_begin)(void *,const struct cp_sf_request *);
+    int (*sf_poll)(void *,struct cp_sf_view *);
     int (*np_begin)(void *,const struct ciuki_network_admin2 *);
     int (*np_poll)(void *,struct cp_np_result *);
     int (*dun_begin)(void *,const struct cp_dun_request *);
@@ -300,6 +303,12 @@ struct cp_app {
     struct cp_mm_view mm;
     unsigned mm_active,mm_selected,mm_busy;
     struct du_item mm_items[CP_MM_CODECS];
+    struct cp_sf_view sf;
+    struct cp_sf_request sf_request;
+    unsigned sf_active,sf_busy,sf_selected,sf_system,sf_action;
+    struct du_item sf_items[SF_MAX_FONTS];
+    char sf_details[SF_MAX_FONTS][24],sf_presets[SF_MAX_FONTS][12];
+    char sf_pending[260];  /* a bank Files asked to install, awaiting confirmation */
     struct cp_dun_view dun;
     unsigned dun_selected,dun_busy,dun_operation;
     uint64_t dun_next;
@@ -579,6 +588,7 @@ void cp_tick(struct cp_app *);
  * after every turn, on every page. */
 void cp_jobs_poll(struct cp_app *);
 void cp_open(struct cp_app *, int page);
+void cp_soundfont_install(struct cp_app *, const char *path);
 void cp_uninstall_icons(struct cp_app *);   /* fx-exeicons: refresh Add/Remove icons after the icon worker published */
 int cp_snapshot_valid(const struct ciuki_devices_info *);
 int cp_hwid_lookup_json(const char *json, unsigned vendor, unsigned device, char *out, size_t size);

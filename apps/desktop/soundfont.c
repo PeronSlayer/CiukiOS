@@ -1,0 +1,314 @@
+/* fx-midisf: SoundFont 2 trust boundary before TinySoundFont sees a byte,
+ * the per-user/system catalogue and the MIDI settings file.
+ * Rules: SoundFont 2.01 Technical Specification (E-mu/Creative, 1998)
+ * sections 3.3 (structurally unsound files are rejected), 4 (RIFF levels,
+ * fixed INFO/sdta/pdta and pdta sub-chunk order), 5 (ifil mandatory and four
+ * bytes; INAM ignored when missing), 6.1 (smpl), 7 (hydra record sizes,
+ * monotonic bag indices matching the terminal records, instrument/sample
+ * indices below the terminal record), 10.2/10.3 (unknown INFO chunks and
+ * unknown enumerators ignored, other unknown chunks are errors).
+ * docs/validation/fx-midisf.md lists the decisions. SPDX-License-Identifier: MIT */
+#define _POSIX_C_SOURCE 200809L
+#include "soundfont.h"
+#include "profile.h"
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <stdio.h>
+#include <errno.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+static unsigned u16(const uint8_t *p) { return p[0]+256u*p[1]; }
+static uint32_t u32(const uint8_t *p) { return u16(p)+65536u*u16(p+2); }
+/* One reader over a memory image or a file descriptor. */
+struct src { const uint8_t *mem; int fd; uint64_t size; };
+static int src_read(const struct src *s,uint64_t at,void *buf,size_t n)
+{
+    if(at>s->size || n>s->size-at)return -EINVAL;
+    if(s->mem){memcpy(buf,s->mem+at,n);return 0;}
+    for(size_t done=0;done<n;) {
+        ssize_t r=pread(s->fd,(uint8_t *)buf+done,n-done,(off_t)(at+done));
+        if(r<0){if(errno==EINTR)continue;return -errno;}
+        if(!r)return -EIO;
+        done+=(size_t)r;
+    }
+    return 0;
+}
+static const char ids[9][5]={"phdr","pbag","pmod","pgen","inst","ibag","imod","igen","shdr"};
+static const unsigned widths[9]={38,4,10,4,22,4,10,4,46};
+struct layout { uint64_t pdta_at,pdta_len; uint32_t samples,table_at[9],table_len[9]; };
+/* RIFF levels 0-2 (spec section 4): only headers, ifil and INAM are read. */
+static int walk(const struct src *s,struct layout *l,struct sf_info *info)
+{
+    uint8_t h[12];
+    if(s->size<12 || s->size>SF_MAX_BYTES)return s->size>SF_MAX_BYTES ? -EFBIG : -EINVAL;
+    int e=src_read(s,0,h,12);if(e)return e;
+    if(memcmp(h,"RIFF",4) || memcmp(h+8,"sfbk",4) || u32(h+4)!=s->size-8)return -EINVAL;
+    static const char lists[3][5]={"INFO","sdta","pdta"};
+    unsigned list=0,chunks=0,ifil=0,smpl=0;
+    for(uint64_t at=12;at<s->size;list++) {
+        if(list==3 || s->size-at<12)return -EINVAL;
+        if((e=src_read(s,at,h,12)))return e;
+        uint32_t n=u32(h+4);
+        if(memcmp(h,"LIST",4) || n<4 || n>s->size-at-8 || (n&1u) || memcmp(h+8,lists[list],4))return -EINVAL;
+        uint64_t end=at+8+n;unsigned table=0;
+        if(list==2){l->pdta_at=at+12;l->pdta_len=n-4;if(l->pdta_len>SF_MAX_PDTA)return -EFBIG;}
+        for(uint64_t k=at+12;k<end;) {
+            uint8_t c[8];
+            if(end-k<8 || ++chunks>4096)return -EINVAL;
+            if((e=src_read(s,k,c,8)))return e;
+            uint32_t len=u32(c+4);uint64_t body=k+8;
+            if(len>end-body || (len&1u)>end-body-len)return -EINVAL;
+            if(list==0 && !memcmp(c,"ifil",4)) {
+                uint8_t v[4];
+                if(ifil++ || len!=4 || (e=src_read(s,body,v,4)))return e ? e : -EINVAL;
+                if(u16(v)!=2)return -EINVAL; /* a SoundFont 2.x bank */
+            }else if(list==0 && !memcmp(c,"INAM",4)) {
+                uint8_t v[256];
+                if(len && len<=sizeof(v) && !(e=src_read(s,body,v,len)) && memchr(v,0,len)) {
+                    size_t copy=strnlen((const char *)v,len);if(copy>=sizeof(info->name))copy=sizeof(info->name)-1;
+                    memcpy(info->name,v,copy);info->name[copy]=0;
+                    for(char *p=info->name;*p;p++)if((unsigned char)*p<32 || (unsigned char)*p>126)*p='?';
+                }else if(e)return e;
+                /* Missing/unterminated/overlong INAM: ignored (section 5.3). */
+            }else if(list==1) {
+                if(!memcmp(c,"smpl",4)){if(smpl++ || !len)return -EINVAL;l->samples=len/2;}
+                else if(memcmp(c,"sm24",4))return -EINVAL; /* sm24: 2.04 low bytes, unused */
+            }else if(list==2) {
+                /* Nine mandatory sub-chunks in fixed order (section 7.1). */
+                if(table==9 || memcmp(c,ids[table],4) || !len || len%widths[table] || len/widths[table]>65536)return -EINVAL;
+                l->table_at[table]=(uint32_t)(body-l->pdta_at);l->table_len[table]=len;table++;
+            }
+            k=body+len+(len&1u);
+        }
+        if(list==2 && table!=9)return -EINVAL;
+        at=end;
+    }
+    if(list!=3 || !ifil || !smpl)return -EINVAL;
+    return 0;
+}
+static int monotone(const uint8_t *p,unsigned n,unsigned stride,unsigned offset,unsigned limit)
+{
+    unsigned last=0;
+    for(unsigned i=0;i<n;i++){unsigned v=u16(p+i*stride+offset);if(v<last || v>limit)return -EINVAL;last=v;}
+    return last==limit ? 0 : -EINVAL;
+}
+/* Hydra (section 7) on the pdta body. */
+static int hydra(const uint8_t *pdta,const struct layout *l,struct sf_info *info)
+{
+    const uint8_t *t[9];unsigned n[9];
+    for(unsigned i=0;i<9;i++){t[i]=pdta+l->table_at[i];n[i]=l->table_len[i]/widths[i];}
+    if(n[0]<2 || n[4]<2 || n[8]<2)return -EINVAL;
+    if(monotone(t[0],n[0],38,24,n[1]-1) || monotone(t[4],n[4],22,20,n[5]-1) ||
+       monotone(t[1],n[1],4,0,n[3]-1) || monotone(t[1],n[1],4,2,n[2]-1) ||
+       monotone(t[5],n[5],4,0,n[7]-1) || monotone(t[5],n[5],4,2,n[6]-1))return -EINVAL;
+    /* Instrument (41) and sampleID (53) generators reference records below
+     * the terminal one. Unknown generators are ignored (section 10.3). The
+     * preset regions TinySoundFont will expand are bounded before it runs. */
+    uint64_t regions=0;
+    for(unsigned i=0;i+1<n[3];i++) if(u16(t[3]+i*4)==41) {
+        unsigned value=u16(t[3]+i*4+2);if(value+1>=n[4])return -EINVAL;
+        regions+=u16(t[4]+(value+1)*22+20)-u16(t[4]+value*22+20);
+        if(regions>SF_MAX_REGIONS)return -EFBIG;
+    }
+    for(unsigned i=0;i+1<n[7];i++)if(u16(t[7]+i*4)==53 && u16(t[7]+i*4+2)+1u>=n[8])return -EINVAL;
+    for(unsigned i=0;i+1<n[8];i++) {
+        const uint8_t *s=t[8]+i*46;uint32_t start=u32(s+20),end=u32(s+24),lo=u32(s+28),hi=u32(s+32),rate=u32(s+36);
+        unsigned type=u16(s+44);
+        /* ROM samples (bit 15) need a sound ROM that does not exist here;
+         * a zero rate is illegal and the borrowed bank cannot be patched. */
+        if(start>=end || end>l->samples || lo>l->samples || hi>l->samples || !rate ||
+           (type!=1 && type!=2 && type!=4 && type!=8) || (type!=1 && u16(s+42)+1u>=n[8]))return -EINVAL;
+    }
+    info->presets=n[0]-1;info->regions=(uint32_t)regions;
+    return 0;
+}
+static int admit(struct sf_info *info,uint64_t available)
+{
+    info->need=(uint64_t)info->bytes+(uint64_t)info->regions*SF_REGION_BYTES+(uint64_t)info->presets*SF_PRESET_BYTES+SF_HEADROOM;
+    return available<info->need ? -ENOMEM : 0;
+}
+static int check(const struct src *s,const uint8_t *pdta_mem,uint64_t available,struct sf_info *out)
+{
+    struct layout l={0};struct sf_info info={.bytes=(uint32_t)(s->size>SF_MAX_BYTES ? 0 : s->size)};
+    int e=walk(s,&l,&info);if(e)return e;
+    uint8_t *copy=NULL;const uint8_t *pdta=pdta_mem;
+    if(!pdta) {
+        copy=malloc(l.pdta_len ? l.pdta_len : 1);if(!copy)return -ENOMEM;
+        if((e=src_read(s,l.pdta_at,copy,l.pdta_len))){free(copy);return e;}
+        pdta=copy;
+    }else pdta+=l.pdta_at;
+    e=hydra(pdta,&l,&info);free(copy);
+    if(!e)e=admit(&info,available);
+    if(!e && out)*out=info;
+    return e;
+}
+int sf_validate(const void *data,size_t bytes,uint64_t available,struct sf_info *out)
+{
+    if(bytes>SF_MAX_BYTES)return -EFBIG;
+    if(!data || !out)return -EINVAL;
+    struct src s={data,-1,bytes};return check(&s,data,available,out);
+}
+static int open_bank(const char *path,int *fd,struct stat *st)
+{
+    *fd=open(path,O_RDONLY|O_CLOEXEC);if(*fd<0)return -errno;
+    int e=fstat(*fd,st) ? -errno : 0;
+    if(!e && !S_ISREG(st->st_mode))e=-EINVAL;
+    if(!e && (uint64_t)st->st_size>SF_MAX_BYTES)e=-EFBIG;
+    if(e){close(*fd);*fd=-1;}
+    return e;
+}
+int sf_probe(const char *path,uint64_t available,struct sf_info *out)
+{
+    int fd;struct stat st;int e=open_bank(path,&fd,&st);if(e)return e;
+    struct src s={NULL,fd,(uint64_t)st.st_size};e=check(&s,NULL,available,out);
+    close(fd);return e;
+}
+int sf_read(const char *path,uint64_t available,void **out,struct sf_info *info)
+{
+    *out=NULL;int fd;struct stat st;int e=open_bank(path,&fd,&st);if(e)return e;
+    size_t size=(size_t)st.st_size;
+    /* The bank itself must fit before it is read; the full need follows. */
+    if(available<(uint64_t)size+SF_HEADROOM){close(fd);return size<12 ? -EINVAL : -ENOMEM;}
+    uint8_t *p=malloc(size ? size : 1);if(!p){close(fd);return -ENOMEM;}
+    struct src s={NULL,fd,size};e=src_read(&s,0,p,size);close(fd);
+    if(!e)e=sf_validate(p,size,available,info);
+    if(e)free(p);else *out=p;
+    return e;
+}
+static int is_sf(const char *s) { size_t n=strlen(s);return n>4 && !strcasecmp(s+n-4,".sf2"); }
+static int child(const char *dir,const char *path)
+{ size_t n=dir ? strlen(dir) : 0;return n && !strncmp(dir,path,n) && path[n]=='/' && path[n+1] && !strchr(path+n+1,'/') && !strstr(path+n+1,".."); }
+int sf_builtin(const struct sf_store *s,const char *path)
+{
+    if(!child(s->system_dir,path))return 0;
+    const char *leaf=strrchr(path,'/')+1;
+    return !strcasecmp(leaf,"FluidR3_GM.sf2") || !strcasecmp(leaf,"FluidR3_Ciuki.sf2");
+}
+void sf_session_store(struct sf_store *s,char user[200],char settings[260],int admin)
+{
+    const char *profile=profile_data(user,200,"SoundFonts",1);
+    if(profile)snprintf(settings,260,"%s/midi.cfg",profile);
+    else snprintf(settings,260,"/system/settings/midi.cfg");
+    *s=(struct sf_store){SF_SYSTEM_DIR,profile,SF_LEGACY_DIR,settings,admin};
+}
+int sf_catalog(const struct sf_store *s,struct sf_entry *out,unsigned capacity)
+{
+    unsigned used=0,system_count=0;const char *dirs[]={s->system_dir,s->user_dir,s->legacy_dir};
+    static const unsigned where[]={SF_SYSTEM,SF_USER,SF_LEGACY};
+    for(unsigned d=0;d<3 && used<capacity;d++) {
+        if(!dirs[d])continue;DIR *dir=opendir(dirs[d]);if(!dir)continue;struct dirent *entry;
+        while(used<capacity && (entry=readdir(dir))) {
+            if(!is_sf(entry->d_name))continue;
+            /* An old copy in the compatibility folder never shadows the system bank. */
+            int duplicate=0;
+            if(where[d]==SF_LEGACY)for(unsigned i=0;i<system_count;i++) {
+                const char *leaf=strrchr(out[i].path,'/');if(leaf && !strcasecmp(leaf+1,entry->d_name))duplicate=1;
+            }
+            if(duplicate)continue;
+            struct sf_entry next={.location=where[d]};
+            if(snprintf(next.path,sizeof(next.path),"%s/%s",dirs[d],entry->d_name)>=(int)sizeof(next.path))continue;
+            next.builtin=where[d]==SF_SYSTEM && sf_builtin(s,next.path);
+            if(sf_probe(next.path,UINT64_MAX,&next.info))continue;
+            if(!next.info.name[0]) {
+                size_t n=strlen(entry->d_name)-4;if(n>=sizeof(next.info.name))n=sizeof(next.info.name)-1;
+                memcpy(next.info.name,entry->d_name,n);next.info.name[n]=0;
+            }
+            out[used++]=next;
+        }
+        closedir(dir);
+        if(where[d]==SF_SYSTEM)system_count=used;
+    }
+    return (int)used;
+}
+void sf_options_default(struct sf_options *o) { *o=(struct sf_options){.gain=SF_DEFAULT_GAIN,.reverb=1}; }
+int sf_options_load(const struct sf_store *s,struct sf_options *out)
+{
+    sf_options_default(out);FILE *f=fopen(s->settings,"rb");if(!f)return errno==ENOENT ? 0 : -errno;
+    char line[300];struct sf_options next={0};int e=0;
+    if(!fgets(line,sizeof(line),f) || strcmp(line,"CiukiSoundFont1\n") || !fgets(next.path,sizeof(next.path),f))e=-EINVAL;
+    if(!e) {size_t n=strlen(next.path);if(!n || next.path[n-1]!='\n')e=-EINVAL;else next.path[n-1]=0;}
+    if(!e && (!fgets(line,sizeof(line),f) || sscanf(line,"%u %u %u",&next.gain,&next.reverb,&next.chorus)!=3 ||
+              next.gain>100 || next.reverb>1 || next.chorus>1))e=-EINVAL;
+    if(ferror(f))e=-EIO;fclose(f);if(!e)*out=next;return e;
+}
+static int parent_dir(const char *path)
+{
+    char dir[260];const char *slash=strrchr(path,'/');
+    if(!slash || slash==path || (size_t)(slash-path)>=sizeof(dir))return 0;
+    memcpy(dir,path,(size_t)(slash-path));dir[slash-path]=0;
+    return mkdir(dir,0700) && errno!=EEXIST ? -errno : 0;
+}
+int sf_options_save(const struct sf_store *s,const struct sf_options *o)
+{
+    if(o->gain>100 || o->reverb>1 || o->chorus>1 || !memchr(o->path,0,sizeof(o->path)) || strchr(o->path,'\n') || strchr(o->path,'\r'))return -EINVAL;
+    char temp[300];if(snprintf(temp,sizeof(temp),"%s.new",s->settings)>=(int)sizeof(temp))return -ENAMETOOLONG;
+    int e=parent_dir(s->settings);if(e)return e;
+    (void)unlink(temp); /* a crash between create and rename left it behind */
+    int fd=open(temp,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);if(fd<0)return -errno;
+    FILE *f=fdopen(fd,"wb");if(!f){e=-errno;close(fd);unlink(temp);return e;}
+    e=fprintf(f,"CiukiSoundFont1\n%s\n%u %u %u\n",o->path,o->gain,o->reverb,o->chorus)<0 ? -EIO : 0;
+    if(!e && (fflush(f) || fsync(fd)))e=-errno;if(fclose(f) && !e)e=-errno;
+    if(!e && rename(temp,s->settings))e=-errno;if(e)unlink(temp);return e;
+}
+const char *sf_default_bank(const struct sf_store *store,uint64_t total,uint64_t available,char *out,size_t cap)
+{
+    const char *full=total>=384ull<<20 && available>=224ull<<20 ? "FluidR3_GM.sf2" : NULL;
+    const char *names[]={full,"FluidR3_Ciuki.sf2","FluidR3_GM.sf2"};
+    const char *dirs[]={store->system_dir,store->legacy_dir};
+    for(unsigned n=0;n<3;n++)for(unsigned d=0;names[n] && d<2;d++) {
+        if(!dirs[d])continue;
+        struct stat st;
+        if(snprintf(out,cap,"%s/%s",dirs[d],names[n])<(int)cap && !stat(out,&st) && S_ISREG(st.st_mode))return out;
+    }
+    if(cap)out[0]=0;
+    return NULL;
+}
+int sf_install(const struct sf_store *s,const char *source,int system,uint64_t available)
+{
+    if(system && !s->admin)return -EACCES;
+    const char *dir=system ? s->system_dir : s->user_dir;if(!dir)return -EACCES;
+    const char *leaf=strrchr(source,'/');leaf=leaf ? leaf+1 : source;
+    if(!is_sf(leaf) || strchr(leaf,'\\') || strchr(leaf,':') || strstr(leaf,".."))return -EINVAL;
+    struct sf_info info;int e=sf_probe(source,available,&info);if(e)return e;
+    if(mkdir(dir,system ? 0755 : 0700) && errno!=EEXIST)return -errno;
+    char path[260],part[270];
+    if(snprintf(path,sizeof(path),"%s/%s",dir,leaf)>=(int)sizeof(path) ||
+       snprintf(part,sizeof(part),"%s.part",path)>=(int)sizeof(part))return -ENAMETOOLONG;
+    struct stat st;if(!stat(path,&st))return -EEXIST; /* never replace a live bank (FAT: no links) */
+    int in;if((e=open_bank(source,&in,&st)))return e;
+    (void)unlink(part);
+    int fd=open(part,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,system ? 0644 : 0600);
+    if(fd<0){e=-errno;close(in);return e;}
+    /* Streamed in 64 KiB blocks: a 150 MB bank never needs 150 MB here. */
+    static uint8_t block[65536];uint64_t copied=0;
+    while(!e) {
+        ssize_t n=read(in,block,sizeof(block));
+        if(n<0){if(errno==EINTR)continue;e=-errno;break;}
+        if(!n)break;
+        for(ssize_t at=0;at<n && !e;) {ssize_t w=write(fd,block+at,(size_t)(n-at));if(w<=0)e=w<0 ? -errno : -EIO;else at+=w;}
+        copied+=(uint64_t)n;if(copied>SF_MAX_BYTES)e=-EFBIG;
+    }
+    close(in);
+    if(!e && fsync(fd))e=-errno;if(close(fd) && !e)e=-errno;
+    /* The copy itself is what loads later: validate it, then publish. */
+    struct sf_info copy;
+    if(!e && copied!=info.bytes)e=-EIO;
+    if(!e)e=sf_probe(part,UINT64_MAX,&copy);
+    if(!e && !stat(path,&st))e=-EEXIST;
+    if(!e && rename(part,path))e=-errno;
+    if(e)unlink(part);
+    return e;
+}
+int sf_remove(const struct sf_store *s,const char *path)
+{
+    int system=child(s->system_dir,path);
+    if(system ? !s->admin : !child(s->user_dir,path))return -EACCES;
+    if(sf_builtin(s,path))return -EPERM;
+    if(!is_sf(path))return -EINVAL;
+    struct sf_options o;int e=sf_options_load(s,&o);if(e)return e;
+    if(!strcmp(o.path,path)) {o.path[0]=0;e=sf_options_save(s,&o);if(e)return e;}
+    return unlink(path) ? -errno : 0;
+}

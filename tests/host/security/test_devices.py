@@ -89,6 +89,7 @@ class DeviceTests(unittest.TestCase):
         sources = ['tests/host/audio/audio_test.c', 'tests/host/proc/signal_legacy.c',
                    'tests/host/proc/desktop_legacy.c', 'tests/host/fs/fake.c',
                    'src/kernel/audio/registry_master.c', 'src/kernel/audio/midi.c',
+                   'src/kernel/audio/midi_service.c',
                    'src/kernel/audio/opl3.c', 'src/kernel/lib/sha256.c',
                    'src/kernel/probes/f2_probes_files.c'] + [
             f'src/kernel/fs/{name}.c' for name in ('fs_port', 'blkreq', 'cache', 'path',

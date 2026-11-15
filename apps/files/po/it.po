@@ -1396,6 +1396,10 @@ msgid "&Open"
 msgstr "&Apri"
 
 #: apps/files/app.c
+msgid "Install SoundFont"
+msgstr "Installa SoundFont"
+
+#: apps/files/app.c
 msgctxt "files popup item"
 msgid "E&xplore"
 msgstr "Esplora &risorse"
@@ -2806,6 +2810,10 @@ msgstr "Suono Wave"
 #: apps/files/model.c
 msgid "MIDI Sequence"
 msgstr "Sequenza MIDI"
+
+#: apps/files/model.c
+msgid "SoundFont Bank"
+msgstr "Banco SoundFont"
 
 #: apps/files/model.c
 msgid "MS-DOS Application"

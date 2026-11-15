@@ -1564,7 +1564,7 @@ int main(void)
     if (getenv("CIUKI_VM_101_NATIVE")) { test_101_native(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_MPU")) {
         test_mpu_uart_exit(); test_mpu_reset_log();
-        if (strcmp(getenv("CIUKI_VM_MPU"),"reset")) { test_mpu_uart(); test_vm_midi(); }
+        if (strcmp(getenv("CIUKI_VM_MPU"),"reset")) { test_mpu_uart(); test_sb_midi(); test_vm_midi(); }
         free(ram); fflush(stdout); return 0;
     }
     if (getenv("CIUKI_VM_AUDIO")) {

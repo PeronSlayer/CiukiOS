@@ -113,6 +113,7 @@ static void list_style(struct du_widget *w, const char *title);
 #include "network.inc"
 #include "provider.inc"
 #include "network_admin.inc"
+#include "midisf.inc"
 #include "multimedia.inc"
 #include "certificates.inc"
 #include "dialup.inc"
@@ -801,6 +802,7 @@ void cp_jobs_poll(struct cp_app *a)
     dun_poll(a);
     np_poll(a);
     mm_poll(a);
+    sf_poll(a);
     dun_tick(a);
     game_poll(a);
     setup_poll(a);
@@ -1345,6 +1347,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     if (np_event(a,e)) return;
     if(e->id==CP_MM_OPEN && a->host.codec_begin && e->type==DU_EV_ACTIVATE && a->page==CP_MULTIMEDIA) {a->codec_open=1;codec_submit(a,CPC_LIST);build(a);return;}
     if (mm_event(a,e)) return;
+    if (sf_event(a,e)) return;
     if (setup_event(a,e)) return;
     if (provider_event(a,e)) return;
     if (certificates_event(a,e)) return;
@@ -2563,6 +2566,7 @@ static int build_tab(const struct cp_app *a)
     case CP_INTERNET: return a->internet_tab;
     case CP_POWER: return a->pw_tab;
     case CP_DATETIME: return a->dt_tab;
+    case CP_MULTIMEDIA: return (int)a->sf_active;
     case CP_ACCESS: return a->ac_view == AC_V_WIZARD ? 1000 + a->ac_wiz_page : a->ac_tab * AC_V_COUNT + a->ac_view;
     default: return 0;
     }
@@ -2623,11 +2627,16 @@ static void build(struct cp_app *a)
     } else {
         a->tab_items[0].text[0] = _(page_labels[a->page]);
         int tab_height=CP_HEIGHT-(a->page==CP_DISPLAY || a->page==CP_UNINSTALL ? 76 : 80);
+        if(a->page==CP_MULTIMEDIA)tab_height=CP_HEIGHT-72;
         w = add(a, DU_TABS, C_TABS, 8, 8, CP_WIDTH - 16, tab_height, "");
         w->items = a->tab_items; w->count = 1;
         if (a->page==CP_MOUSE) {
             a->tab_items[0].text[0]=_("Buttons and Motion"); a->tab_items[1].text[0]=_("Pointers");
             w->count=2; w->active=(unsigned)a->mouse_tab;
+        }
+        if(a->page==CP_MULTIMEDIA) {
+            w->id=CP_SF_TABS;a->tab_items[0].text[0]=_("Audio");a->tab_items[1].text[0]="MIDI";
+            w->count=2;w->active=a->sf_active;
         }
         w->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
         fit(add(a, DU_BUTTON, C_BACK, 12, CP_HEIGHT - 34, 110, 24, _("Control Panel")))->anchors = DU_ANCHOR_BOTTOM;
@@ -2640,7 +2649,8 @@ static void build(struct cp_app *a)
     } else if (a->page != CP_HOME) add(a, DU_BUTTON, C_CLOSE, CP_WIDTH - 88, CP_HEIGHT - 34, 80, 24, _("Close"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
     if (a->page == CP_HOME) add(a, DU_STATUS, C_STATUS, 0, CP_HEIGHT - 20, CP_WIDTH, 20, a->status)->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
     else add(a, DU_LABEL, C_STATUS, 12, CP_HEIGHT - 62, 476, 16, a->status)->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
-    if(a->codec_open && a->page==CP_MULTIMEDIA)codec_build(a);
+    if(a->sf_active && a->page==CP_MULTIMEDIA)sf_build(a);
+    else if(a->codec_open && a->page==CP_MULTIMEDIA)codec_build(a);
     else if(a->mm_active && a->page==CP_MULTIMEDIA)mm_build(a);
     else if(a->np_active)np_build(a);
     else if (user_page(a)) {
@@ -3072,6 +3082,7 @@ void cp_open(struct cp_app *a, int page)
 {
     if (a->setup_busy) { text(a,C_STATUS,_("Waiting for component changes to finish...")); return; }
     if (a->regional_saving) { text(a,C_STATUS,_("Waiting for regional settings to finish saving...")); return; }
+    a->sf_active=0; /* fx-midisf: every page opens on its first tab */
     if (page==CP_REGIONAL && a->page!=CP_REGIONAL) {
         load(a,&a->cfg); a->regional_edit=a->cfg.regional;
         reg_sanitize(&a->regional_edit); a->regional_tab=0;
@@ -3124,6 +3135,12 @@ void cp_open(struct cp_app *a, int page)
     if (a->page == CP_DEVICES || a->page == CP_DRIVERS || a->page == CP_SYSTEM || a->page == CP_AUTOPLAY || a->page == CP_ADDHW) refresh(a);
     if (a->page == CP_ADDHW) aw_start(a);
     build(a);
+}
+void cp_soundfont_install(struct cp_app *a,const char *path)
+{
+    cp_open(a,CP_MULTIMEDIA);
+    if(a->page!=CP_MULTIMEDIA)return;
+    sf_open(a);sf_install_prompt(a,path);
 }
 int cp_wallpaper_set(struct cp_app *a, const char *path)
 {
