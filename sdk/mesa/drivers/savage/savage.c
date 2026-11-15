@@ -52,6 +52,21 @@ static int savage_command(void *ctx,unsigned command,void *data,size_t size) {
         return -EACCES;
     }
     if(c->cost.error) return c->cost.error;
+    drm_savage_cmdbuf_t trimmed;
+    if(command==DRM_SAVAGE_BCI_CMDBUF && size==sizeof(trimmed)) {
+        savageContextPtr s=c->context.driverPrivate;
+        trimmed=*(drm_savage_cmdbuf_t *)data;
+        /* Upstream passes clientVtxBuf.total (capacity). Only used words
+         * can be referenced by the primitives it just flushed. Trim the
+         * copied wire payload, retaining the original indexed vertices
+         * and offsets, and let the kernel verifier check every reference.
+         * An empty cursor also removes the allocation copy from buffers
+         * containing only state, clears or swaps. */
+        if(s && trimmed.vb_addr==s->clientVtxBuf.buf &&
+           s->clientVtxBuf.used<=trimmed.vb_size/4)
+            trimmed.vb_size=s->clientVtxBuf.used*4;
+        data=&trimmed;
+    }
     int e=c->display.ioctl(c->display.opaque,(unsigned)command,data,size);
     if (e) c->cost.error=e;
     if (!e && command==DRM_SAVAGE_BCI_CMDBUF && size==sizeof(drm_savage_cmdbuf_t)) {
@@ -137,7 +152,10 @@ static struct savage_loader_context *savage_loader_create(const struct cm_displa
     struct gl_config visual={.rgbMode=GL_TRUE,.doubleBufferMode=d->double_buffer?GL_TRUE:GL_FALSE,
         .redBits=d->color_bits==16?5:8,.greenBits=d->color_bits==16?6:8,
         .blueBits=d->color_bits==16?5:8,.alphaBits=d->alpha_bits,
-        .rgbBits=d->color_bits,.depthBits=d->depth_bits,.stencilBits=d->stencil_bits};
+        .rgbBits=d->color_bits,.depthBits=d->depth_bits,.stencilBits=d->stencil_bits,
+        /* _mesa_Clear tests these presence flags independently of the bit
+         * counts, as initialized by _mesa_initialize_visual upstream. */
+        .haveDepthBuffer=GL_TRUE,.haveStencilBuffer=d->stencil_bits?GL_TRUE:GL_FALSE};
     c->context.driScreenPriv=&c->screen; c->context.hHWContext=slot+1;
     if (!driDriverAPI.CreateContext(API_OPENGL,&visual,&c->context,share?share->context.driverPrivate:NULL)) goto fail;
     c->context_live=1;

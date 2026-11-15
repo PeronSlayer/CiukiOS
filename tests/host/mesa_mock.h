@@ -18,6 +18,9 @@ struct mock {
     void (*on_draw)(struct mock *,uint32_t header,const uint32_t *vertices,unsigned count,unsigned stride);
     unsigned draws,delta_draws; /* delta_draws: draws relying on register state of an earlier submission */
     uint32_t bitmap[4]; /* E2-E5: PBD offset/descriptor, SBD offset/descriptor */
+    void (*on_clear)(struct mock *,const uint32_t *packet,uint32_t mask);
+    void (*on_swap)(struct mock *,const uint32_t *packet);
+    void *frame_oracle;
 };
 static void *allocate(void *ctx,size_t bytes) { (void)ctx; return calloc(1,bytes); }
 static void deallocate(void *ctx,void *p) { (void)ctx; free(p); }
@@ -26,6 +29,7 @@ static int submit(void *ctx,const uint32_t *words,unsigned count) {
     struct mock *m=ctx; m->submits++; m->words+=count;
     if(getenv("MOCK_DUMP")) { printf("SUBMIT %u words:",count); for(unsigned i=0;i<count && i<120;i++) printf(" %08x",words[i]); puts(""); }
     unsigned state_block=0,clip_block=0;
+    uint32_t write_mask=UINT32_MAX; /* the PIO owner resets it on entry */
     for(unsigned at=0;at<count;) {
         uint32_t h=words[at++];
         if((h&0xff000000u)==0x96000000u) {
@@ -33,6 +37,7 @@ static int submit(void *ctx,const uint32_t *words,unsigned count) {
             assert(n<=count-at);
             for(unsigned i=0;i<n;i++) if(reg+i<64) m->state[reg+i]=words[at+i];
             for(unsigned i=0;i<n;i++) if(reg+i>=0xe2 && reg+i<=0xe5) m->bitmap[reg+i-0xe2]=words[at+i];
+            for(unsigned i=0;i<n;i++) if(reg+i==0xd7) write_mask=words[at+i];
             /* fx-q3mesa2: the complete S4 block (0x1e..0x34) and the scissor
              * pair must precede the first draw of every submission. */
             if(reg<=0x1e && reg+n>0x34) state_block=1;
@@ -51,7 +56,10 @@ static int submit(void *ctx,const uint32_t *words,unsigned count) {
             assert(h!=0x4bcc0cc0u);
             unsigned size=h==0x4bcc0900u?3:5;
             assert(size<=count-at);
-            if(h==0x4bcc0900u) { assert(m->bitmap[1] && m->bitmap[3] && m->bitmap[0]!=m->bitmap[2]); m->swaps++; }
+            if(h==0x4bcc0900u) {
+                assert(m->bitmap[1] && m->bitmap[3] && m->bitmap[0]!=m->bitmap[2]);m->swaps++;
+                if(m->on_swap) m->on_swap(m,words+at);
+            } else if(m->on_clear) m->on_clear(m,words+at,write_mask);
             at+=size;
         } else {
             if((h&0xffff0000u)!=0x98000000u && (h&0xfffcffffu)!=0xc0000000u && h!=0x40000000u) fprintf(stderr,"unexpected packet=%08x at=%u/%u\n",h,at-1,count);

@@ -16,7 +16,7 @@
 static struct {
     struct mock gpu;
     struct render3d_service *service;
-    unsigned uploads,uploaded,reads,presents,opens,closes;
+    unsigned uploads,uploaded,reads,presents,opens,closes,events,waits;
     unsigned token,generation;
     int qualified,no_lease;
     HDC dc;
@@ -54,6 +54,8 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
 }
 static int close_device(void *p) { struct mock *m=p;mesa_drm_destroy(m->drm);m->drm=0;model.closes++;return 0; }
 static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
+    if(a->resource==DRM_SAVAGE_BCI_EVENT_EMIT) model.events++;
+    if(a->resource==DRM_SAVAGE_BCI_EVENT_WAIT) model.waits++;
     struct mock *m=p;return mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
 }
 static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t bytes,bool write) {
@@ -220,6 +222,13 @@ static unsigned q3_surface(float z,float size,unsigned quads) {
     return quads*2;
 }
 static void q3_select(unsigned unit) { w32_glActiveTextureARB(GL_TEXTURE0_ARB+unit);w32_glClientActiveTextureARB(GL_TEXTURE0_ARB+unit); }
+static unsigned q3_depth_clears;
+static void q3_clear(struct mock *m,const uint32_t *p,uint32_t mask) {
+    (void)m;
+    assert(p[0]==layout().depth && p[2]==0 && mask==0x00ffffffu);
+    assert(p[3]==0 && p[4]==0x01e00280u);
+    q3_depth_clears++;
+}
 static void q3_world(void) {
     GLuint wall=q3_image(256,256,3,1,0xff8090a0u),lightmap=q3_image(128,128,GL_RGB,0,0xff404040u);
     GLuint glow=q3_image(64,64,4,1,0x80ffc080u),fog=q3_image(256,32,4,0,0x40ffffffu),dlight=q3_image(128,128,3,0,0xff303030u);
@@ -228,7 +237,10 @@ static void q3_world(void) {
     static const float projection[16]={1.f,0,0,0, 0,1.3333f,0,0, 0,0,-1.002f,-1, 0,0,-8.008f,0};
     struct cm_cost before;cm_get_cost(gl_mesa_context(gl_current()),&before);
     unsigned failures=0,triangles=0,rejected=model.gpu.rejected,presents=model.presents;
+    struct cm_cost previous=before;
+    unsigned gpu=model.gpu.submits,words=model.gpu.words,events=model.events,waits=model.waits;
     unsigned long long first_submissions=0;
+    model.gpu.on_clear=q3_clear;q3_depth_clears=0;
     for(unsigned frame=0;frame<4;frame++) {
         /* RE_BeginFrame / RB_DrawBuffer */
         w32_glDrawBuffer(GL_BACK);w32_glDisable(GL_STENCIL_TEST);
@@ -316,6 +328,15 @@ static void q3_world(void) {
         failures+=q3_fallback_check("HUD and console 2D");
         assert(w32_gl_swap(model.dc));
         failures+=q3_fallback_check("swap");
+        assert(q3_depth_clears==frame+1);
+        struct cm_cost current;cm_get_cost(gl_mesa_context(gl_current()),&current);
+        unsigned jobs=model.gpu.submits-gpu;
+        printf("Q3 frame cost: frame=%u gpu_submissions=%u words=%u command_submissions=%llu vertex_bytes=%llu event_ioctls=%u wait_ioctls=%u redundant_gpu_fences=0\n",
+            frame,jobs,model.gpu.words-words,(unsigned long long)(current.submissions-previous.submissions),
+            (unsigned long long)(current.vertex_bytes-previous.vertex_bytes),model.events-events,model.waits-waits);
+        assert(jobs==current.submissions-previous.submissions);
+        if(frame)assert(current.vertex_bytes-previous.vertex_bytes<65536);
+        gpu=model.gpu.submits;words=model.gpu.words;events=model.events;waits=model.waits;previous=current;
         if(!frame) { struct cm_cost c;cm_get_cost(gl_mesa_context(gl_current()),&c);first_submissions=c.submissions-before.submissions; }
     }
     struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);
@@ -331,6 +352,7 @@ static void q3_world(void) {
     assert(steady<=8 && !model.gpu.delta_draws);
     GLuint all[]={wall,lightmap,glow,fog,dlight,sky,hud,console,luminance,rgba4};
     w32_glDeleteTextures(10,all);
+    model.gpu.on_clear=0;
     w32_glDisableClientState(GL_COLOR_ARRAY);w32_glDisableClientState(GL_TEXTURE_COORD_ARRAY);
     w32_glEnable(GL_DEPTH_TEST);w32_glDepthMask(GL_TRUE);w32_glMatrixMode(GL_PROJECTION);w32_glLoadIdentity();w32_glMatrixMode(GL_MODELVIEW);
 }

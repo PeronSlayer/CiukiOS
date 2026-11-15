@@ -545,7 +545,7 @@ static void idle_policy_test(void)
      * turns/s and 52 % of the CPU for the installer's last six minutes. */
     c->ping_pending=c->ping_queued=0; c->version=DESK_V3_VERSION; c->window=9;
     c->minimized=2; c->next_ping_ns=now-5000000000ull;   /* hidden five seconds ago */
-    assert(!desk_ping_tracked(c));
+    assert(!desk_ping_tracked(d,c));
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
     {   /* Ten idle seconds with the hidden window: the loop sleeps, it does not turn. */
         uint64_t t=now; unsigned turns=0;
@@ -556,7 +556,10 @@ static void idle_policy_test(void)
         assert(turns==1);
     }
     c->minimized=1;   /* minimised (not hidden) windows keep their liveness PING */
-    assert(desk_ping_tracked(c) && desktop_pause_ns(d,now,0,UINT64_MAX)==1000000ull);
+    assert(desk_ping_tracked(d,c) && desktop_pause_ns(d,now,0,UINT64_MAX)==1000000ull);
+    c->pid=42;d->v3_lease_pid=42;d->v3_lease_state=1;
+    assert(!desk_ping_tracked(d,c) && desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
+    d->v3_lease_state=0;c->pid=0;
     c->minimized=0; c->window=0; c->version=0;
     c->channel=-1;
     /* fx-notify: the notification centre (nc_deadline) owns the panels; the

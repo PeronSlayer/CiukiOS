@@ -23,6 +23,7 @@ extern uintptr_t ws_socket(int,int,int),ws_accept(uintptr_t,void *,int *);
 extern int closesocket(uintptr_t),ws_bind(uintptr_t,const void *,int),ws_connect(uintptr_t,const void *,int),ws_listen(uintptr_t,int);
 extern int ws_recv(uintptr_t,char *,int,int),ws_send(uintptr_t,const char *,int,int);
 extern int ws_getsockname(uintptr_t,void *,int *),ws_sendto(uintptr_t,const char *,int,int,const void *,int);
+extern int ws_recvfrom(uintptr_t,char *,int,int,void *,int *);
 extern int ioctlsocket(uintptr_t,int,uint32_t *);
 extern int ws_setsockopt(uintptr_t,int,int,const char *,int),ws_getsockopt(uintptr_t,int,int,char *,int *);
 struct facade_set { uint32_t count;uintptr_t socket[64]; };
@@ -92,6 +93,56 @@ static void facade_options(void)
     linger[1]=31;CHECK(ws_setsockopt(s,0xffff,0x80,(char *)linger,4)==-1 && WSAGetLastError()==10022);
     CHECK(!closesocket(s) && !closesocket(u));drain();
     puts("PASS Winsock real options: fixed TCP/send budgets, mutable bounded UDP receive, BOOL keepalive, 4-byte linger, errors");
+}
+static void facade_q3_loopback(void)
+{
+    unsigned fds=facade_fd_count();
+    uintptr_t server=ws_socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP),client_=ws_socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+    CHECK(server!=UINTPTR_MAX && client_!=UINTPTR_MAX);
+    struct ciuki_sockaddr_in bind_address={.family=AF_INET,.port=PP_HTONS(27960)},
+        loop={.family=AF_INET,.port=PP_HTONS(27960),.address=PP_HTONL(0x7f000001)},from={0};
+    CHECK(!ws_bind(server,&bind_address,16));
+    bind_address.port=PP_HTONS(27961);CHECK(!ws_bind(client_,&bind_address,16));
+    uint32_t nonblock=1;
+    CHECK(!ioctlsocket(server,(int)0x8004667eu,&nonblock) && !ioctlsocket(client_,(int)0x8004667eu,&nonblock));
+    struct { int32_t seconds,microseconds; } timeout={0,0};
+    struct facade_set set={.count=1,.socket={server}};
+    CHECK(!ws_select(0,&set,0,0,&timeout) && !set.count);
+    char packet[1400],reply[1400];int length=16;
+    CHECK(ws_recvfrom(server,reply,sizeof(reply),0,&from,&length)==-1 && WSAGetLastError()==10035);
+    /* The requested NET_Sleep-style select(socket+1,...), followed by
+     * Sys_GetPacket's recvfrom. id's released win32 NET_Sleep is empty;
+     * numeric UDP loopback is distinct from its internal NA_LOOPBACK.
+     * Exercise binary OOB headers and full-sized Q3 UDP fragments. */
+    for(unsigned turn=0;turn<8;turn++) {
+        unsigned bytes=turn?sizeof(packet):17;
+        for(unsigned i=0;i<bytes;i++)packet[i]=(char)(i+turn);
+        memset(packet,0xff,4);
+        CHECK(ws_sendto(client_,packet,(int)bytes,0,&loop,16)==(int)bytes);
+        set=(struct facade_set){.count=1,.socket={server}};timeout.microseconds=20000;
+        CHECK(ws_select((int)server+1,&set,0,0,&timeout)==1 && set.count==1 && set.socket[0]==server);
+        CHECK(timeout.seconds==0 && timeout.microseconds==20000);
+        uint32_t available=0;
+        CHECK(!ioctlsocket(server,(int)0x4004667fu,&available) && available==bytes);
+        length=16;
+        CHECK(ws_recvfrom(server,reply,sizeof(reply),0,&from,&length)==(int)bytes && !memcmp(packet,reply,bytes));
+        CHECK(length==16 && from.family==AF_INET && from.port==PP_HTONS(27961) && from.address==loop.address);
+        CHECK(ws_sendto(server,reply,(int)bytes,0,&from,16)==(int)bytes);
+        set=(struct facade_set){.count=1,.socket={client_}};
+        CHECK(ws_select(0,&set,0,0,&timeout)==1 && set.count==1);
+        length=16;
+        CHECK(ws_recvfrom(client_,reply,sizeof(reply),0,&from,&length)==(int)bytes && !memcmp(packet,reply,bytes));
+        CHECK(from.port==loop.port && from.address==loop.address);
+    }
+    /* Numeric loopback can also send to the same process's single socket. */
+    CHECK(ws_sendto(server,"self",4,0,&loop,16)==4);
+    set=(struct facade_set){.count=1,.socket={server}};
+    CHECK(ws_select(0,&set,0,0,&timeout)==1);length=16;
+    CHECK(ws_recvfrom(server,reply,sizeof(reply),0,&from,&length)==4 && !memcmp(reply,"self",4) && from.port==loop.port);
+    set=(struct facade_set){.count=1,.socket={server}};timeout.microseconds=2000;uint64_t start=cu_now();
+    CHECK(!ws_select(0,&set,0,0,&timeout) && !set.count && cu_now()>=start+2);
+    CHECK(!closesocket(server) && !closesocket(client_));drain();CHECK(facade_fd_count()==fds);
+    puts("PASS fx-t23q3 Winsock UDP 127.0.0.1: ANY bind, nonblocking recvfrom, NET_Sleep select, binary/1400-byte request/reply, self-send, timeout, fd baseline");
 }
 static void facade_catalog_traffic(void)
 {
@@ -345,7 +396,7 @@ static void facade_oob(void)
 static void winsock_tests(void)
 {
     ws_test_enter();CHECK(!ws_test_startup());
-    facade_options();CHECK(!ws_test_catalog());CHECK(!ws_test_wsc());drain();facade_catalog_traffic();facade_pressure();facade_full_close();facade_abortive_idle();facade_linger_keepalive();facade_refused_receive();facade_oob();native_linger_bound();CHECK(!ws_test_async_variants());
+    facade_options();facade_q3_loopback();CHECK(!ws_test_catalog());CHECK(!ws_test_wsc());drain();facade_catalog_traffic();facade_pressure();facade_full_close();facade_abortive_idle();facade_linger_keepalive();facade_refused_receive();facade_oob();native_linger_bound();CHECK(!ws_test_async_variants());
     puts("PASS Winsock real catalogue A/W/filter/create and async lookup payload/cancel/window lifetime");
     for(unsigned i=0;i<96;i++) { pthread_t t;CHECK(!pthread_create(&t,NULL,resolver_worker,(void *)(uintptr_t)(i%250+1)));CHECK(!pthread_join(t,NULL)); }
     pthread_t isolated[2];CHECK(!pthread_barrier_init(&resolver_barrier,NULL,3));
