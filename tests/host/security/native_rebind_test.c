@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "system_owner_test.c"
 #include "../../../src/kernel/fs/native_plan.h"
+#include <stdatomic.h>
 
 static struct nl_plan_account mappings[OWNER_PROFILES];
 static unsigned mapping_count;
@@ -129,14 +130,23 @@ static void retained_and_device(void)
     CHECK(!acct_store_commit(&s->store,&s->db,next,NULL,0)); s->db=*next;
     /* Recreate an ordinary user with a fresh uid; the old key stays retired. */
     next->generation=s->store.high_generation+1; next->count=4; next->next_uid=1003;
-    next->records[3]=(struct acct_record){.uid=1002,.groups=ACCT_STANDARD}; strcpy(next->records[3].name,"Alice");
+    next->records[3]=(struct acct_record){.uid=1002,.groups=ACCT_STANDARD}; strcpy(next->records[3].name,"Jos\xc3\xa9");
     CHECK(!acct_store_commit(&s->store,&s->db,next,NULL,0)); s->db=*next; free(next);
     acct_server_close(&service_server); record_evidence(); owner_system_detach();
     CHECK(!native_layout_accounts(&service_table,mappings,OWNER_PROFILES,&mapping_count) && mapping_count==5);
     CHECK(mappings[3].uid==1001 && !strcmp(mappings[3].new_root,"/CiukiOS/Users/u000003e9-000003e9"));
-    CHECK(mappings[4].uid==1002 && !strcmp(mappings[4].new_root,"/CiukiOS/Users/Alice"));
+    char expected[64]; CHECK(!acct_profile_root(1,1002,"Jos\xc3\xa9",NULL,expected));
+    CHECK(mappings[4].uid==1002 && !strcmp(mappings[4].new_root,"/CiukiOS/Users/u000003ea") &&
+          !memcmp(mappings[4].new_root,expected,64));
+    /* An occupied u<uid> is an error, never a different account's root. */
+    struct nl_plan_account again[OWNER_PROFILES]; unsigned n=0;
+    parents(expected); unsigned writes=sys_disk->writes;
+    CHECK(native_layout_accounts(&service_table,again,OWNER_PROFILES,&n)==-EEXIST && !n && sys_disk->writes==writes);
+    CHECK(!t_rmdir(0,expected));
+    CHECK(!native_layout_accounts(&service_table,again,OWNER_PROFILES,&n) && n==mapping_count &&
+          !memcmp(again,mappings,n*sizeof(*again)));
     CHECK(saved_retired[3] && !saved_retired[4] && saved_keys[3]!=saved_keys[4]);
-    puts("PASS import edges: device login uses approved suffix, deleted root retained and reserved, recreation has a fresh uid/key");
+    puts("PASS import edges: device suffix, non-ASCII login maps exactly as ACCOUNT to u<uid>, occupied fallback refuses, retired root reserved");
 }
 static void verify_records(bool inverse)
 {
@@ -173,6 +183,7 @@ static void service_restart(bool native,bool make_receipt)
     CHECK(!acct_server_init(&service_server,&tables,0)); service_server.tree=&service_tree;
     CHECK(acct_server_open(&service_server,0)==1 && service_server.service.available);
     struct acct_service *s=&service_server.service;
+    CHECK(s->db.records[3].uid==1002 && !strcmp(s->db.records[3].name,"Jos\xc3\xa9"));
     for(unsigned i=0;i<mapping_count;i++) {
         char root[64]={0}; struct acct_owner_binding b={0};
         if(saved_retired[i]) { CHECK(s->store.owner.binding(s->store.owner.ctx,volume_id,mappings[i].uid,root,&b)==-EACCES); continue; }
@@ -259,15 +270,88 @@ static void damaged_records(void)
     CHECK(!t_write(0,path,0,markers[slot],48)); CHECK(!vfs_flush_drive(&service_table,2));
     puts("PASS damaged records: selected snapshot hash and malformed commit marker fail closed without older-owner fallback or writes");
 }
+static int (*create_device_write)(struct blkdev *,uint64_t,uint32_t,const void *);
+static atomic_uint create_writer_checks;
+static atomic_int create_writer_error;
+static struct vfs_table create_log_table;
+static int create_log_fd;
+static unsigned create_log_writes;
+static int create_log_result;
+static void *create_log(void *arg)
+{
+    (void)arg; uint8_t bytes[4096]; memset(bytes,0x51,sizeof(bytes));
+    for(unsigned i=0;i<32;i++) {
+        uint64_t at=0; size_t done=0;
+        int e=vfs_seek(&create_log_table,create_log_fd,0,VFS_SEEK_SET,&at);
+        if(!e) e=vfs_log_write(&create_log_table,create_log_fd,bytes,sizeof(bytes),sizeof(bytes),&done);
+        if(e || done!=sizeof(bytes)) { create_log_result=e?e:-EIO; break; }
+        create_log_writes++;
+    }
+    return NULL;
+}
+static int create_write(struct blkdev *d,uint64_t lba,uint32_t count,const void *data)
+{
+    /* Model the higher-priority storage writer getting a turn while the
+     * real native CREATE's foreground barrier is in transport. */
+    struct cache_device *state=NULL;
+    for(unsigned i=0;i<CACHE_DEVICES;i++) if(sys_cache->devices[i].dev==d) state=&sys_cache->devices[i];
+    if(state && state->barrier_active) {
+        uint32_t now=fs_now_ms()+2000;
+        int e=cache_writeback_tick(sys_cache,now);
+        if(e || cache_writer_wait_ms(sys_cache,now,250)!=250) atomic_store(&create_writer_error,1);
+        atomic_fetch_add(&create_writer_checks,1);
+    }
+    return create_device_write(d,lba,count,data);
+}
+static void create_native(void)
+{
+    CHECK(!native_layout_rebind(&service_table,mappings,mapping_count,false));
+    bind_layout(true);
+    static const char marker[]="CIUKI-NATIVE-LAYOUT 1\nend\n";
+    parents("/System/Update"); CHECK(!t_write(NULL,"/System/Update/NATIVE.LAY",0,marker,sizeof(marker)-1));
+    struct acct_store tables=service_tables();
+    layout_fact=true; CHECK(!acct_owner_kernel_identity(&owner_link,NULL,NULL));
+    CHECK(!acct_server_init(&service_server,&tables,0)); service_server.tree=&service_tree;
+    CHECK(acct_server_open(&service_server,0)==1 && service_server.service.available);
+    struct acct_service *s=&service_server.service;
+    parents("/CiukiOS/System/Logs"); CHECK(!vfs_table_init(volume_vfs,&create_log_table,2));
+    create_log_fd=vfs_open(&create_log_table,"C:/System/Logs/create.log",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    CHECK(create_log_fd>=0 && !vfs_log_reserve(&create_log_table,create_log_fd,32768));
+    struct acct_db *next=malloc(sizeof(*next)); CHECK(next); *next=s->db;
+    next->generation=s->store.high_generation+1;
+    uint32_t uid=next->next_uid++;
+    struct acct_record *a=&next->records[next->count++];
+    *a=(struct acct_record){.uid=uid,.groups=ACCT_STANDARD,.flags=ACCT_ENABLED}; strcpy(a->name,"newbob");
+    CHECK(!acct_set_password(s,a,"password1"));
+    for(unsigned i=0;i<next->count;i++) if(next->records[i].flags&ACCT_READY_BLANK) {
+        next->records[i].flags=(next->records[i].flags&~ACCT_READY_BLANK)|ACCT_BLANK;
+        next->flags|=ACCT_AUTO_RETIRED; next->auto_logon_uid=0;
+    }
+    create_device_write=sys_disk->dev.write; sys_disk->dev.write=create_write;
+    pthread_t log; CHECK(!pthread_create(&log,NULL,create_log,NULL));
+    int e=acct_store_commit(&s->store,&s->db,next,NULL,0);
+    CHECK(!pthread_join(log,NULL) && !create_log_result && create_log_writes==32);
+    sys_disk->dev.write=create_device_write;
+    printf("native CREATE uid=%u result=%d last_owner_op=%u step=%u\n",uid,e,current_owner_op,s->store.firstboot_step);
+    CHECK(!e && atomic_load(&create_writer_checks) && !atomic_load(&create_writer_error)); s->db=*next; free(next);
+    char root[64]={0}; struct acct_owner_binding b={0};
+    CHECK(!s->store.owner.binding(s->store.owner.ctx,volume_id,uid,root,&b));
+    CHECK(!strcmp(root,"/CiukiOS/Users/newbob") && b.uid==uid && b.action!=ACCT_OWNER_RETIRE);
+    CHECK(!vfs_close(&create_log_table,create_log_fd)); vfs_table_destroy(&create_log_table);
+    acct_server_close(&service_server); unbind_layout();
+    printf("PASS native CREATE: enabled Standard user through real ACCOUNT/OWNER/FAT, %u writer preemptions, %u concurrent log writes\n",
+           atomic_load(&create_writer_checks),create_log_writes);
+}
 int __wrap_main(int argc,char **argv);
 int __wrap_main(int argc,char **argv)
 {
-    setvbuf(stdout,0,_IONBF,0); CHECK(argc==2);
+    setvbuf(stdout,0,_IONBF,0); CHECK(argc==2 || (argc==3 && !strcmp(argv[2],"create")));
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram); controller.state=T_RUNNING; g_current=&controller; proc_init();
     struct process *account; account_thread=role_fixture(CIUKI_SECURITY_ROLE_ACCOUNT,&account); account->actions[SIGCHLD].handler=SIG_IGN;
     layout_mount(argv[1]); test_first_boot(); choose_roots(); retained_and_device();
     parents("/CiukiOS/System"); parents("/CiukiOS/Users");
     move_roots(false);
+    if(argc==3) { create_native(); goto cleanup; }
     /* A malformed/stale plan refuses the entire batch without writes. */
     unsigned writes=sys_disk->writes; struct nl_plan_account bad[OWNER_PROFILES]; memcpy(bad,mappings,sizeof(bad));
     bad[mapping_count-1].uid++; CHECK(native_layout_rebind(&service_table,bad,mapping_count,false)==-EIO && sys_disk->writes==writes);
@@ -295,6 +379,7 @@ int __wrap_main(int argc,char **argv)
     cut_matrix(true); verify_records(true); service_restart(false,false); unbind_layout();
     writes=sys_disk->writes; CHECK(!native_layout_rebind(&service_table,mappings,mapping_count,true) && sys_disk->writes==writes);
     char save[16]={0}; size_t n=0; CHECK(!t_read(0,"/Windows/Profiles/u000003e8/Documents/trial.dat",0,save,sizeof(save),&n) && n==10 && !memcmp(save,"trial-save",10));
+cleanup:
     CHECK(!vfs_flush_drive(&service_table,2)); unmount_image();
     g_current=&controller; stop_collect(account);
     for(unsigned i=0;i<CIUKI_OPEN_MAX;i++) if(proc_supervisor()->fds[i].object) CHECK(!desktop_close(proc_supervisor(),(int32_t)i));

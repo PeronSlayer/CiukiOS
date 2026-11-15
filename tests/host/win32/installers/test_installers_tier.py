@@ -30,6 +30,7 @@ from scripts.win32 import operator_program, workloads  # noqa: E402
 import win32_evidence  # noqa: E402
 import win32_fixtures  # noqa: E402
 import win32_inventory  # noqa: E402
+import native_paths  # noqa: E402
 import win32_runner  # noqa: E402
 from evidence import EvidenceNotRun  # noqa: E402
 
@@ -194,6 +195,7 @@ def shell_link(fields):
 @unittest.skipUnless(FAT_TOOLS, 'mtools/mkfs.fat absent')
 class InventoryTests(unittest.TestCase):
     def setUp(self):
+        self.layout = native_paths.Layout(0)
         OUT.mkdir(parents=True, exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=OUT)
         self.addCleanup(self.temp.cleanup)
@@ -205,15 +207,25 @@ class InventoryTests(unittest.TestCase):
     def put(self, image, path, data):
         source = self.dir / ('src-' + hashlib.sha1(path.encode()).hexdigest())
         source.write_bytes(data)
-        self.tool('mcopy', '-o', '-i', image, source, '::/' + path)
+        self.tool('mcopy', '-o', '-i', image, source, self.fat_path(path))
 
-    def volumes(self):
+    def fat_path(self, path):
+        return '::' + self.layout.physical('/' + path)
+
+    def volumes(self, layout=0):
+        self.layout = native_paths.Layout(layout)
         base = self.dir / 'base.img'
         with base.open('wb') as f:
             f.truncate(16 * 1024 ** 2)
         self.tool('mkfs.fat', '--invariant', '-F', '16', '-i', '00000001', base)
-        for d in ('WINDOWS', 'WINDOWS/TEMP', 'WINDOWS/Start Menu', 'WINDOWS/Start Menu/Programs', 'Program Files', 'System'):
-            self.tool('mmd', '-i', base, '::/' + d)
+        if layout:
+            for d in ('CiukiOS', 'CiukiOS/System', 'CiukiOS/System/Compat',
+                      'CiukiOS/Shared', 'System', 'System/Update'):
+                self.tool('mmd', '-i', base, '::/' + d)
+            self.put(base, 'System/Update/NATIVE.LAY', b'CIUKI-NATIVE-LAYOUT 1\nend\n')
+        dirs = ('WINDOWS', 'WINDOWS/TEMP', 'WINDOWS/Start Menu', 'WINDOWS/Start Menu/Programs', 'Program Files')
+        for d in dirs + (() if layout else ('System',)):
+            self.tool('mmd', '-i', base, self.fat_path(d))
         self.put(base, 'WINDOWS/WIN.INI', b'[windows]\r\n')
         self.put(base, 'WINDOWS/OLD.TXT', b'old')
         self.put(base, 'System/Win32.dll', b'builtin')
@@ -221,17 +233,36 @@ class InventoryTests(unittest.TestCase):
         self.put(base, 'WINDOWS/SYSTEM.CRG.0', crg1(0, 1, base_hive))
         after = self.dir / 'after.img'
         shutil.copyfile(base, after)
-        self.tool('mmd', '-i', after, '::/Program Files/Long Game Folder')
+        self.tool('mmd', '-i', after, self.fat_path('Program Files/Long Game Folder'))
         self.put(after, 'Program Files/Long Game Folder/Game Executable.exe', b'MZ' + bytes(5000))
         self.put(after, 'WINDOWS/Start Menu/Programs/Long Game.lnk',
                  shell_link(['Long Game', 'C:\\Program Files\\Long Game Folder\\Game Executable.exe', '', '', '']))
         self.put(after, 'WINDOWS/WIN.INI', b'[windows]\r\nload=game\r\n')
-        self.tool('mdel', '-i', after, '::/WINDOWS/OLD.TXT')
+        self.tool('mdel', '-i', after, self.fat_path('WINDOWS/OLD.TXT'))
         self.put(after, 'WINDOWS/TEMP/_ISTMP0.TMP', b'scratch')
         self.put(after, 'WINDOWS/SYSTEM.CRG.1', crg1(0, 2, base_hive + [
             ('HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LongGame',
              {'DisplayName': (1, 'Long Game'.encode('utf-16-le') + b'\0\0')})]))
         return base, after
+
+    def test_layout1_fat_delta_matches_the_layout0_manifest(self):
+        base, after = self.volumes()
+        with base.open('rb') as b, after.open('rb') as a:
+            legacy = win32_inventory.delta(win32_inventory.FatVolume(b), win32_inventory.FatVolume(a))
+        manifest = win32_inventory.manifest_from_delta(legacy, {})
+        # Remove the first fixture pair before creating the native pair.
+        base.unlink()
+        after.unlink()
+        base, after = self.volumes(1)
+        spec = {'absent': [r'^C:\\Program Files\\Long Game Folder(?:\\|$)',
+                           r'^C:\\WINDOWS\\Start Menu\\Programs\\Long Game\.lnk$']}
+        with base.open('rb') as b, after.open('rb') as a:
+            delta = win32_inventory.delta(win32_inventory.FatVolume(b), win32_inventory.FatVolume(a), spec)
+        self.assertTrue(win32_inventory.compare_install(manifest, delta)['match'])
+        self.assertEqual((delta['excluded'], delta['system_writes']), (1, 0))
+        self.assertEqual([r['count'] for r in delta['probe']['absent']], [2, 1])
+        self.assertEqual(len(delta['temp']), 1)
+        self.assertEqual(len(delta['menu_links']), 1)
 
     def test_exact_delta_registry_links_and_exclusions(self):
         base, after = self.volumes()

@@ -448,6 +448,12 @@ static int native_dos_update(unsigned game)
     c.launch.game=game;
     return ciuki_dosvm(CIUKI_DOSVM_SAVE_MIGRATE,&c)<0 ? -errno : 0;
 }
+static int native_dos_version(unsigned op,struct ciuki_dosvm_save_version *v)
+{
+    struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_VERSION,.size=sizeof(c)};
+    c.text.buffer=(uint32_t)(uintptr_t)v; c.text.capacity=sizeof(*v);
+    return ciuki_dosvm(op,&c)<0 ? -errno : 0;
+}
 static int native_dos_usage(const char *path, unsigned *usage)
 {
     struct dosbox_profile *p=malloc(sizeof(*p)); if (!p) return -ENOMEM;
@@ -584,6 +590,7 @@ int main(int argc, char **argv)
     a->backup_call=native_backup; a->media_image=media_image; a->media_format=media_format; a->cleanup_fs=fm_native_cleanup_vfs();
     a->file_info=native_info; a->set_attributes=native_attributes; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
     a->dos_profile_read=native_dos_profile; a->dos_profile_write=native_dos_profile_save; a->dos_update=native_dos_update;
+    a->dos_version=native_dos_version;
     a->dos_usage=native_dos_usage; a->set_dos_usage=native_set_dos_usage;
     a->property_find_pending=find_target;
     if (property) snprintf(a->property_request,sizeof(a->property_request),"%s",property);

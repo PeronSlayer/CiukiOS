@@ -76,6 +76,14 @@ static void finish_probe(void)
 #ifndef DISPLAY_MODE_TEST_MAIN
 #define DISPLAY_MODE_TEST_MAIN main
 #endif
+static unsigned init_waits;
+static bool init_stuck;
+static void finish_lease_init(void)
+{
+    assert(render3d_mode_waiting && !changing && !presenter.owner);
+    init_waits++;
+    if (!init_stuck && init_waits==5) { accel_initializing=false; probe_sleep=NULL; }
+}
 int DISPLAY_MODE_TEST_MAIN(void)
 {
     fixture(); is_supersavage=native_supported=prepare_failure=true;
@@ -128,6 +136,31 @@ int DISPLAY_MODE_TEST_MAIN(void)
     a.action=W32_DISPLAY_REVOKE;
     assert(!w32_display_call(&thread,&a) && !a.error && a.result && !display_present_active() && !suspended);
     assert(switches==2 && called[1]==0x118 && fbdev_get()->mode_id==0x118 && native_begins==1);
+    /* boot38: firmware 640x480x16 lease, asynchronous engine restart, then
+     * the launcher dialog takes focus before that restart has completed. */
+    for (unsigned stuck=0;stuck<2;stuck++) {
+        fixture(); is_supersavage=native_supported=true; native_begin_error=-EOPNOTSUPP;
+        desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
+        struct ciuki_w32_display_args hl={.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x111,
+            .surface={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565}};
+        assert(!w32_display_call(&thread,&hl) && !hl.error);
+        accel_initializing=true; init_waits=0; init_stuck=stuck; probe_sleep=finish_lease_init;
+        hl.action=W32_DISPLAY_REVOKE;
+        assert(!w32_display_call(&thread,&hl));
+        if (stuck) {
+            assert(hl.error==EIO && init_waits==5000 && display_present_active() && suspended);
+            struct ciuki_w32_display_args frame=hl; frame.action=W32_DISPLAY_FRAME;
+            assert(!w32_display_call(&thread,&frame) && frame.error==EACCES);
+            /* No stale-token EACCES: the same invalidated tuple still owns
+             * recovery. Early calls do no hardware work. */
+            assert(!w32_display_call(&thread,&hl) && hl.error==EAGAIN && init_waits==5000);
+            accel_initializing=false; probe_sleep=NULL; g_ticks+=50;
+            assert(!w32_display_call(&thread,&hl));
+        } else assert(init_waits==5);
+        assert(!hl.error && !display_present_active() && !suspended && fbdev_get()->mode_id==0x118);
+        assert(!w32_display_call(&thread,&hl) && !hl.error); /* idempotent completed revoke */
+    }
+    puts("PASS fx-hlhang firmware lease/dialog restore waits for accelerator; timed-out recovery retains tuple, rejects frames, backs off and restores desktop");
     /* fx-selftest2: the self-test's lease transaction without a client runs
      * the same suspend, delegated mode set, restore, resume and repaint request. */
     fixture(); is_supersavage=native_supported=prepare_failure=true;

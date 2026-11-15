@@ -34,7 +34,18 @@ struct clip_pending {
     unsigned events, render, get_render;
     uint32_t destroy_token;
 };
-struct desk_clipboard { struct clip_store store; struct clip_pending clients[DESK_CLIENTS]; uint32_t display_serial; int capture_pending; uint64_t capture_deadline; uint32_t capture_token; };
+struct desk_clipboard {
+    struct clip_store store;
+    struct clip_pending clients[DESK_CLIENTS];
+    uint32_t display_serial;
+    int capture_pending;
+    uint64_t capture_deadline;
+    uint32_t capture_token;
+    struct clip_pending local;
+    int local_status;
+    unsigned local_owner;
+    uint32_t local_token, local_sequence;
+};
 static struct desk_clipboard *state(struct desktop *d)
 {
     if (!d->clipboard) { d->clipboard=calloc(1,sizeof(*d->clipboard)); if (d->clipboard) clip_init(&d->clipboard->store); }
@@ -65,7 +76,38 @@ int desk_clip_local(void *ctx, struct desk_clip_wire *w, const void *data, struc
         struct desk_clipboard *s=state(d);
         if (s) s->store.locale=d->sh.cfg.keyboard==CFG_KEYS_IT ? 0x410 : 0x409;
     }
-    e=request(d,DESK_CLIENTS+1,w,data,r,out); pthread_mutex_unlock(&lock); return e;
+    struct desk_clipboard *s=state(d);
+    if(s && w->op==DESK_CLIP_CLOSE && s->local.deadline) {
+        *r=(struct desk_clip_wire){.serial=w->serial,.op=w->op,.kind=DESK_CLIP_REPLY,.sequence=s->store.sequence};
+        *out=NULL;e=0; /* hold the opener until the asynchronous read ends */
+    } else e=request(d,DESK_CLIENTS+1,w,data,r,out);
+    if(s && e==-EAGAIN && w->op==DESK_CLIP_GET && s->store.owner && s->store.owner<=DESK_CLIENTS) {
+        s->local.get=*w;s->local.deadline=d->now_ns+DESK_CLIP_RENDER_NS;
+        s->local_owner=s->store.owner;s->local_token=s->store.token;s->local_status=1;
+        s->clients[s->local_owner-1].render=s->local.get_render=r->format;
+    }
+    pthread_mutex_unlock(&lock); return e;
+}
+static void local_finish(struct desktop *d,int status)
+{
+    struct desk_clipboard *s=d->clipboard;
+    if(s->local.deadline) {
+        struct desk_clip_wire w={.op=DESK_CLIP_CLOSE},r;void *out=NULL;
+        request(d,DESK_CLIENTS+1,&w,NULL,&r,&out);free(out);
+    }
+    s->local.deadline=0;s->local_status=status;s->local_sequence=s->store.sequence;
+}
+int desk_clip_local_status(struct desktop *d)
+{
+    int e=enter();if(e)return -e;
+    struct desk_clipboard *s=d->clipboard;
+    int status=s ? s->local_status : 0;
+    if(s && status==2 && (s->store.owner!=s->local_owner || s->store.token!=s->local_token || s->store.sequence!=s->local_sequence))status=-ESTALE;
+    pthread_mutex_unlock(&lock);return status;
+}
+void desk_clip_local_cancel(struct desktop *d)
+{
+    if(!enter()) {if(d->clipboard)local_finish(d,0);pthread_mutex_unlock(&lock);}
 }
 static void clip_receive_locked(struct desktop *d, int i, const struct ciuki_message *m, const struct desk_packet *p)
 {
@@ -165,6 +207,19 @@ static int clip_capture_locked(struct desktop *, int);
 static void clip_tick_locked(struct desktop *d)
 {
     struct desk_clipboard *s=d->clipboard; if (!s) return;
+    if(s->local.deadline) {
+        if(s->store.owner!=s->local_owner || s->store.token!=s->local_token || d->now_ns>=s->local.deadline)
+            local_finish(d,-ETIMEDOUT);
+        else {
+            struct desk_clip_wire r;void *data=NULL;
+            int e=request(d,DESK_CLIENTS+1,&s->local.get,NULL,&r,&data);free(data);
+            if(e==-EAGAIN) {
+                if(r.format!=s->local.get_render) {
+                    s->local.get_render=r.format;s->clients[s->local_owner-1].render=r.format;
+                }
+            } else local_finish(d,e ? e : 2);
+        }
+    }
     if (s->capture_pending) {
         if (d->v3_lease_state!=1 || d->v3_lease_tuple.token!=s->capture_token || d->now_ns>=s->capture_deadline)
             s->capture_pending=0;
@@ -256,8 +311,13 @@ uint64_t desk_clip_wake(const struct desktop *d,uint64_t now)
     if (enter()) return UINT64_MAX;
     const struct desk_clipboard *s=d->clipboard;
     uint64_t wake=UINT64_MAX;
+    if(s && s->local.deadline) {
+        wake=now+10000000ull; /* retry a render event blocked by channel pressure */
+        if(s->local.deadline<wake)wake=s->local.deadline;
+    }
     if (s && s->capture_pending) {
-        wake=now+10000000ull;
+        uint64_t capture_wake=now+10000000ull;
+        if(capture_wake<wake)wake=capture_wake;
         if (s->capture_deadline<wake) wake=s->capture_deadline;
     }
     pthread_mutex_unlock(&lock); return wake;

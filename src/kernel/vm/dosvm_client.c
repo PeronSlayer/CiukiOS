@@ -431,6 +431,28 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         if (dosvm_image_query) dosvm_image_query(&c.state,&c.changed,&c.reason);
         return copy_to_user(tf->ecx,&c,sizeof(c));
     }
+    if (op==CIUKI_DOSVM_SAVE_VERSIONS || op==CIUKI_DOSVM_SAVE_RESTORE) {
+        extern int dosvm_save_versions(unsigned,struct ciuki_dosvm_save_version *,const struct dos_identity *) __attribute__((weak));
+        if (!dos_process_interactive(p)) return -EPERM;
+        if (tf->edx!=sizeof(struct ciuki_dosvm_command)) return -EINVAL;
+        struct ciuki_dosvm_command c,valid={0};
+        int e=copy_from_user(&c,tf->ecx,sizeof(c)); if (e) return e;
+        if (c.version!=CIUKI_DOSVM_VERSION) return -EOPNOTSUPP;
+        valid.version=CIUKI_DOSVM_VERSION; valid.size=sizeof(valid);
+        valid.text.buffer=c.text.buffer; valid.text.capacity=sizeof(struct ciuki_dosvm_save_version);
+        if (!c.text.buffer || memcmp(&c,&valid,sizeof(c))) return -EINVAL;
+        if (!dosvm_save_versions) return -ENOSYS;
+        struct ua_pin pin; e=ua_pin(p->memory,&pin,c.text.buffer,c.text.capacity,true); if (e) return e;
+        struct ciuki_dosvm_save_version v;
+        e=copy_from_user(&v,c.text.buffer,sizeof(v));
+        struct dos_identity owner;
+        if (!e) {
+            e=dos_identity_capture(&owner,p);
+            if (!e) { e=dosvm_save_versions(op,&v,&owner); dos_identity_release(&owner); }
+        }
+        if (!e) e=copy_to_user(c.text.buffer,&v,sizeof(v));
+        ua_unpin(p->memory,&pin); return e;
+    }
     if ((op>=CIUKI_DOSVM_SAVE_QUERY && op<=CIUKI_DOSVM_SAVE_EXPORT) || op==CIUKI_DOSVM_SAVE_MIGRATE) {
         /* Own-session: the caller's own store only, for every user class
          * (Guest included: its data lives in its own profile). */

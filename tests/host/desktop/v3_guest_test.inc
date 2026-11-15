@@ -54,9 +54,23 @@ intptr_t desktop_v3_host_call(unsigned op,uintptr_t b,uintptr_t c,uintptr_t arg)
     }
     case CIUKI_SYS_NANOSLEEP:
         guest_ms++;d.now_ns=(uint64_t)guest_ms*1000000;
+        /* Replay the desktop's heartbeat and repaint as well as its test
+         * controller. Regrant waits for a completed restoration frame. */
+        desk_heartbeat(&d,d.now_ns);assert(!desk_redraw(&d));
         desk_v3_fixture_tick(&d);
         if(guest_observation.phase==2 && guest_frames==1){key(0x38,1);key(0x0f,1);key(0x0f,0);key(0x38,0);desk_v3_fixture_tick(&d);}
-        else if(guest_observation.phase==3){key(0x38,1);key(0x0f,1);key(0x0f,0);key(0x38,0);desk_v3_fixture_tick(&d);}
+        else if(guest_observation.phase==3){
+            /* Four visible windows participate in this fixture. Select the
+             * original holder in the switcher rather than assuming one Tab
+             * necessarily returns to it. */
+            key(0x38,1);key(0x0f,1);key(0x0f,0);
+            for(unsigned pick=0;d.sh.switcher && pick<DESK_CLIENTS;pick++){
+                int selected=d.sh.switch_list[d.sh.switch_pick];
+                if(selected>=0 && d.clients[selected].v3_id==4)break;
+                key(0x0f,1);key(0x0f,0);
+            }
+            key(0x38,0);desk_v3_fixture_tick(&d);
+        }
         flush();
         if(guest_observation.phase==8)longjmp(guest_exit,1);
         return 0;

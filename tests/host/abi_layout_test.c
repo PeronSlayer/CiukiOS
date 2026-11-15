@@ -1031,6 +1031,7 @@ _Static_assert(DESK_FOLDER_PATH == 97, "fx-shell-gaps1 folder identity wire ID")
 _Static_assert(DESK_FOLDER_OPEN == 98, "fx-shell-gaps1 folder open wire ID");
 _Static_assert(DESK_V3_CURSOR_FILE == 102u, "fx-cursors bounded cursor file transport");
 _Static_assert(DESK_V3_CREATE_STATE_VERSION == 1u, "fx-hiddencreate initial-state tail version");
+_Static_assert(DESK_V3_TRACK_OUTLINE == 117u, "fx-revfix-w98 top-level tracking preview opcode");
 #include "../../sdk/win32/include/w32/window_handles.h"
 _Static_assert((uintptr_t)HWND_MESSAGE == (uintptr_t)(intptr_t)-3, "fx-hiddencreate HWND_MESSAGE");
 _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action");
@@ -4656,6 +4657,20 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DOSVM_SAVE_RESET", CIUKI_DOSVM_SAVE_RESET, 15u},
     {"constant.CIUKI_DOSVM_SAVE_EXPORT", CIUKI_DOSVM_SAVE_EXPORT, 16u},
     {"constant.CIUKI_DOSVM_SAVE_MIGRATE", CIUKI_DOSVM_SAVE_MIGRATE, 29u},
+    {"constant.CIUKI_DOSVM_SAVE_VERSIONS", CIUKI_DOSVM_SAVE_VERSIONS, 30u},
+    {"constant.CIUKI_DOSVM_SAVE_RESTORE", CIUKI_DOSVM_SAVE_RESTORE, 31u},
+    {"sizeof.ciuki_dosvm_save_version", sizeof(struct ciuki_dosvm_save_version), 156u},
+    {"alignof.ciuki_dosvm_save_version", _Alignof(struct ciuki_dosvm_save_version), 4u},
+    {"offsetof.ciuki_dosvm_save_version.version", __builtin_offsetof(struct ciuki_dosvm_save_version, version), 0u},
+    {"offsetof.ciuki_dosvm_save_version.size", __builtin_offsetof(struct ciuki_dosvm_save_version, size), 4u},
+    {"offsetof.ciuki_dosvm_save_version.game", __builtin_offsetof(struct ciuki_dosvm_save_version, game), 8u},
+    {"offsetof.ciuki_dosvm_save_version.cursor", __builtin_offsetof(struct ciuki_dosvm_save_version, cursor), 12u},
+    {"offsetof.ciuki_dosvm_save_version.bytes", __builtin_offsetof(struct ciuki_dosvm_save_version, bytes), 16u},
+    {"offsetof.ciuki_dosvm_save_version.write_date", __builtin_offsetof(struct ciuki_dosvm_save_version, write_date), 20u},
+    {"offsetof.ciuki_dosvm_save_version.write_time", __builtin_offsetof(struct ciuki_dosvm_save_version, write_time), 22u},
+    {"offsetof.ciuki_dosvm_save_version.base", __builtin_offsetof(struct ciuki_dosvm_save_version, base), 24u},
+    {"offsetof.ciuki_dosvm_save_version.archive", __builtin_offsetof(struct ciuki_dosvm_save_version, archive), 89u},
+    {"offsetof.ciuki_dosvm_save_version.reserved", __builtin_offsetof(struct ciuki_dosvm_save_version, reserved), 153u},
     {"constant.CIUKI_DOSVM_IMAGE_QUERY", CIUKI_DOSVM_IMAGE_QUERY, 17u},
     {"constant.CIUKI_DOSVM_TEXT_CHUNK", CIUKI_DOSVM_TEXT_CHUNK, 22u},
     {"constant.CIUKI_DOSVM_POLICY", CIUKI_DOSVM_POLICY, 23u},

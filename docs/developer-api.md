@@ -7517,7 +7517,29 @@ No journal is created or changed. No native C: paths are accepted.
 
 own idle namespace (launch.game, 0 desktop): file-level upgrade; changed=files
 
+Own-profile, idle namespace. text.buffer/capacity points to exactly one
+save_version record; all other command inputs zero. VERSIONS input:
+version=1, size, game (0 desktop), cursor (0 first); other fields zero.
+Output: one checked BAK identity/date/size, updated cursor; empty archive
+means end. RESTORE input: the returned record unchanged. Refuses stale
+selections; verifies the complete commit chain and base before archiving
+all displaced COWs. Explicitly overrides Reset; never deletes a journal.
+
 ```c
+#define CIUKI_DOSVM_SAVE_VERSIONS 30u
+#define CIUKI_DOSVM_SAVE_RESTORE 31u
+struct ciuki_dosvm_save_version {
+    uint32_t version;
+    uint32_t size;
+    uint32_t game;
+    uint32_t cursor;
+    uint32_t bytes;
+    uint16_t write_date;
+    uint16_t write_time;
+    char base[65];
+    char archive[64];
+    uint8_t reserved[3];
+};
 #define CIUKI_DOSVM_PRIVATE_STAT 0xffffffffu
 struct ciuki_dosvm_private_entry {
     uint32_t version;
@@ -9422,7 +9444,14 @@ Server to USER, authenticated window tuple, signed screen x/y (8 bytes).
 Open the application's own system menu at its task button.
 
 ```c
-DESK_V3_SYSTEM_MENU = 116
+DESK_V3_SYSTEM_MENU = 116,
+```
+
+Client to desktop: visible (0/1), signed screen x/y, outer w/h.
+Composited preview only; no window placement or surface change.
+
+```c
+DESK_V3_TRACK_OUTLINE = 117
 };
 ```
 

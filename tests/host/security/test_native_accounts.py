@@ -55,6 +55,9 @@ class NativeAccountTests(unittest.TestCase):
     def test_one_root_writer(self):
         self.run_case('helper')
 
+    def test_owner_timeout_diagnostic(self):
+        self.run_case('owner-timeout')
+
     def test_first_boot_and_management(self):
         table = Path(self.tmp.name) / 'allocations'
         result = subprocess.run([str(self.accounts), 'first-boot', str(table)], text=True, capture_output=True,

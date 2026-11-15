@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 
 static struct fake storage;
 static struct acct_service accounts;
@@ -33,6 +34,17 @@ static unsigned registry_calls, account_calls;
  * one-shot loss of the established link (EPIPE on its next send). */
 static unsigned registry_account_connects;
 static int drop_account_link;
+static unsigned delayed_receive, delayed_send, readiness_waits, readiness_interrupt, readiness_failure;
+int runtime_poll(struct pollfd *fds,nfds_t n,int timeout)
+{
+    assert(n==1 && timeout>0 && timeout<=5000 && (fds[0].events==POLLIN || fds[0].events==POLLOUT));
+    readiness_waits++;
+    if (readiness_interrupt) { readiness_interrupt=0; errno=EINTR; return -1; }
+    assert(fds[0].fd==504);
+    if(readiness_failure==1)return 0;
+    fds[0].revents=readiness_failure==2 ? POLLHUP : readiness_failure==3 ? POLLNVAL : fds[0].events;
+    return 1;
+}
 static const void *pointers[32];
 uint32_t runtime_pointer(const void *p){unsigned i=++serial%32;pointers[i]=p;return i+1;}
 static void *pointer(uint32_t i){assert(i>=1&&i<=32);return (void *)(uintptr_t)pointers[i-1];}
@@ -81,7 +93,7 @@ int runtime_close(int fd)
 }
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
-    (void)flags;reset_queue(fd);
+    (void)flags;if(fd==504 && delayed_send){delayed_send--;errno=EAGAIN;return -1;}reset_queue(fd);
     if(fd==500+FAKE_PEERS){if(!rb_get32(m->data+56))registry_calls++;assert(!incoming);inbound=*m;incoming=1;rb_server_step(&registry,0);}
     else{
         if(drop_account_link&&fd==504){drop_account_link=0;errno=EPIPE;return -1;}
@@ -94,7 +106,7 @@ int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
     return 1;
 }
 int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
-{(void)flags;unsigned q=queue_for(fd);if(heads[q]==tails[q]){errno=EAGAIN;return -1;}*m=replies[q][heads[q]++];return 1;}
+{(void)flags;unsigned q=queue_for(fd);if(fd==504 && delayed_receive){delayed_receive--;errno=EAGAIN;return -1;}if(heads[q]==tails[q]){errno=EAGAIN;return -1;}*m=replies[q][heads[q]++];return 1;}
 /* REGISTRY's real frame decoder runs in rb_server_step. */
 int acct_sys_channel_recv(int fd,struct ciuki_message *m,int wait)
 {(void)fd;(void)wait;if(!incoming)return -EAGAIN;*m=inbound;incoming=0;return 1;}
@@ -329,6 +341,15 @@ int main(int argc,char **argv)
         struct rb_account_stats st;rb_account_stats(&st);
         printf("fx-q3ping registry ACCOUNTS link: connects=%u lookups=%llu\n",registry_account_connects,(unsigned long long)st.calls);
         assert(st.calls>=4&&registry_account_connects==1&&st.connects==1);
+        /* Foreground HL -> REGISTRY -> ACCOUNTS: an unavailable reply waits
+         * on its real descriptor rather than periodically sleeping. EINTR
+         * retries the readiness wait with the same RPC deadline. */
+        unsigned saved_caller=caller; caller=4; delayed_receive=1; readiness_interrupt=1;
+        struct rb_identity identity; int enabled=0;
+        assert(!rb_account_current(NULL,storage.peers[p].subject.uid,&identity,&enabled) && enabled);
+        assert(!delayed_receive && !readiness_interrupt && readiness_waits==2);
+        caller=saved_caller;
+        puts("fx-hlhang registry dependency: delayed ACCOUNTS reply uses readiness wait, EINTR preserves deadline and identity checks PASS");
         /* The service drops the idle link (restart, revocation): one new link,
          * and the request still succeeds. */
         drop_account_link=1;
@@ -337,6 +358,26 @@ int main(int argc,char **argv)
         assert(!drop_account_link&&registry_account_connects==2&&st.connects==2);
         puts("fx-q3ping registry ACCOUNTS link: persistent, one reconnect after a dropped link PASS");
         rb_account_close();assert(!open_account[4]);
+        caller=4;
+        for(unsigned failure=1;failure<=3;failure++){
+            struct reg_remote probe={.fd=-1,.service=2};
+            uint8_t request[312],reply[272];size_t used=0;
+            selector(request,storage.peers[p].subject.uid,0);
+            delayed_receive=1;readiness_failure=failure;
+            assert(reg_registry_rpc(&probe,1,request,sizeof(request),reply,sizeof(reply),&used)==-1);
+            assert(errno==(failure==1 ? ETIMEDOUT : failure==2 ? EPIPE : EBADF));
+            assert(probe.fd<0 && !open_account[4] && !delayed_receive);
+            /* Closing a real channel discards an unread reply. The host
+             * queue belongs to that descriptor generation as well. */
+            heads[4]=tails[4]=0;
+        }
+        readiness_failure=0;
+        struct reg_remote probe={.fd=-1,.service=2};uint8_t request[312],reply[272];size_t used=0;
+        selector(request,storage.peers[p].subject.uid,0);delayed_send=delayed_receive=1;
+        assert(!reg_registry_rpc(&probe,1,request,sizeof(request),reply,sizeof(reply),&used) && used==160);
+        assert(!delayed_send && !delayed_receive && readiness_waits==7);
+        reg_remote_close(&probe);caller=saved_caller;
+        puts("fx-hlhang registry readiness: write backpressure/read delay, timeout, hangup and invalid descriptor cleanup PASS");
         /* The native desktop keeps its broker link. Release it through the
          * kernel seam at the end of this isolated caller instance. */
         runtime_close(500+FAKE_PEERS);wr_destroy(&hive);

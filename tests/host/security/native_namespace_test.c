@@ -326,6 +326,57 @@ static unsigned list_names(struct actor *a,const char *path,char names[][64],uns
 }
 static unsigned listed(char names[][64],unsigned count,const char *name)
 { unsigned k=0; for(unsigned i=0;i<count;i++) if(!strcmp(names[i],name)) k++; return k; }
+static unsigned w32_list_names(struct actor *a,const char *pattern,char names[][64],unsigned capacity)
+{
+    uint32_t h=0,error=w32(a,W32_F_FIRST,pattern,0,0,&h); unsigned count=0;
+    if(error==2) return 0;
+    CHECK(!error && h);
+    while(!error) {
+        struct ciuki_w32_file_info info; CHECK(!ua_read(a->p->memory,&info,DATA,sizeof(info)));
+        CHECK(count<capacity && strlen(info.name)<64);
+        strcpy(names[count++],info.name);
+        if(!strcmp(info.name,"files")) CHECK(!(info.attributes&FAT_ATTR_DIR) && info.size_low==9 && !strcmp(info.alias,"FILES"));
+        if(!strcmp(info.name,"shadow")) CHECK(!(info.attributes&FAT_ATTR_DIR) && info.size_low==8);
+        if(!strcmp(info.name,"terminal")) CHECK((info.attributes&FAT_ATTR_DIR) && !strcmp(info.alias,"TERMINAL"));
+        struct ciuki_w32_file_args next={.action=W32_F_NEXT,.handle=h,.buffer=DATA,.bytes=sizeof(info)};
+        CHECK(!w32_file_call(a->t,&next)); error=next.error;
+    }
+    CHECK(error==18); w32_close(h); return count;
+}
+static void test_legacy_view_listing(void)
+{
+    char names[64][64];
+    const char *patterns[]={"C:\\Program Files\\*","C:\\PROGRA~1\\*","C:\\Programs\\*"};
+    for(unsigned i=0;i<3;i++) {
+        unsigned n=w32_list_names(&bob,patterns[i],names,64);
+        CHECK(listed(names,n,"Tool")==1 && listed(names,n,"terminal")==1 && listed(names,n,"files")==1);
+        CHECK(listed(names,n,"shadow")==1 && !listed(names,n,"gone") && !listed(names,n,"hidden"));
+    }
+    unsigned n=w32_list_names(&bob,"C:\\WINDOWS\\*",names,64);
+    CHECK(listed(names,n,"Desktop")==1 && listed(names,n,"Start Menu")==1 && listed(names,n,"Profiles")==1);
+    n=w32_list_names(&systemp,"C:\\System\\*",names,64);
+    CHECK(listed(names,n,"Update")==1 && listed(names,n,"VMM.ELF")==1);
+    n=w32_list_names(&bob,"C:\\WINDOWS\\Start Menu\\*",names,64);
+    CHECK(n==2 && listed(names,n,".")==1 && listed(names,n,"..")==1);
+    n=w32_list_names(&bob,"C:\\*",names,64);
+    CHECK(listed(names,n,"Windows")==1 && listed(names,n,"Program Files")==1 && !listed(names,n,"System"));
+    n=w32_list_names(&bob,"C:\\Program Files\\Tool\\*",names,64);
+    CHECK(n==3 && listed(names,n,"tool.exe")==1);
+    n=w32_list_names(&bob,"C:\\CiukiOS\\Shared\\DOCUME~1\\*",names,64);
+    CHECK(listed(names,n,"Desktop")==1 && listed(names,n,"shared.txt")==1);
+    /* A search retains its original parent when the table later changes cwd. */
+    struct vfs_table t; struct vfs_find f; struct fat_entry e;
+    CHECK(!vfs_table_init_subject(&vfs,&t,2,bob.p->subject)); as(&bob);
+    CHECK(!vfs_chdir(&t,"C:\\Program Files"));
+    int r=vfs_find_first(&t,"*",0x37,&f,&e); unsigned files=0,shadow=0;
+    CHECK(!r && !strcmp(f.view_parent,"/Programs")); CHECK(!vfs_chdir(&t,"C:\\Windows"));
+    for(unsigned count=0;!r;r=vfs_find_next(&t,&f,&e)) {
+        CHECK(++count<64); files+=!strcmp(e.name,"files"); shadow+=!strcmp(e.name,"shadow");
+    }
+    CHECK(r==-FS_ENOENT && files==1 && shadow==1 && vfs_find_next(&t,&f,&e)==-FS_ENOENT);
+    vfs_table_destroy(&t);
+    puts("L3 Win32 FindFirst/Next: nested file/directory views, metadata, aliases, shadowing, missing targets, root and pinned deduplication PASS");
+}
 static void test_view_listing(void)
 {
     char names[32][64]; unsigned count=list_names(&bob,"/Programs",names,32);
@@ -663,7 +714,8 @@ int main(int argc,char **argv)
     admin.p->subject->credential.session_id=13; guest.p->subject->credential.session_id=14;
     test_layout_zero();
     bind();
-    test_table(); test_native(); test_view_listing(); test_recursive_documents(); test_policy(); test_sessions(); test_win32_and_tables();test_native_dos_stores();
+    test_table(); test_native(); test_view_listing(); test_legacy_view_listing(); test_recursive_documents();
+    test_policy(); test_sessions(); test_win32_and_tables(); test_native_dos_stores();
     test_logon_paths();
     struct actor *all[]={&alice,&bob,&admin,&guest,&systemp};
     for(unsigned i=0;i<5;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }

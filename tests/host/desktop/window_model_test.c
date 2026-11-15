@@ -494,7 +494,7 @@ static void wm_end(void)
 {
     desk_shell_drag_cancel(&d);
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
-    desk_folder_destroy(&d); free(d.sh.band_original); d.sh.band_original=NULL; d.sh.band_capacity=0;
+    desk_folder_destroy(&d);desk_shell_reset(&d); free(d.sh.band_original); d.sh.band_original=NULL; d.sh.band_capacity=0;
     desk_pointer_release(&d); desk_render_release(&d); free(d.pixels); free(scanout);
     free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.v3_links); free(d.sh.autoplay.workspace);
     d.sh.icons=NULL; d.sh.wall=NULL; d.sh.background=NULL; d.v3_links=NULL; d.sh.autoplay.workspace=NULL;
@@ -3321,12 +3321,14 @@ static void wm_dump(void)
 static void report(int sig)
 { (void)sig; fprintf(stderr,"aborted in mode %s at %s\n",wm_names[wm_mode],step_name); wm_dump(); signal(SIGABRT,SIG_DFL); }
 #ifndef WM_NO_MAIN
+#include "layout_wire_test.inc"
 int main(int argc, char **argv)
 {
     signal(SIGABRT,report);
+    setvbuf(stdout,NULL,_IONBF,0);
+    if (argc==3 && !strcmp(argv[1],"--layout-wire")) { layout_wire_export(argv[2]); return 0; }
     unsigned runs=argc>1 ? (unsigned)atoi(argv[1]) : 8;
     int only=argc>2 ? atoi(argv[2]) : -1;
-    setvbuf(stdout,NULL,_IONBF,0);
     (void)command_redraw; (void)covered_scenario; (void)restack_scenario; (void)internal_scenario; (void)native_topmost_scenario; (void)fuzz; (void)wm_shell;
     const char *rows_only=getenv("WM_ROWS_ONLY");
     const char *mode_only=getenv("WM_MODE");

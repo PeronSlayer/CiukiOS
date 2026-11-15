@@ -40,3 +40,28 @@ defines the Win32 reparse-point bit as `0x400`. The Win32 adapter annotates
 CiukiOS namespace aliases with that bit on path queries and enumeration;
 this does not write NTFS reparse data or FAT attribute bits. Shell tree and
 Recycle Bin walkers skip the annotation and refuse direct alias mutation.
+
+## Merge resolution: search state and evidence mappings
+
+The incoming search-parent retention and the existing namespace-view flag
+are independent state in `vfs_find`; retain both, and execute both namespace
+regressions. Searches list views at their own level while recursive consumers
+continue to skip them (DOS wildcard searches still omit unrepresentable views).
+
+The [Microsoft CSIDL](https://learn.microsoft.com/en-us/windows/win32/shell/csidl)
+and [naming rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
+sources were checked again before resolving the mapping conflicts, along with
+the local Resource Kit `wrkc07_3.htm`, lines 23–43. Evidence keeps personal
+folder identity and uses case-insensitive component matching. Canonical
+reverse mappings must resolve forward to the same physical object, including
+profile paths: seeded login guesses cannot override an explicit retained-root
+view. The seeded account helper remains separate from pathname resolution.
+
+Inventory deltas retain canonical logical paths and read bytes using physical
+records. Classification and absence checks also recognize other validated
+aliases, so changing the canonical spelling cannot hide boot-file changes or
+uninstall residue. System-write classification uses the canonical System
+identity, so the incidental `/System/Compat/Windows` alias does not turn
+ordinary Windows files into native System writes. Collision detection remains
+active. The physical-evidence comparison support in acceptance remains
+compatible with older evidence.

@@ -4,6 +4,7 @@
 #define CIUKI_VFS_H
 #include "fat.h"
 #include "security_policy.h"
+#include "native_namespace.h"
 #define VFS_DRIVE_REMOVABLE 1u
 /* fx-emptydrive: struct vfs.slot_type, the removable-media drive that owns a
  * letter whether or not a medium is mounted. Windows 98 reserves one letter
@@ -291,6 +292,9 @@ struct vfs_find {
     unsigned drive; uint32_t generation, directory, cursor;
     uint8_t attr_mask; char pattern[FS_NAME_BYTES];
     bool ro, network, namespace_view; uint64_t ro_directory;
+    /* Logical search parent after layout mapping, retained across cwd changes.
+     * Empty outside layout 1; child-view helpers take this physical spelling. */
+    char view_parent[NL_NS_PATH];
 };
 /* Caller owns tables, mounted volumes and cache. Cold FAT metadata reads
  * may use a temporary <=64 KiB run buffer, with demand-sector fallback on

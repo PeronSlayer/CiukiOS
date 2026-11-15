@@ -7,6 +7,8 @@
 #pragma weak nl_namespace_root_view
 #pragma weak nl_namespace_root_target
 #pragma weak nl_namespace_root_hidden
+#pragma weak nl_namespace_child_view
+#pragma weak nl_namespace_child_hidden
 #include <ciuki/system_settings.h>
 #include "network_legacy.h"
 #pragma weak np_close
@@ -3460,23 +3462,40 @@ bool vfs_dos_match(const char *pattern,const char *name) {
     for (unsigned i=0;i<11;i++) if (mask[i]!='?' && mask[i]!=text[i]) return false;
     return true;
 }
-/* fx-layout R3-7: the root of a layout-1 system volume lists its two
- * compatibility views (Windows, Program Files) after the physical entries,
- * each as its backing directory under the view's name, and does not list the
- * bootstrap anchor. A DOS or Win32 program that finds C:\WINDOWS by a
- * directory search (the usual existence test) therefore finds it. */
-#define FIND_VIEW_BASE 0xffffff00u
+/* Root compatibility views and nested machine views follow physical entries,
+ * using the same child/shadow rules as native getdents (fx-layoutfind). */
+#define FIND_VIEW_BASE 0xffff0000u
 static const struct nl_namespace *find_views(struct vfs_table *t,const struct vfs_find *f) {
-    struct fat_volume *vol=t->vfs->volumes[f->drive];
-    if (!native_layout_views || !nl_namespace_root_view || !nl_namespace_root_target || !nl_namespace_root_hidden) return 0;
-    return f->directory==(vol->type==32 ? vol->root : 0) ? native_layout_views(t->vfs,f->drive) : 0;
+    if (!f->view_parent[0] || !native_layout_views || !nl_namespace_root_view || !nl_namespace_root_target ||
+        !nl_namespace_root_hidden || !nl_namespace_child_view || !nl_namespace_child_hidden) return 0;
+    return native_layout_views(t->vfs,f->drive);
+}
+static __attribute__((noinline)) int find_view_alias(const char *leaf,struct fat_entry *ent) {
+    /* An unchanged leaf keeps its actual backing SFN (including ~2 etc.). */
+    if (path_equal(leaf,ent->name)) return 0;
+    uint16_t units[256]; unsigned count; uint8_t basis[11];
+    int e=path_to_ucs2(leaf,units,256,&count); if (e) return e;
+    int lossy=fat_alias_basis(units,count,basis); if (lossy<0) return lossy;
+    unsigned base=8; while (base && basis[base-1]==' ') base--;
+    if (lossy) { if (base>6) base=6; basis[base++]='~'; basis[base++]='1'; }
+    unsigned n=0;
+    for (unsigned i=0;i<base;i++) units[n++]=path_from_cp437(basis[i]==5 && !i ? 0xe5 : basis[i]);
+    if (basis[8]!=' ') {
+        units[n++]='.';
+        for (unsigned i=8;i<11 && basis[i]!=' ';i++) units[n++]=path_from_cp437(basis[i]);
+    }
+    return path_from_ucs2(units,n,ent->alias,sizeof(ent->alias));
 }
 static __attribute__((noinline)) int find_view(struct vfs_table *t,struct vfs_find *f,const struct nl_namespace *views,struct fat_entry *ent) {
     struct fat_volume *vol=t->vfs->volumes[f->drive];
     for (;;) {
         unsigned index=f->cursor-FIND_VIEW_BASE;
-        const char *leaf=nl_namespace_root_view(views,index),*target=nl_namespace_root_target(views,index);
-        if (!leaf || !target || f->cursor==UINT32_MAX) return -FS_ENOENT;
+        const char *target=0,*leaf=0; bool root_view=f->view_parent[1]==0;
+        if (f->cursor!=UINT32_MAX) {
+            if (root_view) { leaf=nl_namespace_root_view(views,index); target=nl_namespace_root_target(views,index); }
+            else leaf=nl_namespace_child_view(views,f->view_parent,index,&target);
+        }
+        if (!leaf || !target) { f->cursor=UINT32_MAX; return -FS_ENOENT; }
         f->cursor++;
         if ((f->attr_mask&(VFS_FIND_DOS|VFS_FIND_LFN)) &&
             (strchr(f->pattern,'*') || strchr(f->pattern,'?'))) continue;
@@ -3486,22 +3505,18 @@ static __attribute__((noinline)) int find_view(struct vfs_table *t,struct vfs_fi
             while (*s && *s!='/') { if (n+1>=sizeof(name)) { e=-FS_ENAMETOOLONG; break; } name[n++]=*s++; }
             name[n]=0; if (e) break;
             e=vfs_dir_step_locked(t->vfs,vol,dir,name,0,ent,false);
-            if (!e && !(ent->attr&FAT_ATTR_DIR)) e=-FS_ENOTDIR;
-            dir=ent->first; if (*s) s++;
+            if (!e && (*s || root_view) && !(ent->attr&FAT_ATTR_DIR)) e=-FS_ENOTDIR;
+            if (!e) dir=ent->first;
+            if (*s) s++;
         }
         if (e==-FS_ENOENT || e==-FS_ENOTDIR) continue; /* a view without its backing directory is not listed */
         if (e) return e;
-        /* The backing directory under the view's name and its first 8.3 alias. */
+        /* Keep the target's metadata and present it under the view's leaf. */
         size_t k=strlen(leaf); if (k>=sizeof(ent->name)) continue;
+        e=find_view_alias(leaf,ent); if (e) return e;
         memcpy(ent->name,leaf,k+1);
-        unsigned a=0; bool fits=k<=8;
-        for (size_t i=0;i<k && fits;i++) if (leaf[i]==' ' || leaf[i]=='.') fits=false;
-        for (size_t i=0;i<k && a<(fits ? 8u : 6u);i++) if (leaf[i]!=' ' && leaf[i]!='.') ent->alias[a++]=(char)path_upper((uint8_t)leaf[i]);
-        if (!fits) { ent->alias[a++]='~'; ent->alias[a++]='1'; }
-        ent->alias[a]=0;
-        ent->attr=FAT_ATTR_DIR;
         if ((f->attr_mask&VFS_FIND_DOS) && (f->attr_mask&0x3f)==FAT_ATTR_VOLUME) continue;
-        if (FAT_ATTR_DIR & ~f->attr_mask) continue;
+        if (ent->attr & (FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM|FAT_ATTR_DIR) & ~f->attr_mask) continue;
         if ((f->attr_mask&VFS_FIND_DOS) ? vfs_dos_match(f->pattern,ent->alias) :
             (path_wildcard(f->pattern,ent->name) || path_wildcard(f->pattern,ent->alias))) { f->namespace_view=true; return 0; }
     }
@@ -3526,7 +3541,9 @@ static int find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *
     int e=-FS_ENOENT;
     const struct nl_namespace *views=find_views(t,f);
     while (f->cursor<FIND_VIEW_BASE && !(e=vfs_dir_step_locked(t->vfs,t->vfs->volumes[f->drive],f->directory,0,&f->cursor,ent,(f->attr_mask&(VFS_FIND_DOS|VFS_FIND_LFN))!=0))) {
-        if (views && !(ent->attr&FAT_ATTR_VOLUME) && nl_namespace_root_hidden(views,ent->name)) continue;
+        if (views && !(ent->attr&FAT_ATTR_VOLUME) &&
+            (!f->view_parent[1] ? nl_namespace_root_hidden(views,ent->name) :
+             nl_namespace_child_hidden(views,f->view_parent,ent->name))) continue;
         if ((f->attr_mask&VFS_FIND_DOS) && ((f->attr_mask&0x3f)==FAT_ATTR_VOLUME ? !(ent->attr&FAT_ATTR_VOLUME) : (ent->attr&FAT_ATTR_VOLUME)!=0)) continue;
         if ((f->attr_mask&VFS_FIND_LFN) && (ent->attr&FAT_ATTR_VOLUME) && !(f->attr_mask&FAT_ATTR_VOLUME)) continue;
         if (ent->attr & (FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM|FAT_ATTR_DIR) & ~f->attr_mask) continue;
@@ -3538,11 +3555,30 @@ static int find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *
     if (f->cursor<FIND_VIEW_BASE) f->cursor=FIND_VIEW_BASE;
     return find_view(t,f,views,ent);
 }
+/* Expand physical aliases as native node paths do, so a search through e.g.
+ * Shared/DOCUME~1 has the same children as Shared/Documents. */
+static __attribute__((noinline)) int find_view_parent(struct vfs_table *t,unsigned drive,const char *full,struct vfs_find *f) {
+    struct fat_volume *vol=t->vfs->volumes[drive]; uint32_t dir=root(vol);
+    const char *p=full+1; size_t used=1; memcpy(f->view_parent,"/",2);
+    while (*p) {
+        char name[FS_NAME_BYTES]; size_t n=0;
+        while (*p && *p!='/') name[n++]=*p++;
+        name[n]=0; struct fat_entry ent;
+        int e=vfs_dir_step_locked(t->vfs,vol,dir,name,0,&ent,false); if (e) return e;
+        if (!(ent.attr&FAT_ATTR_DIR)) return -FS_ENOTDIR;
+        n=strlen(ent.name);
+        if (used+n+(used>1)>=sizeof(f->view_parent)) { f->view_parent[0]=0; return 0; }
+        if (used>1) f->view_parent[used++]='/';
+        memcpy(f->view_parent+used,ent.name,n+1); used+=n; dir=ent.first;
+        if (*p) p++;
+    }
+    return dir==f->directory ? 0 : -FS_EBUSY;
+}
 /* The directory a search runs in. On a layout-1 volume the pattern's own
  * leaf is not a view to substitute ("C:\WINDOWS" searches C:\ for WINDOWS,
  * "C:\WINDOWS\*.INI" searches the view's backing directory): only the
  * parent is resolved, exactly as the search was authorized. */
-static __attribute__((noinline)) int find_parent(struct vfs_table *t,const char *p,struct resolved *r) {
+static __attribute__((noinline)) int find_parent(struct vfs_table *t,const char *p,struct resolved *r,struct vfs_find *f) {
     unsigned d=t->vfs->default_drive;
     if (p[0] && p[1]==':') d=(unsigned)(path_upper((uint8_t)p[0])-'A');
     if (d>=26 || !native_layout_views || !native_layout_views(t->vfs,d)) return resolve(t,p,r);
@@ -3557,6 +3593,10 @@ static __attribute__((noinline)) int find_parent(struct vfs_table *t,const char 
     else leaf[-1]=0;
     struct fat_entry directory; int e=lookup(t,parent,r,&directory); if (e) return e;
     if (!(directory.attr&FAT_ATTR_DIR)) return -FS_ENOTDIR;
+    /* View parents are bounded by NL_NS_PATH in the shared child helpers.
+     * A longer ordinary directory can have no such children. */
+    char full[FS_PATH_BYTES]; unsigned drive; e=normalize(t,parent,&drive,full); if (e) return e;
+    f->directory=directory.first; e=find_view_parent(t,drive,full,f); if (e) return e;
     r->parent=directory.first; memcpy(r->name,name,k+1);
     return 0;
 }
@@ -3585,10 +3625,10 @@ int vfs_find_first(struct vfs_table *t, const char *p, uint8_t mask, struct vfs_
      * search then behaves as a retained directory description. */
     struct vfs_policy_target grant;
     int e=table_authorize(t,p,VFS_POLICY_DIRECTORY,POLICY_READ,&grant);
-    if (!e) e=find_parent(t,p,&r);
+    if (!e) { memset(f,0,sizeof(*f)); e=find_parent(t,p,&r,f); }
     if (!e && !r.name[0]) e=-FS_EINVAL;
     if (!e && !grant.ro && t->subject && (!grant.exists || grant.volume!=t->vfs->volumes[r.drive] || grant.directory!=r.parent)) e=-FS_EBUSY;
-    if (!e) { memset(f,0,sizeof(*f)); f->drive=r.drive; f->directory=r.parent; f->generation=t->vfs->generation[r.drive]; f->attr_mask=mask; memcpy(f->pattern,r.name,strlen(r.name)+1); e=find_next(t,f,ent); }
+    if (!e) { f->drive=r.drive; f->directory=r.parent; f->generation=t->vfs->generation[r.drive]; f->attr_mask=mask; memcpy(f->pattern,r.name,strlen(r.name)+1); e=find_next(t,f,ent); }
     vfs_unlock(t->vfs); return e;
 }
 int vfs_find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *ent) {

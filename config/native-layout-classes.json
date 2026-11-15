@@ -15444,10 +15444,12 @@
          ["fab5d167a93385439e6b0ec8b6d76a2f8f34e56db5d37786cd3b5e71601306ba", [65]]
        ]},
       {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROFILE", "REGISTRY", "SYSTEM"],
-       "reason": "Host inventory recognizes relocated shell identities and resolves logical evidence through the image views; physical rows retain their recorded paths.", "hits": [
-         ["47194f449294d40294e40dd645e861ac3978505b671a1f412cc02ad35386d614", [285]],
+       "reason": "Host inventory recognizes relocated shell identities and canonical logical evidence through image views; physical records supply byte reads. Classification preserves boot exclusions and the split System directory identity.", "hits": [
+         ["18c28b4b5ca663a6dc93d960ed884de98ad2ef7a6a7f17ab098e6810acfcce59", [49]],
+         ["2e24571c0dbc81d83a42bc66fd5e8bedccf16a1bfc8252a6187658fed95820da", [421]],
          ["7032d73d4ef55c42998ad2354c35ea341f7b082bfff4b871bf618dd81d85f7f2", [61]],
-         ["83af2ed7787ff7e576218624bdd412c7488d45ec361ebabacd38c89fdcaa28cc", [46]],
+         ["7249c8d95d7437d179e9d2b898046a95d285edd9b22f3cc27bc9cb90089f2a73", [287]],
+         ["aa89c0db48feca554ffcb5069ff59d7efd59e52e3f15874ceaa79c43b6ebd4ec", [425]],
          ["af04dc207be3bb168175afff33f908f27525123e7127ae26cab9ff2557482d51", [62]]
        ]}
     ],
@@ -26945,6 +26947,13 @@
          ["95c2266d624d6a7dc5bdf2bec293dd564322bcabfb8c46b102ab6448d60b1e4c", [130]],
          ["bff881fdf9f957cc349cd72f69d7a5a63b1c859ea7d26845f4f93152ad656fc8", [200]],
          ["fc511c07c461e5a35ff72ff6b4ea61442fe276bb87a41e7ce3483ce6763890f6", [133]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROFILE", "SYSTEM"],
+       "reason": "Canonical offline evidence reverses committed machine views with forward validation; tie ordering prefers Windows identities and excludes session-dependent profile aliases without guessing seeded account roots.", "hits": [
+         ["2732117f1ab505d1b75bed2cffd4da7ef133ebe531f42872ccfda9c04a3bb372", [102]],
+         ["bbdf253ee8b88e03355bf5160774c5bd5637b47aa6388a9227a5833307986d38", [98]],
+         ["c5c937fd885fd14b05490c2149aaa79b3d4bb079aa1432777165f25811f0cc8d", [103]],
+         ["d02ad81f90e28ba2ddc51f08bbb10e0c376d4b2ecffefcbad2e3d81c5e1aa4cc", [137]]
        ]}
     ]
   }
