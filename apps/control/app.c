@@ -3108,6 +3108,9 @@ static void build(struct cp_app *a)
     }
     } else if (a->page == CP_SOUNDS) {
     /* Sounds */
+    /* cp_attach selects the skin, clearing its appearance. Measure these
+     * lists with the saved UI font on the first open, too. */
+    if (!desk_appearance_active && a->cfg.appearance_set) desk_appearance_apply(&a->cfg.appearance);
     add(a, DU_LABEL, C_VOL_L, 24, 36, 180, 14, _("Master &volume:"));
     slider(a, C_VOL, 24, 54, 160, 100, 10);
     add(a, DU_LABEL, C_VOL_V, 194, 60, 48, 17, "");
@@ -3121,9 +3124,9 @@ static void build(struct cp_app *a)
     int count=a->host.sound_schemes ? a->host.sound_schemes(a->host.ctx,a->sound_names,SOUND_SCHEMES_MAX) : 0;
     a->sound_name_count=count>=0 && count<=(int)SOUND_SCHEMES_MAX ? (unsigned)count : 0;
     for (unsigned k=0;k<a->sound_name_count;k++) a->scheme_items[k+3].text[0]=a->sound_names[k];
-    /* fx-w98ui: both lists show whole rows (2 + 18 header + n x 17 + 2), no half-cut last row. */
+    /* Fit whole rows using the active font, including Windows Standard TTF. */
     w = add(a,DU_LISTVIEW,C_SCHEME,24,120,270,56,""); w->items = a->scheme_items; w->count = 3+a->sound_name_count;
-    list_style(w,_("Sound scheme"));
+    list_style(w,_("Sound scheme")); w->box.h-=du_list_body(w).h%DU_ROW;
     add(a,DU_BUTTON,C_SCHEME_SAVE,306,124,82,24,_("Save As..."));
     add(a,DU_BUTTON,C_SCHEME_DELETE,396,124,80,24,_("Delete"));
     for (unsigned k = 0; k < SOUND_EVENTS; k++) {
@@ -3131,6 +3134,7 @@ static void build(struct cp_app *a)
     }
     w = add(a,DU_LISTVIEW,C_SOUND_LIST,24,182,452,90,""); w->items = a->sound_items; w->count = SOUND_EVENTS;
     list_style(w,_("Event")); w->column_count = 2;
+    w->box.h-=du_list_body(w).h%DU_ROW;
     w->columns[0] = (struct du_column){_("Event"),170,0}; w->columns[1] = (struct du_column){_("Assigned sound"),258,0};
     {   /* fx-l10nfit: the event names decide the first column (16 px icon, 30 px of chrome). */
         int need=du_list_text_width(w,0)+30;

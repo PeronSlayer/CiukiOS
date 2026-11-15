@@ -285,9 +285,9 @@ static void dt_build(struct cp_app *a)
     dt_texts(a);
     add(a, DU_LABEL, C_TIME_NOTE1, 20, 284, 520, 14, a->dt_tab == 2 ? "" : a->dt_tab ? a->dt_dst_line : a->dt_zone_line);
     if (!a->dt_tab) du_get(u, C_TIME_NOTE1)->box = (struct du_rect){20, 298, 520, 14};
-    w = add(a, DU_BUTTON, C_DT_APPLY, CP_WIDTH - 184, CP_HEIGHT - 34, 88, 24, _("Apply"));
+    w = add(a, DU_BUTTON, C_DT_APPLY, CP_WIDTH - 96, CP_HEIGHT - 34, 88, 24, _("Apply"));
     w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !can;
-    w=du_get(u,C_CLOSE); w->id=CP_CANCEL; du_set_text(w,_("Cancel"));
+    w=du_get(u,C_CLOSE); w->id=CP_CANCEL; du_set_text(w,_("Cancel")); w->box.x=CP_WIDTH-184;
     add(a,DU_BUTTON,CP_OK,CP_WIDTH-272,CP_HEIGHT-34,80,24,"OK")->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
     if (!a->time_ok) text(a, C_STATUS, _("The time zone service is not available: the clock is shown in UTC."));
     else if (!can) text(a, C_STATUS, _("Only the desktop and Control Panel may change the clock."));
