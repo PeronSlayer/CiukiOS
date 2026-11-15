@@ -116,7 +116,7 @@ class SavageSweepTests(unittest.TestCase):
                 '-Wno-unused-parameter','-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-pthread',
                 '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-fsanitize=address,undefined',
                 '-I',str(ROOT/'src/kernel/include'),str(ROOT/'tests/host/savage_sweep_test.c'),
-                str(ROOT/'src/kernel/drivers/video/s3savage/savage2d.c'),str(ROOT/'src/kernel/lib/fmt.c'),'-o',str(binary)],check=True)
+                str(ROOT/'src/kernel/drivers/video/s3savage/savage2d.c'),str(ROOT/'src/kernel/drivers/video/swdib.c'),str(ROOT/'src/kernel/lib/fmt.c'),'-o',str(binary)],check=True)
             subprocess.run([str(binary)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
 
 if __name__=='__main__': unittest.main()
