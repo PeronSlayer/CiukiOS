@@ -57,14 +57,14 @@ class GamePropertiesTests(unittest.TestCase):
             frames.mkdir()
             result = subprocess.run([binary, frames], text=True, capture_output=True)
             print(result.stdout, end="", flush=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
             actual = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(frames.glob("*.xrgb"))}
             pins = ROOT / "tests/host/desktop/game-properties-goldens.json"
-            if UPDATE:
-                pins.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")
             review = module("game_frame_review", ROOT / "tests/host/desktop/frame_review.py")
             for p in frames.glob("*.xrgb"):
                 review.capture(p.stem, p.read_bytes(), 560, 436)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if UPDATE:
+                pins.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")
             self.assertEqual(actual, json.loads(pins.read_text()))
 
 if __name__ == "__main__":

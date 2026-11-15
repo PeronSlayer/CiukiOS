@@ -1,13 +1,13 @@
 {
-  "game-conflict.xrgb": "c88783f448c09acbf375b292c03889ccc4fe859ad56ffbf01965e5ad3639028d",
-  "game-defaults.xrgb": "e5da2ef01852551fd40f1608c34e4e95e0829a44a2ab66d03d5c559f993bec2b",
-  "game-file.xrgb": "4c481ec99b8bfe981f0971af449f6ee5829fec0064565c0262071fb13a37aff5",
-  "game-loading.xrgb": "fdcf5f1d731ca1d32e6465c919577d35c2d70b4269ba1f0933454f319b468c8a",
-  "game-missing.xrgb": "b3fa4d1828118cbeb0c0f5db744c24a4938ac9eec392395700ad1f0eaf9082ee",
-  "game-raw.xrgb": "1dff0c8bd78ade8093405de505f91ca8aef04b8d8eb647a24ec496ac0ed414c7",
-  "game-save-error.xrgb": "e179633fa99119bc912340e131bca5784f373bd8e1a434cfc79a0cbc5f3cc6c0",
-  "game-saved.xrgb": "20bb71583d35c0cd3d6408cbc32f941534bd0ba39fcd6d822ac052ffa1e478df",
-  "game-second.xrgb": "d6cc2af0f055d67e90c4d77f12087f64077e178654baa5c8025240c825b44aee",
+  "game-conflict.xrgb": "6fb5f23ed9f9bca3450642c9986e7df77d649b172a174240aaf27f84de7cbf3d",
+  "game-defaults.xrgb": "67c0f2c51a87439ee485f6edf9ff3f624ce8ccd58c13e02d5367372a7d89ff6d",
+  "game-file.xrgb": "7c88ccf117cb9d4267ec5038b7e6842e4302e3706c4f435437e2d671cdcc75ba",
+  "game-loading.xrgb": "2ad693e1ed77652a441788a4c1dd0cfb447bea6aa04e284047bd0f67fa8303be",
+  "game-missing.xrgb": "d81c1dc59921465610460892fa6799c0a7ad3032ef6a98abdc69310eed8ab424",
+  "game-raw.xrgb": "1f8d4b5107c7229d3accc86e066d410e5228ac21e86eca5a3919f0099c4556c9",
+  "game-save-error.xrgb": "34e7b147aa61e46393b2780063c4dc3612d8428ea65d90a5ec71a1a3a4ceffa7",
+  "game-saved.xrgb": "0e88a083a2d027a4f7c6fdfc9e06cfc24bacf1a288707b0453b172ea39aa54c4",
+  "game-second.xrgb": "1ebecb711d034975888d4cb6ec0a2fd9a52a2595832ed3cea6e25d58fd14623a",
   "startup-enabled.xrgb": "501723f18f3ae04dfa8532f37ab47ba3aacab9a80113ab3de87c8ce386b7f572",
   "startup-unavailable.xrgb": "4d7271bb9ffd0f751f2427c786eb562149008094eaddd4984198aa57cf0072c5"
 }

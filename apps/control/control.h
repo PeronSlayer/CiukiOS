@@ -122,8 +122,9 @@ struct cp_network_result {
 };
 struct cp_game_result {
     struct game_ports_settings ports;
+    struct ciuki_devices_info devices; /* copied by the game discovery worker */
     unsigned game;
-    int saved, error, rejected;
+    int saved, error, rejected, devices_ok;
 };
 #define CP_MENU_MAX 96
 enum { CP_TASKBAR_TABS=1970, CP_START_ADD, CP_START_REMOVE, CP_START_ADVANCED, CP_START_CLEAR, CP_START_LIST,
@@ -356,8 +357,10 @@ struct cp_app {
     uint32_t account_uid, account_submitted_uid, account_shown[CPA_MAX];
     int secure_resume;                       /* LOGON session: secure_resume preference (Power page) */
     /* --- end sec-user-04 --- */
-    struct regional regional_edit;
+    struct regional regional_edit, regional_pending;
     struct du_item regional_tabs[5], regional_presets[2], regional_languages[2], regional_measures[2];
+    struct du_item regional_numbers[10], regional_groups[10], regional_pictures[3][8];
+    char regional_number_text[10][4], regional_picture_text[3][8][128], regional_picture_values[3][8][REG_VALUE];
     unsigned regional_tab;
     int regional_language, regional_language_saved; /* fx-l10n: Display language (CIUKI_LANG_*), applied at the next logon */
     int regional_saving, regional_accept;
@@ -377,9 +380,20 @@ struct cp_app {
     unsigned menu_selected;
 
     struct game_ports_settings game_ports, game_ports_original;
-    struct ciuki_joystick_control game_joystick;
+    struct ciuki_joystick_control game_joystick, game_joystick_original;
     int game_open, game_busy, game_loaded, game_joy_ready, game_joy_dirty, game_save;
     char game_note[128];
+    struct ciuki_joystick_control game_controllers[CIUKI_JOYSTICK_LAST];
+    struct du_item game_joy_items[CIUKI_JOYSTICK_LAST+4];
+    char game_joy_labels[CIUKI_JOYSTICK_LAST+4][96];
+    struct ciuki_joystick_control game_joy_values[CIUKI_JOYSTICK_LAST+4];
+    unsigned game_controller_count;
+    uint32_t game_discovery_cursor;
+    int game_discovering, game_discovery_error;
+    struct du_item game_com_items[CIUKI_DEVICES_MAX+6], game_lpt_items[CIUKI_DEVICES_MAX+2];
+    char game_com_labels[CIUKI_DEVICES_MAX+6][128], game_lpt_labels[CIUKI_DEVICES_MAX+2][128];
+    uint32_t game_com_values[CIUKI_DEVICES_MAX+6], game_lpt_values[CIUKI_DEVICES_MAX+2];
+    unsigned game_com_count, game_lpt_count;
     struct ciuki_joystick_control joystick, joystick_dos;
     int joystick_busy, joystick_calibrating, joystick_capture_pending;
     int joystick_save_pending;
@@ -423,7 +437,8 @@ struct cp_app {
     struct du_menu_item pw_menu[16];
     char pw_menu_labels[16][PP_NAME_MAX];
     int pw_menu_value[16];
-    char pw_cells[PP_SOURCES][PP_TIMERS][24], pw_text[3][128];
+    struct du_item pw_scheme_items[PP_SCHEMES_MAX], pw_timeout_items[16];
+    char pw_timeout_labels[16][24], pw_text[3][128];
     struct ciuki_settings cfg;
     int cfg_loaded; /* complete snapshot observed or a save submitted */
     struct ciuki_settings display_original;
@@ -508,6 +523,7 @@ struct cp_app {
     struct ciuki_firmware_page firmware;
     uint32_t firmware_index;
     int devices_ok, system_tab, properties_device, detail_list;
+    int settings_refresh_pending;
     unsigned detail_index;
     uint64_t snapshot_time;
     unsigned collapsed;
@@ -609,6 +625,7 @@ void cp_tick(struct cp_app *);
  * game properties); cheap when nothing finished. The native loop calls it
  * after every turn, on every page. */
 void cp_jobs_poll(struct cp_app *);
+void cp_settings_changed(struct cp_app *);
 void cp_open(struct cp_app *, int page);
 void cp_soundfont_install(struct cp_app *, const char *path);
 void cp_uninstall_icons(struct cp_app *);   /* fx-exeicons: refresh Add/Remove icons after the icon worker published */

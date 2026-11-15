@@ -65,6 +65,7 @@ static int preferences_page(int page);
 static int preferences_dirty(const struct cp_app *a);
 static void preferences_changed(struct cp_app *a);
 static void preferences_sync(struct cp_app *a);
+static void settings_refresh(struct cp_app *a);
 static void preferences_access_loaded(struct cp_app *a);
 static void preferences_midi_baseline(struct cp_app *a);
 static void preferences_sf_adopt(struct cp_app *a,const struct cp_sf_view *view);
@@ -481,7 +482,7 @@ void cp_settings_saved(struct cp_app *a, int error)
     if (a->regional_saving) {
         a->regional_saving=0;
         if (!error && a->regional_accept) a->quit=1;
-        if (!error) { a->cfg.regional=a->regional_edit; a->regional_language_saved=a->regional_language; }
+        if (!error) { a->cfg.regional=a->regional_edit=a->regional_pending; a->regional_language_saved=a->regional_language; }
         if(error) a->close_pending=a->navigation_pending=0;
         a->regional_accept=0;
     }
@@ -896,6 +897,7 @@ static void pointer_browse_poll(struct cp_app *a)
  * heartbeat, so adoption must never depend on cp_tick. */
 void cp_jobs_poll(struct cp_app *a)
 {
+    settings_refresh(a);
     /* Every caller, including cp_tick, must preserve modal/capture ownership. */
     if (a->ui->capture>=0 || a->ui->dialog.kind) return;
     if (a->device_refresh_pending) cp_device_refresh(a);
@@ -3413,6 +3415,72 @@ int cp_attach(struct cp_app *a, struct du_ui *u, int page)
     return 0;
 }
 void cp_detach(struct cp_app *a) { accounts_wipe(a); certificates_secret_clear(a); ratings_close(a); cp_job_finish(&a->pointer_job); preferences_discard(a); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }
+
+/* WM_SETTINGCHANGE equivalent: one pending refresh, adopted only when the
+ * sheet is safe to rebuild. A broadcast must never discard a local draft. */
+void cp_settings_changed(struct cp_app *a)
+{
+    a->settings_refresh_pending=1;
+}
+static void settings_refresh(struct cp_app *a)
+{
+    if(!a->settings_refresh_pending || a->building || !a->ui || a->ui->capture>=0 || a->ui->dialog.kind ||
+       a->ui->popup_count || a->ui->combo_open || a->quit || a->close_pending || a->navigation_pending ||
+       a->display_write || a->mode_state || a->regional_saving || a->dt_saving || a->network_saving ||
+       (a->preferences && a->preferences->writing) || preferences_dirty(a) ||
+       (a->page==CP_DISPLAY && (a->display_dirty || a->display_preview ||
+        (cp_display_selected_mode(a) && cp_display_selected_mode(a)!=a->display_original_mode))) ||
+       (a->page==CP_REGIONAL && regional_dirty(a)) ||
+       (a->page==CP_DATETIME && dt_dirty(a)) ||
+       (a->page==CP_INTERNET && internet_dirty(a)) ||
+       (a->page==CP_NETWORK && network_dirty(a)) ||
+       a->game_open || a->user_busy || a->account_busy || a->setup_busy || a->remove_busy ||
+       a->menu_busy || a->sf_busy || a->network_busy || a->pointer_job.started || a->codec_busy ||
+       a->dun_busy || a->np_busy || a->mm_busy || a->provider_busy || a->cert_busy ||
+       a->game_busy || a->joystick_busy || a->joystick_save_pending || a->joystick_calibrating) return;
+    /* Task pages own their drafts and explicit operations. A desktop.cfg
+     * broadcast only changes the toolkit theme there, not their inventory. */
+    static struct ciuki_settings current;
+    if(load(a,&current)) return; /* retain the notification for a later retry */
+    static struct cp_internet_options internet_current;
+    if(a->page==CP_INTERNET && a->host.internet_load && a->host.internet_load(a->host.ctx,&internet_current)) return;
+    a->settings_refresh_pending=0;
+    a->cfg=current;
+    if(a->page==CP_INTERNET && a->host.internet_load) a->internet=a->internet_original=internet_current;
+    if(a->page==CP_NETWORK) a->network_loaded=0;
+    if(a->page==CP_MULTIMEDIA && a->sf_active) sf_submit(a,CP_SF_CATALOG,NULL);
+    if(a->preferences) {
+        if(a->page==CP_POWER) {
+            (void)pp_load(&a->pw_cfg,current.extra); pw_machine_load(a);
+            a->secure_resume=desk_secure_pref(current.extra,DESK_SECURE_RESUME);
+        }
+        if(a->page==CP_SOUNDS) {
+            if(a->host.load_sounds) { size_t n=0;
+                if(!a->host.load_sounds(a->host.ctx,a->sound_text,sizeof(a->sound_text),&n))
+                    (void)sound_parse(&a->sounds,a->sound_text,n);
+            }
+            if(a->host.mixer) a->mixer_ok=!a->host.mixer(a->host.ctx,&a->volume,&a->muted);
+        }
+        a->access_loaded=current.access;
+        preferences_snapshot(a);
+    }
+    if(a->page==CP_REGIONAL) {
+        a->regional_edit=current.regional;
+        int language=cim_cfg_language(current.extra,strlen(current.extra));
+        a->regional_language=a->regional_language_saved=language>=0 ? language : ciuki_intl_language();
+    }
+    if(a->page==CP_DATETIME) { a->dt_clock_24h_saved=current.clock_24h; a->dt_clock_seconds_saved=current.clock_seconds; }
+    if(a->page==CP_DISPLAY) {
+        a->display_original=current; a->preview_valid=0;
+        a->display_original_sounds=a->sounds;
+    }
+    du_theme_use(a->ui,cfg_effective_theme(&current));
+    if(current.appearance_set) desk_appearance_apply(&current.appearance);
+    /* Task pages contain typed names/passwords and action selections. Only
+     * settings sheets are reconstructed, retaining their current tab. */
+    if(a->preferences || a->page==CP_DISPLAY || a->page==CP_REGIONAL || a->page==CP_DATETIME || a->page==CP_INTERNET || a->page==CP_NETWORK) build(a);
+    else a->ui->dirty=1;
+}
 
 void cp_device_refresh(struct cp_app *a)
 {

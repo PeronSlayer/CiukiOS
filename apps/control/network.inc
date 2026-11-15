@@ -103,7 +103,7 @@ static void network_poll(struct cp_app *a)
         if(a->page==CP_NETWORK) build(a);
         return;
     }
-    if(a->network_saving) { a->network_saving=0; if(a->network_accept) a->quit=1; a->network_accept=0; }
+    if(a->network_saving) { a->network_saving=0; if(a->host.apply) (void)a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0); if(a->network_accept) a->quit=1; a->network_accept=0; }
     network_note(a,result.message[0] ? result.message : result.error ? _("Network settings could not be read or applied.") : _("Network settings are current."));
     if (a->page==CP_NETWORK) build(a);
 }
