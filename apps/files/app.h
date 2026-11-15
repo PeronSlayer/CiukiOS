@@ -154,7 +154,7 @@ struct files_app {
      * 2 previous months, 3 previous days) and its registered-type list. */
     int find_date_mode; char find_months[8], find_days[8];
     struct du_item *find_type_items; char (*find_type_labels)[96]; char (*find_type_values)[256]; unsigned find_type_count;
-    struct du_menu_item file_items[20], edit_items[12], view_items[24], go_items[14], help_items[3];
+    struct du_menu_item file_items[20], edit_items[12], view_items[24], go_items[15], help_items[3];
     struct du_menu_item popup[64]; unsigned popup_count;
     struct files_operations *operations;
     int shell_action; char shell_action_path[FM_PATH];

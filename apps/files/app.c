@@ -48,6 +48,7 @@ enum {
     D_DELETE = 200, D_REPLACE, D_ERROR, D_PROPERTIES, D_INFO, D_PROGRESS, D_CANCEL_JOB, D_BIN_PURGE, D_BIN_EMPTY, D_BIN_PROPS, D_BIN_ITEM, D_INSERT, D_FIND = 228,
     D_FAVORITE = 230,   /* fx-bc-fm1 Add Favorite */
     D_CUSTOMIZE = 238, D_CUSTOMIZE_BROWSE = 239,   /* fx-explorer: Customize this Folder and its picture browser */
+    D_RETRY = 260,
     C_GO_DOCUMENTS = 300, C_GO_GAMES, C_GO_CONTROL, C_GO_DESKTOP, C_MUSIC, C_GO_RECYCLE, C_RESTORE, C_EMPTY_BIN, C_BIN_PROPS, C_DELETE_NOW,
     C_OPTIONS = 310, C_ATTRIBUTES = 311,
     C_CLEANUP = 312, C_FORMAT = 313, C_COPY_DISK = 314, C_BACKUP = 315, C_DEFRAG = 316, C_CONVERT = 317, C_AUTOPLAY = 318, C_SHARING = 319,
@@ -69,6 +70,7 @@ enum {
     C_FAVORITE_ADD=700, C_FAVORITE_ORGANIZE, C_FAVORITE_FOLDER, C_FAVORITE_REFRESH, C_FAVORITE_BASE=720,
     C_NETWORK_MAP=750, C_NETWORK_DISCONNECT, D_NETWORK=752,
     C_VERB_BASE=920,   /* fx-explorer: ...+FM_VERBS-1, a file type's further actions */
+    C_GO_HOME=910,
     C_TREE_MENU_OPEN=840, C_TREE_MENU_EXPLORE, C_TREE_CUT, C_TREE_COPY, C_TREE_PASTE, C_TREE_DELETE, C_TREE_RENAME, C_TREE_PROPERTIES, C_TREE_FORMAT,
     C_HISTORY_BASE = 600, /* 400..491 belong to Send To / New templates */
     T_JOB = 1, T_MEDIA, T_BROWSER, T_DRAG_REFRESH
@@ -248,7 +250,8 @@ static const struct du_menu_item go_template[] = {
     {NC_("menu:files-go", "&Address Bar"), C_ADDRESS, 0x20, DU_ALT, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:files-go", "&Computer"), C_GO_ROOT, 0, 0, 0}, {NC_("menu:files-go", "&Programs"), C_GO_BIN, 0, 0, 0},
     {NC_("menu:files-go", "&Documents"), C_GO_DOCUMENTS, 0, 0, 0}, {NC_("menu:files-go", "Des&ktop"), C_GO_DESKTOP, 0, 0, 0}, {NC_("menu:files-go", "&System"), C_GO_SYSTEM, 0, 0, 0}, {NC_("menu:files-go", "&Games"), C_GO_GAMES, 0, 0, 0}, {NC_("menu:files-go", "Control &Panel"), C_GO_CONTROL, 0, 0, 0},
-    {NC_("menu:files-go", "&Recycle Bin"), C_GO_RECYCLE, 0, 0, 0}};
+    {NC_("menu:files-go", "&Recycle Bin"), C_GO_RECYCLE, 0, 0, 0},
+    {NC_("menu:files-go", "&Home"), C_GO_HOME, DU_KEY_HOME, DU_ALT, 0}};
 /* G2: the File menu while the Recycle Bin is shown. */
 static const struct du_menu_item bin_template[] = {
     {NC_("menu:files-bin", "R&estore"), C_RESTORE, 0, 0, DU_ITEM_DEFAULT}, {NC_("menu:files-bin", "&Empty Recycle Bin"), C_EMPTY_BIN, 0, 0, 0},
@@ -1428,10 +1431,10 @@ void files_update(struct files_app *a)
     set_flag(a->edit_items, edit_count, C_CUT, DU_ITEM_DISABLED, computer || bin || !selected);
     set_flag(a->edit_items, edit_count, C_COPY, DU_ITEM_DISABLED, computer || bin || !selected);
     set_flag(a->edit_items, edit_count, C_PASTE, DU_ITEM_DISABLED, computer || bin || m->searching || !m->clipboard_count);
-    set_flag(a->go_items, 14, C_BACK, DU_ITEM_DISABLED, !m->history_at);
-    set_flag(a->go_items, 14, C_FORWARD, DU_ITEM_DISABLED, m->history_at + 1 >= m->history_count);
-    set_flag(a->go_items, 14, C_UP, DU_ITEM_DISABLED, root);
-    set_flag(a->go_items, 14, C_GO_GAMES, DU_ITEM_DISABLED, !a->games_available);
+    set_flag(a->go_items, 15, C_BACK, DU_ITEM_DISABLED, !m->history_at);
+    set_flag(a->go_items, 15, C_FORWARD, DU_ITEM_DISABLED, m->history_at + 1 >= m->history_count);
+    set_flag(a->go_items, 15, C_UP, DU_ITEM_DISABLED, root);
+    set_flag(a->go_items, 15, C_GO_GAMES, DU_ITEM_DISABLED, !a->games_available);
     for (unsigned i=0;i<2;i++) {
         unsigned at=0;
         for (const char *p=a->system_labels[i]; *p; p++) {
@@ -2524,7 +2527,7 @@ static int transfer_start(struct files_app *a)
 {
     if (a->transfer) return 0;
     int r=fm_transfer_create(&a->transfer,&a->job);
-    if (!r) { a->transfer->notify=transfer_notify; a->transfer->notify_ctx=a->ui; }
+    if (!r) { a->transfer->notify=transfer_notify; a->transfer->notify_ctx=a->ui; a->transfer->interactive_errors=1; }
     return r;
 }
 static void transfer_command(struct files_app *a, int cancel, int answer)
@@ -2537,7 +2540,9 @@ static void progress(struct files_app *a)
     if (!w) return;
     pthread_mutex_lock(&w->lock);
     w->ui_view=w->view; pthread_mutex_unlock(&w->lock);
-    fm_progress_dialog(a->ui,D_PROGRESS,a->job.kind,a->job.destination,&w->ui_view,w->started_at);
+    if (w->ui_view.retry_error) {
+        if (du_dialog_id(a->ui)!=D_RETRY) fm_retry_dialog(a->ui,D_RETRY,&w->ui_view);
+    } else fm_progress_dialog(a->ui,D_PROGRESS,a->job.kind,a->job.destination,&w->ui_view,w->started_at);
 }
 static void properties_dialog(struct files_app *);
 static int property_prepare(void *);
@@ -3140,7 +3145,7 @@ __attribute__((noinline)) static void job_finished(struct files_app *a)
     struct fm_job *j = &a->job;
     a->job_active = 0;
     du_timer_stop(a->ui, T_JOB);
-    if (du_dialog_id(a->ui) == D_PROGRESS || du_dialog_id(a->ui) == D_REPLACE) du_dialog_close(a->ui);
+    if (du_dialog_id(a->ui) == D_PROGRESS || du_dialog_id(a->ui) == D_REPLACE || du_dialog_id(a->ui) == D_RETRY) du_dialog_close(a->ui);
     if (a->close_pending) { if (a->close) a->close(a); return; }
     if (operations_finished(a)) return;
     enum fm_job_kind kind = j->kind;
@@ -3210,6 +3215,7 @@ static void job_tick(struct files_app *a)
     pthread_mutex_lock(&w->lock);
     enum fm_job_state state=w->view.state; int finished=w->finished;
     uint64_t bytes=w->view.bytes; unsigned items=w->view.items, publication=w->publication;
+    int retry_error=w->view.retry_error;
     pthread_mutex_unlock(&w->lock);
     uint64_t now=job_now();
     if (publication==a->job_publication && !finished && now-a->job_ui_ns<1000000000ull) return;
@@ -3221,6 +3227,7 @@ static void job_tick(struct files_app *a)
     }
     if (du_dialog_id(a->ui)==D_CANCEL_JOB) return;
     if (finished) { job_finished(a); return; }
+    if (retry_error) { progress(a); return; }
     if (state==FM_REPLACE) { if (du_dialog_id(a->ui)!=D_REPLACE) replace_prompt(a); return; }
     progress(a);
 }
@@ -4048,6 +4055,7 @@ static void command(struct files_app *a, int id)
         break;
     }
     case C_GO_ROOT: files_navigate(a, FM_COMPUTER); break;
+    case C_GO_HOME: files_navigate(a,profile_home()); break;
     case C_GO_RECYCLE: files_navigate(a, FM_RECYCLE); break;
     case C_RESTORE: if (fm_selected(m, NULL)) run_bin_selection(a, BIN_RESTORE); break;
     case C_EMPTY_BIN: confirm_empty(a); break;
@@ -4197,6 +4205,10 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
     case D_BIN_EMPTY: if (e->index == 0) start_bin_job(a, BIN_EMPTY, NULL, 0, 0); break;
     case D_REPLACE:
         transfer_command(a, 0, e->index == 0 ? FM_YES : e->index == 1 ? FM_YES_ALL : e->index == 2 ? FM_NO : FM_CANCEL);
+        if (a->job_active) progress(a);
+        break;
+    case D_RETRY:
+        transfer_command(a,e->index!=0,e->index==0 ? FM_YES : -1);
         if (a->job_active) progress(a);
         break;
     case D_PROGRESS: transfer_command(a, 1, -1); if (a->job_active) progress(a); break;
@@ -4828,11 +4840,11 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
         translate_pages(script_pages, 2); translate_pages(option_pages, 3);
     }
     copy_menu(a->file_items, file_template, sizeof(file_template)/sizeof(*file_template), "menu:files-file"); copy_menu(a->bin_items, bin_template, BIN_ITEMS, "menu:files-bin"); copy_menu(a->edit_items, edit_template, sizeof(edit_template)/sizeof(*edit_template), "menu:files-edit");
-    copy_menu(a->view_items, view_template, sizeof(view_template)/sizeof(*view_template), "menu:files-view"); copy_menu(a->go_items, go_template, 14, "menu:files-go"); copy_menu(a->help_items, help_template, 3, "menu:files-help");
+    copy_menu(a->view_items, view_template, sizeof(view_template)/sizeof(*view_template), "menu:files-view"); copy_menu(a->go_items, go_template, 15, "menu:files-go"); copy_menu(a->help_items, help_template, 3, "menu:files-help");
     a->menus[0] = (struct du_menu){C_("menu:files-bar", "&File"), a->file_items, sizeof(file_template)/sizeof(*file_template)};
     a->menus[1] = (struct du_menu){C_("menu:files-bar", "&Edit"), a->edit_items, sizeof(edit_template)/sizeof(*edit_template)};
     a->menus[2] = (struct du_menu){C_("menu:files-bar", "&View"), a->view_items, sizeof(view_template)/sizeof(*view_template)};
-    a->menus[3] = (struct du_menu){C_("menu:files-bar", "&Go"), a->go_items, 14};
+    a->menus[3] = (struct du_menu){C_("menu:files-bar", "&Go"), a->go_items, 15};
     copy_menu(a->toolbars_items, toolbars_template, sizeof(toolbars_template)/sizeof(*toolbars_template), "menu:files-toolbars");
     copy_menu(a->bar_menu_items, bar_template, sizeof(bar_template)/sizeof(*bar_template), "menu:files-explorerbar");
     copy_menu(a->tools_items, tools_template, TOOLS_ITEMS, "menu:files-tools");

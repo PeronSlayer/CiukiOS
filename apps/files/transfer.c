@@ -207,7 +207,8 @@ static void transfer_publish(struct files_transfer *w, uint64_t started, int fin
     uint64_t now=job_now();
     struct transfer_view v = {.state=j->state, .kind=j->kind, .bytes=j->bytes, .total=j->total_bytes,
         .elapsed=job_now()-started, .items=j->items_done,
-        .count=j->total_items, .counting=j->counting, .files=j->files, .folders=j->folders};
+        .count=j->total_items, .counting=j->counting, .files=j->files, .folders=j->folders,
+        .retry_error=w->retry_error};
     uint64_t sampled=w->samples_started ? job_now()-w->samples_started : 0;
     if (sampled >= 2000000000ull && !v.counting) v.rate = v.bytes * 1000ull / (sampled / 1000000ull);
     const char *source = j->count ? j->sources[0] : "";
@@ -221,12 +222,31 @@ static void transfer_publish(struct files_transfer *w, uint64_t started, int fin
     else if (j->next) source=j->sources[j->next-1];
     snprintf(v.source, sizeof(v.source), "%s", source);
     pthread_mutex_lock(&w->lock);
-    int changed=finished || v.state!=w->view.state || !w->notified_at || now-w->notified_at>=100000000ull;
+    int changed=finished || v.state!=w->view.state || v.retry_error!=w->view.retry_error || !w->notified_at || now-w->notified_at>=100000000ull;
     w->view = v;
     w->finished = finished;
     if (changed) w->publication++;
     pthread_mutex_unlock(&w->lock);
     if (changed && w->notify) { w->notified_at=now; w->notify(w->notify_ctx); }
+}
+/* Runs inside the failed I/O on the transfer worker. No UI, filesystem call
+ * or timed polling under the mailbox lock. Retry resumes that exact I/O. */
+static int transfer_retry(void *ctx,int error)
+{
+    struct files_transfer *w=ctx;
+    w->retry_error=-error;
+    transfer_publish(w,w->started_at,0);
+    pthread_mutex_lock(&w->lock);
+    uint64_t paused=job_now();
+    while (!w->stopping && !w->cancel && w->answer<0)
+        pthread_cond_wait(&w->changed,&w->lock);
+    if (w->samples_started) w->samples_started+=job_now()-paused;
+    int again=!w->stopping && !w->cancel && w->answer==FM_YES;
+    w->answer=-1;
+    pthread_mutex_unlock(&w->lock);
+    w->retry_error=0;
+    transfer_publish(w,w->started_at,0);
+    return again;
 }
 static void *transfer_run(void *arg)
 {
@@ -244,6 +264,8 @@ static void *transfer_run(void *arg)
             int r=w->prepare(w->ctx);
             if (r) { j->error=-r; j->state=FM_FAILED; }
         }
+        j->retry_io=w->interactive_errors ? transfer_retry : NULL;
+        j->retry_ctx=w;
         for (;;) {
             pthread_mutex_lock(&w->lock);
             int cancel=w->cancel || w->stopping, answer=w->answer;
@@ -271,6 +293,8 @@ static void *transfer_run(void *arg)
             }
             if (j->state != FM_RUNNING) break;
         }
+        j->retry_io=NULL;
+        j->retry_ctx=NULL;
         if (j->kind != FM_PROPERTIES) {
             uint64_t ms=(job_now()-started)/1000000ull;
             if (j->state == FM_CANCELLED) job_record("[files] job=%s cancel", fm_job_verb(j->kind));
@@ -303,7 +327,7 @@ void fm_transfer_command(struct files_transfer *w, int cancel, int answer)
     pthread_mutex_lock(&w->lock);
     if (cancel) w->cancel=1;
     if (answer >= 0) w->answer=answer;
-    if (cancel || answer >= 0) w->view.state=FM_RUNNING;
+    if (cancel || answer >= 0) { w->view.state=FM_RUNNING; w->view.retry_error=0; }
     pthread_cond_signal(&w->changed); pthread_mutex_unlock(&w->lock);
 }
 void fm_transfer_destroy(struct files_transfer *w)

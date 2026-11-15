@@ -77,5 +77,30 @@ static void folder_transfer_cases(struct fm_model *other)
     struct du_rect button=du_dialog_button(f->dialog,1); struct desk_box content=desk_content(&d.clients[f->dialog_window]);
     desk_folder_dialog_click(&d,content.x+button.x-f->dialog->dialog.box.x-DESK_BORDER+3,content.y+button.y-f->dialog->dialog.box.y-DESK_TITLE+3);
     settle(); assert(f->job.state==FM_DONE && !f->job.skipped && fake_nodes[fake_lookup(DESK_FOLDER "/Worker.mp3")].meta.size==30000);
+    /* A desktop transfer uses the same sleeping Retry/Cancel path as Files.
+     * No completed selection is replayed; Escape leaves the sources intact. */
+    fake_file("/Documents/Retry.mp3",31,17); assert(!fm_refresh(other));
+    assert(fm_select_name(other,"Retry.mp3",0)>=0 && !fm_clipboard(other,0) && !fm_clipboard_save(other));
+    strcpy(fake_readonly,DESK_FOLDER); command(DF_PASTE,-1);
+    for(unsigned k=0;du_dialog_id(f->dialog)!=852;k++) {
+        assert(k<3000); d.now_ns+=1000000; desk_folder_service(&d); struct timespec pause={.tv_nsec=1000000}; nanosleep(&pause,NULL);
+    }
+    assert(f->busy && f->dialog->dialog.buttons==2 && strstr(f->dialog->dialog.text,"read-only"));
+    assert(!pthread_mutex_trylock(&f->transfer->lock)); pthread_mutex_unlock(&f->transfer->lock);
+    fake_readonly[0]=0; desk_folder_dialog_key(&d,DU_KEY_ENTER,1); desk_folder_dialog_key(&d,DU_KEY_ENTER,0);
+    settle(); assert(f->job.state==FM_DONE && fake_lookup(DESK_FOLDER "/Retry.mp3")>=0);
+    assert(!fake_vfs.unlink(fake_vfs.ctx,DESK_FOLDER "/Retry.mp3")); command(DF_REFRESH,-1); settle();
+    strcpy(fake_readonly,DESK_FOLDER); command(DF_PASTE,-1);
+    for(unsigned k=0;du_dialog_id(f->dialog)!=852;k++) {
+        assert(k<3000); d.now_ns+=1000000; desk_folder_service(&d); struct timespec pause={.tv_nsec=1000000}; nanosleep(&pause,NULL);
+    }
+    desk_folder_dialog_key(&d,DU_KEY_ESC,1); desk_folder_dialog_key(&d,DU_KEY_ESC,0); settle();
+    assert(f->job.state==FM_CANCELLED && !f->job.error && fake_lookup(DESK_FOLDER "/Retry.mp3")<0);
+    fake_readonly[0]=0;
+    /* Restore the earlier fixture/clipboard for callers after this case. */
+    assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Retry.mp3")); assert(!fm_refresh(other));
+    assert(fm_select_name(other,"Worker.mp3",0)>=0 && !fm_clipboard(other,0) && !fm_clipboard_save(other));
+    command(DF_REFRESH,-1); settle(); fake_assert_clean();
+    puts("PASS fx-explorer2 desktop Retry/Cancel: read-only recovery, worker mailbox unlocked, raw Enter and Esc, source preservation");
     puts("PASS desktop transfer: shell input during blocked I/O, shared dialogs, No/Yes-to-all, cancel cleanup");
 }

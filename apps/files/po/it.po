@@ -431,6 +431,13 @@ msgstr "%llu byte"
 msgid "&Retry"
 msgstr "&Riprova"
 
+msgctxt "menu:files-go"
+msgid "&Home"
+msgstr "Cartella p&ersonale"
+
+msgid "Cannot process '%.120s':\n%s\n\nCorrect the problem and click Retry, or click Cancel to stop the operation."
+msgstr "Impossibile elaborare '%.120s':\n%s\n\nCorreggere il problema e scegliere Riprova, oppure scegliere Annulla per interrompere l'operazione."
+
 #: apps/files/app.c apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/folder_custom.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/shortcut_page.inc apps/files/transfer_ui.h
 msgid "Cancel"
 msgstr "Annulla"
