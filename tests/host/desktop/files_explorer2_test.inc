@@ -158,7 +158,7 @@ static void retry_ui_start(void)
 }
 static void retry_ui_tests(void)
 {
-    const int errors[]={ENOSPC,EROFS,EBUSY,EACCES,EPERM};
+    const int errors[]={ENOSPC,EROFS,EBUSY};
     for (unsigned k=0;k<sizeof(errors)/sizeof(*errors);k++) {
         retry_fixture(RETRY_WRITE,errors[k]); retry_ui_start(); retry_wait(260);
         assert(app.job_active && ui.dialog.buttons==2 && atomic_load(&retry_calls)==1);

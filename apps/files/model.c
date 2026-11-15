@@ -1020,7 +1020,10 @@ static int fail(struct fm_job *j, int r)
 static int job_retry(struct fm_job *j, int error)
 {
     if (!j->retry_io || j->cancel) return 0;
-    if (error!=-EBUSY && error!=-EROFS && error!=-ENOSPC && error!=-EACCES && error!=-EPERM) return 0;
+    /* Retry only what the user can correct (file in use, write-protected
+     * medium, disk full). Access denied ends the item with the ordinary
+     * error, as Windows 98 does. */
+    if (error!=-EBUSY && error!=-EROFS && error!=-ENOSPC) return 0;
     int again=j->retry_io(j->retry_ctx,error);
     if (!again) j->cancel=1;
     return again;
