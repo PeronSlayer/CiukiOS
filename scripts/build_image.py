@@ -791,23 +791,27 @@ def dos_realmode_payloads(dos_image, out, conformance):
     return sources
 
 
-def verify_unified_payloads(candidate, manifest):
+def verify_unified_payloads(candidate, manifest, placed=None):
     """Read the installed fork, sidecar and notices from the actual FAT32 image."""
     import io
+    folded = {k.casefold(): v for k, v in (placed or {}).items()}
+    def physical(path):
+        """Layout 1 places the bytes under /CiukiOS; records keep logical names."""
+        return folded.get(path.casefold(), path)
     spec=importlib.util.spec_from_file_location("dos_conformance",ROOT/"scripts/dos_conformance.py")
     conformance=importlib.util.module_from_spec(spec); spec.loader.exec_module(conformance)
     unified=conformance.module("unified_dos",ROOT/"scripts/unified_dos.py")
-    nested=conformance.read_file(candidate,"/SYSTEM/DOS/UNIFIED.IMG",PART_LBA*SECTOR)
-    sidecar=conformance.read_file(candidate,"/SYSTEM/DOS/UNIFIED.SHA",PART_LBA*SECTOR)
+    nested=conformance.read_file(candidate,physical("/SYSTEM/DOS/UNIFIED.IMG"),PART_LBA*SECTOR)
+    sidecar=conformance.read_file(candidate,physical("/SYSTEM/DOS/UNIFIED.SHA"),PART_LBA*SECTOR)
     require(sidecar==(unified.sha(nested)+"\n").encode(),"unified sidecar read-back")
     def read_unified(path):
         if path.startswith("/system/licenses/"):
-            return conformance.read_file(candidate,path,PART_LBA*SECTOR)
+            return conformance.read_file(candidate,physical(path),PART_LBA*SECTOR)
         return conformance.read_file(io.BytesIO(nested),path,conformance.reference_offset(nested))
     notices={p.name:p.read_bytes() for p in Path(manifest["licenses"]).iterdir()}
     unified.readback(read_unified,manifest["identity"],notices)
     for name in ("KERNEL.SYS", "COMMAND.COM"):
-        require(conformance.read_file(candidate,"/system/dos/"+name,PART_LBA*SECTOR)==read_unified("/"+name),
+        require(conformance.read_file(candidate,physical("/system/dos/"+name),PART_LBA*SECTOR)==read_unified("/"+name),
                 "physical DOS must use the exact unified " + name)
 
 
@@ -1508,7 +1512,7 @@ def build_with_stage(kernel, out, boot_cfg, stage):
                 cursor = hole
         check_image(candidate, volume)
         check_payloads(candidate, disk_payloads, disk_directories)
-        verify_unified_payloads(candidate, metadata["dos"])
+        verify_unified_payloads(candidate, metadata["dos"], placed)
         os.replace(candidate, out)
     # f9-01: the loader of this build beside the image; the Setup CD boot
     # image carries the same bytes (scripts/build_cd.py checks all three).
