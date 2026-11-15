@@ -67,3 +67,21 @@ prepopulate the source texture and conceal Flip's own internal copy.
 Format enumeration asserts that DXT1-5 are absent unless the actual Mesa
 capability context advertises S3TC. No compressed-format extension or software
 decompression route is fabricated to make the check pass.
+
+Round 5's default D3D7 gate now requires exactly one selected-plane WGL/DRM
+presentation per Flip. The source alternates between the two intact drawable
+planes; drawing to the current back allocation must not implicitly present it,
+even when that allocation uses GL_FRONT. Target override, NOVSYNC, focus loss,
+transport failure, SURFACELOST/Restore and successful recovery are exercised.
+The private selector rejects capability contexts and invalid inputs and is
+consumed on failed SwapBuffers. The independent default gate still rejects all
+attachment reads and writes. Application Lock stays in its separate gate.
+Direct binary option `7 --unbound-flip` constructs a two-backbuffer chain and
+requires UNSUPPORTED with zero presentation/attachment transfers, so an
+unsupported allocation layout cannot silently re-enter the legacy copy path.
+
+The owner fixtures additionally verify the actual selected source in Matrox's
+GPU blit and i810's RGB565 ring packet. VIA's independent engine model copies
+distinct front/back bytes to scanout and checks that both allocations survive;
+there is one GPU copy per selected-plane presentation. These tests do not
+replace retail-title or physical rendering evidence.

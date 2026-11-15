@@ -29,8 +29,13 @@ int main(void) {
     assert(!i8103d_mesa_present(&device,&c,&framebuffer) && !borrowed && !depth);
     const uint32_t *ring=(const void *)(aperture+4096);
     assert(ring[0]==0x50c00004u && ring[3]==0 && ring[5]==c.front);
+    assert(!i8103d_mesa_present_plane(&device,&c,&framebuffer,CIUKI_DRM_BACK));
+    assert(ring[0]==0x50c00004u && ring[3]==0 && ring[5]==c.back);
+    assert(!i8103d_mesa_present_plane(&device,&c,&framebuffer,CIUKI_DRM_FRONT));
+    assert(ring[0]==0x50c00004u && ring[3]==0 && ring[5]==c.front);
     framebuffer.bpp=32;framebuffer.pitch=640*4;framebuffer.red_size=framebuffer.green_size=framebuffer.blue_size=8;
     framebuffer.red_pos=16;framebuffer.green_pos=8;test_engine.native.fb=framebuffer;
+    assert(i8103d_mesa_present_plane(&device,&c,&framebuffer,CIUKI_DRM_BACK)==-EOPNOTSUPP);
     assert(!i8103d_mesa_present(&device,&c,&framebuffer));
     assert(*(uint32_t *)framebuffer.mapped==i8103d_expand565(0xabcd));
     *(uint32_t *)(aperture+c.back-4096-reservation_first)=0;

@@ -16,6 +16,7 @@ struct mock {
     unsigned char last_vertices[4096];
     unsigned submissions,draws,clears,swaps,tex[2],uploads,spans;
     uint32_t blend,depth,filter[2],wrap[2],clip[2];
+    uint32_t draw_target;
 };
 static void *allocate(void *ctx,size_t n) { (void)ctx;return calloc(1,n); }
 static void deallocate(void *ctx,void *p) { (void)ctx;free(p); }
@@ -25,7 +26,7 @@ static int submit(void *ctx,const uint32_t *p,unsigned n) {
     for(unsigned at=0;at<n;) {
         uint32_t op=p[at++];unsigned count=0;
         if(op==0)continue;
-        if(op==0x0a800000u) { uint32_t v=p[at++];assert((v&~4095u)==m->config.front || (v&~4095u)==m->config.back);continue; }
+        if(op==0x0a800000u) { uint32_t v=p[at++];assert((v&~4095u)==m->config.front || (v&~4095u)==m->config.back);m->draw_target=v&~4095u;continue; }
         if(op==0x0b000000u) { assert((p[at++]&~4095u)==m->config.depth);continue; }
         if(op==0x7d850000u) { assert(p[at++]==0x200u);continue; }
         if(op==0x7d800003u) { count=4; }

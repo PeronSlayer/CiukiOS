@@ -1610,6 +1610,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DRM_UPLOAD", CIUKI_DRM_UPLOAD, 5u},
     {"constant.CIUKI_DRM_READ", CIUKI_DRM_READ, 6u},
     {"constant.CIUKI_DRM_PRESENT", CIUKI_DRM_PRESENT, 7u},
+    {"constant.CIUKI_DRM_PRESENT_PLANE", CIUKI_DRM_PRESENT_PLANE, 8u},
     {"constant.CIUKI_DRM_TEXTURE", CIUKI_DRM_TEXTURE, 1u},
     {"constant.CIUKI_DRM_FRONT", CIUKI_DRM_FRONT, 2u},
     {"constant.CIUKI_DRM_BACK", CIUKI_DRM_BACK, 3u},

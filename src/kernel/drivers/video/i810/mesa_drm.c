@@ -231,5 +231,8 @@ static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t byt
     struct client *m=ctx;return i8103d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
 }
 static int present(void *ctx,const struct fb_device *fb) { struct client *m=ctx;return i8103d_mesa_present(m->device,&m->config,fb); }
-const struct drm_driver i810_mesa_drm_driver={.id=4,.open=open,.close=close,.control=control,.transfer=transfer,.present=present};
+static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
+    struct client *m=ctx;return i8103d_mesa_present_plane(m->device,&m->config,fb,plane);
+}
+const struct drm_driver i810_mesa_drm_driver={.id=4,.open=open,.close=close,.control=control,.transfer=transfer,.present=present,.present_plane=present_plane};
 #endif

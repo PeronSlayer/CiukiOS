@@ -59,4 +59,7 @@ static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t n,b
     struct uc_client *m=ctx;return uc3d_mesa_transfer(m->device,&m->config,plane,at,data,n,write);
 }
 static int present(void *ctx,const struct fb_device *fb) { struct uc_client *m=ctx;return uc3d_mesa_present(m->device,&m->config,fb); }
-const struct drm_driver unichrome_mesa_drm_driver={5,open_device,close_device,control,transfer,present};
+static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
+    struct uc_client *m=ctx;return uc3d_mesa_present_plane(m->device,&m->config,fb,plane);
+}
+const struct drm_driver unichrome_mesa_drm_driver={5,open_device,close_device,control,transfer,present,present_plane};

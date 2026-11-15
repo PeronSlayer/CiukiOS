@@ -111,6 +111,11 @@ struct cm_context *cm_device_context(struct cm_device *d,struct cm_context *shar
 int cm_device_present(struct cm_device *d) {
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT}; return exchange(d,&a,NULL);
 }
+int cm_device_present_plane(struct cm_device *d,unsigned plane) {
+    if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -22;
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT_PLANE,.resource=plane};
+    return exchange(d,&a,NULL);
+}
 int cm_device_matches(const struct cm_device *d,const struct ciuki_w32_render3d_args *a) {
     return d && d->request.token==a->token && d->request.generation==a->generation &&
         d->request.width==a->width && d->request.height==a->height && d->request.format==a->format && d->request.levels==a->levels;

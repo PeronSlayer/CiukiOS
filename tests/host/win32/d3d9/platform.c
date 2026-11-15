@@ -247,6 +247,7 @@ int d3d_expected_rejection, d3d_draw_only, d3d_formats_only;
 int d3d_selected_scene=-1;
 int d3d_xyz;
 int d3d_readback;
+int d3d_unbound_flip;
 unsigned d3d_texture_format=21, d3d_depth_format=80;
 extern void scene7(void),scene8(void),scene9(void);
 int main(int argc,char **argv) {
@@ -257,6 +258,7 @@ int main(int argc,char **argv) {
         else if(!strcmp(argv[i],"--formats"))d3d_formats_only=1;
         else if(!strcmp(argv[i],"--xyz"))d3d_xyz=1;
         else if(!strcmp(argv[i],"--readback"))d3d_readback=1;
+        else if(!strcmp(argv[i],"--unbound-flip"))d3d_unbound_flip=1;
         else if(!strncmp(argv[i],"--texture=",10))d3d_texture_format=strtoul(argv[i]+10,NULL,0);
         else if(!strncmp(argv[i],"--depth=",8))d3d_depth_format=strtoul(argv[i]+8,NULL,0);
         else if(!strncmp(argv[i],"--scene=",8)) { d3d_selected_scene=atoi(argv[i]+8);assert(d3d_selected_scene>=0 && d3d_selected_scene<=2); }
@@ -264,6 +266,7 @@ int main(int argc,char **argv) {
     }
     /* Lock must never prepopulate the texture used by the default Flip gate. */
     assert(!d3d_readback || (version==7 && d3d_draw_only));
+    assert(!d3d_unbound_flip || (version==7 && !d3d_draw_only && !d3d_readback));
     memset(&host_teb,0,sizeof(host_teb));memset(&host_peb,0,sizeof(host_peb));
     host_teb.Peb=&host_peb;host_teb.ClientId.UniqueProcess=(HANDLE)1;host_teb.ClientId.UniqueThread=(HANDLE)1;
     windows[7].proc=DefWindowProcA;windows[7].style=WS_OVERLAPPEDWINDOW|WS_VISIBLE;

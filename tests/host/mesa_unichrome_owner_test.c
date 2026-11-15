@@ -47,11 +47,26 @@ int main(void) {
     uint32_t bad[sizeof(packet)/4+1];memcpy(bad,packet,sizeof(packet));bad[sizeof(packet)/4]=0xdeadbeef;
     writes=uc_fake.writes;a.bytes=sizeof(bad);
     assert(drm_dispatch(s,7,&a,bad,sizeof(bad),&uc_framebuffer,true)==-EINVAL && uc_fake.writes==writes);
+    /* Actual GPU blitter copies the nominated intact plane directly to
+     * scanout. Distinct source bytes expose a wrong-plane or extra swap. */
+    uc_fake.scanout_bytes=uc_framebuffer.size;uc_fake.scanout=calloc(1,uc_fake.scanout_bytes);assert(uc_fake.scanout);
+    uc_memwrite(&uc_fake,info.front,0x13579bdf,4);uc_memwrite(&uc_fake,info.back,0x2468ace0,4);
+    a.kind=CIUKI_DRM_PRESENT_PLANE;a.resource=CIUKI_DRM_BACK;a.bytes=0;
+    unsigned copies=uc_fake.copies;
+    int presented=drm_dispatch(s,7,&a,NULL,0,&uc_framebuffer,true);
+    if(presented)fprintf(stderr,"selected back presentation error=%d dirty=%u qualified=%u lost=%u\n",presented,uc_device.dirty,uc_device.qualified,uc_device.lost);
+    assert(!presented);
+    assert(uc_fake.copies==copies+1 && uc_memread(&uc_fake,0,4)==0x2468ace0);
+    assert(uc_memread(&uc_fake,info.front,4)==0x13579bdf && uc_memread(&uc_fake,info.back,4)==0x2468ace0);
+    a.resource=CIUKI_DRM_FRONT;
+    assert(!drm_dispatch(s,7,&a,NULL,0,&uc_framebuffer,true));
+    assert(uc_fake.copies==copies+2 && uc_memread(&uc_fake,0,4)==0x13579bdf);
+    assert(uc_memread(&uc_fake,info.front,4)==0x13579bdf && uc_memread(&uc_fake,info.back,4)==0x2468ace0);
     /* Retirement remains possible after qualification/admission revocation. */
     uc_device.qualified=false;s->admission=false;uc_fake.busy=true;
     assert(drm_close_service(s)<0 && s->drm && uc_allocations==live);
     uc_fake.busy=false;
     assert(!drm_close_service(s) && !s->drm && !uc_allocations);
-    free(s);uc_finish();
+    free(uc_fake.scanout);uc_fake.scanout=NULL;free(s);uc_finish();
     puts("VIA production owner: QUERY/OPEN, guards, unaligned copied transfers, pid/lease/token/generation/handle, original PCI parser, baseline/2D restore, bad tail, failed idle retention and revoked-admission retirement PASS");
 }

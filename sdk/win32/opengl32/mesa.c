@@ -141,7 +141,7 @@ int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,unio
     }
     struct cm_cost cost; cm_get_cost(m->context,&cost);
     if(cost.error) cm_error(GL_INVALID_OPERATION);
-    if(id==ID_glFlush || id==ID_glFinish) {
+    if(!c->mesa_independent_planes && (id==ID_glFlush || id==ID_glFinish)) {
         int buffer=GL_BACK;
         ((void (*)(unsigned,int *))cm_get_proc("glGetIntegerv"))(GL_DRAW_BUFFER,&buffer);
         if((buffer==GL_FRONT || buffer==GL_FRONT_AND_BACK) && !gl_mesa_present(c,1)) cm_error(GL_INVALID_OPERATION);
@@ -160,8 +160,10 @@ int gl_mesa_present(struct gl_context *c,int front) {
     struct mesa_state *m=c->mesa_private; if(!m) return -1;
     struct ciuki_w32_render3d_args lease={0};
     if(!gl_mesa_lease(c,&lease) || !cm_device_matches(m->shared->device,&lease)) return 0;
-    int e=(front || !c->doublebuffer)?cm_finish(m->context):cm_swap(m->context);
-    if(!e) e=cm_device_present(m->shared->device);
+    unsigned source=c->mesa_present_source;
+    int e=(source || front || !c->doublebuffer)?cm_finish(m->context):cm_swap(m->context);
+    if(!e) e=source ? cm_device_present_plane(m->shared->device,
+        source==GL_FRONT?CIUKI_DRM_FRONT:CIUKI_DRM_BACK) : cm_device_present(m->shared->device);
     struct cm_cost now; cm_get_cost(m->context,&now);
     if(e || now.error) return 0;
     c->hardware_draws+=now.draws-m->previous.draws;

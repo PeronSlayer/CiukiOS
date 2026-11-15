@@ -68,6 +68,9 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
     case CIUKI_DRM_UPLOAD: case CIUKI_DRM_READ:
         return c->driver->transfer(c->private,a->format,a->resource,data,bytes,a->kind==CIUKI_DRM_UPLOAD);
     case CIUKI_DRM_PRESENT: return bytes ? -EINVAL : c->driver->present(c->private,fb);
+    case CIUKI_DRM_PRESENT_PLANE:
+        if(bytes || (a->resource!=CIUKI_DRM_FRONT && a->resource!=CIUKI_DRM_BACK)) return -EINVAL;
+        return c->driver->present_plane ? c->driver->present_plane(c->private,fb,a->resource) : -EOPNOTSUPP;
     default: return -EINVAL;
     }
 }

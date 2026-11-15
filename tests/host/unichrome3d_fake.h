@@ -15,6 +15,8 @@ struct uc_fake {
     unsigned vertex_at,vertex_count,writes,draws,copies,selfchecks,locks,unlocks;
     uint64_t fragments,clock,memory_writes;
     uint8_t *ram;
+    uint8_t *scanout;
+    uint32_t scanout_bytes;
     struct render3d_extent heap;
     bool busy,dead,stopped_clock,invalid,corrupt_guard,drop_restore,break_2d;
     bool budget_jump,hang_after_draw;
@@ -44,12 +46,20 @@ static void uc_engine_time(struct uc_fake *f,uint64_t pixels)
 static uint32_t uc_memread(void *ctx,uint32_t off,unsigned bytes)
 {
     struct uc_fake *f=ctx; uint32_t value=0;
+    if(f->scanout && off<f->heap.first) {
+        assert((uint64_t)off+bytes<=f->scanout_bytes);
+        memcpy(&value,f->scanout+off,bytes);return value;
+    }
     assert((bytes==2 || bytes==4) && off>=f->heap.first && (uint64_t)off+bytes<=(uint64_t)f->heap.first+f->heap.bytes);
     memcpy(&value,f->ram+off-f->heap.first,bytes); return value;
 }
 static void uc_memwrite(void *ctx,uint32_t off,uint32_t value,unsigned bytes)
 {
     struct uc_fake *f=ctx;
+    if(f->scanout && off<f->heap.first) {
+        assert((uint64_t)off+bytes<=f->scanout_bytes);
+        memcpy(f->scanout+off,&value,bytes);return;
+    }
     assert((bytes==2 || bytes==4) && off>=f->heap.first && (uint64_t)off+bytes<=(uint64_t)f->heap.first+f->heap.bytes);
     memcpy(f->ram+off-f->heap.first,&value,bytes); f->memory_writes++;
     if (uc_active && off>=uc_active->heap.first+uc_active->heap.bytes-uc_active->texture_bytes) f->texture_dirty=true;

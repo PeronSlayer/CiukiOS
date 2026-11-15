@@ -302,3 +302,80 @@ contrary to the already approved private query contract. Its assertion now
 checks successful lease-free metadata access with zero allocations, MMIO,
 client and handle changes, and separately checks that OPEN still requires a
 lease. No production permission or validation rule changed for that repair.
+
+## Round 5 GPU presentation contract
+
+The 06:45 lead decision prohibits internal Flip readback. Comparing
+[Wine's surface rotation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c),
+[drawable selection](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/texture.c)
+and [target activation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/context_gl.c)
+shows that calling SwapBuffers on an independent offscreen target would also
+lose its orientation and retained contents. Microsoft's
+[Flip contract](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-flip)
+requires the previous front allocation to become the back allocation. A
+copy-only WGL swap cannot implement that exchange by overwriting one plane.
+
+Platform glue therefore binds the two allocations of a compatible exclusive
+DirectDraw flip chain to the existing GL_FRONT/GL_BACK drawable planes before
+rendering. Wine keeps its resource and parent rotation. A private source-aware
+swapchain presentation selects the plane of the newly visible allocation;
+opengl32's existing SwapBuffers path finishes Mesa and issues DRM PRESENT for
+that plane, without the intermediate back-to-front copy. Both allocations
+remain intact. Ordinary D3D8/9 presentation retains the regular WGL swap path.
+No texture/state translation, software copy or extension fabrication is added.
+
+The additive PRESENT_PLANE opcode uses the existing `resource` field to select
+CIUKI_DRM_FRONT or CIUKI_DRM_BACK. Older kernels reject this opcode, so a mixed
+runtime cannot silently present the wrong plane. Legacy PRESENT stays intact.
+The dispatcher rejects other selectors. A private optional
+driver callback admits the second plane only where the existing GPU presenter
+can copy it to the visible surface. The same lease, owner, handle and generation
+checks apply. Selected-plane presentation never changes the guarded allocation
+layout. Matrox, i810 RGB565 and VIA supply this callback; unsupported providers
+fail rather than reading pixels or drawing with GDI. The upstream Mesa driver
+renderbuffer selection and rendering code remain unchanged.
+
+The private opengl32 selector is per-context, one-shot and consumed even on
+failed SwapBuffers. Capability contexts and software contexts reject it.
+Application Lock retains Wine's separate, explicitly requested readback path.
+Bindings are detached before swapchain destruction. Only matching two-plane,
+single-level, same-format exclusive chains use this route. Unmatched 3D flip
+chains return UNSUPPORTED before any source load or legacy presentation.
+The GL swapchain's backup-DC/partial-copy GDI path returns NOTAVAILABLE rather
+than downloading the attachment. Explicit application Lock remains separate.
+
+The packet oracle also exposed an MGA drawable-address bug in the retained
+Mesa snapshot. `mgastate.c:mgaDDDrawBuffer` selects the correct destination,
+but `mga_set_cliprects` immediately replaces it with `drawOffset`, which the
+driver only initializes at context creation. Consequently GL_FRONT draws
+still reached the back allocation. The loader now flushes the pending batch,
+binds the correct front/back drawable address, then invokes the original
+DrawBuffer callback. All state/cliprect/packet generation remains upstream;
+the vendored bytes are unchanged. The three family gates inspect independently
+decoded destination addresses as well as the presentation selector, so a
+correct PRESENT request cannot conceal drawing into the wrong allocation.
+
+VIA's owner guard layout includes scratch storage relative to the original
+front allocation. Its selected-plane presenter therefore takes the source
+separately while checking the original layout, rather than swapping the layout
+fields. The owner fixture caught this distinction and now verifies both planes
+and their retained bytes through the actual GPU blitter. i810's selected-plane
+route explicitly rejects the existing CPU conversion to a 32-bit desktop.
+
+Final round 5 host evidence has 213 passing UBSan jobs: 36 complete D3D7
+Flip/recovery jobs, 36 separate application-Lock jobs, 120 D3D8/9 sampled
+scene/Reset jobs, 18 capability enumerations and three unmatched-chain
+rejections without presentation/readback. Matrox G400, RGB565 i810 and
+VIA pass the six sampled formats and both XYZ/XYZRHW paths. The first two
+families use independent register/ring decoders; VIA also verifies both
+retained source allocations through its owner engine model. No native fixture
+certifies silicon pixels, PE32 execution or a retail title.
+
+All 24 native ASan/UBSan paths and three WGL regressions reach their teardown
+assertions without address/undefined-behavior diagnostics, then fail the
+default LeakSanitizer scan under the sandbox's ptrace restriction. The required
+ABI section likewise passes all 4,242 contract assertions before LSan fails;
+its separate UBSan oracle and devctl uniqueness check pass. These process
+failures are not leak-clean acceptance. No leak option or sandbox policy was
+changed. The graphics candidates remain unqualified until that evidence and
+the lead-owned integration/runtime/title/hardware gates are complete.

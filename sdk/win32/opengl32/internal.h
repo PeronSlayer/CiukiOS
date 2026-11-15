@@ -110,6 +110,8 @@ struct gl_context {
   M4 *texture_base[2], *texture_ptr[2];
   int primitive, locked_first, locked_count;
   unsigned frames, leased_window;
+  unsigned mesa_present_source;
+  unsigned mesa_independent_planes;
   unsigned logged_present_path;
   uint64_t logged_presents;
   unsigned gamma_registered, gamma_blocked, gamma_valid, gamma_serial, gamma_token, gamma_generation;

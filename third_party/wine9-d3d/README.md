@@ -25,6 +25,20 @@ does not authorize release or qualify a system image.
 - WineD3D `swapchain.c`: GDI presentation uses a DIB with the upstream
   downloaded resource's actual masks/pitch, instead of WDDM DC creation.
   Ordinary OpenGL presentation retains Wine's complete swapchain pipeline.
+- Round 5 adds private drawable binding and source-aware presentation in
+  DirectDraw `device.c`, `surface.c`, `ddraw.c`, `ddraw_private.h`, WineD3D
+  `swapchain.c`, `texture.c`, `wined3d_private.h` and `wined3d.spec`. A matching
+  exclusive two-allocation chain uses the existing front/back drawable planes.
+  Wine retains its parent/resource rotation, coordinate handling and Lock;
+  WGL SwapBuffers presents the newly visible plane without an intermediate
+  texture or back-to-front copy. Bindings detach before swapchain retirement.
+  A transport failure becomes DirectDraw SURFACELOST and requires Restore.
+  The three exports are private graphics-stack glue, not public SDK additions.
+  Unmatched 3D flip chains reject before loading the source; the GL backup-DC /
+  partial-copy GDI path also returns unavailable instead of reading pixels.
+- WineD3D `surface.c`: combine mapped addresses and encoded buffer offsets as
+  integers in the onscreen application-Lock path. This fixes the newly reached
+  UBSan null-pointer arithmetic without changing the upstream readback/row flip.
 - WineD3D `adapter_gl.c`: a hidden overlapped window uses private read-only
   `opengl32!gl_caps_context` / `gl_caps_format` entries for the nominated Mesa
   driver. No visible popup, display lease or GPU client is needed. Reject
@@ -96,6 +110,22 @@ now invoke the existing i810 callback installer and Mesa framebuffer resize
 respectively. The Wine patch and vendored source bytes are unchanged. Tests
 scope explicit Lock reads separately from rendering, keep the complete Flip
 gate independent, and compare DXT enumeration with actual Mesa S3TC support.
+
+The round 5 platform path adds the one-shot `opengl32!gl_present_source`
+selector. The existing WGL swap route finishes Mesa and dispatches the additive
+DRM PRESENT_PLANE operation to the same authenticated GPU presenter. Ordinary
+PRESENT remains compatible; old kernels reject the new opcode. Matrox, VIA and
+RGB565 i810 copy the selected VRAM plane directly to scanout while leaving both
+drawable allocations intact. No Mesa driver source or rendering translator is
+changed. Tests additionally cover alternating planes, target override, NOVSYNC,
+presentation failure, Restore and selector consumption. i810's 32-bit desktop
+conversion is explicitly excluded from this GPU-only operation.
+The MGA loader additionally binds the front/back drawable address before
+invoking its retained DrawBuffer handler: upstream's cliprect helper otherwise
+overwrites the selected destination with the initial back offset. Independent
+packet destinations are checked on all three supported families. VIA checks
+its original scratch/attachment guard layout while selecting the source
+separately. These adaptations remain outside the pristine Mesa tree.
 
 The Wine 9 recipe uses `CROSSCFLAGS`/`CROSSLDFLAGS`, including an explicit
 i686 Windows target for configure's initial cross-compiler probe. It checks

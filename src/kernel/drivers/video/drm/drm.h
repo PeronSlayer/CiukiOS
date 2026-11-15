@@ -17,6 +17,7 @@ struct drm_driver {
     int (*control)(void *,struct ciuki_w32_render3d_args *,void *,uint32_t);
     int (*transfer)(void *,uint32_t,uint32_t,void *,uint32_t,bool);
     int (*present)(void *,const struct fb_device *);
+    int (*present_plane)(void *,const struct fb_device *,uint32_t);
 };
 int drm_dispatch(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *,bool);
 void drm_reap(struct render3d_service *,bool (*)(uint32_t,uint32_t,uint32_t));

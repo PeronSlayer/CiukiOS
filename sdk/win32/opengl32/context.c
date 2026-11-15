@@ -393,12 +393,33 @@ BOOL W32API wglUseFontBitmapsW(HDC d, DWORD f, DWORD n, DWORD b) {
 BOOL W32API wglUseFontBitmaps(HDC d, DWORD f, DWORD n, DWORD b) {
   return fonts(d, f, n, b, 0);
 }
+/* Private WineD3D drawable selector; consumed by the next SwapBuffers call.
+ * Unlike a GL draw/read buffer change this does not alter rendering state. */
+BOOL W32API w32_gl_present_source(HDC dc, unsigned source) {
+  GL_GUARD;
+  struct gl_context *c = gl_current();
+  if (c) c->mesa_present_source = 0;
+  if (!c || c->dc != dc || c->capability || !c->mesa_private || !c->doublebuffer ||
+      (source && source != GL_FRONT && source != GL_BACK))
+    return 0;
+  c->mesa_independent_planes = 1;
+  c->mesa_present_source = source;
+  return 1;
+}
 BOOL W32API w32_gl_swap(HDC dc) {
   GL_GUARD;
   struct gl_context *c = gl_current();
-  if (!c || c->dc != dc || c->tiny.in_begin)
+  if (!c)
     return 0;
-  if (!gl_present(c, 0))
+  unsigned source = c->mesa_present_source;
+  c->mesa_present_source = 0;
+  if (c->dc != dc || c->tiny.in_begin)
+    return 0;
+  /* gl_present shares the selected-plane route with regular WGL swaps. */
+  c->mesa_present_source = source;
+  BOOL result = gl_present(c, 0);
+  c->mesa_present_source = 0;
+  if (!result)
     return 0;
   if(c->mesa_private) { c->frames++; return 1; }
   /* After a GPU swap the front buffer is the completed presentation copy,

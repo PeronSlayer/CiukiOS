@@ -26,6 +26,7 @@ static GLenum W32API d3d_scene_gl_error(void) { GLenum e=w32_glGetError();if(e)s
 unsigned d3d_native_color_bits(void) { return D3D_COLOR_BITS; }
 unsigned d3d_native_presents(void) { return model.presents; }
 extern HGLRC W32API w32_gl_caps_context(HDC);
+extern BOOL W32API w32_gl_present_source(HDC,unsigned);
 extern unsigned d3d_host_window_create(void),d3d_host_window_dc(unsigned);
 extern void d3d_host_window_destroy(unsigned);
 static void capability_guard(void) {
@@ -36,6 +37,7 @@ static void capability_guard(void) {
     model.no_lease=1;
     HGLRC caps=w32_gl_caps_context(dc);assert(caps && wglMakeCurrent(dc,caps));
     assert(gl_current()->mesa_private && !model.opens && !model.service->drm);
+    assert(!w32_gl_present_source(dc,GL_BACK) && !model.opens);
     const char *extensions=(const char *)w32_glGetString(GL_EXTENSIONS);
     assert(extensions);
     native_s3tc=has_extension(extensions,"GL_EXT_texture_compression_s3tc") ||
@@ -51,10 +53,48 @@ static void capability_guard(void) {
     puts("PASS capability enumeration without lease/client; core and extension rendering refused");
 }
 static uint32_t pixels[320*240];
+static unsigned selected_presents, selected_plane;
+static int fail_selected_present;
+static int present_plane(void *p,const struct fb_device *fb,uint32_t plane) {
+    assert(plane==CIUKI_DRM_FRONT || plane==CIUKI_DRM_BACK);
+    if(fail_selected_present) return -5;
+    selected_presents++;selected_plane=plane;
+    return present(p,fb);
+}
+unsigned d3d_native_selected_presents(void) { return selected_presents; }
+unsigned d3d_native_present_plane(void) { return selected_plane; }
+void d3d_native_fail_present(int fail) {
+    if(!fail) assert(!gl_current()->mesa_present_source);
+    fail_selected_present=fail;
+}
+void d3d_native_swap_guard(void) {
+    struct gl_context *c=gl_current();unsigned before=model.presents;
+    assert(c && w32_gl_present_source(c->dc,GL_BACK));
+    assert(!w32_gl_swap(0) && !c->mesa_present_source && model.presents==before);
+    assert(!w32_gl_present_source(c->dc,0xffffffffu) && !c->mesa_present_source);
+}
+void d3d_native_check_flip(unsigned before,int back) {
+    assert(selected_presents==before+1);
+    assert(selected_plane==(back?CIUKI_DRM_BACK:CIUKI_DRM_FRONT));
+    assert(!attachment_read_bytes && !attachment_write_bytes);
+    printf("PASS WGL selected-plane Flip %s, no attachment transfers\n",back?"back":"front");
+}
+void d3d_native_check_draw(int back) {
+#ifdef D3D_DRAW_OFFSET
+    unsigned expected=back?layout().back:layout().front;
+    if(D3D_DRAW_OFFSET()!=expected) {
+        GLint buffer=0;w32_glGetIntegerv(GL_DRAW_BUFFER,&buffer);
+        fprintf(stderr,"draw plane offset=%x expected=%x GL_DRAW_BUFFER=%x\n",D3D_DRAW_OFFSET(),expected,buffer);
+    }
+    assert(D3D_DRAW_OFFSET()==expected);
+#else
+    (void)back;assert(!"drawable source is not qualified on this family");
+#endif
+}
 unsigned int d3d_native_surface_dc(void) { return model.dc; }
 void d3d_native_surface_open(int hardware) {
     assert(hardware);model.token=11;model.generation=12;model.qualified=1;
-    static const struct drm_driver driver={D3D_DRIVER_ID,open_device,close_device,command,transfer,present};
+    static const struct drm_driver driver={D3D_DRIVER_ID,open_device,close_device,command,transfer,present,present_plane};
     static const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
@@ -104,6 +144,8 @@ void d3d_native_surface_close(int hardware) {
 extern HGLRC W32API w32_gl_caps_context(HDC);
 extern BOOL W32API w32_gl_caps_format(HDC,int);
 void *d3d_mesa_proc(const char *name) {
+    extern BOOL W32API w32_gl_present_source(HDC,unsigned);
+    if(!strcmp(name,"gl_present_source")) return (void *)w32_gl_present_source;
     if(!strcmp(name,"gl_caps_format")) return (void *)w32_gl_caps_format;
     if(!strcmp(name,"gl_caps_context")) return (void *)w32_gl_caps_context;
     if(!strcmp(name,"glAccum"))return (void *)w32_glAccum;

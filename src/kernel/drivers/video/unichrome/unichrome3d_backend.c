@@ -755,11 +755,14 @@ int uc3d_mesa_transfer(struct uc3d_device *d,const struct uc_mesa_config *c,unsi
     }
     d->transfer_until=0;leave(d);return e;
 }
-int uc3d_mesa_present(struct uc3d_device *d,const struct uc_mesa_config *c,const struct fb_device *fb)
+int uc3d_mesa_present_plane(struct uc3d_device *d,const struct uc_mesa_config *c,
+    const struct fb_device *fb,uint32_t plane)
 {
     if(!d || !c || !fb || fb->bpp!=c->color_bits || fb->generation!=d->generation ||
        c->width>fb->width || c->height>fb->height || !qualified(d,d->generation)) return -EINVAL;
-    struct uc3d_surface from={c->front,c->color_pitch*c->height,c->width,c->height,c->color_pitch};
+    if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
+    uint32_t source=plane==CIUKI_DRM_BACK?c->back:c->front;
+    struct uc3d_surface from={source,c->color_pitch*c->height,c->width,c->height,c->color_pitch};
     struct uc3d_surface to={0,fb->size,c->width,c->height,fb->pitch};
     int e=enter(d);if(e) return e;
     d->execution_until=d->restore_until=0;
@@ -768,4 +771,8 @@ int uc3d_mesa_present(struct uc3d_device *d,const struct uc_mesa_config *c,const
     if(!e) e=blit(d,&to,&from,0,c->color_bits==16);
     if(!e) e=drain(d);
     d->execution_until=d->restore_until=0;leave(d);return e;
+}
+int uc3d_mesa_present(struct uc3d_device *d,const struct uc_mesa_config *c,const struct fb_device *fb)
+{
+    return uc3d_mesa_present_plane(d,c,fb,CIUKI_DRM_FRONT);
 }

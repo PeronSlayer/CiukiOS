@@ -17,7 +17,7 @@ static struct {
     struct i8103d_device device;
     struct render3d_service *service;
     HDC dc;
-    unsigned token,generation,initializes,presents,reads;
+    unsigned token,generation,initializes,presents,reads,selected_plane;
     int no_lease,retire_error;
     unsigned char *texture;
 } model;
@@ -46,13 +46,20 @@ int i8103d_mesa_guards(struct i8103d_device *d,const struct i810_mesa_config *c,
 int i8103d_mesa_present(struct i8103d_device *d,const struct i810_mesa_config *c,const struct fb_device *fb) {
     assert(d==&model.device && c->front==model.gpu.config.front && fb->generation==model.generation);model.presents++;return 0;
 }
+int i8103d_mesa_present_plane(struct i8103d_device *d,const struct i810_mesa_config *c,
+    const struct fb_device *fb,uint32_t plane) {
+    assert(plane==CIUKI_DRM_FRONT || plane==CIUKI_DRM_BACK);
+    if(fb->bpp!=16) return -95;
+    assert(d==&model.device && c->front==model.gpu.config.front && c->back==model.gpu.config.back);
+    assert(fb->generation==model.generation);model.selected_plane=plane;model.presents++;return 0;
+}
 int i8103d_mesa_transfer(struct i8103d_device *d,const struct i810_mesa_config *c,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write) {
     assert(d==&model.device && plane==CIUKI_DRM_TEXTURE && write);
     assert(at<=c->texture_bytes && bytes<=c->texture_bytes-at);
     memcpy(model.texture+at,data,bytes);model.gpu.uploads++;return 0;
 }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    struct fb_device fb={.width=640,.height=480,.generation=model.generation};
+    struct fb_device fb={.width=640,.height=480,.bpp=16,.pitch=1280,.size=640*480*2,.generation=model.generation};
     return drm_dispatch(model.service,10,a,data,a->bytes,&fb,a->token==model.token && a->generation==model.generation);
 }
 static void triangle(void) {
@@ -114,6 +121,13 @@ int main(void) {
         if(!frame)uploaded=model.gpu.uploads;else assert(uploaded==model.gpu.uploads);
     }
     assert(model.presents==10 && model.gpu.draws==10 && !model.reads && model.gpu.clears==20);
+    extern BOOL W32API w32_gl_present_source(HDC,unsigned);
+    unsigned copied=model.gpu.swaps;
+    assert(w32_gl_present_source(model.dc,GL_BACK) && w32_gl_swap(model.dc));
+    assert(model.selected_plane==CIUKI_DRM_BACK && model.presents==11 && model.gpu.swaps==copied);
+    assert(!gl_current()->mesa_present_source);
+    assert(w32_gl_present_source(model.dc,GL_FRONT) && w32_gl_swap(model.dc));
+    assert(model.selected_plane==CIUKI_DRM_FRONT && model.presents==12 && model.gpu.swaps==copied);
     HGLRC peer=wglCreateContext(model.dc);assert(peer && wglShareLists(rc,peer));
     assert(wglMakeCurrent(model.dc,peer) && w32_glIsTexture(textures[0]));
     assert(wglMakeCurrent(model.dc,rc) && wglDeleteContext(peer));

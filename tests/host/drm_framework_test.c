@@ -7,7 +7,7 @@
 #include <ciuki/fbdev.h>
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"
-struct model { unsigned queries,opens,closes,reserves,unreserves,controls,transfers,presents; bool qualified,stuck; };
+struct model { unsigned queries,opens,closes,reserves,unreserves,controls,transfers,presents,plane; bool qualified,stuck; };
 static void *allocate(void *x,size_t n) { (void)x; return calloc(1,n); }
 static void deallocate(void *x,void *p) { (void)x; free(p); }
 static bool qualified(void *x,uint32_t g) { return ((struct model *)x)->qualified && g==7; }
@@ -25,10 +25,14 @@ static int transfer(void *p,uint32_t f,uint32_t at,void *data,uint32_t n,bool w)
     (void)f; (void)at; (void)data; (void)n; (void)w; ((struct model *)p)->transfers++; return 0;
 }
 static int present(void *p,const struct fb_device *fb) { (void)fb; ((struct model *)p)->presents++; return 0; }
+static int present_plane(void *p,const struct fb_device *fb,uint32_t plane) {
+    assert(plane==CIUKI_DRM_FRONT || plane==CIUKI_DRM_BACK);
+    ((struct model *)p)->plane=plane;return present(p,fb);
+}
 static bool gone(uint32_t p,uint32_t t,uint32_t g) { (void)p; (void)t; (void)g; return false; }
 int main(void) {
     struct model m={.qualified=true};
-    const struct drm_driver driver={1,open_device,close_device,control,transfer,present};
+    struct drm_driver driver={1,open_device,close_device,control,transfer,present,NULL};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     s->backend=&backend; s->device=&m; s->generation=7; s->admission=true;
@@ -58,6 +62,16 @@ int main(void) {
     a.generation=8; assert(drm_dispatch(s,10,&a,NULL,0,&fb,true)==-13); a.generation=7;
     assert(!drm_dispatch(s,10,&a,NULL,0,&fb,true) && a.sequence_lo==42 && m.controls==1);
     a.kind=CIUKI_DRM_PRESENT; assert(!drm_dispatch(s,10,&a,NULL,0,&fb,true) && m.presents==1);
+    a.kind=CIUKI_DRM_PRESENT_PLANE;a.resource=CIUKI_DRM_BACK;
+    assert(drm_dispatch(s,10,&a,NULL,0,&fb,true)==-EOPNOTSUPP && m.presents==1);
+    a.resource=CIUKI_DRM_DEPTH;
+    assert(drm_dispatch(s,10,&a,NULL,0,&fb,true)==-EINVAL && m.presents==1);
+    driver.present_plane=present_plane;a.resource=CIUKI_DRM_BACK;
+    assert(drm_dispatch(s,10,&a,NULL,0,&fb,false)==-EACCES && m.presents==1);
+    assert(!drm_dispatch(s,10,&a,NULL,0,&fb,true) && m.plane==CIUKI_DRM_BACK && m.presents==2);
+    a.resource=CIUKI_DRM_FRONT;
+    assert(!drm_dispatch(s,10,&a,NULL,0,&fb,true) && m.plane==CIUKI_DRM_FRONT && m.presents==3);
+    a.resource=0;
     m.stuck=true; a.kind=CIUKI_DRM_CLOSE;
     assert(drm_dispatch(s,10,&a,NULL,0,&fb,true)==-5 && s->drm && !m.unreserves);
     m.stuck=false; drm_reap(s,gone); assert(!s->drm && m.closes==1 && m.unreserves==1);

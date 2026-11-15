@@ -83,4 +83,5 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_REJECTED 0u
 #define D3D_TEXTURE_UPLOADS model.uploaded
 #define D3D_TRIANGLES model.gpu.draws
+#define D3D_DRAW_OFFSET() model.gpu.draw_target
 #include "mesa_common.inc"

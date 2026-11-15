@@ -43,9 +43,14 @@ extern int d3d_formats_only;
 extern int d3d_selected_scene;
 extern int d3d_xyz;
 extern int d3d_readback;
+extern int d3d_unbound_flip;
 extern unsigned d3d_texture_format, d3d_depth_format;
 extern unsigned d3d_native_color_bits(void);
 extern unsigned d3d_native_presents(void);
+extern unsigned d3d_native_selected_presents(void);
+extern void d3d_native_check_flip(unsigned,int);
+extern void d3d_native_check_draw(int);
+extern void d3d_native_fail_present(int),d3d_native_swap_guard(void);
 extern void d3d_native_lease(int),d3d_native_caps_only(void),d3d_native_start_scene(void);
 extern void d3d_native_focus(int);
 extern int d3d_native_s3tc(void);
@@ -108,6 +113,7 @@ void scene(void) {
     CHECK(IDirectDraw7_QueryInterface(dd,&IID_IDirect3D7,(void **)&d3d));
     DDSURFACEDESC2 desc={.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_BACKBUFFERCOUNT,.dwBackBufferCount=1,
         .ddsCaps={.dwCaps=DDSCAPS_PRIMARYSURFACE|DDSCAPS_FLIP|DDSCAPS_COMPLEX|DDSCAPS_3DDEVICE}};
+    if(d3d_unbound_flip)desc.dwBackBufferCount=2;
     CHECK(IDirectDraw7_CreateSurface(dd,&desc,&primary,NULL));
     DDSCAPS2 caps={.dwCaps=DDSCAPS_BACKBUFFER};
     CHECK(IDirectDrawSurface7_GetAttachedSurface(primary,&caps,&target));
@@ -162,6 +168,7 @@ void scene(void) {
 #if D3D_VERSION == 7
     CHECK(IDirectDrawSurface7_Unlock(texture,NULL));
     D3DVIEWPORT7 vp={0,0,320,240,0,1};CHECK(CALL(SetViewport,&vp));
+    d3d_native_swap_guard();
 #else
     CHECK(DX(Texture,UnlockRect)(texture,0));
 #endif
@@ -181,6 +188,7 @@ void scene(void) {
         CHECK(CALL(SetTextureStageState,stage,D3DTSS_ALPHAARG1,D3DTA_TEXTURE));
         CHECK(CALL(SetTextureStageState,stage,D3DTSS_ALPHAARG2,stage?D3DTA_CURRENT:D3DTA_DIFFUSE));
     }
+    unsigned flip_count=0;
     for(unsigned frame=0;frame<3;frame++) {
         if(d3d_selected_scene>=0 && frame!=(unsigned)d3d_selected_scene)continue;
         unsigned presented=d3d_native_presents();
@@ -198,8 +206,21 @@ void scene(void) {
         CHECK(CALL(EndScene));
 #if D3D_VERSION == 7
         d3d_scene_cost();
+        d3d_native_check_draw(!(flip_count&1));
         if(d3d_readback)application_readback(target);
-        if(!d3d_draw_only) { CHECK(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT));assert(d3d_native_presents()>presented); }
+        if(!d3d_draw_only) {
+            if(d3d_unbound_flip) {
+                assert(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT)==DDERR_UNSUPPORTED);
+                assert(d3d_native_presents()==presented && !d3d_native_selected_presents());
+                d3d_scene_cost();puts("PASS unmatched flip chain rejected without presentation or attachment access");
+                goto release_d3d7;
+            }
+            assert(d3d_native_presents()==presented); /* Front-plane draws stay private too. */
+            unsigned before=d3d_native_selected_presents();
+            CHECK(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT));
+            assert(d3d_native_presents()==presented+1);
+            d3d_native_check_flip(before,!(flip_count++&1));
+        }
 #else
         CHECK(CALL(Present,NULL,NULL,NULL,NULL));
         assert(d3d_native_presents()>presented);
@@ -223,13 +244,38 @@ void scene(void) {
     CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
     CHECK(CALL(BeginScene));
     CHECK(CALL(DrawPrimitive,D3DPT_TRIANGLESTRIP,vertex_format(),(void *)vertices(),4,0));
-    CHECK(CALL(EndScene));d3d_scene_cost();
+    CHECK(CALL(EndScene));d3d_scene_cost();d3d_native_check_draw(!(flip_count&1));
     if(d3d_readback)application_readback(target);
     if(!d3d_draw_only) {
+        unsigned before=d3d_native_selected_presents();
         CHECK(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT));
+        d3d_native_check_flip(before,!(flip_count++&1));
         assert(d3d_native_presents()>before_loss);d3d_scene_cost();
+        /* Exercise the real target override and NOVSYNC route without
+         * changing the rendering state or requesting any CPU readback. */
+        before=d3d_native_selected_presents();
+        CHECK(IDirectDrawSurface7_Flip(primary,target,DDFLIP_NOVSYNC));
+        d3d_native_check_flip(before,!(flip_count++&1));d3d_scene_cost();
+        before=d3d_native_selected_presents();
+        unsigned displayed=d3d_native_presents();
+        d3d_native_fail_present(1);
+        assert(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT)==DDERR_SURFACELOST);
+        flip_count++; /* Wine rotates resource parents before Present. */
+        assert(d3d_native_selected_presents()==before && d3d_native_presents()==displayed);
+        assert(IDirectDrawSurface7_IsLost(primary)==DDERR_SURFACELOST);
+        d3d_native_fail_present(0);
+        CHECK(IDirectDrawSurface7_Restore(primary));CHECK(IDirectDrawSurface7_Restore(depth));
+        CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
+        CHECK(CALL(BeginScene));
+        CHECK(CALL(DrawPrimitive,D3DPT_TRIANGLESTRIP,vertex_format(),(void *)vertices(),4,0));
+        CHECK(CALL(EndScene));
+        d3d_scene_cost();d3d_native_check_draw(!(flip_count&1));
+        CHECK(IDirectDrawSurface7_Flip(primary,NULL,DDFLIP_WAIT));
+        d3d_native_check_flip(before,!(flip_count++&1));d3d_scene_cost();
+        puts("PASS D3D7 transport failure becomes SURFACELOST, selector consumed, Restore and Flip recover");
     }
     puts("PASS D3D7 focus/lease loss, rejected Flip, explicit Restore and managed contents");
+release_d3d7:
     CHECK(CALL(SetTexture,0,NULL));CHECK(CALL(SetTexture,1,NULL));
     IDirect3DDevice7_Release(device);IDirectDrawSurface7_Release(texture);
     IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);IDirectDrawSurface7_Release(primary);
