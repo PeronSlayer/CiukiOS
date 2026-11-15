@@ -17,7 +17,7 @@ static int network_parse(const char *s,uint32_t *out)
 }
 static void network_note(struct cp_app *a,const char *s)
 { snprintf(a->network_message,sizeof(a->network_message),"%s",s); text(a,C_STATUS,s); }
-static int network_read_edits(struct cp_app *a)
+static int network_capture_edits(struct cp_app *a)
 {
     if (a->network_tab!=1 || !a->network.count) return 1;
     uint32_t *values[]={&a->network_edit.address,&a->network_edit.mask,&a->network_edit.gateway,
@@ -36,6 +36,37 @@ static int network_read_edits(struct cp_app *a)
     snprintf(a->network_edit.domain,sizeof(a->network_edit.domain),"%s",d ? d->text : "");
     return 1;
 }
+static int network_read_edits(struct cp_app *a)
+{
+    struct ciuki_net_config before=a->network_edit;
+    if(network_capture_edits(a)) return 1;
+    a->network_edit=before; return 0;
+}
+static int network_dirty(struct cp_app *a)
+{
+    if(a->network_selected>=a->network.count) return 0;
+    const struct ciuki_net_control *n=&a->network.adapters[a->network_selected];
+    if(memcmp(&a->network_edit,&n->config,sizeof(n->config)) || a->network_frame_type!=n->ipx_frame_type) return 1;
+    if(a->network_tab==1) {
+        const uint32_t values[]={n->config.address,n->config.mask,n->config.gateway,n->config.dns[0],n->config.dns[1],n->config.dns[2]};
+        const int ids[]={N_IP,N_MASK,N_GATEWAY,N_DNS1,N_DNS2,N_DNS3};
+        for(unsigned k=0;k<6;k++) {
+            struct du_widget *w=du_get(a->ui,ids[k]); char value[16]; network_ip(value,values[k]);
+            if(w && !w->disabled && strcmp(value,w->text)) return 1;
+        }
+        struct du_widget *w=du_get(a->ui,N_HOST);
+        if(w && strcmp(w->text,n->config.hostname)) return 1;
+        w=du_get(a->ui,N_DOMAIN); if(w && strcmp(w->text,n->config.domain)) return 1;
+    }
+    return 0;
+}
+static void network_sync(struct cp_app *a)
+{
+    if(a->page!=CP_NETWORK) return;
+    struct du_widget *w=du_get(a->ui,N_APPLY);
+    if(w) { int disabled=a->network_busy || !a->host.network_begin || !network_dirty(a);
+        if(w->disabled!=disabled) { w->disabled=disabled; du_invalidate_widget(a->ui,w->id); } }
+}
 static void network_begin(struct cp_app *a,unsigned op)
 {
     if (a->network_busy || !a->host.network_begin) return;
@@ -53,9 +84,26 @@ static void network_poll(struct cp_app *a)
     struct cp_network_result result;
     if (a->host.network_poll(a->host.ctx,&result)<=0) return;
     a->network_busy=0; result.count=result.count>2 ? 0 : result.count;
+    if(a->network_saving && (!result.count || a->network_selected>=result.count) && !result.error) result.error=-ENODEV;
+    if(a->network_saving && result.error) {
+        a->network_saving=a->network_accept=a->network_apply_next=0;
+        a->close_pending=a->navigation_pending=0;
+        network_note(a,result.message[0] ? result.message : _("Network settings could not be saved. Choose Apply to retry."));
+        if(a->page==CP_NETWORK) build(a);
+        return;
+    }
+    unsigned frame=a->network_frame_type;
     a->network=result; a->network_loaded=1;
     if (a->network_selected>=result.count) a->network_selected=0;
     if (result.count) { a->network_edit=result.adapters[a->network_selected].config; a->network_frame_type=result.adapters[a->network_selected].ipx_frame_type; }
+    if(a->network_saving && a->network_apply_next && result.count) {
+        a->network_apply_next=0; a->network_frame_type=frame;
+        network_begin(a,CP_NET_IPX);
+        if(!a->network_busy) a->network_saving=a->network_accept=0;
+        if(a->page==CP_NETWORK) build(a);
+        return;
+    }
+    if(a->network_saving) { a->network_saving=0; if(a->network_accept) a->quit=1; a->network_accept=0; }
     network_note(a,result.message[0] ? result.message : result.error ? _("Network settings could not be read or applied.") : _("Network settings are current."));
     if (a->page==CP_NETWORK) build(a);
 }
@@ -91,11 +139,21 @@ static void network_build(struct cp_app *a)
             add(a,DU_LABEL,1511,24,168,508,18,line);
             snprintf(line,sizeof(line),_("MAC: %02x:%02x:%02x:%02x:%02x:%02x"),n->mac[0],n->mac[1],n->mac[2],n->mac[3],n->mac[4],n->mac[5]);
             add(a,DU_LABEL,1512,24,194,508,18,line);
-            snprintf(line,sizeof(line),_("Link: %s   Speed: %u Mb/s   Duplex: %s"),n->link==2 ? C_("link","connected") : n->link==1 ? C_("link","disconnected") : C_("link","unknown"),n->speed,n->duplex==2 ? "full" : n->duplex==1 ? "half" : C_("link","unknown"));
+            snprintf(line,sizeof(line),_("Link: %s   Speed: %u Mb/s   Duplex: %s"),n->link==2 ? C_("link","connected") : n->link==1 ? C_("link","disconnected") : C_("link","unknown"),n->speed,n->duplex==2 ? C_("duplex","full") : n->duplex==1 ? C_("duplex","half") : C_("link","unknown"));
             add(a,DU_LABEL,1513,24,220,508,18,line);
             w=add(a,DU_CHECKBOX,N_ENABLED,24,246,340,22,_("Enable this network interface")); w->value=(int)a->network_edit.enabled;
-            snprintf(line,sizeof(line),a->network_edit.speed ? _("Media: %u Mb/s, %s duplex") : _("Media: Auto negotiation"),a->network_edit.speed,a->network_edit.duplex==2 ? "full" : "half");
-            add(a,DU_BUTTON,N_MEDIA,24,278,300,24,line)->disabled=(uint8_t)(!(n->media_caps & (CIUKI_NET_MEDIA_10|CIUKI_NET_MEDIA_100)) || a->network_busy);
+            /* fx-cpfunc: the link mode is a drop-down list with a label (it was a push button reading
+             * "Media: 10 Mb/s, half duplex" that cycled on each click, with "full"/"half" untranslated). */
+            static struct du_item media_items[5];
+            media_items[0]=(struct du_item){.text={_("Auto negotiation")}};
+            media_items[1]=(struct du_item){.text={_("10 Mb/s, half duplex")}};
+            media_items[2]=(struct du_item){.text={_("10 Mb/s, full duplex")}};
+            media_items[3]=(struct du_item){.text={_("100 Mb/s, half duplex")}};
+            media_items[4]=(struct du_item){.text={_("100 Mb/s, full duplex")}};
+            unsigned media=a->network_edit.speed==10 ? (a->network_edit.duplex==2 ? 2u : 1u) : a->network_edit.speed==100 ? (a->network_edit.duplex==2 ? 4u : 3u) : 0u;
+            add(a,DU_LABEL,1519,24,282,124,18,_("&Media type:"));
+            w=add(a,DU_COMBO,N_MEDIA,152,278,196,24,""); du_combo_set(w,media_items,5,media);
+            w->disabled=(uint8_t)(!(n->media_caps & (CIUKI_NET_MEDIA_10|CIUKI_NET_MEDIA_100)) || a->network_busy);
             add(a,DU_LABEL,1514,24,310,a->host.sharing_open ? 340 : 508,16,_("Resource assignments are managed by the system."));
             if (a->host.sharing_open) add(a,DU_BUTTON,N_SHARING,380,304,148,26,_("File and Print Sharing..."));
         } else if (a->network_tab==1) {
@@ -130,10 +188,13 @@ static void network_build(struct cp_app *a)
             add(a,DU_LABEL,1518,24,314,48,18,_("Name:")); add(a,DU_EDIT,N_TEST_NAME,76,310,352,22,a->network_test_name[0] ? a->network_test_name : "example.com");
             add(a,DU_BUTTON,N_TEST,440,310,88,24,_("Test"))->disabled=(uint8_t)a->network_busy;
         }
-        add(a,DU_BUTTON,N_APPLY,440,336,88,24,_("Apply"))->disabled=(uint8_t)(a->network_busy || a->network_tab==2);
         add(a,DU_BUTTON,N_RENEW,124,336,88,24,_("Renew"))->disabled=(uint8_t)(a->network_busy || !n->config.dhcp || !n->config.enabled);
         add(a,DU_BUTTON,N_RELEASE,224,336,88,24,_("Release"))->disabled=(uint8_t)(a->network_busy || !n->config.dhcp || !n->config.enabled);
     }
+    struct du_widget *cancel=du_get(a->ui,C_CLOSE); cancel->id=CP_CANCEL; du_set_text(cancel,_("Cancel"));
+    add(a,DU_BUTTON,CP_OK,CP_WIDTH-272,CP_HEIGHT-34,80,24,"OK")->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+    add(a,DU_BUTTON,N_APPLY,CP_WIDTH-184,CP_HEIGHT-34,88,24,_("Apply"))->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+    network_sync(a);
     add(a,DU_BUTTON,N_REFRESH,24,336,88,24,_("Refresh"))->disabled=(uint8_t)a->network_busy;
     if(a->host.np_begin)add(a,DU_BUTTON,CP_NP_OPEN,120,336,196,24,_("Clients and bindings..."))->disabled=a->network_busy;
     if(a->host.provider_begin)add(a,DU_BUTTON,CP_PROVIDER_OPEN,324,336,108,24,_("Services..."))->disabled=a->network_busy;
@@ -147,12 +208,16 @@ static int network_event(struct cp_app *a,const struct du_event *e)
 {
     if (a->page!=CP_NETWORK) return 0;
     if (e->id==N_LIST && e->type==DU_EV_SELECT && !a->network_busy && e->index>=0 && (unsigned)e->index<a->network.count) {
+        if(network_dirty(a)) {
+            du_get(a->ui,N_LIST)->active=a->network_selected; du_invalidate_widget(a->ui,N_LIST);
+            network_note(a,_("Choose Apply before selecting another adapter, or Cancel to discard changes.")); return 1;
+        }
         a->network_selected=(unsigned)e->index; a->network_edit=a->network.adapters[a->network_selected].config; a->network_frame_type=a->network.adapters[a->network_selected].ipx_frame_type; build(a); return 1;
     }
     if (e->id==N_TABS && e->type==DU_EV_SELECT && e->index>=0 && e->index<4) {
         if (!network_read_edits(a)) return 1; a->network_tab=(unsigned)e->index; build(a); return 1;
     }
-    if (a->network_busy) return 0;
+    if (a->network_busy) return e->id==CP_OK;
     if (e->id==N_FRAME && e->type==DU_EV_SELECT && e->index>=0 && e->index<5) {
         static const unsigned values[]={4,1,0,2,3};
         a->network_frame_type=values[e->index];return 1;
@@ -160,6 +225,11 @@ static int network_event(struct cp_app *a,const struct du_event *e)
     if (e->type==DU_EV_CHANGE && e->id==N_ENABLED) { a->network_edit.enabled=(uint32_t)e->index; return 1; }
     if (e->type==DU_EV_CHANGE && (e->id==N_AUTO || e->id==N_STATIC)) {
         if (!network_read_edits(a)) return 1; a->network_edit.dhcp=e->id==N_AUTO; build(a); return 1;
+    }
+    if (e->id==N_MEDIA && e->type==DU_EV_SELECT) {
+        if (e->index<0 || e->index>4) return 1;
+        unsigned mode=(unsigned)e->index;
+        a->network_edit.speed=mode ? mode<3 ? 10 : 100 : 0; a->network_edit.duplex=mode ? (mode-1)%2+1 : 0; build(a); return 1;
     }
     if (e->type!=DU_EV_ACTIVATE) return 0;
     if (e->id==N_SHARING && a->host.sharing_open) {
@@ -170,16 +240,23 @@ static int network_event(struct cp_app *a,const struct du_event *e)
         if (!network_read_edits(a)) return 1; a->network_edit.dhcp=e->id==N_AUTO; build(a); return 1;
     }
     if (e->id==N_ENABLED) { struct du_widget *w=du_get(a->ui,N_ENABLED); a->network_edit.enabled=w ? (uint32_t)w->value : 0; return 1; }
-    if (e->id==N_MEDIA) {
-        unsigned mode=a->network_edit.speed==10 ? a->network_edit.duplex : a->network_edit.speed==100 ? a->network_edit.duplex+2 : 0;
-        mode=(mode+1)%5; a->network_edit.speed=mode ? mode<3 ? 10 : 100 : 0; a->network_edit.duplex=mode ? (mode-1)%2+1 : 0; build(a); return 1;
-    }
     unsigned op;
     if (e->id==N_REFRESH) op=CIUKI_NETCTL_GET;
-    else if (e->id==N_APPLY) { if (!network_read_edits(a)) return 1; op=a->network_tab==3 ? CP_NET_IPX : CIUKI_NETCTL_SET; }
+    else if (e->id==N_APPLY || e->id==CP_OK) {
+        if(!network_read_edits(a)) return 1;
+        if(!network_dirty(a)) { if(e->id==CP_OK) a->quit=1; return 1; }
+        if(a->network_selected>=a->network.count) return 1;
+        const struct ciuki_net_control *n=&a->network.adapters[a->network_selected];
+        int config=memcmp(&a->network_edit,&n->config,sizeof(n->config))!=0;
+        a->network_apply_next=config && a->network_frame_type!=n->ipx_frame_type;
+        a->network_saving=1; a->network_accept=e->id==CP_OK;
+        op=config ? CIUKI_NETCTL_SET : CP_NET_IPX;
+    }
     else if (e->id==N_RENEW) op=CIUKI_NETCTL_RENEW;
     else if (e->id==N_RELEASE) op=CIUKI_NETCTL_RELEASE;
     else if (e->id==N_TEST) { struct du_widget *w=du_get(a->ui,N_TEST_NAME); snprintf(a->network_test_name,sizeof(a->network_test_name),"%s",w ? w->text : ""); op=CP_NET_TEST; }
     else return 0;
-    network_begin(a,op); build(a); return 1;
+    if(!a->network_saving && network_dirty(a)) { network_note(a,_("Choose Apply before refreshing network settings, or Cancel to discard changes.")); return 1; }
+    network_begin(a,op); if(a->network_saving && !a->network_busy) a->network_saving=a->network_accept=a->network_apply_next=0;
+    build(a); return 1;
 }

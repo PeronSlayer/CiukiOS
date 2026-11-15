@@ -44,7 +44,11 @@ static void mc_choices(struct cp_app *a)
 static unsigned mc_choice(struct cp_app *a,unsigned id)
 {unsigned n=0;for(unsigned i=0;i<a->mc_outputs;i++)if(a->mc_ids[i]==id)n=i;return n;}
 static void mc_submit(struct cp_app *a)
-{a->mc_edit.present=1;sf_submit(a,CP_MC_SAVE,NULL);}
+{
+    preferences_midi_baseline(a);
+    a->mc_edit.present=1; a->sf.mapper=a->mc_edit;
+    preferences_changed(a); if(!a->ui->dialog.kind) build(a);
+}
 static void mc_build(struct cp_app *a)
 {
     mc_prepare(a);mc_choices(a);struct mc_config *c=&a->sf.mapper;
@@ -100,7 +104,7 @@ static void mc_configure(struct cp_app *a,int fresh)
         a->mc_edit.schemes[at]=a->mc_edit.schemes[a->mc_edit.selected];
         a->mc_edit.selected=at;
     }
-    const char *buttons[]={_("Save"),_("Cancel")};
+    const char *buttons[]={_("OK"),_("Cancel")};
     du_form_dialog(a->ui,CP_MC_DIALOG,_("Configure MIDI scheme"),"",552,414,buttons,2,1);
     a->ui->dialog.accept=mc_accept;a->ui->dialog.accept_ctx=a;
     du_property_control(a->ui,4,DU_LABEL,9519,(struct du_rect){18,14,80,20},_("Name:"));
@@ -183,9 +187,10 @@ static int mc_event(struct cp_app *a,const struct du_event *e)
     }
     if(e->id==CP_MC_WIZARD && e->type==DU_EV_DIALOG) {
         if(!e->index && !a->mc_wizard_step){a->mc_wizard_step=1;mc_wizard(a);}
-        else if(e->index==1 && a->mc_wizard_step){a->mc_wizard_step=0;mc_wizard(a);}return 1;
+        else if(e->index==1 && a->mc_wizard_step){a->mc_wizard_step=0;mc_wizard(a);}
+        else if(!e->index && a->mc_wizard_step)build(a);return 1;
     }
-    if(e->id==CP_MC_DIALOG && e->type==DU_EV_DIALOG)return 1;
+    if(e->id==CP_MC_DIALOG && e->type==DU_EV_DIALOG){build(a);return 1;}
     if(e->id<CP_MC_SINGLE || e->id>CP_MC_LIST)return 0;
     if(a->sf_busy)return 1;
     mc_prepare(a);a->mc_edit=a->sf.mapper;

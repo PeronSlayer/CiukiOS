@@ -22,6 +22,18 @@ _Static_assert(CIUKI_TZ_ZONE_COUNT <= CP_TZ_MAX, "bundled zones fit the list");
 static const char *const dt_months[] = {N_("January"), N_("February"), N_("March"), N_("April"), N_("May"), N_("June"), N_("July"),
                                         N_("August"), N_("September"), N_("October"), N_("November"), N_("December")};
 static const char *const dt_weekdays[] = {N_("Sunday"), N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday")};
+static int dt_dirty(const struct cp_app *a)
+{
+    return a->dt_date_dirty || a->dt_time_dirty || a->dt_zone_dirty || a->internet_dirty ||
+        a->cfg.clock_24h!=a->dt_clock_24h_saved || a->cfg.clock_seconds!=a->dt_clock_seconds_saved;
+}
+static void dt_sync(struct cp_app *a)
+{
+    if(a->page!=CP_DATETIME) return;
+    struct du_widget *w=du_get(a->ui,C_DT_APPLY);
+    if(w) { int disabled=a->dt_saving || !dt_dirty(a);
+        if(w->disabled!=disabled) { w->disabled=disabled; du_invalidate_widget(a->ui,w->id); } }
+}
 
 static int64_t dt_days(int64_t y, int m, int d)
 {
@@ -221,17 +233,17 @@ static void dt_build(struct cp_app *a)
     int can = a->time_ok && (a->time.flags & CIUKI_TIME_AUTHORITY);
     if (!a->dt_tab) {
         add(a, DU_GROUP, C_DT_DATE_GROUP, 20, 40, 260, 250, _("Date"));
-        add(a, DU_BUTTON, C_DT_PREV, 32, 60, 26, 22, "<");
-        add(a, DU_BUTTON, C_DT_NEXT, 242, 60, 26, 22, ">");
+        add(a, DU_BUTTON, C_DT_PREV, 32, 60, 26, 22, "<")->disabled=!can;
+        add(a, DU_BUTTON, C_DT_NEXT, 242, 60, 26, 22, ">")->disabled=!can;
         /* One hit target under the painted grid: the pointer picks the day. */
-        add(a, DU_TOOLBUTTON, C_DT_GRID, DT_GRID_X, DT_GRID_Y, 7 * DT_CELL_W, 6 * DT_CELL_H, "");
+        add(a, DU_TOOLBUTTON, C_DT_GRID, DT_GRID_X, DT_GRID_Y, 7 * DT_CELL_W, 6 * DT_CELL_H, "")->disabled=!can;
         add(a, DU_LABEL, C_DATE, 32, 266, 240, 14, a->date_line);
         add(a, DU_GROUP, C_DT_TIME_GROUP, 288, 40, 252, 250, _("Time"));
         add(a, DU_LABEL, C_DT_TIME_L, 300, 132, 80, 16, _("&Time:"));
         if (!a->dt_time_dirty) dt_time_text(a, a->dt_time_text, sizeof(a->dt_time_text));
         w = add(a, DU_EDIT, C_DT_TIME, 380, 128, 100, 22, a->dt_time_text); w->disabled = !can;
-        add(a, DU_BUTTON, C_H24, 300, 166, 228, 24, "");
-        add(a, DU_BUTTON, C_SECONDS, 300, 196, 228, 24, "");
+        add(a, DU_CHECKBOX, C_H24, 300, 166, 228, 24, _("&24-hour clock"));
+        add(a, DU_CHECKBOX, C_SECONDS, 300, 196, 228, 24, _("Show &seconds"));
         add(a, DU_LABEL, C_TIME_NOTE2, 300, 230, 236, 14, (a->time.flags & CIUKI_TIME_RTC_LOCAL) ? _("The battery clock keeps local time.") : _("The battery clock keeps UTC."));
     } else if (a->dt_tab == 1) {
         for (unsigned k = 0; k < CIUKI_TZ_ZONE_COUNT; k++)
@@ -275,6 +287,8 @@ static void dt_build(struct cp_app *a)
     if (!a->dt_tab) du_get(u, C_TIME_NOTE1)->box = (struct du_rect){20, 298, 520, 14};
     w = add(a, DU_BUTTON, C_DT_APPLY, CP_WIDTH - 184, CP_HEIGHT - 34, 88, 24, _("Apply"));
     w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !can;
+    w=du_get(u,C_CLOSE); w->id=CP_CANCEL; du_set_text(w,_("Cancel"));
+    add(a,DU_BUTTON,CP_OK,CP_WIDTH-272,CP_HEIGHT-34,80,24,"OK")->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
     if (!a->time_ok) text(a, C_STATUS, _("The time zone service is not available: the clock is shown in UTC."));
     else if (!can) text(a, C_STATUS, _("Only the desktop and Control Panel may change the clock."));
 }
@@ -357,7 +371,8 @@ static const char *dt_error(int e)
 }
 static void dt_apply(struct cp_app *a)
 {
-    if (a->dt_tab == 2) { internet_apply(a); return; }
+    if(!dt_dirty(a)) return;
+    if(a->internet_dirty) { internet_apply(a); if(a->internet_dirty) return; }
     struct ciuki_time_zone q;
     int e = 0, changed = 0;
     struct du_widget *w = du_get(a->ui, C_DT_TIME);
@@ -366,7 +381,7 @@ static void dt_apply(struct cp_app *a)
     if ((a->dt_time_dirty || a->dt_date_dirty) && dt_parse_time(a->dt_time_text, &seconds)) {
         text(a, C_STATUS, _("Type the time as hh:mm:ss (24-hour) or h:mm AM/PM.")); return;
     }
-    if (!a->host.time_zone) { text(a, C_STATUS, dt_error(-ENOSYS)); return; }
+    if ((a->dt_zone_dirty || a->dt_time_dirty || a->dt_date_dirty) && !a->host.time_zone) { text(a, C_STATUS, dt_error(-ENOSYS)); return; }
     if (a->dt_zone_dirty && a->dt_zone >= 0) {
         memset(&q, 0, sizeof(q));
         snprintf(q.zone, sizeof(q.zone), "%s", ciuki_tz_zones[a->dt_zone].id);
@@ -383,6 +398,18 @@ static void dt_apply(struct cp_app *a)
     }
     if (e) { text(a, C_STATUS, dt_error(e)); return; }
     a->dt_zone_dirty = a->dt_date_dirty = a->dt_time_dirty = 0;
+    if(a->cfg.clock_24h!=a->dt_clock_24h_saved || a->cfg.clock_seconds!=a->dt_clock_seconds_saved) {
+        static struct ciuki_settings current; static char out[CFG_TEXT_MAX];
+        if(load(a,&current)) return;
+        if(a->cfg.clock_24h!=a->dt_clock_24h_saved) current.clock_24h=a->cfg.clock_24h;
+        if(a->cfg.clock_seconds!=a->dt_clock_seconds_saved) current.clock_seconds=a->cfg.clock_seconds;
+        size_t n=cfg_format(&current,out,sizeof(out));
+        if(!n || !a->host.save || a->host.save(a->host.ctx,out,n)) { text(a,C_STATUS,_("The settings could not be saved.")); return; }
+        if(a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0);
+        a->dt_saving=a->host.save_async;
+        if(!a->dt_saving) { a->dt_clock_24h_saved=a->cfg.clock_24h; a->dt_clock_seconds_saved=a->cfg.clock_seconds; }
+        changed=1;
+    }
     snprintf(a->status, sizeof(a->status), "%s", changed ? _("The date, time and time zone were applied.") : _("No changes to apply."));
     dt_refresh(a); dt_selection(a, 1);
     build(a);

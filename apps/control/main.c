@@ -82,7 +82,7 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     struct cp_job cert_job;
     struct cp_cert_request cert_request;
     struct cp_cert_view cert_result;
-    int writer_started, reload_pending, hwid_loaded, usb_hwid_loaded; char *hwid_pci, *hwid_usb; uint32_t portrait[256 * 256]; uint32_t install_serial, serial, display_serial, audio_serial, engine_serial;
+    int writer_started, reload_pending, hwid_loaded, usb_hwid_loaded; char *hwid_pci, *hwid_usb; uint32_t portrait[256 * 256]; uint32_t install_serial, serial, display_serial, audio_serial, engine_serial, master_serial, mixer_serial;
     unsigned settings_owner;
     char *settings_next; size_t settings_next_length;
     int remove_settings_done, remove_settings_error;
@@ -730,6 +730,7 @@ static int apply(void *ctx, unsigned request, int volume, int muted)
     int r = du_window_queue(&m->window, &msg);
     if (!r && (request == DESK_SETTINGS_DISPLAY || request == DESK_SETTINGS_DISPLAY_PREVIEW)) m->display_serial = m->serial;
     if (!r && request == DESK_SETTINGS_AUDIO_TEST) m->audio_serial = m->serial;
+    if (!r && request == DESK_SETTINGS_MASTER) m->master_serial=m->serial;
     return r;
 }
 /* Only this UI-thread dispatcher consumes writer completions. Owners never
@@ -1144,10 +1145,13 @@ static int audio_line(void *ctx,struct ciuki_mixer_line *line,int set)
         close(fd); return result;
     }
     struct ciuki_message request; desk_message(&request,DESK_MIXER_SET,28);
-    desk_put32(request.data+4,++m->serial); desk_put32(request.data+8,line->left);
+    if(!++m->serial) ++m->serial;
+    desk_put32(request.data+4,m->serial); desk_put32(request.data+8,line->left);
     desk_put32(request.data+12,line->right); desk_put32(request.data+16,line->recording ? line->selected : line->mute);
     desk_put32(request.data+20,line->line); desk_put32(request.data+24,line->recording);
-    return du_window_queue(&m->window,&request) ? -errno : 0;
+    int error=du_window_queue(&m->window,&request);
+    if(!error) m->mixer_serial=m->serial;
+    return error ? errno ? -errno : -EIO : 0;
 }
 static int multimedia_open(void *ctx,unsigned which)
 {
@@ -1213,6 +1217,12 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *u
     }
     if (p->opcode == DESK_TASK_RESULT && p->request == DESK_SETTINGS && m->audio_serial && p->serial == m->audio_serial) {
         m->audio_serial = 0; cp_audio_result(&m->app, p->result); return;
+    }
+    if(p->opcode==DESK_TASK_RESULT &&
+        ((p->request==DESK_SETTINGS && m->master_serial && p->serial==m->master_serial) ||
+         (p->request==DESK_MIXER_SET && m->mixer_serial && p->serial==m->mixer_serial))) {
+        if(p->request==DESK_SETTINGS) m->master_serial=0; else m->mixer_serial=0;
+        cp_audio_saved(&m->app,p->result); return;
     }
     if (p->opcode == DESK_TASK_RESULT && p->request == DESK_SETTINGS && m->display_serial && p->serial == m->display_serial) {
         m->display_serial = 0; cp_display_result(&m->app, p->result); return;
@@ -1869,7 +1879,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->power_events=read_power_events; h->power_capabilities=power_capabilities; h->log_read=log_read;
     h->open_applet=open_applet; h->open_telephony=open_telephony; h->disk_management=disk_management; h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->log_read=log_read;
     h->autoplay_list=autoplay_list; h->autoplay_forget=autoplay_forget;
-    h->save_async=1; h->fonts_async=1; h->job_notify=notify_completion;
+    h->save_async=1; h->fonts_async=1; h->mixer_async=1; h->job_notify=notify_completion;
     h->audio_diagnostics = audio_query; h->capture_caps=capture_caps; h->audio_endpoint=audio_endpoint; h->touchpad_query=touchpad_query; h->audio_line=audio_line; h->multimedia_open=multimedia_open;h->sharing_open=sharing_open;
     h->codec_begin=codec_begin;h->codec_poll=codec_poll_io;
     h->game_begin=game_begin;h->game_poll=game_poll_result;

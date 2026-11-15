@@ -118,11 +118,12 @@ static void taskbar_settings(void)
     assert(du_get(&u,TASKBAR_CLOCK_WIDGET) && du_get(&u,QUICK_LAUNCH_WIDGET));
     assert(du_get(&u,TASKBAR_CLOCK_WIDGET)->value && du_get(&u,QUICK_LAUNCH_WIDGET)->value);
     at_click_widget(&u,TASKBAR_CLOCK_WIDGET); at_click_widget(&u,QUICK_LAUNCH_WIDGET);
+    at_click_widget(&u,CP_APPLY);
     assert(strstr(saved,"taskbar_clock=0\n") && strstr(saved,"quick_launch=0\n"));
     assert(strstr(saved,"future_key=kept\n") && strstr(saved,"recent=/Documents/note.txt\n"));
     static struct ciuki_settings roundtrip; cfg_defaults(&roundtrip); assert(!cfg_parse(&roundtrip,saved,saved_n));
     assert(!roundtrip.taskbar_clock && !roundtrip.quick_launch);
-    at_click_widget(&u,1962);at_click_widget(&u,1963);at_click_widget(&u,1964);
+    at_click_widget(&u,1962);at_click_widget(&u,1963);at_click_widget(&u,1964);at_click_widget(&u,CP_APPLY);
     assert(strstr(saved,"taskbar_top=0\n") && strstr(saved,"taskbar_autohide=1\n") && strstr(saved,"start_small=1\n"));
     a.host.menu_begin=menu_begin_fake;a.host.menu_poll=menu_poll_fake;a.host.menu_explore=menu_explore_fake;
     menu_pending=menu_error=0;select(CP_TASKBAR_TABS,1);assert(a.menu_busy && menu_request.operation==SH_EDIT_REFRESH);cp_menu_poll(&a);
@@ -135,7 +136,7 @@ static void taskbar_settings(void)
     at_click_widget(&u,CP_START_REMOVE);menu_dialog(CP_REMOVE_CONFIRM,0,NULL);assert(menu_request.operation==SH_EDIT_DELETE && !strcmp(menu_request.path,SH_PROGRAMS_FOLDER "/Test.lnk"));cp_menu_poll(&a);
     at_click_widget(&u,CP_START_ADVANCED);assert(!strcmp(explored,SH_START_FOLDER));
     menu_error=-EIO;at_click_widget(&u,CP_START_CLEAR);cp_menu_poll(&a);assert(strstr(saved,"recent=/Documents/note.txt\n"));
-    menu_error=0;at_click_widget(&u,CP_START_CLEAR);assert(menu_request.operation==SH_EDIT_CLEAR);cp_menu_poll(&a);assert(!strstr(saved,"recent=") && !a.cfg.recent_count);
+    menu_error=0;at_click_widget(&u,CP_START_CLEAR);assert(menu_request.operation==SH_EDIT_CLEAR);cp_menu_poll(&a);at_click_widget(&u,CP_APPLY);assert(!strstr(saved,"recent=") && !a.cfg.recent_count);
     puts("PASS G20 Control Panel: all four taskbar options, Programs Add wizard/arguments/folder/title, Remove/cancel, Advanced, Clear/error preserving history");
     cp_detach(&a);
 }
@@ -193,8 +194,7 @@ static void refresh_transactions(const char *renders)
     assert(a.mode_state==CP_MODE_IDLE && saves==1 && strstr(saved,"display_refresh=75000\n"));
     a.cfg.display_refresh=60004;a.display_dirty=1;cp_display_sync(&a);at_click_widget(&u,CP_APPLY);
     cp_display_result(&a,-EOPNOTSUPP);assert(a.mode_state==CP_MODE_IDLE && a.cfg.display_refresh==75000);
-    assert(!cp_display_leave(&a) && a.mode_state==CP_MODE_REVERT && requested_rate==0);
-    current_rate=0;cp_display_result(&a,0);assert(cp_display_leave(&a) && !a.display_session);
+    assert(cp_display_leave(&a) && a.mode_state==CP_MODE_IDLE && a.cfg.display_refresh==75000 && !a.display_session);
     cp_detach(&a);rates_enabled=0;
     puts("PASS refresh properties: real Advanced combo, same-mode preview/ack, Revert, Keep persistence and firmware refusal");
 }
@@ -211,8 +211,7 @@ static void rounded_refresh_transactions(void)
     a.cfg.display_refresh=75000;a.display_dirty=1;cp_display_sync(&a);at_click_widget(&u,CP_APPLY);
     current_rate=current_request=75000;cp_display_result(&a,0);choose(0);
     assert(saves==1 && a.mode_state==CP_MODE_IDLE);
-    assert(!cp_display_leave(&a) && a.mode_state==CP_MODE_REVERT && requested_rate==60004);
-    current_rate=60013;current_request=60004;cp_display_result(&a,0);assert(cp_display_leave(&a));
+    assert(cp_display_leave(&a) && a.mode_state==CP_MODE_IDLE && a.cfg.display_refresh==75000);
     cp_detach(&a);rates_enabled=0;
     puts("PASS rounded refresh properties: Revert sends the validated EDID request while checking the normalized actual rate");
 }
@@ -307,10 +306,10 @@ int main(int argc, char **argv)
     choice.id=CP_SAVER_STARS;u.event(&u,&choice,u.user);assert(a.cfg.saver_enabled && a.cfg.saver_seconds==180);
     at_click_widget(&u,CP_APPLY);
     assert(strstr(saved,"saver_kind=2\n") && strstr(saved,"saver_seconds=180\n"));
-    assert(cp_close(&a) && a.cfg.saver_kind==1 && !a.cfg.saver_enabled);
+    assert(cp_close(&a) && a.cfg.saver_kind==2 && a.cfg.saver_enabled);
     cp_detach(&a);
     init(); cp_open(&a,CP_POWER);
-    wait.id=CP_MONITOR_WAIT; wait.index=5; u.event(&u,&wait,u.user);
+    wait.id=CP_MONITOR_WAIT; wait.index=5; u.event(&u,&wait,u.user); at_click_widget(&u,CP_APPLY);
     assert(strstr(saved,"monitor_seconds=300\n"));
     du_render(&u); at_save(argv[1],"control-monitor-power",&u); cp_detach(&a);
     puts("PASS G10 Control Panel: saver choice, enable, minutes, preview wire, Apply/Cancel rollback, Power monitor timeout");
@@ -328,6 +327,14 @@ int main(int argc, char **argv)
         select(4104,item); assert(a.appearance_item==item);
         struct du_event size={.type=DU_EV_CHANGE,.id=4108,.index=2}; u.event(&u,&size,u.user);
         assert(a.cfg.appearance.item[item].size==ap_size_min(item)+2);
+    }
+    {   /* fx-cpfunc: Bold and Italic are check boxes; the mark follows the font style bit. */
+        struct du_widget *bold=du_get(&u,4111),*italic=du_get(&u,4112);
+        assert(bold && italic && bold->kind==DU_CHECKBOX && italic->kind==DU_CHECKBOX && !strchr(bold->text,':'));
+        unsigned style=a.cfg.appearance.item[a.appearance_item].style;
+        at_click_widget(&u,4111); assert((a.cfg.appearance.item[a.appearance_item].style^style)==1u);
+        assert(du_get(&u,4111)->value==!!(a.cfg.appearance.item[a.appearance_item].style&1u));
+        at_click_widget(&u,4111); assert(a.cfg.appearance.item[a.appearance_item].style==style);
     }
     select(4104,AP_SCROLLBAR);
     struct du_widget *slider=du_get(&u,4108);
@@ -347,6 +354,14 @@ int main(int argc, char **argv)
     /* Save As uses a modal response through its own ID. */
     select(CP_DISPLAY_TABS_ID,CP_EFFECTS);
     for(int i=0;i<4;i++) { unsigned old=a.cfg.appearance.effects; at_click_widget(&u,4113+i); assert((a.cfg.appearance.effects^old)==(1u<<i)); }
+    /* fx-cpfunc: effects are check boxes whose mark follows the setting; the two icon pictures are
+     * drop-down lists (they were push buttons reading "[X] ..." and "Documents icon: Home"). */
+    for(int i=0;i<4;i++) { struct du_widget *c=du_get(&u,4113+i); assert(c && c->kind==DU_CHECKBOX && c->value==!!(a.cfg.appearance.effects&(1u<<i)) && !strchr(c->text,'[')); }
+    { struct du_widget *doc=du_get(&u,4121),*bin=du_get(&u,4122); assert(doc && bin && doc->kind==DU_COMBO && bin->kind==DU_COMBO && doc->count==2 && bin->count==2);
+      int was=a.cfg.document_icon; struct du_event pick={.type=DU_EV_SELECT,.id=4121,.index=!was}; u.event(&u,&pick,u.user); assert(a.cfg.document_icon==!was);
+      pick.id=4122; pick.index=1; u.event(&u,&pick,u.user); assert(a.cfg.recycle_icon==1);
+      pick.index=0; u.event(&u,&pick,u.user); assert(a.cfg.recycle_icon==0);
+      pick.id=4121; pick.index=was; u.event(&u,&pick,u.user); assert(a.cfg.document_icon==was); }
     select(CP_DISPLAY_TABS_ID,CP_SCREEN_SETTINGS);
     at_click_widget(&u,4133); assert(du_dialog_id(&u)==4134);
     struct du_rect large_font=u.dialog.items[6].box;
@@ -472,22 +487,21 @@ int main(int argc, char **argv)
         u.dirty = 1; du_render(&u); assert(!memcmp(partial, pixels, sizeof(partial)));
     }
     at_save(argv[1], "control-adapter-unavailable", &u); cp_detach(&a);
-    /* Multiple mode previews still roll back to the entry mode on Cancel. */
-    init(); start(); ack(); choose(0); assert(info.width==640 && a.display_preview);
+    /* Confirmed Apply is the Cancel boundary, including several mode changes. */
+    init(); start(); ack(); choose(0); assert(info.width==640 && !a.display_preview);
     select(CP_AREA,1); at_click_widget(&u,CP_APPLY); ack(); choose(0); assert(info.width==800);
-    assert(!cp_close(&a) && a.mode_state==CP_MODE_REVERT && requested==0x118 && !a.quit);
-    changed_mode(requested); cp_display_result(&a,0); cp_tick(&a);
-    assert(a.quit && !a.display_session && info.width==1024); cp_detach(&a);
+    assert(cp_close(&a) && a.mode_state==CP_MODE_IDLE && a.quit && info.width==800);
+    cp_detach(&a);
     init(); start(); ack(); choose(0); queue_error=1;
-    assert(!cp_close(&a) && !a.quit && a.display_session && a.display_preview && !a.close_pending);
-    queue_error=0; assert(!cp_close(&a)); changed_mode(requested); cp_display_result(&a,0); cp_tick(&a);
-    assert(a.quit && !a.display_session); cp_detach(&a);
-    init(); a.host.save_async=1; start(); ack(); choose(0); cp_settings_saved(&a,0);
+    assert(cp_close(&a) && a.quit && !a.display_session && !a.display_preview);
+    cp_detach(&a);
+    /* Closing during an admitted Apply waits for its durable completion. */
+    init(); a.host.save_async=1; start(); ack(); choose(0);
     uint16_t preview_mode=requested;
-    assert(!cp_close(&a) && a.display_write && a.mode_state==CP_MODE_IDLE && requested==preview_mode);
+    assert(!cp_close(&a) && a.display_write && a.close_pending && requested==preview_mode);
     cp_settings_saved(&a,0); cp_tick(&a);
-    assert(a.mode_state==CP_MODE_REVERT && requested==0x118);
-    changed_mode(requested); cp_display_result(&a,0); cp_tick(&a); assert(a.quit); cp_detach(&a);
+    assert(a.mode_state==CP_MODE_IDLE && requested==preview_mode && a.quit && info.width==640);
+    cp_detach(&a);
     static struct desk_packet p;
     cp_settings_message(&wire, 42, DESK_SETTINGS_DISPLAY, 0x118, 0); assert(desk_parse(&wire, 1, NULL, &p));
     assert(!desk_parse(&wire, 0, NULL, &p)); desk_put32(wire.data + 16, 75000);assert(desk_parse(&wire,1,NULL,&p) && p.values[1]==75000);

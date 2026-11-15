@@ -7,6 +7,7 @@
 #include "control.h"
 #include "display_fixture.h"
 #include "layout_audit.h"
+#include <ciuki/intl.h>   /* ciuki_intl_language for the optional fx-cpfunc control audit */
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -78,6 +79,31 @@ static const struct du_widget *tabs_widget(void)
         if (u.widgets[i].kind == DU_TABS && !u.widgets[i].hidden && u.widgets[i].count > 1) return &u.widgets[i];
     return NULL;
 }
+/* fx-cpfunc gate (CiukiOS design language, principle 4): a push button never carries a setting's state
+ * in its caption ("[X] Animate menus", "Mute: Off", "Grassetto: si"). Same predicate as the fx-w98ui
+ * STATE review in cpui_review.h, enforced here as a model finding in both languages and schemes. */
+static int cpfunc_state_caption(const char *t)
+{
+    if (!t || !t[0]) return 0;
+    if (t[0]=='[' && (t[1]==' ' || t[1]=='X' || t[1]=='x') && t[2]==']') return 1;
+    static const char *const states[]={": On",": Off",": Yes",": No",": S\xc3\xac",": s\xc3\xac",": no",": Attivato",": Disattivato"};
+    size_t n=strlen(t);
+    for (unsigned k=0;k<sizeof(states)/sizeof(*states);k++) {
+        size_t m=strlen(states[k]);
+        if (n>m && !strcmp(t+n-m,states[k])) return 1;
+    }
+    return 0;
+}
+static unsigned cpfunc_state_buttons(const struct du_widget *items, unsigned count, const char *name)
+{
+    unsigned found=0;
+    for (unsigned i=0;i<count;i++) {
+        const struct du_widget *w=&items[i];
+        if (w->hidden || w->kind!=DU_BUTTON || !cpfunc_state_caption(w->text)) continue;
+        printf("MODEL %s control:state-button %d %d 0 0 id=%d %s\n",name,w->box.x,w->box.y,w->id,w->text); found++;
+    }
+    return found;
+}
 static unsigned frame(const char *folder, const char *name)
 {
     la_prepare();
@@ -85,6 +111,23 @@ static unsigned frame(const char *folder, const char *name)
     la_save(folder, name, pixels, u.canvas.width, u.canvas.height);
     tabnav_walk(&u,name);
     unsigned issues=la_audit(&u, name, CP_WIDTH);
+    issues+=cpfunc_state_buttons(u.widgets,u.count,name);
+    if (u.dialog.kind) issues+=cpfunc_state_buttons(u.dialog.items,u.dialog.count,name);
+    /* Optional per-control audit for fx-cpfunc. This records observed model
+     * state, not a claim that a missing host service performed an operation. */
+    const char *audit=getenv("CIUKI_CP_CONTROL_AUDIT");
+    if(audit && ciuki_intl_language()==CIUKI_LANG_EN &&
+        (!getenv("CIUKI_CPUI_SCHEME") || !strcmp(getenv("CIUKI_CPUI_SCHEME"),"Ciuki Blue"))) {
+        FILE *out=fopen(audit,"a"); assert(out);
+        for(unsigned k=0;k<u.count;k++) {
+            const struct du_widget *w=&u.widgets[k];
+            if(w->hidden || w->kind==DU_LABEL || w->kind==DU_GROUP || w->kind==DU_STATUS) continue;
+            char label[sizeof(w->text)]; snprintf(label,sizeof(label),"%s",w->text);
+            for(char *p=label;*p;p++) if(*p=='\n' || *p=='\r' || *p=='\t') *p=' ';
+            fprintf(out,"%s\t%d\t%d\t%d\t%s\t%s\n",name,a.page,w->id,w->kind,w->disabled ? "disabled" : "enabled",label);
+        }
+        assert(!fclose(out));
+    }
 #ifdef CIUKI_CPUI
     cpui_dialog_pages(&u,folder,name,pixels);
 #endif
@@ -178,19 +221,19 @@ int main(int argc, char **argv)
             du_post(&u,DU_EV_ACTIVATE,9505,0);du_set_text(&u.dialog.items[5],"Band");
             u.dialog.focus=6;key(DU_KEY_END);assert(a.mc_channel==15);
             u.dialog.focus=8;key(DU_KEY_DOWN);assert(a.mc_edit.schemes[a.mc_edit.selected].channel[15]==CIUKI_MIDI_FM);
-            u.dialog.focus=5;key(DU_KEY_ENTER);assert(a.sf_busy);cp_jobs_poll(&a);
+            u.dialog.focus=5;key(DU_KEY_ENTER);assert(!a.sf_busy);du_post(&u,DU_EV_ACTIVATE,CP_APPLY,0);assert(a.sf_busy);cp_jobs_poll(&a);
             assert(!a.sf_busy && a.sf.mapper.present && a.sf.mapper.count==2 && a.sf.mapper.selected==1);
             assert(!strcmp(a.sf.mapper.schemes[1].name,"Band") && a.sf.mapper.schemes[1].channel[15]==CIUKI_MIDI_FM);
             assert(a.sf.mapper.schemes[0].channel[15]==CIUKI_MIDI_SYNTH); /* Save As never modifies its source scheme. */
             issues+=frame(folder,"control-midi-saved-scheme");frames++;
             du_post(&u,DU_EV_ACTIVATE,9504,0);du_set_text(&u.dialog.items[5],"Discarded");key(DU_KEY_ESC);
             assert(!a.sf_busy && !strcmp(a.sf.mapper.schemes[1].name,"Band"));
-            du_post(&u,DU_EV_ACTIVATE,9506,0);cp_jobs_poll(&a);assert(a.sf.mapper.count==1 && !a.sf.mapper.selected);
+            du_post(&u,DU_EV_ACTIVATE,9506,0);du_post(&u,DU_EV_ACTIVATE,CP_APPLY,0);cp_jobs_poll(&a);assert(a.sf.mapper.count==1 && !a.sf.mapper.selected);
             du_post(&u,DU_EV_ACTIVATE,9507,0);du_set_text(&u.dialog.items[5],"External synthesizer");key(DU_KEY_ENTER);
-            assert(a.mc_wizard_step==1);key(DU_KEY_ENTER);cp_jobs_poll(&a);
+            assert(a.mc_wizard_step==1);key(DU_KEY_ENTER);du_post(&u,DU_EV_ACTIVATE,CP_APPLY,0);cp_jobs_poll(&a);
             assert(a.sf.mapper.instruments==1 && a.sf.mapper.instrument[0].endpoint==100 && !a.sf.mapper.instrument[0].definition[0]);
-            du_post(&u,DU_EV_CHANGE,9500,1);cp_jobs_poll(&a);assert(!a.sf.mapper.custom);
-            du_post(&u,DU_EV_SELECT,9502,3);cp_jobs_poll(&a);assert(a.sf.mapper.single==100);
+            du_post(&u,DU_EV_CHANGE,9500,1);du_post(&u,DU_EV_ACTIVATE,CP_APPLY,0);cp_jobs_poll(&a);assert(!a.sf.mapper.custom);
+            du_post(&u,DU_EV_SELECT,9502,3);du_post(&u,DU_EV_ACTIVATE,CP_APPLY,0);cp_jobs_poll(&a);assert(a.sf.mapper.single==100);
             issues+=frame(folder,"control-midi-external-single");frames++;
             midi_save_enabled=0;
 

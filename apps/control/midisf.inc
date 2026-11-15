@@ -36,10 +36,15 @@ static void sf_poll(struct cp_app *a)
 {
     /* Rebuilding closes toolkit dialogs. Leave the result with the worker
      * until confirmation (or any other modal interaction) has finished. */
-    if(a->ui->dialog.kind)return;
+    if(a->building || a->ui->dialog.kind)return;
     sf_confirmed_install(a);
-    if(!a->sf_busy || !a->host.sf_poll || a->host.sf_poll(a->host.ctx,&a->sf)<=0)return;
+    static struct cp_sf_view result;
+    if(!a->sf_busy || !a->host.sf_poll)return;
+    result=a->sf;
+    if(a->host.sf_poll(a->host.ctx,&result)<=0)return;
+    preferences_sf_adopt(a,&result);
     a->sf_busy=0;if(a->sf.count>SF_MAX_FONTS){a->sf.count=0;a->sf.error=-EIO;}
+    if(preferences_sf_finished(a)) { if(a->sf_active && a->page==CP_MULTIMEDIA) build(a); return; }
     if(a->sf_selected>=a->sf.count)a->sf_selected=0;
     if(a->sf_active && a->page==CP_MULTIMEDIA)build(a);
     if(a->sf.error)text(a,C_STATUS,a->sf_action==CP_MC_SAVE ? _("MIDI configuration could not be saved. Check names and file access.") : sf_error(a->sf.error));
@@ -126,9 +131,10 @@ static int sf_event(struct cp_app *a,const struct du_event *e)
     if(a->sf_busy)return 1;
     if(e->id==CP_SF_SYSTEM && e->type==DU_EV_CHANGE){a->sf_system=a->sf.admin && du_get(a->ui,CP_SF_SYSTEM)->value;return 1;}
     if((e->id==CP_SF_REVERB || e->id==CP_SF_CHORUS || e->id==CP_SF_GAIN) && e->type==DU_EV_CHANGE) {
+        preferences_midi_baseline(a);
         a->sf.options.reverb=du_get(a->ui,CP_SF_REVERB)->value!=0;a->sf.options.chorus=du_get(a->ui,CP_SF_CHORUS)->value!=0;
         int gain=du_get(a->ui,CP_SF_GAIN)->value;a->sf.options.gain=gain<0 ? 0 : gain>100 ? 100 : (unsigned)gain;
-        sf_submit(a,CP_SF_OPTIONS,NULL);return 1;
+        preferences_changed(a);return 1;
     }
     if(e->type!=DU_EV_ACTIVATE)return 0;
     if(e->id==CP_SF_ADD) {

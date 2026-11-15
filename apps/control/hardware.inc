@@ -154,7 +154,7 @@ static int hw_persist(struct cp_app *a)
 {
     int n = hp_save(&a->hp, hw_text, sizeof(hw_text));
     if (n < 0) return n;
-    if (!a->host.hw_save) return 0;
+    if (!a->host.hw_save) return -ENOSYS;
     int r = a->host.hw_save(a->host.ctx, hw_text, (size_t)n);
     return r > 0 ? -EIO : r;
 }
@@ -689,6 +689,16 @@ static void hp_sync(struct cp_app *a)
     struct du_widget *w = du_get(a->ui, H_HP_LIST);
     if (w) { w->count = a->hp.count; w->active = a->hp_selected; du_invalidate_widget(a->ui, H_HP_LIST); }
 }
+static void hp_wait_sync(struct cp_app *a)
+{
+    if(a->page!=CP_SYSTEM || a->system_tab!=5) return;
+    struct du_widget *w=du_get(a->ui,H_HP_SECONDS), *apply=du_get(a->ui,H_HP_APPLY);
+    if(!w || !apply) return;
+    char current[8]; snprintf(current,sizeof(current),"%d",a->hp.wait_seconds>=0 ? a->hp.wait_seconds : 30);
+    int dirty=(a->hp.wait_seconds>=0)!=a->hp_wait_mode || (a->hp_wait_mode && strcmp(w->text,current));
+    int disabled=!a->host.hw_save || !dirty;
+    if(apply->disabled!=disabled) { apply->disabled=disabled; du_invalidate_widget(a->ui,apply->id); }
+}
 static void hp_build(struct cp_app *a)
 {
     hw_ready(a);
@@ -714,7 +724,8 @@ static void hp_build(struct cp_app *a)
     add(a, DU_LABEL, H_HP_SECONDS_L, 424, 258, 60, 16, _("seconds"));
     add(a, DU_BUTTON, H_HP_APPLY, 436, 276, 80, 24, _("Apply"))->anchors = 0;
     int slot = 0;
-    hw_lines(a, &slot, 24, 312, 504, _("The start-up menu needs boot loader support that this release does not have yet: profiles are stored, and the current profile is used."));
+    hw_lines(a, &slot, 24, 312, 504, _("Choose the default hardware profile and how long the start-up menu waits."));
+    hp_wait_sync(a);
 }
 static void hp_error(struct cp_app *a, int e)
 {

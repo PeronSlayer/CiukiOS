@@ -50,6 +50,7 @@ class ControlCompletionTests(unittest.TestCase):
             if BASELINE:
                 original = work / 'original'
                 original.mkdir()
+                (original / 'l10n.h').symlink_to(ROOT / 'apps/control/l10n.h')
                 # The baseline is the panel before fx-bc-cp. Integration
                 # branches that already carry it name an older revision in
                 # CIUKI_CP_BASELINE; an identical revision has no baseline.
@@ -95,6 +96,11 @@ class ControlCompletionTests(unittest.TestCase):
             result = subprocess.run([binary, *args], text=True, capture_output=True, timeout=30,
                                     env={**os.environ, 'TMPDIR': temporary})
             if BASELINE:
+                if result.returncode == 0 and 'CIUKI_CP_BASELINE' not in os.environ:
+                    # The committed HEAD already carries this feature (the default baseline only proves a
+                    # regression before the feature lands); name a pre-feature revision to rerun the proof.
+                    print(f'NOTE baseline {name}: HEAD already passes this fixture; set CIUKI_CP_BASELINE to a pre-feature revision')
+                    return
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn(baseline_marker or ('1611' if name == 'datetime' else '1780'), result.stderr)
                 print(f'PASS baseline regression {name}: original code fails the new control assertion')

@@ -387,6 +387,7 @@ void cp_display_saved(struct cp_app *a, int error)
         cp_display_cancel(a); label(a,3,text);
     } else {
         finish(a,_("Display settings saved."));
+        if(cp_display_partial_report(a)) { cp_display_sync(a); return; }
         if (a->display_accept) cp_display_accept(a);
         if (!a->host.apply || a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0))
             label(a,3,_("Saved. Desktop reload could not be requested."));

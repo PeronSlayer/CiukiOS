@@ -29,7 +29,7 @@ enum {
     C_DETAILS = 130, C_FIRMWARE = 131, D_FIRMWARE = 199, D_PROPERTIES = 200, D_INFO, C_SCHEME, C_UI_VOL, C_UI_VOL_V, C_SOUND_BROWSE, C_SOUND_NONE, C_SCHEME_SAVE, C_SCHEME_DELETE, D_SOUND_BROWSE, D_SCHEME_SAVE, C_MM_VOLUME, C_MM_RECORDER, C_MM_MUSIC, C_MM_CD, C_MM_PLAYBACK, C_MM_CAPTURE, C_MM_MIDI, C_MM_GAIN, C_MM_ADVANCED, D_MM_ADVANCED, D_MM_CODECS, C_MM_HARDWARE, C_RGB_R=4000, C_RGB_G, C_RGB_B
 };
 enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
-       C_WHEEL, C_POINTER, C_LAYOUT_SWITCH, C_DOUBLE_TEST, C_TOUCHPAD_TAP=1520, C_TOUCHPAD_SCROLL };
+       C_WHEEL, C_POINTER, C_LAYOUT_SWITCH, C_DOUBLE_TEST, C_TOUCHPAD_TAP=1520, C_TOUCHPAD_SCROLL, C_POINTER_SCHEME_L=1526 };
 enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
 enum { C_REGISTERED=6290 };   /* fx-bc-ux1: three labels */
 enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR, C_KEY_HARDWARE };
@@ -57,8 +57,18 @@ static int wallpaper_remember(struct cp_app *a)
 static const char *wall_label(struct cp_app *,unsigned);
 static void items(struct du_item *,char labels[][48],unsigned,const char *(*)(struct cp_app *,unsigned),struct cp_app *);
 static void build(struct cp_app *a);
+static void sync(struct cp_app *a);
 static void list_style(struct du_widget *,const char *);
 static void refresh(struct cp_app *a);
+static int preferences_page(int page);
+static int preferences_dirty(const struct cp_app *a);
+static void preferences_changed(struct cp_app *a);
+static void preferences_sync(struct cp_app *a);
+static void preferences_access_loaded(struct cp_app *a);
+static void preferences_midi_baseline(struct cp_app *a);
+static void preferences_sf_adopt(struct cp_app *a,const struct cp_sf_view *view);
+static int preferences_sf_finished(struct cp_app *a);
+static void event(struct du_ui *,const struct du_event *,void *);
 static unsigned power_read(struct cp_app *a);
 static void refresh(struct cp_app *a);
 static void properties(struct cp_app *a, int resources);
@@ -102,6 +112,7 @@ static struct du_widget *slider(struct cp_app *a, int id, int x, int y, int w, i
 }
 static void text(struct cp_app *a, int id, const char *s)
 { struct du_widget *w = du_get(a->ui, id); if (w && strcmp(w->text,s)) { du_set_text(w,s); du_invalidate(a->ui,w->box); } }
+static int load(struct cp_app *a,struct ciuki_settings *out);
 #include "codecs_ui.inc"
 #include "datetime.inc"   /* G1: Date/Time Properties */
 static void changed(struct cp_app *a);
@@ -171,6 +182,10 @@ static int uninstall_locked(const struct cp_app *a, const struct desk_uninstall_
  * caller's own desktop.cfg like the other pages; the desktop reloads it. */
 static int secure_pref_save(struct cp_app *a, const char *key, int value)
 {
+    if(a->page==CP_DISPLAY && a->display_session) {
+        if(desk_secure_store(a->cfg.extra,sizeof(a->cfg.extra),key,value)) return -1;
+        a->display_dirty=1; return 0;
+    }
     static struct ciuki_settings now; static char out[CFG_TEXT_MAX];
     if (load(a,&now) || desk_secure_store(now.extra,sizeof(now.extra),key,value)) return -1;
     size_t n=cfg_format(&now,out,sizeof(out));
@@ -182,6 +197,7 @@ static int secure_pref_save(struct cp_app *a, const char *key, int value)
 }
 static int sound_commit(struct cp_app *a, const struct sound_scheme *next)
 {
+    if(a->preferences) { a->sounds=*next; preferences_changed(a); return 0; }
     size_t n=sound_format(next,a->sound_text,sizeof(a->sound_text));
     errno=0;
     if (!n || !a->host.save_sounds || a->host.save_sounds(a->host.ctx,a->sound_text,n)) {
@@ -197,6 +213,8 @@ static int sound_commit(struct cp_app *a, const struct sound_scheme *next)
 }
 static void changed(struct cp_app *a)
 {
+    if(a->preferences) { preferences_changed(a); return; }
+    if(a->page==CP_DATETIME) { text(a,C_STATUS,_("Choose Apply to save, or Cancel to discard changes.")); dt_sync(a); return; }
     static struct ciuki_settings now;
     if (load(a,&now)) return; /* never merge against a failed/partial read */
     if (a->page==CP_MOUSE) { now.mouse_speed=a->cfg.mouse_speed; now.mouse_spi_speed=a->cfg.mouse_spi_speed; now.double_click_ms=a->cfg.double_click_ms;
@@ -251,10 +269,11 @@ static void changed(struct cp_app *a)
 }
 #include "regional.inc"
 #include "power.inc"   /* G11: Power Management Properties */
+#include "preferences.inc"
 
 
-/* Display previews use the existing durable settings/reload path. Keep the
- * entry snapshot until OK; rollback merges only this applet's owned keys. */
+/* Display uses the same last-successful-Apply boundary as other sheets.
+ * A mode test still reverts unless the user confirms Keep. */
 static void display_copy(struct ciuki_settings *to, const struct ciuki_settings *from)
 {
     to->web_enabled=from->web_enabled;to->web_revision=from->web_revision;
@@ -274,6 +293,23 @@ static void display_copy(struct ciuki_settings *to, const struct ciuki_settings 
     to->desktop_icons = from->desktop_icons; to->display_mode = from->display_mode;to->display_refresh=from->display_refresh;
     to->icon_spacing_x=from->icon_spacing_x; to->icon_spacing_y=from->icon_spacing_y;
     to->icon_font=from->icon_font;
+    int secure=desk_secure_pref(from->extra,DESK_SECURE_SAVER);
+    if(secure!=desk_secure_pref(to->extra,DESK_SECURE_SAVER))
+        (void)desk_secure_store(to->extra,sizeof(to->extra),DESK_SECURE_SAVER,secure);
+}
+void cp_display_checkpoint(struct cp_app *a)
+{
+    if(!a->display_session || a->display_leaving) return;
+    display_copy(&a->display_original,&a->cfg);
+    memcpy(a->display_original.extra,a->cfg.extra,sizeof(a->cfg.extra));
+    if(!a->display_partial) {
+        a->display_original_sounds=a->sounds;
+        a->display_sounds_dirty=0;
+    }
+    for(unsigned k=0;k<a->display.mode_count;k++) if(a->display.modes[k].current)
+        a->display_original_mode=a->display.modes[k].id;
+    a->display_original_refresh=a->host.active_refresh_request;
+    a->display_preview=0;
 }
 int cp_display_store(struct cp_app *a)
 {
@@ -283,13 +319,27 @@ int cp_display_store(struct cp_app *a)
     }
     static struct ciuki_settings current; static char out[CFG_TEXT_MAX];
     if (load(a,&current)) return -1;
-    display_copy(&current, &a->cfg);
+    /* Preserve fields changed by another open applet since this one opened. */
+#define DISPLAY(field) do { if(memcmp(&a->cfg.field,&a->display_original.field,sizeof(a->cfg.field))) \
+    memcpy(&current.field,&a->cfg.field,sizeof(a->cfg.field)); } while(0)
+    DISPLAY(web_enabled); DISPLAY(web_revision); DISPLAY(web);
+    DISPLAY(desktop_theme_name); DISPLAY(desktop_themes); DISPLAY(pointer_scheme);
+    DISPLAY(pointer_name); DISPLAY(pointer_file); DISPLAY(document_icon); DISPLAY(recycle_icon);
+    DISPLAY(appearance); DISPLAY(appearance_set); DISPLAY(scheme); DISPLAY(schemes);
+    DISPLAY(theme); DISPLAY(wallpaper); DISPLAY(wallpaper_mode); DISPLAY(wallpaper_pattern); DISPLAY(desktop_color);
+    DISPLAY(saver_enabled); DISPLAY(saver_seconds); DISPLAY(saver_kind); DISPLAY(desktop_icons);
+    DISPLAY(display_mode); DISPLAY(display_refresh); DISPLAY(icon_spacing_x); DISPLAY(icon_spacing_y); DISPLAY(icon_font);
+#undef DISPLAY
+    int secure=desk_secure_pref(a->cfg.extra,DESK_SECURE_SAVER);
+    if(secure!=desk_secure_pref(a->display_original.extra,DESK_SECURE_SAVER) &&
+        desk_secure_store(current.extra,sizeof(current.extra),DESK_SECURE_SAVER,secure)) return -ENOSPC;
     /* fx-settings-save: Apply writes everything it can. A theme's sound
      * scheme that cannot be saved no longer stops its wallpaper, colours,
      * pointers, saver and icons (desktop.cfg) from being saved; the failure
      * is reported by name and reason, the scheme stays pending for the next
      * Apply, and OK keeps the dialog open (cp_display_partial_report). */
     int sounds_saved=0; a->display_partial=0;
+    if(a->display_sounds_dirty && !a->host.save_sounds) a->display_partial=ENOSYS;
     if(a->display_sounds_dirty && a->host.save_sounds) {
         size_t sounds=sound_format(&a->sounds,a->sound_text,sizeof(a->sound_text));
         errno=0;
@@ -308,14 +358,18 @@ int cp_display_store(struct cp_app *a)
         text(a, C_STATUS, _("Display settings could not be saved.")); return -1;
     }
     if(sounds_saved && a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_SOUND_RELOAD,0,0);
+    display_copy(&a->cfg,&current);
     du_theme_use(a->ui,cfg_effective_theme(&a->cfg));
     a->cfg_loaded=1;
     if(a->cfg.appearance_set) desk_appearance_apply(&a->cfg.appearance);
     a->display_preview = 1; a->display_dirty = 0;
     a->display_write = a->host.save_async;
     if (a->host.apply) a->host.apply(a->host.ctx, DESK_SETTINGS_RELOAD, 0, 0);
-    if (a->display_write) text(a, C_STATUS, _("Saving display preview..."));
-    else if (!cp_display_partial_report(a)) text(a, C_STATUS, _("Preview applied. Cancel restores your previous settings."));
+    if (a->display_write) text(a, C_STATUS, _("Saving display settings..."));
+    else {
+        cp_display_checkpoint(a);
+        if (!cp_display_partial_report(a)) text(a, C_STATUS, _("Display settings saved and applied."));
+    }
     return 0;
 }
 /* fx-settings-save: after the display settings were saved, say exactly
@@ -376,14 +430,19 @@ int cp_display_leave(struct cp_app *a)
 }
 int cp_close(struct cp_app *a)
 {
+    if(a->network_saving) { a->close_pending=1; text(a,C_STATUS,_("Waiting for network settings to finish saving...")); return 0; }
+    if(a->dt_saving) { a->close_pending=1; text(a,C_STATUS,_("Waiting for settings to finish saving...")); return 0; }
+    if(a->preferences && a->preferences->writing) {
+        a->close_pending=1; text(a,C_STATUS,_("Waiting for settings to finish saving...")); return 0;
+    }
     accounts_wipe(a);
     np_clear(a);a->np_active=0;a->mm_active=0;a->codec_open=0;
     provider_secrets_clear(a);
     memset(a->dun_password,0,sizeof(a->dun_password));
-    if(a->dun_busy || a->np_busy || a->mm_busy || (a->codec_busy && (a->codec_action==CPC_INSTALL || a->codec_action==CPC_REMOVE)) || a->provider_busy || a->cert_busy) {a->close_pending=1;text(a,C_STATUS,_("Waiting for Control Panel operations to finish..."));return 0;}
+    if(a->menu_busy || a->sf_busy || a->dun_busy || a->np_busy || a->mm_busy || (a->codec_busy && (a->codec_action==CPC_INSTALL || a->codec_action==CPC_REMOVE)) || a->provider_busy || a->cert_busy) {a->close_pending=1;text(a,C_STATUS,_("Waiting for Control Panel operations to finish..."));return 0;}
     if (a->remove_busy) { a->close_pending=1; text(a,C_STATUS,_("Waiting for the program removal to finish...")); return 0; }   /* fx-accuninst G9 */
     if (a->setup_busy) { a->close_pending=1; text(a,C_STATUS,_("Waiting for component changes to finish...")); return 0; }
-    if (a->regional_saving) { text(a,C_STATUS,_("Waiting for regional settings to finish saving...")); return 0; }
+    if (a->regional_saving) { a->close_pending=1; text(a,C_STATUS,_("Waiting for regional settings to finish saving...")); return 0; }
     if (a->game_save) {
         game_note(a,_("Waiting for game properties to finish saving..."));return 0;
     }
@@ -391,6 +450,7 @@ int cp_close(struct cp_app *a)
     /* Adopt an admitted account change and queue its session notice first. */
     if (a->account_busy || a->account_notice_pending) return 0;
     if (!cp_display_leave(a)) return 0;
+    preferences_discard(a);
     a->close_pending = 0; a->quit = 1; return 1;
 }
 /* fx-accuninst G9: the host's removal worker finished (result as
@@ -406,15 +466,27 @@ void cp_program_removed(struct cp_app *a, int result)
 }
 void cp_settings_saved(struct cp_app *a, int error)
 {
+    preferences_done(a,error);
+    if(a->dt_saving) {
+        a->dt_saving=0;
+        if(!error) {
+            a->dt_clock_24h_saved=a->cfg.clock_24h; a->dt_clock_seconds_saved=a->cfg.clock_seconds;
+            if(a->dt_accept) a->quit=1;
+        }
+        if(error) a->close_pending=a->navigation_pending=0;
+        a->dt_accept=0; dt_sync(a);
+    }
     if (!error) a->settings_directory_reported=0;
     if (a->regional_saving) {
         a->regional_saving=0;
         if (!error && a->regional_accept) a->quit=1;
-        if (!error) a->cfg.regional=a->regional_edit;
+        if (!error) { a->cfg.regional=a->regional_edit; a->regional_language_saved=a->regional_language; }
+        if(error) a->close_pending=a->navigation_pending=0;
         a->regional_accept=0;
     }
     if (a->display_write) {
         a->display_write = 0;
+        if(!error) cp_display_checkpoint(a);
         if (error) {
             a->display_accept = 0; a->display_dirty = 1; a->close_pending = a->navigation_pending = 0;
             if (a->display_leaving) { a->display_preview=1; a->display_leaving=0; }
@@ -437,6 +509,9 @@ void cp_settings_saved(struct cp_app *a, int error)
         text(a,C_STATUS,_("Settings saved and applied."));
     }
     cp_display_sync(a);
+    preferences_sync(a);
+    regional_sync(a);
+    dt_sync(a);
 }
 
 /* ---- display preview ---- */
@@ -642,8 +717,11 @@ static void paint(struct du_ui *u, void *user)
 }
 
 /* ---- state to widgets ---- */
-static void toggle_label(struct cp_app *a, int id, const char *name, int on)
-{ char s[64]; snprintf(s, sizeof(s), "%s: %s", name, on ? _("On") : _("Off")); text(a, id, s); }
+/* fx-cpfunc (design language, "Settings controls"; reference fx-w98ui): an on/off setting is a
+ * check box whose label names the setting; its state is the check mark, never a push button
+ * reading "Name: On". */
+static void check_value(struct cp_app *a, int id, int on)
+{ struct du_widget *w = du_get(a->ui, id); if (w && w->kind == DU_CHECKBOX) w->value = !!on; }
 static void sync(struct cp_app *a)
 {
     struct du_ui *u=a->ui;
@@ -674,7 +752,7 @@ static void sync(struct cp_app *a)
     for (int k = 0; k < CP_POSITIONS; k++) if ((w = du_get(u, C_POS0 + k))) w->def = mode_order[k] == a->cfg.wallpaper_mode;
     static const int rgb_ids[3]={C_RGB_R,C_RGB_G,C_RGB_B};
     for (unsigned k=0;k<3;k++) if ((w=du_get(u,rgb_ids[k]))) w->value=(int)((a->cfg.desktop_color>>(16-k*8))&255u);
-    toggle_label(a, C_ICONS, _("Desktop icons"), a->cfg.desktop_icons);
+    check_value(a, C_ICONS, a->cfg.desktop_icons);
     if ((w=du_get(u,CP_WALL_PATTERN))) du_combo_set(w,a->pattern_items,DESK_WALL_PATTERNS,a->cfg.wallpaper_pattern);
     char s[64];
     if ((w = du_get(u, C_SPEED))) w->value = a->cfg.mouse_speed - CFG_MOUSE_MIN;
@@ -686,13 +764,13 @@ static void sync(struct cp_app *a)
         if ((w=du_get(u,C_REPEAT_SPEED))) w->value=a->cfg.repeat_speed;
         if ((w=du_get(u,C_BLINK))) w->value=a->cfg.cursor_blink_ms/100;
         if ((w=du_get(u,C_SWAP))) w->value=a->cfg.mouse_swap;
-        if ((w=du_get(u,C_TRAILS))) w->value=a->cfg.mouse_trails;
+        if ((w=du_get(u,C_TRAILS))) w->value=a->cfg.mouse_trails>1 ? a->cfg.mouse_trails-1 : 0;
         if ((w=du_get(u,C_WHEEL))) w->value=a->cfg.wheel_lines;
         if ((w=du_get(u,C_LAYOUT_SWITCH))) du_combo_set(w,a->switch_items,3,a->cfg.layout_switch);
         if ((w=du_get(u,C_KEY_INDICATOR))) w->value=a->cfg.language_indicator;
         unsigned scheme=(unsigned)a->cfg.pointer_scheme<CFG_POINTER_BUILTINS ? (unsigned)a->cfg.pointer_scheme : 0;
-        snprintf(s,sizeof(s),_("Pointers: %s"),a->cfg.pointer_name[0] ? a->cfg.pointer_name : D_("desktop", cfg_pointer_names[scheme]));   /* fx-l10n: names owned by the desktop catalog */
-        text(a,C_POINTER,s);
+        snprintf(s,sizeof(s),_("Scheme: %s"),a->cfg.pointer_name[0] ? a->cfg.pointer_name : D_("desktop", cfg_pointer_names[scheme]));   /* fx-l10n: names owned by the desktop catalog */
+        text(a,C_POINTER_SCHEME_L,s);
     }
     if (a->page==CP_KEYBOARD) {
         if (a->key_selected<0 || a->key_selected>=CFG_KEYS_COUNT ||
@@ -712,11 +790,19 @@ static void sync(struct cp_app *a)
         if ((w=du_get(u,C_KEY_CHOICE))) du_combo_set(w,a->layout_items,CFG_KEYS_COUNT,a->layout_choice);
         if ((w=du_get(u,C_KEY_REMOVE))) w->disabled=a->key_count==1;
     }
+    if(a->page==CP_MOUSE) {
+        if(a->cfg.mouse_trails<2) snprintf(s,sizeof(s),_("Pointer trails: Off"));
+        else snprintf(s,sizeof(s),_("Pointer trails: %d"),a->cfg.mouse_trails);
+        text(a,1510,s);
+        if(a->cfg.wheel_lines==101) snprintf(s,sizeof(s),_("Scroll: one page"));
+        else snprintf(s,sizeof(s),_("Scroll: %d lines"),a->cfg.wheel_lines);
+        text(a,1511,s);
+    }
     if ((w = du_get(u, C_VOL))) { w->value = a->volume; w->disabled = !a->mixer_ok; }
     snprintf(s, sizeof(s), "%d%%", a->volume); text(a, C_VOL_V, s);
-    toggle_label(a, C_MUTE, _("Mute"), a->muted);
+    check_value(a, C_MUTE, a->muted);
     if ((w = du_get(u, C_MUTE))) w->disabled = !a->mixer_ok;
-    text(a, C_AUDIO, a->mixer_ok ? _("Master output of the sound card (/dev/mixer).") : _("No audio device: /dev/mixer is unavailable."));
+    text(a, C_AUDIO, a->mixer_ok ? _("Choose Apply to use the selected volume and sounds.") : _("No sound device is available. Check System > Device Manager."));
     for (unsigned k = 0; k < SOUND_EVENTS; k++) a->sound_items[k].selected = k == a->sound_selected;
     if ((w = du_get(u,C_SOUND_LIST))) w->active = a->sound_selected;
     if ((w = du_get(u,C_SOUND_ENABLED))) w->value = a->sounds.enabled;
@@ -728,19 +814,24 @@ static void sync(struct cp_app *a)
     if ((w=du_get(u,C_SCHEME_DELETE))) w->disabled=scheme<3;
     if ((w = du_get(u,C_SCHEME))) { w->active = scheme; du_list_ensure(w,scheme); }
     if ((w = du_get(u,C_UI_VOL))) w->value = a->sounds.volume;
+    int sound_pending=a->preferences && !preferences_sound_equal(&a->preferences->sounds,&a->sounds);
+    if((w=du_get(u,C_SOUND_TEST))) w->disabled=!a->mixer_ok || sound_pending || !a->sounds.file[a->sound_selected][0];
+    if(a->page==CP_SOUNDS && sound_pending) text(a,C_AUDIO,_("Apply the sound changes before previewing them."));
     snprintf(a->sound_volume_label,sizeof(a->sound_volume_label),"%d%%",a->sounds.volume);
     text(a,C_UI_VOL_V,a->sound_volume_label);
     for (unsigned k = 0; k < SOUND_EVENTS; k++) a->sound_items[k].text[1] = a->sounds.file[k][0] ? a->sounds.file[k] : _("(None)");
-    if ((w = du_get(u,C_HARDWARE))) w->disabled = a->audio_testing;
-    toggle_label(a, C_H24, _("24-hour clock"), a->cfg.clock_24h);
-    toggle_label(a, C_SECONDS, _("Show seconds"), a->cfg.clock_seconds);
+    if ((w = du_get(u,C_HARDWARE))) w->disabled = a->audio_testing || !a->mixer_ok;
+    check_value(a, C_H24, a->cfg.clock_24h);
+    check_value(a, C_SECONDS, a->cfg.clock_seconds);
     if ((w = du_get(u,C_TASKBAR_CLOCK))) w->value = a->cfg.taskbar_clock;
     if ((w = du_get(u,C_QUICK_LAUNCH))) w->value = a->cfg.quick_launch;
     if ((w=du_get(u,C_TASKBAR_TOP))) w->value=a->cfg.taskbar_top;
     if ((w=du_get(u,C_TASKBAR_AUTOHIDE))) w->value=a->cfg.taskbar_autohide;
     if ((w=du_get(u,C_START_SMALL))) w->value=a->cfg.start_small;
     if (a->page==CP_NOTIFICATIONS) nf_sync(a);   /* fx-notify: a mute added by the desktop shows up */
+    if(a->page==CP_ACCESS) ac_sync(a);
     cp_display_sync(a);
+    preferences_sync(a);
     for (unsigned i=0;i<u->count;i++) {
         struct du_widget *v=&u->widgets[i];
         if (v->value!=before[i].value || v->disabled!=before[i].disabled || v->def!=before[i].def || v->active!=before[i].active) du_invalidate_widget(u,v->id);
@@ -834,11 +925,13 @@ void cp_tick(struct cp_app *a)
     if (a->navigation_pending && !a->display_write && !a->mode_state) {
         int page=a->next_page; a->navigation_pending=0; cp_open(a,page);
     }
-    if (a->page == CP_SOUNDS && a->host.mixer && a->ui->capture < 0) {
+    if (a->page == CP_SOUNDS && a->host.mixer && a->ui->capture < 0 && !preferences_dirty(a)) {
         int volume, mute;
         if (!a->host.mixer(a->host.ctx, &volume, &mute) &&
             (a->volume != volume || a->muted != mute)) {
-            a->volume = volume; a->muted = mute; sync(a);
+            a->volume = volume; a->muted = mute;
+            if(a->preferences) { a->preferences->volume=volume; a->preferences->muted=mute; }
+            sync(a);
         }
     }
     if (a->page==CP_MULTIMEDIA && a->ui->capture<0 && a->endpoint_count[1] && a->host.audio_line) {
@@ -847,7 +940,7 @@ void cp_tick(struct cp_app *a)
             static const unsigned lines[]={CIUKI_MIXER_MIC,CIUKI_MIXER_LINE,CIUKI_MIXER_CD,CIUKI_MIXER_WAVE};
             struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=lines[ep->source],.recording=1};
             struct du_widget *w=du_get(a->ui,C_MM_GAIN);
-            if (w && !a->host.audio_line(a->host.ctx,&line,0) && line.available && w->value!=(int)((line.left+line.right)/2)) {
+            if (w && !preferences_line_read(a,&line) && line.available && w->value!=(int)((line.left+line.right)/2)) {
                 w->value=(int)((line.left+line.right)/2); du_invalidate(a->ui,w->box);
             }
         }
@@ -916,7 +1009,10 @@ void cp_menu_poll(struct cp_app *a)
 {
     if (!a->menu_busy || !a->host.menu_poll || !a->host.menu_poll(a->host.ctx,&a->menu)) return;
     a->menu_busy=0;
-    if (!a->menu.error && a->menu.operation==SH_EDIT_CLEAR) { a->menu_cleared=1;a->cfg.recent_count=0;changed(a); }
+    if (!a->menu.error && a->menu.operation==SH_EDIT_CLEAR) {
+        a->menu_cleared=1; a->cfg.recent_count=0; changed(a);
+        if(a->preferences) (void)preferences_apply(a,0);
+    }
     if (!a->menu.error && a->host.programs_changed && a->menu.operation!=SH_EDIT_REFRESH) a->host.programs_changed(a->host.ctx);
     if (a->page==CP_TASKBAR && a->taskbar_tab==1) build(a);
     text(a,C_STATUS,a->menu.error==-EACCES || a->menu.error==-EPERM ? _("This item is in the Start menu of all users. You must be an administrator to change it.") :
@@ -1008,7 +1104,10 @@ static int taskbar_event(struct cp_app *a,const struct du_event *e)
         }
         return 1;
     case CP_START_CLEAR:
-        if (e->type==DU_EV_ACTIVATE) { memset(&a->menu_edit,0,sizeof(a->menu_edit));a->menu_edit.operation=SH_EDIT_CLEAR;menu_begin(a); }
+        if (e->type==DU_EV_ACTIVATE) {
+            if(preferences_dirty(a)) { text(a,C_STATUS,_("Changes are pending. Choose Apply to save.")); return 1; }
+            memset(&a->menu_edit,0,sizeof(a->menu_edit));a->menu_edit.operation=SH_EDIT_CLEAR;menu_begin(a);
+        }
         return 1;
     default:return 0;
     }
@@ -1058,11 +1157,16 @@ static void appearance_build(struct cp_app *a)
     }
     snprintf(value,sizeof(value),_("Size: %u pixels"),v->size); add(a,DU_LABEL,4196,244,222,278,18,value);
     w=slider(a,A_SIZE,244,242,278,ap_size_max(a->appearance_item)-ap_size_min(a->appearance_item),0); w->value=v->size-ap_size_min(a->appearance_item);
-    snprintf(value,sizeof(value),_("Font: %s"),desk_font(v->font)->name); add(a,DU_BUTTON,A_FONT,244,270,278,24,value);
+    /* fx-cpfunc: the font is a drop-down list of the installed UI fonts (it was a push button reading
+     * "Font: <name>" that cycled to the next font on each click). */
+    static struct du_item font_items[DESK_FONTS];
+    for(int k=0;k<DESK_FONTS;k++) font_items[k]=(struct du_item){.text={desk_font(k)->name}};
+    add(a,DU_LABEL,4184,244,274,68,18,_("&Font:"));
+    w=add(a,DU_COMBO,A_FONT,316,270,206,24,""); du_combo_set(w,font_items,DESK_FONTS,v->font<DESK_FONTS ? v->font : 0);
     snprintf(value,sizeof(value),_("Point size: %u"),v->points); add(a,DU_LABEL,4197,244,300,278,16,value);
-    w=slider(a,A_POINTS,244,316,140,30,0); w->value=v->points-6;
-    add(a,DU_BUTTON,A_BOLD,390,316,64,24,(v->style&1) ? _("Bold: On") : _("Bold"));
-    add(a,DU_BUTTON,A_ITALIC,458,316,64,24,(v->style&2) ? _("Italic: On") : _("Italic"));
+    w=slider(a,A_POINTS,244,316,118,30,0); w->value=v->points-6;
+    w=add(a,DU_CHECKBOX,A_BOLD,370,316,82,24,_("&Bold")); w->value=!!(v->style&1);
+    w=add(a,DU_CHECKBOX,A_ITALIC,454,316,72,24,_("Ita&lic")); w->value=!!(v->style&2);
     (void)u;
 }
 static int appearance_event(struct cp_app *a,const struct du_event *e)
@@ -1070,8 +1174,8 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
     if(e->id<A_SCHEME || e->id>A_BIN_ICON) return 0;
     struct appearance *p=&a->cfg.appearance;
     struct ap_item *v=&p->item[a->appearance_item]; int changed=0, rebuild=0;
-    if((e->id==A_DOC_ICON || e->id==A_BIN_ICON) && e->type==DU_EV_ACTIVATE) {
-        if(e->id==A_DOC_ICON) a->cfg.document_icon^=1; else a->cfg.recycle_icon^=1;
+    if((e->id==A_DOC_ICON || e->id==A_BIN_ICON) && e->type==DU_EV_SELECT && (e->index==0 || e->index==1)) {
+        if(e->id==A_DOC_ICON) a->cfg.document_icon=e->index; else a->cfg.recycle_icon=e->index;
         changed=rebuild=1;
     } else if(e->id==A_SCHEME && e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->appearance_count) {
         const char *name=a->appearance_names[e->index];
@@ -1116,9 +1220,13 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
             snprintf(label,sizeof(label),e->id==A_SIZE ? _("Size: %u pixels") : _("Point size: %u"),e->id==A_SIZE ? v->size : v->points);
             text(a,e->id==A_SIZE ? 4196 : 4197,label); changed=1;
         }
-    } else if(e->id==A_FONT && e->type==DU_EV_ACTIVATE) { v->font=(v->font+1)%DESK_FONTS; changed=rebuild=1; }
-    else if((e->id==A_BOLD || e->id==A_ITALIC) && e->type==DU_EV_ACTIVATE) { v->style^=e->id==A_BOLD ? 1 : 2; changed=rebuild=1; }
-    else if(e->id>=A_EFFECT0 && e->id<=A_EFFECT3 && e->type==DU_EV_ACTIVATE) { p->effects^=1u<<(e->id-A_EFFECT0); changed=rebuild=1; }
+    } else if(e->id==A_FONT && e->type==DU_EV_SELECT && e->index>=0 && e->index<DESK_FONTS) { v->font=e->index; changed=rebuild=1; }
+    else if((e->id==A_BOLD || e->id==A_ITALIC) && e->type==DU_EV_CHANGE) {
+        unsigned bit=e->id==A_BOLD ? 1u : 2u; v->style=e->index ? v->style|bit : v->style&~bit; changed=rebuild=1;
+    }
+    else if(e->id>=A_EFFECT0 && e->id<=A_EFFECT3 && e->type==DU_EV_CHANGE) {
+        unsigned bit=1u<<(e->id-A_EFFECT0); p->effects=e->index ? p->effects|bit : p->effects&~bit; changed=rebuild=1;
+    }
     else if((e->id==A_SMALL || e->id==A_LARGE) && e->type==DU_EV_ACTIVATE) { p->dpi=e->id==A_SMALL ? 96 : 120; changed=rebuild=1; }
     else if(e->id==A_DPI && e->type==DU_EV_CHANGE && e->index>=0 && e->index<=192) {
         char label[64]; p->dpi=(uint16_t)(48+e->index);
@@ -1353,9 +1461,38 @@ static void advanced_open(struct cp_app *a)
     advanced_page(a,0);
 
 }
-static void event(struct du_ui *u, const struct du_event *e, void *user)
+static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user)
 {
     struct cp_app *a = user;
+    struct du_widget *source=du_get(u,e->id);
+    if(e->type==DU_EV_CHANGE && source && source->kind==DU_TRACKBAR &&
+        (e->index<source->lo || e->index>source->hi)) return;
+    if(a->page==CP_TASKBAR && a->menu_busy && e->type!=DU_EV_TICK) {
+        if((e->type==DU_EV_ACTIVATE && e->id==CP_CANCEL) || (e->type==DU_EV_KEY && e->key==DU_KEY_ESC)) cp_close(a);
+        return;
+    }
+    if(a->preferences) {
+        if(a->preferences->writing && e->type!=DU_EV_TICK) {
+            if((e->type==DU_EV_ACTIVATE && e->id==CP_CANCEL) || (e->type==DU_EV_KEY && e->key==DU_KEY_ESC)) cp_close(a);
+            return;
+        }
+        if((e->type==DU_EV_ACTIVATE && (e->id==CP_APPLY || e->id==CP_OK)) ||
+            (e->type==DU_EV_KEY && e->key==DU_KEY_ENTER && du_focused(u)==CP_OK)) {
+            (void)preferences_apply(a,e->id==CP_OK || e->type==DU_EV_KEY); return;
+        }
+    }
+    if(a->page==CP_DATETIME) {
+        if(a->dt_saving && e->type!=DU_EV_TICK) {
+            if((e->type==DU_EV_ACTIVATE && e->id==CP_CANCEL) || (e->type==DU_EV_KEY && e->key==DU_KEY_ESC)) cp_close(a);
+            return;
+        }
+        if(e->type==DU_EV_ACTIVATE && e->id==CP_OK) {
+            a->dt_accept=1; dt_apply(a);
+            if(!dt_dirty(a) && !a->dt_saving) a->quit=1;
+            else if(!a->dt_saving) a->dt_accept=0;
+            return;
+        }
+    }
     if (web_event(a,e)) return;
     if (dun_event(a,e)) return;
     if (np_event(a,e)) return;
@@ -1583,7 +1720,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         }
         break;
     case CP_OK:
-        if (e->type == DU_EV_ACTIVATE) {
+        if (a->page==CP_DISPLAY && e->type == DU_EV_ACTIVATE) {
             a->display_accept=1;
             struct du_event apply={.type=DU_EV_ACTIVATE,.id=CP_APPLY};
             cp_display_event(a,&apply);
@@ -1809,7 +1946,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
             save=1; a->preview_valid=0;
         }
         break;
-    case C_ICONS: if (e->type == DU_EV_ACTIVATE) { a->cfg.desktop_icons = !a->cfg.desktop_icons; save = 1; } break;
+    case C_ICONS: if (e->type == DU_EV_CHANGE) { a->cfg.desktop_icons = !!e->index; save = 1; } break;
     case C_REPEAT_DELAY: if(e->type==DU_EV_CHANGE) {a->cfg.repeat_delay=e->index;save=1;} break;
     case C_REPEAT_SPEED: if(e->type==DU_EV_CHANGE) {a->cfg.repeat_speed=e->index;save=1;} break;
     case C_BLINK: if(e->type==DU_EV_CHANGE) {a->cfg.cursor_blink_ms=e->index*100;save=1;} break;
@@ -1834,12 +1971,12 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
                 static const unsigned lines[]={CIUKI_MIXER_MIC,CIUKI_MIXER_LINE,CIUKI_MIXER_CD,CIUKI_MIXER_WAVE};
                 struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=lines[ep->source],
                     .recording=1,.left=e->index,.right=e->index};
-                if (!a->host.audio_line || a->host.audio_line(a->host.ctx,&line,1))
+                if (preferences_line_edit(a,&line))
                     text(a,C_STATUS,_("The recording level could not be changed."));
             }
         } break;
     case C_SWAP: if(e->type==DU_EV_CHANGE) {a->cfg.mouse_swap=e->index!=0;save=1;} break;
-    case C_TRAILS: if(e->type==DU_EV_CHANGE) {a->cfg.mouse_trails=e->index;save=1;} break;
+    case C_TRAILS: if(e->type==DU_EV_CHANGE) {a->cfg.mouse_trails=e->index ? e->index+1 : 0;save=1;} break;
     case C_WHEEL: if(e->type==DU_EV_CHANGE) {a->cfg.wheel_lines=e->index;save=1;} break;
     case C_LAYOUT_SWITCH: if(e->type==DU_EV_SELECT && e->index>=0 && e->index<3) {a->cfg.layout_switch=e->index;save=1;} break;
     case C_KEY_INDICATOR: if(e->type==DU_EV_CHANGE) {a->cfg.language_indicator=e->index!=0;save=1;} break;
@@ -1880,10 +2017,9 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         a->key_selected=a->key_ids[e->index];a->layout_choice=a->key_selected;
     } break;
     case C_VOL: case C_MUTE:
-        if ((e->id == C_VOL && e->type == DU_EV_CHANGE) || (e->id == C_MUTE && e->type == DU_EV_ACTIVATE)) {
-            if (e->id == C_VOL) a->volume = e->index; else a->muted = !a->muted;
-            int r = a->host.apply ? a->host.apply(a->host.ctx, DESK_SETTINGS_MASTER, a->volume, a->muted) : -1;
-            text(a, C_STATUS, r ? _("The volume could not be changed.") : _("Volume applied."));
+        if (e->type == DU_EV_CHANGE) {
+            if (e->id == C_VOL) a->volume = e->index; else a->muted = !!e->index;
+            preferences_changed(a);
         }
         break;
     case C_SOUND_LIST:
@@ -1905,8 +2041,8 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         if (e->type==DU_EV_CHANGE && a->page==CP_MULTIMEDIA && a->host.audio_line) {
             unsigned volume=(unsigned)du_get(u,C_MM_CD)->value;
             struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=CIUKI_MIXER_CD,.left=volume,.right=volume};
-            int error=a->host.audio_line(a->host.ctx,&line,1);
-            text(a,C_STATUS,error ? _("CD volume could not be changed.") : _("CD volume requested."));
+            int error=preferences_line_edit(a,&line);
+            text(a,C_STATUS,error ? _("CD volume could not be changed.") : _("Choose Apply to use this CD volume."));
         }
         break;
     case C_MM_ADVANCED:
@@ -1992,8 +2128,8 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
             }
         }
         break;
-    case C_H24: if (e->type == DU_EV_ACTIVATE) { a->cfg.clock_24h = !a->cfg.clock_24h; save = 1; cp_tick(a); } break;
-    case C_SECONDS: if (e->type == DU_EV_ACTIVATE) { a->cfg.clock_seconds = !a->cfg.clock_seconds; save = 1; cp_tick(a); } break;
+    case C_H24: if (e->type == DU_EV_CHANGE) { a->cfg.clock_24h = !!e->index; save = 1; cp_tick(a); } break;
+    case C_SECONDS: if (e->type == DU_EV_CHANGE) { a->cfg.clock_seconds = !!e->index; save = 1; cp_tick(a); } break;
     case C_TASKBAR_TOP: if (e->type==DU_EV_CHANGE || e->type==DU_EV_ACTIVATE) { a->cfg.taskbar_top=!a->cfg.taskbar_top;save=1; }break;
     case C_TASKBAR_AUTOHIDE: if (e->type==DU_EV_CHANGE || e->type==DU_EV_ACTIVATE) { a->cfg.taskbar_autohide=!a->cfg.taskbar_autohide;save=1; }break;
     case C_START_SMALL: if (e->type==DU_EV_CHANGE || e->type==DU_EV_ACTIVATE) { a->cfg.start_small=!a->cfg.start_small;save=1; }break;
@@ -2004,9 +2140,27 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     if (save && a->page == CP_DISPLAY) {
         a->cfg.appearance.item[AP_DESKTOP].colour=a->cfg.desktop_color;
         a->display_dirty = 1;
-        text(a,C_STATUS,_("Choose Apply to preview, OK to keep, or Cancel to restore."));
+        text(a,C_STATUS,_("Choose Apply to save, or Cancel to discard changes."));
     } else if (save) changed(a);
     sync(a);
+}
+static void event(struct du_ui *u,const struct du_event *e,void *user)
+{
+    event_dispatch(u,e,user);
+    struct cp_app *a=user;
+    if(a->page==CP_DISPLAY && a->display_session && !a->display_write && !a->mode_state) {
+        static struct ciuki_settings projected;
+        projected=a->display_original; display_copy(&projected,&a->cfg);
+        a->display_dirty=a->display_sounds_dirty || memcmp(&projected,&a->display_original,sizeof(projected)) ||
+            !preferences_sound_equal(&a->sounds,&a->display_original_sounds);
+        cp_display_sync(a);
+    }
+    preferences_sync(user);
+    regional_sync(user);
+    dt_sync(user);
+    internet_sync(user);
+    network_sync(user);
+    setup_sync(user); hp_wait_sync(user); user_options_sync(user); game_sync(user);
 }
 static void items(struct du_item *out, char labels[][48], unsigned count, const char *(*name)(struct cp_app *, unsigned), struct cp_app *a)
 {
@@ -2655,7 +2809,7 @@ static void build(struct cp_app *a)
         w->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
         fit(add(a, DU_BUTTON, C_BACK, 12, CP_HEIGHT - 34, 110, 24, _("Control Panel")))->anchors = DU_ANCHOR_BOTTOM;
     }
-    if (a->page == CP_DISPLAY) {
+    if (a->page == CP_DISPLAY || a->preferences) {
         add(a,DU_BUTTON,CP_OK,CP_WIDTH-272,CP_HEIGHT-34,80,24,"OK")->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
         du_get(u,CP_OK)->def=1;
         add(a,DU_BUTTON,CP_CANCEL,CP_WIDTH-184,CP_HEIGHT-34,80,24,_("Cancel"))->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
@@ -2692,7 +2846,7 @@ static void build(struct cp_app *a)
             for (int k=0;k<DESK_WALL_PATTERNS;k++) a->pattern_items[k]=(struct du_item){.text={D_("desktop", desk_wallpaper_pattern_labels[k])}};
             w=add(a,DU_COMBO,CP_WALL_PATTERN,404,206,CP_WIDTH-404-24,22,"");
             du_combo_set(w,a->pattern_items,DESK_WALL_PATTERNS,a->cfg.wallpaper_pattern); w->anchors=DU_ANCHOR_GROW_X;
-            add(a,DU_BUTTON,C_ICONS,248,232,CP_WIDTH-272,24,"")->anchors=DU_ANCHOR_GROW_X;
+            add(a,DU_CHECKBOX,C_ICONS,248,232,CP_WIDTH-272,24,_("Show &icons on the desktop"))->anchors=DU_ANCHOR_GROW_X;
             static const int rgb_ids[3]={C_RGB_R,C_RGB_G,C_RGB_B};
             const char *const rgb_names[]={_("Red"), _("Green"), _("Blue")};
             uint32_t colour=a->cfg.desktop_color;
@@ -2708,14 +2862,25 @@ static void build(struct cp_app *a)
         } else if(a->display_tab==CP_THEMES) {
             appearance_build(a);
         } else if(a->display_tab==CP_EFFECTS) {
-            const char *const names[]={_("Use large icons"),_("Show window contents while dragging"),_("Smooth edges of screen fonts"),_("Animate menus")};
+            /* fx-cpfunc (design language; reference fx-w98ui): two titled groups of real controls. On/off
+             * effects are check boxes and each icon picture is a drop-down list; they used to be push
+             * buttons reading "[X] Animate menus" and "Documents icon: Home". */
+            const char *const names[]={_("Use &large icons"),_("Show &window contents while dragging"),
+                                       _("&Smooth edges of screen fonts"),_("&Animate menus")};
+            add(a,DU_GROUP,4187,24,44,CP_WIDTH-48,128,_("Visual effects"));
             for(int i=0;i<4;i++) {
-                char label[128]; snprintf(label,sizeof(label),"[%c] %s",(a->cfg.appearance.effects&(1u<<i)) ? 'X' : ' ',names[i]);
-                add(a,DU_BUTTON,A_EFFECT0+i,24,56+i*44,490,30,label);
+                w=add(a,DU_CHECKBOX,A_EFFECT0+i,40,64+i*26,CP_WIDTH-80,22,names[i]);
+                w->value=!!(a->cfg.appearance.effects&(1u<<i));
             }
-            add(a,DU_BUTTON,A_DOC_ICON,24,244,490,30,a->cfg.document_icon ? _("Documents icon: Folder") : _("Documents icon: Home"));
-            add(a,DU_BUTTON,A_BIN_ICON,24,286,490,30,a->cfg.recycle_icon ? _("Recycle Bin icon: Delete") : _("Recycle Bin icon: Trash"));
-            add(a,DU_LABEL,4189,24,338,490,18,_("Computer and About use the approved Ciuki portrait."));
+            static struct du_item doc_items[2], bin_items[2];
+            doc_items[0]=(struct du_item){.text={_("Home")}}; doc_items[1]=(struct du_item){.text={_("Folder")}};
+            bin_items[0]=(struct du_item){.text={_("Wastebasket")}}; bin_items[1]=(struct du_item){.text={_("Delete sign")}};
+            add(a,DU_GROUP,4188,24,184,CP_WIDTH-48,92,_("Desktop icons"));
+            add(a,DU_LABEL,4185,40,208,200,18,_("&Documents icon:"));
+            w=add(a,DU_COMBO,A_DOC_ICON,248,204,180,22,""); du_combo_set(w,doc_items,2,a->cfg.document_icon ? 1 : 0);
+            add(a,DU_LABEL,4186,40,240,200,18,_("&Recycle Bin icon:"));
+            w=add(a,DU_COMBO,A_BIN_ICON,248,236,180,22,""); du_combo_set(w,bin_items,2,a->cfg.recycle_icon ? 1 : 0);
+            add(a,DU_LABEL,4189,24,290,CP_WIDTH-48,18,_("Computer and About use the approved Ciuki portrait."));
         } else if (a->display_tab==CP_SCREEN_SAVER) {
             const char *const names[]={_("(None)"),_("Blank"),_("Ciuki logo"),_("Starfield")};
             int choice=a->cfg.saver_enabled ? a->cfg.saver_kind+1 : 0;
@@ -2815,11 +2980,15 @@ static void build(struct cp_app *a)
     add(a, DU_LABEL, C_DBL_V, 336, 132, 140, 17, "");
     add(a,DU_CHECKBOX,C_SWAP,24,168,240,22,_("Swap left and right buttons"));
     add(a,DU_BUTTON,C_DOUBLE_TEST,288,166,220,24,_("Double click here to test"));
-    add(a,DU_LABEL,1510,24,202,160,14,_("Pointer trails (0/1 = off):"));
-    slider(a,C_TRAILS,200,194,300,7,1);
-    add(a,DU_LABEL,1511,24,234,170,14,_("Wheel lines (101 = page):"));
+    add(a,DU_LABEL,1510,24,202,160,14,"");
+    slider(a,C_TRAILS,200,194,300,6,1);
+    add(a,DU_LABEL,1511,24,234,170,14,"");
     slider(a,C_WHEEL,200,229,300,101,0);
-    add(a,DU_BUTTON,C_POINTER,24,272,300,24,"");
+    /* fx-cpfunc: an action button with a fixed caption and the current scheme beside it (the button
+     * used to read "Pointers: <scheme>", a state in a push-button caption). */
+    { int bw=du_label_width(_("&Pointers..."))+32; if (bw<100) bw=100;
+      add(a,DU_BUTTON,C_POINTER,24,272,bw,24,_("&Pointers..."));
+      add(a,DU_LABEL,C_POINTER_SCHEME_L,24+bw+12,276,500-bw-12,17,""); }
     if (a->host.touchpad_query && a->host.touchpad_query(a->host.ctx)>0) {
         add(a,DU_CHECKBOX,C_TOUCHPAD_TAP,24,308,236,22,_("Touchpad tapping"))->value=a->cfg.touchpad_tapping;
         add(a,DU_CHECKBOX,C_TOUCHPAD_SCROLL,276,308,248,22,_("Touchpad scrolling"))->value=a->cfg.touchpad_scrolling;
@@ -2883,14 +3052,14 @@ static void build(struct cp_app *a)
             if ((ep->flags&CIUKI_ENDPOINT_GAIN) && ep->source<4 && a->host.audio_line) {
                 static const unsigned lines[]={CIUKI_MIXER_MIC,CIUKI_MIXER_LINE,CIUKI_MIXER_CD,CIUKI_MIXER_WAVE};
                 struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=lines[ep->source],.recording=1};
-                if (!a->host.audio_line(a->host.ctx,&line,0) && line.available) {
+                if (!preferences_line_read(a,&line) && line.available) {
                     w->value=(int)((line.left+line.right)/2); w->disabled=0;
                 }
             }
         }
         add(a,DU_LABEL,1809,24,290,110,20,_("CD volume:"));
         struct ciuki_mixer_line cd={.version=1,.size=sizeof(cd),.line=CIUKI_MIXER_CD};
-        int cd_ok=a->host.audio_line && !a->host.audio_line(a->host.ctx,&cd,0) && cd.available;
+        int cd_ok=!preferences_line_read(a,&cd) && cd.available;
         struct du_widget *cd_slider=slider(a,C_MM_CD,150,284,350,100,0);
         du_trackbar_set(cd_slider,0,100,0,1,10,0); cd_slider->value=(int)((cd.left+cd.right)/2); cd_slider->disabled=!cd_ok;
         const char *launch_labels[]={_("Volume Control"),_("Sound Recorder"),_("Music Player"),_("Advanced...")};
@@ -2934,7 +3103,7 @@ static void build(struct cp_app *a)
     add(a, DU_LABEL, 898, 270, 36, 180, 14, _("UI sounds volume:"));
     slider(a, C_UI_VOL, 270, 54, 150, 100, 10);
     add(a, DU_LABEL, C_UI_VOL_V, 430, 60, 46, 17, "");
-    add(a, DU_BUTTON, C_MUTE, 24, 88, 140, 24, "");
+    add(a, DU_CHECKBOX, C_MUTE, 24, 88, 150, 24, _("&Mute all"));
     add(a, DU_CHECKBOX, C_SOUND_ENABLED, 184, 88, 290, 24, _("Play system sounds"));
     const char *const schemes[] = {_("Default"), _("No sounds"), _("Custom")};
     for (unsigned k = 0; k < 3; k++) a->scheme_items[k].text[0] = schemes[k];
@@ -3062,7 +3231,7 @@ static void build(struct cp_app *a)
         system_pages(a);
     }
     if (a->page == CP_SYSTEM && a->system_tab!=6) cp_display_refresh(a);
-    cp_tick(a); sync(a);
+    cp_tick(a); sync(a); regional_sync(a); dt_sync(a); setup_sync(a); hp_wait_sync(a); user_options_sync(a); game_sync(a);
     flatten_page(a);
     /* Honor the current surface when returning from an applet after a resize. */
     int dx = u->canvas.width - CP_WIDTH, dy = u->canvas.height - CP_HEIGHT;
@@ -3095,8 +3264,16 @@ static void build(struct cp_app *a)
 }
 void cp_open(struct cp_app *a, int page)
 {
+    if(a->menu_busy && a->menu_edit.operation==SH_EDIT_CLEAR) { text(a,C_STATUS,_("Updating Start menu...")); return; }
+    if(a->network_saving) { text(a,C_STATUS,_("Waiting for network settings to finish saving...")); return; }
+    if(a->dt_saving) { text(a,C_STATUS,_("Waiting for settings to finish saving...")); return; }
+    if(a->preferences && a->preferences->writing) { text(a,C_STATUS,_("Waiting for settings to finish saving...")); return; }
     if (a->setup_busy) { text(a,C_STATUS,_("Waiting for component changes to finish...")); return; }
     if (a->regional_saving) { text(a,C_STATUS,_("Waiting for regional settings to finish saving...")); return; }
+    if(page!=a->page) {
+        preferences_discard(a);
+        if(preferences_page(page)) load(a,&a->cfg);
+    }
     a->sf_active=0; /* fx-midisf: every page opens on its first tab */
     if(page==CP_KEYBOARD && a->page!=CP_KEYBOARD) {
         load(a,&a->cfg);
@@ -3140,12 +3317,25 @@ void cp_open(struct cp_app *a, int page)
         for (unsigned i=0;i<a->display.mode_count;i++) if (a->display.modes[i].current) a->display_original_mode=a->display.modes[i].id;
     }
     if(page==CP_INTERNET) { a->internet_loaded=0;a->internet_tab=0; }
+    if(page==CP_NETWORK && a->page!=CP_NETWORK) { a->network_loaded=0; a->network_tab=0; a->network_message[0]=0; }
     if(page==CP_MOUSE && a->page!=CP_MOUSE) { a->mouse_tab=0; a->pointer_role=0; }
     a->pointer_generation++;
     a->page = page >= 0 && page < CP_PAGES ? page : CP_HOME;
     a->status[0] = 0;
+    if(a->page==CP_DATETIME) {
+        load(a,&a->cfg); a->dt_clock_24h_saved=a->cfg.clock_24h; a->dt_clock_seconds_saved=a->cfg.clock_seconds;
+        a->dt_date_dirty=a->dt_zone_dirty=a->dt_time_dirty=a->internet_dirty=0;
+        a->dt_accept=0;
+    }
     a->dm_updating = 0;
     if (a->page == CP_ACCESS) { load(a,&a->cfg); a->access_loaded=a->cfg.access; a->ac_view=AC_V_MAIN; }
+    /* Wizard/file entry points return before the common page builder. They
+     * still need the same Apply/Cancel baseline as an ordinary applet visit. */
+    if(a->page==CP_ACCESS && !a->preferences && preferences_open(a)) {
+        a->page=CP_HOME;
+        snprintf(a->status,sizeof(a->status),_("Not enough memory to open settings. Close another program and try again."));
+        build(a); return;
+    }
     if (a->page == CP_ACCESS && accwiz_requested) { accwiz_requested=0; ac_wiz_open(a); return; }
     if (a->page == CP_ACCESS && acw_requested[0]) { char path[CFG_PATH_MAX]; memcpy(path,acw_requested,sizeof(path)); acw_requested[0]=0; ac_acw_open(a,path); return; }
     if (a->page == CP_DRIVERS) { a->detail_list = C_DRIVERS; a->detail_index = 0; }
@@ -3153,6 +3343,10 @@ void cp_open(struct cp_app *a, int page)
     if (a->page == CP_POWER) pw_open(a);
     if (a->page == CP_DEVICES || a->page == CP_DRIVERS || a->page == CP_SYSTEM || a->page == CP_AUTOPLAY || a->page == CP_ADDHW) refresh(a);
     if (a->page == CP_ADDHW) aw_start(a);
+    if(!a->preferences && preferences_open(a)) {
+        a->page=CP_HOME;
+        snprintf(a->status,sizeof(a->status),_("Not enough memory to open settings. Close another program and try again."));
+    }
     build(a);
 }
 void cp_soundfont_install(struct cp_app *a,const char *path)
@@ -3206,7 +3400,7 @@ int cp_attach(struct cp_app *a, struct du_ui *u, int page)
     cp_open(a, page);
     return 0;
 }
-void cp_detach(struct cp_app *a) { accounts_wipe(a); certificates_secret_clear(a); ratings_close(a); cp_job_finish(&a->pointer_job); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }
+void cp_detach(struct cp_app *a) { accounts_wipe(a); certificates_secret_clear(a); ratings_close(a); cp_job_finish(&a->pointer_job); preferences_discard(a); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }
 
 void cp_device_refresh(struct cp_app *a)
 {

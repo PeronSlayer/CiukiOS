@@ -57,6 +57,17 @@ static void user_poll(struct cp_app *a)
     if (!e && a->user_operation!=USERS_READ && a->host.apply) a->host.apply(a->host.ctx,1,0,0);
     if (user_page(a) || (a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SAVER)) build(a);
 }
+static void user_options_sync(struct cp_app *a)
+{
+    if(!user_page(a) || accounts_mode(a)) return;
+    const unsigned bits[]={USERS_LOGON,USERS_PROFILES,USERS_LOCK};
+    int dirty=0;
+    for(unsigned k=0;k<3;k++) { struct du_widget *w=du_get(a->ui,U_LOGON+(int)k);
+        if(w && !!w->value!=!!(a->users.flags&bits[k])) dirty=1; }
+    struct du_widget *w=du_get(a->ui,U_APPLY);
+    if(w) { int disabled=!a->user_loaded || a->user_busy || !a->host.user_begin || !dirty;
+        if(w->disabled!=disabled) { w->disabled=disabled; du_invalidate_widget(a->ui,w->id); } }
+}
 static void user_build(struct cp_app *a)
 {
     if(a->provider_active) { provider_build(a);return; }
@@ -89,6 +100,7 @@ static void user_build(struct cp_app *a)
     add(a,DU_LABEL,1619,176,320,340,28,_("Remote administration: no provider installed."));
     add(a,DU_LABEL,U_NOTE,24,352,500,38,a->user_note);
     if (!a->user_loaded && !a->user_busy) user_submit(a,USERS_READ);
+    user_options_sync(a);
 }
 static void user_paint(struct cp_app *a)
 {

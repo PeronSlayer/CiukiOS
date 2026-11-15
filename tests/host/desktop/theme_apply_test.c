@@ -87,7 +87,7 @@ int main(int argc,char **argv)
     char first[sizeof(a.cfg.desktop_theme_name)]; snprintf(first,sizeof(first),"%s",a.cfg.desktop_theme_name); CHECK(first[0]);
     struct sound_scheme theme_sounds=a.sounds; CHECK(theme_sounds.volume!=33);
     request_count=0; emit(&u,DU_EV_ACTIVATE,CP_APPLY,0);
-    CHECK(!a.display_dirty && !u.dialog.kind && strstr(status(),"Preview applied"));
+    CHECK(!a.display_dirty && !u.dialog.kind && strstr(status(),"saved and applied"));
     CHECK(requested(DESK_SETTINGS_SOUND_RELOAD) && requested(DESK_SETTINGS_RELOAD));
     struct ciuki_settings saved; saved_theme(&saved); CHECK(!strcmp(saved.desktop_theme_name,first));
     /* fx-themes: the first theme chosen saved the desktop as it was, sounds included ("Previous settings"),
@@ -114,7 +114,7 @@ int main(int argc,char **argv)
     CHECK(!sound_load_at(&stored,scheme_cfg,NULL,machine_reg) && !memcmp(&stored,&theme_sounds,sizeof(stored)));
     /* 3. The next Apply saves the pending scheme; OK then closes. */
     fail_sounds=0; emit(&u,DU_EV_ACTIVATE,CP_APPLY,0);
-    CHECK(!a.display_dirty && !u.dialog.kind && strstr(status(),"Preview applied"));
+    CHECK(!a.display_dirty && !u.dialog.kind && strstr(status(),"saved and applied"));
     struct sound_scheme second_sounds=a.sounds;
     CHECK(!sound_load_at(&stored,scheme_cfg,NULL,machine_reg) && !memcmp(&stored,&second_sounds,sizeof(stored)));
     /* fx-themes: back to Ciuki Blue (index 5) is the fresh desktop again: no appearance line, Fill placement,

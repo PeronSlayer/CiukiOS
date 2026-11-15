@@ -53,17 +53,7 @@ static void pw_machine_load(struct cp_app *a)
 }
 static void pw_machine_save(struct cp_app *a)
 {
-    struct pp_machine m; pp_machine_take(&m, &a->pw_cfg);
-    char buf[PP_MACHINE_MAX + 1]; size_t n = pp_machine_format(&m, buf, sizeof(buf));
-    int e = n ? a->host.power_machine_save(a->host.ctx, buf, n) : -E2BIG;
-    if (e) {
-        pw_machine_load(a);   /* show what the machine keeps */
-        text(a, C_STATUS, e == -EPERM ? _("You must be an administrator to change the power buttons.") :
-                          _("The power settings could not be saved."));
-        return;
-    }
-    int r = a->host.apply ? a->host.apply(a->host.ctx, DESK_SETTINGS_RELOAD, 0, 0) : -1;
-    text(a, C_STATUS, r ? _("Saved. The desktop applies it at its next start.") : _("Saved and applied."));
+    preferences_changed(a);
 }
 /* --- end sec-k08 --- */
 static void pw_open(struct cp_app *a)
@@ -82,14 +72,8 @@ static void pw_open(struct cp_app *a)
 }
 static void pw_save(struct cp_app *a)
 {
-    static struct ciuki_settings now; static char out[CFG_TEXT_MAX];
-    if (load(a,&now)) return; /* keep what the desktop wrote meanwhile */
     pp_alarm_fix(&a->pw_cfg);
-    size_t n = pp_store(&a->pw_cfg, now.extra, sizeof(now.extra)) ? 0 : cfg_format(&now, out, sizeof(out));
-    if (!n || !a->host.save || a->host.save(a->host.ctx, out, n)) { text(a, C_STATUS, _("The power settings could not be saved.")); return; }
-    a->cfg_loaded=1;
-    int r = a->host.apply ? a->host.apply(a->host.ctx, DESK_SETTINGS_RELOAD, 0, 0) : -1;
-    text(a, C_STATUS, a->host.save_async ? _("Saving settings...") : r ? _("Saved. The desktop applies it at its next start.") : _("Saved and applied."));
+    preferences_changed(a);
 }
 static int pw_active(const struct cp_app *a) { return pp_active(&a->pw_cfg, &a->pw_summary); }
 static void pw_choice_text(char *out, size_t size, uint32_t seconds) { pp_choice_label(seconds, out, size); }
@@ -243,6 +227,7 @@ static void pw_open_menu(struct cp_app *a, int owner)
 }
 static void pw_chosen(struct cp_app *a, int owner, int value)
 {
+    if(a->machine_locked && (owner==PW_BUTTON || owner==PW_LID)) return;
     struct pp_config *c = &a->pw_cfg;
     int scheme = pw_active(a);
     if (owner == PW_SCHEME) c->active = value;
@@ -307,8 +292,7 @@ static int pw_event(struct cp_app *a, const struct du_event *e)
         return 1;
     case PW_PASSWORD:
         if (e->type == DU_EV_CHANGE && accounts_mode(a)) {   /* sec-user-04 */
-            if (secure_pref_save(a, DESK_SECURE_RESUME, e->index != 0)) text(a, C_STATUS, _("The power settings could not be saved."));
-            else { a->secure_resume = e->index != 0; text(a, C_STATUS, _("Saved and applied.")); }
+            a->secure_resume=e->index!=0; preferences_changed(a);
         } else if (e->type == DU_EV_CHANGE) { c->password = e->index != 0; pw_save(a); }
         return 1;
     case PW_SHOW_METER:

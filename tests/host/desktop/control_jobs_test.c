@@ -599,34 +599,34 @@ static void input_properties(void)
 {
     static struct cp_main m;cfg_defaults(&input_saved);strcpy(input_saved.extra,"foreign=preserved\n");
     init_panel(&m,CP_MOUSE);m.app.host.load=input_load;m.app.host.save=input_save;m.app.host.apply=input_apply;
-    du_post(&m.ui,DU_EV_CHANGE,1503,1);assert(input_saved.mouse_swap);
-    du_post(&m.ui,DU_EV_CHANGE,1504,7);assert(input_saved.mouse_trails==7);
-    du_post(&m.ui,DU_EV_CHANGE,1505,101);assert(input_saved.wheel_lines==101);
+    du_post(&m.ui,DU_EV_CHANGE,1503,1);du_post(&m.ui,DU_EV_ACTIVATE,CP_APPLY,0);assert(input_saved.mouse_swap);
+    du_post(&m.ui,DU_EV_CHANGE,1504,6);du_post(&m.ui,DU_EV_ACTIVATE,CP_APPLY,0);assert(input_saved.mouse_trails==7);
+    du_post(&m.ui,DU_EV_CHANGE,1505,101);du_post(&m.ui,DU_EV_ACTIVATE,CP_APPLY,0);assert(input_saved.wheel_lines==101);
     struct du_widget *test=du_get(&m.ui,1508);assert(test);
     m.ui.now=1000000000;du_post(&m.ui,DU_EV_ACTIVATE,1508,0);
     m.ui.now+=200000000;du_post(&m.ui,DU_EV_ACTIVATE,1508,0);assert(!strcmp(test->text,"Double click detected"));
     du_post(&m.ui,DU_EV_ACTIVATE,1506,0); assert(m.app.mouse_tab==1);
     assert(du_get(&m.ui,4300) && du_get(&m.ui,4301) && du_get(&m.ui,4302));
-    du_post(&m.ui,DU_EV_SELECT,4300,3); assert(input_saved.pointer_scheme==3);
+    du_post(&m.ui,DU_EV_SELECT,4300,3);du_post(&m.ui,DU_EV_ACTIVATE,CP_APPLY,0); assert(input_saved.pointer_scheme==3);
     struct du_event browse={.type=DU_EV_DIALOG,.id=4306,.text="assets/cursors/hourglass.ani"};
     /* Persisted native paths are absolute; invalid relative paths leave roles intact. */
     m.ui.event(&m.ui,&browse,m.ui.user); assert(!input_saved.pointer_file[0][0]);
     char cursor_path[512]; assert(getcwd(cursor_path,sizeof(cursor_path)));
     strcat(cursor_path,"/assets/cursors/hourglass.ani");
-    du_post(&m.ui,DU_EV_SELECT,4301,1); browse.text=cursor_path;
+    du_post(&m.ui,DU_EV_SELECT,4301,1);du_post(&m.ui,DU_EV_ACTIVATE,CP_APPLY,0); browse.text=cursor_path;
     m.ui.event(&m.ui,&browse,m.ui.user);
     assert(m.app.pointer_job.started && !input_saved.pointer_file[1][0]);
-    await_completion(&m); idle(&m);
+    await_completion(&m); idle(&m);du_post(&m.ui,DU_EV_ACTIVATE,CP_APPLY,0);
     assert(!strcmp(input_saved.pointer_file[1],cursor_path));
     assert(!input_saved.pointer_file[0][0]);
     struct du_event name={.type=DU_EV_DIALOG,.id=4305,.text="My Pointers"};
-    m.ui.event(&m.ui,&name,m.ui.user); assert(!strcmp(input_saved.pointer_name,"My Pointers"));
+    m.ui.event(&m.ui,&name,m.ui.user);du_post(&m.ui,DU_EV_ACTIVATE,CP_APPLY,0); assert(!strcmp(input_saved.pointer_name,"My Pointers"));
     cp_open(&m.app,CP_MOUSE); du_post(&m.ui,DU_EV_ACTIVATE,1506,0);
     assert(!strcmp(m.app.cfg.pointer_name,"My Pointers"));
-    du_post(&m.ui,DU_EV_ACTIVATE,4304,0); assert(!input_saved.pointer_saved[0].name[0]);
+    du_post(&m.ui,DU_EV_ACTIVATE,4304,0);du_post(&m.ui,DU_EV_ACTIVATE,CP_APPLY,0); assert(!input_saved.pointer_saved[0].name[0]);
     cp_open(&m.app,CP_KEYBOARD);
-    du_post(&m.ui,DU_EV_CHANGE,1500,3);du_post(&m.ui,DU_EV_CHANGE,1501,0);
-    du_post(&m.ui,DU_EV_CHANGE,1502,0);du_post(&m.ui,DU_EV_SELECT,1507,0);
+    du_post(&m.ui,DU_EV_CHANGE,1500,3);du_post(&m.ui,DU_EV_ACTIVATE,CP_APPLY,0);du_post(&m.ui,DU_EV_CHANGE,1501,0);du_post(&m.ui,DU_EV_ACTIVATE,CP_APPLY,0);
+    du_post(&m.ui,DU_EV_CHANGE,1502,0);du_post(&m.ui,DU_EV_ACTIVATE,CP_APPLY,0);du_post(&m.ui,DU_EV_SELECT,1507,0);du_post(&m.ui,DU_EV_ACTIVATE,CP_APPLY,0);
     assert(input_saved.repeat_delay==3 && !input_saved.repeat_speed && !input_saved.cursor_blink_ms && !input_saved.layout_switch);
     assert(input_saved.mouse_swap && input_saved.mouse_trails==7 && strstr(input_saved.extra,"foreign=preserved") && input_applied==11);
     puts("PASS WM-21 Mouse Pointers page, scheme list, Browse one role, Save As/Delete and reopen persistence");
@@ -663,7 +663,7 @@ static void pointer_browse_jobs(void)
     /* A scheme change also invalidates a successful outstanding Browse. */
     du_post(&m.ui,DU_EV_ACTIVATE,1506,0);
     m.ui.event(&m.ui,&browse,m.ui.user); await_completion(&m);
-    du_post(&m.ui,DU_EV_SELECT,4300,3); idle(&m);
+    du_post(&m.ui,DU_EV_SELECT,4300,3); du_post(&m.ui,DU_EV_ACTIVATE,CP_APPLY,0); idle(&m);
     assert(!m.app.pointer_job.started && input_saved.pointer_scheme==3 && !input_saved.pointer_file[0][0]);
     finish_panel(&m);
     puts("PASS Browse validates off UI thread, preserves responsive navigation, discards stale page and settings generations");

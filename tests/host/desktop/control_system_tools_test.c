@@ -292,9 +292,9 @@ static void profiles(void)
     assert(!du_dialog_id(&ui) && !strcmp(app.hp.p[1].name, "Dock") && app.hp.p[1].portable && strstr(file, "profile=Dock|1"));
     /* start-up wait */
     struct du_widget *seconds = find(DU_EDIT, "30"); assert(seconds);
-    du_set_text(seconds, "45"); click("Apply"); assert(app.hp.wait_seconds == 45 && strstr(file, "wait=45"));
-    du_set_text(seconds, "abc"); click("Apply"); assert(strstr(ui.dialog.text, "0 to 999") && app.hp.wait_seconds == 45); at_tap(&ui, DU_KEY_ESC);
-    du_set_text(seconds, "1000"); click("Apply"); assert(strstr(ui.dialog.text, "0 to 999")); at_tap(&ui, DU_KEY_ESC);
+    du_set_text(seconds, "45"); du_post(&ui,DU_EV_CHANGE,seconds->id,0); click("Apply"); assert(app.hp.wait_seconds == 45 && strstr(file, "wait=45"));
+    du_set_text(seconds, "abc"); du_post(&ui,DU_EV_CHANGE,seconds->id,0); click("Apply"); assert(strstr(ui.dialog.text, "0 to 999") && app.hp.wait_seconds == 45); at_tap(&ui, DU_KEY_ESC);
+    du_set_text(seconds, "1000"); du_post(&ui,DU_EV_CHANGE,seconds->id,0); click("Apply"); assert(strstr(ui.dialog.text, "0 to 999")); at_tap(&ui, DU_KEY_ESC);
     at_click_widget(&ui, find(DU_RADIO, "Wait until I select a hardware profile")->id); click("Apply");
     assert(app.hp.wait_seconds == -1 && strstr(file, "wait=-1")); render("g30-profiles-wait");
     /* delete the copy (confirmed), then round trip through a new session */
@@ -330,6 +330,7 @@ static void hibernate_properties(void)
     assert(!strcmp(tabs->items[3].text[0],"Hibernate"));tab(3);
     struct du_widget *enable=find(DU_CHECKBOX,"Enable hibernation");assert(enable && enable->value);
     render("g30-power-hibernate");at_click_widget(&ui,enable->id);
+    at_click_widget(&ui,CP_APPLY);
     assert(!app.pw_cfg.hibernate && strstr(file,"power_hibernate=0"));
     power_caps=0;attach(CP_POWER);tabs=kind(DU_TABS);assert(tabs && tabs->count==3);
     for(unsigned i=0;i<tabs->count;i++)assert(strcmp(tabs->items[i].text[0],"Hibernate"));

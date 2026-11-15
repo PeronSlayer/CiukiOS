@@ -21,6 +21,10 @@ static const char *renders;
 
 static struct ciuki_settings file(void)
 {
+    /* Field checks below inspect the durable snapshot after explicit Apply.
+     * control_preferences_test.c covers the pending/Cancel boundary itself. */
+    struct du_widget *apply_button=du_get(&ui,CP_APPLY);
+    if(apply_button && !apply_button->disabled) at_click_widget(&ui,CP_APPLY);
     struct ciuki_settings s; cfg_defaults(&s); cfg_parse(&s, saved, saved_n); return s;
 }
 static void put(const struct ciuki_settings *s)
@@ -34,11 +38,11 @@ static void layout(void)
     for (unsigned i = 0; i < ui.count; i++) {
         const struct du_widget *p = &ui.widgets[i];
         if (p->kind == DU_TABS || p->kind == DU_GROUP || p->kind == DU_LABEL || p->hidden) continue;
-        if (p->id == 100 || p->id == 2 || p->id == 3) continue;     /* Control Panel button, Close, status line */
+        if (p->id == 100 || p->id == 2 || p->id == 3 || p->id == CP_OK || p->id == CP_CANCEL || p->id == CP_APPLY) continue;     /* Control Panel button, Close, status line */
         assert(p->box.x >= 8 && p->box.y >= 28 && p->box.x + p->box.w <= CP_WIDTH - 8 && p->box.y + p->box.h <= CP_HEIGHT - 60);
         for (unsigned j = i + 1; j < ui.count; j++) {
             const struct du_widget *q = &ui.widgets[j];
-            if (q->kind == DU_TABS || q->kind == DU_GROUP || q->kind == DU_LABEL || q->hidden || q->id == 100 || q->id == 2 || q->id == 3) continue;
+            if (q->kind == DU_TABS || q->kind == DU_GROUP || q->kind == DU_LABEL || q->hidden || q->id == 100 || q->id == 2 || q->id == 3 || q->id == CP_OK || q->id == CP_CANCEL || q->id == CP_APPLY) continue;
             if (p->box.x < q->box.x + q->box.w && q->box.x < p->box.x + p->box.w && p->box.y < q->box.y + q->box.h && q->box.y < p->box.y + p->box.h) {
                 fprintf(stderr, "widgets %d and %d overlap\n", p->id, q->id); assert(0);
             }
@@ -90,7 +94,7 @@ int main(int argc, char **argv)
 
     /* StickyKeys on: written as the Win32 flags, applied through the reload request. */
     unsigned before = saves;
-    click(STICKY_ON);
+    click(STICKY_ON); assert(saves==before); click(CP_APPLY);
     assert(saves == before + 1 && applies >= 1);
     assert(file().access.sticky & ACC_ON);
     assert(strstr(saved, "access_sticky=1ff\n"));
@@ -221,7 +225,7 @@ int main(int argc, char **argv)
     assert(file().access.serial_port == 2 && file().access.serial_baud == 9600);
     render("access-serial");
     click(CANCEL); assert(file().access.serial_port == 1 && file().access.serial_baud == 300);
-    click(SERIAL_SET); du_post(&ui, DU_EV_SELECT, SK_BAUD, 3); click(OK);
+    click(SERIAL_SET); du_post(&ui, DU_EV_SELECT, SK_BAUD, 3); click(OK); click(CP_APPLY);
     assert(strstr(saved, "access_serial=3,1,2400\n") && widget(SERIAL)->value);
     click(SERIAL); assert(!(file().access.serial & ACC_ON));
 

@@ -180,6 +180,7 @@ struct cp_host {
     void (*decode_cancel)(void *);
     void (*log)(void *, const char *line);                            /* serial record, optional */
     int (*mixer)(void *, int *volume, int *muted);                    /* read-only master; -1 absent */
+    int mixer_async; /* master/line queue completion is delivered to cp_audio_saved */
     int (*open_applet)(void *, int page); /* separate Display or Power Management window */
     int (*open_telephony)(void *, int modems); /* fx-tapi: Win32 Modems/Dialing Properties (telephon.exe) */
     int (*disk_management)(void *);
@@ -295,6 +296,7 @@ struct cp_host {
 };
 enum { CP_WEB_ENABLE=6200, CP_WEB_LIST, CP_WEB_URL, CP_WEB_X, CP_WEB_Y, CP_WEB_WIDTH, CP_WEB_HEIGHT, CP_WEB_REMOVE, CP_WEB_REFRESH };
 struct cp_app {
+    struct cp_preferences *preferences; /* private applet edit/Apply baseline */
     struct cp_cert_view certificates;
     struct cp_cert_request cert_request;
     struct du_item cert_items[CP_CERT_MAX],cert_stores[CP_CERT_STORES];
@@ -355,11 +357,11 @@ struct cp_app {
     int secure_resume;                       /* LOGON session: secure_resume preference (Power page) */
     /* --- end sec-user-04 --- */
     struct regional regional_edit;
-    struct du_item regional_tabs[5], regional_presets[2], regional_languages[2];
+    struct du_item regional_tabs[5], regional_presets[2], regional_languages[2], regional_measures[2];
     unsigned regional_tab;
     int regional_language, regional_language_saved; /* fx-l10n: Display language (CIUKI_LANG_*), applied at the next logon */
     int regional_saving, regional_accept;
-    struct cp_internet_options internet;
+    struct cp_internet_options internet, internet_original;
     int internet_loaded,internet_tab;
     unsigned policy_scripts[4];   /* fx-bc-nw5: Security Settings Reset, active scripting per zone */
     struct pics_service *rating_service;
@@ -374,7 +376,7 @@ struct cp_app {
     int taskbar_tab,menu_busy,menu_cleared;
     unsigned menu_selected;
 
-    struct game_ports_settings game_ports;
+    struct game_ports_settings game_ports, game_ports_original;
     struct ciuki_joystick_control game_joystick;
     int game_open, game_busy, game_loaded, game_joy_ready, game_joy_dirty, game_save;
     char game_note[128];
@@ -392,6 +394,7 @@ struct cp_app {
     char network_names[2][64], network_message[96], network_test_name[128];
     unsigned network_selected, network_tab, network_frame_type;
     int network_busy, network_loaded, building;
+    int network_saving, network_accept, network_apply_next;
     struct dp_plan *pack;
     char pack_root[DP_PATH], pack_names[32][192], pack_reason[160];
     int pack_count, pack_index, pack_valid;
@@ -554,6 +557,7 @@ struct cp_app {
 #define CP_TZ_MAX 64u
     struct ciuki_time_zone time;
     int time_ok, dt_tab, dt_zone, dt_auto, dt_zone_dirty, dt_date_dirty, dt_time_dirty;
+    int dt_clock_24h_saved, dt_clock_seconds_saved, dt_saving, dt_accept;
     int dt_year, dt_month, dt_day;
     struct du_item dt_tabs[3], dt_zone_items[CP_TZ_MAX];
     struct ciuki_sntp internet_time;
@@ -586,6 +590,7 @@ struct cp_app {
     struct du_item ac_ports[4], ac_bauds[7]; char ac_port_text[4][8], ac_baud_text[7][8];   /* fx-bc-acc1 SerialKeys */
     /* fx-bc-acc1 AC-7: Accessibility Wizard state (access.inc) */
     int ac_wiz_page, ac_wiz_text, ac_wiz_font, ac_wiz_swap, ac_wiz_swap_before, ac_wiz_swap_set;
+    int ac_wiz_appearance_before;
     uint32_t ac_wiz_options; uint16_t ac_wiz_dpi_before, ac_wiz_dpi_set;
     struct acw_settings ac_import;   /* fx-bc-acc1 AC-7: the .acw file waiting for OK */
 };
@@ -631,6 +636,8 @@ void cp_display_result(struct cp_app *, int result);
 void cp_display_cancel(struct cp_app *);
 void cp_display_saved(struct cp_app *, int error);
 void cp_settings_saved(struct cp_app *, int error);
+void cp_audio_saved(struct cp_app *,int error);
+void cp_display_checkpoint(struct cp_app *);
 void cp_program_removed(struct cp_app *, int result); /* fx-accuninst G9 */
 int cp_display_store(struct cp_app *);
 int cp_display_partial_report(struct cp_app *);

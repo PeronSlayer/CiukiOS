@@ -24,9 +24,9 @@ static int internet_button_row(struct cp_app *a,int y,const struct internet_row_
     for(int i=0;add_buttons && i<n;i++)add(a,DU_BUTTON,b[i].id,xs[i],y,ws[i],24,_(b[i].label));   /* focus order left to right */
     return x;
 }
-static int internet_capture(struct cp_app *a)
+static int internet_capture_to(struct cp_app *a,struct cp_internet_options *o)
 {
-    struct cp_internet_options *o=&a->internet;char *end;
+    char *end;
     if(a->internet_tab==0) {
         if(strlen(du_get(a->ui,I_HOME)->text)>=sizeof(o->home) || strlen(du_get(a->ui,I_PROXY)->text)>=sizeof(o->proxy))return -1;
         strcpy(o->home,du_get(a->ui,I_HOME)->text);strcpy(o->proxy,du_get(a->ui,I_PROXY)->text);
@@ -59,6 +59,26 @@ static int internet_capture(struct cp_app *a)
     }
     return internet_valid(o)?0:-1;
 }
+static int internet_capture(struct cp_app *a)
+{
+    static struct cp_internet_options next;
+    next=a->internet;
+    if(internet_capture_to(a,&next)) return -1;
+    a->internet=next; return 0;
+}
+static int internet_dirty(struct cp_app *a)
+{
+    static struct cp_internet_options visible;
+    visible=a->internet;
+    return internet_capture_to(a,&visible) || memcmp(&visible,&a->internet_original,sizeof(visible));
+}
+static void internet_sync(struct cp_app *a)
+{
+    if(a->page!=CP_INTERNET || !a->internet_loaded) return;
+    struct du_widget *w=du_get(a->ui,I_APPLY);
+    if(w) { int disabled=!a->host.internet_save || !internet_dirty(a);
+        if(w->disabled!=disabled) { w->disabled=disabled; du_invalidate_widget(a->ui,w->id); } }
+}
 /* fx-bc-nw5: "#rrggbb" for the Colors dialog. */
 static int internet_color_parse(const char *s,unsigned *out)
 {
@@ -70,7 +90,7 @@ static int internet_color_parse(const char *s,unsigned *out)
     }
     *out=v;return 0;
 }
-static void internet_pending(struct cp_app *a) { text(a,C_STATUS,_("Changes are pending. Choose Apply to save.")); }
+static void internet_pending(struct cp_app *a) { text(a,C_STATUS,_("Changes are pending. Choose Apply to save.")); internet_sync(a); }
 /* General > Colors (IE 5): Windows colors or text/background colors, link
  * colors and the hover color, here as #rrggbb values. */
 static int internet_colors_accept(struct du_ui *ui,int button,void *ctx)
@@ -302,6 +322,7 @@ static void internet_build(struct cp_app *a)
 {
     if(!a->internet_loaded) {
         internet_defaults(&a->internet);if(a->host.internet_load)a->host.internet_load(a->host.ctx,&a->internet);
+        a->internet_original=a->internet;
         a->internet_loaded=1;
     }
     if(a->internet_tab==8) {ratings_build(a);return;}
@@ -363,7 +384,7 @@ static void internet_build(struct cp_app *a)
         add(a,DU_LABEL,1740,24,84,508,18,_("LAN connection uses the proxy configured on General."));
         add(a,DU_LABEL,1741,24,116,508,18,_("Proxy user name (Basic authentication)"));
         add(a,DU_EDIT,I_USER,24,138,508,24,a->internet.proxy_user);
-        add(a,DU_LABEL,1742,24,176,508,18,_("Proxy password (leave the saved placeholder unchanged)"));
+        add(a,DU_LABEL,1742,24,176,508,18,_("Proxy password (leave unchanged to keep the saved password)"));
         add(a,DU_EDIT,I_PASSWORD,24,198,508,24,a->internet.proxy_password[0]?"********":"");
         add(a,DU_CHECKBOX,I_BYPASS,24,238,508,22,_("Bypass proxy for local intranet addresses"))->value=(int)a->internet.bypass_local;
         add(a,DU_BUTTON,CP_DUN_OPEN,24,270,220,24,_("Dial-Up Networking..."))->disabled=!a->host.dun_begin;
@@ -404,7 +425,10 @@ static void internet_build(struct cp_app *a)
     }
     }
     add(a,DU_LABEL,1749,24,306,508,18,_("Saved settings apply to new browser windows."));
-    add(a,DU_BUTTON,I_APPLY,24,330,128,26,_("Apply"));
+    struct du_widget *cancel=du_get(a->ui,C_CLOSE); cancel->id=CP_CANCEL; du_set_text(cancel,_("Cancel"));
+    add(a,DU_BUTTON,CP_OK,CP_WIDTH-272,CP_HEIGHT-34,80,24,"OK")->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+    add(a,DU_BUTTON,I_APPLY,CP_WIDTH-184,CP_HEIGHT-34,88,24,_("Apply"))->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+    internet_sync(a);
 }
 static int internet_event(struct cp_app *a,const struct du_event *e)
 {
@@ -436,7 +460,8 @@ static int internet_event(struct cp_app *a,const struct du_event *e)
     if(e->id==I_PROGRAMS) {
         text(a,C_STATUS,a->host.internet_programs && !a->host.internet_programs(a->host.ctx)?_("File Types opened in Files."):_("File Types could not be opened."));return 1;
     }
-    if(e->id!=I_APPLY)return 0;
+    if(e->id!=I_APPLY && e->id!=CP_OK)return 0;
+    if(!internet_dirty(a)) { if(e->id==CP_OK) a->quit=1; return 1; }
     if(internet_capture(a))text(a,C_STATUS,_("Enter valid home, search, proxy, history and security settings."));
     else if((errno=0,!a->host.internet_save || a->host.internet_save(a->host.ctx,&a->internet))) {
         /* fx-settings-save: Content Advisor is a machine setting (HKLM
@@ -446,6 +471,7 @@ static int internet_event(struct cp_app *a,const struct du_event *e)
         if(error==EPERM) text(a,C_STATUS,_("Your Internet settings were saved, but only administrators can change Content Advisor: that change was not saved."));
         else { char body[200];snprintf(body,sizeof(body),_("Internet settings could not be saved: %s (%d)."),ciuki_strerror(error),error);text(a,C_STATUS,body); }
     }
-    else text(a,C_STATUS,_("Saved. Open a new browser window to apply."));
+    else { a->internet_original=a->internet; text(a,C_STATUS,_("Saved. Open a new browser window to apply.")); if(e->id==CP_OK) a->quit=1; }
+    internet_sync(a);
     return 1;
 }

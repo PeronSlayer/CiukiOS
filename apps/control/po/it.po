@@ -110,22 +110,22 @@ msgstr "Accesso facilitato guidato"
 msgid "%s is not an Accessibility Wizard settings file, or it is damaged."
 msgstr "%s non è un file di impostazioni dell'Accesso facilitato guidato oppure è danneggiato."
 
-#: apps/control/access.inc apps/control/accounts.inc
+#: apps/control/access.inc apps/control/accounts.inc apps/control/midicustom.inc
 msgid "OK"
 msgstr "OK"
 
-#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/midicustom.inc apps/control/midisf.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
+#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/datetime.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/midicustom.inc apps/control/midisf.inc apps/control/network.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
 msgid "Cancel"
 msgstr "Annulla"
 
 #: apps/control/access.inc
 #, c-format
-msgid "Apply the accessibility settings saved in %s?"
-msgstr "Applicare le impostazioni di accesso facilitato salvate in %s?"
+msgid "Load the accessibility settings saved in %s?"
+msgstr "Caricare le impostazioni di accesso facilitato salvate in %s?"
 
-#: apps/control/access.inc
-msgid "The accessibility settings from the file are in effect."
-msgstr "Le impostazioni di accesso facilitato del file sono attive."
+#: apps/control/access.inc apps/control/app.c apps/control/internet.inc
+msgid "Changes are pending. Choose Apply to save."
+msgstr "Modifiche in sospeso. Scegliere Applica per salvarle."
 
 #: apps/control/access.inc
 msgid "Save Accessibility Settings"
@@ -1140,19 +1140,23 @@ msgstr "Salvato. Riavviare per applicare le impostazioni audio."
 msgid "Sound settings saved and applied."
 msgstr "Impostazioni audio salvate e applicate."
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/preferences.inc
+msgid "Choose Apply to save, or Cancel to discard changes."
+msgstr "Scegliere Applica per salvare o Annulla per ignorare le modifiche."
+
+#: apps/control/app.c apps/control/datetime.inc
 msgid "The settings could not be saved."
 msgstr "Impossibile salvare le impostazioni."
 
-#: apps/control/app.c apps/control/power.inc
+#: apps/control/app.c apps/control/preferences.inc
 msgid "Saving settings..."
 msgstr "Salvataggio delle impostazioni in corso..."
 
-#: apps/control/app.c apps/control/power.inc
+#: apps/control/app.c
 msgid "Saved. The desktop applies it at its next start."
 msgstr "Salvato. Il desktop lo applicherà al prossimo avvio."
 
-#: apps/control/app.c apps/control/power.inc
+#: apps/control/app.c
 msgid "Saved and applied."
 msgstr "Salvato e applicato."
 
@@ -1168,13 +1172,13 @@ msgstr "Un elemento Web del desktop ha un URL non valido."
 msgid "Display settings could not be saved."
 msgstr "Impossibile salvare le impostazioni dello schermo."
 
-#: apps/control/app.c
-msgid "Saving display preview..."
-msgstr "Salvataggio dell'anteprima dello schermo in corso..."
+#: apps/control/app.c apps/control/display.c
+msgid "Saving display settings..."
+msgstr "Salvataggio delle impostazioni dello schermo in corso..."
 
 #: apps/control/app.c
-msgid "Preview applied. Cancel restores your previous settings."
-msgstr "Anteprima applicata. Annulla ripristina le impostazioni precedenti."
+msgid "Display settings saved and applied."
+msgstr "Impostazioni dello schermo salvate e applicate."
 
 #: apps/control/app.c
 #, c-format
@@ -1188,6 +1192,14 @@ msgstr "Tema applicato solo in parte"
 #: apps/control/app.c
 msgid "Waiting for display settings to finish saving..."
 msgstr "Attesa del completamento del salvataggio delle impostazioni dello schermo..."
+
+#: apps/control/app.c
+msgid "Waiting for network settings to finish saving..."
+msgstr "Salvataggio delle impostazioni di rete in corso..."
+
+#: apps/control/app.c apps/control/main.c
+msgid "Waiting for settings to finish saving..."
+msgstr "Attesa del completamento del salvataggio delle impostazioni..."
 
 #: apps/control/app.c
 msgid "Waiting for Control Panel operations to finish..."
@@ -1222,25 +1234,13 @@ msgstr "Programma rimosso."
 msgid "Settings not saved"
 msgstr "Impostazioni non salvate"
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/preferences.inc
 msgid "Settings saved and applied."
 msgstr "Impostazioni salvate e applicate."
 
 #: apps/control/app.c
 msgid "Appearance sample"
 msgstr "Esempio di aspetto"
-
-#: apps/control/app.c
-msgid "On"
-msgstr "Sì"
-
-#: apps/control/app.c
-msgid "Off"
-msgstr "No"
-
-#: apps/control/app.c
-msgid "Desktop icons"
-msgstr "Icone del desktop"
 
 #: apps/control/app.c
 #, c-format
@@ -1253,36 +1253,46 @@ msgstr " (normale)"
 
 #: apps/control/app.c
 #, c-format
-msgid "Pointers: %s"
-msgstr "Puntatori: %s"
+msgid "Scheme: %s"
+msgstr "Combinazione: %s"
 
 #: apps/control/app.c
 msgid " (Default)"
 msgstr " (predefinito)"
 
 #: apps/control/app.c
-msgid "Mute"
-msgstr "Disattiva audio"
+msgid "Pointer trails: Off"
+msgstr "Traccia del puntatore: no"
 
 #: apps/control/app.c
-msgid "Master output of the sound card (/dev/mixer)."
-msgstr "Uscita principale della scheda audio (/dev/mixer)."
+#, c-format
+msgid "Pointer trails: %d"
+msgstr "Traccia del puntatore: %d"
 
 #: apps/control/app.c
-msgid "No audio device: /dev/mixer is unavailable."
-msgstr "Nessuna periferica audio: /dev/mixer non è disponibile."
+msgid "Scroll: one page"
+msgstr "Scorrimento: una pagina"
+
+#: apps/control/app.c
+#, c-format
+msgid "Scroll: %d lines"
+msgstr "Scorrimento: %d righe"
+
+#: apps/control/app.c
+msgid "Choose Apply to use the selected volume and sounds."
+msgstr "Scegliere Applica per usare volume e suoni selezionati."
+
+#: apps/control/app.c
+msgid "No sound device is available. Check System > Device Manager."
+msgstr "Nessuna periferica audio disponibile. Controllare Sistema > Gestione periferiche."
+
+#: apps/control/app.c
+msgid "Apply the sound changes before previewing them."
+msgstr "Applicare le modifiche ai suoni prima di ascoltarli."
 
 #: apps/control/app.c
 msgid "(None)"
 msgstr "(Nessuno)"
-
-#: apps/control/app.c
-msgid "24-hour clock"
-msgstr "Orologio a 24 ore"
-
-#: apps/control/app.c
-msgid "Show seconds"
-msgstr "Mostra i secondi"
 
 #: apps/control/app.c
 #, c-format
@@ -1440,7 +1450,7 @@ msgstr "Registro di avvio (sola lettura): byte %u-%u di %u"
 msgid "The Start menu operation could not be started. Try again."
 msgstr "Impossibile avviare l'operazione sul menu Avvio. Riprovare."
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/preferences.inc
 msgid "Updating Start menu..."
 msgstr "Aggiornamento del menu Avvio in corso..."
 
@@ -1558,9 +1568,8 @@ msgid "Size: %u pixels"
 msgstr "Dimensione: %u pixel"
 
 #: apps/control/app.c
-#, c-format
-msgid "Font: %s"
-msgstr "Carattere: %s"
+msgid "&Font:"
+msgstr "&Carattere:"
 
 #: apps/control/app.c
 #, c-format
@@ -1568,20 +1577,12 @@ msgid "Point size: %u"
 msgstr "Dimensione in punti: %u"
 
 #: apps/control/app.c
-msgid "Bold: On"
-msgstr "Grassetto: sì"
+msgid "&Bold"
+msgstr "&Grassetto"
 
 #: apps/control/app.c
-msgid "Bold"
-msgstr "Grassetto"
-
-#: apps/control/app.c
-msgid "Italic: On"
-msgstr "Corsivo: sì"
-
-#: apps/control/app.c
-msgid "Italic"
-msgstr "Corsivo"
+msgid "Ita&lic"
+msgstr "Cors&ivo"
 
 #: apps/control/app.c apps/control/power.inc
 msgid "Save Scheme"
@@ -1684,10 +1685,6 @@ msgstr "Completa"
 #, c-format
 msgid "Custom font size: %u dpi"
 msgstr "Dimensione caratteri personalizzata: %u dpi"
-
-#: apps/control/app.c apps/control/main.c
-msgid "Waiting for settings to finish saving..."
-msgstr "Attesa del completamento del salvataggio delle impostazioni..."
 
 #: apps/control/app.c
 msgid "The refresh rate is no longer available. Reopen Advanced."
@@ -2087,14 +2084,6 @@ msgid "Click again to test"
 msgstr "Fare di nuovo clic per provare"
 
 #: apps/control/app.c
-msgid "The volume could not be changed."
-msgstr "Impossibile modificare il volume."
-
-#: apps/control/app.c
-msgid "Volume applied."
-msgstr "Volume applicato."
-
-#: apps/control/app.c
 msgid "Audio test could not start."
 msgstr "Impossibile avviare la prova audio."
 
@@ -2111,8 +2100,8 @@ msgid "CD volume could not be changed."
 msgstr "Impossibile modificare il volume del CD."
 
 #: apps/control/app.c
-msgid "CD volume requested."
-msgstr "Volume del CD richiesto."
+msgid "Choose Apply to use this CD volume."
+msgstr "Scegliere Applica per usare questo volume del CD."
 
 #: apps/control/app.c apps/control/multimedia.inc
 msgid "Playback"
@@ -2189,10 +2178,6 @@ msgstr "Combinazione con nome eliminata; i suoni attivi sono stati mantenuti."
 #: apps/control/app.c
 msgid "Scheme could not be loaded."
 msgstr "Impossibile caricare la combinazione."
-
-#: apps/control/app.c
-msgid "Choose Apply to preview, OK to keep, or Cancel to restore."
-msgstr "Scegliere Applica per l'anteprima, OK per mantenere o Annulla per ripristinare."
 
 #: apps/control/app.c
 msgid "Ciuki portrait"
@@ -2944,6 +2929,10 @@ msgid "Pattern:"
 msgstr "Motivo:"
 
 #: apps/control/app.c
+msgid "Show &icons on the desktop"
+msgstr "Mostra le &icone sul desktop"
+
+#: apps/control/app.c
 msgid "Red"
 msgstr "Rosso"
 
@@ -2956,36 +2945,52 @@ msgid "Blue"
 msgstr "Blu"
 
 #: apps/control/app.c
-msgid "Use large icons"
-msgstr "Usa icone grandi"
+msgid "Use &large icons"
+msgstr "Usa icone &grandi"
 
 #: apps/control/app.c
-msgid "Show window contents while dragging"
-msgstr "Mostra il contenuto delle finestre durante il trascinamento"
+msgid "Show &window contents while dragging"
+msgstr "Mostra il contenuto delle &finestre durante il trascinamento"
 
 #: apps/control/app.c
-msgid "Smooth edges of screen fonts"
-msgstr "Smussa i bordi dei caratteri dello schermo"
+msgid "&Smooth edges of screen fonts"
+msgstr "&Smussa i bordi dei caratteri dello schermo"
 
 #: apps/control/app.c
-msgid "Animate menus"
-msgstr "Anima i menu"
+msgid "&Animate menus"
+msgstr "&Anima i menu"
 
 #: apps/control/app.c
-msgid "Documents icon: Folder"
-msgstr "Icona Documenti: cartella"
+msgid "Visual effects"
+msgstr "Effetti visivi"
 
 #: apps/control/app.c
-msgid "Documents icon: Home"
-msgstr "Icona Documenti: casa"
+msgid "Home"
+msgstr "Casa"
 
 #: apps/control/app.c
-msgid "Recycle Bin icon: Delete"
-msgstr "Icona Cestino: elimina"
+msgid "Folder"
+msgstr "Cartella"
 
 #: apps/control/app.c
-msgid "Recycle Bin icon: Trash"
-msgstr "Icona Cestino: pattumiera"
+msgid "Wastebasket"
+msgstr "Pattumiera"
+
+#: apps/control/app.c
+msgid "Delete sign"
+msgstr "Simbolo Elimina"
+
+#: apps/control/app.c
+msgid "Desktop icons"
+msgstr "Icone del desktop"
+
+#: apps/control/app.c
+msgid "&Documents icon:"
+msgstr "Icona &Documenti:"
+
+#: apps/control/app.c
+msgid "&Recycle Bin icon:"
+msgstr "Icona &Cestino:"
 
 #: apps/control/app.c
 msgid "Computer and About use the approved Ciuki portrait."
@@ -3114,12 +3119,8 @@ msgid "Double click here to test"
 msgstr "Fare doppio clic qui per provare"
 
 #: apps/control/app.c
-msgid "Pointer trails (0/1 = off):"
-msgstr "Scia del puntatore (0/1 = no):"
-
-#: apps/control/app.c
-msgid "Wheel lines (101 = page):"
-msgstr "Righe rotellina (101 = pagina):"
+msgid "&Pointers..."
+msgstr "Pu&ntatori..."
 
 #: apps/control/app.c
 msgid "Touchpad tapping"
@@ -3292,6 +3293,10 @@ msgid "UI sounds volume:"
 msgstr "Volume suoni interfaccia:"
 
 #: apps/control/app.c
+msgid "&Mute all"
+msgstr "&Disattiva audio"
+
+#: apps/control/app.c
 msgid "Play system sounds"
 msgstr "Riproduci suoni di sistema"
 
@@ -3447,6 +3452,10 @@ msgstr "Apri Proprietà di composizione"
 #: apps/control/app.c
 msgid "Modems and dialing settings are not available in this session."
 msgstr "Le impostazioni di modem e composizione non sono disponibili in questa sessione."
+
+#: apps/control/app.c
+msgid "Not enough memory to open settings. Close another program and try again."
+msgstr "Memoria insufficiente. Chiudere un altro programma e riprovare."
 
 #: apps/control/app.c
 msgid "The wallpaper could not be saved."
@@ -3948,6 +3957,14 @@ msgid "&Time:"
 msgstr "&Ora:"
 
 #: apps/control/datetime.inc
+msgid "&24-hour clock"
+msgstr "Orologio a &24 ore"
+
+#: apps/control/datetime.inc
+msgid "Show &seconds"
+msgstr "Mostra i &secondi"
+
+#: apps/control/datetime.inc
 msgid "The battery clock keeps local time."
 msgstr "L'orologio a batteria usa l'ora locale."
 
@@ -4204,7 +4221,7 @@ msgstr "Usa gateway predefinito"
 msgid "Direct serial cable (no dial)"
 msgstr "Cavo seriale diretto (senza composizione)"
 
-#: apps/control/dialup.inc apps/control/midicustom.inc
+#: apps/control/dialup.inc
 msgid "Save"
 msgstr "Salva"
 
@@ -4484,10 +4501,6 @@ msgstr "Nessuna risposta durante il ripristino della modalità video. Fare di nu
 #: apps/control/display.c
 msgid "Settings could not be saved; restoring the previous mode."
 msgstr "Impossibile salvare le impostazioni; ripristino della modalità precedente."
-
-#: apps/control/display.c
-msgid "Saving display settings..."
-msgstr "Salvataggio delle impostazioni dello schermo in corso..."
 
 #: apps/control/display.c
 msgid "The selected refresh rate is no longer available. Open Advanced to select a rate."
@@ -5230,9 +5243,8 @@ msgid "Game properties"
 msgstr "Proprietà del gioco"
 
 #: apps/control/game_properties.inc
-#, c-format
-msgid "Game: %s"
-msgstr "Gioco: %s"
+msgid "&Game:"
+msgstr "&Gioco:"
 
 #: apps/control/game_properties.inc
 msgid "Joystick: loading..."
@@ -5254,6 +5266,11 @@ msgstr "Joystick: nessuno (controller salvato mancante)"
 #, c-format
 msgid "Joystick: %s %u%s"
 msgstr "Joystick: %s %u%s"
+
+#: apps/control/game_properties.inc
+msgctxt "joystick"
+msgid "analog"
+msgstr "analogico"
 
 #: apps/control/game_properties.inc
 msgid " + stick B"
@@ -5281,21 +5298,20 @@ msgid "COM%u: %s"
 msgstr "COM%u: %s"
 
 #: apps/control/game_properties.inc
-msgid "Native print spooler"
-msgstr "Spooler di stampa nativo"
+msgid "Print spooler"
+msgstr "Spooler di stampa"
 
 #: apps/control/game_properties.inc
-msgid "Raw physical lease"
-msgstr "Accesso fisico diretto"
+msgid "Direct to the parallel port"
+msgstr "Direttamente alla porta parallela"
 
 #: apps/control/game_properties.inc
-msgid "INT 17h output file"
-msgstr "File di output INT 17h"
+msgid "Print to file"
+msgstr "Stampa su file"
 
 #: apps/control/game_properties.inc
-#, c-format
-msgid "LPT1: %s"
-msgstr "LPT1: %s"
+msgid "&LPT1:"
+msgstr "&LPT1:"
 
 #: apps/control/hardware.inc
 #, c-format
@@ -5823,8 +5839,8 @@ msgid "seconds"
 msgstr "secondi"
 
 #: apps/control/hardware.inc
-msgid "The start-up menu needs boot loader support that this release does not have yet: profiles are stored, and the current profile is used."
-msgstr "Il menu di avvio richiede un supporto del boot loader non ancora presente in questa versione: i profili vengono memorizzati e viene usato quello attuale."
+msgid "Choose the default hardware profile and how long the start-up menu waits."
+msgstr "Scegliere il profilo hardware predefinito e il tempo di attesa all'avvio."
 
 #: apps/control/hardware.inc
 msgid "This hardware profile is in use and cannot be deleted."
@@ -5933,10 +5949,6 @@ msgstr "Impostazioni di avvio salvate."
 #: apps/control/hardware.inc
 msgid "Driver name:"
 msgstr "Nome del driver:"
-
-#: apps/control/internet.inc
-msgid "Changes are pending. Choose Apply to save."
-msgstr "Modifiche in sospeso. Scegliere Applica per salvarle."
 
 #: apps/control/internet.inc
 msgid "Enter colors as #rrggbb, for example #0000ff."
@@ -6339,8 +6351,8 @@ msgid "Proxy user name (Basic authentication)"
 msgstr "Nome utente proxy (autenticazione di base)"
 
 #: apps/control/internet.inc
-msgid "Proxy password (leave the saved placeholder unchanged)"
-msgstr "Password proxy (lasciare invariato il segnaposto salvato)"
+msgid "Proxy password (leave unchanged to keep the saved password)"
+msgstr "Password proxy (lasciare invariata per mantenere la password salvata)"
 
 #: apps/control/internet.inc
 msgid "Bypass proxy for local intranet addresses"
@@ -6784,7 +6796,7 @@ msgstr "Operazione SoundFont non riuscita. Verificare file e memoria."
 msgid "MIDI configuration could not be saved. Check names and file access."
 msgstr "Impossibile salvare la configurazione MIDI. Verificare nomi e accesso ai file."
 
-#: apps/control/midisf.inc
+#: apps/control/midisf.inc apps/control/preferences.inc
 msgid "MIDI configuration saved. Reopen MIDI outputs to apply it."
 msgstr "Configurazione MIDI salvata. Riaprire le uscite MIDI per applicarla."
 
@@ -7001,6 +7013,10 @@ msgid "Reading or applying network settings..."
 msgstr "Lettura o applicazione delle impostazioni di rete in corso..."
 
 #: apps/control/network.inc
+msgid "Network settings could not be saved. Choose Apply to retry."
+msgstr "Impossibile salvare le impostazioni di rete. Riprovare con Applica."
+
+#: apps/control/network.inc
 msgid "Network settings could not be read or applied."
 msgstr "Impossibile leggere o applicare le impostazioni di rete."
 
@@ -7068,17 +7084,42 @@ msgid "unknown"
 msgstr "sconosciuto"
 
 #: apps/control/network.inc
+msgctxt "duplex"
+msgid "full"
+msgstr "full"
+
+#: apps/control/network.inc
+msgctxt "duplex"
+msgid "half"
+msgstr "half"
+
+#: apps/control/network.inc
 msgid "Enable this network interface"
 msgstr "Attiva questa interfaccia di rete"
 
 #: apps/control/network.inc
-#, c-format
-msgid "Media: %u Mb/s, %s duplex"
-msgstr "Supporto: %u Mb/s, %s duplex"
+msgid "Auto negotiation"
+msgstr "Negoziazione automatica"
 
 #: apps/control/network.inc
-msgid "Media: Auto negotiation"
-msgstr "Supporto: negoziazione automatica"
+msgid "10 Mb/s, half duplex"
+msgstr "10 Mb/s, half duplex"
+
+#: apps/control/network.inc
+msgid "10 Mb/s, full duplex"
+msgstr "10 Mb/s, full duplex"
+
+#: apps/control/network.inc
+msgid "100 Mb/s, half duplex"
+msgstr "100 Mb/s, half duplex"
+
+#: apps/control/network.inc
+msgid "100 Mb/s, full duplex"
+msgstr "100 Mb/s, full duplex"
+
+#: apps/control/network.inc
+msgid "&Media type:"
+msgstr "Tipo di &supporto:"
 
 #: apps/control/network.inc
 msgid "Resource assignments are managed by the system."
@@ -7214,9 +7255,17 @@ msgstr "Client e associazioni..."
 msgid "Services..."
 msgstr "Servizi..."
 
+#: apps/control/network.inc
+msgid "Choose Apply before selecting another adapter, or Cancel to discard changes."
+msgstr "Scegliere Applica prima di cambiare scheda o Annulla per ignorare le modifiche."
+
 #: apps/control/network.inc apps/control/network_admin.inc
 msgid "File and Printer Sharing could not be opened."
 msgstr "Impossibile aprire Condivisione file e stampanti."
+
+#: apps/control/network.inc
+msgid "Choose Apply before refreshing network settings, or Cancel to discard changes."
+msgstr "Scegliere Applica prima di aggiornare i dati o Annulla per ignorare le modifiche."
 
 #: apps/control/network_admin.inc
 msgid "The network provider could not start."
@@ -7608,14 +7657,6 @@ msgid "Stand by is not available: network, audio or USB drivers cannot resume ye
 msgstr "Standby non disponibile: i driver di rete, audio o USB non supportano ancora la ripresa."
 
 #: apps/control/power.inc
-msgid "You must be an administrator to change the power buttons."
-msgstr "Per modificare i pulsanti di alimentazione è necessario essere amministratori."
-
-#: apps/control/power.inc
-msgid "The power settings could not be saved."
-msgstr "Impossibile salvare le impostazioni di risparmio energia."
-
-#: apps/control/power.inc
 msgid "Stand by"
 msgstr "Standby"
 
@@ -7811,6 +7852,10 @@ msgid "When I close the &lid of my portable computer:"
 msgstr "Quando si chiude il &coperchio del computer portatile:"
 
 #: apps/control/power.inc
+msgid "You must be an administrator to change the power buttons."
+msgstr "Per modificare i pulsanti di alimentazione è necessario essere amministratori."
+
+#: apps/control/power.inc
 msgid "Shut Down..."
 msgstr "Chiudi sessione..."
 
@@ -7834,6 +7879,26 @@ msgstr "Eliminare la combinazione di risparmio energia '%s'?"
 #: apps/control/power.inc
 msgid "Confirm Scheme Removal"
 msgstr "Conferma rimozione combinazione"
+
+#: apps/control/preferences.inc
+msgid "Wait for the SoundFont operation to finish, then choose Apply."
+msgstr "Attendere la fine dell'operazione SoundFont, poi scegliere Applica."
+
+#: apps/control/preferences.inc
+msgid "Settings saved. Choose Apply to retry updating the desktop."
+msgstr "Impostazioni salvate. Scegliere Applica per aggiornare il desktop."
+
+#: apps/control/preferences.inc
+msgid "Settings could not be applied. Check access and free disk space, then choose Apply to retry."
+msgstr "Impossibile applicare le impostazioni. Controllare i permessi e lo spazio libero, poi riprovare con Applica."
+
+#: apps/control/preferences.inc
+msgid "MIDI settings could not be saved. Choose Apply to retry."
+msgstr "Impossibile salvare le impostazioni MIDI. Riprovare con Applica."
+
+#: apps/control/preferences.inc
+msgid "The audio settings could not be saved. Choose Apply to retry."
+msgstr "Impossibile salvare le impostazioni audio. Riprovare con Applica."
 
 #: apps/control/programs.c
 #, c-format
@@ -8085,8 +8150,8 @@ msgid "Decimal digits (0-9):"
 msgstr "Cifre decimali (0-9):"
 
 #: apps/control/regional.inc
-msgid "Negative order (0-4):"
-msgstr "Formato numeri negativi (0-4):"
+msgid "Negative number format:"
+msgstr "Formato numeri negativi:"
 
 #: apps/control/regional.inc
 msgid "Grouping size (0-9):"
@@ -8097,12 +8162,8 @@ msgid "Currency symbol:"
 msgstr "Simbolo di valuta:"
 
 #: apps/control/regional.inc
-msgid "Negative order (0-15):"
-msgstr "Formato importi negativi (0-15):"
-
-#: apps/control/regional.inc
-msgid "Positive order (0-3):"
-msgstr "Formato importi positivi (0-3):"
+msgid "Position of currency symbol:"
+msgstr "Posizione del simbolo di valuta:"
 
 #: apps/control/regional.inc
 msgid "Short date:"
@@ -8125,8 +8186,8 @@ msgid "PM symbol:"
 msgstr "Simbolo PM:"
 
 #: apps/control/regional.inc
-msgid "Measurement (0=metric, 1=US):"
-msgstr "Sistema di misura (0=metrico, 1=USA):"
+msgid "Measurement system:"
+msgstr "Sistema di misura:"
 
 #: apps/control/regional.inc
 msgid "Invalid regional format. Check the field and its allowed values."
@@ -8169,12 +8230,16 @@ msgid "Takes effect the next time you log on. Keyboard layout is set separately.
 msgstr "Ha effetto al prossimo accesso. Il layout di tastiera si imposta a parte."
 
 #: apps/control/regional.inc
-msgid "Negative: (1.1), -1.1, - 1.1, 1.1-, 1.1 - (orders 0-4)."
-msgstr "Negativi: (1.1), -1.1, - 1.1, 1.1-, 1.1 - (formati 0-4)."
+msgid "Metric"
+msgstr "Metrico"
 
 #: apps/control/regional.inc
-msgid "Positive: 0=$1, 1=1$, 2=$ 1, 3=1 $. $ is your symbol."
-msgstr "Positivi: 0=$1, 1=1$, 2=$ 1, 3=1 $. $ è il simbolo scelto."
+msgid "U.S."
+msgstr "Statunitense"
+
+#: apps/control/regional.inc
+msgid "Grouping size comes from Number (0 means no grouping)."
+msgstr "Le cifre per gruppo vengono da Numeri (0 indica nessun raggruppamento)."
 
 #: apps/control/regional.inc
 msgid "H=24-hour, h=12-hour, m=minute, s=second, tt=AM/PM."
@@ -8183,14 +8248,6 @@ msgstr "H=24 ore, h=12 ore, m=minuti, s=secondi, tt=AM/PM."
 #: apps/control/regional.inc
 msgid "d=day, M=month, y=year. Use quotes around literal words."
 msgstr "d=giorno, M=mese, y=anno. Racchiudere tra virgolette le parole letterali."
-
-#: apps/control/regional.inc
-msgid "Negative: 0=($1), 1=-$1, 2=$-1, 3=$1-, 4=(1$), 5=-1$"
-msgstr "Negativi: 0=($1), 1=-$1, 2=$-1, 3=$1-, 4=(1$), 5=-1$"
-
-#: apps/control/regional.inc
-msgid "Grouping size comes from Number (0 means no grouping)."
-msgstr "Le cifre per gruppo vengono da Numeri (0 indica nessun raggruppamento)."
 
 #: apps/control/regional.inc
 msgid "Regional settings could not be saved."

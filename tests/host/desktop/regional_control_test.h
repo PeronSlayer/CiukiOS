@@ -18,6 +18,19 @@ static void regional_page(void)
             if(w) assert(w->box.x>=24 && w->box.y>=44 && w->box.x+w->box.w<=CP_WIDTH-24 && w->box.y+w->box.h<CP_HEIGHT-64);
         }
     }
+    /* fx-cpfunc: the measurement system is a drop-down list of named systems (it was a "0=metric,
+     * 1=US" edit field); the selection stages until Apply like every other field. */
+    regional_select(1800,0);
+    { struct du_widget *m=du_get(&u,1820+REG_MEASURE); assert(m && m->kind==DU_COMBO && m->count==2 && !strchr(du_get(&u,1840+REG_MEASURE)->text,'=')); }
+    regional_select(1820+REG_MEASURE,1); assert(!strcmp(a.regional_edit.value[REG_MEASURE],"1") && saves==before);
+    /* Format orders are drop-down lists of examples (Win98 Regional Settings), not 0-4/0-3/0-15 fields. */
+    regional_select(1800,2);
+    { struct du_widget *pos=du_get(&u,1820+REG_MON_POSITIVE),*neg=du_get(&u,1820+REG_MON_NEGATIVE);
+      assert(pos && neg && pos->kind==DU_COMBO && neg->kind==DU_COMBO && pos->count==4 && neg->count==16);
+      assert(strstr(neg->items[0].text[0],a.regional_edit.value[REG_SYMBOL])); }
+    regional_select(1800,1);
+    { struct du_widget *neg=du_get(&u,1820+REG_NEGATIVE); assert(neg && neg->kind==DU_COMBO && neg->count==5); }
+    regional_select(1820+REG_NEGATIVE,3); assert(!strcmp(a.regional_edit.value[REG_NEGATIVE],"3") && saves==before);
     regional_select(1800,1); du_set_text(du_get(&u,1820+REG_DIGITS),"3");
     du_set_text(du_get(&u,1820+REG_DECIMAL),".");
     at_click_widget(&u,1802); assert(saves==before && strstr(du_get(&u,3)->text,"must differ"));
@@ -27,7 +40,7 @@ static void regional_page(void)
     settings.mouse_speed=9; settings.mouse_swap=1; settings.pointer_scheme=2; settings.repeat_delay=3; saved_n=cfg_format(&settings,saved,sizeof(saved));
     at_click_widget(&u,1802); assert(saves==before+1 && !a.quit);
     cfg_defaults(&settings); assert(!cfg_parse(&settings,saved,saved_n));
-    assert(settings.regional.italian && !strcmp(settings.regional.value[REG_DIGITS],"3"));
+    assert(settings.regional.italian && !strcmp(settings.regional.value[REG_DIGITS],"3") && !strcmp(settings.regional.value[REG_MEASURE],"1") && !strcmp(settings.regional.value[REG_NEGATIVE],"3"));
     assert(settings.mouse_swap==1 && settings.pointer_scheme==2 && settings.repeat_delay==3);
     assert(!strcmp(settings.regional.value[REG_THOUSAND]," ") && settings.mouse_speed==9 && strstr(settings.extra,"future_key=kept"));
     regional_select(1800,4); du_set_text(du_get(&u,1820+REG_DATE),"yyyy-MM-dd");

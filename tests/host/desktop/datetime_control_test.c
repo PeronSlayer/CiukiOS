@@ -99,7 +99,7 @@ int main(int argc, char **argv)
     assert(!strcmp(label(1607), "12:00:00") && !strcmp(app.date_line, "Wednesday, 1 July 2026"));
     assert(!strcmp(label(C_TIME_NOTE1), "Current time zone: W. Europe Daylight Time"));
     assert(strstr(app.clock_line, "12:00") && app.dt_year == 2026 && app.dt_month == 7 && app.dt_day == 1);
-    assert(!du_get(&ui, 1610)->disabled);
+    assert(du_get(&ui, 1610)->disabled); /* Apply becomes available after an edit. */
     render(renders, "control-datetime-date");
     /* A second later the clock follows; an unedited time edit follows too. */
     utc++; cp_tick(&app);

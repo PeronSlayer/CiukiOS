@@ -166,6 +166,18 @@ static void setup_tabs(struct cp_app *a)
     struct du_widget *tabs=du_get(a->ui,C_TABS);
     tabs->id=CP_SETUP_TABS; tabs->items=a->setup_tabs; tabs->count=3; tabs->active=a->setup_tab; tabs->disabled=a->setup_busy;
 }
+static void setup_sync(struct cp_app *a)
+{
+    if(a->page!=CP_UNINSTALL || a->setup_tab!=1) return;
+    int pending=0;
+    for(int i=0;i<a->setup.count;i++) {
+        const struct cp_component *r=&a->setup.rows[i]; int wanted=!!(a->setup_wanted&(1u<<i));
+        pending|=r->pending || (wanted ? r->present!=r->files : r->present!=0);
+    }
+    struct du_widget *w=du_get(a->ui,CP_SETUP_APPLY);
+    if(w) { int disabled=!setup_admin(a) || a->setup_busy || !pending;
+        if(w->disabled!=disabled) { w->disabled=disabled; du_invalidate_widget(a->ui,w->id); } }
+}
 static void setup_build(struct cp_app *a)
 {
     int admin=setup_admin(a);
@@ -199,4 +211,5 @@ static void setup_build(struct cp_app *a)
     struct du_widget *p=add(a,DU_PROGRESS,CP_SETUP_PROGRESS,24,338,508,18,""); p->value=(int)a->setup.progress; p->total=100;
     if (!admin) text(a,C_STATUS,_("You must be an administrator to change this setting."));
     if (!a->setup_loaded && !a->setup_busy) setup_issue(a,-1,"");
+    setup_sync(a);
 }

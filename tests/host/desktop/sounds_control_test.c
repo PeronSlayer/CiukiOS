@@ -17,6 +17,12 @@ static int diagnostics(void *c,struct ciuki_audio_diagnostics *out)
 static void sound_event(void *ctx,unsigned e) { (void)ctx;sound_event_seen=e; }
 static struct du_widget *find(struct du_ui *u,const char *text)
 { for(unsigned i=0;i<u->count;i++) if(!strcmp(u->widgets[i].text,text))return &u->widgets[i];assert(0);return NULL; }
+/* Legacy sound/device field checks commit explicitly; the preferences fixture
+ * checks that edits remain staged until this action. */
+static void commit_preferences(struct du_ui *u)
+{
+    struct du_event e={.type=DU_EV_ACTIVATE,.id=CP_APPLY}; u->event(u,&e,u->user);
+}
 static struct sound_scheme named;
 static int have_named, validate_error;
 static int validate(void *c,const char *path) { (void)c; assert(path[0]=='/'); return validate_error; }
@@ -117,7 +123,7 @@ int main(int argc,char **argv)
     diag_error=-19;cp_audio_result(&a,-19);assert(strstr(u.dialog.text,"diagnostics unavailable (error -19)"));du_dialog_close(&u);
     diag_error=0;diag.flags=CIUKI_AUDIO_DIAG_READY;diag.last_error=0;
     ev=(struct du_event){.type=DU_EV_CHANGE,.id=find(&u,"Play system sounds")->id};u.event(&u,&ev,u.user);
-    assert(!a.sounds.enabled && request==DESK_SETTINGS_SOUND_RELOAD);
+    commit_preferences(&u); assert(!a.sounds.enabled && request==DESK_SETTINGS_SOUND_RELOAD);
     struct sound_scheme scheme;sound_defaults(&scheme);assert(!sound_parse(&scheme,saved,saved_n));
     assert(!scheme.enabled && !strcmp(scheme.file[SOUND_ERROR],"custom.wav"));
     struct du_widget *schemes = NULL, *ui_volume = NULL;
@@ -130,7 +136,7 @@ int main(int argc,char **argv)
     assert(a.sounds.enabled && !strcmp(a.sounds.file[SOUND_ERROR],"error.wav"));
     ev.index=1;u.event(&u,&ev,u.user);assert(!a.sounds.enabled && schemes->active==1);
     ev=(struct du_event){.type=DU_EV_CHANGE,.id=ui_volume->id,.index=35};u.event(&u,&ev,u.user);
-    assert(a.sounds.volume==35 && a.volume==70 && request==DESK_SETTINGS_SOUND_RELOAD);
+    commit_preferences(&u); assert(a.sounds.volume==35 && a.volume==70 && request==DESK_SETTINGS_SOUND_RELOAD);
     sound_defaults(&scheme);assert(!sound_parse(&scheme,saved,saved_n));assert(scheme.volume==35 && !scheme.enabled);
     failed_save=1;u.event(&u,&ev,u.user);assert(!a.sounds.enabled);failed_save=0;
     ev=(struct du_event){.type=DU_EV_SELECT,.id=schemes->id,.index=0};u.event(&u,&ev,u.user);
@@ -149,7 +155,9 @@ int main(int argc,char **argv)
     validate_error=-1; u.event(&u,&ev,u.user); assert(!strcmp(a.sounds.file[SOUND_ERROR],"error.wav"));
     validate_error=0; u.event(&u,&ev,u.user); assert(!strcmp(a.sounds.file[SOUND_ERROR],ev.text));
     failed_save=1; ev.text="/Documents/Other.wav"; u.event(&u,&ev,u.user);
-    assert(!strcmp(a.sounds.file[SOUND_ERROR],"/Documents/My Sound.WAV")); failed_save=0;
+    assert(!strcmp(a.sounds.file[SOUND_ERROR],"/Documents/Other.wav"));
+    commit_preferences(&u); assert(!strcmp(a.sounds.file[SOUND_ERROR],"/Documents/Other.wav")); failed_save=0;
+    ev.text="/Documents/My Sound.WAV"; u.event(&u,&ev,u.user); commit_preferences(&u);
     ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(&u,"Save As...")->id};u.event(&u,&ev,u.user);
     assert(u.dialog.kind==DU_DLG_INPUT); int save_id=u.dialog.id;du_dialog_close(&u);
     ev=(struct du_event){.type=DU_EV_DIALOG,.id=save_id,.index=0,.text="Arcade"};u.event(&u,&ev,u.user);
@@ -195,12 +203,12 @@ int main(int argc,char **argv)
     assert(!a.sf_active && find(&u,"MIDI settings..."));
     mm_frame(&u,pixels,argv[1],"multimedia");
     ev=(struct du_event){.type=DU_EV_SELECT,.id=capture_id,.index=1};u.event(&u,&ev,u.user);
-    assert(a.cfg.audio_preferred[1]==111 && request==DESK_SETTINGS_RELOAD);
+    commit_preferences(&u); assert(a.cfg.audio_preferred[1]==111 && request==DESK_SETTINGS_RELOAD);
     ev=(struct du_event){.type=DU_EV_CHANGE,.id=gain_id,.index=27};u.event(&u,&ev,u.user);
-    assert(recording_volume[1]==27 && recording_volume[0]==100);
+    commit_preferences(&u); assert(recording_volume[1]==27 && recording_volume[0]==100);
     recording_error=1; ev.index=11; u.event(&u,&ev,u.user);
-    assert(recording_volume[1]==27); recording_error=0;
-    ev=(struct du_event){.type=DU_EV_SELECT,.id=playback_id,.index=1};u.event(&u,&ev,u.user);
+    commit_preferences(&u); assert(recording_volume[1]==27); recording_error=0;
+    ev=(struct du_event){.type=DU_EV_SELECT,.id=playback_id,.index=1};u.event(&u,&ev,u.user); commit_preferences(&u);
     struct ciuki_settings profile;cfg_defaults(&profile); assert(!cfg_parse(&profile,desktop_saved,desktop_n));
     assert(profile.audio_preferred[0]==101 && profile.audio_preferred[1]==111);
     desktop_saved[desktop_n]=0; assert(!strstr(desktop_saved,"recording_gain"));
@@ -225,7 +233,7 @@ int main(int argc,char **argv)
     struct du_widget *cd_slider=NULL;
     for (unsigned i=0;i<u.count;i++) if (u.widgets[i].kind==DU_TRACKBAR) cd_slider=&u.widgets[i];
     assert(cd_slider && !cd_slider->disabled && cd_slider->value==75);
-    cd_slider->value=40; ev=(struct du_event){.type=DU_EV_CHANGE,.id=cd_slider->id};u.event(&u,&ev,u.user);assert(cd_volume==40);
+    cd_slider->value=40; ev=(struct du_event){.type=DU_EV_CHANGE,.id=cd_slider->id};u.event(&u,&ev,u.user);commit_preferences(&u);assert(cd_volume==40);
     ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=find(&u,"Advanced...")->id};u.event(&u,&ev,u.user);
     assert(strstr(u.dialog.text,"Playback:") && strstr(u.dialog.text,"(preferred)"));
     int advanced=u.dialog.id;du_dialog_close(&u);
@@ -245,7 +253,7 @@ int main(int argc,char **argv)
     cp_open(&a,CP_MOUSE);
     ev=(struct du_event){.type=DU_EV_CHANGE,.id=find(&u,"Touchpad tapping")->id,.index=0};u.event(&u,&ev,u.user);
     ev=(struct du_event){.type=DU_EV_CHANGE,.id=find(&u,"Touchpad scrolling")->id,.index=0};u.event(&u,&ev,u.user);
-    cfg_defaults(&profile); assert(!cfg_parse(&profile,desktop_saved,desktop_n));
+    commit_preferences(&u); cfg_defaults(&profile); assert(!cfg_parse(&profile,desktop_saved,desktop_n));
     assert(!profile.touchpad_tapping && !profile.touchpad_scrolling && profile.audio_preferred[1]==111);
     /* Another profile starts with independent choices and gain values. */
     struct ciuki_settings other; cfg_defaults(&other);

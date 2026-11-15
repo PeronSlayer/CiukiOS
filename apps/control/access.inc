@@ -127,6 +127,7 @@ static void ac_wiz_open(struct cp_app *a)
 {
     a->ac_backup = a->cfg.access; a->ac_view = AC_V_WIZARD; a->ac_wiz_page = WZ_TEXT;
     a->ac_wiz_dpi_before = a->cfg.appearance.dpi ? a->cfg.appearance.dpi : 96;
+    a->ac_wiz_appearance_before=a->cfg.appearance_set;
     a->ac_wiz_text = a->ac_wiz_dpi_before >= 144 ? 2 : a->ac_wiz_dpi_before >= 120 ? 1 : 0;
     a->ac_wiz_font = 0; a->ac_wiz_options = 0; a->ac_wiz_swap = a->cfg.mouse_swap ? 1 : 0; a->ac_wiz_swap_before = a->ac_wiz_swap;
     build(a);
@@ -135,7 +136,7 @@ static void ac_wiz_open(struct cp_app *a)
 static void ac_wiz_cancel(struct cp_app *a)
 {
     a->cfg.access = a->ac_backup;
-    if (a->ac_wiz_font) { a->ac_wiz_dpi_set = a->ac_wiz_dpi_before; a->cfg.appearance.dpi = a->ac_wiz_dpi_before; }
+    if (a->ac_wiz_font) { a->ac_wiz_dpi_set = a->ac_wiz_dpi_before; a->cfg.appearance.dpi = a->ac_wiz_dpi_before; a->cfg.appearance_set=a->ac_wiz_appearance_before; }
     if (a->ac_wiz_swap != a->ac_wiz_swap_before) { a->ac_wiz_swap = a->ac_wiz_swap_before; a->ac_wiz_swap_set = 1; a->cfg.mouse_swap = a->ac_wiz_swap; }
     ac_save(a);
     a->ac_view = AC_V_MAIN; build(a);
@@ -144,7 +145,8 @@ static void ac_wiz_font_apply(struct cp_app *a)
 {
     uint16_t dpi = a->ac_wiz_font ? wz_dpi[a->ac_wiz_text] : a->ac_wiz_dpi_before;
     if (a->cfg.appearance.dpi == dpi) return;
-    a->cfg.appearance.dpi = dpi; a->ac_wiz_dpi_set = dpi; ac_save(a);
+    a->cfg.appearance.dpi = dpi; a->cfg.appearance_set=a->ac_wiz_font ? 1 : a->ac_wiz_appearance_before;
+    a->ac_wiz_dpi_set = dpi; ac_save(a);
 }
 /* fx-bc-acc1 AC-7: "save your settings to a disk that can be used on another computer" (Windows 98 Resource Kit,
  * appendix H, "Configuring Accessibility Features with the Accessibility Wizard"); opening the file applies the
@@ -184,16 +186,16 @@ static void ac_acw_open(struct cp_app *a, const char *path)
         return;
     }
     static const char *buttons[2]; buttons[0] = _("OK"); buttons[1] = _("Cancel");
-    snprintf(body, sizeof(body), _("Apply the accessibility settings saved in %s?"), name);
+    snprintf(body, sizeof(body), _("Load the accessibility settings saved in %s?"), name);
     du_message(a->ui, C_AC_ACW_CONFIRM, _("Accessibility Wizard"), body, DU_DLG_ICON_QUESTION, buttons, 2, 0, 1);
 }
 static void ac_acw_apply(struct cp_app *a)
 {
     a->cfg.access = a->ac_import.access;
-    if (a->cfg.appearance.dpi != a->ac_import.dpi) { a->cfg.appearance.dpi = a->ac_import.dpi; a->ac_wiz_dpi_set = a->ac_import.dpi; }
+    if (a->cfg.appearance.dpi != a->ac_import.dpi) { a->cfg.appearance.dpi = a->ac_import.dpi; a->cfg.appearance_set=1; a->ac_wiz_dpi_set = a->ac_import.dpi; }
     if ((a->cfg.mouse_swap ? 1 : 0) != a->ac_import.mouse_swap) { a->ac_wiz_swap = a->ac_import.mouse_swap; a->ac_wiz_swap_set = 1; a->cfg.mouse_swap = a->ac_import.mouse_swap; }
     ac_save(a); build(a);
-    ac_status(a, _("The accessibility settings from the file are in effect."));
+    ac_status(a, _("Changes are pending. Choose Apply to save."));
 }
 static int ac_wiz_event(struct cp_app *a, const struct du_event *e)
 {
@@ -268,10 +270,12 @@ static int ac_wiz_event(struct cp_app *a, const struct du_event *e)
 static void ac_save(struct cp_app *a) { changed(a); }
 static void ac_refresh_from_file(struct cp_app *a)
 {
+    if(preferences_dirty(a)) return;
     static struct ciuki_settings now;
     if (load(a,&now)) return;
-    if (!memcmp(&now.access, &a->access_loaded, sizeof(now.access))) return;
-    a->cfg.access = now.access; a->access_loaded = now.access;
+    if (!memcmp(&now,&a->cfg,sizeof(now))) return;
+    a->cfg=now; a->access_loaded=now.access;
+    preferences_access_loaded(a);
 }
 
 /* ---- pages ---- */

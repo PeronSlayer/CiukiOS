@@ -1,0 +1,403 @@
+/* SPDX-License-Identifier: MIT
+ * Production applet events, durable-write completions and reopen persistence.
+ * Memory-backed services stand in for disks; this is strictly host evidence. */
+#include "control.h"
+#include "acc_test.h"
+#include <errno.h>
+static struct cp_app app;
+static struct du_ui ui;
+static uint32_t pixels[CP_WIDTH*CP_HEIGHT];
+static char saved[CFG_TEXT_MAX],pending[CFG_TEXT_MAX],sounds[SOUND_TEXT_MAX];
+static size_t saved_n,pending_n,sounds_n;
+static unsigned writes,reloads,sound_writes,master_writes;
+static int fail_save,async_save,volume=70,muted,missing_cfg;
+static struct cp_internet_options browser_saved;
+static unsigned browser_writes;
+static struct cp_network_result network_saved;
+static struct ciuki_net_control network_request;
+static unsigned network_op, network_config_writes, network_frame_writes;
+static int network_pending;
+static unsigned levels[5]={100,100,100,100,75}, line_writes;
+static struct cp_sf_view synth_saved;
+static struct cp_sf_request synth_request;
+static unsigned synth_pending, mapper_writes, options_writes;
+static unsigned menu_operation;
+static int menu_pending;
+static int menu_begin(void *ctx,const struct sh_edit_request *r,const char *args)
+{ (void)ctx; (void)args; assert(!menu_pending); menu_pending=1; menu_operation=r->operation; return 0; }
+static int menu_poll(void *ctx,struct cp_menu_result *r)
+{ (void)ctx; if(!menu_pending) return 0; menu_pending=0; *r=(struct cp_menu_result){.operation=menu_operation}; return 1; }
+static int sf_begin(void *ctx,const struct cp_sf_request *q)
+{ (void)ctx; assert(!synth_pending); synth_request=*q; synth_pending=1; return 0; }
+static int sf_poll(void *ctx,struct cp_sf_view *r)
+{
+    (void)ctx; if(!synth_pending) return 0; synth_pending=0;
+    *r=synth_saved;
+    if(fail_save && synth_request.action!=CP_SF_CATALOG) { r->error=-EIO; return 1; }
+    if(synth_request.action==CP_MC_SAVE) { synth_saved.mapper=synth_request.mapper; mapper_writes++; }
+    if(synth_request.action==CP_SF_OPTIONS) { synth_saved.options=synth_request.options; options_writes++; }
+    *r=synth_saved; return 1;
+}
+static int endpoint(void *ctx,struct ciuki_audio_endpoint *e)
+{
+    (void)ctx; if(e->role>=2 || e->index>=2) return -ENODEV;
+    e->identity=100+e->role*10+e->index; e->source=e->index;
+    e->selected=e->index==0; e->flags=CIUKI_ENDPOINT_GAIN;
+    snprintf(e->name,sizeof(e->name),"Audio device %u",e->identity); return 0;
+}
+static int audio_line(void *ctx,struct ciuki_mixer_line *line,int set)
+{
+    (void)ctx; unsigned slot=4;
+    if(line->recording) {
+        const unsigned ids[]={CIUKI_MIXER_MIC,CIUKI_MIXER_LINE,CIUKI_MIXER_CD,CIUKI_MIXER_WAVE};
+        for(slot=0;slot<4 && line->line!=ids[slot];slot++) {}
+        assert(slot<4);
+    }
+    if(set) { if(fail_save) return -1; assert(line->selected==1); levels[slot]=line->left; line_writes++; }
+    else { line->left=line->right=levels[slot]; line->available=1; line->selected=1; }
+    return 0;
+}
+static int network_begin(void *ctx,unsigned op,const struct ciuki_net_control *r,const char *name)
+{ (void)ctx; (void)name; assert(!network_pending); network_request=*r; network_op=op; network_pending=1; return 0; }
+static int network_poll(void *ctx,struct cp_network_result *r)
+{
+    (void)ctx; if(!network_pending) return 0; network_pending=0;
+    *r=network_saved;
+    if(fail_save && network_op!=CIUKI_NETCTL_GET) { r->error=-EIO; return 1; }
+    if(network_op==CIUKI_NETCTL_SET) { network_saved.adapters[network_request.index].config=network_request.config; network_config_writes++; }
+    if(network_op==CP_NET_IPX) { for(unsigned k=0;k<2;k++) network_saved.adapters[k].ipx_frame_type=network_request.ipx_frame_type; network_frame_writes++; }
+    *r=network_saved; return 1;
+}
+static int read_browser(void *ctx,struct cp_internet_options *out) { (void)ctx; *out=browser_saved; return 0; }
+static int write_browser(void *ctx,const struct cp_internet_options *s)
+{ (void)ctx; if(fail_save) return -1; browser_saved=*s; browser_writes++; return 0; }
+static int read_cfg(void *ctx,char *out,size_t cap,size_t *n)
+{ (void)ctx; if(missing_cfg) { errno=ENOENT; return -1; } assert(saved_n<cap); memcpy(out,saved,saved_n); *n=saved_n; return 0; }
+static int write_cfg(void *ctx,const char *s,size_t n)
+{
+    (void)ctx; if(fail_save) { errno=EACCES; return -1; }
+    assert(n<sizeof(saved)); writes++;
+    if(async_save) { memcpy(pending,s,n); pending_n=n; }
+    else { memcpy(saved,s,n); saved_n=n; missing_cfg=0; } return 0;
+}
+static int read_sounds(void *ctx,char *out,size_t cap,size_t *n)
+{ (void)ctx; assert(sounds_n<cap); memcpy(out,sounds,sounds_n); *n=sounds_n; return 0; }
+static int write_sounds(void *ctx,const char *s,size_t n)
+{ (void)ctx; if(fail_save) return -1; assert(n<sizeof(sounds)); memcpy(sounds,s,n); sounds_n=n; sound_writes++; return 0; }
+static int mixer(void *ctx,int *v,int *m) { (void)ctx; *v=volume; *m=muted; return 0; }
+static int apply(void *ctx,unsigned request,int v,int m)
+{
+    (void)ctx;
+    if(request==DESK_SETTINGS_MASTER) { volume=v; muted=m; master_writes++; }
+    else { assert(request==DESK_SETTINGS_RELOAD || request==DESK_SETTINGS_SOUND_RELOAD); reloads++; }
+    return 0;
+}
+static void emit(int type,int id,int index)
+{
+    struct du_widget *w=du_get(&ui,id);
+    if(w && (type==DU_EV_CHANGE || type==DU_EV_SELECT)) w->value=index;
+    struct du_event e={.type=type,.id=id,.index=index};
+    ui.event(&ui,&e,ui.user);
+}
+static void open_page(int page)
+{
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,CP_WIDTH,CP_HEIGHT);
+    app.host=(struct cp_host){.load=read_cfg,.save=write_cfg,.save_async=async_save,
+        .load_sounds=read_sounds,.save_sounds=write_sounds,.mixer=mixer,.apply=apply,
+        .internet_load=read_browser,.internet_save=write_browser,
+        .audio_endpoint=endpoint,.audio_line=audio_line,.network_begin=network_begin,.network_poll=network_poll,
+        .sf_begin=sf_begin,.sf_poll=sf_poll,.menu_begin=menu_begin,.menu_poll=menu_poll};
+    assert(!cp_attach(&app,&ui,page)); assert(app.page==page);
+    int apply_id=page==CP_NETWORK ? 1414 : page==CP_REGIONAL ? 1802 : page==CP_DATETIME ? 1610 : page==CP_INTERNET ? 1704 : CP_APPLY;
+    assert(du_get(&ui,apply_id) && du_get(&ui,apply_id)->disabled);
+}
+static void defaults(void)
+{
+    static struct ciuki_settings s; cfg_defaults(&s); saved_n=cfg_format(&s,saved,sizeof(saved)); assert(saved_n);
+    struct sound_scheme scheme; sound_defaults(&scheme); sounds_n=sound_format(&scheme,sounds,sizeof(sounds));
+    writes=reloads=sound_writes=master_writes=0; fail_save=async_save=missing_cfg=0; volume=70; muted=0;
+    internet_defaults(&browser_saved); browser_writes=0;
+    network_saved=(struct cp_network_result){.count=2}; network_pending=0; network_config_writes=network_frame_writes=0;
+    for(unsigned k=0;k<2;k++) {
+        struct ciuki_net_control *n=&network_saved.adapters[k];
+        n->config.enabled=n->config.dhcp=1; n->ipx_frame_type=4;
+        n->media_caps=CIUKI_NET_MEDIA_10|CIUKI_NET_MEDIA_100;
+        strcpy(n->name,"Network adapter"); strcpy(n->config.hostname,"ciuki");
+    }
+    for(unsigned k=0;k<5;k++) levels[k]=k==4 ? 75 : 100;
+    line_writes=0;
+    synth_pending=mapper_writes=options_writes=0;
+    synth_saved=(struct cp_sf_view){.options={.gain=70,.reverb=1},.mapper={.present=1,.single=CIUKI_MIDI_SYNTH,.count=1}};
+    strcpy(synth_saved.mapper.schemes[0].name,"Default");
+    menu_pending=0;
+}
+static int field(struct ciuki_settings *s,int page)
+{
+    if(page==CP_MOUSE) return s->mouse_swap;
+    if(page==CP_KEYBOARD) return s->repeat_delay;
+    if(page==CP_ACCESS) return !!(s->access.sticky&ACC_ON);
+    if(page==CP_TASKBAR) return s->taskbar_clock;
+    if(page==CP_NOTIFICATIONS) return s->notify_off;
+    return s->audio_preferred[0];
+}
+static void ordinary_pages(void)
+{
+    const int pages[]={CP_MOUSE,CP_KEYBOARD,CP_ACCESS,CP_TASKBAR,CP_NOTIFICATIONS};
+    const int ids[]={1503,1500,2003,1960,8960};
+    for(unsigned k=0;k<sizeof(pages)/sizeof(*pages);k++) {
+        defaults(); open_page(pages[k]);
+        int before=field(&app.cfg,pages[k]);
+        int next=pages[k]==CP_KEYBOARD ? (before+1)%4 : !before;
+        emit(DU_EV_CHANGE,ids[k],next);
+        assert(field(&app.cfg,pages[k])==next && !writes && !reloads);
+        assert(!du_get(&ui,CP_APPLY)->disabled);
+        assert(cp_close(&app)); cp_detach(&app);
+        open_page(pages[k]); assert(field(&app.cfg,pages[k])==before);
+        emit(DU_EV_CHANGE,ids[k],next); emit(DU_EV_ACTIVATE,CP_APPLY,0);
+        assert(writes==1 && reloads==1 && !app.quit && du_get(&ui,CP_APPLY)->disabled);
+        emit(DU_EV_CHANGE,ids[k],before); assert(cp_close(&app)); cp_detach(&app);
+        open_page(pages[k]); assert(field(&app.cfg,pages[k])==next);
+        emit(DU_EV_CHANGE,ids[k],before); emit(DU_EV_ACTIVATE,CP_OK,0);
+        assert(app.quit && writes==2); cp_detach(&app);
+        open_page(pages[k]); assert(field(&app.cfg,pages[k])==before); cp_detach(&app);
+        printf("PASS applet %d: staged edit, Cancel, Apply, Cancel after Apply, OK, reopen\n",pages[k]);
+    }
+}
+static void failure_and_async(void)
+{
+    defaults(); open_page(CP_MOUSE); emit(DU_EV_CHANGE,1503,1);
+    fail_save=1; emit(DU_EV_ACTIVATE,CP_OK,0);
+    assert(!app.quit && !writes && !du_get(&ui,CP_APPLY)->disabled);
+    fail_save=0; async_save=app.host.save_async=1;
+    emit(DU_EV_ACTIVATE,CP_OK,0); assert(writes==1 && !app.quit && du_get(&ui,CP_APPLY)->disabled);
+    cp_open(&app,CP_HOME); assert(app.page==CP_MOUSE);
+    emit(DU_EV_CHANGE,1503,0); assert(app.cfg.mouse_swap==1);
+    cp_settings_saved(&app,EIO); assert(!app.quit && !du_get(&ui,CP_APPLY)->disabled);
+    du_dialog_close(&ui); emit(DU_EV_ACTIVATE,CP_OK,0); assert(writes==2 && !app.quit);
+    memcpy(saved,pending,pending_n); saved_n=pending_n;
+    cp_settings_saved(&app,0); assert(app.quit); cp_detach(&app);
+    async_save=0; open_page(CP_MOUSE); assert(app.cfg.mouse_swap==1); cp_detach(&app);
+    puts("PASS failed Apply/OK retains edits; asynchronous failure/retry, navigation and close ordering");
+}
+static void concurrent_merge(void)
+{
+    defaults(); open_page(CP_MOUSE); emit(DU_EV_CHANGE,1503,1);
+    static struct ciuki_settings other; cfg_parse(&other,saved,saved_n);
+    other.wheel_lines=12; other.repeat_delay=3; strcpy(other.extra,"external=kept\n");
+    saved_n=cfg_format(&other,saved,sizeof(saved));
+    emit(DU_EV_ACTIVATE,CP_APPLY,0); cfg_parse(&other,saved,saved_n);
+    assert(other.mouse_swap && other.wheel_lines==12 && other.repeat_delay==3 && strstr(other.extra,"external=kept"));
+    cp_detach(&app); puts("PASS two-window field merge keeps unedited mouse fields and unrelated preferences");
+}
+static void sound_and_power(void)
+{
+    defaults(); open_page(CP_SOUNDS);
+    /* Find the real master slider rather than relying on its private ID. */
+    int master=0;
+    for(unsigned k=0;k<ui.count;k++) if(ui.widgets[k].kind==DU_TRACKBAR) { master=ui.widgets[k].id; break; }
+    assert(master); emit(DU_EV_CHANGE,master,25); cp_tick(&app);
+    assert(app.volume==25 && volume==70 && !master_writes);
+    assert(cp_close(&app)); cp_detach(&app); open_page(CP_SOUNDS); assert(app.volume==70);
+    emit(DU_EV_CHANGE,master,25); emit(DU_EV_ACTIVATE,CP_APPLY,0);
+    assert(master_writes==1 && volume==25 && du_get(&ui,CP_APPLY)->disabled); cp_detach(&app);
+    open_page(CP_SOUNDS); assert(app.volume==25); cp_detach(&app);
+    defaults(); open_page(CP_POWER); int before=app.pw_cfg.show_meter;
+    emit(DU_EV_CHANGE,1905,!before); assert(!writes && app.pw_cfg.show_meter==!before);
+    assert(cp_close(&app)); cp_detach(&app); open_page(CP_POWER); assert(app.pw_cfg.show_meter==before);
+    emit(DU_EV_CHANGE,1905,!before); emit(DU_EV_ACTIVATE,CP_APPLY,0); assert(writes==1); cp_detach(&app);
+    open_page(CP_POWER); assert(app.pw_cfg.show_meter==!before); cp_detach(&app);
+    puts("PASS Sounds master and Power: staged edits, tick preservation, Cancel, Apply, reopen");
+}
+static int button(const char *label)
+{
+    for(unsigned k=0;k<ui.count;k++) if(ui.widgets[k].kind==DU_BUTTON && strstr(ui.widgets[k].text,label)) return ui.widgets[k].id;
+    assert(0); return 0;
+}
+/* fx-cpfunc: on/off settings are check boxes (design language); Space or a click toggles the mark
+ * and the toolkit posts DU_EV_CHANGE with the new value. */
+static int check_box(const char *label)
+{
+    for(unsigned k=0;k<ui.count;k++) if(ui.widgets[k].kind==DU_CHECKBOX && strstr(ui.widgets[k].text,label)) return ui.widgets[k].id;
+    assert(0); return 0;
+}
+static void existing_sheets(void)
+{
+    defaults(); open_page(CP_DISPLAY);
+    emit(DU_EV_ACTIVATE,button("Center"),0); assert(!writes && !du_get(&ui,CP_APPLY)->disabled);
+    assert(cp_close(&app)); cp_detach(&app); open_page(CP_DISPLAY); assert(app.cfg.wallpaper_mode==CFG_WALL_FILL);
+    emit(DU_EV_ACTIVATE,button("Center"),0); emit(DU_EV_ACTIVATE,CP_APPLY,0); assert(writes==1);
+    emit(DU_EV_ACTIVATE,button("Tile"),0); assert(cp_close(&app)); cp_detach(&app);
+    open_page(CP_DISPLAY); assert(app.cfg.wallpaper_mode==CFG_WALL_CENTER && writes==1); cp_detach(&app);
+    puts("PASS Display: Cancel discards edits after the last successful Apply without another write");
+    defaults(); open_page(CP_REGIONAL); emit(DU_EV_SELECT,1801,1);
+    assert(!writes && !du_get(&ui,1802)->disabled); assert(cp_close(&app)); cp_detach(&app);
+    open_page(CP_REGIONAL); assert(!app.regional_edit.italian); emit(DU_EV_SELECT,1801,1); emit(DU_EV_ACTIVATE,1802,0);
+    assert(writes==1 && du_get(&ui,1802)->disabled); cp_detach(&app);
+    open_page(CP_REGIONAL); assert(app.regional_edit.italian); cp_detach(&app);
+    defaults(); async_save=1; open_page(CP_REGIONAL); emit(DU_EV_SELECT,1805,1); emit(DU_EV_ACTIVATE,1802,0);
+    assert(app.regional_language_saved==0); cp_settings_saved(&app,EIO); assert(app.regional_language_saved==0);
+    du_dialog_close(&ui); emit(DU_EV_ACTIVATE,1802,0); assert(strstr(pending,"ui_language=it\n"));
+    memcpy(saved,pending,pending_n); saved_n=pending_n; cp_settings_saved(&app,0); assert(app.regional_language_saved==1); cp_detach(&app);
+    puts("PASS Regional Settings: Apply/Cancel/reopen and language survives failed asynchronous save and retry");
+    defaults(); open_page(CP_DATETIME); int h24=check_box("24-hour clock"); int before=app.cfg.clock_24h;
+    assert(du_get(&ui,h24)->value==before); (void)check_box("seconds");
+    emit(DU_EV_CHANGE,h24,!before); assert(!writes && !du_get(&ui,1610)->disabled); assert(cp_close(&app)); cp_detach(&app);
+    open_page(CP_DATETIME); assert(app.cfg.clock_24h==before); emit(DU_EV_CHANGE,h24,!before); emit(DU_EV_ACTIVATE,1610,0);
+    assert(writes==1 && du_get(&ui,1610)->disabled); cp_detach(&app);
+    open_page(CP_DATETIME); assert(app.cfg.clock_24h!=before); cp_detach(&app);
+    puts("PASS Date/Time: user clock format stages separately from permission to change the machine clock");
+    /* fx-cpfunc: the pointer-scheme button is an action with a fixed caption; the current scheme is
+     * a label beside it (the button used to read "Pointers: <scheme>"). */
+    defaults(); open_page(CP_MOUSE);
+    { int pointers=button("Pointers..."); assert(!strchr(du_get(&ui,pointers)->text,':') && strstr(du_get(&ui,1526)->text,"Scheme: ")); }
+    cp_detach(&app);
+    puts("PASS Mouse: Pointers... is an action button, the scheme is a label");
+    /* fx-cpfunc: Keyboard > Properties replaces the selected layout. After Add + Apply (+ Set as
+     * Default), a replace + Apply must uninstall the old layout even when the file's active layout is
+     * the replaced one; without Apply nothing is written. */
+    for(int with_default=0;with_default<2;with_default++) {
+        defaults(); open_page(CP_KEYBOARD);
+        emit(DU_EV_SELECT,1540,CFG_KEYS_DE); emit(DU_EV_ACTIVATE,1541,0); emit(DU_EV_ACTIVATE,CP_APPLY,0);
+        assert(app.cfg.keyboard_mask&(1u<<CFG_KEYS_DE));
+        if(with_default) { emit(DU_EV_ACTIVATE,1544,0); emit(DU_EV_ACTIVATE,CP_APPLY,0); assert(app.cfg.keyboard==CFG_KEYS_DE); }
+        unsigned before=writes;
+        emit(DU_EV_SELECT,1540,CFG_KEYS_US_INTL); emit(DU_EV_ACTIVATE,1543,0);
+        assert(writes==before && !(app.cfg.keyboard_mask&(1u<<CFG_KEYS_DE)));   /* staged, not written */
+        emit(DU_EV_ACTIVATE,CP_APPLY,0); assert(writes==before+1);
+        assert(!(app.cfg.keyboard_mask&(1u<<CFG_KEYS_DE)) && (app.cfg.keyboard_mask&(1u<<CFG_KEYS_US_INTL)));
+        if(with_default) assert(app.cfg.keyboard==CFG_KEYS_US_INTL && app.cfg.keyboard_default==CFG_KEYS_US_INTL);
+        cp_detach(&app); open_page(CP_KEYBOARD);
+        assert(!(app.cfg.keyboard_mask&(1u<<CFG_KEYS_DE)) && (app.cfg.keyboard_mask&(1u<<CFG_KEYS_US_INTL)));
+        cp_detach(&app);
+        if(!with_default) {   /* Properties without Apply, then Cancel: the replaced layout stays installed. */
+            defaults(); open_page(CP_KEYBOARD);
+            emit(DU_EV_SELECT,1540,CFG_KEYS_DE); emit(DU_EV_ACTIVATE,1541,0); emit(DU_EV_ACTIVATE,1544,0); emit(DU_EV_ACTIVATE,CP_APPLY,0);
+            unsigned w=writes; emit(DU_EV_SELECT,1540,CFG_KEYS_US_INTL); emit(DU_EV_ACTIVATE,1543,0);
+            assert(writes==w && cp_close(&app)); cp_detach(&app); open_page(CP_KEYBOARD);
+            assert((app.cfg.keyboard_mask&(1u<<CFG_KEYS_DE)) && !(app.cfg.keyboard_mask&(1u<<CFG_KEYS_US_INTL)) && app.cfg.keyboard==CFG_KEYS_DE);
+            cp_detach(&app);
+        }
+    }
+    puts("PASS Keyboard: Properties replace + Apply uninstalls the old layout (with and without Set as Default); without Apply nothing is written");
+    defaults(); open_page(CP_INTERNET); du_set_text(du_get(&ui,1700),"https://example.com/"); emit(DU_EV_CHANGE,1700,0);
+    assert(!browser_writes && !du_get(&ui,1704)->disabled); assert(cp_close(&app)); cp_detach(&app);
+    open_page(CP_INTERNET); assert(strcmp(app.internet.home,"https://example.com/"));
+    du_set_text(du_get(&ui,1700),"https://example.com/"); emit(DU_EV_CHANGE,1700,0);
+    fail_save=1; emit(DU_EV_ACTIVATE,CP_OK,0); assert(!app.quit && !browser_writes);
+    fail_save=0; emit(DU_EV_ACTIVATE,1704,0); assert(browser_writes==1 && du_get(&ui,1704)->disabled);
+    du_set_text(du_get(&ui,1700),"about:blank"); emit(DU_EV_CHANGE,1700,0); assert(cp_close(&app)); cp_detach(&app);
+    open_page(CP_INTERNET); assert(!strcmp(app.internet.home,"https://example.com/")); cp_detach(&app);
+    puts("PASS Internet: validation, failed OK, Apply, Cancel after Apply, reopened browser preferences");
+}
+static void network_and_multimedia(void)
+{
+    defaults(); open_page(CP_NETWORK); cp_jobs_poll(&app); assert(app.network_loaded && app.network.count==2);
+    emit(DU_EV_CHANGE,1412,0); assert(!network_config_writes && !du_get(&ui,1414)->disabled);
+    /* fx-cpfunc: the link mode is a five-entry drop-down list, staged like the other adapter fields. */
+    { struct du_widget *m=du_get(&ui,1413); assert(m && m->kind==DU_COMBO && m->count==5); }
+    emit(DU_EV_SELECT,1413,4); assert(app.network_edit.speed==100 && app.network_edit.duplex==2 && du_get(&ui,1413)->value==4 && !network_config_writes);
+    emit(DU_EV_SELECT,1400,1); assert(app.network_selected==0 && du_get(&ui,1400)->active==0);
+    assert(cp_close(&app)); cp_detach(&app); open_page(CP_NETWORK); cp_jobs_poll(&app); assert(app.network_edit.enabled);
+    emit(DU_EV_CHANGE,1412,0); emit(DU_EV_SELECT,1401,3); emit(DU_EV_SELECT,1420,3);
+    emit(DU_EV_ACTIVATE,CP_OK,0); assert(app.network_saving && !app.quit);
+    cp_jobs_poll(&app); assert(network_config_writes==1 && !network_frame_writes && !app.quit);
+    cp_jobs_poll(&app); assert(network_frame_writes==1 && app.quit); cp_detach(&app);
+    open_page(CP_NETWORK); cp_jobs_poll(&app); assert(!app.network_edit.enabled && app.network_frame_type==2);
+    emit(DU_EV_CHANGE,1412,1); fail_save=1; emit(DU_EV_ACTIVATE,1414,0); cp_jobs_poll(&app);
+    assert(!app.network_saving && app.network_edit.enabled && !du_get(&ui,1414)->disabled && network_config_writes==1);
+    fail_save=0; emit(DU_EV_ACTIVATE,1414,0); cp_jobs_poll(&app); assert(network_config_writes==2);
+    emit(DU_EV_SELECT,1401,1); emit(DU_EV_CHANGE,1403,1);
+    du_set_text(du_get(&ui,1404),"192.168.1.10"); du_set_text(du_get(&ui,1405),"bad mask");
+    emit(DU_EV_CHANGE,1405,0); emit(DU_EV_ACTIVATE,1414,0);
+    assert(!app.network_saving && !app.network_edit.address && network_config_writes==2); cp_detach(&app);
+    puts("PASS Network: staged edits, adapter guard, Apply across TCP/IP and IPX tabs, failed save/retry, atomic validation");
+    defaults(); open_page(CP_MULTIMEDIA);
+    int capture=0,gain=0;
+    for(unsigned k=0;k<ui.count;k++) {
+        struct du_widget *w=&ui.widgets[k];
+        if(w->items==app.endpoint_items[1]) capture=w->id;
+        if(w->kind==DU_TRACKBAR && !gain) gain=w->id;
+    }
+    assert(capture && gain); emit(DU_EV_SELECT,capture,1); emit(DU_EV_CHANGE,gain,30);
+    cp_tick(&app); cp_device_refresh(&app); assert(du_get(&ui,gain)->value==30 && !writes && !line_writes);
+    emit(DU_EV_ACTIVATE,CP_APPLY,0); assert(writes==1 && line_writes==1 && levels[1]==30);
+    emit(DU_EV_SELECT,capture,0); assert(cp_close(&app)); cp_detach(&app);
+    open_page(CP_MULTIMEDIA); assert(app.cfg.audio_preferred[1]==111 && du_get(&ui,gain)->value==30); cp_detach(&app);
+    puts("PASS Multimedia: endpoint preference and recording level stage, survive refresh, Apply/reopen and preserve recording selection");
+    defaults(); open_page(CP_MULTIMEDIA); emit(DU_EV_SELECT,CP_SF_TABS,1); cp_jobs_poll(&app);
+    assert(app.sf.mapper.count==1 && !mapper_writes);
+    emit(DU_EV_ACTIVATE,9501,0); assert(app.sf.mapper.custom && !synth_pending && !mapper_writes);
+    assert(cp_close(&app)); cp_detach(&app);
+    open_page(CP_MULTIMEDIA); emit(DU_EV_SELECT,CP_SF_TABS,1); cp_jobs_poll(&app); assert(!app.sf.mapper.custom);
+    emit(DU_EV_ACTIVATE,9501,0); emit(DU_EV_SELECT,CP_SF_TABS,2); cp_jobs_poll(&app); assert(app.sf.mapper.custom);
+    emit(DU_EV_CHANGE,CP_SF_GAIN,35); emit(DU_EV_CHANGE,CP_SF_CHORUS,1);
+    assert(!mapper_writes && !options_writes && !du_get(&ui,CP_APPLY)->disabled);
+    fail_save=1; emit(DU_EV_ACTIVATE,CP_OK,0); cp_jobs_poll(&app);
+    assert(!app.quit && app.sf.mapper.custom && app.sf.options.gain==35 && !mapper_writes);
+    fail_save=0; emit(DU_EV_ACTIVATE,CP_OK,0); cp_jobs_poll(&app); cp_jobs_poll(&app);
+    assert(mapper_writes==1 && options_writes==1 && app.quit && synth_saved.options.chorus); cp_detach(&app);
+    open_page(CP_MULTIMEDIA); emit(DU_EV_SELECT,CP_SF_TABS,1); cp_jobs_poll(&app);
+    assert(app.sf.mapper.custom && app.sf.options.gain==35 && app.sf.options.chorus); cp_detach(&app);
+    puts("PASS MIDI/SoundFonts: mapper, effects and gain share Apply/Cancel; catalogue refresh preserves drafts; failed worker keeps edits; queued writes precede OK");
+}
+static void audio_acknowledgements(void)
+{
+    defaults(); open_page(CP_SOUNDS); app.host.mixer_async=1;
+    int master=0;
+    for(unsigned k=0;k<ui.count;k++) if(ui.widgets[k].kind==DU_TRACKBAR) { master=ui.widgets[k].id; break; }
+    emit(DU_EV_CHANGE,master,25); emit(DU_EV_ACTIVATE,CP_OK,0);
+    assert(!app.quit && du_get(&ui,CP_APPLY)->disabled);
+    cp_audio_saved(&app,-EIO); assert(!app.quit && !du_get(&ui,CP_APPLY)->disabled && app.volume==25);
+    emit(DU_EV_ACTIVATE,CP_OK,0); assert(!app.quit); cp_audio_saved(&app,0); assert(app.quit);
+    cp_audio_saved(&app,-EIO); assert(app.quit); cp_detach(&app);
+    defaults(); open_page(CP_MULTIMEDIA); app.host.mixer_async=1;
+    int gain=0;
+    for(unsigned k=0;k<ui.count;k++) if(ui.widgets[k].kind==DU_TRACKBAR) { gain=ui.widgets[k].id; break; }
+    emit(DU_EV_CHANGE,gain,30); emit(DU_EV_ACTIVATE,CP_OK,0);
+    assert(!app.quit && du_get(&ui,CP_APPLY)->disabled);
+    cp_audio_saved(&app,-EROFS); assert(!app.quit && !du_get(&ui,CP_APPLY)->disabled);
+    emit(DU_EV_ACTIVATE,CP_OK,0); cp_audio_saved(&app,0); assert(app.quit); cp_detach(&app);
+    puts("PASS master/line request acknowledgements: OK waits, rejection keeps retryable edits, stale acknowledgements are ignored (desktop durable completion is a separate gate)");
+}
+static void taskbar_clear_completion(void)
+{
+    defaults(); static struct ciuki_settings seed; cfg_defaults(&seed);
+    seed.recent_count=1; strcpy(seed.recent[0],"/Documents/example.txt"); saved_n=cfg_format(&seed,saved,sizeof(saved));
+    open_page(CP_TASKBAR); emit(DU_EV_SELECT,CP_TASKBAR_TABS,1); assert(menu_pending); cp_menu_poll(&app);
+    emit(DU_EV_SELECT,CP_TASKBAR_TABS,0); emit(DU_EV_CHANGE,1960,0);
+    emit(DU_EV_SELECT,CP_TASKBAR_TABS,1); cp_menu_poll(&app);
+    emit(DU_EV_ACTIVATE,CP_START_CLEAR,0); assert(!menu_pending && !writes);
+    emit(DU_EV_ACTIVATE,CP_APPLY,0); assert(writes==1);
+    emit(DU_EV_ACTIVATE,CP_START_CLEAR,0); assert(menu_pending);
+    assert(!cp_close(&app) && !app.quit); cp_menu_poll(&app);
+    assert(app.quit && writes==2); cfg_defaults(&seed); assert(!cfg_parse(&seed,saved,saved_n));
+    assert(!seed.recent_count && !seed.taskbar_clock); cp_detach(&app);
+    puts("PASS Taskbar Clear: pending edits require Apply; accepted menu operation completes and saves before Cancel closes");
+}
+static void missing_preferences_file(void)
+{
+    defaults(); missing_cfg=async_save=1; open_page(CP_MOUSE); assert(!app.cfg_loaded);
+    emit(DU_EV_CHANGE,1503,1); emit(DU_EV_ACTIVATE,CP_APPLY,0); cp_settings_saved(&app,EROFS);
+    assert(!app.cfg_loaded && !du_get(&ui,CP_APPLY)->disabled); du_dialog_close(&ui);
+    emit(DU_EV_ACTIVATE,CP_APPLY,0); assert(writes==2 && pending_n);
+    memcpy(saved,pending,pending_n); saved_n=pending_n; missing_cfg=0; cp_settings_saved(&app,0); cp_detach(&app);
+    async_save=0; open_page(CP_MOUSE); assert(app.cfg.mouse_swap); cp_detach(&app);
+    defaults(); missing_cfg=1; open_page(CP_MULTIMEDIA);
+    int gain=0,capture=0;
+    for(unsigned k=0;k<ui.count;k++) {
+        if(ui.widgets[k].kind==DU_TRACKBAR && !gain) gain=ui.widgets[k].id;
+        if(ui.widgets[k].items==app.endpoint_items[1]) capture=ui.widgets[k].id;
+    }
+    emit(DU_EV_CHANGE,gain,30); emit(DU_EV_ACTIVATE,CP_APPLY,0); assert(!app.cfg_loaded && !writes);
+    emit(DU_EV_SELECT,capture,1); emit(DU_EV_ACTIVATE,CP_APPLY,0); assert(app.cfg_loaded && writes==1); cp_detach(&app);
+    puts("PASS missing desktop.cfg: first asynchronous creation can fail/retry; mixer-only Apply does not invent a settings file");
+    defaults(); assert(cp_page_index("accwiz")==CP_ACCESS); open_page(CP_ACCESS);
+    assert(app.preferences && app.ac_view && du_get(&ui,CP_APPLY)); cp_detach(&app);
+    puts("PASS cold Accessibility Wizard entry creates the same staged preference transaction");
+}
+int main(void)
+{
+    setvbuf(stdout,NULL,_IONBF,0);
+    ordinary_pages(); failure_and_async(); concurrent_merge(); sound_and_power(); existing_sheets(); network_and_multimedia(); audio_acknowledgements(); taskbar_clear_completion(); missing_preferences_file();
+    puts("PASS fx-cpfunc preferences"); return 0;
+}
