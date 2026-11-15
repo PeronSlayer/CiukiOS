@@ -7385,6 +7385,39 @@ EISDIR a directory, EINVAL a malformed path or record.
 #define CIUKI_DOSVM_PRIVATE_FILE 27u
 #define CIUKI_DOSVM_PRIVATE_FILE_MAX 8192u
 #define CIUKI_DOSVM_PRIVATE_PATH_MAX 128u
+```
+
+fx-props: read-only metadata/enumeration of the caller's private DOS C:.
+No VM, same identity and deny-write journal rule as PRIVATE_FILE.
+command.text.buffer points to this record; capacity is its exact size.
+Input: version=1, size, path, cursor (STAT for metadata, otherwise FAT
+directory slot, initially zero); other fields zero. Output: next cursor,
+name (8.3), FAT attributes, bytes, cluster bytes and local FAT timestamps.
+Empty name means end of directory. EBUSY while a DOS VM writes the view.
+No journal is created or changed. No native C: paths are accepted.
+
+```c
+#define CIUKI_DOSVM_PRIVATE_ENTRY 28u
+#define CIUKI_DOSVM_PRIVATE_STAT 0xffffffffu
+struct ciuki_dosvm_private_entry {
+    uint32_t version;
+    uint32_t size;
+    uint32_t cursor;
+    uint32_t attributes;
+    uint32_t file_size;
+    uint32_t cluster_bytes;
+    uint32_t first;
+    uint16_t create_date;
+    uint16_t create_time;
+    uint16_t access_date;
+    uint16_t write_date;
+    uint16_t write_time;
+    uint8_t create_tenths;
+    uint8_t reserved;
+    char name[13];
+    char padding[3];
+    char path[CIUKI_DOSVM_PRIVATE_PATH_MAX];
+};
 #define CIUKI_DOSVM_TITLE_TEXT_MAX 4096u
 ```
 
@@ -12467,7 +12500,7 @@ unsigned sample_count;
     void *data;
 ```
 
-f2-32: DU_TEXTAREA state
+f2-32: DU_TEXTAREA state; fx-explorer: DU_LISTVIEW background (struct du_list_background)
 
 ```c
 unsigned pointer_cursor;
@@ -12513,7 +12546,8 @@ DU_LIST_* options; uses alignment padding, preserves following SDK offsets
 const char *help;
 ```
 
-Optional count unscrolled icon positions, owned by the caller. Divider
+Optional count unscrolled icon positions (Large Icons and, fx-explorer,
+Small Icons), owned by the caller. Divider
 resize/auto-fit emits DU_EV_CHANGE with index = column.
 
 ```c
@@ -13040,12 +13074,27 @@ The tooltip of a widget by id; returns the widget or NULL.
 struct du_widget *du_tooltip(struct du_ui *, int id, const char *tip);
 ```
 
+fx-explorer: a list view's folder background (Windows 98 Customize this
+Folder, desktop.ini IconArea_Image/IconArea_Text): caller-owned XRGB
+pixels tiled behind the items, scrolling with them, and an optional
+label colour. Set as du_widget.data of a DU_LISTVIEW.
+
+```c
+struct du_list_background { const uint32_t *pixels; int width, height; int text_set; uint32_t text; };
+```
+
 Lists and trees
 
 ```c
 int du_list_hit(const struct du_widget *, int x, int y);
 struct du_rect du_list_label(const struct du_widget *, unsigned index);
 struct du_rect du_list_body(const struct du_widget *);
+```
+
+fx-explorer: the Large/Small Icons positioning cell in pixels; -1 for another view.
+
+```c
+int du_list_cell(const struct du_widget *, int *width, int *height);
 ```
 
 Full item cell clipped to the visible viewport; empty for an offscreen item.
@@ -14204,8 +14253,9 @@ enum setup_clock { SETUP_CLOCK_LOCAL, SETUP_CLOCK_UTC };
 enum setup_restart { SETUP_RESTART_EJECT, SETUP_RESTART_WAIT, SETUP_RESTART_FORCE };
 ```
 
-Account name: 1-31 ASCII letters, digits, '_' or '-', not a reserved name
-(user-security-contract.md 3.1; supersedes the 32-character label).
+Account name (fx-accounts2, apps/accounts/account_rules.h): 1-20
+characters and at most SETUP_USER_MAX bytes of UTF-8, spaces and accented
+letters allowed, none of " / \ [ ] : ; | = , + * ? < >, not a reserved name.
 
 ```c
 #define SETUP_USER_MAX 31u

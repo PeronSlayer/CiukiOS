@@ -815,26 +815,63 @@ msgstr "Data e ora"
 msgid "System time: %s (%s). Change opens %s after Finish."
 msgstr "Ora di sistema: %s (%s). Cambia apre %s dopo Fine."
 
-#: apps/desktop/folder.c
-#, c-format
-msgid "Cannot complete the file operation.\n%s (%d)\n%s"
-msgstr "Impossibile completare l'operazione sul file.\n%s (%d)\n%s"
-
-#: apps/desktop/folder.c
-msgid "A name cannot contain \\ / : * ? \" < > | or end in a space or dot."
-msgstr "Un nome non può contenere \\ / : * ? \" < > | né terminare con uno spazio o un punto."
-
-#: apps/desktop/folder.c
-msgid "A file or folder with that name already exists."
-msgstr "Esiste già un file o una cartella con questo nome."
-
-#: apps/desktop/folder.c
-msgid "The original item is kept when the operation fails."
-msgstr "L'elemento originale viene mantenuto se l'operazione non riesce."
-
 #: apps/desktop/folder.c apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Desktop"
 msgstr "Desktop"
+
+#: apps/desktop/folder.c
+msgid "Error Renaming File"
+msgstr "Errore durante la ridenominazione del file"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "Cannot rename %s:"
+msgstr "Impossibile rinominare %s:"
+
+#: apps/desktop/folder.c
+msgid "Error Deleting File"
+msgstr "Errore durante l'eliminazione del file"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "Cannot delete %s:"
+msgstr "Impossibile eliminare %s:"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "Cannot create %s:"
+msgstr "Impossibile creare %s:"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "Cannot copy %s:"
+msgstr "Impossibile copiare %s:"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "Cannot move %s:"
+msgstr "Impossibile spostare %s:"
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "Cannot read the properties of %s:"
+msgstr "Impossibile leggere le proprietà di %s:"
+
+#: apps/desktop/folder.c
+msgid "Cannot complete the file operation:"
+msgstr "Impossibile completare l'operazione sul file:"
+
+#: apps/desktop/folder.c apps/desktop/shell.c
+msgid "Rename"
+msgstr "Rinomina"
+
+#: apps/desktop/folder.c
+msgid "You must type a filename."
+msgstr "È necessario digitare un nome di file."
+
+#: apps/desktop/folder.c
+msgid "If you change a filename extension, the file may become unusable.\n\nAre you sure you want to change it?"
+msgstr "Se si cambia l'estensione del nome di un file, il file potrebbe non essere più utilizzabile.\n\nCambiarla comunque?"
 
 #: apps/desktop/folder.c apps/desktop/folder_async.inc apps/desktop/shell.c
 msgid "Recycle Bin"
@@ -1946,10 +1983,6 @@ msgid "Address"
 msgstr "Indirizzo"
 
 #: apps/desktop/shell.c
-msgid "Rename"
-msgstr "Rinomina"
-
-#: apps/desktop/shell.c
 msgctxt "menu:start"
 msgid "CiukiOS Update"
 msgstr "CiukiOS Update"
@@ -2308,6 +2341,10 @@ msgid "&Delete"
 msgstr "&Elimina"
 
 #: apps/desktop/shell.c
+msgid "Find Target..."
+msgstr "Trova destinazione..."
+
+#: apps/desktop/shell.c
 msgctxt "menu:drag"
 msgid "&Move Here"
 msgstr "&Sposta qui"
@@ -2495,8 +2532,20 @@ msgid "Open"
 msgstr "Apri"
 
 #: apps/desktop/shell.c
+msgid "Game data..."
+msgstr "Dati di gioco..."
+
+#: apps/desktop/shell.c
 msgid "Delete"
 msgstr "Elimina"
+
+#: apps/desktop/shell.c
+msgid "Cannot open shortcut or item"
+msgstr "Impossibile aprire il collegamento o l'elemento"
+
+#: apps/desktop/shell.c
+msgid "The Properties window could not be opened."
+msgstr "Impossibile aprire la finestra Proprietà."
 
 #: apps/desktop/shell.c
 #, c-format
@@ -2574,16 +2623,6 @@ msgstr "Impossibile passare gli elementi selezionati a Files."
 #: apps/desktop/shell.c
 msgid "This path is too long for the desktop launch channel."
 msgstr "Il percorso è troppo lungo per il canale di avvio del desktop."
-
-#: apps/desktop/shell.c
-#, c-format
-msgid "%.60s\n\nType: Shortcut\nTarget: /Programs/%.24s%s%.60s"
-msgstr "%.60s\n\nTipo: Collegamento\nDestinazione: /Programs/%.24s%s%.60s"
-
-#: apps/desktop/shell.c
-#, c-format
-msgid "%.60s\n\nType: System folder"
-msgstr "%.60s\n\nTipo: Cartella di sistema"
 
 #: apps/desktop/shell.c
 msgid "Sunday"
@@ -2925,10 +2964,6 @@ msgstr "Risorse di rete"
 #: apps/desktop/shell.c
 msgid "The item could not be opened."
 msgstr "Impossibile aprire l'elemento."
-
-#: apps/desktop/shell.c
-msgid "Cannot open shortcut or item"
-msgstr "Impossibile aprire il collegamento o l'elemento"
 
 #: apps/desktop/shell.c
 msgid "Cannot prepare drag"

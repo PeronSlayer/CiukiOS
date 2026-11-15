@@ -192,6 +192,45 @@ static void test_device_input(void)
     device_out(v,0x64,0xD1); device_out(v,0x60,3); CHECK(v->a20);
     destroy(v,true); CHECK(!dosvm_input_focus(key,true) && !dosvm_input_event(key,&e)); destroy(w,true); empty();
 }
+static void cp850_scan(struct dosvm *v,uint8_t scan)
+{
+    CHECK(kbd_queue(v,&scan,1,0)); CHECK(!dosvm_kbd_bios(v));
+    CHECK(device_in(v,0x60)==scan); dosvm_kbd_settle(v);
+}
+static void test_italian_keyboard(void)
+{
+    struct dosvm *v=create(); v->country=39;
+    static const uint8_t scans[]={0x0d,0x1a,0x27,0x28,0x2b};
+    static const uint8_t plain[]={0x8d,0x8a,0x95,0x85,0x97}, shifted[]={'^',0x82,0x87,0xf8,0xf5};
+    for(unsigned shift=0;shift<2;shift++) {
+        if(shift) cp850_scan(v,0x2a);
+        for(unsigned i=0;i<sizeof(scans);i++) {
+            cp850_scan(v,scans[i]);
+            struct v86_frame f={0}; CHECK(!dosvm_bios(v,&f,0x16));
+            CHECK((uint16_t)f.tf.eax==(uint16_t)(scans[i]<<8|(shift ? shifted[i] : plain[i])));
+            cp850_scan(v,scans[i]|0x80);
+        }
+        if(shift) cp850_scan(v,0xaa);
+    }
+    cp850_scan(v,0xe0); cp850_scan(v,0x38); CHECK(v->kbd.altgr);
+    cp850_scan(v,0x27); struct v86_frame f={0}; CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x2740);
+    cp850_scan(v,0xa7);
+    cp850_scan(v,0x2a); cp850_scan(v,0x1a); f=(struct v86_frame){0};
+    CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x1a7b);
+    cp850_scan(v,0x9a); cp850_scan(v,0x1b); f=(struct v86_frame){0};
+    CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x1b7d);
+    cp850_scan(v,0x9b); cp850_scan(v,0xaa);
+    cp850_scan(v,0x1c); f=(struct v86_frame){0};
+    CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x1c0d);
+    cp850_scan(v,0x9c); cp850_scan(v,0xe0); cp850_scan(v,0xb8); CHECK(!v->kbd.altgr && !(v->kbd.shift&8));
+    cp850_scan(v,0x1d); cp850_scan(v,0x38); cp850_scan(v,0x1a);
+    f=(struct v86_frame){0}; CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x1a5b);
+    cp850_scan(v,0x9a); cp850_scan(v,0xb8); cp850_scan(v,0x9d);
+    v->country=1; cp850_scan(v,0x1a); f=(struct v86_frame){0};
+    CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x1a5b);
+    destroy(v,true); empty();
+    puts("fx-doscp850 KEYB IT: PASS grave vowels, Shift, AltGr, Ctrl+Alt and unchanged US layout");
+}
 static void test_device_mouse_shadow(void)
 {
     struct dosvm *v=create(); struct v86_frame f={0};
@@ -412,6 +451,6 @@ static void test_device_irq_delivery(void)
 }
 static void test_devices(void)
 {
-    test_device_pic(); test_device_pit(); test_device_input(); test_device_mouse_shadow(); test_device_irq_delivery();
+    test_device_pic(); test_device_pit(); test_device_input(); test_italian_keyboard(); test_device_mouse_shadow(); test_device_irq_delivery();
     puts("DOS devices: PASS (PIC priorities/cascade/spurious, six PIT modes/BCD/latches/cap, focus/8042/IRQ1, INT33 callback, STI/MOV-SS/string shadow, VMDEV stages 5-7 through dosvm_trap)");
 }

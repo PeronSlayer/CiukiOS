@@ -48,6 +48,19 @@ void fm_history_visit(struct fm_navigation *, const char *, int document, int64_
 /* Local day number of `when` (days since 1970-01-01 of the local date) and
  * its weekday (0 Sunday). */
 long fm_local_day(int64_t when, int *weekday);
+/* fx-explorer: icons placed by hand stay where they were put, per folder
+ * (Windows 98 keeps each folder's icon positions with its view settings).
+ * Large and Small Icons positions are separate; FM_POSITION_FOLDERS
+ * folders are kept, the most recently arranged first. */
+#define FM_POSITION_FOLDERS 64
+#define FM_POSITION_ITEMS 1024
+enum { FM_POSITION_LARGE = 1, FM_POSITION_SMALL = 2 };
+struct fm_position { char name[FM_NAME]; int x, y, small_x, small_y; unsigned flags; };
+/* The record read once and kept while its size and time are unchanged. */
+struct fm_position_cache { char *text; unsigned used; uint64_t size, ino; int64_t modified; };
+void fm_position_cache_free(struct fm_position_cache *);
+int fm_positions_load(const struct fm_vfs *, struct fm_position_cache *, const char *folder, struct fm_entry *, unsigned count);
+int fm_positions_save(const struct fm_vfs *, const char *folder, const struct fm_position *, unsigned count);
 int fm_navigation_load(const struct fm_vfs *, struct fm_navigation *);
 int fm_navigation_save(const struct fm_vfs *, const struct fm_navigation *);
 int fm_complete(const struct fm_model *, const char *, struct fm_completions *);

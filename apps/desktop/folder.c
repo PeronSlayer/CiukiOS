@@ -6,6 +6,7 @@
 #include "worker_role.h"
 #include "folder.h"
 #include "../files/transfer_ui.h"
+#include "../files/navigation.h"   /* fx-deskbasics: fm_extension_changes */
 #include "desktop_union.h"
 #include <errno.h>
 #include <stdio.h>
@@ -88,7 +89,14 @@ static int item_validate(const struct desk_folder *f,const struct fm_vfs *fs,con
     if (item->generation && (item->volume<'A' || item->volume>'Z')) return -ESTALE;
     if (item->generation && __atomic_load_n(&f->media_generation[item->volume-'A'],__ATOMIC_ACQUIRE)!=item->generation) return -ESTALE;
     struct fm_meta meta; int r=fs->stat_path(fs->ctx,item->path,&meta);
-    if (!r && item->known && (meta.dev!=item->meta.dev || meta.type!=item->meta.type)) r=-ESTALE;
+    /* fx-deskbasics: a captured row carries the listing's metadata. CiukiOS's
+     * readdir (CIUKI_DIRENT_METADATA, apps/files/vfs.c list) has no device,
+     * so its dev is 0 (unknown) while stat returns st_dev = drive+1: comparing
+     * the two refused every desktop rename, delete, copy and drag as stale
+     * (hardware logs: FA_DRAG_SAVE error=-116). The device identifies the
+     * volume only when the capture knew it; the media generation above
+     * already fences a replaced medium. */
+    if (!r && item->known && ((item->meta.dev && meta.dev!=item->meta.dev) || meta.type!=item->meta.type)) r=-ESTALE;
     if (!r && item->generation && __atomic_load_n(&f->media_generation[item->volume-'A'],__ATOMIC_ACQUIRE)!=item->generation) r=-ESTALE;
     return r;
 }
@@ -177,16 +185,37 @@ static int poll_start(struct desk_folder *,struct desktop *);
 static void poll_stop(struct desk_folder *);
 static void poll_service(struct desktop *);
 
-static void file_error(struct desktop *d, int r, int notice)
+/* fx-deskbasics: Windows 98 Explorer wording. The failed operation names the
+ * item ("Cannot rename <name>:", title "Error Renaming File", Microsoft KB
+ * Q130589) and the reason in words (fm_error_reason, shared with Files);
+ * never a raw errno number. */
+static void file_error_named(struct desktop *d, int command, const char *name, int r, int notice)
 {
-    char text[180];
-    snprintf(text, sizeof(text), _("Cannot complete the file operation.\n%s (%d)\n%s"), ciuki_strerror(-r), -r,
-        r == -EINVAL ? _("A name cannot contain \\ / : * ? \" < > | or end in a space or dot.") :
-        r == -EEXIST ? _("A file or folder with that name already exists.") : _("The original item is kept when the operation fails."));
-    if (notice) desk_shell_notice(d, _("Desktop"), text, 1);
-    else desk_shell_message(d, _("Desktop"), text, 1);
+    char what[FM_NAME+64], text[FM_NAME+400]; const char *title=_("Desktop");
+    if (name && *name) {
+        if (command==DF_RENAME) { title=_("Error Renaming File"); snprintf(what,sizeof(what),_("Cannot rename %s:"),name); }
+        else if (command==DF_DELETE || command==DF_EMPTY) { title=_("Error Deleting File"); snprintf(what,sizeof(what),_("Cannot delete %s:"),name); }
+        else if (command==DF_FOLDER || command==DF_TEXT || command==DF_BITMAP || command==DF_SHORTCUT_FINISH || command==DF_SHORTCUT || command==DF_PASTE_SHORTCUT)
+            snprintf(what,sizeof(what),_("Cannot create %s:"),name);
+        else if (command==DF_COPY) snprintf(what,sizeof(what),_("Cannot copy %s:"),name);
+        else if (command==DF_CUT) snprintf(what,sizeof(what),_("Cannot move %s:"),name);
+        else if (command==DF_PROPERTIES) snprintf(what,sizeof(what),_("Cannot read the properties of %s:"),name);
+        else snprintf(what,sizeof(what),"%s",_("Cannot complete the file operation:"));
+    } else snprintf(what,sizeof(what),"%s",_("Cannot complete the file operation:"));
+    snprintf(text,sizeof(text),"%s\n\n%s",what,fm_error_reason(r));
+    fprintf(stderr,"[desktop] file-error command=%d error=%d\n",command,r);
+    if (notice) desk_shell_notice(d, title, text, 1);
+    else desk_shell_message(d, title, text, 1);
 }
+static void file_error(struct desktop *d, int r, int notice) { file_error_named(d,DF_NONE,NULL,r,notice); }
 static void error(struct desktop *d, int r) { file_error(d,r,0); }
+/* The name of the item a failed command acted on, for its message. */
+static const char *command_item_name(const struct fm_model *m, int command, int index, const char *created)
+{
+    if ((command==DF_FOLDER || command==DF_TEXT || command==DF_BITMAP || command==DF_SHORTCUT_FINISH) && created && *created) return created;
+    if (index>=0 && (unsigned)index<m->count) return m->entries[index].name;
+    return NULL;
+}
 static int command_has_item(int command)
 {
     return command==DF_RENAME || command==DF_DELETE || command==DF_CUT ||
@@ -309,10 +338,44 @@ void desk_folder_rename(struct desktop *d, int index)
 {
     struct desk_folder *f = d->sh.folder;
     if (!f || f->busy || f->wizard || index < 3 || index>=d->sh.icon_count || (unsigned)(index-3) >= f->model.count) return;
-    f->editing = index-3; f->select_all = 1;
+    f->editing = index-3; f->select_all = 1; f->extension_pending = 0;
     snprintf(f->edit, sizeof(f->edit), "%s", f->model.entries[f->editing].name);
     f->cursor = (unsigned)strlen(f->edit);
     desk_focus(d,-1); desk_damage_add(&d->damage,desk_shell_icon_extent(d,index),d->width,d->height);
+}
+static void rename_close(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder; if (!f || f->editing<0) return;
+    int index=f->editing+3; f->editing=-1; f->extension_pending=0;
+    if (index<d->sh.icon_count) desk_damage_add(&d->damage,desk_shell_icon_extent(d,index),d->width,d->height);
+}
+/* fx-deskbasics: Windows 98 Explorer's end of an inline rename (shell32
+ * DefView label edit). The desktop shows every extension (Files' "Hide file
+ * extensions" is a Files view option), so a changed extension asks "If you
+ * change a filename extension, the file may become unusable. Are you sure
+ * you want to change it?" (Microsoft KB Q132618) before the rename. */
+void desk_folder_rename_commit(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder;
+    if (!f || f->editing<0 || f->extension_pending) return;
+    if ((unsigned)f->editing>=f->model.count) { rename_close(d); return; }
+    char typed[FM_NAME]; snprintf(typed,sizeof(typed),"%s",f->edit);
+    /* Explorer trims surrounding spaces from a typed name. */
+    size_t n=strlen(typed); while (n && typed[n-1]==' ') typed[--n]=0;
+    size_t skip=strspn(typed," "); if (skip) memmove(typed,typed+skip,strlen(typed+skip)+1);
+    if (!typed[0]) {
+        desk_shell_message(d,_("Rename"),_("You must type a filename."),1);
+        return;   /* the edit stays open, as in Explorer */
+    }
+    if (!strcmp(typed,f->model.entries[f->editing].name)) { rename_close(d); return; }
+    snprintf(f->edit,sizeof(f->edit),"%s",typed);
+    if (fm_extension_changes(&f->model,(unsigned)f->editing,typed)) {
+        f->extension_pending=1;
+        desk_shell_confirm(d,_("Rename"),_("If you change a filename extension, the file may become unusable.\n\nAre you sure you want to change it?"),
+                           DU_DLG_ICON_WARNING,SH_CONFIRM_EXTENSION);
+        return;
+    }
+    desk_folder_command(d,DF_RENAME,f->editing,0,0);
 }
 int desk_folder_link_read(struct desktop *d, const char *path, struct desk_launch_record *record)
 {
@@ -594,6 +657,10 @@ void desk_folder_empty_request(struct desktop *d)
 void desk_folder_confirmed(struct desktop *d, int action)
 {
     struct desk_folder *f=d->sh.folder; if (!f) return;
+    if (action==SH_CONFIRM_EXTENSION) {
+        if (!f->extension_pending || f->editing<0) return;
+        f->extension_pending=0; desk_folder_command(d,DF_RENAME,f->editing,0,0); return;
+    }
     int r=0;
     if (action==SH_CONFIRM_DELETE && f->pending_count) r=bin_job(d,BIN_DELETE,f->pending,f->pending_count,f->delete_flags);
     else if (action==SH_CONFIRM_EMPTY) { r=bin_job(d,BIN_EMPTY,NULL,0,0); if (!r) f->bin_op=BIN_EMPTY; }
@@ -602,7 +669,11 @@ void desk_folder_confirmed(struct desktop *d, int action)
     else if (r) error(d,r);
 }
 void desk_folder_cancelled(struct desktop *d)
-{ if (d->sh.folder) pending_free(d->sh.folder); }
+{
+    if (!d->sh.folder) return;
+    if (d->sh.folder->extension_pending) rename_close(d);   /* No keeps the original name */
+    pending_free(d->sh.folder);
+}
 void desk_folder_drop(struct desktop *d, int source, int copy)
 {
     /* source == -1: desktop selection; otherwise Files has published it. */
@@ -1036,7 +1107,7 @@ void desk_folder_shortcut_action(struct desktop *d, unsigned action)
     else if (action==2 && f->wizard==2) { ++f->wizard_serial; f->wizard=1; f->wizard_focus=0; }
     else if (action==2 && f->wizard==3) { char parent[FM_PATH]; r=fm_parent(parent,f->picker->path); if (!r) r=shortcut_picker(d,parent); }
     else if (action==3 && f->wizard==1) {
-        if (d->wake) { r=folder_async_check(d); if (r) snprintf(f->wizard_error,sizeof(f->wizard_error),"%s (%d)",ciuki_strerror(-r),-r); shortcut_damage(d); return; }
+        if (d->wake) { r=folder_async_check(d); if (r) snprintf(f->wizard_error,sizeof(f->wizard_error),"%s",fm_error_reason(r)); shortcut_damage(d); return; }
         r=shortcut_command(f);
         if (!r && !desk_target_url(f->shortcut_target)) {
             char path[FM_PATH]; struct fm_meta meta;
@@ -1066,7 +1137,7 @@ void desk_folder_shortcut_action(struct desktop *d, unsigned action)
             if (!r) { f->shortcut_item=item; ++f->wizard_serial; strcpy(f->shortcut_target,path); f->shortcut_args[0]=0; f->wizard=1; f->wizard_focus=0; }
         } else r=-ENOENT;
     }
-    if (r) snprintf(f->wizard_error,sizeof(f->wizard_error),"%s (%d)",ciuki_strerror(-r),-r);
+    if (r) snprintf(f->wizard_error,sizeof(f->wizard_error),"%s",fm_error_reason(r));
     shortcut_damage(d);
 }
 void desk_folder_shortcut_key(struct desktop *d, int code, unsigned ch)
@@ -1085,7 +1156,7 @@ void desk_folder_shortcut_key(struct desktop *d, int code, unsigned ch)
     } else if (code==DU_KEY_ENTER && f->wizard==3 && f->wizard_focus==1 && f->picker->count && f->picker->entries[f->picker->active].meta.type==FM_DIR) {
         struct desk_file_item item; int r=model_item(d,f->picker,f->picker->active,&item);
         if (!r) r=shortcut_picker_item(d,&item);
-        if (r) snprintf(f->wizard_error,sizeof(f->wizard_error),"%s",ciuki_strerror(-r));
+        if (r) snprintf(f->wizard_error,sizeof(f->wizard_error),"%s",fm_error_reason(r));
     } else if (code==DU_KEY_ENTER || (code==DU_KEY_SPACE && f->wizard_focus>0 && (f->wizard!=3 || f->wizard_focus>1))) {
         desk_folder_shortcut_action(d,f->wizard_focus>=1 ? (unsigned)f->wizard_focus : 3); return;
     } else if (f->wizard_focus==0) {

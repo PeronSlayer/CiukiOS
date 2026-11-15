@@ -14,5 +14,12 @@ int main(int argc, char **argv)
     activate(M_PARAGRAPH); screen("paragraph"); ESC;
     activate(M_PAGESETUP); screen("pagesetup"); ESC;
     activate(M_FIND); screen("find"); ESC;
+    app.reason=NULL;wp_open_failure(&app,"E:/Lettera città.rtf",-EINVAL);
+    assert(strstr(ui.dialog.text,"E:/Lettera città.rtf"));
+    const char *lang=getenv("LC_MESSAGES"),*catalog=getenv("CIUKI_LOCALE_DIR");
+    if(lang && strstr(lang,"it_IT") && catalog && !strstr(catalog,"missing"))
+        assert(strstr(ui.dialog.text,"Impossibile aprire il file") && strstr(ui.dialog.text,"dati del documento"));
+    else assert(strstr(ui.dialog.text,"document data"));
+    screen("open-error");
     return 0;
 }

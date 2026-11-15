@@ -99,8 +99,8 @@ msgid "Logon is not available right now. Try again in a moment."
 msgstr "L'accesso non è disponibile al momento. Riprovare tra qualche istante."
 
 #: apps/logon/ui.c
-msgid "Type a user name: letters, digits, '_' and '-' only."
-msgstr "Digitare un nome utente: solo lettere, cifre, '_' e '-'."
+msgid "Type your user name as it appears in User Accounts."
+msgstr "Digitare il nome utente come compare in Account utente."
 
 #: apps/logon/ui.c
 msgid "Checking password..."
@@ -135,12 +135,12 @@ msgid "Choose the account that becomes the first administrator."
 msgstr "Scegliere l'account che diventerà il primo amministratore."
 
 #: apps/logon/ui.c
-msgid "Every account needs a name: letters, digits, '_' and '-' only."
-msgstr "Ogni account deve avere un nome: solo lettere, cifre, '_' e '-'."
+msgid "Every account needs a name of up to 20 characters, without \" / \\ [ ] : ; | = , + * ? < >."
+msgstr "Ogni account deve avere un nome di al massimo 20 caratteri, senza \" / \\ [ ] : ; | = , + * ? < >."
 
 #: apps/logon/ui.c
-msgid "Type a name for the new administrator: letters, digits, '_' and '-' only."
-msgstr "Digitare un nome per il nuovo amministratore: solo lettere, cifre, '_' e '-'."
+msgid "Type a name for the new administrator: up to 20 characters, without \" / \\ [ ] : ; | = , + * ? < >."
+msgstr "Digitare un nome per il nuovo amministratore: al massimo 20 caratteri, senza \" / \\ [ ] : ; | = , + * ? < >."
 
 #: apps/logon/ui.c
 msgid "Preparing the accounts..."
@@ -155,8 +155,8 @@ msgid "The accounts could not be prepared. Try again."
 msgstr "Impossibile preparare gli account. Riprovare."
 
 #: apps/logon/ui.c
-msgid "The new password must have 8 to 63 characters."
-msgstr "La nuova password deve contenere da 8 a 63 caratteri."
+msgid "The new password can have at most 127 characters."
+msgstr "La nuova password può avere al massimo 127 caratteri."
 
 #: apps/logon/ui.c
 msgid "The passwords do not match. Type them again."
@@ -363,16 +363,16 @@ msgid "The upgraded user accounts are being prepared."
 msgstr "Preparazione degli account utente aggiornati in corso."
 
 #: apps/logon/ui.c
-msgid "Choose the recovery password of the built-in administrator, used in Safe Mode (8 to 63 characters)."
-msgstr "Scegliere la password di ripristino dell'amministratore predefinito, usata in modalità provvisoria (da 8 a 63 caratteri)."
+msgid "Choose the recovery password of the built-in administrator, used in Safe Mode (up to 127 characters)."
+msgstr "Scegliere la password di ripristino dell'amministratore predefinito, usata in modalità provvisoria (al massimo 127 caratteri)."
 
 #: apps/logon/ui.c
-msgid "Type the password this account used before the upgrade (leave it empty if it had none), then choose a new password (8 to 63 characters)."
-msgstr "Digitare la password usata da questo account prima dell'aggiornamento (lasciare vuoto se non era impostata), quindi scegliere una nuova password (da 8 a 63 caratteri)."
+msgid "Type the password this account used before the upgrade (leave it empty if it had none), then choose a new password (up to 127 characters; leave it empty for none)."
+msgstr "Digitare la password usata da questo account prima dell'aggiornamento (lasciare vuoto se non era impostata), quindi scegliere una nuova password (al massimo 127 caratteri; lasciare vuoto per non usarla)."
 
 #: apps/logon/ui.c
-msgid "Choose a password for this administrator (8 to 63 characters)."
-msgstr "Scegliere una password per questo amministratore (da 8 a 63 caratteri)."
+msgid "Choose a password for this administrator (up to 127 characters; leave it empty for none)."
+msgstr "Scegliere una password per questo amministratore (al massimo 127 caratteri; lasciare vuoto per non usarla)."
 
 #: apps/logon/ui.c
 msgid "Converting the accounts."

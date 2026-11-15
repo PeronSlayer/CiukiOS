@@ -65,10 +65,12 @@ class AccountTests(unittest.TestCase):
         failure[:64] = challenge(2)
         struct.pack_into("<iII", failure, 64, -13, 4, 1000)
         struct.pack_into("<Q", failure, 80, 1)
-        management = bytearray(312)
-        struct.pack_into("<I", management, 0, 1)
+        # fx-accounts2: the digest binds the canonical version-2 body (440
+        # bytes, 128-byte secret fields, new password at 208) without its id.
+        management = bytearray(440)
+        struct.pack_into("<I", management, 0, 2)
         struct.pack_into("<IIQ", management, 32, 9, 1000, 1)
-        management[144:153] = b"password1"
+        management[208:217] = b"password1"
         digest = hashlib.sha256(struct.pack("<I", 2) + management).digest()
         self.assertEqual(path.read_bytes(), begin + challenge(1) + success + failure + digest)
         print("PASS Python independent full authentication and management-digest oracle")
@@ -118,7 +120,10 @@ class AccountTests(unittest.TestCase):
 
     def test_crypto(self):
         expected = hashlib.pbkdf2_hmac("sha256", b"password", bytes(range(16)), 10000)
-        self.run_case("crypto", expected.hex())
+        longest = bytes(ord("!") + i % 90 for i in range(127))
+        long_key = hashlib.pbkdf2_hmac("sha256", longest, bytes(range(16)), 10000)
+        blank = hashlib.pbkdf2_hmac("sha256", b"", bytes(range(16)), 10000)
+        self.run_case("crypto", expected.hex(), long_key.hex(), blank.hex())
 
     def test_codec_independent_fixture(self):
         path = Path(self.tmp.name) / "seed.bin"

@@ -670,6 +670,7 @@ int fm_link_decode(const uint8_t *p,unsigned n,const char *source,struct desk_la
     static const uint8_t clsid[16]={1,0x14,2,0,0,0,0,0,0xc0,0,0,0,0,0,0,0x46};
     if (n<76 || n>DESK_LINK_BYTES || desk_link_get32(p)!=76 || memcmp(p+4,clsid,16)) return -EINVAL;
     memset(r,0,sizeof(*r)); r->show=desk_link_get32(p+60); r->icon_index=(int32_t)desk_link_get32(p+56);
+    r->hotkey=p[64]|(uint32_t)p[65]<<8;
     if (r->show!=1 && r->show!=3 && r->show!=7) r->show=1;
     uint32_t flags=desk_link_get32(p+20); unsigned at=76; int e=0;
     if (flags&1) { if (n-at<2) return -EINVAL; unsigned size=p[at]|(unsigned)p[at+1]<<8; at+=2; if (size>n-at) return -EINVAL; at+=size; }
@@ -722,6 +723,23 @@ int fm_link_read(const struct fm_vfs *fs,const char *path,struct desk_launch_rec
 {
     uint8_t *p; unsigned n; int e=op_read(fs,path,&p,DESK_LINK_BYTES,&n); if (e) return e;
     e=fm_link_decode(p,n,path,r); free(p); return e;
+}
+/* Properties must not recreate a deleted link or replace a later edit. */
+int fm_link_update(const struct fm_vfs *fs,const char *path,const struct desk_launch_record *before,struct desk_launch_record *after)
+{
+    struct desk_launch_record *current=malloc(sizeof(*current));
+    uint8_t *bytes=malloc(DESK_LINK_BYTES);
+    if (!current || !bytes) { free(current); free(bytes); return -ENOMEM; }
+    int e=fm_link_read(fs,path,current);
+    if (!e && memcmp(current,before,sizeof(*current))) e=-EBUSY;
+    if (!e && !desk_launch_valid(after)) e=-EINVAL;
+    if (!e) {
+        fm_link_identity(fs,after);
+        unsigned n=desk_link_encode(after,bytes,DESK_LINK_BYTES);
+        e=n ? op_publish(fs,path,bytes,n) : -EINVAL;
+        if (!e && du_file_icons_invalidate) du_file_icons_invalidate();
+    }
+    free(current); free(bytes); return e;
 }
 /* Resolve into a private candidate. A unique saved inode/metadata match is
  * automatic; weaker name/time matches require confirmation. Both use the
@@ -1176,7 +1194,7 @@ int fm_association_uses_dde(const char *path,const char *verb)
     e=fm_registry_get(key,"",command,sizeof(command));
     return e==-ENOENT ? 0 : e ? e : command[0]!=0;
 }
-static int op_pif(const struct fm_vfs *fs,const char *path,struct desk_launch_record *r)
+int fm_pif_read(const struct fm_vfs *fs,const char *path,struct desk_launch_record *r)
 {
     uint8_t *p; unsigned n; int e=op_read(fs,path,&p,DESK_LINK_BYTES,&n); if (e) return e;
     /* Windows PIF's original 369-byte standard block: executable[63] at
@@ -1237,7 +1255,7 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
         const char *ext=suffix(fm_basename(current));
         if (ext && (!compare(ext,"lnk") || !compare(ext,"pif"))) {
             if (depth==8) { e=-EINVAL; break; }
-            e=!compare(ext,"lnk") ? fm_link_read(fs,current,link) : op_pif(fs,current,link); if (e) break;
+            e=!compare(ext,"lnk") ? fm_link_read(fs,current,link) : fm_pif_read(fs,current,link); if (e) break;
             struct fm_link_resolution local=resolution ? *resolution : (struct fm_link_resolution){0};
             e=!compare(ext,"lnk") ? fm_link_repair(fs,current,link,&local) : fm_link_recover(fs,link,&local);
             if(resolution && (local.result!=FM_LINK_UNCHANGED || resolution->result!=FM_LINK_REPAIRED))*resolution=local;
@@ -1306,25 +1324,160 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
     }
     free(current); free(link); return e;
 }
-int fm_shellnew(struct fm_model *m,const char *ext,char out[FM_PATH])
+/* fx-explorer: one registry value's raw bytes and type (ShellNew\Data). */
+static int op_registry_raw(uint32_t root,const char *key,const char *name,uint8_t **out,unsigned *n,unsigned *type)
+{
+    struct w32r_reply *r=NULL; int e=op_reg(W32R_OPEN,root,key,"",0,NULL,0,&r); if (e) return e;
+    uint32_t handle=r->key; free(r); r=NULL;
+    e=op_reg(W32R_QUERY,handle,"",name,0,NULL,0,&r);
+    if (!e && r->name_bytes) e=-EINVAL;
+    if (!e) {
+        *out=malloc(r->data_bytes ? r->data_bytes : 1);
+        if (!*out) e=-ENOMEM; else { memcpy(*out,r+1,r->data_bytes); *n=r->data_bytes; *type=r->type; }
+    }
+    free(r); op_reg_close(handle); return e;
+}
+/* The New menu's name for a registered extension: its type's description
+ * (Windows 98 shows "Text Document", "Bitmap Image"...). */
+int fm_shellnew_label(const char *ext,char *out,unsigned cap)
+{
+    char progid[260]; out[0]=0;
+    int e=fm_registry_get(ext,"",progid,sizeof(progid));
+    if (!e && progid[0] && !strchr(progid,'\\') && !strchr(progid,'/')) e=fm_registry_get(progid,"",out,cap);
+    if (e && e!=-ENOENT) return e;
+    if (!out[0]) {
+        char upper[64]; unsigned k=0;
+        for (const char *p=ext[0]=='.' ? ext+1 : ext;*p && k+1<sizeof(upper);p++) upper[k++]=(char)(*p>='a' && *p<='z' ? *p-32 : *p);
+        upper[k]=0; snprintf(out,cap,_("%s File"),upper);
+    }
+    return 0;
+}
+/* ShellNew (Microsoft, "Extending the New Submenu"): Command runs a program,
+ * Data writes its bytes, FileName copies a template (ShellNew folder or a
+ * path), NullFile creates an empty file. Returns 1 with *command filled
+ * for Command, 0 with out naming the created file, or -errno. */
+int fm_shellnew_ex(struct fm_model *m,const char *ext,char out[FM_PATH],struct desk_launch_record *command)
 {
     if (!ext || ext[0]!='.' || !ext[1] || strlen(ext)>=64 || strchr(ext,'/') || strchr(ext,'\\')) return -EINVAL;
-    char key[96],template_path[FM_PATH],name[FM_NAME]; snprintf(key,sizeof(key),"%s\\ShellNew",ext);
-    int e=fm_registry_get(key,"FileName",template_path,sizeof(template_path));
-    uint8_t *data=NULL; unsigned n=0;
-    if (e==-ENOENT) { char value[8]; e=fm_registry_get(key,"NullFile",value,sizeof(value)); }
-    else if (!e) {
-        char path[FM_PATH];
-        if (template_path[0]!='/' && !(template_path[0] && template_path[1]==':')) e=fm_join(path,"/Windows/ShellNew",template_path);
-        else e=fm_posix_path(path,template_path);
-        if (!e) e=op_read(&m->fs,path,&data,1024*1024,&n);
-    }
-    if (!e) e=fm_unique(m,_("New Document"),ext,name);
+    char key[96],*value=malloc(FM_PATH),name[FM_NAME],label[260]; snprintf(key,sizeof(key),"%s\\ShellNew",ext);
+    if (!value) return -ENOMEM;
+    uint8_t *data=NULL; unsigned n=0,type=0;
+    int e=fm_shellnew_label(ext,label,sizeof(label));
+    char base[300]; snprintf(base,sizeof(base),_("New %s"),label);
+    for (char *p=base;*p;p++) if (strchr("\\/:*?\"<>|",*p)) *p='-';
+    if (!e) e=fm_unique(m,base,ext,name);
     if (!e) e=fm_join(out,m->path,name);
+    unsigned command_type=0; int found=e ? e : op_registry_string(W32R_HKCR,key,"Command",value,FM_PATH,&command_type);
+    if (!e && !found) {
+        if (!command) { free(value); return -ENOEXEC; }
+        e=fm_command_record(value,out,command); free(value);
+        return e ? e : 1;
+    }
+    if (!e && found!=-ENOENT && found!=-EINVAL) e=found;
+    if (!e) {
+        int r=op_registry_raw(W32R_HKCR,key,"Data",&data,&n,&type);
+        if (!r) {
+            if (type==1 || type==2) {   /* REG_SZ: the string's characters, without its terminator */
+                if (n<2 || (n&1)) e=-EINVAL;
+                else {
+                    char *text=malloc(n*2+1); unsigned length=n/2; while (length && !data[length*2-2] && !data[length*2-1]) length--;
+                    if (!text) e=-ENOMEM; else e=op_string(data,length,1,text,n*2+1);
+                    if (!e) { free(data); data=(uint8_t *)text; n=(unsigned)strlen(text); } else free(text);
+                }
+            } else if (type!=3) e=-EINVAL;   /* REG_BINARY bytes as they are */
+        } else if (r!=-ENOENT) e=r;
+        else {
+            r=fm_registry_get(key,"FileName",value,FM_PATH);
+            if (!r) {
+                char path[FM_PATH];
+                if (value[0]!='/' && !(value[0] && value[1]==':')) r=fm_join(path,"/Windows/ShellNew",value);
+                else r=fm_posix_path(path,value);
+                if (!r) r=op_read(&m->fs,path,&data,1024*1024,&n);
+                e=r;
+            } else if (r==-ENOENT) { char empty[8]; e=fm_registry_get(key,"NullFile",empty,sizeof(empty)); }
+            else e=r;
+        }
+    }
     if (!e) e=fm_write_new(&m->fs,out,data,n);
-    free(data); return e;
+    free(data); free(value); return e;
 }
+int fm_shellnew(struct fm_model *m,const char *ext,char out[FM_PATH]) { return fm_shellnew_ex(m,ext,out,NULL); }
 
+/* fx-explorer: delete a registry key with its subkeys (RegDeleteKey on
+ * Windows 98 removes a whole branch; the server's DELETE_KEY wants leaves). */
+static int op_registry_delete_tree(uint32_t root,const char *key,unsigned depth)
+{
+    if (depth>8) return -ELOOP;
+    char child[260],sub[700];
+    for (unsigned guard=0;guard<256;guard++) {
+        int e=op_registry_root_enum(root,key,0,child,sizeof(child));
+        if (e==-ENOENT) break;
+        if (e) return e;
+        if (snprintf(sub,sizeof(sub),"%s\\%s",key,child)>=(int)sizeof(sub)) return -ENAMETOOLONG;
+        e=op_registry_delete_tree(root,sub,depth+1); if (e) return e;
+    }
+    struct w32r_reply *r=NULL; int e=op_reg_access(1,0x2001fu,W32R_DELETE_KEY,root,key,"",0,NULL,0,&r); free(r);
+    return e==-ENOENT ? 0 : e;
+}
+static int op_verb_standard(const char *name)
+{ return !compare(name,"open") ? 0 : !compare(name,"edit") ? 1 : !compare(name,"print") ? 2 : -1; }
+static int op_verb_valid(const char *name)
+{
+    if (!name || !name[0] || strlen(name)>=64 || strchr(name,'\\') || strchr(name,'/')) return 0;
+    for (const unsigned char *p=(const unsigned char *)name;*p;p++) if (*p<32 || *p==127) return 0;
+    return 1;
+}
+static int op_verb_read(const char *progid,const char *verb,char *label,unsigned label_cap,char *command,unsigned command_cap,unsigned *type,
+                        char *fields[4],const unsigned caps[4])
+{
+    char key[400]; snprintf(key,sizeof(key),"%s\\shell\\%s",progid,verb);
+    int e=fm_registry_get(key,"",label,label_cap); if (e==-ENOENT) { label[0]=0; e=0; } if (e) return e;
+    snprintf(key,sizeof(key),"%s\\shell\\%s\\command",progid,verb);
+    command[0]=0; *type=0; e=op_registry_string(W32R_HKCR,key,"",command,command_cap,type); if (e==-ENOENT) e=0; if (e) return e;
+    const char *suffixes[]={"","\\application","\\topic","\\ifexec"};
+    for (unsigned k=0;k<4;k++) {
+        fields[k][0]=0; snprintf(key,sizeof(key),"%s\\shell\\%s\\ddeexec%s",progid,verb,suffixes[k]);
+        e=fm_registry_get(key,"",fields[k],caps[k]); if (e==-ENOENT) e=0; if (e) return e;
+    }
+    return 0;
+}
+static int op_verb_write(const char *progid,const char *verb,const char *label,const char *command,unsigned type,const char *const fields[4])
+{
+    char key[400]; int e=0;
+    if (label) { snprintf(key,sizeof(key),"%s\\shell\\%s",progid,verb); e=fm_registry_set(key,"",label); }
+    snprintf(key,sizeof(key),"%s\\shell\\%s\\command",progid,verb); if (!e) e=op_registry_set(type==2?2:1,W32R_HKCR,key,"",command);
+    const char *suffixes[]={"","\\application","\\topic","\\ifexec"};
+    int dde=0; for (unsigned k=0;k<4;k++) dde|=fields[k][0]!=0;
+    snprintf(key,sizeof(key),"%s\\shell\\%s\\ddeexec",progid,verb);
+    if (!dde) { if (!e) e=op_registry_delete_tree(W32R_HKCR,key,0); return e; }
+    for (unsigned k=0;k<4 && !e;k++) {
+        snprintf(key,sizeof(key),"%s\\shell\\%s\\ddeexec%s",progid,verb,suffixes[k]);
+        e=fm_registry_set(key,"",fields[k]);
+    }
+    return e;
+}
+int fm_type_verbs(const char *path,struct fm_verb_name *out,unsigned cap)
+{
+    char ext[64],cls[260],key[400],standard[64]=""; int e=op_extension(path,ext); if (e) return e==-ENOENT ? 0 : e;
+    e=fm_registry_get(ext,"",cls,sizeof(cls)); if (e) return e==-ENOENT ? 0 : e;
+    if (!cls[0] || strchr(cls,'\\') || strchr(cls,'/')) return 0;
+    snprintf(key,sizeof(key),"%s\\shell",cls); e=fm_registry_get(key,"",standard,sizeof(standard)); if (e && e!=-ENOENT) return e;
+    unsigned n=0;
+    for (unsigned i=0;i<256 && n<cap;i++) {
+        char name[64]; e=fm_registry_enum(key,i,name,sizeof(name));
+        if (e==-ENOENT) break; if (e) return e;
+        if (!op_verb_valid(name)) continue;
+        char sub[400],command[8]; snprintf(sub,sizeof(sub),"%s\\%s\\command",key,name);
+        unsigned type=0; int c=op_registry_string(W32R_HKCR,sub,"",command,sizeof(command),&type);
+        if (c==-ENOENT) continue;   /* a key without a command is not an action */
+        snprintf(out[n].name,sizeof(out[n].name),"%s",name);
+        snprintf(sub,sizeof(sub),"%s\\%s",key,name);
+        if (fm_registry_get(sub,"",out[n].label,sizeof(out[n].label))) out[n].label[0]=0;
+        if (standard[0] && !compare(name,standard) && n) { struct fm_verb_name t=out[n]; memmove(out+1,out,n*sizeof(*out)); out[0]=t; }
+        n++;
+    }
+    return (int)n;
+}
 int fm_filetype_get(struct fm_filetype *t)
 {
     char key[400]; int e=fm_registry_get(t->extension,"",t->progid,sizeof(t->progid));
@@ -1351,6 +1504,24 @@ int fm_filetype_get(struct fm_filetype *t)
             e=fm_registry_get(key,"",fields[k],caps[k]);if(e && e!=-ENOENT)return e;
         }
     }
+    /* fx-explorer: displayed names of the standard verbs and every other verb. */
+    t->verb_count=t->loaded_count=0; memset(t->removed,0,sizeof(t->removed));
+    for (unsigned i=0;i<3;i++) {
+        snprintf(key,sizeof(key),"%s\\shell\\%s",t->progid,verbs[i]);
+        e=fm_registry_get(key,"",t->labels[i],sizeof(t->labels[i])); if (e==-ENOENT) { t->labels[i][0]=0; e=0; } if (e) return e;
+    }
+    snprintf(key,sizeof(key),"%s\\shell",t->progid);
+    for (unsigned i=0;i<256 && t->verb_count<FM_VERBS;i++) {
+        char name[64]; e=fm_registry_enum(key,i,name,sizeof(name));
+        if (e==-ENOENT) { e=0; break; } if (e) return e;
+        if (!op_verb_valid(name) || op_verb_standard(name)>=0) continue;
+        struct fm_verb *v=&t->verbs[t->verb_count];
+        char *fields[]={v->dde.command,v->dde.application,v->dde.topic,v->dde.ifexec};
+        const unsigned caps[]={sizeof(v->dde.command),sizeof(v->dde.application),sizeof(v->dde.topic),sizeof(v->dde.ifexec)};
+        snprintf(v->name,sizeof(v->name),"%s",name);
+        e=op_verb_read(t->progid,name,v->label,sizeof(v->label),v->command,sizeof(v->command),&v->command_type,fields,caps); if (e) return e;
+        snprintf(t->loaded[t->loaded_count++],64,"%s",name); t->verb_count++;
+    }
     struct w32r_reply *r=NULL; e=op_reg(W32R_OPEN,W32R_HKCR,t->progid,"",0,NULL,0,&r);
     if (e) return e;
     uint32_t handle=r->key; free(r); r=NULL;
@@ -1372,6 +1543,7 @@ int fm_filetype_set(const struct fm_filetype *t)
     snprintf(key,sizeof(key),"%s\\shell",t->progid); if (!e) e=fm_registry_set(key,"",t->verb);
     static const char *const verbs[]={"open","edit","print"};
     for (unsigned i=0;i<3 && !e;i++) {
+        if (t->removed[i]) { snprintf(key,sizeof(key),"%s\\shell\\%s",t->progid,verbs[i]); e=op_registry_delete_tree(W32R_HKCR,key,0); continue; }
         snprintf(key,sizeof(key),"%s\\shell\\%s\\command",t->progid,verbs[i]); e=op_registry_set(t->command_types[i]==2?2:1,W32R_HKCR,key,"",t->commands[i]);
         const char *fields[]={t->dde[i].command,t->dde[i].application,t->dde[i].topic,t->dde[i].ifexec};
         const char *suffixes[]={"","\\application","\\topic","\\ifexec"};
@@ -1379,6 +1551,20 @@ int fm_filetype_set(const struct fm_filetype *t)
             snprintf(key,sizeof(key),"%s\\shell\\%s\\ddeexec%s",t->progid,verbs[i],suffixes[k]);
             e=fm_registry_set(key,"",fields[k]);
         }
+        if (!e && t->labels[i][0]) { snprintf(key,sizeof(key),"%s\\shell\\%s",t->progid,verbs[i]); e=fm_registry_set(key,"",t->labels[i]); }
+    }
+    /* fx-explorer: the other verbs; one loaded but no longer listed is removed. */
+    for (unsigned i=0;i<t->verb_count && !e;i++) {
+        const struct fm_verb *v=&t->verbs[i];
+        if (!op_verb_valid(v->name) || op_verb_standard(v->name)>=0 || !v->command[0]) { e=-EINVAL; break; }
+        for (unsigned j=0;j<i;j++) if (!compare(t->verbs[j].name,v->name)) e=-EEXIST;
+        const char *fields[]={v->dde.command,v->dde.application,v->dde.topic,v->dde.ifexec};
+        if (!e) e=op_verb_write(t->progid,v->name,v->label,v->command,v->command_type,fields);
+    }
+    for (unsigned i=0;i<t->loaded_count && !e;i++) {
+        int kept=0; for (unsigned j=0;j<t->verb_count;j++) kept|=!compare(t->loaded[i],t->verbs[j].name);
+        if (kept || !op_verb_valid(t->loaded[i])) continue;
+        snprintf(key,sizeof(key),"%s\\shell\\%s",t->progid,t->loaded[i]); e=op_registry_delete_tree(W32R_HKCR,key,0);
     }
     struct w32r_reply *r=NULL;
     if (!e) e=op_reg(W32R_CREATE,W32R_HKCR,t->progid,"",0,NULL,0,&r);

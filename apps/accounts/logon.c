@@ -80,15 +80,15 @@ int acct_logon_challenged(struct acct_logon *l, const struct acct_subject *accou
 int acct_logon_submit(struct acct_logon *l, const struct acct_subject *ui, const void *v, size_t n, void *relay)
 {
     const uint8_t *p=v;
-    if(!p || n!=208 || !relay || !ui || ui->role!=2 || ui->service!=5 || !l->kernel.peer_alive(l->kernel.ctx,ui)) return -EACCES;
+    if(!p || n!=ACCT_SUBMIT_BYTES || !relay || !ui || ui->role!=2 || ui->service!=5 || !l->kernel.peer_alive(l->kernel.ctx,ui)) return -EACCES;
     struct acct_logon_attempt *a=find(l,a64(p+8));
     if(!a || !a->resolved || a->submitted || a->challenge.action==5 ||
         l->kernel.same_link(l->kernel.ctx,&a->ui,ui)!=1 || current(l,&a->challenge) ||
         l->kernel.monotonic_ms(l->kernel.ctx)-a->started>=5000) return -EAGAIN;
-    uint8_t body[272]; acct_challenge_encode(&a->challenge,0,body,64); memcpy(body+64,p,208);
-    struct acct_request q={0}; int e=acct_body_decode(1,a->challenge.action,body,272,a->challenge.accounts_generation,&q);
+    uint8_t body[ACCT_AUTH_BODY_BYTES]; acct_challenge_encode(&a->challenge,0,body,64); memcpy(body+64,p,ACCT_SUBMIT_BYTES);
+    struct acct_request q={0}; int e=acct_body_decode(1,a->challenge.action,body,ACCT_AUTH_BODY_BYTES,a->challenge.accounts_generation,&q);
     if(!e && (a->begin.selector==1?q.name[0]!=0:!acct_name_equal(q.name,a->begin.name))) e=-EINVAL;
-    if(!e) { memcpy(relay,body,272); a->submitted=1; }
+    if(!e) { memcpy(relay,body,ACCT_AUTH_BODY_BYTES); a->submitted=1; }
     acct_wipe(&q,sizeof(q)); acct_wipe(body,sizeof(body)); return e;
 }
 int acct_logon_outcome(struct acct_logon *l, const struct acct_subject *account, uint64_t generation,

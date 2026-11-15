@@ -113,10 +113,35 @@ static int write_file(void *ctx, int fd, const void *p, unsigned n) { (void)ctx;
 static int sync_file(void *ctx, int fd) { (void)ctx;int h,r=net_io(fd,NULL,0,2,&h);return h?r:fsync(fd)?-errno:0; }
 static int close_file(void *ctx, int fd) { (void)ctx;int h,r=net_io(fd,NULL,0,3,&h);return h?r:close(fd)?-errno:0; }
 
+/* fx-explorer: a copied item keeps its attributes and a file its last
+ * modification time, as Windows CopyFile does ("File attributes for the
+ * existing file are copied to the new file"; the copy is new, so its
+ * creation time is the copy's own, and the archive bit marks it changed).
+ * A move within a volume is a rename and keeps everything. */
+static int copy_metadata(void *ctx, const char *path, const struct fm_meta *m)
+{
+    (void)ctx;
+    int handled=0,network=net_metadata(path,m,&handled); if (handled) return network;
+#if defined(__ciuki__) || defined(__i386__)
+    struct ciuki_file_info info={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(info),.modified=m->modified,
+        .attributes=m->type==FM_DIR ? m->attributes&(CIUKI_ATTR_READONLY|CIUKI_ATTR_HIDDEN|CIUKI_ATTR_SYSTEM) :
+                    (m->attributes&(CIUKI_ATTR_READONLY|CIUKI_ATTR_HIDDEN|CIUKI_ATTR_SYSTEM))|CIUKI_ATTR_ARCHIVE};
+    uint32_t mask=CIUKI_FILE_INFO_ATTRIBUTES|(m->type==FM_FILE ? CIUKI_FILE_INFO_MODIFIED : 0u);
+    return ciuki_file_info_set(path,mask,&info) ? -errno : 0;
+#else
+    struct stat s; if (stat(path,&s)) return -errno;
+    if (m->type==FM_FILE) {
+        const struct timespec times[2]={{.tv_nsec=UTIME_OMIT},{.tv_sec=(time_t)m->modified}};
+        if (utimensat(AT_FDCWD,path,times,0)) return -errno;
+    }
+    mode_t mode=(m->attributes&1u) ? (s.st_mode&~(mode_t)0222)&07777 : (s.st_mode|0200)&07777;
+    return chmod(path,mode) ? -errno : 0;
+#endif
+}
 const struct fm_vfs *fm_native_vfs(void)
 {
     static const struct fm_vfs fs = {NULL, list, metadata_stat, make_dir, move, remove_file, remove_dir,
-                                     open_file, read_file, write_file, sync_file, close_file, NULL, NULL, NULL, NULL};
+                                     open_file, read_file, write_file, sync_file, close_file, copy_metadata, NULL, NULL, NULL};
     return &fs;
 }
 

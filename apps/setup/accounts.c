@@ -31,9 +31,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-int st_password_valid(const char *s) { return acct_password_valid(s, 0); }
+/* fx-accounts2: any password of 0..127 bytes; a Windows-like new name. */
+int st_password_valid(const char *s) { return acct_password_valid(s); }
 int st_account_name_valid(const char *s)
-{ return s && acct_name_valid(s) && !acct_reserved_name(s); }
+{ return s && acct_name_new_valid(s) && !acct_reserved_name(s); }
 
 void st_secret_wipe(void *p, size_t n) { acct_wipe(p, n); }
 
@@ -60,6 +61,9 @@ int st_seed_build(uint8_t out[CIUKI_PROVISION_SEED_BYTES], const char *name, con
         memcpy(r[0].salt, salts, 16); memcpy(r[2].salt, salts + 16, 16);
         e = acct_derive(recovery_password, r[0].salt, ACCT_ITERATIONS, r[0].verifier);
         if (!e) e = acct_derive(user_password, r[2].salt, ACCT_ITERATIONS, r[2].verifier);
+        /* fx-accounts2: a blank password is allowed (console logon only). */
+        if (!recovery_password[0]) r[0].flags |= ACCT_BLANK;
+        if (!user_password[0]) r[2].flags |= ACCT_BLANK;
     }
     size_t n = 0;
     if (!e) e = acct_encode(d, 1, out, CIUKI_PROVISION_SEED_BYTES, &n);

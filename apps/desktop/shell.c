@@ -14,6 +14,7 @@
 #include "../files/link_recovery.h"
 #include "input_text.h"
 #include "catalog.h"
+#include "builtin_link.h"
 #include "quickview.h"
 #include "l10n.h"
 #include <ctype.h>
@@ -435,6 +436,17 @@ const char *desk_program_menu_label(const char *name)
 { const struct program_info *p=program_find(name);return p ? p->label : name; }
 const char *desk_program_category(const char *name)
 { const struct program_info *p = program_find(name); return p ? p->category : "developer"; }
+static int builtin_snapshot(const struct desktop *d,const char *program,const char *argument)
+{
+    char source[260]; if (desk_builtin_path(source,d->sh.profile.root,program,argument)) return -1;
+    for (unsigned i=0;i<d->v3_link_count;i++) if (d->v3_links[i].desktop==2 && !strcmp(source,d->v3_links[i].source)) return (int)i;
+    return -1;
+}
+static int properties_link_path(const char *path)
+{
+    size_t n=strlen(path);
+    return (n>=4 && !strcasecmp(path+n-4,".lnk")) || (n>=6 && !strcasecmp(path+n-6,".ciuki"));
+}
 static int program_index(const struct desktop *d, const char *name)
 {
     for (unsigned i = 0; i < d->program_count; i++) if (!strcmp(d->programs[i].name, name)) return (int)i;
@@ -991,6 +1003,10 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             item_text(m,C_("menu:icon","&Delete"), "edit-delete", SH_ACT_FILE, DF_DELETE,0);
         } else if (icon_can_rename(d,d->sh.menu_owner))
             item_text(m,C_("icon rename","Rena&me"),NULL,SH_ACT_RENAME,d->sh.menu_owner,0);
+        if (d->sh.menu_owner>=0 && d->sh.menu_owner<d->sh.icon_count &&
+            (d->sh.icons[d->sh.menu_owner].action==SH_ACT_WIN32_LINK || (d->sh.menu_owner>=3 && d->sh.icons[d->sh.menu_owner].action==SH_ACT_LAUNCH) ||
+             (icon_is_entry(d,d->sh.menu_owner) && properties_link_path(d->sh.icons[d->sh.menu_owner].argument))))
+            item(m,_("Find Target..."),NULL,SH_ACT_ICON_TARGET,d->sh.menu_owner,0);
         separator(m);
         item_text(m, C_("menu:icon","P&roperties"), "document-properties", SH_ACT_ICON_PROPERTIES, d->sh.menu_owner, 0);
         break;
@@ -1098,11 +1114,35 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         for (unsigned k=0;k<CFG_TOOLBARS;k++) if (d->sh.cfg.toolbar_folder[k][0])
             item(m,custom_basename(d->sh.cfg.toolbar_folder[k]),"folder",SH_ACT_SUBMENU,SH_MENU_FOLDER_BASE+SH_ROOT_CUSTOM+(int)k,0);
         break;
+    case SH_MENU_LINK_ITEM:
+        item(m,_("Open"),NULL,SH_ACT_WIN32_LINK,d->sh.menu_owner,SH_ITEM_DEFAULT);
+        item(m,_("Find Target..."),NULL,SH_ACT_LINK_TARGET,d->sh.menu_owner,0);
+        item(m,_("Properties"),"document-properties",SH_ACT_LINK_PROPERTIES,d->sh.menu_owner,0);
+        break;
+    case SH_MENU_WIN32_ITEM:
+        item(m,_("Open"),NULL,SH_ACT_WIN32_PROGRAM,d->sh.menu_owner,SH_ITEM_DEFAULT);
+        item(m,_("Find Target..."),NULL,SH_ACT_WIN32_TARGET,d->sh.menu_owner,0);
+        item(m,_("Properties"),"document-properties",SH_ACT_WIN32_PROPERTIES,d->sh.menu_owner,0);
+        break;
+    case SH_MENU_BUILTIN_ITEM:
+        item(m,_("Open"),NULL,SH_ACT_LAUNCH,d->sh.menu_owner,SH_ITEM_DEFAULT);
+        item(m,_("Find Target..."),NULL,SH_ACT_BUILTIN_TARGET,d->sh.menu_owner,0);
+        item(m,_("Properties"),"document-properties",SH_ACT_BUILTIN_PROPERTIES,d->sh.menu_owner,0);
+        break;
+    case SH_MENU_GAME_ITEM:
+        item(m,_("Open"),NULL,SH_ACT_GAME,d->sh.menu_owner,SH_ITEM_DEFAULT);
+        item(m,_("Find Target..."),NULL,SH_ACT_GAME_TARGET,d->sh.menu_owner,0);
+        item(m,_("Properties"),"document-properties",SH_ACT_GAME_SETTINGS,d->sh.menu_owner,0);
+        item(m,_("Game data..."),NULL,SH_ACT_GAME_DATA,d->sh.menu_owner,0);
+        break;
     case SH_MENU_START_ITEM:
         item(m,_("Open"),NULL,SH_ACT_START_OPEN,0,SH_ITEM_DEFAULT);
         item(m,_("Delete"),NULL,SH_ACT_START_DELETE,0,0);
         item(m,_("Rename"),NULL,SH_ACT_START_RENAME,0,0);
         item(m,_("Explore"),NULL,SH_ACT_START_EXPLORE,0,0);
+        if (d->sh.custom && d->sh.custom_item>=0 && (unsigned)d->sh.custom_item<d->sh.custom->count &&
+            properties_link_path(d->sh.custom->entries[d->sh.custom_item].path))
+            item(m,_("Find Target..."),NULL,SH_ACT_START_TARGET,0,0);
         item(m,_("Properties"),"document-properties",SH_ACT_START_PROPERTIES,0,0);
         break;
     default:
@@ -1131,6 +1171,16 @@ static void layout(struct desktop *d, struct sh_menu *m, int32_t x, int32_t y, i
 {
     struct desk_theme role; const struct desk_theme *saved=desk_theme_role(&role,AP_MENU);
     int32_t widest = 0;
+    for (int k=0;k<m->count;k++) {
+        struct sh_item *it=&m->items[k]; int link=-1;
+        if (it->action==SH_ACT_GAME && it->arg>=0 && (unsigned)it->arg<DESK_GAME_COUNT)
+            link=builtin_snapshot(d,"dosbox",desk_games[it->arg].command);
+        else if (it->action==SH_ACT_LAUNCH && it->arg>=0 && (unsigned)it->arg<d->program_count)
+            link=builtin_snapshot(d,d->programs[it->arg].name,NULL);
+        else if (it->action==SH_ACT_WIN32_PROGRAM && it->arg>=0 && (size_t)it->arg<sizeof(programs)/sizeof(programs[0]) && programs[it->arg].target)
+            link=builtin_snapshot(d,"win32",programs[it->arg].target);
+        if (link>=0) { it->action=SH_ACT_WIN32_LINK; it->arg=(int16_t)link; }
+    }
     for (int k = 0; k < m->count; k++) {
         int32_t w = du_text_width(m->items[k].label);
         if (w > widest) widest = w;
@@ -1294,8 +1344,30 @@ static void menu_highlight(struct desktop *d,struct sh_menu *m,int hot)
     m->hot=hot;
 }
 static void icon_open(struct desktop *d, int index);
+/* A builtin becomes a normal per-user link at its first inspection.
+ * Read through the native adapter only on activation, never while painting. */
+static int builtin_launch(struct desktop *d,const char *program,const char *argument)
+{
+    int link=builtin_snapshot(d,program,argument);
+    if (link<0 || !d->v3_launch) return 0;
+    int e=desk_link_launch(d,(unsigned)link);
+    if (e<0) desk_shell_notify_error(d,_("Cannot open shortcut or item"),e);
+    return 1;
+}
+static void builtin_properties(struct desktop *d,const char *program,const char *argument,const char *label,int find)
+{
+    char prog[80],args[DESK_ARG_MAX+1],name[96];
+    int n=snprintf(args,sizeof(args),"--builtin-argument=%s",argument ? argument : "");
+    if (n<0 || (size_t)n>=sizeof(args)) return;
+    snprintf(prog,sizeof(prog),"--builtin-program=%s",program);
+    snprintf(name,sizeof(name),"--builtin-label=%.63s",label);
+    desk_menu_close(d);
+    if (desk_task_launch_args(d,"files",(const char *const[]){find ? "--builtin-find-target" : "--builtin-properties",prog,args,name},4)<0)
+        desk_shell_message(d,_("Properties"),_("The Properties window could not be opened."),1);
+}
 static void launch_named(struct desktop *d, const char *name, const char *argument)
 {
+    if (strcmp(name,"files") && builtin_launch(d,name,argument)) return;
     int r = desk_task_launch(d, name, argument);
     if (r < 0) {
         if (!strcmp(name,"tasks")) d->sh.close_program=0;
@@ -1327,6 +1399,7 @@ int desk_launch_game(struct desktop *d, int index, const char *kernel)
         desk_shell_message(d,_("Games"),_("This bundled game has been removed. Reinstall CiukiOS to restore it."),1);return -ENOENT;
     }
     if (kernel && strcmp(kernel,"unified")) return -EINVAL;
+    if (!kernel && builtin_launch(d,"dosbox",desk_games[index].command)) return 0;
     char name[48], choice[32];
     snprintf(name, sizeof(name), "--name=%s", desk_games[index].title);
     snprintf(choice, sizeof(choice), "--dos-kernel=%s", kernel ? kernel : "");
@@ -1343,6 +1416,11 @@ int desk_launch_game(struct desktop *d, int index, const char *kernel)
     return r;
 }
 static void launch_game(struct desktop *d, int index) { (void)desk_launch_game(d, index, NULL); }
+static void game_program_properties(struct desktop *d,unsigned game)
+{
+    if (!game || game>DESK_GAME_COUNT) return;
+    builtin_properties(d,"dosbox",desk_games[game-1].command,desk_games[game-1].label,0);
+}
 void desk_game_properties(struct desktop *d,unsigned game)
 {
     if (!game || game>DESK_GAME_COUNT || d->sh.save_busy) return;
@@ -1443,13 +1521,13 @@ static void act(struct desktop *d, const struct sh_item *it)
             else if (it->action==SH_ACT_START_DELETE) custom_request(d,SH_EDIT_DELETE,e->path,NULL,NULL);
             else if (it->action==SH_ACT_START_RENAME) { strcpy(d->sh.prompt_path,e->path);custom_prompt(d,3,e->label); }
             else if (it->action==SH_ACT_START_PROPERTIES) {
-                int game=-1;for (unsigned k=0;k<DESK_GAME_COUNT;k++) if (!strcmp(e->label,desk_games[k].label)) game=(int)k;
-                if (game>=0) desk_game_properties(d,(unsigned)game+1);
-                else { char arg[CFG_PATH_MAX+16];snprintf(arg,sizeof(arg),"--properties=%s",e->path);launch_named(d,"files",arg); }
+                char arg[CFG_PATH_MAX+16];snprintf(arg,sizeof(arg),"--properties=%s",e->path);launch_named(d,"files",arg);
             } else launch_named(d,"files",d->sh.custom->folders[e->parent]);
         }
         break;
-    case SH_ACT_LAUNCH: d->action = it->arg; break;
+    case SH_ACT_LAUNCH:
+        if (it->arg>=0 && (unsigned)it->arg<d->program_count && builtin_launch(d,d->programs[it->arg].name,NULL)) break;
+        d->action = it->arg; break;
     case SH_ACT_ABOUT: desk_about(d); break;
     case SH_ACT_HELP: launch_named(d, "help", NULL); break;
     case SH_ACT_DISK_TOOL:
@@ -1477,6 +1555,7 @@ static void act(struct desktop *d, const struct sh_item *it)
         int result=-ENOENT;
         if (it->arg>=0 && (size_t)it->arg<sizeof(programs)/sizeof(programs[0]) &&
             programs[it->arg].target && d->v3_launch) {
+            if (builtin_launch(d,"win32",programs[it->arg].target)) break;
             struct desk_launch_record *record=calloc(1,sizeof(*record));
             if (record) {
                 snprintf(record->label,sizeof(record->label),"%s",_(programs[it->arg].label));
@@ -1596,6 +1675,41 @@ static void act(struct desktop *d, const struct sh_item *it)
         break;
     case SH_ACT_ICON_FIND: desk_shell_find(d, it->arg); break;
     case SH_ACT_NET_DRIVE: shell_files_args(d,it->arg ? "--disconnect-drive" : "--map-drive","Computer"); break; /* l10n-ignore: the Files argument */
+    case SH_ACT_LINK_PROPERTIES: desk_shortcut_properties(d,(unsigned)it->arg,0); break;
+    case SH_ACT_LINK_TARGET:
+        if (it->arg>=0 && (unsigned)it->arg<d->v3_link_count) {
+            char arg[FM_PATH+16];snprintf(arg,sizeof(arg),"--find-target=%s",d->v3_links[it->arg].source);launch_named(d,"files",arg);
+        }
+        break;
+    case SH_ACT_WIN32_PROPERTIES: case SH_ACT_WIN32_TARGET:
+        if (it->arg>=0 && (size_t)it->arg<sizeof(programs)/sizeof(programs[0]) && programs[it->arg].target)
+            builtin_properties(d,"win32",programs[it->arg].target,_(programs[it->arg].label),it->action==SH_ACT_WIN32_TARGET);
+        break;
+    case SH_ACT_BUILTIN_PROPERTIES: case SH_ACT_BUILTIN_TARGET:
+        if (it->arg>=0 && (unsigned)it->arg<d->program_count)
+            builtin_properties(d,d->programs[it->arg].name,NULL,d->programs[it->arg].name,it->action==SH_ACT_BUILTIN_TARGET);
+        break;
+    case SH_ACT_GAME_TARGET:
+        if (it->arg>=0 && (unsigned)it->arg<DESK_GAME_COUNT) builtin_properties(d,"dosbox",desk_games[it->arg].command,desk_games[it->arg].label,1);
+        break;
+    case SH_ACT_GAME_SETTINGS: game_program_properties(d,(unsigned)it->arg+1); break;
+    case SH_ACT_GAME_DATA: desk_game_properties(d,(unsigned)it->arg+1); break;
+    case SH_ACT_ICON_TARGET: case SH_ACT_START_TARGET: {
+        const char *source=NULL;
+        if (it->action==SH_ACT_START_TARGET) {
+            if (d->sh.custom && d->sh.custom_item>=0 && (unsigned)d->sh.custom_item<d->sh.custom->count) source=d->sh.custom->entries[d->sh.custom_item].path;
+        } else if (it->arg>=0 && it->arg<d->sh.icon_count) {
+            const struct sh_icon *icon=&d->sh.icons[it->arg];
+            if (icon->action==SH_ACT_WIN32_LINK) {
+                unsigned link=(unsigned)strtoul(icon->argument,NULL,10);
+                if (link<d->v3_link_count) source=d->v3_links[link].source;
+            } else if (!icon_is_entry(d,it->arg) && icon->action==SH_ACT_LAUNCH) {
+                builtin_properties(d,icon->program,icon->argument,icon->label,1); break;
+            } else source=icon->argument;
+        }
+        if (source && source[0]) { char arg[FM_PATH+16];snprintf(arg,sizeof(arg),"--find-target=%s",source);launch_named(d,"files",arg); }
+        break;
+    }
     case SH_ACT_ICON_PROPERTIES:
         if (it->arg==0 && d->sh.icon_count>0 && !strcmp(d->sh.icons[0].argument,"Computer")) { launch_named(d,"control","--panel=system"); break; }   /* My Computer */
         if (network_icon(d,it->arg)) { launch_named(d,"control","--panel=network"); break; }
@@ -1605,8 +1719,7 @@ static void act(struct desktop *d, const struct sh_item *it)
             if (ic->action==SH_ACT_WIN32_LINK) { desk_shortcut_properties(d,(unsigned)strtoul(ic->argument,NULL,10),0); break; }
             if (!strcmp(ic->program,"dosbox")) for (unsigned k=0;k<DESK_GAME_COUNT;k++)
                 if (strstr(ic->argument,desk_games[k].command)) {
-                    char arg[24];snprintf(arg,sizeof(arg),"--game=%u",k+1);
-                    launch_named(d,"control",arg);return;
+                    game_program_properties(d,k+1);return;
                 }
         }
         if (icon_is_entry(d, it->arg)) {
@@ -1620,13 +1733,8 @@ static void act(struct desktop *d, const struct sh_item *it)
             if (path[0]) { snprintf(argument,sizeof(argument),"--properties=%s",path); launch_named(d,"files",argument); break; }
         }
         if (it->arg >= 0 && it->arg < d->sh.icon_count) {
-            const struct sh_icon *ic = &d->sh.icons[it->arg];
-            char text[200];
-            if (ic->action == SH_ACT_LAUNCH)
-                snprintf(text, sizeof(text), _("%.60s\n\nType: Shortcut\nTarget: /Programs/%.24s%s%.60s"), ic->label, ic->program,
-                         ic->argument[0] ? " " : "", ic->argument);
-            else snprintf(text, sizeof(text), _("%.60s\n\nType: System folder"), ic->label);
-            desk_shell_message(d, _("Properties"), text, 0);
+            const struct sh_icon *ic=&d->sh.icons[it->arg];
+            if (ic->action==SH_ACT_LAUNCH) builtin_properties(d,ic->program,ic->argument,ic->label,0);
         }
         break;
     case SH_ACT_TASK_RESTORE:
@@ -2680,6 +2788,11 @@ static void icon_add(struct desktop *d, const char *label, const char *program, 
         if (!icons) { snprintf(d->notice,sizeof(d->notice),_("Not enough memory for desktop icons")); return; }
         d->sh.icons=icons; d->sh.icon_capacity=capacity;
     }
+    char link_argument[12];
+    if (d->sh.icon_count>=3 && action==SH_ACT_LAUNCH) {
+        int link=builtin_snapshot(d,program,argument);
+        if (link>=0) { snprintf(link_argument,sizeof(link_argument),"%d",link); argument=link_argument; action=SH_ACT_WIN32_LINK; }
+    }
     struct sh_icon *ic = &d->sh.icons[d->sh.icon_count++];
     memset(ic, 0, sizeof(*ic));
     snprintf(ic->label, sizeof(ic->label), "%s", label);
@@ -3004,6 +3117,7 @@ static void icons_build(struct desktop *d)
     if ((d->sh.dnd.active || d->sh.dnd.loading) && d->sh.dnd.source < 0) desk_shell_drag_cancel(d);
     d->sh.dnd.resolved_icon=-1;
     d->sh.band = 0; d->sh.icon_pending = 0; d->sh.icon_editing=-1;
+    d->sh.rename_click_ns = 0; d->sh.rename_click_armed = 0;   /* fx-deskbasics: indices change */
     d->sh.icon_count = 0; d->sh.icon_selected=-1; d->sh.focus_unselected=0; d->sh.anchor=-1; d->sh.icon_scroll=0;
     desktop_icon_sort(d);
     icon_add(d, _("My Computer"), "files", "Computer", "ciuki-computer", SH_ACT_LAUNCH, 1); /* l10n-ignore: "Computer" is the Files argument */
@@ -3035,7 +3149,7 @@ static void icons_build(struct desktop *d)
             snprintf(d->sh.icons[k].label,sizeof(d->sh.icons[k].label),"%s",override);
     }
     /* Cached installed links also survive native folder rebuilds. */
-    for (unsigned k=0;d->v3_links && k<d->v3_link_count;k++) if (d->v3_links[k].desktop && desk_launch_valid(&d->v3_links[k].launch)) {
+    for (unsigned k=0;d->v3_links && k<d->v3_link_count;k++) if (d->v3_links[k].desktop==1 && desk_launch_valid(&d->v3_links[k].launch)) {
         int native_entry=0;
         if (d->sh.folder) for (unsigned i=0;i<d->sh.folder->model.count;i++) {
             char path[FM_PATH];
@@ -3539,6 +3653,23 @@ static int marked_count(const struct desktop *d, int files_only)
     int n = 0;
     for (int k = 0; k < d->sh.icon_count; k++) n += desk_shell_icon_marked(d, k) && (!files_only || icon_is_entry(d, k));
     return n;
+}
+/* fx-deskbasics: the slow-click rename target: a renameable icon (a desktop
+ * item, My Computer, My Documents, Network Neighborhood) hit on its label. */
+static int slow_rename_target(const struct desktop *d, int k, int32_t x, int32_t y)
+{
+    if (k<0 || k>=d->sh.icon_count || !(icon_is_entry(d,k) || icon_can_rename(d,k))) return 0;
+    struct desk_box b=d->sh.icons[k].box; b.y+=LABEL_TOP; b.h=LABEL_H;
+    return desk_contains(b,x,y);
+}
+static void slow_rename_tick(struct desktop *d)
+{
+    if (!d->sh.rename_click_ns || d->now_ns<d->sh.rename_click_ns) return;
+    int k=d->sh.rename_click_icon; d->sh.rename_click_ns=0;
+    if (k<0 || k>=d->sh.icon_count || d->focus>=0 || d->sh.levels || d->sh.band || d->sh.dnd.active || d->sh.confirm ||
+        d->sh.icon_selected!=k || !desk_shell_icon_marked(d,k) || marked_count(d,0)!=1) return;
+    if (icon_is_entry(d,k)) desk_folder_rename(d,k);
+    else if (icon_can_rename(d,k)) desktop_icon_rename_begin(d,k);
 }
 /* Shift: every icon inside the rectangle spanned by the anchor and k. */
 static void select_range(struct desktop *d, int k, int add)
@@ -5758,7 +5889,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
         struct desk_box b=d->sh.icons[f->editing+3].box;
         b.y+=LABEL_TOP; b.h=24;
         if (desk_contains(b,x,y)) return 1;
-        desk_folder_command(d,DF_RENAME,f->editing,0,0); return 1;
+        desk_folder_rename_commit(d); return 1;
     }
     if (!down) {
         if (button == CIUKI_BUTTON_LEFT && d->sh.band) { band_end(d); return 1; }
@@ -5767,6 +5898,15 @@ int desk_shell_button(struct desktop *d, int button, int down)
             int index=d->sh.icon_drag, pending=d->sh.icon_pending; d->sh.icon_drag=-1; d->sh.icon_pending=0;
             if (index<d->sh.icon_count && pending==2) mark(d,index,0);
             else if (index<d->sh.icon_count && pending==1) select_only(d,index);
+            if (button==CIUKI_BUTTON_LEFT && pending==1 && !d->sh.icon_dragged && d->sh.rename_click_armed==index+1) {
+                uint64_t wait=(uint64_t)d->sh.cfg.double_click_ms*1000000ull;
+                d->sh.rename_click_icon=index; d->sh.rename_click_ns=(d->now_ns+wait) ? d->now_ns+wait : 1;
+            }
+            d->sh.rename_click_armed=0;
+            if (button==CIUKI_BUTTON_LEFT && d->sh.cfg.folder_single_click && index==d->sh.web_press_icon && !d->sh.icon_dragged &&
+                index<d->sh.icon_count && icon_hit(d,x,y)==index) {
+                d->sh.web_press_icon=-1; d->sh.click_icon=-1; open_selection(d,index); return 1;
+            }
             if (button==CIUKI_BUTTON_RIGHT && index<d->sh.icon_count) {
                 d->sh.menu_owner=index; desk_menu_open(d,SH_MENU_ICON,x,y); return 1;
             }
@@ -5797,10 +5937,12 @@ int desk_shell_button(struct desktop *d, int button, int down)
             if (ci>=0 && button==CIUKI_BUTTON_LEFT) {
                 d->sh.custom_drag=ci; d->sh.custom_dragging=0; d->sh.custom_press_x=x;d->sh.custom_press_y=y;return 1;
             }
-            if (k>=0 && button==CIUKI_BUTTON_RIGHT && d->sh.menus[l].items[k].action==SH_ACT_GAME)
-                desk_game_properties(d,(unsigned)d->sh.menus[l].items[k].arg+1);
-            else if (k>=0 && button==CIUKI_BUTTON_RIGHT && d->sh.menus[l].items[k].action==SH_ACT_WIN32_LINK)
-                desk_shortcut_properties(d,(unsigned)d->sh.menus[l].items[k].arg,0);
+            if (k>=0 && button==CIUKI_BUTTON_RIGHT &&
+                (d->sh.menus[l].items[k].action==SH_ACT_WIN32_PROGRAM || d->sh.menus[l].items[k].action==SH_ACT_LAUNCH || d->sh.menus[l].items[k].action==SH_ACT_GAME || d->sh.menus[l].items[k].action==SH_ACT_WIN32_LINK)) {
+                int kind=d->sh.menus[l].items[k].action==SH_ACT_GAME ? SH_MENU_GAME_ITEM : d->sh.menus[l].items[k].action==SH_ACT_LAUNCH ? SH_MENU_BUILTIN_ITEM : d->sh.menus[l].items[k].action==SH_ACT_WIN32_PROGRAM ? SH_MENU_WIN32_ITEM : SH_MENU_LINK_ITEM;
+                int owner=d->sh.menus[l].items[k].arg;
+                desk_menu_close(d);d->sh.menu_owner=owner;desk_menu_open(d,kind,x,y);
+            }
             else if (k >= 0 && button != CIUKI_BUTTON_MIDDLE) activate(d, l, k);
             return 1;
         }
@@ -5977,12 +6119,22 @@ int desk_shell_button(struct desktop *d, int button, int down)
     if (desk_hit(d, x, y) >= 0) return 0;
     int icon = icon_hit(d, x, y);
     unsigned mods = d->sh.modifiers;
+    d->sh.rename_click_ns = 0;   /* fx-deskbasics: any press cancels a pending slow-click rename */
+    d->sh.web_press_icon = -1;
     if (button == CIUKI_BUTTON_LEFT) {
-        if (icon >= 0 && icon == d->sh.click_icon && d->now_ns - d->sh.click_ns <= (uint64_t)d->sh.cfg.double_click_ms * 1000000ull) {
-            d->sh.click_icon = -1; d->sh.icon_drag = -1; d->sh.icon_pending = 0;
+        /* fx-explorer: Web style opens at the release of an unmodified press
+         * (no drag); there is no double click and no slow-click rename. */
+        if (d->sh.cfg.folder_single_click && icon >= 0 && !(mods & (DU_CTRL | DU_SHIFT))) d->sh.web_press_icon = icon;
+        if (!d->sh.cfg.folder_single_click && icon >= 0 && icon == d->sh.click_icon && d->now_ns - d->sh.click_ns <= (uint64_t)d->sh.cfg.double_click_ms * 1000000ull) {
+            d->sh.click_icon = -1; d->sh.icon_drag = -1; d->sh.icon_pending = 0; d->sh.rename_click_armed = 0;
             open_selection(d, icon);
             return 1;
         }
+        /* fx-deskbasics: a click on the label of the icon that is already the
+         * only one selected arms Windows 98's slow-click rename (completed at
+         * the release, started after the double-click time). */
+        d->sh.rename_click_armed = icon >= 0 && !d->sh.cfg.folder_single_click && !(mods & (DU_CTRL | DU_SHIFT)) && d->sh.icon_selected == icon &&
+            desk_shell_icon_marked(d, icon) && marked_count(d, 0) == 1 && slow_rename_target(d, icon, x, y) ? icon + 1 : 0;
         /* Windows 98 desktop list view: Shift extends from the anchor, Ctrl
          * toggles; a press on a selected icon keeps the selection for a
          * drag and applies the click at release. Empty space: rubber band. */
@@ -6108,10 +6260,29 @@ static void web_sync(struct desktop *d)
         return;
     }
 }
+/* fx-explorer: Web style "point to select": an icon the pointer rests on
+ * for the hover time (Windows 98 SPI_GETMOUSEHOVERTIME, 400 ms) is selected. */
+static void web_point_tick(struct desktop *d)
+{
+    if (!d->sh.cfg.folder_single_click || d->sh.levels || d->sh.band || d->sh.dnd.active || d->sh.icon_drag>=0 || d->focus>=0 ||
+        desk_hit(d,d->mouse_x,d->mouse_y)>=0) { d->sh.web_point_icon=-1; return; }
+    int icon=icon_hit(d,d->mouse_x,d->mouse_y);
+    if (icon!=d->sh.web_point_icon) { d->sh.web_point_icon=icon; d->sh.web_point_ns=d->now_ns; return; }
+    if (icon>=0 && d->now_ns-d->sh.web_point_ns>=DESK_WEB_POINT_NS && !(d->sh.icon_selected==icon && desk_shell_icon_marked(d,icon) && marked_count(d,0)==1))
+        select_only(d,icon);
+}
+int desk_shell_folder_click(struct desktop *d, int single)
+{
+    if (single!=0 && single!=1) return -EINVAL;
+    if (d->sh.cfg.folder_single_click!=single) { d->sh.cfg.folder_single_click=single; d->sh.want_save=1; }
+    d->sh.web_press_icon=d->sh.web_point_icon=-1; d->sh.rename_click_ns=0; d->sh.rename_click_armed=0;
+    return 0;
+}
 void desk_shell_tick(struct desktop *d)
 {
     if (!d->shell) return;
     web_sync(d);
+    web_point_tick(d);
     service_notice_next(d);
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
@@ -6121,6 +6292,7 @@ void desk_shell_tick(struct desktop *d)
         }
     }
     band_scroll(d);
+    slow_rename_tick(d);
     int run=-1,edited=d->sh.icon_editing>=0 ? d->sh.icon_editing :
         d->sh.folder && d->sh.folder->editing>=0 ? d->sh.folder->editing+3 : -1;
     int editing=edited>=0;
@@ -6347,8 +6519,11 @@ static int menu_key(struct desktop *d, int code)
 {
     int l = d->sh.levels - 1;
     struct sh_menu *m = &d->sh.menus[l];
-    if (code==DU_KEY_F10 && (d->sh.modifiers&DU_SHIFT) && m->hot>=0 && m->items[m->hot].action==SH_ACT_GAME) {
-        desk_game_properties(d,(unsigned)m->items[m->hot].arg+1); return 1;
+    if (code==DU_KEY_F10 && (d->sh.modifiers&DU_SHIFT) && m->hot>=0 &&
+        (m->items[m->hot].action==SH_ACT_WIN32_PROGRAM || m->items[m->hot].action==SH_ACT_LAUNCH || m->items[m->hot].action==SH_ACT_GAME || m->items[m->hot].action==SH_ACT_WIN32_LINK)) {
+        int kind=m->items[m->hot].action==SH_ACT_GAME ? SH_MENU_GAME_ITEM : m->items[m->hot].action==SH_ACT_LAUNCH ? SH_MENU_BUILTIN_ITEM : m->items[m->hot].action==SH_ACT_WIN32_PROGRAM ? SH_MENU_WIN32_ITEM : SH_MENU_LINK_ITEM;
+        int owner=m->items[m->hot].arg;struct desk_box box=m->box;
+        desk_menu_close(d);d->sh.menu_owner=owner;desk_menu_open(d,kind,box.x,box.y);return 1;
     }
     switch (code) {
     case DU_KEY_UP: case DU_KEY_DOWN:
@@ -7083,7 +7258,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
         d->shell_caret_hidden=0;d->shell_caret_next=0;
         size_t n=strlen(f->edit);
         if (code==DU_KEY_ESC) f->editing=-1;
-        else if (code==DU_KEY_ENTER) desk_folder_command(d,DF_RENAME,f->editing,0,0);
+        else if (code==DU_KEY_ENTER) desk_folder_rename_commit(d);
         else if (code==0x1e && (d->sh.modifiers&DU_CTRL)) f->select_all=1;
         else if (code==DU_KEY_LEFT || code==DU_KEY_RIGHT || code==DU_KEY_HOME || code==DU_KEY_END) {
             if (code==DU_KEY_HOME) f->cursor=0;

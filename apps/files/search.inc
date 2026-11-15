@@ -118,9 +118,20 @@ static int search_accept(struct search_walk *w, const struct fm_entry *e)
         if (!compare(q->type, "folders")) { if (e->meta.type != FM_DIR) return 0; }
         else if (!compare(q->type, "files")) { if (e->meta.type != FM_FILE) return 0; }
         else {
+            /* fx-explorer: a registered type is the list of its extensions
+             * (".htm;.html"); each element is an extension or a wildcard. */
             if (e->meta.type != FM_FILE) return 0;
-            if (strchr(q->type, '*') || strchr(q->type, '?')) { if (!search_glob(q->type, e->name)) return 0; }
-            else { const char *ext = suffix(e->name), *want = q->type + (q->type[0] == '.'); if (!ext || compare(ext, want)) return 0; }
+            int matched = 0; const char *p = q->type;
+            while (*p && !matched) {
+                char want[80]; size_t n = strcspn(p, ";");
+                if (n && n < sizeof(want)) {
+                    memcpy(want, p, n); want[n] = 0;
+                    if (strchr(want, '*') || strchr(want, '?')) matched = search_glob(want, e->name);
+                    else { const char *ext = suffix(e->name); matched = ext && !compare(ext, want + (want[0] == '.')); }
+                }
+                p += n; if (*p == ';') p++;
+            }
+            if (!matched) return 0;
         }
     }
     return *q->containing ? (e->meta.type == FM_FILE ? search_content(w) : 0) : 1;

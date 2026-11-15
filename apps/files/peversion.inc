@@ -87,6 +87,19 @@ static int version_node(const unsigned char *p,unsigned available,unsigned depth
         static const char *const labels[]={N_("Company"),N_("Description"),N_("Product"),N_("Copyright"),N_("Original filename")};
         for (unsigned i=0;i<5;i++) if (version_key(p+6,key_bytes,keys[i])) version_string(out,cap,_(labels[i]),p+at,value_bytes);
     }
+    /* StringTable keys are eight hexadecimal digits: LANGID then code page. */
+    if (depth==2 && key_bytes==18) {
+        unsigned language=0; int valid=1;
+        for (unsigned i=0;i<8;i++) {
+            unsigned c=ver16(p+6+i*2),digit=c>='0' && c<='9' ? c-'0' : c>='A' && c<='F' ? c-'A'+10 : c>='a' && c<='f' ? c-'a'+10 : 16;
+            if (digit==16) valid=0;
+            if (i<4) language=(language<<4)|digit;
+        }
+        if (valid) {
+            size_t used=strlen(out);
+            if (used<cap) snprintf(out+used,cap-used,_("\nLanguage:\t0x%04X"),language);
+        }
+    }
     at=(at+value_bytes+3)&~3u;
     while (at+8<=bytes) {
         unsigned child=ver16(p+at);

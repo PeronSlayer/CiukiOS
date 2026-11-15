@@ -302,6 +302,31 @@ static void missing_start_tests(void)
     files_destroy(&app); start("/"); assert(!du_dialog_id(&ui) && app.model.count==listed);
     files_destroy(&app); fake_assert_clean();
     puts("PASS missing start folder: the error is shown and C:\\ is listed");
+    /* fx-deskbasics: the same folder in a profile session is one of the
+     * session's standard folders. Files asks to recreate it (No keeps C:\,
+     * Yes makes the profile's whole standard set and opens the folder). */
+    const char *root="/Windows/Profiles/u000003e8";
+    if (fake_lookup("/Windows")<0) assert(fake_create("/Windows",FM_DIR)>=0);
+    if (fake_lookup("/Windows/Profiles")<0) assert(fake_create("/Windows/Profiles",FM_DIR)>=0);
+    assert(fake_create(root,FM_DIR)>=0);
+    assert(!setenv("USERPROFILE",root,1));
+    start("/Windows/Profiles/u000003e8/Documents/Pictures");
+    assert(du_dialog_id(&ui)==220 && strstr(ui.dialog.text,"Pictures") && strstr(ui.dialog.text,"create it again"));
+    dialog_pick(1); files_test_wait(&app); assert(!du_dialog_id(&ui) && !strcmp(app.model.path,"/") && fake_lookup("/Windows/Profiles/u000003e8/Documents")<0);
+    files_destroy(&app);
+    start("/Windows/Profiles/u000003e8/Documents/Pictures");
+    assert(du_dialog_id(&ui)==220); dialog_pick(0); files_test_wait(&app);
+    assert(!du_dialog_id(&ui) && !strcmp(app.model.path,"/Windows/Profiles/u000003e8/Documents/Pictures"));
+    static const char *const made[]={"Documents","Documents/Desktop","Documents/Music","Documents/Videos","Start Menu/Programs/StartUp","Recent","SendTo"};
+    for (unsigned i=0;i<sizeof(made)/sizeof(*made);i++) {
+        char path[FM_PATH]; snprintf(path,sizeof(path),"%s/%s",root,made[i]); assert(fake_lookup(path)>=0);
+    }
+    files_destroy(&app);
+    /* Any other missing folder keeps the plain error (no offer to create it). */
+    start("/Windows/Profiles/u000003e8/Documents/Elsewhere");
+    assert(du_dialog_id(&ui) && du_dialog_id(&ui)!=220 && !strcmp(app.model.path,"/"));
+    files_destroy(&app); assert(!unsetenv("USERPROFILE")); fake_assert_clean();
+    puts("PASS fx-deskbasics missing profile folder: Windows 98 question, No keeps C:\\, Yes recreates the standard set and opens it");
 }
 enum { TREE=105,PLACES=103,STATUS=108,TOOLBARS=381,STATUS_BAR=382,
        BAR_NONE=383,BAR_FOLDERS=384,STANDARD_BAR=385,ADDRESS_BAR=386,
@@ -532,12 +557,17 @@ static void computer_tests(void)
     fake_image_tree(); start(FM_COMPUTER); app.spawn=launch_program;
     const char *const names[]={"Control Panel","Printers","Scheduled Tasks","Dial-Up Networking"};
     const char *const programs[]={"/Programs/control","/Programs/printers","/Programs/schedtask","/Programs/files"};
+    /* fx-explorer: Control Panel and Printers open as folders (Windows 98
+     * Explorer); Scheduled Tasks and Dial-Up Networking start their programs. */
+    const char *const folders[]={FM_CONTROL,FM_PRINTERS};
     for (unsigned i=0;i<4;i++) {
         int at=find(names[i]); assert(at>=0); char path[FM_PATH]; assert(fm_entry_path(&app.model,(unsigned)at,path)==-EPERM);
-        fm_select_none(&app.model); fm_select(&app.model,(unsigned)at,0); launched=0; pick(10);
+        fm_select_none(&app.model); fm_select(&app.model,(unsigned)at,0); launched=0; pick(10); settle();
+        if (i<2) { assert(!launched && !strcmp(app.model.path,folders[i])); assert(!files_navigate(&app,FM_COMPUTER)); settle(); continue; }
         assert(launched==1 && !strcmp(launched_program,programs[i]));
-        assert(!strcmp(launched_argument,i==3?"dialup:":i?"":"--panel=home"));
+        assert(!strcmp(launched_argument,i==3?"dialup:":""));
     }
+    int tasks=find("Scheduled Tasks"); fm_select_none(&app.model); fm_select(&app.model,(unsigned)tasks,0);
     launch_error=-ENOENT; pick(10); assert(du_dialog_id(&ui)); du_dialog_close(&ui); launch_error=0;
     frame("surface-computer"); pick(18); frame("surface-computer-icons"); files_destroy(&app); fake_assert_clean();
     puts("PASS surface Computer: Control Panel, Printers, Scheduled Tasks, launch failure and non-file identity");

@@ -6,6 +6,7 @@
 #ifndef CIUKI_DOS_TITLES_H
 #define CIUKI_DOS_TITLES_H
 #include "dos_save.h"
+struct ciuki_dosvm_private_entry;
 #include "../fs/fat.h"
 #include "../fs/partition.h"
 #define DOS_TITLES_MAX 64u
@@ -51,6 +52,7 @@ int dos_titles_apply(struct dos_titles_disk *, const struct dos_title_gone *, un
  * written. -FS_ENOENT absent, -FS_EFBIG larger than cap, -FS_EISDIR a
  * directory, -FS_EINVAL a malformed path. */
 int dos_titles_read(struct dos_titles_disk *, const char *path, void *out, uint32_t cap, uint32_t *bytes);
+int dos_titles_entry(struct dos_titles_disk *,struct ciuki_dosvm_private_entry *);
 /* The first cluster of C:\<name> in the base alone (no journal). */
 int dos_titles_base_first(struct dos_titles_disk *, const char *name, uint32_t *first);
 #endif

@@ -74,6 +74,7 @@ static int list(void *ctx, const char *p, unsigned flags,fm_emit emit, void *arg
     if (fake_nodes[n].meta.type != FM_DIR) return -ENOTDIR;
     /* Emit in creation order, like an unsorted FAT directory. */
     for (int i = 0; i < FAKE_NODES; i++) if (fake_nodes[i].live && i != n && fm_beneath(fake_nodes[i].path, fake_nodes[n].path)) {
+        if (!strcmp(fake_nodes[n].path, "/") && fake_nodes[i].path[1] == '/') continue;   /* a UNC server is not inside C:\\ */
         const char *name = fake_nodes[i].path + strlen(fake_nodes[n].path);
         if (*name == '/') name++;
         if (*name && !strchr(name, '/')) { r = emit(name, &fake_nodes[i].meta, arg); if (r) return r; }

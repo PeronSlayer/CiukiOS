@@ -15,6 +15,8 @@ bool path_wildcard(const char *pattern, const char *name);
 int path_validate_name(const char *, uint16_t out[256], unsigned *length);
 int path_cp437(uint16_t); /* -FS_EILSEQ if not representable */
 uint16_t path_from_cp437(uint8_t);
+int path_oem(uint16_t, unsigned page);
+uint16_t path_from_oem(uint8_t, unsigned page);
 /* canonical absolute within-volume path, with / separators and no . or .. */
 int path_normalize(const char *input, unsigned current_drive, const char *cwd,
                    unsigned *drive, char out[FS_PATH_BYTES]);

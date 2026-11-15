@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * CiukNote's POSIX file boundary. Saving writes a sibling temporary file,
- * flushes it with fsync and replaces the target by rename, so a failure never
- * leaves a half-written document. */
+ * flushes it with fsync and publishes with a recoverable sibling backup.
+ * A failed rollback keeps the backup for recovery. */
 #include "doc.h"
 #include <dirent.h>
 #include <errno.h>
@@ -10,6 +10,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#include "../libdeskui/publish.h"
 
 static int file_stat(void *ctx, const char *path, struct cn_stat *st)
 {
@@ -80,7 +82,7 @@ static int file_save(void *ctx, const char *path, const char *data, size_t len)
     int r = write_all(fd, data, len);
     if (!r && fsync(fd)) r = -errno;
     if (close(fd) && !r) r = -errno;
-    if (!r && rename(temporary, path)) r = -errno;
+    if (!r) r = du_publish_file(temporary, path);
     if (r) unlink(temporary);
     return r;
 }

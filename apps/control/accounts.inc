@@ -5,13 +5,18 @@
  */
 enum { UA_LIST=1620, UA_HEAD, UA_LINE0, UA_LINE1, UA_LINE2, UA_TASK_HEAD, UA_TASK0=1630,
        UA_FORM_HEAD=1640, UA_NAME_LABEL, UA_NAME, UA_ADMIN, UA_OLD_LABEL, UA_OLD, UA_NEW_LABEL, UA_NEW, UA_CONFIRM_LABEL, UA_CONFIRM,
-       UA_GO, UA_CANCEL, UA_NOTE, UA_TEXT, UA_NOTE2, UA_PROPERTIES, UA_PASSWORD_GROUP };
-enum { UA_TASKS=7 };
-static const unsigned account_actions[UA_TASKS]={CPA_CREATE,CPA_RENAME,CPA_PASSWORD,CPA_PICTURE,CPA_TYPE,CPA_ENABLE,CPA_DELETE};
+       UA_GO, UA_CANCEL, UA_NOTE, UA_TEXT, UA_NOTE2, UA_PROPERTIES, UA_PASSWORD_GROUP, UA_PASSWORD_STATE };
+/* fx-accounts2: task 7 is Remove Password (a CPA_PASSWORD with both boxes
+ * empty), as Windows XP's "Remove the password" task. */
+enum { UA_TASKS=8, UA_TASK_REMOVE=7 };
+static const unsigned account_actions[UA_TASKS]={CPA_CREATE,CPA_RENAME,CPA_PASSWORD,CPA_PICTURE,CPA_TYPE,CPA_ENABLE,CPA_DELETE,CPA_PASSWORD};
 static int accounts_mode(const struct cp_app *a) { return a->host.accounts_begin!=NULL; }
-/* Secret length bounded by the 64-byte request field (plain C17: some host
+/* Secret length bounded by the 128-byte request field (plain C17: some host
  * builds of app.c define no POSIX feature level). */
 static size_t accounts_secret_len(const char *s) { size_t n=0; while (n<CPA_SECRET-1 && s[n]) n++; return n; }
+/* Characters (UTF-8 scalars) of a typed secret: one mask star each. */
+static size_t accounts_secret_chars(const char *s)
+{ size_t n=accounts_secret_len(s), k=0; for (size_t i=0;i<n;i++) k+=((unsigned char)s[i]&0xc0)!=0x80; return k; }
 static void accounts_wipe(struct cp_app *a)
 {
     cpa_wipe(a->account_request.old_password,sizeof(a->account_request.old_password));
@@ -55,15 +60,26 @@ static void accounts_submit(struct cp_app *a, unsigned action)
     struct cpa_request *q=&a->account_request;
     q->action=action; q->uid=action==CPA_CREATE || action==CPA_READ ? 0 : a->account_uid;
     struct du_widget *w;
-    if ((w=accounts_widget(a,UA_NAME))) snprintf(q->name,sizeof(q->name),"%s",w->text);
+    int long_name=0;
+    if ((w=accounts_widget(a,UA_NAME))) {
+        /* fx-accounts2: trim the blanks around the name (Windows does); a name
+         * that does not fit the 31-byte field is refused, never cut. */
+        const char *t=w->text; size_t n=strlen(t);
+        while (*t==' ') { t++; n--; }
+        while (n && t[n-1]==' ') n--;
+        if (n>=sizeof(q->name)) long_name=1;
+        else { memset(q->name,0,sizeof(q->name)); memcpy(q->name,t,n); }
+    }
     if ((w=accounts_widget(a,UA_ADMIN))) q->admin=!!w->value;
     if (action==CPA_CREATE) q->enable=1;
     if (action==CPA_ENABLE) { const struct cpa_record *r=accounts_target(a); q->enable=r && !(r->flags&CPA_ENABLED); }
     if (action==CPA_PICTURE) q->picture[0]=0;   /* the default picture: no installed picture set yet */
-    int e=a->host.accounts_begin(a->host.ctx,q);
+    if (a->account_remove) { cpa_wipe(q->password,sizeof(q->password)); cpa_wipe(q->confirm,sizeof(q->confirm)); }
+    int e=long_name ? -ENAMETOOLONG : a->host.accounts_begin(a->host.ctx,q);
     accounts_wipe(a);
     a->account_action=action; a->account_submitted_uid=q->uid;
-    if (e) { char line[96]; snprintf(line,sizeof(line),_("The account service is not available (%d)."),e); accounts_note(a,line); }
+    if (long_name) accounts_note(a,_("The name is too long: use at most 20 characters."));
+    else if (e) { char line[96]; snprintf(line,sizeof(line),_("The account service is not available (%d)."),e); accounts_note(a,line); }
     else { a->account_busy=1; accounts_note(a,action==CPA_READ ? _("Reading the accounts...") : _("Applying the change...")); }
     du_invalidate(a->ui,(struct du_rect){0,0,a->ui->canvas.width,a->ui->canvas.height});
 }
@@ -74,17 +90,23 @@ static const char *accounts_result(const struct cp_app *a, int e)
     case 0:
         return action==CPA_CREATE ? _("The account was created.") : action==CPA_DELETE ? _("The account was deleted. Its files were kept.") :
                action==CPA_RENAME ? _("The name was changed.") : action==CPA_TYPE ? _("The account type was changed.") :
-               action==CPA_PASSWORD ? _("The password was changed.") : action==CPA_PICTURE ? _("The picture was changed.") :
+               action==CPA_PASSWORD ? (a->account_remove ? _("The password was removed. The account now logs on at this computer without a password.") :
+                                       _("The password was changed.")) :
+               action==CPA_PICTURE ? _("The picture was changed.") :
                action==CPA_ENABLE ? _("The account was turned on or off.") : "";
     case -EPERM:
-        if (!a->accounts.self_admin) return _("You must be an administrator to change this setting.");
-        return action==CPA_RENAME || action==CPA_TYPE ? _("Not allowed: give this account a password first, or keep another enabled administrator with a password.") :
-               _("CiukiOS needs at least one enabled administrator with a password; this change would leave none.");
+        if (!a->accounts.self_admin) return _("Only a computer administrator can make this change. Log off and log on as an administrator, then try again.");
+        return _("Not allowed: CiukiOS needs at least one enabled computer administrator, and the built-in CiukiAdministrator and Guest accounts keep their name and type.");
     case -EBUSY: return _("This account is logged on. It can be changed after the user logs off.");
-    case -EACCES: return action==CPA_PASSWORD ? _("The current password is incorrect.") : _("You must be an administrator to change this setting.");
-    case -EINVAL: return action==CPA_ENABLE ? _("Give the account a password before turning it on.") :
-                         action==CPA_CREATE || action==CPA_RENAME ? _("Use 1 to 31 letters, digits, _ or -, not a name already in use or reserved, and a password of 8 to 63 characters typed twice.") :
-                         _("Type a password of 8 to 63 characters, the same in both boxes.");
+    case -EACCES: return action==CPA_PASSWORD ? _("The current password is incorrect.") : _("Only a computer administrator can make this change. Log off and log on as an administrator, then try again.");
+    /* fx-accounts2: one reason per rule, checked before the request. */
+    case -ENAMETOOLONG: return _("The name is too long: use at most 20 characters.");
+    case -EILSEQ: return _("A name cannot contain \" / \\ [ ] : ; | = , + * ? < >, cannot start or end with a space and cannot end with a period.");
+    case -EEXIST: return _("Another account already has this name, or the name is reserved. Choose a different name.");
+    case -EDOM: return _("The two passwords do not match. Type the same password in both boxes.");
+    case -EINVAL: return action==CPA_ENABLE ? _("This account cannot be turned on until it has been converted at the Welcome screen.") :
+                         action==CPA_CREATE || action==CPA_RENAME ? _("Type a name of up to 20 characters that is not already in use.") :
+                         _("The password cannot be used: type up to 127 characters (letters, digits, spaces and symbols), the same in both boxes.");
     case -EAGAIN: return _("The accounts changed meanwhile or the service is busy. Review the list and try again.");
     case -ENOSPC: return _("No more accounts can be created on this computer.");
     case -ENOENT: return _("That account no longer exists.");
@@ -151,22 +173,30 @@ static void accounts_build(struct cp_app *a)
     snprintf(heading,sizeof(heading),_("Password for %s"),t ? t->name : "");
     int group_h=line+4+line+8+24+8;
     add(a,DU_GROUP,UA_PASSWORD_GROUP,8,y,width,group_h,heading);
-    add(a,DU_LABEL,UA_LINE0,16,y+line+4,width-16,line,_("Set or change the selected account's password."));
+    /* fx-accounts2: whether the account has a password, and Remove. */
+    add(a,DU_LABEL,UA_PASSWORD_STATE,16,y+line+4,width-16,line,!t ? "" : (t->flags&CPA_BLANK) ?
+        _("This account has no password: it logs on at this computer by pressing Enter, not over the network.") :
+        _("Set or change the selected account's password."));
     const char *password_label=C_("dialog:accounts main","Set &Password...");
-    w=add(a,DU_BUTTON,UA_TASK0+2,16,y+2*line+12,accounts_button_width(password_label),24,password_label);
+    int px=16, pw=accounts_button_width(password_label);
+    w=add(a,DU_BUTTON,UA_TASK0+2,px,y+2*line+12,pw,24,password_label);
     w->disabled=busy || !cpa_allowed(v,CPA_PASSWORD,t);
+    const char *remove_label=C_("dialog:accounts main","Re&move Password...");
+    px+=pw+4;
+    w=add(a,DU_BUTTON,UA_TASK0+UA_TASK_REMOVE,px,y+2*line+12,accounts_button_width(remove_label),24,remove_label);
+    w->disabled=busy || !t || (t->flags&CPA_BLANK) || !cpa_allowed(v,CPA_PASSWORD,t);
     y+=group_h+8; x=8;
     if(a->host.provider_begin) { int bw=accounts_button_width(_("Other Passwords..."));
         add(a,DU_BUTTON,CP_PROVIDER_OPEN,x,y,bw,24,_("Other Passwords..."))->disabled=busy;x+=bw+4; }
     if(a->host.np_begin) add(a,DU_BUTTON,CP_NP_PASSWORDS,x,y,accounts_button_width(_("Network Password...")),24,_("Network Password..."))->disabled=busy;
     y+=24+8;
     if(!a->account_note[0] && !busy) {
-        const char *why=!v->self_admin ? _("You must be an administrator to change this setting.") :
+        const char *why=!v->self_admin ? _("Only a computer administrator can add, remove or change other accounts. To do it, log off and log on as an administrator.") :
             t && t->uid==v->self_uid ? _("You cannot delete, change the type of or turn off the account you are using.") :
             t && (t->uid==CPA_UID_RECOVERY || t->uid==CPA_UID_GUEST) ? _("The built-in CiukiAdministrator and Guest accounts keep their name and type.") : "";
         snprintf(a->account_note,sizeof(a->account_note),"%s",why);
     }
-    add(a,DU_LABEL,UA_NOTE,8,y,width,3*line,a->account_note);
+    add(a,DU_LABEL,UA_NOTE,8,y,width,4*line,a->account_note);
     /* The common footer provides Close and the Control Panel navigation. */
 }
 static void accounts_secret_paint(struct du_ui *u, void *ctx)
@@ -176,7 +206,7 @@ static void accounts_secret_paint(struct du_ui *u, void *ctx)
         struct du_widget *w=&u->dialog.items[i]; int id=w->id;
         if (id!=UA_OLD && id!=UA_NEW && id!=UA_CONFIRM) continue;
         const char *value=id==UA_OLD ? a->account_request.old_password : id==UA_NEW ? a->account_request.password : a->account_request.confirm;
-        char mask[CPA_SECRET]; size_t n=accounts_secret_len(value); memset(mask,'*',n); mask[n]=0;
+        char mask[CPA_SECRET]; size_t n=accounts_secret_chars(value); memset(mask,'*',n); mask[n]=0;
         struct du_canvas *c=&u->canvas;
         du_fill(c,w->box,DU_WINDOW); du_edge(c,w->box,DU_SUNKEN);
         if (u->dialog.focus==(int)i) du_outline(c,(struct du_rect){w->box.x+2,w->box.y+2,w->box.w-4,w->box.h-4},DU_SELECT);
@@ -194,12 +224,15 @@ static int accounts_secret_key(struct du_ui *u, unsigned code)
     if(code==DU_KEY_TAB || code==DU_KEY_ESC || code==DU_KEY_ENTER) return 0;
     char *p=id==UA_OLD ? a->account_request.old_password : id==UA_NEW ? a->account_request.password : a->account_request.confirm;
     size_t n=accounts_secret_len(p);
-    if(code==DU_KEY_BACKSPACE && n) p[n-1]=0;
+    if(code==DU_KEY_BACKSPACE && n) { size_t k=acct_rule_last(p,n); while(k--) p[--n]=0; }
     else if(!(u->modifiers&(DU_ALT|DU_CTRL))) {
+        /* fx-accounts2: any printable character (accented letters too), as
+         * UTF-8, up to 127 bytes; AltGr characters arrive in input_text. */
         unsigned count=u->input_text_ready ? u->input_text_count : 1;
         for(unsigned k=0;k<count;k++) {
             unsigned ch=u->input_text_ready ? u->input_text[k] : du_key_char(u,code);
-            if(ch>=32 && ch<=126 && n+1<CPA_SECRET) {p[n++]=(char)ch;p[n]=0;}
+            char utf8[4]; unsigned len=acct_rule_encode(ch,utf8);
+            if(len && n+len<CPA_SECRET) { memcpy(p+n,utf8,len); n+=len; p[n]=0; }
         }
     }
     u->dialog_dirty=1;du_invalidate(u,d->box);return 1;
@@ -220,10 +253,11 @@ static struct du_widget *accounts_control(struct cp_app *a, unsigned *slot, enum
 { return du_property_control(a->ui,(*slot)++,kind,id,(struct du_rect){DESK_FRAME_BORDER+8,y,a->ui->dialog.box.w-2*DESK_FRAME_BORDER-16,h},label); }
 static void accounts_open_task(struct cp_app *a, unsigned k)
 {
-    accounts_wipe(a);a->account_task=(int)k+1;a->account_note[0]=0;
+    accounts_wipe(a);a->account_task=(int)k+1;a->account_note[0]=0;a->account_remove=k==UA_TASK_REMOVE;
     const struct cpa_record *t=accounts_target(a);unsigned action=account_actions[k];
+    int remove=a->account_remove;
     const char *title=action==CPA_CREATE ? _("Create a new account") : action==CPA_RENAME ? _("Change Name") :
-        action==CPA_TYPE ? _("Change Account Type") : action==CPA_PASSWORD ? _("Set Password...") :
+        action==CPA_TYPE ? _("Change Account Type") : remove ? _("Remove Password") : action==CPA_PASSWORD ? _("Set Password...") :
         action==CPA_PICTURE ? _("Change Picture") : action==CPA_ENABLE ? _("Account Status") : _("Delete Account");
     const char *buttons[]={_("OK"),_("Cancel")};
     /* 8 px margins; labels follow the font line, fields 24 px, rows 8 px. */
@@ -233,28 +267,30 @@ static void accounts_open_task(struct cp_app *a, unsigned k)
     d->accept=accounts_accept;d->accept_ctx=a;d->sheet_ctx=a;d->paint=accounts_secret_paint;d->on_key=accounts_secret_key;
     if(action!=CPA_CREATE) {accounts_control(a,&slot,DU_LABEL,UA_FORM_HEAD,y,line,t ? t->name : "");y+=line+8;}
     if(action==CPA_CREATE || action==CPA_RENAME) {
-        accounts_control(a,&slot,DU_LABEL,UA_NAME_LABEL,y,line,action==CPA_CREATE ? _("Name (letters, digits, _ or -):") : _("New name:"));y+=line+4;
+        accounts_control(a,&slot,DU_LABEL,UA_NAME_LABEL,y,line,action==CPA_CREATE ? _("Name (up to 20 characters):") : _("New name (up to 20 characters):"));y+=line+4;
         accounts_control(a,&slot,DU_EDIT,UA_NAME,y,24,action==CPA_RENAME && t ? t->name : "");y+=24+8;
     }
     if(action==CPA_CREATE || action==CPA_TYPE) {
         accounts_control(a,&slot,DU_CHECKBOX,UA_ADMIN,y,24,_("Computer administrator"))->value=action==CPA_TYPE && t ? !!(t->flags&CPA_ADMIN) : 0;y+=24+8;
     }
-    if(action==CPA_PASSWORD && t && t->uid==a->accounts.self_uid) {
+    if(action==CPA_PASSWORD && t && t->uid==a->accounts.self_uid && !(t->flags&CPA_BLANK)) {
         accounts_control(a,&slot,DU_LABEL,UA_OLD_LABEL,y,line,_("Current password (empty if you have none):"));y+=line+4;
         accounts_control(a,&slot,DU_CANVAS,UA_OLD,y,24,"");y+=24+8;
     }
-    if(action==CPA_CREATE || action==CPA_PASSWORD) {
-        accounts_control(a,&slot,DU_LABEL,UA_NEW_LABEL,y,line,_("New password (8 to 63 characters):"));y+=line+4;
+    if(action==CPA_CREATE || (action==CPA_PASSWORD && !remove)) {
+        accounts_control(a,&slot,DU_LABEL,UA_NEW_LABEL,y,line,_("New password (optional, up to 127 characters):"));y+=line+4;
         accounts_control(a,&slot,DU_CANVAS,UA_NEW,y,24,"");y+=24+8;
         accounts_control(a,&slot,DU_LABEL,UA_CONFIRM_LABEL,y,line,_("Type the password again to confirm:"));y+=line+4;
         accounts_control(a,&slot,DU_CANVAS,UA_CONFIRM,y,24,"");y+=24+8;
     }
-    const char *help=action==CPA_CREATE || action==CPA_RENAME ? _("Use 1 to 31 letters, digits, _ or -. Choose a unique name that is not reserved.") :
+    const char *help=action==CPA_CREATE ? _("The name can have up to 20 characters, also spaces and accented letters, but not \" / \\ [ ] : ; | = , + * ? < >. The password is optional: any password up to 127 characters, the same in both boxes. Without a password the account logs on at this computer only, not over the network.") :
+        action==CPA_RENAME ? _("The name can have up to 20 characters, also spaces and accented letters, but not \" / \\ [ ] : ; | = , + * ? < >. Another account cannot already have it.") :
         action==CPA_TYPE ? _("Administrators can change every setting; standard users only their own.") :
-        action==CPA_PASSWORD ? _("Type a password of 8 to 63 characters, the same in both boxes.") :
+        remove ? _("Without a password the account logs on at this computer by pressing Enter, but it cannot log on over the network (SSH). You can set a password again at any time.") :
+        action==CPA_PASSWORD ? _("Type any password, up to 127 characters, the same in both boxes. Leave both boxes empty for no password: the account then logs on at this computer only, not over the network.") :
         action==CPA_PICTURE ? _("No account pictures are installed yet. The account shows the approved Ciuki portrait.") :
         action==CPA_ENABLE ? (t && t->flags&CPA_ENABLED ? _("The account will not appear on the Welcome screen and cannot log on.") :
-            _("The account will appear on the Welcome screen. It needs a password first.")) :
+            _("The account will appear on the Welcome screen.")) :
         _("The account is removed from this computer. Its documents and settings stay on the disk.");
     int lines=du_text_wrap(NULL,(struct du_rect){0,0,d->box.w-2*DESK_FRAME_BORDER-16,32767},help,0);
     accounts_control(a,&slot,DU_LABEL,UA_TEXT,y,lines*line,help);y+=lines*line+8;

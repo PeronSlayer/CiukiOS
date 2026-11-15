@@ -21,6 +21,7 @@ cursor = source[source.index("int ac97_observe("):source.index("int ac97_publish
 (out / "dosvm_audio_cursor.inc").write_text(helpers + cursor)
 # Ensure generated runtime tables cannot silently drift from their source.
 subprocess.run([sys.executable, str(root / "scripts/build_cp437.py"), "--check"], check=True)
+subprocess.run([sys.executable, str(root / "scripts/build_cp437.py"), "--page", "850", "--check"], check=True)
 # Independent CPI fixture: CP437 is the first entry of the hash-pinned EGA.CPI.
 # Fixed offsets below are checked against its native font record headers.
 import hashlib
@@ -34,6 +35,12 @@ for height, start in ((16, 65), (14, 4167), (8, 7757)):
     bitmap = font[start:start + 256 * height]
     fixture += "static const uint8_t expected_cp437_%d[] = {" % height
     fixture += ",".join(str(b) for b in bitmap) + "};\n"
+# CP850 is the second entry, with the same three native record shapes.
+assert struct.unpack_from("<H", font, 9821)[0] == 850
+for height, start in ((16, 9845), (14, 13947), (8, 17537)):
+    assert struct.unpack_from("<BBBBH", font, start - 6) == (height, 8, 0, 0, 256)
+    fixture += "static const uint8_t expected_cp850_%d[] = {" % height
+    fixture += ",".join(str(b) for b in font[start:start + 256 * height]) + "};\n"
 (out / "dosvm_font.inc").write_text(fixture)
 # F3-25: execute the exact DOS MZ relocation validator, without assembling
 # a kernel or an image. The harness supplies ES:0 through the private disk.

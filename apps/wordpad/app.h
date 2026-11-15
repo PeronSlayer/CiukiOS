@@ -115,6 +115,8 @@ struct wp_app {
     struct wp_cattr pending; int pending_valid;     /* the format of the next typed character at a bare caret */
     enum wp_edit last_edit; size_t last_edit_end;
     char path[CN_PATH]; int named, modified, format, crlf;
+    unsigned file_type; /* 0: extension/automatic, 1..6: Open/Save As filter */
+    enum wp_text_encoding open_encoding;
     int legacy_save_selected; /* explicit legacy export also governs subsequent Save */
     /* view */
     struct wp_layout lay; unsigned dirty_para; int top, left, want_x, want_valid;
@@ -164,6 +166,7 @@ void wp_event(struct du_ui *, const struct du_event *, void *);
 /* Opens a file (the command line, a dropped file); an error is reported in a dialog. */
 int wp_open_path(struct wp_app *, const char *path);
 int wp_open_bytes(struct wp_app *, const char *path, const char *raw, size_t n);
+void wp_open_failure(struct wp_app *, const char *path, int error);
 int wp_close_request(struct wp_app *);     /* 1 to close now, 0 when a prompt was shown */
 void wp_layout_ui(struct wp_app *);
 void wp_refresh(struct wp_app *);

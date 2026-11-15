@@ -149,7 +149,8 @@ Both ACCOUNT and LOGON consume AUTOLOGON eligibility before issuing a challenge.
 It requires the exact retained ready tuple, CONSUMED bootstrap, normal boot and
 both singleton role generations=1. The coordinator clears eligibility on Log
 Off/Lock; either role restart suppresses it for that boot. Persistent retirement
-is monotonic. Ordinary password-first operations replace blank CiukiUser: set
+is monotonic (fx-accounts2: a second enabled account, or renaming or retyping
+CiukiUser, retires it; CiukiUser keeps its empty password). Ordinary password-first operations replace blank CiukiUser: set
 its password, enable another configured administrator, change active session,
 then disable/demote it. There is no atomic replacement operation or wire codec.
 Last-admin and active-account checks apply after each operation.
@@ -224,7 +225,8 @@ here. `recover_orphans` aborts reserved batches lacking an ACCOUNT intent.
 map, provisional catalogue and selected verifiers. Changed plans retire prior
 uids/attempts and reserve a fresh G. Imported old secrets, including short ones,
 are verified only here; blank/fresh records and recovery 500 require an empty old
-secret plus the confirmed gate. Every replacement must satisfy 8..63 bytes.
+secret plus the confirmed gate. Every replacement must satisfy the password rule
+(fx-accounts2: 0..127 bytes of printable UTF-8, blank allowed; `account_rules.h`).
 Only the complete batch enables accounts. `enrollment_authorized` requires the
 confirmed protected workflow and no conflicting ordinary session. user-02 owns
 actual source protection/removal, destination relocation and UI confirmation.

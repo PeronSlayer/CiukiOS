@@ -44,8 +44,9 @@ enum setup_net_mode { SETUP_NET_UNSET, SETUP_NET_DHCP, SETUP_NET_STATIC, SETUP_N
 enum setup_clock { SETUP_CLOCK_LOCAL, SETUP_CLOCK_UTC };
 enum setup_restart { SETUP_RESTART_EJECT, SETUP_RESTART_WAIT, SETUP_RESTART_FORCE };
 
-/* Account name: 1-31 ASCII letters, digits, '_' or '-', not a reserved name
- * (user-security-contract.md 3.1; supersedes the 32-character label). */
+/* Account name (fx-accounts2, apps/accounts/account_rules.h): 1-20
+ * characters and at most SETUP_USER_MAX bytes of UTF-8, spaces and accented
+ * letters allowed, none of " / \ [ ] : ; | = , + * ? < >, not a reserved name. */
 #define SETUP_USER_MAX 31u
 #define SETUP_COMPUTER_MAX 15u    /* NetBIOS limit; RFC 1123 label characters */
 #define SETUP_TZ_MIN (-720)       /* minutes east of UTC */

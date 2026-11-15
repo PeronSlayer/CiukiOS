@@ -3,14 +3,17 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "codepages.inc"
 #include <w32/kernel32.h>
+#include "../../libciuki/regional_model.h"
+#include "regional_io.h"
+DWORD W32API GetOEMCP(void) { return k32_ui_language(1) ? 850 : 437; }
 static const WCHAR *page(DWORD cp) {
+  if (cp==1) cp=GetOEMCP();
   return cp == 0 || cp == 3 || cp == 1252 ? cp1252
          : cp == 1 || cp == 437           ? cp437
          : cp == 850                      ? cp850
                                           : 0;
 }
 DWORD W32API GetACP(void) { return 1252; }
-DWORD W32API GetOEMCP(void) { return 437; }
 BOOL W32API IsValidCodePage(DWORD cp) {
   return cp == 437 || cp == 850 || cp == 1252 || cp == 65001 || cp == 65000;
 }

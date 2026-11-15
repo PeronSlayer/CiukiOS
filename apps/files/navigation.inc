@@ -223,6 +223,117 @@ int fm_navigation_save(const struct fm_vfs *f,const struct fm_navigation *n)
     }
     free(p); return r;
 }
+/* ---- fx-explorer: per-folder icon positions ----
+ * A text record next to the navigation file: "CIUKPOS1", then per folder
+ * "F\t<folder>" followed by "<flags>\t<x>\t<y>\t<sx>\t<sy>\t<name>" lines.
+ * FAT names and paths cannot contain tabs or line breaks. */
+#define POS_BYTES (4u*1024u*1024u)
+static int pos_path(char *out,size_t cap)
+{
+    const char *root=profile_root_path();
+    int n=root ? snprintf(out,cap,"%s/Application Data/CiukiOS/Files/positions.dat",root) :
+        snprintf(out,cap,"/system/settings/files.positions");
+    return n<0 || (size_t)n>=cap ? -ENAMETOOLONG : 0;
+}
+static int pos_text(const char *s) { for (;*s;s++) if ((unsigned char)*s<32) return 0; return 1; }
+static int pos_read(const struct fm_vfs *f,char **out,unsigned *used)
+{
+    char path[FM_PATH]; int r=pos_path(path,sizeof(path)); *out=NULL; *used=0; if (r) return r;
+    int fd=f->open(f->ctx,path,0); if (fd<0) return fd;
+    unsigned cap=65536; char *p=malloc(cap+1); if (!p) { f->close(f->ctx,fd); return -ENOMEM; }
+    for (;;) {
+        if (*used==cap) {
+            if (cap>=POS_BYTES) { r=-EFBIG; break; }
+            char *q=realloc(p,cap*2+1); if (!q) { r=-ENOMEM; break; } p=q; cap*=2;
+        }
+        int got=f->read(f->ctx,fd,p+*used,cap-*used);
+        if (got==-EINTR) continue;
+        if (got<0) { r=got; break; } if (!got) break; *used+=(unsigned)got;
+    }
+    int closed=f->close(f->ctx,fd); if (!r) r=closed;
+    if (!r && (*used<9 || memcmp(p,"CIUKPOS1\n",9) || memchr(p,0,*used))) r=-EINVAL;
+    if (r) { free(p); *used=0; return r; }
+    p[*used]=0; *out=p; return 0;
+}
+static int pos_folder_line(const char *p,size_t n,const char *folder)
+{ return n>=2 && p[0]=='F' && p[1]=='\t' && n-2==strlen(folder) && !strncmp(p+2,folder,n-2); }
+void fm_position_cache_free(struct fm_position_cache *c) { if (c) { free(c->text); memset(c,0,sizeof(*c)); } }
+int fm_positions_load(const struct fm_vfs *f,struct fm_position_cache *cache,const char *folder,struct fm_entry *entries,unsigned count)
+{
+    /* No file, nothing remembered: only a stat on each navigation. */
+    char path[FM_PATH]; struct fm_meta meta; int r=pos_path(path,sizeof(path)); if (r) return r;
+    r=f->stat_path(f->ctx,path,&meta);
+    if (r || meta.type!=FM_FILE) { if (cache) fm_position_cache_free(cache); return r==-ENOENT || !r ? 0 : r; }
+    char *text; unsigned used;
+    if (cache && cache->text && cache->size==meta.size && cache->modified==meta.modified && cache->ino==meta.ino) { text=cache->text; used=cache->used; }
+    else {
+        r=pos_read(f,&text,&used); if (r) return r;
+        if (cache) { free(cache->text); *cache=(struct fm_position_cache){text,used,meta.size,meta.ino,meta.modified}; }
+    }
+    const char *p=text+9; int in=0; unsigned applied=0;
+    while (*p) {
+        const char *e=strchr(p,'\n'); size_t n=e ? (size_t)(e-p) : strlen(p);
+        if (n>=2 && p[0]=='F' && p[1]=='\t') { if (in) break; in=pos_folder_line(p,n,folder); }
+        else if (in) {
+            unsigned flags; int x,y,sx,sy,consumed=0;
+            char line[FM_NAME+96];
+            if (n<sizeof(line)) {
+                memcpy(line,p,n); line[n]=0;
+                if (sscanf(line,"%u\t%d\t%d\t%d\t%d\t%n",&flags,&x,&y,&sx,&sy,&consumed)==5 && consumed>0) {
+                    const char *name=line+consumed;
+                    for (unsigned i=0;i<count;i++) if (!strcmp(entries[i].name,name)) {
+                        if ((flags&FM_POSITION_LARGE) && x>=0 && y>=0 && x<=65536 && y<=65536) { entries[i].icon_x=x; entries[i].icon_y=y; entries[i].icon_placed=1; }
+                        if ((flags&FM_POSITION_SMALL) && sx>=0 && sy>=0 && sx<=65536 && sy<=65536) { entries[i].small_x=sx; entries[i].small_y=sy; entries[i].small_placed=1; }
+                        applied++; break;
+                    }
+                }
+            }
+        }
+        p=e ? e+1 : p+n;
+    }
+    if (!cache) free(text);
+    return (int)applied;
+}
+int fm_positions_save(const struct fm_vfs *f,const char *folder,const struct fm_position *items,unsigned count)
+{
+    if (!folder || !folder[0] || !pos_text(folder) || count>FM_POSITION_ITEMS) return -EINVAL;
+    if (!f->mkdir || !f->open || !f->write || !f->sync || !f->close || !f->rename || !f->unlink) return -ENOSYS;
+    char path[FM_PATH],temp[FM_PATH+24]; int r=pos_path(path,sizeof(path)); if (r) return r;
+    char parent[FM_PATH]; strcpy(parent,path);
+    for (char *p=parent+1;*p;p++) if (*p=='/') { *p=0; r=f->mkdir(f->ctx,parent); *p='/'; if (r && r!=-EEXIST) return r; }
+    char *old=NULL; unsigned old_used=0; r=pos_read(f,&old,&old_used);
+    if (r==-ENOENT || r==-EINVAL) { free(old); old=NULL; old_used=0; r=0; }   /* absent or damaged: a new record */
+    if (r) return r;
+    size_t cap=64+strlen(folder)+(size_t)count*(FM_NAME+64)+old_used; char *out=malloc(cap);
+    if (!out) { free(old); return -ENOMEM; }
+    size_t at=(size_t)snprintf(out,cap,"CIUKPOS1\nF\t%s\n",folder);
+    for (unsigned i=0;i<count;i++) {
+        if (!items[i].name[0] || !pos_text(items[i].name) || !(items[i].flags&(FM_POSITION_LARGE|FM_POSITION_SMALL))) continue;
+        at+=(size_t)snprintf(out+at,cap-at,"%u\t%d\t%d\t%d\t%d\t%s\n",items[i].flags&3u,items[i].x,items[i].y,items[i].small_x,items[i].small_y,items[i].name);
+    }
+    /* The other folders follow, the oldest dropped beyond the bound. */
+    unsigned folders=1; int copying=0;
+    for (const char *p=old ? old+9 : "";*p;) {
+        const char *e=strchr(p,'\n'); size_t n=e ? (size_t)(e-p) : strlen(p);
+        if (n>=2 && p[0]=='F' && p[1]=='\t') {
+            copying=!pos_folder_line(p,n,folder) && folders<FM_POSITION_FOLDERS;
+            if (copying) folders++;
+        }
+        if (copying && e) { memcpy(out+at,p,n+1); at+=n+1; }
+        p=e ? e+1 : p+n;
+    }
+    free(old);
+    int fd=-EEXIST;
+    for (unsigned i=0;i<1000 && fd==-EEXIST;i++) { snprintf(temp,sizeof(temp),"%s.%u.new",path,i); fd=f->open(f->ctx,temp,1); }
+    if (fd<0) r=fd;
+    else {
+        r=write_all(f,fd,out,(unsigned)at); if (!r) r=f->sync(f->ctx,fd);
+        int closed=f->close(f->ctx,fd); if (!r) r=closed;
+        if (!r) r=f->rename(f->ctx,temp,path);
+        if (r) f->unlink(f->ctx,temp);
+    }
+    free(out); return r;
+}
 static unsigned nav_lower(unsigned c) { return c>='A' && c<='Z'?c+32:c; }
 static int nav_prefix(const char *name,const char *prefix)
 {
@@ -271,7 +382,7 @@ static int nav_target_emit(const char *name,const struct fm_meta *meta,void *arg
 int fm_address_resolve(const struct fm_model *m,const char *text,char *out,int *directory)
 {
     char path[FM_PATH]; int r=fm_posix_path(path,text); if (r) return r;
-    if (!path[0] || fm_is_recycle(path) || fm_drive_root(path)) { strcpy(out,path); *directory=1; return 0; }
+    if (!path[0] || fm_is_recycle(path) || fm_drive_root(path) || fm_is_namespace(path)) { strcpy(out,path); *directory=1; return 0; }
     char parent[FM_PATH],canonical[FM_PATH]; r=fm_parent(parent,path);
     if (!r) r=fm_canonical(&m->fs,parent,canonical);
     if (r) return r;

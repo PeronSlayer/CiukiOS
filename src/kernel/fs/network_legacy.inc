@@ -250,8 +250,8 @@ static int vn_emit(void *arg,const char *name,const struct np_info *info)
 {
     struct vn_listing *l=arg; struct vfs_find *f=l->find;
     if(info->attributes&(2|4|16)&~f->attr_mask) return 0;
-    bool match=(f->attr_mask&VFS_FIND_DOS) ? dos_match(l->pattern,name) : path_wildcard(l->pattern,name);
-    if(!match&&info->alias[0])match=(f->attr_mask&VFS_FIND_DOS)?dos_match(l->pattern,info->alias):path_wildcard(l->pattern,info->alias);
+    bool match=(f->attr_mask&VFS_FIND_DOS) ? vfs_dos_match(l->pattern,name) : path_wildcard(l->pattern,name);
+    if(!match&&info->alias[0])match=(f->attr_mask&VFS_FIND_DOS)?vfs_dos_match(l->pattern,info->alias):path_wildcard(l->pattern,info->alias);
     if(!match) return 0; if(l->skip) { l->skip--; return 0; }
     size_t n=strlen(name); if(n>=sizeof(l->entry->name)) return -FS_ENAMETOOLONG;
     vn_entry(info,l->entry); memcpy(l->entry->name,name,n+1);

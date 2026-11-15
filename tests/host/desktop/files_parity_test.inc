@@ -113,18 +113,71 @@ static void parity_options(void)
     files_destroy(&app); fake_assert_clean();
     puts("PASS fx-explorer Folder Options: three tabs, cancel, persistent General/View, full/short titles, Web information, Like Current/Reset, remember off");
 }
+static int parity_network_view(struct files_app *a, struct ns_browser *v)
+{
+    (void)a; memset(v,0,sizeof(*v)); strcpy(v->selected,"WORKGROUP");
+    strcpy(v->peers[0].name,"ALPHA"); strcpy(v->peers[0].comment,"Game server"); strcpy(v->peers[0].group,"WORKGROUP");
+    strcpy(v->peers[1].name,"BETA"); strcpy(v->peers[1].group,"WORKGROUP");
+    strcpy(v->peers[2].name,"GAMMA"); strcpy(v->peers[2].group,"OFFICE");
+    strcpy(v->groups[0].name,"OFFICE"); strcpy(v->groups[1].name,"WORKGROUP");
+    return 0;
+}
+static void parity_tree_select(const char *path)
+{
+    int row=parity_node(path); assert(row>=0);
+    struct du_event e={.type=DU_EV_SELECT,.id=TREE,.index=row}; files_event(&ui,&e,&app); settle();
+    assert(!strcmp(app.model.path,path));
+}
 static void parity_roots(void)
 {
-    fake_image_tree(); fake_create("/Documents/Sub",FM_DIR); start("/Documents"); app.spawn=spawn;
+    fake_image_tree(); fake_create("/Documents/Sub",FM_DIR); fake_file("/Documents/Desktop/notes.txt",4,1); start("/Documents"); app.spawn=spawn;
     assert(app.tree[0].kind==FILES_NODE_DESKTOP && !strcmp(app.tree[0].name,"Desktop") && app.tree[1].kind==FILES_NODE_COMPUTER);
-    const char *paths[]={"control:","printers:","network:",FM_RECYCLE};
+    const char *paths[]={FM_CONTROL,FM_PRINTERS,FM_NETWORK,FM_RECYCLE};
     for (unsigned i=0;i<4;i++) assert(parity_node(paths[i])>=0);
-    for (unsigned i=0;i<3;i++) {
-        int row=parity_node(paths[i]); struct du_event e={.type=DU_EV_SELECT,.id=TREE,.index=row};
-        files_event(&ui,&e,&app); settle();
-        assert(!strcmp(spawned[0],i==0?"/Programs/control":i==1?"/Programs/printers":"/Programs/netshare"));
-        assert(!strcmp(app.model.path,"/Documents"));
-    }
+    assert(parity_node(FM_PRINTERS)<parity_node(FM_CONTROL) && parity_node(FM_CONTROL)<parity_node(FM_NETWORK));
+    /* Control Panel is a folder of the shared applet catalogue; an applet opens its page. */
+    parity_tree_select(FM_CONTROL); assert(!spawned[0][0] && app.model.count>=10);
+    int display=find("Display"); assert(display>=0 && fm_entry_shell(&app.model,(unsigned)display));
+    assert(!strcmp(widget(ADDRESS)->text,"Control Panel"));
+    char path[FM_PATH]; assert(fm_entry_path(&app.model,(unsigned)display,path)==-EPERM);
+    fm_select(&app.model,(unsigned)display,0); files_update(&app);
+    assert(widget(CUT)->disabled && widget(COPY)->disabled && widget(PASTE)->disabled);
+    struct du_event open={.type=DU_EV_OPEN,.id=LIST,.index=display}; files_event(&ui,&open,&app); settle();
+    assert(!strcmp(spawned[0],"/Programs/control") && !strcmp(spawned[1],"--panel=display"));
+    int printers=find("Printers"); assert(printers>=0);
+    open.index=printers; files_event(&ui,&open,&app); settle(); assert(!strcmp(app.model.path,FM_PRINTERS));
+    /* Printers: Add Printer first, then the spooler's printers (its default when unconfigured). */
+    assert(app.model.count==2 && !strcmp(app.model.entries[0].name,"Add Printer") && !strcmp(fm_entry_shell(&app.model,1)->name,"Generic / Text Only"));
+    open.index=1; files_event(&ui,&open,&app); settle(); assert(!strcmp(spawned[0],"/Programs/printers") && !strcmp(spawned[1],"--queue=0"));
+    open.index=0; files_event(&ui,&open,&app); settle(); assert(!strcmp(spawned[1],"--add"));
+    activate(3); assert(!app.model.path[0]);
+    /* Network Neighborhood: Entire Network, this workgroup's computers, their shares. */
+    app.network_view=parity_network_view;
+    fake_create("//ALPHA",FM_DIR); fake_create("//ALPHA/Games",FM_DIR); fake_create("//ALPHA/ADMIN$",FM_DIR); fake_file("//ALPHA/LASER",1,1);
+    parity_tree_select(FM_NETWORK); assert(!strcmp(widget(ADDRESS)->text,"Network Neighborhood"));
+    assert(app.model.count==3 && !strcmp(app.model.entries[0].name,"Entire Network") && !strcmp(app.model.entries[1].name,"ALPHA") &&
+           !strcmp(app.model.entries[2].name,"BETA") && !strcmp(app.texts[1].type,"Game server"));
+    assert(parity_node("//ALPHA")>=0 && parity_node(FM_ENTIRE_NETWORK)>=0 && parity_node("//GAMMA")<0);
+    open.index=1; files_event(&ui,&open,&app); settle(); assert(!strcmp(app.model.path,"//ALPHA"));
+    assert(app.model.count==2 && find("ADMIN$")<0 && find("Games")>=0 && find("LASER")>=0);
+    assert(parity_node("//ALPHA/Games")>=0 && app.tree[parity_node("//ALPHA/Games")].kind==FILES_NODE_FOLDER);
+    open.index=find("LASER"); files_event(&ui,&open,&app); settle(); assert(!strcmp(spawned[0],"/Programs/printers") && !strcmp(spawned[1],"--add"));
+    open.index=find("Games"); files_event(&ui,&open,&app); settle(); assert(!strcmp(app.model.path,"//ALPHA/Games"));
+    frame("explorer-network-share");
+    activate(3); assert(!strcmp(app.model.path,"//ALPHA")); activate(3); assert(!strcmp(app.model.path,FM_NETWORK));
+    open.index=0; files_event(&ui,&open,&app); settle(); assert(!strcmp(app.model.path,FM_ENTIRE_NETWORK) && find("OFFICE")>=0 && find("WORKGROUP")>=0);
+    open.index=find("OFFICE"); files_event(&ui,&open,&app); settle(); assert(app.model.count==1 && !strcmp(app.model.entries[0].name,"GAMMA"));
+    activate(3); assert(!strcmp(app.model.path,FM_ENTIRE_NETWORK)); activate(3); assert(!strcmp(app.model.path,FM_NETWORK));
+    struct du_event sel={.type=DU_EV_SELECT,.id=ADDRESS}; du_set_text(widget(ADDRESS),"\\\\ALPHA"); files_event(&ui,&sel,&app); settle();
+    assert(!strcmp(app.model.path,"//ALPHA"));
+    /* Desktop: My Computer, My Documents, Network Neighborhood and the Recycle Bin precede its files. */
+    activate(3); activate(3); assert(!strcmp(app.model.path,"/Documents/Desktop") && widget(3)->disabled);
+    assert(app.model.count==5 && !strcmp(app.model.entries[0].name,"My Computer") && !strcmp(app.model.entries[1].name,"My Documents") &&
+           !strcmp(app.model.entries[2].name,"Network Neighborhood") && !strcmp(app.model.entries[3].name,"Recycle Bin") && !strcmp(app.model.entries[4].name,"notes.txt"));
+    fm_select(&app.model,0,0); files_update(&app); assert(widget(7)->disabled && widget(CUT)->disabled);
+    open.index=0; files_event(&ui,&open,&app); settle(); assert(!app.model.path[0] && !widget(3)->disabled);
+    activate(3); assert(!strcmp(app.model.path,"/Documents/Desktop"));
+    frame("explorer-desktop-namespace");
     int row=parity_node("/Documents/Sub"); assert(row>=0);
     struct du_event context={.type=DU_EV_CONTEXT,.id=TREE,.index=row,.x=50,.y=190}; files_event(&ui,&context,&app);
     assert(item_index(app.popup,app.popup_count,843)>=0); frame("explorer-tree-context"); key(DU_KEY_ESC); activate(843);
@@ -137,9 +190,11 @@ static void parity_roots(void)
     du_set_text(widget(109),"Tree renamed"); key(DU_KEY_ENTER); settle(); assert(fake_lookup("/Documents/Tree renamed")>=0);
     row=parity_node(FM_RECYCLE); context.index=row; files_event(&ui,&context,&app);
     assert(item_index(app.popup,app.popup_count,842)<0 && item_index(app.popup,app.popup_count,845)<0); key(DU_KEY_ESC);
+    row=parity_node(FM_CONTROL); context.index=row; files_event(&ui,&context,&app);
+    assert(item_index(app.popup,app.popup_count,842)<0 && item_index(app.popup,app.popup_count,844)<0); key(DU_KEY_ESC);
     assert(strstr(widget(108)->text,"My Computer"));
     files_destroy(&app); fake_assert_clean();
-    puts("PASS fx-explorer shell roots: Desktop hierarchy, Computer, Control Panel/Printers/Network launch existing apps, Recycle Bin protected, captured tree clipboard target, zone");
+    puts("PASS fx-explorer shell namespace: Desktop items, Computer, Control Panel applets, Printers, Network Neighborhood computers/workgroups/shares, Up hierarchy, protected items, tree clipboard target, zone");
 }
 static void parity_single_click(void)
 {
@@ -173,8 +228,92 @@ static void parity_hidden_rename(void)
     frame("explorer-hidden-extension-rename"); files_destroy(&app); fake_assert_clean();
     puts("PASS fx-explorer hidden extensions: inline editor preserves known suffixes, displayed unknown changes warn, .lnk stays hidden");
 }
+/* fx-explorer: hand-placed Large and Small Icons keep their places per
+ * folder across navigation and a new window; Line Up snaps to the grid. */
+static void parity_positions(void)
+{
+    fake_image_tree(); fake_create("/Documents/Sub",FM_DIR); fake_file("/Documents/a.txt",1,1); fake_file("/Documents/b.txt",1,1);
+    start("/Documents"); activate(18); assert(widget(LIST)->view==DU_ICONS && fm_folder_view(&app.navigation,"/Documents",0)->auto_arrange);
+    activate(361); assert(!fm_folder_view(&app.navigation,"/Documents",0)->auto_arrange && widget(LIST)->icon_positions);
+    int k=find("b.txt"); app.model.entries[k].icon_x=300; app.model.entries[k].icon_y=140; activate(362); settle();
+    k=find("b.txt"); assert(app.model.entries[k].icon_x==304 && app.model.entries[k].icon_y==136);
+    activate(372); assert(widget(LIST)->view==DU_SMALL && widget(LIST)->icon_positions);
+    int cw=0,ch=0; assert(!du_list_cell(widget(LIST),&cw,&ch) && ch==DU_ROW && cw>=90);
+    k=find("a.txt"); app.model.entries[k].small_x=cw*2+5; app.model.entries[k].small_y=DU_ROW*3+2; activate(362); settle();
+    k=find("a.txt"); assert(app.model.entries[k].small_x==cw*2 && app.model.entries[k].small_y==DU_ROW*3);
+    struct du_rect cell=du_list_row(widget(LIST),(unsigned)k), body=du_list_body(widget(LIST));
+    assert(cell.x==body.x+cw*2 && cell.y==body.y+DU_ROW*3);
+    assert(du_list_hit(widget(LIST),cell.x+8,cell.y+8)==k);
+    frame("explorer-small-icons-positions");
+    assert(!files_navigate(&app,"/Documents/Sub")); assert(!files_navigate(&app,"/Documents"));
+    k=find("a.txt"); assert(app.model.entries[k].small_placed && app.model.entries[k].small_x==cw*2 && app.model.entries[k].small_y==DU_ROW*3);
+    k=find("b.txt"); assert(app.model.entries[k].icon_placed && app.model.entries[k].icon_x==304);
+    files_destroy(&app);
+    start("/Documents"); assert(widget(LIST)->view==DU_SMALL);
+    k=find("a.txt"); assert(app.model.entries[k].small_x==cw*2 && app.model.entries[k].small_y==DU_ROW*3);
+    activate(18); k=find("b.txt"); assert(app.model.entries[k].icon_x==304 && app.model.entries[k].icon_y==136 && widget(LIST)->icon_positions[k].x==304);
+    /* Remember each folder's view settings off: a move is not kept. */
+    activate(OPTIONS); parity_tab(1); ui.dialog.items[9].value=0; dialog_pick(0); settle();
+    k=find("b.txt"); app.model.entries[k].icon_x=0; app.model.entries[k].icon_y=272; activate(362); settle();
+    files_destroy(&app); start("/Documents"); activate(18);
+    k=find("b.txt"); assert(app.model.entries[k].icon_y!=272);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS fx-explorer icon positions: free Large/Small Icons, Line Up grid, kept per folder across navigation and reopen, not kept with remember off");
+}
+static int parity_set_attributes(const char *path, uint32_t bits)
+{
+    int n=fake_lookup(path); if (n<0) return -ENOENT;
+    fake_nodes[n].meta.attributes=(fake_nodes[n].meta.attributes&CIUKI_ATTR_DIRECTORY)|bits; return 0;
+}
+static int parity_text(const char *path, const char *needle)
+{
+    int n=fake_lookup(path); if (n<0) return 0;
+    char text[4096]; unsigned size=(unsigned)fake_nodes[n].meta.size<sizeof(text)-1 ? (unsigned)fake_nodes[n].meta.size : (unsigned)sizeof(text)-1;
+    memcpy(text,fake_nodes[n].data,size); text[size]=0; return strstr(text,needle)!=NULL;
+}
+/* fx-explorer: Customize this Folder: background picture, caption colour
+ * and folder icon in desktop.ini, other lines kept, removal. */
+static void parity_customize(void)
+{
+    fake_image_tree(); fake_create("/Documents/Pics",FM_DIR); fake_file("/Documents/Pics/a.txt",1,1);
+    int bmp=fake_file("/Documents/Pics/tile.bmp",70,0);
+    static const unsigned char header[54]={'B','M',70,0,0,0,0,0,0,0,54,0,0,0,40,0,0,0,2,0,0,0,2,0,0,0,1,0,24,0,0,0,0,0,16,0,0,0,0x13,0x0b,0,0,0x13,0x0b,0,0,0,0,0,0,0,0,0,0};
+    memcpy(fake_nodes[bmp].data,header,54);
+    static const unsigned char pixels_bgr[16]={0,0,255, 0,255,0, 0,0, 255,0,0, 255,255,255, 0,0};
+    memcpy(fake_nodes[bmp].data+54,pixels_bgr,16);
+    static const char kept[]="[.ShellClassInfo]\r\nInfoTip=Kept\r\n";
+    int ini=fake_file("/Documents/Pics/desktop.ini",(unsigned)strlen(kept),0); memcpy(fake_nodes[ini].data,kept,strlen(kept));
+    start("/Documents/Pics"); app.set_attributes=parity_set_attributes; activate(18);
+    assert(!widget(LIST)->data);
+    activate(376); assert(du_dialog_id(&ui)==238 && !ui.dialog.items[3].text[0] && !strcmp(ui.dialog.items[7].text,"0"));
+    parity_dialog_frame("explorer-customize-folder");
+    du_set_text(&ui.dialog.items[5],"bad"); dialog_pick(0); assert(du_dialog_id(&ui)==238);
+    du_set_text(&ui.dialog.items[3],"tile.bmp"); du_set_text(&ui.dialog.items[5],"0x000000FF"); du_set_text(&ui.dialog.items[6],"C:\\Programs\\demo.ico");
+    du_set_text(&ui.dialog.items[7],"2"); dialog_pick(0); settle(); assert(!du_dialog_id(&ui));
+    assert(parity_text("/Documents/Pics/desktop.ini","IconArea_Image=tile.bmp") && parity_text("/Documents/Pics/desktop.ini","InfoTip=Kept"));
+    assert(parity_text("/Documents/Pics/desktop.ini","IconFile=C:\\Programs\\demo.ico") && parity_text("/Documents/Pics/desktop.ini","IconIndex=2"));
+    assert(fake_nodes[fake_lookup("/Documents/Pics/desktop.ini")].meta.attributes==(CIUKI_ATTR_HIDDEN|CIUKI_ATTR_SYSTEM));
+    assert(fake_nodes[fake_lookup("/Documents/Pics")].meta.attributes&CIUKI_ATTR_READONLY);
+    const struct du_list_background *bg=widget(LIST)->data;
+    assert(bg && bg->width==2 && bg->height==2 && bg->pixels[0]==0x0000ffu && bg->pixels[1]==0xffffffu && bg->pixels[2]==0xff0000u && bg->pixels[3]==0x00ff00u && bg->text_set && bg->text==0xff0000u);
+    frame("explorer-folder-background");
+    assert(!files_navigate(&app,"/Documents")); assert(!widget(LIST)->data);
+    int folder=find("Pics"); assert(folder>=0 && (app.model.entries[folder].meta.attributes&CIUKI_ATTR_READONLY));
+    assert(!files_navigate(&app,"/Documents/Pics")); assert(widget(LIST)->data);
+    activate(376); assert(!strcmp(ui.dialog.items[3].text,"tile.bmp") && !strcmp(ui.dialog.items[7].text,"2"));
+    dialog_pick(2); settle();
+    assert(!widget(LIST)->data && parity_text("/Documents/Pics/desktop.ini","InfoTip=Kept") && !parity_text("/Documents/Pics/desktop.ini","IconArea"));
+    assert(!parity_text("/Documents/Pics/desktop.ini","ShellFolderViews") && !parity_text("/Documents/Pics/desktop.ini","IconFile"));
+    assert(fake_nodes[fake_lookup("/Documents/Pics")].meta.attributes&CIUKI_ATTR_READONLY);   /* its InfoTip still needs the folder flag */
+    assert(!fake_vfs.unlink(NULL,"/Documents/Pics/desktop.ini"));
+    activate(376); du_set_text(&ui.dialog.items[3],"tile.bmp"); dialog_pick(0); settle(); assert(widget(LIST)->data);
+    activate(376); dialog_pick(2); settle(); assert(fake_lookup("/Documents/Pics/desktop.ini")<0);
+    assert(!(fake_nodes[fake_lookup("/Documents/Pics")].meta.attributes&CIUKI_ATTR_READONLY));
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS fx-explorer folder customization: background picture tiled, caption colour, folder icon, desktop.ini lines kept, attributes, removal");
+}
 static void parity_tests(void)
-{ parity_unicode(); parity_views(); parity_options(); parity_roots(); parity_single_click(); parity_hidden_rename(); }
+{ parity_unicode(); parity_views(); parity_options(); parity_roots(); parity_single_click(); parity_hidden_rename(); parity_positions(); parity_customize(); }
 
 static void parity_layout_tests(void)
 {

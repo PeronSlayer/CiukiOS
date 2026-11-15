@@ -31,6 +31,7 @@ extern BYTE DOSFAR ASM nlsFUpcaseHardcoded[];
 extern BYTE DOSFAR ASM nlsFnameTermHardcoded[];
 extern BYTE DOSFAR ASM nlsCollHardcoded[];
 extern BYTE DOSFAR ASM nlsDBCSHardcoded[];
+extern BYTE DOSFAR ASM nlsLowcaseHardcoded[];
 extern UWORD DOSFAR ASM cu_psp;
 
 extern COUNT UmbState;         /* config.c: 1 once DOS=UMB linked a UMB */
@@ -108,6 +109,75 @@ STATIC VOID putfar(unsigned at, VOID FAR * p)
 /* DGROUP objects are addressed relative to LoL's segment, as dyninit.c does. */
 #define DOSDATA(x) MK_FP(FP_SEG(LoL), FP_OFF(x))
 
+/* fx-doscp850: exact K2043 country.asm ucase_850 / it_collate_850.
+   Initialise the existing package before publishing its DFV2 snapshot.
+   No external NLSFUNC is needed for a fixed session code page. */
+static const UBYTE ciuki_upper850[128] = {
+    128,154,144,182,142,183,143,128,210,211,212,216,215,222,142,143,
+    144,146,146,226,153,227,234,235,99,153,154,157,156,157,158,159,
+    181,214,224,233,165,165,166,167,168,169,170,171,172,173,174,175,
+    176,177,178,179,180,181,182,183,184,185,186,187,188,189,190,191,
+    192,193,194,195,196,197,199,199,200,201,202,203,204,205,206,207,
+    209,209,210,211,212,73,214,215,216,217,218,219,220,221,222,223,
+    224,225,226,227,229,229,230,232,232,233,234,235,237,237,238,239,
+    240,241,242,243,244,245,246,247,248,249,250,251,252,253,254,255,
+};
+static const UBYTE ciuki_collate850[256] = {
+    0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,
+    16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,
+    32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,
+    48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,
+    64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,
+    80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,
+    96,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,
+    80,81,82,83,84,85,86,87,88,89,90,123,124,125,126,127,
+    67,85,69,65,65,65,65,67,69,69,69,73,73,73,65,65,
+    69,65,65,79,79,79,85,85,89,79,85,36,36,36,36,36,
+    65,73,79,85,78,78,166,167,63,169,170,171,172,33,34,34,
+    176,177,178,179,180,65,65,65,184,185,186,187,188,36,36,191,
+    192,193,194,195,196,197,65,65,200,201,202,203,204,205,206,36,
+    68,68,69,69,69,73,73,73,73,217,218,219,220,221,73,223,
+    79,83,79,79,79,79,230,231,232,85,85,85,89,89,238,239,
+    240,241,242,243,244,245,246,247,248,249,250,49,51,50,254,255,
+};
+
+STATIC VOID ciuki_nls(VOID)
+{
+  iregs r;
+  UBYTE FAR *country;
+  struct nlsPackage FAR *pkg = DOSDATA(&nlsPackageHardcoded);
+  fmemset(&r, 0, sizeof(r));
+  r.a.x = 0xc149; r.b.x = 0x4853; r.c.x = 1;
+  init_call_intr(0x2f, &r);
+  if (r.a.x != 0 || r.d.x != 39)
+    return;
+  pkg->cntry = 39; pkg->cp = 850; pkg->yeschar = 'S'; pkg->nochar = 'N';
+  nlsInfo.sysCodePage = 850;
+  pkg->nlsExt.countryCode = 39; pkg->nlsExt.codePage = 850;
+  country = (UBYTE FAR *)&pkg->nlsExt.dateFmt;
+  /* it_850 cnf: DMY, EUR, thousands '.', decimal ',', date '/', time '.',
+     currency before, two digits, 24-hour; preserve the case-map pointer. */
+  { static const UBYTE info[18] = {1,0,'E','U','R',0,0,'.',0,',',0,'/',0,'.',0,0,2,1};
+    fmemcpy(country, info, sizeof(info)); }
+  country[22] = ';'; country[23] = 0;
+  fmemcpy((UBYTE FAR *)DOSDATA(nlsUpcaseHardcoded)+2, ciuki_upper850, 128);
+  fmemcpy((UBYTE FAR *)DOSDATA(nlsFUpcaseHardcoded)+2, ciuki_upper850, 128);
+  fmemcpy((UBYTE FAR *)DOSDATA(nlsCollHardcoded)+2, ciuki_collate850, 256);
+  /* Same first-preimage rule as the fork's CP437 table, now for CP850. */
+  {
+    UBYTE FAR *lower = (UBYTE FAR *)DOSDATA(nlsLowcaseHardcoded) + 2;
+    unsigned c, i;
+    for (c = 0; c < 256; c++)
+      lower[c] = (UBYTE)(c >= 'A' && c <= 'Z' ? c + 32 : c);
+    for (i = 0; i < 128; i++)
+    {
+      c = ciuki_upper850[i];
+      if (c >= 128 && c != i + 128 && lower[c] == c)
+        lower[c] = (UBYTE)(i + 128);
+    }
+  }
+}
+
 STATIC struct dhdr FAR *find_driver(VOID)
 {
   struct dhdr FAR *d = LoL->nul_dev.dh_next;
@@ -147,6 +217,7 @@ VOID CiukiLateBind(VOID)
     return;
   }
 
+  ciuki_nls();
   fmemset(ciuki_record, 0, sizeof(ciuki_record));
   fmemcpy(ciuki_record, "DFB2", 4);
   put16(4, 2);
@@ -188,7 +259,7 @@ VOID CiukiLateBind(VOID)
   put16(0x88, sizeof(struct cds));
   put16(0x8a, cu_psp);
   putfar(0x8c, DOSDATA(&LoL->nul_dev));
-  /* The one country-1/CP437 definition: the hardcoded package that 38h,
+  /* The session country/OEM definition: the hardcoded package that 38h,
      65h, 66h and the 2Fh/1213h/filename paths use (nls_hc.asm). */
   putfar(0x90, DOSDATA(&nlsCountryInfoHardcoded));
   putfar(0x94, DOSDATA(nlsUpcaseHardcoded));

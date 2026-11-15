@@ -129,7 +129,7 @@ static void delete_tests(void)
     key(DU_KEY_DELETE);
     assert(!strcmp(ui.dialog.title, "Confirm Multiple File Delete") && strstr(ui.dialog.text, "send these 2 items to the Recycle Bin"));
     yes(); tick();
-    assert(fake_lookup("/RECYCLED/Dc3.dat") >= 0 && fake_lookup("/RECYCLED/Dc2") >= 0 && fake_lookup("/RECYCLED/Dc2/in.txt") >= 0 && app.model.count == 0);
+    assert(fake_lookup("/RECYCLED/Dc3.dat") >= 0 && fake_lookup("/RECYCLED/Dc2") >= 0 && fake_lookup("/RECYCLED/Dc2/in.txt") >= 0 && app.model.count == app.model.shell_count);   /* fx-explorer: only the Desktop's namespace items remain */
     /* Shift+Delete asks about a permanent delete and bypasses the bin. */
     fake_file("/Documents/Desktop/sh.txt", 9, 1);
     /* Pin the displayed time, independent of temporary/journal lock slots. */

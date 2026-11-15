@@ -162,6 +162,28 @@ class TitlesTests(unittest.TestCase):
         self.assertEqual(read(self.journal, 'C:\\WORK\\LETTER.TXT\\X', expect=1)[0], -20)   # ENOTDIR
         self.assertEqual(self.journal.read_bytes(), before)                             # never written
 
+    def test_private_directory_metadata_and_cursor(self):
+        before = self.journal.read_bytes()
+        self.assertIn('name=C: attr=16', self.run_driver(self.journal, 'stat', 'C:\\'))
+        self.assertIn('name=TOOL.PIF attr=32 bytes=1024', self.run_driver(self.journal, 'stat', 'c:\\utils\\tool.pif'))
+        self.assertIn('name=TOOL.PIF', self.run_driver(self.journal, 'entry', 'C:\\UTILS'))
+        cursor = 0
+        names = []
+        while True:
+            out = self.run_driver(self.journal, 'entry', 'C:\\GAME', str(cursor))
+            match = re.search(r'cursor=(\d+) name=(\S*) attr=', out)
+            self.assertIsNotNone(match, out)
+            if not match[2]:
+                break
+            self.assertGreater(int(match[1]), cursor)
+            cursor = int(match[1]); names.append(match[2])
+        self.assertEqual(set(names), {'CIUKTEST', 'SECOND', 'KEEP'})
+        for bad in ('D:\\UTILS', 'C:UTILS', 'C:\\..', 'C:\\UTILS\\', 'C:\\A\\B\\C\\D\\E\\F\\G\\H\\I'):
+            self.assertIn('error=-22', self.run_driver(self.journal, 'stat', bad, expect=1))
+        self.assertIn('error=-20', self.run_driver(self.journal, 'entry', 'C:\\FDAUTO.BAT', expect=1))
+        self.assertIn('error=-2', self.run_driver('-', 'stat', 'C:\\UTILS', expect=1))
+        self.assertEqual(self.journal.read_bytes(), before)
+
     def test_list_names_titles_with_programs_only(self):
         out = self.run_driver(self.journal, 'list')
         self.assertIn('list error=0 count=2', out)

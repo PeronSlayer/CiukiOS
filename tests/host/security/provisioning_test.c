@@ -94,13 +94,17 @@ static void codec(const char *seed_path, const char *state_path, unsigned long l
     assert(d.records[0].flags == 6 && d.records[1].flags == 2 && d.records[2].flags == 5 && !strcmp(d.records[2].name, "Alice"));
     assert(memcmp(d.records[0].salt, d.records[2].salt, 16) && acct_verify(&d.records[2], "alicepass1") && acct_verify(&d.records[0], "recovery12"));
     assert(!acct_verify(&d.records[0], "alicepass1") && !acct_verify(&d.records[2], ""));
-    static const char *const refused[] = {"CiukiUser", "ciukiuser", "Guest", "SYSTEM", "Administrators", "CiukiAdministrator", "Users", "Guests", "", "bad name"};
+    static const char *const refused[] = {"CiukiUser", "ciukiuser", "Guest", "SYSTEM", "Administrators", "CiukiAdministrator", "Users", "Guests", "", "bad/name", "Ventuno caratteri qui", " Alice"};
     unsigned state = 1;
     for (unsigned i = 0; i < sizeof(refused) / sizeof(*refused); ++i)
         assert(st_seed_build(setup, refused[i], "alicepass1", "recovery12", test_entropy, &state) == -EINVAL);
-    assert(st_seed_build(setup, "Alice", "short", "recovery12", test_entropy, &state) == -EINVAL);
-    assert(st_seed_build(setup, "Alice", "alicepass1", "1234567", test_entropy, &state) == -EINVAL);
-    char long_password[65]; memset(long_password, 'x', 64); long_password[64] = 0;
+    /* fx-accounts2: any password of 0..127 bytes, Windows-like names. */
+    assert(!st_seed_build(setup, "Alice Rossi", "1", "", test_entropy, &state));
+    assert(!acct_decode(&d, 1, setup, CIUKI_PROVISION_SEED_BYTES) && acct_verify(&d.records[2], "1") && acct_verify(&d.records[0], "") &&
+           (d.records[0].flags & ACCT_BLANK) && !(d.records[2].flags & ACCT_BLANK));
+    assert(st_seed_build(setup, "Alice", "bad\x01pass", "recovery12", test_entropy, &state) == -EINVAL);
+    assert(st_seed_build(setup, "Alice", "alicepass1", "tab\tpass", test_entropy, &state) == -EINVAL);
+    char long_password[129]; memset(long_password, 'x', 128); long_password[128] = 0;
     assert(st_seed_build(setup, "Alice", long_password, "recovery12", test_entropy, &state) == -EINVAL);
     assert(st_seed_build(setup, "Alice", "alicepass1", "recovery12", test_entropy, NULL) == -EAGAIN);
     for (unsigned i = 0; i < CIUKI_PROVISION_SEED_BYTES; ++i) assert(!setup[i]); /* nothing survives a refusal */
@@ -342,7 +346,7 @@ static void repair(void)
     unsigned before = f.event;
     assert(!st_repair_inspect(&st.io, &info) && f.event == before && info.generation == 1 && info.count == 3 && info.recovery_configured);
     unsigned entropy = 500;
-    assert(st_repair_execute(&st.io, "short", test_entropy, &entropy, &info) == -EINVAL && f.event == before);
+    assert(st_repair_execute(&st.io, "bad\x01", test_entropy, &entropy, &info) == -EINVAL && f.event == before);
     assert(st_repair_execute(&st.io, "freshrecovery", test_entropy, NULL, &info) == -EAGAIN);
     assert(!present(&f, "accounts.local"));
     before = f.event;

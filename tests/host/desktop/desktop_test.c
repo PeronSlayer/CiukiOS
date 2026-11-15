@@ -1557,6 +1557,9 @@ static void test_game_data_properties(void)
     desk_menu_open(&d,SH_MENU_GAMES,10,50); d.sh.menus[0].hot=0;
     desk_shell_key(&d,0x2a,1); assert(desk_shell_key(&d,DU_KEY_F10,1));
     desk_shell_key(&d,DU_KEY_F10,0); desk_shell_key(&d,0x2a,0);
+    assert(d.sh.levels && d.sh.menus[0].kind==SH_MENU_GAME_ITEM);
+    for (int k=0;k<d.sh.menus[0].count;k++) if (d.sh.menus[0].items[k].action==SH_ACT_GAME_DATA) d.sh.menus[0].hot=k;
+    desk_shell_key(&d,DU_KEY_ENTER,1);
     assert(!d.sh.levels && d.sh.save_game==1);
     assert(d.sh.save_busy && d.sh.save_op==CIUKI_DOSVM_SAVE_QUERY);
     int index=d.focus; assert(index>=0 && d.clients[index].internal==DESK_INTERNAL_GAME_DATA);

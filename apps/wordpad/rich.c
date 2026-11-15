@@ -79,6 +79,15 @@ void wp_free(struct wp_doc *d)
     free(d->text); free(d->runs); free(d->paras);
     memset(d, 0, sizeof(*d));
 }
+int wp_page_valid(const struct wp_page_setup *p)
+{
+    if (p->landscape != 0 && p->landscape != 1) return 0;
+    if (p->paper_w < 720 || p->paper_w > 31680 || p->paper_h < 720 || p->paper_h > 31680) return 0;
+    if (p->left < 0 || p->right < 0 || p->top < 0 || p->bottom < 0 ||
+        p->left > 31680 || p->right > 31680 || p->top > 31680 || p->bottom > 31680) return 0;
+    int w = p->landscape ? p->paper_h : p->paper_w, h = p->landscape ? p->paper_w : p->paper_h;
+    return p->left + p->right < w - 720 && p->top + p->bottom < h - 720;
+}
 int wp_reset(struct wp_doc *d)
 {
     uint64_t revision = d->revision + 1;
@@ -96,6 +105,8 @@ int wp_reset(struct wp_doc *d)
     for (unsigned i = 0; i < sizeof(standard_colors) / sizeof(*standard_colors); i++) d->colors[i] = standard_colors[i];
     d->ncolors = (unsigned)(sizeof(standard_colors) / sizeof(*standard_colors));
     d->revision = revision;
+    d->page = (struct wp_page_setup){12240, 15840, 1080, 1080, 1080, 1080, 0};
+    d->has_page = 0; d->text_encoding = WP_TEXT_UTF8;
     return 0;
 }
 int wp_copy(struct wp_doc *dst, const struct wp_doc *src)

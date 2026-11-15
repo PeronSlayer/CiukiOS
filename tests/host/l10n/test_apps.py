@@ -119,7 +119,7 @@ class AppsItalianRenders(unittest.TestCase):
                 *(str(ROOT / s) for s in sources), str(HERE / "wordpad_capture.c"), "-lm", "-pthread", "-o", str(binary))
         self.base["WORDPAD_FIXTURES"] = str(self.folder)
         result = self.run_languages("wordpad", lambda out: [str(binary), str(out / "s")])
-        self.check("wordpad", result, ("menu-file", "menu-edit", "menu-format", "paragraph", "pagesetup", "find"))
+        self.check("wordpad", result, ("menu-file", "menu-edit", "menu-format", "paragraph", "pagesetup", "find", "open-error"))
 
     def test_paint(self):
         t = load("l10n_paint", ROOT / "tests/host/desktop/test_paint.py")

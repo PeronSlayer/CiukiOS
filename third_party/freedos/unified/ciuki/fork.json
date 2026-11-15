@@ -13,7 +13,7 @@
       "source": "ciuki/fork/kernel/ciuki.c"
     },
     "kernel/ciukinit.c": {
-      "sha256": "95c549682536e538917fadb567492269772f0a5ed5ddf6b94c67af1c8b7f6520",
+      "sha256": "88442c35b670532aa391caa95bf493b65cf72e9033ed3fc338b5c9b9ff8eb03a",
       "source": "ciuki/fork/kernel/ciukinit.c"
     }
   },

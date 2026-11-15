@@ -3401,7 +3401,7 @@ int vfs_attrib(struct vfs_table *t, const char *p, uint8_t attr) { return metada
 int vfs_times(struct vfs_table *t, const char *p, const struct fat_times *times) { return times ? metadata(t,p,-1,times,VFS_TIME_ALL) : -FS_EINVAL; }
 int vfs_set_times(struct vfs_table *t, const char *p, const struct fat_times *times, unsigned mask)
 { return times && mask && !(mask&~VFS_TIME_ALL) && (!(mask&VFS_TIME_CREATE) || times->create_tenths<=199) ? metadata(t,p,-1,times,mask) : -FS_EINVAL; }
-static bool dos_match(const char *pattern,const char *name) {
+bool vfs_dos_match(const char *pattern,const char *name) {
     uint16_t mask[11],text[11];
     for (unsigned i=0;i<11;i++) mask[i]=text[i]=' ';
     unsigned at=0; bool extension=false,star=false;
@@ -3433,7 +3433,7 @@ static int find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *
         while (!(e=VFS_IO(t->vfs,fs_ro_next(t->vfs->ro_volumes[f->drive],f->ro_directory,&f->cursor,&n)))) {
             if (n.attr & (2|4|16) & ~f->attr_mask) continue;
             if (!(f->attr_mask&VFS_FIND_LFN) && (f->attr_mask&0x3f)==FAT_ATTR_VOLUME) continue;
-            if ((f->attr_mask&VFS_FIND_DOS) ? dos_match(f->pattern,n.alias) : (path_wildcard(f->pattern,n.name) || path_wildcard(f->pattern,n.alias))) {
+            if ((f->attr_mask&VFS_FIND_DOS) ? vfs_dos_match(f->pattern,n.alias) : (path_wildcard(f->pattern,n.name) || path_wildcard(f->pattern,n.alias))) {
                 if (n.size>UINT32_MAX) return -FS_EFBIG; ro_entry(&n,ent); return 0;
             }
         }
@@ -3447,7 +3447,7 @@ static int find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *
         if ((f->attr_mask&VFS_FIND_LFN) && (ent->attr&FAT_ATTR_VOLUME) && !(f->attr_mask&FAT_ATTR_VOLUME)) continue;
         if (ent->attr & (FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM|FAT_ATTR_DIR) & ~f->attr_mask) continue;
         if ((f->attr_mask&VFS_FIND_DOS) && !(ent->attr&FAT_ATTR_VOLUME)) {
-            if (dos_match(f->pattern,ent->alias)) return 0;
+            if (vfs_dos_match(f->pattern,ent->alias)) return 0;
         } else if (path_wildcard(f->pattern,ent->name) || path_wildcard(f->pattern,ent->alias)) return 0;
     }
     return e;

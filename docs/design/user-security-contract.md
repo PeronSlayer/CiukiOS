@@ -224,6 +224,16 @@ the last ordinary uid is 0xfffffffe. SYSTEM has primary gid 0 and group set [0],
 and is absent from interactive account records. Administrators/Standard have
 primary gid 545, Guest 546, consistently with the frozen ABI.
 
+> **fx-accounts2 amendment (owner decision 2026-11-14, `docs/validation/fx-accounts2.md`).**
+> Names follow MS-SAMR's sAMAccountName rule: 1-20 characters (at most 31
+> bytes of UTF-8), spaces and accented letters allowed, none of
+> `" / \ [ ] : ; | = , + * ? < >`, no control, no leading/trailing blank, no
+> final '.'; stored older names of up to 31 bytes stay valid. Passwords are
+> any 0-127 bytes of printable UTF-8, blank included (console logon only:
+> SSH refuses blank accounts); no minimum length. A second enabled account,
+> or renaming or retyping CiukiUser, ends the ready image's automatic logon
+> instead of being refused. The rules below are superseded where they differ.
+
 Names are 1-31 ASCII bytes from `[A-Za-z0-9_-]`, compared case-insensitively,
 preserving spelling. Reject duplicates and reserved names SYSTEM,
 CiukiAdministrator, CiukiUser, Guest, Administrators, Users and Guests for custom

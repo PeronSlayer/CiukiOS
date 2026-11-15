@@ -76,7 +76,7 @@ struct lui {
     struct { uint32_t uid; int blank_logon; char name[32]; } accounts[LUI_ACCOUNTS];
     unsigned count;
     int list_valid;
-    char name[32], password[64], status[256];   /* fx-l10n: room for the longer Italian texts */
+    char name[32], password[LGN_SECRET_BYTES], status[256];   /* fx-l10n: room for the longer Italian texts; fx-accounts2: 127-byte passwords */
     struct lui_item items[LUI_ITEMS];
     unsigned item_count;
     int mouse_x, mouse_y, layout;
@@ -85,7 +85,7 @@ struct lui {
     /* sec-user-04: second secrets of the enrollment form, the protected G32
      * source (names and ids only), the operator's labels and choice, and the
      * catalogue record being enrolled. Secrets are wiped like password. */
-    char old_password[64], confirm[64];
+    char old_password[LGN_SECRET_BYTES], confirm[LGN_SECRET_BYTES];
     struct lgn_source source;
     int source_valid, first_admin, enroll_record;
     char labels[LGN_SOURCE_MAX][32];

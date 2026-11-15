@@ -451,6 +451,7 @@ int shell_fstat(int fd, struct stat *st)
 }
 static int expect_files_test, expect_note_test, expect_authority=-1, expect_test=0;
 static const char *expect_files_arg;
+static const char *expect_builtin_args[4];
 static const char *expect_note_arg, *expect_dosbox[2], *expect_control_arg, *expect_netsurf[2];
 static unsigned dosbox_spawns, netsurf_spawns;
 static const char *expect_help_arg; static unsigned help_spawns;
@@ -493,6 +494,7 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
         unsigned at=2;
         if(expect_files_test) { assert(argv[at] && !strcmp(argv[at],"--test=files"));at++; }
         if(expect_files_arg) { assert(argv[at] && !strcmp(argv[at],expect_files_arg));at++; }
+        if (expect_builtin_args[0]) for (unsigned i=0;i<4;i++) { assert(argv[at] && !strcmp(argv[at],expect_builtin_args[i])); at++; }
         if(argv[at])fprintf(stderr,"Unexpected Files argument: %s (test=%d, expected=%s)\n",argv[at],expect_files_test,expect_files_arg?expect_files_arg:"none");
         assert(!argv[at]);
     } else if (!strcmp(path,"/Programs/ciuknote")) {
@@ -1327,16 +1329,19 @@ __attribute__((noinline)) static void test_games_menu(void)
     assert(strstr(d.sh.message_text,"error 5") && !d.launch_argv[0] && !d.launch_argv[1]);
     for (unsigned i=0;i<DESK_CLIENTS;i++) assert(!d.children[i].pid && d.clients[i].channel<0);
     fail_spawn=0;expect_dosbox[0]=expect_dosbox[1]=NULL;drop_all(&d);fake_reset();
-    /* Game shortcut Properties opens the shared per-game panel. */
+    /* Game shortcut Properties opens the real DOS Program/Memory/Misc sheet without launching a VM. */
     desk_program_add(&d,"control",elf,sizeof(elf));
     for (unsigned game=0;game<DESK_GAME_COUNT;game++) {
         snprintf(d.sh.icons[0].program,sizeof(d.sh.icons[0].program),"dosbox");
         snprintf(d.sh.icons[0].argument,sizeof(d.sh.icons[0].argument),"%s",desk_games[game].command);
-        char arg[24];snprintf(arg,sizeof(arg),"--game=%u",game+1);expect_control_arg=arg;
-        unsigned before=control_spawns;d.sh.menu_owner=0;
+        char arg[180],label[120];snprintf(arg,sizeof(arg),"--builtin-argument=%s",desk_games[game].command);
+        snprintf(label,sizeof(label),"--builtin-label=%s",desk_games[game].label);
+        expect_builtin_args[0]="--builtin-properties";expect_builtin_args[1]="--builtin-program=dosbox";
+        expect_builtin_args[2]=arg;expect_builtin_args[3]=label;
+        unsigned before=dosbox_spawns;d.sh.menu_owner=0;
         desk_menu_open(&d,SH_MENU_ICON,0,0);d.sh.menus[0].hot=item_at(&d.sh.menus[0],"Properties");
-        assert(d.sh.menus[0].hot>=0);key(&d,DU_KEY_ENTER);assert(control_spawns==before+1);
-        expect_control_arg=NULL;drop_all(&d);
+        assert(d.sh.menus[0].hot>=0);key(&d,DU_KEY_ENTER);assert(dosbox_spawns==before);
+        expect_builtin_args[0]=NULL;drop_all(&d);
     }
     puts("PASS F1-63 DOS launch failure: first operation/path/errno recorded before Games dialog, diagnostic failure preserves EIO, channels cleaned");
     puts("PASS games menu: Programs > Games with /Programs/dosbox, keyboard path to each shareware game, dosbox --name=<title> <command>");
@@ -2119,7 +2124,7 @@ static void test_captured_shortcut_properties(void)
         assert(scan.count==1 && entry->source_item.known && entry->source_item.meta.dev==17 && entry->source_item.generation==41);
         assert(!pthread_mutex_init(&w->mutex,NULL) && !pthread_cond_init(&w->changed,NULL));
         d->v3_link_save=link_save_async;
-        desk_shortcut_properties(d,0,action==2); int index=d->focus; assert(index>=0);
+        desk_shortcut_properties(d,0,1); int index=d->focus; assert(index>=0);
         strcpy(d->sh.shortcut_record.arguments,"accepted edit");
         d->sh.shortcut_field=actions[action];
         if (queued) { assert(desk_shell_key(d,DU_KEY_ENTER,1)); assert(w->edit_requested); }

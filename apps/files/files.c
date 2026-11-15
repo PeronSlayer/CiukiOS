@@ -15,6 +15,8 @@
 #pragma clang diagnostic pop
 #endif
 #include "folder_window.h"
+#include "dos_vfs.h"
+#include <ciuki/dosvm.h>
 #include "cleanup.h"
 #include "disk_tools.h"
 #include "../desktop/autoplay.h"
@@ -33,7 +35,11 @@
 #include <time.h>
 #include "../desktop/tz_env.h"
 #include "../dosbox/program.h"
+#include "../dosbox/properties.h"
 #include "../desktop/profile.h" /* sec-user-05 */
+#include "../desktop/builtin_link.h"
+#include "../desktop/settings_catalog.h" /* fx-explorer: DESK_SETTINGS_FOLDER_CLICK */
+#include "builtin_source.h"
 #include "../sysrecovery/recovery.h" /* fx-bc-st2: System Recovery set requests */
 /* fx-bc-st2: weak, so host builds of Files without the Registry Checker
  * client (the desktop replay) link; the image links regcheck.c. */
@@ -44,7 +50,7 @@ extern int rc_recovery_status(struct rc_recovery *) __attribute__((weak));
 
 #define CHECKPOINT_SERIAL 0xf2310000u
 
-struct files_main { struct files_app app; struct du_ui ui; struct du_window window; int checkpoint, sent; uint32_t launch_serial; char title[DESK_TITLE_MAX + 1];
+struct files_main { struct fm_dos_vfs dos; struct files_app app; struct du_ui ui; struct du_window window; int checkpoint, sent; uint32_t launch_serial; char title[DESK_TITLE_MAX + 1];
     char folder_path[FM_PATH]; int folder_published, folder_kind;
 };
 
@@ -74,6 +80,20 @@ static int dos_settings(struct files_app *a,const char *path)
 {
     char argument[DESK_ARG_MAX+1];
     int n=snprintf(argument,sizeof(argument),"--settings=%s",path);
+    if (n<0 || (size_t)n>=sizeof(argument)) return -ENAMETOOLONG;
+    return launch_window(a->user,"dosbox",argument);
+}
+static int target_open(struct files_app *a,const char *target)
+{
+    char argument[DESK_ARG_MAX+1];
+    int n=snprintf(argument,sizeof(argument),"--select=%s",target);
+    if (n<0 || (size_t)n>=sizeof(argument)) return -ENAMETOOLONG;
+    return launch_window(a->user,"files",argument);
+}
+static int dos_command_settings(struct files_app *a,const char *command)
+{
+    char argument[DESK_ARG_MAX+1];
+    int n=snprintf(argument,sizeof(argument),"--settings-command=%s",command);
     if (n<0 || (size_t)n>=sizeof(argument)) return -ENAMETOOLONG;
     return launch_window(a->user,"dosbox",argument);
 }
@@ -148,6 +168,15 @@ static int launch(struct files_app *a, const char *program, char *const argv[])
 }
 
 static void close_window(struct files_app *a) { du_window_close(&((struct files_main *)a->user)->window); }
+/* fx-explorer: Folder Options' click style for the desktop icons (the
+ * desktop saves it in its settings; protocol request FOLDER_CLICK). */
+static void click_style(struct files_app *a, int single)
+{
+    static uint32_t serial; struct ciuki_message msg;
+    desk_message(&msg, DESK_SETTINGS, 24); msg.data[0] = DESK_SHELL_VERSION;
+    desk_put32(msg.data + 4, ++serial); desk_put32(msg.data + 8, DESK_SETTINGS_FOLDER_CLICK); desk_put32(msg.data + 12, single ? 1u : 0u);
+    if (du_window_queue(&((struct files_main *)a->user)->window, &msg)) fprintf(stderr, "[files] click style not sent errno=%d\n", errno);
+}
 
 /* Test-only milestones: a PING whose serial names the completed stage. It
  * is queued after the turn that rendered the stage and queued its DAMAGE,
@@ -352,8 +381,23 @@ static int media_image(int write,struct ciuki_floppy_image *r,void *buffer)
     int e=ciuki_devctl(fd,write ? MEDIA_FLOPPY_WRITE : MEDIA_FLOPPY_READ,r,sizeof(*r)) ? -errno : 0;
     close(fd); return e;
 }
+static int native_private_entry(struct ciuki_dosvm_private_entry *);
 static int native_info(const char *path,struct ciuki_file_info *info)
-{ return ciuki_file_info_get(path,info) ? -errno : 0; }
+{
+    if (!fm_dos_path(path)) return ciuki_file_info_get(path,info) ? -errno : 0;
+    struct fm_dos_vfs v={.query=native_private_entry}; struct ciuki_dosvm_private_entry r;
+    int e=fm_dos_request(&v,path,CIUKI_DOSVM_PRIVATE_STAT,&r); if (e) return e;
+    struct fm_meta m; fm_dos_meta(&m,&r);
+    memset(info,0,sizeof(*info)); info->version=CIUKI_FILE_INFO_VERSION; info->size=sizeof(*info);
+    info->mask=CIUKI_FILE_INFO_SHORT_NAME|CIUKI_FILE_INFO_ATTRIBUTES;
+    info->attributes=r.attributes;info->flags=CIUKI_FILE_INFO_READ_ONLY_MEDIUM;
+    info->file_size=m.size;info->allocated=m.allocated;
+    if (m.allocated_known) info->mask|=CIUKI_FILE_INFO_ALLOCATED;
+    if (r.create_date) { info->mask|=CIUKI_FILE_INFO_CREATED; info->created=m.created; }
+    if (r.write_date) { info->mask|=CIUKI_FILE_INFO_MODIFIED; info->modified=m.modified; }
+    if (r.access_date) { info->mask|=CIUKI_FILE_INFO_ACCESSED; info->accessed=m.accessed; }
+    snprintf(info->short_name,sizeof(info->short_name),"%s",r.name); return 0;
+}
 static int native_attributes(const char *path,uint32_t attributes)
 { return ciuki_set_attributes(path,attributes) ? -errno : 0; }
 static int native_volume_label(unsigned drive,char out[33])
@@ -381,24 +425,29 @@ static int media_blockers(unsigned drive,uint32_t generation,struct ciuki_media_
 /* fx-dosfull: the Screen usage of an MS-DOS program, from the DOS Box
  * profile of the command the desktop types for it (apps/dosbox/program.h).
  * The profile store moves with the DOS Box settings (sec-user-05). */
+static int native_private_entry(struct ciuki_dosvm_private_entry *entry)
+{
+    struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_VERSION,.size=sizeof(c)};
+    c.text.buffer=(uint32_t)(uintptr_t)entry; c.text.capacity=sizeof(*entry);
+    return ciuki_dosvm(CIUKI_DOSVM_PRIVATE_ENTRY,&c)<0 ? -errno : 0;
+}
+static int native_dos_profile(const char *path,const char *command,struct dosbox_profile *p)
+{ return dosbox_properties_prepare(p,path,command)<0 ? -errno : 0; }
+static int native_dos_profile_save(const struct dosbox_profile *p)
+{ return dosbox_profile_save(p) ? -errno : 0; }
 static int native_dos_usage(const char *path, unsigned *usage)
 {
-    char key[97];
-    if (dosbox_native_key(path,key)) return -ENOEXEC;
-    int dos=dosbox_dos_program(path);
-    if (dos<0) return -errno;
-    if (!dos) return -ENOEXEC;
-    struct dosbox_profile p;
-    if(dosbox_profile_default_key(&p,key))return -EINVAL;
-    (void)dosbox_profile_load(&p);              /* missing or invalid: the defaults */
-    *usage=p.screen;
-    return 0;
+    struct dosbox_profile *p=malloc(sizeof(*p)); if (!p) return -ENOMEM;
+    int e=dosbox_properties_prepare(p,path,NULL);
+    if (e>=0) *usage=p->screen;
+    int error=errno; free(p); return e<0 ? -(error ? error : ENOEXEC) : 0;
 }
 static int native_set_dos_usage(const char *path, unsigned usage)
 {
-    char key[97];
-    if (dosbox_native_key(path,key)) return -EINVAL;
-    return dosbox_profile_usage_save(key,usage) ? -errno : 0;
+    struct dosbox_profile *p=malloc(sizeof(*p)); if (!p) return -ENOMEM;
+    int e=dosbox_properties_prepare(p,path,NULL);
+    if (e>=0) { p->screen=usage; e=dosbox_profile_save(p); }
+    int error=errno; free(p); return e ? -(error ? error : EIO) : 0;
 }
 
 #include "network_objects.inc"
@@ -417,10 +466,12 @@ static int find_people(int channel)
 int main(int argc, char **argv)
 {
     (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
-    int channel = 3, test = 0, bin_properties = 0, find = 0, people=0, computer=0, dialup=0, shell_action=0, folder_options=0, cleanup_drive=-1, presentation=0, network_drive=0;
+    int channel = 3, find_target = 0, test = 0, bin_properties = 0, find = 0, people=0, computer=0, dialup=0, shell_action=0, folder_options=0, cleanup_drive=-1, presentation=0, network_drive=0;
     int disk_tool=FM_TOOL_NONE, disk_tool_drive=-1;
     const char *shell_path=NULL,*open_document=NULL,*select_target=NULL; char shell_parent[FM_PATH];
     char **shell_paths=NULL; unsigned shell_count=0;
+    const char *builtin_program=NULL,*builtin_argument="",*builtin_label=NULL; int builtin=0;
+    char builtin_source[260];
     const char *path = FM_COMPUTER, *property=NULL;
     char property_parent[FM_PATH];
     for (int i = 1; i < argc; i++) {
@@ -451,6 +502,12 @@ int main(int argc, char **argv)
             shell_path=argv[i]+7;if(shell_path[0]!='/' || fm_parent(shell_parent,shell_path))return 2;
             open_document=shell_path;path=shell_parent;
         }
+        else if (!strcmp(argv[i],"--builtin-properties")) builtin=1;
+        else if (!strcmp(argv[i],"--builtin-find-target")) { builtin=1; find_target=1; }
+        else if (!strncmp(argv[i],"--builtin-program=",18)) builtin_program=argv[i]+18;
+        else if (!strncmp(argv[i],"--builtin-argument=",19)) builtin_argument=argv[i]+19;
+        else if (!strncmp(argv[i],"--builtin-label=",16)) builtin_label=argv[i]+16;
+        else if (!strncmp(argv[i],"--find-target=",14)) { property=argv[i]+14; find_target=1; if (!property[0]) return 2; }
         else if (!strncmp(argv[i],"--properties=",13)) { property=argv[i]+13; if (!property[0]) return 2; }
         /* G2: the desktop's Recycle Bin icon opens the bin, or its Properties. */
         else if (!strcmp(argv[i], "recycle:properties")) { path = "Recycle Bin"; bin_properties = 1; }  /* l10n-ignore */
@@ -473,6 +530,10 @@ int main(int argc, char **argv)
         }
         else if (argv[i][0] != '-') path = argv[i];
         else return 2;
+    }
+    if (builtin) {
+        if (!builtin_program || fm_builtin_source(fm_native_vfs(),builtin_source,profile_root_path(),builtin_program,builtin_argument,builtin_label)) return 2;
+        property=builtin_source;
     }
     if(people)return find_people(channel);
     if(computer || dialup)return files_network_run(channel,dialup);
@@ -499,23 +560,31 @@ int main(int argc, char **argv)
     a->network_action=fm_network_action;
     fm_registry_exchange=files_registry_exchange;
     du_file_icon_registry=fm_registry_get;
-    a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder; a->dos_settings=dos_settings;a->sharing=sharing;
+    a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder;a->target_open=target_open; a->dos_settings=dos_settings;a->dos_command_settings=dos_command_settings;a->sharing=sharing;
     a->shell_paths=shell_paths; a->shell_count=shell_count;
     a->global_resource_warnings=!test;
-    a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined;
+    a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined; a->click_style=click_style;
     a->poll_clipboard=1; a->media_label_key=media_label_key; a->media_label=media_label; a->media_autoplay=media_autoplay; a->media_read=media_read; a->media_remove=media_remove; a->media_blockers=media_blockers;
     a->media_load=media_load; a->media_space=media_space; a->ntfs_status=ntfs_status;
     a->media_defrag=media_defrag; a->media_convert=media_convert; a->media_format=media_format; a->media_format_status=media_format_status; a->cleanup_fs=fm_native_cleanup_vfs();
     a->backup_call=native_backup; a->media_image=media_image; a->media_format=media_format; a->cleanup_fs=fm_native_cleanup_vfs();
     a->file_info=native_info; a->set_attributes=native_attributes; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
+    a->dos_profile_read=native_dos_profile; a->dos_profile_write=native_dos_profile_save;
     a->dos_usage=native_dos_usage; a->set_dos_usage=native_set_dos_usage;
+    a->property_find_pending=find_target;
     if (property) snprintf(a->property_request,sizeof(a->property_request),"%s",property);
     if (test) a->checkpoint = checkpoint;
     m->window.close_request = close_request; m->window.message = on_message; m->window.user = a;
     a->show_bin_properties = bin_properties; a->find_initial = find;
     a->show_folder_options=folder_options;
     a->show_network_drive=network_drive;
-    if (files_setup(a, &m->ui, fm_native_vfs(), path)) { du_window_destroy(&m->window); free(m); return 1; }
+    const struct fm_vfs *browser_fs=fm_native_vfs();
+    if (fm_dos_path(path)) {
+        fm_dos_init(&m->dos,native_private_entry); browser_fs=&m->dos.fs;
+        a->file_info=native_info; a->set_attributes=NULL; a->version_info=NULL;
+        a->dos_profile_read=NULL; a->dos_usage=NULL; a->set_dos_usage=NULL;
+    }
+    if (files_setup(a, &m->ui, browser_fs, path)) { du_window_destroy(&m->window); free(m); return 1; }
     /* fx-exeicons: own icons are extracted off the UI thread (a CD spinning
      * up never stalls the window); scripted gate runs extract in line. */
     if (!test && du_file_icons_start(m->ui.wake, m->ui.wake_ctx)) fprintf(stderr, "Files: icon worker unavailable\n");

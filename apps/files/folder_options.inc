@@ -55,6 +55,9 @@ static int folder_options_accept(struct files_app *a,int button)
     }
     unsigned options=(d->items[8].value?FM_FULL_TITLE:0) | (d->items[9].value?0:FM_FORGET_VIEWS) |
         (d->items[15].value?FM_SINGLE_CLICK:0) | (d->items[17].value?FM_WEB_VIEW:0);
+    /* fx-explorer: Windows 98's click style also governs the desktop icons;
+     * the desktop keeps it with its own settings (DESK_SETTINGS_FOLDER_CLICK). */
+    if (((a->navigation.options^options)&FM_SINGLE_CLICK) && a->click_style) a->click_style(a,!!(options&FM_SINGLE_CLICK));
     a->navigation.options=options|(a->navigation.options&FM_DEFAULT_VIEW);
     a->navigation.style=d->items[12].value?0:d->items[13].value?1:2;
     a->navigation.hidden=(a->navigation.hidden&~(unsigned)FM_SHOW_MAP_DRIVE)|(d->items[7].value?FM_SHOW_MAP_DRIVE:0);

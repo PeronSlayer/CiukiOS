@@ -327,7 +327,8 @@ static int validate(struct st_app *a)
         if (strlen(du_get(a->ui, ST_ID_COMPUTER)->text) > SETUP_COMPUTER_MAX)
             return invalid(a, ST_ID_COMPUTER, _("Type a computer name of at most 15 characters."));
         if (strlen(du_get(a->ui, ST_ID_USER)->text) >= sizeof(s->user_name) || !setup_valid_user(s->user_name))
-            return invalid(a, ST_ID_USER, _("Type a user name of 1 to 31 letters, digits, hyphens or underscores. "
+            return invalid(a, ST_ID_USER, _("Type a user name of up to 20 characters; spaces and accented letters are allowed, "
+                                          "but not \" / \\ [ ] : ; | = , + * ? < >. "
                                           "SYSTEM, CiukiAdministrator, CiukiUser, Guest, Administrators, Users and Guests are reserved."));
         if (!setup_valid_computer(s->computer_name))
             return invalid(a, ST_ID_COMPUTER, _("Type a computer name of 1 to 15 letters, digits or hyphens. It cannot be only digits or start or end with a hyphen."));
@@ -342,13 +343,14 @@ static int validate(struct st_app *a)
                       1u << SETUP_KEY_TIME_ZONE | 1u << SETUP_KEY_CLOCK;
     }
     if (a->page == ST_PAGE_ACCOUNT) {
-        /* sec-user-02: 8-63 printable bytes, both confirmed, then the seed of
+        /* sec-user-02, fx-accounts2: 0-127 printable bytes (empty: no
+         * password), both confirmed, then the seed of
          * salted verifiers is built at once and every plaintext is wiped. */
         char (*sec)[ST_SECRET_BYTES] = a->acct.secret;
         const char *problem = NULL; int focus_id = ST_ID_SECRET;
-        if (!st_password_valid(sec[0])) problem = _("Type a password of 8 to 63 characters: letters, digits, spaces and symbols.");
+        if (!st_password_valid(sec[0])) problem = _("A password can have up to 127 characters: letters, digits, spaces and symbols.");
         else if (strcmp(sec[0], sec[1])) { problem = _("The two passwords for your account do not match. Type them again."); }
-        else if (!st_password_valid(sec[2])) { problem = _("Type a recovery password of 8 to 63 characters for CiukiAdministrator."); focus_id = ST_ID_SECRET + 2; }
+        else if (!st_password_valid(sec[2])) { problem = _("The recovery password for CiukiAdministrator can have up to 127 characters."); focus_id = ST_ID_SECRET + 2; }
         else if (strcmp(sec[2], sec[3])) { problem = _("The two recovery passwords do not match. Type them again."); focus_id = ST_ID_SECRET + 2; }
         if (problem) {
             st_secret_wipe(a->acct.secret, sizeof(a->acct.secret));
@@ -823,7 +825,7 @@ static void repair_confirm(struct st_app *a)
 {
     if (a->page != ST_PAGE_REPAIR || !a->repair_volumes || a->repair_state) return;
     const char *problem = NULL;
-    if (!st_password_valid(a->acct.secret[0])) problem = _("Type a recovery password of 8 to 63 characters: letters, digits, spaces and symbols.");
+    if (!st_password_valid(a->acct.secret[0])) problem = _("The recovery password can have up to 127 characters: letters, digits, spaces and symbols.");
     else if (strcmp(a->acct.secret[0], a->acct.secret[1])) problem = _("The two passwords do not match. Type them again.");
     if (problem) {
         st_secret_wipe(a->acct.secret, sizeof(a->acct.secret));

@@ -1111,6 +1111,10 @@ static BOOL W32API enum_locale_a(char *lcid) {
   locale_count++;
   return !locale_stop;
 }
+DECL(DWORD, GetOEMCP, (void));
+DECL(DWORD, GetACP, (void));
+static int oem_italian;
+int k32_ui_language_host(int system) { (void)system; return oem_italian; }
 static void locale_tests(void) {
   CHECK(GetUserDefaultLCID() == 0x409 && GetSystemDefaultLCID() == 0x409 && GetThreadLocale() == 0x409);
   CHECK(GetUserDefaultLangID() == 0x409 && GetSystemDefaultLangID() == 0x409);
@@ -1181,6 +1185,16 @@ static void locale_tests(void) {
   } cp;
   CHECK(GetCPInfoExW(0, 0, &cp) && cp.max == 1 && cp.def[0] == '?' && cp.page == 1252 && cp.name[0] == '1');
   CHECK(GetCPInfoExW(1, 0, &cp) && cp.page == 437 && GetCPInfoExW(850, 0, &cp));
+  CHECK(GetOEMCP()==437 && GetACP()==1252);
+  oem_italian=1;
+  CHECK(GetOEMCP()==850 && GetACP()==1252);
+  CHECK(GetCPInfoExW(1,0,&cp) && cp.page==850);
+  static const char accented_oem[]="\xb7\xd4\xde\xe3\xeb";
+  static const WCHAR accented_wide[]={0xc0,0xc8,0xcc,0xd2,0xd9,0};
+  CHECK(MultiByteToWideChar(1,0,accented_oem,-1,w,300)==6 && !memcmp(w,accented_wide,sizeof(accented_wide)));
+  CHECK(WideCharToMultiByte(1,0,accented_wide,-1,a,64,0,0)==6 && !strcmp(a,accented_oem));
+  CHECK(MultiByteToWideChar(437,0,"\xb7",1,w,300)==1 && w[0]==0x2556);
+  oem_italian=0; CHECK(GetOEMCP()==437);
   CHECK(!GetCPInfoExW(932, 0, &cp) && last_error == 87 && !GetCPInfoExW(1252, 1, &cp));
   uint16_t types[8];
   CHECK(GetStringTypeExW(0x409, 1, W("Az5 ,\x80\xe9"), 7, types) && types[0] == 0x381 &&

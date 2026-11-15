@@ -62,11 +62,6 @@ int wp_twips_px(int twips);   /* rounded to the nearest pixel */
 unsigned wp_size_px64(unsigned half_points);   /* em size in 26.6 pixels at 96 dpi */
 
 /* ---- pages (print preview and printing) ---------------------------------- */
-struct wp_page_setup {
-    int paper_w, paper_h;                         /* twips */
-    int left, right, top, bottom;                 /* margins, twips */
-    int landscape;
-};
 struct wp_paper { const char *name; int w, h; };  /* twips */
 extern const struct wp_paper wp_papers[];
 extern const unsigned wp_paper_count;

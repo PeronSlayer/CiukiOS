@@ -130,10 +130,14 @@ struct block_cache {
     uint32_t report_time, writeback_pages;
     uint8_t *writeback_buffer;
     bool batch_busy, writer_online; /* online installed at boot/quiescence */
-    /* f1-09: refresh frozen block-view scalars even on cache hits. The
-     * callback must be short, nonblocking and must not enter the cache. */
+    /* f1-09: refresh frozen block-view scalars even on cache hits. Media
+     * readiness may sleep; callers must not hold namespace ownership.
+     * Neither callback may enter the cache. */
     void (*refresh)(void *, struct blkdev *);
     void *refresh_ctx;
+    /* Hint-only validation: published scalars, no locks, refresh or I/O.
+     * False means fall back to the ordinary filesystem resolution path. */
+    bool (*lookup_current)(void *, struct blkdev *);
     uint32_t next_writeback;
     bool writeback_pending;
     bool workspace_in_use; /* reservation only; no mutex held across scan I/O */
@@ -247,8 +251,8 @@ struct cache_completion {
 };
 int cache_barrier_record(struct block_cache *, struct blkdev *, struct cache_completion *);
 int cache_completion(struct block_cache *, struct blkdev *, struct cache_completion *);
-/* Hint validation under namespace ownership: short FIFO metadata lock only,
- * no request-scoped lock polling, allocation, transport or durability wait. */
+/* Hint validation under namespace ownership: try the metadata lock once;
+ * no lock polling, allocation, refresh, transport or durability wait. */
 bool cache_lookup_version(struct block_cache *, struct blkdev *, uint64_t *accepted, uint32_t *epoch);
 int cache_group_begin(struct block_cache *, struct blkdev *, uint64_t *group);
 int cache_barrier(struct block_cache *, struct blkdev *);

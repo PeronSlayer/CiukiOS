@@ -34,6 +34,7 @@ struct files_favdir {
 struct files_barref { int16_t dir; uint16_t index; uint8_t kind, group; };
 struct files_organize;
 struct files_type_catalog;
+struct ns_browser;
 /* fx-bc-fm1: network drive commands for the Map/Disconnect toolbar buttons
  * and Tools menu. files_app.network_command is NULL until the SMB client
  * (lane nw1) installs it; the commands are disabled meanwhile. */
@@ -43,7 +44,8 @@ struct files_row { char label[80], size[32], type[40], modified[24], attributes[
 /* G2: the Recycle Bin view's extra columns. */
 struct files_bin_row { char name[FM_NAME], where[RB_PATH], deleted[24]; };
 struct files_place { char name[64], path[FM_PATH]; };
-enum files_tree_kind { FILES_NODE_FOLDER, FILES_NODE_DESKTOP, FILES_NODE_COMPUTER, FILES_NODE_DRIVE, FILES_NODE_NETWORK, FILES_NODE_RECYCLE, FILES_NODE_CONTROL, FILES_NODE_PRINTERS };
+enum files_tree_kind { FILES_NODE_FOLDER, FILES_NODE_DESKTOP, FILES_NODE_COMPUTER, FILES_NODE_DRIVE, FILES_NODE_NETWORK, FILES_NODE_RECYCLE, FILES_NODE_CONTROL, FILES_NODE_PRINTERS,
+                       FILES_NODE_SHELL /* fx-explorer: a namespace folder (Entire Network, a workgroup, a server) */ };
 struct files_node { char name[FM_NAME], path[FM_PATH]; unsigned depth, kind; uint8_t expanded, children; };
 
 /* Cheap label sources observed on media ticks, never selection/layout. */
@@ -70,6 +72,9 @@ struct files_drive_label {
 };
 struct files_app {
     struct files_network_request network;
+    /* fx-explorer: Network Neighborhood's browse list (default: the netshare
+     * daemon's published view for this session); scan worker only. */
+    int (*network_view)(struct files_app *, struct ns_browser *);
     int (*network_action)(struct files_network_request *); /* worker only */
     int presentation; /* 0 saved choice, 1 Open, 2 Explore */
     int tree_all, tree_scanning; char tree_all_path[FM_PATH];
@@ -106,6 +111,8 @@ struct files_app {
     struct du_item address_items[FM_ADDRESSES];
     char address_text[FM_ADDRESSES][FM_PATH];
     struct du_icon_position *icon_positions;
+    int positions_dirty;   /* fx-explorer: hand-placed icon positions wait for the worker to save them */
+    struct files_background *background; int background_read;   /* fx-explorer: the shown folder's desktop.ini picture */
     unsigned icon_capacity, navigation_revision;
     int navigation_loaded, navigation_dirty, navigation_closing, undo_available, address_completing;
     char history_labels[FM_HISTORY][FM_PATH];
@@ -140,6 +147,10 @@ struct files_app {
     struct fm_search_query find_edit;
     int find_page, find_initial, find_again, find_running;
     char find_from[16], find_to[16], find_size[32];
+    /* fx-explorer: Windows 98 Find's Date choices (0 all files, 1 between,
+     * 2 previous months, 3 previous days) and its registered-type list. */
+    int find_date_mode; char find_months[8], find_days[8];
+    struct du_item *find_type_items; char (*find_type_labels)[96]; char (*find_type_values)[256]; unsigned find_type_count;
     struct du_menu_item file_items[20], edit_items[12], view_items[24], go_items[14], help_items[3];
     struct du_menu_item popup[64]; unsigned popup_count;
     struct files_operations *operations;
@@ -147,9 +158,12 @@ struct files_app {
     char **shell_paths; unsigned shell_count;
     int (*shell_open)(struct files_app *, const char *);
     int (*folder_open)(struct files_app *, const char *);
+    int (*target_open)(struct files_app *, const char *);
     int (*shell_record)(struct files_app *, const struct desk_launch_record *);
     int (*spawn)(struct files_app *, const char *program, char *const argv[]);
     void (*close)(struct files_app *);
+    /* fx-explorer: Folder Options changed single/double click: tell the desktop. */
+    void (*click_style)(struct files_app *, int single);
     void (*close_declined)(struct files_app *);
     void (*checkpoint)(struct files_app *, int stage);
     int (*portrait)(uint32_t *pixels256);
@@ -203,6 +217,25 @@ struct files_app {
     int (*set_label)(unsigned, const char *);
     int (*version_info)(const char *, char *, size_t);
     char property_version[768];
+    struct desk_launch_record property_link, property_link_saved;
+    unsigned property_game;
+    int property_link_dos;
+    char property_dos_target[FM_PATH];
+    char property_dos_command[97];
+    struct fm_meta property_link_source;
+    uint32_t property_source_generation;
+    int property_source_media;
+    int (*dos_command_settings)(struct files_app *,const char *);
+    int property_have_link, property_have_owner, property_owner_page, property_find_pending;
+    char property_owner[256], property_opens[260];
+    char property_target_kind[48], property_target_folder[FM_PATH];
+    char property_general[11][260];
+    struct du_item property_pages[10];
+    struct dosbox_profile *property_dos, *property_dos_saved;
+    int (*dos_profile_read)(const char *,const char *,struct dosbox_profile *);
+    int (*dos_profile_write)(const struct dosbox_profile *);
+    int property_dos_page, property_last_page;
+    unsigned property_page_count;
     /* fx-dosfull: the Screen page of an MS-DOS program (Windows 98 "Usage"),
      * stored in the program's DOS Box profile (apps/dosbox/program.h).
      * dos_usage returns 0 and the usage for a DOS program, -ENOEXEC for any
@@ -231,6 +264,8 @@ struct files_app {
     struct du_item *type_rows;
     char type_extension[64];
     int hover_index; uint64_t hover_since;
+    /* fx-explorer: the selected file's registered actions in its shortcut menu (C_VERB_BASE + index). */
+    struct fm_verb_name verb_menu[FM_VERBS]; unsigned verb_menu_count; char verb_path[FM_PATH];
     char tree_target[FM_PATH]; unsigned tree_target_kind; int tree_pending;
     struct ciuki_media_space property_space;
     int property_drive, property_have_space, property_options, attribute_column;
@@ -239,6 +274,7 @@ struct files_app {
     unsigned select_revision;
     char property_rows[3][64]; /* drive General page: used, free, capacity as "N bytes M MB" */
     char insert_path[1040]; int insert_drive;
+    char recreate_path[1040];   /* fx-deskbasics: the missing profile folder offered for re-creation */
     char removal_label[96];
     /* G2 Recycle Bin: the policy read when a delete starts, the rows of the
      * bin view, its File menu, the Properties dialog's edit state. */

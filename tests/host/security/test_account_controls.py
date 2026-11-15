@@ -87,6 +87,10 @@ class AccountServiceTests(unittest.TestCase):
     def test_user_accounts_roles(self):
         self.run_scenario('accounts', ('H12 administrator:', 'H12 Standard user:', 'H12 Guest:'))
 
+    def test_simple_passwords_and_names(self):   # fx-accounts2
+        self.run_scenario('accounts2', ('H12 fx-accounts2 create:', 'H12 fx-accounts2 logon:', 'H12 fx-accounts2 administrator:',
+                                        'H12 fx-accounts2 Standard user:'))
+
     def test_last_administrator(self):
         self.run_scenario('last-admin', ('H12 last administrator:',))
 

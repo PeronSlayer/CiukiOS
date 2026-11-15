@@ -14,6 +14,7 @@
 #include <pthread.h>
 #include "../../../apps/desktop/customize_io.h"
 #include "files_wait.h"
+#include "../../../apps/netshare/browse_view.h"
 static struct files_app app;
 static struct du_ui ui;
 static uint32_t pixels[760*520];

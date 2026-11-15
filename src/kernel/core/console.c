@@ -12,6 +12,7 @@
 #include <ciuki/sync.h>
 #include <ciuki/splash.h>
 
+extern const uint8_t font_cfn_latin1[];    /* A0h-FFh, 96 widths + rows */
 extern const uint8_t font_cfn_regular[];   /* 95 widths + 95 * 16 rows (u16 LE) */
 
 #define CELL_W 8
@@ -123,7 +124,9 @@ static void draw_cell(unsigned col, unsigned row, char ch)
         return;
     uint32_t cf = pack(fg), cb = pack(bg);
     const uint8_t *rowsp = font_cfn_regular + 95;
-    unsigned idx = (ch >= 32 && ch <= 126) ? (unsigned)(ch - 32) : ('?' - 32);
+    unsigned c=(uint8_t)ch;
+    unsigned idx = (c >= 32 && c <= 126) ? c - 32 : ('?' - 32);
+    if (c>=160) { rowsp=font_cfn_latin1+96; idx=c-160; }
     for (unsigned y = 0; y < CELL_H; y++) {
         const uint8_t *r = rowsp + (idx * CELL_H + y) * 2;
         uint16_t bits = (uint16_t)(r[0] | (r[1] << 8));
@@ -979,6 +982,19 @@ void console_operator_prompt(bool announce)
     line_end(flags);
 }
 
+static uint8_t console_utf8_lead;
+static int console_character(uint8_t c)
+{
+    if (console_utf8_lead) {
+        uint8_t lead=console_utf8_lead; console_utf8_lead=0;
+        if ((c&0xc0)==0x80) {
+            unsigned ch=((lead&31u)<<6)|(c&63u);
+            return ch>=160 ? (int)ch : '?';
+        }
+    }
+    if (c==0xc2 || c==0xc3) { console_utf8_lead=c; return -1; }
+    return c<128 ? c : '?';
+}
 void console_write(const char *s, size_t n)
 {
     if (con_kind == CON_NONE) return;
@@ -988,11 +1004,13 @@ void console_write(const char *s, size_t n)
         if (cur_col >= cols || s[i] == '\n') {
             commit_line(); cur_col = 0;
             if (cur_row < rows - 1) cur_row++;
-            if (s[i] == '\n') i++;
+            if (s[i] == '\n') { console_utf8_lead=0; i++; }
         } else {
             unsigned bytes = 0;
             while (i < n && cur_col < cols && s[i] != '\n' && bytes++ < 64) {
-                char ch = s[i++];
+                int decoded=console_character((uint8_t)s[i++]);
+                if (decoded<0) continue;
+                char ch=(char)decoded;
                 if (ch == '\r') continue;
                 if (linelen < MAX_COLS) linebuf[linelen++] = ch;
                 cur_col++;

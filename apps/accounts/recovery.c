@@ -229,7 +229,7 @@ static int find(const struct acct_db *d, uint32_t uid)
 }
 static void keep_credential(struct acct_record *to, const struct acct_record *from)
 {
-    const uint32_t mask = ACCT_PASSWORD_SET | ACCT_READY_BLANK | ACCT_CHANGE_REQUIRED;
+    const uint32_t mask = ACCT_PASSWORD_SET | ACCT_READY_BLANK | ACCT_CHANGE_REQUIRED | ACCT_BLANK;   /* fx-accounts2 */
     to->flags = (to->flags & ~mask) | (from->flags & mask);
     to->kdf = from->kdf; to->iterations = from->iterations; to->legacy_id = from->legacy_id;
     memcpy(to->salt, from->salt, 16); memcpy(to->verifier, from->verifier, 32);

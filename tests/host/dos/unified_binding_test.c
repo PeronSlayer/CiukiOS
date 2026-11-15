@@ -876,10 +876,35 @@ static void system_spans(void) {
     printf("H56 protected pages: %s system code spans (kernel image to the first MCB, DOS SD blocks, "
            "the DOS=LOW text SC block, unlinked and linked UMB chains, unowned text refused)\n",verdict());
 }
+#include "../../../src/kernel/vm/cp850_nls.inc"
+static void italian_nls_binding(void) {
+    for(unsigned bad=0;bad<5;bad++) {
+        fresh(); U.memory.country=39;
+        uint32_t data=LIN(DATA,0),country=data+0xb00;
+        w16(country+3,39); w16(country+5,850);
+        memcpy(guest+data+0xb42,nls_upper850,128);
+        memcpy(guest+data+0xbd2,nls_upper850,128);
+        memcpy(guest+data+0xc82,nls_collate850,256);
+        if(bad==1) w16(country+3,1);
+        if(bad==2) w16(country+5,437);
+        if(bad==3) guest[data+0xb42+5]^=1;
+        if(bad==4) guest[data+0xc82+200]^=1;
+        CHECK(do_register()==DFV2_RESUME && !out_cf());
+        CHECK(do_final()==DFV2_RESUME);
+        if(bad) CHECK(out_cf() && !U.bound);
+        else {
+            CHECK(!out_cf() && U.bound);
+            CHECK(!memcmp(U.layout.upcase+2,nls_upper850,128));
+            CHECK(!memcmp(U.layout.collate+2,nls_collate850,256));
+        }
+        dos_unified_destroy(&U);
+    }
+    puts("fx-doscp850 binding: PASS 039/850 snapshot, mismatched country/page and damaged NLS refusal");
+}
 int main(void) {
     guest=calloc(1,MEM); snap_guest=calloc(1,MEM);
     if (!guest || !snap_guest) return 2;
-    rom_and_discovery(); negotiation(); layout_refusals(); dpb_bank_placement(); device_headers(); frames(); translated_frames(); lifetime(); upper_memory(); caller_frames(); direct_critical(); protection(); system_spans();
+    rom_and_discovery(); negotiation(); layout_refusals(); dpb_bank_placement(); device_headers(); frames(); translated_frames(); lifetime(); upper_memory(); caller_frames(); direct_critical(); protection(); system_spans(); italian_nls_binding();
     free(guest); free(snap_guest);
     printf("H56 native: %u checks, %u failures\n",checks,failures);
     fflush(stdout);

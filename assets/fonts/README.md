@@ -45,6 +45,13 @@ little-endian 16-bit word whose bit 15 is the leftmost pixel.
 Each font is rasterized in 1-bit, on the built-in font's baseline (row 12),
 at the size whose capital H matches its height.
 
+`native/INCONLAT.CFN` is the kernel console's private Latin-1 extension,
+generated from the same pinned Inconsolata source under OFL 1.1. Its header
+has no bold flag, followed by 96 widths and 96 16-row glyphs for A0h–FFh.
+It is embedded by `src/kernel/arch/font.asm` and excluded from the desktop
+font installation; it is not a complete desktop CFN1 face. The manifest
+records its hash as `console_latin1`.
+
 ## Building and adding fonts
 
 - `python3 scripts/build_fonts.py` converts every font again (Pillow with

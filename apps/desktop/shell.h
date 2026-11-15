@@ -100,7 +100,7 @@ enum sh_menu_kind { SH_MENU_NONE, SH_MENU_START, SH_MENU_PROGRAMS, SH_MENU_DEVEL
                     SH_MENU_SYSTEM_TOOLS, SH_MENU_SETTINGS_CATEGORY, SH_MENU_SETTINGS_LAST = SH_MENU_SETTINGS_CATEGORY + CP_CATEGORIES - 1,
                     SH_MENU_DRAG, SH_MENU_TASKBAR, SH_MENU_FIND,
                     SH_MENU_POWER /* G11: tray scheme choice */, SH_MENU_POWER_METER /* G11: tray right click */,
-                    SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_ENTERTAINMENT, SH_MENU_COMMUNICATIONS /* Accessories > Communications (fx-tapi) */, SH_MENU_NOTIFY /* fx-notify: right click on a notification */, SH_MENU_FOLDER_BASE=100 };
+                    SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_ENTERTAINMENT, SH_MENU_COMMUNICATIONS /* Accessories > Communications (fx-tapi) */, SH_MENU_NOTIFY /* fx-notify: right click on a notification */, SH_MENU_LINK_ITEM, SH_MENU_WIN32_ITEM, SH_MENU_BUILTIN_ITEM, SH_MENU_GAME_ITEM, SH_MENU_FOLDER_BASE=100 };
 enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_ACT_RUN, SH_ACT_SHUTDOWN,
                  SH_ACT_DOCUMENT, SH_ACT_CONTROL, SH_ACT_KEYS, SH_ACT_ARRANGE, SH_ACT_ICON_OPEN,
                  SH_ACT_ICON_PROPERTIES, SH_ACT_REFRESH, SH_ACT_TASK_RESTORE, SH_ACT_TASK_MINIMIZE,
@@ -123,7 +123,7 @@ enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_AC
                  SH_ACT_FIND_INTERNET, SH_ACT_FIND_PEOPLE, SH_ACT_FIND_COMPUTER, SH_ACT_DISK_TOOL,
                  SH_ACT_NOTIFY /* fx-notify: 0 mute the sender, 1 Notifications settings */,
                  /* fx-bc-ux1 (DT-7): a system icon's Explore (two-pane Files), Find and Map/Disconnect Network Drive (arg 0/1). */
-                 SH_ACT_ICON_EXPLORE, SH_ACT_ICON_FIND, SH_ACT_NET_DRIVE, SH_ACT_ACTIONS_END };
+                 SH_ACT_ICON_EXPLORE, SH_ACT_ICON_FIND, SH_ACT_NET_DRIVE, SH_ACT_ICON_TARGET, SH_ACT_START_TARGET, SH_ACT_LINK_PROPERTIES, SH_ACT_LINK_TARGET, SH_ACT_GAME_SETTINGS, SH_ACT_WIN32_PROPERTIES, SH_ACT_WIN32_TARGET, SH_ACT_BUILTIN_PROPERTIES, SH_ACT_BUILTIN_TARGET, SH_ACT_GAME_TARGET, SH_ACT_GAME_DATA, SH_ACT_ACTIONS_END };
 _Static_assert(SH_ACT_ACTIONS_END <= 256, "sh_item.action is a byte");
 #define SH_ITEM_SEPARATOR 1u
 #define SH_ITEM_DISABLED 2u
@@ -221,6 +221,13 @@ struct desk_shell {
     struct sh_dnd dnd;
     int grid_w, grid_h; unsigned grid_res_w, grid_res_h;   /* fx-deskicons: the icon cell and screen of the last layout */
     uint64_t click_ns; int click_icon;
+    /* fx-deskbasics: Windows 98 "slow double click": a second single click on
+     * the label of the only selected icon renames it once the double-click
+     * time has passed (rename_click_ns: deadline, 0 none). */
+    uint64_t rename_click_ns; int rename_click_icon, rename_click_armed;
+    /* fx-explorer: Web style single click (cfg.folder_single_click): the
+     * pressed icon opens at the release; pointing selects after the hover time. */
+    int web_press_icon, web_point_icon; uint64_t web_point_ns;
     int volume_open, volume, muted, mixer_state;   /* mixer_state: 0 unknown, 1 read-only, 2 controllable, -1 absent */
     int volume_drag;
     struct ciuki_net_state network;
@@ -427,7 +434,8 @@ void desk_shell_notice_dialog(struct desktop *, const char *title, const char *t
                              int icon, int kind, uint32_t pid, uint32_t flags, const char *details);
 void desk_shell_message(struct desktop *, const char *title, const char *text, int error);
 /* G2: a Yes/No question in the message window; Yes runs desk_folder_confirmed(action), No or closing it desk_folder_cancelled. */
-enum { SH_CONFIRM_NONE, SH_CONFIRM_DELETE, SH_CONFIRM_EMPTY, SH_CONFIRM_CLEANUP, SH_CONFIRM_DOSMODE /* fx-dosmode: desk_dosmode_confirm */, SH_CONFIRM_LINK_REPAIR };
+enum { SH_CONFIRM_NONE, SH_CONFIRM_DELETE, SH_CONFIRM_EMPTY, SH_CONFIRM_CLEANUP, SH_CONFIRM_DOSMODE /* fx-dosmode: desk_dosmode_confirm */, SH_CONFIRM_LINK_REPAIR,
+       SH_CONFIRM_EXTENSION /* fx-deskbasics: Yes renames with the changed extension, No keeps the name */ };
 void desk_shell_lowres_present(struct desktop *);
 #define SH_CONFIRM_ACCESS 100   /* G25: 100 + ACC_F_* feature: Yes keeps the feature the hot key switched on, No or closing it switches it off */
 void desk_shell_confirm(struct desktop *, const char *title, const char *text, int icon, int action);
@@ -481,5 +489,8 @@ void desk_shell_drag_cancel(struct desktop *);
 struct desk_launch_record;
 int desk_shell_open_record(struct desktop *, const struct desk_launch_record *, unsigned);
 int desk_shell_icon_marked(const struct desktop *, int index);
+/* fx-explorer: Files' Folder Options click style for desktop icons (1 single-click); saved with the settings. */
+int desk_shell_folder_click(struct desktop *, int single);
+#define DESK_WEB_POINT_NS 400000000ull   /* point-to-select hover time (Windows 98 SPI_GETMOUSEHOVERTIME) */
 struct desk_box desk_shell_icon_extent(const struct desktop *, int index);   /* cell plus a full label's extra lines */
 #endif

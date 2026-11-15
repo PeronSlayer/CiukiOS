@@ -779,6 +779,24 @@ static __attribute__((noinline)) void association_tests(const char *directory)
     char path[FM_PATH]; assert(!fm_shellnew(m,".xyz",path)); assert(fake_nodes[fake_lookup(path)].meta.size==0);
     assert(!fm_registry_set(".abc\\ShellNew","FileName","C:\\work\\b.txt"));
     assert(!fm_shellnew(m,".abc",path)); assert(fake_nodes[fake_lookup(path)].meta.size==51);
+    /* fx-explorer: ShellNew Data (string and REG_BINARY) and Command, named
+     * after the type's description like Windows 98's New menu. */
+    assert(!fm_registry_set(".lbl","","Lbl.Type") && !fm_registry_set("Lbl.Type","","Label Document"));
+    assert(!fm_registry_set(".lbl\\ShellNew","Data","hello"));
+    char label[260]; assert(!fm_shellnew_label(".lbl",label,sizeof(label)) && !strcmp(label,"Label Document"));
+    assert(!fm_shellnew_label(".zz9",label,sizeof(label)) && !strcmp(label,"ZZ9 File"));
+    assert(!fm_shellnew(m,".lbl",path) && !strcmp(path,"/work/New Label Document.lbl"));
+    int made=fake_lookup(path); assert(made>=0 && fake_nodes[made].meta.size==5 && !memcmp(fake_nodes[made].data,"hello",5));
+    assert(!fm_shellnew(m,".lbl",path) && !strcmp(path,"/work/New Label Document (2).lbl"));
+    assert(!fm_registry_set(".bin7\\ShellNew","NullFile",""));
+    struct wr_key *bin7=wr_child(&registry,wr_child(&registry,wr_child(&registry,wr_child(&registry,registry.roots[0],"Software"),"Classes"),".bin7"),"ShellNew");
+    static const uint8_t raw[5]={1,2,3,0,4}; assert(bin7 && !wr_put(&registry,bin7,"Data",3,raw,5));
+    assert(!fm_shellnew(m,".bin7",path)); made=fake_lookup(path); assert(made>=0 && fake_nodes[made].meta.size==5 && !memcmp(fake_nodes[made].data,raw,5));
+    assert(!fm_registry_set(".mk1\\ShellNew","Command","\"/Programs/maker\" /new \"%1\""));
+    struct desk_launch_record *maker=calloc(1,sizeof(*maker)); assert(maker);
+    assert(fm_shellnew_ex(m,".mk1",path,maker)==1 && !strcmp(maker->target,"/Programs/maker") && strstr(maker->arguments,"/new \"/work/New MK1 File.mk1\""));
+    assert(fake_lookup(path)<0 && fm_shellnew(m,".mk1",path)==-ENOEXEC); free(maker);
+    puts("PASS fx-explorer ShellNew: Command, Data string/binary, FileName, NullFile, description names");
     char name[300]; assert(!fm_registry_enum("",0,name,sizeof(name)) && name[0]);
     /* fx-explorer: known-type filtering cannot stop after the old 128-entry
      * cache limit. These are real HKCR extensions sharing a registered type. */

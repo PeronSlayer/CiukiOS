@@ -700,6 +700,10 @@ msgid "Standard"
 msgstr "Standard"
 
 #: apps/control/accounts.inc
+msgid "The name is too long: use at most 20 characters."
+msgstr "Il nome è troppo lungo: usare al massimo 20 caratteri."
+
+#: apps/control/accounts.inc
 #, c-format
 msgid "The account service is not available (%d)."
 msgstr "Il servizio account non è disponibile (%d)."
@@ -729,6 +733,10 @@ msgid "The account type was changed."
 msgstr "Il tipo di account è stato modificato."
 
 #: apps/control/accounts.inc
+msgid "The password was removed. The account now logs on at this computer without a password."
+msgstr "La password è stata rimossa. Ora l'account accede a questo computer senza password."
+
+#: apps/control/accounts.inc
 msgid "The password was changed."
 msgstr "La password è stata modificata."
 
@@ -740,17 +748,13 @@ msgstr "L'immagine è stata modificata."
 msgid "The account was turned on or off."
 msgstr "L'account è stato attivato o disattivato."
 
-#: apps/control/accounts.inc apps/control/app.c apps/control/fonts.c apps/control/game_properties.inc apps/control/hardware.inc apps/control/setup_ui.inc
-msgid "You must be an administrator to change this setting."
-msgstr "Per modificare questa impostazione è necessario essere amministratori."
+#: apps/control/accounts.inc
+msgid "Only a computer administrator can make this change. Log off and log on as an administrator, then try again."
+msgstr "Solo un amministratore del computer può apportare questa modifica. Disconnettersi, accedere come amministratore e riprovare."
 
 #: apps/control/accounts.inc
-msgid "Not allowed: give this account a password first, or keep another enabled administrator with a password."
-msgstr "Operazione non consentita: assegnare prima una password all'account o mantenere attivo un altro amministratore con password."
-
-#: apps/control/accounts.inc
-msgid "CiukiOS needs at least one enabled administrator with a password; this change would leave none."
-msgstr "CiukiOS richiede almeno un amministratore attivo con password; dopo questa modifica non ne resterebbe nessuno."
+msgid "Not allowed: CiukiOS needs at least one enabled computer administrator, and the built-in CiukiAdministrator and Guest accounts keep their name and type."
+msgstr "Operazione non consentita: CiukiOS richiede almeno un amministratore del computer attivo e gli account predefiniti CiukiAdministrator e Guest mantengono nome e tipo."
 
 #: apps/control/accounts.inc
 msgid "This account is logged on. It can be changed after the user logs off."
@@ -761,16 +765,28 @@ msgid "The current password is incorrect."
 msgstr "La password attuale non è corretta."
 
 #: apps/control/accounts.inc
-msgid "Give the account a password before turning it on."
-msgstr "Assegnare una password all'account prima di attivarlo."
+msgid "A name cannot contain \" / \\ [ ] : ; | = , + * ? < >, cannot start or end with a space and cannot end with a period."
+msgstr "Un nome non può contenere \" / \\ [ ] : ; | = , + * ? < >, non può iniziare o finire con uno spazio e non può finire con un punto."
 
 #: apps/control/accounts.inc
-msgid "Use 1 to 31 letters, digits, _ or -, not a name already in use or reserved, and a password of 8 to 63 characters typed twice."
-msgstr "Usare da 1 a 31 lettere, cifre, _ o -, un nome non già in uso né riservato e una password da 8 a 63 caratteri digitata due volte."
+msgid "Another account already has this name, or the name is reserved. Choose a different name."
+msgstr "Questo nome è già usato da un altro account oppure è riservato. Scegliere un nome diverso."
 
 #: apps/control/accounts.inc
-msgid "Type a password of 8 to 63 characters, the same in both boxes."
-msgstr "Digitare una password da 8 a 63 caratteri, uguale in entrambe le caselle."
+msgid "The two passwords do not match. Type the same password in both boxes."
+msgstr "Le due password non corrispondono. Digitare la stessa password in entrambe le caselle."
+
+#: apps/control/accounts.inc
+msgid "This account cannot be turned on until it has been converted at the Welcome screen."
+msgstr "Questo account non può essere attivato finché non è stato convertito nella schermata di benvenuto."
+
+#: apps/control/accounts.inc
+msgid "Type a name of up to 20 characters that is not already in use."
+msgstr "Digitare un nome di al massimo 20 caratteri non ancora in uso."
+
+#: apps/control/accounts.inc
+msgid "The password cannot be used: type up to 127 characters (letters, digits, spaces and symbols), the same in both boxes."
+msgstr "Impossibile usare questa password: digitare al massimo 127 caratteri (lettere, cifre, spazi e simboli), uguali in entrambe le caselle."
 
 #: apps/control/accounts.inc
 msgid "The accounts changed meanwhile or the service is busy. Review the list and try again."
@@ -843,6 +859,10 @@ msgid "Password for %s"
 msgstr "Password per %s"
 
 #: apps/control/accounts.inc
+msgid "This account has no password: it logs on at this computer by pressing Enter, not over the network."
+msgstr "Questo account non ha una password: accede a questo computer premendo Invio, non dalla rete."
+
+#: apps/control/accounts.inc
 msgid "Set or change the selected account's password."
 msgstr "Imposta o cambia la password dell’account selezionato."
 
@@ -852,12 +872,21 @@ msgid "Set &Password..."
 msgstr "Im&posta password..."
 
 #: apps/control/accounts.inc
+msgctxt "dialog:accounts main"
+msgid "Re&move Password..."
+msgstr "Ri&muovi password..."
+
+#: apps/control/accounts.inc
 msgid "Other Passwords..."
 msgstr "Altre password..."
 
 #: apps/control/accounts.inc
 msgid "Network Password..."
 msgstr "Password di rete..."
+
+#: apps/control/accounts.inc
+msgid "Only a computer administrator can add, remove or change other accounts. To do it, log off and log on as an administrator."
+msgstr "Solo un amministratore del computer può aggiungere, rimuovere o modificare altri account. Per farlo, disconnettersi e accedere come amministratore."
 
 #: apps/control/accounts.inc
 msgid "You cannot delete, change the type of or turn off the account you are using."
@@ -880,6 +909,10 @@ msgid "Change Account Type"
 msgstr "Cambia tipo di account"
 
 #: apps/control/accounts.inc
+msgid "Remove Password"
+msgstr "Rimuovi password"
+
+#: apps/control/accounts.inc
 msgid "Set Password..."
 msgstr "Imposta password..."
 
@@ -896,32 +929,44 @@ msgid "Delete Account"
 msgstr "Elimina account"
 
 #: apps/control/accounts.inc
-msgid "Name (letters, digits, _ or -):"
-msgstr "Nome (lettere, cifre, _ o -):"
+msgid "Name (up to 20 characters):"
+msgstr "Nome (al massimo 20 caratteri):"
 
 #: apps/control/accounts.inc
-msgid "New name:"
-msgstr "Nuovo nome:"
+msgid "New name (up to 20 characters):"
+msgstr "Nuovo nome (al massimo 20 caratteri):"
 
 #: apps/control/accounts.inc
 msgid "Current password (empty if you have none):"
 msgstr "Password attuale (vuota se non presente):"
 
 #: apps/control/accounts.inc
-msgid "New password (8 to 63 characters):"
-msgstr "Nuova password (da 8 a 63 caratteri):"
+msgid "New password (optional, up to 127 characters):"
+msgstr "Nuova password (facoltativa, al massimo 127 caratteri):"
 
 #: apps/control/accounts.inc
 msgid "Type the password again to confirm:"
 msgstr "Digitare di nuovo la password per conferma:"
 
 #: apps/control/accounts.inc
-msgid "Use 1 to 31 letters, digits, _ or -. Choose a unique name that is not reserved."
-msgstr "Usare da 1 a 31 lettere, cifre, _ o -. Scegliere un nome univoco e non riservato."
+msgid "The name can have up to 20 characters, also spaces and accented letters, but not \" / \\ [ ] : ; | = , + * ? < >. The password is optional: any password up to 127 characters, the same in both boxes. Without a password the account logs on at this computer only, not over the network."
+msgstr "Il nome può avere al massimo 20 caratteri, anche spazi e lettere accentate, ma non \" / \\ [ ] : ; | = , + * ? < >. La password è facoltativa: qualsiasi password di al massimo 127 caratteri, uguale in entrambe le caselle. Senza password l'account accede solo da questo computer, non dalla rete."
+
+#: apps/control/accounts.inc
+msgid "The name can have up to 20 characters, also spaces and accented letters, but not \" / \\ [ ] : ; | = , + * ? < >. Another account cannot already have it."
+msgstr "Il nome può avere al massimo 20 caratteri, anche spazi e lettere accentate, ma non \" / \\ [ ] : ; | = , + * ? < >. Non deve essere già usato da un altro account."
 
 #: apps/control/accounts.inc
 msgid "Administrators can change every setting; standard users only their own."
 msgstr "Gli amministratori possono modificare ogni impostazione; gli utenti standard solo le proprie."
+
+#: apps/control/accounts.inc
+msgid "Without a password the account logs on at this computer by pressing Enter, but it cannot log on over the network (SSH). You can set a password again at any time."
+msgstr "Senza password l'account accede a questo computer premendo Invio, ma non può accedere dalla rete (SSH). È possibile impostare di nuovo una password in qualsiasi momento."
+
+#: apps/control/accounts.inc
+msgid "Type any password, up to 127 characters, the same in both boxes. Leave both boxes empty for no password: the account then logs on at this computer only, not over the network."
+msgstr "Digitare una password qualsiasi, al massimo 127 caratteri, uguale in entrambe le caselle. Lasciare vuote entrambe le caselle per non usare una password: l'account accederà solo da questo computer, non dalla rete."
 
 #: apps/control/accounts.inc
 msgid "No account pictures are installed yet. The account shows the approved Ciuki portrait."
@@ -932,8 +977,8 @@ msgid "The account will not appear on the Welcome screen and cannot log on."
 msgstr "L'account non comparirà nella schermata di benvenuto e non potrà accedere."
 
 #: apps/control/accounts.inc
-msgid "The account will appear on the Welcome screen. It needs a password first."
-msgstr "L'account comparirà nella schermata di benvenuto. Prima occorre una password."
+msgid "The account will appear on the Welcome screen."
+msgstr "L'account comparirà nella schermata di benvenuto."
 
 #: apps/control/accounts.inc
 msgid "The account is removed from this computer. Its documents and settings stay on the disk."
@@ -1708,7 +1753,7 @@ msgstr "Memoria video: %u KiB"
 msgid "VBE version: %x.%02x"
 msgstr "Versione VBE: %x.%02x"
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/display.c
 #, c-format
 msgid "Driver: %s"
 msgstr "Driver: %s"
@@ -1830,6 +1875,10 @@ msgstr "Impossibile rimuovere la scelta."
 #: apps/control/app.c
 msgid "This device will ask every time."
 msgstr "La periferica chiederà ogni volta."
+
+#: apps/control/app.c apps/control/fonts.c apps/control/game_properties.inc apps/control/hardware.inc apps/control/setup_ui.inc
+msgid "You must be an administrator to change this setting."
+msgstr "Per modificare questa impostazione è necessario essere amministratori."
 
 #: apps/control/app.c
 msgid "Protected components cannot be removed."

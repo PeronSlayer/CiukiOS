@@ -305,7 +305,37 @@ static uint16_t navigation(unsigned scan, bool ctrl)
     if (scan == 0x4E) return ctrl ? 0x9000 : 0x4E2B;
     return (uint16_t)((ctrl ? ctrl_scan[scan - 0x47] : scan) << 8);
 }
-static uint16_t bios_word(unsigned scan, bool extended, uint8_t s)
+/* Italian 142/CP850 punctuation, matching KEYB IT (the bundled FreeDOS
+ * MKEYB KEYDEFIT.H) and Microsoft's Italian layout. Letters and BIOS
+ * navigation retain the existing modifier rules. No scancode is rewritten. */
+static int italian_key(unsigned scan,uint8_t s,bool altgr)
+{
+    static const struct { uint8_t scan,plain,shift,control,altgr; } keys[]={
+        {0x03,'2','"',0,0},{0x04,'3',0x9c,0,0},{0x07,'6','&',30,0},
+        {0x08,'7','/',0,0},{0x09,'8','(',0,0},{0x0a,'9',')',0,0},
+        {0x0b,'0','=',0,0},{0x0c,'\'','?',31,0},{0x0d,0x8d,'^',0,0},
+        {0x1a,0x8a,0x82,27,'['},{0x1b,'+','*',29,']'},
+        {0x27,0x95,0x87,0,'@'},{0x28,0x85,0xf8,0,'#'},
+        {0x29,'\\','|',28,0},{0x2b,0x97,0xf5,0,0},
+        {0x33,',',';',0,0},{0x34,'.',':',0,0},{0x35,'-','_',0,0},
+        {0x56,'<','>',28,0}
+    };
+    if (altgr || (s&12)==12) {
+        if (scan==1 || scan==0x0e || scan==0x1c)
+            return (int)(scan<<8|(scan==1 ? 27 : scan==0x0e ? 8 : 13));
+        if (s&3) return scan==0x1a ? 0x1a7b : scan==0x1b ? 0x1b7d : 0;
+        for (unsigned i=0;i<ARRAY_SIZE(keys);i++)
+            if (keys[i].scan==scan) return keys[i].altgr ? (int)(scan<<8|keys[i].altgr) : 0;
+        return 0; /* CP850 has no euro sign */
+    }
+    for (unsigned i=0;i<ARRAY_SIZE(keys);i++) if (keys[i].scan==scan) {
+        if (s&8) return (int)(scan<<8);
+        if (s&4) return keys[i].control ? (int)(scan<<8|keys[i].control) : 0;
+        return (int)(scan<<8|((s&3) ? keys[i].shift : keys[i].plain));
+    }
+    return -1;
+}
+static uint16_t bios_word(unsigned scan, bool extended, uint8_t s, bool italian, bool altgr)
 {
     bool shift = s & 3, ctrl = s & 4, alt = s & 8;
     if (extended) {
@@ -327,6 +357,7 @@ static uint16_t bios_word(unsigned scan, bool extended, uint8_t s)
         return number && !ctrl && !alt ? (uint16_t)(scan << 8 | (uint8_t)digits[scan - 0x47]) : navigation(scan, ctrl);
     }
     if (scan == 0x4A || scan == 0x4E) return navigation(scan, ctrl);
+    if (italian) { int word=italian_key(scan,s,altgr); if (word>=0) return (uint16_t)word; }
     if (scan >= sizeof(key_plain) || !key_plain[scan]) return 0;
     char c = key_plain[scan];
     if (alt) {
@@ -372,6 +403,7 @@ int dosvm_kbd_bios(struct dosvm *v)
     bool up = b & 0x80;
     uint8_t mask = !extended && scan == 0x2A ? 2 : !extended && scan == 0x36 ? 1 : scan == 0x1D ? 4 : scan == 0x38 ? 8 : 0;
     if (mask) {
+        if (extended && scan==0x38) k->altgr=!up;
         if (!extended && scan==0x38) {
             if (up && k->alt_digits && k->alt_value) dosvm_keyboard(v->info.key,k->alt_value);
             k->alt_value=0; k->alt_digits=false;
@@ -386,10 +418,10 @@ int dosvm_kbd_bios(struct dosvm *v)
          * single scan-zero OEM character on release, using BDA 40:19. */
         static const int8_t digits[13]={7,8,9,-1,4,5,6,-1,1,2,3,0,-1};
         int digit=!extended && scan>=0x47 && scan<=0x53 ? digits[scan-0x47] : -1;
-        if ((k->shift&8) && digit>=0) {
+        if ((k->shift&8) && !k->altgr && digit>=0) {
             k->alt_value=(uint8_t)(k->alt_value*10+(unsigned)digit); k->alt_digits=true;
         } else {
-            uint16_t word = bios_word(scan, extended, k->shift);
+            uint16_t word = bios_word(scan, extended, k->shift, v->country==39, k->altgr);
             if (word) dosvm_keyboard(v->info.key, word);
         }
     }

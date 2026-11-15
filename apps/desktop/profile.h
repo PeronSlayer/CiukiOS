@@ -6,7 +6,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <strings.h>
 #include <sys/stat.h>
+#include "profile_folders.h"
 static inline const char *profile_home(void)
 {
     const char *active=getenv("CIUKI_PROFILE");
@@ -101,6 +103,33 @@ static inline int profile_folder(char *out,size_t cap,const char *leaf)
     int n=root ? snprintf(path,sizeof(path),"%s/%s",root,leaf) : -1;
     if(n<0 || (size_t)n>=sizeof(path) || (size_t)n>=cap)return 0;
     memcpy(out,path,(size_t)n+1);return 1;
+}
+/* fx-deskbasics: the profile's standard folders (profile_folders.h) on the
+ * POSIX table, with the calling process's subject: the session desktop at
+ * logon and Files before it opens one of them. Returns the number created
+ * or a negative errno. */
+static inline int profile_posix_kind(void *ctx,const char *path)
+{
+    (void)ctx; struct stat st;
+    if(!stat(path,&st)) return S_ISDIR(st.st_mode) ? 1 : -ENOTDIR;
+    return errno==ENOENT ? 0 : -errno;
+}
+static inline int profile_posix_mkdir(void *ctx,const char *path) { (void)ctx; return mkdir(path,0700) ? -errno : 0; }
+static inline int profile_folders_ready_at(const char *root)
+{
+    struct profile_folder_io io={NULL,profile_posix_kind,profile_posix_mkdir};
+    return profile_folders_repair_io(&io,root);
+}
+/* The session's own standard folder that path names (compared without case,
+ * as FAT does), or 0. Files recreates such a folder before it opens it, as
+ * the Windows shell does for its special folders (SHGetFolderPath with
+ * CSIDL_FLAG_CREATE); any other missing folder stays an error. */
+static inline int profile_shell_folder_path(const char *path)
+{
+    const char *root=profile_root_path(); size_t n=root ? strlen(root) : 0;
+    if(!n || !path || strncasecmp(path,root,n) || path[n]!='/' || strstr(path,"/.."))return 0;
+    for(unsigned i=0;i<PROFILE_SHELL_FOLDER_COUNT;i++) if(!strcasecmp(path+n+1,profile_shell_folders[i]))return 1;
+    return 0;
 }
 /* Appends HOME and TMPDIR and, in a profile session, USERPROFILE, TEMP and
  * TMP (at most five entries) at env[at]; returns the new count. The caller

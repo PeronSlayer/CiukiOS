@@ -2,6 +2,10 @@
  * adapter, including the argument-free protocol form. Unused entry sections
  * are discarded by the host link; no native child is started. */
 #include "replay_base.h"
+/* The SDK's <ciuki/dosvm.h> wrapper is shadowed by the kernel header of the
+ * same name on this include path; its one entry point is declared here. */
+#include <ciuki/abi.h>
+int ciuki_dosvm(uint32_t operation, struct ciuki_dosvm_command *command);
 #define main files_guest_main
 #include "../../../apps/files/files.c"
 #undef main
@@ -9,6 +13,11 @@
 static struct ciuki_message captured;
 static unsigned queued;
 static int queue_error;
+int ciuki_dosvm(uint32_t operation,struct ciuki_dosvm_command *command)
+{
+    (void)operation;(void)command;
+    assert(!"launch transport must not enter the DOS VM backend");return -1;
+}
 int ciuki_devctl(int fd,uint32_t op,void *record,uint32_t size)
 {
     (void)fd;(void)op;(void)record;(void)size;

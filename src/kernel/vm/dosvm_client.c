@@ -21,6 +21,7 @@ extern int dosvm_titles_list(const struct dos_identity *, uint32_t user_text, ui
                              uint32_t *count, uint32_t *journal) __attribute__((weak));
 int dosvm_titles_page(const struct dos_identity *,uint32_t,uint32_t,uint32_t *,uint32_t *,uint32_t *,const char *,uint32_t *) __attribute__((weak));
 extern int dosvm_titles_remove(const struct dos_identity *, const char *name, uint32_t *kib) __attribute__((weak));
+extern int dosvm_private_entry(const struct dos_identity *,struct ciuki_dosvm_private_entry *) __attribute__((weak));
 /* fx-bc-dos2: PRIVATE_FILE reads one file of the caller's private C: (dosvm_titles.c). */
 extern int dosvm_private_file(const struct dos_identity *,const char *path,uint32_t user_buffer,uint32_t cap,
                               uint32_t *bytes,uint32_t *journal) __attribute__((weak));
@@ -501,6 +502,27 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         if (!e) { e=dosvm_private_file(&owner,path,c.text.buffer,c.text.capacity,&c.changed,&c.state); dos_identity_release(&owner); }
         if (!e) e=copy_to_user(tf->ecx,&c,sizeof(c));
         ua_unpin(p->memory,&pin); return e;
+    }
+    if (op==CIUKI_DOSVM_PRIVATE_ENTRY) {
+        if (!dos_process_interactive(p)) return -EPERM;
+        if (tf->edx!=sizeof(struct ciuki_dosvm_command)) return -EINVAL;
+        struct ciuki_dosvm_command c,valid={0};
+        int e=copy_from_user(&c,tf->ecx,sizeof(c)); if (e) return e;
+        if (c.version!=CIUKI_DOSVM_VERSION) return -EOPNOTSUPP;
+        valid.version=c.version; valid.size=sizeof(valid); valid.text.buffer=c.text.buffer; valid.text.capacity=sizeof(struct ciuki_dosvm_private_entry);
+        if (memcmp(&c,&valid,sizeof(c))) return -EINVAL;
+        if (!dosvm_private_entry) return -ENOSYS;
+        struct ciuki_dosvm_private_entry r,check={0};
+        e=copy_from_user(&r,c.text.buffer,sizeof(r)); if (e) return e;
+        if (r.version!=1) return -EOPNOTSUPP;
+        check.version=1; check.size=sizeof(check); check.cursor=r.cursor;
+        memcpy(check.path,r.path,sizeof(check.path));
+        if (memcmp(&r,&check,sizeof(r)) || r.path[sizeof(r.path)-1]) return -EINVAL;
+        struct dos_identity owner;
+        e=dos_identity_capture(&owner,p);
+        if (!e) { e=dosvm_private_entry(&owner,&r); dos_identity_release(&owner); }
+        if (!e) e=copy_to_user(c.text.buffer,&r,sizeof(r));
+        return e;
     }
     /* Query is public catalogue state. Removal is a machine-wide change:
      * administrator only (no path-derived applet grant). Other users'

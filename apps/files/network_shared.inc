@@ -121,7 +121,29 @@ static int net_volumes(fm_emit emit,void *arg)
 }
 /* Shared file APIs perform routing in the kernel. */
 static int net_stat(const char *p,struct fm_meta *m,int *h) { (void)p;(void)m;*h=0;return 0; }
-static int net_list(const char *p,fm_emit e,void *a,int *h) { (void)p;(void)e;(void)a;*h=0;return 0; }
+/* fx-explorer: a server alone ("//NAME", Windows 98 \\NAME) lists its shares
+ * through the redirector's browse request (NetShareEnum over IPC$, the same
+ * call MPR's WNetEnumResource makes); everything else is a kernel path. */
+static int net_list(const char *p,fm_emit emit,void *arg,int *h)
+{
+    *h=0;
+    if (p[0]!='/' || p[1]!='/' || !p[2] || p[2]=='/' || strchr(p+2,'/')) return 0;
+    *h=1;
+    struct ciuki_network_mapping *q=calloc(1,sizeof(*q)); if(!q) return -ENOMEM;
+    int e=0;
+    for (unsigned i=0;i<2048;i++) {
+        memset(q,0,sizeof(*q)); q->operation=CIUKI_NETWORK_BROWSE; q->index=i;
+        if (snprintf(q->target,sizeof(q->target),"\\\\%s",p+2)>=(int)sizeof(q->target)) { e=-ENAMETOOLONG; break; }
+        e=provider_call(q); if (e==-ENOENT) { e=0; break; } if (e) break;
+        q->target[sizeof(q->target)-1]=0;
+        const char *share=strrchr(q->target,'\\'); if (!share || !share[1] || strchr(share+1,'/')) continue;
+        int printer=(q->flags&CIUKI_NETWORK_PRINT)!=0;
+        struct fm_meta m={.type=printer?FM_OTHER:FM_DIR,.mode=printer?S_IFREG|0666:S_IFDIR|0777,.attributes=printer?0:16};
+        e=emit(share+1,&m,arg); if (e) break;
+    }
+    free(q); return e;
+}
+__attribute__((unused)) static int net_metadata(const char *p,const struct fm_meta *m,int *h) { (void)p;(void)m;*h=0;return 0; }
 static int net_mutate(const char *p,const char *q,int k,int *h) { (void)p;(void)q;(void)k;*h=0;return 0; }
 static int net_open(const char *p,int c,int *h) { (void)p;(void)c;*h=0;return 0; }
 static int net_io(int f,void *p,unsigned n,int k,int *h) { (void)f;(void)p;(void)n;(void)k;*h=0;return 0; }

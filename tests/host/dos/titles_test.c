@@ -4,7 +4,12 @@
  * BASE is the unified-style image (MBR, FAT16 at LBA 63), JOURNAL a
  * namespace-0 dos_save file over it ("-" for none). Prints one result line.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include <unistd.h>
 #include "../../../src/kernel/vm/dos_titles.h"
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmacro-redefined"
+#include <ciuki/abi.h>
+#pragma clang diagnostic pop
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,6 +73,13 @@ int main(int argc,char **argv)
         printf("read error=%d bytes=%u sha=",e,n);
         for (uint32_t i=0;i<n;i++) printf("%02x",data[i]);
         printf("\n");
+    } else if ((!strcmp(op,"entry") || !strcmp(op,"stat")) && argc>=6) {
+        struct ciuki_dosvm_private_entry r={.version=1,.size=sizeof(r)};
+        if (strlen(argv[5])>=sizeof(r.path)) return 2;
+        strcpy(r.path,argv[5]);
+        r.cursor=!strcmp(op,"stat") ? CIUKI_DOSVM_PRIVATE_STAT : argc>=7 ? (uint32_t)strtoul(argv[6],0,0) : 0;
+        e=dos_titles_entry(&disk,&r);
+        printf("entry error=%d cursor=%u name=%s attr=%u bytes=%u cluster=%u first=%u\n",e,r.cursor,r.name,r.attributes,r.file_size,r.cluster_bytes,r.first);
     } else if (!strcmp(op,"export") && argc>=6) {
         /* The merged view (journal over base) the VM would read. */
         FILE *out=fopen(argv[5],"wb"); if (!out) return 2;
@@ -83,5 +95,6 @@ int main(int argc,char **argv)
     if (disk.save) dos_save_release(&save);
     if (journal) fclose(journal);
     fclose(base); cache_destroy(&cache);
+    fflush(stdout); /* preserve the operation result before sanitizer shutdown */
     return e ? 1 : 0;
 }

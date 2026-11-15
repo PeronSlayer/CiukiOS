@@ -111,11 +111,11 @@ def fit_size(path):
     return best
 
 
-def rasterize(font):
+def rasterize(font, codes=range(32,127)):
     from PIL import Image, ImageDraw
     widths, glyphs = bytearray(), bytearray()
     ascent, _ = font.getmetrics()
-    for code in range(32, 127):
+    for code in codes:
         ch = chr(code)
         widths.append(min(16, max(3, round(font.getlength(ch)))))
         im = Image.new('1', (16, 16))
@@ -136,6 +136,16 @@ def convert(regular, bold, name, licence, size=None):
     data = rasterize(load(regular, size, False)) + rasterize(load(bold or regular, size, True))
     assert len(data) == DATA_BYTES
     return header(name, size, licence) + data, size
+
+
+def console_latin1():
+    """Additional regular Inconsolata glyphs, indexed by Latin-1 A0h-FFh.
+    Keep the desktop CFN1 ASCII layout and its consumers unchanged."""
+    source = UP / 'inconsolata/Inconsolata[wdth,wght].ttf'
+    size = fit_size(source)
+    data = rasterize(load(source,size,False),range(160,256))
+    hdr = struct.pack('<8s32s4H16s',b'CIUKFNT1',b'Inconsolata Latin-1',1,size,0,len(data),b'OFL-1.1')
+    return hdr+data
 
 
 def preview(fonts, path):
@@ -183,7 +193,7 @@ def licences(record):
     lines += ['', '-' * 72, 'SIL Open Font License, Version 1.1', '-' * 72, ofl.strip(), '',
               '-' * 72, 'DejaVu Sans: Bitstream Vera Fonts licence and DejaVu changes', '-' * 72,
               (UP / 'dejavu/LICENSE').read_text().strip(), '']
-    lines += ['', 'DOS VM CP437 (8x8, 8x14, 8x16)',
+    lines += ['', 'DOS VM CP437/CP850 (8x8, 8x14, 8x16)',
               'FreeDOS CPIDOS v3.0, Copyright (C) 2002-2011 Henrique Peron.',
               'Licence: GPL-2.0-or-later. Native hand-drawn bitmaps, no ROM extraction.',
               'Source: upstream/freedos/EGA.CPI; generator: scripts/build_cp437.py.',
@@ -195,6 +205,7 @@ def licences(record):
 
 def build():
     OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "INCONLAT.CFN").write_bytes(console_latin1())
     built, record = [], []
     default = (ROOT / 'src/com/setup_font.bin').read_bytes()
     assert len(default) == DATA_BYTES
@@ -221,6 +232,8 @@ def build():
                 'sources': {str(p.relative_to(BASE)): sha(p) for p in sources},
                 'fonts': record,
                 'dos_cp437': json.loads((UP / 'freedos/UPSTREAM.json').read_text())}
+    manifest['console_latin1'] = {'file': 'INCONLAT.CFN', 'first': 160, 'count': 96,
+                                'sha256': sha(OUT / 'INCONLAT.CFN')}
     (BASE / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     print(f'[fonts] {len(built)} fonts in {OUT}')
 
@@ -233,6 +246,10 @@ def check():
         blob = (OUT / font['file']).read_bytes()
         assert hashlib.sha256(blob).hexdigest() == font['sha256'], f"stale font: {font['file']}"
         assert blob[:8] == b'CIUKFNT1' and len(blob) == 64 + DATA_BYTES, font['file']
+    extension = manifest['console_latin1']
+    blob = (OUT / extension['file']).read_bytes()
+    assert hashlib.sha256(blob).hexdigest() == extension['sha256'], 'stale console Latin-1 font'
+    assert blob[:8] == b'CIUKFNT1' and len(blob) == 64 + 96 * 33, 'console Latin-1 layout'
     print(f"[fonts] {len(manifest['sources'])} pinned sources and {len(manifest['fonts'])} fonts match")
 
 

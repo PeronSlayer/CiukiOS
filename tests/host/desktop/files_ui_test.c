@@ -592,7 +592,8 @@ static void computer_ui_tests(void)
     assert(!strcmp(du_get(&ui, 100)->text, "Computer"));
     fm_select(&app.model, 0, 0); files_update(&app);
     assert(app.rows[0].icon16 && app.rows[0].icon32 && !strcmp(app.rows[0].text[2], "Disk Drive"));
-    assert(du_get(&ui, 3)->disabled && du_get(&ui, 4)->disabled && du_get(&ui, 7)->disabled && !du_get(&ui, 8)->disabled);
+    /* fx-explorer: Up from Computer shows the Desktop, Explorer's root. */
+    assert(!du_get(&ui, 3)->disabled && du_get(&ui, 4)->disabled && du_get(&ui, 7)->disabled && !du_get(&ui, 8)->disabled);
     int operations = fake_operations;
     const int forbidden[] = {4, 5, 6, 7, 11, 12, 13, 14, 32};
     for (unsigned i = 0; i < sizeof(forbidden) / sizeof(forbidden[0]); i++) activate(forbidden[i]);
@@ -610,12 +611,11 @@ static void computer_ui_tests(void)
     for (unsigned i = 0; i < app.place_count; i++) {
         struct du_rect r = du_list_label(places, i);
         click(r.x + r.w / 2, r.y + r.h / 2);
-        if (!strcmp(app.places[i].path, "control:")) {
-            assert(control_spawned == 1 && !du_dialog_id(&ui));
-        } else assert(fm_same_path(app.model.path, app.places[i].path));
+        /* fx-explorer: Control Panel is a folder of applets in Files. */
+        assert(fm_same_path(app.model.path, app.places[i].path) && !du_dialog_id(&ui));
         assert(app.place_items[i].icon16);
     }
-    assert(control_spawned == 1); activate(302); assert(control_spawned == 2);
+    assert(!control_spawned); assert(!files_navigate(&app, "/")); activate(302); assert(!control_spawned && !strcmp(app.model.path, FM_CONTROL));
     fake_create("/mnt/d", FM_DIR); fake_create("/mnt/d/Games", FM_DIR); fake_create("/mnt/d/Games/tmp", FM_DIR);
     assert(!files_navigate(&app, "Computer") && app.model.count == 6);
     fm_select_none(&app.model); files_update(&app); dump("computer");
@@ -624,7 +624,10 @@ static void computer_ui_tests(void)
     address("D:\\Games"); assert(!strcmp(app.model.path, "/mnt/d/Games") && list_find("tmp") >= 0);
     activate(12); assert(app.rename_index >= 0); type("Created"); key(DU_KEY_ENTER);
     assert(fake_lookup("/mnt/d/Games/Created") >= 0);
-    chord(DU_KEY_LALT, DU_KEY_ENTER); tick(); assert(strstr(ui.dialog.text, "D:\\Games")); key(DU_KEY_ENTER);
+    chord(DU_KEY_LALT, DU_KEY_ENTER); tick();
+    /* fx-props shows the location in the General page's read-only field. */
+    int location = 0; for (unsigned i = 0; i < ui.dialog.count; i++) location |= strstr(ui.dialog.items[i].text, "D:\\Games") != NULL;
+    assert(du_dialog_id(&ui) == 203 && location); key(DU_KEY_ENTER);
     key(DU_KEY_DELETE); key(DU_KEY_ENTER); tick(); assert(fake_lookup("/mnt/d/Games/Created") < 0);
     address("C:\\"); assert(app.model.count == 4);
     for (unsigned i = 0; i < app.model.count; i++) assert(!fm_hidden("/", app.model.entries[i].name));
@@ -1032,7 +1035,7 @@ static void system_name_tests(void)
     assert(!strcmp(app.navigation.addresses[0],"/Documents"));
     assert(!files_display_path(&app,display,"/Documents/Desktop") && !strcmp(display,"C:\\Documents\\Desktop"));
     files_properties_path(&app,"/Documents"); tick();
-    assert(strstr(ui.dialog.title,"My work Properties") && strstr(ui.dialog.text,"My work"));
+    assert(strstr(ui.dialog.title,"My work Properties") && !strcmp(app.property_general[0],"My work"));   /* fx-props: the name row */
     du_dialog_close(&ui);
     /* An open Files window learns saved renames on its existing worker poll. */
     size=snprintf(text,sizeof(text),"%sNotebook\n%sCurrent documents\n",computer_key,documents_key);

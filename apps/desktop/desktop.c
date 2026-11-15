@@ -287,6 +287,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         if (desk_access_wake) { uint64_t access=desk_access_wake(d,now); if (access) loop_deadline(now,access,&wait); }
         if (desk_serialkeys_wake) { uint64_t serial=desk_serialkeys_wake(d,now); if (serial) loop_deadline(now,serial,&wait); }
         reason=PAUSE_HOVER;
+        if (d->sh.rename_click_ns) loop_deadline(now,d->sh.rename_click_ns,&wait);   /* fx-deskbasics: slow-click rename */
         if (!d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
             !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open)
             loop_deadline(now,d->sh.hover_since+600000000ull,&wait);
@@ -3356,6 +3357,13 @@ static int links_list(struct links_scan *s)
         s->budget=links_budget[r];
         links_directory(s,links_roots[r],links_on_desktop[r],r ? s->cap : s->cap/2,links_depth[r]);
     }
+    /* Synthetic legacy shell entries have private link records too. Keep
+     * them in the worker snapshot for icons/hotkeys without adding another
+     * Programs or desktop item for each record. */
+    char builtin[260]; const char *suffix=!strncmp(s->programs,"/Windows/Profiles/",18) ? strstr(s->programs,"/Start Menu/Programs") : NULL;
+    int n=suffix ? snprintf(builtin,sizeof(builtin),"%.*s/Settings/Shell Links",(int)(suffix-s->programs),s->programs) :
+        snprintf(builtin,sizeof(builtin),"/system/Settings/Shell Links");
+    if (n>0 && (size_t)n<sizeof(builtin)) { s->budget=128; links_directory(s,builtin,2,s->cap,1); }
     /* Stable labels independent of FAT enumeration order. */
     struct desk_link_entry *temp=s->count>1 ? malloc(sizeof(*temp)) : NULL;
     if (s->count>1 && !temp) return (int)s->count;
@@ -4059,8 +4067,12 @@ static void shell_setup(struct desktop *d, int gate)
     d->dosmode_restricted=getgid()==CIUKI_GID_GUESTS;
     if (!gate) {settings_load(d);d->sh.cfg.keyboard=d->sh.cfg.keyboard_default;}
     if (!gate) startup_stage("settings_read");
-    struct stat pictures;
-    d->pictures_exists = !stat("/Documents/Pictures", &pictures) && S_ISDIR(pictures.st_mode);
+    /* fx-deskbasics: the Pictures icon opens the session's own
+     * <Documents>/Pictures; the machine's /Documents/Pictures existing said
+     * nothing about it (a standard user's icon led to a missing folder). */
+    struct stat pictures; char pictures_path[USERS_PATH+16];
+    snprintf(pictures_path,sizeof(pictures_path),"%s/Pictures",d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents"); /* l10n-ignore */
+    d->pictures_exists = !stat(pictures_path, &pictures) && S_ISDIR(pictures.st_mode);
     desk_shell_enable(d);
     /* A repair failure belongs to profile startup, never a fresh balloon at
      * each attempt to end this session. Successful writes re-arm the notice. */

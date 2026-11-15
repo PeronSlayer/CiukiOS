@@ -383,8 +383,12 @@ static int copy_tree(const struct acct_tree_io *t, const char *from, const char 
 }
 /* The window server's profile shell folders (apps/w32srv/storage.c
  * profile_folders) and the protected Settings anchor (k06 personal hive,
- * w32srv Settings/Win32, k05 Settings/DOS). */
-static const char *const skeleton[]={ "Application Data", "Documents", "Documents/Desktop", "Favorites", "Recent",
+ * w32srv Settings/Win32, k05 Settings/DOS). fx-deskbasics: the complete
+ * standard set of apps/desktop/profile_folders.h, including My Documents'
+ * Pictures, Music and Videos that the desktop and Start menu open; the
+ * session desktop repairs the same set at logon. Parents precede children. */
+static const char *const skeleton[]={ "Application Data", "Documents", "Documents/Desktop", "Documents/Pictures",
+    "Documents/Music", "Documents/Videos", "Favorites", "Recent",
     "SendTo", "Settings", "Start Menu", "Start Menu/Programs", "Start Menu/Programs/StartUp", "Templates" };
 static int stage_fresh(const struct acct_tree_io *t, const char *staged)
 {

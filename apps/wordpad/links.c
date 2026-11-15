@@ -2,6 +2,7 @@
  * Linked-object sources (see links.h for the specifications followed). */
 #include "links.h"
 #include "ole.h"
+#include "rich.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,15 +23,18 @@ static int u16(struct cursor *c, uint16_t *v)
     const uint8_t *b; int e = take(c, 2, &b); if (e) return e;
     *v = (uint16_t)(b[0] | b[1] << 8); return 0;
 }
-/* ANSI bytes as UTF-8: ASCII unchanged, the rest as Windows-1252's Latin-1 subset. */
+/* OLE1 ANSI paths and item names use Windows-1252, including smart quotes. */
 static int ansi(const uint8_t *s, size_t n, char *out, size_t cap)
 {
     size_t k = 0;
     for (size_t i = 0; i < n && s[i]; i++) {
         unsigned ch = s[i];
         if (ch < 32) return -EINVAL;
-        if (ch < 0x80) { if (k + 1 >= cap) return -ENAMETOOLONG; out[k++] = (char)ch; }
-        else { if (k + 2 >= cap) return -ENAMETOOLONG; out[k++] = (char)(0xc0 | ch >> 6); out[k++] = (char)(0x80 | (ch & 0x3f)); }
+        uint32_t cp = wp_cp1252(ch);
+        if (!cp) return -EILSEQ;
+        char one[4]; unsigned bytes = wp_utf8_put(one, cp);
+        if (k + bytes >= cap) return -ENAMETOOLONG;
+        memcpy(out + k, one, bytes); k += bytes;
     }
     out[k] = 0; return 0;
 }

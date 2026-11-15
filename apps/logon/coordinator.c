@@ -623,7 +623,7 @@ static void begin_auth(struct lgn *g, unsigned i)
 static void submit_auth(struct lgn *g, unsigned i)
 {
     struct lgn_link *l=&g->links[i];
-    uint8_t relay[272];
+    uint8_t relay[ACCT_AUTH_BODY_BYTES];
     if (l->total!=LGN_SUBMIT_BYTES) { (void)lgn_reply(g,i,-EINVAL,NULL,0); return; }
     int empty=!a32(l->body+28);
     uint64_t attempt=a64(l->body+8);
@@ -638,7 +638,7 @@ static void submit_auth(struct lgn *g, unsigned i)
     struct lgn_verify *v=e ? NULL : verify_slot(g,attempt);
     if (!e && !v) e=-EAGAIN;
     if (!e) { v->link=i; v->action=action; v->empty_secret=empty; }
-    if (!e) e=lgn_auth_queue(g,action,a64(relay+48),relay,272,LGN_PURPOSE_VERIFY,i,attempt);
+    if (!e) e=lgn_auth_queue(g,action,a64(relay+48),relay,ACCT_AUTH_BODY_BYTES,LGN_PURPOSE_VERIFY,i,attempt);
     lgn_wipe(relay,sizeof(relay));
     if (e) { if (v) memset(v,0,sizeof(*v)); (void)lgn_reply(g,i,e,NULL,0); return; }
     l->attempt=attempt;

@@ -171,6 +171,23 @@ int wp_write_read(struct wp_doc *dst, const uint8_t *buf, size_t n, struct wp_re
     struct wp_doc work;
     e = wp_init(&work);
     if (e) { free(chars); free(paras); return e; }
+    unsigned pnsep=r16(f,22), pnsetb=r16(f,24);
+    size_t sep=(size_t)pnsep*128;
+    if (pnsep<pnsetb && ok(f,sep,1)) {
+        unsigned cb=r8(f,sep);
+        if (cb<=127 && ok(f,sep,(size_t)cb+1)) {
+            /* SDK 3.1 8.3.3: properties beyond cch retain Write defaults. */
+            int h=cb>=4 ? (int)r16(f,sep+3) : 15840;
+            int w=cb>=6 ? (int)r16(f,sep+5) : 12240;
+            int top=cb>=10 ? (int)r16(f,sep+9) : 1440;
+            int text_h=cb>=12 ? (int)r16(f,sep+11) : 12960;
+            int left=cb>=14 ? (int)r16(f,sep+13) : 1800;
+            int text_w=cb>=16 ? (int)r16(f,sep+15) : 8640;
+            work.page=(struct wp_page_setup){w,h,left,w-left-text_w,top,h-top-text_h,0};
+            if (w>h) { work.page.paper_w=h;work.page.paper_h=w;work.page.landscape=1; }
+            work.has_page=wp_page_valid(&work.page);
+        }
+    }
     /* fonts: the FFNTB; the font code of a character is the index of its entry */
     int *fmap = calloc(1024, sizeof(*fmap));
     unsigned nfont = 0;

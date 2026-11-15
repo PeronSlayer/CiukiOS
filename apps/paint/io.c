@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "../libdeskui/publish.h"
 
 static int dimensions(int w, int h)
 { return w > 0 && h > 0 && w <= PAINT_MAX_AXIS && h <= PAINT_MAX_AXIS && (unsigned)w * (unsigned)h <= PAINT_MAX_PIXELS; }
@@ -65,6 +66,7 @@ int paint_read_image(const char *path, struct paint_image *out)
 done:
     free(data); return r;
 }
+
 
 struct writer { FILE *file; int failed; };
 static void write_bytes(void *arg, void *data, int n)
@@ -246,8 +248,9 @@ int paint_write_image_quality(const char *path, enum paint_format format, const 
         }
     }
     if (wr.failed || fflush(f)) r = -EIO;
+    if (!r && fsync(fileno(f))) r = -errno;
     if (fclose(f)) r = -EIO;
-    if (!r && rename(temp, path)) r = -errno;
+    if (!r) r = du_publish_file(temp, path);
     if (r) unlink(temp);
     return r;
 }

@@ -48,8 +48,8 @@ Research checked on 2026-11-14 (host clock checked with `date -Is`).
   additional invalidation requirement. Include the cache device epoch across
   invalidation/re-registration. Logical providers keep uncached walks. Check
   permissions on every traversal, including hits; retire removed pointers.
-  Refresh the partition's scalar parent health/generation before accepting a
-  hit, without transport; a hot hint cannot bypass parent quarantine. A fresh
+  Validate the partition's published scalar parent health/generation before
+  accepting a hit; a hot hint cannot bypass parent quarantine. A fresh
   directory entry must agree with a retained node's name and alias before
   creating another hint, since a raw slot rename can leave that node stale.
 - Microsoft's [FAT specification, version 1.03](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf),
@@ -75,6 +75,32 @@ Research checked on 2026-11-14 (host clock checked with `date -Is`).
   pressure assistance. This removes the ordinary writer's unsolicited drain,
   but cannot promise that a later conflicting writer never waits on a batch
   already in flight. That restriction belongs to the existing C2 protocol.
+
+## Phase 2 review corrections
+
+The lead review exposed that `refresh_volume()` can wait for the CD view's
+mutex, which `cdview_read()` holds during optical transport. Therefore a
+resolver hint must never invoke the general refresh callback under namespace
+ownership. A separate scalar-only predicate compares the already-published
+volume, partition and parent generation/health (including the Setup CD's
+physical parent). A single cache try-lock also drops the hint on contention,
+so a concurrent refresh cannot indirectly retain namespace ownership across
+CD transport. A mismatch drops the hint; normal FAT resolution refreshes
+outside namespace ownership. Providers with a refresh callback but no safe
+predicate conservatively decline hints. This preserves the Resource Kit's
+`wrkc26_4.htm:112-114` path/name cache benefit while enforcing the C1 rule
+that an unrelated cache hit never waits for transport.
+
+Resident-dirty reservation still consumes no new credits, but refreshes its
+parent view and checks the captured identity and range before pinning. Parent
+quarantine or generation change after preparation rejects admission without
+publishing or changing snapshots, credits or dirty bytes. The existing C2
+publication checks and ordering remain unchanged. Microsoft's
+[File Caching](https://learn.microsoft.com/en-us/windows/win32/fileio/file-caching)
+describes buffered acceptance and explicit flush; neither that source nor
+the Resource Kit permits serving an obsolete media identity. The locking
+and identity checks here are CiukiOS implementation decisions, not claims
+about undocumented Windows 98 internals.
 
 ## Evidence interpretation
 

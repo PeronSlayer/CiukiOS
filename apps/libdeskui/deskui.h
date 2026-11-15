@@ -325,7 +325,7 @@ struct du_widget {
     int drag, drag_offset;                  /* internal pointer capture state */
     const uint8_t *samples;                 /* graph: 0..100, oldest first; total = capacity */
     unsigned sample_count;
-    void *data;                             /* f2-32: DU_TEXTAREA state */
+    void *data;                             /* f2-32: DU_TEXTAREA state; fx-explorer: DU_LISTVIEW background (struct du_list_background) */
     unsigned pointer_cursor;               /* application cursor for this widget; arrow is automatic */
     struct du_rect cursor_box;              /* optional client-coordinate subregion */
     /* G16 (common controls, see docs/design/common-dialogs.md). lo..hi is the
@@ -341,7 +341,8 @@ struct du_widget {
     uint8_t no_tabstop;                     /* exclude decorative/pointer-only controls from Tab */
     uint8_t list_options;                   /* DU_LIST_* options; uses alignment padding, preserves following SDK offsets */
     const char *help;
-    /* Optional count unscrolled icon positions, owned by the caller. Divider
+    /* Optional count unscrolled icon positions (Large Icons and, fx-explorer,
+     * Small Icons), owned by the caller. Divider
      * resize/auto-fit emits DU_EV_CHANGE with index = column. */
     const struct du_icon_position *icon_positions;
     /* Editable combo: 0 conventional, 1 history, 2 filtered suggestions with
@@ -678,10 +679,17 @@ void du_tip_hide(struct du_ui *);
 /* The tooltip of a widget by id; returns the widget or NULL. */
 struct du_widget *du_tooltip(struct du_ui *, int id, const char *tip);
 
+/* fx-explorer: a list view's folder background (Windows 98 Customize this
+ * Folder, desktop.ini IconArea_Image/IconArea_Text): caller-owned XRGB
+ * pixels tiled behind the items, scrolling with them, and an optional
+ * label colour. Set as du_widget.data of a DU_LISTVIEW. */
+struct du_list_background { const uint32_t *pixels; int width, height; int text_set; uint32_t text; };
 /* Lists and trees */
 int du_list_hit(const struct du_widget *, int x, int y);
 struct du_rect du_list_label(const struct du_widget *, unsigned index);
 struct du_rect du_list_body(const struct du_widget *);
+/* fx-explorer: the Large/Small Icons positioning cell in pixels; -1 for another view. */
+int du_list_cell(const struct du_widget *, int *width, int *height);
 /* Full item cell clipped to the visible viewport; empty for an offscreen item. */
 struct du_rect du_list_row(const struct du_widget *, unsigned index);
 void du_list_ensure(struct du_widget *, unsigned index);

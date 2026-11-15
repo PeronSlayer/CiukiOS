@@ -55,6 +55,10 @@ static void types_publish(struct files_app *a,struct files_scan *s)
     for (unsigned i=0;t && i<t->count;i++) rows[i].text[0]=t->names[i].description,rows[i].text[1]=t->names[i].extension;
     types_free(a->type_catalog); free(a->type_rows); a->type_catalog=t; a->type_rows=rows;
     if (du_dialog_id(a->ui)==D_INFO && a->property_options) types_controls(a);
+    if (du_dialog_id(a->ui)==D_FIND && a->find_page==2) {   /* fx-explorer: Find's Of type list */
+        struct du_widget *type=&a->ui->dialog.items[4]; char text[DU_TEXT_MAX]; snprintf(text,sizeof(text),"%s",type->text);
+        find_types_build(a); du_combo_set(type,a->find_type_items,a->find_type_count,-1); du_set_text(type,text); du_invalidate(a->ui,type->box);
+    }
 }
 
 static void types_service(struct files_app *a)

@@ -6,6 +6,7 @@
  * Log Off, Shut Down, Task Manager and Cancel. Esc/Cancel clears or goes
  * back and never starts a session; there is no Close button.
  */
+#include "../accounts/account_rules.h"
 #include "ui.h"
 #include "../libdeskui/keymap.h"
 #include "../desktop/theme.h"
@@ -208,7 +209,7 @@ static void submit(struct lui *u)
     b.action=unlock ? 3 : 2;
     if (unlock) { b.session=u->state.session; b.console=u->state.console; b.selector=1; b.uid=u->state.owner_uid; }
     else if (u->view==LUI_VIEW_TYPED) {
-        if (!lgn_name_syntax(u->name)) { status(u,_("Type a user name: letters, digits, '_' and '-' only.")); return; }
+        if (!lgn_name_syntax(u->name)) { status(u,_("Type your user name as it appears in User Accounts.")); return; }
         b.selector=2; memcpy(b.name,u->name,32);
     } else if (u->selected>=0 && (unsigned)u->selected<u->count) { b.selector=1; b.uid=u->accounts[u->selected].uid; }
     else return;
@@ -312,9 +313,9 @@ static void plan_submit(struct lui *u)
     if (u->source.count && (u->first_admin<0 || u->first_admin>=(int)u->source.count)) { status(u,_("Choose the account that becomes the first administrator.")); return; }
     for (uint32_t i=0;i<count;i++) {
         const char *label=u->source.count ? u->labels[i] : u->name;
-        if (!lgn_name_syntax(label)) {
-            status(u,u->source.count ? _("Every account needs a name: letters, digits, '_' and '-' only.") :
-                                      _("Type a name for the new administrator: letters, digits, '_' and '-' only."));
+        if (u->source.count ? !lgn_name_syntax(label) : !lgn_new_name_syntax(label)) {
+            status(u,u->source.count ? _("Every account needs a name of up to 20 characters, without \" / \\ [ ] : ; | = , + * ? < >.") :
+                                      _("Type a name for the new administrator: up to 20 characters, without \" / \\ [ ] : ; | = , + * ? < >."));
             return;
         }
         uint8_t *r=body+32+40*i; uint32_t id=u->source.count ? u->source.rows[i].old_id : 0;
@@ -335,7 +336,8 @@ static void enroll_submit(struct lui *u)
 {
     if (u->busy || now_of(u)<u->retry_until || u->enroll_record<0 || u->enroll_record>=(int)u->count) return;
     size_t n=strlen(u->password);
-    if (n<8 || n>63) { wipe_secret(u); status(u,_("The new password must have 8 to 63 characters.")); return; }
+    /* fx-accounts2: any password up to 127 bytes, empty allowed (owner 2026-11-14). */
+    if (n>LGN_SECRET_BYTES-1) { wipe_secret(u); status(u,_("The new password can have at most 127 characters.")); return; }
     if (strcmp(u->password,u->confirm)) { wipe_secret(u); status(u,_("The passwords do not match. Type them again.")); return; }
     uint32_t uid=u->accounts[u->enroll_record].uid;
     u->busy=1; status(u,_("Saving the password..."));
@@ -514,13 +516,19 @@ static void type_key(struct lui *u, unsigned code)
     const struct lui_item *it=focused(u);
     if (!it || !field_action(it->action)) return;
     char *text=field_text(u,it->action);
-    size_t n=strlen(text), cap=it->action==LUI_FIELD_NAME || it->action==LUI_FIELD_LABEL ? 31 : 63;
-    if (code==DU_KEY_BACKSPACE) { if (n) text[n-1]=0; u->dirty=1; return; }
+    int naming=it->action==LUI_FIELD_NAME || it->action==LUI_FIELD_LABEL;
+    size_t n=strlen(text), cap=naming ? 31 : LGN_SECRET_BYTES-1;
+    if (code==DU_KEY_BACKSPACE) { size_t k=acct_rule_last(text,n); while (k--) text[--n]=0; u->dirty=1; return; }
     unsigned state=((u->modifiers&DU_SHIFT) ? DU_KEYMAP_SHIFT : 0)|((u->modifiers&8u) ? DU_KEYMAP_ALTGR : 0)|
                    ((u->modifiers&16u) ? DU_KEYMAP_CAPS : 0);
     uint32_t cp=du_keymap((enum du_layout)u->layout,code,state);
-    if (cp<0x20 || cp>0x7e || n>=cap) return;   /* printable ASCII: the account service's secret/name rules */
-    text[n]=(char)cp; text[n+1]=0; u->dirty=1;
+    /* fx-accounts2: any printable character as UTF-8 (accented names and
+     * passwords), within the field: 31 bytes and 20 characters for a name,
+     * 127 bytes for a password (account_rules.h). */
+    char utf8[4]; unsigned len=acct_rule_encode(cp,utf8);
+    if (!len || n+len>cap) return;
+    if (naming) { size_t chars=0; (void)acct_rule_text(text,32,NULL,&chars); if (chars>=ACCT_RULE_NAME_CHARS) return; }
+    memcpy(text+n,utf8,len); text[n+len]=0; u->dirty=1;
 }
 void lui_input(struct lui *u, const struct ciuki_input_event *e)
 {
@@ -634,7 +642,8 @@ static void button(struct du_canvas *c, const struct lui_item *it, int focus)
 static void field(struct du_canvas *c, const struct lui_item *it, const char *value, int secret, int focus)
 {
     du_well(c,it->box,desk_theme->window);
-    char shown[64]; size_t n=strlen(value);
+    char shown[LGN_SECRET_BYTES]; size_t n=0;
+    for (const char *v=value;*v && n<sizeof(shown)-1;v++) n+=((unsigned char)*v&0xc0)!=0x80;   /* one star per character */
     if (secret) { memset(shown,'*',n); shown[n]=0; } else snprintf(shown,sizeof(shown),"%s",value);
     du_text_fit(c,it->box.x+6,it->box.y+6,it->box.w-12,shown,desk_theme->ink);
     if (focus) {
@@ -828,9 +837,9 @@ void lui_paint(struct lui *u, struct du_canvas *c)
         else if (u->view==LUI_VIEW_ENROLL_PASSWORD && u->enroll_record>=0) {
             uint32_t uid=u->accounts[u->enroll_record].uid;
             head=u->accounts[u->enroll_record].name;
-            if (uid==500) body=_("Choose the recovery password of the built-in administrator, used in Safe Mode (8 to 63 characters).");
-            else if (enroll_imported(u,uid)) body=_("Type the password this account used before the upgrade (leave it empty if it had none), then choose a new password (8 to 63 characters).");
-            else body=_("Choose a password for this administrator (8 to 63 characters).");
+            if (uid==500) body=_("Choose the recovery password of the built-in administrator, used in Safe Mode (up to 127 characters).");
+            else if (enroll_imported(u,uid)) body=_("Type the password this account used before the upgrade (leave it empty if it had none), then choose a new password (up to 127 characters; leave it empty for none).");
+            else body=_("Choose a password for this administrator (up to 127 characters; leave it empty for none).");
         } else if (u->view==LUI_VIEW_ENROLL_PASSWORD) { head=_("Please wait..."); body=_("Converting the accounts."); }
         else if (!u->source.count) { head=_("Create the administrator");
             body=_("This computer was upgraded without user accounts. Type a name for the first administrator."); }

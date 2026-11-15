@@ -17,6 +17,14 @@ _Static_assert(__builtin_offsetof(struct du_widget,list_options)==__builtin_offs
 #if defined(__i386__)
 _Static_assert(__builtin_offsetof(struct du_widget,list_options)==1531,"deskui i686 list options occupy padding");
 #endif
+/* fx-explorer round 2: the list view background record (du_widget.data of a
+ * DU_LISTVIEW); one pointer then four 32-bit fields on both native widths. */
+_Static_assert(__builtin_offsetof(struct du_list_background,pixels)==0,"list background pixels offset");
+_Static_assert(__builtin_offsetof(struct du_list_background,width)==sizeof(void *),"list background width offset");
+_Static_assert(__builtin_offsetof(struct du_list_background,height)==sizeof(void *)+4,"list background height offset");
+_Static_assert(__builtin_offsetof(struct du_list_background,text_set)==sizeof(void *)+8,"list background text_set offset");
+_Static_assert(__builtin_offsetof(struct du_list_background,text)==sizeof(void *)+12,"list background text offset");
+_Static_assert(sizeof(struct du_list_background)==(sizeof(void *)==4 ? 20 : 24),"list background size");
 /* fx-emoji: picker record has no kernel/wire pointers; both native widths. */
 _Static_assert(sizeof(struct du_emoji_entry)==8+3*sizeof(void *),"emoji entry size");
 _Static_assert(_Alignof(struct du_emoji_entry)==_Alignof(void *),"emoji entry alignment");
@@ -5500,6 +5508,27 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_spawn_fd.target", (uint32_t)(__builtin_offsetof(struct ciuki_spawn_fd, target)), 4u},
     {"constant.CIUKI_DOSVM_SESSION", CIUKI_DOSVM_SESSION, 26u},
     {"constant.CIUKI_DOSVM_PRIVATE_FILE", CIUKI_DOSVM_PRIVATE_FILE, 27u},
+    {"constant.CIUKI_DOSVM_PRIVATE_ENTRY", CIUKI_DOSVM_PRIVATE_ENTRY, 28u},
+    {"constant.CIUKI_DOSVM_PRIVATE_STAT", CIUKI_DOSVM_PRIVATE_STAT, 4294967295u},
+    {"sizeof.ciuki_dosvm_private_entry", sizeof(struct ciuki_dosvm_private_entry), 184u},
+    {"alignof.ciuki_dosvm_private_entry", _Alignof(struct ciuki_dosvm_private_entry), 4u},
+    {"offsetof.ciuki_dosvm_private_entry.version", __builtin_offsetof(struct ciuki_dosvm_private_entry, version), 0u},
+    {"offsetof.ciuki_dosvm_private_entry.size", __builtin_offsetof(struct ciuki_dosvm_private_entry, size), 4u},
+    {"offsetof.ciuki_dosvm_private_entry.cursor", __builtin_offsetof(struct ciuki_dosvm_private_entry, cursor), 8u},
+    {"offsetof.ciuki_dosvm_private_entry.attributes", __builtin_offsetof(struct ciuki_dosvm_private_entry, attributes), 12u},
+    {"offsetof.ciuki_dosvm_private_entry.file_size", __builtin_offsetof(struct ciuki_dosvm_private_entry, file_size), 16u},
+    {"offsetof.ciuki_dosvm_private_entry.cluster_bytes", __builtin_offsetof(struct ciuki_dosvm_private_entry, cluster_bytes), 20u},
+    {"offsetof.ciuki_dosvm_private_entry.first", __builtin_offsetof(struct ciuki_dosvm_private_entry, first), 24u},
+    {"offsetof.ciuki_dosvm_private_entry.create_date", __builtin_offsetof(struct ciuki_dosvm_private_entry, create_date), 28u},
+    {"offsetof.ciuki_dosvm_private_entry.create_time", __builtin_offsetof(struct ciuki_dosvm_private_entry, create_time), 30u},
+    {"offsetof.ciuki_dosvm_private_entry.access_date", __builtin_offsetof(struct ciuki_dosvm_private_entry, access_date), 32u},
+    {"offsetof.ciuki_dosvm_private_entry.write_date", __builtin_offsetof(struct ciuki_dosvm_private_entry, write_date), 34u},
+    {"offsetof.ciuki_dosvm_private_entry.write_time", __builtin_offsetof(struct ciuki_dosvm_private_entry, write_time), 36u},
+    {"offsetof.ciuki_dosvm_private_entry.create_tenths", __builtin_offsetof(struct ciuki_dosvm_private_entry, create_tenths), 38u},
+    {"offsetof.ciuki_dosvm_private_entry.reserved", __builtin_offsetof(struct ciuki_dosvm_private_entry, reserved), 39u},
+    {"offsetof.ciuki_dosvm_private_entry.name", __builtin_offsetof(struct ciuki_dosvm_private_entry, name), 40u},
+    {"offsetof.ciuki_dosvm_private_entry.padding", __builtin_offsetof(struct ciuki_dosvm_private_entry, padding), 53u},
+    {"offsetof.ciuki_dosvm_private_entry.path", __builtin_offsetof(struct ciuki_dosvm_private_entry, path), 56u},
     {"constant.CIUKI_DOSVM_PRIVATE_FILE_MAX", CIUKI_DOSVM_PRIVATE_FILE_MAX, 8192u},
     {"constant.CIUKI_DOSVM_PRIVATE_PATH_MAX", CIUKI_DOSVM_PRIVATE_PATH_MAX, 128u},
     {"offsetof.ciuki_dosvm_clip.code_page", __builtin_offsetof(struct ciuki_dosvm_clip, code_page), 28u},

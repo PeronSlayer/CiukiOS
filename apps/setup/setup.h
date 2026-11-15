@@ -138,7 +138,7 @@ struct st_recovery {
  * and are wiped on Back, Cancel, finish and error. The seed holds salted
  * verifiers only, built when the Passwords page is accepted. */
 #define ST_SECRET_FIELDS 4
-#define ST_SECRET_BYTES 64
+#define ST_SECRET_BYTES 128   /* fx-accounts2: 0..127 bytes */
 struct st_accounts {
     char secret[ST_SECRET_FIELDS][ST_SECRET_BYTES];  /* password, confirmation, recovery, confirmation */
     uint8_t seed[CIUKI_PROVISION_SEED_BYTES];
@@ -317,7 +317,7 @@ int st_save_report(struct st_app *, char *result, size_t cap);
 int st_usb_volume(const struct st_app *);   /* index in volumes[] of the first USB FAT volume, or -1 */
 /* accounts.c (sec-user-02): seed recipe and confirmed lost-password repair */
 int st_password_valid(const char *);          /* 8..63 printable ASCII bytes */
-int st_account_name_valid(const char *);      /* 1..31 [A-Za-z0-9_-], not reserved */
+int st_account_name_valid(const char *);      /* fx-accounts2: account_rules.h new name, not reserved */
 void st_secret_wipe(void *, size_t);
 int st_seed_build(uint8_t out[CIUKI_PROVISION_SEED_BYTES], const char *name, const char *user_password,
                   const char *recovery_password, int (*entropy)(void *, void *, size_t), void *ctx);

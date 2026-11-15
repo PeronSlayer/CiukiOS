@@ -332,6 +332,19 @@ static void word(struct rd *r, const char *w, int has, int v)
     }
     if (g->dest == DEST_SKIP) { destination(r, w); return; }   /* a nested pict or object still counts */
     if (!strcmp(w, "uc")) { g->uc = v < 0 ? 0 : v > 8 ? 8 : v; return; }
+    if (!strcmp(w, "paperw") || !strcmp(w, "paperh") || !strcmp(w, "margl") ||
+        !strcmp(w, "margr") || !strcmp(w, "margt") || !strcmp(w, "margb") || !strcmp(w, "landscape")) {
+        struct wp_page_setup *p = &r->doc->page;
+        if (!strcmp(w, "paperw")) p->paper_w = v;
+        else if (!strcmp(w, "paperh")) p->paper_h = v;
+        else if (!strcmp(w, "margl")) p->left = v;
+        else if (!strcmp(w, "margr")) p->right = v;
+        else if (!strcmp(w, "margt")) p->top = v;
+        else if (!strcmp(w, "margb")) p->bottom = v;
+        else p->landscape = on;
+        r->doc->has_page = 1;
+        return;
+    }
     if (!strcmp(w, "par") || !strcmp(w, "row") || !strcmp(w, "sect")) {
         if (r->err) return;
         r->doc->paras[r->doc->npara - 1].a = g->p;
@@ -496,6 +509,10 @@ int wp_rtf_read(struct wp_doc *doc, const char *buf, size_t n, struct wp_report 
     }
     blob_free(&r->pic.b); blob_free(&r->obj.data); wp_pic_unref(r->obj.result);   /* a truncated file leaves partial pictures */
     e = r->err;
+    if (work.has_page && work.page.landscape && work.page.paper_w > work.page.paper_h) {
+        int w = work.page.paper_w; work.page.paper_w = work.page.paper_h; work.page.paper_h = w;
+    }
+    if (work.has_page && !wp_page_valid(&work.page)) work.has_page = 0;
     if (!e && r->last_par && work.len && work.text[work.len - 1] == '\n') e = wp_delete(&work, work.len - 1, work.len);
     free(r);
     if (e) { wp_free(&work); return e; }
@@ -645,6 +662,8 @@ static void write_pic(struct sb *b, const struct wp_pic *p)
 
 int wp_rtf_write(const struct wp_doc *d, char **out, size_t *len)
 {
+    *out = NULL; *len = 0;
+    if (d->has_page && !wp_page_valid(&d->page)) return -EINVAL;
     struct sb b = {0};
     unsigned symbol = d->nfonts;
     puts_(&b, "{\\rtf1\\ansi\\ansicpg1252\\deff0\\deflang1033\n{\\fonttbl");
@@ -656,6 +675,14 @@ int wp_rtf_write(const struct wp_doc *d, char **out, size_t *len)
     for (unsigned i = 1; i < d->ncolors; i++)
         putf(&b, "\\red%u\\green%u\\blue%u;", (d->colors[i] >> 16) & 255, (d->colors[i] >> 8) & 255, d->colors[i] & 255);
     puts_(&b, "}\n\\viewkind4\\uc1 ");
+    if (d->has_page) {
+        const struct wp_page_setup *p = &d->page;
+        putf(&b, "\\paperw%d\\paperh%d\\margl%d\\margr%d\\margt%d\\margb%d",
+             p->landscape ? p->paper_h : p->paper_w, p->landscape ? p->paper_w : p->paper_h,
+             p->left, p->right, p->top, p->bottom);
+        if (p->landscape) puts_(&b, "\\landscape");
+        puts_(&b, "\n");
+    }
     struct wp_cattr now = {0, 0, 0, 0, 24, 0};
     unsigned ri = 0; size_t roff = 0, at = 0;
     for (unsigned p = 0; p < d->npara; p++) {
@@ -704,34 +731,74 @@ int wp_rtf_write(const struct wp_doc *d, char **out, size_t *len)
 
 /* ---- plain text ---------------------------------------------------------------- */
 
-int wp_text_read(struct wp_doc *d, const char *buf, size_t n)
+/* Microsoft CP850 DOS Latin-1 mapping (Unicode MAPPINGS/VENDORS/MICSFT/PC/CP850.TXT).
+ * DOS text has no signature: the Open filter must select its code page. */
+static const uint16_t dos850[128] = {
+    0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x00e0, 0x00e5, 0x00e7,
+    0x00ea, 0x00eb, 0x00e8, 0x00ef, 0x00ee, 0x00ec, 0x00c4, 0x00c5,
+    0x00c9, 0x00e6, 0x00c6, 0x00f4, 0x00f6, 0x00f2, 0x00fb, 0x00f9,
+    0x00ff, 0x00d6, 0x00dc, 0x00f8, 0x00a3, 0x00d8, 0x00d7, 0x0192,
+    0x00e1, 0x00ed, 0x00f3, 0x00fa, 0x00f1, 0x00d1, 0x00aa, 0x00ba,
+    0x00bf, 0x00ae, 0x00ac, 0x00bd, 0x00bc, 0x00a1, 0x00ab, 0x00bb,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x00c1, 0x00c2, 0x00c0,
+    0x00a9, 0x2563, 0x2551, 0x2557, 0x255d, 0x00a2, 0x00a5, 0x2510,
+    0x2514, 0x2534, 0x252c, 0x251c, 0x2500, 0x253c, 0x00e3, 0x00c3,
+    0x255a, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256c, 0x00a4,
+    0x00f0, 0x00d0, 0x00ca, 0x00cb, 0x00c8, 0x0131, 0x00cd, 0x00ce,
+    0x00cf, 0x2518, 0x250c, 0x2588, 0x2584, 0x00a6, 0x00cc, 0x2580,
+    0x00d3, 0x00df, 0x00d4, 0x00d2, 0x00f5, 0x00d5, 0x00b5, 0x00fe,
+    0x00de, 0x00da, 0x00db, 0x00d9, 0x00fd, 0x00dd, 0x00af, 0x00b4,
+    0x00ad, 0x00b1, 0x2017, 0x00be, 0x00b6, 0x00a7, 0x00f7, 0x00b8,
+    0x00b0, 0x00a8, 0x00b7, 0x00b9, 0x00b3, 0x00b2, 0x25a0, 0x00a0,
+};
+
+int wp_text_read_as(struct wp_doc *d, const char *buf, size_t n, enum wp_text_encoding encoding)
 {
-    size_t skip = n >= 3 && !memcmp(buf, "\xef\xbb\xbf", 3) ? 3 : 0;
-    const unsigned char *s = (const unsigned char *)buf + skip;
-    size_t m = n - skip;
-    /* Valid UTF-8 is read as such; anything else is Windows-1252, as Notepad and WordPad do for ANSI files. */
-    int utf8 = 1;
-    for (size_t i = 0; i < m && utf8;) {
-        unsigned c = s[i];
-        if (c < 0x80) { i++; continue; }
-        unsigned k = c >= 0xf0 && c < 0xf5 ? 4 : c >= 0xe0 ? 3 : c >= 0xc2 && c < 0xe0 ? 2 : 0;
-        if (!k || i + k > m) { utf8 = 0; break; }
-        for (unsigned j = 1; j < k; j++) if ((s[i + j] & 0xc0) != 0x80) utf8 = 0;
-        i += k;
+    if (encoding < WP_TEXT_AUTO || encoding > WP_TEXT_DOS) return -EINVAL;
+    const unsigned char *s = (const unsigned char *)buf;
+    int wide = n >= 2 && ((s[0] == 0xff && s[1] == 0xfe) || (s[0] == 0xfe && s[1] == 0xff));
+    int be = wide && s[0] == 0xfe;
+    if (wide) encoding = WP_TEXT_UTF16;
+    size_t skip = wide ? 2 : n >= 3 && !memcmp(buf, "\xef\xbb\xbf", 3) ? 3 : 0;
+    s += skip; n -= skip;
+    if (encoding == WP_TEXT_UTF16 && (n & 1)) return -EILSEQ;
+    struct sb conv = {0};
+    if (encoding == WP_TEXT_UTF16 || encoding == WP_TEXT_DOS) {
+        for (size_t i = 0; i < n;) {
+            uint32_t cp;
+            if (encoding == WP_TEXT_DOS) { unsigned ch = s[i++]; cp = ch < 128 ? ch : dos850[ch - 128]; }
+            else {
+                cp = be ? (unsigned)s[i] << 8 | s[i + 1] : s[i] | (unsigned)s[i + 1] << 8; i += 2;
+                if (cp >= 0xd800 && cp <= 0xdbff) {
+                    if (n - i < 2) { free(conv.p); return -EILSEQ; }
+                    unsigned lo = be ? (unsigned)s[i] << 8 | s[i + 1] : s[i] | (unsigned)s[i + 1] << 8;
+                    if (lo < 0xdc00 || lo > 0xdfff) { free(conv.p); return -EILSEQ; }
+                    cp = 0x10000 + ((cp - 0xd800) << 10) + lo - 0xdc00; i += 2;
+                } else if (cp >= 0xdc00 && cp <= 0xdfff) { free(conv.p); return -EILSEQ; }
+            }
+            char one[4]; unsigned k = wp_utf8_put(one, cp); put(&conv, one, k);
+            if (conv.err || conv.n > WP_LIMIT * 2u) { int e = conv.err ? conv.err : -EFBIG; free(conv.p); return e; }
+        }
+    } else {
+        int utf8 = 1;
+        for (size_t i = 0; i < n && utf8;) {
+            unsigned c = s[i], k = c < 0x80 ? 1 : c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
+            if (!k || n - i < k) { utf8 = 0; break; }
+            for (unsigned j = 1; j < k; j++) if ((s[i + j] & 0xc0) != 0x80) utf8 = 0;
+            if (k > 1 && ((c == 0xe0 && s[i+1] < 0xa0) || (c == 0xed && s[i+1] >= 0xa0) ||
+                          (c == 0xf0 && s[i+1] < 0x90) || (c == 0xf4 && s[i+1] >= 0x90))) utf8 = 0;
+            i += k;
+        }
+        if (!utf8 && encoding == WP_TEXT_UTF8) return -EILSEQ;
+        for (size_t i = 0; i < n; i++) {
+            if (utf8) put(&conv, (const char *)s + i, 1);
+            else { char one[4]; unsigned k = wp_utf8_put(one, wp_cp1252(s[i]) ? wp_cp1252(s[i]) : (s[i] ? 0xfffd : 0)); put(&conv, one, k); }
+        }
+        encoding = WP_TEXT_UTF8; /* Existing ANSI input is saved as lossless UTF-8. */
     }
-    char *text; size_t len;
-    int e;
-    if (utf8) e = wp_sanitize((const char *)s, m, &text, &len);
-    else {
-        size_t need = 0; char one[4];
-        for (size_t i = 0; i < m; i++) { uint32_t cp = s[i] < 0x80 ? s[i] : wp_cp1252(s[i]); need += wp_utf8_put(one, cp ? cp : (s[i] ? 0xfffd : 0)); }
-        char *conv = malloc(need + 1);
-        if (!conv) return -ENOMEM;
-        size_t w = 0;
-        for (size_t i = 0; i < m; i++) { uint32_t cp = s[i] < 0x80 ? s[i] : wp_cp1252(s[i]); w += wp_utf8_put(conv + w, cp ? cp : (s[i] ? 0xfffd : 0)); }
-        e = wp_sanitize(conv, w, &text, &len);
-        free(conv);
-    }
+    char *text = NULL; size_t len = 0;
+    int e = conv.err ? conv.err : wp_sanitize(conv.p ? conv.p : "", conv.n, &text, &len);
+    free(conv.p);
     if (e) return e;
     if (len > WP_LIMIT) { free(text); return -EFBIG; }
     struct wp_doc work;
@@ -739,9 +806,12 @@ int wp_text_read(struct wp_doc *d, const char *buf, size_t n)
     if (!e) { struct wp_cattr a = wp_default_cattr(); e = wp_append(&work, text, len, &a); }
     free(text);
     if (e) { wp_free(&work); return e; }
-    wp_free(d); *d = work;   /* moved, not copied: a large document is never held twice */
+    work.text_encoding = encoding;
+    wp_free(d); *d = work;
     return 0;
 }
+int wp_text_read(struct wp_doc *d, const char *buf, size_t n)
+{ return wp_text_read_as(d, buf, n, WP_TEXT_AUTO); }
 
 int wp_text_write(const struct wp_doc *d, char **out, size_t *len, int crlf)
 {
@@ -759,4 +829,35 @@ int wp_text_write(const struct wp_doc *d, char **out, size_t *len, int crlf)
     }
     o[w] = 0; *out = o; *len = w;
     return 0;
+}
+
+int wp_text_write_as(const struct wp_doc *d, char **out, size_t *len, int crlf, enum wp_text_encoding encoding)
+{
+    *out = NULL; *len = 0;
+    if (encoding < WP_TEXT_AUTO || encoding > WP_TEXT_DOS) return -EINVAL;
+    if (encoding == WP_TEXT_AUTO || encoding == WP_TEXT_UTF8) return wp_text_write(d, out, len, crlf);
+    char *plain = NULL; size_t n = 0;
+    int e = wp_text_write(d, &plain, &n, crlf);
+    if (e) return e;
+    struct sb b = {0};
+    if (encoding == WP_TEXT_UTF16) put(&b, "\xff\xfe", 2);
+    for (size_t i = 0; i < n && !b.err;) {
+        unsigned c = (unsigned char)plain[i++]; uint32_t cp = c;
+        unsigned k = c < 128 ? 0 : c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+        if (k) { cp = c & (0x7fu >> k); for (unsigned j = 0; j < k; j++) cp = cp << 6 | ((unsigned char)plain[i++] & 63); }
+        if (encoding == WP_TEXT_DOS) {
+            int ch = cp < 128 ? (int)cp : -1;
+            for (unsigned j = 0; ch < 0 && j < 128; j++) if (dos850[j] == cp) ch = (int)j + 128;
+            if (ch < 0) { b.err = -EILSEQ; break; }
+            char byte = (char)ch; put(&b, &byte, 1);
+        } else {
+            uint16_t hi = (uint16_t)cp, lo = 0; unsigned bytes = 2;
+            if (cp > 0xffff) { cp -= 0x10000; hi = (uint16_t)(0xd800 | cp >> 10); lo = (uint16_t)(0xdc00 | (cp & 1023)); bytes = 4; }
+            char pair[4] = {(char)hi, (char)(hi >> 8), (char)lo, (char)(lo >> 8)}; put(&b, pair, bytes);
+        }
+    }
+    free(plain);
+    if (b.err) { free(b.p); return b.err; }
+    if (!b.p) { b.p = calloc(1, 1); if (!b.p) return -ENOMEM; }
+    *out = b.p; *len = b.n; return 0;
 }
