@@ -126,6 +126,18 @@ static void row_g18_shortcuts(unsigned m)
     tap(DU_KEY_BACKSPACE); step("shortcut target edit");
     assert(!strcmp(d.sh.shortcut_record.target,"C:\\Programs\\EDITOR.EX"));
     strcpy(d.sh.shortcut_record.target,"C:\\Programs\\EDITOR.EXE");
+    key(DU_KEY_LCTRL,1);tap(0x1e);key(DU_KEY_LCTRL,0);
+    assert(!strcmp(d.sh.shortcut_record.target,"C:\\Programs\\EDITOR.EXE"));
+    struct du_widget *edit=du_get(d.sh.shortcut_editor,100);assert(edit->anchor==0 && edit->cursor==strlen(edit->text));
+    assert(!du_clipboard_set_n("C:/café.exe",12));
+    key(DU_KEY_LCTRL,1);tap(0x2f);key(DU_KEY_LCTRL,0);assert(!strcmp(d.sh.shortcut_record.target,"C:/café.exe"));
+    key(DU_KEY_LCTRL,1);tap(0x2c);key(DU_KEY_LCTRL,0);assert(!strcmp(d.sh.shortcut_record.target,"C:\\Programs\\EDITOR.EXE"));
+    key(DU_KEY_LCTRL,1);tap(0x1e);tap(0x2e);key(DU_KEY_LCTRL,0);assert(!strcmp(du_clipboard_get(),d.sh.shortcut_record.target));
+    d.sh.cfg.keyboard=CFG_KEYS_IT;
+    key(DU_KEY_RALT,1);tap(0x27);key(DU_KEY_RALT,0);assert(!strcmp(d.sh.shortcut_record.target,"@"));
+    key(DU_KEY_LCTRL,1);tap(0x2c);key(DU_KEY_LCTRL,0);
+    d.sh.cfg.keyboard=CFG_KEYS_US;
+    step("shortcut selection paste undo and AltGr");
     tap(DU_KEY_TAB); step("shortcut arguments focus"); tap(0x1e); step("shortcut arguments edit");
     assert(!strcmp(d.sh.shortcut_record.arguments,"a"));
     tap(DU_KEY_TAB); step("shortcut Start in focus"); tap(0x30); step("shortcut Start in edit");

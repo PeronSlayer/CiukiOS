@@ -662,11 +662,17 @@ static int tip_allowed(const struct du_ui *u)
 void du_tip_motion(struct du_ui *u, struct du_widget *under)
 {
     if (!tip_allowed(u)) { du_tip_hide(u); return; }
-    if (under && (!under->tip[0] || under->hidden)) under = NULL;
-    if (under != u->tip.w) {
+    int row=-1;
+    if(under && u->item_tip && (under->kind==DU_LISTVIEW || under->kind==DU_TREE)) {
+        row=du_list_hit(under,u->mouse_x,u->mouse_y);
+        const char *text=row>=0 ? u->item_tip(u,under,(unsigned)row,u->user) : NULL;
+        if(!text || !text[0])under=NULL;
+    } else if (under && !under->tip[0]) under=NULL;
+    if(under && under->hidden)under=NULL;
+    if (under != u->tip.w || row!=u->tip.row) {
         int was = u->tip.visible;
         du_tip_hide(u);
-        u->tip.w = under; u->tip.since = u->now;
+        u->tip.row=row;u->tip.w = under; u->tip.since = u->now;
         u->tip.due = under ? u->now + (was ? TIP_RESHOW_NS : TIP_INITIAL_NS) : UINT64_MAX;
         return;
     }
@@ -689,7 +695,10 @@ static void tip_tick(struct du_ui *u)
     if (u->tip.visible) {            /* autopop: gone until the pointer leaves the tool */
         du_invalidate(u, u->tip.box); u->tip.visible = 0; u->tip.due = UINT64_MAX; return;
     }
-    snprintf(u->tip.text, sizeof(u->tip.text), "%s", u->tip.w->tip);
+    const char *text=u->tip.w->tip;
+    if(u->tip.row>=0 && u->item_tip)text=u->item_tip(u,u->tip.w,(unsigned)u->tip.row,u->user);
+    if(!text || !text[0]) {du_tip_hide(u);return;}
+    snprintf(u->tip.text, sizeof(u->tip.text), "%s", text);
     tip_box(u); u->tip.visible = 1; u->tip.due = u->now + TIP_AUTOPOP_NS;
     du_invalidate(u, u->tip.box);
 }

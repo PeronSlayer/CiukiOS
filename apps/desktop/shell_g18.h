@@ -104,6 +104,68 @@ static struct desk_box shortcut_field_box(struct desk_box c,unsigned row)
 { return (struct desk_box){c.x+116,c.y+48+(int)row*32,c.w-130,24}; }
 static struct desk_box shortcut_action_box(struct desk_box c,unsigned row)
 { return (struct desk_box){c.x+12+(int)row*172,c.y+282,164,26}; }
+/* Keep the sheet's storage/commands, and delegate actual field editing to
+ * the same native edit engine used by ordinary dialogs. */
+static void shortcut_edit_event(struct du_ui *u,const struct du_event *e,void *context)
+{
+    struct desktop *d=context;
+    if (e->type!=DU_EV_CHANGE || e->id<100 || e->id>107) return;
+    unsigned field=(unsigned)e->id-100;
+    size_t cap; char *text=field==7 ? d->sh.shortcut_icon_file : shortcut_field(d,field,&cap);
+    if (field==7) cap=sizeof(d->sh.shortcut_icon_file);
+    struct du_widget *w=du_get(u,e->id);
+    if (text && w && strlen(w->text)<cap) memcpy(text,w->text,strlen(w->text)+1);
+}
+static struct du_ui *shortcut_edits(struct desktop *d,struct desk_box content)
+{
+    struct du_ui *u=d->sh.shortcut_editor;
+    if (!u) {
+        u=calloc(1,sizeof(*u)); if (!u) return NULL;
+        du_init(u,d->pixels,d->width,d->height); u->event=shortcut_edit_event;u->user=d;
+        d->sh.shortcut_editor=u;
+        for (unsigned k=0;k<8;k++) {
+            size_t cap; char *text=k==7 ? d->sh.shortcut_icon_file : shortcut_field(d,k,&cap);
+            if (!text) continue;
+            struct du_widget *w=du_add(u,DU_EDIT,100+(int)k,(struct du_rect){0},text);
+            w->text_limit=k==7 ? sizeof(d->sh.shortcut_icon_file) : cap;
+        }
+    }
+    u->canvas.pixels=d->pixels;u->canvas.width=d->width;u->canvas.height=d->height;
+    u->input_layout=(unsigned)d->sh.cfg.keyboard;u->caps=d->text_caps;
+    u->modifiers=d->sh.modifiers; u->keys[DU_KEY_RALT]=d->sh.alt_code==DU_KEY_RALT;
+    u->keys[DU_KEY_LALT]=!!(d->sh.modifiers&DU_ALT) && !u->keys[DU_KEY_RALT];
+    u->keys[DU_KEY_LCTRL]=!!(d->sh.modifiers&DU_CTRL);u->keys[DU_KEY_RCTRL]=0;
+    u->keys[DU_KEY_LSHIFT]=!!(d->sh.modifiers&DU_SHIFT);u->keys[DU_KEY_RSHIFT]=0;
+    for(unsigned k=0;k<u->count;k++) {
+        struct du_widget *w=&u->widgets[k];unsigned field=(unsigned)w->id-100;
+        size_t cap;char *text=field==7 ? d->sh.shortcut_icon_file : shortcut_field(d,field,&cap);
+        w->box=field==7 ? (struct du_rect){content.x+12,content.y+48,content.w-24,24} : R(shortcut_field_box(content,field));
+        w->hidden=d->sh.shortcut_picker ? field!=7 : field==7;
+        if (strcmp(w->text,text)) {du_set_text(w,text); w->cursor=w->anchor=strlen(w->text);}
+    }
+    return u;
+}
+static void shortcut_edit_input(struct desktop *d,struct du_ui *u,struct ciuki_input_event event)
+{
+    event.monotonic_ns=d->now_ns;
+    du_input(u,&event);
+    if(u->focus>=0) {
+        unsigned field=(unsigned)u->widgets[u->focus].id-100;
+        if(field<7)d->sh.shortcut_field=field;
+    }
+}
+static int shortcut_pointer(struct desktop *d,int button,int down)
+{
+    if (d->focus<0 || d->clients[d->focus].internal!=DESK_INTERNAL_SHORTCUT) return 0;
+    struct desk_box content=desk_content(&d->clients[d->focus]);
+    struct du_ui *u=shortcut_edits(d,content); if(!u)return 0;
+    int hit=-1;
+    for(unsigned k=0;k<u->count;k++)if(!u->widgets[k].hidden && du_contains(u->widgets[k].box,d->mouse_x,d->mouse_y))hit=(int)k;
+    if(hit<0 && u->capture<0 && !u->popup)return 0;
+    shortcut_edit_input(d,u,(struct ciuki_input_event){.type=CIUKI_INPUT_MOTION,.value=d->mouse_x,.value2=d->mouse_y});
+    if(button)shortcut_edit_input(d,u,(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=button,.value=down});
+    damage(d,desk_outer(&d->clients[d->focus]));return 1;
+}
 static void shortcut_hotkey_text(uint32_t key,char *out,size_t cap)
 {
     unsigned vk=key&255u,mods=key>>8;
@@ -217,7 +279,12 @@ static void shortcut_icon_key(struct desktop *d,int code)
 }
 static void shortcut_paint(struct desktop *d,int index,struct du_canvas *c,struct desk_box content)
 {
-    if (d->sh.shortcut_picker) { shortcut_icon_paint(d,c,content); return; }
+    struct du_ui *u=shortcut_edits(d,content);
+    if (d->sh.shortcut_picker) {
+        shortcut_icon_paint(d,c,content);
+        if(u) {du_draw_edit(c,du_get(u,107),!d->sh.shortcut_icon_focus);u->canvas=*c;du_draw_menus(u);}
+        return;
+    }
     static const char *const labels[]={N_("Target:"),N_("Arguments:"),N_("Start in:"),N_("Shortcut key:"),N_("Run:"),N_("Icon path:"),N_("Icon index:")};
     const uint32_t *icon=d->v3_link_icon ? d->v3_link_icon(d,d->sh.shortcut_source,32) : NULL;
     du_icon_blit(c,content.x+12,content.y+8,icon ? icon : desk_shell_icon("application-x-executable",32),32,DU_ICON_NORMAL);
@@ -227,6 +294,10 @@ static void shortcut_paint(struct desktop *d,int index,struct du_canvas *c,struc
         du_text(c,content.x+12,b.y+5,DESK_TR(labels[k]),SH_INK);
         du_well(c,R(b),SH_WINDOW);
         if (d->focus==index && d->sh.shortcut_field==k) du_focus_ring(c,R(b));
+        if (u && k!=3 && k!=4) {
+            du_draw_edit(c,du_get(u,100+(int)k),d->focus==index && d->sh.shortcut_field==k);
+            continue;
+        }
         char hotkey[64]; size_t cap;
         const char *text=shortcut_field(d,k,&cap);
         if (k==3) { shortcut_hotkey_text(d->sh.shortcut_record.hotkey,hotkey,sizeof(hotkey)); text=hotkey; }
@@ -242,6 +313,7 @@ static void shortcut_paint(struct desktop *d,int index,struct du_canvas *c,struc
     push_button(c,button_box(content,0,3),DESK_TR("OK"),d->sh.shortcut_field==10);
     push_button(c,button_box(content,1,3),DESK_TR("Cancel"),d->sh.shortcut_field==11);
     push_button(c,button_box(content,2,3),DESK_TR(N_("Apply")),d->sh.shortcut_field==12);
+    if(u) {u->canvas=*c;du_draw_menus(u);}
 }
 static int shortcut_save(struct desktop *d,int index,int close)
 {
@@ -307,6 +379,14 @@ static int shortcut_click(struct desktop *d,int index,int32_t x,int32_t y)
 }
 static int shortcut_key(struct desktop *d,int index,int code,int value)
 {
+    struct du_ui *u=shortcut_edits(d,desk_content(&d->clients[index]));
+    unsigned edit=d->sh.shortcut_picker ? 7 : d->sh.shortcut_field;
+    if(u && (u->popup || (du_get(u,100+(int)edit) && (!d->sh.shortcut_picker || !d->sh.shortcut_icon_focus) && code!=DU_KEY_TAB && code!=DU_KEY_ESC && code!=DU_KEY_ENTER))) {
+        du_focus(u,100+(int)edit);
+        struct ciuki_input_event event={.type=CIUKI_INPUT_KEY,.code=code,.value=value};
+        if(d->sh.text_insert)event=(struct ciuki_input_event){.type=CIUKI_INPUT_TEXT,.source=2,.code=(int)d->sh.text_insert};
+        shortcut_edit_input(d,u,event);damage(d,desk_outer(&d->clients[index]));return 1;
+    }
     if (!value) return 1;
     if (d->sh.shortcut_picker) { shortcut_icon_key(d,code); damage(d,desk_outer(&d->clients[index])); return 1; }
     unsigned field=d->sh.shortcut_field;
@@ -323,20 +403,6 @@ static int shortcut_key(struct desktop *d,int index,int code,int value)
     } else if (field==4 && (code==DU_KEY_SPACE || code==DU_KEY_LEFT || code==DU_KEY_RIGHT || code==DU_KEY_UP || code==DU_KEY_DOWN))
         d->sh.shortcut_record.show=d->sh.shortcut_record.show==1 ? 7 : d->sh.shortcut_record.show==7 ? 3 : 1;
     else if (field>=7 && code==DU_KEY_SPACE) shortcut_action(d,index,field);
-    else {
-        size_t cap; char *text=shortcut_field(d,field,&cap);
-        if (text) {
-            size_t n=strlen(text);
-            if ((d->sh.modifiers&DU_CTRL) && code==0x1e) text[0]=0; /* replace whole field */
-            else if (code==DU_KEY_BACKSPACE && n) { do { n--; } while (n && ((unsigned char)text[n]&0xc0u)==0x80u); text[n]=0; }
-            else if (!(d->sh.modifiers&(DU_CTRL|DU_ALT))) {
-                unsigned mods=d->sh.modifiers&DU_SHIFT ? CIUKI_KEYMAP_SHIFT : 0;
-                unsigned ch=ciuki_keymap_char(d->sh.cfg.keyboard,(unsigned)code,mods);
-                char encoded[5]; size_t bytes=ciuki_utf8_encode(ch,encoded);
-                if (ch>=32 && ch!=127 && bytes && n+bytes<cap) { memcpy(text+n,encoded,bytes); text[n+bytes]=0; }
-            }
-        }
-    }
     damage(d,desk_outer(&d->clients[index])); return 1;
 }
 /* Dynamic submenu identity: a representative link plus the full component

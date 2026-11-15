@@ -93,7 +93,7 @@ enum { SD_STANDBY, SD_SHUTDOWN, SD_RESTART, SD_DOSMODE, SD_HIBERNATE, SD_CHOICES
 enum { DESK_INTERNAL_NONE, DESK_INTERNAL_ABOUT, DESK_INTERNAL_RUN, DESK_INTERNAL_SHUTDOWN,
        DESK_INTERNAL_MESSAGE, DESK_INTERNAL_POWER, DESK_INTERNAL_AUTOPLAY, DESK_INTERNAL_TRANSFER, DESK_INTERNAL_PROGRAMS, DESK_INTERNAL_GAME_DATA,
        DESK_INTERNAL_END_TASK /* G3: not responding or DOS warning (d->end_task) */, DESK_INTERNAL_SHORTCUT, DESK_INTERNAL_SHORTCUT_WIZARD /* G19: the Create Shortcut wizard (G18 properties keep SHORTCUT) */, DESK_INTERNAL_CONSOLE,
-       DESK_INTERNAL_RUN_BROWSE /* fx-owned-dialogs-2: Run's Browse dialog, a window owned by Run */, DESK_INTERNAL_KINDS };
+       DESK_INTERNAL_RUN_BROWSE /* fx-owned-dialogs-2: Run's Browse dialog, a window owned by Run */, DESK_INTERNAL_ACCESS_STATUS, DESK_INTERNAL_KINDS };
 enum sh_menu_kind { SH_MENU_NONE, SH_MENU_START, SH_MENU_PROGRAMS, SH_MENU_DEVELOPER, SH_MENU_DOCUMENTS,
                     SH_MENU_SETTINGS, SH_MENU_HELP, SH_MENU_DESKTOP, SH_MENU_ICON, SH_MENU_TASK, SH_MENU_ACCESSORIES,
                     SH_MENU_GAMES, SH_MENU_NEW, SH_MENU_OPEN_WITH, SH_MENU_TRAY_SETTINGS,
@@ -187,9 +187,12 @@ struct desk_shell {
     struct desk_file_item shortcut_item;
     char shortcut_source[260], shortcut_number[24], shortcut_status[160];
     unsigned shortcut_field, shortcut_repair;
+    unsigned alt_number, alt_digits, alt_ansi, text_insert;
+    int alt_focus;
     unsigned shortcut_picker, shortcut_icon_focus, shortcut_icon_page, shortcut_icon_selected;
     char shortcut_icon_file[260], shortcut_icon_loaded[260];
     int shortcut_index;
+    struct du_ui *shortcut_editor;
     struct ciuki_settings cfg;
     struct user_profile profile;
     struct users_view users;

@@ -68,6 +68,8 @@ enum {
 enum { FAV_ITEM_BASE=0x10000, FAV_ITEM_SPAN=0x1000, FAV_MORE_INDEX=0xfff };
 #define FAV_ITEM(slot,index) (FAV_ITEM_BASE+(int)(slot)*FAV_ITEM_SPAN+(int)(index))
 
+#include "object_summary.h"
+#include "../libdeskui/internal.h"
 enum scan_kind { SCAN_NAVIGATE, SCAN_REFRESH, SCAN_HISTORY, SCAN_TREE, SCAN_MEDIA, SCAN_OPEN, SCAN_SEARCH, SCAN_COMPLETE, SCAN_PREFS, SCAN_ADDRESS, SCAN_FAVORITES, SCAN_FAVORITE_OPEN, SCAN_NETWORK };
 static void network_dialog(struct files_app *,int);
 static void network_secret_clear(char *,size_t);
@@ -94,6 +96,7 @@ struct files_worker {
     pthread_t thread;
     struct files_scan *pending, *result;
     struct ft_job *thumb_pending, *thumb_result;
+    struct fm_summary_job *summary_pending,*summary_done;
     struct files_favjob *fav_pending, *fav_done;   /* fx-bc-fm1 round 2: Favorites subfolder listings */
     unsigned revision;
     int stopping, busy;
@@ -1590,8 +1593,14 @@ static void *scan_run(void *arg)
     struct files_worker *w = arg;
     for (;;) {
         pthread_mutex_lock(&w->lock);
-        while (!w->pending && !w->thumb_pending && !w->fav_pending && !w->stopping) pthread_cond_wait(&w->changed, &w->lock);
+        while (!w->pending && !w->thumb_pending && !w->fav_pending && !w->summary_pending && !w->stopping) pthread_cond_wait(&w->changed, &w->lock);
         if (w->stopping) { pthread_mutex_unlock(&w->lock); break; }
+        if (!w->pending && w->summary_pending) {
+            struct fm_summary_job *job=w->summary_pending;w->summary_pending=NULL;w->busy=1;
+            pthread_mutex_unlock(&w->lock);fm_summary_read(job);pthread_mutex_lock(&w->lock);
+            free(w->summary_done);w->summary_done=job;w->busy=0;pthread_mutex_unlock(&w->lock);
+            du_wake(w->ui);continue;
+        }
         if (!w->pending && w->fav_pending) {   /* fx-bc-fm1 round 2: a Favorites subfolder */
             struct files_favjob *job=w->fav_pending; w->fav_pending=job->next; job->next=NULL; w->busy=1;
             pthread_mutex_unlock(&w->lock);
@@ -2111,6 +2120,7 @@ static void scan_stop(struct files_app *a)
     scan_free(w->pending); scan_free(w->result);
     ft_job_free(w->thumb_pending); ft_job_free(w->thumb_result);
     favjob_free(w->fav_pending); favjob_free(w->fav_done);
+    free(w->summary_pending);free(w->summary_done);
     pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->lock);
     free(w); a->worker = NULL;
 }
@@ -2591,6 +2601,11 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
             a->navigation.hidden=(a->navigation.hidden&~(unsigned)FM_SHOW_MAP_DRIVE)|map;
             navigation_changed(a); files_layout(a);
         }
+        unsigned tips=u->dialog.items[8].value ? 0 : FM_HIDE_INFOTIPS;
+        if((a->navigation.hidden&FM_HIDE_INFOTIPS)!=tips) {
+            a->navigation.hidden=(a->navigation.hidden&~(unsigned)FM_HIDE_INFOTIPS)|tips;
+            navigation_changed(a);du_tip_hide(a->ui);
+        }
         scan_submit(a,SCAN_REFRESH,NULL,0);
     } else {
         int error=0;
@@ -2803,14 +2818,15 @@ static void properties_dialog(struct files_app *a)
 static void folder_options(struct files_app *a)
 {
     a->property_options=1;
-    du_property_sheet(a->ui,D_INFO,_("Folder Options"),440,270,option_pages,1);
+    du_property_sheet(a->ui,D_INFO,_("Folder Options"),440,300,option_pages,1);
     struct du_dialog *d=&a->ui->dialog; d->accept=property_accept; d->accept_ctx=a;
     d->changed=property_changed; d->sheet_ctx=a;
     /* fx-bc-fm1: Windows 98's Advanced setting "Show Map Network Drive button in toolbar". */
     static const char *const labels[]={NC_("dialog:files-options", "Show &hidden files"),NC_("dialog:files-options", "Hide &system files"),NC_("dialog:files-options", "Hide known file &extensions"),
-                                       NC_("dialog:files-options", "Show &Map Network Drive button in toolbar")};
-    int values[]={a->model.show_hidden,a->model.hide_system,a->model.hide_extensions,!!(a->navigation.hidden&FM_SHOW_MAP_DRIVE)};
-    for (unsigned i=0;i<4;i++) {
+                                       NC_("dialog:files-options", "Show &Map Network Drive button in toolbar"),
+                                       NC_("dialog:files-options", "Show pop-up &descriptions for folder items")};
+    int values[]={a->model.show_hidden,a->model.hide_system,a->model.hide_extensions,!!(a->navigation.hidden&FM_SHOW_MAP_DRIVE),!(a->navigation.hidden&FM_HIDE_INFOTIPS)};
+    for (unsigned i=0;i<5;i++) {
         struct du_widget *w=du_property_control(a->ui,4+i,DU_CHECKBOX,400+(int)i,(struct du_rect){24,56+(int)i*30,360,24},C_("dialog:files-options", labels[i]));
         w->value=values[i];
     }
@@ -2929,10 +2945,37 @@ int files_select_target(struct files_app *a,const char *target)
     return e;
 }
 
+static void summary_service(struct files_app *a)
+{
+    struct files_worker *w=a->worker;if(!w)return;
+    pthread_mutex_lock(&w->lock);
+    struct fm_summary_job *done=w->summary_done;w->summary_done=NULL;
+    int busy=w->summary_pending!=NULL || w->busy;
+    pthread_mutex_unlock(&w->lock);
+    if(done) {
+        snprintf(a->summary_path,sizeof(a->summary_path),"%s",done->path);a->summary_meta=done->meta;
+        snprintf(a->summary_text,sizeof(a->summary_text),"%s",done->text);free(done);
+        du_tip_hide(a->ui);
+        du_tip_motion(a->ui,W(a,W_LIST));
+    }
+    struct du_widget *list=W(a,W_LIST);
+    int row=du_list_hit(list,a->ui->mouse_x,a->ui->mouse_y);
+    if(busy || row<0 || (unsigned)row>=a->model.count || a->loading || a->reading ||
+       a->job_active || (a->navigation.hidden&FM_HIDE_INFOTIPS))return;
+    struct fm_entry *entry=&a->model.entries[row];const char *ext=strrchr(entry->name,'.');
+    if(entry->meta.type!=FM_FILE || !ext || (strcasecmp(ext,".doc") && strcasecmp(ext,".xls") && strcasecmp(ext,".ppt")))return;
+    char path[FM_PATH];if(fm_entry_path(&a->model,(unsigned)row,path))return;
+    if(!strcmp(path,a->summary_path) && fm_summary_equal(&entry->meta,&a->summary_meta))return;
+    struct fm_summary_job *job=calloc(1,sizeof(*job));if(!job)return;
+    job->fs=a->model.fs;job->meta=entry->meta;strcpy(job->path,path);
+    pthread_mutex_lock(&w->lock);
+    if(!w->summary_pending) {w->summary_pending=job;job=NULL;pthread_cond_signal(&w->changed);}
+    pthread_mutex_unlock(&w->lock);free(job);
+}
 static void files_service(struct du_ui *u,void *ctx)
 {
     (void)u; struct files_app *a=ctx;
-    scan_poll(a); job_tick(a); thumb_service(a); favorites_service(a);
+    scan_poll(a); job_tick(a); thumb_service(a); favorites_service(a); summary_service(a);
     /* fx-exeicons: icons the worker published since the rows were built. */
     unsigned icons=du_file_icons_generation();
     if (icons!=a->icon_generation) { a->icon_generation=icons; if (!a->loading) files_update(a); }
@@ -3794,7 +3837,7 @@ static void key(struct files_app *a, const struct du_event *e)
     }
     if (focus != W_LIST && focus != W_TREE && focus != W_PLACES) return;
     if (e->key == DU_KEY_BACKSPACE && !(e->modifiers & (DU_CTRL | DU_ALT))) { command(a, C_UP); return; }
-    if (focus == W_LIST && e->ch > 32 && e->ch < 127) {
+    if (focus == W_LIST && e->ch > 32 && e->ch != 127 && e->ch<=0x10ffff) {
         uint64_t now = a->ui->now;
         if (fm_find(&a->model, e->ch, now) >= 0) {
             a->note[0] = 0;
@@ -4194,6 +4237,13 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         }
         break;
     case DU_EV_OPEN:
+        if (e->id==W_LIST && e->index>=0 && !a->loading && !e->keyboard &&
+            (unsigned)e->index<a->model.count && (e->modifiers&DU_SHIFT) &&
+            a->model.entries[e->index].meta.type==FM_DIR && !a->model.entries[e->index].bin) {
+            command(a,C_EXPLORE);
+            open_item(a,(unsigned)e->index,0);
+            break;
+        }
         /* fx-autorun: double-click/Enter runs a drive's default verb, which
          * is AutoPlay when its AUTORUN.INF names a program (autoplay_drive). */
         if (e->id == W_LIST && e->index >= 0 && !a->loading &&
@@ -4249,10 +4299,26 @@ static uint64_t setup_clock(void)
     if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
     return (uint64_t)t.tv_sec*1000000000ull+(unsigned)t.tv_nsec;
 }
+static const char *files_infotip(struct du_ui *u,const struct du_widget *w,unsigned row,void *context)
+{
+    (void)u;struct files_app *a=context;
+    if(w->id!=W_LIST || a->loading || row>=a->model.count || (a->navigation.hidden&FM_HIDE_INFOTIPS))return NULL;
+    const struct fm_entry *e=&a->model.entries[row];
+    const char *description=a->object_description ? a->object_description(a,row) : NULL;
+    char type[80],size[40];files_size_text(size,sizeof(size),e->meta.size);
+    char path[FM_PATH];
+    if(!description && !fm_entry_path(&a->model,row,path) && !strcmp(path,a->summary_path) &&
+        fm_summary_equal(&e->meta,&a->summary_meta))description=a->summary_text;
+    if(description && description[0])snprintf(a->infotip,sizeof(a->infotip),"%s",description);
+    else snprintf(a->infotip,sizeof(a->infotip),"%s%s%s%s%s",fm_type_name(e,type,sizeof(type)),
+        e->meta.type==FM_DIR ? "" : " — ",e->meta.type==FM_DIR ? "" : size,
+        a->texts[row].modified[0] ? " — " : "",a->texts[row].modified);
+    return a->infotip;
+}
 int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, const char *path)
 {
     uint64_t start=setup_clock();
-    a->ui = u; u->event = files_event; u->user = a; u->layout = resize_layout;
+    a->ui = u; u->item_tip=files_infotip; u->event = files_event; u->user = a; u->layout = resize_layout;
     a->width = u->canvas.width; a->height = u->canvas.height;
     a->rename_index = -1; a->split = a->width >= 700 ? 180 : 150;
     fm_init(&a->model, fs);

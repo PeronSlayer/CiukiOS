@@ -7,6 +7,9 @@
  * theme (Platinum, Ciuki Blue). No file or kernel access here
  * (shell.h). Integer-only. */
 #include "desktop.h"
+#include "numeric_alt.h"
+#include "utf8_match.h"
+#include "../libdeskui/internal.h"
 #include "version_name.h"
 #include "../files/entry_order.h"
 #include "../libdeskui/deskui.h"
@@ -2050,6 +2053,20 @@ static void network_mac(const struct ciuki_net_state *n, char text[18])
 { snprintf(text, 18, "%02x:%02x:%02x:%02x:%02x:%02x", n->mac[0], n->mac[1], n->mac[2], n->mac[3], n->mac[4], n->mac[5]); }
 static void tooltip_text(const struct desktop *d, char *text, size_t size)
 {
+    if(d->sh.tooltip>=1024 && d->sh.tooltip<1024+d->sh.icon_count) {
+        unsigned k=(unsigned)d->sh.tooltip-1024;
+        if(k>=3 && d->sh.folder && k-3<d->sh.folder->model.count) {
+            const struct fm_entry *e=&d->sh.folder->model.entries[k-3];char type[80];
+            char path[FM_PATH];
+            if(!fm_entry_path(&d->sh.folder->model,k-3,path) && !strcmp(path,d->sh.folder->summary_path) &&
+                d->sh.folder->summary_text[0] && e->meta.dev==d->sh.folder->summary_meta.dev &&
+                e->meta.ino==d->sh.folder->summary_meta.ino && e->meta.modified==d->sh.folder->summary_meta.modified &&
+                e->meta.size==d->sh.folder->summary_meta.size)
+                snprintf(text,size,"%s",d->sh.folder->summary_text);
+            else snprintf(text,size,"%s — %s",e->name,fm_type_name(e,type,sizeof(type)));
+        } else snprintf(text,size,"%s",d->sh.icons[k].label);
+        return;
+    }
     if (d->sh.tooltip>=256 && d->sh.tooltip<256+SH_PROGRAM_TRAY) {
         snprintf(text,size,"%s",d->sh.program_tray[d->sh.tooltip-256].tip); return;
     }
@@ -4871,6 +4888,8 @@ static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32
     case DESK_INTERNAL_GAME_DATA: *w=480; *h=230; break;
     case DESK_INTERNAL_SHORTCUT_WIZARD: *w=520; *h=380; break;
     case DESK_INTERNAL_TRANSFER: *w = 454; *h = 230; break;
+    case DESK_INTERNAL_ACCESS_STATUS:
+        *w=32+16*d->sh.cfg.access.status_size; *h=32+16*d->sh.cfg.access.status_size;break;
     case DESK_INTERNAL_SHORTCUT: *w=548; *h=430; break;
     case DESK_INTERNAL_PROGRAMS: *w=460; *h=420; break;
     case DESK_INTERNAL_ABOUT: *w = 540; *h = 420; break;
@@ -4953,7 +4972,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
     c->info.width = w; c->info.height = h;
     snprintf(c->title, sizeof(c->title), "%s", kind==DESK_INTERNAL_SHORTCUT_WIZARD ? _("Create Shortcut") : kind == DESK_INTERNAL_ABOUT ? _("About CiukiOS") : kind == DESK_INTERNAL_RUN ? C_("dialog title","Run") :
              kind == DESK_INTERNAL_SHUTDOWN ? _("Shut Down CiukiOS") : kind == DESK_INTERNAL_POWER ? _("Shutting down...") : kind == DESK_INTERNAL_AUTOPLAY ? _("AutoPlay") : kind==DESK_INTERNAL_PROGRAMS ? _("Programs") :
-             kind==DESK_INTERNAL_END_TASK ? d->end_task.name : kind==DESK_INTERNAL_RUN_BROWSE ? _("Browse") : d->sh.message_title);
+             kind==DESK_INTERNAL_END_TASK ? d->end_task.name : kind==DESK_INTERNAL_RUN_BROWSE ? _("Browse") : kind==DESK_INTERNAL_ACCESS_STATUS ? _("Accessibility Status") : d->sh.message_title);
     c->frame = desk_frame(w, h, 0, DESK_BAR);
     if (kind == DESK_INTERNAL_ABOUT) { d->about = i; d->sh.about_tab = 0; d->sh.about_scroll = 0; d->sh.want_reload |= 2; }
     if (kind == DESK_INTERNAL_RUN) {
@@ -5012,6 +5031,12 @@ void desk_internal_closed(struct desktop *d, int index)
 {
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE)
         shell_notice_record("message-closed",d->sh.message_kind,d->sh.message_title,d->sh.message_text);
+    if(d->clients[index].internal==DESK_INTERNAL_ACCESS_STATUS) {
+        d->sh.cfg.access.status_floating=0;d->sh.want_save=1;
+    }
+    if(d->clients[index].internal==DESK_INTERNAL_SHORTCUT) {
+        free(d->sh.shortcut_editor); d->sh.shortcut_editor=NULL;
+    }
     if(d->clients[index].console_view)dc_release(d,index);
     if (d->clients[index].internal==DESK_INTERNAL_SHORTCUT_WIZARD && d->sh.folder) { d->sh.folder->wizard_window=-1; desk_folder_shortcut_close(d); }
     if (d->about == index) d->about = -1;
@@ -5483,6 +5508,18 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
     du_fill(&c, R(content), SH_FACE);
     switch (cl->internal) {
     case DESK_INTERNAL_CONSOLE: dc_paint(d,index,&c,content); break;
+    case DESK_INTERNAL_ACCESS_STATUS: {
+        extern void desk_access_indicator_draw(struct desktop *,struct du_canvas *,struct desk_box) __attribute__((weak));
+        if(desk_access_indicator_draw) {
+            uint32_t pixels[16*16]; for(unsigned k=0;k<256;k++)pixels[k]=SH_FACE;
+            struct du_canvas small={.pixels=pixels,.width=16,.height=16,.clip={0,0,16,16}};
+            desk_access_indicator_draw(d,&small,(struct desk_box){0,0,16,16});
+            unsigned scale=d->sh.cfg.access.status_size; if(scale<1 || scale>3)scale=1;
+            for(int y=0;y<16;y++)for(int x=0;x<16;x++)
+                du_fill(&c,(struct du_rect){content.x+16+x*(int)scale,content.y+16+y*(int)scale,(int)scale,(int)scale},pixels[y*16+x]);
+        }
+        break;
+    }
     case DESK_INTERNAL_SHORTCUT: shortcut_paint(d,index,&c,content); break;
     case DESK_INTERNAL_GAME_DATA: {
         char size[96];
@@ -5829,6 +5866,7 @@ static void tooltip_hide(struct desktop *d)
 int desk_shell_button(struct desktop *d, int button, int down)
 {
     if (!d->shell) return 0;
+    if (shortcut_pointer(d,button,down)) return 1;
     if (!down && button==CIUKI_BUTTON_LEFT && d->sh.bar_drag) {
         d->sh.bar_drag=d->sh.bar_resize=0;d->sh.want_save=1;desk_shell_geometry(d);return 1;
     }
@@ -6119,7 +6157,14 @@ int desk_shell_button(struct desktop *d, int button, int down)
     if (button == CIUKI_BUTTON_LEFT) {
         if (icon >= 0 && icon == d->sh.click_icon && d->now_ns - d->sh.click_ns <= (uint64_t)d->sh.cfg.double_click_ms * 1000000ull) {
             d->sh.click_icon = -1; d->sh.icon_drag = -1; d->sh.icon_pending = 0; d->sh.rename_click_armed = 0;
-            open_selection(d, icon);
+            const struct sh_icon *ic=&d->sh.icons[icon];
+            int directory=icon_is_entry(d,icon) && d->sh.folder &&
+                (unsigned)(icon-3)<d->sh.folder->model.count && d->sh.folder->model.entries[icon-3].meta.type==FM_DIR;
+            if((mods&DU_SHIFT) && !(mods&DU_ALT) && (directory ||
+                (ic->action==SH_ACT_LAUNCH && !strcmp(ic->program,"files") &&
+                 (icon==0 || ic->argument[0]=='/'))))
+                shell_explore(d,ic->argument[0] ? ic->argument : "Computer");
+            else open_selection(d, icon);
             return 1;
         }
         /* fx-deskbasics: a click on the label of the icon that is already the
@@ -6172,12 +6217,16 @@ static int hover_target(const struct desktop *d)
     if (desk_shell_power_shown(d) && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_POWER),x,y)) return 6;
     if (d->sh.resources.visible && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_RESOURCES),x,y)) return 7;
     for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && desk_contains(desk_task_button(d,i),x,y)) return 16+i;
+    if(desk_hit(d,x,y)<0 && !d->sh.levels && !d->sh.band && !d->sh.dnd.active &&
+        (!d->sh.folder || !d->sh.folder->hide_infotips))
+        for(int k=0;k<d->sh.icon_count;k++)if(desk_contains(d->sh.icons[k].box,x,y))return 1024+k;
     return 0;
 }
 void desk_shell_motion(struct desktop *d)
 {
     if (!d->shell) return;
     int32_t x = d->mouse_x, y = d->mouse_y;
+    if (shortcut_pointer(d,0,0)) return;
     if (d->sh.bar_drag) { bar_motion(d);return; }
     if (d->sh.custom_drag>=0 && (abs(x-d->sh.custom_press_x)>4 || abs(y-d->sh.custom_press_y)>4)) d->sh.custom_dragging=1;
     bar_reveal(d);
@@ -6206,7 +6255,7 @@ void desk_shell_motion(struct desktop *d)
     int over_start = desk_start_contains(d, x, y);
     if (over_start != d->sh.start_hot) { d->sh.start_hot = over_start; damage(d, desk_start_bounds(d)); }
     int target=hover_target(d);
-    if (target>=256) program_tray_event(d,(unsigned)target-256,0x200);
+    if (target>=256 && target<256+SH_PROGRAM_TRAY) program_tray_event(d,(unsigned)target-256,0x200);
     if (target!=d->sh.hover_target) {
         if (d->sh.hover_target>=16 && d->sh.hover_target<16+DESK_CLIENTS) damage(d,desk_task_button(d,d->sh.hover_target-16));
         if (target>=16 && target<16+DESK_CLIENTS) damage(d,desk_task_button(d,target-16));
@@ -6599,6 +6648,9 @@ static unsigned keymap_mods(const struct desktop *d)
 }
 static unsigned shell_text(struct desktop *d, unsigned code, char text[9])
 {
+    if (d->sh.text_insert) {
+        unsigned n=ciuki_input_utf8(d->sh.text_insert,text); text[n]=0; return n;
+    }
     unsigned mods=keymap_mods(d)|(d->text_caps ? CIUKI_KEYMAP_CAPS : 0), chars[2];
     unsigned ch=ciuki_input_char(d->sh.cfg.keyboard,code,mods),n=0;
     unsigned count=ciuki_input_compose_layout(d->sh.cfg.keyboard,&d->text_dead,ch,ciuki_input_dead(d->sh.cfg.keyboard,code,mods),chars);
@@ -6956,6 +7008,34 @@ static int dos_key_route(struct desktop *d, int value)
 }
 int desk_shell_key(struct desktop *d, int code, int value)
 {
+    if (code==DU_KEY_LALT && value==1) {
+        d->sh.alt_number=d->sh.alt_digits=d->sh.alt_ansi=0; d->sh.alt_focus=d->focus;
+    }
+    if (code==DU_KEY_LALT && !value && d->sh.alt_digits) {
+        unsigned ch=ciuki_alt_char(d->sh.alt_number,d->sh.alt_ansi);
+        d->sh.alt_digits=0; d->sh.alt_used=1; d->sh.modifiers&=~DU_ALT; d->sh.alt_code=0;
+        if (d->sh.alt_routed) desk_route_key(d,code,0);
+        d->sh.alt_routed=0;
+        if (d->focus==d->sh.alt_focus && ch>=32 && ch!=127) {
+            if (d->focus>=0 && !d->clients[d->focus].internal) desk_route_text(d,ch);
+            else { d->sh.text_insert=ch; (void)desk_shell_key(d,0,1); d->sh.text_insert=0; }
+        }
+        return 1;
+    }
+    if ((d->sh.modifiers&DU_ALT) && d->sh.alt_code==DU_KEY_LALT &&
+        !(d->sh.modifiers&(DU_CTRL|DU_SHIFT)) &&
+        !(d->focus>=0 && d->clients[d->focus].dosbox)) {
+        int digit=ciuki_alt_digit((unsigned)code);
+        if (digit>=0) {
+            if (value) {
+                if (!d->sh.alt_digits) d->sh.alt_ansi=digit==0;
+                d->sh.alt_number=(d->sh.alt_number*10+(unsigned)digit)&255u;
+                d->sh.alt_digits=1; d->sh.alt_used=1;
+            }
+            return 1;
+        }
+    }
+    if (value && code!=DU_KEY_LALT) d->sh.alt_digits=0;
     if(value && code==DU_KEY_ESC && d->sh.confirm!=SH_CONFIRM_LINK_REPAIR && d->cancel_link && d->cancel_link(d)) {
         snprintf(d->notice,sizeof(d->notice),_("Shortcut target search cancelled."));return 1;
     }
@@ -7083,6 +7163,9 @@ int desk_shell_key(struct desktop *d, int code, int value)
             d->sh.alt_used=1; return 1;
         }
         if (code==DU_KEY_SPACE) {
+            /* USER owns application additions and disabled system commands. */
+            if (d->focus>=0 && d->clients[d->focus].version==DESK_V3_VERSION &&
+                d->clients[d->focus].v3_win32_hwnd) return dos_key_route(d,value);
             if (value==1 && d->focus>=0) {
                 int i=desk_modal_target(d,d->focus);
                 d->sh.menu_owner=i;
@@ -7108,7 +7191,8 @@ int desk_shell_key(struct desktop *d, int code, int value)
                 int back = -1;
                 for (int i = 0; i < DESK_CLIENTS; i++) {
                     const struct desk_client *c = &d->clients[i];
-                    if (i == d->focus || !c->window || c->minimized || c->owner_id || c->internal || desk_modal_target(d, i) != i) continue;
+                    if (i == d->focus || !c->window || c->closing || c->minimized || desk_noactivate(c) ||
+                        desk_modal_target(d, i) != i) continue;
                     if (!((f->pid && c->pid == f->pid) || (f->application[0] && !strcmp(f->application, c->application)))) continue;
                     if (back < 0 || c->order < d->clients[back].order) back = i;
                 }
@@ -7196,7 +7280,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
             d->sh.background_valid=0; damage(d,desk_shell_icon_extent(d,edited)); return 1;
         }
         if (d->sh.icon_edit_select_all && (code==DU_KEY_BACKSPACE || code==DU_KEY_DELETE ||
-            (!(d->sh.modifiers&DU_CTRL) && ciuki_keymap_char(d->sh.cfg.keyboard,(unsigned)code,keymap_mods(d))>=32))) {
+            (!(d->sh.modifiers&DU_CTRL) && (d->sh.text_insert || (ciuki_keymap_char(d->sh.cfg.keyboard,(unsigned)code,keymap_mods(d))>=32 && !ciuki_input_dead(d->sh.cfg.keyboard,(unsigned)code,keymap_mods(d))))))) {
             d->sh.icon_edit[0]=0; n=pos=d->sh.icon_edit_cursor=0; d->sh.icon_edit_select_all=0;
         }
         if (code==DU_KEY_ESC) d->sh.icon_editing=-1;
@@ -7214,13 +7298,16 @@ int desk_shell_key(struct desktop *d, int code, int value)
             d->sh.icon_editing=-1;
         } else if (code==DU_KEY_HOME) d->sh.icon_edit_cursor=0;
         else if (code==DU_KEY_END) d->sh.icon_edit_cursor=(unsigned)n;
-        else if (code==DU_KEY_LEFT && pos) d->sh.icon_edit_cursor--;
-        else if (code==DU_KEY_RIGHT && pos<n) d->sh.icon_edit_cursor++;
-        else if (code==DU_KEY_BACKSPACE && pos) { memmove(d->sh.icon_edit+pos-1,d->sh.icon_edit+pos,n-pos+1); d->sh.icon_edit_cursor--; }
-        else if (code==DU_KEY_DELETE && pos<n) memmove(d->sh.icon_edit+pos,d->sh.icon_edit+pos+1,n-pos);
+        else if (code==DU_KEY_LEFT && pos) d->sh.icon_edit_cursor=(unsigned)du_utf8_prev(d->sh.icon_edit,pos);
+        else if (code==DU_KEY_RIGHT && pos<n) d->sh.icon_edit_cursor=(unsigned)du_utf8_next(d->sh.icon_edit,pos);
+        else if (code==DU_KEY_BACKSPACE && pos) { size_t prev=du_utf8_prev(d->sh.icon_edit,pos);memmove(d->sh.icon_edit+prev,d->sh.icon_edit+pos,n-pos+1);d->sh.icon_edit_cursor=(unsigned)prev; }
+        else if (code==DU_KEY_DELETE && pos<n) {size_t next=du_utf8_next(d->sh.icon_edit,pos);memmove(d->sh.icon_edit+pos,d->sh.icon_edit+next,n-next+1);}
         else if (!(d->sh.modifiers&DU_CTRL)) {
-            unsigned ch=ciuki_keymap_char(d->sh.cfg.keyboard,(unsigned)code,keymap_mods(d));
-            if (ch>=32 && ch<127 && n+1<sizeof(d->sh.icon_edit)) { memmove(d->sh.icon_edit+pos+1,d->sh.icon_edit+pos,n-pos+1); d->sh.icon_edit[pos]=(char)ch; d->sh.icon_edit_cursor++; }
+            char text[9];unsigned bytes=shell_text(d,(unsigned)code,text);
+            if (bytes && n+bytes<sizeof(d->sh.icon_edit)) {
+                memmove(d->sh.icon_edit+pos+bytes,d->sh.icon_edit+pos,n-pos+1);
+                memcpy(d->sh.icon_edit+pos,text,bytes);d->sh.icon_edit_cursor+=bytes;
+            }
         }
         if (code==DU_KEY_HOME || code==DU_KEY_END || code==DU_KEY_LEFT || code==DU_KEY_RIGHT) d->sh.icon_edit_select_all=0;
         d->sh.background_valid=0; damage(d,desk_shell_icon_extent(d,edited)); return 1;
@@ -7341,13 +7428,14 @@ int desk_shell_key(struct desktop *d, int code, int value)
         if (!(d->sh.modifiers&(DU_CTRL|DU_ALT|DU_SHIFT)) && d->now_ns-d->sh.icon_typeahead_ns>1000000000ull)
             d->sh.icon_typeahead_length=0;
         if (!(d->sh.modifiers&(DU_CTRL|DU_ALT)) && code!=DU_KEY_BACKSPACE) {
-            unsigned ch=ciuki_keymap_char(d->sh.cfg.keyboard,(unsigned)code,keymap_mods(d));
-            if (ch>=32 && ch<127 && d->sh.icon_typeahead_length+1<sizeof(d->sh.icon_typeahead)) {
-                d->sh.icon_typeahead[d->sh.icon_typeahead_length++]=(char)tolower((unsigned char)ch);
+            char text[9];unsigned bytes=shell_text(d,(unsigned)code,text);
+            if (bytes && d->sh.icon_typeahead_length+bytes<sizeof(d->sh.icon_typeahead)) {
+                memcpy(d->sh.icon_typeahead+d->sh.icon_typeahead_length,text,bytes);d->sh.icon_typeahead_length+=bytes;
                 d->sh.icon_typeahead[d->sh.icon_typeahead_length]=0; d->sh.icon_typeahead_ns=d->now_ns;
+                size_t need=ciuki_match_repeated(d->sh.icon_typeahead,d->sh.icon_typeahead_length);
                 for (int off=1;off<=d->sh.icon_count;off++) {
                     int k=(s+off+d->sh.icon_count)%d->sh.icon_count;
-                    if (!strncasecmp(d->sh.icons[k].label,d->sh.icon_typeahead,d->sh.icon_typeahead_length)) { select_only(d,k); break; }
+                    if (ciuki_match_prefix(d->sh.icons[k].label,d->sh.icon_typeahead,need)) { select_only(d,k); break; }
                 }
                 return 1;
             }

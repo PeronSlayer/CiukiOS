@@ -13,6 +13,7 @@ static int raw_setup(struct files_app *a,struct du_ui *u,const struct fm_vfs *fs
 static int raw_navigate(struct files_app *a,const char *path) { return files_navigate(a,path); }
 static void raw_event(struct du_ui *u,const struct du_event *e,void *arg) { files_event(u,e,arg); }
 #include "files_wait.h"
+#include "object_summary_fixtures.h"
 static struct files_app app;
 static struct du_ui ui;
 static uint32_t pixels[760*520];
@@ -109,8 +110,10 @@ static void model_tests(void)
     record=fake_lookup("/system/settings/files.navigation"); stored=&fake_nodes[record];
     /* fx-bc-fm1: bits 4-7 are Text Labels, Map Drive and the Explorer Bar; the fourth bar value and higher bits are invalid. */
     stored->data[16]=0xC0; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL);
-    stored->data[16]=0; stored->data[17]=2; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL);
-    stored->data[17]=1; assert(!fm_navigation_load(&fake_vfs,loaded) && loaded->hidden==FM_SHOW_LINKS);   /* round 2: Links */
+    stored->data[16]=0; stored->data[17]=4; assert(fm_navigation_load(&fake_vfs,loaded)==-EINVAL);
+    stored->data[17]=2;assert(!fm_navigation_load(&fake_vfs,loaded) && loaded->hidden==FM_HIDE_INFOTIPS);
+    assert(!fm_navigation_infotips(&fake_vfs));
+    stored->data[17]=1; assert(fm_navigation_infotips(&fake_vfs));assert(!fm_navigation_load(&fake_vfs,loaded) && loaded->hidden==FM_SHOW_LINKS);   /* round 2: Links */
     stored->data[17]=0; stored->data[16]=FM_BAR_HISTORY|FM_SHOW_MAP_DRIVE|FM_HIDE_LABELS;
     assert(!fm_navigation_load(&fake_vfs,loaded) && loaded->hidden==(FM_BAR_HISTORY|FM_SHOW_MAP_DRIVE|FM_HIDE_LABELS));
     loaded->hidden=0xC0; assert(fm_navigation_save(&fake_vfs,loaded)==-EINVAL);
@@ -576,4 +579,41 @@ static void favorites_tests(void)
     files_destroy(&app); fake_assert_clean();
     puts("PASS surface Favorites: shared/profile-isolated shortcuts, add/organize/open folder, missing targets/links and read-only errors");
 }
-int main(int argc,char **argv) { setvbuf(stdout,NULL,_IONBF,0); frame_dir=argc>1?argv[1]:NULL; model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); return 0; }
+static const char *supplied_description(struct files_app *a,unsigned row)
+{(void)a;(void)row;return "Author: Ciuki; Subject: Field notes";}
+static void gaps_mouse(void)
+{
+    fake_image_tree();fake_create("/Documents/Explore",FM_DIR);fake_create("/Documents/café.txt",FM_FILE);
+    size_t office_bytes;unsigned char *office=office_fixture(1,&office_bytes);
+    int office_node=fake_file("/Documents/summary.doc",(unsigned)office_bytes,0);assert(office_node>=0);
+    memcpy(fake_nodes[office_node].data,office,office_bytes);free(office);
+    start("/Documents");struct du_widget *list=widget(LIST);
+    int folder=find("Explore");assert(folder>=0);
+    struct du_event open={.type=DU_EV_OPEN,.id=LIST,.index=folder,.modifiers=DU_SHIFT};
+    files_event(&ui,&open,&app);files_test_wait(&app);
+    assert(!strcmp(app.model.path,"/Documents/Explore") && !(app.navigation.hidden&FM_HIDE_TREE));
+    assert(!files_navigate(&app,"/Documents"));files_test_wait(&app);
+    int file=find("café.txt");assert(file>=0);
+    assert(fm_find(&app.model,0xc9,ui.now)<0); /* no É prefix here */
+    assert(fm_find(&app.model,'c',ui.now+2000000000ull)>=0);
+    assert(fm_find(&app.model,'a',ui.now+2100000000ull)>=0);
+    assert(fm_find(&app.model,'f',ui.now+2200000000ull)>=0);
+    assert(fm_find(&app.model,0xe9,ui.now+2300000000ull)==file);
+    app.object_description=supplied_description;
+    struct du_rect box=du_list_label(list,(unsigned)file);motion(box.x+4,box.y+4);
+    du_tick(&ui,ui.now+600000000ull);
+    assert(ui.tip.visible && strstr(ui.tip.text,"Author: Ciuki") && strstr(ui.tip.text,"Subject: Field notes"));
+    key(DU_KEY_ESC);assert(!ui.tip.visible);
+    app.navigation.hidden|=FM_HIDE_INFOTIPS;motion(box.x+6,box.y+4);du_tick(&ui,ui.now+600000000ull);assert(!ui.tip.visible);
+    app.navigation.hidden&=~(unsigned)FM_HIDE_INFOTIPS;app.object_description=NULL;
+    int document=find("summary.doc");assert(document>=0);
+    box=du_list_label(list,(unsigned)document);motion(box.x+4,box.y+4);
+    for(unsigned k=0;k<2000 && !app.summary_path[0];k++) {
+        du_tick(&ui,ui.now+1000000ull);struct timespec pause={.tv_nsec=1000000};nanosleep(&pause,NULL);
+    }
+    assert(strstr(app.summary_text,"Author: Tést") && strstr(app.summary_text,"Subject: Retro OS"));
+    du_tick(&ui,ui.now+600000000ull);assert(ui.tip.visible && strstr(ui.tip.text,"Author: Tést"));
+    files_destroy(&app);fake_assert_clean();
+    puts("PASS fx-gaps-a Shift double-click Explore, UTF-8 find and delayed metadata infotips with supplied author/subject, hiding and option policy");
+}
+int main(int argc,char **argv) { setvbuf(stdout,NULL,_IONBF,0); frame_dir=argc>1?argv[1]:NULL; gaps_mouse(); model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); return 0; }

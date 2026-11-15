@@ -1146,6 +1146,11 @@ msgctxt "dialog:files-options"
 msgid "Show &Map Network Drive button in toolbar"
 msgstr "Mostra il pulsante &Connetti unità di rete nella barra degli strumenti"
 
+#: apps/files/app.c
+msgctxt "dialog:files-options"
+msgid "Show pop-up &descriptions for folder items"
+msgstr "Mostra &descrizioni a comparsa per gli elementi delle cartelle"
+
 #: apps/files/app.c apps/files/operations_ui.inc
 msgid "Cannot undo the last file operation:"
 msgstr "Impossibile annullare l'ultima operazione sui file:"

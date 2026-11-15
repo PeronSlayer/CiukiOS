@@ -179,6 +179,7 @@ struct u32_thread {
   struct u32_pending_event *events, *events_tail;
   void *hook_frame;
   UINT event_count;
+  UINT winevent_depth;
   MSG text[64];
   UINT text_count, dead_accent, dead_layout, key_scan, keyboard_layout;
   HWND key_window, translate_window;
@@ -241,6 +242,10 @@ DWORD u32_pid(void);
 DWORD u32_ticks(void);
 /* fx-bc-w32q: raise a WinEvent USER generates (winevent.c). */
 void u32_winevent(DWORD event, HWND h, LONG object);
+void u32_winevent_receive(const uint32_t *event);
+void u32_winevent_dispatch(void);
+void u32_winevent_reconnect(void);
+void u32_winevent_cleanup(DWORD tid);
 DWORD u32_progman_rpc_wait(UINT,DWORD,const char *,const char *,struct w32r_reply *,void *,DWORD,DWORD,const char *);
 
 struct u32_thread *u32_thread(void);

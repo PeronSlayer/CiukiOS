@@ -1014,24 +1014,59 @@ _Static_assert(__builtin_offsetof(struct desk_packet,appearance_serial)==((__bui
 _Static_assert(sizeof(((struct desk_packet *)0)->appearance_serial)==4u,"fx-q3resp appearance serial width");
 _Static_assert(__builtin_offsetof(struct desk_packet,appearance_part)==__builtin_offsetof(struct desk_packet,appearance_serial)+4u,"fx-q3resp appearance part offset");
 _Static_assert(sizeof(((struct desk_packet *)0)->appearance_part)==4u,"fx-q3resp appearance part width");
-_Static_assert(16u+DESK_INPUT_VALUES*4u+16u+DESK_APPEARANCE_PART_BYTES==204u && CIUKI_MESSAGE_PAYLOAD_MAX==256u,"fx-bc-acc1 snapshot (21 values) fits channel");
+_Static_assert(16u+DESK_INPUT_VALUES*4u+16u+DESK_APPEARANCE_PART_BYTES==256u && CIUKI_MESSAGE_PAYLOAD_MAX==256u,"fx-gaps-a extended snapshot (34 values) fits channel exactly");
+/* fx-gaps-a: literal SDK protocol constants and the appended event tuple. */
+_Static_assert(DESK_INPUT_LEGACY_VALUES==21u,"fx-gaps-a DESK_INPUT_LEGACY_VALUES");
+_Static_assert(DESK_INPUT_VALUES==34u,"fx-gaps-a DESK_INPUT_VALUES");
+_Static_assert(DESK_INPUT_ACCESS==8u,"fx-gaps-a DESK_INPUT_ACCESS");
+_Static_assert(DESK_INPUT_STICKY==22u,"fx-gaps-a DESK_INPUT_STICKY");
+_Static_assert(DESK_INPUT_FILTER==23u,"fx-gaps-a DESK_INPUT_FILTER");
+_Static_assert(DESK_INPUT_FILTER_WAIT==24u,"fx-gaps-a DESK_INPUT_FILTER_WAIT");
+_Static_assert(DESK_INPUT_FILTER_DELAY==25u,"fx-gaps-a DESK_INPUT_FILTER_DELAY");
+_Static_assert(DESK_INPUT_FILTER_REPEAT==26u,"fx-gaps-a DESK_INPUT_FILTER_REPEAT");
+_Static_assert(DESK_INPUT_FILTER_BOUNCE==27u,"fx-gaps-a DESK_INPUT_FILTER_BOUNCE");
+_Static_assert(DESK_INPUT_ACCESS_TOGGLE==28u,"fx-gaps-a DESK_INPUT_ACCESS_TOGGLE");
+_Static_assert(DESK_INPUT_MOUSE_KEYS==29u,"fx-gaps-a DESK_INPUT_MOUSE_KEYS");
+_Static_assert(DESK_INPUT_MOUSE_MAX==30u,"fx-gaps-a DESK_INPUT_MOUSE_MAX");
+_Static_assert(DESK_INPUT_MOUSE_TIME==31u,"fx-gaps-a DESK_INPUT_MOUSE_TIME");
+_Static_assert(DESK_INPUT_MOUSE_CTRL==32u,"fx-gaps-a DESK_INPUT_MOUSE_CTRL");
+_Static_assert(DESK_INPUT_TIMEOUT==33u,"fx-gaps-a DESK_INPUT_TIMEOUT");
+_Static_assert(DESK_INPUT_TIMEOUT_MS==34u,"fx-gaps-a DESK_INPUT_TIMEOUT_MS");
+_Static_assert(DESK_ACCESS_SUBSCRIBE==113u,"fx-gaps-a DESK_ACCESS_SUBSCRIBE");
+_Static_assert(DESK_ACCESS_PUBLISH==114u,"fx-gaps-a DESK_ACCESS_PUBLISH");
+_Static_assert(DESK_ACCESS_EVENT==115u,"fx-gaps-a DESK_ACCESS_EVENT");
+_Static_assert(sizeof(((struct desk_packet *)0)->access_event)==28,"fx-gaps-a event tuple extent");
+_Static_assert(__builtin_offsetof(struct desk_packet,access_event)==__builtin_offsetof(struct desk_packet,owned)+4,"fx-gaps-a event tuple appended");
 #include "../../apps/desktop/settings_catalog.h"
 _Static_assert(DESK_CLIP_DISPLAY==11 && DESK_CLIP_DISPLAY_REPLY==12 && DESK_CLIP_DISPLAY_EVENT==5,"G5b owner-display wire IDs");
 #include "../../apps/libdeskui/deskui.h"
+/* fx-gaps-a public native edit limit, list infotip hook and row identity. */
+_Static_assert(sizeof(((struct du_widget *)0)->text_limit)==sizeof(size_t),"edit text limit width");
+_Static_assert(sizeof(((struct du_ui *)0)->item_tip)==sizeof(void *),"list infotip callback width");
+_Static_assert(sizeof(((struct du_ui *)0)->tip.row)==4,"list infotip row width");
+_Static_assert(sizeof(((struct du_ui *)0)->tip.text)==256,"object infotip text extent");
+#if defined(__i386__)
+_Static_assert(__builtin_offsetof(struct desk_packet,access_event)==1856u,"fx-gaps-a decoded event tuple offset");
+_Static_assert(sizeof(((struct du_ui *)0)->tip)==308u,"fx-gaps-a infotip state extent");
+_Static_assert(__builtin_offsetof(struct du_widget,text_limit)==1580u,"fx-gaps-a du_widget.text_limit");
+_Static_assert(__builtin_offsetof(struct du_ui,item_tip)==163708u,"fx-gaps-a du_ui.item_tip");
+_Static_assert(__builtin_offsetof(struct du_ui,tip.row)==163744u,"fx-gaps-a du_ui.tip.row");
+_Static_assert(__builtin_offsetof(struct du_ui,tip.text)==163764u,"fx-gaps-a du_ui.tip.text");
+#endif
 /* fx-os-terminal2: temporary key wait is native toolkit state only. */
 _Static_assert(sizeof(((struct du_ui *)0)->key_wait)==4,"fx-os-terminal2 du_ui.key_wait width");
 #if defined(__i386__)
-_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==164532,"fx-os-terminal2 du_ui.key_wait offset");
+_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==165100,"fx-os-terminal2 du_ui.key_wait offset");
 _Static_assert(_Alignof(struct du_ui)==4,"fx-os-terminal2 du_ui alignment");
 /* fx-bc-fm1: cascading submenu state appended after key_wait (native toolkit
  * only); round 2: a stack of DU_SUBMENU_DEPTH cascades of 16-byte records. */
-_Static_assert(__builtin_offsetof(struct du_ui,submenu)==164536,"fx-bc-fm1 du_ui.submenu offset");
-_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==164540,"fx-bc-fm1 du_ui.submenu_ctx offset");
-_Static_assert(__builtin_offsetof(struct du_ui,cascade)==164544,"fx-bc-fm1 du_ui.cascade offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu)==165104,"fx-bc-fm1 du_ui.submenu offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==165108,"fx-bc-fm1 du_ui.submenu_ctx offset");
+_Static_assert(__builtin_offsetof(struct du_ui,cascade)==165112,"fx-bc-fm1 du_ui.cascade offset");
 _Static_assert(sizeof(struct du_cascade)==16 && __builtin_offsetof(struct du_cascade,items)==0 && __builtin_offsetof(struct du_cascade,count)==4 &&
                __builtin_offsetof(struct du_cascade,parent)==8 && __builtin_offsetof(struct du_cascade,item)==12,"fx-bc-fm1 du_cascade layout");
-_Static_assert(__builtin_offsetof(struct du_ui,cascades)==164800,"fx-bc-fm1 du_ui.cascades offset");
-_Static_assert(sizeof(struct du_ui)==165124,"fx-bc-fm1 du_ui size (fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups)");
+_Static_assert(__builtin_offsetof(struct du_ui,cascades)==165368,"fx-bc-fm1 du_ui.cascades offset");
+_Static_assert(sizeof(struct du_ui)==165692,"fx-bc-fm1 du_ui size (fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups)");
 #endif
 _Static_assert(DU_ITEM_SUBMENU==32u && !(DU_ITEM_SUBMENU&(DU_ITEM_DISABLED|DU_ITEM_CHECKED|DU_ITEM_RADIO|DU_ITEM_SEPARATOR|DU_ITEM_DEFAULT)),"fx-bc-fm1 cascade flag distinct");
 _Static_assert(DU_SUBMENU_DEPTH==16 && DU_SUBMENU_PROBE==~0u,"fx-bc-fm1 round 2 cascade depth and probe level");
@@ -1047,9 +1082,9 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
 _Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_ui)==165124,"UI with canvas caret callback size (fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state)");
+_Static_assert(sizeof(struct du_ui)==165692,"UI with canvas caret callback size (fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state)");
 _Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
-_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==164528,"canvas caret callback target offset");
+_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==165096,"canvas caret callback target offset");
 _Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");
 _Static_assert(_Alignof(struct du_ta_font)==4,"text font adapter alignment");
 _Static_assert(__builtin_offsetof(struct du_ta_font,ctx)==0,"text font ctx");
@@ -1129,7 +1164,7 @@ _Static_assert(_Alignof(struct du_icon_position)==4,"fx-files-nav du_icon_positi
 _Static_assert(__builtin_offsetof(struct du_icon_position,x)==0,"fx-files-nav du_icon_position.x");
 _Static_assert(__builtin_offsetof(struct du_icon_position,y)==4,"fx-files-nav du_icon_position.y");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_widget)==1580,"fx-files-nav du_widget size");
+_Static_assert(sizeof(struct du_widget)==1584,"fx-files-nav du_widget size");
 _Static_assert(__builtin_offsetof(struct du_widget,no_tabstop)==1530,"fx-tabnav i686 no_tabstop offset");
 _Static_assert(__builtin_offsetof(struct du_widget,help)==1532,"fx-tabnav existing help offset preserved");
 _Static_assert(__builtin_offsetof(struct du_widget,secret)==1176,"fx-bc nw1 password mask offset");
@@ -1351,12 +1386,12 @@ _Static_assert(CP_MODEMS==23 && CP_TELEPHONY==24 && CP_PAGES==26,"fx-tapi Modems
 _Static_assert(CP_NOTIFICATIONS==25,"fx-notify Notifications page appended after Telephony");
 
 _Static_assert(DESK_INPUT_SETTINGS==83 && DESK_INPUT_STATE==84,"G12 input protocol");
-_Static_assert(DESK_INPUT_VALUES==21,"fx-bc-acc1 input values");
+_Static_assert(DESK_INPUT_LEGACY_VALUES==21,"fx-bc-acc1 input values");
 _Static_assert(DESK_INPUT_LAYOUT==1 && DESK_INPUT_DELAY==2 && DESK_INPUT_SPEED==3 &&
     DESK_INPUT_BLINK==4 && DESK_INPUT_SWAP==5 && DESK_INPUT_TRAILS==6 &&
     DESK_INPUT_WHEEL==7 && DESK_INPUT_SCHEME==8 && DESK_INPUT_MOUSE_SPEED==9 &&
     DESK_INPUT_DOUBLE_CLICK==10 && DESK_INPUT_TOGGLE==11,"G12 setting keys");
-_Static_assert(sizeof(((struct desk_packet *)0)->input_settings)==84,"fx-bc-acc1 snapshot payload");
+_Static_assert(sizeof(((struct desk_packet *)0)->input_settings)==136,"fx-bc-acc1 snapshot payload");
 _Static_assert(DESK_INPUT_INSTALLED==12 && DESK_INPUT_DEFAULT_LAYOUT==13 && DESK_INPUT_INDICATOR==14,"fx-layouts setting keys");
 _Static_assert(DESK_INPUT_SHOW_SOUNDS==15,"fx-bc-acc1 ShowSounds key");
 _Static_assert(DESK_INPUT_SENTRY==16,"fx-bc-acc1 SoundSentry flags key");

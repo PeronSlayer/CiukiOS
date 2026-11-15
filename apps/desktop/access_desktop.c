@@ -31,6 +31,32 @@ static void indicator(struct desktop *d)
     struct desk_access *x = &d->acc;
     int visible = access_indicator_visible(&x->eng);
     unsigned bits = access_indicator(&x->eng);
+    int window=-1;
+    for(int k=0;k<DESK_CLIENTS;k++)if(d->clients[k].window && d->clients[k].internal==DESK_INTERNAL_ACCESS_STATUS)window=k;
+    int floating=visible && d->sh.cfg.access.status_floating;
+    if(floating && window<0) {
+        int focus=d->focus;
+        window=desk_internal_open(d,DESK_INTERNAL_ACCESS_STATUS);
+        if(window>=0)desk_focus(d,focus);
+    }
+    if(window>=0 && !floating) {
+        /* Automatic hiding preserves the user's floating preference. */
+        unsigned enabled=d->sh.cfg.access.status_floating;
+        desk_drop_client(d,window);d->sh.cfg.access.status_floating=enabled;window=-1;
+    }
+    if(window>=0) {
+        unsigned scale=d->sh.cfg.access.status_size;if(scale<1 || scale>3)scale=1;
+        struct desk_client *c=&d->clients[window];
+        struct desk_box frame=c->frame;
+        unsigned size=32+16*scale;
+        if(c->info.width!=size || c->info.height!=size) {
+            frame.w=(int)size+2*DESK_BORDER;frame.h=(int)size+DESK_TITLE+DESK_BORDER;
+            desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+            c->frame=frame;c->info.width=size;c->info.height=size;
+            desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+        }
+        if(bits!=x->shown_bits)desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+    }
     if (visible == x->shown_visible && bits == x->shown_bits) return;
     int before = desk_shell_tray_box(d).w;
     x->shown_visible = visible; x->shown_bits = bits;
@@ -221,7 +247,7 @@ static void process(struct desktop *d, struct access_out *o, const struct ciuki_
         desk_input_unfiltered(d, &e);
     }
     for (unsigned i = 0; i < o->tones; i++) play(d, o->tone[i]);
-    if (o->changed) { d->sh.cfg.access = x->eng.s; d->sh.want_save = 1; }
+    if (o->changed) { d->sh.cfg.access = x->eng.s; d->sh.want_save = 1; desk_preferences_changed(d); }
     if (o->contrast_changed) retheme(d);
     if (o->redraw || o->changed) indicator(d);
     if (o->mouse_keys_moved) desk_track_sources(d);

@@ -40,6 +40,7 @@ static void defaults_and_round_trip(void)
     s.access.contrast = 0x7f; strcpy(s.access.scheme, "High Contrast #2"); s.access.timeout = 3; s.access.timeout_ms = 1800000;
     s.access.show_sounds = 1; s.access.status = 0; s.access.pointer = ACC_POINTER_LARGE_INVERTED;
     s.access.mag_on = 1; s.access.mag_level = 9; s.access.mag_follow = 7; s.access.mag_invert = 1; s.access.mag_dock = ACC_DOCK_BOTTOM; s.access.mag_percent = 50;
+    s.access.status_floating=1;s.access.status_size=3;
     s.access.serial = 7; s.access.serial_port = 3; s.access.serial_baud = 9600;
     n = cfg_format(&s, text, sizeof(text)); assert(n);
     cfg_defaults(&t); assert(!cfg_parse(&t, text, n));

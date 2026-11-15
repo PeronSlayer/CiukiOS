@@ -3057,6 +3057,10 @@ msgid "Shutting down..."
 msgstr "Arresto in corso..."
 
 #: apps/desktop/shell.c
+msgid "Accessibility Status"
+msgstr "Stato accessibilità"
+
+#: apps/desktop/shell.c
 msgid "Out of memory"
 msgstr "Memoria esaurita"
 

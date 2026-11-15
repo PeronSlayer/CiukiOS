@@ -13,7 +13,7 @@ class TaskbarTests(unittest.TestCase):
     def test_taskbar_arrangement_and_windows_keys(self):
         sources = [ROOT / f"apps/desktop/{n}.c" for n in
                    ("client", "input", "protocol", "compositor", "theme", "shell", "autoplay", "autoplay_content",
-                    "settings", "wallpaper", "keymap", "folder", "power_policy")]
+                    "settings", "wallpaper", "keymap", "folder", "power_policy", "access", "access_desktop")]
         sources += [ROOT / f"apps/libdeskui/{n}.c" for n in
                     ("draw", "widgets", "controls", "list", "menu", "dialog", "textarea", "icons", "icon_map", "iconx", "fileicon")]
         sources += [ROOT / "apps/files/model.c", ROOT / "apps/files/transfer.c", ROOT / "tests/host/desktop/fake.c",

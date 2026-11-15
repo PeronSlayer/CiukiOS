@@ -156,7 +156,8 @@ int main(int argc,char **argv)
     assert(d.sh.folder->editing<0 && d.sh.folder->command==DF_NONE);
     key(DU_KEY_ENTER); assert(!strcmp(program,"files") && !strcmp(launched,"/Documents/Pictures"));
     d.sh.menu_owner=pictures; desk_menu_open(&d,SH_MENU_ICON,500,200);
-    assert(d.sh.menus[0].count==3); key(DU_KEY_ESC);
+    /* fx-props: shortcut icons offer Find Target (Open, Find Target..., separator, Properties). */
+    assert(d.sh.menus[0].count==4 && !strcmp(d.sh.menus[0].items[1].label,"Find Target...")); key(DU_KEY_ESC);
     assert(named("Projects")>=3 && named("readme.txt")>=3); capture("listing");
     /* Scripted New > Folder replay through real shell menu keyboard input. */
     d.mouse_x=300; d.mouse_y=220; assert(desk_shell_button(&d,CIUKI_BUTTON_RIGHT,1)); capture("new-menu");
@@ -312,7 +313,7 @@ int main(int argc,char **argv)
     d.sh.icon_selected=pictures; key(DU_KEY_F2); key(DU_KEY_DELETE);
     assert(d.sh.folder->editing<0 && d.sh.folder->command==DF_NONE);
     d.sh.menu_owner=pictures; desk_menu_open(&d,SH_MENU_ICON,500,200);
-    assert(d.sh.menus[0].count==3); key(DU_KEY_ESC);
+    assert(d.sh.menus[0].count==4 && !strcmp(d.sh.menus[0].items[1].label,"Find Target...")); key(DU_KEY_ESC);
     d.sh.menu_owner=file_pictures; desk_menu_open(&d,SH_MENU_ICON,500,200);
     assert(d.sh.menus[0].count>3); key(DU_KEY_ESC);
     delete_command(file_pictures-3);

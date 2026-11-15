@@ -232,6 +232,10 @@ class DeskuiTests(unittest.TestCase):
         self.assertEqual(len(digests), 9)
         self.check_frames(digests, TOOLKIT_FRAMES, "TOOLKIT")
 
+    def test_office_object_summary(self):
+        stdout, _ = self.run_harness("office-summary", ["tests/host/desktop/object_summary_test.c"])
+        self.assertIn("PASS fx-gaps-a Office SummaryInformation", stdout)
+
     def test_keyboard_navigation(self):
         stdout, _ = self.run_harness("tabnav", ["tests/host/desktop/tabnav_test.c", *TOOLKIT])
         self.assertIn("PASS fx-tabnav", stdout)

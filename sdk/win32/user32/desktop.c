@@ -66,7 +66,7 @@ BOOL u32_wire(struct u32_window *w, UINT op, const void *data, UINT n, int fd) {
    * (a packet with window 0 ended the program's whole connection).
    * fx-os-help: a NULL window is only the authenticated Help broker request;
    * its result is matched by the connection request token, with both IDs zero. */
-  if ((!w && op!=DESK_LAUNCH) ||
+  if ((!w && op!=DESK_LAUNCH && op!=DESK_ACCESS_SUBSCRIBE && op!=DESK_ACCESS_PUBLISH) ||
       (w && ((!w->wire && op!=DESK_INPUT_SETTINGS) ||
       (w->wire && !w->generation) || (w->closing && op != DESK_CLOSE))) ||
       !u32_connect())
@@ -75,7 +75,7 @@ BOOL u32_wire(struct u32_window *w, UINT op, const void *data, UINT n, int fd) {
       du3_request(&u32_desktop, op, w ? w->wire : 0, w ? w->generation : 0, data, n, fd);
   if (!token)
     return u32_fail(1062);
-  if (op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET)
+  if (op == DESK_ACCESS_PUBLISH || op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET)
     return 1;
   struct request request = {requests, token, w ? w->wire : 0, w ? w->generation : 0, u32_tid(), 0, 0};
   requests = &request;
@@ -397,16 +397,20 @@ static struct u32_window *event_window(const struct desk_packet *p)
   return 0;
 }
 static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
+  if (p->opcode==DESK_ACCESS_EVENT) { u32_winevent_receive(p->access_event); return; }
   if (p->opcode==DESK_V3_SHELL_READY) return; /* restore completes before TaskbarCreated */
   if(p->opcode==DESK_V3_CONTRAST) { u32_contrast_load(p->flags,p->index,1); return; }
   if(p->opcode==DESK_INPUT_STATE) {
     BOOL changed=0;
     if(p->index<=DESK_INPUT_VALUES)for(UINT k=1;k<=DESK_INPUT_VALUES;k++)
-      if((!p->index || k==p->index) && u32_input_value(k)!=p->input_settings[k-1])changed=1;
-    u32_input_snapshot(p->input_settings);
+      if((!p->index || p->index>=DESK_INPUT_STICKY || k==p->index) && u32_input_value(k)!=p->input_settings[k-1])changed=1;
+    UINT values[DESK_INPUT_VALUES];
+    for(UINT k=0;k<DESK_INPUT_VALUES;k++)values[k]=k<p->count ? p->input_settings[k] : u32_input_value(k+1);
+    u32_input_snapshot(values);
     if(p->appearance_serial) u32_appearance_snapshot(p);
     if(changed && (p->flags&2)) {
-      static const UINT actions[]={0,0,23,11,0,33,93,105,87,113,32,91};
+      static const UINT actions[DESK_INPUT_VALUES+1]={0,0,23,11,0,33,93,105,87,113,32,91,
+          0,0,0,57,65,65,65,63,63,63,59,51,51,51,51,51,53,55,55,55,55,61,61};
       for(UINT i=0;i<U32_WINDOWS;i++)if(u32_windows[i].handle && !u32_windows[i].parent)
         SendNotifyMessageA(u32_windows[i].handle,0x1a,p->index<sizeof(actions)/sizeof(actions[0]) ? actions[p->index] : 0,0);
     }
@@ -631,6 +635,7 @@ static void restore_shell(void) {
       }
     }
   } else w32_diag("warning","user32.dll","desktop-window-restore-failed");
+  u32_winevent_reconnect();
   recovering=0;
 }
 void u32_pump(void) {

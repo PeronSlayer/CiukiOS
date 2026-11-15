@@ -562,6 +562,9 @@ BOOL u32_exiting;
 /* TID zero selects every thread of the process (DLL_PROCESS_DETACH). */
 static void cleanup_thread(DWORD tid, UINT mode) {
   BOOL identity = 0;
+  /* The victim's WinEvent callbacks may address reclaimed thread state.
+   * Remove them before destruction publishes any window events. */
+  u32_winevent_cleanup(tid);
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     if (w->handle && (!tid || w->tid == tid)) {

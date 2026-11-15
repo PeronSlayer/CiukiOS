@@ -334,13 +334,13 @@ static void appearance_snapshots(void)
     assert(!desk_v3_receive(&d,root,&m));flush();
     unsigned states=0;
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
-        assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+8 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
+        assert(fake_messages[k].length==16+DESK_INPUT_LEGACY_VALUES*4+8 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
     }
     assert(states==1 && !d.clients[root].v3_appearance); /* existing V3 clients */
-    before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);desk_put32(m.data+24,DESK_INPUT_APPEARANCE);
+    before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);desk_put32(m.data+24,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS);
     assert(desk_parse(&m,1,NULL,&p));
     struct ciuki_message bad=m;desk_put32(bad.data+16,1);assert(!desk_parse(&bad,1,NULL,&p));
-    bad=m;desk_put32(bad.data+24,8);assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m;desk_put32(bad.data+24,16);assert(!desk_parse(&bad,1,NULL,&p));
     assert(!desk_v3_receive(&d,root,&m));flush();
     states=0;uint32_t serial=0;char encoded[AP_HEX_BYTES+1];ap_encode(&d.sh.cfg.appearance,encoded);
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
@@ -359,7 +359,7 @@ static void appearance_snapshots(void)
     assert(states==DESK_APPEARANCE_PARTS); /* window inherits its transport's negotiation */
     before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);assert(!desk_v3_receive(&d,root,&m));flush();states=0;
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
-        assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+8 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
+        assert(fake_messages[k].length==16+DESK_INPUT_LEGACY_VALUES*4+8 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
     }
     assert(states==1 && !d.clients[root].v3_appearance);
     cleanup();puts("PASS fx-q3resp resident desktop snapshots: legacy extent, opt-in, four bounded parts, per-window updates, opt-out");
@@ -1425,7 +1425,7 @@ static void close_and_native_tasks(void)
     fake_channel(11); int tasks=desk_add_client(&d,11); assert(tasks>=0); d.clients[tasks].version=2; d.clients[tasks].hello=1; d.clients[tasks].pid=84;
     desk_task_windows(&d,tasks,123); flush(); int found=0;
     for (unsigned k=0;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_WINDOW_INFO) {
-        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p)); if (!strcmp(p.title,"A?")) found++;
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p)); if (!strcmp(p.title,"A\xc3\xa8")) found++;
     }
     /* G3 (Windows 98 Close Program): End Task first asks the window to close
      * (WM_CLOSE); on a window already closing it offers "This program is not
@@ -1435,7 +1435,7 @@ static void close_and_native_tasks(void)
     assert(!desk_task_end(&d,d.clients[a].window_id,42) && !ended && d.end_task.kind==DESK_HANG_NOT_RESPONDING && d.end_task.pid==42);
     desk_end_task_choice(&d,1); assert(ended==1 && !d.end_task.kind);
     msg(&m,DESK_V3_LEASE,16,1,1); assert(!desk_v3_receive(&d,root,&m)); flush(); cleanup();
-    puts("PASS window Close/decline without process timer, native ASCII task view, End Task asks then offers Not Responding (kill independent of guest UI), idempotent lease release");
+    puts("PASS window Close/decline without process timer, native UTF-8 task view, End Task asks then offers Not Responding (kill independent of guest UI), idempotent lease release");
 }
 static void frame(const char *folder,const char *theme,const char *name)
 {
@@ -1555,8 +1555,39 @@ static void ping_receive_budget(void)
     assert(!d.clients[b].unresponsive);
     cleanup();puts("PASS v3 PONG backlog: shared transport EAGAIN, per-window serial and recovery");
 }
+static void gaps_access(void)
+{
+    setup();int observer=peer(10,42),emitter=peer(11,43);
+    struct ciuki_message m;struct desk_packet packet;
+    msg(&m,DESK_ACCESS_SUBSCRIBE,4,0,0);desk_put32(m.data+16,1);
+    struct ciuki_message bad=m;desk_put32(bad.data+16,2);assert(!desk_parse(&bad,1,NULL,&packet));
+    bad=m;desk_put32(bad.data+8,1);desk_put32(bad.data+12,1);assert(!desk_parse(&bad,1,NULL,&packet));
+    assert(!desk_v3_receive(&d,observer,&m));flush();unsigned before=fake_sent;
+    msg(&m,DESK_ACCESS_PUBLISH,28,0,0);m.sender_pid=43;
+    const uint32_t values[]={0x8005,0x1234,(uint32_t)-4,7,9876,123,999};
+    for(unsigned k=0;k<7;k++)desk_put32(m.data+16+k*4,values[k]);
+    assert(desk_parse(&m,1,NULL,&packet) && !desk_parse(&m,0,NULL,&packet));
+    bad=m;bad.length--;assert(!desk_parse(&bad,1,NULL,&packet));
+    assert(!desk_v3_receive(&d,emitter,&m));flush();unsigned seen=0;
+    for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_ACCESS_EVENT) {
+        assert(fake_destinations[k]==10 && desk_parse(&fake_messages[k],0,NULL,&packet));
+        assert(packet.access_event[6]==43 && packet.access_event[4]==9876);seen++;
+    }
+    assert(seen==1);
+    msg(&m,DESK_INPUT_SETTINGS,28,0,0);desk_put32(m.data+16,DESK_INPUT_FILTER);
+    desk_put32(m.data+20,0x7f);desk_put32(m.data+28,1234);desk_put32(m.data+32,2345);
+    desk_put32(m.data+36,3456);desk_put32(m.data+40,0);
+    assert(!desk_v3_receive(&d,observer,&m));
+    assert(d.sh.cfg.access.filter==0x7f && d.sh.cfg.access.filter_wait==1234 && d.sh.cfg.access.filter_repeat==3456);
+    struct ciuki_settings saved;desk_preferences_persistent(&d,&saved);
+    assert(saved.access.filter==0x7e && saved.access.filter_wait==1000);
+    desk_put32(m.data+28,20001);assert(desk_v3_receive(&d,observer,&m)==-EINVAL);
+    assert(d.sh.cfg.access.filter_wait==1234);cleanup();
+    puts("PASS fx-gaps-a cross-process event broker and atomic accessibility SPI policy/persistence");
+}
 int main(int argc,char **argv)
 {
+    gaps_access();
     setvbuf(stdout,NULL,_IONBF,0);
     if(argc==2 && !strcmp(argv[1],"--gl-present-only")){gl_completion();return 0;}
 #ifdef DESKTOP_GUEST_FIXTURE
