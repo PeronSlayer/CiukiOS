@@ -1705,6 +1705,84 @@ static void row_minimize_all(unsigned m)
     win_chord(0x20); step("Win+D with a Win32 window"); win_chord(0x20); step("and back");
     wm_end();
 }
+static void assert_screen_rgb(int x, int y, uint32_t rgb)
+{
+    rgb&=0xffffffu;
+    if (pixel_bpp==16) rgb=((rgb>>8)&0xf800)|((rgb>>5)&0x07e0)|((rgb>>3)&31);
+    assert(screen_pixel(x,y)==rgb);
+}
+static void warm_window_caches(void)
+{
+    for (unsigned k=0;k<128;k++) {
+        /* Idle service must keep answering liveness probes: a synthetic
+         * hung-caption repaint could merge away the cache-sized damage. */
+        turn(100000000ull); app_answer_pings();
+        for (int i=0;i<DESK_CLIENTS;i++) {
+            struct desk_client *c=&d.clients[i];
+            if (c->version!=DESK_V3_VERSION || !c->window || !c->ping_pending) continue;
+            struct ciuki_message pong; v3msg(&pong,DESK_PONG,4,c->v3_id,c->v3_generation);
+            desk_put32(pong.data+16,c->serial); assert(!desk_v3_receive(&d,v3_root,&pong));
+        }
+        uint64_t before=d.stats.cache_check_px;
+        desk_accel_cache_step(&d,wm_clock);
+        assert(d.stats.cache_check_px-before<=65536);
+    }
+}
+static void row_desktop_cache_visibility(unsigned m)
+{
+    row_name="fx-enginecache desktop visibility"; wm_begin(m,1);
+    strcpy(d.sh.cfg.wallpaper,"none"); d.sh.cfg.wallpaper_pattern=0; d.sh.cfg.desktop_color=0x2b4a63;
+    d.sh.wall_valid=0; assert(!desk_shell_wallpaper_update(&d));
+    struct fake_app *ordinary=app_open("calc",160,90,40,70);
+    int tool=wm_v3_window(DESK_V3_TOOL,-1,300,120,180,100);
+    int popup=wm_v3_window(DESK_V3_POPUP,-1,80,300,128,60);
+    int top=wm_v3_window(DESK_V3_TOOL|DESK_V3_TOPMOST,-1,360,170,128,80);
+    assert(tool>=0 && popup>=0 && top>=0);
+    pointer_to(560,400);
+    step("tool and popup surfaces visible before Show Desktop");
+    if (m==WM_CACHE) {
+        /* Populate the actual T23 window cache, without periodic whole-window
+         * rescans or unbounded idle work. The tool and topmost tool fit. */
+        warm_window_caches();
+        int found=0;
+        for (unsigned k=1;k<DESK_VRAM_ENTRIES;k++)
+            if (d.vram[k].kind==DESK_VRAM_WINDOW && d.vram[k].client==tool && d.vram[k].valid) found=1;
+        assert(found);
+    }
+    assert(desk_show_desktop(&d)>0 && d.sh.desktop_raised);
+    assert(d.clients[ordinary->slot].minimized);
+    assert(!d.clients[tool].minimized && !d.clients[popup].minimized && !d.clients[top].minimized);
+    assert(!desk_scene_visible(&d,&d.clients[tool]) && !desk_scene_visible(&d,&d.clients[popup]));
+    assert(desk_scene_visible(&d,&d.clients[top]));
+    step("desktop covers unminimized tool and popup; topmost tool stays visible");
+    struct desk_box tb=desk_content(&d.clients[tool]), pb=desk_content(&d.clients[popup]), topb=desk_content(&d.clients[top]);
+    uint32_t tool_bg=0x2b4a63, popup_bg=0x2b4a63;
+    assert_screen_rgb(tb.x+10,tb.y+10,tool_bg);
+    assert_screen_rgb(pb.x+10,pb.y+10,popup_bg);
+    assert_screen_rgb(topb.x+10,topb.y+10,d.clients[top].pixels[10*d.clients[top].info.width+10]);
+    uint32_t old_tool=d.clients[tool].pixels[10*180+10];
+    fill_pattern(tool,0x314159); any_damage(tool,0,0,180,100);
+    assert(d.clients[tool].pixels[10*180+10]!=old_tool);
+    fill_pattern(popup,0xd3af46); any_damage(popup,0,0,128,60);
+    step("hidden backing stores change without appearing through the desktop");
+    assert_screen_rgb(tb.x+10,tb.y+10,tool_bg);
+    assert_screen_rgb(pb.x+10,pb.y+10,popup_bg);
+    assert(desk_show_desktop(&d)>0 && !d.sh.desktop_raised);
+    assert(!d.clients[ordinary->slot].minimized);
+    step("restoring windows exposes their new pixels before cache maintenance");
+    assert_screen_rgb(tb.x+10,tb.y+10,d.clients[tool].pixels[10*180+10]);
+    assert_screen_rgb(pb.x+10,pb.y+10,d.clients[popup].pixels[10*128+10]);
+    if (m==WM_CACHE) {
+        warm_window_caches();
+        unsigned before=cache_copies;
+        desk_damage_add(&d.damage,desk_content(&d.clients[tool]),d.width,d.height);
+        step("restored surface is served by its refreshed window cache");
+        assert(cache_copies>before);
+    }
+    wm_end();
+    printf("PASS fx-enginecache %s: hidden tools/popups, visible topmost, changed surfaces on restore%s\n",
+           wm_names[m],m==WM_CACHE ? ", bounded cache refresh and cache reuse" : "");
+}
 static void row_win_keys(unsigned m)
 {
     /* The other Windows-key shortcuts, the taskbar's keyboard focus and
@@ -3290,7 +3368,8 @@ static void (*const rows[])(unsigned)={row_create,row_stretched,row_scroll_overl
     row_g27b_serial, row_protected_saver, row_resume_password,
     row_feedback_native, row_feedback_win32, row_feedback_dos, row_feedback_failure,
     row_feedback_timeout, row_feedback_overlap, row_feedback_precedence, row_q3vise_folder,
-    row_logon_locks /* sec-user-04 */, row_drag_layout_chords, row_hidden_create};
+    row_logon_locks /* sec-user-04 */, row_drag_layout_chords, row_hidden_create,
+    row_desktop_cache_visibility};
 static void wm_rows(unsigned m)
 {
     /* WM_ROW=<index> runs one row (the per-row evidence against older code).

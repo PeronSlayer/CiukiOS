@@ -12,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 
-def build_fixture(temp):
+def build_fixture(folder):
     sources = [*(ROOT / "apps/desktop" / n for n in ("protocol.c", "client.c", "input.c", "compositor.c", "theme.c", "shell.c", "access.c", "access_desktop.c", "autoplay.c", "autoplay_content.c", "autoplay_registry.c", "settings.c", "power_policy.c", "wallpaper.c", "keymap.c", "folder.c", "../files/model.c", "../files/transfer.c", "../files/app.c", "recovery_view.c"))]   # G29 Files dialogs, G14 recovery window
     sources += [*(ROOT / "apps/libdeskui" / n for n in ("draw.c", "widgets.c", "list.c", "menu.c", "dialog.c", "controls.c", "commdlg.c", "textarea.c", "icons.c", "icon_map.c", "iconx.c", "fileicon.c")),
                 ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop/disk_ui_vfs.c",   # disk_ui_vfs.c renames the second fake_reset
@@ -20,19 +20,20 @@ def build_fixture(temp):
                 ROOT / "apps/files/backup.c", ROOT / "apps/accessories/mixer_view.c",
                 ROOT / "src/kernel/drivers/video/swdib.c", ROOT / "src/kernel/drivers/video/batch.c",
                 ROOT / "tests/host/desktop/window_model_test.c"]
-    binary = Path(temp) / "window_model_test"
-    (Path(temp) / "include").mkdir()
-    (Path(temp) / "include/ciuki").symlink_to(ROOT / "sdk/sysroot-overlay/include/ciuki", target_is_directory=True)
+    binary = folder / "window_model_test"
+    (folder / "include").mkdir()
+    (folder / "include/ciuki").symlink_to(ROOT / "sdk/sysroot-overlay/include/ciuki", target_is_directory=True)
     subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
                     "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-pthread",
-                    "-I", str(Path(temp) / "include"), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
+                    "-I", str(folder / "include"), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
                     "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
                     "-include", str(ROOT / "tests/host/desktop/paint_probe.h"),
                     "-include", str(ROOT / "sdk/sysroot-overlay/include/ciuki/devices.h"),
-                    "-Wno-macro-redefined", "-I", str(Path(temp) / "include"), "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
+                    "-Wno-macro-redefined", "-I", str(folder / "include"), "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
                     *map(str, sources), "-o", str(binary)], check=True)
     return binary
+
 
 class WindowModelTests(unittest.TestCase):
     def test_g8_file_operation_dialogs_redraw(self):
