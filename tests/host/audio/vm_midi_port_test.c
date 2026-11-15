@@ -92,6 +92,19 @@ int main(void) {
     CHECK(!midi_service_control(renderer,&batch) && batch.count==1 && batch.events[0].byte==CIUKI_SYNTH_CLOSE);
     /* Without a renderer the VM's own FM converter plays again. */
     midi_service_detach(renderer);CHECK(!midi_service_ready());
+    struct ciuki_midi_map map={.version=1,.size=sizeof(map),.enabled=1};map.channel[1]=CIUKI_MIDI_FM;
+    CHECK(!midi_mapper_control(&map,true));
+    batch=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_CLAIM,.enabled=1};CHECK(!midi_service_control(renderer,&batch));
+    s->ev_head=0;s->ev_count=6;s->probe_allow=true;s->next_t=300;
+    const uint8_t mixed[]={0x90,60,100,0x91,64,100};
+    for(unsigned i=0;i<6;i++)s->ev[i]=(struct dosvm_audio_event){.clock=300,.generation=7,.kind=DOSVM_EVENT_MIDI_BYTE,.value=mixed[i]};
+    CHECK(events_due(s,1)==UINT64_MAX && s->midi_port==4 && s->mapped_fm.channel[1].program==0);
+    batch=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};CHECK(!midi_service_control(renderer,&batch) && batch.count==4);
+    CHECK(batch.events[1].byte==0x90 && batch.events[2].byte==60 && batch.events[3].byte==100);
+    static int32_t pcm[512*2];fm_render(s,pcm,512);uint64_t energy=0;
+    for(unsigned i=0;i<1024;i++)energy+=(uint64_t)abs(pcm[i]);CHECK(energy);
+    slot_reset(s,11);map.enabled=0;CHECK(!midi_mapper_control(&map,true));midi_service_detach(renderer);
+    puts("PASS DOS custom scheme: timestamped UART routes channel 1 to synth and channel 2 to audible FM while synth is ready");
     puts("PASS DOS MPU-401/SB MIDI UART bytes reach the shared service after the VM volume; reset, close, FM fallback");
 #endif
     puts("PASS DOS physical MIDI: due times, exact byte retry, busy owner, immutable route, stale generation, reset/detach cancellation, FM fallback");

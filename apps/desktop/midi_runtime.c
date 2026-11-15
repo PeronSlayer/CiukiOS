@@ -13,6 +13,7 @@
  *    blocks into one 22.05 kHz stream routed to the MIDI mixer line.
  * SPDX-License-Identifier: MIT */
 #include "midi_synth.h"
+#include "midi_config_map.h"
 #include "worker_role.h"
 #include <ciuki/audio.h>
 #include <ciuki/proc.h>
@@ -94,6 +95,15 @@ static int same_file(const struct stat *a,const struct stat *b)
 static void settings(uint64_t now)
 {
     sf_session_store(&rt.store,rt.user,rt.settings,0);
+    char map_path[300];snprintf(map_path,sizeof(map_path),"%s.mapper",rt.settings);
+    struct mc_config *config=calloc(1,sizeof(*config));
+    if(config) {
+        if(!mc_load(map_path,config)) {
+            struct ciuki_midi_map map;mc_map(config,&map);
+            (void)ciuki_devctl(rt.mixer,MIXER_SET_MIDI_MAP,&map,sizeof(map));
+        }
+        free(config);
+    }
     struct sf_options o;if(sf_options_load(&rt.store,&o))sf_options_default(&o);
     uint64_t total=0,available=0;(void)memory(&total,&available);
     /* No choice: the bundled bank for this machine. A resident default is

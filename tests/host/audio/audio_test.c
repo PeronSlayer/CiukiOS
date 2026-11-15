@@ -1651,6 +1651,12 @@ static void test_security_mixer(void)
     synth=(struct ciuki_synth_batch){.version=1,.size=sizeof(synth),.action=CIUKI_SYNTH_POLL};synth.reserved=1;
     CHECK(ctl(mixer,MIXER_SYNTH_CONTROL,&synth,sizeof(synth))==-EINVAL);
     synth.reserved=0;CHECK(!ctl(mixer,MIXER_SYNTH_CONTROL,&synth,sizeof(synth)) && !synth.count);
+    struct ciuki_midi_map map={.version=1,.size=sizeof(map),.enabled=1};map.channel[15]=CIUKI_MIDI_FM;
+    CHECK(!ctl(mixer,MIXER_SET_MIDI_MAP,&map,sizeof(map)) && midi_mapper_enabled());
+    map=(struct ciuki_midi_map){.version=1,.size=sizeof(map)};
+    CHECK(!ctl(mixer,MIXER_GET_MIDI_MAP,&map,sizeof(map)) && map.enabled && map.channel[15]==CIUKI_MIDI_FM);
+    map.reserved=1;CHECK(ctl(mixer,MIXER_SET_MIDI_MAP,&map,sizeof(map))==-EINVAL);map.reserved=0;
+    map.enabled=0;CHECK(!ctl(mixer,MIXER_SET_MIDI_MAP,&map,sizeof(map)) && !midi_mapper_enabled());
     int second=file_open(client,"/dev/mixer",O_RDONLY,0);CHECK(second>=0);
     synth=(struct ciuki_synth_batch){.version=1,.size=sizeof(synth),.action=CIUKI_SYNTH_CLAIM,.enabled=1};
     CHECK(ctl(second,MIXER_SYNTH_CONTROL,&synth,sizeof(synth))==-EBUSY);
@@ -1660,6 +1666,9 @@ static void test_security_mixer(void)
     CHECK(ctl(mixer,MIXER_SYNTH_CONTROL,&synth,sizeof(synth))==-EACCES);
     CHECK(ctl(mixer,MIXER_SET_MASTER,&m,sizeof(m))==-EACCES);
     CHECK(ctl(mixer,MIXER_SET_DEFAULTS,&defaults,sizeof(defaults))==-EACCES);
+    map=(struct ciuki_midi_map){.version=1,.size=sizeof(map),.enabled=1};
+    CHECK(ctl(mixer,MIXER_SET_MIDI_MAP,&map,sizeof(map))==-EACCES);
+    map.enabled=0;CHECK(!ctl(mixer,MIXER_GET_MIDI_MAP,&map,sizeof(map)) && !map.enabled);
     CHECK(!file_close(client,mixer) && !midi_service_ready());audio.initialized=false;
     puts("H05 mixer: Standard/Guest designated control changes current mixer only, no machine writes/flush; ordinary fd and lost owner denied PASS");
 }

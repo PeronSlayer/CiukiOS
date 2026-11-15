@@ -13,6 +13,7 @@
 #include <ciuki/dosvm_audio.h>
 #include <ciuki/opl3.h>
 #include <ciuki/midi_service.h>
+#include <ciuki/midi_fm.h>
 #include <ciuki/work.h>
 #include <ciuki/cpustat.h>
 #pragma weak cpu_totals_snapshot /* fx-opl3-adaptive: absent in host fixtures */
@@ -103,6 +104,8 @@ struct vm_slot {
     bool midi_used, midi_resync;
     uint64_t midi_resync_clock;
     struct audio_dma_device *midi_device;
+    struct midi_mapper mapper;
+    struct midi_fm mapped_fm;
     unsigned midi_port; /* 0 unresolved, 1 FM, 2 physical UART, 3 failed */
     /* fx-midisf: the system synth source's volume (percent, the same VM
      * volume/mute and SB master/FM levels as the FM fallback) and the
@@ -373,7 +376,8 @@ static void revoke(struct vm_slot *s, uint32_t epoch)
  * detach/VM-generation cleanup. V86 port I/O only queues timestamped bytes. */
 static void midi_release(struct vm_slot *s)
 {
-    if(midi_service_close)midi_service_close(s);
+    if(s->midi_port==4 && midi_mapper_close)midi_mapper_close(&s->mapper,s);
+    else if(midi_service_close)midi_service_close(s);
     s->synth_epoch=0;
     if(s->midi_port==2 && es137x_midi_close)es137x_midi_close(s->midi_device,s);
     s->midi_port=0;s->midi_device=NULL;
@@ -677,13 +681,27 @@ static void apply_event(struct vm_slot *s, const struct dosvm_audio_event *e)
         s->stats.dac_events++;
     }
 }
+static void mapped_register(void *ctx,unsigned reg,uint8_t value)
+{
+    struct vm_slot *s=ctx;
+    if(reg<1024){opl3_write(&s->midi_chip[reg/512],reg%512,value);s->midi_used=true;}
+}
+static void mapped_fm(void *ctx,unsigned byte)
+{
+    struct vm_slot *s=ctx;
+    if(byte==CIUKI_SYNTH_RESET) {
+        for(unsigned i=0;i<2;i++)opl3_init(&s->midi_chip[i]);
+        midi_fm_reset(&s->mapped_fm,mapped_register,s);
+    }else if(byte<=255)midi_fm_byte(&s->mapped_fm,(uint8_t)byte,mapped_register,s);
+}
 /* fx-midisf: send this VM's synth volume before its first byte of a service
  * generation and whenever it changes. -EAGAIN retains the pending byte. */
 static int synth_gain(struct vm_slot *s)
 {
     unsigned epoch=midi_service_epoch ? midi_service_epoch() : 0;
     if (s->synth_epoch==epoch && s->synth_gain[0]==s->synth_want[0] && s->synth_gain[1]==s->synth_want[1]) return 0;
-    int error=midi_service_byte(s,CIUKI_SYNTH_GAIN | (s->synth_want[0]<<8) | s->synth_want[1]);
+    unsigned byte=CIUKI_SYNTH_GAIN | (s->synth_want[0]<<8) | s->synth_want[1];
+    int error=s->midi_port==4 ? midi_mapper_gain(&s->mapper,s,byte) : midi_service_byte(s,byte);
     if (!error) { s->synth_epoch=epoch; s->synth_gain[0]=s->synth_want[0]; s->synth_gain[1]=s->synth_want[1]; }
     return error;
 }
@@ -695,7 +713,7 @@ static void synth_volume(struct vm_slot *s, const struct dosvm_audio_info *info)
         s->synth_want[c]=percent>100 ? 100 : percent;
     }
     /* Only a source the service already knows needs an update. */
-    if (s->midi_port==1 && s->synth_epoch && midi_service_ready && midi_service_ready() &&
+    if ((s->midi_port==1 || s->midi_port==4) && s->synth_epoch && midi_service_ready && midi_service_ready() &&
         s->synth_epoch==midi_service_epoch()) (void)synth_gain(s);
 }
 /* Applies every event due at or before next_t (in write order) and returns
@@ -714,6 +732,11 @@ static uint64_t events_due(struct vm_slot *s, uint32_t token)
         uint64_t clock = e->clock + s->stats.delay_frames;
         if (clock > s->next_t) return clock;
         if(e->kind==DOSVM_EVENT_MIDI_BYTE && e->generation==s->key.generation) {
+            if(!s->midi_port && midi_mapper_enabled && midi_mapper_enabled()) {
+                int error=midi_mapper_init(&s->mapper);
+                s->midi_port=error ? 3 : 4;
+                if(!error)mapped_fm(s,CIUKI_SYNTH_RESET);
+            }
             if(!s->midi_port) {
                 /* Resolve once before an exclusive UART can report BUSY.
                  * The queued byte and its retries retain this source port. */
@@ -730,7 +753,12 @@ static uint64_t events_due(struct vm_slot *s, uint32_t token)
                     s->midi_port=error ? 3 : 2;
                 }
             }
-            if(s->midi_port==1 && midi_service_ready && midi_service_ready()) {
+            if(s->midi_port==4) {
+                int error=synth_gain(s);
+                if(!error)error=midi_mapper_byte(&s->mapper,s,e->reg ? CIUKI_SYNTH_RESET : e->value,mapped_fm,s);
+                if(error==-EAGAIN)return UINT64_MAX;
+                if(error){midi_release(s);s->midi_port=3;}
+            }else if(s->midi_port==1 && midi_service_ready && midi_service_ready()) {
                 int error=synth_gain(s);
                 if(!error)error=midi_service_byte(s,e->reg ? CIUKI_SYNTH_RESET : e->value);
                 if(error==-EAGAIN)return UINT64_MAX; /* retain the exact byte */
@@ -794,7 +822,7 @@ static void fm_render(struct vm_slot *s,int32_t *out,unsigned frames)
 {
     bool light = (s->opl_used || s->midi_used) && audio_opl_adapt();
     if (s->opl_used) { opl3_set_light(&s->chip, light); opl3_generate(&s->chip,out,frames); }
-    if (s->midi_used && s->midi_port<2 && !(midi_service_ready && midi_service_ready())) {
+    if (s->midi_used && (s->midi_port==4 || (s->midi_port<2 && !(midi_service_ready && midi_service_ready())))) {
         for (unsigned chip=0;chip<2;chip++) {
             opl3_set_light(&s->midi_chip[chip], light);
             opl3_generate(&s->midi_chip[chip],midi_buf,frames);

@@ -114,7 +114,7 @@ msgstr "%s non è un file di impostazioni dell'Accesso facilitato guidato oppure
 msgid "OK"
 msgstr "OK"
 
-#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/midisf.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
+#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/midicustom.inc apps/control/midisf.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -428,7 +428,7 @@ msgstr "La procedura Accesso facilitato guidato è completata. Dimensioni del te
 msgid "< &Back"
 msgstr "< &Indietro"
 
-#: apps/control/access.inc apps/control/hardware.inc
+#: apps/control/access.inc apps/control/hardware.inc apps/control/midicustom.inc
 msgid "Finish"
 msgstr "Fine"
 
@@ -1508,7 +1508,7 @@ msgstr "Salva..."
 msgid "Installed Fonts..."
 msgstr "Caratteri installati..."
 
-#: apps/control/app.c apps/control/fonts.c apps/control/hardware.inc apps/control/users.inc
+#: apps/control/app.c apps/control/fonts.c apps/control/hardware.inc apps/control/midicustom.inc apps/control/users.inc
 msgid "Delete"
 msgstr "Elimina"
 
@@ -2843,6 +2843,10 @@ msgstr "Puntatori"
 msgid "Audio"
 msgstr "Audio"
 
+#: apps/control/app.c
+msgid "SoundFonts"
+msgstr "SoundFont"
+
 #: apps/control/app.c apps/control/main.c
 msgid "Control Panel"
 msgstr "Pannello di controllo"
@@ -2915,7 +2919,7 @@ msgstr "Riempi"
 msgid "Desktop colour:"
 msgstr "Colore del desktop:"
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/midicustom.inc
 msgid "Browse..."
 msgstr "Sfoglia..."
 
@@ -3176,12 +3180,12 @@ msgid "Preferred recording:"
 msgstr "Registrazione preferita:"
 
 #: apps/control/app.c
-msgid "Preferred MIDI:"
-msgstr "MIDI preferito:"
-
-#: apps/control/app.c apps/control/midisf.inc
 msgid "No available device"
 msgstr "Nessuna periferica disponibile"
+
+#: apps/control/app.c
+msgid "MIDI settings..."
+msgstr "Impostazioni MIDI..."
 
 #: apps/control/app.c
 msgid "Recording level (software attenuation):"
@@ -3683,7 +3687,7 @@ msgstr "Codec"
 msgid "Registration"
 msgstr "Registrazione"
 
-#: apps/control/codecs_ui.inc apps/control/multimedia.inc
+#: apps/control/codecs_ui.inc apps/control/midicustom.inc apps/control/multimedia.inc
 msgid "Configure..."
 msgstr "Configura..."
 
@@ -4132,7 +4136,7 @@ msgstr "Aggiorna stato"
 msgid "(New connection)"
 msgstr "(Nuova connessione)"
 
-#: apps/control/dialup.inc apps/control/network.inc
+#: apps/control/dialup.inc apps/control/midicustom.inc apps/control/network.inc
 msgid "Name:"
 msgstr "Nome:"
 
@@ -4184,7 +4188,7 @@ msgstr "Usa gateway predefinito"
 msgid "Direct serial cable (no dial)"
 msgstr "Cavo seriale diretto (senza composizione)"
 
-#: apps/control/dialup.inc
+#: apps/control/dialup.inc apps/control/midicustom.inc
 msgid "Save"
 msgstr "Salva"
 
@@ -5460,7 +5464,7 @@ msgstr "Aggiorna"
 msgid "Other..."
 msgstr "Altro..."
 
-#: apps/control/hardware.inc
+#: apps/control/hardware.inc apps/control/midicustom.inc
 msgid "Next >"
 msgstr "Avanti >"
 
@@ -5550,7 +5554,7 @@ msgstr "Per registrare il driver, fare clic su Fine. Per renderlo effettivo è n
 msgid "Restart the computer for the change to take effect."
 msgstr "Riavviare il computer per rendere effettiva la modifica."
 
-#: apps/control/hardware.inc
+#: apps/control/hardware.inc apps/control/midicustom.inc
 msgid "< Back"
 msgstr "< Indietro"
 
@@ -6659,6 +6663,75 @@ msgstr "Registrazione del programma non riuscita. Controllare il manifesto e i f
 msgid "Program registered."
 msgstr "Programma registrato."
 
+#: apps/control/midicustom.inc
+msgid "FM synthesizer"
+msgstr "Sintetizzatore FM"
+
+#: apps/control/midicustom.inc
+#, c-format
+msgid "Unavailable device (%u)"
+msgstr "Dispositivo non disponibile (%u)"
+
+#: apps/control/midicustom.inc
+msgid "Single instrument"
+msgstr "Strumento singolo"
+
+#: apps/control/midicustom.inc
+msgid "Custom configuration"
+msgstr "Configurazione personalizzata"
+
+#: apps/control/midicustom.inc
+msgid "New..."
+msgstr "Nuovo..."
+
+#: apps/control/midicustom.inc
+msgid "Add New Instrument..."
+msgstr "Aggiungi nuovo strumento..."
+
+#: apps/control/midicustom.inc
+msgid "External instruments (detected MIDI ports):"
+msgstr "Strumenti esterni (porte MIDI rilevate):"
+
+#: apps/control/midicustom.inc
+msgid "Instrument"
+msgstr "Strumento"
+
+#: apps/control/midicustom.inc
+msgid "Configure MIDI scheme"
+msgstr "Configura schema MIDI"
+
+#: apps/control/midicustom.inc
+msgid "Channel"
+msgstr "Canale"
+
+#: apps/control/midicustom.inc
+msgid "Instrument for the selected channel:"
+msgstr "Strumento per il canale selezionato:"
+
+#: apps/control/midicustom.inc
+msgid "Instrument definition"
+msgstr "Definizione dello strumento"
+
+#: apps/control/midicustom.inc
+msgid "Add New Instrument"
+msgstr "Aggiungi nuovo strumento"
+
+#: apps/control/midicustom.inc
+msgid "Instrument name:"
+msgstr "Nome dello strumento:"
+
+#: apps/control/midicustom.inc
+msgid "Connected to MIDI port:"
+msgstr "Collegato alla porta MIDI:"
+
+#: apps/control/midicustom.inc
+msgid "Instrument definition file (optional):"
+msgstr "File di definizione dello strumento (facoltativo):"
+
+#: apps/control/midicustom.inc
+msgid "Leave empty for a General MIDI instrument."
+msgstr "Lasciare vuoto per uno strumento General MIDI."
+
 #: apps/control/midisf.inc
 msgid "The SoundFont operation could not start."
 msgstr "Impossibile avviare l'operazione SoundFont."
@@ -6696,6 +6769,14 @@ msgid "SoundFont operation failed. Check access, file format and free memory."
 msgstr "Operazione SoundFont non riuscita. Verificare file e memoria."
 
 #: apps/control/midisf.inc
+msgid "MIDI configuration could not be saved. Check names and file access."
+msgstr "Impossibile salvare la configurazione MIDI. Verificare nomi e accesso ai file."
+
+#: apps/control/midisf.inc
+msgid "MIDI configuration saved. Reopen MIDI outputs to apply it."
+msgstr "Configurazione MIDI salvata. Riaprire le uscite MIDI per applicarla."
+
+#: apps/control/midisf.inc
 msgid "SoundFont installed. Select it and click Set as default to use it."
 msgstr "SoundFont installato. Selezionarlo e scegliere Imposta predefinito per utilizzarlo."
 
@@ -6706,10 +6787,6 @@ msgstr "Melodia di prova riprodotta con CiukiOS Wavetable Synth."
 #: apps/control/midisf.inc
 msgid "MIDI settings saved. Changes apply without restarting."
 msgstr "Impostazioni MIDI salvate. Non occorre riavviare."
-
-#: apps/control/midisf.inc
-msgid "Single instrument (MIDI output):"
-msgstr "Strumento singolo (uscita MIDI):"
 
 #: apps/control/midisf.inc
 msgid "SoundFonts for the CiukiOS Wavetable Synth:"

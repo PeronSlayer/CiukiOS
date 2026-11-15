@@ -342,6 +342,22 @@ static void shared_service(void)
     puts("PASS native shared MIDI service: stream volume then copied bytes, no local FM while claimed, FM while paused, "
          "generation resend, close/purge, bounded queue and sources, exclusive renderer, detach/release FM fallback");
 }
+static void custom_native(void)
+{
+    struct file_description *renderer=(void *)(uintptr_t)1;
+    struct ciuki_synth_batch b={.action=CIUKI_SYNTH_CLAIM,.enabled=1};CHECK(!midi_service_control(renderer,&b));
+    struct ciuki_midi_map map={.version=1,.size=sizeof(map),.enabled=1};map.channel[1]=CIUKI_MIDI_FM;
+    CHECK(!midi_mapper_control(&map,true));
+    struct audio_stream s={.gain={100,100}};audio.caps.output_rate=48000;
+    struct ciuki_midi_data d={.bytes=6,.data={0x90,60,100,0x91,64,100}};CHECK(!audio_midi_write(&s,&d));
+    static int64_t sum[AUDIO_QUANTUM][2];memset(sum,0,sizeof(sum));audio_midi_mix(&s,sum,AUDIO_QUANTUM);
+    b=poll_batch(renderer);CHECK(b.count==4 && b.events[1].byte==0x90 && b.events[2].byte==60 && b.events[3].byte==100);
+    int64_t energy=0;for(unsigned i=0;i<AUDIO_QUANTUM;i++)energy+=llabs(sum[i][0]);CHECK(energy>0);
+    audio_midi_close(&s);CHECK(!allocations);b=poll_batch(renderer);CHECK(b.count==1 && b.events[0].byte==CIUKI_SYNTH_CLOSE);
+    map.enabled=0;CHECK(!midi_mapper_control(&map,true));midi_service_detach(renderer);
+    puts("PASS native custom scheme: one stream routes channel 1 to synth and channel 2 to audible FM; close retires source");
+}
+
 #endif
 int main(void)
 {
@@ -349,7 +365,7 @@ int main(void)
     parser(); bank(); native_output(); resampling();
     universal_messages(); controllers(); gm_sound_set(); gm_minimum();
 #ifdef CIUKI_MIDISF_ROUTE_TEST
-    shared_service();
+    shared_service();custom_native();
 #endif
     printf("MIDI parser/native FM: running status/realtime/GM reset/master volume/SysEx bounds/sustain/bend/voice bound/fuzz/queue/backpressure/close/44100+48000 partition invariance PASS; controller=%zu chip=%zu bytes\n",sizeof(struct midi_fm),sizeof(struct opl3_chip));
     return 0;
