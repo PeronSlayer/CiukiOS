@@ -810,7 +810,7 @@ int du_list_press(struct du_ui *u, struct du_widget *w, int button, int x, int y
         du_invalidate(u, l.area);
         return 1;
     }
-    int dbl = !(w->list_options & DU_LIST_SINGLE_CLICK) && index >= 0 && u->last_click_widget == w->id && u->last_click_index == index &&
+    int dbl = (!(w->list_options & DU_LIST_SINGLE_CLICK) || (u->modifiers&DU_ALT)) && index >= 0 && u->last_click_widget == w->id && u->last_click_index == index &&
               u->now - u->last_click_ns < ((uint64_t)u->input_double_ms*1000000ull) &&
               x - u->last_click_x <= 4 && u->last_click_x - x <= 4 && y - u->last_click_y <= 4 && u->last_click_y - y <= 4;
     if (index >= 0) w->active = (unsigned)index;

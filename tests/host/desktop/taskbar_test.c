@@ -937,11 +937,88 @@ static void numeric_internal_fields(void)
     numeric_euro();assert(console_chars==1);console_active=0;
     clean();puts("PASS fx-rfix-gaps raw numeric Alt reaches console INPUT_RECORD, wizard target/name/path and Run Browse filename");
 }
+static void properties_gestures(void)
+{
+    setup();
+    /* Raw mouse and keyboard must inspect the same desktop object. */
+    for (int style=0;style<2;style++) for (int i=0;i<3;i++) {
+        d.sh.cfg.folder_single_click=style;
+        struct desk_box b=d.sh.icons[i].box;
+        d.sh.click_icon=-1; d.now_ns+=1000000000ull;
+        unsigned before=launch_count;
+        key(DU_KEY_LALT,1); left(b.x+b.w/2,b.y+20); d.now_ns+=20000000ull;
+        left(b.x+b.w/2,b.y+20); key(DU_KEY_LALT,0);
+        assert(launch_count==before+1);
+        char program[64],argument[96]; strcpy(program,launched); strcpy(argument,launched_arg);
+        alt(DU_KEY_ENTER);
+        assert(launch_count==before+2 && !strcmp(program,launched) && !strcmp(argument,launched_arg));
+    }
+    d.sh.cfg.folder_single_click=0;
+    /* Start's selected launcher wins over the selected desktop icon. */
+    desk_menu_open(&d,SH_MENU_PROGRAMS,10,10);
+    struct sh_menu *m=&d.sh.menus[d.sh.levels-1]; int found=-1;
+    for (int i=0;i<m->count;i++) if (m->items[i].action==SH_ACT_LAUNCH &&
+        !strcmp(d.programs[m->items[i].arg].name,"ciuknote")) { found=i; break; }
+    assert(found>=0); m->hot=found; unsigned before=launch_count;
+    alt(DU_KEY_ENTER);
+    assert(launch_count==before+1 && !d.sh.levels && !strcmp(launched,"files") && strstr(launched_arg,"--builtin-properties") && strstr(launched_arg,"--builtin-program=ciuknote"));
+    /* Menu key and Shift+F10 expose the same launcher menu. */
+    for (int shift=0;shift<2;shift++) {
+        desk_menu_open(&d,SH_MENU_PROGRAMS,10,10); d.sh.menus[d.sh.levels-1].hot=found;
+        if (shift) with(DU_KEY_LSHIFT,DU_KEY_F10); else tap(KEY_MENU);
+        assert(d.sh.levels && d.sh.menus[0].kind==SH_MENU_BUILTIN_ITEM);
+        pick("Properties"); assert(strstr(launched_arg,"--builtin-program=ciuknote"));
+    }
+    /* Persisted Start entries use their own source through every key route. */
+    assert(!d.sh.custom);d.sh.custom=calloc(1,sizeof(*d.sh.custom));assert(d.sh.custom);
+    d.sh.custom->count=1;d.sh.custom->entries[0].folder=-1;
+    strcpy(d.sh.custom->entries[0].path,"/Documents/Start/Editor.lnk");
+    for (int route=0;route<3;route++) {
+        desk_menu_open(&d,SH_MENU_PROGRAMS,10,10);m=&d.sh.menus[d.sh.levels-1];
+        m->count=1;m->hot=0;m->items[0]=(struct sh_item){.action=SH_ACT_SHELL_ITEM,.arg=0};
+        if (!route) alt(DU_KEY_ENTER);
+        else {
+            if (route==1) tap(KEY_MENU); else with(DU_KEY_LSHIFT,DU_KEY_F10);
+            assert(d.sh.menus[0].kind==SH_MENU_START_ITEM);pick("Properties");
+        }
+        assert(!strcmp(launched_arg,"--properties=/Documents/Start/Editor.lnk"));
+    }
+    free(d.sh.custom);d.sh.custom=NULL;
+    /* A fallback desktop launcher gets the same persisted editor as Start. */
+    int icon=d.sh.icon_count++;d.sh.icons=realloc(d.sh.icons,(size_t)d.sh.icon_count*sizeof(*d.sh.icons));assert(d.sh.icons);
+    d.sh.icons[icon]=(struct sh_icon){.action=SH_ACT_LAUNCH,.box={400,400,90,80}};
+    strcpy(d.sh.icons[icon].program,"ciuknote");strcpy(d.sh.icons[icon].label,"Editor");
+    d.sh.click_icon=-1;d.now_ns+=1000000000ull;
+    key(DU_KEY_LALT,1);left(445,420);d.now_ns+=20000000ull;left(445,420);key(DU_KEY_LALT,0);
+    assert(!strcmp(launched,"files") && strstr(launched_arg,"--builtin-properties") && strstr(launched_arg,"--builtin-program=ciuknote"));
+    clean(); puts("PASS fx-w98func desktop Alt+double-click and Alt+Enter, Start Alt+Enter and both context keys inspect the selected object");
+}
+static void task_creation_order(void)
+{
+    setup();int a=window_new(42,"files"),b=window_new(43,"calc"),c=window_new(44,"ciuknote");
+    desk_drop_client(&d,a);int reused=window_new(45,"files");assert(reused==a);
+    assert(desk_task_button(&d,b).x<desk_task_button(&d,c).x && desk_task_button(&d,c).x<desk_task_button(&d,reused).x);
+    uint64_t sequence=d.clients[c].task_order;desk_minimize(&d,c);desk_focus(&d,b);
+    assert(d.clients[c].task_order==sequence && desk_task_button(&d,c).x<desk_task_button(&d,reused).x);
+    with(DU_KEY_LCTRL,DU_KEY_ESC);tap(DU_KEY_ESC);tap(DU_KEY_TAB);assert(d.sh.task_pick==b);
+    tap(DU_KEY_RIGHT);assert(d.sh.task_pick==c);tap(DU_KEY_RIGHT);assert(d.sh.task_pick==reused);
+    tap(DU_KEY_LEFT);assert(d.sh.task_pick==c);tap(DU_KEY_ESC);
+    /* Force overflow without changing the image or rebuilding. The keyboard
+     * selected task must stay visible after it has parked window focus. */
+    int last=reused;for (unsigned n=0;n<8;n++)last=window_new(50+n,"files");
+    d.width=180;desk_focus(&d,last);assert(desk_task_button(&d,last).w && !desk_task_button(&d,b).w);
+    win(DU_KEY_TAB);assert(d.sh.task_pick==b && desk_task_button(&d,b).w);
+    tap(DU_KEY_END);assert(d.sh.task_pick==last && desk_task_button(&d,last).w && !desk_task_button(&d,b).w);
+    tap(DU_KEY_ESC);d.width=W;
+    clean();puts("PASS fx-w98func taskbar creation order, reused slots, minimize/activation stability, keyboard traversal and overflow focus");
+}
 int main(void)
 {
     const char *regression=getenv("CIUKI_RFIX_CASE");
     if (regression && !strcmp(regression,"numeric")) { numeric_internal_fields(); return 0; }
     if (regression && !strcmp(regression,"indicator")) { gaps_input(); return 0; }
+    properties_gestures();
+    task_creation_order();
     numeric_internal_fields();
     gaps_input();
     ux1_shell();

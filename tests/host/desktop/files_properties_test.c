@@ -291,6 +291,42 @@ static void composed_cases(void)
     assert(fm_builtin_source(&fake_vfs,again,"/Documents","../bad","", "Bad")==-EINVAL);
     puts("PASS fx-props composed General/PIF tabs, staged cross-tab edits, Apply/Cancel, private DOS Find Target selection, synthetic link persistence");
 }
+static void property_gestures(void)
+{
+    assert(!files_navigate(&app,"/Documents")); files_test_wait(&app);
+    struct du_event details={.type=DU_EV_ACTIVATE,.id=20}; files_event(&ui,&details,&app);
+    const char *names[]={"Long name.txt","Sub","Editor.lnk","Program.exe","GAME.EXE","hello.vbs"};
+    uint64_t now=UINT64_C(50000000000);
+    for (unsigned n=0;n<sizeof(names)/sizeof(*names);n++) {
+        int index=fm_select_name(&app.model,names[n],0); assert(index>=0);
+        app.model.single_click=n%2;
+        du_focus(&ui,107); files_update(&app);
+        struct du_widget *list=du_get(&ui,107); du_list_ensure(list,(unsigned)index);
+        struct du_rect r=du_list_row(list,(unsigned)index); assert(r.w && r.h);
+        expect_worker=1;
+        struct ciuki_input_event input={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LALT,.value=1,.monotonic_ns=now}; du_input(&ui,&input);
+        input=(struct ciuki_input_event){.type=CIUKI_INPUT_MOTION,.value=r.x+12,.value2=r.y+r.h/2,.monotonic_ns=now}; du_input(&ui,&input);
+        for (int click=0;click<2;click++) for (int down=1;down>=0;down--) {
+            input=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=1,.value=down,.monotonic_ns=now+=10000000}; du_input(&ui,&input);
+        }
+        input=(struct ciuki_input_event){.type=CIUKI_INPUT_KEY,.code=DU_KEY_LALT,.value=0}; du_input(&ui,&input);
+        finish_job(); assert(!strcmp(app.job.sources[0]+strlen("/Documents/"),names[n]));
+        assert(app.property_have_link==(n==2)); cancel();
+        input.value=1; du_input(&ui,&input); press(DU_KEY_ENTER); input.value=0; du_input(&ui,&input);
+        finish_job(); assert(!strcmp(fm_basename(app.job.sources[0]),names[n])); cancel(); expect_worker=0;
+        now+=1000000000;
+    }
+    /* A file can remain selected in the list while the tree has focus. */
+    app.model.single_click=0;
+    fm_select_name(&app.model,"Long name.txt",0); files_update(&app); du_focus(&ui,105);
+    struct du_widget *tree=du_get(&ui,105); assert(tree);
+    unsigned node=0; for (;node<app.tree_count;node++) if (!strcmp(app.tree[node].path,"/Documents/Sub")) break;
+    assert(node<app.tree_count); tree->active=node;
+    struct ciuki_input_event input={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LALT,.value=1}; du_input(&ui,&input);
+    press(DU_KEY_ENTER); input.value=0; du_input(&ui,&input);
+    finish_job(); assert(!strcmp(app.job.sources[0],"/Documents/Sub")); cancel();
+    puts("PASS fx-w98func raw Alt+double-click and Alt+Enter file/folder/link/PE/DOS/script identity, Cancel and focused tree Properties");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2); main_thread=pthread_self(); fake_reset(); fake_image_tree();
@@ -483,6 +519,7 @@ int main(int argc,char **argv)
     assert(strstr(ui.dialog.text,"Cannot apply changes:") && app.property_script_timeout==0); fake_readonly[0]=0; cancel();
     fx_props_cases(argv[1]);
     composed_cases();
+    property_gestures();
     files_destroy(&app); du_dialog_close(&ui); fake_assert_clean();
     puts("PASS G6 Properties: file/folder/drive, allocation, alias/dates, Cancel/Apply/OK, error retry, read-only, labels, Tools, Ctrl+Tab, hidden/system and raw totals; script Script page and .wsh");
     return 0;

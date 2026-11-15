@@ -3540,6 +3540,26 @@ static void bin_properties(struct files_app *a)
 
 static void properties(struct files_app *a)
 {
+    /* Namespace objects have no filesystem path. Keep inspection on their
+     * actual object rather than submitting an empty FM_PROPERTIES job. */
+    if (fm_selected(&a->model,NULL)==1) for (unsigned i=0;i<a->model.count;i++) {
+        if (!a->model.entries[i].selected) continue;
+        const struct fm_shell_item *item=fm_entry_shell(&a->model,i);
+        if (!item) break;
+        if (!strcmp(item->icon,"place:documents")) { files_documents_properties(a); return; }
+        if (fm_is_recycle(item->target)) { bin_properties(a); return; }
+        if ((!item->target[0] && item->folder) || !strcmp(item->target,FM_NETWORK)) {
+            char *argv[]={"control",!item->target[0] ? "--panel=system" : "--panel=network",NULL};
+            int r=spawn(a,"/Programs/control",argv); if (r<0) files_launch_failed(a,r);
+        } else if (item->target[0] && !fm_is_namespace(item->target)) files_properties_path(a,item->target);
+        else if (!strcmp(item->program,"/Programs/printers") && !strncmp(item->argument[0],"--queue=",8)) {
+            char identity[FM_NAME+32];
+            snprintf(identity,sizeof(identity),"--printer=%s:%s",item->argument[0]+8,item->name);
+            char *argv[]={"printers",identity,"--properties",NULL};
+            int r=spawn(a,item->program,argv); if (r<0) files_launch_failed(a,r);
+        } else shell_item_open(a,item);
+        return;
+    }
     if (fm_is_recycle(a->model.path)) {
         if (fm_selected(&a->model, NULL)) bin_item_properties(a, a->model.active < a->model.count && a->model.entries[a->model.active].selected ? a->model.active : 0);
         else bin_properties(a);
@@ -3806,6 +3826,17 @@ static void command(struct files_app *a, int id)
     m->find_length = 0;
     if (a->rename_index >= 0 && id != C_RENAME) rename_commit(a);
     if (du_dialog_id(a->ui)) return;
+    /* Alt+Enter and the File menu must inspect the focused tree/place
+     * object, just as its context menu does, even if the list selects a file. */
+    if (id==C_PROPERTIES && !a->loading && (du_focused(a->ui)==W_TREE || du_focused(a->ui)==W_PLACES)) {
+        int focus=du_focused(a->ui); unsigned index=W(a,focus)->active;
+        if ((focus==W_TREE && index>=a->tree_count) || (focus==W_PLACES && index>=a->place_count)) return;
+        const char *path=focus==W_TREE?a->tree[index].path:a->places[index].path;
+        snprintf(a->tree_target,sizeof(a->tree_target),"%s",path);
+        a->tree_target_kind=focus==W_TREE?a->tree[index].kind:
+            !path[0]?FILES_NODE_COMPUTER:!strcmp(path,FM_CONTROL)?FILES_NODE_CONTROL:FILES_NODE_FOLDER;
+        id=C_TREE_PROPERTIES;
+    }
     if (id>=C_HISTORY_BASE && id<C_HISTORY_BASE+FM_HISTORY) {
         int at=id-C_HISTORY_BASE;
         if (!a->loading && (unsigned)at<m->history_count) scan_submit(a,SCAN_HISTORY,NULL,at-(int)m->history_at);
@@ -4678,6 +4709,18 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         }
         break;
     case DU_EV_OPEN:
+        /* RK Appendix G: Alt+double-click inspects the object. It takes
+         * precedence over Explore, separate windows and drive AutoPlay. */
+        if (e->id==W_LIST && e->index>=0 && !a->loading &&
+            (unsigned)e->index<a->model.count && (e->modifiers&DU_ALT)) {
+            command(a,C_PROPERTIES);
+            break;
+        }
+        if (e->id==W_TREE && e->index>=0 && !a->loading &&
+            (unsigned)e->index<a->tree_count && (e->modifiers&DU_ALT)) {
+            command(a,C_PROPERTIES);
+            break;
+        }
         if (e->id==W_LIST && e->index>=0 && !a->loading && !e->keyboard &&
             (unsigned)e->index<a->model.count && (e->modifiers&DU_SHIFT) &&
             a->model.entries[e->index].meta.type==FM_DIR && !a->model.entries[e->index].bin) {

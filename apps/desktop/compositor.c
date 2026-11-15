@@ -361,14 +361,22 @@ int desk_toolbar_extent(const struct desktop *d)
     struct desk_box b=desk_taskbar(d),last=slots[n-1].box;
     return d->sh.cfg.taskbar_edge>=CFG_BAR_LEFT ? last.y+last.h-b.y : last.x+last.w-b.x;
 }
+static unsigned task_position(const struct desktop *d,int index)
+{
+    unsigned position=0;
+    for (int i=0;i<DESK_CLIENTS;i++) if (desk_task_visible(&d->clients[i]) &&
+        (d->clients[i].task_order<d->clients[index].task_order ||
+         (d->clients[i].task_order==d->clients[index].task_order && i<index))) position++;
+    return position;
+}
 struct desk_box desk_task_button(const struct desktop *d, int index)
 {
     unsigned count=0, position=0;
     if (index<0 || index>=DESK_CLIENTS || !desk_task_visible(&d->clients[index])) return (struct desk_box){0,0,0,0};
     for (int i=0; i<DESK_CLIENTS; i++) if (desk_task_visible(&d->clients[i])) {
-        if (i<index) position++;
         count++;
     }
+    position=task_position(d,index);
     if (d->sh.cfg.taskbar_autohide && d->sh.bar_hidden) return (struct desk_box){0};
     struct desk_box b=desk_taskbar(d);
     int vertical=d->sh.cfg.taskbar_edge>=CFG_BAR_LEFT;
@@ -386,8 +394,9 @@ struct desk_box desk_task_button(const struct desktop *d, int index)
     int fit=available/min_extent; if (fit<1) fit=1;
     if (columns>fit) {
         int page_tasks=fit*rows, active=-1;
-        if (d->focus>=0 && d->focus<DESK_CLIENTS && desk_task_visible(&d->clients[d->focus])) {
-            active=0; for (int i=0;i<d->focus;i++) active+=desk_task_visible(&d->clients[i]);
+        int current=d->sh.taskbar_key ? d->sh.task_pick : d->focus;
+        if (current>=0 && current<DESK_CLIENTS && desk_task_visible(&d->clients[current])) {
+            active=(int)task_position(d,current);
         }
         int page=active>=0 ? active/page_tasks : 0;
         if ((int)position/page_tasks!=page) return (struct desk_box){0,0,0,0};

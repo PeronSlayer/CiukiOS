@@ -246,6 +246,7 @@ struct desk_client {
     uint32_t minor, resize_serial, applied_serial;
     uint32_t min_width, min_height, max_width, max_height, step_width, step_height;
     uint64_t ping_sent_ns, next_ping_ns, order;
+    uint64_t task_order; /* stable creation order; activation changes only order */
     uint64_t rx_empty_ns; /* transport root: this receive turn's EAGAIN, zero if incomplete */
     int rx_tracked;       /* real receive turns, versus direct protocol fixtures */
     struct ciuki_surface_info info;
@@ -768,6 +769,7 @@ struct desktop {
     struct desk_child children[DESK_CLIENTS];
     /* f2-33: task-manager extension and its runtime-selected gate scenario. */
     uint32_t next_window_id, self_pid;
+    uint64_t next_task_order;
     int authority_fd, tasks_test, tasks_stage, tasks_checkpoint;
     uint32_t tasks_pid, tasks_demo_pid, tasks_demo_window;
     /* Desktop shell (shell.h): settings, menus, icons, tray, built-in windows. */

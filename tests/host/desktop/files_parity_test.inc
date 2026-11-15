@@ -149,6 +149,8 @@ static void parity_roots(void)
     /* Printers: Add Printer first, then the spooler's printers (its default when unconfigured). */
     assert(app.model.count==2 && !strcmp(app.model.entries[0].name,"Add Printer") && !strcmp(fm_entry_shell(&app.model,1)->name,"Generic / Text Only"));
     open.index=1; files_event(&ui,&open,&app); settle(); assert(!strcmp(spawned[0],"/Programs/printers") && !strcmp(spawned[1],"--queue=0"));
+    fm_select(&app.model,1,0); files_update(&app);du_focus(&ui,LIST);chord(DU_KEY_LALT,DU_KEY_ENTER);
+    assert(!strcmp(spawned[0],"/Programs/printers") && !strcmp(spawned[1],"--printer=0:Generic / Text Only") && !strcmp(spawned[2],"--properties"));
     open.index=0; files_event(&ui,&open,&app); settle(); assert(!strcmp(spawned[1],"--add"));
     activate(3); assert(!app.model.path[0]);
     /* Network Neighborhood: Entire Network, this workgroup's computers, their shares. */
@@ -175,6 +177,11 @@ static void parity_roots(void)
     assert(app.model.count==5 && !strcmp(app.model.entries[0].name,"My Computer") && !strcmp(app.model.entries[1].name,"My Documents") &&
            !strcmp(app.model.entries[2].name,"Network Neighborhood") && !strcmp(app.model.entries[3].name,"Recycle Bin") && !strcmp(app.model.entries[4].name,"notes.txt"));
     fm_select(&app.model,0,0); files_update(&app); assert(widget(7)->disabled && widget(CUT)->disabled);
+    du_focus(&ui,LIST);chord(DU_KEY_LALT,DU_KEY_ENTER);
+    assert(!strcmp(spawned[0],"/Programs/control") && !strcmp(spawned[1],"--panel=system"));
+    fm_select(&app.model,2,0);files_update(&app);chord(DU_KEY_LALT,DU_KEY_ENTER);
+    assert(!strcmp(spawned[1],"--panel=network"));
+    fm_select(&app.model,0,0);files_update(&app);
     open.index=0; files_event(&ui,&open,&app); settle(); assert(!app.model.path[0] && !widget(3)->disabled);
     activate(3); assert(!strcmp(app.model.path,"/Documents/Desktop"));
     frame("explorer-desktop-namespace");

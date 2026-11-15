@@ -91,9 +91,13 @@ static void cascade_click(unsigned menu,int parent,int child)
 }
 static int network_calls[4], network_result;
 static int network(struct files_app *a,int command) { (void)a; assert(command>=1 && command<=3); network_calls[command]++; return network_result; }
-static char spawned[2][64];
+static char spawned[3][128];
 static int spawn(struct files_app *a,const char *program,char *const argv[])
-{ (void)a; snprintf(spawned[0],64,"%s",program); snprintf(spawned[1],64,"%s",argv[1]?argv[1]:""); return 7; }
+{
+    (void)a; snprintf(spawned[0],sizeof(spawned[0]),"%s",program);
+    snprintf(spawned[1],sizeof(spawned[1]),"%s",argv[1]?argv[1]:"");
+    snprintf(spawned[2],sizeof(spawned[2]),"%s",argv[1] && argv[2]?argv[2]:""); return 7;
+}
 static void job_wait(void)
 {
     for (unsigned i=0;app.job_active && i<5000;i++) {

@@ -1211,6 +1211,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         c->step_width = p.step_width; c->step_height = p.step_height;
         if (!++d->next_window_id) ++d->next_window_id;
         c->window_id = d->next_window_id;
+        c->task_order=++d->next_task_order;
         memcpy(c->title, p.title, sizeof(c->title));
         c->frame = desk_frame(s.width, s.height, 0, DESK_BAR);
         if ((c->v3_style&3)==DESK_V3_POPUP) c->frame=(struct desk_box){0,DESK_BAR,(int32_t)s.width,(int32_t)s.height};
@@ -4605,6 +4606,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                     c->v3_style=p.style; c->next_ping_ns=d->now_ns+1000000000ull;
                     if (!++d->next_window_id) ++d->next_window_id;
                     c->window_id=d->next_window_id; c->order=++d->order;
+                    c->task_order=++d->next_task_order;
                     c->owner_id=owner>=0 ? d->clients[owner].window_id : 0;
                     if (owner>=0 && (d->clients[owner].v3_style&DESK_V3_TOPMOST)) p.style|=DESK_V3_TOPMOST;
                     memcpy(c->title,p.title,sizeof(c->title)); anchor->v3_last[id-1]=generation;
