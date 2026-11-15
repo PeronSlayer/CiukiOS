@@ -212,7 +212,16 @@
  SOURCES = \
 --- a/dlls/wined3d/adapter_gl.c
 +++ b/dlls/wined3d/adapter_gl.c
-@@ -319,7 +319,8 @@
+@@ -134,6 +134,8 @@
+     {"GL_ARB_texture_compression_rgtc",     ARB_TEXTURE_COMPRESSION_RGTC  },
+     {"GL_ARB_texture_cube_map",             ARB_TEXTURE_CUBE_MAP          },
+     {"GL_ARB_texture_cube_map_array",       ARB_TEXTURE_CUBE_MAP_ARRAY    },
++    {"GL_ARB_texture_env_add",              ARB_TEXTURE_ENV_ADD           },
++    {"GL_EXT_texture_env_add",              ARB_TEXTURE_ENV_ADD           },
+     {"GL_ARB_texture_env_combine",          ARB_TEXTURE_ENV_COMBINE       },
+     {"GL_ARB_texture_env_dot3",             ARB_TEXTURE_ENV_DOT3          },
+     {"GL_ARB_texture_filter_anisotropic",   ARB_TEXTURE_FILTER_ANISOTROPIC},
+@@ -319,7 +321,8 @@
 
      /* We need a fake window as a hdc retrieved using GetDC(0) can't be used for much GL purposes. */
      ctx->wnd = CreateWindowA(WINED3D_OPENGL_WINDOW_CLASS_NAME, "WineD3D fake window",
@@ -222,7 +231,7 @@
      if (!ctx->wnd)
      {
          ERR("Failed to create a window.\n");
-@@ -339,7 +340,8 @@
+@@ -339,7 +342,8 @@
      pfd.nVersion = 1;
      pfd.dwFlags = PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER | PFD_DRAW_TO_WINDOW; /* PFD_GENERIC_ACCELERATED */
      pfd.iPixelType = PFD_TYPE_RGBA;
@@ -232,7 +241,7 @@
      pfd.iLayerType = PFD_MAIN_PLANE;
 
      if (!(iPixelFormat = ChoosePixelFormat(ctx->dc, &pfd)))
-@@ -351,8 +353,10 @@
+@@ -351,8 +355,10 @@
      DescribePixelFormat(ctx->dc, iPixelFormat, sizeof(pfd), &pfd);
      SetPixelFormat(ctx->dc, iPixelFormat, &pfd);
 
@@ -245,7 +254,25 @@
      {
          WARN("Failed to create default context for capabilities initialization.\n");
          goto fail;
-@@ -4209,6 +4213,9 @@
+@@ -3269,6 +3275,7 @@
+         {ARB_TEXTURE_BORDER_CLAMP,         MAKEDWORD_VERSION(1, 3)},
+         {ARB_TEXTURE_COMPRESSION,          MAKEDWORD_VERSION(1, 3)},
+         {ARB_TEXTURE_CUBE_MAP,             MAKEDWORD_VERSION(1, 3)},
++        {ARB_TEXTURE_ENV_ADD,              MAKEDWORD_VERSION(1, 3)},
+         {ARB_DEPTH_TEXTURE,                MAKEDWORD_VERSION(1, 4)},
+         {ARB_POINT_PARAMETERS,             MAKEDWORD_VERSION(1, 4)},
+         {ARB_SHADOW,                       MAKEDWORD_VERSION(1, 4)},
+@@ -3436,6 +3443,9 @@
+         return FALSE;
+     }
+     gl_version = wined3d_parse_gl_version(gl_version_str);
++    /* The original Savage driver lacks same-color factors and SRCALPHASAT.
++     * Keep this tied to the queried renderer, not Wine's guessed PCI identity. */
++    gl_info->legacy_savage = strstr(gl_renderer_str, "Savage") != NULL;
+
+     load_gl_funcs(gl_info);
+
+@@ -4209,6 +4219,9 @@
 
              if (!DescribePixelFormat(dc, format_id, sizeof(pfd), &pfd))
                  continue;
@@ -255,7 +282,28 @@
 
              /* We only want HW acceleration using an OpenGL ICD driver.
               * PFD_GENERIC_FORMAT = slow OpenGL 1.1 GDI software rendering.
-@@ -5340,6 +5347,16 @@
+@@ -4471,6 +4484,20 @@
+     if (caps->PixelShaderVersion >= 2)
+     {
+         caps->PS20Caps.temp_count = max(caps->PS20Caps.temp_count, gl_info->limits.arb_ps_temps);
++    }
++    if (adapter->fragment_pipe == &ffp_fragment_pipeline && wined3d_ffp_legacy_texenv(gl_info))
++    {
++        /* glBlendFunc's standard factors, restricted to the actual Savage
++         * register handlers. Neither these drivers nor this path emulate
++         * missing framebuffer blend factors. */
++        caps->SrcBlendCaps &= ~WINED3DPBLENDCAPS_BLENDFACTOR;
++        caps->DestBlendCaps &= ~WINED3DPBLENDCAPS_BLENDFACTOR;
++        if (gl_info->legacy_savage)
++        {
++            caps->SrcBlendCaps &= ~(WINED3DPBLENDCAPS_SRCCOLOR | WINED3DPBLENDCAPS_INVSRCCOLOR
++                    | WINED3DPBLENDCAPS_SRCALPHASAT);
++            caps->DestBlendCaps &= ~(WINED3DPBLENDCAPS_DESTCOLOR | WINED3DPBLENDCAPS_INVDESTCOLOR);
++        }
+     }
+ }
+
+@@ -5340,6 +5367,16 @@
          return FALSE;
      }
 
@@ -367,7 +415,17 @@
      }
 
      TRACE("Found iPixelFormat=%d for ColorFormat=%s, DepthStencilFormat=%s.\n",
-@@ -5153,7 +5164,7 @@
+@@ -2227,7 +2238,8 @@
+         gl_info->gl_ops.gl.p_glLightModeli(GL_LIGHT_MODEL_LOCAL_VIEWER, GL_TRUE);
+         checkGLcall("glLightModeli(GL_LIGHT_MODEL_LOCAL_VIEWER, GL_TRUE);");
+
+-        gl_info->gl_ops.gl.p_glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);
++        gl_info->gl_ops.gl.p_glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE,
++                wined3d_ffp_legacy_texenv(gl_info) ? GL_MODULATE : GL_COMBINE_EXT);
+         checkGLcall("glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);");
+
+         gl_info->gl_ops.gl.p_glLightModeli(GL_LIGHT_MODEL_COLOR_CONTROL, GL_SEPARATE_SPECULAR_COLOR);
+@@ -5153,7 +5165,7 @@
          {
              struct wined3d_buffer *vb = state->streams[e->stream_idx].buffer;
              e->data.buffer_object = 0;
@@ -376,7 +434,7 @@
          }
      }
  }
-@@ -6046,7 +6057,8 @@
+@@ -6046,7 +6058,8 @@
      level = sub_resource_idx % texture_gl->t.level_count;
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, texture_gl->texture_rgb.name);
      apply_texture_blit_state(gl_info, &texture_gl->texture_rgb, info.bind_target, level, filter);
@@ -386,7 +444,7 @@
 
      wined3d_context_gl_pause_transform_feedback(context_gl, FALSE);
 
-@@ -6108,7 +6120,8 @@
+@@ -6108,7 +6121,8 @@
      }
      checkGLcall("draw");
 
@@ -396,7 +454,7 @@
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, 0);
  }
 
-@@ -6129,7 +6142,8 @@
+@@ -6129,7 +6143,8 @@
      level = sub_resource_idx % texture_gl->t.level_count;
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, texture_gl->texture_rgb.name);
      apply_texture_blit_state(gl_info, &texture_gl->texture_rgb, info.bind_target, level, filter);
@@ -406,7 +464,7 @@
      gl_info->gl_ops.gl.p_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
      checkGLcall("glTexEnvi");
 
-@@ -6150,6 +6164,7 @@
+@@ -6150,6 +6165,7 @@
      gl_info->gl_ops.gl.p_glVertex2i(dst_rect->right, dst_rect->bottom);
      gl_info->gl_ops.gl.p_glEnd();
 
@@ -448,7 +506,55 @@
       * thread freeing "cs" before the FreeLibraryAndExitThread() call. */
 --- a/dlls/wined3d/device.c
 +++ b/dlls/wined3d/device.c
-@@ -5132,14 +5132,14 @@
+@@ -3730,6 +3730,47 @@
+
+     TRACE("device %p, num_passes %p.\n", device, num_passes);
+
++    if (device->adapter->fragment_pipe == &ffp_fragment_pipeline)
++    {
++        const struct wined3d_gl_info *gl_info = &wined3d_adapter_gl_const(device->adapter)->gl_info;
++        if (wined3d_ffp_legacy_texenv(gl_info) && !device_state->shader[WINED3D_SHADER_TYPE_PIXEL])
++        {
++            GLenum mode;
++            HRESULT hr;
++            if (state->rs[WINED3D_RS_ALPHABLENDENABLE])
++            {
++                DWORD src = state->rs[WINED3D_RS_SRCBLEND], dst = state->rs[WINED3D_RS_DESTBLEND];
++                /* The legacy BOTH* source factors override DESTBLEND, just
++                 * as in the original gl_blend_from_d3d(). */
++                if (src == WINED3D_BLEND_BOTHSRCALPHA)
++                {
++                    src = WINED3D_BLEND_SRCALPHA;
++                    dst = WINED3D_BLEND_INVSRCALPHA;
++                }
++                else if (src == WINED3D_BLEND_BOTHINVSRCALPHA)
++                {
++                    src = WINED3D_BLEND_INVSRCALPHA;
++                    dst = WINED3D_BLEND_SRCALPHA;
++                }
++                if (src < WINED3D_BLEND_ZERO || dst < WINED3D_BLEND_ZERO
++                        || src > WINED3D_BLEND_SRCALPHASAT || dst > WINED3D_BLEND_INVDESTCOLOR
++                        || (gl_info->legacy_savage && (src == WINED3D_BLEND_SRCCOLOR
++                                || src == WINED3D_BLEND_INVSRCCOLOR || src == WINED3D_BLEND_SRCALPHASAT
++                                || dst == WINED3D_BLEND_DESTCOLOR || dst == WINED3D_BLEND_INVDESTCOLOR)))
++                    return WINED3DERR_CONFLICTINGRENDERSTATE;
++            }
++            for (i = 0; i < WINED3D_MAX_FFP_TEXTURES; ++i)
++            {
++                if (state->texture_states[i][WINED3D_TSS_COLOR_OP] == WINED3D_TOP_DISABLE)
++                    break;
++                if (FAILED(hr = wined3d_ffp_legacy_texenv_mode(gl_info, state->texture_states[i],
++                        state->textures[i], i, state->rs[WINED3D_RS_COLORKEYENABLE],
++                        state->rs[WINED3D_RS_ALPHABLENDENABLE], &mode)))
++                    return hr;
++            }
++        }
++    }
++
+     for (i = 0; i < WINED3D_MAX_COMBINED_SAMPLERS; ++i)
+     {
+         if (state->sampler_states[i][WINED3D_SAMP_MIN_FILTER] == WINED3D_TEXF_NONE)
+@@ -5132,14 +5173,14 @@
          case WINED3D_RTYPE_BUFFER:
              for (i = 0; i < WINED3D_MAX_STREAMS; ++i)
              {
@@ -1105,7 +1211,21 @@
 
 --- a/dlls/wined3d/wined3d_private.h
 +++ b/dlls/wined3d/wined3d_private.h
-@@ -3319,6 +3319,7 @@
+@@ -2038,6 +2038,13 @@
+ extern const struct wined3d_state_entry_template misc_state_template_gl[];
+ extern const struct wined3d_fragment_pipe_ops none_fragment_pipe;
+ extern const struct wined3d_fragment_pipe_ops ffp_fragment_pipeline;
++/* Private HRESULT names; the public WineD3D header stays pristine. */
++#define WINED3DERR_UNSUPPORTEDCOLOROPERATION MAKE_WINED3DHRESULT(2073)
++#define WINED3DERR_UNSUPPORTEDCOLORARG MAKE_WINED3DHRESULT(2074)
++#define WINED3DERR_UNSUPPORTEDALPHAOPERATION MAKE_WINED3DHRESULT(2075)
++#define WINED3DERR_UNSUPPORTEDALPHAARG MAKE_WINED3DHRESULT(2076)
++#define WINED3DERR_TOOMANYOPERATIONS MAKE_WINED3DHRESULT(2077)
++
+ extern const struct wined3d_fragment_pipe_ops atifs_fragment_pipeline;
+ extern const struct wined3d_fragment_pipe_ops arbfp_fragment_pipeline;
+ extern const struct wined3d_fragment_pipe_ops nvts_fragment_pipeline;
+@@ -3319,6 +3326,7 @@
      struct wined3d_resource resource;
      const struct wined3d_texture_ops *texture_ops;
      struct wined3d_swapchain *swapchain;
@@ -1113,7 +1233,7 @@
      unsigned int pow2_width;
      unsigned int pow2_height;
      UINT layer_count;
-@@ -4020,6 +4021,8 @@
+@@ -4020,6 +4028,8 @@
      const struct wined3d_swapchain_ops *swapchain_ops;
      struct wined3d_device *device;
 
@@ -1310,3 +1430,251 @@
 
  static bool fold_abs(struct hlsl_ctx *ctx, struct hlsl_constant_value *dst,
          const struct hlsl_type *dst_type, const struct hlsl_ir_constant *src)
+--- a/dlls/wined3d/state.c
++++ b/dlls/wined3d/state.c
+@@ -2005,6 +2005,152 @@
+     }
+ }
+
++/* Legacy GL environments couple color and alpha. These are exact equations,
++ * not an emulation of texture-env-combine. Validation and application share
++ * the same mapping; no GL calls are made by the validator. */
++BOOL wined3d_ffp_legacy_texenv(const struct wined3d_gl_info *gl_info)
++{
++    return !gl_info->supported[ARB_TEXTURE_ENV_COMBINE]
++            && !gl_info->supported[EXT_TEXTURE_ENV_COMBINE]
++            && !gl_info->supported[NV_TEXTURE_ENV_COMBINE4];
++}
++
++static BOOL legacy_input_arg(DWORD arg, unsigned int stage)
++{
++    return arg == WINED3DTA_CURRENT || (!stage && arg == WINED3DTA_DIFFUSE);
++}
++
++static BOOL legacy_product_args(DWORD a, DWORD b, unsigned int stage)
++{
++    return (a == WINED3DTA_TEXTURE && legacy_input_arg(b, stage))
++            || (b == WINED3DTA_TEXTURE && legacy_input_arg(a, stage));
++}
++
++HRESULT wined3d_ffp_legacy_texenv_mode(const struct wined3d_gl_info *gl_info,
++        const DWORD *tss, const struct wined3d_texture *texture, unsigned int stage,
++        BOOL color_key, BOOL alpha_blend, GLenum *mode)
++{
++    DWORD color = tss[WINED3D_TSS_COLOR_OP], alpha = tss[WINED3D_TSS_ALPHA_OP];
++    DWORD c1 = tss[WINED3D_TSS_COLOR_ARG1], c2 = tss[WINED3D_TSS_COLOR_ARG2];
++    DWORD a1 = tss[WINED3D_TSS_ALPHA_ARG1], a2 = tss[WINED3D_TSS_ALPHA_ARG2];
++    unsigned int alpha_result; /* 0 input, 1 texture, 2 product. */
++    DWORD selected;
++    BOOL has_alpha;
++
++    *mode = 0;
++    if (color == WINED3D_TOP_DISABLE)
++        return WINED3D_OK;
++    if (stage >= gl_info->limits.ffp_textures)
++        return WINED3DERR_TOOMANYOPERATIONS;
++    if (tss[WINED3D_TSS_RESULT_ARG] != WINED3DTA_CURRENT)
++        return WINED3DERR_UNSUPPORTEDCOLORARG;
++
++    switch (color)
++    {
++        case WINED3D_TOP_SELECT_ARG1:
++        case WINED3D_TOP_SELECT_ARG2:
++            selected = color == WINED3D_TOP_SELECT_ARG1 ? c1 : c2;
++            if (selected == WINED3DTA_TEXTURE)
++                *mode = GL_REPLACE;
++            else if (!legacy_input_arg(selected, stage))
++                return WINED3DERR_UNSUPPORTEDCOLORARG;
++            break;
++        case WINED3D_TOP_MODULATE:
++        case WINED3D_TOP_ADD:
++            if (color == WINED3D_TOP_ADD && !gl_info->supported[ARB_TEXTURE_ENV_ADD])
++                return WINED3DERR_UNSUPPORTEDCOLOROPERATION;
++            if (!legacy_product_args(c1, c2, stage))
++                return WINED3DERR_UNSUPPORTEDCOLORARG;
++            *mode = color == WINED3D_TOP_ADD ? GL_ADD : GL_MODULATE;
++            break;
++        case WINED3D_TOP_BLEND_TEXTURE_ALPHA:
++            if (c1 != WINED3DTA_TEXTURE || !legacy_input_arg(c2, stage))
++                return WINED3DERR_UNSUPPORTEDCOLORARG;
++            *mode = GL_DECAL;
++            break;
++        default:
++            return WINED3DERR_UNSUPPORTEDCOLOROPERATION;
++    }
++
++    has_alpha = texture && texture->resource.format->alpha_size;
++    if (!stage && texture && color_key && !has_alpha
++            && (texture->async.color_key_flags & WINED3D_CKEY_SRC_BLT))
++    {
++        /* The original tex_alphaop color-key fixup uploads an alpha-bearing
++         * texture. Validate that effective alpha equation as well. */
++        has_alpha = TRUE;
++        if (alpha == WINED3D_TOP_DISABLE)
++        {
++            alpha = WINED3D_TOP_SELECT_ARG1;
++            a1 = WINED3DTA_TEXTURE;
++        }
++        else if (alpha == WINED3D_TOP_SELECT_ARG1 && a1 != WINED3DTA_TEXTURE)
++        {
++            if (alpha_blend)
++            {
++                alpha = WINED3D_TOP_MODULATE;
++                a2 = WINED3DTA_TEXTURE;
++            }
++            else a1 = WINED3DTA_TEXTURE;
++        }
++        else if (alpha == WINED3D_TOP_SELECT_ARG2 && a2 != WINED3DTA_TEXTURE)
++        {
++            if (alpha_blend)
++            {
++                alpha = WINED3D_TOP_MODULATE;
++                a1 = WINED3DTA_TEXTURE;
++            }
++            else a2 = WINED3DTA_TEXTURE;
++        }
++    }
++
++    switch (alpha)
++    {
++        case WINED3D_TOP_DISABLE:
++            alpha_result = 0;
++            break;
++        case WINED3D_TOP_SELECT_ARG1:
++        case WINED3D_TOP_SELECT_ARG2:
++            selected = alpha == WINED3D_TOP_SELECT_ARG1 ? a1 : a2;
++            if (selected == WINED3DTA_TEXTURE)
++                alpha_result = 1;
++            else if (legacy_input_arg(selected, stage))
++                alpha_result = 0;
++            else
++                return WINED3DERR_UNSUPPORTEDALPHAARG;
++            break;
++        case WINED3D_TOP_MODULATE:
++            if (!legacy_product_args(a1, a2, stage))
++                return WINED3DERR_UNSUPPORTEDALPHAARG;
++            alpha_result = 2;
++            break;
++        default:
++            return WINED3DERR_UNSUPPORTEDALPHAOPERATION;
++    }
++
++    /* Wine treats a missing texture as a pass-through stage. */
++    if (!texture)
++    {
++        *mode = 0;
++        return WINED3D_OK;
++    }
++    /* Legacy DECAL is only defined for RGB/RGBA. Do not silently reinterpret
++     * alpha-only, bump, paletted or other special texture formats. */
++    if (!texture->resource.format->red_size || !texture->resource.format->green_size
++            || !texture->resource.format->blue_size)
++        return WINED3DERR_UNSUPPORTEDCOLOROPERATION;
++    /* RGB textures supply alpha 1, so modulation of input alpha is the
++     * same equation as preserving it, for every legacy environment. */
++    if (!has_alpha && alpha_result == 2)
++        alpha_result = 0;
++    if ((*mode == GL_REPLACE && alpha_result == (has_alpha ? 1 : 0))
++            || ((*mode == GL_MODULATE || *mode == GL_ADD)
++                    && (alpha_result == 2 || (!has_alpha && alpha_result == 0)))
++            || ((*mode == GL_DECAL || !*mode) && alpha_result == 0))
++        return WINED3D_OK;
++    return WINED3DERR_UNSUPPORTEDALPHAOPERATION;
++}
++
+ /* Setup the texture operations texture stage states */
+ static void set_tex_op(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,
+         BOOL isAlpha, int Stage, enum wined3d_texture_op op, uint32_t arg1, uint32_t arg2, uint32_t arg3)
+@@ -2017,6 +2163,25 @@
+     GLenum scal_target;
+     GLenum opr=0, invopr, src3_target, opr3_target;
+     BOOL Handled = FALSE;
++
++    if (wined3d_ffp_legacy_texenv(gl_info))
++    {
++        GLenum mode;
++        HRESULT hr = wined3d_ffp_legacy_texenv_mode(gl_info, state->texture_states[Stage],
++                wined3d_state_get_ffp_texture(state, Stage), Stage,
++                state->render_states[WINED3D_RS_COLORKEYENABLE],
++                state->blend_state && state->blend_state->desc.rt[0].enable, &mode);
++        if (FAILED(hr) || !mode)
++        {
++            /* An unsupported setup must not retain a previous texture op. */
++            gl_info->gl_ops.gl.p_glDisable(GL_TEXTURE_2D);
++            checkGLcall("disable legacy texture environment");
++            return;
++        }
++        gl_info->gl_ops.gl.p_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, mode);
++        checkGLcall("legacy texture environment");
++        return;
++    }
+
+     TRACE("Alpha?(%d), Stage:%d Op(%s), a1(%d), a2(%d), a3(%d)\n", isAlpha, Stage, debug_d3dtop(op), arg1, arg2, arg3);
+
+@@ -3072,6 +3237,8 @@
+
+     if (stage != mapped_stage) WARN("Using non 1:1 mapping: %d -> %d!\n", stage, mapped_stage);
+
++    if (wined3d_ffp_legacy_texenv(gl_info) && mapped_stage == WINED3D_UNMAPPED_STAGE)
++        return;
+     if (mapped_stage != WINED3D_UNMAPPED_STAGE)
+     {
+         if (tex_used && mapped_stage >= gl_info->limits.ffp_textures)
+@@ -3130,6 +3297,9 @@
+     DWORD op, arg1, arg2, arg0;
+
+     TRACE("Setting alpha op for stage %d\n", stage);
++    if (wined3d_ffp_legacy_texenv(gl_info) && (use_ps(state) || stage >= context->lowest_disabled_stage
++            || mapped_stage == WINED3D_UNMAPPED_STAGE))
++        return;
+     /* Do not care for enabled / disabled stages, just assign the settings. colorop disables / enables required stuff */
+     if (mapped_stage != WINED3D_UNMAPPED_STAGE)
+     {
+@@ -5004,6 +5174,17 @@
+
+     memset(caps, 0, sizeof(*caps));
+     caps->PrimitiveMiscCaps = 0;
++    if (wined3d_ffp_legacy_texenv(gl_info))
++    {
++        caps->TextureOpCaps = WINED3DTEXOPCAPS_DISABLE | WINED3DTEXOPCAPS_SELECTARG1
++                | WINED3DTEXOPCAPS_SELECTARG2 | WINED3DTEXOPCAPS_MODULATE
++                | WINED3DTEXOPCAPS_BLENDTEXTUREALPHA;
++        if (gl_info->supported[ARB_TEXTURE_ENV_ADD])
++            caps->TextureOpCaps |= WINED3DTEXOPCAPS_ADD;
++        caps->max_blend_stages = gl_info->limits.ffp_textures;
++        caps->max_textures = gl_info->limits.ffp_textures;
++        return;
++    }
+     caps->TextureOpCaps = WINED3DTEXOPCAPS_ADD
+             | WINED3DTEXOPCAPS_ADDSIGNED
+             | WINED3DTEXOPCAPS_ADDSIGNED2X
+--- a/dlls/wined3d/wined3d_gl.h
++++ b/dlls/wined3d/wined3d_gl.h
+@@ -128,6 +128,7 @@
+     ARB_TEXTURE_COMPRESSION_RGTC,
+     ARB_TEXTURE_CUBE_MAP,
+     ARB_TEXTURE_CUBE_MAP_ARRAY,
++    ARB_TEXTURE_ENV_ADD,
+     ARB_TEXTURE_ENV_COMBINE,
+     ARB_TEXTURE_ENV_DOT3,
+     ARB_TEXTURE_FILTER_ANISOTROPIC,
+@@ -346,6 +347,7 @@
+
+ struct wined3d_gl_info
+ {
++    BOOL legacy_savage;
+     unsigned int selected_gl_version;
+     unsigned int glsl_version;
+     struct wined3d_gl_limits limits;
+@@ -366,6 +368,11 @@
+
+ void install_gl_compat_wrapper(struct wined3d_gl_info *gl_info, enum wined3d_gl_extension ext);
+ void print_glsl_info_log(const struct wined3d_gl_info *gl_info, GLuint id, BOOL program);
++BOOL wined3d_ffp_legacy_texenv(const struct wined3d_gl_info *gl_info);
++HRESULT wined3d_ffp_legacy_texenv_mode(const struct wined3d_gl_info *gl_info,
++        const DWORD *tss, const struct wined3d_texture *texture, unsigned int stage,
++        BOOL color_key, BOOL alpha_blend, GLenum *mode);
++
+ void set_tex_op_nvrc(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,
+         BOOL is_alpha, int stage, enum wined3d_texture_op op, uint32_t arg1, uint32_t arg2, uint32_t arg3,
+         int texture_idx, DWORD dst);

@@ -78,6 +78,7 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 }
 
 #define D3D_DRIVER_ID 3
+#define D3D_DRAW_OFFSET() (model.gpu.state[0xa28/4]*2)
 #define D3D_REJECTED model.gpu.rejected
 #define D3D_TEXTURE_UPLOADS model.uploaded
 #define D3D_TRIANGLES model.gpu.triangles

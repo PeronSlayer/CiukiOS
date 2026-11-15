@@ -179,6 +179,16 @@ int main(int argc, char **argv)
         du_init(&u, pixels, CP_WIDTH, CP_HEIGHT);
 #ifdef CIUKI_CPUI
         a.host.fonts_path=getenv("CIUKI_CPUI_FONTS");
+        if (!strcmp(pages[p],"sounds")) {
+            /* Load the reviewed scheme through the production initial-open
+             * path: cp_attach resets the theme before building the page. */
+            const char *scheme=getenv("CIUKI_CPUI_SCHEME");
+            if (scheme) {
+                struct ciuki_settings cfg; cfg_defaults(&cfg);
+                assert(!cfg_scheme_use(&cfg,scheme));
+                saved_n=cfg_format(&cfg,saved,sizeof(saved)); assert(saved_n);
+            }
+        }
 #endif
         u.focused_window = 1;
         assert(!cp_attach(&a, &u, cp_page_index(pages[p])));

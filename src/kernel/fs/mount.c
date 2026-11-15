@@ -2585,7 +2585,14 @@ void storage_init(void)
     struct blkdev *fixed[STORAGE_DISKS]={0};
     for(unsigned slot=0;slot<STORAGE_DISKS;slot++)if(devices[slot] && !devices[slot]->atapi)fixed[slot]=&devices[slot]->block;
     e=storage_add_disks(s,fixed);
-    if(e){klog("[storage] fixed enumeration unavailable error=%d",e);return;}
+    /* It fails only before any disk is scanned (no scan memory): each fixed
+     * disk records that scan failure, as a per-disk error did before the
+     * one-call enumeration, and optical media, the identity record, boot
+     * services and the already created writer tasks still start. */
+    if(e){
+        klog("[storage] fixed enumeration unavailable error=%d",e);
+        for(unsigned slot=0;slot<STORAGE_DISKS;slot++)if(fixed[slot] && !s->disk_errors[slot])s->disk_errors[slot]=e;
+    }
     for (unsigned slot = 0; slot < STORAGE_DISKS; slot++) {
         struct ata_device *dev = devices[slot];
         if (!dev || dev->atapi) continue;

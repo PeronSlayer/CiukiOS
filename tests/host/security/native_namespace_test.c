@@ -85,7 +85,7 @@ static int32_t sys_rename(struct actor *a,const char *from,const char *to)
 static int32_t sys_rw(struct actor *a,int32_t fd,bool write,const char *data,uint32_t n)
 { as(a); if(write) CHECK(!ua_write(a->p->memory,DATA,data,n)); return call(write?CIUKI_SYS_WRITE:CIUKI_SYS_READ,(uint32_t)fd,DATA,n,0,0); }
 static int32_t sys_close(struct actor *a,int32_t fd) { as(a); return call(CIUKI_SYS_CLOSE,(uint32_t)fd,0,0,0,0); }
-__attribute__((unused)) static int32_t sys_getdents(struct actor *a,int32_t fd) { as(a); return call(CIUKI_SYS_GETDENTS,(uint32_t)fd,DATA,sizeof(struct ciuki_dirent),0,0); }
+static int32_t sys_getdents(struct actor *a,int32_t fd) { as(a); return call(CIUKI_SYS_GETDENTS,(uint32_t)fd,DATA,sizeof(struct ciuki_dirent),0,0); }
 static uint32_t w32(struct actor *a,unsigned action,const char *path,uint32_t access,unsigned disposition,uint32_t *result)
 {
     as(a); aput(a,USER,path);
@@ -159,6 +159,10 @@ static void tree(void)
     kernel_file("C:" SYS "/Compat/Windows/SYSTEM/kernel32.dll","builtin");
     kernel_file("C:" SYS "/Compat/Windows/WIN.INI","[windows]");
     kernel_file("C:" SYS "/Applications/terminal/terminal","native app");
+    kernel_file("C:" SYS "/Applications/files","files app");
+    kernel_file("C:" SYS "/Applications/shadow","view app");
+    kernel_file("C:/Programs/shadow","physical app");
+    kernel_file("C:" SYS "/Applications/hidden","not a view");
     kernel_file("C:/Programs/Tool/tool.exe","program bytes");
     kernel_file("C:" SYS "/Win32/kernel32.dll","builtin store");
     kernel_file("C:/System/VMM.ELF","kernel image");
@@ -169,6 +173,9 @@ static void bind(void)
     static const char marker[]="CIUKI-NATIVE-LAYOUT 1\n"
         "view\t/PROGRA~1\t/Programs\n"
         "view\t/Programs/terminal\t" SYS "/Applications/terminal\n"
+        "view\t/Programs/files\t" SYS "/Applications/files\n"
+        "view\t/Programs/gone\t" SYS "/Applications/gone\n"
+        "view\t/Programs/shadow\t" SYS "/Applications/shadow\n"
         "end\n";
     /* The boot decision (R3-4): no marker is layout 0; the builder's marker on a complete native tree
      * selects layout 1 with the built-in views plus the marker's. */
@@ -276,6 +283,7 @@ static void test_native(void)
     expect(&bob,"/Documents/shared.txt","shared data");
     expect(&bob,"/Program Files/Tool/tool.exe","program bytes");
     expect(&bob,"/PROGRA~1/Tool/tool.exe","program bytes");
+    expect(&bob,"/Programs/files","files app");
     expect(&bob,"/Programs/terminal/terminal","native app");
     expect(&bob,"/Programs/Tool/tool.exe","program bytes");
     expect(&bob,"/Windows/../Programs/Tool/tool.exe","program bytes"); /* logical parent of the view */
@@ -298,6 +306,62 @@ static void test_native(void)
     CHECK(!px_chdir(bob.p,"/"));
     expect(&bob,"Windows/SYSTEM/kernel32.dll","builtin"); /* relative to the root: the view still applies */
     puts("L3 native resolver: root/nested/case/short-name/bundled views, logical '..', pinned anchor, cwd-relative PASS");
+}
+/* img53L: a listing of a logical folder shows its nested views (the desktop's
+ * program inventory opendir("/Programs") found no bundled program on the
+ * first layout-1 image: AutoPlay "pid=-2", Control Panel never launched). */
+static unsigned list_names(struct actor *a,const char *path,char names[][64],unsigned capacity)
+{
+    int32_t fd=sys_open(a,path,O_RDONLY); if(fd<0) { printf("open %s = %d\n",path,fd); CHECK(fd>=0); return 0; }
+    unsigned count=0;
+    for(;;) {
+        int32_t n=sys_getdents(a,fd); CHECK(n>=0); if(n<=0) break;
+        struct ciuki_dirent entry; CHECK(!ua_read(a->p->memory,&entry,DATA,sizeof(entry)));
+        CHECK(entry.d_namlen<64);
+        if(count<capacity) { memcpy(names[count],entry.d_name,entry.d_namlen); names[count][entry.d_namlen]=0; }
+        count++;
+    }
+    CHECK(!sys_close(a,fd));
+    return count;
+}
+static unsigned listed(char names[][64],unsigned count,const char *name)
+{ unsigned k=0; for(unsigned i=0;i<count;i++) if(!strcmp(names[i],name)) k++; return k; }
+static void test_view_listing(void)
+{
+    char names[32][64]; unsigned count=list_names(&bob,"/Programs",names,32);
+    CHECK(count<=32);
+    CHECK(listed(names,count,"Tool")==1);     /* the physical program folder */
+    CHECK(listed(names,count,"terminal")==1); /* bundled directory entry */
+    CHECK(listed(names,count,"files")==1);    /* bundled file entry (the desktop's ELF) */
+    CHECK(listed(names,count,"shadow")==1);   /* a physical name behind a view: listed once */
+    CHECK(!listed(names,count,"gone"));       /* a view without its target */
+    CHECK(!listed(names,count,"hidden"));     /* Applications content that is not a view */
+    /* Each listed name opens and stats through the same views (desk scan_inventory). */
+    expect(&bob,"/Programs/shadow","view app");
+    expect(&bob,"/Programs/files","files app");
+    /* The physical folder of a view lists only its own entries; a folder
+     * without nested views is unchanged. */
+    count=list_names(&bob,SYS "/Applications",names,32);
+    CHECK(listed(names,count,"files")==1 && listed(names,count,"hidden")==1 && !listed(names,count,"Tool"));
+    count=list_names(&bob,"/Programs/Tool",names,32);
+    CHECK(count==3 && listed(names,count,"tool.exe")==1);
+    /* The legacy alias of the folder lists the same names. */
+    count=list_names(&bob,"/Program Files",names,32);
+    CHECK(listed(names,count,"files")==1 && listed(names,count,"terminal")==1 && listed(names,count,"Tool")==1);
+    /* The table helpers directly. */
+    const char *target=0;
+    CHECK(nl_namespace_child_hidden(views,"/Programs","SHADOW") && !nl_namespace_child_hidden(views,"/Programs","Tool"));
+    CHECK(!nl_namespace_child_hidden(views,SYS "/Applications","files"));
+    unsigned seen=0; for(unsigned i=0;nl_namespace_child_view(views,"/programs",i,&target);i++) seen++;
+    CHECK(seen==4 && target);
+    /* Built-in nested views: /System/Update (pinned) and the anchor spelling
+     * name one folder; it is listed once under the system folder. */
+    unsigned updates=0;
+    for(unsigned i=0;;i++) { const char *leaf=nl_namespace_child_view(views,SYS,i,&target); if(!leaf) break; if(!strcmp(leaf,"Update")) updates++; }
+    CHECK(updates==1);
+    count=list_names(&systemp,"/System",names,32);
+    CHECK(count<=32 && listed(names,count,"Update")==1 && listed(names,count,"VMM.ELF")==1 && listed(names,count,"Settings")==1);
+    puts("L3 view listing: nested views listed under their logical folder, shadowing, missing targets, aliases PASS");
 }
 static void test_native_dos_stores(void)
 {
@@ -534,7 +598,7 @@ int main(int argc,char **argv)
     admin.p->subject->credential.session_id=13; guest.p->subject->credential.session_id=14;
     test_layout_zero();
     bind();
-    test_table(); test_native(); test_policy(); test_sessions(); test_win32_and_tables();test_native_dos_stores();
+    test_table(); test_native(); test_view_listing(); test_policy(); test_sessions(); test_win32_and_tables();test_native_dos_stores();
     test_logon_paths();
     struct actor *all[]={&alice,&bob,&admin,&guest,&systemp};
     for(unsigned i=0;i<5;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }

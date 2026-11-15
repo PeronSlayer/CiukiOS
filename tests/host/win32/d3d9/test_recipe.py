@@ -66,6 +66,39 @@ class RecipeTests(unittest.TestCase):
         self.assertGreater(audit['strong_external_symbols'], 0)
         self.assertEqual(len(audit['libraries']), 5)
 
+    def test_native_graphics_archives_have_no_duplicate_externals(self):
+        host = d3d.ROOT / 'build/host'
+        groups = (
+            (host / 'win32/d3d9/native-ubsan/libwine-native.a',
+             host / 'mesa-d3d-ubsan/libmesa-savage.a', host / 'tinygl/libtinygl.a'),
+            (host / 'win32/d3d9/native-sanitized/libwine-native.a',
+             host / 'mesa-savage-sanitize/libmesa-savage.a', host / 'tinygl-sanitize/libtinygl.a'),
+        )
+        checked = 0
+        for archives in groups:
+            if not all(path.exists() for path in archives):
+                continue
+            seen = {}
+            for path in archives:
+                output = subprocess.check_output(
+                    ['nm', '-A', '-g', '--defined-only', str(path)], text=True)
+                for row in output.splitlines():
+                    fields = row.rsplit(None, 2)
+                    if len(fields) != 3 or fields[1] not in ('T', 'D', 'B', 'R', 'S', 'C'):
+                        continue  # COM GUIDs and C++ template definitions may be weak.
+                    name = fields[2]
+                    # Clang emits the same mergeable common bookkeeping
+                    # marker in every ASan translation unit. It is not a
+                    # competing library implementation or a runtime waiver.
+                    if fields[1] == 'C' and name == '___asan_globals_registered':
+                        continue
+                    self.assertNotIn(name, seen, (name, row, seen.get(name)))
+                    seen[name] = row
+            self.assertGreater(len(seen), 0)
+            checked += 1
+        if not checked:
+            self.skipTest('Native graphics archives not built')
+
     def test_actual_cross_compiler_flags_match_the_i686_baseline(self):
         path = d3d.OUTPUT / 'objects/Makefile'
         if not path.exists():
