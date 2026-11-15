@@ -18,7 +18,7 @@ static int files_list(void *ctx,const char *path,unsigned flags,fm_emit emit,voi
     int e=0,n;
     while((n=sys_getdents(a,fd))>0) {
         struct ciuki_dirent d;CHECK(n==(int)sizeof(d));CHECK(!ua_read(a->p->memory,&d,DATA,sizeof(d)));
-        struct fm_meta m={.type=d.d_type==4?FM_DIR:FM_FILE,.ino=d.d_ino,.dev=2,
+        struct fm_meta m={.type=d.d_type==4?FM_DIR:FM_FILE,.ino=d.d_ino,.dev=0,
             .size=d.d_size,.modified=d.d_mtime,.attributes=d.d_attributes};
         e=emit(d.d_name,&m,arg);if(e)break;
     }

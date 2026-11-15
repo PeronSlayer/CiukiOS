@@ -301,7 +301,7 @@ void round2_logon_relay(void)
     assert(!acct_begin_encode(&b,0,begin,64)); assert(!acct_logon_begin(&l,&ui,begin,64,relay));
     struct acct_challenge c; assert(!acct_challenge_decode(&c,1,relay+64,64)); c.uid=1000; c.accounts_generation=s.db.generation;
     assert(!acct_challenge_encode(&c,0,challenge,64)); assert(!acct_logon_challenged(&l,&account,challenge,64));
-    w32(submit,2); w64(submit+8,c.attempt); w32(submit+20,c.console); w32(submit+36,1000); w64(submit+40,s.db.generation);
+    w32(submit,3); w64(submit+8,c.attempt); w32(submit+20,c.console); w32(submit+36,1000); w64(submit+40,s.db.generation);
     assert(acct_logon_submit(&l,&ui2,submit,ACCT_SUBMIT_BYTES,relay)==-EAGAIN); assert(!acct_logon_submit(&l,&ui,submit,ACCT_SUBMIT_BYTES,relay));
     f.attempt_endpoint_generation=41; struct acct_response r; struct acct_request q={0}; q.service=1;
     assert(acct_body_decode(1,5,(uint8_t[128]){0},128,0,&q)==-EINVAL); /* malformed proposal is never admitted */
@@ -474,7 +474,7 @@ static void relay_issue(struct fake *f, struct acct_service *s, struct acct_logo
 }
 static void submit_bytes(const struct acct_challenge *c, const char *secret, const char *replacement, uint8_t p[ACCT_SUBMIT_BYTES])
 {
-    memset(p,0,ACCT_SUBMIT_BYTES); w32(p,2); w64(p+8,c->attempt); w32(p+16,c->session); w32(p+20,c->console);
+    memset(p,0,ACCT_SUBMIT_BYTES); w32(p,3); w64(p+8,c->attempt); w32(p+16,c->session); w32(p+20,c->console);
     w32(p+28,(uint32_t)strlen(secret)); w32(p+36,c->uid); w64(p+40,c->accounts_generation); memcpy(p+80,secret,strlen(secret));
     if(replacement) { w32(p+32,(uint32_t)strlen(replacement)); memcpy(p+80+ACCT_SECRET,replacement,strlen(replacement)); }
 }

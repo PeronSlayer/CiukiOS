@@ -97,6 +97,15 @@ static void crypto(const char *hex, const char *long_hex, const char *blank_hex)
            !acct_name_valid("a?b") && !acct_name_valid("a<b>") && !acct_name_valid("\xc3"));
     assert(acct_name_equal("NICOL\xc3\x92", "nicol\xc3\xb2") && acct_name_equal("mario rossi", "Mario Rossi") &&
            !acct_name_equal("Nicolo", "Nicol\xc3\xb2"));
+    assert(acct_name_equal("Άννα","άννα") && acct_name_equal("Σ","ς") &&
+           acct_name_equal("ẞ","ß") && acct_name_equal("𐐀","𐐨") && acct_name_equal("Ა","ა"));
+    char unicode_secret[512]={0};
+    for (unsigned i=0;i<127;i++) memcpy(unicode_secret+2*i,"é",2);
+    assert(acct_password_valid(unicode_secret));
+    memcpy(unicode_secret+254,"é",2); assert(!acct_password_valid(unicode_secret));
+    memset(unicode_secret,0,sizeof(unicode_secret));
+    for (unsigned i=0;i<127;i++) memcpy(unicode_secret+4*i,"🐕",4);
+    assert(acct_password_valid(unicode_secret));
     acct_wipe(longest, sizeof(longest)); assert(zeros(longest, sizeof(longest)));
     puts("PASS crypto: independent hashlib PBKDF2/10000 oracles (8-byte, 127-byte RFC 2104 long key, blank), every verifier "
          "mismatch offset, fx-accounts2 password 0..127 and Windows-like name rules, wiping");

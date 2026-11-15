@@ -1579,7 +1579,7 @@ static void components_changed(struct st_app *a)
 }
 
 /* sec-user-02: typing into a masked field. fx-accounts2: any printable
- * character as UTF-8, up to 127 bytes (account_rules.h); the text never
+ * character as UTF-8, up to 127 characters (account_rules.h); the text never
  * reaches a widget, the log or the clipboard. Enter is left to the page's
  * default button. */
 static int secret_key(struct st_app *a, int id, unsigned code, unsigned ch)
@@ -1592,7 +1592,8 @@ static int secret_key(struct st_app *a, int id, unsigned code, unsigned ch)
     if (code == DU_KEY_ENTER || code == DU_KEY_TAB || code == DU_KEY_ESC) return 0;
     char utf8[4]; unsigned len = acct_rule_encode(ch, utf8);
     if (len) {
-        if (n + len < ST_SECRET_BYTES) { memcpy(s + n, utf8, len); s[n + len] = 0; }
+        size_t chars=0; (void)acct_rule_text(s,ST_SECRET_BYTES,NULL,&chars);
+        if (n + len < ST_SECRET_BYTES && chars<ACCT_RULE_PASSWORD_MAX) { memcpy(s + n, utf8, len); s[n + len] = 0; }
         a->ui->dirty = 1;
         return 1;
     }

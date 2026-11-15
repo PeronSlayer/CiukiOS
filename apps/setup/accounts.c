@@ -31,7 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* fx-accounts2: any password of 0..127 bytes; a Windows-like new name. */
+/* fx-accounts2: any password of 0..127 characters; a Windows-like new name. */
 int st_password_valid(const char *s) { return acct_password_valid(s); }
 int st_account_name_valid(const char *s)
 { return s && acct_name_new_valid(s) && !acct_reserved_name(s); }
@@ -179,7 +179,11 @@ int st_repair_execute(const struct acct_io *io, const char *password, int (*entr
         e = entropy(ctx, r->salt, sizeof(r->salt));
         if (!e && azero(r->salt, sizeof(r->salt))) e = -EAGAIN;
         if (!e) e = acct_derive(password, r->salt, ACCT_ITERATIONS, r->verifier);
-        if (!e) { r->kdf = 1; r->iterations = ACCT_ITERATIONS; r->flags = (r->flags | ACCT_PASSWORD_SET) & ~ACCT_CHANGE_REQUIRED; }
+        if (!e) {
+            r->kdf = 1; r->iterations = ACCT_ITERATIONS;
+            r->flags = (r->flags | ACCT_PASSWORD_SET) & ~(ACCT_CHANGE_REQUIRED | ACCT_BLANK);
+            if (!password[0]) r->flags |= ACCT_BLANK;
+        }
         if (!e) e = acct_encode(&f->next, 0, f->next_bytes, sizeof(f->next_bytes), &m);
     }
     /* Two durable reservations: G+1 retired, G+2 used (never reused later). */

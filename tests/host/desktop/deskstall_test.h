@@ -200,6 +200,13 @@ static void rename_ux_case(void)
     d.now_ns=t+dbl+1; desk_shell_tick(&d); assert(f->editing==i-3 && f->select_all && !d.sh.rename_click_ns);
     /* An unchanged name closes the edit without a storage command. */
     key(DU_KEY_ENTER); assert(f->editing<0 && !f->queued && !desk_folder_busy(&d));
+    /* An explicit F2 edit wins over an already armed label-click timer. */
+    t+=4*dbl; label_click(i,t); assert(d.sh.rename_click_ns);
+    key(DU_KEY_F2); key(0x2d); /* x replaces the selected original name */
+    assert(!strcmp(f->edit,"x") && !d.sh.rename_click_ns);
+    d.now_ns=t+2*dbl; desk_shell_tick(&d);
+    assert(!strcmp(f->edit,"x") && !f->select_all);
+    key(DU_KEY_ESC);
     /* A double click on the selected label opens the item and never renames. */
     t+=4*dbl; label_click(i,t); launched[0]=0; label_click(i,t+dbl/4);
     d.now_ns=t+3*dbl; desk_shell_tick(&d); assert(f->editing<0 && !d.sh.rename_click_ns);
@@ -231,6 +238,14 @@ static void rename_ux_case(void)
     assert(strstr(d.sh.message_text,it ? "Esiste già" : "already exists") && !strstr(d.sh.message_text,"(17)") && !strstr(d.sh.message_text,"(-17)"));
     assert(f->editing==i-3);   /* Explorer leaves the edit open on the typed name */
     close_message(); key(DU_KEY_ESC); assert(f->editing<0);
+    /* Refused, trimmed input leaves a usable caret, including after spaces
+     * were removed at both ends. Continue through real shell key handling. */
+    i=named("nota.doc"); desk_folder_rename(&d,i);
+    strcpy(f->edit,"  bad:name.doc  "); f->cursor=(unsigned)strlen(f->edit); f->select_all=0;
+    key(DU_KEY_ENTER); stall_settle();
+    assert(f->editing==i-3 && !strcmp(f->edit,"bad:name.doc") && f->cursor==strlen(f->edit));
+    close_message(); key(DU_KEY_BACKSPACE); key(0x2d);
+    assert(!strcmp(f->edit,"bad:name.dox") && f->cursor==strlen(f->edit)); key(DU_KEY_ESC);
     /* F2 on My Documents renames its label only (no storage command). */
     d.sh.icon_selected=1; for (int k=0;k<d.sh.icon_count;k++) d.sh.icons[k].selected=k==1;
     key(DU_KEY_F2); assert(d.sh.icon_editing==1); key(DU_KEY_ESC);

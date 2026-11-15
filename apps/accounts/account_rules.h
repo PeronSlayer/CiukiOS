@@ -5,9 +5,8 @@
  * service stays the authority; the others only pre-check what they send.
  *
  * Passwords (owner decision 2026-11-14, Windows 98 / Windows XP Home):
- * any text the user wants, 0..127 bytes of printable UTF-8 (printable
- * ASCII counts one byte per character, so 127 characters as in the Windows
- * XP logon and change-password dialogs). No minimum length, complexity,
+ * any text the user wants, 0..127 Unicode scalars of printable UTF-8.
+ * The storage field accommodates the maximum four bytes per scalar. No minimum length, complexity,
  * history or expiry rule. An empty password is allowed for console logon
  * only (Windows XP "Accounts: Limit local account use of blank passwords
  * to console logon only", enabled by default).
@@ -16,8 +15,7 @@
  * characters, at most 31 bytes of UTF-8 (the stored field is 32 bytes), no
  * control character, none of " / \ [ ] : | < > + = ; ? , *, not ending with
  * '.', no leading or trailing blank (pages trim them). Spaces and accented
- * letters are allowed. Names compare case-insensitively (simple case folding
- * of ASCII, Latin-1, Latin Extended-A, basic Greek and Cyrillic). Stored
+ * letters are allowed. Names compare case-insensitively (Unicode 16.0 default simple case folding). Stored
  * records keep the older 1..31-byte rule (acct_rule_name_stored) so a
  * database written before this change still loads; a new or renamed account
  * follows acct_rule_name_new. Profile folders never use the name: they are
@@ -27,8 +25,9 @@
 #define CIUKI_ACCOUNT_RULES_H
 #include <stddef.h>
 #include <stdint.h>
+#include "name_casefold.h"
 
-#define ACCT_RULE_SECRET_BYTES 128u   /* field size: 127 bytes + NUL */
+#define ACCT_RULE_SECRET_BYTES 512u   /* 127 UTF-8 scalars, up to 508 bytes + NUL */
 #define ACCT_RULE_PASSWORD_MAX 127u
 #define ACCT_RULE_NAME_BYTES 32u      /* field size: 31 bytes + NUL */
 #define ACCT_RULE_NAME_CHARS 20u
@@ -96,9 +95,12 @@ static inline int acct_rule_text(const char *s, size_t cap, size_t *bytes, size_
     if (chars) *chars = k;
     return 1;
 }
-/* A password: 0..127 bytes of printable UTF-8, NUL within the 128-byte field. */
+/* A password: 0..127 printable UTF-8 scalars, NUL within the field. */
 static inline int acct_rule_password(const char *s)
-{ return acct_rule_text(s, ACCT_RULE_SECRET_BYTES, (size_t *)0, (size_t *)0); }
+{
+    size_t chars=0;
+    return acct_rule_text(s,ACCT_RULE_SECRET_BYTES,NULL,&chars) && chars<=ACCT_RULE_PASSWORD_MAX;
+}
 static inline int acct_rule_name_char(uint32_t c)
 {
     static const char forbidden[] = "\"/\\[]:|<>+=;?,*";
@@ -124,16 +126,7 @@ static inline int acct_rule_name_new(const char *s) { return acct_rule_name_shap
 /* Simple lowercase mapping for the case-insensitive name comparison. */
 static inline uint32_t acct_rule_fold(uint32_t c)
 {
-    if (c >= 'A' && c <= 'Z') return c + 32;
-    if (c < 0xc0) return c;
-    if (c <= 0xde) return c == 0xd7 ? c : c + 32;
-    if (c == 0x178) return 0xff;
-    if ((c >= 0x100 && c <= 0x137) || (c >= 0x14a && c <= 0x177)) return c | 1u;
-    if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17e)) return (c & 1u) ? c + 1 : c;
-    if (c >= 0x391 && c <= 0x3ab && c != 0x3a2) return c + 32;
-    if (c >= 0x410 && c <= 0x42f) return c + 32;
-    if (c >= 0x400 && c <= 0x40f) return c + 80;
-    return c;
+    return acct_name_casefold(c);
 }
 /* Equal names, case-insensitively, within the 32-byte field. Malformed
  * bytes compare as themselves. */

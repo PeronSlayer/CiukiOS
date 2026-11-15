@@ -218,8 +218,9 @@ void cpt_type(int id, const char *text)
 {
     struct du_ui *u=&panel->ui;assert(u->dialog.kind && u->dialog.on_key);
     for(unsigned i=4;i<u->dialog.count;i++)if(u->dialog.items[i].id==id)u->dialog.focus=(int)i;
-    for(const char *p=text;*p;p++) {
-        u->input_text_ready=1;u->input_text_count=1;u->input_text[0]=(unsigned char)*p;
+    for(const char *p=text;*p;) {
+        uint32_t cp; unsigned n=acct_rule_utf8((const unsigned char *)p,strlen(p),&cp); assert(n); p+=n;
+        u->input_text_ready=1;u->input_text_count=1;u->input_text[0]=cp;
         du_dialog_key(u,0x1e);u->input_text_ready=0;
     }
 }

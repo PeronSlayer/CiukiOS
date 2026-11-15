@@ -3334,6 +3334,7 @@ static int icon_hit(const struct desktop *d, int32_t x, int32_t y)
 static void desktop_icon_rename_begin(struct desktop *d, int index)
 {
     if (index<0 || index>=d->sh.icon_count || !icon_can_rename(d,index) || (d->sh.folder && d->sh.folder->busy)) return;
+    d->sh.rename_click_ns=0; d->sh.rename_click_armed=0;
     d->sh.icon_editing=index;
     d->sh.icon_edit_select_all=1;
     d->sh.icon_edit_cursor=(unsigned)snprintf(d->sh.icon_edit,sizeof(d->sh.icon_edit),"%s",d->sh.icons[index].label);
@@ -3694,6 +3695,7 @@ static void slow_rename_tick(struct desktop *d)
     if (!d->sh.rename_click_ns || d->now_ns<d->sh.rename_click_ns) return;
     int k=d->sh.rename_click_icon; d->sh.rename_click_ns=0;
     if (k<0 || k>=d->sh.icon_count || d->focus>=0 || d->sh.levels || d->sh.band || d->sh.dnd.active || d->sh.confirm ||
+        d->sh.icon_editing>=0 || (d->sh.folder && d->sh.folder->editing>=0) ||
         d->sh.icon_selected!=k || !desk_shell_icon_marked(d,k) || marked_count(d,0)!=1) return;
     if (icon_is_entry(d,k)) desk_folder_rename(d,k);
     else if (icon_can_rename(d,k)) desktop_icon_rename_begin(d,k);

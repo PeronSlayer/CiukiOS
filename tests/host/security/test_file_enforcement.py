@@ -7,6 +7,7 @@ in-memory OWNER blobs, stub Win32 handle table). A source census checks
 that no user frontend calls the kernel-internal (PX_KERNEL) entry points.
 """
 import os
+import runpy
 from pathlib import Path
 import re
 import subprocess
@@ -29,15 +30,29 @@ class FileEnforcementTests(unittest.TestCase):
     def test_desktop_operations(self):
         """fx-deskbasics: a standard user's and an administrator's desktop
         session through the merged view, the Files model and the policy."""
-        program = self.build('address,undefined', 'file_enforcement_desktop')
+        self.run_desktop_operations('address,undefined')
+
+    def test_desktop_operations_ubsan(self):
+        self.run_desktop_operations('undefined')
+
+    def run_desktop_operations(self, sanitizers):
+        program = self.build(sanitizers, 'file_enforcement_desktop')
+        locale = OUT / 'desktop-locale'
+        subprocess.run(['python3', '-B', str(ROOT / 'scripts/l10n.py'), 'compile', '--out', str(locale)], check=True, capture_output=True)
         for mode in ('--desktop-standard', '--desktop-administrator'):
-            with self.subTest(mode=mode):
-                result = subprocess.run([str(program), str(ROOT / 'build/host/fs/fat32.img'),
-                                         str(ROOT / 'build/host/fs/fat16.img'), mode],
-                                        env=dict(os.environ, TMPDIR=str(OUT)), capture_output=True, text=True, timeout=300)
-                print(result.stdout, end='')
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn('fx-deskbasics production desktop as', result.stdout)
+            for language in ('en_US', 'it_IT.UTF-8'):
+                with self.subTest(mode=mode, language=language):
+                    # A failed assertion can precede the device's undo tail.
+                    # Each session therefore starts with fresh host fixtures.
+                    subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, capture_output=True)
+                    env = {k:v for k,v in os.environ.items() if k not in ('LC_ALL', 'LANG')}
+                    env.update(TMPDIR=str(OUT), LC_MESSAGES=language, CIUKI_LOCALE_DIR=str(locale))
+                    result = subprocess.run([str(program), str(ROOT / 'build/host/fs/fat32.img'),
+                                             str(ROOT / 'build/host/fs/fat16.img'), mode],
+                                            env=env, capture_output=True, text=True, timeout=300)
+                    print(result.stdout, end='')
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn('PASS production shell/policy', result.stdout)
 
     def build(self, sanitizers, name='file_enforcement'):
         OUT.mkdir(parents=True, exist_ok=True)
@@ -50,13 +65,31 @@ class FileEnforcementTests(unittest.TestCase):
                    'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
                    'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
                    'apps/files/model.c', 'apps/files/transfer.c', *OWNER]
+        shell_sources = ['tests/host/security/desktop_shell_test.c', 'tests/host/desktop/fake.c',
+                         *(f'apps/desktop/{n}.c' for n in ('client', 'protocol', 'input', 'compositor', 'theme', 'shell', 'autoplay', 'autoplay_content', 'settings', 'power_policy', 'wallpaper', 'keymap', 'folder')),
+                         *(f'apps/libdeskui/{n}.c' for n in ('draw', 'widgets', 'list', 'menu', 'dialog', 'controls', 'commdlg', 'textarea', 'icons', 'icon_map', 'iconx', 'fileicon'))]
+        objects = []
+        if 'desktop' not in name:
+            shell_sources = []
+        icon_flags = runpy.run_path(str(ROOT / 'tests/host/desktop/icon_assets.py'))['defines']()
+        for i, source in enumerate(shell_sources):
+            obj = OUT / f'{name}-shell-{i}.o'
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-ffunction-sections', '-fdata-sections', '-D_POSIX_C_SOURCE=200809L',
+                            f'-fsanitize={sanitizers}', '-fno-sanitize-recover=all', *icon_flags,
+                            *(['-Dfake_reset=shell_fake_reset'] if source in ('tests/host/security/desktop_shell_test.c', 'tests/host/desktop/fake.c') else []),
+                            '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
+                            '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include'),
+                            '-c', str(ROOT / source), '-o', str(obj)], check=True, env=env)
+            objects.append(str(obj))
         program = OUT / name
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         f'-fsanitize={sanitizers}', '-fno-sanitize-recover=all',
                         '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
+                        *(['-DCIUKI_SHELL_POLICY'] if shell_sources else []),
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
-                        *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=env)
+                        *[str(ROOT / s) for s in sources], *objects, '-o', str(program)], check=True, env=env)
         return program
 
     def run_enforcement(self, sanitizers):

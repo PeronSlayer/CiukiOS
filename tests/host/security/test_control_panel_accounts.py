@@ -45,6 +45,7 @@ PANEL = ['tests/host/security/control_panel_test.c', 'apps/control/app.c', 'apps
                                              'icons', 'icon_map', 'iconx', 'fileicon'))]
 
 PANEL += ['apps/control/fonts_service.c', 'apps/desktop/win32_launch.c',
+          'apps/desktop/soundfont.c',  # integrated Control Panel SoundFont/MIDI worker
           'tests/host/security/control_desktop_test.c', 'apps/control/decoder.c', 'apps/control/programs.c', 'apps/control/components.c', 'apps/control/driver_pack.c',
           'apps/control/driver_pack_io.c', 'src/kernel/ndis/package.c', 'apps/desktop/users_io.c',
           'apps/desktop/sound_storage.c', 'apps/desktop/autoplay_registry.c', 'apps/desktop/win32_native.c','apps/desktop/win32_registry.c',
@@ -83,6 +84,7 @@ class ControlPanelAccountsTests(unittest.TestCase):
         icons = _module('control_panel_icons', ROOT / 'tests/host/desktop/icon_assets.py')
         ft = _module('control_panel_ft', ROOT / 'sdk/freetype/build.py')
         library = ft.host()
+        font_includes = ft.includes()  # validate the pinned source once per build
         include = OUT / 'include'
         include.mkdir(exist_ok=True)
         ciuki = include / 'ciuki'
@@ -102,7 +104,7 @@ class ControlPanelAccountsTests(unittest.TestCase):
                             '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
                             f'-DDOSBOX_SETTINGS_DIR="{OUT / "settings"}"', *icons.defines(),
                             '-I', str(include), '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'sdk/win32/include'),
-                            '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *ft.includes(),
+                            '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *font_includes,
                             '-I'+str(ROOT/'third_party/bearssl/inc'),'-I'+str(ROOT/'third_party/bearssl/src'),
                             '-c', str(ROOT / source), '-o', str(obj)], check=True, env=cls.env)
             objects.append(str(obj))

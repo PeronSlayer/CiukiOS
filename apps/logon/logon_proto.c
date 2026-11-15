@@ -164,10 +164,10 @@ int lgn_progress_decode(struct lgn_progress *g, const void *v, size_t n)
     if (!e) *g=t;
     return e;
 }
-/* Offsets of contract 4.1, version 2 (fx-accounts2): version@0 flags@4
+/* Offsets of contract 4.1, version 3 (fx-rfix-ui): version@0 flags@4
  * attempt@8 session@16 console@20 name_bytes@24 secret_bytes@28
  * new_secret_bytes@32 target_uid@36 expected_accounts_generation@40
- * name[32]@48 secret[128]@80 new_secret[128]@208. */
+ * name[32]@48 secret[512]@80 new_secret[512]@592. */
 int lgn_submit_encode(const void *challenge, const char *name, const char *secret, const char *new_secret, void *out)
 {
     const uint8_t *c=challenge;
@@ -176,7 +176,7 @@ int lgn_submit_encode(const void *challenge, const char *name, const char *secre
     if (nn>31 || sn>=LGN_SECRET_BYTES || xn>=LGN_SECRET_BYTES || (nn && !lgn_name_syntax(name)) || !lgn_secret_syntax(secret) ||
         !lgn_secret_syntax(new_secret)) return -EINVAL;
     uint8_t *p=out; memset(p,0,LGN_SUBMIT_BYTES);
-    wr32(p,2); wr64(p+8,rd64(c+8)); wr32(p+16,rd32(c+20)); wr32(p+20,rd32(c+24));
+    wr32(p,3); wr64(p+8,rd64(c+8)); wr32(p+16,rd32(c+20)); wr32(p+20,rd32(c+24));
     wr32(p+24,(uint32_t)nn); wr32(p+28,(uint32_t)sn); wr32(p+32,(uint32_t)xn); wr32(p+36,rd32(c+16));
     wr64(p+40,rd64(c+48)); memcpy(p+48,name,nn); memcpy(p+80,secret,sn); memcpy(p+80+LGN_SECRET_BYTES,new_secret,xn);
     return 0;

@@ -23,14 +23,14 @@
  * A hint for LIST and the network rule; the verifier stays authoritative. */
 #define ACCT_BLANK 32u
 #define ACCT_RECORD_FLAGS 63u
-/* fx-accounts2 wire sizes: secrets are 128-byte fields (0..127 bytes).
- * Management version 2 (440 bytes) carries passwords; version 1 (312
- * bytes, 64-byte secret fields) stays valid for every operation, so the
- * LOOKUP/PROFILE clients of libc, Win32 and SSH keep their layout. */
-#define ACCT_SECRET 128u
+/* Management v3 and SUBMIT_AUTH v3 accommodate 127 four-byte scalars.
+ * Management v1/v2 and AUTH v2 remain decodable. Short-password management
+ * digests retain their canonical v2 bytes for durable receipt compatibility. */
+#define ACCT_SECRET ACCT_RULE_SECRET_BYTES
 #define ACCT_MANAGEMENT_V1_BYTES 312u
-#define ACCT_MANAGEMENT_BYTES 440u
-#define ACCT_SUBMIT_BYTES 336u                 /* LOGON_UI SUBMIT_AUTH */
+#define ACCT_MANAGEMENT_V2_BYTES 440u
+#define ACCT_MANAGEMENT_BYTES (184u + 2u * ACCT_SECRET)
+#define ACCT_SUBMIT_BYTES (80u + 2u * ACCT_SECRET) /* LOGON_UI SUBMIT_AUTH */
 #define ACCT_AUTH_BODY_BYTES (64u + ACCT_SUBMIT_BYTES)
 #define ACCT_ADMIN 3u
 #define ACCT_STANDARD 2u
