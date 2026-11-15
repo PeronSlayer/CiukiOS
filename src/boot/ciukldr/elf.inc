@@ -1,5 +1,9 @@
 ; Validate all headers and extents before writing any kernel byte.
 elf_load:
+    cmp byte [layout_no_fallback], 0
+    je .choice
+    mov byte [update_fallback], 0
+.choice:
     mov eax, [system_cluster]
     cmp byte [update_fallback], 0
     je .primary
@@ -12,6 +16,8 @@ elf_load:
     jnc .open
     ; fx-ota: SYSTEM/VMM.ELF missing between an update's delete and rename;
     ; the rollback copy (made first) boots and resumes the apply.
+    cmp byte [layout_no_fallback], 0
+    jne .missing
     cmp byte [update_fallback], 0
     jne .missing
     mov byte [update_fallback], 1
@@ -248,11 +254,13 @@ elf_error:
     jmp fatal
 elf_msg db 'L:ELF',0
 missing_msg db 'L:NO_VMM',0
-; L2 recovery floor: invoked by fat_mount, before config, Safe Mode, DOS
-; selection, automatic/Previous fallback or any startup write. This loader
-; has no qualified CLAY/hash reader; L4 must supply one before arming.
+; Invoked by fat_mount before config, Safe Mode, DOS, fallback or writes.
+; CLAY only selects the recovery floor here: the primary bridge verifies
+; identities/hashes and replays the move journal at mount. See fx-layout-loader.
 layout_floor_check:
     pushad
+    mov byte [layout_no_fallback], 0
+    mov byte [layout_seen], 0
     mov eax, [system_cluster]
     mov si, layout_update_name
     call directory_find
@@ -261,19 +269,101 @@ layout_floor_check:
     jz layout_recovery_required
     mov si, layout_anchor_name
     call directory_find
-    jnc layout_recovery_required
+    jc .absent
+    test byte [found_attr], 0x10
+    jz layout_recovery_required
+    mov [layout_cluster], eax
+    mov si, layout_select0_name
+    call layout_slot_read
+    mov si, layout_select1_name
+    call layout_slot_read
+    cmp byte [layout_seen], 0
+    je layout_recovery_required
+    ; Only a complete OLD/layout-0 selection can use an older kernel.
+    cmp dword [layout_selected+64], 0
+    jne .primary_only
+    cmp dword [layout_selected+72], 1
+    je .absent
+.primary_only:
+    mov byte [layout_no_fallback], 1
 .absent:
     popad
+    ret
+
+; EAX/attributes from directory_find are not retained across the other slot.
+; The VBE ranking scratch is idle from fat_mount until video_select; reuse
+; its two 512-byte halves rather than growing the loader image or BSS.
+layout_buffer equ mode_scores
+layout_selected equ mode_scores+512
+layout_slot_read:
+    mov eax, [layout_cluster]
+    call directory_find
+    jc .done
+    test byte [found_attr], 0x10
+    jnz .done
+    cmp dword [found_size], 512
+    jne .done
+    call file_open
+    mov di, layout_buffer
+    mov cx, 512
+    call file_read
+    cmp dword [layout_buffer], 0x59414c43 ; CLAY, little-endian
+    jne .done
+    cmp word [layout_buffer+4], 1
+    jne .done
+    cmp word [layout_buffer+6], 64
+    jne .done
+    cmp dword [layout_buffer+8], 512
+    jne .done
+    mov edx, [layout_buffer+48]
+    mov dword [layout_buffer+48], 0
+    mov si, layout_buffer
+    call cv_crc
+    mov [layout_buffer+48], edx
+    cmp eax, edx
+    jne .done
+    cmp byte [layout_seen], 0
+    je .select
+    ; Unsigned u64 ordering, including rollover of the low dword.
+    mov eax, [layout_buffer+20]
+    cmp eax, [layout_selected+20]
+    ja .select
+    jb .done
+    mov eax, [layout_buffer+16]
+    cmp eax, [layout_selected+16]
+    ja .select
+    jb .done
+    ; Equal sequence must mean the same record, never conflicting states.
+    mov si, layout_buffer
+    mov di, layout_selected
+    mov cx, 512
+    repe cmpsb
+    jne layout_recovery_required
+    ret
+.select:
+    mov si, layout_buffer
+    mov di, layout_selected
+    mov cx, 512
+    rep movsb
+    mov byte [layout_seen], 1
+.done:
     ret
 layout_recovery_required:
     mov si, layout_recovery_msg
     jmp fatal
 layout_update_name db 'UPDATE     '
 layout_anchor_name db 'NLAY       '
+layout_select0_name db 'SELECT  0  '
+layout_select1_name db 'SELECT  1  '
 layout_recovery_msg db 'L:LAYOUT_RECOVERY',0
+layout_cluster dd 0
+layout_seen db 0
+layout_no_fallback db 0
 ; fx-ota: EAX=SYSTEM cluster. CF: no SYSTEM/ROLLBACK/SYSTEM/VMM.ELF, else
 ; EAX its first cluster (found_attr/found_size set) and L:ROLLBACK logged.
 rollback_kernel:
+    cmp byte [layout_no_fallback], 0
+    jne .bad
     mov si, rollback_name
     call directory_find
     jc .none

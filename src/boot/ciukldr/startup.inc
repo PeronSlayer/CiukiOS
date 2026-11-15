@@ -56,6 +56,11 @@ startup_menu:
     mov [startup_choice], al
     mov si, startup_items
     call print
+    cmp byte [layout_no_fallback], 0
+    jne .keys
+    mov si, startup_previous
+    call print
+.keys:
     mov ah, 2
     mov bh, 0
     mov dx, 0x1600
@@ -91,6 +96,8 @@ startup_menu:
     jz .scan
     cmp al, '0' ; fx-ota: 0 = Previous CiukiOS version (Normal, rollback set restored)
     jne .digit
+    cmp byte [layout_no_fallback], 0
+    jne .again
     mov byte [update_fallback], 1
     inc al
 .digit:
@@ -337,6 +344,10 @@ bootstat_read:
     jb .state
     or ah, 0x80
 .state:
+    cmp byte [layout_no_fallback], 0
+    je .save_state
+    and ah, 0x7f
+.save_state:
     mov [bootstat_state], ah
 .classes:
     mov al, [sector+6]
@@ -362,6 +373,8 @@ bootstat_read:
     cmp byte [sector+60], 2
     jne .done
 .previous:
+    cmp byte [layout_no_fallback], 0
+    jne .done
     mov byte [update_fallback], 1
 .done:
     ret
@@ -370,6 +383,11 @@ bootstat_read:
 ; Re-read the sector (the buffer was reused) and change byte 4 only. Safe
 ; mode without disks never mounts C:, so nothing could complete it: unmarked.
 bootstat_write:
+    cmp byte [layout_no_fallback], 0
+    je .allowed
+    mov byte [update_fallback], 0
+    and byte [bootstat_state], 0x7f
+.allowed:
     cmp byte [bootstat_valid], 0
     je .done
     test dword [B(flags)], CBI_F_TEST_REQUEST
@@ -424,8 +442,8 @@ startup_items db 13,10
     db '  6. Safe mode command prompt only',13,10
     db '  7. Safe mode without disks',13,10
     db '  8. Hardware check',13,10
-    db '  9. Self-test (unattended, about 5 minutes)',13,10
-    db '  0. Previous CiukiOS version',13,10,0
+    db '  9. Self-test (unattended, about 5 minutes)',13,10,0
+startup_previous db '  0. Previous CiukiOS version',13,10,0
 startup_keys db 'F5=Safe mode  Shift+F5=Command prompt  Shift+F8=Step-by-step confirmation [N]',0
 startup_enter db 'Enter a choice: ',0
 startup_time db '   Time remaining: ',0

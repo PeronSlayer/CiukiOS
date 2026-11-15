@@ -4,6 +4,10 @@
 ; exposing the disk to DOS. A failed consume cannot enter DOS.
 dosboot_select:
     mov byte [dosboot_selected], 0
+    ; A moving/native generation must enter the primary bridge's mount
+    ; recovery before any direct real-mode access or one-shot consume write.
+    cmp byte [layout_no_fallback], 0
+    jne .done
     cmp byte [fat_type], 32
     jne .done
     cmp byte [cv_active], 0
