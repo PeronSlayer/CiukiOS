@@ -113,6 +113,7 @@ static void list_style(struct du_widget *w, const char *title);
 #include "network.inc"
 #include "provider.inc"
 #include "network_admin.inc"
+#include "midicustom.inc"
 #include "midisf.inc"
 #include "multimedia.inc"
 #include "certificates.inc"
@@ -2635,8 +2636,8 @@ static void build(struct cp_app *a)
             w->count=2; w->active=(unsigned)a->mouse_tab;
         }
         if(a->page==CP_MULTIMEDIA) {
-            w->id=CP_SF_TABS;a->tab_items[0].text[0]=_("Audio");a->tab_items[1].text[0]="MIDI";
-            w->count=2;w->active=a->sf_active;
+            w->id=CP_SF_TABS;a->tab_items[0].text[0]=_("Audio");a->tab_items[1].text[0]="MIDI";a->tab_items[2].text[0]=_("SoundFonts");
+            w->count=3;w->active=a->sf_active;
         }
         w->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
         fit(add(a, DU_BUTTON, C_BACK, 12, CP_HEIGHT - 34, 110, 24, _("Control Panel")))->anchors = DU_ANCHOR_BOTTOM;
@@ -2835,9 +2836,9 @@ static void build(struct cp_app *a)
     } else if (a->page == CP_MULTIMEDIA && a->codec_open) {
         codec_build(a);
     } else if (a->page == CP_MULTIMEDIA) {
-        const char *const labels[]={_("Preferred playback:"),_("Preferred recording:"),_("Preferred MIDI:")};
-        static const unsigned ids[]={C_MM_PLAYBACK,C_MM_CAPTURE,C_MM_MIDI};
-        for (unsigned role=0;role<3;role++) {
+        const char *const labels[]={_("Preferred playback:"),_("Preferred recording:")};
+        static const unsigned ids[]={C_MM_PLAYBACK,C_MM_CAPTURE};
+        for (unsigned role=0;role<2;role++) {
             a->endpoint_count[role]=0; a->endpoint_selected[role]=0;
             unsigned fallback=0;
             for (unsigned i=0;i<12;i++) {
@@ -2860,6 +2861,7 @@ static void build(struct cp_app *a)
                 w->disabled=a->endpoint_count[role]<2; /* one genuine device is descriptive */
             }
         }
+        add(a,DU_BUTTON,CP_MC_SHOW,24,184,du_label_width(_("MIDI settings..."))+24,24,_("MIDI settings..."));
         add(a,DU_LABEL,1806,24,234,480,18,_("Recording level (software attenuation):"));
         w=slider(a,C_MM_GAIN,24,256,500,100,0); du_trackbar_set(w,0,100,0,1,10,0);
         w->disabled=1;

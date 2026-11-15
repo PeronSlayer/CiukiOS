@@ -19,7 +19,21 @@ static int mixer(void *c, int *v, int *m) { (void)c; *v = 70; *m = 0; return 0; 
 static int apply(void *c, unsigned r, int v, int m) { (void)c; (void)r; (void)v; (void)m; return 0; }
 static uint64_t now(void *c) { (void)c; return 1791763200ull + 20 * 3600 + 46 * 60 + 12; }
 static int display(void *c, struct ciuki_display_info *d) { (void)c; display_fixture(d); return 0; }
-static int sf_begin(void *c,const struct cp_sf_request *q) {(void)c;(void)q;return -ENOSYS;}
+static int midi_save_enabled,midi_save_pending;
+static struct mc_config midi_saved;
+static int sf_begin(void *c,const struct cp_sf_request *q)
+{
+    (void)c;if(midi_save_enabled && q->action==CP_MC_SAVE){midi_saved=q->mapper;midi_save_pending=1;return 0;}
+    return -ENOSYS;
+}
+static int sf_poll(void *ctx,struct cp_sf_view *v)
+{(void)ctx;if(!midi_save_pending)return 0;midi_save_pending=0;v->mapper=midi_saved;v->error=0;return 1;}
+static int midi_endpoint(void *ctx,struct ciuki_audio_endpoint *q)
+{
+    (void)ctx;if(q->role!=CIUKI_ENDPOINT_MIDI || q->index>1)return -ENOENT;
+    q->identity=q->index ? 100 : 99;q->source=q->index;
+    snprintf(q->name,sizeof(q->name),"%s",q->index ? "MPU-401 UART" : "CiukiOS Wavetable Synth");return 0;
+}
 static const char *const pages[] = {"home", "display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers",
     "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional",
     "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications"};
@@ -138,6 +152,48 @@ int main(int argc, char **argv)
             du_focus(&u,CP_SF_LIST);
             struct ciuki_input_event tab={.type=CIUKI_INPUT_KEY,.code=DU_KEY_TAB,.value=1};
             du_input(&u,&tab);assert(u.focus>=0 && u.widgets[u.focus].id==CP_SF_ADD);
+            /* Real MIDI page, custom configuration and both wizard pages.
+             * Form key routing, including Tab/Shift+Tab, uses the production toolkit. */
+            a.host.audio_endpoint=midi_endpoint;
+            du_post(&u,DU_EV_SELECT,CP_SF_TABS,1);
+            issues+=frame(folder,"control-midi-single");frames++;
+            a.sf.mapper.custom=1;du_post(&u,DU_EV_SELECT,CP_SF_TABS,1);
+            issues+=frame(folder,"control-midi-custom");frames++;
+            du_post(&u,DU_EV_ACTIVATE,9504,0);
+            issues+=frame(folder,"control-midi-configure");frames++;
+            assert(u.dialog.count>=9);du_dialog_close_all(&u);
+            du_post(&u,DU_EV_ACTIVATE,9505,0);
+            issues+=frame(folder,"control-midi-new");frames++;du_dialog_close_all(&u);
+            du_post(&u,DU_EV_ACTIVATE,9507,0);
+            issues+=frame(folder,"control-midi-add-port");frames++;
+            assert(u.dialog.id==9511);
+            du_set_text(&u.dialog.items[5],"External synthesizer");
+            key(DU_KEY_ENTER);
+            assert(u.dialog.id==9511 && a.mc_wizard_step==1);
+            issues+=frame(folder,"control-midi-add-definition");frames++;
+            du_dialog_close_all(&u);
+            /* Save/cancel/delete and wizard completion use real dialog
+             * keyboard routing, then the asynchronous worker-result handoff. */
+            midi_save_enabled=1;a.host.sf_poll=sf_poll;
+            du_post(&u,DU_EV_ACTIVATE,9505,0);du_set_text(&u.dialog.items[5],"Band");
+            u.dialog.focus=6;key(DU_KEY_END);assert(a.mc_channel==15);
+            u.dialog.focus=8;key(DU_KEY_DOWN);assert(a.mc_edit.schemes[a.mc_edit.selected].channel[15]==CIUKI_MIDI_FM);
+            u.dialog.focus=5;key(DU_KEY_ENTER);assert(a.sf_busy);cp_jobs_poll(&a);
+            assert(!a.sf_busy && a.sf.mapper.present && a.sf.mapper.count==2 && a.sf.mapper.selected==1);
+            assert(!strcmp(a.sf.mapper.schemes[1].name,"Band") && a.sf.mapper.schemes[1].channel[15]==CIUKI_MIDI_FM);
+            assert(a.sf.mapper.schemes[0].channel[15]==CIUKI_MIDI_SYNTH); /* Save As never modifies its source scheme. */
+            issues+=frame(folder,"control-midi-saved-scheme");frames++;
+            du_post(&u,DU_EV_ACTIVATE,9504,0);du_set_text(&u.dialog.items[5],"Discarded");key(DU_KEY_ESC);
+            assert(!a.sf_busy && !strcmp(a.sf.mapper.schemes[1].name,"Band"));
+            du_post(&u,DU_EV_ACTIVATE,9506,0);cp_jobs_poll(&a);assert(a.sf.mapper.count==1 && !a.sf.mapper.selected);
+            du_post(&u,DU_EV_ACTIVATE,9507,0);du_set_text(&u.dialog.items[5],"External synthesizer");key(DU_KEY_ENTER);
+            assert(a.mc_wizard_step==1);key(DU_KEY_ENTER);cp_jobs_poll(&a);
+            assert(a.sf.mapper.instruments==1 && a.sf.mapper.instrument[0].endpoint==100 && !a.sf.mapper.instrument[0].definition[0]);
+            du_post(&u,DU_EV_CHANGE,9500,1);cp_jobs_poll(&a);assert(!a.sf.mapper.custom);
+            du_post(&u,DU_EV_SELECT,9502,3);cp_jobs_poll(&a);assert(a.sf.mapper.single==100);
+            issues+=frame(folder,"control-midi-external-single");frames++;
+            midi_save_enabled=0;
+
             struct du_event audio={.type=DU_EV_SELECT,.id=CP_SF_TABS,.index=0};du_post(&u,audio.type,audio.id,audio.index);
             assert(!a.sf_active);
         }

@@ -133,6 +133,7 @@ group_midi_bank() {
 }
 host_run_group midi-bank group_midi_bank
 host_run_group midi-soundfont python3 -m unittest tests.host.audio.test_midisf
+host_run_group midi-custom python3 -m unittest tests.host.audio.test_midicustom
 # Inspect the actual kernel target: x86_64 host division timings alone hide
 # the i686 runtime-helper overhead that caused the double-refill misses.
 

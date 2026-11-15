@@ -305,6 +305,14 @@ struct cp_app {
     struct du_item mm_items[CP_MM_CODECS];
     struct cp_sf_view sf;
     struct cp_sf_request sf_request;
+    struct mc_config mc_edit;
+    unsigned mc_new,mc_outputs,mc_wizard_step,mc_channel,mc_detected;
+    uint32_t mc_ids[48];
+    struct du_item mc_devices[48],mc_schemes[MC_SCHEMES],mc_instruments[MC_INSTRUMENTS];
+    struct du_item mc_rows[16];
+    char mc_route_labels[16][96];
+    char mc_labels[48][96],mc_channels[16][12],mc_wizard_name[64],mc_definition[260];
+    unsigned mc_wizard_port;
     unsigned sf_active,sf_busy,sf_selected,sf_system,sf_action;
     struct du_item sf_items[SF_MAX_FONTS];
     char sf_details[SF_MAX_FONTS][24],sf_presets[SF_MAX_FONTS][12];

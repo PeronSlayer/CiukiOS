@@ -312,3 +312,73 @@ int sf_remove(const struct sf_store *s,const char *path)
     if(!strcmp(o.path,path)) {o.path[0]=0;e=sf_options_save(s,&o);if(e)return e;}
     return unlink(path) ? -errno : 0;
 }
+
+/* MIDI schemes share the existing settings I/O implementation and build unit. */
+#include "midi_config.h"
+void mc_default(struct mc_config *c)
+{ memset(c,0,sizeof(*c));c->count=1;strcpy(c->schemes[0].name,"Default"); }
+static int mc_text(const char *s,size_t n,int empty)
+{
+    const char *end=memchr(s,0,n);if(!end || (!empty && end==s))return 0;
+    for(;s<end;s++)if((unsigned char)*s<32 || (unsigned char)*s==127)return 0;
+    return 1;
+}
+static int mc_valid(const struct mc_config *c)
+{
+    if(c->present>1 || c->custom>1 || !c->count || c->count>MC_SCHEMES || c->selected>=c->count || c->instruments>MC_INSTRUMENTS || c->single>0x7fffffffu)return 0;
+    for(unsigned i=0;i<c->count;i++) {
+        if(!mc_text(c->schemes[i].name,64,0))return 0;
+        for(unsigned j=0;j<16;j++)if(c->schemes[i].channel[j]>0x7fffffffu)return 0;
+        for(unsigned j=0;j<i;j++)if(!strcasecmp(c->schemes[i].name,c->schemes[j].name))return 0;
+    }
+    for(unsigned i=0;i<c->instruments;i++) {
+        if(c->instrument[i].endpoint<=1 || c->instrument[i].endpoint>0x7fffffffu || !mc_text(c->instrument[i].name,64,0) || !mc_text(c->instrument[i].definition,260,1))return 0;
+        for(unsigned j=0;j<i;j++)if(!strcasecmp(c->instrument[i].name,c->instrument[j].name))return 0;
+    }
+    return 1;
+}
+/* Fixed little-endian, versioned records; never serialize C padding. */
+static int mc_word(FILE *f,uint32_t *v,int save)
+{
+    unsigned char b[4];
+    if(save){for(unsigned i=0;i<4;i++)b[i]=(unsigned char)(*v>>(8*i));return fwrite(b,1,4,f)==4 ? 0 : -EIO;}
+    if(fread(b,1,4,f)!=4)return -EINVAL;*v=u32(b);return 0;
+}
+static int mc_io(FILE *f,struct mc_config *c,int save)
+{
+    const char magic[]="CiukiMM1";if(save){if(fwrite(magic,1,8,f)!=8)return -EIO;}
+    else {char got[8];if(fread(got,1,8,f)!=8 || memcmp(got,magic,8))return -EINVAL;}
+    uint32_t h[]={c->custom,c->single,c->count,c->selected,c->instruments};
+    for(unsigned i=0;i<5;i++)if(mc_word(f,&h[i],save))return -EINVAL;
+    if(!save){c->custom=h[0];c->single=h[1];c->count=h[2];c->selected=h[3];c->instruments=h[4];}
+    if(!c->count || c->count>MC_SCHEMES || c->instruments>MC_INSTRUMENTS)return -EINVAL;
+    for(unsigned i=0;i<c->count;i++) {
+        if((save ? fwrite(c->schemes[i].name,1,64,f) : fread(c->schemes[i].name,1,64,f))!=64)return -EINVAL;
+        for(unsigned j=0;j<16;j++)if(mc_word(f,&c->schemes[i].channel[j],save))return -EINVAL;
+    }
+    for(unsigned i=0;i<c->instruments;i++) {
+        struct mc_instrument *a=&c->instrument[i];
+        if((save ? fwrite(a->name,1,64,f) : fread(a->name,1,64,f))!=64 || mc_word(f,&a->endpoint,save) ||
+           (save ? fwrite(a->definition,1,260,f) : fread(a->definition,1,260,f))!=260)return -EINVAL;
+    }
+    return !save && fgetc(f)!=EOF ? -EINVAL : 0;
+}
+int mc_load(const char *path,struct mc_config *out)
+{
+    mc_default(out);FILE *f=fopen(path,"rb");if(!f)return errno==ENOENT ? 0 : -errno;
+    struct mc_config *c=calloc(1,sizeof(*c));if(!c){fclose(f);return -ENOMEM;}
+    int e=mc_io(f,c,0);c->present=1;if(!e && !mc_valid(c))e=-EINVAL;
+    if(ferror(f))e=-EIO;if(fclose(f) && !e)e=-EIO;if(!e)*out=*c;free(c);return e;
+}
+int mc_save(const char *path,const struct mc_config *c)
+{
+    if(!mc_valid(c))return -EINVAL;
+    char temp[300];if(snprintf(temp,sizeof(temp),"%s.new",path)>=(int)sizeof(temp))return -ENAMETOOLONG;
+    int e=parent_dir(path);if(e)return e;
+    (void)unlink(temp);int fd=open(temp,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);if(fd<0)return -errno;
+    FILE *f=fdopen(fd,"wb");if(!f){e=-errno;close(fd);unlink(temp);return e;}
+    struct mc_config *copy=malloc(sizeof(*copy));
+    if(!copy)e=-ENOMEM;else{*copy=*c;e=mc_io(f,copy,1);free(copy);}
+    if(!e && (fflush(f) || fsync(fd)))e=-errno;if(fclose(f) && !e)e=-errno;
+    if(!e && rename(temp,path))e=-errno;if(e)unlink(temp);return e;
+}

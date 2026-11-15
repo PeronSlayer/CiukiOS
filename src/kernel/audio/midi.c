@@ -20,6 +20,8 @@ extern bool audio_opl_adapt(void); /* fx-opl3-adaptive, vm_source.c */
 struct audio_midi {
     struct opl3_chip chip[MIDI_FM_CHIPS]; /* fx-bc-dos: 36 FM voices on two OPL3s */
     struct midi_fm control;
+    struct midi_mapper mapper;
+    bool mapped;
     uint8_t bytes[512];
     unsigned head, count;
     unsigned phase;
@@ -32,6 +34,12 @@ struct audio_midi {
 };
 static void midi_register(void *ctx,unsigned reg,uint8_t value)
 { if (reg<MIDI_FM_REGISTERS) opl3_write(&((struct audio_midi *)ctx)->chip[reg/512],reg%512,value); }
+static void mapper_fm(void *ctx,unsigned byte)
+{
+    struct audio_midi *m=ctx;
+    if(byte==CIUKI_SYNTH_RESET){for(unsigned i=0;i<MIDI_FM_CHIPS;i++)opl3_init(&m->chip[i]);midi_fm_reset(&m->control,midi_register,m);}
+    else if(byte<=255)midi_fm_byte(&m->control,(uint8_t)byte,midi_register,m);
+}
 /* Called with audio.service held. The worker owns synthesis; the writer
  * only appends bytes. A failed allocation or rejected batch changes nothing. */
 int audio_midi_write(struct audio_stream *s,struct ciuki_midi_data *data)
@@ -43,7 +51,8 @@ int audio_midi_write(struct audio_stream *s,struct ciuki_midi_data *data)
     if (!s->midi) {
         struct audio_midi *m=desktop_buffer_alloc(sizeof(*m),MM_IO_REQUEST);
         if (!m) return -ENOMEM;
-        int port=audio_midi_port ? audio_midi_port(s->midi_endpoint) : 0;
+        m->mapped=!s->midi_endpoint && midi_mapper_enabled && midi_mapper_enabled();
+        int port=m->mapped ? midi_mapper_init(&m->mapper) : audio_midi_port ? audio_midi_port(s->midi_endpoint) : 0;
         if(port<0){desktop_buffer_free(m,sizeof(*m),MM_IO_REQUEST);return port;}
         if(port) {
             m->device=audio_playback_device?audio_playback_device((unsigned)port-1):port==1?&audio_dma:NULL;
@@ -66,7 +75,8 @@ int audio_midi_write(struct audio_stream *s,struct ciuki_midi_data *data)
 void audio_midi_close(struct audio_stream *s)
 {
     if (!s || !s->midi) return;
-    if(midi_service_close)midi_service_close(s->midi);
+    if(s->midi->mapped && midi_mapper_close)midi_mapper_close(&s->midi->mapper,s->midi);
+    else if(midi_service_close)midi_service_close(s->midi);
     if(s->midi->physical && es137x_midi_close)es137x_midi_close(s->midi->device,s->midi);
     desktop_buffer_free(s->midi,sizeof(*s->midi),MM_IO_REQUEST); s->midi=0;
 }
@@ -96,6 +106,21 @@ void audio_midi_mix(struct audio_stream *s,int64_t (*sum)[2],unsigned frames)
         s->last_output=(audio_playback_output?audio_playback_output(s->playback_endpoint):audio.output)+frames;
         return;
     }
+    if(m->mapped) {
+        unsigned epoch=midi_service_epoch ? midi_service_epoch() : 0;
+        if(m->service_epoch!=epoch || m->service_gain[0]!=s->gain[0] || m->service_gain[1]!=s->gain[1]) {
+            int e=midi_mapper_gain(&m->mapper,m,CIUKI_SYNTH_GAIN|(s->gain[0]<<8)|s->gain[1]);
+            if(e)return;
+            m->service_epoch=epoch;m->service_gain[0]=s->gain[0];m->service_gain[1]=s->gain[1];
+        }
+        while(m->count) {
+            int e=midi_mapper_byte(&m->mapper,m,m->bytes[m->head],mapper_fm,m);
+            if(e==-EAGAIN)break;
+            if(e){m->failed=true;m->count=0;return;}
+            m->head=(m->head+1)%sizeof(m->bytes);m->count--;
+        }
+        goto render_fm;
+    }
     /* fx-midisf: with the system synth claimed, bytes leave as copied events
      * (the stream's own volume first, again after each generation change);
      * the worker's PCM stream carries the MIDI line. FM stays the fallback. */
@@ -119,6 +144,7 @@ void audio_midi_mix(struct audio_stream *s,int64_t (*sum)[2],unsigned frames)
         s->last_output=(audio_playback_output?audio_playback_output(s->playback_endpoint):audio.output)+frames;
         return;
     }
+render_fm:;
     unsigned end=m->phase+frames*OPL3_RATE, consumed=end/rate, count=consumed+1;
     unsigned cached=m->have_cached ? 1 : 0;
     if (cached) for (unsigned c=0;c<2;c++) midi_samples[c]=m->cached[c];

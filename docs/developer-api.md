@@ -3293,6 +3293,26 @@ struct ciuki_synth_batch {
     struct ciuki_synth_event events[64];
     uint32_t reserved;
 };
+```
+
+Control Panel publishes the current MIDI Mapper setup. Only default opens
+use it; a source freezes its map until close/reset. 0 is the wavetable
+synth (FM fallback), 1 forces FM, other values are admitted MIDI endpoint
+identities. System bytes fan out to each distinct destination.
+
+```c
+#define MIXER_SET_MIDI_MAP 0x420fu
+#define MIXER_GET_MIDI_MAP 0x4210u
+#define CIUKI_MIDI_SYNTH 0u
+#define CIUKI_MIDI_FM 1u
+#define CIUKI_MIDI_CHANNELS 16u
+struct ciuki_midi_map {
+    uint32_t version;
+    uint32_t size;
+    uint32_t enabled;
+    uint32_t channel[16];
+    uint32_t reserved;
+};
 
 #define AUDIO_SET_PRODUCER_TARGET 0x4112u
 ```

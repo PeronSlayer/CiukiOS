@@ -8,6 +8,11 @@
 #ifdef CIUKI_MIDISF_ROUTE_TEST
 #include <ciuki/midi_service.h>
 #endif
+#ifdef CIUKI_MIDISF_ROUTE_TEST
+static struct midi_mapper test_mapper;
+static unsigned mapped_fm,preferred_mapper;
+static void mapped_byte(void *ctx,unsigned byte){(void)ctx;if(byte<=255)mapped_fm++;}
+#endif
 static struct wa_engine engine;
 static uint32_t messages[20], at[20], count, done_count;
 static uint8_t wire[4096];
@@ -15,11 +20,21 @@ static unsigned wire_count,selected_port,native_resets;
 static unsigned external_ports=1;
 static int tx_budget=-1;
 int wa_capture_native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t bytes) {
-  if(n==CIUKI_SYS_OPEN)return !strcmp((const char *)a,"/dev/mixer") ? 78 : 77;
+  if(n==CIUKI_SYS_OPEN) {
+    if(!strcmp((const char *)a,"/dev/mixer"))return 78;
+#ifdef CIUKI_MIDISF_ROUTE_TEST
+    if(midi_mapper_enabled()){memset(&test_mapper,0,sizeof(test_mapper));assert(!midi_mapper_init(&test_mapper));selected_port=0;}
+#endif
+    return 77;
+  }
   if(n==CIUKI_SYS_CLOSE)return 0;
   assert(n==CIUKI_SYS_DEVCTL);
   if(a==78) {
-    if(b==MIXER_GET_DEFAULTS){((struct ciuki_audio_defaults *)c)->midi=0;return 0;}
+    if(b==MIXER_GET_DEFAULTS){((struct ciuki_audio_defaults *)c)->midi=0;
+#ifdef CIUKI_MIDISF_ROUTE_TEST
+      ((struct ciuki_audio_defaults *)c)->midi=preferred_mapper;
+#endif
+      return 0;}
     assert(b==MIXER_ENUM_ENDPOINT);struct ciuki_audio_endpoint *q=(void *)c;
     if(q->index>external_ports)return -ENOENT;q->identity=q->index ? 456+q->index-1 : 123;return 0;
   }
@@ -32,7 +47,8 @@ int wa_capture_native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t b
   if(!tx_budget)return -EAGAIN;
   unsigned take=q->bytes;if(tx_budget>0 && take>(unsigned)tx_budget)take=tx_budget;
 #ifdef CIUKI_MIDISF_ROUTE_TEST
-  if(midi_service_ready() && selected_port==123)for(unsigned i=0;i<take;i++)assert(!midi_service_byte((void *)(uintptr_t)77,q->data[i]));
+  if(midi_mapper_enabled() && !selected_port)for(unsigned i=0;i<take;i++)assert(!midi_mapper_byte(&test_mapper,(void *)(uintptr_t)77,q->data[i],mapped_byte,NULL));
+  else if(midi_service_ready() && selected_port==123)for(unsigned i=0;i<take;i++)assert(!midi_service_byte((void *)(uintptr_t)77,q->data[i]));
 #endif
   assert(wire_count+take<=sizeof(wire));memcpy(wire+wire_count,q->data,take);wire_count+=take;
   if(tx_budget>0)tx_budget-=take;q->accepted=take;return 0;
@@ -216,6 +232,17 @@ int main(void) {
   assert(!midiOutOpen(&h,0,0,0,0));assert(!midiOutShortMsg(h,0x643c90));assert(!midiOutClose(h));wa_dispatch(&engine);
   batch=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};assert(!midi_service_control(renderer,&batch) && batch.count>=6);
   assert(batch.events[3].byte==0x90 && batch.events[4].byte==60 && batch.events[5].byte==100);
+  struct ciuki_midi_map map={.version=1,.size=sizeof(map),.enabled=1};
+  map.channel[1]=CIUKI_MIDI_FM;assert(!midi_mapper_control(&map,true));preferred_mapper=123;
+  assert(!midiOutOpen(&h,UINT32_MAX,0,0,0) && !selected_port);
+  assert(!midiOutShortMsg(h,0x643c90) && !midiOutShortMsg(h,0x644091));
+  batch=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};assert(!midi_service_control(renderer,&batch) && batch.count==6 && mapped_fm==3);
+  assert(!midiOutClose(h));wa_dispatch(&engine);midi_mapper_close(&test_mapper,(void *)(uintptr_t)77);
+  unsigned before=mapped_fm;
+  assert(!midiOutOpen(&h,1,0,0,0) && selected_port==456);assert(!midiOutShortMsg(h,0x643c91));
+  assert(mapped_fm==before);assert(!midiOutClose(h));wa_dispatch(&engine);
+  map.enabled=0;assert(!midi_mapper_control(&map,true));
+  puts("PASS Win32 MIDI_MAPPER uses default native output and channel scheme; explicit external device bypasses mapper");
   midi_service_detach(renderer);puts("PASS Win32 midiOut uses same system service endpoint as native and DOS UART");
 #endif
   return 0;

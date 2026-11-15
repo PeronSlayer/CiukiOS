@@ -1067,6 +1067,7 @@ static uint32_t record_size(uint32_t op)
     case MIXER_SET_SENTRY: return sizeof(struct ciuki_sentry_policy);
     case AUDIO_MIDI_WRITE: return sizeof(struct ciuki_midi_data);
     case MIXER_SYNTH_CONTROL: return sizeof(struct ciuki_synth_batch);
+    case MIXER_SET_MIDI_MAP: case MIXER_GET_MIDI_MAP: return sizeof(struct ciuki_midi_map);
     case AUDIO_CAPTURE_SELECT: case AUDIO_PLAYBACK_SELECT: case AUDIO_MIDI_SELECT: return sizeof(struct ciuki_audio_endpoint);
     case MIXER_GET_LINE: case MIXER_SET_LINE: return sizeof(struct ciuki_mixer_line);
     case AUDIO_CAPTURE_CAPS: case AUDIO_CAPTURE_START: case AUDIO_CAPTURE_STOP:
@@ -1086,7 +1087,7 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
     struct file_description *d = file_fd(p, fd);
     if (!d || (d->node->kind != PX_AUDIO && d->node->kind != PX_MIXER)) return -ENOTTY;
     if (!security_process_live(p)) return -EACCES;
-    if(op==MIXER_SYNTH_CONTROL && !security_device_desktop(p) && !security_device_system(p))return -EACCES;
+    if((op==MIXER_SYNTH_CONTROL || op==MIXER_SET_MIDI_MAP) && !security_device_desktop(p) && !security_device_system(p))return -EACCES;
     if ((op==MIXER_SET_MASTER || op==MIXER_REFRESH_MASTER || op==MIXER_SET_LINE || op==MIXER_SET_DEFAULTS) &&
         !security_device_desktop(p) && !security_device_system(p)) return -EACCES;
     unsigned size = record_size(op);
@@ -1119,6 +1120,11 @@ int audio_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, u
     if (!err && capture_op && (d->flags&O_ACCMODE)!=O_RDONLY) err=-EACCES;
     if (!err && s && !observation && stream_error(s)) err = -EIO;
     if (!err) switch (op) {
+    case MIXER_SET_MIDI_MAP: case MIXER_GET_MIDI_MAP:
+        if(!midi_mapper_control){err=-EOPNOTSUPP;break;}
+        kmutex_lock(&audio_lock.service);
+        err=midi_mapper_control((void *)record,op==MIXER_SET_MIDI_MAP);
+        kmutex_unlock(&audio_lock.service);break;
     case MIXER_SYNTH_CONTROL: {
         struct ciuki_synth_batch *b=(void *)record;
         if (!midi_service_control) { err=-EOPNOTSUPP; break; }

@@ -2482,6 +2482,23 @@ struct ciuki_synth_batch {
     uint32_t reserved;
 };
 _Static_assert(sizeof(struct ciuki_synth_batch)==544,"synth batch");
+/* Control Panel publishes the current MIDI Mapper setup. Only default opens
+ * use it; a source freezes its map until close/reset. 0 is the wavetable
+ * synth (FM fallback), 1 forces FM, other values are admitted MIDI endpoint
+ * identities. System bytes fan out to each distinct destination. */
+#define MIXER_SET_MIDI_MAP 0x420fu
+#define MIXER_GET_MIDI_MAP 0x4210u
+#define CIUKI_MIDI_SYNTH 0u
+#define CIUKI_MIDI_FM 1u
+#define CIUKI_MIDI_CHANNELS 16u
+struct ciuki_midi_map {
+    uint32_t version;
+    uint32_t size;
+    uint32_t enabled;
+    uint32_t channel[16];
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_midi_map)==80,"MIDI map");
 #define AUDIO_SET_PRODUCER_TARGET 0x4112u /* declare this stream's refill target before producing */
 #define AUDIO_CAPTURE_SELECT 0x4115u /* ciuki_audio_endpoint: capture identity before reservation/start */
 #define AUDIO_PLAYBACK_SELECT 0x4114u /* ciuki_audio_endpoint: playback identity before first write; zero resolves preference */

@@ -17,4 +17,17 @@ int midi_service_control(struct file_description *,struct ciuki_synth_batch *);
 void midi_service_detach(struct file_description *);
 /* Provided by audio_dev.c: wakes a renderer blocked in a POLL wait. */
 void midi_service_signal(void) __attribute__((weak));
+/* Default-output byte router. Audio service lock protects this state too. */
+struct midi_mapper {
+    unsigned routes[16],all,current,pending,byte,opened;
+    bool initialized,retry,system,sysex;
+    unsigned remaining,status,fm_status,synth_status,synth_epoch;
+    void *ports[3];
+};
+int midi_mapper_control(struct ciuki_midi_map *,bool) __attribute__((weak));
+bool midi_mapper_enabled(void) __attribute__((weak));
+int midi_mapper_init(struct midi_mapper *) __attribute__((weak));
+int midi_mapper_gain(struct midi_mapper *,const void *,unsigned) __attribute__((weak));
+int midi_mapper_byte(struct midi_mapper *,const void *,unsigned,void (*)(void *,unsigned),void *) __attribute__((weak));
+void midi_mapper_close(struct midi_mapper *,const void *) __attribute__((weak));
 #endif

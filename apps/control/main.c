@@ -881,6 +881,17 @@ static int multimedia_result(void *ctx,struct cp_mm_view *v)
 static int sf_test(void)
 {
     int fd=open("/dev/audio",O_WRONLY|O_NONBLOCK|O_CLOEXEC);if(fd<0)return -errno;
+    /* This button tests the SoundFont bank explicitly, irrespective of the
+     * user's MIDI Mapper scheme. Normal applications open the default. */
+    int mixer=open("/dev/mixer",O_RDONLY|O_CLOEXEC);
+    struct ciuki_audio_endpoint ep={.version=1,.size=sizeof(ep),.role=CIUKI_ENDPOINT_MIDI};
+    int selected=mixer<0 ? -errno : ciuki_devctl(mixer,MIXER_ENUM_ENDPOINT,&ep,sizeof(ep)) ? -errno : 0;
+    if(mixer>=0)close(mixer);
+    if(!selected) {
+        struct ciuki_audio_endpoint choice={.version=1,.size=sizeof(choice),.role=CIUKI_ENDPOINT_MIDI,.identity=ep.identity};
+        if(ciuki_devctl(fd,AUDIO_MIDI_SELECT,&choice,sizeof(choice)))selected=-errno;
+    }
+    if(selected){close(fd);return selected;}
     static const struct {uint8_t bytes[3];unsigned ms;} phrase[]={
         {{0xc0,0,0},0},{{0xc1,32,0},0},{{0xb0,7,110},0},{{0xb1,7,100},0},
         {{0x91,36,90},0},{{0x90,60,100},220},{{0x90,64,96},220},{{0x90,67,96},220},
@@ -905,6 +916,12 @@ static void soundfont_work(void *ctx)
     char user[200],settings[260];struct sf_store store;
     memset(v,0,sizeof(*v));v->admin=self_admin(m);sf_session_store(&store,user,settings,v->admin);
     int e=sf_options_load(&store,&v->options);
+    char map_path[300];snprintf(map_path,sizeof(map_path),"%s.mapper",settings);
+    int map_error=mc_load(map_path,&v->mapper);
+    if(q->action==CP_MC_SAVE) {
+        e=mc_save(map_path,&q->mapper);
+        if(!e)e=mc_load(map_path,&v->mapper);
+    }else if(map_error && !e)e=map_error;
     uint64_t total_k=0,free_k=0;int memory=memory_query(m,&total_k,&free_k);
     if(q->action==CP_SF_INSTALL)e=memory ? memory : sf_install(&store,q->path,(int)q->system,free_k*1024u);
     else if(q->action==CP_SF_DELETE)e=sf_remove(&store,q->path);
@@ -928,7 +945,7 @@ static void soundfont_work(void *ctx)
 static int soundfont_start(void *ctx,const struct cp_sf_request *q)
 {
     struct cp_main *m=ctx;if(m->sf_job.started)return -EBUSY;
-    if(q->action<CP_SF_CATALOG || q->action>CP_SF_PLAY || q->system>1 || !memchr(q->path,0,sizeof(q->path)) ||
+    if(q->action<CP_SF_CATALOG || q->action>CP_MC_SAVE || q->system>1 || !memchr(q->path,0,sizeof(q->path)) ||
        !memchr(q->options.path,0,sizeof(q->options.path)))return -EINVAL;
     m->sf_request=*q;return cp_job_start(&m->sf_job,soundfont_work,m,notify_completion,m);
 }
