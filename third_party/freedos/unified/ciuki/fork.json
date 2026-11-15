@@ -13,14 +13,15 @@
       "source": "ciuki/fork/kernel/ciuki.c"
     },
     "kernel/ciukinit.c": {
-      "sha256": "57273851c5f071a88c12b063e91d0690984d0ce07b99e5ae1ff7ee5cb9ae2dc6",
+      "sha256": "9d2a033b15d966ba82f71d128dc054a5b1d8e0a39ea9bf51dac7f9037e655aa7",
       "source": "ciuki/fork/kernel/ciukinit.c"
     }
   },
   "base": "unmodified except patch 0001 (reproducible date)",
   "changed": {
     "hdr/cds.h": "5c9640d2701eec2f2f43cde6ec37aa16f837aa185eb679fa1a1ed28849f11924",
-    "kernel/config.c": "b6aeaa77f1f9b5f8c7b0c4217b92a4f492d4fb11739d00445f7144fe5d78356a",
+    "hdr/nls.h": "79e29f9e4e2f3e31755b2fb3da9c67f18a4860fb3bce664c7b8e34c1b18af27c",
+    "kernel/config.c": "e5ace0bf92671afb34b8000ee91a2bfe2a1d225c0e27b4981d85a0196170467a",
     "kernel/dosfns.c": "9090c3b435dcb5b3736fac9cf3dad906da00c62bd33f45f0f5fd67e3b0c99ce9",
     "kernel/entry.asm": "1341ab747a790e05960acd8ad34c4b4ef26efbe70fa813c51f57e1baa8f7c92b",
     "kernel/fatfs.c": "92569cfd60265d32e862b8565a90bec608263bb25543ee9dabce9433a1f935ef",
@@ -42,7 +43,7 @@
   "modification": "CiukiDOS fork: patch 0001 (reproducible date), patch 0002 (DFV2 binding, lifecycle, FCB and NLS) and added fork files",
   "patch": {
     "path": "ciuki/patches/0002-ciukidos-dfv2-binding.patch",
-    "sha256": "02031a43a7ee9e67f5519a56c7adc7ea20b51b129c6075446cca89444b9bd5af"
+    "sha256": "3ff2d6d34806499f244238ed8fc825ad0e352a5e6fbc66ca65e2f0ab5d55b61f"
   },
   "schema": 1
 }

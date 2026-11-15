@@ -67,7 +67,8 @@ class ForkInputs(unittest.TestCase):
         self.assertEqual(set(data["changed"]), {
             "kernel/entry.asm", "kernel/fcbfns.c", "kernel/int2f.asm", "kernel/inthndlr.c", "kernel/main.c", "kernel/makefile",
             "kernel/nls.c", "kernel/nls_hc.asm", "kernel/proto.h", "kernel/task.c",
-            "kernel/kernel.asm", "kernel/config.c", "hdr/cds.h", "kernel/dosfns.c", "kernel/fatfs.c", "kernel/newstuff.c", "kernel/ioctl.c"})
+            "kernel/kernel.asm", "kernel/config.c", "hdr/cds.h", "hdr/nls.h", "kernel/dosfns.c", "kernel/fatfs.c",
+            "kernel/newstuff.c", "kernel/ioctl.c"})
         for blob in added.values():
             self.assertIn(b"SPDX-License-Identifier: GPL-2.0-or-later", blob)
             self.assertIn(b"either version 2, or (at your option) any later version", blob)
@@ -223,6 +224,57 @@ class ForkDistribution(unittest.TestCase):
             (vendor / "ciuki/fork/kernel/ciuki.c").unlink()
             with self.assertRaisesRegex(ValueError, "absent fork file"):
                 u.fork_source_files(vendor)
+
+    def test_init_code_reaches_resident_data_through_a_segment(self):
+        """fx-cp850-qual: INIT_TEXT runs with DS on I_GROUP. The Italian
+        session's near store nlsInfo.sysCodePage = 850 wrote 0352h into
+        nlsCollHardcoded[58h] (the VMM refused activation: CP850 tables),
+        and config.c read the physical-boot cookie CiukiRealMode the same
+        way. Both are resident DGROUP symbols and must be DOSFAR."""
+        src = fork.fork_sources()
+        self.assertIn(b"extern struct nlsInfoBlock DOSFAR ASM nlsInfo;", src["hdr/nls.h"])
+        self.assertIn(b"extern UBYTE DOSFAR ASM CiukiRealMode;", src["kernel/config.c"])
+        init = src["kernel/ciukinit.c"]
+        self.assertIn(b"((struct nlsInfoBlock FAR *)DOSDATA(&nlsInfo))->sysCodePage = 850;", init)
+        self.assertNotRegex(init, rb"(?m)^\s*nlsInfo\.")
+        self.assertIn("init_data_audit(work, env)", (ROOT / "scripts/unified_fork.py").read_text())
+
+    def test_cp850_shell_probe_ends_through_the_stop_port(self):
+        """The H57 harness ends a run on port 0EAh (cp850_regression requires
+        stop=0). A SHELL that exits with 4Ch drops into FreeDOS's
+        missing-interpreter prompt and hits the instruction cap."""
+        probe = (ROOT / "tests/host/dos/h57/cp850.asm").read_text()
+        self.assertEqual(probe.count("out 0xea, al"), 2)
+        self.assertNotRegex(probe, r"(?i)mov\s+ax,\s*0x4c0")
+
+    def test_init_data_audit_flags_ds_relative_resident_operands(self):
+        kernel_map = ("DGROUP                          0079:0000            00001a3c\n"
+                      "I_GROUP                         108f:0000            0000271e\n"
+                      "0079:1198      _nlsInfo\n0079:11d4      _CiukiRealMode\n"
+                      "0079:1628      _nlsPackageHardcoded\n0079:1a1cs     _cmd\n"
+                      "108f:0010      _UmbState\n0c80:0000      _init_fn\n")
+        resident = fork.dgroup_symbols(kernel_map)
+        self.assertEqual(resident, {"_nlsInfo", "_CiukiRealMode", "_nlsPackageHardcoded", "_cmd"})
+        listing = "\n".join((
+            "Segment: INIT_TEXT BYTE USE16 00000527 bytes",
+            "00F4    C7 06 04 00 52 03         mov         word ptr _nlsInfo+0x4,0x0352 ",
+            "048D    80 3E 00 00 C7            cmp         byte ptr _CiukiRealMode,0xc7 ",
+            "0100    3E A1 00 00               mov         ax,word ptr ds:_cmd ",
+            "00E3    26 C7 06 06 00 52 03      mov         word ptr es:_nlsPackageHardcoded+0x6,0x0352 ",
+            "00EA    26 66 C7 06 0A 00 53 00 4E 00",
+            "                                  mov         dword ptr es:_nlsPackageHardcoded+0xa,0x004e0053 ",
+            "0105    BB 00 00                  mov         bx,offset _nlsPackageHardcoded ",
+            "0108    B8 00 00                  mov         ax,seg _nlsInfo ",
+            "0003    A0 00 00                  mov         al,byte ptr _UmbState ",
+            "0110    9A 00 00 00 00            call        _cmd ",
+            "Segment: ICONST WORD USE16 000000EB bytes",
+            "0000    5F 6E 6C 73 49 6E 66 6F   mov _nlsInfo",
+        ))
+        found = fork.ds_relative_resident(listing, resident)
+        self.assertEqual(len(found), 3, found)
+        self.assertIn("_nlsInfo+0x4", found[0])
+        self.assertIn("_CiukiRealMode", found[1])
+        self.assertIn("ds:_cmd", found[2])
 
     def test_corresponding_source_carries_the_fork(self):
         source = (ROOT / "scripts/unified_dos.py").read_text()

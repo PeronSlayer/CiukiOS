@@ -5,6 +5,7 @@ cpu 386
 org 0x100
 %macro EXPECT 1
     %1 %%ok
+    mov word [cs:line], __LINE__
     jmp fail
 %%ok:
 %endmacro
@@ -86,15 +87,38 @@ start:
     mov ax, 0x71a1
     int 0x21
     EXPECT jnc
+    ; This COM is the SHELL: end the run through the harness stop port
+    ; like every other H57 probe (4Ch would return to the kernel's
+    ; missing-interpreter prompt and run into the instruction cap).
     mov si, passed
     call emit
-    mov ax, 0x4c00
-    int 0x21
+    xor al, al
+    out 0xea, al
+    jmp $
 fail:
+    push cs
+    pop ds
     mov si, failed
     call emit
-    mov ax, 0x4c01
-    int 0x21
+    mov ax, [line]
+    mov cx, 4
+.digit:
+    rol ax, 4
+    push ax
+    and al, 15
+    add al, '0'
+    cmp al, '9'
+    jbe .out
+    add al, 7
+.out:
+    out 0xe9, al
+    pop ax
+    loop .digit
+    mov si, newline
+    call emit
+    mov al, 1
+    out 0xea, al
+    jmp $
 emit:
     lodsb
     test al, al
@@ -106,7 +130,9 @@ emit:
 filename db 0x85,'.TXT',0
 payload db 'DOS'
 passed db 'H57 cp850 PASS',13,10,0
-failed db 'H57 cp850 FAIL',13,10,0
+failed db 'H57 cp850 FAIL line=',0
+newline db 13,10,0
+line dw 0
 info times 41 db 0
 find times 318 db 0
 times 1024 db 0

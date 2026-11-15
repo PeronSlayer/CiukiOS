@@ -993,11 +993,12 @@
  /* mode = LOAD or EXECUTE
 --- a/kernel/config.c
 +++ b/kernel/config.c
-@@ -803,1 +803,3 @@
-+extern UBYTE ASM CiukiRealMode;
+@@ -803,1 +803,4 @@
++/* Resident (ciuki.c): DOSFAR from INIT code, like HaltCpuWhileIdle. */
++extern UBYTE DOSFAR ASM CiukiRealMode;
 +
  VOID DoConfig(int nPass)
-@@ -844,3 +846,12 @@
+@@ -844,3 +847,12 @@
    /* also process MEMDISK passed config options if present).      */
 -  if ((nFileDesc = open("fdconfig.sys", 0)) >= 0)
 +  /* Physical DOS boot leaves the user's root boot files untouched. */
@@ -1045,3 +1046,9 @@
 +                popf
 +ciuki_physical_boot_end:
                  mov     byte [_BootDrive],bl ; tell where we came from
+--- a/hdr/nls.h
++++ b/hdr/nls.h
+@@ -492,1 +492,2 @@
+-extern struct nlsInfoBlock ASM nlsInfo;
++/* CiukiDOS fork: DOSFAR, so INIT code reaches the resident block. */
++extern struct nlsInfoBlock DOSFAR ASM nlsInfo;

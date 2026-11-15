@@ -153,7 +153,9 @@ STATIC VOID ciuki_nls(VOID)
   if (r.a.x != 0 || r.d.x != 39)
     return;
   pkg->cntry = 39; pkg->cp = 850; pkg->yeschar = 'S'; pkg->nochar = 'N';
-  nlsInfo.sysCodePage = 850;
+  /* Resident DGROUP block: through DOSDATA, never the INIT DS (a near
+     store here once wrote 850 into nlsCollHardcoded[58h]). */
+  ((struct nlsInfoBlock FAR *)DOSDATA(&nlsInfo))->sysCodePage = 850;
   pkg->nlsExt.countryCode = 39; pkg->nlsExt.codePage = 850;
   country = (UBYTE FAR *)&pkg->nlsExt.dateFmt;
   /* it_850 cnf: DMY, EUR, thousands '.', decimal ',', date '/', time '.',
