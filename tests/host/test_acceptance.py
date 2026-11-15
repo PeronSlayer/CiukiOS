@@ -1223,6 +1223,37 @@ class DiskAndSummaryTests(unittest.TestCase):
                 self.assertEqual(acceptance.disk_check(self.SPEC, {**delta, **change})['status'], 'fail')
         self.assertEqual(acceptance.disk_check(self.SPEC, {'error': 'no overlay'})['status'], 'fail')
 
+    def test_native_shell_roots_and_layout_aware_disk_comparisons(self):
+        import native_paths
+        for root in (r'C:\CiukiOS\Shared', r'C:\CiukiOS\Users\BeforeRename',
+                     r'c:\ciukios\users\MiXeD'):
+            link = root + r'\Start Menu\Programs\Quake III\quake3.lnk'
+            self.assertTrue(win32_inventory.is_link(link))
+            self.assertTrue(win32_inventory.is_menu_link(link))
+            self.assertTrue(win32_inventory.is_link(root + r'\Desktop\quake3.lnk'))
+        for bad in (r'C:\CiukiOS\Users\BeforeRename\Downloads\Start Menu\Programs\x.lnk',
+                    r'C:\CiukiOS\System\Profiles\Default\Start Menu\Programs\x.lnk',
+                    r'C:\CiukiOS\SharedOther\Start Menu\Programs\x.lnk',
+                    r'C:\CiukiOS\Users\..\Start Menu\Programs\x.lnk'):
+            self.assertFalse(win32_inventory.is_link(bad), bad)
+            self.assertFalse(win32_inventory.is_menu_link(bad), bad)
+        logical = r'C:\WINDOWS\Start Menu\Programs\Quake III\quake3.lnk'
+        physical = r'C:\CiukiOS\Shared\Start Menu\Programs\Quake III\quake3.lnk'
+        layout = native_paths.Layout(1)
+        self.assertEqual(win32_inventory.path_class(r'C:\CiukiOS\System\Logs\boot.txt', layout), 'excluded')
+        self.assertEqual(win32_inventory.path_class(r'C:\CiukiOS\System\Drivers\driver.sys', layout), 'system')
+        marker = {'path': r'C:\System\Update\NATIVE.LAY', 'directory': False}
+        class Volume:
+            def content(self, record):
+                return b'CIUKI-NATIVE-LAYOUT 1\nend\n'
+        probe = win32_inventory.probe(Volume(), {marker['path'].upper(): marker,
+                                               physical.upper(): {'path': physical}}, {},
+                                      {'absent': [r'^C:\\WINDOWS\\Start Menu\\Programs\\Quake III\\quake3\.lnk$']})
+        self.assertEqual(probe['absent'][0]['count'], 1)
+        delta = {'layout': 1, 'path_views': layout.rows, 'added': [{'kind': 'file', 'path': physical, 'size': 8}],
+                 'menu_links': [physical], 'links': [{'path': physical, 'target': r'C:\Q3Ademo\quake3.exe'}]}
+        self.assertEqual(acceptance.disk_check({'files': [{'path': logical, 'size': 8}], 'menu_link_target': 'quake3.exe'}, delta)['status'], 'pass')
+
     def test_personal_installer_shortcuts_are_inventoried(self):
         path = r'C:\WINDOWS\Profiles\u000003e8\Start Menu\Programs\Quake 3 Arena Demo\quake3.lnk'
         target = r'C:\Q3Ademo\quake3.exe'

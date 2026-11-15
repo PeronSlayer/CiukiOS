@@ -197,6 +197,33 @@ class NativeEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsupported native layout marker'):
             inventory.delta(TreeVolume(1, {}), volume)
 
+    def test_absence_checks_all_valid_aliases_and_reports_canonical_paths(self):
+        physical = r'C:\CiukiOS\Shared\Desktop\Fixture.lnk'
+        canonical = r'C:\Windows\Desktop\Fixture.lnk'
+        spec = {'absent': [r'^C:\\Documents\\Desktop\\Fixture\.lnk$',
+                           r'^C:\\Windows\\Desktop\\Fixture\.lnk$',
+                           r'^C:\\CiukiOS\\Shared\\Desktop\\Fixture\.lnk$']}
+        volume = TreeVolume(1, {canonical: link()})
+        result = inventory.delta(TreeVolume(1, {}), volume, spec)
+        self.assertEqual(result['links'], [{'path': canonical, 'target': EXE}])
+        for row in result['probe']['absent']:
+            self.assertEqual(row['count'], 1)
+            self.assertEqual(row['present'], [canonical])
+        self.assertIn(physical, volume.bytes)  # byte reads retain the physical record
+
+    def test_classification_checks_aliases_even_when_another_name_is_canonical(self):
+        before = TreeVolume(1, {LOG: b'old log'})
+        after = TreeVolume(1, {LOG: b'new log'})
+        for volume in (before, after):
+            volume.bytes[r'C:\System\Update\NATIVE.LAY'] = MARKER.replace(
+                b'end\n', b'view\t/Evidence Logs\t/CiukiOS/System/LOGS\nend\n')
+        mapping = native_paths.from_fat(after, after.walk())
+        self.assertEqual(native_paths.dos_logical(mapping, r'C:\CiukiOS\System\LOGS\BOOT.LOG'),
+                         r'C:\Evidence Logs\BOOT.LOG')
+        result = inventory.delta(before, after)
+        self.assertEqual(result['excluded'], 1)
+        self.assertEqual(result['changed'], [])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -20,6 +20,7 @@ struct acct_kernel_link {
     int fd;
     uint32_t endpoint_generation, service, service_generation;
     uint32_t peer_pid, peer_process_generation, peer_role, session_id;
+    uint32_t flags;
     uint64_t active_request, last_request;
     int occupied, retiring;
 };

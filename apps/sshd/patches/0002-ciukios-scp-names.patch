@@ -1,19 +1,31 @@
-diff -ruN a/src/scp.c b/src/scp.c
---- a/src/scp.c	2026-07-23 13:00:00.000000000 +0200
-+++ b/src/scp.c	2026-11-09 12:00:00.000000000 +0100
-@@ -1225,6 +1225,15 @@
- 			run_err("error: unexpected filename: %s", cp);
- 			exit(1);
- 		}
+--- a/src/scp.c
++++ b/src/scp.c
+@@ -994,0 +995,7 @@
 +#ifdef __CIUKIOS__
-+		/* CiukiOS: the kernel's path parser also splits on '\' and
-+		 * reads "X:" as a drive, so a record name may hold neither
-+		 * (nor a control byte); ciuki_text.c. */
++	int view = ciuki_walk_path_view(name);
++	if (view) {
++		run_err("%s: %s", name, strerror(view < 0 ? -view : EBUSY));
++		return;
++	}
++#endif
+@@ -1023,0 +1031,4 @@
++#ifdef __CIUKIOS__
++		/* A namespace view is not a member of this recursive tree. */
++		if (ciuki_walk_entry_view(dp)) continue;
++#endif
+@@ -1227,0 +1239,7 @@
++#ifdef __CIUKIOS__
++		/* CiukiOS also interprets backslashes and drive prefixes as paths. */
 +		if (!ciuki_scp_name_allowed(cp)) {
 +			run_err("error: unexpected filename: %s", cp);
 +			exit(1);
 +		}
 +#endif
- 		if (npatterns > 0) {
- 			for (n = 0; n < npatterns; n++) {
- 				if (fnmatch(patterns[n], cp, 0) == 0)
+@@ -1254,0 +1273,7 @@
++#ifdef __CIUKIOS__
++		/* Refuse an incoming recursive directory over an existing view. */
++		if (exists && buf[0] == 'D') {
++			int view = ciuki_walk_path_view(np);
++			if (view) { errno = view < 0 ? -view : EBUSY; goto bad; }
++		}
++#endif

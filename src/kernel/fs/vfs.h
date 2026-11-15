@@ -291,7 +291,7 @@ struct vfs_table {
 struct vfs_find {
     unsigned drive; uint32_t generation, directory, cursor;
     uint8_t attr_mask; char pattern[FS_NAME_BYTES];
-    bool ro, network; uint64_t ro_directory;
+    bool ro, network, namespace_view; uint64_t ro_directory;
     /* Logical search parent after layout mapping, retained across cwd changes.
      * Empty outside layout 1; child-view helpers take this physical spelling. */
     char view_parent[NL_NS_PATH];

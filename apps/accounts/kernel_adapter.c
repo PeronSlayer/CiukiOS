@@ -89,7 +89,7 @@ static void record_link(struct acct_kernel_link *l, const struct ciuki_security_
     *l=(struct acct_kernel_link){ .fd=r->endpoint_fd, .endpoint_generation=r->endpoint_generation,
         .service=r->service, .service_generation=r->service_generation, .peer_pid=r->peer_pid,
         .peer_process_generation=r->peer_process_generation, .peer_role=r->peer_role,
-        .session_id=r->session_id, .occupied=1 };
+        .session_id=r->session_id, .flags=r->flags, .occupied=1 };
 }
 static void drop_logon(struct acct_kernel_adapter *k)
 {
@@ -228,6 +228,7 @@ static int retain_peer(void *ctx, int fd, struct acct_subject *s)
     s->retained=((uintptr_t)lease->serial<<8)|(uintptr_t)((lease-k->leases)+1);
     s->uid=c.uid; s->group_count=c.group_count; memcpy(s->groups,c.groups,sizeof(s->groups));
     s->session_id=c.session_id; s->safe_mode=k->safe_mode;
+    s->ssh_profile=!!(l->flags&CIUKI_SECURITY_LINK_SSH_PROFILE);
     s->role=l->peer_role; s->service=l->service; s->endpoint_generation=l->endpoint_generation;
     s->service_generation=l->service_generation; s->role_generation=peer_role_generation(k,l);
     return 0;

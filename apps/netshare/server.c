@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Bounded SMB1 peer server. Wire records are decoded bytewise, never cast.
  * Specifications and deliberately unadvertised capabilities: fx-bc-nw2.md. */
+#include "../../sdk/private/namespace_walk.h"
 #include "share.h"
 #include "platform.h"
 #include "../libprint/print.h"
@@ -386,7 +387,7 @@ static uint32_t find(struct command *q,unsigned op,const uint8_t *p,size_t pn,si
     while (n<count) {
         char entry_name[256];
         if (search->pending[0]) { strcpy(entry_name,search->pending);search->pending[0]=0; }
-        else { struct dirent *entry=readdir(search->dir);if (!entry) { end=1;break; }if (strlen(entry->d_name)>=sizeof(entry_name)) continue;strcpy(entry_name,entry->d_name); }
+        else { struct dirent *entry=readdir(search->dir);if (!entry) { end=1;break; }if (ciuki_walk_entry_view(entry)) continue;if (strlen(entry->d_name)>=sizeof(entry_name)) continue;strcpy(entry_name,entry->d_name); }
         if (!strcmp(entry_name,".") || !strcmp(entry_name,"..") || !wildcard(search->pattern,entry_name)) continue;
         char full[NS_PATH];if (snprintf(full,sizeof(full),"%s/%s",search->path,entry_name)>=(int)sizeof(full)) continue;
         struct stat st;if (lstat(full,&st) || (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) continue;

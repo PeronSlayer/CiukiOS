@@ -3497,6 +3497,8 @@ static __attribute__((noinline)) int find_view(struct vfs_table *t,struct vfs_fi
         }
         if (!leaf || !target) { f->cursor=UINT32_MAX; return -FS_ENOENT; }
         f->cursor++;
+        if ((f->attr_mask&(VFS_FIND_DOS|VFS_FIND_LFN)) &&
+            (strchr(f->pattern,'*') || strchr(f->pattern,'?'))) continue;
         uint32_t dir=vol->type==32 ? vol->root : 0; int e=0; const char *s=target+1;
         while (*s && !e) {
             char name[FS_NAME_BYTES]; unsigned n=0;
@@ -3516,10 +3518,11 @@ static __attribute__((noinline)) int find_view(struct vfs_table *t,struct vfs_fi
         if ((f->attr_mask&VFS_FIND_DOS) && (f->attr_mask&0x3f)==FAT_ATTR_VOLUME) continue;
         if (ent->attr & (FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM|FAT_ATTR_DIR) & ~f->attr_mask) continue;
         if ((f->attr_mask&VFS_FIND_DOS) ? vfs_dos_match(f->pattern,ent->alias) :
-            (path_wildcard(f->pattern,ent->name) || path_wildcard(f->pattern,ent->alias))) return 0;
+            (path_wildcard(f->pattern,ent->name) || path_wildcard(f->pattern,ent->alias))) { f->namespace_view=true; return 0; }
     }
 }
 static int find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *ent) {
+    f->namespace_view=false;
     if (f->ro) {
         if (f->drive>=26 || f->generation!=t->vfs->generation[f->drive]) return -FS_EIO;
         int e=vfs_ro_check_locked(t->vfs,f->drive); if (e) return e;

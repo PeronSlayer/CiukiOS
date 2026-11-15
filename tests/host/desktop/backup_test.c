@@ -24,6 +24,17 @@ static int cancel(void *ctx) { return *(int *)ctx; }
 static int fail_write(void *ctx,int fd,const void *data,unsigned bytes)
 { (void)ctx; (void)fd; (void)data; (void)bytes; return -EIO; }
 static int no(void *ctx,const char *p) { (void)ctx; (void)p; return 0; }
+struct view_emit { fm_emit emit; void *arg; };
+static int mark_view(const char *name,const struct fm_meta *meta,void *ctx)
+{
+    struct view_emit *v=ctx; struct fm_meta m=*meta;
+    if(!strcmp(name,"namespace-view"))m.attributes|=FM_ATTR_VIEW;
+    return v->emit(name,&m,v->arg);
+}
+static int list_views(void *ctx,const char *p,unsigned flags,fm_emit emit,void *arg)
+{
+    struct view_emit v={emit,arg}; return fm_native_backup_vfs()->list(ctx,p,flags,mark_view,&v);
+}
 int main(int argc,char **argv)
 {
     CHECK(argc==2); snprintf(root,sizeof(root),"%s",argv[1]);
@@ -33,6 +44,14 @@ int main(int argc,char **argv)
     const struct fm_vfs *fs=fm_native_backup_vfs(); struct bk_result result; const char *sources[]={source,file};
     CHECK(!bk_create(fs,full,sources,2,NULL,NULL,&result)); CHECK(result.files==1 && result.folders==2);
     CHECK(!bk_verify(fs,full,NULL,&result) && result.files==1);
+    static char view[FM_PATH],sentinel[FM_PATH],view_archive[FM_PATH];
+    path(view,"source/namespace-view"); CHECK(!mkdir(view,0700));
+    path(sentinel,"source/namespace-view/keep.txt"); put(sentinel,"shared data");
+    path(view_archive,"views.cbk"); struct fm_vfs guarded=*fs; guarded.list=list_views;
+    CHECK(!bk_create(&guarded,view_archive,sources,2,NULL,NULL,&result) && result.files==1 && result.folders==2);
+    CHECK(!bk_verify(&guarded,view_archive,NULL,&result) && result.files==1);
+    CHECK(!unlink(sentinel) && !rmdir(view));
+
     struct fm_vfs faulty=*fs; faulty.write=fail_write;
     CHECK(bk_create(&faulty,full,sources,2,NULL,NULL,&result)==-EIO);
     CHECK(!bk_verify(fs,full,NULL,&result) && result.files==1);

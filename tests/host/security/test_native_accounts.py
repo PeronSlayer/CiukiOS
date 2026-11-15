@@ -73,10 +73,23 @@ class NativeAccountTests(unittest.TestCase):
         header = wire.decode('table', data[:512])
         self.assertEqual(header['data_sha256'], hashlib.sha256(data[512:]).digest())
         self.assertEqual(header['count'] * 512, len(data) - 512)
+        expected_profiles = {}
         for at in range(512, len(data), 512):
             row = wire.decode('allocation', data[at:at + 512])
             self.assertEqual(row['volume'], header['volume'])
             self.assertEqual(row['generation'], header['generation'])
+            if row['state'] == 1:
+                expected_profiles[row['uid']] = row['root_path'].split(b'\0', 1)[0].decode()
+        # The fixture selector consumes the actual ACCOUNT table, including
+        # retained roots after renames and retired allocations after deletion.
+        import struct
+        sys.path.insert(0, str(ROOT / 'scripts/test'))
+        import native_paths
+        blob = bytearray(64) + data
+        blob[:8] = b'CIABLOB1'
+        struct.pack_into('<IIQQ', blob, 8, len(blob), 0, header['sequence'], 0)
+        blob[32:64] = hashlib.sha256(blob).digest()
+        self.assertEqual(native_paths.allocation_profiles([bytes(blob)]), expected_profiles)
         print('L5 CAFR: independent wire decode, original login, retained deleted roots and OWNER stamps PASS', flush=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS', result.stdout)

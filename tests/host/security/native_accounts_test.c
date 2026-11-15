@@ -238,6 +238,31 @@ static void first_boot(const char *output)
     fake_request(&q,ACCT_RENAME,s.db.generation,alice,"Alicia",NULL); assert(!fake_run(&s,1,&q,&r));
     assert(uid_of(&s,"Alicia")==alice); expect_root(&f,alice,"/CiukiOS/Users/Alice");
     restart(&f,&s); expect_root(&f,alice,"/CiukiOS/Users/Alice"); profile_reply(&s,alice,"/CiukiOS/Users/Alice");
+    /* Only a kernel-attested SYSTEM SSH lineage can read eligible profiles.
+     * The renamed administrator keeps Alice's committed OWNER root. */
+    fake_request(&q,ACCT_ROLE,s.db.generation,alice,NULL,NULL); q.groups=ACCT_ADMIN;
+    assert(!fake_run(&s,1,&q,&r));
+    fake_request(&q,ACCT_ENABLE,s.db.generation,alice,NULL,NULL); q.flags=ACCT_ENABLED;
+    assert(!fake_run(&s,1,&q,&r));
+    struct acct_subject saved=f.peers[4].subject;
+    f.peers[4].subject.uid=0; f.peers[4].subject.session_id=0;
+    f.peers[4].subject.role=0; f.peers[4].subject.ssh_profile=1;
+    fake_request(&q,ACCT_PROFILE,0,alice,NULL,NULL);
+    assert(!fake_run(&s,4,&q,&r) && !strcmp((char *)r.body+32,"/CiukiOS/Users/Alice"));
+    f.peers[4].subject.ssh_profile=0;
+    assert(fake_run(&s,4,&q,&r)==-EACCES); /* SYSTEM alone */
+    f.peers[4].subject.role=9;
+    assert(fake_run(&s,4,&q,&r)==-EACCES); /* claimed role without attestation */
+    f.peers[4].subject.ssh_profile=1; f.peers[4].subject.uid=1002;
+    assert(fake_run(&s,4,&q,&r)==-EACCES);
+    f.peers[4].subject.uid=0; f.peers[4].subject.session_id=1;
+    assert(fake_run(&s,4,&q,&r)==-EACCES);
+    f.peers[4].subject.session_id=0;
+    fake_request(&q,ACCT_PROFILE,0,501,NULL,NULL);
+    assert(fake_run(&s,4,&q,&r)==-EACCES); /* Guest, disabled */
+    fake_request(&q,ACCT_PROFILE,0,john,NULL,NULL);
+    assert(fake_run(&s,4,&q,&r)==-EACCES); /* Standard */
+    f.peers[4].subject=saved;
     assert(!create(&s,"alice")); uint32_t second=uid_of(&s,"alice"); assert(second && second!=alice);
     expect_root(&f,second,"/CiukiOS/Users/alice-%08x",second);
     /* The renamed account's new login was never a folder: a later account
