@@ -19,6 +19,11 @@ int ciuki_dialup_control(unsigned operation,struct ciuki_dialup *record)
     (void)operation;(void)record;
     assert(!"launch transport must not enter the VPN tunnel backend");return -1;
 }
+int ciuki_dosvm(uint32_t operation,struct ciuki_dosvm_command *record)
+{
+    (void)operation;(void)record;
+    assert(!"native system/SoundFont launch must not enter the DOS VM backend");return -1;
+}
 int du_window_queue(struct du_window *w,struct ciuki_message *message)
 {
     (void)w; if (queue_error) { errno=queue_error; return -1; }
@@ -44,6 +49,7 @@ int main(void)
         if (i) assert(captured.length==12+strlen(programs[i]));
     }
     const char *const providers[][2]={
+        {"control","--install-soundfont=/Documents/My bank.sf2"},
         {"files","people:"}, {"files","dialup:"}, {"files","\\\\SERVER"},
         {"netshare","folder:/Documents"}, {"serial","/Documents/Link.cserial"}
     };

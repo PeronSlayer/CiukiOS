@@ -11,6 +11,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "soundfont.h"
 #include "profile.h"
+#include "../control/profile_lock.h"
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -107,13 +108,24 @@ static int hydra(const uint8_t *pdta,const struct layout *l,struct sf_info *info
     /* Instrument (41) and sampleID (53) generators reference records below
      * the terminal one. Unknown generators are ignored (section 10.3). The
      * preset regions TinySoundFont will expand are bounded before it runs. */
-    uint64_t regions=0;
-    for(unsigned i=0;i+1<n[3];i++) if(u16(t[3]+i*4)==41) {
-        unsigned value=u16(t[3]+i*4+2);if(value+1>=n[4])return -EINVAL;
-        regions+=u16(t[4]+(value+1)*22+20)-u16(t[4]+value*22+20);
-        if(regions>SF_MAX_REGIONS)return -EFBIG;
+    /* TinySoundFont allocates for every sampleID, including repetitions in
+     * one bag. Prefix counts bound expansion in linear time even when many
+     * presets reference the same large instrument. Ignoring key/velocity
+     * filters deliberately overestimates the loader's allocation. */
+    uint32_t *samples=calloc(n[7],sizeof(*samples));if(!samples)return -ENOMEM;
+    for(unsigned i=0;i+1<n[7];i++) {
+        unsigned sample=u16(t[7]+i*4)==53;
+        if(sample && u16(t[7]+i*4+2)+1u>=n[8]){free(samples);return -EINVAL;}
+        samples[i+1]=samples[i]+sample;
     }
-    for(unsigned i=0;i+1<n[7];i++)if(u16(t[7]+i*4)==53 && u16(t[7]+i*4+2)+1u>=n[8])return -EINVAL;
+    uint64_t regions=0;int expansion_error=0;
+    for(unsigned i=0;i+1<n[3];i++) if(u16(t[3]+i*4)==41) {
+        unsigned value=u16(t[3]+i*4+2);if(value+1>=n[4]){expansion_error=-EINVAL;break;}
+        unsigned first=u16(t[4]+value*22+20),last=u16(t[4]+(value+1)*22+20);
+        regions+=samples[u16(t[5]+last*4)]-samples[u16(t[5]+first*4)];
+        if(regions>SF_MAX_REGIONS){expansion_error=-EFBIG;break;}
+    }
+    free(samples);if(expansion_error)return expansion_error;
     for(unsigned i=0;i+1<n[8];i++) {
         const uint8_t *s=t[8]+i*46;uint32_t start=u32(s+20),end=u32(s+24),lo=u32(s+28),hi=u32(s+32),rate=u32(s+36);
         unsigned type=u16(s+44);
@@ -224,15 +236,26 @@ int sf_catalog(const struct sf_store *s,struct sf_entry *out,unsigned capacity)
     return (int)used;
 }
 void sf_options_default(struct sf_options *o) { *o=(struct sf_options){.gain=SF_DEFAULT_GAIN,.reverb=1}; }
-int sf_options_load(const struct sf_store *s,struct sf_options *out)
+static int options_read(const char *path,struct sf_options *out)
 {
-    sf_options_default(out);FILE *f=fopen(s->settings,"rb");if(!f)return errno==ENOENT ? 0 : -errno;
+    FILE *f=fopen(path,"rb");if(!f)return -errno;
     char line[300];struct sf_options next={0};int e=0;
     if(!fgets(line,sizeof(line),f) || strcmp(line,"CiukiSoundFont1\n") || !fgets(next.path,sizeof(next.path),f))e=-EINVAL;
     if(!e) {size_t n=strlen(next.path);if(!n || next.path[n-1]!='\n')e=-EINVAL;else next.path[n-1]=0;}
     if(!e && (!fgets(line,sizeof(line),f) || sscanf(line,"%u %u %u",&next.gain,&next.reverb,&next.chorus)!=3 ||
               next.gain>100 || next.reverb>1 || next.chorus>1))e=-EINVAL;
     if(ferror(f))e=-EIO;fclose(f);if(!e)*out=next;return e;
+}
+int sf_options_load(const struct sf_store *s,struct sf_options *out)
+{
+    sf_options_default(out);struct sf_options next;
+    int e=options_read(s->settings,&next);
+    if(!e){*out=next;return 0;}
+    char backup[300];
+    if(snprintf(backup,sizeof(backup),"%s.bak",s->settings)>=(int)sizeof(backup))return -ENAMETOOLONG;
+    int saved=options_read(backup,&next);
+    if(!saved){*out=next;return 0;}
+    return e==-ENOENT && saved==-ENOENT ? 0 : e==-ENOENT ? saved : e;
 }
 static int parent_dir(const char *path)
 {
@@ -241,17 +264,57 @@ static int parent_dir(const char *path)
     memcpy(dir,path,(size_t)(slash-path));dir[slash-path]=0;
     return mkdir(dir,0700) && errno!=EEXIST ? -errno : 0;
 }
+static int options_write(int fd,const struct sf_options *o)
+{
+    FILE *f=fdopen(fd,"wb");if(!f){int e=-errno;close(fd);return e;}
+    int e=fprintf(f,"CiukiSoundFont1\n%s\n%u %u %u\n",o->path,o->gain,o->reverb,o->chorus)<0 ? -EIO : 0;
+    if(!e && (fflush(f) || fsync(fd)))e=-errno;if(fclose(f) && !e)e=-errno;
+    return e;
+}
+static int options_sync(const char *path,const char *directory)
+{
+    int fd=open(path,O_RDONLY|O_CLOEXEC);if(fd<0)return -errno;
+    int e=fsync(fd) ? -errno : 0;if(close(fd) && !e)e=-errno;
+#ifndef __CIUKIOS__
+    /* Native file fsync flushes the volume's namespace metadata too. */
+    if(!e){fd=open(directory,O_RDONLY|O_CLOEXEC);if(fd<0)return -errno;
+        e=fsync(fd) ? -errno : 0;if(close(fd) && !e)e=-errno;}
+#else
+    (void)directory;
+#endif
+    return e;
+}
 int sf_options_save(const struct sf_store *s,const struct sf_options *o)
 {
     if(o->gain>100 || o->reverb>1 || o->chorus>1 || !memchr(o->path,0,sizeof(o->path)) || strchr(o->path,'\n') || strchr(o->path,'\r'))return -EINVAL;
-    char temp[300];if(snprintf(temp,sizeof(temp),"%s.new",s->settings)>=(int)sizeof(temp))return -ENAMETOOLONG;
+    char temp[300],backup[300],directory[260];
+    if(snprintf(temp,sizeof(temp),"%s.new.XXXXXX",s->settings)>=(int)sizeof(temp) ||
+       snprintf(backup,sizeof(backup),"%s.bak",s->settings)>=(int)sizeof(backup) ||
+       snprintf(directory,sizeof(directory),"%s",s->settings)>=(int)sizeof(directory))return -ENAMETOOLONG;
+    char *slash=strrchr(directory,'/');if(slash){if(slash==directory)slash[1]=0;else *slash=0;}else strcpy(directory,".");
     int e=parent_dir(s->settings);if(e)return e;
-    (void)unlink(temp); /* a crash between create and rename left it behind */
-    int fd=open(temp,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);if(fd<0)return -errno;
-    FILE *f=fdopen(fd,"wb");if(!f){e=-errno;close(fd);unlink(temp);return e;}
-    e=fprintf(f,"CiukiSoundFont1\n%s\n%u %u %u\n",o->path,o->gain,o->reverb,o->chorus)<0 ? -EIO : 0;
-    if(!e && (fflush(f) || fsync(fd)))e=-errno;if(fclose(f) && !e)e=-errno;
-    if(!e && rename(temp,s->settings))e=-errno;if(e)unlink(temp);return e;
+    struct internet_profile_lock lock;
+    if(internet_profile_lock(directory,&lock))return -errno;
+    int fd=mkstemp(temp);if(fd<0){e=-errno;goto done;}
+    e=options_write(fd,o);if(e)goto discard;
+    struct sf_options previous;
+    int current=options_read(s->settings,&previous);
+    if(current && current!=-ENOENT && current!=-EINVAL){e=current;goto discard;}
+    if(!current) {
+        /* The primary stays untouched until this independent copy is durable.
+         * A damaged/missing primary never overwrites the sole good backup. */
+        fd=open(backup,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+        if(fd<0){e=-errno;goto discard;}
+        e=options_write(fd,&previous);if(!e)e=options_sync(backup,directory);
+        if(e)goto discard;
+    }
+    if(rename(temp,s->settings)){e=-errno;goto discard;}
+    e=options_sync(s->settings,directory);
+    goto done;
+discard:
+    unlink(temp); /* only the file created by this writer */
+done:
+    internet_profile_unlock(&lock);return e;
 }
 const char *sf_default_bank(const struct sf_store *store,uint64_t total,uint64_t available,char *out,size_t cap)
 {

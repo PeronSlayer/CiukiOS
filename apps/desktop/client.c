@@ -1451,7 +1451,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
                          (!strcmp(p.title, "ciuknote") || desk_catalog_takes_file(p.title) || desk_document_takes_file(p.title, p.argument)) && p.argument[0] == '/';
         /* Computer's existing system windows need the desktop channel. */
         int files_system=p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
-            ((!strcmp(p.title,"control") && !strcmp(p.argument,"--panel=home")) ||
+            ((!strcmp(p.title,"control") && (!strcmp(p.argument,"--panel=home") ||
+             (!strncmp(p.argument,"--install-soundfont=/",21) && p.argument[21] &&
+              strlen(p.argument)>25 && !strcasecmp(p.argument+strlen(p.argument)-4,".sf2")))) ||
              ((!strcmp(p.title,"printers") || !strcmp(p.title,"schedtask")) && !p.argument[0]) ||
              /* fx-bc-fm1: Tools > Find > People... */
              (!strcmp(p.title,"files") && !strcmp(p.argument,"people:")) ||
@@ -1474,6 +1476,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             !strcmp(p.title,"mplayer") && embedded_media_argument(p.argument);
         int note_wordpad = p.opcode == DESK_LAUNCH && c->program == DESK_APP_NOTE && !c->taskman &&
                            !strcmp(p.title, "wordpad") && p.argument[0] == '/';
+        int music_midi = p.opcode==DESK_LAUNCH && !strcmp(c->application,"music") && !c->taskman &&
+                         !strcmp(p.title,"mplayer") && p.argument[0]=='/' && strlen(p.argument)>4 &&
+                         (!strcasecmp(p.argument+strlen(p.argument)-4,".mid") || !strcasecmp(p.argument+strlen(p.argument)-4,".rmi"));
         /* FM-32: Quick View's Open File for Editing starts the file's registered program
          * (CiukNote or a file-taking catalog program) with one absolute path, as Files does. */
         int quickview_edit = p.opcode == DESK_LAUNCH && c->program == DESK_APP_QUICKVIEW && !c->taskman &&
@@ -1514,7 +1519,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart ? -EPERM :
+            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart ? -EPERM :
             update_restart ? (d->shell && !d->sh.gate && !d->power.state ? (d->sh.want_power = 1, 0) : -EBUSY) :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
             p.opcode == DESK_SWITCH_TO ? desk_task_switch(d, p.window_id) :

@@ -18,6 +18,8 @@ static uint32_t messages[20], at[20], count, done_count;
 static uint8_t wire[4096];
 static unsigned wire_count,selected_port,native_resets;
 static unsigned external_ports=1;
+static unsigned gain_left=100,gain_right=100,gain_calls;
+static int gain_error;
 static int tx_budget=-1;
 int wa_capture_native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t bytes) {
   if(n==CIUKI_SYS_OPEN) {
@@ -25,7 +27,7 @@ int wa_capture_native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t b
 #ifdef CIUKI_MIDISF_ROUTE_TEST
     if(midi_mapper_enabled()){memset(&test_mapper,0,sizeof(test_mapper));assert(!midi_mapper_init(&test_mapper));selected_port=0;}
 #endif
-    return 77;
+    gain_left=gain_right=100;return 77;
   }
   if(n==CIUKI_SYS_CLOSE)return 0;
   assert(n==CIUKI_SYS_DEVCTL);
@@ -39,6 +41,11 @@ int wa_capture_native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t b
     if(q->index>external_ports)return -ENOENT;q->identity=q->index ? 456+q->index-1 : 123;return 0;
   }
   assert(a==77);
+  if(b==AUDIO_SET_GAIN){
+    assert(bytes==sizeof(struct ciuki_audio_gain));struct ciuki_audio_gain *g=(void *)c;
+    assert(g->version==1 && g->size==sizeof(*g));if(gain_error)return -EIO;
+    gain_left=g->left;gain_right=g->right;gain_calls++;return 0;
+  }
   if(b==AUDIO_RESET){native_resets++;return 0;}
   if(b==AUDIO_MIDI_SELECT){selected_port=((struct ciuki_audio_endpoint *)c)->identity;return 0;}
   assert(b==AUDIO_MIDI_WRITE && bytes==sizeof(struct ciuki_midi_data));
@@ -225,6 +232,20 @@ int main(void) {
   assert(!midiOutShortMsg(h,0x7f4090));assert(!midiOutClose(h));wa_dispatch(&engine);
   external_ports=1;
   puts("PASS multiple actual MIDI endpoint identities and explicit auxiliary UART open/GetID");
+  assert(!midiOutSetVolume(0,0) && !midiOutOpen(&h,0,0,0,0));
+  assert(!gain_left && !gain_right && gain_calls);
+  assert(!midiOutClose(h));wa_dispatch(&engine);
+  assert(!midiOutOpen(&h,0,0,0,0) && !gain_left && !gain_right);
+  assert(!midiOutGetVolume(h,&id) && !id);
+  assert(!midiOutSetVolume(h,0xffff7fffu) && gain_left==49 && gain_right==100);
+  gain_error=1;assert(midiOutSetVolume(h,0)==6);
+  assert(!midiOutGetVolume(h,&id) && id==0xffff7fffu);gain_error=0;
+  assert(!midiOutClose(h));wa_dispatch(&engine);
+  assert(!midiOutOpen(&h,0,0,0,0) && gain_left==49 && gain_right==100);
+  assert(!midiOutClose(h));wa_dispatch(&engine);
+  gain_error=1;assert(midiOutOpen(&h,0,0,0,0)==6 && !h && fm_fd<0 && !device);gain_error=0;
+  assert(!midiOutSetVolume(0,0xffffffffu));
+  puts("PASS Win32 MIDI volume before open, close/reopen mute and balance, failed gain update/open cleanup");
 #ifdef CIUKI_MIDISF_ROUTE_TEST
   struct file_description *renderer=(void *)(uintptr_t)1;
   struct ciuki_synth_batch batch={.action=CIUKI_SYNTH_CLAIM,.enabled=1};

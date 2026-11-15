@@ -26,7 +26,7 @@ _Static_assert(sizeof(struct tsf_preset)<=SF_PRESET_BYTES,"SoundFont admission e
 #define CHEAP_BLOCKS 200u               /* ~2.3 s of cheap blocks restore one voice */
 struct source {
     unsigned status,count,data[2],left,right,master,sysex_count;
-    int in_sysex;
+    int in_sysex,initialized;
     uint8_t sysex[16],modulation[16],pressure[16];
 };
 /* Freeverb-style network at 22.05 kHz (comb/allpass lengths halved from
@@ -137,11 +137,13 @@ static void data_step(struct ms_engine *s,unsigned c,int up)
 static void message(struct ms_engine *s,unsigned source,unsigned status,unsigned a,unsigned b)
 {
     unsigned c=source*16+(status&15),op=status>>4;struct source *p=&s->source[source];
-    if(!channel(s,c)) {
+    if(!p->initialized) {
         /* First use of this source: TinySoundFont grows its channel table. */
+        if(!tsf_channel_init(s->font,(int)(source*16+15)))return;
         for(unsigned k=source*16;k<source*16+16;k++)
-            if(!tsf_channel_set_presetnumber(s->font,(int)k,0,k%16==9))return;
+            (void)tsf_channel_set_presetnumber(s->font,(int)k,0,k%16==9);
         for(unsigned k=source*16;k<source*16+16;k++)gain_channel(s,k);
+        p->initialized=1;
     }
     switch(op) {
     case 8: tsf_channel_note_off(s->font,(int)c,(int)a);break;

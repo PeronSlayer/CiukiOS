@@ -53,8 +53,9 @@ static void corpus_checks(const char *corpus,unsigned *accepted,unsigned *reject
         int p=sf_probe(path,UINT64_MAX,&probe),r=sf_read(path,UINT64_MAX,&data,&memory);
         if(p!=want || r!=want){fprintf(stderr,"FAIL %s: probe=%d read=%d want=%d\n",stem,p,r,want);exit(1);}
         if(!want) {
-            assert(!memcmp(&probe,&memory,sizeof(probe)) && probe.presets==129 && probe.regions==129);
-            assert(probe.need==probe.bytes+129ull*SF_REGION_BYTES+129ull*SF_PRESET_BYTES+SF_HEADROOM);
+            unsigned regions=!strcmp(stem,"ok-repeated-samples") ? 387 : 129;
+            assert(!memcmp(&probe,&memory,sizeof(probe)) && probe.presets==129 && probe.regions==regions);
+            assert(probe.need==probe.bytes+(uint64_t)regions*SF_REGION_BYTES+129ull*SF_PRESET_BYTES+SF_HEADROOM);
             /* Every accepted bank also loads into the renderer. */
             struct ms_engine *s=ms_create();assert(s && !ms_load(s,data,memory.bytes,UINT64_MAX));
             message(s,0,0x90,60,100);assert(energy(s,2));ms_destroy(s);
@@ -138,6 +139,7 @@ int main(int argc,char **argv)
     assert(builtin && sf_builtin(&store,gm) && !sf_builtin(&store,reduced) && sf_remove(&store,gm)==-EPERM && !access(gm,F_OK));
     unlink(gm);unlink(reduced);unlink(legacy_copy);unlink(noname);
     /* A corrupt settings file is rejected, never half-applied. */
+    char backup[620];snprintf(backup,sizeof(backup),"%s.bak",settings);assert(!unlink(backup));
     FILE *f=fopen(settings,"w");assert(f);fputs("CiukiSoundFont1\n/x.sf2\n101 0 0\n",f);fclose(f);
     assert(sf_options_load(&store,&readback)==-EINVAL);
     chosen.gain=101;assert(sf_options_save(&store,&chosen)==-EINVAL);
@@ -147,6 +149,23 @@ int main(int argc,char **argv)
     struct sf_options effects={.gain=100};ms_options(s,&effects);
     int16_t pcm[MS_BLOCK*2];assert(!ms_render(s,pcm,MS_BLOCK)); /* silent: no stream needed */
     assert(ms_render(s,pcm,MS_BLOCK+1)==0);
+    /* A higher source grows intervening TSF channels, without initializing
+     * their cached source gain or GM drum preset. Exercise descending order. */
+    event(s,0,CIUKI_SYNTH_GAIN);message(s,63,0x90,60,100);
+    assert(energy(s,1));event(s,63,CIUKI_SYNTH_CLOSE);
+    message(s,0,0x90,60,100);assert(!energy(s,1));event(s,0,CIUKI_SYNTH_CLOSE);
+    /* Explicit drum selection is the reference for the implicit first note
+     * on an intervening source's channel 10. Compare an entire PCM block. */
+    assert(!ms_load(s,bank,info.bytes,UINT64_MAX));ms_options(s,&effects);
+    message(s,63,0x90,60,100);event(s,63,CIUKI_SYNTH_CLOSE);
+    struct ms_engine *reference=ms_create();assert(reference && !ms_load(reference,bank,info.bytes,UINT64_MAX));
+    ms_options(reference,&effects);
+    message(reference,0,0xc9,0,0);message(reference,0,0x99,60,100);
+    message(s,0,0x99,60,100);
+    int16_t expected_pcm[MS_BLOCK*2];
+    assert(ms_render(reference,expected_pcm,MS_BLOCK)==MS_BLOCK && ms_render(s,pcm,MS_BLOCK)==MS_BLOCK);
+    assert(!memcmp(pcm,expected_pcm,sizeof(pcm)));ms_destroy(reference);
+    assert(!ms_load(s,bank,info.bytes,UINT64_MAX));ms_options(s,&effects);
     message(s,0,0x90,60,100);unsigned running[]={64,100}; /* source 1's data bytes never inherit source 0's status */
     bytes(s,1,running,2);struct ms_cost cost;assert(energy(s,1));ms_cost(s,&cost);assert(cost.voices==1);
     message(s,1,0x90,67,100);assert(energy(s,1));ms_cost(s,&cost);assert(cost.voices==2);
