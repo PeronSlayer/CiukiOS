@@ -8588,6 +8588,32 @@ struct ciuki_w32_thread {
     uint32_t flags;
     uint32_t tid;
 };
+```
+
+fx-t23follow: typed UI evidence in ciuki_w32_diagnostic.payload, kind 4.
+Strings are bounded byte arrays (not necessarily terminated). Window
+events put the class in text; dialogs put visible static text there.
+buttons: bit N denotes control ID N (0..30), bit 31 other button IDs.
+result is EndDialog's signed 32-bit result when event has UI_RESULT;
+otherwise the snapshot records show with a pending result.
+Kernel supplies PID/TID and enforces independent process log budgets.
+
+```c
+#define CIUKI_W32_DIAG_UI 4u
+#define CIUKI_W32_UI_MESSAGE 1u
+#define CIUKI_W32_UI_DIALOG 2u
+#define CIUKI_W32_UI_CREATE 3u
+#define CIUKI_W32_UI_SHOW 4u
+#define CIUKI_W32_UI_DESTROY 5u
+#define CIUKI_W32_UI_RESULT 0x80000000u
+struct ciuki_w32_ui_diagnostic {
+    uint32_t event;
+    uint32_t hwnd;
+    uint32_t buttons;
+    uint32_t result;
+    char title[32];
+    char text[160];
+};
 
 
 struct ciuki_w32_diagnostic {

@@ -34,7 +34,10 @@ uint32_t mga_port_read(struct mga_mesa_drm *m,unsigned reg) {
     if(m->read) return m->read(m->io_ctx,reg);
     if(reg==MGA_STATUS) return MGA_ENDPRDMASTS;
     if(reg==MGA_WMISC) return MGA_WUCODECACHE_ENABLE|MGA_WMASTER_ENABLE;
-    if(reg==MGA_PRIMADDRESS) return m->config.primary_bus+m->upstream.prim.tail;
+    /* The copied staging stream has not run. Reporting its moving tail
+     * as a consumed head makes Linux see only the flush padding as free
+     * space, wrap on the next plane, and discard the staged clears. */
+    if(reg==MGA_PRIMADDRESS) return m->config.primary_bus;
     return 0;
 }
 void mga_port_write(struct mga_mesa_drm *m,unsigned reg,uint32_t v) { if(m->write) m->write(m->io_ctx,reg,v); }

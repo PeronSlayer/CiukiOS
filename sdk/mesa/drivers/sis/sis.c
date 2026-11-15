@@ -198,7 +198,9 @@ static void *create(const struct cm_display *d,void *share) {
     c->configs=cm_sis_driDriverAPI.InitScreen(&c->screen);if(!c->configs) goto fail;c->screen_live=1;
     struct gl_config visual={.rgbMode=GL_TRUE,.doubleBufferMode=d->double_buffer,
         .redBits=d->color_bits==16?5:8,.greenBits=d->color_bits==16?6:8,.blueBits=d->color_bits==16?5:8,
-        .alphaBits=d->alpha_bits,.rgbBits=d->color_bits,.depthBits=d->depth_bits,.stencilBits=d->stencil_bits};
+        .alphaBits=d->alpha_bits,.rgbBits=d->color_bits,.depthBits=d->depth_bits,.stencilBits=d->stencil_bits,
+        .haveDepthBuffer=d->depth_bits?GL_TRUE:GL_FALSE,
+        .haveStencilBuffer=d->stencil_bits?GL_TRUE:GL_FALSE};
     c->context.driScreenPriv=&c->screen;c->context.hHWContext=slot+1;
     if(!cm_sis_driDriverAPI.CreateContext(API_OPENGL,&visual,&c->context,peer?peer->context.driverPrivate:NULL)) goto fail;
     c->context_live=1;

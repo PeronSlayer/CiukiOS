@@ -36,6 +36,37 @@ int dosvm_audio_events(struct dosvm_key k,uint32_t token,struct dosvm_audio_even
 { (void)k;(void)token;(void)e;(void)n;return 0; }
 bool dosvm_audio_opl_registers(struct dosvm_key k,uint8_t r[512],uint64_t *clock)
 { (void)k;(void)r;(void)clock;return false; }
+/* Scratch-capacity boundaries, including a request over two quanta.
+ * Compare both MIDI chips plus direct FM against independent whole-block
+ * generators, with canaries on both sides of the caller's stereo buffer. */
+#ifdef CIUKI_MIDISF_ROUTE_TEST
+void cpu_totals_snapshot(struct cpu_totals *out) { memset(out,0,sizeof(*out)); }
+static void render_capacity(struct vm_slot *s) {
+    enum { MAX_FRAMES = AUDIO_QUANTUM * 2 + 17 };
+    static int32_t actual[MAX_FRAMES*2+2], expected[MAX_FRAMES*2], scratch[MAX_FRAMES*2];
+    static struct opl3_chip original[3], reference;
+    original[0]=s->midi_chip[0]; original[1]=original[0]; original[2]=original[0];
+    const unsigned lengths[]={0,1,AUDIO_QUANTUM-1,AUDIO_QUANTUM,AUDIO_QUANTUM+1,512,MAX_FRAMES};
+    for (unsigned light=0;light<2;light++) for (unsigned k=0;k<sizeof(lengths)/sizeof(lengths[0]);k++) {
+        unsigned n=lengths[k];
+        opl_window.primed=true;opl_window.tick=g_ticks;opl_policy.light=light!=0;
+        s->opl_used=true;s->midi_used=true;s->midi_port=4;
+        s->chip=original[0];s->midi_chip[0]=original[1];s->midi_chip[1]=original[2];
+        memset(actual,0,sizeof(actual));memset(expected,0,sizeof(expected));
+        actual[0]=actual[n*2+1]=0x12345678;
+        reference=original[0];opl3_set_light(&reference,light);opl3_generate(&reference,expected,n);
+        for(unsigned chip=1;chip<3;chip++) {
+            reference=original[chip];opl3_set_light(&reference,light);opl3_generate(&reference,scratch,n);
+            for(unsigned i=0;i<n*2;i++)expected[i]+=sat16(scratch[i]);
+        }
+        fm_render(s,actual+1,n);
+        CHECK(actual[0]==0x12345678 && actual[n*2+1]==0x12345678);
+        CHECK(!memcmp(actual+1,expected,n*2*sizeof(actual[0])));
+    }
+    s->opl_used=false;opl_policy.light=false;opl_window.primed=false;
+    puts("PASS VM FM/MIDI stereo frame capacity: zero, odd, quantum boundaries, 512 and two-quanta-plus-17; exact/light samples and canaries");
+}
+#endif
 int main(void) {
     struct vm_slot *s=&vm_slots[0];
     s->key=(struct dosvm_key){1,7};s->probe_allow=true;s->next_t=100;
@@ -103,6 +134,7 @@ int main(void) {
     CHECK(batch.events[1].byte==0x90 && batch.events[2].byte==60 && batch.events[3].byte==100);
     static int32_t pcm[512*2];fm_render(s,pcm,512);uint64_t energy=0;
     for(unsigned i=0;i<1024;i++)energy+=(uint64_t)abs(pcm[i]);CHECK(energy);
+    render_capacity(s);
     slot_reset(s,11);map.enabled=0;CHECK(!midi_mapper_control(&map,true));midi_service_detach(renderer);
     puts("PASS DOS custom scheme: timestamped UART routes channel 1 to synth and channel 2 to audible FM while synth is ready");
     puts("PASS DOS MPU-401/SB MIDI UART bytes reach the shared service after the VM volume; reset, close, FM fallback");

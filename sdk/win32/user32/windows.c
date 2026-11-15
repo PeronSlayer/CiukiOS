@@ -10,6 +10,22 @@
  * hook was called with HWND_TOP"). Both start mid-range, so neither wraps
  * before 2^30 creations. */
 static UINT zserial = 0x40000000u, zbottom = 0x40000000u;
+/* One fixed wire record, no allocation, callbacks or format interpretation.
+ * USER is serialized; the kernel separately enforces these process caps. */
+void u32_ui_log(struct u32_window *w, UINT event, UINT buttons, UINT result, const char *text) {
+  static UINT dialogs, windows;
+  BOOL window = (event & ~CIUKI_W32_UI_RESULT) >= CIUKI_W32_UI_SHOW;
+  UINT *count = window ? &windows : &dialogs;
+  UINT limit = window ? 512u : 128u;
+  if (*count > limit) return;
+  (*count)++;
+  struct ciuki_w32_ui_diagnostic ui = {.event=event, .hwnd=U32_PTR(w->handle), .buttons=buttons, .result=result};
+  for (UINT i=0; i<sizeof(ui.title) && w->title[i]; i++) ui.title[i]=w->title[i];
+  if (text) for (UINT i=0; i<sizeof(ui.text) && text[i]; i++) ui.text[i]=text[i];
+  struct ciuki_w32_diagnostic a = {.header={1,sizeof(a),W32_DIAGNOSTIC,0}, .kind=CIUKI_W32_DIAG_UI};
+  w32_copy(a.payload, &ui, sizeof(ui));
+  u32_backend.call(&a, sizeof(a));
+}
 static UINT min_maximize(HWND h, int cmd, RECT *rect);
 void u32_restack(struct u32_window *w, HWND after) {
   struct u32_window *a = U32_ORDER_SENTINEL(after) ? 0 : u32_window(after),
@@ -694,6 +710,8 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
   if (w->destroying)
     return 1;
   w->destroying = 1;
+  u32_ui_log(w, CIUKI_W32_UI_DESTROY, 0, 0, w->cls->name);
+  u32_dialog_log(w, 0, 0);
   /* q3exec4: Windows order (WM_DESTROY on Microsoft Learn: "sent first to
    * the window being destroyed and then to the child windows (if any) as
    * they are destroyed. During the processing of the message, it can be
@@ -1210,6 +1228,10 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
       return 0;
     }
     u32_restack(w, after);
+  }
+  if (flags & SWP_SHOWWINDOW) {
+    u32_ui_log(w, CIUKI_W32_UI_SHOW, 0, 0, w->cls->name);
+    u32_dialog_log(w, 1, 0);
   }
   u32_sync_window(w);
   if (!(flags & SWP_NOZORDER) && above == sibling_rank(w) && !((old_exstyle ^ w->exstyle) & WS_EX_TOPMOST))

@@ -19,6 +19,7 @@ struct w32_diagnostic_state {
     uint32_t warnings,suppressed,stub_count,mask,cw;
     uint32_t timestamp,image_size;
     uint32_t startup_stage;
+    uint32_t ui_dialogs,ui_windows;
     uint32_t refused;
     uint64_t pit_last;
     uint16_t pit_latch;
@@ -99,11 +100,40 @@ static void diag_module(struct process *p,uint32_t eip,char name[64],uint32_t *b
 static void demand_lost(struct proc_thread *t,struct w32_diagnostic_state *s){
     if(!s->demand_overflow){s->demand_overflow=true;klog("[win32] demand pid=%u op=overflow",t->process->pid);}
 }
+/* UI strings are untrusted and can fill the entire wire array. Strip
+ * control characters and quoting delimiters before formatting one line. */
+static void ui_text(char *out,const char *in,unsigned bytes){
+    unsigned i=0;
+    for(;i<bytes && in[i];i++){
+        unsigned c=(uint8_t)in[i];out[i]=(char)(c>=32 && c<127 && c!='"' && c!='\\'?c:' ');
+    }
+    out[i]=0;
+}
+static void ui_record(struct proc_thread *t,struct w32_diagnostic_state *s,const struct ciuki_w32_diagnostic *a){
+    struct ciuki_w32_ui_diagnostic ui;memcpy(&ui,a->payload,sizeof(ui));
+    uint32_t event=ui.event & ~CIUKI_W32_UI_RESULT;
+    if(event<CIUKI_W32_UI_MESSAGE || event>CIUKI_W32_UI_DESTROY || a->status ||
+        (event>=CIUKI_W32_UI_SHOW && (ui.event&CIUKI_W32_UI_RESULT)))return;
+    bool window=event>=CIUKI_W32_UI_SHOW;
+    uint32_t *count=window?&s->ui_windows:&s->ui_dialogs,limit=window?512u:128u;
+    if(*count>=limit){
+        if(*count==limit){(*count)++;w32_log("[win32] ui pid=%u category=%s suppressed",t->process->pid,window?"window":"dialog");}
+        return;
+    }
+    (*count)++;
+    char title[33],text[161];ui_text(title,ui.title,sizeof(ui.title));ui_text(text,ui.text,sizeof(ui.text));
+    static const char *const events[]={"","MessageBox","DialogBox","CreateDialog","show","destroy"};
+    if(window) w32_log("[win32] window pid=%u hwnd=%08x event=%s title=\"%s\" class=\"%s\"",t->process->pid,ui.hwnd,events[event],title,text);
+    else if(!(ui.event&CIUKI_W32_UI_RESULT))
+        w32_log("[win32] ui pid=%u hwnd=%08x api=%s title=\"%s\" text=\"%s\" buttons=%08x result=pending",t->process->pid,ui.hwnd,events[event],title,text,ui.buttons);
+    else w32_log("[win32] ui pid=%u hwnd=%08x api=%s title=\"%s\" text=\"%s\" buttons=%08x result=%d",t->process->pid,ui.hwnd,events[event],title,text,ui.buttons,(int32_t)ui.result);
+}
 void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnostic *a){
     /* The resident observer bridge precedes diagnostic allocation/logging. */
     uint32_t enabled=0;
-    if(play_runtime_diagnostic && play_runtime_diagnostic(t->process,(const char *)a->payload,&enabled))return;
+    if(a->kind!=CIUKI_W32_DIAG_UI && play_runtime_diagnostic && play_runtime_diagnostic(t->process,(const char *)a->payload,&enabled))return;
     struct w32_diagnostic_state *s=diag_state(t->process);if(!s)return;
+    if(a->kind==CIUKI_W32_DIAG_UI){ui_record(t,s,a);return;}
     const char *p=(const char *)a->payload;
     if(a->kind==3){
         if(strncmp(p,"stub ",5)||!diag_token(p+5))return;

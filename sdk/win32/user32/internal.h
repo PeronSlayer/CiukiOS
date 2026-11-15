@@ -294,6 +294,9 @@ void u32_restack(struct u32_window *, HWND);
 enum { U32_TEARDOWN, U32_NORMAL, U32_VICTIM };
 extern BOOL u32_exiting;
 BOOL u32_destroy(struct u32_window *, UINT);
+void u32_ui_log(struct u32_window *, UINT, UINT, UINT, const char *);
+void u32_dialog_log(struct u32_window *, BOOL, UINT);
+const char *u32_static_text(struct u32_window *);
 /* q3exec4: a child window is painted only while it and its ancestors are
  * visible (a hidden control draws nothing into its parent's surface). */
 BOOL u32_paintable(struct u32_window *);

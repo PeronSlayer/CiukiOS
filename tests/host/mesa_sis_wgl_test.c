@@ -128,7 +128,9 @@ int main(int argc,char **argv) {
         else assert(model.uploaded==uploaded);
     }
     printf("WGL costs: frames=%u triangles=%u upload=%u spans=%u\n",model.presents,model.gpu.triangles,uploaded,model.reads);
-    assert(model.presents==10 && model.gpu.triangles==10 && uploaded==512u*512u*2u+8u*8u*2u);
+    /* Each of the ten packed depth-only clears also emits the existing
+     * masked 3D rectangle (one C-fire in this observer). */
+    assert(model.presents==10 && model.gpu.triangles==20 && uploaded==512u*512u*2u+8u*8u*2u);
     assert((model.gpu.state[0xa00/4]&0x2400)==0x2400);
     assert((model.gpu.state[0xa7c/4]&255)==0x99 && (model.gpu.state[0xadc/4]&255)==0x33);
     assert(((model.gpu.state[0xa08/4]>>16)&7)==3);
@@ -137,7 +139,7 @@ int main(int argc,char **argv) {
     assert(wglMakeCurrent(model.dc,peer) && w32_glIsTexture(textures[0]));
     w32_glViewport(0,0,640,480);w32_glBindTexture(GL_TEXTURE_2D,textures[0]);w32_glEnable(GL_TEXTURE_2D);
     triangle();assert(w32_glGetError()==GL_NO_ERROR && w32_gl_swap(model.dc));
-    assert(model.gpu.triangles==11 && model.opens==1);
+    assert(model.gpu.triangles==21 && model.opens==1);
     assert(wglMakeCurrent(model.dc,rc) && wglDeleteContext(peer) && !model.closes);
     w32_glDeleteTextures(2,textures);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));assert(model.closes==1 && !model.service->drm);
@@ -148,7 +150,7 @@ int main(int argc,char **argv) {
     rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
     GLboolean double_buffer=1;w32_glGetBooleanv(GL_DOUBLEBUFFER,&double_buffer);assert(!double_buffer);
     w32_glViewport(0,0,640,480);triangle();w32_glFlush();assert(w32_glGetError()==GL_NO_ERROR);
-    assert(model.presents==12 && model.gpu.triangles==12 && model.opens==2);
+    assert(model.presents==12 && model.gpu.triangles==22 && model.opens==2);
     unsigned swaps=model.gpu.swaps;
     if(argc==1) assert(w32_gl_swap(model.dc) && model.gpu.swaps==swaps && model.presents==13);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && model.closes==2);

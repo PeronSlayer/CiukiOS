@@ -5,6 +5,7 @@
 #include <GL/glext.h>
 #include "ciuki_mesa.h"
 #include "mesa_sis_mock.h"
+#include "mesa_clear_rectangles.inc"
 static void triangle(void) {
     glBegin(GL_TRIANGLES);glColor4f(1,.5f,.25f,.5f);
     glMultiTexCoord2fARB(GL_TEXTURE0_ARB,0,0);glMultiTexCoord2fARB(GL_TEXTURE1_ARB,0,0);glVertex3f(-.5f,-.5f,0);
@@ -55,7 +56,27 @@ static void rejects(struct mock *m) {
     }
     puts("SiS transactional bad-tail/address/shape rejection and allocation key lifecycle PASS");
 }
+static void clear_profiles(void) {
+    for(unsigned profile=0;profile<2;profile++) {
+        struct mock m={0};struct sis_mesa_config c=layout();
+        if(profile){c.color_bits=c.depth_bits=16;c.color_pitch=c.depth_pitch=1280;}
+        struct sis_mesa_host host={&m,allocate,deallocate,submit,gpu_idle};m.drm=sis_mesa_create(&host,&c);assert(m.drm);
+        struct cm_display d={.driver=3,.chipset=0x0300,.width=640,.height=480,.color_bits=c.color_bits,.depth_bits=c.depth_bits,
+            .alpha_bits=profile?0:8,.stencil_bits=profile?0:8,.double_buffer=1,.front=c.front,.back=c.back,.depth=c.depth,
+            .color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,.texture=c.texture,.texture_bytes=c.texture_bytes,
+            .framebuffer_bytes=0x1000000,.aperture_bytes=640*480*4*5,.aperture_pitch=2560,.opaque=&m,.ioctl=control};
+        d.framebuffer=calloc(1,d.framebuffer_bytes);d.aperture=calloc(1,d.aperture_bytes);assert(d.framebuffer && d.aperture);
+        struct cm_context *ctx=cm_create(&d,NULL);assert(ctx);
+        struct clear_oracle oracle={.offsets={d.front,d.back,d.depth},.color_bits=d.color_bits,.depth_bits=d.depth_bits};
+        clear_oracle_init(&oracle);m.oracle=&oracle;
+        clear_rectangles(ctx,&oracle,profile?0xffffu:0x00ffffffu,d.stencil_bits);
+        clear_masks(&oracle,d.stencil_bits,24);
+        m.oracle=NULL;clear_oracle_free(&oracle);cm_destroy(ctx);sis_mesa_destroy(m.drm);assert(!m.allocations);free(d.aperture);free(d.framebuffer);
+    }
+    puts("PASS SiS repeated clear/swap pixel rectangles, RGB565/D16 and ARGB8888/D24S8, scissor/empty clip, depth disable, colour/stencil masks and values, front/back and packed Z/S isolation");
+}
 int main(void) {
+    setbuf(stdout,NULL);clear_profiles();
     setbuf(stdout,NULL);struct mock m={0};struct sis_mesa_config c=layout();
     struct sis_mesa_host host={&m,allocate,deallocate,submit,gpu_idle};m.drm=sis_mesa_create(&host,&c);assert(m.drm);
     unsigned char *rawfb=calloc(1,0x1000000+8),*ap=calloc(1,640*480*4*5);assert(rawfb && ap);
@@ -87,8 +108,10 @@ int main(void) {
         assert((m.state[0xa7c/4]&0x330000)==0x210000);
         assert((m.state[0xa80/4]&0x3c000)==0x24000);
     }
-    assert(m.triangles==10 && m.swaps==10);
-    rejects(&m);triangle();assert(!cm_swap(ctx) && m.triangles==11);glDeleteTextures(2,textures);cm_destroy(ctx);
+    /* Each packed depth-only clear now uses the masked rectangle path
+     * (one C-fire counted here), followed by the scene's triangle. */
+    assert(m.triangles==20 && m.swaps==10);
+    rejects(&m);triangle();assert(!cm_swap(ctx) && m.triangles==21);glDeleteTextures(2,textures);cm_destroy(ctx);
     sis_mesa_destroy(m.drm);assert(!m.allocations);free(ap);free(rawfb);
     puts("Complete Mesa SiS: Q3 blend/depth/512+8 textures/LINEAR/REPEAT+CLAMP/MODULATE/multitexture, 10 GPU frames, zero software spans PASS");
 }

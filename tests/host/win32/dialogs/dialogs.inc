@@ -1731,6 +1731,46 @@ static void test_msgbox(void) {
   DestroyWindow(other);
 }
 
+/* fx-t23follow: capture the production USER wire record before sending it
+ * through validation and the real kernel diagnostic sink. */
+static struct ciuki_w32_ui_diagnostic ui_records[64];
+static unsigned ui_record_count;
+static int32_t ui_capture_call(void *record,uint32_t bytes) {
+  struct ciuki_w32_header *h=record;
+  if(h->operation==W32_DIAGNOSTIC && ((struct ciuki_w32_diagnostic *)record)->kind==CIUKI_W32_DIAG_UI) {
+    CHECK(ui_record_count<64);
+    memcpy(&ui_records[ui_record_count++],((struct ciuki_w32_diagnostic *)record)->payload,sizeof(ui_records[0]));
+  }
+  return ui_kernel_call(record,bytes);
+}
+static void test_ui_evidence(void) {
+  u32_backend.call=ui_capture_call;
+  struct u32_template *t=u32_alloc(sizeof(*t));CHECK(t);memset(t,0,sizeof(*t));
+  t->cx=200;t->cy=100;t->count=4;t->style=WS_CAPTION;
+  strcpy(t->title,"Evidence\nTitle");
+  for(unsigned i=0;i<4;i++) {t->items[i].style=WS_CHILD|WS_VISIBLE;t->items[i].id=10+i;t->items[i].cx=40;t->items[i].cy=10;}
+  strcpy(t->items[0].klass,"STATIC");strcpy(t->items[0].text,"before init");
+  strcpy(t->items[1].klass,"EDIT");strcpy(t->items[1].text,"PASSWORD_MUST_NOT_APPEAR");t->items[1].style|=ES_PASSWORD;
+  strcpy(t->items[2].klass,"STATIC");t->items[2].style|=SS_ICON;
+  strcpy(t->items[3].klass,"BUTTON");t->items[3].id=IDYES;strcpy(t->items[3].text,"Yes");
+  HWND dlg=u32_dialog_create(FIXTURE,t,0,0,0,0);CHECK(dlg);u32_free(t);
+  char long_text[401];memset(long_text,'L',400);long_text[400]=0;CHECK(SetDlgItemTextA(dlg,10,long_text));
+  unsigned first=ui_record_count;ShowWindow(dlg,5 /* SW_SHOW */);unsigned shown=ui_record_count;
+  CHECK(shown==first+2); /* window identity and dialog contents */
+  CHECK(ui_records[first].event==CIUKI_W32_UI_SHOW && !strcmp(ui_records[first].text,"#32770"));
+  CHECK(ui_records[first+1].event==CIUKI_W32_UI_CREATE && ui_records[first+1].result==0);
+  CHECK(ui_records[first+1].buttons==(1u<<IDYES));
+  for(unsigned i=0;i<160;i++)CHECK(ui_records[first+1].text[i]=='L');
+  ShowWindow(dlg,5 /* SW_SHOW */);CHECK(ui_record_count==shown);
+  CHECK(EndDialog(dlg,-7));CHECK(ui_records[ui_record_count-1].result==(UINT)-7);
+  CHECK(DestroyWindow(dlg));
+  unsigned destroys=0;for(unsigned i=0;i<ui_record_count;i++)if(ui_records[i].event==CIUKI_W32_UI_DESTROY && ui_records[i].hwnd==U32_PTR(dlg))destroys++;
+  CHECK(destroys==1);
+  u32_backend.call=ui_kernel_call;
+  test_msgbox();
+  puts("PASS UI diagnostics: hidden/modeless show, class/title, long static text, password exclusion, repeat show, result and destroy");
+}
+
 /* ---- installer-style pages (authored; not NSIS) --------------------------- */
 static HWND pages[3];
 static UINT page_at;
