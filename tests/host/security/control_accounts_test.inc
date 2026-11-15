@@ -175,6 +175,19 @@ static void scenario_control_accounts2(void)
     /* ...and give it "ciao" again. */
     cpt_activate(CPT_TASK0 + CPT_PASSWORD); control_password(NULL, "ciao");
     CHECK(note_is("The password was changed.") && !cpt_disabled(CPT_TASK0 + CPT_REMOVE));
+    /* The session owner's set/remove transition, through the real page
+     * and desktop notification rather than the service helper alone. */
+    cpt_select_row((unsigned)cpt_find("CiukiUser"));
+    cpt_activate(CPT_TASK0+CPT_PASSWORD); control_password(NULL,"1");
+    CHECK(!logon.session.blank);
+    cpt_activate(CPT_TASK0+CPT_REMOVE); cpt_type(CPT_OLD,"1"); cpt_activate(CPT_GO); control_settle();
+    CHECK(logon.session.blank && (desk_event(LGN_NOTICE_QUERY).flags&LGN_EVENT_BLANK));
+    struct lgn_progress progress; CHECK(!desk_lock(&progress) && progress.status==LGN_STATUS_NO_PASSWORD && !gate_trusted());
+    CHECK((desk_event(LGN_NOTICE_SAVER).flags&LGN_EVENT_BLANK) && !gate_trusted());
+    CHECK((desk_event(LGN_NOTICE_STANDBY).flags&LGN_EVENT_BLANK) && !gate_trusted());
+    char unicode_secret[512]={0}; for(unsigned k=0;k<127;k++) memcpy(unicode_secret+2*k,"é",2);
+    control_create("UTF8 password",unicode_secret,0);
+    CHECK(note_is("The account was created.") && cpt_find("UTF8 password")>=0);
     control_stop();
     puts("H12 Control Panel fx-accounts2 administrator: ready-image CiukiUser adds \"Mario Rossi\" (password \"1\", "
          "blanks trimmed) and \"Ospite\" (no password); duplicate, forbidden character, long name and mismatch give "

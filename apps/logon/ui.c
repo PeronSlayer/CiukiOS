@@ -336,7 +336,7 @@ static void enroll_submit(struct lui *u)
 {
     if (u->busy || now_of(u)<u->retry_until || u->enroll_record<0 || u->enroll_record>=(int)u->count) return;
     size_t n=strlen(u->password);
-    /* fx-accounts2: any password up to 127 bytes, empty allowed (owner 2026-11-14). */
+    /* fx-accounts2: any password up to 127 characters, empty allowed (owner 2026-11-14). */
     if (n>LGN_SECRET_BYTES-1) { wipe_secret(u); status(u,_("The new password can have at most 127 characters.")); return; }
     if (strcmp(u->password,u->confirm)) { wipe_secret(u); status(u,_("The passwords do not match. Type them again.")); return; }
     uint32_t uid=u->accounts[u->enroll_record].uid;
@@ -524,10 +524,14 @@ static void type_key(struct lui *u, unsigned code)
     uint32_t cp=du_keymap((enum du_layout)u->layout,code,state);
     /* fx-accounts2: any printable character as UTF-8 (accented names and
      * passwords), within the field: 31 bytes and 20 characters for a name,
-     * 127 bytes for a password (account_rules.h). */
+     * 127 characters for a password (account_rules.h). */
     char utf8[4]; unsigned len=acct_rule_encode(cp,utf8);
     if (!len || n+len>cap) return;
-    if (naming) { size_t chars=0; (void)acct_rule_text(text,32,NULL,&chars); if (chars>=ACCT_RULE_NAME_CHARS) return; }
+    if (!naming) { size_t chars=0; (void)acct_rule_text(text,LGN_SECRET_BYTES,NULL,&chars); if (chars>=ACCT_RULE_PASSWORD_MAX) return; }
+    if (naming && u->state.mode==LGN_MODE_ENROLL) {
+        size_t chars=0; (void)acct_rule_text(text,32,NULL,&chars);
+        if (chars>=ACCT_RULE_NAME_CHARS) return;
+    }
     memcpy(text+n,utf8,len); text[n+len]=0; u->dirty=1;
 }
 void lui_input(struct lui *u, const struct ciuki_input_event *e)

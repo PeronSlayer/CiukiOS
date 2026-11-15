@@ -343,7 +343,7 @@ static int validate(struct st_app *a)
                       1u << SETUP_KEY_TIME_ZONE | 1u << SETUP_KEY_CLOCK;
     }
     if (a->page == ST_PAGE_ACCOUNT) {
-        /* sec-user-02, fx-accounts2: 0-127 printable bytes (empty: no
+        /* sec-user-02, fx-accounts2: 0-127 printable characters (empty: no
          * password), both confirmed, then the seed of
          * salted verifiers is built at once and every plaintext is wiped. */
         char (*sec)[ST_SECRET_BYTES] = a->acct.secret;

@@ -76,7 +76,7 @@ struct lui {
     struct { uint32_t uid; int blank_logon; char name[32]; } accounts[LUI_ACCOUNTS];
     unsigned count;
     int list_valid;
-    char name[32], password[LGN_SECRET_BYTES], status[256];   /* fx-l10n: room for the longer Italian texts; fx-accounts2: 127-byte passwords */
+    char name[32], password[LGN_SECRET_BYTES], status[256];   /* fx-l10n: room for the longer Italian texts; fx-accounts2: 127-character passwords */
     struct lui_item items[LUI_ITEMS];
     unsigned item_count;
     int mouse_x, mouse_y, layout;

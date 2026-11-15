@@ -33,6 +33,7 @@ void lgn_note(struct lgn *g, const char *fmt, ...)
 }
 static uint64_t now_of(struct lgn *g) { return g->sys->now_ms(g->sys->ctx); }
 static void changed(struct lgn *g) { g->state_generation++; }
+static void session_event_reply(struct lgn *, unsigned, unsigned);
 static void set_message(struct lgn *g, uint32_t message, int error)
 { g->message=message; g->error=error>0 ? -error : error; changed(g); }
 /* sec-user-06: the trusted screen's mode, one serial record per change, so
@@ -526,6 +527,22 @@ static void list_reply(struct lgn *g, int status, const uint8_t *p, size_t n)
 void lgn_auth_reply(struct lgn *g, const struct lgn_auth_request *q, int status, const void *body, size_t n)
 {
     const uint8_t *p=body;
+    if (q->purpose==LGN_PURPOSE_PASSWORD) {
+        if (!link_waiting(g,q->link,q->attempt)) return;
+        struct lgn_session *s=&g->session;
+        int e=status, found=0;
+        if (!s->phase || g->links[q->link].session_id!=s->id) e=-EACCES;
+        if (!e && (!p || n<16 || a32(p)!=1 || a32(p+4)>ACCT_MAX || n!=16+144*(size_t)a32(p+4))) e=-EIO;
+        if (!e) for (uint32_t k=0;k<a32(p+4);k++) {
+            const uint8_t *r=p+16+144*k;
+            if (a32(r)!=s->uid) continue;
+            s->blank=!!(a32(r+8)&ACCT_PUBLIC_BLANK_LOGON); found=1; changed(g); break;
+        }
+        if (!e && !found) e=-ENOENT;
+        if (e) (void)lgn_reply(g,q->link,e,NULL,0);
+        else session_event_reply(g,q->link,LGN_NOTICE_PASSWORD);
+        return;
+    }
     if (q->purpose==LGN_PURPOSE_LIST) { list_reply(g,status,p,n); return; }
     if (q->purpose==LGN_PURPOSE_PROBE) { probe_reply(g,status,p,n); return; }   /* sec-user-04 */
     if (q->purpose==LGN_PURPOSE_PLAN || q->purpose==LGN_PURPOSE_SOURCE) {
@@ -885,7 +902,16 @@ static void session_event(struct lgn *g, unsigned i)
     case LGN_NOTICE_LOGOFF: s->end=LGN_END_LOGOFF; break;
     case LGN_NOTICE_SHUTDOWN: s->end=LGN_END_SHUTDOWN; break;
     case LGN_NOTICE_RESTART: s->end=LGN_END_RESTART; break;
-    case LGN_NOTICE_PASSWORD: s->blank=0; changed(g); break;
+    case LGN_NOTICE_PASSWORD: {
+        /* A notification carries no password-state claim. Read ACCOUNT
+         * after the committed change, and acknowledge only that snapshot. */
+        static uint64_t password_attempt;
+        uint64_t attempt=++password_attempt;
+        int e=lgn_auth_queue(g,LGN_AUTH_LIST,0,NULL,0,LGN_PURPOSE_PASSWORD,i,attempt);
+        if (e) (void)lgn_reply(g,i,e,NULL,0);
+        else l->attempt=attempt;
+        return;
+    }
     case LGN_NOTICE_SAVER: case LGN_NOTICE_STANDBY:
         /* sec-user-04 (contract 4.3): password-protected saver dismissal and
          * password-on-resume (armed before Stand by) lock through the trusted
@@ -900,10 +926,15 @@ static void session_event(struct lgn *g, unsigned i)
         break;
     default: break;
     }
+    session_event_reply(g,i,n.notice);
+}
+static void session_event_reply(struct lgn *g, unsigned i, unsigned notice)
+{
+    struct lgn_session *s=&g->session;
     struct lgn_session_event ev;
     memset(&ev,0,sizeof(ev));
-    ev.action=n.notice==LGN_NOTICE_QUERY ? s->pending_action : LGN_ACT_NONE;
-    if (n.notice==LGN_NOTICE_QUERY) s->pending_action=0;
+    ev.action=notice==LGN_NOTICE_QUERY ? s->pending_action : LGN_ACT_NONE;
+    if (notice==LGN_NOTICE_QUERY) s->pending_action=0;
     ev.flags=(s->blank ? LGN_EVENT_BLANK : 0)|(s->recovery ? LGN_EVENT_RECOVERY : 0)|
              (g->mode==LGN_MODE_LOCKED && !g->enter_reason ? LGN_EVENT_LOCKED : 0);   /* sec-user-04 */
     ev.uid=s->uid; ev.session=s->id; memcpy(ev.name,s->name,31);

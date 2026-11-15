@@ -25,11 +25,10 @@
 #define CPA_MAX 18u
 #define CPA_NAME 32u
 #define CPA_PICTURE_MAX 96u
-/* fx-accounts2: 0..127 bytes (account_rules.h), sent in the 440-byte
- * version-2 management body. */
-#define CPA_SECRET 128u
+/* 0..127 Unicode scalars, sent in a version-3 management body. */
+#define CPA_SECRET ACCT_RULE_SECRET_BYTES
 #define CPA_PASSWORD_MAX 127u
-#define CPA_BODY 440u
+#define CPA_BODY (184u + 2u * CPA_SECRET)
 #define CPA_NAME_CHARS 20u
 #define CPA_ENABLED 1u                 /* public record flags */
 #define CPA_ADMIN 2u
@@ -117,7 +116,7 @@ static inline int cpa_allowed(const struct cpa_view *v, unsigned action, const s
 int cpa_name_check(const struct cpa_view *, const char *name, uint32_t uid);
 /* Strip leading and trailing blanks in place (Windows' account pages do). */
 void cpa_name_trim(char *name);
-/* The 440-byte version-2 management body and the operation digest the
+/* The version-3 management body and the operation digest the
  * service computes (protocol.c acct_management_digest), for host tests. */
 int cpa_management_encode(uint32_t wire, uint32_t flags, uint32_t uid, uint64_t generation, const char *name,
                           const char *old_password, const char *password, const char *picture,

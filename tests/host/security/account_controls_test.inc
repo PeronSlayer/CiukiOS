@@ -299,6 +299,16 @@ static void scenario_saver_blank(void)
     RUN_UNTIL(!logon.enter_reason, 100);
     p = authenticate(3, 1000, NULL, "ciukipass1");
     CHECK(p.disposition == LGN_AUTHENTICATED && !gate_trusted());
+    /* Removing the owner's password reverses the same transition. The
+     * PASSWORD notice must read ACCOUNT rather than claim a secure lock. */
+    CHECK(!cp_do(CPA_PASSWORD,1000,NULL,"ciukipass1","",NULL,0,0));
+    ev=desk_event(LGN_NOTICE_PASSWORD);
+    CHECK((ev.flags&LGN_EVENT_BLANK) && logon.session.blank);
+    CHECK(!desk_lock(&p) && p.status==LGN_STATUS_NO_PASSWORD && !gate_trusted());
+    ev=desk_event(LGN_NOTICE_SAVER); CHECK((ev.flags&LGN_EVENT_BLANK) && !gate_trusted());
+    ev=desk_event(LGN_NOTICE_STANDBY); CHECK((ev.flags&LGN_EVENT_BLANK) && !gate_trusted());
+    CHECK(!cp_do(CPA_PASSWORD,1000,NULL,"","ciukipass1",NULL,0,0));
+    ev=desk_event(LGN_NOTICE_PASSWORD); CHECK(!(ev.flags&LGN_EVENT_BLANK));
     ev = desk_event(LGN_NOTICE_SAVER);
     CHECK(gate_trusted() && !(ev.flags & LGN_EVENT_BLANK));
     puts("H12 password set: User Accounts sets CiukiUser's first password, the PASSWORD notice clears the guidance, "
@@ -505,6 +515,16 @@ static void scenario_accounts2(void)
     CHECK(!cp_do(CPA_CREATE, 0, "Ospite di casa", NULL, "", NULL, 1, 1) && (named("Ospite di casa")->flags & CPA_BLANK) &&
           (named("Ospite di casa")->flags & CPA_ADMIN));
     CHECK(!cp_do(CPA_CREATE, 0, "Lungo", NULL, longest, NULL, 0, 1) && !(named("Lungo")->flags & CPA_BLANK));
+    char unicode_secret[CPA_SECRET]={0};
+    for(unsigned i=0;i<127;i++) memcpy(unicode_secret+2*i,"é",2);
+    CHECK(!cp_do(CPA_CREATE,0,"Άννα",NULL,unicode_secret,NULL,0,1));
+    CHECK(cp_do(CPA_CREATE,0,"άννα",NULL,"x",NULL,0,1)==-EEXIST);
+    CHECK(cp_raw(3,1,0,"άννα",NULL,"x",view.generation)==-EINVAL);
+    struct acct_db *decoded=calloc(1,sizeof(*decoded)); uint8_t stored[ACCT_FILE_MAX]; size_t stored_bytes;
+    CHECK(decoded && !acct_encode(&acct_srv.service.db,0,stored,sizeof(stored),&stored_bytes));
+    CHECK(!acct_decode(decoded,0,stored,stored_bytes));
+    snprintf(decoded->records[decoded->count-2].name,32,"άννα");
+    CHECK(acct_validate(decoded,0)==-EINVAL); free(decoded);
     /* Name rules (the page's reasons), then the service itself. */
     CHECK(cp_do(CPA_CREATE, 0, "NICOL\xc3\x92", NULL, "x", NULL, 0, 1) == -EEXIST);
     CHECK(cp_do(CPA_CREATE, 0, "Bad/Name", NULL, "x", NULL, 0, 1) == -EILSEQ);
@@ -528,6 +548,7 @@ static void scenario_accounts2(void)
     logon_as("NICOL\xc3\x92", "ciao"); log_off();
     logon_as("Ospite di casa", ""); CHECK(logon.session.blank); log_off();
     logon_as("Lungo", longest); log_off();
+    logon_as("άννα",unicode_secret); log_off();
     logon_as("CiukiUser", ""); CHECK(logon.session.blank);
     puts("H12 fx-accounts2 logon: \"1\", \"ciao\", blank (session marked blank) and 127-byte passwords, accented and "
          "spaced names in any case, CiukiUser blank after the automatic logon ended PASS");

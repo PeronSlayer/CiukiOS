@@ -11,7 +11,7 @@ enum { UA_LIST=1620, UA_HEAD, UA_LINE0, UA_LINE1, UA_LINE2, UA_TASK_HEAD, UA_TAS
 enum { UA_TASKS=8, UA_TASK_REMOVE=7 };
 static const unsigned account_actions[UA_TASKS]={CPA_CREATE,CPA_RENAME,CPA_PASSWORD,CPA_PICTURE,CPA_TYPE,CPA_ENABLE,CPA_DELETE,CPA_PASSWORD};
 static int accounts_mode(const struct cp_app *a) { return a->host.accounts_begin!=NULL; }
-/* Secret length bounded by the 128-byte request field (plain C17: some host
+/* Secret length bounded by the bounded UTF-8 request field (plain C17: some host
  * builds of app.c define no POSIX feature level). */
 static size_t accounts_secret_len(const char *s) { size_t n=0; while (n<CPA_SECRET-1 && s[n]) n++; return n; }
 /* Characters (UTF-8 scalars) of a typed secret: one mask star each. */
@@ -227,12 +227,12 @@ static int accounts_secret_key(struct du_ui *u, unsigned code)
     if(code==DU_KEY_BACKSPACE && n) { size_t k=acct_rule_last(p,n); while(k--) p[--n]=0; }
     else if(!(u->modifiers&(DU_ALT|DU_CTRL))) {
         /* fx-accounts2: any printable character (accented letters too), as
-         * UTF-8, up to 127 bytes; AltGr characters arrive in input_text. */
+         * UTF-8, up to 127 characters; AltGr characters arrive in input_text. */
         unsigned count=u->input_text_ready ? u->input_text_count : 1;
         for(unsigned k=0;k<count;k++) {
             unsigned ch=u->input_text_ready ? u->input_text[k] : du_key_char(u,code);
             char utf8[4]; unsigned len=acct_rule_encode(ch,utf8);
-            if(len && n+len<CPA_SECRET) { memcpy(p+n,utf8,len); n+=len; p[n]=0; }
+            if(len && n+len<CPA_SECRET && accounts_secret_chars(p)<ACCT_RULE_PASSWORD_MAX) { memcpy(p+n,utf8,len); n+=len; p[n]=0; }
         }
     }
     u->dialog_dirty=1;du_invalidate(u,d->box);return 1;

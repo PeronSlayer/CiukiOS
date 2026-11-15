@@ -542,6 +542,10 @@ static void account_page(void){
     focus(ST_ID_USER);type("ciukiuser");tap(DU_KEY_TAB);type("pc");tap(DU_KEY_F10);
     assert(a.page==ST_PAGE_USER&&ui.dialog.kind&&strstr(ui.dialog.text,"reserved"));tap(DU_KEY_ENTER);
     struct du_widget *user=du_get(&ui,ST_ID_USER);du_set_text(user,"ciuki");tap(DU_KEY_F10);assert(a.page==ST_PAGE_ACCOUNT);frame("account-empty");
+    struct du_event unicode_key={.type=DU_EV_KEY,.id=ST_ID_SECRET,.key=0x1e,.ch=0xe9};
+    for(unsigned k=0;k<128;k++)assert(st_page_event(&a,&unicode_key));
+    assert(strlen(a.acct.secret[0])==254);
+    memset(a.acct.secret,0,sizeof(a.acct.secret));
     /* Mismatched confirmation, too short, mismatched recovery: nothing kept. */
     /* fx-accounts2: any password is accepted (also short or empty); only confirmations that differ stop the page. */
     static const char *const cases[][4]={{"ciukiciuki","ciukiciuk","rescuedog","rescuedog"},{"uno","una","rescuedog","rescuedog"},
@@ -607,7 +611,28 @@ static void provisioned_store(const char *root){
     for(unsigned j=0;j<3;j++){alloc[16+4*j]=(uint8_t)d->sid[j];}alloc[28]=0xea;alloc[29]=3;alloc[32]=7;sha256(alloc,64,alloc+64);
     store_file(root,"accounts.alloc.0",alloc,96);free(d);
 }
+static void repair_blank_metadata(void){
+    for(unsigned blank=0;blank<2;blank++) {
+        char root[600];snprintf(root,sizeof(root),"%s/repair-blank-%u",folder,blank);provisioned_store(root);
+        struct acct_posix_io posix;struct acct_io io;assert(!acct_io_posix(&posix,root,&io));
+        uint8_t bytes[ACCT_FILE_MAX+128],verify[32];size_t n=0;
+        struct acct_db *db=calloc(1,sizeof(*db));assert(db);
+        assert(!io.read(io.ctx,"accounts.db",bytes,sizeof(bytes),&n)&&!acct_decode(db,0,bytes,n));
+        if(blank)db->records[0].flags|=ACCT_BLANK;
+        assert(!acct_derive(blank ? "" : "old",db->records[0].salt,ACCT_ITERATIONS,db->records[0].verifier));
+        assert(!acct_encode(db,0,bytes,sizeof(bytes),&n));store_file(root,"accounts.db",bytes,n);
+        const char *password=blank ? "new" : "";struct st_repair state;
+        f.entropy_fail=0;assert(!st_repair_execute(&io,password,entropy,&f,&state));
+        assert(!io.read(io.ctx,"accounts.local",bytes,sizeof(bytes),&n)&&n>128);
+        assert(!memcmp(bytes,"CIABLOB1",8)&&!memcmp(bytes+64,"CIACTLC4",8)&&!acct_decode(db,0,bytes+128,n-128));
+        assert(!!(db->records[0].flags&ACCT_BLANK)==!password[0]);
+        assert(!acct_derive(password,db->records[0].salt,ACCT_ITERATIONS,verify)&&!memcmp(verify,db->records[0].verifier,32));
+        free(db);
+    }
+    puts("PASS offline repair blank -> nonblank and nonblank -> blank metadata and verifiers");
+}
 static void repair(void){
+    repair_blank_metadata();
     char root[600];snprintf(root,sizeof(root),"%s/repair-store",folder);provisioned_store(root);
     fixture();snprintf(f.repair_root,sizeof(f.repair_root),"%s",root);f.repair_letter='E';
     f.volumes_n=3;f.volumes[2]=(struct st_volume){.letter='E',.usb=0,.writable=1};strcpy(f.volumes[2].fs,"FAT32");init();

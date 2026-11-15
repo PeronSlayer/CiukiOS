@@ -21,7 +21,7 @@
 #include <ciuki/abi.h>
 
 #define LGN_LINKS 16u
-#define LGN_BODY_MAX (32u + 40u * 16u)   /* largest accepted request: ENROLL_PLAN */
+#define LGN_BODY_MAX ACCT_AUTH_BODY_BYTES /* AUTH relay, including full UTF-8 secrets */
 #define LGN_REPLY_MAX (16u + 144u * 18u) /* largest AUTH reply: LIST */
 #define LGN_QUEUE 4u
 #define LGN_POLL_MS 20u
@@ -85,13 +85,13 @@ struct lgn_auth_request {
     uint8_t body[LGN_BODY_MAX];
 };
 enum lgn_purpose { LGN_PURPOSE_LIST = 1, LGN_PURPOSE_CHALLENGE, LGN_PURPOSE_VERIFY, LGN_PURPOSE_PLAN,
-                   LGN_PURPOSE_SOURCE, LGN_PURPOSE_PROBE /* sec-user-04: ENROLL_SOURCE relay / enrollment probe */ };
+                   LGN_PURPOSE_SOURCE, LGN_PURPOSE_PROBE, LGN_PURPOSE_PASSWORD };
 struct lgn_auth {
     int fd;
     unsigned refs;
     uint32_t serial, endpoint_generation, service_generation, peer_pid, peer_process_generation;
     uint64_t next_id;
-    int busy;
+    int busy, draining;
     struct lgn_auth_request active, queue[LGN_QUEUE];
     unsigned queued;
     uint64_t id, sent_at;

@@ -190,9 +190,9 @@ int lgn_source_decode(struct lgn_source *, const void *, size_t);
 #define LGN_SESSION_NOTICE_BYTES 32u
 #define LGN_SESSION_EVENT_BYTES 64u
 #define LGN_PROGRESS_BYTES 16u
-/* fx-accounts2: version 2, 128-byte secret fields (0..127 bytes). */
-#define LGN_SUBMIT_BYTES 336u
-#define LGN_SECRET_BYTES 128u
+/* Version 3: room for 127 four-byte UTF-8 scalars in each secret. */
+#define LGN_SUBMIT_BYTES (80u + 2u * LGN_SECRET_BYTES)
+#define LGN_SECRET_BYTES 512u
 
 struct lgn_ui_command { uint32_t command, session, console; };
 struct lgn_state {
@@ -215,18 +215,18 @@ int lgn_event_encode(const struct lgn_session_event *, void *, size_t);
 int lgn_event_decode(struct lgn_session_event *, const void *, size_t);
 int lgn_progress_encode(const struct lgn_progress *, void *, size_t);
 int lgn_progress_decode(struct lgn_progress *, const void *, size_t);
-/* 336-byte SUBMIT_AUTH (contract 4.1, version 2 of fx-accounts2) from a
+/* LGN_SUBMIT_BYTES-byte SUBMIT_AUTH (contract 4.1, version 3) from a
  * decoded 64-byte challenge; name empty for a UID selector. Secrets are
  * copied; the caller wipes. */
 int lgn_submit_encode(const void *challenge64, const char *name, const char *secret,
-                      const char *new_secret, void *out336);
+                      const char *new_secret, void *out);
 /* The account service's name rule (apps/accounts/account_rules.h): a stored
  * name of 1-31 bytes of UTF-8 without " / \ [ ] : | < > + = ; ? , * or
  * controls. A typed name failing it is refused before any request. */
 int lgn_name_syntax(const char *);
 /* A new name (enrollment): also at most 20 characters. */
 int lgn_new_name_syntax(const char *);
-/* Printable UTF-8, at most 127 bytes, empty allowed (acct_password_valid). */
+/* Printable UTF-8, at most 127 characters, empty allowed (acct_password_valid). */
 int lgn_secret_syntax(const char *);
 void lgn_wipe(void *, size_t);
 

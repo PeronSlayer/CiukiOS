@@ -138,7 +138,7 @@ struct st_recovery {
  * and are wiped on Back, Cancel, finish and error. The seed holds salted
  * verifiers only, built when the Passwords page is accepted. */
 #define ST_SECRET_FIELDS 4
-#define ST_SECRET_BYTES 128   /* fx-accounts2: 0..127 bytes */
+#define ST_SECRET_BYTES 512   /* 0..127 UTF-8 scalars */
 struct st_accounts {
     char secret[ST_SECRET_FIELDS][ST_SECRET_BYTES];  /* password, confirmation, recovery, confirmation */
     uint8_t seed[CIUKI_PROVISION_SEED_BYTES];

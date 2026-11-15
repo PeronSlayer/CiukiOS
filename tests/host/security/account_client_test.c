@@ -82,6 +82,9 @@ int main(void)
     if (round_trip(3, 1, 0, "Nicol\xc3\xb2", "", "ciao", "", ACCT_CREATE)) return 1;
     if (round_trip(3, 3, 0, "Ospite di casa", "", "", "", ACCT_CREATE)) return 1;                    /* no password */
     if (round_trip(3, 1, 0, "Lungo", "", longest, "", ACCT_CREATE)) return 1;
+    char unicode_secret[CPA_SECRET]={0};
+    for(unsigned i=0;i<127;i++) memcpy(unicode_secret+4*i,"🐕",4);
+    if(round_trip(3,1,0,"Unicode","",unicode_secret,"",ACCT_CREATE)) return 1;
     if (round_trip(2, 0, 1000, "", "vecchia", "", "", ACCT_PASSWORD)) return 1;                       /* remove own */
     if (round_trip(2, 0, 1000, "", longest, "perch\xc3\xa9", "", ACCT_PASSWORD)) return 1;
     if (round_trip(4, 2048, 501, "", "", "", "", ACCT_UPDATE)) return 1;           /* administrator removes another password */
@@ -99,6 +102,12 @@ int main(void)
         v1[304] = 9;
         CHECK(!acct_body_decode(2, 3, body, CPA_BODY, 5, &q2) && !acct_body_decode(2, 3, v1, sizeof(v1), 5, &q1));
         CHECK(!acct_management_digest(&q1, d1) && !acct_management_digest(&q2, d2) && !memcmp(d1, d2, 32) && !memcmp(d2, digest, 32));
+        uint8_t v2[ACCT_MANAGEMENT_V2_BYTES]={0};
+        memcpy(v2,body,80); v2[0]=2;
+        memcpy(v2+80,body+80,128); memcpy(v2+208,body+80+CPA_SECRET,128);
+        memcpy(v2+336,body+80+2*CPA_SECRET,96); memcpy(v2+432,body+CPA_BODY-8,8);
+        CHECK(!acct_body_decode(2,3,v2,sizeof(v2),5,&q1));
+        CHECK(!acct_management_digest(&q1,d1) && !memcmp(d1,digest,32));
         v1[0] = 2; CHECK(acct_body_decode(2, 3, v1, sizeof(v1), 5, &q1) == -EINVAL);   /* version and size agree */
         body[0] = 1; CHECK(acct_body_decode(2, 3, body, CPA_BODY, 5, &q1) == -EINVAL);
         acct_wipe(&q1, sizeof(q1)); acct_wipe(&q2, sizeof(q2));

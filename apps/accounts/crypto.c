@@ -21,7 +21,7 @@ int acct_equal_secret(const void *a, const void *b, size_t n)
     return diff == 0;
 }
 
-/* fx-accounts2: any password of 0..127 bytes of printable UTF-8 (owner
+/* fx-accounts2: any password of 0..127 characters of printable UTF-8 (owner
  * decision 2026-11-14; account_rules.h). No minimum length or complexity. */
 int acct_password_valid(const char *p)
 {

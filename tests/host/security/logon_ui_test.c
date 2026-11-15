@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #include "ui.h"
+#include "../../../apps/libdeskui/keymap.h"
 #include "../../../apps/desktop/theme.h"
 #include <assert.h>
 #include <errno.h>
@@ -50,7 +51,7 @@ static int host_call(void *ctx, unsigned service, uint32_t op, const void *body,
         }
         uint8_t *r = reply; size_t need = 16 + 144 * (size_t)accounts; CHECK(cap >= need);
         memset(r, 0, need); put32(r, 1); put32(r + 4, (uint32_t)accounts); put32(r + 8, 7);
-        static const char *const names[] = { "CiukiUser", "Alice", "Bob" };
+        static const char *const names[] = { "CiukiUser", "Alice", "Bob", "Carol", "Dave", "Eve", "abcdefghijklmnopqrstuvwxyz12345" };
         for (int i = 0; i < accounts; i++) { put32(r + 16 + 144 * i, 1000 + (uint32_t)i); put32(r + 16 + 144 * i + 8, 1); strcpy((char *)r + 16 + 144 * i + 16, names[i]); }
         *used = need; return 0;
     }
@@ -220,7 +221,7 @@ int main(int argc, char **argv)
     CHECK(calls[LGN_OP_BEGIN_AUTH] == 1 && calls[LGN_OP_SUBMIT_AUTH] == 1);
     CHECK(r32(last_begin) == 1 && r32(last_begin + 4) == 2 && !r32(last_begin + 8) && !r32(last_begin + 12) &&
           r32(last_begin + 16) == 1 && r32(last_begin + 20) == 1000 && zero(last_begin + 24, 40));
-    CHECK(r32(last_submit) == 2 && !r32(last_submit + 24) && r32(last_submit + 28) == 10 && !r32(last_submit + 32) &&
+    CHECK(r32(last_submit) == 3 && !r32(last_submit + 24) && r32(last_submit + 28) == 10 && !r32(last_submit + 32) &&
           r32(last_submit + 36) == 1000 && !memcmp(last_submit + 80, "WrongPass1", 10) && zero(last_submit + 90, LGN_SUBMIT_BYTES - 90) &&
           zero(last_submit + 48, 32));
     CHECK(zero(ui.password, sizeof(ui.password)) && strstr(ui.status, "incorrect"));
@@ -260,14 +261,26 @@ int main(int argc, char **argv)
     lgn_wipe(ui.name, sizeof(ui.name)); strcpy(ui.name, "Nicol\xc3\xb2"); key(DU_KEY_BACKSPACE);
     CHECK(!strcmp(ui.name, "Nicol"));
     lgn_wipe(ui.name, sizeof(ui.name)); type("abcdefghijklmnopqrstuvwxyz");
-    CHECK(strlen(ui.name) == 20);                        /* 20 characters at most */
+    CHECK(strlen(ui.name) == 26);                        /* stored names can exceed the creation limit */
     ui.focus = 1; for (unsigned i = 0; i < 13; i++) type("abcdefghij");
     CHECK(strlen(ui.password) == 127);                   /* 127 bytes at most */
+    lgn_wipe(ui.password,sizeof(ui.password)); ui.layout=DU_LAYOUT_IT; ui.modifiers=DU_SHIFT;
+    for(unsigned i=0;i<128;i++) key(0x1a); /* Shift+è produces é */
+    CHECK(strlen(ui.password)==254);
+    key(DU_KEY_BACKSPACE); CHECK(strlen(ui.password)==252);
+    ui.layout=DU_LAYOUT_US; ui.modifiers=0;
     lgn_wipe(ui.name, sizeof(ui.name)); ui.focus = 0; type("Nicola Bianchi"); ui.focus = 1;
     lgn_wipe(ui.password, sizeof(ui.password)); type("1");
     begin_status = -EACCES; key(DU_KEY_ENTER); begin_status = 0;
     CHECK(!strcmp((const char *)last_begin + 24, "Nicola Bianchi") && r32(last_begin + 16) == 2);
     press(LUI_BACK, 0); CHECK(ui.view == LUI_VIEW_LIST);
+    accounts=7; set_mode(LGN_MODE_HIDDEN); set_mode(LGN_MODE_WELCOME); paint_ready();
+    CHECK(ui.count==7 && !item(LUI_TILE,6));
+    press(LUI_TYPED,0); ui.focus=0; type("abcdefghijklmnopqrstuvwxyz12345");
+    CHECK(!strcmp(ui.name,"abcdefghijklmnopqrstuvwxyz12345"));
+    ui.focus=1; type("1"); begin_status=-EACCES; key(DU_KEY_ENTER); begin_status=0;
+    CHECK(!strcmp((const char *)last_begin+24,"abcdefghijklmnopqrstuvwxyz12345"));
+    press(LUI_BACK,0); accounts=2; set_mode(LGN_MODE_HIDDEN); set_mode(LGN_MODE_WELCOME);
     puts("H10 UI fx-accounts2: typed names with spaces sent as typed, Backspace removes a UTF-8 character, 20-character "
          "names and 127-byte passwords PASS");
 

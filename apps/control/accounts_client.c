@@ -41,18 +41,22 @@ int cpa_management_encode(uint32_t wire, uint32_t flags, uint32_t uid, uint64_t 
     size_t nn=bounded(name,CPA_NAME), no=bounded(old_password,CPA_SECRET), np=bounded(password,CPA_SECRET),
            nq=bounded(picture,CPA_PICTURE_MAX);
     if (nn>=CPA_NAME || no>=CPA_SECRET || np>=CPA_SECRET || nq>=CPA_PICTURE_MAX) return -EINVAL;
-    /* fx-accounts2: version 2, name[32]@48 old[128]@80 new[128]@208
-     * picture[96]@336 operation_id@432 (protocol.c). */
+    /* Version 3: name@48, old@80, new@80+CPA_SECRET, picture after
+     * the two secret fields, then the operation id (protocol.c). */
     memset(p,0,CPA_BODY);
-    wr32(p,2); wr32(p+4,flags); wr32(p+24,(uint32_t)nn); wr32(p+28,(uint32_t)no); wr32(p+32,(uint32_t)np);
+    wr32(p,3); wr32(p+4,flags); wr32(p+24,(uint32_t)nn); wr32(p+28,(uint32_t)no); wr32(p+32,(uint32_t)np);
     wr32(p+36,uid); wr64(p+40,generation);
     memcpy(p+48,name,nn); memcpy(p+80,old_password,no); memcpy(p+80+CPA_SECRET,password,np); memcpy(p+80+2*CPA_SECRET,picture,nq);
     wr64(p+CPA_BODY-8,operation_id);
     if (digest) {
-        /* acct_management_digest: operation || the body without its id. */
+        /* Match ACCOUNT's canonical v2 digest for old-sized secrets, so
+         * existing durable receipts remain valid. Long UTF-8 uses v3. */
+        size_t secret=no<128 && np<128 ? 128u : CPA_SECRET;
         uint8_t d[4+CPA_BODY]; memset(d,0,sizeof(d));
-        wr32(d,wire); memcpy(d+4,p,CPA_BODY-8);
-        sha256(d,sizeof(d),digest);
+        wr32(d,wire); memcpy(d+4,p,80); wr32(d+4,secret==128 ? 2 : 3);
+        memcpy(d+84,p+80,secret); memcpy(d+84+secret,p+80+CPA_SECRET,secret);
+        memcpy(d+84+2*secret,p+80+2*CPA_SECRET,CPA_PICTURE_MAX);
+        sha256(d,4+184+2*secret,digest);
         cpa_wipe(d,sizeof(d));
     }
     return 0;
@@ -155,7 +159,7 @@ static int mutate(const struct cpa_transport *t, const struct cpa_request *q, co
         password=q->password; break;
     default: return -EINVAL;
     }
-    /* fx-accounts2: any password of 0..127 bytes (empty: no password), the
+    /* fx-accounts2: any password of 0..127 characters (empty: no password), the
      * same in both boxes; a Windows-like name. The service re-checks. */
     if (q->action==CPA_CREATE || q->action==CPA_PASSWORD) {
         if (!acct_rule_password(q->password) || !acct_rule_password(q->confirm)) return -EINVAL;

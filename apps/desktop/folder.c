@@ -341,6 +341,7 @@ void desk_folder_rename(struct desktop *d, int index)
 {
     struct desk_folder *f = d->sh.folder;
     if (!f || f->busy || f->wizard || index < 3 || index>=d->sh.icon_count || (unsigned)(index-3) >= f->model.count) return;
+    d->sh.rename_click_ns=0; d->sh.rename_click_armed=0;
     f->editing = index-3; f->select_all = 1; f->extension_pending = 0;
     snprintf(f->edit, sizeof(f->edit), "%s", f->model.entries[f->editing].name);
     f->cursor = (unsigned)strlen(f->edit);
@@ -372,6 +373,10 @@ void desk_folder_rename_commit(struct desktop *d)
     }
     if (!strcmp(typed,f->model.entries[f->editing].name)) { rename_close(d); return; }
     snprintf(f->edit,sizeof(f->edit),"%s",typed);
+    /* Preserve the caret's position in the trimmed text, including when
+     * validation refuses the rename and leaves the editor open. */
+    f->cursor=f->cursor>skip ? f->cursor-(unsigned)skip : 0;
+    if (f->cursor>strlen(f->edit)) f->cursor=(unsigned)strlen(f->edit);
     if (fm_extension_changes(&f->model,(unsigned)f->editing,typed)) {
         f->extension_pending=1;
         desk_shell_confirm(d,_("Rename"),_("If you change a filename extension, the file may become unusable.\n\nAre you sure you want to change it?"),
