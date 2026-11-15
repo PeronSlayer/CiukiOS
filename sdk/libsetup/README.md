@@ -37,6 +37,20 @@ sealed. Prepare refuses answers without that seed or with a seed for another
 name, and a CD manifest carrying any file below `System/Security`. Private
 profile roots are installed by OWNER on the first installed boot.
 
+On native media the private CD manifest keeps logical file names and adds
+their physical placement and `image_layout=1`. The destination has no views
+yet: payloads, configuration, phase records and origin-2 provisioning go
+directly under `CiukiOS`, with `CiukiOS/Users` as the profile container.
+Optional source archives keep their ISO `SOURCES` paths and install below
+`CiukiOS/System/Sources` on the destination.
+Only the pinned loader inputs stay in the hidden/system `System` anchor.
+The builder's machine registry defaults may be copied on native media;
+ACCOUNT/OWNER state and the ready-image seed/state remain forbidden through
+both spellings. Libdisk publishes the hash-checked `NATIVE.LAY` bytes last,
+after installed state and boot configuration, before sealing and the final
+MBR. Its read-back must match. A native transaction retains at most 64 KiB
+of marker bytes until publication; layout 0 retains the old path.
+
 Run host tests serially:
 
 ```sh
@@ -57,8 +71,10 @@ archive with its target flags:
 nice -n 19 python3 tests/host/libsetup_target_compile.py --sdk /path/to/ciuki-sdk
 ```
 
-Add `--link-setup` to compile and inspect the complete production wizard
-against the real archives (the existing SDK and libdeskui stay read-only).
+Add `--link-setup` to compile and inspect the complete production wizard,
+including the worktree's toolkit and libdisk archives, against the read-only
+SDK. The check permits only the documented identical weak localization
+definitions; other duplicate library symbols fail.
 
 This does not call the SDK wrapper (which would write its own work/temp).
 No SDK, kernel, image or ISO is built.
