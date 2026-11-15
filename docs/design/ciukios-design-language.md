@@ -1,0 +1,232 @@
+# CiukiOS design language
+
+Status: binding for every native surface (desktop shell, libdeskui toolkit,
+Control Panel, accessories, Setup and logon). Written 2026-11-15 for directive
+fx-w98ui after the owner's correction of the same day: CiukiOS does not copy
+the visual design of Windows 98; it has its own design language. Windows 98
+remains the reference for behaviour, usability and layout discipline.
+
+## 1. Principles
+
+1. **Ciuki first.** The identity is the approved Ciuki portrait
+   (`assets/brand/ciuki-logo.png`, never redrawn), the Tango icon family and
+   the Ciuki Blue skin. Classic 98 ("Windows Standard" appearance scheme) is an
+   optional compatibility scheme: it must render without clipping or overlap,
+   but it never defines how a CiukiOS surface is designed.
+2. **Windows 98 discipline, not Windows 98 pixels.** Labels name things
+   plainly, related controls are grouped, spacing is regular, controls have
+   standard sizes, every control has a keyboard mnemonic, nothing is clipped,
+   crooked or overlapping. These rules come from Microsoft's *Windows
+   Interface Guidelines for Software Design* (chapter 14, "Visual Design":
+   [Layout](https://learn.microsoft.com/en-us/previous-versions/ms997619(v=msdn.10)))
+   and are applied in pixels with the CiukiOS tokens below.
+3. **One token, one meaning.** Colours, sizes and fonts come from
+   `struct desk_theme` (`apps/desktop/theme.c`, `theme.h`) and the libdeskui
+   macros (`apps/libdeskui/deskui.h`). A surface never hard-codes a colour that
+   a role already names.
+4. **A setting looks like what it is.** On/off is a check box, one-of-several
+   is a radio group or a drop-down list, a number is a slider or spin field with
+   its value shown in words, an action is a push button. A push button never
+   carries a state in its caption ("[X] Animate menus", "Mute: Off").
+5. **Both languages are first-class.** Every layout is measured in Italian,
+   whose strings are on average 30-40 % longer than English (section 11).
+
+## 2. Palette and roles (Ciuki Blue)
+
+Values are the Ciuki Blue skin in `apps/desktop/theme.c`; the role names are
+the `desk_theme` fields and their `DU_*` macros.
+
+| Role | Field (macro) | Ciuki Blue | Use |
+| --- | --- | --- | --- |
+| Desktop | `desktop` | `#2b4a63` | Desktop background (deep slate blue). |
+| Desktop label | `desktop_label` | `#f6dfb6` | Icon captions on the desktop (Ciuki tan). |
+| Top bar | `topbar` / `topbar_text` | `#203a50` / `#f5f8fb` | Shell top bar with Start and tray. |
+| Start | `start` / `start_text` | `#e5c189` / `#2a1a08` | Ciuki tan Start button. |
+| Taskbar | `taskbar` / `taskbar_text` | `#b8c9d9` / `#101a24` | Task buttons strip. |
+| Face | `face` (`DU_FACE`) | `#dce4ec` | Window, dialog and page surfaces. |
+| Face gradient | `face_top` → `face_bottom` | `#f5f8fb` → `#cbd7e3` | Buttons, headers, tabs, bands (vertical gradient). |
+| Light / hilite | `light`, `hilite` (`DU_LIGHT`, `DU_HILITE`) | `#edf2f7`, `#ffffff` | Upper-left bevel lines. |
+| Shadow / dark | `shadow`, `dark` (`DU_SHADOW`, `DU_DARK`) | `#8193a5`, `#41566b` | Lower-right bevel lines, separators. |
+| Outline | `outline` | `#2b3e50` | 1 px control outline (buttons, check boxes). |
+| Content | `window` (`DU_WINDOW`) | `#ffffff` | Fields, lists, trees, documents. |
+| Ink | `ink` (`DU_INK`) | `#101a24` | All text on face and content. |
+| Secondary ink | `gray` (`DU_GRAY`) | `#526475` | Disabled text, empty-state messages. |
+| Selection | `select` / `select_ink` | `#245780` / `#ffffff` | Selected list row, menu highlight. |
+| Accent | `accent` (`DU_ACCENT`) | `#a96f24` | Check marks, radio dots, selected-tab marker, sorted column. |
+| Focus | `focus` | `#37658d` | Keyboard focus ring. |
+| Hover | `hover` | `#e3eef8` | Hot item under the pointer. |
+| Title (active) | `title[0]` → `title[1]`, `title_text` | `#173f70` → `#3f719d`, white | Horizontal title gradient. |
+| Title (inactive) | `title_inactive`, `title_text_inactive` | `#8c9eaf` → `#c3ced8`, `#233443` | Inactive windows. |
+
+Contrast (WCAG 2 formula): ink on face 13.7:1, secondary ink on face 4.8:1 and
+on content 6.1:1, white on selection 7.6:1. Secondary ink is for disabled and
+empty-state text, never for text the user must read to operate a page. A new
+colour needs a role here first.
+
+## 3. Typography
+
+| Token | Face | Use |
+| --- | --- | --- |
+| `font_ui` | Inter 12 | Every label, control caption, list row, menu. |
+| `font_bold` | Inter 12 SemiBold | Header bands, default emphasis, selected tab. |
+| `font_title` | Inter 13 Bold | Window titles. |
+| `font_large` | Inter 22 Bold | Product name in About and System, big clock. |
+| `DESK_FONT_LABEL` | Inter 13 | Desktop icon captions. |
+| `font_mono` | Inconsolata 12 | Terminal, code, hex values. |
+
+Text is anti-aliased in Ciuki Blue (`text_aa`). Sentence case for labels
+("Show icons on the desktop"), title case only for window titles and applet
+names. A label that introduces a control ends with a colon. Only one font size
+per role: pages do not invent sizes.
+
+## 4. Spacing grid
+
+The base unit is 4 px. Distances are multiples of it:
+
+| Distance | Value |
+| --- | --- |
+| Window edge to page panel | 8 px |
+| Page panel edge to content | 16 px (content starts at x = 24 in a Control Panel page) |
+| Label to its control (same row) | label column, then the control; 4 px minimum gap |
+| Label above its control | 2-4 px |
+| Between related controls | 4-8 px (check boxes in a group: 26 px row pitch) |
+| Between unrelated groups | 12 px |
+| Group box: caption to first control | 20 px from the box top |
+| Group box: content inset | 16 px from the box's left edge |
+| Command row to panel | 10 px |
+
+These are the pixel form, at the CiukiOS 12 px UI font, of the guidelines'
+7 DLU margins, 4 DLU related spacing, 7 DLU unrelated spacing and 11 DLU first
+control in a group box.
+
+## 5. Control metrics
+
+| Control | Size |
+| --- | --- |
+| Command button (dialog, libdeskui) | 75 x 23 px minimum; wider for its caption + 24 px |
+| Command button (Control Panel page, legacy) | 80-88 x 24 px; new code uses the dialog size |
+| Text field, drop-down list | 22-24 px high |
+| Check box / radio | 13 px box (12 px radio), caption 6 px right, 22 px row |
+| Slider | 28 px high with ticks, value label to its right |
+| Tab strip | 20 px (`DU_TAB_H`); the selected tab is 2 px taller and joins its page |
+| List and tree rows | 17 px (`DU_ROW`), Details header 18 px |
+| Menu bar / item | 20 px / 19 px, separator 9 px |
+| Scroll bar | 16 px |
+| Toolbar | 22 px icons, buttons with optional caption |
+
+## 6. Shape, borders and depth
+
+- Ciuki Blue uses the "platinum" control style (`DESK_CONTROLS_PLATINUM`):
+  controls have a 1 px outline, a soft gradient face and a 1 px inner light
+  line; fields and lists are a soft sunken well (`du_well`).
+- Windows have a 4 px corner radius at the top and a 5 px drop shadow; dialogs
+  and menus share the shadow.
+- Group boxes are an etched frame with the caption inset 10 px into the top
+  line (`draw_group`).
+- A page panel is the raised body below a tab strip. A single-page sheet keeps
+  the same panel without the strip (a tab control with zero tabs, section 9).
+- Separators are a shadow line over a hilite line.
+
+## 7. Focus and state
+
+- Keyboard focus is a 2 px ring in `focus` (`du_focus_ring`) around the
+  control; Classic 98 uses the dotted rectangle instead.
+- The default button has the outline ring; the pointer-hot control lightens
+  with `hover`.
+- Disabled text is `gray` with an emboss in the classic style.
+- Checked state is the accent tick; the accent marks the selected tab.
+
+## 8. Icons
+
+Tango 0.8.90 at 16 px (lists, menus, title bars), 22 px (toolbars), 32 px
+(large icons, dialogs) and 48 px (desktop). Computer, About and System show
+deterministic conversions of the approved Ciuki portrait. A list row reserves
+the 16 px icon slot only when its items have icons; plain-text lists start
+their text 4 px from the list edge, under the column caption (section 10).
+
+## 9. Window and dialog templates
+
+**Window chrome** (owned by the compositor; not changed by applications):
+gradient title with 16 px icon and Inter 13 Bold title, minimize, maximize and
+close buttons on the right.
+
+**Dialog template:** content 8-16 px from the edges, groups stacked with
+12 px between them, command row at the bottom right (OK, Cancel, Apply from
+left to right), Help last. A message box centres its buttons.
+
+**Control Panel page template** (`apps/control/app.c`):
+
+1. Page panel at (8, 8), full width, ending 10 px above the command row. A
+   multi-page applet shows its tab strip on the panel; a single-page applet
+   shows the same panel without a strip (`flatten_page`, tab count 0).
+2. Content starts at x = 24, y = panel top + 16 (+ the strip when present).
+3. The panel's content is grouped: related settings in a titled group box,
+   lists with their buttons beside or below them.
+4. A status line, when the page needs one, sits under the panel at x = 12.
+5. The command row: "Control Panel" (back to the folder) at the left; OK,
+   Cancel, Apply (or Close for pages that apply at once) at the right.
+
+**Control Panel home:** a category tree on the left (as wide as its longest
+name, 182-240 px); on the right a header band with the category name
+(`DU_HEADER`), then the applets as large icons with two-line captions; the
+status bar counts the objects. A one-line description of the category under
+the band is the next step (wording owned by lane fx-cpfunc).
+
+## 10. Lists, trees and tables
+
+- Rows are 17 px; Details columns have an 18 px header; text 4 px from the
+  column edge (under the caption) when rows have no icons, after the 16 px
+  icon slot otherwise.
+- A short list (2-6 rows) is sized to a whole number of rows, or replaced by a
+  drop-down list when it is a single choice.
+- Empty lists show one centred sentence in secondary ink saying what is
+  missing and, when possible, what to do ("No remembered choices. AutoPlay asks
+  every time.").
+
+## 11. Text, length and localisation
+
+- Measure strings in both languages. Italian is about 30-40 % longer than
+  English; captions are sized from `du_label_width()` of the translated text,
+  never from the English text.
+- A paragraph label wraps (`du_text_wrap`) inside a box at least two lines
+  tall; anything that does not fit two lines needs a wider box, not an
+  ellipsis.
+- Labels say what the setting is, never how it is encoded ("Pointer trails:"
+  with "Off"/"3 pointers" beside the slider, not "Pointer trails (0/1 = off)").
+- Mnemonics: one per control, unique within the page, following the shown
+  (translated) text.
+
+## 12. Empty, busy and error states
+
+- Empty: a sentence in secondary ink inside the empty control.
+- Busy: the affected controls are disabled and the status line says "Working..."
+  or the specific operation.
+- Error: the status line or a message box states what failed and what the user
+  can do; numeric error codes only in parentheses after the sentence.
+
+## 13. Decisions where the code was inconsistent (fx-w98ui)
+
+| Inconsistency found | Rule chosen |
+| --- | --- |
+| On/off settings drawn as push buttons with "[X]" or "Name: On/Off" captions (Display Effects and Background, Date/Time, Sounds, Appearance Bold/Italic) beside real check boxes elsewhere | Check boxes everywhere; icon picture choices are drop-down lists. Conversion handed to lane fx-cpfunc (controls and wording); the audit lists the remaining cases. |
+| Single-page applets lost their page panel while multi-page applets kept it | Every applet page has the panel; single-page ones without a strip. |
+| Plain-text lists indented by an empty 20 px icon slot | Icon slot only when items have icons. |
+| Regional Settings command row OK, Apply, Cancel; Display OK, Cancel, Apply | OK, Cancel, Apply. |
+| Labels describing encodings ("0=metric, 1=US", "101 = page") | Named choices or a value label in words (wording: fx-cpfunc). |
+| Appearance colour rows starting at two different x positions | One label column, one field column. |
+| Network adapter tabs drawn as a 28 px strip with the settings outside; Renew/Release over "Clients and bindings..." | The tabs enclose the adapter settings; machine-wide buttons stand beside the adapter list. |
+| Control Panel home with no indication of what a category contains | Header band with the category name above the icons; description to follow. |
+| Command buttons 23 px (dialogs) and 24 px (Control Panel) | 23 px for new code; Control Panel pages keep 24 px until migrated page by page. |
+
+## 14. Enforcement
+
+- `tests/host/desktop/test_control_ui.py` renders every Control Panel page and
+  dialog in Ciuki Blue and Windows Standard, English and Italian, and fails on
+  any model finding: bounds, overlap and text fit. It also lists every push
+  button whose caption carries a state as a `STATE ... control:state-button`
+  line in each fixture log (`cpui_review.h`); the line becomes a `MODEL`
+  failure once the pages are converted.
+- `tests/host/desktop/deskui_test.c` checks the list text gutter and the page
+  panel (a tab control without tabs is not a tab stop).
+- The l10n lanes (`tests/host/l10n`) render the shell, libdeskui dialogs, the
+  logon screens and the accessories in both languages.

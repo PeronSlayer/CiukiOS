@@ -12,8 +12,9 @@ static inline int tn_control(const struct du_widget *w)
 {
     if (w->hidden || w->disabled || w->no_tabstop) return 0;
     switch (w->kind) {
+    case DU_TABS: return w->count != 0;   /* fx-w98ui: a tab control without tabs is a bare page panel */
     case DU_EDIT: case DU_LISTVIEW: case DU_TREE: case DU_BUTTON: case DU_TOOLBUTTON:
-    case DU_TABS: case DU_TEXTAREA: case DU_CHECKBOX: case DU_RADIO: case DU_CANVAS:
+    case DU_TEXTAREA: case DU_CHECKBOX: case DU_RADIO: case DU_CANVAS:
     case DU_COMBO: case DU_TRACKBAR: return 1;
     default: return 0;
     }

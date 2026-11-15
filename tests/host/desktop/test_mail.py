@@ -51,12 +51,12 @@ RENDERS = {
     "mail-inbox.xrgb": "475260e3b19d88dd354710de74e05d4bf2cc815d5f104ac951c38033ce4ddc5c",
     "mail-compose.xrgb": "55ddfd97c015963b354a5aafed6c6cca6d0553d93dfe41ebbad6a07d683dcdec",
     "mail-compose-new.xrgb": "45c027b39b35a2c711bfff1780ab24a4acd43596da0ee5d8cd7ed759e953f50e",
-    "mail-addressbook.xrgb": "401248aca740bd6515cf268e1aa11cf19fa8a6b8530db5d7e0c83e0c38332674",
-    "mail-group.xrgb": "8d2b81bed37d477bcf1dca4bab5a9ee05aa319cfe247472a3b4d469119964426",
-    "mail-contact.xrgb": "c027d08483c9feb482868bf6dd4ba58e5bb83b2b68001fb7a4d68202230c4d88",
+    "mail-addressbook.xrgb": "9a251756ecb1cfb6919ffaa9aacfd3a051c3a19f9e0fce95fcef65dff0afd6af",
+    "mail-group.xrgb": "6bf9a848c0aa843bcdf5bc69ab83fbfceed250e04e46614c1d5dfc0c9e80f9ea",
+    "mail-contact.xrgb": "571273c8af6e40cd313462acefaeab9035a0edd72fc1c22d73f3a01b1e1a2597",
     "mail-account.xrgb": "50d03aeeee9d25594b91ed4f2600b2de926e2de814be5d5c38711ceb5e9ae311",
     "mail-account-imap.xrgb": "6b2eca05a34e93565a684b4577a01752be438cd65ad0d0fa04d67bd2f8699be4",
-    "mail-newsgroups.xrgb": "e65c30395226709b07a5eca642424f2c4e514d46442352960f6234da95e9fea2",
+    "mail-newsgroups.xrgb": "c6896e61e4f2e2ad03290f1242d59089ebd8601e1b244e33ec0dcf97f690b550",
 }
 
 
