@@ -30,9 +30,9 @@ void du_clip_observe(uint32_t sequence) { observed=sequence; }
 uint32_t du_clip_observed(void) { return observed; }
 static DU_PROCESS_LOCAL char *text_cache;
 static DU_PROCESS_LOCAL uint32_t text_sequence;
-static DU_PROCESS_LOCAL int text_valid,watch_attempted,watch_active,query_valid;
+static DU_PROCESS_LOCAL int text_valid,watch_attempted,watch_active,query_valid,text_error;
 static DU_PROCESS_LOCAL struct desk_clip_wire query_cache;
-void du_clip_bind(du_clip_transport fn, void *ctx) { transport=fn; context=ctx; observed=0; producer=NULL; producer_context=NULL; rendering=0; memset(promises,0,sizeof(promises)); text_valid=watch_attempted=watch_active=query_valid=0; free(text_cache); text_cache=NULL; }
+void du_clip_bind(du_clip_transport fn, void *ctx) { transport=fn; context=ctx; observed=0; producer=NULL; producer_context=NULL; rendering=0; memset(promises,0,sizeof(promises)); text_valid=watch_attempted=watch_active=query_valid=text_error=0; free(text_cache); text_cache=NULL; }
 int du_clip_call(struct desk_clip_wire *w, const void *data, struct desk_clip_wire *r, void **out)
 {
     if (!transport) return -ENOSYS;
@@ -136,20 +136,24 @@ int du_system_clipboard_text_set(const char *s, size_t n)
     }
     free(data); return e;
 }
+int du_system_clipboard_text_error(void) { return text_error; }
 const char *du_system_clipboard_text_get(void)
 {
-    if (!transport) return NULL;
+    text_error=0;
+    if (!transport) return NULL; /* toolkit host fallback */
     struct desk_clip_wire q;
-    if (du_clip_query(&q)) return "";
-    if (text_valid && text_sequence==q.sequence) return text_cache ? text_cache : "";
+    int e=du_clip_query(&q);
+    if (e) { text_error=e; return ""; }
     int available=0; for (unsigned i=0;i<q.count;i++) if (q.formats[i]==13) available=1;
-    if (!available) { free(text_cache); text_cache=NULL; text_valid=1; text_sequence=q.sequence; return ""; }
+    if (!available) { free(text_cache); text_cache=NULL; text_valid=0; text_error=-ENOENT; return ""; }
+    if (text_valid && text_sequence==q.sequence) return text_cache ? text_cache : "";
     void *data=NULL; uint32_t n=0; char *next=NULL;
-    int e=du_clip_open(); if (e) return "";
+    e=du_clip_open(); if (e) { text_error=e; return ""; }
     e=du_clip_get(DESK_CF_UNICODETEXT,&data,&n);
     if (!e) e=clip_text_decode(data,n,&next);
-    du_clip_close(); free(data);
-    if (e) { free(next); return ""; }
+    int closed=du_clip_close(); free(data);
+    if(!e)e=closed;
+    if (e) { free(next); text_error=e; return ""; }
     free(text_cache); text_cache=next; text_sequence=observed; text_valid=1; return text_cache;
 }
 

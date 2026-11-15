@@ -8,6 +8,9 @@ uint64_t desk_clip_wake(const struct desktop *, uint64_t now);
 void desk_clip_drop(struct desktop *, int);
 void desk_clip_destroy(struct desktop *);
 int desk_clip_local(void *, struct desk_clip_wire *, const void *, struct desk_clip_wire *, void **);
+/* Local delayed GET: 1 waiting, 2 ready, negative failure, 0 idle. */
+int desk_clip_local_status(struct desktop *);
+void desk_clip_local_cancel(struct desktop *);
 int desk_clip_capture(struct desktop *, int active);
 int desk_clip_key(struct desktop *, int code, int down, int alt);
 #endif

@@ -1031,6 +1031,7 @@ _Static_assert(DESK_FOLDER_PATH == 97, "fx-shell-gaps1 folder identity wire ID")
 _Static_assert(DESK_FOLDER_OPEN == 98, "fx-shell-gaps1 folder open wire ID");
 _Static_assert(DESK_V3_CURSOR_FILE == 102u, "fx-cursors bounded cursor file transport");
 _Static_assert(DESK_V3_CREATE_STATE_VERSION == 1u, "fx-hiddencreate initial-state tail version");
+_Static_assert(DESK_V3_TRACK_OUTLINE == 117u, "fx-revfix-w98 top-level tracking preview opcode");
 #include "../../sdk/win32/include/w32/window_handles.h"
 _Static_assert((uintptr_t)HWND_MESSAGE == (uintptr_t)(intptr_t)-3, "fx-hiddencreate HWND_MESSAGE");
 _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action");

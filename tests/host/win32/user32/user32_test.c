@@ -5247,6 +5247,7 @@ static void run(void) {
 #endif
   test_high_contrast();
   test_g23_appearance();
+  if(getenv("CIUKI_REVFIX_CASE"))test_w98func2(); /* isolate review regressions before MDI */
   test_mdi();
   test_winpos();
   test_w98func2();

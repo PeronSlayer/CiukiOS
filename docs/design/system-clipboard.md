@@ -145,6 +145,15 @@ Text conversion can request the promised source first, then a promised
 CF_LOCALE, within that same deadline; conversion never reads an unrendered
 locale block. Native self-reads render their promised text/bitmap source
 and locale before entering the synchronous GET.
+Shell Run and rename edits use an asynchronous local GET: the same opener
+remains reserved until rendering completes, fails, or reaches its deadline.
+The event loop requests the source and, when required, CF_LOCALE. A paste
+snapshot binds completion to the unchanged control, text and selection;
+new editing input, activation changes and control closure cancel it. Failed
+reads preserve the selection and Undo; a successful empty string still
+replaces the selection. Edit menus use format availability
+rather than reading delayed data. See [review validation](../validation/fx-revfix-w98.md).
+
 Replies remain in a per-client slot when the outgoing channel is full;
 a client may have one outstanding clipboard request, with owner rendering
 PUT/QUERY/NAME/REGISTER allowed while that owner waits on its own delayed GET. Clients wait for

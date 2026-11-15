@@ -462,6 +462,13 @@ static int v3_parse(const struct ciuki_message *m, int client,
             if (p->flags>3) return 0;
         }
         memcpy(p->title,b+36,p->count); fd=1; expected=n; break;
+    case DESK_V3_TRACK_OUTLINE:
+        if (!client || n!=20) return 0;
+        p->flags=desk_get32(b);p->x=(int32_t)desk_get32(b+4);p->y=(int32_t)desk_get32(b+8);
+        p->width=desk_get32(b+12);p->height=desk_get32(b+16);
+        if(p->flags>1 || p->x < -8192 || p->x>8192 || p->y < -8192 || p->y>8192 ||
+           !p->width || p->width>8192 || !p->height || p->height>8192)return 0;
+        expected=20;break;
     case DESK_V3_PLACE:
         if (!client || n!=28) return 0;
         p->x=(int32_t)desk_get32(b); p->y=(int32_t)desk_get32(b+4);

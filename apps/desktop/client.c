@@ -259,6 +259,9 @@ void desk_drop_client(struct desktop *d, int i)
         for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].v3_peer==(unsigned)i+1) desk_drop_client(d,j);
     }
     if (d->v3_lease_window==c->window_id && c->window_id) desk_v3_revoke(d);
+    if(d->v3_outline_window==i+1) {
+        desk_damage_add(&d->damage,d->v3_outline,d->width,d->height);d->v3_outline_window=0;
+    }
     if (d->v3_reactivate_pending==i+1)d->v3_reactivate_pending=0;
     if (d->v3_pointer_window==i+1) desk_v3_pointer_release(d);
     if (c->v3_peer && c->window_id) for (int j=0;j<DESK_CLIENTS;j++)
@@ -4822,6 +4825,13 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         c->v3_limits[0]=p.min_width; c->v3_limits[1]=p.min_height; c->v3_limits[2]=p.max_width; c->v3_limits[3]=p.max_height;
         v3_apply_limits(c);
         if (c->resizable && !c->collapsed && !c->minimized) desk_resize(d,i,c->frame);
+        break;
+    case DESK_V3_TRACK_OUTLINE:
+        if(d->v3_outline_window && d->v3_outline_window!=i+1) {error=-EBUSY;break;}
+        if(d->v3_outline_window)desk_damage_add(&d->damage,d->v3_outline,d->width,d->height);
+        d->v3_outline_window=p.flags ? i+1 : 0;
+        d->v3_outline=(struct desk_box){p.x,p.y,(int)p.width,(int)p.height};
+        if(p.flags)desk_damage_add(&d->damage,d->v3_outline,d->width,d->height);
         break;
     case DESK_V3_PLACE:
         if ((p.style&DESK_V3_MODAL) && !c->owner_id) { error=-EINVAL; break; }

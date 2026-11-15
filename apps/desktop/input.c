@@ -192,6 +192,7 @@ void desk_window_record(const struct desktop *d, int i, const char *state)
                      (c->v3_style & DESK_V3_MODAL) ? 1u : 0u, state, title);
     if (n > 0 && (size_t)n < sizeof(line)) desk_diag_record(line, n);
 }
+extern void desk_shell_edit_blur(struct desktop *) __attribute__((weak));
 void desk_focus(struct desktop *d, int i)
 {
     if (i>=0 && i<DESK_CLIENTS && d->clients[i].window) { desk_desktop_lower(d); d->sh.task_page_manual=0; }
@@ -222,6 +223,7 @@ void desk_focus(struct desktop *d, int i)
         }
         return;
     }
+    if(desk_shell_edit_blur)desk_shell_edit_blur(d);
     if (i >= 0 && d->shell && d->sh.taskbar_key) desk_shell_taskbar_leave(d);   /* a window took the focus from the taskbar */
     /* fx-acc27: the revoke follows the old focus's deactivation in its queue.
      * DirectDraw loses an exclusive program's surfaces when it is deactivated

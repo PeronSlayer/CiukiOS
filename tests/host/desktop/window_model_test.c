@@ -494,7 +494,7 @@ static void wm_end(void)
 {
     desk_shell_drag_cancel(&d);
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
-    desk_folder_destroy(&d); free(d.sh.band_original); d.sh.band_original=NULL; d.sh.band_capacity=0;
+    desk_folder_destroy(&d);desk_shell_reset(&d); free(d.sh.band_original); d.sh.band_original=NULL; d.sh.band_capacity=0;
     desk_pointer_release(&d); desk_render_release(&d); free(d.pixels); free(scanout);
     free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.v3_links); free(d.sh.autoplay.workspace);
     d.sh.icons=NULL; d.sh.wall=NULL; d.sh.background=NULL; d.v3_links=NULL; d.sh.autoplay.workspace=NULL;
