@@ -776,6 +776,7 @@ static void frame_border(struct desktop *d, struct desk_paint *p, int index, str
     }
 }
 static uint64_t time_now(struct desktop *d);
+static void vram_client_changed(struct desktop *,int,struct desk_box);
 static void client_rows(struct desktop *d, struct desk_client *c, struct desk_box clip)
 {
     struct desk_box content=desk_content(c), old={content.x,content.y,(int)c->info.width,(int)c->info.height},b;
@@ -801,6 +802,10 @@ static void client_rows(struct desktop *d, struct desk_client *c, struct desk_bo
         return;
     }
     if (d->play_frame && c->play_dirty) c->play_drawn=1;
+    /* fx-t23desk: rows composed from the surface are the rows whose cache
+     * may be stale (every path that repaints a window's pixels, client
+     * damage or not); the cache check compares only those. */
+    vram_client_changed(d,(int)(c-d->clients),b);
     struct desk_box region=c->gfx_box, scaled;
     region.x+=content.x; region.y+=content.y;
     int has_scene=c->gfx_width && c->gfx_height && desk_intersect(b,region,&scaled);
@@ -1364,6 +1369,7 @@ int desk_client_damage(struct desktop *d,int index,struct desk_box box)
         }
         if(same)return 0;
     }
+    vram_client_changed(d,index,box);
     int visible=window_damage(d,index,box);
     if (visible && d->play_frame) c->play_dirty=1;
     return visible;
@@ -2171,46 +2177,66 @@ static int copy_cut(pixman_region32_t *region,const struct ciuki_rect *r,struct 
     struct desk_box source=b;source.x+=r->dst_x-r->src_x;source.y+=r->dst_y-r->src_y;
     return region_cut(region,b) && region_cut(region,source);
 }
-static int copy_region(struct desktop *d,pixman_region32_t *region,const struct ciuki_rect *r,int index)
+/* Everything a copy of window `index` may neither carry nor cover, in
+ * destination coordinates; the copy also excludes each box translated to
+ * its source (copy_cut). Order is irrelevant: the cuts are a set
+ * difference. Returns the count, or -1 when no copy is allowed at all. */
+#define DESK_COPY_OCCLUDERS (DESK_CLIENTS+SH_OVERLAYS+16)
+static int copy_occluders(struct desktop *d,int index,struct desk_box *out)
 {
-    pixman_region32_init_rect(region,r->dst_x,r->dst_y,r->width,r->height);
-    if(d->pointer_trail_count) {pixman_region32_clear(region);return 0;}
+    int n=0;
+    if(d->pointer_trail_count) return -1;
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
         if (i==index || !c->window || c->minimized || !desk_layer_above(c,&d->clients[index])) continue;
         /* A higher shadow is translucent: recompute it rather than moving
          * its old blend along with the window underneath. */
-        if (!copy_cut(region,r,desk_outer(c))) {
-            pixman_region32_clear(region);return 0;
-        }
+        out[n++]=desk_outer(c);
     }
     /* fx-15: everything scene() paints above the windows: the taskbar and
      * its overlays, the zoom/minimise outline, the Start orb, notifications.
      * A copy may neither carry those pixels away nor cover them. */
-    if(d->geometry_outline && !copy_cut(region,r,d->geometry_preview)) { pixman_region32_clear(region);return 0; }
+    if(d->geometry_outline) out[n++]=d->geometry_preview;
     if (d->animation.active) {
         struct desk_box a=d->animation.box;
-        struct desk_box edges[4]={{a.x,a.y,a.w,3},{a.x,a.y+a.h-3,a.w,3},{a.x,a.y,3,a.h},{a.x+a.w-3,a.y,3,a.h}};
-        for (unsigned k=0;k<4;k++) if (!copy_cut(region,r,edges[k])) { pixman_region32_clear(region);return 0; }
+        out[n++]=(struct desk_box){a.x,a.y,a.w,3}; out[n++]=(struct desk_box){a.x,a.y+a.h-3,a.w,3};
+        out[n++]=(struct desk_box){a.x,a.y,3,a.h}; out[n++]=(struct desk_box){a.x+a.w-3,a.y,3,a.h};
     }
     if(d->shell) {
-        struct desk_box boxes[SH_OVERLAYS];unsigned n=desk_shell_occluders ? desk_shell_occluders(d,boxes) : 0;
-        if(!copy_cut(region,r,desk_taskbar(d))) { pixman_region32_clear(region);return 0; }
-        for(unsigned i=0;i<n;i++) {
+        struct desk_box boxes[SH_OVERLAYS];unsigned count=desk_shell_occluders ? desk_shell_occluders(d,boxes) : 0;
+        out[n++]=desk_taskbar(d);
+        for(unsigned i=0;i<count;i++) {
             struct desk_box b=boxes[i];
             if(desk_theme->shadow_size) { b.x-=6;b.y-=6;b.w+=12;b.h+=12; }
-            if(!copy_cut(region,r,b)) { pixman_region32_clear(region);return 0; }
+            out[n++]=b;
         }
         struct desk_box access[2];unsigned access_n=desk_access_overlay ? desk_access_overlay(d,access) : 0;
-        for(unsigned i=0;i<access_n;i++) if(!copy_cut(region,r,access[i])) { pixman_region32_clear(region);return 0; }
+        for(unsigned i=0;i<access_n;i++) out[n++]=access[i];
+        if(d->sh.dnd.active && d->sh.dnd.image.w) out[n++]=d->sh.dnd.image;
+        out[n++]=desk_start_bounds(d);
         struct desk_box notice=desk_shell_notification_bounds ? desk_shell_notification_bounds(d) : (struct desk_box){0};
-        if(d->sh.dnd.active && d->sh.dnd.image.w && !copy_cut(region,r,d->sh.dnd.image)) { pixman_region32_clear(region);return 0; }
-        if(!copy_cut(region,r,desk_start_bounds(d)) ||
-           (notice.w>0 && !copy_cut(region,r,notice))) {
-            pixman_region32_clear(region);return 0;
-        }
+        if(notice.w>0) out[n++]=notice;
     }
+    return n;
+}
+/* clip (optional): the caller's own intersection, applied before the cuts.
+ * (R-cuts)&clip equals (R&clip)-cuts, and pixman's banded form is
+ * canonical, so the result is the same region (fx-t23desk: scroll_plan). */
+static int copy_region_boxes(pixman_region32_t *region,const struct ciuki_rect *r,const struct desk_box *cuts,int n,
+                             const pixman_region32_t *clip)
+{
+    pixman_region32_init_rect(region,r->dst_x,r->dst_y,r->width,r->height);
+    if(n<0) {pixman_region32_clear(region);return 0;}
+    if(clip && (!pixman_region32_intersect(region,region,clip) || !pixman_region32_not_empty(region))) {
+        pixman_region32_clear(region);return 0;
+    }
+    for (int k=0;k<n;k++) if (!copy_cut(region,r,cuts[k])) { pixman_region32_clear(region);return 0; }
     return pixman_region32_not_empty(region);
+}
+static int copy_region(struct desktop *d,pixman_region32_t *region,const struct ciuki_rect *r,int index)
+{
+    static struct desk_box cuts[DESK_COPY_OCCLUDERS];
+    return copy_region_boxes(region,r,cuts,copy_occluders(d,index,cuts),NULL);
 }
 /* Banded regions are sorted top-to-bottom, left-to-right. Reverse them
  * when moving down/right so no rectangle overwrites another one's source. */
@@ -2315,6 +2341,87 @@ static int vram_upload(struct desktop *d, struct desk_vram_entry *e)
     e->valid=e->uploaded==e->height;
     return !e->valid;
 }
+/* fx-t23desk: window caches follow client damage, as X.Org's offscreen
+ * pixmap cache follows writes; nothing re-reads an unchanged window. Before,
+ * every DESK_VRAM_CHECK_NS the UI thread converted and compared every cached
+ * window in full (two 760x520 windows: about 8.7 MB of memory traffic, some
+ * 20 ms of a Pentium III, twice a second) and re-uploaded a changed window
+ * from its first row. Now client damage marks rows, each idle turn compares
+ * at most DESK_VRAM_CHECK_PX pixels of them and only rows that differ are
+ * uploaded again. A row compared late is harmless: vram_lookup serves a
+ * row only after an exact comparison with the composed RAM frame. The turn
+ * budget is DESK_VRAM_CHECK_PX pixels (about 2.6 ms of the trial machine at
+ * 16 bytes of memory traffic per pixel), at least one row. */
+#define DESK_VRAM_CHECK_PX 65536u
+static void range_add(uint32_t *first, uint32_t *end, uint32_t a, uint32_t b)
+{
+    if (a>=b) return;
+    if (*first>=*end) { *first=a; *end=b; return; }
+    if (a<*first) *first=a;
+    if (b>*end) *end=b;
+}
+static void vram_client_changed(struct desktop *d, int index, struct desk_box box)
+{
+    const struct desk_client *c=&d->clients[index];
+    struct desk_box content=desk_content(c);
+    for (int k=1;k<DESK_VRAM_ENTRIES;k++) {
+        struct desk_vram_entry *e=&d->vram[k];
+        if (e->kind!=DESK_VRAM_WINDOW || e->client!=index || box.w<=0 || box.h<=0) continue;
+        int64_t first=(int64_t)box.y-content.y, end=first+box.h;
+        int64_t left=(int64_t)box.x-content.x, right=left+box.w;
+        if (first<0) first=0;
+        if (end>(int64_t)e->height) end=e->height;
+        if (left<0) left=0;
+        if (right>(int64_t)e->width) right=e->width;
+        if (first>=end || left>=right) continue;
+        if (e->check_first>=e->check_end) { e->check_left=(uint32_t)left; e->check_right=(uint32_t)right; }
+        else {
+            if ((uint32_t)left<e->check_left) e->check_left=(uint32_t)left;
+            if ((uint32_t)right>e->check_right) e->check_right=(uint32_t)right;
+        }
+        range_add(&e->check_first,&e->check_end,(uint32_t)first,(uint32_t)end);
+    }
+}
+static int vram_window_step(struct desktop *d, struct desk_vram_entry *e, uint64_t now)
+{
+    const struct desk_client *c=&d->clients[e->client];
+    if (!vram_window_ok(d,c) || c->info.width!=e->width || c->info.height!=e->height || c->pixels!=e->source)
+        return 0; /* vram_check replaces or frees it */
+    uint32_t w=e->width;
+    if (e->check_first<e->check_end) {
+        uint32_t left=e->check_left, right=e->check_right>w ? w : e->check_right;
+        uint32_t span=right>left ? right-left : 0, budget=span ? DESK_VRAM_CHECK_PX/span : 1;
+        uint32_t end=e->check_first+(budget ? budget : 1); int changed=0;
+        if (end>e->check_end) end=e->check_end;
+        for (uint32_t y=e->check_first;y<end && span;y++) {
+            uint32_t *dst=e->shadow+(size_t)y*w; const uint32_t *src=c->pixels+(size_t)y*w;
+            uint32_t x=left;
+            while (x<right && (src[x]&0xffffffu)==dst[x]) x++;
+            if (x<right) { xrgb_row(dst+x,src+x,(int)(right-x)); range_add(&e->stale_first,&e->stale_end,y,y+1); changed=1; }
+        }
+        d->stats.cache_check_px+=(uint64_t)(end-e->check_first)*span;
+        e->check_first=end;
+        if (e->check_first>=e->check_end) e->check_first=e->check_end=0;
+        if (changed) { e->valid=0; e->dirty_ns=now; }
+        return 1;
+    }
+    if (e->stale_first<e->stale_end) {
+        /* Content still changing waits, as before, so a busy window is
+         * not uploaded over and over. */
+        if (e->dirty_ns+DESK_VRAM_CHECK_NS>now) return 0;
+        uint32_t rows=e->stale_end-e->stale_first;
+        if (rows>DESK_VRAM_STEP_ROWS) rows=DESK_VRAM_STEP_ROWS;
+        if (vram_write(d,e->shadow+(size_t)e->stale_first*w,w,w,rows,0,rows,e->row+e->stale_first)) {
+            e->valid=0; return 0;
+        }
+        e->stale_first+=rows;
+        if (e->stale_first>=e->stale_end) e->stale_first=e->stale_end=0;
+        e->valid=e->stale_first>=e->stale_end && e->check_first>=e->check_end;
+        return !e->valid;
+    }
+    e->valid=1;
+    return 0;
+}
 static void vram_check(struct desktop *, uint64_t, uint32_t);
 int desk_accel_cache_step(struct desktop *d, uint64_t now)
 {
@@ -2335,12 +2442,11 @@ int desk_accel_cache_step(struct desktop *d, uint64_t now)
         next+=d->height;
         if (!bg->valid) return vram_upload(d,bg);
     } else if (bg->kind) vram_free(bg);
-    /* Windows, front-most first, while they fit; checked at most twice a
-     * second (a full RAM comparison), uploaded once unchanged for a check. */
+    /* Windows, front-most first, while they fit; placement is reviewed at
+     * most twice a second (no pixel is read there), contents by damage. */
     if (now>=d->vram_check_ns) vram_check(d,now,next);
     for (int i=1;i<DESK_VRAM_ENTRIES;i++)
-        if (d->vram[i].kind && !d->vram[i].valid && d->vram[i].dirty_ns+DESK_VRAM_CHECK_NS<=now)
-            return vram_upload(d,&d->vram[i]);
+        if (d->vram[i].kind==DESK_VRAM_WINDOW && vram_window_step(d,&d->vram[i],now)) return 1;
     return 0;
 }
 static void vram_check(struct desktop *d, uint64_t now, uint32_t next)
@@ -2362,23 +2468,16 @@ static void vram_check(struct desktop *d, uint64_t now, uint32_t next)
         uint32_t w=c->info.width, h=c->info.height;
         if (e->kind!=DESK_VRAM_WINDOW || e->client!=want || e->width!=w || e->height!=h || e->row!=next) {
             vram_free(e);
-            uint32_t *shadow=malloc((size_t)w*h*4);
+            /* Zeroed, then filled by the bounded row checks below: a new
+             * window is converted over several idle turns, not in one. */
+            uint32_t *shadow=calloc((size_t)w*h,4);
             if (!shadow) { next+=h; continue; }
             *e=(struct desk_vram_entry){.kind=DESK_VRAM_WINDOW,.client=want,.row=next,.width=w,.height=h,
-                .shadow=shadow,.dirty_ns=now,.order=c->order};
-            for (uint32_t y=0;y<h;y++) xrgb_row(shadow+(size_t)y*w,c->pixels+(size_t)y*w,(int)w);
-        } else {
-            /* Exact comparison; a change replaces the shadow and waits. */
-            uint32_t *row=malloc((size_t)w*4); int changed=0;
-            if (!row) { next+=h; continue; }
-            for (uint32_t y=0;y<h;y++) {
-                xrgb_row(row,c->pixels+(size_t)y*w,(int)w);
-                if (memcmp(row,e->shadow+(size_t)y*w,(size_t)w*4)) {
-                    memcpy(e->shadow+(size_t)y*w,row,(size_t)w*4); changed=1;
-                }
-            }
-            free(row);
-            if (changed) { e->valid=0; e->uploaded=0; e->dirty_ns=now; }
+                .shadow=shadow,.dirty_ns=now,.order=c->order,.check_first=0,.check_end=h,
+                .check_left=0,.check_right=w,.stale_first=0,.stale_end=h,.source=c->pixels};
+        } else if (e->source!=c->pixels) {
+            /* A replaced surface of the same size: compare every pixel once. */
+            e->source=c->pixels; e->check_first=0; e->check_end=h; e->check_left=0; e->check_right=w; e->dirty_ns=now;
         }
         next+=h;
     }
@@ -2403,6 +2502,10 @@ static int scroll_plan(struct desktop *d, struct ciuki_rect *out, pixman_region3
         int damaged=0;
         for (unsigned j=0; j<d->damage.count; j++) if (desk_intersect(d->damage.boxes[j],b,&ignored)) damaged=1;
         if (!damaged) continue;
+        /* fx-t23desk: the occluders depend on the window, not on the
+         * candidate translation: collect them once per window. */
+        static struct desk_box cuts[DESK_COPY_OCCLUDERS];
+        int ncuts=copy_occluders(d,(int)i,cuts);
         for (int horizontal=0;horizontal<2;horizontal++)
         for (int delta=1; delta<=64 && delta<(horizontal ? b.w : b.h)/2; delta++) for (int dir=-1; dir<=1; dir+=2) {
             int sy=!horizontal && dir<0 ? delta : 0, dy=!horizontal && dir>0 ? delta : 0;
@@ -2410,7 +2513,12 @@ static int scroll_plan(struct desktop *d, struct ciuki_rect *out, pixman_region3
             struct ciuki_rect r={b.x+sx,b.y+sy,b.x+dx,b.y+dy,
                 (uint32_t)(b.w-(horizontal ? delta : 0)),(uint32_t)(b.h-(horizontal ? 0 : delta))};
             pixman_region32_t candidate;
-            if (!copy_region(d,&candidate,&r,(int)i)) { pixman_region32_fini(&candidate);continue; }
+            /* fx-t23desk: clip to the damage first. Up to 256 candidates a
+             * frame each cut the whole content rectangle by every higher
+             * window and shell overlay: a 2x16 caret update cost about
+             * 400 copy_region calls and over a million host cycles, about
+             * three quarters of them in those cuts. */
+            if (!copy_region_boxes(&candidate,&r,cuts,ncuts,&dirty)) { pixman_region32_fini(&candidate);continue; }
             if(!pixman_region32_intersect(&candidate,&candidate,&dirty) || !pixman_region32_not_empty(&candidate)) {
                 pixman_region32_fini(&candidate);continue;
             }
@@ -2950,6 +3058,43 @@ static void pointer_track_state(struct desktop *d)
     errno=saved;
 #endif
 }
+/* fx-t23desk: what the trial log needs to price a drag or a menu on the
+ * hardware: frames, their rate and worst cost, the longest gap between two
+ * frames (the desktop not scheduled, or blocked), the worst input-to-screen
+ * latency, and the stage split. Accumulated by completed frames only. */
+static int interaction_kind(const struct desktop *d)
+{ return d->drag>=0 ? 1 : (d->menu_open || (d->shell && d->sh.levels)) ? 2 : 0; }
+static void interaction_frame(struct desktop *d, uint64_t begin, uint64_t end)
+{
+    int kind=interaction_kind(d);
+    struct desk_interaction *x=&d->interaction;
+    if (!kind || (x->kind && x->kind!=kind)) return; /* the line reports the old one first */
+    const struct desk_frame_stats *s=&d->frame_stats;
+    if (!x->kind) { memset(x,0,sizeof(*x)); x->kind=kind; x->start_ns=begin; }
+    else if (begin>x->last_end_ns && begin-x->last_end_ns>x->interval_max_ns) x->interval_max_ns=begin-x->last_end_ns;
+    x->frames++; x->composite_ns+=s->composite_ns; x->present_ns+=s->present_ns;
+    if (end-begin>x->frame_max_ns) x->frame_max_ns=end-begin;
+    if (s->frame_ns>x->input_lag_max_ns) x->input_lag_max_ns=s->frame_ns;
+    x->requests+=s->presents; x->engine_ops+=s->accel_fills+s->accel_copies;
+    x->lfb_bytes+=s->lfb_bytes; x->scene_px+=s->scene_px;
+    x->last_end_ns=x->end_ns=end;
+}
+int desk_interaction_line(struct desktop *d, char *line, size_t size)
+{
+    struct desk_interaction *x=&d->interaction;
+    if (!x->kind || interaction_kind(d)==x->kind) return 0;
+    uint64_t ms=(x->end_ns-x->start_ns)/1000000ull;
+    int n=snprintf(line,size,"[desktop] interact kind=%s frames=%llu ms=%llu fps=%llu frame_max_us=%llu interval_max_us=%llu "
+        "input_lag_max_us=%llu composite_us=%llu present_us=%llu requests=%llu engine_ops=%llu lfb_bytes=%llu scene_px=%llu\n",
+        x->kind==1 ? "drag" : "menu",(unsigned long long)x->frames,(unsigned long long)ms,
+        (unsigned long long)(ms ? x->frames*1000ull/ms : x->frames),(unsigned long long)(x->frame_max_ns/1000),
+        (unsigned long long)(x->interval_max_ns/1000),(unsigned long long)(x->input_lag_max_ns/1000),
+        (unsigned long long)(x->composite_ns/1000),(unsigned long long)(x->present_ns/1000),
+        (unsigned long long)x->requests,(unsigned long long)x->engine_ops,(unsigned long long)x->lfb_bytes,
+        (unsigned long long)x->scene_px);
+    memset(x,0,sizeof(*x));
+    return n>0 && (size_t)n<size ? n : 0;
+}
 static int redraw_frame(struct desktop *d);
 int desk_redraw(struct desktop *d)
 {
@@ -3207,6 +3352,7 @@ static int redraw_frame(struct desktop *d)
         latency_record(d,s->frame_ns); d->frame_input_ns=0;
         d->damage.count=d->present_damage.count=0; d->scanout_valid=1; d->restore_cpu_frame=0;
         d->last_frame_ns=frame_begin;
+        interaction_frame(d,frame_begin,end);
     } else {
         d->scanout_valid=0;
         if (d->accel) d->cursor_dirty=1;

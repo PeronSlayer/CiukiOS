@@ -535,6 +535,35 @@ static void foreground_process_test(void)
     task_focus(0);
     puts("fx-fgproc foreground process: all its threads at 9, kernel/background at 7, worker and storage-io run within one quantum, focus moves the boost atomically PASS");
 }
+/* fx-t23desk: the session desktop's input/compositor thread is a user
+ * thread of the compositor class (P_INTERACTIVE, spawn.c). Beside a focused
+ * application it is at the foreground level, not below it, and a thread
+ * that holds an inherited service-edge level (the trial log:
+ * `[sched] inherit from=w32srv#46 to=hl.exe#125 level=15`) cannot starve
+ * it: the 100 ms starvation dispatch it had as P_NORMAL still applies. */
+static struct process desk_process;
+static void compositor_class_test(void)
+{
+    foreground_reset(); ui.process=&desk_process; priority_update(&ui);
+    task_focus(&middle);
+    CHECK(ui.base_priority==9 && middle.base_priority==9 && normal.base_priority==9);
+    ui.prio=P_NORMAL; priority_update(&ui);          /* the class before fx-t23desk */
+    unsigned old_base=ui.base_priority;
+    ui.prio=P_INTERACTIVE; priority_update(&ui);
+    CHECK(old_base==7 && ui.base_priority==9);
+    /* A CPU-bound focused thread at an inherited level 15. */
+    task_set_inherited(&middle,15); running(&middle); task_start(&ui);
+    unsigned first; unsigned done=fg_run(&ui,1,600,&first);
+    printf("fx-t23desk compositor beside a level-15 holder: base %u (P_NORMAL %u), first dispatch %u ms, starvation boosts %u\n",
+           ui.base_priority,old_base,first,g_starvation_boosts);
+    CHECK(done!=UINT32_MAX && first>=100 && first<=150 && g_starvation_boosts==1);
+    /* Kernel P_INTERACTIVE tasks (no process) keep their old policy. */
+    foreground_reset(); task_focus(&middle); task_set_inherited(&middle,15); running(&middle); task_start(&ui);
+    (void)fg_run(&ui,1,300,&first);
+    CHECK(first==UINT32_MAX && !g_starvation_boosts);
+    task_set_inherited(&middle,0); task_focus(0); ui.process=0; priority_update(&ui);
+    puts("fx-t23desk compositor class: foreground level beside the focused application, starvation dispatch beside an inherited level 15, kernel tasks unchanged PASS");
+}
 #ifndef SCHED_PRIORITIES_TEST_MAIN
 #define SCHED_PRIORITIES_TEST_MAIN main
 #endif
@@ -545,6 +574,6 @@ int SCHED_PRIORITIES_TEST_MAIN(int argc,char **argv)
     device_donation_recovery();
     input_and_io();completion_test();inversion_test();withdrawal_tests();cycle_test();fifo_test();fifo_cancellation();combined_load();saturation_test();
     input_forwarding();dosvm_wait_dependency_test();dosvm_wait_combined_load();
-    reservation_inheritance_test();holder_dispatch_test();foreground_process_test();
+    reservation_inheritance_test();holder_dispatch_test();foreground_process_test();compositor_class_test();
     return 0;
 }

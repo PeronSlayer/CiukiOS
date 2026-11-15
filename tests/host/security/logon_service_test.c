@@ -577,6 +577,10 @@ static void scenario_ready(void)
     CHECK(!strcmp(last_profile, "/Windows/Profiles/u000003e8") && owner_verifies == 1);
     /* The session desktop keeps the interim desktop's termination authority (spawn.c). */
     struct process *dp = proc_find(logon.session.launch[0].pid); int authority = 0;
+    /* fx-t23desk: the session desktop's input/compositor thread has the
+     * interim desktop's compositor class (supervisor.c), not P_NORMAL. */
+    CHECK(dp && thread_of(dp) && thread_of(dp)->task->prio == P_INTERACTIVE);
+    CHECK(thread_of(ui_p)->task->prio != P_INTERACTIVE);
     struct ciuki_pointer_position pos={.size=sizeof(pos)};
     CHECK(!pointer_call(dp,INPUT_POINTER_GET,&pos,sizeof(pos)));
     pos.x=31;pos.y=27;

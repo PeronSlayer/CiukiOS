@@ -158,6 +158,22 @@ void proc_share_group(struct process *p)
             task_set_share_group(threads[i]->task, true);
 }
 
+/* fx-t23desk: f1-98 measured and tuned the scheduler with the desktop's
+ * compositor at P_INTERACTIVE (SCHED_FOREGROUND, 9), the class the interim
+ * desktop gets from supervisor.c. The logon session's desktop
+ * (sec-k01, proc_security_launch_prepare) kept P_NORMAL (7), below every
+ * focused application (7+2 foreground) and its input boost (11): on the
+ * trial machine `[cpu] task=desktop#47 class=2 base=7` beside
+ * `files#121 base=9`, and interactive_pm=0 in every window the desktop
+ * worked. Only the threads present at launch (the input/compositor
+ * thread) change; the desktop's later workers stay P_NORMAL. */
+void proc_compositor_class(struct process *p)
+{
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++)
+        if (threads[i] && threads[i]->process == p && threads[i]->task)
+            task_set_class(threads[i]->task, P_INTERACTIVE);
+}
+
 void proc_thread_discard(struct proc_thread *t)
 {
     struct process *p = t->process;
