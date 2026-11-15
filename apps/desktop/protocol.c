@@ -368,7 +368,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
             (p->index==DESK_INPUT_MOUSE_KEYS && p->count==4) || (p->index==DESK_INPUT_TIMEOUT && p->count==2))) return 0;
         p->input_settings[0]=p->values[0];
         for (unsigned k=1;k<p->count;k++) p->input_settings[k]=desk_get32(b+8+k*4);
-        if(p->index>DESK_INPUT_VALUES || (p->flags&~(3u|DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS)) ||
+        if(p->index>DESK_INPUT_VALUES || (p->flags&~(3u|DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS|DESK_INPUT_THREAD_LAYOUT)) ||
+            ((p->flags&DESK_INPUT_THREAD_LAYOUT) && (p->index!=DESK_INPUT_LAYOUT || p->count!=1 ||
+                !p->window_id || p->flags!=DESK_INPUT_THREAD_LAYOUT)) ||
             ((p->flags&(DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS)) && (p->index || p->values[0]))) return 0;
         expected=n;break;
     case DESK_INPUT_STATE: {

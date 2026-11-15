@@ -1855,18 +1855,18 @@ static void row_input_preferences(unsigned m)
     turn(200000000);step("stationary trail expiry");assert(!d.pointer_trail_count);
     d.sh.cfg.pointer_scheme=0;d.sh.cfg.mouse_trails=0;desk_preferences_changed(&d);pointer_wait(&d);step("hardware pointer restored");
     unsigned layout=d.sh.cfg.keyboard;
-    key(0x38,1);key(0x2a,1);assert(d.sh.cfg.keyboard==(int)(layout^1));step("Left Alt+Shift changes indicator");
-    key(0x2a,2);assert(d.sh.cfg.keyboard==(int)(layout^1));key(0x2a,0);key(0x38,0);step("language chord released");
+    key(0x38,1);key(0x2a,1);assert(d.sh.cfg.keyboard==(int)layout);step("Left Alt+Shift waits for release");
+    key(0x2a,2);assert(d.sh.cfg.keyboard==(int)layout);key(0x2a,0);key(0x38,0);assert(d.sh.cfg.keyboard==(int)(layout^1));step("language chord released");
     key(0x138,1);tap(0x2a);key(0x138,0);assert(d.sh.cfg.keyboard==(int)(layout^1));step("AltGr does not switch layout");
-    key(0x2a,1);key(0x38,1);assert(d.sh.cfg.keyboard==(int)layout);key(0x38,0);key(0x2a,0);
+    key(0x2a,1);key(0x38,1);assert(d.sh.cfg.keyboard==(int)(layout^1));key(0x38,0);key(0x2a,0);assert(d.sh.cfg.keyboard==(int)layout);
     assert(!d.sh.levels);step("Shift then Left Alt switches without opening a menu");
     assert(!cfg_keyboard_add(&d.sh.cfg,CFG_KEYS_DE));d.sh.cfg.keyboard=CFG_KEYS_IT;
     d.sh.cfg.layout_switch=CFG_SWITCH_CTRL_SHIFT;
-    key(0x1d,1);key(0x36,1);assert(d.sh.cfg.keyboard==CFG_KEYS_DE);
-    key(0x36,2);assert(d.sh.cfg.keyboard==CFG_KEYS_DE);key(0x36,0);key(0x1d,0);
+    key(0x1d,1);key(0x36,1);assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+    key(0x36,2);assert(d.sh.cfg.keyboard==CFG_KEYS_IT);key(0x36,0);key(0x1d,0);assert(d.sh.cfg.keyboard==CFG_KEYS_DE);
     step("Ctrl+Shift selects the next installed layout once");
-    key(0x2a,1);key(0x11d,1);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
-    key(0x11d,0);key(0x2a,0);step("Shift then right Ctrl switches");
+    key(0x2a,1);key(0x11d,1);assert(d.sh.cfg.keyboard==CFG_KEYS_DE);
+    key(0x11d,0);key(0x2a,0);assert(d.sh.cfg.keyboard==CFG_KEYS_US);step("Shift then right Ctrl switches");
     d.sh.cfg.layout_switch=CFG_SWITCH_NONE;
     key(0x1d,1);tap(0x2a);key(0x1d,0);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
     key(0x38,1);tap(0x2a);key(0x38,0);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
@@ -2935,11 +2935,72 @@ static void row_drag_layout_chords(unsigned m)
         tap(DU_KEY_ESC); press(CIUKI_BUTTON_LEFT,0); key(0x2a,0); key(0x38,0);
         int modifier=choice==CFG_SWITCH_CTRL_SHIFT ? 0x1d : 0x38;
         int next=choice==CFG_SWITCH_NONE ? layout : cfg_keyboard_next(&d.sh.cfg,1);
-        key(modifier,1); key(0x2a,1); assert(d.sh.cfg.keyboard==next);
-        key(0x2a,0); key(modifier,0);
+        key(modifier,1); key(0x2a,1); assert(d.sh.cfg.keyboard==layout);
+        key(0x2a,0); key(modifier,0);assert(d.sh.cfg.keyboard==next);
         assert(!d.sh.levels && !d.sh.modifiers);
         step("a fresh chord after the drag obeys the selected layout policy");
     }
+    struct fake_app *other=app_open("ciuknote",120,120,300,220);
+    d.sh.cfg.keyboard_default=CFG_KEYS_IT;
+    for(int policy=CFG_SWITCH_ALT_SHIFT;policy<=CFG_SWITCH_CTRL_SHIFT;policy++) {
+        d.sh.cfg.layout_switch=policy;
+        int modifier=policy==CFG_SWITCH_ALT_SHIFT ? 0x38 : 0x1d;
+        desk_focus(&d,files->slot);desk_layout_select(&d,files->slot,CFG_KEYS_IT);
+        key(modifier,1);key(0x2a,1);tap(0x11);key(0x2a,0);key(modifier,0);
+        assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        key(modifier,1);tap(0x11);key(0x2a,1);key(modifier,0);key(0x2a,0);
+        assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        key(0x11,1);key(modifier,1);key(0x2a,1);key(0x11,0);key(modifier,0);key(0x2a,0);
+        assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        key(modifier,1);key(0x2a,1);desk_focus(&d,other->slot);
+        key(0x2a,0);key(modifier,0);assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        desk_focus(&d,files->slot);
+        key(modifier,1);d.v3_lease_state=1;key(0x2a,1);
+        d.v3_lease_state=0;key(0x2a,0);key(modifier,0);assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        key(modifier,1);key(0x2a,1);
+        struct ciuki_input_event cut={.type=CIUKI_INPUT_RESYNC,.monotonic_ns=d.now_ns};
+        desk_input(&d,&cut);key(0x2a,2);key(0x2a,0);key(modifier,0);
+        assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        key(modifier,1);key(0x2a,1);key(0x2a,0);key(modifier,0);
+        assert(d.sh.cfg.keyboard==CFG_KEYS_US && d.sh.cfg.keyboard_default==CFG_KEYS_IT);
+        desk_focus(&d,other->slot);assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        desk_focus(&d,files->slot);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+        static struct ciuki_settings persisted;
+        desk_preferences_persistent(&d,&persisted);
+        assert(persisted.keyboard==CFG_KEYS_IT && persisted.keyboard_default==CFG_KEYS_IT);
+        desk_layout_reload(&d,CFG_KEYS_IT);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+        d.sh.cfg.keyboard_mask=1u<<CFG_KEYS_IT;desk_layout_reload(&d,CFG_KEYS_IT);
+        key(modifier,1);key(0x2a,1);key(modifier,0);key(0x2a,0);
+        assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        d.sh.cfg.keyboard_mask=3;
+    }
+    step("clean release, interleaved game keys, focus, lease, VM resync, foreground locale and durable default");
+    int one=wm_v3_window(DESK_V3_OVERLAPPED,-1,20,40,180,100);
+    int two=wm_v3_window(DESK_V3_OVERLAPPED,-1,60,80,180,100);
+    int three=wm_v3_window(DESK_V3_OVERLAPPED,-1,100,120,180,100);
+    assert(one>=0 && two>=0 && three>=0);
+    int windows[]={one,two,three};
+    for(unsigned k=0;k<3;k++) {
+        struct desk_client *c=&d.clients[windows[k]];struct ciuki_message identity;
+        v3msg(&identity,DESK_V3_WIN32_HWND,8,c->v3_id,c->v3_generation);
+        desk_put32(identity.data+16,100+k);desk_put32(identity.data+20,k==2 ? 72 : 71);
+        assert(!desk_v3_receive(&d,v3_root,&identity));
+    }
+    struct desk_client *c=&d.clients[one];struct ciuki_message locale;
+    v3msg(&locale,DESK_INPUT_SETTINGS,12,c->v3_id,c->v3_generation);
+    desk_put32(locale.data+16,DESK_INPUT_LAYOUT);desk_put32(locale.data+20,CFG_KEYS_US);
+    desk_put32(locale.data+24,DESK_INPUT_THREAD_LAYOUT);
+    desk_focus(&d,one);assert(!desk_v3_receive(&d,v3_root,&locale));
+    assert(d.sh.cfg.keyboard==CFG_KEYS_US && d.sh.cfg.keyboard_default==CFG_KEYS_IT);
+    desk_focus(&d,two);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+    desk_focus(&d,three);assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+    assert(!desk_v3_receive(&d,v3_root,&locale) && d.sh.cfg.keyboard==CFG_KEYS_IT);
+    int lx,ly;assert(!strcmp(desk_shell_language_label(&d,&lx,&ly),"IT"));
+    desk_put32(locale.data+20,CFG_KEYS_COUNT);
+    assert(desk_v3_receive(&d,v3_root,&locale)==-EINVAL && d.sh.cfg.keyboard==CFG_KEYS_IT);
+    desk_put32(locale.data+20,CFG_KEYS_US);desk_put32(locale.data+8,0);desk_put32(locale.data+12,0);
+    assert(desk_v3_receive(&d,v3_root,&locale)<0); /* a process-global query cannot activate a thread */
+    step("authenticated window-scoped locale, shared thread, foreground indicator and invalid requests");
     wm_end();
 }
 static void row_recovery(unsigned m)

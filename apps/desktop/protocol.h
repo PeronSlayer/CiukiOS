@@ -217,6 +217,7 @@ enum desk_v3_opcode {
 #define DESK_INPUT_VALUES 34u
 #define DESK_INPUT_ACCESS 8u /* query opt-in to accessibility values 22..34 */
 #define DESK_INPUT_APPEARANCE 4u
+#define DESK_INPUT_THREAD_LAYOUT 16u /* window-scoped session locale; never persisted */
 #define DESK_APPEARANCE_PARTS 4u
 #define DESK_APPEARANCE_PART_BYTES 88u
 enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,

@@ -42,6 +42,17 @@ static UINT installed_layouts(void) {
   UINT mask=u32_input_value(DESK_INPUT_INSTALLED)&CIUKI_LAYOUT_ALL;
   return mask ? mask : 3;
 }
+void u32_layout_publish(struct u32_thread *t,BOOL process) {
+  if(!t)return;
+  for(UINT i=0;i<U32_WINDOWS;i++) {
+    struct u32_window *w=&u32_windows[i];
+    if(!w->handle || !w->wire || w->parent || (!process && w->tid!=t->id))continue;
+    uint8_t data[12];desk_put32(data,DESK_INPUT_LAYOUT);
+    desk_put32(data+4,u32_thread_layout(process ? u32_existing_thread(w->tid) : t));
+    desk_put32(data+8,DESK_INPUT_THREAD_LAYOUT);
+    (void)u32_wire(w,DESK_INPUT_SETTINGS,data,sizeof(data),-1);
+  }
+}
 uintptr_t W32API GetKeyboardLayout(DWORD tid) {
   U32_GUARD;
   u32_settings();
@@ -101,6 +112,7 @@ uintptr_t W32API ActivateKeyboardLayout(uintptr_t h, UINT flags) {
   BOOL changed=u32_thread_layout(t)!=(UINT)id;
   if (flags&0x100) {u32_keyboard_reset();u32_layout=(UINT)id;}
   else t->keyboard_layout=(UINT)id+1;
+  u32_layout_publish(t,!!(flags&0x100));
   if (changed || (flags&0x100)) {
     t->dead_accent=0;t->dead_layout=0;
     for (UINT i=0;i<U32_WINDOWS;i++) if (u32_windows[i].handle && !u32_windows[i].parent &&

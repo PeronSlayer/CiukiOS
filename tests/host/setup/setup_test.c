@@ -806,7 +806,12 @@ static void timezone_defaults(void)
     fixture(); f.cd_inf="[Setup]\nVersion=2\nLanguage=it\nTimeZone=Etc/UTC\n"; init();
     assert(a.tz==st_zone_find("Etc/UTC") && a.tz_chosen);
     assert(!st_language_choose(&a,"it") && a.tz==st_zone_find("Etc/UTC")); st_free(&a);
-    fixture(); init(); assert(a.tz==st_zone_find("Etc/UTC") && !a.clock_utc); st_free(&a);
+    fixture(); init(); assert(a.tz==st_zone_find("Etc/UTC") && !a.clock_utc);
+    assert(!st_language_choose(&a,"it"));
+    assert(!strcmp(st_keyboards[a.kbd].id,"it"));
+    st_goto(&a,ST_PAGE_USER);st_page_collect(&a);assert(!strcmp(a.answers.keyboard,"it"));
+    assert(!st_language_choose(&a,"en")); /* restore the fixture's UI language before frame goldens */
+    st_free(&a);
     puts("PASS Setup time-zone defaults: Language=it with US keyboard, keyboard changes, collected Rome/local answers, explicit UTC preserved, English fallback");
 }
 int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();timezone_defaults();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();memory_failures();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

@@ -602,6 +602,7 @@ static void test_native_configuration(void)
         CHECK(installed);reg_tree_free(tree);
         n=b_read_file(NULL,'E',"system/settings/desktop.cfg",text,sizeof(text));CHECK(n>0);
         struct ciuki_settings cfg;cfg_defaults(&cfg);CHECK(!cfg_parse(&cfg,text,(unsigned)n) && cfg.keyboard==CFG_KEYS_IT);
+        CHECK(cfg.keyboard_default==CFG_KEYS_IT && (cfg.keyboard_mask&(1u<<CFG_KEYS_IT)));
         /* G1: a fixed offset is recorded as such (clock.cfg version 2). */
         n=b_read_file(NULL,'E',"system/settings/clock.cfg",text,sizeof(text));CHECK(n>0);
         struct tzr_config clock;CHECK(tzr_config_parse(text,(size_t)n,&clock) && !strcmp(clock.tz,"<+02>-2") && !clock.zone[0]);

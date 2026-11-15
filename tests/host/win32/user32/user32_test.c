@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #define _GNU_SOURCE
 #include "../../../../sdk/win32/user32/internal.h"
+#include "../../../../apps/desktop/keymap.h"
 #include <w32/controls.h>
 #include "../../../../sdk/win32/user32/unicode.h"
 #include "../../../../apps/desktop/high_contrast.h"
@@ -565,7 +566,7 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       desk_reply_hook(sent, 0);
     if(sent->data[1]==DESK_INPUT_SETTINGS) {
       UINT key=desk_get32(sent->data+16),value=desk_get32(sent->data+20),flags=desk_get32(sent->data+24);
-      if(key && key<=DESK_INPUT_VALUES) {
+      if(key && key<=DESK_INPUT_VALUES && !(flags&DESK_INPUT_THREAD_LAYOUT)) {
         unsigned count=1+(sent->length-28)/4;
         for(unsigned k=0;k<count;k++) {
           UINT v=k ? desk_get32(sent->data+24+k*4) : value;
@@ -579,6 +580,7 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         struct ciuki_message *state=&incoming[in_tail++%256];
         desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+8+(use_appearance_snapshot ? 8+DESK_APPEARANCE_PART_BYTES : 0),desk_get32(sent->data+4),desk_get32(sent->data+8),desk_get32(sent->data+12));
         for(UINT k=0;k<DESK_INPUT_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
+        if(flags&DESK_INPUT_THREAD_LAYOUT)desk_put32(state->data+16,value);
         desk_put32(state->data+16+DESK_INPUT_VALUES*4,key);desk_put32(state->data+20+DESK_INPUT_VALUES*4,flags);
         if(use_appearance_snapshot) {
           UINT at=24+DESK_INPUT_VALUES*4;
@@ -1556,7 +1558,30 @@ static void test_quake_pump(void) {
   puts("PASS Quake III pump: PeekMessage(PM_NOREMOVE)/GetMessage/TranslateMessage per message types every character of \"map q3dm17\" for six arrival points of the next key");
 }
 static UINT sent_count(UINT opcode);
+static void thread_input_locales(void) {
+  struct u32_window *w=u32_window(windows[0]);
+  struct u32_thread *t=u32_existing_thread(w->tid),*other=u32_thread_for(8181);
+  CHECK(t && other && t!=other);
+  UINT saved[DESK_INPUT_VALUES];for(UINT k=0;k<DESK_INPUT_VALUES;k++)saved[k]=shared_input[k];
+  shared_input[0]=shared_input[DESK_INPUT_DEFAULT_LAYOUT-1]=CIUKI_LAYOUT_IT;
+  shared_input[DESK_INPUT_INSTALLED-1]=3;u32_input_snapshot(shared_input);
+  t->keyboard_layout=other->keyboard_layout=CIUKI_LAYOUT_US+1;
+  struct desk_packet p={.opcode=DESK_INPUT_STATE,.window_id=w->wire,.generation=w->generation,
+    .count=DESK_INPUT_VALUES,.flags=DESK_INPUT_THREAD_LAYOUT};
+  for(UINT k=0;k<DESK_INPUT_VALUES;k++)p.input_settings[k]=shared_input[k];
+  u32_event(&p);
+  CHECK(u32_thread_layout(t)==CIUKI_LAYOUT_IT && u32_thread_layout(other)==CIUKI_LAYOUT_US);
+  CHECK(ActivateKeyboardLayout(0x04090409,0)==0x04100410);
+  CHECK(u32_thread_layout(t)==CIUKI_LAYOUT_US && u32_thread_layout(other)==CIUKI_LAYOUT_US);
+  CHECK(shared_input[0]==CIUKI_LAYOUT_IT && shared_input[DESK_INPUT_DEFAULT_LAYOUT-1]==CIUKI_LAYOUT_IT);
+  p.window_id=p.generation=0;p.flags=0;u32_event(&p);
+  CHECK(u32_thread_layout(t)==CIUKI_LAYOUT_US && u32_thread_layout(other)==CIUKI_LAYOUT_US);
+  for(UINT k=0;k<DESK_INPUT_VALUES;k++)shared_input[k]=saved[k];
+  u32_input_snapshot(shared_input);u32_keyboard_reset();other->id=0;discard();
+  puts("PASS fx-kbdlayout USER: thread HKLs survive unrelated snapshots; window activation never changes the saved default");
+}
 static void test_input(void) {
+  thread_input_locales();
   MSG msg;
   struct u32_window *w = u32_window(windows[0]);
   for (UINT layout = 0; layout < 2; layout++) {

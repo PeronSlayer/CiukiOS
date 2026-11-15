@@ -4,6 +4,7 @@
 #include "../../../apps/desktop/settings.h"
 #include "../../../apps/desktop/settings_io.h"
 #include "../../../apps/libdeskui/keymap.h"
+#include "../../../apps/logon/keyboard.h"
 #include "layout_vectors.h"
 #include <assert.h>
 #include <stdio.h>
@@ -58,6 +59,20 @@ int main(int argc,char **argv)
 {
     assert(argc==2);
     virtual_keys();
+    struct logon_keyboard logon={DU_LAYOUT_US,-1};
+    logon_keyboard_line(&logon,"keyboard_default=1\n");
+    logon_keyboard_line(&logon,"keyboard=us\n");
+    assert(logon_keyboard_layout(&logon)==DU_LAYOUT_IT);
+    logon_keyboard_line(&logon,"keyboard_default=invalid\n");
+    logon_keyboard_line(&logon,"keyboard_default=99\n");
+    logon_keyboard_line(&logon,"keyboard_default= \n");
+    assert(logon_keyboard_layout(&logon)==DU_LAYOUT_IT);
+    logon=(struct logon_keyboard){DU_LAYOUT_US,-1};
+    logon_keyboard_line(&logon," keyboard = it \r\n");
+    assert(logon_keyboard_layout(&logon)==DU_LAYOUT_IT);
+    logon_keyboard_line(&logon," keyboard_default = 0 \r\n");
+    assert(logon_keyboard_layout(&logon)==DU_LAYOUT_US);
+    puts("PASS fx-kbdlayout logon: explicit machine default wins in either record order, legacy and invalid input");
     for (unsigned k=0;k<sizeof(source_layouts)/sizeof(source_layouts[0]);k++) {
         const struct layout_identity *r=&source_layouts[k];
         const struct ciuki_layout_info *info=ciuki_keymap_info(r->layout);

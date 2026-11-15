@@ -1412,18 +1412,20 @@ static void power_machine_load(struct desktop *d)
 static void settings_save_failed(struct desktop *d,int error);
 static void settings_load(struct desktop *d)
 {
-    static char text[CFG_TEXT_MAX]; size_t n;
-    int error=cfg_read_at(d->sh.profile.settings[0] ? d->sh.profile.settings : CFG_FILE,text,sizeof(text),&n);
-    if (error && (error!=ENOENT || settings_snapshot_loaded)) {
+    /* The committed LOGON session uses this startup path too, not only the
+     * older in-desktop user switch. Share its machine/default inheritance. */
+    int error=-users_settings_load(&user_worker,&d->sh.profile);
+    if(!error && !user_worker.settings_present && settings_snapshot_loaded)error=ENOENT;
+    if (error) {
         settings_snapshot_error=error;
         snprintf(d->notice,sizeof(d->notice),"%s",_("Settings could not be read; saved preferences have been kept."));
         if (error==EISDIR) settings_save_failed(d,error);
         return;
     }
     settings_snapshot_error=0;
-    if (!error) settings_snapshot_loaded=1;
-    cfg_defaults(&d->sh.cfg);
-    int rejected=error ? 0 : cfg_parse(&d->sh.cfg,text,n);
+    if (user_worker.settings_present) settings_snapshot_loaded=1;
+    d->sh.cfg=user_worker.settings;
+    int rejected=user_worker.settings_rejected;
     if (rejected) snprintf(d->notice,sizeof(d->notice),P_("desktop.cfg: %d line(s) ignored","desktop.cfg: %d line(s) ignored",rejected),rejected);
     (void)pp_load(&d->sh.power_cfg,d->sh.cfg.extra);   /* G11: the power_* lines */
     power_machine_load(d); if (d->sh.power_machine_set) pp_machine_apply(&d->sh.power_cfg,&d->sh.power_machine);   /* sec-k08 */
@@ -2915,6 +2917,9 @@ static void user_service(struct desktop *d)
     settings_reload_pending=settings_reload_request=settings_reload_wallpaper=theme_read_pending=0;
     s->cfg=user_worker.settings;
     s->cfg.keyboard=s->cfg.keyboard_default;
+    d->layout_shell=0;
+    for(int i=0;i<DESK_CLIENTS;i++)d->clients[i].input_layout=0;
+    memset(d->layout_keys,0,sizeof(d->layout_keys));d->layout_blocked=0;
     d->text_dead=d->layout_alt=d->layout_shift=d->layout_ctrl=d->layout_right_alt=d->layout_chord=0;
     settings_snapshot_loaded=1; settings_snapshot_error=0;
     {
@@ -3102,8 +3107,10 @@ static void shell_service(struct desktop *d)
              * Display Properties wrote from its older copy: icon positions are never lost to a theme. */
             static struct ciuki_settings unsaved; int keep=sh->want_save;
             if (keep) unsaved=sh->cfg;
+            int previous_default=sh->cfg.keyboard_default;
             cfg_defaults(&sh->cfg);
             int rejected=reload_error ? 0 : cfg_parse(&sh->cfg,reload_text,reload_size);
+            desk_layout_reload(d,previous_default);
             if (keep) desk_shell_positions_keep(d,&unsaved);
             if (rejected) snprintf(d->notice,sizeof(d->notice),P_("desktop.cfg: %d line(s) ignored","desktop.cfg: %d line(s) ignored",rejected),rejected);
             /* Display Properties saved its confirmed mode in this snapshot.

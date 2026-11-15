@@ -1067,7 +1067,7 @@ void desk_gfx_complete(struct desktop *d, int i, int result, uint64_t completed,
     desk_queue(d,i,&reply); c->gfx_pending=c->gfx_reply_pending=0;
 }
 static void input_state(struct desktop *, int, uint32_t);
-static int input_setting(struct desktop *, const struct desk_packet *);
+static int input_setting(struct desktop *, int, const struct desk_packet *);
 static void owned_receive(struct desktop *, int, const struct ciuki_message *);
 void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
 {
@@ -1645,7 +1645,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         desk_put32(reply.data+108,(uint32_t)result); desk_queue(d,i,&reply); break;
     }
     case DESK_INPUT_SETTINGS:
-        if (!input_setting(d,&p)) input_state(d,i,0);
+        if (!input_setting(d,i,&p)) input_state(d,i,0);
         break;
     case DESK_SETTINGS: {
         /* Control Panel settings use the real display callback and share
@@ -4344,9 +4344,16 @@ static void input_state(struct desktop *d, int i, uint32_t request)
         m.data[0]=DESK_V3_VERSION;desk_put32(m.data+4,request);
         desk_put32(m.data+8,c->v3_id);desk_put32(m.data+12,c->v3_generation);
     }
-    for(unsigned k=1;k<=values;k++)desk_put32(m.data+offset+(k-1)*4,(unsigned)*cfg_input_field(&d->sh.cfg,k));
+    for(unsigned k=1;k<=values;k++)desk_put32(m.data+offset+(k-1)*4,
+        k==DESK_INPUT_LAYOUT ? (unsigned)d->sh.cfg.keyboard_default : (unsigned)*cfg_input_field(&d->sh.cfg,k));
     desk_put32(m.data+offset+values*4,d->input_change_key);
     desk_put32(m.data+offset+values*4+4,d->input_change_flags);
+    if(c->window) {
+        desk_put32(m.data+offset,desk_layout_for(d,i));
+    }
+    if(c->v3_win32_tid) {
+        desk_put32(m.data+offset+values*4+4,d->input_change_flags|DESK_INPUT_THREAD_LAYOUT);
+    }
     if(appearance) {
         /* Four bounded packets fit the 256-byte channel. A serial prevents
          * mixed revisions if a nested USER callback refreshes preferences. */
@@ -4387,6 +4394,40 @@ void desk_preferences_persistent(const struct desktop *d,struct ciuki_settings *
     *out=d->sh.cfg;
     for(unsigned k=1;k<=DESK_INPUT_VALUES;k++)if(d->input_volatile_mask&(UINT64_C(1)<<(k-1)))
         *cfg_input_field(out,k)=(int)d->input_saved[k-1];
+    out->keyboard=out->keyboard_default;
+}
+unsigned desk_layout_for(const struct desktop *d,int i)
+{
+    unsigned v=i>=0 ? d->clients[i].input_layout : d->layout_shell;
+    if(!v && i>=0 && d->clients[i].v3_win32_tid)for(int k=0;k<DESK_CLIENTS;k++)
+        if(d->clients[k].pid==d->clients[i].pid && d->clients[k].v3_win32_tid==d->clients[i].v3_win32_tid && d->clients[k].input_layout) {
+            v=d->clients[k].input_layout;break;
+        }
+    if(v && v<=CFG_KEYS_COUNT && (d->sh.cfg.keyboard_mask&(1u<<(v-1))))return v-1;
+    return (unsigned)d->sh.cfg.keyboard_default;
+}
+void desk_layout_select(struct desktop *d,int i,unsigned layout)
+{
+    if(layout>=CFG_KEYS_COUNT || !(d->sh.cfg.keyboard_mask&(1u<<layout)))return;
+    if(i<0)d->layout_shell=layout+1;
+    else {
+        struct desk_client *c=&d->clients[i];
+        c->input_layout=layout+1;
+        if(c->v3_win32_tid)for(int k=0;k<DESK_CLIENTS;k++)
+            if(d->clients[k].pid==c->pid && d->clients[k].v3_win32_tid==c->v3_win32_tid)
+                d->clients[k].input_layout=layout+1;
+    }
+    d->sh.cfg.keyboard=(int)desk_layout_for(d,d->focus);
+    desk_preferences_changed(d);
+}
+void desk_layout_reload(struct desktop *d,int previous_default)
+{
+    desk_layout_cancel(d);
+    if(previous_default!=d->sh.cfg.keyboard_default) {
+        d->layout_shell=0;
+        for(int i=0;i<DESK_CLIENTS;i++)d->clients[i].input_layout=0;
+    }
+    d->sh.cfg.keyboard=(int)desk_layout_for(d,d->focus);
 }
 void desk_preferences_changed(struct desktop *d)
 {
@@ -4398,8 +4439,13 @@ void desk_preferences_changed(struct desktop *d)
     for(int i=0;i<DESK_CLIENTS;i++)if(d->clients[i].hello && (d->clients[i].version==DESK_V3_VERSION ?
         !d->clients[i].v3_peer : d->clients[i].window)) input_state(d,i,0);
 }
-static int input_setting(struct desktop *d, const struct desk_packet *p)
+static int input_setting(struct desktop *d, int i, const struct desk_packet *p)
 {
+    if(p->flags&DESK_INPUT_THREAD_LAYOUT) {
+        if(p->index!=DESK_INPUT_LAYOUT || p->count>1 || i<0 || !d->clients[i].v3_win32_tid ||
+           p->values[0]>=CFG_KEYS_COUNT || !(d->sh.cfg.keyboard_mask&(1u<<p->values[0])))return -EINVAL;
+        desk_layout_select(d,i,p->values[0]);return 0;
+    }
     if(!p->index)return 0;
     unsigned count=p->count ? p->count : 1, old[5];
     if(count>5)return -EINVAL;
@@ -4584,7 +4630,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         return 0;
     }
     if(p.opcode==DESK_INPUT_SETTINGS && !id && !generation) {
-        int error=input_setting(d,&p);
+        int error=input_setting(d,peer,&p);
         if(!error && !p.index) {
             anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
             anchor->v3_input_access=!!(p.flags&DESK_INPUT_ACCESS);
@@ -4717,7 +4763,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         d->launch_deferred=0; /* V3 replies report accepted queueing, not a later v2 TASK_RESULT. */
         break;
     case DESK_INPUT_SETTINGS:
-        error=input_setting(d,&p);
+        error=input_setting(d,i,&p);
         if(!error && !p.index) {
             anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
             anchor->v3_input_access=!!(p.flags&DESK_INPUT_ACCESS);
@@ -4960,6 +5006,7 @@ void desk_v3_reactivate(struct desktop *d, int i)
     d->v3_lease_preferred_mode=0;
     if (error) {d->v3_lease_error=error;v3_lease_event(d,i,0);return;}
     d->v3_lease_started=d->now_ns;
+    desk_layout_cancel(d);
     d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
     exclusive_liveness(d);
     d->v3_lease_carrier=0;

@@ -62,6 +62,7 @@
 
 enum { CP_SETTINGS_NONE, CP_SETTINGS_APPLET, CP_SETTINGS_REMOVAL };
 struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generation() shown */ struct users_worker users_worker; char settings_temp[160]; struct cp_network_worker network_worker; struct cp_app app; struct du_ui ui; struct du_window window; struct cfg_writer writer;
+    int settings_profile_seen;
     struct cp_display_status display_status;
     struct cp_job mm_job;
     char mm_path[260];
@@ -342,9 +343,19 @@ static void remember_size(struct cp_main *m)
 
 static int load(void *ctx, char *text, size_t size, size_t *length)
 {
-    (void)ctx;
-    int error=cfg_read_at(profile_settings(),text,size,length);
-    if (error) { errno=error; return -1; }
+    struct cp_main *m=ctx;
+    /* The first applet in a freshly provisioned profile must see the same
+     * Italian installation default as LOGON and the desktop. Keep this
+     * read-only scratch separate from the account worker's live mailbox. */
+    static struct users_worker snapshot;
+    static struct user_profile profile;
+    snprintf(profile.settings,sizeof(profile.settings),"%s",profile_settings());
+    int error=users_settings_load(&snapshot,&profile);
+    if(!error && !snapshot.settings_present && m->settings_profile_seen)error=-ENOENT;
+    if (error) { errno=-error; return -1; }
+    *length=cfg_format(&snapshot.settings,text,size);
+    if(!*length) { errno=EFBIG;return -1; }
+    if(snapshot.settings_present)m->settings_profile_seen=1;
     return 0;
 }
 static int save(void *ctx, const char *text, size_t length)
@@ -362,7 +373,7 @@ static int save(void *ctx, const char *text, size_t length)
         return 0;
     }
     int result=cfg_writer_submit(&m->writer,text,length);
-    if (!result) m->settings_owner=CP_SETTINGS_APPLET;
+    if (!result) { m->settings_owner=CP_SETTINGS_APPLET;m->settings_profile_seen=1; }
     return result;
 }
 /* BOOT.CFG is a pre-existing bounded boot file. In-place replacement fits

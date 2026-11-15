@@ -488,6 +488,7 @@ struct cp_app {
     struct du_item layout_items[CFG_KEYS_COUNT], switch_items[3];
     char key_labels[CFG_KEYS_COUNT][80];
     int key_ids[CFG_KEYS_COUNT], key_count, key_selected, layout_choice;
+    int keyboard_loaded[14]; /* three-way merge baseline for the keyboard page */
     char wall_labels[CP_WALLPAPERS + 16][48];
     uint32_t preview[192 * 144];
     int preview_valid;

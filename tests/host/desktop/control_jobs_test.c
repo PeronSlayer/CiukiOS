@@ -15,11 +15,45 @@
 #undef IPPROTO_TCP
 #undef IPPROTO_UDP
 static int loop_poll(struct pollfd *,nfds_t,int);
+static FILE *keyboard_profile_open(const char *,const char *);
 #define poll loop_poll
 #define main cp_native_main
+#define fopen keyboard_profile_open
 #include "../../../apps/control/main.c"
+#undef fopen
 #undef main
 #undef poll
+static char keyboard_machine[512];
+static FILE *keyboard_profile_open(const char *path,const char *mode)
+{ return fopen(keyboard_machine[0] && !strcmp(path,CFG_FILE) ? keyboard_machine : path,mode); }
+
+static void keyboard_profile_binding(void)
+{
+    char folder[]="build/host/kbd-panel-XXXXXX";assert(mkdtemp(folder));
+    char cwd[512];assert(getcwd(cwd,sizeof(cwd)));
+    char personal[1024];snprintf(personal,sizeof(personal),"%s/%s/user.cfg",cwd,folder);
+    snprintf(keyboard_machine,sizeof(keyboard_machine),"%s/machine.cfg",folder);
+    FILE *f=fopen(keyboard_machine,"wb");assert(f);
+    assert(fputs("keyboard=it\nkeyboard_default=1\n",f)>0 && !fclose(f));
+    const char *original=getenv("CIUKI_SETTINGS");char *saved=original ? strdup(original) : NULL;
+    assert(!setenv("CIUKI_SETTINGS",personal,1));
+    static struct cp_main m;static char text[CFG_TEXT_MAX];static struct ciuki_settings parsed;
+    size_t length=0;
+    assert(!load(&m,text,sizeof(text),&length));cfg_defaults(&parsed);assert(!cfg_parse(&parsed,text,length));
+    assert(parsed.keyboard_default==CFG_KEYS_IT && parsed.keyboard==CFG_KEYS_IT && !m.settings_profile_seen);
+    f=fopen(personal,"wb");assert(f);assert(fputs("clock_24h=0\n",f)>0 && !fclose(f));
+    assert(!load(&m,text,sizeof(text),&length));cfg_defaults(&parsed);assert(!cfg_parse(&parsed,text,length));
+    assert(parsed.keyboard_default==CFG_KEYS_IT && m.settings_profile_seen);
+    f=fopen(personal,"wb");assert(f);assert(fputs("keyboard=us\n",f)>0 && !fclose(f));
+    assert(!load(&m,text,sizeof(text),&length));cfg_defaults(&parsed);assert(!cfg_parse(&parsed,text,length));
+    assert(parsed.keyboard_default==CFG_KEYS_US && !unlink(personal));
+    assert(load(&m,text,sizeof(text),&length)<0 && errno==ENOENT);
+    assert(!mkdir(personal,0755));assert(load(&m,text,sizeof(text),&length)<0 && errno==EISDIR);
+    assert(!rmdir(personal));
+    if(saved) { assert(!setenv("CIUKI_SETTINGS",saved,1));free(saved); }else assert(!unsetenv("CIUKI_SETTINGS"));
+    assert(!unlink(keyboard_machine) && !rmdir(folder));keyboard_machine[0]=0;
+    puts("PASS fx-kbdlayout native Control Panel load: missing/partial profile inherits Italian; explicit US wins; vanished snapshot refused");
+}
 
 static uint64_t virtual_ns;
 static int stopped, expected_timeout, waits, fail_send, event_mode;
@@ -670,6 +704,7 @@ int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     setvbuf(stdout,NULL,_IONBF,0);
+    keyboard_profile_binding();
     assert(argc==2); recording_broker(); touchpad_broker(); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]);removal_workers(); regional_removal_overlap(1,0);regional_removal_overlap(0,0);
     toolkit_completion();
     regional_removal_overlap(0,1);regional_removal_overlap(0,2);worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
