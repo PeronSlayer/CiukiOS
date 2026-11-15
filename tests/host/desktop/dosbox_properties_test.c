@@ -1311,6 +1311,28 @@ static void placement_profile_tests(void)
     puts("PASS fx-bc placement profiles: DFP9 migration, DFPA persistence, original per-program key, open sheet receives latest position, Restore off/on preserves saved placement");
 }
 #include "dos2_test.h"
+static void fx_props_prepare_tests(void)
+{
+    struct dosbox_profile p;
+    assert(!dosbox_properties_prepare(&p,NULL,desk_games[4].command));
+    assert(!strcmp(p.key,"\\DUKE3D\\DUKE3D.BAT") && !strcmp(p.command,desk_games[4].command));
+    assert(p.screen==DOSBOX_SCREEN_FULL && p.close_on_exit);
+    unsigned calls_before=calls;
+    window.profile=p; db_properties(&window);
+    for (unsigned page=0;page<6;page++) { db_page(&window,page); assert(window.properties && window.page==(int)page); }
+    assert(calls==calls_before); /* settings preparation/page changes create no VM */
+    uint8_t bytes[1200]; size_t n=fixture_pif(bytes,1);
+    char path[320]; snprintf(path,sizeof(path),DOSBOX_SETTINGS_DIR "/Named differently.pif");
+    write_record(path,bytes,n);
+    assert(!dosbox_properties_prepare(&p,path,NULL));
+    assert(strstr(p.key,"WOLF3D.EXE") && p.hotkey==('W'|0x600u) && p.dpmi==4096);
+    assert(strstr(p.command,"WOLF3D.EXE"));
+    memset(bytes+36,0,63);strcpy((char *)bytes+36,"\\WOLF3D\\WOLF3D.EXE");
+    write_record(path,bytes,n);assert(!dosbox_properties_prepare(&p,path,NULL) && !strcmp(p.key,"C:\\WOLF3D\\WOLF3D.EXE"));
+    assert(!unlink(path));
+    assert(dosbox_properties_prepare(&p,NULL,"bad|command")<0);
+    puts("PASS fx-props DOS: Duke game profile identity, six existing pages without a VM, explicitly named PIF target, command, memory and hotkey");
+}
 int main(int argc, char **argv)
 {
     for (unsigned i=0;i<DESK_GAME_COUNT;i++) assert(desk_games[i].fullscreen);
@@ -1321,6 +1343,7 @@ int main(int argc, char **argv)
     profile_tests(); usage_tests(); launch_tests(); ui_tests(); clipboard_tests(); dosmode_tests(); advanced_tests();
     merged_profile_tests(); pif_profile_tests(); pif_codec_tests(); pif_file_tests(); pif_ui_tests(); textfont_tests(); vme_profile_tests(); detection_profile_tests(); serial_profile_tests(); environment_profile_tests();video_profile_tests();placement_profile_tests();
     dos2_tests();
+    fx_props_prepare_tests();
     fit_tests(argc>1 ? argv[1] : NULL);
     assert(calls>0);
     assert(!unlink(clip)); du_clipboard_path(NULL); assert(!rmdir(DOSBOX_SETTINGS_DIR));

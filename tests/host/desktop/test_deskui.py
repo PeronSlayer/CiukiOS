@@ -105,16 +105,20 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fx-dosfull: a DOS program's Screen page (Usage); fx-pif: its button to the other PIF pages
 # (reviewed 2026-10-29: the button sits below the Usage group, inside the page).
 # fx-pins46: reviewed Properties backgrounds with fitted Details columns; sheets unchanged.
-G6_FRAMES = {'g6-attributes.xrgb': '8b6b0d36c81ff00ea3dff88f55cbee66128445c3d3da63d8dd1621d93594a835',
+# fx-props: aligned General, Shortcut, Permissions and shared game settings; rendered frames inspected.
+G6_FRAMES = {'fx-props-duke.xrgb': 'f7a51738d2fb43780b1bb761d82247e3fe516fcbb957ce7863dc691a621e4e54',
+ 'fx-props-permissions.xrgb': 'f8d72678db72b8cc6d070dc86478ded114b732fe7223729dc7d1e49da8dc2543',
+ 'fx-props-shortcut.xrgb': '27ecc6d5cc8e24f83d122a635f650a89252b8e534f72eb03337dc469e8f4dac8',
+ 'g6-attributes.xrgb': '8b6b0d36c81ff00ea3dff88f55cbee66128445c3d3da63d8dd1621d93594a835',
  'g6-counting.xrgb': '4376f9d7df309b7ad297990066d28ac681d4437865a8ce0c8e9769914bc130cb',
- 'g6-dos-screen.xrgb': '64c5ce683ef5a4a4ac773caa6f7d9fdb569a148ce4f0af376b7978b41d988271',
+ 'g6-dos-screen.xrgb': '059589ca8a34743ae8ebc377afbf37eae605f6345eee1ae55b43c3dbdbc87f31',
  'g6-drive.xrgb': '689e68b3790c0bc282133428a7e77a0df3afc900cc6f8e1f37c4e280e18a13e4',
- 'g6-file.xrgb': '512211e5a5f08c9b2fd1a24db6abdbd776e9f6bcf6f661a36627b2775d335674',
- 'g6-folder.xrgb': '6cda2c8b6cb8a61535bc618e4a506956cc84c0a3bde679a748ad573c4c7b4a94',
- 'g6-script.xrgb': 'cd8c5052867acf1bc5cca2ad0970f27373c78320da0f5bc5e0e79f81ff292d61',  # fx-bc-net7 Script page, reviewed
- 'g6-sharing.xrgb': 'b47ab1c781436e10f07f8e7682c944bc6c7598b491ec5d4bfdd6d2d267b6291f',
+ 'g6-file.xrgb': 'a93990117f8fa3614dd53604be296216f0b3b4bce4915ceb3ce56044014af77c',
+ 'g6-folder.xrgb': '8b62d4960c6e99d6ed985f32c70270621fd94b397feb7923c5e6dd72a4c3edd2',
+ 'g6-script.xrgb': 'd125fea6ee26be9193e143b8d24c70deb45af05701c6e839c83c022ae2b012a8',
+ 'g6-sharing.xrgb': 'bba3adce43185687730e5eab011b5fc4f5e012a1a09c574bf80dcfda0b48b4b3',
  'g6-tools.xrgb': '5193d960b686082cc57a3ca6b67757ee02b86caa4d13c5d40651c06b9222a07d',
- 'g6-version.xrgb': '4316466498693dfed5fa7443397ef3713747c5e79ec923bfe23e84f50bc4fc59'}
+ 'g6-version.xrgb': 'f0d93ba0053ced49f892294ecd5ea31fe8a98b3dc39dd581fc59d51a19148259'}
 
 
 # fx-files-nav: keyboard/mouse popup and warning frames, inspected before pinning.

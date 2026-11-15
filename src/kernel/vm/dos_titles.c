@@ -5,7 +5,18 @@
  * A power cut before that marker leaves the previous commit: the journal
  * replay never covers an uncommitted record (dos_save.c dos_save_open).
  * SPDX-License-Identifier: GPL-2.0-only */
+#ifdef FS_HOST
+#include <unistd.h>
+#endif
 #include "dos_titles.h"
+#ifdef FS_HOST
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmacro-redefined"
+#endif
+#include <ciuki/abi.h>
+#ifdef FS_HOST
+#pragma clang diagnostic pop
+#endif
 #include "../fs/program_tree.h"
 bool dos_title_name_valid(const char *s)
 {
@@ -129,6 +140,55 @@ int dos_titles_read(struct dos_titles_disk *t,const char *path,void *out,uint32_
     if (!e && entry.size) e=fat_read(&t->fat,&entry,0,out,entry.size,&done);
     if (!e && done!=entry.size) e=-FS_EIO;
     if (!e) *bytes=(uint32_t)done;
+    return finish(t,e,false);
+}
+/* Checked 8.3 paths, root included. Listing uses the FAT slot cursor rather
+ * than a filename cursor; a read-only view never publishes directory edits. */
+int dos_titles_entry(struct dos_titles_disk *t,struct ciuki_dosvm_private_entry *r)
+{
+    if (!t || !r || r->version!=1 || r->size!=sizeof(*r)) return -FS_EINVAL;
+    const char *path=r->path;
+    if ((path[0]!='C' && path[0]!='c') || path[1]!=':' || path[2]!='\\' || path[sizeof(r->path)-1]) return -FS_EINVAL;
+    char parts[8][13]; unsigned depth=0; const char *s=path+3;
+    while (*s) {
+        if (depth==8) return -FS_EINVAL;
+        unsigned n=0;
+        while (s[n] && s[n]!='\\') {
+            if (n==12) return -FS_EINVAL;
+            parts[depth][n]=s[n]>='a' && s[n]<='z' ? (char)(s[n]-32) : s[n]; n++;
+        }
+        parts[depth][n]=0;
+        if (!n || !dos_title_name_valid(parts[depth])) return -FS_EINVAL;
+        depth++; s+=n; if (*s=='\\' && !*++s) return -FS_EINVAL;
+    }
+    struct fat_entry entry={0};
+    int e=mount(t,false); uint32_t folder=t->fat.root;
+    entry.attr=FAT_ATTR_DIR; entry.first=folder;
+    for (unsigned i=0;!e && i<depth;i++) {
+        e=fat_lookup(&t->fat,folder,parts[i],&entry);
+        if (!e && i+1<depth && !(entry.attr&FAT_ATTR_DIR)) e=-FS_ENOTDIR;
+        folder=entry.first;
+    }
+    r->name[0]=0;
+    if (!e && r->cursor!=CIUKI_DOSVM_PRIVATE_STAT) {
+        if (!(entry.attr&FAT_ATTR_DIR)) e=-FS_ENOTDIR;
+        else {
+            do { e=fat_next_dos(&t->fat,folder,&r->cursor,&entry); }
+            while (!e && (entry.name[0]=='.' || (entry.attr&FAT_ATTR_VOLUME)));
+            if (e==-FS_ENOENT) { e=0; return finish(t,e,false); }
+        }
+    }
+    if (!e) {
+        const char *name=depth || r->cursor!=CIUKI_DOSVM_PRIVATE_STAT ? entry.alias : "C:";
+        if (!name[0]) name=entry.name;
+        size_t n=strlen(name); if (n>=sizeof(r->name)) e=-FS_EIO;
+        else memcpy(r->name,name,n+1);
+        r->attributes=entry.attr; r->file_size=entry.size; r->first=entry.first;
+        r->cluster_bytes=(uint32_t)t->fat.spc*512u;
+        r->create_date=entry.times.create_date; r->create_time=entry.times.create_time;
+        r->access_date=entry.times.access_date; r->write_date=entry.times.write_date; r->write_time=entry.times.write_time;
+        r->create_tenths=entry.times.create_tenths;
+    }
     return finish(t,e,false);
 }
 int dos_titles_apply(struct dos_titles_disk *t,const struct dos_title_gone *gone,unsigned count,unsigned *removed)

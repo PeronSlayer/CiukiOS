@@ -416,7 +416,7 @@ msgstr "%llu byte"
 msgid "&Retry"
 msgstr "&Riprova"
 
-#: apps/files/app.c apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/transfer_ui.h
+#: apps/files/app.c apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/shortcut_page.inc apps/files/transfer_ui.h
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -838,26 +838,6 @@ msgstr "Il Cestino è già vuoto."
 msgid "Cannot restore the selected items:"
 msgstr "Impossibile ripristinare gli elementi selezionati:"
 
-#: apps/files/app.c apps/files/network_objects.inc apps/files/script_page.inc
-msgid "General"
-msgstr "Generale"
-
-#: apps/files/app.c
-msgid "Tools"
-msgstr "Strumenti"
-
-#: apps/files/app.c
-msgid "Sharing"
-msgstr "Condivisione"
-
-#: apps/files/app.c
-msgid "Version"
-msgstr "Versione"
-
-#: apps/files/app.c
-msgid "Screen"
-msgstr "Schermo"
-
 #: apps/files/app.c
 msgid "How this MS-DOS program uses the screen in its DOS window.\nAlt+Enter switches between full screen and a window;\nthe DOS window remembers the last choice for this program."
 msgstr "Modo in cui questo programma MS-DOS usa lo schermo nella finestra di DOS.\nAlt+Invio passa dallo schermo intero alla finestra e viceversa;\nla finestra di DOS ricorda l'ultima scelta per questo programma."
@@ -865,6 +845,24 @@ msgstr "Modo in cui questo programma MS-DOS usa lo schermo nella finestra di DOS
 #: apps/files/app.c
 msgid "View"
 msgstr "Visualizzazione"
+
+#: apps/files/app.c
+#, c-format
+msgid "Owner ID:\t%u\nPermissions:\t%03o\n\nAccess is enforced by CiukiOS account and filesystem policy."
+msgstr "ID proprietario:\t%u\nPermessi:\t%03o\n\nL’accesso è regolato dai criteri degli account e del file system di CiukiOS."
+
+#: apps/files/app.c apps/files/dos_page.inc
+msgid "MS-DOS program"
+msgstr "Programma MS-DOS"
+
+#: apps/files/app.c apps/files/sendto.inc
+msgid "Unavailable"
+msgstr "Non disponibile"
+
+#: apps/files/app.c apps/files/dos_page.inc
+#, c-format
+msgid "%s (CiukiDOS C:)"
+msgstr "%s (C: di CiukiDOS)"
 
 #: apps/files/app.c
 msgctxt "dialog:files-prop-drive"
@@ -898,6 +896,42 @@ msgid "Type:"
 msgstr "Tipo:"
 
 #: apps/files/app.c
+msgid "Opens with:"
+msgstr "Apri con:"
+
+#: apps/files/app.c
+msgid "Location:"
+msgstr "Percorso:"
+
+#: apps/files/app.c
+msgid "Size:"
+msgstr "Dimensioni:"
+
+#: apps/files/app.c
+msgid "Size on disk:"
+msgstr "Spazio su disco:"
+
+#: apps/files/app.c
+msgid "Contains:"
+msgstr "Contiene:"
+
+#: apps/files/app.c
+msgid "MS-DOS name:"
+msgstr "Nome MS-DOS:"
+
+#: apps/files/app.c
+msgid "Created:"
+msgstr "Creato:"
+
+#: apps/files/app.c
+msgid "Modified:"
+msgstr "Modificato:"
+
+#: apps/files/app.c
+msgid "Accessed:"
+msgstr "Accesso:"
+
+#: apps/files/app.c
 msgid "Local Disk"
 msgstr "Disco locale"
 
@@ -928,13 +962,17 @@ msgid "Cannot save Folder Options: %s"
 msgstr "Impossibile salvare le Opzioni cartella: %s"
 
 #: apps/files/app.c
+msgid "Cannot save the shortcut. Check its fields and whether the source changed."
+msgstr "Impossibile salvare il collegamento. Controllare i campi e verificare che il file originale non sia cambiato."
+
+#: apps/files/app.c
+msgid "Cannot save program properties. Check the command and paths."
+msgstr "Impossibile salvare le proprietà del programma. Controllare il comando e i percorsi."
+
+#: apps/files/app.c
 #, c-format
 msgid "%.850s\nCannot apply changes: %s"
 msgstr "%.850s\nImpossibile applicare le modifiche: %s"
-
-#: apps/files/app.c apps/files/sendto.inc
-msgid "Unavailable"
-msgstr "Non disponibile"
 
 #: apps/files/app.c
 msgid "Multiple types"
@@ -961,6 +999,54 @@ msgstr "%.120s\nTipo:\t%s\nPercorso:\t%.130s\nDimensione:\t%s (%llu byte)\nSu di
 #: apps/files/app.c
 msgid "Multiple items"
 msgstr "Elementi multipli"
+
+#: apps/files/app.c
+#, c-format
+msgid "\nAllocated bytes:\t%llu bytes"
+msgstr "\nByte allocati:\t%llu byte"
+
+#: apps/files/app.c
+#, c-format
+msgid "\nOpens with:\t%s"
+msgstr "\nApri con:\t%s"
+
+#: apps/files/app.c
+#, c-format
+msgid "%s (%llu bytes)"
+msgstr "%s (%llu byte)"
+
+#: apps/files/app.c
+#, c-format
+msgid "%llu Files, %llu Folders"
+msgstr "%llu file, %llu cartelle"
+
+#: apps/files/app.c apps/files/network_objects.inc apps/files/script_page.inc
+msgid "General"
+msgstr "Generale"
+
+#: apps/files/app.c apps/files/model.c apps/files/operations_ui.inc
+msgid "Shortcut"
+msgstr "Collegamento"
+
+#: apps/files/app.c
+msgid "Screen"
+msgstr "Schermo"
+
+#: apps/files/app.c
+msgid "Version"
+msgstr "Versione"
+
+#: apps/files/app.c
+msgid "Tools"
+msgstr "Strumenti"
+
+#: apps/files/app.c
+msgid "Sharing"
+msgstr "Condivisione"
+
+#: apps/files/app.c
+msgid "Permissions"
+msgstr "Permessi"
 
 #: apps/files/app.c
 msgctxt "dialog:files-prop-sharing"
@@ -1348,6 +1434,10 @@ msgstr "Pulitura dis&co..."
 msgctxt "files popup item"
 msgid "&Format..."
 msgstr "&Formatta..."
+
+#: apps/files/app.c apps/files/dos_page.inc apps/files/shortcut_page.inc
+msgid "Find Target..."
+msgstr "Trova destinazione..."
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -2271,6 +2361,10 @@ msgstr "Utilità disco"
 msgid "The selected tool could not be opened:"
 msgstr "Impossibile aprire lo strumento selezionato:"
 
+#: apps/files/dos_page.inc
+msgid "Advanced program settings..."
+msgstr "Impostazioni avanzate del programma..."
+
 #: apps/files/explorer_bars.inc
 msgid "The name is too long. Type a shorter name."
 msgstr "Il nome è troppo lungo. Digitare un nome più breve."
@@ -2723,10 +2817,6 @@ msgstr "Programma ELF"
 #: apps/files/model.c
 msgid "Disk Image"
 msgstr "Immagine disco"
-
-#: apps/files/model.c apps/files/operations_ui.inc
-msgid "Shortcut"
-msgstr "Collegamento"
 
 #: apps/files/model.c
 msgid "MS-DOS Shortcut"
@@ -3445,6 +3535,11 @@ msgstr "Copyright"
 msgid "Original filename"
 msgstr "Nome file originale"
 
+#: apps/files/peversion.inc
+#, c-format
+msgid "\nLanguage:\t0x%04X"
+msgstr "\nLingua:\t0x%04X"
+
 #: apps/files/recycle.inc
 msgid "Confirm Multiple File Delete"
 msgstr "Conferma eliminazione di più file"
@@ -3713,6 +3808,90 @@ msgstr "Stato aggiornamento"
 msgid "Original:"
 msgstr "Originale:"
 
+#: apps/files/shortcut_page.inc
+msgid "Target type:"
+msgstr "Tipo destinazione:"
+
+#: apps/files/shortcut_page.inc
+msgid "Target location:"
+msgstr "Percorso:"
+
+#: apps/files/shortcut_page.inc
+msgid "Target:"
+msgstr "Destinazione:"
+
+#: apps/files/shortcut_page.inc
+msgid "Arguments:"
+msgstr "Argomenti:"
+
+#: apps/files/shortcut_page.inc
+msgid "Start in:"
+msgstr "Da:"
+
+#: apps/files/shortcut_page.inc
+msgid "Shortcut key:"
+msgstr "Tasti di scelta rapida:"
+
+#: apps/files/shortcut_page.inc
+msgid "Run:"
+msgstr "Esegui:"
+
+#: apps/files/shortcut_page.inc
+msgid "Comment:"
+msgstr "Commento:"
+
+#: apps/files/shortcut_page.inc
+msgid "Icon path:"
+msgstr "File icona:"
+
+#: apps/files/shortcut_page.inc
+msgid "Icon index:"
+msgstr "Indice icona:"
+
+#: apps/files/shortcut_page.inc
+msgid "Maximized"
+msgstr "Ingrandita"
+
+#: apps/files/shortcut_page.inc
+msgid "Minimized"
+msgstr "Ridotta a icona"
+
+#: apps/files/shortcut_page.inc
+msgid "Normal window"
+msgstr "Finestra normale"
+
+#: apps/files/shortcut_page.inc
+msgid "Change Icon..."
+msgstr "Cambia icona..."
+
+#: apps/files/shortcut_page.inc
+msgid "Program settings..."
+msgstr "Programma..."
+
+#: apps/files/shortcut_page.inc
+msgid "Enter a valid icon path and signed icon index."
+msgstr "Immettere un percorso icona valido e un indice con segno."
+
+#: apps/files/shortcut_page.inc
+msgid "Find Target"
+msgstr "Trova destinazione"
+
+#: apps/files/shortcut_page.inc
+msgid "Enter an absolute file or folder target."
+msgstr "Immettere una destinazione assoluta per il file o la cartella."
+
+#: apps/files/shortcut_page.inc
+msgid "OK"
+msgstr "OK"
+
+#: apps/files/shortcut_page.inc
+msgid "Change Icon"
+msgstr "Cambia icona"
+
+#: apps/files/shortcut_page.inc
+msgid "Choose an icon file (.ico, .exe or .dll) and its index."
+msgstr "Scegliere un file icona (.ico, .exe o .dll) e il relativo indice."
+
 #: apps/files/transfer_ui.h
 msgid "Copying..."
 msgstr "Copia in corso..."
@@ -3813,10 +3992,6 @@ msgid "The file operation service is unavailable. Please try again."
 msgstr "Il servizio per le operazioni sui file non è disponibile. Riprovare."
 
 #: apps/files/transfer_ui.h
-msgid "Too many files are open."
-msgstr "Troppi file aperti."
-
-#: apps/files/transfer_ui.h
 msgid "The path does not name a folder."
 msgstr "Il percorso non indica una cartella."
 
@@ -3831,6 +4006,10 @@ msgstr "Si è verificato un errore del disco (errore di I/O)."
 #: apps/files/transfer_ui.h
 msgid "There is not enough memory."
 msgstr "Memoria insufficiente."
+
+#: apps/files/transfer_ui.h
+msgid "Too many files are open."
+msgstr "Troppi file aperti."
 
 #: apps/files/transfer_ui.h
 msgid "The file is not a CiukiOS program."

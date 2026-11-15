@@ -3356,6 +3356,13 @@ static int links_list(struct links_scan *s)
         s->budget=links_budget[r];
         links_directory(s,links_roots[r],links_on_desktop[r],r ? s->cap : s->cap/2,links_depth[r]);
     }
+    /* Synthetic legacy shell entries have private link records too. Keep
+     * them in the worker snapshot for icons/hotkeys without adding another
+     * Programs or desktop item for each record. */
+    char builtin[260]; const char *suffix=!strncmp(s->programs,"/Windows/Profiles/",18) ? strstr(s->programs,"/Start Menu/Programs") : NULL;
+    int n=suffix ? snprintf(builtin,sizeof(builtin),"%.*s/Settings/Shell Links",(int)(suffix-s->programs),s->programs) :
+        snprintf(builtin,sizeof(builtin),"/system/Settings/Shell Links");
+    if (n>0 && (size_t)n<sizeof(builtin)) { s->budget=128; links_directory(s,builtin,2,s->cap,1); }
     /* Stable labels independent of FAT enumeration order. */
     struct desk_link_entry *temp=s->count>1 ? malloc(sizeof(*temp)) : NULL;
     if (s->count>1 && !temp) return (int)s->count;

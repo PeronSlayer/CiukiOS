@@ -36,7 +36,7 @@
 enum {
     C_BACK = 1, C_FORWARD, C_UP, C_CUT, C_COPY, C_PASTE, C_DELETE, C_PROPERTIES, C_VIEWS,
     C_OPEN, C_OPEN_NOTE, C_NEW_FOLDER, C_NEW_TEXT, C_RENAME, C_CLOSE, C_SELECT_ALL, C_INVERT,
-    C_ICONS, C_LIST, C_DETAILS, C_SORT_NAME, C_SORT_SIZE, C_SORT_TYPE, C_SORT_MODIFIED, C_REFRESH,
+    C_ICONS, C_LIST, C_DETAILS, C_SORT_NAME, C_SORT_SIZE, C_SORT_TYPE, C_SORT_MODIFIED, C_REFRESH, C_FIND_TARGET=599,
     C_ADDRESS, C_GO_ROOT, C_GO_BIN, C_GO_SYSTEM, C_HELP, C_ABOUT, C_PASTE_INTO, C_TREE_OPEN, C_SAFE_REMOVE, C_FIND, C_FIND_STOP, C_FIND_FOLDER,
     W_ADDRESS = 100, W_ADDRESS_LABEL, W_PLACES_HEADER, W_PLACES, W_FOLDERS_HEADER, W_TREE, W_SPLIT,
     W_LIST, W_STATUS, W_RENAME, W_BAND1, W_BAND2, W_BAND3, W_TSEP1, W_TSEP2, W_TSEP3,
@@ -2222,12 +2222,7 @@ static int start_bin_job(struct files_app *a, int op, char *const *paths, unsign
 static int fold_drive(char c) { return (c >= 'A' && c <= 'Z' ? c - 'A' : c - 'a'); }
 /* G6 property-sheet controller. The toolkit owns pending control values;
  * the job owns the stable source paths until this modal sheet closes. */
-static struct du_item property_pages[] = {{.text={N_("General")}}, {.text={N_("Tools")}}};
-static struct du_item sharing_pages[] = {{.text={N_("General")}}, {.text={N_("Sharing")}}};
-static struct du_item drive_sharing_pages[] = {{.text={N_("General")}}, {.text={N_("Tools")}}, {.text={N_("Sharing")}}};
 #define PROPERTY_SHARING 426
-static struct du_item version_pages[] = {{.text={N_("General")}}, {.text={N_("Version")}}};
-static struct du_item screen_pages[] = {{.text={N_("General")}}, {.text={N_("Screen")}}};
 /* fx-dosfull: the Screen page's Usage group (slot 8) and its choices (slots
  * 9-12, Windows 98 order: full screen first), as DOSBOX_SCREEN_* values:
  * graphics full screen (the default), whole session, exclusive, window. */
@@ -2240,6 +2235,8 @@ static const char property_screen_text[] = N_("How this MS-DOS program uses the 
     "Alt+Enter switches between full screen and a window;\nthe DOS window remembers the last choice for this program.");
 static struct du_item option_pages[] = {{.text={N_("View")}}};
 #include "script_page.inc"
+#include "shortcut_page.inc"
+#include "dos_page.inc"
 static const uint32_t property_bits[] = {CIUKI_ATTR_READONLY, CIUKI_ATTR_HIDDEN, CIUKI_ATTR_ARCHIVE, CIUKI_ATTR_SYSTEM};
 /* Runs on the transfer worker before its recursive count. The completion
  * mailbox publishes these snapshots before the UI builds the sheet. */
@@ -2258,6 +2255,66 @@ static int property_prepare(void *ctx)
     a->property_drive=j->count==1 && fm_drive_root(path) ? (!strcmp(path,"/") ? 2 : fold_drive(path[5])) : -1;
     a->property_have_space=0; a->property_have_version=0; a->property_label[0]=0;
     a->property_have_dos=0; a->property_dos_usage=0; a->property_have_script=0;
+    free(a->property_dos); free(a->property_dos_saved);
+    a->property_dos=a->property_dos_saved=NULL;
+    a->property_dos_page=-1; a->property_last_page=0;
+    a->property_have_link=0; a->property_game=0; a->property_link_dos=0; a->property_opens[0]=0;
+    a->property_have_owner=0; a->property_owner_page=-1;
+    struct fm_meta owner;
+    if (j->count==1 && !j->fs.stat_path(j->fs.ctx,path,&owner) && owner.owner_known) {
+        a->property_have_owner=1;
+        snprintf(a->property_owner,sizeof(a->property_owner),_("Owner ID:\t%u\nPermissions:\t%03o\n\nAccess is enforced by CiukiOS account and filesystem policy."),owner.uid,owner.mode&0777u);
+    }
+    if (j->count==1 && (property_suffix(path,".lnk") || property_suffix(path,".ciuki")) &&
+        !fm_link_read(&j->fs,path,&a->property_link)) {
+        a->property_have_link=!j->fs.stat_path(j->fs.ctx,path,&a->property_link_source);
+        a->property_link_saved=a->property_link;
+        a->property_source_media=0;
+        if (a->media_read && fm_volume(path)>='A' && fm_volume(path)<='Z') {
+            struct ciuki_media_state *state=malloc(sizeof(*state));
+            a->property_source_media=state && !a->media_read(state) ? 1 : -1;
+            if (a->property_source_media>0) a->property_source_generation=state->generation[fm_volume(path)-'A'];
+            free(state);
+        }
+        if (property_dos_launcher(a->property_link.target)) {
+            for (unsigned k=0;k<DESK_GAME_COUNT;k++) if (strstr(a->property_link.arguments,desk_games[k].command)) a->property_game=k+1;
+        }
+        struct fm_entry target={0}; char native[FM_PATH];
+        if (!fm_posix_path(native,a->property_link.target)) (void)j->fs.stat_path(j->fs.ctx,native,&target.meta);
+        snprintf(target.name,sizeof(target.name),"%s",fm_basename(a->property_link.target));
+        char kind[48]; snprintf(a->property_target_kind,sizeof(a->property_target_kind),"%s",fm_type_name(&target,kind,sizeof(kind)));
+        unsigned usage;
+        if (a->dos_usage && !fm_posix_path(a->property_dos_target,a->property_link.target) &&
+            !a->dos_usage(a->property_dos_target,&usage)) {
+            a->property_link_dos=1;
+            snprintf(a->property_target_kind,sizeof(a->property_target_kind),"%s",_("MS-DOS program"));
+        }
+        if (!fm_posix_path(native,a->property_link.target)) {
+            fm_parent(a->property_target_folder,native);
+            fm_display_path(a->property_target_folder,a->property_target_folder);
+        } else snprintf(a->property_target_folder,sizeof(a->property_target_folder),"%s",_("Unavailable"));
+    }
+    if (j->count==1 && !a->property_have_link && !(info->attributes&CIUKI_ATTR_DIRECTORY)) {
+        struct desk_launch_record *r=calloc(1,sizeof(*r));
+        if (r) {
+            if (!fm_association(path,"open",r)) snprintf(a->property_opens,sizeof(a->property_opens),"%s",r->target);
+            else {
+                const struct desk_catalog_entry *cat=desk_catalog_file(path);
+                struct fm_entry entry={0}; snprintf(entry.name,sizeof(entry.name),"%s",fm_basename(path));
+                if (cat) snprintf(a->property_opens,sizeof(a->property_opens),"/Programs/%s",cat->name);
+                else if (fm_kind(&entry)==FM_KIND_TEXT || fm_kind(&entry)==FM_KIND_SCRIPT) strcpy(a->property_opens,"/Programs/ciuknote");
+            }
+            free(r);
+        }
+    }
+
+    if (a->property_game) {
+        char target[FM_PATH]; snprintf(target,sizeof(target),"C:%s",desk_games[a->property_game-1].command);
+        char *space=strchr(target,' '); if (space) *space=0;
+        char *slash=strrchr(target,'\\'); if (slash) *slash=0;
+        snprintf(a->property_target_kind,sizeof(a->property_target_kind),"%s",_("MS-DOS program"));
+        snprintf(a->property_target_folder,sizeof(a->property_target_folder),_("%s (CiukiDOS C:)"),target);
+    }
     if (a->property_drive>=0) {
         a->property_have_space=a->media_space && !a->media_space((unsigned)a->property_drive,&a->property_space);
         if (a->volume_label || a->media_label) {
@@ -2272,6 +2329,7 @@ static int property_prepare(void *ctx)
         else if (a->version_info) a->property_have_version=!a->version_info(path,a->property_version,sizeof(a->property_version));
         if (!a->property_have_dos && !a->property_have_version) script_prepare(a,path);
     }
+    property_dos_prepare(a);
     return 0;
 }
 
@@ -2281,29 +2339,40 @@ static void property_page(struct files_app *a)
     struct du_dialog *d=&a->ui->dialog;
     int tools=a->property_drive>=0 && d->items[3].active==1;
     int sharing=a->property_have_sharing && d->items[3].active==(a->property_drive>=0 ? 2u : 1u);
-    int screen=a->property_drive<0 && a->property_have_dos && d->items[3].active==1;
+    int dos_page=a->property_dos && (int)d->items[3].active>=a->property_dos_page && (int)d->items[3].active<a->property_dos_page+6;
+    int screen=!a->property_dos && a->property_drive<0 && a->property_have_dos && d->items[3].active==1;
     int version=a->property_have_version && a->property_drive<0 && !a->property_have_dos && d->items[3].active==1;
     int script=a->property_have_script && a->property_drive<0 && d->items[3].active==1;
+    int link=a->property_have_link && d->items[3].active==1;
+    int ownership=a->property_owner_page>=0 && d->items[3].active==(unsigned)a->property_owner_page;
     /* G14: Check Now lives on a drive sheet's Tools page only; every other control hides there.
      * fx-dosfull: the Usage group lives on a DOS program's Screen page only. */
     for (unsigned i=4;i<d->count;i++) {
+        if (d->items[i].id>=PROP_DOS_FIRST && d->items[i].id<=PROP_DOS_LAST) { d->items[i].hidden=!dos_page; continue; }
         int usage=a->property_have_dos && d->items[i].id>=PROPERTY_USAGE && d->items[i].id<=PROPERTY_DOS_SETTINGS;
         int script_control=a->property_have_script && d->items[i].id>=PROPERTY_SCRIPT && d->items[i].id<=PROPERTY_SCRIPT_LAST;
-        d->items[i].hidden=(uint8_t)(d->items[i].id==PROPERTY_SHARING ? !sharing : usage ? !screen : script_control ? !script : a->property_drive>=0 && d->items[i].id==PROPERTY_CHECK_NOW ? !tools : tools || version || screen || sharing || script);
+        if (d->items[i].id==490) { d->items[i].hidden=d->items[3].active!=0; continue; }
+        if (d->items[i].id==PROP_LINK_FIND && dos_page) { d->items[i].hidden=0; continue; }
+        int link_control=d->items[i].id>=PROP_LINK_FIRST && d->items[i].id<=PROP_LINK_PROGRAM;
+        d->items[i].hidden=(uint8_t)(link_control ? !link : d->items[i].id==PROPERTY_SHARING ? !sharing : usage ? !screen : script_control ? !script : a->property_drive>=0 && d->items[i].id==PROPERTY_CHECK_NOW ? !tools : tools || version || screen || sharing || script || link || ownership || dos_page);
     }
     if (a->property_drive>=0) {
         struct du_widget *button=du_property_control(a->ui,9,DU_BUTTON,C_DEFRAG,(struct du_rect){24,252,190,25},C_("dialog:files-prop-drive", "&Defragment Now..."));
         button->hidden=!tools; button->disabled=!a->media_defrag;
     }
     if (a->property_drive>=0 && a->backup_call && d->count>6) d->items[6].hidden=(uint8_t)!tools;
-    snprintf(d->text,sizeof(d->text),"%s",sharing ? _("File and Printer Sharing for Microsoft Networks\n\nChoose Sharing... to share this drive or folder, set its\nshare name, comment, access type and passwords, or stop sharing.\n\nA share name ending in $ is hidden from browse lists.") : tools ?
+    snprintf(d->text,sizeof(d->text),"%s",ownership ? a->property_owner : dos_page || link ? "" : sharing ? _("File and Printer Sharing for Microsoft Networks\n\nChoose Sharing... to share this drive or folder, set its\nshare name, comment, access type and passwords, or stop sharing.\n\nA share name ending in $ is hidden from browse lists.") : tools ?
         (a->backup_call ? _("Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\n\n\nDefragmentation\nUse Defragment Now below.") : _("Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\nBackup Now: Backup is not installed.\n\nDefragmentation\nUse Defragment Now below.")) : version ? a->property_version :
         screen ? _(property_screen_text) :
-        a->property_drive>=0 || script ? "" : a->property_text);
+        a->property_drive>=0 || script || !d->items[3].active ? "" : a->property_text);
 }
 static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
 {
     struct files_app *a=ctx;
+    if ((a->property_have_link || a->property_dos) && !a->property_options && e->type==DU_EV_ACTIVATE &&
+        (e->id==PROP_LINK_FIND || e->id==PROP_LINK_ICON || e->id==PROP_LINK_PROGRAM || e->id==PROP_LINK_FIRST+13)) {
+        property_link_action(a,e->id); du_invalidate(u,u->dialog.box); return;
+    }
     if (e->type==DU_EV_ACTIVATE && e->id==PROPERTY_SHARING && a->sharing && a->job.count==1) {
         int error=a->sharing(a,a->job.sources[0]);
         if (error) snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot open Sharing: %s"),ciuki_strerror(-error));
@@ -2326,7 +2395,11 @@ static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
         if (r<0) files_launch_failed(a,r);
         return;
     }
-    if (e->type==DU_EV_SELECT && !a->property_options) property_page(a);
+    if (e->type==DU_EV_SELECT && !a->property_options) {
+        if (a->property_dos) property_dos_switch(a);
+        property_page(a);
+    }
+    if (a->property_dos && e->type==DU_EV_ACTIVATE && e->id>=PROP_DOS_FIRST && e->id<=PROP_DOS_LAST) property_dos_action(a,e->id);
     if (a->property_have_script && !a->property_options && (e->type==DU_EV_CHANGE || e->type==DU_EV_ACTIVATE) &&
         e->id>=PROPERTY_SCRIPT && e->id<=PROPERTY_SCRIPT_LAST) script_changed(u,e);
     if (e->type==DU_EV_ACTIVATE && e->id==PROPERTY_CHECK_NOW && a->property_drive>=0) {
@@ -2393,7 +2466,22 @@ static void drive_sep(struct du_ui *u,int bx,int by,int y)
 static void property_paint(struct du_ui *u,void *ctx)
 {
     struct files_app *a=ctx;
-    if (a->property_options || a->property_drive<0 || u->dialog.items[3].active) return;
+    if (a->property_options || u->dialog.items[3].active) return;
+    if (a->property_drive<0) {
+        struct du_canvas *c=&u->canvas; int x=u->dialog.box.x, y=u->dialog.box.y+DESK_TITLE+3;
+        const char *path=a->job.sources[0];
+        const uint32_t *icon=du_file_icon_flags(path,0,32,DU_FILE_ICON_DEFAULT | (a->property_have_link ? DU_FILE_ICON_LINK : 0));
+        if (!icon) icon=du_icon_argb(du_icon_file(path,a->job.property_meta.type==FM_DIR,0),32);
+        if (icon) du_icon_blit(c,x+24,y+40,icon,32,DU_ICON_NORMAL);
+        du_text_fit(c,x+66,y+50,508,a->property_general[0],DU_INK);
+        static const char *const labels[]={N_("Type:"),N_("Opens with:"),N_("Location:"),N_("Size:"),N_("Size on disk:"),N_("Contains:"),N_("MS-DOS name:"),N_("Created:"),N_("Modified:"),N_("Accessed:")};
+        for (unsigned k=0;k<10;k++) {
+            int row=80+(int)k*23;
+            du_text_fit(c,x+24,y+row,138,_(labels[k]),DU_INK);
+            if (k!=2) du_text_fit(c,x+166,y+row,408,a->property_general[k+1],DU_INK);
+        }
+        return;
+    }
     int bx=u->dialog.box.x, by=u->dialog.box.y+DESK_TITLE;
     const uint32_t blue=0xff2059c5u,purple=0xffc52dafu;
     struct du_canvas *c=&u->canvas;
@@ -2461,6 +2549,17 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
         scan_submit(a,SCAN_REFRESH,NULL,0);
     } else {
         int error=0;
+        if (a->property_have_link) {
+            error=property_link_draft(a);
+            if (!error) error=property_link_source_check(a);
+            if (error) {
+                du_message(u,D_ERROR,_("Properties"),_("Cannot save the shortcut. Check its fields and whether the source changed."),1,NULL,0,0,0);
+                return 1;
+            }
+        }
+        if (a->property_dos && property_dos_commit(a)) {
+            du_message(u,D_ERROR,_("Properties"),_("Cannot save program properties. Check the command and paths."),1,NULL,0,0,0); return 1;
+        }
         if (a->property_drive>=0) {
             const char *label=u->dialog.items[4].text;
             if (!u->dialog.items[4].disabled && strcmp(label,a->property_label)) {
@@ -2486,7 +2585,7 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
                 }
                 if (!error) for (unsigned i=0;i<4;i++) a->property_attributes[i]=u->dialog.items[4+i].value;
             }
-            if (!error && a->property_have_dos && a->set_dos_usage) {
+            if (!error && !a->property_dos && a->property_have_dos && a->set_dos_usage) {
                 unsigned usage=a->property_dos_usage;
                 for (unsigned k=0;k<4;k++) if (u->dialog.items[PROPERTY_USAGE_SLOT+1+k].value) usage=property_usages[k];
                 if (usage!=a->property_dos_usage) {
@@ -2506,6 +2605,19 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
             snprintf(u->dialog.text,sizeof(u->dialog.text),_("%.850s\nCannot apply changes: %s"),screen ? _(property_screen_text) :
                      a->property_have_script && u->dialog.items[3].active==1 ? "" : a->property_text,ciuki_strerror(-error));
             return 1;
+        }
+        if (a->property_have_link) {
+            error=property_link_draft(a);
+            if (!error && memcmp(&a->property_link,&a->property_link_saved,sizeof(a->property_link))) {
+                error=property_link_source_check(a);
+                if (!error) error=fm_link_update(&a->model.fs,a->job.sources[0],&a->property_link_saved,&a->property_link);
+                if (!error) error=a->model.fs.stat_path(a->model.fs.ctx,a->job.sources[0],&a->property_link_source);
+            }
+            if (error) {
+                du_message(u,D_ERROR,_("Properties"),_("Cannot save the shortcut. Check its fields and whether the source changed."),1,NULL,0,0,0);
+                return 1;
+            }
+            a->property_link_saved=a->property_link;
         }
         scan_submit(a,SCAN_REFRESH,NULL,0);
     }
@@ -2540,15 +2652,46 @@ static void properties_dialog(struct files_app *a)
         j->count==1 ? caption : _("Multiple items"),kind,parent,size,(unsigned long long)j->bytes,allocated,
         (unsigned long long)j->files,(unsigned long long)j->folders,
         have && j->count==1 && (info->mask & CIUKI_FILE_INFO_SHORT_NAME) ? info->short_name : "-",created,modified,accessed);
+    if (!j->allocated_unknown) {
+        size_t used=strlen(a->property_text);
+        snprintf(a->property_text+used,sizeof(a->property_text)-used,_("\nAllocated bytes:\t%llu bytes"),(unsigned long long)j->allocated);
+    }
+    if (a->property_opens[0]) {
+        size_t used=strlen(a->property_text);
+        snprintf(a->property_text+used,sizeof(a->property_text)-used,_("\nOpens with:\t%s"),a->property_opens);
+    }
+    snprintf(a->property_general[0],260,"%s",j->count==1 ? caption : _("Multiple items"));
+    snprintf(a->property_general[1],260,"%s",kind);
+    snprintf(a->property_general[2],260,"%s",a->property_opens[0] ? a->property_opens : "-");
+    snprintf(a->property_general[4],260,_("%s (%llu bytes)"),size,(unsigned long long)j->bytes);
+    if (j->allocated_unknown) snprintf(a->property_general[5],260,"%s",_("Unavailable"));
+    else snprintf(a->property_general[5],260,_("%s (%llu bytes)"),allocated,(unsigned long long)j->allocated);
+    snprintf(a->property_general[6],260,_("%llu Files, %llu Folders"),(unsigned long long)j->files,(unsigned long long)j->folders);
+    snprintf(a->property_general[7],260,"%s",have && j->count==1 && (info->mask&CIUKI_FILE_INFO_SHORT_NAME) ? info->short_name : "-");
+    snprintf(a->property_general[8],260,"%s",created);
+    snprintf(a->property_general[9],260,"%s",modified);
+    snprintf(a->property_general[10],260,"%s",accessed);
     int version=a->property_have_version, dos=a->property_have_dos;
     /* fx-bc-nw2 route (desktop-authorised netshare launch); drives and folders
      * with an absolute path, as the fx-bc-fm Sharing page offered. */
     a->property_have_sharing=a->sharing && j->count==1 && j->sources && j->sources[0][0]=='/' &&
         (a->property_drive>=0 || e.meta.type==FM_DIR);
     int script=a->property_have_script;
-    du_property_sheet(a->ui,D_PROPERTIES,title,520,362,dos ? screen_pages : version ? version_pages : script ? script_pages :
-                      a->property_have_sharing ? (a->property_drive>=0 ? drive_sharing_pages : sharing_pages) : property_pages,
-                      a->property_have_sharing ? (a->property_drive>=0 ? 3 : 2) : a->property_drive>=0 || version || dos || script ? 2 : 1);
+    a->property_page_count=0;
+    property_add_page(a,N_("General"));
+    if (a->property_have_link) property_add_page(a,N_("Shortcut"));
+    else if (dos && !a->property_dos) property_add_page(a,N_("Screen"));
+    else if (version) property_add_page(a,N_("Version"));
+    else if (script) property_add_page(a,script_pages[1].text[0]);
+    else if (a->property_drive>=0) property_add_page(a,N_("Tools"));
+    if (a->property_dos) {
+        a->property_dos_page=(int)a->property_page_count;
+        for (unsigned k=0;k<6;k++) property_add_page(a,db_tr(db_pages[k]));
+    }
+    if (a->property_have_sharing) property_add_page(a,N_("Sharing"));
+    if (a->property_have_owner) { a->property_owner_page=(int)a->property_page_count; property_add_page(a,N_("Permissions")); }
+    du_property_sheet(a->ui,D_PROPERTIES,title,a->property_drive>=0 ? 520 : 600,a->property_drive>=0 ? 362 : 454,
+                      a->property_pages,a->property_page_count);
     struct du_dialog *d=&a->ui->dialog;
     d->accept=property_accept; d->accept_ctx=a; d->changed=property_changed; d->paint=property_paint; d->sheet_ctx=a;
     d->items[2].disabled=1;
@@ -2575,13 +2718,13 @@ static void properties_dialog(struct files_app *a)
         static const char *const names[]={NC_("dialog:files-prop-file", "&Read-only"),NC_("dialog:files-prop-file", "&Hidden"),NC_("dialog:files-prop-file", "&Archive"),NC_("dialog:files-prop-file", "&System")};
         for (unsigned i=0;i<4;i++) {
             struct du_widget *w=du_property_control(a->ui,4+i,DU_CHECKBOX,400+(int)i,
-                (struct du_rect){24+(int)(i%2)*210,210+(int)(i/2)*24,200,22},C_("dialog:files-prop-file", names[i]));
+                (struct du_rect){24+(int)(i%2)*270,320+(int)(i/2)*24,250,22},C_("dialog:files-prop-file", names[i]));
             w->value=(common & property_bits[i]) ? 1 : (either & property_bits[i]) ? 2 : 0;
             a->property_attributes[i]=w->value;
             w->disabled=!have || !a->set_attributes || (info->flags & (CIUKI_FILE_INFO_READ_ONLY_MEDIUM | CIUKI_FILE_INFO_VOLUME_ROOT));
             if (w->disabled) { char plain[64]; unsigned n=0; for (const char *p=C_("dialog:files-prop-file", names[i]); *p && n+1<sizeof(plain); p++) if (*p!='&') plain[n++]=*p; plain[n]=0; du_set_text(w,plain); }
         }
-        if (dos) {
+        if (dos && !a->property_dos) {
             /* Windows 98 Screen tab, Usage (Resource Kit ch. 25, "Running Games"). */
             static const char *const usages[]={NC_("dialog:files-prop-dos", "Full-screen for &graphics (default)"),NC_("dialog:files-prop-dos", "&Full-screen"),NC_("dialog:files-prop-dos", "E&xclusive full-screen"),NC_("dialog:files-prop-dos", "&Window")};
             du_property_control(a->ui,PROPERTY_USAGE_SLOT,DU_GROUP,PROPERTY_USAGE,(struct du_rect){24,104,472,136},_("Usage"));
@@ -2597,9 +2740,19 @@ static void properties_dialog(struct files_app *a)
                                                     (struct du_rect){24,252,300,25},C_("dialog:files-prop-dos", "&Program, Memory and Misc settings..."));
             w->disabled=!a->dos_settings;
         }
+        struct du_widget *location=du_property_control(a->ui,31,DU_EDIT,490,(struct du_rect){164,122,410,23},parent);
+        location->disabled=1;
         if (script) script_controls(a);
+        if (a->property_have_link) property_link_controls(a);
     }
     property_page(a);
+    if (a->property_find_pending) {
+        a->property_find_pending=0;
+        if (a->property_have_link || a->property_dos) {
+            property_link_action(a,PROP_LINK_FIND);
+            if (a->target_open && du_dialog_id(a->ui)==D_PROPERTIES) du_dialog_close(a->ui);
+        }
+    }
 }
 
 static void folder_options(struct files_app *a)
@@ -2650,6 +2803,7 @@ __attribute__((noinline)) static void job_finished(struct files_app *a)
     }
     if (kind == FM_PROPERTIES) {
         if (j->state == FM_DONE) properties_dialog(a);
+        else a->property_find_pending=0;
         files_update(a);
         return;
     }
@@ -3091,6 +3245,8 @@ static void context(struct files_app *a, const struct du_event *e)
             if (a->media.type[drive]==CIUKI_MEDIA_USB || a->media.type[drive]==CIUKI_MEDIA_FLOPPY)
                 popup_add(a,C_("files popup item", "&Format..."),C_FORMAT,a->media_format ? 0 : DU_ITEM_DISABLED);
         }
+        if (n==1 && (property_suffix(it->name,".lnk") || property_suffix(it->name,".ciuki") || property_suffix(it->name,".pif")))
+            popup_add(a,_("Find Target..."),C_FIND_TARGET,0);
         if (kind != FM_KIND_FOLDER) popup_add(a, C_("files popup item", "Open &With..."), FILES_OPEN_WITH, 0);
         if (n == 1 && m->path[0] && kind != FM_KIND_FOLDER && !fm_is_recycle(m->path)) {
             char qv[FM_PATH];
@@ -3384,6 +3540,7 @@ static void command(struct files_app *a, int id)
     }
     case C_DELETE: if (in_bin) confirm_purge(a); else confirm_delete(a, 0); break;
     case C_DELETE_NOW: if (in_bin) confirm_purge(a); else confirm_delete(a, RB_PERMANENT); break;   /* Shift+Delete */
+    case C_FIND_TARGET: a->property_find_pending=1; properties(a); break;
     case C_PROPERTIES: properties(a); break;
     case C_OPTIONS: folder_options(a); break;
     case C_ATTRIBUTES: {
@@ -4046,8 +4203,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
     if (!pages_translated) {
         pages_translated = 1;
         yes_no[0] = _(yes_no[0]); yes_no[1] = _(yes_no[1]);
-        translate_pages(property_pages, 2); translate_pages(sharing_pages, 2); translate_pages(drive_sharing_pages, 3);
-        translate_pages(version_pages, 2); translate_pages(screen_pages, 2); translate_pages(script_pages, 2); translate_pages(option_pages, 1);
+        translate_pages(script_pages, 2); translate_pages(option_pages, 1);
     }
     copy_menu(a->file_items, file_template, sizeof(file_template)/sizeof(*file_template), "menu:files-file"); copy_menu(a->bin_items, bin_template, BIN_ITEMS, "menu:files-bin"); copy_menu(a->edit_items, edit_template, sizeof(edit_template)/sizeof(*edit_template), "menu:files-edit");
     copy_menu(a->view_items, view_template, sizeof(view_template)/sizeof(*view_template), "menu:files-view"); copy_menu(a->go_items, go_template, 14, "menu:files-go"); copy_menu(a->help_items, help_template, 3, "menu:files-help");
@@ -4169,6 +4325,7 @@ void files_destroy(struct files_app *a)
     thumb_destroy(a);
     du_timer_stop(a->ui,T_JOB);
     transfer_stop(a);
+    free(a->property_dos); free(a->property_dos_saved); a->property_dos=a->property_dos_saved=NULL;
     operations_destroy(a);
     fm_job_destroy(&a->job);
     fm_destroy(&a->model);

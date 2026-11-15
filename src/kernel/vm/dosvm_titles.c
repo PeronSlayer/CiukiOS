@@ -215,6 +215,17 @@ int dosvm_private_file(const struct dos_identity *owner,const char *path,uint32_
     fs_contig_free(m,sizeof(*m));
     return e;
 }
+int dosvm_private_entry(const struct dos_identity *owner,struct ciuki_dosvm_private_entry *entry)
+{
+    if (!owner || !entry) return -EINVAL;
+    struct storage *s=storage_ready(); if (!s) return -FS_EIO;
+    struct title_manager *m=fs_contig_alloc(sizeof(*m)); if (!m) return -FS_ENOMEM;
+    memset(m,0,sizeof(*m));
+    int e=manager_begin(m,s,owner,DOS_SAVE_DESKTOP,0);
+    if (!e) { e=journal_open(m,DOS_SAVE_DESKTOP,false,false); if (e==-FS_ENOENT) e=0; }
+    if (!e) e=dos_titles_entry(&m->disk,entry);
+    manager_end(m); fs_contig_free(m,sizeof(*m)); return e;
+}
 int dosvm_titles_remove(const struct dos_identity *owner,const char *name,uint32_t *kib)
 {
     if (!owner || !kib || !dos_title_identity_valid(name)) return -EINVAL;

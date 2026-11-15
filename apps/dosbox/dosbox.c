@@ -425,24 +425,19 @@ static const uint32_t *text_source(uint32_t id, uint32_t generation, const uint3
  * PIF's Program, Font, Memory, Screen and Misc pages there) without starting
  * it: the sheet alone in a window. OK or Cancel closes it; a PIF beside a
  * program without a profile is imported first, as a launch would. */
-static int dosbox_settings(int channel, const char *path)
+#include "properties.h"
+static int dosbox_settings(int channel, const char *path,const char *command)
 {
-    char key[97], title[DESK_TITLE_MAX+1], text[96]="";
-    if (dosbox_native_key(path,key) || dosbox_dos_program(path)!=1) return 2;
+    char title[DESK_TITLE_MAX+1];
     memset(&window,0,sizeof(window)); window.standalone=1;
-    if(dosbox_profile_default_key(&window.profile,key))return 2;
-    int loaded=dosbox_profile_load(&window.profile);
-    if (loaded<0) snprintf(text,sizeof(text),_("Invalid program properties. Showing the defaults."));
-    else if (!loaded) {
-        char pif[32];
-        if (dosbox_pif_adopt(&window.profile,pif,sizeof(pif))>0) snprintf(text,sizeof(text),_("Settings imported from %s."),pif);
-    }
+    int prepared=dosbox_properties_prepare(&window.profile,path,command);
+    if (prepared<0) return 2;
     window.machine_scan=dosbox_machine_scan;   /* fx-bc-dos2: Configuration... options, read on demand */
     db_properties(&window);
-    if (text[0]) db_notice(&window,text);
-    char base[16]; snprintf(base,sizeof(base),"%s",dosbox_pif_base(key));
+    if (prepared>0) db_notice(&window,_("Invalid program properties. Using defaults."));
+    char base[16]; snprintf(base,sizeof(base),"%s",dosbox_pif_base(window.profile.key));
     char *dot=strrchr(base,'.'); if (dot) *dot=0;
-    snprintf(title,sizeof(title),"%s Properties",base);
+    snprintf(title,sizeof(title),_("%s Properties"),base);
     if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 1;
     int surface=ciuki_surface_create(CIUKI_DOSVM_WIDTH,CIUKI_DOSVM_HEIGHT,CIUKI_SURFACE_XRGB8888);
     if (surface<0) return 1;
@@ -506,7 +501,7 @@ int main(int argc, char **argv)
     setvbuf(stderr, NULL, _IOLBF, BUFSIZ);
 #endif
     int channel = 3, result = 1, pause_background = 0, properties_requested=0, full_start=0;
-    const char *name = "CiukiDOS", *settings_path=NULL,*startup_profile=NULL;
+    const char *name = "CiukiDOS", *settings_path=NULL,*settings_command=NULL,*startup_profile=NULL;
     const char *physical_executable=NULL,*physical_directory=NULL;
     const char *kernel_override=NULL, *network_override=NULL;
     char typed[DOSBOX_COMMAND_MAX + 1] = "";
@@ -524,6 +519,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--properties")) properties_requested=1;
         else if (!strcmp(argv[i], "--dos-mode")) dos_mode_session=1;
         else if (!strcmp(argv[i], "--pipe")) pipe_mode=1;
+        else if (!strncmp(argv[i], "--settings-command=", 19)) settings_command=argv[i]+19;
         else if (!strncmp(argv[i], "--settings=", 11)) settings_path=argv[i]+11;
         else if (!strcmp(argv[i],"--executable") && i+1<argc) startup.executable=argv[++i];
         else if (!strcmp(argv[i],"--arguments") && i+1<argc) startup.arguments=argv[++i];
@@ -548,7 +544,7 @@ int main(int argc, char **argv)
     }
     /* fx-bc-dospipe: a pipe names its program explicitly and never becomes
      * a properties sheet or a CiukiDOS mode session. */
-    if(pipe_mode && (!startup.executable || properties_requested || settings_path || dos_mode_session ||
+    if(pipe_mode && (!startup.executable || properties_requested || settings_path || settings_command || dos_mode_session ||
                      physical_executable || physical_directory))return 2;
     startup.pipe=pipe_mode;
     if(startup_profile) {
@@ -559,7 +555,7 @@ int main(int argc, char **argv)
        (!startup.executable || !physical_executable || !physical_directory))return 2;
     if (!name_valid(name)) return 2;
     /* fx-pif: Files' Properties of an MS-DOS program opens its sheet alone. */
-    if (settings_path) return typed_length ? 2 : dosbox_settings(channel,settings_path);
+    if (settings_path || settings_command) return typed_length || (settings_path && settings_command) ? 2 : dosbox_settings(channel,settings_path,settings_command);
     unsigned game=dosbox_game(typed);
     memset(&window,0,sizeof(window));
     dosbox_profile_default(&window.profile,typed);

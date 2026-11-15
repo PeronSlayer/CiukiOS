@@ -7385,6 +7385,39 @@ EISDIR a directory, EINVAL a malformed path or record.
 #define CIUKI_DOSVM_PRIVATE_FILE 27u
 #define CIUKI_DOSVM_PRIVATE_FILE_MAX 8192u
 #define CIUKI_DOSVM_PRIVATE_PATH_MAX 128u
+```
+
+fx-props: read-only metadata/enumeration of the caller's private DOS C:.
+No VM, same identity and deny-write journal rule as PRIVATE_FILE.
+command.text.buffer points to this record; capacity is its exact size.
+Input: version=1, size, path, cursor (STAT for metadata, otherwise FAT
+directory slot, initially zero); other fields zero. Output: next cursor,
+name (8.3), FAT attributes, bytes, cluster bytes and local FAT timestamps.
+Empty name means end of directory. EBUSY while a DOS VM writes the view.
+No journal is created or changed. No native C: paths are accepted.
+
+```c
+#define CIUKI_DOSVM_PRIVATE_ENTRY 28u
+#define CIUKI_DOSVM_PRIVATE_STAT 0xffffffffu
+struct ciuki_dosvm_private_entry {
+    uint32_t version;
+    uint32_t size;
+    uint32_t cursor;
+    uint32_t attributes;
+    uint32_t file_size;
+    uint32_t cluster_bytes;
+    uint32_t first;
+    uint16_t create_date;
+    uint16_t create_time;
+    uint16_t access_date;
+    uint16_t write_date;
+    uint16_t write_time;
+    uint8_t create_tenths;
+    uint8_t reserved;
+    char name[13];
+    char padding[3];
+    char path[CIUKI_DOSVM_PRIVATE_PATH_MAX];
+};
 #define CIUKI_DOSVM_TITLE_TEXT_MAX 4096u
 ```
 
