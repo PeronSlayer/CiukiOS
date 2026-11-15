@@ -352,18 +352,18 @@ def mattrib_tree(volume, epoch):
         if "::" not in line:
             continue
         flags, name = line.split("::", 1)
-        entries[name] = set(flags.split())
+        entries[name] = set(''.join(flags.split()))
     return entries
 
 
-def stage_payloads(image, start, payloads, stage, epoch):
+def stage_payloads(image, start, payloads, stage, epoch, placement=None):
     volume = f"{image}@@{start * SECTOR}"
     files = {}
     for record in payloads:
         path = record["path"]
         target = stage / path.lstrip("/")
         target.parent.mkdir(parents=True, exist_ok=True)
-        run(["mcopy", "-n", "-m", "-i", volume, "::" + path, target], epoch, stdout=subprocess.DEVNULL)
+        run(["mcopy", "-n", "-m", "-i", volume, "::" + (placement or {}).get(path, path), target], epoch, stdout=subprocess.DEVNULL)
         require(target.stat().st_size == record["size"] and sha256_file(target) == record["sha256"],
                 f"disk image payload differs from build-manifest.json: {path}")
         files[path] = target
@@ -416,17 +416,45 @@ def fat_attributes(flags, directory=False):
     return (16 if directory else 0) | sum(bit for flag, bit in (("R", 1), ("H", 2), ("S", 4), ("A", 32)) if flag in flags)
 
 
-def boot_manifest_records(files, directories, tree, assignment):
+def boot_manifest_records(files, directories, tree, assignment, placement=None):
+    placement = placement or {}
     folded = {p.lower(): flags for p, flags in tree.items()}
     records = [{"path": p, "sha256": sha256_file(source), "size": Path(source).stat().st_size,
-                "component": assignment[p], "attributes": fat_attributes(folded.get(p.lower(), {"A"}))}
-               for p, source in sorted(files.items())]
+                "component": assignment[p], "attributes": fat_attributes(folded.get(p.lower(), {"A"})),
+                **({"physical_path": placement[p]} if p in placement else {})}
+               for p, source in sorted(files.items(), key=lambda row: placement.get(row[0], row[0]))]
     folders = []
     for path in directories:
-        components = {assignment[p] for p in files if p.lower().startswith(path.lower() + "/")}
+        components = {assignment[p] for p in files if placement.get(p, p).lower().startswith(path.lower() + "/")}
         folders.append({"path": path, "attributes": fat_attributes(folded.get(path.lower(), set()), True),
                         "component": next(iter(components)) if len(components) == 1 else "system"})
     return records, folders
+
+
+def native_boot_payloads(files, directories, work, epoch):
+    """Use the image planner, retaining logical catalogue and manifest names."""
+    layout = module("cd_native_image", ROOT / "scripts/native_layout_image.py")
+    def is_native(source):
+        with Path(source).open('rb') as stream:
+            return stream.read(4) == b'\x7fELF'
+    bundled = sorted({"/Programs/" + p.split("/")[2] for p in files
+                      if p.casefold().startswith("/programs/") and is_native(files[p])})
+    # Existing native directory inventories already name physical objects.
+    legacy = [d for d in directories if d.casefold()!='/ciukios' and not d.casefold().startswith('/ciukios/')]
+    _, planned, marker, report = layout.plan(files, legacy, bundled=bundled,
+                                            is_native=is_native)
+    # Keep source directory case and deduplicate the required empty skeleton.
+    folded = {d.casefold(): d for d in directories
+              if d.casefold()=='/ciukios' or d.casefold().startswith('/ciukios/')}
+    for directory in sorted(planned):
+        folded.setdefault(directory.casefold(), directory)
+    planned = set(folded.values())
+    marker_file = work / "NATIVE.LAY"
+    marker_file.write_bytes(marker)
+    os.utime(marker_file, (epoch, epoch))
+    files[layout.MARKER] = marker_file
+    report['placed'][layout.MARKER] = layout.MARKER
+    return planned, report['placed']
 
 
 def populate(volume, files, directories, readonly, epoch, attributes=None):
@@ -740,6 +768,10 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
             f"CIUKIOS.ZIP must hold the built revision {manifest['git_revision']}; the tree is at {head}")
     payloads = manifest["payloads"]
     by_path = {p["path"]: p for p in payloads}
+    native_layout = manifest.get("native_layout", {})
+    image_layout = native_layout.get("active_layout", 0)
+    require(type(image_layout) is int and image_layout in (0, 1), "unsupported source image layout")
+    input_placement = native_layout.get("placement", {}) if image_layout else {}
     private, skipped, private_dirs = private_selection(manifest, with_private_payloads)
     require("/system/BOOT.CFG" in by_path and "/system/VMM.ELF" in by_path, "disk payload lacks BOOT.CFG/VMM.ELF")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -765,7 +797,7 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         ready_only = {provisioning["seed"].casefold(), provisioning["state"].casefold()}
         files = stage_payloads(image, start, [p for p in payloads if p["path"] != "/system/BOOT.CFG"
                                               and p["path"].casefold() not in ready_only
-                                              and p["path"].casefold() not in skipped], stage, epoch)
+                                              and p["path"].casefold() not in skipped], stage, epoch, input_placement)
         # sec-k06 keeps the machine registry hives in the SYSTEM broker's tree
         # /System/Security/Registry/Machine: machine configuration that Setup
         # installs, like the default hives of a Windows Setup medium, not
@@ -795,6 +827,21 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
             os.utime(target, (epoch, epoch))
             files[path] = target
         check_setup_programs(files)
+        # Map attributes back to logical names for immutable file records.
+        # Directory records inventory physical objects, including empty ones.
+        physical_files = {input_placement.get(p, p).casefold() for p in by_path}
+        private_physical_dirs = {input_placement.get(d, d).casefold() for d in private_dirs}
+        directories = [p for p in tree if p != "/" and p.casefold() not in physical_files
+                       and p.casefold() != "/system/update/native.lay"
+                       and p.casefold() not in private_physical_dirs]
+        logical_tree = dict(tree)
+        folded_tree = {p.casefold(): flags for p, flags in tree.items()}
+        for logical in by_path:
+            logical_tree[logical] = folded_tree.get(input_placement.get(logical, logical).casefold(), {"A"})
+        placement = {}
+        if image_layout:
+            directories, placement = native_boot_payloads(files, directories, work, epoch)
+            logical_tree["/System"] = {"H", "S"}
         cd_paths = sorted({*files, "/system/RELEASE.JSON"})
         games = [p["name"] for p in manifest.get("games", {}).get("packages", [])]
         included_private = sorted(p for p in files if p.casefold() in private)
@@ -824,34 +871,40 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         release_path.write_text(json.dumps(release, indent=2, sort_keys=True) + "\n")
         os.utime(release_path, (epoch, epoch))
         files["/system/RELEASE.JSON"] = release_path
+        if image_layout:
+            placement["/system/RELEASE.JSON"] = "/CiukiOS/System/RELEASE.JSON"
         # mattrib prints FAT names (one case); the manifest keeps the build's.
         file_names = {p.lower(): p for p in by_path}
-        directories = sorted(name for name in tree if name != "/" and name.lower() not in file_names
-                             and name.casefold() not in private_dirs)
+        directories = sorted(directories)
         # FAT names are case-insensitive: the manifest's /System/... and
         # /system/... share the disk image's one directory (mattrib names).
         folded = {d.lower() for d in directories}
         for path in files:
             parent = path.rsplit("/", 1)[0]
             while parent:
-                require(parent.lower() in folded, f"directory missing in the disk image tree: {parent}")
+                if not image_layout:
+                    require(parent.lower() in folded, f"directory missing in the disk image tree: {parent}")
                 parent = parent.rsplit("/", 1)[0]
-        readonly = sorted(file_names[p.lower()] for p, flags in tree.items()
-                          if "R" in flags and p.lower() in file_names and file_names[p.lower()] in files)
-        boot_records, directory_records = boot_manifest_records(files, directories, tree, assignment)
+        readonly = sorted({file_names[p.lower()] for p, flags in logical_tree.items()
+                           if "R" in flags and p.lower() in file_names and file_names[p.lower()] in files})
+        boot_records, directory_records = boot_manifest_records(files, directories, logical_tree, assignment, placement)
         for record in boot_records:
             if record["path"].casefold() in private:
                 record["private"] = True
-        attributes = {r["path"]: r["attributes"] for r in (*boot_records, *directory_records)}
-        boot_image, part_count, plan = build_boot_image(work, files, directories, readonly, mbr_code, loader, epoch,
+        attributes = {r.get("physical_path", r["path"]): r["attributes"] for r in (*boot_records, *directory_records)}
+        disk_files = {placement.get(p, p): s for p, s in files.items()}
+        boot_image, part_count, plan = build_boot_image(work, disk_files, directories, readonly, mbr_code, loader, epoch,
                                                         bi.initialize_blackbox, attributes)
-        facts, fsck = check_boot_image(boot_image, part_count, mbr_code, loader, files, epoch)
+        facts, fsck = check_boot_image(boot_image, part_count, mbr_code, loader, disk_files, epoch)
         boot_sha = sha256_file(boot_image)
         shutil.move(boot_image, iso_tree_dir / BOOT_IMAGE)
         for p in [iso_tree_dir, *iso_tree_dir.rglob("*")]:
             os.utime(p, (epoch, epoch))
         # Manifest copy on the ISO: everything except the ISO's own identity.
-        iso_records = [{"path": p, "sha256": sha256_file(s), "size": s.stat().st_size, "attributes": 32} for p, s in sorted(iso_files.items())]
+        iso_records = [{"path": p, "sha256": sha256_file(s), "size": s.stat().st_size, "attributes": 32,
+                        **({"physical_path": "/CiukiOS/System/Sources/" + p[len("SOURCES/"):]}
+                           if image_layout and p.startswith("SOURCES/") else {})}
+                       for p, s in sorted(iso_files.items())]
         cd = {
             "schema_version": 1,
             "build": {"version": manifest["version"], "version_full": manifest.get("version_full", "unknown"),
@@ -866,6 +919,7 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
                       "tools": {"xorriso": subprocess.run(["xorriso", "-version"], capture_output=True, text=True).stdout.splitlines()[0],
                                 "mtools": subprocess.run(["mtools", "--version"], capture_output=True, text=True).stdout.splitlines()[0]}},
             "boot_image": {"file": "ciukios-setup-boot.img", "iso_path": BOOT_IMAGE, "sha256": boot_sha,
+                           "image_layout": image_layout,
                            "image_sectors": PART_LBA + part_count, "bytes": (PART_LBA + part_count) * SECTOR,
                            "iso_blocks": (PART_LBA + part_count) // 4, "partition_start": PART_LBA, "partition_sectors": part_count,
                            "signature": f"0x{SETUP_SIGNATURE:08X}", "start_chs": facts["start_chs"], "end_chs": facts["end_chs"],

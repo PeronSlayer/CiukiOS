@@ -21,4 +21,7 @@ void disk_fmt_root_first(uint8_t out[512], uint16_t date, uint16_t time);
 /* Content of one planned sector: lba is relative to the range start. */
 void disk_range_sector(const struct disk_plan *, const struct disk_range *, uint32_t index,
                        const void *loader, uint8_t out[512]);
+/* Setup-only, after P1 and before P2. Borrowed, validated marker bytes stay
+ * live through P5. NULL/0 keeps the legacy layout. No public SDK ABI change. */
+int disk_setup_native(const void *, uint32_t);
 #endif

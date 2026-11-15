@@ -179,10 +179,11 @@ static int record(struct reader *r, char drive, bool directory)
     if (take(r,'{')) return -EINVAL;
     do {
         if (string(r,key,sizeof(key)) || take(r,':')) return -EINVAL;
-        unsigned bit = !strcmp(key,"path") ? 1 : !strcmp(key,"size") ? 2 : !strcmp(key,"sha256") ? 4 : !strcmp(key,"component") ? 8 : !strcmp(key,"attributes") ? 16 : 0;
+        unsigned bit = !strcmp(key,"path") ? 1 : !strcmp(key,"size") ? 2 : !strcmp(key,"sha256") ? 4 : !strcmp(key,"component") ? 8 : !strcmp(key,"attributes") ? 16 : !strcmp(key,"physical_path") ? 32 : 0;
         if (bit && (seen&bit)) return -EINVAL;
         seen|=bit; int e=0;
         if (bit==1) e=string(r,f.path,sizeof(f.path));
+        else if (bit==32) e=string(r,f.physical_path,sizeof(f.physical_path));
         else if (bit==2) e=number(r,&f.size);
         else if (bit==4) { e=string(r,value,sizeof(value)); if (!e) e=st_hex_decode(value,f.sha); }
         else if (bit==8) { e=string(r,value,sizeof(value)); if (!e && !(f.component=component(value))) e=-EINVAL; }
@@ -193,6 +194,7 @@ static int record(struct reader *r, char drive, bool directory)
         if (take(r,',')) return -EINVAL;
     } while (true);
     if (!(seen&1) || (!directory && ((seen&7)!=7 || !f.component)) || !st_path_valid(f.path)) return -EINVAL;
+    if ((seen&32) && !st_path_valid(f.physical_path)) return -EINVAL;
     if (drive=='D' && strncmp(f.path,"SOURCES/",8)) return 0;
     if (directory) r->m->directories++; else r->m->files++;
     return r->visit ? r->visit(r->ctx,&f) : 0;
@@ -228,6 +230,7 @@ static int object(struct reader *r, unsigned kind)
         else if (kind==2 && !strcmp(key,"boot_cfg_sha256")) { bit=64; e=string(r,r->m->boot_template_sha,65); }
         else if (kind==2 && !strcmp(key,"files")) { bit=8; r->lists++; e=records(r,'C',false); }
         else if (kind==2 && !strcmp(key,"directories")) { bit=16; e=records(r,'C',true); }
+        else if (kind==2 && !strcmp(key,"image_layout")) { bit=128; uint64_t n=0; e=number(r,&n); if(n>1)e=-EINVAL; r->m->image_layout=(unsigned)n; }
         else e=skip(r,1);
         if (e) return e;
         if (bit && (seen&bit)) return -EINVAL;

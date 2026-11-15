@@ -8,6 +8,7 @@
 #include <ciuki/setup_mode.h>
 #include <ciuki/kernel.h>
 #include "fs/fake.h"
+#include "native_namespace.h"
 #include "../../apps/setup/setup_info.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -328,6 +329,7 @@ static void test_setup_storage(const char *iso, const char *blank, const char *f
     /* Reads through the VFS: C:, D:, E:; a write attempt on C: and E: fails. */
     struct vfs_table table;
     CHECK(!vfs_table_init(&s->vfs, &table, 2));
+    CHECK(native_layout_probe(&s->vfs,2)>=0);
     char buffer[200] = { 0 }; size_t done = 0;
     int h = vfs_open(&table, "C:/SYSTEM/BOOT.CFG", VFS_READ, VFS_DENY_NONE, 0);
     CHECK(h >= 0 && !vfs_read(&table, h, buffer, sizeof(buffer) - 1, &done) && !strcmp(buffer, options));
@@ -352,6 +354,7 @@ static void test_setup_storage(const char *iso, const char *blank, const char *f
     h = vfs_open(&table, "E:/OCCUPIED.TXT", VFS_READ | VFS_WRITE, VFS_DENY_NONE, 0);
     if (h >= 0) { size_t wrote = 0; CHECK(vfs_write(&table, h, "x", 1, &wrote) != 0 || wrote == 0); vfs_close(&table, h); }
     vfs_table_destroy(&table);
+    native_layout_release(&s->vfs);
     (void)storage_writeback(s, fs_now_ms() + 60000);   /* nothing may become dirty */
     CHECK(!storage_shutdown(s));
     for (unsigned i = 0; i < 3; i++) CHECK(fake_writes(&disks[i]) == 0);

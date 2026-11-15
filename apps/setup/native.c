@@ -228,7 +228,9 @@ static int disks(void *c,struct st_disk *out,unsigned cap)
                 const struct disk_volume *vol=&e->volume[k];v->letter=vol->letter;memcpy(v->label,vol->label,sizeof(v->label));
                 snprintf(v->fs,sizeof(v->fs),vol->fs==7?"NTFS":"FAT%u",vol->fs);
                 char name[64],state[1024];size_t length=0;snprintf(name,sizeof(name),"%c:\\SYSTEM\\SETUP.STATE",vol->letter);
-                if(!read_file(NULL,name,state,sizeof(state)-1,&length)){
+                int state_error=read_file(NULL,name,state,sizeof(state)-1,&length);
+                if(state_error==-ENOENT){snprintf(name,sizeof(name),"%c:\\CiukiOS\\System\\SETUP.STATE",vol->letter);state_error=read_file(NULL,name,state,sizeof(state)-1,&length);}
+                if(!state_error){
                     state[length]=0;const char *phase=strstr(state,"phase=installed"),*sha=strstr(state,"release=");
                     if(phase && (phase==state||phase[-1]=='\n'||phase[-1]==' '))d->install=ST_INSTALL_DONE;
                     else d->install=ST_INSTALL_INCOMPLETE;
@@ -286,8 +288,10 @@ static int repair_io(void *c,char letter,struct acct_io *out)
 {
     (void)c;if(letter<'E'||letter>'Z')return -EINVAL;
     /* Sized from the format: the host tests prefix a long temporary root. */
-    char base[sizeof(ST_NATIVE_ROOT "/mnt/x/System/Security")];int n=snprintf(base,sizeof(base),ST_NATIVE_ROOT "/mnt/%c/System/Security",letter-'A'+'a');
+    char base[sizeof(ST_NATIVE_ROOT "/mnt/x/CiukiOS/System/Security")];int n=snprintf(base,sizeof(base),ST_NATIVE_ROOT "/mnt/%c/System/Security",letter-'A'+'a');
     if(n<0||(size_t)n>=sizeof(base))return -ENAMETOOLONG;
+    struct stat info;
+    if(stat(base,&info) && errno==ENOENT)snprintf(base,sizeof(base),ST_NATIVE_ROOT "/mnt/%c/CiukiOS/System/Security",letter-'A'+'a');
     return acct_io_posix(&repair_state,base,out);
 }
 /* fx-bc-st2: System Recovery reads the recovery set and writes the chosen
