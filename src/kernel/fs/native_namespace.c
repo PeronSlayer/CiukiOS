@@ -213,6 +213,53 @@ bool nl_namespace_root_hidden(const struct nl_namespace *n,const char *name)
     }
     return false;
 }
+/* img53L: nested machine views (/Programs/<bundled entry>, a native command
+ * out of /Windows/COMMAND) are children of their logical parent. A listing of
+ * the physical directory that parent resolves to shows them after its own
+ * entries, so readdir/FindFirst of a logical folder lists every name that
+ * open/stat/exec of "<folder>/<name>" resolves (docs/validation/img53L-launch.md). */
+static const struct nl_ns_view *child_view(const struct nl_namespace *n,const char *directory,
+                                           const struct nl_ns_view *v,const char *name)
+{
+    if(v->scope!=NL_NS_MACHINE || (v->flags&NL_NS_TOMBSTONE) || !nested(v->source+1)) return 0;
+    const char *leaf=v->source+v->length; while(leaf[-1]!='/') leaf--;
+    if(name && !path_equal(leaf,name)) return 0;
+    size_t k=(size_t)(leaf-1-v->source); char parent[NL_NS_PATH],mapped[NL_NS_PATH+1];
+    memcpy(parent,v->source,k); parent[k]=0;
+    if(nl_namespace_map(n,0,0,parent,mapped,NL_NS_PATH)<0 || !path_equal(mapped,directory)) return 0;
+    /* A view onto its own physical spelling (a pinned anchor) is listed by
+     * the directory itself. */
+    size_t m=strlen(mapped),l=strlen(leaf);
+    if(m+1+l<sizeof(mapped) && strlen(v->target)==m+(m>1)+l) {
+        char self[2*NL_NS_PATH+2]; memcpy(self,mapped,m); size_t at=m; if(m>1) self[at++]='/';
+        memcpy(self+at,leaf,l+1);
+        if(path_equal(self,v->target)) return 0;
+    }
+    return v;
+}
+const char *nl_namespace_child_view(const struct nl_namespace *n,const char *directory,unsigned index,const char **target)
+{
+    if(!n || !directory || *directory!='/') return 0;
+    for(unsigned i=0;i<n->count;i++) {
+        const struct nl_ns_view *v=child_view(n,directory,n->views[i],0);
+        if(!v) continue;
+        const char *leaf=v->source+v->length; while(leaf[-1]!='/') leaf--;
+        /* Two spellings of one folder (/System/Update and the anchor's
+         * /CiukiOS/System/Update) list the name once: the first view. */
+        bool repeated=false;
+        for(unsigned j=0;j<i && !repeated;j++) repeated=child_view(n,directory,n->views[j],leaf)!=0;
+        if(repeated || index--) continue;
+        if(target) *target=v->target;
+        return leaf;
+    }
+    return 0;
+}
+bool nl_namespace_child_hidden(const struct nl_namespace *n,const char *directory,const char *name)
+{
+    if(!n || !directory || *directory!='/' || !name) return false;
+    for(unsigned i=0;i<n->count;i++) if(child_view(n,directory,n->views[i],name)) return true;
+    return false;
+}
 int native_layout_bind(struct vfs *v,unsigned drive,const struct nl_namespace *n)
 {
     if(!v || drive>=26 || !n || !n->generation || !n->count) return -EINVAL;

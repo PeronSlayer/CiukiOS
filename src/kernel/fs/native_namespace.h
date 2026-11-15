@@ -68,6 +68,12 @@ int native_layout_map(const struct nl_namespace *,const struct security_subject 
 const char *nl_namespace_root_view(const struct nl_namespace *,unsigned index);
 const char *nl_namespace_root_target(const struct nl_namespace *,unsigned index);
 bool nl_namespace_root_hidden(const struct nl_namespace *,const char *name);
+/* img53L: nested machine views listed under the physical directory their
+ * logical parent resolves to (directory: absolute physical path). The n-th
+ * such view's leaf name (and target), and whether a physical entry of that
+ * directory is hidden behind one of them. */
+const char *nl_namespace_child_view(const struct nl_namespace *,const char *directory,unsigned index,const char **target);
+bool nl_namespace_child_hidden(const struct nl_namespace *,const char *directory,const char *name);
 /* The single installed namespace of the system volume. Bound before any
  * client or service resolves a path on it; never rebound while clients run. */
 struct vfs;
