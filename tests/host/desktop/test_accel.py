@@ -69,7 +69,10 @@ class AccelerationTests(unittest.TestCase):
                         "-include", str(ROOT / "tests/host/desktop/paint_probe.h"),
                         "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
                         *map(str, sources), "-o", str(out / "desktop_accel_test")], check=True)
-        subprocess.run([str(out / "desktop_accel_test")], check=True, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+        for queued in (False, True):
+            subprocess.run([str(out / "desktop_accel_test")], check=True,
+                           env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0",
+                                **({"CIUKI_TEST_QUEUED": "1"} if queued else {})})
 
     def test_selftest_frames(self):
         # fx-selftest2: the desktop's self-test display scripts through the

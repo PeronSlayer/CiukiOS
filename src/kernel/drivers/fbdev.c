@@ -1719,7 +1719,8 @@ static void batch_count(void *arg, unsigned opcode, bool native)
 { (void)arg; display_driver_command_count(opcode,native); }
 static struct display_batch_ops batch_ops(struct display_batch *b)
 {
-    return (struct display_batch_ops){b,batch_begin,batch_native,batch_sync,batch_recovery,batch_end,batch_tile,batch_cancelled,batch_count};
+    return (struct display_batch_ops){b,batch_begin,batch_native,batch_sync,batch_recovery,batch_end,batch_tile,batch_cancelled,batch_count,
+        .queued_native=acceleration && acceleration->queued_commands};
 }
 int fbdev_batch_execute(struct display_batch *b)
 {

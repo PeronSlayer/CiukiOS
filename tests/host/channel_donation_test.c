@@ -359,6 +359,44 @@ static void ordinary_turns(void)
     puts("IPC ordinary: notification -> RPC, queued requests and duplex callback waits donate in each read direction and retire on readable data PASS");
 }
 
+static void explicit_reply_idle_server(void)
+{
+    ipc_setup(); int32_t ends[2]; CHECK(!channel_pair(&client,ends));
+    struct channel *c=desktop_fd(&client,ends[0])->u.endpoint.channel;
+    select_task(&normal); CHECK(channel_recv(&client,ends[1],8192,DONTWAIT)==-EAGAIN);
+    select_task(&ui);
+    user_messages[0]=(struct ciuki_message){.length=1};
+    for (unsigned turn=0;turn<3;turn++) {
+        task_set_inherited(&ui,15);
+        CHECK(!channel_send(&client,ends[0],4096,0));
+        CHECK(channel_recv(&client,ends[0],8192,DONTWAIT)==-EAGAIN);
+        CHECK(normal.inherited_priority==15);
+        select_task(&normal); CHECK(channel_recv(&client,ends[1],8192,DONTWAIT)==1);
+        CHECK(!channel_send(&client,ends[1],4096,DONTWAIT|CIUKI_CHANNEL_REPLY));
+        CHECK(!ui.depends_on && !normal.inherited_priority && !c->outbound[0] && !c->outbound[1]);
+        /* The old unmarked reply made this idle read boost the game to 15. */
+        task_set_inherited(&ui,0);
+        task_set_inherited(&normal,15);
+        CHECK(channel_recv(&client,ends[1],8192,DONTWAIT)==-EAGAIN);
+        CHECK(!normal.depends_on && !ui.inherited_priority && ui.effective_priority==9);
+        select_task(&ui); CHECK(channel_recv(&client,ends[0],8192,DONTWAIT)==1);
+        task_set_inherited(&normal,0);
+    }
+    /* A reply already enqueued retires its own credit only. Receiving it
+     * must not consume a newer request's credit (two overlapping turns). */
+    CHECK(!channel_send(&client,ends[0],4096,0));
+    select_task(&normal); CHECK(channel_recv(&client,ends[1],8192,DONTWAIT)==1);
+    CHECK(!channel_send(&client,ends[1],4096,DONTWAIT|CIUKI_CHANNEL_REPLY));
+    select_task(&ui); CHECK(!channel_send(&client,ends[0],4096,0));
+    CHECK(c->outbound[0]==1);
+    CHECK(channel_recv(&client,ends[0],8192,DONTWAIT)==1 && c->outbound[0]==1);
+    CHECK(channel_recv(&client,ends[0],8192,DONTWAIT)==-EAGAIN && ui.depends_on==&normal);
+    select_task(&normal); CHECK(channel_recv(&client,ends[1],8192,DONTWAIT)==1);
+    CHECK(!channel_send(&client,ends[1],4096,DONTWAIT|CIUKI_CHANNEL_REPLY) && !c->outbound[0]);
+    select_task(&ui); CHECK(channel_recv(&client,ends[0],8192,DONTWAIT)==1 && !ui.depends_on);
+    task_set_inherited(&ui,0); finish(); CHECK(!dependents && !owned_queues);
+    puts("fx-savage2dq ordinary reply: live level-15 request, enqueue retires credit, idle w32srv read cannot donate back to game PASS");
+}
 static void boost_decay_and_admitted_end(void)
 {
     ipc_setup(); int32_t reg[2],acct[2];service_pair(reg,&normal);service_pair(acct,&accounts);
@@ -548,7 +586,7 @@ int main(int argc,char **argv)
         return 0;
     }
     nested_polling();multiple_waiters_and_lifetimes();blocking_and_cycle();handler_identity();
-    polling_and_owned_wait();send_then_poll();ordinary_turns();boost_decay_and_admitted_end();
+    polling_and_owned_wait();send_then_poll();ordinary_turns();explicit_reply_idle_server();boost_decay_and_admitted_end();
     maximum_graph_costs();
     unsigned idle_ms=rpc_replay(false,true),loaded_ms=rpc_replay(true,true),without_ms=rpc_replay(true,false);
     CHECK(idle_ms==4 && loaded_ms<=idle_ms+4 && without_ms>=3*loaded_ms);

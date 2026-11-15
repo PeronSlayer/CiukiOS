@@ -25,6 +25,7 @@ struct display_batch_ops {
     void (*tile)(void *);
     bool (*cancelled)(void *);
     void (*count)(void *, unsigned, bool);
+    bool queued_native; /* native success may need sync before prefix completion */
 };
 /* Header/structure checks before target resolution; then complete preflight.
  * Caller owns blob and resolved targets through terminal completion. */
