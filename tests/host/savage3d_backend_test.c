@@ -1161,10 +1161,45 @@ static void mesa_transfers3d(void)
     }
     puts("Mesa attachment transfers: full-height front/back/depth, RGB565/RGBA8888 x D16/D24, physical rows and guard sentinel PASS");
 }
+static void mesa_submit3d(void)
+{
+    for (unsigned variant=0;variant<3;variant++) {
+        prepare(32);m.exact_clock=true;count3d=need3d=writes3d=0;
+        gpu3d=(struct savage3d_device){.engine=&test_engine,.qualified=true,.generation=42,
+            .heap={0x800000,sizeof(ram3d)},.memory={0,memory_read3d,memory_write3d,lock3d,unlock3d}};
+        test_engine.render3d_qualified=true;test_engine.io.write32=write_engine3d;
+        struct mesa_drm_config c={.width=64,.height=32,.color_bits=32,.depth_bits=16,
+            .heap_first=0x800000,.heap_bytes=sizeof(ram3d),.front=0x801000};
+        m.reg[0x8128/4]=0x12345678u;m.reg[SAVAGE3D_BCI_POWER/4]=0x3f00u;
+        const uint32_t words[]={0x4bcc8c00,c.front,0x11200040,0xffabcdef,0,0x00020002};
+        memset(ram3d,0x71,sizeof(ram3d));
+        bad_restore3d=variant==1;draw3d=bad_restore3d ? 1 : 0;
+        m.event_wrong=variant==2;
+        unsigned before=m.event_reads;
+        int e=savage3d_mesa_submit(&gpu3d,&c,words,ARRAY_SIZE(words));
+        if (!variant) {
+            CHECK(!e && !gpu3d.dirty && !gpu3d.lost && !locks);
+            CHECK(m.reg[0x8128/4]==0x12345678u && m.reg[SAVAGE3D_BCI_POWER/4]==0x3f00u);
+            for (unsigned i=0;i<4;i++) CHECK(!m.reg[(0x8170+i*4)/4]);
+            CHECK(load3d(destination3d(c.front,256,4,0,0),4)==0xffabcdefu);
+            CHECK(load3d(c.front-4,4)==0x71717171u);
+            printf("Q3PERF_OWNER payload_words=6 mmio_words=%u completion_event_reads=%u mask_restored=1 descriptors_restored=1 power_restored=1\n",
+                writes3d,m.event_reads-before);
+        } else {
+            CHECK(e && test_engine.quarantined && !locks);
+            CHECK(variant==2 || gpu3d.lost); /* a proven reset may contain the 3D fault */
+            unsigned emitted=writes3d;
+            CHECK(savage3d_mesa_submit(&gpu3d,&c,words,ARRAY_SIZE(words))==-ENODEV && writes3d==emitted);
+        }
+        bad_restore3d=false;finish();
+    }
+    puts("Mesa submission: shared mask/descriptors/power restored after completion, failed restore and wrong event quarantine, lost-device no-write PASS");
+}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
     if(argc==2 && !strcmp(argv[1],"mesa-transfer")) { mesa_transfers3d();return failures?1:0; }
+    if(argc==2 && !strcmp(argv[1],"mesa-submit")) { mesa_submit3d();return failures?1:0; }
     /* The existing cases test the precision oracle itself; "nogate" runs the
      * owner's 2026-11-10 default (oracle off, diagnostics only). */
     savage3d_precision_gate=!(argc==2 && !strcmp(argv[1],"nogate"));
