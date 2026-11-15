@@ -3103,6 +3103,31 @@ struct ciuki_file_info {
 #define CIUKI_RECOVERY_ENABLE 2u
 #define CIUKI_RECOVERY_SCANDISK 3u
 #define CIUKI_RECOVERY_REPORT 4u
+#define CIUKI_RECOVERY_SCAN_PROGRESS 14u
+/* Live fixed-volume integrity gate. QUERY is unprivileged. SKIP and START
+ * require administrator/SYSTEM and storage broker permission. START resumes
+ * a skipped check; it never overrides a hard read-only cause. No disk I/O
+ * is performed by these controls; the storage worker owns bounded steps. */
+#define CIUKI_SCAN_PROGRESS_VERSION 1u
+#define CIUKI_SCAN_QUERY 0u
+#define CIUKI_SCAN_SKIP 1u
+#define CIUKI_SCAN_START 2u
+#define CIUKI_SCAN_IDLE 0u
+#define CIUKI_SCAN_CHECKING 1u
+#define CIUKI_SCAN_SKIPPED 2u
+#define CIUKI_SCAN_READY 3u
+#define CIUKI_SCAN_FAILED 4u
+struct ciuki_scan_progress {
+    uint32_t version; /* 0 */
+    uint32_t size; /* 4 */
+    uint32_t drive; /* 8: 0 = A: */
+    uint32_t action; /* 12: QUERY, SKIP, START */
+    uint32_t state; /* 16: IDLE, CHECKING, SKIPPED, READY, FAILED */
+    uint32_t percent; /* 20: monotonic per check, 100 only after write admission */
+    uint32_t elapsed_ms; /* 24: wall time since this check started */
+    int32_t result; /* 28: 0 or negative filesystem error */
+};
+_Static_assert(sizeof(struct ciuki_scan_progress)==32,"ScanDisk progress ABI");
 #define CIUKI_RECOVERY_VALID 1u
 #define CIUKI_RECOVERY_AUTHORITY 2u
 #define CIUKI_RECOVERY_COMPLETE 4u

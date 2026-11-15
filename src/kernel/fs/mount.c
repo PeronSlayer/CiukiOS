@@ -1558,6 +1558,54 @@ void storage_scandisk_policy(struct storage *s, uint32_t flags, bool autoscan_di
 {
     s->scandisk_skip=!!(flags & CBI_F_SCANDISK_SKIP) || autoscan_disabled;
 }
+static void scan_state(struct storage_volume *v, unsigned state, int result)
+{
+    v->scan_state=state;v->scan_result=result;
+    v->scan_elapsed_ms=fs_now_ms()-v->scan_started_ms;
+    if (state==CIUKI_SCAN_READY) v->scan_percent=100;
+    klog("[scandisk] progress drive=%c state=%u percent=%u elapsed_ms=%u result=%d",
+         'A'+v->drive,state,v->scan_percent,v->scan_elapsed_ms,result);
+}
+int storage_scan_progress(struct storage *s, unsigned d, struct ciuki_scan_progress *r)
+{
+    if (!s || !r || d>=26 || r->action>CIUKI_SCAN_START) return -FS_EINVAL;
+    if (!s->ready) return -FS_ENOENT;
+    unsigned action=r->action;
+    vfs_lock(&s->vfs,vfs_drive_mask(d));
+    struct storage_volume *v=storage_volume(s,d);
+    int e=0;
+    if (!v || (!v->fat.mounted && !(action==CIUKI_SCAN_QUERY && v->scan_state==CIUKI_SCAN_FAILED)) ||
+        v->removable || v->optical || s->stopped) e=-FS_ENOENT;
+    else if (action!=CIUKI_SCAN_QUERY) {
+        if (s->setup_mode || s->writer_error || v->error || v->formatting ||
+            v->fat.writable_session || !v->fat.readonly || !v->write_requested ||
+            !v->part.parent || v->write_generation!=v->part.parent->media_generation)
+            e=-FS_EBUSY;
+        else if (action==CIUKI_SCAN_SKIP) {
+            if (v->scan_state!=CIUKI_SCAN_CHECKING && v->scan_state!=CIUKI_SCAN_SKIPPED) e=-FS_EINVAL;
+            else { v->fat.skip_recovery=true;scan_state(v,CIUKI_SCAN_SKIPPED,0); }
+        } else if (v->scan_state!=CIUKI_SCAN_SKIPPED && v->scan_state!=CIUKI_SCAN_CHECKING) e=-FS_EINVAL;
+        else {
+            e=v->fat.type==32 ? fat_check_start(&v->fat) : 0;
+            if (!e) {
+                v->fat.skip_recovery=false;v->census_next_ms=0;
+                scan_state(v,CIUKI_SCAN_CHECKING,0);
+            }
+        }
+    }
+    if (!e) {
+        memset(r,0,sizeof(*r));r->version=CIUKI_SCAN_PROGRESS_VERSION;r->size=sizeof(*r);
+        r->drive=d;r->action=action;r->state=v->scan_state;r->percent=v->scan_percent;
+        r->result=v->scan_result;
+        r->elapsed_ms=v->scan_state==CIUKI_SCAN_CHECKING ? fs_now_ms()-v->scan_started_ms : v->scan_elapsed_ms;
+        if (r->state==CIUKI_SCAN_READY && (v->error || v->fat.readonly)) {
+            r->state=CIUKI_SCAN_FAILED;r->result=v->error ? v->error : -FS_EROFS;
+        }
+    }
+    vfs_unlock(&s->vfs);
+    if (!e && action!=CIUKI_SCAN_QUERY) { fs_event_wake(&s->vfs.volume_changed);cache_writer_kick(&s->cache); }
+    return e;
+}
 int storage_enable_write(struct storage *s, unsigned d)
 {
     struct storage_volume *v = storage_volume(s, d);
@@ -1572,9 +1620,19 @@ int storage_enable_write(struct storage *s, unsigned d)
      * worker opens the write session only after the full integrity gate. */
     vfs_lock(&s->vfs,vfs_drive_mask(d));
     refresh_volume(v);
-    if (!v->removable) v->fat.skip_recovery=s->scandisk_skip;
+    if (v->write_requested && v->write_generation!=v->io.media_generation) {
+        vfs_unlock(&s->vfs);return -FS_EIO;
+    }
+    if (!v->removable && v->scan_state==CIUKI_SCAN_SKIPPED) { vfs_unlock(&s->vfs);return 0; }
+    if (!v->removable && v->scan_state==CIUKI_SCAN_IDLE) v->fat.skip_recovery=s->scandisk_skip;
     v->write_requested=true;v->write_generation=v->io.media_generation;
     bool pending=v->fat.mount_pending;
+    if (!v->removable && v->scan_state==CIUKI_SCAN_IDLE && (pending || (s->scandisk_skip &&
+        (v->fat.ro_reasons&(FAT_RO_DIRTY|FAT_RO_IO_FLAG|FAT_RO_LOST))))) {
+        v->scan_started_ms=fs_now_ms();v->scan_percent=0;
+        scan_state(v,s->scandisk_skip ? CIUKI_SCAN_SKIPPED : CIUKI_SCAN_CHECKING,0);
+        if (s->scandisk_skip) { vfs_unlock(&s->vfs);return 0; }
+    }
     vfs_unlock(&s->vfs);
     if (pending) return 0;
 #ifndef FS_HOST
@@ -1658,7 +1716,8 @@ static bool census_owned(struct storage *s,struct storage_volume *v,unsigned d)
     for (unsigned i=0;i<STORAGE_DISKS;i++) if (s->raw[i].dev==v->part.parent &&
         (s->raw[i].lease.state==CIUKI_DISK_LEASE_HELD ||
          s->raw[i].lease.state==CIUKI_DISK_LEASE_PUBLISHED || s->raw[i].lease.io_active)) return false;
-    return !v->fat.mount_pending || (v->write_requested && v->disk<STORAGE_DISKS &&
+    bool admission=v->fat.mount_pending || (v->scan_state==CIUKI_SCAN_CHECKING && v->fat.type!=32);
+    return !admission || (v->write_requested && v->disk<STORAGE_DISKS &&
         s->raw[v->disk].dev==v->part.parent && v->write_generation==v->part.parent->media_generation);
 }
 /* Run only after publication and without namespace/volume locks. Taking the
@@ -1724,6 +1783,7 @@ void storage_boot_services_start(struct storage *s,bool disk_log,bool paging)
 void storage_system_volume_settle(struct storage *s, struct storage_volume *v)
 {
     if (!s || !v || !v->fat.mount_pending || !v->write_requested) return;
+    if (v->scan_state==CIUKI_SCAN_SKIPPED) return;
     uint32_t began=fs_now_ms(), steps=0;
     /* Ownership walks directories as well as FAT sectors. A FAT-size turn
      * estimate can stop a healthy dirty volume before its proof finishes.
@@ -1750,7 +1810,9 @@ uint32_t storage_writer_wait_ms(struct storage *s, uint32_t now)
     vfs_lock(&s->vfs,0);
     for (unsigned d=0;d<26;d++) {
         const struct storage_volume *v=&s->volumes[d];
-        if (!v->present || (!v->fat.census && !v->fat.layout_probe_pending) || !v->fat.mounted) continue;
+        bool small_resume=v->scan_state==CIUKI_SCAN_CHECKING && v->fat.type!=32;
+        if (!v->present || v->scan_state==CIUKI_SCAN_SKIPPED ||
+            (!v->fat.census && !v->fat.layout_probe_pending && !small_resume) || !v->fat.mounted) continue;
         int32_t left=(int32_t)(v->census_next_ms-now);
         uint32_t delay=!v->census_next_ms || left<=0 ? 1u : (uint32_t)left;
         if (delay<wait) wait=delay;
@@ -1767,20 +1829,24 @@ unsigned storage_census_service(struct storage *s, uint32_t now)
         if (!__atomic_load_n(&s->volumes[d].present,__ATOMIC_RELAXED)) continue;
         vfs_lock(&s->vfs,0);
         struct storage_volume *v=&s->volumes[d];
-        bool due=v->present && (v->fat.census || v->fat.layout_probe_pending) && v->fat.mounted &&
+        bool paused=v->scan_state==CIUKI_SCAN_SKIPPED;
+        bool small_resume=v->scan_state==CIUKI_SCAN_CHECKING && v->fat.type!=32;
+        bool work=v->fat.census || v->fat.layout_probe_pending || small_resume;
+        bool due=v->present && !paused && work && v->fat.mounted &&
             (!v->census_next_ms || (int32_t)(now-v->census_next_ms)>=0);
-        bool counting=v->present && (v->fat.census || v->fat.layout_probe_pending);
+        bool counting=v->present && !paused && work;
         bool contended=due && s->vfs.diagnostic_waiters[d];
         if (contended) { v->census_next_ms=now+CENSUS_YIELD_MS; v->census_yields++; }
         vfs_unlock(&s->vfs);
         if (!due || contended) { running+=counting; continue; }
         vfs_lock(&s->vfs,vfs_drive_mask(d)); vfs_tag_locked(&s->vfs,"census"); vfs_site_locked(&s->vfs,"mount");
         int e=1; uint32_t began=fs_now_ms();
-        if ((v->fat.census || v->fat.layout_probe_pending) && census_owned(s,v,d)) {
+        bool integrity=v->fat.mount_pending || small_resume;
+        if (v->scan_state!=CIUKI_SCAN_SKIPPED && (v->fat.census || v->fat.layout_probe_pending || small_resume) && census_owned(s,v,d)) {
             refresh_volume(v);
             struct fs_request_scope scope; fs_request_enter(&scope,&census_request);
-            bool integrity=v->fat.mount_pending;
-            e=VFS_IO(&s->vfs,fat_census_step(&v->fat,64));
+            e=small_resume ? VFS_IO(&s->vfs,fat_enable_write(&v->fat)) :
+                VFS_IO(&s->vfs,fat_census_step(&v->fat,64));
             if (integrity && e<0) v->error=e;
             if (integrity && !v->fat.mount_pending) {
                 v->read_gate=!(v->fat.ro_reasons&~(FAT_RO_REQUEST|FAT_RO_DURABILITY|FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG));
@@ -1790,16 +1856,38 @@ unsigned storage_census_service(struct storage *s, uint32_t now)
                 }
                 fs_event_wake(&s->vfs.volume_changed);
             }
+            if (integrity) {
+                unsigned previous=v->scan_percent;
+                unsigned percent=fat_census_percent(&v->fat);
+                if (percent>99) percent=99;
+                if (percent>v->scan_percent) v->scan_percent=percent;
+                if (e<0 || (!v->fat.mount_pending && v->fat.readonly))
+                    scan_state(v,CIUKI_SCAN_FAILED,e<0 ? e : -FS_EROFS);
+                else if (!v->fat.mount_pending) scan_state(v,CIUKI_SCAN_READY,0);
+                else if (previous/10!=v->scan_percent/10 || !(v->scan_elapsed_ms/2000==
+                         (fs_now_ms()-v->scan_started_ms)/2000)) scan_state(v,CIUKI_SCAN_CHECKING,0);
+            }
             fs_request_leave(&scope);
             if (e<0) {
                 klog("[storage] free_count drive=%c result=%d state=abandoned",'A'+d,e);
                 fat_census_end(&v->fat);
+                if (integrity) { v->fat.mount_pending=false;v->fat.scan_deferred=true; }
             }
+        } else if (integrity && v->write_requested && v->scan_state==CIUKI_SCAN_CHECKING &&
+            (v->error || s->writer_error || !v->part.parent || v->part.parent->quarantined ||
+             v->write_generation!=v->part.parent->media_generation)) {
+            /* A replaced/failed device cannot acquire authorization later.
+             * Report a terminal outcome instead of a permanent pending gate.
+             * Disk editor leases remain temporary and retry after release. */
+            if (!v->error) v->error=-FS_EIO;
+            scan_state(v,CIUKI_SCAN_FAILED,v->error);
+            fat_census_end(&v->fat);v->fat.mount_pending=false;
         }
         uint32_t spent=fs_now_ms()-began;
-        /* At most a quarter of the medium's time: one contiguous FAT
-         * window or resumable integrity/recovery step, then other work. */
-        v->census_next_ms=fs_now_ms()+3*spent+20;
+        /* Write admission is visible foreground work. Yield one tick after
+         * each bounded turn; a waiting drive user still wins above. An
+         * ordinary free-count census keeps its 25% maintenance duty. */
+        v->census_next_ms=fs_now_ms()+(integrity ? 1u : 3*spent+20);
         if (!e) running++;
         vfs_unlock(&s->vfs);
         fs_service();
@@ -2188,9 +2276,11 @@ bool storage_readonly_info(unsigned drive, char *text, unsigned bytes)
     /* An intentional read-only probe/reopen is not a failed write gate
      * (lead review of fx-scandiskskip: keep the exemption, or every
      * requested read-only volume appears quarantined in the inventory). */
-    if (!v->error && v->fat.ro_reasons==FAT_RO_REQUEST && !v->fat.readonly_reason) return false;
+    if (!v->error && v->fat.ro_reasons==FAT_RO_REQUEST && !v->fat.readonly_reason &&
+        v->scan_state==CIUKI_SCAN_IDLE) return false;
     ksnprintf(text,bytes,"%s; cluster=%u; file=%s",v->fat.readonly_reason ? fat_readonly_reason(&v->fat) :
         v->error==-FS_EIO ? "metadata_unreadable" : v->error ? "mount_failed" :
+        v->scan_state==CIUKI_SCAN_SKIPPED ? "scandisk_skipped" :
         v->fat.mount_pending ? "integrity_pending" : fat_readonly_reason(&v->fat),
         v->fat.readonly_cluster,v->fat.readonly_file[0] ? v->fat.readonly_file : "volume");
     return true;
@@ -2468,6 +2558,11 @@ static void storage_timer(void *arg)
         cache_writer_wait(&s->cache,storage_writer_wait_ms(s,(uint32_t)fs_now_ms()));
         uint64_t now=fs_now_ms();
         storage_writer_progress(s,"window");
+        /* Admission must progress even when boot-log/pagefile setup or a
+         * writeback window is expensive. All volumes were authorized before
+         * C:'s startup settle, and every call gives each due drive a turn. */
+        storage_writer_progress(s,"census");
+        if (!s->stopped) (void)storage_census_service(s,(uint32_t)fs_now_ms());
         /* fx-idle43: idle housekeeping coalesces to 250 ms; census and dirty
          * writeback retain earlier deadlines, and publisher kicks wake it.
          * A window far above active census cadence means a kick loop. */
@@ -2503,8 +2598,6 @@ static void storage_timer(void *arg)
          * shutdown quiesces every cache user before destroying its pages. */
         storage_writer_progress(s,"writeback");
         if (!s->stopped) storage_writeback(s,fs_now_ms());
-        storage_writer_progress(s,"census");
-        if (!s->stopped) (void)storage_census_service(s,(uint32_t)fs_now_ms());
     }
     storage_writer_progress(s,"stop");
     task_exit(0);
@@ -2605,11 +2698,14 @@ void storage_init(void)
         drivers_storage_add((struct activation_entry){ .kind = ACTIVATION_STORAGE,
             .disk = slot, .error = e, .readonly = true, .reason = "disk_scan" });
     }
+    for (unsigned d=2;d<26;d++) {
+        struct storage_volume *v=storage_volume(s,d);
+        if (v && policy.enable_write && !v->error) storage_enable_write(s,d);
+    }
+    if (policy.enable_write) storage_system_volume_settle(s,&s->volumes[2]);
     for (unsigned d = 2; d < 26; d++) {
         struct storage_volume *v = storage_volume(s, d);
         if (!v) continue;
-        if (policy.enable_write && !v->error) storage_enable_write(s, d);
-        if (d == 2 && policy.enable_write) storage_system_volume_settle(s, v);
         drivers_storage_add((struct activation_entry){ .kind = ACTIVATION_MOUNT,
             .drive = d, .disk = v->disk, .partition = v->partition, .type = v->fat.type,
             .readonly = v->fat.readonly, .reasons = v->fat.ro_reasons, .error = v->error,

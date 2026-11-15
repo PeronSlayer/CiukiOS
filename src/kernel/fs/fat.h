@@ -332,6 +332,9 @@ int fat_enable_write_removable(struct fat_volume *v);
  * the drive reservation. Returns 1 when all phases finish (or none runs),
  * 0 after progress, <0 on error. Fixed volumes stay RO until completion. */
 int fat_census_step(struct fat_volume *v, unsigned budget);
+unsigned fat_census_percent(const struct fat_volume *v);
+/* Restart a read-only fixed-volume proof without a synchronous full scan. */
+int fat_check_start(struct fat_volume *v);
 void fat_census_end(struct fat_volume *v);
 int fat_census_start(struct fat_volume *v); /* read-only volumes: count free space anyway */
 /* Free clusters for display: exact, or while counting the clusters counted

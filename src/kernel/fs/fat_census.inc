@@ -25,8 +25,9 @@ struct fat_background {
     uint32_t published, original_last, original_a, original_b, pos;
     uint32_t reclaim_first, reclaim_count;
     uint32_t growth_a, growth_b, growth_target, growth_sector;
+    uint32_t free_count, first_free;
     bool reclaim_loaded;
-    bool repair, reclaim, root, directory, log_file, publish, turn_io;
+    bool repair, reclaim, root, directory, log_file, publish, turn_io, needs_repair;
     uint8_t directory_bytes[128u*512u];
 };
 static void background_end(struct fat_volume *v) {
@@ -177,6 +178,7 @@ static int background_next(struct fat_volume *v,struct fat_background *b) {
         const char *names[]={"BOOT.LOG","BOOT1.LOG","BOOT2.LOG"};
         for (unsigned i=0;i<3;i++) if (path_equal(b->file.alias,names[i])) { b->log=i;b->log_file=true; }
     }
+    if (b->log_file) b->needs_repair=true; /* recover unpublished log bytes */
     if (!b->repair || b->directory) b->phase=BG_CHAIN;
     else {
         b->published=b->file.size;b->publish=false;b->phase=BG_LAST;
@@ -199,7 +201,7 @@ static int background_chain_advance(struct fat_volume *v,struct fat_background *
     if (!b->directory && b->length==b->needed && b->log<3) b->scan.log_eof[b->log]=c;
     if (eoc(v,a)) {
         if (!b->directory && b->length<b->needed) return corrupt(v,"short_chain",c);
-        if (!b->directory && b->length>b->needed) v->ro_reasons|=FAT_RO_DIRTY;
+        if (!b->directory && b->length>b->needed) { v->ro_reasons|=FAT_RO_DIRTY;b->needs_repair=true; }
         b->phase=BG_TREE;
         if (b->directory && !b->root) {
             if (b->depth==SCAN_DEPTH) return corrupt(v,"directory_depth_limit",c);
@@ -235,6 +237,7 @@ static int background_chain(struct fat_volume *v,struct fat_background *b) {
         uint32_t dir=b->root ? v->root : b->file.first;
         uint32_t target=dir_growth_target(v,dir,c,a,other);
         if (target) {
+            b->needs_repair=true;
             b->growth_a=a;b->growth_b=other;b->growth_target=target;
             b->phase=BG_GROW_HEADER;return 0;
         }
@@ -303,12 +306,19 @@ static int background_check(struct fat_volume *v,struct fat_background *b,unsign
     for (;b->check<end;b->check++) {
         uint32_t c=b->check,off=(c-first*128)*4;
         uint32_t a=fs_rd32(v->census->runs+off)&0x0fffffffu,other=fs_rd32(v->census->runs+64u*512u+off)&0x0fffffffu;
+        if (v->census->ownership_first && !a && !other) {
+            b->free_count++;if (!b->first_free) b->first_free=c;
+        }
         if (!scan_owned(v,&b->scan,c,false) && (a || a!=other) && (a!=mask(v)-8 || a!=other)) v->lost_clusters++;
         if (!(c&127)) fs_service();
     }
     if (b->check<b->scan.end) return 0;
     if (b->scan.end<v->scan_extent) { b->scan.begin=b->scan.end;b->clear=0;b->phase=BG_RESET;return 0; }
     v->scan_complete=true;v->scan_deferred=false;
+    if (v->census->ownership_first) {
+        v->free_clusters=b->free_count;v->free_unknown=false;
+        v->next_free=b->first_free ? b->first_free : 2;
+    }
     if (v->lost_clusters) v->ro_reasons|=FAT_RO_LOST;
     if (v->skip_recovery || v->ro_reasons&~(FAT_RO_REQUEST|FAT_RO_DURABILITY|FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG)) b->phase=BG_FREE;
     else if (v->ro_reasons&(FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG)) { b->copy=0;b->phase=BG_DIRTY; }
@@ -456,7 +466,13 @@ static int background_step(struct fat_volume *v,unsigned budget) {
     case BG_DIRTY:
         if (!blkdev_durable(v->dev)) { b->phase=BG_FREE;break; }
         e=set_clean_copy(v,b->copy++,false);
-        if (!e && b->copy==v->fats) { b->repair=true;background_tree(v,b); }
+        if (!e && b->copy==v->fats) {
+            /* A dirty flag alone needs no second ownership/reclamation
+             * pass. Tails, log recovery and lost allocation retain the
+             * existing ordered repair and reconstruction. */
+            if (!v->lost_clusters && !v->unproved_tails && !b->needs_repair) b->phase=BG_HINTS;
+            else { b->repair=true;background_tree(v,b); }
+        }
         break;
     case BG_LOG: e=background_log(v,b);break;
     case BG_LOG_LINK: {
@@ -509,4 +525,18 @@ static int background_step(struct fat_volume *v,unsigned budget) {
     }
     if (e) { v->readonly=true;v->scan_complete=false;return e; }
     return 0;
+}
+unsigned fat_census_percent(const struct fat_volume *v) {
+    const struct fat_census *c=v->census;
+    if (!v->mount_pending) return v->scan_complete ? 100u : 0u;
+    if (!c) return 0;
+    const struct fat_background *b=c->background;
+    if (!b) return c->ownership_first ? 0u : (unsigned)((uint64_t)(c->sectors-c->pending)*60/c->sectors);
+    if (v->scan_complete) {
+        if (b->phase==BG_FREE) return 99;
+        if (b->reclaim) return 85u+(unsigned)((uint64_t)b->check*13/v->scan_extent);
+        return 85;
+    }
+    uint32_t checked=b->phase==BG_CHECK ? b->check : b->scan.begin;
+    return 5u+(unsigned)((uint64_t)checked*75/v->scan_extent);
 }

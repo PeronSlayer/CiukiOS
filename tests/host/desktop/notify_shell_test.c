@@ -386,5 +386,19 @@ int main(int argc, char **argv)
     desk_shell_notify(&d,"Network","The network cable is disconnected.",DU_DLG_ICON_INFO,SH_NOTIFY_NETWORK);
     settle(); assert(!panels(b) && !d.sh.want_save);   /* muted: nothing shown, nothing written */
     puts("PASS mute from the right-click menu: saved once with the settings, later posts from that app dropped");
+    /* A progress update replaces its own drive's card, remains visible and
+     * silent, and never builds a notification history full of percentages. */
+    clear_all();unsigned before_scan_sounds=sounds;
+    desk_shell_notify_system(&d,SH_NOTIFY_SCANDISK,NC_NORMAL,"ScanDisk","Checking D: - 20%","skip:D","Skip");
+    settle();assert(panels(b)==1);
+    uint32_t scan_id=d.sh.notify.visible[0].id;
+    assert(d.sh.notify.visible[0].s.token==35 && d.sh.notify.visible[0].s.timeout_ms==0);
+    desk_shell_notify_system(&d,SH_NOTIFY_SCANDISK,NC_NORMAL,"ScanDisk","Checking D: - 40%","skip:D","Skip");
+    settle();assert(panels(b)==1 && d.sh.notify.visible[0].id==scan_id);
+    assert(strstr(d.sh.notify.visible[0].s.body,"40%"));
+    desk_shell_notify_system(&d,SH_NOTIFY_SCANDISK,NC_NORMAL,"ScanDisk","Checking E: - 10%","skip:E","Skip");
+    settle();assert(panels(b)==2 && sounds==before_scan_sounds);
+    assert(d.sh.notify.visible[0].s.token==36 && !strcmp(d.sh.notify.visible[0].s.actions[0].label,"Skip"));
+    clear_all();assert(!d.sh.notify.history_count);
     return 0;
 }

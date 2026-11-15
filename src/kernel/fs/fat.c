@@ -476,7 +476,7 @@ static int publication_begin(struct fat_volume *v) {
  * reads, so a count is never older than the last publication it saw. */
 struct fat_census {
     uint32_t sectors, cursor, started_ms;
-    bool integrity, agree;
+    bool integrity, agree, ownership_first;
     uint32_t pending, total;
     uint8_t *runs; /* one bounded contiguous window per FAT copy */
     struct fat_background *background;
@@ -2965,6 +2965,8 @@ static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct 
         e=census_begin(v);
         if (e) { v->mounted=false; return e; }
         v->census->integrity=true; v->census->agree=true;
+        v->census->ownership_first=!!(v->ro_reasons&(FAT_RO_DIRTY|FAT_RO_IO_FLAG));
+        if (v->census->ownership_first) v->scan_extent=v->clusters+2;
         v->diagnostic="read-only; background integrity check";
         return 0;
     }
@@ -3126,6 +3128,16 @@ static int census_read(struct fat_volume *v,uint64_t sector,unsigned count,void 
     return e;
 }
 #include "fat_census.inc"
+int fat_check_start(struct fat_volume *v) {
+    if (!v || !v->mounted || !v->readonly || v->writable_session || v->type!=32) return -FS_EINVAL;
+    if (v->census && v->mount_pending) return 0;
+    fat_census_end(v);
+    int e=census_begin(v);if (e) return e;
+    v->mount_pending=v->scan_deferred=true;v->scan_complete=v->scan_fast=false;
+    v->scan_passes=v->lost_clusters=0;v->scan_extent=v->clusters+2;
+    v->census->integrity=v->census->agree=v->census->ownership_first=true;
+    return 0;
+}
 int fat_census_step(struct fat_volume *v, unsigned budget) {
     struct fat_census *c=v ? v->census : 0;
     if (!v || !v->mounted) return 1;
@@ -3150,6 +3162,14 @@ int fat_census_step(struct fat_volume *v, unsigned budget) {
     if (c->background) {
         int e=background_step(v,budget);
         if (e<0) { v->mount_pending=v->scan_deferred=false;fat_census_end(v); }
+        return e;
+    }
+    /* Dirty media needs ownership regardless of mirror agreement. Prove
+     * the tree first, then combine mirror/free-space/orphan validation in
+     * one FAT stream. FSInfo never bounds that stream. */
+    if (c->ownership_first) {
+        int e=background_begin(v);
+        if (e<0) { v->mount_pending=false;v->scan_deferred=true;fat_census_end(v); }
         return e;
     }
     unsigned count=c->sectors-c->cursor;if (count>budget) count=budget;
