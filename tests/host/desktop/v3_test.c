@@ -1590,8 +1590,49 @@ static void gaps_access(void)
     assert(d.sh.cfg.access.filter_wait==1234);cleanup();
     puts("PASS fx-gaps-a cross-process event broker and atomic accessibility SPI policy/persistence");
 }
+/* fx-t23tg: reject actions missing their required token without emitting
+ * a RESULT that the protocol itself rejects. Keep the live window intact. */
+static void zero_token_requests(void)
+{
+    setup(); int root=peer(10,42), w=create_size(root,20,1,1,0,0,200,100);
+    flush();
+    const unsigned ops[]={DESK_POWER_REPLY,DESK_DAMAGE,DESK_V3_LIMITS,DESK_V3_PLACE,DESK_V3_ACTIVATE,DESK_SET_CURSOR};
+    const unsigned sizes[]={8,16,16,28,8,12};
+    for (unsigned k=0;k<sizeof(ops)/sizeof(*ops);k++) {
+        fake_sent=0;
+        struct ciuki_message m; desk_v3_message(&m,ops[k],sizes[k],0,1,1); m.sender_pid=42;
+        if (ops[k]==DESK_POWER_REPLY) desk_put32(m.data+20,1);
+        if (ops[k]==DESK_DAMAGE) { desk_put32(m.data+24,200); desk_put32(m.data+28,100); }
+        if (ops[k]==DESK_V3_PLACE) {
+            desk_put32(m.data+16,100); desk_put32(m.data+20,100);
+            desk_put32(m.data+24,200); desk_put32(m.data+28,100); desk_put32(m.data+32,1);
+        }
+        if (ops[k]==DESK_V3_ACTIVATE) { desk_put32(m.data+16,1); desk_put32(m.data+20,1); }
+        assert(desk_v3_receive(&d,root,&m)==-EINVAL); flush();
+        for (unsigned j=0;j<fake_sent;j++) {
+            struct desk_packet p; assert(desk_parse(&fake_messages[j],0,NULL,&p));
+            assert(p.opcode!=DESK_V3_RESULT);
+        }
+        assert(d.clients[w].window && d.clients[root].channel>=0);
+    }
+    /* Success and error replies still correlate when explicitly requested. */
+    for (unsigned k=0;k<2;k++) {
+        fake_sent=0;
+        struct ciuki_message m; msg(&m,DESK_V3_LIMITS,16,k ? 99 : 1,1);
+        int result=desk_v3_receive(&d,root,&m); assert(result==(k ? -ENOENT : 0)); flush();
+        unsigned replies=0;
+        for (unsigned j=0;j<fake_sent;j++) {
+            struct desk_packet p; assert(desk_parse(&fake_messages[j],0,NULL,&p));
+            if (p.opcode==DESK_V3_RESULT) { assert(p.request==token && p.result==result); replies++; }
+        }
+        assert(replies==1);
+    }
+    cleanup();
+    puts("PASS zero-token actions rejected without invalid RESULT; requested results preserve success/errors");
+}
 int main(int argc,char **argv)
 {
+    zero_token_requests();
     gaps_access();
     setvbuf(stdout,NULL,_IONBF,0);
     if(argc==2 && !strcmp(argv[1],"--gl-present-only")){gl_completion();return 0;}
