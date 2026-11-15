@@ -518,6 +518,11 @@ static BOOL static_text_style(struct u32_window *w) {
   return type == SS_LEFT || type == SS_CENTER || type == SS_RIGHT || type == SS_SIMPLE ||
          type == SS_LEFTNOWORDWRAP || type == SS_OWNERDRAW;
 }
+/* Diagnostic snapshot without sending arbitrary application callbacks. */
+const char *u32_static_text(struct u32_window *w) {
+  struct control *c=control(w->handle);
+  return c && c->kind==STATIC && static_text_style(w) ? c->text : 0;
+}
 static void static_paint_now(HWND h) {
   if (!IsWindowVisible(h))
     return;

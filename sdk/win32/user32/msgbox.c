@@ -281,6 +281,7 @@ int W32API MessageBoxExA(HWND owner, const char *text, const char *caption,
     }
   }
   MessageBeep(type & MB_ICONMASK);
+  t->diagnostic_kind = CIUKI_W32_UI_MESSAGE;
   HWND dlg = u32_dialog_create(0, t, top, box_proc, (LPARAM)&b, 1);
   u32_free(t);
   if (!dlg) {

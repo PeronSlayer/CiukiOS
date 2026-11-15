@@ -146,7 +146,7 @@ static void geometry(void)
     assert(row>=0); d.sh.menus[0].hot=row; tap(DU_KEY_ENTER);
     assert(d.keyboard_geometry==2 && d.drag==i);
     event(CIUKI_INPUT_BUTTON,1,0,0); assert(d.keyboard_geometry==2);
-    tap(DU_KEY_RIGHT); tap(DU_KEY_DOWN); assert(c->frame.w==start.w+8 && c->frame.h==start.h+8);
+    tap(DU_KEY_RIGHT); tap(DU_KEY_DOWN); assert(c->frame.w==start.w+8 && c->frame.h==start.h);
     save("keyboard-size"); tap(DU_KEY_ESC); assert(!memcmp(&start,&c->frame,sizeof(start)));
     desk_geometry_begin(&d,i,0); tap(DU_KEY_LEFT); tap(DU_KEY_UP); tap(DU_KEY_ENTER);
     assert(c->frame.x==start.x-8 && c->frame.y==start.y-8 && d.drag==-1);
@@ -154,10 +154,16 @@ static void geometry(void)
     struct desk_box stepped=c->frame;
     c->step_width=32; c->step_height=24;
     desk_geometry_begin(&d,i,1); tap(DU_KEY_RIGHT); tap(DU_KEY_DOWN);
-    assert(c->frame.w==stepped.w+32 && c->frame.h==stepped.h+24);
+    assert(c->frame.w==stepped.w+32 && c->frame.h==stepped.h);
     event(CIUKI_INPUT_KEY,DU_KEY_LALT,1,0); event(CIUKI_INPUT_KEY,DU_KEY_LALT,0,0);
     assert(!(d.sh.modifiers&DU_ALT)); tap(DU_KEY_ESC);
     assert(!memcmp(&stepped,&c->frame,sizeof(stepped)));
+    desk_geometry_begin(&d,i,1); tap(DU_KEY_DOWN);
+    assert(c->frame.h==stepped.h+24 && c->frame.w==stepped.w);tap(DU_KEY_ESC);
+    desk_geometry_begin(&d,i,1); tap(DU_KEY_LEFT);
+    assert(c->frame.x==stepped.x-32 && c->frame.w==stepped.w+32);tap(DU_KEY_ESC);
+    desk_geometry_begin(&d,i,1); tap(DU_KEY_UP);
+    assert(c->frame.y==stepped.y-24 && c->frame.h==stepped.h+24);tap(DU_KEY_ESC);
     c->step_width=c->step_height=8;
     point(c->frame.x+c->frame.w-1,c->frame.y+c->frame.h-1); event(CIUKI_INPUT_BUTTON,1,1,0);
     point(d.mouse_x+24,d.mouse_y+24); tap(DU_KEY_ESC); event(CIUKI_INPUT_BUTTON,1,0,0);

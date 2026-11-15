@@ -7481,6 +7481,12 @@ No journal is created or changed. No native C: paths are accepted.
 
 ```c
 #define CIUKI_DOSVM_PRIVATE_ENTRY 28u
+#define CIUKI_DOSVM_SAVE_MIGRATE 29u
+```
+
+own idle namespace (launch.game, 0 desktop): file-level upgrade; changed=files
+
+```c
 #define CIUKI_DOSVM_PRIVATE_STAT 0xffffffffu
 struct ciuki_dosvm_private_entry {
     uint32_t version;
@@ -8588,6 +8594,32 @@ struct ciuki_w32_thread {
     uint32_t flags;
     uint32_t tid;
 };
+```
+
+fx-t23follow: typed UI evidence in ciuki_w32_diagnostic.payload, kind 4.
+Strings are bounded byte arrays (not necessarily terminated). Window
+events put the class in text; dialogs put visible static text there.
+buttons: bit N denotes control ID N (0..30), bit 31 other button IDs.
+result is EndDialog's signed 32-bit result when event has UI_RESULT;
+otherwise the snapshot records show with a pending result.
+Kernel supplies PID/TID and enforces independent process log budgets.
+
+```c
+#define CIUKI_W32_DIAG_UI 4u
+#define CIUKI_W32_UI_MESSAGE 1u
+#define CIUKI_W32_UI_DIALOG 2u
+#define CIUKI_W32_UI_CREATE 3u
+#define CIUKI_W32_UI_SHOW 4u
+#define CIUKI_W32_UI_DESTROY 5u
+#define CIUKI_W32_UI_RESULT 0x80000000u
+struct ciuki_w32_ui_diagnostic {
+    uint32_t event;
+    uint32_t hwnd;
+    uint32_t buttons;
+    uint32_t result;
+    char title[32];
+    char text[160];
+};
 
 
 struct ciuki_w32_diagnostic {
@@ -9350,12 +9382,16 @@ dimensions 1..2048. Existing connection/window authentication applies.
 
 ```c
 DESK_TEXT_CARET = 103,
-    DESK_V3_SHELL_READY = 112
+    DESK_V3_SHELL_READY = 112,
 ```
 
 104..111 belong to the shared v2 opcode space
 
+Server to USER, authenticated window tuple, signed screen x/y (8 bytes).
+Open the application's own system menu at its task button.
+
 ```c
+DESK_V3_SYSTEM_MENU = 116
 };
 ```
 
@@ -12149,6 +12185,12 @@ size_t du_utf8_next(const char *, size_t);
 void du_format_key(char *out, size_t size, unsigned key, unsigned modifiers);
 ```
 
+Hot key control text for a Shell Link VK/modifier word (HOTKEYF_*: 1 Shift, 2 Ctrl, 4 Alt, 8 extended).
+
+```c
+void du_hotkey_format(char *out, size_t cap, unsigned key);
+```
+
 ui-look: faces, mnemonic labels, theme-drawn faces and focus.
 
 ```c
@@ -12509,6 +12551,12 @@ and the up-down arrow pair (lo..hi, value, wrap, buddy).
 DU_COMBO, DU_TRACKBAR, DU_UPDOWN };
 #define DU_TAB_H 20
 
+struct du_edit_undo {
+    int kind;
+    size_t cursor;
+    size_t anchor;
+    char text[DU_TEXT_MAX];
+};
 struct du_widget {
 ```
 
@@ -12704,6 +12752,15 @@ int own_find;
 ```
 
 optional UTF-8 byte capacity, including NUL
+
+Appended: existing field offsets stay stable. No allocations or retained widget pointers.
+
+```c
+struct du_edit_undo edit_undo;
+    int hotkey_capture;
+```
+
+DU_EDIT: capture a Shell Link virtual-key/modifier word in value
 
 ```c
 };
@@ -13018,7 +13075,9 @@ void (*wake)(void *);
 
 G16 transient overlays (drawn last, see controls.c): the open combo box
 list, the tooltip, the held spin or page repeat, and the single-level
-undo of the single-line edit. All pointers address widgets of this ui
+edit-coalescing owner. Per-control Undo lives with each widget, so
+changing focus and dialog snapshots preserve independent histories.
+All pointers address widgets of this ui
 (widgets[] or dialog.items[]) and are cleared when they go away.
 
 ```c
@@ -13030,6 +13089,8 @@ struct du_widget *combo_open;
     struct { struct du_widget *w; uint64_t start; int dir, step; } repeat;
     struct { const struct du_widget *w; int kind; size_t cursor, anchor; char text[DU_TEXT_MAX]; } undo;
 ```
+
+w coalesces consecutive edits; extent retained for SDK layout
 
 Optional logical caret for the focused DU_CANVAS. The toolkit applies
 focus/overlay/visibility checks and clips the result to that widget.

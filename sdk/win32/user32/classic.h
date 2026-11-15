@@ -128,6 +128,7 @@ struct u32_template_item {
   UINT data_bytes;
 };
 struct u32_template {
+  UINT diagnostic_kind; /* private: MessageBox vs ordinary dialog */
   BOOL extended, has_font, italic;
   DWORD help, ex, style;
   int x, y, cx, cy, point, weight;

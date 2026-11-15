@@ -411,6 +411,10 @@ static int v3_parse(const struct ciuki_message *m, int client,
             p->serial<10000 || p->serial>30000 || p->style>3) return 0;
         memcpy(p->title,b+16,p->count); memcpy(p->argument,b+16+p->count,p->flags);
         expected=n; break;
+    case DESK_V3_SYSTEM_MENU:
+        if (client || n!=8) return 0;
+        p->x=(int32_t)desk_get32(b);p->y=(int32_t)desk_get32(b+4);
+        expected=8;break;
     case DESK_V3_TRAY_EVENT:
         if (client || n!=20) return 0;
         p->index=desk_get32(b); p->serial=desk_get32(b+4); p->flags=desk_get32(b+8);

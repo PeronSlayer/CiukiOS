@@ -182,7 +182,7 @@ int desk_title_code(const struct desktop *d, int32_t x, int32_t y)
     /* desk_hit's rule (topmost visible window), kept here: the toolkit
      * programs link this file without input.c. */
     int i=-1;
-    for (int k=0; k<DESK_CLIENTS; k++) if (d->clients[k].window && !d->clients[k].minimized &&
+    for (int k=0; k<DESK_CLIENTS; k++) if (desk_scene_visible(d,&d->clients[k]) &&
         inside(d->clients[k].frame,x,y) && (i<0 || desk_layer_above(&d->clients[k],&d->clients[i]))) i=k;
     if (i<0 || (d->shell && inside(desk_taskbar(d),x,y) && desk_taskbar_above(d,i))) return 0;
     for (int k=0; k<3; k++) {
@@ -219,7 +219,7 @@ int desk_taskbar_above(const struct desktop *d, int i)
 }
 int desk_taskbar_front(const struct desktop *d)
 {
-    for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && !d->clients[i].minimized && !desk_taskbar_above(d,i)) return 0;
+    for (int i=0;i<DESK_CLIENTS;i++) if (desk_scene_visible(d,&d->clients[i]) && !desk_taskbar_above(d,i)) return 0;
     return 1;
 }
 struct desk_box desk_taskbar(const struct desktop *d)
@@ -369,6 +369,39 @@ static unsigned task_position(const struct desktop *d,int index)
          (d->clients[i].task_order==d->clients[index].task_order && i<index))) position++;
     return position;
 }
+int desk_task_pages(const struct desktop *d,int *capacity,int *page)
+{
+    unsigned count=0;
+    for (int i=0;i<DESK_CLIENTS;i++) count+=desk_task_visible(&d->clients[i]);
+    struct desk_box b=desk_taskbar(d);
+    int vertical=d->sh.cfg.taskbar_edge>=CFG_BAR_LEFT;
+    int rows=vertical ? (b.w-6)/120 : (b.h-6)/26;
+    if (rows<1) rows=1;
+    int available=(vertical ? b.h : b.w)-desk_toolbar_extent(d)-2*DESK_TASK_X;
+    int fit=available/(vertical?12:24); if (fit<1) fit=1;
+    if (count<=(unsigned)(fit*rows)) { *capacity=fit*rows;*page=0;return 1; }
+    available-=20;fit=available/(vertical?12:24);if(fit<1)fit=1;
+    *capacity=fit*rows;
+    int pages=((int)count+*capacity-1)/ *capacity;
+    int current=d->sh.taskbar_key ? d->sh.task_pick : d->focus;
+    /* Owned dialogs keep their owner's page visible. */
+    for(int n=0;current>=0 && current<DESK_CLIENTS && d->clients[current].owner_id && n<DESK_CLIENTS;n++) {
+        uint32_t owner=d->clients[current].owner_id;current=-1;
+        for(int k=0;k<DESK_CLIENTS;k++) if(d->clients[k].window && d->clients[k].window_id==owner) {current=k;break;}
+    }
+    *page=current>=0 && current<DESK_CLIENTS && desk_task_visible(&d->clients[current]) ? (int)task_position(d,current)/ *capacity : 0;
+    if (d->sh.task_page_manual && !d->sh.taskbar_key) *page=d->sh.task_page;
+    if(*page<0)*page=0;if(*page>=pages)*page=pages-1;
+    return pages;
+}
+struct desk_box desk_task_pager(const struct desktop *d,int direction)
+{
+    int capacity,page;
+    if(desk_task_pages(d,&capacity,&page)<=1)return (struct desk_box){0};
+    struct desk_box b=desk_taskbar(d);
+    if(d->sh.cfg.taskbar_edge>=CFG_BAR_LEFT) return (struct desk_box){b.x+3+(direction>0?b.w/2:0),b.y+b.h-20,b.w/2-3,18};
+    return (struct desk_box){b.x+b.w-20,b.y+3+(direction>0?(b.h-6)/2:0),18,(b.h-6)/2};
+}
 struct desk_box desk_task_button(const struct desktop *d, int index)
 {
     unsigned count=0, position=0;
@@ -390,18 +423,12 @@ struct desk_box desk_task_button(const struct desktop *d, int index)
      * minimum size, as Windows 98's taskbar does, and the buttons that do
      * not fit are on further pages; the page shown holds the active task
      * (Windows 98 scrolls the task band to it). */
-    int min_extent=vertical ? 12 : 24;
-    int fit=available/min_extent; if (fit<1) fit=1;
-    if (columns>fit) {
-        int page_tasks=fit*rows, active=-1;
-        int current=d->sh.taskbar_key ? d->sh.task_pick : d->focus;
-        if (current>=0 && current<DESK_CLIENTS && desk_task_visible(&d->clients[current])) {
-            active=(int)task_position(d,current);
-        }
-        int page=active>=0 ? active/page_tasks : 0;
-        if ((int)position/page_tasks!=page) return (struct desk_box){0,0,0,0};
+    int page_tasks,page;
+    if (desk_task_pages(d,&page_tasks,&page)>1) {
+        if ((int)position/page_tasks!=page) return (struct desk_box){0};
         position-=(unsigned)(page*page_tasks);
-        columns=fit;
+        columns=page_tasks/rows;
+        available-=20;
     }
     int w=vertical ? (b.w-6)/rows : available/columns;
     int h=vertical ? available/columns : (b.h-6)/rows;
@@ -1314,12 +1341,11 @@ static int window_damage(struct desktop *d, int index, struct desk_box box)
      * v3 windows and popups may be placed there) and under the taskbar
      * and its overlays (drawn after the windows). Updates in the top-bar
      * rows were dropped and stayed stale on screen. */
-    if (!c->window || c->minimized ||
+    if (!desk_scene_visible(d,c) ||
         !desk_intersect(box,(struct desk_box){0,0,(int)d->width,
             (int)d->height},&box)) return 0;
     int windows[DESK_CLIENTS]; unsigned count=0;
-    for (int i=0;i<DESK_CLIENTS;i++) if (i!=index && d->clients[i].window &&
-        !d->clients[i].minimized && desk_layer_above(&d->clients[i],c)) windows[count++]=i;
+    for (int i=0;i<DESK_CLIENTS;i++) if (i!=index && desk_scene_visible(d,&d->clients[i]) && desk_layer_above(&d->clients[i],c)) windows[count++]=i;
     /* Determine visibility independently of the accumulated damage: a
      * synchronous PRESENT can be covered while another window is dirty. */
     struct desk_damage saved=d->damage;
@@ -1345,8 +1371,7 @@ int desk_client_damage(struct desktop *d,int index,struct desk_box box)
         !c->awaiting_frame && !c->launch_frame_pending &&
         content.w==(int)c->info.width && content.h==(int)c->info.height &&
         box.x>=0 && box.y>=0 && box.x+box.w<=(int)d->width && box.y+box.h<=(int)d->height;
-    for(int i=0;i<DESK_CLIENTS && comparable;i++)if(i!=index && d->clients[i].window &&
-        !d->clients[i].minimized && d->clients[i].order>c->order &&
+    for(int i=0;i<DESK_CLIENTS && comparable;i++)if(i!=index && desk_scene_visible(d,&d->clients[i]) && d->clients[i].order>c->order &&
         desk_intersect(box,desk_outer(&d->clients[i]),&ignored))comparable=0;
     /* fx-doswin3 round 3: the RAM frame is older than the scanout where a
      * DOS window was presented straight from its surface (direct_stale):
@@ -1394,7 +1419,7 @@ void desk_stack_damage(struct desktop *d)
     /* Compare the taskbar with each window in the previous painted stack. */
     for (int i=0;d->shell && i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i]; struct desk_box overlap;
-        if (c->window && !c->minimized && d->stack_window[i]==c->window_id &&
+        if (desk_scene_visible(d,c) && d->stack_window[i]==c->window_id &&
             (d->stack_order[i]<d->stack_bar_order)!=desk_taskbar_above(d,i) &&
             desk_intersect(desk_outer(c),desk_taskbar(d),&overlap))
             desk_damage_add(&d->damage,overlap,d->width,d->height);
@@ -1402,10 +1427,10 @@ void desk_stack_damage(struct desktop *d)
     d->stack_bar_order=d->sh.bar_order;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *a=&d->clients[i];
-        if (!a->window || a->minimized || !a->window_id || d->stack_window[i]!=a->window_id) continue;
+        if (!desk_scene_visible(d,a) || !a->window_id || d->stack_window[i]!=a->window_id) continue;
         for (int j=i+1;j<DESK_CLIENTS;j++) {
             const struct desk_client *b=&d->clients[j]; struct desk_box overlap;
-            if (!b->window || b->minimized || !b->window_id || d->stack_window[j]!=b->window_id) continue;
+            if (!desk_scene_visible(d,b) || !b->window_id || d->stack_window[j]!=b->window_id) continue;
             if ((d->stack_order[i]<d->stack_order[j])==(a->order<b->order)) continue;
             if (desk_intersect(desk_outer(a),desk_outer(b),&overlap))
                 desk_damage_add(&d->damage,overlap,d->width,d->height);
@@ -1413,7 +1438,7 @@ void desk_stack_damage(struct desktop *d)
     }
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i];
-        d->stack_window[i]=c->window && !c->minimized ? c->window_id : 0;
+        d->stack_window[i]=desk_scene_visible(d,c) ? c->window_id : 0;
         d->stack_order[i]=c->order;
     }
 }
@@ -1441,7 +1466,7 @@ void desk_scene_reconcile(struct desktop *d)
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
         struct desk_shown *s=&d->shown[i];
-        int shown=c->window && !c->minimized;
+        int shown=desk_scene_visible(d,c);
         struct desk_box outer=shown ? desk_outer(c) : (struct desk_box){0,0,0,0};
         int moving=d->copy_pending && d->copy_client==i, framed=shown && (c->v3_style&3)!=DESK_V3_POPUP;
         struct desk_frame_style st=framed ? frame_style(d,i) : (struct desk_frame_style){0};
@@ -1515,7 +1540,7 @@ int desk_web_paint(struct desktop *d,struct desk_box clip)
         int next=-1;
         for(int i=0;i<DESK_CLIENTS;i++) {
             struct desk_client *c=&d->clients[i];
-            if(c->window && !c->minimized && desk_web_client(c) && c->order>last &&
+            if(desk_scene_visible(d,c) && desk_web_client(c) && c->order>last &&
                 (next<0 || c->order<d->clients[next].order)) next=i;
         }
         if(next<0) break;
@@ -1526,17 +1551,17 @@ int desk_web_paint(struct desktop *d,struct desk_box clip)
 }
 static int client_only(const struct desktop *d, struct desk_box clip)
 {
-    if (d->geometry_outline || d->animation.active || d->menu_open || d->sh.levels || d->sh.volume_open || d->sh.network_open || d->sh.media_open || d->sh.tooltip || desk_shell_chrome_intersects(d,clip) || d->sh.switcher ||
+    if (d->geometry_outline || d->animation.active || d->menu_open || d->sh.levels || d->sh.volume_open || d->sh.network_open || d->sh.media_open || d->sh.tooltip || (d->sh.text_editor && d->sh.text_editor->popup) || desk_shell_chrome_intersects(d,clip) || d->sh.switcher ||
         clip.y<DESK_BAR || (d->shell && !(clip.x+clip.w<=desk_taskbar(d).x || clip.x>=desk_taskbar(d).x+desk_taskbar(d).w || clip.y+clip.h<=desk_taskbar(d).y || clip.y>=desk_taskbar(d).y+desk_taskbar(d).h)))
         return -1;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i];
-        if (!c->window || c->minimized || c->collapsed || c->internal || !c->pixels || desk_web_client(c)) continue;
+        if (!desk_scene_visible(d,c) || c->collapsed || c->internal || !c->pixels || desk_web_client(c)) continue;
         struct desk_box content=desk_content(c), b;
         if (c->info.width<(unsigned)content.w || c->info.height<(unsigned)content.h ||
             !desk_intersect(content,clip,&b) || memcmp(&b,&clip,sizeof(b))) continue;
         int clear=1;
-        for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].window && !d->clients[j].minimized &&
+        for (int j=0;j<DESK_CLIENTS;j++) if (desk_scene_visible(d,&d->clients[j]) &&
             desk_layer_above(&d->clients[j],c) && desk_intersect(desk_outer(&d->clients[j]),clip,&b)) { clear=0; break; }
         if (clear) return i;
     }
@@ -1557,7 +1582,7 @@ static void scene(struct desktop *d, struct desk_box clip)
     uint64_t last=0;
     for (unsigned n=0; n<DESK_CLIENTS; n++) {
         int next=-1;
-        for (int i=0; i<DESK_CLIENTS; i++) if (d->clients[i].window && !d->clients[i].minimized && !desk_web_client(&d->clients[i]) && d->clients[i].order>last &&
+        for (int i=0; i<DESK_CLIENTS; i++) if (desk_scene_visible(d,&d->clients[i]) && !desk_web_client(&d->clients[i]) && d->clients[i].order>last &&
             (next<0 || d->clients[i].order<d->clients[next].order)) next=i;
         if (next<0) break;
         last=d->clients[next].order; windows[count++]=next;
@@ -1832,7 +1857,7 @@ int desk_small_damage(const struct desktop *d, uint64_t now)
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i];
         if (c->gfx_pending || c->gl_present_request || (c->awaiting_frame && !c->launch_feedback_remote) || c->launch_frame_pending ||
-            (c->dosbox && c->window && !c->minimized && !c->collapsed)) return 0;
+            (c->dosbox && desk_scene_visible(d,c) && !c->collapsed)) return 0;
     }
     return 1;
 }
@@ -2196,7 +2221,7 @@ static int region_uncovered(struct desktop *d,pixman_region32_t *region,int inde
 {
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
-        if (i==index || !c->window || c->minimized || !desk_layer_above(c,&d->clients[index]) ||
+        if (i==index || !desk_scene_visible(d,c) || !desk_layer_above(c,&d->clients[index]) ||
             (!c->internal && !c->collapsed && !c->pixels)) continue;
         struct desk_box f=c->frame; f.x+=dx;f.y+=dy;
         int radius=desk_theme->radius;
@@ -2235,7 +2260,7 @@ static int copy_occluders(struct desktop *d,int index,struct desk_box *out)
     if(d->pointer_trail_count) return -1;
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
-        if (i==index || !c->window || c->minimized || !desk_layer_above(c,&d->clients[index])) continue;
+        if (i==index || !desk_scene_visible(d,c) || !desk_layer_above(c,&d->clients[index])) continue;
         /* A higher shadow is translucent: recompute it rather than moving
          * its old blend along with the window underneath. */
         out[n++]=desk_outer(c);
@@ -2323,7 +2348,7 @@ static int vram_window_ok(const struct desktop *d, const struct desk_client *c)
 {
     if(desk_web_client(c)) return 0;
     struct desk_box b=desk_content(c);
-    return c->window && !c->minimized && !c->collapsed && !c->internal && c->pixels &&
+    return desk_scene_visible(d,c) && !c->collapsed && !c->internal && c->pixels &&
         (c->v3_style&3)!=DESK_V3_POPUP && !c->gfx_width && !c->gfx_height &&
         b.w==(int)c->info.width && b.h==(int)c->info.height && b.w>=DESK_VRAM_MIN_W && b.h>0 &&
         (uint32_t)b.w<=d->width;
@@ -2543,7 +2568,7 @@ static int scroll_plan(struct desktop *d, struct ciuki_rect *out, pixman_region3
     for (unsigned i=0; i<DESK_CLIENTS; i++) {
         struct desk_client *c=&d->clients[i];
         struct desk_box b=desk_content(c), ignored;
-        if (!c->window || c->internal || c->minimized || c->collapsed || !c->pixels ||
+        if (!desk_scene_visible(d,c) || c->internal || c->collapsed || !c->pixels ||
             b.w<64 || b.h<32 || b.x<0 || b.y<0 || b.x+b.w>(int32_t)d->width || b.y+b.h>(int32_t)d->height ||
             b.w!=(int32_t)c->info.width || b.h!=(int32_t)c->info.height) continue;
         int damaged=0;
@@ -3393,7 +3418,7 @@ static int redraw_frame(struct desktop *d)
             desk_v3_restore_frame(d,d->time_ns ? time_now(d) : d->now_ns);
         for (int i=0;i<DESK_CLIENTS;i++) {
             struct desk_client *c=&d->clients[i];
-            if (c->launch_frame_pending && c->window && !c->minimized && !c->collapsed) {
+            if (c->launch_frame_pending && desk_scene_visible(d,c) && !c->collapsed) {
                 uint64_t click=c->launch_input_ns ? c->launch_input_ns : c->launched_ns;
                 if (click && (!input || click<input)) input=click;
                 c->launch_frame_pending=0;
@@ -3466,7 +3491,7 @@ static int redraw_frame(struct desktop *d)
         uint32_t seen[DESK_CLIENTS],sources[DESK_CLIENTS]; unsigned count=0;
         for (unsigned i=0;i<DESK_CLIENTS;i++) {
             struct desk_client *c=&d->clients[i];
-            if (!c->play_dirty || !c->play_drawn || !c->window || c->minimized || c->collapsed) continue;
+            if (!c->play_dirty || !c->play_drawn || !desk_scene_visible(d,c) || c->collapsed) continue;
             c->play_dirty=0;
             unsigned j=0; while (j<count && seen[j]!=c->pid) j++;
             if (!c->pid) continue;

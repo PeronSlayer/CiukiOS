@@ -10,8 +10,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 FRAMES = {
-    "briefcase-current": "e3b3dff0a6dd8d9d241c4410d0420ee4bb02f8b866dd5b405440941f51b5d109",
-    "briefcase-conflict": "8200ee0c79cb6d9c1777d9f691685bb0781b5e94be9ff508ef4b7e2c98910c12",
+    "briefcase-current": "ca0506fa896624847bc940bc4885e060d236d2436cee52e968d4019b513bbe8d",
+    "briefcase-conflict": "823a386667da3d2d87623e87ed116d8f42174c06fc294f055c5a146db6d42568",
 }
 
 

@@ -491,6 +491,11 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
   }
   HWND h = w->handle;
   switch (p->opcode) {
+  case DESK_V3_SYSTEM_MENU: {
+    POINT at={p->x,p->y};
+    u32_menu_system(h,&at);
+    break;
+  }
   case DESK_V3_TRAY_EVENT:
     u32_pointer=(POINT){p->x,p->y};
     u32_queue(w->tid,h,p->serial,p->index,p->flags,QS_POSTMESSAGE,u32_ticks(),u32_pointer);

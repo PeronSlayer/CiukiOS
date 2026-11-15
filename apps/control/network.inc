@@ -121,15 +121,20 @@ static void network_build(struct cp_app *a)
         snprintf(a->network_names[i],sizeof(a->network_names[i]),"%s - %s%s",n->name,n->driver,n->config.enabled ? "" : _(" (disabled)"));
         a->network_items[i]=(struct du_item){.text={a->network_names[i]}};
     }
-    struct du_widget *w=add(a,DU_LISTVIEW,N_LIST,24,44,508,52,"");
+    /* fx-w98ui: the machine-wide buttons (clients and bindings, services) stand beside the adapter list;
+     * on the bottom row they lay over Renew and Release (x 124-312) whenever an adapter exists. */
+    int side=a->host.np_begin || a->host.provider_begin;
+    struct du_widget *w=add(a,DU_LISTVIEW,N_LIST,24,44,side ? 336 : 508,52,"");
     w->items=a->network_items; w->count=a->network.count; w->active=a->network_selected;
-    w->view=DU_DETAILS; w->column_count=1; w->columns[0]=(struct du_column){_("Network adapters"),484,0};
+    w->view=DU_DETAILS; w->column_count=1; w->columns[0]=(struct du_column){_("Network adapters"),side ? 312 : 484,0};
     du_set_text(w,a->network_busy ? _("Reading adapters...") : _("No network adapter detected.")); w->disabled=(uint8_t)a->network_busy;
     const char *const tabs[]={_("Adapter Properties"),_("TCP/IP Properties"),_("Status"),_("IPX/SPX Properties")};
     for (unsigned i=0;i<4;i++) a->network_tabs[i]=(struct du_item){.text={tabs[i]}};
-    w=add(a,DU_TABS,N_TABS,24,102,508,28,""); w->items=a->network_tabs; w->count=4; w->active=a->network_tab;
-    if (!a->network.count) { add(a,DU_LABEL,1510,24,148,508,18,_("No configurable network adapter is available.")); }
+    /* fx-w98ui: the adapter tabs enclose the adapter's settings (the strip used to be 28 px tall, an
+     * empty page above controls drawn outside it); with no adapter there is nothing to show in them. */
+    if (!a->network.count) { add(a,DU_LABEL,1510,24,110,508,18,_("No configurable network adapter is available.")); }
     else {
+        w=add(a,DU_TABS,N_TABS,16,102,524,228,""); w->items=a->network_tabs; w->count=4; w->active=a->network_tab;
         struct ciuki_net_control *n=&a->network.adapters[a->network_selected];
         char line[160],ip[16],mask[16];
         if (a->network_tab==0) {
@@ -155,7 +160,7 @@ static void network_build(struct cp_app *a)
             w=add(a,DU_COMBO,N_MEDIA,152,278,196,24,""); du_combo_set(w,media_items,5,media);
             w->disabled=(uint8_t)(!(n->media_caps & (CIUKI_NET_MEDIA_10|CIUKI_NET_MEDIA_100)) || a->network_busy);
             add(a,DU_LABEL,1514,24,310,a->host.sharing_open ? 340 : 508,16,_("Resource assignments are managed by the system."));
-            if (a->host.sharing_open) add(a,DU_BUTTON,N_SHARING,380,304,148,26,_("File and Print Sharing..."));
+            if (a->host.sharing_open) add(a,DU_BUTTON,N_SHARING,380,302,148,24,_("File and Print Sharing..."));
         } else if (a->network_tab==1) {
             w=add(a,DU_RADIO,N_AUTO,24,136,252,22,_("Obtain an IP address automatically")); w->value=(int)a->network_edit.dhcp;
             w=add(a,DU_RADIO,N_STATIC,284,136,248,22,_("Specify an IP address")); w->value=!a->network_edit.dhcp;
@@ -181,12 +186,12 @@ static void network_build(struct cp_app *a)
             network_ip(ip,n->address); network_ip(mask,n->mask);
             snprintf(line,sizeof(line),_("IP: %s   Mask: %s"),ip,mask); add(a,DU_LABEL,1510,24,140,508,18,line);
             network_ip(ip,n->gateway); snprintf(line,sizeof(line),_("Gateway: %s"),ip); add(a,DU_LABEL,1511,24,162,508,18,line);
-            for (unsigned i=0;i<3;i++) { network_ip(ip,n->dns[i]); snprintf(line,sizeof(line),_("DNS %u: %s"),i+1,ip); add(a,DU_LABEL,1512+(int)i,24,184+(int)i*20,508,18,line); }
-            snprintf(line,sizeof(line),_("Lease: %u s   Remaining: %u s"),n->lease_seconds,n->lease_remaining); add(a,DU_LABEL,1515,24,246,508,18,line);
-            snprintf(line,sizeof(line),_("Packets sent: %llu   Received: %llu"),(unsigned long long)n->tx_packets,(unsigned long long)n->rx_packets); add(a,DU_LABEL,1516,24,268,508,18,line);
-            snprintf(line,sizeof(line),_("Errors: TX %llu   RX %llu"),(unsigned long long)n->tx_errors,(unsigned long long)n->rx_errors); add(a,DU_LABEL,1517,24,290,508,18,line);
-            add(a,DU_LABEL,1518,24,314,48,18,_("Name:")); add(a,DU_EDIT,N_TEST_NAME,76,310,352,22,a->network_test_name[0] ? a->network_test_name : "example.com");
-            add(a,DU_BUTTON,N_TEST,440,310,88,24,_("Test"))->disabled=(uint8_t)a->network_busy;
+            for (unsigned i=0;i<3;i++) { network_ip(ip,n->dns[i]); snprintf(line,sizeof(line),_("DNS %u: %s"),i+1,ip); add(a,DU_LABEL,1512+(int)i,24,180+(int)i*20,508,18,line); }
+            snprintf(line,sizeof(line),_("Lease: %u s   Remaining: %u s"),n->lease_seconds,n->lease_remaining); add(a,DU_LABEL,1515,24,240,508,18,line);
+            snprintf(line,sizeof(line),_("Packets sent: %llu   Received: %llu"),(unsigned long long)n->tx_packets,(unsigned long long)n->rx_packets); add(a,DU_LABEL,1516,24,260,508,18,line);
+            snprintf(line,sizeof(line),_("Errors: TX %llu   RX %llu"),(unsigned long long)n->tx_errors,(unsigned long long)n->rx_errors); add(a,DU_LABEL,1517,24,280,508,18,line);
+            add(a,DU_LABEL,1518,24,306,48,18,_("Name:")); add(a,DU_EDIT,N_TEST_NAME,76,302,352,22,a->network_test_name[0] ? a->network_test_name : "example.com");
+            add(a,DU_BUTTON,N_TEST,440,302,88,24,_("Test"))->disabled=(uint8_t)a->network_busy;
         }
         add(a,DU_BUTTON,N_RENEW,124,336,88,24,_("Renew"))->disabled=(uint8_t)(a->network_busy || !n->config.dhcp || !n->config.enabled);
         add(a,DU_BUTTON,N_RELEASE,224,336,88,24,_("Release"))->disabled=(uint8_t)(a->network_busy || !n->config.dhcp || !n->config.enabled);
@@ -196,8 +201,8 @@ static void network_build(struct cp_app *a)
     add(a,DU_BUTTON,N_APPLY,CP_WIDTH-184,CP_HEIGHT-34,88,24,_("Apply"))->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
     network_sync(a);
     add(a,DU_BUTTON,N_REFRESH,24,336,88,24,_("Refresh"))->disabled=(uint8_t)a->network_busy;
-    if(a->host.np_begin)add(a,DU_BUTTON,CP_NP_OPEN,120,336,196,24,_("Clients and bindings..."))->disabled=a->network_busy;
-    if(a->host.provider_begin)add(a,DU_BUTTON,CP_PROVIDER_OPEN,324,336,108,24,_("Services..."))->disabled=a->network_busy;
+    if(a->host.np_begin)add(a,DU_BUTTON,CP_NP_OPEN,368,44,164,24,_("Clients and bindings..."))->disabled=a->network_busy;
+    if(a->host.provider_begin)add(a,DU_BUTTON,CP_PROVIDER_OPEN,368,72,164,24,_("Services..."))->disabled=a->network_busy;
     if (a->network_busy) for (unsigned i=0;i<a->ui->count;i++) {
         struct du_widget *busy=&a->ui->widgets[i];
         if (busy->id>=N_LIST && busy->id<=N_SHARING) busy->disabled=1;

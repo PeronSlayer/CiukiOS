@@ -24,6 +24,7 @@ enum {
     C_DATE, C_H24, C_SECONDS, C_TIME_NOTE1, C_TIME_NOTE2,
     C_SYS0, C_SYS1, C_SYS2, C_SYS3, C_SYS4,
     C_TASKBAR_CLOCK=1960, C_QUICK_LAUNCH, C_TASKBAR_TOP, C_TASKBAR_AUTOHIDE, C_START_SMALL,
+    C_HOME_TITLE = 2990,
     C_BACK = 100, C_APPLETS, C_TREE, C_REFRESH, C_PROPERTIES, C_DRIVERS, C_LEASES,
     C_SYSTEM_TABS, C_CPU, C_UPTIME, C_SYSTEM_HARDWARE, C_FLAGS, C_BOOT_OPTIONS, C_SERIAL, C_BOOT_APPLY,
     C_DETAILS = 130, C_FIRMWARE = 131, D_FIRMWARE = 199, D_PROPERTIES = 200, D_INFO, C_SCHEME, C_UI_VOL, C_UI_VOL_V, C_SOUND_BROWSE, C_SOUND_NONE, C_SCHEME_SAVE, C_SCHEME_DELETE, D_SOUND_BROWSE, D_SCHEME_SAVE, C_MM_VOLUME, C_MM_RECORDER, C_MM_MUSIC, C_MM_CD, C_MM_PLAYBACK, C_MM_CAPTURE, C_MM_MIDI, C_MM_GAIN, C_MM_ADVANCED, D_MM_ADVANCED, D_MM_CODECS, C_MM_HARDWARE, C_RGB_R=4000, C_RGB_G, C_RGB_B
@@ -1151,9 +1152,12 @@ static void appearance_build(struct cp_app *a)
     const char *const labels[]={_("Colour 1"),_("Colour 2"),_("Text colour")};
     const uint32_t colours[]={v->colour,v->gradient,v->text}; char value[32];
     for(int i=0;i<3;i++) {
-        add(a,DU_LABEL,4193+i,i ? 244 : 316,142+i*26,i ? 100 : 70,18,labels[i]);
+        /* fx-w98ui: one label column and one field column for the three colours, all clear of the
+         * scheme list that widens for translated names (only the first row used to be; the other two
+         * started 72 px further left, a crooked column). */
+        add(a,DU_LABEL,4193+i,308,142+i*26,84,18,labels[i]);
         snprintf(value,sizeof(value),"%06x",(unsigned)colours[i]);
-        add(a,DU_EDIT,A_COLOUR+i,i ? 352 : 394,138+i*26,i ? 170 : 128,24,value);
+        add(a,DU_EDIT,A_COLOUR+i,394,138+i*26,128,24,value);
     }
     snprintf(value,sizeof(value),_("Size: %u pixels"),v->size); add(a,DU_LABEL,4196,244,222,278,18,value);
     w=slider(a,A_SIZE,244,242,278,ap_size_max(a->appearance_item)-ap_size_min(a->appearance_item),0); w->value=v->size-ap_size_min(a->appearance_item);
@@ -2706,8 +2710,9 @@ void cp_uninstall_icons(struct cp_app *a)
     }
     if (a->ui) a->ui->dirty = 1;
 }
-/* A single-page applet used to wear a one-tab strip repeating the window title. Win98 property sheets put the
- * tabs directly on the dialog and a page without siblings has none: hide the strip and lift the body into it. */
+/* A single-page applet used to wear a one-tab strip repeating the window title. The strip goes and the body is
+ * lifted into its place, but the page keeps its panel (a tab control without tabs, fx-w98ui design language
+ * "Control Panel page template"), so single- and multi-page applets share one framed body. */
 static void flatten_page(struct cp_app *a)
 {
     struct du_ui *u = a->ui;
@@ -2716,12 +2721,16 @@ static void flatten_page(struct cp_app *a)
     int shift = DU_TAB_H - 1, top = t->box.y + shift, bottom = t->box.y + t->box.h;
     for (unsigned k = 0; k < u->count; k++) {
         struct du_widget *v = &u->widgets[k];
-        if (v == t || v->box.y < top || v->box.y + v->box.h > bottom) continue;
-        if ((v->anchors & DU_ANCHOR_BOTTOM) && !(v->anchors & DU_ANCHOR_TOP)) continue;
+        /* A control whose top lies on the page is page content even when it reaches below the old strip
+         * geometry (the Keyboard test field) or is anchored to the bottom (AutoPlay's note); it moves with
+         * the body instead of crossing the panel edge. */
+        if (v == t || v->box.y < top || v->box.y >= bottom) continue;
         v->box.y -= shift;
-        if ((v->anchors & DU_ANCHOR_GROW_Y) == DU_ANCHOR_GROW_Y) v->box.h += shift;
+        /* Only a control that filled the page to its bottom takes the freed strip height; one with
+         * controls below it (AutoPlay's list above its buttons) keeps its size. */
+        if ((v->anchors & DU_ANCHOR_GROW_Y) == DU_ANCHOR_GROW_Y && v->box.y + shift + v->box.h >= bottom - 24) v->box.h += shift;
     }
-    t->hidden = 1;
+    t->count = 0;
 }
 static int build_tab(const struct cp_app *a)
 {
@@ -2786,8 +2795,10 @@ static void build(struct cp_app *a)
                 .icon16=du_icon_argb(du_icon_name(cp_applets[k].icon),16),
                 .icon32=du_icon_argb(du_icon_name(cp_applets[k].icon),32)};
         }
-        /* A Win98 Control Panel is a folder window: the applets are large icons, the status bar counts them. */
-        w=add(a,DU_LISTVIEW,C_APPLETS,pane+16,8,CP_WIDTH-pane-24,CP_HEIGHT-36,"");
+        /* fx-w98ui (design language, "Control Panel home"): the right pane opens with a header band naming the
+         * selected category, then the applets as large icons; the status bar counts them. */
+        add(a,DU_HEADER,C_HOME_TITLE,pane+16,8,CP_WIDTH-pane-24,24,D_("desktop", cp_categories[a->category].label))->anchors=DU_ANCHOR_GROW_X;
+        w=add(a,DU_LISTVIEW,C_APPLETS,pane+16,38,CP_WIDTH-pane-24,CP_HEIGHT-66,"");
         w->items=a->applet_items; w->count=count; w->view=DU_ICONS;
         w->wrap=1; /* Fit every applet caption in two complete lines on a uniform grid. */
         w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
@@ -3110,14 +3121,15 @@ static void build(struct cp_app *a)
     int count=a->host.sound_schemes ? a->host.sound_schemes(a->host.ctx,a->sound_names,SOUND_SCHEMES_MAX) : 0;
     a->sound_name_count=count>=0 && count<=(int)SOUND_SCHEMES_MAX ? (unsigned)count : 0;
     for (unsigned k=0;k<a->sound_name_count;k++) a->scheme_items[k+3].text[0]=a->sound_names[k];
-    w = add(a,DU_LISTVIEW,C_SCHEME,24,120,270,52,""); w->items = a->scheme_items; w->count = 3+a->sound_name_count;
+    /* fx-w98ui: both lists show whole rows (2 + 18 header + n x 17 + 2), no half-cut last row. */
+    w = add(a,DU_LISTVIEW,C_SCHEME,24,120,270,56,""); w->items = a->scheme_items; w->count = 3+a->sound_name_count;
     list_style(w,_("Sound scheme"));
     add(a,DU_BUTTON,C_SCHEME_SAVE,306,124,82,24,_("Save As..."));
     add(a,DU_BUTTON,C_SCHEME_DELETE,396,124,80,24,_("Delete"));
     for (unsigned k = 0; k < SOUND_EVENTS; k++) {
         a->sound_items[k].text[0] = D_("desktop", sound_labels[k]); a->sound_items[k].text[1] = a->sounds.file[k];
     }
-    w = add(a,DU_LISTVIEW,C_SOUND_LIST,24,180,452,94,""); w->items = a->sound_items; w->count = SOUND_EVENTS;
+    w = add(a,DU_LISTVIEW,C_SOUND_LIST,24,182,452,90,""); w->items = a->sound_items; w->count = SOUND_EVENTS;
     list_style(w,_("Event")); w->column_count = 2;
     w->columns[0] = (struct du_column){_("Event"),170,0}; w->columns[1] = (struct du_column){_("Assigned sound"),258,0};
     {   /* fx-l10nfit: the event names decide the first column (16 px icon, 30 px of chrome). */

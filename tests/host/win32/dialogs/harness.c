@@ -909,6 +909,8 @@ static void harness_run(void) {
   SetCaretBlinkTime(0xffffffffu);
   if (!strcmp(mode, "fonts"))
     test_fonts();
+  else if (!strcmp(mode, "ui-evidence"))
+    test_ui_evidence();
   else if (!strcmp(mode, "parser"))
     test_parser();
   else if (!strcmp(mode, "templates"))

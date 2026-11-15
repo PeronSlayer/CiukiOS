@@ -30,7 +30,8 @@ def replay(reference=False):
                                       "apps/logon/logon_proto.h", "sdk/libciuki", "sdk/libreg/casefold.h",
                                       "sdk/sysroot-overlay/include/ciuki/intl.h", "sdk/win32/include/w32",
                                       "third_party/wine/clipboard/codepages.h", "third_party/pixman", "third_party/stb/stb_image.h", "assets/cursors",
-                                      "tests/host/desktop/fake.c", "tests/host/desktop/fake.h"],
+                                      "tests/host/desktop/fake.c", "tests/host/desktop/fake.h",
+                                      "tests/host/desktop/interaction_test.c"],
                                      cwd=ROOT, check=True, capture_output=True).stdout
             with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
                 tar.extractall(source, filter="data")
@@ -40,7 +41,7 @@ def replay(reference=False):
         sources += [source / f"apps/libdeskui/{n}.c" for n in
                     ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon")]
         sources += [source / "apps/files/model.c", source / "apps/files/transfer.c", source / "tests/host/desktop/fake.c",
-                    ROOT / "tests/host/desktop/interaction_test.c"]
+                    source / "tests/host/desktop/interaction_test.c"]
         binary = folder / "interaction"
         env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0"}
         objects = []

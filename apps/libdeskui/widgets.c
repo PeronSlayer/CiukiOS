@@ -243,7 +243,7 @@ struct du_widget *du_get(struct du_ui *u, int id)
 void du_set_text(struct du_widget *w, const char *s)
 {
     snprintf(w->text, sizeof(w->text), "%s", s ? s : "");
-    w->cursor = w->anchor = strlen(w->text); w->offset = 0;
+    w->cursor = w->anchor = strlen(w->text); w->offset = 0; w->edit_undo.kind=0;
     memset(&w->selection, 0, sizeof(w->selection));
     du_control_help(w);
 }
@@ -311,7 +311,7 @@ void du_control_help(struct du_widget *w)
 int du_focusable(const struct du_widget *w)
 {
     return !w->hidden && !w->disabled && (w->kind == DU_EDIT || w->kind == DU_LISTVIEW ||
-           w->kind == DU_TREE || w->kind == DU_BUTTON || w->kind == DU_TOOLBUTTON || w->kind == DU_TABS || w->kind == DU_TEXTAREA ||
+           w->kind == DU_TREE || w->kind == DU_BUTTON || w->kind == DU_TOOLBUTTON || (w->kind == DU_TABS && w->count) || w->kind == DU_TEXTAREA ||
            w->kind == DU_CHECKBOX || w->kind == DU_RADIO || w->kind == DU_CANVAS ||
            w->kind == DU_COMBO || w->kind == DU_TRACKBAR);
 }
@@ -625,6 +625,7 @@ static int edit_word_class(unsigned char ch)
 int du_edit_key(struct du_ui *u, struct du_widget *w, unsigned code)
 {
     if (w->disabled) return 0;
+    if (w->hotkey_capture) return du_hotkey_key(u,w,code);
     if (w->edit_up_down && (code==DU_KEY_UP || code==DU_KEY_DOWN)) return 0;
     w->selection.ns = 0;
     if (du_updown_buddy_key(u, w, code)) return 1;
@@ -633,7 +634,7 @@ int du_edit_key(struct du_ui *u, struct du_widget *w, unsigned code)
     unsigned ch = du_key_char(u, code);
     /* EM_UNDO: Ctrl+Z and Alt+Backspace; a second undo redoes. */
     if ((ctrl && !(u->modifiers & DU_ALT) && code == 0x2c) || ((u->modifiers & DU_ALT) && code == DU_KEY_BACKSPACE))
-    { if(!w->secret)du_edit_undo(u, w); return 1; }
+    { u->undo.w=NULL; if(!w->secret)du_edit_undo(u, w); return 1; }
     /* The state before an edit is kept for undo; typing and deleting runs count as one step. */
     char before[DU_TEXT_MAX]; size_t before_cursor = w->cursor, before_anchor = w->anchor; int kind = 0;
     if (ch) kind = 1;
@@ -679,6 +680,7 @@ int du_edit_key(struct du_ui *u, struct du_widget *w, unsigned code)
     } else if (code == DU_KEY_ENTER) { du_post(u, DU_EV_COMMIT, w->id, 0); return 1; }
     else if (code == DU_KEY_ESC) { du_post(u, DU_EV_CANCEL, w->id, 0); return 1; }
     else return 0;
+    if (!kind) u->undo.w=NULL;
     if (kind && !w->secret && strcmp(before, w->text)) du_undo_note(u, w, before, before_cursor, before_anchor, kind);
     if (ch || code == DU_KEY_BACKSPACE || code == DU_KEY_DELETE || (ctrl && (code == 0x2d || code == 0x2f)))
         du_post(u, DU_EV_CHANGE, w->id, 0);
@@ -689,7 +691,7 @@ int du_edit_key(struct du_ui *u, struct du_widget *w, unsigned code)
 /* The popup owns no text: commands reuse the editor's undo/clipboard paths. */
 int du_text_menu(struct du_ui *u, struct du_widget *w, int keyboard, int x, int y)
 {
-    if (!w || w->disabled || w->hidden || (w->kind!=DU_EDIT && w->kind!=DU_TEXTAREA)) return 0;
+    if (!w || w->disabled || w->hidden || w->hotkey_capture || (w->kind!=DU_EDIT && w->kind!=DU_TEXTAREA && !(w->kind==DU_COMBO && w->editable))) return 0;
     struct du_textarea *ta=w->kind==DU_TEXTAREA ? w->data : NULL;
     if (w->kind==DU_TEXTAREA && !ta) return 0;
     if (keyboard) {
@@ -710,7 +712,7 @@ int du_text_menu(struct du_ui *u, struct du_widget *w, int keyboard, int x, int 
     if (u->popup || u->menu>=0) return 1;
     int selected=ta ? du_ta_has_selection(ta) : w->cursor!=w->anchor;
     int readonly=ta && ta->readonly;
-    int undo=ta ? du_ta_can_undo(ta) : u->undo.w==w;
+    int undo=ta ? du_ta_can_undo(ta) : w->edit_undo.kind!=0;
     static const char *const labels[]={NC_("menu:edit","&Undo"),NC_("menu:edit","Cu&t"),NC_("menu:edit","&Copy"),NC_("menu:edit","&Paste"),
                                        NC_("menu:edit","&Delete"),NC_("menu:edit","Select &All")};
     int enabled[]={undo && !readonly && !w->secret,selected && !readonly && !w->secret,selected && !w->secret,
@@ -1101,7 +1103,10 @@ int du_tabs_hit(const struct du_widget *w, int x, int y)
 static void draw_tabs(struct du_canvas *c, const struct du_widget *w, int focused)
 {
     struct du_rect b = w->box;
-    int base = b.y + DU_TAB_H - 1, platinum = desk_theme->control_style == DESK_CONTROLS_PLATINUM;
+    /* fx-w98ui (design language, "Pages"): a tab control without tabs is the
+     * bare page panel of a single-page sheet, so every Control Panel page
+     * keeps the same framed body whether or not it has sibling pages. */
+    int base = w->count ? b.y + DU_TAB_H - 1 : b.y, platinum = desk_theme->control_style == DESK_CONTROLS_PLATINUM;
     struct du_rect page = {b.x, base, b.w, b.y + b.h - base};
     du_fill(c, page, DU_FACE);
     if (platinum) {
@@ -2100,6 +2105,14 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
         if (u->key_wait) {
             du_help_tip_hide(u); u->input_dead=0;
             du_emit(u,(struct du_event){.type=DU_EV_KEY,.id=du_focused(u),.key=code});
+            return;
+        }
+        struct du_widget *hot=NULL;
+        if (du_dialog_active(u) && u->dialog.focus>=0 && (unsigned)u->dialog.focus<u->dialog.count)
+            hot=&u->dialog.items[u->dialog.focus];
+        else if (u->focus>=0 && (unsigned)u->focus<u->count) hot=&u->widgets[u->focus];
+        if (hot && hot->hotkey_capture && code!=DU_KEY_TAB && code!=DU_KEY_ENTER && code!=DU_KEY_ESC && code!=DU_KEY_SPACE) {
+            if (du_dialog_active(u)) du_dialog_key(u,code); else du_hotkey_key(u,hot,code);
             return;
         }
         unsigned ch=du_key_char(u,code);

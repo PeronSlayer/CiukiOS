@@ -11,7 +11,9 @@ split checked against the kernel's space model and replayed on a host model
 of the file set, and --defer kept.
 SPDX-License-Identifier: GPL-2.0-only"""
 from pathlib import Path
+import contextlib
 import hashlib
+import io
 import json
 import os
 import runpy
@@ -294,6 +296,8 @@ class UpdatePackageTests(unittest.TestCase):
         out = work / "delta.cup"
         result = self.build("--base", base_img, "--image", new_img, "--out", out)
         self.assertIn("patches=1", result.stdout)
+        retained_state = json.loads(out.with_suffix(".state.json").read_text())
+        self.assertTrue(any("/BASES/" in r["path"] for r in retained_state["payloads"]))
         data = out.read_bytes()
         _, m, s, p = struct.unpack_from("<4sIII", data)
         lines = data[16:16 + m].decode("ascii").splitlines()
@@ -306,7 +310,12 @@ class UpdatePackageTests(unittest.TestCase):
         # the real change is ~5 KB of COMMAND.COM plus the directory and FAT sectors:
         # the package carries a few KB, not 24 MiB
         self.assertLess(int(delta_size), 64 * 1024)
-        self.assertLess(len(data), 256 * 1024)
+        # Retention adds the old image; the replacement's patch stays small.
+        self.assertLess(len(data)-len(old_unified), 256 * 1024)
+        retained = f"/System/DOS/BASES/{sha256(old_unified)}.IMG"
+        self.assertTrue(any(l.startswith(f"file add {len(old_unified)} ") and l.endswith(" " + retained) for l in lines))
+        self.assertIn(f"raw-payload={len(old_unified)} bytes", result.stderr)
+        self.assertIn("staging-required=", result.stderr)
         # the kernel's own decoder (fs/update_delta.c) rebuilds the image from the delta
         names = [l.split(" ")[1] for l in lines if l.startswith("file ")]
         offset = 16 + m + s
@@ -356,16 +365,22 @@ class UpdatePackageTests(unittest.TestCase):
         self.assertIn("patches=0", plain.stdout)
         self.assertIn("predates `file patch`", plain.stderr)
         self.assertTrue(data[16:16 + m].startswith(b"cup=2\n"))
-        plain_data = (work / "plain.cup").read_bytes()
+        # fx-dosrebase: the replaced UNIFIED.IMG is retained under /System/DOS/BASES,
+        # so an old 32 MiB agent may receive the plan as numbered parts.
+        parts = [work / "plain.cup"] if (work / "plain.cup").exists() else sorted(work.glob("plain-*of*.cup"))
+        self.assertTrue(parts)
+        plain_data = parts[0].read_bytes()
         self.assertTrue(plain_data[16:].startswith(b"cup=1\n"))
-        self.assertGreater(len(plain_data), len(new_unified))
+        self.assertGreater(sum(part.stat().st_size for part in parts), len(new_unified))
         forced = self.build("--base", plain_img, "--image", new_img, "--out", work / "forced.cup", "--delta", "always")
         self.assertIn("patches=1", forced.stdout)
         # a manifest base without bytes: whole files, said so
         (base_dir / "build-manifest.json").write_text(json.dumps(self.manifest_for(old, "ab" * 32, "1.0.1 test")))
-        nobytes = self.build("--base", base_dir / "build-manifest.json", "--image", new_img, "--out", work / "nobytes.cup")
-        self.assertIn("patches=0", nobytes.stdout)
-        self.assertIn("--base-image", nobytes.stderr)
+        # fx-dosrebase: replacing UNIFIED.IMG retains the old base, whose bytes a
+        # manifest-only base cannot supply: refused, naming --base-image.
+        nobytes = self.build("--base", base_dir / "build-manifest.json", "--image", new_img, "--out", work / "nobytes.cup", check=False)
+        self.assertNotEqual(nobytes.returncode, 0)
+        self.assertIn("--base-image", nobytes.stdout + nobytes.stderr)
         withbytes = self.build("--base", base_dir / "build-manifest.json", "--base-image", base_img, "--image", new_img,
                                "--out", work / "withbytes.cup")
         self.assertIn("patches=1", withbytes.stdout)
@@ -442,9 +457,9 @@ class UpdatePackageTests(unittest.TestCase):
         make = runpy.run_path(str(MAKE))
         rng = random.Random(1111)
         kernel = b"\x7fELF" + rng.randbytes(6000)
-        old = self.system_set({"/System/DOS/UNIFIED.IMG": rng.randbytes(1500000), "/System/Wallpapers/a.bmp": rng.randbytes(1000000),
+        old = self.system_set({"/System/DOS/UNIFIED.IMG": rng.randbytes(1500160), "/System/Wallpapers/a.bmp": rng.randbytes(1000000),
                                "/System/fonts/UI.CFN": b"font" * 100, "/Programs/oldtool": b"O" * 300}, kernel)
-        new = self.system_set({"/System/DOS/UNIFIED.IMG": rng.randbytes(1500000), "/System/Wallpapers/a.bmp": rng.randbytes(1000000),
+        new = self.system_set({"/System/DOS/UNIFIED.IMG": rng.randbytes(1500160), "/System/Wallpapers/a.bmp": rng.randbytes(1000000),
                                "/System/Wallpapers/b.bmp": rng.randbytes(1000000), "/System/fonts/UI.CFN": b"FONT" * 100,
                                "/Programs/newtool": b"T" * 800}, b"\x7fELF" + rng.randbytes(7000))
         base_img, new_img = work / "base.img", work / "new" / "ciukios.img"
@@ -455,7 +470,12 @@ class UpdatePackageTests(unittest.TestCase):
         manifest = self.manifest_for(new, "cd" * 32, version)
         manifest["version_full"] = version
         (new_img.parent / "build-manifest.json").write_text(json.dumps(manifest))
-        budget = 11 * 1024 * 1024
+        # The installed set deliberately contains more than the pristine
+        # new image: it retains the base referenced by pre-update journals.
+        retained = f"/System/DOS/BASES/{sha256(old['/System/DOS/UNIFIED.IMG'])}.IMG"
+        new[retained] = old["/System/DOS/UNIFIED.IMG"]
+        new["/System/SFC.LST"] = make["sfc_list_text"](self.records(new)).encode("ascii")
+        budget = 13 * 1024 * 1024  # includes the retained 1.5 MB DOS base
         # too small for the code part: refused, nothing written
         small = self.build("--base", base_img, "--image", new_img, "--out", work / "small.cup", "--budget", 4 * 1024 * 1024, check=False)
         self.assertNotEqual(small.returncode, 0)
@@ -545,7 +565,8 @@ class UpdatePackageTests(unittest.TestCase):
         state = dict(old)
         _, lines = self.apply_model(state, work / "defer1.cup")
         self.assertFalse(any("/System/DOS/" in l for l in lines))
-        second = self.build("--base", work / "defer1.json", "--image", new_img, "--out", work / "defer2.cup", "--delta", "never")
+        second = self.build("--base", work / "defer1.json", "--base-image", base_img, "--image", new_img,
+                            "--out", work / "defer2.cup", "--delta", "never")
         self.assertIn("files=", second.stdout)
         self.apply_model(state, work / "defer2.cup")
         self.assertEqual({p: sha256(d) for p, d in state.items()}, {p: sha256(d) for p, d in new.items()})
@@ -664,6 +685,53 @@ class UpdateSizePlannerTests(unittest.TestCase):
                     states = [json.loads(state.read_text()) for _, state in parts]
                     self.assertEqual(make.identity_of(make.manifest_files(states[-1])), make.identity_of(new))
 
+    def test_free_bytes_single_and_split_preflight(self):
+        # Check the public build path and that a later-part refusal cannot
+        # publish an earlier package or state file. No payload/image writes.
+        for sizes, limit in (([100000], make.OLD_AGENT_MAX), ([5 << 20, 5 << 20], 6 << 20)):
+            old, new, _, sfc = self.fixture(sizes)
+            with self.subTest(sizes=sizes), tempfile.TemporaryDirectory(dir=OUT) as tmp:
+                work=Path(tmp)
+                (work / "build-manifest.json").write_text(json.dumps({"version": "free-space", "payloads": [
+                    {"path": p, "sha256": digest, "size": size} for p, (digest, size) in new.items()]}))
+                with patch.object(make, "base_files", return_value=(old, "unknown")), \
+                        patch.object(make.Sources, "find", return_value=None), \
+                        patch.object(make, "mcopy_out", return_value=sfc), \
+                        patch.object(make, "write_package", side_effect=lambda *args: args[2]) as write:
+                    def build(free):
+                        return make.build_packages(work / "ciukios.img", work / "missing.json", work / "out.cup",
+                                                   work / "key.pem", None, delta="never", max_part_bytes=limit,
+                                                   free_bytes=free)
+                    with self.assertRaisesRegex(SystemExit, "--free-bytes.*nonnegative"):
+                        build(-1)
+                    log=io.StringIO()
+                    with contextlib.redirect_stderr(log), self.assertRaisesRegex(SystemExit, "no packages written"):
+                        build(0)
+                    write.assert_not_called()
+                    self.assertIn("staging-required=",log.getvalue())
+                    self.assertFalse(list(work.glob("*.state.json")))
+                    # Discover the conservative bound printed to the lead,
+                    # then test its exact pass/fail boundary.
+                    need=int(log.getvalue().split("staging-required=",1)[1].split()[0])
+                    with self.assertRaisesRegex(SystemExit, "staging requires"):
+                        build(need-1)
+                    write.assert_not_called()
+                    if len(sizes)==1:
+                        self.assertEqual(len(build(need)),1)
+                    else:
+                        # Part one fits at this boundary. Part two sees the
+                        # space consumed by it and refuses before any writes.
+                        with self.assertRaisesRegex(SystemExit, "part 2/2.*no packages written"):
+                            build(need)
+                        write.assert_not_called()
+                        self.assertFalse(list(work.glob("*.state.json")))
+                        self.assertEqual(len(build(100 << 20)),2)
+
+    def test_free_bytes_cli_is_forwarded(self):
+        with patch.object(make,"build_packages") as build:
+            self.assertEqual(make.main(["build","--base","old.json","--free-bytes","123456"]),0)
+            self.assertEqual(build.call_args.kwargs["free_bytes"],123456)
+
     def test_deploy_parts_order_and_stop(self):
         import ciuki_deploy as deploy
         from types import SimpleNamespace
@@ -685,6 +753,38 @@ class UpdateSizePlannerTests(unittest.TestCase):
                                  [(p, f"{k}/3") for k, (p, _) in enumerate(parts[:count], 1)])
                 self.assertEqual([c.args[0] for c in copied.call_args_list],
                                  [s for _, s in parts[:1 if fails else 3]])
+
+
+class RetainedDosBaseTests(unittest.TestCase):
+    def test_sfc_scope_matches_builder(self):
+        import build_image
+        self.assertEqual(set(make.INCLUDE[:-4]), set(build_image.SFC_INCLUDE))
+        self.assertIn("/system/dos/bases/", build_image.SFC_INCLUDE)
+
+    def test_retain_previous_explicit_and_existing(self):
+        previous, older = b"old".ljust(512, b"x"), b"older".ljust(1024, b"y")
+        path = "/System/DOS/UNIFIED.IMG"
+        old = {path: (sha256(previous), len(previous))}
+        new = {path: (sha256(b"new"), 3), "/System/SFC.LST": ("0" * 64, 0)}
+        sources = make.Sources([]); sources.add(previous); overrides = {}
+        with patch.object(make, "mcopy_out", return_value=older) as extract:
+            make.retain_dos_bases(new, old, sources, overrides, (Path("older-os.img"),))
+        extract.assert_called_once_with(Path("older-os.img"), path)
+        for data in (previous, older):
+            retained = f"/System/DOS/BASES/{sha256(data)}.IMG"
+            self.assertEqual(overrides[retained], data)
+            self.assertIn(retained.encode(), overrides["/System/SFC.LST"])
+        # A subsequent package must not remove bases absent from its image.
+        for data in overrides.values(): sources.add(data)
+        following = {path: new[path], "/System/SFC.LST": ("0" * 64, 0)}
+        carried = {}
+        make.retain_dos_bases(following, new, sources, carried)
+        self.assertTrue(all(p in following for p in new if "/BASES/" in p))
+
+    def test_unknown_previous_bytes_refused(self):
+        path = "/System/DOS/UNIFIED.IMG"
+        with self.assertRaisesRegex(SystemExit, "--base-image"):
+            make.retain_dos_bases({path: ("b" * 64, 512)}, {path: ("a" * 64, 512)}, make.Sources([]), {})
 
 
 if __name__ == "__main__":

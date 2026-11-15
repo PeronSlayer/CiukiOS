@@ -49,6 +49,7 @@ void kfree(void *p) { if (p) { CHECK(disk_trackers); disk_trackers--; free(p); }
 volatile uint64_t g_ticks; /* the capacity kick stamps the lazy-commit deadline in ticks */
 #include "../../../src/kernel/vm/dosvm_disk.c"
 /* Transient overlays only; persistent title storage has its own harness (dos/persistent_saves_test.c). */
+#include "../dos/save_store_absent.inc"
 int dos_save_store_open(struct dos_save_file *f,struct dos_save *s,const struct dos_save_identity *id,
                         const char *root,char path[DOS_SAVE_PATH],unsigned *archived)
 {

@@ -1,5 +1,14 @@
 # DOS windows and per-program properties (G17)
 
+**fx-dosrebase, owner decision 2026-11-15:** Properties / Program offers
+**Update CiukiDOS**, a worker operation that migrates the owner's private C:
+files and FAT metadata from a retained base to the current CiukiDOS base.
+The old journal is preserved. The same [directive](../directives/fx-dosrebase.md)
+supersedes the read-only host D:/E: policy below: user sessions receive native
+user file permissions; internal VMs and read-only media remain read-only.
+See [the security amendment](user-security-contract.md#84-native-libc-and-dos)
+and [implementation record](../validation/fx-dosrebase.md).
+
 The fx-bc round-5 [physical restart and placement contract](#physical-ciukidos-restart-and-outer-placement-fx-bc-round-5)
 supersedes the older resident-VM DOS-mode descriptions below.
 

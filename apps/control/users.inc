@@ -98,7 +98,7 @@ static void user_build(struct cp_app *a)
     add(a,DU_CHECKBOX,U_LOCK,24,292,480,20,_("Password protection for screen saver / Lock"))->value=!!(a->users.flags&USERS_LOCK);
     add(a,DU_BUTTON,U_APPLY,24,320,140,24,_("Apply options"));
     add(a,DU_LABEL,1619,176,320,340,28,_("Remote administration: no provider installed."));
-    add(a,DU_LABEL,U_NOTE,24,352,500,38,a->user_note);
+    add(a,DU_LABEL,U_NOTE,24,350,500,32,a->user_note);   /* fx-w98ui: two lines inside the page panel */
     if (!a->user_loaded && !a->user_busy) user_submit(a,USERS_READ);
     user_options_sync(a);
 }

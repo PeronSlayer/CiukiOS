@@ -64,8 +64,15 @@ int dfv2_ifs_map(struct dfv2_ifs *s,unsigned guest,struct vfs_table *t,unsigned 
 }
 int dfv2_ifs_map_host(struct dfv2_ifs *s,unsigned guest,struct vfs_table *t,unsigned native,const struct dos_host_gate *gate) {
     if (!gate || !gate->check || !gate->retain || !gate->child || !gate->recheck || !gate->release) return -FS_EACCES;
-    int e=dfv2_ifs_map(s,guest,t,native,true);       /* host views are never writable here */
-    if (!e) s->view[guest].gate=gate;
+    /* Mutations require the native VFS's retained subject as well as the
+     * presentation gate. An unbound/internal table stays read-only. */
+    int e=dfv2_ifs_map(s,guest,t,native,true);
+    if (!e) {
+        s->view[guest].gate=gate;
+        struct fat_volume *fat=t->vfs->volumes[native];
+        struct fs_ro_volume *other=t->vfs->ro_volumes[native];
+        s->view[guest].readonly=!t->subject || (fat && fat->readonly) || (other && !other->writable);
+    }
     return e;
 }
 unsigned dfv2_ifs_held(const struct dfv2_ifs *s) {
@@ -311,7 +318,8 @@ static int pipe_open(struct dfv2_ifs *s,struct dfv2_call *k,unsigned pipe) {
     if (sub==0x2e) k->cx=(uint16_t)status;
     s->stats.opens++; s->stats.pipe_opens++; return 0;
 }
-static int do_open(struct dfv2_ifs *s,struct dfv2_call *k) {
+/* Keep the path/SFT scratch off request()'s combined redirector frame. */
+static __attribute__((noinline)) int do_open(struct dfv2_ifs *s,struct dfv2_call *k) {
     unsigned sub=k->ax&255,g; char native[FS_PATH_BYTES];
     unsigned pipe=stdio_name(s,sda(s,DFV2_SDA_FN1));
     if (pipe) return pipe_open(s,k,pipe);
@@ -342,11 +350,13 @@ static int do_open(struct dfv2_ifs *s,struct dfv2_call *k) {
     /* sec-k05: a host view authorizes the actual object (including EXEC,
      * overlay and FCB opens, which all arrive here) before any open. */
     const struct dos_host_gate *gate=gate_of(s,g);
-    if (gate && (e=gate->check(gate,t,native,POLICY_READ))) return e==-FS_ENOENT ? path_error(t,native,e) : gate_denied(s,e);
+    if (gate && (e=gate->check(gate,t,native,POLICY_READ)) &&
+        !(e==-FS_ENOENT && (flags&VFS_CREATE)))
+        return e==-FS_ENOENT ? path_error(t,native,e) : gate_denied(s,e);
     int h=vfs_open_claim(t,native,access|flags,shares[(mode>>4)&7],(uint8_t)attr,(mode>>4)&7,&status);
     if (h<0) return path_error(t,native,h);
     void *object=0;
-    if (gate && (e=gate->retain(gate,t,native,POLICY_READ,h,&object))) { (void)vfs_close(t,h); return gate_denied(s,e==-FS_ENOENT ? -FS_EACCES : e); }
+    if (gate && (e=gate->retain(gate,t,native,POLICY_READ|(access&VFS_WRITE ? POLICY_WRITE : 0),h,&object))) { (void)vfs_close(t,h); return gate_denied(s,e==-FS_ENOENT ? -FS_EACCES : e); }
     struct fat_entry ent; uint64_t position;
     if ((e=vfs_handle_stat(t,h,&ent,&position))) {
         (void)vfs_close(t,h); if (object) gate->release(gate,t,object); return e;

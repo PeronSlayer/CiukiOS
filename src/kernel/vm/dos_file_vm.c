@@ -149,9 +149,9 @@ static int file_finish(struct dosvm *v,struct v86_frame *f,const struct dos_file
  * failure. The backend is the f3-57 live IFS (dos_unified_ifs.c): the final
  * bind mounts this VM's logical C: view through f3-47 (the same provider and
  * generation as BIOS INT 13h, which then serializes through it), maps the
- * read-only system D: and the policy-controlled E:, and converts their CDS
+ * subject-authorized host D: and E:, and converts their CDS
  * entries to IFS drives. sec-k05: C: is the VM's private FAT16 (its owner's
- * COW, never the host system volume); D:/E: are read-only host views whose
+ * COW, never the host system volume); D:/E: are host file views whose
  * every path, listing and transfer is authorized as the VM's retained
  * subject (dos_identity.c gate) for a user VM. */
 #include "dos_file_failure.inc"
@@ -159,8 +159,8 @@ static int file_finish(struct dosvm *v,struct v86_frame *f,const struct dos_file
  * mounted CD (fx-acc28). Windows 98 DOS sessions read CD-ROMs through IFSMgr
  * and protected-mode CDFS, without MSCDEX (Resource Kit ch. 28, File System
  * Architecture; docs/validation/fx-calstage.md). The native ISO 9660 volume
- * is an fs_ro volume (no VFS_DRIVE_REMOVABLE); the view is read-only like
- * every host view, and the IFS already serves fs_ro geometry (fx-bc-ntfsw). */
+ * is an fs_ro volume (no VFS_DRIVE_REMOVABLE); it remains read-only, and
+ * the IFS already serves fs_ro geometry (fx-bc-ntfsw). */
 static int dos_e_drive(struct storage *storage)
 {
     for (unsigned i=3;i<26;i++)
@@ -252,8 +252,8 @@ static int unified_mount_view(void *arg,struct dfv2_ifs *s) {
     int e=dos_file_volume_open(&r->volume,&storage->cache,unified_source(r),file_disk_writable(v));
     if (!e) dosvm_disk_bind_volume(v,&r->volume);
     if (!e) { r->volume_open=true; e=dfv2_ifs_map(s,2,&r->volume.table,2,!file_disk_writable(v)); }
-    /* A user VM's host views always carry its gate; an internal VM's are
-     * SYSTEM views. Both stay read-only. */
+    /* User views carry both the gate and the subject-bound native table.
+     * Their writes receive native policy. Internal VMs stay read-only. */
     const struct dos_host_gate *gate=v->identity.system ? 0 : &v->file_gate;
     if (!e && vfs_drive_present(&storage->vfs,2)) {
         e=vfs_table_init(&storage->vfs,&r->native,2);
@@ -267,7 +267,6 @@ static int unified_mount_view(void *arg,struct dfv2_ifs *s) {
         if (!e) { r->removable_open=true; e=dfv2_ifs_map(s,4,&r->removable.table,2,true); }
     } else if (!e && r->native_ready) {
         int drive=dos_e_drive(storage);
-        /* policy: not writable; security never widens it (8.4) */
         if (drive>=0) e=gate ? dfv2_ifs_map_host(s,4,&r->native,(unsigned)drive,gate) : dfv2_ifs_map(s,4,&r->native,(unsigned)drive,true);
     }
     if (e) { v->save_discarding=true; unified_unmount(v,s); return e; }

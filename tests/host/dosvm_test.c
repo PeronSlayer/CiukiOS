@@ -848,6 +848,7 @@ static int desktop_write(void *arg,uint32_t at,const void *in,unsigned n)
     return e ? e : done==n ? 0 : -FS_EIO;
 }
 static int desktop_flush(void *arg) { struct dos_save_file *f=arg; return vfs_commit(f->table,f->fd); }
+#include "dos/save_store_absent.inc"
 int dos_save_store_open(struct dos_save_file *f,struct dos_save *s,const struct dos_save_identity *id,
                         const char *root,char path[DOS_SAVE_PATH],unsigned *archived)
 {
@@ -937,7 +938,7 @@ static char game_data_root[DOS_IDENTITY_PATH];
 static uint32_t game_data_uid;
 int dosvm_game_data(unsigned game,unsigned op,struct ciuki_dosvm_command *c,const struct dos_identity *owner)
 {
-    CHECK(game && game<=CIUKI_DOSVM_GAME_COUNT && op>=14 && op<=16 && owner && !owner->system);
+    CHECK(game<=CIUKI_DOSVM_GAME_COUNT && ((op>=14 && op<=16) || op==CIUKI_DOSVM_SAVE_MIGRATE) && owner && !owner->system);
     CHECK(!dos_identity_root(owner,DOS_ROOT_STORE,game_data_root,sizeof(game_data_root)));
     game_data_uid=owner->credential.uid;
     c->changed=1024; c->reason=DOS_SAVE_QUOTA; return 0;

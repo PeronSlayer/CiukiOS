@@ -275,7 +275,14 @@ Decision:
    opening it shows "Please insert a disk into drive D:" (Files: Retry/Cancel,
    as for fx-17b floppies; dialog: message). Ejecting keeps the row. A disc
    label replaces the name once mounted (`LABEL (D:)`).
-8. DOS VMs: the managed drive model is unchanged (C: private, D: read-only
+8. **Owner amendment, 2026-11-15:** [fx-dosrebase](../directives/fx-dosrebase.md)
+   supersedes this item's read-only host-view policy for unified user sessions:
+   D:/E: receive native user file permissions through the shared VFS/cache.
+   Internal VMs and physically read-only media, including CDs, remain read-only;
+   existing removable/optical drive selection is unchanged. See
+   [contract 8.4](user-security-contract.md#84-native-libc-and-dos).
+
+   Earlier policy: DOS VMs: the managed drive model is unchanged (C: private, D: read-only
    system view, E: the first present USB volume; sec-k05 owns
    `unified_mount`). No DOS letter maps the CD-ROM drive, so "drive not ready"
    on the CD itself needs a DOS drive-model decision; the error mapping above

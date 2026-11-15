@@ -7,6 +7,8 @@
 #include "fake.h"
 #include "replay_base.h"
 #include <deskui.h>
+#include "../../../apps/libdeskui/clipboard.h"
+#include "../../../apps/libdeskui/clipstore.h"
 #include "../../../apps/desktop/folder.h"
 #include "../../../apps/w32srv/console_protocol.h"
 #include <assert.h>
@@ -24,6 +26,18 @@
 #define KEY_F6 0x40
 #define KEY_M 0x32
 static struct desktop d;
+static struct clip_store live_clip;
+static int live_clip_transport(void *ctx,struct desk_clip_wire *q,const void *data,struct desk_clip_wire *r,void **out)
+{return clip_request(ctx,DESK_CLIENTS+1,q,data,r,out);}
+static void foreign_clip_text(const char *text)
+{
+    struct desk_clip_wire q={.op=DESK_CLIP_OPEN},r;void *out=NULL,*data=NULL;uint32_t bytes=0;
+    assert(!clip_request(&live_clip,42,&q,NULL,&r,&out));q.op=DESK_CLIP_EMPTY;
+    assert(!clip_request(&live_clip,42,&q,NULL,&r,&out));assert(!clip_text_encode(text,strlen(text),&data,&bytes));
+    q.op=DESK_CLIP_PUT;q.format=DESK_CF_UNICODETEXT;q.bytes=bytes;assert(!clip_request(&live_clip,42,&q,data,&r,&out));
+    free(data);q.op=DESK_CLIP_CLOSE;q.bytes=0;assert(!clip_request(&live_clip,42,&q,NULL,&r,&out));du_clip_observe(live_clip.sequence);
+}
+
 static unsigned checked;
 static char launched[64], launched_arg[96];
 static unsigned launch_count;
@@ -87,6 +101,7 @@ static int fake_launch(struct desktop *dd,const struct desk_program *p)
 static int next_channel=10;
 static void setup(void)
 {
+    clip_init(&live_clip);du_clip_bind(live_clip_transport,&live_clip);
     next_channel=10; fake_reset(); desk_init(&d,&fake_ops,W,H); desk_shell_enable(&d);
     d.pixels=calloc((size_t)W*H,4); assert(d.pixels); d.output=0;
     d.now_ns=1000000000ull; d.launch=fake_launch;
@@ -100,7 +115,9 @@ static void setup(void)
 }
 static void clean(void)
 {
+    du_clip_bind(NULL,NULL);clip_destroy(&live_clip);
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
+    free(d.sh.text_editor);d.sh.text_editor=NULL;free(d.sh.shutdown_ui);d.sh.shutdown_ui=NULL;
     desk_render_release(&d); free(d.sh.icons); d.sh.icons=NULL; free(d.pixels); assert(!fake_live());
 }
 static int window_new(unsigned pid,const char *application)
@@ -1012,8 +1029,10 @@ static void task_creation_order(void)
     tap(DU_KEY_ESC);d.width=W;
     clean();puts("PASS fx-w98func taskbar creation order, reused slots, minimize/activation stability, keyboard traversal and overflow focus");
 }
+#include "w98func2_test.h"
 int main(void)
 {
+    w98func2_cases();
     const char *regression=getenv("CIUKI_RFIX_CASE");
     if (regression && !strcmp(regression,"numeric")) { numeric_internal_fields(); return 0; }
     if (regression && !strcmp(regression,"indicator")) { gaps_input(); return 0; }

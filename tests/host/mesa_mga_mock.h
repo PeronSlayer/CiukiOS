@@ -9,7 +9,9 @@
 #include "sdk/mesa/drivers/mga/mga_wire.h"
 #include "src/kernel/drivers/video/matrox/mesa_drm.h"
 #include "mga_drm.h"
+#include "mesa_clear_oracle.h"
 struct mga_mock {
+    struct clear_oracle *oracle;
     struct mga_mesa_drm *drm;
     struct mga_mesa_config config;
     unsigned submits,triangles,uploads,swaps,words,pipes;
@@ -35,6 +37,20 @@ static int mga_decode(void *opaque,const uint32_t *p,unsigned n,const void *vert
             unsigned selector=(selectors>>(8*j))&255u;
             unsigned reg=(selector&128u?0x2c00u:0x1c00u)+((selector&127u)*4u),v=p[at+1+j];
             m->registers[reg/4]=v;
+            if(m->oracle && reg==0x1d00) {
+                struct clear_oracle *o=m->oracle;
+                unsigned xy=m->registers[0x1c84/4],yh=m->registers[0x1c88/4];
+                unsigned plane=clear_plane(o,m->registers[0x2cb8/4]);
+                unsigned bits=plane==2?o->depth_bits:o->color_bits;
+                assert((m->registers[0x1c04/4]&3u)==(bits==16?1u:2u));
+                clear_pixels(o,plane,xy&65535,yh>>16,(xy>>16)-(xy&65535),yh&65535,m->registers[0x1c24/4],m->registers[0x1c1c/4]);
+            }
+            if(m->oracle && reg==0x1d88) {
+                struct clear_oracle *o=m->oracle;
+                assert(m->registers[0x2cb8/4]==o->offsets[0] && m->registers[0x2cb4/4]==o->offsets[1]);
+                unsigned xy=m->registers[0x1c84/4];
+                clear_copy(o,xy&65535,v>>16,(xy>>16)-(xy&65535)+1,v&65535);
+            }
             if(reg==0x2cb8) assert(v==m->config.front || v==m->config.back || v==m->config.depth ||
                 (v>=m->config.texture && v<m->config.texture+m->config.texture_bytes));
             if(reg==0x1c0c) assert(v==m->config.depth);

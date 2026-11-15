@@ -1202,12 +1202,11 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
       help_begin(h);
       return 0;
     }
-    /* Interactive move/size of a top-level window belongs to the desktop;
-     * protocol v3 has no request for it, so the command is accepted without
-     * effect. fx-mdi: USER moves and sizes child windows (MDI children). */
+    /* The shared tracker handles both top-level and child windows;
+     * SetWindowPos carries top-level proposals to the desktop. */
     if (command == SC_MOVE || command == SC_SIZE) {
       struct u32_window *w = u32_window(h);
-      if (w && (w->style & WS_CHILD))
+      if (w)
         u32_child_track(h, (UINT)wp, lp);
       return 0;
     }

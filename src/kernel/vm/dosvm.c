@@ -2605,7 +2605,7 @@ static unsigned game_creating[CIUKI_DOSVM_GAME_COUNT+1];
 static bool game_removing[CIUKI_DOSVM_GAME_COUNT+1];
 int dosvm_game_remove_reserve(unsigned game)
 {
-    if(!game || game>CIUKI_DOSVM_GAME_COUNT)return -EINVAL;
+    if(game>CIUKI_DOSVM_GAME_COUNT)return -EINVAL;
     uint32_t flags=irq_save();
     bool busy=game_removing[game] || game_creating[game];
     for(unsigned i=0;slots && i<DOSVM_LIMIT;i++)
@@ -2679,8 +2679,8 @@ static int create_checked(const struct dosvm_config *config,struct dosvm **out,s
     if(game>CIUKI_DOSVM_GAME_COUNT)return -EINVAL;
     trace->stage="game-reservation";
     uint32_t flags=irq_save();
-    if(game && game_removing[game]){irq_restore(flags);return -EBUSY;}
-    if(game)game_creating[game]++;
+    if(game_removing[game]){irq_restore(flags);return -EBUSY;}
+    game_creating[game]++;
     irq_restore(flags);
     uint32_t bytes=0;
     trace->stage="game-inventory";
@@ -2689,7 +2689,7 @@ static int create_checked(const struct dosvm_config *config,struct dosvm **out,s
         dosvm_game_program(game,false,&bytes);
     if(e>0){e=-ENOENT;trace->step="pending-removal";} /* a pending removal cannot be relaunched */
     if(!e)e=game_create(config,out,trace);
-    flags=irq_save();if(game)game_creating[game]--;irq_restore(flags);
+    flags=irq_save();game_creating[game]--;irq_restore(flags);
     return e;
 }
 int dosvm_create(const struct dosvm_config *config,struct dosvm **out)

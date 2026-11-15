@@ -4651,6 +4651,7 @@ static void test_production_gdi(void) {
 #endif
 #include "mdi_test.inc"
 #include "winpos_test.inc"
+#include "w98func2_test.inc"
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -5248,6 +5249,7 @@ static void run(void) {
   test_g23_appearance();
   test_mdi();
   test_winpos();
+  test_w98func2();
   test_machine_font_change();
   test_caret_channel();
   traces = 0;

@@ -24,9 +24,36 @@ static void la_prepare(void)
     if (desk_theme_use("Ciuki Blue")) abort();
     if (cfg.appearance_set) desk_appearance_apply(&cfg.appearance);
 }
+/* fx-w98ui (design language, "Settings controls"): an on/off setting is a check box. A push button
+ * whose caption carries the state ("[X] Animate menus", "Mute: Off", "Grassetto: si") breaks that rule.
+ * The Control Panel wording and controls belong to lane fx-cpfunc; it converted those pages, so the
+ * finding is a MODEL failure (it was a STATE review line before the conversion). */
+static int cpui_state_caption(const char *t)
+{
+    if (!t || !t[0]) return 0;
+    if (t[0]=='[' && (t[1]==' ' || t[1]=='X' || t[1]=='x') && t[2]==']') return 1;
+    static const char *const states[]={": On",": Off",": Yes",": No",": S\xc3\xac",": s\xc3\xac",": no",": Attivato",": Disattivato"};
+    size_t n=strlen(t);
+    for (unsigned k=0;k<sizeof(states)/sizeof(*states);k++) {
+        size_t m=strlen(states[k]);
+        if (n>m && !strcmp(t+n-m,states[k])) return 1;
+    }
+    return 0;
+}
+static void cpui_state_buttons(const struct du_widget *items, unsigned count, const char *frame)
+{
+    for (unsigned i=0;i<count;i++) {
+        const struct du_widget *w=&items[i];
+        if (!w->hidden && w->kind==DU_BUTTON && cpui_state_caption(w->text))
+            printf("MODEL %s control:state-button %d %d 0 0 id=%d box=%d,%d,%d,%d %s\n",
+                frame,w->box.x,w->box.y,w->id,w->box.x,w->box.y,w->box.w,w->box.h,w->text);
+    }
+}
 static void cpui_audit(const struct du_ui *u, const char *frame)
 {
     cpui_frame=frame;
+    cpui_state_buttons(u->widgets,u->count,frame);
+    if (u->dialog.kind) cpui_state_buttons(u->dialog.items,u->dialog.count,frame);
     ciuki_layout_audit(u->widgets,u->count,(struct du_rect){0,0,u->canvas.width,u->canvas.height});
     for (unsigned i=0;i<u->count;i++) {
         const struct du_widget *w=&u->widgets[i];

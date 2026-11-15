@@ -80,7 +80,8 @@ int main(void) {
     assert(drm_dispatch(s,10,&a,NULL,0,&engine.fb,true)==-5 && s->drm && hw.allocations==allocations);
     engine.cpu_safe=true;assert(!drm_dispatch(s,10,&a,NULL,0,&engine.fb,true));assert(!s->drm && !hw.allocations && !hw.locks);
     uint32_t end=s->heap_end;s->heap_end=64u*1024u*1024u;
-    a.kind=CIUKI_DRM_QUERY;a.format=32;a.levels=24;a.bytes=sizeof(info);
+    /* QUERY is a capability request, not the handle just closed. */
+    a.kind=CIUKI_DRM_QUERY;a.context=0;a.format=32;a.levels=24;a.bytes=sizeof(info);
     assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&engine.fb,true));
     assert(info.heap_first+info.heap_bytes==CM_SIS_SHADOW_END && !hw.allocations);
     s->heap_end=end;

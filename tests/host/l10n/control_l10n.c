@@ -82,6 +82,7 @@ static const struct du_widget *tabs_widget(void)
 /* fx-cpfunc gate (CiukiOS design language, principle 4): a push button never carries a setting's state
  * in its caption ("[X] Animate menus", "Mute: Off", "Grassetto: si"). Same predicate as the fx-w98ui
  * STATE review in cpui_review.h, enforced here as a model finding in both languages and schemes. */
+#ifndef CIUKI_CPUI   /* with CIUKI_CPUI, cpui_review.h runs the same rule */
 static int cpfunc_state_caption(const char *t)
 {
     if (!t || !t[0]) return 0;
@@ -104,6 +105,7 @@ static unsigned cpfunc_state_buttons(const struct du_widget *items, unsigned cou
     }
     return found;
 }
+#endif
 static unsigned frame(const char *folder, const char *name)
 {
     la_prepare();
@@ -111,8 +113,10 @@ static unsigned frame(const char *folder, const char *name)
     la_save(folder, name, pixels, u.canvas.width, u.canvas.height);
     tabnav_walk(&u,name);
     unsigned issues=la_audit(&u, name, CP_WIDTH);
+#ifndef CIUKI_CPUI   /* under CIUKI_CPUI the same rule runs in cpui_review.h as a MODEL finding */
     issues+=cpfunc_state_buttons(u.widgets,u.count,name);
     if (u.dialog.kind) issues+=cpfunc_state_buttons(u.dialog.items,u.dialog.count,name);
+#endif
     /* Optional per-control audit for fx-cpfunc. This records observed model
      * state, not a claim that a missing host service performed an operation. */
     const char *audit=getenv("CIUKI_CP_CONTROL_AUDIT");

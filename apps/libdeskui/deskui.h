@@ -133,6 +133,8 @@ void du_icon_blit(struct du_canvas *, int x, int y, const uint32_t *argb, int si
 size_t du_utf8_prev(const char *, size_t);
 size_t du_utf8_next(const char *, size_t);
 void du_format_key(char *out, size_t size, unsigned key, unsigned modifiers);
+/* Hot key control text for a Shell Link VK/modifier word (HOTKEYF_*: 1 Shift, 2 Ctrl, 4 Alt, 8 extended). */
+void du_hotkey_format(char *out, size_t cap, unsigned key);
 /* ui-look: faces, mnemonic labels, theme-drawn faces and focus. */
 void du_text_font(struct du_canvas *, int font, int x, int y, const char *, uint32_t);   /* y: capital top */
 int du_text_width_font(int font, const char *);
@@ -288,6 +290,12 @@ enum du_kind { DU_LABEL, DU_BUTTON, DU_TOOLBUTTON, DU_EDIT, DU_LISTVIEW, DU_TREE
                DU_COMBO, DU_TRACKBAR, DU_UPDOWN };
 #define DU_TAB_H 20
 
+struct du_edit_undo {
+    int kind;
+    size_t cursor;
+    size_t anchor;
+    char text[DU_TEXT_MAX];
+};
 struct du_widget {
     /* fx-19 shell drag and drop on lists and trees: file_drag makes the
      * widget a drag source (DU_EV_DRAG once the pointer leaves the
@@ -358,6 +366,9 @@ struct du_widget {
     int own_find;
     char find[16]; unsigned find_len; uint64_t find_ns;
     size_t text_limit;                     /* optional UTF-8 byte capacity, including NUL */
+    /* Appended: existing field offsets stay stable. No allocations or retained widget pointers. */
+    struct du_edit_undo edit_undo;
+    int hotkey_capture; /* DU_EDIT: capture a Shell Link virtual-key/modifier word in value */
 };
 
 #define DU_ANCHOR_LEFT   1u
@@ -558,7 +569,9 @@ struct du_ui {
     struct du_tip help_tip;
     /* G16 transient overlays (drawn last, see controls.c): the open combo box
      * list, the tooltip, the held spin or page repeat, and the single-level
-     * undo of the single-line edit. All pointers address widgets of this ui
+     * edit-coalescing owner. Per-control Undo lives with each widget, so
+     * changing focus and dialog snapshots preserve independent histories.
+     * All pointers address widgets of this ui
      * (widgets[] or dialog.items[]) and are cleared when they go away. */
     struct du_widget *combo_open;
     int combo_hot, combo_pressed;
@@ -566,7 +579,7 @@ struct du_ui {
     struct { struct du_widget *w; uint64_t since, due; int visible, shown_x, shown_y, row;
              struct du_rect box; char text[256]; } tip;
     struct { struct du_widget *w; uint64_t start; int dir, step; } repeat;
-    struct { const struct du_widget *w; int kind; size_t cursor, anchor; char text[DU_TEXT_MAX]; } undo;
+    struct { const struct du_widget *w; int kind; size_t cursor, anchor; char text[DU_TEXT_MAX]; } undo; /* w coalesces consecutive edits; extent retained for SDK layout */
     /* Optional logical caret for the focused DU_CANVAS. The toolkit applies
      * focus/overlay/visibility checks and clips the result to that widget. */
     struct du_rect (*text_caret)(struct du_ui *, const struct du_widget *, void *);

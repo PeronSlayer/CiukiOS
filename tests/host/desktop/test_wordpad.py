@@ -33,13 +33,13 @@ PIN = "PIN-FROM-FIRST-RUN"
 # A change here is a visible change of WordPad or libdeskui; none of these is guest evidence.
 APP_SCREENS = {
     'wp-media-object.xrgb': '5d35dc63da3c5480a01e662b90716c5e6f88f35428114e30dacf680925c968ba',
-    'wp-links.xrgb': 'b5020e2dddf657b547ff1f9fb9f3205eff248b90621d0d2c94caf1ad119dffee',  # fx-bc-ax8 Edit > Links, reviewed as a screenshot 2026-11-11
+    'wp-links.xrgb': '15b8ad216a5c27025fc44a3bbe1b35b4e0898f136fbababca5e333614ee6ba19',  # fx-bc-ax8 Edit > Links, reviewed as a screenshot 2026-11-11
     'wp-context.xrgb': '8d679355113dd1c83cb1ced49026a6f4ef54ca2fc729844717116970af359d51',
     'wp-empty.xrgb': 'fdce3bee93d4f53fbab66c84826e5b97a8ae2a7b3af5cc6e7acdd9ef90daf486',
     'wp-find.xrgb': '96fd9454d69e7ba05876145d2e8e00825fef2c8142ff2c47a51b217725113b46',
     'wp-font-dialog.xrgb': '49f9faf655e120840704822c2adf4c585c71d4984bc44794632e4ca635e0dbde',
     'wp-formatted.xrgb': 'e33ff25ce1281954a6abb55dfa261fc88ece39b4f0855736652d2f71867c8e1f',
-    'wp-insert-object.xrgb': '1b626c2e20faa76757e9c90c6fb24191fc5a189caecb1ce6c121e79ab2d62afb',
+    'wp-insert-object.xrgb': '0a95355c30a2915ff95edfdd233dec6bb94ab94e80ee56e0dde8e1dde4d40fce',
     'wp-justified.xrgb': 'e2687a09b93d702efa9ca6316fcd4ff70ff1fd49c2ef11cfb1cd7b10c9f13647',
     'wp-nowrap-hscroll.xrgb': '1cc1efb16fa91e23eae9f3f04be99f3cd2f0596666646c0fca24ee4f4c552d6a',
     'wp-opened.xrgb': '9fb4e1acaf42647b6adb8d56f6c397393c285c60c87fed06ac7ae138e0654bbc',
@@ -47,10 +47,10 @@ APP_SCREENS = {
     'wp-paragraphs.xrgb': '5b91037b3b711edb4ef8544f373af34f9f9e1c445d7e4364b11806889580816c',
     'wp-pictures-frame.xrgb': 'efa00753eaa370624faa8dc3a2de7688531cb7fd4bd011b969e502f10e48890d',
     'wp-pictures.xrgb': '0d81ec29be7abfc8eef2637076ab91f3dece54b7d7f3feaabd5920163cf4ae1d',
-    'wp-registered-object.xrgb': 'e580d6e9952180f732530ac60cb8942868abcaf6d2cbf1624958e8447920a39d',
+    'wp-registered-object.xrgb': 'fe823a5d8bd9c48fa515cf858d0b29e95eb2b2b75edc91e70524a8cf65db8d38',
     'wp-docked-bars.xrgb': '400004cf241f47862949c4e7954ed9eed3cb5c308bf696ef084c31e9afc16461',  # fx-bc-ax8: format bar at the bottom (it never docks at a side), reviewed 2026-11-11
     'wp-floating-bars.xrgb': '2016feaf74bf0604e801a603d875274766b5938cf3e2d5199c2f2eee9a4bc4dc',  # fx-bc-ax8 floating Toolbar and Format Bar, reviewed as a screenshot 2026-11-11
-    'wp-insert-ole-object.xrgb': '8d3b12909d9e10ea449f8bb6a95c1aec4562eac1fa05313961f7247903d78e81',
+    'wp-insert-ole-object.xrgb': 'bebde3500911570d9e61e986b6248458cc4f9de9df16a1ff5398729589d0ef71',
     'wp-tabs-alignment.xrgb': 'b72ae5823d1d1e7262595bc7b97e510389701f1d6384069f8ab309e8cbd783d4',
     'wp-preview-1.xrgb': '8f7b08096501d7feb445019f4357a6be24ff8dafb3579b44dbcf4000c87dc184',
     'wp-replace-bar.xrgb': '71621ebbbbb3d71cedbc28bedb9dd33c3823673dea1843ebbd3ffbfc491c0402',

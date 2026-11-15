@@ -1820,6 +1820,24 @@ and Guest read-only. This route is shared-readable, unlike a private profile.
 
 ### 8.4 Native libc and DOS
 
+**fx-dosrebase amendment (owner decision, 2026-11-15):**
+[fx-dosrebase](../directives/fx-dosrebase.md) supersedes this section's
+read-only host-view policy and the historical A1-7/H06 summaries below.
+C: remains private FAT16. User-session D: (host C:) and E: (the existing
+removable/optical mapping) permit exactly the file operations authorized for
+that user's native process, through the same retained subject, VFS and cache.
+SEALED/SECRET paths, foreign profiles, Guest limits and physically read-only
+media still refuse writes with DOS error 05h. Internal/system VM host views
+remain read-only. The gate filters names and rechecks held objects; it does
+not grant additional authority. INT25/26/7305 and physical-disk restrictions
+remain as specified below. No drive remapping or memory-limit change.
+
+Old private-C journals retain their verified content-addressed base across
+system updates. Properties / Program / **Update CiukiDOS** explicitly migrates
+user files, empty directories and FAT metadata onto the current base, leaving
+the old journal archived. Source and implementation decisions are in
+[the validation record](../validation/fx-dosrebase.md).
+
 Provide getuid/geteuid with equal 32-bit values from immutable credentials;
 getgid/getegid give Users (545) for ordinary administrators/Standard, Guests (546)
 for Guest, and SYSTEM primary gid/group 0, as frozen in the kernel half. getgroups returns actual supplementary membership including 544 for

@@ -4232,6 +4232,7 @@ struct ciuki_pthread_condattr {
  * Empty name means end of directory. EBUSY while a DOS VM writes the view.
  * No journal is created or changed. No native C: paths are accepted. */
 #define CIUKI_DOSVM_PRIVATE_ENTRY 28u
+#define CIUKI_DOSVM_SAVE_MIGRATE 29u /* own idle namespace (launch.game, 0 desktop): file-level upgrade; changed=files */
 #define CIUKI_DOSVM_PRIVATE_STAT 0xffffffffu
 struct ciuki_dosvm_private_entry {
     uint32_t version;
@@ -5297,6 +5298,30 @@ struct ciuki_w32_thread {
     uint32_t tid;
 };
 _Static_assert(sizeof(struct ciuki_w32_thread) == 40, "ciuki_w32_thread frozen size");
+
+/* fx-t23follow: typed UI evidence in ciuki_w32_diagnostic.payload, kind 4.
+ * Strings are bounded byte arrays (not necessarily terminated). Window
+ * events put the class in text; dialogs put visible static text there.
+ * buttons: bit N denotes control ID N (0..30), bit 31 other button IDs.
+ * result is EndDialog's signed 32-bit result when event has UI_RESULT;
+ * otherwise the snapshot records show with a pending result.
+ * Kernel supplies PID/TID and enforces independent process log budgets. */
+#define CIUKI_W32_DIAG_UI 4u
+#define CIUKI_W32_UI_MESSAGE 1u
+#define CIUKI_W32_UI_DIALOG 2u
+#define CIUKI_W32_UI_CREATE 3u
+#define CIUKI_W32_UI_SHOW 4u
+#define CIUKI_W32_UI_DESTROY 5u
+#define CIUKI_W32_UI_RESULT 0x80000000u
+struct ciuki_w32_ui_diagnostic {
+    uint32_t event;
+    uint32_t hwnd;
+    uint32_t buttons;
+    uint32_t result;
+    char title[32];
+    char text[160];
+};
+_Static_assert(sizeof(struct ciuki_w32_ui_diagnostic) == 208, "UI diagnostic payload size");
 
 struct ciuki_w32_diagnostic {
     struct ciuki_w32_header header;

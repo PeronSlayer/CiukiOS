@@ -194,6 +194,7 @@ void desk_window_record(const struct desktop *d, int i, const char *state)
 }
 void desk_focus(struct desktop *d, int i)
 {
+    if (i>=0 && i<DESK_CLIENTS && d->clients[i].window) { desk_desktop_lower(d); d->sh.task_page_manual=0; }
     /* fx-owned-dialogs-2: a menu, list or tooltip is never activated; its owner is. */
     for (unsigned n=0; i>=0 && i<DESK_CLIENTS && n<DESK_CLIENTS && desk_noactivate(&d->clients[i]); n++)
         i=desk_window_slot(d,d->clients[i].owner_id);
@@ -306,7 +307,7 @@ int desk_hit(const struct desktop *d, int32_t x, int32_t y)
 {
     if (d->shell && desk_start_contains(d,x,y)) return -1;
     int best = -1;
-    for (int i = 0; i < DESK_CLIENTS; i++) if (d->clients[i].window && !d->clients[i].minimized &&
+    for (int i = 0; i < DESK_CLIENTS; i++) if (desk_scene_visible(d,&d->clients[i]) &&
         (desk_contains(d->clients[i].frame, x, y) || desk_resize_hit(&d->clients[i], x, y)) &&
         (best < 0 || desk_layer_above(&d->clients[i],&d->clients[best]))) best = i;
     if(best>=0 && desk_web_client(&d->clients[best]) && d->shell && desk_web_icon_hit && desk_web_icon_hit(d,x,y)) return -1;
@@ -430,7 +431,7 @@ void desk_geometry_begin(struct desktop *d, int i, int size)
     struct ciuki_input_event e={.monotonic_ns=d->now_ns};
     release(d,&e);
     d->drag=i; d->keyboard_geometry=size ? 2 : 1;
-    d->resize_edges=size ? DESK_EDGE_RIGHT|DESK_EDGE_BOTTOM : 0;
+    d->resize_edges=0; /* keyboard Size waits for the first arrow to pick an edge */
     d->resize_start=d->clients[i].frame;
     d->geometry_zoomed=d->clients[i].zoomed; d->geometry_restore=d->clients[i].restore;
     desk_cursor_update(d);
@@ -607,9 +608,15 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
             struct desk_box f=d->clients[d->drag].frame;
             if (d->keyboard_geometry==2) {
                 struct desk_client *c=&d->clients[d->drag];
+                if (!d->resize_edges) d->resize_edges=dx<0 ? DESK_EDGE_LEFT : dx>0 ? DESK_EDGE_RIGHT :
+                    dy<0 ? DESK_EDGE_TOP : dy>0 ? DESK_EDGE_BOTTOM : 0;
                 if (dx && c->step_width>8) dx=dx>0 ? (int)c->step_width : -(int)c->step_width;
                 if (dy && c->step_height>8) dy=dy>0 ? (int)c->step_height : -(int)c->step_height;
-                f.w+=dx; f.h+=dy; desk_resize(d,d->drag,f);
+                if (d->resize_edges&DESK_EDGE_LEFT) { f.x+=dx; f.w-=dx; }
+                if (d->resize_edges&DESK_EDGE_RIGHT) f.w+=dx;
+                if (d->resize_edges&DESK_EDGE_TOP) { f.y+=dy; f.h-=dy; }
+                if (d->resize_edges&DESK_EDGE_BOTTOM) f.h+=dy;
+                desk_resize(d,d->drag,f);
             }
             else desk_move(d,d->drag,f.x+dx,f.y+dy);
             break;
@@ -832,6 +839,12 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
             desk_contains(desk_content(&d->clients[i]), d->mouse_x, d->mouse_y)) ||
             (!e.value && (d->routed_buttons & mask)))) {
             if (e.value) {
+                /* Alt is normally withheld for shell accelerators. A content
+                 * click decides its destination just as an application key does. */
+                if (d->shell && (d->sh.modifiers&DU_ALT) && d->sh.alt_code && !d->keys[d->sh.alt_code]) {
+                    desk_route_key(d,d->sh.alt_code,1);
+                    d->sh.alt_routed=1; d->sh.alt_used=1;
+                }
                 /* Activation can change the client after the last motion. */
                 struct desk_box b=desk_content(&d->clients[i]);
                 struct ciuki_input_event motion=e;

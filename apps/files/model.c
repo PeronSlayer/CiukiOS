@@ -76,7 +76,7 @@ int fm_drive_root(const char *path)
 int fm_volume(const char *path)
 {
     if (!path || path[0] != '/') return 0;
-    if(unc_root(path))return 0;
+    if(unc_root(path))return FM_VOLUME_NETWORK;
     if (!strncmp(path,FM_DOS_ROOT,sizeof(FM_DOS_ROOT)-1) && (!path[sizeof(FM_DOS_ROOT)-1] || path[sizeof(FM_DOS_ROOT)-1]=='/')) return 0;
     int c = mnt_letter(path);
     return c ? c - 'a' + 'A' : 'C';
@@ -91,7 +91,7 @@ unsigned fm_drop_effect(int source_volume, int target_volume, unsigned keys, uns
     else if (keys & FM_KEY_SHIFT) wanted = FM_EFFECT_MOVE;
     else if (keys & FM_KEY_CTRL) wanted = FM_EFFECT_COPY;
     else {
-        wanted = source_volume && source_volume == target_volume ? FM_EFFECT_MOVE : FM_EFFECT_COPY;
+        wanted = source_volume && source_volume != FM_VOLUME_NETWORK && source_volume == target_volume ? FM_EFFECT_MOVE : FM_EFFECT_COPY;
         if (!(allowed & wanted)) wanted = allowed & FM_EFFECT_COPY ? FM_EFFECT_COPY : allowed & FM_EFFECT_MOVE ? FM_EFFECT_MOVE : allowed & FM_EFFECT_LINK;
         return wanted;
     }
@@ -102,7 +102,8 @@ unsigned fm_drop_items_effect(char *const *paths, const char *types, unsigned co
                               int target_volume, unsigned keys, unsigned allowed)
 {
     if (!paths || !types || !count) return FM_EFFECT_NONE;
-    if (!(keys & (FM_KEY_CTRL | FM_KEY_SHIFT | FM_KEY_ALT)) && target_volume && (allowed & FM_EFFECT_LINK)) {
+    if (!(keys & (FM_KEY_CTRL | FM_KEY_SHIFT | FM_KEY_ALT)) && target_volume && target_volume!=FM_VOLUME_NETWORK &&
+        fm_volume(paths[0])!=FM_VOLUME_NETWORK && (allowed & FM_EFFECT_LINK)) {
         unsigned programs = 0;
         for (unsigned i = 0; i < count; i++) {
             if (!paths[i] || types[i] != 'F') break;
@@ -230,7 +231,7 @@ int fm_display_path(char *out, const char *in)
 char fm_drive_letter(const char *path)
 {
     if (!path || path[0] != '/') return 0;
-    return (char)fm_volume(path);
+    int volume=fm_volume(path);return volume>='A' && volume<='Z' ? (char)volume : 0;
 }
 struct volumes { struct fm_meta meta[26]; uint32_t seen; };
 static int collect_volume(const char *name, const struct fm_meta *meta, void *ctx)
@@ -1002,12 +1003,33 @@ static void classify(struct fm_job *j, int r)
 }
 static int fail(struct fm_job *j, int r)
 {
+    if (j->cancel) {
+        int error=cleanup(j);
+        j->error=j->cleanup_error=-error;
+        j->state=error ? FM_FAILED : FM_CANCELLED;
+        return error;
+    }
     const char *path=j->depth ? j->frames[j->depth-1].source :
         j->next && j->next<=j->count ? j->sources[j->next-1] : j->count ? j->sources[0] : j->destination;
     fm_operation_result(j->kind==FM_COPY?"copy":j->kind==FM_MOVE?"move":j->kind==FM_DELETE?"delete":"properties",path,r);
     j->error = -r; classify(j, r);
     j->cleanup_error = -cleanup(j); j->state = FM_FAILED; return r;
 }
+/* Retry exactly the refused call. The worker callback sleeps without holding
+ * its mailbox lock across I/O; frames, descriptors and short-I/O offsets stay
+ * owned by that worker until Retry or Cancel. Never retry a failed close. */
+static int job_retry(struct fm_job *j, int error)
+{
+    if (!j->retry_io || j->cancel) return 0;
+    /* Retry only what the user can correct (file in use, write-protected
+     * medium, disk full). Access denied ends the item with the ordinary
+     * error, as Windows 98 does. */
+    if (error!=-EBUSY && error!=-EROFS && error!=-ENOSPC) return 0;
+    int again=j->retry_io(j->retry_ctx,error);
+    if (!again) j->cancel=1;
+    return again;
+}
+#define JOB_IO(j, result, operation) do { (result)=(operation); } while ((result)<0 && job_retry((j),(result)))
 /* The complete copy is already published: failing to remove the source is
  * reported as a kept original, never as a failed copy (Windows 98 Explorer
  * performs a cross-volume move as copy, then delete). */
@@ -1095,7 +1117,7 @@ static void metadata(struct fm_job *j, struct fm_frame *f)
 
 static int begin_file(struct fm_job *j, struct fm_frame *f)
 {
-    j->input = j->fs.open(j->fs.ctx, f->source, 0);
+    JOB_IO(j,j->input,j->fs.open(j->fs.ctx, f->source, 0));
     if (j->input < 0) { int r = j->input; j->input = -1; return r; }
     char parent[FM_PATH];
     fm_parent(parent, f->target);
@@ -1103,7 +1125,7 @@ static int begin_file(struct fm_job *j, struct fm_frame *f)
         char name[64]; snprintf(name, sizeof(name), ".ciuki-copy-%u.tmp", ++j->serial);
         int r = fm_join(j->temporary, parent, name);
         if (r) { j->temporary[0] = 0; return r; }
-        j->output = j->fs.open(j->fs.ctx, j->temporary, 1);
+        JOB_IO(j,j->output,j->fs.open(j->fs.ctx, j->temporary, 1));
         if (j->output >= 0) break;
         r = j->output; j->output = -1; j->temporary[0] = 0;
         if (r != -EEXIST) return r;
@@ -1165,7 +1187,7 @@ static int count_step(struct fm_job *j)
     struct fm_totals *t = &j->totals[j->next-1];
     if (!f->phase) {
         if (j->depth == 1) {
-            int r = j->fs.stat_path(j->fs.ctx, f->source, &f->meta);
+            int r; JOB_IO(j,r,j->fs.stat_path(j->fs.ctx, f->source, &f->meta));
             if (r) return fail(j, r);
         }
         if (f->meta.type == FM_OTHER) return fail(j, -ENOTSUP);
@@ -1174,9 +1196,9 @@ static int count_step(struct fm_job *j)
             j->total_bytes += f->meta.size; t->bytes += f->meta.size;
             free_frame(&j->frames[--j->depth]); return 1;
         }
-        struct listing l = {0};
-        int r = j->fs.list(j->fs.ctx, f->source, FM_LIST_METADATA, collect, &l);
-        if (r) { free(l.entries); return fail(j, r); }
+        struct listing l;
+        int r; JOB_IO(j,r,listing(&j->fs, f->source, &l));
+        if (r) return fail(j, r);
         f->entries = l.entries; f->count = l.count; f->phase = 2;
         return 1;
     }
@@ -1257,15 +1279,15 @@ static int job_step(struct fm_job *j)
     struct fm_frame *f = &j->frames[j->depth - 1];
     int r;
     if (!f->phase) {
-        r = j->fs.stat_path(j->fs.ctx, f->source, &f->meta);
+        JOB_IO(j,r,j->fs.stat_path(j->fs.ctx, f->source, &f->meta));
         if (r) return fail(j, r);
         if (j->undoing && j->kind==FM_MOVE && fm_same_path(f->source,f->target)) {
-            r=j->fs.rename(j->fs.ctx,f->source,f->target); if (r) return fail(j,r); pop(j); return 1;
+            JOB_IO(j,r,j->fs.rename(j->fs.ctx,f->source,f->target)); if (r) return fail(j,r); pop(j); return 1;
         }
         if (f->meta.type == FM_OTHER) return fail(j, -ENOTSUP);
         if (j->kind == FM_DELETE && j->bin && j->depth == 1 && j->bin->target && j->bin->target[j->next - 1]) {
             /* G2: into the Recycle Bin: a rename inside the volume, never a copy. */
-            r = j->fs.rename(j->fs.ctx, f->source, j->bin->target[j->next - 1]);
+            JOB_IO(j,r,j->fs.rename(j->fs.ctx, f->source, j->bin->target[j->next - 1]));
             if (r) return fail(j, r);
             if (f->meta.type == FM_FILE) { j->files++; j->bytes += f->meta.size; }
             else { j->folders++; j->bytes += j->totals[j->next - 1].bytes; j->items_done += j->totals[j->next - 1].items - 1; }
@@ -1281,11 +1303,11 @@ static int job_step(struct fm_job *j)
             if (f->meta.type == FM_FILE) { j->files++; j->bytes += f->meta.size; pop(j); return 1; }
             if (j->depth > 1) j->folders++;
         } else if (j->kind == FM_DELETE && f->meta.type == FM_FILE) {
-            r = j->fs.unlink(j->fs.ctx, f->source);
+            JOB_IO(j,r,j->fs.unlink(j->fs.ctx, f->source));
             if (r) return fail(j, r);
             j->files++; pop(j); return 1;
         } else if (j->kind == FM_COPY || j->kind == FM_MOVE) {
-            r = j->fs.stat_path(j->fs.ctx, f->target, &f->existing);
+            JOB_IO(j,r,j->fs.stat_path(j->fs.ctx, f->target, &f->existing));
             f->exists = !r;
             if (j->undoing && f->exists) return fail(j, -EEXIST);
             if (r && r != -ENOENT) return fail(j, r);
@@ -1295,7 +1317,13 @@ static int job_step(struct fm_job *j)
             if (f->exists) j->undo_unsafe = 1;
             if(j->depth==1) { r=undo_copy_prepare(j,f);if(r)return fail(j,r); }
             if (j->kind == FM_MOVE && !undo_copying(j) && (f->meta.type == FM_FILE || (j->depth == 1 && !f->exists))) {
-                r = j->fs.rename(j->fs.ctx, f->source, f->target);
+                /* Cross-volume/read-only relabel refusals still take the
+                 * established copy+delete path. A same-volume in-use refusal
+                 * can be retried without replaying completed siblings. */
+                int other = j->destination_known > 0 && f->meta.dev != j->destination_dev;
+                do { r = j->fs.rename(j->fs.ctx, f->source, f->target); }
+                while (!other && r!=-EACCES && r!=-EPERM && r<0 && job_retry(j,r));
+                if (j->cancel) return fail(j,r);
                 if (!r) {
                     if (f->meta.type == FM_FILE) { j->files++; j->bytes += f->meta.size; }
                     else { j->folders++; j->bytes += j->totals[j->next-1].bytes; j->items_done += j->totals[j->next-1].items-1; }
@@ -1306,19 +1334,18 @@ static int job_step(struct fm_job *j)
                  * those ordinary operations, with the same kept-source
                  * handling as a cross-volume move; never bypass their ACLs.
                  * A read-only source may refuse before comparing volumes. */
-                int other = j->destination_known > 0 && f->meta.dev != j->destination_dev;
                 if (r != -EXDEV && r != -EACCES && r != -EPERM &&
                     !(other && (r == -EROFS || r == -EBUSY))) return fail(j, r);
             }
             if (f->meta.type == FM_FILE) { r = begin_file(j, f); if (r) return fail(j, r); return 1; }
             if (!f->exists) {
-                r = j->fs.mkdir(j->fs.ctx, f->target); if (r) return fail(j, r);
+                JOB_IO(j,r,j->fs.mkdir(j->fs.ctx, f->target)); if (r) return fail(j, r);
                 r=undo_copy_mark(j,f);if(r)return fail(j,r);
             }
             j->folders++;
         }
         struct listing l;
-        r = listing(&j->fs, f->source, &l);
+        JOB_IO(j,r,listing(&j->fs, f->source, &l));
         if (r) return fail(j, r);
         f->entries = l.entries; f->count = l.count; f->phase = 2;
         return 1;
@@ -1326,7 +1353,7 @@ static int job_step(struct fm_job *j)
     if (f->phase == 1) {
         unsigned capacity = j->batch && j->batch <= FM_WRITE_BATCH ? j->batch : FM_WRITE_BATCH;
         if (j->written < j->used && (j->eof || j->used >= capacity || j->written)) {
-            r = j->fs.write(j->fs.ctx, j->output, j->buffer + j->written, j->used - j->written);
+            JOB_IO(j,r,j->fs.write(j->fs.ctx, j->output, j->buffer + j->written, j->used - j->written));
             if (r == -EINTR) return interrupted();
             if (r <= 0) return fail(j, r ? r : -EIO);
             if ((unsigned)r > j->used - j->written) return fail(j, -EIO);
@@ -1337,7 +1364,7 @@ static int job_step(struct fm_job *j)
         if (!j->eof) {
             unsigned chunk = j->chunk && j->chunk <= FM_CHUNK ? j->chunk : FM_CHUNK;
             if (chunk > capacity - j->used) chunk = capacity - j->used;
-            r = j->fs.read(j->fs.ctx, j->input, j->buffer + j->used, chunk);
+            JOB_IO(j,r,j->fs.read(j->fs.ctx, j->input, j->buffer + j->used, chunk));
             if (r == -EINTR) return interrupted();
             if (r < 0) return fail(j, r);
             if ((unsigned)r > chunk) return fail(j, -EIO);
@@ -1345,25 +1372,27 @@ static int job_step(struct fm_job *j)
             j->eof = 1;
             if (j->used) return 1;
         }
-        r = j->fs.sync(j->fs.ctx, j->output);
+        JOB_IO(j,r,j->fs.sync(j->fs.ctx, j->output));
         if (r) return fail(j, r);
         r = j->fs.close(j->fs.ctx, j->output); j->output = -1;
         if (r) return fail(j, r);
         r = j->fs.close(j->fs.ctx, j->input); j->input = -1;
         if (r) return fail(j, r);
         struct fm_meta current;
-        r = j->fs.stat_path(j->fs.ctx, f->target, &current);
+        JOB_IO(j,r,j->fs.stat_path(j->fs.ctx, f->target, &current));
         if (!f->exists && !r) { j->undo_unsafe=1; if (j->undoing) return fail(j,-EEXIST); f->exists = 1; f->existing = current; j->prompt_dir = 0; j->state = FM_REPLACE; f->phase = 3; return 0; }
         if (r && r != -ENOENT) return fail(j, r);
         f->phase = 3;
     }
     if (f->phase == 3) {
         /* POSIX rename publishes the complete copy, replacing atomically. */
-        r = j->fs.rename(j->fs.ctx, j->temporary, f->target);
+        JOB_IO(j,r,j->fs.rename(j->fs.ctx, j->temporary, f->target));
         if (r) return fail(j, r);
         j->temporary[0] = 0;
         r=undo_copy_mark(j,f);if(r)return fail(j,r);
         metadata(j, f);
+        /* Publication succeeded. Preserve the existing kept-source outcome
+         * and continue the selection if removing the original is refused. */
         if (j->kind == FM_MOVE && !undo_copying(j)) { r = j->fs.unlink(j->fs.ctx, f->source); if (r) keep_source(j, f->source, r, 0); }
         j->files++; pop(j);
         return 1;
@@ -1379,7 +1408,8 @@ static int job_step(struct fm_job *j)
         return 1;
     }
     if (j->kind == FM_DELETE || (j->kind == FM_MOVE && !j->skip_seen && !undo_copying(j))) {
-        r = j->fs.rmdir(j->fs.ctx, f->source);
+        if (j->kind==FM_DELETE) { JOB_IO(j,r,j->fs.rmdir(j->fs.ctx, f->source)); }
+        else r = j->fs.rmdir(j->fs.ctx, f->source);
         /* A folder whose files were kept, or whose medium refuses removal,
          * stays beside its complete copy. */
         if (r && j->kind == FM_MOVE && (j->kept || j->kept_folders || r == -EROFS || r == -EACCES || r == -EPERM || r == -EBUSY))
@@ -1391,6 +1421,7 @@ static int job_step(struct fm_job *j)
     pop(j);
     return 1;
 }
+#undef JOB_IO
 
 void fm_job_answer(struct fm_job *j, enum fm_replace answer)
 {

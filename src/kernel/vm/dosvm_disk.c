@@ -11,6 +11,7 @@
  * link this file without it, which keep the synchronous hash. */
 #pragma weak dosvm_image_lookup
 #pragma weak dosvm_image_publish
+#pragma weak dosvm_image_verify
 extern void proc_notify(void);
 #pragma weak proc_notify
 
@@ -368,6 +369,35 @@ static void save_index_release(void *arg,void *page)
 {
     struct dosvm *v=arg; mm_free(V2P(page),MM_VM_PRIVATE); v->info.resident-=PAGE_SIZE;
 }
+static int retained_base(void *arg,const char sha[65])
+{
+    struct dosvm *v=arg; char path[DOS_SAVE_PATH];
+    ksnprintf(path,sizeof(path),"%s\\%s.IMG",DOS_SAVE_BASES,sha);
+    struct fat_entry entry; int e=vfs_stat(&v->disk_table,path,&entry);
+    if (e) return e;
+    if ((entry.attr&FAT_ATTR_DIR) || !base_size_valid(entry.size)) return -FS_EIO;
+    int fd=vfs_open(&v->disk_table,path,VFS_READ,VFS_DENY_WRITE,0); if (fd<0) return fd;
+    int original=v->base; uint32_t sectors=v->base_sectors;
+    char original_sha[65]; memcpy(original_sha,v->base_sha256,65);
+    v->base=fd; v->base_sectors=entry.size/512u;
+    if (dosvm_image_verify) e=dosvm_image_verify(&v->disk_table,fd,sha,v->create_cancelled,v->create_cancel_arg);
+    else {
+        struct vfs_file_version version; bool versioned;
+        e=base_identity(v,entry.size,false,&version,&versioned);
+        if (!e && memcmp(sha,v->base_sha256,65)) e=-FS_EIO;
+    }
+    if (!e) e=dosvm_disk_base_geometry(v);
+    if (e) {
+        v->base=original; v->base_sectors=sectors; memcpy(v->base_sha256,original_sha,65);
+        (void)vfs_close(&v->disk_table,fd); return e;
+    }
+    (void)vfs_close(&v->disk_table,original);
+    memcpy(v->base_sha256,sha,65); v->base_source="retained-base";
+    /* No guest reads have run; the existing cache allocation is empty and
+     * its capacity is independent of the newly selected base's length. */
+    v->save.sectors=dos_save_space(v->disk_sectors);
+    return 0;
+}
 int dosvm_disk_open(struct dosvm *v, const char *base)
 {
     const char *step;
@@ -448,6 +478,7 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
         v->save.alloc=save_index_alloc; v->save.release=save_index_release; v->save.memory=v;
         v->save.sectors=dos_save_space(v->disk_sectors); /* fx-relbeta2: the whole C: */
         v->save_file.table=&v->disk_table;
+        v->save_file.fd=-1;
         struct dos_save_identity identity={.game=v->game,.kernel=v->kernel};
         memcpy(identity.base,v->base_sha256,sizeof(identity.base));
         unsigned archived=0;
@@ -459,6 +490,18 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
         disk_gate_take(v);
         if (!e) e=dos_identity_prepare(&v->identity,&v->disk_table,DOS_ROOT_STORE);
         disk_gate_drop(v);
+        char selected[DOS_SAVE_PATH],empty_current[DOS_SAVE_PATH];
+        if (!e) {
+            e=dos_save_store_select(&v->disk_table,root,&identity,retained_base,v,selected,empty_current);
+            if (e==-FS_ENOENT) e=0;
+            else if (!e && memcmp(identity.base,v->base_sha256,65)) e=-FS_EIO;
+            if (!e && !strncmp(v->base_source,"retained-base",sizeof("retained-base"))) {
+                v->save_file.preserve_mismatch=true;
+                e=dos_save_store_restore(&v->disk_table,root,&identity,selected,empty_current);
+                if (!e) klog("[dosvm] game-data game=%u action=retained-base%s base=%s",v->game,
+                             empty_current[0] ? " reason=empty-current" : "",identity.base);
+            }
+        }
         /* fx-accuninst G10: removed bundled titles leave this view as one
          * journal transaction before the VM opens it; the base and every
          * other journal stay as they are. Never blocks the window. */

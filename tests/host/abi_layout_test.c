@@ -7,8 +7,21 @@
 #include "../../apps/desktop/protocol.h"
 #include "../../apps/libdeskui/emoji.h"
 #include "../../apps/libdeskui/deskui.h"
+/* fx-w98func2: appended edit state, independent per control and copied with dialogs. */
+_Static_assert(DESK_V3_SYSTEM_MENU==116u,"application-owned task-button system menu opcode");
+_Static_assert(__builtin_offsetof(struct du_edit_undo,kind)==0,"edit Undo kind");
+_Static_assert(__builtin_offsetof(struct du_edit_undo,cursor)==sizeof(size_t),"edit Undo cursor");
+_Static_assert(__builtin_offsetof(struct du_edit_undo,anchor)==2*sizeof(size_t),"edit Undo anchor");
+_Static_assert(__builtin_offsetof(struct du_edit_undo,text)==3*sizeof(size_t),"edit Undo text");
+_Static_assert(sizeof(struct du_edit_undo)==3*sizeof(size_t)+DU_TEXT_MAX,"edit Undo extent");
+_Static_assert(sizeof(((struct du_widget *)0)->hotkey_capture)==4,"hot key capture width");
+#if defined(__i386__)
+_Static_assert(__builtin_offsetof(struct du_widget,edit_undo)==1584,"appended per-control Undo");
+_Static_assert(__builtin_offsetof(struct du_widget,hotkey_capture)==2636,"appended hot key control mode");
+#endif
 /* fx-explorer: opt-in list options use the widget's existing alignment
- * padding. The complete i686 du_widget/du_ui oracles below remain unchanged. */
+ * padding. Existing widget offsets remain unchanged; fx-w98func2 appends
+ * edit state and updates the containing i686 UI extents below. */
 _Static_assert(DU_LIST_SINGLE_CLICK==1u,"deskui single-click option");
 _Static_assert(DU_LIST_SCROLL_COLUMNS==2u,"deskui horizontal column scrolling option");
 _Static_assert((DU_LIST_SINGLE_CLICK&DU_LIST_SCROLL_COLUMNS)==0u,"deskui list options are distinct");
@@ -1069,24 +1082,24 @@ _Static_assert(sizeof(((struct du_ui *)0)->tip.text)==256,"object infotip text e
 _Static_assert(__builtin_offsetof(struct desk_packet,access_event)==1856u,"fx-gaps-a decoded event tuple offset");
 _Static_assert(sizeof(((struct du_ui *)0)->tip)==308u,"fx-gaps-a infotip state extent");
 _Static_assert(__builtin_offsetof(struct du_widget,text_limit)==1580u,"fx-gaps-a du_widget.text_limit");
-_Static_assert(__builtin_offsetof(struct du_ui,item_tip)==163708u,"fx-gaps-a du_ui.item_tip");
-_Static_assert(__builtin_offsetof(struct du_ui,tip.row)==163744u,"fx-gaps-a du_ui.tip.row");
-_Static_assert(__builtin_offsetof(struct du_ui,tip.text)==163764u,"fx-gaps-a du_ui.tip.text");
+_Static_assert(__builtin_offsetof(struct du_ui,item_tip)==269308u,"fx-gaps-a du_ui.item_tip");
+_Static_assert(__builtin_offsetof(struct du_ui,tip.row)==269344u,"fx-gaps-a du_ui.tip.row");
+_Static_assert(__builtin_offsetof(struct du_ui,tip.text)==269364u,"fx-gaps-a du_ui.tip.text");
 #endif
 /* fx-os-terminal2: temporary key wait is native toolkit state only. */
 _Static_assert(sizeof(((struct du_ui *)0)->key_wait)==4,"fx-os-terminal2 du_ui.key_wait width");
 #if defined(__i386__)
-_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==165100,"fx-os-terminal2 du_ui.key_wait offset");
+_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==270700,"fx-os-terminal2 du_ui.key_wait offset");
 _Static_assert(_Alignof(struct du_ui)==4,"fx-os-terminal2 du_ui alignment");
 /* fx-bc-fm1: cascading submenu state appended after key_wait (native toolkit
  * only); round 2: a stack of DU_SUBMENU_DEPTH cascades of 16-byte records. */
-_Static_assert(__builtin_offsetof(struct du_ui,submenu)==165104,"fx-bc-fm1 du_ui.submenu offset");
-_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==165108,"fx-bc-fm1 du_ui.submenu_ctx offset");
-_Static_assert(__builtin_offsetof(struct du_ui,cascade)==165112,"fx-bc-fm1 du_ui.cascade offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu)==270704,"fx-bc-fm1 du_ui.submenu offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==270708,"fx-bc-fm1 du_ui.submenu_ctx offset");
+_Static_assert(__builtin_offsetof(struct du_ui,cascade)==270712,"fx-bc-fm1 du_ui.cascade offset");
 _Static_assert(sizeof(struct du_cascade)==16 && __builtin_offsetof(struct du_cascade,items)==0 && __builtin_offsetof(struct du_cascade,count)==4 &&
                __builtin_offsetof(struct du_cascade,parent)==8 && __builtin_offsetof(struct du_cascade,item)==12,"fx-bc-fm1 du_cascade layout");
-_Static_assert(__builtin_offsetof(struct du_ui,cascades)==165368,"fx-bc-fm1 du_ui.cascades offset");
-_Static_assert(sizeof(struct du_ui)==165692,"fx-bc-fm1 du_ui size (fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups)");
+_Static_assert(__builtin_offsetof(struct du_ui,cascades)==270968,"fx-bc-fm1 du_ui.cascades offset");
+_Static_assert(sizeof(struct du_ui)==271292,"fx-bc-fm1 du_ui size (fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups)");
 #endif
 _Static_assert(DU_ITEM_SUBMENU==32u && !(DU_ITEM_SUBMENU&(DU_ITEM_DISABLED|DU_ITEM_CHECKED|DU_ITEM_RADIO|DU_ITEM_SEPARATOR|DU_ITEM_DEFAULT)),"fx-bc-fm1 cascade flag distinct");
 _Static_assert(DU_SUBMENU_DEPTH==16 && DU_SUBMENU_PROBE==~0u,"fx-bc-fm1 round 2 cascade depth and probe level");
@@ -1102,9 +1115,9 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
 _Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_ui)==165692,"UI with canvas caret callback size (fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state)");
+_Static_assert(sizeof(struct du_ui)==271292,"UI with canvas caret callback size (fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state)");
 _Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
-_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==165096,"canvas caret callback target offset");
+_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==270696,"canvas caret callback target offset");
 _Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");
 _Static_assert(_Alignof(struct du_ta_font)==4,"text font adapter alignment");
 _Static_assert(__builtin_offsetof(struct du_ta_font,ctx)==0,"text font ctx");
@@ -1184,7 +1197,7 @@ _Static_assert(_Alignof(struct du_icon_position)==4,"fx-files-nav du_icon_positi
 _Static_assert(__builtin_offsetof(struct du_icon_position,x)==0,"fx-files-nav du_icon_position.x");
 _Static_assert(__builtin_offsetof(struct du_icon_position,y)==4,"fx-files-nav du_icon_position.y");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_widget)==1584,"fx-files-nav du_widget size");
+_Static_assert(sizeof(struct du_widget)==2640,"fx-files-nav du_widget size");
 _Static_assert(__builtin_offsetof(struct du_widget,no_tabstop)==1530,"fx-tabnav i686 no_tabstop offset");
 _Static_assert(__builtin_offsetof(struct du_widget,help)==1532,"fx-tabnav existing help offset preserved");
 _Static_assert(__builtin_offsetof(struct du_widget,secret)==1176,"fx-bc nw1 password mask offset");
@@ -3742,6 +3755,21 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_w32_thread.tid", __builtin_offsetof(struct ciuki_w32_thread, tid), 36u},
     {"sizeof.ciuki_w32_thread", sizeof(struct ciuki_w32_thread), 40u},
     {"alignof.ciuki_w32_thread", _Alignof(struct ciuki_w32_thread), 4u},
+    {"constant.CIUKI_W32_DIAG_UI", CIUKI_W32_DIAG_UI, 4u},
+    {"constant.CIUKI_W32_UI_MESSAGE", CIUKI_W32_UI_MESSAGE, 1u},
+    {"constant.CIUKI_W32_UI_DIALOG", CIUKI_W32_UI_DIALOG, 2u},
+    {"constant.CIUKI_W32_UI_CREATE", CIUKI_W32_UI_CREATE, 3u},
+    {"constant.CIUKI_W32_UI_SHOW", CIUKI_W32_UI_SHOW, 4u},
+    {"constant.CIUKI_W32_UI_DESTROY", CIUKI_W32_UI_DESTROY, 5u},
+    {"constant.CIUKI_W32_UI_RESULT", CIUKI_W32_UI_RESULT, 2147483648u},
+    {"offsetof.ciuki_w32_ui_diagnostic.event", __builtin_offsetof(struct ciuki_w32_ui_diagnostic, event), 0u},
+    {"offsetof.ciuki_w32_ui_diagnostic.hwnd", __builtin_offsetof(struct ciuki_w32_ui_diagnostic, hwnd), 4u},
+    {"offsetof.ciuki_w32_ui_diagnostic.buttons", __builtin_offsetof(struct ciuki_w32_ui_diagnostic, buttons), 8u},
+    {"offsetof.ciuki_w32_ui_diagnostic.result", __builtin_offsetof(struct ciuki_w32_ui_diagnostic, result), 12u},
+    {"offsetof.ciuki_w32_ui_diagnostic.title", __builtin_offsetof(struct ciuki_w32_ui_diagnostic, title), 16u},
+    {"offsetof.ciuki_w32_ui_diagnostic.text", __builtin_offsetof(struct ciuki_w32_ui_diagnostic, text), 48u},
+    {"sizeof.ciuki_w32_ui_diagnostic", sizeof(struct ciuki_w32_ui_diagnostic), 208u},
+    {"alignof.ciuki_w32_ui_diagnostic", _Alignof(struct ciuki_w32_ui_diagnostic), 4u},
     {"offsetof.ciuki_w32_diagnostic.header", __builtin_offsetof(struct ciuki_w32_diagnostic, header), 0u},
     {"offsetof.ciuki_w32_diagnostic.kind", __builtin_offsetof(struct ciuki_w32_diagnostic, kind), 16u},
     {"offsetof.ciuki_w32_diagnostic.pid", __builtin_offsetof(struct ciuki_w32_diagnostic, pid), 20u},
@@ -4626,6 +4654,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DOSVM_SAVE_QUERY", CIUKI_DOSVM_SAVE_QUERY, 14u},
     {"constant.CIUKI_DOSVM_SAVE_RESET", CIUKI_DOSVM_SAVE_RESET, 15u},
     {"constant.CIUKI_DOSVM_SAVE_EXPORT", CIUKI_DOSVM_SAVE_EXPORT, 16u},
+    {"constant.CIUKI_DOSVM_SAVE_MIGRATE", CIUKI_DOSVM_SAVE_MIGRATE, 29u},
     {"constant.CIUKI_DOSVM_IMAGE_QUERY", CIUKI_DOSVM_IMAGE_QUERY, 17u},
     {"constant.CIUKI_DOSVM_TEXT_CHUNK", CIUKI_DOSVM_TEXT_CHUNK, 22u},
     {"constant.CIUKI_DOSVM_POLICY", CIUKI_DOSVM_POLICY, 23u},

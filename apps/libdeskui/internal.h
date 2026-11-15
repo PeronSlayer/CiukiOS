@@ -24,6 +24,7 @@ int du_widget_press(struct du_ui *, struct du_widget *, int button, int x, int y
 void du_widget_motion(struct du_ui *, struct du_widget *, int x, int y);
 void du_widget_release(struct du_ui *, struct du_widget *, int button, int x, int y);
 void du_edit_insert(struct du_widget *, const char *);
+int du_hotkey_key(struct du_ui *, struct du_widget *, unsigned code);
 int du_edit_key(struct du_ui *, struct du_widget *, unsigned code);
 void du_edit_press(struct du_widget *, int x, int extend);
 void du_draw_edit(struct du_canvas *, struct du_widget *, int focused);
@@ -84,7 +85,7 @@ void du_updown_motion(struct du_ui *, struct du_widget *, int x, int y);
 void du_updown_release(struct du_ui *, struct du_widget *);
 int du_updown_buddy_key(struct du_ui *, struct du_widget *edit, unsigned code);
 void du_repeat_tick(struct du_ui *);
-void du_undo_note(struct du_ui *, const struct du_widget *, const char *old_text, size_t old_cursor, size_t old_anchor, int kind);
+void du_undo_note(struct du_ui *, struct du_widget *, const char *old_text, size_t old_cursor, size_t old_anchor, int kind);
 void du_tip_hide(struct du_ui *);
 void du_help_tip_hide(struct du_ui *);
 void du_help_tip_show(struct du_ui *, const char *text);

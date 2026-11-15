@@ -601,6 +601,9 @@ int vfs_find_first(struct vfs_table *, const char *pattern, uint8_t mask, struct
 int vfs_find_next(struct vfs_table *, struct vfs_find *, struct fat_entry *);
 bool vfs_dos_match(const char *pattern, const char *short_name);
 int vfs_rename(struct vfs_table *, const char *from, const char *to);
+/* Same subject/share checks; reserves new LFN slots for archive restoration.
+ * The target must be absent: no replacement of another object. */
+int vfs_rename_relocate(struct vfs_table *,const char *from,const char *to);
 int vfs_delete(struct vfs_table *, const char *);
 int vfs_mkdir(struct vfs_table *, const char *, uint8_t attr);
 int vfs_rmdir(struct vfs_table *, const char *);

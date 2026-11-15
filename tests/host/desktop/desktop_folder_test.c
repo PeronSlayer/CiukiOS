@@ -423,7 +423,21 @@ int main(int argc,char **argv)
     arrange_cases();
     fx_bc_program_drop_case();
     fx_bc_printer_drop_case();
+    /* The filesystem-backed inline rename follows the same raw input route. */
+    fake_file(DESK_FOLDER "/word selection.txt",1,0);command(DF_REFRESH,-1);
+    int shared_name=named("word selection.txt");assert(shared_name>=3);d.sh.icon_selected=shared_name;desk_focus(&d,-1);
+    struct ciuki_input_event input={.type=CIUKI_INPUT_KEY,.code=DU_KEY_F2,.value=1,.monotonic_ns=d.now_ns};desk_input(&d,&input);
+    input.value=0;desk_input(&d,&input);assert(d.sh.folder->editing==shared_name-3);
+    input.code=DU_KEY_END;input.value=1;desk_input(&d,&input);input.value=0;desk_input(&d,&input);
+    input.code=DU_KEY_LCTRL;input.value=1;desk_input(&d,&input);input.code=DU_KEY_LSHIFT;desk_input(&d,&input);
+    input.code=DU_KEY_LEFT;desk_input(&d,&input);input.value=0;desk_input(&d,&input);
+    input.code=DU_KEY_LSHIFT;desk_input(&d,&input);input.code=DU_KEY_LCTRL;desk_input(&d,&input);
+    assert(d.sh.text_editor && d.sh.text_editor->widgets[0].anchor!=d.sh.text_editor->widgets[0].cursor);
+    input.code=DU_KEY_ESC;input.value=1;desk_input(&d,&input);input.value=0;desk_input(&d,&input);
+    assert(d.sh.folder->editing<0 && fake_lookup(DESK_FOLDER "/word selection.txt")>=0);
+    puts("PASS fx-w98func2 raw filesystem desktop rename uses shared word selection and cancel");
     desk_render_release(&d);
+    free(d.sh.text_editor);free(d.sh.shutdown_ui);
     fake_assert_clean(); desk_folder_destroy(&d); free(d.sh.icons); free(d.sh.wall); free((void *)d.portrait); free(d.pixels);
     puts("PASS desktop folder: listing, scripted New Folder, unique folder/text/BMP, FAT rename/errors, Trash collisions, association launches, shared clipboard copy/move, positions/rename/reparse/Arrange, conditional Pictures isolation");
     return 0;

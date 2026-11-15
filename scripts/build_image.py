@@ -33,6 +33,7 @@ SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons
                "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe", "/windows/dialer.exe",
                "/system/services/", "/windows/command/",   # img34: command tools; fx-ota M4: accounts, logon, logon-ui, registry follow the kernel ABI; in the identity
                "/system/locale/",   # fx-l10n: compiled message catalogs (docs/design/localization.md)
+               "/system/dos/bases/",  # fx-dosrebase: immutable journal bases
                "/system/soundfonts/fluidr3_gm.sf2", "/system/soundfonts/fluidr3_ciuki.sf2")   # fx-midisf: bundled banks; user-installed banks are not system files
 IMAGE_BYTES = 512 * 1024 * 1024
 HEADER = struct.Struct("<4sHHIHH")

@@ -82,7 +82,7 @@ static int read_file(void *ctx,int fd,void *out,unsigned n)
 static int write_file(void *ctx,int fd,const void *in,unsigned n)
 {
     (void)ctx; io(); assert(fd==8 && disk.temporary);
-    if(disk.fail_write)return -ENOSPC;
+    if(disk.fail_write)return -disk.fail_write;
     if(disk.short_io && n>3001)n=3001;
     for(unsigned i=0;i<n;i++)assert(((const unsigned char *)in)[i]==(unsigned char)((disk.output+i)%251));
     disk.writes++; if(n>disk.max_write)disk.max_write=n;
@@ -297,7 +297,9 @@ int main(int argc,char **argv)
     turn(); assert(!app.close_pending && declined_replies==1);transfer_command(&app,1,-1);
     pthread_mutex_lock(&disk.lock);disk.release=1;pthread_cond_signal(&disk.changed);pthread_mutex_unlock(&disk.lock);
     wait_job();assert(app.job.state==FM_CANCELLED && !disk.temporary && !disk.target && disk.source && !disk.output);
-    reset(50000);disk.fail_write=1;begin(FM_COPY);wait_job();assert(app.job.state==FM_FAILED && app.job.error==ENOSPC && !disk.temporary);du_dialog_close(&ui);
+    /* Unrecoverable errors still terminate and clean up. Recoverable errno
+     * Retry/Cancel is exercised by files_explorer2_test.inc. */
+    reset(50000);disk.fail_write=EIO;begin(FM_COPY);wait_job();assert(app.job.state==FM_FAILED && app.job.error==EIO && !disk.temporary);du_dialog_close(&ui);
     reset(50000);disk.retries=3;disk.short_io=1;started=mono();begin(FM_COPY);wait_job();assert(app.job.state==FM_DONE && disk.syncs==1 && mono()-started>=3000000ull);
     reset(50000);disk.cross_device=1;begin(FM_MOVE);wait_job();assert(app.job.state==FM_DONE && !disk.source && disk.target && app.job.bytes==50000);
     reset(50000);begin(FM_MOVE);wait_job();assert(app.job.state==FM_DONE && !disk.source && disk.target && !disk.reads && app.job.bytes==50000);

@@ -33,7 +33,7 @@ def build(out,base=0x73000000,flags=None):
     if imports-PUBLIC:raise ValueError('Unimplemented DirectDraw census imports: '+str(sorted(imports-PUBLIC)))
     libraries=[]
     declarations={'ntdll':['w32_get_services','w32_shim_current','w32_diag','memcpy','memset'],
-        'kernel32':['GetModuleHandleA@4','LoadLibraryA@4','GetProcAddress@8','CreateThread@24','WaitForSingleObject@8','CloseHandle@4'],
+        'kernel32':['GetModuleHandleA@4','LoadLibraryA@4','GetProcAddress@8','CreateThread@24','WaitForSingleObject@8','CloseHandle@4','GetCurrentThreadId@0'],
         'gdi32':['w32_dib_validate','w32_dib_raw','w32_dib_rgb','w32_dib_encode','w32_dib_put','w32_gdi_rop3',
                  'w32_gdi_surface_dc@20','w32_gdi_bind_surface@8','DeleteDC@4','StretchDIBits@52']}
     for dll,names in declarations.items():

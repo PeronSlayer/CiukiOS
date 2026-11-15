@@ -5,6 +5,13 @@ after the Claude–Codex cross-review, 2026-10-09.
 
 ## Decision
 
+**Owner amendment, 2026-11-15:** [fx-dosrebase](../directives/fx-dosrebase.md)
+supersedes the read-only host-view policy below for unified user sessions.
+D:/E: use native user permissions through the retained subject and shared
+VFS/cache; internal VMs and read-only media remain read-only. Private C:
+journals retain their verified base and support explicit file-level migration
+through Properties / Program. See [contract 8.4](user-security-contract.md#84-native-libc-and-dos).
+
 Implements D7 of the
 [foundations decision](../../dev_diary/2026-10-09-06-decisione-fondamenta-32bit.md):
 Ciuki VMM owns protection, scheduling and DPMI; CIUKIDOS supplies each VM's

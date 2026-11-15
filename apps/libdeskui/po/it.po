@@ -419,6 +419,66 @@ msgstr "&Crea nuova cartella"
 msgid "&Folder:"
 msgstr "&Cartella:"
 
+#: apps/libdeskui/controls.c apps/libdeskui/draw.c
+msgctxt "key"
+msgid "Left"
+msgstr "Sinistra"
+
+#: apps/libdeskui/controls.c apps/libdeskui/draw.c
+msgctxt "key"
+msgid "Up"
+msgstr "Su"
+
+#: apps/libdeskui/controls.c apps/libdeskui/draw.c
+msgctxt "key"
+msgid "Right"
+msgstr "Destra"
+
+#: apps/libdeskui/controls.c apps/libdeskui/draw.c
+msgctxt "key"
+msgid "Down"
+msgstr "Giù"
+
+#: apps/libdeskui/controls.c apps/libdeskui/draw.c
+msgctxt "key"
+msgid "PgUp"
+msgstr "PgSu"
+
+#: apps/libdeskui/controls.c apps/libdeskui/draw.c
+msgctxt "key"
+msgid "PgDn"
+msgstr "PgGiù"
+
+#: apps/libdeskui/controls.c apps/libdeskui/draw.c
+msgctxt "key"
+msgid "End"
+msgstr "Fine"
+
+#: apps/libdeskui/controls.c apps/libdeskui/draw.c
+msgctxt "key"
+msgid "Home"
+msgstr "Home"
+
+#: apps/libdeskui/controls.c apps/libdeskui/draw.c
+msgctxt "key"
+msgid "Del"
+msgstr "Canc"
+
+#: apps/libdeskui/controls.c apps/libdeskui/draw.c
+msgctxt "key"
+msgid "Space"
+msgstr "Spazio"
+
+#: apps/libdeskui/controls.c
+#, c-format
+msgid "Key %u"
+msgstr "Tasto %u"
+
+#: apps/libdeskui/controls.c apps/libdeskui/draw.c
+msgctxt "key"
+msgid "Shift+"
+msgstr "Maiusc+"
+
 #: apps/libdeskui/dialog.c
 msgid "Music"
 msgstr "Musica"
@@ -734,61 +794,6 @@ msgstr "Invio"
 msgctxt "key"
 msgid "Backspace"
 msgstr "Backspace"
-
-#: apps/libdeskui/draw.c
-msgctxt "key"
-msgid "Del"
-msgstr "Canc"
-
-#: apps/libdeskui/draw.c
-msgctxt "key"
-msgid "Space"
-msgstr "Spazio"
-
-#: apps/libdeskui/draw.c
-msgctxt "key"
-msgid "Left"
-msgstr "Sinistra"
-
-#: apps/libdeskui/draw.c
-msgctxt "key"
-msgid "Right"
-msgstr "Destra"
-
-#: apps/libdeskui/draw.c
-msgctxt "key"
-msgid "Up"
-msgstr "Su"
-
-#: apps/libdeskui/draw.c
-msgctxt "key"
-msgid "Down"
-msgstr "Giù"
-
-#: apps/libdeskui/draw.c
-msgctxt "key"
-msgid "Home"
-msgstr "Home"
-
-#: apps/libdeskui/draw.c
-msgctxt "key"
-msgid "End"
-msgstr "Fine"
-
-#: apps/libdeskui/draw.c
-msgctxt "key"
-msgid "PgUp"
-msgstr "PgSu"
-
-#: apps/libdeskui/draw.c
-msgctxt "key"
-msgid "PgDn"
-msgstr "PgGiù"
-
-#: apps/libdeskui/draw.c
-msgctxt "key"
-msgid "Shift+"
-msgstr "Maiusc+"
 
 #: apps/libdeskui/power_refusal.h
 msgid "the disk cache (storage flush)"
