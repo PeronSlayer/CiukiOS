@@ -2,7 +2,6 @@
 #include "audio.h"
 #include <w32/services.h>
 extern struct wa_engine *wa_process_engine(void);
-extern void wa_master(uint32_t[2]);
 uint32_t W32API auxGetNumDevs(void) { return 0; }
 static uint32_t mixer_refs;
 uint32_t W32API mixerGetNumDevs(void) { return 1; }
@@ -152,16 +151,11 @@ uint32_t W32API mixerGetControlDetailsA(uintptr_t h, struct details *p,
   if (p->control != 1 && p->control != 2)
     return 1025;
   CiukiAudioLock();
-  uint32_t v[2];
-  if (p->control == 1)
-    wa_master(v);
-  else {
-    struct wa_engine *e = wa_process_engine();
-    v[0] = e->volume[0];
-    v[1] = e->volume[1];
-  }
+  /* The personality contract maps both legacy controls to this process's
+   * stream gain. The system master remains the desktop's control. */
+  struct wa_engine *e = wa_process_engine();
   for (unsigned i = 0; i < p->channels; i++)
-    ((uint32_t *)p->details)[i] = v[i];
+    ((uint32_t *)p->details)[i] = e->volume[i];
   CiukiAudioUnlock();
   return 0;
 }
@@ -181,10 +175,6 @@ uint32_t W32API mixerSetControlDetails(uintptr_t h, struct details *p,
   uint32_t *v = p->details;
   if (v[0] > 65535 || (p->channels == 2 && v[1] > 65535))
     return 11;
-  if (p->control == 1) {
-    w32_diag("audio", "winmm.dll", "master-write-ignored");
-    return 0;
-  }
   CiukiAudioLock();
   struct wa_engine *e = wa_process_engine();
   e->volume[0] = v[0];

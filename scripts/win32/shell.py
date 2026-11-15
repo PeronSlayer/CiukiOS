@@ -25,6 +25,7 @@ KERNEL.update(GlobalLock=4, GlobalUnlock=4, GlobalSize=4, GlobalFree=4,
 KERNEL.update(CreateFileW=28, GetFileAttributesW=4, GetFileInformationByHandle=8,
     FindFirstFileW=8, FindNextFileW=8, GetTickCount=0)
 KERNEL.update(GetEnvironmentVariableA=12)   # sec-user-05: USERPROFILE-derived personal folders
+KERNEL.update(GetEnvironmentStringsA=0, FreeEnvironmentStringsA=4)  # App Paths child PATH
 
 def build(out, base, flags):
     out = Path(out)
