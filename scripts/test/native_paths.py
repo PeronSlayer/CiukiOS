@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Layout-aware offline fixture paths (img53L).
+"""Layout-aware offline fixture and evidence paths (img53L, fx-harnessw32).
 
 The harness names fixtures by their logical (Windows 98 / legacy) spelling:
 /WINDOWS/Start Menu/..., /SYSTEM/MEDIA/..., /Documents/...,
@@ -14,6 +14,8 @@ src/kernel/fs/native_namespace.inc) plus the image's marker views, longest
 source wins (views.resolve, the kernel rule in Python). A committed profile
 root is /CiukiOS/Users/<login> on layout 1 (src/kernel/fs/owner_layout_roots.c
 native_layout_accounts) instead of /Windows/Profiles/U<uid hex>.
+Post-run evidence reverses the same views to canonical logical names; byte
+reads still use physical paths. See docs/validation/fx-harnessw32.md.
 On a layout-0 image every path is returned unchanged.
 SPDX-License-Identifier: GPL-2.0-only
 """
@@ -79,7 +81,7 @@ def parse_marker(data):
 
 
 class Layout:
-    """Logical -> physical path mapping of one volume."""
+    """Logical/physical path mapping of one volume."""
 
     def __init__(self, layout=0, extra=()):
         self.layout = layout
@@ -87,6 +89,14 @@ class Layout:
         if layout == 1:
             v = views()
             self.rows = [tuple(r) for r in v.views()] + [(s, t, v.MACHINE) for s, t in extra]
+        # Several logical aliases can reach one target. Prefer the Windows
+        # evidence spelling (Desktop rather than Documents/Desktop), and keep
+        # loader-pinned System paths out of the native CiukiOS spelling.
+        self.reverse = sorted((r for r in self.rows if r[2] != views().SESSION_SCOPE),
+                              key=lambda r: (-len(r[1]),
+                                             0 if views().inside(r[0], '/Windows') else
+                                             2 if views().inside(r[0], '/CiukiOS') else 1,
+                                             r[0].casefold()))
 
     def physical(self, path, profile=None):
         """Physical spelling of a logical path; profile is a committed root
@@ -102,6 +112,30 @@ class Layout:
         if '{profile}' in resolved:
             raise ValueError('session view needs a profile: ' + path)
         return resolved
+
+    def logical(self, path):
+        """Canonical evidence spelling of an absolute physical path.
+
+        A profile keeps its owner and suffix, not a session-dependent alias
+        such as /Windows/TEMP. Unknown account logins remain identifiable.
+        """
+        if not path.startswith('/'):
+            raise ValueError('absolute physical path required: ' + path)
+        if self.layout == 0:
+            return path
+        if path.casefold().startswith(USERS.casefold()):
+            folder, separator, suffix = path[len(USERS):].partition('/')
+            if folder:
+                folder = next(('U%08X' % uid for uid, login in ACCOUNTS.items()
+                               if login.casefold() == folder.casefold()), folder)
+                return '/Windows/Profiles/' + folder + (separator + suffix)
+        for source, target, _ in self.reverse:
+            if views().inside(path, target):
+                candidate = source + path[len(target):]
+                # An extra/longer logical view may shadow this inverse.
+                if self.physical(candidate).casefold() == path.casefold():
+                    return candidate
+        return path
 
     def profile_folders(self, folder):
         """Spellings a profile folder may have on this layout (journal lookup)."""
@@ -148,6 +182,13 @@ def dos_physical(layout, path):
     if not path[:3].upper() == 'C:\\':
         return path
     return 'C:' + layout.physical('/' + path[3:].replace('\\', '/')).replace('/', '\\')
+
+
+def dos_logical(layout, path):
+    """C:\\physical\\path -> C:\\logical\\path for post-run evidence."""
+    if path[:3].upper() != 'C:\\':
+        return path
+    return 'C:' + layout.logical('/' + path[3:].replace('\\', '/')).replace('/', '\\')
 
 
 def mtools_physical(layout, path):

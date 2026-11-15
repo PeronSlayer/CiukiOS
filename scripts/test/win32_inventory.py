@@ -22,6 +22,8 @@ import re
 import struct
 import zlib
 
+import native_paths
+
 # Mirrors src/probes/win32_installers/title_controller.h title_path_class():
 # files the system itself rewrites on any boot, never installer output.
 EXCLUDED = ('C:\\WINDOWS\\SYSTEM.CRG.', 'C:\\WINDOWS\\USER.CRG.', 'C:\\WINDOWS\\CIUKIRST.LOG',
@@ -267,10 +269,12 @@ def parse_hive(data, hive):
 def registry(volume, files):
     """Merged committed hives of a walked volume (highest valid sequence wins)."""
     merged = {}
+    layout = native_paths.from_fat(volume, files)
     for stem, hive, _ in HIVES:
         best = None
         for slot in (0, 1):
-            record = files.get(('C:\\WINDOWS\\%s.CRG.%d' % (stem, slot)).upper())
+            path = native_paths.dos_physical(layout, 'C:\\WINDOWS\\%s.CRG.%d' % (stem, slot))
+            record = files.get(path.upper())
             if not record or record['directory']:
                 continue
             parsed = parse_hive(volume.content(record), hive)
@@ -339,13 +343,13 @@ def probe(volume, files, keys, spec):
     {image, paths} inside a nested FAT image and `dos_c` {absent, present}
     paths on the desktop DOS Box's C:."""
     out = {}
-    import native_paths  # img53L: logical C:\\ paths read at their layout-1 physical place
     layout = native_paths.from_fat(volume, files)
     if spec.get('absent'):
         out['absent'] = []
+        logical = [native_paths.dos_logical(layout, r['path']) for r in _logical_index(layout, files).values()]
         for pattern in spec['absent']:
             expression = re.compile(pattern, re.I)
-            hits = sorted(r['path'] for r in files.values() if expression.match(r['path']))
+            hits = sorted(path for path in logical if expression.match(path))
             out['absent'].append({'pattern': pattern, 'count': len(hits), 'present': hits[:PROBE_LIST]})
     if spec.get('registry_absent'):
         out['registry_absent'] = []
@@ -394,29 +398,52 @@ def probe(volume, files, keys, spec):
     return out
 
 
+def _logical_index(layout, files):
+    """Logical comparison keys, original physical records for byte reads."""
+    result = {}
+    for record in files.values():
+        key = native_paths.dos_logical(layout, record['path']).upper()
+        if key in result:
+            # Layout 1 splits the logical System directory between its native
+            # root and the loader-pinned physical /System. Their children
+            # remain distinct records; the logical directory is one object.
+            if (record['directory'] and result[key]['directory'] and
+                    {record['path'].upper(), result[key]['path'].upper()} ==
+                    {'C:\\SYSTEM', 'C:\\CIUKIOS\\SYSTEM'}):
+                continue
+            raise ValueError('colliding logical inventory path: ' + key)
+        result[key] = record
+    return result
+
+
 def delta(base, after, probe_spec=None):
-    """Exact file/registry delta between two walked FatVolumes; with
-    probe_spec, the absence probes of the after volume as delta['probe']."""
-    before_files, after_files = base.walk(), after.walk()
+    """Exact file/registry delta in logical evidence paths, on either layout.
+    With probe_spec, include after-volume absence probes as delta['probe']."""
+    before_physical, after_physical = base.walk(), after.walk()
+    before_layout = native_paths.from_fat(base, before_physical)
+    after_layout = native_paths.from_fat(after, after_physical)
+    before_files = _logical_index(before_layout, before_physical)
+    after_files = _logical_index(after_layout, after_physical)
     out = {'added': [], 'changed': [], 'removed': [], 'excluded': 0, 'temp': [], 'system_writes': 0, 'links': []}
     for key in sorted(after_files):
         record, old = after_files[key], before_files.get(key)
         if old and (record['directory'] or (old['size'], old['stamp'], old['first']) == (record['size'], record['stamp'], record['first'])):
             continue
-        kind = path_class(record['path'])
+        path = native_paths.dos_logical(after_layout, record['path'])
+        kind = path_class(path)
         if kind == 'excluded':
             out['excluded'] += 1
             continue
         if kind == 'system':
             out['system_writes'] += 1
-        row = {'path': record['path'], 'kind': 'directory' if record['directory'] else 'file'}
+        row = {'path': path, 'kind': 'directory' if record['directory'] else 'file'}
         if not record['directory']:
             data = after.content(record)
             row.update(size=record['size'], sha256=hashlib.sha256(data).hexdigest())
-            if is_link(record['path']):
+            if is_link(path):
                 # A link in another format (an installer's own MS-SHLLINK file) is
                 # recorded with the same token the kernel observer publishes.
-                out['links'].append({'path': record['path'], 'target': link_target(data) or FOREIGN_LINK})  # '' too
+                out['links'].append({'path': path, 'target': link_target(data) or FOREIGN_LINK})  # '' too
             if old:
                 before_data = base.content(old)
                 if before_data == data:
@@ -428,19 +455,20 @@ def delta(base, after, probe_spec=None):
             out['changed' if old else 'added'].append(row)
     for key in sorted(before_files):
         if key not in after_files:
-            kind = path_class(before_files[key]['path'])
+            path = native_paths.dos_logical(before_layout, before_files[key]['path'])
+            kind = path_class(path)
             if kind == 'excluded':
                 out['excluded'] += 1
                 continue
             if kind == 'system':
                 out['system_writes'] += 1
-            out['removed'].append({'path': before_files[key]['path'],
+            out['removed'].append({'path': path,
                                    'kind': 'directory' if before_files[key]['directory'] else 'file'})
-    after_keys = registry(after, after_files)
-    out['registry'] = registry_delta(registry(base, before_files), after_keys)
+    after_keys = registry(after, after_physical)
+    out['registry'] = registry_delta(registry(base, before_physical), after_keys)
     out['menu_links'] = sorted(link['path'] for link in out['links'] if is_menu_link(link['path']))
     if probe_spec:
-        out['probe'] = probe(after, after_files, after_keys, probe_spec)
+        out['probe'] = probe(after, after_physical, after_keys, probe_spec)
     return out
 
 
@@ -543,4 +571,3 @@ def compare_guest(manifest, inventory):
     link_expected = {_fold(l['path']): _fold(l['target'] or '') for l in manifest.get('links', [])}
     return {'match': not mismatched and not unexpected and links == link_expected,
             'mismatched': mismatched, 'unexpected': unexpected, 'links_match': links == link_expected}
-
