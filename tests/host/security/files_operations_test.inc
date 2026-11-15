@@ -65,7 +65,10 @@ static void test_files_profile_operations(void)
         CHECK(!fm_rename(m,m->active,"\xc3\xa9"));
         CHECK(!fm_rename(m,m->active,"\xc3\x89"));
         CHECK(!strcmp(m->entries[m->active].name,"\xc3\x89"));
-        CHECK(fm_rename(m,m->active,"\xc3\x88")==-EILSEQ); /* F1 explicitly rejects unmappable CP437 names. */
+        CHECK(!fm_rename(m,m->active,"\xc3\x88")); /* fx-doscp850: È is in OEM code page 850 (Italian). */
+        CHECK(!strcmp(m->entries[m->active].name,"\xc3\x88"));
+        CHECK(!fm_rename(m,m->active,"\xc3\x89"));
+        CHECK(fm_rename(m,m->active,"\xe2\x82\xac")==-EILSEQ); /* F1 rejects names outside the OEM code page (euro sign: neither 437 nor 850). */
         CHECK(!strcmp(m->entries[m->active].name,"\xc3\x89"));
         CHECK(!fm_rename(m,m->active,"RENAMED"));
         CHECK(fm_rename(m,m->active,"bad:name")==-EINVAL);
