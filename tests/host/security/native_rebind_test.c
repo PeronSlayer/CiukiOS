@@ -129,14 +129,23 @@ static void retained_and_device(void)
     CHECK(!acct_store_commit(&s->store,&s->db,next,NULL,0)); s->db=*next;
     /* Recreate an ordinary user with a fresh uid; the old key stays retired. */
     next->generation=s->store.high_generation+1; next->count=4; next->next_uid=1003;
-    next->records[3]=(struct acct_record){.uid=1002,.groups=ACCT_STANDARD}; strcpy(next->records[3].name,"Alice");
+    next->records[3]=(struct acct_record){.uid=1002,.groups=ACCT_STANDARD}; strcpy(next->records[3].name,"Jos\xc3\xa9");
     CHECK(!acct_store_commit(&s->store,&s->db,next,NULL,0)); s->db=*next; free(next);
     acct_server_close(&service_server); record_evidence(); owner_system_detach();
     CHECK(!native_layout_accounts(&service_table,mappings,OWNER_PROFILES,&mapping_count) && mapping_count==5);
     CHECK(mappings[3].uid==1001 && !strcmp(mappings[3].new_root,"/CiukiOS/Users/u000003e9-000003e9"));
-    CHECK(mappings[4].uid==1002 && !strcmp(mappings[4].new_root,"/CiukiOS/Users/Alice"));
+    char expected[64]; CHECK(!acct_profile_root(1,1002,"Jos\xc3\xa9",NULL,expected));
+    CHECK(mappings[4].uid==1002 && !strcmp(mappings[4].new_root,"/CiukiOS/Users/u000003ea") &&
+          !memcmp(mappings[4].new_root,expected,64));
+    /* An occupied u<uid> is an error, never a different account's root. */
+    struct nl_plan_account again[OWNER_PROFILES]; unsigned n=0;
+    parents(expected); unsigned writes=sys_disk->writes;
+    CHECK(native_layout_accounts(&service_table,again,OWNER_PROFILES,&n)==-EEXIST && !n && sys_disk->writes==writes);
+    CHECK(!t_rmdir(0,expected));
+    CHECK(!native_layout_accounts(&service_table,again,OWNER_PROFILES,&n) && n==mapping_count &&
+          !memcmp(again,mappings,n*sizeof(*again)));
     CHECK(saved_retired[3] && !saved_retired[4] && saved_keys[3]!=saved_keys[4]);
-    puts("PASS import edges: device login uses approved suffix, deleted root retained and reserved, recreation has a fresh uid/key");
+    puts("PASS import edges: device suffix, non-ASCII login maps exactly as ACCOUNT to u<uid>, occupied fallback refuses, retired root reserved");
 }
 static void verify_records(bool inverse)
 {
@@ -173,6 +182,7 @@ static void service_restart(bool native,bool make_receipt)
     CHECK(!acct_server_init(&service_server,&tables,0)); service_server.tree=&service_tree;
     CHECK(acct_server_open(&service_server,0)==1 && service_server.service.available);
     struct acct_service *s=&service_server.service;
+    CHECK(s->db.records[3].uid==1002 && !strcmp(s->db.records[3].name,"Jos\xc3\xa9"));
     for(unsigned i=0;i<mapping_count;i++) {
         char root[64]={0}; struct acct_owner_binding b={0};
         if(saved_retired[i]) { CHECK(s->store.owner.binding(s->store.owner.ctx,volume_id,mappings[i].uid,root,&b)==-EACCES); continue; }
