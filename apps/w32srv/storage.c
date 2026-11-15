@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../src/shared/native_locations.h"
 #define HEADER 40u
 #define COMMITTED 0x43524731u
 static const char hex[] = "0123456789abcdef";
@@ -188,24 +189,30 @@ static struct wr_key *profile_key(struct wr_server *s,const char *path)
 }
 static uint32_t profile_folders(struct wr_server *s,const char *root)
 {
+    char padded[64]={0}; if(strlen(root)<sizeof(padded)) memcpy(padded,root,strlen(root));
+    bool native=nl_location_native_root(padded);
     /* sec-user-05: "Local AppData" (CSIDL_LOCAL_APPDATA) for profile hives
      * only; integ9: WinINet repositories follow the Windows 98 profile root. */
-    static const char *const names[]={"Personal","Desktop","Programs","Start Menu","Favorites", "AppData","Recent","SendTo","Templates","Startup","Local AppData","Cache","Cookies","History"};
+    static const char *const names[]={"Personal","Desktop","Programs","Start Menu","Favorites", "AppData","Recent","SendTo","Templates","Startup","Local AppData","Cache","Cookies","History","My Pictures","My Music","My Video"};
     static const char *const suffix[]={"Documents","Documents/Desktop","Start Menu/Programs","Start Menu","Favorites", "Application Data","Recent","SendTo","Templates","Start Menu/Programs/StartUp","Local Settings/Application Data","Temporary Internet Files","Cookies","History"};
+    static const unsigned ids[]={6,5,13,12,23,16,24,25,26,14,17,20,21,22,8,9,10};
     for (unsigned u=0;u<2;u++) {
         struct wr_key *k=profile_key(s,u ? ".DEFAULT\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders" :
             ".DEFAULT\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders");
         if (!k) return 8;
         for (unsigned i=0;i<sizeof(names)/sizeof(*names);i++) {
             char path[260]; uint8_t wide[520];
+            if(!native && i>=sizeof(suffix)/sizeof(*suffix)) continue;
             if (!*root && i==10) continue; /* sec-user-05: profile hives only */
-            if (*root) snprintf(path,sizeof(path),"C:%s/%s",root,suffix[i]);
+            if(native && u) snprintf(path,sizeof(path),"%%USERPROFILE%%%s",nl_name_profile_suffix(ids[i],true));
+            else if(native) snprintf(path,sizeof(path),"C:%s%s",root,nl_name_profile_suffix(ids[i],true));
+            else if (*root) snprintf(path,sizeof(path),"C:%s/%s",root,suffix[i]);
             else if (i==0) snprintf(path,sizeof(path),"C:/Documents");
             else if (i==1) snprintf(path,sizeof(path),"C:/WINDOWS/Desktop");
             else snprintf(path,sizeof(path),"C:/WINDOWS/%s",suffix[i]);
             size_t n=strlen(path)+1;
             for (size_t b=0;b<n;b++) { wide[b*2]=(uint8_t)(path[b]=='/' ? '\\' : path[b]); wide[b*2+1]=0; }
-            uint32_t e=wr_put(s,k,names[i],1,wide,(uint32_t)n*2); if (e) return e;
+            uint32_t e=wr_put(s,k,names[i],native && u?2:1,wide,(uint32_t)n*2); if (e) return e;
         }
     }
     return 0;
@@ -224,12 +231,16 @@ uint32_t wr_select_profile(struct wr_server *s,const char *name,const char *root
 {
     if (!profile_name(name) || strlen(root)>=sizeof(s->user_path)) return 87;
     if (*root) {
+        if(!*name) return 87;
+        char padded[64]={0}; if(strlen(root)<sizeof(padded)) memcpy(padded,root,strlen(root));
+        if(!nl_location_native_root(padded)) {
         const char *base="/Windows/Profiles/";size_t n=strlen(base);
         if(!*name||strncmp(root,base,n)||!root[n])return 87;
         if(root[n]=='u'){
             if(strlen(root)!=n+9)return 87;
             for(const char *p=root+n+1;*p;p++)if(!((*p>='0'&&*p<='9')||(*p>='a'&&*p<='f')||(*p>='A'&&*p<='F')))return 87;
         }else for(const char *p=root+n;*p;p++)if(*p<'0'||*p>'9')return 87;
+        }
     }
     if (!strcmp(s->user_name,name) && !strcmp(s->user_path,root)) return 0;
     if (s->live_count || s->handles || s->profile_owner) return 170;

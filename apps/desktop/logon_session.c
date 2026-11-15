@@ -101,9 +101,10 @@ void desk_logon_profile(struct desktop *d)
     struct user_profile *p=&d->sh.profile;
     memset(p,0,sizeof(*p));
     const char *root=getenv("CIUKI_PROFILE"), *home=getenv("HOME"), *settings=getenv("CIUKI_PROFILE_SETTINGS");
-    if (!root || strncmp(root,"/Windows/Profiles/",18) || strstr(root,"/..")) root=NULL;
+    const char *committed=profile_root_path();
+    if(!root || !committed || strcmp(root,committed)) root=NULL;
     if (root) (void)copy_path(p->root,sizeof(p->root),root,"");
-    if (home && !strncmp(home,"/Windows/Profiles/",18) && !strstr(home,"/..")) (void)copy_path(p->documents,sizeof(p->documents),home,"");
+    if (root && home && !strncmp(home,root,strlen(root)) && home[strlen(root)]=='/' && !strstr(home,"/..")) (void)copy_path(p->documents,sizeof(p->documents),home,"");
     else if (root) (void)copy_path(p->documents,sizeof(p->documents),root,"/Documents");
     else strcpy(p->documents,"/Documents");
     /* sec-user-04: the user's own Desktop and Start Menu (Windows XP
@@ -111,7 +112,7 @@ void desk_logon_profile(struct desktop *d)
      * <profile>/Start Menu/Programs, contract 8.2); sec-user-05's merges show
      * the All Users items (/Documents/Desktop, /Windows/Start Menu) beside
      * them. Without a committed root the common folders stay. */
-    if (!root || copy_path(p->desktop,sizeof(p->desktop),root,"/Documents/Desktop")) strcpy(p->desktop,"/Documents/Desktop");
+    if (!root || copy_path(p->desktop,sizeof(p->desktop),root,nl_name_profile_suffix(5,profile_native(root)))) strcpy(p->desktop,"/Documents/Desktop");
     if (!root || copy_path(p->programs,sizeof(p->programs),root,"/Start Menu/Programs")) strcpy(p->programs,"/Windows/Start Menu/Programs");
     if (settings && root && !strncmp(settings,root,strlen(root)) && !strstr(settings,"/.."))
         (void)copy_path(p->settings,sizeof(p->settings),settings,"");

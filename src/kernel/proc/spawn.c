@@ -8,6 +8,7 @@
 #include <ciuki/security.h>
 #include <ciuki/desktop.h>
 #include <ciuki/tzrule.h>
+#include "../fs/native_layout_names.h"
 #pragma weak desktop_close
 #pragma weak channel_pair
 #pragma weak channel_endpoint_handoff
@@ -402,6 +403,9 @@ static int credential_environment(struct proc_strings **strings, struct credenti
     struct tzr rule;
     if (tzr_parse ? !tzr_parse(timezone,&rule) : strncmp(timezone,"UTC0",5)!=0) return -EINVAL;
     bool seen[ARRAY_SIZE(keys)] = {0};
+    bool native_profile=nl_name_native_root(profile->path);
+    const char *temporary=nl_name_profile_suffix(18,native_profile);
+    const char *search=native_profile?"/CiukiOS/System/Commands:/CiukiOS/System/Applications:/Programs":"/Programs:/System";
     struct proc_strings *old = *strings, *clean = proc_strings_new();
     if (!clean) return -ENOMEM;
     int err = 0;
@@ -453,8 +457,8 @@ static int credential_environment(struct proc_strings **strings, struct credenti
                           (value[j] >= '0' && value[j] <= '9') || value[j] == '_' || value[j] == '-' || value[j] == '.')) err = -EINVAL;
             } else {
                 char expected[128];
-                const char *suffix = key == 2 ? "/Documents" : key >= 5 && key <= 7 ? "/Local Settings/Temp" : "";
-                if (key == 8) memcpy(expected, "/Programs:/System", sizeof("/Programs:/System"));
+                const char *suffix = key == 2 ? "/Documents" : key >= 5 && key <= 7 ? temporary : "";
+                if (key == 8) credential_text(expected,0,search,"");
                 else if (key==9) memcpy(expected,"C",2);
                 else if (key==10) memcpy(expected,timezone,tn+1);
                 else if (key==11) credential_text(expected,0,profile->path,"/Settings/desktop.cfg");
@@ -465,8 +469,8 @@ static int credential_environment(struct proc_strings **strings, struct credenti
         if (!err) err = proc_strings_add(clean, c->text, n, env);
     }
     for (unsigned i = 2; i < ARRAY_SIZE(keys) && !err; i++) if (!seen[i]) {
-        const char *suffix = i == 2 ? "/Documents" : i >= 5 && i <= 7 ? "/Local Settings/Temp" : "";
-        if (i == 8) credential_text(c->text, keys[i], "/Programs:/System", "");
+        const char *suffix = i == 2 ? "/Documents" : i >= 5 && i <= 7 ? temporary : "";
+        if (i == 8) credential_text(c->text, keys[i], search, "");
         else if (i==9) credential_text(c->text,keys[i],"C","");
         else if (i==10) credential_text(c->text,keys[i],timezone,"");
         else if (i==11) credential_text(c->text,keys[i],profile->path,"/Settings/desktop.cfg");

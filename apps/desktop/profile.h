@@ -7,6 +7,7 @@
 #include <string.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include "../../src/shared/native_locations.h"
 static inline const char *profile_home(void)
 {
     const char *active=getenv("CIUKI_PROFILE");
@@ -27,8 +28,15 @@ static inline void profile_child(char *out,size_t cap,const char *child)
 static inline const char *profile_root_path(void)
 {
     const char *s=getenv("USERPROFILE");
-    return s && !strncmp(s,"/Windows/Profiles/",18) && s[18] && strlen(s)<96 && !strstr(s,"/..") ? s : NULL;
+    if(!s || strlen(s)>=64) return NULL;
+    if(!strncmp(s,"/CiukiOS/Users/",15)) {
+        char padded[64]={0}; memcpy(padded,s,strlen(s));
+        return nl_location_native_root(padded)?s:NULL;
+    }
+    return !strncmp(s,"/Windows/Profiles/",18) && s[18] && !strchr(s+18,'/') && !strstr(s,"/..") ? s : NULL;
 }
+static inline bool profile_native(const char *root)
+{ return root && !strncmp(root,"/CiukiOS/Users/",15); }
 static inline const char *profile_temp(void)
 {
     const char *root=profile_root_path(),*s=getenv("TMPDIR");
@@ -36,7 +44,7 @@ static inline const char *profile_temp(void)
     size_t n=strlen(root);
     if(s && !strncmp(s,root,n) && s[n]=='/' && strlen(s)<160 && !strstr(s,"/.."))return s;
     static char derived[128];
-    snprintf(derived,sizeof(derived),"%s/Local Settings/Temp",root);
+    snprintf(derived,sizeof(derived),"%s%s",root,nl_name_profile_suffix(18,profile_native(root)));
     return derived;
 }
 /* fx-hlis5: <profile>/Local Settings/Temp exists for the whole session, as
@@ -83,7 +91,7 @@ static inline int profile_temp_ready_at(const char *root,const char *temp)
 static inline const char *profile_data(char *out,size_t cap,const char *leaf,int roaming)
 {
     const char *root=profile_root_path();
-    int n=root ? snprintf(out,cap,"%s/%s/%s",root,roaming ? "Application Data" : "Local Settings/Application Data",leaf) : -1; /* l10n-ignore */
+    int n=root ? snprintf(out,cap,"%s%s/%s",root,nl_name_profile_suffix(roaming?16:17,profile_native(root)),leaf) : -1; /* l10n-ignore */
     if(n<0 || (size_t)n>=cap)return NULL;
     for(char *p=out+1;;p++){
         if(*p && *p!='/')continue;
@@ -98,6 +106,12 @@ static inline const char *profile_data(char *out,size_t cap,const char *leaf,int
 static inline int profile_folder(char *out,size_t cap,const char *leaf)
 {
     const char *root=profile_root_path(); char path[192];
+    if(profile_native(root)) {
+        for(unsigned id=4;id<=32;id++) {
+            const char *old=nl_name_profile_suffix(id,false);
+            if(old && *old && !strcmp(leaf,old+1)) { leaf=nl_name_profile_suffix(id,true)+1; break; }
+        }
+    }
     int n=root ? snprintf(path,sizeof(path),"%s/%s",root,leaf) : -1;
     if(n<0 || (size_t)n>=sizeof(path) || (size_t)n>=cap)return 0;
     memcpy(out,path,(size_t)n+1);return 1;

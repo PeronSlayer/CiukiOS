@@ -8,7 +8,7 @@ int policy_native_prepare(struct policy_volume *staging,uint64_t id,uint64_t mou
     if(!staging || staging->ready || !owners || owners->volume!=id) return -EINVAL;
     /* Caller supplies an unbound staging volume under namespace exclusion. */
     int e=policy_init(staging,id,mount,false,false,false,owners); if(e) return e;
-    staging->ready=false; staging->system=true; staging->count=1;
+    staging->ready=false; staging->system=true; staging->native_layout=true; staging->count=1;
     memset(staging->rules,0,sizeof(staging->rules)); staging->rules[0].kind=POLICY_ROOT;
     static const struct { const char *path; enum policy_kind kind; } rules[]={
 #include "native_policy.inc"

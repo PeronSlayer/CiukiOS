@@ -3,6 +3,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/files.h>
 #include <ciuki/joystick_settings.h>
+#include "../fs/native_layout_names.h"
 static struct vfs *settings_vfs;
 static struct vfs_table table;
 static int open_table(void)
@@ -136,7 +137,8 @@ static int personal_bind(void *context, struct joystick_settings_io *io)
     const struct ciuki_security_profile *profile=r->profile;
     static const char prefix[]="/Windows/Profiles/";
     if (!profile->path_bytes || profile->path_bytes>sizeof(profile->path) || profile->path[profile->path_bytes-1] ||
-        strncmp(profile->path,prefix,sizeof(prefix)-1) || !profile->path[sizeof(prefix)-1]) return -EACCES;
+        ((strncmp(profile->path,prefix,sizeof(prefix)-1) || !profile->path[sizeof(prefix)-1]) &&
+         !nl_name_native_root(profile->path))) return -EACCES;
     for (unsigned i=0;i+1<profile->path_bytes;i++) {
         char c=profile->path[i];
         if (c<33 || c>126 || c=='\\' || c==':' || (c=='/' && profile->path[i+1]=='/') ||

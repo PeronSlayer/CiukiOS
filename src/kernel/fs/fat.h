@@ -98,6 +98,9 @@ struct fat_volume {
     char volume_label[12];
     uint16_t fsinfo, backup; uint8_t type, spc, fats, media, active_fat;
     bool mounted, readonly, writable_session, dirty_recovered;
+    bool layout_checked, layout_recovery, layout_probe_pending;
+    uint8_t layout_depth;
+    uint32_t layout_cluster, layout_sector, layout_clusters;
     bool strict_names; /* managed policy: malformed LFN must not alias-fallback */
     bool preparing; /* unpublished mount: complete direct I/O, no cache mutex */
     bool write_behind; /* ordinary physical file writes, C2 cache stages */

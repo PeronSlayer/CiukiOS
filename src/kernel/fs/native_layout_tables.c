@@ -1,5 +1,6 @@
 /* Immutable borrowed table views; no allocation, storage I/O or activation.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/abi.h>
 #include "native_layout.h"
 #include "path.h"
 #include <ciuki/sha256.h>

@@ -1,6 +1,7 @@
 /* Drive paths only; no host paths or automatic Startup execution.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/shell.h>
+#include "../../../src/shared/native_locations.h"
 void *shell_alloc(DWORD n) { return HeapAlloc(GetProcessHeap(),8,n); }
 void shell_free(void *p) { if(p)HeapFree(GetProcessHeap(),0,p); }
 int shell_copy(char *out,DWORD cap,const char *s) {
@@ -105,6 +106,7 @@ static const struct {unsigned id;const char *name,*suffix;} personal[]={
   {28,"Local AppData","Local Settings\\Application Data"},
   {32,"Cache","Temporary Internet Files"},{33,"Cookies","Cookies"},
   {34,"History","History"},{40,0,""}};
+static const unsigned personal_ids[]={5,5,13,6,23,14,24,25,12,26,16,17,20,21,22,4};
 /* USERPROFILE as an absolute drive path without "." or ".." components. */
 static int profile_root(char out[200])
 {
@@ -131,6 +133,17 @@ static int personal_folder(unsigned id,char out[260]) {
     }
     char root[200];
     if(!profile_root(root))return 0;
+    char native[64]={0};
+    if(w32_strlen(root)>=2 && w32_strlen(root)-2<sizeof(native)){
+      for(unsigned j=2;root[j];j++)native[j-2]=root[j]=='\\'?'/':root[j];
+    }
+    if(nl_location_native_root(native)){
+      const char *suffix=nl_name_profile_suffix(personal_ids[i],true);
+      if(!*suffix)return shell_copy(out,260,root)?1:-1;
+      if(!shell_join(out,root,suffix+1))return -1;
+      for(char *p=out;*p;p++)if(*p=='/')*p='\\';
+      return 1;
+    }
     if(!*personal[i].suffix)return shell_copy(out,260,root)?1:-1;
     return shell_join(out,root,personal[i].suffix)?1:-1;
   }

@@ -1,6 +1,8 @@
 /* Stable IDs and trusted resource keys from config/native-layout-folders.json.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/abi.h>
 #include "native_folders.h"
+#include "native_layout_names.h"
 #include "security_policy.h"
 #include <ciuki/security.h>
 static const struct nl_folder_definition definitions[]={
@@ -29,26 +31,9 @@ int nl_folder_resolve(const struct nl_generation *g,const struct security_subjec
         const char *root=g->layout==1?a.root:a.old_root;
         if(!*root) return -ENOENT;
         size_t n=strlen(root); if(n>=sizeof(r.path)) return -ENAMETOOLONG;
-        memcpy(r.path,root,n+1); suffix++;
-        /* Layout zero keeps the installed personal Desktop suffix. Other
-         * relocated folders use retained per-folder aliases in L3/L5. */
-        if(!g->layout) {
-            switch(id) {
-            case 5: suffix="/Documents/Desktop"; break;
-            case 8: suffix="/Documents/Pictures"; break;
-            case 9: suffix="/Documents/Music"; break;
-            case 10: suffix="/Documents/Videos"; break;
-            case 16: suffix="/Application Data"; break;
-            case 17: suffix="/Local Settings/Application Data"; break;
-            case 18: suffix="/Local Settings/Temp"; break;
-            case 19: suffix="/Local Settings/Application Data/CiukiOS/Logs"; break;
-            case 20: suffix="/Temporary Internet Files"; break;
-            case 21: suffix="/Cookies"; break;
-            case 22: suffix="/History"; break;
-            default: if(id!=4 && id!=6 && id!=7 && id!=12 && id!=13 && id!=14 &&
-                        (id<23 || id>32)) return -EOPNOTSUPP;
-            }
-        }
+        memcpy(r.path,root,n+1);
+        suffix=nl_name_profile_suffix(id,g->layout==1);
+        if(!suffix) return -EOPNOTSUPP;
     } else {
         if(uid) return -EINVAL;
         if(!g->layout && !strncmp(suffix,"/CiukiOS",8) && (!suffix[8] || suffix[8]=='/')) return -EOPNOTSUPP;

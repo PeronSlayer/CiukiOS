@@ -5,6 +5,7 @@
  * kernel-internal VM, which no user can create, may run without a subject.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "dos_identity.h"
+#include "../fs/native_layout_names.h"
 #include <ciuki/security.h>
 #include <ciuki/files.h>
 #ifdef FS_HOST
@@ -60,7 +61,7 @@ static int profile_root(struct dos_identity *id, const struct ciuki_security_pro
     if (!p->path_bytes) return 0; /* interim bootstrap session: legacy machine store */
     if (p->path_bytes > sizeof(id->profile) || p->path[p->path_bytes - 1]) return -EIO;
     static const char prefix[] = "/Windows/Profiles/";
-    if (strncmp(p->path, prefix, sizeof(prefix) - 1)) return -EIO;
+    if (strncmp(p->path, prefix, sizeof(prefix) - 1) && !nl_name_native_root(p->path)) return -EIO;
     for (unsigned i = 0; i + 1 < p->path_bytes; i++) {
         char c = p->path[i];
         if (c < 33 || c > 126 || c == '\\' || c == ':' || (c == '/' && p->path[i + 1] == '/')) return -EIO;

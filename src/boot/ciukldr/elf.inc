@@ -248,6 +248,29 @@ elf_error:
     jmp fatal
 elf_msg db 'L:ELF',0
 missing_msg db 'L:NO_VMM',0
+; L2 recovery floor: invoked by fat_mount, before config, Safe Mode, DOS
+; selection, automatic/Previous fallback or any startup write. This loader
+; has no qualified CLAY/hash reader; L4 must supply one before arming.
+layout_floor_check:
+    pushad
+    mov eax, [system_cluster]
+    mov si, layout_update_name
+    call directory_find
+    jc .absent
+    test byte [found_attr], 0x10
+    jz layout_recovery_required
+    mov si, layout_anchor_name
+    call directory_find
+    jnc layout_recovery_required
+.absent:
+    popad
+    ret
+layout_recovery_required:
+    mov si, layout_recovery_msg
+    jmp fatal
+layout_update_name db 'UPDATE     '
+layout_anchor_name db 'NLAY       '
+layout_recovery_msg db 'L:LAYOUT_RECOVERY',0
 ; fx-ota: EAX=SYSTEM cluster. CF: no SYSTEM/ROLLBACK/SYSTEM/VMM.ELF, else
 ; EAX its first cluster (found_attr/found_size set) and L:ROLLBACK logged.
 rollback_kernel:

@@ -5,6 +5,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/w32_core.h>
 #include <w32/console.h>
+#include "../../../src/shared/native_locations.h"
 int w32_ciuki_store(struct w32_loader *l, struct w32_file *snapshot) {
     const struct w32_services *s = l->services;
     if (!s->open(s->opaque, "C:\\System\\Win32\\BUILTIN.BIN", snapshot))
@@ -118,7 +119,6 @@ static ULONG environment_emit(WCHAR *out, const char *entry) {
         out[n] = 0;
     return n + 1;
 }
-static const char profile_temp[] = "\\Local Settings\\Temp";
 /* USERPROFILE as the Win32 value (DOS spelling), or NULL. */
 static const char *environment_profile(const char *environment, int *native) {
     for (const char *q = environment; *q; q += w32_strlen(q) + 1)
@@ -209,13 +209,18 @@ NTSTATUS w32_ciuki_start(struct w32_loader *l, struct w32_peb *peb, const char *
     /* sec-user-05: profile keys converted, TMP/TEMP defaults per profile. */
     int native = 0;
     const char *profile = environment_profile(environment, &native);
+    char profile_root[64]={0};
+    const char *source=profile?(native?profile:(w32_strlen(profile)>2?profile+2:NULL)):NULL;
+    if(source && w32_strlen(source)<sizeof(profile_root))
+        for(unsigned i=0;source[i];i++) profile_root[i]=source[i]=='\\'?'/':source[i];
+    const char *profile_temp=nl_name_profile_suffix(18,nl_location_native_root(profile_root));
     ULONG total = 0;
     for (const char *q = environment; *q; q += w32_strlen(q) + 1)
         if (!environment_private(q))
             total += environment_emit(0, q);
     for (unsigned d = 0; d < sizeof(default_environment) / sizeof(*default_environment); d++)
         if (!environment_has(environment, default_environment[d]))
-            total += profile ? (d ? 5u : 4u) + (native ? 2u : 0u) + w32_strlen(profile) + sizeof(profile_temp)
+            total += profile ? (d ? 5u : 4u) + (native ? 2u : 0u) + w32_strlen(profile) + w32_strlen(profile_temp)+1
                              : w32_strlen(default_environment[d]) + 1;
     total += total ? 1 : 2;
     p->Environment = l->services->alloc(0, total * 2);
@@ -242,7 +247,7 @@ NTSTATUS w32_ciuki_start(struct w32_loader *l, struct w32_peb *peb, const char *
         for (const char *c = profile; *c; c++)
             p->Environment[at++] = *c == '/' ? '\\' : w32_acp_character((uint8_t)*c);
         for (const char *c = profile_temp;; c++) {
-            p->Environment[at++] = (uint8_t)*c;
+            p->Environment[at++] = *c=='/'?'\\':(uint8_t)*c;
             if (!*c)
                 break;
         }

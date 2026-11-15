@@ -1,5 +1,6 @@
 /* Both existing OWNER snapshot codecs, checked without mutating their bytes.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/abi.h>
 #include "owner_layout.h"
 #include "owner.h"
 #include "path.h"

@@ -1,5 +1,6 @@
 /* Explicit offsets: native-layout-contract.md and the independent L0 oracle.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/abi.h>
 #include "native_layout.h"
 #include "native_layout_names.h"
 #include "native_folders.h"
@@ -12,8 +13,6 @@ uint64_t nl_u64(const void *v)
 { const uint8_t *p=v; return nl_u32(p)|(uint64_t)nl_u32(p+4)<<32; }
 void nl_put32(void *v,uint32_t x)
 { uint8_t *p=v; for(unsigned i=0;i<4;i++) p[i]=(uint8_t)(x>>(8*i)); }
-void nl_put64(void *v,uint64_t x)
-{ uint8_t *p=v; nl_put32(p,(uint32_t)x); nl_put32(p+4,(uint32_t)(x>>32)); }
 bool nl_zero(const void *v,size_t n)
 { const uint8_t *p=v; unsigned x=0; while(n--) x|=*p++; return !x; }
 bool nl_padded(const void *v,size_t n)

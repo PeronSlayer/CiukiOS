@@ -244,7 +244,7 @@ int main(void) {
                 sizes = {line.split()[3]: int(line.split()[1], 16) for line in symbols.splitlines()}
                 print(f'i686 capacity={limit} {sizes}', flush=True)
                 self.assertEqual(sizes['measured_rule'], 68)
-                self.assertEqual(sizes['measured_volume'], 40 + 68 * limit)
+                self.assertEqual(sizes['measured_volume'], 44 + 68 * limit)
                 self.assertEqual(sizes['measured_stack'], 2 * limit)
 
 

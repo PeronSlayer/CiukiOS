@@ -167,7 +167,9 @@ class NativeLayoutReaders(unittest.TestCase):
         cls.addClassCleanup(cls.temporary.cleanup)
         cls.work = Path(cls.temporary.name)
         cls.exe = cls.work / 'readers'
-        sources = ['tests/host/security/native_layout_test.c', 'apps/accounts/native_layout.c',
+        sources = ['tests/host/security/native_layout_test.c', 'tests/host/security/native_views_test.c',
+                   'src/kernel/fs/native_views.c', 'src/kernel/fs/native_layout.c',
+                   'src/kernel/fs/owner.c', 'apps/accounts/native_layout.c',
                    'apps/accounts/codec.c', 'apps/accounts/crypto.c', 'src/kernel/lib/sha256.c',
                    *['src/kernel/fs/'+name+'.c' for name in ('native_layout_wire', 'native_layout_tables',
                      'native_folders', 'native_policy', 'owner_layout', 'owner_wire', 'security_policy', 'path')]]

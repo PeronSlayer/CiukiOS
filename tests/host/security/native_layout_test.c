@@ -1,5 +1,6 @@
 /* Production private readers against independent Python wire fixtures.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/abi.h>
 #include "../../../apps/accounts/native_layout.h"
 #include "../../../src/kernel/fs/owner.h"
 #include "../../../src/kernel/fs/security_policy.h"
@@ -11,6 +12,7 @@
 #include <string.h>
 
 struct security_subject { struct ciuki_credential credential; bool live; };
+void native_views_tests(void);
 bool security_subject_live(const struct security_subject *s) { return s && s->live; }
 const struct ciuki_credential *security_subject_credential(const struct security_subject *s) { return &s->credential; }
 static bool fail_alloc;
@@ -53,6 +55,9 @@ static int bundle(unsigned layout,const char *dir)
     const struct nl_identity id={0,77,42,10};
     int e=acct_layout_generation(&store,layout,wire,blobs,&id,&g);
     if(!e) {
+        /* Both independently written CBND readers coexist in one executable
+         * and accept the same bytes, without a duplicate external encoder. */
+        assert(!nl_validate(NL_STORAGE_BUNDLE,wire.data,wire.bytes,id.volume));
         struct security_subject subject={.credential={.version=1,.size=64,.uid=1000,.group_count=1,.groups={545}},.live=true};
         struct nl_folder_result r={0};
         int lookup=nl_folder_resolve(&g,&subject,5,1000,10,&r);
@@ -164,7 +169,7 @@ static void allocation_tests(void)
     struct policy_volume v={0}; struct owner_store *owners=calloc(1,sizeof(*owners)); assert(owners); owners->volume=77;
     assert(!policy_native_prepare(&v,77,1,owners)); assert(v.count==49 && !v.ready);
     assert(!policy_init(&v,77,1,true,false,false,owners)); assert(v.count==37 && v.ready);
-    free(owners); puts("allocation, detached OWNER, offline policy: PASS");
+    free(owners); native_views_tests(); puts("allocation, detached OWNER, offline policy: PASS");
 }
 int main(int argc,char **argv)
 {

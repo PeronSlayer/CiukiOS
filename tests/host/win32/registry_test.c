@@ -1177,6 +1177,22 @@ static void user_profiles(void)
     CHECK(!wr_select_profile(&s,long_name,""));CHECK(!strcmp(s.user_name,long_name));
     WCHAR wide[32];n=5;CHECK(!GetUserNameW(wide,&n) && n==6 && last_error==122);
     n=32;CHECK(GetUserNameW(wide,&n) && n==6);for(unsigned i=0;i<6;i++)CHECK(wide[i]==(uint8_t)"Ciuki"[i]);
+    CHECK(wr_select_profile(&s,"","/CiukiOS/Users/CiukiUser")==87);
+    CHECK(!wr_select_profile(&s,"CiukiUser","/CiukiOS/Users/CiukiUser"));
+    const char *native_names[]={"Desktop","AppData","Local AppData","My Pictures","My Music","My Video"};
+    const char *native_suffix[]={"\\Desktop","\\AppData\\Roaming","\\AppData\\Local","\\Pictures","\\Music","\\Videos"};
+    for(unsigned u=0;u<2;u++) {
+        char path[160];snprintf(path,sizeof(path),"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\%sShell Folders",u?"User ":"");
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCU,path,"",0,NULL,0,0));key=r.key;
+        for(unsigned i=0;i<sizeof(native_names)/sizeof(*native_names);i++) {
+            CHECK(!get(&s,key,native_names[i]) && r.type==(u?2u:1u));
+            char expected[260];snprintf(expected,sizeof(expected),"%s%s",u?"%USERPROFILE%":"C:\\CiukiOS\\Users\\CiukiUser",native_suffix[i]);
+            CHECK(r.data_bytes==(strlen(expected)+1)*2);
+            for(unsigned b=0;b<r.data_bytes/2;b++) CHECK(result[40+b*2]==(uint8_t)expected[b] && !result[41+b*2]);
+        }
+        CHECK(!rpc(&s,10,W32R_CLOSE,key,"","",0,NULL,0,0));
+    }
+    puts("PASS native registry folders: personal Desktop/AppData/media, expanded shadows and expandable defaults, empty-name refusal");
     wr_destroy(&s);clear(&d);current=NULL;
     puts("PASS g32b identity: default error, authenticated publication, buffers, seeded isolated durable HKCU, live identity, personal folder keys, failed/corrupt switch preserves session");
 }

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "vfs.h"
+#include "native_layout.h"
 #include <ciuki/system_settings.h>
 #include "network_legacy.h"
 #pragma weak np_close
@@ -215,7 +216,7 @@ static void lookup_cache_free(struct vfs *v)
 }
 static bool cached_volume(struct vfs *v,unsigned drive,struct fat_volume *vol,uint64_t sequence,uint32_t generation,uint32_t media,uint64_t epoch)
 {
-    return epoch==v->lookup_epoch && vol && vol==v->volumes[drive] && vol->mutation_sequence==sequence &&
+    return epoch==v->lookup_epoch && vol && !vol->layout_recovery && !vol->layout_probe_pending && vol==v->volumes[drive] && vol->mutation_sequence==sequence &&
         v->generation[drive]==generation && vol->dev->media_generation==media;
 }
 void vfs_init(struct vfs *v) {
@@ -704,7 +705,7 @@ int vfs_identity_get(struct vfs *v, struct fat_volume *vol, struct fat_entry *en
     fs_lock_take(&v->identity_lock);
     int e=0; uint64_t generation=identity_generation(v,vol);
     struct vfs_file_identity *id=identity_find(v,vol,entry);
-    if (!vol->mounted || vol->dev->quarantined || !vol->identity_mount_generation) e=-FS_EIO;
+    if (!vol->mounted || vol->layout_recovery || vol->layout_probe_pending || vol->dev->quarantined || !vol->identity_mount_generation) e=-FS_EIO;
     if (!e && !id) {
         /* A retained serial cannot silently acquire a replacement identity. */
         if (entry->index==UINT32_MAX) e=-FS_EIO;
@@ -724,7 +725,7 @@ int vfs_identity_get(struct vfs *v, struct fat_volume *vol, struct fat_entry *en
 bool vfs_identity_live(struct vfs *v, struct vfs_file_identity *id) {
     if (!id) return true; /* read-only providers have their existing generation checks */
     fs_lock_take(&v->identity_lock);
-    bool live=id->valid && id->generation==identity_generation(v,id->volume) && !id->volume->dev->quarantined;
+    bool live=id->valid && !id->volume->layout_recovery && !id->volume->layout_probe_pending && id->generation==identity_generation(v,id->volume) && !id->volume->dev->quarantined;
     fs_lock_drop(&v->identity_lock); return live;
 }
 uint64_t vfs_identity_file_id(struct vfs *v, struct vfs_file_identity *id,
@@ -733,7 +734,7 @@ uint64_t vfs_identity_file_id(struct vfs *v, struct vfs_file_identity *id,
     if (!id) return 0;
     fs_lock_take(&v->identity_lock);
     uint64_t file_id=0;
-    if (id->valid && id->volume->mounted &&
+    if (id->valid && id->volume->mounted && !id->volume->layout_recovery && !id->volume->layout_probe_pending &&
         id->generation==identity_generation(v,id->volume) && !id->volume->dev->quarantined) {
         /* FAT clusters use at most 28 bits. Bit 63 is reserved for retained
          * unlinked generations, which cannot collide with owning locations.
@@ -753,7 +754,7 @@ int vfs_page_get(struct vfs *v, struct vfs_file_identity *id, uint64_t index,
     fs_lock_take(&v->identity_lock); int e=0;
     struct vfs_page_identity *page=0,*free=0;
     if (!id->valid || (!id->refs && !id->pages) || id->generation!=identity_generation(v,id->volume) ||
-        id->volume->dev->quarantined) e=-FS_EIO;
+        id->volume->dev->quarantined || id->volume->layout_recovery || id->volume->layout_probe_pending) e=-FS_EIO;
     for (unsigned i=0;!e && i<VFS_PAGE_IDENTITIES;i++) {
         struct vfs_page_identity *p=&v->page_identities[i];
         if (!p->refs) { if (!free) free=p; }
@@ -945,6 +946,7 @@ static void identity_change(void *ctx, struct fat_volume *vol, const struct fat_
 }
 int vfs_attach_locked(struct vfs *v, unsigned d, struct fat_volume *vol) {
     if (d>=26 || !vol || !vol->mounted) return -FS_EINVAL;
+    if (vol->layout_recovery) return -FS_EUCLEAN;
     /* Publication is namespace-only. A preparer/teardown that owns this
      * letter must finish first; queued, unadmitted operations borrow no
      * identity yet and will inspect the new publication when admitted. */
@@ -1351,7 +1353,7 @@ static int normalize(struct vfs_table *t, const char *s, unsigned *drive, char o
     unsigned d=t->vfs->default_drive;
     if (s[1]==':') { d=(unsigned)(path_upper((uint8_t)s[0])-'A'); if (d>=26) return -FS_EINVAL; }
     int e=path_normalize(s,d,t->cwd[d],drive,out); if (e) return e;
-    if (t->vfs->volumes[*drive]) return 0;
+    if (t->vfs->volumes[*drive]) return t->vfs->volumes[*drive]->layout_recovery ? -FS_EUCLEAN : 0;
     /* fx-emptydrive: an empty CD-ROM or floppy drive is "not ready". */
     return !t->vfs->ro_volumes[*drive] && vfs_drive_slot(t->vfs,*drive) ? -FS_ENXIO : -FS_ENOENT;
 }
@@ -1708,11 +1710,23 @@ static bool transaction_read_only(enum fat_transaction_op op) {
     return op==FAT_TX_LOOKUP || op==FAT_TX_NEXT || op==FAT_TX_COMMIT;
 }
 static int transaction_once(struct vfs *,struct fat_volume *,struct fat_transaction_args,unsigned);
+/* A deferred header has done no directory IO. A cold foreground lookup may
+ * finish discovery under the same exclusive turn as the background worker;
+ * it never reads an ordinary entry while the journal's presence is unknown. */
+__attribute__((noinline)) static int layout_ready(struct vfs *v,struct fat_volume *vol,unsigned drive) {
+    if (vol->layout_recovery) return -FS_EUCLEAN;
+    if (!vol->layout_probe_pending) return 0;
+    if (!(v->active&vfs_drive_mask(drive))) return -FS_EIO;
+    uint32_t taken=0;int e=vfs_turn_take_locked(v,vfs_drive_mask(drive),&taken);
+    if (!e) e=VFS_IO(v,fat_layout_probe(vol));
+    vfs_turn_drop_locked(v,taken);return e;
+}
 /* noinline: callers such as vfs_log_rotate keep the i686 4 KiB frame. */
 __attribute__((noinline)) int vfs_fat_transaction_locked(struct vfs *v, struct fat_volume *vol, struct fat_transaction_args a) {
     unsigned drive=26;
     for (unsigned d=0;d<26;d++) if (v->volumes[d]==vol) { drive=d; break; }
     if (drive==26 || !(v->active&(1u<<drive))) return -FS_EIO;
+    int layout=layout_ready(v,vol,drive);if (layout) return layout;
     if (a.guarded && !vol->dev->logical && (a.op==FAT_TX_LOOKUP || a.op==FAT_TX_NEXT)) {
         /* Reader restart fallback (f1-89 Amendment 1 item 5): the short
          * guard excludes every publication step, and the lookup reads only
@@ -1978,6 +1992,7 @@ static uint32_t root(struct fat_volume *v) { return v->type==32 ? v->root : 0; }
 static int resolve_uncached(struct vfs_table *t, const char *path, struct resolved *r, bool guarded) {
     char full[FS_PATH_BYTES]; int e=normalize(t,path,&r->drive,full); if (e) return e;
     struct fat_volume *v=t->vfs->volumes[r->drive]; r->parent=root(v); const char *s=full+1;
+    e=layout_ready(t->vfs,v,r->drive);if (e) return e;
     r->dep_parent=0; r->dep_index=UINT32_MAX;
     if (!*s) { r->name[0]=0; return 0; }
     while (*s) {

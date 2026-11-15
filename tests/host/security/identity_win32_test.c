@@ -237,6 +237,8 @@ int main(void)
     startup("USERPROFILE=C:\\Windows\\Profiles\\u00000003\0TEMP=C:\\Windows\\Profiles\\u00000003\\X\0\0", 0, block);
     CHECK(!strcmp(block, "USERPROFILE=C:\\Windows\\Profiles\\u00000003|TEMP=C:\\Windows\\Profiles\\u00000003\\X|"
                          "TMP=C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp"));
+    startup("USERPROFILE=/CiukiOS/Users/CiukiUser\0\0",0,block);
+    CHECK(!strcmp(block,"USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser|TMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp|TEMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp"));
     puts("H11 Win32 startup environment: profile-less defaults, DOS-spelled profile USERPROFILE/TEMP/TMP, derived private Temp, inherited values PASS");
 
     /* Console backing for a Standard user with the shared TEMP denied. */
@@ -292,6 +294,11 @@ int main(void)
     hkcu_internet_name = "Cache"; hkcu_internet_path = "C:\\WINDOWS\\TEMP\\Internet";
     CHECK(!SHGetSpecialFolderPathA(0, path, 32, 1) && last_error == 5); /* no fallback after access denied */
     hkcu_internet_name = hkcu_internet_path = NULL;
+    snprintf(environment_profile,sizeof(environment_profile),"C:\\CiukiOS\\Users\\CiukiUser");
+    CHECK(SHGetSpecialFolderPathA(0,path,16,0) && !strcmp(path,"C:\\CiukiOS\\Users\\CiukiUser\\Desktop"));
+    CHECK(SHGetSpecialFolderPathA(0,path,26,0) && !strcmp(path,"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Roaming"));
+    CHECK(SHGetSpecialFolderPathA(0,path,28,0) && !strcmp(path,"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local"));
+    CHECK(SHGetSpecialFolderPathA(0,path,32,0) && !strcmp(path,"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temporary Internet Files"));
     /* Without a profile: the Windows 98 single-user layout; no CSIDL_PROFILE. */
     environment_profile[0] = 0;
     CHECK(SHGetSpecialFolderPathA(0, path, 28, 0) && !strcmp(path, "C:\\WINDOWS\\Application Data"));

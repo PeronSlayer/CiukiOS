@@ -46,7 +46,7 @@ struct policy_volume {
     const struct owner_vfs *lease;
     struct policy_rule rules[POLICY_RULES];
     unsigned count;
-    bool system, removable, readonly, ready;
+    bool system, removable, readonly, ready, native_layout;
 };
 struct policy_reference {
     struct policy_label label;
