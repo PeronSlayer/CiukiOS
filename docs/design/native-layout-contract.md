@@ -411,6 +411,35 @@ new bootstrap selection through the same two-slot protocol. Until then keep
 the physical legacy anchor. Space pressure, elapsed time or repeated boots
 cannot implicitly delete aliases, inverse records or the recovery reader.
 
+### Amendment 2026-11-15 (fx-layout-exec): the journal is the move journal only
+
+Lead decisions of 2026-11-15 (11:20 and 12:00) and the executor lane
+(`docs/validation/fx-layout-exec.md`) change this section as follows.
+
+- `NLAY` holds SELECT.0/1, CHECK.0/1, INTENT.0/1, LOG0 and LOG1 and nothing
+  else. The generation directory, the CBND bundle and the CTBL/CALI/CAFR/
+  CPOL/CPRJ tables are retired: they are neither written nor read. The views
+  are the rows of the sealed marker `/System/Update/NATIVE.LAY`; the profile
+  roots are OWNER's committed records.
+- Selector `bundle_sha256` (offset 96) is the SHA-256 of the marker bytes;
+  it is verified against `NATIVE.LAY` whenever a layout-1 selector is opened
+  or published. `bridge_sha256` (160) is the digest of the run identity
+  (volume, ACCOUNT and OWNER generations, update identity) and
+  `recovery_sha256` (192) the digest of the run record `MIGRATE.RUN`; the two
+  path fields name `/System/VMM.ELF` and that record. The loader reads none
+  of these.
+- Checkpoint `log_sha256` (136) is a chain: SHA-256("") for an empty log,
+  then SHA-256(previous || record) per appended intent.
+- A rollback intent may carry `inverse_sequence` 0: it returns an object
+  created during the trial, which has no forward record.
+- The trigger is the sealed request `MIGRATE.REQ` written by the update agent
+  when it confirms an update whose manifest carries
+  `capability=layout-migration=nlm1`; cup=3 and the `nlplan-1` plan file are
+  retired. `plan_sha256` is the digest of the kernel's `nlmove-1` dry run.
+
+The record tables below for alias, allocation, table, policy, projection and
+bundle are kept as the historical L0 text only.
+
 ### Exact record fields
 
 The host-only wire oracle is

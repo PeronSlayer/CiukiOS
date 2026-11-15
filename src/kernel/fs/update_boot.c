@@ -15,6 +15,13 @@
 #include <ciuki/reboot.h>
 #include <ciuki/task.h>
 #include "vfs.h"
+#include "native_executor.h"
+#include "owner_system.h"
+#pragma weak nl_exec_request_write
+#pragma weak native_layout_active
+#pragma weak owner_system_state
+#pragma weak owner_system_generations
+#pragma weak owner_system_volume
 
 extern struct ciuki_boot_info g_boot;
 /* fx-ota netlog lane (wt/beta-img34, ciuki/netlog.h): the streamed records
@@ -30,6 +37,8 @@ uint32_t fatal_restart_seconds;
 
 static struct update_trial trial;
 static bool trial_loaded, watchdog_hold; /* M5: no watchdog while applying or restoring */
+static bool watchdog_off;                 /* fx-layout-exec: this start ran the layout executor */
+void update_watchdog_suspend(void) { watchdog_off = true; }
 static char identity[UPDATE_HEX] = "none", base[UPDATE_HEX] = "unknown";
 static char applied[72] = "none", rollback[40] = "none";
 
@@ -66,6 +75,55 @@ static bool wait_writable(struct storage *s)
     return false;
 }
 static void leave(struct vfs_table *t) { vfs_table_destroy(t); fs_contig_free(t, sizeof(*t)); }
+/* ---- fx-layout-exec: the migration trigger ----
+ * The applied package carries capability=layout-migration=nlm1 and the
+ * volume is still layout 0. Once this version is confirmed (the desktop's
+ * first frame, or ciuki-update confirm) the agent seals the request the
+ * executor runs at the next start: the volume identity, the committed
+ * ACCOUNT and OWNER generations and this version's identity. It is sealed
+ * again when an account change moves a generation, so the next start never
+ * finds a request for another account state. A refused or undone migration
+ * (MIGRATE.BAD) is not asked again until another update is applied. */
+static uint8_t migration_identity[32];
+static bool file_present(struct vfs_table *t, const char *path)
+{ struct fat_entry e; return vfs_stat(t, path, &e) == 0; }
+static void migration_watch(void *arg)
+{
+    (void)arg;
+    struct storage *s = storage_get();
+    struct vfs_table *t = fs_contig_alloc(sizeof(*t));
+    if (!t || vfs_table_init(&s->vfs, t, 2)) { if (t) fs_contig_free(t, sizeof(*t)); task_exit(0); }
+    struct nl_exec_request sealed = { 0 };
+    for (;;) {
+        task_sleep_ms(5000);
+        struct bootstat_record r; bootstat_update_get(&r);
+        if (r.update_state == BOOTSTAT_UPDATE_FALLBACK || s->stopped) break;
+        if (r.update_state != BOOTSTAT_UPDATE_NONE) continue;            /* not confirmed yet */
+        if (file_present(t, "C:" NL_EXEC_BAD)) break;
+        struct nl_exec_request q = { .action = NL_EXEC_MIGRATE };
+        q.volume = owner_system_volume ? owner_system_volume() : 0;
+        if (!q.volume) continue;                                          /* OWNER has not bound the volume yet */
+        q.generations = owner_system_generations && !owner_system_generations(&q.accounts, &q.owners);
+        if (!q.generations && owner_system_state && owner_system_state() != OWNER_SYSTEM_UNPROVISIONED) continue;
+        __builtin_memcpy(q.update, migration_identity, 32);
+        if (sealed.action && q.volume == sealed.volume && q.accounts == sealed.accounts && q.owners == sealed.owners &&
+            q.generations == sealed.generations && file_present(t, "C:" NL_EXEC_REQUEST)) continue;
+        int e = nl_exec_request_write(t, 2, &q);
+        klog("[update] layout migration request sealed result=%d accounts=%llu owners=%llu: it runs at the next start",
+             e, (unsigned long long)q.accounts, (unsigned long long)q.owners);
+        if (!e) sealed = q;
+    }
+    vfs_table_destroy(t); fs_contig_free(t, sizeof(*t));
+    task_exit(0);
+}
+static void migration_trigger(const struct update_status *st)
+{
+    if (!st->layout_migration || !nl_exec_request_write || (native_layout_active && native_layout_active())) return;
+    if (update_unhex(st->identity, migration_identity, 32)) __builtin_memset(migration_identity, 0, 32);
+    struct task *task = task_create_kernel("layout-request", migration_watch, 0, P_NORMAL);
+    if (task) task_start(task);
+    else klog("[update] layout migration request task unavailable");
+}
 static void record(void)
 {
     /* One log record (<= 254 bytes): identity and base in full, the applied
@@ -139,6 +197,7 @@ void update_boot_service(void)
             return;
         }
         (void)update_identity(t, 2, identity);
+        (void)vfs_delete(t, "C:" NL_EXEC_BAD); /* another version: a refused layout migration may be asked again */
         copy(applied, sizeof(applied), out.target);
         if (!update_status(t, 2, &st)) copy(base, sizeof(base), st.base);
         copy(rollback, sizeof(rollback), "armed");
@@ -166,6 +225,7 @@ void update_boot_service(void)
     if (r.update_state == BOOTSTAT_UPDATE_ARMED && trial.confirm_manual) bootstat_hold_completion(true);
     record();
     leave(t);
+    migration_trigger(&st);
 }
 /* Storage writer, once a second (bootstat_service): the trial boot watchdog.
  * A start that has not presented the desktop within the limit dies here;
@@ -173,7 +233,7 @@ void update_boot_service(void)
  * the failure toward the automatic fallback. */
 void update_watchdog_poll(void)
 {
-    if (!trial.trial || !trial.boot_watchdog_seconds || bootstat_presented_frame() || watchdog_hold) return;
+    if (!trial.trial || !trial.boot_watchdog_seconds || bootstat_presented_frame() || watchdog_hold || watchdog_off) return;
     /* M5: interactive or long-running starts are exempt: probes, self-test,
      * hardware check, Safe mode, command prompt, step-by-step, a shown menu
      * and a start that runs ScanDisk first. */

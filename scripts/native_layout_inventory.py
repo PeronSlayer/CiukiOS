@@ -247,7 +247,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         root = args.root.resolve()
-        result = inventory(root, source_paths(root, args.include_docs))
+        # A lane that retires a file leaves it in the index until the lead stages the removal:
+        # the command-line scan covers the files that exist (explicit inputs still must).
+        result = inventory(root, [p for p in source_paths(root, args.include_docs) if (Path(root) / p).is_file()])
         classified = classify(result, json.loads((root / CLASSES).read_text()),
                               {row["key"] for row in json.loads((root / FOLDERS).read_text())["folders"]})
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

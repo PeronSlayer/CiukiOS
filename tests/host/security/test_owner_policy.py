@@ -60,20 +60,9 @@ class OwnerPolicyTests(unittest.TestCase):
             'src/kernel/fs/owner_service.c', *OWNER],
             [ROOT / 'build/host/fs/fat32.img'], ['-DOWNER_REAL_VFS_TEST', '-Wno-unused-function'])
 
-    def test_native_layout_storage(self, profile=None):
+    def test_native_layout_storage(self):
         subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True)
-        external = ROOT / 'build/host/fs/fat16.img'
-        before_external = None
-        if profile is not None:
-            env = dict(os.environ, MTOOLSRC=str(ROOT/'build/host/fs/mtoolsrc'), MTOOLS_SKIP_CHECK='1')
-            subprocess.run(['mmd', '-i', str(external), '::/Games', '::/Games/External'], check=True, env=env)
-            for name in ('GAME.EXE', 'save.dat'):
-                subprocess.run(['mcopy', '-i', str(external), str(ROOT/'build/host/fs/seed.bin'),
-                                '::/Games/External/'+name], check=True, env=env)
-            with external.open('rb') as stream:
-                before_external=hashlib.file_digest(stream,'sha256').digest()
-        try:
-            self.compile_run('native_layout_storage', [
+        self.compile_run('native_layout_storage', [
             'tests/host/fs/test_native_layout.c', 'tests/host/fs/scan.c',
             'tests/host/proc/signal_legacy.c', 'tests/host/proc/media_legacy.c',
             'tests/host/proc/desktop_legacy.c', 'src/kernel/fs/fs_port.c',
@@ -81,14 +70,8 @@ class OwnerPolicyTests(unittest.TestCase):
             'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c', 'src/kernel/fs/fs_ro.c',
             'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
             'src/kernel/drivers/blkpart.c', 'src/kernel/lib/sha256.c', 'src/kernel/fs/native_layout.c',
-            'src/kernel/fs/native_layout_io.c', 'src/kernel/fs/native_migration.c', 'src/kernel/fs/native_layout_measure.c',
-            'src/kernel/fs/native_layout_update.c'],
-                [ROOT / 'build/host/fs/fat32.img', *([] if profile is None else [str(profile)])], timeout=1800)
-        finally:
-            if before_external is not None:
-                with external.open('rb') as stream:
-                    self.assertEqual(hashlib.file_digest(stream,'sha256').digest(),before_external,
-                                     'migration changed the foreign E: game/save volume')
+            'src/kernel/fs/native_layout_io.c'],
+            [ROOT / 'build/host/fs/fat32.img'], timeout=1800)
         # Independently decode the production bytes with the L0 Python oracle.
         import importlib.util
         import sys
@@ -96,20 +79,9 @@ class OwnerPolicyTests(unittest.TestCase):
         wire = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = wire
         spec.loader.exec_module(wire)
-        for kind in ('selector', 'checkpoint', 'intent', 'bundle'):
+        for kind in ('selector', 'checkpoint', 'intent'):
             values = wire.decode(kind, (ROOT / f'build/host/fs/nl-{kind}.bin').read_bytes())
             self.assertEqual(values['volume'], 77)
-        if profile is not None:
-            selected=wire.decode('selector',(ROOT/'build/host/fs/nl-bridge-selector.bin').read_bytes())
-            self.assertEqual((selected['generation'],selected['layout'],selected['state'],selected['previous_generation']),
-                             (2,0,1,1))
-            detached=wire.decode('bundle',(ROOT/'build/host/fs/nl-bridge-bundle.bin').read_bytes())
-            self.assertEqual(detached['generation'],2)
-
-    def test_native_layout_fixture_matrix(self):
-        for profile in range(6):
-            with self.subTest(profile=profile):
-                self.test_native_layout_storage(profile)
 
     def test_native_layout_storage_barrier(self):
         # Exact production suspend/error harness also named by the kernel

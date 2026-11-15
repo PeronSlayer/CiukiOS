@@ -14070,7 +14070,6 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Host build/output pathname, not an installed namespace operation.", "hits": [
          ["284aab3de86d24951cc2cef288b577c7219c9708c883da665cadb77caec0be04", [8]],
-         ["a4c2f83f8406181ded4ea7220a4e9e123b0f8ec5eaaf85db880feb0a14a56634", [992]],
          ["a5796aa15039db11eac8055cc51979852e9a073adadf91e59dba13296107ede8", [197]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
@@ -14085,9 +14084,9 @@
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["3c21ceb893f1c62fe0b3e8117a8f9a35de0848c898e5b0b8e1ce1d77b0620002", [74]]
        ]},
-      {"action": "retain", "folders": ["UPDATE"],
-       "reason": "Migration-only signed request command, with no payload or ordinary package exclusion relaxation; installed agents still require qualification.", "hits": [
-         ["c8a7c2c959b6f16577c94c06677e75ae749efc98373a408687b599b540233af1", [1068]]
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["a4c2f83f8406181ded4ea7220a4e9e123b0f8ec5eaaf85db880feb0a14a56634", [1000]]
        ]}
     ],
     "scripts/package_windows_portable.py": [
@@ -18900,10 +18899,6 @@
       {"action": "retain", "folders": ["BOOT", "SYSTEM"],
        "reason": "Pinned physical bootstrap/recovery input until explicit qualified finalization; native identity is initially a view.", "hits": [
          ["770de46802abda460a092801da002e764af70429e124936c960b52bb583e68e2", [251]]
-       ]},
-      {"action": "retain", "folders": ["BOOT", "UPDATE"],
-       "reason": "Legacy physical bootstrap anchors and recovery floor stay pinned through selector recovery and explicit finalization.", "hits": [
-         ["e77c246a7ecdfaecd9209d08f822f979efe4d381dba1e3306ae3729bcaafa865", [252]]
        ]}
     ],
     "src/boot/ciukldr/menu.inc": [
@@ -21203,6 +21198,10 @@
       {"action": "retain", "folders": ["COMPAT_WINDOWS"],
        "reason": "Format, bootstrap or identity spelling remains valid; physical backing may use the listed native folder ID.", "hits": [
          ["4d31319b903af68de2fdbfab2eb706ad9434502218a3c51c7b6a631bcf0c1993", [6]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["80fea272e1ed92546cf0106dd26888fa73525bfea16c297e01372ae75c807ead", [80]]
        ]}
     ],
     "src/kernel/fs/update_manifest.c": [
@@ -24496,397 +24495,6 @@
          ["94fae4bc638e6babe01cbd2556d5b9e554969483d01fa9d1d679f70e718e0f03", [272]]
        ]}
     ],
-    "apps/accounts/native_layout.c": [
-      {"action": "retain", "folders": ["PROFILE"],
-       "reason": "Detached allocation and ACCOUNT/OWNER validation; no active path writer.", "hits": [
-         ["11bc99e9d90c85cf54ad901819b5470a1d1b0456ed70b72e70c317d29d33adc4", [39]],
-         ["401a45a0f64ff33a6a01f251edb92b432d92bb89db9f4ee9ae6a71678fe5b9e2", [53]],
-         ["f20351e5d701d367ca4141ee2b522643d4654246acffef17f7f105fdc5d27d90", [94]]
-       ]}
-    ],
-    "src/kernel/fs/native_folders.c": [
-      {"action": "retain", "folders": ["PROFILE"],
-       "reason": "Inactive folder-ID resolver; explicit old personal suffixes retain layout-zero semantics.", "hits": [
-         ["7c88cbbc1002ccafeafc35ac333ed05250af004da85057da98982bfbec091b9b", [54]],
-         ["ffc543b5f78bb6e7e31b1d04e348c2bc3b387c631b934ac05cb0894c64c8eb16", [55]]
-       ]},
-      {"action": "retain", "folders": ["NATIVE"],
-       "reason": "Explicit detached-reader validation gate; never synthesize native physical locations in layout zero.", "hits": [
-         ["23cb223d7aea966aeb20f387edb87a2d4f6675c8ae0ad5c1de39cdef12d8eb8a", [54]]
-       ]}
-    ],
-    "src/kernel/fs/native_folders.h": [
-      {"action": "retain", "folders": ["PROFILE"],
-       "reason": "Private folder model only; no installed generation publication.", "hits": [
-         ["d10f48d3d0304f3b4c4df3787febddd6989fce54c01c47f75e6233a97bec0121", [36]]
-       ]}
-    ],
-    "src/kernel/fs/native_folders.inc": [
-      {"action": "retain", "folders": ["VOLUME"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["0c84750af76e5a8d8abf768981545f69ad5604cee7de0af79be72d34bde7a57a", [2]]
-       ]},
-      {"action": "retain", "folders": ["NATIVE"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["2ce29d1e8cb0f652e76e27821e2abe4b1a3373677398b15c0784a57e0a04d23c", [3]]
-       ]},
-      {"action": "retain", "folders": ["USERS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["58fb18046e1a723e9caa552767c489c793e4672d671cbc282fbc051dcf20c595", [4]]
-       ]},
-      {"action": "retain", "folders": ["PROFILE"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["20b77f2a3d8d7c194ef4e767fc57208640a5ebfec9c6d1c51dd383a6e0fd2591", [5]]
-       ]},
-      {"action": "retain", "folders": ["DESKTOP"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["9b0b33113fa1e398e7e792ac5824db088ad61897cf416a18dc9d67b9f3e0aebf", [6]]
-       ]},
-      {"action": "retain", "folders": ["DOCUMENTS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["27dea425f846c7d274938950076bf4db58e683b1b62093d8c1b18a31cb053fd9", [7]]
-       ]},
-      {"action": "retain", "folders": ["SAVES"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["50d776357e196c792565829e9129db2c86c3a2f069bf921b52e7f8b119b39b90", [8]]
-       ]},
-      {"action": "retain", "folders": ["PICTURES"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["6c3f11ff4d982b9e5ebe8ed846764189f81e280a7ec848b22e53581f8b63acef", [9]]
-       ]},
-      {"action": "retain", "folders": ["MUSIC"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["0e8c55cb45e7b3b848ca2d8f4cf180428861135dbf2f8e3b288092f2a1b4301a", [10]]
-       ]},
-      {"action": "retain", "folders": ["VIDEOS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["83eb5fb05d304b9fceaee5bb476737f35d43b2efc31d78601e766ea1d8275f27", [11]]
-       ]},
-      {"action": "retain", "folders": ["DOWNLOADS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["57b5e4bb546c66ce4807c3ce29630f81f9b5fb554c9ce389a768cd6a78bf2c3c", [12]]
-       ]},
-      {"action": "retain", "folders": ["START_MENU"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["d481a81338e501dbc2e3357024a3d3f2a9224ba4fd26d1a78d04da0ce2fb303c", [13]]
-       ]},
-      {"action": "retain", "folders": ["USER_PROGRAMS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["a342559522fcf6c12c189dc8bbb6627daede49877231c65fd3740fae24992244", [14]]
-       ]},
-      {"action": "retain", "folders": ["STARTUP"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["b5081103ccccf6dacce03fed2e6cd09626a88c18fa40783c286a8640834329d0", [15]]
-       ]},
-      {"action": "retain", "folders": ["APPDATA"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["987e119db0dfffb97fab2c016347ae33c921abf3d63f438b8c8d364319c54595", [16]]
-       ]},
-      {"action": "retain", "folders": ["ROAMING"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["28739b2555c62702b7572faf9e40f4c07ab65b7113e9f9cf786e3d6a7a720d63", [17]]
-       ]},
-      {"action": "retain", "folders": ["LOCAL"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["a1188ad154ff99e3922342a62e84f44f3db1fa3538fbed404e6f9fa8cfb5c462", [18]]
-       ]},
-      {"action": "retain", "folders": ["TEMP"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["8bed7d15126c55b0898d74f4ab8082a04e7e3f357da3897b7bad769ae1c4af05", [19]]
-       ]},
-      {"action": "retain", "folders": ["USER_LOGS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["0c8a5ccd604105a10a9111683ad039297791afea37c9884d81658ab03620600f", [20]]
-       ]},
-      {"action": "retain", "folders": ["CACHE"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["43789f795202f0bb68c56fd10fdb1c0c94f030f41f2c112322689a0761c9e6ae", [21]]
-       ]},
-      {"action": "retain", "folders": ["COOKIES"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["d381ecc5a3905de16e30a0e09bfa0034b9cba1dde1bd995f5bc315a3ea33ec96", [22]]
-       ]},
-      {"action": "retain", "folders": ["HISTORY"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["dd175a0d2933cd9a92a73b1995e7f808ccd90c37630dc483592991103afa0e13", [23]]
-       ]},
-      {"action": "retain", "folders": ["FAVORITES"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["5c023ac1a5916bad667ae26df7f35b96a18ce1525a87865053549c03ee133340", [24]]
-       ]},
-      {"action": "retain", "folders": ["RECENT"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["763eef88f416911e6ad303fdbc8c1cb712b70af85958cbbcafe792b1b8c33cd7", [25]]
-       ]},
-      {"action": "retain", "folders": ["SENDTO"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["411d5cd573b3e9c48acbe0a5141c1fed8c799c28bf09639c6433fb1bd381f88a", [26]]
-       ]},
-      {"action": "retain", "folders": ["TEMPLATES"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["4180bfc9aed4c620352c42de6ccdd94d352394df187287be17708b81aef0eff4", [27]]
-       ]},
-      {"action": "retain", "folders": ["NETHOOD"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["6ba377d347a18d8b7df844a2abe49ec5eb176edad6d869f9d114f9b71d440a4b", [28]]
-       ]},
-      {"action": "retain", "folders": ["PRINTHOOD"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["b6eb2bf02c99338e8db0f4c7c03508b548c7e1ef00dad2eee329bbf05882bd21", [29]]
-       ]},
-      {"action": "retain", "folders": ["USER_SETTINGS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["55ab666d2088e922e0fbdd4edfc5505f2f9fcc04fc73680ddcb113654c85e885", [30]]
-       ]},
-      {"action": "retain", "folders": ["USER_REGISTRY"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["d5266fed523ddfbca850b125ccba5b327cbe92b9029f65900fa3969e10b8c894", [31]]
-       ]},
-      {"action": "retain", "folders": ["RESTART"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["2ef6f724308582cbe4faeb3bdff5c9a9a82c81b77ceb0d03adbd0cf3a7f537d2", [32]]
-       ]},
-      {"action": "retain", "folders": ["USER_DOS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["d5e0b9eef0cfa103fae5978638a1b9c22faa621c894fdac6fc31d3c6c9a0a516", [33]]
-       ]},
-      {"action": "retain", "folders": ["SHARED"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["eedd9cfb98e0b590a5c8a84ada16de85acce5c909c3d5302f5ffd3b3aaf05161", [34]]
-       ]},
-      {"action": "retain", "folders": ["COMMON_DESKTOP"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["a74b8cc60769868b19d2be66937ffb8b9ae4d5fc373594b3ff4861fba1e505a9", [35]]
-       ]},
-      {"action": "retain", "folders": ["COMMON_START_MENU"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["8a41e27465d3b25bb4e69126d4e9aca90069834757a26842c529d5d6567bd773", [36]]
-       ]},
-      {"action": "retain", "folders": ["COMMON_PROGRAMS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["8dbcc710951eeded9aba6de33e5a9ef033e703220740dbf2cf5788853774a776", [37]]
-       ]},
-      {"action": "retain", "folders": ["COMMON_STARTUP"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["43fe8b50611d5de2897e57a4279e638af873c39a753c3d7549c7a16cd8a4d0a5", [38]]
-       ]},
-      {"action": "retain", "folders": ["COMMON_DOCUMENTS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["7e87cf8d89b9bf552e2c373d5637bd45871a705ef0f874b8a8fca780d13291d0", [39]]
-       ]},
-      {"action": "retain", "folders": ["COMMON_PICTURES"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["e0b4dff93f837f79f90103287c771977b4cfbce54459266190cb435a9ea2cda9", [40]]
-       ]},
-      {"action": "retain", "folders": ["COMMON_MUSIC"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["a2fbe72582d45163cec091fdfc68f06d3664eeeaa56184b6fbcf7914e614a856", [41]]
-       ]},
-      {"action": "retain", "folders": ["COMMON_VIDEOS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["5eca395b533e548b905aa3da7223a7d8b1087d358ce2adf64696abe30adfb147", [42]]
-       ]},
-      {"action": "retain", "folders": ["COMMON_FAVORITES"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["5be13f98f6e80bbf5adb52e60b7a1bd2e06f83a872f6226120a2ce1bc08bf5b3", [43]]
-       ]},
-      {"action": "retain", "folders": ["COMMON_TEMPLATES"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["988ae354563577ee5a848ded804a62af7db703eb61f651d61ac1231cf7a8ed1e", [44]]
-       ]},
-      {"action": "retain", "folders": ["COMMON_APPDATA"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["f82d9559a66cb97fc8fe2bda1539b62ea426250c3d220fd3f139c7a55d28f3f7", [45]]
-       ]},
-      {"action": "retain", "folders": ["SYSTEM"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["0ae5083ff50696766ef0bb9cd93b4a10473deb2d562b8ff7fdef1ad4db2653e2", [46]]
-       ]},
-      {"action": "retain", "folders": ["COMMANDS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["c3f346524f1ba07df42f953d5f224bef3d88b8ec28655f54f55184d4f4fa8f89", [47]]
-       ]},
-      {"action": "retain", "folders": ["APPLICATIONS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["1566386c6cc14a12b3f1f5021cbaa3efe303480816ecd09cb921f9e4dfd3dafd", [48]]
-       ]},
-      {"action": "retain", "folders": ["SERVICES"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["e5a28846cf5cc93681843e0d3cba8d4bf30ab787c0dc0c96e34b1f332d3adb34", [49]]
-       ]},
-      {"action": "retain", "folders": ["DRIVERS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["0ad5c9325d227561ee4cb27150f0d68fcf264434abb36ae2762ef53e4c962c89", [50]]
-       ]},
-      {"action": "retain", "folders": ["SETTINGS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["f15d58a9898c9893c3032d23926e127c2179c10963361989c5ae7f8661810415", [51]]
-       ]},
-      {"action": "retain", "folders": ["SECURITY"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["b1a5efd21e1d784883afc00d718824cf136b9cd373b52bdfc22293d77aaf4df8", [52]]
-       ]},
-      {"action": "retain", "folders": ["REGISTRY"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["0297214dd809c2f0b67c8f1fc81a8a236466ae9cc6a4f9140f9eeef3d477be14", [53]]
-       ]},
-      {"action": "retain", "folders": ["ASSETS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["6b243d0de620fe3a8eb427944dc84371b201745efeab63e7b3be4e08196fe928", [54]]
-       ]},
-      {"action": "retain", "folders": ["ICONS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["6323527c9704650acea68db85e299030eeaa27adf5167607beb7e3b803cfafa6", [55]]
-       ]},
-      {"action": "retain", "folders": ["FONTS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["08ded3ed1cbc197e658d9a11c9abc012da6475080a67347eeb0c7fc6a1d987c3", [56]]
-       ]},
-      {"action": "retain", "folders": ["LOCALE"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["a32d14b06104a6f48217f346b637f5f3835882c75e0b9d3eabe1f3e5024bda2b", [57]]
-       ]},
-      {"action": "retain", "folders": ["LICENSES"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["6429c94376d32cb896e141ce8318a92b53c7c30b48a6292ee160dd3f764df183", [58]]
-       ]},
-      {"action": "retain", "folders": ["SOUNDS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["d1888e6bd954cc3196472a13fa9bd6dcc8e4aa7702cbc66e6be5451609103bb7", [59]]
-       ]},
-      {"action": "retain", "folders": ["CURSORS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["34d17f6e35343ba3d26a00e49beb5d109d919a9b40a74e6936bf37b225542e12", [60]]
-       ]},
-      {"action": "retain", "folders": ["WALLPAPERS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["69fe0256f075ff3dda999b7b7d54b82a73be2dfcf719a71fad2268dea5aaabc7", [61]]
-       ]},
-      {"action": "retain", "folders": ["HARDWARE"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["9d467ada752693fbaf39312b674938c5709c22d4a5a546c7c0709653daa89b75", [62]]
-       ]},
-      {"action": "retain", "folders": ["FIRMWARE"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["dad8be9033b0c4a4326a94067068b7cb097e76eb154f2c4572910fe9f023c13b", [63]]
-       ]},
-      {"action": "retain", "folders": ["SYSTEM_CACHE"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["757eb3a2aa451600601c738b2e48bf105fa45e07cee6c054e48b9540aa6e4b48", [64]]
-       ]},
-      {"action": "retain", "folders": ["LOGS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["89eb8560e4c34a9d8c31330b87c8301f0d4dc8926d6de67e6fefe21841855a78", [65]]
-       ]},
-      {"action": "retain", "folders": ["UPDATE"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["cacae5957630da60801ae95be7e7eb6dc611ca15afda289dd4494b66b685aede", [66]]
-       ]},
-      {"action": "retain", "folders": ["ROLLBACK"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["e6e36932f391fcaabef68b86105f41fb85a3c95bdbf7af30b2a69a75141b9906", [67]]
-       ]},
-      {"action": "retain", "folders": ["SYSBCKUP"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["a7d1f94c7bdf7825be94cd828d91ed9adecaebf18b13beec65657f3ba1da38cf", [68]]
-       ]},
-      {"action": "retain", "folders": ["SYSTEM_TEMP"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["5e53c8b868796dfe96e4deff277f61292ee531a6016476317eedf0f8d0244a7d", [69]]
-       ]},
-      {"action": "retain", "folders": ["SPOOL"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["b3d4a7062d74d26254a992fc5f5be212eeb4acdd584b00c41ae47e280ed484b3", [70]]
-       ]},
-      {"action": "retain", "folders": ["DOS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["d46cf5ce76c2af45f1ad0ecdb2637af0c6ea563ea385ebcfd812867b2bcf7f1f", [71]]
-       ]},
-      {"action": "retain", "folders": ["WIN16"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["b697204c2d27513a956ccf6ffd34ea824445cbd3e7b0a03979b9de56b6862477", [72]]
-       ]},
-      {"action": "retain", "folders": ["WIN32"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["2f7f0bf33d5aa6762026cb622cfe1b18e26f81910987d8d355b96915a9bd3d34", [73]]
-       ]},
-      {"action": "retain", "folders": ["WEB"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["168ad3c600b8a4ccefed663ad42991a01b9a11b72cafd04ae2231515290103b8", [74]]
-       ]},
-      {"action": "retain", "folders": ["NETSURF"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["79f70567c5bc2296486556d27a444ad99db7868895cddf42676619ff2815a91f", [75]]
-       ]},
-      {"action": "retain", "folders": ["RESCUE"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["f48523892d1444c0b464957b629f53571365d81cfc2fb44311c88b43c370a6ad", [76]]
-       ]},
-      {"action": "retain", "folders": ["DEFAULT_PROFILE"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["62b575e52baba63272a83ade7abdcb741d573e229ac1a2673816b32cb5cd7a89", [77]]
-       ]},
-      {"action": "retain", "folders": ["COMPAT_WINDOWS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["0fdc9e58cb570e3ce223454ced6b1c8a59bd09a33b595e63adf1356cbb86c31b", [78]]
-       ]},
-      {"action": "retain", "folders": ["COMPAT_SYSTEM"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["01efa4f2c8c9742dd8302a9abc828f6413fbcb3065779a2187fe3ff11bc014ce", [79]]
-       ]},
-      {"action": "retain", "folders": ["COMPAT_FONTS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["91e1b92bf6052ab690c1c18510ad5667732386b26e26c5fe29a67b8c340a6672", [80]]
-       ]},
-      {"action": "retain", "folders": ["COMPAT_INF"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["4906f887ba4b112f3a62ae8d8957ba9831fd2a3a88b72f0444e9e33cc537384e", [81]]
-       ]},
-      {"action": "retain", "folders": ["COMPAT_HELP"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["69d36d60e6b99d4cb7bab2c3c213d26b4674a9740bb4927a7b222f02db9e7696", [82]]
-       ]},
-      {"action": "retain", "folders": ["COMPAT_MEDIA"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["60d7a152fdd351ffcbcfbf2fd4091d7f314b73ad074ec8c3b2e1c5615e6f309f", [83]]
-       ]},
-      {"action": "retain", "folders": ["COMPAT_CURSORS"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["e4dedc67f43eb1ad8f8eb3c7ddbb56d20dc5bd398f6474a916ea938ed3d2d074", [84]]
-       ]},
-      {"action": "retain", "folders": ["COMPAT_COMMAND"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["1542c28181a42f72fbbe7bd5649e9ce3708e4857a6473de4c07b82c39f8be83f", [85]]
-       ]},
-      {"action": "retain", "folders": ["PROGRAM_FILES"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["2da22345fa8a32a166d9dac082b0a2106904edfbd7cd409c2fe13b7bf714398a", [86]]
-       ]},
-      {"action": "retain", "folders": ["COMMON_FILES"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["2631d2fa18330e755e0cfbdc003e968707b3154c56cdb8060fa5c09c5c61b0c5", [87]]
-       ]},
-      {"action": "retain", "folders": ["BOOT"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["bd421f28e7eb927e99c6bc8964aad7a2dc0d2129278ac0b7fce3fc3318756aa8", [88]]
-       ]},
-      {"action": "retain", "folders": ["PUBLIC"],
-       "reason": "Exact normative folder ID/location/API/registry/environment metadata in an inactive private definition.", "hits": [
-         ["2a064a234a1aa70c35e4c40c434c6f57bacc3a85bcc929c4e9c736f5dda128f1", [90]]
-       ]}
-    ],
-    "src/kernel/fs/native_layout.h": [
-      {"action": "retain", "folders": ["PROFILE"],
-       "reason": "Private CAFR path field retains the 64-byte profile budget.", "hits": [
-         ["e5d8ecc22799a1f6a6eac18da3d705d88939846bcb0a17bda2c272631b464fd2", [46]]
-       ]}
-    ],
-    "src/kernel/fs/native_layout_wire.c": [
-      {"action": "retain", "folders": ["PROFILE"],
-       "reason": "Exact legacy root validation in the detached revision-1 reader.", "hits": [
-         ["d0a9396d7de5f688d085502a8f8e2087d3d211c3b6df73c8052bbfa57a7a357e", [88]]
-       ]}
-    ],
     "src/kernel/fs/native_policy.c": [
       {"action": "retain", "folders": ["NATIVE"],
        "reason": "Offline native policy construction; ready remains false.", "hits": [
@@ -25028,34 +24636,6 @@
       {"action": "retain", "folders": ["SYSTEM"],
        "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
          ["7d393ff055bd05c99705c3648f137c2293bda176dab760272cbc8074f27d122d", [48]]
-       ]}
-    ],
-    "src/kernel/fs/owner_layout.c": [
-      {"action": "retain", "folders": ["PROFILE"],
-       "reason": "Read-only OWNER snapshot validation bound by CBND; active store is untouched.", "hits": [
-         ["27cc2cc20e6972a42f013821173e34244b7b87221e7871e4a5ff6029f35a1b37", [70]],
-         ["43ebc5b5433e55232a2fb63c67e301c08adc16b01b2642fd241c99feffc55476", [75]],
-         ["09b1ff797d6098d869f68aea2be0018332e3b6ffda3251dea709ae703ed3dca1", [80]],
-         ["635272b0b4798c0d0031aae8b46e6465b39c3a33f26ba3d21db525823caabd20", [121]],
-         ["14222ac2043bbdd7515ebb175d3b02b8ca9a82ea08c10e3881b7fdddfdb10b53", [127]]
-       ]}
-    ],
-    "src/kernel/fs/owner_layout.h": [
-      {"action": "retain", "folders": ["PROFILE"],
-       "reason": "Private borrowed snapshot view; no public record or active-store setter.", "hits": [
-         ["8ee0785ca2c05b7ded435d330c5a28fd3b7af310c258e765d5cd5433e571746f", [8]]
-       ]}
-    ],
-    "scripts/native_layout_plan.py": [
-      {"action": "retain", "folders": ["PROFILE"],
-       "reason": "Retained legacy allocation root syntax matches the private revision-1 CAFR reader; no identity is derived from the component.", "hits": [
-         ["995f4f14da1c3b37909f278bf840c87c54952d6bbc6b0462794cdb357f47a43b", [187]]
-       ]},
-      {"action": "retain", "folders": ["PROFILE", "SHARED", "SYSTEM"],
-       "reason": "Private typed plan path/identity validation; the validator neither scans nor relocates an installed tree.", "hits": [
-         ["279fbb24235e59ed6353da6579380f15c04f39d02ad6726c946f0a4b30843f5d", [194]],
-         ["8a181410990b871e53373f2ae78a3eb19c5c9a82e7a280f8b2e7e5e52b04c29b", [196]],
-         ["cf884907d25d60a38692e2e75bdd83817d6a029cd0ba2457d9a4cdfc07110d2b", [169]]
        ]}
     ],
     "sdk/mesa/build.py": [
@@ -25258,23 +24838,10 @@
          ["e9f66e7c267e694fba9cfdeed7046a1eec41c3fe904707f0d8dfce4af9ab769f", [205]]
        ]}
     ],
-    "src/kernel/fs/native_layout.c": [
-      {"action": "retain", "folders": ["UPDATE"],
-       "reason": "Revision-1 journal generation path is a pinned physical recovery anchor, not an ordinary path to relocate.", "hits": [
-         ["5cf97499dd56738de23fa281120559770f5163021f8e4542db0856c6adafc443", [185]],
-         ["9686ccc2e3ee18ce7dd176ed8e98e46024270de978dacb94eb449cfffe6017a8", [225]]
-       ]}
-    ],
     "src/kernel/fs/native_layout_fat.inc": [
       {"action": "reference", "folders": ["SYSTEM_CACHE"],
        "reason": "Read-ahead windows are cache-budget vocabulary, not a Windows directory view.", "hits": [
          ["4ed6869d4e157b09b0c3ed9ecce6f046f0f31b65b2793716f569d560fb6e5e01", [45]]
-       ]}
-    ],
-    "src/kernel/fs/native_views.c": [
-      {"action": "retain", "folders": ["COMMON_DESKTOP", "COMMON_DOCUMENTS"],
-       "reason": "Protected per-object exception validation uses live key/generation/proof and cannot weaken a protected anchor.", "hits": [
-         ["cd39f62f415ab2e3ea0392671444611dd27d969689f411271db74a5cc8346080", [265]]
        ]}
     ],
     "src/shared/native_locations.h": [
@@ -25327,6 +24894,10 @@
       {"action": "retain", "folders": ["UPDATE"],
        "reason": "Pinned physical migration journals stay below the legacy replay anchor, independent of compatibility views.", "hits": [
          ["6ffcf3799ed4c7d72f8e02e531e6207340eac605637ee4f1c22320247579f3d9", [13]]
+       ]},
+      {"action": "retain", "folders": ["APPLICATIONS", "SYSTEM"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["30c9e51d2c11f425c544275d1ec56f9d0630fd1b725fd5043c5290541cbe144e", [13]]
        ]}
     ],
     "sdk/win32/shell/known_folders.inc": [
@@ -25723,10 +25294,6 @@
        "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
          ["71ca7673cd451a9da1031f7baa5e52843fbfc4d13b0104096cff56b589e5dfc7", [57]]
        ]},
-      {"action": "retain", "folders": ["UPDATE", "SYSTEM"],
-       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
-         ["39b3daea9da5d438bbf476816f89bcf7912e1b88ffdcc1350905d98ff5222ca3", [58]]
-       ]},
       {"action": "retain", "folders": ["PROFILE"],
        "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
          ["bbe28baec453b78862036f86769bfb4b74fe69377f21a053985414278d916507", [68]]
@@ -25972,6 +25539,14 @@
       {"action": "retain", "folders": ["COMPAT_COMMAND", "COMPAT_WINDOWS"],
        "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
          ["c4b74ff241bb0934edaf326058201d4f3033a91b424cd8455b30db01d5b811f4", [316]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["185cf896e602bc685fbadc927158d9d0ff61332ccd6dba23340a18317dd33f43", [75]]
+       ]},
+      {"action": "retain", "folders": ["RECENT"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["f9afb8d7e8688c5381adc15ab9362af3643fc275be27b07c373162038875ce87", [76]]
        ]}
     ],
     "apps/desktop/profile_path.h": [
@@ -26015,6 +25590,23 @@
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
          ["40d55a32f00ebf019468ef9364ab88f28aea5fe4a6989c184cd829590f3c7f40", [140]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["ed5a84bb5c1ef8f527a1257fe5e404e773199edd490d4969ffed8a905cf823a7", [59]]
+       ]},
+      {"action": "retain", "folders": ["RECENT", "DOCUMENTS"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["94648a7880413448a0ae53564e88bb02725e9773ca05f1ffe743b96666ea9b93", [60]],
+         ["c888c99e68117f777be8cc310f312b88442c010be6e7340e78d91828e40854ce", [63]]
+       ]},
+      {"action": "retain", "folders": ["NATIVE"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["8287ef1a3a9a0b3a5f50c713d775e523d5c9f92ca17de952940eefce917cc502", [347]]
+       ]},
+      {"action": "retain", "folders": ["PROFILE"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["f1b14f2205ca23c5d937bc2764e00493673088e033b27ade9cce3f7bb5a889a1", [362]]
        ]}
     ],
     "src/kernel/fs/native_plan.h": [
@@ -26236,6 +25828,57 @@
       {"action": "view", "folders": ["APPLICATIONS"],
        "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
          ["d59b6b734d5dc96d89f20871157d0c531d632afb0eaac7d09ae3a4c1d0af9072", [93]]
+       ]}
+    ],
+    "src/kernel/fs/native_executor.c": [
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["e5715d0df5305d6d5e48bc27ed9eb2d05a884c05d91d33619a1bad88becbf911", [322]],
+         ["2b9ff09dcea5bd0da56b46ef6514820dea2dd650f920152f67633baaf2a84d9c", [453]]
+       ]},
+      {"action": "retain", "folders": ["NATIVE"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["bedc97abe066f5fd68c5325e98168712a595683565d4c3019f3ee51a1ac08300", [470]],
+         ["c0046bce789b65a562509fcfb46306fb59ee3647fb36b8476f0e7f31b36d0d1c", [536]],
+         ["ef3bc1ff657f146a95b8904ff77157e022e21ce98ceead92b1eff7a364739e03", [537]],
+         ["616e5aaacdd8c9f42f203e04d72eadfc1d6f8b168ee724f8e98d23ea816b1859", [539]]
+       ]},
+      {"action": "retain", "folders": ["UPDATE", "SYSTEM"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["9c3ec1e4dbbededa16e87f5aed64daff0b9e2acd5c82d5900783e089cf136139", [654]]
+       ]},
+      {"action": "retain", "folders": ["PROFILE"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["a2b1c0331021ab283f850af01c2cb9c316e87b32e6d2ee8ef453289b2b918eb1", [835]]
+       ]}
+    ],
+    "src/kernel/fs/native_executor.h": [
+      {"action": "retain", "folders": ["UPDATE", "SYSTEM"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["00a50fff963666cd2bf1fb31c0b5a45727c9c0a15b6e01c953b5c4cb98de279e", [10]],
+         ["b5f44e2d68da23a2fb8ac054de62269b4d8decbdea6ee4f64478b8691e927768", [11]],
+         ["8a777fd43199c1b66578c6c6a03a88c9ccb8df4a5a7533348ffc52100917a54b", [12]],
+         ["aa7dbc7b8d8c8d73a0e890abc2c98700de369ba9de2f3622715f229c5d191fd9", [13]],
+         ["b43781e7c4e886d6cb59f0c87a91dea42dd49b092b7d78351f1b0f5e1219fde6", [14]],
+         ["5b3d848797397b5f2175aa8d3dad7bbb6b0f97e1b76b9c03b9e57b913174dc3c", [16]],
+         ["b6b85bc18d850d40b02f6ef9a2068424964aca1268246036e645ee3c7f35c2e8", [17]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["24ee750c9f2978d60480df3776064a9985931484d8ff46a32f133524da9b9dbe", [15]],
+         ["f6ba77e11caed58ab13aab0679edf55badb1a38bce378ee0e77e399b52c76ee7", [18]]
+       ]},
+      {"action": "retain", "folders": ["ROLLBACK", "SYSTEM"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["11e80dfbf2e286151c9437fe8e2e467dca54042d14a27423339047f08bcd1cbd", [19]],
+         ["2193aad490c4874970134f92647b210ec082a14808e3e72982163bee682ccb1c", [20]]
+       ]}
+    ],
+    "src/kernel/fs/native_layout.h": [
+      {"action": "retain", "folders": ["UPDATE", "SYSTEM"],
+       "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
+         ["61cf4ddf956ed4c2687e69521998fabcfcbd9998867bf64a56467c9731f9368d", [16]],
+         ["e08d0cda3c7c7de01a3838d76a8843bb409f8035c45c80a7247f4ae8f6164936", [21]]
        ]}
     ]
   }

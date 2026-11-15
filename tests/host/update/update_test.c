@@ -32,6 +32,19 @@ static void test_manifest(void)
     CHECK(update_manifest_parse(good, sizeof(good) - 1, &h) == 0);
     CHECK(h.cup == 1 && !strcmp(h.version, "1.0.1 test") && !strcmp(h.base_image, "unknown") && h.base_identity[0] == '8');
     CHECK(h.files == 4 && h.target_identity[63] == 'f');
+    CHECK(!h.layout_migration);
+    {   /* fx-layout-exec: the signed capability key; any other value is an unknown key */
+#define HEX64 "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+#define NATIVE_HEAD "cup=1\nversion=x\ncreated=y\nbase_image_sha256=unknown\nbase_identity=" HEX64 "\ntarget_identity=" HEX64 "\n"
+#define NATIVE_FILE "file add 1 0000000000000000000000000000000000000000000000000000000000000001 /Programs/x\n"
+        static const char native[] = NATIVE_HEAD "capability=layout-migration=nlm1\n" NATIVE_FILE;
+        static const char other[] = NATIVE_HEAD "capability=layout-migration=nlm2\n" NATIVE_FILE;
+        static const char late[] = NATIVE_HEAD NATIVE_FILE "capability=layout-migration=nlm1\n";
+        struct update_header n;
+        CHECK(update_manifest_parse(native, sizeof(native) - 1, &n) == 0 && n.layout_migration && n.files == 1);
+        CHECK(update_manifest_parse(other, sizeof(other) - 1, &n) == 0 && !n.layout_migration);
+        CHECK(update_manifest_parse(late, sizeof(late) - 1, &n) != 0);
+    }
     CHECK(update_manifest_entry(good, sizeof(good) - 1, &h, 0, &e) == 0 && e.action == UPDATE_REPLACE && e.size == 4951488 &&
           !strcmp(e.path, "/System/VMM.ELF") && e.payload_offset == 0 && e.sha256[0] == 0x44 && e.sha256[31] == 0xfa);
     CHECK(update_manifest_entry(good, sizeof(good) - 1, &h, 1, &e) == 0 && e.action == UPDATE_ADD && e.payload_offset == 4951488);

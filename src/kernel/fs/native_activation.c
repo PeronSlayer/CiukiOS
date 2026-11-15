@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/abi.h>
 #include "native_namespace.h"
+#include "native_executor.h"
 #include "vfs.h"
+#pragma weak nl_exec_admission /* harnesses without the migration executor */
 #ifdef FS_HOST
 #include <stdio.h>
 #define layout_log(...) do { printf(__VA_ARGS__); putchar('\n'); } while (0)
@@ -52,14 +54,20 @@ int native_layout_probe(struct vfs *v,unsigned drive)
      * read is not served as layout 0 (the legacy policy on a native tree
      * would leave every profile unmanaged). */
     if(marker && marker!=-FS_ENOENT && marker!=-FS_ENOTDIR) marker=present(t,drive,NL_NS_MARKER,false);
-    if(marker==-FS_ENOENT || marker==-FS_ENOTDIR) { vfs_table_destroy(t); return 0; } /* layout 0, or NLAY's selector */
-    e=marker;
+    /* NLAY is the move journal only: with it, the executor's selector says
+     * which layout is complete (fx-layout lead decision 2026-11-15). A
+     * journal the executor did not admit withholds the volume. */
+    int journal=present(t,drive,NL_EXEC_JOURNAL,true); unsigned selected=0;
+    if(journal==-FS_ENOENT || journal==-FS_ENOTDIR) journal=1;
+    else if(!journal) journal=nl_exec_admission ? nl_exec_admission(v,drive,&selected) : -FS_EUCLEAN;
+    else if(journal>0) journal=-FS_EUCLEAN;
+    if((marker==-FS_ENOENT || marker==-FS_ENOTDIR) && (journal==1 || (!journal && !selected))) { vfs_table_destroy(t); return 0; } /* layout 0 */
+    e=marker ? marker==-FS_ENOENT || marker==-FS_ENOTDIR ? -FS_EUCLEAN : marker : journal<0 ? journal : !journal && selected!=1 ? -FS_EUCLEAN : 0;
     /* A marker on anything but a complete native tree selects nothing. */
     if(!e) e=present(t,drive,"/CiukiOS/System",true);
     if(!e) e=present(t,drive,"/CiukiOS/Users",true);
     if(!e) e=present(t,drive,"/CiukiOS/Shared",true);
     if(!e) { int legacy=present(t,drive,"/Windows",true); e=legacy==-FS_ENOENT ? 0 : -FS_EUCLEAN; }
-    if(!e) { int journal=present(t,drive,"/System/Update/NLAY",true); e=journal==-FS_ENOENT ? 0 : -FS_EUCLEAN; }
     if(!e) {
         nl_namespace_free(&boot_views); nl_namespace_init(&boot_views,1);
         e=nl_namespace_defaults(&boot_views);
@@ -77,7 +85,7 @@ int native_layout_probe(struct vfs *v,unsigned drive)
         layout_log("[layout] system volume %c: native marker refused error=%d; volume withheld",'A'+drive,e);
         return e;
     }
-    layout_log("[layout] system volume %c: layout=1 generation=1 views=%u (baseline marker)",'A'+drive,boot_views.count);
+    layout_log("[layout] system volume %c: layout=1 generation=1 views=%u (%s)",'A'+drive,boot_views.count,journal==1 ? "baseline marker" : "migrated, journal kept");
     return 1;
 }
 void native_layout_release(struct vfs *v)

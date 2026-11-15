@@ -3,7 +3,9 @@
  * continues by asking again. SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/abi.h>
 #include "native_plan.h"
+#include "native_executor.h"
 #include "vfs.h"
+#include <ciuki/sha256.h>
 
 static const struct { const char *source,*target; } rules[]={
 #define NL_PLAN_RULE(s,t) {s,t},
@@ -54,8 +56,19 @@ static int join(char out[NL_PLAN_PATH],const char *head,const char *tail)
 }
 /* Rule index space: static rules, bundled entries, then per account the root
  * and each nested suffix. source/target are written into the two buffers. */
+/* Per account: the root, each nested suffix, then the shell's recent list
+ * (<old>/Documents/recent.lst, a file, goes to <new>/Recent/recent.lst; a
+ * directory of that name is ordinary user data and follows Documents). */
+#define PER_ACCOUNT (2u+(unsigned)SUFFIXES)
+static const char recent_old[]="/Documents/recent.lst",recent_new[]="/Recent/recent.lst";
 static unsigned rule_count(const struct nl_plan *p)
-{ return (unsigned)RULES+p->bundled_count+p->account_count*(1u+(unsigned)SUFFIXES); }
+{ return (unsigned)RULES+p->bundled_count+p->account_count*PER_ACCOUNT; }
+/* 1 when rule i applies on the current tree, 0 when it does not, -errno. */
+static int rule_live(const struct nl_plan *p,unsigned i,const char *source)
+{
+    if(i<RULES+p->bundled_count || (i-(unsigned)RULES-p->bundled_count)%PER_ACCOUNT!=PER_ACCOUNT-1) return 1;
+    int k=p->tree.kind(p->tree.ctx,source); return k<0 ? k : k==1;
+}
 static int rule_at(const struct nl_plan *p,unsigned i,char source[NL_PLAN_PATH],char target[NL_PLAN_PATH])
 {
     source[0]=target[0]=0;
@@ -67,9 +80,9 @@ static int rule_at(const struct nl_plan *p,unsigned i,char source[NL_PLAN_PATH],
         int e=join(source,entry,""); return e ? e : join(target,"/CiukiOS/System/Applications",entry+n);
     }
     i-=p->bundled_count;
-    const struct nl_plan_account *a=&p->accounts[i/(1u+SUFFIXES)]; unsigned k=i%(1u+(unsigned)SUFFIXES);
-    int e=join(source,a->old_root,k ? suffixes[k-1].legacy : "");
-    return e ? e : join(target,a->new_root,k ? suffixes[k-1].native : "");
+    const struct nl_plan_account *a=&p->accounts[i/PER_ACCOUNT]; unsigned k=i%PER_ACCOUNT;
+    int e=join(source,a->old_root,!k ? "" : k==PER_ACCOUNT-1 ? recent_old : suffixes[k-1].legacy);
+    return e ? e : join(target,a->new_root,!k ? "" : k==PER_ACCOUNT-1 ? recent_new : suffixes[k-1].native);
 }
 /* Longest rule whose source covers path; *index is rule_count() for none. */
 static int best_rule(const struct nl_plan *p,const char *path,unsigned *index,size_t *matched,char *source,char *target)
@@ -78,7 +91,7 @@ static int best_rule(const struct nl_plan *p,const char *path,unsigned *index,si
     for(unsigned i=0;i<total;i++) {
         int e=rule_at(p,i,source,target); if(e) return e;
         size_t n=inside(path,source);
-        if(n>*matched) { *matched=n; *index=i; }
+        if(n>*matched) { int live=rule_live(p,i,source); if(live<0) return live; if(live) { *matched=n; *index=i; } }
     }
     return *index<total ? rule_at(p,*index,source,target) : 0;
 }
@@ -112,6 +125,7 @@ static int whole(const struct nl_plan *p,const char *path,const char *target,str
         if(join(s->other,target,s->source+n)) return -ENAMETOOLONG;
         if(!compare(s->other,s->target)) continue;
         int k=p->tree.kind(p->tree.ctx,s->source); if(k<0) return k;
+        if(k && (k=rule_live(p,i,s->source))<0) return k;
         if(k) return 0;
     }
     return 1;
@@ -212,7 +226,16 @@ int nl_plan_next(const struct nl_plan *p,struct nl_plan_op *op)
 }
 
 /* ---- dry run: rows and blockers --------------------------------------- */
-struct check { const struct nl_plan *p; struct nl_namespace *views; unsigned blocker; char *where; };
+struct check { const struct nl_plan *p; struct nl_namespace *views; unsigned blocker; char *where;
+    struct sha256_ctx *sha; unsigned moves; };
+/* One line of the nlmove-1 dry-run report: a relocation or a merge. */
+static void note(struct check *c,const char *kind,const char *source,const char *target)
+{
+    if(!c->sha) return;
+    sha256_update(c->sha,kind,strlen(kind)); sha256_update(c->sha,"\t",1);
+    sha256_update(c->sha,source,strlen(source)); sha256_update(c->sha,"\t",1);
+    sha256_update(c->sha,target,strlen(target)); sha256_update(c->sha,"\n",1);
+}
 static int blocked(struct check *c,unsigned code,const char *path)
 {
     if(!c->blocker) { c->blocker=code; memcpy(c->where,path,strlen(path)+1); }
@@ -273,6 +296,7 @@ static int check(struct check *c,const char *path,bool dir,unsigned depth)
         if(!e && dir && !there && !other) {
             int w=whole(p,path,f->target,&f->s); if(w<0) e=w; else descend=!w;
         }
+        if(!e) { bool moved=!dir || !descend; note(c,moved ? "move" : "merge",path,f->target); c->moves++; } /* a merged source directory is parked at the end: one relocation too */
     }
     unsigned phase=0; bool child_dir=false; f->name[0]=0;
     while(!e && descend) {
@@ -283,10 +307,11 @@ static int check(struct check *c,const char *path,bool dir,unsigned depth)
     }
     fs_page_free(f); return e;
 }
-int nl_plan_check(const struct nl_plan *p,struct nl_namespace *views,unsigned *blocker,char path[NL_PLAN_PATH])
+static int survey(const struct nl_plan *p,struct nl_namespace *views,unsigned *blocker,char path[NL_PLAN_PATH],
+                  struct sha256_ctx *sha,unsigned *moves)
 {
     if(!p || !views || !blocker || !path || !p->tree.kind || !p->tree.next) return -EINVAL;
-    struct check c={p,views,NL_BLOCK_NONE,path}; path[0]=0;
+    struct check c={p,views,NL_BLOCK_NONE,path,sha,0}; path[0]=0;
     int e=check(&c,"/",true,0);
     char *a=fs_alloc(NL_PLAN_PATH),*b=fs_alloc(NL_PLAN_PATH);
     if(!a || !b) e=-ENOMEM;
@@ -302,8 +327,44 @@ int nl_plan_check(const struct nl_plan *p,struct nl_namespace *views,unsigned *b
     }
     if(a) fs_free(a);
     if(b) fs_free(b);
-    *blocker=c.blocker;
+    *blocker=c.blocker; if(moves) *moves=c.moves;
     return e<0 ? e : 0;
+}
+int nl_plan_check(const struct nl_plan *p,struct nl_namespace *views,unsigned *blocker,char path[NL_PLAN_PATH])
+{ return survey(p,views,blocker,path,0,0); }
+int nl_plan_survey(const struct nl_plan *p,struct nl_namespace *views,struct nl_plan_survey *out)
+{
+    if(!out) return -EINVAL;
+    struct sha256_ctx sha; sha256_init(&sha); sha256_update(&sha,"nlmove-1\n",9);
+    for(unsigned i=0;p && i<p->account_count;i++) {
+        const struct nl_plan_account *a=&p->accounts[i]; uint8_t uid[4]; fs_wr32(uid,a->uid);
+        sha256_update(&sha,uid,4); note(&(struct check){.sha=&sha},"account",a->old_root,a->new_root);
+    }
+    for(unsigned i=0;p && i<p->bundled_count;i++) note(&(struct check){.sha=&sha},"bundled",p->bundled[i],"");
+    int e=survey(p,views,&out->blocker,out->path,&sha,&out->moves);
+    sha256_final(&sha,out->sha256); return e;
+}
+/* The layout-0 home of an object found below /CiukiOS that no journal record
+ * accounts for (created during the trial): 1 with out, 0 when it has none. */
+int nl_plan_source(const struct nl_plan *p,const char *path,char out[NL_PLAN_PATH])
+{
+    if(!p || !path || strlen(path)>=NL_PLAN_PATH) return -ENAMETOOLONG;
+    for(unsigned i=0;i<p->account_count;i++) {
+        const struct nl_plan_account *a=&p->accounts[i]; size_t n=inside(path,a->new_root); if(!n) continue;
+        size_t best=0; const char *legacy="";
+        if(!compare(path+n,recent_new)) { best=sizeof(recent_new)-1; legacy=recent_old; }
+        else for(unsigned k=0;k<SUFFIXES;k++) { size_t m=inside(path+n,suffixes[k].native); if(m>best) { best=m; legacy=suffixes[k].legacy; } }
+        if(join(out,a->old_root,legacy) || strlen(out)+strlen(path+n+best)>=NL_PLAN_PATH) return -ENAMETOOLONG;
+        memcpy(out+strlen(out),path+n+best,strlen(path+n+best)+1); return 1;
+    }
+    size_t best=0; const char *source=0;
+    for(unsigned i=0;i<RULES;i++) {
+        if(!compare(rules[i].source,rules[i].target) || !compare(rules[i].source,profiles)) continue;
+        size_t n=inside(path,rules[i].target); if(n>best) { best=n; source=rules[i].source; }
+    }
+    if(!source || !path[best]) return 0; /* a folder the run created is not itself moved back */
+    if(join(out,source,path+best)) return -ENAMETOOLONG;
+    return 1;
 }
 
 /* ---- the volume through a kernel table -------------------------------- */

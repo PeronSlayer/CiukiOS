@@ -53,6 +53,7 @@ int owner_system_state(void);
  * an interactive credential must wait for it (supervisor desktop probes). */
 bool owner_system_provisioning(void);
 uint64_t owner_system_volume(void);
+int owner_system_generations(uint64_t *accounts,uint64_t *owners);
 /* Committed live profile descriptor of uid (interim bootstrap session). */
 int owner_system_profile(uint32_t uid, struct ciuki_security_profile *);
 int owner_system_dispatch(const struct security_subject *, const void *, size_t, void *, size_t, size_t *);

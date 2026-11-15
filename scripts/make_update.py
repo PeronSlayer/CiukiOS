@@ -498,6 +498,9 @@ def package_version(version: str, part: int = 1, total: int = 1) -> str:
     return label
 
 
+LAYOUT_MIGRATION = False  # set by `build --layout-migration`
+
+
 def manifest_text(version: str, base_image: str, base_identity: str, target_identity: str, entries) -> str:
     created = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     patches = any(e[0] == "patch" for e in entries)
@@ -507,6 +510,11 @@ def manifest_text(version: str, base_image: str, base_identity: str, target_iden
         raise SystemExit(f"package version too long for the update agent ({len(version)} > 47): {version}")
     lines = [f"cup={2 if patches else 1}", f"version={version}", f"created={created}", f"base_image_sha256={base_image}",
              f"base_identity={base_identity}", f"target_identity={target_identity}"]
+    # fx-layout-exec: the one package that installs the bridge also asks for the native layout. The agent
+    # seals the request when this version is confirmed and the executor runs at the next start. Agents
+    # without the executor ignore the key (unknown header keys are signed but not interpreted).
+    if LAYOUT_MIGRATION:
+        lines.append("capability=layout-migration=nlm1")
     for e in entries:
         action, size, digest, path = e[:4]
         if not 0 <= size <= PACKAGE_MAX:
@@ -902,20 +910,6 @@ def inspect(args):
     data = Path(args.package).read_bytes()
     manifest, signature, payload = parse_package(data)
     ok = verify(manifest, signature, Path(args.pub))
-    if manifest.startswith(b"cup=3\n"):
-        from native_layout_plan import parse_migration
-        try:
-            request = parse_migration(manifest)
-            if payload:
-                raise ValueError("migration-only package contains payload bytes")
-        except ValueError as error:
-            print(f"migration=INVALID reason={error}")
-            return 1
-        sys.stdout.write(manifest.decode("ascii"))
-        print(f"capability={request['capability']} plan_sha256={request['plan_sha256']}")
-        print("staging requires a confirmed capable bridge and an independently recomputed local plan")
-        print(f"signature={'valid' if ok else 'INVALID'} payload_bytes=0 package_sha256={sha256_bytes(data)}")
-        return 0 if ok else 1
     sys.stdout.write(manifest.decode("ascii"))
     at = 0
     base_image = Path(args.base_image) if getattr(args, "base_image", None) else None
@@ -946,30 +940,6 @@ def inspect(args):
                 ok = False
     print(f"signature={'valid' if ok else 'INVALID'} payload_bytes={len(payload)} package_sha256={sha256_bytes(data)}")
     return 0 if ok else 1
-
-
-def build_migration(args):
-    """Sign a typed request, never a file payload or arbitrary rename list.
-
-    This does not assert that the installed bridge is qualified. The capable
-    kernel must independently authenticate and remeasure every binding before
-    staging. Existing agents still refuse cup=3 before their ordinary staging.
-    """
-    from native_layout_plan import migration_manifest, read_plan
-    data = Path(args.plan).read_bytes()
-    plan = read_plan(data)
-    for key, name in (('bridge_sha256', args.bridge_kernel), ('recovery_sha256', args.recovery_kernel)):
-        if hashlib.sha256(Path(name).read_bytes()).hexdigest() != plan[key]:
-            raise SystemExit(f"make_update: {key} differs from the measured plan")
-    # The signing time comes from date, as required by the implementer rules.
-    created = subprocess.check_output(['date', '-u', '+%Y-%m-%dT%H:%M:%SZ'], text=True).strip()
-    manifest = migration_manifest(data, version=args.version, created=created, base_image=args.base_image_sha256)
-    signature = sign(manifest, Path(args.key))
-    if len(signature) > 80:
-        raise SystemExit("make_update: signature exceeds kernel limits")
-    package = HEADER.pack(MAGIC, len(manifest), len(signature), 0) + manifest + signature
-    Path(args.out).write_bytes(package)
-    print(f"migration-only capability=layout-migration=nlm1 plan_sha256={sha256_bytes(data)} package_sha256={sha256_bytes(package)}")
 
 
 def lan_address() -> str:
@@ -1025,18 +995,12 @@ def main(argv=None):
     k = sub.add_parser("keygen")
     k.add_argument("--key", default=str(DEFAULT_KEY))
     k.add_argument("--force", action="store_true")
-    m = sub.add_parser("build-migration", help="sign a payload-free cup=3 request from a canonical measured nlplan-1")
-    m.add_argument("--plan", required=True)
-    m.add_argument("--bridge-kernel", required=True)
-    m.add_argument("--recovery-kernel", required=True)
-    m.add_argument("--version", required=True)
-    m.add_argument("--base-image-sha256", default="unknown")
-    m.add_argument("--out", required=True)
-    m.add_argument("--key", default=str(DEFAULT_KEY))
     b = sub.add_parser("build")
     b.add_argument("--base", required=True, help="the base image's build-manifest.json or ciukios.img")
     b.add_argument("--image", default=str(ROOT / "build/f0/ciukios.img"), help="the new canonical image (its build-manifest.json beside it)")
     b.add_argument("--out")
+    b.add_argument("--layout-migration", action="store_true",
+                   help="add capability=layout-migration=nlm1: the confirmed update migrates the volume to the native layout")
     b.add_argument("--key", default=str(DEFAULT_KEY))
     b.add_argument("--pub", default=str(PUBLIC_PEM))
     b.add_argument("--base-image-sha256", help="the SHA-256 of the installed base image when the base manifest lacks it")
@@ -1066,9 +1030,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == "keygen":
         keygen(args)
-    elif args.command == "build-migration":
-        build_migration(args)
     elif args.command == "build":
+        global LAYOUT_MIGRATION
+        LAYOUT_MIGRATION = args.layout_migration
         build_packages(Path(args.image), Path(args.base), Path(args.out) if args.out else None, Path(args.key),
                        args.base_image_sha256, Path(args.pub), args.version, args.allow_same_identity,
                        tuple(args.defer), Path(args.state_out) if args.state_out else None,

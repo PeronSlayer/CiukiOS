@@ -42,11 +42,9 @@ SPECS = {
         ('source_path', 128, '160s'), ('target_path', 288, '160s'),
         ('object_sha256', 448, '32s'), ('patches_sha256', 480, '32s'),
         ('patches', 512, '62720s'))),
-    'alias': (b'CALI', 512, (
-        ('source_path', 64, '160s'), ('target_path', 224, '160s'),
-        ('uid', 384, 'I'), ('folder_id', 388, 'I'), ('owner_key', 392, 'Q'),
-        ('owner_generation', 400, 'Q'), ('source_volume', 408, 'Q'),
-        ('target_volume', 416, 'Q'), ('scope', 424, 'I'), ('alias_flags', 428, 'I'))),
+    # ACCOUNT's durable folder allocation table (apps/accounts/allocation_store.inc,
+    # fx-layout-l5). The kernel no longer reads it (fx-layout-exec E-8); this
+    # decoder is the independent oracle of the ACCOUNT writer.
     'allocation': (b'CAFR', 512, (
         ('uid', 64, 'I'), ('state', 68, 'I'), ('owner_key', 72, 'Q'),
         ('owner_generation', 80, 'Q'), ('account_generation', 88, 'Q'),
@@ -57,19 +55,7 @@ SPECS = {
     'table': (b'CTBL', 512, (
         ('record_magic', 64, '4s'), ('count', 68, 'I'), ('record_bytes', 72, 'I'),
         ('data_bytes', 80, 'Q'), ('data_sha256', 88, '32s'))),
-    'policy': (b'CPOL', 512, (
-        ('path', 64, '160s'), ('kind', 224, 'I'), ('scope', 228, 'I'),
-        ('uid', 232, 'I'), ('owner_key', 240, 'Q'), ('owner_generation', 248, 'Q'),
-        ('object_sha256', 256, '32s'))),
-    'projection': (b'CPRJ', 512, (
-        ('uid', 64, 'I'), ('folder_id', 68, 'I'), ('scope', 72, 'I'),
-        ('path', 80, '160s'))),
 }
-TABLE_NAMES = ('accounts', 'owners', 'aliases', 'allocations', 'policy', 'projections')
-SPECS['bundle'] = (b'CBND', 4096, tuple(
-    (name + suffix, 64 + i * 104 + offset, form)
-    for i, name in enumerate(TABLE_NAMES)
-    for suffix, offset, form in (('_path', 0, '64s'), ('_sha256', 64, '32s'), ('_bytes', 96, 'Q'))))
 
 
 def fields(kind):
@@ -95,23 +81,10 @@ def _validate(kind, values):
             raise ValueError('unsupported layout/recovery floor')
     if kind == 'checkpoint' and (values['from_layout'], values['to_layout']) != (0, 1):
         raise ValueError('unsupported layout pair')
-    if kind == 'alias' and (values['scope'] not in (1, 2, 3) or values['alias_flags'] & ~3):
-        raise ValueError('unknown alias scope/flags')
     if kind == 'allocation' and values['state'] not in (1, 2, 3):
         raise ValueError('unknown allocation state')
-    if kind == 'policy':
-        if values['kind'] > 14 or values['scope'] not in (1, 2):
-            raise ValueError('unknown policy kind/scope')
-        if values['scope'] == 1 and (values['uid'] or values['owner_key'] or values['owner_generation'] or any(values['object_sha256'])):
-            raise ValueError('prefix rule has object credentials')
-        if values['scope'] == 2 and (values['kind'] not in (7, 8) or not values['owner_key'] or not values['owner_generation'] or not any(values['object_sha256'])):
-            raise ValueError('invalid shared/creator exception identity')
-        if values['scope'] == 2 and values['kind'] == 7 and values['uid']:
-            raise ValueError('shared exception has a creator uid')
-    if kind == 'projection' and values['scope'] not in (1, 2):
-        raise ValueError('unknown projection scope')
     if kind == 'table':
-        if values['record_magic'] not in (b'CALI', b'CAFR', b'CPOL', b'CPRJ'):
+        if values['record_magic'] != b'CAFR':
             raise ValueError('unknown table element')
         if values['record_bytes'] != 512 or values['data_bytes'] != values['count'] * 512:
             raise ValueError('inconsistent table length')
@@ -139,7 +112,7 @@ def _validate(kind, values):
                 if not (mask[i // 8] & (1 << (i % 8))) and before[i] != after[i]:
                     raise ValueError('patch changes an unreserved byte')
     for key, value in values.items():
-        if key.endswith('_path') or key in ('path', 'folder_name', 'login_at_allocation'):
+        if key.endswith('_path') or key in ('folder_name', 'login_at_allocation'):
             if b'\0' not in value or any(value[value.index(0):]):
                 raise ValueError('unterminated/nonzero string tail')
             try:
@@ -188,7 +161,7 @@ def decode(kind, data):
 def select(slots, volume):
     """Choose the newest structurally valid selector, never synthesize OLD.
 
-    L2 must additionally validate the bundle, kernel digests and recovery floor.
+    The kernel additionally validates the run identity and, for layout 1, the marker digest.
     Equal sequences with different records are corruption. No sequence wrap.
     """
     valid = []

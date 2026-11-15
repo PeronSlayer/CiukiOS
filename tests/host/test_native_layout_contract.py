@@ -29,9 +29,7 @@ def fixture(kind):
     if kind == 'checkpoint':
         values.update(from_layout=0, to_layout=1)
     if kind == 'table':
-        values.update(record_magic=b'CALI', record_bytes=512, data_bytes=512)
-    if kind == 'policy':
-        values.update(uid=0, owner_key=0, owner_generation=0)
+        values.update(record_magic=b'CAFR', record_bytes=512, data_bytes=512)
     if kind == 'intent':
         patch = bytearray(1120)
         struct.pack_into('<QII', patch, 0, 42, 1, 512)
@@ -66,8 +64,6 @@ class WireTests(unittest.TestCase):
                         self.assertFalse(extent & used)
                     used |= extent
                 self.assertLessEqual(max(used), size - 1)
-        data = wire.encode('alias', fixture('alias'))
-        self.assertEqual(data[384:408], struct.pack('<IIQQ', 1, 1, 1, 1))
 
     def test_every_truncation_and_each_sector_torn(self):
         for kind in wire.SPECS:
@@ -127,15 +123,6 @@ class WireTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wire.encode('intent', dict(values, patches=bytes(patch).ljust(62720, b'\0'),
                                           patches_sha256=hashlib.sha256(patch).digest()))
-
-    def test_shared_creator_exception_cannot_supply_prefix_privilege(self):
-        values = dict(fixture('policy'), scope=2, kind=8, uid=1000,
-                      owner_key=55, owner_generation=1, object_sha256=bytes([1]) * 32)
-        self.assertEqual(wire.decode('policy', wire.encode('policy', values)), values)
-        for change in (dict(kind=2), dict(owner_key=0), dict(owner_generation=0),
-                       dict(object_sha256=bytes(32)), dict(scope=1)):
-            with self.assertRaises(ValueError):
-                wire.encode('policy', dict(values, **change))
 
     def test_documented_offsets_match_oracle(self):
         doc = (ROOT / 'docs/design/native-layout-contract.md').read_text()

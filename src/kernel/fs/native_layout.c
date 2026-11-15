@@ -7,9 +7,9 @@
 #include <ciuki/sha256.h>
 
 uint64_t nl_get64(const uint8_t *p) { return fs_rd32(p)|(uint64_t)fs_rd32(p+4)<<32; }
-static const char *const magic[]={"CLAY","CJCP","CINT","CBND"};
-static const uint32_t lengths[]={512,512,NL_INTENT_BYTES,4096};
-static const uint32_t ends[]={352,200,63232,688};
+static const char *const magic[]={"CLAY","CJCP","CINT"};
+static const uint32_t lengths[]={512,512,NL_INTENT_BYTES};
+static const uint32_t ends[]={352,200,63232};
 static bool zero(const uint8_t *p,size_t n) {
     for (size_t i=0;i<n;i++) if (p[i]) return false;
     return true;
@@ -56,7 +56,7 @@ static int envelope(const uint8_t *p,size_t n,const char *m,unsigned end,uint64_
     return 0;
 }
 int nl_validate(enum nl_storage_kind k,const uint8_t *p,size_t n,uint64_t volume) {
-    if ((unsigned)k>NL_STORAGE_BUNDLE || !p || n!=lengths[k]) return -FS_EINVAL;
+    if ((unsigned)k>NL_INTENT || !p || n!=lengths[k]) return -FS_EINVAL;
     int e=envelope(p,n,magic[k],ends[k],volume);if (e) return e;
     if (k==NL_SELECTOR || k==NL_CHECKPOINT) {
         unsigned state=fs_rd32(p+72), direction=fs_rd32(p+76);
@@ -82,7 +82,7 @@ int nl_validate(enum nl_storage_kind k,const uint8_t *p,size_t n,uint64_t volume
             fs_rd32(p+96)>count || (pending && (pending<=settled || !count)) ||
             (!count && (pending || settled)) || (count && !pending && !settled)) return -FS_EUCLEAN;
         if (pending && fs_rd32(p+72)!=NL_MOVING && fs_rd32(p+72)!=NL_ROLLING_BACK) return -FS_EUCLEAN;
-    } else if (k==NL_INTENT) {
+    } else {
         unsigned op=fs_rd32(p+64),count=fs_rd32(p+76);
         if (!nl_get64(p+32) || op<1 || op>3 || fs_rd32(p+68)!=op || fs_rd32(p+72)!=1 ||
             !count || count>NL_PATCH_MAX || !nl_get64(p+80) || !nl_get64(p+88) ||
@@ -98,17 +98,11 @@ int nl_validate(enum nl_storage_kind k,const uint8_t *p,size_t n,uint64_t volume
             for (unsigned j=0;j<i;j++) if (nl_get64(a)==nl_get64(p+512+j*NL_PATCH_BYTES)) return -FS_EUCLEAN;
             for (unsigned b=0;b<512;b++) if (!masked(a,b) && a[96+b]!=a[608+b]) return -FS_EUCLEAN;
         }
-    } else {
-        for (unsigned i=0;i<6;i++) {
-            const uint8_t *d=p+64+i*104;
-            if (!wire_path(d,64) || zero(d+64,32) || !nl_get64(d+96)) return -FS_EUCLEAN;
-            for (unsigned j=0;j<i;j++) if (!memcmp(d,p+64+j*104,64)) return -FS_EUCLEAN;
-        }
     }
     return 0;
 }
 int nl_seal(enum nl_storage_kind k,uint8_t *p,size_t n) {
-    if ((unsigned)k>NL_STORAGE_BUNDLE || n!=lengths[k] || !p) return -FS_EINVAL;
+    if ((unsigned)k>NL_INTENT || n!=lengths[k] || !p) return -FS_EINVAL;
     memcpy(p,magic[k],4);fs_wr16(p+4,1);fs_wr16(p+6,64);fs_wr32(p+8,(uint32_t)n);
     fs_wr32(p+12,0);fs_wr32(p+52,ends[k]-64);memset(p+56,0,8);
     if (k==NL_INTENT) {
@@ -158,16 +152,25 @@ static int checked_write(struct nl_journal *j,enum nl_file f,uint64_t off,const 
     }
     return 0;
 }
+/* The retained log's digest is a chain: H0 = SHA-256(""), Hn = SHA-256(Hn-1 ||
+ * record n). Appending costs one record; only nl_open reads the whole log. */
+static void chain(const uint8_t before[32],const uint8_t *record,uint8_t after[32]) {
+    struct sha256_ctx sha;sha256_init(&sha);sha256_update(&sha,before,32);
+    sha256_update(&sha,record,NL_INTENT_BYTES);sha256_final(&sha,after);
+}
 static int hash_logs(struct nl_journal *j,unsigned count,uint8_t hash[32]) {
-    struct sha256_ctx sha;sha256_init(&sha);uint8_t a[512],b[512];
-    uint64_t bytes=(uint64_t)count*NL_INTENT_BYTES;
-    for (uint64_t off=0;off<bytes;off+=512) {
-        int e=j->io.read(j->io.ctx,NL_LOG0,off,a,512);if (e) return e;
-        e=j->io.read(j->io.ctx,NL_LOG1,off,b,512);if (e) return e;
-        if (memcmp(a,b,512)) return -FS_EUCLEAN;
-        sha256_update(&sha,a,512);
+    uint8_t *a=fs_contig_alloc(NL_INTENT_BYTES),*b=fs_contig_alloc(NL_INTENT_BYTES);
+    int e=a && b ? 0 : -FS_ENOMEM;
+    if (!e) sha256("",0,hash);
+    for (unsigned i=0;!e && i<count;i++) {
+        e=j->io.read(j->io.ctx,NL_LOG0,(uint64_t)i*NL_INTENT_BYTES,a,NL_INTENT_BYTES);
+        if (!e) e=j->io.read(j->io.ctx,NL_LOG1,(uint64_t)i*NL_INTENT_BYTES,b,NL_INTENT_BYTES);
+        if (!e && memcmp(a,b,NL_INTENT_BYTES)) e=-FS_EUCLEAN;
+        if (!e) chain(hash,a,hash);
     }
-    sha256_final(&sha,hash);return 0;
+    if (a) fs_contig_free(a,NL_INTENT_BYTES);
+    if (b) fs_contig_free(b,NL_INTENT_BYTES);
+    return e;
 }
 static int blob_hash(struct nl_journal *j,const char *path,uint64_t bytes,uint8_t hash[32]) {
     uint8_t buf[512];struct sha256_ctx sha;sha256_init(&sha);
@@ -181,61 +184,18 @@ static int blob_hash(struct nl_journal *j,const char *path,uint64_t bytes,uint8_
     }
     sha256_final(&sha,hash);return 0;
 }
-static void bundle_path(uint64_t generation,char out[64]) {
-    static const char base[]="/System/Update/NLAY/G";
-    memcpy(out,base,sizeof(base)-1);unsigned at=sizeof(base)-1;
-    for (unsigned i=0;i<16;i++) out[at+i]="0123456789abcdef"[(generation>>((15-i)*4))&15];
-    memcpy(out+at+16,"/BUNDLE",8);
-}
-static int table_check(struct nl_journal *j,const uint8_t *d,const uint8_t *bundle,unsigned index) {
-    static const char *const elements[]={"CALI","CAFR","CPOL","CPRJ"};
-    static const unsigned record_end[]={432,352,288,240};
-    uint64_t bytes=nl_get64(d+96);uint8_t h[512],record[512],sum[32];
-    if (bytes<512 || bytes%512) return -FS_EUCLEAN;
-    int e=j->io.blob(j->io.ctx,(const char *)d,bytes,0,h,512);if (e) return e;
-    if (envelope(h,512,"CTBL",120,j->io.volume) ||
-        memcmp(h+64,elements[index],4) || fs_rd32(h+72)!=512 || !zero(h+76,4) ||
-        nl_get64(h+80)!=(uint64_t)fs_rd32(h+68)*512 || nl_get64(h+80)!=bytes-512 ||
-        memcmp(h+24,bundle+24,24)) return -FS_EUCLEAN;
-    struct sha256_ctx sha;sha256_init(&sha);
-    for (uint64_t off=512;off<bytes;off+=512) {
-        if ((e=j->io.blob(j->io.ctx,(const char *)d,bytes,off,record,512))) return e;
-        if (envelope(record,512,elements[index],record_end[index],j->io.volume) ||
-            memcmp(record+24,bundle+24,24) || (index==2 && !zero(record+236,4)) ||
-            (index==3 && !zero(record+76,4))) return -FS_EUCLEAN;
-        sha256_update(&sha,record,512);
-    }
-    sha256_final(&sha,sum);return memcmp(sum,h+88,32) ? -FS_EUCLEAN : 0;
-}
-static int selection(struct nl_journal *j,const uint8_t *s) {
+/* The selector binds the run's identity (volume, ACCOUNT/OWNER generations,
+ * update) and its inputs; a layout-1 selection also binds the sealed marker
+ * that carries the views. NLAY itself holds the move journal only. */
+static int selection(struct nl_journal *j,const uint8_t *s,bool marker) {
     if (memcmp(s+160,j->io.bridge_sha256,32) || memcmp(s+192,j->io.recovery_sha256,32) ||
         zero(j->io.bridge_sha256,32) || zero(j->io.recovery_sha256,32)) return -FS_EUCLEAN;
-    uint8_t sum[32];
-    for (unsigned i=0;i<2;i++) {
-        const char *path=(const char *)s+224+i*64;uint64_t bytes=0;
-        int e=j->io.size(j->io.ctx,path,&bytes);if (e) return e;
-        if (!bytes || bytes>16u*1024*1024) return -FS_EUCLEAN;
-        if ((e=blob_hash(j,path,bytes,sum))) return e;
-        if (memcmp(sum,s+160+i*32,32)) return -FS_EUCLEAN;
-    }
-    uint8_t *bundle=fs_page_alloc();if (!bundle) return -FS_ENOMEM;
-    int e=0;
-    for (unsigned pass=0;!e && pass<(nl_get64(s+88) ? 2u : 1u);pass++) {
-        uint64_t generation=nl_get64(s+(pass ? 88 : 40));
-        char path[64];bundle_path(generation,path);
-        e=j->io.blob(j->io.ctx,path,4096,0,bundle,4096);
-        if (!e) e=nl_validate(NL_STORAGE_BUNDLE,bundle,4096,j->io.volume);
-        if (!e && (nl_get64(bundle+40)!=generation || (!pass && memcmp(bundle+24,s+24,24)))) e=-FS_EUCLEAN;
-        if (!e && !pass) { sha256(bundle,4096,sum);if (memcmp(sum,s+96,32)) e=-FS_EUCLEAN; }
-        for (unsigned i=0;!e && i<6;i++) {
-            const uint8_t *d=bundle+64+i*104;
-            e=blob_hash(j,(const char *)d,nl_get64(d+96),sum);
-            if (!e && memcmp(sum,d+64,32)) e=-FS_EUCLEAN;
-            if (!e && i>=2) e=table_check(j,d,bundle,i-2);
-        }
-        if (!e) e=j->io.metadata(j->io.ctx,bundle);
-    }
-    fs_page_free(bundle);return e;
+    if (fs_rd32(s+64)!=1 || !marker) return 0;
+    uint64_t bytes=0;uint8_t sum[32];
+    int e=j->io.size(j->io.ctx,NL_MARKER_PATH,&bytes);if (e) return e==-FS_ENOENT ? -FS_EUCLEAN : e;
+    if (!bytes || bytes>65536) return -FS_EUCLEAN;
+    if ((e=blob_hash(j,NL_MARKER_PATH,bytes,sum))) return e;
+    return memcmp(sum,s+96,32) ? -FS_EUCLEAN : 0;
 }
 static int inverse_reference(struct nl_journal *j,const uint8_t *p,unsigned count) {
     uint64_t reference=nl_get64(p+120);if (!reference) return 0;
@@ -268,7 +228,7 @@ static int validate_logs(struct nl_journal *j) {
 int nl_open(struct nl_journal *j,const struct nl_io *io) {
     if (!j || !io || !io->volume || !io->sectors || !io->log_capacity || io->log_capacity>NL_LOG_MAX || io->first_lba>UINT64_MAX-io->sectors ||
         !io->read || !io->write || !io->barrier || !io->sector || !io->pin || !io->proof ||
-        !io->blob || !io->size || !io->metadata) return -FS_EINVAL;
+        !io->blob || !io->size) return -FS_EINVAL;
     struct nl_io saved=*io;
     memset(j,0,sizeof(*j));j->io=saved;
     int e=pair(j,NL_SELECT0,NL_SELECTOR,j->selector,&j->selector_slot);
@@ -287,7 +247,9 @@ int nl_open(struct nl_journal *j,const struct nl_io *io) {
     if (!e) e=hash_logs(j,fs_rd32(j->checkpoint+100),hash);
     if (!e && memcmp(hash,j->checkpoint+136,32)) e=-FS_EUCLEAN;
     if (!e) e=validate_logs(j);
-    if (!e) e=selection(j,j->selector);
+    /* While a newer checkpoint is ahead of the selector (a commit or an
+     * inverse in progress) the marker is being published or withdrawn. */
+    if (!e) e=selection(j,j->selector,nl_get64(j->selector+80)==nl_get64(j->checkpoint+16));
     if (e) return failed(j,e);
     j->opened=true;return 0;
 }
@@ -347,9 +309,10 @@ static int apply(struct nl_journal *j,const uint8_t *p) {
 }
 static int intent_identity(struct nl_journal *j,const uint8_t *p) {
     int e=nl_validate(NL_INTENT,p,NL_INTENT_BYTES,j->io.volume);if (e) return e;
+    /* A rollback also returns objects created during the trial: those
+     * relocations have no forward record to refer to. */
     if (memcmp(p+24,j->checkpoint+24,24) ||
-        (fs_rd32(j->checkpoint+76)==1 ? nl_get64(p+120)!=0 :
-         !nl_get64(p+120) || nl_get64(p+120)>=nl_get64(p+16))) return -FS_EUCLEAN;
+        (fs_rd32(j->checkpoint+76)==1 ? nl_get64(p+120)!=0 : nl_get64(p+120)>=nl_get64(p+16))) return -FS_EUCLEAN;
     return 0;
 }
 int nl_arm(struct nl_journal *j,const uint8_t *p) {
@@ -360,8 +323,6 @@ int nl_arm(struct nl_journal *j,const uint8_t *p) {
     if (state!=NL_PREPARED && state!=NL_MOVING && state!=NL_ROLLING_BACK) return -EPERM;
     if (count>=j->io.log_capacity) return -FS_ENOSPC;
     if (nl_get64(j->checkpoint+16)>UINT64_MAX-2 || nl_get64(p+16)<=nl_get64(j->checkpoint+88)) return -EOVERFLOW;
-    uint8_t retained[32];e=hash_logs(j,count,retained);
-    if (e || memcmp(retained,j->checkpoint+136,32)) return failed(j,e ? e : -FS_EUCLEAN);
     if ((e=intent_identity(j,p)) || (e=patches_check(j,p,true))) return e;
     if ((e=inverse_reference(j,p,count))) return e;
     if ((e=j->io.pin(j->io.ctx,p,true))) return e;
@@ -369,8 +330,8 @@ int nl_arm(struct nl_journal *j,const uint8_t *p) {
     enum nl_file files[]={NL_INTENT0,NL_INTENT1,NL_LOG0,NL_LOG1};
     for (unsigned i=0;!e && i<4;i++) e=checked_write(j,files[i],i>=2 ? (uint64_t)count*NL_INTENT_BYTES : 0,p,NL_INTENT_BYTES);
     uint8_t next[512];memcpy(next,j->checkpoint,512);
-    if (!e) e=hash_logs(j,count+1,next+136);
     if (e) return failed(j,e);
+    chain(j->checkpoint+136,p,next+136);
     fs_wr32(next+72,fs_rd32(next+76)==1 ? NL_MOVING : NL_ROLLING_BACK);
     nl_put64(next+80,nl_get64(p+16));fs_wr32(next+100,count+1);
     if (nl_get64(p+120)) fs_wr32(next+96,fs_rd32(next+96)+1);
@@ -379,8 +340,6 @@ int nl_arm(struct nl_journal *j,const uint8_t *p) {
 int nl_replay(struct nl_journal *j) {
     int e=ready(j);if (e) return e;
     uint64_t pending=nl_get64(j->checkpoint+80);if (!pending) return 0;
-    uint8_t retained[32];e=hash_logs(j,fs_rd32(j->checkpoint+100),retained);
-    if (e || memcmp(retained,j->checkpoint+136,32)) return failed(j,e ? e : -FS_EUCLEAN);
     uint8_t *p=fs_contig_alloc(NL_INTENT_BYTES);if (!p) return -FS_ENOMEM;
     uint8_t *other=fs_contig_alloc(NL_INTENT_BYTES);
     if (!other) { fs_contig_free(p,NL_INTENT_BYTES);return -FS_ENOMEM; }
@@ -419,7 +378,7 @@ int nl_publish(struct nl_journal *j,const uint8_t *s) {
     if (nl_get64(s+80)!=nl_get64(j->checkpoint+16) || memcmp(s+24,j->checkpoint+24,24) ||
         memcmp(s+128,j->checkpoint+104,32) || memcmp(s+96,j->checkpoint+168,32) ||
         fs_rd32(s+72)!=fs_rd32(j->checkpoint+72) || fs_rd32(s+76)!=fs_rd32(j->checkpoint+76)) return -FS_EUCLEAN;
-    if ((e=selection(j,s))) return e;
+    if ((e=selection(j,s,true))) return e;
     unsigned slot=j->selector_slot^1;e=checked_write(j,NL_SELECT0+slot,0,s,512);
     if (e) return failed(j,e);
     memcpy(j->selector,s,512);j->selector_slot=slot;return 0;
@@ -440,7 +399,7 @@ int nl_checkpoint_publish(struct nl_journal *j,const uint8_t *p) {
         !nl_get64(p+32) || zero(p+104,32))) return -FS_EUCLEAN;
     bool next=(from==NL_OLD && to==NL_BRIDGE_STAGED) ||
         (from==NL_BRIDGE_STAGED && to==NL_PREPARED) ||
-        (from==NL_MOVING && to==NL_METADATA_READY) ||
+        ((from==NL_MOVING || from==NL_PREPARED) && to==NL_METADATA_READY) ||
         (from==NL_METADATA_READY && to==NL_TRIAL_NEW) ||
         (from==NL_TRIAL_NEW && to==NL_CONFIRMED_NEW) ||
         ((from>=NL_PREPARED && from<=NL_CONFIRMED_NEW) && to==NL_ROLLBACK_REQUESTED) ||

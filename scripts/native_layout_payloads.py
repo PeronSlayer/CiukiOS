@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGED = '/System/Assets/native-layout/payload-map.json'
+BUNDLED = '/System/Assets/native-layout/bundled.lst'  # one legacy /Programs/<entry> per line, for the kernel planner
 ANCHOR = '/System/Update/NLAY'
 FOLDERS = json.loads((ROOT/'config/native-layout-folders.json').read_text())['folders']
 
@@ -79,7 +80,7 @@ def manifest(sources, *, bundled=()):
     rows, targets = [], {}
     folded = set()
     for old, source in sorted(sources.items(), key=lambda pair: pair[0].casefold()):
-        if old.casefold() == STAGED.casefold():
+        if old.casefold() in (STAGED.casefold(), BUNDLED.casefold()):
             continue
         if old.casefold() in folded:
             raise ValueError('duplicate folded payload path: '+old)
@@ -145,5 +146,11 @@ def stage(sources, folder, *, bundled=(), exclude=()):
     folder = Path(folder); folder.mkdir(parents=True, exist_ok=True)
     target = folder/'payload-map.json'; target.write_bytes(data)
     sources[STAGED] = target
+    # fx-layout-exec: the kernel has no JSON reader; its planner takes the bundled entries from this list.
+    entries = sorted({_path(entry) for entry in bundled}, key=str.casefold)
+    if len(entries) > 96 or any(len(entry) >= 64 for entry in entries):
+        raise ValueError('bundled program list exceeds the kernel planner bounds')
+    listing = folder/'bundled.lst'; listing.write_bytes(''.join(entry+'\n' for entry in entries).encode('ascii'))
+    sources[BUNDLED] = listing
     return dict(active_layout=0, migration_enabled=False, staged_path=STAGED,
                 staged_sha256=hashlib.sha256(data).hexdigest(), staged_bytes=len(data))

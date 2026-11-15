@@ -130,6 +130,12 @@ static int header_line(struct update_header *h, const char *s, size_t n)
         if (!copy_field(h->target_identity, sizeof(h->target_identity), val, v)) return -FS_EINVAL;
         return update_hex_text(h->target_identity, 64) ? 0 : -FS_EINVAL;
     }
+    /* fx-layout-exec: one package installs the bridge and asks for the
+     * migration; a kernel without the executor ignores the key. */
+    if (k == 10 && !__builtin_memcmp(s, "capability", 10)) {
+        if (v == 21 && !__builtin_memcmp(val, "layout-migration=nlm1", 21)) h->layout_migration = true;
+        return 0;
+    }
     return 0; /* unknown keys are for newer tools; the signature covers them */
 }
 /* One space-separated field: [*w, *w + k) with the cursor moved past it and

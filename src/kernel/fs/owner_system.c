@@ -61,6 +61,13 @@ static struct owner_system {
 
 int owner_system_state(void) { return sys.state; }
 uint64_t owner_system_volume(void) { return sys.state==OWNER_SYSTEM_NONE?0:sys.volume; }
+/* fx-layout-exec: the committed OWNER and ACCOUNT generations the update
+ * agent seals into a layout migration request. -EAGAIN: no open store. */
+int owner_system_generations(uint64_t *accounts,uint64_t *owners)
+{
+    if(sys.state!=OWNER_SYSTEM_OPEN) return -EAGAIN;
+    *accounts=sys.store.committed_accounts_high; *owners=sys.store.generation; return 0;
+}
 
 /* ---- protected evidence reads (kernel table, never written here) ---- */
 static int sec_path(const char *name,char out[FS_PATH_BYTES])

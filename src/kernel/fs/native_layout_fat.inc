@@ -14,20 +14,6 @@ uint64_t fat_layout_base(const struct fat_volume *v) {
     }
     return base>=d->capacity || v->sectors>d->capacity-base ? UINT64_MAX : base;
 }
-int fat_layout_measure_free(struct fat_volume *v,uint32_t *out) {
-    if(!v || !out || !v->mounted || v->type!=32 || v->fats<2) return -FS_EINVAL;
-    uint64_t sequence=v->mutation_sequence;uint32_t media=v->dev->media_generation,free=0;
-    for(uint32_t c=2;c<v->clusters+2;c++) {
-        uint32_t value;int e=get_copy(v,0,c,&value);if(e) return e;
-        for(unsigned copy=1;copy<v->fats;copy++) {
-            uint32_t other;e=get_copy(v,copy,c,&other);if(e) return e;
-            if(value!=other) return -FS_EUCLEAN;
-        }
-        if(!value) free++;
-    }
-    if(sequence!=v->mutation_sequence || media!=v->dev->media_generation || v->dev->quarantined) return -FS_EAGAIN;
-    *out=free;return 0;
-}
 void fat_layout_refresh(struct fat_volume *v) {
     cache_invalidate(v->cache,v->dev,false);
     if (v->prepare_cache) memset(v->prepare_cache->count,0,sizeof(v->prepare_cache->count));
@@ -98,6 +84,25 @@ int fat_layout_file_sector(struct fat_volume *v,const struct fat_entry *file,uin
     uint32_t c;int e=chain_at(v,file->first,offset/(512u*v->spc),&c);if (e) return e;
     uint64_t base=fat_layout_base(v);if (base==UINT64_MAX) return -FS_EIO;
     *lba=base+cluster_sector(v,c)+(offset/512)%v->spc;return 0;
+}
+/* The file's chain as runs of consecutive sectors, walked once: count them
+ * with out==0, then fill. Chains were proved by fat_layout_files_check. */
+int fat_layout_file_extents(struct fat_volume *v,const struct fat_entry *file,struct nl_extent *out,unsigned capacity,unsigned *count) {
+    uint64_t base=fat_layout_base(v),end=0;if (base==UINT64_MAX) return -FS_EIO;
+    uint32_t clusters=(file->size-1)/(512u*v->spc)+1,c=file->first;unsigned used=0;
+    for (uint32_t at=0;at<clusters;at++) {
+        if (!valid(v,c)) return -FS_EUCLEAN;
+        uint64_t lba=base+cluster_sector(v,c);
+        if (used && lba==end) { if (out) out[used-1].count+=v->spc; }
+        else {
+            if (out) { if (used==capacity) return -FS_ENOSPC;out[used]=(struct nl_extent){lba,at*v->spc,v->spc}; }
+            used++;
+        }
+        end=lba+v->spc;
+        uint32_t next;int e=get_copy(v,0,c,&next);if (e) return e;
+        c=next;
+    }
+    *count=used;return 0;
 }
 int fat_layout_files_check(struct fat_volume *v,const struct fat_entry files[8]) {
     if (v->type!=32) return -FS_EOPNOTSUPP;
@@ -173,6 +178,47 @@ static int layout_free_slots(struct fat_volume *v,uint32_t parent,unsigned need,
         } else run=0;
     }
     return -FS_ENOSPC;
+}
+/* Long-name slots that name nothing (an ordinary create or delete cut
+ * between its slots leaves them; Microsoft FAT specification, "Long Directory
+ * Entries": a set is valid only directly before its short entry with a
+ * matching checksum). The relocation reads both directories strictly, so they
+ * are freed first, as ScanDisk does. Ordinary cached writes: commit follows. */
+static int layout_orphan(struct fat_volume *v,uint32_t dir,uint32_t from,uint32_t to,unsigned *freed) {
+    for (uint32_t i=from;i<=to;i++) {
+        uint8_t b[32];int e=dir_read(v,dir,i,b);if (e) return e;
+        if (!b[0] || b[0]==0xe5 || b[11]!=15) continue;
+        b[0]=0xe5;if ((e=dir_write(v,dir,i,b))) return e;
+        (*freed)++;
+    }
+    return 0;
+}
+int fat_layout_orphans(struct fat_volume *v,uint32_t dir,unsigned *freed) {
+    int e=writable(v);if (e) return e;
+    if (v->type!=32 || !valid(v,dir)) return -FS_EINVAL;
+    uint32_t start=0,i=0;unsigned expected=0,total=0;uint8_t sum=0,b[32];*freed=0;
+    uint64_t limit=(uint64_t)v->clusters*v->spc*16;
+    for (;i<limit;i++) {
+        e=dir_read(v,dir,i,b);if (e==-FS_ENOENT) break;if (e) return e;
+        if (b[0] && b[0]!=0xe5 && b[11]==15) {
+            unsigned ord=b[0]&31;
+            if (b[0]&64) {
+                if (total && (e=layout_orphan(v,dir,start,i-1,freed))) return e;
+                total=expected=ord;sum=b[13];start=i;
+            }
+            if (!total || !ord || ord>20 || ord!=expected || b[0]&(0x80|0x20) || b[12] || fs_rd16(b+26) || b[13]!=sum) {
+                if ((e=layout_orphan(v,dir,total ? start : i,i,freed))) return e;
+                expected=total=0;continue;
+            }
+            expected--;continue;
+        }
+        bool owner=b[0] && b[0]!=0xe5 && !(b[11]&FAT_ATTR_VOLUME);
+        if (total && !(owner && !expected && sum==checksum(b)) && (e=layout_orphan(v,dir,start,i-1,freed))) return e;
+        expected=total=0;
+        if (!b[0]) break;
+    }
+    if (total && i && (e=layout_orphan(v,dir,start,i-1,freed))) return e;
+    return 0;
 }
 int fat_layout_relocation(struct fat_volume *v,const struct fat_entry *file,
                           uint32_t parent,const char *name,uint8_t *out) {

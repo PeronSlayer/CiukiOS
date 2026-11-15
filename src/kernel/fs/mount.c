@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/storage.h>
 #include "native_layout.h"
+bool native_migrate_hold(void) __attribute__((weak));
 #ifdef FS_HOST
 /* Hosted stdlib/time also define ABI clock/wait macros (disklease.c). */
 #pragma clang diagnostic push
@@ -1634,6 +1635,9 @@ static bool census_owned(struct storage *s,struct storage_volume *v,unsigned d)
 void storage_boot_services_service(struct storage *s)
 {
     if (!s || !s->ready || s->stopped || s->setup_mode) return;
+    /* fx-layout-exec: no log or pagefile is opened on the system volume
+     * until the layout executor has had its turn (it moves their folder). */
+    if (native_migrate_hold && native_migrate_hold()) return;
     if (!__atomic_load_n(&s->bootlog_pending,__ATOMIC_RELAXED) &&
         !__atomic_load_n(&s->pagefile_pending,__ATOMIC_RELAXED)) return;
     const struct system_perf *perf=system_performance ? system_performance() : 0;

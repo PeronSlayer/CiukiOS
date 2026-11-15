@@ -481,7 +481,10 @@ int update_status(struct vfs_table *t, unsigned drive, struct update_status *out
             out->pending_files = w->header.files;
         }
     }
-    if (!join(w->a, drive, UPDATE_ROLLBACK_MANIFEST, 0) && exists(w, w->a, 0)) out->rollback_set = true;
+    if (!join(w->a, drive, UPDATE_ROLLBACK_MANIFEST, 0) && exists(w, w->a, 0)) {
+        out->rollback_set = true;
+        if (!load_manifest(w, UPDATE_ROLLBACK_MANIFEST)) out->layout_migration = w->header.layout_migration;
+    }
     work_free(w);
     return 0;
 }

@@ -42,14 +42,8 @@ class NativeAccountTests(unittest.TestCase):
                         '-I', str(ROOT / 'sdk/private'), '-I', str(ROOT / 'src/kernel/include'),
                         *[str(ROOT / name) for name in sources], '-pthread', '-o', str(cls.accounts)],
                        check=True, env=cls.env)
-        cls.reader = Path(cls.tmp.name) / 'allocation-reader'
-        reader_sources = ['tests/host/security/native_allocations_test.c','src/kernel/lib/sha256.c',
-                          *['src/kernel/fs/'+name+'.c' for name in
-                            ('native_layout_wire','native_layout_tables','native_folders','path')]]
-        subprocess.run(['clang', *WARN, '-D_POSIX_C_SOURCE=200809L', '-DFS_HOST', *SANITIZE,
-                        '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-                        '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'src/kernel/fs'),
-                        *[str(ROOT/name) for name in reader_sources],'-o',str(cls.reader)],check=True,env=cls.env)
+        # fx-layout-exec E-8: the kernel's CTBL/CAFR reader is retired; the
+        # independent Python decoder below is the oracle of ACCOUNT's table.
 
     def run_case(self, name, *args):
         result = subprocess.run([str(self.accounts), name, *map(str, args)], text=True, capture_output=True,
@@ -81,11 +75,7 @@ class NativeAccountTests(unittest.TestCase):
             self.assertEqual(row['volume'], header['volume'])
             self.assertEqual(row['generation'], header['generation'])
         print('L5 CAFR: independent wire decode, original login, retained deleted roots and OWNER stamps PASS', flush=True)
-        decoded = subprocess.run([str(self.reader), str(table)], text=True, capture_output=True, env=self.env, timeout=60)
-        print(decoded.stdout,end='',flush=True)
-        self.assertIn('L5 production CAFR reader:',decoded.stdout,decoded.stdout+decoded.stderr)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(decoded.returncode,0,decoded.stdout+decoded.stderr)
         self.assertIn('PASS', result.stdout)
 
     def test_create_power_cuts(self):
