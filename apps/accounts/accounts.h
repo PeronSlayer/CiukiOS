@@ -153,6 +153,7 @@ int acct_owner_requests(struct acct_store *, const struct acct_db *,
  * OWNER's root_occupied (records, reservations, retired roots and the real
  * directory) joined to the roots already chosen in the same batch. */
 int acct_store_layout(struct acct_store *);
+int acct_store_allocations(struct acct_store *, const struct acct_db *);
 int acct_store_profile_root(struct acct_store *, uint32_t uid, const char *login,
                             const struct acct_root_names *batch, char out[64]);
 

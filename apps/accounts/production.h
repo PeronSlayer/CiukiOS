@@ -50,6 +50,8 @@ struct acct_tree_io {
     int (*remove)(void *, const char *);                      /* regular file */
     int (*rmdir)(void *, const char *);                       /* empty directory */
     int (*sync)(void *, const char *);                        /* file or directory durable */
+    int (*short_name)(void *, const char *, uint8_t out[11]); /* actual FAT alias, never predicted */
+    int (*profile_fixup)(void *,const char *root,const char *marker,size_t bytes);
 };
 int acct_tree_posix(struct acct_tree_io *out);
 /* The OWNER role's endpoint over the role-bound OWNER link (service 3) of

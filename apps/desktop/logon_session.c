@@ -103,6 +103,7 @@ void desk_logon_profile(struct desktop *d)
     const char *root=getenv("CIUKI_PROFILE"), *home=getenv("HOME"), *settings=getenv("CIUKI_PROFILE_SETTINGS");
     const char *committed=profile_root_path();
     if(!root || !committed || strcmp(root,committed)) root=NULL;
+    if (profile_native(root)) (void)users_profile_at(p,"",root);
     if (root) (void)copy_path(p->root,sizeof(p->root),root,"");
     if (root && home && !strncmp(home,root,strlen(root)) && home[strlen(root)]=='/' && !strstr(home,"/..")) (void)copy_path(p->documents,sizeof(p->documents),home,"");
     else if (root) (void)copy_path(p->documents,sizeof(p->documents),root,"/Documents");

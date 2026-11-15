@@ -3,6 +3,7 @@
  * production libdeskui recent-list parser; files in a host directory.
  * SPDX-License-Identifier: MIT */
 #include "link_fixup.h"
+#include "../../../apps/accounts/profile_fixup.h"
 #include "../libdeskui/recent.h"
 #include <assert.h>
 #define CHECK(x) do { checks++; if(!(x)) { fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x); abort(); } } while(0)
@@ -46,6 +47,7 @@ static size_t get(const char *root,const char *name,void *bytes,size_t cap)
 }
 int main(int argc,char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     CHECK(argc==2);
     /* 1. Paths: whole components, either separator, case-insensitive, the
      *    longest old root, spelling kept; nothing outside the map moves. */
@@ -180,6 +182,39 @@ int main(int argc,char **argv)
         k=get(root,"Locked/Game.lnk",now,sizeof(now)); CHECK(k==an && !memcmp(now,a,an));
     }
     CHECK(!chmod(path,0700));
-    printf("PASS link fix-up files: tree walk, atomic replacement, reports, opaque files untouched, idempotent; checks=%u\n",checks);
+    /* The production ACCOUNT caller parses the sealed map, walks the
+     * committed profile and updates its relocated Recent list. */
+    snprintf(path,sizeof(path),"%s/Native",root);CHECK(!mkdir(path,0700));
+    snprintf(path,sizeof(path),"%s/Native/Desktop",root);CHECK(!mkdir(path,0700));
+    snprintf(path,sizeof(path),"%s/Native/Recent",root);CHECK(!mkdir(path,0700));
+    put(root,"Native/Desktop/Game.lnk",a,an);put(root,"Native/Recent/recent.lst",recent,sizeof(recent)-1);
+    static const char marker[]="CIUKI-NATIVE-LAYOUT 1\n"
+        "view\t/Windows/Profiles/u00000001/Documents/Desktop\t/CiukiOS/Users/Alice/Desktop\n"
+        "view\t/Windows/Profiles/u00000001\t/CiukiOS/Users/Alice\n"
+        "view\t/Documents\t/CiukiOS/Shared/Documents\nend\n";
+    snprintf(path,sizeof(path),"%s/Native",root);memset(&report,0,sizeof(report));
+    CHECK(!acct_profile_fixup_at(path,"/CiukiOS/Users/Alice",marker,sizeof(marker)-1,&report));
+    CHECK(report.modified==2 && !report.failed);
+    k=get(root,"Native/Desktop/Game.lnk",now,sizeof(now));
+    CHECK(desk_link_decode(now,(unsigned)k,&r) && !strcmp(r.directory,"/CiukiOS/Users/Alice/Documents/Game"));
+    k=get(root,"Native/Recent/recent.lst",text,sizeof(text));CHECK(k==sizeof(expected)-1 && !memcmp(text,expected,k));
+    CHECK(!acct_profile_fixup_at(path,"/CiukiOS/Users/Alice",marker,sizeof(marker)-1,&report) && !report.modified);
+    CHECK(acct_profile_fixup_at(path,"/CiukiOS/Users/Alice",marker,sizeof(marker)-2,&report)==-EINVAL);
+    snprintf(path,sizeof(path),"%s/Native/Desktop/Game.lnk",root);CHECK(!unlink(path));
+    snprintf(path,sizeof(path),"%s/Native",root);
+    CHECK(!acct_profile_fixup_at(path,"/CiukiOS/Users/Alice",marker,sizeof(marker)-1,&report));
+    k=get(root,"Native/Desktop/Game.lnk",now,sizeof(now));CHECK(desk_link_decode(now,(unsigned)k,&r));
+    CHECK(!strcmp(r.directory,"/CiukiOS/Users/Alice/Documents/Game"));
+    snprintf(path,sizeof(path),"%s/Native/Desktop/Game.lnk",root);
+    CHECK(!nl_fix_rollback_file(path));k=get(root,"Native/Desktop/Game.lnk",now,sizeof(now));CHECK(k==an && !memcmp(now,a,an));
+    CHECK(!nl_fix_rollback_file(path)); /* inverse is idempotent */
+    CHECK(nl_fix_link_file(map,MAPS,path)>0);
+    put(root,"Native/Desktop/Game.lnk","user edit",9);
+    CHECK(nl_fix_rollback_file(path)==-ESTALE);k=get(root,"Native/Desktop/Game.lnk",now,sizeof(now));CHECK(k==9 && !memcmp(now,"user edit",9));
+    put(root,"Native/Desktop/Corrupt.lnk",a,an);put(root,"Native/Desktop/Corrupt.lnk.nlb","partial",7);
+    snprintf(path,sizeof(path),"%s/Native/Desktop/Corrupt.lnk",root);
+    CHECK(nl_fix_link_file(map,MAPS,path)==-EIO);
+    k=get(root,"Native/Desktop/Corrupt.lnk",now,sizeof(now));CHECK(k==an && !memcmp(now,a,an));
+    printf("PASS link fix-up files: tree walk, retained replacement, reports, opaque files untouched, idempotent; checks=%u\n",checks);
     return 0;
 }

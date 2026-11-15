@@ -199,6 +199,37 @@ static int read_whole(const struct acct_tree_io *t, const char *path, uint8_t *p
     }
     return 0;
 }
+static int k_profile_names(void *ctx,const char *root,uint8_t short_name[11],char old_root[64])
+{
+    struct acct_owner_link *l=ctx;const struct acct_tree_io *t=l->tree;
+    if(!t->short_name || !nl_location_native_path(root)) return -EINVAL;
+    memset(old_root,0,64);
+    int e=t->short_name(t->ctx,root,short_name);if(e) return e;
+    const char *marker="/System/Update/NATIVE.LAY";int directory=0;uint64_t n=0;
+    e=t->inspect(t->ctx,marker,&directory,&n);if(e) return e;
+    if(directory || n<25 || n>65536) return -EIO;
+    char *text=malloc((size_t)n+1);if(!text) return -ENOMEM;
+    e=read_whole(t,marker,(uint8_t *)text,(size_t)n);text[n]=0;
+    if(!e && (memcmp(text,"CIUKI-NATIVE-LAYOUT 1\n",22) || memchr(text,0,(size_t)n))) e=-EIO;
+    for(char *line=text;!e && *line;) {
+        char *end=strchr(line,'\n');if(!end) { e=-EIO;break; }*end=0;
+        char *tab=NULL;
+        if(!strncmp(line,"view\t/Windows/Profiles/",23)) {
+            char *target=strchr(line+5,'\t');
+            if(!target) { e=-EIO;break; }tab=target;*target++=0;
+            const char *source=line+5;
+            if(!strcmp(target,root) && !strchr(source+18,'/')) {
+                size_t length=strlen(source);
+                if(length>=64 || (old_root[0] && strcmp(old_root,source))) { e=-EIO;break; }
+                memcpy(old_root,source,length+1);
+            }
+        }
+        if(tab) *tab='\t';*end='\n';
+        line=end+1;
+    }
+    if(!e) e=t->profile_fixup?t->profile_fixup(t->ctx,root,text,(size_t)n):-ENOSYS;
+    free(text);return e;
+}
 /* The candidate image goes through OWNER's SYSTEM-only snapshot file; the
  * reply's size and digest authenticate the bytes read back here. */
 static int k_snapshot(void *ctx, const struct acct_db *d, uint64_t high, uint32_t uid_high, void *out, size_t cap,
@@ -592,7 +623,7 @@ int acct_owner_kernel(struct acct_owner_link *l, const struct acct_tree_io *tree
     *out=(struct acct_owner){ .ctx=l, .real=1, .authenticate=k_authenticate, .generation=k_generation,
         .binding=k_binding, .root_occupied=k_root_occupied, .stage=k_stage, .tree_digest=k_tree_digest,
         .validate_stage=k_validate_stage, .snapshot=k_snapshot, .recover_orphans=k_recover_orphans,
-        .checkpoint_floor=k_checkpoint_floor, .call=k_call, .layout=k_layout };
+        .checkpoint_floor=k_checkpoint_floor, .call=k_call, .layout=k_layout, .profile_names=k_profile_names };
     return 0;
 }
 

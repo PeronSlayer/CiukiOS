@@ -478,6 +478,17 @@ void fake_destroy(struct fake *f)
     for(unsigned i=0;i<FAKE_FILES;++i) { free(f->files[i].data); free(f->files[i].durable_data); }
     free(f->owners);
 }
+/* The fixture filesystem assigns each profile this explicit SFN. Production
+ * obtains it through file-info; no production alias algorithm is modelled. */
+static int profile_names(void *ctx,const char *root,uint8_t out[11],char old_root[64])
+{
+    struct fake *f=ctx;
+    for(unsigned i=0;i<f->profile_count;i++) if(!strcmp(f->profiles[i].root,root)) {
+        char name[9];snprintf(name,sizeof(name),"%08X",f->profiles[i].uid);
+        memcpy(out,name,8);memset(out+8,' ',3);memset(old_root,0,64);return 0;
+    }
+    return -ENOENT;
+}
 struct acct_store fake_store(struct fake *f)
 {
     struct acct_store s = {0};
@@ -488,7 +499,7 @@ struct acct_store fake_store(struct fake *f)
         .picture_valid=picture,.auth_binding=auth_binding,.gate_state=gate_state,.role_generations=roles,.auth_outcome=outcome,.enrollment_authorized=enrollment_authorized,
         .session_lock=session_lock,.service_link=service_link,.exchange_begin=exchange_begin,.deliver_reply=deliver_reply,.exchange_end=exchange_end};
     s.owner = (struct acct_owner){.ctx=f,.authenticate=owner_auth,.generation=generation,.binding=binding,.root_occupied=root_occupied,.stage=stage,.tree_digest=tree_digest,.validate_stage=validate_stage,
-        .snapshot=snapshot,.recover_orphans=orphans,.checkpoint_floor=owner_floor,.call=owner_call,.layout=owner_layout};
+        .snapshot=snapshot,.recover_orphans=orphans,.checkpoint_floor=owner_floor,.call=owner_call,.layout=owner_layout,.profile_names=profile_names};
     return s;
 }
 void fake_powercut(struct fake *f)

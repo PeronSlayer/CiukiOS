@@ -36,7 +36,7 @@ ACCOUNTS = {'/Windows/Profiles/u000003e8': (1000, 'CiukiAdministrator'),
             '/Windows/Profiles/u000003e9': (1001, 'CiukiUser'),
             '/Windows/Profiles/u000001f5': (501, 'Guest')}
 BUNDLED = ['/Programs/terminal', '/Programs/files', '/Programs/desktop']
-PERSONAL = ['Documents/notes.txt', 'Documents/Desktop/Quake III.lnk', 'Documents/Desktop/Readme.txt',
+PERSONAL = ['Documents/notes.txt', 'Documents/recent.lst', 'Documents/Desktop/Quake III.lnk', 'Documents/Desktop/Readme.txt',
             'Documents/Saves/DOOM/DOOMSAV0.DSG', 'Documents/Pictures/ciuki.png', 'Documents/Music/song.mid',
             'Documents/weird name (1).txt', 'Application Data/Telegram Desktop/tdata/key_datas',
             'Application Data/Telegram Desktop/tdata/D877F783D5D3EF8C/map0',
@@ -123,6 +123,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(migrate.report(plan), migrate.report(again))
         moves = {source: target for kind, source, *rest in plan.operations if kind == 'move' for target in rest}
         expect = {
+            '/Windows/Profiles/u000003e9/Documents/recent.lst': '/CiukiOS/Users/CiukiUser/Recent/recent.lst',
             '/Windows/Profiles/u000003e9/Documents/Desktop': '/CiukiOS/Users/CiukiUser/Desktop',
             '/Windows/Profiles/u000003e9/Application Data': '/CiukiOS/Users/CiukiUser/AppData/Roaming',
             '/Windows/Profiles/u000003e9/Local Settings/Temp': '/CiukiOS/Users/CiukiUser/AppData/Local/Temp',
@@ -161,6 +162,17 @@ class MigrationTests(unittest.TestCase):
         occupied = migrate.Plan(entries + [('/Windows/Desktop/Welcome.lnk', False)], ACCOUNTS, BUNDLED).run()
         self.assertEqual([(b['code'], b['target']) for b in occupied.blockers], [('occupied', '/CiukiOS/Shared/Desktop/Welcome.lnk')])
         self.assertEqual(occupied.operations, [])
+        recent = migrate.Plan(entries + [('/Windows/Profiles/u000003e9/Recent', True),
+                                         ('/Windows/Profiles/u000003e9/Recent/recent.lst', False)],
+                              ACCOUNTS, BUNDLED).run()
+        self.assertTrue(any(b['code'] == 'occupied' and b['target'] ==
+                            '/CiukiOS/Users/CiukiUser/Recent/recent.lst' for b in recent.blockers))
+        self.assertEqual(recent.operations, [])
+        # A directory called recent.lst is ordinary user data, not the index.
+        folder = migrate.Plan([('/Windows/Profiles/u000003e9/Documents/recent.lst', True),
+                               ('/Windows/Profiles/u000003e9/Documents/recent.lst/keep.txt', False)], ACCOUNTS, BUNDLED)
+        self.assertEqual(folder.target('/Windows/Profiles/u000003e9/Documents/recent.lst'),
+                         '/CiukiOS/Users/CiukiUser/Documents/recent.lst')
         # A third-party program named like a bundled one would be merged into the system's: refused.
         collision = migrate.Plan(entries + [('/Program Files/NetSurfExtra', True), ('/Program Files/NetSurfExtra/readme.txt', False)],
                                  ACCOUNTS, BUNDLED).run()

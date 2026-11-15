@@ -28,6 +28,7 @@ enum st_expect { ST_DENY = 0, ST_ALLOW = 1, ST_NOT_ATTEMPTED = 2 };
 #define ST_GROUPS_MAX 8u
 #define ST_LINE_MAX 200u
 #define ST_FOLDER_MAX 31u
+#define ST_PROFILE_LEAF 41u /* allocated login plus the optional uid suffix */
 
 struct st_identity {
     uint32_t uid, gid, session, count;

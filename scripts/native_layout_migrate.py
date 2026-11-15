@@ -70,6 +70,10 @@ class Plan:
         for old, new in self.accounts.values():
             if _inside(path, old):
                 rest = path[len(old):]
+                # Only the shell's managed file moves. An unrelated directory
+                # with this name and its children retain their relative names.
+                if rest.casefold() == '/documents/recent.lst' and not self.kind.get(path.casefold(), (None, True))[1]:
+                    return new + '/Recent/recent.lst'
                 for legacy, native in SUFFIXES:
                     if _inside(rest, legacy):
                         return new + native + rest[len(legacy):]

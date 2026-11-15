@@ -24,6 +24,7 @@ class LinkFixupTests(unittest.TestCase):
                             '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include'),
                             '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'),
                             str(ROOT / 'tests/host/desktop/link_fixup_test.c'), str(ROOT / 'apps/libdeskui/recent.c'),
+                            str(ROOT / 'src/kernel/lib/sha256.c'),
                             '-o', str(binary)], check=True, env=env)
             work = folder / 'tree'
             work.mkdir()
