@@ -17,6 +17,15 @@ group_native_layout() {
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_readers.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_plan.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_payloads.py"
+    # fx-layout round 3: installed view table, boot decision, native policy,
+    # account roots, image placement and the L5 consumers.
+    nice -n 19 python3 -B "$root/tests/host/security/test_native_namespace.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_image.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_migrate.py"
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.security.test_native_accounts)
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.win32.test_native_session)
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_native_folders)
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_link_fixup)
 }
 if [[ ${1:-} == --native-layout ]]; then
     host_run_group native-layout group_native_layout

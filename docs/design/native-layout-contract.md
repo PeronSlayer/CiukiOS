@@ -243,6 +243,7 @@ semantics remain those in `security_policy.c:242–278`.
 | `/Program Files` | PROGRAM |
 | `/CIUKILDR` | SEALED |
 | `/BOOT.CFG` | SEALED |
+| `/System` | SEALED |
 
 The 46 rules require **49 nodes including node zero**. At 48 the production
 policy_rule_add refuses ENOSPC and restores the pre-call count. The minimal
@@ -257,6 +258,11 @@ are 68-byte rules, 4392-byte volumes and a 128-byte automatic node array at
 64, versus 3304/96 bytes at 48: **1088 resident bytes per volume and 32 stack
 bytes** additional. Host x86-64 volume size at 64 is 4400 bytes. Only the
 legacy table is installed by production initialization.
+
+Round 3 amendment (fx-layout R3-1): the pinned bootstrap anchor `/System`
+(loader inputs, `Update`, `Rollback`) is SEALED, so the set is **47 rules and
+50 nodes**; the 64-node capacity and the measured structure sizes above are
+unchanged.
 
 This is not measured free hardware memory or authority to change memory
 limits. The host experiment also records the installed legacy table count.

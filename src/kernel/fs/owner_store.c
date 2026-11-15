@@ -2,6 +2,7 @@
  * A bad committed snapshot closes recovery, never falls back to older owners.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "owner_internal.h"
+#include "native_layout_names.h"
 #define STORE_HEADER 224u
 #define RECORD_BYTES 160u
 #ifdef FS_HOST
@@ -26,7 +27,7 @@ static int record_get(struct owner_store *s,struct owner_record *r,const uint8_t
     if(!b->key || b->key>s->key_high || !b->locator || b->locator>s->locator_high ||
        !b->generation || b->generation>s->generation_high || b->volume!=s->volume ||
        (b->uid!=500 && b->uid!=501 && (b->uid<1000 || b->uid==UINT32_MAX) && (profile || b->uid!=0)) ||
-       !opadded(p+40,64) || (profile && !owner_profile_path(b->path)) ||
+       !opadded(p+40,64) || (profile && !owner_profile_root(b->path)) ||
        b->action<1 || b->action>3 || fs_rd32(p+144)>3 || !ozero(p+104,8) || !ozero(p+148,12)) return -EIO;
     return 0;
 }
@@ -93,7 +94,8 @@ static int store_decode(struct owner_store *s,uint8_t *p,size_t n)
         for(unsigned j=0;j<i;j++) {
             const struct owner_record *old=j<s->profile_count?&s->profiles[j]:&s->roots[j-s->profile_count];
             if(old->binding.key==r->binding.key || old->binding.locator==r->binding.locator ||
-               (i<s->profile_count && (old->binding.uid==r->binding.uid || osame(old->binding.path,r->binding.path)))) return -EIO;
+               (i<s->profile_count && (old->binding.uid==r->binding.uid ||
+                (owner_layout()?nl_name_fold_equal(old->binding.path,r->binding.path):osame(old->binding.path,r->binding.path))))) return -EIO;
         }
     }
     /* Active proofs precede the receipt vector. Their count is in the

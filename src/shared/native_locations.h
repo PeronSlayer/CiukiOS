@@ -72,4 +72,17 @@ static inline bool nl_location_native_root(const char root[64])
     }
     return true;
 }
+/* fx-layout L5 (additive): the same shape test for a NUL-terminated string
+ * in a buffer of any size (an environment value, a wire field copied out).
+ * Syntax only, as above. */
+static inline bool nl_location_native_path(const char *root)
+{
+    char padded[64]={0};
+    size_t n=0;
+    if(!root) return false;
+    while(n<sizeof(padded) && root[n]) n++;
+    if(n>=sizeof(padded)) return false;
+    for(size_t i=0;i<n;i++) padded[i]=root[i];
+    return nl_location_native_root(padded);
+}
 #endif

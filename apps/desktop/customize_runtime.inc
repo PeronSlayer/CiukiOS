@@ -21,40 +21,45 @@ static struct custom_worker custom_worker;
 static int custom_seed(struct custom_worker *w)
 {
     /* Once only: deleted default shortcuts must stay deleted after a restart. */
-    char marker[CFG_PATH_MAX]; sh_join(marker,sizeof(marker),SH_START_FOLDER,".g20-seeded");
+    char marker[CFG_PATH_MAX]; sh_join(marker,sizeof(marker),sh_start_folder(),".g20-seeded");
+    /* fx-layout L5: the session's All Users Programs folder (contract 36). */
+    const char *programs=sh_programs_folder(); char group_path[CFG_PATH_MAX],quick[CFG_PATH_MAX],links[CFG_PATH_MAX];
     struct stat st; int previously_seeded=!stat(marker,&st);
     /* Add the disk-tool links once to existing profiles as well. Keep a
      * separate marker so deleting a link continues to be respected. */
     int installed=0;
     for (unsigned k=0;k<w->seed_count;k++) if (!strcmp(w->seed_programs[k].name,"files")) installed=1;
     if (installed) {
-        int r=sh_disk_tools_seed(w->user_programs[0] ? w->user_programs : SH_PROGRAMS_FOLDER);
+        int r=sh_disk_tools_seed(w->user_programs[0] ? w->user_programs : programs);
         if (r) return r;
     }
     if (previously_seeded) return 0;
-    int error=sh_mkdirs(SH_PROGRAMS_FOLDER);
+    int error=sh_mkdirs(programs);
     for (unsigned k=0;k<w->seed_count && !error;k++) {
         const char *category=desk_program_category(w->seed_programs[k].name);
         if (!strcmp(category,"hidden")) continue;   /* U6-4: no default sectest shortcut */
         const char *group=!strcmp(category,"accessories") ? "Accessories" : !strcmp(category,"system-tools") ? "Accessories/System Tools" : !strcmp(category,"developer") ? "Developer" : !strcmp(category,"games") ? "Games/Classic Games" : ""; /* l10n-ignore */
         char folder[CFG_PATH_MAX];
-        if (sh_join(folder,sizeof(folder),SH_PROGRAMS_FOLDER,group)) { error=-ENAMETOOLONG;break; }
+        if (sh_join(folder,sizeof(folder),programs,group)) { error=-ENAMETOOLONG;break; }
         int r=sh_shortcut_add(folder,w->seed_programs[k].path,desk_program_menu_label(w->seed_programs[k].name),NULL);
         if (r && r!=-EEXIST) error=r;
     }
+    if (!error && sh_join(group_path,sizeof(group_path),programs,"Accessories")) error=-ENAMETOOLONG;
     if (!error) {
-        int r=sh_shortcut_add(SH_PROGRAMS_FOLDER "/Accessories","C:\\WINDOWS\\CDPLAYER.EXE","CD Player",NULL); /* l10n-ignore */
+        int r=sh_shortcut_add(group_path,"C:\\WINDOWS\\CDPLAYER.EXE","CD Player",NULL); /* l10n-ignore */
         if (r && r!=-EEXIST) error=r;
     }
-    if (!error) error=sh_mkdirs(SH_PROGRAMS_FOLDER "/Games");
+    if (!error && sh_join(group_path,sizeof(group_path),programs,"Games")) error=-ENAMETOOLONG;
+    if (!error) error=sh_mkdirs(group_path);
     for (unsigned k=0;k<DESK_GAME_COUNT && !error;k++) {
         char args[512];snprintf(args,sizeof(args),"\"--name=%s\" \"%s\"",desk_games[k].title,desk_games[k].command); /* l10n-ignore */
-        int r=sh_shortcut_add(SH_PROGRAMS_FOLDER "/Games","/Programs/dosbox",desk_games[k].label,args);
+        int r=sh_shortcut_add(group_path,"/Programs/dosbox",desk_games[k].label,args);
         if (r && r!=-EEXIST) error=r;
     }
-    if (!error) error=sh_mkdirs(SH_PROGRAMS_FOLDER "/StartUp");
-    if (!error) error=sh_mkdirs(SH_QUICK_FOLDER);
-    if (!error) error=sh_mkdirs(SH_LINKS_FOLDER);
+    if (!error && sh_join(group_path,sizeof(group_path),programs,"StartUp")) error=-ENAMETOOLONG;
+    if (!error) error=sh_mkdirs(group_path);
+    if (!error) error=sh_mkdirs(sh_quick_folder(quick,sizeof(quick)));
+    if (!error) error=sh_mkdirs(sh_links_folder(links,sizeof(links)));
     if (!error) error=sh_write_atomic(marker,"1\n",2);
     return error;
 }

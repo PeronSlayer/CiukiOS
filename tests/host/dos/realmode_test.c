@@ -104,5 +104,21 @@ int main(int argc,char **argv)
     assert(strstr(bat,"SET COMSPEC=C:\\SYSTEM\\DOS\\IT\\COMMAND.COM\r\n"));free(cfg);free(bat);
     assert(!ciuki_intl_set_language("en"));assert(!dosbox_real_selection(0));
     italian_shell=1;execute(argv[1],1,0);italian_shell=0;
+    /* fx-layout L5: a native session. COMSPEC, SHELL and PATH stay on the
+     * physical DOS anchor C:\\SYSTEM\\DOS; DOSSTART.BAT is looked up in the
+     * Windows directory's physical backing folder, 8.3 components only. */
+    assert(!dosbox_real_selection(0));
+    assert(!setenv("USERPROFILE","/CiukiOS/Users/Alice",1));
+    assert(!dosbox_real_prepare(""));cfg=read_text(DOSBOX_REAL_DIR "/CONFIG.SYS");bat=read_text(DOSBOX_REAL_DIR "/AUTOEXEC.BAT");
+    assert(strstr(cfg,"\r\nSHELL=C:\\SYSTEM\\DOS\\REALDOS.COM\r\n"));
+    assert(strstr(bat,"@ECHO OFF\r\nSET COMSPEC=C:\\SYSTEM\\DOS\\COMMAND.COM\r\nPATH C:\\SYSTEM\\DOS;%PATH%\r\n"));
+    assert(strstr(bat,"IF EXIST C:\\CIUKIOS\\SYSTEM\\COMPAT\\WINDOWS\\DOSSTART.BAT CALL C:\\CIUKIOS\\SYSTEM\\COMPAT\\WINDOWS\\DOSSTART.BAT\r\n"
+                      "IF NOT EXIST C:\\CIUKIOS\\SYSTEM\\COMPAT\\WINDOWS\\DOSSTART.BAT IF EXIST C:\\DOSSTART.BAT CALL C:\\DOSSTART.BAT\r\n"));
+    assert(!strstr(bat,"C:\\WINDOWS\\"));free(cfg);free(bat);
+    assert(!unsetenv("USERPROFILE"));assert(!dosbox_real_selection(0));
+    assert(!dosbox_real_prepare(""));bat=read_text(DOSBOX_REAL_DIR "/AUTOEXEC.BAT");
+    assert(strstr(bat,"IF EXIST C:\\WINDOWS\\DOSSTART.BAT CALL C:\\WINDOWS\\DOSSTART.BAT\r\n") && !strstr(bat,"CIUKIOS"));free(bat);
+    assert(!dosbox_real_selection(0));
+    puts("PASS fx-layout real DOS on a native session: physical DOS anchor kept, DOSSTART in the Windows backing folder, layout 0 unchanged");
     puts("PASS real DOS: custom DEVICE/config/autoexec, global DOSSTART, unchanged root files, one-shot, missing payload, EXIT/program end/WIN flush before BIOS reset; Italian COUNTRY=039 and IT shell");return 0;
 }

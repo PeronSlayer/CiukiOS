@@ -145,7 +145,7 @@ class NativeLayoutInventoryTests(unittest.TestCase):
                     ("src/kernel/fs/security_policy.c", "owner-policy"),
                     ("src/kernel/proc/spawn.c", "windows-path"),
                     ("src/kernel/vm/dos_identity.c", "windows-path"),
-                    ("apps/accounts/owner_kernel.c", "profile-number"),
+                    ("apps/accounts/codec.c", "profile-assumption"),  # fx-layout round 3: the one root writer
                     ("sdk/win16/ui/export_table.inc", "shell-folder-api"),
                     ("sdk/win32/shell/folders.c", "windows-path"),
                     ("apps/w32srv/storage.c", "shell-folder-api"),

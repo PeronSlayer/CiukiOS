@@ -7,6 +7,7 @@
 #include <string.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include "profile_path.h"
 #include "../../src/shared/native_locations.h"
 static inline const char *profile_home(void)
 {
@@ -19,8 +20,30 @@ static inline const char *profile_settings(void)
     const char *s=getenv("CIUKI_SETTINGS");
     return s && s[0]=='/' && strlen(s)<128 ? s : "/system/settings/desktop.cfg";
 }
+#include <strings.h>
+/* fx-layout L5: the session's layout, from its committed profile root
+ * (docs/validation/fx-layout.md R3-5). Declared below. */
+static inline const char *profile_root_path(void);
+static inline bool profile_native(const char *root);
+/* <Documents>/<child> on a layout-0 session. On a native session the
+ * folders Windows 98 kept inside My Documents are the profile's own
+ * (contract folder table: Desktop 5, Pictures 8, Music 9, Videos 10); any
+ * other child stays below Documents. CHILD may continue with "/more". */
 static inline void profile_child(char *out,size_t cap,const char *child)
-{ snprintf(out,cap,"%s/%s",profile_home(),child); }
+{
+    const char *root=profile_root_path();
+    if(profile_native(root)) {
+        static const struct { const char *name; uint32_t id; } moved[]={{"Desktop",5},{"Pictures",8},{"Music",9},{"Videos",10}};
+        for(unsigned i=0;i<sizeof(moved)/sizeof(*moved);i++) {
+            size_t n=strlen(moved[i].name);
+            if(!strncasecmp(child,moved[i].name,n) && (!child[n] || child[n]=='/')) {
+                snprintf(out,cap,"%s%s%s",root,nl_name_profile_suffix(moved[i].id,true),child+n);
+                return;
+            }
+        }
+    }
+    snprintf(out,cap,"%s/%s",profile_home(),child);
+}
 /* sec-user-05: the session's committed profile root and private temporary
  * directory as the kernel launch generated them (USERPROFILE, TMPDIR below
  * /Windows/Profiles). Locations only, never an authority: the kernel checks
@@ -39,6 +62,80 @@ static inline bool profile_native(const char *root)
 { return root && !strncmp(root,"/CiukiOS/Users/",15); }
 static inline const char *profile_common_folder(uint32_t id)
 { return nl_name_machine_path(id,profile_native(profile_root_path())); }
+/* fx-layout L5: the session's location of one immutable folder ID of the
+ * contract table (config/native-layout-folders.json): 4-32 below the
+ * committed profile root, 33-88 the machine folders. NULL when the folder
+ * has no location in this session's layout (no profile; no layout-0
+ * default such as Downloads) or does not fit. A location, never a right. */
+static inline const char *profile_location(uint32_t id,char *out,size_t cap)
+{
+    const char *root=profile_root_path(),*path=NULL;
+    int n=-1;
+    if(id>=4 && id<=32) {
+        path=root ? nl_name_profile_suffix(id,profile_native(root)) : NULL;
+        if(path) n=snprintf(out,cap,"%s%s",root,path);
+    } else if((path=nl_name_machine_path(id,profile_native(root)))) n=snprintf(out,cap,"%s",path);
+    return n>=0 && (size_t)n<cap ? out : NULL;
+}
+/* A machine folder that keeps its layout-0 spelling LEGACY (the literal the
+ * consumer used before fx-layout, returned unchanged on layout 0) and is
+ * the native folder ID on a native session. */
+static inline const char *profile_machine_folder(uint32_t id,const char *legacy)
+{
+    const char *native=profile_native(profile_root_path()) ? nl_name_machine_path(id,true) : NULL;
+    return native ? native : legacy;
+}
+/* As profile_machine_folder, plus "/CHILD" (NULL or "": none); OUT on
+ * success, LEGACY_PATH (the complete layout-0 literal) otherwise. */
+static inline const char *profile_machine_child(uint32_t id,const char *child,const char *legacy_path,char *out,size_t cap)
+{
+    const char *native=profile_native(profile_root_path()) ? nl_name_machine_path(id,true) : NULL;
+    if(!native) return legacy_path;
+    int n=snprintf(out,cap,"%s%s%s",native,child && *child ? "/" : "",child ? child : "");
+    return n>=0 && (size_t)n<cap ? out : legacy_path;
+}
+/* <profile><application data>/<leaf> for this session's layout (roaming:
+ * contract folder 16, otherwise local 17), nothing created; 0 without a
+ * profile or when it does not fit. */
+static inline int profile_appdata(char *out,size_t cap,const char *leaf,int roaming)
+{
+    const char *root=profile_root_path();
+    int n=root ? snprintf(out,cap,"%s%s/%s",root,nl_name_profile_suffix(roaming?16:17,profile_native(root)),leaf) : -1;
+    return n>=0 && (size_t)n<cap;
+}
+/* The session's Pictures folder: <Documents>/Pictures on layout 0
+ * (DOCUMENTS, or the shared /Documents without a profile), the profile's
+ * own Pictures (contract folder 8) on a native session. */
+static inline void profile_pictures(char *out,size_t cap,const char *documents)
+{
+    const char *root=profile_root_path();
+    if(profile_native(root)) snprintf(out,cap,"%s%s",root,nl_name_profile_suffix(8,true));
+    else snprintf(out,cap,"%s/Pictures",documents && *documents ? documents : "/Documents");
+}
+/* profile_path_tail: profile_path.h (no <sys/stat.h>, for headers included
+ * by programs that have members named stat). */
+/* The contract folder ID that PATH names in this native session (exact
+ * path, compared without case), or 0: no native session, or not a known
+ * folder. Used for display labels only; a directory is never renamed. */
+static inline uint32_t profile_folder_id(const char *path)
+{
+    const char *root=profile_root_path();
+    if(!path || !profile_native(root)) return 0;
+    size_t r=strlen(root);
+    if(!strncasecmp(path,root,r) && (!path[r] || path[r]=='/')) {
+        for(uint32_t id=4;id<=32;id++) {
+            const char *suffix=nl_name_profile_suffix(id,true);
+            if(suffix && !strcasecmp(path+r,suffix)) return id;
+        }
+        return 0;
+    }
+    if(!strcasecmp(path,"/CiukiOS/Users")) return 3;
+    for(uint32_t id=33;id<=88;id++) {
+        const char *machine=nl_name_machine_path(id,true);
+        if(machine && !strcasecmp(path,machine)) return id;
+    }
+    return 0;
+}
 static inline const char *profile_temp(void)
 {
     const char *root=profile_root_path(),*s=getenv("TMPDIR");

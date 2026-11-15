@@ -167,7 +167,7 @@ static void allocation_tests(void)
     assert(owner_request_encode_layout(q,1,wire,sizeof(wire),&used,1)==-EINVAL);
     free(q); free(decoded);
     struct policy_volume v={0}; struct owner_store *owners=calloc(1,sizeof(*owners)); assert(owners); owners->volume=77;
-    assert(!policy_native_prepare(&v,77,1,owners)); assert(v.count==49 && !v.ready);
+    assert(!policy_native_prepare(&v,77,1,owners)); assert(v.count==50 && !v.ready);
     assert(!policy_init(&v,77,1,true,false,false,owners)); assert(v.count==37 && v.ready);
     free(owners); native_views_tests(); puts("allocation, detached OWNER, offline policy: PASS");
 }

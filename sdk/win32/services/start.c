@@ -137,6 +137,59 @@ static const char *environment_profile(const char *environment, int *native) {
     return 0;
 }
 /* --- end sec-user-05 --- */
+/* --- fx-layout L5: the Win32 view of a native-layout session. The kernel
+ * launch (src/kernel/proc/spawn.c credential_environment) supplies windir,
+ * SystemRoot, winbootdir, COMSPEC, HOMEDRIVE, HOMEPATH, APPDATA,
+ * LOCALAPPDATA and ALLUSERSPROFILE for a profile below /CiukiOS/Users; a
+ * program started with a shorter environment (a Win32 parent's own block, a
+ * service launch) gets the same values here, plus ProgramFiles and
+ * CommonProgramFiles, so ExpandEnvironmentStrings resolves every name of the
+ * contract's folder table. The Windows, system and Program Files values are
+ * the compatibility spellings GetWindowsDirectory and CSIDL_PROGRAM_FILES
+ * return (Microsoft Learn, GetWindowsDirectoryA, CSIDL), never the backing
+ * directories. An inherited value wins. A layout-0 session gets nothing
+ * from this table: its block is unchanged. Values confer no right. */
+static const struct { const char *key; unsigned folder; const char *value; } native_environment[] = {
+    {"windir", 0, "C:\\WINDOWS"}, {"SystemRoot", 0, "C:\\WINDOWS"}, {"winbootdir", 0, "C:\\WINDOWS"},
+    {"COMSPEC", 0, "C:\\WINDOWS\\COMMAND\\COMMAND.COM"},
+    {"ProgramFiles", 0, "C:\\Program Files"}, {"CommonProgramFiles", 0, "C:\\Program Files\\Common Files"},
+    {"HOMEDRIVE", 0, "C:"}, {"HOMEPATH", 4, 0}, {"APPDATA", 16, 0}, {"LOCALAPPDATA", 17, 0},
+    {"ALLUSERSPROFILE", 33, 0}};
+/* One absent default as "KEY=value" in the Win32 spelling; the count
+ * includes the terminator. ROOT is the native profile root ("/CiukiOS/..."). */
+static ULONG native_default(WCHAR *out, unsigned index, const char *root) {
+    const char *key = native_environment[index].key, *fixed = native_environment[index].value;
+    unsigned folder = native_environment[index].folder;
+    const char *parts[2] = {folder == 33 ? nl_name_machine_path(33, true) : root,
+                            folder >= 4 && folder <= 32 ? nl_name_profile_suffix(folder, true) : ""};
+    ULONG n = 0;
+    for (const char *c = key; *c; c++, n++)
+        if (out) out[n] = (uint8_t)*c;
+    if (out) out[n] = '=';
+    n++;
+    if (fixed) {
+        for (const char *c = fixed; *c; c++, n++)
+            if (out) out[n] = (uint8_t)*c;
+    } else {
+        if (folder != 4) { /* HOMEPATH has no drive (HOMEDRIVE carries it) */
+            if (out) { out[n] = 'C'; out[n + 1] = ':'; }
+            n += 2;
+        }
+        for (unsigned part = 0; part < 2; part++)
+            for (const char *c = parts[part]; c && *c; c++, n++)
+                if (out) out[n] = *c == '/' ? '\\' : w32_acp_character((uint8_t)*c);
+    }
+    if (out) out[n] = 0;
+    return n + 1;
+}
+static int native_default_absent(const char *environment, unsigned index) {
+    const char *key = native_environment[index].key;
+    for (const char *q = environment; *q; q += w32_strlen(q) + 1)
+        if (environment_key(q, key))
+            return 0;
+    return 1;
+}
+/* --- end fx-layout L5 --- */
 /* fx-bc-ax8: the CIUKI_STD_HANDLES=<1..7> mask of a native launch, 0 when
  * absent or malformed. The variable is the parent's statement about its own
  * spawn: it is not passed on in the Win32 environment block. */
@@ -230,6 +283,10 @@ NTSTATUS w32_ciuki_start(struct w32_loader *l, struct w32_peb *peb, const char *
         if (!environment_has(environment, default_environment[d]))
             total += profile ? (d ? 5u : 4u) + (native ? 2u : 0u) + w32_strlen(profile) + w32_strlen(profile_temp)+1
                              : w32_strlen(default_environment[d]) + 1;
+    int native_session = nl_location_native_root(profile_root);
+    for (unsigned d = 0; native_session && d < sizeof(native_environment) / sizeof(*native_environment); d++)
+        if (native_default_absent(environment, d))
+            total += native_default(0, d, profile_root);
     total += total ? 1 : 2;
     p->Environment = l->services->alloc(0, total * 2);
     if (!p->Environment)
@@ -260,6 +317,9 @@ NTSTATUS w32_ciuki_start(struct w32_loader *l, struct w32_peb *peb, const char *
                 break;
         }
     }
+    for (unsigned d = 0; native_session && d < sizeof(native_environment) / sizeof(*native_environment); d++)
+        if (native_default_absent(environment, d))
+            at += native_default(p->Environment + at, d, profile_root);
     while (at < total)
         p->Environment[at++] = 0;
     for (const char *q = environment; *q; q += w32_strlen(q) + 1)

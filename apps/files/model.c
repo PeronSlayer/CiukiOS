@@ -8,6 +8,7 @@
 #include "system_disk.h"
 #include "entry_order.h"
 #include "../desktop/catalog.h"
+#include "../desktop/profile.h"
 #if defined(__ciuki__) || defined(__i386__)
 #include <ciuki/media.h>
 #include <ciuki/proc.h>

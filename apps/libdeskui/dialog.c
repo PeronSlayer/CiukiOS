@@ -97,6 +97,12 @@ void du_dialog_tick(struct du_ui *u)
     place_add(p,_("Documents"),profile_home(),"place:documents");
     profile_child(personal,sizeof(personal),"Music"); place_add(p,_("Music"),personal,"audio-x-generic");
     profile_child(personal,sizeof(personal),"Pictures"); place_add(p,_("Pictures"),personal,"image-x-generic");
+    /* fx-layout L5: a native session's Videos and Downloads (contract
+     * folders 10 and 11); layout 0 has no such personal folders. */
+    if (profile_native(profile_root_path())) {
+        if (profile_location(10,personal,sizeof(personal))) place_add(p,_("Videos"),personal,"video-x-generic");
+        if (profile_location(11,personal,sizeof(personal))) place_add(p,_("Downloads"),personal,"place:folder");
+    }
     place_add(p,"CiukiOS (C:)","/","drive-harddisk"); /* l10n-ignore */
 #if defined(__i386__) || defined(DU_NATIVE_MEDIA)
     if (published->fd<0) published->fd=open("/dev/media",O_RDONLY|O_CLOEXEC);

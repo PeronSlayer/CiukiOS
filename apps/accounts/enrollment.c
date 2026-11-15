@@ -162,6 +162,12 @@ static int plan(struct acct_service *s, struct acct_job *job, struct acct_respon
     int e=plan_inner(s,job,out,f);
     acct_frame_free(&s->store.kernel,f,sizeof(*f)); return e;
 }
+static int batch_taken(void *ctx, const char *root)
+{
+    const struct acct_owner_request *q=ctx;
+    for(unsigned i=0;i<q->count;++i) if(q->bindings[i].root[0] && acct_root_equal(q->bindings[i].root,root)) return 1;
+    return 0;
+}
 struct execute_frame { uint8_t raw[1400]; struct users_db original; struct acct_record verifier, old; struct acct_db next, final; struct acct_owner_request owner; };
 static int execute_inner(struct acct_service *s, struct acct_job *job, struct acct_response *out, struct execute_frame *f)
 {
@@ -206,9 +212,15 @@ static int execute_inner(struct acct_service *s, struct acct_job *job, struct ac
     struct acct_owner_request *owner=&f->owner; memset(owner,0,sizeof(*owner)); owner->volume=s->store.volume; owner->transaction=final->generation; owner->count=final->count; memcpy(owner->sid,final->sid,12);
     for(unsigned i=0;i<final->count;++i) {
         struct acct_owner_binding *b=&owner->bindings[i]; b->uid=final->records[i].uid; b->action=1; b->volume=s->store.volume;
-        snprintf(b->root,64,"/Windows/Profiles/u%08x",b->uid);
         for(unsigned j=0;j<en->map_count;++j) if(en->map[j].uid==b->uid) memcpy(b->root,en->map[j].root,64);
     }
+    /* Retained G32 roots first; every other account gets the root of the
+     * system volume's layout, clear of them and of each other. */
+    for(unsigned i=0;!e && i<final->count;++i) {
+        struct acct_owner_binding *b=&owner->bindings[i]; struct acct_root_names batch={owner,batch_taken};
+        if(!b->root[0]) e=acct_store_profile_root(&s->store,b->uid,final->records[i].name,&batch,b->root);
+    }
+    if(e) { acct_wipe(final,sizeof(*final)); return e; }
     e=acct_store_commit(&s->store,NULL,final,owner,1);
     if(e) { s->available=0; s->faulted=1; }
     if(!e) { s->db=*final; s->available=1; e=acct_results_open(s); }

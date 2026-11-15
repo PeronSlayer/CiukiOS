@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include "profile_path.h"
 
 static inline const char *desk_personal_settings(void)
 {
@@ -104,10 +105,9 @@ static inline int desk_session_handoff(const char *path,const char *prefix)
     size_t at;
     if (!strncasecmp(path,DESK_MACHINE_SETTINGS_DIR "/",sizeof(DESK_MACHINE_SETTINGS_DIR))) at=sizeof(DESK_MACHINE_SETTINGS_DIR);
     else {
-        static const char profiles[]="/Windows/Profiles/";
-        if (strncasecmp(path,profiles,sizeof(profiles)-1)) return 0;
-        const char *name=path+sizeof(profiles)-1, *slash=strchr(name,'/');
-        if (!slash || slash==name || (slash-name==1 && name[0]=='.') || (slash-name==2 && name[0]=='.' && name[1]=='.')) return 0;
+        /* fx-layout L5: a profile root of either layout (profile.h). */
+        const char *slash=profile_path_tail(path);
+        if (!slash || !*slash) return 0;
         if (strncasecmp(slash,"/Settings/",10)) return 0;
         at=(size_t)(slash-path)+10;
     }

@@ -24,6 +24,7 @@
 #include <ciuki/com.h>
 #include <ciuki/joystick.h>
 #include <ciuki/joystick_settings.h>
+extern void native_layout_boot(void) __attribute__((weak));
 #pragma weak joystick_storage_init
 #pragma weak gameport_init
 #pragma weak com_init
@@ -232,6 +233,9 @@ void drivers_init(void)
         .tick = tick, .safe_flag_before = safe_flag_before, .present = storage, .quarantined = quarantine });
     splash_report(SPLASH_PHASE_ATA);
     storage_init();
+    /* fx-layout R3-4: the system volume's layout is decided here, once,
+     * before any system file is opened by name (update apply included). */
+    if (native_layout_boot) native_layout_boot();
     file_clock_start(CIUKI_BUILD_EPOCH, true);
     /* fx-ota: pending update or rollback set, before any system file opens
      * (the apply restarts the machine; the rollback continues this start). */

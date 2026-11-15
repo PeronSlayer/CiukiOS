@@ -235,6 +235,14 @@ static void keep_credential(struct acct_record *to, const struct acct_record *fr
     memcpy(to->salt, from->salt, 16); memcpy(to->verifier, from->verifier, 32);
     if (from->flags & ACCT_READY_BLANK) { to->groups = from->groups; to->flags |= ACCT_ENABLED; }
 }
+struct map_scope { const struct acct_recovery_map *map; unsigned count; };
+static int map_taken(void *ctx, const char *root)
+{
+    const struct map_scope *scope = ctx;
+    for (unsigned i = 0; i < scope->count; ++i)
+        if (scope->map[i].root[0] && acct_root_equal(scope->map[i].root, root)) return 1;
+    return 0;
+}
 int acct_recovery_plan(struct acct_store *s, const struct acct_db *current, const void *account, size_t bytes,
                        struct acct_db *next, struct acct_recovery_map *map, unsigned *count)
 {
@@ -288,8 +296,10 @@ int acct_recovery_plan(struct acct_store *s, const struct acct_db *current, cons
             struct acct_recovery_map *m = &map[(*count)++];
             m->source_uid = source->records[i].uid; m->uid = r.uid;
             memset(root, 0, sizeof(root));
+            /* A root the account already owns is kept; a new one is chosen
+             * below, in the uid order of the commit's own allocation. */
+            memset(m->root, 0, sizeof(m->root));
             if (!s->owner.binding(s->owner.ctx, s->volume, r.uid, root, &b) && root[0]) memcpy(m->root, root, 64);
-            else snprintf(m->root, sizeof(m->root), "/Windows/Profiles/u%08x", r.uid);
             if (next->count == ACCT_MAX) { e = -ENOSPC; break; }
             next->records[next->count++] = r;
         }
@@ -297,6 +307,15 @@ int acct_recovery_plan(struct acct_store *s, const struct acct_db *current, cons
             struct acct_record r = next->records[i]; unsigned j = i;
             while (j && next->records[j - 1].uid > r.uid) { next->records[j] = next->records[j - 1]; --j; }
             next->records[j] = r;
+        }
+        for (unsigned i = 0; !e && i < next->count; ++i) {
+            struct acct_recovery_map *m = NULL;
+            for (unsigned j = 0; j < *count; ++j) if (map[j].uid == next->records[i].uid) m = &map[j];
+            if (!m) { e = -EIO; break; }
+            if (m->root[0]) continue;
+            struct map_scope scope = { map, *count };
+            struct acct_root_names batch = { &scope, map_taken };
+            e = acct_store_profile_root(s, m->uid, next->records[i].name, &batch, m->root);
         }
         if (!e) {
             uint32_t high = fresh;

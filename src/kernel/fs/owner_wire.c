@@ -11,6 +11,8 @@ bool owner_profile_path(const char path[64])
         if (!((path[i]>='0' && path[i]<='9') || (path[i]>='a' && path[i]<='f'))) return false;
     return ozero(path+sizeof(prefix)+7,64-(sizeof(prefix)+7));
 }
+bool owner_profile_root(const char path[64])
+{ return owner_profile_path(path) || (owner_layout() && nl_name_native_root(path)); }
 static int request_valid(const struct owner_request *q,unsigned op,unsigned layout)
 {
     if (layout>1 || !q || op<1 || op>7 || !q->volume || !q->transaction || ozero(q->sid,12) ||
@@ -31,7 +33,7 @@ static int request_valid(const struct owner_request *q,unsigned op,unsigned layo
     return 0;
 }
 int owner_request_encode(const struct owner_request *q,unsigned op,void *v,size_t cap,size_t *bytes)
-{ return owner_request_encode_layout(q,op,v,cap,bytes,0); }
+{ return owner_request_encode_layout(q,op,v,cap,bytes,owner_layout()); }
 int owner_request_encode_layout(const struct owner_request *q,unsigned op,void *v,size_t cap,size_t *bytes,unsigned layout)
 {
     int e=request_valid(q,op,layout); if(e || !v || !bytes) return e?e:-EINVAL;
@@ -48,7 +50,7 @@ int owner_request_encode_layout(const struct owner_request *q,unsigned op,void *
     sha256(p,n,p+128); fs_wr32(p+8,op); *bytes=n; return 0;
 }
 int owner_request_decode(struct owner_request *q,unsigned *op,const void *v,size_t n)
-{ return owner_request_decode_layout(q,op,v,n,0); }
+{ return owner_request_decode_layout(q,op,v,n,owner_layout()); }
 int owner_request_decode_layout(struct owner_request *q,unsigned *op,const void *v,size_t n,unsigned layout)
 {
     const uint8_t *p=v;
@@ -111,6 +113,9 @@ int owner_manifest_validate(struct owner_store *s,const struct owner_request *q)
             if(r->uid<1000 || memcmp(prior,b+80,64) || (!!memcmp(b+16,b+80,64)!=!!(flags&4))) { e=-EIO; break; }
             e=s->io.import_map(s->io.ctx,q->transaction,old,r->uid,prior,r->path);
         } else if(!ozero(b+80,64)) e=-EIO;
+        /* fx-layout R3-6: a new (not imported) profile on a layout-1 volume
+         * is allocated only below the native users folder. */
+        else if(owner_layout() && r->action==OWNER_CREATE && !nl_name_native_root(r->path)) e=-EIO;
         if(!e) e=s->io.tree(s->io.ctx,q->transaction,r->uid,digest);
         if(!e && memcmp(digest,b+208,32)) e=-EIO;
     }

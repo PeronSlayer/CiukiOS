@@ -166,7 +166,7 @@ class FolderPolicyTests(unittest.TestCase):
         prefixes = {tuple(r['path'].lower().strip('/').split('/')[:i])
                     for r in rules for i in range(1, len(r['path'].strip('/').split('/')) + 1)}
         needed = len(prefixes) + 1
-        self.assertEqual((capacity, needed), (64, 49))
+        self.assertEqual((capacity, needed), (64, 50))
         out = ROOT / 'build/host/native-layout'
         out.mkdir(parents=True, exist_ok=True)
         # Copy just the private header and production trie source to let the

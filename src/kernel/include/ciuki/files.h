@@ -241,6 +241,11 @@ int px_delete_as_locked(struct px_node *, const struct security_subject *);
 /* POLICY_* decision for a resolved node (devices: none; unbound volume:
  * unmanaged rule). */
 int px_policy_check_locked(struct px_node *, const struct security_subject *, unsigned access);
+/* fx-layout: the system directory (C:\System, on layout 1 its backing
+ * C:\CiukiOS\System) and the Windows compatibility directory (C:\WINDOWS,
+ * on layout 1 C:\CiukiOS\System\Compat\Windows), by resolved object. */
+bool px_system_directory(const struct px_node *);
+bool px_windows_directory(const struct px_node *);
 /* Description rights for the CALLING process (or SYSTEM kernel context):
  * frozen rights at open, live subject, then the current label. */
 int file_description_authorize_locked(struct file_description *, unsigned access);

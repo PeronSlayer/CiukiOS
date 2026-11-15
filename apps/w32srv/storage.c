@@ -193,9 +193,9 @@ static uint32_t profile_folders(struct wr_server *s,const char *root)
     bool native=nl_location_native_root(padded);
     /* sec-user-05: "Local AppData" (CSIDL_LOCAL_APPDATA) for profile hives
      * only; integ9: WinINet repositories follow the Windows 98 profile root. */
-    static const char *const names[]={"Personal","Desktop","Programs","Start Menu","Favorites", "AppData","Recent","SendTo","Templates","Startup","Local AppData","Cache","Cookies","History","My Pictures","My Music","My Video"};
+    static const char *const names[]={"Personal","Desktop","Programs","Start Menu","Favorites", "AppData","Recent","SendTo","Templates","Startup","Local AppData","Cache","Cookies","History","My Pictures","My Music","My Video","NetHood","PrintHood"};
     static const char *const suffix[]={"Documents","Documents/Desktop","Start Menu/Programs","Start Menu","Favorites", "Application Data","Recent","SendTo","Templates","Start Menu/Programs/StartUp","Local Settings/Application Data","Temporary Internet Files","Cookies","History"};
-    static const unsigned ids[]={6,5,13,12,23,16,24,25,26,14,17,20,21,22,8,9,10};
+    static const unsigned ids[]={6,5,13,12,23,16,24,25,26,14,17,20,21,22,8,9,10,27,28};
     for (unsigned u=0;u<2;u++) {
         struct wr_key *k=profile_key(s,u ? ".DEFAULT\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders" :
             ".DEFAULT\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders");
@@ -217,6 +217,138 @@ static uint32_t profile_folders(struct wr_server *s,const char *root)
     }
     return 0;
 }
+/* --- fx-layout L5: layout projection of the two Explorer key families.
+ * An installed system's hives were written for the layout the machine had
+ * when they were created. When a session of the other layout selects its
+ * profile, a value that still is the managed default of the old layout is
+ * replaced by the same folder's default of the session's layout, in both
+ * "Shell Folders" (REG_SZ, expanded) and "User Shell Folders" (native:
+ * REG_EXPAND_SZ on %USERPROFILE% / %ALLUSERSPROFILE%, as Windows publishes
+ * them; Raymond Chen, "The long and sad story of the Shell Folders key").
+ * Anything else is an application's or the user's redirection and stays:
+ * an absent value, a deleted key, a path outside the managed shape. No hive
+ * is rewritten; a hive whose values already match is not dirtied, so a
+ * layout-0 machine's hives are unchanged. ProgramFilesDir, CommonFilesDir,
+ * SystemRoot and MediaPath keep their compatibility spellings on both
+ * layouts (defaults.c) and are not touched. Values are locations only. */
+static const char explorer_shell[]="Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders";
+static const char explorer_user[]="Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders";
+static const struct { const char *name; unsigned id; } personal_values[]={
+    {"Personal",6},{"Desktop",5},{"Programs",13},{"Start Menu",12},{"Favorites",23},{"AppData",16},{"Recent",24},
+    {"SendTo",25},{"Templates",26},{"Startup",14},{"Local AppData",17},{"Cache",20},{"Cookies",21},{"History",22},
+    {"My Pictures",8},{"My Music",9},{"My Video",10},{"NetHood",27},{"PrintHood",28}};
+/* The all-users values of HKLM; LEGACY is the layout-0 default defaults.c
+ * seeds (NULL: the value exists on a native machine only). */
+static const struct { const char *name; unsigned id; const char *legacy; } common_values[]={
+    {"Common Desktop",34,"C:\\WINDOWS\\Desktop"},{"Common Programs",36,"C:\\WINDOWS\\Start Menu\\Programs"},
+    {"Common Start Menu",35,"C:\\WINDOWS\\Start Menu"},{"Common Startup",37,"C:\\WINDOWS\\Start Menu\\Programs\\StartUp"},
+    {"Common AppData",44,"C:\\WINDOWS\\Application Data"},{"Common Documents",38,"C:\\Documents"},
+    {"Common Favorites",42,NULL},{"Common Templates",43,NULL},{"CommonMusic",40,NULL},{"CommonPictures",39,NULL},
+    {"CommonVideo",41,NULL}};
+static struct wr_value *value_of(struct wr_key *k,const char *name)
+{
+    for(struct wr_value *v=k?k->values:NULL;v;v=v->next)if(wr_equal(v->name,name))return v;
+    return NULL;
+}
+/* TEXT (ASCII, '/' or '\\' separators) against the head of a string value,
+ * case-insensitively; returns the number of UTF-16 units matched or 0. */
+static size_t value_head(const struct wr_value *v,size_t at,const char *text)
+{
+    size_t units=v->bytes/2,n=strlen(text);
+    if(at>units || n>units-at)return 0;
+    for(size_t i=0;i<n;i++) {
+        unsigned a=v->data[(at+i)*2],b=(unsigned char)(text[i]=='/'?'\\':text[i]);
+        if(v->data[(at+i)*2+1])return 0;
+        if(a>='A'&&a<='Z')a+=32;if(b>='A'&&b<='Z')b+=32;
+        if(a!=b)return 0;
+    }
+    return n;
+}
+static int value_string(const struct wr_value *v)
+{ return (v->type==1||v->type==2) && v->bytes>=2 && !(v->bytes&1) && !v->data[v->bytes-2] && !v->data[v->bytes-1]; }
+/* The whole value is PREFIX, optionally one path component, then SUFFIX. */
+static int value_shape(const struct wr_value *v,const char *prefix,int component,const char *suffix)
+{
+    if(!value_string(v))return 0;
+    size_t units=v->bytes/2-1,at=value_head(v,0,prefix);
+    if(!at)return 0;
+    if(component) {
+        size_t start=at;
+        while(at<units && !v->data[at*2+1] && v->data[at*2]!='\\' && v->data[at*2]!='/')at++;
+        if(at==start)return 0;
+    }
+    size_t n=strlen(suffix);
+    return units-at==n && (!n || value_head(v,at,suffix)==n);
+}
+static uint32_t value_text(struct wr_server *s,struct wr_key *k,const char *name,uint32_t type,const char *a,const char *b)
+{
+    char path[260];uint8_t wide[520];
+    int n=snprintf(path,sizeof(path),"%s%s",a,b);
+    if(n<0||(size_t)n>=sizeof(path))return 206;
+    for(int i=0;i<=n;i++){wide[i*2]=(uint8_t)(path[i]=='/'?'\\':path[i]);wide[i*2+1]=0;}
+    return wr_put(s,k,name,type,wide,(uint32_t)(n+1)*2);
+}
+/* HKCU of the profile at ROOT, in the candidate server that holds its hive.
+ * The user's keys are the one branch below HKU that the hive file carries:
+ * ".DEFAULT" as w32srv stores it, the account's SID once the SYSTEM broker
+ * has bound it (apps/registry/broker.c rb_bind_hive). */
+static uint32_t project_personal(struct wr_server *s,const char *root,bool native)
+{
+    char drive_root[140];snprintf(drive_root,sizeof(drive_root),"C:%s",root);
+    for(struct wr_key *branch=s->keys;branch;branch=branch->next)
+    for(unsigned u=0;u<2 && branch->hive==1 && branch->parent==s->roots[1] && !branch->deleted;u++) {
+        struct wr_key *k=branch;
+        static const char *const parts[]={"Software","Microsoft","Windows","CurrentVersion","Explorer"};
+        for(unsigned i=0;k && i<sizeof(parts)/sizeof(*parts);i++)k=wr_child(s,k,parts[i]);
+        if(k)k=wr_child(s,k,u?"User Shell Folders":"Shell Folders");
+        if(!k)continue;
+        for(unsigned i=0;i<sizeof(personal_values)/sizeof(*personal_values);i++) {
+            struct wr_value *v=value_of(k,personal_values[i].name);
+            const char *from=nl_name_profile_suffix(personal_values[i].id,!native);
+            const char *to=nl_name_profile_suffix(personal_values[i].id,native);
+            if(!v||!from||!to)continue;
+            int managed=native ? value_shape(v,"C:\\Windows\\Profiles\\",1,from)
+                               : value_shape(v,"C:\\CiukiOS\\Users\\",1,from)||value_shape(v,"%USERPROFILE%",0,from);
+            if(!managed)continue;
+            uint32_t e=native&&u ? value_text(s,k,personal_values[i].name,2,"%USERPROFILE%",to)
+                                 : value_text(s,k,personal_values[i].name,1,drive_root,to);
+            if(e)return e;
+        }
+    }
+    return 0;
+}
+/* HKLM all-users values, in the live server. */
+static uint32_t project_common(struct wr_server *s,bool native)
+{
+    const char *shared=nl_name_machine_path(33,true);size_t shared_n=strlen(shared);
+    for(unsigned u=0;u<2;u++) {
+        struct wr_key *k=wr_walk(s,0,u?explorer_user:explorer_shell);
+        if(!k)continue;
+        /* The values a legacy hive never had are added in the pass that
+         * moves the machine's own Common Desktop default, once. */
+        struct wr_value *desktop=value_of(k,common_values[0].name);
+        int first=native && desktop && value_shape(desktop,common_values[0].legacy,0,"");
+        for(unsigned i=0;i<sizeof(common_values)/sizeof(*common_values);i++) {
+            struct wr_value *v=value_of(k,common_values[i].name);
+            const char *location=nl_name_machine_path(common_values[i].id,true);
+            char expanded[140];snprintf(expanded,sizeof(expanded),"C:%s",location);
+            uint32_t e=0;
+            if(native) {
+                int legacy=v ? common_values[i].legacy && value_shape(v,common_values[i].legacy,0,"") : first && !common_values[i].legacy;
+                if(!legacy)continue;
+                e=u ? value_text(s,k,common_values[i].name,2,"%ALLUSERSPROFILE%",location+shared_n)
+                    : value_text(s,k,common_values[i].name,1,expanded,"");
+            } else {
+                if(!v || !(value_shape(v,expanded,0,"")||value_shape(v,"%ALLUSERSPROFILE%",0,location+shared_n)))continue;
+                e=common_values[i].legacy ? value_text(s,k,common_values[i].name,1,common_values[i].legacy,"")
+                                          : wr_remove_value(s,k,common_values[i].name);
+            }
+            if(e)return e;
+        }
+    }
+    return 0;
+}
+/* --- end fx-layout L5 --- */
 static uint32_t clear_template_startup(struct wr_server *s)
 {
     static const char *const queues[]={"Run","RunOnce","RunServices","RunServicesOnce"};
@@ -244,6 +376,14 @@ uint32_t wr_select_profile(struct wr_server *s,const char *name,const char *root
     }
     if (!strcmp(s->user_name,name) && !strcmp(s->user_path,root)) return 0;
     if (s->live_count || s->handles || s->profile_owner) return 170;
+    /* fx-layout L5: the session's committed root names the machine's layout;
+     * a profile-less selection (logoff, bootstrap) projects nothing. */
+    bool native_session=false;
+    if (*root) {
+        char padded[64]={0}; memcpy(padded,root,strlen(root)<sizeof(padded)?strlen(root):0);
+        native_session=nl_location_native_root(padded);
+        uint32_t projected=project_common(s,native_session); if (projected) return projected;
+    }
     uint32_t e=wr_flush(s); if (e) return e;
     struct wr_server *c=calloc(1,sizeof(*c)); if (!c) return 8;
     c->io=s->io; c->now=s->now; c->secured=s->secured; strcpy(c->user_path,root);
@@ -258,7 +398,7 @@ uint32_t wr_select_profile(struct wr_server *s,const char *name,const char *root
     }
     /* Templates provide preferences, never ownership of deferred commands. */
     e=created&&s->secured ? clear_template_startup(c) : 0;
-    if(!e)e=created ? profile_folders(c,root) : 0;
+    if(!e)e=created ? profile_folders(c,root) : *root ? project_personal(c,root,native_session) : 0;
     if (!e) e=wr_commit(c,1);
     if (e) { wr_destroy(c); free(c); return e; }
     struct wr_key **at=&s->keys;

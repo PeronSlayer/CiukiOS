@@ -97,6 +97,35 @@ static int bindings(struct acct_store *s, const struct acct_db *d)
     }
     return 0;
 }
+int acct_store_layout(struct acct_store *s)
+{
+    if(!s) return -EINVAL;
+    if(!s->owner.layout) return 0;
+    int layout=s->owner.layout(s->owner.ctx);
+    return layout<0?layout:layout>1?-EIO:layout;
+}
+struct root_scope { struct acct_store *s; const struct acct_root_names *batch; };
+static int root_taken(void *ctx, const char *root)
+{
+    struct root_scope *scope=ctx;
+    if(scope->batch && scope->batch->taken) {
+        int taken=scope->batch->taken(scope->batch->ctx,root); if(taken) return taken;
+    }
+    return scope->s->owner.root_occupied(scope->s->owner.ctx,scope->s->volume,root);
+}
+int acct_store_profile_root(struct acct_store *s, uint32_t uid, const char *login,
+                            const struct acct_root_names *batch, char out[64])
+{
+    int layout=acct_store_layout(s); if(layout<0) return layout;
+    struct root_scope scope={s,batch}; struct acct_root_names names={&scope,root_taken};
+    return acct_profile_root((unsigned)layout,uid,login,layout?&names:NULL,out);
+}
+static int request_taken(void *ctx, const char *root)
+{
+    const struct acct_owner_request *q=ctx;
+    for(unsigned i=0;i<q->count;++i) if(q->bindings[i].root[0] && acct_root_equal(q->bindings[i].root,root)) return 1;
+    return 0;
+}
 int acct_owner_requests(struct acct_store *s, const struct acct_db *d, struct acct_owner_request *q, unsigned *count)
 {
     if(!s || !d || !q || !count || d->count<2 || d->count>ACCT_MAX) return -EINVAL;
@@ -107,7 +136,8 @@ int acct_owner_requests(struct acct_store *s, const struct acct_db *d, struct ac
         e=s->owner.binding(s->owner.ctx,s->volume,b->uid,b->root,b);
         if(e==-ENOENT) {
             memset(b,0,sizeof(*b)); b->uid=d->records[i].uid; b->volume=s->volume; b->action=ACCT_OWNER_CREATE;
-            snprintf(b->root,64,"/Windows/Profiles/u%08x",b->uid); e=0;
+            struct acct_root_names batch={q,request_taken};
+            e=acct_store_profile_root(s,b->uid,d->records[i].name,&batch,b->root);
         } else if(!e) { b->action=ACCT_OWNER_KEEP; b->locator=0; }
         if(e) acct_boot_result(s,ACCT_BOOT_BINDING,e);
     }

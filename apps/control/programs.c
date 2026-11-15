@@ -61,6 +61,40 @@ int cp_program_contains(const char *directory,const char *target)
     char a[260],b[260];if(!normal(directory,a) || !normal(target,b))return 0;
     size_t n=strlen(a);return !strncasecmp(a,b,n) && (!b[n] || b[n]=='/');
 }
+/* --- fx-layout L5: the store's layout is its session's committed profile
+ * root (NULL or /Windows/Profiles/<name>: layout 0, unchanged). A native
+ * session's All Users folders and profiles directory are the contract's
+ * folder IDs (C:\CiukiOS\Shared\..., C:\CiukiOS\Users). Shape only: the
+ * kernel decides every access. */
+#include "../../src/shared/native_locations.h"
+#define LEGACY_PROFILES "/Windows/Profiles"
+#define NATIVE_PROFILES "/CiukiOS/Users"
+static int native_profile(const char *profile)
+{
+    char padded[64]={0};size_t n=profile ? strlen(profile) : 0;
+    if(!n || n>=sizeof(padded))return 0;
+    memcpy(padded,profile,n);return nl_location_native_root(padded);
+}
+static const char *common_shell(const struct cp_program_store *s,unsigned id,const char *legacy)
+{ return native_profile(s->profile) ? nl_name_machine_path(id,true) : legacy; }
+/* LOCATION is inside (or is) a profiles directory of either layout. */
+static int profiles_path(const char *location)
+{ return cp_program_contains(LEGACY_PROFILES,location) || cp_program_contains(NATIVE_PROFILES,location); }
+/* PROFILE is one profile's root, never a profiles directory itself. */
+static int profile_root_shape(const char *profile)
+{
+    return (cp_program_contains(LEGACY_PROFILES,profile) && strcasecmp(profile,LEGACY_PROFILES)) ||
+           (cp_program_contains(NATIVE_PROFILES,profile) && strcasecmp(profile,NATIVE_PROFILES));
+}
+/* The session's own Start Menu\Programs (FOLDER 13) or Desktop (5). */
+static int personal_shell(const struct cp_program_store *s,unsigned folder,char out[160])
+{
+    const char *profile=s->profile;int native=native_profile(profile);
+    if(!native && !(profile && !strncmp(profile,LEGACY_PROFILES "/",18) && profile[18] && !strstr(profile,"/..") && strlen(profile)<120))return 0;
+    int n=snprintf(out,160,"%s%s",profile,nl_name_profile_suffix(folder,native));
+    return n>0 && n<160;
+}
+/* --- end fx-layout L5 --- */
 /* fx-accuninst: every program the image ships in /Programs is the system's.
  * Windows 98 lists only programs that registered an uninstaller in
  * Install/Uninstall; its own accessories and tools are Windows Setup
@@ -81,7 +115,10 @@ static int system_path(const char *location)
     if(!strncasecmp(location,"/mnt/",5) && location[5] && location[6]=='/')location+=6;
     static const char *const names[]={"desktop","shell-launch","demo","gfxdemo","dosbox","files","tasks","ciuknote","ciukide","control","terminal","regedit","hwreport","resmeter","schedtask","sysinfo","sysmon","logview","calc","charmap","clock","help","mixer","music","paint","viewer","wordpad","lua","quickview","diskmaint",
         "printspool","sectest","tcc","hello","libc_smoke","setup","Installers"}; /* l10n-ignore: program ids and product name */
-    if(cp_program_contains("/System",location) || cp_program_contains("/Windows",location))return 1;
+    /* fx-layout L5: the native root (Users, Shared, System) is the system's
+     * as /Windows is; a profile's own files are reached through the
+     * ownership rules of programs_owned.inc, as on layout 0. */
+    if(cp_program_contains("/System",location) || cp_program_contains("/Windows",location) || cp_program_contains("/CiukiOS",location))return 1;
     for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++)if(system_name(location,names[i]))return 1;
     for(unsigned i=0;i<DESK_CATALOG_COUNT;i++)if(system_name(location,desk_catalog[i].name))return 1;
     for(unsigned i=0;i<DESK_APPLICATION_COUNT;i++)if(system_name(location,desk_applications[i].name))return 1;
@@ -198,7 +235,7 @@ static __attribute__((noinline)) int dosbox_token(const struct desk_launch_recor
  * never the Programs folder itself or StartUp. */
 static int start_menu_group(const char *rel,const char *name)
 {
-    if(strncasecmp(rel,"/Windows/",9) || !strcasecmp(name,"StartUp"))return 0;
+    if((strncasecmp(rel,"/Windows/",9) && strncasecmp(rel,"/CiukiOS/Shared/",16) && strncasecmp(rel,NATIVE_PROFILES "/",15)) || !strcasecmp(name,"StartUp"))return 0;
     for(const char *p=rel;(p=strchr(p,'/'));p++)
         if(!strncasecmp(p,"/Start Menu/Programs/",21) && p[21])return 1;
     return 0;
@@ -255,19 +292,19 @@ static unsigned shortcut_roots(const struct cp_program_store *s,char storage[2][
 {
     static const char *const machine[]={"/Windows/Start Menu/Programs","/Windows/Desktop","/Documents/Desktop","/Games","/Programs"};
     unsigned n=0;
-    for(unsigned i=0;i<5;i++)roots[n++]=machine[i];
-    const char *profile=s->profile;
-    if(profile && !strncmp(profile,"/Windows/Profiles/",18) && profile[18] && !strstr(profile,"/..") && strlen(profile)<120){
-        snprintf(storage[0],160,"%s/Start Menu/Programs",profile);roots[n++]=storage[0];
-        snprintf(storage[1],160,"%s/Documents/Desktop",profile);roots[n++]=storage[1];
-    }
+    if(native_profile(s->profile)){
+        /* One All Users Desktop: both layout-0 spellings are views of it. */
+        roots[n++]=nl_name_machine_path(36,true);roots[n++]=nl_name_machine_path(34,true);roots[n++]=machine[3];roots[n++]=machine[4];
+    }else for(unsigned i=0;i<5;i++)roots[n++]=machine[i];
+    if(personal_shell(s,13,storage[0]) && personal_shell(s,5,storage[1])){roots[n++]=storage[0];roots[n++]=storage[1];}
     return n;
 }
 static int launch_record(struct cp_program_store *s,const char *location,struct desk_launch_record *r)
 {
     char storage[2][160];const char *shortcuts[SHORTCUT_ROOTS];unsigned count=shortcut_roots(s,storage,shortcuts);
-    const char *roots[1+SHORTCUT_ROOTS]={location,"/Games","/Programs","/Windows/Start Menu/Programs","/Windows/Desktop","/Documents/Desktop"};
-    unsigned total=6;for(unsigned i=5;i<count;i++)roots[total++]=shortcuts[i];
+    /* The location, the program trees, then the shell folders in order. */
+    const char *roots[3+SHORTCUT_ROOTS]={location,"/Games","/Programs"};
+    unsigned total=3;for(unsigned i=0;i<count;i++)if(strcmp(shortcuts[i],"/Games") && strcmp(shortcuts[i],"/Programs"))roots[total++]=shortcuts[i];
     for(unsigned i=0;i<total;i++){
         unsigned budget=WALK_ENTRIES;int n=records(s,roots[i],location,r,0,WALK_DEPTH,&budget);
         if(n>0)return 1;if(n<0 && n!=-ENOTDIR)return n;
@@ -398,11 +435,9 @@ static __attribute__((noinline)) void program_icon(struct cp_program_store *s,st
     x->s=s;x->r=r;x->budget=SHORTCUT_SCAN;
     struct desk_launch_record record;
     if(desk_uninstall_command(r->command,&record))(void)normal(record.target,x->uninstaller);
-    icon_folder(x,"/Windows/Start Menu/Programs","",2);
-    if(s->profile && !strncmp(s->profile,"/Windows/Profiles/",18) && !strstr(s->profile,"/..") && strlen(s->profile)<120){
-        char personal[160];snprintf(personal,sizeof(personal),"%s/Start Menu/Programs",s->profile); /* sec-user-04 */
-        icon_folder(x,personal,"",2);
-    }
+    icon_folder(x,common_shell(s,36,"/Windows/Start Menu/Programs"),"",2);
+    char personal[160];
+    if(personal_shell(s,13,personal))icon_folder(x,personal,"",2); /* sec-user-04 */
     if(x->best>0)snprintf(r->icon,sizeof(r->icon),"%s",x->path);
     free(x);
 }
@@ -613,7 +648,10 @@ int cp_program_restore_shortcut(struct cp_program_store *s,const char *location)
     for (unsigned i=0;i<sizeof(desk_catalog)/sizeof(*desk_catalog);i++) if (!strcmp(name,desk_catalog[i].name)) label=desk_catalog[i].label;
     for (unsigned i=0;i<DESK_APPLICATION_COUNT;i++) if (!strcmp(name,desk_applications[i].name)) label=desk_applications[i].label;
     char rel[260],full[1024],temporary[1040];
-    static const char *const parents[]={"/Windows","/Windows/Start Menu","/Windows/Start Menu/Programs"};
+    static const char *const legacy_parents[]={"/Windows","/Windows/Start Menu","/Windows/Start Menu/Programs"};
+    int native=native_profile(s->profile);
+    const char *const native_parents[]={nl_name_machine_path(33,true),nl_name_machine_path(35,true),nl_name_machine_path(36,true)};
+    const char *const *parents=native ? native_parents : legacy_parents;
     for (unsigned i=0;i<3;i++) {
         int e=path(s,parents[i],full,sizeof(full)); if (e) return e;
         struct stat st;
@@ -621,7 +659,7 @@ int cp_program_restore_shortcut(struct cp_program_store *s,const char *location)
             if (errno!=ENOENT || mkdir(full,0777)) return -errno;
         } else if (!S_ISDIR(st.st_mode)) return -EINVAL;
     }
-    snprintf(rel,sizeof(rel),"/Windows/Start Menu/Programs/%s.lnk",label);
+    snprintf(rel,sizeof(rel),"%s/%s.lnk",parents[2],label);
     int e=path(s,rel,full,sizeof(full)); if (e) return e;
     /* A user may already have a default-named link; never overwrite it. */
     struct stat existing;

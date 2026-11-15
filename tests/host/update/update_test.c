@@ -68,14 +68,19 @@ static void test_manifest(void)
 static void test_paths(void)
 {
     const char *ok[] = { "/System/VMM.ELF", "/Programs/desktop", "/Windows/System/USER32.DLL", "/System/Win32/a b.dll", "/System/SFC.LST", "/System/BUILD.TXT", "/System/Assets/shell-links/public.lst",
-                         "/System/Assets/shell-links/private/a.lnk" };
+                         "/System/Assets/shell-links/private/a.lnk",
+                         "/CiukiOS/System/Applications/desktop/desktop", "/CiukiOS/System/Compat/Windows/SYSTEM/USER32.DLL" };
     const char *no[] = { "System/VMM.ELF", "/System/", "/System//x", "/System/./x", "/System/..", "/System\\x", "/System/Update/PENDING",
                          "/System/Rollback/System/VMM.ELF", "/System/Security/users.dat", "/System/Registry/SYSTEM.DAT", "/System/Settings/trial.cfg",
                          "/Windows/Profiles/Alberto/x", "/Documents/x", "/BOOT.CFG", "/CIUKILDR", "/System/VMM.ELF.cup", "/System/Logs/BOOT.LOG",
                          "/System/Drivers/x", "/System/DOSBOOT.CFG", "/System/a*b", "/System/a:b", "/System/update/x", "/system/rollback",
                          /* M3: the real loader configuration, FAT alias names, trailing dot/space, root-level files */
                          "/System/BOOT.CFG", "/system/boot.cfg", "/System/VMM~1.ELF", "/SYSTEM~1/Update/x", "/Programs/desktop.", "/Programs/desktop ",
-                         "/Programs/ desktop", "/Programs/x./y", "/VMM.ELF", "/System/Settings/ShellLinks/state0" };
+                         "/Programs/ desktop", "/Programs/x./y", "/VMM.ELF", "/System/Settings/ShellLinks/state0",
+                         /* fx-layout R3-8: the layout-1 backing spellings of the excluded objects */
+                         "/CiukiOS/Users/CiukiUser/Desktop/x", "/CiukiOS/Shared/Documents/x", "/CiukiOS/System/Settings/trial.cfg",
+                         "/CiukiOS/System/Security/users.dat", "/CiukiOS/System/Update/PENDING", "/CiukiOS/System/Rollback/x",
+                         "/ciukios/system/boot.cfg", "/CiukiOS/System/Registry/SYSTEM.DAT", "/CiukiOS/Shared/AppData/x" };
     for (unsigned i = 0; i < sizeof(ok) / sizeof(*ok); i++) { if (!update_path_allowed(ok[i])) fprintf(stderr, "refused %s\n", ok[i]); CHECK(update_path_allowed(ok[i])); }
     for (unsigned i = 0; i < sizeof(no) / sizeof(*no); i++) { if (update_path_allowed(no[i])) fprintf(stderr, "allowed %s\n", no[i]); CHECK(!update_path_allowed(no[i])); }
     char long_path[200]; memset(long_path, 'a', sizeof(long_path)); long_path[0] = '/'; long_path[199] = 0;

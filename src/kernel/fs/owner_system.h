@@ -22,7 +22,9 @@
  *  40 u32 receipt count  44 u32 result (ROOT_OCCUPIED: 1 occupied)
  *  48 u64 owner key  56 u64 binding generation  64 u32 uid  68 u32 action
  *     (1 live, BINDING)  72 char path[64] (BINDING) or, for SNAPSHOT,
- *     u64 image bytes @72 and the image SHA-256 @80  136 u8 reserved[24]=0
+ *     u64 image bytes @72 and the image SHA-256 @80
+ * 136 u32 layout (IDENTITY only, fx-layout R3-5: 0 legacy, 1 native system
+ *     volume; 0 in every other reply)  140 u8 reserved[20]=0
  * SNAPSHOT writes the checkpoint image to /System/Security/Owner/snapshot
  * (SYSTEM-only) instead of a service body: it may exceed 8192 bytes.
  * SPDX-License-Identifier: GPL-2.0-only */

@@ -1430,7 +1430,8 @@ static void act(struct desktop *d, const struct sh_item *it)
         d->sh.want_save=1; d->sh.custom_refresh=1; damage_all(d); break;
     }
     case SH_ACT_TOOLBAR_EXPLORE: {
-        const char *path=it->arg==0 ? SH_QUICK_FOLDER : it->arg==2 ? SH_LINKS_FOLDER : it->arg==3 ? SH_DESKTOP_FOLDER : it->arg>=4 && it->arg<4+CFG_TOOLBARS ? d->sh.cfg.toolbar_folder[it->arg-4] : NULL;
+        char shared[CFG_PATH_MAX];
+        const char *path=it->arg==0 ? sh_quick_folder(shared,sizeof(shared)) : it->arg==2 ? sh_links_folder(shared,sizeof(shared)) : it->arg==3 ? sh_desktop_folder() : it->arg>=4 && it->arg<4+CFG_TOOLBARS ? d->sh.cfg.toolbar_folder[it->arg-4] : NULL;
         if (path) launch_named(d,"files",path);
         break;
     }
@@ -3024,9 +3025,8 @@ static void icons_build(struct desktop *d)
     }
     /* Keep folder entries at index 3 + model index; other system icons follow. */
     if (d->pictures_exists) {
-        char path[FM_PATH];
-        if (!fm_join(path,d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents","Pictures")) /* l10n-ignore */
-            icon_add(d,_("Pictures"),"files",path,"folder",SH_ACT_LAUNCH,0);
+        char path[FM_PATH]; profile_pictures(path,sizeof(path),d->sh.profile.documents);
+        icon_add(d,_("Pictures"),"files",path,"folder",SH_ACT_LAUNCH,0);
     }
     icon_add(d,_("Network Neighborhood"),"netshare","browse:","network-workgroup",SH_ACT_LAUNCH,0);
     for (int k=0;k<d->sh.icon_count;k++) {
@@ -3775,7 +3775,7 @@ static void dnd_evaluate(struct desktop *d)
         kind=SH_DROP_START;allowed=effect=FM_EFFECT_LINK;
         char favorites[CFG_PATH_MAX]; sh_favorites_path(favorites,sizeof(favorites));
         const char *path=menu_folder>=0 && d->sh.custom ? d->sh.custom->folders[menu_folder] :
-            menu_folder==SH_ROOT_PROGRAMS ? SH_PROGRAMS_FOLDER : menu_folder==SH_ROOT_FAVORITES ? favorites : SH_START_FOLDER;
+            menu_folder==SH_ROOT_PROGRAMS ? sh_programs_folder() : menu_folder==SH_ROOT_FAVORITES ? favorites : sh_start_folder();
         snprintf(destination,sizeof(destination),"%s",path);
     } else if (y < DESK_BAR) kind = SH_DROP_NONE;
     else if (d->shell && desk_contains(desk_taskbar(d), x, y)) {
@@ -3790,7 +3790,8 @@ static void dnd_evaluate(struct desktop *d)
         }
         if (g->count && root>=0) {
             kind=SH_DROP_QUICK;allowed=effect=FM_EFFECT_LINK;
-            snprintf(destination,sizeof(destination),"%s",root==SH_ROOT_QUICK ? SH_QUICK_FOLDER : d->sh.custom ? d->sh.custom->folders[root] : "");
+            char quick[CFG_PATH_MAX];
+            snprintf(destination,sizeof(destination),"%s",root==SH_ROOT_QUICK ? sh_quick_folder(quick,sizeof(quick)) : d->sh.custom ? d->sh.custom->folders[root] : "");
         } else if (task<0 && g->count==1 && g->types[0]=='D') {
             kind=SH_DROP_TOOLBAR;allowed=effect=FM_EFFECT_LINK;
         }

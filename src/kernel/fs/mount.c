@@ -1390,6 +1390,18 @@ static int log_directory(struct fat_volume *fat)
     if (e) return e;
     if (!(directory.attr & FAT_ATTR_DIR)) return -FS_ENOTDIR;
     uint32_t parent = directory.first;
+    /* fx-layout R3-1: a layout-1 volume (the sealed baseline marker in the
+     * bootstrap anchor) keeps its logs in \CiukiOS\System\Logs, where the
+     * view of /System/Logs leads; nothing but loader inputs enters the anchor. */
+    struct fat_entry marker;
+    if (!fat_lookup(fat, parent, "UPDATE", &marker) && (marker.attr & FAT_ATTR_DIR) &&
+        !fat_lookup(fat, marker.first, "NATIVE.LAY", &marker) && !(marker.attr & FAT_ATTR_DIR)) {
+        e = fat_lookup(fat, fat->type == 32 ? fat->root : 0, "CIUKIOS", &directory);
+        if (!e && (directory.attr & FAT_ATTR_DIR)) e = fat_lookup(fat, directory.first, "SYSTEM", &directory);
+        if (e) return e;
+        if (!(directory.attr & FAT_ATTR_DIR)) return -FS_ENOTDIR;
+        parent = directory.first;
+    }
     e = fat_lookup(fat, parent, "LOGS", &directory);
     if (e == -FS_ENOENT) return fat_create(fat, parent, "LOGS", FAT_ATTR_DIR, &directory);
     if (!e && !(directory.attr & FAT_ATTR_DIR)) e = -FS_ENOTDIR;

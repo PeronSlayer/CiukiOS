@@ -635,6 +635,14 @@ int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *cred, uint3
     memcpy(profile.path, root, sizeof(root) - 1);
     for (unsigned i = 0; i < 8; i++) profile.path[sizeof(root) - 1 + i] = "0123456789abcdef"[(cred->uid >> (28 - 4 * i)) & 15];
     profile.path_bytes = (uint32_t)strlen(profile.path) + 1;
+    /* fx-layout R3-6: a layout-1 root is the account's allocated folder, not
+     * a function of the uid; take OWNER's committed record. */
+    extern bool native_layout_active(void) __attribute__((weak));
+    extern int owner_system_profile(uint32_t, struct ciuki_security_profile *) __attribute__((weak));
+    if (native_layout_active && native_layout_active()) {
+        *why = "profile not committed";
+        if (!owner_system_profile || owner_system_profile(cred->uid, &profile)) return -EACCES;
+    }
     struct proc_thread *self = proc_thread_for(g_current);
     *why = "out of memory";
     struct spawn_operation *op = kzalloc(sizeof(*op));

@@ -68,9 +68,9 @@ static unsigned nav_get(const unsigned char *p)
 { return (unsigned)p[0]|(unsigned)p[1]<<8|(unsigned)p[2]<<16|(unsigned)p[3]<<24; }
 static int nav_path(char *out,size_t cap)
 {
-    const char *root=profile_root_path();
-    int n=root ? snprintf(out,cap,"%s/Application Data/CiukiOS/Files/navigation.dat",root) :
-        snprintf(out,cap,"/system/settings/files.navigation");
+    /* fx-layout L5: roaming application data by folder ID (profile.h). */
+    if(profile_root_path()) return profile_appdata(out,cap,"CiukiOS/Files/navigation.dat",1) ? 0 : -ENAMETOOLONG;
+    int n=snprintf(out,cap,"/system/settings/files.navigation");
     return n<0 || (size_t)n>=cap ? -ENAMETOOLONG : 0;
 }
 static int nav_string(const unsigned char *p)

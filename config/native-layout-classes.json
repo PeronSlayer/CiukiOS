@@ -331,10 +331,6 @@
          ["bbd2e1ed6fddecfd4b0174ac269d994860db2da8a803038aeeaf95f9b392fd69", [3]],
          ["d1232bc4ad272dffc610066c8f7d6d6bcdc0d4b5b9a071d728849680a2d40cf0", [62]]
        ]},
-      {"action": "move", "folders": ["LOGS", "PROFILE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["cb95d90a0708cae36bd310bb8160806532ed00ec1569bb37f92a608933802411", [115]]
-       ]},
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["adc547073c7928c68cf408b1f9c0f903eac47adc9c25b9ee7b38348a8dbc143b", [142]]
@@ -353,6 +349,19 @@
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["2390bc0b489920d8bd6f0bca9046ab017ff494cb30e9a54d0f1a2604c4582908", [191]],
          ["26779e2fd861022240ecdbf30b88ed70e9ce750ea4b9822cbb01bdae47069d91", [8]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["770eb9269537bbc55dd877a16bf49e62b4fda142e0d64ce76c441e254e09e89f", [14]],
+         ["20503bfb3b2d289a0e8b7aa0424b2f7295dc8095332ab11c1add8fed66322b92", [118]]
+       ]},
+      {"action": "move", "folders": ["SYSTEM"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["987696d90a5063329dd3fa22a51258a16837014a7354a1b20b83f1c2b932b235", [119]]
+       ]},
+      {"action": "move", "folders": ["LOCAL", "ROAMING", "SETTINGS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["ddcee3bfd1e1ecd90a5ef1751b5f724129fd7fc0fa6174cebd36750b075b96cd", [120]]
        ]}
     ],
     "apps/accessories/logview_view.c": [
@@ -773,6 +782,10 @@
          ["edf7583e219384827adfeb55d5f36afdd8a0a521dc58b7ceba128616ff4cd09b", [55]],
          ["f2d6e03a4f457ec035050f680ddbc9734f9872eddcf8f3770ac0f3959adc12f1", [242]],
          ["f531d009a7273a6154f72de64b4102d96d582478ac467e7ac51f5b9382cb1f11", [21]]
+       ]},
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["5b3575c073c45fb64c502bd9378983e4ed20fecf1d2c94be18fe5aec63ad5f52", [199]]
        ]}
     ],
     "apps/accounts/accounts.h": [
@@ -793,6 +806,18 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["63286830c3fa76664065646f088c190424af325c687ab4e88216e65908936c14", [397]],
          ["9fa205c121422d2933627be4f9d723a9268d17a19f863df55b524152b78fd391", [247]]
+       ]},
+      {"action": "move", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Account root allocation: /CiukiOS/Users/<login> on a kernel-reported layout-1 volume (fx-layout R3-6); the legacy spelling remains the layout-0 and imported-root form.", "hits": [
+         ["a583b62766db0d7c78f790a785a23e8ad225c2221ac46c4c6afeb4e4b8247687", [55]]
+       ]},
+      {"action": "move", "folders": ["USERS", "NATIVE"],
+       "reason": "Account root allocation: /CiukiOS/Users/<login> on a kernel-reported layout-1 volume (fx-layout R3-6); the legacy spelling remains the layout-0 and imported-root form.", "hits": [
+         ["41c101591ec53d1539ba0aa1a7e9a67021e9e58587a819bc9ad9d5e22ac48e4c", [56]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Account root allocation: /CiukiOS/Users/<login> on a kernel-reported layout-1 volume (fx-layout R3-6); the legacy spelling remains the layout-0 and imported-root form.", "hits": [
+         ["0ab795d449cdc8fd1af6805e2c4dfa201ea22cdcdaded02780326bb47d6fb3ef", [67]]
        ]}
     ],
     "apps/accounts/adapter.h": [
@@ -869,12 +894,25 @@
          ["102215e87ae8f277254ede7e2ade2058f3e42c1072082ba9c1a36951a62d5eb0", [27]],
          ["342a93c8a387372cc4880f9d6b8cd6e75dda291020e2403d75b27f86314d8504", [108]],
          ["778fd47355271f35bcd2027c35482aa86c0af730897bb07a4acb9cf2281bad34", [17]],
-         ["8d43addeb69639e9891a1e39ab2f6f8b755cd1d2fcf2e2120f1640bb93c3a32d", [97]],
-         ["93e44b61a1e70220b7bbf85c74c2cc0391c2f678bb200f77794e070ff9e3fede", [58]]
+         ["8d43addeb69639e9891a1e39ab2f6f8b755cd1d2fcf2e2120f1640bb93c3a32d", [97]]
        ]},
       {"action": "move", "folders": ["PROFILE", "SYSTEM", "USERS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["e0ec0d36ee0f06178bc7a63c967c4ae77d2a502d95ff807f39e5adbe2d615dd8", [55]]
+       ]},
+      {"action": "move", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Account root allocation: /CiukiOS/Users/<login> on a kernel-reported layout-1 volume (fx-layout R3-6); the legacy spelling remains the layout-0 and imported-root form.", "hits": [
+         ["bd250441028a0a15a16653d15e6f09501f3a528b3ed570f1c92efb9c0e98c66a", [55]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Account root allocation: /CiukiOS/Users/<login> on a kernel-reported layout-1 volume (fx-layout R3-6); the legacy spelling remains the layout-0 and imported-root form.", "hits": [
+         ["045edb6f65ce4de5e64a5bfe262608db13a967818f5f22cbb4c9e9544a9c0399", [56]],
+         ["f5b685e392d16652f484bcdcf186a883d56aaa756548e6e3c28855c3d6d848a1", [95]],
+         ["365b16314cf7c58a8f563855a906eea1b21602e708ce9800db7f84b914d632f6", [98]]
+       ]},
+      {"action": "move", "folders": ["USERS", "NATIVE"],
+       "reason": "Account root allocation: /CiukiOS/Users/<login> on a kernel-reported layout-1 volume (fx-layout R3-6); the legacy spelling remains the layout-0 and imported-root form.", "hits": [
+         ["dcb89df7396a8db986c5bf4e654c8f4eaaf9572fe556bbea9a449996f3273b32", [86]]
        ]}
     ],
     "apps/accounts/enrollment.c": [
@@ -883,7 +921,6 @@
          ["40e1bebc0683f1222468fb0f436d9210bbf2b0cd4bac20ad0dff3912269baf06", [248]],
          ["852f550f191162d16e84d476783d0de8bca09f17b5aa129a9df6d107583f3de5", [104]],
          ["9bd388620cec11c05bbbd6deaca552ae251981b09ea64f64a197fa822f1b3588", [72]],
-         ["c28c2e81d56557e3a2b999006164418a7759126285be1c8ec23535348bf32c0d", [209]],
          ["df0834efbdbad6e4a9801d907c3b92310e670d09366e6c797879d682f7e98d29", [129]]
        ]},
       {"action": "move", "folders": ["SYSTEM", "USERS"],
@@ -950,10 +987,6 @@
        ]}
     ],
     "apps/accounts/manifest.c": [
-      {"action": "move", "folders": ["PROFILE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["0eb969b2242f6c37a2de30d4f4d0072177400125c474554c709a602ca68d3c37", [55]]
-       ]},
       {"action": "move", "folders": ["SECURITY"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["3c9c5ce53f360dc2442e44e2ebb48094563853a96d778cf46320bfc8f0ca62aa", [47]]
@@ -966,7 +999,6 @@
     "apps/accounts/migration.c": [
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["b3f47ecf50237202c4e35f09f3ab8ae0dc52d617d1cb79926b5316fca0d1a3ed", [57]],
          ["dfbe108db7af68db2e61158753cc69c70bc50ff6bb5094b78c78626da4ba7351", [42]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
@@ -1007,9 +1039,7 @@
          ["3e4af4c53c95e6596935a26ca77269399147a60808e1d2330de3e8432ef65811", [149]],
          ["6751ef6d7f1e5f214da938c214ed492faf8da0c08e518c5dfae638d067123d12", [18]],
          ["a6f979aedd908f5a984491ebc374550350b47655a8b19be6d169aa5653b52594", [540]],
-         ["d733151c6323c14717f6e959d7d66301e854443351de0a49ac487a6d04042089", [488]],
-         ["f052cb680cadfdb607cb420901b219eb3d7a835aba89461ad863f9323a907757", [432]],
-         ["f6e562b09e63805c2d4ff6d0ee19b6ba96745a0ec3c7331e14074efd7721ebd0", [463]]
+         ["d733151c6323c14717f6e959d7d66301e854443351de0a49ac487a6d04042089", [488]]
        ]},
       {"action": "move", "folders": ["PROFILE", "USER_DOS"],
        "reason": "Committed allocated profile syntax; DOS save import stays within the authenticated profile and uses the existing no-overwrite rules.", "hits": [
@@ -1027,6 +1057,14 @@
       {"action": "view", "folders": ["PROFILE"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["f56b1bb36800f3a2b7684f585ad129a45d6742348002d3561561762321321f34", [385]]
+       ]},
+      {"action": "move", "folders": ["USERS", "PROFILE", "NATIVE"],
+       "reason": "Account root allocation: /CiukiOS/Users/<login> on a kernel-reported layout-1 volume (fx-layout R3-6); the legacy spelling remains the layout-0 and imported-root form.", "hits": [
+         ["64c8de96bdc3f0a7c9f6cc56aece090ef35aeef15b591b9a42876472c2cd6866", [403]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Account root allocation: /CiukiOS/Users/<login> on a kernel-reported layout-1 volume (fx-layout R3-6); the legacy spelling remains the layout-0 and imported-root form.", "hits": [
+         ["1ee78432cd1f120af24255c5e51d1539aa041bd49a0641e5b62defd14573b3c7", [479]]
        ]}
     ],
     "apps/accounts/production.h": [
@@ -1056,7 +1094,6 @@
     "apps/accounts/recovery.c": [
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["051b2d6139edfc08204dfea8637a972ab2a1f168789b47397d7a4c45eff309dd", [292]],
          ["9a7635d4f8b4df935ab931c04f5c876eef9b66ac05e3a5e1e44fa2c347055405", [268]],
          ["b1d0e8be214427917af7aefbf4c8972cb20a8b6621eb3ef5c51faa8c205b3afe", [59]]
        ]},
@@ -1103,7 +1140,6 @@
        ]},
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["5be32e8e638c7b94e1b187907bfc4b214a23d00ac417c9ae1165f951e9da382a", [266]],
          ["5d1bfd58f4909fff5f1f4d122879ef9a7b84f2e814ed98700dd804e36fefb5d0", [411]],
          ["6be2812142a748d0f166b5ed37bdfe72dea3a7035a991c4191d198a15ddb6df8", [346]],
          ["89e974c09bbb9ba4b17c00a888ad9345bf0464972013da694da9ac3c760846d3", [368]],
@@ -1117,6 +1153,11 @@
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["6373d251381425c2166e0b22830ace949aa6ba52b11d99e8693482b97ed3e56e", [418]],
          ["da64dc99243686fc6b918b380c17b004949b359628aeeb2e6b5677837a8b5230", [421]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Account root allocation: /CiukiOS/Users/<login> on a kernel-reported layout-1 volume (fx-layout R3-6); the legacy spelling remains the layout-0 and imported-root form.", "hits": [
+         ["a86940696fdc8309848a6bb1f423ee089449661a40011b867a28e0e16628e176", [270]],
+         ["3f1515cff1dcf84836868446ea6fb94679171437afb9839eb35270cd756d7e97", [274]]
        ]}
     ],
     "apps/accounts/storage_posix.c": [
@@ -1128,8 +1169,7 @@
     "apps/accounts/store.c": [
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["6af8ab98a32d6efd84ea7c38bea416bbc846ecab73e1955fbe2b40ebd5420e32", [90]],
-         ["ecddc14707724f64bbc4053ebe50326e6d16b49890b497f32ca30fb1b08eaeb6", [110]]
+         ["6af8ab98a32d6efd84ea7c38bea416bbc846ecab73e1955fbe2b40ebd5420e32", [90]]
        ]},
       {"action": "move", "folders": ["SECURITY"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -1280,10 +1320,6 @@
        ]}
     ],
     "apps/control/app.c": [
-      {"action": "move", "folders": ["APPLICATIONS", "PROFILE", "PROGRAM_FILES"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["c69e52366f1aa092acbd84a9555b01d6897237a15fa1f00a068910ef5edbe45b", [920]]
-       ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["8f8a65d3ddb5fd9b0b01a9d42003e1bb6fcd1c0d19ae8a647b14fc6582dd9eb8", [2511]]
@@ -1295,12 +1331,10 @@
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["145f4e14e5480487218882dfd1a6ea2eb52ac9c17f0c20dcfba6a2edcfbb4b8d", [198]],
-         ["1aa857f2a9dd9f426614fbf79c9e30d8c85f557f327aca2768a807407874b397", [990]],
          ["224399a7b0dc4d36d2c5c6bfc284b40d4128cfabc5683a938a0b5e2914a8c8ba", [108]],
          ["43a10cf9d2e607cf020a80c862d95079b33d3bc3dd5f8ad0ea76cfef6ba7296c", [132]],
          ["7108cab50a85c58c7be7ea3ff894f4065508b20f4fd1912bd469c1a4cd1f421d", [172]],
          ["74f31d0331235969098efaea7ec6d874e8a9dac043ae8b803f23309f497224d2", [415]],
-         ["952bd01ca24f4aced5c563a8c97eb9c71052814dd76c46fdbb917dfb1863d1b2", [164]],
          ["ad50b535e76b1d7c88549ba2872ceb3a88321f11c9a5524a1f1faf9910530152", [269, 3120]],
          ["af5458df44ac01ddd9de5b721ee0ee3d91b003f6136f8cab93cf53c20e2d94b2", [163]],
          ["de02f94aac2ae789c79f9c6088e88e73f9a3c928f84a04dfe02a56fe32dca065", [243]],
@@ -1384,6 +1418,18 @@
       {"action": "view", "folders": ["PROFILE", "USER_PROGRAMS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["54800ce44acff86d49c13aff70906282a856e9fc9c40525c0d0af72e62deb7ce", [916]]
+       ]},
+      {"action": "move", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["64db247d963a4635765dd10d1c7aebbc38dc5e28170c625f6582de27fa9f8d64", [164]]
+       ]},
+      {"action": "move", "folders": ["START_MENU", "APPLICATIONS", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["92628fe52594a400a290b178a4d28a276a9416295242ca2167714a345d9cfcf7", [920]]
+       ]},
+      {"action": "move", "folders": ["START_MENU", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["9ded2208e1814f54580f82629ab9577ac7d6b9914109adaa0d79660db33fee48", [990]]
        ]}
     ],
     "apps/control/certificates.inc": [
@@ -1631,7 +1677,6 @@
     "apps/control/internet_storage.h": [
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["364b2a415dc8904ac81b5dbbb1006d9002c207daac2cae7adeaaccdddb8e8d2b", [129]],
          ["61796e502b8f3fcb137547af59afb3542f2a11aa0adae9d33d72e68a21e3bfdd", [99]],
          ["a4f9c2d84bffc7a0ff919ba1604ff08d11a4baf3e91e286c45993f90c6ed032a", [105]],
          ["bf563f2af43a95c3be637df5e4ed6b1bce83cf7ea1b858dd829b75ea86139980", [128]],
@@ -1640,13 +1685,26 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["4eb23c7e1fcf3d83da8dbc0af05e9468ce1fe52f496402b5edc6835d4e0910a5", [31]],
-         ["b77674a0d68e537fa34853cabedd1bf0e1a38c02837a1d59d9d748159d7c5abb", [130]],
          ["c747a91c711db94662f9b407344d9a7e93486d78a8ecf8c270ef91396590b69e", [30]],
          ["fe9779cd61f09a07a2cd1cb9b9f7656033542984b2a84f8fee3d43f59e6bebae", [11]]
        ]},
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["982b9560aad1f23550167043f68f94b639cea8464e1fe97356692b8cae28cef5", [140]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["770eb9269537bbc55dd877a16bf49e62b4fda142e0d64ce76c441e254e09e89f", [12]],
+         ["9a3467f984e8ab3f1184a0b801f9d30f398c140c77945374b0e050d98abf5153", [130]],
+         ["9590bb7cb0268788e93553b8a972c08d2a19c1913d8e32dfd201c2e812b9d204", [132]]
+       ]},
+      {"action": "move", "folders": ["ROAMING", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["60ba8713b9b92fcc92718e3920df7bac7d7a4eabaf861369dea246915fe8ae86", [131]]
+       ]},
+      {"action": "move", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["e0588bb0b53b2587c4ee8cd2a6954fad9c54437230e3558a969c7c373a0085c9", [133]]
        ]}
     ],
     "apps/control/job.h": [
@@ -1694,7 +1752,6 @@
        ]},
       {"action": "move", "folders": ["REGISTRY"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["09ef510ce63b0644daee876f6cdc98ed1747f47f05b937fe5c0029b56da65d18", [136]],
          ["54b15745a7a399c95d8957a1dd7841ead92b02093b00f930f099b2a6d0930903", [138]]
        ]},
       {"action": "move", "folders": ["SETTINGS"],
@@ -1739,6 +1796,10 @@
       {"action": "view", "folders": ["COMMON_DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["f3cc1ab3751aaca640ae51c8212dde56d2a0f54de1191d983f987b831ce2dd2d", [1674]]
+       ]},
+      {"action": "move", "folders": ["REGISTRY", "SYSTEM"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["f3f9e9f3787e182e99bde470c6dad5c3a8388c14b24a3dc05985ffc40273476a", [136]]
        ]}
     ],
     "apps/control/multimedia.c": [
@@ -1886,17 +1947,7 @@
     "apps/control/programs.c": [
       {"action": "move", "folders": ["APPLICATIONS", "COMMON_DESKTOP", "COMMON_DOCUMENTS", "COMMON_START_MENU", "COMPAT_WINDOWS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["7211e2538b028fcfc389113227dba95af4a1ff101e89e294bb860efe7d43b023", [269]],
          ["a3a3767aca68b0320bdf4ebf91a4cfc391a0269e0af6af3f9f6ac6673af0b000", [256]]
-       ]},
-      {"action": "move", "folders": ["APPLICATIONS", "COMMON_START_MENU", "COMPAT_WINDOWS", "PROGRAM_FILES"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["3763020453e01c9a9c4bdbce24e9c3ca6b1f13b2df8ca2eac76f24eb239aec6f", [401]],
-         ["63fa8c11f605d8fdf138cf6761790bedd243082ec69033b982df4b5f3e6e2fe5", [616]]
-       ]},
-      {"action": "move", "folders": ["APPLICATIONS", "COMMON_START_MENU", "COMPAT_WINDOWS", "PROGRAM_FILES", "SYSTEM", "UPDATE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["d290426a90920619febf2e0e656463f8dbf2858dce837c6ccc6fa93293a418d7", [624]]
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -1904,25 +1955,14 @@
          ["3427b2626ce70b6960951941529b3e70e48001a19be96fe6b2313211a03dbe89", [76]],
          ["6ff429e386cba115b14cc69f46616e709da3f8331e1e1bc17959c87fc2e4590a", [559]],
          ["797f0b1f50f62bf1328b0c11409e8eb4a68bb8c3cefb0b08f5d5130724e87a33", [694]],
-         ["81a779b15796f526c5ef72092eed345afa6e5150503d6ddd2418a3d43fbcf9cc", [403]],
          ["aa0ae8e39ba96fa05f1fa9176baa695801baec1fcc4a861f96c5d7b0af65cd85", [693]],
-         ["d04d9f4d00082a47b1a490173f78a8669179d3e8516a68f2a833efe9d45a905d", [261]],
          ["d308261a2b64301f4f1693110c538dc40dd94701a185f399a789e1bfc8ff87da", [320]],
          ["d6f69bd534f68fced3c5608f24cce7b306e8df8cb876bbbe336d7239923ea001", [203]],
          ["d96befd6c81e7ac0aecab6dbcad7a8e5b25064d0ce897c360371ef62c499293c", [611]]
        ]},
-      {"action": "move", "folders": ["COMMON_DESKTOP", "COMMON_DOCUMENTS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["522af99fc82bab2dab4e49279aed80251863417acd4421be463cd0689d52a556", [262]]
-       ]},
       {"action": "move", "folders": ["DOS", "FONTS", "WIN32"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["76417e2f029ee6c363e381ab73e4383bac3fc6b369a6f117f8c06e838d6d9c51", [576]]
-       ]},
-      {"action": "move", "folders": ["PROFILE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["46c128a2ce5f8ee9dddec38a31d7e9e76c68e16c38eed95988062ee8db6e446e", [260]],
-         ["adea9b4ea8a5b8bcf0927baf97dacda76669116060c7ec3aeb8aedcbb015b5e5", [402]]
        ]},
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -1956,14 +1996,62 @@
          ["ee277b041cfedd00289dee5d6207b13178023077c6caeb5cced2f6c9ec7e7a90", [251]],
          ["f83cff2b6030e8163bffb1a0424d683966fc248457ead7b991e4d9c5e857cb34", [64]]
        ]},
-      {"action": "view", "folders": ["COMPAT_WINDOWS"],
-       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["7fa6ace90c6dd8e5f07435316403bf007325f56eefda8c12631afb8929562918", [84]],
-         ["85a7fe0c59a53e25af0533e5f448f2ad130cbfcf268357ac3302c6f3e7467116", [201]]
-       ]},
       {"action": "view", "folders": ["DESKTOP", "PROFILE", "USER_PROGRAMS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["e91cd0a488b52f307975b89dbffa4aa4213adbed73c5a2117a81e1612361666a", [252]]
+       ]},
+      {"action": "move", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["37c8a6e2161254418ca864c87839d584904e8f101cdb72550b91eb5163f08d57", [65]],
+         ["f9b5524d3ca9ed6092d438e4a0030164e9e61b2a36d213b7054d317468bf7b22", [70]]
+       ]},
+      {"action": "move", "folders": ["SHARED", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["e50e5b7b5b87b444f99e5d99c7117f8dd25e4c14521d1d1a008316d806034c13", [66]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["e9acb374e85de302f881f61c2af27f771462a09f71485b6969725d6c8c6cff4a", [67]],
+         ["ba6e93ae34f1afed875bcc3a685ba3985f9f9fa337476b92729f69b476df906e", [80]],
+         ["922130c6bbfa6750c2f82d2d25a945356e97875f2b4cb46b6af569fcaf2582fc", [81]],
+         ["5aa967dc660a29facfb251a241313faf069cb083c3628a6c7fcacebc5f21d9e5", [83]],
+         ["4983b81ac7a2d9ac8259eab0d74254db703defa45be5e42c99182fb12cb947b3", [84]],
+         ["2d48d9e870e2700904cb461a7965f9ba469a09b38af3d805395a8beb29316e2d", [305]],
+         ["bdcc8b307f49262d0c52b5f63db988a7fe3ff84e6d3143cb687db5ebd3902fd8", [662]]
+       ]},
+      {"action": "move", "folders": ["USERS", "NATIVE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["1cfa96efe3a87d2058de58bd84a8f3d66a8cafdd2c76448b1337da772f748683", [71]]
+       ]},
+      {"action": "move", "folders": ["START_MENU", "DESKTOP"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["938b0490d64d0ce66ecada12b5da6ad03d92c3f870c4a9e19ae7405ae311d90a", [89]]
+       ]},
+      {"action": "move", "folders": ["COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["5b17df8af8c093deca4e803928544f0727c616906fc56e15be7ea3c1d514af60", [119]]
+       ]},
+      {"action": "move", "folders": ["COMPAT_WINDOWS", "SYSTEM", "NATIVE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["21f54d26809903c5124ec74be78599ff974727b5c282d4fe60ba3210a2abd473", [121]]
+       ]},
+      {"action": "move", "folders": ["SHARED", "COMPAT_WINDOWS", "NATIVE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["668b1c897815a92db59191a4ac8354072dc9a2ac605e69263f77ce34599d58fc", [238]]
+       ]},
+      {"action": "move", "folders": ["SHARED", "DESKTOP"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["05c5849444a52269b0523c88f33fb10beb7f313002d32589d49e891cba43e2fa", [296]]
+       ]},
+      {"action": "move", "folders": ["APPLICATIONS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["f7a20f330448ae35447e512cbcf20c83752fbaa59eb377069a66e5bb2bb38dc4", [306]],
+         ["889f6f8e6fbececac98910a9de5b9d1f0bb68235fe94001731cb7f46a52dbc31", [307]]
+       ]},
+      {"action": "move", "folders": ["START_MENU", "COMPAT_WINDOWS", "APPLICATIONS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["0d1a0c51d26205535200e82ef317d93470c17f5427f502c8c2b78b238eb0b999", [438]],
+         ["412284793b2c2d2ecbcbe070b474cb24a8aa2cb7f7c5b11ca9ddacc29bb3c743", [651]]
        ]}
     ],
     "apps/control/programs.h": [
@@ -1980,18 +2068,6 @@
        ]}
     ],
     "apps/control/programs_owned.inc": [
-      {"action": "move", "folders": ["APPLICATIONS", "COMMON_DESKTOP", "COMMON_START_MENU", "COMPAT_WINDOWS", "PROGRAM_FILES"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["e83c0e9b75aa5a61d8ffa70a206bf91b132dad2ba0a3c462b8a632f729fe5c03", [68]]
-       ]},
-      {"action": "move", "folders": ["PROFILE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["0a4489023f1af909e54406c1ba5d498cdb544148deee4ff245758f02526265a6", [22]],
-         ["46f66875ac5954ef37a1e95fbb59d9755de1db9af3fb42ac8eeb77ebf7481ce1", [78]],
-         ["611cd7f9586a12e77e7ea8a16bd62f7eb5a9d3136a49029ca41454a1d9c410a9", [71]],
-         ["98b96b33d2e77a41dbcf8430b2ce2e059169b085f1717cbd14cb766084e13374", [64]],
-         ["a68b210e32d529d19f1310761104efe40ff46fcea2c070aba6b19e8ac2a73599", [76]]
-       ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["5f13b6f2e171b44b3e63a3cc0ee9f84ce4f7285e0b75bca8726bd0579b959e43", [67]]
@@ -2005,6 +2081,18 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["ee8cc3eed727e58e5106d7468a0e821fe56d7b703c5c2726b053b6f598dbfda3", [23]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["11f6c8df26336ece371fdb3c59232dc559c8434a71e2edcb8546bad9537db9f7", [22]],
+         ["b5a66dd0589d0cb631f0d5930f69d76537d33cf425a6f16927a74e3ec5f61f47", [64]],
+         ["0949bbe0cc7467f2c9a66ab099d461b25a27efd9487b8bf79a2dfbfe644afff0", [72]],
+         ["f014a0b1408dfb99dcff664329d711140d0ab53c0885d6f08e2f19aef59bd72f", [77]],
+         ["1dac55b6a7194a46b46968da04c900639e44de1244fecc2533709a0bc2f90d34", [78]]
+       ]},
+      {"action": "move", "folders": ["START_MENU", "DESKTOP", "COMPAT_WINDOWS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["36b262237247ee1d35ba63202e78f5186c6f30525f9b6f9b289d641a48d66a54", [68]]
        ]}
     ],
     "apps/control/rating_service.h": [
@@ -3140,6 +3228,29 @@
       {"action": "view", "folders": ["PROFILE", "USER_PROGRAMS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["e7dc63202cab1e60cbbf269874c15b9c702018af2b1e3742972eaebb01eec24c", [30]]
+       ]},
+      {"action": "move", "folders": ["SHARED"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["0402e93c6040e3b8624d513140bac93ca0c3c38b718d37a74e10bd0f5ee09422", [22]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["21ee918d6be143933814f27ccb8378703cba1cd399bf8fd460462e7d698232f3", [24]],
+         ["111ead9a21d2b35d3a0fd32b13a2a8d7ca022dcdc53dc50515fc4fcf4367fc8e", [28]],
+         ["a84820467f512292144d5cc1f231cb371f14f608930672d6c5ccd52882485c4b", [29]],
+         ["0164fc790efcd426f491f07acf336782382e9d4e129f4900da90377383c78b91", [30]]
+       ]},
+      {"action": "move", "folders": ["START_MENU"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["ee4879f4a7c5603495879a59e18f56da6efee28edbb29beb8266d32ae8a19518", [25]]
+       ]},
+      {"action": "move", "folders": ["DESKTOP", "ROAMING"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["b91a3e814210c3b4acc2426e2ac3ddc9354c8f05f94cafa65e83316519a1ca91", [26]]
+       ]},
+      {"action": "move", "folders": ["FAVORITES"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["78d7ba3d3eb3666962b84aba7eca793fc2d31a74b8e3e7c4d56ac3fc776435d6", [27]]
        ]}
     ],
     "apps/desktop/customize_io.h": [
@@ -3177,12 +3288,22 @@
          ["d2d166943f274fc7b28bb9da7705f61faaff2d53775880b34e535547ad95589b", [275]],
          ["d3f4a58d7fd6560a68887f7895155fe1735d3cf4a85c8044d03ad142a8e36fcc", [371]],
          ["f315ef0b09ba7b2961720adae6c6dd7f4b29077f9f53e102f41c3b466cf074f5", [372]]
+       ]},
+      {"action": "move", "folders": ["RECENT"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["689a574c8189d6030c7ff4e323c21d8d89526aa0fd698056b6fd96504d5df065", [282]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["29b8016d6ac1e1ecc0be166495fc3136d1c850f77b055277daeda2b26b62cb7d", [284]],
+         ["b0fb85d4d2b46fc29abb4c08ccc3f58d1f403cbc23bf83f1be09347b3156fc11", [286]],
+         ["1338cb0242724028ebf81b17337ac74b2fa19bc9cb16893211ff30e3a7416191", [289]],
+         ["30a698b1e76236416aee2582a443592751bd486d705950cfebf66aa592f7cac7", [293]]
        ]}
     ],
     "apps/desktop/customize_runtime.inc": [
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["270cbfb3ae3a078f748854753a102083f38dda11fddcf7a4a0d352370f511d75", [52]],
          ["9b4bf023736ee4882c7b0a1c1f6145314271afa63d12b292e039bc7fae6e1e6f", [91]]
        ]},
       {"action": "move", "folders": ["PROFILE"],
@@ -3199,8 +3320,6 @@
          ["12303212e5c72367be5feb6b51e8d4419f22988c637c929484a794ba5f5fec04", [137]],
          ["1e427bcf5dffb967d74d982b956cbfdbe38b05fe50ab8732a9e49de6c5b31b3a", [195]],
          ["23f88f1c71111be30f0eb168766e956a07299dcbc5c20403c9bb0600d54838cd", [132]],
-         ["2b6c09e7693b4495544ff5bdf83856919fc6d959b2113fcc5085f40bd1ac0c66", [49]],
-         ["333ed2cbe63b111745163950723c3969a045223f9317c84f8587fa637678f4c9", [55]],
          ["38a75adc91456535952dbd940f9dc64a3dc14798c7894ce2020c04a6ff5a321a", [39]],
          ["3e6441e306b8630105d657b46ae1f0d8171dffb17bc9d339095d788ab738db50", [106]],
          ["6971a9c287d7dc321be207f7641c9e069f1f627f12663cfbf4e038a32f29b3f9", [154]],
@@ -3218,9 +3337,17 @@
          ["e9b214a6b07875adac66dc202ffbc42bb70040dba111fdb50dc5ea244554d1c4", [26]],
          ["ed596a72b5f1a76ee3cb764dbaed7be75af2f009179462910686c7f4f1ec8bd9", [124]]
        ]},
-      {"action": "view", "folders": ["COMPAT_WINDOWS"],
-       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["ee9972fd2df3dc2958ec978ff0e2b708ee3ed2b31d020d6792c76aa5d3ce2ebe", [46]]
+      {"action": "move", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["d5b42c54dfe64a683462836a6f3a6816e5dc93871d245273d663b8426576c878", [49]]
+       ]},
+      {"action": "move", "folders": ["APPLICATIONS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["5c6395b9ad206d93cc00946dae1686fa4cfe08aa6f5b118e9a406e7b58f90c61", [56]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["93a33fcebcde86aafb405d3c45bdd86dcbf3393bc02284077edf871630d26290", [59]]
        ]}
     ],
     "apps/desktop/desk_tr.h": [
@@ -3672,11 +3799,6 @@
          ["ffa7106ee39509a9fa6eefd34753647ebd36e7198611a9760220e3627146a4b1", [1575]],
          ["ffc6da7fff2c6f34b53be797d4600889c6158c1ef5bbf8cb3b1c98e712d1d4f4", [2150]]
        ]},
-      {"action": "view", "folders": ["COMMON_DOCUMENTS"],
-       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["af84885ae30c96fb4bd8be3e5201cc5b157338b25872357c52888eb1101c2048", [2928]],
-         ["df4b00091143ea51648226d06b48bc1d6439ffaa3412934dedd241d9631086d7", [4065]]
-       ]},
       {"action": "view", "folders": ["COMMON_DOCUMENTS", "PROFILE"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["c3d0e32c485a7e95f41f5baf00b9c1c9bdb3882c2decd49fe16a746e239df7f0", [737]]
@@ -3689,6 +3811,10 @@
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["d6f042bd3087ee8c73252712190c44a5697cb138afc42207631efb2915b5af8f", [4057]],
          ["e7437afb9946794cd4f125314ddbf9c7b4a6220f43e3b48e04b7212539e6e84a", [1070]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["e33c461b8fc3bc310f78982664e8dc403cf873dba6d93b6abe8f7717b102dd76", [4066]]
        ]}
     ],
     "apps/desktop/desktop.h": [
@@ -4815,8 +4941,7 @@
          ["0d955cdf892a4fc83b9a1761b88a7dc3d8dae158ca309cd84a6c9d95736d54ee", [28]],
          ["5e2eee1e7bde6d12923d47b9ba7595febc122128333e6e3ef1587cc8a5d75ddf", [13]],
          ["b1d79af4ffa4b199fa19f665e083a028e13c12e4e8f064f25d433a8f12e425ab", [11]],
-         ["ca8751d18cbf9d75742fcdbaafb2306a35e2cc21d9da8ae23bd327018efe9e69", [98]],
-         ["f90768d2dbed18b8daae0d189238d5bee7f422e970f0aa9861e3f7c8d7c5bb42", [107]]
+         ["ca8751d18cbf9d75742fcdbaafb2306a35e2cc21d9da8ae23bd327018efe9e69", [98]]
        ]},
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -4834,8 +4959,6 @@
          ["1744f7bfd7e606aba6acce96afb39f940e6f52bb6d3aa733492e89d71e0fcd0c", [14]],
          ["294238979eb8dab6f66faa04c9f4fbdff525dac0bb9bbcf86d7ebac26cab9551", [12]],
          ["2974aba59d8fedaa9f36d77d4ef44094bfc4cc81e270fc021852aee8def86aad", [33]],
-         ["7444df16297c9755ca655834da1c9a2881e7f309767525d92d6e8576f4db5b2a", [109]],
-         ["802386e16590528d3354b8a1d8a904c90ea1547a41cd813f4c6713c85b88c32f", [108]],
          ["9d2c57553a1dd868408cb96e460db9aeaf47ec8f2fc881178a49d0c8d0d65ce4", [39]],
          ["bdbb93c6460773df7c39cc2d7bf494bd8517867ac3d769030453e76144cfc6da", [62]],
          ["f13e94ae0e3ed5c9fc599f8c82b4c724ea4a69dfc71ad898f0102f12818b88ca", [8]]
@@ -4843,6 +4966,11 @@
       {"action": "retain", "folders": ["COMPAT_WINDOWS"],
        "reason": "Format, bootstrap or identity spelling remains valid; physical backing may use the listed native folder ID.", "hits": [
          ["c6d2345192a8b594c04463a6e29f2bb33a1bbc3c6492ac5798cfdc615be61592", [5]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["5e0e0bb57ae1d9cb3f67b07b1657ab77339e170ce063f84b0990b98eeceb1b30", [109]],
+         ["571a9b6fc9757873d1daaf2ffa64705497962ee5ca74026bf34d54390c895e76", [25]]
        ]}
     ],
     "apps/desktop/po/it.po": [
@@ -5052,7 +5180,7 @@
          ["193f6c978e04bb59a64b89bdc22ac3e9b2549cff1f8b4562175ed83fb0fd5925", [130]],
          ["26a8a0bd74d144396fb2e2b4a61a081a5614257decb023165282619033784506", [124]],
          ["28a3139d569c05e027ccc5e235ba1704b0135c34491b2be9df8c21195b967365", [30]],
-         ["29b8016d6ac1e1ecc0be166495fc3136d1c850f77b055277daeda2b26b62cb7d", [95]],
+         ["29b8016d6ac1e1ecc0be166495fc3136d1c850f77b055277daeda2b26b62cb7d", [95, 101, 110, 136, 206]],
          ["5358c4911b9b9edb121460ad66de313900898cbe7ed6f466a6ce0425d8166edb", [25]],
          ["589006cd06c6d6cf74e6b5393aaa950e18a14677f11cf2a03dd337686d1cf46c", [44]],
          ["5ca05593e5b8cc6be0b008fdf0162e55c73bc2cd2d57b7d1f111fded21ef8099", [19]],
@@ -5084,7 +5212,6 @@
          ["2c12b1dd67ac64830d8230ef32f9bb1c14bbff2cbc41f823c4b5ae76be194998", [106]],
          ["2f70fc22143dd4b45cc1a1ece809174d1a70f4b48ae1c1f06b1e94b8931ce51c", [22]],
          ["5837f980650fae0e112f3187c61fe5f7f2e455e6e5cdd2225cf63cc5087c5886", [54]],
-         ["6b96757d42207673e0094a01d6524452cfb78cad91eb8813944fe1e4ea22bfa7", [23]],
          ["82a4645d40a1a4c09f14093377ac4a2799ac0b555726d8b447e28f2a1358c725", [83]],
          ["9c70cb517b690c641fe9fc3ad1ddc956fa6df2487ea70d6ef34e175d0761472d", [62]],
          ["aa8754120c7d7c31296f5a3b06cfb054a1d06d5eec555da5a418780822c5d787", [52]],
@@ -5100,6 +5227,41 @@
       {"action": "view", "folders": ["SYSTEM_TEMP"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["160c3d6d5040fedc56dfbe4ecd143329b9303892546b0a030bb37d083f257b9b", [45]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["5622df375db0ed500339a885b423b4dab7c83563cc199f81e85dae172c1f8431", [25]],
+         ["a3e547b4d0d10c18592ecd294325afa8aeecc56ceee32fa4149e7bbfa42b9b13", [44]],
+         ["634baee00248e1310d5bb9fd8169bc8fe3f3ad6bf1c57303e1822e48e0cfafce", [71]],
+         ["c0653e820ce949b59e21e878f203baa6830f78227fb195f0af0a404934de565f", [82]],
+         ["210c764e7aa49d8dd01c0c37e52eb518e986ef73891fbbe8a7a8b0eaa8cbcdbb", [84, 91]],
+         ["ea910cd861aef3e74bc6f6fa130624d29d7ed8df9c2be12e77f532a57cf4b7cd", [87]],
+         ["c02fa894ee230813a7b5abf0a4c9f103f803ee3675df2408bb800b6048853f2d", [96]],
+         ["9bb003028ad669a2752e96f13941b7f9b491d1cf52778eddeec5c059d6071060", [134]],
+         ["571a9b6fc9757873d1daaf2ffa64705497962ee5ca74026bf34d54390c895e76", [10]],
+         ["c63c7ed3fb3f5aa6fb1ecbbee5da9031063301e5fd57c365e63846ea94705fc7", [115]]
+       ]},
+      {"action": "move", "folders": ["DESKTOP", "PICTURES", "MUSIC"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["12fd5c06928fa2457508e6165e6471b95a0426f18234d4f3c64b7eb7739a1b96", [29]],
+         ["0df143f5fd9d6319456f1974a5668983cadb93bd1ab1c153f1fb7f8945f54f23", [35]]
+       ]},
+      {"action": "move", "folders": ["PICTURES", "DOCUMENTS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["0db4cb0944e45ed000d3607e61a7ee4ad38082f89f1c93528c0fd478c443e8e9", [105]],
+         ["e9b89bd99948042de72b156f842da3d7b5f4f3d51fc45b29af881af8c4e700c8", [112]]
+       ]},
+      {"action": "move", "folders": ["DOCUMENTS", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["f73374c2e677d3d6e8f042bd64e6cf64f886f46ee246a9a9440922b7db705d1a", [106]]
+       ]},
+      {"action": "move", "folders": ["PICTURES"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["4f0d6b532974bd8f58d9e5ad272990c57f4f1c73c8bceed0d06501be8f59a037", [107]]
+       ]},
+      {"action": "move", "folders": ["USERS", "NATIVE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["0272e0fc008d79e140d38a383fcc0532ef5835d2c98a3a5055dec34a69d2bd4f", [146]]
        ]}
     ],
     "apps/desktop/protocol.c": [
@@ -5813,7 +5975,6 @@
          ["5aab73fb37b36a684b30161dc122202ae24c6ae4276f973deca0dd924f3df6d7", [3905]],
          ["5b3985e7012ff192c378b5dbc2923d24d6a2f41e455261a554c04b2d96992cc2", [2729]],
          ["5c06033a91b280bb21668a039147f170be2e98f9024b9548d5a320439494a69e", [4352]],
-         ["5c81a9a37652f2e243c4b81563eadf474b7c4a378df9069c8393126dce6954fc", [3029]],
          ["5cbb566e1f02c1a04d9d81535cdbd7fa9a5ef57fc48c5c454bae5a7fc191f6a1", [2168]],
          ["5d7c3c4bbd93e7c1303af83e00b8709ceb2e1e794d425b6ebf91994739510a7c", [3537]],
          ["5e6874977405033cdee4d2082dfe965f0aa1daa73eafee70eafc8281b086f1f5", [6102]],
@@ -5879,7 +6040,6 @@
          ["8633eda51bd9efe978b69f873854dce69e2517963aaf7ab587a393e79312f50c", [3599]],
          ["8756b7672d8708fbb34442936566e55ebb869f879e9e377dd89b7461c8ded8b2", [595]],
          ["877f1672c8a75f9ee1c0aeeeaa98e795d62cac21a77f06429bfec612ed2445e6", [2377]],
-         ["878e95540d45eb6a9ec971b2f5738fa8844392f3b3bbcb053f35108918406db1", [3778]],
          ["87ba278db2b6e688a1df467c9bb18d99615e4d798cbbc51b3c5c5641b6826d61", [7118]],
          ["8803cc63c8931e31655e842a5835f2c29ed3c18e892af2d488d576462c458002", [7229]],
          ["89f696c69dba93dfd4b1d8d25f546861321195e89ed1af31abee3b176f1803b4", [2308]],
@@ -6118,7 +6278,6 @@
        ]},
       {"action": "view", "folders": ["COMMON_DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["154141b23a908d90120e5905ae3b55c897f9471d9c44e36e5016bac01058500a", [3028]],
          ["30f8280a5d1a96f3031996f1a59b17b89bc8627c0e6c8a1b2e5ca25a1fc27bd0", [557]],
          ["abe122c2d9e433c37edb976434d7182a54556bf63a6f07b58c894c99d91220c5", [3011]]
        ]},
@@ -6130,6 +6289,14 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
          ["4760d3ccda31e61b1726e921fd1cf149875b1cfb648899ce3b830638195f14c3", [7150]]
+       ]},
+      {"action": "move", "folders": ["PICTURES"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["18657e9c3d9ef351bb03e946617a8be70336d81a6b96bfa35aa6b753fe59d352", [3029]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["f5db582456360e1571eb09b661e1bfd83e9a1953bee82ec3d8b957a8a29af0d0", [3778]]
        ]}
     ],
     "apps/desktop/shell.h": [
@@ -6549,6 +6716,14 @@
          ["b740bf3141933734ef1a6440b7f0de7da3df7ee5d5eec58e589b19579db4bf82", [12]],
          ["be5ef08d800a6b5fbdb3d0c9d559d028b216b487f02d1ae0f511229621a62aa7", [9]],
          ["ee2fed7cbedd9f472125e4dc46f09160a19faef608985c34d220c88b3ea7ae6c", [69]]
+       ]},
+      {"action": "move", "folders": ["SHARED"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["f68c38840dabf8f49695b44c7bc3ddabc0b422e25510af353613df5cba57c763", [9]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["594705044c68282f3e97fff5b90d3b8dfa868ab6af785f01afd0cb3fc5c8d544", [13]]
        ]}
     ],
     "apps/desktop/storage_reads.inc": [
@@ -6562,10 +6737,6 @@
          ["9719ee21d248f963345ce6b0d5e19d6baa8d4b7acde45bb447f7805ec46b534f", [65]],
          ["cf03f18d39cac37507a4aa4cf76ea5e165fb6675d1278c9ed5f982ec6ad9c0c8", [34]],
          ["d719069899bae76e7d1072f986819a7d29372c15cc9ff476ffac066e721e5948", [44]]
-       ]},
-      {"action": "view", "folders": ["COMMON_DOCUMENTS"],
-       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["9a9f9c4c83c58bd9a46d1e563dfd409cb7af221037d9f34481c9f5d9fe93c6e9", [31]]
        ]}
     ],
     "apps/desktop/system_icons.py": [
@@ -7512,6 +7683,19 @@
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["3117a1a3014e5c150fb3f1abce82c9669c36b1dc06eda84289451ca7e7a44c91", [131]],
          ["69bb378a599d9810e6a2dbceea7a4ebe7e25e77229a1582fb28ae630a2a647be", [132]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["0ed4ee6b02e4f4f5b10b17922a46985fe95edca8ed7428fa3608f8bc4f84c2bc", [7]],
+         ["6924f9c7383e8002652a43e5357169832c3bf2b3ba5b2bd3983d13d827f107a4", [136]]
+       ]},
+      {"action": "move", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["ea36aaa69ae209620a8fae3bf6e120c852f553eb26c7581bce50840efa59a667", [133]]
+       ]},
+      {"action": "move", "folders": ["COMPAT_WINDOWS", "SYSTEM"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["f873fbd59f914ef6a5a35aaec694f8d26d9f6ea833d733659e128585c9002115", [135]]
        ]}
     ],
     "apps/dosbox/settings.h": [
@@ -7579,8 +7763,7 @@
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["5a5ed4e19c1061bf9983eecc3a5f7dd414174df2277b447215bd6906fdc9ab10", [2022]],
-         ["f344f6ced5aefa716aada73f4c71cc0a5a42bd42ec2e231f91181c1b4028ed3e", [3370]]
+         ["5a5ed4e19c1061bf9983eecc3a5f7dd414174df2277b447215bd6906fdc9ab10", [2022]]
        ]},
       {"action": "move", "folders": ["SYSTEM", "UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -7649,7 +7832,6 @@
          ["d08e959807fbbdd628ebe6ff9cb44c58787f8751c5812ca80373ed32492124b6", [1966]],
          ["d26e3c865270276467c153278612a2d867e022e8c169362c6b3ca5137d4fe6e0", [3571]],
          ["daf808dd0d299e7ee82bec913e59e41ea3c0c33a5ed14b21a2f1c3c2f05333fa", [890]],
-         ["dc410ee7b4e052a0f3e6fe28c471470de75d7863d7aee85626d2d0f11fb16bb7", [675]],
          ["dc90d2f41b3d6a33553cefde5b3487f59f6e7a00e04f00141d30eb7b86fb1dd2", [485]],
          ["e099e075878e569150b6d5b01d8dc58145efe5f06b53fd8a459e50e7fd7dc448", [3417]],
          ["e23f0b73258fec772d95a452f84b100595da7409fb431ec858c72d6d996abd5a", [4103]],
@@ -7661,6 +7843,16 @@
          ["f3af97cea5327e9c636b916643bce585a36929dca5f8e72a7a65856d9aac960c", [1432]],
          ["f5468ada03f34d02233a83d30ec87ceb6776e62314079c1d4cf5ae2b06b563bb", [1526]],
          ["f64b60ef6cfa5b7035e9729febcbb95fae5f97851cb96d1eabcd786143e3e610", [2534]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["3c3abab47f033b8b870ead05561ff0e90bdb32c4ed21448cf25f8073804f9fc9", [676]],
+         ["cdb25f6ecd6cf03b97fbeba9c7d0f3d7e87edcdb4ad5056b0ca83fcf63bf84c7", [685]],
+         ["7a88b1e860ff9162eb4395899569c04bacca42ed047c1e84b37b528cc05299d7", [1063]]
+       ]},
+      {"action": "move", "folders": ["SYSTEM", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["6de3fa4be650d8558c26ee17fa0ad209309432fbe401679db8de505f7ab6108f", [3390]]
        ]}
     ],
     "apps/files/app.h": [
@@ -7852,20 +8044,6 @@
          ["f1ab45c155474ced9da759b9db413f82bb31d3aefb99e90900c0093f96875649", [1]]
        ]}
     ],
-    "apps/files/maintenance_settings.inc": [
-      {"action": "move", "folders": ["PROFILE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["29b8016d6ac1e1ecc0be166495fc3136d1c850f77b055277daeda2b26b62cb7d", [5]]
-       ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["011e704ea1931557aeecd1d61bfcb7f12b2d322b6e3726c01525174ade95b3a4", [7]]
-       ]},
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["c89ac96c7eee7ec289795dfcff011f73af20db89d6d10fdde08dbd1841b9422a", [6]]
-       ]}
-    ],
     "apps/files/maintenance_ui.inc": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -7882,6 +8060,10 @@
          ["30be26b517755ba093f96b107cb126f16e1c692fe4813e7a11f14859d909997e", [10]],
          ["f51b67521312213badd9cad99f5b8e3217d6fe37f8af8ec62976b37f927a9fa2", [366]],
          ["feb2279de95198dd002639b92fa90262ee66900eaa61d169c9797b8516e60ae2", [994]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["770eb9269537bbc55dd877a16bf49e62b4fda142e0d64ce76c441e254e09e89f", [11]]
        ]}
     ],
     "apps/files/model.h": [
@@ -7911,19 +8093,16 @@
        ]}
     ],
     "apps/files/navigation.inc": [
-      {"action": "move", "folders": ["PROFILE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["29b8016d6ac1e1ecc0be166495fc3136d1c850f77b055277daeda2b26b62cb7d", [71]]
-       ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["5903d7c52491e5cb4cda988b86a568e347138b81766164bbc873e80ed9ef3cbb", [73]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["571df73397418d619af93a53ac517da67297fc8abdaca9ad071f61104f9d1f1c", [4]],
-         ["770eb9269537bbc55dd877a16bf49e62b4fda142e0d64ce76c441e254e09e89f", [3]],
-         ["84a9ce8f05412c208b151a93b616a0de6c4d16fdbd40bad18eb03e566268ee2a", [72]]
+         ["770eb9269537bbc55dd877a16bf49e62b4fda142e0d64ce76c441e254e09e89f", [3]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["0b13e28177e3f14aa8785c3b4c252da641286479020c0914d9700893a66b2400", [71]],
+         ["74edb8a1242db2d99253f63c3b287e9a8f6dfd0f0fd1962e456dd16b45c7133d", [72]],
+         ["81fdf963a456ac5c63f0bb50945a99e4535844e03f3580c5d1263e2e0d2bd141", [73]]
        ]}
     ],
     "apps/files/network_objects.inc": [
@@ -8145,18 +8324,19 @@
          ["50480f6f041a490322f7f1c321ad2344ae550e70af14b6615cbf0cc1ba8033f0", [661]],
          ["56863791cb79280f3314c50311584326cd69945ca354eeaa72e72768ba313840", [70]],
          ["77533ab85f505286906b1439a13c51d3d9cf58c0398aae8e8adde3ad15610174", [71]],
-         ["c0cae0454fa2d6ea57568580124110eb5b0834bc9dc525084f241dab96a22f42", [660]],
-         ["f90768d2dbed18b8daae0d189238d5bee7f422e970f0aa9861e3f7c8d7c5bb42", [644]]
+         ["c0cae0454fa2d6ea57568580124110eb5b0834bc9dc525084f241dab96a22f42", [660]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["2245ad9095b054d70762f98ab9bd7e62c57a072b65dbadf9d31e5ab772646292", [289]],
-         ["263bd1d8a11b0df552bd2e9c03cc0cc49cb28ea8a40d23564ef321b1b6e94c88", [654]],
          ["40162c88a53e352ec4fcb97e898c689ebcfcf54d5783d6224082a8bda112a93c", [583]],
          ["574939144194a34350161a827a2bbfd1a9fb1118905c7222544e7f93747f4c6f", [921]],
          ["5a6ebfe31e2cfcbbdaf21210e962c63d65af9430a536fd69b7b40392dff6bea2", [444]],
-         ["7f322fe21a84cddd711a7cee08a03131d52642b83fff1b7d25af575798adf100", [645]],
          ["91c83461a014cd0c65359ca7fb8a5071f8b5ada45e7294bb77a0997fd32b238c", [523]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["b87f026f2f8bf7415eb373cebc502556e83acd2bf99012cfb5345f2c4bec5a15", [645]]
        ]}
     ],
     "apps/files/script_page.inc": [
@@ -8546,6 +8726,10 @@
          ["c1acd89588bd54af7b91650f5a349b0e2b6a3c945a064fe8f513e569de1e8209", [329]],
          ["cc1d49ca359a02e60e7496e0f9756e017d175bad090fa5b1b7128ccef9cffad8", [994]],
          ["e81afdab408769570b8169fc2c7479cfbb529b72a6842b62784cf745ab15cb7c", [895]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["b24cd3e98a9136b9e3bb8d92e6b8cf047c29735cdc906d7a615784d5b65776e9", [102]]
        ]}
     ],
     "apps/libdeskui/draw.c": [
@@ -8696,6 +8880,33 @@
          ["a139c06b4fe0bc87da8fc96b80929d43245a90e9f2224b6c2c72c4700d9e6789", [336]],
          ["b7377420455366d7ef70815c011b6ae3934a4900a47c023b05e78be5cb69847f", [347]],
          ["e41556233af125aef8122e56f6e6b3b3abe67029410377a71f85c397613172a3", [343]]
+       ]},
+      {"action": "reference", "folders": ["START_MENU"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["30142e4c4d99de23e782f398612ecdddcf9dbc7e1a7a97f4e14316bccc0c84a9", [645]]
+       ]},
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["4daa4cb67ce8e9010f7f9e72459e976901e199e85490cee4ccf0fbae157d26f9", [653]],
+         ["c1daf708c00841c612ba49dcb1570e88fffc2fb8500845626a99f82b39a42d40", [657]],
+         ["e3b06d23781a1f0500bf3f3997f8ce81b8446bd2c2e318cbb9081bdc70ea1ef3", [661]],
+         ["f524f01265623e65e358c73d77a518bac20167f9c7ea10cf38df9c2265b7c0ac", [665]]
+       ]},
+      {"action": "reference", "folders": ["FAVORITES"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["e571f43860cba052421b61de6f5e3cd141ed0f0056cb6a1f6e477a16a596edfc", [673]]
+       ]},
+      {"action": "reference", "folders": ["RECENT"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["a78901678b3197caeda89a29eefdf5202302a94dc73484c3a742238ad1d82732", [677]]
+       ]},
+      {"action": "reference", "folders": ["SENDTO"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["68597a31cbcd561afd82ad8fbce36147fd85ef77265bf41a62b882a6642fd980", [681]]
+       ]},
+      {"action": "reference", "folders": ["TEMP"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["dc759959b0c53c452e54fa568b2d2c62340ecf60bb653b10f3d14aa405fcb922", [685]]
        ]}
     ],
     "apps/libdeskui/power_refusal.h": [
@@ -8713,6 +8924,23 @@
       {"action": "view", "folders": ["COMMON_DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["442a4b403a5173441d627887ebd629f4a8d44cc89b8727301fb926310f53d208", [12]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["770eb9269537bbc55dd877a16bf49e62b4fda142e0d64ce76c441e254e09e89f", [4]],
+         ["0bda6d0d8c69131882bb8299e35f2d505c7cbb30ba736ea8a45e2cb7bf465313", [13]],
+         ["93c2e44b2a64bba12db4df2642f59265b5858f5f9c06b567ae1b0d007590af73", [18]],
+         ["a044b6849436077c34710b4d4d8a0c558ced46d0c035b6e9e81ed9df7685ee91", [106]]
+       ]},
+      {"action": "move", "folders": ["RECENT"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["1ffd41630068f0706d9eab84868924f6507ef873c641a86fe30b122287e6b88c", [11]],
+         ["e158a2364939fe7494c1cd29772f657150c5e2238451d001a310abfdef19b0bf", [15]]
+       ]},
+      {"action": "move", "folders": ["RECENT", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["bc5579b947d783fc08ac74d2c533aa1cf380f9e863569d96a4ddee7f67680f00", [12]],
+         ["da023fd8f17b3bcf6f3111b207af86d48e1dd0a0c610ef4ae25f110557665dac", [107]]
        ]}
     ],
     "apps/libdeskui/recent.h": [
@@ -8804,7 +9032,6 @@
     "apps/libprint/print.c": [
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["4460ccf2ab67008afef9d2635d87144439007ac5ecd575a0cfd032ae471954da", [57]],
          ["af5458df44ac01ddd9de5b721ee0ee3d91b003f6136f8cab93cf53c20e2d94b2", [56]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
@@ -8816,6 +9043,10 @@
       {"action": "view", "folders": ["COMMON_DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["85c0f45cdb86667b543cac82325c4f298433171946105bc4fd64d73542905422", [168]]
+       ]},
+      {"action": "move", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["7289548e2f57b9e1c8ebfda9f2fab11ac419371afbc2aab774371498cfaac479", [59]]
        ]}
     ],
     "apps/libprint/print.h": [
@@ -9306,8 +9537,11 @@
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["54ff3e082d322641262cbc7e19a294886abc5093393a78b2d777a40a6ee213c1", [65]],
-         ["af5458df44ac01ddd9de5b721ee0ee3d91b003f6136f8cab93cf53c20e2d94b2", [17]],
-         ["d8540d84b454268dfbf62dc42bcbb85dedb60c5d4a95c25fcef42c55738514e9", [18]]
+         ["af5458df44ac01ddd9de5b721ee0ee3d91b003f6136f8cab93cf53c20e2d94b2", [17]]
+       ]},
+      {"action": "move", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["6a0d6741073ccf5d69e883e083bcdabaf43d5dff8e34a33f597129cb9c800d28", [19]]
        ]}
     ],
     "apps/netshare/server.c": [
@@ -9499,7 +9733,6 @@
     "apps/registry/broker.c": [
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["3f3166d257a6b5143513b877142bd26408a0accec2d78ef6310527c96c7081da", [154]],
          ["f85428a6fdbb1dbad915dd1ba96b4afca68d205de7576b80b37bed09dd55bb48", [160]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
@@ -9513,6 +9746,10 @@
       {"action": "retain", "folders": ["SECURITY"],
        "reason": "Format, bootstrap or identity spelling remains valid; physical backing may use the listed native folder ID.", "hits": [
          ["5473b0cf19d0deb9e24dc358eab4274101796c669032e8e4e0bb107e9d2bf1ab", [159]]
+       ]},
+      {"action": "move", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["646a5de0266ec4be274ee3283d49a71e70c7a8930a422498c3dc2cb5af1df687", [155]]
        ]}
     ],
     "apps/registry/broker.h": [
@@ -9601,14 +9838,14 @@
        ]}
     ],
     "apps/registry/storage.c": [
-      {"action": "move", "folders": ["PROFILE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["9559b472c641db5fe4acedd842748e628518964bf8df95f8f0191e5f43edb44a", [30]]
-       ]},
       {"action": "move", "folders": ["SECURITY"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["083eea4aef9cefe2d02ca85b9205c35e17be207996f92429e3580b391e9096b3", [11]],
          ["80cb4d8850f6d942134febc73e10df89a4d5642caf5f05dd4f08ab3f1b9277f6", [12]]
+       ]},
+      {"action": "move", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["efdd9940572c54c1b91aecf976aad39859bf01cb75850acde66306ae1a849047", [31]]
        ]}
     ],
     "apps/serial/serial.h": [
@@ -10861,11 +11098,15 @@
          ["6cbaefed967f757a2644e9ecb98d150ae4bc2335aa52d6d244530d728556f50f", [4]],
          ["a4c210efb2936a67ea813cc0ce50187b6321a6c8c973f11ee3256c4834c00ef5", [439]]
        ]},
-      {"action": "view", "folders": ["COMMON_DOCUMENTS"],
-       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["287560fbbdbb1c883cc9498ded3c7fd461c4e8296d2d54ee4ecf6042138df546", [161]],
-         ["c37a1ab9f320e531f269da61ebbceba118f7dc78db230e29ad04c305ac3dd9aa", [152]],
-         ["ca23085c9659ce010c57fd4617b095a3d874066c3de5aeb2e417b7c0663e9411", [173]]
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["d0658889319ae47afa03c9c8781824e2539397e2a389a08777ed0e465787f852", [191]],
+         ["cd19d068853484dfb11dfd05e00fc2faa5887eef1f83df09b387fd571d3cf61a", [197]]
+       ]},
+      {"action": "move", "folders": ["DOCUMENTS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["4170ee93f22194e5be513f015115161a39b10e8279103fea074ffc6252e73284", [193]],
+         ["68b7fd728c3a85d97fc1ed11e5824458a307aab9004d6b0d6d050b5567ecf5be", [196]]
        ]}
     ],
     "apps/terminal/commands.c": [
@@ -11343,13 +11584,13 @@
        ]}
     ],
     "apps/w32srv/security_io.c": [
-      {"action": "move", "folders": ["PROFILE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["e5b3f97a377f8ff8a6825de98274ac5c0ce175c1571ffe8b8ca9868b54c0de0b", [37]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["1728cf9fa80064eea7da8b2f5a2732f917bb9028d7b1bf8f142f675bdd66a7d9", [1]]
+       ]},
+      {"action": "move", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["4990c6dcb37d2036f5d5827d3431b8f6fdd4fd15cb0358e096b2472969a41740", [39]]
        ]}
     ],
     "apps/w32srv/session_impl.h": [
@@ -11479,7 +11720,6 @@
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["1bd43ada09f27b2ac3cdde84cf38dc807cb659fa7019ae1621bf39f483f6e154", [227]],
-         ["5ea21dc1c548b028c6ff63b11ad0fecdbca4c6877013a90e8b4085c712dfc677", [250]],
          ["85de8b3668e8c78a9ec72402dc2cf08159f065cf8a6fb165dee103412c5015c4", [223]],
          ["ebd136d153563bf2c1b0ec80e6fbe04e1043d8af20e90d54953d738ab0ee2fee", [189]]
        ]},
@@ -11515,8 +11755,65 @@
        ]},
       {"action": "move", "folders": ["USER_REGISTRY", "PROFILE", "DESKTOP", "DOCUMENTS", "ROAMING", "LOCAL", "PICTURES", "MUSIC", "VIDEOS"],
        "reason": "Native managed folder shadows and expandable defaults use the same folder-ID suffixes as consumers; broker checks remain authoritative.", "hits": [
-         ["d9818293c12731faf2aac8c37d3c1dcd6a61b3cc02299f298ccc2d890b77a7e1", [207]],
-         ["f60117ca36f51c6f26e9a713c67254b156a257d6c47cb76d8c434b02d1128c31", [196]]
+         ["d9818293c12731faf2aac8c37d3c1dcd6a61b3cc02299f298ccc2d890b77a7e1", [207]]
+       ]},
+      {"action": "move", "folders": ["START_MENU", "DESKTOP", "ROAMING"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["e213e751df93ab53428ddd773106b182b700296f20d9ae52ee5c9f35e732d7ba", [196]],
+         ["27242edc29257c532d691597d72650b2051e3b57679aa61393e63f290cd1ad4d", [237]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["aee10164ddd3c201f7f2c3cdb1b1635aa4acdf0eb4042242c1bde8de30facf67", [225]],
+         ["02993b5c97c5c9903e8cafda32e520438417ddcc52a659ce3bdfee5e1187159e", [227]],
+         ["7aa101af2a0b88a31f0054d9d0d3a1c4c557688ead9fc29227c83577571ee359", [303]],
+         ["3d13e6bc00227659fba3fb9f983f84913bf5005e45f6c9fb21bf2910de144d9a", [311]],
+         ["050f22990add0fde6e561a8667dd85b655d2858a3e7511f583fe6659b7d3fcac", [313]],
+         ["bee26139b2ee634a8dd1650604c4a13b2f041b83d5027e732f797e7bb14efa77", [329]],
+         ["b4417c1001c4eea4fa6b3766cbaa5156b0e0de5afa4ab88f8e432d8d2a8e5077", [330]],
+         ["c542706dd1d9830a5af363ef62df81101868a42af90bcc967d00d757e7c51e1f", [339]],
+         ["396618d487053d25f8cf44b39264064d28ade5dc56247872853c8f99b3f9724e", [342]],
+         ["48d6870ed5b578f17a29cd4655a1f2a282f185b028521878e85932bc12ac8627", [401]]
+       ]},
+      {"action": "move", "folders": ["COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["7d1d429ce6a2e6254f6659e7e605032df11faa101e56aa05b44b018d650f757b", [226]],
+         ["85340fe42a5b04fa74945c2bb04e6e93ab61ab4dfbd808e975e1e6d801b4a99b", [310]]
+       ]},
+      {"action": "move", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["3d7f0ceb5ed2141f31f8f9da2247518ff92f84391671f7eaed4224726848de0d", [232]],
+         ["88e7bf47a70eecc19e6a2c52a9a825ae28c7163faacd2e2025ac17d207a36b71", [234]],
+         ["4ce1d89ec20da36f17479d9067fb10ff042d7354866b100783403044effc4b4e", [235]],
+         ["79d8abca89811ddee66930533fb55b261e3b4bf27542239517566cda1fd966b5", [301]]
+       ]},
+      {"action": "move", "folders": ["ROAMING", "SENDTO", "TEMP"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["3dfb341ee702559e52680b669b7fe057a096150e41e838e3d1924d37e369a0a8", [238]]
+       ]},
+      {"action": "move", "folders": ["PICTURES", "MUSIC"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["ca8961c2ace58cc68d287e99505d4ce69055841fe40358c7a259f2fa59035dce", [239]]
+       ]},
+      {"action": "move", "folders": ["START_MENU", "DESKTOP", "COMPAT_WINDOWS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["6bef24577f5c883ba9ed6e62c97f39dbd398b744a718e12037223c52226985d1", [243]]
+       ]},
+      {"action": "move", "folders": ["START_MENU", "COMPAT_WINDOWS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["acae35e5f0c374842395e3a923fae0a4de4b4e03b6cc1afe69d10780582a3476", [244]]
+       ]},
+      {"action": "move", "folders": ["ROAMING", "COMPAT_WINDOWS", "DOCUMENTS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["43a118ac7e922064e63274a85cef36edff566ab35881737db1e776d4de2f5ec2", [245]]
+       ]},
+      {"action": "move", "folders": ["FAVORITES", "PICTURES", "MUSIC"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["54fc1c4dbe425aaea59d830ebd7f4c9e4b191935bd8bdb4995d3f72dd5a0877c", [246]]
+       ]},
+      {"action": "move", "folders": ["DESKTOP"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["5cf9d1cd4ef783be30f0e8ccf88a303400ed0547724afb11a8c6ebe094015131", [328]]
        ]}
     ],
     "apps/w32srv/wsh_defaults.inc": [
@@ -13382,6 +13679,10 @@
          ["e8ce77440faff975c131260e1a06a2cd1875bef87c3248f2d3f47d0ff57fbd5f", [1141]],
          ["f995fba33456e27a1ff0bbcce0dd6c549d1e25c715d239d887e803dd2078e175", [1133]],
          ["fa77e77c0064ea8f9aa710a52eef40fbcc410b0634800ab51d59c4a89e458457", [853]]
+       ]},
+      {"action": "retain", "folders": ["NATIVE"],
+       "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
+         ["0daa639f2fc4bd162747f1713dff5f12ba7a471ced4f126f392fb13c3a80ff95", [1452]]
        ]}
     ],
     "scripts/build_jemm_monitor.sh": [
@@ -13999,42 +14300,15 @@
        ]}
     ],
     "scripts/setup_components.py": [
-      {
-        "action": "move",
-        "folders": [
-          "SYSTEM"
-        ],
-        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.",
-        "hits": [
-          [
-            "6feea012f1c92df5a5d38af8357696c6c112983c1584e383b07b2dcb7992f8e2",
-            [
-              11
-            ]
-          ]
-        ]
-      },
-      {
-        "action": "move",
-        "folders": [
-          "ASSETS"
-        ],
-        "reason": "Inactive typed Setup catalogue and payload map stage in Assets, with legacy selection retained until generation qualification.",
-        "hits": [
-          [
-            "86fab5ea80f73fd4b7549b31ded8656a7b8e140e7bd6ea0ee4da339df498d9b2",
-            [
-              12
-            ]
-          ],
-          [
-            "18cb1d5d869e1c5918eb7a6ac02f3be2dea865b9abe3b3218598d2bfee974f47",
-            [
-              129
-            ]
-          ]
-        ]
-      }
+      {"action": "move", "folders": ["SYSTEM"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["6feea012f1c92df5a5d38af8357696c6c112983c1584e383b07b2dcb7992f8e2", [11]]
+       ]},
+      {"action": "move", "folders": ["ASSETS"],
+       "reason": "Inactive typed Setup catalogue and payload map stage in Assets, with legacy selection retained until generation qualification.", "hits": [
+         ["86fab5ea80f73fd4b7549b31ded8656a7b8e140e7bd6ea0ee4da339df498d9b2", [12]],
+         ["18cb1d5d869e1c5918eb7a6ac02f3be2dea865b9abe3b3218598d2bfee974f47", [129]]
+       ]}
     ],
     "scripts/shell_links.py": [
       {"action": "move", "folders": ["APPLICATIONS", "COMMON_START_MENU", "COMPAT_WINDOWS", "PROGRAM_FILES"],
@@ -14521,7 +14795,9 @@
          ["e6edd30721e389bd460a441fb2e8a1f07466bd6915bd17dc480bcedc0e9c36b1", [1159]],
          ["f1fafecc5c9d79e2369e3a0bc90e94d089fad74b81c06077519e2f5381da91ac", [508]],
          ["f73e06dac965c24a192fe662ad9a3ea7cf7c4ad657a0379b2359cfd1c988686c", [894]],
-         ["fdab8642fd141654ca695444078bbbb1a11b23f49206bb1f7014e97877b771e9", [504]]
+         ["fdab8642fd141654ca695444078bbbb1a11b23f49206bb1f7014e97877b771e9", [504]],
+         ["459154bf2a2dd25b8c602ae81537cd804e3149a31d0f7b438d619808fd3563dc", [26]],
+         ["4b097215c6925603d4c85ca371cd0a3fe9930076530b9e39aaf838e653084256", [27]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -17122,6 +17398,39 @@
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["31515c520c9c990fcf434abbf003567ab9ac22536eb56469ec9f0c768afa8dc9", [68]],
          ["5f5c6daf43bb8b1d13f35d53c63424e648bf07f716129b43b12c08054b2687ae", [60]]
+       ]},
+      {"action": "move", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["45b2b44773027396a20f333ebe599bf3fff909fb1dfeb051ff32575f09e5273a", [141]],
+         ["c718dfedf56bb9da70d2677c227db0821c07e70e18013efad5f37a28eebb83f2", [142]],
+         ["94ce349bb1da9ccf11dbf561c3b06714db6dc6142528239e29a67878f67aac96", [148]],
+         ["7f52eff4d9818440fc34ca0931e7a06c1da8166e54d430aa4dc5f18aaeddcf04", [149]],
+         ["183a2f98b23dbe4e4e9fd7aefcf4ee4d373c1b864e70827e678fd3b209922a8a", [153]]
+       ]},
+      {"action": "move", "folders": ["USERS", "PROFILE", "NATIVE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["70486ebae6c537e891bea48a678d665db36cdd6d385ad00875c0a704b5c00e5e", [143]]
+       ]},
+      {"action": "move", "folders": ["COMPAT_COMMAND", "COMPAT_WINDOWS"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["f33c40eec3d60f1279edc7eee4ef7bc1f96bdc194c5ebbfcaa8ffd02f72e1fa1", [154]]
+       ]},
+      {"action": "move", "folders": ["PROGRAM_FILES"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["473e29db838deae355a43b53418d76b6fa5169ff7d8176945ca3e60f0a285703", [155]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["7774db1d29c19612eb3800063f8ea26f7c8995b0b0b20b3687659a82c4065386", [156]],
+         ["c0dbcd84da3f6e303e99ecc8c16d773fce7e70935c3b646cb89d1e941b2d1f0f", [157]],
+         ["f43629c358709ffce7df72e7e96554ab5115670888920b6a1f50ab7c74c8da44", [174]],
+         ["3c7e980ea0a0923c4f501e22b3b5939a13901e4b24a4d80219ec84b3ce1ff0cf", [286]],
+         ["5eabd158b4056d025cb6284efe7bf9b684ef5c8fb0324cd97be7361362752eb6", [289]],
+         ["5ff7e62cc86e17d3f373e6086f5861d4e5f9c0e31b601e11b04b4604e0988ab7", [322]]
+       ]},
+      {"action": "move", "folders": ["PROFILE", "NATIVE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["644506d7658915148eb9ae93bbb2516d24c4ef7844a890d11e25f709336bac3b", [159]]
        ]}
     ],
     "sdk/win32/shell/execute.c": [
@@ -20429,6 +20738,11 @@
          ["6fb7065028da62ad2360920745faffd69b40c38b98ddf0331d9e6c36dfedd848", [2281]],
          ["81394888b8bbe00547b67e0cca15dc936c16e22c8b1633d151b1bb26f0a36fb3", [2361]],
          ["fcb225651ca3336ec8aa9e9e4304c95faad497003a05ae17cf4b5d54402a87d7", [1323]]
+       ]},
+      {"action": "view", "folders": ["SYSTEM"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["e27b7a5893ea32dc2c33d0219141c7f3a18fa40a784a2acdaa067f1c403985b5", [1394]],
+         ["6aaa7d54f2a50484e42f702e46ee275458fbda57f47a51f8b3c9f13808b1d344", [1395]]
        ]}
     ],
     "src/kernel/fs/network_runtime.c": [
@@ -20490,10 +20804,6 @@
        ]}
     ],
     "src/kernel/fs/owner_store.c": [
-      {"action": "move", "folders": ["SYSTEM", "USERS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["b90cbda81461dce4ae37d70fd5f20fa1e137f171c915d6e31e7f3da138e72026", [29]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["0dde7d0d88d0d3f5103d12bdc5f8413ebc6844a6498055c85c54b44e44f49095", [91]],
@@ -20548,7 +20858,6 @@
        ]},
       {"action": "move", "folders": ["SYSTEM", "USERS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["55c072825f3cdee0e8b4d531d112c969ce0b598c79f786dba7fe585aaf07868a", [262]],
          ["6d2a9f27991beff88d7ea538b5c7d815642f8533df903b6b61458c44c90c657f", [275]]
        ]}
     ],
@@ -20575,6 +20884,11 @@
       {"action": "retain", "folders": ["PROFILE"],
        "reason": "Additive detached native validation; production wrappers retain layout zero.", "hits": [
          ["7eb411b26c78e312f19a2e11b6fccd1d9559601f3be8d534b3df831d1fc1edd7", [26]]
+       ]},
+      {"action": "view", "folders": ["PROFILE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["ccd878a2e47cc672802f2a81571ca848d6032433c348d75e8690d3b15a1166e0", [14]],
+         ["0f2043fa896b31c4c31a2668c3af5691c02ef49184353fe5170594d5d5407aec", [15]]
        ]}
     ],
     "src/kernel/fs/scandisk.c": [
@@ -20909,13 +21223,33 @@
        "reason": "cup=1/2 forbidden-prefix floor stays unchanged; native-aware checks are additional and migration requires cup=3.", "hits": [
          ["67c1d419cd298240b0730e8202f94b831e86563544e6d39e71e08bea61139c80", [11]]
        ]},
-      {"action": "retain", "folders": ["DOS", "DRIVERS"],
-       "reason": "cup=1/2 forbidden-prefix floor stays unchanged; native-aware checks are additional and migration requires cup=3.", "hits": [
-         ["3b0afe06d16123927503caa760ffa1d8f7e1cc47a55726586c62ef167f46458f", [12]]
-       ]},
       {"action": "retain", "folders": ["LOGS", "REGISTRY", "SECURITY", "SYSTEM", "UPDATE"],
        "reason": "cup=1/2 forbidden-prefix floor stays unchanged; native-aware checks are additional and migration requires cup=3.", "hits": [
          ["8c5d0195af91e5c4db281b9e9aa8ff76959e3ee25f6bc26434c305bb067ba877", [10]]
+       ]},
+      {"action": "view", "folders": ["SYSTEM"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["e0d2a29be8dd0987486ca69cd9ee8d5bc450f7efe875d4f60867a1082cbe58e9", [12]]
+       ]},
+      {"action": "view", "folders": ["USERS", "SHARED", "PICTURES"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["56c3d6d07fa2d57d29af703168eadc50d15c0b34ee06c717185f4aee2c7275ad", [17]]
+       ]},
+      {"action": "view", "folders": ["SHARED", "ROAMING", "FAVORITES"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["ac8dd2ebd686e1d5df54d48e8a5ae8bf8768bcb006075a19c6c883299b0ac3e3", [18]]
+       ]},
+      {"action": "view", "folders": ["REGISTRY", "UPDATE", "ROLLBACK"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["ef4b6eefa13bab3186104ffb98b26d818427577749fbb55c925d24e13a5685bf", [19]]
+       ]},
+      {"action": "view", "folders": ["SETTINGS", "SYSTEM", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["84db751f0d624f1d48e20a0237a6ff9d0efbd32981eee328bef017676e12ac60", [20]]
+       ]},
+      {"action": "view", "folders": ["SYSTEM", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["f38fea382bdc57715625bdddc1b4f07b7387ab698b153f87910462f670c0ff72", [21]]
        ]}
     ],
     "src/kernel/fs/vfs.c": [
@@ -20928,6 +21262,13 @@
          ["ab7185b85579de0da70bdd229f3ccaf78ca0c73e11c20925142c7b9f2d4f6dcc", [299]],
          ["af56b9b7260b436885db038221ff22d5bbf12b400f4b2d247920b084c9ce574d", [1523]],
          ["b02caa18890113c09d4a9ac6311374c54080785f9c4b58f1951831116477129b", [1290]]
+       ]},
+      {"action": "view", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["dd3abef9ee7d457875524a4effb2cf14837a1943c16cd1da9877ff1fb48bb4ec", [3734]],
+         ["020c3bb42b4bcb1bb29714c4679c8452c2608a8e37cc83dad6e47567da440f58", [3466]],
+         ["c2db3f1246165cc050a047a56b349fcfd6acc18bfbdeb007db9baac119bcd91f", [3539]],
+         ["e1976e67f3460e7ad24b06143bfd179b37b89fd3f735182fe2b617ba5b23c178", [3540]]
        ]}
     ],
     "src/kernel/fs/vfs.h": [
@@ -22289,6 +22630,17 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["01216b92fd18bf33b878c325e75a04df451721b671b823a536b7de8440e55420", [2046]],
          ["5116c300180d442c45e33824394add30a21b2845d2f3dcfb32dc347318fb2f03", [849]]
+       ]},
+      {"action": "view", "folders": ["COMPAT_WINDOWS", "SETTINGS", "DOCUMENTS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["59afbd14c5acd7c87754c6efdb30d540af93607fd2a1c3412a938bd7e014e8c2", [654]]
+       ]},
+      {"action": "view", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["627896b77f6dba8a69b995c6c55c9d16b08fb60a0741243f4ff34947031d5401", [701]],
+         ["3508379233c6864320dad50d815aa0ffe269e27f1b6cdb4385b5b2d6f36f4f96", [809]],
+         ["4e0765ab04e4a2c37346f79e8f828364f8f9368a93b5266271227d455f1a7bbe", [810]],
+         ["3763a2e054a77c6bd25ba520582a0fa5d75aebf6edbc1441038b82d650f24b0c", [1350]]
        ]}
     ],
     "src/kernel/proc/power_end.c": [
@@ -22603,13 +22955,15 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["415f369fe4268371a879c6f6e068d3b8c900a975dd6ded4d0d6f8c2be15605bd", [266]],
          ["6d8125528523d0e344fd65accf386c99f5dcef886c84768f3fd23d403c51e1e8", [631]],
-         ["6e999696b51434f67e61a1ab16056fd7143353838e659ba501cab5b5b050ca13", [469]],
-         ["9f4527a6f5d893432ebce6e3c986a409fb95975c37f2aed05f5aacf12341cf28", [250]],
-         ["af7f02ad9212753a6423a7e5894d41829653597b17be383fe8a0cb757143e87d", [254]]
+         ["6e999696b51434f67e61a1ab16056fd7143353838e659ba501cab5b5b050ca13", [469]]
        ]},
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["c7e1f195e825a55ce8d6265a1f53536323da65b26c6f583795bb71d2b81d4bc5", [137]]
+       ]},
+      {"action": "view", "folders": ["SYSTEM"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["168289cce1ac0ccec20ddd32548dfaa9287d7e888c74128cf0952f422dd6d031", [308]]
        ]}
     ],
     "src/kernel/proc/win32/is5boot.h": [
@@ -24670,6 +25024,10 @@
          ["0d5c21a554a3f0c6fd95f5dbd73f56dab44ee83ffec2828ac20f82e617114216", [45]],
          ["269adf3fd09abce92cda5479cf3ab34c92c5b662c8e8ae71b296e27c64b9b7b5", [46]],
          ["53c9061113cfb73a4342f573bfb4701687f78cea0a35323a63b1e85f94220299", [47]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["7d393ff055bd05c99705c3648f137c2293bda176dab760272cbc8074f27d122d", [48]]
        ]}
     ],
     "src/kernel/fs/owner_layout.c": [
@@ -24976,6 +25334,38 @@
        "reason": "Implemented Microsoft GUIDs share CSIDL defaults/redirects and creation, with COM-task allocation; unsupported GUIDs/capabilities fail explicitly.", "hits": [
          ["6a5e9417b0d4ad9599fbf9aa57f6f304a5a7c2e5bfe7fced089d2199eb327c9c", [4]],
          ["741bb997071cfe8b68ffced24469950e35257be30e272424119c31b381d136b8", [26]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["0193a9632984916d49c1167e6a472040bbf355a77bae37133fd238d13606308e", [20]],
+         ["cb141dd1e2a1bc60872cb56ac6251d62ed4ed81aa90b029dc0143885e05febae", [26]],
+         ["38280818d8cba5ae69708fa1c9c35bdd989af52e47a5e3f0324382ee764fb455", [28]],
+         ["0b2cc92152e8ca6b86d9bc9836eba83ab05a6e9c03d341faa05897e80f4823fc", [34]],
+         ["be1ba8c70c2e1249fa00207f9dacc6de1a99771923e9c7494621deec5178bead", [35]]
+       ]},
+      {"action": "move", "folders": ["PICTURES"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["f09c4e8ce22a6b6e0a62de12529dd8b8382d0d342b06cb4ea8e74e4cd006bc9a", [21]]
+       ]},
+      {"action": "move", "folders": ["MUSIC"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["6203fe48cf27019e8730b76c5d2804d1a804f4ca086e254eb33b48bcf0c059da", [22]]
+       ]},
+      {"action": "move", "folders": ["FAVORITES"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["50561deb6140e92a118eaa6b916c7d344a6dba64c3ef8d5af05b3a1c09867885", [30]]
+       ]},
+      {"action": "move", "folders": ["RECENT"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["638438a0c40f1a179c87f09b9a6a54ff8069810edb378597423a7d32c6f537b2", [31]]
+       ]},
+      {"action": "move", "folders": ["SENDTO"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["4a8bafdcdd514cab2ef97aff635acec9e9199be8cc210696370ac39db49d5c67", [32]]
+       ]},
+      {"action": "move", "folders": ["TEMP"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["b7993cc5798d87132b229e2425ce46c18aae9ab5593ebe5e7ef464b2658b6951", [33]]
        ]}
     ],
     "src/shared/native_machine_locations.inc": [
@@ -25194,6 +25584,403 @@
       {"action": "view", "folders": ["WIN32"],
        "reason": "Private canonical/legacy location facts for this exact immutable folder ID; paths are projections and confer no authority.", "hits": [
          ["28e011f8f2e2696dbaeec38509d17cf02eb49102edfb48523956e592ef9a4aa5", [42]]
+       ]}
+    ],
+    "scripts/native_layout_image.py": [
+      {"action": "retain", "folders": ["UPDATE", "SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["e6d132d08b921c028fbeffba808a7fcf4414ac076a12c54f76b0b4ff009fba51", [17]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["985b12133365e1d4ac707449a29b567aa68ec0c6c22d254a1d08f261b2182e9c", [19]],
+         ["0659dbd9b7b86189f88114121459f7295e17d03839c0a0ab473da4c2028a5e82", [77]],
+         ["e86bd919cabc9d498080896240def0a36637c9fccfc99fdab83e80e7ffbc78ee", [145]],
+         ["b4ccdbc7ad4849b3794266b3be117f9b30eefeb6abad64023d1484a41b8bdfbf", [146]]
+       ]},
+      {"action": "retain", "folders": ["USERS", "SHARED", "DESKTOP"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["0d563e7d0bbaa3cff0c128d28933668a4946ca1efca264259d12b4f35f9753d4", [21]]
+       ]},
+      {"action": "retain", "folders": ["SHARED", "START_MENU", "APPLICATIONS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["ff5388fbdb73f1e42e603b214aa88c4a87314fb594df9ed1cd38d4617d07834e", [22]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM", "NATIVE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["7a82e86017e5a1be864d2273e26e5966b63eace070ea8ea00f92912453a264e8", [23]]
+       ]},
+      {"action": "retain", "folders": ["TEMP", "COMPAT_WINDOWS", "SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["90a47ab657feb089e698eec047bffff1fad6af7b04fd52a2732d7a8a73a8cbff", [24]]
+       ]},
+      {"action": "retain", "folders": ["UPDATE", "APPLICATIONS", "SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["8d50530e9351cadbcd1d0be1f34677430766187d04b40e888c5e9d46f8ba6874", [25]]
+       ]},
+      {"action": "retain", "folders": ["START_MENU", "PROGRAM_FILES", "COMPAT_WINDOWS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["fc62547ac773fe4dd14b53eff805faef4a2a731d0c012b26cd4658ee944ef9a0", [27]]
+       ]},
+      {"action": "retain", "folders": ["PROGRAM_FILES"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["34e863b241ad4e0650392a43f71324f89cb8b4a1dffd1616d393f66b159ba2ac", [28]]
+       ]},
+      {"action": "retain", "folders": ["SHARED", "PICTURES", "MUSIC"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["cd1b371dec214eff92b0a86e777039aa1673a19faad4c75f057293e6007a0c46", [31]]
+       ]},
+      {"action": "retain", "folders": ["SHARED", "VIDEOS", "DOCUMENTS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["7ee08b944ccadec12e2c080cf87b20234c508b71826ff12e269defe0910c5b15", [32]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_WINDOWS", "SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["2cb59a17a96b54f5e0139c60b9386dd6fe1d7cb28b1d6698f874f9e60a996bd3", [64]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_WINDOWS", "APPLICATIONS", "SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["1e53067272eb57427c11c7e00f1cf057b6878b35d1d13a1973ae65931aebc8df", [65]]
+       ]},
+      {"action": "retain", "folders": ["PROGRAM_FILES", "DOCUMENTS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["4865c277b20a492f75f463a3900e325e5977e26f380869cc4c029c4162a59ff9", [66]]
+       ]},
+      {"action": "retain", "folders": ["APPLICATIONS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["411c8b887d5b65651abde0e3a83ea9798b4a14603217abf12d7f59a40a929b8f", [78]]
+       ]},
+      {"action": "retain", "folders": ["APPLICATIONS", "SYSTEM", "NATIVE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["0575476ab27627792247a78675daec559179b6ad83dc99a39d12bf54b38a11f6", [110]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_COMMAND", "COMPAT_WINDOWS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["47efaa5059bfccea61c656b93afbca184ba26ea733d3281b697273177dea8cf9", [119]]
+       ]}
+    ],
+    "scripts/native_layout_views.py": [
+      {"action": "retain", "folders": ["SYSTEM", "NATIVE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["623fc893323af81bb799b8aa0b35f6d73dff692c1bae3bbfc86f591a6cd498a7", [16]]
+       ]},
+      {"action": "retain", "folders": ["SHARED", "NATIVE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["3d096a8baace1bb5997719ea0229f0c064cf3ae04617cd2ad8e0db6052f447a0", [17]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["c863720fb0bcec4b6997ce640e69aeec3668bc579a9d139a356e921710d3efbd", [18]],
+         ["0991c4be6a49a44673354d0ccf8398f5658b5c9c5dfc1d90abb302cf926212c7", [23]],
+         ["378d8bcd4d550fe8cfb13f311a2494e1010e45f0cefcca7515b371a69747207e", [75]],
+         ["4c88149d044e682b6287bf3282f90e4d6d2632f0b3f6b362133e5181f1e27af3", [76]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["4067c9a52997c9a011f12b43140f1f3149d735b9ece0de73847d5986b284aeec", [20]]
+       ]},
+      {"action": "retain", "folders": ["ROAMING", "TEMP"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["96793249ec6d2a8017847e3a9a717d35ef7233547aebcca6650439b07a2f5350", [21]]
+       ]},
+      {"action": "retain", "folders": ["RECENT", "SENDTO", "FAVORITES"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["07aeabe21d9bd61e44565e753946800c05a8f2e2fdeca73c4de56304366ec5fa", [22]]
+       ]},
+      {"action": "retain", "folders": ["PROGRAM_FILES", "COMPAT_WINDOWS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["b5570e6a6f29d7e81b4b361219d9f069e6c8520c2ce6049d02e4ade5b71df27f", [24]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["2954c904f6654ce549728e8f96b075f796b5decac67311cd23a6180924091f12", [80]]
+       ]}
+    ],
+    "src/kernel/fs/owner_internal.h": [
+      {"action": "view", "folders": ["USERS", "NATIVE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["4067fa4ede6fa969807333b945b4709a66af86fa75c3e127b84c8e1fe902842e", [19]]
+       ]},
+      {"action": "view", "folders": ["PROFILE"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["690bf53a55191356a348921eefb13c4eb3691845fde3eca0710d3e70e0d0af05", [20]]
+       ]}
+    ],
+    "src/kernel/fs/native_activation.c": [
+      {"action": "retain", "folders": ["SYSTEM", "NATIVE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["b690564542384fa6eff8cecb0de15b02d25ad5ea464c43662cd5dcc4c96d0e31", [54]]
+       ]},
+      {"action": "retain", "folders": ["USERS", "NATIVE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["b2b23a5c0f98d320f1054b6759f437edb9f19db035f758398141d030aadbb9a4", [55]]
+       ]},
+      {"action": "retain", "folders": ["SHARED", "NATIVE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["ec8a808ffe956602712a4e76b4fd3d78864e9cb1dcaeda1f172e8b98c5d84e59", [56]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["71ca7673cd451a9da1031f7baa5e52843fbfc4d13b0104096cff56b589e5dfc7", [57]]
+       ]},
+      {"action": "retain", "folders": ["UPDATE", "SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["39b3daea9da5d438bbf476816f89bcf7912e1b88ffdcc1350905d98ff5222ca3", [58]]
+       ]},
+      {"action": "retain", "folders": ["PROFILE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["bbe28baec453b78862036f86769bfb4b74fe69377f21a053985414278d916507", [68]]
+       ]}
+    ],
+    "src/kernel/fs/native_namespace.h": [
+      {"action": "retain", "folders": ["UPDATE", "SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["d7478bc838e0fce6dbb0391eb7bf62fec1e5ad43e4414dd684644089ac4a861b", [13]]
+       ]}
+    ],
+    "src/kernel/fs/native_namespace.inc": [
+      {"action": "retain", "folders": ["SYSTEM", "NATIVE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["42884a2cbe6e9124c6c5babaa9780607f1b5812ad281b7af554ee19c9bc48ed8", [3]],
+         ["b9c9d2c1c36d3ad58d9af67e3afe53fe18d819454a8b505e15a59abb7d62338d", [4]],
+         ["ff2188b9618f664ee7fbe5534836e21a3c9ecfce167655a2c1a73113de97fb6c", [5]],
+         ["a89e05b5d2dd97fbc1fb79682c0f9ffd45596d78e62c0aaf3f3d0359d243908e", [6]],
+         ["026654fcb211471c0805a13f2db99e6ac80f866b4ab915d585cb6d58c2bace0c", [9]],
+         ["6b3fac79600587a0e1343036d5048664065985f8fb8cf297e46052edd7f2fcea", [13]],
+         ["a0b013708cf8eb11d529bde944fca79aef9a2c12fa5a221537ea611c29b40344", [17]]
+       ]},
+      {"action": "retain", "folders": ["ROLLBACK", "SYSTEM", "NATIVE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["fbe53b8579729cfc090e1afaadf018a15732605aa610dc1c7a7d7165c6aa50c7", [7]]
+       ]},
+      {"action": "retain", "folders": ["UPDATE", "SYSTEM", "NATIVE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["5f9a4340136a3b56a1836af7bc9ac73729f662a2a1bbfaf23117abba102bdd32", [8]]
+       ]},
+      {"action": "retain", "folders": ["SHARED", "DOCUMENTS", "NATIVE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["ea7e10cd62d77c8577facf4081e33a40f2e4163d246e9966cb95fed461b536de", [10]]
+       ]},
+      {"action": "retain", "folders": ["SHARED", "DESKTOP", "DOCUMENTS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["0265bc0a2c239c0ecf7aaffadc1a900c8ad99268d8c3e4a32f3960b53166b863", [11]]
+       ]},
+      {"action": "retain", "folders": ["PROGRAM_FILES", "APPLICATIONS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["4bf49e0ef583751d8b7b9ab20ec5c15455a23051f0881f3371119cc9137a3a07", [12]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["bec6c8bc2d33f4b5dabc30e7f0b6c5b785baddeadfb93bccd1867ca70a7642ea", [14]],
+         ["87e1007f397e8b0f06e759af3dee0a108ecb72f68351e6357d04633aebb878ad", [15]],
+         ["533b16f3de23aeb5fca707f8b1c929f0b206ce0cbda65415ae5ea2027e955000", [16]],
+         ["5b683ed185849b16ccb8e5095179691536d089c6a8d45f2b946ae54c92ee844a", [18]],
+         ["3e7556a0b670aeafffe46ab8b8da85df0a4f7ec9bdedc14de4b9c5bd1fc58c67", [21]]
+       ]},
+      {"action": "retain", "folders": ["ROLLBACK", "SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["08f2234676a823d00103cd3dad1851cae3d279fcdb678a327840733cdd98aa06", [19]]
+       ]},
+      {"action": "retain", "folders": ["UPDATE", "SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["4bb42f16ade164c3f5a540e0b7024d6a893d5cb3bb02fcc7a4096145232318b9", [20]]
+       ]},
+      {"action": "retain", "folders": ["TEMP", "SYSTEM_TEMP", "SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["d12c8b070a847e876477e9aac4da492adf9d68b7fbec6ad419412c66b2c50581", [22]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_WINDOWS", "SYSTEM", "NATIVE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["e6ceb39c78f40c2d04f5bd6ed9968884e49a1533861d84b34cf288efee2877fe", [23]],
+         ["1c589cbeec1b75930c4a424666eb9c7143c004cb897f3c74e02bff52ddd8b4c3", [36]]
+       ]},
+      {"action": "retain", "folders": ["ROAMING", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["66ebb615892bb7e70c4ac2a03d20f05d3ac65292132e0e65c3e10e7d2901bfdb", [24]]
+       ]},
+      {"action": "retain", "folders": ["LOCAL", "ROAMING", "COMPAT_WINDOWS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["037091c0889e1863274219a8d96cbb01c188cb115bd03d7701eb52f80cf9291d", [25]],
+         ["acf7c814485aa9859e9786e32351825f2d556d99bd600f04273705a5e57cdf61", [28]]
+       ]},
+      {"action": "retain", "folders": ["SHARED", "DESKTOP", "COMPAT_WINDOWS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["ea5a5af0fd1cc88033caa8eeb8025a2287863795874f5670bbf2691e82f0dd3c", [26]]
+       ]},
+      {"action": "retain", "folders": ["FAVORITES", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["5a6a9786832b62f1536000ef9384e6afc85f787503ff375389cbfde8838e0dfb", [27]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["88b12e6d670571fbe5efea67dd58be4b6c390877771c62afee44207e45080b38", [29]],
+         ["300a063c3d3c67329ba965ecf16a7ca3ce628b8183d51b7454574acfbe372ecd", [30]]
+       ]},
+      {"action": "retain", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["a3fd97a573354c3b4fcf48d256d5b1405e89a0c8befe44eb7f67aad413bf9678", [31]]
+       ]},
+      {"action": "retain", "folders": ["USERS", "SHARED", "COMPAT_WINDOWS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["fd6bc6e62c17de3349333dde01867db0e8e421163f1fe664ae926b0bc68f6fa4", [32]]
+       ]},
+      {"action": "retain", "folders": ["USERS", "COMPAT_WINDOWS", "SYSTEM"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["d1dafc4b4d0c0522d4b9af78771ac24518426bde7de000a06967954745a4456f", [33]]
+       ]},
+      {"action": "retain", "folders": ["RECENT", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["fe59b18ce44a38b48ff19a3b02d92615b4a814522e57782ab928db45c47201a5", [34]]
+       ]},
+      {"action": "retain", "folders": ["SENDTO", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["c5dce68fe6349b5536e656f3fe0ec3fdcbfd92d328c57d7709dae8cb923a3a87", [35]]
+       ]},
+      {"action": "retain", "folders": ["SHARED", "START_MENU", "COMPAT_WINDOWS"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["4a1a9d7fcaa473f8373e1001ddf780e1729dab3740a95013f15ad88c96666af8", [37]]
+       ]},
+      {"action": "retain", "folders": ["LOCAL", "ROAMING", "TEMP"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["dace8f83b195419ab3f9cb5960b0d094706fcea77528db8acffeca41177bc977", [38]],
+         ["ff48eadb28d3f50e82d0ff29b920db0b254bd048efdbacd3c52ed43617ab30a1", [40]]
+       ]},
+      {"action": "retain", "folders": ["TEMP", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
+         ["43d1de50175c5d84f0bd272894b0c2fe0ff7254851da38c899e0131c5fd18113", [39]]
+       ]}
+    ],
+    "src/kernel/include/ciuki/files.h": [
+      {"action": "view", "folders": ["SYSTEM"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["ed473ab8d3db2833991a28c2e6760dbbf5087b1905776dd91f4785dce489bfb3", [244]]
+       ]},
+      {"action": "view", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
+         ["3cc9b370b2c986778120bea70779561ee1b0301f0bcac57e02e8c32a32f6f8c3", [245]],
+         ["64f366e2986e3147320a30467504e27c3fe1535eb56178dc896055ae73080ad5", [246]]
+       ]}
+    ],
+    "apps/libdeskui/folder_labels.h": [
+      {"action": "reference", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["6b6d5a8e064f50ad076ed19b0ac3794925b9dc7c966ca07ef32ea66a94b40d36", [6]]
+       ]},
+      {"action": "reference", "folders": ["DESKTOP"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["865e78ba0f46aa485a98bb16869e04b0d23bae2d8ab4ae6e2bd2021bf2530caf", [7]]
+       ]},
+      {"action": "reference", "folders": ["DESKTOP", "PICTURES", "DOCUMENTS"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["7921c43a321f62bb912f8063f8f1940b52d4ec66d0a2d7ac37451c03a539b536", [19]]
+       ]},
+      {"action": "reference", "folders": ["START_MENU", "MUSIC", "VIDEOS"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["980a132f9abbc3aeddebc9279c7d16b9f40983cc716330a36ccb9135c95041d8", [20]]
+       ]},
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["50a23efbceb9057fccd09fbfdbed196e972fdb3e51159bca9a30858bd4cede92", [21]]
+       ]},
+      {"action": "reference", "folders": ["RECENT", "FAVORITES", "TEMP"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["70eac274bc699aa994bb2ec6d3651a4927c7a8a95d6adeadd7abe3cd1e0680d4", [22]]
+       ]},
+      {"action": "reference", "folders": ["SENDTO", "TEMP", "SETTINGS"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["2f22f132e20977754aaa8fbdfae9a86e59463d0a9b4d747150d47e0f2a07db8b", [23]]
+       ]},
+      {"action": "reference", "folders": ["START_MENU", "DESKTOP"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["206d4c90d163f3f20169cf6fa9eb887888bdc6ead7e277a08e494bc350ca287a", [24]]
+       ]},
+      {"action": "reference", "folders": ["FAVORITES", "PICTURES", "MUSIC"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["c3f0637c9249954ec77604c01effefc8b17c73b4a56824fa679f4826b2aad7de", [25]]
+       ]},
+      {"action": "reference", "folders": ["TEMP"],
+       "reason": "Display label, translation or documentation of a known folder; presentation only, never a physical component.", "hits": [
+         ["571bb35a7262f4461ad7e03419d7afd52a0f9678300559f3ecc9287e9ad49e3c", [26]]
+       ]}
+    ],
+    "apps/desktop/link_fixup.h": [
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["9a151a2e5170efdd6c767fb88a255ad87f81788a78d160c6a449f0f22b96728d", [7]],
+         ["3a3fb51e7c513c865dd430330b7c6e265c83eeab8ebba580e66698a3660627ac", [11]],
+         ["c36db12f7593f384fcedb27ccca9aa41cb87698b47fac07bd1a1c3dad08d88d0", [107]],
+         ["0e55ef729d6c5b982ea5d981457cfd98ea12dfc450f148cf0ee2cbcb86617ca7", [146]],
+         ["14f77089fb58e590fb942334ca08facf342082150db106e64d62b8c7111f23be", [191]],
+         ["493891d22f130d71cc5570b053a73b74b440b55d70979bd62529dbbac27dba5f", [210]],
+         ["abf45ff3bb52b1c4be781b4fa5a2c63f3edee950c099023d27002a4869b3d59c", [227]]
+       ]},
+      {"action": "move", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["47e9fb6551fad8ca986353079efeba5e5a9861e8905fba96690153cf1f25779c", [33]]
+       ]},
+      {"action": "move", "folders": ["USERS", "NATIVE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["79e8ba950776d49e93ed126d2bf7ec2ff39a79a42d156331f28073c87f3e6b6e", [34]]
+       ]}
+    ],
+    "apps/files/maintenance_settings.inc": [
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["0b13e28177e3f14aa8785c3b4c252da641286479020c0914d9700893a66b2400", [5]],
+         ["68680f03252f07b1c8916b93cfdbb78197428d8b3e345fb7bcb0bb04ef6c5513", [6]],
+         ["108ca35b0859fbad338916f0bb764f9fb7a9251e1ab02d18c89f18665e913149", [7]]
+       ]}
+    ],
+    "scripts/native_layout_migrate.py": [
+      {"action": "retain", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
+         ["b54ffb359ec24b252c76c5baa04a0b97d0c867c734a5222a12b007d8cc7c6995", [21]]
+       ]},
+      {"action": "retain", "folders": ["USERS", "NATIVE"],
+       "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
+         ["92bb7ab723b0c541fd34d2e247bb0b5359f792c330d51cefa20e692b18266781", [22]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
+         ["24abd449f47aae7892cf4ce6c6e0ae2886d8674352f60b1857bc3ac872a6af5e", [23]],
+         ["a71728c4a07418beab7f70e0f64c54e6ad9538d6c0094168e7e27982c8f05dbb", [68]],
+         ["3daf3da5947ca338ee566e0d51a3378bdabddfc42de041782a65e0073b7a532a", [77]],
+         ["c4067594e65035149f20380d2ce14ae61c552254e17b05484051334ec2783788", [80]],
+         ["3b9c8721b202761eb5abb06bbd4d38c352a9ab3c6cb50da090f8b51ae32c8da4", [82]],
+         ["5faa790a034088ace4e5a855b83783e39bf9cf19fb77d3d8da13bf703a1983b3", [280]]
+       ]},
+      {"action": "retain", "folders": ["APPLICATIONS"],
+       "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
+         ["281f77930cff422bf1842d6cf5abe75b85149692b334fac520f53991915c3ad0", [56]],
+         ["63dd78ec10111fc148325bb831362902230ba36365f979237c5ea1d3e8b5ccdc", [83]]
+       ]},
+      {"action": "retain", "folders": ["SHARED"],
+       "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
+         ["3d3d0b2cc0528c6cf3c5207ab8d2bb2d5296d7a6e7140e51f7500a9d6cd1851d", [78]]
+       ]},
+      {"action": "retain", "folders": ["APPLICATIONS", "SYSTEM", "NATIVE"],
+       "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
+         ["bca63a14f4167ebf6388a3c146993506c4120af5706313d19d6f7766f26ddb29", [174]]
+       ]},
+      {"action": "retain", "folders": ["UPDATE", "SYSTEM"],
+       "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
+         ["d06f805f31e289817ddcd0d85febf0130d3ec29cedac9fc2f17f346f009678b1", [245]],
+         ["8f94fe0abc5402cf80275bfd7b58592b32e5d28ca9edc5970429e49f7965df81", [281]]
+       ]}
+    ],
+    "apps/desktop/profile_path.h": [
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["635fadcfac565e548ec508a18562a32c4711c81c935ef8c964d4105b5fe0b36d", [6]],
+         ["a0364ba67bf00211256779b5d5a1116368b51e3a526a9b97e699995917bb7ba9", [7]],
+         ["bdb126cadfd2a1a02dc6732f33ecebb5be04cf88ee1ff5fdf00dfc5482db7979", [11]],
+         ["8b6697f19e0fece0a1f5cee419f791dc2085f2632ec2a7136d3174a2b6fb7928", [14]],
+         ["4cbf670c39b14d63c3d6952f9a7a5201dbb5615f830dadd66ac164e270c2c97f", [16]]
+       ]},
+      {"action": "move", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["58a73b91b2df23a976af6df24111a2645c6bc11023863bfd666c4416c262082a", [12]],
+         ["a42c078bf42206f6570a46bbc338181193afc97c1ba3bdfcc5b46bbbae18b74a", [18]]
        ]}
     ]
   }

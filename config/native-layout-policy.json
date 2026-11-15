@@ -185,6 +185,10 @@
     {
       "path": "/BOOT.CFG",
       "kind": "SEALED"
+    },
+    {
+      "path": "/System",
+      "kind": "SEALED"
     }
   ]
 }

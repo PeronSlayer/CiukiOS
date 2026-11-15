@@ -15,8 +15,9 @@ static int location(char out[NS_PATH],unsigned slot)
 {
 #if defined(__CIUKIOS__) && !defined(__linux__)
     const char *profile=getenv("USERPROFILE");
-    if (!profile || strncmp(profile,"/Windows/Profiles/",18) || !profile[18] ||
-        strchr(profile+18,'/') || strstr(profile,"..")) { errno=EACCES;return -1; }
+    /* fx-layout L5: the committed root of either layout. */
+    if (!profile || ((strncmp(profile,"/Windows/Profiles/",18) || !profile[18] ||
+        strchr(profile+18,'/')) && !nl_location_native_path(profile)) || strstr(profile,"..")) { errno=EACCES;return -1; }
     if (snprintf(out,NS_PATH,"%s/Settings/Security",profile)>=NS_PATH) { errno=ENAMETOOLONG;return -1; }
 #else
     const char *profile=getenv("NS_TEST_SECURITY");

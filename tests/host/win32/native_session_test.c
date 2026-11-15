@@ -1,0 +1,174 @@
+/* fx-layout L5: the Win32 directory and environment APIs of a native-layout
+ * session, production code end to end: services/start.c builds the process
+ * environment from the kernel launch's native block, kernel32 environment.c,
+ * paths.c, files.c and wide.c answer GetEnvironmentVariable,
+ * ExpandEnvironmentStrings, GetWindowsDirectory, GetSystemDirectory and
+ * GetTempPath from it. Only the loader and code-page boundaries are fakes.
+ * Return values and buffer rules: Microsoft Learn GetWindowsDirectoryA,
+ * GetSystemDirectoryA, GetTempPathA, ExpandEnvironmentStringsA.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include <w32/kernel32.h>
+#include <w32/ldr.h>
+#include <w32/shims.h>
+#include <w32/store.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); abort(); } } while (0)
+static unsigned checks;
+_Thread_local struct w32_teb *w32_model_teb;
+static struct w32_teb teb;
+static struct w32_peb peb;
+static RTL_CRITICAL_SECTION peb_lock;
+static DWORD last_error;
+DWORD W32API GetLastError(void) { return last_error; }
+void W32API SetLastError(DWORD e) { last_error = e; }
+void *k32_alloc(DWORD n) { return calloc(1, n ? n : 1); }
+void k32_free(void *p, DWORD n) { (void)n; free(p); }
+NTSTATUS W32API RtlEnterCriticalSection(RTL_CRITICAL_SECTION *s) { (void)s; return 0; }
+NTSTATUS W32API RtlLeaveCriticalSection(RTL_CRITICAL_SECTION *s) { (void)s; return 0; }
+int w32_copy_string(char *out, uint32_t cap, const char *s)
+{ uint32_t n = (uint32_t)strlen(s); if (!cap || n >= cap) { if (cap) out[0] = 0; return 0; } memcpy(out, s, n + 1); return 1; }
+int W32API WideCharToMultiByte(DWORD cp, DWORD f, const WCHAR *s, int n, char *o, int cap, const char *d, BOOL *u)
+{
+    (void)cp; (void)f; (void)d; if (u) *u = 0;
+    int len = 0; if (n < 0) { while (s[len]) len++; len++; } else len = n;
+    if (!cap) return len;
+    if (cap < len) { last_error = 122; return 0; }
+    for (int i = 0; i < len; i++) o[i] = (char)s[i];
+    return len;
+}
+int W32API MultiByteToWideChar(DWORD cp, DWORD f, const char *s, int n, WCHAR *o, int cap)
+{
+    (void)cp; (void)f;
+    int len = n < 0 ? (int)strlen(s) + 1 : n;
+    if (!cap) return len;
+    if (cap < len) { last_error = 122; return 0; }
+    for (int i = 0; i < len; i++) o[i] = (uint8_t)s[i];
+    return len;
+}
+/* ------------------------------------------------- start.c loader stubs */
+static void *blocks[64];
+static void *meta_alloc(void *o, uint32_t n)
+{ (void)o; for (unsigned i = 0; i < 64; i++) if (!blocks[i]) return blocks[i] = calloc(1, n ? n : 1); return NULL; }
+static void meta_free(void *o, void *p, uint32_t n)
+{ (void)o; (void)n; for (unsigned i = 0; i < 64; i++) if (p && blocks[i] == p) { free(p); blocks[i] = 0; } }
+static void meta_release_all(void) { for (unsigned i = 0; i < 64; i++) { free(blocks[i]); blocks[i] = 0; } }
+NTSTATUS w32_ciuki_start(struct w32_loader *, struct w32_peb *, const char *, const char *, const char *,
+                         const char *, struct w32_module **);
+static const struct w32_services services = {.alloc = meta_alloc, .free = meta_free};
+const struct w32_services w32_ciuki_services = {.alloc = meta_alloc, .free = meta_free};
+void w32_ldr_init(struct w32_loader *l, const struct w32_services *s, struct w32_peb *p)
+{ memset(l, 0, sizeof(*l)); l->services = s; (void)p; }
+void w32_ldr_bind(struct w32_loader *l) { (void)l; }
+int w32_builtin_validate(const struct w32_builtin *b, ULONG n, struct w32_error *e) { (void)b; (void)n; (void)e; return 1; }
+WCHAR w32_acp_character(uint8_t c) { return c; }
+int w32_utf8_path(const char *s, WCHAR *out, ULONG cap)
+{ ULONG i = 0; for (; s[i] && i + 1 < cap; i++) out[i] = (uint8_t)s[i]; out[i] = 0; return !s[i]; }
+int w32_utf16_path(const WCHAR *s, ULONG n, char *out, ULONG cap)
+{ ULONG i = 0; for (; i < n && i + 1 < cap; i++) out[i] = (char)s[i]; out[i] = 0; return i == n; }
+int w32_shim_start(struct w32_loader *l, const char *exe) { (void)l; (void)exe; return 1; }
+int w32_ldr_thread_attach(struct w32_loader *l, struct w32_teb *t) { (void)l; (void)t; return 1; }
+int w32_ldr_load(struct w32_loader *l, const char *n, ULONG f, struct w32_module **m) { (void)l; (void)n; (void)f; *m = 0; return 1; }
+NTSTATUS w32_ldr_start_process(struct w32_loader *l, const char *e, struct w32_module **m) { (void)l; (void)e; *m = 0; return 0; }
+
+DWORD W32API GetWindowsDirectoryW(WCHAR *, DWORD);
+DWORD W32API GetSystemDirectoryW(WCHAR *, DWORD);
+DWORD W32API GetSystemDirectoryA(char *, DWORD);
+DWORD W32API GetWindowsDirectoryA(char *, DWORD);
+DWORD W32API GetTempPathW(DWORD, WCHAR *);
+DWORD W32API ExpandEnvironmentStringsA(const char *, char *, DWORD);
+DWORD W32API ExpandEnvironmentStringsW(const WCHAR *, WCHAR *, DWORD);
+static void session(const char *native)
+{
+    static struct w32_loader l;
+    struct w32_module *main;
+    meta_release_all();
+    memset(&peb, 0, sizeof(peb));
+    w32_ldr_init(&l, &services, &peb);
+    CHECK(!w32_ciuki_start(&l, &peb, "C:\\X.EXE", "x", "C:\\", native, &main));
+    peb.FastPebLock = &peb_lock;
+    teb.ProcessEnvironmentBlock = &peb;
+    w32_model_teb = &teb;
+}
+static int wide_is(const WCHAR *w, const char *s)
+{ size_t i = 0; for (; s[i]; i++) if (w[i] != (uint8_t)s[i]) return 0; return !w[i]; }
+static void expands(const char *text, const char *expected)
+{
+    char a[400]; WCHAR w[400], in[400];
+    DWORD need = (DWORD)strlen(expected) + 1;
+    CHECK(ExpandEnvironmentStringsA(text, a, sizeof(a)) == need && !strcmp(a, expected));
+    CHECK(ExpandEnvironmentStringsA(text, 0, 0) == need);
+    /* Too small: the required size is returned (Microsoft Learn). */
+    CHECK(ExpandEnvironmentStringsA(text, a, need - 1) == need);
+    size_t n = strlen(text); for (size_t i = 0; i <= n; i++) in[i] = (uint8_t)text[i];
+    CHECK(ExpandEnvironmentStringsW(in, w, 400) == need && wide_is(w, expected));
+    CHECK(ExpandEnvironmentStringsW(in, w, need - 1) == need);
+}
+static void directories(void)
+{
+    char a[64]; WCHAR w[64];
+    /* The value is the length without the terminator; a short buffer gets
+     * the required size including it; no trailing backslash. */
+    CHECK(GetWindowsDirectoryA(a, sizeof(a)) == 10 && !strcmp(a, "C:\\WINDOWS"));
+    CHECK(GetWindowsDirectoryA(a, 10) == 11 && GetWindowsDirectoryA(a, 0) == 11 && GetWindowsDirectoryA(a, 11) == 10);
+    CHECK(GetWindowsDirectoryW(w, 64) == 10 && wide_is(w, "C:\\WINDOWS") && GetWindowsDirectoryW(w, 10) == 11);
+    CHECK(GetSystemDirectoryA(a, sizeof(a)) == 17 && !strcmp(a, "C:\\WINDOWS\\SYSTEM"));
+    CHECK(GetSystemDirectoryA(a, 17) == 18 && GetSystemDirectoryA(a, 18) == 17);
+    CHECK(GetSystemDirectoryW(w, 64) == 17 && wide_is(w, "C:\\WINDOWS\\SYSTEM") && GetSystemDirectoryW(w, 5) == 18);
+}
+int main(void)
+{
+    char a[400]; WCHAR w[400];
+    /* 1. The kernel launch of a native session (spawn.c credential_environment). */
+    session("USER=CiukiUser\0HOME=/CiukiOS/Users/CiukiUser/Documents\0USERPROFILE=/CiukiOS/Users/CiukiUser\0"
+            "CIUKI_PROFILE=/CiukiOS/Users/CiukiUser\0TEMP=/CiukiOS/Users/CiukiUser/AppData/Local/Temp\0"
+            "TMP=/CiukiOS/Users/CiukiUser/AppData/Local/Temp\0TMPDIR=/CiukiOS/Users/CiukiUser/AppData/Local/Temp\0"
+            "PATH=/CiukiOS/System/Commands:/CiukiOS/System/Applications:/Programs\0"
+            "APPDATA=/CiukiOS/Users/CiukiUser/AppData/Roaming\0LOCALAPPDATA=/CiukiOS/Users/CiukiUser/AppData/Local\0"
+            "ALLUSERSPROFILE=/CiukiOS/Shared\0HOMEDRIVE=C:\0HOMEPATH=/CiukiOS/Users/CiukiUser\0"
+            "windir=C:\\WINDOWS\0SystemRoot=C:\\WINDOWS\0winbootdir=C:\\WINDOWS\0"
+            "COMSPEC=C:\\WINDOWS\\COMMAND\\COMMAND.COM\0\0");
+    for (int pass = 0; pass < 2; pass++) {
+        expands("%USERPROFILE%", "C:\\CiukiOS\\Users\\CiukiUser");
+        expands("%windir%", "C:\\WINDOWS");
+        expands("%WINDIR%\\SYSTEM", "C:\\WINDOWS\\SYSTEM");
+        expands("%SystemRoot%", "C:\\WINDOWS");
+        expands("%ProgramFiles%", "C:\\Program Files");
+        expands("%CommonProgramFiles%\\System", "C:\\Program Files\\Common Files\\System");
+        expands("%APPDATA%", "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Roaming");
+        expands("%LOCALAPPDATA%", "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local");
+        expands("%ALLUSERSPROFILE%\\Desktop", "C:\\CiukiOS\\Shared\\Desktop");
+        expands("%TEMP%", "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp");
+        expands("%TMP%", "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp");
+        expands("%HOMEDRIVE%%HOMEPATH%", "C:\\CiukiOS\\Users\\CiukiUser");
+        expands("%COMSPEC% /C", "C:\\WINDOWS\\COMMAND\\COMMAND.COM /C");
+        expands("%NoSuchName%", "%NoSuchName%");
+        directories();
+        /* GetTempPath: the private Temp with a trailing backslash; the
+         * length excludes the terminator, a short buffer gets length+1. */
+        static const char temp[] = "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\\";
+        CHECK(GetTempPathA(sizeof(a), a) == sizeof(temp) - 1 && !strcmp(a, temp));
+        CHECK(GetTempPathA(sizeof(temp) - 1, a) == sizeof(temp) && GetTempPathA(0, 0) == sizeof(temp));
+        CHECK(GetTempPathW(400, w) == sizeof(temp) - 1 && wide_is(w, temp) && GetTempPathW(4, w) == sizeof(temp));
+        CHECK(GetEnvironmentVariableA("winbootdir", a, sizeof(a)) == 10 && !strcmp(a, "C:\\WINDOWS"));
+        /* 2. The same session reached with USERPROFILE only (a Win32 parent
+         *    that built a short block): identical answers. */
+        if (!pass) session("USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser\0\0");
+    }
+    /* 3. Layout 0: nothing is added, the names stay unexpanded as before,
+     *    the directory APIs and the profile Temp are unchanged. */
+    session("USERPROFILE=/Windows/Profiles/u00000003\0\0");
+    expands("%USERPROFILE%", "C:\\Windows\\Profiles\\u00000003");
+    expands("%windir%;%ProgramFiles%;%APPDATA%;%ALLUSERSPROFILE%", "%windir%;%ProgramFiles%;%APPDATA%;%ALLUSERSPROFILE%");
+    expands("%TEMP%", "C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp");
+    directories();
+    CHECK(GetTempPathA(sizeof(a), a) == 50 && !strcmp(a, "C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp\\"));
+    session("PATH=C:\\TOOLS\0\0");
+    expands("%windir%;%TEMP%", "%windir%;C:\\WINDOWS\\TEMP");
+    directories();
+    CHECK(GetTempPathA(sizeof(a), a) == 16 && !strcmp(a, "C:\\WINDOWS\\TEMP\\"));
+    meta_release_all();
+    printf("fx-layout L5 native session Win32 environment: checks=%u PASS\n", checks);
+    return 0;
+}

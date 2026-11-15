@@ -835,9 +835,13 @@ def payload_records(sources):
             for name, source in sorted(sources.items())]
 
 
-def populate_payloads(volume, sources, directories):
+def populate_payloads(volume, sources, directories, placed=None):
     # FAT names are case-insensitive: lanes spell the same folder differently
     # (/System/Settings, /system/settings); create each folder once.
+    # fx-layout R3-8: `sources` keeps the logical names (the per-name rules
+    # below read them); `placed` maps each to its layout-1 physical path, and
+    # `directories` are then the physical ones.
+    placed = placed or {}
     made = set()
     for directory in sorted(directories, key=lambda p: (p.count("/"), p)):
         if directory.casefold() in made:
@@ -845,13 +849,14 @@ def populate_payloads(volume, sources, directories):
         made.add(directory.casefold())
         run("mmd", "-i", volume, "::" + directory)
     for name, source in sorted(sources.items()):
+        target = placed.get(name, name)
         if name.startswith("/system/wallpapers/"):
-            subprocess.run(["mcopy", "-m", "-i", str(volume), str(source), "::" + name], cwd=ROOT,
+            subprocess.run(["mcopy", "-m", "-i", str(volume), str(source), "::" + target], cwd=ROOT,
                            env=dict(os.environ, TZ="UTC"), check=True)
         else:
-            run("mcopy", "-i", volume, source, "::" + name)
+            run("mcopy", "-i", volume, source, "::" + target)
         if name.startswith("/WINDOWS/FONTS/") and source.parent in (ROOT / "assets/fonts/liberation", ROOT / "assets/fonts/fallback"):
-            run("mattrib", "-i", volume, "+r", "::" + name)
+            run("mattrib", "-i", volume, "+r", "::" + target)
 
 
 def check_payloads(image, payloads, directories):
@@ -1442,7 +1447,26 @@ def build_with_stage(kernel, out, boot_cfg, stage):
         dos_build = importlib.util.module_from_spec(dos_spec)
         dos_spec.loader.exec_module(dos_build)
         dos_build.refuse_local_payloads({p["path"]: p["sha256"] for p in payloads}, free=free)
-        populate_payloads(volume, sources, directories)
+        # fx-layout R3-1/R3-4/R3-8: config/native-layout-image.json selects the
+        # layout of new images. Every record above keeps its logical name;
+        # layout 1 only places the bytes under /CiukiOS and writes the sealed
+        # baseline marker the kernel selects the layout by.
+        layout_image_spec = importlib.util.spec_from_file_location("image_native_layout", ROOT / "scripts/native_layout_image.py")
+        layout_image = importlib.util.module_from_spec(layout_image_spec); layout_image_spec.loader.exec_module(layout_image)
+        disk_directories, disk_payloads, placed = directories, payloads, None
+        if layout_image.config_layout() == 1:
+            _, disk_directories, marker, layout_report = layout_image.plan(
+                sources, directories, bundled=bundled, is_native=is_native_elf)
+            placed = layout_report.pop("placed")
+            marker_path = scratch / "NATIVE.LAY"
+            marker_path.write_bytes(marker)
+            disk_payloads = [dict(p, path=placed[p["path"]]) for p in payloads]
+            metadata["native_layout"].update(layout_report, marker_sha256=sha256(marker_path),
+                                             placement={k: v for k, v in sorted(placed.items()) if k.casefold() != v.casefold()})
+        populate_payloads(volume, sources, disk_directories, placed)
+        if placed is not None:
+            run("mcopy", "-i", volume, marker_path, "::" + layout_image.MARKER)
+            run("mattrib", "-i", volume, "+h", "+s", "::" + layout_image.ANCHOR)
         # mtools updates the primary allocation hint but not its backup.
         with volume.open("r+b") as stream:
             stream.seek(SECTOR)
@@ -1474,7 +1498,7 @@ def build_with_stage(kernel, out, boot_cfg, stage):
                     data += len(block)
                 cursor = hole
         check_image(candidate, volume)
-        check_payloads(candidate, payloads, directories)
+        check_payloads(candidate, disk_payloads, disk_directories)
         verify_unified_payloads(candidate, metadata["dos"])
         os.replace(candidate, out)
     # f9-01: the loader of this build beside the image; the Setup CD boot

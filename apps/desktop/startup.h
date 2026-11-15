@@ -6,6 +6,11 @@
 #include <stdint.h>
 #define DESK_STARTUP_MAX 128u
 #define DESK_STARTUP_FOLDER "/WINDOWS/Start Menu/Programs/StartUp"
+/* fx-layout L5: the All Users StartUp folder of this session (contract
+ * folder 37): the layout-0 spelling above unless the session is native.
+ * The value is a constant string. */
+#include "profile.h"
+static inline const char *desk_startup_folder(void) { return profile_machine_folder(37,DESK_STARTUP_FOLDER); }
 /* First six sources are registry keys, source 6 is the Startup folder. */
 struct desk_startup_entry {
     struct desk_launch_record launch;

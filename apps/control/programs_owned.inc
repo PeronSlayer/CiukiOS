@@ -19,7 +19,7 @@ static int own_id(const char *id)
 static int own_directory(struct cp_program_store *s,char full[1024])
 {
     char profile[260],relative[320];
-    if(!s->profile || !normal(s->profile,profile) || !cp_program_contains("/Windows/Profiles",profile) || !strcasecmp(profile,"/Windows/Profiles"))return -EPERM;
+    if(!s->profile || !normal(s->profile,profile) || !profile_root_shape(profile))return -EPERM;
     int n=snprintf(relative,sizeof(relative),"%s/AppData/Installations",profile);
     return n<0 || n>=(int)sizeof(relative) ? -ENAMETOOLONG : path(s,relative,full,1024);
 }
@@ -61,21 +61,21 @@ static int own_components_type(const char *full,int directory)
 static int own_allowed(struct cp_program_store *s,const char *relative)
 {
     char p[260];if(!normal(relative,p) || strcmp(p,relative))return 0;
-    if(cp_program_contains("/Windows/Profiles",p) && (!s->profile || !cp_program_contains(s->profile,p)))return 0;
+    if(profiles_path(p) && (!s->profile || !cp_program_contains(s->profile,p)))return 0;
     /* Per-user shortcuts and app data are allowed only in the current profile.
      * Other Windows paths, the base, and shipped tools remain protected. */
     if(s->profile && cp_program_contains(s->profile,p))return !cp_program_contains("/System",p);
-    if(cp_program_contains("/Windows/Desktop",p) || cp_program_contains("/Windows/Start Menu/Programs",p)){
+    if(cp_program_contains("/Windows/Desktop",p) || cp_program_contains("/Windows/Start Menu/Programs",p) ||
+       cp_program_contains(nl_name_machine_path(34,true),p) || cp_program_contains(nl_name_machine_path(36,true),p)){
         const char *ext=strrchr(p,'.');return ext && (!strcasecmp(ext,".lnk") || !strcasecmp(ext,".ciuki"));
     }
-    return !system_path(p) && !cp_program_contains("/Windows/Profiles",p);
+    return !system_path(p) && !profiles_path(p);
 }
 static int own_root_allowed(struct cp_program_store *s,const char *location)
 {
     char p[260],profile[260];if(!normal(location,p))return 0;
-    if(cp_program_contains("/Windows/Profiles",p))
-        return s->profile && normal(s->profile,profile) &&
-            cp_program_contains("/Windows/Profiles",profile) && strcasecmp(profile,"/Windows/Profiles") &&
+    if(profiles_path(p))
+        return s->profile && normal(s->profile,profile) && profile_root_shape(profile) &&
             cp_program_contains(profile,p) && strcasecmp(profile,p);
     return !system_path(p);
 }

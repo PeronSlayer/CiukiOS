@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "internal.h"
+#include "../../src/shared/native_locations.h"
 #include "owner.h"
 #include "details.h"
 #include "provider.h"
@@ -54,7 +55,8 @@ static const char *queue_root(void)
 {
     static char own[160];
     const char *profile=getenv("USERPROFILE");
-    if(!profile || strncmp(profile,"/Windows/Profiles/",18) || !profile[18] || strlen(profile)>=96 || strstr(profile,"/.."))return CP_ROOT;
+    /* fx-layout L5: the committed root of either layout. */
+    if(!profile || ((strncmp(profile,"/Windows/Profiles/",18) || !profile[18]) && !nl_location_native_path(profile)) || strlen(profile)>=96 || strstr(profile,"/.."))return CP_ROOT;
     snprintf(own,sizeof(own),"%s/Settings/Spool",profile);return own;
 }
 static const char *base(const char *r) { return r ? r : queue_root(); }

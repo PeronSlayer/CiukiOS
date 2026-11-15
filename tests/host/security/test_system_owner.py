@@ -84,7 +84,7 @@ class SystemOwnerTests(unittest.TestCase):
         program = OUT / 'system_owner'
         subprocess.run(['clang', *WARN, '-Wl,--gc-sections', '-Wl,--wrap=owner_vfs_backend',
                         '-Wl,--wrap=owner_open', '-Wl,--wrap=vfs_stat', '-Wl,--wrap=vfs_rename',
-                        '-Wl,--wrap=acct_frame_alloc', *SANITIZE, '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L',
+                        '-Wl,--wrap=acct_frame_alloc', '-Wl,--wrap=native_layout_active', *SANITIZE, '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L',
                         '-pthread', '-Wno-unused-function', *include, '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in kernel], *objects, '-o', str(program)], check=True, env=env)
         cut = OUT / 'cut.img'

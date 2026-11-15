@@ -2925,7 +2925,7 @@ static void user_service(struct desktop *d)
         if (d->wake) shell_reads_request(SHELL_READ_PICTURES);
         else {
             char path[USERS_PATH+16]; struct stat st;
-            snprintf(path,sizeof(path),"%s/Pictures",s->profile.documents[0] ? s->profile.documents : "/Documents");
+            profile_pictures(path,sizeof(path),s->profile.documents);
             d->pictures_exists=!stat(path,&st) && S_ISDIR(st.st_mode);
         }
     }
@@ -4062,7 +4062,8 @@ static void shell_setup(struct desktop *d, int gate)
     if (!gate) {settings_load(d);d->sh.cfg.keyboard=d->sh.cfg.keyboard_default;}
     if (!gate) startup_stage("settings_read");
     struct stat pictures;
-    d->pictures_exists = !stat("/Documents/Pictures", &pictures) && S_ISDIR(pictures.st_mode);
+    char pictures_path[USERS_PATH+16]; profile_pictures(pictures_path,sizeof(pictures_path),NULL);
+    d->pictures_exists = !stat(pictures_path, &pictures) && S_ISDIR(pictures.st_mode);
     desk_shell_enable(d);
     /* A repair failure belongs to profile startup, never a fresh balloon at
      * each attempt to end this session. Successful writes re-arm the notice. */

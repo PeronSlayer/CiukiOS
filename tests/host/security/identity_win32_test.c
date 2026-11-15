@@ -181,7 +181,11 @@ BOOL W32API HeapFree(HANDLE h, DWORD f, void *p) { (void)h; (void)f; free(p); re
 static int missing_task_allocator;
 static void *W32API task_allocate(DWORD n) { return malloc(n); }
 static void W32API task_free(void *p) { free(p); }
-HANDLE W32API GetModuleHandleA(const char *name) { CHECK(!strcmp(name,"ole32.dll")); return (HANDLE)1; }
+/* pidl.c asks for the reused shell32 only for identifiers it does not own. */
+HANDLE W32API GetModuleHandleA(const char *name) { if(!strcmp(name,"shell32.dll"))return NULL; CHECK(!strcmp(name,"ole32.dll")); return (HANDLE)1; }
+HRESULT W32API SHGetSpecialFolderLocation(HANDLE, int, void **);
+BOOL W32API SHGetPathFromIDListA(const void *, char *);
+BOOL W32API SHGetPathFromIDListW(const void *, WCHAR *);
 HANDLE W32API LoadLibraryA(const char *name) { CHECK(!strcmp(name,"ole32.dll")); return (HANDLE)1; }
 void *W32API GetProcAddress(HANDLE module,const char *name)
 {
@@ -254,8 +258,33 @@ int main(void)
     startup("USERPROFILE=C:\\Windows\\Profiles\\u00000003\0TEMP=C:\\Windows\\Profiles\\u00000003\\X\0\0", 0, block);
     CHECK(!strcmp(block, "USERPROFILE=C:\\Windows\\Profiles\\u00000003|TEMP=C:\\Windows\\Profiles\\u00000003\\X|"
                          "TMP=C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp"));
+    /* fx-layout L5: a native-layout session with only USERPROFILE gets the
+     * private Temp and every Windows-facing name of the contract table. */
     startup("USERPROFILE=/CiukiOS/Users/CiukiUser\0\0",0,block);
-    CHECK(!strcmp(block,"USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser|TMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp|TEMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp"));
+    CHECK(!strcmp(block,"USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser|TMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp|TEMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp|"
+        "windir=C:\\WINDOWS|SystemRoot=C:\\WINDOWS|winbootdir=C:\\WINDOWS|COMSPEC=C:\\WINDOWS\\COMMAND\\COMMAND.COM|"
+        "ProgramFiles=C:\\Program Files|CommonProgramFiles=C:\\Program Files\\Common Files|HOMEDRIVE=C:|"
+        "HOMEPATH=\\CiukiOS\\Users\\CiukiUser|APPDATA=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Roaming|"
+        "LOCALAPPDATA=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local|ALLUSERSPROFILE=C:\\CiukiOS\\Shared"));
+    /* The kernel launch's own values (spawn.c credential_environment) and a
+     * Win32 parent's block win; nothing is emitted twice. */
+    startup("USERPROFILE=/CiukiOS/Users/CiukiUser\0TEMP=/CiukiOS/Users/CiukiUser/AppData/Local/Temp\0"
+            "TMP=/CiukiOS/Users/CiukiUser/AppData/Local/Temp\0APPDATA=/CiukiOS/Users/CiukiUser/AppData/Roaming\0"
+            "LOCALAPPDATA=/CiukiOS/Users/CiukiUser/AppData/Local\0ALLUSERSPROFILE=/CiukiOS/Shared\0HOMEDRIVE=C:\0"
+            "HOMEPATH=/CiukiOS/Users/CiukiUser\0windir=C:\\WINDOWS\0SystemRoot=C:\\WINDOWS\0winbootdir=C:\\WINDOWS\0"
+            "COMSPEC=C:\\WINDOWS\\COMMAND\\COMMAND.COM\0\0",0,block);
+    CHECK(!strcmp(block,"USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser|TEMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp|"
+        "TMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp|APPDATA=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Roaming|"
+        "LOCALAPPDATA=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local|ALLUSERSPROFILE=C:\\CiukiOS\\Shared|HOMEDRIVE=C:|"
+        "HOMEPATH=\\CiukiOS\\Users\\CiukiUser|windir=C:\\WINDOWS|SystemRoot=C:\\WINDOWS|winbootdir=C:\\WINDOWS|"
+        "COMSPEC=C:\\WINDOWS\\COMMAND\\COMMAND.COM|ProgramFiles=C:\\Program Files|CommonProgramFiles=C:\\Program Files\\Common Files"));
+    startup("USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser\0WINDIR=D:\\W\0programfiles=D:\\P\0\0",0,block);
+    CHECK(strstr(block,"WINDIR=D:\\W|") && !strstr(block,"windir=") && strstr(block,"programfiles=D:\\P|") &&
+          !strstr(block,"|ProgramFiles=") && strstr(block,"SystemRoot=C:\\WINDOWS|") &&
+          strstr(block,"APPDATA=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Roaming|"));
+    /* A name that only resembles a native root is a layout-0 block. */
+    startup("USERPROFILE=/CiukiOS/Users/a/b\0\0",0,block);
+    CHECK(!strstr(block,"windir=") && !strstr(block,"ProgramFiles="));
     startup("USERPROFILE=/CiukiOS/Users/CiukiUser\0HOME=/CiukiOS/Users/CiukiUser/Documents\0"
             "APPDATA=/CiukiOS/Users/CiukiUser/AppData/Roaming\0LOCALAPPDATA=/CiukiOS/Users/CiukiUser/AppData/Local\0"
             "ALLUSERSPROFILE=/CiukiOS/Shared\0HOMEPATH=/CiukiOS/Users/CiukiUser\0\0",0,block);
@@ -363,6 +392,121 @@ int main(void)
     SHELL_GUID unknown=documents;unknown.a++;
     CHECK(SHGetKnownFolderPath(&unknown,0,0,&known)==(HRESULT)0x80070057u && !known);
     CHECK(SHGetKnownFolderPath(&documents,1,0,&known)==(HRESULT)0x80004001u && !known);
+    /* fx-layout L5: every CSIDL of the contract's folder table on a native
+     * session. Personal and common folders are the DOS spelling of the
+     * native folder; Windows, system, fonts and Program Files keep their
+     * compatibility spellings (Microsoft Learn: CSIDL, SHGetFolderPathA). */
+    {
+        static const struct { int id; const char *path; } native[] = {
+            {40,"C:\\CiukiOS\\Users\\CiukiUser"},{0,"C:\\CiukiOS\\Users\\CiukiUser\\Desktop"},
+            {16,"C:\\CiukiOS\\Users\\CiukiUser\\Desktop"},{5,"C:\\CiukiOS\\Users\\CiukiUser\\Documents"},
+            {39,"C:\\CiukiOS\\Users\\CiukiUser\\Pictures"},{13,"C:\\CiukiOS\\Users\\CiukiUser\\Music"},
+            {14,"C:\\CiukiOS\\Users\\CiukiUser\\Videos"},{11,"C:\\CiukiOS\\Users\\CiukiUser\\Start Menu"},
+            {2,"C:\\CiukiOS\\Users\\CiukiUser\\Start Menu\\Programs"},
+            {7,"C:\\CiukiOS\\Users\\CiukiUser\\Start Menu\\Programs\\StartUp"},
+            {26,"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Roaming"},{28,"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local"},
+            {32,"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temporary Internet Files"},
+            {33,"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Cookies"},
+            {34,"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\History"},
+            {6,"C:\\CiukiOS\\Users\\CiukiUser\\Favorites"},{8,"C:\\CiukiOS\\Users\\CiukiUser\\Recent"},
+            {9,"C:\\CiukiOS\\Users\\CiukiUser\\SendTo"},{21,"C:\\CiukiOS\\Users\\CiukiUser\\Templates"},
+            {19,"C:\\CiukiOS\\Users\\CiukiUser\\NetHood"},{27,"C:\\CiukiOS\\Users\\CiukiUser\\PrintHood"},
+            {25,"C:\\CiukiOS\\Shared\\Desktop"},{22,"C:\\CiukiOS\\Shared\\Start Menu"},
+            {23,"C:\\CiukiOS\\Shared\\Start Menu\\Programs"},{24,"C:\\CiukiOS\\Shared\\Start Menu\\Programs\\StartUp"},
+            {46,"C:\\CiukiOS\\Shared\\Documents"},{54,"C:\\CiukiOS\\Shared\\Pictures"},{53,"C:\\CiukiOS\\Shared\\Music"},
+            {55,"C:\\CiukiOS\\Shared\\Videos"},{31,"C:\\CiukiOS\\Shared\\Favorites"},{45,"C:\\CiukiOS\\Shared\\Templates"},
+            {35,"C:\\CiukiOS\\Shared\\AppData"},
+            {36,"C:\\WINDOWS"},{37,"C:\\WINDOWS\\SYSTEM"},{20,"C:\\WINDOWS\\FONTS"},
+            {38,"C:\\Program Files"},{43,"C:\\Program Files\\Common Files"}};
+        snprintf(environment_profile,sizeof(environment_profile),"C:\\CiukiOS\\Users\\CiukiUser");
+        for (unsigned i = 0; i < sizeof(native) / sizeof(*native); i++) {
+            CHECK(SHGetSpecialFolderPathA(0,path,native[i].id,0) && !strcmp(path,native[i].path));
+            CHECK(SHGetSpecialFolderPathW(0,wide,native[i].id,0));
+            for (unsigned b = 0; b <= strlen(native[i].path); b++) CHECK(wide[b] == (uint8_t)native[i].path[b]);
+            /* A real folder's PIDL names the same path, A and W. */
+            void *pidl=NULL; char back[260]; WCHAR wide_back[260];
+            CHECK(!SHGetSpecialFolderLocation(0,native[i].id,&pidl) && pidl);
+            CHECK(SHGetPathFromIDListA(pidl,back) && !strcmp(back,native[i].path));
+            CHECK(SHGetPathFromIDListW(pidl,wide_back));
+            for (unsigned b = 0; b <= strlen(native[i].path); b++) CHECK(wide_back[b] == (uint8_t)native[i].path[b]);
+            free(pidl);
+            if (!native[i].id) continue; /* SHGetFolderPath refuses the virtual desktop root */
+            CHECK(!SHGetFolderPathA(0,native[i].id|0x4000,0,0,path) && !strcmp(path,native[i].path));
+            CHECK(!SHGetFolderPathW(0,native[i].id|0x4000,0,1,wide));
+            for (unsigned b = 0; b <= strlen(native[i].path); b++) CHECK(wide[b] == (uint8_t)native[i].path[b]);
+        }
+        /* An absent folder is S_FALSE with an empty buffer; CSIDL_FLAG_CREATE
+         * (and the fCreate argument) makes it, then it is S_OK. */
+        CHECK(find(dirs,ndirs,"C:\\CiukiOS\\Users\\CiukiUser\\Desktop")<0);
+        CHECK(SHGetFolderPathA(0,16,0,0,path)==1 && !path[0]);
+        CHECK(!SHGetFolderPathA(0,16|0x8000,0,0,path) && find(dirs,ndirs,"C:\\CiukiOS\\Users\\CiukiUser\\Desktop")>=0);
+        CHECK(!SHGetFolderPathA(0,16,0,0,path) && !strcmp(path,"C:\\CiukiOS\\Users\\CiukiUser\\Desktop"));
+        CHECK(SHGetSpecialFolderPathA(0,path,25,1) && find(dirs,ndirs,"C:\\CiukiOS\\Shared\\Desktop")>=0);
+        CHECK(SHGetSpecialFolderPathW(0,wide,9,1) && find(dirs,ndirs,"C:\\CiukiOS\\Users\\CiukiUser\\SendTo")>=0);
+        /* Virtual and unsupported folders have no path: explicit failure. */
+        static const int refused[] = {1,3,4,10,17,18,41,42,44,47,48,59,255};
+        for (unsigned i = 0; i < sizeof(refused) / sizeof(*refused); i++) {
+            last_error=0;
+            CHECK(!SHGetSpecialFolderPathA(0,path,refused[i],0) && last_error==87 && !path[0]);
+            CHECK(SHGetFolderPathA(0,refused[i],0,0,path)==(HRESULT)0x80070057u && !path[0]);
+            CHECK(SHGetFolderPathW(0,refused[i],0,0,wide)==(HRESULT)0x80070057u && !wide[0]);
+            void *pidl=(void *)(uintptr_t)1;
+            CHECK(SHGetSpecialFolderLocation(0,refused[i],&pidl)==(HRESULT)0x80070057u && !pidl);
+        }
+        CHECK(SHGetFolderPathA(0,16,0,0,NULL)==(HRESULT)0x80070057u && SHGetFolderPathW(0,16,0,0,NULL)==(HRESULT)0x80070057u);
+        /* Known folders: the same table by GUID (Microsoft KNOWNFOLDERID). */
+        static const struct { SHELL_GUID guid; const char *path; } folders_by_guid[] = {
+            {{0xb4bfcc3a,0xdb2c,0x424c,{0xb0,0x29,0x7f,0xe9,0x9a,0x87,0xc6,0x41}},"C:\\CiukiOS\\Users\\CiukiUser\\Desktop"},
+            {{0xfdd39ad0,0x238f,0x46af,{0xad,0xb4,0x6c,0x85,0x48,0x03,0x69,0xc7}},"C:\\CiukiOS\\Users\\CiukiUser\\Documents"},
+            {{0x5e6c858f,0x0e22,0x4760,{0x9a,0xfe,0xea,0x33,0x17,0xb6,0x71,0x73}},"C:\\CiukiOS\\Users\\CiukiUser"},
+            {{0x33e28130,0x4e1e,0x4676,{0x83,0x5a,0x98,0x39,0x5c,0x3b,0xc3,0xbb}},"C:\\CiukiOS\\Users\\CiukiUser\\Pictures"},
+            {{0x4bd8d571,0x6d19,0x48d3,{0xbe,0x97,0x42,0x22,0x20,0x08,0x0e,0x43}},"C:\\CiukiOS\\Users\\CiukiUser\\Music"},
+            {{0x18989b1d,0x99b5,0x455b,{0x84,0x1c,0xab,0x7c,0x74,0xe4,0xdd,0xfc}},"C:\\CiukiOS\\Users\\CiukiUser\\Videos"},
+            {{0x374de290,0x123f,0x4565,{0x91,0x64,0x39,0xc4,0x92,0x5e,0x46,0x7b}},"C:\\CiukiOS\\Users\\CiukiUser\\Downloads"},
+            {{0x625b53c3,0xab48,0x4ec1,{0xba,0x1f,0xa1,0xef,0x41,0x46,0xfc,0x19}},"C:\\CiukiOS\\Users\\CiukiUser\\Start Menu"},
+            {{0xa77f5d77,0x2e2b,0x44c3,{0xa6,0xa2,0xab,0xa6,0x01,0x05,0x4a,0x51}},"C:\\CiukiOS\\Users\\CiukiUser\\Start Menu\\Programs"},
+            {{0xb97d20bb,0xf46a,0x4c97,{0xba,0x10,0x5e,0x36,0x08,0x43,0x08,0x54}},"C:\\CiukiOS\\Users\\CiukiUser\\Start Menu\\Programs\\StartUp"},
+            {{0x3eb685db,0x65f9,0x4cf6,{0xa0,0x3a,0xe3,0xef,0x65,0x72,0x9f,0x3d}},"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Roaming"},
+            {{0xf1b32785,0x6fba,0x4fcf,{0x9d,0x55,0x7b,0x8e,0x7f,0x15,0x70,0x91}},"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local"},
+            {{0x352481e8,0x33be,0x4251,{0xba,0x85,0x60,0x07,0xca,0xed,0xcf,0x9d}},"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temporary Internet Files"},
+            {{0x2b0f765d,0xc0e9,0x4171,{0x90,0x8e,0x08,0xa6,0x11,0xb8,0x4f,0xf6}},"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Cookies"},
+            {{0xd9dc8a3b,0xb784,0x432e,{0xa7,0x81,0x5a,0x11,0x30,0xa7,0x59,0x63}},"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\History"},
+            {{0x1777f761,0x68ad,0x4d8a,{0x87,0xbd,0x30,0xb7,0x59,0xfa,0x33,0xdd}},"C:\\CiukiOS\\Users\\CiukiUser\\Favorites"},
+            {{0xae50c081,0xebd2,0x438a,{0x86,0x55,0x8a,0x09,0x2e,0x34,0x98,0x7a}},"C:\\CiukiOS\\Users\\CiukiUser\\Recent"},
+            {{0x8983036c,0x27c0,0x404b,{0x8f,0x08,0x10,0x2d,0x10,0xdc,0xfd,0x74}},"C:\\CiukiOS\\Users\\CiukiUser\\SendTo"},
+            {{0xa63293e8,0x664e,0x48db,{0xa0,0x79,0xdf,0x75,0x9e,0x05,0x09,0xf7}},"C:\\CiukiOS\\Users\\CiukiUser\\Templates"},
+            {{0xc5abbf53,0xe17f,0x4121,{0x89,0x00,0x86,0x62,0x6f,0xc2,0xc9,0x73}},"C:\\CiukiOS\\Users\\CiukiUser\\NetHood"},
+            {{0x9274bd8d,0xcfd1,0x41c3,{0xb3,0x5e,0xb1,0x3f,0x55,0xa7,0x58,0xf4}},"C:\\CiukiOS\\Users\\CiukiUser\\PrintHood"},
+            {{0xc4aa340d,0xf20f,0x4863,{0xaf,0xef,0xf8,0x7e,0xf2,0xe6,0xba,0x25}},"C:\\CiukiOS\\Shared\\Desktop"},
+            {{0xa4115719,0xd62e,0x491d,{0xaa,0x7c,0xe7,0x4b,0x8b,0xe3,0xb0,0x67}},"C:\\CiukiOS\\Shared\\Start Menu"},
+            {{0x0139d44e,0x6afe,0x49f2,{0x86,0x90,0x3d,0xaf,0xca,0xe6,0xff,0xb8}},"C:\\CiukiOS\\Shared\\Start Menu\\Programs"},
+            {{0x82a5ea35,0xd9cd,0x47c5,{0x96,0x29,0xe1,0x5d,0x2f,0x71,0x4e,0x6e}},"C:\\CiukiOS\\Shared\\Start Menu\\Programs\\StartUp"},
+            {{0xed4824af,0xdce4,0x45a8,{0x81,0xe2,0xfc,0x79,0x65,0x08,0x36,0x34}},"C:\\CiukiOS\\Shared\\Documents"},
+            {{0xb6ebfb86,0x6907,0x413c,{0x9a,0xf7,0x4f,0xc2,0xab,0xf0,0x7c,0xc5}},"C:\\CiukiOS\\Shared\\Pictures"},
+            {{0x3214fab5,0x9757,0x4298,{0xbb,0x61,0x92,0xa9,0xde,0xaa,0x44,0xff}},"C:\\CiukiOS\\Shared\\Music"},
+            {{0x2400183a,0x6185,0x49fb,{0xa2,0xd8,0x4a,0x39,0x2a,0x60,0x2b,0xa3}},"C:\\CiukiOS\\Shared\\Videos"},
+            {{0xb94237e7,0x57ac,0x4347,{0x91,0x51,0xb0,0x8c,0x6c,0x32,0xd1,0xf7}},"C:\\CiukiOS\\Shared\\Templates"},
+            {{0x62ab5d82,0xfdc1,0x4dc3,{0xa9,0xdd,0x07,0x0d,0x1d,0x49,0x5d,0x97}},"C:\\CiukiOS\\Shared\\AppData"},
+            {{0xf38bf404,0x1d43,0x42f2,{0x93,0x05,0x67,0xde,0x0b,0x28,0xfc,0x23}},"C:\\WINDOWS"},
+            {{0x1ac14e77,0x02e7,0x4e5d,{0xb7,0x44,0x2e,0xb1,0xae,0x51,0x98,0xb7}},"C:\\WINDOWS\\SYSTEM"},
+            {{0xfd228cb7,0xae11,0x4ae3,{0x86,0x4c,0x16,0xf3,0x91,0x0a,0xb8,0xfe}},"C:\\WINDOWS\\FONTS"},
+            {{0x905e63b6,0xc1bf,0x494e,{0xb2,0x9c,0x65,0xb7,0x32,0xd3,0xd2,0x1a}},"C:\\Program Files"},
+            {{0xf7f1ed05,0x9f6d,0x47a2,{0xaa,0xae,0x29,0xd3,0x17,0xc6,0xf0,0x66}},"C:\\Program Files\\Common Files"}};
+        for (unsigned i = 0; i < sizeof(folders_by_guid) / sizeof(*folders_by_guid); i++) {
+            known=NULL;
+            CHECK(!SHGetKnownFolderPath(&folders_by_guid[i].guid,0x4000,0,&known) && known);
+            for (unsigned b = 0; b <= strlen(folders_by_guid[i].path); b++) CHECK(known[b] == (uint8_t)folders_by_guid[i].path[b]);
+            free(known);
+        }
+        /* KF_FLAG_CREATE makes the folder; without it an absent one is
+         * ERROR_FILE_NOT_FOUND (Microsoft Learn, SHGetKnownFolderPath). */
+        known=(WCHAR *)(uintptr_t)1;
+        CHECK(SHGetKnownFolderPath(&folders_by_guid[3].guid,0,0,&known)==(HRESULT)0x80070002u && !known);
+        CHECK(!SHGetKnownFolderPath(&folders_by_guid[3].guid,0x8000,0,&known) && known &&
+              find(dirs,ndirs,"C:\\CiukiOS\\Users\\CiukiUser\\Pictures")>=0);
+        free(known);
+        puts("fx-layout L5 native folders: 37 CSIDL A/W with PIDL round trip, create, S_FALSE, 13 refused IDs, 36 known folders PASS");
+    }
     /* Without a profile: the Windows 98 single-user layout; no CSIDL_PROFILE. */
     environment_profile[0] = 0;
     CHECK(SHGetSpecialFolderPathA(0, path, 28, 0) && !strcmp(path, "C:\\WINDOWS\\Application Data"));

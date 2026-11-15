@@ -4,6 +4,7 @@
 #ifndef CIUKI_DOSBOX_REALMODE_H
 #define CIUKI_DOSBOX_REALMODE_H
 #include "program.h"
+#include "../desktop/profile.h" /* fx-layout L5: the session's layout */
 #include <sys/stat.h>
 #include <stdarg.h>
 #ifdef __i386__
@@ -128,6 +129,17 @@ static inline int dosbox_real_prepare_startup(const char *command,const char *ke
         if(dr_puts(italian ? "@ECHO OFF\r\nSET COMSPEC=C:\\SYSTEM\\DOS\\IT\\COMMAND.COM\r\nPATH C:\\SYSTEM\\DOS;%PATH%\r\n"   /* l10n-ignore */
                            : "@ECHO OFF\r\nSET COMSPEC=C:\\SYSTEM\\DOS\\COMMAND.COM\r\nPATH C:\\SYSTEM\\DOS;%PATH%\r\n",bat)==EOF)error=EIO;   /* l10n-ignore */
         if(!error && custom && dosbox_real_lines(bat,p->dosmode.autoexec))error=errno;
+        /* fx-layout L5: real mode sees the volume's physical names, never
+         * the kernel's C:\WINDOWS view. On a native session the Windows
+         * directory's backing folder is the contract's COMPAT_WINDOWS (77),
+         * C:\CIUKIOS\SYSTEM\COMPAT\WINDOWS, every component an 8.3 name. */
+        if(!custom && profile_native(profile_root_path())){
+            char windows[80];const char *backing=nl_name_machine_path(77,true);size_t n=0;
+            for(;backing[n] && n+1<sizeof(windows);n++)windows[n]=backing[n]=='/'?'\\':backing[n]>='a'&&backing[n]<='z'?(char)(backing[n]-32):backing[n];
+            windows[n]=0;
+            if(dr_printf(bat,"IF EXIST C:%s\\DOSSTART.BAT CALL C:%s\\DOSSTART.BAT\r\n"   /* l10n-ignore */
+                             "IF NOT EXIST C:%s\\DOSSTART.BAT IF EXIST C:\\DOSSTART.BAT CALL C:\\DOSSTART.BAT\r\n",windows,windows,windows)<0)error=EIO;   /* l10n-ignore */
+        }else
         if(!custom && dr_puts("IF EXIST C:\\WINDOWS\\DOSSTART.BAT CALL C:\\WINDOWS\\DOSSTART.BAT\r\n"   /* l10n-ignore */
                             "IF NOT EXIST C:\\WINDOWS\\DOSSTART.BAT IF EXIST C:\\DOSSTART.BAT CALL C:\\DOSSTART.BAT\r\n",bat)==EOF)error=EIO;   /* l10n-ignore */
         if(dr_puts("PATH C:\\SYSTEM\\DOS;%PATH%\r\n",bat)==EOF)error=EIO;   /* l10n-ignore */

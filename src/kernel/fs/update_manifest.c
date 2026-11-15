@@ -9,7 +9,16 @@
 static const char *const forbidden[] = {
     UPDATE_DIR, UPDATE_ROLLBACK_DIR, "/System/Security", "/System/Registry", "/System/Logs",
     "/System/Settings", "/System/SysBckup", "/System/PAGEFILE.SWP", "/Windows/Profiles", "/Documents",
-    "/System/Drivers", "/System/DOSBOOT.CFG", "/System/BOOT.CFG" };
+    "/System/Drivers", "/System/DOSBOOT.CFG", "/System/BOOT.CFG",
+    /* fx-layout R3-8: packages name files by their logical (legacy) spelling
+     * on either layout. The layout-1 backing spellings of the same excluded
+     * objects, and the profile and shared-data roots, are refused as well, so
+     * no package reaches them by naming the physical directory. */
+    "/CiukiOS/Users", "/CiukiOS/Shared/Documents", "/CiukiOS/Shared/Pictures", "/CiukiOS/Shared/Music",
+    "/CiukiOS/Shared/Videos", "/CiukiOS/Shared/Favorites", "/CiukiOS/Shared/Templates", "/CiukiOS/Shared/AppData",
+    "/CiukiOS/System/Update", "/CiukiOS/System/Rollback", "/CiukiOS/System/Security", "/CiukiOS/System/Registry",
+    "/CiukiOS/System/Logs", "/CiukiOS/System/Settings", "/CiukiOS/System/SysBckup", "/CiukiOS/System/PAGEFILE.SWP",
+    "/CiukiOS/System/Drivers", "/CiukiOS/System/DOSBOOT.CFG", "/CiukiOS/System/BOOT.CFG" };
 
 /* ---- text helpers (freestanding) ---- */
 size_t update_slen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }

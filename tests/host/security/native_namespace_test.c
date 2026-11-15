@@ -1,0 +1,462 @@
+/* fx-layout L3: the layout-1 view table under the production resolvers.
+ * Native syscalls, the Win32 drive service and legacy VFS tables on the real
+ * FAT/VFS with the native policy table; fakes are the disk, the OWNER blobs,
+ * the Win32 handle table and the session descriptor (--wrap).
+ * SPDX-License-Identifier: GPL-2.0-only */
+#define FD_TABLE_STACK_TEST
+#include "../proc/files_test.c"
+#include <ciuki/w32_core.h>
+#include <ciuki/w32_objects.h>
+#include "../../../src/kernel/fs/owner_internal.h"
+#include "../../../src/kernel/fs/owner_vfs.h"
+#include "../../../apps/files/model.h"
+
+/* ---- Win32 object table stub (same shape as kernel32_files.c) ---------- */
+void w32_refusal_queue(struct process *p,uint32_t why,const char *name,uint32_t error){(void)p;(void)why;(void)name;(void)error;}
+static struct w32_object *handles[64];
+static unsigned core_allocations;
+void *w32_alloc(uint32_t n) { void *p = calloc(1, n); if (p) core_allocations++; return p; }
+void w32_free(void *p, uint32_t n) { (void)n; if (p) { core_allocations--; free(p); } }
+struct w32_object *w32_object_new(uint32_t type)
+{ struct w32_object *o = w32_alloc(sizeof(*o)); if (o) { o->type = type; o->refs = 1; } return o; }
+void w32_retain(struct w32_object *o) { if (o) o->refs++; }
+extern void w32_find_destroy(struct w32_object *);
+void w32_release(struct w32_object *o)
+{
+    if (o && !--o->refs) {
+        if (o->type == W32_OBJ_FILE && o->u.file.description) o->u.file.description->object.release(&o->u.file.description->object);
+        if (o->type == W32_OBJ_FIND) w32_find_destroy(o);
+        w32_free(o, sizeof(*o));
+    }
+}
+struct w32_object *w32_lookup(struct proc_thread *t, uint32_t h, uint32_t type)
+{ (void)t; struct w32_object *o = h && !(h & 3) && h / 4 < 64 ? handles[h / 4] : 0; return o && o->type == type ? o : 0; }
+uint32_t w32_handle_install(struct process *p, struct w32_object *o, uint32_t access, bool inherit, uint32_t *h)
+{
+    (void)p; (void)access; (void)inherit;
+    for (unsigned i = 1; i < 64; i++) if (!handles[i]) { handles[i] = o; w32_retain(o); *h = i * 4; return 0; }
+    return 4;
+}
+static void w32_close(uint32_t h) { CHECK(h / 4 < 64 && handles[h / 4]); struct w32_object *o = handles[h / 4]; handles[h / 4] = 0; w32_release(o); }
+#include "../../../src/kernel/proc/win32/files.c"
+
+/* ---- OWNER storage: in-memory blobs, the only OWNER boundary fake ------ */
+struct blob { uint8_t *data; size_t bytes; };
+static struct blob owner_files[5];
+static void blob_put(struct blob *b,const void *v,size_t n)
+{ free(b->data); b->data=malloc(n?n:1); CHECK(b->data); memcpy(b->data,v,n); b->bytes=n; }
+static int o_read(void *c,unsigned i,void *p,size_t cap,size_t *n)
+{ (void)c; if(!owner_files[i].data) return -ENOENT; if(cap<owner_files[i].bytes) return -ENOSPC; *n=owner_files[i].bytes; memcpy(p,owner_files[i].data,*n); return 0; }
+static int o_write(void *c,unsigned i,const void *p,size_t n) { (void)c; blob_put(&owner_files[i],p,n); return 0; }
+static int o_flush(void *c,unsigned i) { (void)c; (void)i; return 0; }
+static int o_barrier(void *c) { (void)c; return 0; }
+static int o_manifest(void *c,uint64_t g,bool cp,void *p,size_t cap,size_t *n) { (void)c;(void)g;(void)cp;(void)p;(void)cap;(void)n; return -ENOENT; }
+static int o_tree(void *c,uint64_t g,uint32_t uid,uint8_t d[32]) { (void)c;(void)g;(void)uid; memset(d,1,32); return 0; }
+static int o_reserve(void *c,const struct owner_request *q,struct owner_record *r,bool re) { (void)c;(void)q;(void)r;(void)re; return -EIO; }
+static int o_publish(void *c,const struct owner_request *q,struct owner_record *r) { (void)c;(void)q;(void)r; return -EIO; }
+static int o_release(void *c,const struct owner_request *q,bool done) { (void)c;(void)q;(void)done; return 0; }
+static int o_intent(void *c,const struct owner_request *q) { (void)c;(void)q; return 0; }
+static int o_current(void *c,uint64_t *g,uint8_t d[32]) { (void)c; *g=0; memset(d,0,32); return 0; }
+static int o_marker(void *c,const struct owner_request *q,uint64_t h,uint32_t u) { (void)c;(void)q;(void)h;(void)u; return -ENOENT; }
+static int o_import(void *c,uint64_t g,uint32_t o,uint32_t u,const char *p,const char *d) { (void)c;(void)g;(void)o;(void)u;(void)p;(void)d; return -EACCES; }
+static int o_occupied(void *c,const char *root) { (void)c;(void)root; return 0; }
+static int o_verify(void *c,const struct owner_record *r) { (void)c; return ozero(r->proof,32)?-EIO:0; }
+static const uint32_t sid[3]={17,31,99};
+
+/* ---- identities --------------------------------------------------------- */
+struct actor { struct process *p; struct proc_thread *t; const char *name; };
+static void identity(struct actor *a,const char *name,uint32_t uid,unsigned count,uint32_t g0,uint32_t g1)
+{
+    a->t=make_process(proc_supervisor(),&a->p); a->name=name;
+    CHECK(a->p->cwd==space->root); /* inherited from PID 1 (files_bootstrap), retained by proc_prepare */
+    struct ciuki_credential *c=&a->p->subject->credential;
+    if(uid) { c->uid=uid; c->primary_gid=g0==544?545:g0; c->group_count=count; c->groups[0]=g0; c->groups[1]=count>1?g1:0; c->flags=1; }
+}
+static void as(struct actor *a) { g_current=a->t->task; g_current->state=T_RUNNING; }
+static void aput(struct actor *a,uint32_t va,const char *s) { CHECK(!ua_write(a->p->memory,va,s,(uint32_t)strlen(s)+1)); }
+#define PATH2 (USER + 512)
+#define DATA (USER + 1536)
+static int32_t sys1(struct actor *a,uint32_t nr,const char *path,uint32_t c,uint32_t d)
+{ as(a); aput(a,USER,path); return call(nr,USER,c,d,0,0); }
+static int32_t sys_open(struct actor *a,const char *path,uint32_t flags) { return sys1(a,CIUKI_SYS_OPEN,path,flags,0666); }
+static int32_t sys_rename(struct actor *a,const char *from,const char *to)
+{ as(a); aput(a,USER,from); aput(a,PATH2,to); return call(CIUKI_SYS_RENAME,USER,PATH2,0,0,0); }
+static int32_t sys_rw(struct actor *a,int32_t fd,bool write,const char *data,uint32_t n)
+{ as(a); if(write) CHECK(!ua_write(a->p->memory,DATA,data,n)); return call(write?CIUKI_SYS_WRITE:CIUKI_SYS_READ,(uint32_t)fd,DATA,n,0,0); }
+static int32_t sys_close(struct actor *a,int32_t fd) { as(a); return call(CIUKI_SYS_CLOSE,(uint32_t)fd,0,0,0,0); }
+__attribute__((unused)) static int32_t sys_getdents(struct actor *a,int32_t fd) { as(a); return call(CIUKI_SYS_GETDENTS,(uint32_t)fd,DATA,sizeof(struct ciuki_dirent),0,0); }
+static uint32_t w32(struct actor *a,unsigned action,const char *path,uint32_t access,unsigned disposition,uint32_t *result)
+{
+    as(a); aput(a,USER,path);
+    struct ciuki_w32_file_args args={.action=action,.path=USER,.access=access,.share=7,.disposition=disposition,
+        .buffer=DATA,.bytes=action==W32_F_FIRST || action==W32_F_STAT ? sizeof(struct ciuki_w32_file_info) : 260};
+    CHECK(!w32_file_call(a->t,&args));
+    if(result) *result=args.result;
+    return args.error;
+}
+static uint32_t w32_move(struct actor *a,const char *from,const char *to)
+{
+    as(a); aput(a,USER,from); aput(a,PATH2,to);
+    struct ciuki_w32_file_args args={.action=W32_F_MOVE,.path=USER,.path2=PATH2};
+    CHECK(!w32_file_call(a->t,&args)); return args.error;
+}
+static void kernel_file(const char *path,const char *data)
+{
+    struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
+    int fd=vfs_open(&t,path,VFS_CREATE|VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0); CHECK(fd>=0);
+    size_t n; CHECK(!vfs_write(&t,fd,data,strlen(data),&n) && n==strlen(data)); CHECK(!vfs_close(&t,fd));
+    vfs_table_destroy(&t);
+}
+static uint32_t kernel_size(const char *path)
+{
+    struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2)); struct fat_entry e;
+    int r=vfs_stat(&t,path,&e); vfs_table_destroy(&t); return r?UINT32_MAX:e.size;
+}
+static bool kernel_exists(const char *path) { return kernel_size(path)!=UINT32_MAX; }
+
+#include "../../../src/kernel/fs/native_namespace.h"
+static struct actor alice, bob, admin, guest, systemp;
+static struct owner_store *owners;
+static struct policy_volume policy;
+static const struct nl_namespace *views;
+#define USERS "/CiukiOS/Users"
+#define SYS "/CiukiOS/System"
+#define SHARED "/CiukiOS/Shared"
+/* The committed session descriptor (kernel state, not the environment). */
+int __wrap_security_session_profile(uint32_t id,struct ciuki_security_profile *out)
+{
+    static const struct { uint32_t id,uid; const char *path; } sessions[]={
+        {11,1007,USERS "/Alice"},{12,1001,USERS "/Bob"},{13,1000,USERS "/Admin"}};
+    for(unsigned i=0;i<3;i++) if(sessions[i].id==id) {
+        memset(out,0,sizeof(*out)); out->uid=sessions[i].uid;
+        memcpy(out->path,sessions[i].path,strlen(sessions[i].path)); return 0;
+    }
+    return -ENOENT;
+}
+static void profile_record(unsigned index,uint32_t uid,const char *path)
+{
+    struct px_path r; vfs_lock(&vfs,0); CHECK(!px_resolve_locked(space,space->root,path,false,&r));
+    struct owner_record *o=&owners->profiles[index]; memset(o,0,sizeof(*o));
+    o->binding=(struct owner_binding){.uid=uid,.action=OWNER_CREATE,.volume=31,.key=100+index,.locator=100+index,.generation=1};
+    memcpy(o->binding.path,path,strlen(path)+1); CHECK(!px_object_proof_locked(r.node,o->proof)); vfs_unlock(&vfs);
+}
+static void tree(void)
+{
+    const char *dirs[]={"/CiukiOS",USERS,USERS "/Alice",USERS "/Bob",USERS "/Admin",USERS "/Alice/AppData",
+        USERS "/Alice/AppData/Local",USERS "/Alice/AppData/Local/Temp",USERS "/Bob/AppData",USERS "/Bob/AppData/Local",
+        USERS "/Bob/AppData/Local/Temp",USERS "/Alice/Desktop",SHARED,SHARED "/Desktop",SHARED "/Documents",
+        SHARED "/Start Menu",SYS,SYS "/Settings",SYS "/Security",SYS "/Logs",SYS "/Temp",SYS "/Compat",SYS "/Win32",
+        SYS "/Compat/Windows",SYS "/Compat/Windows/SYSTEM",SYS "/Compat/Windows/TEMP",SYS "/Applications",
+        SYS "/Applications/terminal",SYS "/Profiles",SYS "/Profiles/Default","/Programs","/Programs/Tool",
+        "/System","/System/Update","/RECYCLER"};
+    for(unsigned i=0;i<sizeof(dirs)/sizeof(*dirs);i++) { int e=make_dir(dirs[i]); CHECK(!e || e==-EEXIST); }
+    kernel_file("C:" USERS "/Alice/private.txt","alice private data");
+    kernel_file("C:" USERS "/Bob/bob.txt","bob private data");
+    kernel_file("C:" SHARED "/Documents/shared.txt","shared data");
+    kernel_file("C:" SYS "/Settings/desk.cfg","machine setting");
+    kernel_file("C:" SYS "/Security/secret.dat","secret");
+    kernel_file("C:" SYS "/Compat/Windows/SYSTEM/kernel32.dll","builtin");
+    kernel_file("C:" SYS "/Compat/Windows/WIN.INI","[windows]");
+    kernel_file("C:" SYS "/Applications/terminal/terminal","native app");
+    kernel_file("C:/Programs/Tool/tool.exe","program bytes");
+    kernel_file("C:" SYS "/Win32/kernel32.dll","builtin store");
+    kernel_file("C:/System/VMM.ELF","kernel image");
+    kernel_file("C:/System/Update/pending.cup","staged package");
+}
+static void bind(void)
+{
+    static const char marker[]="CIUKI-NATIVE-LAYOUT 1\n"
+        "view\t/PROGRA~1\t/Programs\n"
+        "view\t/Programs/terminal\t" SYS "/Applications/terminal\n"
+        "end\n";
+    /* The boot decision (R3-4): no marker is layout 0; the builder's marker on a complete native tree
+     * selects layout 1 with the built-in views plus the marker's. */
+    { int pr=native_layout_probe(&vfs,2); if(pr) printf("probe=%d\n",pr); CHECK(!pr && !native_layout_active()); }
+    kernel_file("C:" NL_NS_MARKER,marker);
+    CHECK(native_layout_probe(&vfs,2)==1 && native_layout_active());
+    CHECK(native_layout_probe(&vfs,2)==1); /* idempotent */
+    views=native_layout_views(&vfs,2); CHECK(views && views->generation==1);
+    CHECK(!native_layout_views(&vfs,3));
+    CHECK(native_layout_bind(&vfs,2,views)==-EBUSY);
+    owners=calloc(1,sizeof(*owners)); CHECK(owners);
+    struct owner_backend io={0,o_read,o_write,o_flush,o_barrier,o_manifest,o_tree,o_reserve,o_publish,o_release,
+        o_intent,o_current,o_marker,o_import,o_occupied,o_verify};
+    CHECK(!owner_open(owners,&io,sid,31,true));
+    owners->profile_count=3; profile_record(0,1000,USERS "/Admin"); profile_record(1,1001,USERS "/Bob");
+    profile_record(2,1007,USERS "/Alice"); owners->sequence++;
+    CHECK(!policy_native_prepare(&policy,31,1,owners)); CHECK(policy.count==50 && !policy.ready);
+    policy.ready=true;
+    vfs_lock(&vfs,0); CHECK(!policy_bind_locked(&vfs,2,&policy)); vfs_unlock(&vfs);
+}
+static void expect(struct actor *a,const char *path,const char *content)
+{
+    int32_t fd=sys_open(a,path,O_RDONLY);
+    if(fd<0) { printf("open %s as %s = %d\n",path,a->name,fd); CHECK(fd>=0); }
+    as(a); int32_t n=call(CIUKI_SYS_READ,(uint32_t)fd,DATA,64,0,0); CHECK(n==(int32_t)strlen(content));
+    char got[65]={0}; CHECK(!ua_read(a->p->memory,got,DATA,(uint32_t)n)); CHECK(!strcmp(got,content));
+    CHECK(!sys_close(a,fd));
+}
+static void create(struct actor *a,const char *path,const char *content)
+{
+    int32_t fd=sys_open(a,path,O_WRONLY|O_CREAT|O_TRUNC);
+    if(fd<0) { printf("create %s as %s = %d\n",path,a->name,fd); CHECK(fd>=0); }
+    CHECK(sys_rw(a,fd,true,content,(uint32_t)strlen(content))==(int32_t)strlen(content)); CHECK(!sys_close(a,fd));
+}
+static void physical(const char *path,const char *content)
+{ CHECK(kernel_size(path)==strlen(content)); }
+
+static void test_table(void)
+{
+    char out[NL_NS_PATH]; bool dot;
+    CHECK(!nl_namespace_join("/","Windows/./SYSTEM/../x",out,sizeof(out),&dot) && !strcmp(out,"/Windows/x") && !dot);
+    CHECK(!nl_namespace_join("/Windows","..",out,sizeof(out),&dot) && !strcmp(out,"/") && dot);
+    CHECK(!nl_namespace_join("/a/b","\\c\\..\\..\\..",out,sizeof(out),&dot) && !strcmp(out,"/") && dot);
+    CHECK(!nl_namespace_join("/a/b/","c\\d/",out,sizeof(out),&dot) && !strcmp(out,"/a/b/c/d") && !dot);
+    CHECK(nl_namespace_join("/a",USERS USERS USERS USERS USERS USERS USERS USERS USERS USERS USERS USERS,out,sizeof(out),&dot)==-ENAMETOOLONG);
+    CHECK(nl_namespace_map(views,0,0,"/windows/system/x",out,sizeof(out))==1 && !strcmp(out,SYS "/Compat/Windows/system/x"));
+    CHECK(nl_namespace_map(views,0,0,"/WindowsX/y",out,sizeof(out))==0 && !strcmp(out,"/WindowsX/y"));
+    CHECK(nl_namespace_map(views,0,0,"/",out,sizeof(out))==0 && !strcmp(out,"/"));
+    /* Pinned loader inputs are views onto themselves; the canonical spelling reaches the anchor. */
+    CHECK(nl_namespace_map(views,0,0,"/System/Update/a",out,sizeof(out))==1 && !strcmp(out,"/System/Update/a"));
+    CHECK(nl_namespace_map(views,0,0,SYS "/Update/a",out,sizeof(out))==1 && !strcmp(out,"/System/Update/a"));
+    CHECK(nl_namespace_map(views,0,0,"/System/Updates",out,sizeof(out))==1 && !strcmp(out,SYS "/Updates"));
+    CHECK(nl_namespace_map(views,0,0,"/Documents/Desktop/a.lnk",out,sizeof(out))==1 && !strcmp(out,SHARED "/Desktop/a.lnk"));
+    CHECK(nl_namespace_map(views,0,0,"/Windows/Profiles/All Users/Desktop",out,sizeof(out))==1 && !strcmp(out,SHARED "/Desktop"));
+    /* Session views need a committed session; without one the machine view applies. */
+    CHECK(nl_namespace_map(views,1007,USERS "/Alice","/Windows/TEMP/x",out,sizeof(out))==1 &&
+          !strcmp(out,USERS "/Alice/AppData/Local/Temp/x"));
+    CHECK(nl_namespace_map(views,0,0,"/Windows/TEMP/x",out,sizeof(out))==1 && !strcmp(out,SYS "/Compat/Windows/TEMP/x"));
+    CHECK(nl_namespace_map(views,0,0,"/Windows/TEMP/x",out,20)==-ENAMETOOLONG);
+    /* Construction refuses what the resolver could not serve unambiguously. */
+    struct nl_namespace *n=calloc(1,sizeof(*n)); CHECK(n); nl_namespace_init(n,1);
+    CHECK(nl_namespace_add(n,"Windows","/x",1,0,0,false)==-EINVAL);
+    CHECK(nl_namespace_add(n,"/Windows/","/x",1,0,0,false)==-EINVAL);
+    CHECK(nl_namespace_add(n,"/Windows/../x","/x",1,0,0,false)==-EINVAL);
+    CHECK(nl_namespace_add(n,"/a","/b/./c",1,0,0,false)==-EINVAL);
+    CHECK(nl_namespace_add(n,"/a","{profile}/b",1,0,0,false)==-EINVAL);
+    CHECK(nl_namespace_add(n,"/a","/b",2,0,0,false)==-EINVAL);
+    CHECK(nl_namespace_add(n,"/a","/b",1,7,0,false)==-EINVAL);
+    CHECK(nl_namespace_add(n,"/a/b","/c",1,0,0,true)==-EINVAL);
+    CHECK(!nl_namespace_add(n,"/a","/b",1,0,0,false));
+    CHECK(nl_namespace_add(n,"/A","/c",1,0,0,false)==-EEXIST);
+    CHECK(!nl_namespace_add(n,"/a","/own",2,1007,0,false));
+    CHECK(!nl_namespace_add(n,"/old","/gone",2,1001,NL_NS_TOMBSTONE,false));
+    CHECK(nl_namespace_map(n,1007,0,"/a/x",out,sizeof(out))==1 && !strcmp(out,"/own/x"));
+    CHECK(nl_namespace_map(n,1001,0,"/a/x",out,sizeof(out))==1 && !strcmp(out,"/b/x"));
+    CHECK(nl_namespace_map(n,1001,0,"/old/x",out,sizeof(out))==-EACCES);
+    CHECK(nl_namespace_map(n,1007,0,"/old/x",out,sizeof(out))==0);
+    static const char *const bad[]={"CIUKI-NATIVE-LAYOUT 2\nend\n","CIUKI-NATIVE-LAYOUT 1\nview\t/q\t/r\n",
+        "CIUKI-NATIVE-LAYOUT 1\nview\t/q\t/r\nend\nx","CIUKI-NATIVE-LAYOUT 1\nview\t/q\n end\n",
+        "CIUKI-NATIVE-LAYOUT 1\nview\t/q\t{profile}/r\nend\n","CIUKI-NATIVE-LAYOUT 1\nview\t/a\t/z\nend\n",
+        "CIUKI-NATIVE-LAYOUT 1\nlink\t/q\t/r\nend\n","CIUKI-NATIVE-LAYOUT 1\nview\t/q\t/r\t/s\nend\n"};
+    unsigned count=n->count;
+    for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++) { CHECK(nl_namespace_marker(n,bad[i],strlen(bad[i]))==-EINVAL); CHECK(n->count==count); }
+    CHECK(!nl_namespace_marker(n,"CIUKI-NATIVE-LAYOUT 1\nend\n",26) && n->count==count);
+    nl_namespace_free(n); free(n);
+    CHECK(!strcmp(nl_namespace_root_view(views,0),"Program Files") && !strcmp(nl_namespace_root_view(views,1),"Windows") &&
+          !nl_namespace_root_view(views,2));
+    CHECK(nl_namespace_root_hidden(views,"SYSTEM") && !nl_namespace_root_hidden(views,"Programs") && !nl_namespace_root_hidden(views,"CiukiOS"));
+    puts("L3 view table: join, longest complete-component match, case, pinned anchors, session/user/tombstone scopes, marker refusals PASS");
+}
+static void test_layout_zero(void)
+{
+    CHECK(sys_open(&admin,"/Windows/SYSTEM/kernel32.dll",O_RDONLY)==-ENOENT);
+    CHECK(sys_open(&admin,"/Documents/shared.txt",O_RDONLY)==-ENOENT);
+    expect(&admin,"/System/VMM.ELF","kernel image");
+    expect(&admin,SYS "/Settings/desk.cfg","machine setting");
+    puts("L3 no view table bound: legacy spellings are plain physical names PASS");
+}
+static void test_native(void)
+{
+    expect(&bob,"/Windows/SYSTEM/kernel32.dll","builtin");
+    expect(&bob,"/WINDOWS/system/KERNEL32.DLL","builtin");
+    expect(&bob,"/System/Settings/desk.cfg","machine setting");
+    expect(&bob,SYS "/Settings/desk.cfg","machine setting");
+    expect(&bob,"/Documents/shared.txt","shared data");
+    expect(&bob,"/Program Files/Tool/tool.exe","program bytes");
+    expect(&bob,"/PROGRA~1/Tool/tool.exe","program bytes");
+    expect(&bob,"/Programs/terminal/terminal","native app");
+    expect(&bob,"/Programs/Tool/tool.exe","program bytes");
+    expect(&bob,"/Windows/../Programs/Tool/tool.exe","program bytes"); /* logical parent of the view */
+    expect(&bob,"/Windows/SYSTEM/../../Documents/./shared.txt","shared data");
+    expect(&systemp,"/System/VMM.ELF","kernel image"); /* the pinned anchor, by either spelling */
+    expect(&systemp,SYS "/VMM.ELF","kernel image");
+    expect(&systemp,"/System/Update/pending.cup","staged package");
+    expect(&systemp,SYS "/Update/pending.cup","staged package");
+    expect(&alice,"/Windows/Profiles/Alice/private.txt","alice private data");
+    CHECK(sys_open(&bob,"/Windows/Nothing/x",O_RDONLY)==-ENOENT);
+    int32_t fd=sys_open(&bob,"/Windows/SYSTEM/",O_RDONLY); CHECK(fd>=0); CHECK(!sys_close(&bob,fd));
+    CHECK(sys_open(&bob,"/Windows/WIN.INI/",O_RDONLY)==-ENOTDIR);
+    /* /mnt and /dev stay synthetic. */
+    fd=sys_open(&bob,"/mnt/d/disk.txt",O_RDONLY); CHECK(fd>=0); CHECK(!sys_close(&bob,fd));
+    /* A cwd is a physical object; names below it resolve as before. */
+    CHECK(!px_chdir(bob.p,"/Windows")); expect(&bob,"SYSTEM/kernel32.dll","builtin"); expect(&bob,"WIN.INI","[windows]");
+    char cwd[CIUKI_PATH_MAX]; vfs_lock(&vfs,0); CHECK(!px_getcwd_locked(bob.p->cwd,cwd)); vfs_unlock(&vfs);
+    CHECK(!strcmp(cwd,SYS "/Compat/Windows"));
+    expect(&bob,"/Documents/shared.txt","shared data");
+    CHECK(!px_chdir(bob.p,"/"));
+    expect(&bob,"Windows/SYSTEM/kernel32.dll","builtin"); /* relative to the root: the view still applies */
+    puts("L3 native resolver: root/nested/case/short-name/bundled views, logical '..', pinned anchor, cwd-relative PASS");
+}
+static void test_policy(void)
+{
+    /* The target's policy decides, by either spelling. */
+    CHECK(sys_open(&bob,"/Windows/Profiles/Alice/private.txt",O_RDONLY)==-EACCES);
+    CHECK(sys_open(&bob,USERS "/Alice/private.txt",O_RDONLY)==-EACCES);
+    CHECK(sys_open(&guest,"/Windows/Profiles/Alice/private.txt",O_RDONLY)==-EACCES);
+    expect(&admin,"/Windows/Profiles/Alice/private.txt","alice private data");
+    CHECK(sys_open(&bob,"/System/Security/secret.dat",O_RDONLY)==-EACCES);
+    CHECK(sys_open(&admin,"/System/Security/secret.dat",O_RDONLY)==-EACCES);
+    expect(&systemp,"/System/Security/secret.dat","secret");
+    CHECK(sys_open(&bob,"/System/Settings/desk.cfg",O_WRONLY)==-EACCES);
+    CHECK(sys_open(&bob,"/Windows/WIN.INI",O_WRONLY)==-EACCES);
+    CHECK(sys_open(&bob,"/Windows/new.ini",O_WRONLY|O_CREAT)==-EACCES);
+    create(&admin,"/Windows/new.ini","[x]"); physical("C:" SYS "/Compat/Windows/new.ini","[x]");
+    /* The sealed anchor: nobody but SYSTEM changes loader inputs, by any spelling. */
+    CHECK(sys_open(&admin,"/System/VMM.ELF",O_WRONLY)==-EACCES);
+    CHECK(sys_open(&admin,SYS "/VMM.ELF",O_WRONLY)==-EACCES);
+    CHECK(sys_open(&admin,"/System/Update/evil.cup",O_WRONLY|O_CREAT)==-EACCES);
+    create(&systemp,"/System/Update/next.cup","pkg"); physical("C:/System/Update/next.cup","pkg");
+    /* Shared documents: Standard users write, Guest does not. */
+    create(&bob,"/Documents/note.txt","bob note"); physical("C:" SHARED "/Documents/note.txt","bob note");
+    CHECK(sys_open(&guest,"/Documents/guest.txt",O_WRONLY|O_CREAT)==-EACCES);
+    CHECK(sys_open(&bob,"/Documents/Desktop/x.lnk",O_WRONLY|O_CREAT)==-EACCES); /* common Desktop is PROGRAM */
+    create(&admin,"/Windows/Desktop/x.lnk","link"); physical("C:" SHARED "/Desktop/x.lnk","link");
+    /* No creator root appears under a view name: the root itself has no "Windows". */
+    CHECK(sys1(&bob,CIUKI_SYS_MKDIR,"/Windows/Private",0755,0)==-EACCES);
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Windows/NewApp",0755,0));
+    CHECK(!sys_rename(&admin,"/Windows/NewApp","/Windows/NewApp2"));
+    CHECK(kernel_exists("C:" SYS "/Compat/Windows/NewApp2") && !kernel_exists("C:" SYS "/Compat/Windows/NewApp"));
+    CHECK(sys_rename(&admin,"/Windows","/Windows2")==-EACCES); /* a view's backing anchor is not renamed */
+    puts("L3 policy through views: profile owner/administrator/Guest, SECRET, PROGRAM, sealed anchor, SHARED, no bypass by spelling PASS");
+}
+static void test_sessions(void)
+{
+    create(&alice,"/Windows/TEMP/a.tmp","alice temp"); physical("C:" USERS "/Alice/AppData/Local/Temp/a.tmp","alice temp");
+    create(&bob,"/Windows/TEMP/a.tmp","bob temp!"); physical("C:" USERS "/Bob/AppData/Local/Temp/a.tmp","bob temp!");
+    expect(&alice,"/Windows/TEMP/a.tmp","alice temp"); expect(&bob,"/Windows/TEMP/a.tmp","bob temp!");
+    create(&systemp,"/Windows/TEMP/s.tmp","system"); physical("C:" SYS "/Compat/Windows/TEMP/s.tmp","system");
+    CHECK(sys_open(&alice,"/Windows/TEMP/s.tmp",O_RDONLY)==-ENOENT);
+    /* A caller-made descriptor is not consulted: Guest has no committed session here. */
+    CHECK(sys_open(&guest,"/Windows/TEMP/a.tmp",O_RDONLY)==-ENOENT);
+    puts("L3 session views: C:\\WINDOWS\\TEMP is each session's private Temp, SYSTEM keeps the machine backing PASS");
+}
+static void test_win32_and_tables(void)
+{
+    uint32_t h;
+    CHECK(!w32(&bob,W32_F_OPEN,"C:\\WINDOWS\\SYSTEM\\KERNEL32.DLL",0x80000000u,3,&h)); w32_close(h);
+    CHECK(!w32(&bob,W32_F_OPEN,"C:\\Program Files\\Tool\\tool.exe",0x80000000u,3,&h)); w32_close(h);
+    CHECK(!w32(&bob,W32_F_OPEN,"C:\\WINDOWS\\..\\Program Files\\Tool\\tool.exe",0x80000000u,3,&h)); w32_close(h);
+    CHECK(!w32(&bob,W32_F_OPEN,"C:\\CiukiOS\\System\\Compat\\Windows\\WIN.INI",0x80000000u,3,&h)); w32_close(h);
+    CHECK(w32(&bob,W32_F_OPEN,"C:\\WINDOWS\\WIN.INI",0xc0000000u,3,&h)==5);
+    CHECK(w32(&bob,W32_F_OPEN,"C:\\WINDOWS\\Profiles\\Alice\\private.txt",0x80000000u,3,&h)==5);
+    { uint32_t err=w32(&admin,W32_F_OPEN,"C:\\WINDOWS\\SYSTEM\\NEW.DLL",0xc0000000u,1,&h); if(err) printf("w32 create error %u\n",err); CHECK(!err); } w32_close(h);
+    CHECK(kernel_exists("C:" SYS "/Compat/Windows/SYSTEM/NEW.DLL"));
+    CHECK(!w32(&alice,W32_F_OPEN,"C:\\WINDOWS\\TEMP\\W.TMP",0xc0000000u,1,&h)); w32_close(h);
+    CHECK(kernel_exists("C:" USERS "/Alice/AppData/Local/Temp/W.TMP"));
+    /* F5 W14 by resolved object: the builtin store stays read-only to Win32 by either spelling, and
+     * C:\WINDOWS (its backing directory) cannot be moved away. */
+    CHECK(w32(&admin,W32_F_OPEN,"C:\\System\\Win32\\kernel32.dll",0xc0000000u,3,&h)==5);
+    CHECK(w32(&admin,W32_F_OPEN,"C:\\CiukiOS\\System\\Win32\\kernel32.dll",0xc0000000u,3,&h)==5);
+    CHECK(w32(&admin,W32_F_OPEN,"C:\\System\\Win32\\evil.dll",0xc0000000u,1,&h)==5);
+    CHECK(!w32(&admin,W32_F_OPEN,"C:\\System\\Win32\\kernel32.dll",0x80000000u,3,&h)); w32_close(h);
+    CHECK(w32_move(&admin,"C:\\WINDOWS","C:\\WINDOWS2")==5);
+    CHECK(w32_move(&admin,"C:\\CiukiOS\\System\\Compat\\Windows","C:\\CiukiOS\\System\\Compat\\W2")==5);
+    struct vfs_table tb,ta; struct fat_entry e;
+    CHECK(!vfs_table_init_subject(&vfs,&tb,2,bob.p->subject)); CHECK(!vfs_table_init_subject(&vfs,&ta,2,alice.p->subject));
+    as(&bob);
+    int fd=vfs_open(&tb,"C:/WINDOWS/SYSTEM/KERNEL32.DLL",VFS_READ,VFS_DENY_NONE,0); CHECK(fd>=0); CHECK(!vfs_close(&tb,fd));
+    CHECK(!vfs_stat(&tb,"C:\\PROGRA~1\\TOOL\\TOOL.EXE",&e) && e.size==13);
+    CHECK(vfs_open(&tb,"C:/WINDOWS/WIN.INI",VFS_WRITE,VFS_DENY_NONE,0)==-FS_EACCES);
+    CHECK(vfs_stat(&tb,"C:/WINDOWS/Profiles/Alice/private.txt",&e)==-FS_EACCES);
+    CHECK(vfs_mkdir(&tb,"C:/WINDOWS/BOBDIR",0)==-FS_EACCES);
+    /* The table's cwd text stays logical: '..' leaves the view by that text. */
+    CHECK(!vfs_chdir(&tb,"C:\\WINDOWS")); CHECK(!strcmp(tb.cwd[2],"/WINDOWS"));
+    CHECK(!vfs_stat(&tb,"SYSTEM\\KERNEL32.DLL",&e) && e.size==7);
+    CHECK(!vfs_stat(&tb,"WIN.INI",&e) && e.size==9);
+    CHECK(!vfs_stat(&tb,"..\\Programs\\Tool\\tool.exe",&e) && e.size==13);
+    CHECK(!vfs_stat(&tb,"..\\Documents\\shared.txt",&e) && e.size==11);
+    CHECK(vfs_stat(&tb,"..\\Compat",&e)==-FS_ENOENT); /* not the backing directory's parent */
+    CHECK(!vfs_chdir(&tb,"..")); CHECK(!strcmp(tb.cwd[2],"/"));
+    struct vfs_find f; CHECK(!vfs_find_first(&tb,"C:\\WINDOWS\\SYSTEM\\*.DLL",0x37,&f,&e));
+    /* R3-7: the root lists the two compatibility views once, after the physical entries, under their
+     * own names; the bootstrap anchor is not listed; a directory search finds C:\WINDOWS. */
+    unsigned windows=0,program_files=0,ciukios=0,programs=0,anchor=0,total=0;
+    for(int r=vfs_find_first(&tb,"C:\\*.*",0x37,&f,&e);!r;r=vfs_find_next(&tb,&f,&e)) {
+        total++; CHECK(total<64);
+        windows+=!strcmp(e.name,"Windows"); program_files+=!strcmp(e.name,"Program Files");
+        ciukios+=path_equal(e.name,"CiukiOS"); programs+=path_equal(e.name,"Programs"); anchor+=path_equal(e.name,"System");
+        if(!strcmp(e.name,"Program Files")) CHECK(!strcmp(e.alias,"PROGRA~1") && (e.attr&FAT_ATTR_DIR));
+        if(!strcmp(e.name,"Windows")) CHECK(!strcmp(e.alias,"WINDOWS") && (e.attr&FAT_ATTR_DIR));
+    }
+    CHECK(windows==1 && program_files==1 && ciukios==1 && programs==1 && !anchor);
+    CHECK(!vfs_find_first(&tb,"C:\\WINDOWS",0x10,&f,&e) && !strcmp(e.name,"Windows"));
+    CHECK(vfs_find_next(&tb,&f,&e)==-FS_ENOENT);
+    CHECK(!vfs_find_first(&tb,"C:\\PROGRA~1",0x10,&f,&e) && !strcmp(e.name,"Program Files"));
+    CHECK(vfs_find_first(&tb,"C:\\WINDOWS",0x00,&f,&e)==-FS_ENOENT); /* files only: a directory does not match */
+    CHECK(vfs_find_first(&tb,"C:\\SYSTEM",0x16,&f,&e)==-FS_ENOENT);
+    CHECK(!vfs_find_first(&tb,"C:\\WINDOWS\\*.INI",0x37,&f,&e)); /* below the root nothing changes */
+    as(&alice);
+    fd=vfs_open(&ta,"C:\\WINDOWS\\TEMP\\D.TMP",VFS_CREATE|VFS_WRITE,VFS_DENY_NONE,0); CHECK(fd>=0); CHECK(!vfs_close(&ta,fd));
+    CHECK(kernel_exists("C:" USERS "/Alice/AppData/Local/Temp/D.TMP"));
+    CHECK(!vfs_stat(&ta,"C:/WINDOWS/Profiles/Alice/private.txt",&e) && e.size==18);
+    vfs_table_destroy(&tb); vfs_table_destroy(&ta);
+    /* Kernel tables (drivers, logs, OWNER backend) see the same views. */
+    CHECK(kernel_size("C:/System/Settings/desk.cfg")==15 && kernel_size("C:/System/VMM.ELF")==12 &&
+          kernel_size("C:/Windows/SYSTEM/kernel32.dll")==7);
+    puts("L3 Win32 drive service and legacy tables: views, logical cwd and '..', per-session Temp, same policy PASS");
+}
+/* A marker on a tree that is not a complete native volume, or a damaged marker, withholds the volume:
+ * it is never served with the legacy policy (profiles would be unmanaged). Run on D:, last. */
+static void test_refused_marker(void)
+{
+    struct vfs_table t; struct fat_entry e; CHECK(!vfs_table_init(&vfs,&t,3));
+    CHECK(!vfs_mkdir(&t,"D:/System",0) && !vfs_mkdir(&t,"D:/System/Update",0));
+    CHECK(!vfs_mkdir(&t,"D:/CiukiOS",0) && !vfs_mkdir(&t,"D:/CiukiOS/System",0) && !vfs_mkdir(&t,"D:/CiukiOS/Users",0) &&
+          !vfs_mkdir(&t,"D:/CiukiOS/Shared",0));
+    int fd=vfs_open(&t,"D:" NL_NS_MARKER,VFS_CREATE|VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0); CHECK(fd>=0);
+    static const char damaged[]="CIUKI-NATIVE-LAYOUT 1\nview\t/Programs/x\t../escape\nend\n"; size_t n;
+    CHECK(!vfs_write(&t,fd,damaged,sizeof(damaged)-1,&n) && !vfs_close(&t,fd));
+    CHECK(!vfs_stat(&t,"D:/disk.txt",&e));
+    native_layout_release(&vfs); /* the probe below must not find C:'s table bound */
+    CHECK(native_layout_probe(&vfs,3)==-EINVAL && !native_layout_active());
+    CHECK(vfs_stat(&t,"D:/disk.txt",&e)==-FS_EUCLEAN); /* withheld, not layout 0 */
+    volumes[1].layout_recovery=false; /* teardown only */
+    vfs_table_destroy(&t);
+    puts("L3 boot decision: no marker = layout 0, marker on a native tree = layout 1, damaged marker withholds the volume PASS");
+}
+int main(int argc,char **argv)
+{
+    CHECK(argc==3); setvbuf(stdout,0,_IONBF,0);
+    ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram); controller.state=T_RUNNING; g_current=&controller; proc_init();
+    CHECK(!fake_open(&disk[0],argv[1]) && !fake_open(&disk[1],argv[2])); disk[0].undo_enabled=disk[1].undo_enabled=true;
+    CHECK(!cache_init(&cache,0)); vfs_init(&vfs);
+    for(unsigned i=0;i<2;i++) { CHECK(!fat_mount(&volumes[i],&cache,&disk[i].dev,0,disk[i].dev.capacity,true)); CHECK(!vfs_attach(&vfs,volume_drive(i),&volumes[i])); }
+    CHECK(!files_attach(&vfs,&space)); CHECK(!files_bootstrap(&vfs));
+    client_thread=make_process(proc_supervisor(),&client); g_current=client_thread->task; g_current->state=T_RUNNING;
+    tree(); kernel_file("D:/disk.txt","fixed unmanaged volume");
+    identity(&alice,"alice",1007,1,545,0); identity(&bob,"bob",1001,1,545,0); identity(&admin,"admin",1000,2,544,545);
+    identity(&guest,"guest",501,1,546,0); identity(&systemp,"system",0,0,0,0);
+    alice.p->subject->credential.session_id=11; bob.p->subject->credential.session_id=12;
+    admin.p->subject->credential.session_id=13; guest.p->subject->credential.session_id=14;
+    test_layout_zero();
+    bind();
+    test_table(); test_native(); test_policy(); test_sessions(); test_win32_and_tables();
+    struct actor *all[]={&alice,&bob,&admin,&guest,&systemp};
+    for(unsigned i=0;i<5;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }
+    g_current=client_thread->task; all_closed(); stop_collect(client);
+    for(int fd=0;fd<3;fd++) if(file_fd_object(proc_supervisor(),fd)) CHECK(!file_close(proc_supervisor(),fd));
+    px_release(proc_supervisor()->cwd); proc_supervisor()->cwd=0;
+    struct file_ledger ledger; files_snapshot(space,&ledger); CHECK(!ledger.descriptions && !ledger.pins);
+    vfs_lock(&vfs,0); policy_unbind_locked(&vfs,2); vfs_unlock(&vfs);
+    test_refused_marker();
+    native_layout_release(&vfs); CHECK(!native_layout_active());
+    owner_close(owners); free(owners); for(unsigned i=0;i<5;i++) free(owner_files[i].data);
+    for(unsigned i=0;i<2;i++) CHECK(!vfs_detach(&vfs,volume_drive(i)));
+    vfs_destroy(&vfs); cache_destroy(&cache);
+    for(unsigned i=0;i<2;i++) { fake_reset(&disk[i]); fake_close(&disk[i]); }
+    kfree(supervisor_task); supervisor_task=0;
+    CHECK(!pages_used && !core_allocations); free(ram);
+    printf("L3 native namespace: production native/Win32/legacy resolvers on a layout-1 tree, checks=%u PASS\n",checks);
+    return 0;
+}

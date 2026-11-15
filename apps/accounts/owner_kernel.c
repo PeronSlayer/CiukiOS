@@ -126,15 +126,28 @@ static int query(struct acct_owner_link *l, unsigned op, uint64_t volume, uint32
     if (path) { size_t n=strlen(path); if (n>=64) return -ENAMETOOLONG; memcpy(q+80,path,n); }
     size_t used=0; int e=rpc(l,op,q,sizeof(q),reply,QUERY_BYTES,&used);
     if (!e && (used!=QUERY_BYTES || a32(reply)!=1 || a32(reply+4)!=QUERY_BYTES || a32(reply+8)!=op ||
-               a32(reply+12)>2 || (op!=Q_IDENTITY && a64(reply+16)!=volume) || !azero(reply+136,24))) e=-EIO;
+               a32(reply+12)>2 || (op!=Q_IDENTITY && a64(reply+16)!=volume) ||
+               /* fx-layout R3-5: only IDENTITY carries the volume's layout (0 or 1) at 136 */
+               (op==Q_IDENTITY?a32(reply+136)>1:a32(reply+136)!=0) || !azero(reply+140,20))) e=-EIO;
     return e;
 }
 int acct_owner_kernel_identity(struct acct_owner_link *l, uint64_t *volume, uint32_t *store_open)
 {
     uint8_t r[QUERY_BYTES]; int e=query(l,Q_IDENTITY,0,0,0,0,0,NULL,NULL,r);
     if (!e && !a64(r+16)) e=-EIO;
-    if (!e) { l->volume=a64(r+16); if (volume) *volume=l->volume; if (store_open) *store_open=a32(r+12); }
+    if (!e) {
+        l->volume=a64(r+16); l->layout=a32(r+136); l->identified=1;
+        if (volume) *volume=l->volume; if (store_open) *store_open=a32(r+12);
+    }
     return e;
+}
+/* The kernel decides the layout once, at the system volume's mount; one
+ * answered IDENTITY is kept for the life of this service process. */
+static int k_layout(void *ctx)
+{
+    struct acct_owner_link *l=ctx;
+    if (!l->identified) { int e=acct_owner_kernel_identity(l,NULL,NULL); if (e) return e; }
+    return (int)l->layout;
 }
 
 /* ---- acct_owner callbacks ---- */
@@ -387,6 +400,41 @@ static int copy_tree(const struct acct_tree_io *t, const char *from, const char 
  * w32srv Settings/Win32, k05 Settings/DOS). */
 static const char *const skeleton[]={ "Application Data", "Documents", "Documents/Desktop", "Favorites", "Recent",
     "SendTo", "Settings", "Start Menu", "Start Menu/Programs", "Start Menu/Programs/StartUp", "Templates" };
+/* fx-layout R3-6: the native folder set of a profile below /CiukiOS/Users
+ * (native-layout-contract.md folder IDs; the suffixes come from the shared
+ * table). Intermediate folders without an ID of their own are created too. */
+static const uint8_t native_folders[]={ 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+    23, 24, 25, 26, 27, 28, 29, 30, 31, 32 };
+#define NATIVE_DIRECTORIES 40u
+#define NATIVE_RELATIVE 64u
+static int stage_native(const struct acct_tree_io *t, const char *staged)
+{
+    char (*list)[NATIVE_RELATIVE]=calloc(NATIVE_DIRECTORIES,NATIVE_RELATIVE);
+    if (!list) return -ENOMEM;
+    unsigned count=0; int e=0;
+    for (unsigned i=0;!e && i<sizeof(native_folders);i++) {
+        const char *suffix=nl_name_profile_suffix(native_folders[i],true);
+        if (!suffix || suffix[0]!='/' || strlen(suffix)>=NATIVE_RELATIVE) { e=-EIO; break; }
+        const char *relative=suffix+1;
+        for (const char *end=relative;!e && end;) {
+            end=strchr(end+1,'/');
+            size_t n=end?(size_t)(end-relative):strlen(relative);
+            unsigned at=0; while (at<count && (strlen(list[at])!=n || memcmp(list[at],relative,n))) at++;
+            if (at<count) continue;
+            if (count==NATIVE_DIRECTORIES) { e=-ENOSPC; break; }
+            memcpy(list[count++],relative,n);
+        }
+    }
+    for (unsigned i=0;!e && i<count;i++) {
+        char path[TREE_PATH]; e=join(path,staged,list[i]);
+        if (!e) { e=t->mkdir(t->ctx,path); if (e==-EEXIST) e=-EIO; }
+    }
+    for (unsigned i=count;!e && i;i--) {
+        char path[TREE_PATH]; e=join(path,staged,list[i-1]); if (!e) e=t->sync(t->ctx,path);
+    }
+    free(list);
+    return e;
+}
 static int stage_fresh(const struct acct_tree_io *t, const char *staged)
 {
     int e=0;
@@ -427,17 +475,24 @@ static void prune_staging(const struct acct_tree_io *t, const char *current)
 }
 static void staged_path(char out[64], uint64_t g, uint32_t uid)
 { snprintf(out,64,STAGING_ROOT "/g%016llx/p%08x",(unsigned long long)g,(unsigned)uid); }
-static int parse_old(const char *root, uint32_t *old)
+/* A retained G32 root: the legacy numeric root of a nonzero old id. */
+static int parse_old(const char root[64], uint32_t *old)
 {
-    static const char prefix[]="/Windows/Profiles/u";
-    if (strncmp(root,prefix,sizeof(prefix)-1) || strlen(root)!=sizeof(prefix)-1+8) return -EINVAL;
-    uint32_t v=0;
-    for (const char *p=root+sizeof(prefix)-1;*p;p++) {
-        unsigned d=*p>='0' && *p<='9'?(unsigned)(*p-'0'):*p>='a' && *p<='f'?(unsigned)(*p-'a'+10):16u;
-        if (d==16) return -EINVAL;
-        v=v<<4|d;
-    }
-    *old=v; return v?0:-EINVAL;
+    uint32_t id=0; int e=acct_profile_root_legacy_id(root,&id);
+    if (!e && !id) e=-EINVAL;
+    if (!e) *old=id;
+    return e;
+}
+/* The users folder itself exists on every layout-1 volume; it is created
+ * only where it is missing (a volume no account has used yet). */
+static int native_parent(const struct acct_tree_io *t, const char *root)
+{
+    char parent[64]; const char *leaf=strrchr(root,'/');
+    if (!leaf || leaf==root) return -EINVAL;
+    memcpy(parent,root,(size_t)(leaf-root)); parent[leaf-root]=0;
+    int directory=0; uint64_t size=0; int e=t->inspect(t->ctx,parent,&directory,&size);
+    if (e==-ENOENT) return make_parents(t,parent);
+    return e?e:directory?0:-ENOTDIR;
 }
 static int k_tree_digest(void *ctx, uint64_t transaction, uint32_t uid, uint8_t digest[32]);
 static int k_stage(void *ctx, const struct acct_owner_request *q, void *manifest, size_t capacity, size_t *bytes)
@@ -460,16 +515,22 @@ static int k_stage(void *ctx, const struct acct_owner_request *q, void *manifest
     for (unsigned i=0;!e && i<q->count;i++) {
         const struct acct_owner_binding *b=&q->bindings[i]; uint8_t *r=p+64+256*i;
         char staged[64], fresh[64]; staged_path(staged,q->transaction,b->uid);
-        snprintf(fresh,sizeof(fresh),"/Windows/Profiles/u%08x",(unsigned)b->uid);
+        /* fx-layout R3-6: a native root is always a new allocation of a
+         * layout-1 volume and receives the native folder set; a legacy root
+         * is new when it is this uid's own numeric root, else a retained one. */
+        int native=nl_location_native_root(b->root);
+        e=acct_profile_root(0,b->uid,NULL,NULL,fresh);
         uint32_t old=0, flags=1;
-        if (b->action==ACCT_OWNER_CREATE && strcmp(b->root,fresh)) {
+        if (e) break;
+        if (b->action==ACCT_OWNER_CREATE && !native && strcmp(b->root,fresh)) {
             /* Enrollment retains the G32 root: its proven old tree is staged. */
             e=parse_old(b->root,&old); flags=2;
             if (!e) e=copy_tree(t,b->root,staged,0);
         } else {
             e=t->mkdir(t->ctx,staged);
-            if (!e && b->action==ACCT_OWNER_CREATE) e=stage_fresh(t,staged);
+            if (!e && b->action==ACCT_OWNER_CREATE) e=native?stage_native(t,staged):stage_fresh(t,staged);
             if (!e) e=t->sync(t->ctx,staged);
+            if (!e && b->action==ACCT_OWNER_CREATE && native) e=native_parent(t,b->root);
         }
         w32(r,b->uid); w32(r+4,old); w32(r+8,b->action); w32(r+12,flags);
         memcpy(r+16,b->root,strlen(b->root));
@@ -531,7 +592,7 @@ int acct_owner_kernel(struct acct_owner_link *l, const struct acct_tree_io *tree
     *out=(struct acct_owner){ .ctx=l, .real=1, .authenticate=k_authenticate, .generation=k_generation,
         .binding=k_binding, .root_occupied=k_root_occupied, .stage=k_stage, .tree_digest=k_tree_digest,
         .validate_stage=k_validate_stage, .snapshot=k_snapshot, .recover_orphans=k_recover_orphans,
-        .checkpoint_floor=k_checkpoint_floor, .call=k_call };
+        .checkpoint_floor=k_checkpoint_floor, .call=k_call, .layout=k_layout };
     return 0;
 }
 

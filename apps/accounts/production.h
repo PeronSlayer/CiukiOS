@@ -60,6 +60,8 @@ struct acct_owner_link {
     int fd;
     uint32_t endpoint, peer_pid;
     uint64_t serial, volume; /* volume: set by acct_owner_kernel_identity */
+    uint32_t layout;         /* fx-layout R3-5: IDENTITY reply, 0 legacy, 1 native */
+    int identified;
 };
 int acct_owner_kernel(struct acct_owner_link *, const struct acct_tree_io *, struct acct_owner *out);
 /* The mounted system volume's identity (partition LBA << 32 | FAT serial)

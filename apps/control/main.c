@@ -133,7 +133,7 @@ __attribute__((weak)) int desk_startup_list_at(const char *folder,const char *re
 __attribute__((weak)) int desk_startup_enable_at(const char *registry,const struct desk_startup_entry *entry,int enabled)
 { (void)registry; (void)entry; (void)enabled; return -ENOSYS; }
 static int startup_list(void *ctx,struct desk_startup_entry *out,unsigned cap)
-{ (void)ctx; return desk_startup_list_at(DESK_STARTUP_FOLDER,"/System/Registry",out,cap); }
+{ (void)ctx; return desk_startup_list_at(desk_startup_folder(),"/System/Registry",out,cap); }
 static int startup_enable(void *ctx,const struct desk_startup_entry *entry,int enabled)
 { (void)ctx; return desk_startup_enable_at("/System/Registry",entry,enabled); }
 static void programs_poll(struct cp_main *);
