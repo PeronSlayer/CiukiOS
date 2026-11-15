@@ -1340,6 +1340,7 @@ def build_with_stage(kernel, out, boot_cfg, stage):
     directories.update(firmware_directories)
     bank_sources,metadata["soundfonts"]=soundfont_payloads()
     sources.update(bank_sources)
+    directories.add("/system/SoundFonts")   # fx-midisf: the bundled banks' folder must exist before mcopy
     locale_sources, locale_directories, metadata["locale"] = l10n_payloads(stage / "locale")
     sources.update(locale_sources)
     directories.update(locale_directories)
