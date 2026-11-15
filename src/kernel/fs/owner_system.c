@@ -61,12 +61,24 @@ static struct owner_system {
 
 int owner_system_state(void) { return sys.state; }
 uint64_t owner_system_volume(void) { return sys.state==OWNER_SYSTEM_NONE?0:sys.volume; }
+static int ev_current(void *,uint64_t *,uint8_t[32]);
 /* fx-layout-exec: the committed OWNER and ACCOUNT generations the update
  * agent seals into a layout migration request. -EAGAIN: no open store. */
 int owner_system_generations(uint64_t *accounts,uint64_t *owners)
 {
-    if(sys.state!=OWNER_SYSTEM_OPEN) return -EAGAIN;
-    *accounts=sys.store.committed_accounts_high; *owners=sys.store.generation; return 0;
+    if(!accounts || !owners) return -EINVAL;
+    *accounts=*owners=0;
+    if(sys.state!=OWNER_SYSTEM_OPEN || sys.store.busy || sys.store.active || sys.store.candidate) return -EAGAIN;
+    uint64_t generation=0,owner_generation=sys.store.generation; uint8_t digest[32];
+    int e=ev_current(0,&generation,digest);
+    if(!e && (generation<sys.store.committed_accounts_high ||
+       (generation==sys.store.committed_accounts_high && memcmp(digest,sys.store.committed_accounts_digest,32)))) e=-EIO;
+    if(!e && (sys.store.busy || sys.store.active || sys.store.candidate || sys.store.generation!=owner_generation)) e=-EAGAIN;
+    /* Local ACCOUNT commits do not advance the last ownership receipt.
+     * Seal the published database generation, as the detached boot reader
+     * does, so password/login edits are neither ignored nor always stale. */
+    if(!e) { *accounts=generation; *owners=owner_generation; }
+    return e;
 }
 
 /* ---- protected evidence reads (kernel table, never written here) ---- */

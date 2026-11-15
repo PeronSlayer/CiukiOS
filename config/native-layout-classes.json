@@ -21182,7 +21182,6 @@
     "src/kernel/fs/owner_wire.c": [
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["e37523d7fbe8fa920466d19dd2285580a8bc65d7f38945e5c54448c99cc3f362", [8]],
          ["fb90432345fcdae01b0fd81299dafbe6a436ef247951751e0681e2150ee54cef", [111]]
        ]},
       {"action": "move", "folders": ["PROFILE", "SYSTEM", "USERS"],
@@ -26249,6 +26248,10 @@
          ["9890b80c2ed22dc5e9e8390a80d41d76b5980a4ca71fa31dc921029b676a1f18", [117]],
          ["99c8884e8d142580e57846862864c828cf57dc03c3eb792c3aa3b3fd06f943fe", [121]],
          ["b1ba7779029cc65acc8a94ba2f42b4c9a5c9943d1bd8822444663d415a6e3ab0", [45]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Approved u<uid> fallback for a native login the folder rule cannot spell; the stored allocated root remains authoritative.", "hits": [
+         ["db30f2aecd02e26b7b7b4c86ea5e8512bb4ee272b95b911d976e82303310971d", [87]]
        ]}
     ],
     "apps/accounts/profile_fixup.h": [
@@ -26684,6 +26687,31 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["9a5277fd436fcb8de7a979d1edd11728481ac958fa29a71e7fcea59c7aba428f", [145]],
          ["fbc5d8b629405004c96ed565551325e5e9b1bb08c37a7da47ae810e6bb836094", [405]]
+       ]}
+    ],
+    "src/shared/profile_legacy.h": [
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "Historical OWNER-bound profile syntax for migration and inverse; this helper allocates no root and grants no ownership.", "hits": [
+         ["2fe6e5a7a6c739fc77669187cc6af32b1367638c9741be3f313a752bc0c1c73a", [1]],
+         ["06e006396112d1b01f7bb550265eac78b62f83dc8ca7dca8da344ec3c07d0e7f", [3]],
+         ["b7901a19e88a8fcc2cf68e50b425f15739d6b2ffaa421901085aa76d4f36f978", [4]],
+         ["9a54f317be98e1a2be95c03f07d475a1d6287ce64ef25f199088158cc3769c12", [6]]
+       ]},
+      {"action": "retain", "folders": ["PROFILE"],
+       "reason": "Historical OWNER-bound profile syntax for migration and inverse; this helper allocates no root and grants no ownership.", "hits": [
+         ["d0a9396d7de5f688d085502a8f8e2087d3d211c3b6df73c8052bbfa57a7a357e", [8]]
+       ]}
+    ],
+    "scripts/test/native_layout_matrices.py": [
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "Host migration matrix fixture and runner controls, not an installed namespace operation.", "hits": [
+         ["d04d6e3f131d2faf2b6789b2b10faafee88704d67e81abccfce1baf320e0f058", [61]],
+         ["af729e3e846be0356ce1130f90ea091d60c1cd4f1407605df883e42ac2d08f67", [62]],
+         ["c27ca623571132595c1f2f63a6a9b652412dbf91305a8965a485facaec463172", [122]]
+       ]},
+      {"action": "reference", "folders": ["SHARED"],
+       "reason": "Host migration matrix fixture and runner controls, not an installed namespace operation.", "hits": [
+         ["b653c6155d551584ae8227af7c28aacc0ffa355144d222071ee3d22fa76161e5", [63]]
        ]}
     ]
   }

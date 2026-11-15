@@ -225,6 +225,99 @@ int nl_plan_next(const struct nl_plan *p,struct nl_plan_op *op)
     return 0;
 }
 
+/* Iterative continuation of visit(). The parent retains its last child's
+ * name even when that child has moved; next() accepts an absent `after`.
+ * Completed subtrees are never visited again in this start. */
+struct cursor_frame {
+    struct cursor_frame *parent;
+    struct frame f;
+    unsigned phase, stage;
+    bool dir, same;
+};
+_Static_assert(sizeof(struct cursor_frame)<=4096,"planner frame must fit one page");
+struct nl_plan_cursor { struct cursor_frame *top; unsigned depth, required; bool started; };
+struct nl_plan_cursor *nl_plan_cursor_new(void)
+{ struct nl_plan_cursor *c=fs_alloc(sizeof(*c)); if(c) memset(c,0,sizeof(*c)); return c; }
+static void cursor_pop(struct nl_plan_cursor *c)
+{ struct cursor_frame *f=c->top; c->top=f->parent; c->depth--; fs_page_free(f); }
+void nl_plan_cursor_free(struct nl_plan_cursor *c)
+{ if(c) { while(c->top) cursor_pop(c); fs_free(c); } }
+static int cursor_push(struct nl_plan_cursor *c,const char *path,bool dir)
+{
+    if(c->depth>64) return -FS_ELOOP;
+    struct cursor_frame *f=fs_page_alloc(); if(!f) return -ENOMEM;
+    memset(f,0,sizeof(*f)); f->parent=c->top; f->dir=dir;
+    memcpy(f->f.path,path,strlen(path)+1); c->top=f; c->depth++; return 0;
+}
+int nl_plan_cursor_next(const struct nl_plan *p,struct nl_plan_cursor *c,struct nl_plan_op *op)
+{
+    if(!p || !c || !op || !p->tree.kind || !p->tree.next ||
+       p->account_count>NL_PLAN_ACCOUNTS || p->bundled_count>NL_PLAN_BUNDLED) return -EINVAL;
+    memset(op,0,sizeof(*op));
+    if(!c->started) { int e=cursor_push(c,"/",true); if(e) return e; c->started=true; }
+    while(c->top) {
+        struct cursor_frame *f=c->top; int e=0;
+        if(f->stage==2) {
+            /* A move can populate an already visited rule source, notably
+             * Program Files -> Programs with a bundled entry inside it.
+             * Revisit only then; ordinary native destinations never do this. */
+            int k=p->tree.kind(p->tree.ctx,f->f.target); if(k<0) return k;
+            bool revisit=false;
+            if(k) {
+                e=nl_plan_target(p,f->f.target,f->f.s.other); if(e) return e;
+                revisit=compare(f->f.target,f->f.s.other)!=0;
+                if(!revisit && k==2) { e=whole(p,f->f.target,f->f.target,&f->f.s); if(e<0) return e; revisit=!e; }
+            }
+            cursor_pop(c);
+            if(revisit) {
+                while(c->top) cursor_pop(c);
+                e=cursor_push(c,"/",true); if(e) return e;
+            }
+            continue;
+        }
+        if(!f->stage) {
+            e=nl_plan_target(p,f->f.path,f->f.target); if(e) return e;
+            f->same=!compare(f->f.path,f->f.target);
+            if(!f->same) {
+                int k=p->tree.kind(p->tree.ctx,f->f.target); if(k<0) return k;
+                if(!f->dir && k) return -EEXIST;
+                int w=f->dir ? whole(p,f->f.path,f->f.target,&f->f.s) : 1; if(w<0) return w;
+                if(w && !k) {
+                    parent_of(f->f.target,f->f.s.other); e=ensure(p,f->f.s.other,op);
+                    if(e<0) return e;
+                    if(e) return 0;
+                    op->kind=NL_PLAN_MOVE; memcpy(op->source,f->f.path,strlen(f->f.path)+1);
+                    memcpy(op->target,f->f.target,strlen(f->f.target)+1); f->stage=2; return 0;
+                }
+                e=ensure(p,f->f.target,op); if(e<0) return e; if(e) return 0;
+            }
+            if(!f->dir) { cursor_pop(c); continue; }
+            f->stage=1;
+        }
+        bool dir=false;
+        int r=child(p,f->f.path,&f->phase,f->f.name,&dir); if(r<0) return r;
+        if(r) {
+            e=child_path(f->f.s.other,f->f.path,f->f.name);
+            if(!e) e=cursor_push(c,f->f.s.other,dir);
+            if(e) return e;
+            continue;
+        }
+        if(!f->same) {
+            /* Refuse removal unless every child actually left. */
+            r=p->tree.next(p->tree.ctx,f->f.path,NULL,f->f.name,&dir);
+            if(r<0) return r;
+            if(!r) { op->kind=NL_PLAN_RMDIR; memcpy(op->source,f->f.path,strlen(f->f.path)+1); f->stage=2; return 0; }
+        }
+        cursor_pop(c);
+    }
+    while(c->required<sizeof(required)/sizeof(*required)) {
+        int e=ensure(p,required[c->required],op); if(e<0) return e;
+        if(e) return 0;
+        c->required++;
+    }
+    op->kind=NL_PLAN_DONE; return 0;
+}
+
 /* ---- dry run: rows and blockers --------------------------------------- */
 struct check { const struct nl_plan *p; struct nl_namespace *views; unsigned blocker; char *where;
     struct sha256_ctx *sha; unsigned moves; };

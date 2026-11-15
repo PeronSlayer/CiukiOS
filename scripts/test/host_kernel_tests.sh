@@ -15,6 +15,7 @@ group_native_layout() {
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_inventory.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_contract.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_readers.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_matrix_runner.py"
     # fx-layout-exec: the kernel executor on the installed-system fixture.
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_executor.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_payloads.py"
