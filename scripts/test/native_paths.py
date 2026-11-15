@@ -17,16 +17,20 @@ native_layout_accounts) instead of /Windows/Profiles/U<uid hex>.
 On a layout-0 image every path is returned unchanged.
 SPDX-License-Identifier: GPL-2.0-only
 """
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 MARKER = '/System/Update/NATIVE.LAY'
 HEADER = 'CIUKI-NATIVE-LAYOUT 1'
 USERS = '/CiukiOS/Users/'
+# Fixture convenience only; logical resolution never consults this table.
 # The seeded accounts (scripts/build_image.py READY_RECORDS, checked by
 # tests/host/test_native_paths.py): uid -> login. The legacy profile folder
 # of a uid is U%08X (dos_games.nested_journal, 'U000003E8' = 1000).
@@ -54,7 +58,7 @@ def views():
 
 def login_for(folder):
     """Login of a legacy profile folder: U<uid hex> or the login itself."""
-    match = re.fullmatch(r'U([0-9A-Fa-f]{8})', folder)
+    match = re.fullmatch(r'U([0-9a-f]{8})', folder, re.IGNORECASE)
     if match and int(match.group(1), 16) in ACCOUNTS:
         return ACCOUNTS[int(match.group(1), 16)]
     for login in ACCOUNTS.values():
@@ -81,8 +85,9 @@ def parse_marker(data):
 class Layout:
     """Logical -> physical path mapping of one volume."""
 
-    def __init__(self, layout=0, extra=()):
+    def __init__(self, layout=0, extra=(), profiles=None):
         self.layout = layout
+        self.profiles = profiles or {}
         self.rows = []
         if layout == 1:
             v = views()
@@ -95,22 +100,105 @@ class Layout:
             raise ValueError('absolute logical path required: ' + path)
         if self.layout == 0:
             return path
-        match = PROFILE.fullmatch(path)
-        if match and match.group(1).casefold() not in MACHINE_PROFILES:
-            return USERS + login_for(match.group(1)) + (match.group(2) or '')
         resolved = views().resolve(self.rows, path, profile)
         if '{profile}' in resolved:
             raise ValueError('session view needs a profile: ' + path)
         return resolved
 
+    def logical_spellings(self, path):
+        """Usable logical aliases of a physical path, for offline evidence.
+        Check each inverse against forward resolution: an overridden child
+        view must not invent an alias for a different object.
+        """
+        result = {path}
+        if self.layout:
+            for source, target, scope in self.rows:
+                if scope != views().MACHINE or not views().inside(path, target):
+                    continue
+                candidate = source + path[len(target):]
+                if self.physical(candidate).casefold() == path.casefold():
+                    result.add(candidate)
+        return result
+
     def profile_folders(self, folder):
         """Spellings a profile folder may have on this layout (journal lookup)."""
         if self.layout == 0:
             return {folder.upper()}
-        try:
-            return {folder.upper(), login_for(folder).upper()}
-        except ValueError:
-            return {folder.upper()}
+        match = re.fullmatch(r'U([0-9a-f]{8})', folder, re.IGNORECASE)
+        if match:
+            uid = int(match.group(1), 16)
+            root = self.profiles.get(uid)
+            if root is None:
+                # An explicit view is also committed metadata; no seed guesses.
+                logical = '/Windows/Profiles/' + folder
+                mapped = self.physical(logical)
+                if mapped.casefold() != (USERS + folder).casefold():
+                    root = mapped
+            return {folder.upper(), root.rsplit('/', 1)[-1].upper()} if root else {folder.upper()}
+        return {folder.upper()}
+
+
+def allocation_profiles(candidates):
+    """Read ACCOUNT's CIABLOB1 slots and CTBL/CAFR allocation records.
+
+    Like acct_blob_read, refuse damage/equal-sequence disagreement and select
+    the highest durable sequence, including recovery .new/.bak slots. Never
+    infer a binding from the current login or from an existing directory.
+    """
+    slots = {}
+    for data in candidates:
+        if len(data) < 64 or data[:8] != b'CIABLOB1':
+            raise ValueError('invalid allocation blob')
+        length, flags, sequence, reserved = struct.unpack_from('<IIQQ', data, 8)
+        digest = hashlib.sha256(data[:32] + bytes(32) + data[64:]).digest()
+        if length != len(data) or flags or not sequence or reserved or digest != data[32:64]:
+            raise ValueError('invalid allocation blob checksum/header')
+        if sequence in slots and slots[sequence] != data:
+            raise ValueError('conflicting allocation blobs')
+        slots[sequence] = data
+    if not slots:
+        return {}
+    data = slots[max(slots)][64:]
+    def envelope(row, magic, span):
+        if len(row) != 512 or struct.unpack_from('<4sHHII', row) != (magic, 1, 64, 512, 0):
+            raise ValueError('invalid allocation envelope')
+        seq, volume, transaction, generation = struct.unpack_from('<4Q', row, 16)
+        crc, payload = struct.unpack_from('<II', row, 48)
+        if (not seq or not volume or not generation or transaction != generation or payload != span or
+                any(row[56:64]) or any(row[64+span:]) or
+                zlib.crc32(row[:48] + bytes(4) + row[52:]) != crc):
+            raise ValueError('invalid allocation record checksum/identity')
+        return seq, volume, transaction, generation
+    identity = envelope(data[:512], b'CTBL', 56)
+    count, size, reserved, length = struct.unpack_from('<IIIQ', data, 68)
+    if (data[64:68] != b'CAFR' or count > 32 or size != 512 or reserved or length != count*512 or
+            len(data) != 512+length or hashlib.sha256(data[512:]).digest() != data[88:120] or
+            identity[0] != max(slots)):
+        raise ValueError('invalid allocation table')
+    def string(row, at, length):
+        raw = row[at:at+length]
+        if b'\0' not in raw or any(raw[raw.index(0):]):
+            raise ValueError('invalid allocation string')
+        return raw[:raw.index(0)].decode('utf-8')
+    profiles, roots, previous = {}, set(), 0
+    for at in range(512, len(data), 512):
+        row = data[at:at+512]
+        if envelope(row, b'CAFR', 288) != identity:
+            raise ValueError('allocation record identity mismatch')
+        uid, state, key, owner, account = struct.unpack_from('<IIQQQ', row, 64)
+        root = string(row, 192, 64)
+        folder = string(row, 140, 41)
+        if (uid <= previous or uid not in (500, 501) and not 1000 <= uid < 0xffffffff or
+                state not in (1, 2, 3) or not key or not owner or not account or
+                not folder or folder in ('.', '..') or '/' in folder or '\\' in folder or
+                root != USERS + folder or root.casefold() in roots):
+            raise ValueError('invalid allocation binding')
+        previous = uid
+        roots.add(root.casefold())
+        if state == 1:
+            profiles[uid] = root
+    return profiles
+
 
 
 def detect(volume, strict=True):
@@ -125,7 +213,17 @@ def detect(volume, strict=True):
         if b'not found' in p.stderr or not strict:
             return Layout(0)
         raise ValueError('native layout probe failed: ' + p.stderr.decode(errors='replace')[-500:])
-    return Layout(1, parse_marker(p.stdout))
+    extra = parse_marker(p.stdout)
+    candidates = []
+    for suffix in ('', '.new', '.bak'):
+        r = subprocess.run(['mtype', '-i', str(volume), '::/CiukiOS/System/Security/allocations' + suffix],
+                           capture_output=True, timeout=120,
+                           env=dict(os.environ, LC_ALL='C', TZ='UTC', MTOOLS_SKIP_CHECK='1'))
+        if not r.returncode:
+            candidates.append(r.stdout)
+        elif b'not found' not in r.stderr:
+            raise ValueError('allocation probe failed: ' + r.stderr.decode(errors='replace')[-500:])
+    return Layout(1, extra, allocation_profiles(candidates))
 
 
 def detect_entries(entries):
@@ -140,7 +238,14 @@ def from_fat(volume, files):
         return Layout(0)
     if record['directory']:
         raise ValueError('native layout marker is a directory')
-    return Layout(1, parse_marker(volume.content(record)))
+    candidates = []
+    for suffix in ('', '.new', '.bak'):
+        row = files.get(('C:\\CiukiOS\\System\\Security\\allocations' + suffix).upper())
+        if row:
+            if row['directory']:
+                raise ValueError('allocation metadata is a directory')
+            candidates.append(volume.content(row))
+    return Layout(1, parse_marker(volume.content(record)), allocation_profiles(candidates))
 
 
 def dos_physical(layout, path):

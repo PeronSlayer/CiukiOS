@@ -1965,11 +1965,16 @@ def disk_check(spec, delta):
     if delta.get('error'):
         return {'check': spec.get('check', 'disk'), 'required': spec.get('required', True), 'status': 'fail',
                 'error': delta['error'], 'files': [], 'menu_links': [], 'link_targets': [], 'menu_link_ok': False}
-    written = {r['path'].replace('/', '\\').casefold(): r for r in [*delta.get('added', []), *delta.get('changed', [])]
+    import native_paths
+    layout = native_paths.Layout(delta.get('layout', 0),
+                                 [(s, t) for s, t, scope in delta.get('path_views', []) if scope == native_paths.views().MACHINE])
+    def key(path):
+        return native_paths.dos_physical(layout, path.replace('/', '\\')).casefold()
+    written = {key(r['path']): r for r in [*delta.get('added', []), *delta.get('changed', [])]
                if r.get('kind') == 'file'}
     rows, ok = [], True
     for want in spec.get('files', []):
-        got = written.get(want['path'].replace('/', '\\').casefold())
+        got = written.get(key(want['path']))
         good = bool(got) and all(got.get(k) == want[k] for k in ('size', 'sha256') if k in want)
         rows.append({'path': want['path'], 'present': bool(got), 'size': got and got.get('size'), 'match': good})
         ok = ok and good

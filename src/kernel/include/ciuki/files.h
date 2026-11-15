@@ -90,6 +90,7 @@ struct px_path {
     struct px_node *node, *parent;
     char name[FS_NAME_BYTES];
     bool trailing, dot;
+    bool view;
 };
 struct file_ledger { uint32_t nodes, descriptions, pins; };
 

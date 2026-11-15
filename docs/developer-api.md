@@ -1428,6 +1428,13 @@ struct ciuki_security_console {
     uint32_t authentication_epoch;
     uint32_t reserved[3];
 };
+```
+
+Output-only on ACCOUNT's accepted endpoint: the peer is a live SYSTEM
+member of the SSH service lineage. Allows only eligible PROFILE reads.
+
+```c
+#define CIUKI_SECURITY_LINK_SSH_PROFILE 1u
 struct ciuki_security_link {
     uint32_t version;
     uint32_t size;
@@ -4179,7 +4186,13 @@ struct ciuki_timespec st_ctim;
 
 ```c
 };
+```
 
+Namespace aliases retain their folder/file type. Recursive walkers skip
+these entries; this flag is never an on-disk FAT attribute.
+
+```c
+#define CIUKI_DIRENT_VIEW 1u
 struct ciuki_dirent {
     uint64_t d_ino;
 ```
@@ -4217,10 +4230,16 @@ uint8_t d_attributes;
 21: G6 CIUKI_ATTR_* of the entry, 0 when none
 
 ```c
-uint8_t reserved[2];
+uint8_t d_flags;
 ```
 
-22
+22: CIUKI_DIRENT_*
+
+```c
+uint8_t reserved[1];
+```
+
+23
 
 ```c
 char d_name[768];
@@ -4305,6 +4324,18 @@ struct ciuki_file_remove {
 #define CIUKI_FILE_INFO_SETTABLE 15u
 #define CIUKI_FILE_INFO_READ_ONLY_MEDIUM 1u
 #define CIUKI_FILE_INFO_VOLUME_ROOT 2u
+#define CIUKI_FILE_ATTRIBUTE_REPARSE_POINT 0x400u
+```
+
+Win32 namespace annotation, never a FAT bit
+
+```c
+#define CIUKI_FILE_INFO_NAMESPACE_VIEW 4u
+```
+
+GET: final component is an alias
+
+```c
 #define CIUKI_SHORT_NAME_MAX 16u
 struct ciuki_file_info {
     uint32_t version;

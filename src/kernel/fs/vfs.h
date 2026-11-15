@@ -290,7 +290,7 @@ struct vfs_table {
 struct vfs_find {
     unsigned drive; uint32_t generation, directory, cursor;
     uint8_t attr_mask; char pattern[FS_NAME_BYTES];
-    bool ro, network; uint64_t ro_directory;
+    bool ro, network, namespace_view; uint64_t ro_directory;
 };
 /* Caller owns tables, mounted volumes and cache. Cold FAT metadata reads
  * may use a temporary <=64 KiB run buffer, with demand-sector fallback on

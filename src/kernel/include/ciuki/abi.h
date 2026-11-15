@@ -1165,6 +1165,9 @@ struct ciuki_security_console {
     uint32_t authentication_epoch;
     uint32_t reserved[3];
 };
+/* Output-only on ACCOUNT's accepted endpoint: the peer is a live SYSTEM
+ * member of the SSH service lineage. Allows only eligible PROFILE reads. */
+#define CIUKI_SECURITY_LINK_SSH_PROFILE 1u
 struct ciuki_security_link {
     uint32_t version;
     uint32_t size;
@@ -3001,6 +3004,9 @@ struct ciuki_stat {
     struct ciuki_timespec st_ctim; /* 88 */
 };
 
+/* Namespace aliases retain their folder/file type. Recursive walkers skip
+ * these entries; this flag is never an on-disk FAT attribute. */
+#define CIUKI_DIRENT_VIEW 1u
 struct ciuki_dirent {
     uint64_t d_ino; /* 0 */
     int64_t d_off; /* 8 */
@@ -3008,7 +3014,8 @@ struct ciuki_dirent {
     uint16_t d_namlen; /* 18 */
     uint8_t d_type; /* 20 */
     uint8_t d_attributes; /* 21: G6 CIUKI_ATTR_* of the entry, 0 when none */
-    uint8_t reserved[2]; /* 22 */
+    uint8_t d_flags; /* 22: CIUKI_DIRENT_* */
+    uint8_t reserved[1]; /* 23 */
     char d_name[768]; /* 24 */
     uint64_t d_size; /* 792: enumeration metadata, no allocation-chain walk */
     int64_t d_mtime; /* 800: Unix seconds, zero when unavailable */
@@ -3065,6 +3072,8 @@ struct ciuki_file_remove {
 #define CIUKI_FILE_INFO_SETTABLE 15u
 #define CIUKI_FILE_INFO_READ_ONLY_MEDIUM 1u
 #define CIUKI_FILE_INFO_VOLUME_ROOT 2u
+#define CIUKI_FILE_ATTRIBUTE_REPARSE_POINT 0x400u /* Win32 namespace annotation, never a FAT bit */
+#define CIUKI_FILE_INFO_NAMESPACE_VIEW 4u /* GET: final component is an alias */
 #define CIUKI_SHORT_NAME_MAX 16u
 struct ciuki_file_info {
     uint32_t version; /* 0 */
@@ -4540,7 +4549,8 @@ _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_reclen) == 16, "ciuki_d
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_namlen) == 18, "ciuki_dirent.d_namlen offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_type) == 20, "ciuki_dirent.d_type offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_attributes) == 21, "ciuki_dirent.d_attributes offset");
-_Static_assert(__builtin_offsetof(struct ciuki_dirent, reserved) == 22, "ciuki_dirent.reserved offset");
+_Static_assert(__builtin_offsetof(struct ciuki_dirent, d_flags) == 22, "ciuki_dirent.d_flags offset");
+_Static_assert(__builtin_offsetof(struct ciuki_dirent, reserved) == 23, "ciuki_dirent.reserved offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_name) == 24, "ciuki_dirent.d_name offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_size) == 792, "ciuki_dirent.d_size offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_mtime) == 800, "ciuki_dirent.d_mtime offset");

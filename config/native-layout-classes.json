@@ -10512,31 +10512,11 @@
        ]},
       {"action": "view", "folders": ["COMMANDS", "COMPAT_COMMAND"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["45207483afd29e0748dd8c3df8e76c7e2b75de8329057a90c91c8af0a68f1e69", [79]],
-         ["fe5475cd59fccbf4bb77914485022605cf9ef67cd15cbd798466c507c26f242f", [10]]
+         ["45207483afd29e0748dd8c3df8e76c7e2b75de8329057a90c91c8af0a68f1e69", [79]]
        ]},
-      {"action": "reference", "folders": ["PROFILE", "COMMON_DOCUMENTS"],
-       "reason": "SSH profile-home documentation describes native roots and its existing shared fallback; comments establish no ownership authority.", "hits": [
-         ["15132964095fde04336a452776ef5fae481f83ec1e0aaa81099557a8fdc91bb3", [10]],
-         ["2427b54ed6792da1e6795126a1aa9ab9a7b758292cbff5b061dec6ca38e90436", [44]],
-         ["25120b6095f78bbaf09d6c4bb705b121be10aeb0b1f1b90d6b56cffa215e39c2", [42]],
-         ["58148f2b15adf47a31cf73764ca9ab4bef2864c9c81a0a2cc4439e5ed43e5bc5", [45]],
-         ["584f3ed5b7b912a672a600ef297becba9cb83428d66b6e096a4e51546803da66", [50]],
-         ["76d2db9c467b6462de2cd3cdce45112d58bd07393eb7336a77fe272f6eb34c83", [43]],
-         ["a761433a3fe6265cf22440eac1d7f0d67bdbaa851eadd0eeb4780c610d5d9838", [9]]
-       ]},
-      {"action": "move", "folders": ["PROFILE", "USERS", "DOCUMENTS"],
-       "reason": "SSH home lookup uses legacy/native account-root spellings and personal Documents under the selected existing root; classification does not grant ownership.", "hits": [
-         ["293fa1eb953d4f6836a99c5e6f4aef5a3ae67834c02d0247efba720d647c9d57", [63]],
-         ["351e82da9a5b5e6cad53836d854b247ad2d219aa430ee0135ca04801187bad8e", [69]],
-         ["3d000d3d48d204213c269311e03d886fe2cfee241e52aa7c97d8a74b2261629f", [58]],
-         ["c2cdf0fbb6229820d18cfc7fad25d305a5f1cb0d03f473fa0c660fb5592ce616", [57]],
-         ["ddc84a3a95832d7f3896a6c67be80b321f6ae4e7555d6510422d3bff0343ee93", [64]],
-         ["e982611620d4c381523d0cac1042a41cc76bce03eaf52d6e6987121e8ab03b67", [62]]
-       ]},
-      {"action": "view", "folders": ["COMMON_DOCUMENTS"],
-       "reason": "Existing SSH missing-profile fallback names shared logical Documents, not personal Documents.", "hits": [
-         ["3d893754f8dc00e09e3b10a9d68be042e6af3155c5c899f6008b3463cad761b4", [72]]
+      {"action": "move", "folders": ["PROFILE", "DOCUMENTS"],
+       "reason": "SSH verifies personal Documents against the committed ACCOUNT/OWNER root; no name or directory probing establishes ownership.", "hits": [
+         ["08d73f0f62546c7771d7e7adf689bc2891b1cf4b575b03c1f9b4c1d6f1610003", [43]]
        ]}
     ],
     "apps/sshd/port/ciuki_compat.c": [
@@ -15452,7 +15432,6 @@
          ["31e44f794021768c42ea73e0de9f518c1cd6e7ef7fb27ee1b5ef6198dc4b899b", [64]],
          ["3b832e464e4b0df72646dbda2250c295a383a2a240a3182f4ffc4257aeb0abf0", [70]],
          ["6d85c6c23ac3a50d71cd6251b0035f910481942a6f3a366bfe8fb59bc7537509", [28]],
-         ["73a1e3f51464e2303ea78a7474b45ded0bbb7e1e487733d080f7c45b211fdf2c", [57]],
          ["77b0a4bfcffae00a4e9fecb27147d8c5cbc6d7ff2d767475006f9458c6245dfb", [52]],
          ["7931f53851abdcc3833ff8f9c2fafb1c2d857e0df94481c0190e6bedaec7fd80", [340]],
          ["7b91802b4f43a9640e7711296c9696d11b8d8e1a20bf9ac12a5e84137f1f11eb", [50]],
@@ -15460,12 +15439,16 @@
          ["8a7168923c36b4d14dcea0f78dfd6d0cee5618affd614c24364631f723bee71d", [313]],
          ["934a46f7f1b9466b63596a44e3db917b9777d89aec7efd74d8f36ad70bb39821", [374]],
          ["bdb1aa9bb9d21be9d95e2484f4bdc7d4e5f0a2eecb8c8877700da51d8bff0fc8", [10]],
-         ["cab853087e3b37d46f255507ab43daeedcdad6211ad69e4952ada22dfc3eba2f", [42]],
          ["d3b3ffbc77bf2d3252d047f35a62dde462688740eacc41976b8d4df650b55c78", [27]],
-         ["dafd184242bf414e1ea8737c20ac6ee5d99552b8f3c87e58f5616fc64af14222", [55]],
          ["f15e5427848f23a194bd0968e9933aadf567811f2a6c5c72c9937b45d00f774b", [381]],
-         ["f6464926e9e5a225d47e2215a89929bd660580db23a9bbd88ca762a10d0ae5b6", [273]],
          ["fab5d167a93385439e6b0ec8b6d76a2f8f34e56db5d37786cd3b5e71601306ba", [65]]
+       ]},
+      {"action": "reference", "folders": ["COMPAT_WINDOWS", "PROFILE", "REGISTRY", "SYSTEM"],
+       "reason": "Host inventory recognizes relocated shell identities and resolves logical evidence through the image views; physical rows retain their recorded paths.", "hits": [
+         ["47194f449294d40294e40dd645e861ac3978505b671a1f412cc02ad35386d614", [285]],
+         ["7032d73d4ef55c42998ad2354c35ea341f7b082bfff4b871bf618dd81d85f7f2", [61]],
+         ["83af2ed7787ff7e576218624bdd412c7488d45ec361ebabacd38c89fdcaa28cc", [46]],
+         ["af04dc207be3bb168175afff33f908f27525123e7127ae26cab9ff2557482d51", [62]]
        ]}
     ],
     "scripts/test/win32_runner.py": [
@@ -21181,6 +21164,18 @@
          ["e27b7a5893ea32dc2c33d0219141c7f3a18fa40a784a2acdaa067f1c403985b5", [1426]]
        ]}
     ],
+    "src/kernel/fs/native_namespace.c": [
+      {"action": "reference", "folders": ["COMMANDS", "APPLICATIONS"],
+       "reason": "Nested-view enumeration documentation describes existing compatibility names; runtime folder identities and targets remain in the view table.", "hits": [
+         ["77a4ad61889bda2b67d02c1abeb3b83ce851604904900c4bdfafa399c57a357d", [216]],
+         ["b3935b3b436b3cc09a924bed345faa76f3c3a2d76839d83057296156ed5faec6", [217]]
+       ]},
+      {"action": "reference", "folders": ["UPDATE"],
+       "reason": "Enumeration documentation describes the pinned Update anchor and its duplicate logical spelling; no namespace mutation.", "hits": [
+         ["61c311796498c3a53dec7bd1e01d912877a5c7f46c6bb42b0df28ec307816339", [247]],
+         ["f1c5b1314a04c38793c8145c80f770946e253d8a8eccb763ab5ad40622970cb8", [248]]
+       ]}
+    ],
     "src/kernel/fs/network_runtime.c": [
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -23088,6 +23083,11 @@
       {"action": "view", "folders": ["COMPAT_WINDOWS", "SETTINGS", "DOCUMENTS"],
        "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
          ["59afbd14c5acd7c87754c6efdb30d540af93607fd2a1c3412a938bd7e014e8c2", [654]]
+       ]},
+      {"action": "reference", "folders": ["COMMANDS", "APPLICATIONS"],
+       "reason": "Nested-view enumeration documentation describes existing compatibility names; runtime folder identities and targets remain in the view table.", "hits": [
+         ["b9aff32ece42358eb86bc00afd05ebc2d00cc774e50e50ddbff66d2c8f40cca9", [2454]],
+         ["e8ac14ee2a673fe4857512161b5be0d754da00f9841f1f9c97faa75bfe2faa67", [2453]]
        ]}
     ],
     "src/kernel/proc/power_end.c": [
@@ -26933,6 +26933,18 @@
          ["defcc19327e351b0090f2c80bbbb56dfb8f4e67c2da004a4d1efc971b7e2fc52", [5]],
          ["df8f7c137c6cd334eabc8bdfc5ca59c073b4ff5cf5e20bcc53926c36da8ad470", [106]],
          ["e6d132d08b921c028fbeffba808a7fcf4414ac076a12c54f76b0b4ff009fba51", [27]]
+       ]},
+      {"action": "reference", "folders": ["PROFILE", "SECURITY"],
+       "reason": "Offline fixture resolution follows runtime views; UID fixture selectors use committed allocation metadata, independently of seeded-account convenience.", "hits": [
+         ["0649dab7c2335ac17a4833781d2adfae06be799e27ce610d74193686d5601db7", [199]],
+         ["18fb64d44aa54c22f59d2abd6408999cf3c511f06acb5d6f0df637ea3d2af29f", [90]],
+         ["71dc60ed9b7750b945f1747c8dc65ee0d25d474267de6f7b61367976627833d4", [88]],
+         ["769d1aa4d75cf66e89f71ab48afa2a0ec81cf11c32ae828ed40508a6ede7cf2e", [219]],
+         ["7cf4b8eda0dd9576136a1cf343a469f0b29eb30fd1fa2fb71496bb7a8f013307", [243]],
+         ["845969a879e23dac06a500b449fbd1e3887e50e736202058aa43681848910b4d", [183]],
+         ["95c2266d624d6a7dc5bdf2bec293dd564322bcabfb8c46b102ab6448d60b1e4c", [130]],
+         ["bff881fdf9f957cc349cd72f69d7a5a63b1c859ea7d26845f4f93152ad656fc8", [200]],
+         ["fc511c07c461e5a35ff72ff6b4ea61442fe276bb87a41e7ce3483ce6763890f6", [133]]
        ]}
     ]
   }

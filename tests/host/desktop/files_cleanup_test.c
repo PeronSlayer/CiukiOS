@@ -45,6 +45,8 @@ static void temp_selection_and_safety(void)
     int cross = old_file("/tmp/foreign", 30); fake_nodes[cross].meta.dev = 90;
     fake_create("/TEMP", FM_DIR); old_file("/TEMP/old", 40);
     fake_create("/system", FM_DIR); fake_create("/system/TEMP", FM_DIR); old_file("/system/TEMP/old", 50);
+    int view=fake_create("/tmp/namespace-view",FM_DIR); fake_nodes[view].meta.attributes=FM_ATTR_VIEW;
+    old_file("/tmp/namespace-view/keep",100);
     struct fm_cleanup *p = scan('C');
     const struct fm_cleanup_category *c = fm_cleanup_category(p, FM_CLEAN_TEMP);
     assert(c->available && c->items == 4 && c->bytes == 120);
@@ -57,6 +59,7 @@ static void temp_selection_and_safety(void)
     struct fm_cleanup_progress progress; fm_cleanup_progress(p, &progress);
     assert(progress.state == FM_CLEAN_DONE && progress.bytes == 120 && progress.items == 4 && !progress.errors);
     assert(fake_lookup("/tmp/old") < 0 && fake_lookup("/tmp/sub/old") < 0);
+    assert(fake_lookup("/tmp/namespace-view/keep") >= 0);
     assert(fake_lookup("/tmp/sub") >= 0 && fake_lookup("/tmp/recent") >= 0);
     assert(fake_lookup("/tmp/future") >= 0 && fake_lookup("/tmp/unknown") >= 0);
     assert(fake_lookup("/tmp/readonly") >= 0 && fake_lookup("/tmp/system") >= 0);

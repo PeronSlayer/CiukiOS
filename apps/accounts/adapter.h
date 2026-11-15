@@ -41,6 +41,7 @@ struct acct_subject {
     uint32_t session_id;
     /* Kernel/supervisor attestation, never bits in an account IPC request. */
     int safe_mode;
+    int ssh_profile; /* kernel-attested SYSTEM SSH lineage, PROFILE reads only */
     uint32_t role, service, endpoint_generation, service_generation;
     uint32_t role_generation; /* retained peer role instance, distinct from server link generation */
 };

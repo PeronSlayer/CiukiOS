@@ -33,13 +33,17 @@ MAX_FILE = 512 * 1024 ** 2
 FOREIGN_LINK = '<foreign>'
 
 
-def path_class(path):
-    upper = path.upper()
-    if any(upper.startswith(p.upper()) for p in EXCLUDED):
+def path_class(path, layout=None):
+    spellings = [path]
+    if layout and path[:3].upper() == 'C:\\':
+        spellings = ['C:' + p.replace('/', '\\')
+                     for p in layout.logical_spellings('/' + path[3:].replace('\\', '/'))]
+    uppers = [p.upper() for p in spellings]
+    if any(upper.startswith(p.upper()) for upper in uppers for p in EXCLUDED):
         return 'excluded'
-    if upper.startswith(TEMP):
+    if any(upper.startswith(TEMP) for upper in uppers):
         return 'temp'
-    if upper.startswith('C:\\SYSTEM\\') or upper == 'C:\\SYSTEM':
+    if any(upper.startswith('C:\\SYSTEM\\') or upper == 'C:\\SYSTEM' for upper in uppers):
         return 'system'
     return 'ordinary'
 
@@ -52,11 +56,17 @@ def shell_relative(path):
     Match components, not an arbitrary embedded 'Start Menu' directory.
     """
     parts = path.replace('/', '\\').upper().split('\\')
-    if len(parts) < 4 or parts[:2] != ['C:', 'WINDOWS'] or any(p in ('', '.', '..') for p in parts):
+    if len(parts) < 4 or parts[0] != 'C:' or any(p in ('', '.', '..') for p in parts):
         return ()
-    if parts[2] == 'PROFILES':
-        return parts[4:] if len(parts) >= 6 else ()
-    return parts[2:]
+    if parts[1] == 'WINDOWS':
+        if parts[2] == 'PROFILES':
+            return parts[4:] if len(parts) >= 6 else ()
+        return parts[2:]
+    if parts[1:3] == ['CIUKIOS', 'SHARED']:
+        return parts[3:]
+    if parts[1:3] == ['CIUKIOS', 'USERS'] and len(parts) >= 6:
+        return parts[4:]
+    return ()
 
 
 def is_link(path):
@@ -266,11 +276,13 @@ def parse_hive(data, hive):
 
 def registry(volume, files):
     """Merged committed hives of a walked volume (highest valid sequence wins)."""
+    import native_paths
+    layout = native_paths.from_fat(volume, files)
     merged = {}
     for stem, hive, _ in HIVES:
         best = None
         for slot in (0, 1):
-            record = files.get(('C:\\WINDOWS\\%s.CRG.%d' % (stem, slot)).upper())
+            record = files.get(native_paths.dos_physical(layout, 'C:\\WINDOWS\\%s.CRG.%d' % (stem, slot)).upper())
             if not record or record['directory']:
                 continue
             parsed = parse_hive(volume.content(record), hive)
@@ -345,7 +357,9 @@ def probe(volume, files, keys, spec):
         out['absent'] = []
         for pattern in spec['absent']:
             expression = re.compile(pattern, re.I)
-            hits = sorted(r['path'] for r in files.values() if expression.match(r['path']))
+            hits = sorted(r['path'] for r in files.values()
+                          if any(expression.match('C:' + p.replace('/', '\\')) for p in
+                                 layout.logical_spellings('/' + r['path'][3:].replace('\\', '/'))))
             out['absent'].append({'pattern': pattern, 'count': len(hits), 'present': hits[:PROBE_LIST]})
     if spec.get('registry_absent'):
         out['registry_absent'] = []
@@ -398,12 +412,15 @@ def delta(base, after, probe_spec=None):
     """Exact file/registry delta between two walked FatVolumes; with
     probe_spec, the absence probes of the after volume as delta['probe']."""
     before_files, after_files = base.walk(), after.walk()
-    out = {'added': [], 'changed': [], 'removed': [], 'excluded': 0, 'temp': [], 'system_writes': 0, 'links': []}
+    import native_paths
+    layout = native_paths.from_fat(after, after_files)
+    out = {'added': [], 'changed': [], 'removed': [], 'excluded': 0, 'temp': [], 'system_writes': 0, 'links': [],
+           'layout': layout.layout, 'path_views': layout.rows}
     for key in sorted(after_files):
         record, old = after_files[key], before_files.get(key)
         if old and (record['directory'] or (old['size'], old['stamp'], old['first']) == (record['size'], record['stamp'], record['first'])):
             continue
-        kind = path_class(record['path'])
+        kind = path_class(record['path'], layout)
         if kind == 'excluded':
             out['excluded'] += 1
             continue
@@ -428,7 +445,7 @@ def delta(base, after, probe_spec=None):
             out['changed' if old else 'added'].append(row)
     for key in sorted(before_files):
         if key not in after_files:
-            kind = path_class(before_files[key]['path'])
+            kind = path_class(before_files[key]['path'], layout)
             if kind == 'excluded':
                 out['excluded'] += 1
                 continue

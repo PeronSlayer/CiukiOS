@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include "../../sdk/private/namespace_walk.h"
 #include "../files/operations.h"
 #include "worker_role.h"
 #include "desktop.h"
@@ -3336,6 +3337,7 @@ static void links_directory(struct links_scan *s, const char *path, unsigned des
     DIR *dir=opendir(path); if (!dir) return;
     struct dirent *entry;
     while (s->budget && s->count<cap && (entry=readdir(dir))) {
+        if(ciuki_walk_entry_view(entry)) continue;
         s->budget--;
         if ((entry->d_name[0]=='.' && strcmp(entry->d_name,".ciuki")) || strchr(entry->d_name,'/') || strchr(entry->d_name,'\\')) continue;
         char file[260]; int n=snprintf(file,sizeof(file),"%s/%s",path,entry->d_name);

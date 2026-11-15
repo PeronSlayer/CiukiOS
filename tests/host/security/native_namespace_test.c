@@ -363,6 +363,71 @@ static void test_view_listing(void)
     CHECK(count<=32 && listed(names,count,"Update")==1 && listed(names,count,"VMM.ELF")==1 && listed(names,count,"Settings")==1);
     puts("L3 view listing: nested views listed under their logical folder, shadowing, missing targets, aliases PASS");
 }
+/* The real namespace enumeration feeds the production Files delete job.
+ * The root is explicitly chosen as the walk root; descendants use the
+ * flags emitted by GETDENTS. No directory-name heuristic is involved. */
+static int walk_stat(void *ctx,const char *path,struct fm_meta *m)
+{
+    struct actor *a=ctx; int e=sys1(a,CIUKI_SYS_STAT,path,DATA,0); if(e)return e;
+    struct ciuki_stat st; CHECK(!ua_read(a->p->memory,&st,DATA,sizeof(st)));
+    *m=(struct fm_meta){.type=(st.st_mode&S_IFMT)==S_IFDIR?FM_DIR:FM_FILE,
+        .size=(uint64_t)st.st_size,.ino=st.st_ino,.dev=st.st_dev}; return 0;
+}
+static int walk_list(void *ctx,const char *path,unsigned flags,fm_emit emit,void *arg)
+{
+    (void)flags; struct actor *a=ctx; int fd=sys_open(a,path,O_RDONLY); if(fd<0)return fd;
+    int e=0;
+    for(;;) {
+        e=sys_getdents(a,fd); if(e<=0)break;
+        struct ciuki_dirent entry; CHECK(!ua_read(a->p->memory,&entry,DATA,sizeof(entry)));
+        struct fm_meta meta={.type=entry.d_type==DT_DIR?FM_DIR:FM_FILE,.size=entry.d_size,
+            .ino=entry.d_ino,.attributes=entry.d_flags&CIUKI_DIRENT_VIEW?FM_ATTR_VIEW:0};
+        e=emit(entry.d_name,&meta,arg); if(e)break;
+    }
+    int closed=sys_close(a,fd); return e<0?e:closed;
+}
+static int walk_unlink(void *ctx,const char *path) { return sys1(ctx,CIUKI_SYS_UNLINK,path,0,0); }
+static int walk_rmdir(void *ctx,const char *path) { return sys1(ctx,CIUKI_SYS_RMDIR,path,0,0); }
+static void test_recursive_documents(void)
+{
+    kernel_file("C:" SHARED "/Desktop/keep.txt","shared desktop sentinel");
+    struct fm_vfs fs={.ctx=&admin,.list=walk_list,.stat_path=walk_stat,.unlink=walk_unlink,.rmdir=walk_rmdir};
+    struct fm_job *job=calloc(1,sizeof(*job)); CHECK(job);
+    char *paths[]={"/Documents"}; CHECK(!fm_job_start(job,&fs,FM_DELETE,paths,1,0));
+    for(unsigned i=0;i<10000 && job->state==FM_RUNNING;i++)fm_job_step(job);
+    CHECK(job->state!=FM_RUNNING);
+    CHECK(kernel_exists("C:" SHARED "/Desktop/keep.txt"));
+    CHECK(!kernel_exists("C:" SHARED "/Documents/shared.txt")); /* ordinary descendants were deleted */
+    fm_job_destroy(job); free(job);
+    kernel_file("C:" SHARED "/Documents/shared.txt","shared data");
+    /* GET also identifies an explicit final alias, but not its descendants. */
+    struct ciuki_file_info info={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(info)};
+    as(&admin); aput(&admin,USER,"/Documents"); CHECK(!ua_write(admin.p->memory,DATA,&info,sizeof(info)));
+    CHECK(!call(CIUKI_SYS_FILE_INFO,USER,DATA,sizeof(info),0,0)); CHECK(!ua_read(admin.p->memory,&info,DATA,sizeof(info)));
+    CHECK(info.flags&CIUKI_FILE_INFO_NAMESPACE_VIEW);
+    info=(struct ciuki_file_info){.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(info)};
+    aput(&admin,USER,"/Documents/shared.txt"); CHECK(!ua_write(admin.p->memory,DATA,&info,sizeof(info)));
+    CHECK(!call(CIUKI_SYS_FILE_INFO,USER,DATA,sizeof(info),0,0)); CHECK(!ua_read(admin.p->memory,&info,DATA,sizeof(info)));
+    CHECK(!(info.flags&CIUKI_FILE_INFO_NAMESPACE_VIEW));
+    CHECK(!w32(&admin,W32_F_STAT,"C:\\Documents",0,0,0));
+    struct ciuki_w32_file_info wi; CHECK(!ua_read(admin.p->memory,&wi,DATA,sizeof(wi)));
+    CHECK((wi.attributes&(16|CIUKI_FILE_ATTRIBUTE_REPARSE_POINT))==(16|CIUKI_FILE_ATTRIBUTE_REPARSE_POINT));
+    uint32_t wh=0; CHECK(!w32(&admin,W32_F_FIRST,"C:\\WINDOWS",0,0,&wh));
+    CHECK(!ua_read(admin.p->memory,&wi,DATA,sizeof(wi)) && (wi.attributes&CIUKI_FILE_ATTRIBUTE_REPARSE_POINT));
+    w32_close(wh);
+    CHECK(!w32(&admin,W32_F_STAT,"C:\\Programs\\files",0,0,0));
+    CHECK(!ua_read(admin.p->memory,&wi,DATA,sizeof(wi)));
+    CHECK((wi.attributes&CIUKI_FILE_ATTRIBUTE_REPARSE_POINT) && !(wi.attributes&(16|128)));
+    struct vfs_table table; vfs_table_init(&vfs,&table,2); struct vfs_find find; struct fat_entry ent;
+    for(int e=vfs_find_first(&table,"C:\\*.*",VFS_FIND_DOS|0x37,&find,&ent);!e;e=vfs_find_next(&table,&find,&ent))
+        CHECK(!path_equal(ent.name,"Windows") && !path_equal(ent.name,"Program Files"));
+    CHECK(!vfs_find_first(&table,"C:\\WINDOWS",VFS_FIND_DOS|0x10,&find,&ent));
+    for(int e=vfs_find_first(&table,"C:\\Documents\\*.*",VFS_FIND_DOS|0x37,&find,&ent);!e;e=vfs_find_next(&table,&find,&ent))
+        CHECK(!path_equal(ent.name,"Desktop"));
+    vfs_table_destroy(&table);
+    puts("PASS recursive /Documents delete: ordinary file removed, shared Desktop sentinel retained; DOS wildcard views skipped");
+}
+
 static void test_native_dos_stores(void)
 {
     struct actor *actors[]={&alice,&bob};
@@ -598,7 +663,7 @@ int main(int argc,char **argv)
     admin.p->subject->credential.session_id=13; guest.p->subject->credential.session_id=14;
     test_layout_zero();
     bind();
-    test_table(); test_native(); test_view_listing(); test_policy(); test_sessions(); test_win32_and_tables();test_native_dos_stores();
+    test_table(); test_native(); test_view_listing(); test_recursive_documents(); test_policy(); test_sessions(); test_win32_and_tables();test_native_dos_stores();
     test_logon_paths();
     struct actor *all[]={&alice,&bob,&admin,&guest,&systemp};
     for(unsigned i=0;i<5;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }
