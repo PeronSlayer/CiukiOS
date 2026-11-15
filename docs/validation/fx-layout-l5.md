@@ -135,7 +135,8 @@ decode as a CiukiOS link (Microsoft `.lnk`, PIF, any application file), a path
 outside every old root or already below a new root, and a result that would
 not fit its field are left byte-identical; the last case is reported as a
 failure. The file adapters write beside the file, sync and rename. No
-migration calls the helper yet. The Run dialog history (`RunMRU`) is a
+migration called the helper in round 3; the follow-up below adds a production
+ACCOUNT caller. The Run dialog history (`RunMRU`) is a
 registry list of command lines, not paths, and is not rewritten.
 
 **L5-8. Win16 and INI.** No code change: KERNEL `GetWindowsDirectory` and
@@ -175,18 +176,102 @@ directory, whose components are 8.3 names.
 - Real-mode CiukiDOS mode on a layout-1 volume cannot see `C:\WINDOWS`,
   `C:\Program Files` or any other kernel view. Programs and batch files that
   name them need the physical spelling or a decision for L6.
-- The migration plan should move `<old profile>/Documents/recent.lst` to
-  `<profile>/Recent/recent.lst`; until then the list is read from Documents.
+- The follow-up below implements the recent-list move in the Python oracle;
+  the parallel kernel planner must carry the same exception.
 - Machine paths below `/System`, `/Windows` and `/Programs` that the shell and
   the tools still spell in the layout-0 form (settings, logs, registry
   directory, licences, CiukIDE's `/Documents/Developer`, the NetSurf cache
   path in `apps/files/vfs.c`) rely on the kernel views of R3-2.
-- `apps/desktop/users.c` and `users_io.c` (the desktop's own pre-kernel
-  profile model) and `apps/systools/sectest_main.c` still build
-  `/Windows/Profiles/u<uid>` paths.
+- The pre-kernel desktop model and `sectest` native-root changes are recorded
+  in the follow-up below.
 
 ## Evidence
 
 Host suites and counts are in the lane's final report to the lead. Nothing
 here is evidence of installer, game or DAT compatibility: those need the
 lead's real application runs on an activated layout-1 image.
+
+## L5 follow-up research (2026-11-15)
+
+The Microsoft [path naming rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file),
+[CSIDL](https://learn.microsoft.com/en-us/windows/win32/shell/csidl) and
+[SHGetFolderPathA](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetfolderpatha)
+were checked again before this follow-up. Profile locations are committed
+attributes: a uid or changed login cannot reconstruct a native root. Recent
+is a separate personal folder (24); move its managed list explicitly, retaining
+the old-name view and refusing an occupied destination. Structured links must
+keep their working directory: [WinQuake's startup](https://github.com/id-Software/Quake/blob/master/WinQuake/sys_win.c)
+derives its resource base from it. Unknown formats remain untouched.
+
+The supplied Resource Kit was read in place, read-only, at
+`wrkc07_3.htm:12–52` and `wrkc10_7.htm:57–96`: distinct profile contents,
+case-preserving lookup and allocated unique short names agree with these
+choices. No media or book text is copied. Registry strings remain projections
+of the broker's retained credential, never profile authority. The linked
+Shell Folders history page returned HTTP 403 during this follow-up; no new
+claim depends on retrieving it.
+
+### Follow-up implementation and handoff
+
+- `users_profile_at` accepts the committed root. The old G32 caller also uses
+  that root in a native session, preserving the allocation across login/uid
+  changes. Native preparation creates the native folder set and Settings
+  paths. A G32 database cannot select another native account's profile.
+- `sectest` accepts both committed root shapes, enumerates the corresponding
+  parent, checks complete path components and accommodates the 40-byte
+  allocated folder name in its diagnostic buffer.
+- The broker fixture selects a native profile through `rb_exchange`, checks
+  the SID branch and personal/common registry projections, writes, flushes
+  and reopens the hive, and checks isolation. Its login differs from its
+  allocated folder deliberately.
+- The Python move oracle relocates only the managed file
+  `<old>/Documents/recent.lst` to `<new>/Recent/recent.lst`. An occupied target
+  blocks the plan. A directory with that name stays ordinary Documents data.
+  Its exact old-name view and inverse operation are retained.
+- `acct_store_allocations` publishes a private CTBL containing uid-sorted
+  revision-1 CAFR records through `acct_blob_write` (the existing protected
+  `.new`/`.bak` forward recovery protocol). Both ownership-changing and local
+  ACCOUNT intents update it before dropping their recovery intent; startup
+  validates it before setting availability. Original login/folder/actual SFN,
+  old-root spelling, key and SID stay reserved after rename/deletion. Current
+  account digest/generation and retirement OWNER stamps are refreshed.
+  Reopening an unchanged generation does not republish it. Invalid metadata,
+  alias conflicts and reused keys fail closed. This is private ACCOUNT
+  storage, not a CBND selector or new credential authority.
+- New records get their alias from native file-info. The FAT code's
+  `alias_decode` applies NTRes presentation case; the adapter reverses that
+  ASCII case presentation to recover raw uppercase SFN bytes. It never
+  chooses or predicts an alias number. The Microsoft
+  [FAT specification](https://academy.cba.mit.edu/classes/networking_communications/SD/FAT.pdf)
+  defines the 11 raw bytes and padding (its table calls DIR_NTRes reserved).
+  [Linux's upstream short-name display code](https://github.com/torvalds/linux/blob/master/fs/fat/dir.c)
+  independently distinguishes stored short bytes from case presentation.
+  This adapter reverses CiukiOS's existing decoder; it makes no new claim
+  about Windows 98's use of reserved bits.
+- The production OWNER adapter reads the sealed marker and calls
+  `acct_profile_fixup_at` through the native tree adapter when it first
+  records a materialized native profile. That adapter calls `nl_fix_tree`
+  and `nl_fix_recent_file`. A live target session is refused before first
+  publication. Unknown link formats and external paths remain unchanged;
+  directory/read/size/depth errors block publication.
+- Managed rewrites retain bounded `.nlb` before-images and before/after
+  hashes; an incomplete candidate can be retried, and a missing original can
+  be recovered from its sidecar. `nl_fix_rollback_file` restores only a file
+  whose current hash is the recorded result (or already the before-image).
+  A user edit returns ESTALE and is preserved. Partial/corrupt sidecars are
+  retained as errors. The adapter does not claim that ordinary FAT rename
+  is atomic or that these host cases qualify kernel sector recovery.
+
+The parallel kernel executor is absent from this checkpoint. Its planner
+must carry the same recent-file exception, and its precommit/inverse/finalize
+steps must coordinate the managed rewrites and retained sidecars. The code
+here supplies an actual pre-availability ACCOUNT caller and tested file
+adapters; that does not prove the executor's before-selector ordering. The
+lead must retain recovery/admission gates until the combined transaction is
+qualified. Historical retired roots without an earlier CAFR stay reserved
+by OWNER; an original login or SFN is never invented from a uid. A retained
+G32 profile still at a legacy root is recorded only after native relocation.
+
+No public SDK header/ABI record changed and no `.c` file was vendored or
+included. Exact commands, stock sanitizer limitations and the inventory
+handoff are in `build/codex/fx-layout-l5-report.md`.

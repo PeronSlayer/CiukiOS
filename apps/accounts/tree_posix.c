@@ -13,6 +13,11 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "profile_fixup.h"
+#include "profile_names.h"
+#ifdef __i386__
+#include <ciuki/fileinfo.h>
+#endif
 
 static int valid(const char *path)
 { return path && path[0]=='/' && strlen(path)<520 && !strstr(path,"/../") && !strstr(path,"/./"); }
@@ -109,10 +114,31 @@ static int t_sync(void *ctx, const char *path)
     if (close(fd) && !e) e=-errno;
     return e;
 }
+static int t_short_name(void *ctx,const char *path,uint8_t out[11])
+{
+    (void)ctx;
+    if(!valid(path)) return -EINVAL;
+#ifdef __i386__
+    struct ciuki_file_info info;
+    if(ciuki_file_info_get(path,&info)) return -errno;
+    if(!(info.mask&CIUKI_FILE_INFO_SHORT_NAME) || !memchr(info.short_name,0,sizeof(info.short_name))) return -EIO;
+    return acct_profile_short_raw(info.short_name,out)?0:-EIO;
+#else
+    (void)out;return -ENOSYS; /* Linux cannot attest an actual FAT alias. */
+#endif
+}
+static int t_profile_fixup(void *ctx,const char *root,const char *marker,size_t bytes)
+{
+    (void)ctx;struct nl_fix_report report={0};
+    int e=acct_profile_fixup_at(root,root,marker,bytes,&report);
+    if(e || report.modified) fprintf(stderr,"[accounts] native links modified=%u failed=%u error=%d\n",report.modified,report.failed,e);
+    return e;
+}
 int acct_tree_posix(struct acct_tree_io *out)
 {
     if (!out) return -EINVAL;
     *out=(struct acct_tree_io){ .ctx=NULL, .inspect=t_stat, .mkdir=t_mkdir, .list=t_list, .read=t_read,
-        .write=t_write, .rename=t_rename, .remove=t_remove, .rmdir=t_rmdir, .sync=t_sync };
+        .write=t_write, .rename=t_rename, .remove=t_remove, .rmdir=t_rmdir, .sync=t_sync,
+        .short_name=t_short_name, .profile_fixup=t_profile_fixup };
     return 0;
 }

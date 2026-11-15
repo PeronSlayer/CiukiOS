@@ -63,6 +63,7 @@ int acct_service_resume(struct acct_service *s)
     s->store.firstboot_step=ACCT_BOOT_RECOVER;
     int e = s->store.owner.authenticate(s->store.owner.ctx);
     if (!e) e = acct_store_recover(&s->store, &s->db);
+    if (!e) e = acct_store_allocations(&s->store, &s->db);
     if (!e && !pictures_valid(&s->store.kernel, &s->db)) e = -EIO;
     if (!e) e=acct_results_open(s);
     if (!e) s->available = 1;

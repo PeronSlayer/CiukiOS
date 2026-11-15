@@ -14,7 +14,8 @@
  * arguments, show state, hotkey and the v4 target identity are never
  * touched: a link's argument tail is the program's own data, and the
  * identity names the moved object itself.
- * No migration calls this yet; the lead installs it with the L6 coordinator.
+ * The ACCOUNT native-profile adapter calls the tree and recent-list adapters
+ * before admitting its first native session.
  * Matching follows Microsoft "Naming Files, Paths, and Namespaces": whole
  * components, case-insensitive, '/' and '\\' equivalent. */
 #ifndef CIUKI_LINK_FIXUP_H
@@ -30,6 +31,15 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+static inline int nl_fix_lstat(const char *path,struct stat *st)
+{
+#if defined(__i386__) && defined(__CIUKIOS__)
+    /* Native FAT has no symlink object or lstat SDK entry point. */
+    return stat(path,st);
+#else
+    return lstat(path,st);
+#endif
+}
 /* Both roots are native absolute spellings ("/Windows/Profiles/u00000001",
  * "/CiukiOS/Users/Alice") on the system volume, without a trailing slash. */
 struct nl_fix_map { const char *old_root, *new_root; };
@@ -140,31 +150,17 @@ static inline int nl_fix_recent(const struct nl_fix_map *map,unsigned count,cons
     if(out_n) *out_n=used;
     return modified;
 }
-/* ---- File adapters (POSIX). The replacement is written beside the file,
- * synced and renamed over it, so a power cut leaves the old or the new
- * record, never a partial one. NOTICE receives every modified (FIELDS>0:
+/* ---- File adapters (POSIX). Retain a checksummed before-image and desired
+ * result hash, then sync the candidate and its directory before replacement.
+ * The drained coordinator owns namespace recovery/admission; fsync/rename
+ * alone is not a crash-atomic FAT transaction. NOTICE receives every modified (FIELDS>0:
  * the NL_FIX_* mask, or the line count of a recent list) and every failed
  * (FIELDS<0: -errno) file; untouched files are only counted. */
 typedef void (*nl_fix_notice)(void *context,const char *path,int fields);
 #define NL_FIX_TEMPORARY ".nlf"
 #define NL_FIX_DEPTH 16u
 #define NL_FIX_RECENT_BYTES 8192u
-static inline int nl_fix_replace(const char *path,const void *bytes,size_t n)
-{
-    char temporary[1024];
-    int w=snprintf(temporary,sizeof(temporary),"%s%s",path,NL_FIX_TEMPORARY);
-    if(w<0 || (size_t)w>=sizeof(temporary)) return -ENAMETOOLONG;
-    struct stat st; mode_t mode=!stat(path,&st) ? st.st_mode&0777 : 0600;
-    int fd=open(temporary,O_WRONLY|O_CREAT|O_TRUNC,mode);
-    if(fd<0) return -errno;
-    int error=0; size_t done=0;
-    while(done<n) { ssize_t r=write(fd,(const char *)bytes+done,n-done); if(r<=0) { error=r ? -errno : -EIO; break; } done+=(size_t)r; }
-    if(!error && fsync(fd)) error=-errno;
-    if(close(fd) && !error) error=-errno;
-    if(!error && rename(temporary,path)) error=-errno;
-    if(error) (void)unlink(temporary);
-    return error;
-}
+#include "link_fixup_store.h"
 static inline void nl_fix_count(struct nl_fix_report *report,nl_fix_notice notice,void *context,const char *path,int result)
 {
     if(report) { report->examined++; if(result>0) report->modified++; else if(result<0) report->failed++; else report->untouched++; }
@@ -173,6 +169,7 @@ static inline void nl_fix_count(struct nl_fix_report *report,nl_fix_notice notic
 /* One link file; returns the NL_FIX_* mask, 0 or -errno. */
 static inline int nl_fix_link_file(const struct nl_fix_map *map,unsigned count,const char *path)
 {
+    int recovery=nl_fix_restore_missing(path);if(recovery) return recovery;
     uint8_t *buffer=malloc(2*DESK_LINK_BYTES+1); if(!buffer) return -ENOMEM;
     int result=0,fd=open(path,O_RDONLY);
     if(fd<0) { result=-errno; free(buffer); return result; }
@@ -191,6 +188,7 @@ static inline int nl_fix_link_file(const struct nl_fix_map *map,unsigned count,c
 /* The recent list at PATH; returns the number of rewritten lines, 0 or -errno. */
 static inline int nl_fix_recent_file(const struct nl_fix_map *map,unsigned count,const char *path,size_t line_cap)
 {
+    int recovery=nl_fix_restore_missing(path);if(recovery) return recovery;
     char *buffer=malloc(3*NL_FIX_RECENT_BYTES); if(!buffer) return -ENOMEM;
     int result=0,fd=open(path,O_RDONLY);
     if(fd<0) { result=errno==ENOENT ? 0 : -errno; free(buffer); return result; }
@@ -213,18 +211,37 @@ static inline int nl_fix_recent_file(const struct nl_fix_map *map,unsigned count
 static inline int nl_fix_tree(const struct nl_fix_map *map,unsigned count,const char *directory,unsigned depth,
                               struct nl_fix_report *report,nl_fix_notice notice,void *context)
 {
-    if(depth>NL_FIX_DEPTH) return -ELOOP;
+    if(depth>NL_FIX_DEPTH) return -E2BIG;
+    struct stat parent;
+    if(nl_fix_lstat(directory,&parent)) return -errno;
+    if(!S_ISDIR(parent.st_mode)) return -ENOTDIR;
     DIR *dir=opendir(directory); if(!dir) return -errno;
     char *child=malloc(1024); if(!child) { closedir(dir); return -ENOMEM; }
     int error=0; struct dirent *entry;
-    while(!error && (entry=readdir(dir))) {
+    while(!error) {
+        errno=0;entry=readdir(dir);
+        if(!entry) { if(errno) error=-errno;break; }
         const char *name=entry->d_name; size_t n=strlen(name);
         if(!strcmp(name,".") || !strcmp(name,"..")) continue;
         int w=snprintf(child,1024,"%s/%s",directory,name);
         if(w<0 || w>=1024) { nl_fix_count(report,notice,context,directory,-ENAMETOOLONG); continue; }
-        struct stat st; if(lstat(child,&st)) continue;
-        if(S_ISDIR(st.st_mode)) { error=nl_fix_tree(map,count,child,depth+1,report,notice,context); if(error==-ELOOP) error=0; continue; }
-        if(!S_ISREG(st.st_mode) || n<5 || strcasecmp(name+n-4,".lnk")) continue;
+        struct stat st;
+        if(nl_fix_lstat(child,&st)) { nl_fix_count(report,notice,context,child,-errno);continue; }
+        if(st.st_dev!=parent.st_dev) { nl_fix_count(report,notice,context,child,-EXDEV);continue; }
+        if(S_ISDIR(st.st_mode)) {
+            int nested=nl_fix_tree(map,count,child,depth+1,report,notice,context);
+            if(nested) nl_fix_count(report,notice,context,child,nested);
+            continue;
+        }
+        if(!S_ISREG(st.st_mode)) continue;
+        if(n>8 && !strcasecmp(name+n-8,".lnk" NL_FIX_BACKUP)) {
+            size_t k=strlen(child)-strlen(NL_FIX_BACKUP);child[k]=0;
+            struct stat current;
+            if(nl_fix_lstat(child,&current) && errno==ENOENT)
+                nl_fix_count(report,notice,context,child,nl_fix_link_file(map,count,child));
+            continue;
+        }
+        if(n<5 || strcasecmp(name+n-4,".lnk")) continue;
         nl_fix_count(report,notice,context,child,nl_fix_link_file(map,count,child));
     }
     free(child); closedir(dir);

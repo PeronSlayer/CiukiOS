@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 #include "users.h"
+#include "profile_path.h"
+#include "../../src/shared/native_locations.h"
 #include <ciuki/sha256.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 void users_erase(void *p,size_t n)
@@ -132,16 +135,35 @@ int users_decode(struct users_db *db,const unsigned char *in,size_t n)
     }
     return 0;
 }
+int users_profile_at(struct user_profile *p,const char *name,const char *root)
+{
+    memset(p,0,sizeof(*p));
+    const char *tail=profile_path_tail(root);
+    if (!tail || *tail || strlen(root)>=64) return -EINVAL;
+    int native=nl_location_native_path(root);
+    if (!native && strncmp(root,"/Windows/Profiles/",18)) return -EINVAL;
+    snprintf(p->name,sizeof(p->name),"%s",name);
+    snprintf(p->root,sizeof(p->root),"%s",root);
+    snprintf(p->documents,sizeof(p->documents),"%s%s",root,nl_name_profile_suffix(6,native));
+    snprintf(p->desktop,sizeof(p->desktop),"%s%s",root,nl_name_profile_suffix(5,native));
+    snprintf(p->programs,sizeof(p->programs),"%s%s",root,nl_name_profile_suffix(13,native));
+    snprintf(p->settings,sizeof(p->settings),"%s%s",root,native?"/Settings/desktop.cfg":"/desktop.cfg");
+    snprintf(p->temporary,sizeof(p->temporary),"%s%s",root,native?"/Settings/desktop.new":"/desktop.new");
+    return 0;
+}
 void users_profile(struct user_profile *p,const char *name,uint32_t id,unsigned flags)
 {
+    /* A kernel session keeps its committed native root even when an old
+     * G32 caller supplies a local uid or selects its default profile. This
+     * selects locations only; it cannot change the kernel credential. */
+    const char *committed=getenv("USERPROFILE");
+    if(nl_location_native_path(committed)) { (void)users_profile_at(p,name,committed);return; }
     memset(p,0,sizeof(*p)); snprintf(p->name,sizeof(p->name),"%s",name);
     if (id && (flags&USERS_PROFILES)) {
-        snprintf(p->root,sizeof(p->root),"/Windows/Profiles/u%08x",id);
-        snprintf(p->documents,sizeof(p->documents),"/Windows/Profiles/u%08x/Documents",id);
-        snprintf(p->desktop,sizeof(p->desktop),"/Windows/Profiles/u%08x/Documents/Desktop",id);
-        snprintf(p->programs,sizeof(p->programs),"/Windows/Profiles/u%08x/Start Menu/Programs",id);
-        snprintf(p->settings,sizeof(p->settings),"/Windows/Profiles/u%08x/desktop.cfg",id);
-        snprintf(p->temporary,sizeof(p->temporary),"/Windows/Profiles/u%08x/desktop.new",id);
+        /* G32's historical, pre-kernel identity model is layout-0-only.
+         * There is no native root allocation in this local model. */
+        char root[64]; snprintf(root,sizeof(root),"/Windows/Profiles/u%08x",id);
+        (void)users_profile_at(p,name,root);
     } else {
         strcpy(p->documents,"/Documents"); strcpy(p->desktop,"/Documents/Desktop");
         strcpy(p->programs,"/Windows/Start Menu/Programs");

@@ -7,6 +7,7 @@
  * attempted check met its expectation.
  * SPDX-License-Identifier: MIT */
 #include "sectest_model.h"
+#include "sectest_profile.h"
 #include <ciuki/abi.h>
 #include <ciuki/recovery.h>
 #include <ciuki/registry.h>
@@ -45,28 +46,29 @@ static int scratch_file(const char *path)
     if (unlink(path) && !e) e = fail_errno();
     return e;
 }
-/* USERPROFILE is the kernel launch's committed root (/Windows/Profiles/
- * u%08x, sec-user-05); TMPDIR and HOME must lie inside it. */
+/* USERPROFILE is the kernel launch's committed root of either layout;
+ * TMPDIR and HOME must lie inside it. */
 static int inside(const char *path, const char *root)
 {
-    size_t n = strlen(root);
-    return path && !strncmp(path, root, n) && path[n] == '/' && !strstr(path, "/..");
+    return st_profile_inside(path,root);
 }
 static const char *profile_root(void)
 {
     const char *p = getenv("USERPROFILE");
     if (!p || !*p) p = getenv("CIUKI_PROFILE");
-    return p && *p ? p : NULL;
+    return st_profile_parent(p) ? p : NULL;
 }
 static int environment(void *ctx, char *leaf, size_t size)
 {
     (void)ctx;
-    const char *root = getenv("USERPROFILE");
-    if (!root || strncmp(root, "/Windows/Profiles/", 18) || !root[18] || strchr(root + 18, '/')) {
+    const char *root = profile_root();
+    const char *parent=st_profile_parent(root);
+    if (!parent) {
         snprintf(leaf, size, "-");
         return -ENOENT;
     }
-    snprintf(leaf, size, "%s", root + 18);
+    int n=snprintf(leaf,size,"%s",root+strlen(parent)+1);
+    if(n<0 || (size_t)n>=size) return -ENAMETOOLONG;
     return inside(getenv("TMPDIR"), root) && inside(getenv("HOME"), root) ? 0 : -EINVAL;
 }
 /* A file in the account's private TEMP (TMPDIR inside the profile, sec-user-05),
@@ -81,22 +83,21 @@ static int own_profile(void *ctx)
     if (snprintf(path, sizeof(path), "%s/SECTEST.TMP", temp) >= (int)sizeof(path)) return -ENAMETOOLONG;
     return scratch_file(path);
 }
-/* Another account's private root under /Windows/Profiles (K-Q1 u%08x names);
+/* Another account's private root in the current layout;
  * the caller's own root is recognised by its path, not by a uid spelling. */
 static int other_profile(void *ctx)
 {
     (void)ctx;
     const char *mine = profile_root();
-    DIR *d = opendir("/Windows/Profiles");
+    const char *parent=st_profile_parent(mine);
+    if (!parent) return -ENOENT;
+    DIR *d = opendir(parent);
     if (!d) return fail_errno();
-    char path[96]; int found = 0;
+    char path[128]; int found = 0;
     for (struct dirent *e; !found && (e = readdir(d));) {
         const char *n = e->d_name;
-        if ((n[0] != 'u' && n[0] != 'U') || strlen(n) != 9) continue;
-        int hex = 1;
-        for (unsigned i = 1; i < 9; i++) hex &= (n[i] >= '0' && n[i] <= '9') || (n[i] >= 'a' && n[i] <= 'f') || (n[i] >= 'A' && n[i] <= 'F');
-        if (!hex) continue;
-        snprintf(path, sizeof(path), "/Windows/Profiles/%s", n);
+        int length=snprintf(path,sizeof(path),"%s/%s",parent,n);
+        if (length<0 || (size_t)length>=sizeof(path) || !st_profile_parent(path)) continue;
         if (mine && !strcasecmp(path, mine)) continue;
         found = 1;
     }

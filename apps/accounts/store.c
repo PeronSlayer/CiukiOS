@@ -4,6 +4,7 @@
 #include <ciuki/sha256.h>
 #include <errno.h>
 #include <stdio.h>
+#include "allocation_store.inc"
 
 #define DB "accounts.db"
 #define NEW "accounts.db.new"
@@ -310,7 +311,9 @@ static int run_intent(struct acct_store *s, struct acct_store_workspace *w)
         if(!e) e=s->io.rename(s->io.ctx,NEW,DB);
         if(!e) e=s->io.flush(s->io.ctx,DB); if(!e) e=s->io.barrier(s->io.ctx); if(e) return e;
     }
-    e=bindings(s,&w->next); if(!e) e=advance_boot(s,w,ACCT_CONSUMED);
+    e=bindings(s,&w->next);
+    if(!e) e=acfr_store(s,&w->next,&w->r);
+    if(!e) e=advance_boot(s,w,ACCT_CONSUMED);
     if(!e) e=marker(s,w,"acct.done",1);
     if(!e) e=cleanup(s,w);
     return e;
@@ -528,7 +531,8 @@ static int local_run(struct acct_store *s, struct acct_store_workspace *w)
     if(b.state!=ACCT_CONSUMED || (b.accounts_generation!=old && b.accounts_generation!=w->next.generation) ||
         memcmp(b.sid,w->next.sid,12) || ((b.flags&4) && !(w->next.flags&4))) return -EIO;
     b.transaction=b.accounts_generation=w->next.generation; b.next_uid=w->next.next_uid; b.flags|=w->next.flags&4;
-    e=acct_boot_write(s,&b);
+    e=acct_store_allocations(s,&w->next);
+    if(!e) e=acct_boot_write(s,&b);
     if(!e) e=rm(s,BAK); if(!e) e=rm(s,NEW);
     if(!e) e=s->io.barrier(s->io.ctx);
     if(!e) e=rm(s,"accounts.local");

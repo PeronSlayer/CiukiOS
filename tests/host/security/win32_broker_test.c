@@ -91,7 +91,9 @@ static unsigned hive_file(const char *name,int create){for(unsigned i=0;i<8;i++)
 static int hive_read(void *p,const char *name,uint8_t **out,size_t *n){(void)p;unsigned i=hive_file(name,0);if(i==8)return 0;
     *n=hive_files[i].size;*out=malloc(*n);assert(*out);memcpy(*out,hive_files[i].bytes,*n);return 1;}
 static int hive_write(void *p,const char *name,const void *v,size_t n){(void)p;if(hive_fail)return -EIO;
-    assert(!strncmp(name,"/System/Security/Registry/Machine/",34)||!strncmp(name,"/Windows/Profiles/u000003e8/Settings/Registry/",45));
+    assert(!strncmp(name,"/System/Security/Registry/Machine/",34)||!strncmp(name,"/Windows/Profiles/u000003e8/Settings/Registry/",45)||
+           !strncmp(name,"/CiukiOS/Users/Original-000003e8/Settings/Registry/",
+                    sizeof("/CiukiOS/Users/Original-000003e8/Settings/Registry/")-1));
     unsigned i=hive_file(name,1);assert(i<8);uint8_t *copy=malloc(n);assert(copy);memcpy(copy,v,n);free(hive_files[i].bytes);
     hive_files[i].bytes=copy;hive_files[i].size=n;hive_writes++;return 0;}
 static int hive_patch(void *p,const char *name,size_t at,const void *v,size_t n){(void)p;unsigned i=hive_file(name,0);
@@ -275,7 +277,49 @@ static void win32_cases(void)
     puts("H07 SIGTERM: bounded stop retries, persistent failure preserves dirty state, later recovery permits teardown PASS");
     mutation_fallback(slot);transport_cases(slot);rb_destroy(&broker);wr_destroy(&s);
     for(unsigned i=0;i<8;i++)free(hive_files[i].bytes);
+    memset(hive_files,0,sizeof(hive_files));
     puts("H07 Win32: retained rights, HKCU, .DEFAULT/foreign HKU, connection handles and machine admin admission PASS");
+}
+static void expect_folder(struct wr_server *s,int hive,const char *path,const char *name,unsigned type,const char *text)
+{
+    struct wr_key *k=wr_walk(s,hive,path);assert(k);
+    struct wr_value *v=k->values;while(v&&strcmp(v->name,name))v=v->next;
+    assert(v&&v->type==type&&v->bytes==2*(strlen(text)+1));
+    for(size_t i=0;i<=strlen(text);i++)assert(v->data[2*i]==(uint8_t)text[i]&&!v->data[2*i+1]);
+}
+static void native_profile_cases(void)
+{
+    struct rb_identity saved=f.peer[0];
+    strcpy(f.peer[0].profile,"/CiukiOS/Users/Original-000003e8");strcpy(f.peer[0].name,"Renamed");
+    f.peer[0].groups[0]=545;
+    struct wr_server s;struct wr_io io={NULL,hive_read,hive_write,hive_patch,hive_sync,hive_log};
+    assert(wr_init_secure(&s,&io,0));
+    struct rb_authority a=authority();struct rb_storage storage={.context=&f,.read=storage_read,.write=storage_write};
+    assert(!rb_init(&broker,&a,&storage,&s));unsigned slot;assert(!rb_connect(&broker,1,&slot));
+    struct w32r_reply r=w32_call(slot,W32R_OPEN,W32R_HKCU,"",0x20019,NULL,0);assert(!r.error);
+    assert(!strcmp(s.user_path,f.peer[0].profile)&&!strcmp(s.user_name,"Renamed")&&
+           !strcmp(s.user_branch,"S-1-5-21-1-2-3-1000"));
+    const char *personal="S-1-5-21-1-2-3-1000\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders";
+    const char *expand="S-1-5-21-1-2-3-1000\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders";
+    expect_folder(&s,1,personal,"Desktop",1,"C:\\CiukiOS\\Users\\Original-000003e8\\Desktop");
+    expect_folder(&s,1,personal,"AppData",1,"C:\\CiukiOS\\Users\\Original-000003e8\\AppData\\Roaming");
+    expect_folder(&s,1,expand,"Desktop",2,"%USERPROFILE%\\Desktop");
+    expect_folder(&s,0,"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders",
+                  "Common Desktop",1,"C:\\CiukiOS\\Shared\\Desktop");
+    r=w32_call(slot,W32R_CREATE,W32R_HKCU,"Preferences",0xf003f,NULL,0);assert(!r.error);
+    r=w32_call(slot,W32R_SET,r.key,"",0,"native",7);assert(!r.error);
+    assert(!rb_flush(&broker));
+    unsigned writes=hive_writes;
+    rb_disconnect(&broker,slot);rb_destroy(&broker);wr_destroy(&s);
+    assert(wr_init_secure(&s,&io,0));assert(!rb_init(&broker,&a,&storage,&s));assert(!rb_connect(&broker,1,&slot));
+    r=w32_call(slot,W32R_OPEN,W32R_HKCU,"Preferences",0x20019,NULL,0);assert(!r.error);
+    expect_folder(&s,1,personal,"Desktop",1,"C:\\CiukiOS\\Users\\Original-000003e8\\Desktop");
+    assert(hive_writes==writes); /* reopen does not republish projections */
+    r=w32_call(slot,W32R_OPEN,W32R_HKU,".DEFAULT",0x20019,NULL,0);assert(r.error==5);
+    rb_disconnect(&broker,slot);rb_destroy(&broker);wr_destroy(&s);f.peer[0]=saved;
+    for(unsigned i=0;i<8;i++)free(hive_files[i].bytes);
+    memset(hive_files,0,sizeof(hive_files));
+    puts("L5 native broker: retained root, renamed login, SID hive, personal/common projections, persistence and isolation PASS");
 }
 static int jr_read(void *p,unsigned s,uint32_t uid,uint8_t **out,size_t *n){struct boundary *b=p;(void)s;(void)uid;if(!b->journal)return -ENOENT;*out=malloc(b->journal_size);assert(*out);memcpy(*out,b->journal,b->journal_size);*n=b->journal_size;return 0;}
 static int jr_write(void *p,unsigned s,uint32_t uid,const void *v,size_t n){struct boundary *b=p;(void)s;(void)uid;if(++b->step==b->cut)return -EIO;uint8_t *data=malloc(n);assert(data);memcpy(data,v,n);free(b->journal);b->journal=data;b->journal_size=n;return 0;}
@@ -330,7 +374,7 @@ int main(void){
     for(unsigned i=0;i<3;i++){f.live[i]=1;f.peer[i]=(struct rb_identity){.uid=1000+i,.session=1+i,.groups={545},.group_count=1,.process_generation=1,.machine_sid={1,2,3},.volume=42,.account_generation=1};}
     for(unsigned i=0;i<2;i++){struct rt *t=reg_tree_new(i?"Programs":"System");assert(t);f.roots[i]=reg_serialise(t,NULL,&f.lengths[i]);assert(f.roots[i]);reg_tree_free(t);}
     struct rb_authority a=authority();struct rb_storage s={.context=&f,.read=storage_read,.write=storage_write};
-    assert(!rb_init(&broker,&a,&s,NULL));native_cases();win32_cases();rb_destroy(&broker);restart_cases();
+    assert(!rb_init(&broker,&a,&s,NULL));native_cases();win32_cases();rb_destroy(&broker);native_profile_cases();restart_cases();
     free(f.user_file);
     for(unsigned i=0;i<2;i++)free(f.roots[i]);for(unsigned i=0;i<3;i++)assert(!f.refs[i]);
     puts("H07 broker production: PASS");return 0;

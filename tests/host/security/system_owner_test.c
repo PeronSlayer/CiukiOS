@@ -287,7 +287,7 @@ static int t_remove(void *ctx, const char *path)
 static int t_rmdir(void *ctx, const char *path)
 { (void)ctx; char p[FS_PATH_BYTES]; int e=native(path,p); return e?e:vfs_rmdir(&service_table,p); }
 static int t_sync(void *ctx, const char *path) { (void)ctx; (void)path; return vfs_flush_drive(&service_table,2); }
-static const struct acct_tree_io service_tree={ NULL, t_stat, t_mkdir, t_list, t_read, t_write, t_rename, t_remove, t_rmdir, t_sync };
+static const struct acct_tree_io service_tree={ NULL, t_stat, t_mkdir, t_list, t_read, t_write, t_rename, t_remove, t_rmdir, t_sync, NULL, NULL };
 
 /* acct_io: plain names below /System/Security or absolute staging names. */
 static int io_path(const char *name, char out[FS_PATH_BYTES])

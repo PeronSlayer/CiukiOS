@@ -6,8 +6,10 @@
  * real directory tree.
  */
 #define _DEFAULT_SOURCE
+#include "../desktop/replay_base.h"
 #include "fake.h"
 #include "production.h"
+#include "profile_names.h"
 #include "kernel_sys.h"
 #include "wire.h"
 #include "users.h"
@@ -22,6 +24,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../../../apps/accounts/profile_fixup.h"
 
 /* owner_kernel.c's transport is never reached: staging uses the tree only. */
 int acct_sys_security(struct ciuki_security_args *a, const void *in, uint32_t in_bytes, void *out, uint32_t out_bytes)
@@ -87,6 +90,10 @@ static int list_taken(void *ctx, const char *root)
 }
 static void helper(void)
 {
+    uint8_t raw[11];
+    assert(acct_profile_short_raw("alice~7",raw) && !memcmp(raw,"ALICE~7    ",11));
+    assert(acct_profile_short_raw("guest",raw) && !memcmp(raw,"GUEST      ",11));
+    assert(!acct_profile_short_raw("too-long-name",raw) && !acct_profile_short_raw("a..b",raw));
     char root[64], want[64];
     /* Layout 0: the exact bytes of the former writers, padded, no provider call. */
     static const uint32_t uids[]={0,1,500,501,1000,0x3e9,0xabcdef01,0xfffffffe};
@@ -150,7 +157,7 @@ static void profile_reply(struct acct_service *s, uint32_t uid, const char *root
     char documents[96]; snprintf(documents,sizeof(documents),"%s/Documents",root);
     assert(!strcmp((const char *)r.body+32,root) && !strcmp((const char *)r.body+96,documents));
 }
-static void first_boot(void)
+static void first_boot(const char *output)
 {
     struct fake f; fake_init(&f); f.layout=1; struct acct_service s; fake_boot(&f,&s);
     assert(s.available && s.db.count==3 && acct_store_layout(&s.store)==1);
@@ -221,6 +228,29 @@ static void first_boot(void)
     /* No two records, live or retired, share a folder. */
     for (unsigned i=0;i<f.profile_count;++i) for (unsigned j=0;j<i;++j)
         assert(!acct_root_equal(f.profiles[i].root,f.profiles[j].root));
+    static uint8_t table[512*33];size_t table_bytes=0;uint64_t sequence=0;
+    assert(!acct_blob_read(&s.store,"allocations",table,sizeof(table),&table_bytes,&sequence));
+    assert(table_bytes==512*(f.profile_count+1) && !memcmp(table,"CTBL",4) && a64(table+16)==sequence);
+    assert(!memcmp(table+64,"CAFR",4) && a32(table+68)==f.profile_count);
+    uint32_t previous=0;
+    for(unsigned i=0;i<a32(table+68);i++) {
+        const uint8_t *row=table+512*(i+1);uint32_t uid=a32(row+64);
+        assert(uid>previous && !memcmp(row,"CAFR",4));previous=uid;
+        assert(!strcmp((const char *)row+192,root_of(&f,uid)) && !memcmp(row+96,s.db.sid,12));
+        assert(a32(row+68)==(retired(&f,uid)?2:1) && a64(row+88)==s.db.generation);
+        for(unsigned j=0;j<f.profile_count;j++) if(f.profiles[j].uid==uid)
+            assert(a64(row+72)==f.profiles[j].key && a64(row+80)==f.profiles[j].generation);
+        if(uid==alice) assert(!strcmp((const char *)row+108,"Alice") && !strcmp((const char *)row+140,"Alice"));
+    }
+    assert(!acct_store_allocations(&s.store,&s.db));uint64_t unchanged=0;
+    assert(!acct_blob_read(&s.store,"allocations",table,sizeof(table),&table_bytes,&unchanged) && unchanged==sequence);
+    if(output) { FILE *file=fopen(output,"wb");assert(file && fwrite(table,1,table_bytes,file)==table_bytes && !fclose(file)); }
+    for(unsigned i=0;i<FAKE_FILES;i++) if(!strcmp(f.files[i].name,"allocations")) {
+        uint8_t saved=f.files[i].data[64+512+140];f.files[i].data[64+512+140]^=1;
+        assert(acct_store_allocations(&s.store,&s.db)==-EIO);
+        assert(f.files[i].data[64+512+140]==(uint8_t)(saved^1)); /* corrupt evidence is retained */
+        f.files[i].data[64+512+140]=saved;
+    }
     acct_service_close(&s); fake_destroy(&f);
     puts("PASS layout 1: built-in accounts, stored spelling, device and collision suffixes, refused occupied fallback, rename keeps folder, no retired root reused, 31-byte login");
 }
@@ -351,7 +381,11 @@ static int t_rmdir(void *c, const char *path)
 { (void)c; char p[1024]; if (host(path,p)) return -ENAMETOOLONG; return rmdir(p)?-errno:0; }
 static int t_sync(void *c, const char *path)
 { (void)c; int d=0; uint64_t s=0; return t_inspect(0,path,&d,&s); }
-static const struct acct_tree_io tree={ NULL, t_inspect, t_mkdir, t_list, t_read, t_write, t_rename, t_remove, t_rmdir, t_sync };
+static int t_short(void *c,const char *path,uint8_t out[11])
+{ (void)c;assert(!strcmp(path,"/CiukiOS/Users/Alice"));memcpy(out,"ALICE~7    ",11);return 0; }
+static int t_fixup(void *c,const char *path,const char *marker,size_t bytes)
+{ (void)c;char directory[1024];assert(!host(path,directory));return acct_profile_fixup_at(directory,path,marker,bytes,NULL); }
+static const struct acct_tree_io tree={ NULL, t_inspect, t_mkdir, t_list, t_read, t_write, t_rename, t_remove, t_rmdir, t_sync, t_short, t_fixup };
 static int is_directory(const char *format, ...) __attribute__((format(printf,1,2)));
 static int is_directory(const char *format, ...)
 {
@@ -433,14 +467,40 @@ static void staging(const char *base)
     int d=1; uint64_t size=0;
     assert(!t_inspect(0,"/System/Security/Staging/g0000000000000008/p000003e8/data.txt",&d,&size) && !d && size==3);
     assert(entries("/System/Security/Staging/g0000000000000008/p000003e8")==1);
+    /* The production OWNER adapter reads the sealed marker, preserves the
+     * provider's actual SFN and calls the native-profile format adapters. */
+    static const char *const locations[]={"/CiukiOS/Users","/CiukiOS/Users/Alice","/CiukiOS/Users/Alice/Desktop",
+        "/CiukiOS/Users/Alice/Recent","/System/Update"};
+    for(unsigned i=0;i<sizeof(locations)/sizeof(*locations);i++) assert(!t_mkdir(NULL,locations[i]));
+    static const char marker[]="CIUKI-NATIVE-LAYOUT 1\n"
+        "view\t/Windows/Profiles/u000003e8/Documents/Desktop\t/CiukiOS/Users/Alice/Desktop\n"
+        "view\t/Windows/Profiles/u000003e8\t/CiukiOS/Users/Alice\nend\n";
+    assert(!t_write(NULL,"/System/Update/NATIVE.LAY",0,marker,sizeof(marker)-1));
+    struct desk_launch_record record={.show=1};strcpy(record.label,"Game");
+    strcpy(record.target,"/Windows/Profiles/u000003e8/Documents/game.exe");
+    strcpy(record.directory,"/Windows/Profiles/u000003e8/Documents");
+    uint8_t encoded[DESK_LINK_BYTES];unsigned encoded_bytes=desk_link_encode(&record,encoded,sizeof(encoded));assert(encoded_bytes);
+    assert(!t_write(NULL,"/CiukiOS/Users/Alice/Desktop/Game.lnk",0,encoded,encoded_bytes));
+    uint8_t alias[11];char old_root[64];
+    assert(!owner.profile_names(owner.ctx,"/CiukiOS/Users/Alice",alias,old_root));
+    assert(!memcmp(alias,"ALICE~7    ",11) && !strcmp(old_root,"/Windows/Profiles/u000003e8"));
+    assert(!owner.profile_names(owner.ctx,"/CiukiOS/Users/Alice",alias,old_root));
+    size_t received=0;assert(!t_read(NULL,"/CiukiOS/Users/Alice/Desktop/Game.lnk",0,encoded,sizeof(encoded),&received));
+    assert(desk_link_decode(encoded,(unsigned)received,&record));
+    assert(!strcmp(record.target,"/CiukiOS/Users/Alice/Documents/game.exe") &&
+           !strcmp(record.directory,"/CiukiOS/Users/Alice/Documents"));
+    assert(!t_inspect(NULL,"/CiukiOS/Users/Alice/Desktop/Game.lnk.nlb",&d,&size) && !d);
+    assert(!t_write(NULL,"/System/Update/NATIVE.LAY",0,"bad",3));
+    assert(owner.profile_names(owner.ctx,"/CiukiOS/Users/Alice",alias,old_root)==-EIO);
     puts("PASS staging: native folder set for native roots, legacy skeleton and retained G32 copy unchanged, users folder created only when missing");
 }
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     assert(argc>=2);
     if (!strcmp(argv[1],"helper")) helper();
-    else if (!strcmp(argv[1],"first-boot")) first_boot();
+    else if (!strcmp(argv[1],"first-boot")) first_boot(argc>2?argv[2]:NULL);
     else if (!strcmp(argv[1],"create-cuts")) create_cuts();
     else if (!strcmp(argv[1],"enrollment")) enrollment();
     else if (!strcmp(argv[1],"staging")) { assert(argc==3); staging(argv[2]); }
