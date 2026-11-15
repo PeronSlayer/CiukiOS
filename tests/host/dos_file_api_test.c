@@ -5,6 +5,7 @@
 #include "../../src/kernel/vm/dos_file_volume.h"
 #include "../../src/kernel/vm/dos_unified_ifs.h"
 #include "../../src/kernel/vm/dos_conformance_fixture.h"
+#include "../../src/kernel/fs/native_namespace.h"
 #include <assert.h>
 #include <stdio.h>
 #include <inttypes.h>
@@ -976,6 +977,7 @@ static void unified_pipe_tests(struct dfv2_backend *back,struct dfv2_ifs *ifs) {
     CHECK(ifs->stats.pipe_reads>=2 && ifs->stats.pipe_writes>=2 && ifs->stats.pipe_bytes-bytes_before==8192+808+5000);
     puts("fx-bc-dospipe IFS: PASS C:\\CIUKI$\\IN/OUT pipe-bound SFTs: full-count reads, end of input, partial writes, broken reader, dup/close counts, access rules, extended open, cancellation, unbound names");
 }
+#include "dos/layoutfind_test.inc"
 static void unified_drive_tests(void) {
     setup();
     struct dos_unified u={0}; struct dfv2_ifs ifs; struct dfv2_backend back;
@@ -1002,6 +1004,7 @@ static void unified_drive_tests(void) {
     unified_buffer_tests(&back);
     unified_pipe_tests(&back,&ifs);
     unified_lfn_tests(&back,&u);
+    layout_ifs_tests(&back);
     CHECK(fs_rd16(guest+0x94000)==0 && fs_rd16(guest+0x94002)==0x9700);
     CHECK(!memcmp(floppy,guest+0x97000,0x19) && !memcmp(floppy+0x1d,guest+0x9701d,61-0x1d));
     for (unsigned drive=3;drive<=4;drive++) {

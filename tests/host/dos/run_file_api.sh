@@ -12,7 +12,7 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -Wl,--wrap=vfs_read,--wrap=vfs_write \
     -Wl,--wrap=malloc,--wrap=calloc,--wrap=aligned_alloc,--wrap=free \
     src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/path.c \
-    src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
+    src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/native_namespace.c \
     src/kernel/vm/dos_file.c src/kernel/vm/dos_file_volume.c src/kernel/vm/dos_unified.c \
     src/kernel/vm/dos_unified_ifs.c tests/host/dos_file_api_test.c \
     -o build/host/dos/dos_file_api_test
@@ -88,8 +88,8 @@ from pathlib import Path
 import subprocess
 spec=importlib.util.spec_from_file_location('kernel_flags','scripts/build_kernel.py')
 k=importlib.util.module_from_spec(spec); spec.loader.exec_module(k)
-for source in ('vm/dos_file','vm/dos_file_vm','vm/dos_unified','vm/dos_unified_ifs','vm/dosvm_bios','vm/dosvm',
-               'core/output','probes/f3_probes_dos_conformance'):
+for source in ('fs/vfs','fs/owner_layout_roots','vm/dos_file','vm/dos_file_vm','vm/dos_unified','vm/dos_unified_ifs','vm/dosvm_bios','vm/dosvm',
+               'core/output','probes/f2_probes_desktop','probes/f3_probes_dos_conformance'):
     unit=source.rsplit('/',1)[-1]
     subprocess.run(['clang',*k.CFLAGS,'-I','src/kernel/include','-c',f'src/kernel/{source}.c',
                     '-o',f'build/host/dos/{unit}.i686.o'],check=True)
