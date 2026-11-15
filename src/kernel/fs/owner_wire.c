@@ -1,6 +1,7 @@
 /* Exact little-endian OWNER codec, independent of C structure layout.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "owner_internal.h"
+#include "native_layout_names.h"
 
 bool owner_profile_path(const char path[64])
 {
@@ -10,9 +11,9 @@ bool owner_profile_path(const char path[64])
         if (!((path[i]>='0' && path[i]<='9') || (path[i]>='a' && path[i]<='f'))) return false;
     return ozero(path+sizeof(prefix)+7,64-(sizeof(prefix)+7));
 }
-static int request_valid(const struct owner_request *q,unsigned op)
+static int request_valid(const struct owner_request *q,unsigned op,unsigned layout)
 {
-    if (!q || op<1 || op>7 || !q->volume || !q->transaction || ozero(q->sid,12) ||
+    if (layout>1 || !q || op<1 || op>7 || !q->volume || !q->transaction || ozero(q->sid,12) ||
         q->count>32 || ((op==5 || op==6)?q->count!=0:q->count==0) ||
         (q->count && q->accounts_generation>=q->transaction) ||
         ozero(q->accounts_digest,32) || ozero(q->manifest_digest,32)) return -EINVAL;
@@ -21,15 +22,19 @@ static int request_valid(const struct owner_request *q,unsigned op)
         if ((i && q->bindings[i-1].uid>=b->uid) ||
             (b->uid!=500 && b->uid!=501 && (b->uid<1000 || b->uid==UINT32_MAX)) ||
             b->action<1 || b->action>3 || b->volume!=q->volume || b->locator ||
-            !opadded((const uint8_t *)b->path,64) || !owner_profile_path(b->path) ||
+            !opadded((const uint8_t *)b->path,64) ||
+            !(owner_profile_path(b->path) || (layout && nl_name_native_root(b->path))) ||
             (b->action==OWNER_CREATE?(b->key || b->generation):(!b->key || !b->generation))) return -EINVAL;
-        for(unsigned j=0;j<i;j++) if (osame(b->path,q->bindings[j].path)) return -EINVAL;
+        for(unsigned j=0;j<i;j++) if (layout ? nl_name_fold_equal(b->path,q->bindings[j].path) :
+                                              osame(b->path,q->bindings[j].path)) return -EINVAL;
     }
     return 0;
 }
 int owner_request_encode(const struct owner_request *q,unsigned op,void *v,size_t cap,size_t *bytes)
+{ return owner_request_encode_layout(q,op,v,cap,bytes,0); }
+int owner_request_encode_layout(const struct owner_request *q,unsigned op,void *v,size_t cap,size_t *bytes,unsigned layout)
 {
-    int e=request_valid(q,op); if(e || !v || !bytes) return e?e:-EINVAL;
+    int e=request_valid(q,op,layout); if(e || !v || !bytes) return e?e:-EINVAL;
     size_t n=160+128*q->count; if(cap<n) return -ENOSPC;
     uint8_t *p=v; memset(p,0,n); fs_wr32(p,1); fs_wr32(p+4,160); fs_wr32(p+12,q->count);
     for(unsigned i=0;i<3;i++) fs_wr32(p+16+4*i,q->sid[i]);
@@ -43,6 +48,8 @@ int owner_request_encode(const struct owner_request *q,unsigned op,void *v,size_
     sha256(p,n,p+128); fs_wr32(p+8,op); *bytes=n; return 0;
 }
 int owner_request_decode(struct owner_request *q,unsigned *op,const void *v,size_t n)
+{ return owner_request_decode_layout(q,op,v,n,0); }
+int owner_request_decode_layout(struct owner_request *q,unsigned *op,const void *v,size_t n,unsigned layout)
 {
     const uint8_t *p=v;
     if (!q || !op || !p || n<160 || fs_rd32(p)!=1 || fs_rd32(p+4)!=160 || fs_rd32(p+28) ||
@@ -57,7 +64,7 @@ int owner_request_decode(struct owner_request *q,unsigned *op,const void *v,size
         b->uid=fs_rd32(r); b->action=fs_rd32(r+4); b->key=ow64(r+8); b->generation=ow64(r+16);
         b->volume=ow64(r+24); b->locator=ow64(r+32); memcpy(b->path,r+48,64);
     }
-    int e=request_valid(q,*op); if(e) return e;
+    int e=request_valid(q,*op,layout); if(e) return e;
     struct sha256_ctx hash; uint8_t zero[32]={0}, digest[32];
     sha256_init(&hash); sha256_update(&hash,p,8); sha256_update(&hash,zero,4);
     sha256_update(&hash,p+12,116); sha256_update(&hash,zero,32); sha256_update(&hash,p+160,n-160); sha256_final(&hash,digest);

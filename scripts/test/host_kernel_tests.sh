@@ -14,6 +14,7 @@ fi
 group_native_layout() {
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_inventory.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_contract.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_readers.py"
 }
 if [[ ${1:-} == --native-layout ]]; then
     host_run_group native-layout group_native_layout
