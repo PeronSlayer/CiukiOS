@@ -101,6 +101,7 @@ static int view_live(struct dfv2_ifs *s,unsigned g) {
 }
 
 /* ---- names --------------------------------------------------------- */
+static int oem_resolve(struct dfv2_ifs *,struct vfs_table *,char *);
 /* FN1/FN2 hold FreeDOS truename output ("C:\DIR\NAME.EXT", K2043
  * newstuff.c). Returns the owned guest drive, IFS_CHAIN or an error. */
 static int path(struct dfv2_ifs *s,unsigned off,char native[FS_PATH_BYTES],unsigned *guest) {
@@ -118,7 +119,8 @@ static int path(struct dfv2_ifs *s,unsigned off,char native[FS_PATH_BYTES],unsig
     for (unsigned i=0;i<n;i++) units[i]=path_from_oem(b[i],s->ops.country==39 ? 850 : 437);
     units[0]=(uint16_t)('A'+s->view[g].drive);
     int e=path_from_ucs2(units,(unsigned)n,native,FS_PATH_BYTES); if (e) return e;
-    *guest=g; return view_live(s,g);
+    *guest=g; e=view_live(s,g);
+    return e ? e : oem_resolve(s,use(s,s->view[g].table,0),native);
 }
 static void fcb_name(struct dfv2_ifs *s,const char *name,uint8_t out[11]) {
     memset(out,' ',11);
@@ -132,7 +134,7 @@ static void fcb_name(struct dfv2_ifs *s,const char *name,uint8_t out[11]) {
     }
 }
 static const char *leaf(const char *p) { const char *l=p; for (;*p;p++) if (*p=='\\' || *p==':') l=p+1; return l; }
-static const char *short_name(struct dfv2_ifs *s,const struct fat_entry *e) { /* Native FAT may need an LFN for an OEM-850-only uppercase letter.
+static const char *plain_short_name(struct dfv2_ifs *s,const struct fat_entry *e) { /* Native FAT may need an LFN for an OEM-850-only uppercase letter.
      * Expose a complete legal 8.3 leaf in the session's page directly;
      * it resolves through the same Unicode VFS name, without disk recoding. */
     if (s->ops.country!=39) return e->alias[0] ? e->alias : e->name;
@@ -162,6 +164,7 @@ static const char *short_name(struct dfv2_ifs *s,const struct fat_entry *e) { /*
     if (!*p && !path_from_ucs2(upper,n,s->oem_short,sizeof(s->oem_short))) return s->oem_short;
     return e->alias[0] ? e->alias : e->name;
 }
+#include "dos_unified_oem.inc"
 /* Match classic searches against the same CP850 short form returned in the
  * DTA. Native CP437 aliases still govern disk storage and native searches. */
 static int oem_find_step(struct dfv2_ifs *s,struct vfs_table *t,struct vfs_find *find,struct fat_entry *ent) {
@@ -173,9 +176,16 @@ static int oem_find_step(struct dfv2_ifs *s,struct vfs_table *t,struct vfs_find 
 }
 static int oem_find_filter(struct dfv2_ifs *s,struct vfs_table *t,struct vfs_find *find,struct fat_entry *ent,int e) {
     while (!e) {
-        bool match=ent->attr&FAT_ATTR_VOLUME ?
-            path_wildcard(find->pattern,ent->name) || path_wildcard(find->pattern,ent->alias) :
-            vfs_dos_match(find->pattern,short_name(s,ent));
+        bool match;
+        if (ent->attr&FAT_ATTR_VOLUME) match=path_wildcard(find->pattern,ent->name) || path_wildcard(find->pattern,ent->alias);
+        else {
+            int named=short_name(s,t,find,ent); if (named) return named;
+            /* path() resolves a literal generated leaf to its CP437 alias.
+             * An original guest mask is always representable in CP850. */
+            match=vfs_dos_match(find->pattern,s->oem_short) ||
+                (!oem_representable(find->pattern) &&
+                 (path_equal(find->pattern,ent->alias) || path_equal(find->pattern,ent->name)));
+        }
         if (match) return 0;
         e=oem_find_step(s,t,find,ent);
     }
@@ -347,7 +357,8 @@ static int do_open(struct dfv2_ifs *s,struct dfv2_call *k) {
     f.b[4]=ent.attr; w16(f.b+5,SFT_FSHARED|SFT_FCLEAN|g);
     w32(f.b+7,0); w16(f.b+0x0b,0); w16(f.b+0x0d,ent.times.write_time); w16(f.b+0x0f,ent.times.write_date);
     w32(f.b+0x11,ent.size); w32(f.b+0x15,0); w16(f.b+0x19,0); w32(f.b+0x1b,r->nonce); f.b[0x1f]=0;
-    fcb_name(s,short_name(s,&ent),f.b+0x20);
+    if ((e=short_path(s,t,native,&ent))) { release_file(s,r); return e; }
+    fcb_name(s,s->oem_short,f.b+0x20);
     if (sub==0x16 || sub==0x2e) w16(f.b+2,(u16(f.b+2)&0xff00)|(mode&0xff));
     if (!sft_write(s,(unsigned)i,&f)) { release_file(s,r); return IFS_BAD_POINTER; }
     if (sub==0x2e) k->cx=(uint16_t)status;
@@ -818,9 +829,10 @@ static int do_delete(struct dfv2_ifs *s,struct dfv2_call *k) {
         struct vfs_find find; struct fat_entry ent;
         e=ifs_find_first(s,t,native,VFS_FIND_DOS,&find,&ent);
         if (e) break;
-        char victim[FS_PATH_BYTES]; size_t dir=(size_t)(leaf(native)-native),n=strlen(short_name(s,&ent));
+        const char *actual=ent.alias[0] ? ent.alias : ent.name;
+        char victim[FS_PATH_BYTES]; size_t dir=(size_t)(leaf(native)-native),n=strlen(actual);
         if (dir+n+1>FS_PATH_BYTES) return -FS_ENAMETOOLONG;
-        memcpy(victim,native,dir); memcpy(victim+dir,short_name(s,&ent),n+1);
+        memcpy(victim,native,dir); memcpy(victim+dir,actual,n+1);
         if ((e=vfs_delete(t,victim))) return e;
         deleted++;
     }
@@ -835,7 +847,8 @@ static int put_entry(struct dfv2_ifs *s,struct dos_file_far dta,unsigned index,c
     uint8_t b[53]; memset(b,0,sizeof(b));
     b[0]=(uint8_t)(0x80|c->guest); fcb_name(s,c->find.pattern,b+1); b[12]=c->find.attr_mask&0x3f;
     b[13]=(uint8_t)index; b[14]=(uint8_t)(c->nonce>>24); w32(b+15,cursor); w16(b+19,search_check(c,cursor));
-    fcb_name(s,short_name(s,ent),b+21); b[32]=ent->attr; w16(b+43,ent->times.write_time); w16(b+45,ent->times.write_date);
+    int e=short_name(s,c->table,&c->find,ent); if (e) return e;
+    fcb_name(s,s->oem_short,b+21); b[32]=ent->attr; w16(b+43,ent->times.write_time); w16(b+45,ent->times.write_date);
     w16(b+47,(uint16_t)ent->first); w32(b+49,ent->size);
     return gwr(s,dta,b,sizeof(b)) ? 0 : IFS_BAD_POINTER;
 }
@@ -846,7 +859,7 @@ static int find_filtered(struct dfv2_ifs *s,const struct dos_host_gate *gate,str
                          void *directory,struct vfs_find *find,struct fat_entry *ent,int e) {
     for (unsigned guard=0;gate && !e;guard++) {
         if (guard>=65536u) return -FS_ELOOP;
-        int visible=directory ? gate->child(gate,t,directory,short_name(s,ent),POLICY_READ) : -FS_EACCES;
+        int visible=directory ? gate->child(gate,t,directory,ent->alias[0] ? ent->alias : ent->name,POLICY_READ) : -FS_EACCES;
         if (!visible) return 0;
         if (visible!=-FS_EACCES && visible!=-FS_ENOENT && visible!=-FS_ENOTDIR && visible!=-FS_EILSEQ &&
             visible!=-FS_EINVAL && visible!=-FS_ENAMETOOLONG) return visible;

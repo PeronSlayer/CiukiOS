@@ -878,7 +878,7 @@ static void system_spans(void) {
 }
 #include "../../../src/kernel/vm/cp850_nls.inc"
 static void italian_nls_binding(void) {
-    for(unsigned bad=0;bad<5;bad++) {
+    for(unsigned bad=0;bad<6;bad++) {
         fresh(); U.memory.country=39;
         uint32_t data=LIN(DATA,0),country=data+0xb00;
         w16(country+3,39); w16(country+5,850);
@@ -889,12 +889,16 @@ static void italian_nls_binding(void) {
         if(bad==2) w16(country+5,437);
         if(bad==3) guest[data+0xb42+5]^=1;
         if(bad==4) guest[data+0xc82+200]^=1;
+        /* Old pinned typo must fail in BOTH uppercase tables, even though
+         * the two records still agree with each other. */
+        if(bad==5) guest[data+0xb42+0x18]=guest[data+0xbd2+0x18]=99;
         CHECK(do_register()==DFV2_RESUME && !out_cf());
         CHECK(do_final()==DFV2_RESUME);
         if(bad) CHECK(out_cf() && !U.bound);
         else {
             CHECK(!out_cf() && U.bound);
             CHECK(!memcmp(U.layout.upcase+2,nls_upper850,128));
+            CHECK(U.layout.upcase[2+0x18]==0x98);
             CHECK(!memcmp(U.layout.collate+2,nls_collate850,256));
         }
         dos_unified_destroy(&U);

@@ -452,7 +452,7 @@ static const char *nls_tables(struct dos_unified *d,struct dfv2_layout *l) {
     if (d->memory.country==39) {
         if (memcmp(u+2,nls_upper850,128) || memcmp(k+2,nls_collate850,256)) return "CP850 tables";
     }
-    for (unsigned i=0;d->memory.country!=39 && i<128;i++) {
+    for (unsigned i=0;i<128;i++) {
         uint8_t up=u[2+i];
         if (up>=0x80 ? u[2+up-0x80]!=up : !(up>='A' && up<='Z')) return "upcase not idempotent";
     }

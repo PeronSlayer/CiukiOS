@@ -226,6 +226,28 @@ static void test_italian_keyboard(void)
     cp850_scan(v,0x1d); cp850_scan(v,0x38); cp850_scan(v,0x1a);
     f=(struct v86_frame){0}; CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x1a5b);
     cp850_scan(v,0x9a); cp850_scan(v,0xb8); cp850_scan(v,0x9d);
+    /* Raw controller delivery through INT 16h: Alt+1..0 and punctuation
+     * retain the BIOS number-row words in both installed layouts. */
+    for (unsigned country=1;country<=39;country+=38) {
+        v->country=country;
+        for (unsigned shift=0;shift<2;shift++) {
+            if (shift) cp850_scan(v,0x2a);
+            cp850_scan(v,0x38);
+            for (unsigned scan=2;scan<=0x0d;scan++) {
+                cp850_scan(v,(uint8_t)scan); f=(struct v86_frame){0};
+                CHECK(!dosvm_bios(v,&f,0x16));
+                CHECK((uint16_t)f.tf.eax==(uint16_t)((0x78+scan-2)<<8));
+                cp850_scan(v,(uint8_t)(scan|0x80));
+            }
+            if (country==39) {
+                cp850_scan(v,0x56); f=(struct v86_frame){0};
+                CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x5600);
+                cp850_scan(v,0xd6);
+            }
+            cp850_scan(v,0xb8);
+            if (shift) cp850_scan(v,0xaa);
+        }
+    }
     v->country=1; cp850_scan(v,0x1a); f=(struct v86_frame){0};
     CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x1a5b);
     destroy(v,true); empty();

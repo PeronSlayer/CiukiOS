@@ -20,6 +20,20 @@ import unified_fork
 
 
 class CodePage850(unittest.TestCase):
+    def test_user_and_kernel_oem_apis_agree(self):
+        out = ROOT / "build/host/dos"
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=out, prefix="user-oem-") as directory:
+            binary = Path(directory) / "oem"
+            subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                            "-DW32_HOST_MODEL", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                            "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                            "-Isrc/kernel/include", "-Isdk/win32/include",
+                            "tests/host/win32/user32/oem_test.c", "sdk/win32/user32/text.c",
+                            "sdk/win32/services/bytes.c",
+                            "sdk/win32/kernel32/text.c", "-o", str(binary)], cwd=ROOT, check=True)
+            subprocess.run([str(binary)], cwd=ROOT, check=True)
+
     def test_oem_unicode_roundtrip_against_python_codecs(self):
         out = ROOT / "build/host/dos"
         out.mkdir(parents=True, exist_ok=True)
@@ -82,10 +96,26 @@ class CodePage850(unittest.TestCase):
                 if len(values) >= count:
                     break
             self.assertEqual(len(values), count)
+            # The pinned upstream typo maps ÿ to ASCII c. U+0178 is absent
+            # from CP850: retaining ÿ preserves filename identity.
+            if name == "upper850":
+                self.assertEqual(values[0x98 - 0x80], 99)
+                values[0x98 - 0x80] = 0x98
             for text in (tables, guest):
                 match = re.search(name + r"\[\d+\] = \{(.*?)\};", text, re.S)
                 self.assertIsNotNone(match)
                 self.assertEqual(list(map(int, re.findall(r"\d+", match[1]))), values)
+
+    def test_upcase_preserves_unrepresentable_capital_and_is_idempotent(self):
+        for source, label in ((ROOT / "src/kernel/vm/cp850_nls.inc", "nls_upper850"),
+                              (ROOT / "third_party/freedos/unified/ciuki/fork/kernel/ciukinit.c", "ciuki_upper850")):
+            body = re.search(label + r"\[128\] = \{(.*?)\};", source.read_text(), re.S)[1]
+            upper = list(map(int, re.findall(r"\d+", body)))
+            def up(byte):
+                return upper[byte - 128] if byte >= 128 else byte - 32 if 97 <= byte <= 122 else byte
+            self.assertEqual(up(0x98), 0x98, str(source))
+            for byte in range(256):
+                self.assertEqual(up(up(byte)), up(byte), (str(source), byte))
 
 
 if __name__ == "__main__":

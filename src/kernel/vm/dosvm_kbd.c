@@ -328,6 +328,9 @@ static int italian_key(unsigned scan,uint8_t s,bool altgr)
             if (keys[i].scan==scan) return keys[i].altgr ? (int)(scan<<8|keys[i].altgr) : 0;
         return 0; /* CP850 has no euro sign */
     }
+    /* Left Alt shortcuts use the BIOS number-row codes (7800h..8300h),
+     * regardless of the installed punctuation layout. */
+    if ((s&8) && scan>=0x02 && scan<=0x0d) return -1;
     for (unsigned i=0;i<ARRAY_SIZE(keys);i++) if (keys[i].scan==scan) {
         if (s&8) return (int)(scan<<8);
         if (s&4) return keys[i].control ? (int)(scan<<8|keys[i].control) : 0;
