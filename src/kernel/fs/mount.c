@@ -4,6 +4,7 @@
  * See tests/host/fs/STORAGE-VALIDATION.md for integration decisions.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/storage.h>
+#include "native_layout.h"
 #ifdef FS_HOST
 /* Hosted stdlib/time also define ABI clock/wait macros (disklease.c). */
 #pragma clang diagnostic push
@@ -66,6 +67,7 @@ static uint8_t floppy_reserve_pending;
 static uint64_t system_sweep_writes;
 static struct storage_volume *cursor_volume;
 static int volume_flush(struct blkdev *);
+static int volume_read(struct blkdev *,uint64_t,uint32_t,void *);
 static int volume_write(struct blkdev *, uint64_t, uint32_t, const void *);
 /* One pagefile per boot, on the configured fixed FAT volume. It remains
  * an active volume dependency through shutdown and standby. */
@@ -115,6 +117,12 @@ static struct blkdev *refresh_volume(struct storage_volume *v)
     v->io.write = p->write ? volume_write : 0;
     v->io.flush = p->flush ? volume_flush : 0;
     return p;
+}
+/* Only expose geometry to the private layout journal. Using request_parent
+ * on v->io itself would bypass volume_write's gate/trace in blkdev_request. */
+struct blkdev *fat_layout_backing_device(struct blkdev *d)
+{
+    return d && d->read==volume_read ? refresh_volume(d->ctx) : 0;
 }
 
 /* fx-bc-ntfsw: the NTFS view forwards writes and flushes only where a
@@ -1627,7 +1635,7 @@ uint32_t storage_writer_wait_ms(struct storage *s, uint32_t now)
     vfs_lock(&s->vfs,0);
     for (unsigned d=0;d<26;d++) {
         const struct storage_volume *v=&s->volumes[d];
-        if (!v->present || !v->fat.census || !v->fat.mounted) continue;
+        if (!v->present || (!v->fat.census && !v->fat.layout_probe_pending) || !v->fat.mounted) continue;
         int32_t left=(int32_t)(v->census_next_ms-now);
         uint32_t delay=!v->census_next_ms || left<=0 ? 1u : (uint32_t)left;
         if (delay<wait) wait=delay;
@@ -1644,16 +1652,16 @@ unsigned storage_census_service(struct storage *s, uint32_t now)
         if (!__atomic_load_n(&s->volumes[d].present,__ATOMIC_RELAXED)) continue;
         vfs_lock(&s->vfs,0);
         struct storage_volume *v=&s->volumes[d];
-        bool due=v->present && v->fat.census && v->fat.mounted &&
+        bool due=v->present && (v->fat.census || v->fat.layout_probe_pending) && v->fat.mounted &&
             (!v->census_next_ms || (int32_t)(now-v->census_next_ms)>=0);
-        bool counting=v->present && v->fat.census;
+        bool counting=v->present && (v->fat.census || v->fat.layout_probe_pending);
         bool contended=due && s->vfs.diagnostic_waiters[d];
         if (contended) { v->census_next_ms=now+CENSUS_YIELD_MS; v->census_yields++; }
         vfs_unlock(&s->vfs);
         if (!due || contended) { running+=counting; continue; }
         vfs_lock(&s->vfs,vfs_drive_mask(d)); vfs_tag_locked(&s->vfs,"census"); vfs_site_locked(&s->vfs,"mount");
         int e=1; uint32_t began=fs_now_ms();
-        if (v->fat.census && census_owned(s,v,d)) {
+        if ((v->fat.census || v->fat.layout_probe_pending) && census_owned(s,v,d)) {
             refresh_volume(v);
             struct fs_request_scope scope; fs_request_enter(&scope,&census_request);
             bool integrity=v->fat.mount_pending;

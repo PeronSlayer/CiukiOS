@@ -265,6 +265,7 @@ fat_mount:
     test byte [found_attr], 0x10
     jz fat_error
     mov [system_cluster], eax
+    call layout_floor_check
     ret
 fat_error:
     mov si, fat_msg

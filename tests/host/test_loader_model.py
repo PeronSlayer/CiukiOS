@@ -15,6 +15,50 @@ from loader_parser_machine import LoaderParserMachine, SYMBOLS
 
 class LoaderModelTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('nasm') and shutil.which('ndisasm'), 'requires NASM')
+    def test_native_layout_floor_assembled_before_all_boot_choices(self):
+        symbols = (*SYMBOLS, 'layout_floor_check')
+        out = ROOT / 'build/host'
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='layout-loader-', dir=out) as folder:
+            asm, binary = Path(folder) / 'loader.asm', Path(folder) / 'loader.bin'
+            asm.write_text('%include "src/boot/ciukldr.asm"\nsection .parser_symbols align=1\ndw '
+                           + ','.join(symbols) + '\n')
+            subprocess.run(['nasm', '-f', 'bin', str(asm), '-o', str(binary)], cwd=ROOT, check=True)
+            self.assertEqual(binary.stat().st_size - 2 * len(symbols), 48 * 512)
+            machine = LoaderParserMachine(binary, symbols)
+            for update, directory, anchor in ((False, True, False), (True, True, False),
+                                               (True, True, True), (True, False, False)):
+                with self.subTest(update=update, directory=directory, anchor=anchor):
+                    machine.reset()
+                    machine.var('system_cluster', 7, 32)
+                    calls = []
+
+                    def directory_find():
+                        si = machine.read('si') + 0x20000
+                        name = bytes(machine.mem[si:si + 11])
+                        calls.append(name)
+                        if name == b'UPDATE     ':
+                            self.assertEqual(machine.read('eax'), 7)
+                            machine.carry = not update
+                            machine.write('eax', 10, 32)
+                            machine.var('found_attr', 16 if directory else 0, 8)
+                        else:
+                            self.assertEqual(name, b'NLAY       ')
+                            self.assertEqual(machine.read('eax'), 10)
+                            machine.carry = not anchor
+
+                    machine.hooks[machine.symbols['directory_find']] = directory_find
+                    self.assertEqual(machine.run('layout_floor_check'), not update or (directory and not anchor))
+                    self.assertEqual(len(calls), 2 if update and directory else 1)
+        # The executed guard is called before config/startup/DOS/menu choices.
+        disk = (ROOT / 'src/boot/ciukldr/disk.inc').read_text()
+        mount = disk.split('fat_mount:', 1)[1].split('fat_error:', 1)[0]
+        self.assertIn('mov [system_cluster], eax\n    call layout_floor_check\n    ret', mount)
+        loader = (ROOT / 'src/boot/ciukldr.asm').read_text()
+        for consumer in ('config_read', 'dosboot_select', 'boot_menu', 'elf_load'):
+            self.assertLess(loader.index('call fat_mount'), loader.index('call ' + consumer))
+
+    @unittest.skipUnless(shutil.which('nasm') and shutil.which('ndisasm'), 'requires NASM')
     def test_usbscan_option_assembled_allowlist(self):
         # f0-54 parser: usbscan=0 is one exact entry of the BOOT.CFG option list
         # without a loader action; the kernel reads it from the copied options.
