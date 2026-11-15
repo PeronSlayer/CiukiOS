@@ -1093,11 +1093,14 @@ def win32_payloads(folder=None):
     if staged_dir:
         from scripts.win32 import wsh
         staged = wsh.stage(staged_dir, staged)
+        from scripts.win32 import wine_help
+        staged, help_sources = wine_help.stage(staged_dir, staged, core=folder)
+        sources.update(help_sources)
         manifest = staged_dir / "builtin-store.json"
         sources["/System/Win32/builtin-store.json"] = manifest
         sources["/System/Win32/BUILTIN.BIN"] = staged_dir / "BUILTIN.BIN"
         for dll in staged["dlls"]:
-            if dll.get("wine_reused") is True or dll.get("wine_wsh") is True:
+            if dll.get("wine_reused") is True or dll.get("wine_wsh") is True or dll.get("wine_help") is True:
                 sources["/System/Win32/" + dll["name"]] = staged_dir / dll["path"]
         for name in ("LICENSE", "COPYING.LIB", "AUTHORS", "SOURCE-OFFER.txt", "PATCHES.md", "README.md",
                      "musl-COPYRIGHT.txt", "zlib-NOTICE.txt"):
@@ -1142,7 +1145,7 @@ def win32_payloads(folder=None):
     # installers and GetFontData; installed faces share this writable folder.
     native_fonts,_=font_payloads()
     sources.update({"/WINDOWS/FONTS/"+Path(name).name:source for name,source in native_fonts.items() if name.endswith(".ttf")})
-    return sources, {"/WINDOWS", "/WINDOWS/COMMAND", "/System/Win16", "/WINDOWS/SYSTEM", "/WINDOWS/SYSTEM32", "/WINDOWS/TEMP", "/WINDOWS/FONTS", "/WINDOWS/Desktop", "/WINDOWS/Start Menu", "/WINDOWS/Start Menu/Programs", "/WINDOWS/Start Menu/Programs/StartUp", "/WINDOWS/Application Data", "/Program Files", "/Program Files/Common Files", "/Documents", "/WINDOWS/CRASH", "/System", "/system/licenses", "/System/Win32", "/System/Win32/Fixtures"}, {
+    return sources, {"/WINDOWS", "/WINDOWS/COMMAND", "/System/Win16", "/WINDOWS/SYSTEM", "/WINDOWS/SYSTEM32", "/WINDOWS/TEMP", "/WINDOWS/FONTS", "/WINDOWS/Desktop", "/WINDOWS/Start Menu", "/WINDOWS/Start Menu/Programs", "/WINDOWS/Start Menu/Programs/StartUp", "/WINDOWS/Application Data", "/Program Files", "/Program Files/Common Files", "/Documents", "/WINDOWS/CRASH", "/System", "/system/licenses", "/System/Win32", "/System/Win32/Fixtures", "/System/Win32/Fixtures/Help"}, {
         "manifest_sha256": sha256(manifest), "builtins": store["dlls"],
         "msvcrt_policy": store.get("msvcrt_policy")}
 

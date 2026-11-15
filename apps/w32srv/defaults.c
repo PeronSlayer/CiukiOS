@@ -5,6 +5,7 @@
 #include "wsh_defaults.inc"
 #include "ole_defaults.inc"
 #include "shell_defaults.inc"
+#include "help_defaults.inc"
 static struct wr_key *ensure(struct wr_server *s,unsigned root,const char *path)
 {
     /* Persisted deletion of a default key/value is an application change.
@@ -93,6 +94,9 @@ COMPONENT_INSTALL_AT(shell_install,"Software\\CiukiOS\\Components\\Shell",shell_
 static const struct { const char *key, *name, *value; } wab_defaults[] = {
     {"Software\\Microsoft\\WAB\\DLLPath", "", "C:\\Program Files\\Common Files\\System\\wab32.dll"}};
 COMPONENT_INSTALL_AT(wab_install,"Software\\CiukiOS\\Components\\WAB",wab_defaults,"",1)
+/* fx-winhelp: install the original ITSS/HHCTRL COM classes and file verbs
+ * once on fresh and existing hives; never overwrite a user's association. */
+COMPONENT_INSTALL(help_install,"Software\\CiukiOS\\Components\\Help",help_defaults,1)
 static int directplay(struct wr_server *s)
 {
     static const struct {
@@ -202,7 +206,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
-    if(!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s))return 0;
+    if(!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s))return 0;
     static const char *const input_classes[]={
         "Software\\Classes\\CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32",
         "Software\\Classes\\CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32"};

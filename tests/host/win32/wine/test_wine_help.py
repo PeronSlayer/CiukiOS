@@ -49,11 +49,13 @@ class WineHelpTests(unittest.TestCase):
             # archive. Never bless arbitrary edits to generated sources.
             for member in archive:
                 relative=member.name.removeprefix('wine-10.0/')
-                if member.isfile() and any(relative.startswith(d+'/') for d in directories):
+                if member.isfile() and any(relative.startswith(d+'/') for d in (*directories, 'dlls/oledlg')):
                     target=reference/relative; target.parent.mkdir(parents=True,exist_ok=True)
                     with archive.extractfile(member) as stream, target.open('wb') as out:
                         shutil.copyfileobj(stream,out)
-            for patch in wh.PATCHES[len(wu.PATCHES):]:
+            # WININET's system-CRT/TLS adaptation is a base upper patch and
+            # is also part of the complete Help dependency build.
+            for patch in ('0016-wininet-no-tls.patch', *wh.PATCHES[len(wu.PATCHES):]):
                 subprocess.run(['patch','--batch','--fuzz=0','-p1','-i',str(wh.ROOT/'third_party/wine/patches'/patch)],
                                cwd=reference,check=True,capture_output=True)
             for destination,original in wh.OVERLAYS.items():

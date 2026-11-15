@@ -81,6 +81,7 @@ struct help_app {
     unsigned wizard_history[16], wizard_depth;
     void (*quit)(void *host); void *host;
     int (*reopen_back)(struct help_app *, const struct help_location *);
+    int (*external_open)(struct help_app *, const char *); /* 0 native, 1 handed off, -errno */
     struct du_menu menus[3]; struct du_menu_item file_items[5], edit_items[2], help_items[3];
     struct du_item tabs[3];
 };

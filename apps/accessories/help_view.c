@@ -287,6 +287,10 @@ int help_back_restore(struct help_app *a,struct hf_document *d,const struct help
 }
 int help_open_argument(struct help_app *a, const char *argument)
 {
+    if (a->external_open) {
+        int handled=a->external_open(a,argument);
+        if (handled) return handled<0 ? handled : 0;
+    }
     if (!argument || strncmp(argument, "topic:", 6)) {
         struct hf_document *d=NULL; unsigned page; char path[161];
         int e=help_prepare_document(argument ? argument : "",&d,&page,path);

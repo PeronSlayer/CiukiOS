@@ -6,11 +6,20 @@
 #include "l10n.h"
 #include "../libdeskui/job.h"
 #include "../desktop/help_request.h"
+#include "help_launch.h"
+#include <sys/wait.h>
+#include <sys/stat.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+extern char **environ;
+#if defined(__linux__) || defined(__APPLE__)
+extern ciuki_pid_t ciuki_spawn(const char *,char *const [],char *const [],const struct ciuki_spawn_fd *,uint32_t,uint32_t) __attribute__((weak));
+#else
+#include <ciuki/spawn.h> /* strong reference pulls the SDK's spawn wrapper */
+#endif
 struct help_main {
     struct du_window window; struct du_ui ui; struct help_app app; struct du_job opening;
     char pending[256], working[256], path[256]; char *text; size_t length;
@@ -20,6 +29,23 @@ struct help_main {
     int error; uint64_t open_revision,request_revision,opening_revision;
 };
 static void quit(void *host) { du_window_close(&((struct help_main *)host)->window); }
+static int external_open(struct help_app *app,const char *path)
+{
+    (void)app;
+    char command[600];const char *program=NULL;
+    int result=help_viewer_command(path,&program,command,sizeof(command));
+    if (result<=0) return result;
+    /* Older images and native host replays retain their existing Help route
+     * when the installed Windows runtime is absent. */
+#if defined(__linux__) || defined(__APPLE__)
+    if (!ciuki_spawn) return 0;
+#endif
+    struct stat info;
+    if (stat(program,&info)) return errno==ENOENT ? 0 : -errno;
+    if (!S_ISREG(info.st_mode)) return -EINVAL;
+    char *argv[]={(char *)program,command,NULL};
+    return ciuki_spawn(program,argv,environ,NULL,0,CIUKI_SPAWN_NEW_GROUP)<0 ? -errno : 1;
+}
 static void read_help(void *arg)
 {
     struct help_main *m=arg;
@@ -45,6 +71,7 @@ static void read_help(void *arg)
 }
 static void idle(void *arg)
 {
+    while (waitpid(-1,NULL,WNOHANG)>0) {} /* viewer children do not block native Help */
     struct help_main *m=arg;
     if (du_job_ready(&m->opening)) {
         du_job_finish(&m->opening);
@@ -79,6 +106,13 @@ static int reopen_back(struct help_app *a,const struct help_location *b)
 }
 static void request(struct help_main *m,const char *argument)
 {
+    if (m->app.external_open) {
+        int handled=m->app.external_open(&m->app,argument);
+        if (handled) {
+            if (handled<0) du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),ciuki_strerror(-handled),DU_DLG_ICON_WARNING,NULL,0,0,0);
+            return;
+        }
+    }
     struct desk_help_request r;
     m->request_revision++; m->back_pending=0;
     if (!desk_help_decode(argument,&r) || r.format!=1 || r.command!=8) m->app.popup_only=0;
@@ -116,6 +150,7 @@ int main(int argc, char **argv)
     }
     if (help_attach(&m->app, &m->ui)) { du_window_destroy(&m->window); free(m); return 1; }
     m->app.quit = quit; m->app.host = m; m->app.reopen_back=reopen_back;
+    if (!test) m->app.external_open=external_open;
     m->window.message=message; m->window.user=m;
     if (path) {
         struct desk_help_request initial;
