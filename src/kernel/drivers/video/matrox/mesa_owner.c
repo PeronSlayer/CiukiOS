@@ -117,4 +117,11 @@ static int present(void *p,const struct fb_device *fb) {
     int e=matrox3d_mesa_guards(m->device,&m->config,false,false);
     return e?e:matrox3d_mesa_present(m->device,&m->config,fb);
 }
-const struct drm_driver matrox_mesa_drm_driver={.id=2,.open=open_device,.close=close_device,.control=control,.transfer=transfer,.present=present};
+static int present_plane(void *p,const struct fb_device *fb,uint32_t plane) {
+    struct mga_client *m=p;if(m->master) return -EBUSY;
+    int e=matrox3d_mesa_guards(m->device,&m->config,false,false);
+    struct mga_mesa_config source=m->config;
+    if(plane==CIUKI_DRM_BACK) { source.front=m->config.back;source.back=m->config.front; }
+    return e?e:matrox3d_mesa_present(m->device,&source,fb);
+}
+const struct drm_driver matrox_mesa_drm_driver={.id=2,.open=open_device,.close=close_device,.control=control,.transfer=transfer,.present=present,.present_plane=present_plane};

@@ -179,4 +179,5 @@ int uc3d_mesa_initialize(struct uc3d_device *,const struct uc_mesa_config *);
 int uc3d_mesa_retire(struct uc3d_device *,const struct uc_mesa_config *);
 int uc3d_mesa_transfer(struct uc3d_device *,const struct uc_mesa_config *,unsigned,uint32_t,void *,uint32_t,bool);
 int uc3d_mesa_present(struct uc3d_device *,const struct uc_mesa_config *,const struct fb_device *);
+int uc3d_mesa_present_plane(struct uc3d_device *,const struct uc_mesa_config *,const struct fb_device *,uint32_t);
 #endif

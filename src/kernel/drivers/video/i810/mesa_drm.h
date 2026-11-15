@@ -27,5 +27,6 @@ int i8103d_mesa_submit(struct i8103d_device *,const uint32_t *,unsigned);
 int i8103d_mesa_transfer(struct i8103d_device *,const struct i810_mesa_config *,uint32_t,uint32_t,void *,uint32_t,bool);
 int i8103d_mesa_guards(struct i8103d_device *,const struct i810_mesa_config *,bool);
 int i8103d_mesa_present(struct i8103d_device *,const struct i810_mesa_config *,const struct fb_device *);
+int i8103d_mesa_present_plane(struct i8103d_device *,const struct i810_mesa_config *,const struct fb_device *,uint32_t);
 int i8103d_mesa_initialize(struct i8103d_device *,const struct i810_mesa_config *);
 #endif

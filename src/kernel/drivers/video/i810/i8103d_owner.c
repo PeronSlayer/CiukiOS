@@ -411,3 +411,14 @@ int i8103d_mesa_present(struct i8103d_device *d,const struct i810_mesa_config *c
     if(!e)e=transport_error;
     engine->native.io.drain(engine->native.io.ctx);return mesa_leave(d,e);
 }
+int i8103d_mesa_present_plane(struct i8103d_device *d,const struct i810_mesa_config *c,
+    const struct fb_device *fb,uint32_t plane)
+{
+    /* This route promises GPU-only presentation. Keep the legacy 32-bit
+     * desktop conversion confined to the ordinary front-plane operation. */
+    if(!c || !fb || fb->bpp!=16) return -EOPNOTSUPP;
+    if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
+    struct i810_mesa_config source=*c;
+    if(plane==CIUKI_DRM_BACK) { source.front=c->back;source.back=c->front; }
+    return i8103d_mesa_present(d,&source,fb);
+}

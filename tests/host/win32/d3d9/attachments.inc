@@ -1,0 +1,28 @@
+/* Mock attachment bytes for application-requested readback, not GPU pixels.
+ * Attachment access outside the explicit API scope remains an error.
+ * SPDX-License-Identifier: MIT */
+static unsigned attachment_access, attachment_depth_bits;
+static uint64_t attachment_read_bytes, attachment_write_bytes;
+static uint64_t application_read_spans;
+unsigned d3d_native_color_bits(void);
+
+static int attachment_transfer(uint32_t region,uint32_t at,void *data,uint32_t bytes,bool write)
+{
+    assert(attachment_access);
+    assert(region>=CIUKI_DRM_FRONT && region<=CIUKI_DRM_DEPTH);
+    unsigned bpp=region==CIUKI_DRM_DEPTH?(attachment_depth_bits==16?2:4):d3d_native_color_bits()/8;
+    unsigned size=320*240*bpp;
+    assert(at<=size && bytes<=size-at);
+    /* Constant pixels make the transport oracle independent of GL's row
+     * orientation and padding. They do not simulate rasterization. */
+    uint32_t value=region==CIUKI_DRM_DEPTH?0x12345678:d3d_native_color_bits()==16?0x5a3c:0x0013579b;
+    unsigned char *p=data;
+    for(unsigned i=0;i<bytes;i++) {
+        unsigned char expected=value>>(((at+i)%bpp)*8);
+        if(write)assert(p[i]==expected); /* Read-only access must preserve it. */
+        else p[i]=expected;
+    }
+    if(write)attachment_write_bytes+=bytes;
+    else attachment_read_bytes+=bytes;
+    return 0;
+}

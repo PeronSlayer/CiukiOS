@@ -17,6 +17,8 @@
 #include "via_dri.h"
 #include "glapi/glapi.h"
 #include "main/context.h"
+#include "main/renderbuffer.h"
+#include "main/framebuffer.h"
 #include "math/m_matrix.h"
 #include "main/hash.h"
 #include "main/simple_list.h"
@@ -61,6 +63,9 @@ static struct unichrome_loader_context *by_fd(int fd) {
 static int unichrome_command(void *ctx,unsigned command,void *data,size_t size) {
     struct unichrome_loader_context *c=ctx;
     if (!c || !c->display.ioctl) return -ENODEV;
+    /* A capability context may retire constructor state / breadcrumb writes
+     * locally. It has no drawable rendering authority or hardware client. */
+    if(c->display.read_only && (command==DRM_VIA_PCICMD || command==DRM_VIA_FLUSH)) return 0;
     if(c->cost.error) return c->cost.error;
     if(command==DRM_VIA_DMA_INIT) return -95; /* Existing owner is PCI only. */
     if(command==DRM_VIA_PCICMD) {
@@ -159,7 +164,13 @@ static int unichrome_loader_make_current(struct unichrome_loader_context *c) {
     if (!c) return _mesa_make_current(NULL,NULL,NULL);
     if(_mesa_get_current_context()==((struct via_context *)c->context.driverPrivate)->glCtx) return 1;
     c->context.driDrawablePriv=&c->drawable; c->context.driReadablePriv=&c->drawable;
-    return driDriverAPI.MakeCurrent(&c->context,&c->drawable,&c->drawable);
+    int result=driDriverAPI.MakeCurrent(&c->context,&c->drawable,&c->drawable);
+    /* viaMakeCurrent attaches its embedded renderbuffers after the initial
+     * framebuffer resize. Give those new attachments their real dimensions;
+     * otherwise swrast readback clips every row against a zero-sized buffer. */
+    if(result) _mesa_resize_framebuffer(((struct via_context *)c->context.driverPrivate)->glCtx,
+        c->drawable.driverPrivate,c->drawable.w,c->drawable.h);
+    return result;
 }
 static void unichrome_loader_destroy(struct unichrome_loader_context *c) {
     if (!c) return;
@@ -186,7 +197,17 @@ static void unichrome_loader_destroy(struct unichrome_loader_context *c) {
         }
         if (_mesa_get_current_context()==((struct via_context *)c->context.driverPrivate)->glCtx)
             _mesa_make_current(NULL,NULL,NULL);
-        if (c->drawable_live) driDriverAPI.DestroyBuffer(&c->drawable);
+        /* VIA embeds its hardware renderbuffers inside v, while the drawable
+         * retains its framebuffer after DestroyContext frees v. Drop the
+         * attachment references while v is alive. Keep the framebuffer shell
+         * and drawable available for upstream texture/breadcrumb retirement. */
+        if(c->drawable_live) {
+            struct gl_framebuffer *fb=c->drawable.driverPrivate;
+            for(unsigned i=0;i<BUFFER_COUNT;i++)
+                if(fb->Attachment[i].Renderbuffer) _mesa_remove_renderbuffer(fb,i);
+            _mesa_reference_renderbuffer(&fb->_DepthBuffer,NULL);
+            _mesa_reference_renderbuffer(&fb->_StencilBuffer,NULL);
+        }
         /* Mesa 7.11.2 viaCreateContext calls _math_matrix_ctr on
          * vmesa->ViewportMatrix, but viaDestroyContext frees vmesa without
          * _math_matrix_dtr (64 bytes per context, upstream leak found by
@@ -194,6 +215,7 @@ static void unichrome_loader_destroy(struct unichrome_loader_context *c) {
         GLmatrix viewport=v->ViewportMatrix;
         driDriverAPI.DestroyContext(&c->context);
         _math_matrix_dtr(&viewport);
+        if (c->drawable_live) driDriverAPI.DestroyBuffer(&c->drawable);
     }
     if (c->screen_live) driDriverAPI.DestroyScreen(&c->screen);
     if (c->configs) { for(unsigned i=0;c->configs[i];i++) free((void *)c->configs[i]); free(c->configs); }

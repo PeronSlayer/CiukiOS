@@ -127,7 +127,23 @@ def _build(folder, sdk, sanitize, pe):
                       "-I", str(MESA / "src/mesa/drivers/dri/sis/server")]
         if pe and src.name in ('program_parse.tab.c','glcpp-parse.c'): extra += ['-Dmalloc=cm_parser_malloc','-Dfree=cm_parser_free']
         if pe and src.name in ('context.c','ralloc.c'): extra += ['-Datexit=cm_atexit']
-        cmd = [cc,*flags,*extra,*language,'-MMD','-MF',str(dep),'-c',str(src),'-o',str(obj)]
+        compile_src=src
+        if src==MESA/'src/mesa/main/enums.c':
+            # Keep vendored bytes pristine. C bsearch callbacks must have the
+            # actual const-void signature; a function-pointer cast is UB.
+            original=src.read_text()
+            adapted=original.replace('compar_name( const char *a, const enum_elt *b )',
+                'compar_name( const void *key, const void *element )').replace(
+                'return strcmp( a, & enum_string_table[ b->offset ] );',
+                'const char *a=key; const enum_elt *b=element;\n   return strcmp( a, & enum_string_table[ b->offset ] );').replace(
+                'compar_nr( const int *a, const unsigned *b )',
+                'compar_nr( const void *key, const void *element )').replace(
+                'return a[0] - all_enums[*b].n;',
+                'const int *a=key; const unsigned *b=element;\n   return a[0] - all_enums[*b].n;')
+            if adapted==original: raise ValueError('Mesa enum callback adaptation no longer matches')
+            compile_src=folder/'mesa-enums.c'
+            if not compile_src.exists() or compile_src.read_text()!=adapted: compile_src.write_text(adapted)
+        cmd = [cc,*flags,*extra,*language,'-MMD','-MF',str(dep),'-c',str(compile_src),'-o',str(obj)]
         stamp = obj.with_suffix('.cmd')
         sig = json.dumps(cmd)+(':baseline-bsf-v2' if pe else '')
         dependencies = shlex.split(dep.read_text().replace('\\\n', ' ').split(':',1)[1]) if dep.exists() else []

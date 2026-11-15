@@ -7,6 +7,7 @@
 #include "mgacontext.h"
 #include "mga_xmesa.h"
 #include "mga_dri.h"
+#include "mgaioctl.h"
 #include "mga_wire.h"
 #include <xf86drm.h>
 #include "glapi/glapi.h"
@@ -44,6 +45,7 @@ struct mga_loader_context {
     unsigned stamp,slot;
     int screen_live,context_live,drawable_live;
     struct cm_cost cost;
+    void (*draw_buffer)(struct gl_context *,GLenum);
 };
 static void mga_loader_destroy(struct mga_loader_context *);
 static int mga_loader_make_current(struct mga_loader_context *);
@@ -59,6 +61,22 @@ static const __DRIsystemTimeExtension system_time={.base={__DRI_SYSTEM_TIME,1},.
 static struct mga_loader_context *by_fd(int fd) {
     for(unsigned i=0;i<16;i++) if(slots[i] && slots[i]->screen.fd==fd) return slots[i];
     return NULL;
+}
+static void mga_loader_draw_buffer(struct gl_context *ctx,GLenum mode) {
+    mgaContextPtr m=MGA_CONTEXT(ctx);
+    struct mga_loader_context *c=by_fd(m->driFd);
+    if(!c) return;
+    /* The retained callback selects setup.dstorg, but its cliprect helper
+     * immediately restores drawOffset, which upstream initializes only once.
+     * Bind that drawable address before calling the original state handler.
+     * Flush pending vertices with their previous address first. */
+    if(m->vertex_dma_buffer) mgaFlushVertices(m);
+    if(ctx->DrawBuffer->_NumColorDrawBuffers==1) {
+        unsigned buffer=ctx->DrawBuffer->_ColorDrawBufferIndexes[0];
+        if(buffer==BUFFER_FRONT_LEFT) m->drawOffset=m->mgaScreen->frontOffset;
+        else if(buffer==BUFFER_BACK_LEFT) m->drawOffset=m->mgaScreen->backOffset;
+    }
+    c->draw_buffer(ctx,mode);
 }
 static int mga_command(void *ctx,unsigned command,void *data,size_t size) {
     struct mga_loader_context *c=ctx;
@@ -158,6 +176,9 @@ static struct mga_loader_context *mga_loader_create(const struct cm_display *d,s
     c->context.driScreenPriv=&c->screen; c->context.hHWContext=slot+1;
     if (!driDriverAPI.CreateContext(API_OPENGL,&visual,&c->context,share?share->context.driverPrivate:NULL)) goto fail;
     c->context_live=1;
+    mgaContextPtr m=c->context.driverPrivate;
+    c->draw_buffer=m->glCtx->Driver.DrawBuffer;
+    m->glCtx->Driver.DrawBuffer=mga_loader_draw_buffer;
     c->stamp=1; c->clip=(drm_clip_rect_t){0,0,d->width,d->height};
     c->drawable=(__DRIdrawable){.driScreenPriv=&c->screen,.driContextPriv=&c->context,
         .w=d->width,.h=d->height,.pStamp=&c->stamp,.lastStamp=1,

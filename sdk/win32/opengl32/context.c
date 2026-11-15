@@ -209,6 +209,14 @@ HGLRC W32API wglCreateContext(HDC dc) {
   gl_wgl_record("create","ready",dc,c->handle,1);
   return c->handle;
 }
+/* Private Wine platform contract: no visible window or display lease. */
+HGLRC W32API w32_gl_caps_context(HDC dc) {
+  GL_GUARD;
+  HGLRC handle=wglCreateContext(dc);
+  struct gl_context *c=find(handle);
+  if(c) c->capability=1;
+  return handle;
+}
 static void release_share(struct gl_share *s) {
   if (--s->refs)
     return;
@@ -271,7 +279,7 @@ BOOL W32API wglMakeCurrent(HDC dc, HGLRC h) {
   }
   c->dc = dc;
   /* Quake probes device gamma immediately after MakeCurrent, before swapping. */
-  gl_prepare_present(c, dc);
+  if(!c->capability) gl_prepare_present(c, dc);
   if(gl_mesa_bind(c)<0) { c->tid=0; return 0; }
   if (old!=c) gl_wgl_record("make-current","ready",dc,h,1);
   return 1;
@@ -295,7 +303,9 @@ HDC W32API wglGetCurrentDC(void) {
 void *W32API wglGetProcAddress(const char *n) {
   GL_GUARD;
   struct gl_context *c=gl_current();
-  return c && n && (!c->mesa_private || gl_mesa_extension(n)) ? gl_extension(n) : 0;
+  if(!c || !n || (c->mesa_private && !gl_mesa_extension(n))) return 0;
+  void *entry=gl_extension(n);
+  return entry ? entry : c->mesa_private ? gl_mesa_extension_proc(n) : 0;
 }
 BOOL W32API wglShareLists(HGLRC a, HGLRC b) {
   GL_GUARD;
@@ -383,12 +393,33 @@ BOOL W32API wglUseFontBitmapsW(HDC d, DWORD f, DWORD n, DWORD b) {
 BOOL W32API wglUseFontBitmaps(HDC d, DWORD f, DWORD n, DWORD b) {
   return fonts(d, f, n, b, 0);
 }
+/* Private WineD3D drawable selector; consumed by the next SwapBuffers call.
+ * Unlike a GL draw/read buffer change this does not alter rendering state. */
+BOOL W32API w32_gl_present_source(HDC dc, unsigned source) {
+  GL_GUARD;
+  struct gl_context *c = gl_current();
+  if (c) c->mesa_present_source = 0;
+  if (!c || c->dc != dc || c->capability || !c->mesa_private || !c->doublebuffer ||
+      (source && source != GL_FRONT && source != GL_BACK))
+    return 0;
+  c->mesa_independent_planes = 1;
+  c->mesa_present_source = source;
+  return 1;
+}
 BOOL W32API w32_gl_swap(HDC dc) {
   GL_GUARD;
   struct gl_context *c = gl_current();
-  if (!c || c->dc != dc || c->tiny.in_begin)
+  if (!c)
     return 0;
-  if (!gl_present(c, 0))
+  unsigned source = c->mesa_present_source;
+  c->mesa_present_source = 0;
+  if (c->dc != dc || c->tiny.in_begin)
+    return 0;
+  /* gl_present shares the selected-plane route with regular WGL swaps. */
+  c->mesa_present_source = source;
+  BOOL result = gl_present(c, 0);
+  c->mesa_present_source = 0;
+  if (!result)
     return 0;
   if(c->mesa_private) { c->frames++; return 1; }
   /* After a GPU swap the front buffer is the completed presentation copy,

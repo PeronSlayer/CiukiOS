@@ -14,12 +14,15 @@ int main(void) {
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_QUERY,.token=9,.generation=42,
         .width=64,.height=64,.format=32,.levels=24,.bytes=sizeof(info)};
     unsigned writes=uc_fake.writes;
-    assert(drm_dispatch(s,7,&a,&info,sizeof(info),&uc_framebuffer,false)==-EACCES);
-    assert(!uc_allocations && uc_fake.writes==writes);
+    /* The approved metadata query needs no presentation lease or client. */
+    assert(!drm_dispatch(s,7,&a,&info,sizeof(info),&uc_framebuffer,false));
+    assert(!s->drm && !s->next_handle && !uc_allocations && uc_fake.writes==writes);
     assert(!drm_dispatch(s,7,&a,&info,sizeof(info),&uc_framebuffer,true));
     assert(info.driver==5 && info.chipset==0x3122 && !uc_allocations && uc_fake.writes==writes);
     assert((uint64_t)info.heap_first+info.heap_bytes==32u*1024u*1024u);
     a.kind=CIUKI_DRM_OPEN;
+    assert(drm_dispatch(s,7,&a,&info,sizeof(info),&uc_framebuffer,false)==-EACCES);
+    assert(!s->drm && !s->next_handle && !uc_allocations && uc_fake.writes==writes);
     assert(!drm_dispatch(s,7,&a,&info,sizeof(info),&uc_framebuffer,true) && a.context==1);
     unsigned live=uc_allocations;assert(live>=4);
     uint32_t pixels[3]={0xaabbccdd,0x12345678,0x98765432},copy[3]={0};
@@ -44,11 +47,26 @@ int main(void) {
     uint32_t bad[sizeof(packet)/4+1];memcpy(bad,packet,sizeof(packet));bad[sizeof(packet)/4]=0xdeadbeef;
     writes=uc_fake.writes;a.bytes=sizeof(bad);
     assert(drm_dispatch(s,7,&a,bad,sizeof(bad),&uc_framebuffer,true)==-EINVAL && uc_fake.writes==writes);
+    /* Actual GPU blitter copies the nominated intact plane directly to
+     * scanout. Distinct source bytes expose a wrong-plane or extra swap. */
+    uc_fake.scanout_bytes=uc_framebuffer.size;uc_fake.scanout=calloc(1,uc_fake.scanout_bytes);assert(uc_fake.scanout);
+    uc_memwrite(&uc_fake,info.front,0x13579bdf,4);uc_memwrite(&uc_fake,info.back,0x2468ace0,4);
+    a.kind=CIUKI_DRM_PRESENT_PLANE;a.resource=CIUKI_DRM_BACK;a.bytes=0;
+    unsigned copies=uc_fake.copies;
+    int presented=drm_dispatch(s,7,&a,NULL,0,&uc_framebuffer,true);
+    if(presented)fprintf(stderr,"selected back presentation error=%d dirty=%u qualified=%u lost=%u\n",presented,uc_device.dirty,uc_device.qualified,uc_device.lost);
+    assert(!presented);
+    assert(uc_fake.copies==copies+1 && uc_memread(&uc_fake,0,4)==0x2468ace0);
+    assert(uc_memread(&uc_fake,info.front,4)==0x13579bdf && uc_memread(&uc_fake,info.back,4)==0x2468ace0);
+    a.resource=CIUKI_DRM_FRONT;
+    assert(!drm_dispatch(s,7,&a,NULL,0,&uc_framebuffer,true));
+    assert(uc_fake.copies==copies+2 && uc_memread(&uc_fake,0,4)==0x13579bdf);
+    assert(uc_memread(&uc_fake,info.front,4)==0x13579bdf && uc_memread(&uc_fake,info.back,4)==0x2468ace0);
     /* Retirement remains possible after qualification/admission revocation. */
     uc_device.qualified=false;s->admission=false;uc_fake.busy=true;
     assert(drm_close_service(s)<0 && s->drm && uc_allocations==live);
     uc_fake.busy=false;
     assert(!drm_close_service(s) && !s->drm && !uc_allocations);
-    free(s);uc_finish();
+    free(uc_fake.scanout);uc_fake.scanout=NULL;free(s);uc_finish();
     puts("VIA production owner: QUERY/OPEN, guards, unaligned copied transfers, pid/lease/token/generation/handle, original PCI parser, baseline/2D restore, bad tail, failed idle retention and revoked-admission retirement PASS");
 }

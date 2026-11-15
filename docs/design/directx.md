@@ -1,5 +1,10 @@
 # DirectX audio and game controllers
 
+The fx-d3d lead amendment selects a separate complete Wine 9.0 graphics
+port, retaining Wine 10.0 elsewhere. Its candidate implementation, host results
+and remaining acceptance gates are recorded in [the port note](wine9-direct3d-port.md).
+The historical Wine 10 candidate evidence below does not qualify that port.
+
 Scope: fx-dsound3d and fx-bc-d3d, MM-10. The owner's `fx-bc-big` decision
 moves Direct3D through wined3d into the 1.0 beta. Pinned Wine 10.0 now has a
 separate GL 1.1 fixed-function adapter over CiukiOS opengl32, retaining the

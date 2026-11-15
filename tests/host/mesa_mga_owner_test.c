@@ -16,7 +16,7 @@ static struct {
     uint32_t reg[0x4000/4];
     unsigned char *vram;
     uint64_t time;
-    unsigned allocations,allocation_calls,fail_at,pages,pins,kicks,cpu_writes,locks;
+    unsigned allocations,allocation_calls,fail_at,pages,pins,kicks,cpu_writes,locks,present_source,presents;
     bool stuck,master;
 } gpu;
 static void *host_alloc(void *ctx,size_t bytes) {
@@ -46,6 +46,9 @@ static void write32(void *ctx,unsigned reg,uint32_t value) {
     assert(ctx==&gpu && reg<0x4000 && !(reg&3));
     assert(reg!=0x2c40 && reg!=0x2c44); /* Forbidden direct host writes. */
     gpu.cpu_writes++;gpu.reg[reg/4]=value;
+    if(reg==(M_YDSTLEN|M_EXEC) && !gpu.reg[M_DSTORG/4]) {
+        gpu.present_source=gpu.reg[M_SRCORG/4];gpu.presents++;
+    }
     if(reg==0x1e5c) {
         assert(gpu.master && gpu.pins && !gpu.reg[0x1e50/4]);gpu.kicks++;
         uint32_t start=gpu.reg[0x1e58/4];
@@ -103,6 +106,12 @@ int main(void) {
     assert(gpu.reg[M_PITCH/4]==640 && gpu.reg[M_MACCESS/4]==2 && !gpu.reg[0x1e70/4]);
     struct mga_client *m=client;
     assert(!matrox3d_mesa_guards(&device,&m->config,false,false));
+    struct fb_device fb={.width=640,.height=480,.bpp=32,.pitch=2560,.generation=7};
+    struct mga_mesa_config original=m->config;
+    assert(!matrox_mesa_drm_driver.present_plane(client,&fb,CIUKI_DRM_BACK));
+    assert(gpu.presents==1 && gpu.present_source==info.back && !memcmp(&m->config,&original,sizeof(original)));
+    assert(!matrox_mesa_drm_driver.present_plane(client,&fb,CIUKI_DRM_FRONT));
+    assert(gpu.presents==2 && gpu.present_source==info.front && !memcmp(&m->config,&original,sizeof(original)));
     /* Pending DMA defeats the old 2D-only idle flag and retirement. */
     engine.dma_pending=true;
     assert(matrox_mesa_drm_driver.close(client)==-5 && gpu.pages==28 && gpu.pins==1);

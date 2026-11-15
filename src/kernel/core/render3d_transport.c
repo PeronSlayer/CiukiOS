@@ -199,7 +199,9 @@ void w32_render3d_poll(void)
         int e=j->cancelled || !p || p->state!=PROC_LIVE ? -ECANCELED : 0;
         if (!e) e=service_open();
         if (!e) {
-            if(j->args.action==CIUKI_R3D_DRM)
+            if(j->args.action==CIUKI_R3D_DRM && j->args.kind==CIUKI_DRM_QUERY)
+                e=drm_dispatch(service,j->process,&j->args,j->data,j->args.bytes,fbdev_get(),false);
+            else if(j->args.action==CIUKI_R3D_DRM)
                 e=display_present_drm_control(service,j->process,&j->args,j->data,j->args.bytes,drm_worker_dispatch);
             else {
                 struct render3d_transport t={service,service,display_present_render3d};
@@ -220,11 +222,11 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
 {
     if (!render3d_wire_valid(a) || (a->action!=CIUKI_R3D_PRESENT && a->bytes &&
         (!a->address || (uint64_t)a->address+a->bytes>UINT32_MAX))) { a->error=EINVAL; return 0; }
-    if(a->action==CIUKI_R3D_DRM && !display_present_drm_live(t->process->pid,a->token,a->generation)) {
+    if(a->action==CIUKI_R3D_DRM && a->kind!=CIUKI_DRM_QUERY && !display_present_drm_live(t->process->pid,a->token,a->generation)) {
         a->error=EACCES;return 0;
     }
     bool prepared=false;
-    if ((a->action==CIUKI_R3D_QUERY || a->action==CIUKI_R3D_OPEN || (a->action==CIUKI_R3D_DRM && (a->kind==CIUKI_DRM_QUERY || a->kind==CIUKI_DRM_OPEN))) && render3d_native_prepare) {
+    if ((a->action==CIUKI_R3D_OPEN || (a->action==CIUKI_R3D_DRM && a->kind==CIUKI_DRM_OPEN)) && render3d_native_prepare) {
         int e=render3d_native_prepare();
         if (e==-ETIMEDOUT || e==-EBUSY) { a->error=(uint32_t)-e; a->result=0; return 0; }
         prepared=!e;

@@ -60,6 +60,7 @@ struct gl_texgen {
 struct gl_context {
   struct gl_census *census;
   void *mesa_private;
+  unsigned capability; /* Private, read-only driver capability context. */
   unsigned mesa_selected; /* Provider selection is permanent for this HGLRC. */
   struct gl_hw_context *hardware;
   unsigned hardware_failed; /* Permanent for this HGLRC, including resize/rebind. */
@@ -109,6 +110,8 @@ struct gl_context {
   M4 *texture_base[2], *texture_ptr[2];
   int primitive, locked_first, locked_count;
   unsigned frames, leased_window;
+  unsigned mesa_present_source;
+  unsigned mesa_independent_planes;
   unsigned logged_present_path;
   uint64_t logged_presents;
   unsigned gamma_registered, gamma_blocked, gamma_valid, gamma_serial, gamma_token, gamma_generation;

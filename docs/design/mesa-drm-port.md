@@ -30,8 +30,11 @@ below are shared by subsequent graphics families.
 - UPLOAD/READ select a texture or attachment with `format`, and a byte offset
   with `resource`. They copy bounded RAM blocks. Clients receive private heap
   offsets, never physical addresses, MMIO mappings or hardware DMA authority.
-- Every request runs on the existing display worker under a verified live
-  display lease and frame exclusion. Closing or revoking the lease cannot
+- Every mutable request runs on the existing display worker under a verified
+  live display lease and frame exclusion. The read-only DRM QUERY exception
+  uses the nominated owner's layout planner without reserve/open/clear/DMA
+  operations and grants no rendering authority; see
+  [the private capability contract](wine9-direct3d-port.md#private-capability-query). Closing or revoking the lease cannot
   recycle a heap beneath an executing request. A failed idle/guard proof
   retains the client and owner resources and closes admission.
   Retirement checks private linear guard pages after idle proof on that same

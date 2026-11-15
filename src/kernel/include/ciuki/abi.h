@@ -4923,6 +4923,10 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
 #define CIUKI_DRM_UPLOAD 5u
 #define CIUKI_DRM_READ 6u
 #define CIUKI_DRM_PRESENT 7u
+/* GPU-only copy of an intact FRONT/BACK drawable allocation to scanout.
+ * A separate opcode makes older kernels reject it instead of presenting the
+ * wrong plane. resource selects CIUKI_DRM_FRONT or CIUKI_DRM_BACK. */
+#define CIUKI_DRM_PRESENT_PLANE 8u
 #define CIUKI_DRM_TEXTURE 1u
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u

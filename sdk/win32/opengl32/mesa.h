@@ -13,6 +13,7 @@ void *gl_mesa_context(struct gl_context *);
 void *gl_mesa_share_peer(struct gl_context *);
 int gl_mesa_share(struct gl_context *,struct gl_context *);
 int gl_mesa_extension(const char *);
+void *gl_mesa_extension_proc(const char *);
 int gl_mesa_lease(struct gl_context *,struct ciuki_w32_render3d_args *);
 void gl_mesa_shutdown(void);
 void gl_mesa_gamma_block(struct gl_context *);

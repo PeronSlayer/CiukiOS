@@ -35,7 +35,15 @@ static int uc_submit(void *ctx,const uint32_t *words,unsigned count) {
                 assert(m->stride);m->phase=1;
             } else if(m->phase==1) { assert((v&0xfe000000u)==0xee000000u);m->phase=2; }
             else if(!m->remaining && (v&0xfff00000u)==0xee100000u) {
-                assert(m->vertices && !(m->vertices%3));m->triangles+=m->vertices/3;m->vertices=0;m->phase=0;
+                /* HC_HPMType_Tri, with the original via_tris.c cycling:
+                 * independent triangles, or AFP strip/fan vertices. */
+                assert((v&0x000f0000u)==0x00020000u && m->vertices>=3);
+                if(!(v&0xc0)) { assert(!(m->vertices%3));m->triangles+=m->vertices/3; }
+                else {
+                    assert((v&0xc0)==0x40 && ((v&0x3f)==0x38 || (v&0x3f)==0x1c));
+                    m->triangles+=m->vertices-2;
+                }
+                m->vertices=0;m->phase=0;
             } else {
                 if(!m->remaining) { m->remaining=m->stride;m->vertices++; }
                 m->remaining--;

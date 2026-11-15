@@ -8,6 +8,9 @@
 #define CM_I810_USER 1
 #include "wire.h"
 #include "main/context.h"
+#include "main/framebuffer.h"
+#include "drirenderbuffer.h"
+#include "i810span.h"
 #include "math/m_matrix.h"
 #include "main/hash.h"
 #include <errno.h>
@@ -192,6 +195,18 @@ static void *create(const struct cm_display *d,void *shared) {
     c->drawable=(__DRIdrawable){.driScreenPriv=&c->screen,.driContextPriv=&c->context,.w=d->width,.h=d->height,.pStamp=&c->stamp,.lastStamp=1,
         .numClipRects=1,.pClipRects=&c->clip,.numBackClipRects=1,.pBackClipRects=&c->clip,.swap_interval=0};
     if(!cm_i810_driDriverAPI.CreateBuffer(&c->screen,&c->drawable,&visual,GL_FALSE))goto fail;c->drawable_live=1;
+    /* driNewRenderbuffer resolves cpp=2 to GL_RGB/RGB565, but the original
+     * i810 span installer only recognizes GL_RGBA for its RGB565 callbacks.
+     * Install those upstream callbacks without changing the actual format. */
+    struct gl_framebuffer *fb=c->drawable.driverPrivate;
+    for(unsigned i=BUFFER_FRONT_LEFT;i<=BUFFER_BACK_LEFT;i++) {
+        struct gl_renderbuffer *rb=fb->Attachment[i].Renderbuffer;
+        if(rb && rb->Format==MESA_FORMAT_RGB565 && !rb->GetRow) {
+            GLenum format=rb->InternalFormat;rb->InternalFormat=GL_RGBA;
+            i810SetSpanFunctions((driRenderbuffer *)rb,&visual);
+            rb->InternalFormat=format;
+        }
+    }
     if(!make_current(c))goto fail;
     _mesa_check_init_viewport(((i810ContextPtr)c->context.driverPrivate)->glCtx,d->width,d->height);
     return c;

@@ -101,4 +101,4 @@ static int present(void *ctx,const struct fb_device *fb) {
     if(!e)e=c->owner->present(c->owner->transport.ctx,&c->config,fb);
     if(e)quarantine(c);return e;
 }
-const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present};
+const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL};

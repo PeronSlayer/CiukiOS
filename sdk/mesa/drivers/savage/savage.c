@@ -24,7 +24,7 @@ struct savage_loader_context {
     struct cm_sarea *area;
     drm_clip_rect_t clip;
     const __DRIconfig **configs;
-    unsigned stamp,slot;
+    unsigned stamp,slot,probe_event;
     int screen_live,context_live,drawable_live;
     struct cm_cost cost;
 };
@@ -40,6 +40,17 @@ static struct savage_loader_context *by_fd(int fd) {
 static int savage_command(void *ctx,unsigned command,void *data,size_t size) {
     struct savage_loader_context *c=ctx;
     if (!c || !c->display.ioctl) return -ENODEV;
+    if(c->display.read_only) {
+        /* Constructor state and texture-retirement fences belong only to
+         * the capability clone. They never address the real command channel. */
+        if(command==DRM_SAVAGE_BCI_EVENT_EMIT && size==sizeof(drm_savage_event_emit_t)) {
+            ((drm_savage_event_emit_t *)data)->count=++c->probe_event;return 0;
+        }
+        if(command==DRM_SAVAGE_BCI_EVENT_WAIT && size==sizeof(drm_savage_event_wait_t))
+            return ((drm_savage_event_wait_t *)data)->count<=c->probe_event?0:-EINVAL;
+        if(command==DRM_SAVAGE_BCI_CMDBUF && size==sizeof(drm_savage_cmdbuf_t)) return 0;
+        return -EACCES;
+    }
     if(c->cost.error) return c->cost.error;
     int e=c->display.ioctl(c->display.opaque,(unsigned)command,data,size);
     if (e) c->cost.error=e;
