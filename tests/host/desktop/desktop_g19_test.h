@@ -139,7 +139,7 @@ static void g19_cases(void)
     fake_nodes[node].data[0]='X'; assert(desk_folder_link_read(&d,DESK_FOLDER "/G19 document.lnk",&record)<0);
     /* Stable system identities survive user label overrides. */
     g19_context(0,"Properties"); assert(!strcmp(program,"control") && !strcmp(launched,"--panel=system"));
-    g19_context(1,"Properties"); assert(!strcmp(program,"files") && !strcmp(launched,"--properties=/Documents"));
+    g19_context(1,"Properties"); assert(!strcmp(program,"files") && !strcmp(launched,"--documents-properties"));
     assert(cfg_icon_label_set(&d.sh.cfg,"/Trash","My bin")); desk_folder_changed(&d);
     g19_context(2,"Properties"); assert(!strcmp(program,"files") && !strcmp(launched,"recycle:properties"));
     int network=named("Network Neighborhood"); assert(network>=3);

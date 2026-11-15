@@ -24,6 +24,7 @@ struct cn_font_ops {
     int (*apply)(void *, struct du_textarea *, struct du_font_choice *);
     du_sample_fn sample;
     int (*supported)(void *, const char *, unsigned);
+    unsigned (*catalog)(void *, struct du_font_face *, unsigned);
 };
 struct cn_app {
     const struct cn_font_ops *fonts; void *font_ctx;

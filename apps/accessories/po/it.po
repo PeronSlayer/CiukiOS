@@ -2271,8 +2271,8 @@ msgid "Credits and licences\n\nTango Icon Theme 0.8.90         Public Domain (as
 msgstr "Riconoscimenti e licenze\n\nTango Icon Theme 0.8.90         Pubblico dominio (assets/icons)\nstb_image v2.30, Sean Barrett   MIT o pubblico dominio\n                                (/system/licenses/stb_image.txt)\nLua 5.4.8                       MIT (/system/licenses)\nnewlib                          Di tipo BSD (/system/licenses)\nCiukiDOS                        Componenti FreeDOS, GPL\n\nIl ritratto e la fotografia di Ciuki sono risorse del progetto\nCiukiOS; le licenze del codice non le riguardano.\n"
 
 #: apps/accessories/help_view.c
-msgid "The previous help file or topic could not be reopened."
-msgstr "Impossibile riaprire il file o l'argomento precedente della Guida."
+msgid "The help file or topic could not be reopened."
+msgstr "Impossibile riaprire il file della Guida o l'argomento."
 
 #: apps/accessories/help_view.c
 #, c-format
@@ -2463,6 +2463,10 @@ msgstr "Impossibile aprire il file della Guida."
 #: apps/accessories/help_view.c apps/accessories/viewer_view.c
 msgid "Open"
 msgstr "Apri"
+
+#: apps/accessories/help_view.c
+msgid "The printing service is unavailable."
+msgstr "Il servizio di stampa non è disponibile."
 
 #: apps/accessories/help_view.c
 msgid "About CiukiOS Help"

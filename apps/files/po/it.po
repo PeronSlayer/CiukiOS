@@ -171,11 +171,6 @@ msgstr "Barra di Esplora &risorse"
 
 #: apps/files/app.c
 msgctxt "menu:files-view"
-msgid "Customize this &Folder..."
-msgstr "Personali&zza cartella..."
-
-#: apps/files/app.c
-msgctxt "menu:files-view"
 msgid "Lar&ge Icons"
 msgstr "Icone &grandi"
 
@@ -233,6 +228,11 @@ msgstr "Colonna attrib&uti"
 msgctxt "menu:files-view"
 msgid "Choose &Columns..."
 msgstr "Scegli &colonne..."
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "Customize this &Folder..."
+msgstr "Personali&zza cartella..."
 
 #: apps/files/app.c
 msgctxt "menu:files-toolbars"
@@ -901,6 +901,10 @@ msgstr "Visualizzazione"
 #: apps/files/app.c
 msgid "File Types"
 msgstr "Tipi di file"
+
+#: apps/files/app.c
+msgid "Unknown"
+msgstr "Sconosciuto"
 
 #: apps/files/app.c
 #, c-format
@@ -2734,6 +2738,14 @@ msgid "Choose how items are selected and opened."
 msgstr "Scegli come selezionare e aprire gli elementi."
 
 #: apps/files/folder_options.inc
+msgid "Open each folder in the sa&me window"
+msgstr "Apri ogni cartella nella &stessa finestra"
+
+#: apps/files/folder_options.inc
+msgid "Open each folder in its &own window"
+msgstr "Apri ogni cartella in una finestra &distinta"
+
+#: apps/files/folder_options.inc
 msgid "&Edit registered file types..."
 msgstr "&Modifica tipi di file registrati..."
 
@@ -3488,6 +3500,56 @@ msgid "Cannot complete the file operation:"
 msgstr "Impossibile completare l'operazione sui file:"
 
 #: apps/files/operations_ui.inc
+msgid "&Next >"
+msgstr "&Avanti >"
+
+#: apps/files/operations_ui.inc
+msgid "Type the target path and any arguments, or click Browse."
+msgstr "Digitare il percorso della destinazione ed eventuali argomenti, oppure scegliere Sfoglia."
+
+#: apps/files/operations_ui.inc
+msgid "&Finish"
+msgstr "&Fine"
+
+#: apps/files/operations_ui.inc
+msgid "Type a name for this shortcut, then click Finish."
+msgstr "Digitare un nome per il collegamento, quindi scegliere Fine."
+
+#: apps/files/operations_ui.inc
+#, c-format
+msgid "Cannot create the shortcut: %s"
+msgstr "Impossibile creare il collegamento: %s"
+
+#: apps/files/operations_ui.inc
+msgid "Browse"
+msgstr "Sfoglia"
+
+#: apps/files/operations_ui.inc
+msgid "Create Shortcut"
+msgstr "Crea collegamento"
+
+#: apps/files/operations_ui.inc
+msgid "&Browse..."
+msgstr "S&foglia..."
+
+#: apps/files/operations_ui.inc
+#, c-format
+msgid "Cannot change the document folder: %s"
+msgstr "Impossibile cambiare la cartella dei documenti: %s"
+
+#: apps/files/operations_ui.inc
+msgid "Select a document folder"
+msgstr "Selezionare una cartella per i documenti"
+
+#: apps/files/operations_ui.inc
+msgid "My Documents Properties"
+msgstr "Proprietà - Documenti"
+
+#: apps/files/operations_ui.inc
+msgid "&Target folder for new documents:"
+msgstr "Cartella di &destinazione per i nuovi documenti:"
+
+#: apps/files/operations_ui.inc
 #, c-format
 msgid "Cannot open the file or save the association: %s (%d)"
 msgstr "Impossibile aprire il file o salvare l'associazione: %s (%d)"
@@ -3495,10 +3557,6 @@ msgstr "Impossibile aprire il file o salvare l'associazione: %s (%d)"
 #: apps/files/operations_ui.inc
 msgid "&Open"
 msgstr "&Apri"
-
-#: apps/files/operations_ui.inc
-msgid "&Browse..."
-msgstr "S&foglia..."
 
 #: apps/files/operations_ui.inc
 msgid "Open With"
@@ -3682,14 +3740,6 @@ msgstr "Impossibile aprire l'operazione sui file:"
 #: apps/files/operations_ui.inc
 msgid "Cannot open the Briefcase:"
 msgstr "Impossibile aprire la Valigetta:"
-
-#: apps/files/operations_ui.inc
-msgid "Create Shortcut"
-msgstr "Crea collegamento"
-
-#: apps/files/operations_ui.inc
-msgid "Type the target path (quote a program path followed by arguments):"
-msgstr "Digitare il percorso di destinazione (racchiudere tra virgolette il percorso di un programma seguito dagli argomenti):"
 
 #: apps/files/operations_ui.inc
 msgid "New Bitmap Image"
@@ -4183,6 +4233,10 @@ msgstr "Spostamento in corso..."
 #: apps/files/transfer_ui.h
 msgid "Deleting..."
 msgstr "Eliminazione in corso..."
+
+#: apps/files/transfer_ui.h
+msgid "\n\nPreparing the selected items..."
+msgstr "\n\nPreparazione degli elementi selezionati..."
 
 #: apps/files/transfer_ui.h
 msgid "Preparing the selected items..."

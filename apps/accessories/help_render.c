@@ -250,9 +250,12 @@ int help_popup(struct help_app *a,struct hf_document *d,unsigned page,int owned)
     if (x+w>u->canvas.width-8) x=u->canvas.width-w-8;
     if (y+h>u->canvas.height-8) y=u->canvas.height-h-8;
     if (x<8) x=8; if (y<8) y=8;
+    int screen_position=a->popup_position_set;
+    if (screen_position) { x=a->popup_x; y=a->popup_y+16; a->popup_position_set=0; }
     int popup_only=a->popup_only; a->popup_only=0;
     du_message(u,H_D_POPUP,"","",DU_DLG_ICON_NONE,NULL,0,0,0);
     a->popup_only=popup_only;
+    u->dialog.popup=screen_position ? 2 : 1;
     u->dialog.box=(struct du_rect){x,y,w,h}; u->dialog.count=u->dialog.buttons=0;
     u->dialog.state=p; u->dialog.free_state=popup_free; u->dialog.on_draw=popup_draw;
     u->dialog.on_key=popup_key; u->dialog.on_press=popup_press;

@@ -1847,6 +1847,17 @@ struct ciuki_media_state_v1 {
     uint32_t reserved;
     uint32_t generation[26];
 };
+/* Mounted filesystem identity: input version/size/drive; other fields zero.
+ * Returns ENOENT for an absent/stale mount. Does no device I/O. */
+#define MEDIA_GET_FILESYSTEM 0x4d26u
+struct ciuki_media_filesystem {
+    uint32_t version;
+    uint32_t size;
+    uint32_t drive;
+    uint32_t generation;
+    char name[16];
+};
+_Static_assert(sizeof(struct ciuki_media_filesystem) == 32, "media filesystem ABI");
 /* F2-51: independent per-letter arrival metadata; safe-removal ABI is unchanged. */
 #define MEDIA_GET_VOLUME 0x4d03u
 #define CIUKI_MEDIA_REMOVABLE 1u /* ciuki_media_volume.flags: removable FAT volume */

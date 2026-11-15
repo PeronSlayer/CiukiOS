@@ -270,6 +270,17 @@ int ciuki_font_get_metrics(struct ciuki_font_face *f, struct ciuki_font_metrics 
     if (!f || !out) return fail(EINVAL);
     pthread_mutex_lock(&f->mutex); *out = f->metrics; pthread_mutex_unlock(&f->mutex); return 0;
 }
+int ciuki_font_codepages(struct ciuki_font_face *f,uint32_t out[2])
+{
+    if (!f || !out) return fail(EINVAL);
+    pthread_mutex_lock(&f->mutex);
+    const uint8_t *os2=table(f,"OS/2",86,NULL);
+    int present=os2 && be16(os2)>=1;
+    out[0]=present ? be32(os2+78) : 0;
+    out[1]=present ? be32(os2+82) : 0;
+    pthread_mutex_unlock(&f->mutex);
+    return present ? 0 : fail(ENOENT);
+}
 int ciuki_font_get_classification(struct ciuki_font_face *f, struct ciuki_font_classification *out)
 {
     if (!f || !out) return fail(EINVAL);

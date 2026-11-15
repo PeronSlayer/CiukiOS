@@ -238,12 +238,18 @@ static void capture_frames(const char *folder)
             pthread_mutex_lock(&app.transfer->lock);
             app.transfer->view=(struct transfer_view){.state=FM_RUNNING,.bytes=3u*1048576u,.total=SIZE,.file_bytes=3u*1048576u,.file_total=SIZE,.elapsed=3000000000ull,.rate=1048576,.items=1,.count=4,.files=2,.folders=1};
             strcpy(app.transfer->view.source,"/mnt/e/large.mp3");pthread_mutex_unlock(&app.transfer->lock);
-            strcpy(app.job.destination,"/");app.transfer->started_at=mono()-3000000000ull;progress(&app);du_render(&ui);
+            ui.now=1000000000ull; strcpy(app.job.destination,"/");app.transfer->started_at=mono()-3000000000ull;progress(&app);du_render(&ui);
             char path[1200];snprintf(path,sizeof(path),"%s/transfer-%u-%u.xrgb",folder,theme,kind);
             FILE *f=fopen(path,"wb");assert(f && fwrite(window.back,4,760u*520u,f)==760u*520u && !fclose(f));
             /* Clipped update must match an ordinary complete render exactly. */
             uint32_t *copy=malloc(760u*520u*4);assert(copy);memcpy(copy,window.back,760u*520u*4);
-            ui.dirty=1;du_render(&ui);assert(!memcmp(copy,window.back,760u*520u*4));free(copy);du_dialog_close(&ui);
+            ui.dirty=1;du_render(&ui);assert(!memcmp(copy,window.back,760u*520u*4));
+            if (kind==FM_COPY || kind==FM_MOVE) {
+                ui.now+=50000000ull; du_invalidate(&ui,ui.dialog.box); du_render(&ui);
+                assert(memcmp(copy,window.back,760u*520u*4));
+                memcpy(copy,window.back,760u*520u*4); ui.dirty=1; du_render(&ui); assert(!memcmp(copy,window.back,760u*520u*4));
+            }
+            free(copy);du_dialog_close(&ui);
         }
     }
     assert(!desk_theme_use(desk_theme_at(0)->name));

@@ -782,6 +782,15 @@ static void floppy_namespace_tests(void)
     CHECK(!sp.flags && sp.total_clusters==s->volumes[0].fat.clusters && sp.free_clusters==s->volumes[0].fat.free_clusters && sp.cluster_bytes);
     sp=(struct ciuki_media_space){.version=CIUKI_MEDIA_VERSION,.size=sizeof(sp),.drive=1};
     CHECK(media_devctl(&supervisor,control,MEDIA_GET_SPACE,1,sizeof(sp))==-ENOENT);
+    struct ciuki_media_filesystem filesystem={.version=CIUKI_MEDIA_VERSION,.size=sizeof(filesystem),.drive=0}; media_user=&filesystem;
+    OK(media_devctl(&supervisor,control,MEDIA_GET_FILESYSTEM,1,sizeof(filesystem)));
+    CHECK(!strcmp(filesystem.name,"FAT12") && filesystem.generation==s->vfs.generation[0]);
+    filesystem=(struct ciuki_media_filesystem){.version=CIUKI_MEDIA_VERSION,.size=sizeof(filesystem),.drive=2};
+    OK(media_devctl(&supervisor,control,MEDIA_GET_FILESYSTEM,1,sizeof(filesystem))); CHECK(!strcmp(filesystem.name,"FAT32"));
+    filesystem=(struct ciuki_media_filesystem){.version=CIUKI_MEDIA_VERSION,.size=sizeof(filesystem),.drive=1};
+    CHECK(media_devctl(&supervisor,control,MEDIA_GET_FILESYSTEM,1,sizeof(filesystem))==-ENOENT);
+    filesystem.drive=26; CHECK(media_devctl(&supervisor,control,MEDIA_GET_FILESYSTEM,1,sizeof(filesystem))==-EINVAL);
+    filesystem.drive=2; filesystem.name[15]=1; CHECK(media_devctl(&supervisor,control,MEDIA_GET_FILESYSTEM,1,sizeof(filesystem))==-EINVAL);
     OK(file_close(&supervisor,control));
     int dir=file_open(&supervisor,"/mnt",O_RDONLY|O_DIRECTORY,0);CHECK(dir>=3);
     struct ciuki_dirent ent;char first[8]="";unsigned seen=0;
@@ -853,6 +862,26 @@ static void ntfs_status_tests(void)
 {
     struct px_namespace *space; struct storage *s=namespace_start(&space); (void)space;
     int fd=file_open(&supervisor,"/dev/media",O_RDONLY,0); CHECK(fd>=0);
+    /* Filesystem identity reads mount metadata only: a device with no I/O
+     * operations is sufficient, including the read-only foreign providers. */
+    struct blkdev device={.media_generation=7};
+    struct fs_ro_volume ro={.mounted=true,.dev=&device,.mount_generation=7,.ops=&ntfs_ops};
+    struct fat_volume fat16={.mounted=true,.dev=&device,.type=16};
+    s->vfs.volumes[24]=&fat16; s->vfs.generation[24]=123;
+    struct ciuki_media_filesystem identity={.version=CIUKI_MEDIA_VERSION,.size=sizeof(identity),.drive=24}; media_user=&identity;
+    OK(media_devctl(&supervisor,fd,MEDIA_GET_FILESYSTEM,1,sizeof(identity)));
+    CHECK(!strcmp(identity.name,"FAT16") && identity.generation==123);
+    s->vfs.volumes[24]=NULL; s->vfs.ro_volumes[24]=&ro;
+    identity=(struct ciuki_media_filesystem){.version=CIUKI_MEDIA_VERSION,.size=sizeof(identity),.drive=24};
+    OK(media_devctl(&supervisor,fd,MEDIA_GET_FILESYSTEM,1,sizeof(identity))); CHECK(!strcmp(identity.name,"NTFS"));
+    ro.ops=&iso9660_ops;
+    identity=(struct ciuki_media_filesystem){.version=CIUKI_MEDIA_VERSION,.size=sizeof(identity),.drive=24};
+    OK(media_devctl(&supervisor,fd,MEDIA_GET_FILESYSTEM,1,sizeof(identity))); CHECK(!strcmp(identity.name,"CDFS"));
+    identity=(struct ciuki_media_filesystem){.version=CIUKI_MEDIA_VERSION,.size=sizeof(identity),.drive=24};
+    device.media_generation++; CHECK(media_devctl(&supervisor,fd,MEDIA_GET_FILESYSTEM,1,sizeof(identity))==-ENOENT);
+    device.media_generation--; device.quarantined=true;
+    CHECK(media_devctl(&supervisor,fd,MEDIA_GET_FILESYSTEM,1,sizeof(identity))==-ENOENT);
+    s->vfs.ro_volumes[24]=NULL;
     for (unsigned i=0;i<3;i++) {
         struct storage_ntfs *n=&s->ntfs[i];
         n->present=true; n->disk=1; n->partition=i+1;

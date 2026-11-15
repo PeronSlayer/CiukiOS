@@ -368,9 +368,12 @@ static int view_read(struct fm_model *m,const char *path,int *attributes)
     }
     int close_error=f->close(f->ctx,fd); if (!r) r=close_error;
     unsigned at=(unsigned)sizeof(view_header)-1;
-    if (!r && (used!=at+5 || memcmp(text,view_header,at) || text[at+4]!='\n')) r=-EINVAL;
-    for (unsigned k=0;!r && k<4;k++) if (text[at+k]!='0' && text[at+k]!='1') r=-EINVAL;
-    if (!r) { m->show_hidden=text[at]-'0'; m->hide_system=text[at+1]-'0'; m->hide_extensions=text[at+2]-'0'; *attributes=text[at+3]-'0'; }
+    if (!r && ((used!=at+5 && used!=at+7) || memcmp(text,view_header,at) || text[used-1]!='\n')) r=-EINVAL;
+    for (unsigned k=0;!r && k<used-at-1;k++) if (text[at+k]!='0' && text[at+k]!='1') r=-EINVAL;
+    if (!r) { m->show_hidden=text[at]-'0'; m->hide_system=text[at+1]-'0'; m->hide_extensions=text[at+2]-'0'; *attributes=text[at+3]-'0';
+        m->single_click=used==at+7 ? text[at+4]-'0' : 0;
+        m->separate_windows=used==at+7 ? text[at+5]-'0' : 0;
+    }
     return r;
 }
 int fm_view_save(struct fm_model *m,int attributes)
@@ -385,7 +388,7 @@ int fm_view_save(struct fm_model *m,int attributes)
         fd=f->open(f->ctx,temporary,1);
     }
     if (fd<0) return fd;
-    int n=snprintf(text,sizeof(text),"%s%d%d%d%d\n",view_header,!!m->show_hidden,!!m->hide_system,!!m->hide_extensions,!!attributes);
+    int n=snprintf(text,sizeof(text),"%s%d%d%d%d%d%d\n",view_header,!!m->show_hidden,!!m->hide_system,!!m->hide_extensions,!!attributes,!!m->single_click,!!m->separate_windows);
     r=write_all(f,fd,text,(unsigned)n);
     if (!r) r=f->sync(f->ctx,fd);
     int close_error=f->close(f->ctx,fd); if (!r) r=close_error;

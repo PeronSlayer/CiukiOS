@@ -94,6 +94,13 @@ int __wrap_du_run(struct du_window *w,void (*on_idle)(void *),void *ctx)
     wait_ready(m); assert(__atomic_load_n(&wakes,__ATOMIC_ACQUIRE));
     assert(!strcmp(m->app.path,hlp_path) && m->app.external_page==original && m->app.ta.cursor==5 && m->app.page_scroll==0);
     assert(m->app.back_count==history-1 && !m->opening.started);
+    help_forward(&m->app); du_render(&m->ui); idle(m); assert(m->opening.started); wait_ready(m);
+    assert(!strcmp(m->app.path,chm_path) && m->app.back_count==history && !m->app.forward_count);
+    help_back(&m->app); du_render(&m->ui); idle(m); assert(m->opening.started); wait_ready(m);
+    unsigned back_before=m->app.back_count,forward_before=m->app.forward_count;
+    help_event(&m->ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_REFRESH},&m->app);
+    du_render(&m->ui); idle(m); assert(m->opening.started && m->opening_back==2); wait_ready(m);
+    assert(m->app.back_count==back_before && m->app.forward_count==forward_before && m->app.ta.cursor==5);
     /* A failed asynchronous reopen retains both the page and Back entry. */
     snprintf(m->app.back[m->app.back_count-1].path,sizeof(m->app.back[0].path),"/missing-help-file.hlp");
     m->app.back[m->app.back_count-1].topic=-2;
@@ -113,6 +120,15 @@ int __wrap_du_run(struct du_window *w,void (*on_idle)(void *),void *ctx)
     pthread_mutex_lock(&gate); released=1; pthread_cond_broadcast(&changed); pthread_mutex_unlock(&gate);
     wait_ready(m);
     assert(m->app.topic==help_topic_find("help") && m->app.back_count==saved_history && !m->document);
+    char textpath[512]; snprintf(textpath,sizeof(textpath),"%s.txt",hlp_path);
+    FILE *text=__real_fopen(textpath,"wb"); assert(text); assert(fputs("changed text",text)>=0 && !fclose(text));
+    assert(!help_open_bytes(&m->app,textpath,"old text",8)); m->app.ta.cursor=m->app.ta.anchor=3;
+    back_before=m->app.back_count;
+    help_event(&m->ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_REFRESH},&m->app);
+    du_render(&m->ui); idle(m); assert(m->opening.started); wait_ready(m);
+    assert(m->app.topic==-1 && m->app.ta.len==12 && !memcmp(m->app.ta.text,"changed text",12));
+    assert(m->app.back_count==back_before && m->app.ta.cursor==3); assert(!remove(textpath));
+    puts("PASS Y02: asynchronous cross-file Forward and archive/text Refresh reload; selection and history retained");
     puts("PASS delayed cross-file Back: live input, repaint and PONG before read completion; position/history, failed and superseded reopen");
     return 0;
 }

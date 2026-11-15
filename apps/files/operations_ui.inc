@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT -- G8 controller, compiled into app.c. */
-enum { D_OP_DEST=240,D_OP_LINK,D_OP_WITH,D_OP_BROWSE,D_OP_TYPES,D_OP_DDE };
+enum { D_OP_DEST=240,D_OP_LINK,D_OP_WITH,D_OP_BROWSE,D_OP_TYPES,D_OP_DDE,D_OP_DOCUMENTS=248 };
 enum { OP_SEND_BASE=400,OP_NEW_BASE=460 };
 struct files_operations {
     char **paths; unsigned count, type_index;
-    int action, browse_with, dde_action;
+    int action, browse_with, dde_action, shortcut_stage;
+    struct desk_launch_record shortcut;
     char program[260], selected[FM_PATH], sendto[FM_PATH];
     struct fm_filetype type;
     /* fx-explorer: the Edit File Type dialog's Actions list. */
@@ -72,6 +73,110 @@ static void operations_refreshed(struct files_app *a,int e)
 {
     if (e<0) { fm_operation_result("shell-operation",a->model.path,e); error_box(a,_("Files"),_("Cannot complete the file operation:"),e); }
     else { a->tree_dirty=1; scan_submit(a,SCAN_REFRESH,NULL,0); }
+}
+enum { SHORTCUT_EDIT=4800, SHORTCUT_BROWSE };
+static void shortcut_browsed(struct du_ui *u,int index,const char *text,void *ctx)
+{
+    (void)ctx;
+    if (index==0 && text && !strchr(text,'"')) {
+        char command[DU_TEXT_MAX];
+        if (snprintf(command,sizeof(command),"\"%s\"",text)<(int)sizeof(command)) { du_set_text(&u->dialog.items[4],command); u->dialog.focus=4; }
+    }
+}
+static int shortcut_accept(struct du_ui *u,int button,void *ctx)
+{
+    struct files_app *a=ctx; struct files_operations *o=a->operations;
+    if (button==1) return 0;
+    int e=0;
+    if (button==2) {
+        o->shortcut_stage=0;
+        u->dialog.items[2].disabled=1;
+        du_set_text(&u->dialog.items[0],_("&Next >"));
+        char command[DU_TEXT_MAX];
+        snprintf(command,sizeof(command),"\"%s\"%s%s",o->shortcut.target,o->shortcut.arguments[0] ? " " : "",o->shortcut.arguments);
+        du_set_text(&u->dialog.items[4],command); u->dialog.items[5].hidden=0;
+        du_set_text(&u->dialog.items[6],_("Type the target path and any arguments, or click Browse."));
+        return 1;
+    }
+    if (!o->shortcut_stage) {
+        char path[FM_PATH]; struct fm_meta meta;
+        e=fm_command_record(u->dialog.items[4].text,_("Shortcut"),&o->shortcut);
+        if (!e) e=fm_posix_path(path,o->shortcut.target);
+        if (!e) e=a->model.fs.stat_path(a->model.fs.ctx,path,&meta);
+        if (!e && strlen(path)>=sizeof(o->shortcut.target)) e=-ENAMETOOLONG;
+        if (!e) {
+            strcpy(o->shortcut.target,path); o->shortcut_stage=1;
+            du_set_text(&u->dialog.items[0],_("&Finish"));
+            du_set_text(&u->dialog.items[4],fm_basename(path)); u->dialog.items[4].anchor=0;
+            u->dialog.items[5].hidden=1; u->dialog.items[2].disabled=0;
+            du_set_text(&u->dialog.items[6],_("Type a name for this shortcut, then click Finish."));
+        }
+    } else {
+        const char *name=u->dialog.items[4].text; size_t n=strlen(name);
+        char path[FM_PATH];
+        if (!n || n>=sizeof(o->shortcut.label) || strpbrk(name,"/\\:*?\"<>|") || name[n-1]==' ' || name[n-1]=='.') e=-EINVAL;
+        for (const unsigned char *c=(const unsigned char *)name; !e && *c; c++) if (*c<32 || *c==127) e=-EINVAL;
+        if (!e) { strcpy(o->shortcut.label,name); e=fm_shortcut_named(&a->model,&o->shortcut,name,path); }
+        if (!e) return 0;
+    }
+    if (e) { char message[160]; snprintf(message,sizeof(message),_("Cannot create the shortcut: %s"),ciuki_strerror(-e)); du_set_text(&u->dialog.items[6],message); }
+    u->dialog.focus=4; du_invalidate(u,u->dialog.box); return 1;
+}
+static void shortcut_changed(struct du_ui *u,const struct du_event *e,void *ctx)
+{
+    struct files_app *a=ctx;
+    if (e->type==DU_EV_ACTIVATE && e->id==SHORTCUT_BROWSE) {
+        du_dialog_nest(u);
+        if (!du_file_dialog(u,D_OP_BROWSE,0,_("Browse"),a->model.path,"",operation_list,a)) {
+            u->dialog.on_result=shortcut_browsed; u->dialog.result_ctx=a;
+        }
+    }
+}
+static void shortcut_wizard(struct files_app *a)
+{
+    struct files_operations *o=a->operations; o->action=FILES_NEW_SHORTCUT; o->shortcut_stage=0; memset(&o->shortcut,0,sizeof(o->shortcut));
+    static const char *const buttons[]={"&Next >","Cancel","< &Back"};
+    du_form_dialog(a->ui,D_OP_LINK,_("Create Shortcut"),"",460,220,buttons,3,1);
+    struct du_dialog *d=&a->ui->dialog;
+    d->accept=shortcut_accept; d->accept_ctx=a; d->changed=shortcut_changed; d->sheet_ctx=a;
+    du_property_control(a->ui,4,DU_EDIT,SHORTCUT_EDIT,(struct du_rect){16,70,320,24},"");
+    du_property_control(a->ui,5,DU_BUTTON,SHORTCUT_BROWSE,(struct du_rect){344,70,96,24},_("&Browse..."));
+    du_property_control(a->ui,6,DU_LABEL,0,(struct du_rect){16,24,424,40},_("Type the target path and any arguments, or click Browse."));
+    d->items[2].disabled=1; d->focus=4;
+}
+enum { DOCUMENTS_TARGET=4820, DOCUMENTS_BROWSE };
+static int documents_accept(struct du_ui *u,int button,void *ctx)
+{
+    (void)ctx; if (button==1) return 0;
+    int e=documents_set(u->dialog.items[4].text);
+    if (e) { char message[160]; snprintf(message,sizeof(message),_("Cannot change the document folder: %s"),ciuki_strerror(-e)); du_set_text(&u->dialog.items[6],message); return 1; }
+    return 0;
+}
+static void documents_browsed(struct du_ui *u,int index,const char *text,void *ctx)
+{ (void)ctx; if (!index) { du_set_text(&u->dialog.items[4],text); u->dialog.focus=4; } }
+static void documents_changed(struct du_ui *u,const struct du_event *e,void *ctx)
+{
+    struct files_app *a=ctx;
+    if (e->type==DU_EV_ACTIVATE && e->id==DOCUMENTS_BROWSE) {
+        char initial[DU_TEXT_MAX]; snprintf(initial,sizeof(initial),"%s",u->dialog.items[4].text);
+        struct du_folder_options o={.title=_("Select a document folder"),.initial=initial,.flags=DU_FOLDER_EDITBOX,.lister=operation_list,.lister_ctx=a};
+        du_dialog_nest(u);
+        if (!du_folder_dialog(u,D_OP_DEST,&o)) { u->dialog.on_result=documents_browsed; u->dialog.result_ctx=a; }
+    }
+}
+void files_documents_properties(struct files_app *a)
+{
+    if (!operations(a)) return;
+    a->operations->action=0;
+    static const char *const buttons[]={"OK","Cancel"};
+    du_form_dialog(a->ui,D_OP_DOCUMENTS,_("My Documents Properties"),"",460,200,buttons,2,1);
+    struct du_dialog *d=&a->ui->dialog;
+    d->accept=documents_accept; d->accept_ctx=a; d->changed=documents_changed; d->sheet_ctx=a;
+    char documents[161];
+    du_property_control(a->ui,4,DU_EDIT,DOCUMENTS_TARGET,(struct du_rect){16,65,320,24},profile_documents(documents));
+    du_property_control(a->ui,5,DU_BUTTON,DOCUMENTS_BROWSE,(struct du_rect){344,65,96,24},_("&Browse..."));
+    du_property_control(a->ui,6,DU_LABEL,0,(struct du_rect){16,22,424,38},_("&Target folder for new documents:"))->buddy=DOCUMENTS_TARGET;
+    d->focus=4;
 }
 static int with_accept(struct du_ui *u,int button,void *ctx)
 {
@@ -482,7 +587,7 @@ static int operations_command(struct files_app *a,int id)
         if (e==1) e=operation_spawn_record(a,command);   /* ShellNew\\Command: the program creates the item */
         free(path); free(command);
     } else if (id==FILES_NEW_SHORTCUT) {
-        du_input_box(a->ui,D_OP_LINK,_("Create Shortcut"),_("Type the target path (quote a program path followed by arguments):"),""); return 1;
+        shortcut_wizard(a); return 1;
     } else if (id==FILES_NEW_BITMAP) {
         char name[FM_NAME]; e=fm_unique(&a->model,_("New Bitmap Image"),".bmp",name); if (!e) e=fm_bitmap(&a->model,name);
     } else if (id==FILES_COPY_TO || id==FILES_MOVE_TO) {
@@ -518,15 +623,7 @@ static int operations_result(struct files_app *a,const struct du_event *event)
         }
         operations_paths_free(o);
     } else if (event->id==D_OP_LINK && event->index==0) {
-        struct desk_launch_record *r=calloc(1,sizeof(*r)); char *path=malloc(FM_PATH);
-        if (!r || !path) e=-ENOMEM;
-        else {
-            e=fm_command_record(event->text,_("Shortcut"),r);
-            if (!e) e=fm_posix_path(path,r->target);
-            if (!e && strlen(path)>=sizeof(r->target)) e=-ENAMETOOLONG;
-            if (!e) { strcpy(r->target,path); snprintf(r->label,sizeof(r->label),"%.63s",fm_basename(r->target)); e=fm_shortcut(&a->model,r,path); }
-        }
-        free(r); free(path); operations_refreshed(a,e); return 1;
+        operations_refreshed(a,0); return 1;
     } else if (event->id==D_OP_WITH && o->browse_with) {
         o->browse_with=0; o->action=FILES_OPEN_WITH;
         e=du_file_dialog(a->ui,D_OP_BROWSE,0,_("Choose a program"),"/Programs","",operation_list,a);

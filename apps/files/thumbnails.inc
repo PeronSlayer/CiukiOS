@@ -7,7 +7,8 @@ static int ft_key_of(struct files_app *a, unsigned i, struct ft_key *key)
     const struct fm_entry *e=&a->model.entries[i];
     const char *ext=strrchr(e->name,'.');
     if (!ext || (strcasecmp(ext,".bmp") && strcasecmp(ext,".png") &&
-        strcasecmp(ext,".jpg") && strcasecmp(ext,".jpeg") && strcasecmp(ext,".gif"))) return 0;
+        strcasecmp(ext,".jpg") && strcasecmp(ext,".jpeg") && strcasecmp(ext,".gif") &&
+        strcasecmp(ext,".doc") && strcasecmp(ext,".xls") && strcasecmp(ext,".ppt"))) return 0;
     if (fm_entry_path(&a->model,i,key->path)) return 0;
     key->size=e->meta.size; key->modified=e->meta.modified;
     return 1;

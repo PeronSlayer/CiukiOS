@@ -48,7 +48,8 @@ static int ns_desktop_list(void *ctx, const char *path, const struct fm_vfs *fs,
 {
     (void)path; (void)fs; struct files_app *a = ctx;
     int r = ns_item(emit, out, ns_computer_label(a), FM_COMPUTER, NULL, NULL, "place:computer", _("System Folder"), "", 0, 1);
-    if (!r) r = ns_item(emit, out, a->system_labels[1][0] ? a->system_labels[1] : _("My Documents"), profile_home(), NULL, NULL, "place:documents", _("System Folder"), "", 1, 1);
+    char documents[161];   /* fx-gaps-b: My Documents follows its target, independent of HOME */
+    if (!r) r = ns_item(emit, out, a->system_labels[1][0] ? a->system_labels[1] : _("My Documents"), profile_documents(documents), NULL, NULL, "place:documents", _("System Folder"), "", 1, 1);
     if (!r) r = ns_item(emit, out, _("Network Neighborhood"), FM_NETWORK, NULL, NULL, "place:network", _("System Folder"), "", 2, 1);
     if (!r) r = ns_item(emit, out, _("Recycle Bin"), FM_RECYCLE, NULL, NULL, "place:trash", _("System Folder"), "", 3, 1);
     return r;

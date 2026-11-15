@@ -104,6 +104,8 @@ int du_dialog_body_y(const struct du_dialog *);
 void du_dialog_finish(struct du_ui *, int index, const char *text);   /* close, then DU_EV_DIALOG */
 void du_draw_dialog(struct du_ui *);
 void du_dialog_key(struct du_ui *, unsigned code);
+void du_dialog_menu_key(struct du_ui *, unsigned code);
+void du_dialog_menu_button(struct du_ui *, int button, int down);
 void du_dialog_wheel(struct du_ui *, int detents);
 void du_dialog_press(struct du_ui *, int button);
 void du_dialog_motion(struct du_ui *);

@@ -69,7 +69,7 @@ FILES_FRAMES = {'files-about.xrgb': 'bc3e3cd5f74173b2e4d0a5a9874d21bdf301ad07d60
  'files-confirm-delete.xrgb': '80a3a8041cd793e3ba67b47a8342edba437258b706bfdf6e29e0befd2006dade',
  'files-context-background.xrgb': '093ef6c75605b39c3d4b199d70ecb959bd6365d02f00c00be571288b089c013f',
  'files-context-item.xrgb': 'a5bcb12d27d02876e53b14204e0e590f993443ac6f89baa4fbce33e5b71a065d',
- 'files-copy-progress.xrgb': 'd316dc7f3af5a7acb925ffb7cc1e172b6e156ee32276af7312c939e5a036d1bc',
+ 'files-copy-progress.xrgb': '77776ccebb6673aee299c1940943e9802919cdfcb452f5370c5e69c481dfffd0',
  'files-cp1-system.xrgb': '3c68c4f159ea2395583880433452f3cfa51be0acbbbcb48b2e0cac20534a4c9e',
  'files-cp2-new-folder.xrgb': 'e940c75cde1f21b331d1392a13933fbbc289db9ba4076144080569309c816a3d',
  'files-cp3-renamed.xrgb': '05370ff4a999823c54ffd45a21b6037d6af7d1c44c4b5e0cbeac0eced015a561',
@@ -106,17 +106,17 @@ PIN = "PIN-FROM-FIRST-RUN"
 # (reviewed 2026-10-29: the button sits below the Usage group, inside the page).
 # fx-pins46: reviewed Properties backgrounds with fitted Details columns; sheets unchanged.
 # fx-props: aligned General, Shortcut, Permissions and shared game settings; rendered frames inspected.
-G6_FRAMES = {'fx-props-duke.xrgb': 'ecf5709885fa109a872b2ac461acf37a6e2020930ab935f4f58b927fb7893c47',
- 'fx-props-permissions.xrgb': '85189fe595c3952581bf350e2c3c29c72908c77de1fde42c6a922c97621d375f',
- 'fx-props-shortcut.xrgb': 'b322b766a5077847ef6ae47680b9737e9c98a38a3394c3b74a5aa80308bd9627',
+G6_FRAMES = {'fx-props-duke.xrgb': 'd25a4582b64832e55f1fe2304260ef9a5eb8c37f659f6fce6bc6b7394bdb6ac5',
+ 'fx-props-permissions.xrgb': '31dca110c8fdc706ad14ec30ab6bf3b164a1a0a248d4d5e37d5ea857c615537f',
+ 'fx-props-shortcut.xrgb': '05bbeb43c04dee29a88d507efbeb9eb347e3c09c08f31931964987563e6e97cf',
  'g6-attributes.xrgb': 'ef381979439011ce9934ff17ca626a10b7dc4a597e30fbd6f16172b956de9c2c',
  'g6-counting.xrgb': 'ed81a6b516cf3836c1ecf50a2f8f7b8e496bccebf16b4e9e596012eaa312868f',
  'g6-dos-screen.xrgb': '42bd88384772927fe4def8a07a1eeeab4e7a22a4848c7db081dd8d41f44ff5af',
  'g6-drive.xrgb': 'ab8c4e85f9ddacb638ea210f69824a89e2cef81399e6f878b6aa099126a87bb1',
  'g6-file.xrgb': '06b9c953c5bbe8179d99111aff042e365b7dbfb593ade183189a4dbcb8bcff0e',
  'g6-folder.xrgb': 'e59eee27afbdeb18b8c03674e6c01ee16ad7a881cf09deb35a429ca95f3d26a4',
- 'g6-script.xrgb': '99cde7343513805ca444ffac27296b65e9c6d888cb859e0d89f9d5d4287d777c',
- 'g6-sharing.xrgb': '061bbd2c3a0fd86b962c4be0ec4bbfb6ae8d97baf011d7f7f72516ed3fd82377',
+ 'g6-script.xrgb': 'e7927700301d7e7dcb425353ab23172236e2e08bd5ee18dcf2c78b94d94e6796',
+ 'g6-sharing.xrgb': '349def7ab5a15c1bd38b0bbea6c74b811570304ccf4c81b6e5238a21efdfc619',
  'g6-tools.xrgb': '44873a850ddd1132f914adfc5e13e84fa8057d0471c8f2c9bc7577272008d4ec',
  'g6-version.xrgb': 'bf2e5ac819bee91aca0bfe35845ed41f8e0307ddaf14c1d10375f42ea2bd3270'}
 
@@ -244,6 +244,28 @@ class DeskuiTests(unittest.TestCase):
             frames=True, cflags=("-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-pthread"))
         self.assertIn("PASS G15 libdeskui help", stdout)
         self.check_frames(digests, HELP_TOOLKIT_FRAMES, "HELP_TOOLKIT")
+
+    def test_winhelp_popup_position(self):
+        stdout, _ = self.run_harness("help-popup-position", ["tests/host/desktop/help_popup_position_test.c",
+            "sdk/win32/user32/help.c", "sdk/win32/services/bytes.c"],
+            cflags=("-DW32_HOST_MODEL", "-I"+str(ROOT/"sdk/win32/include"), "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
+        self.assertIn("PASS Y03", stdout)
+
+    def test_documents_win32_location(self):
+        stdout, _ = self.run_harness("documents-shell", ["tests/host/desktop/documents_shell_test.c"],
+            cflags=("-DW32_HOST_MODEL", "-I"+str(ROOT/"sdk/win32/include"), "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
+        self.assertIn("PASS S02 Win32",stdout)
+
+    def test_office_thumbnails(self):
+        stdout, _ = self.run_harness("office-preview", ["tests/host/desktop/office_preview_test.c",
+            "apps/files/office_preview.c", "apps/wordpad/ole.c", "apps/libdeskui/metafile.c",
+            "apps/libdeskui/clipstore.c", "tests/host/desktop/fake_vfs.c", "apps/files/app.c",
+            "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT], cflags=("-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
+        self.assertIn("PASS S32", stdout)
+
+    def test_documents_location(self):
+        stdout, _ = self.run_harness("documents-location", ["tests/host/desktop/documents_test.c", "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT], lambda folder: folder)
+        self.assertIn("PASS S02", stdout)
 
     def test_dialog_places(self):
         sources = ['tests/host/desktop/dialog_places_test.c',

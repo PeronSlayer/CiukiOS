@@ -74,6 +74,8 @@ static int attributes(const char *path,uint32_t bits)
     sets++; if (refuse) return -EROFS;
     int i=fake_lookup(path); assert(i>=0); fake_nodes[i].meta.attributes=bits; return 0;
 }
+static int filesystem(unsigned drive,char out[16])
+{ assert(drive==2); strcpy(out,"FAT32"); return 0; }
 static int space(unsigned drive,struct ciuki_media_space *s)
 { assert(drive>=2 && drive<26); *s=(struct ciuki_media_space){.cluster_bytes=volume_cluster,.total_clusters=volume_total,.free_clusters=volume_free,.flags=counting ? 1 : 0}; return 0; }
 static int get_label(unsigned drive,char out[33]) { assert(drive==2); strcpy(out,label); return 0; }
@@ -93,6 +95,7 @@ static void press(unsigned key)
     struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)key,.value=1};
     du_input(&ui,&e); e.value=0; du_input(&ui,&e);
 }
+static unsigned widget_list_options(void) { return du_get(&ui,107)->list_options; }
 static void apply(void) {
     static unsigned calls; calls++;
     /* Tests set draft values directly; deliver the same change notification
@@ -300,7 +303,7 @@ int main(int argc,char **argv)
     fake_nodes[hidden].meta.attributes=CIUKI_ATTR_HIDDEN;
     fake_nodes[hidden].meta.allocated=4096; fake_nodes[hidden].meta.allocated_known=1;
     du_init(&ui,pixels,760,520); assert(!files_setup(&app,&ui,&fake_vfs,"/Documents"));
-    app.file_info=info; app.set_attributes=attributes; app.media_space=space; app.media_label=get_label; app.set_label=set_label; app.version_info=version_info;
+    app.file_info=info; app.set_attributes=attributes; app.media_space=space; app.media_filesystem=filesystem; app.media_label=get_label; app.set_label=set_label; app.version_info=version_info;
     app.dos_usage=dos_usage; app.set_dos_usage=set_dos_usage; app.dos_settings=dos_settings;
     files_test_wait(&app);app.show_folder_options=1;assert(ui.service);ui.service(&ui,ui.user);
     assert(!app.show_folder_options && ui.dialog.sheet && app.property_options);cancel();
@@ -409,6 +412,30 @@ int main(int argc,char **argv)
     strcpy(fake_readonly,"/system/settings"); ui.dialog.items[4].value=0; apply();
     assert(ui.dialog.sheet && app.model.show_hidden && strstr(ui.dialog.text,"Cannot save Folder Options"));
     fake_readonly[0]=0; cancel();
+    /* A second already-open window reloads global options on its idle poll. */
+    struct files_app *other=calloc(1,sizeof(*other)); struct du_ui *other_ui=calloc(1,sizeof(*other_ui));
+    uint32_t *other_pixels=calloc(760*520,4); assert(other && other_ui && other_pixels);
+    du_init(other_ui,other_pixels,760,520); assert(!files_setup(other,other_ui,&fake_vfs,"/Documents")); files_test_wait(other);
+    assert(other->model.show_hidden && other->model.hide_extensions);
+    struct du_event reopen={.type=DU_EV_ACTIVATE,.id=310}; files_event(&ui,&reopen,&app);
+    /* fx-explorer's Folder Options: General first, with fx-gaps-b's browse choice. */
+    assert(ui.dialog.items[3].count==3 && ui.dialog.items[3].active==0 && !ui.dialog.items[25].hidden && ui.dialog.items[4].hidden);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_CHANGE,.id=812},&app);
+    assert(!ui.dialog.items[15].value && ui.dialog.items[26].value);   /* Classic: double click, own windows */
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_CHANGE,.id=813},&app);
+    assert(ui.dialog.items[15].value && !ui.dialog.items[26].value);   /* Web: single click, same window */
+    ui.dialog.items[4].value=0; ui.dialog.items[15].value=1; ui.dialog.items[16].value=0;
+    ui.dialog.items[25].value=0; ui.dialog.items[26].value=1;
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_CHANGE,.id=826},&app); assert(ui.dialog.items[14].value);   /* Custom */
+    apply(); cancel(); files_test_wait(&app);
+    assert((app.navigation.options&FM_SINGLE_CLICK) && app.model.single_click && app.model.separate_windows && (widget_list_options()&DU_LIST_SINGLE_CLICK));
+    files_event(other_ui,&(struct du_event){.type=DU_EV_TICK,.id=2},other); files_test_wait(other);
+    assert(!other->model.show_hidden && other->model.hide_extensions && other->model.single_click && other->model.separate_windows);
+    assert(other->navigation.options&FM_SINGLE_CLICK);
+    files_destroy(other); free(other); free(other_ui); free(other_pixels);
+    files_event(&ui,&reopen,&app); ui.dialog.items[15].value=0; ui.dialog.items[16].value=1;
+    ui.dialog.items[25].value=1; ui.dialog.items[26].value=0; apply(); cancel(); files_test_wait(&app);
+    assert(!(app.navigation.options&FM_SINGLE_CLICK) && !app.model.single_click && !app.model.separate_windows);
     int settings=fake_lookup("/system/settings/files.view"); assert(settings>=0);
     fake_nodes[settings].data[0]='X'; fresh->show_hidden=0; assert(fm_view_load(fresh,&columns)==-EINVAL && !fresh->show_hidden);
     fm_destroy(fresh); free(fresh);

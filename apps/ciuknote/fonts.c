@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "fonts.h"
+#include "../libdeskui/font_scripts.h"
 #include "l10n.h"
 #include <ciuki/font.h>
 #include <dirent.h>
@@ -92,6 +93,20 @@ static unsigned families(void *ctx,const char **out,unsigned cap)
     }
     return n;
 }
+static unsigned catalog(void *ctx,struct du_font_face *out,unsigned capacity)
+{
+    struct editor_fonts *f=ctx; const char *names[32];
+    unsigned n=families(ctx,names,capacity<32 ? capacity : 32);
+    for (unsigned i=0;i<n;i++) {
+        out[i]=(struct du_font_face){.family=names[i],.sources=DU_FONT_SCREEN};
+        for (unsigned j=0;j<f->count;j++) if (!strcasecmp(f->faces[j].family,names[i])) {
+            struct ciuki_font_face *face=NULL;
+            if (!ciuki_font_open(f->faces[j].path,&face)) { out[i].scripts=du_face_scripts(face); ciuki_font_close(face); }
+            break;
+        }
+    }
+    return n;
+}
 static unsigned width(void *ctx,const char *s,size_t n)
 {
     struct editor_fonts *f=ctx; int32_t w=64;
@@ -177,7 +192,7 @@ int cn_fonts_setup(struct cn_app *a,const char *directory,const char *settings)
             if (!du_font_parse(text,&saved) && saved.points>=6 && saved.points<=72 && saved.style<=3) a->font_choice=saved;
         }
     }
-    static const struct cn_font_ops ops={families,apply,sample,supported};
+    static const struct cn_font_ops ops={families,apply,sample,supported,catalog};
     a->fonts=&ops;a->font_ctx=f;return 0;
 }
 void cn_fonts_shutdown(struct cn_app *a)

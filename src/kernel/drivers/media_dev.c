@@ -180,7 +180,7 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
     case MEDIA_GET_STATE: case MEDIA_GET_VOLUME: case MEDIA_GET_SPACE: case MEDIA_GET_BLOCKERS:
     case MEDIA_GET_LABEL: case MEDIA_SET_LABEL: case MEDIA_GET_FORMAT: case MEDIA_GET_FORMAT_STATUS: case MEDIA_GET_CONVERT:
     case MEDIA_CD_STATE: case MEDIA_CD_INFO: case MEDIA_CD_TOC: case MEDIA_CD_POSITION:
-    case MEDIA_GET_PAGER:
+    case MEDIA_GET_PAGER: case MEDIA_GET_FILESYSTEM:
     case MEDIA_GET_NTFS_STATUS: /* fx-classaudit: copied mount state and reason, no disk I/O */
         break;
     default: return -ENOTTY;
@@ -347,6 +347,29 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
         out.min_kib=perf && perf->vm==1 ? perf->min_kib : 16384;
         out.max_kib=perf && perf->vm==1 ? perf->max_kib : 1048576;
         return copy_to_user(address,&out,bytes);
+    }
+    if (op==MEDIA_GET_FILESYSTEM) {
+        struct ciuki_media_filesystem out;
+        if (bytes!=sizeof(out)) return -EINVAL;
+        int e=copy_from_user(&out,address,bytes); if (e) return e;
+        if (out.version!=CIUKI_MEDIA_VERSION) return -EOPNOTSUPP;
+        if (out.size!=sizeof(out) || out.drive>=26 || out.generation) return -EINVAL;
+        for (unsigned i=0;i<sizeof(out.name);i++) if (out.name[i]) return -EINVAL;
+        unsigned drive=out.drive; e=-ENOENT;
+        if (s && s->ready) {
+            vfs_lock(&s->vfs,0);
+            struct fat_volume *fat=s->vfs.volumes[drive];
+            struct fs_ro_volume *ro=s->vfs.ro_volumes[drive];
+            if (fat && fat->mounted && fat->dev && !fat->dev->quarantined) {
+                ksnprintf(out.name,sizeof(out.name),"FAT%u",fat->type); e=0;
+            } else if (ro && ro->mounted && ro->dev && !ro->dev->quarantined &&
+                ro->dev->media_generation==ro->mount_generation && ro->ops && ro->ops->name) {
+                ksnprintf(out.name,sizeof(out.name),"%s",ro->ops==&iso9660_ops ? "CDFS" : ro->ops==&ntfs_ops ? "NTFS" : ro->ops->name); e=0;
+            }
+            if (!e) out.generation=s->vfs.generation[drive];
+            vfs_unlock(&s->vfs);
+        }
+        return e ? e : copy_to_user(address,&out,bytes);
     }
     if (op==MEDIA_GET_SPACE) {
         struct ciuki_media_space sp;

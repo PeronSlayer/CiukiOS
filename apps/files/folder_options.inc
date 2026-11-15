@@ -5,7 +5,7 @@ static void options_page(struct files_app *a)
 {
     struct du_dialog *d=&a->ui->dialog; unsigned page=d->items[3].active;
     for (unsigned i=4;i<d->count;i++)
-        d->items[i].hidden=(uint8_t)(i<=11 ? page!=1 : i<=18 ? page!=0 : page!=2);
+        d->items[i].hidden=(uint8_t)(i>=25 ? page!=0 : i<=11 ? page!=1 : i<=18 ? page!=0 : page!=2);
     du_invalidate(a->ui,d->box);
 }
 static void folder_options_changed(struct files_app *a,const struct du_event *e)
@@ -33,9 +33,11 @@ static void folder_options_changed(struct files_app *a,const struct du_event *e)
         if (style<2) {
             d->items[15].value=style==1; d->items[16].value=style==0;
             d->items[17].value=style==1;
+            /* fx-gaps-b: Classic browses each folder in its own window (Windows 95). */
+            d->items[25].value=style==1; d->items[26].value=style==0;
         }
     }
-    if (e->type==DU_EV_CHANGE && e->id>=815 && e->id<=817) {
+    if (e->type==DU_EV_CHANGE && ((e->id>=815 && e->id<=817) || e->id==825 || e->id==826)) {
         d->items[12].value=d->items[13].value=0; d->items[14].value=1;
     }
     d->items[2].disabled=0; du_invalidate(a->ui,d->box);
@@ -45,12 +47,18 @@ static int folder_options_accept(struct files_app *a,int button)
     if (button==1) return 0;
     struct du_ui *u=a->ui; struct du_dialog *d=&u->dialog;
     int hidden=a->model.show_hidden,system=a->model.hide_system,extensions=a->model.hide_extensions;
+    int single=a->model.single_click,separate=a->model.separate_windows;
     a->model.show_hidden=d->items[4].value; a->model.hide_system=d->items[5].value;
     a->model.hide_extensions=d->items[6].value;
+    /* The shared view record carries the click and browse choices to the
+     * other Files windows (fx-gaps-b reload); the navigation record below
+     * keeps the per-user Folder Options. */
+    a->model.single_click=d->items[15].value; a->model.separate_windows=d->items[26].value;
     int error=fm_view_save(&a->model,a->attribute_column);
     if (error) {
         fm_operation_result("folder-options",a->model.path,error);
         a->model.show_hidden=hidden; a->model.hide_system=system; a->model.hide_extensions=extensions;
+        a->model.single_click=single; a->model.separate_windows=separate;
         snprintf(d->text,sizeof(d->text),_("Cannot save Folder Options: %s"),ciuki_strerror(-error)); return 1;
     }
     unsigned options=(d->items[8].value?FM_FULL_TITLE:0) | (d->items[9].value?0:FM_FORGET_VIEWS) |
@@ -78,7 +86,7 @@ static int folder_options_accept(struct files_app *a,int button)
 static void folder_options(struct files_app *a)
 {
     a->property_options=1; a->options_reset=a->options_like=0;
-    du_property_sheet(a->ui,D_INFO,_("Folder Options"),560,338,option_pages,3);
+    du_property_sheet(a->ui,D_INFO,_("Folder Options"),560,362,option_pages,3);
     struct du_dialog *d=&a->ui->dialog; d->accept=property_accept; d->accept_ctx=a;
     d->changed=property_changed; d->sheet_ctx=a;
     static const char *const labels[]={NC_("dialog:files-options", "Show &hidden files"),NC_("dialog:files-options", "Hide &system files"),
@@ -94,16 +102,21 @@ static void folder_options(struct files_app *a)
     du_property_control(a->ui,11,DU_BUTTON,811,(struct du_rect){283,218,245,26},_("Reset &All Folders"));
     static const char *const styles[]={N_("&Classic style"),N_("&Web style"),N_("C&ustom")};
     for (unsigned i=0;i<3;i++) {
-        struct du_widget *w=du_property_control(a->ui,12+i,DU_RADIO,812+(int)i,(struct du_rect){24,46+(int)i*27,510,24},_(styles[i]));
+        struct du_widget *w=du_property_control(a->ui,12+i,DU_RADIO,812+(int)i,(struct du_rect){24,46+(int)i*24,510,24},_(styles[i]));
         w->total=1; w->value=a->navigation.style==i;
     }
-    struct du_widget *w=du_property_control(a->ui,15,DU_RADIO,815,(struct du_rect){24,145,510,24},_("&Single-click to open an item (point to select)"));
+    struct du_widget *w=du_property_control(a->ui,15,DU_RADIO,815,(struct du_rect){24,182,510,24},_("&Single-click to open an item (point to select)"));
     w->total=2; w->value=!!(a->navigation.options&FM_SINGLE_CLICK);
-    w=du_property_control(a->ui,16,DU_RADIO,816,(struct du_rect){24,172,510,24},_("&Double-click to open an item (single click to select)"));
+    w=du_property_control(a->ui,16,DU_RADIO,816,(struct du_rect){24,206,510,24},_("&Double-click to open an item (single click to select)"));
     w->total=2; w->value=!(a->navigation.options&FM_SINGLE_CLICK);
-    w=du_property_control(a->ui,17,DU_CHECKBOX,817,(struct du_rect){24,209,510,24},_("Show folder &information in Web view"));
+    w=du_property_control(a->ui,17,DU_CHECKBOX,817,(struct du_rect){24,238,510,24},_("Show folder &information in Web view"));
     w->value=!!(a->navigation.options&FM_WEB_VIEW);
-    du_property_control(a->ui,18,DU_LABEL,818,(struct du_rect){24,245,510,24},_("Choose how items are selected and opened."));
+    du_property_control(a->ui,18,DU_LABEL,818,(struct du_rect){24,266,510,20},_("Choose how items are selected and opened."));
+    /* fx-gaps-b: Windows 98 Custom settings, "Browse folders as follows". */
+    w=du_property_control(a->ui,25,DU_RADIO,825,(struct du_rect){24,126,510,24},_("Open each folder in the sa&me window"));
+    w->total=3; w->value=!a->model.separate_windows;
+    w=du_property_control(a->ui,26,DU_RADIO,826,(struct du_rect){24,150,510,24},_("Open each folder in its &own window"));
+    w->total=3; w->value=!!a->model.separate_windows;
     du_property_control(a->ui,19,DU_BUTTON,819,(struct du_rect){24,207,245,26},_("&Edit registered file types..."));
     du_property_control(a->ui,20,DU_LABEL,820,(struct du_rect){24,40,510,20},_("Change file types, actions and icons."));
     w=du_property_control(a->ui,21,DU_LISTVIEW,821,(struct du_rect){24,66,510,130},"");

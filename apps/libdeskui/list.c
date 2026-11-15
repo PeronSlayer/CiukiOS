@@ -876,7 +876,8 @@ void du_list_release(struct du_ui *u, struct du_widget *w)
         du_emit(u,(struct du_event){.type=DU_EV_CHANGE,.id=w->id,.index=drag-30});
     }
     if (drag==50 && pending && w->active<w->count) select_event(u,w,(int)w->active,0,DU_SELECT_RELEASE);
-    if (drag==50 && (w->list_options & DU_LIST_SINGLE_CLICK) && !u->modifiers && w->active<w->count && du_list_hit(w,u->mouse_x,u->mouse_y)==(int)w->active) {
+    if (drag==50 && (w->list_options & DU_LIST_SINGLE_CLICK) && !(u->modifiers & (DU_CTRL|DU_SHIFT|DU_ALT)) &&
+        w->active<w->count && du_list_hit(w,u->mouse_x,u->mouse_y)==(int)w->active) {
         u->last_click_widget=-1;
         du_emit(u,(struct du_event){.type=DU_EV_OPEN,.id=w->id,.index=(int)w->active});
     }

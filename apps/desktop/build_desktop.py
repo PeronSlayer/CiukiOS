@@ -261,6 +261,7 @@ def build():
     subprocess.run(archive, check=True, env=env)
     commands["libdeskui"] = archive
     sources["files"] = ["autoplay_content.c", "../files/files.c", "../files/people.c", "../files/registry_transport.c", "../files/backup.c", "../files/app.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c",
+                        "../files/office_preview.c", "../wordpad/ole.c",
                         # fx-bc-ax8: Send To and Update Status share the Briefcase window's model for its folders
                         "../accessories/briefcase.c", "../accessories/com_bridge.c", "../../src/kernel/lib/sha256.c",
                         "../sysrecovery/regcheck.c"]  # fx-bc-st2: System Recovery set requests to the registry broker
@@ -307,7 +308,7 @@ def build():
     for name, files in ACCESSORIES.items():
         sources[name] = [f"../accessories/{p}" for p in (*files, "acc.c")]
     sources["control"] += ["../control/printing.c"]
-    for name in ("ciuknote", "paint", "viewer", "wordpad", "control"):
+    for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help"):
         sources[name] += ["../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c"]
     mail_flags, mail_libs = mail_tls(temp / "mail-tls")
     for name, files in sources.items():

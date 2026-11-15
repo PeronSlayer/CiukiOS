@@ -3,6 +3,8 @@
 #include "unicode.h"
 #include "../../../apps/desktop/help_request.h"
 static HWND html_proxy;
+static DWORD popup_position;
+static BOOL popup_position_set;
 static struct u32_window *caller(HWND h)
 {
     struct u32_window *w=u32_window(h);
@@ -38,7 +40,12 @@ static BOOL native_path(const char *file,char path[161])
 }
 static BOOL dispatch(HWND h,unsigned format,const char *file,UINT command,DWORD context,const char *query)
 {
-    char path[161]="",argument[161];
+    char path[161]="",argument[161],position[10];
+    if (format==1 && command==DESK_WH_CONTEXTPOPUP && popup_position_set) {
+        static const char hex[]="0123456789ABCDEF"; position[0]='@';
+        for (unsigned i=0;i<8;i++) position[i+1]=hex[(popup_position>>(28-4*i))&15];
+        position[9]=0; query=position;
+    }
     BOOL quit=(format==1 && command==2) || (format==2 && command==18);
     if (!quit && !native_path(file,path)) return 0;
     if (!desk_help_encode(argument,format,command,context,path,query)) return u32_fail(206);
@@ -143,7 +150,9 @@ BOOL W32API WinHelpA(HWND h,const char *file,UINT command,uintptr_t data)
         }
         command=DESK_WH_CONTEXTPOPUP; break;
     }
-    case DESK_WH_SETPOPUP_POS: return 1;   /* accepted; the pop-up opens over the Help page (help-everywhere.md) */
+    case DESK_WH_SETPOPUP_POS:
+        if (h && !caller(h)) return u32_fail(1400);
+        popup_position=(DWORD)data; popup_position_set=1; return 1;
     default: return u32_fail(120);   /* HELP_TCARD_DATA / HELP_TCARD_OTHER_CALLER: no training cards */
     }
     return dispatch(h,1,file,command,context,query);

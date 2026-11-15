@@ -216,6 +216,74 @@ msgid "White"
 msgstr "Bianco"
 
 #: apps/libdeskui/commdlg.c
+msgid "Western"
+msgstr "Occidentale"
+
+#: apps/libdeskui/commdlg.c
+msgid "Central European"
+msgstr "Europa centrale"
+
+#: apps/libdeskui/commdlg.c
+msgid "Greek"
+msgstr "Greco"
+
+#: apps/libdeskui/commdlg.c
+msgid "Cyrillic"
+msgstr "Cirillico"
+
+#: apps/libdeskui/commdlg.c
+msgid "Hebrew"
+msgstr "Ebraico"
+
+#: apps/libdeskui/commdlg.c
+msgid "Arabic"
+msgstr "Arabo"
+
+#: apps/libdeskui/commdlg.c
+msgid "Turkish"
+msgstr "Turco"
+
+#: apps/libdeskui/commdlg.c
+msgid "Baltic"
+msgstr "Baltico"
+
+#: apps/libdeskui/commdlg.c
+msgid "Vietnamese"
+msgstr "Vietnamita"
+
+#: apps/libdeskui/commdlg.c
+msgid "Thai"
+msgstr "Thai"
+
+#: apps/libdeskui/commdlg.c
+msgid "Japanese"
+msgstr "Giapponese"
+
+#: apps/libdeskui/commdlg.c
+msgid "Korean"
+msgstr "Coreano"
+
+#: apps/libdeskui/commdlg.c
+msgid "Chinese (Simplified)"
+msgstr "Cinese (semplificato)"
+
+#: apps/libdeskui/commdlg.c
+msgid "Chinese (Traditional)"
+msgstr "Cinese (tradizionale)"
+
+#: apps/libdeskui/commdlg.c
+msgid "Korean (Johab)"
+msgstr "Coreano (Johab)"
+
+#: apps/libdeskui/commdlg.c
+msgid "OEM"
+msgstr "OEM"
+
+#: apps/libdeskui/commdlg.c
+msgid "Symbol"
+msgstr "Simbolo"
+
+#: apps/libdeskui/commdlg.c
 msgid "Choose a font name."
 msgstr "Scegliere il nome di un tipo di carattere."
 
@@ -227,6 +295,10 @@ msgstr "La dimensione del carattere deve essere compresa tra %u e %u."
 #: apps/libdeskui/commdlg.c
 msgid "Choose a font style."
 msgstr "Scegliere uno stile del carattere."
+
+#: apps/libdeskui/commdlg.c
+msgid "This font has no character set for the selected device."
+msgstr "Questo tipo di carattere non ha un set di caratteri per il dispositivo selezionato."
 
 #: apps/libdeskui/commdlg.c
 msgid "Choose an installed font and style."
@@ -276,10 +348,6 @@ msgid "Sample"
 msgstr "Esempio"
 
 #: apps/libdeskui/commdlg.c
-msgid "Western"
-msgstr "Occidentale"
-
-#: apps/libdeskui/commdlg.c
 msgctxt "dialog:font"
 msgid "Sc&ript:"
 msgstr "Sc&ript:"
@@ -304,6 +372,10 @@ msgstr "Il nome della cartella è troppo lungo."
 msgid "The folder could not be renamed."
 msgstr "Impossibile rinominare la cartella."
 
+#: apps/libdeskui/commdlg.c
+msgid "Choose an existing folder within the selected root."
+msgstr "Scegliere una cartella esistente all'interno della radice selezionata."
+
 #: apps/libdeskui/commdlg.c apps/libdeskui/dialog.c
 msgid "New Folder"
 msgstr "Nuova cartella"
@@ -326,18 +398,26 @@ msgstr "Cerca cartella"
 msgid "Select a folder:"
 msgstr "Selezionare una cartella:"
 
+#: apps/libdeskui/commdlg.c apps/libdeskui/dialog.c
+msgid "Documents"
+msgstr "Documenti"
+
+#: apps/libdeskui/commdlg.c apps/libdeskui/dialog.c
+msgid "Desktop"
+msgstr "Desktop"
+
+#: apps/libdeskui/commdlg.c apps/libdeskui/dialog.c
+msgid "My Computer"
+msgstr "Risorse del computer"
+
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog:folder"
 msgid "&Make New Folder"
 msgstr "&Crea nuova cartella"
 
-#: apps/libdeskui/dialog.c
-msgid "Desktop"
-msgstr "Desktop"
-
-#: apps/libdeskui/dialog.c
-msgid "Documents"
-msgstr "Documenti"
+#: apps/libdeskui/commdlg.c
+msgid "&Folder:"
+msgstr "&Cartella:"
 
 #: apps/libdeskui/dialog.c
 msgid "Music"
@@ -393,10 +473,6 @@ msgstr "File"
 #: apps/libdeskui/dialog.c
 msgid "Drive"
 msgstr "Unità"
-
-#: apps/libdeskui/dialog.c
-msgid "My Computer"
-msgstr "Risorse del computer"
 
 #: apps/libdeskui/dialog.c apps/libdeskui/widgets.c
 msgid "Save As"
@@ -559,6 +635,48 @@ msgstr "%s\nEsiste già un file o una cartella con questo nome."
 #, c-format
 msgid "The folder could not be created:\n%.100s\n%.100s"
 msgstr "Impossibile creare la cartella:\n%.100s\n%.100s"
+
+#: apps/libdeskui/dialog.c
+msgid "Rename"
+msgstr "Rinomina"
+
+#: apps/libdeskui/dialog.c
+msgid "New name:"
+msgstr "Nuovo nome:"
+
+#: apps/libdeskui/dialog.c
+#, c-format
+msgid "Permanently delete \"%.255s\"?"
+msgstr "Eliminare definitivamente \"%.255s\"?"
+
+#: apps/libdeskui/dialog.c
+msgid "A file or folder with that name already exists."
+msgstr "Esiste già un file o una cartella con questo nome."
+
+#: apps/libdeskui/dialog.c
+msgid "The path is too long."
+msgstr "Il percorso è troppo lungo."
+
+#: apps/libdeskui/dialog.c
+#, c-format
+msgid "The operation failed: %s"
+msgstr "Operazione non riuscita: %s"
+
+#: apps/libdeskui/dialog.c
+msgid "&Open"
+msgstr "&Apri"
+
+#: apps/libdeskui/dialog.c
+msgid "&Rename"
+msgstr "&Rinomina"
+
+#: apps/libdeskui/dialog.c
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/libdeskui/dialog.c
+msgid "Re&fresh"
+msgstr "A&ggiorna"
 
 #: apps/libdeskui/draw.c
 msgctxt "key"

@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: MIT
  * Files controller: layout, menus, panes, selection, operations and jobs. */
 #include "app.h"
-#include "../desktop/profile.h"
+#include "../desktop/documents.h"
 #include "../desktop/customize.h"
 #include "../desktop/icon_labels.h"
 #include "../desktop/settings.h"
@@ -804,7 +804,8 @@ static void places_build(struct files_app *a)
     for (unsigned i = 0; i < 7; i++) {
         if (i == 4 && !a->games_available) continue;
         struct files_place *p = &a->places[a->place_count++];
-        snprintf(p->name, sizeof(p->name), "%s", _(names[i])); snprintf(p->path, sizeof(p->path), "%s", i==2 ? profile_home() : paths[i]);
+        char documents[161];
+        snprintf(p->name, sizeof(p->name), "%s", _(names[i])); snprintf(p->path, sizeof(p->path), "%s", i==2 ? profile_documents(documents) : paths[i]);
         if ((i==0 || i==2) && a->system_labels[i==0 ? 0 : 1][0])
             snprintf(p->name,sizeof(p->name),"%s",a->system_labels[i==0 ? 0 : 1]);
         if (i==6) profile_child(p->path,sizeof(p->path),"Desktop");  /* l10n-ignore */
@@ -1853,10 +1854,15 @@ static void *scan_run(void *arg)
             int error=fm_positions_save(&s->source,s->positions_folder,s->positions,s->position_count);
             if (error) fprintf(stderr,"[files] positions save error=%d\n",-error);
         }
-        if (!a->view_loaded) {
+        {
+            int old_hidden=a->model.show_hidden, old_system=a->model.hide_system, old_extensions=a->model.hide_extensions;
+            int old_single=a->model.single_click, old_separate=a->model.separate_windows, old_columns=a->attribute_column;
             struct fm_vfs adapter=a->model.fs; a->model.fs=s->source;
             (void)fm_view_load(&a->model,&a->attribute_column);
             a->model.fs=adapter; a->view_loaded=1;
+            if (s->kind==SCAN_MEDIA && (old_hidden!=a->model.show_hidden || old_system!=a->model.hide_system ||
+                old_extensions!=a->model.hide_extensions || old_single!=a->model.single_click ||
+                old_separate!=a->model.separate_windows || old_columns!=a->attribute_column)) s->kind=SCAN_REFRESH;
         }
 #ifndef __i386__
         if (s->kind==SCAN_MEDIA && a->poll_clipboard && !scan_cancelled(s)) {
@@ -2033,6 +2039,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     b->model.show_hidden = a->model.show_hidden; b->model.hide_system = a->model.hide_system;
     b->model.hide_extensions = a->model.hide_extensions;
     namespaces_copy(b,a);
+    b->model.single_click=a->model.single_click; b->model.separate_windows=a->model.separate_windows;
     if (kind==SCAN_MEDIA && a->model.count) {
         b->model.entries=malloc(a->model.count*sizeof(*b->model.entries));
         if (!b->model.entries) { scan_free(s); return -ENOMEM; }
@@ -2132,10 +2139,20 @@ static void scan_poll(struct files_app *a)
         if (!fm_clipboard_load(&a->model) && before!=clipboard_key(&a->model)) files_update(a);
     }
 #endif
-    if (!a->view_loaded && b->view_loaded) {
+    /* fx-gaps-b: Folder Options saved by another Files window apply here on
+     * the next worker pass. fx-explorer: the click style lives in the
+     * per-user navigation record too (FM_SINGLE_CLICK, shared with the
+     * desktop); the first load keeps that record's choice, a later change of
+     * the shared view record is another window's Folder Options. */
+    if (b->view_loaded) {
+        int first=!a->view_loaded, single_before=a->model.single_click;
         a->view_loaded=1; a->attribute_column=b->attribute_column;
         a->model.show_hidden=b->model.show_hidden; a->model.hide_system=b->model.hide_system;
         a->model.hide_extensions=b->model.hide_extensions;
+        a->model.single_click=b->model.single_click; a->model.separate_windows=b->model.separate_windows;
+        if (first) a->model.single_click=!!(a->navigation.options&FM_SINGLE_CLICK);
+        else if (a->model.single_click!=single_before)
+            a->navigation.options=(a->navigation.options&~(unsigned)FM_SINGLE_CLICK)|(a->model.single_click?FM_SINGLE_CLICK:0u);
     }
     a->reading = a->find_running = a->tree_scanning = 0;
     du_timer_stop(a->ui, T_BROWSER);
@@ -2392,7 +2409,7 @@ static int navigate_as(struct files_app *a,const char *path,enum scan_kind kind)
     else if (!strcmp(path,"network:") || !strcmp(path,"browse:")) path=FM_NETWORK;
     if (kind==SCAN_ADDRESS) {
         if (a->system_labels[0][0] && !strcmp(path,a->system_labels[0])) path=FM_COMPUTER;
-        else if (a->system_labels[1][0] && !strcmp(path,a->system_labels[1])) path=profile_home();
+        else if (a->system_labels[1][0] && !strcmp(path,a->system_labels[1])) { static char documents[161]; path=profile_documents(documents); }
         else if (!strcmp(path,_("Computer"))) path=FM_COMPUTER;
         else if (!strcmp(path,_("Control Panel"))) path=FM_CONTROL;
         else if (!strcmp(path,_("Printers"))) path=FM_PRINTERS;
@@ -2572,6 +2589,11 @@ static int property_prepare(void *ctx)
     struct files_app *a=ctx; struct fm_job *j=&a->job; const char *path=j->sources[0];
     struct ciuki_file_info *info=&a->property_info; memset(info,0,sizeof(*info));
     int have=a->file_info && !a->file_info(path,info);
+    snprintf(a->property_filesystem,sizeof(a->property_filesystem),"%s",_("Unknown"));
+    if (fm_drive_root(path) && a->media_filesystem) {
+        unsigned drive=!strcmp(path,"/") ? 2u : (unsigned)fold_drive(path[5]);
+        char name[16]; if (!a->media_filesystem(drive,name)) snprintf(a->property_filesystem,sizeof(a->property_filesystem),"%s",name);
+    }
     uint32_t common=info->attributes,either=info->attributes;
     for (unsigned k=1;have && k<j->count;k++) {
         struct ciuki_file_info other;
@@ -2823,7 +2845,7 @@ static void property_paint(struct du_ui *u,void *ctx)
     du_text(c,bx+PD_X,by+98,_("Type:"),DU_INK);
     du_text(c,bx+PD_X+120,by+98,floppy ? _("3.5-Inch Floppy Disk") : optical ? _("CD-ROM Drive") : removable ? _("Removable Drive") : _("Local Disk"),DU_INK);
     du_text(c,bx+PD_X,by+116,_("File system:"),DU_INK);
-    du_text(c,bx+PD_X+120,by+116,floppy ? "FAT12" : optical ? "CDFS" : drive==2 ? "FAT32" : "FAT",DU_INK);
+    du_text(c,bx+PD_X+120,by+116,a->property_filesystem,DU_INK);
     drive_sep(u,bx,by,138);
     drive_row(u,bx,by,148,_("Used space:"),a->property_rows[0],blue);
     drive_row(u,bx,by,166,_("Free space:"),a->property_rows[1],purple);
@@ -3943,7 +3965,7 @@ static void command(struct files_app *a, int id)
     case C_BIN_PROPS: bin_properties(a); break;
     case C_GO_BIN: files_navigate(a, "/Programs"); break;
     case C_GO_DESKTOP: { char path[FM_PATH]; profile_child(path,sizeof(path),"Desktop"); files_navigate(a,path); break; }  /* l10n-ignore */
-    case C_GO_DOCUMENTS: files_navigate(a, profile_home()); break;
+    case C_GO_DOCUMENTS: { char documents[161]; files_navigate(a, profile_documents(documents)); break; }
     case C_GO_GAMES: files_navigate(a, "/Games"); break;
     case C_GO_SYSTEM: files_navigate(a, "/system"); break;
     case C_TREE_OPEN: command(a,C_PRESENT_OPEN); break;
@@ -4518,7 +4540,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         if (e->id == T_JOB) job_tick(a);
         else if (e->id == T_DRAG_REFRESH) drag_refresh(a);
         else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); favorites_service(a); single_hover(a); types_service(a); }
-        else if (e->id == T_MEDIA && a->media_read && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui)) {
+        else if (e->id == T_MEDIA && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui)) {
             struct files_worker *w = a->worker;
             if (w && !pthread_mutex_trylock(&w->lock)) {
                 int idle = !w->busy && !w->pending && !w->result;
@@ -4594,8 +4616,8 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         /* fx-autorun: double-click/Enter runs a drive's default verb, which
          * is AutoPlay when its AUTORUN.INF names a program (autoplay_drive). */
         if (e->id == W_LIST && e->index >= 0 && !a->loading &&
-            (unsigned)e->index < a->model.count && (e->modifiers & DU_CTRL) && !e->keyboard &&
-            a->model.entries[e->index].meta.type == FM_DIR && !a->model.entries[e->index].bin) {
+            (unsigned)e->index < a->model.count && (((e->modifiers & DU_CTRL) && !e->keyboard) || a->model.separate_windows) &&
+            a->model.entries[e->index].meta.type == FM_DIR && !a->model.entries[e->index].bin && !a->model.entries[e->index].shell) {
             char path[FM_PATH];
             int r=fm_entry_path(&a->model,(unsigned)e->index,path);
             if (!r) r=a->folder_open ? a->folder_open(a,path) : a->shell_open ? a->shell_open(a,path) : -ENOSYS;
@@ -4755,7 +4777,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
         du_dialog_close(u);
         if (files_navigate(a, FM_COMPUTER)) return -EIO;
     }
-    if (a->media_read && !a->test) du_timer_start(u,T_MEDIA,1000000000u,1);
+    if (!a->test) du_timer_start(u,T_MEDIA,1000000000u,1);
     uint64_t end=setup_clock();
     struct du_icon_stats icons; du_icon_snapshot(&icons);
     fprintf(stderr,"[files] startup pid=%u window=%p widgets_us=%llu portrait_us=%llu layout_us=%llu scan_us=%llu total_us=%llu icon_reads=%llu icon_bytes=%llu\n",

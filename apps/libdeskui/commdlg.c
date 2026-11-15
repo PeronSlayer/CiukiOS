@@ -6,6 +6,7 @@
  * LGPL 2.1); the HSL arithmetic is Microsoft KB Q29240 (HLSMAX 240). */
 #include "internal.h"
 #include "l10n.h"
+#include "../desktop/documents.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -552,7 +553,9 @@ struct font_state {
     struct du_font_choice c;
     unsigned flags, min_points, max_points;
     char faces[FACE_MAX][64]; struct du_item face_rows[FACE_MAX]; unsigned face_count;
-    struct du_item script_rows[1];
+    struct du_item script_rows[17];
+    uint32_t scripts[FACE_MAX];
+    unsigned script_ids[17]; int catalog;
     struct du_item style_rows[4]; struct du_item size_rows[16]; char size_text[16][8]; struct du_item color_rows[16];
     du_sample_fn sample; void *sample_ctx;
     int (*supported)(void *,const char *,unsigned); void *support_ctx;
@@ -568,7 +571,8 @@ static const struct { const char *name; uint32_t rgb; } font_colors[16] = {
 
 void du_font_format(char *out, size_t size, const struct du_font_choice *c)
 {
-    snprintf(out, size, "%s|%u|%u|%u|%u|%06X", c->family, c->style, c->points, c->underline, c->strikeout, (unsigned)(c->color & 0xffffff));
+    int n=snprintf(out, size, "%s|%u|%u|%u|%u|%06X", c->family, c->style, c->points, c->underline, c->strikeout, (unsigned)(c->color & 0xffffff));
+    if (c->charset && n>=0 && (size_t)n<size) snprintf(out+n,size-(size_t)n,"|%u",c->charset);
 }
 
 int du_font_parse(const char *text, struct du_font_choice *out)
@@ -580,6 +584,10 @@ int du_font_parse(const char *text, struct du_font_choice *out)
     memcpy(c.family, text, (size_t)(bar - text));
     unsigned style, points, under, strike, color;
     if (sscanf(bar + 1, "%u|%u|%u|%u|%x", &style, &points, &under, &strike, &color) != 5) return -EINVAL;
+    const char *last=strrchr(bar+1,'|');
+    unsigned fields=0; for (const char *p=bar+1; *p; p++) if (*p=='|') fields++;
+    if (fields==5 && last) { char *end; unsigned long value=strtoul(last+1,&end,10); if (*end || value>255) return -EINVAL; c.charset=(unsigned)value; }
+    else if (fields!=4) return -EINVAL;
     c.style = style; c.points = points; c.underline = under; c.strikeout = strike; c.color = color;
     *out = c;
     return 0;
@@ -594,6 +602,25 @@ static void font_select_row(struct du_widget *list, unsigned row)
     list->active = row; du_list_ensure(list, row);
 }
 
+static const struct { const char *name; unsigned charset; } font_scripts[] = {
+    {N_("Western"),0},{N_("Central European"),238},{N_("Greek"),161},{N_("Cyrillic"),204},
+    {N_("Hebrew"),177},{N_("Arabic"),178},{N_("Turkish"),162},{N_("Baltic"),186},
+    {N_("Vietnamese"),163},{N_("Thai"),222},{N_("Japanese"),128},{N_("Korean"),129},{N_("Chinese (Simplified)"),134},{N_("Chinese (Traditional)"),136},
+    {N_("Korean (Johab)"),130},{N_("OEM"),255},{N_("Symbol"),2}
+};
+static void font_script_rows(struct du_ui *u)
+{
+    struct font_state *f=font_of(u); struct du_widget *w=&u->dialog.items[FN_SCRIPT];
+    uint32_t mask=f->catalog ? 0 : 1;
+    for (unsigned i=0; i<f->face_count; i++) if (!strcmp(f->faces[i],f->c.family)) mask|=f->scripts[i];
+    unsigned count=0,selected=0;
+    for (unsigned i=0;i<17;i++) if (mask&(1u<<i)) {
+        f->script_rows[count]=(struct du_item){.text={_(font_scripts[i].name)}}; f->script_ids[count]=i;
+        if (f->c.charset==font_scripts[i].charset) selected=count; count++;
+    }
+    du_combo_set(w,f->script_rows,count,(int)selected); w->disabled=!count;
+    if (count) f->c.charset=font_scripts[f->script_ids[selected]].charset;
+}
 static void font_support_rows(struct du_ui *u)
 {
     struct font_state *f=font_of(u);
@@ -620,7 +647,7 @@ void du_font_support(struct du_ui *u,int (*supported)(void *,const char *,unsign
 static void font_sync(struct du_ui *u)
 {
     struct du_dialog *d = &u->dialog; struct font_state *f = font_of(u);
-    font_support_rows(u);
+    font_support_rows(u); font_script_rows(u);
     du_set_text(&d->items[FN_FACE], f->c.family);
     du_set_text(&d->items[FN_STYLE], _(style_names[style_index(f->c.style)]));
     if (!f->supported) font_select_row(&d->items[FN_STYLES], (f->flags & DU_FONT_FIXED_CELL) ? !!(f->c.style & DU_FONT_BOLD) : (unsigned)style_index(f->c.style));
@@ -656,6 +683,8 @@ static int font_accept(struct du_ui *u, int button, void *arg)
     int style = -1;
     for (unsigned i = 0; i < 4; i++) if (!ci_cmp(d->items[FN_STYLE].text, _(style_names[i])) || !ci_cmp(d->items[FN_STYLE].text, style_names[i])) style = (int)i;   /* fx-l10n: shown or English name */
     if (style < 0) { font_status(u, _("Choose a font style.")); return 1; }
+    if (!d->items[FN_SCRIPT].count) { font_status(u,_("This font has no character set for the selected device.")); return 1; }
+    c.charset=f->c.charset;
     c.style = style_values[style];
     if (f->supported && !f->supported(f->support_ctx,face,c.style)) {
         font_status(u,_("Choose an installed font and style.")); return 1;
@@ -682,12 +711,13 @@ static int font_event(struct du_ui *u, const struct du_event *e)
         if (e->id == NID_FACES && (unsigned)e->index < f->face_count) { copy_str(f->c.family, sizeof(f->c.family), f->faces[e->index]); du_set_text(&d->items[FN_FACE], f->c.family); font_select_row(&d->items[FN_FACES], (unsigned)e->index); }
         else if (e->id == NID_STYLES && (unsigned)e->index < d->items[FN_STYLES].count) { f->c.style = f->supported ? style_values[f->style_ids[e->index]] : (f->flags & DU_FONT_FIXED_CELL) ? (e->index ? DU_FONT_BOLD : 0) : style_values[e->index]; du_set_text(&d->items[FN_STYLE], _(style_names[style_index(f->c.style)])); font_select_row(&d->items[FN_STYLES], (unsigned)e->index); }
         else if (e->id == NID_SIZES && e->index < 16) { f->c.points = size_values[e->index]; du_set_text(&d->items[FN_SIZE], f->size_text[e->index]); font_select_row(&d->items[FN_SIZES], (unsigned)e->index); }
+        else if (e->id == NID_SCRIPT && (unsigned)e->index < d->items[FN_SCRIPT].count) f->c.charset=font_scripts[f->script_ids[e->index]].charset;
         else if (e->id == NID_COLOR && e->index < 16) f->c.color = font_colors[e->index].rgb;
         else return 0;
-        font_support_rows(u); font_status(u, ""); du_invalidate(u, d->box); return 1;
+        font_support_rows(u); font_script_rows(u); font_status(u, ""); du_invalidate(u, d->box); return 1;
     }
     if (e->type == DU_EV_CHANGE) {
-        if (e->id == NID_FACE) { copy_str(f->c.family, sizeof(f->c.family), d->items[FN_FACE].text); font_support_rows(u); font_prefix_select(u, FN_FACES, FN_FACE); }
+        if (e->id == NID_FACE) { copy_str(f->c.family, sizeof(f->c.family), d->items[FN_FACE].text); font_support_rows(u); font_script_rows(u); font_prefix_select(u, FN_FACES, FN_FACE); }
         else if (e->id == NID_STYLE) font_prefix_select(u, FN_STYLES, FN_STYLE);
         else if (e->id == NID_SIZE) {
             char *end; unsigned long v = strtoul(d->items[FN_SIZE].text, &end, 10);
@@ -796,13 +826,32 @@ int du_font_dialog(struct du_ui *u, int id, const struct du_font_choice *initial
     return 0;
 }
 
+int du_font_dialog_catalog(struct du_ui *u,int id,const struct du_font_choice *initial,
+    const struct du_font_face *faces,unsigned count,unsigned source,unsigned flags,du_sample_fn sample,void *ctx)
+{
+    const char *names[FACE_MAX]; unsigned map[FACE_MAX],n=0;
+    if (!faces || !source || (source&~(DU_FONT_SCREEN|DU_FONT_PRINTER))) return -EINVAL;
+    for (unsigned i=0;i<count && n<FACE_MAX;i++) if (faces[i].family && (faces[i].sources&source) && faces[i].scripts) {
+        names[n]=faces[i].family; map[n++]=i;
+    }
+    if (!n) return -ENOENT;
+    int e=du_font_dialog(u,id,initial,names,n,flags,sample,ctx); if (e) return e;
+    struct font_state *f=font_of(u); f->catalog=1;
+    for (unsigned i=0;i<n;i++) f->scripts[i]=faces[map[i]].scripts;
+    font_script_rows(u); damage(u); return 0;
+}
+
 /* ======================================================================= */
 /* Browse for Folder                                                       */
 /* ======================================================================= */
 #define NODE_MAX 384
-enum { BF_OK, BF_CANCEL, BF_TREE, BF_NEW, BF_STATUS, BF_RENAME, BF_ITEMS };
-enum { BID_TREE = -10600, BID_NEW = -10601, BID_RENAME = -10602 };
-struct node { int parent; uint8_t depth, expanded, loaded, has_children; char name[72]; };
+enum { BF_OK, BF_CANCEL, BF_TREE, BF_NEW, BF_STATUS, BF_RENAME, BF_PATH, BF_PATH_LABEL, BF_ITEMS };
+enum { BID_TREE = -10600, BID_NEW = -10601, BID_RENAME = -10602, BID_PATH = -10603 };
+struct node {
+    int parent;
+    uint8_t depth, expanded, loaded, has_children, special, virtual_node;
+    char name[DU_FILE_NAME], base[DU_TEXT_MAX];
+};
 struct folder_state {
     struct node nodes[NODE_MAX]; unsigned count;
     unsigned visible[NODE_MAX], shown;       /* row -> node */
@@ -810,33 +859,57 @@ struct folder_state {
     char root[DU_TEXT_MAX];
     du_lister lister; void *lister_ctx; du_mkdir_fn make_dir; void *make_dir_ctx;
     du_rename_fn rename_dir; void *rename_dir_ctx;
-    int renaming;
+    int renaming, namespace_root, restricted, editbox, path_edited;
     int selected;                            /* node index */
 };
 
 static struct folder_state *folder_of(struct du_ui *u) { return u->dialog.state; }
 
-static void node_path(const struct folder_state *s, int n, char *out, size_t size)
+static int node_path(const struct folder_state *s, int n, char *out, size_t size)
 {
-    int chain[64]; int depth = 0;
-    for (int i = n; i > 0 && depth < 64; i = s->nodes[i].parent) chain[depth++] = i;
-    snprintf(out, size, "%s", s->root);
-    for (int k = depth - 1; k >= 0; k--) {
-        size_t len = strlen(out);
-        snprintf(out + len, size - len, "%s%s", len && out[len - 1] == '/' ? "" : "/", s->nodes[chain[k]].name);
+    int chain[64], depth = 0, at = n;
+    out[0] = 0;
+    while (at > 0 && !s->nodes[at].special) {
+        if (depth == 64) return -ENAMETOOLONG;
+        chain[depth++] = at; at = s->nodes[at].parent;
     }
+    if (s->nodes[at].virtual_node) return -EINVAL;
+    const char *base = s->nodes[at].special ? s->nodes[at].base : s->root;
+    if (strlen(base) >= size) return -ENAMETOOLONG;
+    strcpy(out, base);
+    for (int k = depth - 1; k >= 0; k--) {
+        size_t len = strlen(out), name = strlen(s->nodes[chain[k]].name);
+        int slash = len && out[len - 1] != '/';
+        if (len + slash + name >= size) { out[0] = 0; return -ENAMETOOLONG; }
+        if (slash) out[len++] = '/';
+        memcpy(out + len, s->nodes[chain[k]].name, name + 1);
+    }
+    return 0;
+}
+static int folder_add_root(struct folder_state *s, int parent, const char *name, const char *path)
+{
+    if (s->count == NODE_MAX || strlen(name) >= sizeof(s->nodes[0].name) ||
+        (path && strlen(path) >= sizeof(s->nodes[0].base))) return -1;
+    int i = (int)s->count++;
+    struct node *n = &s->nodes[i];
+    n->parent = parent; n->depth = i ? s->nodes[parent].depth + 1 : 0;
+    n->special = 1; n->virtual_node = path == NULL; n->has_children = 1;
+    strcpy(n->name, name); if (path) strcpy(n->base, path);
+    return i;
 }
 
 static int folder_load(struct du_ui *u, int n)
 {
     struct folder_state *s = folder_of(u);
     if (s->nodes[n].loaded) return 0;
-    s->nodes[n].loaded = 1;
-    char path[DU_TEXT_MAX]; node_path(s, n, path, sizeof(path));
+    char path[DU_TEXT_MAX];
+    int error = node_path(s, n, path, sizeof(path));
+    if (error) return error;
     struct du_file_entry *list = calloc(DU_FILE_ENTRIES, sizeof(*list));
     if (!list) return -ENOMEM;
     unsigned count = 0; int r = s->lister(s->lister_ctx, path, list, DU_FILE_ENTRIES, &count);
-    if (r) { free(list); s->nodes[n].has_children = 0; return r; }
+    if (r) { free(list); return r; }
+    s->nodes[n].loaded = 1;
     /* Folders only, name order (case-insensitive) so the tree is deterministic. */
     unsigned dirs[DU_FILE_ENTRIES], nd = 0;
     for (unsigned i = 0; i < count; i++) if (list[i].directory) dirs[nd++] = i;
@@ -854,6 +927,7 @@ static int folder_load(struct du_ui *u, int n)
         copy_str(c->name, sizeof(c->name), list[dirs[i]].name);
     }
     s->nodes[n].has_children = nd != 0;
+    for (unsigned i=1;i<s->count;i++) if (s->nodes[i].parent==n) s->nodes[n].has_children=1;
     free(list);
     return 0;
 }
@@ -896,6 +970,10 @@ static void folder_select(struct du_ui *u, int node)
 {
     struct folder_state *s = folder_of(u);
     s->selected = node;
+    char path[DU_TEXT_MAX]; int error = node_path(s, node, path, sizeof(path));
+    u->dialog.items[BF_OK].disabled = error != 0;
+    u->dialog.items[BF_NEW].disabled = error != 0;
+    if (s->editbox) { du_set_text(&u->dialog.items[BF_PATH], error ? "" : path); s->path_edited = 0; }
     du_set_text(&u->dialog.items[BF_STATUS], "");
     folder_rebuild(u);
 }
@@ -912,7 +990,7 @@ static void folder_toggle(struct du_ui *u, int node)
 static void folder_rename_begin(struct du_ui *u)
 {
     struct folder_state *s = folder_of(u); struct du_dialog *d = &u->dialog;
-    if (!s->selected) return; /* the caller's root cannot be renamed */
+    if (!s->selected || s->nodes[s->selected].special) return; /* the caller's root cannot be renamed */
     struct du_widget *tree = &d->items[BF_TREE], *edit = &d->items[BF_RENAME];
     du_list_ensure(tree, tree->active);
     edit->box = du_list_label(tree, tree->active);
@@ -930,7 +1008,7 @@ static int folder_rename_end(struct du_ui *u, int commit)
     struct du_widget *edit = &d->items[BF_RENAME];
     if (!s->renaming) return 0;
     if (commit) {
-        char name[72]; copy_str(name, sizeof(name), edit->text); trim(name);
+        char name[DU_FILE_NAME]; copy_str(name, sizeof(name), edit->text); trim(name);
         const char *error = NULL;
         if (!name[0] || strlen(edit->text) >= sizeof(name) || !strcmp(name, ".") || !strcmp(name, "..") || strpbrk(name, "/\\:*?\"<>|")) error = _("The folder name is not valid.");
         if (!error) for (const unsigned char *c = (const unsigned char *)name; *c; c++)
@@ -958,12 +1036,14 @@ static int folder_rename_end(struct du_ui *u, int commit)
     return 0;
 }
 
+static int folder_accept(struct du_ui *, int, void *);
 static int folder_key(struct du_ui *u, unsigned code)
 {
     struct folder_state *s = folder_of(u);
     if (s->renaming && (code == DU_KEY_ENTER || code == DU_KEY_ESC)) {
         (void)folder_rename_end(u, code == DU_KEY_ENTER); return 1;
     }
+    if (!s->renaming && s->editbox && u->dialog.focus==BF_PATH && code==DU_KEY_ENTER) { s->path_edited=1; return folder_accept(u,0,NULL); }
     if (!s->renaming && code == DU_KEY_F2) { folder_rename_begin(u); return 1; }
     return 0;
 }
@@ -974,7 +1054,49 @@ static int folder_accept(struct du_ui *u, int button, void *arg)
     if (button) return 0;
     struct folder_state *s = folder_of(u);
     if (folder_rename_end(u, 1)) return 1;
-    char path[DU_TEXT_MAX]; node_path(s, s->selected, path, sizeof(path));
+    char path[DU_TEXT_MAX];
+    int error = 0;
+    if (s->editbox && s->path_edited) {
+        const char *typed = u->dialog.items[BF_PATH].text;
+        /* Resolve drive syntax and dot segments before checking containment. */
+        char native[DU_TEXT_MAX];
+        if (typed[0] && typed[1] == ':' && (typed[2] == '/' || typed[2] == '\\')) {
+            unsigned drive = lower((unsigned char)typed[0]);
+            if (drive < 'a' || drive > 'z') error = -EINVAL;
+            int n = drive == 'c' ? snprintf(native, sizeof(native), "/%s", typed + 3) :
+                snprintf(native, sizeof(native), "/mnt/%c/%s", drive, typed + 3);
+            if (n < 0 || (size_t)n >= sizeof(native)) error = -ENAMETOOLONG;
+        } else snprintf(native, sizeof(native), "%s", typed);
+        for (char *c = native; *c; c++) if (*c == '\\') *c = '/';
+        if (native[0] != '/') error = -EINVAL;
+        size_t used = 1; path[0] = '/'; path[1] = 0;
+        for (const char *c = native; !error && *c;) {
+            while (*c == '/') c++;
+            const char *part = c; while (*c && *c != '/') c++;
+            size_t n = (size_t)(c - part);
+            if (!n || (n == 1 && part[0] == '.')) continue;
+            if (n == 2 && part[0] == '.' && part[1] == '.') {
+                while (used > 1 && path[used-1] != '/') used--;
+                if (used > 1) used--; path[used] = 0; continue;
+            }
+            if (used + n + 2 >= sizeof(path)) { error = -ENAMETOOLONG; break; }
+            if (used > 1) path[used++] = '/';
+            memcpy(path + used, part, n); used += n; path[used] = 0;
+        }
+        size_t root = strlen(s->root);
+        const char *restriction=s->root;
+        if (s->namespace_root && s->restricted) { restriction=s->nodes[0].base; root=strlen(restriction); }
+        if (s->restricted && (strncmp(path, restriction, root) ||
+            (root > 1 && path[root] && path[root] != '/'))) error = -EACCES;
+    } else error = node_path(s, s->selected, path, sizeof(path));
+    if (!error) {
+        struct du_file_entry entry; unsigned count=0;
+        error=s->lister(s->lister_ctx,path,&entry,1,&count);
+    }
+    if (error) {
+        du_set_text(&u->dialog.items[BF_STATUS], _("Choose an existing folder within the selected root."));
+        damage(u); return 1;
+    }
     du_dialog_finish(u, 0, path);
     return 1;
 }
@@ -982,6 +1104,8 @@ static int folder_accept(struct du_ui *u, int button, void *arg)
 static int folder_event(struct du_ui *u, const struct du_event *e)
 {
     struct folder_state *s = folder_of(u);
+    if (e->id == BID_PATH && e->type == DU_EV_CHANGE) { s->path_edited = 1; u->dialog.items[BF_OK].disabled = 0; return 1; }
+    if (e->id == BID_PATH && e->type == DU_EV_COMMIT) { s->path_edited = 1; return folder_accept(u, 0, NULL); }
     if (e->id == BID_RENAME && e->type == DU_EV_COMMIT) { (void)folder_rename_end(u, 1); return 1; }
     if (e->id == BID_RENAME && e->type == DU_EV_CANCEL) { (void)folder_rename_end(u, 0); return 1; }
     if (s->renaming && e->type != DU_EV_CHANGE && folder_rename_end(u, 1)) return 1;
@@ -992,7 +1116,7 @@ static int folder_event(struct du_ui *u, const struct du_event *e)
         if (e->type == DU_EV_OPEN) { s->selected = node; folder_toggle(u, node); return 1; }
     }
     if (e->type == DU_EV_ACTIVATE && e->id == BID_NEW) {
-        char base[DU_TEXT_MAX]; node_path(s, s->selected, base, sizeof(base));
+        char base[DU_TEXT_MAX]; if (node_path(s, s->selected, base, sizeof(base))) return 1;
         folder_load(u, s->selected);
         char name[64]; snprintf(name, sizeof(name), "%s", _("New Folder"));
         for (unsigned n = 2; n < 1000; n++) {
@@ -1030,6 +1154,8 @@ static int fd_posix_rename(void *ctx, const char *from, const char *to)
 
 int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
 {
+    if (!u || !o) return -EINVAL;
+    if ((o->root && strlen(o->root)>=DU_TEXT_MAX) || (o->initial && strlen(o->initial)>=DU_TEXT_MAX)) return -ENAMETOOLONG;
     du_dialog_begin(u, DU_DLG_FOLDER, id, o->title ? o->title : _("Browse For Folder"), o->prompt ? o->prompt : _("Select a folder:"));
     struct du_dialog *d = &u->dialog;
     struct folder_state *s = calloc(1, sizeof(*s));
@@ -1037,11 +1163,40 @@ int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
     s->lister = o->lister ? o->lister : du_posix_lister; s->lister_ctx = o->lister_ctx;
     s->make_dir = o->make_dir ? o->make_dir : fd_posix_mkdir; s->make_dir_ctx = o->make_dir_ctx;
     s->rename_dir = o->rename_dir ? o->rename_dir : fd_posix_rename; s->rename_dir_ctx = o->rename_dir_ctx;
-    snprintf(s->root, sizeof(s->root), "%s", o->root && o->root[0] ? o->root : "/");
+    s->namespace_root = !o->root || !strcmp(o->root, "Desktop") || !strcmp(o->root, "Computer") || !strcmp(o->root, "Documents");
+    s->restricted=!s->namespace_root || (o->root && !strcmp(o->root,"Documents"));
+    s->editbox = !!(o->flags & DU_FOLDER_EDITBOX);
+    snprintf(s->root, sizeof(s->root), "%s", s->namespace_root ? "/" : o->root);
     while (strlen(s->root) > 1 && s->root[strlen(s->root) - 1] == '/') s->root[strlen(s->root) - 1] = 0;
-    struct node *root = &s->nodes[s->count++];
-    copy_str(root->name, sizeof(root->name), !strcmp(s->root, "/") ? "CiukiOS (C:)" : strrchr(s->root, '/') ? strrchr(s->root, '/') + 1 : s->root); /* l10n-ignore */
-    root->has_children = 1;
+    if (s->namespace_root) {
+        int computer = -1;
+        if (o->root && !strcmp(o->root, "Documents")) folder_add_root(s, 0, _("Documents"), profile_documents((char[161]){0}));
+        else {
+            if (!o->root || !strcmp(o->root, "Desktop")) {
+                char desktop[128]; profile_child(desktop, sizeof(desktop), "Desktop");
+                folder_add_root(s, 0, _("Desktop"), desktop);
+                folder_add_root(s, 0, _("Documents"), profile_documents((char[161]){0}));
+                computer = folder_add_root(s, 0, _("My Computer"), NULL);
+            } else computer = folder_add_root(s, 0, _("My Computer"), NULL);
+            if (computer >= 0) {
+                s->nodes[computer].loaded = s->nodes[computer].expanded = 1;
+                folder_add_root(s, computer, "CiukiOS (C:)", "/");
+                struct du_file_entry *drives = calloc(DU_FILE_ENTRIES, sizeof(*drives)); unsigned count = 0;
+                if (drives && !s->lister(s->lister_ctx, "/mnt", drives, DU_FILE_ENTRIES, &count))
+                    for (unsigned i = 0; i < count; i++) if (drives[i].directory && strlen(drives[i].name) == 1) {
+                        unsigned drive = lower((unsigned char)drives[i].name[0]);
+                        if (drive < 'a' || drive > 'z' || drive == 'c') continue;
+                        char label[16], path[16]; snprintf(label, sizeof(label), "(%c:)", drive - 32);
+                        snprintf(path, sizeof(path), "/mnt/%c", drive); folder_add_root(s, computer, label, path);
+                    }
+                free(drives);
+            }
+        }
+    } else {
+        struct node *root = &s->nodes[s->count++];
+        copy_str(root->name, sizeof(root->name), !strcmp(s->root, "/") ? "CiukiOS (C:)" : strrchr(s->root, '/') ? strrchr(s->root, '/') + 1 : s->root);
+        root->has_children = 1;
+    }
     d->state = s; d->free_state = free;
     d->buttons = 2; d->cancel = 1; d->focus = BF_TREE; d->accept = folder_accept; d->on_event = folder_event; d->on_key = folder_key; d->on_draw = folder_draw;
     du_dialog_place(u, 380, 360);
@@ -1050,31 +1205,43 @@ int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
     du_dialog_item(u, BF_OK, DU_BUTTON, CD_BUTTON, _("OK"))->box = (struct du_rect){b.x + b.w - 14 - 2 * BTN_W - 6, row, BTN_W, BTN_H};
     du_dialog_item(u, BF_CANCEL, DU_BUTTON, CD_BUTTON - 1, _("Cancel"))->box = (struct du_rect){b.x + b.w - 14 - BTN_W, row, BTN_W, BTN_H};
     struct du_widget *tree = du_dialog_item(u, BF_TREE, DU_TREE, BID_TREE, "");
-    tree->box = (struct du_rect){b.x + 14, y + 36, b.w - 28, row - 34 - (y + 36)}; tree->inactive_selection = 1;
+    tree->box = (struct du_rect){b.x + 14, y + 36, b.w - 28, row - 34 - (y + 36) - (s->editbox ? 30 : 0)}; tree->inactive_selection = 1;
     struct du_widget *mk = du_dialog_item(u, BF_NEW, DU_BUTTON, BID_NEW, C_("dialog:folder","&Make New Folder"));
     mk->box = (struct du_rect){b.x + 14, row, 120, BTN_H};
     { int need = du_label_width(mk->text) + 16; if (need > mk->box.w) mk->box.w = need; }   /* fx-l10nfit: "Crea nuova cartella" */
     mk->hidden = (o->flags & DU_FILE_NO_NEW_FOLDER) != 0;
     du_dialog_item(u, BF_STATUS, DU_LABEL, 0, "")->box = (struct du_rect){b.x + 14, row - 26, b.w - 28, 16};
     du_dialog_item(u, BF_RENAME, DU_EDIT, BID_RENAME, "")->hidden = 1;
+    struct du_widget *path_edit = du_dialog_item(u, BF_PATH, DU_EDIT, BID_PATH, "");
+    path_edit->box = (struct du_rect){b.x + 76, row - 58, b.w - 90, 22}; path_edit->hidden = !s->editbox;
+    struct du_widget *path_label = du_dialog_item(u, BF_PATH_LABEL, DU_LABEL, 0, _("&Folder:"));
+    path_label->box = (struct du_rect){b.x + 14, row - 58, 60, 22}; path_label->hidden = !s->editbox; path_label->buddy = BID_PATH;
     /* Open the chain down to the initial folder, then select it. */
     s->nodes[0].expanded = 1; folder_load(u, 0); s->selected = 0;
-    if (o->initial && !strncmp(o->initial, s->root, strlen(s->root)) &&
-        (strlen(s->root) == 1 || !o->initial[strlen(s->root)] || o->initial[strlen(s->root)] == '/')) {
-        const char *rest = o->initial + strlen(s->root);
-        int at = 0;
-        while (*rest) {
-            while (*rest == '/') rest++;
-            if (!*rest) break;
-            char part[72]; size_t n = 0; while (rest[n] && rest[n] != '/' && n < sizeof(part) - 1) { part[n] = rest[n]; n++; }
-            part[n] = 0; rest += n;
-            folder_load(u, at);
-            int hit = -1;
-            for (unsigned i = 0; i < s->count; i++) if (s->nodes[i].parent == at && i != (unsigned)at && !ci_cmp(s->nodes[i].name, part)) { hit = (int)i; break; }
-            if (hit < 0) break;
-            s->nodes[at].expanded = 1; at = hit; s->selected = hit;
+    if (o->initial) {
+        int at = 0; size_t best = 0;
+        for (unsigned i = 0; i < s->count; i++) {
+            char base[DU_TEXT_MAX]; if (node_path(s, (int)i, base, sizeof(base))) continue;
+            size_t n = strlen(base);
+            if (n >= best && !strncmp(o->initial, base, n) && (n == 1 || !o->initial[n] || o->initial[n] == '/')) { at = (int)i; best = n; }
+        }
+        if (best) {
+            const char *rest = o->initial + best;
+            while (*rest) {
+                while (*rest == '/') rest++;
+                if (!*rest) break;
+                const char *end = rest; while (*end && *end != '/') end++;
+                size_t n = (size_t)(end - rest); if (n >= sizeof(s->nodes[0].name)) break;
+                folder_load(u, at); int hit = -1;
+                for (unsigned i = 1; i < s->count; i++) if (s->nodes[i].parent == at && strlen(s->nodes[i].name) == n && !strncmp(s->nodes[i].name, rest, n)) { hit = (int)i; break; }
+                if (hit < 0) break;
+                s->nodes[at].expanded = 1; at = hit; rest = end;
+            }
+            s->selected = at;
+            for (int parent = at; parent > 0; parent = s->nodes[parent].parent) s->nodes[s->nodes[parent].parent].expanded = 1;
         }
     }
+    folder_select(u, s->selected);
     folder_rebuild(u);
     return 0;
 }
