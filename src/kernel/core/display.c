@@ -25,6 +25,9 @@ static struct fb_device present_previous;
 static uint32_t present_refresh_actual,present_refresh_request;
 static void *fullscreen_window;
 static struct display_lfb fullscreen_lfb;
+static int fullscreen_tail=-1;
+static gen_t fullscreen_tail_generation;
+static unsigned fullscreen_palette_bits=6;
 
 static bool switching, awaiting_frame;
 static bool monitor_asleep;
@@ -925,15 +928,35 @@ static unsigned fullscreen_bytes(const struct dos_video_mode *m)
 {
     return m ? PAGE_ALIGN_UP((uint32_t)m->pitch*m->height) : 0;
 }
+/* A synthetic ID is never a physical BIOS number. Match the complete
+ * tuple, including pitch; a VM-only colour depth stays windowed. */
+static uint16_t fullscreen_firmware(uint16_t mode)
+{
+    const struct dos_video_mode *m=dos_video_mode(mode);
+    if (!m) return mode<0x80 ? mode : 0;
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
+        const struct ciuki_boot_display_mode *b=&g_boot.display.modes[i];
+        if (b->linear && b->width==m->width && b->height==m->height && b->bpp==m->bpp && b->pitch==m->pitch) return b->id;
+    }
+    return 0;
+}
+static bool fullscreen_admitted(uint16_t mode)
+{
+    const struct dos_video_mode *tuple=dos_video_mode(mode);
+    if (!tuple) return true;
+    struct ciuki_monitor_info m={.version=CIUKI_MONITOR_VERSION,.size=sizeof(m)};
+    if (display_monitor_query(&m)) return false;
+    return ciuki_monitor_mode_allows(&m,tuple->width,tuple->height,
+        tuple->width==g_boot.fb_width && tuple->height==g_boot.fb_height);
+}
 bool display_fullscreen_active(void) { return fullscreen_display || present_provider; }
 bool display_fullscreen_supported(uint16_t mode)
 {
     if (mode>=DOS_VBE_DETECTED_FIRST && mode<DOS_VBE_DETECTED_FIRST+DOS_VBE_DETECTED_COUNT &&
         !dos_video_hardware_available(mode)) return false;
-    const struct display_mode_provider *p = display_driver_modes(fbdev_get());
-    return (p && p->supported(fbdev_get(),mode)) ||
-        (dos_video_mode(mode) && (dos_video_native_legacy(mode) || dos_video_mode(mode)->firmware_mode) &&
-         fbdev_get()->present && fbdev_get()->size>=fullscreen_bytes(dos_video_mode(mode)));
+    if (dos_video_mode(mode)) return fullscreen_admitted(mode) && fullscreen_firmware(mode)!=0 && (fbdev_get()->present || fullscreen_display);
+    const struct display_mode_provider *p=display_driver_modes(fbdev_get());
+    return p && p->supported(fbdev_get(),mode);
 }
 int display_fullscreen_write(uint32_t offset,const void *data,uint32_t bytes)
 {
@@ -979,7 +1002,7 @@ unsigned display_fullscreen_dac_bits(void)
     if (!fullscreen_display || switching) return 0;
     /* VBE mode setting restores six-bit precision (VBE 2.0, 4.2/4.11).
      * Native providers describe the precision their packed setup verifies. */
-    return fullscreen_native ? fullscreen_provider->indexed_dac_bits : 6;
+    return fullscreen_native ? fullscreen_provider->indexed_dac_bits : fullscreen_palette_bits;
 }
 static int fullscreen_map(uint16_t mode,const uint8_t info[256])
 {
@@ -995,9 +1018,9 @@ static int fullscreen_map(uint16_t mode,const uint8_t info[256])
     const struct resource *r=registry_get(previous.handle);
     if (!m || (attributes&0x91)!=0x91 || info[24]!=1 || info[25]!=m->bpp ||
         info[27]!=(m->bpp==8 ? 4 : 6) || width!=m->width || height!=m->height || pitch!=m->pitch ||
-        physical!=previous.phys || (physical&(PAGE_SIZE-1)) || previous.size<fullscreen_bytes(m) ||
+        physical!=previous.phys || (physical&(PAGE_SIZE-1)) ||
         !r || r->generation!=previous.generation || r->state!=RS_QUIESCING || r->type!=RES_MMIO ||
-        r->start!=physical || r->end-r->start<fullscreen_bytes(m)) return -EOPNOTSUPP;
+        r->start!=physical || r->end-r->start!=previous.size) return -EOPNOTSUPP;
     if (m->bpp!=8) {
         unsigned masks=g_boot.display.vbe_version>=0x300 ? 54 : 31;
         unsigned r=m->bpp==15 ? 10 : m->bpp==16 ? 11 : 16;
@@ -1008,17 +1031,37 @@ static int fullscreen_map(uint16_t mode,const uint8_t info[256])
             (m->bpp==16 && info[masks+6]))
             return -EOPNOTSUPP;
     }
-    volatile uint8_t *mapped=vmm_replace_framebuffer(fullscreen_window,DOS_VBE_BYTES,physical,fullscreen_bytes(m));
+    /* Extend only the stopped desktop's known framebuffer, using the
+     * boot BIOS VRAM extent and a separate non-overlapping registry lease.
+     * Reject RAM aliases and ownership conflicts (engine COB/cursor, etc.). */
+    unsigned bytes=g_boot.display.vram_bytes;
+    if (bytes>DOS_VBE_BYTES) bytes=DOS_VBE_BYTES;
+    bytes&=~(PAGE_SIZE-1u);
+    if (bytes<fullscreen_bytes(m) || (uint64_t)physical+bytes>UINT32_MAX) return -EOPNOTSUPP;
+    for (unsigned i=0;i<g_boot.e820_count;i++) {
+        const struct ciuki_e820 *ram=&g_boot.e820[i];
+        if (ram->type==CBI_E820_RAM && ram->base<(uint64_t)physical+bytes && physical<ram->base+ram->length) return -EOPNOTSUPP;
+    }
+    if (bytes>previous.size && fullscreen_tail<0) {
+        fullscreen_tail=registry_claim(RES_MMIO,physical+previous.size,physical+bytes,"dos-vbe-offscreen",false);
+        if (fullscreen_tail>=0) {
+            fullscreen_tail_generation=registry_get(fullscreen_tail)->generation;
+            if (registry_activate(fullscreen_tail,fullscreen_tail_generation)) return -EIO;
+        } else bytes=previous.size&~(PAGE_SIZE-1u);
+    }
+    if (bytes<fullscreen_bytes(m)) return -EOPNOTSUPP;
+    volatile uint8_t *mapped=vmm_replace_framebuffer(fullscreen_window,DOS_VBE_BYTES,physical,bytes);
     if (!mapped) return -ENOMEM;
     uint32_t cache=0;
-    if (!vmm_cache_alias_ok(physical,fullscreen_bytes(m),cache)) {
+    if (!vmm_cache_alias_ok(physical,bytes,cache)) {
         cache=PTE_PCD|PTE_PWT;
-        if (!vmm_cache_alias_ok(physical,fullscreen_bytes(m),cache)) {
+        if (!vmm_cache_alias_ok(physical,bytes,cache)) {
             vmm_revoke_mmio((void *)mapped,DOS_VBE_BYTES);
             return -EIO;
         }
     }
-    fullscreen_lfb=(struct display_lfb){physical,fullscreen_bytes(m),pitch,m->width,m->height,m->bpp,cache,mapped};
+    fullscreen_lfb=(struct display_lfb){physical,bytes,pitch,m->width,m->height,m->bpp,cache,mapped};
+    fullscreen_palette_bits=6;
     return 0;
 }
 static int fullscreen_windowed(int error)
@@ -1034,7 +1077,7 @@ static int fullscreen_windowed(int error)
 int display_fullscreen_begin(uint16_t mode)
 {
     const struct dos_video_mode *tuple=dos_video_mode(mode);
-    if (tuple && !dos_video_native_legacy(mode) && !tuple->firmware_mode)
+    if (tuple && (!fullscreen_admitted(mode) || !fullscreen_firmware(mode)))
         return fullscreen_windowed(-EOPNOTSUPP);
     /* A VM can retain its enumeration across an ACPI _DDC update. Recheck
      * physical admission before touching the current desktop or firmware. */
@@ -1073,6 +1116,7 @@ int display_fullscreen_begin(uint16_t mode)
     const struct display_mode_provider *provider=0;
     int binding=display_driver_mode_bind(fbdev_get(),&provider);
     if (binding) return fullscreen_windowed(binding);
+    if (tuple) provider=0; /* DOS VBE uses the real card BIOS, including S3 panels. */
     bool native = provider != 0;
     if (native) {
         int e = provider->prepare(fbdev_get(),mode);
@@ -1128,7 +1172,7 @@ int display_fullscreen_begin(uint16_t mode)
     if (!native) {
         uint8_t info[256];
         const struct dos_video_mode *packed=dos_video_mode(mode);
-        uint16_t firmware=packed && packed->firmware_mode ? packed->firmware_mode : mode;
+        uint16_t firmware=packed ? fullscreen_firmware(mode) : mode;
         e=biosvm_video_fullscreen_begin(firmware,info);
         if (!e && dos_video_mode(mode)) e=fullscreen_map(mode,info);
     }
@@ -1145,12 +1189,12 @@ int display_fullscreen_begin(uint16_t mode)
     klog("[display] fullscreen=1 mode=%u desktop_mode=%u provider=%s",mode,previous.mode_id,native ? "native-driver" : "firmware-video");
     return 0;
 }
-int display_fullscreen_set_mode(uint16_t mode)
+static int fullscreen_mode_apply(uint16_t mode,const uint8_t crtc[59],bool force_bios)
 {
     if (!fullscreen_display) return -EIO;
     if (switching) return -EBUSY;
     const struct dos_video_mode *m=dos_video_mode(mode);
-    if (m && !dos_video_native_legacy(mode) && !m->firmware_mode) return -EOPNOTSUPP;
+    if (m && (!fullscreen_admitted(mode) || !fullscreen_firmware(mode))) return -EOPNOTSUPP;
     if (mode>=DOS_VBE_DETECTED_FIRST && mode<DOS_VBE_DETECTED_FIRST+DOS_VBE_DETECTED_COUNT &&
         !dos_video_hardware_available(mode)) return -EOPNOTSUPP;
     if (m && !fullscreen_window) {
@@ -1162,13 +1206,23 @@ int display_fullscreen_set_mode(uint16_t mode)
         vmm_revoke_mmio((void *)fullscreen_lfb.mapped,fullscreen_lfb.bytes);
         memset(&fullscreen_lfb,0,sizeof(fullscreen_lfb));
     }
-    int e;
-    if (fullscreen_native) {
+    int e=0;
+    if (fullscreen_native && (m || force_bios)) {
+        e=fullscreen_provider->end();
+        if (!e) {
+            fullscreen_provider->complete(true);
+            fullscreen_provider=0; fullscreen_native=false;
+            uint8_t info[256];
+            e=biosvm_video_fullscreen_begin(m ? fullscreen_firmware(mode) : mode,info);
+            if (!e && crtc) e=biosvm_video_fullscreen_timing(fullscreen_firmware(mode),crtc,info);
+            if (!e && m) e=fullscreen_map(mode,info);
+        }
+    } else if (fullscreen_native) {
         e=fullscreen_provider->set_mode ? fullscreen_provider->set_mode(mode) : -EOPNOTSUPP;
     } else {
         uint8_t info[256];
-        uint16_t firmware=m && m->firmware_mode ? m->firmware_mode : mode;
-        e=biosvm_video_fullscreen_set_mode(firmware,info);
+        uint16_t firmware=m ? fullscreen_firmware(mode) : mode;
+        e=biosvm_video_fullscreen_timing(firmware,crtc,info);
         if (!e && m) e=fullscreen_map(mode,info);
     }
     switching=false;
@@ -1178,6 +1232,35 @@ int display_fullscreen_set_mode(uint16_t mode)
      * ordered fault return. previous and the suspended desktop are intact. */
     return e;
 }
+int display_fullscreen_vbe_mode(uint16_t mode,const uint8_t crtc[59])
+{ return fullscreen_mode_apply(mode,crtc,false); }
+int display_fullscreen_vbe_prepare(uint16_t mode)
+{ return fullscreen_mode_apply(mode,NULL,true); }
+int display_fullscreen_set_mode(uint16_t mode)
+{ return display_fullscreen_vbe_mode(mode,NULL); }
+/* All firmware pointers are private scratch. Translate only known tuple IDs
+ * for queries; no physical register or arbitrary BIOS entry escapes. */
+int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
+{
+    if (!r || !fullscreen_display || fullscreen_native || switching) return -EOPNOTSUPP;
+    struct biosvm_regs call=*r;
+    unsigned ax=(uint16_t)call.eax;
+    if (ax==0x4F01 || ax==0x4F0B) {
+        uint16_t firmware=fullscreen_firmware((uint16_t)(ax==0x4F01 ? call.ecx : call.edx));
+        if (!firmware) return -EOPNOTSUPP;
+        if (ax==0x4F01) call.ecx=firmware; else call.edx=firmware;
+    }
+    switching=true;
+    int e=biosvm_video_fullscreen_vbe(&call,data,bytes);
+    switching=false;
+    if (!e) {
+        *r=call;
+        if (ax==0x4F08 && (uint16_t)call.eax==0x004F) fullscreen_palette_bits=(call.ebx>>8)&255;
+    }
+    return e;
+}
+static bool fullscreen_tail_idle(int handle,gen_t generation)
+{ (void)handle;(void)generation;return switching && !fullscreen_lfb.mapped; }
 int display_fullscreen_end(void)
 {
     if (!fullscreen_display) return 0;
@@ -1189,6 +1272,11 @@ int display_fullscreen_end(void)
     if (fullscreen_lfb.mapped) {
         vmm_revoke_mmio((void *)fullscreen_lfb.mapped,fullscreen_lfb.bytes);
         memset(&fullscreen_lfb,0,sizeof(fullscreen_lfb));
+    }
+    if (fullscreen_tail>=0) {
+        if (registry_quiesce(fullscreen_tail,fullscreen_tail_generation,fullscreen_tail_idle) ||
+            registry_release(fullscreen_tail,fullscreen_tail_generation)) { switching=false; return -EIO; }
+        fullscreen_tail=-1;
     }
     uint8_t info[256]; struct fb_device next;
     int e, native_result=0, fallback_result=0;

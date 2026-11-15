@@ -4,6 +4,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/display.h>
+#include <ciuki/biosvm.h>
 #include <ciuki/input.h>
 #include <ciuki/sync.h>
 #include <ciuki/task.h>
@@ -598,7 +599,7 @@ static int map_aperture(struct dosvm *v, bool grant)
     }
     return 0;
 }
-#define FS_MODE_RETRY_MS 750u
+#define FS_MODE_RETRY_MS DOSVM_VBE_MODE_RETRY_MS
 static const struct task *fullscreen_mode_service;
 static uint64_t fullscreen_mode_tick,fullscreen_mode_cycles;
 static void mode_clock_resume(struct dosvm *v)
@@ -660,24 +661,62 @@ int dosvm_fullscreen_mode_begin(struct dosvm *v)
     if (transfer_vm==v) transfer_vm=0;
     return e;
 }
+/* Register-only VBE services can sleep inside a BIOS retrace wait. Pin the
+ * owner so the display worker and Alt+Enter cannot restore its adapter while
+ * that firmware continuation runs. Mode transactions already own this pin. */
+int dosvm_fullscreen_vbe_begin(struct dosvm *v)
+{
+    uint64_t until=deadline_after_ms(FS_MODE_RETRY_MS);
+    for (;;) {
+        uint32_t flags=irq_save();
+        if (fullscreen_busy && fullscreen_service_task==g_current) { irq_restore(flags);return 0; }
+        if (fullscreen_owner!=v || !v->fullscreen) { irq_restore(flags);return 0; }
+        if (!fullscreen_busy && !fullscreen_mode_vm) {
+            fullscreen_busy=true;fullscreen_service_task=g_current;v->fullscreen_hold=true;
+            irq_restore(flags);return 1;
+        }
+        irq_restore(flags);
+        if (deadline_passed(until)) return -EAGAIN;
+        task_sleep_ms(1);
+    }
+}
+void dosvm_fullscreen_vbe_end(struct dosvm *v,int acquired)
+{
+    if (acquired!=1) return;
+    uint32_t flags=irq_save();
+    fullscreen_busy=false;fullscreen_service_task=0;
+    irq_restore(flags);
+    unhold(v);
+}
+bool dosvm_fullscreen_vbe_status(struct dosvm *v,uint8_t *status)
+{
+    if (!v->vbe_hardware || !v->fullscreen || fullscreen_owner!=v || fullscreen_busy ||
+        fullscreen_revoked || fullscreen_return || v->fullscreen_hold || (vm_u16(v->vbe_hw_info)&0x20)) return false;
+    *status=inb(0x3DA);return true;
+}
 /* The DAC and mask last loaded into the adapter by the VBE transport. */
 static uint8_t fullscreen_dac[256][3],fullscreen_mask;
-static unsigned fullscreen_dac_bits;
+static unsigned fullscreen_dac_bits,fullscreen_guest_dac_bits;
 static bool fullscreen_dac_cursor;
 static uint8_t fullscreen_dac_index,fullscreen_dac_component;
-static uint8_t dac_native(uint8_t c)
-{ return fullscreen_dac_bits==8 ? (uint8_t)((c<<2)|(c>>4)) : c; }
+static uint8_t dac_native(const struct dosvm *v,uint8_t c)
+{
+    if (v->vga.dac_bits==8) return fullscreen_dac_bits==8 ? c : c>>2;
+    return fullscreen_dac_bits==8 ? (uint8_t)((c<<2)|(c>>4)) : c;
+}
 /* One short atomic transaction couples guest shadow, native-width output
  * and transport cache. The display worker may have disturbed the hardware
  * cursor since the last guest component; replay only that entry's prefix. */
 bool dosvm_fullscreen_dac_write(struct dosvm *v, uint16_t port, uint8_t byte)
 {
+    if (v->vbe_hardware && (vm_u16(v->vbe_hw_info)&0x20)) return false;
     if (!v->fullscreen || !v->vbe_mode) return false;
     uint32_t flags=irq_save();
     if (fullscreen_owner!=v || !v->fullscreen || !fullscreen_linear || fullscreen_revoked ||
         fullscreen_return || !fs_access() || (fullscreen_dac_bits!=6 && fullscreen_dac_bits!=8)) {
         irq_restore(flags); return false;
     }
+    if (v->vbe_hardware) fullscreen_dac_bits=display_fullscreen_dac_bits();
     cvga_state *g=&v->vga;
     uint32_t before=g->display_changes;
     if (port==0x3C6) { outb(port,byte); fullscreen_mask=byte; }
@@ -686,10 +725,10 @@ bool dosvm_fullscreen_dac_write(struct dosvm *v, uint16_t port, uint8_t byte)
     } else if (port==0x3C9) {
         if (!fullscreen_dac_cursor || fullscreen_dac_index!=g->dac_index || fullscreen_dac_component!=g->dac_component) {
             outb(0x3C8,g->dac_index);
-            for (unsigned k=0;k<g->dac_component;k++) outb(0x3C9,dac_native(g->dac_pending[k]));
+            for (unsigned k=0;k<g->dac_component;k++) outb(0x3C9,dac_native(v,g->dac_pending[k]));
         }
-        byte&=63;
-        outb(port,dac_native(byte));
+        byte&=g->dac_bits==8 ? 255 : 63;
+        outb(port,dac_native(v,byte));
         fullscreen_dac_index=g->dac_index; fullscreen_dac_component=g->dac_component;
         if (++fullscreen_dac_component==3) { fullscreen_dac_component=0; fullscreen_dac_index++; }
         fullscreen_dac_cursor=true;
@@ -715,30 +754,43 @@ static bool linear_palette(struct dosvm *v,bool force)
     unsigned bits=fullscreen_dac_bits;
     if (bits!=6 && bits!=8) return false;
     if (!force && fullscreen_palette==v->vga.display_changes) return false;
+    fullscreen_dac_bits=bits;
     uint32_t changes=v->vga.display_changes;
-    if (!force && fullscreen_mask==v->vga.dac_mask &&
+    if (!force && fullscreen_guest_dac_bits==v->vga.dac_bits && fullscreen_mask==v->vga.dac_mask &&
         !memcmp(fullscreen_dac,v->vga.dac,sizeof(fullscreen_dac))) { fullscreen_palette=changes; return false; }
+    if (v->vbe_hardware) {
+        uint8_t palette[1024];
+        for (unsigned i=0;i<256;i++) {
+            for (unsigned k=0;k<3;k++) palette[4*i+k]=v->vga.dac[i][2-k];
+            palette[4*i+3]=0;
+        }
+        struct biosvm_regs r={.eax=0x4F09,.ecx=256};
+        int e=display_fullscreen_vbe(&r,palette,sizeof(palette));
+        if (e || (uint16_t)r.eax!=0x004F) { v->fullscreen_error=e ? e : -EOPNOTSUPP;return false; }
+        memcpy(fullscreen_dac,v->vga.dac,sizeof(fullscreen_dac));
+        fullscreen_mask=v->vga.dac_mask;fullscreen_guest_dac_bits=v->vga.dac_bits;
+        fullscreen_palette=changes;return true;
+    }
     uint32_t flags=irq_save();
     outb(0x3C6,v->vga.dac_mask); fullscreen_mask=v->vga.dac_mask;
     irq_restore(flags);
-    /* Guests retain six-bit components. A BIOS mode set resets the DAC
-     * to six bits; expand only for a provider's verified eight-bit CLUT. */
+    /* Convert the guest's selected precision to the provider's verified CLUT. */
     for (unsigned i=0;i<256;i++) {
         flags=irq_save();
         outb(0x3C8,(uint8_t)i);
         for (unsigned k=0;k<3;k++) {
-            uint8_t c=v->vga.dac[i][k];outb(0x3C9,dac_native(c)); fullscreen_dac[i][k]=c;
+            uint8_t c=v->vga.dac[i][k];outb(0x3C9,dac_native(v,c)); fullscreen_dac[i][k]=c;
         }
         fullscreen_dac_cursor=false;
         irq_restore(flags);
     }
-    fullscreen_palette=changes;
+    fullscreen_palette=changes; fullscreen_guest_dac_bits=v->vga.dac_bits;
     return true;
 }
 /* Complete a BIOS mode set in the same full-screen session. A real error
  * queues the normal contained return; transient EBUSY never becomes a
  * windowed continuation and cannot spin indefinitely. */
-void dosvm_fullscreen_mode_changed(struct dosvm *v)
+static void fullscreen_changed(struct dosvm *v,bool set_mode)
 {
     if (fullscreen_mode_vm!=v) return;
     uint8_t bios_mode=0;
@@ -746,7 +798,7 @@ void dosvm_fullscreen_mode_changed(struct dosvm *v)
     uint16_t mode=v->vbe_mode ? v->vbe_mode : bios_mode;
     uint64_t until=deadline_after_ms(FS_MODE_RETRY_MS);
     struct fs_boost boost=boost_begin();
-    if (!e) do {
+    if (!e && set_mode) do {
         if (fullscreen_return || fullscreen_power || !dosvm_valid(v->info.key) ||
             !same_key(v->info.key,dosvm_focused_key())) { e=-EINTR; break; }
         e=display_fullscreen_set_mode(mode);
@@ -754,6 +806,7 @@ void dosvm_fullscreen_mode_changed(struct dosvm *v)
         task_sleep_ms(1);
     } while (true);
     if (!e && (fullscreen_return || fullscreen_power || !dosvm_valid(v->info.key))) e=-EINTR;
+    if (!v->vbe_mode) v->vbe_hardware=false;
     fullscreen_linear=v->vbe_mode!=0;
     fullscreen_direct=!fullscreen_linear && !display_fullscreen_native();
     fullscreen_status_virtual=false;
@@ -763,7 +816,8 @@ void dosvm_fullscreen_mode_changed(struct dosvm *v)
         unsigned bits=display_fullscreen_dac_bits();
         fullscreen_dac_bits=m && m->bpp==8 ? bits : 0;
         if (!m || (m->bpp==8 && bits!=6 && bits!=8)) e=-EOPNOTSUPP;
-        if (!e) { (void)linear_palette(v,true); e=dosvm_vbe_flush(v,true); if (e>0) e=0; }
+        if (!e) e=dosvm_vbe_fullscreen_restore(v,set_mode);
+        if (!e) { (void)linear_palette(v,true); e=v->fullscreen_error ? v->fullscreen_error : dosvm_vbe_flush(v,true); if (e>0) e=0; }
         if (!e) (void)dosvm_vbe_direct_enter(v);
     } else if (!e) {
         if (!fullscreen_mapping) {
@@ -792,7 +846,7 @@ void dosvm_fullscreen_mode_changed(struct dosvm *v)
         fullscreen_frame_seen=mode<=3; fullscreen_palette_frame=false;
         fullscreen_sample_tick=g_ticks; fullscreen_sample_frame=false;
         fullscreen_frame_deadline=deadline_after_ms(FS_FIRST_FRAME_MAX_MS);
-        klog("[dosvm] fullscreen_mode vm=%u generation=%u mode=%u result=0",
+        if (set_mode) klog("[dosvm] fullscreen_mode vm=%u generation=%u mode=%u result=0",
             v->info.key.id,v->info.key.generation,mode);
     } else {
         if (e!=-EINTR) v->fullscreen_error=e;
@@ -808,6 +862,9 @@ void dosvm_fullscreen_mode_changed(struct dosvm *v)
     if (!e) unhold(v);
     else dosvm_present_notify(v);
 }
+void dosvm_fullscreen_mode_changed(struct dosvm *v) { fullscreen_changed(v,true); }
+/* Same owner pin and PTE revocation, without another firmware mode set. */
+void dosvm_fullscreen_view_changed(struct dosvm *v) { fullscreen_changed(v,false); }
 int dosvm_fullscreen_enter(struct dosvm_key key)
 {
     struct dosvm *v=dosvm_lookup(key);
@@ -878,8 +935,11 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
         unsigned bits=display_fullscreen_dac_bits();
         fullscreen_dac_bits=m->bpp==8 ? bits : 0; fullscreen_dac_cursor=false;
         if (m->bpp==8 && bits!=6 && bits!=8) { e=-EOPNOTSUPP; goto rollback; }
+        e=dosvm_vbe_fullscreen_restore(v,true);
+        if (e) goto rollback;
+        fullscreen_dac_bits=display_fullscreen_dac_bits();
         (void)linear_palette(v,true);
-        e=dosvm_vbe_flush(v,true);
+        e=v->fullscreen_error ? v->fullscreen_error : dosvm_vbe_flush(v,true);
         if (e<0) goto rollback;
         (void)dosvm_vbe_direct_enter(v); /* any refusal retains the copy path */
         e=0;
@@ -1177,7 +1237,7 @@ void dosvm_fullscreen_poll(void)
             const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
             bool palette=linear_palette(v,false) && m && m->bpp==8; /* direct colour ignores the DAC */
             flags=irq_save(); palette|=fullscreen_palette_frame; fullscreen_palette_frame=false; irq_restore(flags);
-            int frame=dosvm_vbe_flush(v,false);
+            int frame=v->fullscreen_error ? v->fullscreen_error : dosvm_vbe_flush(v,false);
             if (frame<0) { v->fullscreen_error=frame; fullscreen_return=true; return_cause(DOSVM_FS_PRESENT_ERROR); }
             if (frame>0) fullscreen_sample_frame=true;
             if ((frame>0 || (frame==0 && palette)) && !fullscreen_frame_seen) {

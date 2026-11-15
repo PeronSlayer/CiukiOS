@@ -743,6 +743,9 @@ int dpmi_dos_int21(struct dosvm *v, struct v86_frame *f)
 int dpmi_dos_int10(struct dosvm *v, struct v86_frame *f)
 {
     if (!v->dpmi.clients) return -ENOSYS;
+    /* Private VM ROM thunk, never forwarded to the physical BIOS. */
+    if ((uint16_t)f->tf.eax==0xC14F) return dosvm_vbe_pm_start(v,f);
+    if ((uint16_t)f->tf.eax==0xC24F) return dosvm_vbe_pm_palette(v,f);
     uint8_t ah = (uint8_t)(f->tf.eax >> 8), al = (uint8_t)f->tf.eax;
     uint32_t bytes;
     unsigned reg = XR_DX, flags = XB_IN;

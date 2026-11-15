@@ -179,6 +179,7 @@ static void read_registers(cvga_state *v, const struct vga_hardware_bus *b, bool
     }
     hw_rd(b,crport(v)+6); hw_wr(b,0x3C0,v->attr_index);
     if (!shadow && dac) {
+        v->dac_bits=dac8 ? 8 : 6;
         hw_wr(b,0x3C7,0);
         for (unsigned i=0;i<256;i++) {
             for (unsigned k=0;k<3;k++) v->dac[i][k]=hw_rd(b,0x3C9)&(dac8 ? 255 : 63);

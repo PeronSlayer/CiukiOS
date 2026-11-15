@@ -27,6 +27,11 @@ if [[ ${1:-} == --dosvm-war2b ]]; then
     set -- --dosvm
 fi
 dosvm_edid=0
+dosvm_dosvesa=0
+if [[ ${1:-} == --dosvm-dosvesa ]]; then
+    dosvm_dosvesa=1
+    set -- --dosvm
+fi
 if [[ ${1:-} == --dosvm-edid ]]; then
     dosvm_edid=1
     set -- --dosvm
@@ -589,6 +594,10 @@ elif ((dosvm_keyboard)); then
     CIUKI_VM_KEYBOARD=1 "$out/dosvm_test"
 elif ((dosvm_edid)); then
     CIUKI_VM_EDID=1 "$out/dosvm_test"
+elif ((dosvm_dosvesa)); then
+    python3 -B "$root/tests/host/test_dosvesa_pm.py"
+    python3 -B "$root/tests/host/test_dosvesa_titles.py"
+    CIUKI_VM_DOSVESA=1 "$out/dosvm_test"
 elif ((dosvm_dosvga)); then
     CIUKI_VM_DOSVGA=1 "$out/dosvm_test"
 elif ((dosvm_exceptions)); then
@@ -626,6 +635,11 @@ fi
 if ((dosvm_keyboard)); then
     host_run_group dosvm-keyboard group_dosvm_default
     host_summary dosvm-keyboard
+    exit
+fi
+if ((dosvm_dosvesa)); then
+    host_run_group dosvm-dosvesa group_dosvm_default
+    host_summary dosvm-dosvesa
     exit
 fi
 if ((dosvm_edid)); then

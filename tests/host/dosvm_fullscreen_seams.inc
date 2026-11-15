@@ -2,11 +2,13 @@
 #include "../../src/kernel/arch/vga_io.h"
 #include <ciuki/display.h>
 #include <ciuki/bootlog.h>
+#include <ciuki/biosvm.h>
 static uint8_t fs_bitmap[8193];
 static cvga_state fs_card;
 static bool fs_ports,fs_display,fs_refuse;
 static bool fs_stuck_blank;
 static unsigned fs_begins,fs_ends;
+static uint16_t fs_current_mode;
 static unsigned fs_mode_sets,fs_mode_busy,fs_begin_busy;
 static int fs_mode_error;
 static int fs_end_result;
@@ -131,7 +133,11 @@ void arch_vga_io(bool on) { fs_ports=on; arch_vga_bitmap(fs_bitmap,on); }
 /* fx-t30-dosvga: the owner's profile; fs_native selects the filtered one
  * (a native provider's lease), the default is the firmware provider's
  * direct ownership. fs_grant keeps the last grant for the tests. */
-static bool fs_native;
+static bool fs_native,fs_vbe_passthrough;
+static unsigned fs_bios_calls[12],fs_bios_fail,fs_bios_pitch,fs_bios_start,fs_bios_pending;
+static uint64_t fs_bios_due;
+static unsigned fs_bios_mode_flags=0x049B,fs_bios_crtc_sets,fs_bios_prepares,fs_bios_page_limit;
+static uint8_t fs_bios_crtc[59];
 static struct arch_vga_grant fs_grant;
 static const char *fs_driver_id; /* "s3savage" arms the sequencer guard */
 const char *display_fullscreen_driver_id(void) { return fs_driver_id; }
@@ -147,21 +153,60 @@ static bool t30_direct_denied(unsigned p)
     if (p>=0x3C0 && p<=0x3CF) return p==0x3C3 || p==0x3CB || p==0x3CD;
     return true;
 }
-bool display_fullscreen_native(void) { return fs_display && fs_native; }
+bool display_fullscreen_native(void) { return fs_display && (fs_native || (!fs_vbe_passthrough && dos_video_mode(fs_current_mode))); }
 void arch_vga_grant(const struct arch_vga_grant *g) { fs_grant=*g; fs_ports=g->owner; arch_vga_bitmap_grant(fs_bitmap,g); }
 void *vmm_map_mmio(uint32_t p,uint32_t bytes,bool uncached)
 { CHECK(p==0xA0000 && bytes==0x20000 && uncached); return P2V(p); }
 int display_fullscreen_begin(uint16_t mode)
 { CHECK(cvga_find_mode(mode) || (fs_vbe_available && dos_video_mode(mode))); fs_begins++;
   if (fs_begin_busy) { fs_begin_busy--; return -EBUSY; }
-  if (fs_refuse) return DISPLAY_FULLSCREEN_WINDOWED; CHECK(!fs_display); fs_display=true; return 0; }
+  if (fs_refuse) return DISPLAY_FULLSCREEN_WINDOWED; CHECK(!fs_display); fs_display=true;fs_current_mode=mode; return 0; }
 int display_fullscreen_set_mode(uint16_t mode)
 {
     CHECK(fs_display && (cvga_find_mode(mode) || (fs_vbe_available && dos_video_mode(mode))));
     CHECK(!fs_expected_owner || fs_expected_owner->fullscreen);
     fs_mode_sets++;
     if (fs_mode_busy) { fs_mode_busy--; return -EBUSY; }
+    if (!fs_mode_error) fs_current_mode=mode;
     return fs_mode_error;
+}
+int display_fullscreen_vbe_prepare(uint16_t mode)
+{ fs_native=false;fs_bios_prepares++;return display_fullscreen_set_mode(mode); }
+int display_fullscreen_vbe_mode(uint16_t mode,const uint8_t crtc[59])
+{ if (crtc) { memcpy(fs_bios_crtc,crtc,59);fs_bios_crtc_sets++; }return display_fullscreen_set_mode(mode); }
+int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
+{
+    CHECK(fs_display && fs_vbe_passthrough && fs_expected_owner);
+    unsigned ax=(uint16_t)r->eax,bl=r->ebx&255;
+    CHECK(ax>=0x4F01 && ax<=0x4F0B);fs_bios_calls[ax-0x4F00]++;
+    if (fs_bios_fail==ax) { r->eax=0x014F;return 0; }
+    const struct dos_video_mode *m=dos_video_mode(fs_expected_owner->vbe_mode);
+    if (ax==0x4F01) {
+        m=dos_video_mode((uint16_t)r->ecx);CHECK(bytes==256 && m);
+        uint8_t *p=data;memset(p,0,256);vm_w16(p,fs_bios_mode_flags);
+        unsigned pages=DOS_VBE_BYTES/(((unsigned)m->pitch*m->height+65535u)&~65535u);
+        if (fs_bios_page_limit && pages>fs_bios_page_limit) pages=fs_bios_page_limit;
+        p[29]=p[52]=p[53]=(uint8_t)(pages>256 ? 255 : pages-1);
+        vm_w32(p+62,135000000); /* triple buffering, no stereo */
+    } else if (ax==0x4F06) {
+        if (!fs_bios_pitch) fs_bios_pitch=m->pitch;
+        if (bl==0 || bl==2) fs_bios_pitch=(r->ecx*(bl==0 ? (m->bpp+7u)/8u : 1u)+7u)&~7u;
+        r->ebx=bl==3 ? 4096 : fs_bios_pitch;r->ecx=r->ebx/((m->bpp+7)/8);r->edx=DOS_VBE_BYTES/r->ebx;
+    } else if (ax==0x4F07) {
+        if (bl==4) { if (g_ticks>=fs_bios_due) fs_bios_start=fs_bios_pending;r->ecx=g_ticks>=fs_bios_due; }
+        else if (bl==5 || bl==6) {}
+        else if (bl==1) { r->ecx=fs_bios_start%(fs_bios_pitch ? fs_bios_pitch : m->pitch)/((m->bpp+7)/8);r->edx=fs_bios_start/(fs_bios_pitch ? fs_bios_pitch : m->pitch); }
+        else {
+            fs_bios_pending=bl&2 ? r->ecx : r->edx*(fs_bios_pitch ? fs_bios_pitch : m->pitch)+r->ecx*((m->bpp+7)/8);
+            fs_bios_due=g_ticks+17;
+            if (bl&0x80) task_sleep_ms(17);
+            if (!(bl&2) || (bl&0x80)) fs_bios_start=fs_bios_pending;
+        }
+    } else if (ax==0x4F08) {
+        if (!bl) fs_dac_bits=(r->ebx>>8)>=8 ? 8 : 6;
+        r->ebx=(fs_dac_bits<<8)|bl;
+    } else if (ax==0x4F09) { CHECK(bytes==r->ecx*4);if (bl==0x80) task_sleep_ms(17); }
+    r->eax=0x004F;return 0;
 }
 int display_fullscreen_end(void) {
     CHECK(fs_display);
@@ -170,5 +215,5 @@ int display_fullscreen_end(void) {
     if (fs_return_order) { CHECK(fs_exit_stage==2 && !fs_ports);fs_exit_stage=3; }
     g_ticks+=fs_recovery_ms;
     for (unsigned i=0;i<fs_end_sleeps;i++) task_sleep_ms(1);
-    fs_display=false; fs_ends++; return fs_end_result;
+    fs_display=false;fs_current_mode=0; fs_ends++; return fs_end_result;
 }

@@ -585,6 +585,12 @@ struct dosvm {
      * VGA BIOS is running, its A0000h cycles address the VGA model. */
     bool vbe_linear, video_bios_active;
     uint16_t vbe_bank, vbe_bank_mapped;
+    uint32_t vbe_pitch, vbe_start, vbe_pending_start;
+    uint64_t vbe_flip_due_us;
+    bool vbe_flip_pending, vbe_copy_scanout, vbe_scanout_dirty;
+    bool vbe_hardware, vbe_custom_crtc, vbe_stereo;
+    uint8_t vbe_crtc[59], vbe_hw_info[256];
+    uint32_t vbe_hw_bytes, vbe_right_start, vbe_frame_us;
     struct vm_block vbe_buffer;
     uint32_t vbe_bytes; /* admitted inventory extent, allocated lazily */
     uint32_t vbe_modes[8]; /* snapshot of IDs 100h..1FFh in the ROM list */
@@ -598,6 +604,7 @@ struct dosvm {
         uint8_t fetch;
     } vbe_direct;
     bool vbe_mapped[DPMI_CLIENTS];
+    uint32_t vbe_map_address[DPMI_CLIENTS][8],vbe_map_refs[DPMI_CLIENTS][8];
     cvx_bus video_bus;
     bool video_bus_fault, video_presented;
     uint8_t video_hsync;
@@ -947,6 +954,13 @@ struct ciuki_rect;
 void dosvm_vbe_init(struct dosvm *);
 bool dosvm_vbe_backing(struct dosvm *);
 int dosvm_vbe_bios(struct dosvm *, struct v86_frame *);
+int dosvm_vbe_pm_start(struct dosvm *, struct v86_frame *);
+int dosvm_vbe_pm_palette(struct dosvm *, struct v86_frame *);
+bool dosvm_fullscreen_vbe_status(struct dosvm *, uint8_t *);
+void dosvm_vbe_update(struct dosvm *);
+int dosvm_vbe_fullscreen_restore(struct dosvm *, bool restore_crtc);
+int dosvm_fullscreen_vbe_begin(struct dosvm *);
+void dosvm_fullscreen_vbe_end(struct dosvm *, int acquired);
 int dosvm_vbe_map(struct dosvm *, struct v86_frame *, unsigned);
 bool dosvm_vbe_dirty(struct dosvm *, bool clear);
 bool dosvm_vbe_direct_enter(struct dosvm *);
@@ -966,15 +980,17 @@ int dosvm_vbe_present(struct dosvm *, int (*)(void *, unsigned, const void *, un
  * D bit of buffer pages written through the window or by the kernel;
  * dosvm_vga_bank_collect() moves the open window's D bits to the buffer. */
 #define DOSVM_VBE_WINDOW_FUNCTION 0x0104u /* F000:0104, 4F01h WinFuncPtr */
-#define DOSVM_VBE_PM_TABLE 0x38C0u        /* F000:38C0, 4F0Ah protected-mode table */
+#define DOSVM_VBE_PM_TABLE 0x3D00u        /* F000:3D00, beyond the complete mode list */
 bool dosvm_vbe_window(const struct dosvm *, uint32_t linear, uint32_t *buffer);
 uint32_t dosvm_vbe_frame(struct dosvm *, unsigned page);
 void dosvm_vbe_mark(struct dosvm *, unsigned page, uint32_t pages);
 void dosvm_vga_bank_collect(struct dosvm *);
 int dosvm_vbe_capture(struct dosvm *, int (*)(void *, unsigned, const void *, unsigned),
                       void *, uint64_t, struct ciuki_rect *);
+#define DOSVM_VBE_MODE_RETRY_MS 750u
 int dosvm_fullscreen_mode_begin(struct dosvm *);
 void dosvm_fullscreen_mode_changed(struct dosvm *);
+void dosvm_fullscreen_view_changed(struct dosvm *);
 /* fx-22: true when the calling task may use the physical aperture for this
  * full-screen owner now (its continuation before the revoke, or the switch
  * service); a write marks the pages it touches dirty. */

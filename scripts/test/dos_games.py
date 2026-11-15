@@ -457,8 +457,38 @@ def payload(title, pin, root=ROOT):
     return result
 
 
+SVGA_MODES = ((640, 480), (800, 600), (1024, 768))
+
+
+def video_mode(spec):
+    require(isinstance(spec, dict) and set(spec) in ({'title', 'role'}, {'title', 'role', 'video_mode'}), 'fixture title/role/video_mode')
+    mode = spec.get('video_mode')
+    if mode is not None:
+        require(spec['title'] == 'duke3d' and spec['role'] == 'single' and
+                isinstance(mode, list) and len(mode) == 2 and all(type(n) is int for n in mode) and
+                tuple(mode) in SVGA_MODES, 'Duke3D SVGA mode')
+    return mode
+
+
+def svga_config(source, mode):
+    """Change only the original game's screen keys in the private fixture.
+
+    3D Realms CONFIG.C reads these three Screen Setup numeric keys.
+    Preserve sound, input and all other installed settings byte for byte.
+    """
+    text = source if isinstance(source, bytes) else source.read_bytes()
+    section = re.search(rb'(?im)^\[Screen Setup\][^\r\n]*\r?\n(.*?)(?=^\[|\Z)', text, re.S)
+    require(section is not None, 'Duke3D Screen Setup section absent')
+    block = section.group(1)
+    for key, value in ((b'ScreenMode', 1), (b'ScreenWidth', mode[0]), (b'ScreenHeight', mode[1])):
+        block, count = re.subn(rb'(?im)^(' + key + rb'[ \t]*=[ \t]*)[0-9]+',
+                               lambda m: m[1] + str(value).encode('ascii'), block)
+        require(count == 1, 'Duke3D missing/duplicate screen key: ' + key.decode())
+    return text[:section.start(1)] + block + text[section.end(1):]
+
+
 def precheck(spec, root=ROOT, image_sha256=None):
-    require(isinstance(spec, dict) and set(spec) == {'title', 'role'}, 'fixture title/role')
+    video_mode(spec)
     require(spec['role'] in ('single', 'host', 'join'), 'fixture role')
     title, pin = title_for(spec['title'], root)
     files = payload(title, pin, root)
@@ -925,6 +955,10 @@ def stage(host, spec, image, overlay, directory, root=ROOT, identity=None, cance
     require('G20RUN.BAT' not in files, 'reserved fixture batch name')
     folder = MEDIA + title['target']
     files = {**files, **network_setup(title, spec['role'], files)}
+    mode = video_mode(spec)
+    if mode is not None:
+        require('DUKE3D.CFG' in files, 'Duke3D installed configuration absent')
+        files['DUKE3D.CFG'] = svga_config(files['DUKE3D.CFG'], mode)
     staged = {folder + '/' + path: source for path, source in files.items()}
     staged[folder + '/G20RUN.BAT'] = batch(title, spec['role'], files)
     staged['/Windows/Start Menu/Programs/Games/Trial.lnk'] = shortcut(title, spec['role'])
@@ -1031,7 +1065,7 @@ MAX_WAIT = 120    # one timed pause with no key
 MAX_WAITS = 600   # all timed pauses of one input phase
 
 
-def acceptance_case(title, role='single'):
+def acceptance_case(title, role='single', mode=None):
     """One menu launch and natural return; no kill can substitute for quitting."""
     if role != 'single':
         import dos_gameplay
@@ -1054,6 +1088,11 @@ def acceptance_case(title, role='single'):
     fail = [r'^\[dosvm\] create refused ', r'^\[launch\] name=dosbox pid=\d+ error=',
             r'^\[dosvm\] fullscreen_(?:refused|transport_fault) vm=\d+ ',
             r'^\[dosvm\] lifecycle stage=stop vm=\d+ generation=\d+ reason=[234] ']
+    if mode is not None:
+        video_mode({'title': ident, 'role': role, 'video_mode': mode})
+        base['id'] += '-svga-%dx%d' % tuple(mode)
+        base['title'] += ' VESA %dx%dx8' % tuple(mode)
+        base['dos_game']['video_mode'] = mode
     base['forbid'] = fail
     steps = [
         {'template': 'boot', 'prefix': 'b1', 'check': 'boot', 'settle': 15},
@@ -1074,6 +1113,9 @@ def acceptance_case(title, role='single'):
         {'name': 'enter-game', 'check': 'gameplay', 'settle': 5, 'actions': input_actions(title['enter'])},
         *menu_music_steps(title, role),
     ]
+    if mode is not None:
+        steps.append({'name': 'svga-mode', 'check': 'fullscreen', 'since': 'boot', 'timeout': 120,
+                      'wait': r'^\[dosvm\] vbe_scanout vm=<<game_vm>> generation=<<game_gen>> width=%d height=%d bpp=8 pitch=\d+ bytes=\d+ provider=firmware$' % tuple(mode)})
     if title['audio'] in ('digital', 'both'):
         steps.append({'name': 'digital', 'check': 'sound', 'since': 'boot', 'timeout': 120,
                       'wait': r'^\[vm-audio\] vm=<<game_vm>> play_dma=[15] hz=[1-9]\d* units=[1-9]\d*$'})
@@ -1130,6 +1172,11 @@ def compare_pinned(title, plan, actual):
               'changed': sorted(n for n in expected.keys() & found.keys()
                                 if expected[n] != found[n] and n not in policy['config'])}
     return {'status': 'FAIL' if any(errors.values()) else 'PASS', 'errors': errors, 'policy': policy}
+
+
+def svga_cases(root=ROOT):
+    title, _ = title_for('duke3d', root)
+    return [acceptance_case(title, mode=list(mode)) for mode in SVGA_MODES]
 
 
 def installation_case(title, plan):

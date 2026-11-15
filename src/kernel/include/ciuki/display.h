@@ -39,6 +39,11 @@ void display_worker_wake(void);
 int display_fullscreen_begin(uint16_t mode);
 /* Same owner/snapshot; an error retains the lease for retry or ordered end. */
 int display_fullscreen_set_mode(uint16_t mode);
+struct biosvm_regs;
+int display_fullscreen_vbe_mode(uint16_t mode, const uint8_t crtc[59]);
+/* Retain the current VGA image while a DOS VBE probe takes BIOS ownership. */
+int display_fullscreen_vbe_prepare(uint16_t mode);
+int display_fullscreen_vbe(struct biosvm_regs *, void *data, unsigned bytes);
 int display_fullscreen_end(void);
 bool display_fullscreen_supported(uint16_t mode);
 int display_fullscreen_write(uint32_t offset, const void *, uint32_t bytes);

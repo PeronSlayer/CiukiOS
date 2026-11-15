@@ -606,14 +606,14 @@ static void vbe_saved_vga_restore(struct dosvm *v,struct dosvm_key key,bool full
 }
 static void test_fullscreen_vbe(void)
 {
-    window_fixtures();fs_vbe_available=true;
+    window_fixtures();fs_vbe_available=true;fs_expected_owner=NULL;
     struct ciuki_dosvm_command w;CHECK(!create_window(0,"VBE modes",&w));
     struct dosvm_key key={w.id,w.generation};struct dosvm *v=dosvm_lookup(key);
     CHECK(dosvm_input_focus(key,true));v->fullscreen_parked=true;
     struct v86_frame f=vf(0x4F00,0,0,0);f.es=0x2000;
     CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F);
     uint8_t info[512];CHECK(!dosvm_read(v,0x20000,info,256));
-    CHECK(!memcmp(info,"VESA",4) && vm_u16(info+4)==0x200 && vm_u16(info+18)==16);
+    CHECK(!memcmp(info,"VESA",4) && vm_u16(info+4)==0x300 && vm_u16(info+18)==16);
     const unsigned modes[]={0x101,0x103,0x111,0x114};
     const unsigned vga_modes[]={0,1,2,3,0x0D,0x0E,0x10,0x11,0x12,0x13};
     uint8_t list[70];CHECK(!dosvm_read(v,vm_far(vm_u32(info+14)),list,sizeof(list)));
@@ -663,7 +663,7 @@ static void test_fullscreen_vbe(void)
         CHECK(v->video_vblank_us==1000000+(m->width==640 ? 16683u : 16579u));
         f=vf(0x4F03,0,0,0);CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.ebx==(m->number|0x4000));
         f=vf(0x4F06,0xA501,0,0);CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F &&
-            (uint16_t)f.tf.ebx==m->pitch && (uint16_t)f.tf.ecx==m->width && (uint16_t)f.tf.edx==m->height);
+            (uint16_t)f.tf.ebx==m->pitch && (uint16_t)f.tf.ecx==m->width && (uint16_t)f.tf.edx==v->vbe_bytes/m->pitch);
         /* Bit 15 and the BDA agree; replaying 4F03 must retain RAM. */
         uint8_t ctl=0x65,byte=0x5A;
         CHECK(!dosvm_write(v,0x487,&ctl,1) && !dosvm_write(v,v->vbe_buffer.base,&byte,1));
@@ -736,18 +736,22 @@ static void test_fullscreen_vbe(void)
     uint8_t saved_dac[3];memcpy(saved_dac,v->vga.dac[255],3);
     f=vf(0x4F09,0,2,255);f.es=0x2000;
     CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x014F && !memcmp(saved_dac,v->vga.dac[255],3));
+    f=vf(0x4F08,0x0800,0,0);CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x034F);
+    f=vf(0x4F02,0x4101,0,0);CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F);
     f=vf(0x4F09,0,2,0);f.es=0x2000;f.tf.edi=0xFFFC;
     CHECK(dosvm_vga_bios(v,&f)==-EFAULT);
     uint8_t palette[8]={1,2,3,0,4,5,6,0};CHECK(!dosvm_write(v,0x20000,palette,8));
-    f=vf(0x4F08,0xA501,0,0);CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F && (uint16_t)f.tf.ebx==0x0600);
-    /* Reuse BX=0600h from the DAC query, changing only AX/CX/ES. */
+    f=vf(0x4F08,0xA501,0,0);CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F && (uint16_t)f.tf.ebx==0x0601);
+    /* Keep the queried width in BH and select palette write in BL. */
+    f.tf.ebx&=0xFF00;
     f.tf.eax=0x4F09;f.tf.ecx=2;f.es=0x2000;
     CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F);
     CHECK(v->vga.dac[0][0]==3 && v->vga.dac[1][2]==4);
     CHECK(!dosvm_write(v,0x20000,info,8));
     f=vf(0x4F09,0xA501,2,0);f.es=0x2000;CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F && !dosvm_read(v,0x20000,info,8) && !memcmp(info,palette,8));
     f=vf(0x4F08,0x0600,0,0);CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F);
-    f=vf(0x4F08,0x0800,0,0);CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x014F);
+    f=vf(0x4F08,0x0800,0,0);CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F && v->vga.dac_bits==8);
+    f=vf(0x4F02,0x4114,0,0);CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F && v->vga.dac_bits==6);
     f=vf(0x4F07,0x0601,0,0);CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x014F);
     f=vf(0x4F07,0x0600,0,0);CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x014F);
     /* Unsupported/custom-refresh modes leave the current state intact (the
@@ -816,7 +820,7 @@ static void test_fullscreen_vbe(void)
     uint64_t began=g_ticks;
     f=vf(0x4F02,0x4101,0,0);
     CHECK(!dosvm_vga_bios(v,&f) && v->fullscreen && fullscreen_return);
-    CHECK(g_ticks-began==FS_MODE_RETRY_MS && fs_ends==ends && v->fullscreen_error==-EBUSY);
+    CHECK(g_ticks-began==2*FS_MODE_RETRY_MS && fs_ends==ends && v->fullscreen_error==-EBUSY);
     fs_mode_busy=0; dosvm_fullscreen_poll(); CHECK(!v->fullscreen && fs_ends==ends+1);
     CHECK(!dosvm_fullscreen_enter(key));
     fs_linear_error=-EIO; f=vf(0x4F02,0x4114,0,0);
@@ -827,7 +831,7 @@ static void test_fullscreen_vbe(void)
     CHECK(!finish_test_vm(&close,sizeof(close)));empty();
     v=create();f=vf(0x4F02,0x4101,0,0);
     CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x014F && !v->vbe_buffer.used && !v->vbe_mode);
-    destroy(v,true);empty();fs_vbe_available=false;
+    destroy(v,true);empty();fs_vbe_available=false;fs_expected_owner=NULL;
     puts("PASS f3-37 review fixes: saved VGA restore windowed/fullscreen with visible text, modeled VGA enumeration/info, nonzero-BH palette/scanline calls, preserve-memory/BDA round trips and refused-set retention");
     puts("PASS f3-37 guest VBE: four modes query/set/get, bounded buffers and refusals, private DPMI mapping, window frames, enter/first linear write/exact RAM PTEs/restore failure, ordered VGA return and cleanup");
 }

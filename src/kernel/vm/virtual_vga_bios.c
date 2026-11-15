@@ -157,11 +157,12 @@ static void dac_set(cvbios *b, unsigned index, uint8_t red, uint8_t green, uint8
 {
     cvga_state *v = b->vga;
     uint8_t *e = v->dac[index & 255];
-    red &= 63; green &= 63; blue &= 63;
+    unsigned mask=v->dac_bits==8 ? 255 : 63;
+    red &= mask; green &= mask; blue &= mask;
     if (rd8(b, BDA + B_MODESET) & 2) {
         /* Gray-scale summing: 30% red, 59% green, 11% blue. */
         unsigned gray = (77u * red + 151u * green + 28u * blue + 0x80u) >> 8;
-        red = green = blue = (uint8_t)(gray > 63 ? 63 : gray);
+        red = green = blue = (uint8_t)(gray > mask ? mask : gray);
     }
     if (e[0] == red && e[1] == green && e[2] == blue) return;
     e[0] = red; e[1] = green; e[2] = blue;
