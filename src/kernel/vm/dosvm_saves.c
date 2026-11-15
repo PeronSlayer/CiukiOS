@@ -228,6 +228,37 @@ static int manager_reset(struct save_manager *m,unsigned game,const struct dos_i
     }
     manager_close(m); return e;
 }
+static int manager_restore_base(void *arg,const char sha[65])
+{
+    struct save_manager *m=arg;
+    int e=manager_retained(m,sha);
+    return e==-FS_ENOENT ? manager_base(m,"C:\\SYSTEM\\DOS\\UNIFIED.IMG",sha) : e;
+}
+int dosvm_save_versions(unsigned op,struct ciuki_dosvm_save_version *v,const struct dos_identity *owner)
+{
+    if (!owner || (op!=CIUKI_DOSVM_SAVE_VERSIONS && op!=CIUKI_DOSVM_SAVE_RESTORE) ||
+        v->version!=1 || v->size!=sizeof(*v) || v->game>CIUKI_DOSVM_GAME_COUNT) return -EINVAL;
+    struct ciuki_dosvm_save_version valid={.version=1,.size=sizeof(valid),.game=v->game,.cursor=v->cursor};
+    if (op==CIUKI_DOSVM_SAVE_VERSIONS) { if (memcmp(v,&valid,sizeof(valid))) return -EINVAL; }
+    else if (v->reserved[0] || v->reserved[1] || v->reserved[2]) return -EINVAL;
+    int e=dosvm_game_remove_reserve(v->game); if (e) return e;
+    struct storage *storage=storage_get();
+    struct save_manager *m=0;
+    if (!storage || !storage->ready || storage->stopped) { e=-FS_EIO; goto done; }
+    m=fs_contig_alloc(sizeof(*m)); if (!m) { e=-FS_ENOMEM; goto done; }
+    memset(m,0,sizeof(*m)); m->base=m->file.fd=-1;
+    e=dos_identity_root(owner,DOS_ROOT_STORE,m->root,sizeof(m->root));
+    if (!e) e=vfs_table_init(&storage->vfs,&m->table,2);
+    if (!e) {
+        e=dos_identity_bind(owner,&m->table);
+        if (!e) e=op==CIUKI_DOSVM_SAVE_VERSIONS ? dos_save_store_version(&m->table,m->root,v) :
+            dos_save_store_choose(&m->table,m->root,v,manager_restore_base,m);
+        manager_close(m); vfs_table_destroy(&m->table);
+    }
+done:
+    if (m) fs_contig_free(m,sizeof(*m));
+    dosvm_game_remove_release(v->game); return e;
+}
 int dosvm_game_data(unsigned game,unsigned op,struct ciuki_dosvm_command *c,const struct dos_identity *owner)
 {
     if (game>CIUKI_DOSVM_GAME_COUNT || !owner ||
