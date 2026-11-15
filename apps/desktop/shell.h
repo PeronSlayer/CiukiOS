@@ -72,6 +72,7 @@ struct sh_notification {
 struct desk_run_ui {
     struct desk_run_history history;
     int dropdown, selected, top, focus, select_all, busy;
+    int edited;   /* runbox-fix: the user changed the field; a late MRU read never replaces it */
     unsigned cursor;
     struct du_ui *browser;
     uint32_t *pixels;

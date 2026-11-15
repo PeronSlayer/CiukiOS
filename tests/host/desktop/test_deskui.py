@@ -456,7 +456,8 @@ class DeskuiTests(unittest.TestCase):
                         "apps/files/transfer.c", "apps/desktop/settings.c", *TOOLKIT,
                         "tests/host/l10n/fit/overlap_test.c"], "--second-pass", frames=True)
                     self.assertEqual(stdout.count("PASS fx-explorer2 "), 3, stdout)
-                    self.assertEqual(len(digests), 5)
+                    # Retry dialogs for ENOSPC, EROFS, EBUSY only: access denied is a plain error.
+                    self.assertEqual(len(digests), 3)
 
     def explorer_regression(self, case):
         stdout, _ = self.run_harness("files-explorer", ["tests/host/desktop/files_explorer_test.c",

@@ -145,7 +145,45 @@ static void w98func2_start_documents(void)
     free(d.sh.custom);d.sh.custom=NULL;clean();
     puts("PASS fx-w98func2 raw Start Explore selects folder in Explorer view and Documents uses registered Win32 association");
 }
+/* runbox-fix: the QEMU runner types a Run command one key at a time (US layout,
+ * Shift around upper case and ':'), with the Welcome window open behind Run. */
+static void runner_type(const char *text,uint64_t step_ns)
+{
+    static const char row[]="1234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./";
+    for(const char *p=text;*p;p++) {
+        char ch=*p,low=ch>='A' && ch<='Z' ? (char)(ch-'A'+'a') : ch==':' ? ';' : ch;
+        int shift=(ch>='A' && ch<='Z') || ch==':',code=0;
+        for(unsigned k=0;k<sizeof(row)-1;k++) if(row[k]==low) {code=(int)k+2;break;}
+        assert(code);
+        if(shift){d.now_ns+=step_ns;key(DU_KEY_LSHIFT,1);}
+        d.now_ns+=step_ns;key(code,1);event(CIUKI_INPUT_TEXT,(unsigned char)ch,0,0);d.now_ns+=step_ns;key(code,0);
+        if(shift){d.now_ns+=step_ns;key(DU_KEY_LSHIFT,0);}
+        desk_shell_tick(&d);(void)desk_redraw(&d);
+    }
+}
+static void w98func2_runner_typing(void)
+{
+    static const uint64_t steps[]={0,1000000ull,20000000ull,100000000ull};
+    for(unsigned s=0;s<sizeof(steps)/sizeof(steps[0]);s++) {
+        setup();int welcome=window_new(42,"files");desk_focus(&d,welcome);
+        win(0x13);int run=d.focus;assert(run>=0 && d.clients[run].internal==DESK_INTERNAL_RUN);
+        struct desk_run_history h;memset(&h,0,sizeof(h));
+        strcpy(h.commands[0],"notepad");strcpy(h.commands[1],"C:\\WINDOWS\\CALC.EXE");strcpy(h.order,"ab");
+        if(s&1) {desk_run_history_ready(&d,&h);assert(d.sh.run->select_all);}
+        runner_type("C:\\WINDOWS\\CDPLAY",steps[s]);
+        if(!(s&1)) desk_run_history_ready(&d,&h); /* the MRU read finishes while the command is typed */
+        runner_type("ER.EXE",steps[s]);
+        if(strcmp(d.sh.run_text,"C:\\WINDOWS\\CDPLAYER.EXE")) {fprintf(stderr,"runner typing step %llu ns: Run field '%s'\n",(unsigned long long)steps[s],d.sh.run_text);abort();}
+        /* Typed and then erased: the late list still leaves the field to the user. */
+        for(int k=0;k<23;k++)tap(DU_KEY_BACKSPACE);
+        assert(!d.sh.run_length);desk_run_history_ready(&d,&h);assert(!d.sh.run_length && !d.sh.run->select_all);
+        runner_type("NOTEPAD",steps[s]);assert(!strcmp(d.sh.run_text,"NOTEPAD"));
+        clean();
+    }
+    puts("PASS runbox-fix runner-speed Shift typing keeps the whole Run command");
+}
 static void w98func2_cases(void)
 {
+    w98func2_runner_typing();
     w98func2_transport();w98func2_start_documents();w98func2_windows();w98func2_editors();w98func2_shutdown_clock_paging();
 }

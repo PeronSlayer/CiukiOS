@@ -39,6 +39,17 @@ static void run_resize(struct desktop *d)
         damage(d,desk_outer(bc));
     }
 }
+/* runbox-fix: one serial record whenever something other than the user's own
+ * editing replaces the Run field, so a QEMU or hardware log shows which
+ * asynchronous source rewrote a command being typed:
+ *   [desktop] run-text source=<history|browse|result> length=<n> edited=<0|1> */
+static void run_text_record(struct desktop *d,const char *source)
+{
+    char line[96];
+    int n=snprintf(line,sizeof(line),"[desktop] run-text source=%s length=%u edited=%d",source,
+                   d->sh.run_length,d->sh.run ? d->sh.run->edited : 0);
+    if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+}
 static void run_select(struct desktop *d,int selected)
 {
     struct desk_run_ui *r=d->sh.run; if (!r) return;
@@ -55,7 +66,13 @@ void desk_run_history_ready(struct desktop *d,const struct desk_run_history *h)
 {
     if (!d->sh.run) return;
     d->sh.run->history=*h; d->sh.run->selected=-1; d->sh.run->top=0;
-    if (!d->sh.run_length && h->order[0] && !d->sh.run->busy) run_select(d,0);
+    /* runbox-fix: the MRU read is asynchronous (registry worker; 2 s under a
+     * storage barrier on the acc-accounts run). Windows 98 preselects the last
+     * command only in a field the user has not touched: once a key, paste or
+     * click changed it (even back to empty), the late list never replaces it. */
+    if (!d->sh.run_length && !d->sh.run->edited && h->order[0] && !d->sh.run->busy) {
+        run_select(d,0); run_text_record(d,"history");
+    }
     run_resize(d);
 }
 static int run_lister(void *ctx,const char *path,struct du_file_entry *out,unsigned cap,unsigned *count)
@@ -95,6 +112,7 @@ static void run_browse_finish(struct desktop *d)
     if (r->browser_accept) {
         snprintf(d->sh.run_text,sizeof(d->sh.run_text),"\"%s\"",r->browse_result);
         d->sh.run_length=(unsigned)strlen(d->sh.run_text); r->cursor=d->sh.run_length; r->select_all=1;
+        run_text_record(d,"browse");
     }
     du_dialog_close_all(r->browser); free(r->browser); free(r->pixels); r->browser=NULL; r->pixels=NULL;
     free(r->entries); r->entries=NULL; r->entry_count=0; r->browse_cached[0]=0;
@@ -183,6 +201,7 @@ void desk_run_result(struct desktop *d,const char *command,int error)
         d->sh.run->busy=0; d->sh.run->select_all=1;
         if (command!=d->sh.run_text) snprintf(d->sh.run_text,sizeof(d->sh.run_text),"%s",command);
         d->sh.run_length=(unsigned)strlen(d->sh.run_text); d->sh.run->cursor=d->sh.run_length;
+        run_text_record(d,"result");
         damage(d,desk_outer(&d->clients[i]));
     }
     /* fx-l10n: through a variable, as GCC's format-truncation pass took the
