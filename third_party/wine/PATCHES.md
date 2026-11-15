@@ -1,5 +1,51 @@
 # P5 patches
 
+## fx-winhelp viewer port
+
+`scripts/win32/wine_help.py` applies the existing upper patches and patches
+0026–0037 to the pinned Wine 10.0 archive. It compiles every upstream
+implementation unit in WINHLP32, HHCTRL, ITSS, HH, URLMON and PROPSYS; no substitute
+HLP/CHM parser replaces them. All six PEs use the system MSVCRT.
+
+- 0026 selects MSVCRT for the help modules and programs.
+- 0027 connects copied WinHelp commands to the original reader, macro
+  interpreter and RichEdit windows. CiukiOS adds positioning, context/hash
+  popups, keyword/multikey lookup, contents overrides and caller lifetime.
+- 0028 selects MSVCRT for the complete URLMON module and replaces its one
+  `_recalloc` call with checked realloc and initialization of new slots.
+- 0029 adds HTML Help popup/index/search/window-type commands and A/W
+  structure conversions, including pointer-to-pointer HH_GET_WIN_TYPE.
+- 0030 reads the missing binary KLink/ALink index through ITSS streams and
+  feeds Wine's existing index/topic chooser; sitemap indexes remain.
+- 0031 hosts the existing native NetSurf renderer in a real child HWND on
+  CiukiOS. Wine retains its original WebBrowser COM container on other
+  systems. The glue reuses the existing desktop message/surface parser.
+- 0032 corrects HH_GET_WIN_HANDLE/HH_INITIALIZE argument semantics and
+  bounds macro quote storage. Invalid macro arguments propagate failure.
+- 0033 bounds the last uncompressed HLP topic block and makes byte decoding
+  and context hashing defined in C. ASan/UBSan on the complete Wine reader
+  exposed these upstream faults with an authored container.
+- 0034 adds the documented HTML Help control-to-text-popup maps, including
+  the default CHM member `/cshelp.txt`.
+- 0035 selects MSVCRT for complete PROPSYS, required by eight URLMON ordinal
+  forwarders. Upstream unsupported PROPSYS exports remain unsupported; their
+  presence in a static audit is not a behavior qualification.
+- 0036 lets private CiukiOS deployments instantiate ITSS through the real
+  DLL's IClassFactory if global COM registration is absent. The CHM owns the
+  module reference until every storage and stream reference is released.
+- 0037 bounds CHM navigation URLs, handles an absent topic as an empty
+  suffix, and corrects the archive-prefix comparison used by HH_SYNC.
+
+Canonical private glue under `sdk/win32/help/` is copied into the isolated
+Wine source extraction; every copied input and patch is hashed. The small
+NTDLL IPv6 text conversion helpers needed by URLMON are adapted from Wine
+10.0 `rtlstr.c` into `sdk/win32/ntdll/ipv6.c`, under the same license. They
+add no IPv6 socket capability. The isolated import audit includes OCX
+providers, complete URLMON and both EXEs. It records static binding and W21
+stub evidence separately from runtime qualification. These source changes
+do not promote unqualified candidates into the production builtin store.
+See `docs/validation/fx-winhelp.md` for decisions and verification limits.
+
 ## fx-bc-d3d candidate patches
 
 The optional `--d3d-build` recipe applies the existing upper-DLL patches,

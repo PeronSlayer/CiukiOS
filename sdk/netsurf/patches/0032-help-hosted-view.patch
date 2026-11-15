@@ -1,0 +1,42 @@
+CiukiOS hosted HTML Help view: framebuffer glue and CHM document-root URLs.
+GPL-2.0-only. No HTML/CSS/layout implementation is replaced.
+
+--- a/netsurf/frontends/framebuffer/Makefile
++++ b/netsurf/frontends/framebuffer/Makefile
+@@ -183,6 +183,7 @@
+ S_FRONTEND += ciuki/net.c ciuki/http.c ciuki/tls.c ciuki/dns.c
+ S_FRONTEND += ciuki/file.c ciuki/images.c ciuki/font.c ciuki/charset.c ciuki/chrome.c ciuki/profile.c ciuki/budget.c
+ S_FRONTEND += ciuki/path.c ciuki/heap.c
++S_FRONTEND += ciuki/help_embed.c ciuki/help_fetch.c ciuki/help_url.c
+ 
+ S_FRONTEND += $(addprefix fbtk/,$(S_FRAMEBUFFER_FBTK))
+ 
+--- a/netsurf/utils/nsurl/parse.c
++++ b/netsurf/utils/nsurl/parse.c
+@@ -1356,6 +1356,15 @@
+ 	assert(base != NULL);
+ 	assert(rel != NULL);
+ 
++	/* A CHM's archive path is outside its HTML document's URL root. */
++	{
++		extern int ciuki_help_join(const nsurl *,const char *,nsurl **) __attribute__((weak));
++		if (ciuki_help_join) {
++			int result=ciuki_help_join(base,rel,joined);
++			if (result>=0) return result;
++		}
++	}
++
+ 	NSLOG(netsurf, DEEPDEBUG, "base: \"%s\", rel: \"%s\"",
+ 			nsurl_access(base), rel);
+ 
+--- a/netsurf/content/fetch.c
++++ b/netsurf/content/fetch.c
+@@ -64,7 +64,7 @@
+ #include "content/urldb.h"
+ 
+ /** The maximum number of fetchers that can be added */
+-#define MAX_FETCHERS 10
++#define MAX_FETCHERS 13 /* three HTML Help protocol handlers */
+ 
+ /** The time in ms between polling the fetchers.
+  *

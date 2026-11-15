@@ -20,6 +20,7 @@
 #include "content/urldb.h"
 #include "framebuffer/ciuki/net.h"
 #include "framebuffer/ciuki/testmode.h"
+#include "framebuffer/ciuki/help_embed.h"
 struct ciuki_fetch {
     struct ciuki_advisor advisor;
     struct ciuki_fetch *next;
@@ -51,14 +52,50 @@ static void observe(struct ciuki_fetch *f)
 #include <sys/socket.h>
 __attribute__((weak)) int (*ciuki_browser_wait)(int,int);
 __attribute__((weak)) int ciuki_channel_pair(int *fds)
-{ int s[2];if(socketpair(AF_UNIX,SOCK_STREAM,0,s))return -1;fds[0]=s[0];fds[1]=s[1];return 0; }
+{ int s[2];int type=((&ciuki_help_store && ciuki_help_store>=0) || ciuki_browser_embedded())?SOCK_SEQPACKET:SOCK_STREAM;
+  if(socketpair(AF_UNIX,type,0,s))return -1;fds[0]=s[0];fds[1]=s[1];return 0; }
 __attribute__((weak)) int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
+    if((&ciuki_help_store && ciuki_help_store>=0) || ciuki_browser_embedded()) {
+        struct iovec vector={(void *)m,sizeof(*m)};
+        char control[CMSG_SPACE(4*sizeof(int))];
+        struct msghdr header={.msg_iov=&vector,.msg_iovlen=1};
+        if(m->fd_count>4){errno=EINVAL;return -1;}
+        if(m->fd_count) {
+            struct cmsghdr *c;
+            memset(control,0,sizeof(control));header.msg_control=control;header.msg_controllen=CMSG_SPACE(m->fd_count*sizeof(int));
+            c=CMSG_FIRSTHDR(&header);c->cmsg_level=SOL_SOCKET;c->cmsg_type=SCM_RIGHTS;c->cmsg_len=CMSG_LEN(m->fd_count*sizeof(int));
+            memcpy(CMSG_DATA(c),m->fds,m->fd_count*sizeof(int));
+        }
+        return sendmsg(fd,&header,MSG_NOSIGNAL|((flags&DONTWAIT)?MSG_DONTWAIT:0))==(ssize_t)sizeof(*m)?0:-1;
+    }
     (void)m;ssize_t n=send(fd,"x",1,MSG_NOSIGNAL|((flags&DONTWAIT)?MSG_DONTWAIT:0));
     return n==1?0:-1;
 }
 __attribute__((weak)) int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
 {
+    if((&ciuki_help_store && ciuki_help_store>=0) || ciuki_browser_embedded()) {
+        struct iovec vector={m,sizeof(*m)};
+        char control[CMSG_SPACE(4*sizeof(int))];
+        struct msghdr header={.msg_iov=&vector,.msg_iovlen=1,.msg_control=control,.msg_controllen=sizeof(control)};
+        int received[4],count=0;
+        ssize_t n=recvmsg(fd,&header,(flags&DONTWAIT)?MSG_DONTWAIT:0);
+        if(n<=0)return n==0?0:-1;
+        for(struct cmsghdr *c=CMSG_FIRSTHDR(&header);c;c=CMSG_NXTHDR(&header,c)) {
+            if(c->cmsg_level==SOL_SOCKET && c->cmsg_type==SCM_RIGHTS && c->cmsg_len>=CMSG_LEN(0)) {
+                size_t bytes=c->cmsg_len-CMSG_LEN(0);
+                for(size_t i=0;i+sizeof(int)<=bytes;i+=sizeof(int)) {
+                    int value;memcpy(&value,(char *)CMSG_DATA(c)+i,sizeof(value));
+                    if(count<4)received[count++]=value;else close(value);
+                }
+            }
+        }
+        if(n!=sizeof(*m) || (header.msg_flags&(MSG_TRUNC|MSG_CTRUNC)) || m->fd_count!=(unsigned)count) {
+            for(int i=0;i<count;i++)close(received[i]);errno=EPROTO;return -1;
+        }
+        for(int i=0;i<count;i++)m->fds[i]=received[i];
+        return 1;
+    }
     char c;ssize_t n=recv(fd,&c,1,(flags&DONTWAIT)?MSG_DONTWAIT:0);
     if(n==1){memset(m,0,sizeof(*m));m->length=1;m->data[0]=(unsigned char)c;return 1;}
     return n==0?0:-1;
@@ -356,10 +393,11 @@ static int event_wait(int channel,int timeout)
 {
     /* The main-turn pump runs before schedule_run(). Do not progress fetchers
      * here: a callback could schedule work after that timeout was computed. */
-    struct pollfd fds[10];unsigned count=2;
+    struct pollfd fds[11];unsigned count=2;
     fds[0]=(struct pollfd){channel,POLLIN,0};
     fds[1]=(struct pollfd){completion.fd[0],POLLIN,0};
     if(network)count+=ciuki_net_fds(network,fds+2);
+    if(&ciuki_help_store && ciuki_help_store>=0) fds[count++]=(struct pollfd){ciuki_help_store,POLLIN,0};
     int r=poll(fds,count,ciuki_net_timeout(network,timeout));
     if(r<0)return r;
     for(unsigned i=0;i<count;i++)if(fds[i].revents&POLLNVAL){errno=EBADF;return -1;}
@@ -369,6 +407,8 @@ static int event_wait(int channel,int timeout)
 }
 nserror fetch_ciuki_register(void)
 {
+    nserror help_error=ciuki_help_fetch_register();
+    if(help_error!=NSERROR_OK)return help_error;
     if(!completion_live){
         if(du_completion_init(&completion))return NSERROR_NOMEM;
         completion_live=1;

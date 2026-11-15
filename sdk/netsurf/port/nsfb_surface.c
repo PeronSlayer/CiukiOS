@@ -153,6 +153,7 @@ static int initialise(nsfb_t *fb)
 {
     if(ciuki_browser_active)return -1;
     if(ciuki_browser_web()) { fb->width=(int)ciuki_web_component.width;fb->height=(int)ciuki_web_component.height; }
+    if(ciuki_browser_embedded()) { fb->width=(int)ciuki_help_width;fb->height=(int)ciuki_help_height; }
     /* f6-19: a launch without --channel-fd (Programs menu, desktop icon, Run,
      * ShellExecute before the program record granted it) still owns the
      * desktop channel the launcher mapped at fd 3; a non-channel fd fails HELLO. */
@@ -160,7 +161,7 @@ static int initialise(nsfb_t *fb)
     struct ciuki_browser_surface *s=calloc(1,sizeof(*s));
     if(!s)return -1;
     const struct ciuki_browser_ops ops={
-        .transport={ciuki_channel_send,ciuki_channel_recv,ciuki_surface_info,close},
+        .transport={ciuki_channel_send,ciuki_help_next ? ciuki_help_next : ciuki_channel_recv,ciuki_surface_info,close},
         .create=ciuki_surface_create,.map=ciuki_surface_map,.unmap=munmap};
     if(ciuki_browser_open(s,&ops,channel,fb->width,fb->height+CIUKI_BROWSER_TOP+CIUKI_BROWSER_STATUS)) { free(s);return -1; }
     fb->surface_priv=ciuki_browser_active=s; bind_surface(fb,s);
@@ -180,11 +181,12 @@ static int geometry(nsfb_t *fb,int w,int h,enum nsfb_format_e format)
     (void)format;
     if(fb->surface_priv) { bind_surface(fb,fb->surface_priv);return 0; }
     if(w>0)fb->width=w; if(h>0)fb->height=h;
-    if(fb->width<300 || fb->width>1024 || fb->height<200 || fb->height>710)return -1;
+    if(fb->width<(ciuki_browser_embedded()?1:300) || fb->width>1024 || fb->height<(ciuki_browser_embedded()?1:200) || fb->height>(ciuki_browser_embedded()?768:710))return -1;
     fb->format=NSFB_FMT_XRGB8888;select_plotters(fb);fb->linelen=fb->width*4;return 0;
 }
 static bool input(nsfb_t *fb,nsfb_event_t *event,int timeout)
 {
+    if(ciuki_help_turn)ciuki_help_turn();
     struct ciuki_browser_surface *s=fb->surface_priv;
     if(!s)return false;
     if(ciuki_browser_event(s,event))return true;

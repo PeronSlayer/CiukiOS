@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later
- * WinHelp and HHCTRL dispatch through the native desktop Help viewer. */
+ * WinHelp and HHCTRL route to the installed complete Wine viewers;
+ * the native desktop Help bridge remains the route on images without them. */
 #include "unicode.h"
 #include "../../../apps/desktop/help_request.h"
+#include "../help/winhelp_wire.h"
 static HWND html_proxy;
 static DWORD popup_position;
 static BOOL popup_position_set;
@@ -79,7 +81,7 @@ static BOOL control_context(HWND h,const DWORD *map,DWORD *context)
     if (!map) return u32_fail(87);
     int control=GetDlgCtrlID(h);
     for (UINT i=0;i<256;i++,map+=2) {
-        if (!map[0] && !map[1]) break;
+        if (!map[0]) break;
         if (map[0]==(DWORD)control) { if (map[1]==UINT32_MAX) break; *context=map[1]; return 1; }
     }
     return u32_fail(2);
@@ -94,12 +96,101 @@ static BOOL help_on_help(HWND h)
     desk_put32(payload,sizeof(argument)-1); w32_copy(payload+4,argument,sizeof(argument)-1);
     return u32_wire(w,DESK_LAUNCH,payload,4+sizeof(argument)-1,-1);
 }
+static BOOL wine_help(HWND owner,const char *file,UINT command,uintptr_t value,BOOL *handled)
+{
+    typedef DWORD (W32API *windows_fn)(char *,UINT);
+    typedef DWORD (W32API *attributes_fn)(const char *);
+    typedef UINT (W32API *exec_fn)(const char *,UINT);
+    typedef void (W32API *sleep_fn)(DWORD);
+    typedef DWORD (W32API *full_fn)(const char *,DWORD,char *,char **);
+    windows_fn windows=(windows_fn)u32_kernel("GetWindowsDirectoryA");
+    attributes_fn attributes=(attributes_fn)u32_kernel("GetFileAttributesA");
+    HWND viewer=FindWindowA("MS_WINHELP",0);
+    char executable[300],resolved[520],source[260];
+    const char *name=file,*extra=0; const void *data=0; size_t bytes=0;
+    *handled=0;
+    if(!windows || !attributes)return 0;
+    UINT at=windows(executable,260);
+    if(!at || at>=260)return 0;
+    const char suffix[]="\\WINHLP32.EXE";
+    w32_copy(executable+at,suffix,sizeof(suffix));
+    if(!viewer && attributes(executable)==UINT32_MAX)return 0;
+    *handled=1;
+    if(owner && !IsWindow(owner))return u32_fail(1400);
+    if(command==DESK_WH_QUIT && !viewer)return 1;
+    if(file) {
+        full_fn full=(full_fn)u32_kernel("GetFullPathNameA");UINT n=0;
+        while(file[n] && file[n]!='>') { if(n==259)return u32_fail(206);source[n]=file[n];n++; }
+        source[n]=0;if(file[n])extra=file+n;
+        if(!full)return u32_fail(120);
+        DWORD length=full(source,260,resolved,0);
+        if(!length || length>=260)return u32_fail(length?206:GetLastError());
+        DWORD attr=attributes(resolved);
+        if(attr==UINT32_MAX)return 0;
+        if(attr&16)return u32_fail(5);
+        if(extra) {
+            UINT n=w32_strlen(extra);if(n>=sizeof(resolved)-length)return u32_fail(206);
+            w32_copy(resolved+length,extra,n+1);
+        }
+        name=resolved;
+    }
+    switch(command) {
+    case DESK_WH_KEY: case DESK_WH_PARTIALKEY: case DESK_WH_COMMAND:
+        if(!value)return u32_fail(87);
+        data=(const void *)value;
+        while(bytes<CIUKI_WINHELP_MAX && ((const char *)data)[bytes])bytes++;
+        if(bytes==CIUKI_WINHELP_MAX)return u32_fail(206);
+        bytes++;value=0;break;
+    case DESK_WH_MULTIKEY: case DESK_WH_SETWINPOS:
+        if(!value)return u32_fail(87);
+        data=(const void *)value;bytes=ciuki_wh_u32(data);
+        if(bytes<(command==DESK_WH_MULTIKEY?6u:25u) || bytes>CIUKI_WINHELP_MAX ||
+           !ciuki_wh_find((const unsigned char *)data+(command==DESK_WH_MULTIKEY?5:24),0,
+                         bytes-(command==DESK_WH_MULTIKEY?5:24)))return u32_fail(87);
+        value=0;break;
+    case DESK_WH_CONTEXTMENU: case DESK_WH_WM_HELP: {
+        DWORD context;
+        if(!control_context(owner,(const DWORD *)value,&context))return 0;
+        if(command==DESK_WH_CONTEXTMENU) {
+            HMENU menu=CreatePopupMenu();POINT point;UINT selected;
+            if(!menu)return 0;
+            AppendMenuA(menu,MF_STRING,1,"&What's This?");GetCursorPos(&point);
+            selected=(UINT)TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON,point.x,point.y,0,owner,0);
+            DestroyMenu(menu);if(selected!=1)return 1;
+        }
+        command=DESK_WH_CONTEXTPOPUP;value=context;break;
+    }
+    case DESK_WH_CONTEXT: case DESK_WH_CONTENTS: case DESK_WH_SETCONTENTS:
+    case DESK_WH_QUIT: case DESK_WH_FORCEFILE: case DESK_WH_FINDER:
+    case DESK_WH_HELPONHELP: case DESK_WH_CONTEXTPOPUP: case DESK_WH_SETPOPUP_POS:break;
+    default:return u32_fail(120);
+    }
+    size_t total=CIUKI_WINHELP_HEADER+(name?ciuki_wh_length(name)+1:0)+bytes;
+    if(total>CIUKI_WINHELP_MAX)return u32_fail(206);
+    unsigned char *request=u32_alloc((UINT)total);
+    if(!request)return u32_fail(8);
+    total=ciuki_wh_encode(request,total,command,(uint32_t)value,name,data,bytes);
+    if(!viewer) {
+        exec_fn execute=(exec_fn)u32_kernel("WinExec");sleep_fn sleep=(sleep_fn)u32_kernel("Sleep");
+        char launch[340];UINT n=w32_strlen(executable);
+        launch[0]='"';w32_copy(launch+1,executable,n);launch[n+1]='"';w32_copy(launch+n+2," -x",4);
+        if(!execute || !sleep || execute(launch,1)<32) { u32_text_free((char *)request);return 0; }
+        for(UINT tries=0;tries<500 && !(viewer=FindWindowA("MS_WINHELP",0));tries++)sleep(10);
+    }
+    if(!viewer) { u32_text_free((char *)request);return u32_fail(1460); }
+    COPYDATASTRUCT copy={CIUKI_WINHELP_MAGIC,(DWORD)total,request};uintptr_t answer=0;
+    BOOL sent=SendMessageTimeoutA(viewer,WM_COPYDATA,(WPARAM)owner,(LPARAM)&copy,2,5000,&answer)!=0;
+    u32_text_free((char *)request);
+    return sent && answer!=0;
+}
 BOOL W32API WinHelpA(HWND h,const char *file,UINT command,uintptr_t data)
 {
     U32_GUARD;
     const char *query=""; DWORD context=0; char multikey[161];
     /* HELP_TCARD only marks a training-card instance; the command is in the low bits. */
     if (command&DESK_WH_TCARD) command&=~(UINT)DESK_WH_TCARD;
+    BOOL handled, delivered=wine_help(h,file,command,data,&handled);
+    if(handled)return delivered;
     switch (command) {
     case DESK_WH_CONTEXT: case DESK_WH_CONTEXTPOPUP: context=(DWORD)data; break;
     case DESK_WH_QUIT: case DESK_WH_FORCEFILE: case DESK_WH_FINDER: break;          /* dwData ignored */
@@ -131,11 +222,11 @@ BOOL W32API WinHelpA(HWND h,const char *file,UINT command,uintptr_t data)
         query=multikey; break;
     }
     case DESK_WH_SETWINPOS: {
-        /* HELPWININFO: int wStructSize, x, y, dx, dy, wMax, CHAR rgchMember[2]. The desktop places and
-         * restores the Help window; the request brings it forward without changing the topic. */
+        /* Native legacy bridge has no placement payload. The Wine route
+         * above sends every HELPWININFO field; never accept an ignored move. */
         const int *info=(const int *)data;
         if (!info || info[0]<(int)(6*sizeof(int))) return u32_fail(87);
-        break;
+        return u32_fail(120);
     }
     case DESK_WH_CONTEXTMENU: case DESK_WH_WM_HELP: {
         if (!control_context(h,(const DWORD *)data,&context)) return 0;
@@ -163,21 +254,52 @@ BOOL W32API WinHelpW(HWND h,const WCHAR *file,UINT command,uintptr_t data)
     char *name=u32_narrow(file),*query=0;
     if (file && !name) return 0;
     uintptr_t value=data; UINT plain=command&~(UINT)DESK_WH_TCARD;
-    uint8_t *multikey=0;
+    uint8_t *multikey=0,*position=0;
     if (plain==DESK_WH_KEY || plain==DESK_WH_PARTIALKEY || plain==DESK_WH_COMMAND) {
         query=u32_narrow((const WCHAR *)data); if (data && !query) { u32_text_free(name); return 0; }
         value=(uintptr_t)query;
     } else if (plain==DESK_WH_MULTIKEY && data) {
         /* MULTIKEYHELPW: DWORD mkSize, WCHAR mkKeylist, WCHAR szKeyphrase[]; converted to the ANSI layout. */
         const WCHAR *w=(const WCHAR *)((const uint8_t *)data+4);
+        DWORD size=ciuki_wh_u32((const unsigned char *)data);UINT units=0;
+        if(size<8 || size>CIUKI_WINHELP_MAX || (size&1)) { u32_text_free(name);return u32_fail(87); }
+        while(units<(size-6)/2 && w[1+units])units++;
+        if(units==(size-6)/2) { u32_text_free(name);return u32_fail(87); }
         query=u32_narrow(w+1); if (!query) { u32_text_free(name); return 0; }
         UINT n=w32_strlen(query); multikey=(uint8_t *)u32_alloc(n+6);
         if (!multikey) { u32_text_free(name); u32_text_free(query); return u32_fail(8); }
-        DWORD size=n+6; multikey[0]=(uint8_t)size; multikey[1]=(uint8_t)(size>>8); multikey[2]=multikey[3]=0;
+        size=n+6; ciuki_wh_put32(multikey,size);
         multikey[4]=w[0]<128 ? (uint8_t)w[0] : 0; w32_copy(multikey+5,query,n+1);
         value=(uintptr_t)multikey;
+    } else if(plain==DESK_WH_SETWINPOS && data) {
+        DWORD size=ciuki_wh_u32((const unsigned char *)data);UINT units=0;
+        const WCHAR *member=(const WCHAR *)((const unsigned char *)data+24);
+        if(size<26 || size>CIUKI_WINHELP_MAX || (size&1)) { u32_text_free(name);return u32_fail(87); }
+        while(units<(size-24)/2 && member[units])units++;
+        if(units==(size-24)/2) { u32_text_free(name);return u32_fail(87); }
+        query=u32_narrow(member);if(!query){u32_text_free(name);return 0;}
+        UINT n=w32_strlen(query);position=u32_alloc(25+n);
+        if(!position){u32_text_free(name);u32_text_free(query);return u32_fail(8);}
+        w32_copy(position,(const void *)data,24);ciuki_wh_put32(position,25+n);w32_copy(position+24,query,n+1);
+        value=(uintptr_t)position;
     }
-    BOOL ok=WinHelpA(h,name,command,value); u32_text_free(name); u32_text_free(query); u32_text_free((char *)multikey); return ok;
+    BOOL ok=WinHelpA(h,name,command,value); u32_text_free(name); u32_text_free(query); u32_text_free(multikey);u32_text_free(position);return ok;
+}
+static void *wine_html(const char *entry,void *self)
+{
+    typedef void *(W32API *load_fn)(const char *);
+    typedef void *(W32API *find_fn)(void *,const char *);
+    typedef BOOL (W32API *free_fn)(void *);
+    static void *module;
+    load_fn load=(load_fn)u32_kernel("LoadLibraryA");
+    find_fn find=(find_fn)u32_kernel("GetProcAddress");
+    free_fn release=(free_fn)u32_kernel("FreeLibrary");
+    if(!load || !find || !release)return 0;
+    void *candidate=module?module:load("hhctrl.ocx");
+    if(!candidate)return 0;
+    void *function=find(candidate,entry);
+    if(!function || function==self) { if(!module)release(candidate);return 0; }
+    module=candidate;return function;
 }
 static LRESULT W32API proxy_proc(HWND h,UINT message,WPARAM wp,LPARAM lp)
 {
@@ -191,6 +313,9 @@ static LRESULT W32API proxy_proc(HWND h,UINT message,WPARAM wp,LPARAM lp)
 HWND W32API CiukiHtmlHelpA(HWND h,const char *file,UINT command,uintptr_t data)
 {
     U32_GUARD;
+    typedef HWND (W32API *html_fn)(HWND,const char *,UINT,uintptr_t);
+    html_fn real=(html_fn)wine_html("HtmlHelpA",(void *)CiukiHtmlHelpA);
+    if(real)return real(h,file,command,data);
     const char *query=""; DWORD context=0;
     /* fx-bc-acc1 HP-5: the commands of Microsoft htmlhelp.h (Wine include/htmlhelp.h, dlls/hhctrl.ocx/hhctrl.c). */
     switch (command) {
@@ -235,6 +360,9 @@ HWND W32API CiukiHtmlHelpA(HWND h,const char *file,UINT command,uintptr_t data)
 HWND W32API CiukiHtmlHelpW(HWND h,const WCHAR *file,UINT command,uintptr_t data)
 {
     U32_GUARD;
+    typedef HWND (W32API *html_fn)(HWND,const WCHAR *,UINT,uintptr_t);
+    html_fn real=(html_fn)wine_html("HtmlHelpW",(void *)CiukiHtmlHelpW);
+    if(real)return real(h,file,command,data);
     char *name=u32_narrow(file),*query=0; uintptr_t value=data;
     if (file && !name) return 0;
     if ((command==DESK_HH_DISPLAY_TOPIC || command==DESK_HH_SAFE_DISPLAY_TOPIC || command==DESK_HH_DISPLAY_INDEX) && data) {

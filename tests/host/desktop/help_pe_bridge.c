@@ -32,6 +32,12 @@ DWORD W32API GetLastError(void) { return last_error; }
 struct u32_window *u32_window(HWND h) { (void)h; return 0; }
 struct u32_window *u32_root(struct u32_window *w) { return w; }
 int W32API GetDlgCtrlID(HWND h) { (void)h; return 0; }
+HWND W32API FindWindowA(const char *klass,const char *title) { (void)klass;(void)title;return 0; }
+BOOL W32API IsWindow(HWND window) { (void)window;return 0; }
+void *u32_alloc(UINT bytes) { (void)bytes;return 0; }
+void u32_text_free(const void *memory) { (void)memory; }
+LRESULT W32API SendMessageTimeoutA(HWND window,UINT message,WPARAM wp,LPARAM lp,UINT flags,UINT timeout,uintptr_t *result)
+{ (void)window;(void)message;(void)wp;(void)lp;(void)flags;(void)timeout;(void)result;return 0; }
 /* fx-bc-acc1: HELP_CONTEXTMENU's menu; the authored PE requests HELP_CONTEXT only. */
 HMENU W32API CreatePopupMenu(void) { return 0; }
 BOOL W32API AppendMenuA(HMENU m,UINT f,uintptr_t id,const char *t) { (void)m; (void)f; (void)id; (void)t; return 0; }

@@ -27,7 +27,12 @@ def tree(entries, kind=b'z4', multi=False):
         pages.append(u16(size-8-len(data))+u16(len(rows))+u16(0xffff if not i else i-1)+u16(i+1 if i+1<len(leaves) else 0xffff)+data+bytes(size-8-len(data)))
     root=0
     if multi:
-        root=len(pages); pages.append(u16(size-6)+u16(0)+u16(0)+bytes(size-6))
+        # A directory root needs the first key of the second leaf and its
+        # child number. An empty root only reaches leaf zero in Wine's real
+        # B+ tree search, although the native sequential enumerator accepts it.
+        separator=leaves[1][0].split(b'\0',1)[0]+b'\0'+u16(1)
+        root=len(pages)
+        pages.append(u16(size-6-len(separator))+u16(1)+u16(0)+separator+bytes(size-6-len(separator)))
     struct.pack_into('<H',header,26,root)
     struct.pack_into('<H',header,30,len(pages))
     struct.pack_into('<H',header,32,2 if multi else 1)
@@ -120,7 +125,7 @@ def rgba_png():
     raw=b'\0'+pixels[:8]+b'\0'+pixels[8:]
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',2,2,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b'')
 
-def chm(compressed=False, rich=False, pressure=False):
+def chm(compressed=False, rich=False, pressure=False, extras=None):
     members={'/first.htm':b'<html><h1>First topic</h1><p>Authored &amp; readable.</p><a href="sub/second.htm">Second topic</a><script>hidden script</script></html>',
              '/sub/second.htm':b'<p>Introduction.</p><h1 id="target">Second topic</h1><p>Related destination.</p><a href="../first.htm">First topic</a>',
              '/contents.hhc':b'<UL><LI><OBJECT type="text/sitemap"><param name="Name" value="Guide book"></OBJECT><UL><LI><OBJECT type="text/sitemap"><param name="Name" value="Welcome page"><param name="Local" value="first.htm"></OBJECT><LI><OBJECT type="text/sitemap"><param name="Name" value="Destination"><param name="Local" value="sub/second.htm"></OBJECT></UL></UL>',
@@ -145,6 +150,8 @@ def chm(compressed=False, rich=False, pressure=False):
     members['/#SYSTEM']=system
     members['/#STRINGS']=b'sub/second.htm\0'
     members['/#IVB']=u32(8)+u32(42)+u32(0)
+    if extras:
+        members.update(extras)
     raw=bytearray(); items=[]
     for name,contents in sorted(members.items()):
         items.append((name,1 if compressed else 0,len(raw),len(contents))); raw+=contents

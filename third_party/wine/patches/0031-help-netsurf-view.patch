@@ -1,0 +1,110 @@
+CiukiOS Wine 10.0: hosted NetSurf view over native channels and surfaces.
+LGPL-2.1-or-later. Reuses the existing desktop wire parser and Wine ITSS.
+
+--- a/dlls/hhctrl.ocx/hhctrl.h
++++ b/dlls/hhctrl.ocx/hhctrl.h
+@@ -180,6 +180,7 @@
+     IOleObject *ole_obj;
+     IWebBrowser2 *web_browser;
+     HWND hwndWindow;
++    HWND hosted;
+ } WebBrowserContainer;
+ 
+ typedef struct {
+@@ -208,6 +209,10 @@
+     DWORD current_tab;
+ } HHInfo;
+ 
++HWND HH_BrowserCreate(HHInfo *,HWND);
++BOOL HH_BrowserNavigate(HHInfo *,const WCHAR *);
++BSTR HH_BrowserURL(HHInfo *);
++void HH_BrowserAction(WebBrowserContainer *,DWORD);
+ BOOL InitWebBrowser(HHInfo*,HWND);
+ void ReleaseWebBrowser(HHInfo*);
+ void ResizeWebBrowser(HHInfo*,DWORD,DWORD);
+--- a/dlls/hhctrl.ocx/Makefile.in
++++ b/dlls/hhctrl.ocx/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = hhctrl.ocx
+ IMPORTLIB = htmlhelp
+-IMPORTS   = uuid advapi32 comctl32 shlwapi ole32 oleaut32 user32 gdi32 msvcrt
++IMPORTS   = uuid advapi32 comctl32 shlwapi ole32 oleaut32 user32 gdi32 msvcrt urlmon
+ 
+ SOURCES = \
+ 	chm.c \
+@@ -8,6 +8,8 @@
+ 	help.c \
+ 	hhctrl.c \
+ 	hhpopup.c \
++	help_browser.c \
++	hhprotocol.c \
+ 	hhbinary.c \
+ 	chm_binary.c \
+ 	hhctrl.rc \
+--- a/dlls/hhctrl.ocx/webbrowser.c
++++ b/dlls/hhctrl.ocx/webbrowser.c
+@@ -687,6 +687,14 @@
+ 
+     info->web_browser = container;
+ 
++    /* Native CiukiOS hosts the existing NetSurf engine in a real child
++     * view. The complete upstream COM container remains available when
++     * this PE is used on Wine; no WebBrowser success stub is fabricated. */
++    if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"w32_ciuki_call")) {
++        container->hosted=HH_BrowserCreate(info,hwndParent);
++        if (container->hosted) return TRUE;
++        goto error;
++    }
+     hr = OleCreate(&CLSID_WebBrowser, &IID_IOleObject, OLERENDER_DRAW, 0,
+                    &container->IOleClientSite_iface, &MyIStorage,
+                    (void **)&container->ole_obj);
+@@ -725,6 +733,7 @@
+     if(!container)
+         return;
+ 
++    if(container->hosted) { DestroyWindow(container->hosted);container->hosted=NULL; }
+     if(container->ole_obj) {
+         IOleInPlaceSite *inplace;
+ 
+@@ -746,14 +755,19 @@
+     if (!info->web_browser)
+         return;
+ 
++    if(info->web_browser->hosted) {
++        SetWindowPos(info->web_browser->hosted,NULL,0,0,dwWidth,dwHeight,SWP_NOZORDER|SWP_NOACTIVATE);
++        return;
++    }
+     IWebBrowser2_put_Width(info->web_browser->web_browser, dwWidth);
+     IWebBrowser2_put_Height(info->web_browser->web_browser, dwHeight);
+ }
+ 
+ void DoPageAction(WebBrowserContainer *container, DWORD dwAction)
+ {
+-    if (!container || !container->web_browser)
+-        return;
++    if (!container) return;
++    if (container->hosted) { HH_BrowserAction(container,dwAction);return; }
++    if (!container->web_browser) return;
+ 
+     switch (dwAction)
+     {
+--- a/dlls/hhctrl.ocx/help.c
++++ b/dlls/hhctrl.ocx/help.c
+@@ -193,6 +193,7 @@
+ 
+     TRACE("%s\n", debugstr_w(surl));
+ 
++    if(info->web_browser->hosted) return HH_BrowserNavigate(info,surl) ? S_OK : E_FAIL;
+     V_VT(&url) = VT_BSTR;
+     V_BSTR(&url) = SysAllocString(surl);
+ 
+@@ -268,7 +269,8 @@
+     HRESULT hres;
+     BSTR url;
+ 
+-    hres = IWebBrowser2_get_LocationURL(info->web_browser->web_browser, &url);
++    if (info->web_browser->hosted) { url=HH_BrowserURL(info);hres=url ? S_OK : E_OUTOFMEMORY; }
++    else hres = IWebBrowser2_get_LocationURL(info->web_browser->web_browser, &url);
+ 
+     if (FAILED(hres))
+     {

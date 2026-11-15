@@ -12,7 +12,7 @@ import subprocess
 from scripts.win32 import census, codecs
 ROOT = Path(__file__).resolve().parents[2]
 KERNEL = dict(codecs.KERNEL, SetLastError=4, GetLastError=0,
-    CreateDirectoryA=8, RemoveDirectoryA=4, MoveFileA=8, CopyFileA=12,
+    CreateDirectoryA=8, CreateDirectoryW=8, RemoveDirectoryA=4, MoveFileA=8, CopyFileA=12,  # CreateDirectoryW: fx-gaps-b My Documents target
     DeleteFileA=4, GetFileAttributesA=4, GetFullPathNameA=16,
     FindFirstFileA=8, FindNextFileA=8, FindClose=4, CreateProcessA=40,
     MultiByteToWideChar=24, WriteFile=20, FlushFileBuffers=4,

@@ -105,6 +105,7 @@ def inputs(host=False):
     return {"pins": json.loads((ROOT / "config/netsurf.json").read_text()), "features": FEATURES, "ciuki_image_handlers": ["PNG", "JPEG"],
             "internet_options": {name:digest(ROOT / "apps/control" / name) for name in ("internet_options.h","internet_storage.h","content_advisor.h","profile_lock.h")},
             "metafile_records": digest(ROOT / "sdk/win32/gdi32/metafile_records.h"),
+            "help_bridge": {name:digest(ROOT / "sdk/win32/help" / name) for name in ("help_bridge.h","winhelp_wire.h")},
             "metafile_font": digest(ROOT / "apps/paint/default_font.h"),
             "stb_image": digest(ROOT / "third_party/stb/stb_image.h"),
             "port": hashes(HERE), "sdk": digest(SDK / "manifest.json"), "epoch": EPOCH, "host": host,
@@ -123,6 +124,8 @@ def inputs(host=False):
             "cacert": hashes(ROOT / "third_party/cacert"),
             "test_ca": digest(ROOT / "tests/suites/fixtures/f6-browser/ca.pem"),  # f6-18 test-profile anchor
             "host_header":digest(ROOT / "tests/host/desktop/replay_base.h") if host else None,
+            "host_abi":{name:digest(ROOT / "src/kernel/include/ciuki" / name) for name in ("abi.h","input_abi.h")} if host else None,
+            "host_sdk_headers":hashes(ROOT / "sdk/sysroot-overlay/include/ciuki") if host else None,
             # fx-l10n: the catalog runtime is compiled into the front end.
             "intl":{name:digest(ROOT / name) for name in INTL_RUNTIME}}
 
@@ -484,6 +487,13 @@ def build(host=False, clean=False, directory=None):
     cc = shutil.which("clang") if host else SDK / "bin/ciuki-cc"
     native_headers=folder / "native-headers"
     shutil.copytree(SDK / "sysroot/include/ciuki",native_headers / "ciuki",dirs_exist_ok=True)
+    if host:
+        # Host replays compile this checkout's protocol and wire records.
+        # A previously built SDK may predate them; never modify that SDK or
+        # silently use its older ABI for the host adapter.
+        shutil.copytree(ROOT / "sdk/sysroot-overlay/include/ciuki",native_headers / "ciuki",dirs_exist_ok=True)
+        for name in ("abi.h","input_abi.h"):
+            shutil.copy2(ROOT / "src/kernel/include/ciuki" / name,native_headers / "ciuki" / name)
     adapter_headers=native_headers if host else SDK / "sysroot/include"
     cflags = flags(folder)
     host_header=["-include",str(ROOT / "tests/host/desktop/replay_base.h")] if host else []

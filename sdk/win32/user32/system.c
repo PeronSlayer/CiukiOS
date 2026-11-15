@@ -383,7 +383,11 @@ BOOL u32_input_setting(UINT key, UINT value, UINT flags)
 {
   uint8_t data[12];desk_put32(data,key);desk_put32(data+4,value);
   desk_put32(data+8,flags&(key ? 3u : 3u|DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS));
-  struct u32_window context={0};
+  /* struct u32_window exceeds the 4 KiB PE stack-frame limit once inlined into
+   * SystemParametersInfo: use one zeroed static context (USER calls are serialized
+   * under the process USER lock). */
+  static struct u32_window context;
+  w32_fill(&context,0,sizeof(context));
   return u32_wire(&context,DESK_INPUT_SETTINGS,data,sizeof(data),-1);
 }
 void u32_input_refresh(void)
@@ -809,7 +813,8 @@ static BOOL acc_shared(UINT action, UINT param, void *out, UINT flags) {
       key==DESK_INPUT_ACCESS_TOGGLE ? acc.toggle : key==DESK_INPUT_MOUSE_KEYS ? acc.mouse : acc.timeout;
   desk_put32(data,key); desk_put32(data+4,state); desk_put32(data+8,flags&3);
   for (UINT k=1;k<count;k++) desk_put32(data+8+k*4,w32_u32((uint8_t *)out+4+k*4));
-  struct u32_window context={0};
+  static struct u32_window context;   /* see u32_input_setting: 4 KiB frame limit */
+  w32_fill(&context,0,sizeof(context));
   return u32_wire(&context,DESK_INPUT_SETTINGS,data,12+4*(count-1),-1);
 }
 /* G10: share native desktop policy across all Win32 processes. */

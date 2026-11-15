@@ -192,11 +192,12 @@ def run(args, cwd, log):
 
 
 def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
-          base=UPPER_BASE, limit=UPPER_LIMIT):
+          base=UPPER_BASE, limit=UPPER_LIMIT, programs=None, overlays=None):
     """Build a pinned PE set; separate candidate sets never alter P4 records.
 
-    The graphics lane uses the same extraction, tools, flags and upstream
-    build rules, with its own modules, patch and reserved address interval.
+    Candidate lanes use the same extraction, tools, flags and upstream
+    build rules, with their own modules, patches and address interval.
+    `programs` maps upstream program names to their intended install paths.
     Defaults retain the canonical upper-DLL recipe and module ordering.
     """
     region_base = base
@@ -225,9 +226,10 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
     work.mkdir()
     pe_dir = output / 'pe'
     pe_dir.mkdir(exist_ok=True)
-    programs = PROGRAMS if modules is MODULES else ()
+    if programs is None:
+        programs = {name: PROGRAM_INSTALL[name + '.exe'] for name in PROGRAMS} if modules is MODULES else {}
     for name in modules:
-        (pe_dir / (name + '.dll')).unlink(missing_ok=True)
+        (pe_dir / module_filename(name)).unlink(missing_ok=True)
     for name in programs:
         (pe_dir / (name + '.exe')).unlink(missing_ok=True)
     patch_hashes, filters = {}, {}
@@ -239,6 +241,15 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
                 run(['patch', '--batch', '--fuzz=0', '-p1', '-i', path], patched, log)
             else:
                 filters[name] = apply_filter(path, patched)
+        overlay_hashes = {}
+        for destination, original in (overlays or {}).items():
+            target = (patched / destination).resolve()
+            if not target.is_relative_to(patched.resolve()):
+                raise ValueError('Wine overlay escapes source tree: ' + destination)
+            original = Path(original)
+            overlay_hashes[destination] = sha(original)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(original, target)
         run(['../source/configure', '--enable-archs=i386', '--disable-win16',
              '--disable-tests', '--disable-build-id', '--with-mingw=clang',
              '--without-x', '--without-wayland', '--without-freetype',
@@ -246,18 +257,19 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
              '--without-gnutls', 'CC=clang', 'CXX=clang++',
              'i386_CFLAGS=' + CFLAGS, 'i386_LDFLAGS=' + LDFLAGS], work, log)
         for name in modules:
-            target = f'dlls/{name}/i386-windows/{name}.dll'
+            filename = module_filename(name)
+            target = f'dlls/{name}/i386-windows/{filename}'
             run(['make', '-j1', 'i386_LDFLAGS=' + LDFLAGS + f' -Wl,-base:{base:#x}', target], work, log)
             # winegcc always appends -debug:dwarf outside macOS, which keeps a
             # COFF symbol table beyond SizeOfImage; strip it (no mapped bytes).
-            run(['llvm-objcopy', '--strip-all', work / target, pe_dir / (name + '.dll')], work, log)
-            pe = census.PE((pe_dir / (name + '.dll')).read_bytes())
+            run(['llvm-objcopy', '--strip-all', work / target, pe_dir / filename], work, log)
+            pe = census.PE((pe_dir / filename).read_bytes())
             if pe.base != base:
-                raise ValueError(f'{name}.dll linked at {pe.base:#x}, expected {base:#x}')
+                raise ValueError(f'{filename} linked at {pe.base:#x}, expected {base:#x}')
             base = (base + pe.size + 0xffff) & ~0xffff
             if base > limit:
                 raise ValueError('upper DLLs exceed the reserved builtin region')
-            print('Built ' + name + '.dll', flush=True)
+            print('Built ' + filename, flush=True)
         for name in programs:
             target = f'programs/{name}/i386-windows/{name}.exe'
             run(['make', '-j1', 'i386_LDFLAGS=' + LDFLAGS, target], work, log)
@@ -265,7 +277,7 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
             print('Built ' + name + '.exe', flush=True)
     records = {}
     for name in modules:
-        path = pe_dir / (name + '.dll')
+        path = pe_dir / module_filename(name)
         pe = census.PE(path.read_bytes())
         records[path.name] = {'sha256': sha(path), 'file_bytes': path.stat().st_size,
                               'base': pe.base, 'size_of_image': pe.size,
@@ -276,17 +288,25 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
               'patches': patch_hashes, 'filters': filters, 'cflags': CFLAGS, 'ldflags': LDFLAGS,
               'base_region': [region_base, limit], 'strip': 'llvm-objcopy --strip-all',
               'dlls': records, 'memory_model': upper_dlls.MEMORY_MODEL,
-              'programs': {name + '.exe': program_record(pe_dir / (name + '.exe')) for name in programs},
+              'programs': {name + '.exe': program_record(pe_dir / (name + '.exe'), install)
+                           for name, install in programs.items()},
               'status': 'PE build evidence only; import/load gates required'}
+    if overlays:
+        result['overlays'] = overlay_hashes
     dump(output / 'build.json', result)
     return result
 
 
-def program_record(path):
+def module_filename(name):
+    """Wine module directories use the full name for OCX controls."""
+    return name if name.endswith('.ocx') else name + '.dll'
+
+
+def program_record(path, install=None):
     pe = census.PE(Path(path).read_bytes())
     return {'sha256': sha(path), 'file_bytes': Path(path).stat().st_size, 'base': pe.base,
             'size_of_image': pe.size, 'wine_reused': True, 'license': 'LGPL-2.1-or-later',
-            'install': PROGRAM_INSTALL[Path(path).name]}
+            'install': PROGRAM_INSTALL[Path(path).name] if install is None else install}
 
 
 # Where each built program is installed in the image (Windows 98 locations).

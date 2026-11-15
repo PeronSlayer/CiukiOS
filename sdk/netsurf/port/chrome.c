@@ -825,7 +825,17 @@ static void window_tick(void *unused)
 void ciuki_chrome_render(void)
 {
     profile_poll();
-    if(ciuki_browser_web()) { if(surface) (void)ciuki_browser_cursor(surface,content_cursor);return; }
+    if(ciuki_browser_chromeless()) {
+        if(ciuki_browser_embedded() && active) {
+            cp_ui_poll(&printing,&ui);
+            if(ui.dialog.kind) {
+                chrome_ui_render();
+                ciuki_browser_damage(surface,(nsfb_bbox_t){0,0,ui.canvas.width,ui.canvas.height});
+            }
+        }
+        if(surface)(void)ciuki_browser_cursor(surface,content_cursor);
+        return;
+    }
     if(active)cp_ui_poll(&printing,&ui);
     proxy_dialog();
     downloads_poll();
@@ -865,6 +875,7 @@ void ciuki_chrome_status(const char *text)
  * site being loaded (the core's loading parameters), not the about: page. */
 void ciuki_chrome_url(nsurl *url)
 {
+    ciuki_help_location(url);
     if(url) { if(shown_url)nsurl_unref(shown_url);shown_url=nsurl_ref(url); }
     /* A late loading notification must not overwrite an address being edited. */
     if(active && url && !(toolbar_keys && du_focused(&ui)==URL)) {
@@ -942,9 +953,18 @@ static bool print_key(int code)
     else if(surface && surface->ready)ciuki_print_document(&printing,&ui,browser());
     return true;
 }
+void ciuki_chrome_help_print(void)
+{
+    if(active && surface && surface->ready && !ui.dialog.kind)
+        ciuki_print_document(&printing,&ui,browser());
+}
 bool ciuki_chrome_input(const struct ciuki_input_event *input)
 {
-    if(!active || ciuki_browser_web())return false;
+    if(!active)return false;
+    if(ciuki_browser_chromeless()) {
+        if(ciuki_browser_embedded() && ui.dialog.kind) { du_input(&ui,input);return true; }
+        return false;
+    }
     struct ciuki_input_event e=*input;
     if(e.type==CIUKI_INPUT_RESYNC) { wallpaper_menu_end();du_menu_close(&ui);wallpaper_release();ciuki_chrome_release();return false; }
     if(ui.popup) {
@@ -1329,6 +1349,15 @@ int ciuki_chrome_arguments(int *argc,char **argv)
         if(!strncmp(a,"--desktop-web=",14)) {
             if(!ciuki_browser_web_argument || ciuki_browser_web_argument(a+14)) { exit_reason="bad-arguments";return -1; }
             consumed=true;
+        }
+        else if(!strncmp(a,"--help-view=",12)) {
+            if(ciuki_help_arguments(a+12)) { exit_reason="bad-arguments";return -1; }
+            consumed=true;
+        }
+        else if(!strncmp(a,"--help-store-fd=",16)) {
+            char *end;long n=strtol(a+16,&end,10);
+            if(*end || n<3 || n>63) { exit_reason="bad-arguments";return -1; }
+            ciuki_help_store=(int)n;consumed=true;
         }
         else if(!strncmp(a,"--channel-fd=",13)) {
             char *end;long n=strtol(a+13,&end,10);if(*end || n<3 || n>63) { exit_reason="bad-arguments";return -1; }

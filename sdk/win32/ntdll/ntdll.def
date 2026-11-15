@@ -23,6 +23,8 @@ EXPORTS
     RtlUnlockHeap
     RtlInitAnsiString
     RtlInitUnicodeString
+    RtlIpv6StringToAddressW
+    RtlIpv6AddressToStringExW
     RtlAnsiStringToUnicodeString
     RtlUnicodeStringToAnsiString
     RtlFreeAnsiString

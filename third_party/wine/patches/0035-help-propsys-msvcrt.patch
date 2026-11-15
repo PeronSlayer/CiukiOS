@@ -1,0 +1,14 @@
+System CRT for complete Wine PROPSYS, required by URLMON ordinal forwarders.
+Base: Wine 10.0; LGPL-2.1-or-later.
+
+--- a/dlls/propsys/Makefile.in
++++ b/dlls/propsys/Makefile.in
+@@ -1,7 +1,7 @@
+ EXTRADEFS = -D_PROPSYS_
+ MODULE    = propsys.dll
+ IMPORTLIB = propsys
+-IMPORTS   = ole32 oleaut32 uuid
++IMPORTS   = msvcrt ole32 oleaut32 uuid
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
