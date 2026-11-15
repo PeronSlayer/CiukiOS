@@ -12,6 +12,8 @@
 #include "fake.h"
 #include "scan.h"
 #include <stdio.h>
+#include <errno.h>
+#include <time.h>
 #include "../storage_ledger_fixture.h"
 
 static unsigned checks, records, max_record;
@@ -886,10 +888,78 @@ static void idle_writer_deadlines(void)
     vfs_destroy(&st.vfs);
     puts("fx-idle43 writer: idle 100->4 timer wakes/s, active census keeps 20ms/wrap deadline PASS");
 }
+#ifdef IS5HL_MEDIA_TEST
+static pthread_mutex_t cd_gate=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cd_changed=PTHREAD_COND_INITIALIZER;
+static bool cd_stall,cd_entered,cd_resume,cd_timed_out;
+static int hint_optical_read(struct blkdev *d,uint64_t lba,uint32_t count,void *out)
+{
+    OK(blkdev_range(d,lba,count));
+    pthread_mutex_lock(&cd_gate);
+    if (cd_stall) {
+        cd_entered=true; pthread_cond_broadcast(&cd_changed);
+        struct timespec deadline; OK(clock_gettime(CLOCK_REALTIME,&deadline)); deadline.tv_sec+=2;
+        while (!cd_resume) if (pthread_cond_timedwait(&cd_changed,&cd_gate,&deadline)==ETIMEDOUT) {
+            cd_timed_out=true; break; /* bound the regression on the old implementation */
+        }
+    }
+    pthread_mutex_unlock(&cd_gate);
+    memset(out,0x98,(size_t)count*d->sector_size); return 0;
+}
+static void *hint_cd_reader(void *arg)
+{
+    struct cdview *cd=arg; uint8_t sector[512];
+    OK(cd->dev.read(&cd->dev,4,1,sector)); return NULL;
+}
+static void namespace_hint_media(void)
+{
+    static struct storage st;
+    OK(storage_setup(&st,8192));
+    struct blkdev optical={.read=hint_optical_read,.capacity=64,.sector_size=2048,.media_generation=7};
+    OK(cdview_bind(&st.boot_cd,&optical,0,128));
+    struct storage_volume *v=&st.volumes[2];
+    struct partition extent={.start=0,.count=128};
+    OK(blkpart_init(&v->part,&st.boot_cd.dev,&extent));
+    v->io=v->part.block; v->optical=true;
+    uint8_t sector[512]; OK(cache_read(&st.cache,&v->io,0,sector));
+    uint64_t accepted; uint32_t epoch;
+    vfs_lock(&st.vfs,0);
+    CHECK(cache_lookup_version(&st.cache,&v->io,&accepted,&epoch));
+    fs_lock_take(&st.cache.lock);
+    CHECK(!cache_lookup_version(&st.cache,&v->io,&accepted,&epoch));
+    fs_lock_drop(&st.cache.lock);
+    optical.quarantined=true;
+    CHECK(!cache_lookup_version(&st.cache,&v->io,&accepted,&epoch));
+    CHECK(!v->io.quarantined && !st.boot_cd.dev.quarantined);
+    optical.quarantined=false; optical.media_generation++;
+    CHECK(!cache_lookup_version(&st.cache,&v->io,&accepted,&epoch));
+    optical.media_generation--; v->part.block.media_generation++;
+    CHECK(!cache_lookup_version(&st.cache,&v->io,&accepted,&epoch));
+    v->part.block.media_generation--;
+    vfs_unlock(&st.vfs);
+    cd_stall=true; pthread_t reader; OK(pthread_create(&reader,0,hint_cd_reader,&st.boot_cd));
+    pthread_mutex_lock(&cd_gate);
+    while (!cd_entered) pthread_cond_wait(&cd_changed,&cd_gate);
+    pthread_mutex_unlock(&cd_gate);
+    /* Same namespace-owned C: hint query as the native resolver, while
+     * the real CD-view reader holds its mutex across stalled transport. */
+    vfs_lock(&st.vfs,0);
+    CHECK(cache_lookup_version(&st.cache,&v->io,&accepted,&epoch));
+    vfs_unlock(&st.vfs);
+    pthread_mutex_lock(&cd_gate);
+    CHECK(!cd_timed_out && !cd_resume); cd_resume=true;
+    pthread_cond_broadcast(&cd_changed); pthread_mutex_unlock(&cd_gate);
+    OK(pthread_join(reader,0)); storage_destroy(&st);
+    puts("PASS IS5 Setup C: namespace hint completes before stalled CD transport resumes; published parent quarantine/generation fence hits");
+}
+#endif
 int main(int argc,char **argv) {
     CHECK(argc==4);
     for(unsigned i=0;i<3;i++) OK(fake_open(&media[i],argv[i+1]));
     baseline(); superfloppy_tests(); mount_tests(); dirty_recovery_tests(); reserved_log_io(); log_tests(); log_writer_wakeup(); failure_tests(); writeback_isolation(); cfg_tests(); sweep_write_tests(); unsupported_flush_views(); cache_fault_recorder(); shutdown_recorder(); shutdown_busy_tests(); shutdown_background_reader_tests(); probe_tests(); mount_probe_tests(); stall_record_tests(); idle_writer_deadlines();
+#ifdef IS5HL_MEDIA_TEST
+    namespace_hint_media();
+#endif
     for(unsigned i=0;i<3;i++) fake_close(&media[i]);
     printf("STORAGE RESULT checks=%u records=%u max_record=%u failures=0 ASan/UBSan=enabled\n",checks,records,max_record);
     return 0;

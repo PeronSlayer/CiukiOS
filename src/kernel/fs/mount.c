@@ -104,7 +104,8 @@ static struct blkdev *refresh_volume(struct storage_volume *v)
 {
     /* Setup C: may have cached FAT/data blocks when the optical service
      * observes a replacement. Check its view before any cache hit. This
-     * callback is generation-only and never performs device I/O. */
+     * check issues no I/O but may wait for an in-flight CD-view reader.
+     * Namespace-owned hints use lookup_cache_current() instead. */
     if (v->optical && v->part.parent && v->part.parent->media_check)
         (void)v->part.parent->media_check(v->part.parent);
     struct blkdev *p = blkpart_device(&v->part);
@@ -143,6 +144,35 @@ static void refresh_cache(void *ctx, struct blkdev *dev)
         if (dev == &s->volumes[d].io) { refresh_volume(&s->volumes[d]); return; }
     for (unsigned i = 0; i < STORAGE_NTFS; i++)
         if (dev == &s->ntfs[i].io) { refresh_ntfs(&s->ntfs[i]); return; }
+}
+
+/* Namespace-owned hint checks must not enter refresh_volume(): the Setup
+ * CD's media_check mutex is also held across optical transport. Compare
+ * only published scalars; a stale view is refreshed by the normal I/O path. */
+static bool lookup_part_current(struct blkdev *dev, const struct blkpart *part)
+{
+    const struct blkdev *p=part->parent;
+    return p && !p->quarantined && !part->block.quarantined &&
+        dev->media_generation==p->media_generation &&
+        part->block.media_generation==p->media_generation;
+}
+static bool lookup_cache_current(void *ctx, struct blkdev *dev)
+{
+    const struct storage *s=ctx;
+    for (unsigned d=0;d<26;d++) if (dev==&s->volumes[d].io) {
+        const struct storage_volume *v=&s->volumes[d];
+        if (!lookup_part_current(dev,&v->part)) return false;
+        if (v->optical) {
+            const struct cdview *cd=&s->boot_cd;
+            return cd->bound && !cd->detached && v->part.parent==&cd->dev &&
+                cd->parent && !cd->parent->quarantined &&
+                cd->parent->media_generation==cd->generation;
+        }
+        return true;
+    }
+    for (unsigned i=0;i<STORAGE_NTFS;i++) if (dev==&s->ntfs[i].io)
+        return lookup_part_current(dev,&s->ntfs[i].part);
+    return true; /* refresh_cache is also a no-op for direct devices */
 }
 
 static int volume_read(struct blkdev *dev, uint64_t lba, uint32_t count, void *buf)
@@ -225,6 +255,7 @@ int storage_setup(struct storage *s, size_t bytes)
     int e = cache_init(&s->cache, bytes);
     if (e) return e;
     s->cache.refresh = refresh_cache; s->cache.refresh_ctx = s;
+    s->cache.lookup_current = lookup_cache_current;
     vfs_init(&s->vfs);
     s->next_drive = 3; s->ready = true;
     if (s == &system_storage) {

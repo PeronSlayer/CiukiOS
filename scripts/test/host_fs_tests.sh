@@ -19,12 +19,12 @@ for tool in clang ar python3 mkfs.fat fsck.fat mcopy mmd mdir mtype mdel nm nasm
 done
 # The full and focused runs use the identical production storage group.
 group_storage() {
-clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+clang -DFS_HOST -DIS5HL_MEDIA_TEST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs -Isrc/kernel/include \
     src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
     src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/ntfs_fs.c src/kernel/fs/ntfs_ro.c src/kernel/fs/mount.c \
-    src/kernel/core/bootlog.c src/kernel/drivers/blkpart.c src/kernel/probes/fat_probes.c \
+    src/kernel/fs/cdview.c src/kernel/core/bootlog.c src/kernel/drivers/blkpart.c src/kernel/probes/fat_probes.c \
     src/kernel/lib/sha256.c src/kernel/lib/fmt.c tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_storage.c \
     -o build/host/fs/test_storage
 cp --sparse=always build/host/fs/fat32.img build/host/fs/storage-work.img
@@ -37,6 +37,20 @@ if [[ ${1:-} == --storage ]]; then
     python3 tests/host/fs/fixtures.py
     host_run_group storage group_storage
     host_summary filesystem-storage
+    exit
+fi
+group_cache_reservation() {
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+        src/kernel/drivers/blkpart.c src/kernel/fs/partition.c tests/host/fs/test_cache_reservation.c -o build/host/fs/test_cache_reservation
+    build/host/fs/test_cache_reservation
+    rm build/host/fs/test_cache_reservation
+}
+if [[ ${1:-} == --cache-reservation ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group cache-reservation group_cache_reservation
+    host_summary filesystem-cache-reservation
     exit
 fi
 if [[ ${1:-} == --is5hl ]]; then
@@ -531,15 +545,6 @@ rm build/host/fs/test_launch_replay
 
 }
 host_run_group launch-replay group_launch_replay
-group_cache_reservation() {
-clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
-    -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
-    -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
-    tests/host/fs/test_cache_reservation.c -o build/host/fs/test_cache_reservation
-build/host/fs/test_cache_reservation
-rm build/host/fs/test_cache_reservation
-
-}
 host_run_group cache-reservation group_cache_reservation
 group_t23_boot() {
 # T23 boot: late FAT32 arrival beside display-marker/boot-log publication.
