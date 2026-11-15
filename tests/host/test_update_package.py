@@ -365,16 +365,22 @@ class UpdatePackageTests(unittest.TestCase):
         self.assertIn("patches=0", plain.stdout)
         self.assertIn("predates `file patch`", plain.stderr)
         self.assertTrue(data[16:16 + m].startswith(b"cup=2\n"))
-        plain_data = (work / "plain.cup").read_bytes()
+        # fx-dosrebase: the replaced UNIFIED.IMG is retained under /System/DOS/BASES,
+        # so an old 32 MiB agent may receive the plan as numbered parts.
+        parts = [work / "plain.cup"] if (work / "plain.cup").exists() else sorted(work.glob("plain-*of*.cup"))
+        self.assertTrue(parts)
+        plain_data = parts[0].read_bytes()
         self.assertTrue(plain_data[16:].startswith(b"cup=1\n"))
-        self.assertGreater(len(plain_data), len(new_unified))
+        self.assertGreater(sum(part.stat().st_size for part in parts), len(new_unified))
         forced = self.build("--base", plain_img, "--image", new_img, "--out", work / "forced.cup", "--delta", "always")
         self.assertIn("patches=1", forced.stdout)
         # a manifest base without bytes: whole files, said so
         (base_dir / "build-manifest.json").write_text(json.dumps(self.manifest_for(old, "ab" * 32, "1.0.1 test")))
-        nobytes = self.build("--base", base_dir / "build-manifest.json", "--image", new_img, "--out", work / "nobytes.cup")
-        self.assertIn("patches=0", nobytes.stdout)
-        self.assertIn("--base-image", nobytes.stderr)
+        # fx-dosrebase: replacing UNIFIED.IMG retains the old base, whose bytes a
+        # manifest-only base cannot supply: refused, naming --base-image.
+        nobytes = self.build("--base", base_dir / "build-manifest.json", "--image", new_img, "--out", work / "nobytes.cup", check=False)
+        self.assertNotEqual(nobytes.returncode, 0)
+        self.assertIn("--base-image", nobytes.stdout + nobytes.stderr)
         withbytes = self.build("--base", base_dir / "build-manifest.json", "--base-image", base_img, "--image", new_img,
                                "--out", work / "withbytes.cup")
         self.assertIn("patches=1", withbytes.stdout)
