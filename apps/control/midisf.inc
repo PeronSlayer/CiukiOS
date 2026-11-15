@@ -12,6 +12,13 @@ static void sf_submit(struct cp_app *a,unsigned action,const char *path)
     if(!e){a->sf_busy=1;a->sf_action=action;}
     else text(a,C_STATUS,_("The SoundFont operation could not start."));
 }
+static void sf_confirmed_install(struct cp_app *a)
+{
+    if(!a->sf_confirmed || a->sf_busy)return;
+    a->sf_confirmed=0; /* one attempt; a start error is reported by sf_submit */
+    sf_submit(a,CP_SF_INSTALL,a->sf_pending);
+    if(a->sf_busy)a->sf_pending[0]=0;
+}
 static const char *sf_error(int error)
 {
     switch(error) {
@@ -27,6 +34,10 @@ static const char *sf_error(int error)
 }
 static void sf_poll(struct cp_app *a)
 {
+    /* Rebuilding closes toolkit dialogs. Leave the result with the worker
+     * until confirmation (or any other modal interaction) has finished. */
+    if(a->ui->dialog.kind)return;
+    sf_confirmed_install(a);
     if(!a->sf_busy || !a->host.sf_poll || a->host.sf_poll(a->host.ctx,&a->sf)<=0)return;
     a->sf_busy=0;if(a->sf.count>SF_MAX_FONTS){a->sf.count=0;a->sf.error=-EIO;}
     if(a->sf_selected>=a->sf.count)a->sf_selected=0;
@@ -36,6 +47,7 @@ static void sf_poll(struct cp_app *a)
     else if(a->sf_action==CP_SF_INSTALL)text(a,C_STATUS,_("SoundFont installed. Select it and click Set as default to use it."));
     else if(a->sf_action==CP_SF_PLAY)text(a,C_STATUS,_("Test melody played through the CiukiOS Wavetable Synth."));
     else if(a->sf_action!=CP_SF_CATALOG)text(a,C_STATUS,_("MIDI settings saved. Changes apply without restarting."));
+    sf_confirmed_install(a);
 }
 /* The preferred MIDI output, shared with the Audio tab (cfg.audio_preferred[2]). */
 static void sf_outputs(struct cp_app *a)
@@ -102,8 +114,9 @@ static int sf_event(struct cp_app *a,const struct du_event *e)
     if(e->id==CP_MC_SHOW && e->type==DU_EV_ACTIVATE){sf_open(a);a->sf_active=1;build(a);return 1;}
     if(e->id==CP_SF_OPEN && e->type==DU_EV_ACTIVATE){sf_open(a);return 1;}
     if(e->id==CP_SF_CONFIRM && e->type==DU_EV_DIALOG) {
-        if(!e->index && a->sf_pending[0]){a->sf_system=0;sf_submit(a,CP_SF_INSTALL,a->sf_pending);}
-        a->sf_pending[0]=0;return 1;
+        if(!e->index && a->sf_pending[0]){a->sf_system=0;a->sf_confirmed=1;sf_poll(a);}
+        else {a->sf_confirmed=0;a->sf_pending[0]=0;}
+        return 1;
     }
     if(!a->sf_active)return 0;
     if(a->sf_active==1 && mc_event(a,e))return 1;

@@ -91,6 +91,10 @@ static uint32_t native_endpoint(uint32_t index) {
   wa_capture_native(CIUKI_SYS_CLOSE,fd,0,0,0);return e ? 0 : q.identity;
 }
 static void fm_close(void);
+static uint32_t fm_volume(uint32_t v) {
+  struct ciuki_audio_gain gain={.version=1,.size=sizeof(gain),.left=(v&65535u)*100u/65535u,.right=(v>>16)*100u/65535u};
+  return wa_capture_native(CIUKI_SYS_DEVCTL,fm_fd,AUDIO_SET_GAIN,(uintptr_t)&gain,sizeof(gain)) ? 6 : 0;
+}
 static uint32_t fm_open(uint32_t identity) {
   fm_fd=wa_capture_native(CIUKI_SYS_OPEN,(uintptr_t)"/dev/audio",O_WRONLY|O_CLOEXEC,0,0);
   if(fm_fd<0){fm_close();return 6;}
@@ -102,6 +106,7 @@ static uint32_t fm_open(uint32_t identity) {
       fm_close();return 2;
     }
   }
+  if(!fm_external && fm_volume(midi_volume)){fm_close();return 6;}
   const uint8_t stop[]={0xb0,120,0};uint32_t e=fm_bytes(stop,sizeof(stop));
   if(e)fm_close();
   return e;
@@ -427,14 +432,11 @@ uint32_t W32API midiOutSetVolume(uintptr_t h, uint32_t v) {
   struct midi *d=get(h);
   if(h && h!=UINT32_MAX && !d){CiukiAudioUnlock();return 5;}
   if(d && d->id){CiukiAudioUnlock();return 8;}
+#if !defined(W32_HOST_MODEL) || defined(MPLAYER_TEST_FM)
+  if(fm_fd>=0 && fm_volume(v)){CiukiAudioUnlock();return 6;}
+#endif
   midi_volume = v;
   wa_synth_volume(v);
-#if !defined(W32_HOST_MODEL) || defined(MPLAYER_TEST_FM)
-  if(fm_fd>=0) {
-    struct ciuki_audio_gain gain={.version=1,.size=sizeof(gain),.left=(v&65535u)*100u/65535u,.right=(v>>16)*100u/65535u};
-    if(wa_capture_native(CIUKI_SYS_DEVCTL,fm_fd,AUDIO_SET_GAIN,(uintptr_t)&gain,sizeof(gain))) {CiukiAudioUnlock();return 6;}
-  }
-#endif
   CiukiAudioUnlock();
   return 0;
 }

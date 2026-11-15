@@ -32,6 +32,22 @@ static int audio_closed, mixer_closed, blocked, malformed, fail_control, queue_f
 static unsigned fake_rate=48000, fake_queued=64;
 static unsigned idle_transport;
 static struct ciuki_message sent;
+static unsigned handoff_closed,handoff_destroyed;
+static int handoff_result=1234;
+int du_window_open(struct du_window *w,struct du_ui *ui,int channel,int width,int height,const char *title)
+{assert(channel==17 && width==320 && height==100 && title[0]);w->ui=ui;return 0;}
+void du_window_close(struct du_window *w){assert(w);handoff_closed++;}
+void du_window_destroy(struct du_window *w){assert(w);handoff_destroyed++;}
+int du_run(struct du_window *w,void (*idle)(void *),void *ctx)
+{
+    assert(!idle && !ctx);struct desk_packet q;
+    sent.data[0]=DESK_SHELL_VERSION;sent.data[2]=DESK_RESIZE_MINOR;
+    assert(desk_parse(&sent,1,NULL,&q) && q.opcode==DESK_LAUNCH && !strcmp(q.title,"mplayer"));
+    assert(!strcmp(q.argument,"/Documents/My tune.mid") || !strcmp(q.argument,"/Documents/My tune.RMI") ||
+           (q.argument[0]=='/' && strstr(q.argument,"/relative.mid")));
+    if(handoff_result){struct desk_packet p={.opcode=DESK_TASK_RESULT,.request=DESK_LAUNCH,.serial=q.serial,.result=handoff_result};w->message(w,&p,w->user);}
+    return 0;
+}
 static int fake_open(const char *path, int flags, ...)
 {
     if (!strcmp(path,"/dev/audio")) { assert(flags==(O_WRONLY|O_NONBLOCK|O_CLOEXEC)); return 40; }
@@ -97,6 +113,12 @@ int main(void)
     struct desk_packet result={.opcode=DESK_TASK_RESULT,.request=DESK_MIXER_SET,.serial=m->sent,.result=-EPERM};
     message(&m->window,&result,m); assert(!m->app.waiting && m->app.local_error==-EPERM && view_updates==1);
     queue_failed=1; assert(master_set(m,50)==-EAGAIN);
+    assert(midi_handoff(17,"/Documents/My tune.mid")==1 && !handoff_closed && handoff_destroyed==1);
+    queue_failed=0;assert(!midi_handoff(17,"/Documents/My tune.mid") && handoff_closed==1 && handoff_destroyed==2);
+    assert(!midi_handoff(17,"/Documents/My tune.RMI") && handoff_closed==2);
+    handoff_result=-EPERM;assert(midi_handoff(17,"/Documents/My tune.mid")==1 && handoff_closed==3);
+    handoff_result=0;assert(midi_handoff(17,"/Documents/My tune.mid")==1 && handoff_closed==3);
+    handoff_result=1234;assert(!midi_handoff(17,"relative.mid"));
     fake_close(m->mixer); assert(mixer_closed==1); free(m);
-    puts("PASS native adapters: nonblocking S16 stereo, queried device rate, partial/error writes, transport tail, mixer IPC balance/mute/errors"); return 0;
+    puts("PASS native adapters: nonblocking S16 stereo, queried device rate, partial/error writes, transport tail, mixer IPC balance/mute/errors; MIDI handoff IPC, MID/RMI, queue/launch/channel failures"); return 0;
 }

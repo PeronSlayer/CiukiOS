@@ -528,6 +528,10 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
         help_spawns++;
     } else if (!strcmp(path,"/Programs/hello")) assert(!strcmp(argv[0],"hello") && !argv[1] && count==1);
     else if (!strcmp(path,"/Programs/music")) assert(!strcmp(argv[0],"music") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
+    else if (!strcmp(path,"/Programs/mplayer")) {
+        assert(!strcmp(argv[0],"mplayer") && !strcmp(argv[1],"--channel-fd=3") && count==1);
+        assert(argv[2] && (!strcmp(argv[2],"/Documents/My tune.mid") || !strcmp(argv[2],"/Documents/My tune.RMI")) && !argv[3]);
+    }
     else if (!strcmp(path,"/Programs/printers") || !strcmp(path,"/Programs/schedtask"))
         assert(!strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
     else if (!strcmp(path,"/Programs/tasks")) {
@@ -1009,6 +1013,11 @@ static void test_files_computer_launchers(void)
     assert(program); int pid=launch_program(&d,program); assert(pid>0); window(&d,0,(uint32_t)pid,100,"Files");
     expect_control_arg="--panel=home";
     assert(launch_request(&d,0,(uint32_t)pid,"control","--panel=home")>0); expect_control_arg=NULL;
+    expect_control_arg="--install-soundfont=/Documents/My bank.sf2";
+    assert(launch_request(&d,0,(uint32_t)pid,"control",expect_control_arg)>0);expect_control_arg=NULL;
+    assert(launch_request(&d,0,(uint32_t)pid,"control","--install-soundfont=relative.sf2")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"control","--install-soundfont=/")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"control","--install-soundfont=/Documents/a.exe")==-EPERM);
     assert(launch_request(&d,0,(uint32_t)pid,"printers",NULL)>0);
     assert(launch_request(&d,0,(uint32_t)pid,"schedtask",NULL)>0);
     assert(launch_request(&d,0,(uint32_t)pid,"printers","/bad")==-EPERM);
@@ -1019,7 +1028,26 @@ static void test_files_computer_launchers(void)
     assert(launch_request(&d,1,(uint32_t)d.clients[1].pid,"printers",NULL)==-EPERM);
     assert(launch_request(&d,1,(uint32_t)d.clients[1].pid,"diskmgmt",NULL)>0);
     assert(launch_request(&d,1,(uint32_t)d.clients[1].pid,"diskmgmt","/bad")==-EPERM);
-    drop_all(&d); fake_reset(); puts("PASS Files Computer launch channel: three system windows, restricted arguments and caller");
+    assert(launch_request(&d,1,(uint32_t)d.clients[1].pid,"control","--install-soundfont=/Documents/My bank.sf2")==-EPERM);
+    drop_all(&d); fake_reset(); puts("PASS Files Computer/SoundFont launch channel: system windows, install confirmation argument, restricted arguments and caller");
+}
+static void test_music_midi_launcher(void)
+{
+    static struct desktop d;fake_reset();desk_init(&d,&fake_ops,1024,768);desk_shell_enable(&d);
+    d.launch=launch_program;pid_source=2600;next_pair=110;d.self_pid=50;
+    struct desk_program music={"music","/Programs/music"};
+    uint8_t elf[52]={0x7f,'E','L','F',1,1,1};elf[16]=2;elf[18]=3;elf[20]=1;elf[40]=52;
+    desk_program_add(&d,"mplayer",elf,sizeof(elf));
+    int pid=launch_program(&d,&music);assert(pid>0);window(&d,0,(uint32_t)pid,100,"Music Player");
+    int player=launch_request(&d,0,(uint32_t)pid,"mplayer","/Documents/My tune.mid");
+    assert(player>0 && d.clients[1].pid==(uint32_t)player && d.clients[1].channel>=0);
+    assert(launch_request(&d,0,(uint32_t)pid,"mplayer","/Documents/My tune.RMI")>0);
+    assert(launch_request(&d,0,(uint32_t)pid,"mplayer","relative.mid")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"mplayer","/Documents/a.exe")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"control","--panel=home")==-EPERM);
+    window(&d,1,(uint32_t)player,101,"Media Player");
+    assert(launch_request(&d,1,(uint32_t)player,"mplayer","/Documents/My tune.mid")==-EPERM);
+    drop_all(&d);fake_reset();puts("PASS Music MIDI production receiver/launcher: MID/RMI child channel mapped to fd 3, restricted caller/path/program");
 }
 __attribute__((noinline)) static void test_note_scenario(void)
 {
@@ -2505,6 +2533,7 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--browser-reopen")){test_browser_saved_file_services();return 0;}
 
     if (argc==2 && !strcmp(argv[1],"--files-computer")) { test_files_computer_launchers(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--music-midi")) { test_music_midi_launcher(); return 0; }
     test_firstboot_activation();
     #ifndef DESK_FOOTPRINT_TEST
     test_captured_shortcut_properties();

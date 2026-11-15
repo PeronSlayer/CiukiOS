@@ -652,6 +652,7 @@ class DesktopTests(unittest.TestCase):
             subprocess.run([str(binary), "--power-capacity"], check=True, env=env)
             subprocess.run([str(binary), "--native-cwd"], check=True, env=env)
             subprocess.run([str(binary), "--files-computer"], check=True, env=env)
+            subprocess.run([str(binary), "--music-midi"], check=True, env=env)
             subprocess.run([str(binary), "--g26c-path"], check=True, env=env)
             reopen = subprocess.run([str(binary), "--browser-reopen"], check=True,
                                     env=dict(env, CIUKI_DESK_DIAG="1"), capture_output=True, text=True)
@@ -1009,7 +1010,7 @@ class AppCaseReplayTests(unittest.TestCase):
         cls.env = dict(os.environ, TMPDIR=str(folder), ASAN_OPTIONS="detect_leaks=0")
         include = folder / "include/ciuki"
         include.mkdir(parents=True)
-        for name in ("channel.h", "surface.h", "spawn.h", "proc.h", "audio.h", "net.h", "media.h", "power.h", "display.h", "registry.h", "audio_preference.h", "fileinfo.h"):
+        for name in ("channel.h", "surface.h", "spawn.h", "proc.h", "audio.h", "net.h", "media.h", "power.h", "display.h", "registry.h", "audio_preference.h", "fileinfo.h", "dosvm.h"):
             shutil.copy2(ROOT / "sdk/sysroot-overlay/include/ciuki" / name, include / name)
         # Host stand-ins: CU_PTR keeps the whole pointer, the report call takes it (desktop_gate_test.c does the same).
         (include / "runtime.h").write_text("/* app replay */\n#include <ciuki/abi.h>\n#include <stdint.h>\n"

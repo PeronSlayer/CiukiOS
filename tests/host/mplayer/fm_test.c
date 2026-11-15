@@ -40,6 +40,8 @@ int wa_capture_native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t d
     assert(n==CIUKI_SYS_DEVCTL && a==77);
     if(b==AUDIO_MIDI_SELECT){selected=((struct ciuki_audio_endpoint *)c)->identity;assert(selected==123 || selected==456);return 0;}
     if(b==AUDIO_RESET){resets++;return 0;}
+    if(b==AUDIO_SET_GAIN){struct ciuki_audio_gain *v=(void *)c;
+        assert(d==sizeof(*v) && v->version==1 && v->size==sizeof(*v) && v->left<=100 && v->right<=100);return 0;}
     assert(b==AUDIO_MIDI_WRITE && d==sizeof(struct ciuki_midi_data));
     struct ciuki_midi_data *v=(void *)c;assert(v->version==1 && v->bytes<=128);
     if(v->bytes==3 && (v->data[0]&0xf0)==0x90){

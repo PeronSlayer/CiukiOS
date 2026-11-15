@@ -178,13 +178,13 @@ class DeskuiTests(unittest.TestCase):
             binary = folder / name
             include = folder / "include/ciuki"
             include.mkdir(parents=True)
-            headers=("channel.h", "surface.h", "media.h", "fileinfo.h", "spawn.h") if name=="files-launch-transport" else ("channel.h", "surface.h")
+            headers=("channel.h", "surface.h", "media.h", "fileinfo.h", "spawn.h", "dosvm.h") if name=="files-launch-transport" else ("channel.h", "surface.h")
             for header in headers:
                 shutil.copy2(ROOT / "sdk/sysroot-overlay/include/ciuki" / header, include / header)
             subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
                             *cflags, "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
-                            "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "apps/files"), "-I", str(ROOT / "src/kernel/include"),
-                            "-I", str(folder / "include"),
+                            "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "apps/files"),
+                            "-I", str(folder / "include"), "-I", str(ROOT / "src/kernel/include"),
                             *ICONS.defines(), *(str(ROOT / s) for s in sources), "-o", str(binary)], check=True, env=env)
             output = folder / "frames"
             output.mkdir()

@@ -313,7 +313,7 @@ struct cp_app {
     char mc_route_labels[16][96];
     char mc_labels[48][96],mc_channels[16][12],mc_wizard_name[64],mc_definition[260];
     unsigned mc_wizard_port;
-    unsigned sf_active,sf_busy,sf_selected,sf_system,sf_action;
+    unsigned sf_active,sf_busy,sf_selected,sf_system,sf_action,sf_confirmed;
     struct du_item sf_items[SF_MAX_FONTS];
     char sf_details[SF_MAX_FONTS][24],sf_presets[SF_MAX_FONTS][12];
     char sf_pending[260];  /* a bank Files asked to install, awaiting confirmation */
