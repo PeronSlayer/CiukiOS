@@ -1564,6 +1564,55 @@ static void activate_service_notice(void)
     assert(d.focus==notice && !d.clients[notice].notice_flash_ns && !d.clients[notice].flash);
     d.mouse_x=x;d.mouse_y=y;
 }
+static unsigned recovery_queries,retry_requests;
+static int retry_refused;
+static struct ciuki_display_recovery recovery_status;
+static int query_recovery(struct ciuki_display_recovery *q)
+{
+    assert(q->version==CIUKI_DISPLAY_RECOVERY_VERSION && q->size==sizeof(*q));
+    recovery_queries++;*q=recovery_status;return 0;
+}
+static int retry_display(struct ciuki_display_recovery *q)
+{
+    assert(q->version==CIUKI_DISPLAY_RECOVERY_VERSION && q->size==sizeof(*q));
+    retry_requests++;
+    if (retry_refused) return -EBUSY;
+    recovery_status.serial++;recovery_status.state=CIUKI_DISPLAY_RECOVERY_NORMAL;
+    *q=recovery_status;return 0;
+}
+static void display_recovery_ui(void)
+{
+    setup(); int root=peer(10,42),app=create(root,20,1,1,0,0);flush();
+    d.display_recovery=query_recovery;d.display_retry=retry_display;
+    recovery_queries=retry_requests=0;retry_refused=0;
+    recovery_status=(struct ciuki_display_recovery){.version=1,.size=28,.serial=1,.state=CIUKI_DISPLAY_RECOVERY_SAFE};
+    desk_display_recovery_poll(&d);
+    assert(d.v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY && d.display_recovery_state==CIUKI_DISPLAY_RECOVERY_SAFE);
+    assert(!strcmp(d.sh.message_text,"The video driver restored a safe display mode."));
+    for(unsigned n=0;n<4000;n++)desk_display_recovery_poll(&d);
+    assert(recovery_queries==1 && !d.sh.notice_count);
+    assert(!desk_redraw(&d) && fake_presents); /* notice paints through the production compositor */
+    int32_t old_x=d.clients[app].frame.x;
+    const uint32_t *backing=d.clients[app].pixels;
+    desk_display_relayout(&d,640,480);
+    assert(d.width==640 && d.height==480 && d.clients[app].frame.x==old_x*640/800);
+    assert(backing && d.clients[app].pixels==backing); /* retained source remains attached for scaled composition */
+    assert(!desk_v3_dialog_accept(&d) && retry_requests==1 && !d.v3_dialog_kind);
+    assert(d.display_recovery_state==CIUKI_DISPLAY_RECOVERY_NORMAL);
+    /* Text mode skips scanout and accepts F5, without forwarding keys to apps. */
+    recovery_status.state=CIUKI_DISPLAY_RECOVERY_TEXT;recovery_status.serial++;
+    d.display_recovery_after=0;desk_display_recovery_poll(&d);
+    unsigned before=fake_presents;assert(!desk_redraw(&d) && fake_presents==before);
+    retry_refused=1;key(0x3f,1);key(0x3f,0);assert(retry_requests==2);
+    assert(strstr(d.notice,"could not be restored"));
+    recovery_status.state=CIUKI_DISPLAY_RECOVERY_BLOCKED;recovery_status.serial++;
+    d.display_recovery_after=0;desk_display_recovery_poll(&d);
+    assert(d.display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT); /* physical text survives a failed Retry */
+    retry_refused=0;key(0x3f,1);key(0x3f,0);assert(retry_requests==3);
+    assert(d.display_recovery_state==CIUKI_DISPLAY_RECOVERY_NORMAL && d.clients[app].window);
+    cleanup();
+    puts("PASS fx-displayfallback desktop: English notice and Retry, scaled retained window placement, bounded queries, text scanout exclusion, F5 failure/recovery, session retained");
+}
 static void frames(const char *folder)
 {
     const char *themes[]={"ciuki-blue","platinum"};
@@ -1775,6 +1824,7 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--tray-session-only")){native_session();return 0;}
     assert(argc==3); FILE *f=fopen(argv[1],"rb"); assert(f && fread(portrait,4,256*256,f)==256*256); fclose(f);
     tracking_outline();
+    display_recovery_ui();
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif

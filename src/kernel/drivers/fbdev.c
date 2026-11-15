@@ -1246,8 +1246,15 @@ static bool change_idle(int handle, gen_t generation)
     return true;
 }
 
-int fbdev_change_begin(void)
+static bool change_retired(void)
 {
+    const struct resource *old=device.handle>=0 ? registry_get((unsigned)device.handle) : 0;
+    return old && old->generation==device.generation && !device.present && !device.mapped &&
+        !acceleration && (old->state==RS_QUIESCING || old->state==RS_RELEASED);
+}
+static int change_begin(bool recovery)
+{
+    bool retired=recovery && change_retired();
     /* A probe callback cannot wait for the initialization it is running.
      * External callers wait below with neither the presenter nor its pin. */
     if (accel_initializing && ((accel_marker_task && g_current==accel_marker_task) ||
@@ -1257,7 +1264,7 @@ int fbdev_change_begin(void)
         klog("[display] mode_refused step=admission reason=batch generation=%u",device.generation);
         return -EBUSY;
     }
-    if (!initialized || changing || render3d_mode_waiting || accel_inflight || !live()) {
+    if (!initialized || changing || render3d_mode_waiting || accel_inflight || (!live() && !retired)) {
         klog("[display] mode_refused step=admission initialized=%u changing=%u mode_waiting=%u accel_init=%u accel_inflight=%u live=%u generation=%u",
             initialized,changing,render3d_mode_waiting,accel_initializing,accel_inflight,live(),device.generation);
         return -EBUSY;
@@ -1281,7 +1288,8 @@ int fbdev_change_begin(void)
         klog("[display] mode_prepare_wait waited_ms=%llu sleeps=%u bound_ms=%u result=%s",
             g_ticks-started,sleeps,bound_ms,pending ? "timeout" : "finished");
         if (pending) { render3d_mode_waiting=false; return -ETIMEDOUT; }
-        if (!initialized || changing || accel_initializing || accel_inflight || !live()) {
+        retired=recovery && change_retired();
+        if (!initialized || changing || accel_initializing || accel_inflight || (!live() && !retired)) {
             render3d_mode_waiting=false; return -EBUSY;
         }
     }
@@ -1330,13 +1338,18 @@ int fbdev_change_begin(void)
         change_window = vmm_reserve_mmio(change_capacity);
         if (!change_window) { changing = false; presenter_unlock(); return -ENOMEM; }
     }
-    int e = registry_quiesce(device.handle, device.generation, change_idle);
+    /* A yielding stop/allocation may have changed a registry record. */
+    retired=recovery && change_retired();
+    int e = retired ? 0 : registry_quiesce(device.handle, device.generation, change_idle);
     if (e) klog("[display] revoke_failed step=framebuffer-quiesce error=%d handle=%d generation=%u drawing=%u",
         e,device.handle,device.generation,drawing);
     presenter_unlock();
     if (e) { changing = false; device.present = false; }
     return e;
 }
+
+int fbdev_change_begin(void) { return change_begin(false); }
+int fbdev_change_recover_begin(void) { return change_begin(true); }
 
 int fbdev_change_commit(const struct fb_device *next)
 {

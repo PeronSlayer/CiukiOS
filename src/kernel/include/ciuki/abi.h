@@ -3598,6 +3598,23 @@ struct ciuki_surface_info {
  * validated EDID request (0: adapter default), suitable for restoration.
  * Operation 5 continues to report the actual BIOS-normalized rate. */
 #define CIUKI_DISPLAY_REFRESH_REQUEST 7u
+/* Exclusive return recovery; query is read-only, Retry requires desktop authority. */
+#define CIUKI_DISPLAY_RECOVERY_QUERY 8u
+#define CIUKI_DISPLAY_RECOVERY_RETRY 9u
+#define CIUKI_DISPLAY_RECOVERY_VERSION 1u
+#define CIUKI_DISPLAY_RECOVERY_NORMAL 0u
+#define CIUKI_DISPLAY_RECOVERY_SAFE 1u
+#define CIUKI_DISPLAY_RECOVERY_TEXT 2u
+#define CIUKI_DISPLAY_RECOVERY_BLOCKED 3u
+struct ciuki_display_recovery {
+    uint32_t version;
+    uint32_t size;
+    uint32_t serial;
+    uint32_t state;
+    uint32_t desktop_mode;
+    uint32_t current_mode;
+    int32_t error;
+};
 #define DISPLAY_GET_MONITOR 0x53540005u
 #define DISPLAY_GET_REFRESH 0x53540006u
 /* fx-ota ssh: a snapshot of the panel (what the user sees) for the SSH

@@ -5988,6 +5988,27 @@ Operation 5 continues to report the actual BIOS-normalized rate.
 
 ```c
 #define CIUKI_DISPLAY_REFRESH_REQUEST 7u
+```
+
+Exclusive return recovery; query is read-only, Retry requires desktop authority.
+
+```c
+#define CIUKI_DISPLAY_RECOVERY_QUERY 8u
+#define CIUKI_DISPLAY_RECOVERY_RETRY 9u
+#define CIUKI_DISPLAY_RECOVERY_VERSION 1u
+#define CIUKI_DISPLAY_RECOVERY_NORMAL 0u
+#define CIUKI_DISPLAY_RECOVERY_SAFE 1u
+#define CIUKI_DISPLAY_RECOVERY_TEXT 2u
+#define CIUKI_DISPLAY_RECOVERY_BLOCKED 3u
+struct ciuki_display_recovery {
+    uint32_t version;
+    uint32_t size;
+    uint32_t serial;
+    uint32_t state;
+    uint32_t desktop_mode;
+    uint32_t current_mode;
+    int32_t error;
+};
 #define DISPLAY_GET_MONITOR 0x53540005u
 #define DISPLAY_GET_REFRESH 0x53540006u
 ```
@@ -10378,11 +10399,18 @@ SPDX-License-Identifier: MIT
 #include <ciuki/abi.h>
 ```
 
-These two calls return 0 or a negative errno (they do not translate to -1).
+These calls return 0 or a negative errno (they do not translate to -1).
 Query requires version=CIUKI_DISPLAY_VERSION and size=sizeof(*info).
 
 ```c
 int ciuki_display_query(struct ciuki_display_info *);
+```
+
+Return 0 or a negative errno. Initialize version/size before either call.
+
+```c
+int ciuki_display_recovery_query(struct ciuki_display_recovery *);
+int ciuki_display_recovery_retry(struct ciuki_display_recovery *);
 int ciuki_display_set(uint16_t mode_id);
 int ciuki_display_set_refresh(uint16_t mode_id,uint32_t millihz);
 int ciuki_display_monitor(struct ciuki_monitor_info *);

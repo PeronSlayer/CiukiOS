@@ -840,6 +840,18 @@ void desk_display_reply(struct desktop *d, int result)
 void desk_display_relayout(struct desktop *d, uint32_t width, uint32_t height)
 {
     desk_render_release(d);
+    if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_SAFE && d->width && d->height) {
+        for (unsigned i=0;i<DESK_CLIENTS;i++) {
+            struct desk_client *c=&d->clients[i];
+            if (!c->window || c->internal) continue;
+            c->frame.x=(int32_t)((int64_t)c->frame.x*width/d->width);
+            c->frame.y=(int32_t)((int64_t)c->frame.y*height/d->height);
+            if (c->resizable) {
+                c->frame.w=(int32_t)((int64_t)c->frame.w*width/d->width);
+                c->frame.h=(int32_t)((int64_t)c->frame.h*height/d->height);
+            }
+        }
+    }
     d->width = width; d->height = height;
     d->drag = -1; d->resize_edges = 0; d->geometry_outline=0;
     d->title_hot = d->title_down = 0;
@@ -1948,6 +1960,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     d->now_ns = now;
     desk_saver_tick(d);
     desk_modal_alert_tick(d);   /* fx-owned-dialogs */
+    desk_display_recovery_poll(d);
     if (d->v3_lease_poll) d->v3_lease_poll(d);
     if (d->v3_lease_state) exclusive_liveness(d);
     if (d->v3_lease_state==2) desk_v3_revoke(d);
@@ -4108,6 +4121,7 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
         if (d->v3_lease_state && d->v3_lease_window!=c->window_id) error=-EPERM;
         else if (d->v3_lease_state) { desk_v3_revoke(d); if (d->v3_lease_state) error=-EBUSY; }
     }
+    else if (d->display_recovery_state!=CIUKI_DISPLAY_RECOVERY_NORMAL) error=-EBUSY;
     else if (d->focus!=i || d->power.state || d->sh.user_gate || d->sh.levels || d->v3_lease_state) error=-EBUSY;
     else if (p->flags==DESK_V3_LEASE_CARRIER &&
              !desk_v3_lease_carrier_valid(c->v3_style,c->owner_id)) error=-EINVAL;
@@ -4126,6 +4140,36 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
         c->pid,c->window_id,p->flags,p->width,p->height,p->bpp,error,c->v3_style,c->owner_id,d->focus,i,
         d->power.state,d->sh.user_gate,d->sh.levels,d->v3_lease_state,d->v3_lease_pid);
     return error;
+}
+int desk_display_retry(struct desktop *d)
+{
+    struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
+    int error=d->display_retry ? d->display_retry(&q) : -ENOSYS;
+    if (!error) d->display_recovery_state=q.state;
+    d->display_recovery_after=0;
+    if (error) snprintf(d->notice,sizeof(d->notice),"%s",_("The display could not be restored. Retry when the video driver is ready."));
+    return error;
+}
+/* The kernel publishes only verified safe/text recovery. Polling is cheap
+ * and bounded even while the graphical grant is unavailable. */
+void desk_display_recovery_poll(struct desktop *d)
+{
+    if (!d->display_recovery || d->now_ns<d->display_recovery_after) return;
+    d->display_recovery_after=d->now_ns+250000000ull;
+    struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
+    if (d->display_recovery(&q)) return;
+    if (q.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || d->display_recovery_state!=CIUKI_DISPLAY_RECOVERY_TEXT)
+        d->display_recovery_state=q.state;
+    if (q.serial==d->display_recovery_serial) return;
+    d->display_recovery_serial=q.serial;
+    if (q.state==CIUKI_DISPLAY_RECOVERY_SAFE)
+        desk_shell_notice_dialog(d,_("Display recovery"),_("The video driver restored a safe display mode."),
+            DU_DLG_ICON_WARNING,DESK_DIALOG_DISPLAY_RECOVERY,0,0,NULL);
+    if (q.state==CIUKI_DISPLAY_RECOVERY_TEXT) {
+        d->hw_cursor=d->hw_cursor_shown=0;
+        /* A completed text recovery has retired the kernel tuple, too. */
+        if (d->v3_lease_state==3) { d->v3_lease_state=2; d->v3_revoke_after=0; }
+    }
 }
 void desk_v3_revoke(struct desktop *d)
 {
@@ -4178,6 +4222,10 @@ void desk_v3_revoke(struct desktop *d)
     d->v3_lease_w=d->v3_lease_h=d->v3_lease_bpp=0; d->v3_lease_started=0;
     d->v3_revoke_attempts=0; d->v3_revoke_after=0;
     memset(&d->v3_lease_tuple,0,sizeof(d->v3_lease_tuple));
+    if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT) {
+        d->v3_restoring=0;d->v3_reactivate_pending=0;
+        __atomic_store_n(&d->v3_restore_watchdog_pending,0,__ATOMIC_RELEASE);
+    }
     desk_v3_pointer_release(d); d->cursor_dirty=1; d->scanout_valid=0;
     desk_accel_reset(d,0); d->cursor_loaded=DESK_CURSOR_COUNT; d->hw_cursor=0;
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
@@ -4253,6 +4301,7 @@ int desk_v3_dialog_accept(struct desktop *d)
     int result=0;
     if (d->v3_dialog_kind==1) result=d->v3_fault_close ? d->v3_fault_close(d->v3_dialog_pid) : d->terminate ? d->terminate(d->v3_dialog_pid,SIGKILL) : -ENOSYS;
     else if (d->v3_dialog_kind==2) result=d->v3_restart ? d->v3_restart(d,d->v3_dialog_pid,d->v3_restart_flags) : -ENOSYS;
+    else if (d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) result=desk_display_retry(d);
     d->v3_dialog_kind=0; d->v3_dialog_pid=0;
     return result;
 }
@@ -5029,6 +5078,7 @@ int desk_v3_mode(const struct ciuki_display_info *info, unsigned w, unsigned h, 
 }
 void desk_v3_reactivate(struct desktop *d, int i)
 {
+    if (d->display_recovery_state!=CIUKI_DISPLAY_RECOVERY_NORMAL) return;
     if (i<0 || d->v3_lease_state || d->power.state || d->sh.user_gate || d->sh.levels || d->sh.switcher || !d->v3_lease) return;
     struct desk_client *c=&d->clients[i];
     if (!c->v3_lease_wanted) {d->v3_reactivate_pending=0;return;}

@@ -3183,6 +3183,9 @@ int desk_redraw(struct desktop *d)
 }
 static int redraw_frame(struct desktop *d)
 {
+    if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT) {
+        d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0;
+    }
     int sync_error=desk_pointer_sync(d);
     if (sync_error) { errno=-sync_error; return -1; }
     desk_pointer_tick(d);
