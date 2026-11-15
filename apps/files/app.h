@@ -67,6 +67,9 @@ struct files_drive_label {
     struct desk_launch_record autoplay_record;
 };
 struct files_app {
+    char infotip[256],summary_path[FM_PATH],summary_text[256];
+    struct fm_meta summary_meta;
+    const char *(*object_description)(struct files_app *,unsigned); /* resident provider metadata */
     struct files_network_request network;
     int (*network_action)(struct files_network_request *); /* worker only */
     int presentation; /* 0 saved choice, 1 Open, 2 Explore */

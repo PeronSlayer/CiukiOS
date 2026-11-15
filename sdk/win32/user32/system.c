@@ -356,7 +356,7 @@ static struct {
 } spi = {.mouse = {6, 10, 1}, .mouse_speed = 10, .icon_x = 75, .icon_y = 75,
          .title_wrap = 1, .click_w = 4, .click_h = 4, .beep = 1,
          .min_animate = 1};
-static UINT input_values[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300};
+static UINT input_values[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000};
 void u32_input_snapshot(const uint32_t *values)
 {
   UINT old_layouts[U32_WINDOWS];
@@ -382,7 +382,7 @@ UINT u32_input_value(UINT key) {return key && key<=DESK_INPUT_VALUES ? input_val
 BOOL u32_input_setting(UINT key, UINT value, UINT flags)
 {
   uint8_t data[12];desk_put32(data,key);desk_put32(data+4,value);
-  desk_put32(data+8,flags&(key ? 3u : 3u|DESK_INPUT_APPEARANCE));
+  desk_put32(data+8,flags&(key ? 3u : 3u|DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS));
   struct u32_window context={0};
   return u32_wire(&context,DESK_INPUT_SETTINGS,data,sizeof(data),-1);
 }
@@ -392,7 +392,7 @@ void u32_input_refresh(void)
   DWORD now=u32_ticks();
   if(busy || u32_input_depth || (read && now-last<1000))return;   /* no wire round trip inside an input event */
   busy=1;read=1;last=now;
-  DWORD error=GetLastError();(void)u32_input_setting(0,0,DESK_INPUT_APPEARANCE);SetLastError(error);busy=0;
+  DWORD error=GetLastError();(void)u32_input_setting(0,0,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS);SetLastError(error);busy=0;
 }
 static void appearance_reset_metrics(void) {
     spi.ncm_set=spi.font_set=spi.icons_set=0; color_overrides=0;
@@ -419,7 +419,8 @@ int u32_spi_metric(int n, int fallback) {
   }
 }
 /* G25: the accessibility records of SystemParametersInfo (STICKYKEYS, FILTERKEYS, TOGGLEKEYS, MOUSEKEYS,
- * SOUNDSENTRY, ACCESSTIMEOUT). These remain process-global and never persisted.
+ * SOUNDSENTRY, ACCESSTIMEOUT). GET reads the shared desktop snapshot; SET
+ * validates a complete record before the broker applies/persists it atomically.
  * HIGHCONTRAST uses the desktop snapshot above; its legacy SET remains process-local;
  * the defaults are those of the desktop's settings (apps/desktop/access.h access_defaults): the flag words are the
  * Win32 values, so a bridge to the desktop is a field copy. The latched and locked bits of STICKYKEYS and the
@@ -456,29 +457,29 @@ static BOOL acc_get(UINT action, UINT param, void *out) {
   case 58: /* SPI_GETSTICKYKEYS */
     if (!acc_size(out, param, 8))
       return 0;
-    w32_put32(o + 4, (acc.sticky | ACC_AVAILABLE) & 0x1ffu);
+    w32_put32(o + 4, (u32_input_value(DESK_INPUT_STICKY) | ACC_AVAILABLE) & 0x1ffu);
     return 1;
   case 50: /* SPI_GETFILTERKEYS */
     if (!acc_size(out, param, 24))
       return 0;
-    w32_put32(o + 4, (acc.filter | ACC_AVAILABLE) & 0x7fu);
-    w32_put32(o + 8, acc.wait);
-    w32_put32(o + 12, acc.delay);
-    w32_put32(o + 16, acc.repeat);
-    w32_put32(o + 20, acc.bounce);
+    w32_put32(o + 4, (u32_input_value(DESK_INPUT_FILTER) | ACC_AVAILABLE) & 0x7fu);
+    w32_put32(o + 8, u32_input_value(DESK_INPUT_FILTER_WAIT));
+    w32_put32(o + 12, u32_input_value(DESK_INPUT_FILTER_DELAY));
+    w32_put32(o + 16, u32_input_value(DESK_INPUT_FILTER_REPEAT));
+    w32_put32(o + 20, u32_input_value(DESK_INPUT_FILTER_BOUNCE));
     return 1;
   case 52: /* SPI_GETTOGGLEKEYS */
     if (!acc_size(out, param, 8))
       return 0;
-    w32_put32(o + 4, (acc.toggle | ACC_AVAILABLE) & 0x3fu);
+    w32_put32(o + 4, (u32_input_value(DESK_INPUT_ACCESS_TOGGLE) | ACC_AVAILABLE) & 0x3fu);
     return 1;
   case 54: /* SPI_GETMOUSEKEYS */
     if (!acc_size(out, param, 28))
       return 0;
-    w32_put32(o + 4, (acc.mouse | ACC_AVAILABLE) & 0xffu);
-    w32_put32(o + 8, acc.mouse_max);
-    w32_put32(o + 12, acc.mouse_time);
-    w32_put32(o + 16, acc.mouse_ctrl);
+    w32_put32(o + 4, (u32_input_value(DESK_INPUT_MOUSE_KEYS) | ACC_AVAILABLE) & 0xffu);
+    w32_put32(o + 8, u32_input_value(DESK_INPUT_MOUSE_MAX));
+    w32_put32(o + 12, u32_input_value(DESK_INPUT_MOUSE_TIME));
+    w32_put32(o + 16, u32_input_value(DESK_INPUT_MOUSE_CTRL));
     w32_put32(o + 20, 0);
     w32_put32(o + 24, 0);
     return 1;
@@ -507,8 +508,8 @@ static BOOL acc_get(UINT action, UINT param, void *out) {
   case 60: /* SPI_GETACCESSTIMEOUT */
     if (!acc_size(out, param, 12))
       return 0;
-    w32_put32(o + 4, acc.timeout & 3u);
-    w32_put32(o + 8, acc.timeout_ms);
+    w32_put32(o + 4, u32_input_value(DESK_INPUT_TIMEOUT) & 3u);
+    w32_put32(o + 8, u32_input_value(DESK_INPUT_TIMEOUT_MS));
     return 1;
   default:
     return -1;
@@ -796,6 +797,21 @@ static BOOL spi_set(UINT action, UINT param, void *in) {
     return acc_set(action, param, in);
   }
 }
+static BOOL acc_shared(UINT action, UINT param, void *out, UINT flags) {
+  UINT key=action==59 ? DESK_INPUT_STICKY : action==51 ? DESK_INPUT_FILTER :
+      action==53 ? DESK_INPUT_ACCESS_TOGGLE : action==55 ? DESK_INPUT_MOUSE_KEYS :
+      action==61 ? DESK_INPUT_TIMEOUT : 0;
+  if (!key) return -1;
+  if (!acc_set(action,param,out)) return 0;
+  UINT count=key==DESK_INPUT_FILTER ? 5 : key==DESK_INPUT_MOUSE_KEYS ? 4 : key==DESK_INPUT_TIMEOUT ? 2 : 1;
+  uint8_t data[28];
+  UINT state=key==DESK_INPUT_STICKY ? acc.sticky : key==DESK_INPUT_FILTER ? acc.filter :
+      key==DESK_INPUT_ACCESS_TOGGLE ? acc.toggle : key==DESK_INPUT_MOUSE_KEYS ? acc.mouse : acc.timeout;
+  desk_put32(data,key); desk_put32(data+4,state); desk_put32(data+8,flags&3);
+  for (UINT k=1;k<count;k++) desk_put32(data+8+k*4,w32_u32((uint8_t *)out+4+k*4));
+  struct u32_window context={0};
+  return u32_wire(&context,DESK_INPUT_SETTINGS,data,12+4*(count-1),-1);
+}
 /* G10: share native desktop policy across all Win32 processes. */
 BOOL u32_saver_command(UINT command, int value) {
   struct ciuki_screen_control q = {.version=CIUKI_SCREEN_VERSION,.size=sizeof(q),
@@ -908,6 +924,8 @@ BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
     BOOL result=u32_input_setting(key,value,flags);
     return result;
   }
+  if (action==59 || action==51 || action==53 || action==55 || action==61)
+    return acc_shared(action,param,out,flags);
   if (action==56 || action==57 || action==62 || action==63 || action==65) {
     BOOL global=acc_global(action,param,out,flags);
     if(global==1 && (flags&2) && action!=56 && action!=62)

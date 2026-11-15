@@ -199,9 +199,17 @@ static int access_assign(struct access_settings *a, const char *key, const char 
         if (!hex_field(&v, 0x3u, &n[0]) || !comma(&v) || !dec_field(&v, ACC_TIMEOUT_MIN_MS / 1000, ACC_TIMEOUT_MAX_MS / 1000, &n[1]) || *v) return 0;
         a->timeout = n[0]; a->timeout_ms = n[1] * 1000u; return 1;
     }
+    if (!strcmp(key,"access_timeout_ms")) {
+        if(!dec_field(&v,0,UINT32_MAX,&n[0]) || *v)return 0;
+        a->timeout_ms=n[0];return 1;
+    }
     if (!strcmp(key, "access_general")) {
         if (!dec_field(&v, 0, 1, &n[0]) || !comma(&v) || !dec_field(&v, 0, 1, &n[1]) || !comma(&v) || !dec_field(&v, 0, ACC_POINTERS - 1, &n[2]) || *v) return 0;
         a->show_sounds = n[0]; a->status = n[1]; a->pointer = n[2]; return 1;
+    }
+    if (!strcmp(key, "access_indicator")) {
+        if (!dec_field(&v,0,1,&n[0]) || !comma(&v) || !dec_field(&v,1,3,&n[1]) || *v) return 0;
+        a->status_floating=n[0];a->status_size=n[1];return 1;
     }
     if (!strcmp(key, "access_magnifier")) {
         if (!dec_field(&v, 0, 1, &n[0]) || !comma(&v) || !dec_field(&v, ACC_MAG_LEVEL_MIN, ACC_MAG_LEVEL_MAX, &n[1]) || !comma(&v) ||
@@ -446,14 +454,15 @@ static int access_lines(const struct access_settings *a, char *out, size_t size)
 {
     return snprintf(out, size,
         "access_sticky=%x\naccess_filter=%x,%u,%u,%u,%u\naccess_toggle=%x\naccess_mouse=%x,%u,%u,%u\naccess_sentry=%x,%u\naccess_sentry_dos=%u\n"
-        "access_timeout=%x,%u\naccess_general=%u,%u,%u\naccess_magnifier=%u,%u,%u,%u,%u,%u\naccess_serial=%x,%u,%u\n",
+        "access_timeout=%x,%u\naccess_general=%u,%u,%u\naccess_magnifier=%u,%u,%u,%u,%u,%u\naccess_serial=%x,%u,%u\naccess_indicator=%u,%u\naccess_timeout_ms=%u\n",
         (unsigned)(a->sticky & 0x1ffu), (unsigned)(a->filter & 0x107fu), (unsigned)a->filter_wait, (unsigned)a->filter_delay,
         (unsigned)a->filter_repeat, (unsigned)a->filter_bounce, (unsigned)(a->toggle & 0x3fu), (unsigned)(a->mouse & 0xffu),
         (unsigned)a->mouse_max, (unsigned)a->mouse_time, (unsigned)a->mouse_ctrl, (unsigned)(a->sentry & 7u),
         (unsigned)a->sentry_effect, (unsigned)a->sentry_dos, (unsigned)(a->timeout & 3u), (unsigned)(a->timeout_ms / 1000u), (unsigned)!!a->show_sounds,
         (unsigned)!!a->status, (unsigned)a->pointer, (unsigned)!!a->mag_on, (unsigned)a->mag_level, (unsigned)a->mag_follow,
         (unsigned)!!a->mag_invert, (unsigned)a->mag_dock, (unsigned)a->mag_percent,
-        (unsigned)(a->serial & 7u), (unsigned)a->serial_port, (unsigned)a->serial_baud);
+        (unsigned)(a->serial & 7u), (unsigned)a->serial_port, (unsigned)a->serial_baud, (unsigned)!!a->status_floating,
+        (unsigned)(a->status_size>=1 && a->status_size<=3 ? a->status_size : 1), (unsigned)a->timeout_ms);
 }
 int cfg_parse(struct ciuki_settings *s, const char *text, size_t length)
 {
@@ -867,16 +876,26 @@ int *cfg_input_field(struct ciuki_settings *s, unsigned key)
     case 15:return (int *)&s->access.show_sounds; case 16:return (int *)&s->access.sentry;
     case 17:return (int *)&s->access.sentry_effect; case 18:return (int *)&s->access.sentry_dos;
     case 19:return (int *)&s->access.serial; case 20:return (int *)&s->access.serial_port;
-    case 21:return (int *)&s->access.serial_baud; default:return NULL;
+    case 21:return (int *)&s->access.serial_baud;
+    case 22:return (int *)&s->access.sticky; case 23:return (int *)&s->access.filter;
+    case 24:return (int *)&s->access.filter_wait; case 25:return (int *)&s->access.filter_delay;
+    case 26:return (int *)&s->access.filter_repeat; case 27:return (int *)&s->access.filter_bounce;
+    case 28:return (int *)&s->access.toggle; case 29:return (int *)&s->access.mouse;
+    case 30:return (int *)&s->access.mouse_max; case 31:return (int *)&s->access.mouse_time;
+    case 32:return (int *)&s->access.mouse_ctrl; case 33:return (int *)&s->access.timeout;
+    case 34:return (int *)&s->access.timeout_ms; default:return NULL;
     }
 }
 int cfg_input_set(struct ciuki_settings *s, unsigned key, unsigned value)
 {
     static const unsigned maximum[]={0,CFG_KEYS_COUNT-1,3,31,1200,1,7,101,CFG_POINTER_BUILTINS-1,20,5000,2,CIUKI_LAYOUT_ALL,CFG_KEYS_COUNT-1,1,
-        1,7,ACC_SS_MAX,3,7,4,19200};
+        1,7,ACC_SS_MAX,3,7,4,19200,511,0x107f,20000,20000,20000,20000,63,255,360,5000,32,3,0xffffffffu};
     int *p=cfg_input_field(s,key);
     if (!p || value>maximum[key] || (key==9 && !value)) return -1;
     if ((key==18 && value==1) || (key==20 && !value) || (key==21 && !sk_baud_valid(value))) return -1;
+    if(key==23 && (value&~0x107fu))return -1;
+    if ((key==30 && value<10) || (key==31 && value<1000) || (key==32 && !value)) return -1;
+    if (key==22 || key==23 || key==28 || key==29) value|=ACC_AVAILABLE;
     if (key==16 || key==19) value|=ACC_AVAILABLE;   /* SSF_AVAILABLE, SERKF_AVAILABLE: read-only, always set */
     if ((key==1 || key==13) && !(s->keyboard_mask&(1u<<value))) return -1;
     if (key==12 && (!value || !(value&(1u<<s->keyboard)) || !(value&(1u<<s->keyboard_default)))) return -1;

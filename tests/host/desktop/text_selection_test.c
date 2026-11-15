@@ -96,6 +96,11 @@ static void edits(const char *folder)
     du_init(&ui,pixels,400,300);
     struct du_widget *w=du_add(&ui,DU_EDIT,1,(struct du_rect){10,30,280,24},"alpha beta, caf\xc3\xa9");
     du_focus(&ui,1);
+    key(DU_KEY_HOME,0);key(DU_KEY_RIGHT,DU_CTRL);assert(w->cursor==6 && w->anchor==6);
+    key(DU_KEY_RIGHT,DU_CTRL|DU_SHIFT);assert(w->cursor==10 && w->anchor==6);
+    key(DU_KEY_END,0);key(DU_KEY_LEFT,DU_CTRL);assert(w->cursor==12);
+    key(DU_KEY_LEFT,DU_CTRL|DU_SHIFT);assert(w->cursor==10 && w->anchor==12);
+    key(DU_KEY_END,0);key(DU_KEY_RIGHT,DU_CTRL);assert(w->cursor==strlen(w->text));
     int x=15+du_text_width("alpha ")+3;
     click(x,40); click(x,40); assert(w->anchor==6 && w->cursor==10);
     frame(folder,"selection-field-word");

@@ -350,6 +350,7 @@ struct du_widget {
      * run of letters to the item starting with the run). own_find leaves the keys to the application. */
     int own_find;
     char find[16]; unsigned find_len; uint64_t find_ns;
+    size_t text_limit;                     /* optional UTF-8 byte capacity, including NUL */
 };
 
 #define DU_ANCHOR_LEFT   1u
@@ -552,8 +553,9 @@ struct du_ui {
      * (widgets[] or dialog.items[]) and are cleared when they go away. */
     struct du_widget *combo_open;
     int combo_hot, combo_pressed;
-    struct { struct du_widget *w; uint64_t since, due; int visible, shown_x, shown_y;
-             struct du_rect box; char text[96]; } tip;
+    const char *(*item_tip)(struct du_ui *,const struct du_widget *,unsigned,void *);
+    struct { struct du_widget *w; uint64_t since, due; int visible, shown_x, shown_y, row;
+             struct du_rect box; char text[256]; } tip;
     struct { struct du_widget *w; uint64_t start; int dir, step; } repeat;
     struct { const struct du_widget *w; int kind; size_t cursor, anchor; char text[DU_TEXT_MAX]; } undo;
     /* Optional logical caret for the focused DU_CANVAS. The toolkit applies

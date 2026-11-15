@@ -11,6 +11,8 @@ enum { DF_NONE, DF_REFRESH, DF_FOLDER, DF_TEXT, DF_BITMAP, DF_RENAME, DF_DELETE,
 #include "file_item.h"
 struct desk_folder {
     struct fm_model model;
+    char summary_path[FM_PATH],summary_text[256];struct fm_meta summary_meta;
+    int hide_infotips;
     struct fm_job job;
     struct files_transfer *transfer;
     struct fm_model result;

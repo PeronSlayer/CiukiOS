@@ -270,8 +270,14 @@ used meanwhile is not undone; it re-reads the file once a second and shows the d
 `SystemParametersInfo` gets and sets STICKYKEYS, FILTERKEYS, TOGGLEKEYS, MOUSEKEYS, SOUNDSENTRY, HIGHCONTRAST and
 ACCESSTIMEOUT with the Microsoft validation (cbSize and uiParam, the BounceKeys exclusion, 20 s, MouseKeys ranges, no
 custom SoundSentry effect, reserved fields), and `GetSystemMetrics(SM_SHOWSOUNDS)` follows `SPI_SETSHOWSOUNDS`.
-fx-bc-acc1 makes SHOWSOUNDS, SOUNDSENTRY and SERIALKEYS system-wide (below); the other accessibility SPI values remain
-per process, except HIGHCONTRAST:
+SHOWSOUNDS, SOUNDSENTRY and SERIALKEYS are system-wide (fx-bc-acc1, below).
+fx-gaps-a also brokers STICKYKEYS, FILTERKEYS, TOGGLEKEYS, MOUSEKEYS and
+ACCESSTIMEOUT as complete atomic records. Setters validate before publishing;
+GETs read the shared desktop snapshot, and the input engine follows that policy.
+SPIF_UPDATEINIFILE controls persistence; transient values do not overwrite the
+saved preference. SPIF_SENDCHANGE publishes the matching SPI action to clients.
+Extended values 22–34 require DESK_INPUT_ACCESS opt-in, preserving old snapshots.
+For HIGHCONTRAST:
 fx-hicontrast supplies the desktop flag/name and colours, with colour/setting
 notifications through the desktop channel. ANSI and Unicode GET return a
 system-owned scheme-name pointer, as the structure has no buffer-length field.
@@ -352,10 +358,27 @@ Rows 31 to 34 of `docs/design/desktop-rendering-architecture.md`; every one is t
    (`access_general` pointer index) when it lands.
 6. **Hot-key confirmation** is Yes/No, not Windows 98's OK/Cancel/Settings.
 
-## Not done (listed in the report)
+## fx-gaps-a status and event clients
 
-Saving Wizard settings to `.acw` files; extra-large pointers; animated pointers; a system-wide Win32 view of
-STICKYKEYS, FILTERKEYS, TOGGLEKEYS, MOUSEKEYS and ACCESSTIMEOUT (ShowSounds, SoundSentry and SerialKeys are
-system-wide since fx-bc-acc1, High Contrast since fx-hicontrast);
-filtering of full-screen DOS sessions; free-floating status indicator window; per-user settings; QEMU and T23
-evidence (not run, by the rules of this task).
+Accessibility Options > General selects an optional movable status window and
+Small/Medium/Large sizes, persisted as `access_indicator=<floating>,<size>`.
+The window paints the same live modifier/button state as the tray, creates without
+taking keyboard focus, and follows size changes. Closing it returns to tray feedback.
+`access_timeout_ms` preserves exact SPI timeout values alongside the older seconds key.
+
+USER WinEvents publish through authenticated desktop connections. Out-of-context
+callbacks remain in their registering process and run from that thread's message
+retrieval, in publication order. Process/thread filters, skip-own options and
+unhook cancellation apply before callbacks. Local in-context callbacks remain
+synchronous; cross-process DLL injection is outside this change. See
+[fx-gaps-a validation](../validation/fx-gaps-a.md) for primary sources and host evidence.
+
+## Remaining qualification
+
+Extra-large/animated pointer variants and filtering of full-screen DOS sessions
+retain their existing qualification boundary. The original G25 report did not run
+QEMU/T23 evidence; this change also runs host tests only. Its ABI, G18 and layout
+functional assertions pass, but LeakSanitizer completion requires the lead's
+unsandboxed test environment. The existing HIGHCONTRAST SET limitation described
+above is unchanged. Wizard/settings-file and per-user capabilities have their
+separate evidence in the current basics audit; the old G25 absence list is superseded.

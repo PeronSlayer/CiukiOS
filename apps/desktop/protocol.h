@@ -199,7 +199,7 @@ enum desk_v3_opcode {
     DESK_V3_SHELL_READY = 112 /* 104..111 belong to the shared v2 opcode space */
 };
 /* G12: shared settings, v2/v3; no fds. Request: key (0=query), value,
- * flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 14 u32 values, changed key, flags.
+ * flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 21 legacy values or 34 with DESK_INPUT_ACCESS, then changed key and flags.
  * V3 optionally appends serial, part (0..3), and a quarter of the binary appearance.
  * All parts share a serial; all-zero bytes select defaults.
  * A key-0 query with DESK_INPUT_APPEARANCE opts the connection into this
@@ -213,7 +213,9 @@ enum desk_v3_opcode {
  * use request 0. Appended after main's existing clipboard and limits opcodes (80–82). */
 #define DESK_INPUT_SETTINGS 83u
 #define DESK_INPUT_STATE 84u
-#define DESK_INPUT_VALUES 21u   /* fx-bc-acc1: 15..21 are the accessibility SPI records (AC-3, AC-6) */
+#define DESK_INPUT_LEGACY_VALUES 21u
+#define DESK_INPUT_VALUES 34u
+#define DESK_INPUT_ACCESS 8u /* query opt-in to accessibility values 22..34 */
 #define DESK_INPUT_APPEARANCE 4u
 #define DESK_APPEARANCE_PARTS 4u
 #define DESK_APPEARANCE_PART_BYTES 88u
@@ -224,7 +226,21 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
     /* fx-bc-acc1: SPI_SETSHOWSOUNDS, SPI_SETSOUNDSENTRY (dwFlags, iWindowsEffect, iFSTextEffect) and
      * SPI_SETSERIALKEYS (dwFlags, port 1..4, iBaudRate) are system-wide and persist with SPIF_UPDATEINIFILE. */
     DESK_INPUT_SHOW_SOUNDS, DESK_INPUT_SENTRY, DESK_INPUT_SENTRY_EFFECT, DESK_INPUT_SENTRY_DOS,
-    DESK_INPUT_SERIAL, DESK_INPUT_SERIAL_PORT, DESK_INPUT_SERIAL_BAUD };
+    DESK_INPUT_SERIAL, DESK_INPUT_SERIAL_PORT, DESK_INPUT_SERIAL_BAUD,
+    /* Atomic accessibility records: flags first, followed by their timings.
+     * Extended SET carries additional contiguous values after the 12-byte prefix. */
+    DESK_INPUT_STICKY, DESK_INPUT_FILTER, DESK_INPUT_FILTER_WAIT, DESK_INPUT_FILTER_DELAY,
+    DESK_INPUT_FILTER_REPEAT, DESK_INPUT_FILTER_BOUNCE, DESK_INPUT_ACCESS_TOGGLE,
+    DESK_INPUT_MOUSE_KEYS, DESK_INPUT_MOUSE_MAX, DESK_INPUT_MOUSE_TIME, DESK_INPUT_MOUSE_CTRL,
+    DESK_INPUT_TIMEOUT, DESK_INPUT_TIMEOUT_MS };
+/* Active Accessibility broker (v3 connection scope, no descriptors).
+ * SUBSCRIBE: enabled u32; PUBLISH/EVENT: event, hwnd, object, child, tid,
+ * timestamp, pid. PUBLISH pid is ignored and authenticated by the server.
+ * EVENT is delivered in publication order; callbacks run in the receiver's
+ * registering thread when it retrieves messages, never in the emitter. */
+#define DESK_ACCESS_SUBSCRIBE 113u
+#define DESK_ACCESS_PUBLISH 114u
+#define DESK_ACCESS_EVENT 115u
 #define DESK_NATIVE_TOPMOST 1u
 #define DESK_NATIVE_TOPMOST_MENU 2u
 #define DESK_NATIVE_FLAGS 3u
@@ -657,6 +673,7 @@ struct desk_packet {
     struct ciuki_desktop_placement placement;
     uint32_t placement_version;
     uint32_t owned; /* fx-owned-dialogs: v2 header byte 3, the owned window (0 the main window) */
+    uint32_t access_event[7];
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 /* fx-notify: one native notification as DESK_NOTIFY messages (HEAD,

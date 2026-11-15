@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * List view (Details, Large Icons, Small Icons, List, Thumbnails) and tree view. */
 #include "internal.h"
+#include "../desktop/utf8_match.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -604,26 +605,23 @@ static void select_event(struct du_ui *u, struct du_widget *w, int index, int ke
     du_emit(u, (struct du_event){.type = DU_EV_SELECT, .id = w->id, .index = index, .keyboard = (unsigned)keyboard, .key = key});
 }
 
-static int find_lower(int ch) { return ch >= 'A' && ch <= 'Z' ? ch + 32 : ch; }
-static int find_match(const struct du_widget *w, unsigned i)
+static int find_match(const struct du_widget *w,unsigned i)
 {
-    const char *t = w->items[i].text[0];
-    if (!t) return 0;
-    for (unsigned k = 0; k < w->find_len; k++)
-        if (!t[k] || find_lower((unsigned char)t[k]) != find_lower((unsigned char)w->find[k])) return 0;
-    return 1;
+    const char *text=w->items[i].text[0];
+    return text && ciuki_match_prefix(text,w->find,w->find_len);
 }
 /* Windows 98 list type-ahead: a quick run of characters selects the first item that starts with the run (from
  * the active item on); one repeated letter cycles through the items starting with it. Returns the item or -1. */
 static int list_find(struct du_ui *u, struct du_widget *w, unsigned ch)
 {
-    if (u->now - w->find_ns > 1000000000ull || w->find_len >= sizeof(w->find) - 1) w->find_len = 0;
-    w->find_ns = u->now;
-    w->find[w->find_len++] = (char)ch;
-    unsigned saved = w->find_len;
-    int cycle = 1;
-    for (unsigned k = 1; k < w->find_len; k++) if (find_lower((unsigned char)w->find[k]) != find_lower((unsigned char)w->find[0])) cycle = 0;
-    if (cycle) w->find_len = 1;
+    char encoded[5];unsigned bytes=ciuki_input_utf8(ch,encoded);
+    if (!bytes) return -1;
+    if (u->now-w->find_ns>1000000000ull || w->find_len+bytes>=sizeof(w->find)) w->find_len=0;
+    w->find_ns=u->now;
+    memcpy(w->find+w->find_len,encoded,bytes);w->find_len+=bytes;w->find[w->find_len]=0;
+    unsigned saved=w->find_len;
+    w->find_len=(unsigned)ciuki_match_repeated(w->find,w->find_len);
+    int cycle=w->find_len==bytes;
     unsigned start = w->active + (cycle ? 1 : 0);
     int found = -1;
     for (unsigned n = 0; n < w->count && found < 0; n++) {
@@ -660,7 +658,7 @@ int du_list_key(struct du_ui *u, struct du_widget *w, unsigned code)
     if (!w->count) return 0;
     if (!w->own_find && !(u->modifiers & (DU_CTRL | DU_ALT))) {
         unsigned ch = u->input_text_ready && u->input_text_count ? u->input_text[0] : du_key_char(u, code);
-        if (ch > 32 && ch < 127) {
+        if (ch > 32 && ch != 127 && ch<=0x10ffff) {
             int hit = list_find(u, w, ch);
             if (hit >= 0) { w->active = (unsigned)hit; du_list_ensure(w, w->active); select_event(u, w, hit, 1, code); }
             return 1;

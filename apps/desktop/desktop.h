@@ -145,7 +145,9 @@ struct desk_client {
     unsigned cursor, native_flags;
     /* V3 child slots share the transport's fd but never receive/close it. */
     unsigned v3_peer, v3_id, v3_generation, v3_style, v3_scale;
+    int v3_input_access;
     int v3_appearance; /* negotiated resident appearance snapshots */
+    unsigned access_events; /* authenticated connection subscription */
     uint32_t gl_present_request; /* result waits for completed compositor frame */
     unsigned play_dirty,play_drawn; /* selected observer only, no per-frame output */
     uint32_t v3_win32_tid; /* copied WIN32_HWND identity; activation counterpart */
@@ -666,7 +668,8 @@ struct desktop {
     unsigned pointer_trail_count;
     unsigned layout_alt, layout_shift, layout_ctrl, layout_right_alt, layout_chord, text_dead;
     unsigned text_scan, text_caps, text_routed;
-    uint32_t input_saved[DESK_INPUT_VALUES], input_volatile_mask;
+    uint32_t input_saved[DESK_INPUT_VALUES];
+    uint64_t input_volatile_mask;
     unsigned input_change_key,input_change_flags;
     unsigned shell_caret_hidden;uint64_t shell_caret_next;
     uint32_t cursor_under[64*64]; struct desk_box cursor_box;
@@ -1077,6 +1080,7 @@ int desk_launch_game(struct desktop *, int index, const char *kernel);
 void desk_game_properties(struct desktop *,unsigned game);
 void desk_game_data_result(struct desktop *,unsigned game,unsigned op,int error,const struct ciuki_dosvm_command *);
 int desk_shell_click(struct desktop *);
+void desk_route_text(struct desktop *, unsigned);
 void desk_route_key(struct desktop *, int code, int value);
 void desk_shell_draw(struct desktop *, struct desk_box);
 void desk_damage_add(struct desk_damage *, struct desk_box, uint32_t, uint32_t);

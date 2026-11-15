@@ -400,6 +400,7 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
     while (u32_sent()) {
     }
   u32_pump();
+  u32_winevent_dispatch();
   u32_mark();
   DWORD windows[U32_WINDOWS], count = 0;
   BOOL hardware = 0;

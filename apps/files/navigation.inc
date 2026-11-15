@@ -73,6 +73,22 @@ static int nav_path(char *out,size_t cap)
         snprintf(out,cap,"/system/settings/files.navigation");
     return n<0 || (size_t)n>=cap ? -ENAMETOOLONG : 0;
 }
+int fm_navigation_infotips(const struct fm_vfs *fs)
+{
+    char path[FM_PATH];unsigned char header[20];unsigned used=0;
+    if(nav_path(path,sizeof(path)) || !fs->open || !fs->read || !fs->close)return 1;
+    int fd=fs->open(fs->ctx,path,0);if(fd<0)return 1;
+    while(used<sizeof(header)) {
+        int n=fs->read(fs->ctx,fd,header+used,(unsigned)sizeof(header)-used);
+        if(n==-EINTR)continue;
+        if(n<=0 || (unsigned)n>sizeof(header)-used)break;
+        used+=(unsigned)n;
+    }
+    fs->close(fs->ctx,fd);
+    if(used!=sizeof(header) || (memcmp(header,"CIUKNAV2",8) && memcmp(header,"CIUKNAV3",8)) ||
+        !FM_NAVIGATION_FLAGS_VALID(nav_get(header+16)))return 1;
+    return !(nav_get(header+16)&FM_HIDE_INFOTIPS);
+}
 static int nav_string(const unsigned char *p)
 { return memchr(p,0,FM_PATH) && (!p[0] || p[0]=='/' || !strcmp((const char *)p,FM_RECYCLE)); }
 int fm_navigation_load(const struct fm_vfs *f,struct fm_navigation *n)

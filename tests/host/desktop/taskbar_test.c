@@ -7,6 +7,7 @@
 #include "fake.h"
 #include "replay_base.h"
 #include <deskui.h>
+#include "../../../apps/desktop/folder.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -828,8 +829,68 @@ static void ux1_shell(void)
     clean();
     puts("PASS fx-bc-ux1 shell: CiukiOS Update in Start and Settings, Windows+E Explorer, My Computer and Recycle Bin menus");
 }
+static void gaps_input(void)
+{
+    setup();
+    assert(d.sh.icon_count>0);
+    struct desk_box icon=d.sh.icons[0].box;
+    unsigned launches=launch_count;
+    key(DU_KEY_LSHIFT,1);left(icon.x+icon.w/2,icon.y+16);left(icon.x+icon.w/2,icon.y+16);key(DU_KEY_LSHIFT,0);
+    assert(launch_count>launches && !strcmp(launched,"files"));
+    assert(!strcmp(launched_arg,"--explore Computer"));
+    d.sh.folder=calloc(1,sizeof(*d.sh.folder));assert(d.sh.folder);d.sh.folder->editing=-1;
+    d.sh.icon_selected=0;tap(DU_KEY_F2);assert(d.sh.icon_editing==0);
+    d.sh.cfg.keyboard=CFG_KEYS_IT;tap(0x1a);assert(!strcmp(d.sh.icon_edit,"è"));
+    tap(DU_KEY_BACKSPACE);assert(!d.sh.icon_edit[0]);tap(0x27);assert(!strcmp(d.sh.icon_edit,"ò"));
+    tap(DU_KEY_LEFT);assert(!d.sh.icon_edit_cursor);tap(DU_KEY_RIGHT);assert(d.sh.icon_edit_cursor==2);
+    tap(DU_KEY_ENTER);assert(!strcmp(d.sh.icons[0].label,"ò"));
+    char *settings=malloc(CFG_TEXT_MAX);struct ciuki_settings *loaded=malloc(sizeof(*loaded));assert(settings && loaded);
+    size_t length=cfg_format(&d.sh.cfg,settings,CFG_TEXT_MAX);cfg_defaults(loaded);assert(length && !cfg_parse(loaded,settings,length));
+    char label[64];assert(cfg_icon_label(loaded,"/Computer",label,sizeof(label)) && !strcmp(label,"ò"));
+    free(settings);free(loaded);
+    d.sh.icon_selected=1;d.now_ns+=2000000000ull;tap(0x27);assert(d.sh.icon_selected==0);
+    free(d.sh.folder);d.sh.folder=NULL;
+    int a=window_new(42,"ciuknote"),b=window_new(42,"ciuknote");
+    d.clients[b].owner_id=d.clients[a].window_id;d.clients[b].owned_sub=1;
+    desk_focus(&d,a);alt(KEY_F6);assert(d.focus==b);
+    alt(KEY_F6);assert(d.focus==a);
+    /* Numeric Alt reaches the native channel as committed Unicode, once. */
+    unsigned before=fake_sent;
+    key(DU_KEY_LALT,1);tap(0x52);tap(0x4f);tap(0x4f);tap(0x4b); /* 0114 = r */
+    key(DU_KEY_LALT,0);desk_flush(&d,a);
+    unsigned chars=0;
+    for(unsigned k=before;k<fake_sent;k++) {
+        struct desk_packet p;assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        if(p.opcode==DESK_KEY && p.event.type==CIUKI_INPUT_TEXT) {assert(p.event.code=='r' && p.event.source==2);chars++;}
+    }
+    assert(chars==1 && !d.sh.levels);
+    for(unsigned ansi=0;ansi<2;ansi++) {
+        before=fake_sent;
+        key(DU_KEY_LALT,1);if(ansi)tap(0x52);tap(0x4f);tap(0x50);tap(0x48);key(DU_KEY_LALT,0);desk_flush(&d,a);
+        unsigned found=0;
+        for(unsigned k=before;k<fake_sent;k++) {struct desk_packet p;assert(desk_parse(&fake_messages[k],0,NULL,&p));
+            if(p.opcode==DESK_KEY && p.event.type==CIUKI_INPUT_TEXT) {assert(p.event.code==(ansi ? 0x20ac : 0xc7));found++;}}
+        assert(found==1);
+    }
+    before=fake_sent;
+    key(DU_KEY_LALT,1);tap(0x4f);tap(0x48);event(CIUKI_INPUT_RESYNC,0,0,0);key(DU_KEY_LALT,0);desk_flush(&d,a);
+    for(unsigned k=before;k<fake_sent;k++) {struct desk_packet p;assert(desk_parse(&fake_messages[k],0,NULL,&p));assert(p.opcode!=DESK_KEY || p.event.type!=CIUKI_INPUT_TEXT);}
+    d.clients[a].version=DESK_V3_VERSION;desk_focus(&d,a);alt(DU_KEY_SPACE);assert(d.sh.levels);tap(DU_KEY_ESC);
+    d.clients[a].v3_win32_hwnd=101;alt(DU_KEY_SPACE);assert(!d.sh.levels);d.clients[a].v3_win32_hwnd=0;
+    d.clients[a].version=DESK_VERSION;
+    d.sh.cfg.access.sticky|=ACC_ON;d.sh.cfg.access.status_floating=1;d.sh.cfg.access.status_size=3;
+    desk_access_tick(&d);
+    int indicator=-1;for(int k=0;k<DESK_CLIENTS;k++)if(d.clients[k].internal==DESK_INTERNAL_ACCESS_STATUS)indicator=k;
+    assert(indicator>=0 && d.focus==a && d.clients[indicator].info.width==80);frame_matches("large floating accessibility status");
+    d.sh.cfg.access.status_size=1;desk_access_settings_changed(&d);assert(d.clients[indicator].info.width==48);frame_matches("small floating accessibility status");
+    desk_move(&d,indicator,123,140);assert(d.clients[indicator].frame.x==123);frame_matches("moved accessibility status");
+    desk_drop_client(&d,indicator);assert(!d.sh.cfg.access.status_floating);
+    clean();
+    puts("PASS fx-gaps-a raw Alt+numpad, resync cancellation, owned Alt+F6 and USER system-menu routing");
+}
 int main(void)
 {
+    gaps_input();
     ux1_shell();
     topmost_bands();
     g20_all();

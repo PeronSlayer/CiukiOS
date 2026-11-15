@@ -29,7 +29,7 @@ enum {
     C_AC_WZ_COLOR0, C_AC_WZ_COLOR4 = C_AC_WZ_COLOR0 + 4, C_AC_WZ_POINTER0, C_AC_WZ_POINTER3 = C_AC_WZ_POINTER0 + 3,
     C_AC_WZ_YES0, C_AC_WZ_LAST_YES = C_AC_WZ_YES0 + 2 * 6 - 1, C_AC_WZ_TIMEOUT, C_AC_WZ_TIMEOUT_V, C_AC_WZ_SUMMARY,
     /* fx-bc-acc1 AC-7 round 2: wizard settings files (.acw) */
-    C_AC_WZ_SAVE, C_AC_ACW_SAVE_FILE, C_AC_ACW_CONFIRM
+    C_AC_WZ_SAVE, C_AC_ACW_SAVE_FILE, C_AC_ACW_CONFIRM, C_AC_STATUS_FLOAT, C_AC_STATUS_SIZE
 };
 enum { AC_KEYBOARD, AC_SOUND, AC_DISPLAY, AC_MOUSE, AC_GENERAL, AC_TABS };
 enum { AC_V_MAIN, AC_V_STICKY, AC_V_FILTER, AC_V_TOGGLE, AC_V_SENTRY, AC_V_CONTRAST, AC_V_MOUSE, AC_V_MAGNIFIER, AC_V_SERIAL,
@@ -373,13 +373,19 @@ static void ac_build_main(struct cp_app *a)
         ac_check(a, C_AC_TIMEOUT_ON, 32, 60, 500, _("Turn off accessibility features after &idle for:"), s->timeout, ACC_ATF_ON);
         ac_slider(a, C_AC_TIMEOUT_MIN, 48, 90, 300, 6, 0);
         add(a, DU_LABEL, C_AC_TIMEOUT_V, 360, 90, 120, 17, "");
-        add(a, DU_GROUP, 2101, 20, 148, 516, 84, _("Notification"));
+        add(a, DU_GROUP, 2101, 20, 148, 516, 112, _("Notification"));
         ac_check(a, C_AC_FEEDBACK, 32, 168, 500, _("Give warning when turning a feature off by the time-out"), s->timeout, ACC_ATF_FEEDBACK);
         ac_check(a, C_AC_STATUS_ON, 32, 192, 500, _("Show &status indicator on screen"), s->status ? ACC_ON : 0, ACC_ON);
-        add(a, DU_GROUP, 2102, 20, 240, 516, 88, _("SerialKey devices"));
-        ac_check(a, C_AC_SERIAL, 32, 260, 380, _("Support &SerialKey devices"), s->serial, ACC_ON);
-        ac_note(a, C_AC_NOTE1, 32, 284, 390, _("SerialKey devices allow alternative access to keyboard and mouse features."));
-        fit(add(a, DU_BUTTON, C_AC_SERIAL_SET, 436, 266, 88, 24, _("Se&ttings...")));
+        ac_check(a,C_AC_STATUS_FLOAT,32,216,300,_("Show in a &floating window"),s->status_floating ? ACC_ON : 0,ACC_ON);
+        a->ac_items[0]=(struct du_item){.text={_("Small")}};
+        a->ac_items[1]=(struct du_item){.text={_("Medium")}};
+        a->ac_items[2]=(struct du_item){.text={_("Large")}};
+        w=add(a,DU_COMBO,C_AC_STATUS_SIZE,360,216,164,22,"");
+        w->items=a->ac_items;w->count=3;w->active=s->status_size>=1 && s->status_size<=3 ? s->status_size-1 : 0;
+        add(a, DU_GROUP, 2102, 20, 264, 516, 64, _("SerialKey devices"));
+        ac_check(a, C_AC_SERIAL, 32, 282, 380, _("Support &SerialKey devices"), s->serial, ACC_ON);
+        ac_note(a, C_AC_NOTE1, 32, 306, 390, _("SerialKey devices allow alternative access to keyboard and mouse features."));
+        fit(add(a, DU_BUTTON, C_AC_SERIAL_SET, 436, 284, 88, 24, _("Se&ttings...")));
         fit(add(a, DU_BUTTON, C_AC_WIZ_START, 20, 336, 200, 24, _("Accessibility &Wizard...")));
         break;
     }
@@ -726,6 +732,9 @@ static int ac_event(struct cp_app *a, const struct du_event *e)
         return 1;
     case C_AC_FEEDBACK: if (change) { ac_flag(&s->timeout, ACC_ATF_FEEDBACK, on); ac_save(a); } return 1;
     case C_AC_STATUS_ON: if (change) { s->status = on; ac_save(a); } return 1;
+    case C_AC_STATUS_FLOAT: if(change) {s->status_floating=on;ac_save(a);} return 1;
+    case C_AC_STATUS_SIZE:
+        if(e->type==DU_EV_SELECT && e->index>=0 && e->index<3) {s->status_size=(unsigned)e->index+1;ac_save(a);} return 1;
     case C_AC_SERIAL: if (change) { ac_flag(&s->serial, ACC_ON, on); ac_save(a); } return 1;
     case C_AC_SERIAL_SET: if (e->type == DU_EV_ACTIVATE) ac_goto(a, AC_V_SERIAL); return 1;
     case C_AC_WIZ_START: if (e->type == DU_EV_ACTIVATE) ac_wiz_open(a); return 1;

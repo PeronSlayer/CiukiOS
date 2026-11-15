@@ -585,7 +585,8 @@ void du_edit_insert(struct du_widget *w, const char *s)
 {
     size_t a = sel_lo(w), b = sel_hi(w), len = strlen(w->text), n = 0;
     while (s[n] && s[n] != '\n' && s[n] != '\r') n++;
-    if (len - (b - a) + n >= sizeof(w->text)) return;
+    size_t limit=w->text_limit && w->text_limit<sizeof(w->text) ? w->text_limit : sizeof(w->text);
+    if (len - (b - a) + n >= limit) return;
     memmove(w->text + a + n, w->text + b, len - b + 1);
     memcpy(w->text + a, s, n);
     w->cursor = w->anchor = a + n;
@@ -615,6 +616,12 @@ void du_edit_press(struct du_widget *w, int x, int extend)
     if (!extend) w->anchor = at;
 }
 
+static int edit_word_class(unsigned char ch)
+{
+    if (ch==' ' || ch=='\t' || ch=='\r' || ch=='\n') return 0;
+    return ch>=128 || (ch>='a' && ch<='z') || (ch>='A' && ch<='Z') ||
+        (ch>='0' && ch<='9') || ch=='_' ? 1 : 2;
+}
 int du_edit_key(struct du_ui *u, struct du_widget *w, unsigned code)
 {
     if (w->disabled) return 0;
@@ -646,7 +653,20 @@ int du_edit_key(struct du_ui *u, struct du_widget *w, unsigned code)
         }
     } else if (ctrl && code == 0x2f) du_edit_insert(w, du_clipboard_get());
     else if (code == DU_KEY_LEFT || code == DU_KEY_RIGHT) {
-        if (!shift && w->cursor != w->anchor) w->cursor = code == DU_KEY_LEFT ? sel_lo(w) : sel_hi(w);
+        if (ctrl) {
+            size_t at=w->cursor;
+            if (code==DU_KEY_LEFT) {
+                while (at && !edit_word_class((unsigned char)w->text[du_utf8_prev(w->text,at)])) at=du_utf8_prev(w->text,at);
+                int cls=at ? edit_word_class((unsigned char)w->text[du_utf8_prev(w->text,at)]) : 0;
+                while (at && edit_word_class((unsigned char)w->text[du_utf8_prev(w->text,at)])==cls) at=du_utf8_prev(w->text,at);
+            } else {
+                int cls=at<len ? edit_word_class((unsigned char)w->text[at]) : 0;
+                if (cls) while (at<len && edit_word_class((unsigned char)w->text[at])==cls) at=du_utf8_next(w->text,at);
+                while (at<len && !edit_word_class((unsigned char)w->text[at])) at=du_utf8_next(w->text,at);
+            }
+            w->cursor=at;
+        }
+        else if (!shift && w->cursor != w->anchor) w->cursor = code == DU_KEY_LEFT ? sel_lo(w) : sel_hi(w);
         else w->cursor = code == DU_KEY_LEFT ? du_utf8_prev(w->text, w->cursor) : du_utf8_next(w->text, w->cursor);
         if (!shift) w->anchor = w->cursor;
     } else if (code == DU_KEY_HOME || code == DU_KEY_END || code == DU_KEY_UP || code == DU_KEY_DOWN) {
@@ -2087,7 +2107,16 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
         key_down(u, code);u->input_text_ready=0;
         return;
     }
-    if (e->type == CIUKI_INPUT_TEXT) return; /* text derives from KEY events plus Shift/Caps */
+    if (e->type == CIUKI_INPUT_TEXT) {
+        /* Ordinary text derives from KEY events. Committed numeric Alt and
+         * injected Unicode have no printable key edge to derive from. */
+        if (e->source==2 && e->code>=32 && e->code!=127 && e->code<=0x10ffff &&
+            !(e->code>=0xd800 && e->code<=0xdfff)) {
+            u->input_text_ready=1; u->input_text_count=1; u->input_text[0]=(unsigned)e->code;
+            u->input_dead=0; key_down(u,0); u->input_text_ready=0;
+        }
+        return;
+    }
     if (e->type == CIUKI_INPUT_WHEEL) {
         du_tip_hide(u);
         if (u->combo_open) { du_combo_overlay_wheel(u,e->value); return; }

@@ -44,6 +44,11 @@ static void route(struct desktop *d, int i, unsigned op, const struct ciuki_inpu
     struct ciuki_message m;
     desk_event_message(&m, op, e); desk_queue(d, i, &m);
 }
+void desk_route_text(struct desktop *d, unsigned ch)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_TEXT,.source=2,.code=(int)ch,.monotonic_ns=d->now_ns};
+    route(d,d->focus,DESK_KEY,&e);
+}
 /* A key edge the shell held back (Alt) and now delivers to the focus. */
 void desk_route_key(struct desktop *d, int code, int value)
 {
@@ -504,6 +509,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
         break;
     }
     case CIUKI_INPUT_RESYNC:
+        d->sh.alt_digits=0;
         d->pointer_resync=1;
         (void)desk_pointer_sync(d); /* before any following motion in this batch */
         d->logon_query = 1;   /* sec-user-03: activation after the secure console; ask LOGON */

@@ -169,7 +169,7 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
         (async_keys[165]&128 || ((async_keys[17]&128) && (async_keys[18]&128)) ? CIUKI_KEYMAP_ALTGR : 0) |
         (async_keys[20]&1 ? CIUKI_KEYMAP_CAPS : 0);
     unsigned ch=(unsigned)e->code;
-    BOOL paired=t->key_window && u32_root(u32_window(t->key_window))==root;
+    BOOL paired=e->source!=2 && t->key_window && u32_root(u32_window(t->key_window))==root;
     unsigned scan=paired ? t->key_scan : 0;
     BOOL printable=(scan>=2 && scan<=0x0d) || (scan>=0x10 && scan<=0x1b) ||
         (scan>=0x1e && scan<=0x29) || (scan>=0x2b && scan<=0x35) ||

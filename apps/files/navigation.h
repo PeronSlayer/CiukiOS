@@ -17,9 +17,9 @@ enum { FM_HIDE_TREE=1, FM_HIDE_TOOLBAR=2, FM_HIDE_ADDRESS=4, FM_HIDE_STATUS=8,
        FM_HIDE_LABELS=16, FM_SHOW_MAP_DRIVE=32,
        FM_BAR_FOLDERS=0, FM_BAR_FAVORITES=64, FM_BAR_HISTORY=128, FM_BAR_MASK=192,
        /* fx-bc-fm1 round 2: View > Toolbars > Links. */
-       FM_SHOW_LINKS=256 };
+       FM_SHOW_LINKS=256, FM_HIDE_INFOTIPS=512 };
 /* Valid persisted flags: every bit above, any Explorer Bar but the unused fourth. */
-#define FM_NAVIGATION_FLAGS_VALID(h) (!((h)&~511u) && ((h)&FM_BAR_MASK)!=FM_BAR_MASK)
+#define FM_NAVIGATION_FLAGS_VALID(h) (!((h)&~1023u) && ((h)&FM_BAR_MASK)!=FM_BAR_MASK)
 /* fx-bc-fm1 round 2: the History bar's dated visits (Internet Explorer's
  * History: folders and documents opened, one entry per item and day, kept
  * FM_HISTORY_DAYS days, the Internet Options default). Newest first. */
@@ -43,6 +43,7 @@ void fm_history_visit(struct fm_navigation *, const char *, int document, int64_
 /* Local day number of `when` (days since 1970-01-01 of the local date) and
  * its weekday (0 Sunday). */
 long fm_local_day(int64_t when, int *weekday);
+int fm_navigation_infotips(const struct fm_vfs *); /* worker-side shared Folder/Desktop preference */
 int fm_navigation_load(const struct fm_vfs *, struct fm_navigation *);
 int fm_navigation_save(const struct fm_vfs *, const struct fm_navigation *);
 int fm_complete(const struct fm_model *, const char *, struct fm_completions *);

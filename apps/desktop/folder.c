@@ -1,4 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
+#include "../files/object_summary.h"
+#include "../files/navigation.h"
 #include "../files/link_recovery.h"
 /* SPDX-License-Identifier: MIT
  * Explicit Files operations and incremental jobs; idle polls run on a worker. */
@@ -163,9 +165,10 @@ struct folder_worker {
     struct desktop *desktop;
     pthread_mutex_t lock; pthread_cond_t changed; pthread_t thread;
     struct fm_model snapshot, result;
+    struct fm_summary_job *summary_pending,*summary_done;
     uint16_t index[DESK_FOLDER_POLL_SLOTS];
     unsigned revision;
-    int pending, busy, ready, stopping, error, different;
+    int pending, busy, ready, stopping, error, different, hide_infotips;
     int bin_full, migrated; uint32_t fixed;   /* G2: the Recycle Bin icon's state, read beside the folder */
     struct desk_file_item container;
     struct desk_union *merged;                 /* sec-user-05: the per-user Desktop is made here once */
@@ -732,8 +735,13 @@ static void *folder_poll_worker(void *arg)
     pthread_mutex_lock(&w->lock);
     for (;;) {
         folder_activity(w,"mailbox-wait");
-        while (!w->pending && !w->stopping) pthread_cond_wait(&w->changed,&w->lock);
+        while (!w->pending && !w->summary_pending && !w->stopping) pthread_cond_wait(&w->changed,&w->lock);
         if (w->stopping) break;
+        if(!w->pending && w->summary_pending) {
+            struct fm_summary_job *job=w->summary_pending;w->summary_pending=NULL;w->busy=1;
+            pthread_mutex_unlock(&w->lock);fm_summary_read(job);pthread_mutex_lock(&w->lock);
+            free(w->summary_done);w->summary_done=job;w->busy=0;continue;
+        }
         w->pending=0; w->busy=1;
         pthread_mutex_unlock(&w->lock);
         folder_activity(w,"directory-compare");
@@ -745,6 +753,7 @@ static void *folder_poll_worker(void *arg)
         }
         struct folder_check check={.model=&w->snapshot,.index=w->index};
         struct fm_vfs *fs=&w->snapshot.fs;
+        w->hide_infotips=!fm_navigation_infotips(fs);
         w->error=fs->list(fs->ctx,w->snapshot.path,FM_LIST_NAMES_ONLY,check_entry,&check);
         w->different=!w->error && (check.changed || check.count!=w->snapshot.count);
         if (!w->migrated) { (void)rb_migrate(fs); if (w->merged) (void)desk_union_ensure(w->merged); w->migrated=1; }
@@ -791,6 +800,7 @@ static void poll_stop(struct desk_folder *f)
     pthread_cond_signal(&w->changed); pthread_mutex_unlock(&w->lock);
     pthread_join(w->thread,NULL);
     pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->lock);
+    free(w->summary_pending);free(w->summary_done);
     fm_destroy(&w->snapshot); fm_destroy(&w->result); free(w); f->worker=NULL;
 }
 int desk_folder_busy(struct desktop *d)
@@ -807,6 +817,32 @@ const char *desk_folder_activity(const struct desktop *d)
     struct folder_worker *w=d && d->sh.folder ? d->sh.folder->worker : NULL;
     return w ? __atomic_load_n(&w->activity,__ATOMIC_ACQUIRE) : "unavailable";
 }
+static void folder_summary_service(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder;struct folder_worker *w=f ? f->worker : NULL;if(!w)return;
+    if(du_mailbox_trylock(&w->lock,&d->mailbox_retry))return;
+    struct fm_summary_job *done=w->summary_done;w->summary_done=NULL;
+    int busy=w->summary_pending!=NULL || w->busy;
+    pthread_mutex_unlock(&w->lock);
+    if(done) {
+        strcpy(f->summary_path,done->path);f->summary_meta=done->meta;
+        strcpy(f->summary_text,done->text);free(done);
+        d->sh.hover_since=d->now_ns;
+        desk_damage_add(&d->damage,(struct desk_box){0,0,d->width,d->height},d->width,d->height);
+    }
+    if(busy || f->hide_infotips || d->sh.hover_target<1027 || d->sh.hover_target>=1024+d->sh.icon_count)return;
+    unsigned row=(unsigned)d->sh.hover_target-1027;
+    if(row>=f->model.count || f->busy)return;
+    struct fm_entry *e=&f->model.entries[row];const char *ext=strrchr(e->name,'.');
+    if(e->meta.type!=FM_FILE || !ext || (strcasecmp(ext,".doc") && strcasecmp(ext,".xls") && strcasecmp(ext,".ppt")))return;
+    char path[FM_PATH];if(fm_entry_path(&f->model,row,path))return;
+    if(!strcmp(path,f->summary_path) && fm_summary_equal(&e->meta,&f->summary_meta))return;
+    struct fm_summary_job *job=calloc(1,sizeof(*job));if(!job)return;
+    job->fs=f->model.fs;job->meta=e->meta;strcpy(job->path,path);
+    if(du_mailbox_trylock(&w->lock,&d->mailbox_retry)){free(job);return;}
+    if(!w->summary_pending) {w->summary_pending=job;job=NULL;pthread_cond_signal(&w->changed);}
+    pthread_mutex_unlock(&w->lock);free(job);
+}
 static void poll_service(struct desktop *d)
 {
     struct desk_folder *f=d->sh.folder; struct folder_worker *w=f->worker;
@@ -814,6 +850,7 @@ static void poll_service(struct desktop *d)
     if (du_mailbox_trylock(&w->lock,&d->mailbox_retry)) return;
     struct fm_model *m=&f->model;
     if (w->ready && !folder_view_pinned(d,0)) {
+        f->hide_infotips=w->hide_infotips;
         if (w->bin_full!=f->bin_full && !f->busy) { f->bin_full=w->bin_full; desk_shell_bin_state(d,f->bin_full); }
         if (!w->error && w->different && w->revision==f->revision) {
             f->container=w->container;
@@ -913,7 +950,7 @@ void desk_folder_service(struct desktop *d)
     int command=f->command; f->command=DF_NONE; f->multi=0; f->command_flags=0;
     if (!command) {
         command_free(q);
-        if (!f->wizard && f->editing<0) poll_service(d);
+        if (!f->wizard && f->editing<0) {poll_service(d);folder_summary_service(d);}
         return;
     }
     f->revision++;

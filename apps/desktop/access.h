@@ -83,7 +83,8 @@ struct access_settings {
     uint32_t sentry_effect;       /* ACC_SS_* for windows and DOS windows */
     uint32_t timeout_ms;
     uint32_t show_sounds;
-    uint32_t status;              /* 1: the tray status indicator is shown */
+    uint32_t status;              /* status feedback is enabled */
+    uint32_t status_floating, status_size; /* separate window; scale 1..3 */
     uint32_t pointer;             /* ACC_POINTER_* */
     char scheme[ACC_SCHEME_MAX];  /* the high-contrast theme name */
     uint32_t mag_on, mag_level, mag_follow, mag_invert, mag_dock, mag_percent;
@@ -111,7 +112,7 @@ static inline void access_defaults(struct access_settings *s)
     s->sentry_dos = 2;
     s->filter_wait = 1000; s->filter_delay = 1000; s->filter_repeat = 500; s->filter_bounce = 0;
     s->mouse_max = 80; s->mouse_time = 3000; s->mouse_ctrl = 8;
-    s->timeout_ms = 300000; s->status = 1;
+    s->timeout_ms = 300000; s->status = 1; s->status_size=1;
     for (unsigned i = 0; acc_high_contrast_names[0][i] && i + 1 < ACC_SCHEME_MAX; i++) s->scheme[i] = acc_high_contrast_names[0][i];
     s->mag_level = 2; s->mag_follow = ACC_MAG_MOUSE | ACC_MAG_FOCUS; s->mag_percent = 25;
     s->serial = ACC_AVAILABLE; s->serial_port = 1; s->serial_baud = 300;   /* GIDEI: interfaces start at 300 baud */

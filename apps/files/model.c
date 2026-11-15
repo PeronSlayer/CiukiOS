@@ -1,6 +1,7 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include "../desktop/utf8_match.h"
 /* SPDX-License-Identifier: MIT
  * Files model. Paths are absolute POSIX paths; FAT names compare without case. */
 #include "model.h"
@@ -700,20 +701,16 @@ unsigned fm_selected(const struct fm_model *m, uint64_t *bytes)
 
 int fm_find(struct fm_model *m, unsigned ch, uint64_t now)
 {
-    if (ch < 32 || ch > 126 || !m->count) return -EINVAL;
-    if (now > m->find_deadline) m->find_length = 0;
-    if (m->find_length + 1 >= sizeof(m->find)) m->find_length = 0;
-    m->find[m->find_length++] = (char)ch; m->find[m->find_length] = 0;
-    m->find_deadline = now + 1000000000u;
-    int repeat = 1;
-    for (size_t i = 1; i < m->find_length; i++) if (fold((unsigned char)m->find[i]) != fold((unsigned char)m->find[0])) repeat = 0;
-    /* Repeating one letter cycles through the names that start with it. */
-    size_t need = repeat && m->find_length > 1 ? 1 : m->find_length;
-    unsigned start = repeat && m->find_length > 1 ? m->active + 1 : 0;
-    for (unsigned k = 0; k < m->count; k++) {
-        unsigned i = (start + k) % m->count; size_t j = 0;
-        while (j < need && fold((unsigned char)m->find[j]) == fold((unsigned char)m->entries[i].name[j])) j++;
-        if (j == need) { fm_select(m, i, 0); return (int)i; }
+    if (ch<32 || ch==127 || ch>0x10ffff || !m->count) return -EINVAL;
+    char encoded[5];unsigned bytes=ciuki_input_utf8(ch,encoded);if(!bytes)return -EINVAL;
+    if (now>m->find_deadline || m->find_length+bytes>=sizeof(m->find))m->find_length=0;
+    memcpy(m->find+m->find_length,encoded,bytes);m->find_length+=bytes;m->find[m->find_length]=0;
+    m->find_deadline=now+1000000000u;
+    size_t need=ciuki_match_repeated(m->find,m->find_length);
+    unsigned start=need<m->find_length ? m->active+1 : 0;
+    for(unsigned k=0;k<m->count;k++) {
+        unsigned i=(start+k)%m->count;
+        if(ciuki_match_prefix(m->entries[i].name,m->find,need)) {fm_select(m,i,0);return (int)i;}
     }
     return -ENOENT;
 }

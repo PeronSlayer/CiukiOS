@@ -4290,14 +4290,15 @@ static void input_state(struct desktop *d, int i, uint32_t request)
     unsigned offset=c->version==DESK_V3_VERSION ? 16 : 4;
     struct desk_client *peer=c->v3_peer ? &d->clients[c->v3_peer-1] : c;
     int appearance=offset==16 && peer->v3_appearance;
-    desk_message(&m,DESK_INPUT_STATE,offset+DESK_INPUT_VALUES*4+8+(appearance ? 8+DESK_APPEARANCE_PART_BYTES : 0));
+    unsigned values=offset==16 && peer->v3_input_access ? DESK_INPUT_VALUES : DESK_INPUT_LEGACY_VALUES;
+    desk_message(&m,DESK_INPUT_STATE,offset+values*4+8+(appearance ? 8+DESK_APPEARANCE_PART_BYTES : 0));
     if(offset==16) {
         m.data[0]=DESK_V3_VERSION;desk_put32(m.data+4,request);
         desk_put32(m.data+8,c->v3_id);desk_put32(m.data+12,c->v3_generation);
     }
-    for(unsigned k=1;k<=DESK_INPUT_VALUES;k++)desk_put32(m.data+offset+(k-1)*4,(unsigned)*cfg_input_field(&d->sh.cfg,k));
-    desk_put32(m.data+offset+DESK_INPUT_VALUES*4,d->input_change_key);
-    desk_put32(m.data+offset+DESK_INPUT_VALUES*4+4,d->input_change_flags);
+    for(unsigned k=1;k<=values;k++)desk_put32(m.data+offset+(k-1)*4,(unsigned)*cfg_input_field(&d->sh.cfg,k));
+    desk_put32(m.data+offset+values*4,d->input_change_key);
+    desk_put32(m.data+offset+values*4+4,d->input_change_flags);
     if(appearance) {
         /* Four bounded packets fit the 256-byte channel. A serial prevents
          * mixed revisions if a nested USER callback refreshes preferences. */
@@ -4321,7 +4322,7 @@ static void input_state(struct desktop *d, int i, uint32_t request)
             }
             ap_encode(&win32,encoded);
         }
-        unsigned at=offset+DESK_INPUT_VALUES*4+8;
+        unsigned at=offset+values*4+8;
         for(unsigned part=0;part<DESK_APPEARANCE_PARTS;part++) {
             desk_put32(m.data+at,serial);desk_put32(m.data+at+4,part);
             for(unsigned k=0;k<DESK_APPEARANCE_PART_BYTES;k++) {
@@ -4336,7 +4337,7 @@ static void input_state(struct desktop *d, int i, uint32_t request)
 void desk_preferences_persistent(const struct desktop *d,struct ciuki_settings *out)
 {
     *out=d->sh.cfg;
-    for(unsigned k=1;k<=DESK_INPUT_VALUES;k++)if(d->input_volatile_mask&(1u<<(k-1)))
+    for(unsigned k=1;k<=DESK_INPUT_VALUES;k++)if(d->input_volatile_mask&(UINT64_C(1)<<(k-1)))
         *cfg_input_field(out,k)=(int)d->input_saved[k-1];
 }
 void desk_preferences_changed(struct desktop *d)
@@ -4346,16 +4347,35 @@ void desk_preferences_changed(struct desktop *d)
     d->shell_caret_hidden=0;d->shell_caret_next=0;
     d->cursor_dirty=1;
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
-    for(int i=0;i<DESK_CLIENTS;i++)if(d->clients[i].hello && d->clients[i].window) input_state(d,i,0);
+    for(int i=0;i<DESK_CLIENTS;i++)if(d->clients[i].hello && (d->clients[i].version==DESK_V3_VERSION ?
+        !d->clients[i].v3_peer : d->clients[i].window)) input_state(d,i,0);
 }
 static int input_setting(struct desktop *d, const struct desk_packet *p)
 {
     if(!p->index)return 0;
-    unsigned old=(unsigned)*cfg_input_field(&d->sh.cfg,p->index);
-    if(cfg_input_set(&d->sh.cfg,p->index,p->values[0]))return -EINVAL;
-    unsigned bit=1u<<(p->index-1);
-    if(p->flags&1)d->input_volatile_mask&=~bit;
-    else if(!(d->input_volatile_mask&bit)) {d->input_saved[p->index-1]=old;d->input_volatile_mask|=bit;}
+    unsigned count=p->count ? p->count : 1, old[5];
+    if(count>5)return -EINVAL;
+    for(unsigned k=0;k<count;k++) {
+        int *field=cfg_input_field(&d->sh.cfg,p->index+k);
+        if(!field)return -EINVAL;
+        old[k]=(unsigned)*field;
+    }
+    /* cfg_input_set is pure and calls no client/engine callbacks. Save only
+     * the at-most-five record fields: the full desktop settings object is
+     * much too large for a GUI thread's stack. Observers run after commit. */
+    for(unsigned k=0;k<count;k++)
+        if(cfg_input_set(&d->sh.cfg,p->index+k,k ? p->input_settings[k] : p->values[0])) {
+            for(unsigned j=0;j<count;j++)*cfg_input_field(&d->sh.cfg,p->index+j)=(int)old[j];
+            return -EINVAL;
+        }
+    for (unsigned k=0;k<count;k++) {
+        unsigned key=p->index+k;
+        uint64_t bit=UINT64_C(1)<<(key-1);
+        if(p->flags&1)d->input_volatile_mask&=~bit;
+        else if(!(d->input_volatile_mask&bit)) {
+            d->input_saved[key-1]=old[k]; d->input_volatile_mask|=bit;
+        }
+    }
     if(p->flags&1)d->sh.want_save=1;
     d->input_change_key=p->index;d->input_change_flags=p->flags;
     desk_preferences_changed(d);
@@ -4497,9 +4517,29 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         }
         contrast_state(d,peer); return 0;
     }
+    if (!id && !generation && p.opcode==DESK_ACCESS_SUBSCRIBE) {
+        anchor->access_events=p.flags;
+        if(p.request)v3_reply(d,peer,&p,0);
+        return 0;
+    }
+    if (!id && !generation && p.opcode==DESK_ACCESS_PUBLISH) {
+        for (int i=0;i<DESK_CLIENTS;i++) {
+            struct desk_client *target=&d->clients[i];
+            if (!target->hello || target->v3_peer || !target->access_events) continue;
+            struct ciuki_message event;
+            desk_v3_message(&event,DESK_ACCESS_EVENT,28,0,0,0);
+            for(unsigned k=0;k<7;k++)desk_put32(event.data+16+4*k,k==6 ? anchor->pid : p.access_event[k]);
+            desk_queue(d,i,&event);
+        }
+        return 0;
+    }
     if(p.opcode==DESK_INPUT_SETTINGS && !id && !generation) {
         int error=input_setting(d,&p);
-        if(!error && !p.index)anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
+        if(!error && !p.index) {
+            anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
+            anchor->v3_input_access=!!(p.flags&DESK_INPUT_ACCESS);
+        }
+        if(!error && p.index>=DESK_INPUT_STICKY)anchor->v3_input_access=1;
         if(!error)input_state(d,peer,p.request);
         if(p.request)v3_reply(d,peer,&p,error);
         return error;
@@ -4627,7 +4667,11 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         break;
     case DESK_INPUT_SETTINGS:
         error=input_setting(d,&p);
-        if(!error && !p.index)anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
+        if(!error && !p.index) {
+            anchor->v3_appearance=!!(p.flags&DESK_INPUT_APPEARANCE);
+            anchor->v3_input_access=!!(p.flags&DESK_INPUT_ACCESS);
+        }
+        if(!error && p.index>=DESK_INPUT_STICKY)anchor->v3_input_access=1;
         if(!error)input_state(d,i,p.request);
         break;
     case DESK_DAMAGE: case DESK_V3_PRESENT: {

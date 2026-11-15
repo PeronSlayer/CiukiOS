@@ -475,8 +475,8 @@ static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
   for (UINT i = 0; i < 18; i++)
     desk_put32(b + i * 4, words[i]);
 }
-static UINT shared_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300};
-static UINT saved_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300};
+static UINT shared_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000};
+static UINT saved_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000};
 static struct ciuki_screen_control saver_policy={.version=1,.size=sizeof(saver_policy),.timeout=600,.saver=1};
 #include "g5_clipboard_fixture.h"
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
@@ -519,6 +519,8 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     saver_policy.flags=q->flags; *q=saver_policy; q->value=old; return 0;
   }
   if (call == CIUKI_SYS_CHANNEL_SEND) {
+    struct ciuki_message *publication=(void *)(uintptr_t)b;
+    if(publication->data[1]==DESK_ACCESS_PUBLISH) return 0; /* no subscriber by default */
     CHECK(outgoing_count < sizeof(outgoing) / sizeof(outgoing[0]));
     struct ciuki_message *sent = (void *)(uintptr_t)b;
     outgoing[outgoing_count++] = *sent;
@@ -533,7 +535,14 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       desk_reply_hook(sent, 0);
     if(sent->data[1]==DESK_INPUT_SETTINGS) {
       UINT key=desk_get32(sent->data+16),value=desk_get32(sent->data+20),flags=desk_get32(sent->data+24);
-      if(key && key<=DESK_INPUT_VALUES){shared_input[key-1]=value;if(flags&1)saved_input[key-1]=value;}
+      if(key && key<=DESK_INPUT_VALUES) {
+        unsigned count=1+(sent->length-28)/4;
+        for(unsigned k=0;k<count;k++) {
+          UINT v=k ? desk_get32(sent->data+24+k*4) : value;
+          if(key==DESK_INPUT_STICKY || key==DESK_INPUT_FILTER || key==DESK_INPUT_ACCESS_TOGGLE || key==DESK_INPUT_MOUSE_KEYS) {if(!k)v|=2;}
+          shared_input[key+k-1]=v;if(flags&1)saved_input[key+k-1]=v;
+        }
+      }
       if(!++appearance_fixture_serial)++appearance_fixture_serial;
       for(UINT part=0;part<(use_appearance_snapshot ? DESK_APPEARANCE_PARTS : 1u);part++) {
         CHECK(in_tail-in_head<256);
@@ -1558,6 +1567,13 @@ static void test_input(void) {
   CHECK(PeekMessageA(&msg,0,0,0,1) && msg.message==WM_CHAR && msg.wParam==0xea);
   g12_input_event(w,CIUKI_INPUT_KEY,0x12,0);discard();u32_clear_input();
   puts("PASS G12 WM_DEADCHAR then composed WM_CHAR through TranslateMessage");
+  SetFocus(child);discard();
+  struct ciuki_input_event committed={.type=CIUKI_INPUT_TEXT,.source=2,.code=0x20ac,.monotonic_ns=123000000};
+  u32_input(w,&committed);
+  CHECK(PeekMessageA(&msg,0,WM_CHAR,WM_CHAR,PM_REMOVE) && msg.hwnd==child && msg.wParam==0x80);
+  committed.code=0xe9;u32_input(w,&committed);
+  CHECK(PeekMessageA(&msg,0,WM_CHAR,WM_CHAR,PM_REMOVE) && msg.hwnd==child && msg.wParam==0xe9);
+  puts("PASS fx-gaps-a committed numeric Alt Unicode reaches the current USER edit as WM_CHAR with ANSI conversion");
   CHECK(SetCapture(child) == 0 && GetCapture() == child);
   CHECK(ReleaseCapture() && GetCapture() == 0);
   SetFocus(child);
@@ -3585,6 +3601,12 @@ static LRESULT W32API hook_count(int code, WPARAM wp, LPARAM lp) {
   hook_hits++;
   return CallNextHookEx(0, code, wp, lp);
 }
+extern HANDLE W32API SetWinEventHook(DWORD,DWORD,HINSTANCE,void (W32API *)(HANDLE,DWORD,HWND,LONG,LONG,DWORD,DWORD),DWORD,DWORD,DWORD);
+extern BOOL W32API UnhookWinEvent(HANDLE);
+static void W32API terminated_event(HANDLE hook,DWORD event,HWND window,LONG object,LONG child,DWORD tid,DWORD time) {
+  (void)hook;(void)event;(void)window;(void)object;(void)child;(void)tid;(void)time;
+  CHECK(0); /* The victim never pumped its queued event before termination. */
+}
 static void test_lifecycle(void) {
   MSG msg;
   /* Forced termination: the victim's windows, timers, hooks and clipboard
@@ -3598,6 +3620,10 @@ static void test_lifecycle(void) {
   ValidateRect(v, 0);
   CHECK(SetTimer(v, 9, 10, 0) == 9);
   CHECK(SetWindowsHookExA(3, hook_count, 0, victim));
+  HANDLE event_hook=SetWinEventHook(0x8005,0x8005,0,terminated_event,4567,9876,0);
+  CHECK(event_hook);
+  uint32_t event[]={0x8005,0x1234,(DWORD)-4,7,9876,123,4567};
+  u32_winevent_receive(event);
   CHECK(OpenClipboard(v));
   ui_kernel_switch(0);
   HWND dependent = CreateWindowExA(0, "USER fixture", "dependent",
@@ -3615,6 +3641,7 @@ static void test_lifecycle(void) {
             trace_index(dependent, WM_NCDESTROY));
   CHECK(OpenClipboard(0) && CloseClipboard());
   ui_kernel_switch(1);
+  CHECK(!UnhookWinEvent(event_hook) && GetLastError()==6);
   ui_kernel_pause(20);
   CHECK(!PeekMessageA(&msg, 0, WM_TIMER, WM_TIMER, 1));
   HWND w1 = CreateWindowExA(0, "USER fixture", "exiting",
@@ -4905,6 +4932,26 @@ void host_app_shell_init(const char *root) {
 }
 void host_app_shell_done(void) {ws_destroy(server.shell);server.shell=0;server.shell_call=0;server.shell_exit=0;}
 #endif
+static unsigned gaps_events;
+static DWORD gaps_event_tid;
+static void W32API gaps_callback(HANDLE hook,DWORD event,HWND window,LONG object,LONG child,DWORD tid,DWORD time)
+{
+  CHECK(hook && event==0x8005 && window==(HWND)(uintptr_t)0x1234 && object==-4 && child==7);
+  CHECK(tid==9876 && time==123 && u32_tid()==gaps_event_tid);gaps_events++;
+}
+static void test_gaps_events(void)
+{
+  gaps_event_tid=u32_tid();gaps_events=0;
+  HANDLE hook=SetWinEventHook(0x8005,0x8005,0,gaps_callback,4567,9876,2);
+  CHECK(hook);
+  uint32_t event[]={0x8005,0x1234,(DWORD)-4,7,9876,123,4567};
+  u32_winevent_receive(event);u32_winevent_receive(event);CHECK(!gaps_events);
+  MSG message;PeekMessageA(&message,0,0,0,PM_REMOVE);CHECK(gaps_events==2);
+  event[6]=u32_pid();u32_winevent_receive(event);PeekMessageA(&message,0,0,0,PM_REMOVE);CHECK(gaps_events==2);
+  event[6]=4567;u32_winevent_receive(event);CHECK(UnhookWinEvent(hook));
+  PeekMessageA(&message,0,0,0,PM_REMOVE);CHECK(gaps_events==2);
+  puts("PASS fx-gaps-a external accessibility callbacks: ordered deferred delivery, emitter identity, filters and unhook cancellation");
+}
 static void run(void) {
   puts("STEP init");
   ui_kernel_init();
@@ -5019,6 +5066,7 @@ static void run(void) {
   #endif
   test_high_contrast_file();
   test_spi();
+  test_gaps_events();
 #ifndef U32_TEST_EXTERNAL_MODULES
   test_g18_shell();
   test_shell_folder();
