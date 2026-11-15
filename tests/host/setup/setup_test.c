@@ -212,8 +212,10 @@ static void parser(void){
     {static const uint8_t fake_seed[CIUKI_PROVISION_SEED_BYTES];struct setup_answers seeded=ans;seeded.account_seed=fake_seed;seeded.account_seed_length=sizeof(fake_seed);assert(!setup_inf_complete(&seeded,&st));}
     {char v1[2048];snprintf(v1,sizeof(v1),"%s",valid);assert(v1[16]=='2');v1[16]='1';assert(!setup_inf_parse(v1,strlen(v1),&ans,&st));assert(setup_inf_complete(&ans,&st)<0&&!strcmp(st.key,"UserPassword"));}
     assert(!setup_valid_user("CiukiUser")&&!setup_valid_user("ciukiuser")&&!setup_valid_user("GUEST")&&!setup_valid_user("Administrators")&&!setup_valid_user("SYSTEM")&&!setup_valid_user("CiukiAdministrator"));
-    assert(!setup_valid_user("Ciuki Dog")&&!setup_valid_user("Ciuk\xc3\xa0")&&setup_valid_user("ciuki_dog-2")&&!setup_valid_user(""));
-    assert(setup_valid_user("abcdefghijklmnopqrstuvwxyz01234")&&!setup_valid_user("abcdefghijklmnopqrstuvwxyz012345"));
+    /* fx-accounts2: Windows-like names (MS-SAMR sAMAccountName rules): spaces and accents, 1-20 characters. */
+    assert(setup_valid_user("Ciuki Dog")&&setup_valid_user("Ciuk\xc3\xa0")&&setup_valid_user("ciuki_dog-2")&&!setup_valid_user(""));
+    assert(setup_valid_user("abcdefghijklmnopqrst")&&!setup_valid_user("abcdefghijklmnopqrstu")&&!setup_valid_user("Ciuki/Dog")&&
+           !setup_valid_user("Ciuki.")&&!setup_valid_user("Ciuki ")&&!setup_valid_user("CIUKIUSER"));
     static const struct {const char *text,*reason,*key;} bad[]={
         {"[Other]\nVersion=1\n",SETUP_ST_SECTION,"Other"},{"[Setup]\nVersion=3\n",SETUP_ST_VERSION,"Version"},
         {"[Setup]\nVersion=2\nUserName=CiukiUser\n",SETUP_ST_VALUE,"UserName"},
@@ -540,8 +542,9 @@ static void account_page(void){
     assert(a.page==ST_PAGE_USER&&ui.dialog.kind&&strstr(ui.dialog.text,"reserved"));tap(DU_KEY_ENTER);
     struct du_widget *user=du_get(&ui,ST_ID_USER);du_set_text(user,"ciuki");tap(DU_KEY_F10);assert(a.page==ST_PAGE_ACCOUNT);frame("account-empty");
     /* Mismatched confirmation, too short, mismatched recovery: nothing kept. */
-    static const char *const cases[][4]={{"ciukiciuki","ciukiciuk","rescuedog","rescuedog"},{"short","short","rescuedog","rescuedog"},
-        {"ciukiciuki","ciukiciuki","rescuedog","rescuedgo"},{"ciukiciuki","ciukiciuki","dog","dog"}};
+    /* fx-accounts2: any password is accepted (also short or empty); only confirmations that differ stop the page. */
+    static const char *const cases[][4]={{"ciukiciuki","ciukiciuk","rescuedog","rescuedog"},{"uno","una","rescuedog","rescuedog"},
+        {"ciukiciuki","ciukiciuki","rescuedog","rescuedgo"},{"ciukiciuki","ciukiciuki","dog","cat"}};
     for(unsigned k=0;k<4;k++){
         focus(ST_ID_SECRET);for(unsigned i=0;i<4;i++){type(cases[k][i]);if(i<3)tap(DU_KEY_TAB);}
         if(!k)frame("account-typed");
@@ -553,20 +556,33 @@ static void account_page(void){
     tap(DU_KEY_TAB);type("ciukiciuki");tap(DU_KEY_TAB);type("rescuedog");tap(DU_KEY_TAB);type("rescuedog");
     f.entropy_fail=1;tap(DU_KEY_F10);assert(a.page==ST_PAGE_ACCOUNT&&ui.dialog.kind&&strstr(ui.dialog.text,"randomness")&&!a.acct.seed_ready);
     assert(all_zero(&a.acct,sizeof(a.acct)));tap(DU_KEY_ENTER);f.entropy_fail=0;
-    passwords("ciukiciuki","rescuedog");assert(a.page==ST_PAGE_NETWORK);
+    passwords("ciao","osso");assert(a.page==ST_PAGE_NETWORK);   /* fx-accounts2: short passwords */
     /* The seed is the exact Setup recipe of the account codec, no CiukiUser. */
     struct acct_db *d=calloc(1,sizeof(*d));assert(d);assert(!acct_decode(d,1,a.acct.seed,sizeof(a.acct.seed)));
     assert(d->origin==2&&d->count==3&&!strcmp(d->records[2].name,"ciuki")&&d->records[2].flags==5&&d->records[0].flags==6&&d->records[1].flags==2);
-    uint8_t v[32];assert(!acct_derive("ciukiciuki",d->records[2].salt,ACCT_ITERATIONS,v)&&!memcmp(v,d->records[2].verifier,32));
-    assert(!acct_derive("rescuedog",d->records[0].salt,ACCT_ITERATIONS,v)&&!memcmp(v,d->records[0].verifier,32));free(d);
+    uint8_t v[32];assert(!acct_derive("ciao",d->records[2].salt,ACCT_ITERATIONS,v)&&!memcmp(v,d->records[2].verifier,32));
+    assert(!acct_derive("osso",d->records[0].salt,ACCT_ITERATIONS,v)&&!memcmp(v,d->records[0].verifier,32));
+    /* fx-accounts2: blank passwords and a Windows-like name build a valid seed, marked blank. */
+    {
+        uint8_t blank_seed[CIUKI_PROVISION_SEED_BYTES];
+        assert(!st_seed_build(blank_seed,"Ciuki Dog","","",entropy,&f));
+        assert(!acct_decode(d,1,blank_seed,sizeof(blank_seed))&&!strcmp(d->records[2].name,"Ciuki Dog"));
+        assert(d->records[2].flags==(5u|ACCT_BLANK)&&d->records[0].flags==(6u|ACCT_BLANK));
+        assert(!acct_derive("",d->records[2].salt,ACCT_ITERATIONS,v)&&!memcmp(v,d->records[2].verifier,32));
+        assert(st_seed_build(blank_seed,"Ciuki/Dog","","",entropy,&f)==-EINVAL);
+    }
+    free(d);
     /* Back to the Passwords page clears the seed and starts from empty fields. */
     tap(DU_KEY_ESC);assert(a.page==ST_PAGE_ACCOUNT&&!a.acct.seed_ready&&!a.answers.account_seed&&all_zero(&a.acct,sizeof(a.acct)));
-    tap(DU_KEY_F10);assert(a.page==ST_PAGE_ACCOUNT&&ui.dialog.kind);tap(DU_KEY_ENTER);
-    no_writes();assert(!strstr(a.log.text,"ciukiciuki")&&!strstr(a.log.text,"rescuedog"));st_free(&a);
+    /* fx-accounts2: empty fields are two blank passwords, accepted (console logon only). */
+    tap(DU_KEY_F10);assert(a.page==ST_PAGE_NETWORK&&a.acct.seed_ready);
+    {struct acct_db *b=calloc(1,sizeof(*b));assert(b&&!acct_decode(b,1,a.acct.seed,sizeof(a.acct.seed)));
+     assert((b->records[2].flags&ACCT_BLANK)&&(b->records[0].flags&ACCT_BLANK));free(b);}
+    no_writes();assert(!strstr(a.log.text,"ciukiciuki")&&!strstr(a.log.text,"rescuedog")&&!strstr(a.log.text,"osso"));st_free(&a);
     /* Install success and failure both wipe the seed after libsetup ran. */
     fixture();init();summary();copy_steps(2);tap(DU_KEY_F10);assert(a.page==ST_PAGE_RESTART&&setup_fake.execute_calls==1);
     assert(!a.acct.seed_ready&&all_zero(&a.acct,sizeof(a.acct))&&!a.plan.answers.account_seed);st_free(&a);
-    puts("PASS Passwords page: account-name rules, 8-63 byte policy, confirmations, masked fields, entropy failure, wiping on Back/finish, exact Setup seed without CiukiUser");
+    puts("PASS Passwords page: account-name rules, fx-accounts2 any-password policy (short and blank), confirmations, masked fields, entropy failure, wiping on Back/finish, exact Setup seed without CiukiUser");
 }
 /* A provisioned installation store: CONSUMED bootstrap.state, accounts.db and
  * allocation watermark, written with the account service's codecs. */

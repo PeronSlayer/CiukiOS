@@ -56,28 +56,50 @@ static void codec(const char *path)
     assert(!acct_picture_syntax("/System/foo") && !acct_picture_syntax("a//b"));
     puts("PASS codec: independent seed fixture, every truncated/corrupted byte, semantic corruption and unchanged failure output");
 }
-static void crypto(const char *hex)
+static void unhex(const char *hex, uint8_t out[32])
+{
+    assert(strlen(hex) == 64);
+    for (unsigned i = 0; i < 32; ++i) { unsigned x; assert(sscanf(hex + i * 2, "%2x", &x) == 1); out[i] = (uint8_t)x; }
+}
+/* hex: PBKDF2-HMAC-SHA256("password"); long_hex: the same for a 127-byte
+ * password (RFC 2104 hashes a key longer than the 64-byte block first);
+ * blank_hex: the empty password. All from Python hashlib. */
+static void crypto(const char *hex, const char *long_hex, const char *blank_hex)
 {
     uint8_t salt[16], out[32], expected[32];
-    assert(strlen(hex) == 64);
     for (unsigned i = 0; i < 16; ++i) salt[i] = (uint8_t)i;
-    for (unsigned i = 0; i < 32; ++i) { unsigned x; assert(sscanf(hex + i * 2, "%2x", &x) == 1); expected[i] = (uint8_t)x; }
+    unhex(hex, expected);
     assert(!acct_derive("password", salt, ACCT_ITERATIONS, out));
     assert(acct_equal_secret(out, expected, 32));
     for (unsigned i = 0; i < 32; ++i) { expected[i] ^= 1; assert(!acct_equal_secret(out, expected, 32)); expected[i] ^= 1; }
     assert(acct_derive("password", salt, 9999, out) == -EINVAL);
     assert(acct_derive("password", salt, UINT32_MAX, out) == -EINVAL);
-    assert(acct_password_valid("12345678", 0) && acct_password_valid("        ", 0));
-    assert(!acct_password_valid("1234567", 0) && !acct_password_valid("", 0));
-    assert(!acct_password_valid("1234567\n", 0));
-    char boundary[65]; memset(boundary, 'x', 63); boundary[63] = 0;
-    assert(acct_password_valid(boundary, 0)); boundary[63] = 'x'; boundary[64] = 0;
-    assert(!acct_password_valid(boundary, 0));
+    char longest[129]; memset(longest, 0, sizeof(longest));
+    for (unsigned i = 0; i < 127; ++i) longest[i] = (char)('!' + i % 90);
+    unhex(long_hex, expected); assert(!acct_derive(longest, salt, ACCT_ITERATIONS, out) && acct_equal_secret(out, expected, 32));
+    unhex(blank_hex, expected); assert(!acct_derive("", salt, ACCT_ITERATIONS, out) && acct_equal_secret(out, expected, 32));
+    /* fx-accounts2 (owner 2026-11-14): any password of 0..127 bytes. */
+    assert(acct_password_valid("") && acct_password_valid("1") && acct_password_valid("ciao") &&
+           acct_password_valid("12345678") && acct_password_valid("        ") && acct_password_valid("perch\xc3\xa9"));
+    assert(acct_password_valid(longest)); longest[127] = 'x';
+    assert(!acct_password_valid(longest));                       /* 128 bytes: no NUL in the field */
+    assert(!acct_password_valid("1234567\n") && !acct_password_valid("a\x7f") && !acct_password_valid("\xc2\x85") &&
+           !acct_password_valid("\xc3") && !acct_password_valid("\xe0\x80\x80"));
     assert(acct_reserved_name("sYsTeM") && acct_reserved_name("users"));
-    assert(!acct_name_valid("a.b") && !acct_name_valid("a/b") && !acct_name_valid(""));
-    assert(acct_name_valid("Alice_1-Test"));
-    acct_wipe(boundary, sizeof(boundary)); assert(zeros(boundary, sizeof(boundary)));
-    puts("PASS crypto: independent hashlib PBKDF2/10000 oracle, every verifier mismatch offset, boundaries and wiping");
+    /* Windows-like names (MS-SAMR 3.1.1.6): spaces, accents, inner dots. */
+    assert(acct_name_new_valid("Mario Rossi") && acct_name_new_valid("Nicol\xc3\xb2") && acct_name_new_valid("a.b") &&
+           acct_name_new_valid("D'Angelo") && acct_name_new_valid("Alice_1-Test") && acct_name_new_valid("12345678901234567890"));
+    assert(!acct_name_new_valid("123456789012345678901") && acct_name_valid("123456789012345678901"));   /* stored: 31 bytes */
+    assert(!acct_name_valid("a/b") && !acct_name_valid("") && !acct_name_valid("a.") && !acct_name_valid(" a") &&
+           !acct_name_valid("a ") && !acct_name_valid("a*b") && !acct_name_valid("a\tb") && !acct_name_valid("x\"y") &&
+           !acct_name_valid("a\\b") && !acct_name_valid("[a]") && !acct_name_valid("a:b") && !acct_name_valid("a;b") &&
+           !acct_name_valid("a|b") && !acct_name_valid("a=b") && !acct_name_valid("a,b") && !acct_name_valid("a+b") &&
+           !acct_name_valid("a?b") && !acct_name_valid("a<b>") && !acct_name_valid("\xc3"));
+    assert(acct_name_equal("NICOL\xc3\x92", "nicol\xc3\xb2") && acct_name_equal("mario rossi", "Mario Rossi") &&
+           !acct_name_equal("Nicolo", "Nicol\xc3\xb2"));
+    acct_wipe(longest, sizeof(longest)); assert(zeros(longest, sizeof(longest)));
+    puts("PASS crypto: independent hashlib PBKDF2/10000 oracles (8-byte, 127-byte RFC 2104 long key, blank), every verifier "
+         "mismatch offset, fx-accounts2 password 0..127 and Windows-like name rules, wiping");
 }
 static void migration(void)
 {
@@ -268,30 +290,38 @@ static void service(void)
 }
 static void retirement(void)
 {
-    /* Each retirement prerequisite includes Guest, normally enabled 500, and
-     * ordinary users. Repeat after service restart and simulated reboot. */
+    /* fx-accounts2 (owner 2026-11-14): the first-boot automatic-logon
+     * account no longer blocks other accounts. Turning on Guest, 500 or a
+     * new user, renaming CiukiUser or changing its type each end the
+     * automatic logon instead of failing (the old "password first" rule);
+     * CiukiUser keeps its empty password and logs on with Enter. Repeated
+     * after service restart and simulated reboot. */
     for(unsigned which=0;which<3;++which) {
         struct fake f; fake_init(&f); struct acct_service s; fake_boot(&f,&s);
         struct acct_request q; struct acct_response r; unsigned uid=which==0?501:which==1?500:1001;
-        if(uid==1001) create_user(&s,"Bob",0,ACCT_ADMIN); else password(&s,uid,NULL,"password1");
-
+        if(uid==1001) create_user(&s,"Bob",0,ACCT_ADMIN); else password(&s,uid,NULL,"1");
+        struct acct_bootstrap boot; assert(!acct_boot_read(&s.store,&boot) && acct_autologon_eligible(&s.db,&boot,0,0,0));
         fake_request(&q,ACCT_ENABLE,s.db.generation,uid,NULL,NULL); q.flags=1;
-        assert(fake_run(&s,1,&q,&r)<0);
-        fake_request(&q,ACCT_RENAME,s.db.generation,1000,"Renamed",NULL); assert(fake_run(&s,1,&q,&r)==-EPERM);
-        fake_request(&q,ACCT_ROLE,s.db.generation,1000,NULL,NULL); q.groups=ACCT_STANDARD;
-        assert(fake_run(&s,1,&q,&r)==-EPERM);
-        restart(&f,&s);
-        struct acct_bootstrap boot; assert(!acct_boot_read(&s.store,&boot));
-        assert(acct_autologon_eligible(&s.db,&boot,0,0,0));
-        assert(!acct_autologon_eligible(&s.db,&boot,1,0,0) && !acct_autologon_eligible(&s.db,&boot,0,1,0));
-        password(&s,1000,"","newpass12");
-        fake_request(&q,ACCT_ENABLE,s.db.generation,uid,NULL,NULL); q.flags=1; assert(!fake_run(&s,1,&q,&r));
-        fake_request(&q,ACCT_ENABLE,s.db.generation,uid,NULL,NULL); assert(!fake_run(&s,1,&q,&r));
-        if(uid==1001) { fake_request(&q,ACCT_DELETE,s.db.generation,uid,NULL,NULL); assert(!fake_run(&s,1,&q,&r)); }
+        assert(!fake_run(&s,1,&q,&r));
         restart(&f,&s); assert(!acct_boot_read(&s.store,&boot));
-        assert((s.db.flags&4) && (boot.flags&4) && !acct_autologon_eligible(&s.db,&boot,0,0,0));
+        assert((s.db.flags&4) && (boot.flags&4) && !s.db.auto_logon_uid && !acct_autologon_eligible(&s.db,&boot,0,0,0));
+        const struct acct_record *ciuki=&s.db.records[2];
+        assert(ciuki->uid==1000 && (ciuki->flags&ACCT_ENABLED) && (ciuki->flags&ACCT_BLANK) && !(ciuki->flags&ACCT_READY_BLANK) &&
+               acct_blank(ciuki));
+        fake_request(&q,ACCT_LIST,0,0,NULL,NULL); assert(!fake_run(&s,1,&q,&r));
+        int marked=0; for(unsigned i=0;i<r.count;++i) if(r.records[i].uid==1000) marked=!!(r.records[i].flags&ACCT_PUBLIC_BLANK_LOGON);
+        assert(marked);
         fake_request(&q,ACCT_RENAME,s.db.generation,1000,"Renamed",NULL); assert(!fake_run(&s,1,&q,&r));
+        fake_request(&q,ACCT_AUTH,s.db.generation,0,"renamed",""); assert(!fake_run(&s,0,&q,&r) && a32(f.last_outcome+104)==1000);
+        if(uid==1001) { fake_request(&q,ACCT_DELETE,s.db.generation,uid,NULL,NULL); assert(!fake_run(&s,1,&q,&r)); }
         restart(&f,&s); assert(s.db.flags&4);
+        acct_service_close(&s); fake_destroy(&f);
+    }
+    /* Renaming the automatic-logon account itself ends the automatic logon. */
+    {
+        struct fake f; fake_init(&f); struct acct_service s; fake_boot(&f,&s); struct acct_request q; struct acct_response r;
+        fake_request(&q,ACCT_RENAME,s.db.generation,1000,"Casa",NULL); assert(!fake_run(&s,1,&q,&r));
+        assert(!strcmp(s.db.records[2].name,"Casa") && (s.db.flags&4) && !s.db.auto_logon_uid && (s.db.records[2].flags&ACCT_BLANK));
         acct_service_close(&s); fake_destroy(&f);
     }
     /* Password-first replacement uses ordinary single-target updates. */
@@ -306,7 +336,7 @@ static void retirement(void)
     fake_request(&q,ACCT_RENAME,s.db.generation,1000,"FormerBlank",NULL); assert(!fake_run(&s,1,&q,&r));
     restart(&f,&s); assert((s.db.flags&4) && !s.db.auto_logon_uid);
     acct_service_close(&s); fake_destroy(&f);
-    puts("PASS H03/H10 sole blank prerequisites, password-first replacement, active/last-admin and permanent retirement");
+    puts("PASS H03/H10 fx-accounts2: a second enabled account, rename or type change ends the automatic logon (blank CiukiUser kept, LIST blank mark, blank logon), password-first replacement, active/last-admin and permanent retirement");
 }
 
 static void setup_seed(void)
@@ -698,7 +728,7 @@ int main(int argc, char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc>=2);
     if(!strcmp(argv[1],"codec")) { assert(argc==3); codec(argv[2]); }
-    else if(!strcmp(argv[1],"crypto")) { assert(argc==3); crypto(argv[2]); }
+    else if(!strcmp(argv[1],"crypto")) { assert(argc==5); crypto(argv[2],argv[3],argv[4]); }
     else if(!strcmp(argv[1],"migration")) migration();
     else if(!strcmp(argv[1],"migration-batch")) migration_batch();
     else if(!strcmp(argv[1],"bootstrap-codec")) { assert(argc==3); bootstrap_codec(argv[2]); }

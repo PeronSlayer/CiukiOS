@@ -55,13 +55,13 @@ static const struct cpa_record *named(const char *name)
 static int cp_raw(uint32_t wire, uint32_t flags, uint32_t uid, const char *name, const char *old, const char *password,
                   uint64_t generation)
 {
-    uint8_t body[312], digest[32], reserve[48], reply[16]; size_t used = 0; int status = 0;
+    uint8_t body[CPA_BODY], digest[32], reserve[48], reply[16]; size_t used = 0; int status = 0;
     CHECK(!cpa_management_encode(wire, flags, uid, generation, name ? name : "", old ? old : "", password ? password : "", "",
                                  0, body, digest));
     memset(reserve, 0, sizeof(reserve)); w32(reserve, 1); w32(reserve + 4, wire); memcpy(reserve + 8, digest, 32);
     CHECK(!cp_call(NULL, 9, 0, reserve, sizeof(reserve), reply, sizeof(reply), &used, &status));
     if (status) return status;
-    CHECK(used == 16); w64(body + 304, a64(reply));
+    CHECK(used == 16); w64(body + CPA_BODY - 8, a64(reply));
     CHECK(!cp_call(NULL, wire, generation, body, sizeof(body), reply, sizeof(reply), &used, &status));
     return status;
 }
@@ -97,10 +97,10 @@ static void scenario_accounts(void)
     CHECK(!cp_do(CPA_CREATE, 0, "Bob", NULL, "bobpass12", NULL, 0, 1));
     const struct cpa_record *bob = named("Bob");
     CHECK(bob && bob->uid == 1001 && bob->groups == ACCT_STANDARD && (bob->flags & CPA_ENABLED) && view.generation > g0);
-    CHECK(cp_do(CPA_CREATE, 0, "bob", NULL, "bobpass12", NULL, 0, 1) == -EINVAL);          /* duplicate (case-insensitive) */
-    CHECK(cp_do(CPA_CREATE, 0, "Short", NULL, "short", NULL, 0, 1) == -EINVAL);            /* 8..63 */
-    CHECK(cp_do(CPA_CREATE, 0, "Typo", NULL, "typopass1", "typopass2", 0, 1) == -EINVAL);  /* confirmation */
-    CHECK(cp_do(CPA_CREATE, 0, "Guest", NULL, "guestpass1", NULL, 0, 1) == -EINVAL);       /* reserved */
+    CHECK(cp_do(CPA_CREATE, 0, "bob", NULL, "bobpass12", NULL, 0, 1) == -EEXIST);          /* duplicate (case-insensitive) */
+    CHECK(cp_do(CPA_CREATE, 0, "Ctl", NULL, "bad\x01pass", NULL, 0, 1) == -EINVAL);         /* fx-accounts2: controls only */
+    CHECK(cp_do(CPA_CREATE, 0, "Typo", NULL, "typopass1", "typopass2", 0, 1) == -EDOM);    /* confirmation */
+    CHECK(cp_do(CPA_CREATE, 0, "Guest", NULL, "guestpass1", NULL, 0, 1) == -EEXIST);       /* reserved */
     CHECK(!cp_do(CPA_RENAME, 1001, "Robert", NULL, NULL, NULL, 0, 0) && named("Robert") && !named("Bob"));
     CHECK(!cp_do(CPA_TYPE, 1001, NULL, NULL, NULL, NULL, 1, 0) && (named("Robert")->flags & CPA_ADMIN));
     CHECK(!cp_do(CPA_TYPE, 1001, NULL, NULL, NULL, NULL, 0, 0) && !(named("Robert")->flags & CPA_ADMIN));
@@ -113,10 +113,12 @@ static void scenario_accounts(void)
     CHECK(cp_raw(4, 256, 1000, NULL, NULL, NULL, view.generation) == -EBUSY);
     /* A stale snapshot is refused when applied (A2-4): the list changed. */
     CHECK(cp_raw(4, 1024, 1001, "Rob", NULL, NULL, g0) == -EAGAIN && named("Robert"));
-    /* Built-ins keep name and type; Guest needs a password before it is on. */
+    /* Built-ins keep name and type. fx-accounts2: Guest turns on without a
+     * password (Windows XP's Guest has none), then gets one. */
     CHECK(cp_raw(4, 1024, 501, "Visitor", NULL, NULL, view.generation) == -EINVAL);
-    CHECK(cp_do(CPA_ENABLE, 501, NULL, NULL, NULL, NULL, 0, 1) == -EINVAL);
-    CHECK(!cp_do(CPA_PASSWORD, 501, NULL, NULL, "guestpass1", NULL, 0, 0));
+    CHECK(!cp_do(CPA_ENABLE, 501, NULL, NULL, NULL, NULL, 0, 1) && (named("Guest")->flags & CPA_ENABLED) &&
+          (named("Guest")->flags & CPA_BLANK));
+    CHECK(!cp_do(CPA_PASSWORD, 501, NULL, NULL, "guestpass1", NULL, 0, 0) && !(named("Guest")->flags & CPA_BLANK));
     CHECK(!cp_do(CPA_ENABLE, 501, NULL, NULL, NULL, NULL, 0, 1) && (named("Guest")->flags & CPA_ENABLED));
     /* Own password: the old one first (Windows XP), then the new one. */
     CHECK(cp_do(CPA_PASSWORD, 1000, NULL, "wrongpass", "alicepass2", NULL, 0, 0) == -EACCES);
@@ -127,7 +129,7 @@ static void scenario_accounts(void)
     CHECK(!cp_do(CPA_DELETE, 1001, NULL, NULL, NULL, NULL, 0, 0) && !named("Robert"));
     puts("H12 administrator: create Standard/administrator, duplicate/reserved/short/mismatched refused, rename, type both ways, "
          "own account protected by the client and EBUSY from the service, stale generation EAGAIN, built-in name kept, "
-         "Guest password-first enable, own password needs the old one, delete inactive PASS");
+         "Guest enabled without a password then given one, own password needs the old one, delete inactive PASS");
     log_off();
 
     /* A Standard user: own account only, own password and picture. */
@@ -377,12 +379,12 @@ static int source_query(struct lgn_source *src)
 }
 static struct lgn_progress enroll(uint32_t uid, const char *old, const char *secret)
 {
-    uint8_t challenge[64], body[208], reply[16]; size_t used = 0; struct lgn_progress p = { 0, 0, 0 };
+    uint8_t challenge[64], body[LGN_SUBMIT_BYTES], reply[16]; size_t used = 0; struct lgn_progress p = { 0, 0, 0 };
     int s = ui_begin(4, uid, NULL, 0, 0, challenge);
     if (s) { p.disposition = LGN_FAILED; p.status = s; return p; }
     CHECK(a32(challenge + 16) == uid);
     CHECK(!lgn_submit_encode(challenge, "", old, secret, body));
-    s = call(&ui_logon, LGN_OP_SUBMIT_AUTH, 0, body, 208, reply, 16, &used);
+    s = call(&ui_logon, LGN_OP_SUBMIT_AUTH, 0, body, LGN_SUBMIT_BYTES, reply, 16, &used);
     lgn_wipe(body, sizeof(body));
     if (s) { p.disposition = LGN_FAILED; p.status = s; return p; }
     CHECK(used == 16 && !lgn_progress_decode(&p, reply, 16));
@@ -440,8 +442,8 @@ static void scenario_upgrade(void)
     struct lgn_progress p = enroll(dad, "wrongold", "dadpass12");
     CHECK(p.disposition == LGN_FAILED && p.status == -EACCES);
     g_ticks += 1000;
-    p = enroll(dad, "dadpass", "short");
-    CHECK(p.status);
+    p = enroll(dad, "dadpass", "x");   /* fx-accounts2: a one-character password is fine; staged again below */
+    CHECK(p.disposition == LGN_ENROLL_STAGED && !p.status);
     g_ticks += 1000;
     p = enroll(500, "", "recovery12");
     CHECK(p.disposition == LGN_ENROLL_STAGED && !p.status);
@@ -463,18 +465,112 @@ static void scenario_upgrade(void)
     CHECK(!strcmp(last_profile, "/Windows/Profiles/u00000003"));   /* the G32 profile keeps its root */
     puts("H12 G32 upgrade: LOGON shows the enrollment screen (no autologon), ENROLL_SOURCE lists the protected old "
          "accounts with the reserved name flagged, the plan must relabel it, ENROLL needs a plan, old passwords are "
-         "verified, 8-63 new passwords, staged then committed, Welcome lists the converted accounts and the first "
+         "verified, any new password (0-127 bytes, also one character), staged then committed, Welcome lists the converted accounts and the first "
          "administrator logs on with its retained profile PASS");
 }
 
+
+/* ---- fx-accounts2 (owner 2026-11-14): accounts that just work ------------
+ * The owner's machine runs the ready image: CiukiUser, administrator, no
+ * password, automatic logon. Creating any enabled account failed (EINVAL:
+ * the database kept the automatic-logon account as the only enabled one)
+ * and passwords had to have 8..63 characters. Through the Control Panel's
+ * production client and the production ACCOUNT service and LOGON: create
+ * (administrator), refused (Standard user), simple passwords "1", "ciao",
+ * blank and 127 bytes, Windows-like names, logon with each, the network
+ * (LOOKUP) blank mark, rename, type change, remove password, delete. */
+static int lookup_flags(const char *name, uint32_t *flags)
+{
+    uint8_t body[ACCT_MANAGEMENT_V1_BYTES], reply[160]; size_t used = 0; int status = 0;
+    memset(body, 0, sizeof(body)); w32(body, 1); w32(body + 24, (uint32_t)strlen(name)); memcpy(body + 48, name, strlen(name));
+    CHECK(!cp_call(NULL, 1, 0, body, sizeof(body), reply, sizeof(reply), &used, &status));
+    if (status) return status;
+    CHECK(used == 160 && a32(reply + 4) == 1);
+    *flags = a32(reply + 24);
+    return 0;
+}
+static void scenario_accounts2(void)
+{
+    char longest[CPA_SECRET]; memset(longest, 0, sizeof(longest));
+    for (unsigned i = 0; i < CPA_PASSWORD_MAX; i++) longest[i] = (char)('A' + i % 26);
+    boot(1); active(); cp_connect();
+    CHECK(logon.session.blank && !cp_do(CPA_READ, 0, NULL, NULL, NULL, NULL, 0, 0) && view.self_admin && view.self_uid == 1000);
+    CHECK(named("CiukiUser") && (named("CiukiUser")->flags & CPA_BLANK) && acct_srv.service.db.auto_logon_uid == 1000);
+    /* The owner's case: an enabled account with a one-character password. */
+    CHECK(!cp_do(CPA_CREATE, 0, "Mario Rossi", NULL, "1", NULL, 0, 1));
+    CHECK(named("Mario Rossi") && (named("Mario Rossi")->flags & CPA_ENABLED) && !(named("Mario Rossi")->flags & (CPA_ADMIN | CPA_BLANK)));
+    CHECK(!acct_srv.service.db.auto_logon_uid && (acct_srv.service.db.flags & ACCT_AUTO_RETIRED) &&
+          (named("CiukiUser")->flags & CPA_ENABLED) && (named("CiukiUser")->flags & CPA_BLANK));
+    CHECK(!cp_do(CPA_CREATE, 0, "Nicol\xc3\xb2", NULL, "ciao", NULL, 0, 1));
+    CHECK(!cp_do(CPA_CREATE, 0, "Ospite di casa", NULL, "", NULL, 1, 1) && (named("Ospite di casa")->flags & CPA_BLANK) &&
+          (named("Ospite di casa")->flags & CPA_ADMIN));
+    CHECK(!cp_do(CPA_CREATE, 0, "Lungo", NULL, longest, NULL, 0, 1) && !(named("Lungo")->flags & CPA_BLANK));
+    /* Name rules (the page's reasons), then the service itself. */
+    CHECK(cp_do(CPA_CREATE, 0, "NICOL\xc3\x92", NULL, "x", NULL, 0, 1) == -EEXIST);
+    CHECK(cp_do(CPA_CREATE, 0, "Bad/Name", NULL, "x", NULL, 0, 1) == -EILSEQ);
+    CHECK(cp_do(CPA_CREATE, 0, "Ventuno caratteri qui", NULL, "x", NULL, 0, 1) == -ENAMETOOLONG);
+    CHECK(cp_do(CPA_CREATE, 0, "Diversa", NULL, "uno", "due", 0, 1) == -EDOM);
+    CHECK(cp_raw(3, 1, 0, "Bad/Name", NULL, "x", view.generation) == -EINVAL);
+    CHECK(cp_raw(3, 1, 0, "Ventuno caratteri qui", NULL, "x", view.generation) == -EINVAL);
+    CHECK(cp_raw(3, 1, 0, "nicol\xc3\x92", NULL, "x", view.generation) == -EINVAL);   /* duplicate, case-insensitive */
+    /* Network logon (SSH LOOKUP): blank accounts carry the console-only mark. */
+    uint32_t flags = 0;
+    CHECK(!lookup_flags("ospite di casa", &flags) && (flags & 4u) && (flags & 1u));
+    CHECK(!lookup_flags("mario rossi", &flags) && !(flags & 4u));
+    CHECK(!lookup_flags("CIUKIUSER", &flags) && (flags & 4u));
+    puts("H12 fx-accounts2 create: ready-image CiukiUser (blank, automatic logon) creates enabled accounts with passwords "
+         "\"1\", \"ciao\", blank and 127 bytes and Windows-like names; automatic logon ends, CiukiUser stays blank; "
+         "duplicate/forbidden/long/mismatch reasons; service refuses the same bypassing the page; LOOKUP blank mark PASS");
+    log_off();
+    /* Logon with each password (typed name, Welcome selector). */
+    uint32_t created = named("Mario Rossi")->uid;
+    logon_as("mario rossi", "1"); CHECK(desktop_credential()->uid == created); log_off();
+    logon_as("NICOL\xc3\x92", "ciao"); log_off();
+    logon_as("Ospite di casa", ""); CHECK(logon.session.blank); log_off();
+    logon_as("Lungo", longest); log_off();
+    logon_as("CiukiUser", ""); CHECK(logon.session.blank);
+    puts("H12 fx-accounts2 logon: \"1\", \"ciao\", blank (session marked blank) and 127-byte passwords, accented and "
+         "spaced names in any case, CiukiUser blank after the automatic logon ended PASS");
+    /* Administrator changes: rename, type both ways, remove another's password, delete. */
+    CHECK(!cp_do(CPA_READ, 0, NULL, NULL, NULL, NULL, 0, 0));
+    uint32_t mario = named("Mario Rossi")->uid, nicolo = named("Nicol\xc3\xb2")->uid, lungo = named("Lungo")->uid;
+    CHECK(!cp_do(CPA_RENAME, mario, "Mario Bianchi", NULL, NULL, NULL, 0, 0) && named("Mario Bianchi") && !named("Mario Rossi"));
+    CHECK(!cp_do(CPA_TYPE, lungo, NULL, NULL, NULL, NULL, 1, 0) && (named("Lungo")->flags & CPA_ADMIN));
+    CHECK(!cp_do(CPA_TYPE, lungo, NULL, NULL, NULL, NULL, 0, 0) && !(named("Lungo")->flags & CPA_ADMIN));
+    CHECK(!cp_do(CPA_PASSWORD, lungo, NULL, NULL, "", NULL, 0, 0) && (named("Lungo")->flags & CPA_BLANK));   /* removed */
+    CHECK(!cp_do(CPA_DELETE, nicolo, NULL, NULL, NULL, NULL, 0, 0) && !cpa_find(&view, nicolo));
+    /* Own password: CiukiUser had none (old empty), sets "a", then removes it again. */
+    CHECK(!cp_do(CPA_PASSWORD, 1000, NULL, "", "a", NULL, 0, 0) && !(named("CiukiUser")->flags & CPA_BLANK));
+    g_ticks += 1000;
+    CHECK(!cp_do(CPA_PASSWORD, 1000, NULL, "a", "", NULL, 0, 0) && (named("CiukiUser")->flags & CPA_BLANK));
+    puts("H12 fx-accounts2 administrator: rename, type change both ways, remove another account's password, delete, "
+         "own password set and removed with the old one PASS");
+    log_off();
+    logon_as("Lungo", ""); log_off();
+    /* A Standard user: refused account creation (page and service), own password changes freely. */
+    logon_as("Mario Bianchi", "1");
+    CHECK(!cp_do(CPA_READ, 0, NULL, NULL, NULL, NULL, 0, 0) && !view.self_admin && view.self_uid == mario);
+    CHECK(!cpa_allowed(&view, CPA_CREATE, NULL));
+    CHECK(cp_do(CPA_CREATE, 0, "Intruso", NULL, "1", NULL, 0, 1) == -EPERM);
+    CHECK(cp_raw(3, 1, 0, "Intruso", NULL, "1", view.generation) == -EPERM);
+    CHECK(cp_do(CPA_PASSWORD, mario, NULL, "sbagliata", "2", NULL, 0, 0) == -EACCES);
+    g_ticks += 1000;
+    CHECK(!cp_do(CPA_PASSWORD, mario, NULL, "1", "", NULL, 0, 0) && (cpa_find(&view, mario)->flags & CPA_BLANK));
+    puts("H12 fx-accounts2 Standard user: Add disabled and refused by the service, own password removed with the old one PASS");
+    log_off();
+    logon_as("Mario Bianchi", "");
+    CHECK(!lookup_flags("Mario Bianchi", &flags) && (flags & 4u));
+}
 #ifdef CIUKI_CONTROL_PANEL   /* fx-uaccounts: the production Control Panel process */
 #include "control_accounts_test.inc"
 #endif
 static int h12_scenario(const char *name)
 {
     if (!strcmp(name, "accounts")) scenario_accounts();
+    else if (!strcmp(name, "accounts2")) scenario_accounts2();   /* fx-accounts2 */
 #ifdef CIUKI_CONTROL_PANEL
     else if (!strcmp(name, "control-panel")) scenario_control_panel();
+    else if (!strcmp(name, "control-panel-accounts2")) scenario_control_accounts2();   /* fx-accounts2 */
     else if (!strncmp(name,"control-panel-",14)) scenario_control_completion(name+14);
 #endif
     else if (!strcmp(name, "saver")) scenario_saver();

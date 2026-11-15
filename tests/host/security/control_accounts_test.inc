@@ -106,7 +106,7 @@ static void scenario_control_panel(void)
     CHECK(v->valid && v->self_uid == 1001 && !v->self_admin && !v->self_guest);
     CHECK(cpt_rows() == 1 && cpt_find("Bob") == 0 && cpt_disabled(CPT_TASK0 + CPT_CREATE) == 1 &&
           !cpt_disabled(CPT_TASK0 + CPT_PASSWORD));
-    CHECK(note_is("You must be an administrator to change this setting."));
+    CHECK(note_is("Only a computer administrator can add, remove or change other accounts. To do it, log off and log on as an administrator."));
     cpt_activate(CPT_TASK0 + CPT_PASSWORD); CHECK(cpt_task() == 1 + CPT_PASSWORD && cpt_text(CPT_OLD));
     control_password("wrongpass", "bobpass34");
     CHECK(note_is("The current password is incorrect.") && cpt_task() == 0 && !cpt_password_notices());
@@ -132,6 +132,63 @@ static void scenario_control_panel(void)
     control_stop();
     puts("H12 Control Panel Guest: Passwords opens the own-password task after READ, password changed with the old "
          "one PASS");
+}
+
+/* fx-accounts2: the owner's ready image through the real page. CiukiUser
+ * (administrator, no password, automatic logon) adds "Mario Rossi" with
+ * the password "1" and "Ospite" with none, removes and sets passwords;
+ * the new Standard user sees Add disabled with the reason. Every result
+ * is the page's own Italian-ready note. */
+static void control_create(const char *name, const char *password, int admin)
+{
+    cpt_activate(CPT_TASK0 + CPT_CREATE); CHECK(cpt_task() == 1 + CPT_CREATE);
+    cpt_edit(CPT_NAME, name);
+    if (admin) cpt_activate(CPT_ADMIN);
+    control_password(NULL, password);
+}
+static void scenario_control_accounts2(void)
+{
+    boot(1); active(); CHECK(logon.session.blank);
+    control_start("users"); control_settle();
+    CHECK(cpt_find("CiukiUser") >= 0 && !cpt_disabled(CPT_TASK0 + CPT_CREATE));
+    CHECK(strstr(cpt_text(CPT_PASSWORD_STATE), "no password") && cpt_disabled(CPT_TASK0 + CPT_REMOVE) == 1);
+    control_create("  Mario Rossi ", "1", 0);   /* blanks around the name are trimmed */
+    CHECK(note_is("The account was created.") && cpt_find("Mario Rossi") >= 0);
+    control_create("Ospite", "", 0);
+    CHECK(note_is("The account was created.") && cpt_find("Ospite") >= 0);
+    control_create("mario rossi", "2", 0);
+    CHECK(note_is("Another account already has this name, or the name is reserved. Choose a different name.") && cpt_find("mario rossi") < 0);
+    control_create("Mario/Rossi", "2", 0);
+    CHECK(strstr(cpt_note(), "cannot contain"));
+    control_create("Nome davvero troppo lungo", "2", 0);
+    CHECK(note_is("The name is too long: use at most 20 characters."));
+    cpt_activate(CPT_TASK0 + CPT_CREATE); cpt_edit(CPT_NAME, "Anna");
+    cpt_type(CPT_NEW, "uno"); cpt_type(CPT_CONFIRM, "due"); cpt_activate(CPT_GO); control_settle();
+    CHECK(note_is("The two passwords do not match. Type the same password in both boxes."));
+    /* Remove Password on Mario (an administrator's change of another account). */
+    cpt_select_row((unsigned)cpt_find("Mario Rossi"));
+    CHECK(strstr(cpt_text(CPT_PASSWORD_STATE), "Set or change") && !cpt_disabled(CPT_TASK0 + CPT_REMOVE));
+    cpt_activate(CPT_TASK0 + CPT_REMOVE); CHECK(cpt_task() == 1 + CPT_REMOVE && !cpt_text(CPT_NEW) && !cpt_text(CPT_OLD));
+    cpt_activate(CPT_GO); CHECK(cpt_busy()); control_settle();
+    CHECK(note_is("The password was removed. The account now logs on at this computer without a password."));
+    CHECK(strstr(cpt_text(CPT_PASSWORD_STATE), "no password") && cpt_disabled(CPT_TASK0 + CPT_REMOVE) == 1);
+    /* ...and give it "ciao" again. */
+    cpt_activate(CPT_TASK0 + CPT_PASSWORD); control_password(NULL, "ciao");
+    CHECK(note_is("The password was changed.") && !cpt_disabled(CPT_TASK0 + CPT_REMOVE));
+    control_stop();
+    puts("H12 Control Panel fx-accounts2 administrator: ready-image CiukiUser adds \"Mario Rossi\" (password \"1\", "
+         "blanks trimmed) and \"Ospite\" (no password); duplicate, forbidden character, long name and mismatch give "
+         "their own reasons; Remove Password then a new password through the page PASS");
+    log_off();
+    logon_as("Mario Rossi", "ciao");
+    control_start("users"); control_settle();
+    CHECK(cpt_rows() == 1 && cpt_disabled(CPT_TASK0 + CPT_CREATE) == 1 &&
+          note_is("Only a computer administrator can add, remove or change other accounts. To do it, log off and log on as an administrator."));
+    control_stop();
+    log_off();
+    logon_as("Ospite", ""); CHECK(logon.session.blank);
+    puts("H12 Control Panel fx-accounts2 Standard user: Add disabled with the reason; the new accounts log on with "
+         "\"ciao\" and with no password PASS");
 }
 
 /* First-password cases expose a missing notice as LOGON still being blank.

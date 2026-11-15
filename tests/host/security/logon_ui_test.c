@@ -23,7 +23,7 @@ static uint64_t now;
 static struct lgn_state script;
 static unsigned calls[16];
 static uint32_t last_command, last_event_op, last_event_action, last_session, last_console, event_session, event_console;
-static uint8_t last_begin[64], last_submit[208];
+static uint8_t last_begin[64], last_submit[LGN_SUBMIT_BYTES];
 static int begin_status, submit_disposition = LGN_AUTHENTICATED, submit_status, event_status, event_progress;
 static uint32_t submit_retry;
 static int accounts = 2;
@@ -91,7 +91,7 @@ static int host_call(void *ctx, unsigned service, uint32_t op, const void *body,
         *used = 64; return 0;
     }
     if (op == LGN_OP_SUBMIT_AUTH) {
-        CHECK(n == 208); memcpy(last_submit, b, 208);
+        CHECK(n == LGN_SUBMIT_BYTES); memcpy(last_submit, b, LGN_SUBMIT_BYTES);
         struct lgn_progress p = { (uint32_t)submit_disposition, submit_status, submit_retry };
         CHECK(!lgn_progress_encode(&p, reply, cap)); *used = 16;
         if (submit_disposition == LGN_AUTHENTICATED)
@@ -135,6 +135,7 @@ static void type(const char *s)
         else if ((p = strchr(row3, c))) code = 0x2c + (unsigned)(p - row3);
         else if ((p = strchr(digits, c))) code = 0x02 + (unsigned)(p - digits);
         else if (c == '-') code = 0x0c;
+        else if (c == ' ') code = 0x39;   /* fx-accounts2: names with spaces */
         else CHECK(0);
         if (shift) { struct ciuki_input_event e = { .type = CIUKI_INPUT_KEY, .code = 0x2a, .value = 1 }; lui_input(&ui, &e); }
         key(code);
@@ -200,17 +201,17 @@ int main(int argc, char **argv)
     CHECK(!strcmp(ui.password, "WrongPass1"));
     frame("welcome-password");
     uint32_t mask_a = (uint32_t)frame_hash();
-    lgn_wipe(ui.password, 64); type("ZZZZZZZZZZ");
+    lgn_wipe(ui.password, sizeof(ui.password)); type("ZZZZZZZZZZ");
     struct du_canvas c = { pixels, LUI_W, LUI_H, { 0, 0, LUI_W, LUI_H } }; lui_paint(&ui, &c);
     CHECK((uint32_t)frame_hash() == mask_a);           /* masked: equal-length secrets paint identically */
-    lgn_wipe(ui.password, 64); type("WrongPass1");
+    lgn_wipe(ui.password, sizeof(ui.password)); type("WrongPass1");
     submit_disposition = LGN_FAILED; submit_status = -EACCES; submit_retry = 1000;
     key(DU_KEY_ENTER);
     CHECK(calls[LGN_OP_BEGIN_AUTH] == 1 && calls[LGN_OP_SUBMIT_AUTH] == 1);
     CHECK(r32(last_begin) == 1 && r32(last_begin + 4) == 2 && !r32(last_begin + 8) && !r32(last_begin + 12) &&
           r32(last_begin + 16) == 1 && r32(last_begin + 20) == 1000 && zero(last_begin + 24, 40));
-    CHECK(r32(last_submit) == 1 && !r32(last_submit + 24) && r32(last_submit + 28) == 10 && !r32(last_submit + 32) &&
-          r32(last_submit + 36) == 1000 && !memcmp(last_submit + 80, "WrongPass1", 10) && zero(last_submit + 90, 118) &&
+    CHECK(r32(last_submit) == 2 && !r32(last_submit + 24) && r32(last_submit + 28) == 10 && !r32(last_submit + 32) &&
+          r32(last_submit + 36) == 1000 && !memcmp(last_submit + 80, "WrongPass1", 10) && zero(last_submit + 90, LGN_SUBMIT_BYTES - 90) &&
           zero(last_submit + 48, 32));
     CHECK(zero(ui.password, sizeof(ui.password)) && strstr(ui.status, "incorrect"));
     frame("welcome-failed");
@@ -218,8 +219,8 @@ int main(int argc, char **argv)
     CHECK(calls[LGN_OP_BEGIN_AUTH] == 1);              /* bounded retry: Enter ignored for 1 s */
     now += 1000;
     submit_disposition = LGN_AUTHENTICATED; submit_status = 0; submit_retry = 0;
-    lgn_wipe(ui.password, 64); key(DU_KEY_ENTER);       /* empty password (ready CiukiUser) */
-    CHECK(calls[LGN_OP_SUBMIT_AUTH] == 2 && !r32(last_submit + 28) && zero(last_submit + 80, 64));
+    lgn_wipe(ui.password, sizeof(ui.password)); key(DU_KEY_ENTER);       /* empty password (ready CiukiUser) */
+    CHECK(calls[LGN_OP_SUBMIT_AUTH] == 2 && !r32(last_submit + 28) && zero(last_submit + 80, 2 * LGN_SECRET_BYTES));
     CHECK(ui.state.mode == LGN_MODE_LOADING);
     frame("loading");
     puts("H10 UI Welcome: list from AUTH LIST, tile -> password, BEGIN uid selector and SUBMIT bodies exact, masked secret, refusal text, bounded retry, empty password PASS");
@@ -227,21 +228,38 @@ int main(int argc, char **argv)
     /* Esc never starts a session and wipes the attempt; typed names. */
     set_mode(LGN_MODE_WELCOME);
     press(LUI_TILE, 1); type("secret99"); key(DU_KEY_ESC);
-    CHECK(ui.view == LUI_VIEW_LIST && zero(ui.password, 64) && calls[LGN_OP_BEGIN_AUTH] == 2);
+    CHECK(ui.view == LUI_VIEW_LIST && zero(ui.password, sizeof(ui.password)) && calls[LGN_OP_BEGIN_AUTH] == 2);
     press(LUI_TYPED, 0);
     CHECK(ui.view == LUI_VIEW_TYPED);
     type("bad"); key(DU_KEY_BACKSPACE); key(DU_KEY_BACKSPACE); key(DU_KEY_BACKSPACE);
     key(DU_KEY_ENTER);                                   /* empty name: next field, no request */
     key(DU_KEY_ENTER);
-    CHECK(calls[LGN_OP_BEGIN_AUTH] == 2 && strstr(ui.status, "Type a user name"));
+    CHECK(calls[LGN_OP_BEGIN_AUTH] == 2 && strstr(ui.status, "Type your user name"));
     ui.focus = 0; type("Guest"); ui.focus = 1; type("password1");
     begin_status = -EACCES; frame("welcome-typed");
     key(DU_KEY_ENTER);
     CHECK(calls[LGN_OP_BEGIN_AUTH] == 3 && r32(last_begin + 16) == 2 && !r32(last_begin + 20) &&
-          !strcmp((const char *)last_begin + 24, "Guest") && strstr(ui.status, "incorrect") && zero(ui.password, 64));
+          !strcmp((const char *)last_begin + 24, "Guest") && strstr(ui.status, "incorrect") && zero(ui.password, sizeof(ui.password)));
     begin_status = 0;
     press(LUI_BACK, 0); CHECK(ui.view == LUI_VIEW_LIST && zero(ui.name, 32));
     puts("H10 UI typed name: Esc/Cancel clears and returns without a request, name rule checked locally, refused Guest generic PASS");
+    /* fx-accounts2: Windows-like typed names (spaces, accented letters),
+     * Backspace removes a whole character, passwords up to 127 bytes. */
+    press(LUI_TYPED, 0); ui.focus = 0; type("Mario Rossi");
+    CHECK(!strcmp(ui.name, "Mario Rossi"));
+    lgn_wipe(ui.name, sizeof(ui.name)); strcpy(ui.name, "Nicol\xc3\xb2"); key(DU_KEY_BACKSPACE);
+    CHECK(!strcmp(ui.name, "Nicol"));
+    lgn_wipe(ui.name, sizeof(ui.name)); type("abcdefghijklmnopqrstuvwxyz");
+    CHECK(strlen(ui.name) == 20);                        /* 20 characters at most */
+    ui.focus = 1; for (unsigned i = 0; i < 13; i++) type("abcdefghij");
+    CHECK(strlen(ui.password) == 127);                   /* 127 bytes at most */
+    lgn_wipe(ui.name, sizeof(ui.name)); ui.focus = 0; type("Nicola Bianchi"); ui.focus = 1;
+    lgn_wipe(ui.password, sizeof(ui.password)); type("1");
+    begin_status = -EACCES; key(DU_KEY_ENTER); begin_status = 0;
+    CHECK(!strcmp((const char *)last_begin + 24, "Nicola Bianchi") && r32(last_begin + 16) == 2);
+    press(LUI_BACK, 0); CHECK(ui.view == LUI_VIEW_LIST);
+    puts("H10 UI fx-accounts2: typed names with spaces sent as typed, Backspace removes a UTF-8 character, 20-character "
+         "names and 127-byte passwords PASS");
 
     /* Locked: owner password only; blank owner can only end the session. */
     script.session = 3; script.console = 11; script.owner_uid = 1001; strcpy(script.owner_name, "Alice");
@@ -253,7 +271,7 @@ int main(int argc, char **argv)
           r32(last_begin + 20) == 1001 && ui.state.mode == LGN_MODE_HIDDEN && !ui.visible);
     unsigned before = calls[LGN_OP_BEGIN_AUTH];
     type("ignored"); key(DU_KEY_ENTER);
-    CHECK(calls[LGN_OP_BEGIN_AUTH] == before && zero(ui.password, 64)); /* hidden: no field takes keys */
+    CHECK(calls[LGN_OP_BEGIN_AUTH] == before && zero(ui.password, sizeof(ui.password))); /* hidden: no field takes keys */
     script.flags = LGN_STATE_BLANK;
     set_mode(LGN_MODE_LOCKED);
     frame("locked-blank");
@@ -405,7 +423,7 @@ int main(int argc, char **argv)
     key(DU_KEY_ENTER);
     CHECK(calls[LGN_OP_BEGIN_AUTH] == begins + 1 && r32(last_begin + 4) == 2 && !r32(last_begin + 8) && !r32(last_begin + 12) &&
           r32(last_begin + 16) == 2 && !strcmp((const char *)last_begin + 24, "Bob"));
-    CHECK(!memcmp(last_submit + 48, "Bob", 4) && !memcmp(last_submit + 80, "bobpass12", 9) && zero(ui.password, 64));
+    CHECK(!memcmp(last_submit + 48, "Bob", 4) && !memcmp(last_submit + 80, "bobpass12", 9) && zero(ui.password, sizeof(ui.password)));
     CHECK(ui.state.mode == LGN_MODE_ENDING);
     puts("H10 UI administrator log-off (sec-user-04): locked-screen link, Esc cancels the armed request, OVERRIDE then a typed-name LOGON BEGIN, secrets wiped PASS");
 
@@ -429,17 +447,17 @@ int main(int argc, char **argv)
     submit_disposition = LGN_ENROLL_STAGED; submit_status = 0;
     press(LUI_FIELD_PASSWORD, 0); type("recovery12"); press(LUI_FIELD_CONFIRM, 0); type("recovery13");
     begins = calls[LGN_OP_BEGIN_AUTH]; press(LUI_ENROLL_OK, 0);
-    CHECK(calls[LGN_OP_BEGIN_AUTH] == begins && strstr(ui.status, "do not match") && zero(ui.password, 64) && zero(ui.confirm, 64));
+    CHECK(calls[LGN_OP_BEGIN_AUTH] == begins && strstr(ui.status, "do not match") && zero(ui.password, sizeof(ui.password)) && zero(ui.confirm, sizeof(ui.confirm)));
     press(LUI_FIELD_PASSWORD, 0); type("recovery12"); press(LUI_FIELD_CONFIRM, 0); type("recovery12");
     challenge_uid = 500; staged = 1; press(LUI_ENROLL_OK, 0);
     CHECK(r32(last_begin + 4) == 4 && r32(last_begin + 16) == 1 && r32(last_begin + 20) == 500 && !r32(last_submit + 28) &&
-          r32(last_submit + 32) == 10 && !memcmp(last_submit + 144, "recovery12", 10));
-    CHECK(ui.enroll_record == 2 && item(LUI_FIELD_OLD, 0) && zero(ui.password, 64));
+          r32(last_submit + 32) == 10 && !memcmp(last_submit + 80 + LGN_SECRET_BYTES, "recovery12", 10));
+    CHECK(ui.enroll_record == 2 && item(LUI_FIELD_OLD, 0) && zero(ui.password, sizeof(ui.password)));
     frame("enroll-imported");
     press(LUI_FIELD_OLD, 0); type("dadpass"); press(LUI_FIELD_PASSWORD, 0); type("dadpass12"); press(LUI_FIELD_CONFIRM, 0); type("dadpass12");
     challenge_uid = 1000; staged = 5; press(LUI_ENROLL_OK, 0);
     CHECK(r32(last_begin + 20) == 1000 && r32(last_submit + 28) == 7 && !memcmp(last_submit + 80, "dadpass", 7) &&
-          !memcmp(last_submit + 144, "dadpass12", 9) && ui.enroll_record == 3 && zero(ui.old_password, 64));
+          !memcmp(last_submit + 80 + LGN_SECRET_BYTES, "dadpass12", 9) && ui.enroll_record == 3 && zero(ui.old_password, sizeof(ui.old_password)));
     submit_disposition = LGN_ENROLL_COMMITTED; challenge_uid = 1001;
     press(LUI_FIELD_OLD, 0); press(LUI_FIELD_PASSWORD, 0); type("kidpass12"); press(LUI_FIELD_CONFIRM, 0); type("kidpass12");
     press(LUI_ENROLL_OK, 0);
@@ -449,7 +467,7 @@ int main(int argc, char **argv)
          "ENROLL_PLAN rows, recovery/imported/fresh password forms, local confirmation, ENROLL BEGIN/SUBMIT bodies, staged then committed PASS");
 
     lui_wipe(&ui);
-    CHECK(zero(ui.password, 64) && zero(ui.name, 32));
+    CHECK(zero(ui.password, sizeof(ui.password)) && zero(ui.name, 32));
     char path[512]; snprintf(path, sizeof(path), "%s/goldens.txt", frames);
     FILE *g = fopen(path, "w"); CHECK(g); fputs(golden, g); fclose(g);
     printf("H10 logon UI: PASS checks=%u\n", checks);

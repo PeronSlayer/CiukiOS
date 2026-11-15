@@ -542,14 +542,14 @@ static int challenge(const struct ciuki_security_link *l, uint64_t id, const str
 static int verify(const struct ciuki_security_link *l, uint32_t op, uint64_t id, const struct acct_challenge *issued,
                   const char *name, const char *secret, uint8_t progress[16])
 {
-    uint8_t request[272]={0}; uint32_t bytes=0;
+    uint8_t request[ACCT_AUTH_BODY_BYTES]={0}; uint32_t bytes=0;
     CHECK(!acct_challenge_encode(issued,0,request,64));
     uint8_t *s=request+64;
-    wr32(s,1); wr64(s+8,issued->attempt); wr32(s+16,issued->session); wr32(s+20,issued->console);
+    wr32(s,2); wr64(s+8,issued->attempt); wr32(s+16,issued->session); wr32(s+20,issued->console);
     wr32(s+24,(uint32_t)strlen(name)); wr32(s+28,(uint32_t)strlen(secret)); strcpy((char *)s+48,name); strcpy((char *)s+80,secret);
     wr32(s+36,issued->uid); wr64(s+40,issued->accounts_generation);
     frame_generation=issued->accounts_generation;
-    int status=peer_exchange(logon,l,op,id,request,272,progress,&bytes,serve_once);
+    int status=peer_exchange(logon,l,op,id,request,ACCT_AUTH_BODY_BYTES,progress,&bytes,serve_once);
     frame_generation=0;
     if (!status) CHECK(bytes==16);
     return status;

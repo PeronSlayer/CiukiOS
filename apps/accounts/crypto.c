@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "accounts.h"
+#include "account_rules.h"
 #include <ciuki/sha256.h>
 #include <errno.h>
 #include <string.h>
@@ -20,21 +21,23 @@ int acct_equal_secret(const void *a, const void *b, size_t n)
     return diff == 0;
 }
 
-int acct_password_valid(const char *p, int allow_short)
+/* fx-accounts2: any password of 0..127 bytes of printable UTF-8 (owner
+ * decision 2026-11-14; account_rules.h). No minimum length or complexity. */
+int acct_password_valid(const char *p)
 {
-    if (!p) return 0;
-    for (unsigned n = 0; n < 64; ++n) {
-        if (!p[n]) return allow_short || n >= 8;
-        if ((unsigned char)p[n] < 0x20 || (unsigned char)p[n] > 0x7e) return 0;
-    }
-    return 0;
+    return acct_rule_password(p);
 }
 
+/* HMAC-SHA-256 (RFC 2104 section 2): a key longer than the 64-byte block is
+ * first hashed; shorter keys are zero-padded. Passwords up to 63 bytes keep
+ * the exact verifiers they had before passwords could reach 127 bytes. */
 static void hmac(const char *password, const void *data, size_t length, uint8_t out[32])
 {
     uint8_t pad[64] = {0}, inner[32];
     struct sha256_ctx ctx;
-    memcpy(pad, password, strlen(password));
+    size_t key = strlen(password);
+    if (key > sizeof(pad)) sha256(password, key, pad);
+    else memcpy(pad, password, key);
     for (unsigned i = 0; i < 64; ++i) pad[i] ^= 0x36;
     sha256_init(&ctx);
     sha256_update(&ctx, pad, 64);
@@ -53,7 +56,7 @@ static void hmac(const char *password, const void *data, size_t length, uint8_t 
 int acct_derive(const char *password, const uint8_t salt[16], uint32_t count, uint8_t out[32])
 {
     /* Bound before work, including direct callers and imported parameters. */
-    if (!salt || !out || !acct_password_valid(password, 1) || count != ACCT_ITERATIONS)
+    if (!salt || !out || !acct_password_valid(password) || count != ACCT_ITERATIONS)
         return -EINVAL;
     uint8_t input[20], u[32];
     memcpy(input, salt, 16);

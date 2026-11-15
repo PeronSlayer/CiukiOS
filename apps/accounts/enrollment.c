@@ -170,7 +170,7 @@ static int execute_inner(struct acct_service *s, struct acct_job *job, struct ac
     struct acct_request *q=&job->request; struct acct_enrollment *en=&s->enrollment;
     struct acct_db *d=en->generation?&en->draft:&s->db; unsigned index=0;
     while(index<d->count && d->records[index].uid!=q->uid) ++index;
-    if(index==d->count || index==1 || !acct_password_valid(q->password,0)) return -EINVAL;
+    if(index==d->count || index==1 || !acct_password_valid(q->password)) return -EINVAL;
     struct acct_record *r=&d->records[index];
     if(en->generation && r->legacy_id) {
         /* A resumed/repeated stage proves the original protected G32 verifier,

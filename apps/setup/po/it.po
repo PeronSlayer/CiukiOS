@@ -26,8 +26,8 @@ msgid "Type a computer name of at most 15 characters."
 msgstr "Digitare un nome computer di 15 caratteri al massimo."
 
 #: apps/setup/app.c
-msgid "Type a user name of 1 to 31 letters, digits, hyphens or underscores. SYSTEM, CiukiAdministrator, CiukiUser, Guest, Administrators, Users and Guests are reserved."
-msgstr "Digitare un nome utente da 1 a 31 lettere, cifre, trattini o caratteri di sottolineatura. SYSTEM, CiukiAdministrator, CiukiUser, Guest, Administrators, Users e Guests sono riservati."
+msgid "Type a user name of up to 20 characters; spaces and accented letters are allowed, but not \" / \\ [ ] : ; | = , + * ? < >. SYSTEM, CiukiAdministrator, CiukiUser, Guest, Administrators, Users and Guests are reserved."
+msgstr "Digitare un nome utente di al massimo 20 caratteri; sono ammessi spazi e lettere accentate, ma non \" / \\ [ ] : ; | = , + * ? < >. SYSTEM, CiukiAdministrator, CiukiUser, Guest, Administrators, Users e Guests sono riservati."
 
 #: apps/setup/app.c
 msgid "Type a computer name of 1 to 15 letters, digits or hyphens. It cannot be only digits or start or end with a hyphen."
@@ -38,16 +38,16 @@ msgid "Type the date and time as YYYY-MM-DD HH:MM."
 msgstr "Digitare data e ora nel formato AAAA-MM-GG HH:MM."
 
 #: apps/setup/app.c
-msgid "Type a password of 8 to 63 characters: letters, digits, spaces and symbols."
-msgstr "Digitare una password da 8 a 63 caratteri: lettere, cifre, spazi e simboli."
+msgid "A password can have up to 127 characters: letters, digits, spaces and symbols."
+msgstr "Una password può avere al massimo 127 caratteri: lettere, cifre, spazi e simboli."
 
 #: apps/setup/app.c
 msgid "The two passwords for your account do not match. Type them again."
 msgstr "Le due password dell'account non corrispondono. Digitarle di nuovo."
 
 #: apps/setup/app.c
-msgid "Type a recovery password of 8 to 63 characters for CiukiAdministrator."
-msgstr "Digitare una password di ripristino da 8 a 63 caratteri per CiukiAdministrator."
+msgid "The recovery password for CiukiAdministrator can have up to 127 characters."
+msgstr "La password di ripristino di CiukiAdministrator può avere al massimo 127 caratteri."
 
 #: apps/setup/app.c
 msgid "The two recovery passwords do not match. Type them again."
@@ -173,8 +173,8 @@ msgid "Setup cannot read the account files of this installation."
 msgstr "Impossibile leggere i file degli account di questa installazione."
 
 #: apps/setup/app.c
-msgid "Type a recovery password of 8 to 63 characters: letters, digits, spaces and symbols."
-msgstr "Digitare una password di ripristino da 8 a 63 caratteri: lettere, cifre, spazi e simboli."
+msgid "The recovery password can have up to 127 characters: letters, digits, spaces and symbols."
+msgstr "La password di ripristino può avere al massimo 127 caratteri: lettere, cifre, spazi e simboli."
 
 #: apps/setup/app.c
 msgid "The two passwords do not match. Type them again."
@@ -1027,8 +1027,8 @@ msgid "Passwords"
 msgstr "Password"
 
 #: apps/setup/pages.c
-msgid "Choose the password for your account. A password has 8 to 63 characters: letters, digits, spaces and symbols; capitals count."
-msgstr "Scegliere la password dell'account. Una password ha da 8 a 63 caratteri: lettere, cifre, spazi e simboli; maiuscole e minuscole sono distinte."
+msgid "Choose the password for your account: any password up to 127 characters, also a short one; capitals count. Without a password, logon works only at this computer."
+msgstr "Scegliere la password del proprio account: qualsiasi password fino a 127 caratteri, anche breve; le maiuscole contano. Senza password si accede solo da questo computer."
 
 #: apps/setup/pages.c
 msgid "CiukiAdministrator is the hidden recovery account. Its password lets you sign in to Safe Mode if you forget your own: write it down and keep it safe."
@@ -1119,12 +1119,12 @@ msgid "Select components with Space. The games need the DOS personality. Sizes i
 msgstr "Selezionare i componenti con la BARRA SPAZIATRICE. I giochi richiedono la personalità DOS. Le dimensioni includono lo spazio richiesto dal file system FAT32."
 
 #: apps/setup/pages.c
-msgid "Type your user name (1 to 31 letters, digits, hyphens or underscores; it becomes the first administrator account) and a computer name for the LAN (letters, digits and hyphens, up to 15 characters). Use the arrow keys to choose the keyboard layout and the time zone. The clock is written to the RTC only while Setup copies the files."
-msgstr "Digitare il nome utente (da 1 a 31 lettere, cifre, trattini o caratteri di sottolineatura; diventa il primo account amministratore) e un nome computer per la LAN (lettere, cifre e trattini, fino a 15 caratteri). Usare i tasti di direzione per scegliere il layout di tastiera e il fuso orario. L'orologio viene scritto nell'RTC solo durante la copia dei file."
+msgid "Type your user name (up to 20 characters, spaces and accented letters allowed; it becomes the first administrator account) and a computer name for the LAN (letters, digits and hyphens, up to 15 characters). Use the arrow keys to choose the keyboard layout and the time zone. The clock is written to the RTC only while Setup copies the files."
+msgstr "Digitare il nome utente (al massimo 20 caratteri, ammessi spazi e lettere accentate; diventa il primo account amministratore) e un nome computer per la LAN (lettere, cifre e trattini, fino a 15 caratteri). Usare i tasti di direzione per scegliere il layout di tastiera e il fuso orario. L'orologio viene scritto nell'RTC solo durante la copia dei file."
 
 #: apps/setup/pages.c
-msgid "Type each password twice. A password has 8 to 63 characters and capitals count. Tab moves between the fields and Backspace deletes. Back clears the passwords; nothing is written to the disk until Install."
-msgstr "Digitare ogni password due volte. Una password ha da 8 a 63 caratteri e maiuscole e minuscole sono distinte. TAB sposta tra i campi e BACKSPACE cancella. Indietro cancella le password; sul disco non viene scritto nulla prima di Installa."
+msgid "Type each password twice. A password can have up to 127 characters, or none, and capitals count. Tab moves between the fields and Backspace deletes. Back clears the passwords; nothing is written to the disk until Install."
+msgstr "Digitare ogni password due volte. Una password può avere al massimo 127 caratteri, oppure nessuno, e maiuscole e minuscole sono distinte. TAB sposta tra i campi e BACKSPACE cancella. Indietro cancella le password; sul disco non viene scritto nulla prima di Installa."
 
 #: apps/setup/pages.c
 msgid "Choose the installation with the arrow keys or the mouse, type the new recovery password twice and choose Reset password. Setup asks for confirmation before it writes anything. Afterwards start CiukiOS in Safe Mode and sign in as CiukiAdministrator."

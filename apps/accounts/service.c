@@ -155,8 +155,8 @@ int acct_submit(struct acct_service *s, int endpoint, struct acct_request *q, si
     if (!s->leased || s->faulted || (!s->available && !(authentication(q->operation) || q->operation==ACCT_LIST))) e = -EIO;
     else if (q->operation < ACCT_LIST || q->operation > ACCT_RECOVERY_THAW || /* sec-user-04, fx-bc-st2 */
              !memchr(q->name, 0, 32) || !memchr(q->picture, 0, 96) ||
-             !acct_password_valid(q->password, 1) || !acct_password_valid(q->confirm, 1) ||
-             !acct_password_valid(q->old_password, 1)) e = -EINVAL;
+             !acct_password_valid(q->password) || !acct_password_valid(q->confirm) ||
+             !acct_password_valid(q->old_password)) e = -EINVAL;
     struct acct_subject subject = {0};
     struct acct_kernel *k = &s->store.kernel;
     if (!e) e = k->retain_peer(k->ctx, endpoint, &subject);
@@ -216,8 +216,10 @@ static void snapshot(const struct acct_db *d, const struct acct_subject *subject
             !(subject->service==ACCT_ENDPOINT_AUTH && subject->safe_mode && r->uid == 500 && (r->flags & ACCT_PASSWORD_SET))) continue;
         struct acct_public *p = &out->records[out->count++];
         p->uid = r->uid; p->flags = (r->flags & ACCT_ENABLED) | (r->groups == ACCT_ADMIN ? 2u : 0u); p->groups = r->groups;
-        if (subject->service==ACCT_ENDPOINT_AUTH && (r->flags & ACCT_READY_BLANK))
-            p->flags |= ACCT_PUBLIC_BLANK_LOGON;
+        /* fx-accounts2: every blank-password account, for the Welcome
+         * screen (log on with Enter), User Accounts (Remove Password) and
+         * the network services (console logon only). */
+        if (acct_blank(r)) p->flags |= ACCT_PUBLIC_BLANK_LOGON;
         memcpy(p->name, r->name, 32); memcpy(p->picture, r->picture, 96);
     }
 }
@@ -247,17 +249,27 @@ int acct_set_password(struct acct_service *s, struct acct_record *r, const char 
     if (!e) e = acct_derive(password, r->salt, ACCT_ITERATIONS, r->verifier);
     if (!e) {
         r->kdf = 1; r->iterations = ACCT_ITERATIONS;
-        r->flags = (r->flags | ACCT_PASSWORD_SET) & ~(ACCT_READY_BLANK | ACCT_CHANGE_REQUIRED);
+        r->flags = (r->flags | ACCT_PASSWORD_SET) & ~(ACCT_READY_BLANK | ACCT_CHANGE_REQUIRED | ACCT_BLANK);
+        if (!password[0]) r->flags |= ACCT_BLANK;   /* fx-accounts2: removed (blank) password */
     }
     return e;
 }
 static void retire_blank(struct acct_db *next, struct acct_record *r)
 {
     next->flags |= ACCT_AUTO_RETIRED; next->auto_logon_uid = 0;
+    int had=!!(r->flags & ACCT_READY_BLANK);
     r->flags &= ~ACCT_READY_BLANK;
     if (!(r->flags & ACCT_ENABLED) && !(r->flags & ACCT_PASSWORD_SET)) {
         r->kdf = r->iterations = 0; memset(r->salt,0,16); memset(r->verifier,0,32);
-    }
+    } else if (had && (r->flags & ACCT_PASSWORD_SET)) r->flags |= ACCT_BLANK;   /* still the empty verifier */
+}
+/* fx-accounts2: an account turned on without a password gets the empty one
+ * (Windows XP: an account need not have a password). An account still to be
+ * converted from the old user list (CHANGE_REQUIRED) is not. */
+static int enable_blank(struct acct_service *s, struct acct_record *r)
+{
+    if (r->flags & ACCT_CHANGE_REQUIRED) return -EINVAL;
+    return (r->flags & ACCT_PASSWORD_SET) ? 0 : acct_set_password(s, r, "");
 }
 static int skip_occupied_roots(struct acct_service *s, const struct acct_request *q)
 {
@@ -288,9 +300,9 @@ static int mutate(struct acct_service *s, struct acct_job *job)
         if (!is_admin) return -EPERM;
         if (!q->groups) q->groups=ACCT_STANDARD;
         if (s->db.count==ACCT_MAX || s->store.high_uid==UINT32_MAX) return -ENOSPC;
-        if (!acct_name_valid(q->name) || acct_reserved_name(q->name) || find_name(&s->db,q->name)>=0 ||
+        if (!acct_name_new_valid(q->name) || acct_reserved_name(q->name) || find_name(&s->db,q->name)>=0 ||
             (q->groups!=ACCT_ADMIN && q->groups!=ACCT_STANDARD) || (q->flags&~ACCT_ENABLED) ||
-            !acct_password_valid(q->password,0) || strcmp(q->password,q->confirm)) return -EINVAL;
+            !acct_password_valid(q->password) || strcmp(q->password,q->confirm)) return -EINVAL;
     } else {
         if (index<0) return -ENOENT;
         /* sec-k08 (lead decision U4-5): a Standard user or Guest changes
@@ -316,10 +328,13 @@ static int mutate(struct acct_service *s, struct acct_job *job)
     if(next->next_uid==UINT32_MAX) next->flags|=ACCT_EXHAUSTED;
     struct acct_record *r=index<0?NULL:&next->records[index]; int e=0;
     int was_blank=r && (r->flags&ACCT_READY_BLANK);
-    /* Prerequisite applies to the committed input, including compound UPDATE.
-     * Password+rename or password+enable is not an implicit bypass. */
+    /* fx-accounts2: renaming the first-boot automatic-logon account or
+     * changing its type ends the automatic logon (the database allows it
+     * only for CiukiUser, an administrator); the account keeps its empty
+     * password and logs on from the Welcome screen. Owner 2026-11-14:
+     * rename and type change work without a password first. */
     if(was_blank && (q->operation==ACCT_RENAME || q->operation==ACCT_ROLE ||
-        (q->operation==ACCT_UPDATE && (q->selectors&(512|1024))))) e=-EPERM;
+        (q->operation==ACCT_UPDATE && (q->selectors&(512|1024))))) { retire_blank(next,r); was_blank=0; }
     switch(e?0:q->operation) {
     case ACCT_CREATE:
         r=&next->records[next->count++]; memset(r,0,sizeof(*r)); r->uid=next->next_uid;
@@ -334,7 +349,7 @@ static int mutate(struct acct_service *s, struct acct_job *job)
         memmove(r,r+1,(next->count-(unsigned)index-1)*sizeof(*r)); memset(&next->records[--next->count],0,sizeof(*r));
         break;
     case ACCT_ENABLE:
-        if((q->flags&~1u) || (q->flags && (!(r->flags&ACCT_PASSWORD_SET) || (r->flags&ACCT_CHANGE_REQUIRED)))) { e=-EINVAL; break; }
+        if((q->flags&~1u) || (q->flags && (e=enable_blank(s,r)))) { if(!e) e=-EINVAL; break; }
         r->flags=(r->flags&~1u)|q->flags;
         if(was_blank && !q->flags) { r->flags&=~ACCT_PASSWORD_SET; retire_blank(next,r); }
         break;
@@ -343,11 +358,11 @@ static int mutate(struct acct_service *s, struct acct_job *job)
         r->groups=q->groups; break;
     case ACCT_RENAME:
         if(r->flags&ACCT_BUILTIN) { e=-EPERM; break; }
-        if(!acct_name_valid(q->name) || acct_reserved_name(q->name) ||
+        if(!acct_name_new_valid(q->name) || acct_reserved_name(q->name) ||
             (find_name(next,q->name)>=0 && !acct_name_equal(r->name,q->name))) { e=-EINVAL; break; }
         memset(r->name,0,32); strcpy(r->name,q->name); break;
     case ACCT_PASSWORD:
-        if(!acct_password_valid(q->password,0) || strcmp(q->password,q->confirm)) { e=-EINVAL; break; }
+        if(!acct_password_valid(q->password) || strcmp(q->password,q->confirm)) { e=-EINVAL; break; }
         if(self && !acct_verify(r,q->old_password)) { e=-EACCES; break; }
         e=acct_set_password(s,r,q->password); if(!e && r->uid==1000 && next->origin==ACCT_READY) retire_blank(next,r);
         break;
@@ -356,7 +371,7 @@ static int mutate(struct acct_service *s, struct acct_job *job)
         memset(r->picture,0,96); strcpy(r->picture,q->picture); break;
     case ACCT_UPDATE:
         if(q->selectors&256) {
-            if((q->flags&1) && (!(r->flags&ACCT_PASSWORD_SET) || (r->flags&ACCT_CHANGE_REQUIRED))) { e=-EINVAL; break; }
+            if((q->flags&1) && (e=enable_blank(s,r))) break;
             r->flags=(r->flags&~1u)|(q->flags&1);
             if(was_blank && !(q->flags&1)) { r->flags&=~ACCT_PASSWORD_SET; retire_blank(next,r); }
         }
@@ -365,12 +380,12 @@ static int mutate(struct acct_service *s, struct acct_job *job)
             r->groups=(q->flags&2)?ACCT_ADMIN:ACCT_STANDARD;
         }
         if(q->selectors&1024) {
-            if((r->flags&ACCT_BUILTIN) || !acct_name_valid(q->name) || acct_reserved_name(q->name) ||
+            if((r->flags&ACCT_BUILTIN) || !acct_name_new_valid(q->name) || acct_reserved_name(q->name) ||
                 (find_name(next,q->name)>=0 && !acct_name_equal(r->name,q->name))) { e=-EINVAL; break; }
             memset(r->name,0,32); strcpy(r->name,q->name);
         }
         if(q->selectors&2048) {
-            if(!acct_password_valid(q->password,0)) { e=-EINVAL; break; }
+            if(!acct_password_valid(q->password)) { e=-EINVAL; break; }
             e=acct_set_password(s,r,q->password); if(!e && r->uid==1000 && next->origin==ACCT_READY) retire_blank(next,r);
         }
         if(q->selectors&4096) {
@@ -379,6 +394,21 @@ static int mutate(struct acct_service *s, struct acct_job *job)
         }
         break;
     default: if(!e) e=-EINVAL;
+    }
+    /* fx-accounts2 root cause of "cannot create a user": the database keeps
+     * the first-boot automatic-logon account (READY_BLANK CiukiUser) only as
+     * the single enabled account, so creating or turning on any other
+     * account failed validation (EINVAL) until CiukiUser had a password.
+     * Like Windows XP, which skips the Welcome screen only while one account
+     * without a password exists, a second enabled account ends the automatic
+     * logon; CiukiUser keeps its empty password and logs on with Enter. */
+    if(!e) {
+        unsigned enabled=0; int ready=-1;
+        for(unsigned i=0;i<next->count;++i) {
+            enabled+=!!(next->records[i].flags&ACCT_ENABLED);
+            if(next->records[i].flags&ACCT_READY_BLANK) ready=(int)i;
+        }
+        if(ready>=0 && enabled>1) retire_blank(next,&next->records[ready]);
     }
     /* Complete-vector validation happens before the first persistent write. */
     if(!e && !has_administrator(next)) e=-EPERM;

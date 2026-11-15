@@ -689,7 +689,7 @@ static void accounts_controls(void)
     cp_open(&a,CP_USERS); cp_tick(&a);
     assert(du_get(&u,1620)->count==1 && a.account_uid==1001 && acct_disabled(1630) && acct_disabled(1631) &&
            !acct_disabled(1632) && !acct_disabled(1633) && acct_disabled(1634));
-    assert(!strcmp(a.account_note,"You must be an administrator to change this setting."));
+    assert(!strcmp(a.account_note,"Only a computer administrator can add, remove or change other accounts. To do it, log off and log on as an administrator."));
     accounts_frame("accounts-standard");
     cp_detach(&a);
     /* --panel=passwords: the own password task; success tells the desktop. */

@@ -5,6 +5,7 @@
 #ifndef CIUKI_ACCOUNTS_H
 #define CIUKI_ACCOUNTS_H
 #include "adapter.h"
+#include "account_rules.h"
 #include <stdatomic.h>
 
 #define ACCT_MAX 18u
@@ -17,6 +18,20 @@
 #define ACCT_PUBLIC_BLANK_LOGON 4u
 #define ACCT_READY_BLANK 8u
 #define ACCT_CHANGE_REQUIRED 16u
+/* fx-accounts2: the verifier is the empty password's (a blank password set
+ * on purpose; READY_BLANK stays the first-boot automatic-logon account).
+ * A hint for LIST and the network rule; the verifier stays authoritative. */
+#define ACCT_BLANK 32u
+#define ACCT_RECORD_FLAGS 63u
+/* fx-accounts2 wire sizes: secrets are 128-byte fields (0..127 bytes).
+ * Management version 2 (440 bytes) carries passwords; version 1 (312
+ * bytes, 64-byte secret fields) stays valid for every operation, so the
+ * LOOKUP/PROFILE clients of libc, Win32 and SSH keep their layout. */
+#define ACCT_SECRET 128u
+#define ACCT_MANAGEMENT_V1_BYTES 312u
+#define ACCT_MANAGEMENT_BYTES 440u
+#define ACCT_SUBMIT_BYTES 336u                 /* LOGON_UI SUBMIT_AUTH */
+#define ACCT_AUTH_BODY_BYTES (64u + ACCT_SUBMIT_BYTES)
 #define ACCT_ADMIN 3u
 #define ACCT_STANDARD 2u
 #define ACCT_GUEST 4u
@@ -45,8 +60,13 @@ void acct_wipe(void *, size_t);
 void *acct_frame_alloc(const struct acct_kernel *, size_t);
 void acct_frame_free(const struct acct_kernel *, void *, size_t);
 int acct_equal_secret(const void *, const void *, size_t);
-int acct_password_valid(const char *, int allow_short);
+int acct_password_valid(const char *);
+/* Stored or looked-up names (1..31 bytes); acct_name_new_valid adds the
+ * 1..20 character limit of a created or renamed account. */
 int acct_name_valid(const char *);
+int acct_name_new_valid(const char *);
+/* Blank password: ACCT_BLANK or the first-boot READY_BLANK account. */
+int acct_blank(const struct acct_record *);
 int acct_name_equal(const char *, const char *);
 int acct_reserved_name(const char *);
 int acct_picture_syntax(const char *);
@@ -156,7 +176,7 @@ struct acct_request {
     uint32_t operation, uid, flags, groups;
     uint64_t generation;
     char name[32], picture[96];
-    char password[64], confirm[64], old_password[64];
+    char password[ACCT_SECRET], confirm[ACCT_SECRET], old_password[ACCT_SECRET];
     struct acct_challenge challenge;
     struct acct_begin begin;
     uint64_t client_operation_id;
