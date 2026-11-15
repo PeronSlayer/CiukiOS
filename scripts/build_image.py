@@ -403,7 +403,9 @@ def desktop_payloads():
                "/system/assets/ciuki-portrait.xrgb": DESKTOP / "ciuki-portrait.xrgb"}
     sources.update(desktop_license_payloads())
     sources.update(radeon_firmware_payloads())
-    sources.update({f"/system/fonts/{p.name}": p for p in (ROOT / "assets/fonts/native").glob("*.CFN")})
+    # INCONLAT is the kernel's private A0h-FFh range, not a desktop CFN1 face.
+    sources.update({f"/system/fonts/{p.name}": p for p in (ROOT / "assets/fonts/native").glob("*.CFN")
+                    if p.name != "INCONLAT.CFN"})
     sources["/system/fonts/LICENSES.TXT"] = ROOT / "assets/fonts/LICENSES.TXT"
     font_sources, fonts = font_payloads()
     sources.update(font_sources)

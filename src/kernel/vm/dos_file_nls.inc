@@ -1,12 +1,9 @@
-/* Country 1 (or 39, fx-l10n), CP437. Shared Unicode/alias mapping is in fs/path.c.
- *
- * fx-l10n: an Italian VM (CIUKI_DOSVM_BOOT_ITALIAN) reports country 039 with
- * the FreeDOS COUNTRY.SYS entry it_437 (kernel 2043 country.asm: DMY, "EUR",
- * thousands ".", decimal ",", date "/", time ".", currency format 0, two
- * digits, 24-hour clock) and the ";" list separator of comma-decimal
- * countries; the case map, the reserved bytes and every table of code page
- * 437 stay the kernel's (the bind invariant of dos_unified.c is unchanged).
- * Yes/No (6523h) answers S/N, as Italian MS-DOS. */
+/* Fixed session NLS: Italy/850 or US/437. Guest tables are selected before
+ * the DFV2 bind; the original far character-map pointer is preserved. */
+#include "cp850_nls.inc"
+static uint8_t nls_upper(const struct dos_file *d,uint8_t c) {
+    return d->ops.country==39 && c>=128 ? nls_upper850[c-128] : dos_upper(c);
+}
 static uint16_t nls_country(const struct dos_file *d) { return d->ops.country==39 ? 39 : 1; }
 static void nls_country_info(const struct dos_file *d,uint8_t country[34]) {
     if (nls_country(d)!=39) return;
@@ -15,10 +12,10 @@ static void nls_country_info(const struct dos_file *d,uint8_t country[34]) {
     country[22]=';'; country[23]=0;
 }
 static int nls_service(struct dos_file *d,struct dos_file_process *p,struct dos_file_frame *f) {
-    (void)p; unsigned ah=f->ax>>8,al=f->ax&255,code=nls_country(d);
+    (void)p; unsigned ah=f->ax>>8,al=f->ax&255,code=nls_country(d),page=code==39 ? 850 : 437;
     if (ah==0x66) {
-        if (al==1) { f->bx=f->dx=437; return 0; }
-        if (al==2 && f->bx==437 && f->dx==437) return 0;
+        if (al==1) { f->bx=f->dx=(uint16_t)page; return 0; }
+        if (al==2 && f->bx==page && f->dx==page) return 0;
         return -FS_EINVAL;
     }
     if (ah==0x38) {
@@ -30,7 +27,7 @@ static int nls_service(struct dos_file *d,struct dos_file_process *p,struct dos_
         f->ax=(uint16_t)code; f->bx=(uint16_t)code; return 0;
     }
     if (al>=1 && al<=7) {
-        if ((f->bx!=437 && f->bx!=65535) || (f->dx!=code && f->dx!=65535)) return -FS_EINVAL;
+        if ((f->bx!=page && f->bx!=65535) || (f->dx!=code && f->dx!=65535)) return -FS_EINVAL;
         unsigned size=al==1 ? 41 : 5;
         if (f->cx<5) return -FS_EINVAL;
         if (size>f->cx) size=f->cx;
@@ -38,7 +35,7 @@ static int nls_service(struct dos_file *d,struct dos_file_process *p,struct dos_
         uint8_t result[41]={0}; result[0]=(uint8_t)al;
         if (al==1) {
             if (!check(d,d->personality.country,34,false)) return BAD_POINTER;
-            fs_wr16(result+1,38); fs_wr16(result+3,(uint16_t)code); fs_wr16(result+5,437);
+            fs_wr16(result+1,38); fs_wr16(result+3,(uint16_t)code); fs_wr16(result+5,(uint16_t)page);
             read_guest(d,d->personality.country,result+7,34); nls_country_info(d,result+7);
         } else {
             struct dos_file_far tables[]={d->personality.upper,d->personality.lower,d->personality.filename,
@@ -48,8 +45,8 @@ static int nls_service(struct dos_file *d,struct dos_file_process *p,struct dos_
         }
         write_guest(d,dest,result,size); f->cx=(uint16_t)size; return 0;
     }
-    if (al==0x20) { f->dx=(uint16_t)((f->dx&0xff00)|dos_upper((uint8_t)f->dx)); return 0; }
-    if (al==0x23) { uint8_t c=dos_upper((uint8_t)f->dx); f->ax=c==(code==39 ? 'S' : 'Y') ? 1 : c=='N' ? 0 : 2; return 0; }
+    if (al==0x20) { f->dx=(uint16_t)((f->dx&0xff00)|nls_upper(d,(uint8_t)f->dx)); return 0; }
+    if (al==0x23) { uint8_t c=nls_upper(d,(uint8_t)f->dx); f->ax=c==(code==39 ? 'S' : 'Y') ? 1 : c=='N' ? 0 : 2; return 0; }
     if (al==0x21 || al==0x22) {
         struct dos_file_far data={f->dx,f->ds}; unsigned size=f->cx;
         if (al==0x22) {
@@ -65,7 +62,7 @@ static int nls_service(struct dos_file *d,struct dos_file_process *p,struct dos_
         for (unsigned offset=0;offset<size;) {
             unsigned n=size-offset; if (n>sizeof(d->transfer)) n=sizeof(d->transfer);
             read_guest(d,plus(data,offset),d->transfer,n);
-            for (unsigned i=0;i<n;i++) d->transfer[i]=dos_upper(d->transfer[i]);
+            for (unsigned i=0;i<n;i++) d->transfer[i]=nls_upper(d,d->transfer[i]);
             write_guest(d,plus(data,offset),d->transfer,n); offset+=n;
         }
         return 0;

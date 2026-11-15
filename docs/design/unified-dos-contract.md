@@ -1047,3 +1047,78 @@ logs, all titles' private acceptance outside tracked files, the default
 switch and the retirement diary entry. Preserve the future DOS-personality
 source until explicitly retired for that purpose too. No intermediate hardware
 image is requested by this contract; existing owner limits on QEMU remain.
+
+
+## fx-doscp850 amendment: Italian DOS national language support
+
+The lead's 2026-11-14 decision supersedes the CP437-only country/NLS
+requirements above (including the DFV2 feature description). A new Italian
+session uses country 039 and OEM 850; English keeps country 001/OEM 437.
+Selection is fixed for the session lifetime. This is Windows 98 V86 DOS-box
+behaviour, not Windows NT NTVDM.
+
+Research and repository audit:
+
+- Windows 98 Resource Kit, Appendix A, “International Windows 98”,
+  “Changing the Code Page” (`build/rskt/wrkappa_3.htm`, read-only owner media):
+  regional settings and keyboard setup install the matching MS-DOS country,
+  code page and keyboard. DOS keeps the installed page; CHANGECP adjusts
+  fonts and configuration. Chapter 27, “General Troubleshooting”, lists
+  COUNTRY.SYS, NLSFUNC, DISPLAY and KEYB among the upgraded MS-DOS 7.1
+  components (`wrkc27_3.htm:462–556`); its MS-DOS mode section describes
+  the separate single-application environment. This amendment concerns
+  the V86 sessions hosted by CiukiOS.
+- [Microsoft MS-DOS 6.22 COUNTRY.TXT, Q117850](https://jeffpar.github.io/kbarchive/kb/117/Q117850/),
+  sections 1.3 and 4: Italy is 039, preferred page 850, keyboard IT
+  (IDs 141/142); COUNTRY and DISPLAY/MODE/KEYB configure distinct parts.
+- [FreeDOS COUNTRY](https://help.fdos.org/en/hhstndrd/cnfigsys/country.htm),
+  [NLSFUNC](https://help.fdos.org/en/hhstndrd/base/nlsfunc.htm),
+  [DISPLAY](https://help.fdos.org/en/hhstndrd/base/display.htm) and
+  [KEYB](https://help.fdos.org/en/hhstndrd/base/keyb.htm): the kernel already
+  supplies fixed NLS; NLSFUNC adds swapping, DISPLAY manages fonts, and KEYB
+  translates the keyboard. CiukiDOS supplies these fixed-session functions
+  in the fork and virtual BIOS rather than loading redundant TSRs.
+- [FreeDOS country source](https://github.com/FDOS/country/blob/master/country.asm),
+  verified against `kernel/country.asm` in the pinned K2043 source archive:
+  use `it_850`, `ucase_850`, `it_collate_850` (= `en_collate_850`), empty
+  DBCS, Italian S/N. Preserve the kernel's character-map far pointer.
+- [GetOEMCP](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getoemcp)
+  returns the system OEM page, and
+  [MultiByteToWideChar](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-multibytetowidechar)
+  defines CP_OEMCP as that same page. ANSI remains 1252; native paths stay UTF-8.
+- [Microsoft's FAT specification, version 1.03](https://cscie92.dce.harvard.edu/fall2025/Microsoft%20Extensible%20Firmware%20Initiative%20FAT32%20File%20System%20Specification%2C%20Version%201.03%2C%2020001206.pdf),
+  pp. 29–32: Unicode LFNs preserve the name; an unrepresentable OEM alias
+  character becomes `_` with the lossy flag and a collision-checked numeric
+  tail. Apply that rule to CP850 characters absent from the existing disk's
+  CP437 aliases (for example `À`), without widening the other supported-name
+  limits. INT 21h/71A8h generates its basis in the session page, separately
+  from the native disk encoding.
+- [Microsoft's CP850 mapping](https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/PC/CP850.TXT)
+  defines the OEM/Unicode boundary. [Italian keyboard](https://learn.microsoft.com/en-us/globalization/keyboards/kbdit)
+  and the pinned FreeDOS MKEYB `KEYDEFIT.H` establish the vowel and modifier
+  positions; CP850 has no euro character (CP858 is a separate page).
+
+The previous implementation changed only the reported country to 039 while
+leaving page 437, guest uppercase/collation, filename conversion, keyboard
+translation and VGA ROM fonts unchanged. Replace that split with one
+country-selected package, snapshotted and protected by the existing DFV2
+bind checks. All IFS/LFN OEM boundaries use the session page. Native FAT
+storage retains its existing encoding; a legal OEM 8.3 Unicode leaf can be
+presented directly through the IFS, with the stored alias used otherwise.
+This avoids reinterpreting existing disk bytes when opening another locale.
+Classic find/next and wildcard deletion match the session's presented 8.3
+name with the existing DOS wildcard matcher, retaining the native directory
+cursor, attribute checks and access filtering. This also covers a CP850
+8.3 leaf whose physical CP437 alias requires a lossy numeric tail.
+Use the already licensed, pinned FreeDOS EGA.CPI page 850 at all three VGA
+sizes, including BIOS reloads and full-screen plane uploads. Preserve
+FreeCOM's pinned Italian shell. Its pinned `strings/italian.lng` declares
+`Codepage: 850`; the shipped `CMD-IT.COM` contains those exact accented
+message bytes. All six accented byte values in that translation are also
+shared with CP437, so the source declaration is the encoding authority.
+
+The kernel console keeps English diagnostic strings and unchanged serial
+bytes. Its screen history decodes UTF-8 Latin-1 letters and renders an
+additional deterministic Inconsolata CFN range; it does not translate logs.
+Host evidence belongs in `build/codex/fx-doscp850-report.md`; runtime QEMU,
+image construction and integration remain the lead's responsibility.

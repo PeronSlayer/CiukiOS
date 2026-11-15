@@ -17,6 +17,7 @@ struct fat_times { uint16_t create_date, create_time, access_date, write_date, w
 /* Numeric-tail-free basis shared with INT 21h/71A8h. 0 exact, 1 lossy,
  * negative FS error. Collision handling remains private to FAT creation. */
 int fat_alias_basis(const uint16_t *,unsigned,uint8_t out[11]);
+int fat_alias_basis_oem(const uint16_t *,unsigned,uint8_t out[11],unsigned page);
 enum fat_publication_stage { FAT_P_DATA, FAT_P_CHAIN, FAT_P_LINK, FAT_P_DIRECTORY,
     FAT_P_FSINFO, FAT_P_DELETE, FAT_P_RENAME, FAT_P_RECLAIM, FAT_P_FLAGS, FAT_P_STAGES };
 enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_UNLINK, FAT_ID_REPAIR };

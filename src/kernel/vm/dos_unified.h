@@ -18,7 +18,7 @@
 #define DFV2_DESCRIPTOR 0x1c10u
 #define DFV2_END 0x1c40u
 #define DFV2_VERSION 2u
-#define DFV2_FEATURES 0x3fu         /* direct, local, event, critical, late bind, CP437 */
+#define DFV2_FEATURES 0x3fu         /* direct, local, event, critical, late bind, fixed session OEM */
 #define DFV2_DESCRIPTOR_BYTES 48u
 #define DFV2_CALL_BYTES 48u
 #define DFV2_BIND_BYTES 0xd0u
@@ -69,7 +69,7 @@ struct dfv2_layout {
                                     * data 'E' sub-block, conventional or UMB (fx-dosmem) */
     struct dos_file_far block[DFV2_SFT_BLOCKS],slot[DFV2_SFT_MAX];
     uint16_t block_count[DFV2_SFT_BLOCKS];
-    /* the one country-1/CP437 definition, snapshotted at the final bind */
+    /* the session country/OEM definition, snapshotted at the final bind */
     uint8_t country[41],upcase[130],fupcase[130],terminator[24],collate[258],dbcs[4];
     uint8_t claim[32];
 };

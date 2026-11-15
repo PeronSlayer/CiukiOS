@@ -48,7 +48,7 @@ struct dos_file_ops {
      * before releasing files or mirroring the parent can report an error. */
     void (*process_exit)(void *,uint16_t);
     /* fx-l10n: the guest's country, 1 (United States) or 39 (Italy); the
-     * NLS service answers with that country's information, code page 437. */
+     * NLS service uses that country's package: 001/437 or 039/850. */
     uint16_t country;
 };
 struct dos_file_binding {

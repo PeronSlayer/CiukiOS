@@ -107,7 +107,7 @@ static int path(struct dfv2_ifs *s,unsigned off,char native[FS_PATH_BYTES],unsig
     uint8_t b[128]; if (!grd(s,sda(s,off),b,sizeof(b))) return IFS_BAD_POINTER;
     size_t n=0; while (n<sizeof(b) && b[n]) n++;
     if(n<sizeof(b) && n>=5 && b[0]=='\\' && b[1]=='\\') {
-        uint16_t units[128];for(unsigned i=0;i<n;i++)units[i]=path_from_cp437(b[i]);
+        uint16_t units[128];for(unsigned i=0;i<n;i++)units[i]=path_from_oem(b[i],s->ops.country==39 ? 850 : 437);
         int e=path_from_ucs2(units,(unsigned)n,native,FS_PATH_BYTES);
         return e?e:network_unc(s,native,guest);
     }
@@ -115,24 +115,88 @@ static int path(struct dfv2_ifs *s,unsigned off,char native[FS_PATH_BYTES],unsig
     unsigned g=(unsigned)(b[0]-'A');
     if (!(s->owned&(1u<<g)) || !s->view[g].table) return IFS_CHAIN;
     uint16_t units[128];
-    for (unsigned i=0;i<n;i++) units[i]=path_from_cp437(b[i]);
+    for (unsigned i=0;i<n;i++) units[i]=path_from_oem(b[i],s->ops.country==39 ? 850 : 437);
     units[0]=(uint16_t)('A'+s->view[g].drive);
     int e=path_from_ucs2(units,(unsigned)n,native,FS_PATH_BYTES); if (e) return e;
     *guest=g; return view_live(s,g);
 }
-static void fcb_name(const char *name,uint8_t out[11]) {
+static void fcb_name(struct dfv2_ifs *s,const char *name,uint8_t out[11]) {
     memset(out,' ',11);
     if (name[0]=='.' && (!name[1] || (name[1]=='.' && !name[2]))) { memcpy(out,name,strlen(name)); return; }
     unsigned j=0; bool extension=false;
     while (*name) {
         uint16_t ch; if (path_decode(&name,&ch)) break;
         if (ch=='.') { j=8; extension=true; continue; }
-        int cp=path_cp437(path_upper(ch)); if (cp<0) cp=path_cp437(ch);
+        int cp=path_oem(path_upper(ch),s->ops.country==39 ? 850 : 437); if (cp<0) cp=path_oem(ch,s->ops.country==39 ? 850 : 437);
         if (j<(extension ? 11u : 8u)) out[j++]=(uint8_t)(cp<0 ? '_' : cp);
     }
 }
 static const char *leaf(const char *p) { const char *l=p; for (;*p;p++) if (*p=='\\' || *p==':') l=p+1; return l; }
-static const char *short_name(const struct fat_entry *e) { return e->alias[0] ? e->alias : e->name; }
+static const char *short_name(struct dfv2_ifs *s,const struct fat_entry *e) { /* Native FAT may need an LFN for an OEM-850-only uppercase letter.
+     * Expose a complete legal 8.3 leaf in the session's page directly;
+     * it resolves through the same Unicode VFS name, without disk recoding. */
+    if (s->ops.country!=39) return e->alias[0] ? e->alias : e->name;
+    const char *p=e->name; unsigned base=0,ext=0,n=0; bool dot=false,valid=true;
+    uint16_t upper[12];
+    while (*p) {
+        uint16_t ch; if (path_decode(&p,&ch)) { valid=false; break; }
+        if (n==sizeof(upper)/sizeof(upper[0])) { valid=false; break; }
+        uint16_t up=path_upper(ch);
+        upper[n++]=path_oem(up,850)>=0 ? up : ch;
+        if (ch=='.' && !dot && base) { dot=true; continue; }
+        int cp=path_oem(upper[n-1],850);
+        bool forbidden=cp<33 || cp==127;
+        for (const char *bad=".\"/\\[]:|<>+=;,?*";*bad;bad++) if (cp==*bad) forbidden=true;
+        if (forbidden) { valid=false; break; }
+        if (dot) ext++; else base++;
+    }
+    if (valid && base && base<=8 && ext<=3 && (!dot || ext) &&
+        !path_from_ucs2(upper,n,s->oem_short,sizeof(s->oem_short))) return s->oem_short;
+    /* A stored CP437 alias may use a lowercase vowel whose uppercase was
+     * absent from that page. The session's CP850 short form is uppercase. */
+    p=e->alias[0] ? e->alias : e->name; n=0;
+    while (*p && n<sizeof(upper)/sizeof(upper[0])) {
+        uint16_t ch; if (path_decode(&p,&ch)) break;
+        uint16_t up=path_upper(ch); upper[n++]=path_oem(up,850)>=0 ? up : ch;
+    }
+    if (!*p && !path_from_ucs2(upper,n,s->oem_short,sizeof(s->oem_short))) return s->oem_short;
+    return e->alias[0] ? e->alias : e->name;
+}
+/* Match classic searches against the same CP850 short form returned in the
+ * DTA. Native CP437 aliases still govern disk storage and native searches. */
+static int oem_find_step(struct dfv2_ifs *s,struct vfs_table *t,struct vfs_find *find,struct fat_entry *ent) {
+    memcpy(s->oem_pattern,find->pattern,sizeof(find->pattern));
+    memcpy(find->pattern,"*",2);
+    int e=vfs_find_next(t,find,ent);
+    memcpy(find->pattern,s->oem_pattern,sizeof(find->pattern));
+    return e;
+}
+static int oem_find_filter(struct dfv2_ifs *s,struct vfs_table *t,struct vfs_find *find,struct fat_entry *ent,int e) {
+    while (!e) {
+        bool match=ent->attr&FAT_ATTR_VOLUME ?
+            path_wildcard(find->pattern,ent->name) || path_wildcard(find->pattern,ent->alias) :
+            vfs_dos_match(find->pattern,short_name(s,ent));
+        if (match) return 0;
+        e=oem_find_step(s,t,find,ent);
+    }
+    return e;
+}
+static int ifs_find_next(struct dfv2_ifs *s,struct vfs_table *t,struct vfs_find *find,struct fat_entry *ent) {
+    if (s->ops.country!=39 || !(find->attr_mask&VFS_FIND_DOS)) return vfs_find_next(t,find,ent);
+    return oem_find_filter(s,t,find,ent,oem_find_step(s,t,find,ent));
+}
+static int ifs_find_first(struct dfv2_ifs *s,struct vfs_table *t,const char *native,uint8_t mask,
+                          struct vfs_find *find,struct fat_entry *ent) {
+    if (s->ops.country!=39 || !(mask&VFS_FIND_DOS)) return vfs_find_first(t,native,mask,find,ent);
+    const char *pattern=leaf(native); size_t n=(size_t)(pattern-native);
+    memcpy(s->io,native,n); memcpy(s->io+n,"*",2);
+    int e=vfs_find_first(t,(char *)s->io,mask,find,ent);
+    if (e) return e;
+    size_t length=strlen(pattern);
+    if (length>=sizeof(find->pattern)) return -FS_ENAMETOOLONG;
+    memcpy(find->pattern,pattern,length+1);
+    return oem_find_filter(s,t,find,ent,0);
+}
 static bool wildcard(const char *p) { for (;*p;p++) if (*p=='?' || *p=='*') return true; return false; }
 /* A missing ancestor is error 3, a missing final component error 2. */
 static int path_error(struct vfs_table *t,char *native,int e) {
@@ -283,7 +347,7 @@ static int do_open(struct dfv2_ifs *s,struct dfv2_call *k) {
     f.b[4]=ent.attr; w16(f.b+5,SFT_FSHARED|SFT_FCLEAN|g);
     w32(f.b+7,0); w16(f.b+0x0b,0); w16(f.b+0x0d,ent.times.write_time); w16(f.b+0x0f,ent.times.write_date);
     w32(f.b+0x11,ent.size); w32(f.b+0x15,0); w16(f.b+0x19,0); w32(f.b+0x1b,r->nonce); f.b[0x1f]=0;
-    fcb_name(short_name(&ent),f.b+0x20);
+    fcb_name(s,short_name(s,&ent),f.b+0x20);
     if (sub==0x16 || sub==0x2e) w16(f.b+2,(u16(f.b+2)&0xff00)|(mode&0xff));
     if (!sft_write(s,(unsigned)i,&f)) { release_file(s,r); return IFS_BAD_POINTER; }
     if (sub==0x2e) k->cx=(uint16_t)status;
@@ -752,11 +816,11 @@ static int do_delete(struct dfv2_ifs *s,struct dfv2_call *k) {
     unsigned deleted=0;
     for (unsigned guard=0;guard<4096;guard++) {
         struct vfs_find find; struct fat_entry ent;
-        e=vfs_find_first(t,native,VFS_FIND_DOS,&find,&ent);
+        e=ifs_find_first(s,t,native,VFS_FIND_DOS,&find,&ent);
         if (e) break;
-        char victim[FS_PATH_BYTES]; size_t dir=(size_t)(leaf(native)-native),n=strlen(short_name(&ent));
+        char victim[FS_PATH_BYTES]; size_t dir=(size_t)(leaf(native)-native),n=strlen(short_name(s,&ent));
         if (dir+n+1>FS_PATH_BYTES) return -FS_ENAMETOOLONG;
-        memcpy(victim,native,dir); memcpy(victim+dir,short_name(&ent),n+1);
+        memcpy(victim,native,dir); memcpy(victim+dir,short_name(s,&ent),n+1);
         if ((e=vfs_delete(t,victim))) return e;
         deleted++;
     }
@@ -769,9 +833,9 @@ static uint16_t search_check(const struct dfv2_ifs_search *c,uint32_t cursor) { 
 static int put_entry(struct dfv2_ifs *s,struct dos_file_far dta,unsigned index,const struct dfv2_ifs_search *c,
                      uint32_t cursor,const struct fat_entry *ent) {
     uint8_t b[53]; memset(b,0,sizeof(b));
-    b[0]=(uint8_t)(0x80|c->guest); fcb_name(c->find.pattern,b+1); b[12]=c->find.attr_mask&0x3f;
+    b[0]=(uint8_t)(0x80|c->guest); fcb_name(s,c->find.pattern,b+1); b[12]=c->find.attr_mask&0x3f;
     b[13]=(uint8_t)index; b[14]=(uint8_t)(c->nonce>>24); w32(b+15,cursor); w16(b+19,search_check(c,cursor));
-    fcb_name(short_name(ent),b+21); b[32]=ent->attr; w16(b+43,ent->times.write_time); w16(b+45,ent->times.write_date);
+    fcb_name(s,short_name(s,ent),b+21); b[32]=ent->attr; w16(b+43,ent->times.write_time); w16(b+45,ent->times.write_date);
     w16(b+47,(uint16_t)ent->first); w32(b+49,ent->size);
     return gwr(s,dta,b,sizeof(b)) ? 0 : IFS_BAD_POINTER;
 }
@@ -782,12 +846,12 @@ static int find_filtered(struct dfv2_ifs *s,const struct dos_host_gate *gate,str
                          void *directory,struct vfs_find *find,struct fat_entry *ent,int e) {
     for (unsigned guard=0;gate && !e;guard++) {
         if (guard>=65536u) return -FS_ELOOP;
-        int visible=directory ? gate->child(gate,t,directory,short_name(ent),POLICY_READ) : -FS_EACCES;
+        int visible=directory ? gate->child(gate,t,directory,short_name(s,ent),POLICY_READ) : -FS_EACCES;
         if (!visible) return 0;
         if (visible!=-FS_EACCES && visible!=-FS_ENOENT && visible!=-FS_ENOTDIR && visible!=-FS_EILSEQ &&
             visible!=-FS_EINVAL && visible!=-FS_ENAMETOOLONG) return visible;
         s->stats.hidden++;
-        e=vfs_find_next(t,find,ent);
+        e=ifs_find_next(s,t,find,ent);
     }
     return e;
 }
@@ -822,7 +886,7 @@ static int do_find(struct dfv2_ifs *s,bool first) {
             if ((e=gate->retain(gate,t,dir,POLICY_READ,-1,&directory)))
                 return e==-FS_ENOENT || e==-FS_ENOTDIR ? IFS_BAD_PARENT : gate_denied(s,e);
         }
-        e=vfs_find_first(t,native,(uint8_t)((attr&0x3f)|VFS_FIND_DOS),&find,&ent);
+        e=ifs_find_first(s,t,native,(uint8_t)((attr&0x3f)|VFS_FIND_DOS),&find,&ent);
         if (gate) e=find_filtered(s,gate,t,directory,&find,&ent,e);
         if (e) {
             if (directory) gate->release(gate,t,directory);
@@ -861,7 +925,7 @@ static int do_find(struct dfv2_ifs *s,bool first) {
         (b[0]&0x7f)!=c->guest) return IFS_DOS(18);
     if (!(s->owned&(1u<<c->guest))) return IFS_CHAIN;
     struct vfs_find find=c->find; find.cursor=cursor;
-    use(s,c->table,psp); e=vfs_find_next(c->table,&find,&ent);
+    use(s,c->table,psp); e=ifs_find_next(s,c->table,&find,&ent);
     const struct dos_host_gate *gate=gate_of(s,c->guest);
     if (gate) e=find_filtered(s,gate,c->table,c->directory,&find,&ent,e);
     if (e) { if (e!=-FS_ENOENT) search_drop(s,c); return e==-FS_ENOENT ? IFS_DOS(18) : e; }

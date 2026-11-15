@@ -24,6 +24,7 @@ struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
 uint64_t g_tsc_per_ms = 1000000;            /* cpu_path_clock is absent (weak) on the host */
 const uint8_t font_cfn_regular[95 + 95 * 32] = { 0 };
+const uint8_t font_cfn_latin1[96 + 96 * 32] = { 0 };
 __asm__(".pushsection .rodata\n.global font_cfn_sans\nfont_cfn_sans:\n"
         ".incbin \"" CIUKI_TEST_SANS_CFN "\", 64, 3135\n.popsection\n");
 

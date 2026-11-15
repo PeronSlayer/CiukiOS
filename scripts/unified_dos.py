@@ -754,7 +754,7 @@ def fork_guest_files(qualified=FORK_QUALIFIED):
     files["/D48/KERNEL.LIC"] = sources()["COPYING"]
     identity["nls"] = dict(italian_shell=dict(path=ITALIAN_SHELL_PATH, member=ITALIAN_SHELL[0],
                                               sha256=ITALIAN_SHELL[1], size=ITALIAN_SHELL[2],
-                                              license="/D48/SHELL.LIC", country=39, code_page=437))
+                                              license="/D48/SHELL.LIC", country=39, code_page=850))
     identity["kernel"] = dict(version="2043", personality="ciukidos-fork", sha256=sha(kernel),
                               license="GPL-2.0-or-later", license_sha256=sha(files["/D48/KERNEL.LIC"]),
                               source_archive_sha256=SOURCE_PINS["kernel"][2], binding=True,

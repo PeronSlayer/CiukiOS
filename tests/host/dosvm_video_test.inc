@@ -575,6 +575,32 @@ static void test_cp437(void)
     puts("DOS VM CP437: all 256 glyphs at three heights, BIOS pointers/loads, 8/9-dot rendering PASS");
 }
 
+static void test_cp850(void)
+{
+    struct dosvm *v;
+    struct dosvm_config config={.commitment=DOSVM_LOW_CAP,.country=39};
+    CHECK(!dosvm_create(&config,&v) && v->country==39);
+    const uint8_t *fonts[]={expected_cp850_8,expected_cp850_14,expected_cp850_16};
+    static const unsigned heights[]={8,14,16}, addresses[]={0xf3000,0xf4000,0xf2000};
+    static const unsigned services[]={0x1112,0x1111,0x1114};
+    uint8_t bitmap[4096];
+    for(unsigned i=0;i<3;i++) {
+        unsigned h=heights[i];
+        CHECK(!dosvm_read(v,addresses[i],bitmap,256*h) && !memcmp(bitmap,fonts[i],256*h));
+        int10(v,3,0,0,0); int10(v,services[i],0,0,0);
+        for(unsigned c=0;c<256;c++) CHECK(!memcmp(v->vga.plane[2]+c*32,fonts[i]+c*h,h));
+        uint16_t cell=0x07b7; CHECK(!dosvm_write(v,0xb8000,&cell,2));
+        uint8_t row[720];
+        for(unsigned y=0;y<h;y++) {
+            CHECK(cvga_render_row8(&v->vga,y,row,sizeof(row),0)>=640);
+            for(unsigned x=0;x<8;x++) CHECK(row[x]==((fonts[i][0xb7*h+y]&(0x80>>x)) ? 7 : 0));
+        }
+        int10(v,services[i]&~0x10u,1,0,0);
+        for(unsigned c=0;c<256;c++) CHECK(!memcmp(v->vga.plane[2]+0x4000+c*32,fonts[i]+c*h,h));
+    }
+    destroy(v,true); empty();
+    puts("fx-doscp850 VGA: PASS all 256 CP850 glyphs at 8/14/16, BIOS ROM/reloads and text rendering");
+}
 static void test_video_goldens(void)
 {
     struct dosvm *v = create();
@@ -1217,6 +1243,7 @@ static void test_video(void)
     test_video_presenter();
     test_video_goldens();
     test_cp437();
+    test_cp850();
     test_client_boundary();
     test_client_typing();
 }

@@ -25,7 +25,7 @@ static int lfn_string(struct dfv2_ifs *s,struct dos_file_far p,char *out,unsigne
     for (;n<261;n++) {
         uint8_t b[2];
         if (n*step+step>65536u-p.off || !grd(s,plus(p,n*step),b,step)) return IFS_BAD_POINTER;
-        uint16_t c=step==2 ? u16(b) : charset==1 ? path_from_cp437(b[0]) : b[0];
+        uint16_t c=step==2 ? u16(b) : charset==1 ? path_from_oem(b[0],s->ops.country==39 ? 850 : 437) : b[0];
         /* CP1252's defined 80h-9Fh mapping; undefined bytes retain their
          * code point, as the native Unicode boundary does. */
         if (!step || charset>2) return -FS_EINVAL;
@@ -37,12 +37,12 @@ static int lfn_string(struct dfv2_ifs *s,struct dos_file_far p,char *out,unsigne
     return path_from_ucs2(s->lfn.unicode,n,out,FS_PATH_BYTES);
 }
 /* UTF-8 -> the pinned DOS OEM code page, with replacement reporting. */
-static int lfn_oem(const char *name,uint8_t *out,unsigned capacity,unsigned *flags,unsigned bit) {
+static int lfn_oem(struct dfv2_ifs *s,const char *name,uint8_t *out,unsigned capacity,unsigned *flags,unsigned bit) {
     unsigned n=0;
     while (*name) {
         uint16_t c; int e=path_decode(&name,&c); if (e) return e;
         if (n+1>=capacity) return -FS_ENAMETOOLONG;
-        int cp=path_cp437(c); if (cp<0) { cp='_'; if (flags) *flags|=bit; }
+        int cp=path_oem(c,s->ops.country==39 ? 850 : 437); if (cp<0) { cp='_'; if (flags) *flags|=bit; }
         out[n++]=(uint8_t)cp;
     }
     out[n]=0; return (int)n;
@@ -52,7 +52,7 @@ static int lfn_cds(struct dfv2_ifs *s,unsigned g,char *out) {
     if (g>=layout(s)->cds_count || !grd(s,plus(layout(s)->cds,g*layout(s)->cds_stride),b,sizeof(b))) return IFS_BAD_POINTER;
     unsigned n=0; while (n<sizeof(b) && b[n]) n++;
     if (n==sizeof(b) || n<3) return IFS_BAD_DRIVE;
-    for (unsigned i=0;i<n;i++) s->lfn.unicode[i]=path_from_cp437(b[i]);
+    for (unsigned i=0;i<n;i++) s->lfn.unicode[i]=path_from_oem(b[i],s->ops.country==39 ? 850 : 437);
     return path_from_ucs2(s->lfn.unicode,n,out,FS_PATH_BYTES);
 }
 /* SUBST has no native side name table: the guest CDS is the association,
@@ -69,12 +69,12 @@ static int lfn_drive(struct dfv2_ifs *s,unsigned logical,unsigned *g) {
         if (c[0]<'A' || c[0]>'Z' || c[1]!=':' || c[2]!='\\') return IFS_BAD_DRIVE;
         *g=c[0]-'A';
         unsigned root=u16(c+0x4f); if (root<2 || root>n || (c[root] && c[root]!='\\')) return IFS_BAD_DRIVE;
-        for (unsigned i=0;i<root;i++) s->lfn.unicode[i]=path_from_cp437(c[i]);
+        for (unsigned i=0;i<root;i++) s->lfn.unicode[i]=path_from_oem(c[i],s->ops.country==39 ? 850 : 437);
         int e=path_from_ucs2(s->lfn.unicode,root,s->lfn.root,FS_PATH_BYTES); if (e) return e;
         s->lfn.unicode[0]=(uint16_t)('A'+logical); s->lfn.unicode[1]=':';
         unsigned used=2;
         if (!c[root]) s->lfn.unicode[used++]='\\';
-        else for (unsigned i=root;i<n;i++) s->lfn.unicode[used++]=path_from_cp437(c[i]);
+        else for (unsigned i=root;i<n;i++) s->lfn.unicode[used++]=path_from_oem(c[i],s->ops.country==39 ? 850 : 437);
         e=path_from_ucs2(s->lfn.unicode,used,s->lfn.walk,FS_PATH_BYTES); if (e) return e;
     } else {
         int e=lfn_cds(s,logical,s->lfn.walk); if (e) return e;
@@ -168,7 +168,7 @@ static int lfn_resolve(struct dfv2_ifs *s,unsigned g,const char *name,bool short
             e=vfs_find_first(t,walk,0x37,&find,&s->lfn.entry);
         } else e=vfs_stat(t,walk,&s->lfn.entry);
         if (e) return *end && (e==-FS_ENOENT || e==-FS_ENOTDIR) ? IFS_BAD_PARENT : path_error(t,walk,e);
-        const char *component=short_form ? short_name(&s->lfn.entry) : s->lfn.entry.name;
+        const char *component=short_form ? short_name(s,&s->lfn.entry) : s->lfn.entry.name;
         n=(unsigned)strlen(component); if (used+n+2>FS_PATH_BYTES) return -FS_ENAMETOOLONG;
         memcpy(out+used,component,n); used+=n; out[used]=0;
         walked=(unsigned)strlen(walk);
@@ -286,7 +286,7 @@ static int lfn_device_open(struct dfv2_ifs *s,struct dfv2_call *k) {
     if (!dev.seg && !dev.off) return IFS_CHAIN;
     int e=lfn_string(s,at(k->ds,k->si),s->lfn.path[0],1); if (e) return e;
     if(s->lfn.path[0][0]=='\\'&&s->lfn.path[0][1]=='\\')return IFS_CHAIN;
-    uint8_t wanted[11]; fcb_name(leaf(s->lfn.path[0]),wanted);
+    uint8_t wanted[11]; fcb_name(s,leaf(s->lfn.path[0]),wanted);
     for (unsigned guard=0;guard<128;guard++) {
         if (dev.seg==0xffff && dev.off==0xffff) return IFS_CHAIN;
         uint8_t b[18]; if (!grd(s,dev,b,sizeof(b))) return IFS_BAD_POINTER;
@@ -357,7 +357,7 @@ static int lfn_open(struct dfv2_ifs *s,struct dfv2_call *k,char *name,unsigned g
     f.b[4]=s->lfn.entry.attr; w16(f.b+5,SFT_FSHARED|SFT_FCLEAN|g);
     w16(f.b+0xd,s->lfn.entry.times.write_time); w16(f.b+0xf,s->lfn.entry.times.write_date);
     w32(f.b+0x11,s->lfn.entry.size); w32(f.b+0x1b,r->nonce); w16(f.b+0x31,psp);
-    fcb_name(short_name(&s->lfn.entry),f.b+0x20); uint8_t entry=(uint8_t)index;
+    fcb_name(s,short_name(s,&s->lfn.entry),f.b+0x20); uint8_t entry=(uint8_t)index;
     /* Both destinations were checked before the native open. */
     if (!sft_write(s,index,&f) || !gwr(s,plus(jft,handle),&entry,1)) { release_file(s,r); return IFS_BAD_POINTER; }
     k->ax=(uint16_t)handle; k->cx=(uint16_t)status; s->stats.opens++; return 0;
@@ -376,9 +376,9 @@ static int lfn_find_entry(struct dfv2_ifs *s,struct dfv2_ifs_search *c,int e) {
 static int lfn_find_data(struct dfv2_ifs *s,struct dfv2_call *k) {
     uint8_t *b=s->lfn.record; unsigned flags=0; memset(b,0,318);
     w32(b,s->lfn.entry.attr); lfn_times(b+4,&s->lfn.entry,k->si==1); w32(b+0x20,s->lfn.entry.size);
-    int e=lfn_oem(s->lfn.entry.name,b+0x2c,260,&flags,1); if (e<0) return e;
-    if (s->lfn.entry.lfn_count || !path_equal(s->lfn.entry.name,short_name(&s->lfn.entry))) {
-        e=lfn_oem(short_name(&s->lfn.entry),b+0x130,14,&flags,2); if (e<0) return e;
+    int e=lfn_oem(s,s->lfn.entry.name,b+0x2c,260,&flags,1); if (e<0) return e;
+    if (s->lfn.entry.lfn_count || !path_equal(s->lfn.entry.name,short_name(s,&s->lfn.entry))) {
+        e=lfn_oem(s,short_name(s,&s->lfn.entry),b+0x130,14,&flags,2); if (e<0) return e;
     }
     if (!ugwr(s,at(k->es,k->di),b,318)) return IFS_BAD_POINTER;
     k->cx=(uint16_t)flags; s->stats.finds++; return 0;
@@ -466,7 +466,7 @@ static int lfn_delete(struct dfv2_ifs *s,struct dfv2_call *k,char *name,unsigned
             e=vfs_find_next(t,&find,&s->lfn.entry);
         if (e) break;
         size_t n=(size_t)(leaf(name)-name); memcpy(s->lfn.walk,name,n);
-        const char *alias=short_name(&s->lfn.entry); if (n+strlen(alias)+1>FS_PATH_BYTES) return -FS_ENAMETOOLONG;
+        const char *alias=short_name(s,&s->lfn.entry); if (n+strlen(alias)+1>FS_PATH_BYTES) return -FS_ENAMETOOLONG;
         memcpy(s->lfn.walk+n,alias,strlen(alias)+1);
         e=vfs_delete(t,s->lfn.walk); if (e) return e; deleted++;
     }
@@ -493,7 +493,7 @@ static int lfn_subst(struct dfv2_ifs *s,struct dfv2_call *k) {
         if (n==2) { s->lfn.path[0][n++]='\\'; s->lfn.path[0][n]=0; }
         s->lfn.path[0][0]=(char)('A'+s->view[g].drive);
         if ((e=lfn_resolve(s,g,s->lfn.path[0],false))) return e;
-        e=lfn_oem(s->lfn.resolved,s->lfn.raw,261,0,0); if (e<0) return e;
+        e=lfn_oem(s,s->lfn.resolved,s->lfn.raw,261,0,0); if (e<0) return e;
         return ugwr(s,at(k->ds,k->dx),s->lfn.raw,(unsigned)e+1) ? 0 : IFS_BAD_POINTER;
     }
     if ((s->owned&(1u<<target)) || (u16(c+0x43)&0xf000)) return -FS_EACCES;
@@ -501,7 +501,7 @@ static int lfn_subst(struct dfv2_ifs *s,struct dfv2_call *k) {
     if (e) return e==IFS_CHAIN ? IFS_BAD_DRIVE : e;
     if ((e=lfn_resolve(s,g,s->lfn.path[0],true))) return e;
     if (s->lfn.path[0][3] && !(s->lfn.entry.attr&FAT_ATTR_DIR)) return IFS_BAD_PARENT;
-    e=lfn_oem(s->lfn.resolved,s->lfn.raw,67,0,0); if (e<0) return e;
+    e=lfn_oem(s,s->lfn.resolved,s->lfn.raw,67,0,0); if (e<0) return e;
     /* Preflight the entire CDS before publishing the association. */
     if (!lfn_output(s,cds,sizeof(c))) return IFS_BAD_POINTER;
     memset(c,0,sizeof(c)); memcpy(c,s->lfn.raw,(unsigned)e+1);
@@ -529,17 +529,17 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
         if ((e=lfn_string(s,at(k->ds,k->si),name,input))) return e;
         for (const char *p=name;*p;p++) if (*p=='\\' || *p=='/' || *p==':') return IFS_BAD_PARENT;
         unsigned n; if ((e=path_validate_name(name,s->lfn.unicode,&n))) return e;
-        uint8_t basis[11]; e=fat_alias_basis(s->lfn.unicode,n,basis); if (e<0) return e;
+        uint8_t basis[11]; e=fat_alias_basis_oem(s->lfn.unicode,n,basis,s->ops.country==39 ? 850 : 437); if (e<0) return e;
         uint16_t unicode[13]; unsigned used=0;
         for (unsigned i=0;i<11;i++) {
             if (format && basis[i]==' ') continue;
             if (format && i==8 && basis[8]!=' ') unicode[used++]='.';
-            unicode[used++]=path_from_cp437(i==0 && basis[i]==5 ? 0xe5 : basis[i]);
+            unicode[used++]=path_from_oem(i==0 && basis[i]==5 ? 0xe5 : basis[i],s->ops.country==39 ? 850 : 437);
         }
         uint8_t b[28]={0}; n=0;
         for (unsigned i=0;i<used;i++) {
             if (output==2) { w16(b+n,unicode[i]); n+=2; }
-            else { int cp=output==1 ? path_cp437(unicode[i]) : lfn_ansi(unicode[i]); b[n++]=(uint8_t)(cp<0 ? '_' : cp); }
+            else { int cp=output==1 ? path_oem(unicode[i],s->ops.country==39 ? 850 : 437) : lfn_ansi(unicode[i]); b[n++]=(uint8_t)(cp<0 ? '_' : cp); }
         }
         n+=output==2 ? 2 : 1;
         return ugwr(s,at(k->es,k->di),b,n) ? 0 : IFS_BAD_POINTER;
@@ -577,7 +577,7 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
         name[0]=(char)('A'+s->view[g].drive);
         if ((e=lfn_resolve(s,g,name,false))) return e;
         if ((e=lfn_virtual(s,g,false))) return e;
-        e=lfn_oem(s->lfn.resolved+3,s->lfn.raw,261,0,0); if (e<0) return e;
+        e=lfn_oem(s,s->lfn.resolved+3,s->lfn.raw,261,0,0); if (e<0) return e;
         return ugwr(s,at(k->ds,k->si),s->lfn.raw,(unsigned)e+1) ? 0 : IFS_BAD_POINTER;
     }
     if (sub!=0x39 && sub!=0x3a && sub!=0x3b && sub!=0x41 && sub!=0x43 && sub!=0x56 && sub!=0x60 && sub!=0x6c && sub!=0xa0)
@@ -619,14 +619,14 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
             memmove(s->lfn.resolved+2,tail,strlen(tail)+1);
             s->lfn.resolved[0]=(char)('A'+s->lfn.logical);
         } else if ((k->cx&0x8000) && (e=lfn_virtual(s,g,form!=2))) return e;
-        e=lfn_oem(s->lfn.resolved,s->lfn.raw,form==1 ? 67 : 261,0,0); if (e<0) return e;
+        e=lfn_oem(s,s->lfn.resolved,s->lfn.raw,form==1 ? 67 : 261,0,0); if (e<0) return e;
         return ugwr(s,at(k->es,k->di),s->lfn.raw,(unsigned)e+1) ? 0 : IFS_BAD_POINTER;
     }
     if (sub==0x3b) {
         if(g==26)return IFS_BAD_PARENT; /* DOS has no UNC current drive/CDS. */
         if ((e=lfn_resolve(s,g,name,true))) return e==-FS_ENOENT || e==-FS_ENOTDIR ? IFS_BAD_PARENT : e;
         if (name[3] && !(s->lfn.entry.attr&FAT_ATTR_DIR)) return IFS_BAD_PARENT;
-        e=lfn_oem(s->lfn.resolved,s->lfn.raw,67,0,0); if (e<0) return e;
+        e=lfn_oem(s,s->lfn.resolved,s->lfn.raw,67,0,0); if (e<0) return e;
         /* The ordinary DOS API keeps the same CDS and can immediately use
          * relative short names in the new directory. */
         struct dos_file_far cds=plus(layout(s)->cds,s->lfn.logical*layout(s)->cds_stride);
@@ -681,7 +681,7 @@ static void lfn_failure_name(struct dfv2_ifs *s,const struct dfv2_call *k,char o
     unsigned n=0;
     while (*name && n<12) {
         uint16_t c; if (path_decode(&name,&c)) { out[0]=0; return; }
-        int cp=path_cp437(c); out[n++]=(char)(cp<0 ? '_' : cp);
+        int cp=path_oem(c,s->ops.country==39 ? 850 : 437); out[n++]=(char)(cp<0 ? '_' : cp);
     }
     out[n]=0;
 }

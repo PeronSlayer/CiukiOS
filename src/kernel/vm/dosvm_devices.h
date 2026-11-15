@@ -52,7 +52,7 @@ struct dosvm_kbd {
     bool scanning, enabled;
     uint8_t bios_prefix, shift;
     uint8_t alt_value;
-    bool alt_digits;
+    bool alt_digits, altgr;
     uint32_t reads; /* bytes consumed from port 60h, including synthetic INT 9 */
     uint64_t overflows;
     /* fx-dosvm-beta1: the 8042 output buffer. A byte read while its IRQ 1

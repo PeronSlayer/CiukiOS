@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #ifdef W32_HOST_MODEL
 void k32_regional_host(struct regional *) __attribute__((weak));
-static void k32_regional(struct regional *r)
+static inline void k32_regional(struct regional *r)
 { reg_defaults(r,0); if(k32_regional_host) k32_regional_host(r); reg_sanitize(r); }
 #else
 /* 1 when the file was read or is absent, 0 when reading failed. */
@@ -32,7 +32,7 @@ static int k32_regional_file(struct regional *r,const char *path)
  * them, as HKCU\Control Panel\International overrides the defaults on
  * Windows (Windows 98 Resource Kit, Table 31.11); before, a Win32 program
  * saw only the machine file. */
-static void k32_regional(struct regional *r)
+static inline void k32_regional(struct regional *r)
 {
   reg_defaults(r,0);
   DWORD saved=GetLastError();

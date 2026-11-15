@@ -150,6 +150,16 @@ def lfn_regression(cpu, kernel, driver):
         dvol.unlink(missing_ok=True)
 
 
+def cp850_regression(cpu, kernel, driver):
+    probe = h56.assemble(ROOT / "tests/host/dos/h57/cp850.asm", OUT / "programs/CP850.COM")
+    run = boot(cpu, "cp850", kernel, "CP850.COM", {"/CIUKIDF.SYS": driver, "/CP850.COM": probe},
+               args=("--italian", "--trace-ints"))
+    check(passed(run, "cp850") and run.field("CPU")["stop"] == "0", "cp850: " + run.e9[-1000:])
+    check(field(run, "IO")["int13_after"] == "0", "cp850: no guest sectors after IFS activation")
+    released(run, "cp850")
+    print("H57 CP850: Italian DFV2 bind, 6601/3800/6501/6503/6520/6523 and ordinary create/LFN find", flush=True)
+
+
 def boot(cpu, name, kernel, shell, files, device=b"DEVICE=C:\\CIUKIDF.SYS\r\n", args=(), directories=(),
          lastdrive=b"Z", expect_exit=0):
     config = (b"DOS=LOW\r\nFILES=40\r\nBUFFERS=10\r\nLASTDRIVE=" + lastdrive + b"\r\n" + device +
@@ -434,6 +444,12 @@ def independent_group(name, action):
 
 
 def main():
+    if "--cp850-fork-build" in sys.argv[1:]:
+        replay = module("cp850_cached_fork", ROOT / "tests/host/dos/deice.py")
+        kernel, driver = replay.cached_fork(Path(sys.argv[sys.argv.index("--cp850-fork-build") + 1]))
+        OUT.mkdir(parents=True, exist_ok=True)
+        cp850_regression(compile_ifs(), kernel, driver)
+        return 1 if failures else 0
     if "--lfn-fork-build" in sys.argv[1:]:
         # Same source/binary hash validation as the De-ICE supplemental
         # replay. No qualification record is published by this mode.
@@ -481,6 +497,7 @@ def main():
     independent_group("growing-files", lambda: growing_file_tests(cpu, kernel, driver))
 
     independent_group("lfn", lambda: lfn_regression(cpu, kernel, driver))
+    independent_group("cp850", lambda: cp850_regression(cpu, kernel, driver))
 
     def group_ifs():
         nonlocal boots

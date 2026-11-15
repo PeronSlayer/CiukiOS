@@ -170,5 +170,11 @@
       14,
       16
     ]
+  },
+  "console_latin1": {
+    "file": "INCONLAT.CFN",
+    "first": 160,
+    "count": 96,
+    "sha256": "8e89cd3fc1cc1f8d00d969b666e6a4194c39072d7c9c565b2b158bd8fa142e05"
   }
 }

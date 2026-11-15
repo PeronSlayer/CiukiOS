@@ -434,21 +434,25 @@ static int lifecycle(struct dos_unified *d,unsigned event,uint16_t psp,uint16_t 
 
 /* ---- the final layout --------------------------------------------- */
 static bool device_name(const uint8_t *h,const char *name) { return !memcmp(h+10,name,8); }
-/* The one country-1/CP437 definition is the kernel's hardcoded package;
+/* The session country/OEM definition is the kernel's hardcoded package;
  * it is checked for shape and invariants and snapshotted here. */
+#include "cp850_nls.inc"
 static const char *nls_tables(struct dos_unified *d,struct dfv2_layout *l) {
     uint8_t *c=l->country,*u=l->upcase,*t=l->terminator,*k=l->collate;
     if (!rd(d,l->nls[DFV2_COUNTRY],c,3)) return "country table";
     unsigned size=u16(c+1);
     if (c[0]!=1 || size!=38 || !rd(d,l->nls[DFV2_COUNTRY],c,size+3) ||
-        u16(c+3)!=1 || u16(c+5)!=437) return "country 1 / code page 437";
+        u16(c+3)!=(d->memory.country==39 ? 39 : 1) || u16(c+5)!=(d->memory.country==39 ? 850 : 437)) return "session country / code page";
     if (!rd(d,l->nls[DFV2_UPCASE],u,130) || !rd(d,l->nls[DFV2_FUPCASE],l->fupcase,130) ||
         !rd(d,l->nls[DFV2_TERMINATOR],t,24) || !rd(d,l->nls[DFV2_COLLATE],k,258) ||
         !rd(d,l->nls[DFV2_DBCS],l->dbcs,4)) return "NLS table extent";
     if (u16(u)!=128 || memcmp(u,l->fupcase,130)) return "upcase tables";
     if (u16(k)!=256) return "collating table";
     if (u16(l->dbcs) || u16(l->dbcs+2)) return "DBCS table not empty";
-    for (unsigned i=0;i<128;i++) {
+    if (d->memory.country==39) {
+        if (memcmp(u+2,nls_upper850,128) || memcmp(k+2,nls_collate850,256)) return "CP850 tables";
+    }
+    for (unsigned i=0;d->memory.country!=39 && i<128;i++) {
         uint8_t up=u[2+i];
         if (up>=0x80 ? u[2+up-0x80]!=up : !(up>='A' && up<='Z')) return "upcase not idempotent";
     }

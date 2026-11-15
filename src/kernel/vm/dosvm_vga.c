@@ -620,11 +620,17 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
     return 0;
 }
 
-/* Complete native CP437 bitmaps; shared by the presenter and BIOS ROM loads.
+/* Complete native CP437/850 bitmaps; shared by presenter and BIOS ROM loads.
  * Provenance and BIOS contract: docs/design/dos-cp437-fonts.md. */
 #include "cp437_font.inc"
-static uint8_t glyph_row(unsigned c, unsigned y, unsigned height)
+#include "cp850_font.inc"
+static uint8_t glyph_row(unsigned c, unsigned y, unsigned height, bool italian)
 {
+    if (italian) {
+        if (height==8) return cp850_8x8[c][y];
+        if (height==14) return cp850_8x14[c][y];
+        return cp850_8x16[c][y];
+    }
     if (height == 8) return cp437_8x8[c][y];
     if (height == 14) return cp437_8x14[c][y];
     return cp437_8x16[c][y];
@@ -651,7 +657,7 @@ int dosvm_vga_init(struct dosvm *v)
         for (unsigned c = 0; c < 256; c++) {
             for (unsigned y = 0; y < height; y++) {
                 unsigned at = address + c * height + y;
-                ((uint8_t *)P2V(v->frames[at / PAGE_SIZE]))[at % PAGE_SIZE] = glyph_row(c, y, height);
+                ((uint8_t *)P2V(v->frames[at / PAGE_SIZE]))[at % PAGE_SIZE] = glyph_row(c, y, height, v->country==39);
             }
             if (!(c & 15)) kpreempt_point();
         }
