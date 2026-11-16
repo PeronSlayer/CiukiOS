@@ -291,7 +291,7 @@ struct vfs_table {
 struct vfs_find {
     unsigned drive; uint32_t generation, directory, cursor;
     uint8_t attr_mask; char pattern[FS_NAME_BYTES];
-    bool ro, network, namespace_view; uint64_t ro_directory;
+    bool ro, network, namespace_view, wildcard; uint64_t ro_directory;
     /* Logical search parent after layout mapping, retained across cwd changes.
      * Empty outside layout 1; child-view helpers take this physical spelling. */
     char view_parent[NL_NS_PATH];
@@ -602,6 +602,10 @@ int vfs_attrib(struct vfs_table *, const char *, uint8_t attr);
 int vfs_times(struct vfs_table *, const char *, const struct fat_times *);
 int vfs_set_times(struct vfs_table *, const char *, const struct fat_times *, unsigned mask);
 int vfs_find_first(struct vfs_table *, const char *pattern, uint8_t mask, struct vfs_find *, struct fat_entry *);
+/* OEM adapters scan a broader pattern before matching their code-page names.
+ * Retain the original leaf's wildcard policy independently of that scan. */
+int vfs_find_first_scan(struct vfs_table *,const char *scan,uint8_t mask,const char *original_leaf,
+                        struct vfs_find *,struct fat_entry *);
 int vfs_find_next(struct vfs_table *, struct vfs_find *, struct fat_entry *);
 bool vfs_dos_match(const char *pattern, const char *short_name);
 int vfs_rename(struct vfs_table *, const char *from, const char *to);

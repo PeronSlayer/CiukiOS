@@ -207,7 +207,7 @@ static int ifs_find_first(struct dfv2_ifs *s,struct vfs_table *t,const char *nat
     if (s->ops.country!=39 || !(mask&VFS_FIND_DOS)) return vfs_find_first(t,native,mask,find,ent);
     const char *pattern=leaf(native); size_t n=(size_t)(pattern-native);
     memcpy(s->io,native,n); memcpy(s->io+n,"*",2);
-    int e=vfs_find_first(t,(char *)s->io,mask,find,ent);
+    int e=vfs_find_first_scan(t,(char *)s->io,mask,pattern,find,ent);
     if (e) return e;
     size_t length=strlen(pattern);
     if (length>=sizeof(find->pattern)) return -FS_ENAMETOOLONG;

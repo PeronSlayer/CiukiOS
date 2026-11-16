@@ -6,8 +6,10 @@
 #pragma weak native_layout_map
 #pragma weak nl_namespace_root_view
 #pragma weak nl_namespace_root_target
+#pragma weak nl_namespace_root_entry
 #pragma weak nl_namespace_root_hidden
 #pragma weak nl_namespace_child_view
+#pragma weak nl_namespace_entry_kind
 #pragma weak nl_namespace_child_hidden
 #include <ciuki/system_settings.h>
 #include "network_legacy.h"
@@ -3498,13 +3500,16 @@ static __attribute__((noinline)) int find_view(struct vfs_table *t,struct vfs_fi
         unsigned index=f->cursor-FIND_VIEW_BASE;
         const char *target=0,*leaf=0; bool root_view=f->view_parent[1]==0;
         if (f->cursor!=UINT32_MAX) {
-            if (root_view) { leaf=nl_namespace_root_view(views,index); target=nl_namespace_root_target(views,index); }
+            if (root_view) {
+                if (nl_namespace_root_entry) leaf=nl_namespace_root_entry(views,index,!f->wildcard,&target);
+                else { leaf=nl_namespace_root_view(views,index); target=nl_namespace_root_target(views,index); }
+            }
             else leaf=nl_namespace_child_view(views,f->view_parent,index,&target);
         }
         if (!leaf || !target) { f->cursor=UINT32_MAX; return -FS_ENOENT; }
         f->cursor++;
-        if ((f->attr_mask&(VFS_FIND_DOS|VFS_FIND_LFN)) &&
-            find_pattern_wild(f->pattern)) continue;
+        if (f->wildcard && nl_namespace_entry_kind &&
+            nl_namespace_entry_kind(views,f->view_parent,leaf)==NL_NS_DATA) continue;
         uint32_t dir=vol->type==32 ? vol->root : 0; int e=0; const char *s=target+1;
         while (*s && !e) {
             char name[FS_NAME_BYTES]; unsigned n=0;
@@ -3550,6 +3555,9 @@ static int find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *
         if (views && !(ent->attr&FAT_ATTR_VOLUME) &&
             (!f->view_parent[1] ? nl_namespace_root_hidden(views,ent->name) :
              nl_namespace_child_hidden(views,f->view_parent,ent->name))) continue;
+        unsigned kind=views && nl_namespace_entry_kind ? nl_namespace_entry_kind(views,f->view_parent,ent->name) : 0;
+        if (kind==NL_NS_DATA && f->wildcard) continue;
+        f->namespace_view=kind!=0;
         if ((f->attr_mask&VFS_FIND_DOS) && ((f->attr_mask&0x3f)==FAT_ATTR_VOLUME ? !(ent->attr&FAT_ATTR_VOLUME) : (ent->attr&FAT_ATTR_VOLUME)!=0)) continue;
         if ((f->attr_mask&VFS_FIND_LFN) && (ent->attr&FAT_ATTR_VOLUME) && !(f->attr_mask&FAT_ATTR_VOLUME)) continue;
         if (ent->attr & (FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM|FAT_ATTR_DIR) & ~f->attr_mask) continue;
@@ -3606,7 +3614,7 @@ static __attribute__((noinline)) int find_parent(struct vfs_table *t,const char 
     r->parent=directory.first; memcpy(r->name,name,k+1);
     return 0;
 }
-int vfs_find_first(struct vfs_table *t, const char *p, uint8_t mask, struct vfs_find *f, struct fat_entry *ent) {
+int vfs_find_first_scan(struct vfs_table *t,const char *p,uint8_t mask,const char *original_leaf,struct vfs_find *f,struct fat_entry *ent) {
     f->network=false; int handled=0,net=vn_find_first(t,p,mask,f,ent,&handled); if(handled) return net;
     int ro=ro_target(t,p); if (ro<0) return ro;
     if (ro) {
@@ -3621,7 +3629,8 @@ int vfs_find_first(struct vfs_table *t, const char *p, uint8_t mask, struct vfs_
             struct vfs_policy_target grant; /* sec-k03 */
             struct fs_ro_node dir; e=table_authorize(t,p,VFS_POLICY_DIRECTORY,POLICY_READ,&grant);
             if (!e) e=ro_path(t,parent,&f->drive,&dir,0);
-            if (!e) { f->ro=true; f->ro_directory=dir.id; f->generation=t->vfs->generation[f->drive]; f->attr_mask=mask; e=find_next(t,f,ent); }
+            if (!e) { f->ro=true; f->ro_directory=dir.id; f->generation=t->vfs->generation[f->drive]; f->attr_mask=mask;
+                f->wildcard=find_pattern_wild(original_leaf?original_leaf:f->pattern); e=find_next(t,f,ent); }
         }
         vfs_unlock(t->vfs); return e;
     }
@@ -3634,9 +3643,12 @@ int vfs_find_first(struct vfs_table *t, const char *p, uint8_t mask, struct vfs_
     if (!e) { memset(f,0,sizeof(*f)); e=find_parent(t,p,&r,f); }
     if (!e && !r.name[0]) e=-FS_EINVAL;
     if (!e && !grant.ro && t->subject && (!grant.exists || grant.volume!=t->vfs->volumes[r.drive] || grant.directory!=r.parent)) e=-FS_EBUSY;
-    if (!e) { f->drive=r.drive; f->directory=r.parent; f->generation=t->vfs->generation[r.drive]; f->attr_mask=mask; memcpy(f->pattern,r.name,strlen(r.name)+1); e=find_next(t,f,ent); }
+    if (!e) { f->drive=r.drive; f->directory=r.parent; f->generation=t->vfs->generation[r.drive]; f->attr_mask=mask; memcpy(f->pattern,r.name,strlen(r.name)+1);
+        f->wildcard=find_pattern_wild(original_leaf?original_leaf:f->pattern); e=find_next(t,f,ent); }
     vfs_unlock(t->vfs); return e;
 }
+int vfs_find_first(struct vfs_table *t,const char *p,uint8_t mask,struct vfs_find *f,struct fat_entry *ent)
+{ return vfs_find_first_scan(t,p,mask,0,f,ent); }
 int vfs_find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *ent) {
     if(f->network) return vn_find_next(t,f,ent);
     int live=table_live(t); if (live) return live; /* sec-k03 */

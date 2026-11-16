@@ -392,12 +392,13 @@ static void checkpoint(struct files_app *a, int stage)
 static const uint32_t *icon_of(struct files_app *a, const struct fm_entry *e, unsigned size)
 {
     int dir = e->meta.type == FM_DIR;
-    if (dir ? (e->meta.attributes & (CIUKI_ATTR_READONLY | CIUKI_ATTR_SYSTEM)) != 0 : e->meta.exec || du_file_icon_candidate(e->name, 0)) {
+    int link = (e->meta.attributes & FM_ATTR_VIEW) || (!dir && du_file_icon_shortcut(e->name));
+    if (link || (dir ? (e->meta.attributes & (CIUKI_ATTR_READONLY | CIUKI_ATTR_SYSTEM)) != 0 : e->meta.exec || du_file_icon_candidate(e->name, 0))) {
         char path[FM_PATH];
         size_t index = (size_t)(e - a->model.entries);
         if (index < a->model.count && !fm_entry_path(&a->model, (unsigned)index, path)) {
             const uint32_t *own = du_file_icon_flags(path, e->meta.modified, size,
-                                                     DU_FILE_ICON_DEFAULT | (!dir && du_file_icon_shortcut(e->name) ? DU_FILE_ICON_LINK : 0));
+                                                     DU_FILE_ICON_DEFAULT | (link ? DU_FILE_ICON_LINK : 0));
             if (own) return own;
         }
     }

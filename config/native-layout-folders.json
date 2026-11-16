@@ -19,7 +19,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 2,
@@ -33,7 +34,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 3,
@@ -49,7 +51,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 4,
@@ -70,7 +73,8 @@
         "CIUKI_PROFILE",
         "HOMEDRIVE",
         "HOMEPATH"
-      ]
+      ],
+      "view_kind": "data"
     },
     {
       "id": 5,
@@ -86,7 +90,8 @@
       "csidl": "DESKTOPDIRECTORY",
       "known_folder": "Desktop",
       "registry": "HKCU:Desktop",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 6,
@@ -102,7 +107,8 @@
       "registry": "HKCU:Personal",
       "environment": [
         "HOME"
-      ]
+      ],
+      "view_kind": "data"
     },
     {
       "id": 7,
@@ -116,7 +122,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 8,
@@ -132,7 +139,8 @@
       "csidl": "MYPICTURES",
       "known_folder": "Pictures",
       "registry": "HKCU:My Pictures",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 9,
@@ -148,7 +156,8 @@
       "csidl": "MYMUSIC",
       "known_folder": "Music",
       "registry": "HKCU:My Music",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 10,
@@ -164,7 +173,8 @@
       "csidl": "MYVIDEO",
       "known_folder": "Videos",
       "registry": "HKCU:My Video",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 11,
@@ -178,7 +188,8 @@
       "csidl": null,
       "known_folder": "Downloads",
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 12,
@@ -192,7 +203,8 @@
       "csidl": "STARTMENU",
       "known_folder": "StartMenu",
       "registry": "HKCU:Start Menu",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 13,
@@ -206,7 +218,8 @@
       "csidl": "PROGRAMS",
       "known_folder": "Programs",
       "registry": "HKCU:Programs",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 14,
@@ -220,7 +233,8 @@
       "csidl": "STARTUP",
       "known_folder": "Startup",
       "registry": "HKCU:Startup",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 15,
@@ -234,7 +248,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 16,
@@ -252,7 +267,8 @@
       "registry": "HKCU:AppData",
       "environment": [
         "APPDATA"
-      ]
+      ],
+      "view_kind": "data"
     },
     {
       "id": 17,
@@ -270,7 +286,8 @@
       "registry": "HKCU:Local AppData",
       "environment": [
         "LOCALAPPDATA"
-      ]
+      ],
+      "view_kind": "data"
     },
     {
       "id": 18,
@@ -290,7 +307,8 @@
         "TEMP",
         "TMP",
         "TMPDIR"
-      ]
+      ],
+      "view_kind": "data"
     },
     {
       "id": 19,
@@ -304,7 +322,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 20,
@@ -320,7 +339,8 @@
       "csidl": "INTERNET_CACHE",
       "known_folder": "InternetCache",
       "registry": "HKCU:Cache",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 21,
@@ -336,7 +356,8 @@
       "csidl": "COOKIES",
       "known_folder": "Cookies",
       "registry": "HKCU:Cookies",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 22,
@@ -352,7 +373,8 @@
       "csidl": "HISTORY",
       "known_folder": "History",
       "registry": "HKCU:History",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 23,
@@ -366,7 +388,8 @@
       "csidl": "FAVORITES",
       "known_folder": "Favorites",
       "registry": "HKCU:Favorites",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 24,
@@ -380,7 +403,8 @@
       "csidl": "RECENT",
       "known_folder": "Recent",
       "registry": "HKCU:Recent",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 25,
@@ -394,7 +418,8 @@
       "csidl": "SENDTO",
       "known_folder": "SendTo",
       "registry": "HKCU:SendTo",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 26,
@@ -408,7 +433,8 @@
       "csidl": "TEMPLATES",
       "known_folder": "Templates",
       "registry": "HKCU:Templates",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 27,
@@ -422,7 +448,8 @@
       "csidl": "NETHOOD",
       "known_folder": "NetHood",
       "registry": "HKCU:NetHood",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 28,
@@ -436,7 +463,8 @@
       "csidl": "PRINTHOOD",
       "known_folder": "PrintHood",
       "registry": "HKCU:PrintHood",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 29,
@@ -450,7 +478,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 30,
@@ -464,7 +493,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 31,
@@ -478,7 +508,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 32,
@@ -492,7 +523,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 33,
@@ -510,7 +542,8 @@
       "registry": null,
       "environment": [
         "ALLUSERSPROFILE"
-      ]
+      ],
+      "view_kind": "data"
     },
     {
       "id": 34,
@@ -527,7 +560,8 @@
       "csidl": "COMMON_DESKTOPDIRECTORY",
       "known_folder": "PublicDesktop",
       "registry": "HKLM:Common Desktop",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 35,
@@ -543,7 +577,8 @@
       "csidl": "COMMON_STARTMENU",
       "known_folder": "CommonStartMenu",
       "registry": "HKLM:Common Start Menu",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 36,
@@ -557,7 +592,8 @@
       "csidl": "COMMON_PROGRAMS",
       "known_folder": "CommonPrograms",
       "registry": "HKLM:Common Programs",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 37,
@@ -571,7 +607,8 @@
       "csidl": "COMMON_STARTUP",
       "known_folder": "CommonStartup",
       "registry": "HKLM:Common Startup",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 38,
@@ -587,7 +624,8 @@
       "csidl": "COMMON_DOCUMENTS",
       "known_folder": "PublicDocuments",
       "registry": "HKLM:Common Documents",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 39,
@@ -601,7 +639,8 @@
       "csidl": "COMMON_PICTURES",
       "known_folder": "PublicPictures",
       "registry": "HKLM:CommonPictures",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 40,
@@ -615,7 +654,8 @@
       "csidl": "COMMON_MUSIC",
       "known_folder": "PublicMusic",
       "registry": "HKLM:CommonMusic",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 41,
@@ -629,7 +669,8 @@
       "csidl": "COMMON_VIDEO",
       "known_folder": "PublicVideos",
       "registry": "HKLM:CommonVideo",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 42,
@@ -643,7 +684,8 @@
       "csidl": "COMMON_FAVORITES",
       "known_folder": "Favorites",
       "registry": "HKLM:Common Favorites",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 43,
@@ -657,7 +699,8 @@
       "csidl": "COMMON_TEMPLATES",
       "known_folder": "CommonTemplates",
       "registry": "HKLM:Common Templates",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 44,
@@ -671,7 +714,8 @@
       "csidl": "COMMON_APPDATA",
       "known_folder": "ProgramData",
       "registry": "HKLM:Common AppData",
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 45,
@@ -687,7 +731,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 46,
@@ -703,7 +748,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 47,
@@ -719,7 +765,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 48,
@@ -735,7 +782,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 49,
@@ -751,7 +799,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 50,
@@ -767,7 +816,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 51,
@@ -783,7 +833,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 52,
@@ -799,7 +850,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 53,
@@ -815,7 +867,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 54,
@@ -831,7 +884,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 55,
@@ -847,7 +901,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 56,
@@ -863,7 +918,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 57,
@@ -879,7 +935,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 58,
@@ -895,7 +952,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 59,
@@ -911,7 +969,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 60,
@@ -927,7 +986,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 61,
@@ -943,7 +1003,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 62,
@@ -959,7 +1020,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 63,
@@ -975,7 +1037,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 64,
@@ -991,7 +1054,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 65,
@@ -1007,7 +1071,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 66,
@@ -1023,7 +1088,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 67,
@@ -1039,7 +1105,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 68,
@@ -1055,7 +1122,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 69,
@@ -1071,7 +1139,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 70,
@@ -1087,7 +1156,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 71,
@@ -1103,7 +1173,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 72,
@@ -1119,7 +1190,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 73,
@@ -1135,7 +1207,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 74,
@@ -1151,7 +1224,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 75,
@@ -1167,7 +1241,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 76,
@@ -1183,7 +1258,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 77,
@@ -1191,7 +1267,7 @@
       "path": "Y/Compat/Windows",
       "english": "Windows compatibility",
       "italian_resource": "folder.compat_windows",
-      "italian": "Compatibilit\u00e0 Windows",
+      "italian": "Compatibilità Windows",
       "policy": "PROGRAM",
       "compatibility": [
         "/Windows"
@@ -1203,7 +1279,8 @@
         "windir",
         "SystemRoot",
         "winbootdir"
-      ]
+      ],
+      "view_kind": "machine"
     },
     {
       "id": 78,
@@ -1219,7 +1296,8 @@
       "csidl": "SYSTEM",
       "known_folder": "System",
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 79,
@@ -1235,7 +1313,8 @@
       "csidl": "FONTS",
       "known_folder": "Fonts",
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 80,
@@ -1251,7 +1330,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 81,
@@ -1267,7 +1347,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 82,
@@ -1283,7 +1364,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 83,
@@ -1299,7 +1381,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 84,
@@ -1317,7 +1400,8 @@
       "registry": null,
       "environment": [
         "COMSPEC"
-      ]
+      ],
+      "view_kind": "machine"
     },
     {
       "id": 85,
@@ -1333,7 +1417,8 @@
       "csidl": "PROGRAM_FILES",
       "known_folder": "ProgramFiles",
       "registry": "HKLM:ProgramFilesDir",
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 86,
@@ -1349,7 +1434,8 @@
       "csidl": "PROGRAM_FILES_COMMON",
       "known_folder": "ProgramFilesCommon",
       "registry": "HKLM:CommonFilesDir",
-      "environment": []
+      "environment": [],
+      "view_kind": "machine"
     },
     {
       "id": 87,
@@ -1366,7 +1452,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 88,
@@ -1382,7 +1469,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     },
     {
       "id": 89,
@@ -1396,7 +1484,8 @@
       "csidl": null,
       "known_folder": null,
       "registry": null,
-      "environment": []
+      "environment": [],
+      "view_kind": "data"
     }
   ]
 }

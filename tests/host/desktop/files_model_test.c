@@ -329,6 +329,7 @@ static void view_walk_tests(void)
         fake_file("/system/Desktop/keep.txt",123,'k');
         struct fm_model m; fm_init(&m,&fake_vfs); assert(!fm_navigate(&m,"/system"));
         unsigned i=index_of(&m,"Desktop"); assert(m.entries[i].meta.type==FM_DIR);
+        char type[32]; assert(!strcmp(fm_type_name(&m.entries[i],type,sizeof(type)),"Folder Shortcut"));
         fm_destroy(&m);
         struct fm_job j; char *paths[]={"/system"};
         struct fm_vfs fs=fake_vfs; fs.rename=view_move;

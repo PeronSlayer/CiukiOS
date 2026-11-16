@@ -12,7 +12,11 @@
 #pragma weak nl_namespace_join
 #pragma weak native_layout_map
 #pragma weak nl_namespace_child_view
+#pragma weak nl_namespace_entry_kind
 #pragma weak nl_namespace_child_hidden
+#pragma weak nl_namespace_root_view
+#pragma weak nl_namespace_root_target
+#pragma weak nl_namespace_root_hidden
 /* Standalone legacy harnesses do not link the new policy engine. Its
  * subject-aware entry points still deny when the engine is unavailable. */
 #pragma weak policy_epoch
@@ -2575,14 +2579,21 @@ int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
             if (path_equal(entry.name, ".") || path_equal(entry.name, "..")) continue;
             if (dir == dir->space->root && (path_equal(entry.name, "mnt") || path_equal(entry.name, "dev"))) continue;
             /* img53L: a physical name behind a nested view is listed as the view. */
-            if (views && nl_namespace_child_hidden(views, logical, entry.name)) continue;
+            if (views && (!logical[1] && nl_namespace_root_hidden ? nl_namespace_root_hidden(views,entry.name) :
+                          nl_namespace_child_hidden(views,logical,entry.name))) continue;
             break;
         }
         if (cursor >= PX_VIEW_CURSOR) {
             if (!views) { kfree(logical); return 0; }
             for (;;) {
                 const char *target = 0;
-                const char *leaf = cursor == UINT32_MAX ? 0 : nl_namespace_child_view(views, logical, cursor - PX_VIEW_CURSOR, &target);
+                const char *leaf = 0;
+                if (cursor != UINT32_MAX) {
+                    unsigned index=cursor-PX_VIEW_CURSOR;
+                    if (!logical[1] && nl_namespace_root_view && nl_namespace_root_target) {
+                        leaf=nl_namespace_root_view(views,index); target=nl_namespace_root_target(views,index);
+                    } else leaf=nl_namespace_child_view(views,logical,index,&target);
+                }
                 if (!leaf) { kfree(logical); return 0; }
                 cursor++;
                 err = view_node(dir->space, target, &n);
@@ -2594,6 +2605,8 @@ int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
             }
             kfree(logical);
         } else {
+            if (views && nl_namespace_entry_kind && nl_namespace_entry_kind(views,logical,entry.name))
+                listed_flags = CIUKI_DIRENT_VIEW;
             kfree(logical);
             n = node_entry(dir->space, dir, &entry); if (!n) return -ENOMEM;
             name = n->entry.name;

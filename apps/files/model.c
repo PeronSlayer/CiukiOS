@@ -450,7 +450,7 @@ int fm_hidden_extension(const struct fm_model *m,const struct fm_entry *e)
 
 const char *fm_type_name(const struct fm_entry *e, char *buffer, size_t size)
 {
-    if (e->meta.type == FM_DIR) return _("File Folder");
+    if (e->meta.type == FM_DIR) return e->meta.attributes & FM_ATTR_VIEW ? _("Folder Shortcut") : _("File Folder");
     if (e->meta.type != FM_FILE) return _("Device");
     if (e->registered_type[0]) return e->registered_type;
     if (e->meta.exec) return _("Application");

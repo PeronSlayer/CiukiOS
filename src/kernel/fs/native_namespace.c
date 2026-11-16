@@ -24,6 +24,19 @@ static size_t prefix(const char *path,const char *base)
     return !*p || *p=='/' ? (size_t)(p-path) : 0;
 }
 static bool nested(const char *s) { for(;*s;s++) if(*s=='/') return true; return false; }
+static unsigned target_kind(const char *target,unsigned scope)
+{
+    if(scope!=NL_NS_MACHINE) return NL_NS_DATA;
+    static const struct { const char *path; unsigned kind; } rules[]={
+#include "native_namespace_kinds.inc"
+    };
+    size_t best=0; unsigned kind=NL_NS_DATA;
+    for(unsigned i=0;i<sizeof(rules)/sizeof(*rules);i++) {
+        size_t k=prefix(target,rules[i].path);
+        if(k>best) { best=k; kind=rules[i].kind; }
+    }
+    return kind;
+}
 static bool canonical(const char *s,bool session)
 {
     if(session) {
@@ -64,7 +77,7 @@ int nl_namespace_add(struct nl_namespace *n,const char *source,const char *targe
     memset(v,0,sizeof(*v)); n->views[n->count++]=v;
     memcpy(v->source,source,strlen(source)); memcpy(v->target,target,strlen(target));
     v->length=(uint16_t)strlen(source); v->scope=(uint8_t)scope; v->uid=uid;
-    v->flags=(uint8_t)flags; v->visible=visible;
+    v->flags=(uint8_t)flags; v->visible=visible; v->kind=(uint8_t)target_kind(target,scope);
     return 0;
 }
 int nl_namespace_defaults(struct nl_namespace *n)
@@ -203,6 +216,19 @@ const char *nl_namespace_root_target(const struct nl_namespace *n,unsigned index
     for(unsigned i=0;i<n->count;i++) if(n->views[i]->visible && !index--) return n->views[i]->target;
     return 0;
 }
+const char *nl_namespace_root_entry(const struct nl_namespace *n,unsigned index,bool exact,const char **target)
+{
+    if(!n) return 0;
+    for(unsigned i=0;i<n->count;i++) {
+        const struct nl_ns_view *v=n->views[i];
+        if(v->scope!=NL_NS_MACHINE || (v->flags&NL_NS_TOMBSTONE) || nested(v->source+1)) continue;
+        if(!v->visible && !(exact && v->kind==NL_NS_DATA)) continue;
+        if(index--) continue;
+        if(target) *target=v->target;
+        return v->source+1;
+    }
+    return 0;
+}
 bool nl_namespace_root_hidden(const struct nl_namespace *n,const char *name)
 {
     if(!n || !name) return false;
@@ -221,7 +247,7 @@ bool nl_namespace_root_hidden(const struct nl_namespace *n,const char *name)
 static const struct nl_ns_view *child_view(const struct nl_namespace *n,const char *directory,
                                            const struct nl_ns_view *v,const char *name)
 {
-    if(v->scope!=NL_NS_MACHINE || (v->flags&NL_NS_TOMBSTONE) || !nested(v->source+1)) return 0;
+    if(v->scope==NL_NS_USER || (v->flags&NL_NS_TOMBSTONE) || !nested(v->source+1)) return 0;
     const char *leaf=v->source+v->length; while(leaf[-1]!='/') leaf--;
     if(name && !path_equal(leaf,name)) return 0;
     size_t k=(size_t)(leaf-1-v->source); char parent[NL_NS_PATH],mapped[NL_NS_PATH+1];
@@ -242,12 +268,13 @@ const char *nl_namespace_child_view(const struct nl_namespace *n,const char *dir
     if(!n || !directory || *directory!='/') return 0;
     for(unsigned i=0;i<n->count;i++) {
         const struct nl_ns_view *v=child_view(n,directory,n->views[i],0);
-        if(!v) continue;
+        if(!v || v->scope!=NL_NS_MACHINE) continue;
         const char *leaf=v->source+v->length; while(leaf[-1]!='/') leaf--;
         /* Two spellings of one folder (/System/Update and the anchor's
          * /CiukiOS/System/Update) list the name once: the first view. */
         bool repeated=false;
-        for(unsigned j=0;j<i && !repeated;j++) repeated=child_view(n,directory,n->views[j],leaf)!=0;
+        for(unsigned j=0;j<i && !repeated;j++)
+            repeated=n->views[j]->scope==NL_NS_MACHINE && child_view(n,directory,n->views[j],leaf)!=0;
         if(repeated || index--) continue;
         if(target) *target=v->target;
         return leaf;
@@ -257,8 +284,26 @@ const char *nl_namespace_child_view(const struct nl_namespace *n,const char *dir
 bool nl_namespace_child_hidden(const struct nl_namespace *n,const char *directory,const char *name)
 {
     if(!n || !directory || *directory!='/' || !name) return false;
-    for(unsigned i=0;i<n->count;i++) if(child_view(n,directory,n->views[i],name)) return true;
+    for(unsigned i=0;i<n->count;i++)
+        if(n->views[i]->scope==NL_NS_MACHINE && child_view(n,directory,n->views[i],name)) return true;
     return false;
+}
+unsigned nl_namespace_entry_kind(const struct nl_namespace *n,const char *directory,const char *name)
+{
+    if(!n || !directory || !name) return 0;
+    unsigned kind=0;
+    for(unsigned i=0;i<n->count;i++) {
+        const struct nl_ns_view *v=n->views[i];
+        if(v->flags&NL_NS_TOMBSTONE) continue;
+        bool match=path_equal(directory,"/") ?
+            !nested(v->source+1) && path_equal(v->source+1,name) : child_view(n,directory,v,name)!=0;
+        if(!match) continue;
+        /* A session override wins conservatively even without a current
+         * profile: its physical placeholder is still a link for walkers. */
+        if(v->kind==NL_NS_DATA) return NL_NS_DATA;
+        kind=v->kind;
+    }
+    return kind;
 }
 int native_layout_bind(struct vfs *v,unsigned drive,const struct nl_namespace *n)
 {

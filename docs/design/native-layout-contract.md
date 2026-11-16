@@ -56,99 +56,109 @@ shadow). ProgramFilesDir/CommonFilesDir instead live directly under HKLM
 `Software\Microsoft\Windows\CurrentVersion`. Windows/system/fonts APIs return
 their compatibility spellings, not the physical backing path.
 
+`view_kind` is enumeration metadata: `machine` identifies machine compatibility
+folders and bundled applications; `data` identifies user/shared aliases and
+other links (including profile templates). The generated target-prefix table
+classifies built-in and marker views; session/user views always remain data
+links and unknown targets default to data. DOS/Win32 wildcard searches list
+machine views and omit data views, while exact data-view names still resolve.
+Native browsers retain aliases with link annotations; recursive walkers skip
+them. Physical session placeholders receive the same treatment. See
+[the view policy and primary sources](../validation/fx-viewpolicy.md).
+
 <!-- folder-table -->
 
-| ID / key | Physical path | English display | Italian resource / display | Owner/policy | Compatibility spellings | CSIDL / known folder | Registry / environment |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 `VOLUME` | `/` | System volume | `folder.volume` / Volume di sistema | ROOT | - | - / - | -; - |
-| 2 `NATIVE` | `/CiukiOS` | CiukiOS | `folder.native` / CiukiOS | SEALED | - | - / - | -; - |
-| 3 `USERS` | `/CiukiOS/Users` | Users | `folder.users` / Utenti | PROFILES | `/Windows/Profiles` | - / - | -; - |
-| 4 `PROFILE` | `P` | User profile | `folder.profile` / Profilo utente | PROFILE | `/Windows/Profiles/<committed-old-name>` | PROFILE / Profile | -; USERPROFILE, CIUKI_PROFILE, HOMEDRIVE, HOMEPATH |
-| 5 `DESKTOP` | `P/Desktop` | Desktop | `folder.desktop` / Desktop | PROFILE | `OLD/Documents/Desktop` | DESKTOPDIRECTORY / Desktop | HKCU:Desktop; - |
-| 6 `DOCUMENTS` | `P/Documents` | Documents | `folder.documents` / Documenti | PROFILE | - | PERSONAL / Documents | HKCU:Personal; HOME |
-| 7 `SAVES` | `P/Documents/Saves` | Saved games | `folder.saves` / Salvataggi | PROFILE | - | - / - | -; - |
-| 8 `PICTURES` | `P/Pictures` | Pictures | `folder.pictures` / Immagini | PROFILE | `OLD/Documents/Pictures` | MYPICTURES / Pictures | HKCU:My Pictures; - |
-| 9 `MUSIC` | `P/Music` | Music | `folder.music` / Musica | PROFILE | `OLD/Documents/Music` | MYMUSIC / Music | HKCU:My Music; - |
-| 10 `VIDEOS` | `P/Videos` | Videos | `folder.videos` / Video | PROFILE | `OLD/Documents/Videos` | MYVIDEO / Videos | HKCU:My Video; - |
-| 11 `DOWNLOADS` | `P/Downloads` | Downloads | `folder.downloads` / Download | PROFILE | - | - / Downloads | -; - |
-| 12 `START_MENU` | `P/Start Menu` | Start Menu | `folder.start_menu` / Menu Start | PROFILE | - | STARTMENU / StartMenu | HKCU:Start Menu; - |
-| 13 `USER_PROGRAMS` | `P/Start Menu/Programs` | Programs | `folder.user_programs` / Programmi | PROFILE | - | PROGRAMS / Programs | HKCU:Programs; - |
-| 14 `STARTUP` | `P/Start Menu/Programs/StartUp` | Startup | `folder.startup` / Esecuzione automatica | PROFILE | - | STARTUP / Startup | HKCU:Startup; - |
-| 15 `APPDATA` | `P/AppData` | Application data | `folder.appdata` / Dati applicazioni | PROFILE | - | - / - | -; - |
-| 16 `ROAMING` | `P/AppData/Roaming` | Roaming application data | `folder.roaming` / Dati applicazioni mobili | PROFILE | `OLD/Application Data` | APPDATA / RoamingAppData | HKCU:AppData; APPDATA |
-| 17 `LOCAL` | `P/AppData/Local` | Local application data | `folder.local` / Dati applicazioni locali | PROFILE | `OLD/Local Settings/Application Data` | LOCAL_APPDATA / LocalAppData | HKCU:Local AppData; LOCALAPPDATA |
-| 18 `TEMP` | `P/AppData/Local/Temp` | Temporary files | `folder.temp` / File temporanei | PROFILE | `OLD/Local Settings/Temp` | - / - | -; TEMP, TMP, TMPDIR |
-| 19 `USER_LOGS` | `P/AppData/Local/CiukiOS/Logs` | Logs | `folder.user_logs` / Registri | PROFILE | - | - / - | -; - |
-| 20 `CACHE` | `P/AppData/Local/Temporary Internet Files` | Internet cache | `folder.cache` / Cache Internet | PROFILE | `OLD/Temporary Internet Files` | INTERNET_CACHE / InternetCache | HKCU:Cache; - |
-| 21 `COOKIES` | `P/AppData/Local/Cookies` | Cookies | `folder.cookies` / Cookie | PROFILE | `OLD/Cookies` | COOKIES / Cookies | HKCU:Cookies; - |
-| 22 `HISTORY` | `P/AppData/Local/History` | History | `folder.history` / Cronologia | PROFILE | `OLD/History` | HISTORY / History | HKCU:History; - |
-| 23 `FAVORITES` | `P/Favorites` | Favorites | `folder.favorites` / Preferiti | PROFILE | - | FAVORITES / Favorites | HKCU:Favorites; - |
-| 24 `RECENT` | `P/Recent` | Recent | `folder.recent` / Recenti | PROFILE | - | RECENT / Recent | HKCU:Recent; - |
-| 25 `SENDTO` | `P/SendTo` | SendTo | `folder.sendto` / Invia a | PROFILE | - | SENDTO / SendTo | HKCU:SendTo; - |
-| 26 `TEMPLATES` | `P/Templates` | Templates | `folder.templates` / Modelli | PROFILE | - | TEMPLATES / Templates | HKCU:Templates; - |
-| 27 `NETHOOD` | `P/NetHood` | NetHood | `folder.nethood` / Risorse di rete | PROFILE | - | NETHOOD / NetHood | HKCU:NetHood; - |
-| 28 `PRINTHOOD` | `P/PrintHood` | PrintHood | `folder.printhood` / Stampanti | PROFILE | - | PRINTHOOD / PrintHood | HKCU:PrintHood; - |
-| 29 `USER_SETTINGS` | `P/Settings` | Settings | `folder.user_settings` / Impostazioni | PROFILE | - | - / - | -; - |
-| 30 `USER_REGISTRY` | `P/Settings/Registry` | Registry | `folder.user_registry` / Registro | SECRET | - | - / - | -; - |
-| 31 `RESTART` | `P/Settings/Restart` | Restart state | `folder.restart` / Stato riavvio | SECRET | - | - / - | -; - |
-| 32 `USER_DOS` | `P/Settings/DOS` | DOS state | `folder.user_dos` / Stato DOS | PROFILE | - | - / - | -; - |
-| 33 `SHARED` | `/CiukiOS/Shared` | Shared | `folder.shared` / Condivisi | PROGRAM | `/Windows/Profiles/All Users` | - / - | -; ALLUSERSPROFILE |
-| 34 `COMMON_DESKTOP` | `S/Desktop` | Desktop | `folder.common_desktop` / Desktop | PROGRAM | `/Windows/Desktop`, `/Documents/Desktop` | COMMON_DESKTOPDIRECTORY / PublicDesktop | HKLM:Common Desktop; - |
-| 35 `COMMON_START_MENU` | `S/Start Menu` | Start Menu | `folder.common_start_menu` / Menu Start | PROGRAM | `/Windows/Start Menu` | COMMON_STARTMENU / CommonStartMenu | HKLM:Common Start Menu; - |
-| 36 `COMMON_PROGRAMS` | `S/Start Menu/Programs` | Programs | `folder.common_programs` / Programmi | PROGRAM | - | COMMON_PROGRAMS / CommonPrograms | HKLM:Common Programs; - |
-| 37 `COMMON_STARTUP` | `S/Start Menu/Programs/StartUp` | Startup | `folder.common_startup` / Esecuzione automatica | PROGRAM | - | COMMON_STARTUP / CommonStartup | HKLM:Common Startup; - |
-| 38 `COMMON_DOCUMENTS` | `S/Documents` | Documents | `folder.common_documents` / Documenti | SHARED | `/Documents` | COMMON_DOCUMENTS / PublicDocuments | HKLM:Common Documents; - |
-| 39 `COMMON_PICTURES` | `S/Pictures` | Pictures | `folder.common_pictures` / Immagini | SHARED | - | COMMON_PICTURES / PublicPictures | HKLM:CommonPictures; - |
-| 40 `COMMON_MUSIC` | `S/Music` | Music | `folder.common_music` / Musica | SHARED | - | COMMON_MUSIC / PublicMusic | HKLM:CommonMusic; - |
-| 41 `COMMON_VIDEOS` | `S/Videos` | Videos | `folder.common_videos` / Video | SHARED | - | COMMON_VIDEO / PublicVideos | HKLM:CommonVideo; - |
-| 42 `COMMON_FAVORITES` | `S/Favorites` | Favorites | `folder.common_favorites` / Preferiti | SHARED | - | COMMON_FAVORITES / Favorites | HKLM:Common Favorites; - |
-| 43 `COMMON_TEMPLATES` | `S/Templates` | Templates | `folder.common_templates` / Modelli | SHARED | - | COMMON_TEMPLATES / CommonTemplates | HKLM:Common Templates; - |
-| 44 `COMMON_APPDATA` | `S/AppData` | Application data | `folder.common_appdata` / Dati applicazioni | SHARED | - | COMMON_APPDATA / ProgramData | HKLM:Common AppData; - |
-| 45 `SYSTEM` | `/CiukiOS/System` | System | `folder.system` / Sistema | PROGRAM | `/System` | - / - | -; - |
-| 46 `COMMANDS` | `Y/Commands` | Commands | `folder.commands` / Comandi | PROGRAM | `/Windows/COMMAND` | - / - | -; - |
-| 47 `APPLICATIONS` | `Y/Applications` | Applications | `folder.applications` / Applicazioni | PROGRAM | `/Programs/<bundled-entry>` | - / - | -; - |
-| 48 `SERVICES` | `Y/Services` | Services | `folder.services` / Servizi | SEALED | `/System/Services` | - / - | -; - |
-| 49 `DRIVERS` | `Y/Drivers` | Drivers | `folder.drivers` / Driver | SEALED | `/System/Drivers` | - / - | -; - |
-| 50 `SETTINGS` | `Y/Settings` | Settings | `folder.settings` / Impostazioni | PROGRAM | `/System/Settings` | - / - | -; - |
-| 51 `SECURITY` | `Y/Security` | Security | `folder.security` / Sicurezza | SECRET | `/System/Security` | - / - | -; - |
-| 52 `REGISTRY` | `Y/Registry` | Registry | `folder.registry` / Registro | SECRET | `/System/Registry` | - / - | -; - |
-| 53 `ASSETS` | `Y/Assets` | Assets | `folder.assets` / Risorse | PROGRAM | `/System/Assets` | - / - | -; - |
-| 54 `ICONS` | `Y/Icons` | Icons | `folder.icons` / Icone | PROGRAM | `/System/Icons` | - / - | -; - |
-| 55 `FONTS` | `Y/Fonts` | Fonts | `folder.fonts` / Caratteri | PROGRAM | `/System/Fonts` | - / - | -; - |
-| 56 `LOCALE` | `Y/Locale` | Locale | `folder.locale` / Lingue | PROGRAM | `/System/Locale` | - / - | -; - |
-| 57 `LICENSES` | `Y/Licenses` | Licenses | `folder.licenses` / Licenze | PROGRAM | `/System/Licenses` | - / - | -; - |
-| 58 `SOUNDS` | `Y/Sounds` | Sounds | `folder.sounds` / Suoni | PROGRAM | `/System/Sounds` | - / - | -; - |
-| 59 `CURSORS` | `Y/Cursors` | Cursors | `folder.cursors` / Puntatori | PROGRAM | `/System/Cursors` | - / - | -; - |
-| 60 `WALLPAPERS` | `Y/Wallpapers` | Wallpapers | `folder.wallpapers` / Sfondi | PROGRAM | `/System/Wallpapers` | - / - | -; - |
-| 61 `HARDWARE` | `Y/Hardware` | Hardware | `folder.hardware` / Hardware | SEALED | `/System/hwids` | - / - | -; - |
-| 62 `FIRMWARE` | `Y/Firmware` | Firmware | `folder.firmware` / Firmware | PROGRAM | `/System/Firmware` | - / - | -; - |
-| 63 `SYSTEM_CACHE` | `Y/Cache` | Cache | `folder.system_cache` / Cache | PROGRAM | `/System/Cache` | - / - | -; - |
-| 64 `LOGS` | `Y/Logs` | Logs | `folder.logs` / Registri | SECRET | `/System/Logs` | - / - | -; - |
-| 65 `UPDATE` | `Y/Update` | Update | `folder.update` / Aggiornamenti | SEALED | `/System/Update` | - / - | -; - |
-| 66 `ROLLBACK` | `Y/Rollback` | Rollback | `folder.rollback` / Ripristino | SEALED | `/System/Rollback` | - / - | -; - |
-| 67 `SYSBCKUP` | `Y/SysBckup` | SysBckup | `folder.sysbckup` / Backup registro | SECRET | `/System/SysBckup` | - / - | -; - |
-| 68 `SYSTEM_TEMP` | `Y/Temp` | Temp | `folder.system_temp` / File temporanei | PROGRAM | `/tmp` | - / - | -; - |
-| 69 `SPOOL` | `Y/Spool` | Spool | `folder.spool` / Coda di stampa | PROGRAM | `/Windows/SPOOL` | - / - | -; - |
-| 70 `DOS` | `Y/DOS` | DOS | `folder.dos` / DOS | SEALED | `/System/DOS` | - / - | -; - |
-| 71 `WIN16` | `Y/Win16` | Win16 | `folder.win16` / Win16 | PROGRAM | `/System/Win16` | - / - | -; - |
-| 72 `WIN32` | `Y/Win32` | Win32 | `folder.win32` / Win32 | PROGRAM | `/System/Win32` | - / - | -; - |
-| 73 `WEB` | `Y/Web` | Web | `folder.web` / Web | PROGRAM | `/System/Web` | - / - | -; - |
-| 74 `NETSURF` | `Y/NetSurf` | NetSurf | `folder.netsurf` / NetSurf | PROGRAM | `/System/NetSurf` | - / - | -; - |
-| 75 `RESCUE` | `Y/Rescue` | Rescue | `folder.rescue` / Soccorso | PROGRAM | `/System/Rescue` | - / - | -; - |
-| 76 `DEFAULT_PROFILE` | `Y/Profiles/Default` | Default | `folder.default_profile` / Profilo predefinito | PROGRAM | `/Windows/Profiles/Default` | - / - | -; - |
-| 77 `COMPAT_WINDOWS` | `Y/Compat/Windows` | Windows compatibility | `folder.compat_windows` / Compatibilità Windows | PROGRAM | `/Windows` | WINDOWS / Windows | -; windir, SystemRoot, winbootdir |
-| 78 `COMPAT_SYSTEM` | `Y/Compat/Windows/SYSTEM` | SYSTEM | `folder.compat_system` / Sistema compatibile | PROGRAM | `/Windows/SYSTEM` | SYSTEM / System | -; - |
-| 79 `COMPAT_FONTS` | `Y/Compat/Windows/FONTS` | FONTS | `folder.compat_fonts` / Caratteri compatibili | PROGRAM | `/Windows/FONTS` | FONTS / Fonts | -; - |
-| 80 `COMPAT_INF` | `Y/Compat/Windows/INF` | INF | `folder.compat_inf` / Informazioni installazione | PROGRAM | `/Windows/INF` | - / - | -; - |
-| 81 `COMPAT_HELP` | `Y/Compat/Windows/HELP` | HELP | `folder.compat_help` / Guida | PROGRAM | `/Windows/HELP` | - / - | -; - |
-| 82 `COMPAT_MEDIA` | `Y/Compat/Windows/MEDIA` | MEDIA | `folder.compat_media` / Contenuti multimediali | PROGRAM | `/Windows/MEDIA` | - / - | -; - |
-| 83 `COMPAT_CURSORS` | `Y/Compat/Windows/CURSORS` | CURSORS | `folder.compat_cursors` / Puntatori compatibili | PROGRAM | `/Windows/CURSORS` | - / - | -; - |
-| 84 `COMPAT_COMMAND` | `Y/Compat/Windows/COMMAND` | COMMAND | `folder.compat_command` / Comandi DOS compatibili | PROGRAM | `/Windows/COMMAND` | - / - | -; COMSPEC |
-| 85 `PROGRAM_FILES` | `/Programs` | Programs | `folder.program_files` / Programmi | PROGRAM | `/Program Files` | PROGRAM_FILES / ProgramFiles | HKLM:ProgramFilesDir; - |
-| 86 `COMMON_FILES` | `/Programs/Common Files` | Common Files | `folder.common_files` / File comuni | PROGRAM | `/Program Files/Common Files` | PROGRAM_FILES_COMMON / ProgramFilesCommon | HKLM:CommonFilesDir; - |
-| 87 `BOOT` | `/` | Boot interfaces | `folder.boot` / Interfacce di avvio | SEALED | `/BOOT.CFG`, `/CIUKILDR` | - / - | -; - |
-| 88 `RECYCLE` | `/RECYCLER` | Recycle Bin | `folder.recycle` / Cestino | RECYCLERS | `/RECYCLED` | - / - | -; - |
-| 89 `PUBLIC` | `/<unmanaged-root>` | Unmanaged data | `folder.public` / Dati non gestiti | PUBLIC | - | - / - | -; - |
+| ID / key | Physical path | English display | Italian resource / display | Owner/policy | Compatibility spellings | CSIDL / known folder | Registry / environment | View kind |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 `VOLUME` | `/` | System volume | `folder.volume` / Volume di sistema | ROOT | - | - / - | -; - | data |
+| 2 `NATIVE` | `/CiukiOS` | CiukiOS | `folder.native` / CiukiOS | SEALED | - | - / - | -; - | data |
+| 3 `USERS` | `/CiukiOS/Users` | Users | `folder.users` / Utenti | PROFILES | `/Windows/Profiles` | - / - | -; - | data |
+| 4 `PROFILE` | `P` | User profile | `folder.profile` / Profilo utente | PROFILE | `/Windows/Profiles/<committed-old-name>` | PROFILE / Profile | -; USERPROFILE, CIUKI_PROFILE, HOMEDRIVE, HOMEPATH | data |
+| 5 `DESKTOP` | `P/Desktop` | Desktop | `folder.desktop` / Desktop | PROFILE | `OLD/Documents/Desktop` | DESKTOPDIRECTORY / Desktop | HKCU:Desktop; - | data |
+| 6 `DOCUMENTS` | `P/Documents` | Documents | `folder.documents` / Documenti | PROFILE | - | PERSONAL / Documents | HKCU:Personal; HOME | data |
+| 7 `SAVES` | `P/Documents/Saves` | Saved games | `folder.saves` / Salvataggi | PROFILE | - | - / - | -; - | data |
+| 8 `PICTURES` | `P/Pictures` | Pictures | `folder.pictures` / Immagini | PROFILE | `OLD/Documents/Pictures` | MYPICTURES / Pictures | HKCU:My Pictures; - | data |
+| 9 `MUSIC` | `P/Music` | Music | `folder.music` / Musica | PROFILE | `OLD/Documents/Music` | MYMUSIC / Music | HKCU:My Music; - | data |
+| 10 `VIDEOS` | `P/Videos` | Videos | `folder.videos` / Video | PROFILE | `OLD/Documents/Videos` | MYVIDEO / Videos | HKCU:My Video; - | data |
+| 11 `DOWNLOADS` | `P/Downloads` | Downloads | `folder.downloads` / Download | PROFILE | - | - / Downloads | -; - | data |
+| 12 `START_MENU` | `P/Start Menu` | Start Menu | `folder.start_menu` / Menu Start | PROFILE | - | STARTMENU / StartMenu | HKCU:Start Menu; - | data |
+| 13 `USER_PROGRAMS` | `P/Start Menu/Programs` | Programs | `folder.user_programs` / Programmi | PROFILE | - | PROGRAMS / Programs | HKCU:Programs; - | data |
+| 14 `STARTUP` | `P/Start Menu/Programs/StartUp` | Startup | `folder.startup` / Esecuzione automatica | PROFILE | - | STARTUP / Startup | HKCU:Startup; - | data |
+| 15 `APPDATA` | `P/AppData` | Application data | `folder.appdata` / Dati applicazioni | PROFILE | - | - / - | -; - | data |
+| 16 `ROAMING` | `P/AppData/Roaming` | Roaming application data | `folder.roaming` / Dati applicazioni mobili | PROFILE | `OLD/Application Data` | APPDATA / RoamingAppData | HKCU:AppData; APPDATA | data |
+| 17 `LOCAL` | `P/AppData/Local` | Local application data | `folder.local` / Dati applicazioni locali | PROFILE | `OLD/Local Settings/Application Data` | LOCAL_APPDATA / LocalAppData | HKCU:Local AppData; LOCALAPPDATA | data |
+| 18 `TEMP` | `P/AppData/Local/Temp` | Temporary files | `folder.temp` / File temporanei | PROFILE | `OLD/Local Settings/Temp` | - / - | -; TEMP, TMP, TMPDIR | data |
+| 19 `USER_LOGS` | `P/AppData/Local/CiukiOS/Logs` | Logs | `folder.user_logs` / Registri | PROFILE | - | - / - | -; - | data |
+| 20 `CACHE` | `P/AppData/Local/Temporary Internet Files` | Internet cache | `folder.cache` / Cache Internet | PROFILE | `OLD/Temporary Internet Files` | INTERNET_CACHE / InternetCache | HKCU:Cache; - | data |
+| 21 `COOKIES` | `P/AppData/Local/Cookies` | Cookies | `folder.cookies` / Cookie | PROFILE | `OLD/Cookies` | COOKIES / Cookies | HKCU:Cookies; - | data |
+| 22 `HISTORY` | `P/AppData/Local/History` | History | `folder.history` / Cronologia | PROFILE | `OLD/History` | HISTORY / History | HKCU:History; - | data |
+| 23 `FAVORITES` | `P/Favorites` | Favorites | `folder.favorites` / Preferiti | PROFILE | - | FAVORITES / Favorites | HKCU:Favorites; - | data |
+| 24 `RECENT` | `P/Recent` | Recent | `folder.recent` / Recenti | PROFILE | - | RECENT / Recent | HKCU:Recent; - | data |
+| 25 `SENDTO` | `P/SendTo` | SendTo | `folder.sendto` / Invia a | PROFILE | - | SENDTO / SendTo | HKCU:SendTo; - | data |
+| 26 `TEMPLATES` | `P/Templates` | Templates | `folder.templates` / Modelli | PROFILE | - | TEMPLATES / Templates | HKCU:Templates; - | data |
+| 27 `NETHOOD` | `P/NetHood` | NetHood | `folder.nethood` / Risorse di rete | PROFILE | - | NETHOOD / NetHood | HKCU:NetHood; - | data |
+| 28 `PRINTHOOD` | `P/PrintHood` | PrintHood | `folder.printhood` / Stampanti | PROFILE | - | PRINTHOOD / PrintHood | HKCU:PrintHood; - | data |
+| 29 `USER_SETTINGS` | `P/Settings` | Settings | `folder.user_settings` / Impostazioni | PROFILE | - | - / - | -; - | data |
+| 30 `USER_REGISTRY` | `P/Settings/Registry` | Registry | `folder.user_registry` / Registro | SECRET | - | - / - | -; - | data |
+| 31 `RESTART` | `P/Settings/Restart` | Restart state | `folder.restart` / Stato riavvio | SECRET | - | - / - | -; - | data |
+| 32 `USER_DOS` | `P/Settings/DOS` | DOS state | `folder.user_dos` / Stato DOS | PROFILE | - | - / - | -; - | data |
+| 33 `SHARED` | `/CiukiOS/Shared` | Shared | `folder.shared` / Condivisi | PROGRAM | `/Windows/Profiles/All Users` | - / - | -; ALLUSERSPROFILE | data |
+| 34 `COMMON_DESKTOP` | `S/Desktop` | Desktop | `folder.common_desktop` / Desktop | PROGRAM | `/Windows/Desktop`, `/Documents/Desktop` | COMMON_DESKTOPDIRECTORY / PublicDesktop | HKLM:Common Desktop; - | data |
+| 35 `COMMON_START_MENU` | `S/Start Menu` | Start Menu | `folder.common_start_menu` / Menu Start | PROGRAM | `/Windows/Start Menu` | COMMON_STARTMENU / CommonStartMenu | HKLM:Common Start Menu; - | data |
+| 36 `COMMON_PROGRAMS` | `S/Start Menu/Programs` | Programs | `folder.common_programs` / Programmi | PROGRAM | - | COMMON_PROGRAMS / CommonPrograms | HKLM:Common Programs; - | data |
+| 37 `COMMON_STARTUP` | `S/Start Menu/Programs/StartUp` | Startup | `folder.common_startup` / Esecuzione automatica | PROGRAM | - | COMMON_STARTUP / CommonStartup | HKLM:Common Startup; - | data |
+| 38 `COMMON_DOCUMENTS` | `S/Documents` | Documents | `folder.common_documents` / Documenti | SHARED | `/Documents` | COMMON_DOCUMENTS / PublicDocuments | HKLM:Common Documents; - | data |
+| 39 `COMMON_PICTURES` | `S/Pictures` | Pictures | `folder.common_pictures` / Immagini | SHARED | - | COMMON_PICTURES / PublicPictures | HKLM:CommonPictures; - | data |
+| 40 `COMMON_MUSIC` | `S/Music` | Music | `folder.common_music` / Musica | SHARED | - | COMMON_MUSIC / PublicMusic | HKLM:CommonMusic; - | data |
+| 41 `COMMON_VIDEOS` | `S/Videos` | Videos | `folder.common_videos` / Video | SHARED | - | COMMON_VIDEO / PublicVideos | HKLM:CommonVideo; - | data |
+| 42 `COMMON_FAVORITES` | `S/Favorites` | Favorites | `folder.common_favorites` / Preferiti | SHARED | - | COMMON_FAVORITES / Favorites | HKLM:Common Favorites; - | data |
+| 43 `COMMON_TEMPLATES` | `S/Templates` | Templates | `folder.common_templates` / Modelli | SHARED | - | COMMON_TEMPLATES / CommonTemplates | HKLM:Common Templates; - | data |
+| 44 `COMMON_APPDATA` | `S/AppData` | Application data | `folder.common_appdata` / Dati applicazioni | SHARED | - | COMMON_APPDATA / ProgramData | HKLM:Common AppData; - | data |
+| 45 `SYSTEM` | `/CiukiOS/System` | System | `folder.system` / Sistema | PROGRAM | `/System` | - / - | -; - | machine |
+| 46 `COMMANDS` | `Y/Commands` | Commands | `folder.commands` / Comandi | PROGRAM | `/Windows/COMMAND` | - / - | -; - | machine |
+| 47 `APPLICATIONS` | `Y/Applications` | Applications | `folder.applications` / Applicazioni | PROGRAM | `/Programs/<bundled-entry>` | - / - | -; - | machine |
+| 48 `SERVICES` | `Y/Services` | Services | `folder.services` / Servizi | SEALED | `/System/Services` | - / - | -; - | machine |
+| 49 `DRIVERS` | `Y/Drivers` | Drivers | `folder.drivers` / Driver | SEALED | `/System/Drivers` | - / - | -; - | machine |
+| 50 `SETTINGS` | `Y/Settings` | Settings | `folder.settings` / Impostazioni | PROGRAM | `/System/Settings` | - / - | -; - | machine |
+| 51 `SECURITY` | `Y/Security` | Security | `folder.security` / Sicurezza | SECRET | `/System/Security` | - / - | -; - | machine |
+| 52 `REGISTRY` | `Y/Registry` | Registry | `folder.registry` / Registro | SECRET | `/System/Registry` | - / - | -; - | machine |
+| 53 `ASSETS` | `Y/Assets` | Assets | `folder.assets` / Risorse | PROGRAM | `/System/Assets` | - / - | -; - | machine |
+| 54 `ICONS` | `Y/Icons` | Icons | `folder.icons` / Icone | PROGRAM | `/System/Icons` | - / - | -; - | machine |
+| 55 `FONTS` | `Y/Fonts` | Fonts | `folder.fonts` / Caratteri | PROGRAM | `/System/Fonts` | - / - | -; - | machine |
+| 56 `LOCALE` | `Y/Locale` | Locale | `folder.locale` / Lingue | PROGRAM | `/System/Locale` | - / - | -; - | machine |
+| 57 `LICENSES` | `Y/Licenses` | Licenses | `folder.licenses` / Licenze | PROGRAM | `/System/Licenses` | - / - | -; - | machine |
+| 58 `SOUNDS` | `Y/Sounds` | Sounds | `folder.sounds` / Suoni | PROGRAM | `/System/Sounds` | - / - | -; - | machine |
+| 59 `CURSORS` | `Y/Cursors` | Cursors | `folder.cursors` / Puntatori | PROGRAM | `/System/Cursors` | - / - | -; - | machine |
+| 60 `WALLPAPERS` | `Y/Wallpapers` | Wallpapers | `folder.wallpapers` / Sfondi | PROGRAM | `/System/Wallpapers` | - / - | -; - | machine |
+| 61 `HARDWARE` | `Y/Hardware` | Hardware | `folder.hardware` / Hardware | SEALED | `/System/hwids` | - / - | -; - | machine |
+| 62 `FIRMWARE` | `Y/Firmware` | Firmware | `folder.firmware` / Firmware | PROGRAM | `/System/Firmware` | - / - | -; - | machine |
+| 63 `SYSTEM_CACHE` | `Y/Cache` | Cache | `folder.system_cache` / Cache | PROGRAM | `/System/Cache` | - / - | -; - | machine |
+| 64 `LOGS` | `Y/Logs` | Logs | `folder.logs` / Registri | SECRET | `/System/Logs` | - / - | -; - | machine |
+| 65 `UPDATE` | `Y/Update` | Update | `folder.update` / Aggiornamenti | SEALED | `/System/Update` | - / - | -; - | machine |
+| 66 `ROLLBACK` | `Y/Rollback` | Rollback | `folder.rollback` / Ripristino | SEALED | `/System/Rollback` | - / - | -; - | machine |
+| 67 `SYSBCKUP` | `Y/SysBckup` | SysBckup | `folder.sysbckup` / Backup registro | SECRET | `/System/SysBckup` | - / - | -; - | machine |
+| 68 `SYSTEM_TEMP` | `Y/Temp` | Temp | `folder.system_temp` / File temporanei | PROGRAM | `/tmp` | - / - | -; - | machine |
+| 69 `SPOOL` | `Y/Spool` | Spool | `folder.spool` / Coda di stampa | PROGRAM | `/Windows/SPOOL` | - / - | -; - | machine |
+| 70 `DOS` | `Y/DOS` | DOS | `folder.dos` / DOS | SEALED | `/System/DOS` | - / - | -; - | machine |
+| 71 `WIN16` | `Y/Win16` | Win16 | `folder.win16` / Win16 | PROGRAM | `/System/Win16` | - / - | -; - | machine |
+| 72 `WIN32` | `Y/Win32` | Win32 | `folder.win32` / Win32 | PROGRAM | `/System/Win32` | - / - | -; - | machine |
+| 73 `WEB` | `Y/Web` | Web | `folder.web` / Web | PROGRAM | `/System/Web` | - / - | -; - | machine |
+| 74 `NETSURF` | `Y/NetSurf` | NetSurf | `folder.netsurf` / NetSurf | PROGRAM | `/System/NetSurf` | - / - | -; - | machine |
+| 75 `RESCUE` | `Y/Rescue` | Rescue | `folder.rescue` / Soccorso | PROGRAM | `/System/Rescue` | - / - | -; - | machine |
+| 76 `DEFAULT_PROFILE` | `Y/Profiles/Default` | Default | `folder.default_profile` / Profilo predefinito | PROGRAM | `/Windows/Profiles/Default` | - / - | -; - | data |
+| 77 `COMPAT_WINDOWS` | `Y/Compat/Windows` | Windows compatibility | `folder.compat_windows` / Compatibilità Windows | PROGRAM | `/Windows` | WINDOWS / Windows | -; windir, SystemRoot, winbootdir | machine |
+| 78 `COMPAT_SYSTEM` | `Y/Compat/Windows/SYSTEM` | SYSTEM | `folder.compat_system` / Sistema compatibile | PROGRAM | `/Windows/SYSTEM` | SYSTEM / System | -; - | machine |
+| 79 `COMPAT_FONTS` | `Y/Compat/Windows/FONTS` | FONTS | `folder.compat_fonts` / Caratteri compatibili | PROGRAM | `/Windows/FONTS` | FONTS / Fonts | -; - | machine |
+| 80 `COMPAT_INF` | `Y/Compat/Windows/INF` | INF | `folder.compat_inf` / Informazioni installazione | PROGRAM | `/Windows/INF` | - / - | -; - | machine |
+| 81 `COMPAT_HELP` | `Y/Compat/Windows/HELP` | HELP | `folder.compat_help` / Guida | PROGRAM | `/Windows/HELP` | - / - | -; - | machine |
+| 82 `COMPAT_MEDIA` | `Y/Compat/Windows/MEDIA` | MEDIA | `folder.compat_media` / Contenuti multimediali | PROGRAM | `/Windows/MEDIA` | - / - | -; - | machine |
+| 83 `COMPAT_CURSORS` | `Y/Compat/Windows/CURSORS` | CURSORS | `folder.compat_cursors` / Puntatori compatibili | PROGRAM | `/Windows/CURSORS` | - / - | -; - | machine |
+| 84 `COMPAT_COMMAND` | `Y/Compat/Windows/COMMAND` | COMMAND | `folder.compat_command` / Comandi DOS compatibili | PROGRAM | `/Windows/COMMAND` | - / - | -; COMSPEC | machine |
+| 85 `PROGRAM_FILES` | `/Programs` | Programs | `folder.program_files` / Programmi | PROGRAM | `/Program Files` | PROGRAM_FILES / ProgramFiles | HKLM:ProgramFilesDir; - | machine |
+| 86 `COMMON_FILES` | `/Programs/Common Files` | Common Files | `folder.common_files` / File comuni | PROGRAM | `/Program Files/Common Files` | PROGRAM_FILES_COMMON / ProgramFilesCommon | HKLM:CommonFilesDir; - | machine |
+| 87 `BOOT` | `/` | Boot interfaces | `folder.boot` / Interfacce di avvio | SEALED | `/BOOT.CFG`, `/CIUKILDR` | - / - | -; - | data |
+| 88 `RECYCLE` | `/RECYCLER` | Recycle Bin | `folder.recycle` / Cestino | RECYCLERS | `/RECYCLED` | - / - | -; - | data |
+| 89 `PUBLIC` | `/<unmanaged-root>` | Unmanaged data | `folder.public` / Dati non gestiti | PUBLIC | - | - / - | -; - | data |
 
 Template lookup substitutes Y/Profiles/Default for P under authorization;
 SYSTEM has no personal profile. HOME is personal Documents; USERPROFILE and

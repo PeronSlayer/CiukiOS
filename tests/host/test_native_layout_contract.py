@@ -141,10 +141,29 @@ class FolderPolicyTests(unittest.TestCase):
             self.assertIn(f"| {row['id']} `{row['key']}` |", doc)
             self.assertTrue(row['italian_resource'].startswith('folder.'))
             self.assertNotIn('\\', row['path'])
+            self.assertIn(row['view_kind'], ('machine', 'data'))
+            line = next(line for line in doc.splitlines() if line.startswith(f"| {row['id']} `{row['key']}` |"))
+            self.assertTrue(line.endswith(f"| {row['view_kind']} |"))
         by_key = {r['key']: r for r in rows}
         self.assertEqual(by_key['DESKTOP']['path'], 'P/Desktop')
         self.assertEqual(by_key['ROAMING']['csidl'], 'APPDATA')
         self.assertEqual(by_key['COMPAT_WINDOWS']['compatibility'], ['/Windows'])
+
+    def test_view_classes_and_marker_target_policy(self):
+        spec = importlib.util.spec_from_file_location('view_policy', ROOT / 'scripts/native_layout_views.py')
+        views = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(views)
+        for source, target, scope in views.views():
+            expected = 'data' if scope == views.SESSION_SCOPE or target.startswith('/CiukiOS/Shared') or \
+                target.startswith('/CiukiOS/Users') or target.startswith('/CiukiOS/System/Profiles/Default') else 'machine'
+            self.assertEqual(views.view_kind(target, scope), expected, source)
+        for target in ('/Programs', '/Programs/Common Files', '/CiukiOS/System/Applications/terminal',
+                       '/CiukiOS/System/Commands/ls', '/System/Update'):
+            self.assertEqual(views.view_kind(target), 'machine', target)
+        for target in ('/CiukiOS/Shared/Desktop', '/CiukiOS/Users/Alice/Desktop',
+                       '/CiukiOS/System/Profiles/Default', '/CiukiOS/SystemX/other', '/unmanaged'):
+            self.assertEqual(views.view_kind(target), 'data', target)
+        self.assertEqual(views.view_kind('/Programs', views.USER), 'data')
 
     def test_production_trie_capacity_and_i686_sizes(self):
         rules = json.loads((ROOT / 'config/native-layout-policy.json').read_text())['rules']
