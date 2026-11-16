@@ -441,8 +441,8 @@ static bool repainted(void)
     return !d.frame_pending;
 }
 /* The DOS full-screen display transaction without a guest: the current
- * policy (native provider or video BIOS with 4F04 state) sets the mode on
- * the panel, then restores the desktop and waits for its repaint. */
+ * policy (native provider or the VESA driver) sets the mode on the panel,
+ * then restores the desktop and waits for its repaint. */
 static void fullscreen_check(uint16_t mode, uint64_t until, struct selftest_result *r)
 {
     selftest_figures(r, "mode=0x%x", mode);
@@ -491,12 +491,17 @@ CHECK(check_vbe_state)
     UNUSED;
     struct biosvm_video_state st = {0};
     if (biosvm_video_state_snapshot) biosvm_video_state_snapshot(&st);
+    /* fx-vesaddx: the VESA driver saves the state in ScreenInit and
+     * restores it when it leaves the screen (LeaveVT, CloseScreen). A BIOS
+     * without 4F04h, or a state larger than the driver's pages, is restored
+     * by mode number (upstream VESASaveRestore). */
     selftest_figures(r, "bytes=%u area=%u queries=%u saves=%u restores=%u query=%d save=%d restore=%d",
-                     st.bytes, BIOSVM_VIDEO_STATE_SIZE, st.queries, st.saves, st.restores,
+                     st.bytes, BIOSVM_VIDEO_STATE_MAX, st.queries, st.saves, st.restores,
                      st.query_result, st.save_result, st.restore_result);
     if (!st.queries) skip(r, "firmware_state_unused");
-    else if (!st.bytes || st.bytes > BIOSVM_VIDEO_STATE_SIZE) fail(r, "state_size");
-    else if (st.query_result || st.save_result || st.restore_result || !st.saves || !st.restores) fail(r, "round_trip");
+    else if (st.query_result) skip(r, "firmware_state_unsupported");
+    else if (!st.bytes || st.bytes >= BIOSVM_VIDEO_STATE_MAX) fail(r, "state_size");
+    else if (st.save_result || st.restore_result || !st.saves) fail(r, "round_trip");
     else pass(r);
 }
 

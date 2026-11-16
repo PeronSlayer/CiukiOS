@@ -35,6 +35,8 @@ static bool drivers_input_firmware(void) { return true; }
 int biosvm_init_for(bool enabled) { assert(enabled); init_calls++; return init_error; }
 void kmutex_lock(struct kmutex *m) { assert(m==&request_mutex && !locked);locked=1; }
 void kmutex_unlock(struct kmutex *m) { assert(m==&request_mutex && locked);locked=0; }
+static unsigned hardware_changes;
+static void ddx_hardware_changed(void) { assert(locked && video_active);hardware_changes++; } /* fx-vesaddx: the VESA driver forgets its screen */
 static int video_owner(const char *call) { assert(locked && !strcmp(call,"text"));return owner_error; }
 static int claim_video(void) { assert(locked);return claim_error; }
 static int video_io(void *a,uint16_t p,unsigned w,bool wr,uint32_t *v)
@@ -61,11 +63,11 @@ static void reset(void)
     g_boot.flags=CBI_F_VBE_CTRL_VALID;g_boot.vbe_ctrl[10]=0; g_current=(void *)1;
     flags=V86_IF;fullscreen_video=video_recovering=disabled=false;
     init_error=owner_error=claim_error=set_error=get_error=finish_error=0;
-    calls=init_calls=finish_calls=0;ticks=0;set_ticks=1;readback=0x5003;readback_page=0;
+    calls=init_calls=finish_calls=hardware_changes=0;ticks=0;set_ticks=1;readback=0x5003;readback_page=0;
 }
 int main(void)
 {
-    reset();assert(!biosvm_video_text() && calls==2 && finish_calls==1 && !locked);
+    reset();assert(!biosvm_video_text() && calls==2 && finish_calls==1 && !locked && hardware_changes==1);
     reset();video_recovering=true;assert(!biosvm_video_text() && calls==2);
     reset();g_boot.vbe_ctrl[10]=2;assert(biosvm_video_text()==-EOPNOTSUPP && !init_calls && !calls);
     reset();g_boot.flags=0;assert(biosvm_video_text()==-EOPNOTSUPP && !init_calls);
@@ -76,7 +78,7 @@ int main(void)
     reset();disabled=true;assert(biosvm_video_text()==-V86_EIO && !calls && !finish_calls);
     reset();fullscreen_video=true;assert(biosvm_video_text()==-V86_EIO && !calls);
     reset();owner_error=-EBUSY;assert(biosvm_video_text()==-EBUSY && !calls);
-    reset();claim_error=-EBUSY;assert(biosvm_video_text()==-EBUSY && !calls);
+    reset();claim_error=-EBUSY;assert(biosvm_video_text()==-EBUSY && !calls && !hardware_changes);
     reset();set_error=-EIO;assert(biosvm_video_text()==-EIO && calls==1 && finish_calls==1);
     reset();set_ticks=2000;assert(biosvm_video_text()==-V86_ETIMEDOUT && calls==1 && finish_calls==1);
     reset();get_error=-EIO;assert(biosvm_video_text()==-EIO && calls==2 && finish_calls==1);

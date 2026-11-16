@@ -1,0 +1,11 @@
+{
+  "name": "xorg-server (headers used by the DDX ports)",
+  "version": "1.7.7",
+  "url": "https://xorg.freedesktop.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2",
+  "archive_sha256": "54c4d32bfeb8852adbea3ddae6981f3bc2eadb330124d9b35226c617c01926ff",
+  "archive_sha1": "0f1b71363843b7e394d6de62d0db5b74d3e645ef",
+  "announcement": "https://lists.x.org/archives/xorg-announce/2010-May/001310.html",
+  "license": "MIT and others (upstream/COPYING)",
+  "tree": "upstream/ keeps the release paths; SHA256SUMS lists every file",
+  "build": "src/kernel/drivers/video/xddx/generate.py writes xddx/gen/*.h.inc (PATCHES.md)"
+}

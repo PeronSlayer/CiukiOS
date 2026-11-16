@@ -172,6 +172,18 @@ setter. A driver may add a native mode provider for DOS full screen (f3-32).
 the SuperSavage provider becomes the S3 Savage driver's provider. Without a
 provider, the firmware VGA path is used, as today.
 
+DM6 amendment (fx-vesaddx, 2026-11-16): the universal mode setter is the
+generic VESA driver, the ported X.Org xf86-video-vesa 2.3.0 with the
+xorg-server 1.7.7 VBE module ([vesa-ddx-port.md](vesa-ddx-port.md)). The BIOS
+VM keeps the firmware transaction and lends the driver its INT 10h transport;
+it issues no VBE mode-setting request of its own. `display_driver_mode_owner`
+names the driver that sets an adapter's modes: the family driver when its
+native mode provider is admitted, `vesa` for every other adapter (a family
+driver that only accelerates 2D, or none), nothing when a native-managed
+adapter's ownership is unproved. fbdev's bind records it once per change as
+`[display] mode_driver=<id> engine_driver=<id>`. All ported X.Org drivers share
+the X server service layer `src/kernel/drivers/video/xddx/`.
+
 **[DM7] ABI identity.** `ciuki_accel_info` replaces the driver enum with:
 - an engine kind: none or software, or native;
 - `char driver_id[16]`;
@@ -286,6 +298,7 @@ driver names.
 | Family | Status |
 | --- | --- |
 | Software engine (any VBE 2.0+ card with a linear frame buffer) | f2-101 |
+| Generic VESA driver (`vesa`): modes of every adapter without an admitted native mode provider, including Trident, Cirrus, NeoMagic, S3 Trio/ViRGE, early NVIDIA/ATI and unknown identifiers | fx-vesaddx: complete X.Org xf86-video-vesa 2.3.0 and VBE module; mode set, VT switch, DPMS, palette, state save/restore through the BIOS VM; drawing by the software engine or the family's 2D driver; host model evidence, runtime evidence pending; [port](vesa-ddx-port.md) |
 | S3 Savage family | relocated in f2-101b; f2-112 adds family transports with host validation, physical qualification pending |
 | ATI Radeon R100/RV100 (discrete R100/RV100/RV200 primary functions) | f2-103: MMIO FILL/COPY/SYNC and monochrome cursor; VBE modes; host fixtures, runtime pending; [source decisions](../validation/f2-103-radeon-r100.md) |
 | ATI Radeon R200/RV250/RV280, R300/R350/RV350/RV380, R420/R423 (X800) | f2-106: explicit discrete primary IDs; separate subgroup cache/feature gates; MMIO FILL/COPY/SYNC, PATTERN/WRITE and monochrome cursor; saved-pixel native comparisons, VBE modes; host fixtures pass, physical qualification pending; [source decisions](../validation/f2-106-radeon-r200-r400.md) |

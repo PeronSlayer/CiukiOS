@@ -95,6 +95,8 @@ static void quarantine_family(unsigned f,const char *why)
     (void)why;family_quarantined[f]=true;
     for (unsigned i=0;i<video_lease_count;i++) registry_quarantine(video_leases[i].handle,video_leases[i].generation);
 }
+static unsigned hardware_changes;
+static void ddx_hardware_changed(void) { hardware_changes++; } /* fx-vesaddx: the reset reprogrammed the adapter behind the VESA driver */
 #include "biosvm_video_reset.inc"
 static int reset_device(void)
 {
@@ -131,7 +133,9 @@ static void fixture(bool disabled)
 int main(void)
 {
     fixture(true);gen_t old=video_leases[1].generation;
+    hardware_changes=0;
     assert(!biosvm_video_reset("savage-vga",reset_device,NULL));
+    assert(hardware_changes==1); /* the driver must start from a fresh ScreenInit */
     assert(!family_disabled(BIOS_VIDEO) && video_recovering && reset_calls==1 && offer_count>=3);
     assert(video_leases[1].generation!=old);
     locked=1;assert(!video_finish(0,true));locked=0;

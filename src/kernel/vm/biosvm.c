@@ -1314,6 +1314,8 @@ int biosvm_video_prepare(void)
     kmutex_unlock(&request_mutex);
     return e;
 }
+/* fx-vesaddx: hardware was programmed outside the VESA driver. */
+static void ddx_hardware_changed(void);
 static bool video_idle(int handle, gen_t generation)
 {
     (void)handle; (void)generation;
@@ -1383,6 +1385,7 @@ int biosvm_video_reset(const char *successor, int (*reset)(void), bool *reset_do
     video_resetting=true;
     kmutex_unlock(&request_mutex);
     e=reset();
+    ddx_hardware_changed();
     if (reset_done) *reset_done=!e;
     if (!kmutex_lock_until(&request_mutex,deadline_after_ms(2000))) {
         /* Leave the video gate and retained leases in place. The broker
@@ -1482,6 +1485,300 @@ static int video_io_policy(void *arg, uint16_t port, unsigned width, bool write,
     return -ENOSYS; /* PIC/PIT remain virtual; unknown dependencies fault */
 }
 
+/* fx-vesaddx: generic VBE mode setting is the ported X.Org VESA driver
+ * (xf86-video-vesa 2.3.0 with the xorg-server 1.7.7 VBE module, see
+ * drivers/video/vesa/ddx.c and docs/design/vesa-ddx-port.md). This file keeps
+ * the firmware transaction (leases, aperture, deadlines, recovery and
+ * quarantine) and lends the driver its INT 10h transport, the VGA ports and
+ * the real-mode pages. It issues no VBE mode-setting call of its own: the
+ * remaining direct calls are an exclusive client's own requests (INT 10h
+ * AH=00h and the validated VBE pass-through) and the VGA text console. */
+#include "../drivers/video/vesa/ddx.h"
+#define DDX_BUDGET_MS 6000u /* firmware time of one transaction, PreInit included */
+#define DDX_CALL_MS 2000u   /* one BIOS call, as before */
+#define DDX_PAGES (BIOSVM_VIDEO_STATE_SIZE / PAGE_SIZE)
+/* fx-selftest: what the driver's 4F04 query/save/restore calls reported. */
+static struct biosvm_video_state video_state;
+static uint32_t ddx_budget;
+static bool ddx_logged, ddx_lenient, ddx_opened, ddx_transport_failed;
+static uint8_t ddx_pages; /* real-mode pages lent to the driver, one bit each */
+static uint16_t ddx_desktop_mode; /* last desktop mode set; at boot the loader's */
+static bool ddx_desktop_timed;
+static uint8_t ddx_desktop_crtc[59];
+static uint16_t ddx_panel_width, ddx_panel_height;
+static uint8_t ddx_palette[1024];
+_Static_assert(BIOSVM_VIDEO_STATE >= BIOSVM_STACK + PAGE_SIZE &&
+    BIOSVM_VIDEO_STATE + BIOSVM_VIDEO_STATE_SIZE <= 0x20000u && DDX_PAGES <= 8u,
+    "the driver's real-mode pages must fit the BIOS reservation and one segment");
+
+static void video_aperture(bool active)
+{
+    uint32_t *pt = P2V(low_pt);
+    for (uint32_t p=0xA0000;p<0xC0000;p+=PAGE_SIZE)
+        pt[p>>12]=active ? p|PTE_P|PTE_U|PTE_W|PTE_PCD|PTE_PWT : 0;
+    video_active=active;
+    firmware.io=active ? video_io : 0;
+    firmware.max_call_ms=active ? DDX_CALL_MS : 0;
+}
+/* logged: durable checkpoints around the calls that change the mode (the
+ * full-screen transactions); lenient: a logging failure never stops them. */
+static void ddx_enter(bool logged, bool lenient)
+{
+    video_aperture(true);
+    ddx_budget=DDX_BUDGET_MS; ddx_logged=logged; ddx_lenient=lenient; ddx_transport_failed=false;
+}
+static void ddx_leave(void)
+{
+    video_aperture(false);
+    ddx_budget=0; ddx_logged=false;
+}
+/* One BIOS call against the transaction budget. Negative errno. */
+static int video_call(struct biosvm_regs *r, bool durable)
+{
+    int e=0;
+    if (!video_active) return -V86_EIO;
+    if (durable) {
+        if (!(g_boot.flags&CBI_F_SMBIOS_QEMU)) log_regs("fullscreen","in",r);
+        e=display_fullscreen_checkpoint("bios-call",0);
+        if (e && !ddx_lenient) return e>0 ? -e : e;
+    }
+    if (!ddx_budget) return -V86_ETIMEDOUT;
+    /* Durable logging is outside the firmware's cumulative budget. */
+    uint64_t begin=deadline_after_ms(0);
+    e=submit(r,ddx_budget<DDX_CALL_MS ? ddx_budget : DDX_CALL_MS,0);
+    uint64_t elapsed=deadline_after_ms(0)-begin;
+    ddx_budget=elapsed>=ddx_budget ? 0 : ddx_budget-(uint32_t)elapsed;
+    if (durable) {
+        if (!(g_boot.flags&CBI_F_SMBIOS_QEMU)) log_regs("fullscreen","out",r);
+        int logged=display_fullscreen_checkpoint("bios-return",e);
+        if (!e && !ddx_lenient) e=logged;
+    }
+    return e>0 ? -e : e;
+}
+static int ddx_int10(void *ctx, struct xddx_regs *x)
+{
+    (void)ctx;
+    struct biosvm_regs r={.interrupt=x->num,.eax=x->ax,.ebx=x->bx,.ecx=x->cx,.edx=x->dx,
+        .esi=x->si,.edi=x->di,.es=x->es};
+    unsigned function=(uint16_t)x->ax, state=x->dx&0xff;
+    int e=video_call(&r,ddx_logged && (function==0x4F02 || function==0x4F04));
+    if (function==0x4F04) {
+        int result=e ? e : (uint16_t)r.eax==0x004F ? 0 : -EOPNOTSUPP;
+        if (state==0) { video_state.queries++; video_state.query_result=result; if (!result) video_state.bytes=(uint16_t)r.ebx*64u; }
+        else if (state==1) { video_state.saves++; video_state.save_result=result; }
+        else if (state==2) { video_state.restores++; video_state.restore_result=result; }
+    }
+    if (e) { ddx_transport_failed=true; return e; }
+    x->ax=r.eax; x->bx=r.ebx; x->cx=r.ecx; x->dx=r.edx; x->si=r.esi; x->di=r.edi; x->es=r.es;
+    return 0;
+}
+static void *ddx_real_alloc(void *ctx, unsigned pages, uint32_t *linear)
+{
+    (void)ctx;
+    for (unsigned first=0;pages && pages<=DDX_PAGES && first+pages<=DDX_PAGES;first++) {
+        uint8_t mask=(uint8_t)(((1u<<pages)-1)<<first);
+        if (ddx_pages&mask) continue;
+        ddx_pages|=mask;
+        *linear=BIOSVM_VIDEO_STATE+first*PAGE_SIZE;
+        void *base=P2V(*linear);
+        memset(base,0,pages*PAGE_SIZE);
+        return base;
+    }
+    return 0;
+}
+static void ddx_real_free(void *ctx, void *base, unsigned pages)
+{
+    (void)ctx;
+    uintptr_t first=((uintptr_t)base-(uintptr_t)P2V(BIOSVM_VIDEO_STATE))/PAGE_SIZE;
+    if (first<DDX_PAGES && pages<=DDX_PAGES-first) ddx_pages&=(uint8_t)~(((1u<<pages)-1)<<first);
+}
+static const void *ddx_real_view(void *ctx, uint32_t linear)
+{
+    (void)ctx;
+    if (linear>=0x100000u) return 0;
+    return vm_memory(0,linear,0x100000u-linear<1024u ? 0x100000u-linear : 1024u,false);
+}
+/* Under the firmware-video leases of the open transaction only. */
+static int ddx_port_read(void *ctx, uint16_t port, uint8_t *value)
+{
+    (void)ctx;
+    if (!video_active || !ciuki_vga_port_span(port,1)) return -V86_EPERM;
+    *value=inb(port);
+    return 0;
+}
+static int ddx_port_write(void *ctx, uint16_t port, uint8_t value)
+{
+    (void)ctx;
+    if (!video_active || !ciuki_vga_port_span(port,1)) return -V86_EPERM;
+    outb(port,value);
+    return 0;
+}
+/* fbdev owns every linear frame-buffer mapping and lease: the driver gets
+ * an address token it never dereferences. The legacy window is the alias
+ * the firmware VM already uses while the aperture is mapped. */
+static void *ddx_map(void *ctx, uint32_t physical, uint32_t bytes, bool framebuffer)
+{
+    (void)ctx;
+    if (framebuffer) return (void *)(uintptr_t)physical;
+    return physical==0xA0000u && bytes==0x10000u ? vm_memory(0,physical,bytes,true) : 0;
+}
+static void ddx_unmap(void *ctx, void *mapped, uint32_t bytes) { (void)ctx;(void)mapped;(void)bytes; }
+static void *ddx_alloc(void *ctx, size_t bytes)
+{
+    (void)ctx;
+    if (bytes<=KHEAP_MAX_REQUEST) return (kmalloc)(bytes);
+    uint32_t pages=PAGE_ALIGN_UP(bytes)/PAGE_SIZE, phys=pmm_alloc_contig(pages);
+    if (!phys) return 0;
+    mm_claim(phys,pages,MM_HEAP);
+    return P2V(phys);
+}
+static void ddx_free(void *ctx, void *p, size_t bytes)
+{
+    (void)ctx;
+    if (bytes<=KHEAP_MAX_REQUEST) { kfree(p); return; }
+    uint32_t pages=PAGE_ALIGN_UP(bytes)/PAGE_SIZE, phys=(uint32_t)((uintptr_t)p-(uintptr_t)P2V(0));
+    for (uint32_t i=0;i<pages;i++) mm_free(phys+i*PAGE_SIZE,MM_HEAP);
+}
+static void ddx_log(void *ctx, const char *format, va_list ap)
+{
+    (void)ctx;
+    char line[160];
+    int n=kvsnprintf(line,sizeof(line),format,ap);
+    if (n<=0) return;
+    if ((unsigned)n>=sizeof(line)) n=sizeof(line)-1;
+    while (n && (line[n-1]=='\n' || line[n-1]==' ')) line[--n]=0;
+    if (n) klog("[vesa] %s",line);
+}
+/* The display service admits each request against the monitor catalogue
+ * before it reaches the driver (listed(), fullscreen_admitted()), and that
+ * catalogue can change after PreInit (ACPI _DDC). The cached mode pool is
+ * therefore not filtered a second time. */
+static bool ddx_mode_allowed(void *ctx, unsigned width, unsigned height)
+{ (void)ctx;(void)width;(void)height; return true; }
+/* Monitor protection of an explicit refresh request (EDID range limits
+ * apply to the clock the BIOS really programs, and that clock must stay
+ * within one percent of the request): refused before any mode set. */
+static uint32_t ddx_requested_clock;
+static bool ddx_timing_limits; /* desktop requests only: a client's own timing is its choice */
+static bool ddx_timing_allowed(void *ctx, uint32_t clock, unsigned htotal, unsigned vtotal)
+{
+    (void)ctx;
+    uint32_t requested=ddx_requested_clock;
+    if (!ddx_timing_limits) return true;
+    if (requested && (clock<requested-requested/100 || clock>requested+requested/100)) return false;
+    return vbe_timing_limits(g_boot.edid,clock,htotal,vtotal)!=0;
+}
+static void ddx_panel(void *ctx, unsigned width, unsigned height)
+{
+    (void)ctx;
+    if (ddx_panel_width!=width || ddx_panel_height!=height)
+        klog("[vesa] panel=%ux%u source=vbe-panelid",width,height);
+    ddx_panel_width=(uint16_t)width; ddx_panel_height=(uint16_t)height;
+}
+bool biosvm_video_panel(unsigned *width, unsigned *height)
+{
+    if (!ddx_panel_width || !ddx_panel_height) return false;
+    *width=ddx_panel_width; *height=ddx_panel_height;
+    return true;
+}
+unsigned biosvm_video_dac_bits(void)
+{
+    struct vesa_ddx_status st;
+    vesa_ddx_status(&st);
+    return st.dac_bits==8 ? 8 : 6;
+}
+static void ddx_hardware_changed(void) { if (ddx_opened) vesa_ddx_forget(); }
+static int ddx_open(void)
+{
+    static const struct xddx_services services={
+        .int10=ddx_int10,.real_alloc=ddx_real_alloc,.real_free=ddx_real_free,.real_view=ddx_real_view,
+        .port_read=ddx_port_read,.port_write=ddx_port_write,.map=ddx_map,.unmap=ddx_unmap,
+        .alloc=ddx_alloc,.free=ddx_free,.log=ddx_log,.mode_allowed=ddx_mode_allowed,.timing_allowed=ddx_timing_allowed,.panel=ddx_panel};
+    if (ddx_opened) return 0;
+    struct vesa_ddx_pci pci={0};
+    for (unsigned i=0;i<pci_count() && !pci.present;i++) {
+        const struct pci_func *p=pci_get(i);
+        if (p && p->class_code==3)
+            pci=(struct vesa_ddx_pci){true,p->vendor,p->device,
+                (uint32_t)p->class_code<<16|(uint32_t)p->subclass<<8|p->prog_if};
+    }
+    int e=vesa_ddx_open(&services,&pci);
+    if (e) return e;
+    ddx_opened=true;
+    struct vesa_ddx_status st;
+    vesa_ddx_status(&st);
+    klog("[vesa] driver=xf86-video-vesa-2.3.0 vbe=xorg-server-1.7.7 pci=%04x:%04x class=%06x pci_match=%u",
+        pci.vendor,pci.device,pci.class24,(unsigned)st.pci_matched);
+    return 0;
+}
+/* The firmware inventory tuple of a mode number selects the X screen. */
+static bool ddx_request(uint16_t mode, const uint8_t *crtc, struct vesa_ddx_request *q)
+{
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
+        const struct ciuki_boot_display_mode *m=&g_boot.display.modes[i];
+        if (m->id!=mode) continue;
+        *q=(struct vesa_ddx_request){mode,m->width,m->height,(uint8_t)m->bpp,m->linear!=0,crtc};
+        return true;
+    }
+    const struct dos_video_mode *legacy=dos_video_native_legacy(mode) ? dos_video_mode(mode) : 0;
+    if (!legacy) return false;
+    *q=(struct vesa_ddx_request){mode,legacy->width,legacy->height,legacy->bpp,true,crtc};
+    return true;
+}
+/* Desktop or application mode through the driver: ScreenInit, SwitchMode,
+ * EnterVT or a regeneration, as vesa_ddx_set_mode decides. */
+static int ddx_mode(uint16_t mode, const uint8_t *crtc, struct vesa_ddx_result *result)
+{
+    struct vesa_ddx_request q;
+    if (ddx_open() || !ddx_request(mode,crtc,&q)) return -V86_EIO;
+    ddx_transport_failed=false;
+    ddx_requested_clock=crtc ? vbe_timing_u32(crtc+13) : 0;
+    int e=vesa_ddx_set_mode(&q,result);
+    /* After a transport fault the adapter state is unknown: the next
+     * request starts from a fresh ScreenInit. */
+    if (ddx_transport_failed) vesa_ddx_forget();
+    if (e) klog("[vesa] set_mode mode=%x result=%d transport=%u",mode,e,(unsigned)ddx_transport_failed);
+    /* An explicit timing the monitor or the BIOS does not take is a refusal. */
+    if (e==-EOPNOTSUPP && crtc && !ddx_transport_failed) return e;
+    return e ? -V86_EIO : 0;
+}
+/* A desktop mode: verify the read-back and load the indexed palette the
+ * desktop uses (the server reloads its colormap after a mode switch). */
+static int ddx_desktop(uint16_t mode, const uint8_t *crtc, unsigned mask, struct vesa_ddx_result *result)
+{
+    int e=ddx_mode(mode,crtc,result);
+    if (!e && (result->current&mask)!=(mode|0x4000u)) e=-V86_EIO;
+    if (!e && result->info[25]==8) {
+        ciuki_indexed_palette(ddx_palette);
+        if (vesa_ddx_palette(0,256,ddx_palette,6)) e=-V86_EIO;
+        if (ddx_transport_failed) vesa_ddx_forget();
+    }
+    if (!e) {
+        ddx_desktop_mode=mode; ddx_desktop_timed=crtc!=0;
+        if (crtc) memcpy(ddx_desktop_crtc,crtc,59);
+    }
+    return e;
+}
+/* LeaveVT and DPMS act on an initialized screen. The loader set the boot
+ * mode before the kernel: the first use runs ScreenInit on that mode. */
+static int ddx_ensure(void)
+{
+    struct vesa_ddx_status st;
+    struct vesa_ddx_result result;
+    if (ddx_open()) return -V86_EIO;
+    vesa_ddx_status(&st);
+    if (st.state==VESA_DDX_ACTIVE) return 0;
+    uint16_t mode=ddx_desktop_mode ? ddx_desktop_mode : g_boot.vbe_mode;
+    return ddx_desktop(mode,ddx_desktop_timed ? ddx_desktop_crtc : 0,0x77FF,&result);
+}
+static int ddx_leave_vt(void)
+{
+    ddx_transport_failed=false;
+    int e=vesa_ddx_leave_vt();
+    if (ddx_transport_failed) vesa_ddx_forget();
+    return e ? -V86_EIO : 0;
+}
+
 int biosvm_video_switch_timing(uint16_t mode,const uint8_t crtc[59],uint8_t info[256],uint32_t *rate)
 {
     if (!info || mode < 0x100 || mode >= 0x200 || !g_current || g_current == vm_thread ||
@@ -1493,65 +1790,21 @@ int biosvm_video_switch_timing(uint16_t mode,const uint8_t crtc[59],uint8_t info
     if (family_disabled(BIOS_VIDEO)) { e = -V86_EIO; goto done; }
     if ((e = video_owner("switch")) || (e = claim_video())) goto done;
     bool recovery = video_recovering;
-    uint32_t *pt = P2V(low_pt);
-    for (uint32_t p = 0xA0000; p < 0xC0000; p += PAGE_SIZE)
-        pt[p >> 12] = p | PTE_P | PTE_U | PTE_W | PTE_PCD | PTE_PWT;
-    video_active = true;
-    firmware.io = video_io;
-    firmware.max_call_ms = 2000;
-    uint64_t deadline = deadline_after_ms(2000);
-    /* fx-q3vbe: D15, display memory preserved (VBE 3.0 function 02h), as
-     * X.Org SavageWriteMode (mode | 0x8000) and the S3 SuperSavage XP
-     * miniport s3ssavm.sys (4F02 BX |= 8000h) set modes; the display service
-     * clears the new mode itself (fbdev_change_clear). 4F03 masks D15. */
-    struct biosvm_regs r = {.interrupt = 0x10, .eax = 0x4F02, .ebx = mode | 0xC000};
-    uint8_t timing[59];
-    uint32_t actual_rate=0;
-    if(crtc) {
-        if(!rate || g_boot.display.vbe_version<0x300) {e=-EOPNOTSUPP;goto revoke;}
-        memcpy(timing,crtc,59);
-        uint32_t requested=vbe_timing_u32(timing+13);
-        r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f0b,.ebx=0,.ecx=requested,.edx=mode};
-        e=submit(&r,2000,0);
-        if(e || (uint16_t)r.eax!=0x004f || !r.ecx ||
-            r.ecx<requested-requested/100 || r.ecx>requested+requested/100) {e=-V86_EIO;goto revoke;}
-        unsigned ht=timing[0]|(unsigned)timing[1]<<8,vt=timing[6]|(unsigned)timing[7]<<8;
-        if(!ht || !vt) {e=-EINVAL;goto revoke;}
-        if(!vbe_timing_limits(g_boot.edid,r.ecx,ht,vt)){e=-EOPNOTSUPP;goto revoke;}
-        uint32_t actual=(uint32_t)(((uint64_t)r.ecx*1000+(uint64_t)ht*vt/2)/((uint64_t)ht*vt));
-        vbe_timing_put32(timing+13,r.ecx);vbe_timing_u16(timing+17,(actual+5)/10);
-        memcpy(P2V(BIOSVM_SCRATCH+0x900),timing,59);
-        actual_rate=actual;
-        r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f02,.ebx=mode|0xc800,.es=BIOSVM_SCRATCH>>4,.edi=0x900};
+    struct vesa_ddx_result result;
+    ddx_enter(false,false);
+    /* Desktop mode: VESAScreenInit the first time, then VESASwitchMode.
+     * The driver keeps display memory (D15) and selects the linear frame
+     * buffer (D14); fbdev clears the new mode itself (fx-q3vbe). */
+    if (crtc && (!rate || g_boot.display.vbe_version<0x300)) e=-EOPNOTSUPP;
+    else {
+        ddx_timing_limits=crtc!=0;
+        e=ddx_desktop(mode,crtc,0x77FF,&result);
+        ddx_timing_limits=false;
     }
-    e = submit(&r, 2000, 0);
-    if (e || (uint16_t)r.eax != 0x004F) { e = -V86_EIO; goto revoke; }
-    memset(P2V(BIOSVM_SCRATCH + 0x800), 0, 256);
-    r = (struct biosvm_regs){.interrupt = 0x10, .eax = 0x4F01, .ecx = mode,
-        .es = BIOSVM_SCRATCH >> 4, .edi = 0x800};
-    if (deadline_passed(deadline)) { e = -V86_EIO; goto revoke; }
-    e = submit(&r, (uint32_t)(deadline - deadline_after_ms(0)), 0);
-    if (e || (uint16_t)r.eax != 0x004F) { e = -V86_EIO; goto revoke; }
-    memcpy(info, P2V(BIOSVM_SCRATCH + 0x800), 256);
-    if (info[25]==8) {
-        ciuki_indexed_palette(P2V(BIOSVM_SCRATCH+0x900));
-        r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f09,.ebx=0,.ecx=256,.edx=0,
-            .es=BIOSVM_SCRATCH>>4,.edi=0x900};
-        if (deadline_passed(deadline)) { e=-V86_EIO;goto revoke; }
-        e=submit(&r,(uint32_t)(deadline-deadline_after_ms(0)),0);
-        if (e || (uint16_t)r.eax!=0x004f) { e=-V86_EIO;goto revoke; }
-    }
-    r = (struct biosvm_regs){.interrupt = 0x10, .eax = 0x4F03};
-    if (deadline_passed(deadline)) { e = -V86_EIO; goto revoke; }
-    e = submit(&r, (uint32_t)(deadline - deadline_after_ms(0)), 0);
-    if (e || (uint16_t)r.eax != 0x004F || (r.ebx & 0x77FF) != (mode | 0x4000)) e = -V86_EIO;
-revoke:
-    video_active = false;
-    firmware.io = 0;
-    firmware.max_call_ms = 0;
-    for (uint32_t p = 0xA0000; p < 0xC0000; p += PAGE_SIZE) pt[p >> 12] = 0;
+    if (!e) memcpy(info,result.info,256);
+    ddx_leave();
     e = video_finish(e, recovery);
-    if(!e && crtc)*rate=actual_rate;
+    if(!e && crtc)*rate=result.refresh_millihz;
 done:
     kmutex_unlock(&request_mutex);
     return e;
@@ -1576,6 +1829,7 @@ int biosvm_video_text(void)
     uint32_t *pt=P2V(low_pt);
     for (uint32_t p=0xA0000;p<0xC0000;p+=PAGE_SIZE) pt[p>>12]=p|PTE_P|PTE_U|PTE_W|PTE_PCD|PTE_PWT;
     video_active=true; firmware.io=video_io; firmware.max_call_ms=2000;
+    ddx_hardware_changed();
     uint64_t deadline=deadline_after_ms(2000);
     struct biosvm_regs r={.interrupt=0x10,.eax=3};
     e=submit(&r,2000,0);
@@ -1593,7 +1847,7 @@ done_text:
 }
 
 /* G10: caller has stopped acceleration and suspended scanout ownership.
- * Query and set are bounded by the existing firmware VM call budget. */
+ * VESADisplayPowerManagementSet (VBE/PM 4F10h BL=01h) on the active screen. */
 int biosvm_video_dpms(unsigned state)
 {
     if (state!=0 && state!=1 && state!=4) return -EINVAL;
@@ -1602,69 +1856,46 @@ int biosvm_video_dpms(unsigned state)
     kmutex_lock(&request_mutex);
     if (fullscreen_video || video_recovering) { e=-EBUSY; goto done; }
     if ((e=video_owner("dpms")) || (e=claim_video())) goto done;
-    uint32_t *pt=P2V(low_pt);
-    for (uint32_t p=0xA0000;p<0xC0000;p+=PAGE_SIZE)
-        pt[p>>12]=p|PTE_P|PTE_U|PTE_W|PTE_PCD|PTE_PWT;
-    video_active=true; firmware.io=video_io; firmware.max_call_ms=1000;
-    struct biosvm_regs r={.interrupt=0x10,.eax=0x4f10};
-    e=submit(&r,1000,0);
-    if (e || (uint16_t)r.eax!=0x004f) e=-EOPNOTSUPP;
-    else if (state && !((r.ebx>>8)&state)) e=-EOPNOTSUPP;
+    ddx_enter(false,false);
+    e=ddx_ensure();
     if (!e) {
-        r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f10,.ebx=(state<<8)|1};
-        e=submit(&r,1000,0);
-        if (!e && (uint16_t)r.eax!=0x004f) e=-EIO;
-    }
-    video_active=false; firmware.io=0; firmware.max_call_ms=0;
-    for (uint32_t p=0xA0000;p<0xC0000;p+=PAGE_SIZE) pt[p>>12]=0;
+        ddx_transport_failed=false;
+        e=vesa_ddx_dpms(state==4 ? 3 : state); /* X DPMSModeOn/Standby/Off */
+        if (ddx_transport_failed) vesa_ddx_forget();
+        if (e && e!=-EOPNOTSUPP) e=-EIO;
+    } else e=-EIO;
+    ddx_leave();
     if (video_finish(0,false)) e=-EIO;
 done:
     kmutex_unlock(&request_mutex); return e;
 }
 
-/* f3-20/fx-biosvm2: persistent display ownership, no guest forwarding.
- * VBE's BIOS-defined block count is bounded by dedicated real-mode pages;
- * keep a kernel copy because intervening firmware calls can alter low RAM. */
-static uint8_t fullscreen_saved[BIOSVM_VIDEO_STATE_SIZE];
-_Static_assert(BIOSVM_VIDEO_STATE >= BIOSVM_STACK + PAGE_SIZE &&
-    BIOSVM_VIDEO_STATE + BIOSVM_VIDEO_STATE_SIZE <= 0x20000u &&
-    BIOSVM_VIDEO_STATE_SIZE <= 0x10000u, "VBE state must fit the BIOS reservation and ES segment");
-static unsigned fullscreen_bytes;
-/* fx-selftest: what the last 4F04 query/save/restore reported. bytes keeps
- * the BIOS's requested size even when it exceeds the state area. */
-static struct biosvm_video_state video_state;
-static unsigned power_video_bytes;
-static uint16_t power_video_mode;
-static uint8_t power_video_saved[BIOSVM_VIDEO_STATE_SIZE];
+/* Suspend and resume are a VT switch of the driver: VESALeaveVT restores
+ * the state ScreenInit saved, VESAEnterVT sets the desktop mode again. */
+static bool power_video_left;
 int biosvm_video_power_state(bool restore)
 {
     int e=biosvm_video_prepare();if(e)return e;
     kmutex_lock(&request_mutex);
     if(fullscreen_video || video_claimed || family_disabled(BIOS_VIDEO)){e=-EBUSY;goto out_power;}
     if((e=video_owner("power-state")) || (e=claim_video()))goto out_power;
-    video_active=true;firmware.io=video_io;firmware.max_call_ms=2000;
-    uint32_t *pt=P2V(low_pt);
-    for(uint32_t p=0xa0000;p<0xc0000;p+=PAGE_SIZE)pt[p>>12]=p|PTE_P|PTE_U|PTE_W|PTE_PCD|PTE_PWT;
-    struct biosvm_regs r={.interrupt=0x10,.eax=0x4f04,.ecx=15};
+    ddx_enter(false,false);
     if(!restore){
-        power_video_bytes=0;e=submit(&r,2000,0);
-        unsigned bytes=(uint16_t)r.ebx*64u;
-        if(!e && ((uint16_t)r.eax!=0x4f || !bytes || bytes>sizeof(power_video_saved)))e=-EOPNOTSUPP;
-        if(!e){r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f04,.ecx=15,.edx=1,.es=BIOSVM_VIDEO_STATE>>4};
-            e=submit(&r,2000,0);if(!e && (uint16_t)r.eax!=0x4f)e=-V86_EIO;
-            if(!e){memcpy(power_video_saved,P2V(BIOSVM_VIDEO_STATE),bytes);power_video_bytes=bytes;
-                r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f03};e=submit(&r,2000,0);
-                if(!e && (uint16_t)r.eax!=0x4f)e=-V86_EIO;
-                if(!e)power_video_mode=(uint16_t)r.ebx&0x77ff;else power_video_bytes=0;}}
-    }else if(!power_video_bytes)e=-EOPNOTSUPP;
-    else {memcpy(P2V(BIOSVM_VIDEO_STATE),power_video_saved,power_video_bytes);
-        r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f04,.ecx=15,.edx=2,.es=BIOSVM_VIDEO_STATE>>4};
-        e=submit(&r,2000,0);if(!e && (uint16_t)r.eax!=0x4f)e=-V86_EIO;
-        if(!e){r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f03};e=submit(&r,2000,0);
-            if(!e && ((uint16_t)r.eax!=0x4f || ((uint16_t)r.ebx&0x77ff)!=power_video_mode))e=-V86_EIO;}
-        power_video_bytes=0;}
-    for(uint32_t p=0xa0000;p<0xc0000;p+=PAGE_SIZE)pt[p>>12]=0;
-    video_active=false;firmware.io=0;firmware.max_call_ms=0;
+        power_video_left=false;
+        e=ddx_ensure();
+        if(!e)e=ddx_leave_vt();
+        if(!e)power_video_left=true;
+        /* Without a usable driver state the display service reprograms
+         * the mode on resume; only an execution fault refuses the suspend. */
+        else if(!ddx_transport_failed)e=-EOPNOTSUPP;
+    }else if(!power_video_left)e=-EOPNOTSUPP;
+    else {
+        struct vesa_ddx_result result;
+        uint16_t mode=ddx_desktop_mode ? ddx_desktop_mode : g_boot.vbe_mode;
+        e=ddx_desktop(mode,ddx_desktop_timed ? ddx_desktop_crtc : 0,0x77FF,&result);
+        power_video_left=false;
+    }
+    ddx_leave();
     e=video_finish(e,false);
 out_power:
     kmutex_unlock(&request_mutex);return e;
@@ -1676,67 +1907,48 @@ void biosvm_video_state_snapshot(struct biosvm_video_state *out)
     *out=video_state;
     irq_restore(flags);
 }
-static void fullscreen_aperture(bool active)
+
+/* f3-20/fx-biosvm2: persistent display ownership for an exclusive client,
+ * no guest forwarding. The VGA leases stay claimed between begin and end. */
+static bool fullscreen_known(uint16_t mode, bool *packed)
 {
-    uint32_t *pt = P2V(low_pt);
-    for (uint32_t p=0xA0000;p<0xC0000;p+=PAGE_SIZE)
-        pt[p>>12]=active ? p|PTE_P|PTE_U|PTE_W|PTE_PCD|PTE_PWT : 0;
-    video_active=active;
-    firmware.io=active ? video_io : 0;
-    firmware.max_call_ms=active ? 2000 : 0;
+    bool standard=mode<=3 || mode==0x0D || mode==0x0E || mode==0x10 || mode==0x11 || mode==0x12 || mode==0x13;
+    *packed=dos_video_native_legacy(mode);
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++)
+        if (g_boot.display.modes[i].id==mode) *packed=true;
+    return standard || *packed;
 }
-static int fullscreen_call(struct biosvm_regs *r, uint32_t *budget, bool vbe, bool recovery)
-{
-    if (!(g_boot.flags&CBI_F_SMBIOS_QEMU)) log_regs("fullscreen","in",r);
-    int e=display_fullscreen_checkpoint("bios-call",0);
-    if (e && !recovery) return e;
-    if (!*budget) return -V86_ETIMEDOUT;
-    /* Durable logging is outside the firmware's cumulative 2 s budget. */
-    uint64_t begin=deadline_after_ms(0);
-    e=submit(r,*budget,0);
-    uint64_t elapsed=deadline_after_ms(0)-begin;
-    *budget=elapsed>=*budget ? 0 : *budget-(uint32_t)elapsed;
-    if (!e && vbe && (uint16_t)r->eax!=0x004F) e=-V86_EIO;
-    if (!(g_boot.flags&CBI_F_SMBIOS_QEMU)) log_regs("fullscreen","out",r);
-    int logged=display_fullscreen_checkpoint("bios-return",e);
-    if (!e && !recovery) e=logged;
-    return e;
-}
-/* Set/query under the retained ownership claim; never overwrite the desktop's
- * 4F04h snapshot during a guest mode change (VBE Core 3.0, functions 02/04). */
-static int fullscreen_set_mode(uint16_t mode, bool packed, const uint8_t crtc[59], uint8_t info[256], uint32_t *budget)
+/* A packed VBE mode is an application mode change of the driver
+ * (VESASwitchMode, or a regeneration for another depth). A standard VGA
+ * mode belongs to an exclusive client: the driver leaves the VT and the
+ * client's own INT 10h AH=00h request sets the mode. */
+static int fullscreen_set_mode(uint16_t mode, bool packed, const uint8_t crtc[59], uint8_t info[256])
 {
     int e;
-    struct biosvm_regs r;
-    /* The fixed synthetic inventory is selected by the display service;
-     * guest registers/firmware pointers are never forwarded. */
-    r=(struct biosvm_regs){.interrupt=0x10,.eax=packed ? 0x4F02 : mode,.ebx=packed ? mode|0x4000 : 0};
-    if (crtc) {
-        if (!packed || g_boot.display.vbe_version<0x300) return -EOPNOTSUPP;
-        memcpy(P2V(BIOSVM_SCRATCH+0x900),crtc,59);
-        r.ebx|=0x800; r.es=BIOSVM_SCRATCH>>4; r.edi=0x900;
+    if (crtc && (!packed || g_boot.display.vbe_version<0x300)) return -EOPNOTSUPP;
+    if (packed) {
+        struct vesa_ddx_result result;
+        e=ddx_mode(mode,crtc,&result);
+        if (!e && (result.current&0x7FFF)!=(mode|0x4000u)) e=-V86_EIO;
+        if (!e) memcpy(info,result.info,256);
+        return e;
     }
-    e=fullscreen_call(&r,budget,packed,false);
+    struct vesa_ddx_status st;
+    vesa_ddx_status(&st);
+    if (st.state==VESA_DDX_ACTIVE && (e=ddx_leave_vt())) return e;
+    struct biosvm_regs r={.interrupt=0x10,.eax=mode};
+    e=video_call(&r,true);
     if (!e) {
-        r=(struct biosvm_regs){.interrupt=0x10,.eax=packed ? 0x4F03 : 0x0F00};
-        e=fullscreen_call(&r,budget,packed,false);
-        if (!e && (packed ? (r.ebx&0x7FFF)!=(mode|0x4000) : (r.eax&0x7F)!=mode)) e=-V86_EIO;
-    }
-    if (!e && packed) {
-        memset(P2V(BIOSVM_SCRATCH+0x800),0,256);
-        r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4F01,.ecx=mode,
-            .es=BIOSVM_SCRATCH>>4,.edi=0x800};
-        if (!(e=fullscreen_call(&r,budget,true,false))) memcpy(info,P2V(BIOSVM_SCRATCH+0x800),256);
+        r=(struct biosvm_regs){.interrupt=0x10,.eax=0x0F00};
+        e=video_call(&r,true);
+        if (!e && (r.eax&0x7F)!=mode) e=-V86_EIO;
     }
     return e;
 }
 int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
 {
-    bool standard=mode<=3 || mode==0x0D || mode==0x0E || mode==0x10 || mode==0x11 || mode==0x12 || mode==0x13;
-    bool packed=dos_video_native_legacy(mode);
-    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++)
-        if (g_boot.display.modes[i].id==mode) packed=true;
-    if ((!standard && !packed) || (packed && !info) || !g_current || g_current==vm_thread || !(read_eflags()&V86_IF)) return -EINVAL;
+    bool packed;
+    if (!fullscreen_known(mode,&packed) || (packed && !info) || !g_current || g_current==vm_thread || !(read_eflags()&V86_IF)) return -EINVAL;
     int e=biosvm_video_prepare();
     if (e) return e;
     kmutex_lock(&request_mutex);
@@ -1744,32 +1956,19 @@ int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
     if ((e=video_owner("fullscreen_begin"))) goto done_fs;
     if ((e=display_fullscreen_checkpoint("video-claim",0))) goto done_fs;
     if ((e=claim_video())) goto done_fs;
-    fullscreen_aperture(true);
-    uint32_t budget=2000;
-    struct biosvm_regs r={.interrupt=0x10,.eax=0x4F04,.ecx=15};
-    fullscreen_bytes=0;
-    video_state.queries++;
-    if ((e=fullscreen_call(&r,&budget,true,false))) { video_state.query_result=e; goto revoke_fs; }
-    unsigned bytes=(uint16_t)r.ebx*64u;
-    video_state.bytes=bytes;
-    if (!bytes || bytes>sizeof(fullscreen_saved)) { e=video_state.query_result=-EOPNOTSUPP; goto revoke_fs; }
-    video_state.query_result=0;
-    memset(P2V(BIOSVM_VIDEO_STATE),0,bytes);
-    r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4F04,.ecx=15,.edx=1,
-        .es=BIOSVM_VIDEO_STATE>>4,.ebx=0};
-    video_state.saves++;
-    e=fullscreen_call(&r,&budget,true,false);
-    video_state.save_result=e;
-    if (e) goto revoke_fs;
-    memcpy(fullscreen_saved,P2V(BIOSVM_VIDEO_STATE),bytes);
-    fullscreen_bytes=bytes;
-    e=fullscreen_set_mode(mode,packed,NULL,info,&budget);
-    /* Even a failed mode set may have touched hardware: retain the saved
-     * state and leases for rollback if execution is still safe. A fatal
-     * fault pins the leases without keeping an active transaction. */
-    fullscreen_video=!family_disabled(BIOS_VIDEO);
-revoke_fs:
-    fullscreen_aperture(false);
+    ddx_enter(true,false);
+    /* A VT leave needs an initialized desktop screen (its ScreenInit saves
+     * the state LeaveVT restores). A packed mode needs none: its own
+     * ScreenInit saves the desktop state it finds. */
+    e=packed ? 0 : ddx_ensure();
+    if (!e) {
+        e=fullscreen_set_mode(mode,packed,NULL,info);
+        /* Even a failed mode set may have touched hardware: retain the
+         * leases for the return to the desktop if execution is still safe.
+         * A fatal fault pins the leases without an active transaction. */
+        fullscreen_video=!family_disabled(BIOS_VIDEO);
+    }
+    ddx_leave();
     if (!fullscreen_video && !family_disabled(BIOS_VIDEO) && release_video()) e=-V86_EIO;
 done_fs:
     kmutex_unlock(&request_mutex);
@@ -1777,32 +1976,30 @@ done_fs:
 }
 int biosvm_video_fullscreen_timing(uint16_t mode, const uint8_t crtc[59], uint8_t info[256])
 {
-    bool standard=mode<=3 || mode==0x0D || mode==0x0E || mode==0x10 || mode==0x11 || mode==0x12 || mode==0x13;
-    bool packed=dos_video_native_legacy(mode);
-    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++)
-        if (g_boot.display.modes[i].id==mode) packed=true;
-    if ((!standard && !packed) || (packed && !info) || !g_current ||
+    bool packed;
+    if (!fullscreen_known(mode,&packed) || (packed && !info) || !g_current ||
         g_current==vm_thread || !(read_eflags()&V86_IF)) return -EINVAL;
     kmutex_lock(&request_mutex);
     int e=-V86_EIO;
     if (family_disabled(BIOS_VIDEO) || video_recovering) goto done_mode;
-    if (!fullscreen_video || !fullscreen_bytes || !video_claimed) goto done_mode;
+    if (!fullscreen_video || !video_claimed) goto done_mode;
     if ((e=video_owner("fullscreen_set_mode"))) goto done_mode;
-    fullscreen_aperture(true);
-    uint32_t budget=2000;
-    e=fullscreen_set_mode(mode,packed,crtc,info,&budget);
-    fullscreen_aperture(false);
-    /* A fault retains/quarantines the same claims and saved desktop state;
-     * the caller uses the existing end/recovery path. */
+    ddx_enter(true,false);
+    e=fullscreen_set_mode(mode,packed,crtc,info);
+    ddx_leave();
+    /* A fault retains/quarantines the same claims; the caller uses the
+     * existing end/recovery path. */
 done_mode:
     kmutex_unlock(&request_mutex);
     return e;
 }
 int biosvm_video_fullscreen_set_mode(uint16_t mode, uint8_t info[256])
 { return biosvm_video_fullscreen_timing(mode,NULL,info); }
-/* This entry never accepts a guest address or opens a new device lease.
- * Keep AH failures as BIOS status; transport faults use the existing ordered
- * full-screen recovery, and never introduce a panic path. */
+/* The exclusive client's own VBE requests (DOS VBE pass-through of the
+ * services that do not set a mode). This entry never accepts a guest
+ * address or opens a new device lease. Keep AH failures as BIOS status;
+ * transport faults use the existing ordered full-screen recovery, and never
+ * introduce a panic path. */
 int biosvm_video_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
 {
     if (!r || !g_current || g_current==vm_thread || !(read_eflags()&V86_IF)) return -EINVAL;
@@ -1834,7 +2031,7 @@ int biosvm_video_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
     }
     kmutex_lock(&request_mutex);
     int e=-V86_EIO;
-    if (!fullscreen_video || !fullscreen_bytes || !video_claimed || family_disabled(BIOS_VIDEO) || video_recovering) goto done_vbe;
+    if (!fullscreen_video || !video_claimed || family_disabled(BIOS_VIDEO) || video_recovering) goto done_vbe;
     if ((e=video_owner("fullscreen_vbe"))) goto done_vbe;
     struct biosvm_regs call=*r;
     call.interrupt=0x10; call.ds=call.es=call.fs=call.gs=0;
@@ -1843,11 +2040,11 @@ int biosvm_video_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
         else memcpy(P2V(BIOSVM_SCRATCH+0x900),data,bytes);
         call.es=BIOSVM_SCRATCH>>4; call.edi=0x900;
     }
-    fullscreen_aperture(true);
+    video_aperture(true);
     /* submit's deadline contains a BIOS retrace wait, including broken or
      * disconnected displays. Do not replace it with a synthetic timer. */
     e=submit(&call,2000,0);
-    fullscreen_aperture(false);
+    video_aperture(false);
     if (!e) {
         r->eax=call.eax; r->ebx=call.ebx; r->ecx=call.ecx; r->edx=call.edx;
         if (output && (uint16_t)call.eax==0x004F && bytes) memcpy(data,P2V(BIOSVM_SCRATCH+0x900),bytes);
@@ -1856,6 +2053,8 @@ done_vbe:
     kmutex_unlock(&request_mutex);
     return e;
 }
+/* Return to the desktop: VESAEnterVT after a VT leave, VESASwitchMode after
+ * an application mode of the same screen, or a regeneration. */
 int biosvm_video_fullscreen_end(uint16_t mode, uint8_t info[256])
 {
     if (!info || !g_current || g_current==vm_thread || !(read_eflags()&V86_IF)) return -EINVAL;
@@ -1864,31 +2063,18 @@ int biosvm_video_fullscreen_end(uint16_t mode, uint8_t info[256])
     if (family_disabled(BIOS_VIDEO)) {
         /* Execution returned and revoked its aperture. Drop transaction
          * metadata only; quarantined leases must never be reclaimed. */
-        fullscreen_video=false; fullscreen_bytes=0;
+        fullscreen_video=false;
         goto done_restore;
     }
-    if (!fullscreen_video || !fullscreen_bytes) goto done_restore;
+    if (!fullscreen_video) goto done_restore;
     if ((e=video_owner("fullscreen_end"))) goto done_restore;
     bool recovery=video_recovering;
-    fullscreen_aperture(true);
-    uint32_t budget=2000;
-    memcpy(P2V(BIOSVM_VIDEO_STATE),fullscreen_saved,fullscreen_bytes);
-    struct biosvm_regs r={.interrupt=0x10,.eax=0x4F04,.ecx=15,.edx=2,
-        .es=BIOSVM_VIDEO_STATE>>4,.ebx=0};
-    video_state.restores++;
-    e=fullscreen_call(&r,&budget,true,true);
-    video_state.restore_result=e;
-    if (e) goto revoke_restore;
-    r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4F03};
-    if ((e=fullscreen_call(&r,&budget,true,true))) goto revoke_restore;
-    if ((r.ebx&0x7FFF)!=(mode|0x4000)) { e=-V86_EIO; goto revoke_restore; }
-    memset(P2V(BIOSVM_SCRATCH+0x800),0,256);
-    r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4F01,.ecx=mode,
-        .es=BIOSVM_SCRATCH>>4,.edi=0x800};
-    if (!(e=fullscreen_call(&r,&budget,true,true))) memcpy(info,P2V(BIOSVM_SCRATCH+0x800),256);
-revoke_restore:
-    fullscreen_aperture(false);
-    fullscreen_video=false; fullscreen_bytes=0;
+    struct vesa_ddx_result result;
+    ddx_enter(true,true);
+    e=ddx_desktop(mode,ddx_desktop_timed && mode==ddx_desktop_mode ? ddx_desktop_crtc : 0,0x7FFF,&result);
+    if (!e) memcpy(info,result.info,256);
+    ddx_leave();
+    fullscreen_video=false;
     e=video_finish(e,recovery);
 done_restore:
     kmutex_unlock(&request_mutex);

@@ -214,6 +214,15 @@ int display_monitor_query(struct ciuki_monitor_info *out)
         if (g_boot.panel_source==CBI_PANEL_SAVAGE || g_boot.panel_source==CBI_PANEL_NEOMAGIC)
             out->flags|=CIUKI_MONITOR_PANEL_ACTIVE;
         out->native_width=g_boot.panel_width;out->native_height=g_boot.panel_height;
+    } else if (!(out->flags&CIUKI_MONITOR_EDID_VALID) && biosvm_video_panel) {
+        /* fx-vesaddx: the VBE/FP PanelID the VESA driver read when no DDC
+         * monitor answered (VBEReadPanelID). Information only: the firmware
+         * does not say whether it scales, so it is not an active bound. */
+        unsigned width=0,height=0;
+        if (biosvm_video_panel(&width,&height)) {
+            out->flags|=CIUKI_MONITOR_PANEL;
+            out->native_width=width;out->native_height=height;
+        }
     }
     return 0;
 }
@@ -1212,7 +1221,13 @@ static int fullscreen_map(uint16_t mode,const uint8_t info[256])
         }
     }
     fullscreen_lfb=(struct display_lfb){physical,bytes,pitch,m->width,m->height,m->bpp,cache,mapped};
-    fullscreen_palette_bits=6;
+    /* fx-vesaddx: the VESA driver sets every mode with display memory
+     * preserved (D15), so a guest's mode set is cleared here, as
+     * fbdev_change_clear does for a desktop mode. In an indexed mode the
+     * driver may have selected 8-bit DAC precision (VESASetMode, 4F08h). */
+    typedef uint32_t lfb_clear __attribute__((may_alias));
+    for (uint32_t i=0,frame=fullscreen_bytes(m);i+4<=frame;i+=4) *(volatile lfb_clear *)(mapped+i)=0;
+    fullscreen_palette_bits=biosvm_video_dac_bits ? biosvm_video_dac_bits() : 6;
     return 0;
 }
 static int fullscreen_windowed(int error)

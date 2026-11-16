@@ -176,21 +176,31 @@ const struct display_driver *display_driver_select(const struct fb_device *fb,
     }
     return 0;
 }
+static int mode_provider(const struct display_driver *,const struct pci_func *,const struct display_mode_provider **);
 const struct display_driver *display_driver_bind(const struct fb_device *fb)
 {
     const struct display_driver *next=display_driver_select(fb, drivers, ARRAY_SIZE(drivers), &owner);
     if (next!=bound) memset(&cached_snapshot,0,sizeof(cached_snapshot));
     bound=next;
+    /* One record per change: which driver sets modes, which one draws. */
+    static const char *recorded;
+    static const struct display_driver *recorded_engine;
+    static bool recorded_once;
+    const struct display_mode_provider *provider=0;
+    /* The selection above already probed: no second probe for the record. */
+    const char *modes=mode_provider(bound,owner,&provider) ? 0 : provider ? bound->id : DISPLAY_DRIVER_GENERIC_ID;
+    if (!recorded_once || modes!=recorded || bound!=recorded_engine) {
+        recorded=modes; recorded_engine=bound; recorded_once=true;
+        klog("[display] mode_driver=%s engine_driver=%s",modes ? modes : "refused",bound ? bound->id : "swdib");
+    }
     return bound;
 }
 const struct display_driver *display_driver_bound(void) { return bound; }
 const struct pci_func *display_driver_owner(void) { return owner; }
-int display_driver_mode_bind(const struct fb_device *fb,const struct display_mode_provider **out)
+/* The mode provider of an already selected driver and function. */
+static int mode_provider(const struct display_driver *d,const struct pci_func *p,const struct display_mode_provider **out)
 {
-    if (!out) return -EINVAL;
     *out=0;
-    const struct pci_func *p=0;
-    const struct display_driver *d=display_driver_select(fb,drivers,ARRAY_SIZE(drivers),&p);
     if (d && d->modes && d->mode_adapter && d->mode_adapter(p)) {
         *out=d->modes; return 0;
     }
@@ -204,10 +214,30 @@ int display_driver_mode_bind(const struct fb_device *fb,const struct display_mod
     }
     return 0;
 }
+int display_driver_mode_bind(const struct fb_device *fb,const struct display_mode_provider **out)
+{
+    if (!out) return -EINVAL;
+    const struct pci_func *p=0;
+    const struct display_driver *d=display_driver_select(fb,drivers,ARRAY_SIZE(drivers),&p);
+    return mode_provider(d,p,out);
+}
 const struct display_mode_provider *display_driver_modes(const struct fb_device *fb)
 {
     const struct display_mode_provider *p=0;
     return display_driver_mode_bind(fb,&p) ? 0 : p;
+}
+/* fx-vesaddx: who sets the modes of this adapter. A family driver with an
+ * admitted native mode provider does; every other adapter, with a family
+ * driver that only accelerates 2D or with no driver at all, is handed to the
+ * generic driver: the ported X.Org VESA DDX (drivers/video/vesa/ddx.c) behind
+ * the firmware-video service. Unproved native ownership stays closed. */
+const char *display_driver_mode_owner(const struct fb_device *fb)
+{
+    const struct display_mode_provider *p=0;
+    if (display_driver_mode_bind(fb,&p)) return 0;
+    if (!p) return DISPLAY_DRIVER_GENERIC_ID;
+    const struct display_driver *d=display_driver_select(fb,drivers,ARRAY_SIZE(drivers),0);
+    return d ? d->id : 0;
 }
 
 void display_driver_software(const char *reason)

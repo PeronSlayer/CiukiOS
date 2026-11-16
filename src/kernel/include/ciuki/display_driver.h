@@ -154,6 +154,13 @@ const struct display_driver *display_driver_bind(const struct fb_device *);
 const struct display_driver *display_driver_bound(void);
 const struct pci_func *display_driver_owner(void);
 const struct display_mode_provider *display_driver_modes(const struct fb_device *);
+/* The driver that sets this adapter's modes: a family driver's id when its
+ * native mode provider is admitted, DISPLAY_DRIVER_GENERIC_ID for every
+ * other adapter (the ported X.Org VESA driver), NULL when a native-managed
+ * adapter's ownership is unproved (fails closed, as display_driver_mode_bind). */
+#define DISPLAY_DRIVER_GENERIC_ID "vesa"
+#define DISPLAY_DRIVER_GENERIC_NAME "VESA BIOS Extensions"
+const char *display_driver_mode_owner(const struct fb_device *);
 /* No provider: success with NULL. A native-managed adapter with unproved
  * ownership fails closed, rather than selecting firmware implicitly. */
 int display_driver_mode_bind(const struct fb_device *, const struct display_mode_provider **);
