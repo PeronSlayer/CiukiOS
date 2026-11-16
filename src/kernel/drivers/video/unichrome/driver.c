@@ -369,7 +369,7 @@ static int attempt_end(struct vfs *vfs)
     bool previous=false;
     int err=marker_io(vfs,true,&previous);
     marker_persisted=false;
-    if (err) { blocked=true; decision="marker_clear_failed"; }
+    if (err) { klog("[accel] diagnostic reason=marker_clear_failed admission=unchanged"); }
     return err;
 }
 static int attempt_failed(struct vfs *vfs)

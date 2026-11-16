@@ -17,7 +17,7 @@ static struct {
     void (*run)(void *);
     void *arg;
     uint32_t generation,desktop_generation,resident;
-    bool ready,finished,pinned;
+    bool ready,finished,pinned,marker_retained;
 } bg;
 static inline int bg_prepare(uint32_t generation);
 static inline void bg_prepared(void)
@@ -89,6 +89,7 @@ static inline bool bg_queue(const char *family,uint32_t generation,void (*run)(v
         .yield=bg_yield,.record=bg_record};
     bg.generation=generation; bg.run=run; bg.arg=arg;
     bg.ready=bg.desktop_generation==generation; bg.finished=false;
+    bg.marker_retained=false;
     kwait_init(&bg.wait);
     bg.task=task_create_kernel("3d-probe",bg_main,0,P_IDLE);
     if (!bg.task) {
@@ -157,9 +158,18 @@ static inline int bg_marker(struct vfs *vfs,const char *key,uint16_t vendor,uint
     fs_request_enter(&scope,&request);
     int e=display_attempt_marker(vfs,key,vendor,device,legacy,clear,previous,diagnostic);
     fs_request_leave(&scope);
+    bg.marker_retained=e || (!clear && previous && *previous);
+    /* fx-3dgate: durable attempt I/O diagnoses storage/crash history. It
+     * cannot establish a GPU fault or spend an engine-test deadline. */
+    uint64_t elapsed=bg_now(0)-started;
+    bg.control.started+=elapsed; bg.control.gate_started+=elapsed;
     klog("[3d] probe driver=%s phase=%s state=end elapsed_us=%llu total_us=%llu error=%d",
         bg.control.family,phase,bg_now(0)-started,bg_now(0)-bg.control.started,e);
-    return e;
+    if (e || (previous && *previous))
+        klog("[3d] diagnostic driver=%s reason=%s error=%d retained=%u admission=unchanged",
+            bg.control.family,phase,e,bg.marker_retained);
+    if (previous) *previous=false;
+    return e==-ECANCELED ? e : 0; /* shutdown cancellation still wins */
 }
 static inline void *bg_alloc(size_t bytes,uint32_t backend)
 {

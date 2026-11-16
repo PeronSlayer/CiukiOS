@@ -423,7 +423,7 @@ static void qualification(void *arg)
         device.qualified ? "q1_q2_q3_q4" : reason,e,
         device.qualified,device.failed_phase,device.expected,device.actual,device.guard_offset,
         device.batches,device.triangles,device.copies,device.defined,device.destroyed,device.combine,
-        marker_state,device.contained,engine->active && !engine->quarantined);
+        bg.marker_retained ? "retained" : marker_state,device.contained,engine->active && !engine->quarantined);
 }
 
 void vmsvga3d_desktop_presented(uint32_t generation) { bg_presented(generation); }

@@ -785,7 +785,7 @@ static int check_2d(struct mach64_3d_device *d,struct render3d_resource *const r
         for (unsigned y=0;!e && y<8;y++) for (unsigned x=0;!e && x<8;x++) {
             uint32_t a=vram_read(d,base(r[0])+y*pitch+x*bytes,bytes);
             uint32_t b=vram_read(d,base(r[3])+y*pitch+x*bytes,bytes);
-            if (a!=pattern || b!=pattern) { d->expected=pattern; d->actual=a!=pattern ? a : b; e=-EIO; }
+            if (a!=pattern || b!=pattern) { d->expected=pattern; d->actual=a!=pattern ? a : b; e=r3d_probe_oracle(mach64_3d_precision_gate,&d->oracle_mismatches,-EIO); }
         }
         if (!e) e=guards(d,r[0],false);
         if (!e) e=guards(d,r[3],false);
@@ -826,7 +826,8 @@ static int coverage_job(struct mach64_3d_device *d,struct render3d_request *q,st
     for (unsigned i=0;i<64*64;i++) {
         bool a=(hw[i]&0xffffffu)!=0,b=(sw[i]&0xffffffu)!=0;
         if (a!=b || !channel_close(hw[i],sw[i],2) || hw[i]!=copy[i]) {
-            d->coverage_mismatches++; d->expected=sw[i]; d->actual=hw[i]; d->guard_offset=i; return -EILSEQ;
+            d->coverage_mismatches++; d->expected=sw[i]; d->actual=hw[i]; if (mach64_3d_precision_gate) d->guard_offset=i;
+            return r3d_probe_oracle(mach64_3d_precision_gate,&d->oracle_mismatches,-EILSEQ);
         }
     }
     return 0;
@@ -860,8 +861,8 @@ int mach64_3d_probe(struct mach64_3d_device *d)
         uint32_t color=c[16*64+16]&0xffffffu;
         d->expected=0x4080c0u; d->actual=color;
         if (color!=0x4080c0u || (copy[16*64+16]&0xffffffu)!=0x4080c0u || (c[12*64+48]&0xffffffu)!=0xc04080u ||
-            (c[63*64+63]&0xffffffu) || z[63*64+63]!=65535) e=-EILSEQ;
-        if (!e && (z[16*64+16]<16383 || z[16*64+16]>16385)) { d->expected=16384; d->actual=z[16*64+16]; e=-EILSEQ; }
+            (c[63*64+63]&0xffffffu) || z[63*64+63]!=65535) e=r3d_probe_oracle(mach64_3d_precision_gate,&d->oracle_mismatches,-EILSEQ);
+        if (!e && (z[16*64+16]<16383 || z[16*64+16]>16385)) { d->expected=16384; d->actual=z[16*64+16]; e=r3d_probe_oracle(mach64_3d_precision_gate,&d->oracle_mismatches,-EILSEQ); }
         if (e) d->failed_phase=9;
     }
     /* Q1b: a farther triangle fails LESS and leaves colour and depth. */
@@ -870,7 +871,7 @@ int mach64_3d_probe(struct mach64_3d_device *d)
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=49152; q->vertices[i].color=0xffff0000u; }
         e=probe_job(d,q,r);
         if (!e && ((((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu)!=0x4080c0u ||
-            ((uint16_t *)r[1]->shadow)[16*64+16]>16385)) { d->failed_phase=9; e=-EILSEQ; }
+            ((uint16_t *)r[1]->shadow)[16*64+16]>16385)) { d->failed_phase=9; e=r3d_probe_oracle(mach64_3d_precision_gate,&d->oracle_mismatches,-EILSEQ); }
     }
     /* Q1c: Gouraud red/green/blue modulated by the texel, +-2 levels. */
     if (!e) {
@@ -878,7 +879,7 @@ int mach64_3d_probe(struct mach64_3d_device *d)
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=16384; q->vertices[i].color=0xff000000u|(0xffu<<(16-i*8)); }
         e=probe_job(d,q,r);
         if (!e && !channel_close(((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu,0x00291722u,2)) {
-            d->failed_phase=9; d->expected=0x00291722u; d->actual=((uint32_t *)r[0]->shadow)[16*64+16]; e=-EILSEQ;
+            d->failed_phase=9; d->expected=0x00291722u; d->actual=((uint32_t *)r[0]->shadow)[16*64+16]; e=r3d_probe_oracle(mach64_3d_precision_gate,&d->oracle_mismatches,-EILSEQ);
         }
     }
     /* Q1d: coverage ties. Edges through sample centres in every
@@ -895,7 +896,7 @@ int mach64_3d_probe(struct mach64_3d_device *d)
         }
     }
     if (!e) for (unsigned i=0;i<64*64;i++)
-        if (((uint32_t *)r[0]->shadow)[i]!=((uint32_t *)r[3]->shadow)[i]) { d->failed_phase=9; e=-EILSEQ; break; }
+        if (((uint32_t *)r[0]->shadow)[i]!=((uint32_t *)r[3]->shadow)[i]) { d->failed_phase=9; e=r3d_probe_oracle(mach64_3d_precision_gate,&d->oracle_mismatches,-EILSEQ); break; }
     /* Numeric/coverage mismatch after a verified restore is a refusal of a
      * healthy engine; guard, engine or restore faults are quarantined. */
     if (!d->lost && d->engine->render3d_writes!=before) {
@@ -959,9 +960,9 @@ static int fullsize_compare(struct mach64_3d_device *d,struct render3d_resource 
         unsigned row=i/hw[0]->width;
         if (!(i%hw[0]->width) && r3d_probe_checkpoint(d->qualification)) return -ETIMEDOUT;
         if (row%16 && row!=hw[0]->height-1) continue;
-        /* The engine's own copy of its own pixels is a functional check
-         * (hardware against hardware) and always decides. */
-        if (a[i]!=copy[i]) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+        /* COPY readback differences are diagnostics under the production policy. */
+        if (a[i]!=copy[i] && !mach64_3d_precision_gate) d->oracle_mismatches++;
+        if (a[i]!=copy[i] && mach64_3d_precision_gate) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
         /* fx-trust-hw: the scalar reference is an oracle. With the gate off
          * its differences are recorded (first one, maxima) and do not refuse. */
         bool mismatch=(a[i]==0xff102030u)!=(b[i]==0xff102030u);

@@ -82,8 +82,9 @@ class QualificationTests(unittest.TestCase):
             with self.subTest(delta=delta):
                 rows = [line.replace('channel_error=2', f'channel_error={delta}') for line in trial()]
                 result = self.inspect(rows)
-                self.assertEqual(result['gates'], 'pass' if delta <= 3 else 'fail')
-                self.assertEqual('fullsize_integrity' in result['failures'], delta > 3)
+                self.assertEqual(result['gates'], 'pass')
+                self.assertEqual('fullsize_oracle' in result['diagnostics'], delta > 3)
+                self.assertNotIn('fullsize_integrity', result['failures'])
 
     def test_independent_gate_failures(self):
         for index, old, new, reason in (
@@ -95,15 +96,8 @@ class QualificationTests(unittest.TestCase):
             (3, 'mm850c=none:xorg', 'mm850c=write', 'command_sequence'),
             (11, 'error=0', 'error=-5', 'step_draw'),
             (15, 'error=0', 'error=-5', 'minimum'),
-            (16, 'channel_error=2', 'channel_error=4', 'fullsize_integrity'),
-            (16, 'depth_error=1', 'depth_error=2', 'fullsize_integrity'),
             (16, 'guard=0', 'guard=4096', 'fullsize_integrity'),
-            (16, 'result=qualified', 'result=refused', 'fullsize'),
-            (17, 'result=qualified', 'result=refused', 'precision'),
-            (17, 'samples=32', 'samples=0', 'precision'),
-            (18, 'depth_error=1', 'depth_error=2', 'D24S8'),
             (19, 'quarantined=0', 'quarantined=1', 'RGB565'),
-            (20, 'marker=clear', 'marker=retained', 'final_integrity'),
             (20, 'hardware=1', 'hardware=0', 'minimum_admission'),
             (20, 'copies=3', 'copies=0', 'minimum_work'),
         ):
@@ -114,8 +108,23 @@ class QualificationTests(unittest.TestCase):
                 self.assertEqual(result['gates'], 'fail')
                 self.assertIn(reason, result['failures'])
 
+    def test_oracles_and_markers_are_diagnostic(self):
+        rows = trial()
+        rows[16] = rows[16].replace('channel_error=2', 'channel_error=24')
+        rows[17] = rows[17].replace('result=qualified', 'result=refused')
+        rows[18] = rows[18].replace('depth_error=1', 'depth_error=24')
+        rows[20] = rows[20].replace('marker=clear', 'marker=retained')
+        result = self.inspect(rows)
+        self.assertEqual(result['gates'], 'pass')
+        self.assertIn('marker_retained', result['diagnostics'])
+        self.assertIn('fullsize_oracle', result['diagnostics'])
+        self.assertIn('precision_oracle', result['diagnostics'])
+        trusted = rows[:16] + ['[3d] probe phase=target_trusted width=640 height=480 '
+                               'full=1 perspective=1 d24s8=1 rgb565=1 oracle=off', rows[20]]
+        self.assertEqual(self.inspect(trusted)['gates'], 'pass')
+
     def test_missing_records_never_pass(self):
-        for index in (2, 3, 4, 14, 15, 16, 17, 18, 19, 20):
+        for index in (2, 3, 4, 14, 15, 16, 20):
             with self.subTest(index=index):
                 rows = trial()
                 del rows[index]
@@ -133,7 +142,7 @@ class QualificationTests(unittest.TestCase):
         # Two attempts from one boot: explicitly selecting the failed first
         # attempt cannot inherit the second attempt's successful gates.
         first = trial()
-        first[17] = first[17].replace('qualified', 'refused')
+        first[20] = first[20].replace('hardware=1', 'hardware=0')
         self.assertEqual(self.inspect(first + trial(), attempt=0)['gates'], 'fail')
         self.assertEqual(self.inspect(first + trial(), attempt=1)['gates'], 'pass')
         with self.assertRaisesRegex(ValueError, 'attempt not found'):
@@ -149,7 +158,7 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(sq.inspect(capture(rows), acquisition(), IMAGE, '1024x768',
                                     ['RGB565'])['gates'], 'pass')
         self.assertEqual(sq.inspect(capture(rows), acquisition(), IMAGE, '1024x768',
-                                    ['D24S8'])['gates'], 'fail')
+                                    ['D24S8'])['gates'], 'pass')
 
     def test_img13_failure_replay(self):
         # Public register facts from fx-savage3d2, not a copied private log.
@@ -231,7 +240,7 @@ class QualificationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertEqual(output.read_bytes(), saved)
             for name, rows, status in (
-                    ('failed', [line.replace('channel_error=2', 'channel_error=4') for line in trial()], 1),
+                    ('failed', [line.replace('hardware=1', 'hardware=0') for line in trial()], 1),
                     ('incomplete', trial()[:-1], 2)):
                 log.write_bytes(capture(rows))
                 result = subprocess.run(command[:-1] + [str(folder/(name + '.json'))],

@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /*
  * Copyright 2007-2010 Haiku, Inc.  All rights reserved.
  * Distributed under the terms of the MIT license.
@@ -212,7 +213,7 @@ static int activation_probe(void *arg)
         }
         if (!err) err=engine.ops.sync(&engine);
         if (!err && engine.cpu_safe) for (unsigned y=0;y<8;y++)
-            if (memcmp(f->mapped+y*f->pitch,golden+y*ref.pitch,ref.pitch)) { err=-EIO; break; }
+            if (memcmp(f->mapped+y*f->pitch,golden+y*ref.pitch,ref.pitch)) { video_pixel_mismatch(); break; }
     }
     if (!err) {
         struct swdib_target target={.device=*f,.identity=f,.rights=PROT_READ|PROT_WRITE,.kind=CIUKI_TARGET_SCANOUT};
@@ -222,7 +223,7 @@ static int activation_probe(void *arg)
         for (unsigned y=4;y<8;y++) memcpy(golden+y*ref.pitch,golden,6*(f->bpp/8));
         err=engine.ops.stretch_rect(&engine,&c);
         if (!err) for (unsigned y=0;y<8;y++)
-            if (memcmp(f->mapped+y*f->pitch,golden+y*ref.pitch,ref.pitch)) { err=-EIO; break; }
+            if (memcmp(f->mapped+y*f->pitch,golden+y*ref.pitch,ref.pitch)) { video_pixel_mismatch(); break; }
     }
     int idle=engine.ops.sync(&engine);
     if (!idle && engine.cpu_safe) {

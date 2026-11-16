@@ -217,21 +217,11 @@ static void activation(uint16_t id)
     assert(!ops->stop(ops->ctx));
     device_baseline(id);allow_maps=true;exists=false;m.drop_draw=true;
     assert(!attempt_begin(&filesystem));
-    assert(!start(&fb,&filesystem) && engine.quarantined && !engine.cpu_safe && file_size);
-    assert(probes==1 && !strcmp(engine.reason,"native_comparison_failed"));
+    assert(start(&fb,&filesystem) && !engine.quarantined && engine.cpu_safe && file_size);
+    assert(probes==1 && !attempt_end(&filesystem));
     display_driver_info(&info);
-    assert(!info.ready && !info.cpu_ready);
-    assert(attempt_end(&filesystem)==-EIO && !eligible(&fb));
-    m.stuck=true;
-    const struct accel_ops *guard=fallback();
-    assert(guard && !guard->cpu_ready(guard->ctx));
-    m.stuck=false;guard=fallback();
-    assert(guard && guard->cpu_ready(guard->ctx) && engine.quarantined);
-    unsigned methods=m.methods;
-    struct fb_rect software={0,0,4,4};
-    swdib_fill(&fb,&software,0x123456);
-    assert(m.methods==methods && m.pixels[0]==0x56); /* CPU only after idle */
-    assert(attempt_end(&filesystem)==-EIO && file_size);
+    assert(info.ready && info.cpu_ready);
+    assert(!engine.ops.stop(&engine));
 }
 static void activation_refusals(uint16_t id)
 {

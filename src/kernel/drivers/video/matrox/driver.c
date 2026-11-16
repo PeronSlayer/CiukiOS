@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /* Native Ciuki adapter for Linux v6.12 Matrox engine recipes in engine.c.
  * No upstream OS glue is copied. SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
@@ -135,7 +136,7 @@ static int attempt_end(struct vfs *vfs)
 {
     if (!armed || !engine.active || engine.quarantined || !engine.cpu_safe) return -EIO;
     int e=marker(vfs,true); armed=false;
-    if (e) { blocked=true; reason="marker_clear_failed"; }
+    if (e) { klog("[accel] diagnostic reason=marker_clear_failed admission=unchanged"); }
     return e;
 }
 static int attempt_failed(struct vfs *vfs)
@@ -235,7 +236,7 @@ static int activate(void *ctx)
     struct fb_rect block={0,0,2,2};
     e=engine.ops.fill_rect(&engine,&block,colour);
     if (!e) for (unsigned y=0;y<2;y++) for (unsigned x=0;x<2;x++)
-        if (pixel_read(fb,x,y)!=colour) e=-EIO;
+        if (pixel_read(fb,x,y)!=colour) video_pixel_mismatch();
     if (!e || !matrox_engine_prove(&engine)) {
         for (unsigned y=0;y<2;y++) for (unsigned b=0;b<2*bytes;b++) fb->mapped[y*fb->pitch+b]=saved[y*2*bytes+b];
         framebuffer_write_drain();

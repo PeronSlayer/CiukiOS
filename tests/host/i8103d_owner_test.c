@@ -164,7 +164,7 @@ int main(int argc,char **argv)
             assert(strstr(result_line,"result=failed") && strstr(result_line,"contained=0 accel2d=0"));
         } else {
             assert(bgqual_markers==1 && bgqual_clears==1 && memory_claims==1 && !bgqual_pages);
-            assert(device.qualified==!bgqual_jumped && !device.lost && !test_engine.native.quarantined);
+            assert(device.qualified==(!bgqual_jumped || !bgqual_test) && !device.lost && !test_engine.native.quarantined);
         }
         dispose(); puts("PASS i810 background owner, page-backed scratch, bounded restored refusal and stale mode"); return 0;
     }

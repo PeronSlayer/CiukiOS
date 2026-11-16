@@ -171,6 +171,8 @@ class RenderTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d_native.c',
             'src/kernel/drivers/video/s3savage/savage3d.c'])
 
+        subprocess.run([str(OUT/'backend'),'gate-policy'],check=True)
+
     def test_q3_savage(self):
         # fx-q3-savage (T23 982b2c54): Mesa's heap texture limit, hardware
         # scissor and clip-box clears against the scalar path, and the 640x480
@@ -243,7 +245,7 @@ class RenderTests(unittest.TestCase):
         # 528d22de 1024x768 minimum whose 38 yields took 515 ms (qualified);
         # 64 the 863c29ad minimum spent in yields: contention, deferred, qualified.
         # 65: the owner's 2026-11-10 default, oracles off (trusted targets).
-        for variant in range(1,66):
+        for variant in range(1,72):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

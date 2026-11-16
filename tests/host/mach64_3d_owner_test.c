@@ -26,7 +26,7 @@ void klog(const char *fmt,...)
     assert(!m64m.locks); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
     bgqual_observe(line);
-    assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") || strstr(line,"[accel] retry "));
+    assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") || strstr(line,"[accel] retry ") || strstr(line,"[3d] diagnostic "));
     if (line_count3<64) strcpy(lines3[line_count3++],line);
     if (getenv("M64_TRACE")) fprintf(stderr,"%s\n",line);
 }
@@ -151,12 +151,12 @@ int main(int argc,char **argv)
         if (variant3==14 || variant3==20) assert(logged("reason=aperture_layout"));
         break;
     case 7: assert(!claimed3 && !m64m.writes && logged("reason=register_preflight") && !m64m.engine.quarantined); break;
-    case 2: case 4: case 5: case 8: case 9: case 12:
+    case 4: case 8: case 9:
         assert(!m64m.writes && attached==-ENODEV && !m64m.engine.quarantined);
         assert(variant3==9 ? !claimed3 : claimed3==1 && released3==1 && !quarantined3);
         if (variant3==2) assert(size_of(THREE_KEY)==14 && logged("reason=retained_marker"));
         break;
-    case 11: case 15:
+    case 2: case 5: case 12: case 11: case 15:
         assert(!attached && claimed3==1 && !released3 && !quarantined3 && !size_of(THREE_KEY));
         assert(m64m.engine.render3d_qualified && logged("result=qualified") && logged("[3d] fullsize result=qualified"));
         assert(logged("[3d] precision result=qualified"));

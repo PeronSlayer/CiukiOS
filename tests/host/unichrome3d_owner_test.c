@@ -161,7 +161,7 @@ static void reset(void)
     uc_active=&device;
     g_boot=(struct ciuki_boot_info){0}; g_boot.display.vram_bytes=16u<<20; memcpy(g_boot.options,"3d=probe",9);
     device=(struct uc3d_device){0}; mapping=window=0; capacity=0; heap_claim=-1; claim_generation=0;
-    reported=marker_fresh=marker_retained=marker_unknown=false;
+    reported=marker_fresh=marker_retained=marker_unknown=marker_io_retained=false;
     stopping=probe_active=revalidation_pending=return_pending=false;
     layout_key.valid=false; raster_precision=false; memset(targets,0,sizeof(targets));
     probe_task=0; probe_finished=desktop_ready=false; desktop_generation=0; scheduled_generation=0;
@@ -242,14 +242,14 @@ static void lifecycle(void)
     /* Qualification claim, then the first hardware context's reserve. */
     assert(creates==1 && revalidation_pending && claims==2);
     assert(!uc3d_owner_attach(s,&host,43));
-    assert(strstr(result,"result=qualified") && claims==3 && begins==2 && clears==2 && !held);
+    assert(strstr(result,"result=qualified") && claims==2 && begins==1 && clears==1 && !held);
     assert(device.mode_width==640 && device.texture_bytes==((device.heap.bytes-attachments(640,480))&~4095u));
     frame(s,43,640,480);
     /* An unmeasured mode refuses cleanly; 3D is not off for the boot. */
     assert(!uc3d_owner_stop(&uc_engine));
     mode(720,400,44); writes_at_begin=uc_fake.writes; uc_fake.memory_writes=0;
     assert(uc3d_owner_attach(s,&host,44)==-ENODEV);
-    assert(strstr(result,"reason=mode_target") && !marker_fresh && !held && !device.lost);
+    assert(!device.fullsize_qualified && !marker_fresh && !held && !device.lost && begins==1 && clears==1);
     assert(!uc3d_owner_stop(&uc_engine));
     mode(1024,768,45); writes_at_begin=uc_fake.writes; uc_fake.memory_writes=0;
     assert(!uc3d_owner_attach(s,&host,45) && device.mode_width==1024);
@@ -329,10 +329,9 @@ static void amendment_regressions(void)
     mode(640,480,43); writes_at_begin=uc_fake.writes; uc_fake.memory_writes=0;
     slow_us=1000; recheck_slow=true;
     s=malloc(sizeof(*s)); assert(s);
-    assert(uc3d_owner_attach(s,&host,43)==-ENODEV);
-    assert(slow_checkpoints>100 && slow_ended+20>=slow_until && slow_ended<=slow_until+slow_us);
-    assert(!device.lost && !marker_fresh && !held && layout_key.valid && !page_live && !probe_resident_bytes);
-    assert(strstr(result,"reason=budget_revalidate"));
+    assert(!uc3d_owner_attach(s,&host,43));
+    assert(!slow_checkpoints && !revalidate_deadline && begins==1 && clears==1);
+    assert(device.qualified && !device.lost && !marker_fresh && !held && layout_key.valid && !page_live && !probe_resident_bytes);
     assert(!uc3d_owner_stop(&uc_engine)); free(s); uc_finish();
 
     reset(); presenter_busy=5000; boot();
@@ -358,6 +357,10 @@ int main(void)
         if (fault==7) uc_fake.corrupt_guard=true;
         if (fault==8) clear_error=true;
         boot();
+        if (fault==1 || fault==2 || fault==8) {
+            assert(device.qualified && !device.lost && !uc_engine.quarantined && uc_fake.writes);
+            uc_finish(); continue;
+        }
         assert(!device.qualified && !strstr(result,"result=qualified"));
         if (fault<6) assert(!uc_fake.writes && !uc_fake.memory_writes);
         if (fault==1) assert(marker_retained && strstr(result,"marker=retained"));

@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /* Adapted packet layout and ring publication from Haiku r1beta5,
  * a1f00118db8b858feb73f64ac4dc3d038b82bf9b:
  * src/add-ons/accelerants/intel_extreme/{engine.cpp,commands.h},
@@ -347,7 +348,7 @@ int intel_engine_selfcheck(struct intel_engine *s,uint64_t deadline)
         copy_packet(s,words+n,row+4*bytes,s->fb.pitch,scratch,16,4);
         e=submit(s,words,n+8,&b);
     }
-    if (!e && memcmp(pixels,expected,count)) e=-EIO;
+    if (!e && memcmp(pixels,expected,count)) video_pixel_mismatch();
     if (!s->cpu_safe) {
         /* A transport failure may still retire. Never restore CPU bytes into
          * a potentially live writer, even when this was just a diagnostic. */

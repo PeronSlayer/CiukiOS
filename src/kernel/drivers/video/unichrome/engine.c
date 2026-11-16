@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright 1998-2008 VIA Technologies, Inc. All Rights Reserved.
  * Copyright 2001-2008 S3 Graphics, Inc. All Rights Reserved.
@@ -343,7 +344,7 @@ int uc_engine_probe(void *ctx)
         }
         if (!err) err=sync_engine(e);
         if (!err) for (unsigned y=0;y<8;y++)
-            if (memcmp(pixels+y*ref.pitch,e->fb->mapped+y*e->fb->pitch,ref.pitch)) { err=-EIO; break; }
+            if (memcmp(pixels+y*ref.pitch,e->fb->mapped+y*e->fb->pitch,ref.pitch)) { video_pixel_mismatch(); break; }
     }
     /* Restoration after failure is allowed only after a new completion proof. */
     if (!sync_engine(e) && e->cpu_safe) {

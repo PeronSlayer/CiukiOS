@@ -186,8 +186,9 @@ int tdfx3d_owner_retire_marker(struct vfs *vfs)
         engine->quarantined || device.charged || device.consumer || claims[0]>=0 || claims[1]>=0)
         return -EIO;
     int error=display_attempt_marker(vfs,"3d-tdfx",0x121a,marker_device,0,true,0,0);
-    if (!error) runtime_marker=runtime_marker_retire=false;
-    return error;
+    if (error) klog("[3d] diagnostic driver=tdfx reason=marker_clear error=%d admission=unchanged",error);
+    runtime_marker=runtime_marker_retire=false;
+    return 0;
 }
 static void detached(void *ctx)
 {
@@ -196,17 +197,18 @@ static void detached(void *ctx)
      * claim. Ordinary worker close clears here; lost stops retain evidence. */
     if (!runtime_marker || stopping || device.lost || !engine->cpu_safe) return;
     int error=display_attempt_marker(marker_store,"3d-tdfx",0x121a,marker_device,0,true,0,0);
-    if (!error) runtime_marker=false;
-    else device.qualified=false;
+    if (error) klog("[3d] diagnostic driver=tdfx reason=marker_clear error=%d admission=unchanged",error);
+    runtime_marker=false;
 }
 int tdfx3d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {
     if (bg.control.active || !tdfx3d_backend()->qualified(&device,generation)) return -ENODEV;
     if (device.consumer) return -EBUSY;
-    if (runtime_marker || !marker_store) return -EACCES;
+    if (runtime_marker) return -EBUSY;
     bool previous=false;
     int error=display_attempt_marker(marker_store,"3d-tdfx",0x121a,marker_device,0,false,&previous,0);
-    if (error || previous) { device.qualified=false; return error ? error : -EACCES; }
+    if (error || previous)
+        klog("[3d] diagnostic driver=tdfx reason=marker_begin error=%d retained=%u admission=unchanged",error,previous);
     runtime_marker=true;
     render3d_init(s,host,generation,tdfx3d_backend(),&device,device.heap);
     device.consumer=s; return 0;
@@ -380,7 +382,7 @@ static void qualification(void *arg)
         device.generation,device.mode_width,device.mode_height,device.phase_pass[0],device.phase_pass[1],
         device.phase_pass[2],device.phase_pass[3],device.qualification_phase,device.samples,device.expected,
         device.actual,device.guard_offset,device.triangles,device.cpu_copies,device.uploads,
-        device.marker_fresh ? "retained" : "clear",device.contained,e->active && !e->quarantined,
+        device.marker_fresh || bg.marker_retained ? "retained" : "clear",device.contained,e->active && !e->quarantined,
         tdfx3d_precision_gate ? "gate" : "diagnostic",device.oracle_mismatches);
 }
 

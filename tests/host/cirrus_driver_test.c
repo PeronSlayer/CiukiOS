@@ -215,8 +215,8 @@ static void failures(void)
     }
     setup(24,0xb8); assert(!cirrus_driver.attempt_begin(&disk));
     hw.corrupt=true;
-    assert(!cirrus_driver.start(&active_fb,NULL) && engine.quarantined && engine.cpu_safe);
-    assert(!cirrus_driver.fallback() && port_claim<0 && file_size);
+    assert(cirrus_driver.start(&active_fb,NULL) && !engine.quarantined && engine.cpu_safe);
+    assert(!cirrus_driver.attempt_end(&disk) && !engine.ops.stop(&engine) && port_claim<0);
     setup(24,0xb8); assert(!cirrus_driver.attempt_begin(&disk));
     hw.stuck=true; hw.partial=true; hw.reset_fails=true;
     assert(!cirrus_driver.start(&active_fb,NULL) && engine.quarantined && !engine.cpu_safe);
@@ -229,7 +229,7 @@ static void failures(void)
     assert(!cirrus_driver.eligible(&active_fb) && file_size && !cleared);
     setup(24,0xb8); assert(!cirrus_driver.attempt_begin(&disk));
     assert(cirrus_driver.start(&active_fb,NULL)); fail_io=IO_TRUNCATE;
-    assert(cirrus_driver.attempt_end(&disk) && file_size && blocked);
+    assert(cirrus_driver.attempt_end(&disk) && file_size && !blocked && !engine.quarantined);
     setup(24,0xb8); assert(!cirrus_driver.attempt_begin(&disk));
     assert(cirrus_driver.start(&active_fb,NULL));
     unsigned writes=hw.trace_count;

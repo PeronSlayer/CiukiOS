@@ -98,7 +98,7 @@ int main(int argc,char **argv)
         printf("PASS background owner intel3d_owner_test.c %s restored and refused\n",bgqual_test);
         return 0;
     }
-    if (!variant) {
+    if (variant<=3) {
         assert(!e && begin_calls==1 && clear_calls==1 && model.selfchecks==334);
         struct ciuki_r3d_caps caps; render3d_backend_caps(service,&caps);
         assert(caps.max_width==96 && caps.max_height==80 && !caps.texture_units && !(caps.features&R3D_TEXTURED));

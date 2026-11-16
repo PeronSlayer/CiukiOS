@@ -728,6 +728,15 @@ static void backend3d(unsigned fault,bool variants)
     }
     fbdev_render3d_prepared();
     bool color_refusal=probe_color_bias3d>3 || probe_color_bias3d< -3;
+    if (!savage3d_precision_gate && !fault && color_refusal) {
+        CHECK(!e && gpu3d.qualified && test_engine.render3d_qualified && !gpu3d.lost && !gpu3d.refused);
+        CHECK(!test_engine.quarantined && test_engine.cpu_safe && draw3d==3 && copy3d==3);
+        CHECK(gpu3d.evidence.results[0].failures && !gpu3d.evidence.sweep_ran);
+        CHECK(m.reg[0x8168/4]==old_gbd[0] && m.reg[0x816c/4]==old_gbd[1]);
+        CHECK(!render3d_close(&scratch3d) && !allocations3d); finish();
+        puts("fx-3dgate: minimum pixel mismatch is diagnostic; completed draws/copies/guards/restore qualify PASS");
+        return;
+    }
     CHECK((e==0)==(fault==0 && !black_texture3d && !color_refusal)); CHECK(!locks && !drawing && !accel_inflight);
     CHECK(m.reg[0x8168/4]==old_gbd[0] && m.reg[0x816c/4]==old_gbd[1]);
     if (!fault && sweep_reset_fail3d) {
@@ -1206,6 +1215,12 @@ int main(int argc,char **argv)
 #endif
     if(argc==2 && !strcmp(argv[1],"mesa-transfer")) { mesa_transfers3d();return failures?1:0; }
     if(argc==2 && !strcmp(argv[1],"mesa-submit")) { mesa_submit3d();return failures?1:0; }
+    if (argc==2 && !strcmp(argv[1],"gate-policy")) {
+        savage3d_precision_gate=false; probe_color_bias3d=24; backend3d(0,false);
+        probe_color_bias3d=0; backend3d(1,false); backend3d(4,false);
+        puts("fx-3dgate: production minimum diagnostics, real guard/restore faults still quarantine PASS");
+        return failures ? 1 : 0;
+    }
     /* The existing cases test the precision oracle itself; "nogate" runs the
      * owner's 2026-11-10 default (oracle off, diagnostics only). */
     savage3d_precision_gate=!(argc==2 && !strcmp(argv[1],"nogate"));

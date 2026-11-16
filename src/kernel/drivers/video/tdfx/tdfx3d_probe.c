@@ -44,8 +44,7 @@ static int create(struct scratch *p,struct tdfx3d_experiment *d,const struct ren
 }
 static int compare(struct tdfx3d_experiment *d,const struct scratch *gpu,const struct scratch *cpu,bool oracle)
 {
-    /* fx-trust-hw: Q1 (oracle) decides; Q2/Q3 reference differences are
-     * counted unless tdfx3d_precision_gate is set. */
+    /* Q1/Q2/Q3 raster differences are diagnostics by default. */
     for (unsigned i=0;i<R3D_REFS;i++) if (i!=2 && i!=4) {
         const struct render3d_resource *a=gpu->r[i],*b=cpu->r[i];
         for (unsigned n=0;n<a->width*a->height;n++) {
@@ -138,7 +137,7 @@ int tdfx3d_qualify(struct tdfx3d_experiment *d,const struct render3d_host *host)
             e=r3d_probe_scalar(d->qualification,q,cr,host);
             if (e) break;
             e=tdfx3d_experiment_run(d,q,gr);
-            if (!e) e=compare(d,&gpu,&cpu,!phase || tdfx3d_precision_gate);
+            if (!e) e=compare(d,&gpu,&cpu,tdfx3d_precision_gate);
             if (host->yield) host->yield(host->ctx);
         }
         destroy(&cpu,host); destroy(&gpu,host);

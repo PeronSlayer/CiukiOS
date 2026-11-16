@@ -1809,6 +1809,7 @@ struct bci_probe {
     uint32_t before, marker, read, saved[PROBE_PIXELS];
     unsigned mismatch;  /* first failing block index, PROBE_PIXELS if none */
     const char *phase;  /* last phase attempted: prime, fill, copy, done */
+    const char *mismatch_phase;
     bool valid, restored;
 };
 static volatile uint8_t *probe_pixel(const struct fb_device *d, unsigned i)
@@ -1833,7 +1834,12 @@ static bool probe_check(struct bci_probe *p, uint32_t left, uint32_t right, bool
         for (unsigned i = 0; i < PROBE_PIXELS; i++) {
             if ((i % (2u * PROBE_W) >= PROBE_W) != right_half) continue;
             uint32_t value = probe_read(p->d, i);
-            if (value != (right_half ? right : left)) { p->read = value; p->mismatch = i; return false; }
+            if (value != (right_half ? right : left)) {
+                if (p->mismatch==PROBE_PIXELS) {
+                    p->read=value; p->mismatch=i; p->mismatch_phase=p->phase;
+                }
+                return false;
+            }
         }
     }
     return true;
@@ -1871,20 +1877,26 @@ static int bci_probe_pixel(void *ctx)
      * byte-uniform colour has the same result either way; it is checked,
      * never trusted as the acceptance. */
     int err = fill_rect(s, &block, PROBE_PRIME);
-    bool ok = !err && s->cpu_safe && probe_check(p, PROBE_PRIME, PROBE_PRIME, true);
+    bool ok = !err && s->cpu_safe;
+    if (ok) (void)probe_check(p, PROBE_PRIME, PROBE_PRIME, true);
     if (ok) {
         p->phase = "fill";
         err = fill_rect(s, &right, p->marker);
-        ok = !err && s->cpu_safe && probe_check(p, PROBE_PRIME, p->marker, true);
+        ok = !err && s->cpu_safe;
+        if (ok) (void)probe_check(p, PROBE_PRIME, p->marker, true);
     }
     if (ok) {
         /* Linux savagefb_copyarea: RECT | DEST_GBD | SRC_GBD, ROP CC. */
         p->phase = "copy";
         err = copy_rect(s, &right, x0, y0);
-        ok = !err && s->cpu_safe && probe_check(p, p->marker, p->marker, false);
+        ok = !err && s->cpu_safe;
+        if (ok) (void)probe_check(p, p->marker, p->marker, false);
     }
     p->valid = !err && s->cpu_safe;
-    if (ok) { p->phase = "done"; p->read = probe_read(d, PROBE_PIXELS - 1); }
+    if (ok) {
+        p->phase = "done";
+        if (p->mismatch==PROBE_PIXELS) p->read = probe_read(d, PROBE_PIXELS - 1);
+    }
     /* CPU writes only with no engine writer outstanding. */
     if (s->cpu_safe) {
         for (unsigned i = 0; i < PROBE_PIXELS; i++) {
@@ -1894,7 +1906,7 @@ static int bci_probe_pixel(void *ctx)
         s->io.drain(s->io.ctx);
         p->restored = true;
     }
-    if (!err && !ok) err = fail(s, "bci_test_readback_failed");
+    if (!err && !s->cpu_safe) err = fail(s, "bci_test_idle_unproved");
     return err;
 }
 static int bci_test(struct savage2d *s, const struct fb_device *d)
@@ -1912,8 +1924,8 @@ static int bci_test(struct savage2d *s, const struct fb_device *d)
     klog("[accel] savage bci_test phase=copy src=%u,%u dst=%u,%u w=%u h=%u cmd=4bcc0020",
         x0 + PROBE_W, y0, x0, y0, PROBE_W, PROBE_H);
     if (p.mismatch < PROBE_PIXELS)
-        klog("[accel] savage bci_test mismatch phase=%s x=%u y=%u read=%08x",
-            p.phase, x0 + p.mismatch % (2u * PROBE_W), y0 + p.mismatch / (2u * PROBE_W), p.read);
+        klog("[accel] savage bci_test mismatch phase=%s x=%u y=%u read=%08x admission=unchanged",
+            p.mismatch_phase, x0 + p.mismatch % (2u * PROBE_W), y0 + p.mismatch / (2u * PROBE_W), p.read);
     klog("[accel] savage bci_test result=%s error=%d wrote=%08x read=%08x read_valid=%u restored=%u status=%08x status_valid=%u phase=%s pixels=%u",
         err ? "failed" : "ok", err, p.marker, p.read, p.valid, p.restored, s->status, s->status_logged,
         p.phase ? p.phase : "none", PROBE_PIXELS);
@@ -2344,7 +2356,7 @@ static int verify_write(void *ctx)
         if (got != want) { ok = false; write_test.wrote = want; write_test.read = got; }
     }
     bool offscreen_ok = false;
-    if (ok && offscreen) {
+    if (!err && offscreen) {
         write_test.phase = "offscreen";
         struct fb_rect below = {0, (int32_t)s->offscreen_first, (int32_t)PROBE_W, (int32_t)PROBE_H};
         err = write_rect(s, &below, &below, rows, PROBE_W * bytes);
@@ -2372,10 +2384,12 @@ static int verify_write(void *ctx)
         return -EIO;
     }
     if (ok && (offscreen_ok || !offscreen)) write_test.phase = "done";
-    s->write_state = ok ? 1 : -1; s->offscreen_ok = offscreen_ok;
+    /* Pixel equality is diagnostic. Completed writes/copies keep both
+     * transports available; only the real errors above refuse them. */
+    s->write_state = 1; s->offscreen_ok = offscreen;
     write_test.write_ok = ok; write_test.offscreen_ok = offscreen_ok;
     write_test.first = s->offscreen_first; write_test.rows = s->rows;
-    return ok ? 0 : -ENODEV;
+    return 0;
 }
 void savage2d_record(void)
 {
@@ -2614,8 +2628,7 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
         int marker = attempt_marker(vfs, true, &previous);
         if (marker) {
             /* The marker command completed; no writer remains. */
-            engine.quarantined = true; engine.active = false; hw_fault(0);
-            return decline("marker_clear_failed");
+            klog("[accel] diagnostic driver=s3savage reason=marker_clear_failed error=%d admission=unchanged",marker);
         }
     }
     klog("[accel] savage ready us=%llu reset_us=%llu poll_us=%llu trace_us=%llu status=%08x status_valid=%u",

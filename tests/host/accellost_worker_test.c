@@ -211,7 +211,9 @@ static int healthy_worker_main(void)
         if (scenario>=2) fail_step=step+scenario-1;
         fbdev_change_end(); worker_run();
         assert(!worker_recoveries && !accel_recovered_2d && !worker_cursor);
-        if (scenario>=2) {
+        bool retire_diagnostic=scenario>=2 && !accel_blocked;
+        if (retire_diagnostic) assert(f==3 && worker_begins==1 && worker_starts==1);
+        if (scenario>=2 && !retire_diagnostic) {
             assert(accel_blocked && !worker_begins && !worker_starts && !worker_clears &&
                 worker_reason && !strcmp(worker_reason,"marker_unavailable"));
             /* Retry only the already authorized cleanup, no recovery grant
@@ -219,7 +221,7 @@ static int healthy_worker_main(void)
             fail_step=0; accel_blocked=false; fbdev_accel_schedule(&storage); worker_run();
         }
         assert(worker_begins==1 && worker_starts==1 && worker_clears==1 &&
-            acceleration==&worker_ops && worker_caps(0)==worker_native_caps && !accel_blocked && !size_of(key) && !size_of(three));
+            acceleration==&worker_ops && worker_caps(0)==worker_native_caps && !accel_blocked && !size_of(key) && (retire_diagnostic ? size_of(three)==0 || size_of(three)==14 : !size_of(three)));
         assert(!worker_recoveries && !accel_recovered_2d);
         struct ciuki_accel_request fill={.size=sizeof(fill),.generation=device.generation,
             .operation=CIUKI_ACCEL_FILL,.rect={.dst_x=2,.dst_y=3,.width=2,.height=2},.colour=0x123456};
@@ -297,8 +299,7 @@ int main(void)
         worker_begin_race=false;
         if (scenario==1) { /* Cold boot: no recovery grant. */
             worker_quarantined=false; acceleration=0; fbdev_accel_schedule(&storage); worker_run();
-            assert(accel_blocked && !worker_begins && !worker_starts &&
-                worker_reason && !strcmp(worker_reason,DISPLAY_ATTEMPT_RETAINED));
+            assert(!accel_blocked && worker_begins==1 && worker_starts==1 && worker_clears==1);
         } else if (scenario==2) {
             worker_idle=false;
             assert(fbdev_accel_recover("mode_change")==-EIO && !worker_cursor && !accel_queued && !accel_recovered_2d);

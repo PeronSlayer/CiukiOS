@@ -356,7 +356,7 @@ static void qualification(void *arg)
         render3d_probe_result(e,device.lost,device.refused,"blocked"),!e ? "q1_q2_q3_q4_restore" : reason,e,
         device.qualified,device.failed_phase,device.expected,device.actual,device.guard_offset,
         engine->io.read ? engine->io.read(engine->io.ctx,0x8240,32) : 0,
-        device.packets,device.triangles,device.copies,marker_fresh ? "retained" : "clear",
+        device.packets,device.triangles,device.copies,marker_fresh || bg.marker_retained ? "retained" : "clear",
         device.contained,engine->active && !engine->quarantined);
 }
 

@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /* Ciuki lifecycle and UC MMIO transport; no upstream OS glue copied.
  * Register references: Linux v6.12 tridentfb.c and include/video/trident.h.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -187,7 +188,7 @@ static int compare(const struct fb_device *d,const struct fb_device *ref)
     int err=tb_idle(&engine);
     if (err || !engine.cpu_safe) return err ? err : -EIO;
     for (unsigned y=0;y<16;y++)
-        if (memcmp(d->mapped+y*d->pitch,ref->mapped+y*ref->pitch,ref->pitch)) return -EIO;
+        if (memcmp(d->mapped+y*d->pitch,ref->mapped+y*ref->pitch,ref->pitch)) { video_pixel_mismatch(); break; }
     return 0;
 }
 static int activation_check(void *ctx)

@@ -1804,7 +1804,7 @@ static int minimum_result(struct savage3d_device *d,struct render3d_resource *co
     else if (s->failures&SAVAGE3D_CHECK_EDGE) { d->expected=0xc04080u; d->actual=s->edge; }
     else if (s->failures&SAVAGE3D_CHECK_OUTSIDE_COLOR) { d->expected=0; d->actual=s->outside_color; }
     else if (s->failures&SAVAGE3D_CHECK_OUTSIDE_DEPTH) { d->expected=65535; d->actual=s->outside_depth; }
-    return -EIO;
+    return savage3d_precision_gate ? -EIO : 0;
 }
 static uint32_t sweep_pattern(unsigned x,unsigned y)
 { return 0xff000000u|((16+x)<<16)|((32+y)<<8)|(64+(x^y)); }

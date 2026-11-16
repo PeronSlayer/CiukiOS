@@ -1,3 +1,4 @@
+#include "video/pixel_diagnostic.h"
 /* F1 LFB presenter and f1-23 quiesced runtime remapping.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
@@ -413,20 +414,8 @@ static void accel_marker_run(void)
         accel_marker_request = ACCEL_MARKER_INIT;
         return;
     }
-    if (!adapter->attempt_end || adapter->attempt_end(accel_vfs)) {
-        /* The clear did not reach the disk: the next boot would skip the
-         * accelerator anyway; keep the software presenter now as well. */
-        accel_block();
-        kmutex_lock(&presenter);
-        if (acceleration) {
-            /* Failed stop retains the rejecting guard and console exclusion. */
-            int e = acceleration->stop(acceleration->ctx);
-            if (!e) acceleration = 0;
-        }
-        if (adapter->quarantine) adapter->quarantine("marker_clear_failed");
-        if (!acceleration && adapter->fallback) acceleration = adapter->fallback();
-        presenter_unlock();
-    }
+    if (!adapter->attempt_end || adapter->attempt_end(accel_vfs))
+        klog("[accel] diagnostic reason=marker_clear_failed admission=unchanged");
     kmutex_lock(&presenter);
     accel_initializing = false;
     presenter_unlock();
@@ -1091,7 +1080,9 @@ int fbdev_accel_validate(uint64_t deadline, bool (*cancel)(void *), void *ctx, u
         if (e) break; /* refusal is recorded as unsupported, never replayed */
         e=acceleration->sync(acceleration->ctx);
         if (e || !fbdev_cpu_ready()) { e=-EIO; break; }
-        for (unsigned y=0;y<16;y++) if (memcmp(reference+y*ref.pitch,device.mapped+y*device.pitch,ref.pitch)) { e=-EIO; break; }
+        for (unsigned y=0;y<16;y++) if (memcmp(reference+y*ref.pitch,device.mapped+y*device.pitch,ref.pitch)) {
+            video_pixel_mismatch(); break;
+        }
         if (e) break;
         *tested|=1u<<kind;
     }

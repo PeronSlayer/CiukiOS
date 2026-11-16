@@ -126,6 +126,12 @@ int main(int argc,char **argv)
         printf("PASS background owner tdfx3d_owner_fixture.inc %s restored and refused\n",bgqual_test);
         return 0;
     }
+    if (previous_marker || fail_marker || fail_clear) {
+        assert(!result && m.draws && !m.quarantines);
+        assert(!render3d_close(s) && !tdfx3d_owner_stop(&owner_engine));
+        assert(!live_allocs && !pins && m.locks==m.unlocks && revokes==2);
+        free(s); puts("PASS 3dfx marker persistence is diagnostic, functional admission preserved"); return 0;
+    }
     bool forced=strstr(scenario,"forced")!=0;
     bool good=forced || !strcmp(scenario,"h3-success") || !strcmp(scenario,"h5-success") || !strcmp(scenario,"h5-2dloss") || !strcmp(scenario,"h5-delayed");
     if (good) {

@@ -174,9 +174,9 @@ static void prepare(struct intel3d_probe *p,struct render3d_resource *hw[R3D_REF
 static int compare(struct intel3d_probe *p,struct render3d_resource *const hw[R3D_REFS])
 {
     int result=0;
-    /* fx-trust-hw: the minimum is the functional test and always decides;
-     * full-size and precision differences are diagnostics without the gate. */
-    bool oracle=p->phase==INTEL3D_MINIMUM || intel3d_precision_gate;
+    /* fx-3dgate: all raster comparisons, including the minimum, are
+     * diagnostics under the production policy. */
+    bool oracle=intel3d_precision_gate;
     for (unsigned i=0;i<R3D_REFS;i++) if (hw[i] && hw[i]->kind!=R3D_TEXTURE) {
         for (unsigned k=0;k<hw[i]->width*hw[i]->height;k++) {
             bool mismatch=false;

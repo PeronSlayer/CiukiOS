@@ -445,7 +445,7 @@ static void lifecycle(const char *name)
     if (!strcmp(name,"unsafe_start")) fake.after_launch_busy=true;
     fail_claim=!strcmp(name,"claim_fail"); fail_map=!strcmp(name,"map_fail"); fail_activate=!strcmp(name,"activate_fail");
     live_ops=tdfx_driver.start(&fb,0);
-    bool refuse=!strncmp(name,"bad_",4) || !strcmp(name,"unsafe_start") || fail_claim || fail_map || fail_activate;
+    bool refuse=(!strncmp(name,"bad_",4) && strcmp(name,"bad_pixels")) || !strcmp(name,"unsafe_start") || fail_claim || fail_map || fail_activate;
     if (refuse) {
         CHECK(!live_ops);
         const struct accel_ops *guard=tdfx_driver.fallback();

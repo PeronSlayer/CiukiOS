@@ -184,8 +184,8 @@ static void lifecycle(void)
     boot(); gpu[0].device=0x0525; fake.regs[M_C2CTL/4]=1;
     ops=activate_fake(); assert(ops && claims==1 && !(ops->capabilities(ops->ctx)&2u));
     assert(!attempt_end(&volume) && !runtime_stop(&engine));
-    boot(); fake.no_draw=true; assert(!activate_fake() && engine.quarantined && own_marker && !registers);
-    assert(!attempt_failed(&volume) && own_marker && !eligible(&fake.fb));
+    boot(); fake.no_draw=true; assert(activate_fake() && !engine.quarantined && own_marker && registers);
+    assert(!attempt_end(&volume) && !runtime_stop(&engine));
     boot(); fake.wedge_launch=true; assert(!activate_fake() && engine.quarantined && !engine.cpu_safe);
     assert(registers && fallback() && !engine.cpu_safe && resources[1].state==RS_ACTIVE);
     fake.wedge=false; assert(fallback() && engine.cpu_safe && engine.quarantined);
@@ -215,7 +215,7 @@ static void marker_paths(void)
     resources[0].generation++; struct matrox_io io=fake_io();
     assert(!start_with_io(&fake.fb,0,&io) && !claims && !maps);
     boot(); refuse_probe=true; assert(!activate_fake() && own_marker && !registers && revokes==2);
-    boot(); assert(activate_fake()); bad_clear=true; assert(attempt_end(&volume) && blocked && own_marker);
+    boot(); assert(activate_fake()); bad_clear=true; assert(attempt_end(&volume) && !blocked && own_marker && !engine.quarantined);
     quarantine("marker_clear_failed"); assert(!runtime_stop(&engine));
     puts("Matrox durable marker: retained legacy/own, read-only, short write, commit/close/clear failures and no I/O under presenter PASS");
 }

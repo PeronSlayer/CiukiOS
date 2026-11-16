@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /* Origin: X.Org xf86-video-nv 0b6619fec39fada995646fb95bb25e72d3c9a491,
  * src/nv_xaa.c, nv_dma.h, nv_cursor.c, nv_dac.c and nv_setup.c.
  * Native adaptation: synchronous PIO/VRAM transport, bounds and quarantine.
@@ -665,7 +666,7 @@ int nv2d_compare(struct nv2d *s)
         }
         if (!e) e=nv2d_idle(s);
         if (!e) for (unsigned y=0;y<16;y++)
-            if (memcmp(reference+y*pitch,s->fb.mapped+y*s->fb.pitch,pitch)) { e=-EIO; break; }
+            if (memcmp(reference+y*pitch,s->fb.mapped+y*s->fb.pitch,pitch)) { video_pixel_mismatch(); break; }
     }
     if (!nv2d_idle(s)) {
         for (unsigned y=0;y<16;y++) memcpy(s->fb.mapped+y*s->fb.pitch,saved+y*pitch,pitch);

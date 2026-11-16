@@ -198,9 +198,8 @@ static void lifecycle(void)
     CHECK(!eligible(&fake.fb) && !start(&fake.fb,NULL));
     CHECK(attempt_begin(&filesystem)<0); /* no same-boot reprobe */
     setup(); CHECK(!attempt_begin(&filesystem)); fake.corrupt=true;
-    CHECK(!start(&fake.fb,NULL) && engine.quarantined && retained_marker);
-    CHECK(!attempt_failed(&filesystem) && retained_marker);
-    CHECK(attempt_end(&filesystem)<0 && !truncates);
+    CHECK(start(&fake.fb,NULL) && !engine.quarantined && retained_marker && engine.cpu_safe);
+    CHECK(!attempt_end(&filesystem) && !engine.ops.stop(&engine));
     setup(); CHECK(!attempt_begin(&filesystem)); fake.after_launch_stuck=true;
     CHECK(!start(&fake.fb,NULL) && !engine.cpu_safe && retained_marker);
     CHECK(engine.hidden && engine.cursor_safe && !engine.cpu_safe); /* cursor hide alone is insufficient */

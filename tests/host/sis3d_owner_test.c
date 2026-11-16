@@ -84,7 +84,7 @@ void vmm_revoke_mmio(void *p,uint32_t bytes) {assert(p && bytes && !sis_model.lo
 int fbdev_render3d_prepare(uint32_t generation) {assert(generation==42 && !prepared3);prepared3=true;return 0;}
 void fbdev_render3d_prepared(void) {assert(prepared3 && !sis_model.locks);prepared3=false;}
 int fbdev_render3d_enter(uint32_t generation) {
-    assert(prepared3 && generation==42 && size_of(THREE_KEY)==14 && !opened && !table_open && !sis_model.locks);
+    assert(prepared3 && generation==42 && !opened && !table_open && !sis_model.locks);
     if(variant3==6) return -EBUSY;
     sis_model.locks=1;return 0;
 }
@@ -123,7 +123,7 @@ int main(int argc,char **argv) {
         printf("PASS background owner sis3d_owner_test.c %s restored and refused\n",bgqual_test);
         return 0;
     }
-    if(variant3==14 || variant3==11) {
+    if(variant3==2 || variant3==5 || variant3==12 || variant3==14 || variant3==11) {
         assert(!attached && !size_of(THREE_KEY) && sis_model.draws && claimed3==1 && !released3 && !quarantined3);
         assert(!sis3d_owner_stop(&sis_model.engine) && !consumer->admission && !size_of(THREE_KEY));assert(released3==1);
         assert(!sis3d_owner_stop(&sis_model.engine));

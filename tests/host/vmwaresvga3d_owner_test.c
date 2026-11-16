@@ -111,7 +111,7 @@ int fbdev_render3d_enter(uint32_t generation)
 void fbdev_render3d_leave(void) { assert(M.locks==1); M.locks=0; }
 static int check_2d(void *engine)
 {
-    assert(engine==&M.engine && M.locks==1 && size_of(THREE_KEY)==14);
+    assert(engine==&M.engine && M.locks==1);
     assert(!svga_model_live() && M.engine.cpu_safe);
     checks2d++;
     if (variant3==20) fail_step=step+1; /* Fail marker clear after the check. */
@@ -175,10 +175,10 @@ int main(int argc,char **argv)
         printf("PASS background owner vmwaresvga3d_owner_test.c %s restored and refused\n",bgqual_test);
         return 0;
     }
-    bool success=variant3==11 || variant3==14 || variant3==16 || variant3==17;
+    bool success=variant3==2 || variant3==5 || variant3==12 || variant3==20 || variant3==11 || variant3==14 || variant3==16 || variant3==17;
     if (success) {
         assert(checks2d==1);
-        assert(!attached && qualified_log3 && !refused_log3 && !size_of(THREE_KEY) && M.draws && M.context);
+        assert(!attached && qualified_log3 && !refused_log3 && (variant3==20 || !size_of(THREE_KEY)) && M.draws && M.context);
         assert(claimed3==1 && !released3 && !quarantined3 && !svga_model_live() && M.max_live<=VMSVGA3D_SIDS);
         assert(vmsvga3d_owner_attach(consumer,&h,42)==-EBUSY);
         struct ciuki_r3d_caps caps; render3d_backend_caps(consumer,&caps);
@@ -217,7 +217,7 @@ int main(int argc,char **argv)
         if (variant3==0) assert(!logs3 && !claimed3 && fifo_before==M.fifo_writes);
         if (variant3==1) assert(refused_log3 && strstr(last_log3,"reason=no_svga3d") && !claimed3 && fifo_before==M.fifo_writes);
         if (variant3==7 || variant3==18 || variant3==19)
-            assert(M.engine.quarantined && quarantined3 && !released3 && size_of(THREE_KEY)==14);
+            assert(M.engine.quarantined && quarantined3 && !released3);
         else assert(!claimed3 || released3==1);
         /* fx-3dquar: uncontained failures keep the marker and charge 2D;
          * a restored numeric refusal keeps 2D and clears the marker. */
@@ -227,8 +227,8 @@ int main(int argc,char **argv)
             assert(strstr(result3,"result=refused") && strstr(result3,"marker=clear contained=1 accel2d=1"));
         if (variant3==18) assert(checks2d==1);
         if (variant3==19) assert(!checks2d && M.context_destroys==1);
-        if (variant3==20) assert(checks2d==2 && !M.context && released3==1 && size_of(THREE_KEY)==14);
-        if (variant3==2) assert(!commits && size_of(THREE_KEY)==14 && strstr(last_log3,"retained_marker") &&
+        if (variant3==20) assert(checks2d==2 && !M.context && released3==1);
+        if (variant3==2) assert(!commits && strstr(last_log3,"retained_marker") &&
                                strstr(last_log3,"marker=retained"));
         if (variant3==13 || variant3==15) {
             assert(M.batches && !M.engine.quarantined && M.engine.active && !size_of(THREE_KEY));

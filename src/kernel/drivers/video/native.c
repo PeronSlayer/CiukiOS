@@ -1,3 +1,4 @@
+#include "pixel_diagnostic.h"
 /* Private native-port lifecycle, bounded polling and activation reference.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "native.h"
@@ -314,7 +315,7 @@ int video_probe_pixels(void *ctx)
         }
         if (!e) e=video_sync(s);
         if (!e) for (unsigned y=0;y<16;y++)
-            if (memcmp(reference+y*pitch,s->fb.mapped+y*s->fb.pitch,pitch)) { e=-EIO; break; }
+            if (memcmp(reference+y*pitch,s->fb.mapped+y*s->fb.pitch,pitch)) { video_pixel_mismatch(); break; }
     }
     if (!e && s->cursor_available) e=video_cursor_test(&s->ops,g_ticks+100,NULL,NULL);
     int idle=video_sync(s);

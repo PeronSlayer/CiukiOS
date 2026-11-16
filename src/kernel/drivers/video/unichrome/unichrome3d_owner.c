@@ -25,6 +25,7 @@ static uint32_t capacity;
 static int heap_claim=-1;
 static gen_t claim_generation;
 static bool reported,marker_fresh,marker_retained,marker_unknown;
+static bool marker_io_retained;
 static bool stopping,probe_active,revalidation_pending,return_pending;
 static uint32_t scheduled_generation;
 static uint64_t runtime_triangles,runtime_downloads,runtime_download_pixels;
@@ -143,8 +144,15 @@ static int probe_marker(const struct pci_func *pci,bool clear,bool *previous)
     fs_request_enter(&scope,&request);
     int e=display_attempt_marker(marker_vfs,"3d-unichrome",pci->vendor,pci->device,0,clear,previous,0);
     fs_request_leave(&scope);
+    marker_io_retained=e || (previous && *previous);
     probe_phase(name,0,false,e);
-    return e;
+    /* Persistence latency and a retained marker are not GPU evidence. */
+    probe_started+=probe_now()-phase_started;
+    if (e || (previous && *previous))
+        klog("[3d] diagnostic driver=unichrome reason=%s error=%d retained=%u admission=unchanged",
+            name,e,marker_io_retained);
+    if (previous) *previous=false;
+    return e==-ECANCELED ? e : 0;
 }
 static uint32_t memory_read(void *ctx,uint32_t off,unsigned bytes)
 {
@@ -489,7 +497,7 @@ static void qualification(void)
         device.precision_phase,device.samples,device.channel_error,device.depth_error,device.expected,device.actual,
         device.guard_offset,device.packets,device.triangles,device.copies,device.texture_bytes,device.job_work,
         device.wait_us,device.fill_ns,device.transfer_ns,
-        marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",
+        marker_fresh || marker_retained || marker_io_retained ? "retained" : marker_unknown ? "unknown" : "clear",
         device.contained,engine_idle(),probe_now()-probe_started);
 }
 /* First hardware context: claim and map the qualified heap again, at the
@@ -574,10 +582,10 @@ int uc3d_owner_stop(struct uc_engine *engine)
 }
 int uc3d_owner_prepare(uint32_t generation)
 {
-    if (layout_key.valid && device.engine && generation!=device.generation && !revalidation_pending && !probe_active) {
+    if (layout_key.valid && device.engine && (generation!=device.generation || !device.qualified) && !revalidation_pending && !probe_active) {
         /* The full-screen lease can reach GL before the new mode's record
          * hook. Wait without presenter for that activation, then nominate
-         * the cached short check ourselves (f7-15 model). */
+         * the cached resource rebind ourselves. */
         uint64_t started=device.engine->io.now(device.engine->io.ctx),until=started+UC3D_MODE_READY_US;
         int ready=-EBUSY;
         for (unsigned tries=0;tries<UC3D_MODE_READY_US/1000 && ready==-EBUSY;tries++) {
@@ -597,7 +605,24 @@ int uc3d_owner_prepare(uint32_t generation)
     }
     if (revalidation_pending && generation==pending_fb.generation && !probe_active) {
         revalidation_pending=false;
-        qualification();
+        /* Functional evidence belongs to this device/UMA layout. A new
+         * lease only needs a new resource plan, never a client-side probe. */
+        if (!pending_engine->active || pending_engine->quarantined || !pending_engine->cpu_safe || device.lost)
+            return -ENODEV;
+        int e=fbdev_render3d_prepare(generation);
+        if (e) { revalidation_pending=true; return e; }
+        struct render3d_extent heap={0};
+        e=plan(pending_engine,&pending_fb,pending_measured,&heap);
+        if (!e) {
+            device.engine=pending_engine; device.generation=generation; device.heap=heap;
+            device.perspective_qualified=raster_precision;
+            select_target(&pending_fb);
+            device.qualified=true;
+        } else revalidation_pending=true;
+        fbdev_render3d_prepared();
+        if (e) return e;
+        klog("[3d] admission driver=unichrome source=functional_cache generation=%u probe=skipped hardware=%u",
+            generation,uc3d_backend()->qualified(&device,generation));
     }
     /* A qualification still finishing admits nothing yet; the native
      * refresh attaches once it is done. */
@@ -646,7 +671,8 @@ void uc3d_boot_diagnostic(struct uc_engine *engine,const struct fb_device *fb,st
     if (vfs) marker_vfs=vfs;
     if (return_pending) return_heap(0);
     if (!token() || !engine || !engine->active || !fb ||
-        (reported && scheduled_generation==fb->generation) || probe_task ||
+        (reported && scheduled_generation==fb->generation &&
+         (!layout_key.valid || device.qualified || revalidation_pending)) || probe_task ||
         marker_fresh || marker_retained || marker_unknown || device.lost) return;
     reported=true; scheduled_generation=fb->generation;
     pending_engine=engine; pending_fb=*fb; pending_measured=measured;

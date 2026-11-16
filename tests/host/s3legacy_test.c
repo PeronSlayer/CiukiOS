@@ -307,7 +307,8 @@ static void lifecycle(const struct s3_backend *b,uint16_t id)
     setup(b,16,id); s=device(b); f.cr[0x0d]=1; CHECK(!s3_attempt_begin(&s,&vfs));
     CHECK(!s3_start(&s,&fb,0) && !launches && s.quarantined && s.cpu_safe);
     setup(b,16,id); s=device(b); corrupt=true; CHECK(!s3_attempt_begin(&s,&vfs));
-    CHECK(!s3_start(&s,&fb,0) && s.quarantined && s.cpu_safe && !marker_clears);
+    CHECK(s3_start(&s,&fb,0) && !s.quarantined && s.cpu_safe);
+    CHECK(!s3_attempt_end(&s,&vfs) && !s3_stop(&s));
     setup(b,16,id); s=device(b); f.cr[0x13]++; CHECK(!s3_attempt_begin(&s,&vfs));
     CHECK(!s3_start(&s,&fb,0) && !launches);
     setup(b,16,id); s=device(b); f.cr[0x55]=0x10; activate(&s);

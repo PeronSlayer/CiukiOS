@@ -390,7 +390,7 @@ static int attempt_end(struct vfs *vfs)
 {
     if (!prepared || !engine.active || engine.quarantined) return -EIO;
     int e=marker(vfs,true);
-    if (e) { attempt_blocked=true; decision="marker_clear_failed"; }
+    if (e) { klog("[accel] diagnostic reason=marker_clear_failed admission=unchanged"); }
     return e;
 }
 static int attempt_failed(struct vfs *vfs)
