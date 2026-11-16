@@ -12,6 +12,8 @@
 #include <ciuki/storage.h>
 #include <ciuki/usb.h>
 #include <ciuki/media_events.h>
+#include "media_network.h"
+#pragma weak np_volume
 
 static int media_fs_name(const char *a,const char *b) { while (*a && *a==*b) { a++; b++; } return *a==*b; }
 /* fx-17b: the floppy platform is optional (no FDC, host tests). */
@@ -408,6 +410,8 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
             }
             vfs_unlock(&s->vfs);
         }
+        if (e==-ENOENT && s && s->ready && s->vfs.network && np_volume)
+            e=media_network_space(s->vfs.network,security_subject_credential(subject),d,&sp);
         return e ? e : copy_to_user(address,&sp,bytes);
     }
     if (op==MEDIA_GET_VOLUME) {

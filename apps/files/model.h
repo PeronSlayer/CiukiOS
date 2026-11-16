@@ -27,6 +27,7 @@
 enum fm_type { FM_FILE, FM_DIR, FM_OTHER };
 enum fm_kind { FM_KIND_FOLDER, FM_KIND_TEXT, FM_KIND_APP, FM_KIND_IMAGE, FM_KIND_AUDIO, FM_KIND_SCRIPT, FM_KIND_FILE };
 enum { FM_TIME_CREATED = 1u, FM_TIME_ACCESSED = 2u };
+#define FM_ATTR_VIEW 0x80000000u /* enumeration/GET metadata, never set on FAT */
 struct fm_meta {
     enum fm_type type;
     uint64_t size, ino;
@@ -43,7 +44,8 @@ struct fm_meta {
 /* bin: 0, or index + 1 of the entry's record in fm_model.bin (G2: the Recycle
  * Bin view lists stored items under their stored names; the record has the
  * original name, location and deletion date). */
-struct fm_entry { char name[FM_NAME]; struct fm_meta meta; unsigned selected; uint32_t bin; unsigned result, registered; char registered_type[80]; int icon_x, icon_y, icon_placed;
+struct fm_entry { char name[FM_NAME]; struct fm_meta meta; unsigned selected; uint32_t bin; unsigned result, registered; char registered_type[260]; int icon_x, icon_y, icon_placed;
+    uint64_t volume_total, volume_free; unsigned volume_known;
     uint32_t shell; /* fx-explorer: 0, or index + 1 of its fm_model.shell namespace item */
     int small_x, small_y, small_placed; /* fx-explorer: Small Icons position, separate from Large Icons */ };
 typedef int (*fm_emit)(const char *, const struct fm_meta *, void *);
@@ -138,6 +140,7 @@ struct fm_model {
     struct rb_item *bin; unsigned bin_count; uint32_t fixed;
     struct fm_search_query query;
     int searching, search_incomplete, search_error;
+    int mutation_done; /* last create/rename committed before a refresh/journal error */
     char (*result_paths)[FM_PATH]; unsigned result_count;
     uint32_t clipboard_sequence;
     uint32_t drive_slots; /* fx-17b: drives listed in Computer without a medium (floppies) */
@@ -245,6 +248,8 @@ void fm_select_none(struct fm_model *);
 int fm_select_name(struct fm_model *, const char *, int add);
 unsigned fm_selected(const struct fm_model *, uint64_t *bytes);
 int fm_find(struct fm_model *, unsigned, uint64_t now);
+int fm_find_display(struct fm_model *, unsigned, uint64_t,
+                    const char *(*)(void *, unsigned), void *);
 int fm_clipboard(struct fm_model *, int cut);
 void fm_clipboard_clear(struct fm_model *);
 int fm_clipboard_consume(struct fm_model *);
@@ -285,6 +290,8 @@ unsigned fm_drop_effect(int source_volume, int target_volume, unsigned keys, uns
  * still select copy/move/link. Directory and mixed selections use drive rules. */
 unsigned fm_drop_items_effect(char *const *paths, const char *types, unsigned count,
                               int target_volume, unsigned keys, unsigned allowed);
+unsigned fm_drop_paths_effect(char *const *, const char *, unsigned,
+                              const char *, unsigned, unsigned);
 /* Whether dropping these sources into the destination folder can do
  * anything with this effect: -EINVAL for a folder into itself or a
  * descendant, -EEXIST for a move into the folder that already holds every

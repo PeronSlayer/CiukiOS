@@ -28,4 +28,6 @@ void du_clip_observe(uint32_t);
 uint32_t du_clip_observed(void);
 int du_system_clipboard_text_set(const char *, size_t);
 const char *du_system_clipboard_text_get(void);
+/* Status of the last text retrieval; distinguishes valid empty text. */
+int du_system_clipboard_text_error(void);
 #endif

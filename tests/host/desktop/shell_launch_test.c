@@ -2799,6 +2799,9 @@ int ciuki_display_query(struct ciuki_display_info *i)
     if (!startup_display_enabled) return -ENOSYS;
     *i=startup_display_info; return 0;
 }
+/* No recovery provider is installed in this startup/launcher fixture. */
+int ciuki_display_recovery_query(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
+int ciuki_display_recovery_retry(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
 int ciuki_display_set_refresh(uint16_t id,uint32_t rate) { (void)rate;return ciuki_display_set(id); }
 int ciuki_display_set(uint16_t id)
 {

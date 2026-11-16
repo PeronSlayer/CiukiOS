@@ -271,6 +271,8 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/fbdev.c',
             'core/devices.c',
             'core/display.c',
+            'core/display_present.c',
+            'vm/biosvm.c',
             'core/hardware_check.c',
             'core/hardware_check_model.c',
             'proc/syscalls_desktop.c',

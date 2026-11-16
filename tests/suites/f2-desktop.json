@@ -5385,10 +5385,43 @@
             {
               "events": [
                 {
-                  "type": "rel",
+                  "type": "key",
                   "data": {
-                    "axis": "x",
-                    "value": 0
+                    "down": true,
+                    "key": {
+                      "type": "qcode",
+                      "data": "down"
+                    }
+                  }
+                },
+                {
+                  "type": "key",
+                  "data": {
+                    "down": false,
+                    "key": {
+                      "type": "qcode",
+                      "data": "down"
+                    }
+                  }
+                },
+                {
+                  "type": "key",
+                  "data": {
+                    "down": true,
+                    "key": {
+                      "type": "qcode",
+                      "data": "ret"
+                    }
+                  }
+                },
+                {
+                  "type": "key",
+                  "data": {
+                    "down": false,
+                    "key": {
+                      "type": "qcode",
+                      "data": "ret"
+                    }
                   }
                 }
               ],

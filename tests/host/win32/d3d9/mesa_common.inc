@@ -11,6 +11,23 @@
 #define D3D_TRIANGLES model.gpu.triangles
 #endif
 void d3d_native_lease(int available) { model.no_lease=!available; }
+unsigned d3d_native_driver(void) { return D3D_DRIVER_ID; }
+void d3d_native_check_legacy(unsigned frame) {
+    if(D3D_DRIVER_ID!=1 && D3D_DRIVER_ID!=3 && D3D_DRIVER_ID!=6)return;
+    GLint saved=0;w32_glGetIntegerv(0x84e0 /* GL_ACTIVE_TEXTURE_ARB */,&saved);
+    unsigned enabled=frame==7?0:frame==6?2:(frame==1 || frame==2)?3:1;
+    unsigned mode=frame==3?GL_REPLACE:frame==4?GL_ADD:frame==5?GL_DECAL:GL_MODULATE;
+    for(unsigned unit=0;unit<2;unit++) {
+        w32_glActiveTextureARB(GL_TEXTURE0_ARB+unit);
+        assert(!!w32_glIsEnabled(GL_TEXTURE_2D)==!!(enabled&(1u<<unit)));
+        if(enabled&(1u<<unit)) {
+            GLint actual=0;w32_glGetTexEnviv(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,&actual);
+            assert((unsigned)actual==mode);
+        }
+    }
+    w32_glActiveTextureARB(saved);assert(!w32_glGetError());
+    printf("PASS legacy GL environments frame=%u enabled=%x mode=%x\n",frame,enabled,mode);
+}
 void d3d_native_caps_only(void) { assert(!model.opens && !model.service->drm && !model.service->next_handle); }
 static unsigned scene_errors;
 static int native_s3tc;
@@ -40,6 +57,15 @@ static void capability_guard(void) {
     assert(!w32_gl_present_source(dc,GL_BACK) && !model.opens);
     const char *extensions=(const char *)w32_glGetString(GL_EXTENSIONS);
     assert(extensions);
+    int combine=has_extension(extensions,"GL_ARB_texture_env_combine") ||
+        has_extension(extensions,"GL_EXT_texture_env_combine") || has_extension(extensions,"GL_NV_texture_env_combine4");
+    int add=has_extension(extensions,"GL_ARB_texture_env_add") || has_extension(extensions,"GL_EXT_texture_env_add");
+    GLint units=0;w32_glGetIntegerv(0x84e2 /* GL_MAX_TEXTURE_UNITS_ARB */,&units);
+    printf("D3D_MESA renderer=%s version=%s units=%d combine=%d add=%d\n",
+        w32_glGetString(GL_RENDERER),w32_glGetString(GL_VERSION),units,combine,add);
+    if(D3D_DRIVER_ID==1 || D3D_DRIVER_ID==3 || D3D_DRIVER_ID==6)
+        assert(!combine && units==2 && add==(D3D_DRIVER_ID!=3));
+    else assert(combine && units==2);
     native_s3tc=has_extension(extensions,"GL_EXT_texture_compression_s3tc") ||
         has_extension(extensions,"GL_S3_s3tc");
     printf("D3D_MESA native_S3TC=%d\n",native_s3tc);

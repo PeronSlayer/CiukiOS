@@ -79,7 +79,7 @@ class MigrationTests(unittest.TestCase):
         cls.work = Path(cls.temporary.name)
         cls.base = cls.work / 'installed.img'
         with cls.base.open('wb') as stream:
-            stream.truncate(40 * 1024 * 1024)
+            stream.truncate(getattr(cls, 'fixture_mib', 40) * 1024 * 1024)
         run('mkfs.fat', '--invariant', '-F', '32', '-S', '512', '-s', '1', '-f', '2', '-n', 'CIUKIOS', cls.base)
         made = set()
 

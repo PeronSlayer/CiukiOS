@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * G7 criteria use the existing modal controls; Next Page keeps edits. */
+ * Shared criteria builder for the retained tabbed Find window. */
 static void find_text(char *out, size_t size, const struct du_dialog *d, unsigned index)
 { snprintf(out, size, "%s", d->items[index].text); }
 /* fx-explorer: "Of type" lists the registered types like Windows 98's Find:
@@ -81,7 +81,7 @@ static int find_accept(struct du_ui *u, int button, void *ctx)
         if (!a->find_edit.size_mode) a->find_edit.size_mode = 1;
         invalid |= !!fm_search_size(a->find_size, &a->find_edit.size_bytes);
     }
-    if (invalid) { snprintf(d->title, sizeof(d->title), _("Find - Check dates (YYYY-MM-DD) and size (KiB)")); u->dirty = 1; return 1; }
+    if (invalid) { snprintf(d->title, sizeof(d->title), "%s",ciuki_intl_language()==CIUKI_LANG_IT ? _("Find - Check dates (DD/MM/YYYY) and size (KiB)") : _("Find - Check dates (YYYY-MM-DD) and size (KiB)")); u->dirty = 1; return 1; }
     return 0;
 }
 static void find_pair(struct files_app *a, unsigned index, const char *label, const char *text, int y)
@@ -107,8 +107,8 @@ static void find_dialog(struct files_app *a)
         find_pair(a, 7, _("&Look in (folder, drive or Computer):"), a->find_edit.look_in, 148);
         bin_control(a, 9, DU_CHECKBOX, _("Include &subfolders"), 16, 210, w-32, 24)->value = (uint8_t)a->find_edit.recursive;
     } else if (a->find_page == 1) {
-        find_pair(a, 3, _("&From (YYYY-MM-DD, inclusive):"), a->find_from, 36);
-        find_pair(a, 5, _("&Through (YYYY-MM-DD, inclusive):"), a->find_to, 84);
+        find_pair(a, 3, ciuki_intl_language()==CIUKI_LANG_IT ? _("&From (DD/MM/YYYY, inclusive):") : _("&From (YYYY-MM-DD, inclusive):"), a->find_from, 36);
+        find_pair(a, 5, ciuki_intl_language()==CIUKI_LANG_IT ? _("&Through (DD/MM/YYYY, inclusive):") : _("&Through (YYYY-MM-DD, inclusive):"), a->find_to, 84);
         bin_control(a, 7, DU_LABEL, _("Leave either date empty for no limit."), 16, 132, w-32, 20);
         static const char *const dates[]={N_("&Modified"),N_("&Created"),N_("Last &accessed")};
         int column=(w-32)/3;
@@ -147,7 +147,7 @@ static void find_stop(struct files_app *a)
     snprintf(a->note, sizeof(a->note), _("Search stopped. Previous results retained."));
     files_update(a);
 }
-void files_find(struct files_app *a)
+static void find_criteria_dialog(struct files_app *a)
 {
     if (a->find_running) { find_stop(a); return; }
     if (a->loading) { a->find_initial = 1; return; }
@@ -160,4 +160,88 @@ void files_find(struct files_app *a)
     if (!a->model.searching) fm_display_path(a->find_edit.look_in, fm_is_recycle(a->model.path) || fm_is_namespace(a->model.path) ? FM_COMPUTER : a->model.path);
     if (!a->type_catalog && !a->reading) (void)scan_submit(a, SCAN_TYPES, NULL, 0);   /* the Of type list */
     a->find_page = 0; find_dialog(a);
+}
+
+/* The dedicated Find window retains criteria above its ordinary results list.
+ * The form builder is shared with property/dialog fixtures, but its controls
+ * here are ordinary modeless widgets. Reuse the hidden Links/Web slots: no
+ * global widget or memory limit changes are needed. */
+static struct du_widget *find_control(struct files_app *a,unsigned index)
+{ return W(a,index<15 ? W_LINK0+(int)index-3 : W_WEB_NAME+(int)index-15); }
+static void find_panel_build(struct files_app *a,int initial)
+{
+    struct du_ui *real=a->ui;
+    a->find_form->canvas.width=a->width-120; a->find_form->canvas.height=a->height;
+    a->ui=a->find_form; int width=a->width; a->width-=120;
+    if (initial) find_criteria_dialog(a); else find_dialog(a);
+    a->width=width; a->ui=real; a->find_panel_dirty=1;
+}
+static int find_panel_save(struct files_app *a,int validate)
+{
+    struct du_dialog *d=&a->find_form->dialog;
+    for (unsigned i=3;i<d->count;i++) {
+        struct du_rect box=d->items[i].box; d->items[i]=*find_control(a,i); d->items[i].box=box;
+    }
+    int invalid=find_accept(a->find_form,validate ? 0 : 2,a);
+    if (invalid) snprintf(a->note,sizeof(a->note),"%s",d->title);
+    return invalid;
+}
+static void find_panel_layout(struct files_app *a)
+{
+    struct du_ui *u=a->ui; struct du_dialog *d=&a->find_form->dialog;
+    if (a->find_form->canvas.width!=a->width-120) { find_panel_save(a,0); find_panel_build(a,0); }
+    for (unsigned i=0;i<u->count;i++) u->widgets[i].hidden=1;
+    struct du_widget *tabs=W(a,W_WEB_INFO);
+    a->find_tabs[0]=(struct du_item){.text={_("Name & Location")}};
+    a->find_tabs[1]=(struct du_item){.text={_("Date")}};
+    a->find_tabs[2]=(struct du_item){.text={_("Advanced")}};
+    *tabs=(struct du_widget){.id=W_WEB_INFO,.kind=DU_TABS,.box={6,24,a->width-12,DU_TAB_H},.items=a->find_tabs,.count=3,.active=(unsigned)a->find_page};
+    for (unsigned i=3;i<d->count;i++) {
+        struct du_widget *w=find_control(a,i); int id=w->id;
+        if (a->find_panel_dirty) { *w=d->items[i]; w->id=id; }
+        w->hidden=0;
+        w->box=d->items[i].box; w->box.x-=d->box.x-6; w->box.y-=d->box.y-20;
+    }
+    struct du_widget *now=W(a,W_LINK_MORE), *stop=W(a,W_LINKS_LABEL);
+    *now=(struct du_widget){.id=W_LINK_MORE,.kind=DU_BUTTON,.box={a->width-112,60,100,26},.def=1,.disabled=(uint8_t)a->find_running};
+    *stop=(struct du_widget){.id=W_LINKS_LABEL,.kind=DU_BUTTON,.box={a->width-112,94,100,26},.disabled=(uint8_t)!a->find_running};
+    du_set_text(now,_("&Find Now")); du_set_text(stop,C_("menu:files-findwin","&Stop Search"));
+    int panel=284, bottom=a->height-STATUS_H-1;
+    struct du_widget *list=W(a,W_LIST); list->hidden=0; list->box=(struct du_rect){0,panel,a->width,bottom-panel};
+    struct du_widget *status=W(a,W_STATUS); status->hidden=0; status->box=(struct du_rect){0,bottom,a->width,STATUS_H};
+    a->find_panel_dirty=0; u->dirty=1;
+}
+static int find_panel_event(struct files_app *a,const struct du_event *e)
+{
+    if (!a->find_window || !a->find_form) return 0;
+    if (e->type==DU_EV_SELECT && e->id==W_WEB_INFO && e->index>=0 && e->index<3) {
+        find_panel_save(a,0); a->find_page=e->index; find_panel_build(a,0); files_update(a); return 1;
+    }
+    if (e->type==DU_EV_ACTIVATE && e->id==W_LINK_MORE) {
+        if (a->find_running || find_panel_save(a,1)) { files_update(a); return 1; }
+        a->note[0]=0;
+        int e=scan_submit(a,SCAN_SEARCH,NULL,0);
+        if (e) error_box(a,_("Find"),_("Cannot start the search:"),e);
+        return 1;
+    }
+    if (e->type==DU_EV_ACTIVATE && e->id==W_LINKS_LABEL) { if (a->find_running) find_stop(a); return 1; }
+    return 0;
+}
+void files_find(struct files_app *a)
+{
+    if (a->find_running) { find_stop(a); return; }
+    if (a->loading) { a->find_initial=1; return; }
+    if (du_dialog_id(a->ui) || a->job_active) return;
+    if (!a->find_window && a->spawn) {
+        char argument[FM_PATH+6]; snprintf(argument,sizeof(argument),"find:%s",a->model.searching ? a->model.query.look_in : a->model.path);
+        char *argv[]={"files",argument,NULL}; int e=spawn(a,"/Programs/files",argv);
+        if (e<0) files_launch_failed(a,e);
+        return;
+    }
+    if (!a->find_form) {
+        a->find_form=calloc(1,sizeof(*a->find_form)); if (!a->find_form) { error_box(a,_("Find"),_("Cannot start the search:"),-ENOMEM); return; }
+        du_init(a->find_form,a->ui->canvas.pixels,a->width-120,a->height);
+        find_panel_build(a,1);
+    }
+    a->find_window=1; files_update(a); du_focus(a->ui,find_control(a,4)->id);
 }

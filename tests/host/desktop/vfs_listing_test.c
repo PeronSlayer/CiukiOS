@@ -12,7 +12,7 @@
 #include <string.h>
 static DIR stream;
 static struct dirent record;
-static unsigned stats, opens, reads, closes, emitted, classified, directories;
+static unsigned stats, opens, reads, closes, emitted, classified, directories, views;
 DIR *test_opendir(const char *path) { assert(!strcmp(path,"/media")); stream.at=0; return &stream; }
 struct dirent *test_readdir(DIR *dir)
 {
@@ -22,6 +22,7 @@ struct dirent *test_readdir(DIR *dir)
     if (i) snprintf(record.d_name,sizeof(record.d_name),"file%u",i);
     else strcpy(record.d_name,"Folder");
     record.d_type=i ? DT_REG : DT_DIR; record.d_ino=i+1;
+    record.d_flags=i<2 ? CIUKI_DIRENT_VIEW : 0;
     record.d_size=i ? 100 : 0; record.d_mtime=1792100000;
     return &record;
 }
@@ -55,6 +56,8 @@ static int collect_metadata(const char *name,const struct fm_meta *meta,void *ct
 {
     (void)ctx; emitted++;
     assert(meta->modified==1792100000);
+    int view=!strcmp(name,"Folder") || !strcmp(name,"file1");
+    assert(!!(meta->attributes & FM_ATTR_VIEW)==view); views+=(unsigned)view;
     if (!strcmp(name,"Folder")) { assert(meta->type==FM_DIR && !meta->size); directories++; }
     else assert(meta->type==FM_FILE && meta->size==100);
     classified+=!!meta->exec; return 0;
@@ -63,10 +66,10 @@ int main(void)
 {
     const struct fm_vfs *fs=fm_native_vfs();
     assert(!fs->list(fs->ctx,"/media",FM_LIST_NAMES_ONLY,collect_metadata,NULL));
-    assert(emitted==132 && directories==1 && !stats && !opens && !reads && !closes && !classified);
-    emitted=directories=0;
+    assert(emitted==132 && directories==1 && views==2 && !stats && !opens && !reads && !closes && !classified);
+    emitted=directories=views=0;
     assert(!fs->list(fs->ctx,"/media",FM_LIST_SNIFF,collect_metadata,NULL));
-    assert(emitted==132 && directories==1 && stats==132 && opens==128 && reads==128 && closes==128 && classified==128);
+    assert(emitted==132 && directories==1 && views==2 && stats==132 && opens==128 && reads==128 && closes==128 && classified==128);
     puts("PASS F2-79 native VFS: dirent type/size/mtime, cheap listing zero stat/open/read, explicit SNIFF mode retains stat and 128 ELF sniffs");
     return 0;
 }

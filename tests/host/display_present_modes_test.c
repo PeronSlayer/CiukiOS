@@ -76,6 +76,23 @@ static void finish_probe(void)
 #ifndef DISPLAY_MODE_TEST_MAIN
 #define DISPLAY_MODE_TEST_MAIN main
 #endif
+static unsigned init_waits;
+static bool init_stuck;
+static void finish_lease_init(void)
+{
+    assert(render3d_mode_waiting && !changing && !presenter.owner);
+    init_waits++;
+    if (!init_stuck && init_waits==5) { accel_initializing=false; probe_sleep=NULL; }
+}
+static bool retire_quarantine;
+static void retire_during_init(void)
+{
+    assert(render3d_mode_waiting && !changing && !presenter.owner);
+    struct resource *r=&resources[fbdev_get()->handle];
+    if (retire_quarantine) r->state=RS_QUARANTINED;
+    else r->generation++;
+    accel_initializing=false;probe_sleep=NULL;
+}
 int DISPLAY_MODE_TEST_MAIN(void)
 {
     fixture(); is_supersavage=native_supported=prepare_failure=true;
@@ -128,6 +145,148 @@ int DISPLAY_MODE_TEST_MAIN(void)
     a.action=W32_DISPLAY_REVOKE;
     assert(!w32_display_call(&thread,&a) && !a.error && a.result && !display_present_active() && !suspended);
     assert(switches==2 && called[1]==0x118 && fbdev_get()->mode_id==0x118 && native_begins==1);
+    /* boot38: firmware 640x480x16 lease, asynchronous engine restart, then
+     * the launcher dialog takes focus before that restart has completed. */
+    for (unsigned stuck=0;stuck<2;stuck++) {
+        fixture(); is_supersavage=native_supported=true; native_begin_error=-EOPNOTSUPP;
+        desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
+        struct ciuki_w32_display_args hl={.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x111,
+            .surface={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565}};
+        assert(!w32_display_call(&thread,&hl) && !hl.error);
+        accel_initializing=true; init_waits=0; init_stuck=stuck; probe_sleep=finish_lease_init;
+        hl.action=W32_DISPLAY_REVOKE;
+        assert(!w32_display_call(&thread,&hl));
+        if (stuck) {
+            assert(hl.error==EIO && init_waits==5000 && display_present_active() && suspended);
+            struct ciuki_w32_display_args frame=hl; frame.action=W32_DISPLAY_FRAME;
+            assert(!w32_display_call(&thread,&frame) && frame.error==EACCES);
+            /* No stale-token EACCES: the same invalidated tuple still owns
+             * recovery. Early calls do no hardware work. */
+            assert(!w32_display_call(&thread,&hl) && hl.error==EAGAIN && init_waits==5000);
+            accel_initializing=false; probe_sleep=NULL; g_ticks+=50;
+            assert(!w32_display_call(&thread,&hl));
+        } else assert(init_waits==5);
+        assert(!hl.error && !display_present_active() && !suspended && fbdev_get()->mode_id==0x118);
+        assert(!w32_display_call(&thread,&hl) && !hl.error); /* idempotent completed revoke */
+    }
+    puts("PASS fx-hlhang firmware lease/dialog restore waits for accelerator; timed-out recovery retains tuple, rejects frames, backs off and restores desktop");
+    /* Recovery uses the real display/presenter/fbdev path, with only the
+     * firmware response injected. All mode sets assert the writer is stopped. */
+    for (unsigned failure=0;failure<4;failure++) {
+        fixture(); desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
+        struct ciuki_w32_display_args held={.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x111,
+            .surface={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565}};
+        assert(!w32_display_call(&thread,&held) && !held.error);
+        /* A deeper safe mode must be preferred even when listed later. */
+        g_boot.display.mode_count=3;
+        g_boot.display.modes[2]=g_boot.display.modes[1];
+        g_boot.display.modes[2].id=0x112; g_boot.display.modes[2].bpp=32;
+        g_boot.display.modes[2].pitch=2576;
+        fail_desktop_only=true;
+        if (failure>=1) fail_safe_only=true;
+        if (failure==2) text_error=-EIO;
+        if (failure==3) { accel_initializing=true; init_waits=0; init_stuck=true; probe_sleep=finish_lease_init; }
+        held.action=W32_DISPLAY_REVOKE;
+        assert(!w32_display_call(&thread,&held) && held.error);
+        g_ticks+=50; assert(!w32_display_call(&thread,&held) && held.error);
+        g_ticks+=100; assert(!w32_display_call(&thread,&held));
+        struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
+        assert(!display_recovery_query(&q) && q.desktop_mode==0x118);
+        if (!failure) {
+            assert(!held.error && q.state==CIUKI_DISPLAY_RECOVERY_SAFE && q.current_mode==0x112);
+            assert(fbdev_get()->present && fbdev_get()->width==640 && fbdev_get()->bpp==32 && !text_calls);
+        } else if (failure==1) {
+            assert(!held.error && q.state==CIUKI_DISPLAY_RECOVERY_TEXT && q.current_mode==3 && text_calls==1);
+            assert(!fbdev_get()->present && !awaiting_frame);
+        } else {
+            assert(held.error && q.state==CIUKI_DISPLAY_RECOVERY_BLOCKED && suspended && display_present_active());
+            if (failure==3) assert(init_waits==20000 && !text_calls && switches==1);
+            fail_desktop_only=fail_safe_only=false; text_error=0; accel_initializing=false; probe_sleep=NULL;
+            g_ticks+=1000; display_present_poll();
+            assert(!display_present_active() && !suspended && fbdev_get()->mode_id==0x118);
+        }
+        assert(!display_present_active() && !suspended);
+        assert(!w32_display_call(&thread,&held) && !held.error); /* exact retired tuple */
+        /* Retry must require desktop authority and restore the saved mode. */
+        struct trap_frame tf={.ebx=CIUKI_DISPLAY_RECOVERY_RETRY,.ecx=0};
+        memcpy(user,&q,8); current=&other;
+        assert(display_syscall(&tf)==-EPERM); current=&desktop;
+        fail_desktop_only=fail_safe_only=false;
+        assert(!display_syscall(&tf)); memcpy(&q,user,sizeof(q));
+        assert(q.state==CIUKI_DISPLAY_RECOVERY_NORMAL && fbdev_get()->present && fbdev_get()->mode_id==0x118);
+        assert(!suspended);
+    }
+    /* Failed deepest 640x480 continues to 800x600 at the same depth,
+     * ahead of the lower-depth 640x480 that appeared earlier in inventory. */
+    fixture(); desktop.state=PROC_LIVE; suspended=true;
+    g_boot.display.mode_count=4;
+    g_boot.display.modes[2]=(struct ciuki_boot_display_mode){0x112,640,480,32,2576,1,0};
+    g_boot.display.modes[3]=(struct ciuki_boot_display_mode){0x115,800,600,32,3216,1,0};
+    fail_desktop_only=true;fail_selected_mode=0x112;
+    assert(!display_recover_for_present(&desktop,0x118));
+    assert(switches==3 && called[0]==0x118 && called[1]==0x112 && called[2]==0x115);
+    assert(fbdev_get()->width==800 && fbdev_get()->height==600 && fbdev_get()->bpp==32);
+    /* A Retry that cannot stop a writer keeps grants suspended; the kernel
+     * watchdog later completes it without a new user request or stale tuple. */
+    fail_desktop_only=false;accel_initializing=true;init_waits=0;init_stuck=true;probe_sleep=finish_lease_init;
+    struct ciuki_display_recovery retry={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(retry)};
+    memcpy(user,&retry,8);struct trap_frame rt={.ebx=CIUKI_DISPLAY_RECOVERY_RETRY};
+    assert(display_syscall(&rt)==-EBUSY); /* the direct fixture still owns its suspend */
+    suspended=false;
+    assert(display_syscall(&rt)==-ETIMEDOUT && suspended && recovery_retry_pending);
+    accel_initializing=false;probe_sleep=NULL;g_ticks+=1000;display_watchdog_poll();
+    assert(!suspended && !recovery_retry_pending && fbdev_get()->mode_id==0x118);
+    /* A non-linear inventory entry is never probed as a graphical fallback. */
+    fixture(); desktop.state=PROC_LIVE;suspended=true;fail_desktop_only=true;
+    g_boot.display.modes[1].linear=0;
+    assert(!display_recover_for_present(&desktop,0x118) && switches==1 && text_calls==1);
+    fixture(); desktop.state=PROC_LIVE; suspended=true;
+    assert(!display_recover_for_present(&desktop,0x118) && switches==1);
+    /* The final firmware attempt is mandatory even for the current layout. */
+    assert(!display_recover_for_present(&desktop,0x118) && switches==2);
+    /* Quarantine is never turned into a recovery-owned framebuffer. */
+    resources[fbdev_get()->handle].state=RS_QUARANTINED;
+    assert(display_recover_for_present(&desktop,0x118)==-EBUSY && switches==2 && !text_calls);
+    suspended=false;
+    for (unsigned changed_owner=0;changed_owner<2;changed_owner++) {
+        fixture();desktop.state=PROC_LIVE;suspended=true;fail_desktop_only=fail_safe_only=true;text_error=-EIO;
+        assert(display_recover_for_present(&desktop,0x118)==-EIO && !fbdev_get()->present);
+        unsigned before_switches=switches;
+        retire_quarantine=changed_owner;accel_initializing=true;probe_sleep=retire_during_init;
+        assert(display_recover_for_present(&desktop,0x118)==-EBUSY && switches==before_switches);
+        assert(!probe_sleep && !accel_initializing);suspended=false;
+    }
+    puts("PASS fx-displayfallback: real tuple, firmware desktop, deepest safe mode, verified text, Retry authority, blocked firmware, stalled writer and quarantine");
+    for(unsigned fault=0;fault<4;fault++) {
+        fixture();desktop.state=PROC_LIVE;suspended=true;adapter=&reset_driver;
+        if(fault==0) fail_desktop_only=true;
+        if(fault==1) prepare_failure=true; /* quarantined firmware boundary */
+        if(fault==2) { fail_desktop_only=fail_safe_only=true;hardware_reset_error=-EIO; }
+        if(fault==3) {
+            acceleration=&test_acceleration;accel_ports_owned=true;
+            accel_stop_error=-EIO;accel_safe=false; /* admission needs reset first */
+        }
+        reset_repairs=true;
+        assert(!display_recover_for_present(&desktop,0x118) && hardware_reset_calls==1);
+        assert(!accel_ports_owned && !acceleration);
+        if(fault==2) assert(recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && text_calls==1 && !fbdev_get()->present);
+        else assert(recovery.state==CIUKI_DISPLAY_RECOVERY_NORMAL && !text_calls && fbdev_get()->present && fbdev_get()->mode_id==0x118);
+        if(fault==0) assert(switches==2); /* reset precedes safe modes/text */
+    }
+    fixture();desktop.state=PROC_LIVE;suspended=true;adapter=&reset_driver;
+    acceleration=&test_acceleration;accel_ports_owned=true;accel_safe=false;
+    accel_stop_error=-EIO;hardware_reset_error=-EIO;
+    assert(display_recover_for_present(&desktop,0x118)==-EIO && !switches && !text_calls && hardware_reset_calls==1);
+    assert(acceleration==&test_acceleration && !fbdev_cpu_ready());
+    fixture();desktop.state=PROC_LIVE;suspended=true;adapter=&reset_driver;
+    acceleration=&test_acceleration;accel_ports_owned=true;accel_safe=false;
+    accel_stop_error=-EIO;broker_reset_error=-EIO;
+    assert(display_recover_for_present(&desktop,0x118)==-EIO && hardware_reset_calls==1);
+    assert(!changing && !switching && !acceleration && !fbdev_get()->present);
+    fixture();desktop.state=PROC_LIVE;suspended=true;adapter=&reset_driver;
+    acceleration=&test_acceleration;accel_ports_owned=true;accel_stop_error=-EBUSY;
+    assert(display_recover_for_present(&desktop,0x118)==-EBUSY && !hardware_reset_calls && !switches);
+    puts("PASS fx-savagereset: reset before firmware retry, quarantined firmware recovery, failed safe reset to text, unsafe hang containment and busy-owner refusal");
     /* fx-selftest2: the self-test's lease transaction without a client runs
      * the same suspend, delegated mode set, restore, resume and repaint request. */
     fixture(); is_supersavage=native_supported=prepare_failure=true;

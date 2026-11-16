@@ -15,6 +15,7 @@ group_native_layout() {
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_inventory.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_contract.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_readers.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_matrix_runner.py"
     # fx-layout-exec: the kernel executor on the installed-system fixture.
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_executor.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_payloads.py"
@@ -156,6 +157,7 @@ python3 -B "$root/tests/host/test_chipshiqv.py"
 python3 -B "$root/tests/host/test_display_commands.py"
 python3 -B "$root/tests/host/test_display_driver_names.py"
 python3 -B "$root/tests/host/test_savage_family.py"
+python3 -B "$root/tests/host/test_savage_reset.py"
 python3 -B "$root/tests/host/test_render3d.py"
 python3 -B "$root/tests/host/test_mesa_savage.py"
 python3 -B "$root/tests/host/test_mesa_wgl.py"
@@ -179,6 +181,7 @@ python3 -B "$root/tests/host/test_sis3d.py"
 python3 -B "$root/tests/host/test_sis3d_h1.py"
 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py
 python3 -B "$root/tests/host/test_presenter_display.py"
+python3 -B "$root/tests/host/test_display_fallback.py"
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_kernel_switch
 python3 -B "$root/tests/host/test_edid.py"
 python3 -B "$root/tests/host/test_edid.py" --loader

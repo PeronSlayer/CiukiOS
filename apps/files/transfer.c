@@ -108,7 +108,7 @@ int fm_drag_save(const struct fm_vfs *fs, char *const *paths, const char *types,
     for (unsigned i = 0; i < count && !r; i++) {
         size_t n = strlen(paths[i]);
         if (paths[i][0] != '/' || n >= FM_PATH || strchr(paths[i], '\n') || strchr(paths[i], '\r')) { r = -EINVAL; break; }
-        char type = types && types[i] == 'D' ? 'D' : 'F';
+        char type = types && types[i] == 'D' ? 'D' : types && types[i]=='S' ? 'S' : 'F';
         r = write_all(fs, fd, &type, 1);
         if (!r) r = write_all(fs, fd, paths[i], (unsigned)n);
         if (!r) r = write_all(fs, fd, "\n", 1);
@@ -142,7 +142,7 @@ int fm_drag_load(const struct fm_vfs *fs, char ***out, char **out_types, unsigne
         line[used] = 0;
         if (!lines++) { if (strcmp(line, "X")) { r = -EINVAL; break; } }
         else {
-            if ((line[0] != 'D' && line[0] != 'F') || line[1] != '/' || count >= FM_ENTRIES) { r = -EINVAL; break; }
+            if ((line[0] != 'D' && line[0] != 'F' && line[0]!='S') || line[1] != '/' || count >= FM_ENTRIES) { r = -EINVAL; break; }
             char **p = realloc(paths, (count + 1) * sizeof(*p));
             if (!p) { r = -ENOMEM; break; } paths = p;
             char *t = realloc(types, count + 1);

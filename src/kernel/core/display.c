@@ -14,6 +14,7 @@
 #include <ciuki/edid.h>
 #include <ciuki/vbe_timing.h>
 static uint32_t current_refresh,requested_refresh,previous_refresh;
+static void recovery_poll(void);
 /* The actual BIOS clock need not equal the EDID request. Only the request
  * can be looked up again when a mode transaction must be restored. */
 static uint32_t current_refresh_request;
@@ -506,6 +507,7 @@ void display_watchdog_poll(void)
     if (dosvm_fullscreen_poll) dosvm_fullscreen_poll();
     if (display_present_active && display_present_active()) return;
     if (fullscreen_display) return;
+    recovery_poll();
     if (check_display) {
         if (deadline_passed(check_deadline)) {
             check_result = -ETIMEDOUT;
@@ -694,6 +696,139 @@ int display_set_for_present(struct process *p,uint16_t id,bool delegated)
     if((!e && returning) || (e && captured))delegated_saved=false;
     return e;
 }
+static struct ciuki_display_recovery recovery={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(recovery)};
+static void recovery_record(unsigned state,uint16_t mode,int error)
+{
+    uint32_t f=irq_save();
+    recovery.serial++; recovery.state=state; recovery.desktop_mode=mode;
+    recovery.current_mode=state==CIUKI_DISPLAY_RECOVERY_TEXT ? 3 : fbdev_get()->mode_id;
+    recovery.error=error;
+    irq_restore(f);
+    klog("[display] recovery state=%u desktop_mode=%u current_mode=%u result=%d serial=%u",
+        state,mode,recovery.current_mode,error,recovery.serial);
+}
+int display_recovery_query(struct ciuki_display_recovery *q)
+{
+    if (q->version!=CIUKI_DISPLAY_RECOVERY_VERSION || q->size!=sizeof(*q)) return -EINVAL;
+    uint32_t f=irq_save(); *q=recovery; irq_restore(f); return 0;
+}
+static int recovery_reset(bool *admitted)
+{
+    const char *access=fbdev_display_reset_access();
+    int e=access ? biosvm_video_reset(access,fbdev_change_reset_begin,admitted) : -EOPNOTSUPP;
+    klog("[display] recovery step=hardware-reset result=%d",e);
+    return e;
+}
+int display_recover_for_present(struct process *p,uint16_t mode)
+{
+    if (!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p)) return -EPERM;
+    if (switching || fullscreen_display || check_display || grants_display_busy()) return -EBUSY;
+    switching=true;
+    /* Admission waits for initialization, then stops and proves the writer
+     * idle. A nontransient writer failure earns a qualified reset admission;
+     * busy/preparing owners never lose their resources to recovery. */
+    int e=fbdev_change_recover_begin();
+    bool reset_tried=false;
+    if (e && e!=-EBUSY && e!=-EAGAIN && e!=-EINTR && e!=-ETIMEDOUT && !present_provider) {
+        bool admitted=false;
+        reset_tried=true; e=recovery_reset(&admitted);
+        if (e && admitted) fbdev_change_end();
+        if (e && fbdev_cpu_ready()) e=fbdev_change_recover_begin();
+    }
+    if (e) {
+        switching=false;
+        if (recovery.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || recovery.error!=e)
+            recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,mode,e);
+        return e;
+    }
+    struct fb_device next;
+    uint32_t request=requested_refresh; requested_refresh=0;
+    if (present_provider) {
+        e=present_provider->end();
+        klog("[display] recovery step=provider-stop result=%d",e);
+        if (e) goto finished_recovery; /* provider still owns registers */
+        present_provider->complete(true); present_provider=0;
+    }
+    e=biosvm_video_prepare();
+    if (!e) e=apply(mode,&next);
+    klog("[display] recovery step=firmware-desktop mode=%u result=%d",mode,e);
+    if (e && !reset_tried) {
+        int reset=recovery_reset(NULL);
+        if (!reset) {
+            e=apply(mode,&next);
+            klog("[display] recovery step=reset-desktop mode=%u result=%d",mode,e);
+        }
+    }
+    unsigned state=CIUKI_DISPLAY_RECOVERY_NORMAL;
+    int primary=e;
+    if (e) {
+        /* Bounded inventory: at most one mode per geometry/depth. Prefer
+         * the deepest supported colour, then 640x480 before 800x600. */
+        const unsigned depths[]={32,24,16,15,8};
+        for (unsigned d=0;d<ARRAY_SIZE(depths) && e;d++) for (unsigned size=0;size<2 && e;size++) {
+            for (unsigned i=0;i<g_boot.display.mode_count && i<ARRAY_SIZE(g_boot.display.modes);i++) {
+                const struct ciuki_boot_display_mode *m=&g_boot.display.modes[i];
+                if (m->width!=(size ? 800u : 640u) || m->height!=(size ? 600u : 480u) ||
+                    m->bpp!=depths[d] || !m->linear || !listed(m->id) || m->id==mode) continue;
+                e=apply(m->id,&next);
+                klog("[display] recovery step=firmware-safe mode=%u depth=%u result=%d",m->id,m->bpp,e);
+                break;
+            }
+        }
+        if (!e) state=CIUKI_DISPLAY_RECOVERY_SAFE;
+        else {
+            e=biosvm_video_text();
+            klog("[display] recovery step=vga-text result=%d",e);
+            if (!e) {
+                state=CIUKI_DISPLAY_RECOVERY_TEXT;
+                console_init_text();
+                static const char message[]="CiukiOS display recovery\n\nGraphics could not be restored. Your session is still running.\nPress F5 to retry graphics. Keyboard input and SSH remain active.\n";
+                console_write(message,sizeof(message)-1);
+            }
+        }
+    }
+    if (!e) {
+        delegated_saved=false; awaiting_frame=awaiting_restored_frame=awaiting_native_frame=awaiting_present_frame=false;
+        recovery_record(state,mode,primary); changed();
+    }
+finished_recovery:
+    requested_refresh=request;
+    fbdev_change_end(); switching=false;
+    if (e && (recovery.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || recovery.error!=e))
+        recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,mode,e);
+    return e;
+}
+
+static bool recovery_retry_pending,recovery_retry_running;
+static uint64_t recovery_retry_after;
+static int recovery_retry(struct process *p)
+{
+    if (recovery_retry_running) return -EBUSY;
+    int e=0;
+    if (!recovery_retry_pending) {
+        e=grants_display_suspend(true);
+        if (e) return e;
+        recovery_retry_pending=true;
+    }
+    recovery_retry_running=true;
+    e=display_recover_for_present(p,(uint16_t)recovery.desktop_mode);
+    if (!e) e=grants_display_suspend(false);
+    if (!e) {
+        recovery_retry_pending=false;
+        if (recovery.state!=CIUKI_DISPLAY_RECOVERY_TEXT) display_present_returned();
+    }
+    recovery_retry_after=deadline_after_ms(1000);
+    recovery_retry_running=false;
+    return e;
+}
+static void recovery_poll(void)
+{
+    if (recovery_retry_pending && !recovery_retry_running && deadline_passed(recovery_retry_after)) {
+        struct process *p=proc_find(supervisor_desktop_pid());
+        if (p && grants_display_owner(p)) (void)recovery_retry(p);
+    }
+}
+
 int display_set(struct process *p, uint16_t id)
 {
     if (!p || p->pid != supervisor_desktop_pid() || !grants_display_owner(p)) return refuse(id,-EPERM);
@@ -859,6 +994,22 @@ int display_power_resume(void)
 int32_t display_syscall(struct trap_frame *tf)
 {
     if (tf->edx || tf->esi || tf->edi || tf->ebp) return -EINVAL;
+    if (tf->ebx==CIUKI_DISPLAY_RECOVERY_QUERY || tf->ebx==CIUKI_DISPLAY_RECOVERY_RETRY) {
+        struct ciuki_display_recovery q;
+        int e=copy_from_user(&q,tf->ecx,8);
+        if (e) return e;
+        e=display_recovery_query(&q);
+        if (!e && tf->ebx==CIUKI_DISPLAY_RECOVERY_RETRY) {
+            struct process *p=proc_current();
+            if (!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p)) return -EPERM;
+            if (display_present_active && display_present_active()) return -EBUSY;
+            if (q.state!=CIUKI_DISPLAY_RECOVERY_NORMAL) {
+                e=recovery_retry(p);
+            }
+            if (!e) q=recovery;
+        }
+        return e ? e : copy_to_user(tf->ecx,&q,sizeof(q));
+    }
     if(tf->ebx==CIUKI_DISPLAY_MONITOR) {
         struct ciuki_monitor_info q;
         int e=copy_from_user(&q,tf->ecx,8);

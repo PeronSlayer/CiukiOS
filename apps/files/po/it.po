@@ -21,13 +21,8 @@ msgstr "Apri c&on..."
 
 #: apps/files/app.c
 msgctxt "menu:files-file"
-msgid "New &Folder"
-msgstr "&Nuova cartella"
-
-#: apps/files/app.c
-msgctxt "menu:files-file"
-msgid "New &Text Document"
-msgstr "Nuovo &documento di testo"
+msgid "&New"
+msgstr "&Nuovo"
 
 #: apps/files/app.c
 msgctxt "menu:files-file"
@@ -63,21 +58,6 @@ msgstr "Crea co&llegamento"
 msgctxt "menu:files-file"
 msgid "Send &To..."
 msgstr "In&via a..."
-
-#: apps/files/app.c
-msgctxt "menu:files-file"
-msgid "New &Shortcut..."
-msgstr "Nuovo collegamen&to..."
-
-#: apps/files/app.c
-msgctxt "menu:files-file"
-msgid "New &Bitmap Image"
-msgstr "Nuova immagine &bitmap"
-
-#: apps/files/app.c
-msgctxt "menu:files-file"
-msgid "New &Document..."
-msgstr "Nuovo doc&umento..."
 
 #: apps/files/app.c
 msgctxt "menu:files-file"
@@ -380,6 +360,11 @@ msgid "&Recycle Bin"
 msgstr "&Cestino"
 
 #: apps/files/app.c
+msgctxt "menu:files-go"
+msgid "&Home"
+msgstr "Cartella p&ersonale"
+
+#: apps/files/app.c
 msgctxt "menu:files-bin"
 msgid "R&estore"
 msgstr "&Ripristina"
@@ -427,16 +412,9 @@ msgstr "&No"
 msgid "%llu bytes"
 msgstr "%llu byte"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/transfer_ui.h
 msgid "&Retry"
 msgstr "&Riprova"
-
-msgctxt "menu:files-go"
-msgid "&Home"
-msgstr "Cartella p&ersonale"
-
-msgid "Cannot process '%.120s':\n%s\n\nCorrect the problem and click Retry, or click Cancel to stop the operation."
-msgstr "Impossibile elaborare '%.120s':\n%s\n\nCorreggere il problema e scegliere Riprova, oppure scegliere Annulla per interrompere l'operazione."
 
 #: apps/files/app.c apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/folder_custom.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/shortcut_page.inc apps/files/transfer_ui.h
 msgid "Cancel"
@@ -596,7 +574,7 @@ msgstr "Risorse di rete"
 msgid "Entire Network"
 msgstr "Rete globale"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/search_ui.inc
 msgid "Find"
 msgstr "Trova"
 
@@ -674,6 +652,10 @@ msgid "Disk Drive"
 msgstr "Unità disco"
 
 #: apps/files/app.c
+msgid "Network Drive"
+msgstr "Unità di rete"
+
+#: apps/files/app.c
 msgid "calculating..."
 msgstr "calcolo in corso..."
 
@@ -749,12 +731,24 @@ msgid ", %s free"
 msgstr ", %s disponibili"
 
 #: apps/files/app.c
+msgid "The folder tree is incomplete. Open a folder to continue."
+msgstr "L'albero delle cartelle è incompleto. Aprire una cartella per continuare."
+
+#: apps/files/app.c
 msgid "Folder contents"
 msgstr "Contenuto cartella"
 
 #: apps/files/app.c
 msgid "Select an item to see its details."
 msgstr "Seleziona un elemento per vederne i dettagli."
+
+#: apps/files/app.c
+msgid "Error Renaming File or Folder"
+msgstr "Errore durante la ridenominazione del file o della cartella"
+
+#: apps/files/app.c
+msgid "Error Creating File"
+msgstr "Errore durante la creazione del file"
 
 #: apps/files/app.c apps/files/explorer_bars.inc
 msgid "Rename"
@@ -768,10 +762,6 @@ msgstr "Se si cambia l'estensione del nome di un file, il file potrebbe non esse
 #, c-format
 msgid "Cannot rename %s:"
 msgstr "Impossibile rinominare %s:"
-
-#: apps/files/app.c
-msgid "Error Renaming File or Folder"
-msgstr "Errore durante la ridenominazione del file o della cartella"
 
 #: apps/files/app.c
 msgid "C drive"
@@ -835,10 +825,6 @@ msgstr "CiukiDOS è aggiornato. I file DOS sono stati conservati."
 #: apps/files/app.c
 msgid "The network password was not accepted. Enter it again."
 msgstr "La password di rete non è stata accettata. Digitarla di nuovo."
-
-#: apps/files/app.c
-msgid "Network Drive"
-msgstr "Unità di rete"
 
 #: apps/files/app.c
 msgid "The network connection could not be changed:"
@@ -1361,21 +1347,9 @@ msgstr "&Non spostare i file nel Cestino. Rimuovi i file subito dopo l'eliminazi
 msgid "Display &delete confirmation dialog"
 msgstr "Visualizza finestra di conferma &eliminazione"
 
-#: apps/files/app.c apps/files/explorer_bars.inc
-msgid "New Folder"
-msgstr "Nuova cartella"
-
-#: apps/files/app.c
-msgid "New Text Document"
-msgstr "Nuovo documento di testo"
-
 #: apps/files/app.c
 msgid "Error Creating Folder"
 msgstr "Errore durante la creazione della cartella"
-
-#: apps/files/app.c
-msgid "Error Creating File"
-msgstr "Errore durante la creazione del file"
 
 #: apps/files/app.c
 msgid "Cannot create the folder:"
@@ -1384,6 +1358,22 @@ msgstr "Impossibile creare la cartella:"
 #: apps/files/app.c
 msgid "Cannot create the file:"
 msgstr "Impossibile creare il file:"
+
+#: apps/files/app.c apps/files/explorer_bars.inc
+msgid "New Folder"
+msgstr "Nuova cartella"
+
+#: apps/files/app.c
+msgid "New Text Document"
+msgstr "Nuovo documento di testo"
+
+#: apps/files/app.c apps/files/operations_ui.inc apps/files/people.c
+msgid "New"
+msgstr "Nuovo"
+
+#: apps/files/app.c apps/files/operations_ui.inc
+msgid "Cannot complete the file operation:"
+msgstr "Impossibile completare l'operazione sui file:"
 
 #: apps/files/app.c
 msgctxt "menu:files-arrange"
@@ -1809,7 +1799,7 @@ msgstr "Impossibile avviare Visualizzazione rapida:"
 msgid "Cannot start Music Player:"
 msgstr "Impossibile avviare Music Player:"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/search_ui.inc
 msgid "Cannot start the search:"
 msgstr "Impossibile avviare la ricerca:"
 
@@ -1876,7 +1866,7 @@ msgctxt "menu:files-findwin"
 msgid "&Find Files or Folders..."
 msgstr "&Trova file o cartelle..."
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/search_ui.inc
 msgctxt "menu:files-findwin"
 msgid "&Stop Search"
 msgstr "&Interrompi ricerca"
@@ -2452,6 +2442,10 @@ msgstr "Impossibile aprire lo strumento selezionato:"
 #: apps/files/dos_page.inc
 msgid "Advanced program settings..."
 msgstr "Impostazioni avanzate del programma..."
+
+#: apps/files/dos_page.inc apps/files/shortcut_page.inc
+msgid "Press the key combination that will open this shortcut. Backspace clears it."
+msgstr "Premere la combinazione di tasti che aprirà il collegamento. BACKSPACE la cancella."
 
 #: apps/files/dos_page.inc
 msgid "Updating CiukiDOS and keeping your DOS files..."
@@ -3536,10 +3530,6 @@ msgid "New %s"
 msgstr "Nuovo %s"
 
 #: apps/files/operations_ui.inc
-msgid "Cannot complete the file operation:"
-msgstr "Impossibile completare l'operazione sui file:"
-
-#: apps/files/operations_ui.inc
 msgid "&Next >"
 msgstr "&Avanti >"
 
@@ -3769,13 +3759,29 @@ msgstr "Destinatario di posta"
 msgid "Briefcase"
 msgstr "Valigetta"
 
-#: apps/files/operations_ui.inc apps/files/people.c
-msgid "New"
-msgstr "Nuovo"
-
 #: apps/files/operations_ui.inc
 msgid "No additional document templates are registered."
 msgstr "Non sono registrati altri modelli di documento."
+
+#: apps/files/operations_ui.inc
+msgctxt "menu:files-new"
+msgid "New &Folder"
+msgstr "&Nuova cartella"
+
+#: apps/files/operations_ui.inc
+msgctxt "menu:files-new"
+msgid "New &Text Document"
+msgstr "Nuovo &documento di testo"
+
+#: apps/files/operations_ui.inc
+msgctxt "menu:files-new"
+msgid "New &Shortcut..."
+msgstr "Nuovo &collegamento..."
+
+#: apps/files/operations_ui.inc
+msgctxt "menu:files-new"
+msgid "New &Bitmap Image"
+msgstr "Nuova immagine &bitmap"
 
 #: apps/files/operations_ui.inc
 msgid "Cannot open the file operation:"
@@ -3993,6 +3999,10 @@ msgid "Folder"
 msgstr "Cartella"
 
 #: apps/files/search_ui.inc
+msgid "Find - Check dates (DD/MM/YYYY) and size (KiB)"
+msgstr "Trova - Verificare date (GG/MM/AAAA) e dimensione (KiB)"
+
+#: apps/files/search_ui.inc
 msgid "Find - Check dates (YYYY-MM-DD) and size (KiB)"
 msgstr "Trova - Controllare le date (AAAA-MM-GG) e la dimensione (KiB)"
 
@@ -4034,8 +4044,16 @@ msgid "Include &subfolders"
 msgstr "Includi &sottocartelle"
 
 #: apps/files/search_ui.inc
+msgid "&From (DD/MM/YYYY, inclusive):"
+msgstr "&Dal (GG/MM/AAAA, incluso):"
+
+#: apps/files/search_ui.inc
 msgid "&From (YYYY-MM-DD, inclusive):"
 msgstr "&Da (AAAA-MM-GG, incluso):"
+
+#: apps/files/search_ui.inc
+msgid "&Through (DD/MM/YYYY, inclusive):"
+msgstr "&Al (GG/MM/AAAA, incluso):"
 
 #: apps/files/search_ui.inc
 msgid "&Through (YYYY-MM-DD, inclusive):"
@@ -4088,6 +4106,18 @@ msgstr "Al &massimo (non selezionato: almeno)"
 #: apps/files/search_ui.inc
 msgid "Search stopped. Previous results retained."
 msgstr "Ricerca interrotta. Risultati precedenti conservati."
+
+#: apps/files/search_ui.inc
+msgid "Name & Location"
+msgstr "Nome e percorso"
+
+#: apps/files/search_ui.inc
+msgid "Date"
+msgstr "Data"
+
+#: apps/files/search_ui.inc
+msgid "Advanced"
+msgstr "Avanzate"
 
 #: apps/files/sendto.inc
 msgid "Up to date"
@@ -4257,10 +4287,6 @@ msgstr "Specifica gli argomenti della riga di comando passati al programma."
 #: apps/files/shortcut_page.inc
 msgid "Specifies the working directory used when the program starts."
 msgstr "Specifica la cartella di lavoro usata all’avvio del programma."
-
-#: apps/files/shortcut_page.inc
-msgid "Press the key combination that will open this shortcut. Backspace clears it."
-msgstr "Premere la combinazione di tasti che aprirà il collegamento. BACKSPACE la cancella."
 
 #: apps/files/shortcut_page.inc
 msgid "Chooses whether the program starts in a normal, minimized or maximized window."
@@ -4479,6 +4505,11 @@ msgstr "Errore durante l'eliminazione del file o della cartella"
 
 #: apps/files/transfer_ui.h
 #, c-format
+msgid "Cannot process '%.120s':\n%s\n\nCorrect the problem and click Retry, or click Cancel to stop the operation."
+msgstr "Impossibile elaborare '%.120s':\n%s\n\nCorreggere il problema e scegliere Riprova, oppure scegliere Annulla per interrompere l'operazione."
+
+#: apps/files/transfer_ui.h
+#, c-format
 msgid "\n\n%u of %u item(s) were completed before the error."
 msgstr "\n\nElementi completati prima dell'errore: %u di %u."
 
@@ -4588,3 +4619,40 @@ msgstr "Seleziona un tipo per modificarne azioni e icona."
 #: apps/files/types_catalog.inc
 msgid "Loading registered file types..."
 msgstr "Caricamento dei tipi di file registrati..."
+
+#: apps/files/app.c apps/files/dos_page.inc
+msgid "Previous versions"
+msgstr "Versioni precedenti"
+
+#: apps/files/dos_page.inc
+msgid "More versions"
+msgstr "Altre versioni"
+
+#: apps/files/dos_page.inc
+msgid "Choose a date, DOS base and size. Restoring keeps the current data as a previous version."
+msgstr "Scegli data, base DOS e dimensione. Il ripristino conserva i dati attuali come versione precedente."
+
+#: apps/files/dos_page.inc
+msgid "No previous versions are available on this page."
+msgstr "Non sono disponibili versioni precedenti in questa pagina."
+
+#: apps/files/app.c apps/files/dos_page.inc
+msgid "Opening the selected DOS data..."
+msgstr "Apertura dei dati DOS selezionati..."
+
+#: apps/files/app.c
+msgid "Close all DOS windows before restoring a previous version."
+msgstr "Chiudi tutte le finestre DOS prima di ripristinare una versione precedente."
+
+#: apps/files/app.c
+msgid "The previous version could not be opened or restored. Your DOS data has been kept."
+msgstr "Impossibile aprire o ripristinare la versione precedente. I dati DOS sono stati conservati."
+
+#: apps/files/app.c
+msgid "The selected version has been restored. The displaced DOS data is kept as a previous version."
+msgstr "La versione selezionata è stata ripristinata. I dati DOS sostituiti sono conservati come versione precedente."
+
+#: apps/files/dos_page.inc
+#, c-format
+msgid "%04u-%02u-%02u %02u:%02u:%02u   %.12s   %u bytes"
+msgstr "%04u-%02u-%02u %02u:%02u:%02u   %.12s   %u byte"

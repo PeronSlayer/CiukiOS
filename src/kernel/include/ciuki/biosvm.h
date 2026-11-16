@@ -71,7 +71,15 @@ void biosvm_last_failure(struct biosvm_failure *out);
 /* Initialize VM dependencies before LFB revocation; switch claims video
  * resources after acceleration stops, then releases on completed calls. */
 int biosvm_video_prepare(void);
+/* Display recovery only. Serialize stopped firmware access handoff to the
+ * qualified reset owner; reset must establish hardware idle and release its
+ * claims. Success arms one full readback transaction before lease release.
+ * Shared broker quarantine and live execution cannot be recovered here.
+ * reset_done, when supplied, reports callback success even if subsequent
+ * lease handback failed, so the caller can finish its admitted transaction. */
+int biosvm_video_reset(const char *successor, int (*reset)(void), bool *reset_done);
 int biosvm_video_switch(uint16_t mode, uint8_t info[256]);
+int biosvm_video_text(void); /* qualified VGA mode 3, with readback */
 int biosvm_video_dpms(unsigned state); /* VBE states 0, 1, 4 */
 /* Full-screen transaction, only after LFB revocation. Retains VGA leases;
  * save/restore VBE state mask 000Fh, bounded private scratch, no guest API. */

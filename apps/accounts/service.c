@@ -436,6 +436,14 @@ static int profile(struct acct_service *s, struct acct_job *job, struct acct_res
 {
     struct acct_request *q=&job->request; int i=q->uid?find_uid(&s->db,q->uid):find_name(&s->db,q->name);
     int trusted=job->subject.role==ACCT_ROLE_LOGON || job->subject.role==ACCT_ROLE_ACCOUNT;
+    /* SSH needs the committed HOME before SPAWN_REMOTE. Only the retained
+     * SYSTEM service role may query, and only for remotely eligible accounts.
+     * uid zero, an inherited user role or a session alone grants nothing. */
+    if (job->subject.ssh_profile) {
+        if (job->subject.uid || job->subject.session_id || i<0 ||
+            !(s->db.records[i].flags&ACCT_ENABLED) || s->db.records[i].groups!=ACCT_ADMIN) return -EACCES;
+        trusted=1;
+    }
     /* The sealed SYSTEM broker resolves the private hive of its retained
      * caller. uid 0 by itself remains untrusted, as for all account APIs. */
     if (job->subject.role==ACCT_ROLE_REGISTRY && !job->subject.uid && !job->subject.session_id) trusted=1;

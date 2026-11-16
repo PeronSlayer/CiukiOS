@@ -15,10 +15,12 @@ tree.
 import hashlib
 import importlib.util
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,6 +41,7 @@ def visible(entries):
 class ExecutorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.fixture_mib = 256 if os.environ.get('NLX_SCALE') else 40
         base.MigrationTests.setUpClass.__func__(cls)
         cls.program = cls.work / 'native_executor_test'
         cls.matrix = cls.work / 'native_executor_matrix'
@@ -47,7 +50,7 @@ class ExecutorTests(unittest.TestCase):
         for program, flags in ((cls.program, ['-O1', '-fsanitize=address,undefined', '-fno-sanitize-recover=all']),
                                (cls.matrix, ['-O2', '-fsanitize=leak'])):
             subprocess.run(['clang', '-std=c17', '-g', '-Wall', '-Wextra', '-Werror', '-ffunction-sections', '-fdata-sections',
-                            '-Wl,--gc-sections', *flags, '-DFS_HOST', '-D_GNU_SOURCE', '-pthread',
+                            '-Wl,--gc-sections', '-Wl,--wrap=nl_plan_cursor_next', *flags, '-DFS_HOST', '-D_GNU_SOURCE', '-pthread',
                             '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
                             '-I', str(ROOT / 'tests/host/fs'), str(ROOT / 'tests/host/fs/native_executor_test.c'),
                             str(ROOT / 'tests/host/fs/fake.c'), str(ROOT / 'src/kernel/lib/sha256.c'),
@@ -87,9 +90,81 @@ class ExecutorTests(unittest.TestCase):
 
     def migrated(self, name):
         volume = self.copy(self.requested, name)
-        result, _ = self.boot(volume)
+        result, out = self.boot(volume, NLX_ORACLE='1')
         self.assertEqual((result['error'], result['result'], result['layout'], result['withheld']), (0, 1, 1, 0))
+        self.assertIn('Do not switch off.', out)
+        self.assertIn('Planning: items 0/1 (0%)', out)
+        self.assertIn('Committing: items 1/1 (100%)', out)
+        for percent in range(0, 101, 5):
+            self.assertRegex(out, rf'Moving: items \d+/\d+ \(\d+%\) - milestone {percent}%')
         return volume
+
+    def test_stale_generations_and_unreadable_metadata_do_not_move_profiles(self):
+        for accounts, owners in (('8', '1'), ('7', '2'), ('7', '1')):
+            volume = self.copy(self.base, f'stale-{accounts}-{owners}.img')
+            # The last case is an unsealed legacy request on a managed disk.
+            env = {} if (accounts, owners) == ('7', '1') else dict(NLX_ACCOUNTS='7', NLX_OWNERS='1')
+            self.tool('request', volume, 1, env=env)
+            result, out = self.boot(volume, NLX_ACCOUNTS=accounts, NLX_OWNERS=owners)
+            self.assertEqual((result['error'], result['result'], result['layout']), (0, 3, 0), out)
+            self.assertIn(b'blocker=17\n', migrate._read(volume, '/System/Update/MIGRATE.BAD'))
+            self.assertEqual(visible(migrate.scan(volume)), visible(self.original))
+        volume = self.copy(self.requested, 'generation-error.img')
+        result, out = self.boot(volume, NLX_GENERATION_ERROR='1', NLX_EXPECT_ERROR='1')
+        self.assertNotEqual(result['error'], 0, out)
+        self.assertEqual(visible(migrate.scan(volume)), visible(self.original))
+
+    def test_move_into_an_earlier_rule_source_matches_the_stateless_planner(self):
+        volume = self.copy(self.requested, 'earlier-rule.img')
+        # Remove a bundled entry, then put it inside Program Files. Its move
+        # into Programs must be visited even though Programs left first.
+        base.run('mdeltree', '-i', volume, '::/Programs/terminal')
+        base.run('mmd', '-i', volume, '::/Program Files/terminal')
+        data = self.work / 'earlier-data'
+        data.write_text('earlier rule source')
+        base.run('mcopy', '-i', volume, data, '::/Program Files/terminal/readme.txt')
+        result, out = self.boot(volume, NLX_ORACLE='1')
+        self.assertEqual((result['error'], result['result'], result['layout']), (0, 1, 1), out)
+        self.assertEqual(migrate._read(volume, '/CiukiOS/System/Applications/terminal/readme.txt'), b'earlier rule source')
+
+    @unittest.skipUnless(os.environ.get('NLX_SCALE'), 'opt-in installed-tree scale measurement')
+    def test_index_cost_scales_with_installed_entries(self):
+        measured = []
+        for scale in (1, 3):
+            volume = self.copy(self.requested, f'scale-{scale}.img')
+            stage = self.work / f'scale-files-{scale}'
+            # Same shapes as the executor handoff: 270-file DOS game dirs,
+            # 1,220-file Windows game dirs and a 700-file SYSTEM directory.
+            for parent, count, files in (('Games', 20 * scale, 270), ('WinGames', 7 * scale, 1220),
+                                         ('SystemFiles', scale, 700)):
+                directory = stage / parent
+                for game in range(count):
+                    target = directory / f'g{game:03d}'
+                    target.mkdir(parents=True)
+                    for index in range(files):
+                        (target / f'f{index:04d}.dat').write_bytes(b'installed data')
+                destination = {'Games': '/', 'WinGames': '/Program Files', 'SystemFiles': '/Windows/SYSTEM'}[parent]
+                for target in sorted(directory.iterdir()):
+                    base.run('mcopy', '-s', '-i', volume, target, '::' + destination + '/')
+            began = time.monotonic()
+            result, out = self.boot(volume)
+            elapsed = time.monotonic() - began
+            self.assertEqual((result['error'], result['result'], result['layout']), (0, 1, 1), out)
+            stats = [tuple(map(int, row)) for row in re.findall(r'planner index: entries=(\d+) scans=(\d+) lookups=(\d+)', out)]
+            self.assertEqual(len(stats), 2, out)
+            entries = sum(row[0] for row in stats)
+            scans = sum(row[1] for row in stats)
+            lookups = sum(row[2] for row in stats)
+            measured.append((entries, scans, lookups, elapsed))
+            physical_entries = len(self.original) + scale * (20 * 271 + 7 * 1221 + 701)
+            print(f'SCALE factor={scale} physical_entries={physical_entries} indexed_entries={entries} scans={scans} '
+                  f'lookups={lookups} executor_ms={result["executor_ms"]} wall={elapsed:.3f}s', flush=True)
+            # One representative of every large physical subtree keeps bytes.
+            for path in ('/g000/f0000.dat', '/Programs/g000/f0000.dat',
+                         '/CiukiOS/System/Compat/Windows/SYSTEM/g000/f0000.dat'):
+                self.assertEqual(migrate._read(volume, path), b'installed data')
+        self.assertLess(measured[1][2], 4 * measured[0][2])
+        self.assertLess(measured[1][1], 4 * measured[0][1])
 
     def test_migration_reaches_the_host_planners_tree(self):
         volume = self.migrated('forward.img')

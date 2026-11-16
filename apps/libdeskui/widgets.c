@@ -28,6 +28,13 @@ static int help_key(struct du_ui *);
  * file clipboard is the host fallback only. */
 extern int du_system_clipboard_text_set(const char *, size_t) __attribute__((weak));
 extern const char *du_system_clipboard_text_get(void) __attribute__((weak));
+extern int du_clip_available(unsigned) __attribute__((weak));
+extern int du_system_clipboard_text_error(void) __attribute__((weak));
+int du_clipboard_paste_ready(void)
+{
+    int error=du_system_clipboard_text_error ? du_system_clipboard_text_error() : 0;
+    return !error;
+}
 static char *clipboard;
 static char clipboard_path[DU_TEXT_MAX] = "/system/settings/text.clip";
 #ifndef __i386__
@@ -652,7 +659,10 @@ int du_edit_key(struct du_ui *u, struct du_widget *w, unsigned code)
             char copy[DU_TEXT_MAX]; memcpy(copy, w->text + a, b - a); copy[b - a] = 0;
             if (!du_clipboard_set_n(copy, b - a) && code == 0x2d) du_edit_insert(w, "");
         }
-    } else if (ctrl && code == 0x2f) du_edit_insert(w, du_clipboard_get());
+    } else if (ctrl && code == 0x2f) {
+        const char *text=du_clipboard_get();
+        if(du_clipboard_paste_ready())du_edit_insert(w,text);
+    }
     else if (code == DU_KEY_LEFT || code == DU_KEY_RIGHT) {
         if (ctrl) {
             size_t at=w->cursor;
@@ -715,8 +725,10 @@ int du_text_menu(struct du_ui *u, struct du_widget *w, int keyboard, int x, int 
     int undo=ta ? du_ta_can_undo(ta) : w->edit_undo.kind!=0;
     static const char *const labels[]={NC_("menu:edit","&Undo"),NC_("menu:edit","Cu&t"),NC_("menu:edit","&Copy"),NC_("menu:edit","&Paste"),
                                        NC_("menu:edit","&Delete"),NC_("menu:edit","Select &All")};
+    int available=du_clip_available ? du_clip_available(13) : -ENOSYS;
+    int paste=available>=0 ? available>0 : du_clipboard_get()[0]!=0;
     int enabled[]={undo && !readonly && !w->secret,selected && !readonly && !w->secret,selected && !w->secret,
-                   !readonly && du_clipboard_get()[0],selected && !readonly,
+                   !readonly && paste,selected && !readonly,
                    ta ? ta->len!=0 : w->text[0]!=0};
     for (unsigned i=0;i<6;i++) u->text_menu[i]=(struct du_menu_item){.label=C_("menu:edit",labels[i]),.id=(int)i,
         .flags=enabled[i] ? 0 : DU_ITEM_DISABLED};

@@ -68,6 +68,7 @@ static int op_stamp(const struct fm_vfs *fs,const char *path,uint64_t *stamp,int
         struct fm_frame *f=&frames[depth-1];
         if (!f->phase) {
             e=fs->stat_path(fs->ctx,f->source,&f->meta); if (e) break;
+            if (f->meta.attributes&FM_ATTR_VIEW) { e=-EBUSY; break; }
             hash=op_hash(hash,f->source,strlen(f->source)+1);
             hash=op_hash(hash,&f->meta.type,sizeof(f->meta.type));
             hash=op_hash(hash,&f->meta.ino,sizeof(f->meta.ino));
@@ -86,7 +87,7 @@ static int op_stamp(const struct fm_vfs *fs,const char *path,uint64_t *stamp,int
                 free_frame(&frames[--depth]); continue;
             }
             if (f->meta.type!=FM_DIR) { e=-ENOTSUP; break; }
-            struct listing l={0}; e=fs->list(fs->ctx,f->source,FM_LIST_METADATA,collect,&l);
+            struct listing l={0}; e=fs->list(fs->ctx,f->source,FM_LIST_METADATA,collect_walk,&l);
             f->entries=l.entries; f->count=l.count; f->phase=1;
             if (l.count>1) qsort(l.entries,l.count,sizeof(*l.entries),op_entry_order);
         }
@@ -528,6 +529,7 @@ static int rename_undo(struct fm_model *m,unsigned index,const char *name)
 }
 int fm_rename_undo(struct fm_model *m,unsigned index,const char *name)
 {
+    m->mutation_done=0;
     char path[FM_PATH];if (fm_entry_path(m,index,path)) snprintf(path,sizeof(path),"%s",m->path);
     return fm_operation_result("rename",path,rename_undo(m,index,name));
 }
@@ -811,6 +813,8 @@ int fm_link_selection(struct fm_model *m,char *const *paths,unsigned count)
         memset(r,0,sizeof(*r)); r->show=1; snprintf(r->label,sizeof(r->label),"%.63s",fm_basename(paths[i]));
         if (strlen(paths[i])>=sizeof(r->target)) { e=-ENAMETOOLONG; break; }
         strcpy(r->target,paths[i]);
+        const char *ext=strrchr(paths[i],'.');
+        if (ext && !strcasecmp(ext,".lnk")) { e=fm_link_read(&m->fs,paths[i],r); if (e) break; }
         if (folder) e=fm_parent(folder->path,paths[i]);
         if (!e) e=fm_shortcut(folder?folder:m,r,out);
     }
@@ -1035,7 +1039,7 @@ void fm_registered_types(struct fm_entry *entries,unsigned count)
     if (!fm_registry_exchange) return;
     /* An explicit folder scan/Refresh observes external association edits. */
     if(du_file_icons_invalidate)du_file_icons_invalidate();
-    struct type_name { char extension[64],label[80]; int known; };
+    struct type_name { char extension[64],label[260]; int known; };
     unsigned capacity=count<128?count:128;
     if (!capacity) return;
     struct type_name *cache=calloc(capacity,sizeof(*cache)); if (!cache) return;

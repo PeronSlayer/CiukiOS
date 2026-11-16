@@ -29,7 +29,7 @@ int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int m
      * display grant is usable again before permitting a repaint. */
     if (!acquire && error==-EACCES && d->display_info) {
         struct ciuki_framebuffer_info fb;
-        if (!d->display_info(d->display,&fb) && fb.width==d->width && fb.height==d->height) error=0;
+        if (!d->display_info(d->display,&fb)) error=0;
     }
     if (!error && acquire) {
         d->v3_lease_tuple.token=a.token;d->v3_lease_tuple.generation=a.generation;
@@ -37,6 +37,10 @@ int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int m
         d->v3_lease_tuple.surface=a.surface;
         /* The kernel hid the hardware cursor before granting (display_present). */
         d->hw_cursor=d->hw_cursor_shown=0;d->cursor_loaded=DESK_CURSOR_COUNT;d->cursor_valid=0;
+    }
+    if (!acquire && !error) {
+        d->display_recovery_after=0;
+        desk_display_recovery_poll(d);
     }
     if (!acquire || error) {
         d->scanout_valid=d->frame_valid=0;d->cursor_valid=0;
@@ -48,7 +52,20 @@ int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int m
 }
 void desk_w32_presenter_poll(struct desktop *d)
 {
-    if (d->v3_lease_state!=1 || !d->display_info) return;
+    if (!d->display_info) return;
+    if (d->v3_lease_state==3) {
+        /* The kernel watchdog may have completed its last recovery attempt
+         * after our last reply. Reconcile only after proof of usable desktop
+         * ownership; never keep issuing the refused hardware transaction. */
+        if (d->now_ns<d->v3_revoke_after) return;
+        d->v3_revoke_after=d->now_ns+1000000000ull;
+        struct ciuki_framebuffer_info fb;
+        if (d->display_info(d->display,&fb)) return;
+        d->v3_lease_state=2; d->v3_revoke_after=0;
+        desk_v3_revoke(d);
+        return;
+    }
+    if (d->v3_lease_state!=1) return;
     struct ciuki_framebuffer_info fb;
     if (!d->display_info(d->display,&fb)) {
         /* Successful grant query means the kernel has resumed desktop

@@ -13,7 +13,7 @@ class TaskbarTests(unittest.TestCase):
     def test_taskbar_arrangement_and_windows_keys(self):
         sources = [ROOT / f"apps/desktop/{n}.c" for n in
                    ("client", "input", "protocol", "compositor", "theme", "shell", "autoplay", "autoplay_content",
-                    "settings", "wallpaper", "keymap", "folder", "power_policy", "access", "access_desktop")]
+                    "settings", "wallpaper", "keymap", "folder", "clipboard", "power_policy", "access", "access_desktop")]
         sources += [ROOT / f"apps/libdeskui/{n}.c" for n in
                     ("draw", "widgets", "controls", "clipboard", "clipstore", "list", "menu", "dialog", "textarea", "icons", "icon_map", "iconx", "fileicon")]
         sources += [ROOT / "apps/files/model.c", ROOT / "apps/files/transfer.c", ROOT / "tests/host/desktop/fake.c",
@@ -30,7 +30,8 @@ class TaskbarTests(unittest.TestCase):
                                 *(["-D_POSIX_C_SOURCE=200809L"] if "libdeskui" in str(path) else []),
                                 "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
                                 "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "apps/libdeskui"),
-                                "-I", str(ROOT / "src/kernel/include"), "-c", str(path), "-o", str(obj)],
+                                "-I", str(ROOT / "src/kernel/include"),
+                                "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), "-c", str(path), "-o", str(obj)],
                                check=True, env=env)
                 objects.append(str(obj))
             binary = folder / "taskbar"

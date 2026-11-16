@@ -416,13 +416,21 @@ struct u32_child_outline {
 static void outline_visible(struct u32_child_outline *o, BOOL visible) {
   if (o->visible != visible) {
     o->visible = visible;
-    track_outline(o->parent, o->rect);
+    if(o->parent)track_outline(o->parent, o->rect);
+    else {
+      struct u32_window *w=u32_window(o->child);
+      if(w && w->wire) {
+        uint8_t b[20];desk_put32(b,visible);desk_put32(b+4,o->rect.left);desk_put32(b+8,o->rect.top);
+        desk_put32(b+12,o->rect.right-o->rect.left);desk_put32(b+16,o->rect.bottom-o->rect.top);
+        u32_wire(w,DESK_V3_TRACK_OUTLINE,b,sizeof(b),-1);
+      }
+    }
   }
 }
 struct u32_child_outline *u32_child_outline_suspend(void) {
   struct u32_thread *t = u32_existing_thread(u32_tid());
   struct u32_child_outline *o = t ? t->child_outline : 0;
-  if (!o || !o->visible)
+  if (!o || !o->visible || !o->parent)
     return 0;
   outline_visible(o, 0);
   return o;
@@ -454,13 +462,13 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
   struct u32_thread *thread = u32_thread();
   if (!thread)
     return;
-  HWND parent = w->parent;
+  HWND parent = child(w) ? w->parent : 0;
   RECT start = w->rect, pending = start, area;
   if (!child(w)) { GetWindowRect(h,&start); pending=start; }
   BOOL full = 1, changed = 0, accept = 0;
   SystemParametersInfoA(38 /* SPI_GETDRAGFULLWINDOWS */, 0, &full, 0);
   if (child(w)) GetClientRect(w->parent, &area);
-  else { SystemParametersInfoA(48 /* SPI_GETWORKAREA */,0,&area,0); full=1; }
+  else SystemParametersInfoA(48 /* SPI_GETWORKAREA */,0,&area,0);
   POINT po = child(w) ? u32_origin(u32_window(w->parent)) : (POINT){0,0};
   OffsetRect(&area, po.x, po.y);
   POINT anchor = {(int16_t)lp, (int16_t)(lp >> 16)};
@@ -503,6 +511,19 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
         at.y = area.top;
       if (at.y >= area.bottom)
         at.y = area.bottom - 1;
+      if(size && !edge) {
+        if(at.x<start.left)at.x=start.left;
+        if(at.x>=start.right)at.x=start.right-1;
+        if(at.y<start.top)at.y=start.top;
+        if(at.y>=start.bottom)at.y=start.bottom-1;
+        LRESULT hit=SendMessageA(h,WM_NCHITTEST,0,(LPARAM)((uint16_t)at.x | ((UINT)(uint16_t)at.y<<16)));
+        if(hit>=HTLEFT && hit<=HTBOTTOMRIGHT) {
+          edge=(UINT)(hit-HTLEFT+1);anchor=at;kx=ky=0;
+          SetCursorPos(at.x,at.y);
+          SendMessageA(h,WM_SETCURSOR,(WPARAM)h,(LPARAM)(hit | (WM_MOUSEMOVE<<16)));
+        }
+        continue;
+      }
       if (!size || edge) {
         pending = track_proposal(h, proposed(start, at.x - anchor.x, at.y - anchor.y, edge, &mmi), edge, size);
         changed = 1;
@@ -534,8 +555,17 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
         break;
       }
       if (vk >= VK_LEFT && vk <= VK_DOWN) {
-        if (size && !edge)
+        if (size && !edge) {
           edge = vk == VK_LEFT ? 1 : vk == VK_RIGHT ? 2 : vk == VK_UP ? 3 : 6;
+          anchor=(POINT){(start.left+start.right)/2,(start.top+start.bottom)/2};
+          if(edge==1)anchor.x=start.left+GetSystemMetrics(32)/2;
+          if(edge==2)anchor.x=start.right-GetSystemMetrics(32)/2;
+          if(edge==3)anchor.y=start.top+GetSystemMetrics(33)/2;
+          if(edge==6)anchor.y=start.bottom-GetSystemMetrics(33)/2;
+          SetCursorPos(anchor.x,anchor.y);
+          SendMessageA(h,WM_SETCURSOR,(WPARAM)h,(LPARAM)((edge+HTLEFT-1) | (WM_MOUSEMOVE<<16)));
+          continue;
+        }
         kx += vk == VK_LEFT ? -8 : vk == VK_RIGHT ? 8 : 0;
         ky += vk == VK_UP ? -8 : vk == VK_DOWN ? 8 : 0;
         pending = track_proposal(h, proposed(start, kx, ky, edge, &mmi), edge, size);

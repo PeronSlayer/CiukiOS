@@ -414,6 +414,7 @@ static const char *nv_kind_app(int kind)
     case SH_NOTIFY_DEVICE: return N_("Device Manager");
     case SH_NOTIFY_POWER: return N_("Power");
     case SH_NOTIFY_PRINT: return N_("Printers");
+    case SH_NOTIFY_SCANDISK: return N_("ScanDisk");
     default: return "CiukiOS";
     }
 }
@@ -427,6 +428,7 @@ static const char *nv_kind_icon(int kind)
     case SH_NOTIFY_DEVICE: return "computer";
     case SH_NOTIFY_POWER: return "battery";
     case SH_NOTIFY_PRINT: return "printer";
+    case SH_NOTIFY_SCANDISK: return "drive-harddisk";
     default: return "";
     }
 }
@@ -528,6 +530,13 @@ void desk_shell_notify_system(struct desktop *d, int kind, int urgency, const ch
     }
     if (kind==SH_NOTIFY_UPDATE) { s.token=s.replaces=NC_TAG_UPDATE; if (urgency!=NC_CRITICAL) s.dlg_icon=DU_DLG_ICON_NONE; }
     if (kind==SH_NOTIFY_POWER) s.token=s.replaces=NC_TAG_POWER;
+    if (kind==SH_NOTIFY_SCANDISK && action_key) {
+        const char *colon=strchr(action_key,':');
+        if (colon && colon[1]>='C' && colon[1]<='Z') {
+            s.token=s.replaces=32u+(unsigned)(colon[1]-'A');
+            s.timeout_ms=0;s.flags|=NC_F_NOSOUND|NC_F_TRANSIENT;
+        }
+    }
     desk_shell_notify_post(d,&s);
 }
 
@@ -592,7 +601,25 @@ static void shell_notify_perform(struct desktop *d, const struct nc_note *n, uns
 {
     int kind=n->s.kind;
     const char *key=action<n->s.action_count ? n->s.actions[action].key : "default";
-    if (kind==SH_NOTIFY_NETWORK) {
+    if (kind==SH_NOTIFY_SCANDISK) {
+        const char *colon=n->s.action_count ? strchr(n->s.actions[0].key,':') : NULL;
+        if (colon && colon[1]>='C' && colon[1]<='Z') {
+            unsigned drive=(unsigned)(colon[1]-'A');
+            if (!strncmp(key,"skip:",5)) {
+#ifdef __i386__
+                desk_storage_scan(d,drive,CIUKI_SCAN_SKIP);
+#endif
+            } else if (!strncmp(key,"start:",6)) {
+#ifdef __i386__
+                desk_storage_scan(d,drive,CIUKI_SCAN_START);
+#endif
+            }
+            else if (program_index(d,"scandisk")>=0) {
+                char path[16];snprintf(path,sizeof(path),"/mnt/%c",'a'+drive);
+                launch_named(d,"scandisk",drive==2 ? "/" : path);
+            }
+        }
+    } else if (kind==SH_NOTIFY_NETWORK) {
         if (program_index(d,"control")>=0) launch_named(d,"control","--panel=network");
         else { d->sh.network_open=1; damage(d,outer(network_popup(d))); }
     } else if (kind==SH_NOTIFY_VOLUME) { d->sh.volume_open=1; damage(d,outer(volume_popup(d))); }

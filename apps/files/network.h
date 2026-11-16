@@ -12,4 +12,6 @@ struct files_network_request {
 };
 int fm_network_action(struct files_network_request *);
 void fm_network_shutdown(void);
+int fm_network_drive_target(unsigned, char [FM_PATH]);
+int fm_network_drive_targets(char [26][FM_PATH]);
 #endif

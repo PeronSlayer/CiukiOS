@@ -448,6 +448,12 @@ static int native_dos_update(unsigned game)
     c.launch.game=game;
     return ciuki_dosvm(CIUKI_DOSVM_SAVE_MIGRATE,&c)<0 ? -errno : 0;
 }
+static int native_dos_version(unsigned op,struct ciuki_dosvm_save_version *v)
+{
+    struct ciuki_dosvm_command c={.version=CIUKI_DOSVM_VERSION,.size=sizeof(c)};
+    c.text.buffer=(uint32_t)(uintptr_t)v; c.text.capacity=sizeof(*v);
+    return ciuki_dosvm(op,&c)<0 ? -errno : 0;
+}
 static int native_dos_usage(const char *path, unsigned *usage)
 {
     struct dosbox_profile *p=malloc(sizeof(*p)); if (!p) return -ENOMEM;
@@ -525,7 +531,7 @@ int main(int argc, char **argv)
         else if (!strncmp(argv[i],"--properties=",13)) { property=argv[i]+13; if (!property[0]) return 2; }
         /* G2: the desktop's Recycle Bin icon opens the bin, or its Properties. */
         else if (!strcmp(argv[i], "recycle:properties")) { path = "Recycle Bin"; bin_properties = 1; }  /* l10n-ignore */
-        else if (!strcmp(argv[i], "find:")) { find = 1; path = FM_COMPUTER; }
+        else if (!strncmp(argv[i], "find:",5)) { find = 1; path = argv[i]+5; }
         else if (!strcmp(argv[i], "people:")) people=1;
         else if (!strcmp(argv[i], "computer:")) computer=1;
         else if (!strcmp(argv[i], "dialup:")) dialup=1;
@@ -571,7 +577,7 @@ int main(int argc, char **argv)
     du_help_topic(&m->ui, "files");   /* G15: F1 opens this program's Help topic */
     struct files_app *a = &m->app;
     a->presentation=presentation;
-    a->network_action=fm_network_action;
+    a->network_action=fm_network_action; a->network_targets=fm_network_drive_targets;
     fm_registry_exchange=files_registry_exchange;
     du_file_icon_registry=fm_registry_get;
     a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder;a->target_open=target_open; a->dos_settings=dos_settings;a->dos_command_settings=dos_command_settings;a->sharing=sharing;
@@ -584,12 +590,13 @@ int main(int argc, char **argv)
     a->backup_call=native_backup; a->media_image=media_image; a->media_format=media_format; a->cleanup_fs=fm_native_cleanup_vfs();
     a->file_info=native_info; a->set_attributes=native_attributes; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
     a->dos_profile_read=native_dos_profile; a->dos_profile_write=native_dos_profile_save; a->dos_update=native_dos_update;
+    a->dos_version=native_dos_version;
     a->dos_usage=native_dos_usage; a->set_dos_usage=native_set_dos_usage;
     a->property_find_pending=find_target;
     if (property) snprintf(a->property_request,sizeof(a->property_request),"%s",property);
     if (test) a->checkpoint = checkpoint;
     m->window.close_request = close_request; m->window.message = on_message; m->window.user = a;
-    a->show_bin_properties = bin_properties; a->find_initial = find;
+    a->show_bin_properties = bin_properties; a->find_initial = find; a->find_window=find;
     a->show_folder_options=folder_options;
     a->show_network_drive=network_drive;
     const struct fm_vfs *browser_fs=fm_native_vfs();

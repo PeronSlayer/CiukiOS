@@ -1866,6 +1866,11 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
     __atomic_store_n(&c->writeback_pending,false,__ATOMIC_RELEASE);
     for (unsigned i=0;i<CACHE_DEVICES;i++) {
         c->devices[i].oldest=now;
+        /* The foreground barrier owns this device's finite write set.
+         * Keeping its old deadline due makes the P_DEVICE writer wake itself
+         * without issuing anything, starving the barrier owner and audio.
+         * The barrier schedules any remaining flush debt before releasing it. */
+        if (c->devices[i].barrier_active) continue;
         if (c->devices[i].barrier_pending && !c->devices[i].error) schedule_writeback(c,now);
         struct cache_device *s=&c->devices[i];
         /* Pressure may submit all DATA before its caller publishes metadata.
@@ -1887,7 +1892,7 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
         for (struct cache_block *b=c->dirty_lru[list].oldest,*next;b;b=next) {
             c->writeback_visits++;
             struct cache_device *owner=!b->invalid ? device(c,b->dev) : 0;
-            if (owner && !owner->error) {
+            if (owner && !owner->error && !owner->barrier_active) {
                 if ((int32_t)(b->since-owner->oldest)<0) owner->oldest=b->since;
                 uint32_t due=owner->ordered_pending ?
                     (ordered_due(owner,fs_now_ms()) ? fs_now_ms() : owner->ordered_since+CACHE_DIRTY_AGE_MS) :

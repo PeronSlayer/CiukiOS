@@ -55,6 +55,10 @@ __attribute__((unused)) static uint32_t gate_display_call(uintptr_t op,uintptr_t
 static unsigned game_queries;
 int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
 {if(op==CIUKI_DOSVM_GAME_QUERY){game_queries++;c->state=1;return 0;}errno=ENOSYS;return -1;}
+/* This host gate has no FAT metadata backend (same contract as app_replay).
+ * The launcher now references the SDK metadata call even in a shell build. */
+int ciuki_file_info_get(const char *path,struct ciuki_file_info *out)
+{ (void)path;(void)out;errno=ENOSYS;return -1; }
 /* f4-18: desktop.c saves the master volume preference through libreg (sound_storage.c);
  * the gate exercises the display contract, so the harness supplies the persistence hook. */
 int master_preference_save(const char *directory, unsigned left, unsigned right, unsigned mute)
@@ -559,6 +563,18 @@ static void idle_policy_test(void)
     assert(desk_ping_tracked(d,c) && desktop_pause_ns(d,now,0,UINT64_MAX)==1000000ull);
     c->pid=42;d->v3_lease_pid=42;d->v3_lease_state=1;
     assert(!desk_ping_tracked(d,c) && desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
+    /* Retained desktop damage and an expired cursor animation cannot make
+     * a covered desktop wake each frame. Real service deadlines still run. */
+    d->damage.count=d->move_damage.count=d->present_damage.count=d->cursor_dirty=1;
+    d->pointer_next=now-1;d->animation.active=1;d->animation.started=now-50000000ull;
+    d->pointer_trail_count=1;d->pointer_trail[0].until=now-1;
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
+    assert(desktop_pause_ns(d,now,0,now+8000000ull)==8000000ull);
+    assert(!desktop_pause_ns(d,now,1,UINT64_MAX));
+    d->v3_lease_state=0;
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)<=DESK_FRAME_NS);
+    d->damage.count=d->move_damage.count=d->present_damage.count=d->cursor_dirty=0;
+    d->pointer_next=d->animation.active=d->pointer_trail_count=0;
     d->v3_lease_state=0;c->pid=0;
     c->minimized=0; c->window=0; c->version=0;
     c->channel=-1;
@@ -830,6 +846,10 @@ int main(int argc,char **argv)
         return 0;
     }
     idle_policy_test();
+    if (argc==2 && !strcmp(argv[1],"--lease-idle")) {
+        puts("PASS Q3 lease idle policy: retained damage/expired animations sleep, service/input deadlines live, repaint resumes on return");
+        return 0;
+    }
     shell_stage_stamp_test();
     idle_wake_test();
     if (argc==2 && !strcmp(argv[1],"--g18-snapshot")) { g18_snapshot_test(); return 0; }
@@ -909,6 +929,8 @@ int main(int argc,char **argv)
 }
 
 int ciuki_display_query(struct ciuki_display_info *i) { (void)i; return -ENOSYS; }
+int ciuki_display_recovery_query(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
+int ciuki_display_recovery_retry(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
 int ciuki_display_set_refresh(uint16_t id,uint32_t rate) { (void)rate;return ciuki_display_set(id); }
 int ciuki_display_set(uint16_t id) { (void)id; return -EPERM; }
 int ciuki_display_accel(int fd,const struct ciuki_accel_request *q) { (void)fd;(void)q;return -ENOSYS; }

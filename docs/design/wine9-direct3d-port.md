@@ -2,9 +2,14 @@
 
 The fx-d3d amendments select the complete Wine 9.0 graphics stack (WineD3D,
 DirectDraw including Direct3D 1/2/3/7, D3D8 and D3D9), retaining Wine 10.0 for
-other modules. The candidate remains unqualified. This port contains no new
-Direct3D state translator. Every upstream graphics translation unit and backend
-is retained; platform/compiler changes are an independently recorded patch.
+other modules. The candidate remains unqualified. Every upstream graphics translation
+unit and backend is retained; changes are an independently recorded patch.
+
+The later fx-d3dcaps directive supersedes the missing-combiner refusal described
+in the historical rounds below. [Legacy texture environment support](direct3d-limited-texture-env.md)
+records the primary sources, exact supported equations, caps and validation
+policy. Its host evidence is in `build/codex/fx-d3dcaps-report.md`; it does not
+qualify SiS 315, original Windows driver caps, silicon pixels or retail titles.
 
 ## Primary-source comparison and decisions
 

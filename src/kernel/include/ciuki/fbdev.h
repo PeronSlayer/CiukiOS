@@ -49,6 +49,15 @@ const struct fb_device *fbdev_get(void);
  * are revoked before firmware. commit remaps validated, claimed geometry;
  * failure leaves the device unavailable until a confirmed restore commits. */
 int fbdev_change_begin(void);
+/* Recovery may resume a previously quiesced/released framebuffer, never a
+ * quarantined resource or a still-running writer. */
+int fbdev_change_recover_begin(void);
+/* Qualified reset admission, or reset inside an admitted recovery change.
+ * Firmware broker must gate video entry and lend stopped VGA access,
+ * without nesting its request mutex over this function's presenter.
+ * On success the framebuffer is revoked and the change remains admitted. */
+const char *fbdev_display_reset_access(void);
+int fbdev_change_reset_begin(void);
 int fbdev_change_commit(const struct fb_device *next);
 void fbdev_change_end(void);
 /* fx-q3vbe: true only inside a change whose begin stopped (or abandoned) the

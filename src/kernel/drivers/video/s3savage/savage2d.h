@@ -18,6 +18,7 @@ struct pci_func;
 #define SAVAGE_EARLY_MMIO 0x1000000u
 #define SAVAGE_COB_BYTES 0x20000u
 #define SAVAGE_COB_LIMIT 0x800000u /* MM48C14 offset bits 22:11 */
+#define SAVAGE_DRM_RING 64u
 enum savage_chip {
     SAVAGE_UNKNOWN, SAVAGE_3D, SAVAGE_MX, SAVAGE_4, SAVAGE_PRO,
     SAVAGE_TWISTER, SAVAGE_DDR, SAVAGE_SUPER
@@ -71,6 +72,12 @@ struct savage2d {
     /* submitted includes BCI register setup, before drawing is enabled. */
     bool mmio_saved, status_ready, submitted, final_idle_checked;
     bool event_pending;
+    /* Private retained Mesa PIO completion ring. Tickets survive batches;
+     * tags are reconciled with 2D's hardware baseline at each idle entry. */
+    struct { uint16_t tag; uint64_t ticket, deadline; } drm_ring[SAVAGE_DRM_RING];
+    unsigned drm_head, drm_count;
+    uint16_t drm_observed;
+    uint64_t drm_tail, drm_done;
     bool queueing, queue_pending, queue_busy; /* native batch only, drained by sync */
     unsigned queue_free; /* conservative FIFO credits for this 2D stream */
     /* Never set by normal 2D activation. Only a completed guarded offscreen
@@ -211,6 +218,7 @@ void savage2d_render3d_fault(struct savage2d *, bool locked);
 /* Display-driver recovery hooks (display_driver.h), presenter held. */
 bool savage2d_recoverable(const char *trigger, const char **why);
 int savage2d_recover(const char **why);
+int savage2d_display_reset(const struct fb_device *);
 /* fx-selftest2: display_driver.evidence (cursor read-back, stop resets). */
 struct display_driver_evidence;
 void savage2d_evidence(struct display_driver_evidence *, bool read_cursor);
@@ -227,6 +235,15 @@ int savage2d_start(struct savage2d *, const struct savage_io *, const struct fb_
  * Uses this exact 2D owner/status/quarantine; creates no mapping or reset. */
 int savage2d_render3d_packet(struct savage2d *, const uint32_t *, unsigned);
 int savage2d_drm_stream(struct savage2d *,const uint32_t *,unsigned,unsigned *);
+/* Later windows retain a preceding masked clear's write mask. The caller
+ * keeps the drawing claim across the completed-window presenter yield. */
+int savage2d_drm_continue(struct savage2d *,const uint32_t *,unsigned,unsigned *);
+int savage2d_drm_queue(struct savage2d *,const uint32_t *,unsigned,unsigned *,bool);
+int savage2d_drm_validate(const uint32_t *,unsigned);
+int savage2d_drm_wait(struct savage2d *,uint64_t);
+int savage2d_drm_poll(struct savage2d *);
+int savage2d_drm_finish(struct savage2d *);
+int savage2d_drm_restore(struct savage2d *,uint32_t,const uint32_t [4]);
 int savage2d_render3d_batch(struct savage2d *, const uint32_t *, unsigned);
 /* fx-t29: one bounded window of a validated triangle stream. Whole commands
  * only: the 20 ms window is checked at command boundaries, a started command

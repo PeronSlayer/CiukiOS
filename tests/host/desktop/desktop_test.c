@@ -34,6 +34,12 @@ static int client(int ch, int surf, unsigned w, unsigned h, uint32_t colour)
 }
 static void setup(unsigned w, unsigned h)
 { fake_reset(); assert(!desk_ignore_sigpipe()); desk_init(&d,&fake_ops,w,h); }
+static void shell_click(int x,int y)
+{
+    d.mouse_x=x; d.mouse_y=y;
+    desk_shell_button(&d,CIUKI_BUTTON_LEFT,1);
+    desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);
+}
 static void cleanup(void)
 { for (int i=0; i<DESK_CLIENTS; i++) desk_drop_client(&d,i); desk_render_release(&d); assert(!fake_live()); }
 #include "taskmgr_test.h"
@@ -1757,11 +1763,11 @@ static void test_power_policy(void)
     /* The Shut Down dialog offers Stand by only where qualified. */
     int index=desk_internal_open(&d,DESK_INTERNAL_SHUTDOWN); assert(index>=0);
     struct desk_box c=desk_content(&d.clients[index]);
-    desk_internal_click(&d,index,c.x+SD_RADIO_X+10,c.y+SD_RADIO_Y+4); assert(!d.sh.want_standby && !d.sh.want_power && d.sh.shutdown_sel==SD_SHUTDOWN);   /* no Stand by radio: first row is Shut down */
+    shell_click(c.x+SD_RADIO_X+10,c.y+SD_RADIO_Y+4); assert(!d.sh.want_standby && !d.sh.want_power && d.sh.shutdown_sel==SD_SHUTDOWN);   /* no Stand by radio: first row is Shut down */
     power_poll(p,3|CIUKI_POWER_CAN_STANDBY); power_drain();
     index=desk_internal_open(&d,DESK_INTERNAL_SHUTDOWN); assert(index>=0); c=desk_content(&d.clients[index]);
-    desk_internal_click(&d,index,c.x+SD_RADIO_X+10,c.y+SD_RADIO_Y+4); assert(d.sh.shutdown_sel==SD_STANDBY && !d.sh.want_standby);
-    desk_internal_click(&d,index,c.x+c.w-10-3*81+6+10,c.y+c.h-33+10); assert(d.sh.want_standby==1);   /* OK */
+    shell_click(c.x+SD_RADIO_X+10,c.y+SD_RADIO_Y+4); assert(d.sh.shutdown_sel==SD_STANDBY && !d.sh.want_standby);
+    shell_click(c.x+c.w-10-3*81+6+10,c.y+c.h-33+10); assert(d.sh.want_standby==1);   /* OK */
     /* The Stand by sequence: query (denied), then query, suspend, STANDBY, resume. */
     power_call_count=0; power_w32_state=DESK_W32_PENDING;
     desk_power_policy_tick(&d);
@@ -1969,8 +1975,10 @@ static void test_web_desktop_layer(void)
     puts("PASS Web desktop: under ordinary windows, no task button, live exposure repaint, page hit, trusted gate");
 }
 
+#include "control_audio_completion_test.h"
 int main(void)
 {
+    test_control_audio_completion();
     test_taskmgr_utf8(); test_taskmgr_single_instance(); test_taskmgr_large_list();
     test_web_desktop_layer();
     test_creation_typeahead();

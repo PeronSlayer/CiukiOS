@@ -789,7 +789,7 @@ def desktop_c(stream, base_sha=None, profile=None):
     # Layout 0 roots are C:\WINDOWS\Profiles\U<uid>; layout 1 roots are
     # C:\CiukiOS\Users\<login> (img53L, native_paths).
     import native_paths
-    layout = native_paths.Layout(native_paths.detect_entries(entries))
+    layout = native_paths.from_fat(fat, entries)
     roots = ('C:\\WINDOWS\\PROFILES\\',) if not layout.layout else ('C:\\CIUKIOS\\USERS\\',)
     folders = None if profile is None else layout.profile_folders(profile)
     found = sorted(path for path in entries if path.startswith(roots)

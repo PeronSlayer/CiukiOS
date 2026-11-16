@@ -39,6 +39,8 @@ class NativeAccountRebindTests(unittest.TestCase):
                       'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
                       'src/kernel/lib/sha256.c', 'src/kernel/lib/fmt.c', 'src/kernel/lib/tzrule.c',
                       'src/kernel/probes/selector.c', 'src/kernel/fs/owner_layout_roots.c',
+                      'src/kernel/fs/native_plan.c', 'src/kernel/fs/native_layout.c',
+                      'src/kernel/fs/native_layout_io.c', 'src/kernel/fs/native_executor.c',
                       'src/kernel/fs/native_namespace.c', 'src/kernel/fs/native_policy.c', *OWNER]
             program = tmp / 'native-rebind'
             wraps = ('main', 'owner_vfs_backend', 'owner_open', 'vfs_stat', 'vfs_rename',
@@ -47,12 +49,18 @@ class NativeAccountRebindTests(unittest.TestCase):
                             *SANITIZE, '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
                             '-Wno-unused-function', *include, '-I', str(ROOT / 'src/kernel/fs'),
                             *[str(ROOT / s) for s in kernel], *objects, '-o', str(program)], check=True, env=env)
-            result = subprocess.run([str(program), str(image)], capture_output=True, text=True, env=env, timeout=600)
-            print('\n'.join(line for line in result.stdout.splitlines() if line.startswith('PASS ')))
-            with self.subTest(check='sanitizer-process-exit'):
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            with self.subTest(check='production-fixture'):
-                self.assertIn('PASS native ACCOUNT/OWNER rebind', result.stdout)
+            migration = tmp / 'migration.img'
+            shutil.copyfile(image, migration)
+            for volume, arguments in ((image, []), (migration, ['--executor'])):
+                result = subprocess.run([str(program), str(volume), *arguments], capture_output=True, text=True, env=env, timeout=600)
+                print('\n'.join(line for line in result.stdout.splitlines() if line.startswith(('PASS ', 'FAIL '))))
+                with self.subTest(check='sanitizer-process-exit', mode=arguments):
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                with self.subTest(check='production-fixture', mode=arguments):
+                    self.assertIn('PASS native ACCOUNT/OWNER rebind', result.stdout)
+                if arguments:
+                    with self.subTest(check='executor-integration'):
+                        self.assertIn('PASS executor ACCOUNT/OWNER migration', result.stdout)
             # Check the restored FAT with an independent reader, without a copy.
             # fsck.fat has no offset option; mtools walks the partition in place.
             env.update(MTOOLS_SKIP_CHECK='1', MTOOLSRC=str(ROOT / 'build/host/fs/mtoolsrc'))
@@ -62,6 +70,16 @@ class NativeAccountRebindTests(unittest.TestCase):
                 self.assertEqual(listing.returncode, 0, listing.stdout + listing.stderr)
                 self.assertIn('trial.dat', listing.stdout)
                 print('PASS independent mtools reader: inverse profile contains the current trial.dat')
+            standalone = h15.SystemOwnerTests().volume()
+            with image.open('wb') as target, standalone.open('rb') as source:
+                target.seek(2048 * 512)
+                shutil.copyfileobj(source, target)
+            result = subprocess.run([str(program), str(image), 'create'], capture_output=True,
+                                    text=True, env=env, timeout=600)
+            print('\n'.join(line for line in result.stdout.splitlines() if line.startswith(('PASS ', 'native CREATE'))))
+            with self.subTest(check='native-create'):
+                self.assertIn('PASS native CREATE:', result.stdout, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == '__main__':

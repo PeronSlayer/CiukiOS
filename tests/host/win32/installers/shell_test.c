@@ -60,7 +60,10 @@ static void folder_identifiers(void){
     }
     shell_free(pidl);
   }
-  void *bad=(void *)1;assert(SHGetSpecialFolderLocation(0,255,&bad)<0 && !bad);
+  const unsigned unsupported[]={0x7e,255};
+  for(unsigned i=0;i<sizeof(unsupported)/sizeof(*unsupported);i++){
+    void *bad=(void *)1;assert(SHGetSpecialFolderLocation(0,(int)unsupported[i],&bad)<0 && !bad);
+  }
   assert(SHGetSpecialFolderLocation(0,16,0)<0);
   char path[260]="sentinel";assert(!SHGetPathFromIDListA(0,path) && !path[0]);
   puts("PASS NSIS 9x desktop/programs PIDL paths, ownership and malformed identifiers");
@@ -320,12 +323,23 @@ static void links(void){
 }
 extern HANDLE ShellExecuteA(HANDLE,const char *,const char *,const char *,const char *,int);
 static void operations(void){
+  extern BOOL W32API IsUserAnAdmin(void);
+  host_administrator=0;assert(!IsUserAnAdmin());host_administrator=1;assert(IsUserAnAdmin());
   assert(shell_mkdirs("C:\\Source Tree\\Child Folder"));assert(shell_mkdirs("C:\\Destination"));
   host_put("C:\\Source Tree\\Child Folder\\data.txt","authored installer data\n");
   host_put("C:\\other.txt","second file\n");
+  assert(shell_mkdirs("C:\\Source Tree\\namespace-view"));
+  host_put("C:\\Source Tree\\namespace-view\\keep.txt","shared sentinel");
   SHELL_FILEOP op={.operation=2,.from="C:\\Source Tree\0C:\\other.txt\0",.to="C:\\Destination\0",.flags=0x14};
   assert(!SHFileOperationA(&op) && !op.aborted);
   assert(GetFileAttributesA("C:\\Destination\\Source Tree\\Child Folder\\data.txt")!=~0u);
+  assert(GetFileAttributesA("C:\\Destination\\Source Tree\\namespace-view")==~0u);
+  SHELL_FILEOP alias={.operation=3,.from="C:\\Source Tree\\namespace-view\0",.flags=0x14};
+  assert(SHFileOperationA(&alias)==5);
+  alias.flags=0x54;assert(SHFileOperationA(&alias)==5); /* FOF_ALLOWUNDO */
+  assert(GetFileAttributesA("C:\\Source Tree\\namespace-view\\keep.txt")!=~0u);
+  assert(DeleteFileA("C:\\Source Tree\\namespace-view\\keep.txt"));
+  assert(RemoveDirectoryA("C:\\Source Tree\\namespace-view"));
   op=(SHELL_FILEOP){.operation=2,.from="C:\\other.txt\0",.to="D:\\read-only.txt\0",.flags=0x14};assert(SHFileOperationA(&op)==19);
   host_full=1;op.to="C:\\full.txt\0";assert(SHFileOperationA(&op)==112);host_full=0;
   host_cancel=1;op.flags=0;assert(!SHFileOperationA(&op) && op.aborted);host_cancel=0;
@@ -594,9 +608,9 @@ static void profile_folders(void){
   }
   host_profile("","");char path[260];assert(SHGetSpecialFolderPathA(0,path,5,0) && !strcmp(path,"C:\\Documents"));
   assert(!SHGetSpecialFolderPathA(0,path,40,0)); /* no profile: no CSIDL_PROFILE, as Windows 98 */
-  host_admin_member=0;
+  host_administrator=0;
   assert(SHGetFolderPathA(0,0x4000|40,K32_INVALID,0,path)==(HRESULT)0x80070005u && !path[0]);
-  host_admin_member=1;
+  host_administrator=1;
   assert(!SHGetFolderPathA(0,0x4000|40,K32_INVALID,0,path) && !strcmp(path,"C:\\Windows\\Profiles\\Default"));
   puts("PASS g32b Shell A/W/PIDL: Alice/Bob personal folders, CREATE, common folder and default profile; sec-user-05 profile/local application data");
 }
@@ -606,5 +620,6 @@ int main(int argc,char **argv){
   for(unsigned i=0;i<sizeof(ids)/sizeof(*ids);i++)assert(SHGetSpecialFolderPathA(0,path,(int)ids[i],1));
   assert(!SHGetSpecialFolderPathA(0,path,3,0) && !path[0]);
   assert(SHGetSpecialFolderPathA(0,path,31,0) && !strcmp(path,"C:\\WINDOWS\\Favorites"));
+  assert(!SHGetSpecialFolderPathA(0,path,0x7e,0) && !path[0]);
   recent_sendto();folder_identifiers();links();automatic_link_persistence();operations();recycle();quota_and_info_failures();execute();expanded_commands();versions();profile_folders();host_finish();puts("PASS installer shell host adapter");return 0;
 }

@@ -118,6 +118,15 @@ class SMBTests(unittest.TestCase):
     def test_wire(self):
         self.build_run("wire", ["tests/host/net/smb_client_test.c", "apps/files/smb_client.c"])
 
+    def test_files_media_space(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / "files-media-space"
+        command = ["clang", "-std=c17", "-DFS_HOST", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                   "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-pthread", "-I"+str(ROOT/"src/kernel/include"),
+                   str(ROOT/"tests/host/net/media_space_test.c"), "-o", str(binary)]
+        subprocess.run(command, check=True)
+        subprocess.run([binary], check=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=1"), timeout=60)
+
     def test_files_shared(self):
         self.build_run("files-shared", ["tests/host/net/files_shared_test.c"])
 

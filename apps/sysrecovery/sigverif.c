@@ -5,6 +5,7 @@
  * digitally signed" (a folder, a file type, "Include subfolders") and the log SIGVERIF.TXT (append or overwrite).
  * CiukiOS's catalogue is SFC.LST; its authority is the signed update chain (recovery.h, SV_UPDATE_APPLIED). */
 #define _POSIX_C_SOURCE 200809L
+#include "../../sdk/private/namespace_walk.h"
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -127,6 +128,7 @@ static void sv_walk_dir(struct sv_walk *w, const char *dir, int recurse, unsigne
     if (!d) return;                     /* unreadable (sealed) folders are not scanned, as Sigverif skips them */
     struct dirent *de;
     while (!w->error && (de = readdir(d))) {
+        if (ciuki_walk_entry_view(de)) continue;
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
         char path[400], file[512]; struct stat st;
         int n = snprintf(path, sizeof(path), "%s%s%s", dir, dir[strlen(dir) - 1] == '/' ? "" : "/", de->d_name);

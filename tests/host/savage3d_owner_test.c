@@ -15,6 +15,7 @@
 #include <ciuki/task.h>
 #include <ciuki/selftest.h>
 #include "../../src/kernel/drivers/video/s3savage/savage3d.h"
+#include "../../src/kernel/drivers/video/s3savage/mesa_drm.h"
 #include "../../src/kernel/drivers/video/drm/drm.h"
 #define THREE_KEY "C:/system/settings/accel-3d-s3savage-5333-8c2e.cfg"
 struct ciuki_boot_info g_boot;
@@ -27,6 +28,7 @@ static struct resource claims3[16];
 static unsigned variant3, claimed3, released3, quarantined3, locked3, stores3, packets3, logs3;
 static bool prepared3, return_busy3;
 static bool mesa_client3,mesa_teardown3;
+static unsigned mesa_fill_count3,mesa_fail_fill3;
 static unsigned mesa_entries3;
 static unsigned take_busy3;
 static void *allocations3[512];
@@ -247,7 +249,8 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] runtime") || strstr(line,"[3d] attachment") || strstr(line,"[accel] retry ") ||
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state=") ||
         strstr(line,"[3d] engine_hang ") || strstr(line,"[3d] stream ") || strstr(line,"[3d] engine_hang_cleanup ") ||
-        strstr(line,"[3d] mesa open ") || strstr(line,"[3d] mesa close ") || strstr(line,"[3d] mesa close_refused ");
+        strstr(line,"[3d] mesa open ") || strstr(line,"[3d] mesa close ") || strstr(line,"[3d] mesa close_refused ") ||
+        strstr(line,"[3d] mesa cost ");
     if (!known) fprintf(stderr,"Unexpected owner log (variant %u): %s\n",variant3,line);
     assert(known);
     if (strstr(line,"[3d] mesa ")) {
@@ -526,6 +529,10 @@ int fbdev_render3d_enter(uint32_t generation)
 }
 void fbdev_render3d_leave(void) { assert(locked3); locked3=0; }
 void fbdev_render3d_yield(void) { assert(locked3); }
+static bool mesa_parked3;
+void fbdev_render3d_park(void) { assert(mesa_client3 && locked3 && !mesa_parked3);mesa_parked3=true;locked3=0; }
+int fbdev_render3d_resume(uint32_t generation)
+{ assert(mesa_client3 && mesa_parked3 && !locked3 && generation==fb3.generation);mesa_parked3=false;locked3=1;return 0; }
 /* fx-savage3d: MM48C24 (BCI power management, readable MM48Cxx bank)
  * keeps what was written; every other register reads zero (AGD readback
  * fails, so the minimum's first verified 2D-shared write is lost). */
@@ -573,9 +580,30 @@ int savage2d_render3d_packet(struct savage2d *s,const uint32_t *words,unsigned n
  * Mesa FIFO path is exercised separately by mesa_fifo_test.c. */
 int savage2d_drm_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed)
 {
-    if(mesa_client3) { assert(s==&engine3 && words && n && locked3);*consumed=n;return 0; }
+    if(mesa_client3) {
+        assert(s==&engine3 && words && n && locked3);
+        if (mesa_fail_fill3 && ++mesa_fill_count3==mesa_fail_fill3) return -EIO;
+        *consumed=n;return 0;
+    }
     assert(0 && "qualification fixture must not enter Mesa client submission"); return -EOPNOTSUPP;
 }
+int savage2d_drm_continue(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed)
+{ return savage2d_drm_stream(s,words,n,consumed); }
+int savage2d_drm_restore(struct savage2d *s,uint32_t mask,const uint32_t bitmap[4])
+{ (void)mask;assert(mesa_client3 && locked3 && s==&engine3 && bitmap);return 0; }
+int savage2d_drm_validate(const uint32_t *words,unsigned n)
+{ assert(mesa_client3 && words && n);return 0; }
+int savage2d_drm_queue(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *done,bool setup)
+{
+    (void)setup;assert(mesa_client3 && locked3 && !mesa_teardown3 && s==&engine3 && words && n);
+    *done=n;s->drm_tail++;s->drm_count++;s->event_pending=true;s->cpu_safe=false;return 0;
+}
+int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
+{ assert(mesa_client3 && locked3 && s==&engine3 && ticket<=s->drm_tail);s->drm_done=ticket;return 0; }
+int savage2d_drm_poll(struct savage2d *s)
+{ assert(mesa_client3 && locked3 && s==&engine3);return 0; }
+int savage2d_drm_finish(struct savage2d *s)
+{ assert(mesa_client3 && locked3 && s==&engine3);s->drm_done=s->drm_tail;s->drm_count=0;s->event_pending=false;s->cpu_safe=true;return 0; }
 void kpreempt_point(void)
 { assert(mesa_client3 && !mesa_teardown3); }
 /* Variants 21-23 test the owner's decisions after a restored, qualified
@@ -777,6 +805,14 @@ static void mesa_stop3(void)
     struct ciuki_drm_info info;
     struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=11,
         .generation=fb3.generation,.width=640,.height=480,.format=32,.levels=16,.bytes=sizeof(info)};
+    /* Fail after one completed initialization fill. OPEN never admits async
+     * work before its heap clearing/guards succeed, so this partial client
+     * can be destroyed without an outstanding asynchronous writer. */
+    mesa_fail_fill3=2;mesa_fill_count3=0;
+    assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true)==-EIO);
+    assert(!client->drm && !observed3->mesa_active && !engine3.drm_count && !engine3.drm_tail &&
+        engine3.cpu_safe && !observed3->dirty && !observed3->lost && !locked3);
+    mesa_fail_fill3=0;
     int opened_drm=drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true);
     if(opened_drm) fprintf(stderr,"Mesa open=%d qualified=%u full=%u perspective=%u color=%u depth=%u lost=%u heap=%u..%u texture=%u\n",
         opened_drm,observed3->qualified,observed3->fullsize_qualified,observed3->perspective_qualified,
@@ -788,11 +824,17 @@ static void mesa_stop3(void)
     engine3.event_pending=true;assert(drm_close_service(client)==-EIO && client->drm);engine3.event_pending=false;
     observed3->dirty=SAVAGE3D_DIRTY_TILE;
     assert(drm_close_service(client)==-EIO && client->drm);observed3->dirty=0;
+    mesa_teardown3=false;
+    struct mesa_drm_config config={.heap_first=info.heap_first,.heap_bytes=info.heap_bytes};
+    const uint32_t words[]={0x4bcc8c00u,info.front,0x11200280,0,0,0x00010001};
+    assert(!savage3d_mesa_queue(observed3,&config,words,6));
+    assert(observed3->mesa_active && observed3->mesa_parked && !locked3 && engine3.drm_count==1);
+    entered=mesa_entries3;mesa_teardown3=true;
     assert(!savage3d_owner_stop(&engine3));
     assert(!client->drm && !observed3->consumer && !observed3->qualified && !engine3.render3d_qualified);
     assert(mesa_entries3==entered && claimed3==released3 && !page_live3 && !observed3->lost);
     mesa_teardown3=mesa_client3=false;free(client);
-    puts("Mesa owner stop: open healthy DRM client, revoked qualification/admission, guards read, client/heap/claims released PASS");
+    puts("Mesa owner stop: open healthy DRM client, retained async batch, revoked qualification/admission, cleanup resume without new entry, guards read, client/heap/claims released PASS");
 }
 int main(int argc,char **argv)
 {

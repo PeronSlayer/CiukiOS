@@ -2,6 +2,7 @@
 #include "accounts.h"
 #include "account_rules.h"
 #include "../../src/shared/native_locations.h"
+#include "../../src/shared/profile_legacy.h"
 #include <ciuki/sha256.h>
 #include <errno.h>
 #include <string.h>
@@ -44,18 +45,7 @@ int acct_picture_syntax(const char *s)
 static const char legacy_prefix[] = "/Windows/Profiles/u";
 int acct_profile_root_legacy_id(const char root[64], uint32_t *id)
 {
-    const size_t start = sizeof(legacy_prefix) - 1;
-    uint32_t value = 0;
-    if (!root || memcmp(root, legacy_prefix, start)) return -EINVAL;
-    for (unsigned i = 0; i < 8; ++i) {
-        char c = root[start + i];
-        if (c >= '0' && c <= '9') value = value << 4 | (uint32_t)(c - '0');
-        else if (c >= 'a' && c <= 'f') value = value << 4 | (uint32_t)(c - 'a' + 10);
-        else return -EINVAL;
-    }
-    for (size_t i = start + 8; i < 64; ++i) if (root[i]) return -EINVAL;
-    if (id) *id = value;
-    return 0;
+    return nl_legacy_profile_id(root,id) ? 0 : -EINVAL;
 }
 int acct_profile_root_valid(const char root[64])
 {

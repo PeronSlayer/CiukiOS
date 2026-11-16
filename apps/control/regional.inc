@@ -4,14 +4,14 @@
 enum { C_REG_TABS=1800, C_REG_PRESET, C_REG_APPLY, C_REG_OK, C_REG_CANCEL, C_REG_LANGUAGE,
        C_REG_FIELD=1820, C_REG_LABEL=1840, C_REG_NOTE=1860 };
 static const char *const regional_labels[REG_FIELDS]={
-    N_("Decimal symbol:"),N_("Digit grouping symbol:"),N_("Decimal digits (0-9):"),N_("Negative number format:"),
-    N_("Grouping size (0-9):"),N_("Currency symbol:"),N_("Decimal symbol:"),N_("Digit grouping symbol:"),
-    N_("Decimal digits (0-9):"),N_("Negative number format:"),N_("Position of currency symbol:"),
+    N_("Decimal symbol:"),N_("Digit grouping symbol:"),N_("Decimal digits:"),N_("Negative number format:"),
+    N_("Grouping size:"),N_("Currency symbol:"),N_("Decimal symbol:"),N_("Digit grouping symbol:"),
+    N_("Decimal digits:"),N_("Negative number format:"),N_("Position of currency symbol:"),
     N_("Short date:"),N_("Long date:"),N_("Time format:"),N_("AM symbol:"),N_("PM symbol:"),N_("Measurement system:")
 };
 static int regional_dirty(struct cp_app *a)
 {
-    if(memcmp(&a->regional_edit,&a->cfg.regional,sizeof(a->regional_edit)) || a->regional_language!=a->regional_language_saved) return 1;
+    if(a->settings_reload_error || memcmp(&a->regional_edit,&a->cfg.regional,sizeof(a->regional_edit)) || a->regional_language!=a->regional_language_saved) return 1;
     for(unsigned k=0;k<REG_FIELDS;k++) {
         struct du_widget *w=du_get(a->ui,C_REG_FIELD+(int)k);
         if(w && w->kind!=DU_COMBO && strcmp(w->text,a->regional_edit.value[k])) return 1;
@@ -64,6 +64,63 @@ static struct du_item *regional_format_items(struct cp_app *a,unsigned field)
     }
     return items[slot];
 }
+/* Stored pictures stay private. Choices show the same fixed example date/time
+ * in the selected region, not the host process locale (22 November 2001, 13:05:09). */
+static const char *const regional_pictures[3][7]={
+    {"M/d/yy","M/d/yyyy","dd/MM/yyyy","d/M/yy","yyyy-MM-dd","dd.MM.yyyy",NULL}, /* l10n-ignore: stored pictures, rendered as examples */
+    {"dddd, MMMM dd, yyyy","dddd d MMMM yyyy","d MMMM yyyy","MMMM d, yyyy","yyyy-MM-dd",NULL}, /* l10n-ignore: stored pictures, rendered as examples */
+    {"h:mm:ss tt","hh:mm tt","HH:mm:ss","HH:mm","H.mm.ss",NULL} /* l10n-ignore: stored pictures, rendered as examples */
+};
+static int regional_picture_slot(unsigned field)
+{ return field==REG_DATE ? 0 : field==REG_LONG_DATE ? 1 : field==REG_TIME ? 2 : -1; }
+static void regional_example(const struct regional *r,const char *picture,char *out,size_t cap)
+{
+    size_t used=0; int quote=0;
+    while(*picture && used+1<cap) {
+        char token=*picture++; unsigned n=1;
+        if(token=='\'') { if(*picture=='\'') picture++; else { quote=!quote; continue; } }
+        else if(!quote) while(*picture==token) { picture++; n++; }
+        const char *part=NULL; char number[16];
+        if(!quote) switch(token) {
+        case 'd': part=n<3 ? "22" : n==3 ? (r->italian ? "gio" : "Thu") : (r->italian ? "giovedì" : "Thursday"); break; /* l10n-ignore: region sample */
+        case 'M': part=n<3 ? "11" : n==3 ? (r->italian ? "nov" : "Nov") : (r->italian ? "novembre" : "November"); break; /* l10n-ignore: region sample */
+        case 'y': part=n==1 ? "1" : n==2 ? "01" : "2001"; break;
+        case 'H': part="13"; break;
+        case 'h': part=n<2 ? "1" : "01"; break;
+        case 'm': part=n<2 ? "5" : "05"; break;
+        case 's': part=n<2 ? "9" : "09"; break;
+        case 't': part=r->value[REG_PM]; if(n==1) { number[0]=*part;number[1]=0;part=number; } break;
+        }
+        if(part) { size_t bytes=strlen(part); if(bytes>=cap-used) break; memcpy(out+used,part,bytes);used+=bytes; }
+        else while(n-- && used+1<cap) out[used++]=token;
+    }
+    out[used]=0;
+}
+static void regional_picture_build(struct cp_app *a,unsigned field,int y)
+{
+    int slot=regional_picture_slot(field); unsigned n=0,selected=0;
+    const char *current=a->regional_edit.value[field];
+    while(regional_pictures[slot][n]) {
+        const char *picture=regional_pictures[slot][n];
+        reg_copy(a->regional_picture_values[slot][n],picture);
+        regional_example(&a->regional_edit,picture,a->regional_picture_text[slot][n],sizeof(a->regional_picture_text[slot][n]));
+        a->regional_pictures[slot][n]=(struct du_item){.text={a->regional_picture_text[slot][n]}};
+        if(!strcmp(current,picture)) { selected=n; } n++;
+    }
+    const char *extra[]={a->cfg.regional.value[field],current};
+    for(unsigned k=0;k<2;k++) {
+        unsigned at=0;while(at<n && strcmp(a->regional_picture_values[slot][at],extra[k])) at++;
+        if(at==n) {
+            reg_copy(a->regional_picture_values[slot][n],extra[k]);
+            regional_example(&a->regional_edit,extra[k],a->regional_picture_text[slot][n],sizeof(a->regional_picture_text[slot][n]));
+            a->regional_pictures[slot][n]=(struct du_item){.text={a->regional_picture_text[slot][n]}};n++;
+        }
+        if(!strcmp(extra[k],current)) { selected=at; }
+    }
+    struct du_widget *w=du_get(a->ui,C_REG_FIELD+(int)field);
+    if(!w) w=add(a,DU_COMBO,C_REG_FIELD+(int)field,280,y,232,24,"");
+    du_combo_set(w,a->regional_pictures[slot],n,selected);
+}
 static void regional_build(struct cp_app *a)
 {
     const char *const tabs[]={_("Region"),_("Number"),_("Currency"),_("Time"),_("Date")};
@@ -103,7 +160,16 @@ static void regional_build(struct cp_app *a)
         for(unsigned i=first;i<end;i++,y+=34) {
             add(a,DU_LABEL,C_REG_LABEL+(int)i,24,y+4,250,18,_(regional_labels[i]));
             unsigned count=regional_format_count(i);
-            if(count) {
+            if(regional_picture_slot(i)>=0) regional_picture_build(a,i,y);
+            else if(i==REG_DIGITS || i==REG_MON_DIGITS || i==REG_GROUPING) {
+                for(unsigned k=0;k<10;k++) {
+                    snprintf(a->regional_number_text[k],sizeof(a->regional_number_text[k]),"%u",k);
+                    a->regional_numbers[k]=(struct du_item){.text={a->regional_number_text[k]}};
+                    a->regional_groups[k]=(struct du_item){.text={k ? a->regional_number_text[k] : _("None")}};
+                }
+                struct du_widget *f=add(a,DU_COMBO,C_REG_FIELD+(int)i,280,y,232,24,"");
+                du_combo_set(f,i==REG_GROUPING ? a->regional_groups : a->regional_numbers,10,(unsigned)atoi(a->regional_edit.value[i]));
+            } else if(count) {
                 /* fx-cpfunc: a format order is chosen from examples drawn with the current symbols, as
                  * Windows 98 Regional Settings does (it was an edit field taking 0-4 / 0-3 / 0-15 with an
                  * encoding table below it). */
@@ -112,33 +178,44 @@ static void regional_build(struct cp_app *a)
                 struct du_widget *f=add(a,DU_COMBO,C_REG_FIELD+(int)i,280,y,232,24,""); du_combo_set(f,items,count,(unsigned)value);
             } else add(a,DU_EDIT,C_REG_FIELD+(int)i,280,y,232,22,a->regional_edit.value[i]);
         }
-        const char *hint=a->regional_tab==1?NULL:
-            a->regional_tab==2?_("Grouping size comes from Number (0 means no grouping)."):
-            a->regional_tab==3?_("H=24-hour, h=12-hour, m=minute, s=second, tt=AM/PM."):
-            _("d=day, M=month, y=year. Use quotes around literal words.");
-        if(hint) add(a,DU_LABEL,C_REG_NOTE,24,a->regional_tab==2?262:306,510,18,hint);
+        if(a->regional_tab==2) add(a,DU_LABEL,C_REG_NOTE,24,262,510,18,_("Digit grouping uses the size selected on the Number tab."));
+        if(a->regional_tab>=3) add(a,DU_LABEL,C_REG_NOTE,24,222,510,38,_("Choose how the example date or time should appear."));
     }
 }
 static void regional_save(struct cp_app *a,int accept)
 {
     if(!regional_pull(a)) return;
     if(!regional_dirty(a)) { if(accept) a->quit=1; return; }
+    if(a->settings_reload_error && !memcmp(&a->regional_edit,&a->cfg.regional,sizeof(a->regional_edit)) &&
+        a->regional_language==a->regional_language_saved) {
+        cp_settings_reload_result(a,!a->host.apply || a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0));
+        text(a,C_STATUS,a->settings_reload_error ? _("Settings saved. Choose Apply to retry updating the desktop.") : _("Settings saved and applied."));
+        regional_sync(a); if(!a->settings_reload_error && accept) a->quit=1; return;
+    }
     static struct ciuki_settings current; static char out[CFG_TEXT_MAX];
-    if (load(a,&current)) return;
-    current.regional=a->regional_edit;
+    if (load_for_save(a,&current)) return;
+    if(a->regional_edit.italian!=a->cfg.regional.italian) current.regional.italian=a->regional_edit.italian;
+    for(unsigned k=0;k<REG_FIELDS;k++) if(strcmp(a->regional_edit.value[k],a->cfg.regional.value[k]))
+        reg_copy(current.regional.value[k],a->regional_edit.value[k]);
+    if(!reg_consistent(&current.regional)) {
+        if(a->host.settings_end) a->host.settings_end(a->host.ctx);
+        text(a,C_STATUS,_("Decimal and grouping symbols must differ.")); return;
+    }
     /* fx-l10n: write ui_language only when the user changed it, so the
      * machine default (Setup) keeps applying to everyone who never chose. */
     if(a->regional_language!=a->regional_language_saved &&
        cim_cfg_store(current.extra,sizeof(current.extra),a->regional_language==CIUKI_LANG_IT ? "it" : "en")) {
+        if(a->host.settings_end) a->host.settings_end(a->host.ctx);
         text(a,C_STATUS,_("Regional settings could not be saved.")); return;
     }
     size_t n=cfg_format(&current,out,sizeof(out));
-    if(!n || !a->host.save || a->host.save(a->host.ctx,out,n)) { text(a,C_STATUS,_("Regional settings could not be saved.")); return; }
+    if(save_settings(a,out,n)) { text(a,C_STATUS,_("Regional settings could not be saved.")); return; }
     a->cfg_loaded=1;
+    a->regional_pending=current.regional;
     a->regional_accept=accept;
     a->regional_saving=a->host.save_async;
     if(a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0);
-    if(!a->regional_saving) { a->regional_language_saved=a->regional_language; a->cfg.regional=a->regional_edit; a->regional_accept=0; if(accept) a->quit=1; }
+    if(!a->regional_saving) { a->regional_language_saved=a->regional_language; a->cfg.regional=a->regional_edit=a->regional_pending; a->regional_accept=0; if(accept) a->quit=1; }
     text(a,C_STATUS,a->regional_saving?_("Saving regional settings..."):_("Regional settings saved."));
 }
 static int regional_event(struct cp_app *a,const struct du_event *e)
@@ -154,13 +231,24 @@ static int regional_event(struct cp_app *a,const struct du_event *e)
     if(e->type==DU_EV_SELECT && e->id==C_REG_TABS && e->index>=0 && e->index<5) {
         if(regional_pull(a)) { a->regional_tab=(unsigned)e->index; build(a); } return 1;
     }
+    if(e->type==DU_EV_CHANGE && (e->id==C_REG_FIELD+REG_AM || e->id==C_REG_FIELD+REG_PM)) {
+        struct du_widget *w=du_get(a->ui,e->id); unsigned field=(unsigned)(e->id-C_REG_FIELD);
+        if(w && reg_valid(field,w->text)) {
+            reg_copy(a->regional_edit.value[field],w->text); regional_picture_build(a,REG_TIME,48);
+            du_invalidate_widget(a->ui,C_REG_FIELD+REG_TIME);
+        }
+        return 1;
+    }
     if(e->type==DU_EV_SELECT && e->id==C_REG_LANGUAGE && e->index>=0 && e->index<CIUKI_LANG_COUNT) {
         a->regional_language=e->index; return 1;
     }
     if(e->type==DU_EV_SELECT && e->id>=C_REG_FIELD && e->id<C_REG_FIELD+REG_FIELDS) {
-        /* A drop-down field (measurement system, format orders) stages its index as the stored value. */
-        unsigned field=(unsigned)(e->id-C_REG_FIELD), count=field==REG_MEASURE ? 2u : regional_format_count(field);
-        if(e->index>=0 && (unsigned)e->index<count) { char v[4]; snprintf(v,sizeof(v),"%d",e->index); reg_copy(a->regional_edit.value[field],v); }
+        unsigned field=(unsigned)(e->id-C_REG_FIELD); int slot=regional_picture_slot(field);
+        struct du_widget *w=du_get(a->ui,e->id);
+        if(!w || w->kind!=DU_COMBO || e->index<0 || (unsigned)e->index>=w->count) return 1;
+        if(slot>=0) {
+            reg_copy(a->regional_edit.value[field],a->regional_picture_values[slot][e->index]);
+        } else { char v[4]; snprintf(v,sizeof(v),"%u",(unsigned)e->index); reg_copy(a->regional_edit.value[field],v); }
         return 1;
     }
     if(e->type==DU_EV_SELECT && e->id==C_REG_PRESET && e->index>=0 && e->index<2) {

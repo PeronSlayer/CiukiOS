@@ -57,6 +57,8 @@ class RuntimeProtocolTests(unittest.TestCase):
                 extra += ['-include', 'signal.h']
             if source in ('sdk/libreg/transport.c', 'apps/desktop/win32_native.c', 'sdk/libciuki/account_link.c'):
                 extra += ['-Dclose=runtime_close']
+            if source == 'sdk/libreg/transport.c':
+                extra += ['-Dpoll=runtime_poll']
             if source == 'apps/registry/accounts.c':
                 extra += ['-Dfopen=runtime_fopen']
             if source == 'apps/w32srv/security_io.c':

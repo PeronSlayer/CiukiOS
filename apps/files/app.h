@@ -40,13 +40,14 @@ struct ns_browser;
  * (lane nw1) installs it; the commands are disabled meanwhile. */
 enum { FILES_NET_MAP = 1, FILES_NET_DISCONNECT, FILES_NET_FIND_COMPUTER };
 
-struct files_row { char label[80], size[32], type[40], modified[24], attributes[8], location[FM_PATH]; };
+struct files_row { char label[FM_PATH+8], size[32], type[260], modified[32], attributes[8], location[FM_PATH]; };
 /* G2: the Recycle Bin view's extra columns. */
 struct files_bin_row { char name[FM_NAME], where[RB_PATH], deleted[24]; };
 struct files_place { char name[64], path[FM_PATH]; };
 enum files_tree_kind { FILES_NODE_FOLDER, FILES_NODE_DESKTOP, FILES_NODE_COMPUTER, FILES_NODE_DRIVE, FILES_NODE_NETWORK, FILES_NODE_RECYCLE, FILES_NODE_CONTROL, FILES_NODE_PRINTERS,
                        FILES_NODE_SHELL /* fx-explorer: a namespace folder (Entire Network, a workgroup, a server) */ };
-struct files_node { char name[FM_NAME], path[FM_PATH]; unsigned depth, kind; uint8_t expanded, children; };
+struct files_node { char name[FM_NAME], path[FM_PATH]; unsigned depth, kind; uint8_t expanded, children, branch; };
+struct files_tree_state { char path[FM_PATH]; uint64_t epoch; unsigned index; uint8_t branch, expanded; };
 
 /* Cheap label sources observed on media ticks, never selection/layout. */
 struct files_label_key {
@@ -80,7 +81,7 @@ struct files_app {
     int (*network_view)(struct files_app *, struct ns_browser *);
     int (*network_action)(struct files_network_request *); /* worker only */
     int presentation; /* 0 saved choice, 1 Open, 2 Explore */
-    int tree_all, tree_scanning; char tree_all_path[FM_PATH];
+    int tree_all, tree_scanning, tree_all_branch; char tree_all_path[FM_PATH];
     char tree_focus[FM_PATH];
     char favorite_paths[FILES_FAVORITES][FM_PATH], favorite_labels[FILES_FAVORITES][FM_NAME];
     char pending_favorite[FM_PATH]; /* Stable link identity while a folder loads. */
@@ -119,7 +120,8 @@ struct files_app {
     unsigned icon_capacity, navigation_revision;
     int navigation_loaded, navigation_dirty, navigation_closing, undo_available, address_completing;
     char history_labels[FM_HISTORY][FM_PATH];
-    int rename_confirmed;
+    int rename_confirmed, command_focus, retry_action; unsigned retry_index;
+    char retry_name[FM_NAME];
     char rename_pending[FM_NAME];
     unsigned job_publication;
     unsigned icon_generation;   /* fx-exeicons: du_file_icons_generation() the rows show */
@@ -137,7 +139,11 @@ struct files_app {
     struct fm_job job;
     struct du_item *rows; struct files_row *texts; unsigned capacity;
     struct files_place places[FILES_PLACES]; struct du_item place_items[FILES_PLACES]; unsigned place_count;
-    struct files_node *tree; struct du_item *tree_items; unsigned tree_count;
+    struct files_node *tree; struct du_item *tree_items; unsigned tree_count, tree_capacity, tree_item_capacity;
+    int tree_incomplete, tree_computer_branch, tree_focus_branch;
+    struct files_tree_state *tree_states; unsigned tree_state_count; uint64_t tree_epoch;
+    const struct files_node *tree_previous; unsigned tree_previous_count; int tree_reuse;
+    char documents_target[161];
     char expanded[FILES_CACHE][FM_PATH]; unsigned expanded_count;
     char collapsed[FILES_CACHE][FM_PATH]; unsigned collapsed_count;
     char leaf[FILES_CACHE][FM_PATH]; unsigned leaf_count;
@@ -148,13 +154,15 @@ struct files_app {
     struct du_menu menus[7], find_menus[5];
     struct du_menu_item find_items[2];
     struct fm_search_query find_edit;
-    int find_page, find_initial, find_again, find_running;
+    int find_page, find_initial, find_again, find_running, find_window, find_panel_dirty;
+    struct du_ui *find_form; struct du_item find_tabs[3];
     char find_from[16], find_to[16], find_size[32];
     /* fx-explorer: Windows 98 Find's Date choices (0 all files, 1 between,
      * 2 previous months, 3 previous days) and its registered-type list. */
     int find_date_mode; char find_months[8], find_days[8];
     struct du_item *find_type_items; char (*find_type_labels)[96]; char (*find_type_values)[256]; unsigned find_type_count;
     struct du_menu_item file_items[20], edit_items[12], view_items[24], go_items[15], help_items[3];
+    struct du_menu_item new_items[40], send_items[32], arrange_items[6];
     struct du_menu_item popup[64]; unsigned popup_count;
     struct files_operations *operations;
     int shell_action; char shell_action_path[FM_PATH];
@@ -181,8 +189,12 @@ struct files_app {
     char drag_hover_path[FM_PATH];
     unsigned drag_effect, drag_allowed;
     uint8_t *band_original, *band_hits; unsigned band_capacity, band_modifiers;
+    unsigned band_active, band_anchor;
     struct ciuki_media_state media;
     struct files_drive_label drive_labels[26];
+    char remote_drives[26][FM_PATH];
+    struct files_space { uint64_t total, free; unsigned known; } volume_spaces[26];
+    int (*network_targets)(char [26][FM_PATH]);
     int (*media_label)(unsigned drive, char out[33]);
     /* fx-autorun: label plus AutoPlay verb (files.c: ap_drive_info); when
      * set, it replaces media_label for the drive label cache. */
@@ -240,6 +252,13 @@ struct files_app {
     int (*dos_profile_read)(const char *,const char *,struct dosbox_profile *);
     int (*dos_profile_write)(const struct dosbox_profile *);
     int (*dos_update)(unsigned game); /* worker: 0 is the desktop DOS namespace */
+    int (*dos_version)(unsigned op,struct ciuki_dosvm_save_version *); /* worker */
+    struct ciuki_dosvm_save_version dos_versions[16],dos_version_selected;
+    struct du_item dos_version_items[16];
+    char dos_version_labels[16][128];
+    uint32_t dos_version_cursor;
+    unsigned dos_version_count;
+    int dos_version_choice;
     int dos_updating;
     int property_dos_page, property_last_page;
     unsigned property_page_count;

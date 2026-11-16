@@ -1313,10 +1313,14 @@ int main(int argc, char **argv)
 }
 
 int ciuki_display_query(struct ciuki_display_info *i) { (void)i; return -ENOSYS; }
+int ciuki_display_recovery_query(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
+int ciuki_display_recovery_retry(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
 /* fx-bc-nw1: the SMB redirector lives in apps/files/vfs.c, which this replay
  * replaces with fake_vfs.c; Files sees no network provider here. */
 struct files_network_request;
 int fm_network_action(struct files_network_request *q) { (void)q; return -ENOSYS; }
+int fm_network_drive_targets(char targets[26][FM_PATH])
+{ memset(targets,0,26*FM_PATH); return -ENOSYS; }
 void fm_network_shutdown(void) {}
 int ciuki_display_set(uint16_t id) { (void)id; return -EPERM; }
 int ciuki_display_set_refresh(uint16_t id,uint32_t rate) { (void)rate;return ciuki_display_set(id); }

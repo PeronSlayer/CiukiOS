@@ -70,7 +70,9 @@ intptr_t desktop_v3_host_call(unsigned op,uintptr_t b,uintptr_t c,uintptr_t arg)
     }
     case CIUKI_SYS_NANOSLEEP:
         guest_ms++;d.now_ns=(uint64_t)guest_ms*1000000;
-        (void)desk_redraw(&d);
+        /* Service restoration frames and heartbeat recovery, then issue
+         * each keyboard transition once while regrant is pending. */
+        assert(!desk_redraw(&d));
         desk_heartbeat(&d,d.now_ns);
         desk_v3_fixture_tick(&d);
         if(guest_observation.phase==2 && guest_frames==1 && !guest_left){guest_left=1;guest_alt_tab(0);desk_v3_fixture_tick(&d);}

@@ -125,6 +125,8 @@ static void shell_edit_draw(struct desktop *,int,struct du_canvas *,struct du_re
 static void shell_edit_key(struct desktop *,int,int,int);
 static void shell_edit_sync(struct desktop *,int,struct du_ui *);
 static int shell_edit_pointer(struct desktop *,int,int,int);
+static void shell_edit_tick(struct desktop *);
+static void shell_edit_cancel_paste(struct desktop *);
 static struct du_ui *shutdown_ui(struct desktop *,int);
 static void shutdown_draw(struct desktop *,int,struct du_canvas *);
 static void shutdown_input(struct desktop *,int,struct ciuki_input_event);
@@ -3362,8 +3364,9 @@ static int icon_hit(const struct desktop *d, int32_t x, int32_t y)
 static void desktop_icon_rename_begin(struct desktop *d, int index)
 {
     if (index<0 || index>=d->sh.icon_count || !icon_can_rename(d,index) || (d->sh.folder && d->sh.folder->busy)) return;
+    shell_edit_cancel_paste(d);
     d->sh.rename_click_ns=0; d->sh.rename_click_armed=0;
-    d->sh.text_editor_mode=0;
+    if(d->sh.text_editors[1]) {du_popups_close(d->sh.text_editors[1]);d->sh.text_editors[1]->count=0;}
     d->sh.icon_editing=index;
     d->sh.icon_edit_select_all=1;
     d->sh.icon_edit_cursor=(unsigned)snprintf(d->sh.icon_edit,sizeof(d->sh.icon_edit),"%s",d->sh.icons[index].label);
@@ -4037,12 +4040,13 @@ static void dnd_evaluate(struct desktop *d)
         } else if (kind == SH_DROP_ICON || kind == SH_DROP_DESKTOP) {
             if (volume_optical(d, fm_volume(destination))) allowed = 0;
             for (unsigned i = 0; i < g->count && allowed; i++) if (g->types[i] == 'D' && fm_beneath(destination, g->paths[i])) allowed = 0;
-            effect = fm_drop_items_effect(g->paths,g->types,g->count,fm_volume(destination),g->keys,allowed);
+            effect = fm_drop_paths_effect(g->paths,g->types,g->count,destination,g->keys,allowed);
             if (effect && fm_drop_check(g->paths, g->count, destination, effect)) effect = FM_EFFECT_NONE;
         }
         if (kind==SH_DROP_PROGRAM) effect=FM_EFFECT_COPY;
         if ((kind == SH_DROP_ICON || kind == SH_DROP_TRASH || kind==SH_DROP_PROGRAM) && effect) drop_index = target;
     }
+    allowed &= g->source_allowed; effect &= allowed;
     if (kind != g->kind || target != g->target) {
         g->folder_hover_ns = d->now_ns;
         g->folder_opened = 0;
@@ -4071,6 +4075,7 @@ static void dnd_start(struct desktop *d,int32_t origin_x,int32_t origin_y)
     g->start_x = origin_x; g->start_y = origin_y; g->image = (struct desk_box){0, 0, 0, 0};
     g->source_volume = g->count ? fm_volume(g->paths[0]) : 0;
     g->source_allowed = volume_optical(d, g->source_volume) ? FM_EFFECT_COPY | FM_EFFECT_LINK : FM_EFFECTS;
+    for (unsigned i=0;i<g->count;i++) if (g->types[i]=='S') g->source_allowed &= FM_EFFECT_LINK;
     for (unsigned i=0;i<g->count;i++) if (rb_stored_path(g->paths[i])) g->source_allowed &= FM_EFFECT_MOVE;
     tooltip_hide(d);
     dnd_evaluate(d); dnd_image_damage(d); desk_cursor_update(d);
@@ -5081,6 +5086,7 @@ void desk_internal_closed(struct desktop *d, int index)
         free(d->sh.shortcut_editor); d->sh.shortcut_editor=NULL;
     }
     if(d->clients[index].console_view)dc_release(d,index);
+    shell_edit_cancel_paste(d);
     if(d->clients[index].internal==DESK_INTERNAL_SHUTDOWN && d->sh.shutdown_ui) {
         du_dialog_close(d->sh.shutdown_ui);d->sh.shutdown_ui_window=0;
     }
@@ -5090,7 +5096,8 @@ void desk_internal_closed(struct desktop *d, int index)
     if (d->clients[index].internal==DESK_INTERNAL_RUN_BROWSE) run_browse_closed(d);   /* fx-owned-dialogs-2: Close is Cancel */
     if (d->clients[index].internal==DESK_INTERNAL_RUN && d->sh.run) {
         struct desk_run_ui *r=d->sh.run;
-        if(d->sh.text_editor && d->sh.text_editor_mode==1) {du_popups_close(d->sh.text_editor);d->sh.text_editor_mode=0;}
+        if(d->sh.text_editor==d->sh.text_editors[0]) {d->sh.text_editor=NULL;d->sh.text_editor_mode=0;}
+        free(d->sh.text_editors[0]);d->sh.text_editors[0]=NULL;
         run_browse_closed(d);
         int b=internal_find(d,DESK_INTERNAL_RUN_BROWSE);
         free(r->browser); free(r->pixels); free(r->entries); free(r); d->sh.run=NULL;
@@ -5288,7 +5295,7 @@ static struct desk_box end_task_box(const struct desktop *d, struct desk_box con
 #include "run_ui.inc"
 static struct desk_box message_button_box(const struct desktop *d, struct desk_box content, int index)
 {
-    int count=d->v3_dialog_kind==1||d->v3_dialog_kind==2||d->sh.confirm==SH_CONFIRM_CLEANUP ? 2 : 1;
+    int count=d->v3_dialog_kind==1||d->v3_dialog_kind==2||d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY||d->sh.confirm==SH_CONFIRM_CLEANUP ? 2 : 1;
     if (!d->v3_dialog_kind && d->sh.confirm!=SH_CONFIRM_CLEANUP) return button_box(content,index,count);
     return (struct desk_box){content.x+content.w-12-(count-index)*140-(count-index-1)*8,
                             content.y+content.h-33,140,23};
@@ -5692,8 +5699,9 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
             break;
         }
         push_button(&c, message_button_box(d,content,0),
-                    d->v3_dialog_kind==1 ? _("Close") : d->v3_dialog_kind==2 ? _("Restart CiukiOS") : _("OK"),1);
+                    d->v3_dialog_kind==1 ? _("Close") : d->v3_dialog_kind==2 ? _("Restart CiukiOS") : d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY ? _("Retry") : _("OK"),1);
         if (d->v3_dialog_kind==1) push_button(&c,message_button_box(d,content,1),_("Details"),0);
+        if (d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) push_button(&c,message_button_box(d,content,1),_("Close"),0);
         if (d->v3_dialog_kind==2) push_button(&c,message_button_box(d,content,1),_("Cancel"),0);
         break;
     }
@@ -5826,20 +5834,8 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
         if (desk_contains(end_task_box(d,content,0),x,y)) desk_end_task_choice(d,1);
         else if (desk_contains(end_task_box(d,content,1),x,y)) desk_end_task_choice(d,0);
         return 1;
-    case DESK_INTERNAL_SHUTDOWN: {
-        int row = 0;
-        for (int k = 0; k < SD_CHOICES; k++) {
-            if (!shutdown_shown(d, k)) continue;
-            if (desk_contains((struct desk_box){content.x + SD_RADIO_X, content.y + SD_RADIO_Y + row * SD_RADIO_STEP - 3, SD_RADIO_W, SD_RADIO_STEP}, x, y)) {
-                d->sh.shutdown_sel = k; damage(d, desk_outer(cl));
-            }
-            row++;
-        }
-        if (desk_contains(button_box(content, 0, 3), x, y)) shutdown_commit(d, index);
-        else if (desk_contains(button_box(content, 1, 3), x, y)) desk_request_close(d, index);
-        else if (desk_contains(button_box(content, 2, 3), x, y)) launch_named(d, "help", NULL);
-        return 1;
-    }
+    case DESK_INTERNAL_SHUTDOWN:
+        return 1; /* desk_shell_button owns activating presses and capture. */
     default:
         if (d->sh.confirm) {
             struct desk_box yes=d->sh.confirm==SH_CONFIRM_CLEANUP ? message_button_box(d,content,0) : button_box(content,0,2);
@@ -5855,7 +5851,7 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
             d->v3_details_open=!d->v3_details_open;
             uint32_t w,h;internal_size(d,DESK_INTERNAL_MESSAGE,&w,&h);
             cl->frame=desk_frame(w,h,cl->frame.x,cl->frame.y);damage_all(d);
-        } else if (d->v3_dialog_kind==2 && desk_contains(message_button_box(d,content,1),x,y)) {
+        } else if ((d->v3_dialog_kind==2 || d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) && desk_contains(message_button_box(d,content,1),x,y)) {
             d->v3_dialog_kind=0; desk_request_close(d,index);
         }
         return 1;
@@ -5884,15 +5880,23 @@ static void tooltip_hide(struct desktop *d)
 }
 int desk_shell_button(struct desktop *d, int button, int down)
 {
-    if(d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_SHUTDOWN &&
-        (desk_contains(desk_content(&d->clients[d->focus]),d->mouse_x,d->mouse_y) ||
-         (d->sh.shutdown_ui && d->sh.shutdown_ui->dialog.capture>=0))) {
-        shutdown_input(d,d->focus,(struct ciuki_input_event){.type=CIUKI_INPUT_MOTION,.value=d->mouse_x,.value2=d->mouse_y});
-        shutdown_input(d,d->focus,(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=button,.value=down});return 1;
+    /* Menus cover the client controls beneath them. The activating press
+     * takes the same shared-control route as every subsequent press. */
+    if(!d->sh.levels && !d->menu_open) {
+        int hit=desk_hit(d,d->mouse_x,d->mouse_y);
+        int shut=d->sh.shutdown_ui_window-1;
+        if(shut<0 || !d->sh.shutdown_ui || d->sh.shutdown_ui->dialog.capture<0)shut=hit;
+        if(shut>=0 && d->clients[shut].internal==DESK_INTERNAL_SHUTDOWN &&
+            (desk_contains(desk_content(&d->clients[shut]),d->mouse_x,d->mouse_y) ||
+             (d->sh.shutdown_ui && d->sh.shutdown_ui->dialog.capture>=0))) {
+            if(down)desk_focus(d,shut);
+            shutdown_input(d,shut,(struct ciuki_input_event){.type=CIUKI_INPUT_MOTION,.value=d->mouse_x,.value2=d->mouse_y});
+            shutdown_input(d,shut,(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=button,.value=down});return 1;
+        }
+        int edit_mode=d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_RUN ? 1 :
+            d->focus<0 && d->sh.icon_editing>=0 ? 2 : d->focus<0 && d->sh.folder && d->sh.folder->editing>=0 ? 3 : 0;
+        if(edit_mode && shell_edit_pointer(d,edit_mode,button,down))return 1;
     }
-    int edit_mode=d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_RUN ? 1 :
-        d->focus<0 && d->sh.icon_editing>=0 ? 2 : d->focus<0 && d->sh.folder && d->sh.folder->editing>=0 ? 3 : 0;
-    if(edit_mode && shell_edit_pointer(d,edit_mode,button,down))return 1;
 
     if (!d->shell) return 0;
     if (shortcut_pointer(d,button,down)) return 1;
@@ -5945,13 +5949,13 @@ int desk_shell_button(struct desktop *d, int button, int down)
         int slot=toolbar_hit(d,x,y);struct desk_toolbar_slot slots[DESK_TOOLBAR_SLOTS];int n=desk_toolbar_slots(d,slots);
         if (slot<0 || slot>=n || slots[slot].kind!=DESK_TOOLBAR_ADDRESS) { d->sh.address_focus=0;damage(d,desk_taskbar(d)); }
     }
-    if (down && d->focus<0 && d->sh.icon_editing>=0 && d->sh.icon_editing<d->sh.icon_count) {
+    if (!d->sh.levels && down && d->focus<0 && d->sh.icon_editing>=0 && d->sh.icon_editing<d->sh.icon_count) {
         struct desk_box b=d->sh.icons[d->sh.icon_editing].box;
         b.y+=LABEL_TOP; b.h=24;
         if (desk_contains(b,x,y)) return 1;
         (void)desk_shell_key(d,DU_KEY_ENTER,1); return 1;
     }
-    if (down && d->focus<0 && d->sh.folder && d->sh.folder->editing>=0) {
+    if (!d->sh.levels && down && d->focus<0 && d->sh.folder && d->sh.folder->editing>=0) {
         struct desk_folder *f=d->sh.folder;
         struct desk_box b=d->sh.icons[f->editing+3].box;
         b.y+=LABEL_TOP; b.h=24;
@@ -6272,7 +6276,10 @@ static int hover_target(const struct desktop *d)
 }
 void desk_shell_motion(struct desktop *d)
 {
-    if(d->sh.text_editor && d->sh.text_editor_mode && (d->sh.text_editor->capture>=0 || d->sh.text_editor->popup)) {
+    int shut=d->sh.shutdown_ui_window-1;
+    if(!d->sh.levels && shut>=0 && d->sh.shutdown_ui && d->sh.shutdown_ui->dialog.capture>=0)
+        shutdown_input(d,shut,(struct ciuki_input_event){.type=CIUKI_INPUT_MOTION,.value=d->mouse_x,.value2=d->mouse_y});
+    if(!d->sh.levels && !d->menu_open && d->sh.text_editor && d->sh.text_editor_mode && (d->sh.text_editor->capture>=0 || d->sh.text_editor->popup)) {
         struct du_ui *u=shell_edit_ui(d,d->sh.text_editor_mode);
         if(u) { struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=d->mouse_x,.value2=d->mouse_y,.monotonic_ns=d->now_ns};
             du_input(u,&e);shell_edit_sync(d,d->sh.text_editor_mode,u); }
@@ -6376,6 +6383,7 @@ int desk_shell_folder_click(struct desktop *d, int single)
 void desk_shell_tick(struct desktop *d)
 {
     if (!d->shell) return;
+    shell_edit_tick(d);
     web_sync(d);
     web_point_tick(d);
     service_notice_next(d);
@@ -7195,10 +7203,16 @@ int desk_shell_key(struct desktop *d, int code, int value)
         }
         return 1;
     }
-    if(d->sh.text_editor && d->sh.text_editor->popup && d->sh.text_editor_mode) {
-        shell_edit_key(d,d->sh.text_editor_mode,code,value);return 1;
+    if(value)shell_edit_cancel_paste(d);
+    if(d->sh.text_editor && d->sh.text_editor->popup &&
+        (logo || d->sh.logo_keys || (d->sh.modifiers&DU_ALT) ||
+         ((d->sh.modifiers&DU_CTRL) && (code==DU_KEY_ESC || code==0x153)))) {
+        du_popups_close(d->sh.text_editor);damage_all(d);
     }
-    if (shortcut_hotkey(d,code,value)) return 1;
+    if (shortcut_hotkey(d,code,value)) {
+        if(d->sh.text_editor && d->sh.text_editor->popup) {du_popups_close(d->sh.text_editor);damage_all(d);}
+        return 1;
+    }
     if (logo) {
         /* Either Windows key; the Start menu opens when the last one is
          * released without another key between (a chord is not a tap). */
@@ -7379,6 +7393,9 @@ int desk_shell_key(struct desktop *d, int code, int value)
         return 1;
     }
     if ((d->sh.modifiers & DU_CTRL) && code == DU_KEY_ESC && !dos_key_passes(d,CIUKI_DOSVM_KEY_CTRL_ESC)) { if (value == 1) toggle_start(d); return 1; }
+    if(d->sh.text_editor && d->sh.text_editor->popup && d->sh.text_editor_mode) {
+        shell_edit_key(d,d->sh.text_editor_mode,code,value);return 1;
+    }
     /* G15: F1 with no window focused (the desktop) opens its Help topic; a focused program gets the key. */
     if (code == DU_KEY_F1 && !(d->sh.modifiers & (DU_CTRL | DU_ALT | DU_SHIFT)) && d->focus < 0 && !d->sh.levels && !d->session.state) {
         if (value == 1) launch_named(d, "help", "topic:desktop");
@@ -7564,7 +7581,9 @@ void desk_shell_prepare_icons(struct desktop *d)
 void desk_shell_reset(struct desktop *d)
 {
     bind_shell(d);
-    free(d->sh.text_editor);d->sh.text_editor=NULL;d->sh.text_editor_mode=0;
+    shell_edit_cancel_paste(d);
+    for(int k=0;k<3;k++) {free(d->sh.text_editors[k]);d->sh.text_editors[k]=NULL;}
+    d->sh.text_editor=NULL;d->sh.text_editor_mode=0;
     free(d->sh.shutdown_ui);d->sh.shutdown_ui=NULL;d->sh.shutdown_ui_window=0;
     cfg_defaults(&d->sh.cfg);
     pp_defaults(&d->sh.power_cfg);

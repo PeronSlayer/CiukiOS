@@ -69,6 +69,8 @@ static void visible_oracle(void)
             if (got!=want) {
                 fprintf(stderr,"%s %s: window %d client pixel %d,%d on screen %06x, its surface %06x\n",
                         mode_names[mode],step_name,i,x,y,got,want);
+                fprintf(stderr,"desktop_raised=%d scene_visible=%d erased=%d\n",
+                        d.sh.desktop_raised,desk_scene_visible(&d,c),desk_client_erased(c));
                 abort();
             }
             visible_pixels_checked++;

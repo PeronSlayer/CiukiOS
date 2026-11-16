@@ -47,6 +47,7 @@ class ControlCompletionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='cp-completion-', dir=parent) as temporary:
             work = Path(temporary)
             paths = [ROOT / p for p in sources]
+            baseline_flags = []
             if BASELINE:
                 original = work / 'original'
                 original.mkdir()
@@ -81,11 +82,18 @@ class ControlCompletionTests(unittest.TestCase):
                     print(f'NOTE baseline {name}: {revision} already carries this panel; set CIUKI_CP_BASELINE to a pre-fx-bc-cp revision')
                     return
                 paths[1] = original / 'app.c'
+                # Private panel fields can change with their implementation.
+                # Compile every unit against the same historical layout;
+                # mixing old power.inc with the current cp_app is invalid.
+                header = original / 'control.h'
+                header.write_bytes(subprocess.check_output(
+                    ['git', 'show', f'{revision}:apps/control/control.h'], cwd=ROOT))
+                baseline_flags = ['-include', str(header)]
             binary = work / name
             subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g',
                             '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                             '-fno-sanitize-recover=undefined', '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
-                            f'-DCP_ROOT="{work / "spool"}"', *icons.defines(), *extra_flags,
+                            f'-DCP_ROOT="{work / "spool"}"', *icons.defines(), *extra_flags, *baseline_flags,
                             '-I', str(ROOT / 'apps/control'), '-I', str(ROOT / 'tests/host/desktop'),
                             '-I', str(ROOT / 'src/kernel/include'),
                             '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *ft.includes(),

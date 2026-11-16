@@ -1246,14 +1246,25 @@ static bool change_idle(int handle, gen_t generation)
     return true;
 }
 
-int fbdev_change_begin(void)
+static bool change_retired(void)
 {
+    const struct resource *old=device.handle>=0 ? registry_get((unsigned)device.handle) : 0;
+    return old && old->generation==device.generation && !device.present && !device.mapped &&
+        !acceleration && (old->state==RS_QUIESCING || old->state==RS_RELEASED);
+}
+static int change_begin(bool recovery, bool reset)
+{
+    bool retired=recovery && change_retired();
+    /* A probe callback cannot wait for the initialization it is running.
+     * External callers wait below with neither the presenter nor its pin. */
+    if (accel_initializing && ((accel_marker_task && g_current==accel_marker_task) ||
+        (drawing & PRESENT_BUSY) || (presenter.owner && presenter.owner==g_current))) return -EBUSY;
     if (batch_owner) {
         batch_owner->cancel=true;
         klog("[display] mode_refused step=admission reason=batch generation=%u",device.generation);
         return -EBUSY;
     }
-    if (!initialized || changing || render3d_mode_waiting || accel_initializing || accel_inflight || !live()) {
+    if (!initialized || changing || render3d_mode_waiting || accel_inflight || (!live() && !retired)) {
         klog("[display] mode_refused step=admission initialized=%u changing=%u mode_waiting=%u accel_init=%u accel_inflight=%u live=%u generation=%u",
             initialized,changing,render3d_mode_waiting,accel_initializing,accel_inflight,live(),device.generation);
         return -EBUSY;
@@ -1263,28 +1274,43 @@ int fbdev_change_begin(void)
      * Reserve the next mode change while leaving the current pin usable:
      * its owner must still enter the engine to restore/return its cache.
      * Never sleep with the presenter held or revoke an unproven writer. */
-    if (render3d_preparing) {
+    if (render3d_preparing || accel_initializing) {
         const unsigned bound_ms=5000;
         uint64_t started=g_ticks;
         unsigned sleeps=0;
         render3d_mode_waiting=true;
         if (render3d_cancel_prepare) render3d_cancel_prepare();
-        while (render3d_preparing && sleeps<bound_ms && g_ticks-started<bound_ms) {
+        while ((render3d_preparing || accel_initializing) && sleeps<bound_ms && g_ticks-started<bound_ms) {
             sleeps++;
             task_sleep_ms(1);
         }
+        bool pending=render3d_preparing || accel_initializing;
         klog("[display] mode_prepare_wait waited_ms=%llu sleeps=%u bound_ms=%u result=%s",
-            g_ticks-started,sleeps,bound_ms,render3d_preparing ? "timeout" : "finished");
-        if (render3d_preparing) { render3d_mode_waiting=false; return -ETIMEDOUT; }
-        if (!initialized || changing || accel_initializing || accel_inflight || !live()) {
+            g_ticks-started,sleeps,bound_ms,pending ? "timeout" : "finished");
+        if (pending) { render3d_mode_waiting=false; return -ETIMEDOUT; }
+        retired=recovery && change_retired();
+        if (!initialized || changing || accel_initializing || accel_inflight || (!live() && !retired)) {
             render3d_mode_waiting=false; return -EBUSY;
         }
     }
     changing = true; /* stop submissions before waiting for the last presenter */
     render3d_mode_waiting=false;
     kmutex_lock(&presenter);
-    if (accel_initializing || accel_inflight || render3d_preparing) {
+    if (accel_initializing || accel_inflight || render3d_preparing || (reset && drawing)) {
         changing = false; presenter_unlock(); return -EBUSY;
+    }
+    if (reset) {
+        int e=adapter && adapter->display_reset ? adapter->display_reset(&device) : -EOPNOTSUPP;
+        if (e) {
+            if (adapter && adapter->fallback) {
+                const struct accel_ops *guard=adapter->fallback();
+                if (guard && !guard->cpu_ready(guard->ctx)) acceleration=guard;
+            }
+            changing=false; presenter_unlock(); return e;
+        }
+        acceleration=0;
+        accel_blocked=quarantine_block=false;
+        accel_recovered_2d=adapter;
     }
     if (acceleration) {
         int e=acceleration->stop(acceleration->ctx);
@@ -1325,12 +1351,36 @@ int fbdev_change_begin(void)
         change_window = vmm_reserve_mmio(change_capacity);
         if (!change_window) { changing = false; presenter_unlock(); return -ENOMEM; }
     }
-    int e = registry_quiesce(device.handle, device.generation, change_idle);
+    /* A yielding stop/allocation may have changed a registry record. */
+    retired=recovery && change_retired();
+    int e = retired ? 0 : registry_quiesce(device.handle, device.generation, change_idle);
     if (e) klog("[display] revoke_failed step=framebuffer-quiesce error=%d handle=%d generation=%u drawing=%u",
         e,device.handle,device.generation,drawing);
     presenter_unlock();
     if (e) { changing = false; device.present = false; }
     return e;
+}
+
+int fbdev_change_begin(void) { return change_begin(false,false); }
+int fbdev_change_recover_begin(void) { return change_begin(true,false); }
+const char *fbdev_display_reset_access(void)
+{ return adapter && adapter->display_reset ? adapter->reset_access : 0; }
+int fbdev_change_reset_begin(void)
+{
+    if (!changing) return change_begin(true,true);
+    /* The admitted recovery already stopped its accelerator and revoked
+     * scanout. It still owns the change while the broker gates video entry. */
+    kmutex_lock(&presenter);
+    int e=acceleration || accel_initializing || accel_inflight || render3d_preparing || batch_owner || drawing ? -EBUSY :
+        adapter && adapter->display_reset ? adapter->display_reset(&device) : -EOPNOTSUPP;
+    if (!e) { accel_blocked=quarantine_block=false; accel_recovered_2d=adapter; }
+    else if (adapter && adapter->fallback) {
+        /* A failed reset may have destroyed an earlier idle proof. Keep
+         * the driver's unsafe guard, including across change_end. */
+        const struct accel_ops *guard=adapter->fallback();
+        if (guard && !guard->cpu_ready(guard->ctx)) acceleration=guard;
+    }
+    presenter_unlock(); return e;
 }
 
 int fbdev_change_commit(const struct fb_device *next)
@@ -1439,7 +1489,7 @@ void fbdev_change_end(void)
     kmutex_lock(&presenter);
     changing = false;
     const char *why = 0;
-    int e = acceleration ? -ENODEV : recover_check("mode_change", &why);
+    int e = acceleration || !live() ? -ENODEV : recover_check("mode_change", &why);
     if (!e && !(e = adapter->recover(&why))) {
         accel_blocked = quarantine_block = false;
         accel_recovered_2d = adapter;
@@ -1544,6 +1594,9 @@ int fbdev_render3d_cache(uint32_t generation,int (*transfer)(void *,bool),void *
     fbdev_render3d_leave();
     return e;
 }
+static bool render3d_parked;
+static uint32_t render3d_pin_generation;
+static const struct accel_ops *render3d_pin_acceleration;
 int fbdev_render3d_enter(uint32_t generation)
 {
     if (!initialized || !live()) return -EBUSY;
@@ -1561,12 +1614,30 @@ int fbdev_render3d_enter(uint32_t generation)
         accel_inflight=false; __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
         presenter_unlock(); return -EIO;
     }
+    render3d_pin_generation=generation;
+    render3d_pin_acceleration=acceleration;
     return 0;
 }
 void fbdev_render3d_leave(void)
 {
+    render3d_parked=false;
+    render3d_pin_acceleration=0;
     framebuffer_write_drain(); accel_inflight=false;
     __atomic_store_n(&drawing,0,__ATOMIC_RELEASE); presenter_unlock();
+}
+void fbdev_render3d_park(void)
+{
+    framebuffer_write_drain(); render3d_parked=true; presenter_unlock();
+}
+int fbdev_render3d_resume(uint32_t generation)
+{
+    kmutex_lock(&presenter);
+    if (!render3d_parked || !accel_inflight || drawing!=PRESENT_BUSY ||
+        generation!=render3d_pin_generation || generation!=device.generation ||
+        !render3d_pin_acceleration || acceleration!=render3d_pin_acceleration) {
+        presenter_unlock(); return -EIO;
+    }
+    render3d_parked=false; return 0;
 }
 /* Between bounded CPU windows of an entered render3d job (f2-92 slicing):
  * release only the presenter mutex and its preemption hold. The job keeps
@@ -1719,8 +1790,7 @@ static void batch_count(void *arg, unsigned opcode, bool native)
 { (void)arg; display_driver_command_count(opcode,native); }
 static struct display_batch_ops batch_ops(struct display_batch *b)
 {
-    return (struct display_batch_ops){b,batch_begin,batch_native,batch_sync,batch_recovery,batch_end,batch_tile,batch_cancelled,batch_count,
-        .queued_native=acceleration && acceleration->queued_commands};
+    return (struct display_batch_ops){b,batch_begin,batch_native,batch_sync,batch_recovery,batch_end,batch_tile,batch_cancelled,batch_count};
 }
 int fbdev_batch_execute(struct display_batch *b)
 {

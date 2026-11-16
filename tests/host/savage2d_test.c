@@ -27,27 +27,30 @@ static int binding_claim(enum res_type t,uint32_t s,uint32_t e,const char *o,boo
     binding_claims++;
     if (!binding_allowed || binding_claims==binding_fail_claim || (t==RES_PORT && binding_port_conflict)) return -EBUSY;
     unsigned h=t==RES_PORT ? 1 : 2;
-    CHECK(binding_resources[h].state==RS_RELEASED || !binding_resources[h].owner);
-    binding_resources[h]=(struct resource){t,s,e,o,43+h,RS_CLAIMED,false};
+    if (binding_resources[h].state!=RS_RELEASED && binding_resources[h].owner &&
+        (!binding_successor[h] || strcmp(binding_successor[h],o))) return -EBUSY;
+    gen_t generation=binding_resources[h].generation ? binding_resources[h].generation+2 : 43+h;
+    binding_successor[h]=NULL;
+    binding_resources[h]=(struct resource){t,s,e,o,generation,RS_CLAIMED,false};
     return (int)h;
 }
 static const struct resource *binding_get(unsigned i)
 { return i==1 || i==2 ? &binding_resources[i] : registry_get(i); }
 static int binding_activate(int h, gen_t gen)
-{ CHECK((h==1 || h==2) && gen==43u+h && binding_resources[h].state==RS_CLAIMED); if ((unsigned)h==binding_fail_activate) return -EIO; binding_resources[h].state=RS_ACTIVE; return 0; }
+{ CHECK((h==1 || h==2) && gen==binding_resources[h].generation && binding_resources[h].state==RS_CLAIMED); if ((unsigned)h==binding_fail_activate) return -EIO; binding_resources[h].state=RS_ACTIVE; return 0; }
 static int binding_quarantine(int h, gen_t gen)
-{ CHECK((h==1 || h==2) && gen==43u+h); binding_resources[h].state=RS_QUARANTINED; return 0; }
+{ CHECK((h==1 || h==2) && gen==binding_resources[h].generation); binding_resources[h].state=RS_QUARANTINED; binding_successor[h]=NULL; return 0; }
 static int binding_quiesce(int h, gen_t gen, registry_idle_proof_fn proof)
 {
-    CHECK((h==1 || h==2) && gen==43u+h && binding_resources[h].state==RS_ACTIVE);
+    CHECK((h==1 || h==2) && gen==binding_resources[h].generation && binding_resources[h].state==RS_ACTIVE);
     binding_resources[h].state=RS_QUIESCING;
     return proof(h,gen) ? 0 : -EIO;
 }
 static int binding_release(int h, uint32_t gen)
-{ CHECK((h==1 || h==2) && gen==43u+h && binding_resources[h].state==RS_QUIESCING); if ((unsigned)h==binding_fail_release) return -EIO; binding_resources[h].state=RS_RELEASED; return 0; }
+{ CHECK((h==1 || h==2) && gen==binding_resources[h].generation && binding_resources[h].state==RS_QUIESCING); if ((unsigned)h==binding_fail_release) return -EIO; binding_resources[h].state=RS_RELEASED; return 0; }
 static int binding_offer_takeover(int h, gen_t gen, const char *successor, registry_idle_proof_fn proof)
 {
-    CHECK((h==1 || h==2) && gen==43u+h && !strcmp(successor,"supersavage-mode"));
+    CHECK((h==1 || h==2) && gen==binding_resources[h].generation && successor && *successor);
     binding_resources[h].state=RS_QUARANTINED;
     if (!proof(h,gen)) return -EFAULT;
     binding_successor[h]=successor; return 0;
@@ -149,7 +152,9 @@ static void marker_thread_step(void)
 {
     CHECK(!marker_thread_running && marker_worker.prio==P_NORMAL);
     marker_thread_running=true;
+    struct task *was=g_current; g_current=&marker_worker;
     accel_marker_run();
+    g_current=was;
     marker_thread_running=false;
 }
 
@@ -230,6 +235,7 @@ struct model {
     bool exact_clock, last_status_busy;
     bool strict_window, window_locked, postreset_enable, gbd_reserved, ignore_fill, depth_locked, corrupt_high, recover_on_final;
     bool clear_on_reset; /* fx-accellost: a CR66 engine reset ends a stuck engine */
+    bool reset_memory_controls; /* non-mobile GEReset preservation oracle */
     /* fx-t29 hypothesis under test, not a documented erratum: the BCI
      * disable of SavageInitialize2DEngine changes what a CR66 reset left
      * (MM48C60 07c00000): status_value becomes bci_off_status (nonzero).
@@ -595,6 +601,8 @@ static void chip_cr_write(struct model *p,uint8_t index,uint8_t value)
         p->reset_phase=value&2u ? 1 : 2;
         if (value&2u) {
             if (p->clear_on_reset) { p->stuck=false; p->busy=0; }
+            if (p->reset_memory_controls)
+                for(unsigned i=0;i<4;i++) p->reg[(0x8200+4*i)/4]=0;
             p->postreset_enable=false;
             p->depth_preamble_seen=false;
             p->first_rect_pending=p->first_rect_8bpp;
@@ -2661,9 +2669,9 @@ static void queued_rectangles(void)
             test_engine.reason ? test_engine.reason : "none");
         if (variant<2) {
             CHECK(!e && job.reply.completed==23 && (job.reply.flags&CIUKI_FENCE_CPU_SAFE));
-            CHECK(test_engine.idle_waits-waits==1 && m.events-events==1);
+            CHECK(test_engine.idle_waits-waits==23 && m.events-events==23);
             CHECK(!test_engine.queue_pending && test_engine.cpu_safe && !m.fifo_overflow && m.fifo_peak<=32);
-            CHECK(variant!=1 || test_engine.event_tag==1);
+            CHECK(variant!=1 || test_engine.event_tag==23);
             for (unsigned y=0;y<23;y++) for (unsigned x=0;x<16;x++) CHECK(pixel_is(x,y,0x123456));
         } else {
             CHECK(e==-EIO && test_engine.quarantined && !job.reply.completed);
@@ -2718,7 +2726,7 @@ static void queued_rectangles(void)
     CHECK(!test_engine.ops.sync(&test_engine) && pixel_is(0,0,0xabcdef) && test_engine.cpu_safe && !m.deferred_count);
     finish();
     bound=saved_bound; adapter=saved_adapter;
-    puts("fx-savage2dq queued 16/32-bit frame: 23 dependent rectangles, one idle/event, FIFO <=32, tag wrap, delayed parser fenced, bounded wrong-event/full-FIFO containment, clean refusal PASS");
+    puts("fx-savage2dq queued 16/32-bit frame: 23 dependent rectangles with v1 per-record idle/event proof, FIFO <=32, tag wrap, delayed parser fenced, bounded wrong-event/full-FIFO containment, clean refusal PASS");
 }
 int main(void)
 {

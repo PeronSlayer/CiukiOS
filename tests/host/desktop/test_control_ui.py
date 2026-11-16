@@ -46,7 +46,10 @@ class ControlUITests(unittest.TestCase):
                 cls.original[source] = str(target)
             for path in (ROOT / 'apps/control').glob('*.inc'):
                 target=original / 'apps/control' / path.name
-                if not target.exists(): target.symlink_to(path)
+                if not target.exists():
+                    # Keep the baseline app and its private helpers coherent.
+                    # Current pages may call helpers absent from HEAD's app.c.
+                    target.write_bytes(subprocess.check_output(['git', 'show', f'HEAD:apps/control/{path.name}'], cwd=ROOT))
             (original / 'apps/printers/l10n.h').symlink_to(ROOT / 'apps/printers/l10n.h')
             tool = LANE.load('cpui_original_catalog', ROOT / 'scripts/l10n.py')
             catalog = subprocess.check_output(['git', 'show', 'HEAD:apps/desktop/po/it.po'], cwd=ROOT).decode()

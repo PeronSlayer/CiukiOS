@@ -154,9 +154,9 @@ static void menu_tests(void)
     du_menu_open(&ui,5,1); key(DU_KEY_RIGHT); assert(SUB==app.find_sub_items && SUB_COUNT==3);
     assert((SUB[1].flags&DU_ITEM_DISABLED) && (SUB[2].flags&DU_ITEM_DISABLED));   /* no network client, no launcher */
     frame("fm1-tools-find");
-    key(DU_KEY_ENTER); assert(du_dialog_id(&ui)==D_FIND); du_dialog_close(&ui);
+    key(DU_KEY_ENTER); assert(app.find_window && app.find_form && !du_dialog_id(&ui));
     /* Explorer Bar > Search is Find Files or Folders. */
-    activate(BAR_SEARCH); assert(du_dialog_id(&ui)==D_FIND); du_dialog_close(&ui);
+    activate(BAR_SEARCH); assert(app.find_window && app.find_form && !du_dialog_id(&ui));
     /* A direct command still offers the same choices as a popup. */
     activate(TOOLBARS); assert(ui.popup && ui.popup_count==5 && ui.popup[4].id==TEXT_LABELS && ui.popup[2].id==LINKS); key(DU_KEY_ESC);
     files_destroy(&app); fake_assert_clean();
@@ -659,9 +659,11 @@ static void undo_tests(void)
 
 #include "files_parity_test.inc"
 #include "files_explorer2_test.inc"
+#include "files_explorer3_test.inc"
 
 int main(int argc,char **argv)
 {
+    if (argc>2 && !strcmp(argv[2],"--third-pass")) { frame_dir=argv[1]; third_pass_tests(); return 0; }
     if (argc>2 && !strcmp(argv[2],"--second-pass")) { frame_dir=argv[1]; second_pass_tests(); return 0; }
     if (argc>2 && !strcmp(argv[2],"--parity-layout")) { frame_dir=argv[1]; parity_layout_tests(); return 0; }
     if (argc>2 && !strcmp(argv[2],"--parity")) { frame_dir=argv[1]; parity_tests(); return 0; }

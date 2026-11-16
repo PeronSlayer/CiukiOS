@@ -31,7 +31,7 @@ static int fault_control(void *ctx,unsigned command,void *data,size_t bytes) {
 }
 static void initial_scissor(void) {
     struct mock m={0}; struct mesa_drm_config c=layout();
-    struct mesa_drm_host host={&m,allocate,deallocate,submit};
+    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL};
     m.drm=mesa_drm_create(&host,&c); assert(m.drm && !mesa_drm_start(m.drm));
     /* A previous client left a large hardware clip. The new client's first
      * control flags and inclusive 1x1 scissor are both zero. */
@@ -133,7 +133,7 @@ int main(int argc,char **argv) {
     if(argc==1) clear_frames();
     option_defaults();
     struct mock m={0}; struct mesa_drm_config c=layout();
-    struct mesa_drm_host host={&m,allocate,deallocate,submit};
+    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL};
     m.drm=mesa_drm_create(&host,&c); assert(m.drm);
     drm_savage_init_t i=init(&c); assert(!control(&m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i)));
     unsigned char *fb=calloc(1,0x1000000),*aperture=calloc(1,0x5000000); assert(fb && aperture);

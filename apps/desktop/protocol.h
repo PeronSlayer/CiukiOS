@@ -199,7 +199,10 @@ enum desk_v3_opcode {
     DESK_V3_SHELL_READY = 112, /* 104..111 belong to the shared v2 opcode space */
     /* Server to USER, authenticated window tuple, signed screen x/y (8 bytes).
      * Open the application's own system menu at its task button. */
-    DESK_V3_SYSTEM_MENU = 116
+    DESK_V3_SYSTEM_MENU = 116,
+    /* Client to desktop: visible (0/1), signed screen x/y, outer w/h.
+     * Composited preview only; no window placement or surface change. */
+    DESK_V3_TRACK_OUTLINE = 117
 };
 /* G12: shared settings, v2/v3; no fds. Request: key (0=query), value,
  * flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 21 legacy values or 34 with DESK_INPUT_ACCESS, then changed key and flags.

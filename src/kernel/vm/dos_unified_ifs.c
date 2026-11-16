@@ -828,7 +828,7 @@ static int do_rename(struct dfv2_ifs *s,struct dfv2_call *k) {
     struct vfs_table *t=use(s,s->view[g].table,0);
     e=vfs_rename(t,from,to); return path_error(t,from,e);
 }
-static int do_delete(struct dfv2_ifs *s,struct dfv2_call *k) {
+static __attribute__((noinline)) int do_delete(struct dfv2_ifs *s,struct dfv2_call *k) {
     (void)k; char native[FS_PATH_BYTES]; unsigned g; int e=path(s,DFV2_SDA_FN1,native,&g); if (e) return e;
     if (s->view[g].readonly) return -FS_EACCES;
     struct vfs_table *t=use(s,s->view[g].table,0);
@@ -910,7 +910,7 @@ static int put_device(struct dfv2_ifs *s,struct dos_file_far dta,unsigned g,cons
     s->stats.finds++;
     return gwr(s,dta,b,sizeof(b)) ? 0 : IFS_BAD_POINTER;
 }
-static int do_find(struct dfv2_ifs *s,bool first) {
+static __attribute__((noinline)) int do_find(struct dfv2_ifs *s,bool first) {
     uint8_t d[4]; if (!grd(s,sda(s,DFV2_SDA_DTA),d,4)) return IFS_BAD_POINTER;
     struct dos_file_far dta=at(u16(d+2),u16(d)); struct fat_entry ent; int e;
     for (unsigned i=0;i<DFV2_IFS_SEARCHES;i++) {

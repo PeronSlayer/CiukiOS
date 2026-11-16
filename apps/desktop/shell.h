@@ -53,7 +53,8 @@ struct sh_resources { int visible; unsigned system, user, gdi, level; };
 enum sh_tray_icon { SH_TRAY_VOLUME, SH_TRAY_NETWORK, SH_TRAY_NOTIFICATION, SH_TRAY_MEDIA, SH_TRAY_POWER, SH_TRAY_LANGUAGE, SH_TRAY_RESOURCES, SH_TRAY_ACCESS /* G25 */ };
 enum sh_notify_action { SH_NOTIFY_DETAILS, SH_NOTIFY_MEDIA, SH_NOTIFY_NETWORK, SH_NOTIFY_VOLUME, SH_NOTIFY_LOWRES,
                        /* fx-notify system sources with their own actions */
-                       SH_NOTIFY_UPDATE, SH_NOTIFY_DEVICE, SH_NOTIFY_POWER, SH_NOTIFY_PRINT };
+                       SH_NOTIFY_UPDATE, SH_NOTIFY_DEVICE, SH_NOTIFY_POWER, SH_NOTIFY_PRINT, SH_NOTIFY_SCANDISK };
+void desk_storage_scan(struct desktop *,unsigned drive,unsigned action);
 /* fx-21b: wording of the Windows notification (Microsoft KB 2654149, KB 314634). */
 #define DESK_USB_UNRECOGNIZED_TITLE "USB Device Not Recognized" /* l10n-ignore */
 #define DESK_USB_UNRECOGNIZED_TEXT "One of the USB devices attached to this computer has malfunctioned, " /* l10n-ignore */ \
@@ -288,8 +289,9 @@ struct desk_shell {
     int confirm;                    /* G2: SH_CONFIRM_*, the message window asks Yes or No */
     char run_text[DESK_RUN_MAX]; unsigned run_length;
     struct desk_run_ui *run;
-    struct du_ui *text_editor, *shutdown_ui;
+    struct du_ui *text_editor, *text_editors[3], *shutdown_ui;
     int text_editor_mode, shutdown_ui_window;
+    struct shell_edit_paste *text_paste;
     unsigned run_history_request;
     char run_saves[DESK_RUN_MRU][DESK_RUN_MAX];
     unsigned run_save_count;
@@ -377,6 +379,7 @@ int desk_session_arm_resume(struct desktop *);
 int desk_session_password_set(struct desktop *);
 void desk_shortcut_properties(struct desktop *, unsigned link, int repair);
 const char *desk_program_menu_label(const char *);
+void desk_shell_edit_blur(struct desktop *);
 void desk_shell_reset(struct desktop *);
 /* Startup warmup before asynchronous icon lookups, also with saved settings. */
 void desk_shell_prepare_icons(struct desktop *);

@@ -397,7 +397,22 @@ static int nav_target_emit(const char *name,const struct fm_meta *meta,void *arg
 }
 int fm_address_resolve(const struct fm_model *m,const char *text,char *out,int *directory)
 {
-    char path[FM_PATH]; int r=fm_posix_path(path,text); if (r) return r;
+    /* A workgroup's friendly address denotes the current virtual object;
+     * its GUID remains an internal identity, as in the history record. */
+    if (fm_beneath(m->path,FM_ENTIRE_NETWORK) && !fm_same_path(m->path,FM_ENTIRE_NETWORK) &&
+        fm_same_path(text,fm_basename(m->path))) { strcpy(out,m->path); *directory=1; return 0; }
+    char path[FM_PATH]; int r=fm_posix_path(path,text);
+    if (r && *text && text[0]!='/' && text[0]!='\\' && !strchr(text,':') &&
+        m->path[0] && !fm_is_namespace(m->path) && !fm_is_recycle(m->path)) {
+        char relative[FM_PATH];
+        size_t n=strlen(m->path);
+        int used=snprintf(relative,sizeof(relative),"%s%s%s",m->path,n && m->path[n-1]=='/' ? "" : "/",text);
+        r=used<0 || (size_t)used>=sizeof(relative) ? -ENAMETOOLONG : fm_posix_path(path,relative);
+    }
+    if (r) return r;
+    if (!strcmp(fm_basename(path),".") || !strcmp(fm_basename(path),"..")) {
+        r=fm_canonical(&m->fs,path,out); if (!r) *directory=1; return r;
+    }
     if (!path[0] || fm_is_recycle(path) || fm_drive_root(path) || fm_is_namespace(path)) { strcpy(out,path); *directory=1; return 0; }
     char parent[FM_PATH],canonical[FM_PATH]; r=fm_parent(parent,path);
     if (!r) r=fm_canonical(&m->fs,parent,canonical);

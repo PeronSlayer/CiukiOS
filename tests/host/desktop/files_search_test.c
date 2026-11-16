@@ -104,6 +104,9 @@ static void model_tests(void)
     struct fm_model *m=calloc(1,sizeof(*m)); assert(m); fm_init(m,&fake_vfs);
     struct fm_search_query *q=calloc(1,sizeof(*q)); assert(q); strcpy(q->look_in,"C:\\");
     q->recursive=1; strcpy(q->named,"*.TXT"); assert(!fm_search(m,q) && m->count==4 && !m->search_incomplete);
+    int alias=fake_create("/one/view",FM_DIR); fake_nodes[alias].meta.attributes=FM_ATTR_VIEW;
+    fake_file("/one/view/duplicate.txt",10,'v');
+    assert(!fm_search(m,q) && m->count==4 && !m->search_incomplete);
     /* G6 attributes govern result visibility and traversal, with metadata retained. */
     fake_nodes[fake_lookup("/one/same.txt")].meta.attributes=2;
     fake_nodes[fake_lookup("/one/sub")].meta.attributes=4;
@@ -198,7 +201,8 @@ static void ui_tests(void)
     du_init(&ui,pixels,620,380); app.spawn=on_spawn;
     assert(!files_setup(&app,&ui,&fs,"/one")); wait_worker(); frame();
     check_menus(0);
-    struct ciuki_input_event key={.type=CIUKI_INPUT_KEY,.code=FM_FIND_KEY,.value=1}; du_input(&ui,&key); key.value=0; du_input(&ui,&key);
+    /* Shared criteria builder: modeless F3 routing is covered by explorer3. */
+    find_criteria_dialog(&app);
     assert(ui.dialog.id==D_FIND && ui.dialog.count==10); frame();
     assert(!strcmp(ui.dialog.items[8].text,"C:\\one"));
     du_set_text(&ui.dialog.items[4],"*.txt"); du_set_text(&ui.dialog.items[8],"Computer");
@@ -296,7 +300,7 @@ static void ui_tests(void)
     assert(ui.menu==-1); check_menus(0);
     assert(!strcmp(app.model.path,"/out") && !app.model.searching); frame();
     /* Search cancellation is nonblocking; a subsequent navigation wins. */
-    files_find(&app); du_set_text(&ui.dialog.items[4],"*.txt"); du_set_text(&ui.dialog.items[6],"never matches"); du_set_text(&ui.dialog.items[8],"C:\\one");
+    find_criteria_dialog(&app); du_set_text(&ui.dialog.items[4],"*.txt"); du_set_text(&ui.dialog.items[6],"never matches"); du_set_text(&ui.dialog.items[8],"C:\\one");
     __atomic_store_n(&slow_reads,1,__ATOMIC_RELEASE); button(0);
     for(unsigned i=0;i<5000 && !__atomic_load_n(&read_entered,__ATOMIC_ACQUIRE);i++) { struct timespec t={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&t,NULL); }
     assert(read_entered && app.loading); files_find(&app); assert(!app.loading);
@@ -304,8 +308,9 @@ static void ui_tests(void)
     assert(!app.model.searching && !strcmp(app.model.path,"/two")); frame();
     check_menus(0);
     files_destroy(&app); du_release(&ui); fake_assert_clean();
-    memset(&app,0,sizeof(app)); du_init(&ui,pixels,620,380); app.find_initial=1;
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,620,380);
     assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER)); wait_worker();
+    find_criteria_dialog(&app);
     assert(ui.dialog.id==D_FIND && !strcmp(ui.dialog.items[8].text,"Computer")); frame();
     button(0); wait_worker(); assert(app.model.searching);
     check_menus(1);

@@ -17,6 +17,23 @@ struct cp_font_job {
     char source[260];
     struct cp_font_entry remove;
 };
+static void font_commands_sync(struct cp_app *a)
+{
+    int busy=a->fonts_loaded<0;
+    int install=!a->host.font_install || busy, remove=!a->host.font_remove || busy || !a->font_count;
+    a->font_commands[0].flags=install ? DU_ITEM_DISABLED : 0;
+    a->font_commands[1].flags=remove ? DU_ITEM_DISABLED : 0;
+    if(!a->ui || a->page!=CP_FONTS) return;
+    struct du_widget *w=du_get(a->ui,CP_FONT_INSTALL);if(w)w->disabled=install;
+    w=du_get(a->ui,CP_FONT_DELETE);if(w)w->disabled=remove;
+    a->ui->dirty=1;
+}
+static void font_worker_failed(struct cp_app *a,const char *message)
+{
+    a->fonts_loaded=1;
+    snprintf(a->font_status,sizeof(a->font_status),"%s",message);
+    font_commands_sync(a);
+}
 static const char *directory(struct cp_app *a) { return a->host.fonts_path ? a->host.fonts_path : "/System/fonts"; }
 void cp_fonts_close(struct cp_app *a)
 {
@@ -206,7 +223,7 @@ void cp_fonts_build(struct cp_app *a)
     }
     int busy=a->fonts_loaded<0;
     a->font_commands[0]=(struct du_menu_item){C_("menu:fonts file", "&Install New Font..."),CP_FONT_INSTALL,0,0,!a->host.font_install || busy ? DU_ITEM_DISABLED : 0};
-    a->font_commands[1]=(struct du_menu_item){C_("menu:fonts file", "&Delete"),CP_FONT_DELETE,DU_KEY_DELETE,0,!a->host.font_remove || busy ? DU_ITEM_DISABLED : 0};
+    a->font_commands[1]=(struct du_menu_item){C_("menu:fonts file", "&Delete"),CP_FONT_DELETE,DU_KEY_DELETE,0,!a->host.font_remove || busy || !a->font_count ? DU_ITEM_DISABLED : 0};
     a->font_menu=(struct du_menu){_("&File"),a->font_commands,2};
     a->ui->menus=&a->font_menu;a->ui->menu_count=1;
     du_add(a->ui, DU_BUTTON, CP_FONT_VIEW, (struct du_rect){24, 86, 80, 24}, _("&View"));
@@ -214,7 +231,7 @@ void cp_fonts_build(struct cp_app *a)
     struct du_widget *w=du_add(a->ui,DU_BUTTON,CP_FONT_INSTALL,(struct du_rect){116,86,180,24},_("Install New Font..."));
     w->disabled=!a->host.font_install || busy;
     w=du_add(a->ui,DU_BUTTON,CP_FONT_DELETE,(struct du_rect){308,86,96,24},_("Delete"));
-    w->disabled=!a->host.font_remove || busy;
+    w->disabled=!a->host.font_remove || busy || !a->font_count;
     w = du_add(a->ui, DU_COMBO, CP_FONT_REFERENCE, (struct du_rect){236, 116, CP_WIDTH - 260, 24}, "");
     w->anchors = DU_ANCHOR_GROW_X;
     w = du_add(a->ui, DU_LISTVIEW, CP_FONT_LIST, (struct du_rect){24, 164, CP_WIDTH - 48, 66}, "");
@@ -223,6 +240,7 @@ void cp_fonts_build(struct cp_app *a)
     w->columns[0] = (struct du_column){_("Family"), 132, 0}; w->columns[1] = (struct du_column){_("Style"), 90, 0};
     w->columns[2] = (struct du_column){_("File"), 268, 0};
     rebuild_view(a);
+    font_commands_sync(a);
 }
 static void read_fonts(void *arg)
 {
@@ -268,9 +286,9 @@ void cp_fonts_poll(struct cp_app *a)
     if (!a->font_job) {
         struct cp_font_job *j=calloc(1,sizeof(*j));
         if (j) j->result=calloc(1,sizeof(*j->result));
-        if (!j || !j->result) { free(j); a->fonts_loaded=1; strcpy(a->font_status,_("Font list unavailable: not enough memory.")); return; }
+        if (!j || !j->result) { free(j); font_worker_failed(a,_("Font list unavailable: not enough memory.")); return; }
         j->result->host=a->host;
-        if (cp_job_start(&j->job,read_fonts,j,a->host.job_notify,a->host.ctx)) { free(j->result); free(j); a->fonts_loaded=1; strcpy(a->font_status,_("Font worker unavailable.")); return; }
+        if (cp_job_start(&j->job,read_fonts,j,a->host.job_notify,a->host.ctx)) { free(j->result); free(j); font_worker_failed(a,_("Font worker unavailable.")); return; }
         a->font_job=j; return;
     }
     struct cp_font_job *j=a->font_job;
@@ -290,11 +308,11 @@ void cp_fonts_poll(struct cp_app *a)
         strcpy(a->font_status,j->result->font_status);
     if (a->page==CP_FONTS) {
         struct du_widget *w=du_get(a->ui,CP_FONT_INSTALL);if(w)w->disabled=!a->host.font_install;
-        w=du_get(a->ui,CP_FONT_DELETE);if(w)w->disabled=!a->host.font_remove;
+        w=du_get(a->ui,CP_FONT_DELETE);if(w)w->disabled=!a->host.font_remove || !a->font_count;
         du_invalidate_widget(a->ui,CP_FONT_INSTALL);du_invalidate_widget(a->ui,CP_FONT_DELETE);
     }
     a->font_commands[0].flags=a->host.font_install ? 0 : DU_ITEM_DISABLED;
-    a->font_commands[1].flags=a->host.font_remove ? 0 : DU_ITEM_DISABLED;
+    a->font_commands[1].flags=a->host.font_remove && a->font_count ? 0 : DU_ITEM_DISABLED;
     free(j->result); free(j); a->font_job=NULL;
 }
 int cp_fonts_event(struct cp_app *a, const struct du_event *e)

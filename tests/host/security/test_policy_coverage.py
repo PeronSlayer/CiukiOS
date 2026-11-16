@@ -131,6 +131,7 @@ class PolicyAdversarialTests(unittest.TestCase):
                    'src/kernel/net/ipx_config.c', 'src/kernel/ndis/package.c', 'src/kernel/lib/tzrule.c', *owner]
         program = OUT / 'native'
         subprocess.run(['clang', *WARN, '-Wno-macro-redefined', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', *SAN,
+                        '-Wl,--no-relax',  # retain GOT accesses in this large sanitized host fixture
                         '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-DCIUKI_POLICY_COVERAGE', '-pthread',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=self.env)

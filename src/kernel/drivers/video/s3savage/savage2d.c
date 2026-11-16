@@ -1,5 +1,6 @@
-/* Independently implemented from register references in docs/design/savage-2d.md.
- * Firmware retains scanout; no PCI activation, DMA, mode or clock programming.
+/* Independently implemented from register references in docs/design/savage-2d.md
+ * and docs/validation/fx-savagereset.md. Firmware programs scanout timings;
+ * qualified recovery protects output and resets the engines before VBE.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
@@ -70,6 +71,8 @@ static unsigned recoveries;
 /* fx-t29: the next activation re-initialises an engine whose 3D unit only
  * was left unproven by a 3D hang (ge_contained); consumed by that attempt. */
 static bool recover_ge;
+static bool display_reset_rearm;
+static unsigned display_resets;
 /* fx-selftest2: bounded stop resets this boot and the last one's result. */
 static unsigned stop_resets;
 static int stop_reset_error;
@@ -632,6 +635,18 @@ int savage2d_render3d_packet(struct savage2d *s, const uint32_t *words, unsigned
     s->pause=pause;
     return e;
 }
+/* Cleanup capability, not drawing admission: only the exact shared-state
+ * give-back packet, after strict idle, while the retained presenter is held.
+ * Lease/mode teardown may already have withdrawn 3D qualification. */
+int savage2d_drm_restore(struct savage2d *s,uint32_t mask,const uint32_t bitmap[4])
+{
+    if (!s || !bitmap || !s->active || s->quarantined || !s->cpu_safe || s->event_pending ||
+        s->chip!=SAVAGE_SUPER || s->cob_offset) return -EIO;
+    const uint32_t words[]={0x960100d7u,mask,0x960400e2u,bitmap[0],bitmap[1],bitmap[2],bitmap[3]};
+    int (*pause)(void *)=s->pause;s->pause=0;
+    int e=send_bci_domain(s,words,ARRAY_SIZE(words),BCI_WAIT_2D|0x00010000u,true);
+    s->pause=pause;return e;
+}
 static int submit(struct savage2d *s, const uint32_t *words, unsigned n)
 {
     if (!s->active || s->quarantined) { s->fallbacks++; return -ENODEV; }
@@ -798,7 +813,7 @@ static unsigned mesa_packet_size(const uint32_t *w,unsigned left)
     if(w[0]==0x960400e2u && left>=9 && w[5]==0x4bcc0900u) return 9;
     return mesa_packet_words(w[0]);
 }
-static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed,bool mesa)
+static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed,bool mesa,bool setup_mask)
 {
     if (consumed) *consumed=0;
     /* Only validated triangle-list packets may enter this stream. Validate
@@ -830,7 +845,16 @@ static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,u
         /* One 3D deadline for the whole window; yields past WAIT_US. */
         const uint64_t deadline=start+RENDER3D_WAIT_US,yield_after=start+WAIT_US;
         unsigned at=0;
-        while (at<n) {
+        if (setup_mask) {
+            /* Linux emits setup and drawing into one FIFO stream. This
+             * owner resets the shared write mask on entry; it needs no
+             * separate full-engine fence before the verified commands. */
+            const uint32_t mask[]={0x960100d7u,UINT32_MAX};
+            struct bci_budget setup={.start=start,.untimed=true,.deadline=deadline,.yield_after=yield_after};
+            e=fifo_send_budget(s,mask,2,&setup);
+            stream_merge(s,&setup);
+        }
+        while (!e && at<n) {
             /* The window is a submission limit checked between commands
              * only; the first command always goes (progress per window). */
             if (at && window_closed(s,&window)) { s->stream.closed=true; break; }
@@ -863,9 +887,125 @@ static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,u
     s->pause=pause; return e;
 }
 int savage2d_render3d_stream(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
-{ return render3d_stream(s,p,n,done,false); }
+{ return render3d_stream(s,p,n,done,false,false); }
 int savage2d_drm_stream(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
-{ return render3d_stream(s,p,n,done,true); }
+{ return render3d_stream(s,p,n,done,true,true); }
+int savage2d_drm_continue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
+{ return render3d_stream(s,p,n,done,true,false); }
+/* The retained Mesa owner is the only writer of these tags. A tag proves
+ * its ordered prefix (WAIT both engines precedes it), never later work.
+ * Do not use Linux's BIOS-zero shortcut: a reset invalidates our tickets. */
+int savage2d_drm_poll(struct savage2d *s)
+{
+    if (!s || !s->active || s->quarantined) return -EIO;
+    if (!s->drm_count) return 0;
+    uint32_t raw=s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS);
+    s->event_status=raw;
+    if (raw==UINT32_MAX) { s->reason="dead_event_mmio"; return render3d_hang(s); }
+    uint16_t tag=(uint16_t)raw;
+    if (tag!=s->drm_observed) {
+        unsigned i;
+        for (i=0;i<s->drm_count;i++)
+            if (s->drm_ring[(s->drm_head+i)%SAVAGE_DRM_RING].tag==tag) break;
+        if (!tag || i==s->drm_count) { s->reason="unexpected_event"; return render3d_hang(s); }
+        unsigned at=(s->drm_head+i)%SAVAGE_DRM_RING;
+        s->drm_done=s->drm_ring[at].ticket; s->drm_observed=tag;
+        s->drm_head=(at+1)%SAVAGE_DRM_RING; s->drm_count-=i+1;
+    }
+    s->event_pending=s->drm_count!=0;
+    /* Even an empty ring needs strict idle before CPU access/restoration. */
+    if (s->drm_count && s->io.now_us(s->io.ctx)>=s->drm_ring[s->drm_head].deadline) {
+        s->reason="event_timeout"; return render3d_hang(s);
+    }
+    return 0;
+}
+int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
+{
+    if (!s || !s->active || s->quarantined || ticket>s->drm_tail) return -EIO;
+    if (ticket<=s->drm_done) return 0;
+    uint64_t start=s->io.now_us(s->io.ctx),yielded=start;
+    uint64_t deadline=s->drm_ring[s->drm_head].deadline;
+    struct bci_budget budget={.untimed=true,.deadline=deadline,.yield_after=start+WAIT_US};
+    int e=0;
+    for (unsigned i=0;i<RENDER3D_POLLS;i++) {
+        e=savage2d_drm_poll(s);
+        if (e || s->drm_done>=ticket) break;
+        uint64_t now=s->io.now_us(s->io.ctx);
+        stream_yield_slice(s,&budget,now,&yielded);
+        if (s->io.delay_us(s->io.ctx,POLL_US)) { s->reason="delay_failed"; e=render3d_hang(s); break; }
+    }
+    s->poll_us+=s->io.now_us(s->io.ctx)-start;
+    if (!e && s->drm_done<ticket) { s->reason="render3d_poll_limit"; e=render3d_hang(s); }
+    return e;
+}
+int savage2d_drm_finish(struct savage2d *s)
+{
+    int e=savage2d_drm_wait(s,s->drm_tail);
+    if (e) return e;
+    uint64_t start=s->io.now_us(s->io.ctx);
+    struct bci_budget budget={.untimed=true,.deadline=start+RENDER3D_WAIT_US,.yield_after=start+WAIT_US};
+    e=wait_idle_budget(s,&budget);
+    return e ? render3d_hang(s) : 0;
+}
+int savage2d_drm_validate(const uint32_t *p,unsigned n)
+{
+    if (!p || !n || n>131072u) return -EINVAL;
+    for (unsigned at=0;at<n;) {
+        unsigned size=mesa_packet_size(p+at,n-at);
+        /* Upstream logical tags must never enter this physical namespace. */
+        if (!size || size>n-at || (p[at]&0xffff0000u)==BCI_EVENT) return -EINVAL;
+        at+=size;
+    }
+    return 0;
+}
+int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done,bool setup)
+{
+    if (done) *done=0;
+    if (!s || !done) return -EINVAL;
+    int valid=savage2d_drm_validate(p,n); if (valid) return valid;
+    if (!s->active || s->quarantined) return -EIO;
+    if (!s->render3d_qualified || s->chip!=SAVAGE_SUPER || s->cob_offset) return -EOPNOTSUPP;
+    if (s->drm_tail==UINT64_MAX) return -ENOSPC;
+    if (s->drm_count==SAVAGE_DRM_RING) {
+        int e=savage2d_drm_wait(s,s->drm_ring[s->drm_head].ticket);
+        if (e) return e;
+    }
+    if (s->cpu_safe) {
+        uint32_t raw=s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS);
+        if (raw==UINT32_MAX) return fail(s,"dead_event_mmio");
+        s->drm_observed=(uint16_t)raw; s->event_tag=(uint16_t)raw;
+    }
+    uint16_t tag=(uint16_t)(s->event_tag+1u); if (!tag) tag=1;
+    uint64_t start=s->io.now_us(s->io.ctx),deadline=start+RENDER3D_WAIT_US;
+    if (s->drm_count && s->drm_ring[s->drm_head].deadline<deadline)
+        deadline=s->drm_ring[s->drm_head].deadline;
+    struct bci_budget budget={.untimed=true,.deadline=deadline,.yield_after=start+WAIT_US};
+    s->stream=(struct savage_stream_record){.stage="feed",.total=n,.event_expected=tag};
+    struct bci_budget window={.start=start};
+    s->event_tag=tag; s->event_pending=true; s->cpu_safe=false; s->submitted=true;
+    s->io.drain(s->io.ctx); fifo_free=0; fifo_busy=false;
+    int e=0; unsigned at=0;
+    if (setup) {
+        const uint32_t mask[]={0x960100d7u,UINT32_MAX};
+        e=fifo_send_budget(s,mask,2,&budget);
+    }
+    while (!e && at<n) {
+        if (at && (window_closed(s,&window) || budget.reads>=SLICED_POLLS)) { s->stream.closed=true; break; }
+        unsigned size=mesa_packet_size(p+at,n-at);
+        e=fifo_send_budget(s,p+at,size,&budget);
+        if (!e) { at+=size; s->stream.commands++; }
+    }
+    const uint32_t fence[]={BCI_WAIT_2D|0x00010000u,BCI_EVENT|tag};
+    if (!e) e=fifo_send_budget(s,fence,2,&budget);
+    fifo_free=0; fifo_busy=false;
+    stream_merge(s,&budget); s->stream.words=at; s->stream.error=e;
+    s->stream.us=s->io.now_us(s->io.ctx)-start;
+    if (e) return render3d_hang(s);
+    unsigned slot=(s->drm_head+s->drm_count)%SAVAGE_DRM_RING;
+    s->drm_ring[slot].tag=tag; s->drm_ring[slot].ticket=++s->drm_tail;
+    s->drm_ring[slot].deadline=deadline; s->drm_count++;
+    s->stream.stage="queued"; *done=at; return 0;
+}
 /* One window for the whole list: a list that does not fit is refused with
  * the engine proven idle (-ETIMEDOUT, contained), never left half-written. */
 int savage2d_render3d_batch(struct savage2d *s,const uint32_t *words,unsigned n)
@@ -1254,6 +1394,9 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
         write_rect, offscreen_rows, set_pause, .verify_write=verify_write, .cursor_off=cursor_off,
         .command_bits=command_bits, .command=command, .queued_commands=true};
     s->queueing=s->queue_pending=false; s->queue_free=0;
+    /* Old tickets belong to the retired/lost 3D owner. Reactivation cannot
+     * turn a reset into completion; keep the monotonic ticket frontier. */
+    s->drm_head=s->drm_count=0;s->drm_observed=0;
     /* fx-t29: consumed by this attempt, successful or not. Until it
      * succeeds, the 3D-only containment (the hang, its offscreen target and
      * the graphics-engine-idle proof) stays: a failed re-initialisation
@@ -2554,9 +2697,9 @@ void savage2d_render3d_fault(struct savage2d *s, bool locked)
  * new production activation (marker, reset, BCI self-test), twice a boot. */
 bool savage2d_recoverable(const char *trigger, const char **why)
 {
-    (void)trigger;
     *why = 0;
     if (!engine.quarantined) return false;
+    if (display_reset_rearm && !strncmp(trigger,"mode_change",sizeof("mode_change")) && !attempt_blocked) return true;
     *why = !engine.render3d_fault ? "engine_fault" : engine.lockup_confirmed ? "lockup" :
         attempt_blocked ? "attempt_blocked" :
         recoveries >= SAVAGE_RECOVERIES ? "budget" : 0;
@@ -2568,6 +2711,15 @@ int savage2d_recover(const char **why)
     bool ge = ge_contained(&engine);
     *why = engine.fault_owed || (!engine.cpu_safe && !ge) || engine.event_pending ? "unproven_idle" : 0;
     if (*why) return -EIO;
+    if (display_reset_rearm) {
+        /* A new firmware mode supersedes all pre-reset saved registers. */
+        display_reset_rearm=false; firmware.valid=false; recover_ge=false;
+        recover_pending=false; engine.quarantined=false; engine.reason=0;
+        engine.render3d_fault=engine.render3d_hang=engine.lockup_confirmed=false;
+        engine.final_idle_checked=false;
+        *why="display_reset";
+        return 0;
+    }
     /* fx-t29: only the 3D unit was unproven; the activation follows
      * SavageGEReset's test after its CR66 pulse and must prove the strict
      * idle once SavageInitialize2DEngine's BCI re-enable is done. */
@@ -2592,6 +2744,216 @@ const struct accel_ops *savage2d_init(const struct fb_device *d, struct vfs *vfs
     const struct savage_io io = {0, hw_read, hw_write, hw_now, hw_delay,
         hw_drain, hw_fault, hw_read8, hw_write8, hw_port_read, hw_port_write, hw_read16, hw_write16};
     return init_with_io(d, vfs, &io);
+}
+
+/* Qualified reset access is a CPU lease, distinct from GPU target memory.
+ * The presenter excludes every caller; fbdev excluded preparation/native
+ * consumers and the BIOS broker stopped its worker before lending ports.
+ * Revoking a register alias here proves CPU access stopped, not GPU idle. */
+static bool reset_cpu_idle(int handle, gen_t generation)
+{
+    if (handle==reg_claim && generation==reg_generation) {
+        if (registers) vmm_revoke_mmio((void *)registers,SAVAGE_MMIO_BYTES);
+        registers=0; return true;
+    }
+    return handle==port_claim && generation==port_generation;
+}
+static int reset_claim(int *handle,gen_t *generation,enum res_type type,
+                       uint32_t first,uint32_t end,const char *owner)
+{
+    if (*handle>=0) {
+        const struct resource *r=registry_get(*handle);
+        if (!r || r->generation!=*generation || r->type!=type || r->start!=first ||
+            r->end!=end || !r->owner || strncmp(r->owner,owner,strlen(owner)+1)) return -EIO;
+        if (r->state==RS_ACTIVE) return 0;
+        if (r->state!=RS_RELEASED) {
+            int e=registry_offer_takeover(*handle,*generation,owner,reset_cpu_idle);
+            if (e) return e;
+        }
+    }
+    int h=registry_claim(type,first,end,owner,false);
+    if (h<0) return h;
+    *handle=h; *generation=registry_get(h)->generation;
+    return registry_activate(h,*generation);
+}
+/* The engine is strictly idle before target-memory quarantine is handed
+ * back to its own driver. Ordinary release never clears quarantine. */
+static int reset_release(int *handle,gen_t *generation,registry_idle_proof_fn proof)
+{
+    if (*handle<0) return 0;
+    const struct resource *r=registry_get(*handle);
+    if (!r || r->generation!=*generation) return -EIO;
+    if (r->state==RS_RELEASED) { *handle=-1; return 0; }
+    if (r->state==RS_QUARANTINED) {
+        struct resource old=*r;
+        int e=registry_offer_takeover(*handle,*generation,old.owner,proof);
+        if (e) return e;
+        int h=registry_claim(old.type,old.start,old.end,old.owner,false);
+        if (h<0) return h;
+        *handle=h; *generation=registry_get(h)->generation;
+        e=registry_activate(h,*generation);
+        if (e) return e;
+    }
+    int e=registry_quiesce(*handle,*generation,proof);
+    if (!e) e=registry_release(*handle,*generation);
+    if (!e) *handle=-1;
+    return e;
+}
+int savage2d_display_reset(const struct fb_device *d)
+{
+    const struct pci_func *gpu=0;
+    unsigned displays=0;
+    for (unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *p=pci_get(i);
+        if (p && p->class_code==3) { gpu=p; displays++; }
+    }
+    if (displays!=1 || !savage2d_supported(gpu) || !d || !d->size) return -EOPNOTSUPP;
+    enum savage_chip chip=savage2d_chip(gpu->device);
+    uint32_t base=gpu->bar[0]&~15u,delta=early_chip(chip) ? SAVAGE_EARLY_MMIO : 0;
+    if ((gpu->command&3u)!=3u || (gpu->header_type&0x7fu) || (gpu->bar[0]&7u) ||
+        !base || (base&(SAVAGE_MMIO_BYTES-1u)) || base>UINT32_MAX-delta ||
+        (gpu->bar[savage2d_framebuffer_bar(gpu)]&7u) ||
+        (gpu->bar[savage2d_framebuffer_bar(gpu)]&~15u)!=d->phys ||
+        !safe_extent(base+delta,SAVAGE_MMIO_BYTES) || !safe_extent(d->phys,d->size) ||
+        !g_boot.display.vram_bytes || d->size>g_boot.display.vram_bytes ||
+        (d->phys<(uint64_t)base+delta+SAVAGE_MMIO_BYTES &&
+         (uint64_t)d->phys+d->size>base+delta)) return -ENODEV;
+    if (display_resets>=2) return -EAGAIN;
+    display_resets++; display_reset_rearm=false;
+    struct savage2d *s=&engine;
+    if (!s->io.read32) s->io=(struct savage_io){0,hw_read,hw_write,hw_now,hw_delay,
+        hw_drain,hw_fault,hw_read8,hw_write8,hw_port_read,hw_port_write,hw_read16,hw_write16};
+    s->chip=chip; s->supersavage=chip==SAVAGE_SUPER;
+    s->status_reg=early_chip(chip) ? SAVAGE_EARLY_STATUS : SAVAGE_STATUS;
+    if (!s->ops.cpu_ready) s->ops=(struct accel_ops){.ctx=s,.sync=sync_engine,
+        .stop=runtime_stop,.cpu_ready=cpu_ready,.capabilities=capabilities};
+    int e=reset_claim(&port_claim,&port_generation,RES_PORT,CIUKI_VGA_COLOR_FIRST,CIUKI_VGA_COLOR_END,"savage-vga");
+    if (e) return e;
+    e=reset_claim(&reg_claim,&reg_generation,RES_MMIO,base+delta,base+delta+SAVAGE_MMIO_BYTES,"savage2d");
+    if (e) { (void)reset_release(&port_claim,&port_generation,reset_cpu_idle); return e; }
+    if (!register_window) register_window=vmm_reserve_mmio(SAVAGE_MMIO_BYTES);
+    registers=register_window ? vmm_replace_mmio(register_window,SAVAGE_MMIO_BYTES,base+delta,SAVAGE_MMIO_BYTES) : 0;
+    if (!registers) { e=-ENOMEM; goto release_reset; }
+    uint8_t vga=s->io.read_port(s->io.ctx,0x3c3),misc=s->io.read_port(s->io.ctx,0x3cc);
+    if (vga==0xff || misc==0xff) { e=-ENODEV; goto release_reset; }
+    s->io.write_port(s->io.ctx,0x3c3,vga|1u); s->io.write_port(s->io.ctx,0x3c2,misc|1u);
+    s->io.write_port(s->io.ctx,0x3c4,0x08); uint8_t sr08=s->io.read_port(s->io.ctx,0x3c5);
+    s->io.write_port(s->io.ctx,0x3c5,0x06);
+    uint8_t sr26=0;
+    if (s->supersavage) {
+        s->io.write_port(s->io.ctx,0x3c4,0x26); sr26=s->io.read_port(s->io.ctx,0x3c5);
+        s->io.write_port(s->io.ctx,0x3c5,0x40);
+    }
+    uint8_t cr38=port_cr_read(s,0x38),cr39=port_cr_read(s,0x39);
+    port_cr_write(s,0x38,0x48); port_cr_write(s,0x39,0xa5);
+    uint8_t cr40=port_cr_read(s,0x40);
+    s->io.write_port(s->io.ctx,0x3c4,1); uint8_t sr01=s->io.read_port(s->io.ctx,0x3c5);
+    /* SavageWriteMode/vgaHWProtect: protect output before reset/mode write. */
+    s->io.write_port(s->io.ctx,0x3c5,sr01|0x20u);
+    port_cr_write(s,0x40,cr40|1u);
+    bool mmio=(port_cr_read(s,0x40)&1u)!=0;
+    s->active=false; s->cpu_safe=false; s->submitted=true;
+    /* This reset retires the old activation. A failed full reset must not
+     * let watchdog stops pulse its old reset again through revoked MMIO. */
+    activated=false;
+    s->final_idle_checked=true; /* a failed reset leaves a cached guard */
+    /* SavageGEReset(from_timeout): non-mobile parts preserve MIU/FIFO
+     * controls and both timeout words across the reset. Mobile firmware
+     * owns those registers and the upstream sequence leaves them alone. */
+    uint32_t memory[4]={0};
+    bool preserve=chip!=SAVAGE_MX && chip!=SAVAGE_SUPER;
+    e=mmio ? 0 : -EIO;
+    if (!e && preserve) for (unsigned i=0;i<ARRAY_SIZE(memory);i++) {
+        memory[i]=s->io.read32(s->io.ctx,0x8200+4*i);
+        if (memory[i]==UINT32_MAX) e=-EIO;
+    }
+    if (!e) e=reset_engine(s);
+    if (!e) e=reset_engine3d(s);
+    /* Observe the post-reset engine before any command-control write,
+     * independently of the stricter proof after BCI disable below. */
+    if (mmio) (void)status_raw(s);
+    if (!e && preserve) for (unsigned i=0;i<ARRAY_SIZE(memory);i++) {
+        s->io.write32(s->io.ctx,0x8200+4*i,memory[i]);
+        if (s->io.read32(s->io.ctx,0x8200+4*i)!=memory[i]) e=-EIO;
+    }
+    /* BCI disable is the upstream Initialize2DEngine preamble. Do not
+     * re-enable it, shadow status or COB before the new VBE mode exists. */
+    bool command_off=false;
+    if (mmio) {
+        uint32_t bci=s->io.read32(s->io.ctx,BCI_CONTROL);
+        int disabled=bci==UINT32_MAX ? -EIO : disable_bci(s,bci);
+        if (!disabled) {
+            s->io.write32(s->io.ctx,0x48c0c,0);
+            if (s->io.read32(s->io.ctx,0x48c0c)!=0) disabled=-EIO;
+        }
+        command_off=!disabled;
+        if (!e) e=disabled;
+    }
+    /* Even after a failed pulse/readback, independently prove whether a
+     * text fallback is safe. A dead bus, partial idle or frozen time fails. */
+    uint64_t start=s->io.now_us(s->io.ctx);
+    uint32_t raw=UINT32_MAX;
+    if (mmio) for (unsigned i=0;i<INITIAL_POLLS;i++) {
+        raw=s->io.read32(s->io.ctx,s->status_reg);
+        if (idle_status(s,raw)) { s->cpu_safe=command_off; break; }
+        if (raw==UINT32_MAX || s->io.now_us(s->io.ctx)-start>=WAIT_US ||
+            s->io.delay_us(s->io.ctx,INITIAL_POLL_US)) break;
+    }
+    s->last_raw=raw;
+    if (!s->cpu_safe && !e) e=-ETIMEDOUT;
+    if (s->cpu_safe) {
+        s->event_pending=s->queue_pending=s->queueing=s->queue_busy=false;
+        s->queue_free=0; s->fault_owed=false; s->final_idle_checked=true;
+        if (savage3d_owner_stop) { int owner=savage3d_owner_stop(s); if (!e) e=owner; }
+        if (s->touched) {
+            /* Restore only registers borrowed by this activation. A mode
+             * already stopped has no live snapshot to replay. Shadow DMA
+             * stays disabled even if firmware left an address here. */
+            s->io.write32(s->io.ctx,0x48c10,s->saved_c10);
+            s->io.write32(s->io.ctx,0x48c0c,s->saved_c0c&~1u);
+            s->io.write32(s->io.ctx,0x8168,s->saved_gbd[0]);
+            s->io.write32(s->io.ctx,0x816c,s->saved_gbd[1]);
+            port_cr_write(s,0x31,s->saved31); port_cr_write(s,0x50,s->saved50); port_cr_write(s,0x55,s->saved55);
+        }
+        /* SavageWriteMode: streams are disabled before firmware restores
+         * clocks/timings. Do not replay stale display registers or pixels. */
+        if (!e) {
+            uint8_t cr67=port_cr_read(s,0x67);
+            port_cr_write(s,0x67,cr67&~0x0eu);
+            port_cr_write(s,0x45,port_cr_read(s,0x45)&~1u);
+            if ((port_cr_read(s,0x67)&0x0eu) || (port_cr_read(s,0x45)&1u)) e=-EIO;
+        }
+    }
+    port_cr_write(s,0x40,s->mmio_saved ? (cr40&~1u)|(s->saved40&1u) : cr40);
+    s->io.write_port(s->io.ctx,0x3c4,1); s->io.write_port(s->io.ctx,0x3c5,sr01);
+    if (s->cpu_safe && s->ports_saved) restore_ports(s);
+    else {
+        port_cr_write(s,0x39,cr39); port_cr_write(s,0x38,cr38);
+        if (s->supersavage) { s->io.write_port(s->io.ctx,0x3c4,0x26); s->io.write_port(s->io.ctx,0x3c5,sr26); }
+        s->io.write_port(s->io.ctx,0x3c4,0x08); s->io.write_port(s->io.ctx,0x3c5,sr08);
+        s->io.write_port(s->io.ctx,0x3c2,misc); s->io.write_port(s->io.ctx,0x3c3,vga);
+    }
+    s->mmio_saved=false;
+    if (s->cpu_safe) s->touched=false;
+    klog("[accel] savage display_reset count=%u budget=2 error=%d idle=%u raw=%08x reset3d=%d",
+        display_resets,e,s->cpu_safe,raw,s->reset3d_error);
+release_reset:
+    s->quarantined=true; s->active=false; s->reason="display_reset_failed";
+    if (s->cpu_safe) {
+        int released=reset_release(&cob_claim,&cob_generation,offscreen_idle);
+        if (!released) released=reset_release(&offscreen_claim,&offscreen_generation,offscreen_idle);
+        if (!released) released=reset_release(&cursor_claim,&cursor_generation,cursor_idle);
+        if (released && !e) e=released;
+    }
+    int released=reset_release(&reg_claim,&reg_generation,reset_cpu_idle);
+    if (!released) released=reset_release(&port_claim,&port_generation,reset_cpu_idle);
+    if (released && !e) e=released;
+    if (!e) {
+        s->touched=false; s->render3d_qualified=false;
+        s->reason="display_reset"; display_reset_rearm=true;
+        firmware.valid=false; recover_ge=false; recover_pending=false;
+    }
+    return e;
 }
 
 /* A diagnostic timeout must not enter the production quarantine teardown:

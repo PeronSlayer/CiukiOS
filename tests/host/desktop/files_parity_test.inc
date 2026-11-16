@@ -163,7 +163,7 @@ static void parity_roots(void)
     open.index=1; files_event(&ui,&open,&app); settle(); assert(!strcmp(app.model.path,"//ALPHA"));
     assert(app.model.count==2 && find("ADMIN$")<0 && find("Games")>=0 && find("LASER")>=0);
     assert(parity_node("//ALPHA/Games")>=0 && app.tree[parity_node("//ALPHA/Games")].kind==FILES_NODE_FOLDER);
-    open.index=find("LASER"); files_event(&ui,&open,&app); settle(); assert(!strcmp(spawned[0],"/Programs/printers") && !strcmp(spawned[1],"--add"));
+    open.index=find("LASER"); files_event(&ui,&open,&app); settle(); assert(!strcmp(spawned[0],"/Programs/printers") && !strcmp(spawned[1],"--add") && !strcmp(spawned[2],"--network=//ALPHA/LASER"));
     open.index=find("Games"); files_event(&ui,&open,&app); settle(); assert(!strcmp(app.model.path,"//ALPHA/Games"));
     frame("explorer-network-share");
     activate(3); assert(!strcmp(app.model.path,"//ALPHA")); activate(3); assert(!strcmp(app.model.path,FM_NETWORK));

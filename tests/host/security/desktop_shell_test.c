@@ -8,6 +8,7 @@
 #include "../../../apps/desktop/folder.h"
 #include "../../../apps/libdeskui/deskui.h"
 #include <assert.h>
+#include <errno.h>
 #include <pthread.h>
 #include <time.h>
 
@@ -38,10 +39,24 @@ static struct fm_vfs fs={.list=list,.stat_path=stat_path,.mkdir=make_dir,.rename
     .rmdir=remove_dir,.open=open_file,.read=read_file,.write=write_file,.sync=sync_file,.close=close_file};
 
 static void key(int code) { desk_shell_key(&d,code,1); desk_shell_key(&d,code,0); }
+static int expect_permission_retry;
+static unsigned permission_retries;
 static void settle(void)
 {
+    int answered_retry=0;
     for (unsigned k=0;k<5000;k++) {
         d.now_ns+=1000000; desk_folder_service(&d);
+        struct desk_folder *f=d.sh.folder;
+        if (!answered_retry && f->transfer && f->transfer->ui_view.retry_error) {
+            int error=f->transfer->ui_view.retry_error;
+            assert(expect_permission_retry && (error==EACCES || error==EPERM));
+            assert(f->dialog && du_dialog_id(f->dialog)>0);
+            /* Acknowledge the real Retry/Cancel dialog without retrying the
+             * forbidden write or bypassing the worker's permission result. */
+            answered_retry=1; permission_retries++;
+            desk_folder_dialog_key(&d,DU_KEY_ESC,1);
+            desk_folder_dialog_key(&d,DU_KEY_ESC,0);
+        }
         if (!desk_folder_busy(&d) && !d.sh.folder->queued && !d.sh.folder->command) return;
         struct timespec pause={0,1000000}; nanosleep(&pause,NULL);
     }
@@ -194,13 +209,19 @@ void test_desktop_shell(const struct fm_vfs *policy,const char *home,int adminis
     /* Denied class: protected program anchor and another user's profile.
      * Assert exact source bytes and absence of every requested target. */
     snprintf(original,sizeof(original),"%s/Documents/denied.txt",home); create(original,"unchanged"); sources[0]=original;
+    expect_permission_retry=1;
     assert(!desk_folder_transfer(&d,sources,1,"/System/Services",FM_EFFECT_MOVE,0,0,0,0)); settle();
+    expect_permission_retry=0; assert(permission_retries);
     assert(d.sh.message_text[0] && !exists("/System/Services/denied.txt")); close_messages(); content(original,"unchanged");
     if (!administrator) {
+        expect_permission_retry=1;
         assert(!desk_folder_transfer(&d,sources,1,"/Windows/Profiles/u000003e8/Documents/Desktop",FM_EFFECT_COPY,0,0,0,0)); settle();
+        expect_permission_retry=0;
         assert(d.sh.message_text[0]); close_messages(); content(original,"unchanged");
     }
+    expect_permission_retry=1;
     select_icon(named("Quake III Arena Demo")); key(DU_KEY_DELETE); settle(); if (d.sh.confirm) key(DU_KEY_ENTER); settle();
+    expect_permission_retry=0;
     assert(d.sh.message_text[0] && exists("/Documents/Desktop/Quake III Arena Demo")); close_messages();
     content("/Documents/Desktop/Quake III Arena Demo/witness.txt","protected bytes");
     refresh(); assert(named("Projects")>=3 && named("letter.TXT")>=3);

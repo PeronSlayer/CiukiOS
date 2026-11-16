@@ -3,6 +3,7 @@
  * Readers publish complete snapshots; mutations never run in shell painters. */
 #ifndef CIUKI_CUSTOMIZE_IO_H
 #define CIUKI_CUSTOMIZE_IO_H
+#include "../../sdk/private/namespace_walk.h"
 #include "customize.h"
 #include "shell_link.h"
 #include "../files/operations.h"
@@ -316,11 +317,13 @@ static inline int sh_recent_clear(const char *path)
 static inline int sh_menu_remove(const char *path,unsigned depth)
 {
     if (!sh_path_valid(path) || depth>16) return -EINVAL;
+    int view=ciuki_walk_path_view(path);if(view)return view<0?view:-EBUSY;
     struct stat st;if (stat(path,&st)) return -errno;
     if (!S_ISDIR(st.st_mode)) return unlink(path) ? -errno : 0;
     DIR *dir=opendir(path);if (!dir) return -errno;
     int err=0;unsigned count=0;struct dirent *de;
     while (!err && (de=readdir(dir))) {
+        if(ciuki_walk_entry_view(de)) continue;
         if (!strcmp(de->d_name,".") || !strcmp(de->d_name,"..")) continue;
         if (++count>SH_ENTRIES) { err=-E2BIG;break; }
         char child[CFG_PATH_MAX];err=sh_join(child,sizeof(child),path,de->d_name);

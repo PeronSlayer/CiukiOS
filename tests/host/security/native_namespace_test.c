@@ -85,7 +85,7 @@ static int32_t sys_rename(struct actor *a,const char *from,const char *to)
 static int32_t sys_rw(struct actor *a,int32_t fd,bool write,const char *data,uint32_t n)
 { as(a); if(write) CHECK(!ua_write(a->p->memory,DATA,data,n)); return call(write?CIUKI_SYS_WRITE:CIUKI_SYS_READ,(uint32_t)fd,DATA,n,0,0); }
 static int32_t sys_close(struct actor *a,int32_t fd) { as(a); return call(CIUKI_SYS_CLOSE,(uint32_t)fd,0,0,0,0); }
-__attribute__((unused)) static int32_t sys_getdents(struct actor *a,int32_t fd) { as(a); return call(CIUKI_SYS_GETDENTS,(uint32_t)fd,DATA,sizeof(struct ciuki_dirent),0,0); }
+static int32_t sys_getdents(struct actor *a,int32_t fd) { as(a); return call(CIUKI_SYS_GETDENTS,(uint32_t)fd,DATA,sizeof(struct ciuki_dirent),0,0); }
 static uint32_t w32(struct actor *a,unsigned action,const char *path,uint32_t access,unsigned disposition,uint32_t *result)
 {
     as(a); aput(a,USER,path);
@@ -159,6 +159,10 @@ static void tree(void)
     kernel_file("C:" SYS "/Compat/Windows/SYSTEM/kernel32.dll","builtin");
     kernel_file("C:" SYS "/Compat/Windows/WIN.INI","[windows]");
     kernel_file("C:" SYS "/Applications/terminal/terminal","native app");
+    kernel_file("C:" SYS "/Applications/files","files app");
+    kernel_file("C:" SYS "/Applications/shadow","view app");
+    kernel_file("C:/Programs/shadow","physical app");
+    kernel_file("C:" SYS "/Applications/hidden","not a view");
     kernel_file("C:/Programs/Tool/tool.exe","program bytes");
     kernel_file("C:" SYS "/Win32/kernel32.dll","builtin store");
     kernel_file("C:/System/VMM.ELF","kernel image");
@@ -169,6 +173,9 @@ static void bind(void)
     static const char marker[]="CIUKI-NATIVE-LAYOUT 1\n"
         "view\t/PROGRA~1\t/Programs\n"
         "view\t/Programs/terminal\t" SYS "/Applications/terminal\n"
+        "view\t/Programs/files\t" SYS "/Applications/files\n"
+        "view\t/Programs/gone\t" SYS "/Applications/gone\n"
+        "view\t/Programs/shadow\t" SYS "/Applications/shadow\n"
         "end\n";
     /* The boot decision (R3-4): no marker is layout 0; the builder's marker on a complete native tree
      * selects layout 1 with the built-in views plus the marker's. */
@@ -276,6 +283,7 @@ static void test_native(void)
     expect(&bob,"/Documents/shared.txt","shared data");
     expect(&bob,"/Program Files/Tool/tool.exe","program bytes");
     expect(&bob,"/PROGRA~1/Tool/tool.exe","program bytes");
+    expect(&bob,"/Programs/files","files app");
     expect(&bob,"/Programs/terminal/terminal","native app");
     expect(&bob,"/Programs/Tool/tool.exe","program bytes");
     expect(&bob,"/Windows/../Programs/Tool/tool.exe","program bytes"); /* logical parent of the view */
@@ -299,6 +307,178 @@ static void test_native(void)
     expect(&bob,"Windows/SYSTEM/kernel32.dll","builtin"); /* relative to the root: the view still applies */
     puts("L3 native resolver: root/nested/case/short-name/bundled views, logical '..', pinned anchor, cwd-relative PASS");
 }
+/* img53L: a listing of a logical folder shows its nested views (the desktop's
+ * program inventory opendir("/Programs") found no bundled program on the
+ * first layout-1 image: AutoPlay "pid=-2", Control Panel never launched). */
+static unsigned list_names(struct actor *a,const char *path,char names[][64],unsigned capacity)
+{
+    int32_t fd=sys_open(a,path,O_RDONLY); if(fd<0) { printf("open %s = %d\n",path,fd); CHECK(fd>=0); return 0; }
+    unsigned count=0;
+    for(;;) {
+        int32_t n=sys_getdents(a,fd); CHECK(n>=0); if(n<=0) break;
+        struct ciuki_dirent entry; CHECK(!ua_read(a->p->memory,&entry,DATA,sizeof(entry)));
+        CHECK(entry.d_namlen<64);
+        if(count<capacity) { memcpy(names[count],entry.d_name,entry.d_namlen); names[count][entry.d_namlen]=0; }
+        count++;
+    }
+    CHECK(!sys_close(a,fd));
+    return count;
+}
+static unsigned listed(char names[][64],unsigned count,const char *name)
+{ unsigned k=0; for(unsigned i=0;i<count;i++) if(!strcmp(names[i],name)) k++; return k; }
+static unsigned w32_list_names(struct actor *a,const char *pattern,char names[][64],unsigned capacity)
+{
+    uint32_t h=0,error=w32(a,W32_F_FIRST,pattern,0,0,&h); unsigned count=0;
+    if(error==2) return 0;
+    CHECK(!error && h);
+    while(!error) {
+        struct ciuki_w32_file_info info; CHECK(!ua_read(a->p->memory,&info,DATA,sizeof(info)));
+        CHECK(count<capacity && strlen(info.name)<64);
+        strcpy(names[count++],info.name);
+        if(!strcmp(info.name,"files")) CHECK(!(info.attributes&FAT_ATTR_DIR) && info.size_low==9 && !strcmp(info.alias,"FILES"));
+        if(!strcmp(info.name,"shadow")) CHECK(!(info.attributes&FAT_ATTR_DIR) && info.size_low==8);
+        if(!strcmp(info.name,"terminal")) CHECK((info.attributes&FAT_ATTR_DIR) && !strcmp(info.alias,"TERMINAL"));
+        struct ciuki_w32_file_args next={.action=W32_F_NEXT,.handle=h,.buffer=DATA,.bytes=sizeof(info)};
+        CHECK(!w32_file_call(a->t,&next)); error=next.error;
+    }
+    CHECK(error==18); w32_close(h); return count;
+}
+static void test_legacy_view_listing(void)
+{
+    char names[64][64];
+    const char *patterns[]={"C:\\Program Files\\*","C:\\PROGRA~1\\*","C:\\Programs\\*"};
+    for(unsigned i=0;i<3;i++) {
+        unsigned n=w32_list_names(&bob,patterns[i],names,64);
+        CHECK(listed(names,n,"Tool")==1 && listed(names,n,"terminal")==1 && listed(names,n,"files")==1);
+        CHECK(listed(names,n,"shadow")==1 && !listed(names,n,"gone") && !listed(names,n,"hidden"));
+    }
+    unsigned n=w32_list_names(&bob,"C:\\WINDOWS\\*",names,64);
+    CHECK(listed(names,n,"Desktop")==1 && listed(names,n,"Start Menu")==1 && listed(names,n,"Profiles")==1);
+    n=w32_list_names(&systemp,"C:\\System\\*",names,64);
+    CHECK(listed(names,n,"Update")==1 && listed(names,n,"VMM.ELF")==1);
+    n=w32_list_names(&bob,"C:\\WINDOWS\\Start Menu\\*",names,64);
+    CHECK(n==2 && listed(names,n,".")==1 && listed(names,n,"..")==1);
+    n=w32_list_names(&bob,"C:\\*",names,64);
+    CHECK(listed(names,n,"Windows")==1 && listed(names,n,"Program Files")==1 && !listed(names,n,"System"));
+    n=w32_list_names(&bob,"C:\\Program Files\\Tool\\*",names,64);
+    CHECK(n==3 && listed(names,n,"tool.exe")==1);
+    n=w32_list_names(&bob,"C:\\CiukiOS\\Shared\\DOCUME~1\\*",names,64);
+    CHECK(listed(names,n,"Desktop")==1 && listed(names,n,"shared.txt")==1);
+    /* A search retains its original parent when the table later changes cwd. */
+    struct vfs_table t; struct vfs_find f; struct fat_entry e;
+    CHECK(!vfs_table_init_subject(&vfs,&t,2,bob.p->subject)); as(&bob);
+    CHECK(!vfs_chdir(&t,"C:\\Program Files"));
+    int r=vfs_find_first(&t,"*",0x37,&f,&e); unsigned files=0,shadow=0;
+    CHECK(!r && !strcmp(f.view_parent,"/Programs")); CHECK(!vfs_chdir(&t,"C:\\Windows"));
+    for(unsigned count=0;!r;r=vfs_find_next(&t,&f,&e)) {
+        CHECK(++count<64); files+=!strcmp(e.name,"files"); shadow+=!strcmp(e.name,"shadow");
+    }
+    CHECK(r==-FS_ENOENT && files==1 && shadow==1 && vfs_find_next(&t,&f,&e)==-FS_ENOENT);
+    vfs_table_destroy(&t);
+    puts("L3 Win32 FindFirst/Next: nested file/directory views, metadata, aliases, shadowing, missing targets, root and pinned deduplication PASS");
+}
+static void test_view_listing(void)
+{
+    char names[32][64]; unsigned count=list_names(&bob,"/Programs",names,32);
+    CHECK(count<=32);
+    CHECK(listed(names,count,"Tool")==1);     /* the physical program folder */
+    CHECK(listed(names,count,"terminal")==1); /* bundled directory entry */
+    CHECK(listed(names,count,"files")==1);    /* bundled file entry (the desktop's ELF) */
+    CHECK(listed(names,count,"shadow")==1);   /* a physical name behind a view: listed once */
+    CHECK(!listed(names,count,"gone"));       /* a view without its target */
+    CHECK(!listed(names,count,"hidden"));     /* Applications content that is not a view */
+    /* Each listed name opens and stats through the same views (desk scan_inventory). */
+    expect(&bob,"/Programs/shadow","view app");
+    expect(&bob,"/Programs/files","files app");
+    /* The physical folder of a view lists only its own entries; a folder
+     * without nested views is unchanged. */
+    count=list_names(&bob,SYS "/Applications",names,32);
+    CHECK(listed(names,count,"files")==1 && listed(names,count,"hidden")==1 && !listed(names,count,"Tool"));
+    count=list_names(&bob,"/Programs/Tool",names,32);
+    CHECK(count==3 && listed(names,count,"tool.exe")==1);
+    /* The legacy alias of the folder lists the same names. */
+    count=list_names(&bob,"/Program Files",names,32);
+    CHECK(listed(names,count,"files")==1 && listed(names,count,"terminal")==1 && listed(names,count,"Tool")==1);
+    /* The table helpers directly. */
+    const char *target=0;
+    CHECK(nl_namespace_child_hidden(views,"/Programs","SHADOW") && !nl_namespace_child_hidden(views,"/Programs","Tool"));
+    CHECK(!nl_namespace_child_hidden(views,SYS "/Applications","files"));
+    unsigned seen=0; for(unsigned i=0;nl_namespace_child_view(views,"/programs",i,&target);i++) seen++;
+    CHECK(seen==4 && target);
+    /* Built-in nested views: /System/Update (pinned) and the anchor spelling
+     * name one folder; it is listed once under the system folder. */
+    unsigned updates=0;
+    for(unsigned i=0;;i++) { const char *leaf=nl_namespace_child_view(views,SYS,i,&target); if(!leaf) break; if(!strcmp(leaf,"Update")) updates++; }
+    CHECK(updates==1);
+    count=list_names(&systemp,"/System",names,32);
+    CHECK(count<=32 && listed(names,count,"Update")==1 && listed(names,count,"VMM.ELF")==1 && listed(names,count,"Settings")==1);
+    puts("L3 view listing: nested views listed under their logical folder, shadowing, missing targets, aliases PASS");
+}
+/* The real namespace enumeration feeds the production Files delete job.
+ * The root is explicitly chosen as the walk root; descendants use the
+ * flags emitted by GETDENTS. No directory-name heuristic is involved. */
+static int walk_stat(void *ctx,const char *path,struct fm_meta *m)
+{
+    struct actor *a=ctx; int e=sys1(a,CIUKI_SYS_STAT,path,DATA,0); if(e)return e;
+    struct ciuki_stat st; CHECK(!ua_read(a->p->memory,&st,DATA,sizeof(st)));
+    *m=(struct fm_meta){.type=(st.st_mode&S_IFMT)==S_IFDIR?FM_DIR:FM_FILE,
+        .size=(uint64_t)st.st_size,.ino=st.st_ino,.dev=st.st_dev}; return 0;
+}
+static int walk_list(void *ctx,const char *path,unsigned flags,fm_emit emit,void *arg)
+{
+    (void)flags; struct actor *a=ctx; int fd=sys_open(a,path,O_RDONLY); if(fd<0)return fd;
+    int e=0;
+    for(;;) {
+        e=sys_getdents(a,fd); if(e<=0)break;
+        struct ciuki_dirent entry; CHECK(!ua_read(a->p->memory,&entry,DATA,sizeof(entry)));
+        struct fm_meta meta={.type=entry.d_type==DT_DIR?FM_DIR:FM_FILE,.size=entry.d_size,
+            .ino=entry.d_ino,.attributes=entry.d_flags&CIUKI_DIRENT_VIEW?FM_ATTR_VIEW:0};
+        e=emit(entry.d_name,&meta,arg); if(e)break;
+    }
+    int closed=sys_close(a,fd); return e<0?e:closed;
+}
+static int walk_unlink(void *ctx,const char *path) { return sys1(ctx,CIUKI_SYS_UNLINK,path,0,0); }
+static int walk_rmdir(void *ctx,const char *path) { return sys1(ctx,CIUKI_SYS_RMDIR,path,0,0); }
+static void test_recursive_documents(void)
+{
+    kernel_file("C:" SHARED "/Desktop/keep.txt","shared desktop sentinel");
+    struct fm_vfs fs={.ctx=&admin,.list=walk_list,.stat_path=walk_stat,.unlink=walk_unlink,.rmdir=walk_rmdir};
+    struct fm_job *job=calloc(1,sizeof(*job)); CHECK(job);
+    char *paths[]={"/Documents"}; CHECK(!fm_job_start(job,&fs,FM_DELETE,paths,1,0));
+    for(unsigned i=0;i<10000 && job->state==FM_RUNNING;i++)fm_job_step(job);
+    CHECK(job->state!=FM_RUNNING);
+    CHECK(kernel_exists("C:" SHARED "/Desktop/keep.txt"));
+    CHECK(!kernel_exists("C:" SHARED "/Documents/shared.txt")); /* ordinary descendants were deleted */
+    fm_job_destroy(job); free(job);
+    kernel_file("C:" SHARED "/Documents/shared.txt","shared data");
+    /* GET also identifies an explicit final alias, but not its descendants. */
+    struct ciuki_file_info info={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(info)};
+    as(&admin); aput(&admin,USER,"/Documents"); CHECK(!ua_write(admin.p->memory,DATA,&info,sizeof(info)));
+    CHECK(!call(CIUKI_SYS_FILE_INFO,USER,DATA,sizeof(info),0,0)); CHECK(!ua_read(admin.p->memory,&info,DATA,sizeof(info)));
+    CHECK(info.flags&CIUKI_FILE_INFO_NAMESPACE_VIEW);
+    info=(struct ciuki_file_info){.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(info)};
+    aput(&admin,USER,"/Documents/shared.txt"); CHECK(!ua_write(admin.p->memory,DATA,&info,sizeof(info)));
+    CHECK(!call(CIUKI_SYS_FILE_INFO,USER,DATA,sizeof(info),0,0)); CHECK(!ua_read(admin.p->memory,&info,DATA,sizeof(info)));
+    CHECK(!(info.flags&CIUKI_FILE_INFO_NAMESPACE_VIEW));
+    CHECK(!w32(&admin,W32_F_STAT,"C:\\Documents",0,0,0));
+    struct ciuki_w32_file_info wi; CHECK(!ua_read(admin.p->memory,&wi,DATA,sizeof(wi)));
+    CHECK((wi.attributes&(16|CIUKI_FILE_ATTRIBUTE_REPARSE_POINT))==(16|CIUKI_FILE_ATTRIBUTE_REPARSE_POINT));
+    uint32_t wh=0; CHECK(!w32(&admin,W32_F_FIRST,"C:\\WINDOWS",0,0,&wh));
+    CHECK(!ua_read(admin.p->memory,&wi,DATA,sizeof(wi)) && (wi.attributes&CIUKI_FILE_ATTRIBUTE_REPARSE_POINT));
+    w32_close(wh);
+    CHECK(!w32(&admin,W32_F_STAT,"C:\\Programs\\files",0,0,0));
+    CHECK(!ua_read(admin.p->memory,&wi,DATA,sizeof(wi)));
+    CHECK((wi.attributes&CIUKI_FILE_ATTRIBUTE_REPARSE_POINT) && !(wi.attributes&(16|128)));
+    struct vfs_table table; vfs_table_init(&vfs,&table,2); struct vfs_find find; struct fat_entry ent;
+    for(int e=vfs_find_first(&table,"C:\\*.*",VFS_FIND_DOS|0x37,&find,&ent);!e;e=vfs_find_next(&table,&find,&ent))
+        CHECK(!path_equal(ent.name,"Windows") && !path_equal(ent.name,"Program Files"));
+    CHECK(!vfs_find_first(&table,"C:\\WINDOWS",VFS_FIND_DOS|0x10,&find,&ent));
+    for(int e=vfs_find_first(&table,"C:\\Documents\\*.*",VFS_FIND_DOS|0x37,&find,&ent);!e;e=vfs_find_next(&table,&find,&ent))
+        CHECK(!path_equal(ent.name,"Desktop"));
+    vfs_table_destroy(&table);
+    puts("PASS recursive /Documents delete: ordinary file removed, shared Desktop sentinel retained; DOS wildcard views skipped");
+}
+
 static void test_native_dos_stores(void)
 {
     struct actor *actors[]={&alice,&bob};
@@ -534,7 +714,8 @@ int main(int argc,char **argv)
     admin.p->subject->credential.session_id=13; guest.p->subject->credential.session_id=14;
     test_layout_zero();
     bind();
-    test_table(); test_native(); test_policy(); test_sessions(); test_win32_and_tables();test_native_dos_stores();
+    test_table(); test_native(); test_view_listing(); test_legacy_view_listing(); test_recursive_documents();
+    test_policy(); test_sessions(); test_win32_and_tables(); test_native_dos_stores();
     test_logon_paths();
     struct actor *all[]={&alice,&bob,&admin,&guest,&systemp};
     for(unsigned i=0;i<5;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }

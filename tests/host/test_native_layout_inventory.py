@@ -187,6 +187,39 @@ class NativeLayoutInventoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             audit.classify(result, {"schema": 2}, {"SYSTEM"})
 
+    def test_reviewed_native_consumers_and_compatibility_interfaces(self):
+        # Independent semantic examples from the 236-line fx-setupL review.
+        # A green coverage gate alone cannot detect a wrong subsystem default.
+        cases = [
+            ('apps/accounts/allocation_store.inc', 'if(strncmp(root,"/Windows/Profiles/",18))', 'move', ['PROFILE', 'USERS']),
+            ('apps/accounts/profile_fixup.h', 'nl_fix_recent_file(map,count,recent,256)', 'move', ['RECENT', 'PROFILE']),
+            ('apps/dosbox/realmode_views.h', 'FILE *f=fopen(DOSBOX_REAL_ROOT', 'retain', ['UPDATE']),
+            ('apps/dosbox/realmode_views.h', 'temp+=!strcmp', 'view', ['TEMP', 'COMPAT_WINDOWS']),
+            ('apps/desktop/documents.h', 'return documents_read_at(out,profile_settings(),profile_home())', 'move', ['DOCUMENTS', 'USER_SETTINGS']),
+            ('apps/desktop/soundfont.h', '#define SF_SYSTEM_DIR', 'move', ['SYSTEM']),
+            ('apps/desktop/soundfont.h', '#define SF_LEGACY_DIR', 'view', ['COMPAT_SYSTEM']),
+            ('apps/desktop/soundfont.c', 'else snprintf(settings,260', 'move', ['SETTINGS']),
+            ('apps/libdeskui/commdlg.c', 'folder_add_root(s, 0, _("Desktop"), desktop)', 'move', ['DESKTOP']),
+            ('apps/files/folder_custom.inc', 'fm_join(path,folder,"desktop.ini"); *text=NULL', 'retain', ['PUBLIC']),
+            ('apps/files/namespace.inc', 'static void ns_desktop_path', 'move', ['DESKTOP']),
+            ('apps/files/namespace.inc', 'strcpy(c->printers[0].port', 'move', ['COMMON_DOCUMENTS', 'SPOOL']),
+            ('apps/w32srv/help_defaults.inc', '{"chm.file\\\\shell\\\\open\\\\command"', 'view', ['COMPAT_WINDOWS']),
+            ('sdk/libdisk/disk.c', 'if (n == -ENOENT) n = b->read_file', 'move', ['SYSTEM']),
+            ('src/kernel/fs/owner_layout_roots.c', 'w->table=t; w->security=', 'move', ['SECURITY']),
+            ('scripts/win32/wine_help.py', "payloads['/system/licenses/WINE-HELP-build.json']", 'move', ['LICENSES']),
+            ('sdk/win32/help/winhelp_wire.h', 'uint16_t command;', 'reference', ['SYSTEM']),
+        ]
+        manifest = json.loads((ROOT / audit.CLASSES).read_text())
+        findings = audit.inventory(ROOT, sorted({case[0] for case in cases}))['findings']
+        for path, needle, action, folders in cases:
+            with self.subTest(path=path, source=needle):
+                rows = [r for r in findings if r['path'] == path and needle in r['text']]
+                self.assertEqual(len(rows), 1)
+                digest = audit.fingerprint(rows[0])
+                groups = [g for g in manifest['files'][path] if any(h[0] == digest for h in g['hits'])]
+                self.assertEqual(len(groups), 1)
+                self.assertEqual((groups[0]['action'], groups[0]['folders']), (action, folders))
+
 
 if __name__ == "__main__":
     unittest.main()

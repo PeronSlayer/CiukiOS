@@ -5,6 +5,7 @@ struct files_operations {
     char **paths; unsigned count, type_index;
     int action, browse_with, dde_action, shortcut_stage;
     struct desk_launch_record shortcut;
+    struct du_item with_rows[128]; char with_targets[128][FM_PATH], with_labels[128][128]; unsigned with_count;
     char program[260], selected[FM_PATH], sendto[FM_PATH];
     struct fm_filetype type;
     /* fx-explorer: the Edit File Type dialog's Actions list. */
@@ -204,6 +205,41 @@ static int with_accept(struct du_ui *u,int button,void *ctx)
     if (e<0) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot open the file or save the association: %s (%d)"),ciuki_strerror(-e),-e); return 1; }
     return 0;
 }
+static int with_program_emit(const char *name,const struct fm_meta *meta,void *ctx)
+{
+    struct files_operations *o=ctx;
+    if (meta->type!=FM_FILE || o->with_count==128) return 0;
+    unsigned n=o->with_count;
+    if (snprintf(o->with_targets[n],FM_PATH,"/Programs/%s",name)>=FM_PATH) return 0;
+    const struct desk_catalog_entry *app=desk_catalog_find(name);
+    snprintf(o->with_labels[n],sizeof(o->with_labels[n]),"%s",app ? D_("desktop",app->label) : name);
+    o->with_rows[n]=(struct du_item){.text={o->with_labels[n]}}; o->with_count++; return 0;
+}
+static void with_changed(struct du_ui *u,const struct du_event *e,void *ctx)
+{
+    struct files_app *a=ctx; struct files_operations *o=a->operations;
+    if (e->id!=4802 || e->index<0 || (unsigned)e->index>=o->with_count) return;
+    if (e->type!=DU_EV_SELECT && e->type!=DU_EV_OPEN) return;
+    for (unsigned i=0;i<o->with_count;i++) o->with_rows[i].selected=i==(unsigned)e->index;
+    du_set_text(&u->dialog.items[3],o->with_targets[e->index]); u->dirty=1;
+}
+static void with_programs(struct files_app *a)
+{
+    struct files_operations *o=a->operations; o->with_count=0;
+    (void)a->model.fs.list(a->model.fs.ctx,"/Programs",FM_LIST_NAMES_ONLY,with_program_emit,o);
+    for (unsigned i=0;i<4096 && o->with_count<128;i++) {
+        char name[260],key[340],command[FM_PATH];
+        int e=fm_registry_enum("Applications",i,name,sizeof(name)); if (e) break;
+        snprintf(key,sizeof(key),"Applications\\%s\\shell\\open\\command",name);
+        if (fm_registry_get(key,"",command,sizeof(command))) continue;
+        char *args[8]; int n=fm_launch_arguments(command,args,8); if (n<1) continue;
+        char native[FM_PATH]; if (fm_posix_path(native,args[0])) continue;
+        unsigned k=0; while (k<o->with_count && !fm_same_path(native,o->with_targets[k])) k++;
+        if (k<o->with_count) continue;
+        strcpy(o->with_targets[k],native); snprintf(o->with_labels[k],sizeof(o->with_labels[k]),"%s",name);
+        o->with_rows[k]=(struct du_item){.text={o->with_labels[k]}}; o->with_count++;
+    }
+}
 static void open_with(struct files_app *a,const char *path)
 {
     struct files_operations *o=operations(a); if (!o) return;
@@ -213,12 +249,17 @@ static void open_with(struct files_app *a,const char *path)
     const char *buttons[] = {_("&Open"),_("Cancel"),_("&Browse...")};
     du_message(a->ui,D_OP_WITH,_("Open With"),_("Choose the program to open this file."),DU_DLG_ICON_NONE,buttons,3,0,1);
     struct du_dialog *d=&a->ui->dialog; int w=a->width-12<510?a->width-12:510;
-    du_dialog_place(a->ui,w,210);   /* fx-owned-dialogs-2: centred in the window, or its own owned window */
-    for (unsigned i=0;i<3;i++) d->items[i].box=(struct du_rect){d->box.x+w-260+(int)i*82,d->box.y+176,78,23};
-    bin_control(a,5,DU_LABEL,_("&Program (for example /Programs/ciuknote or C:\\Windows\\App.exe):"),14,66,w-28,38);
-    bin_control(a,3,DU_EDIT,o->program,14,108,w-28,23);
-    bin_control(a,4,DU_CHECKBOX,_("&Always use this program to open this type of file"),14,140,w-28,24);
-    d->focus=3; d->accept=with_accept; d->accept_ctx=a;
+    int height=a->height<430 ? a->height-12 : 410;
+    du_dialog_place(a->ui,w,height);   /* fx-owned-dialogs-2: centred in the window, or its own owned window */
+    for (unsigned i=0;i<3;i++) d->items[i].box=(struct du_rect){d->box.x+w-260+(int)i*82,d->box.y+height-34,78,23};
+    bin_control(a,5,DU_LABEL,_("&Program (for example /Programs/ciuknote or C:\\Windows\\App.exe):"),14,height-140,w-28,38);
+    bin_control(a,3,DU_EDIT,o->program,14,height-98,w-28,23);
+    bin_control(a,4,DU_CHECKBOX,_("&Always use this program to open this type of file"),14,height-66,w-28,24);
+    with_programs(a);
+    struct du_widget *list=bin_control(a,6,DU_LISTVIEW,"",14,60,w-28,height-206);
+    list->id=4802; list->view=DU_LIST; list->items=o->with_rows; list->count=o->with_count;
+    d->changed=with_changed; d->sheet_ctx=a;
+    d->focus=o->with_count ? 6 : 3; d->accept=with_accept; d->accept_ctx=a;
     du_invalidate(a->ui,(struct du_rect){d->box.x-4,d->box.y-4,d->box.w+12,d->box.h+12});
 }
 /* fx-explorer: Windows 98's Edit File Type dialog. Description, icon and
@@ -467,7 +508,7 @@ static int sendto_emit(const char *name,const struct fm_meta *meta,void *ctx)
     char *ext=strrchr(o->labels[i],'.'); if (ext && !strcasecmp(ext,".lnk")) *ext=0;
     o->target_count++; return 0;
 }
-static void sendto_menu(struct files_app *a)
+static void sendto_menu_build(struct files_app *a,int show)
 {
     struct files_operations *o=operations(a); if (!o) return;
     o->target_count=0; a->popup_count=0;
@@ -477,10 +518,12 @@ static void sendto_menu(struct files_app *a)
     const char *root=profile_root_path();
     if (root) snprintf(o->sendto,sizeof(o->sendto),"%s/SendTo",root);
     else snprintf(o->sendto,sizeof(o->sendto),"%s",FM_SENDTO);
-    int e=a->model.fs.mkdir(a->model.fs.ctx,o->sendto);
-    if (!e || e==-EEXIST) (void)a->model.fs.list(a->model.fs.ctx,o->sendto,FM_LIST_NAMES_ONLY,sendto_emit,a);
+    /* Accelerator discovery also asks for cascades. Enumeration must not
+     * create a folder and reorder a listing during an unrelated action. */
+    if (show) (void)a->model.fs.mkdir(a->model.fs.ctx,o->sendto);
+    (void)a->model.fs.list(a->model.fs.ctx,o->sendto,FM_LIST_NAMES_ONLY,sendto_emit,a);
     for (unsigned i=0;i<o->target_count;i++) popup_add(a,o->labels[i],OP_SEND_BASE+(int)i,0);
-    du_popup(a->ui,a->popup,a->popup_count,40,60,W_LIST);
+    if (show) du_popup(a->ui,a->popup,a->popup_count,40,60,W_LIST);
 }
 static int operations_send(struct files_app *a,unsigned index)
 {
@@ -489,7 +532,10 @@ static int operations_send(struct files_app *a,unsigned index)
     if (index==0) {
         struct fm_model *desktop=calloc(1,sizeof(*desktop)); if (!desktop) e=-ENOMEM;
         else { fm_init(desktop,&a->model.fs); profile_child(desktop->path,sizeof(desktop->path),"Desktop"); /* sec-user-04 */ e=fm_link_selection(desktop,o->paths,o->count); fm_destroy(desktop); free(desktop); }  /* l10n-ignore */
-    } else if (index==1 || index==2) e=start_job(a,FM_COPY,o->paths,o->count,index==1?profile_home():"/mnt/a"); /* sec-user-04 */
+    } else if (index==1 || index==2) {
+        char documents[161];
+        e=start_job(a,FM_COPY,o->paths,o->count,index==1?profile_documents(documents):"/mnt/a");
+    }
     else if ((index==3 || index==4) && !o->targets[index][0]) {
         if(index==3)snprintf(o->service_root,sizeof(o->service_root),"%s/Mail Drafts",profile_home());
         else { o->service_root[0]=0;briefcase_default(o); }
@@ -521,7 +567,7 @@ static int operations_send(struct files_app *a,unsigned index)
     }
     operations_paths_free(o); return e;
 }
-static void registered_new(struct files_app *a)
+static void registered_new_build(struct files_app *a,int show)
 {
     struct files_operations *o=operations(a); if (!o) return;
     o->extension_count=0; a->popup_count=0;
@@ -545,9 +591,26 @@ static void registered_new(struct files_app *a)
         snprintf(o->labels[n],sizeof(o->labels[n]),"%.95s",label);
         popup_add(a,o->labels[n],OP_NEW_BASE+(int)n,0);
     }
+    if (failure && !show) { a->popup_count=0; return; }
     if(failure) { fm_operation_result("new-template",a->model.path,failure);error_box(a,_("New"),_("Cannot complete the file operation:"),failure);return; }
+    if (!show) return;
     if (a->popup_count) du_popup(a->ui,a->popup,a->popup_count,40,60,W_LIST);
     else du_message(a->ui,D_INFO,_("New"),_("No additional document templates are registered."),DU_DLG_ICON_INFO,NULL,0,0,0);
+}
+static const struct du_menu_item *operations_submenu(struct files_app *a,int id,unsigned *count)
+{
+    if (id==FILES_SEND_TO) {
+        sendto_menu_build(a,0); *count=a->popup_count;
+        memcpy(a->send_items,a->popup,*count*sizeof(*a->send_items)); return a->send_items;
+    }
+    registered_new_build(a,0);
+    unsigned n=a->popup_count;
+    memcpy(a->new_items+4,a->popup,n*sizeof(*a->new_items));
+    a->new_items[0]=(struct du_menu_item){C_("menu:files-new","New &Folder"),C_NEW_FOLDER,0,0,0};
+    a->new_items[1]=(struct du_menu_item){C_("menu:files-new","New &Text Document"),C_NEW_TEXT,0,0,0};
+    a->new_items[2]=(struct du_menu_item){C_("menu:files-new","New &Shortcut..."),FILES_NEW_SHORTCUT,0,0,0};
+    a->new_items[3]=(struct du_menu_item){C_("menu:files-new","New &Bitmap Image"),FILES_NEW_BITMAP,0,0,0};
+    *count=n+4; return a->new_items;
 }
 static int operations_undo_prepare(void *ctx)
 {
@@ -578,14 +641,17 @@ static int operations_command(struct files_app *a,int id)
         id==FILES_NEW_BITMAP || id==FILES_NEW_REGISTERED ||
         (id>=OP_NEW_BASE && id<OP_NEW_BASE+32))) return 1;
     int e=0;
-    if (id==FILES_SEND_TO) { sendto_menu(a); return 1; }
-    if (id==FILES_NEW_REGISTERED) { registered_new(a); return 1; }
+    if (id==FILES_SEND_TO) { sendto_menu_build(a,1); return 1; }
+    if (id==FILES_NEW_REGISTERED) { registered_new_build(a,1); return 1; }
     if (id>=OP_SEND_BASE && id<OP_SEND_BASE+32) e=operations_send(a,(unsigned)(id-OP_SEND_BASE));
     else if (id>=OP_NEW_BASE && id<OP_NEW_BASE+32) {
         unsigned index=(unsigned)(id-OP_NEW_BASE); char *path=malloc(FM_PATH); struct desk_launch_record *command=calloc(1,sizeof(*command));
         e=!path || !command?-ENOMEM:index>=o->extension_count?-EINVAL:fm_shellnew_ex(&a->model,o->extensions[index],path,command);
+        int created=!e;
         if (e==1) e=operation_spawn_record(a,command);   /* ShellNew\\Command: the program creates the item */
+        if (created) { e=files_select_target(a,path); if (!e) a->tree_pending=C_RENAME; }
         free(path); free(command);
+        if (created && !e) return 1;
     } else if (id==FILES_NEW_SHORTCUT) {
         shortcut_wizard(a); return 1;
     } else if (id==FILES_NEW_BITMAP) {

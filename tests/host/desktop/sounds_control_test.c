@@ -4,9 +4,16 @@
 #include <stdio.h>
 #include <string.h>
 static char saved[SOUND_TEXT_MAX]; static size_t saved_n; static unsigned request; static int arg, failed_save;
+static unsigned sound_reloads,settings_reloads;
 static int load(void *c,char *text,size_t cap,size_t *n) { (void)c;assert(saved_n<cap);memcpy(text,saved,saved_n);*n=saved_n;return 0; }
 static int save(void *c,const char *text,size_t n) { (void)c;if(failed_save)return -1;memcpy(saved,text,n);saved_n=n;return 0; }
-static int apply(void *c,unsigned r,int v,int m) { (void)c;(void)m;request=r;arg=v;return 0; }
+static int apply(void *c,unsigned r,int v,int m)
+{
+    (void)c;(void)m;request=r;arg=v;
+    sound_reloads+=r==DESK_SETTINGS_SOUND_RELOAD;
+    settings_reloads+=r==DESK_SETTINGS_RELOAD;
+    return 0;
+}
 static int master_level=70, master_mute;
 static int mixer(void *c,int *v,int *m) { (void)c;*v=master_level;*m=master_mute;return 0; }
 static unsigned sound_event_seen;
@@ -123,7 +130,9 @@ int main(int argc,char **argv)
     diag_error=-19;cp_audio_result(&a,-19);assert(strstr(u.dialog.text,"diagnostics unavailable (error -19)"));du_dialog_close(&u);
     diag_error=0;diag.flags=CIUKI_AUDIO_DIAG_READY;diag.last_error=0;
     ev=(struct du_event){.type=DU_EV_CHANGE,.id=find(&u,"Play system sounds")->id};u.event(&u,&ev,u.user);
-    commit_preferences(&u); assert(!a.sounds.enabled && request==DESK_SETTINGS_SOUND_RELOAD);
+    unsigned sound_before=sound_reloads,settings_before=settings_reloads;
+    commit_preferences(&u);
+    assert(!a.sounds.enabled && sound_reloads==sound_before+1 && settings_reloads==settings_before+1 && request==DESK_SETTINGS_RELOAD);
     struct sound_scheme scheme;sound_defaults(&scheme);assert(!sound_parse(&scheme,saved,saved_n));
     assert(!scheme.enabled && !strcmp(scheme.file[SOUND_ERROR],"custom.wav"));
     struct du_widget *schemes = NULL, *ui_volume = NULL;
@@ -136,7 +145,9 @@ int main(int argc,char **argv)
     assert(a.sounds.enabled && !strcmp(a.sounds.file[SOUND_ERROR],"error.wav"));
     ev.index=1;u.event(&u,&ev,u.user);assert(!a.sounds.enabled && schemes->active==1);
     ev=(struct du_event){.type=DU_EV_CHANGE,.id=ui_volume->id,.index=35};u.event(&u,&ev,u.user);
-    commit_preferences(&u); assert(a.sounds.volume==35 && a.volume==70 && request==DESK_SETTINGS_SOUND_RELOAD);
+    sound_before=sound_reloads; settings_before=settings_reloads;
+    commit_preferences(&u);
+    assert(a.sounds.volume==35 && a.volume==70 && sound_reloads==sound_before+1 && settings_reloads==settings_before+1 && request==DESK_SETTINGS_RELOAD);
     sound_defaults(&scheme);assert(!sound_parse(&scheme,saved,saved_n));assert(scheme.volume==35 && !scheme.enabled);
     failed_save=1;u.event(&u,&ev,u.user);assert(!a.sounds.enabled);failed_save=0;
     ev=(struct du_event){.type=DU_EV_SELECT,.id=schemes->id,.index=0};u.event(&u,&ev,u.user);

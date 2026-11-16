@@ -40,6 +40,12 @@ class RenderTests(unittest.TestCase):
         for key in ('elapsed_us','scalar_us','upload_us','engine_us','read_us','compare_us',
                     'yields','yield_us','ref','slices','max_slice_us'):
             self.assertEqual(fields.count(' '+key+'='),1,key)
+        costs=re.findall(r'klog\("(\[3d\] mesa cost[^"\n]+)"',source)
+        self.assertEqual(len(costs),1)
+        expanded=costs[0].replace('%llu',str(2**64-1))
+        self.assertNotIn('%',expanded)
+        self.assertLessEqual(len(expanded),254,expanded)
+        print(f'Mesa runtime cost maximum payload={len(expanded)} PASS')
 
     def test_submission_cost_model(self):
         # Explicit assumptions, not a host timing extrapolation to silicon.
@@ -263,6 +269,12 @@ class RenderTests(unittest.TestCase):
     def test_mesa_transfers(self):
         self.run_shader_case("mesa-transfer")
 
+    def test_mesa_submission(self):
+        self.run_shader_case("mesa-submit")
+
+    def test_mesa_async(self):
+        self.run_shader_case("mesa-async")
+
     def test_review4(self):
         self.run_shader_case("review4")
 
@@ -324,7 +336,9 @@ class RenderTests(unittest.TestCase):
             'sdk/libgl/software/renderer.c',
             'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
             'src/kernel/drivers/video/render3d_native.c',
-            'src/kernel/drivers/video/s3savage/savage3d.c'],args=[case])
+            'src/kernel/drivers/video/s3savage/savage3d.c',
+            'src/kernel/drivers/video/drm/drm.c'],args=[case],
+            flags=['-DSAVAGE_ASYNC_TEST'] if case=='mesa-async' else [])
 
     def test_registry(self):
         # Backend directive order; registration never implies qualification.

@@ -277,7 +277,7 @@ static void bin_view_tests(void)
     activate(K_EMPTY_BIN);
     assert(du_dialog_id(&ui) != D_BIN_EMPTY); key(DU_KEY_ENTER);
     /* The normal File menu returns outside the bin. */
-    assert(!files_navigate(&app, "/Documents")); assert(ui.menus[0].items == app.file_items && ui.menus[0].count == 18);
+    assert(!files_navigate(&app, "/Documents")); assert(ui.menus[0].items == app.file_items && ui.menus[0].count == 14);
     assert(!strcmp(LIST()->columns[1].title, "Size") && LIST()->column_count == 4);
     files_destroy(&app); fake_assert_clean();
     puts("PASS Files Recycle Bin view: columns, original name/location/date, menus, sorting, read-only items, item properties, Restore, Delete, Empty with the sound event");

@@ -130,3 +130,87 @@ confined i386 test skips on SIGSYS.
 
 These results do not replace unrestricted sanitizer runs, native i386 execution
 or guest acceptance. No QEMU, systemd scope, image build or diary edit was made.
+
+## Integration merge resolution
+
+Rechecked the merged visibility contract (`desktop.h`, `desk_scene_visible`)
+and retained the independent candidate/occluder oracle, including native and
+v3 topmost windows. The host v3 peer retains restoration repaint and heartbeat
+service plus one keyboard transition per phase; the return chord selects the
+actual holder. Resource Kit `wrkappg_2.htm` again confirms held Alt/repeated Tab.
+The two production conflicts are formatting only: retain separate bounds checks
+and braces in Win+M, preserving GCC warning enforcement.
+
+The [Microsoft CSIDL table](https://learn.microsoft.com/en-us/windows/win32/shell/csidl)
+again confirms Common Favorites is a supported folder. Preserve its exact-path
+and PIDL checks and both branches' unsupported identifiers (126 and 255).
+The merged date/time and certificate frames will be rendered and checked before
+settling their pins; neither branch's conflicting hashes are assumed correct.
+
+All eleven conflicting/related frames were rendered from merged production
+code and visually inspected. The five date/time hashes match the incoming
+property-command layout; the five certificate collection/import hashes retain
+the reviewed framed/list alignment. Content Advisor now has the integrated
+OK/Cancel/Apply row, so its separate hash is updated too. Password masking,
+default Cancel on certificate trust and column alignment remain visible.
+
+The first focused compile also found an automatically merged duplicate
+`CheckTokenMembership` in the installer host adapter. Both fixture consumers
+now share the incoming `host_administrator` control and one checked SID
+boundary; retain both IsUserAnAdmin and Default-user allowed/refused replays.
+No production token or folder implementation changes.
+
+The interrupted full desktop discovery exposed three newly required host
+boundaries. Launcher/startup, app replay and the production desktop gate now
+return `-ENOSYS` for their absent display-recovery provider. The app replay's
+absent network provider also clears all 26 drive targets and returns
+`-ENOSYS`, matching its existing unavailable mapping/action boundary. Real
+display recovery and network mapping remain covered by their production tests.
+
+The provider's historical Control Panel replay copied old `power.inc` but
+included the current private `cp_app`, whose timer-cell storage changed.
+Force-include that revision's `control.h` in every baseline translation unit
+so the fixture and app share one layout. Retain the original provider assertion
+and the current-tree compile path. The focused rerun compiles successfully and
+then encounters the sandbox's fatal LeakSanitizer/ptrace exit; it supplies no
+successful baseline-regression evidence in this sandbox. All seven app-case
+replays and the frame-debt replay pass after the boundary repairs.
+
+The merged freestanding i686 check also exposes a `strchr` call in
+`find_view`. The kernel string implementation and internal declarations do
+not provide it; host libc had hidden that missing target dependency.
+[GNU libc's search contract](https://sourceware.org/glibc/manual/latest/html_node/Search-Functions.html)
+defines the character-membership check. Preserve the existing exclusion of
+DOS/LFN wildcard views with a local scan for `*` or `?` through the terminated
+pattern, without adding a kernel API or changing the matching rules. Recheck
+the freestanding compile and the existing layout-find redirector regression.
+
+The legacy Sounds fixture now checks both the dedicated sound reload and the
+subsequent settings broadcast required by the merged `preferences_done` path;
+retain exact persistence and failure assertions. Microsoft
+[WM_SETTINGCHANGE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange)
+and [PSN_APPLY](https://learn.microsoft.com/en-us/windows/win32/controls/psn-apply)
+support notifying consumers after a successful Apply. The shutdown fixture
+must press and release through the shared shell control path.
+
+The security denial fixture must acknowledge its actual Retry/Cancel dialog,
+asserting EACCES/EPERM before Escape selects Cancel, as documented by
+[MessageBox](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messagebox).
+Its source-byte and absent-destination checks remain. The large sanitized
+native-policy fixture retains GOT accesses with the host-only `--no-relax`
+linker option ([GNU ld](https://sourceware.org/binutils/docs/ld/Options.html));
+warning and sanitizer checks remain enabled.
+
+The additional DOS file-API rerun exposes a contract conflict, not a
+LeakSanitizer-only failure: `dos/layoutfind_test.inc:63` requires nested
+representable views during wildcard searches, while the merged
+`fx-revfix-layout` filter from `fe9dfdaab` suppresses every DOS/LFN wildcard
+view. The [layout-find validation](fx-layoutfind.md) and the earlier policy
+paragraph in [layout review](fx-revfix-layout.md) disagree; the latter's merge
+amendment mentions only unrepresentable views. Microsoft
+[FindFirstFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstfilea),
+the original [MS-DOS 4Eh/4Fh contract](https://www.pcjs.org/documents/books/mspl13/msdos/encyclopedia/section5/#interrupt-21h-33-function-4eh-78),
+and Resource Kit `wrkc10_7.htm` describe matching and legacy aliases, but do
+not decide CiukiOS's synthetic-view policy. The local scan preserves the
+merged runtime policy; no expected entry was removed from the regression.
+The lead's policy decision is pending.

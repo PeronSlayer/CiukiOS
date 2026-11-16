@@ -1558,7 +1558,9 @@ static void test_quake_pump(void) {
   puts("PASS Quake III pump: PeekMessage(PM_NOREMOVE)/GetMessage/TranslateMessage per message types every character of \"map q3dm17\" for six arrival points of the next key");
 }
 static UINT sent_count(UINT opcode);
+#include "layout_wire_test.inc"
 static void thread_input_locales(void) {
+  desktop_thread_locales();
   struct u32_window *w=u32_window(windows[0]);
   struct u32_thread *t=u32_existing_thread(w->tid),*other=u32_thread_for(8181);
   CHECK(t && other && t!=other);
@@ -3405,6 +3407,11 @@ static void test_display(void) {
   ui_kernel_switch(1);
   CHECK(w32_user_display_lease((uintptr_t)g, 320, 200, 8, &p) == SEAM_INVALID);
   ui_kernel_switch(0);
+  /* fx-hlhang: the desktop reports lease loss as soon as restore starts,
+   * including a failed restore. No subsequent frame may reuse its token. */
+  lease_event(w->wire,w->generation,3,320,200,8);
+  u32_pump();w32_user_display_poll((uintptr_t)g,&p);
+  CHECK(!p.active && !p.token && !p.generation);
   /* Deactivation clears the cached lease before any procedure runs. */
   UINT off[2] = {0, 0}, on[2] = {1, 1};
   event(w, DESK_V3_ACTIVATE, off, 2);
@@ -5247,6 +5254,7 @@ static void run(void) {
 #endif
   test_high_contrast();
   test_g23_appearance();
+  if(getenv("CIUKI_REVFIX_CASE"))test_w98func2(); /* isolate review regressions before MDI */
   test_mdi();
   test_winpos();
   test_w98func2();

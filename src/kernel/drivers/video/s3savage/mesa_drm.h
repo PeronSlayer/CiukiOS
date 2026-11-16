@@ -11,6 +11,10 @@ struct mesa_drm_host {
     void *(*alloc)(void *,size_t);
     void (*free)(void *,void *);
     int (*submit)(void *,const uint32_t *,unsigned);
+    /* Both absent: explicitly synchronous adapter. Both present: submit
+     * posts PIO; tail identifies it and wait proves an ordered prefix. */
+    uint64_t (*tail)(void *);
+    int (*wait)(void *,uint64_t);
 };
 struct mesa_drm_config {
     uint32_t chipset,width,height,color_bits,depth_bits;

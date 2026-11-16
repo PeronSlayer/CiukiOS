@@ -63,6 +63,11 @@ int main(void)
     assert(!fm_network_action(&q) && mode==1 && !q.password[0]);
     unsigned previous=called;fm_network_shutdown();assert(called==previous);
     assert(!net_volumes(emit_volume,0));
+    char remote[FM_PATH]; assert(!fm_network_drive_target(25,remote) && !strcmp(remote,"\\\\server\\share"));
+    assert(fm_network_drive_target(2,remote)==-ENOENT && !remote[0]);
+    char targets[26][FM_PATH]; memset(targets,0xff,sizeof(targets)); previous=called;
+    assert(!fm_network_drive_targets(targets) && called==previous+2);
+    for (unsigned i=0;i<26;i++) assert(!strcmp(targets[i],i==25?"\\\\server\\share":""));
     q.query=1;strcpy(q.unc,"/mnt/z/folder");offline=1;
     assert(!fm_network_action(&q)&&q.reconnect&&!strcmp(q.retry,"/mnt/z/folder")&&
            !strcmp(q.unc,"\\\\server\\share")&&!strcmp(q.user,"User")&&!strcmp(q.domain,"Domain")&&q.remember);

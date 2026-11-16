@@ -1428,6 +1428,13 @@ struct ciuki_security_console {
     uint32_t authentication_epoch;
     uint32_t reserved[3];
 };
+```
+
+Output-only on ACCOUNT's accepted endpoint: the peer is a live SYSTEM
+member of the SSH service lineage. Allows only eligible PROFILE reads.
+
+```c
+#define CIUKI_SECURITY_LINK_SSH_PROFILE 1u
 struct ciuki_security_link {
     uint32_t version;
     uint32_t size;
@@ -4179,7 +4186,13 @@ struct ciuki_timespec st_ctim;
 
 ```c
 };
+```
 
+Namespace aliases retain their folder/file type. Recursive walkers skip
+these entries; this flag is never an on-disk FAT attribute.
+
+```c
+#define CIUKI_DIRENT_VIEW 1u
 struct ciuki_dirent {
     uint64_t d_ino;
 ```
@@ -4217,10 +4230,16 @@ uint8_t d_attributes;
 21: G6 CIUKI_ATTR_* of the entry, 0 when none
 
 ```c
-uint8_t reserved[2];
+uint8_t d_flags;
 ```
 
-22
+22: CIUKI_DIRENT_*
+
+```c
+uint8_t reserved[1];
+```
+
+23
 
 ```c
 char d_name[768];
@@ -4305,6 +4324,18 @@ struct ciuki_file_remove {
 #define CIUKI_FILE_INFO_SETTABLE 15u
 #define CIUKI_FILE_INFO_READ_ONLY_MEDIUM 1u
 #define CIUKI_FILE_INFO_VOLUME_ROOT 2u
+#define CIUKI_FILE_ATTRIBUTE_REPARSE_POINT 0x400u
+```
+
+Win32 namespace annotation, never a FAT bit
+
+```c
+#define CIUKI_FILE_INFO_NAMESPACE_VIEW 4u
+```
+
+GET: final component is an alias
+
+```c
 #define CIUKI_SHORT_NAME_MAX 16u
 struct ciuki_file_info {
     uint32_t version;
@@ -4416,6 +4447,75 @@ none). boot_flags are this start's CIUKI_BOOT_* bits.
 #define CIUKI_RECOVERY_ENABLE 2u
 #define CIUKI_RECOVERY_SCANDISK 3u
 #define CIUKI_RECOVERY_REPORT 4u
+#define CIUKI_RECOVERY_SCAN_PROGRESS 14u
+```
+
+Live fixed-volume integrity gate. QUERY is unprivileged. SKIP and START
+require administrator/SYSTEM and storage broker permission. START resumes
+a skipped check; it never overrides a hard read-only cause. No disk I/O
+is performed by these controls; the storage worker owns bounded steps.
+
+```c
+#define CIUKI_SCAN_PROGRESS_VERSION 1u
+#define CIUKI_SCAN_QUERY 0u
+#define CIUKI_SCAN_SKIP 1u
+#define CIUKI_SCAN_START 2u
+#define CIUKI_SCAN_IDLE 0u
+#define CIUKI_SCAN_CHECKING 1u
+#define CIUKI_SCAN_SKIPPED 2u
+#define CIUKI_SCAN_READY 3u
+#define CIUKI_SCAN_FAILED 4u
+struct ciuki_scan_progress {
+    uint32_t version;
+```
+
+0
+
+```c
+uint32_t size;
+```
+
+4
+
+```c
+uint32_t drive;
+```
+
+8: 0 = A:
+
+```c
+uint32_t action;
+```
+
+12: QUERY, SKIP, START
+
+```c
+uint32_t state;
+```
+
+16: IDLE, CHECKING, SKIPPED, READY, FAILED
+
+```c
+uint32_t percent;
+```
+
+20: monotonic per check, 100 only after write admission
+
+```c
+uint32_t elapsed_ms;
+```
+
+24: wall time since this check started
+
+```c
+int32_t result;
+```
+
+28: 0 or negative filesystem error
+
+```c
+};
+
 #define CIUKI_RECOVERY_VALID 1u
 #define CIUKI_RECOVERY_AUTHORITY 2u
 #define CIUKI_RECOVERY_COMPLETE 4u
@@ -5988,6 +6088,27 @@ Operation 5 continues to report the actual BIOS-normalized rate.
 
 ```c
 #define CIUKI_DISPLAY_REFRESH_REQUEST 7u
+```
+
+Exclusive return recovery; query is read-only, Retry requires desktop authority.
+
+```c
+#define CIUKI_DISPLAY_RECOVERY_QUERY 8u
+#define CIUKI_DISPLAY_RECOVERY_RETRY 9u
+#define CIUKI_DISPLAY_RECOVERY_VERSION 1u
+#define CIUKI_DISPLAY_RECOVERY_NORMAL 0u
+#define CIUKI_DISPLAY_RECOVERY_SAFE 1u
+#define CIUKI_DISPLAY_RECOVERY_TEXT 2u
+#define CIUKI_DISPLAY_RECOVERY_BLOCKED 3u
+struct ciuki_display_recovery {
+    uint32_t version;
+    uint32_t size;
+    uint32_t serial;
+    uint32_t state;
+    uint32_t desktop_mode;
+    uint32_t current_mode;
+    int32_t error;
+};
 #define DISPLAY_GET_MONITOR 0x53540005u
 #define DISPLAY_GET_REFRESH 0x53540006u
 ```
@@ -7486,7 +7607,29 @@ No journal is created or changed. No native C: paths are accepted.
 
 own idle namespace (launch.game, 0 desktop): file-level upgrade; changed=files
 
+Own-profile, idle namespace. text.buffer/capacity points to exactly one
+save_version record; all other command inputs zero. VERSIONS input:
+version=1, size, game (0 desktop), cursor (0 first); other fields zero.
+Output: one checked BAK identity/date/size, updated cursor; empty archive
+means end. RESTORE input: the returned record unchanged. Refuses stale
+selections; verifies the complete commit chain and base before archiving
+all displaced COWs. Explicitly overrides Reset; never deletes a journal.
+
 ```c
+#define CIUKI_DOSVM_SAVE_VERSIONS 30u
+#define CIUKI_DOSVM_SAVE_RESTORE 31u
+struct ciuki_dosvm_save_version {
+    uint32_t version;
+    uint32_t size;
+    uint32_t game;
+    uint32_t cursor;
+    uint32_t bytes;
+    uint16_t write_date;
+    uint16_t write_time;
+    char base[65];
+    char archive[64];
+    uint8_t reserved[3];
+};
 #define CIUKI_DOSVM_PRIVATE_STAT 0xffffffffu
 struct ciuki_dosvm_private_entry {
     uint32_t version;
@@ -9391,7 +9534,14 @@ Server to USER, authenticated window tuple, signed screen x/y (8 bytes).
 Open the application's own system menu at its task button.
 
 ```c
-DESK_V3_SYSTEM_MENU = 116
+DESK_V3_SYSTEM_MENU = 116,
+```
+
+Client to desktop: visible (0/1), signed screen x/y, outer w/h.
+Composited preview only; no window placement or surface change.
+
+```c
+DESK_V3_TRACK_OUTLINE = 117
 };
 ```
 
@@ -10349,11 +10499,18 @@ SPDX-License-Identifier: MIT
 #include <ciuki/abi.h>
 ```
 
-These two calls return 0 or a negative errno (they do not translate to -1).
+These calls return 0 or a negative errno (they do not translate to -1).
 Query requires version=CIUKI_DISPLAY_VERSION and size=sizeof(*info).
 
 ```c
 int ciuki_display_query(struct ciuki_display_info *);
+```
+
+Return 0 or a negative errno. Initialize version/size before either call.
+
+```c
+int ciuki_display_recovery_query(struct ciuki_display_recovery *);
+int ciuki_display_recovery_retry(struct ciuki_display_recovery *);
 int ciuki_display_set(uint16_t mode_id);
 int ciuki_display_set_refresh(uint16_t mode_id,uint32_t millihz);
 int ciuki_display_monitor(struct ciuki_monitor_info *);
@@ -11273,6 +11430,13 @@ The check that ran on drive at this start (RAN clear: none).
 
 ```c
 int ciuki_scandisk_report(unsigned drive, struct ciuki_scandisk *out);
+```
+
+Live startup integrity check: QUERY, SKIP, START. Mutations require an
+administrator; Skip keeps the volume read-only until Start completes.
+
+```c
+int ciuki_scan_progress(unsigned drive, unsigned action, struct ciuki_scan_progress *out);
 ```
 
 sec-sysvc: SYSTEM services of call 99 (abi.h "SYSTEM services"). Each

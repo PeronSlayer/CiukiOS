@@ -184,7 +184,7 @@ static void activate(void)
     accel_marker_run();
     if (accel_marker_request==ACCEL_MARKER_INIT) accel_marker_run();
     if (accel_marker_request==ACCEL_MARKER_CLEAR) {
-        CHECK(accel_initializing && fbdev_change_begin()==-EBUSY);
+        CHECK(accel_initializing && fbdev_change_begin()==-ETIMEDOUT && !render3d_mode_waiting);
         struct ciuki_accel_request q={.size=sizeof(q),.operation=CIUKI_ACCEL_FILL,.generation=42,
             .rect={.width=4,.height=4}};
         CHECK(fbdev_accel_request(&q)==-EBUSY);

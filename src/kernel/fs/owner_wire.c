@@ -2,14 +2,11 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "owner_internal.h"
 #include "native_layout_names.h"
+#include "../../shared/profile_legacy.h"
 
 bool owner_profile_path(const char path[64])
 {
-    const char prefix[]="/Windows/Profiles/u";
-    if (memcmp(path,prefix,sizeof(prefix)-1)) return false;
-    for(unsigned i=sizeof(prefix)-1;i<sizeof(prefix)+7;i++)
-        if (!((path[i]>='0' && path[i]<='9') || (path[i]>='a' && path[i]<='f'))) return false;
-    return ozero(path+sizeof(prefix)+7,64-(sizeof(prefix)+7));
+    return nl_legacy_profile_id(path,NULL);
 }
 bool owner_profile_root(const char path[64])
 { return owner_profile_path(path) || (owner_layout() && nl_name_native_root(path)); }
