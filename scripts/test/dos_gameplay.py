@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 import re
 import shutil
+import struct
+import zlib
 
 import acceptance
 import dos_calibrate as cal
@@ -24,6 +26,23 @@ ARTIFACTS = {'checkpoint.ppm', 'checkpoint.png', 'checkpoint.log'}
 # Input phases whose screens an exploration captures before each key or wait (fx-gamecal).
 INPUT_STEPS = ('start-game', 'enter-game', 'begin-game', 'play', 'quit')
 ROLES = ('host', 'join')
+
+
+def checkpoint_png(width, height, pixels):
+    """Lossless PNG of the measured PPM pixels, without another guest capture.
+
+    PNG RGB8, filter None: https://www.w3.org/TR/png-3/#11IHDR
+    """
+    def chunk(kind, data):
+        return (struct.pack('>I', len(data)) + kind + data
+                + struct.pack('>I', zlib.crc32(kind + data)))
+
+    stride = width * 3
+    cal.require(width > 0 and height > 0 and len(pixels) == stride * height, 'checkpoint RGB dimensions')
+    rows = b''.join(b'\0' + pixels[y * stride:(y + 1) * stride] for y in range(height))
+    return (b'\x89PNG\r\n\x1a\n'
+            + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
 
 
 def validate_steps(value, title):
@@ -47,6 +66,7 @@ def validate_steps(value, title):
     region = value['region']
     cal.require(isinstance(region, list) and len(region) == 4 and all(type(v) is int and 0 <= v <= 2048 for v in region)
                 and min(region[2:]) > 0, 'gameplay checkpoint region')
+    games.validate_checkpoint_input(value, region)
     cal.require(type(value['verified']) is bool, 'gameplay verified boolean')
     return value
 
@@ -251,12 +271,12 @@ class Session(acceptance.Session):
         if self.steps[self.index]['name'] != 'gameplay':
             return
         path = self.directory / self.state[self.index]['screen_file']
-        width, height, _ = self.read_ppm(path)
+        width, height, pixels = self.read_ppm(path)
         x, y, w, h = self.spec['steps']['region']
         if x + w > width or y + h > height:
             raise acceptance.StepFailure('gameplay region outside screen', 'screen')
         shutil.copyfile(path, self.output / 'checkpoint.ppm')
-        qmp.command('screendump', {'filename': str(self.output / 'checkpoint.png'), 'format': 'png'})
+        (self.output / 'checkpoint.png').write_bytes(checkpoint_png(width, height, pixels))
         (self.output / 'checkpoint.log').write_text('\n'.join(r['text'] for r in self.parser.lines[-cal.LOG_LINES:]) + '\n')
         self.checkpoint = {'region': self.spec['steps']['region'], 'sha256': acceptance.screen_hash(self.read_ppm, path, self.spec['steps']['region'])}
 
@@ -346,6 +366,9 @@ def promote(identity, reviewer, root=games.ROOT, role=None):
          'when': cal.utc_now(), 'run_id': report['run_id'], 'steps_identity': report['steps_identity'], 'captures': report['captures'],
          'single': checkpoint, 'host': existing['host'] if existing else None, 'join': existing['join'] if existing else None}
         title = {**with_inputs(title, value), 'calibration': c}
+    marker = games.checkpoint_input(title) if role is None else None
+    cal.require(marker is None or {k: marker[k] for k in ('region', 'sha256')} == checkpoint,
+                'captured marker differs from the reviewed gameplay checkpoint')
     games.validate_calibration(c)
     path = cal.local(root, games.CATALOG)
     data = json.loads(path.read_text())

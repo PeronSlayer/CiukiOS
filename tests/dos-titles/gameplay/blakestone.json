@@ -80,13 +80,9 @@
     }
   ],
   "quit": [
-    "esc",
+    "f10",
     {
       "wait": 4
-    },
-    "esc",
-    {
-      "wait": 3
     },
     "y",
     {
@@ -104,5 +100,6 @@
     640,
     28
   ],
-  "verified": true
+  "verified": false,
+  "gameplay_note": "fx-accdos53L: img53L delivered ESC/ESC/Y but ended in live gameplay. Use the explicit F10 Quit to DOS command instead of ESC menu cancellation, then Y and the existing outro acknowledgements. The primary BStone CP_CheckQuick(sc_f10) calls Confirm(QuitToDosStr); confirm this route against the pinned AOG shareware edition. The confirmation/outro pacing still needs lead observation and exact visual anchors; do not promote on host evidence."
 }

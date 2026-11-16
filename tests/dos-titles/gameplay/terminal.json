@@ -120,8 +120,31 @@
     },
     "ret",
     {
-      "wait": 10
-    }
+      "wait_screen": {
+        "region": [
+          0,
+          0,
+          640,
+          400
+        ],
+        "sha256": "2da57c09205cd9bb8659269b5b9e0311810454d4ae85a4b28b386af3ceda58d4",
+        "timeout": 120
+      }
+    },
+    "ret",
+    {
+      "wait_screen": {
+        "region": [
+          0,
+          0,
+          640,
+          400
+        ],
+        "sha256": "853ef178dc844712492b384fd5d26e04b5cb7c0397dc6c9498568a4e264b38d7",
+        "timeout": 120
+      }
+    },
+    "ret"
   ],
   "region": [
     204,
@@ -129,6 +152,6 @@
     100,
     40
   ],
-  "verified": true,
-  "gameplay_note": "img28b acceptance (27a7f6b6): the old region [204,6,140,44] reached the sky behind the slanted HUD edge and failed on live gameplay; the region now covers only the static weapon/ammo labels. Re-explore and review before promotion."
+  "verified": false,
+  "gameplay_note": "fx-accdos53L: the img53L timeout is still in the shareware Episode Three promotional page, not DOS return. After the existing Quit confirmation, wait for the exact Episode Two and Episode Three pages and acknowledge each once. Full-frame anchors are deterministic conversions of STARTUP.POD REG1/REG2 RAW+ACT; REG2 reproduces every supplied failure pixel. Keep the weapon/ammo checkpoint, live controls, audio, natural return and clean teardown. Lead must review the full route before promotion."
 }

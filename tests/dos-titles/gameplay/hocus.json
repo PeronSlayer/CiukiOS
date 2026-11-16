@@ -28,7 +28,18 @@
     },
     "ret",
     {
-      "wait": 20
+      "wait_screen": {
+        "region": [
+          104,
+          100,
+          420,
+          118
+        ],
+        "sha256": "b940492f058897c5e4db455e1717337325d96581c5b978aab01ea1902aa65a91",
+        "timeout": 120,
+        "stable": 0,
+        "checkpoint": true
+      }
     }
   ],
   "play": [
@@ -71,6 +82,6 @@
     420,
     118
   ],
-  "verified": true,
-  "gameplay_note": "img28b (27a7f6b6): the unchanged recipe stopped at the skill-level menu (Moderate preselected); one more Enter confirms Moderate. Lead must verify live gameplay, audio and clean return before promotion."
+  "verified": false,
+  "gameplay_note": "fx-accdos53L: wait for the unchanged complete reviewed tutorial-panel hash and retain that exact PPM. The original region includes the animated crystal; a second screenshot after a fixed delay samples a different animation phase. stable=0 retains the original one-frame exact comparison, with no mask, tolerance or failure-hash replacement. Lead must compare the archived reviewed frame, explore and review the synchronized route, audio and natural return before promotion."
 }

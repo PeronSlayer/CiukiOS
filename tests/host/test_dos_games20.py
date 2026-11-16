@@ -649,8 +649,145 @@ class FrameTests(unittest.TestCase):
             with patch.object(acceptance.time, 'sleep'):
                 session._perform(session.ctx['queue'].pop(0), qmp, now)
             self.assertEqual(qmp.pressed()[-1], 'a')
-            # Lead promotion f8586efb5 retained these registration barriers.
-            self.assertTrue(value['verified'])
+            # The accepted registration route remains promoted; the changed
+            # atomic checkpoint draft requires a fresh review.
+            self.assertTrue(games.title_for('raptor')[0]['calibration'])
+            self.assertFalse(value['verified'])
+
+    def test_checkpoint_retains_the_matching_frame_instead_of_recapturing_live_animation(self):
+        wanted = ppm((10, 20, 30), 256, 300)
+        later = ppm((40, 50, 60), 256, 300)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            root = Path(tmp)
+            reference = root / 'reference.ppm'; reference.write_bytes(wanted)
+            spec = {'region': [10, 10, 200, 200],
+                    'sha256': acceptance.screen_hash(runner.read_ppm, reference, [10, 10, 200, 200]),
+                    'timeout': 10, 'stable': 0, 'checkpoint': True}
+            title = games.load()[0][0]
+            session = acceptance.Session(games.acceptance_case(title), '12345678', root, read_ppm=runner.read_ppm)
+            session.launched = 0; session.ctx = {'queue': []}
+            qmp = FakeQMP([wanted, later])
+            item = session._expand([{'wait_screen': spec}])[0]
+            self.assertEqual(session._perform(item, qmp, 0), 0)
+            self.assertFalse((root / acceptance.PACE_FILE).exists())
+            checkpoint = session.gameplay_checkpoint
+            self.assertEqual(checkpoint.read_bytes(), wanted)
+            step = {'name': 'gameplay', 'screen': {'desktop': False, 'region': spec['region'], 'sha256': spec['sha256']}}
+            session._check_screen(step, qmp)
+            self.assertEqual(qmp.shots, 1)  # a second snapshot would fail
+            self.assertEqual((root / session.state[0]['screen_file']).read_bytes(), wanted)
+            self.assertFalse(checkpoint.exists())
+            self.assertIsNone(session.gameplay_checkpoint)
+            # The retained pixels still face the exact reviewed hash.
+            session._perform(session._expand([{'wait_screen': spec}])[0], FakeQMP([wanted]), 1)
+            step['screen']['sha256'] = '0' * 64
+            with self.assertRaisesRegex(acceptance.StepFailure, 'does not match'):
+                session._check_screen(step, qmp)
+
+    def test_checkpoint_wait_keeps_stability_deadline_and_geometry_checks(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            root = Path(tmp); wanted = ppm((10, 20, 30), 256, 300)
+            reference = root / 'reference.ppm'; reference.write_bytes(wanted)
+            region = [10, 10, 200, 200]
+            spec = {'region': region, 'sha256': acceptance.screen_hash(runner.read_ppm, reference, region),
+                    'timeout': 3, 'checkpoint': True}
+            session = acceptance.Session(games.acceptance_case(games.load()[0][0]), '12345678', root, read_ppm=runner.read_ppm)
+            session.launched = 0; session.ctx = {'queue': []}
+            qmp = FakeQMP([wanted, ppm((0, 0, 0)), wanted, wanted, wanted])
+            item = session._expand([{'wait_screen': spec}])[0]
+            for now in (0, .5, 1, 1.5):
+                session._perform(item, qmp, now)
+                self.assertIs(session.ctx['queue'].pop(0), item)
+                self.assertIsNone(session.gameplay_checkpoint)
+                self.assertFalse((root / acceptance.PACE_FILE).exists())
+            self.assertEqual(session._perform(item, qmp, 2), 0)
+            self.assertEqual(session.gameplay_checkpoint.read_bytes(), wanted)
+            # A too-small or unreadable display never matches a cropped hash.
+            session.gameplay_checkpoint.unlink(); session.gameplay_checkpoint = None
+            for frame in (ppm((10, 20, 30), 20, 20), b'not PPM'):
+                item = session._expand([{'wait_screen': spec}])[0]
+                session._perform(item, FakeQMP([frame]), 10)
+                self.assertIs(session.ctx['queue'].pop(0), item)
+                self.assertIsNone(session.gameplay_checkpoint)
+                with self.assertRaisesRegex(acceptance.StepFailure, 'timed out'):
+                    session._perform(item, FakeQMP([wanted]), 13)
+                self.assertFalse((root / acceptance.PACE_FILE).exists())
+            for change in ({'stable': True}, {'stable': -1}, {'stable': 3}, {'stable': float('nan')},
+                           {'checkpoint': False}, {'checkpoint': 1}):
+                with self.assertRaises(res.Refusal):
+                    acceptance.validate_screen_wait({**spec, **change}, 'checkpoint')
+
+    def test_checkpoint_marker_is_final_unique_and_bound_to_the_reviewed_rectangle(self):
+        import dos_gameplay
+        for identity in ('raptor', 'hocus'):
+            value = dos_gameplay.load_steps(identity)
+            marker = games.checkpoint_input(value)
+            self.assertEqual(marker['region'], value['region'])
+            for phase in ('enter', 'play', 'quit'):
+                broken = copy.deepcopy(value)
+                broken[phase].append(copy.deepcopy(value['enter'][-1]))
+                with self.assertRaisesRegex(ValueError, 'exactly once'):
+                    dos_gameplay.validate_steps(broken, games.title_for(identity)[0])
+            broken = copy.deepcopy(value); broken['region'][2] -= 1
+            with self.assertRaisesRegex(ValueError, 'complete gameplay region'):
+                dos_gameplay.validate_steps(broken, games.title_for(identity)[0])
+        hocus = dos_gameplay.load_steps('hocus')
+        old = games.title_for('hocus')[0]['calibration']['single']
+        self.assertEqual({k: games.checkpoint_input(hocus)[k] for k in ('region', 'sha256')}, old)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            root = catalog_root(tmp); title, _ = ready_title(root)
+            marker = {**title['calibration']['single'], 'timeout': 10, 'checkpoint': True}
+            title['enter'].append({'wait_screen': marker})
+            save_title(root, title); games.load(root)
+            marker['sha256'] = '0' * 64
+            save_title(root, title)
+            with self.assertRaisesRegex(ValueError, 'reviewed gameplay checkpoint'):
+                games.load(root)
+
+    def test_review_png_contains_the_measured_pixels_and_valid_png_chunks(self):
+        import dos_gameplay
+        import zlib
+        pixels = bytes((0, 1, 2, 250, 251, 252, 3, 4, 5, 253, 254, 255))
+        png = dos_gameplay.checkpoint_png(2, 2, pixels)
+        self.assertEqual(png[:8], b'\x89PNG\r\n\x1a\n')
+        chunks = {}; offset = 8
+        while offset < len(png):
+            size = struct.unpack_from('>I', png, offset)[0]
+            kind = png[offset + 4:offset + 8]; data = png[offset + 8:offset + 8 + size]
+            self.assertEqual(struct.unpack_from('>I', png, offset + 8 + size)[0], zlib.crc32(kind + data))
+            chunks[kind] = data; offset += 12 + size
+        self.assertEqual(list(chunks), [b'IHDR', b'IDAT', b'IEND'])
+        self.assertEqual(struct.unpack('>IIBBBBB', chunks[b'IHDR']), (2, 2, 8, 2, 0, 0, 0))
+        self.assertEqual(zlib.decompress(chunks[b'IDAT']), b'\0' + pixels[:6] + b'\0' + pixels[6:])
+        self.assertEqual(chunks[b'IEND'], b'')
+        with self.assertRaisesRegex(ValueError, 'RGB dimensions'):
+            dos_gameplay.checkpoint_png(2, 3, pixels)
+
+    def test_terminal_candidate_waits_for_each_promo_before_acknowledging_it(self):
+        import dos_gameplay
+        value = dos_gameplay.load_steps('terminal')
+        suffix = value['quit'][-4:]
+        self.assertEqual(suffix[1::2], ['ret', 'ret'])
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            session = acceptance.Session(dos_gameplay.recipe(value), '12345678', Path(tmp))
+            session.launched = 0; session.ctx = {'queue': session._expand(games.input_actions(suffix))}
+            qmp = FakeQMP(); now = 0
+            with patch.object(acceptance.time, 'sleep'):
+                for action in suffix[::2]:
+                    barrier = session.ctx['queue'].pop(0)
+                    before = list(qmp.pressed())
+                    with patch.object(session, '_pace_hash', return_value='loading'):
+                        session._perform(barrier, qmp, now)
+                    self.assertEqual(qmp.pressed(), before)
+                    self.assertIs(session.ctx['queue'].pop(0), barrier)
+                    with patch.object(session, '_pace_hash', return_value=action['wait_screen']['sha256']):
+                        session._perform(barrier, qmp, now + 1)
+                        self.assertIs(session.ctx['queue'].pop(0), barrier)
+                        session._perform(barrier, qmp, now + 2)
+                    session._perform(session.ctx['queue'].pop(0), qmp, now + 2)
+                    self.assertEqual(qmp.pressed(), before + ['ret'])
+                    now += 4
+            self.assertEqual(session.ctx['queue'], [])
 
     def test_screen_barrier_holds_following_keys_through_slow_fades_and_fails_closed(self):
         spec = {'region': [10, 10, 20, 20], 'sha256': 'a' * 64, 'timeout': 10}

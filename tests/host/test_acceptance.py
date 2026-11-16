@@ -1469,7 +1469,7 @@ class UninstallTests(unittest.TestCase):
         self.assertNotIn('nested_absent', disk)   # G10: the base keeps the title
         # The removal targets the first catalogue title; its package and kernel directory.
         catalog = (ROOT / 'apps/desktop/catalog.h').read_text()
-        self.assertIn('{"Wolfenstein 3D (shareware)", "Wolfenstein 3D", "\\\\WOLF3D\\\\WOLF3D.EXE", "input-gaming"}', catalog)
+        self.assertIn('{"Wolfenstein 3D (shareware)", "Wolfenstein 3D", "\\\\WOLF3D\\\\WOLF3D.EXE", "input-gaming", 1}', catalog)
         self.assertIn('"wolf3d-shareware"', (ROOT / 'apps/control/programs.c').read_text())
         self.assertIn('{"WOLF3D","DOOM","QUAKE","WAR2","DUKE3D"}', (ROOT / 'src/kernel/fs/program_tree.c').read_text())
 
@@ -2051,13 +2051,13 @@ class SuiteTests(unittest.TestCase):
 
     def test_games_follow_the_catalogue(self):
         catalog = (ROOT / 'apps/desktop/catalog.h').read_text()
-        titles = re.findall(r'\{"[^"]+", "([^"]+)", "\\\\[^"]+", "input-gaming"\}', catalog)
+        titles = re.findall(r'\{"[^"]+", "([^"]+)", "\\\\[^"]+", "input-gaming", 1\}', catalog)
         self.assertEqual(sorted(titles), sorted(['Wolfenstein 3D', 'DOOM', 'Quake', 'Warcraft II', 'Duke Nukem 3D']))
         games = next(c for c in self.raw['cases'] if c['id'] == 'acc-dos-games')
         windows = [re.search(r'window=(.*)\$$', s['wait'])[1].replace('\\ ', ' ') for s in games['steps'] if s.get('name', '').endswith('-vm')]
         self.assertEqual(sorted(windows), sorted(titles))
         # Letters in the sorted Start Menu Games folder (customize_io.h sh_folder_scan sorts by label).
-        labels = sorted(re.findall(r'\{"([^"]+)", "[^"]+", "\\\\[^"]+", "input-gaming"\}', catalog) + ['Classic Games'], key=str.casefold)
+        labels = sorted(re.findall(r'\{"([^"]+)", "[^"]+", "\\\\[^"]+", "input-gaming", 1\}', catalog) + ['Classic Games'], key=str.casefold)
         for step in games['steps']:
             if not step.get('name', '').endswith('-launch'):
                 continue

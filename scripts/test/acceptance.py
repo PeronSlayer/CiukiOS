@@ -350,8 +350,9 @@ def media_var(name):
 
 
 def validate_screen_wait(spec, where):
-    refuse(isinstance(spec, dict) and set(spec) == {'region', 'sha256', 'timeout'},
-           where + ': wait_screen region, sha256, timeout')
+    fields = {'region', 'sha256', 'timeout'}
+    refuse(isinstance(spec, dict) and fields <= set(spec) <= fields | {'stable', 'checkpoint'},
+           where + ': wait_screen region, sha256, timeout, optional stable/checkpoint')
     region = spec['region']
     refuse(isinstance(region, list) and len(region) == 4
            and all(type(v) is int and 0 <= v <= 2048 for v in region) and min(region[2:]) > 0,
@@ -360,6 +361,10 @@ def validate_screen_wait(spec, where):
            where + ': wait_screen SHA-256')
     refuse(type(spec['timeout']) in (int, float) and 1 <= spec['timeout'] <= 120,
            where + ': wait_screen timeout 1..120 seconds')
+    refuse(type(spec.get('stable', 1)) in (int, float) and 0 <= spec.get('stable', 1) < spec['timeout'],
+           where + ': wait_screen stability is nonnegative and below timeout')
+    refuse('checkpoint' not in spec or spec['checkpoint'] is True,
+           where + ': wait_screen checkpoint must be true when present')
 
 
 def validate_action(action, where):
@@ -1023,6 +1028,7 @@ class Session:
         self.restart_from = 0; self.firmware_reset = None
         self.done = not self.steps; self.failed = None; self.observations = []; self.launched = None
         self.screens = []
+        self.gameplay_checkpoint = None
         self.audio_capture = None; self.audio_waveform = None; self.output_clock_origin = None
 
     # -- run.py hooks --
@@ -1471,22 +1477,34 @@ class Session:
         log = self.state[self.index].setdefault('stimuli', [])
         if 'wait_screen' in item:
             # An opt-in visual barrier: leave later keys queued until the
-            # expected region is present for a full second. Poll through the
-            # normal event loop, preserving serial/failure/timeout handling.
+            # expected region satisfies its stability bound (default 1 s).
+            # Retain a checkpoint from this same capture, never a later one.
+            # Poll through the event loop, preserving serial/failure/timeout
+            # handling.
             spec = item['wait_screen']
             item.setdefault('deadline', now + spec['timeout'])
             if now >= item['deadline']:
                 raise StepFailure('step %s: wait_screen timed out' % self.steps[self.index]['name'], 'screen')
-            current = self._pace_hash(qmp, spec['region'])
-            if current != spec['sha256']:
-                item.pop('matched_since', None)
-            else:
-                item.setdefault('matched_since', now)
-                if now - item['matched_since'] >= 1:
-                    log.append({'t': self._rel(now), 'wait_screen': spec, 'result': 'matched'})
-                    return 0
+            checkpoint = spec.get('checkpoint', False)
+            try:
+                current = (self._pace_hash(qmp, spec['region'], retain=True) if checkpoint
+                           else self._pace_hash(qmp, spec['region']))
+                if current != spec['sha256']:
+                    item.pop('matched_since', None)
+                else:
+                    item.setdefault('matched_since', now)
+                    if now - item['matched_since'] >= spec.get('stable', 1):
+                        if checkpoint:
+                            path = self.directory / 'gameplay-checkpoint.ppm'
+                            (self.directory / PACE_FILE).replace(path)
+                            self.gameplay_checkpoint = path
+                        log.append({'t': self._rel(now), 'wait_screen': spec, 'result': 'matched'})
+                        return 0
+            finally:
+                if checkpoint:
+                    (self.directory / PACE_FILE).unlink(missing_ok=True)
             self.ctx['queue'].insert(0, item)
-            return SCREEN_POLL
+            return min(SCREEN_POLL, .1) if spec.get('stable') == 0 else SCREEN_POLL
         if 'chord' in item:
             qmp.input_events([key_event(k, True) for k in item['chord']])
             time.sleep(item['hold'])
@@ -1541,17 +1559,24 @@ class Session:
             self.screens.append(path.name)
         return path
 
-    def _pace_hash(self, qmp, region=None):
+    def _pace_hash(self, qmp, region=None, retain=False):
         """Pacing only: a hash of the screen (the work area by default); None
-        when the dump cannot be read. The file is deleted at once."""
+        when unreadable or outside the display. Retained dumps are consumed
+        or deleted by the checkpoint barrier; other dumps are deleted here."""
         path = self.directory / PACE_FILE
         try:
             qmp.command('screendump', {'filename': str(path)})
+            if region:
+                width, height, _ = self.read_ppm(path)
+                x, y, w, h = region
+                if x + w > width or y + h > height:
+                    return None
             return screen_hash(self.read_ppm, path, region)
         except (OSError, ValueError, IndexError):
             return None
         finally:
-            path.unlink(missing_ok=True)
+            if not retain:
+                path.unlink(missing_ok=True)
 
     def _settled(self, spec, qmp, now):
         """The screen differs from the pre-action baseline (when `changed`)
@@ -1719,7 +1744,14 @@ class Session:
                         'idle': round(now - w['last_change'], 1)})
 
     def _check_screen(self, step, qmp):
-        path = self._screendump(qmp, step['name'])
+        if step['name'] == 'gameplay' and self.gameplay_checkpoint is not None:
+            path = self.directory / ('screen-%02d-gameplay.ppm' % self.index)
+            self.gameplay_checkpoint.replace(path)
+            self.gameplay_checkpoint = None
+            if path.name not in self.screens:
+                self.screens.append(path.name)
+        else:
+            path = self._screendump(qmp, step['name'])
         spec = step['screen']
         if 'indexed_ddraw' in spec:
             import indexed_ddraw_cases
