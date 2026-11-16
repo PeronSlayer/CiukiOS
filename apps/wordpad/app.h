@@ -41,7 +41,7 @@ enum { M_NEW = 1, M_OPEN, M_SAVE, M_SAVEAS, M_PRINT, M_PREVIEW, M_PAGESETUP, M_E
        M_INSERTOBJ, M_INSERTPIC, M_OPTIONS, M_JUSTIFY, M_PV_PRINT, M_CONTEXTHELP, M_OBJECT_EDIT, M_OBJECT_UPDATE, M_LINKS };
 enum { W_DOC = 100, W_SCROLL, W_STATUS, W_TOOLBAR, W_FORMATBAR, W_FLABEL, W_FIND, W_FNEXT, W_FDIR, W_FCASE, W_FCLOSE,
        W_RLABEL, W_REPL, W_RONE, W_RALL, W_FONTBTN, W_SIZEBTN, W_COLORBTN, W_SEP1, W_SEP2, W_SEP3, W_SEP4,
-       W_PVBAR, W_RULER, W_HSCROLL, W_TBGRIP, W_FBGRIP };
+       W_PVBAR, W_RULER, W_HSCROLL, W_TBGRIP, W_FBGRIP, W_FWORD /* fx-w98audit: Match whole word only */ };
 enum { D_CHANGES = 200, D_REPLACE, D_INFO, D_FONT, D_PARAGRAPH, D_TABS, D_PAGESETUP, D_DATETIME, D_OPEN, D_SAVE,
        D_TEXTWARN, D_NOTICE, D_INSERTOBJ, D_PICFILE, D_OPTIONS, D_SAVEIMPORT, D_LINKS, D_LINKSRC };
 /* Links dialog controls (OleUIEditLinks: Update Now, Open Source, Change Source, Break Link, Automatic/Manual). */
@@ -141,7 +141,7 @@ struct wp_app {
     struct wp_cmix cmix; struct wp_pmix pmix;
     char font_label[40], size_label[8];
     /* find */
-    int find_mode, match_case, find_up;
+    int find_mode, match_case, find_up, match_word;
     char note[96], filter[64], suggest[CN_PATH];
     const char *reason;                              /* why the last file could not be opened (a static string), or NULL */
     enum wp_after after; int after_set;

@@ -157,6 +157,11 @@ static void menu_tests(void)
     key(DU_KEY_ENTER); assert(app.find_window && app.find_form && !du_dialog_id(&ui));
     /* Explorer Bar > Search is Find Files or Folders. */
     activate(BAR_SEARCH); assert(app.find_window && app.find_form && !du_dialog_id(&ui));
+    /* fx-w98audit: New Search (Windows 98's third Find button) clears the criteria. */
+    struct du_widget *named=widget(W_LINK0_ID+1); assert(named->kind==DU_EDIT && !widget(154)->hidden && !strcmp(widget(154)->text,"N&ew Search"));
+    du_set_text(named,"*.txt"); widget(W_LINK0_ID+6)->value=0;   /* Include subfolders off */
+    press_widget(154); settle();
+    assert(!strcmp(widget(W_LINK0_ID+1)->text,"") && widget(W_LINK0_ID+6)->value && app.find_edit.recursive && !app.find_edit.named[0] && app.find_page==0);
     /* A direct command still offers the same choices as a popup. */
     activate(TOOLBARS); assert(ui.popup && ui.popup_count==5 && ui.popup[4].id==TEXT_LABELS && ui.popup[2].id==LINKS); key(DU_KEY_ESC);
     files_destroy(&app); fake_assert_clean();
@@ -523,6 +528,10 @@ static void organize_tests(void)
     /* A folder opens in the list; Up One Level returns. */
     struct du_rect r=du_list_row(&ui.dialog.items[6],(unsigned)organize_row("Work")); click(r.x+20,r.y+r.h/2); click(r.x+20,r.y+r.h/2); settle();
     assert(ui.dialog.items[6].count==1 && organize_row("Gamma")==0 && !strcmp(ui.dialog.items[4].text,"Favorites\\Work") && !ui.dialog.items[7].disabled);
+    organize_press(7); assert(!strcmp(ui.dialog.items[4].text,"Favorites") && organize_row("Work")>=0);
+    /* fx-w98audit: Enter on a folder in the list opens it (a folder view keeps Enter); on a shortcut it is the default button. */
+    organize_click_row((unsigned)organize_row("Work")); assert(ui.dialog.focus==6); key(DU_KEY_ENTER); settle();
+    assert(du_dialog_id(&ui)==D_FAV_ORGANIZE && !strcmp(ui.dialog.items[4].text,"Favorites\\Work"));
     organize_press(7); assert(!strcmp(ui.dialog.items[4].text,"Favorites") && organize_row("Work")>=0);
     dialog_pick(0); settle(); assert(!du_dialog_id(&ui) && !app.organize);
     assert(app.favorite_count==3 && !strcmp(app.favorite_labels[2],"Work"));

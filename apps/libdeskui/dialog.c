@@ -1895,7 +1895,16 @@ static void dialog_key(struct du_ui *u, unsigned code)
             dialog_damage(u); return;
         }
     }
-    if (f && !(code == DU_KEY_ENTER && f->kind == DU_EDIT) && (f->kind == DU_TOOLBUTTON || f->kind == DU_EDIT || f->kind == DU_TEXTAREA || f->kind == DU_LISTVIEW || f->kind == DU_TREE || f->kind == DU_TABS ||
+    /* fx-w98audit: Enter in a list inside a dialog presses the default button
+     * (Win32 dialog manager: a list box or list view does not want Enter;
+     * IsDialogMessage sends it to the default push button). File dialogs keep
+     * Enter on the list: it opens a folder or accepts the file there. */
+    int list_enter = code == DU_KEY_ENTER && f && f->kind == DU_LISTVIEW && d->kind != DU_DLG_OPEN && d->kind != DU_DLG_SAVE;
+    if (list_enter) {
+        list_enter = 0;
+        for (unsigned i = 0; i < d->buttons; i++) if (d->items[i].def && du_focusable(&d->items[i])) list_enter = 1;
+    }
+    if (f && !list_enter && !(code == DU_KEY_ENTER && f->kind == DU_EDIT) && (f->kind == DU_TOOLBUTTON || f->kind == DU_EDIT || f->kind == DU_TEXTAREA || f->kind == DU_LISTVIEW || f->kind == DU_TREE || f->kind == DU_TABS ||
               f->kind == DU_COMBO || f->kind == DU_TRACKBAR)) {
         int handled = 0; DIALOG_CALL(handled = du_widget_key(u, f, code)); if (handled) return;
     }

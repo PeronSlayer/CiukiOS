@@ -106,12 +106,80 @@ static int in_bin(const char *original)
     for (unsigned i=0;i<m->count;i++) { rb_item_name(rb_entry_item(m,&m->entries[i]),name); found+=!strcmp(name,original); }
     fm_destroy(m); free(m); return found;
 }
+/* fx-w98audit: an installed program's shortcut kept outside the Desktop
+ * folder (the cached link snapshot) has Delete in its menu and on the Del key;
+ * it goes to the Recycle Bin after the usual question, like any file. */
+/* The desktop's clipboard store query (clipboard.c is not linked here): -1 unknown. */
+static int w98audit_clip=-1;
+int desk_clip_has_format(struct desktop *desk, unsigned format)
+{ (void)desk; assert(format==DESK_CF_HDROP); return w98audit_clip; }
+static int w98audit_links(struct desktop *desk, struct desk_link_entry *out, unsigned cap)
+{
+    (void)desk; assert(cap>=1);
+    if (fake_lookup("/Documents/Shared/Vendor Tool.lnk")<0) return 0;
+    memset(out,0,sizeof(*out));
+    strcpy(out->launch.label,"Vendor Tool"); strcpy(out->launch.target,"/Programs/files"); out->launch.show=1;
+    strcpy(out->source,"/Documents/Shared/Vendor Tool.lnk"); out->desktop=1;
+    return 1;
+}
+static int w98audit_link_icon(void)
+{ for (int i=3;i<d.sh.icon_count;i++) if (d.sh.icons[i].action==SH_ACT_WIN32_LINK) return i; return -1; }
+static void w98audit_installed_link_case(void)
+{
+    fake_create("/Documents/Shared",FM_DIR); fake_file("/Documents/Shared/Vendor Tool.lnk",40,3);
+    if (d.sh.levels) desk_menu_close(&d);
+    d.v3_links_list=w98audit_links; d.v3_links_next=0; desk_links_refresh(&d);
+    int icon=w98audit_link_icon(); assert(icon>=3 && d.v3_link_count==1);
+    d.sh.menu_owner=icon; desk_menu_open(&d,SH_MENU_ICON,450,200);
+    int del=-1; for (int i=0;i<d.sh.menus[0].count;i++) if (d.sh.menus[0].items[i].action==SH_ACT_LINK_DELETE) del=i;
+    assert(del>=0 && d.sh.menus[0].items[del].arg==0 && !strcmp(d.sh.menus[0].items[del].label,"Delete"));
+    d.sh.menus[0].hot=del; key(DU_KEY_ENTER);
+    assert(d.sh.confirm==SH_CONFIRM_DELETE); key(DU_KEY_ESC); assert(!d.sh.confirm);   /* No keeps it */
+    assert(fake_lookup("/Documents/Shared/Vendor Tool.lnk")>=0);
+    /* Del on the selected icon: the same question; Yes sends it to the bin. */
+    for (int i=0;i<d.sh.icon_count;i++) d.sh.icons[i].selected=0;
+    d.sh.icon_selected=icon; d.sh.icons[icon].selected=1; desk_focus(&d,-1);
+    key(DU_KEY_DELETE); confirm(); settle();
+    assert(fake_lookup("/Documents/Shared/Vendor Tool.lnk")<0 && in_bin("Vendor Tool.lnk"));
+    d.v3_links_next=0; desk_links_refresh(&d); assert(w98audit_link_icon()<0 && !d.v3_link_count);
+    /* Undo follows the shared Undo stack (the delete recorded a step); Paste
+     * follows CF_HDROP on the desktop's clipboard store. */
+    d.now_ns+=2000000000ull; poll_folder(&d); d.now_ns+=2000000000ull; poll_folder(&d);
+    assert(d.sh.folder->undo_state==1);
+    w98audit_clip=0; desk_menu_open(&d,SH_MENU_DESKTOP,300,300);
+    int paste=-1,undo=-1;
+    for (int i=0;i<d.sh.menus[0].count;i++) {
+        if (d.sh.menus[0].items[i].action==SH_ACT_FILE && d.sh.menus[0].items[i].arg==DF_PASTE) paste=i;
+        if (d.sh.menus[0].items[i].action==SH_ACT_FILE && d.sh.menus[0].items[i].arg==DF_UNDO) undo=i;
+    }
+    assert(paste>=0 && undo>=0 && (d.sh.menus[0].items[paste].flags&SH_ITEM_DISABLED) && (d.sh.menus[0].items[paste+1].flags&SH_ITEM_DISABLED));
+    assert(!(d.sh.menus[0].items[undo].flags&SH_ITEM_DISABLED)); desk_menu_close(&d);
+    assert(!fake_vfs.unlink(NULL,FM_UNDO_FILE));
+    d.now_ns+=2000000000ull; poll_folder(&d); d.now_ns+=2000000000ull; poll_folder(&d);
+    assert(d.sh.folder->undo_state==0);
+    w98audit_clip=1; desk_menu_open(&d,SH_MENU_DESKTOP,300,300);
+    assert(!(d.sh.menus[0].items[paste].flags&SH_ITEM_DISABLED) && (d.sh.menus[0].items[undo].flags&SH_ITEM_DISABLED)); desk_menu_close(&d);
+    w98audit_clip=-1;
+    /* The Start menu's installed shortcut item offers Delete; a persisted synthetic source does not. */
+    struct desk_link_entry *saved=d.v3_links; unsigned saved_count=d.v3_link_count;
+    static struct desk_link_entry items[2];
+    memset(items,0,sizeof(items)); strcpy(items[0].source,"/Documents/Start Menu/Programs/App.lnk");
+    strcpy(items[1].source,"/System/shell/game.lnk"); items[1].desktop=2;
+    d.v3_links=items; d.v3_link_count=2;
+    d.sh.menu_owner=0; desk_menu_open(&d,SH_MENU_LINK_ITEM,20,60);
+    assert(d.sh.menus[0].count==4 && d.sh.menus[0].items[2].action==SH_ACT_LINK_DELETE); desk_menu_close(&d);
+    d.sh.menu_owner=1; desk_menu_open(&d,SH_MENU_LINK_ITEM,20,60);
+    assert(d.sh.menus[0].count==3); desk_menu_close(&d);
+    d.v3_links=saved; d.v3_link_count=saved_count; d.v3_links_list=NULL;
+    puts("PASS fx-w98audit installed shortcuts: Delete in the desktop icon and Start menu item menus, Del key, Recycle Bin question; desktop Undo follows the Undo stack, Paste follows CF_HDROP");
+}
 #include "desktop_dnd_test.h"
 #include "desktop_recycle_test.h"
 #include "desktop_g19_test.h"
 #include "desktop_arrange_test.h"
 #include "deskstall_test.h"
 #include "deskicons_test.h"
+static void w98audit_installed_link_case(void);
 int main(int argc,char **argv)
 {
     if (argc==3 && !strcmp(argv[1],"--captured")) { captured_producer_case(argv[2]); return 0; }
@@ -436,6 +504,7 @@ int main(int argc,char **argv)
     input.code=DU_KEY_ESC;input.value=1;desk_input(&d,&input);input.value=0;desk_input(&d,&input);
     assert(d.sh.folder->editing<0 && fake_lookup(DESK_FOLDER "/word selection.txt")>=0);
     puts("PASS fx-w98func2 raw filesystem desktop rename uses shared word selection and cancel");
+    w98audit_installed_link_case();
     desk_render_release(&d);
     desk_shell_reset(&d);
     fake_assert_clean(); desk_folder_destroy(&d); free(d.sh.icons); free(d.sh.wall); free((void *)d.portrait); free(d.pixels);

@@ -152,7 +152,7 @@ struct files_app {
     char note[160], rename_original[FM_NAME];
     char system_labels[2][64], system_menu_labels[2][128];
     struct du_menu menus[7], find_menus[5];
-    struct du_menu_item find_items[2];
+    struct du_menu_item find_items[3];
     struct fm_search_query find_edit;
     int find_page, find_initial, find_again, find_running, find_window, find_panel_dirty;
     struct du_ui *find_form; struct du_item find_tabs[3];

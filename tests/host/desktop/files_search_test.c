@@ -66,8 +66,9 @@ static void check_menus(int searching)
     assert(ui.menu_count==count);
     for (unsigned i=0;i<count;i++) assert(!strcmp(ui.menus[i].label,expected[i]));
     if (searching) {
-        assert(ui.menus[3].items==app.find_items && ui.menus[3].count==2);
-        assert(app.find_items[0].id==C_FIND && app.find_items[1].id==C_FIND_STOP);
+        assert(ui.menus[3].items==app.find_items && ui.menus[3].count==3);
+        assert(app.find_items[0].id==C_FIND && app.find_items[1].id==C_FIND_STOP && app.find_items[2].id==C_FIND_CASE);
+        assert(!strcmp(app.find_items[2].label,"&Case Sensitive") && !!(app.find_items[2].flags&DU_ITEM_CHECKED)==!!app.find_edit.match_case);
         assert(!!(app.find_items[1].flags&DU_ITEM_DISABLED)==!app.find_running);
     } else assert(ui.menus[4].items==app.favorite_items);
 }
@@ -122,6 +123,10 @@ static void model_tests(void)
     char p[FM_PATH]; assert(!fm_entry_path(m,0,p)); assert(strstr(p,"/one/") || strstr(p,"/two/"));
     strcpy(q->look_in,"C:\\one"); q->recursive=0; assert(!fm_search(m,q) && m->count==2);
     q->recursive=1; strcpy(q->containing,"hello needle"); assert(!fm_search(m,q) && m->count==1);
+    /* fx-w98audit: Options > Case Sensitive: the text must match its case ("HeLLo Needle"). */
+    q->match_case=1; assert(!fm_search(m,q) && !m->count);
+    strcpy(q->containing,"HeLLo Needle"); assert(!fm_search(m,q) && m->count==1);
+    q->match_case=0; strcpy(q->containing,"hello needle");
     fake_short_io=1; assert(!fm_search(m,q) && m->count==1); fake_short_io=0; fake_assert_clean();
     q->containing[0]=0; strcpy(q->type,"txt"); q->size_mode=1; q->size_bytes=9000; assert(!fm_search(m,q) && m->count==1);
     q->size_bytes=9001; assert(!fm_search(m,q) && !m->count);
@@ -228,6 +233,9 @@ static void ui_tests(void)
     check_menus(1);
     /* Favorites publication and resizing cannot replace Find's Options/Help. */
     favorites_menu(&app); files_layout(&app); check_menus(1); frame();
+    /* fx-w98audit: Options > Case Sensitive toggles a check mark and the query flag. */
+    assert(!app.find_edit.match_case); command(&app,C_FIND_CASE); assert(app.find_edit.match_case); check_menus(1);
+    command(&app,C_FIND_CASE); assert(!app.find_edit.match_case); check_menus(1);
     /* Both Details columns survive, and their header mapping keeps main's key 4. */
     app.attribute_column=1; files_layout(&app); files_update(&app);
     assert(W(&app,W_LIST)->column_count==6);

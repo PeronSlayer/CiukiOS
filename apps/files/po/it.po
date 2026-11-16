@@ -1449,6 +1449,16 @@ msgid "E&xplore"
 msgstr "Esplora &risorse"
 
 #: apps/files/app.c
+msgctxt "menu:files-popup-bin"
+msgid "&Empty Recycle Bin"
+msgstr "&Svuota Cestino"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "P&roperties"
+msgstr "&Proprietà"
+
+#: apps/files/app.c
 msgctxt "menu:files-popup-binitem"
 msgid "R&estore"
 msgstr "&Ripristina"
@@ -1595,16 +1605,6 @@ msgstr "&Elimina"
 msgctxt "files popup item"
 msgid "Rena&me"
 msgstr "Rino&mina"
-
-#: apps/files/app.c
-msgctxt "files popup item"
-msgid "P&roperties"
-msgstr "&Proprietà"
-
-#: apps/files/app.c
-msgctxt "menu:files-popup-bin"
-msgid "&Empty Recycle Bin"
-msgstr "&Svuota Cestino"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bin"
@@ -1912,6 +1912,11 @@ msgstr "&Trova file o cartelle..."
 msgctxt "menu:files-findwin"
 msgid "&Stop Search"
 msgstr "&Interrompi ricerca"
+
+#: apps/files/app.c
+msgctxt "menu:files-findwin"
+msgid "&Case Sensitive"
+msgstr "&Maiuscole/minuscole"
 
 #: apps/files/app.c
 msgctxt "menu:files-bar"
@@ -4181,6 +4186,11 @@ msgstr "Data"
 #: apps/files/search_ui.inc
 msgid "Advanced"
 msgstr "Avanzate"
+
+#: apps/files/search_ui.inc
+msgctxt "menu:files-findwin"
+msgid "N&ew Search"
+msgstr "N&uova ricerca"
 
 #: apps/files/sendto.inc
 msgid "Up to date"

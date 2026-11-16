@@ -2424,12 +2424,20 @@ msgid "Books hold the topics. Click a topic to read it; press Enter or double-cl
 msgstr "I libri contengono gli argomenti. Fare clic su un argomento per leggerlo; premere Invio o fare doppio clic su un libro per aprirlo."
 
 #: apps/accessories/help_view.c
+msgid "Type a &keyword:"
+msgstr "Digitare una &parola chiave:"
+
+#: apps/accessories/help_view.c
 msgid "Type the first letters of a word to find it in the index list."
 msgstr "Digitare le prime lettere di una parola per cercarla nell'elenco dell'indice."
 
 #: apps/accessories/help_view.c
-msgid "Click an entry to read its topic."
-msgstr "Fare clic su una voce per leggere il relativo argomento."
+msgid "Select an entry, then click Display to read its topic."
+msgstr "Selezionare una voce, quindi fare clic su Visualizza per leggere il relativo argomento."
+
+#: apps/accessories/help_view.c
+msgid "Type the &words to find:"
+msgstr "Digitare le &parole da cercare:"
 
 #: apps/accessories/help_view.c
 msgid "Type the words to look for. A topic is listed when it contains every word."
@@ -2452,8 +2460,12 @@ msgid "Topics found"
 msgstr "Argomenti trovati"
 
 #: apps/accessories/help_view.c
-msgid "Click a topic to read it."
-msgstr "Fare clic su un argomento per leggerlo."
+msgid "Select a topic, then click Display to read it."
+msgstr "Selezionare un argomento, quindi fare clic su Visualizza per leggerlo."
+
+#: apps/accessories/help_view.c
+msgid "&Display"
+msgstr "&Visualizza"
 
 #: apps/accessories/help_view.c
 msgid "Related topics"

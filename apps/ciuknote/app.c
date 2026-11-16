@@ -539,7 +539,6 @@ static void widget_command(struct cn_app *a, int id)
     switch (id) {
     case W_FNEXT: find_next(a); break;
     case W_FDIR: a->find_up = !a->find_up; du_set_text(W(a, W_FDIR), a->find_up ? _("&Up") : _("&Down")); break;
-    case W_FCASE: a->match_case = !a->match_case; du_set_text(W(a, W_FCASE), a->match_case ? _("[x] Match &case") : _("[ ] Match &case")); break;
     case W_FCLOSE: hide_find(a); break;
     case W_RONE: replace_one(a); after_edit(a); break;
     case W_RALL:
@@ -606,6 +605,7 @@ void cn_event(struct du_ui *u, const struct du_event *e, void *ctx)
     switch (e->type) {
     case DU_EV_CHANGE:
         if (id == W_TEXT) after_edit(a);
+        else if (id == W_FCASE) a->match_case = W(a, W_FCASE)->value != 0;   /* fx-w98audit: a real check box, as Notepad's Find */
         return;
     case DU_EV_CONTEXT:
         if (id == W_TEXT) { cn_refresh(a); du_popup(u, a->popup, 6, e->x, e->y, W_TEXT); }
@@ -673,7 +673,7 @@ int cn_attach(struct cn_app *a, struct du_ui *u)
     du_add(u, DU_STATUS, W_STATUS, zero, "");
     du_add(u, DU_LABEL, W_FLABEL, zero, _("Find &what:")); du_add(u, DU_EDIT, W_FIND, zero, "");
     du_add(u, DU_BUTTON, W_FNEXT, zero, _("Find &Next")); du_add(u, DU_BUTTON, W_FDIR, zero, _("&Down"));
-    du_add(u, DU_BUTTON, W_FCASE, zero, _("[ ] Match &case")); du_add(u, DU_BUTTON, W_FCLOSE, zero, "X");
+    du_add(u, DU_CHECKBOX, W_FCASE, zero, _("Match &case")); du_add(u, DU_BUTTON, W_FCLOSE, zero, "X");
     du_add(u, DU_LABEL, W_RLABEL, zero, _("Re&place with:")); du_add(u, DU_EDIT, W_REPL, zero, "");
     du_add(u, DU_BUTTON, W_RONE, zero, _("&Replace")); du_add(u, DU_BUTTON, W_RALL, zero, _("Replace &All"));
     if (a->portrait) {

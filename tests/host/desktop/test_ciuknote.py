@@ -34,12 +34,13 @@ TEXTAREA_SCREENS = {
 # F4-30 (2026-10-18): reviewed Places in the shared Open/Save dialog;
 # only the dialog frames change.
 # fx-w98audit: the replace bar reads "Re&place with:" (unique access key P), reviewed.
+# fx-w98audit round 2: Match case is a real check box (Notepad's Find dialog control), find and replace bars re-pinned after review.
 APP_SCREENS = {
     'cn-about.xrgb': 'de423649ddeedb3807983783ba540cb28d6cc872194e40013dccc0fed252e061',
     'cn-bold.xrgb': 'dbb6e00d030ec73460eb09788b033173f87782a6c1075aeeead4aec5d559f976',
     'cn-context.xrgb': 'f94b8ed1d6e07a689eebf6b8e0570fd19558d99c463c63053b5f7a0044359e3c',
     'cn-empty.xrgb': 'b52ffcdab84e440cf0fbfa9bafcd0cdfa9c62d057bd4f843f234ddfe09e00c2b',
-    'cn-find-bar.xrgb': 'b1c769eb8d2c9ca2b777dc18afb33ecc42431fe91341e32b2b56680bbce2fdac',
+    'cn-find-bar.xrgb': 'a5af37d9af11844197747713e95dc76df37189379867e7d695e95092a4d3960e',
     'cn-format-menu.xrgb': 'd19a5699eda567fe5560bc60dd68caf4c636a78756b2971ffc8c44990c2b6d4c',
     'cn-help.xrgb': 'e89781b5f31fd40b0c90dde5bca927fcb4b4874995b10194b5ce31d57a2b5630',
     'cn-limit.xrgb': '200981da8810de5f08368d9ec8990eb5c544fbb571cd4f8bbd0b001e70bff88d',
@@ -48,7 +49,7 @@ APP_SCREENS = {
     'cn-open-root.xrgb': '06afe17a3e40b42879d1130eb0626e5000ac90646a4447d5f111d37f618f0968',
     'cn-open-tests.xrgb': 'e73a30f68b90f6ded934d75c81cd1db05c445ee5ce88191d30625edb71022d37',
     'cn-prompt-changes.xrgb': '1dac23bc0dcb2c31e1361d83e7b411362324f26dae3a7e4f076b07e4a65168a2',
-    'cn-replace-bar.xrgb': '2764ff9663289780142c6352778ef026a85c0add79d86720f415b9a9a6ada920',
+    'cn-replace-bar.xrgb': 'e22438d04e292f8978f030a345f0d24c1c34eb43ed6e8986055d87312e52d912',
     'cn-save-page.xrgb': 'fd46f37c4c9c649d4c11900a5b249107b8a1fa7291fd8cae02943c4fbabfdc9a',
     'cn-saved.xrgb': 'c31ebaddb8dc2b5f791cee0cfc693a942fafa3e1e12902490bb1ceb7198da3a5',
     'cn-scrolled-bars.xrgb': '06804b6ef253b27c12cf0f48b6ab0ff63faa3d073d9b13cde8a9e938be7ab366',

@@ -35,6 +35,7 @@ struct desk_folder {
     uint32_t media_generation[26]; /* atomic publication to storage workers */
     struct rb_policy policy; char **pending; unsigned pending_count, delete_flags;
     int bin_op, bin_full, bin_full_job; unsigned command_flags;
+    int undo_state;   /* fx-w98audit: 1 the shared Undo stack has a step, 0 empty, -1 not read yet (menu stays enabled) */
     enum fm_job_kind display_kind;
     char destination[FM_PATH];
     struct du_ui *dialog;

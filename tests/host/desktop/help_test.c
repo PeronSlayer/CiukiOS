@@ -161,24 +161,35 @@ int main(int argc, char **argv)
     type(&ui, "calc"); assert(!strcmp(du_get(&ui, H_INDEX_EDIT)->text, "calc"));
     struct du_widget *list = du_get(&ui, H_INDEX_LIST);
     assert(list->active < app.index_count && !strncasecmp(app.index[list->active].keyword, "calc", 4));
+    int selected_topic=app.topic;
+    help_event(&ui,&(struct du_event){.type=DU_EV_SELECT,.id=H_INDEX_LIST,.index=(int)list->active},&app);
+    assert(app.topic==selected_topic && !du_get(&ui,H_DISPLAY)->hidden && !du_get(&ui,H_DISPLAY)->disabled);
+    at_click_widget(&ui,H_DISPLAY); assert(app.topic==help_topic_find("calc"));
+    du_focus(&ui,H_INDEX_EDIT);
     at_tap(&ui, DU_KEY_ENTER); assert(app.topic == help_topic_find("calc"));
     du_render(&ui); at_save(folder, "help-index", &ui);
-    /* The Search tab: Enter and the button run the query; a click on a hit reads it. */
+    /* Search: Enter/List Topics run the query; selecting a hit leaves the
+     * current topic alone until Display, Enter on the list or double-click. */
     help_tab(&app, HELP_TAB_SEARCH);
     assert(du_focused(&ui) == H_SEARCH_EDIT && !du_get(&ui, H_SEARCH_GO)->hidden);
     type(&ui, "volume"); at_tap(&ui, DU_KEY_ENTER);
     assert(app.hit_count >= 3 && du_get(&ui, H_SEARCH_LIST)->count == app.hit_count && strstr(du_get(&ui, H_STATUS)->text, "topics found"));
     at_click_widget(&ui, H_SEARCH_GO); assert(app.hit_count >= 3);
     du_set_text(du_get(&ui, H_SEARCH_EDIT), ""); du_focus(&ui, H_SEARCH_EDIT); type(&ui, "xyzzy"); at_click_widget(&ui, H_SEARCH_GO);
-    assert(app.hit_count == 0 && strstr(du_get(&ui, H_STATUS)->text, "No topics"));
+    assert(app.hit_count == 0 && strstr(du_get(&ui, H_STATUS)->text, "No topics") && du_get(&ui,H_DISPLAY)->disabled);
     du_set_text(du_get(&ui, H_SEARCH_EDIT), ""); du_focus(&ui, H_SEARCH_EDIT); type(&ui, "mute"); at_tap(&ui, DU_KEY_ENTER);
     assert(app.hit_count >= 1);
     du_render(&ui); at_save(folder, "help-search", &ui);
     du_get(&ui, H_SEARCH_LIST)->active = 0;
+    selected_topic=app.topic;
     help_event(&ui, &(struct du_event){.type = DU_EV_SELECT, .id = H_SEARCH_LIST, .index = 0}, &app);
+    assert(app.topic==selected_topic && !du_get(&ui,H_DISPLAY)->disabled);
+    at_click_widget(&ui,H_DISPLAY);
     assert(app.topic == (int)app.hits[0].topic);
-    du_set_text(du_get(&ui, H_SEARCH_EDIT), ""); help_search_run(&app); assert(app.hit_count == 0);
+    du_focus(&ui,H_SEARCH_LIST); at_tap(&ui,DU_KEY_ENTER); assert(app.topic==(int)app.hits[0].topic);
+    du_set_text(du_get(&ui, H_SEARCH_EDIT), ""); help_search_run(&app); assert(app.hit_count == 0 && du_get(&ui,H_DISPLAY)->disabled);
     help_tab(&app, HELP_TAB_CONTENTS); assert(!du_get(&ui, H_TREE)->hidden && du_get(&ui, H_SEARCH_LIST)->hidden);
+    assert(du_get(&ui,H_DISPLAY)->hidden && du_get(&ui,H_INDEX_LABEL)->hidden && du_get(&ui,H_SEARCH_LABEL)->hidden);
     /* F1 inside Help shows "Using Help" here and never starts another window. */
     help_show_topic(&app, help_topic_find("files"));
     launches = 0; at_tap(&ui, DU_KEY_F1);

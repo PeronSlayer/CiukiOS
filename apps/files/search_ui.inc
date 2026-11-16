@@ -202,10 +202,12 @@ static void find_panel_layout(struct files_app *a)
         w->hidden=0;
         w->box=d->items[i].box; w->box.x-=d->box.x-6; w->box.y-=d->box.y-20;
     }
-    struct du_widget *now=W(a,W_LINK_MORE), *stop=W(a,W_LINKS_LABEL);
+    struct du_widget *now=W(a,W_LINK_MORE), *stop=W(a,W_LINKS_LABEL), *fresh=W(a,W_WEB_DATE);
     *now=(struct du_widget){.id=W_LINK_MORE,.kind=DU_BUTTON,.box={a->width-112,60,100,26},.def=1,.disabled=(uint8_t)a->find_running};
     *stop=(struct du_widget){.id=W_LINKS_LABEL,.kind=DU_BUTTON,.box={a->width-112,94,100,26},.disabled=(uint8_t)!a->find_running};
-    du_set_text(now,_("&Find Now")); du_set_text(stop,C_("menu:files-findwin","&Stop Search"));
+    /* fx-w98audit: Windows 98's third Find button, New Search: clears the criteria and the results. */
+    *fresh=(struct du_widget){.id=W_WEB_DATE,.kind=DU_BUTTON,.box={a->width-112,128,100,26},.disabled=(uint8_t)a->find_running};
+    du_set_text(now,_("&Find Now")); du_set_text(stop,C_("menu:files-findwin","&Stop Search")); du_set_text(fresh,C_("menu:files-findwin","N&ew Search"));
     int panel=284, bottom=a->height-STATUS_H-1;
     struct du_widget *list=W(a,W_LIST); list->hidden=0; list->box=(struct du_rect){0,panel,a->width,bottom-panel};
     struct du_widget *status=W(a,W_STATUS); status->hidden=0; status->box=(struct du_rect){0,bottom,a->width,STATUS_H};
@@ -225,6 +227,19 @@ static int find_panel_event(struct files_app *a,const struct du_event *e)
         return 1;
     }
     if (e->type==DU_EV_ACTIVATE && e->id==W_LINKS_LABEL) { if (a->find_running) find_stop(a); return 1; }
+    if (e->type==DU_EV_ACTIVATE && e->id==W_WEB_DATE) {
+        if (a->find_running || a->loading) return 1;
+        char *folder=malloc(FM_PATH); if (!folder) return 1;
+        snprintf(folder,FM_PATH,"%s",a->model.searching ? a->model.query.look_in : a->model.path);
+        int match_case=a->find_edit.match_case;   /* an Options menu choice, not a criterion */
+        memset(&a->find_edit,0,sizeof(a->find_edit)); a->find_edit.recursive=1; a->find_edit.match_case=match_case; a->find_date_mode=1;
+        a->find_from[0]=a->find_to[0]=a->find_months[0]=a->find_days[0]=a->find_size[0]=0;
+        fm_display_path(a->find_edit.look_in,fm_is_recycle(folder) || fm_is_namespace(folder) ? FM_COMPUTER : folder);
+        a->find_page=0; a->note[0]=0; find_panel_build(a,0);
+        if (a->model.searching) (void)files_navigate(a,folder);   /* the results go; the Find window shows its starting state again */
+        free(folder); files_update(a); du_focus(a->ui,find_control(a,4)->id);
+        return 1;
+    }
     return 0;
 }
 void files_find(struct files_app *a)

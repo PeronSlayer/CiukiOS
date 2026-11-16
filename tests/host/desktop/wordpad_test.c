@@ -491,6 +491,15 @@ static void test_find_replace(void)
     click_widget(W_FCASE); assert(app.match_case); select_range(0, 0); du_focus(&ui, W_FIND); ENTER; assert(sel_is(15, 18));
     click_widget(W_FCASE); click_widget(W_FDIR); assert(app.find_up); select_range(32, 32); click_widget(W_FNEXT); assert(sel_is(24, 27));
     click_widget(W_FDIR);
+    /* fx-w98audit: Match whole word only ("at" is inside cat/sat/mat; "the" is a word) */
+    du_set_text(W(W_FIND), "at"); click_widget(W_FWORD); assert(app.match_word && W(W_FWORD)->kind == DU_CHECKBOX && W(W_FWORD)->value);
+    select_range(0, 0); click_widget(W_FNEXT); assert(dialog_is(D_INFO)); ENTER;
+    du_set_text(W(W_FIND), "the"); select_range(0, 0); click_widget(W_FNEXT); assert(sel_is(0, 3));
+    reset(); type("cat at bat at"); CTRL(0x23); du_set_text(W(W_FIND), "at"); du_set_text(W(W_REPL), "on");
+    if (!app.match_word) click_widget(W_FWORD);
+    assert(app.match_word); select_range(0, 0); click_widget(W_RALL); assert(has_text("cat on bat on"));
+    click_widget(W_FWORD); assert(!app.match_word);
+    reset(); type("The cat sat on the mat. The end."); CTRL(0x21);
     ESC; assert(!app.find_mode && du_focused(&ui) == W_DOC);
     /* replace and replace all, one undo step for the whole run */
     CTRL(0x23); assert(app.find_mode == 2 && widget_visible(W_REPL));

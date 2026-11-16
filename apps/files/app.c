@@ -37,6 +37,7 @@
 
 enum {
     C_INSTALL_SF=7460,
+    C_FIND_CASE=7461,   /* fx-w98audit: the Find window's Options > Case Sensitive */
     C_BACK = 1, C_FORWARD, C_UP, C_CUT, C_COPY, C_PASTE, C_DELETE, C_PROPERTIES, C_VIEWS,
     C_OPEN, C_OPEN_NOTE, C_NEW_FOLDER, C_NEW_TEXT, C_RENAME, C_CLOSE, C_SELECT_ALL, C_INVERT,
     C_ICONS, C_LIST, C_DETAILS, C_SORT_NAME, C_SORT_SIZE, C_SORT_TYPE, C_SORT_MODIFIED, C_REFRESH,
@@ -1405,7 +1406,8 @@ void files_update(struct files_app *a)
     struct fm_model *m = &a->model;
     for (unsigned i=0;i<a->tree_count;i++) if (a->tree[i].kind==FILES_NODE_COMPUTER)
         snprintf(a->tree[i].name,sizeof(a->tree[i].name),"%s",a->system_labels[0][0] ? a->system_labels[0] : _("Computer"));
-    set_flag(a->find_items, 2, C_FIND_STOP, DU_ITEM_DISABLED, !a->find_running);
+    set_flag(a->find_items, 3, C_FIND_STOP, DU_ITEM_DISABLED, !a->find_running);
+    set_flag(a->find_items, 3, C_FIND_CASE, DU_ITEM_CHECKED, a->find_edit.match_case);
     struct du_menu *menus = m->searching || a->find_window ? a->find_menus : a->menus;
     if (a->ui->menus != menus) {
         du_menu_close(a->ui);
@@ -3731,8 +3733,36 @@ static void confirm_purge(struct files_app *a)
     rb_delete_prompt(n, n == 1 && folder, name, 0, title, sizeof(title), text, sizeof(text));
     du_message(a->ui, D_BIN_PURGE, title, text, DU_DLG_ICON_WARNING, yes_no, 2, 0, 1);
 }
+/* fx-w98audit: the one selected item is the Recycle Bin's icon (a namespace
+ * item in the Desktop folder), whose menu offers Empty Recycle Bin. */
+static int bin_icon_selected(struct files_app *a)
+{
+    if (fm_selected(&a->model, NULL) != 1) return 0;
+    for (unsigned i = 0; i < a->model.count; i++) if (a->model.entries[i].selected) {
+        const struct fm_shell_item *item = fm_entry_shell(&a->model, i);
+        return item && fm_is_recycle(item->target);
+    }
+    return 0;
+}
 static void confirm_empty(struct files_app *a)
 {
+    if (!fm_is_recycle(a->model.path)) {
+        /* fx-w98audit: Empty Recycle Bin on the bin's icon in another folder:
+         * the job finds the items itself (an empty bin reports "already
+         * empty"); the question is the all-items form, as on the desktop. */
+        if (rb_policy_load(&a->model.fs, &a->policy)) rb_policy_default(&a->policy);
+        a->model.fixed = files_fixed(a);
+        unsigned count = 0; int folder = 0; char name[FM_NAME] = "";
+        if (!rb_describe(&a->model.fs, a->model.fixed, &count, name, &folder) && !count) {
+            du_message(a->ui, D_INFO, _("Recycle Bin"), _("The Recycle Bin is already empty."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+            return;
+        }
+        if (!a->policy.confirm) { start_bin_job(a, BIN_EMPTY, NULL, 0, 0); return; }
+        char title[64], text[FM_NAME + 200];
+        rb_delete_prompt(count, folder, name, 0, title, sizeof(title), text, sizeof(text));
+        du_message(a->ui, D_BIN_EMPTY, title, text, DU_DLG_ICON_WARNING, yes_no, 2, 0, 1);
+        return;
+    }
     if (!a->model.count) {
         du_message(a->ui, D_INFO, _("Recycle Bin"), _("The Recycle Bin is already empty."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         return;
@@ -3978,6 +4008,11 @@ static void context(struct files_app *a, const struct du_event *e)
         if (shell) {   /* fx-explorer: a namespace item: Open, Explore for a folder */
             popup_add(a,C_("files popup program", "&Open"),C_OPEN,DU_ITEM_DEFAULT);
             if (shell->target[0] || shell->folder) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
+            if (fm_is_recycle(shell->target)) {   /* fx-w98audit: Windows 98: Open, Explore, Empty Recycle Bin, Properties */
+                popup_add(a,C_("menu:files-popup-bin", "&Empty Recycle Bin"),C_EMPTY_BIN,0);
+                popup_add(a,NULL,0,DU_ITEM_SEPARATOR);
+                popup_add(a,C_("files popup item", "P&roperties"),C_PROPERTIES,0);
+            }
             files_update(a); du_popup(a->ui,a->popup,a->popup_count,e->x,e->y,e->id); return;
         }
         unsigned n = fm_selected(m, NULL);
@@ -4229,7 +4264,7 @@ static void command(struct files_app *a, int id)
         id == C_PASTE_INTO || id == C_DELETE || id == C_RENAME || id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_SAFE_REMOVE || id == C_MUSIC || id == C_QUICKVIEW)) return;
     if (shell_view(m->path) && (id == C_OPEN_NOTE || id == C_CUT || id == C_COPY || id == C_PASTE ||
         id == C_PASTE_INTO || id == C_DELETE || id == C_DELETE_NOW || id == C_RENAME || id == C_NEW_FOLDER || id == C_NEW_TEXT ||
-        id == C_RESTORE || id == C_EMPTY_BIN || id == C_BIN_PROPS)) return;
+        id == C_RESTORE || (id == C_EMPTY_BIN && !bin_icon_selected(a)) || id == C_BIN_PROPS)) return;
     if (m->searching && (id == C_PASTE || id == C_NEW_FOLDER || id == C_NEW_TEXT || (id == C_PROPERTIES && !fm_selected(m, NULL)))) return;
     if (id>=C_TREE_MENU_OPEN && id<=C_TREE_FORMAT) {
         char target[FM_PATH]; strcpy(target,a->tree_target); unsigned kind=a->tree_target_kind;
@@ -4264,7 +4299,7 @@ static void command(struct files_app *a, int id)
     /* G2: the bin keeps its items as stored; nothing is created, renamed, cut or pasted there. */
     if (in_bin && (id == C_OPEN_NOTE || id == C_CUT || id == C_COPY || id == C_PASTE || id == C_PASTE_INTO || id == C_RENAME ||
                    id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_MUSIC || id == C_QUICKVIEW || id == C_SAFE_REMOVE)) return;
-    if (!in_bin && (id == C_RESTORE || id == C_EMPTY_BIN || id == C_BIN_PROPS)) return;
+    if (!in_bin && (id == C_RESTORE || (id == C_EMPTY_BIN && !bin_icon_selected(a)) || id == C_BIN_PROPS)) return;
     switch (id) {
     case C_NETWORK_MAP:a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;a->network.device_less=0;network_dialog(a,0);break;
     case C_NETWORK_DISCONNECT:a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;a->network.device_less=0;network_dialog(a,1);break;
@@ -4281,6 +4316,7 @@ static void command(struct files_app *a, int id)
         break;
     case C_FIND: files_find(a); break;
     case C_FIND_STOP: if (a->find_running) files_find(a); break;
+    case C_FIND_CASE: a->find_edit.match_case=!a->find_edit.match_case; files_update(a); break;   /* fx-w98audit: applies to the next Find Now */
     case C_FIND_FOLDER: { char p[FM_PATH]; if (m->searching && m->active < m->count && !fm_entry_path(m, m->active, p) && !fm_parent(p, p)) files_navigate(a, p); break; }
     case C_DEFRAG: case C_CONVERT: {
         int drive=disk_target(a);
@@ -5295,8 +5331,10 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
     u->submenu = files_submenu; u->submenu_ctx = a;
     a->find_items[0] = (struct du_menu_item){C_("menu:files-findwin", "&Find Files or Folders..."), C_FIND, FM_FIND_KEY, 0, 0};
     a->find_items[1] = (struct du_menu_item){C_("menu:files-findwin", "&Stop Search"), C_FIND_STOP, 0, 0, 0};
+    /* fx-w98audit: Windows 98's Find Options menu: Case Sensitive (a check mark) for "Containing text". */
+    a->find_items[2] = (struct du_menu_item){C_("menu:files-findwin", "&Case Sensitive"), C_FIND_CASE, 0, 0, 0};
     memcpy(a->find_menus, a->menus, 3 * sizeof(*a->menus));
-    a->find_menus[3] = (struct du_menu){C_("menu:files-bar", "&Options"), a->find_items, 2};
+    a->find_menus[3] = (struct du_menu){C_("menu:files-bar", "&Options"), a->find_items, 3};
     a->find_menus[4] = a->menus[6];
     u->menus = a->menus; u->menu_count = 7;
     struct du_rect zero = {0, 0, 0, 0};

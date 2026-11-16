@@ -66,7 +66,7 @@ msgstr "%s sta riproducendo un suono."
 msgid "A program is playing a sound."
 msgstr "Un programma sta riproducendo un suono."
 
-#: apps/desktop/access_desktop.c
+#: apps/desktop/access_desktop.c apps/desktop/shell.c
 msgid "StickyKeys"
 msgstr "Tasti permanenti"
 
@@ -74,7 +74,7 @@ msgstr "Tasti permanenti"
 msgid "You pressed the SHIFT key 5 times. This is the keyboard shortcut for the StickyKeys feature.\n\nStickyKeys lets you press one key at a time for keyboard shortcuts such as CTRL+ALT+DEL.\n\nDo you want to use StickyKeys?"
 msgstr "Il tasto MAIUSC è stato premuto 5 volte. Questa è la scelta rapida da tastiera della funzione Tasti permanenti.\n\nTasti permanenti consente di premere un tasto alla volta per le scelte rapide da tastiera come CTRL+ALT+CANC.\n\nAttivare Tasti permanenti?"
 
-#: apps/desktop/access_desktop.c
+#: apps/desktop/access_desktop.c apps/desktop/shell.c
 msgid "FilterKeys"
 msgstr "Filtro tasti"
 
@@ -90,7 +90,7 @@ msgstr "Segnali acustici"
 msgid "You held down the NUM LOCK key for 5 seconds. This is the keyboard shortcut for the ToggleKeys feature.\n\nToggleKeys plays a high tone when you turn on CAPS LOCK, NUM LOCK or SCROLL LOCK and a low tone when you turn it off.\n\nDo you want to use ToggleKeys?"
 msgstr "Il tasto BLOC NUM è stato tenuto premuto per 5 secondi. Questa è la scelta rapida da tastiera della funzione Segnali acustici.\n\nSegnali acustici emette un tono acuto quando si attiva BLOC MAIUSC, BLOC NUM o BLOC SCORR e un tono grave quando lo si disattiva.\n\nAttivare Segnali acustici?"
 
-#: apps/desktop/access_desktop.c
+#: apps/desktop/access_desktop.c apps/desktop/shell.c
 msgid "MouseKeys"
 msgstr "Tasti per mouse"
 
@@ -1071,7 +1071,7 @@ msgstr "Mouse"
 msgid "Game controllers"
 msgstr "Periferiche di gioco"
 
-#: apps/desktop/l10n_shared.inc
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Accessibility Options"
 msgstr "Opzioni Accessibilità"
 
@@ -2115,6 +2115,10 @@ msgid "Disk Maintenance"
 msgstr "Manutenzione disco"
 
 #: apps/desktop/shell.c
+msgid "Cannot delete the shortcut"
+msgstr "Impossibile eliminare il collegamento"
+
+#: apps/desktop/shell.c
 msgid "More... Open Folder"
 msgstr "Altro... Apri cartella"
 
@@ -2569,6 +2573,11 @@ msgstr "&Chiudi    Alt+F4"
 
 #: apps/desktop/shell.c
 msgctxt "menu:taskbar"
+msgid "&Adjust Date/Time"
+msgstr "Regola &data/ora"
+
+#: apps/desktop/shell.c
+msgctxt "menu:taskbar"
 msgid "&Cascade Windows"
 msgstr "Disponi finestre a &cascata"
 
@@ -2697,6 +2706,16 @@ msgstr "&Esplora"
 msgctxt "menu:start button"
 msgid "&Find..."
 msgstr "&Trova..."
+
+#: apps/desktop/shell.c
+msgctxt "menu:tray volume"
+msgid "&Open Volume Controls"
+msgstr "&Apri controllo volume"
+
+#: apps/desktop/shell.c
+msgctxt "menu:tray volume"
+msgid "&Adjust Audio Properties"
+msgstr "Regola &proprietà audio"
 
 #: apps/desktop/shell.c
 msgid "Delete"

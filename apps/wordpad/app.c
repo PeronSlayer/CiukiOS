@@ -1118,21 +1118,26 @@ void wp_layout_ui(struct wp_app *a)
     st->hidden = !a->show_status; st->box = (struct du_rect){0, h - STATUS_H, w, STATUS_H};
     st->panels[0] = w > 220 ? w - 130 : w / 2; st->panels[1] = 0;
     int fy = bar_y + 4;
-    static const int find_ids[] = {W_FLABEL, W_FIND, W_FNEXT, W_FDIR, W_FCASE, W_FCLOSE};
+    static const int find_ids[] = {W_FLABEL, W_FIND, W_FNEXT, W_FDIR, W_FCASE, W_FWORD, W_FCLOSE};
     static const int replace_ids[] = {W_RLABEL, W_REPL, W_RONE, W_RALL};
     /* Column widths grow with the translated labels; the English text fits the minimums, so its frame is unchanged. */
     int lw = fit_width(W(a, W_FLABEL), 84, 0), rw = fit_width(W(a, W_RLABEL), 84, 0), nw = fit_width(W(a, W_FNEXT), 76, 8), dw = fit_width(W(a, W_FDIR), 54, 8);
-    int cw = fit_width(W(a, W_FCASE), 108, 8), ow = fit_width(W(a, W_RONE), 76, 8), aw = fit_width(W(a, W_RALL), 90, 8);
+    int cw = fit_width(W(a, W_FCASE), 96, 22), ow = fit_width(W(a, W_RONE), 76, 8), aw = fit_width(W(a, W_RALL), 90, 8);
     if (rw > lw) lw = rw;
     if (ow > nw) nw = ow;
-    int ex = 6 + lw + 2, nx = ex + 150 + 6, dx = nx + nw + 4, cx = dx + dw + 4, xx = cx + cw + 4;
-    W(a, W_FLABEL)->box = (struct du_rect){6, fy, lw, EDIT_H}; W(a, W_FIND)->box = (struct du_rect){ex, fy, 150, EDIT_H};
+    int ww = fit_width(W(a, W_FWORD), 92, 22);
+    /* The edit gives up width (down to 80) when the translated labels would push the close button off the window. */
+    int fw = 150, over = 6 + lw + 2 + 150 + 6 + nw + 4 + dw + 4 + cw + 4 + ww + 4 + 24 + 4 - w;
+    if (over > 0) fw -= over < 70 ? over : 70;
+    int ex = 6 + lw + 2, nx = ex + fw + 6, dx = nx + nw + 4, cx = dx + dw + 4, wx = cx + cw + 4, xx = wx + ww + 4;
+    W(a, W_FLABEL)->box = (struct du_rect){6, fy, lw, EDIT_H}; W(a, W_FIND)->box = (struct du_rect){ex, fy, fw, EDIT_H};
     W(a, W_FNEXT)->box = (struct du_rect){nx, fy, nw, EDIT_H}; W(a, W_FDIR)->box = (struct du_rect){dx, fy, dw, EDIT_H};
     W(a, W_FCASE)->box = (struct du_rect){cx, fy, cw, EDIT_H}; W(a, W_FCLOSE)->box = (struct du_rect){xx, fy, 24, EDIT_H};
+    W(a, W_FWORD)->box = (struct du_rect){wx, fy, ww, EDIT_H};
     fy += EDIT_H + 2;
-    W(a, W_RLABEL)->box = (struct du_rect){6, fy, lw, EDIT_H}; W(a, W_REPL)->box = (struct du_rect){ex, fy, 150, EDIT_H};
+    W(a, W_RLABEL)->box = (struct du_rect){6, fy, lw, EDIT_H}; W(a, W_REPL)->box = (struct du_rect){ex, fy, fw, EDIT_H};
     W(a, W_RONE)->box = (struct du_rect){nx, fy, nw, EDIT_H}; W(a, W_RALL)->box = (struct du_rect){nx + nw + 4, fy, aw, EDIT_H};
-    for (unsigned i = 0; i < 6; i++) W(a, find_ids[i])->hidden = !a->find_mode || preview;
+    for (unsigned i = 0; i < 7; i++) W(a, find_ids[i])->hidden = !a->find_mode || preview;
     for (unsigned i = 0; i < 4; i++) W(a, replace_ids[i])->hidden = a->find_mode != 2 || preview;
     if (preview) preview_fit(a);
     a->dirty_para = a->lay.width == wrap_width(a) ? a->dirty_para : 0;
@@ -1212,21 +1217,26 @@ static void preview_zoom_by(struct wp_app *a, int dir)
 static void select_all_text(struct wp_app *a, int id)
 { struct du_widget *w = W(a, id); w->anchor = 0; w->cursor = strlen(w->text); w->offset = 0; du_invalidate(a->ui, w->box); }
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
-static long find_text(const struct wp_doc *d, const char *needle, size_t n, size_t from, int match_case, int backward)
+/* fx-w98audit: WordPad's "Match whole word only": the match may not continue
+ * a word on either side (letters, digits, '_' and UTF-8 bytes are word text). */
+static int word_byte(unsigned char c) { return c == '_' || c >= 0x80 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+static int whole_word_at(const struct wp_doc *d, size_t i, size_t n)
+{ return (!i || !word_byte((unsigned char)d->text[i - 1])) && (i + n >= d->len || !word_byte((unsigned char)d->text[i + n])); }
+static long find_text(const struct wp_doc *d, const char *needle, size_t n, size_t from, int match_case, int backward, int whole_word)
 {
     if (!n || n > d->len) return -1;
     if (backward) {
         for (size_t i = from < d->len - n ? from : d->len - n + 1; i-- > 0;) {
             size_t k = 0;
             while (k < n && (match_case ? d->text[i + k] == needle[k] : lower(d->text[i + k]) == lower(needle[k]))) k++;
-            if (k == n) return (long)i;
+            if (k == n && (!whole_word || whole_word_at(d, i, n))) return (long)i;
         }
         return -1;
     }
     for (size_t i = from; i + n <= d->len; i++) {
         size_t k = 0;
         while (k < n && (match_case ? d->text[i + k] == needle[k] : lower(d->text[i + k]) == lower(needle[k]))) k++;
-        if (k == n) return (long)i;
+        if (k == n && (!whole_word || whole_word_at(d, i, n))) return (long)i;
     }
     return -1;
 }
@@ -1247,7 +1257,7 @@ static int find_next(struct wp_app *a)
     const char *needle = W(a, W_FIND)->text; size_t n = strlen(needle);
     if (!n) { show_find(a, a->find_mode ? a->find_mode : 1); return -1; }
     size_t lo, hi; sel_range(a, &lo, &hi);
-    long at = find_text(&a->doc, needle, n, a->find_up ? lo : hi, a->match_case, a->find_up);
+    long at = find_text(&a->doc, needle, n, a->find_up ? lo : hi, a->match_case, a->find_up, a->match_word);
     if (at < 0) {
         char shown[48]; shorten(shown, sizeof(shown), needle, 40);
         box(a, D_INFO, "WordPad", DU_DLG_ICON_INFO, NULL, 0, 0, 0, _("Finished searching the document.\n\"%s\" was not found."), shown);
@@ -1263,6 +1273,7 @@ static void replace_one(struct wp_app *a)
     size_t n = strlen(needle), lo, hi; sel_range(a, &lo, &hi);
     int equal = n && hi - lo == n;
     for (size_t i = 0; equal && i < n; i++) equal = a->match_case ? a->doc.text[lo + i] == needle[i] : lower(a->doc.text[lo + i]) == lower(needle[i]);
+    if (equal && a->match_word) equal = whole_word_at(&a->doc, lo, n);
     if (equal) replace_selection(a, repl, strlen(repl), WP_EDIT_OTHER);
     find_next(a);
 }
@@ -1271,7 +1282,7 @@ static void replace_all(struct wp_app *a)
     const char *needle = W(a, W_FIND)->text, *repl = W(a, W_REPL)->text;
     size_t n = strlen(needle), r = strlen(repl);
     if (!n) { show_find(a, 2); return; }
-    long count = 0, at = find_text(&a->doc, needle, n, 0, a->match_case, 0);
+    long count = 0, at = find_text(&a->doc, needle, n, 0, a->match_case, 0, a->match_word);
     if (at < 0) { box(a, D_INFO, "WordPad", DU_DLG_ICON_INFO, NULL, 0, 0, 0, _("Cannot find \"%.40s\""), needle); return; }
     edit_begin(a, WP_EDIT_OTHER);
     mark_dirty(a, (size_t)at);
@@ -1281,7 +1292,7 @@ static void replace_all(struct wp_app *a)
         struct wp_cattr attr = wp_attr_of(&a->doc, (size_t)at);
         if (wp_delete(&a->doc, (size_t)at, (size_t)at + n) || wp_insert(&a->doc, (size_t)at, repl, r, &attr)) { memory_note(a, -ENOMEM); break; }
         count++; from = (size_t)at + r;
-        at = find_text(&a->doc, needle, n, from, a->match_case, 0);
+        at = find_text(&a->doc, needle, n, from, a->match_case, 0, a->match_word);
     }
     a->cursor = a->anchor = from > a->doc.len ? a->doc.len : from; a->last_edit = WP_EDIT_OTHER;
     changed(a);
@@ -2448,7 +2459,6 @@ static void command(struct wp_app *a, int id)
         break;
     case W_FNEXT: find_next(a); break;
     case W_FDIR: a->find_up = !a->find_up; du_set_text(W(a, W_FDIR), a->find_up ? C_("dialog:wordpad-find", "&Up") : C_("dialog:wordpad-find", "&Down")); break;
-    case W_FCASE: a->match_case = !a->match_case; du_set_text(W(a, W_FCASE), a->match_case ? C_("dialog:wordpad-find-on", "[x] Match &case") : C_("dialog:wordpad-find", "[ ] Match &case")); break;
     case W_FCLOSE: hide_find(a); break;
     case W_RONE: replace_one(a); break;
     case W_RALL: replace_all(a); break;
@@ -3129,6 +3139,8 @@ void wp_event(struct du_ui *u, const struct du_event *e, void *ctx)
     case DU_EV_CHANGE:
         if (id == W_SCROLL) { a->top = W(a, W_SCROLL)->value; invalidate_doc(a); }
         else if (id == W_HSCROLL) { a->left = W(a, W_HSCROLL)->value; invalidate_doc(a); }
+        else if (id == W_FCASE) a->match_case = W(a, W_FCASE)->value != 0;    /* fx-w98audit: real check boxes, as WordPad's Find */
+        else if (id == W_FWORD) a->match_word = W(a, W_FWORD)->value != 0;
         return;
     case DU_EV_POINTER:
         if(id==W_TBGRIP||id==W_FBGRIP) { grip_pointer(a, e); return; }
@@ -3250,7 +3262,8 @@ int wp_attach(struct wp_app *a, struct du_ui *u)
     du_add(u, DU_STATUS, W_STATUS, zero, "");
     du_add(u, DU_LABEL, W_FLABEL, zero, C_("dialog:wordpad-find", "Find &what:")); du_add(u, DU_EDIT, W_FIND, zero, "");
     du_add(u, DU_BUTTON, W_FNEXT, zero, C_("dialog:wordpad-find", "Find &Next")); du_add(u, DU_BUTTON, W_FDIR, zero, C_("dialog:wordpad-find", "&Down"));
-    du_add(u, DU_BUTTON, W_FCASE, zero, C_("dialog:wordpad-find", "[ ] Match &case")); du_add(u, DU_BUTTON, W_FCLOSE, zero, "X");
+    du_add(u, DU_CHECKBOX, W_FCASE, zero, C_("dialog:wordpad-find", "Match &case")); du_add(u, DU_CHECKBOX, W_FWORD, zero, C_("dialog:wordpad-find", "Whole w&ord"));
+    du_add(u, DU_BUTTON, W_FCLOSE, zero, "X");
     du_add(u, DU_LABEL, W_RLABEL, zero, C_("dialog:wordpad-find", "Re&place with:")); du_add(u, DU_EDIT, W_REPL, zero, "");
     du_add(u, DU_BUTTON, W_RONE, zero, C_("dialog:wordpad-find", "&Replace")); du_add(u, DU_BUTTON, W_RALL, zero, C_("dialog:wordpad-find", "Replace &All"));
     settings_load(a);
