@@ -1487,11 +1487,16 @@ static void test_t23dosperf(void) {}
 #include "dosvm_protect_test.inc" /* fx-bc-dos3: page-level PIF Protected */
 #include "dosvm_war2b_test.inc"
 #include "dosvm_duke3dsvga_test.inc"
+#include "dosvm_doswinlag_test.inc"
 int main(void)
 {
     ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
     memset(ram, 0, HOST_PAGES * PAGE_SIZE);
     init_slot_storage();
+    if (getenv("CIUKI_VM_DOSWINLAG")) {
+        test_doswinlag(); test_idle(); test_video_presenter();
+        free(ram); fflush(stdout); return 0;
+    }
     if (getenv("CIUKI_VM_DUKE3DSVGA")) {
         test_duke_svga_mapping();test_duke_svga_lease();test_duke_audio_lifetime();
         printf("fx-duke3dsvga checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
@@ -1725,6 +1730,7 @@ int main(void)
     test_t26("all");
     test_dospm();
     test_idle();
+    test_doswinlag();
     test_fullscreen_transport();
     test_fullscreen_service();
     test_fullscreen_dpmi_refusal();

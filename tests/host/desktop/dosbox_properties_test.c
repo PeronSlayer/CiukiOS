@@ -128,6 +128,16 @@ int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
 }
 static const struct desk_theme test_theme={.face=0xc0c0c0,.ink=0,.select=0x112299,.select_ink=0xffffff};
 const struct desk_theme *desk_theme=&test_theme;
+struct du_rect du_intersection(struct du_rect a,struct du_rect b)
+{
+    int64_t x=a.x>b.x ? a.x : b.x, y=a.y>b.y ? a.y : b.y;
+    int64_t right=(int64_t)a.x+a.w, bottom=(int64_t)a.y+a.h;
+    if ((int64_t)b.x+b.w<right) right=(int64_t)b.x+b.w;
+    if ((int64_t)b.y+b.h<bottom) bottom=(int64_t)b.y+b.h;
+    if (a.w<=0 || a.h<=0 || b.w<=0 || b.h<=0 || right<=x || bottom<=y)
+        return (struct du_rect){0,0,0,0};
+    return (struct du_rect){(int)x,(int)y,(int)(right-x),(int)(bottom-y)};
+}
 void du_fill(struct du_canvas *c,struct du_rect r,uint32_t colour)
 {
     assert(r.x>=0 && r.y>=0 && r.x+r.w<=640 && r.y+r.h<=480);

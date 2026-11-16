@@ -564,30 +564,29 @@ static uint8_t attr_colour(const cvga_state *v, unsigned colour)
     return (uint8_t)(index & v->dac_mask);
 }
 
-static uint8_t text_pixel(const cvga_state *v, const cvga_geometry *g,
-                          unsigned base, unsigned x, unsigned glyph_row,
-                          unsigned flags)
+/* One lookup per cell, rather than repeating address/font/attribute work
+ * for each of its eight or nine dots. Low 9 bits are foreground dots;
+ * the next bytes are the already mapped foreground/background indexes. */
+static uint32_t text_cell(const cvga_state *v, unsigned cell, unsigned glyph_row, unsigned flags)
 {
-    unsigned cell, at, ch, attribute, font_a, font_b, bank, dot, fg, bg, on;
-    cell = (base + x / g->char_width) & 65535u;
+    unsigned at, ch, attribute, font_a, font_b, bank, fg, bg, on;
+    cell &= 65535u;
     at = scan_address(v, cell);
     ch = v->plane[0][at];
     attribute = v->plane[1][at];
     font_a = ((v->seq[3] >> 2) & 3) * 2 + ((v->seq[3] >> 5) & 1);
     font_b = (v->seq[3] & 3) * 2 + ((v->seq[3] >> 4) & 1);
     bank = (attribute & 8) ? font_a : font_b;
-    dot = x % g->char_width;
     on = v->plane[2][bank * 8192 + ch * 32 + glyph_row];
-    if (dot < 8) on &= 128u >> dot;
-    else on = ((v->attr[16] & 4) && ch >= 0xc0 && ch <= 0xdf) ? (on & 1) : 0;
-    if ((attribute & 0x77) == 1 && glyph_row == (v->crtc[20] & 31)) on = 1;
+    on = (on << 1) | (((v->attr[16] & 4) && ch >= 0xc0 && ch <= 0xdf) ? (on & 1) : 0);
+    if ((attribute & 0x77) == 1 && glyph_row == (v->crtc[20] & 31)) on = 511;
     if ((v->attr[16] & 8) && (attribute & 128) && !(flags & CVGA_BLINK_VISIBLE)) on = 0;
     if ((flags & CVGA_CURSOR_VISIBLE) && !(v->crtc[10] & 32) &&
         cell == (((unsigned)v->crtc[14] << 8) | v->crtc[15]) &&
-        glyph_row >= (v->crtc[10] & 31) && glyph_row <= (v->crtc[11] & 31)) on = 1;
+        glyph_row >= (v->crtc[10] & 31) && glyph_row <= (v->crtc[11] & 31)) on = 511;
     fg = attribute & (font_a == font_b ? 15 : 7);
     bg = (attribute >> 4) & ((v->attr[16] & 8) ? 7 : 15);
-    return attr_colour(v, on ? fg : bg);
+    return on | ((uint32_t)attr_colour(v, fg) << 9) | ((uint32_t)attr_colour(v, bg) << 17);
 }
 
 /* Scanout addressing of one returned geometry row, shared by rendering and
@@ -649,6 +648,18 @@ unsigned cvga_render_row8(const cvga_state *v, unsigned y, uint8_t *dest,
         for (x = 0; x < r.g.width; ++x) dest[x] = 0;
         return r.g.width;
     }
+    if (r.g.text) {
+        for (x = 0; x < r.g.width;) {
+            unsigned dot = x + r.pan, column = dot / r.g.char_width;
+            unsigned bit = dot % r.g.char_width, n = r.g.char_width - bit;
+            if (n > r.g.width - x) n = r.g.width - x;
+            uint32_t cell = text_cell(v, r.base + column, r.subrow, frame_flags);
+            uint8_t fg = (uint8_t)(cell >> 9), bg = (uint8_t)(cell >> 17);
+            for (unsigned i = 0; i < n; i++)
+                dest[x++] = cell & (256u >> (bit + i)) ? fg : bg;
+        }
+        return r.g.width;
+    }
     /* Indexed graphics: four adjacent dots share one CRTC address. Keep
      * setup_row/scan_address authoritative for pan, split and wrap semantics. */
     if (!r.g.text && r.shift >= 2) {
@@ -662,8 +673,7 @@ unsigned cvga_render_row8(const cvga_state *v, unsigned y, uint8_t *dest,
         return r.g.width;
     }
     for (x = 0; x < r.g.width; ++x) {
-        if (r.g.text) dest[x] = text_pixel(v, &r.g, r.base, x + r.pan, r.subrow, frame_flags);
-        else if (r.shift >= 2) {
+        if (r.shift >= 2) {
             at = scan_address(v, r.base + (x + r.pan) / 4);
             dest[x] = v->plane[(x + r.pan) & 3][at] & v->dac_mask;
         } else {

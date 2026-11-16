@@ -161,7 +161,7 @@ static int launch_poll(struct pollfd *fds, nfds_t n, int timeout)
 int ciuki_surface_create(uint32_t w, uint32_t h, uint32_t f)
 { assert(w == 640 && h == 480 && f == CIUKI_SURFACE_XRGB8888); return 7 + (int)surfaces++; }
 void *ciuki_surface_map(int fd, int prot)
-{ assert((fd == 7 || fd == 8) && prot == (PROT_READ | PROT_WRITE)); return fd == 7 ? game_guest_screen : window_screen; }
+{ assert((fd == 7 || fd == 8) && prot == (PROT_READ | PROT_WRITE)); return fd == 8 ? game_guest_screen : window_screen; }
 int ciuki_surface_info(int fd, struct ciuki_surface_info *info)
 {
     (void)fd; *info = (struct ciuki_surface_info){sizeof(*info), 640, 480, 2560, CIUKI_SURFACE_XRGB8888, sizeof(window_screen)};

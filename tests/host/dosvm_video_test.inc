@@ -16,6 +16,7 @@ static uint8_t user_mem[4096];
 static bool user_fault;
 static unsigned pins;
 static unsigned record_pin_walks, surface_rows, surface_reads;
+static unsigned surface_written_bytes;
 static bool caught_signal;
 static struct proc_thread window_thread;
 int dosvm_model_user_read(const struct uaddr *, void *, uint32_t, uint32_t);
@@ -72,6 +73,7 @@ int surface_read(struct surface *s, uint32_t offset, void *data, uint32_t bytes)
 int surface_write(struct surface *s, uint32_t offset, const void *data, uint32_t bytes)
 {
     surface_rows++;
+    surface_written_bytes+=bytes;
     if (offset > s->info.allocation_bytes || bytes > s->info.allocation_bytes - offset) return -EINVAL;
     memcpy(s->pixels + offset, data, bytes);
     return 0;
@@ -130,7 +132,7 @@ static uint8_t reference_buffer[DOSVM_VIDEO_WIDTH * DOSVM_VIDEO_HEIGHT * 4];
 static unsigned row_fail_at = UINT32_MAX;
 static int capture_row(void *arg, unsigned y, const void *pixels, unsigned bytes)
 {
-    if (y == row_fail_at) return -EIO;
+    if (y == row_fail_at || row_fail_at == UINT32_MAX-1) return -EIO;
     CHECK(bytes == DOSVM_VIDEO_WIDTH * 4 && y < DOSVM_VIDEO_HEIGHT);
     memcpy((uint8_t *)arg + y * DOSVM_VIDEO_WIDTH * 4, pixels, bytes);
     return 0;
@@ -344,21 +346,23 @@ static void test_video_presenter(void)
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1040, &d) == 0 && !d.height);   /* no change */
     uint8_t ch = 'Z';
     CHECK(!dosvm_write(v, 0xB8000 + 5 * 160 + 10, &ch, 1));
-    CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1080, &d) == 1 && d.dst_y == 40 + 5 * 16 && d.height == 16);
+    CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1080, &d) == 1 &&
+          d.dst_y >= 40 + 5 * 16 && d.dst_y + d.height <= 40 + 6 * 16 && d.height);
     /* Cursor phase change redraws only cursor scanlines of text row 0. */
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1250, &d) == 1 && d.dst_y >= 40 && d.dst_y + d.height <= 56 && d.height);
     /* Blinking attribute: the text-blink phase redraws its row. */
     uint8_t cell[2] = {'B', 0x87};
     CHECK(!dosvm_write(v, 0xB8000 + 10 * 160, cell, 2));
-    CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1300, &d) == 1 && d.dst_y == 40 + 10 * 16);
+    CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1300, &d) == 1 && d.dst_y >= 40 + 10 * 16 &&
+          d.dst_y + d.height <= 40 + 11 * 16);
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1510, &d) == 1 && d.dst_y <= 40 + 10 * 16 &&
-          d.dst_y + d.height >= 40 + 11 * 16);
+          d.dst_y + d.height <= 40 + 11 * 16);
     /* Font (plane 2) change: every row. */
     int10(v, 0x1112, 0, 0, 0);
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1600, &d) == 1 && !d.dst_y && d.height == 480);
     /* A writer error leaves the next frame whole. */
     ch = 'Q'; CHECK(!dosvm_write(v, 0xB8000, &ch, 1));
-    row_fail_at = 40;
+    row_fail_at = UINT32_MAX-1; /* the first changed scanline */
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1700, &d) == -EIO && !v->video_presented);
     row_fail_at = UINT32_MAX;
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1701, &d) == 1 && d.height == 480);

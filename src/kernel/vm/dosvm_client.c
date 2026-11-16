@@ -196,6 +196,33 @@ static int put_row(void *arg, unsigned y, const void *pixels, unsigned bytes)
 {
     struct row_target *target=arg;
     unsigned offset=y*CIUKI_DOSVM_WIDTH*4;
+    /* A text scanline often differs by one glyph or its cursor. Preserve
+     * unchanged cells in the shared surface instead of rewriting 640 RGB
+     * pixels. The public scanline damage protocol remains unchanged. */
+    if (!target->force && target->vm && target->vm->video_geometry.text) {
+        uint32_t previous[64];
+        const uint8_t *src = pixels;
+        bool changed = false;
+        for (unsigned at=0; at<bytes; at+=sizeof(previous)) {
+            unsigned n=bytes-at; if (n>sizeof(previous)) n=sizeof(previous);
+            int e=surface_read(target->surface,offset+at,previous,n);
+            if (e) return e;
+            for (unsigned x=0; x<n/4;) {
+                uint32_t pixel; memcpy(&pixel,src+at+x*4,4);
+                if (previous[x]==pixel) { x++; continue; }
+                unsigned first=x++;
+                while (x<n/4) {
+                    memcpy(&pixel,src+at+x*4,4);
+                    if (previous[x]==pixel) break;
+                    x++;
+                }
+                e=surface_write(target->surface,offset+at+first*4,src+at+first*4,(x-first)*4);
+                if (e) return e;
+                changed=true;
+            }
+        }
+        return changed ? 0 : 1;
+    }
     /* Compare the existing shared surface, including text/VBE paths which
      * have page/band dirt rather than an exact indexed-plane row diff.
      * A small stack chunk avoids another retained VM frame or large stack.
@@ -310,7 +337,10 @@ static uint32_t present_events(struct present_request *r)
      * for 34 changed frames). A guest that stops flipping returns to the
      * store-driven wake after its flip hold (twice its last flip gap, one
      * refresh to DOSVM_FLIP_HOLD_MS; dosvm_vga.c flip_hold_ms). */
-    if (!v->fullscreen && !v->fullscreen_hold && deadline_passed(v->present_due_us / 1000u) &&
+    /* Text output is small and already diffed. A keystroke's changed cell
+     * must not wait behind the previous cursor frame's graphics deadline. */
+    bool text = !v->vbe_mode && v->video_geometry.text;
+    if (!v->fullscreen && !v->fullscreen_hold && (text || deadline_passed(v->present_due_us / 1000u)) &&
         (!v->video_presented || (!v->vbe_mode && v->video_geometry.text) || deadline_passed(v->video_due_us / 1000u)) &&
         (b->video_pending || !b->observed || (dosvm_present_store_wake(v, g_ticks) && b->changes != v->vga.changes) ||
          b->display != v->vga.display_changes ||

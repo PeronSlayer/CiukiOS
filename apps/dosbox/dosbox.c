@@ -504,6 +504,7 @@ out:
 }
 int main(int argc, char **argv)
 {
+    uint64_t entry_ms = now_ms();
 #ifdef __i386__
     /* fx-dosfull, as fx-acc1 for the desktop: every write() is its own
      * "[console]" line and newlib's unbuffered stderr wrote each fprintf
@@ -651,18 +652,16 @@ int main(int argc, char **argv)
     if (kernel_override && strcmp(kernel_override,"unified")) return 2;
     size_t len = strlen(name);
     if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 1;
-    int vm_surface=ciuki_surface_create(CIUKI_DOSVM_WIDTH, CIUKI_DOSVM_HEIGHT, CIUKI_SURFACE_XRGB8888);
-    if (vm_surface<0) { perror("dosbox: guest surface"); return 1; }
+    uint64_t profile_ms = now_ms();
+    int vm_surface=-1;
     int surface = ciuki_surface_create(CIUKI_DOSVM_WIDTH, CIUKI_DOSVM_HEIGHT, CIUKI_SURFACE_XRGB8888);
-    if (surface < 0) { close(vm_surface); perror("dosbox: surface"); return 1; }
+    if (surface < 0) { perror("dosbox: surface"); return 1; }
     struct ciuki_dosvm_command c;
     uint32_t id = 0, generation = 0, server = 0;
     uint32_t *pixels = ciuki_surface_map(surface, PROT_READ | PROT_WRITE);
-    uint32_t *guest=ciuki_surface_map(vm_surface,PROT_READ|PROT_WRITE);
-    if (pixels == (void *)-1 || !pixels || guest==(void *)-1 || !guest) { close(surface); close(vm_surface); return 1; }
-    dos_clip_init(channel,guest);
-    dos_clip_settings(typed);
-    dos_clip_modes((int)window.profile.quickedit,(int)window.profile.mouse_exclusive);
+    uint32_t *guest=NULL;
+    if (pixels == (void *)-1 || !pixels) { close(surface); return 1; }
+    uint64_t surface_ms = now_ms();
     dos_channel=channel;
     struct du_canvas canvas = {pixels, CIUKI_DOSVM_WIDTH, CIUKI_DOSVM_HEIGHT,
                               {0, 0, CIUKI_DOSVM_WIDTH, CIUKI_DOSVM_HEIGHT}};
@@ -694,6 +693,20 @@ int main(int argc, char **argv)
     desk_put32(m.data + 12, (uint32_t)len); memcpy(m.data + 16, name, len);
     m.fd_count = 1; m.fds[0] = surface;
     if (send_packet(channel, &m)) goto done;
+    /* Admit the visible window before allocating/mapping the private guest
+     * frame and loading clipboard preferences. These are not prerequisites
+     * for CREATE_WINDOW; both surfaces remain zeroed and independently owned. */
+    uint64_t window_ms = now_ms();
+    vm_surface=ciuki_surface_create(CIUKI_DOSVM_WIDTH,CIUKI_DOSVM_HEIGHT,CIUKI_SURFACE_XRGB8888);
+    if (vm_surface<0) goto done;
+    guest=ciuki_surface_map(vm_surface,PROT_READ|PROT_WRITE);
+    if (!guest || guest==(void *)-1) goto done;
+    dos_clip_init(channel,guest);
+    dos_clip_settings(typed);
+    dos_clip_modes((int)window.profile.quickedit,(int)window.profile.mouse_exclusive);
+    fprintf(stderr,"dosbox: startup profile_ms=%llu surface_ms=%llu window_ms=%llu guest_ms=%llu\n",
+            (unsigned long long)(profile_ms-entry_ms),(unsigned long long)(surface_ms-profile_ms),
+            (unsigned long long)(window_ms-surface_ms),(unsigned long long)(now_ms()-window_ms));
     if (session_answer(channel, 0, DESK_SESSION_AGREE)) goto done;   /* G3 registration */
     int configured = 0, focused = 0;
     /* fx-4b: after the desktop starts, the kernel checks the DOS system files
@@ -1011,7 +1024,10 @@ int main(int argc, char **argv)
         }
         /* Producer events and the VM's fractional VGA deadline determine
          * the frame rate. This timeout bounds input/lifecycle service only. */
-        command(&c,id,generation); c.wait.timeout_ms=CIUKI_DOSVM_WAIT_MAX_MS;
+        /* WAIT_PRESENT does not wait on our desktop channel. In a text
+         * window bound the time before draining a newly arrived key to
+         * half a VGA frame; graphics keeps its existing wait/cadence. */
+        command(&c,id,generation); c.wait.timeout_ms=(!fs_graphics && !fullscreen && !loading) ? 7u : CIUKI_DOSVM_WAIT_MAX_MS;
         if (ciuki_dosvm(CIUKI_DOSVM_WAIT_PRESENT,&c)) {
             if (errno==EINTR) continue;
             if (errno==ESRCH) break;
@@ -1254,6 +1270,7 @@ int main(int argc, char **argv)
                     uint64_t bands=c.presentation.bands[0]|((uint64_t)c.presentation.bands[1]<<32);
                     for (unsigned y=0;y<480;y++) if (bands&(1ull<<(y/8))) source_rows[y/32]|=1u<<(y%32);
                 }
+                window.text_diff=!fs_graphics;
                 db_paint_rows(&window,&canvas,text_source(id,generation,guest),full ? NULL : source_rows,damage_rows);
                 if (full) for (unsigned y=0;y<480;y++) damage_rows[y/32]|=1u<<(y%32);
                 int sent=0;
@@ -1310,7 +1327,8 @@ done:
     pipe_report(channel);
     if (pipe_mode) result = pipe_status>=0 ? (pipe_status&255) : 255;
     desk_message(&m, DESK_CLOSE, 4); send_packet(channel, &m);
-    close(vm_surface); close(surface); close(channel);
+    if (vm_surface>=0) close(vm_surface);
+    close(surface); close(channel);
     return result;
 abandon:
     /* Closed while CREATE runs: leave now. Process exit ends the worker's

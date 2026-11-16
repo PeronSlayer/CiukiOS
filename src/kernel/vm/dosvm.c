@@ -1656,7 +1656,15 @@ static bool idle_poll_return(struct dosvm *v, const struct v86_frame *f)
         v->idle.depth = i;
         if (!(f->tf.eflags & V86_ZF)) { v->idle.polls = 0; return false; }
         if (!idle_safe(v)) return false;
-        if (v->idle.poll_tick != g_ticks) { v->idle.poll_tick = g_ticks; v->idle.polls = 0; }
+        /* A windowed command interpreter may take more than a host tick
+         * between peeks under desktop load. Count its consecutive empty
+         * returns across that interval; games retain the per-tick heuristic
+         * and all configured sensitivity thresholds remain unchanged. */
+        bool prompt = v->info.dos_ready && v->window_input && !v->fullscreen && !v->dpmi.active &&
+                      !v->vbe_mode && !(v->vga.gc[6] & 1) &&
+                      !v->exec_pending && !v->exec_overflow;
+        if (g_ticks - v->idle.poll_tick > (prompt ? 55u : 0u)) v->idle.polls = 0;
+        v->idle.poll_tick = g_ticks;
         unsigned threshold=v->window_idle ? 1u+(101u-v->window_idle)*15u/100u : DOSVM_IDLE_POLLS;
         if (++v->idle.polls >= threshold) {
             v->idle.polls = 0;

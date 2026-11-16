@@ -111,10 +111,12 @@ static void test_idle_keyboard(void)
     cur.tf.eax = 0; rom_int(v, 0x16);
     CHECK((uint16_t)cur.tf.eax == 0x3062 && !v->key_count && v->idle.blocks == 1);
     /* Sparse empty peeks, separated by host ticks, never cross threshold. */
+    v->exec_pending = 1; /* a running program retains the original heuristic */
     for (unsigned i = 0; i < DOSVM_IDLE_POLLS + 2; i++) {
         g_ticks++; cur.tf.eax = 0x0100; rom_int(v, 0x16);
     }
     CHECK(v->idle.blocks == 1);
+    v->exec_pending = 0;
     /* A hooked keyboard ISR's final ZF is observed at its caller's return,
      * without replacing the guest vector with the synthetic BIOS. */
     uint16_t hook[] = {0, IRET_SEG}; CHECK(!dosvm_write(v, 0x16 * 4, hook, sizeof(hook)));

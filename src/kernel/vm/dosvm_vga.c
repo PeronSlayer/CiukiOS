@@ -1583,9 +1583,28 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
     }
     uint8_t bands[DOSVM_VIDEO_HEIGHT / DOSVM_VIDEO_BAND] = {0};
     uint8_t dirty_rows[DOSVM_VIDEO_HEIGHT] = {0};
+    /* Text shares the retained index rows with the graphics fast paths.
+     * Compare actual dots before RGB conversion. Cursor-register writes
+     * advance display_changes, but only the old/new cursor cells differ;
+     * page dirt, repeated stores and an unused font edit need no repaint.
+     * A palette change still converts equal indexes to their new RGB. */
+    bool text_cached = g.text && v->video_presented && v->video_geometry.text && !borders;
     if (supported) for (unsigned y = 0; y < g.height; y++) {
         if (!(y & 3)) kpreempt_point();
         unsigned band = y / DOSVM_VIDEO_BAND;
+        if (g.text) {
+            if (!full && !cvga_row_reads_dirty(scan, y, v->video_taken) &&
+                !((phase ^ v->video_phase) && cvga_row_phase_sensitive(scan, y))) continue;
+            if (cvga_render_row8(scan, y, v->video_row, sizeof(v->video_row), phase) != g.width) {
+                v->video_presented = false;
+                return 0;
+            }
+            if (!text_cached || palette_changed || memcmp(v->video_indexes[y], v->video_row, g.width)) {
+                memcpy(v->video_indexes[y], v->video_row, g.width);
+                dirty_rows[y] = 1;
+            }
+            continue;
+        }
         if ((indexed || !bands[band]) && (full || layout || (v->video_chain4 ?
             cvga_chain4_dirty(v->video_row_base[y], v->video_row_pan[y], g.width, v->video_taken) ||
             (linear && video_linear_damaged((v->video_row_base[y] + v->video_row_pan[y]) & 0xffffu,
@@ -1619,7 +1638,7 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
             v->info.state >= DOSVM_STOPPING) { restart = true; break; }
         bool inside = supported && y >= top && y < top + height;
         unsigned source = inside ? (y - top) / scale : 0;
-        bool dirty = inside ? (indexed ? dirty_rows[source] : full || bands[source / DOSVM_VIDEO_BAND]) : borders;
+        bool dirty = inside ? (indexed || g.text ? dirty_rows[source] : full || bands[source / DOSVM_VIDEO_BAND]) : borders;
         if (!dirty) continue;
         if (!inside) memset(v->video_pixels, 0, sizeof(v->video_pixels));
         else if (source != rendered) {
@@ -1630,7 +1649,9 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
             if (left + width < DOSVM_VIDEO_WIDTH)
                 memset(v->video_pixels + left + width, 0,
                        (DOSVM_VIDEO_WIDTH - left - width) * sizeof(uint32_t));
-            if (linear && !g.blank) {
+            if (g.text) {
+                memcpy(v->video_row, v->video_indexes[source], g.width);
+            } else if (linear && !g.blank) {
                 video_linear_row32(v, source, g.width, scale, v->video_lut, v->video_pixels + left);
                 v->perf.linear_direct++;
             } else if (v->video_chain4 && !g.blank) {
