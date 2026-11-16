@@ -91,7 +91,9 @@ void desk_recovery_start(struct desktop *d)
         notice(_("Automatic Skip Driver"), text, DU_DLG_ICON_WARNING, 1);
     }
     /* fx-notify: CiukiOS Update's state at this start, read once (no polling). */
-    struct ciuki_update_job update;
+    /* Static: the job record grew with fx-updateux and the desktop's start
+     * runs once on its own thread; the 4 KiB frame limit stays intact. */
+    static struct ciuki_update_job update;
     memset(&update, 0, sizeof(update)); update.action = CIUKI_UPDATE_STATUS;
     if (!d->terminal_shell && !ciuki_update(&update)) update_pending = desk_update_notice(&update, &update_notice);
     /* sec-sysvc2: the at-start ScanDisk reports go to SCANDISK.LOG as a
