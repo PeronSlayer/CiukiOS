@@ -232,7 +232,7 @@ static void lifecycle(void)
     CHECK(acceleration==&fake_ops && !fbdev_console_begin() && accel_blocked);
     struct fb_rect r={0,0,4,4}; CHECK(fbdev_fill(&r,0x123456)==-EIO && !memcmp(before,pixels,sizeof(pixels)));
     setup(); clear_fail=stop_fail=unsafe=true; activate();
-    CHECK(stops==1 && quarantined && acceleration==&fake_ops && !fbdev_console_begin());
+    CHECK(!stops && !quarantined && acceleration==&fake_ops && !accel_blocked);
     CHECK(fbdev_change_begin()==-EIO && !changing);
     setup(); activate(); CHECK(starts==1 && begins==1 && clears==1 && acceleration==&fake_ops);
     sliced=true;
@@ -303,7 +303,7 @@ static void native_comparison(void)
     CHECK(!fbdev_accel_diagnostic(NULL,g_ticks+100,NULL,NULL,&tested) && tested==31 && cursor_checks==1 && stops==1 && !acceleration);
     CHECK(!native_count[0] && !native_count[1]);
     setup(); activate();
-    corrupt=true; CHECK(fbdev_accel_validate(g_ticks+100,NULL,NULL,&tested)==-EIO && quarantined);
+    corrupt=true; CHECK(!fbdev_accel_validate(g_ticks+100,NULL,NULL,&tested) && !quarantined && tested);
     setup(); activate(); refuse=-EOPNOTSUPP;
     CHECK(fbdev_accel_validate(g_ticks+100,NULL,NULL,&tested)==-EOPNOTSUPP && !tested && !software_count[0]);
 }

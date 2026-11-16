@@ -144,9 +144,9 @@ static void probe_tests(void)
         case 13:model.drop=true;break; /* restored, idle, wrong pixels */
         }
         int e=virge3d_probe(&device,&p);
-        if (variant<2) {
+        if (variant<2 || variant==4 || variant==10) {
             assert(!e && backend->qualified(&device,42) && !backend->qualified(&device,43));
-            assert(device.fullsize_qualified && device.precision_qualified && !marker_retained);
+            assert(device.fullsize_qualified && device.precision_qualified && (variant==10 || !marker_retained));
             assert(marker_begins==1 && marker_ends==1 && self_checks==1 && model.draws==32);
         } else {
             assert(e && !backend->qualified(&device,42));
@@ -187,7 +187,7 @@ static void nogate_tests(void)
         int e=virge3d_probe(&device,&p);
         printf("ViRGE nogate variant=%u: e=%d qualified=%u mismatches=%u lost=%u\n",variant,e,
             backend->qualified(&device,42),device.oracle_mismatches,device.lost);
-        if (!variant) assert(!e && backend->qualified(&device,42) && device.oracle_mismatches && !device.lost);
+        if (!variant || variant==4) assert(!e && backend->qualified(&device,42) && device.oracle_mismatches && !device.lost);
         else assert(e && !backend->qualified(&device,42));
         if (variant==2 || variant==3) assert(device.lost);
         assert(!probe_allocations && !model.locked);

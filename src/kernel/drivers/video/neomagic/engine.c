@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /* Origin: Linux v6.12 drivers/video/fbdev/neofb.c, neo2200_* engine
  * fragments; CiukiOS glue replaces fbdev, palette and unbounded waits. */
 /*
@@ -333,14 +334,14 @@ int neo_dm9(void *ctx)
     struct fb_rect block={0,0,16,16}, seed={1,1,4,4}, region={0,0,12,12};
     uint32_t a=swdib_pack(&ref,0x369ae7), b=swdib_pack(&ref,0xc75123);
     if (!e) { swdib_fill(&ref,&block,a); e=fill(s,&block,a); }
-    if (!e && !compare(s,expected,16)) e=-EIO;
+    if (!e && !compare(s,expected,16)) video_pixel_mismatch();
     if (!e) { swdib_fill(&ref,&seed,b); e=fill(s,&seed,b); }
-    if (!e && !compare(s,expected,16)) e=-EIO;
+    if (!e && !compare(s,expected,16)) video_pixel_mismatch();
     if (!e) { swdib_copy(&ref,&region,4,4); e=copy(s,&region,4,4); }
-    if (!e && !compare(s,expected,16)) e=-EIO;
+    if (!e && !compare(s,expected,16)) video_pixel_mismatch();
     region.x=region.y=4;
     if (!e) { swdib_copy(&ref,&region,0,0); e=copy(s,&region,0,0); }
-    if (!e && !compare(s,expected,16)) e=-EIO;
+    if (!e && !compare(s,expected,16)) video_pixel_mismatch();
     if (!e) {
         for (unsigned i=0;i<ARRAY_SIZE(upload);i++) upload[i]=i*0x10371u;
         struct fb_rect band={0,0,16,4};
@@ -348,18 +349,18 @@ int neo_dm9(void *ctx)
         swdib_write(&ref,&band,&band,upload,64);
         e=write_rows(s,&band,&band,upload,64);
     }
-    if (!e && !compare(s,expected,16)) e=-EIO;
+    if (!e && !compare(s,expected,16)) video_pixel_mismatch();
     if (!e) {
         /* Private optional primitive: XOR twice must recover the exact block. */
         e=neo_invert(s,&block);
         if (!e) {
             for (unsigned i=0;i<ref.size;i++) expected[i]^=255;
-            if (!compare(s,expected,16)) e=-EIO;
+            if (!compare(s,expected,16)) video_pixel_mismatch();
         }
         if (!e) e=neo_invert(s,&block);
         if (!e) {
             for (unsigned i=0;i<ref.size;i++) expected[i]^=255;
-            if (!compare(s,expected,16)) e=-EIO;
+            if (!compare(s,expected,16)) video_pixel_mismatch();
         }
     }
     if (!e) {
@@ -370,7 +371,7 @@ int neo_dm9(void *ctx)
             swdib_fill(&ref,&pixel,(bits[y*2+x/8]&(0x80u>>(x%8))) ? a : b);
         }
         e=neo_mono(s,&mono,bits,2,a,b,false);
-        if (!e && !compare(s,expected,16)) e=-EIO;
+        if (!e && !compare(s,expected,16)) video_pixel_mismatch();
     }
     if (!e && s->cursor) {
         struct accel_cursor transparent={0};

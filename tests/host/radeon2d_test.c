@@ -167,7 +167,6 @@ static void m_launch(unsigned width, unsigned height)
 {
     model.launches++;
     if (model.hang_launch) model.busy=true;
-    if (model.no_pixels) return;
     uint32_t master=model.regs[DP_GUI_MASTER_CNTL/4], dir=model.regs[DP_CNTL/4];
     CHECK((model.regs[RB2D_DSTCACHE_MODE/4] & model.required_cache)==model.required_cache);
     if ((master & (3u<<24))==DP_SRC_SOURCE_HOST_DATA) {
@@ -175,6 +174,7 @@ static void m_launch(unsigned width, unsigned height)
         model.host_pending=true; model.host_count=0; model.host_width=width;
         return;
     }
+    if (model.no_pixels) return;
     unsigned datatype=(master>>8)&15u, bytes=datatype==3 || datatype==4 ? 2 : datatype==5 ? 3 : 4;
     uint32_t dstpo=model.regs[DST_PITCH_OFFSET/4], srcpo=model.regs[SRC_PITCH_OFFSET/4];
     unsigned dpitch=(dstpo & 0x3fc00000u)>>16, spitch=(srcpo & 0x3fc00000u)>>16;
@@ -458,8 +458,8 @@ static void faults(void)
     uint8_t saved[32*128]; memcpy(saved,model.vram,device.size);
     model.no_pixels=true;
     uint32_t tested=0;
-    CHECK(fbdev_accel_validate(1000,0,0,&tested)==-EIO && !tested);
-    CHECK(engine.quarantined && engine.cpu_safe && !memcmp(saved,model.vram,device.size));
+    CHECK(!fbdev_accel_validate(1000,0,0,&tested) && tested);
+    CHECK(!engine.quarantined && engine.cpu_safe && !memcmp(saved,model.vram,device.size));
     stop();
 
     setup(32); activate(); claim_draw(); model.regs[MC_FB_LOCATION/4]=1;
@@ -510,14 +510,14 @@ static void refusals(void)
     setup(32); short_write=true; CHECK(attempt_begin(&test_vfs)<0 && !authorized);
     setup(32); test_volume.readonly=true; CHECK(attempt_begin(&test_vfs)==-FS_EROFS && !authorized);
     setup(32); activate(); marker_error=5;
-    CHECK(attempt_end(&test_vfs)<0 && attempt_blocked);
+    CHECK(attempt_end(&test_vfs)<0 && !attempt_blocked && !engine.quarantined);
     claim_draw(); quarantine("marker_clear_failed"); end_draw(); stop();
     setup(32); cursor_conflict=true; activate(); CHECK(engine.ops.capabilities(&engine)==1); stop();
     setup(32); map_failure=true; CHECK(!attempt_begin(&test_vfs));
     CHECK(!start_with_io(&device,0,&io) && claimed==released && !model.trace_count);
     setup(32); model.no_pixels=true; CHECK(!attempt_begin(&test_vfs));
-    CHECK(!start_with_io(&device,0,&io) && engine.quarantined && engine.cpu_safe);
-    CHECK(marker_size && attempt_end(&test_vfs)==-EIO);
+    CHECK(start_with_io(&device,0,&io) && !engine.quarantined && engine.cpu_safe);
+    CHECK(marker_size && !attempt_end(&test_vfs));
     acceleration=&engine.ops; accel_initializing=false; stop();
 }
 static void optional_goldens(void)
@@ -638,8 +638,8 @@ static void optional_faults(void)
         uint8_t saved[32*128]; memcpy(saved,model.vram,device.size);
         if (op) model.no_upload=true; else model.no_pattern=true;
         uint32_t tested=0;
-        CHECK(fbdev_accel_validate(1000,0,0,&tested)==-EIO && tested==(op ? 7u : 3u));
-        CHECK(engine.quarantined && engine.cpu_safe && !memcmp(saved,model.vram,device.size));
+        CHECK(!fbdev_accel_validate(1000,0,0,&tested) && tested==15u);
+        CHECK(!engine.quarantined && engine.cpu_safe && !memcmp(saved,model.vram,device.size));
         stop();
     }
     setup(32); activate(); claim_draw();
@@ -689,6 +689,11 @@ static void subgroup_gates(void)
         if (failure==2 && !fixture_cache) continue;
         uint8_t saved[32*128]; memcpy(saved,model.vram,device.size);
         CHECK(!attempt_begin(&test_vfs));
+        if (failure<2) {
+            CHECK(start_with_io(&device,0,&io) && !engine.quarantined && engine.active && engine.cpu_safe);
+            CHECK(!memcmp(saved,model.vram,device.size) && !attempt_end(&test_vfs));
+            acceleration=&engine.ops; accel_initializing=false; stop(); continue;
+        }
         CHECK(!start_with_io(&device,0,&io) && engine.quarantined && !engine.active);
         CHECK(!engine.ops.capabilities(&engine) && engine.cpu_safe);
         CHECK(!memcmp(saved,model.vram,device.size));

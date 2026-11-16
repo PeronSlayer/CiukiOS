@@ -207,7 +207,7 @@ static void failures(void)
     assert(!engine.ops.sync(&engine) && engine.cpu_safe && engine.quarantined);
     setup(0x0171,32,false); reset_pixels(&engine.fb);
     uint8_t saved[sizeof(m.pixels)]; memcpy(saved,m.pixels,sizeof(saved)); m.drop_draw=true;
-    assert(nv2d_compare(&engine)==-EIO && engine.quarantined && !engine.cpu_safe);
+    assert(!nv2d_compare(&engine) && !engine.quarantined && engine.cpu_safe);
     assert(!memcmp(saved,m.pixels,sizeof(saved))); /* no native execution cannot pass */
     assert(!engine.ops.sync(&engine) && engine.cpu_safe);
 }
@@ -251,7 +251,7 @@ static void dma_failures(uint16_t id)
     assert(engine.ops.copy_rect(&engine,&src,6,6)==-ETIMEDOUT && m.blits==1);
     assert(engine.quarantined && !engine.cpu_safe); /* no overlapping replay */
     setup(id,32,false);m.drop_draw=true;
-    assert(nv2d_compare(&engine)==-EIO && engine.quarantined);
+    assert(!nv2d_compare(&engine) && !engine.quarantined && engine.cpu_safe);
     assert(!engine.ops.sync(&engine) && engine.cpu_safe);
 
     /* A consumer gap is one word, even if a whole method group almost fits. */

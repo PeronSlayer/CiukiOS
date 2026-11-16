@@ -20,6 +20,7 @@ static struct fb_device fb3={.width=1024,.height=768,.pitch=4096,.size=3145728,
 static struct radeon_engine engine3;
 static const struct radeon_group_info group3={"R100",RADEON_RECT,0};
 static struct resource claims3[1];
+static unsigned marker_notes3, engine_reads3;
 static unsigned variant3, claimed3, released3, quarantined3, locked3, stores3, packets3, logs3;
 static bool prepared3;
 static void *allocations3[32];
@@ -32,9 +33,10 @@ void klog(const char *fmt,...)
     assert(!locked3); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
     bgqual_observe(line);
+    if (strstr(line,"[3d] diagnostic ")) marker_notes3++;
     if (strstr(line,"[3d] probe result=")) strcpy(result3,line);
     if (getenv("CIUKI_TEST_TRACE")) fprintf(stderr,"%s\n",line);
-    assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") || strstr(line,"[accel] retry "));
+    assert(strstr(line,"[3d] probe") || strstr(line,"[3d] fullsize") || strstr(line,"[3d] precision") || strstr(line,"[accel] retry ") || strstr(line,"[3d] diagnostic "));
 }
 static void *backing_alloc3(size_t bytes)
 {
@@ -126,14 +128,14 @@ int fbdev_render3d_prepare(uint32_t generation)
 void fbdev_render3d_prepared(void) { assert(!locked3 && prepared3); prepared3=false; }
 int fbdev_render3d_enter(uint32_t generation)
 {
-    assert(!locked3 && prepared3 && generation==42 && size_of(THREE_KEY)==14 && !opened && !table_open);
+    assert(!locked3 && prepared3 && generation==42 && !opened && !table_open);
     if (variant3==6) return -EBUSY;
     locked3=1; return 0;
 }
 void fbdev_render3d_leave(void) { assert(locked3); locked3=0; }
 static uint32_t read_engine3(void *ctx,uint32_t reg)
 {
-    (void)ctx;(void)reg;assert(locked3 && size_of(THREE_KEY)==14 && !opened && !table_open);
+    (void)ctx;(void)reg;engine_reads3++;assert(locked3 && !opened && !table_open);
     /* fx-3dquar variant 10: a readable, idle register file (64 free FIFO
      * entries, caches idle) that draws nothing: the minimum completes and
      * restores, then its pixels differ. */
@@ -186,6 +188,12 @@ int main(int argc,char **argv)
     bgqual_drain(radeon3d_desktop_presented,42);
     unsigned previous_logs=logs3; radeon3d_boot_diagnostic(&engine3,&fb3); assert(logs3==previous_logs);
     assert(!locked3 && !prepared3 && !engine3.render3d_qualified);
+    if (variant3==2 || variant3==5 || variant3==11 || variant3==14) {
+        assert(marker_notes3 && engine_reads3 && claimed3==1);
+        assert(!strstr(result3,"reason=marker_clear") && !strstr(result3,"reason=retained_marker"));
+        for (unsigned i=0;i<allocations_count3;i++) free(allocations3[i]);
+        puts("PASS marker persistence is diagnostic; the GPU result decides admission"); return 0;
+    }
     if (claimed3) assert(reserves3==1);
     assert(!packets3); /* every variant stops before the first vertex command */
     if (bgqual_test) {

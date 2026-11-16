@@ -1,5 +1,10 @@
 # Savage physical qualification handoff
 
+Current admission policy: [fx-3dgate](fx-3dgate.md). The original protocol
+below predates functional admission: its pixel/precision thresholds and marker
+state are now diagnostics. The inspector accepts trusted-target records and
+continues to validate provenance, functional completion and real faults.
+
 Directive: [fx-beta-savage-qual](../directives/fx-beta-savage-qual.md).
 Research checked on 2026-11-03. Qualification remains **open**: the available
 T23 evidence is the pre-repair minimum failure described in

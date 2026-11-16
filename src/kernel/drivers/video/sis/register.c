@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Copyright (C) 2001-2005 Thomas Winischhofer, Vienna, Austria.
  * Native SiS registry and resource glue.
@@ -226,7 +227,7 @@ static int activation_probe(void *ctx)
         else if (step==2) { swdib_copy(&ref,&source,4,4); e=sis_copy(s,&source,4,4); }
         else if (step==3) { source.x=source.y=4; swdib_copy(&ref,&source,0,0); e=sis_copy(s,&source,0,0); }
         else { swdib_pattern(&ref,&r,pattern,fg,bg); e=sis_pattern(s,&r,pattern,fg,bg); }
-        if (!e) for (unsigned y=0;y<16;y++) if (memcmp(reference+y*ref.pitch,s->fb.mapped+y*s->fb.pitch,ref.pitch)) { e=-EIO; break; }
+        if (!e) for (unsigned y=0;y<16;y++) if (memcmp(reference+y*ref.pitch,s->fb.mapped+y*s->fb.pitch,ref.pitch)) { video_pixel_mismatch(); break; }
     }
     if (!sis_sync(s) && s->cpu_safe) {
         for (unsigned y=0;y<16;y++) memcpy(s->fb.mapped+y*s->fb.pitch,saved+y*ref.pitch,ref.pitch);

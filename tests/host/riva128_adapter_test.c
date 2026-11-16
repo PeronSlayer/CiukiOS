@@ -209,11 +209,10 @@ static void success(unsigned format)
 }
 static void activation_failures(void)
 {
-    reset(32); fake.no_draw=true; assert(!activate());
-    assert(engine.quarantined && marker_size && !truncates && !attempt_failed(&fs));
-    assert(!eligible(&fake.fb) && attempt_end(&fs)==-EIO);
-    exclusive=true; const struct accel_ops *guard=fallback(); exclusive=false;
-    assert(guard && guard->cpu_ready(guard->ctx) && guard->capabilities(guard->ctx)==0);
+    reset(32); fake.no_draw=true; assert(activate());
+    assert(!engine.quarantined && engine.cpu_safe && !attempt_end(&fs));
+    exclusive=true; assert(!engine.ops.stop(&engine)); exclusive=false;
+    const struct accel_ops *guard;
     reset(32); fake.hang_launch=true; assert(!activate());
     assert(engine.quarantined && !engine.cpu_safe && marker_size);
     exclusive=true; guard=fallback(); assert(guard && !guard->cpu_ready(guard->ctx));

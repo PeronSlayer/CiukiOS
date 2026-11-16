@@ -7,6 +7,14 @@
 #define R3D_PROBE_TOTAL_US 5000000u
 #define R3D_PROBE_GATE_US 1500000u
 #define R3D_PROBE_MARKER_US 250000u
+/* Strict comparisons are used by host oracle fixtures only. Production
+ * admission relies on command completion, containment and restoration. */
+static inline int r3d_probe_oracle(bool strict,unsigned *mismatches,int error)
+{
+    if (strict) return error;
+    (*mismatches)++;
+    return 0;
+}
 struct render3d_qualification {
     uint64_t (*now)(void *);
     void (*yield)(void *);

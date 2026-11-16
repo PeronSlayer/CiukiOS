@@ -45,7 +45,7 @@ static int resources(struct probe *p,struct i8103d_device *d,const struct render
 static int compare(struct probe *p,struct i8103d_device *d,bool oracle)
 {
     /* fx-trust-hw: reference differences decide only when oracle is set
-     * (Q1, or the gate); otherwise they are counted. The R3D_COPY target is
+     * (host oracle fixtures); otherwise they are counted. The R3D_COPY target is
      * a CPU copy here (i8103d_runtime.c), not an engine check. */
     for (unsigned i=0;i<4;i++) if (i!=2) {
         unsigned n=p->hw[i].width*p->hw[i].height;
@@ -169,7 +169,7 @@ int i8103d_probe(struct i8103d_device *d,const struct render3d_host *host)
                 else if (e) { d->unproved=d->dirty!=0; i8103d_fault(d,false); }
                 i8103d_backend()->leave(d);
             }
-            if (!e) { e=compare(p,d,!pass || i8103d_precision_gate); if (e) i8103d_fault(d,false); }
+            if (!e) { e=compare(p,d,i8103d_precision_gate); if (e) i8103d_fault(d,false); }
             if (host->yield) host->yield(host->ctx);
         }
         for (unsigned i=0;i<R3D_REFS;i++) {

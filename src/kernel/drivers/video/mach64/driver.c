@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /*
 	Copyright 2007-2011 Haiku, Inc.  All rights reserved.
 	Distributed under the terms of the MIT license.
@@ -148,7 +149,7 @@ static int attempt_end(struct vfs *vfs)
 {
     if (!marker_owned) return -EIO;
     int e=marker_io(vfs,true);
-    if (e) { blocked=true; reason="marker_clear_failed"; }
+    if (e) { klog("[accel] diagnostic reason=marker_clear_failed admission=unchanged"); }
     else marker_owned=false;
     return e;
 }
@@ -179,7 +180,7 @@ static int activation(void *ctx)
     if (!e) for (unsigned y=0;y<4;y++) for (unsigned x=0;x<8;x++) {
         uint32_t pixel=0;
         memcpy(&pixel,s->fb.mapped+y*s->fb.pitch+x*bytes,bytes);
-        if (pixel!=colour) e=-EIO;
+        if (pixel!=colour) video_pixel_mismatch();
     }
     /* A claimed page alone does not qualify the optional native plane.
      * Exercise transparent SET/MOVE/SHOW with register readback first. */

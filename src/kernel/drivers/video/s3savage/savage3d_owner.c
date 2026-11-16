@@ -18,6 +18,8 @@ static uint32_t linear_capacity;
 static int claims[2]={-1,-1};
 static gen_t generations[2];
 static bool reported, marker_fresh, marker_retained, marker_unknown;
+static bool functional_seen;
+static bool fault_reported;
 static bool cache_borrowed, stopping, probe_active, revalidation_pending, cache_return_pending;
 static uint32_t scheduled_generation;
 static uint64_t runtime_triangles, runtime_copies, runtime_scanouts;
@@ -35,6 +37,13 @@ static struct target_result {
     bool full, perspective, depth24, color565;
     uint32_t sample_delta, filter_bits;
 } targets[3];
+static bool same_layout(const struct savage2d *engine,const struct fb_device *fb,const struct pci_func *pci)
+{
+    return layout_key.valid && engine && fb && pci && layout_key.vendor==pci->vendor &&
+        layout_key.id==pci->device && layout_key.revision==pci->revision && layout_key.lfb==fb->phys &&
+        layout_key.alias==(pci->bar[2]&~15u) && layout_key.vram==g_boot.display.vram_bytes &&
+        layout_key.cursor==engine->cursor_offset;
+}
 static void save_target(unsigned i)
 {
     targets[i]=(struct target_result){device.mode_width,device.mode_height,
@@ -674,8 +683,9 @@ static void log_registers(const struct pci_func *pci)
     for (unsigned i=0;i<3;i++) {
         const struct savage3d_probe_result *s=&v->results[i];
         if (s->valid)
-            klog("[3d] probe phase=minimum_result round=%u color=%08x copy=%08x z=%u edge=%08x outside=%08x outside_z=%u failures=%02x",
-                i+1,s->color,s->copy,s->depth,s->edge,s->outside_color,s->outside_depth,s->failures);
+            klog("[3d] probe phase=minimum_result round=%u color=%08x copy=%08x z=%u edge=%08x outside=%08x outside_z=%u failures=%02x oracle=%s",
+                i+1,s->color,s->copy,s->depth,s->edge,s->outside_color,s->outside_depth,s->failures,
+                savage3d_precision_gate ? "host_gate" : "diagnostic");
     }
     if (v->minimum_read) {
         klog("[3d] probe phase=minimum_pixels color=%08x copy=%08x depth=%u second=%08x outside=%08x outside_depth=%u",
@@ -723,6 +733,9 @@ static void log_registers(const struct pci_func *pci)
 }
 int savage3d_owner_prepare(uint32_t generation)
 {
+    if (device.lost || device.ge_pending || refused_boot || state_unreadable) return -ENODEV;
+    if (device.qualified && !device.lost && !probe_active && generation==device.generation &&
+        device.engine->active && !device.engine->quarantined) return 0;
     /* Queries precede GL format selection. Wait on the client, outside the
      * display worker's wire deadline; never return a transient software cap
      * merely because the boot worker has not run yet. Frozen clocks are
@@ -731,9 +744,12 @@ int savage3d_owner_prepare(uint32_t generation)
         const struct fb_device *fb=fbdev_get();
         if (fb && fb->generation==generation) savage3d_boot_diagnostic(pending_engine,fb);
     }
-    if (probe_task && ((!__atomic_load_n(&probe_finished,__ATOMIC_ACQUIRE) &&
+    if (probe_task && !(layout_key.valid && __atomic_load_n(&probe_ready,__ATOMIC_ACQUIRE)) &&
+        ((!__atomic_load_n(&probe_finished,__ATOMIC_ACQUIRE) &&
         !(__atomic_load_n(&probe_ready,__ATOMIC_ACQUIRE) && generation==pending_fb.generation)) ||
         (!layout_key.valid && generation!=pending_fb.generation))) {
+        /* A fault recovery is background work, never a game-start wait. */
+        if (functional_seen) return -EAGAIN;
         uint64_t started=probe_now();
         unsigned tries=0;
         bool done=false;
@@ -770,10 +786,10 @@ int savage3d_owner_prepare(uint32_t generation)
         if (!done) client_wait_timeout=true;
         if (!done) return -ETIMEDOUT;
     }
-    if (layout_key.valid && generation!=device.generation && !revalidation_pending && !probe_active) {
+    if (layout_key.valid && (generation!=device.generation || !device.qualified) && !revalidation_pending && !probe_active) {
         /* The full-screen lease can reach GL before the new mode's 2D
          * marker worker or first presentation. Wait without presenter for
-         * that activation, then nominate the cached short check ourselves. */
+         * that activation, then nominate the cached resource rebind ourselves. */
         uint64_t started=probe_now(),until=started+SAVAGE3D_MODE_READY_US;
         int ready=-EBUSY;
         for (unsigned tries=0;tries<SAVAGE3D_MODE_READY_US/1000 && ready==-EBUSY;tries++) {
@@ -793,11 +809,40 @@ int savage3d_owner_prepare(uint32_t generation)
     }
     if (revalidation_pending && generation==pending_fb.generation && !probe_active) {
         revalidation_pending=false;
-        qualification();
+        /* fx-3dgate: mode/lease generations revoke resources, not functional
+         * evidence. Rebind the heap under the owner's pin; no raster probe,
+         * readback, marker I/O or scratch allocation on a game start. Real
+         * hangs invalidate admission in the backend's fault/reset path. */
+        if (!pending_engine->active || pending_engine->quarantined ||
+            !pending_engine->cpu_safe || pending_engine->event_pending ||
+            device.lost || pending_regs.valid) return -ENODEV;
+        int e=fbdev_render3d_prepare(generation);
+        if (e) { revalidation_pending=true; return e; }
+        device.generation=generation; device.engine=pending_engine;
+        e=cache_transfer(true);
+        struct render3d_extent heap={0}; uint32_t required=0,free_bytes=0,largest=0;
+        if (!e) e=savage3d_mode_heap(pending_engine,&pending_fb,g_boot.display.vram_bytes,&heap,&required);
+        if (!e) e=available_heap(&pending_fb,&heap,&free_bytes,&largest);
+        if (!e && largest<required) e=-ENOMEM;
+        if (cache_borrowed) {
+            int returned=cache_transfer(false);
+            if (!e) e=returned;
+        }
+        if (!e) {
+            device.heap=heap; device.texture_bytes=SAVAGE3D_TEXTURE_MIN;
+            select_target(&pending_fb);
+            device.qualified=pending_engine->render3d_qualified=true;
+            last_report.qualified=true; last_report.error=0;
+            last_report.result="qualified"; last_report.reason="functional_cache";
+            klog("[3d] admission source=functional_cache generation=%u width=%u height=%u probe=skipped hardware=1",
+                generation,pending_fb.width,pending_fb.height);
+        } else revalidation_pending=true;
+        fbdev_render3d_prepared();
+        if (e) return e;
     }
     /* A qualification still finishing (marker clear, claim/cache return)
      * admits nothing yet; the native refresh attaches once it is done. */
-    if (!device.qualified || marker_fresh || probe_active || device.lost || generation!=device.generation) return -ENODEV;
+    if (!device.qualified || probe_active || device.lost || generation!=device.generation) return -ENODEV;
     return 0;
 }
 int savage3d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
@@ -1128,8 +1173,13 @@ static void qualification(void)
         e=probe_marker(pci,false,&previous,0);
         marker_retained=previous;
         marker_unknown=e && !previous; /* failed commit/close may have left BEGIN */
-        if (previous) e=-EACCES;
-        marker_fresh=!e; reason=previous ? "retained_marker" : "marker_begin";
+        marker_fresh=!e && !previous; reason=previous ? "retained_marker" : "marker_begin";
+        /* An incomplete filesystem transaction is not a device fault. */
+        if (e || previous) {
+            klog("[3d] diagnostic reason=%s error=%d marker=%s admission=unchanged",
+                reason,e,previous ? "retained" : "unknown");
+            if (e!=-ECANCELED) e=0;
+        }
     }
     if (!e) {
         e=probe_checkpoint(0);
@@ -1244,6 +1294,7 @@ static void qualification(void)
      * again only after the 2D recovery re-initialised the engine and the
      * cached short check re-validated the minimum on it. */
     bool requalify=!e && device.optional_hang && !device.lost && !device.refused;
+    if (requalify) functional_seen=true;
     if (requalify) { e=-EAGAIN; reason=device.ge_pending ? "engine_hang_ge" : "engine_hang_reset"; }
     if (probe_cancelled) { e=-EINTR; reason="mode_change"; layout_key.valid=false; }
     if (budget_reason) { e=-ETIMEDOUT; reason=budget_reason; }
@@ -1268,7 +1319,7 @@ static void qualification(void)
         int clear=probe_marker(pci,true,0,0);
         if (!clear) marker_fresh=false;
         else if (background_run && marker_retryable(clear)) clear_pending=clear;
-        else { e=clear; reason="marker_clear"; }
+        else klog("[3d] diagnostic reason=marker_clear error=%d marker=retained admission=unchanged",clear);
         if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=
             device.depth24_qualified=device.color565_qualified=false;
     }
@@ -1280,7 +1331,7 @@ static void qualification(void)
             scratch->contexts[0].hardware=true;
         } else { (void)render3d_close(scratch); host_free(0,scratch); }
     }
-    engine->render3d_qualified=device.qualified && !e && !clear_pending;
+    engine->render3d_qualified=device.qualified && !e;
     /* fx-t29: a ge_pending hang keeps its claims and the borrowed cache
      * until the re-initialised engine proves idle (ge_cleanup). */
     if (!device.lost && device.engine && !device.ge_pending) {
@@ -1304,10 +1355,14 @@ static void qualification(void)
     if (pinned) fbdev_render3d_prepared();
     probe_active=false;
     device.probe_checkpoint=0; device.probe_phase=0; device.probe_slice=0;
+    if (!e && engine->render3d_qualified) {
+        functional_seen=true;
+        __atomic_store_n(&probe_ready,true,__ATOMIC_RELEASE);
+    }
     if (clear_pending) {
         int clear=retry_clear(pci,clear_pending);
         if (!clear) marker_fresh=false;
-        else { e=clear; reason="marker_clear"; }
+        else klog("[3d] diagnostic reason=marker_clear error=%d marker=retained admission=unchanged",clear);
         if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=
             device.depth24_qualified=device.color565_qualified=false;
         /* A mode stop during the retries already cleared device.qualified. */
@@ -1337,7 +1392,7 @@ static void qualification(void)
         struct render3d_qualification_report *r=&last_report;
         r->qualified=!e && engine->render3d_qualified; r->lost=device.lost; r->error=e;
         r->result=result;
-        r->reason=!e ? "pixel_depth_copy_guards_restore" : reason;
+        r->reason=!e ? "command_completion_guards_restore" : reason;
         r->marker=marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear";
         r->elapsed_us=probe_now()-probe_started; r->packets=device.packets; r->triangles=device.triangles;
         r->copies=device.copies; r->failed_phase=device.failed_phase; r->texture_bytes=device.texture_bytes;
@@ -1349,7 +1404,7 @@ static void qualification(void)
     }
     if (background_run && !probe_deferred) __atomic_store_n(&probe_ready,true,__ATOMIC_RELEASE);
     klog("[3d] probe result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u status=%08x packets=%llu triangles=%llu copies=%llu marker=%s contained=%u accel2d=%u elapsed_us=%llu",
-        result,!e ? "pixel_depth_copy_guards_restore" : reason,e,
+        result,!e ? "command_completion_guards_restore" : reason,e,
         engine->render3d_qualified,device.failed_phase,device.expected,device.actual,device.guard_offset,
         engine->status,device.packets,device.triangles,device.copies,
         marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",
@@ -1457,21 +1512,35 @@ static void ge_cleanup(struct savage2d *engine,const struct fb_device *fb)
 }
 void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb)
 {
+    /* Driver record callback, outside presenter: fault handling itself must
+     * never wait for the serial log while holding the drawing domain. */
+    if (engine && (device.lost || device.refused) && !fault_reported) {
+        fault_reported=true;
+        last_report.qualified=false; last_report.lost=device.lost;
+        last_report.error=-EIO; last_report.result=device.lost ? "failed" : "refused";
+        last_report.reason=engine->render3d_hang ? "engine_timeout" : "device_error";
+        klog("[3d] quarantined reason=%s contained=%u status=%08x recovery=driver_reset hardware=0",
+            engine->render3d_hang ? "engine_timeout" : device.guard_offset ? "memory_overrun" :
+            device.dirty ? "state_restore_failed" : "device_error",device.contained,engine->status);
+    }
     reap_probe();
     ge_cleanup(engine,fb);
     if (device.ge_pending) return;
     if (cache_return_pending) return_heap(0);
+    const struct pci_func *pci=display_driver_owner();
+    bool same=same_layout(engine,fb,pci);
+    /* Hardware/claim cleanup is published before bookkeeping retries and
+     * the buffered dump. Those read-only records must not delay a new lease
+     * of the same device. Cached rebinds preserve the probe's evidence. */
+    bool bookkeeping=probe_task && __atomic_load_n(&probe_ready,__ATOMIC_ACQUIRE) && same;
     if (!token() || !engine || !engine->active || !fb ||
-        (reported && scheduled_generation==fb->generation) || probe_task ||
-        marker_fresh || marker_retained || marker_unknown || device.lost || state_unreadable || refused_boot) return;
+        (reported && scheduled_generation==fb->generation &&
+         (!layout_key.valid || device.qualified || revalidation_pending)) || (probe_task && !bookkeeping) ||
+        device.lost || state_unreadable || refused_boot) return;
     reported=true; scheduled_generation=fb->generation;
     retry_cancelled=false;
     pending_engine=engine; pending_fb=*fb;
-    const struct pci_func *pci=display_driver_owner();
-    bool same=layout_key.valid && pci && layout_key.vendor==pci->vendor && layout_key.id==pci->device &&
-        layout_key.revision==pci->revision && layout_key.lfb==fb->phys && layout_key.alias==(pci->bar[2]&~15u) &&
-        layout_key.vram==g_boot.display.vram_bytes && layout_key.cursor==engine->cursor_offset;
-    if (same) { revalidation_pending=true; return; }
+    if (same && !pending_regs.valid && !engine->render3d_hang) { revalidation_pending=true; return; }
     layout_key.valid=false;
     probe_finished=false;
     probe_ready=false;

@@ -198,7 +198,7 @@ static void dm9_and_modes(void)
     CHECK(!neo_dm9(&test_engine) && !memcmp(before,fake.pixels,fake.fb.size));
     model_reset(24,32); fake.corrupt=true;
     CHECK(!neo_setup(&test_engine,&io,&fake.fb,NULL,0));
-    CHECK(neo_dm9(&test_engine)==-EIO && test_engine.quarantined && !test_engine.active);
+    CHECK(!neo_dm9(&test_engine) && !test_engine.quarantined && test_engine.active);
     model_reset(24,32); fake.step=NEO_CHECK_US;
     CHECK(!neo_setup(&test_engine,&io,&fake.fb,NULL,0));
     CHECK(neo_dm9(&test_engine)==-ETIMEDOUT && !fake.launches && test_engine.quarantined);

@@ -217,8 +217,8 @@ int main(void)
     reset(0x9880); assert(!attempt_begin(&volume_vfs)); probe_fail=true;
     assert(!start(&f.fb,NULL) && !engine.quarantined && !fallback() && engine.cpu_safe && releases==2 && !f.traces);
     reset(0x9880); assert(!attempt_begin(&volume_vfs)); corrupt_engine=true;
-    assert(!start(&f.fb,NULL) && engine.quarantined && !eligible(&f.fb));
-    assert(fallback()==&engine.ops && engine.cpu_safe && !engine.ops.capabilities(&engine));
+    assert(start(&f.fb,NULL) && !engine.quarantined && engine.cpu_safe);
+    assert(!attempt_end(&volume_vfs) && !engine.ops.stop(&engine));
     reset(0x8820); assert(!attempt_begin(&volume_vfs)); wedge_engine=true;
     assert(!start(&f.fb,NULL) && engine.quarantined && !engine.cpu_safe);
     assert(fallback()==&engine.ops && !engine.cpu_safe && !releases && !unmaps && marker_bytes);

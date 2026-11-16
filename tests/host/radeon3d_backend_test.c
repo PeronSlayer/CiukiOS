@@ -327,8 +327,8 @@ static void nogate3d(void)
         if(fault) fifo_stuck3d=true; else corruption3d=2;
         int e=radeon3d_fullsize_probe(&gpu3d,&reference3d);
         printf("Radeon nogate fault=%u: e=%d lost=%u quarantined=%u\n",fault,e,gpu3d.lost,test_engine.quarantined);
-        CHECK(e && !gpu3d.fullsize_qualified && !gpu3d.perspective_qualified);
-        if(fault) CHECK(gpu3d.lost);
+        if (fault) CHECK(e && !gpu3d.fullsize_qualified && !gpu3d.perspective_qualified && gpu3d.lost);
+        else CHECK(!e && gpu3d.fullsize_qualified && gpu3d.perspective_qualified && gpu3d.oracle_mismatches && !gpu3d.lost);
         fifo_stuck3d=false;corruption3d=0;teardown3d();
     }
     puts("Radeon owner decision 2026-11-10: reference mismatch is diagnostics, copy/FIFO faults still disable 3D PASS");

@@ -253,7 +253,7 @@ static void registry_status(void)
     const struct display_driver sparse={.id="s3savage",.attempt_files={0,0,TRIDENT_FILE},.attempt_3d_mask=1u<<2};
     reset(); put(TRIDENT_FILE,"3d=lost\n");
     assert(!display_attempt_prepare(&storage,&sparse,&savage_pci,true,&retained) && !retained && size_of(TRIDENT_FILE));
-    assert(!prepare(&sparse,&savage_pci,&retained) && retained);
+    assert(!prepare(&sparse,&savage_pci,&retained) && !retained);
     const struct display_driver alias={.id="s3savage",.attempt_files={KEY},.attempt_3d_mask=1};
     reset(); put(KEY,"accel=attempt\n");
     assert(!display_attempt_prepare(&storage,&alias,&savage_pci,true,&retained) && retained && size_of(KEY));

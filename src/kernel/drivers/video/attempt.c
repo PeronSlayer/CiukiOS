@@ -200,7 +200,7 @@ int display_attempt_prepare(struct vfs *vfs, const struct display_driver *d,
         }
         if (declared_path(paths[count],sizeof(paths[count]),d->attempt_files[i],p->device)) return -EINVAL;
         /* Never exempt a keyed 2D alias, even in a malformed declaration. */
-        if (recovered_2d && (d->attempt_3d_mask & (1u<<i)) && strncmp(paths[0],paths[count],sizeof(paths[0])))
+        if ((d->attempt_3d_mask & (1u<<i)) && strncmp(paths[0],paths[count],sizeof(paths[0])))
             preserved |= 1u<<count;
         count++;
     }
@@ -222,5 +222,6 @@ int display_attempt_prepare(struct vfs *vfs, const struct display_driver *d,
     vfs_table_destroy(&attempt_table);
 done:
     attempt_busy=false;
+    (void)recovered_2d; /* 3D marker history is diagnostic even on a cold boot. */
     return err;
 }

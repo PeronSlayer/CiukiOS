@@ -355,7 +355,7 @@ static void qualification(void *arg)
     klog("[3d] probe result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u status=%08x packets=%llu triangles=%llu copies=%llu marker=%s contained=%u accel2d=%u",
         render3d_probe_result(e,device.lost,device.refused,"blocked"),!e ? "pixel_depth_copy_guards_restore" : reason,e,
         engine->render3d_qualified,device.failed_phase,device.expected,device.actual,device.guard_offset,
-        engine->status,device.writes,device.triangles,device.copies,marker_fresh ? "retained" : "clear",
+        engine->status,device.writes,device.triangles,device.copies,marker_fresh || bg.marker_retained ? "retained" : "clear",
         device.contained,engine->active && !engine->quarantined);
 }
 

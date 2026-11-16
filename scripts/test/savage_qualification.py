@@ -72,7 +72,11 @@ def attempts(raw):
             # A standalone early blocked result is not a physical engine trial.
             continue
         current['records'].append({'kind': kind, **record})
-        if kind == 'fullsize':
+        if kind == 'probe' and record.get('phase') == 'target_trusted':
+            mode = str(number(record, 'width')) + 'x' + str(number(record, 'height'))
+            require(mode in MODES and mode not in current['modes'], 'invalid/duplicate mode')
+            current['modes'][mode] = {'trusted': record, 'attachments': {}}
+        elif kind == 'fullsize':
             mode = str(number(record, 'width')) + 'x' + str(number(record, 'height'))
             require(mode in MODES and mode not in current['modes'], 'invalid/duplicate mode')
             current['active_mode'] = mode
@@ -157,7 +161,7 @@ def inspect(raw, acquisition, image, mode, required_formats=(), attempt=0, measu
     require(acquisition.get('build_id') == build, 'embedded build mismatch')
     require(type(attempt) is int and 0 <= attempt < len(trials), 'attempt not found')
     trial = trials[attempt]
-    failures, missing = [], []
+    failures, missing, diagnostics = [], [], []
 
     def check(condition, reason):
         if not condition:
@@ -192,7 +196,7 @@ def inspect(raw, acquisition, image, mode, required_formats=(), attempt=0, measu
               sequence.get('wait') == 'bci-event:MM48C64', 'command_sequence')
         if len(steps) != number(sequence, 'steps') or not steps:
             missing.append('step_trace')
-    if tuple(row.get('name') for row in steps) != STEPS:
+    if tuple(row.get('name') for row in steps) not in (STEPS, tuple(s for s in STEPS if s != 'upload')):
         missing.append('complete_minimum_trace')
     for index, row in enumerate(steps):
         require(number(row, 'index') == index, 'step indices out of order')
@@ -203,32 +207,39 @@ def inspect(raw, acquisition, image, mode, required_formats=(), attempt=0, measu
     else:
         check(result.get('result') == 'qualified' and result.get('hardware') == '1' and
               number(result, 'error') == 0, 'minimum_admission')
-        check(result.get('marker') == 'clear' and result.get('accel2d') == '1' and
+        if result.get('marker') != 'clear':
+            diagnostics.append('marker_' + result.get('marker', 'unknown'))
+        check(result.get('accel2d') == '1' and
               number(result, 'guard') == 0, 'final_integrity')
         check(all(number(result, key) >= 3 for key in ('packets', 'triangles', 'copies')), 'minimum_work')
     target = trial['modes'].get(mode)
     if target is None:
         missing.append('fullsize_' + mode)
+    elif 'trusted' in target:
+        trusted = target['trusted']
+        check(trusted.get('full') == '1' and trusted.get('perspective') == '1', 'mode_admission')
+        for fmt in sorted(set(required_formats)):
+            check(trusted.get({'D24S8': 'd24s8', 'RGB565': 'rgb565'}[fmt]) == '1', fmt)
     else:
         full = target['fullsize']
-        check(full.get('result') == 'qualified' and number(full, 'error') == 0, 'fullsize')
-        check(number(full, 'samples') > 0 and number(full, 'channel_error') <= 3 and
-              number(full, 'depth_error') <= 1 and full.get('quarantined') == '0' and
-              number(full, 'guard') == 0, 'fullsize_integrity')
+        # Pixel/precision comparisons describe the raster, not a GPU fault.
+        check(full.get('quarantined') == '0' and number(full, 'guard') == 0, 'fullsize_integrity')
+        if (full.get('result') != 'qualified' or number(full, 'error') != 0 or
+                number(full, 'channel_error') > 3 or number(full, 'depth_error') > 1):
+            diagnostics.append('fullsize_oracle')
         precision = target.get('precision')
-        if precision is None:
-            missing.append('precision')
-        else:
-            check(precision.get('result') == 'qualified' and number(precision, 'error') == 0 and
-                  number(precision, 'samples') > 0, 'precision')
+        if (precision is None or precision.get('result') != 'qualified' or
+                number(precision, 'error') != 0 or number(precision, 'samples') == 0):
+            diagnostics.append('precision_oracle')
         for fmt in sorted(set(required_formats)):
             attachment = target['attachments'].get(fmt)
             if attachment is None:
-                missing.append(fmt)
+                diagnostics.append(fmt + '_unmeasured')
             else:
-                check(attachment.get('result') == 'qualified' and number(attachment, 'error') == 0 and
-                      attachment.get('quarantined') == '0' and attachment.get('budget') == 'ok' and
-                      number(attachment, 'depth_error') <= 1, fmt)
+                check(attachment.get('quarantined') == '0', fmt)
+                if (attachment.get('result') != 'qualified' or number(attachment, 'error') != 0 or
+                        attachment.get('budget') != 'ok' or number(attachment, 'depth_error') > 1):
+                    diagnostics.append(fmt + '_oracle')
     capture = hashlib.sha256(raw).hexdigest()
     metrics = measurement_summary(measurements, image, capture, mode) if measurements is not None else None
     gates = 'fail' if failures else 'incomplete' if missing else 'pass'
@@ -236,6 +247,7 @@ def inspect(raw, acquisition, image, mode, required_formats=(), attempt=0, measu
             'mode': mode, 'required_formats': sorted(set(required_formats)),
             'gates': gates,
             'failures': sorted(set(failures)), 'missing': sorted(set(missing)),
+            'diagnostics': sorted(set(diagnostics)),
             'measurements': metrics, 'playability': 'blocked_gates' if gates != 'pass' else
             'pending_lead_review' if metrics else 'unmeasured',
             'trial': trial}

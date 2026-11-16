@@ -163,8 +163,8 @@ static void refusal(void)
 static void failures(void)
 {
     setup(false); CHECK(!attempt_begin(&fs)); fake.corrupt_pixels=true;
-    CHECK(!start(&fake.fb,0) && engine.quarantined && engine.cpu_safe && !fallback());
-    CHECK(marker_size && !eligible(&fake.fb)); CHECK(!engine.ops.stop(&engine));
+    CHECK(start(&fake.fb,0) && !engine.quarantined && engine.cpu_safe);
+    CHECK(marker_size && !attempt_end(&fs)); CHECK(!engine.ops.stop(&engine));
     setup(false); CHECK(!attempt_begin(&fs)); fake.wedge=true;
     CHECK(!start(&fake.fb,0) && engine.quarantined && !engine.cpu_safe && probe_unsafe && fallback()==&engine.ops);
     CHECK(engine.ops.stop(&engine) && ports.fifo && claims[0]>=0 && claims[1]>=0);
@@ -173,7 +173,7 @@ static void failures(void)
     setup(false); (void)activate();
     /* A new marker clear failure quarantines and retains an idle-safe path. */
     marker_owned=true; marker_size=20; disk_failure=disk_step+4;
-    CHECK(attempt_end(&fs) && engine.quarantined && blocked && engine.cpu_safe && !fallback());
+    CHECK(attempt_end(&fs) && !engine.quarantined && !blocked && engine.cpu_safe);
     CHECK(!engine.ops.stop(&engine));
 }
 static void charged_loss(void)

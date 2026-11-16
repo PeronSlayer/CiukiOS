@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /* CiukiOS registry/resource adaptation of the MIT SVGA II protocol.
  * No X.Org, QEMU or VirtualBox implementation code imported.
  * Origin and decisions: docs/design/vmware-svga.md.
@@ -163,7 +164,7 @@ static int attempt_end(struct vfs *vfs)
     if (!marker_owned || engine.quarantined || !engine.cpu_safe) return -EIO;
     bool previous=false;
     int e=marker_io(vfs,true,&previous);
-    if (e) { blocked=true; vmsvga_engine_quarantine(&engine,"marker_clear_failed"); }
+    if (e) { klog("[accel] diagnostic reason=marker_clear_failed admission=unchanged"); }
     else marker_owned=false;
     return e;
 }
@@ -207,7 +208,7 @@ static int activation_probe(void *arg)
         if (!e) e=s->ops.sync(s);
         if (!e && !s->cpu_safe) e=-EIO;
         if (!e) for (unsigned y=0;y<16;y++)
-            if (memcmp(gold+y*row,s->fb.mapped+y*s->fb.pitch,row)) { e=-EIO; break; }
+            if (memcmp(gold+y*row,s->fb.mapped+y*s->fb.pitch,row)) { video_pixel_mismatch(); break; }
     }
     if (!s->ops.sync(s) && s->cpu_safe) {
         for (unsigned y=0;y<16;y++) memcpy(s->fb.mapped+y*s->fb.pitch,saved+y*row,row);

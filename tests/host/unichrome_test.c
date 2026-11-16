@@ -341,7 +341,7 @@ static void test_faults(void)
     CHECK(engine.ops.fill_rect(&engine,&r,0)==-EIO && !commands && !engine.cpu_safe);
     CHECK(writes==before && status_reads==reads);
     init_direct(32,false); corrupt=true;
-    CHECK(uc_engine_probe(&engine)==-EIO && engine.quarantined && engine.cpu_safe);
+    CHECK(!uc_engine_probe(&engine) && !engine.quarantined && engine.cpu_safe);
     reset(32); regs[UC_CURSOR/4]=1;
     CHECK(!uc_engine_init(&engine,&framebuffer,&direct_io,0,0));
     CHECK(!(regs[UC_CURSOR/4]&1u) && trace[0].reg==UC_CURSOR && engine.cpu_safe);
@@ -479,8 +479,8 @@ static void test_runtime(void)
     CHECK(!engine.ops.stop(&engine) && releases==2);
     CHECK(!eligible(&framebuffer) && !start(&framebuffer,0));
     reset(32); CHECK(!attempt_begin(&vfs)); corrupt=true;
-    CHECK(!start(&framebuffer,0) && blocked && engine.cpu_safe && engine.quarantined);
-    CHECK(fallback() && !engine.ops.stop(&engine));
+    CHECK(start(&framebuffer,0) && !blocked && engine.cpu_safe && !engine.quarantined);
+    CHECK(!attempt_end(&vfs) && !engine.ops.stop(&engine));
 }
 static void test_markers(void)
 {
@@ -499,8 +499,8 @@ static void test_markers(void)
     }
     reset(32); CHECK(!attempt_begin(&vfs));
     CHECK(start(&framebuffer,0)); commit_failure=true;
-    CHECK(attempt_end(&vfs)<0 && blocked); quarantine("marker_clear_failed");
-    CHECK(engine.quarantined && engine.cpu_safe);
+    CHECK(attempt_end(&vfs)<0 && !blocked && !engine.quarantined);
+    CHECK(engine.active && engine.cpu_safe);
     reset(32); g_boot.flags=CBI_F_HW_CHECK; legacy_size=13;
     bool retained=false; CHECK(!check_begin(&vfs,&retained) && retained && !file_writes && !truncates);
     struct display_selftest_result result;

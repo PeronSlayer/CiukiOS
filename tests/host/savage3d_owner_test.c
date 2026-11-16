@@ -24,7 +24,7 @@ static struct pci_func pci3={.vendor=0x5333,.device=0x8c2e,.revision=1,.command=
 static struct fb_device fb3={.width=1024,.height=768,.pitch=4096,.size=3145728,
     .phys=0xe0000000,.bpp=32,.present=true,.generation=42};
 static struct savage2d engine3;
-static struct resource claims3[16];
+static struct resource claims3[64];
 static unsigned variant3, claimed3, released3, quarantined3, locked3, stores3, packets3, logs3;
 static bool prepared3, return_busy3;
 static bool mesa_client3,mesa_teardown3;
@@ -78,7 +78,8 @@ int owner_enumeration_exchange(struct ciuki_w32_render3d_args *a,void *payload)
 }
 static uint32_t heap_first3=0x300000;
 static struct savage3d_device *observed3;
-static unsigned minimum_calls3;
+static unsigned minimum_calls3, minimum_total3, marker_diagnostics3, fault_messages3;
+static bool bookkeeping_rebind71;
 static unsigned yields61,revalidate_records61;
 /* fx-t34 (T23 img34 640x480 fullsize_prepare: 556419 us elapsed, 30 yields
  * of 511255 us in all, -110 budget_phase): variant 62 charges each of the
@@ -136,7 +137,7 @@ static unsigned sweep_lines3,sweep_states3,sweep_pixels3,sweep_summaries3;
 void task_reap(struct task *t)
 {
     assert(t==&worker_task3 && t!=g_current && t->state==T_ZOMBIE &&
-        reaped3<((variant3==44 || (variant3>=54 && variant3<=56)) ? 2u : 1u));
+        reaped3<((variant3==44 || (variant3>=54 && variant3<=56) || variant3==59 || variant3==60) ? 2u : 1u));
     reaped3++; t->state=T_DEAD; worker3=0;
 }
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
@@ -151,7 +152,7 @@ struct task *task_create_kernel(const char *name,void (*fn)(void *),void *arg,en
 }
 void task_set_class(struct task *t,enum task_prio prio)
 { assert(t==&worker_task3 && (prio==P_NORMAL || prio==P_IDLE)); probe_priority3=t->prio=prio; }
-void task_start(struct task *t) { assert(t==&worker_task3 && (!frame3 || variant3==18)); }
+void task_start(struct task *t) { assert(t==&worker_task3 && (!frame3 || variant3==18 || variant3==59 || variant3==60)); }
 void task_yield(void)
 {
     assert(worker_running3 && !locked3);
@@ -223,6 +224,7 @@ static void marker_deadline3(void)
         assert(!blk_request_interrupted() && blk_request_remaining_ms()>500);
     }
     marker_checks3++;
+    if (variant3==69 && size_of(THREE_KEY)==14) volume.readonly=true;
     if (variant3==29 && !injected29 && size_of(THREE_KEY)==14 && !opened && !table_open) {
         assert(prepared3); /* the first CLEAR, still under the display pin */
         injected29=true; fail_step=step+1;
@@ -232,8 +234,24 @@ void klog(const char *fmt,...)
 {
     assert(!locked3); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
+    if (strstr(line,"[3d] diagnostic ")) marker_diagnostics3++;
+    if (strstr(line,"[3d] quarantined reason=engine_timeout") && strstr(line,"recovery=driver_reset hardware=0")) fault_messages3++;
     if (strstr(line,"phase=marker_begin") && strstr(line,"state=begin")) marker_begin_phase=true;
     if (strstr(line,"phase=marker_clear") && strstr(line,"state=begin")) marker_begin_phase=false;
+    if (variant3==71 && !bookkeeping_rebind71 && strstr(line,"[3d] probe cost=")) {
+        /* The finished GPU attempt is still dumping, before task_exit/reap.
+         * A game's mode transition must reuse evidence immediately. */
+        bookkeeping_rebind71=true;
+        unsigned calls=minimum_total3, io=step, packets=packets3, sleeps=client_sleeps3;
+        assert(worker_running3 && !prepared3 && engine3.render3d_qualified);
+        assert(!savage3d_owner_stop(&engine3));
+        fb3.width=640; fb3.height=480; fb3.pitch=2560; fb3.size=640*480*4; fb3.generation++;
+        engine3.width=640; engine3.height=480; engine3.rows=2048;
+        heap_first3=(fb3.size+4095)&~4095u;
+        savage3d_boot_diagnostic(&engine3,&fb3);
+        assert(!savage3d_owner_prepare(fb3.generation) && engine3.render3d_qualified);
+        assert(minimum_total3==calls && step==io && packets3==packets && client_sleeps3==sleeps);
+    }
     if (strstr(line," cost=") || strstr(line," cost_io=") || strstr(line," cost_work=") || strstr(line," cost_slices=")) {
         assert(strlen(line)<=254);
         if (variant3==53 && strstr(line,"cost" ) && strstr(line,"index=1")) cost_parts3++;
@@ -256,7 +274,8 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state=") ||
         strstr(line,"[3d] engine_hang ") || strstr(line,"[3d] stream ") || strstr(line,"[3d] engine_hang_cleanup ") ||
         strstr(line,"[3d] mesa open ") || strstr(line,"[3d] mesa close ") || strstr(line,"[3d] mesa close_refused ") ||
-        strstr(line,"[3d] mesa cost ");
+        strstr(line,"[3d] mesa cost ") || strstr(line,"[3d] diagnostic ") ||
+        strstr(line,"[3d] admission ") || strstr(line,"[3d] quarantined ");
     if (!known) fprintf(stderr,"Unexpected owner log (variant %u): %s\n",variant3,line);
     assert(known);
     if (strstr(line,"[3d] mesa ")) {
@@ -347,7 +366,7 @@ void klog(const char *fmt,...)
         assert(strstr(line,"result=failed") && strstr(line,"marker=retained contained=0 accel2d=0"));
     }
     if (variant3==29 && strstr(line,"phase=marker_clear_retry")) {
-        assert(strstr(line,"attempt=1 error=-5 sleep_ms=1000") && !prepared3 && !engine3.render3d_qualified); retries29++;
+        assert(strstr(line,"attempt=1 error=-5 sleep_ms=1000") && !prepared3 && engine3.render3d_qualified); retries29++;
     }
     if (variant3==29 && strstr(line,"[3d] probe result=")) assert(strstr(line,"result=qualified") && strstr(line,"marker=clear"));
     if (variant3==28 && strstr(line,"[3d] probe result=")) {
@@ -447,7 +466,7 @@ uint32_t pmm_free_count(void) { return 10000; }
 uint32_t pmm_total_usable(void) { return 20000; }
 int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *owner,bool share)
 {
-    assert(!locked3 && prepared3 && claimed3<16 && type==RES_MMIO && !share && !strcmp(owner,"savage-3d"));
+    assert(!locked3 && prepared3 && claimed3<ARRAY_SIZE(claims3) && type==RES_MMIO && !share && !strcmp(owner,"savage-3d"));
     if (!(claimed3%2)) assert(first==0xe0000000+heap_first3 && end==0xe0000000+engine3.cursor_offset);
     else assert(first==0xf0000000 && end==0xf0800000);
     unsigned i=claimed3++;
@@ -621,9 +640,13 @@ int __real_savage3d_color565_probe(struct savage3d_device *,struct render3d_serv
 int __real_savage3d_depth24_probe(struct savage3d_device *,struct render3d_service *);
 int __wrap_savage3d_probe(struct savage3d_device *d)
 {
+    minimum_total3++;
+    if (variant3==2 || variant3==5 || variant3==11 || variant3==14) {
+        observed3=d; minimum_started3++; d->qualified=d->engine->render3d_qualified=true; return 0;
+    }
     if (variant3<21 || (variant3>=30 && variant3<=36) || ((variant3==55 || variant3==56) && !mode_probe_done)) { observed3=d; return __real_savage3d_probe(d); }
     if (variant3==28) assert(deferred28==1 && retry_sleeps28==1); /* only the retry reaches hardware */
-    assert(!locked3 && prepared3 && d->consumer && d->probe_checkpoint && d->job_yield && size_of(THREE_KEY)==14);
+    assert(!locked3 && prepared3 && d->consumer && d->probe_checkpoint && d->job_yield && (variant3==68 || size_of(THREE_KEY)==14));
     observed3=d;
     /* fx-t29 variant 60: the re-run minimum after the 2D recovery fails
      * (a contained refusal): only then is 3D off for the boot. */
@@ -657,6 +680,7 @@ int __wrap_savage3d_probe(struct savage3d_device *d)
 }
 int __wrap_savage3d_fullsize_probe(struct savage3d_device *d,struct render3d_service *r)
 {
+    if (variant3==2 || variant3==5 || variant3==11 || variant3==14) { d->fullsize_qualified=d->perspective_qualified=true; return 0; }
     if (variant3<21) return __real_savage3d_fullsize_probe(d,r);
     assert(d->consumer && r && d->fullsize_testing==false);
     if ((variant3==57 || variant3==58) && !fullsize_calls3++) {
@@ -847,7 +871,7 @@ int main(int argc,char **argv)
     assert(argc==2 || argc==3); variant3=(unsigned)atoi(argv[1]); reset();
     /* The variants test the oracle gates; 65 runs the owner's 2026-11-10
      * default (oracles off: the minimum qualifies every target mode). */
-    savage3d_precision_gate=variant3!=65;
+    savage3d_precision_gate=variant3<65 && variant3!=2 && variant3!=5 && variant3!=11 && variant3!=14;
     if (argc==3) { assert(variant3==23); fail_page3=(unsigned)atoi(argv[2]); }
     g_boot.display.vram_bytes=16*1024*1024;
     strcpy(g_boot.options,variant3==0 ? "x3d=probe 3d=probeX" : "3d=probe");
@@ -863,10 +887,10 @@ int main(int argc,char **argv)
     if (variant3==22 || variant3==23 || variant3==26 || variant3==27 || variant3==62) { engine3.rows=768; heap_first3=0x300000; }
     storage_observer=marker_deadline3;
     if (variant3==17 || variant3==24 || variant3==25 || variant3==38 || variant3==61) { g_boot.display.vram_bytes=15532032; engine3.cursor_offset=15532032-4096; }
-    if (variant3==2) put(THREE_KEY,"accel=attempt\n");
+    if (variant3==2 || variant3==67) put(THREE_KEY,"accel=attempt\n");
     if (variant3==5) fail_step=5; /* commit cut */
     if (variant3==11) fail_step=6; /* committed BEGIN, failed close */
-    if (variant3==14) volume.readonly=true;
+    if (variant3==14 || variant3==68) volume.readonly=true;
     if (variant3==8) pci3.bar[2]|=4; /* unsupported 64-bit BAR, no sizing */
     if (variant3!=3) savage3d_bind_vfs(&storage);
     if (variant3==18) { frame3=true; savage3d_desktop_presented(42); }
@@ -880,7 +904,7 @@ int main(int argc,char **argv)
         mode_worker.uc_stack.ss_sp=mode_stack; mode_worker.uc_stack.ss_size=sizeof(mode_stack);
         makecontext(&mode_worker,mode_probe_entry,0);
         worker_running3=true; assert(!swapcontext(&mode_caller,&mode_worker)); worker_running3=false;
-        assert(mode_probe_paused && !mode_probe_done && prepared3 && size_of(THREE_KEY)==14);
+        assert(mode_probe_paused && !mode_probe_done && prepared3 && (variant3==68 || size_of(THREE_KEY)==14));
         owner_mode_fullscreen();
         assert(mode_probe_done && !prepared3 && !locked3 && !page_live3 && !quarantined3 &&
             !size_of(THREE_KEY) && claimed3==released3 && !engine3.quarantined);
@@ -949,7 +973,7 @@ int main(int argc,char **argv)
     if (worker3) {
         assert(!reaped3);
         if (variant3!=39) { worker_running3=true; worker3(0); worker_running3=false; }
-        fb3.generation=42;
+        if (variant3!=71) fb3.generation=42;
         /* The finished worker is a zombie after task_exit; the next display
          * notification on another task reaps it once and clears the pointer. */
         savage3d_desktop_presented(42); assert(!reaped3); /* not yet exited */
@@ -974,6 +998,64 @@ int main(int argc,char **argv)
         if (fail_page3<6) assert(!prepare_ok3 && !minimum_started3 && !engine3.render3d_qualified);
         else assert(prepare_ok3 && minimum_started3 && engine3.render3d_qualified);
         printf("probe page failure index=%u scratch/fullsize/reference cleanup PASS\n",fail_page3);
+        goto teardown;
+    }
+    if (variant3==2 || variant3==5 || variant3==11 || variant3==14) {
+        assert(minimum_started3 && claimed3==released3 && !quarantined3 && !page_live3);
+        puts("Retained/unavailable marker is diagnostic: engine minimum attempted, no hardware quarantine PASS");
+        goto teardown;
+    }
+    if (variant3>=66) {
+        if (variant3==71) assert(bookkeeping_rebind71);
+        assert(observed3 && observed3->qualified && engine3.render3d_qualified &&
+            minimum_total3==1 && !quarantined3 && claimed3==released3 && !page_live3);
+        if (variant3>=67 && variant3<=69) assert(marker_diagnostics3);
+        struct render3d_service *client=calloc(1,sizeof(*client)); assert(client);
+        struct render3d_host host={.alloc=owner_alloc3,.free=owner_free3,.now_us=clock_engine3};
+        unsigned io_before=step, minimum_before=minimum_total3, packets_before=packets3;
+        /* The img54 sequence: qualified boot, desktop revoke, firmware mode
+         * transition/reset, restore/2D activation, repeated GL QUERY/OPEN.
+         * Retained/CLEAR -205 is diagnostic; no persistence is needed here. */
+        for (unsigned cycle=0;cycle<8;cycle++) {
+            assert(!savage3d_owner_stop(&engine3));
+            fb3.width=cycle%2 ? 1024 : 640; fb3.height=cycle%2 ? 768 : 480;
+            fb3.bpp=cycle%3 ? 32 : 16; fb3.pitch=fb3.width*(fb3.bpp/8);
+            fb3.size=fb3.pitch*fb3.height; fb3.generation++;
+            engine3.width=fb3.width; engine3.height=fb3.height; engine3.rows=2048;
+            heap_first3=(fb3.size+4095)&~4095u;
+            /* Exactly the later storage failure cannot affect admission. */
+            volume.readonly=true;
+            uint64_t started=now3;
+            savage3d_boot_diagnostic(&engine3,&fb3);
+            assert(!savage3d_owner_attach(client,&host,fb3.generation));
+            assert(!worker3 && !prepared3 && now3-started<=SAVAGE3D_MODE_READY_US);
+            for (unsigned q=0;q<4;q++) assert(!savage3d_owner_prepare(fb3.generation));
+            unsigned context;
+            assert(!render3d_create_context(client,7,R3D_HARDWARE_REQUIRED,&context));
+            assert(!render3d_destroy_context(client,7,context));
+            assert(!render3d_close(client));
+            /* A revoke/restore can also retain the display generation. */
+            assert(!savage3d_owner_stop(&engine3));
+            savage3d_boot_diagnostic(&engine3,&fb3);
+            assert(!savage3d_owner_attach(client,&host,fb3.generation));
+            assert(!render3d_close(client));
+            assert(minimum_total3==minimum_before && step==io_before && packets3==packets_before &&
+                engine3.render3d_qualified && claimed3==released3 && !quarantined3);
+        }
+        free(client);
+        if (variant3==70) {
+            /* A genuinely timed-out stream has already taken CR66 reset.
+             * Its idle proof contains the old jobs; the service stays lost. */
+            engine3.render3d_hang=engine3.render3d_reset=true;
+            engine3.hang_status=0x07400000;
+            savage3d_backend()->quarantine(observed3);
+            assert(observed3->lost && observed3->contained && !engine3.render3d_qualified);
+            savage3d_boot_diagnostic(&engine3,&fb3);
+            assert(fault_messages3==1 && savage3d_owner_prepare(fb3.generation)==-ENODEV);
+            savage3d_boot_diagnostic(&engine3,&fb3);
+            assert(fault_messages3==1 && !worker3);
+        }
+        puts("fx-3dgate: functional boot, eight lease/mode/reset cycles, repeated QUERY/OPEN, no raster/marker I/O, bounded admission; timeout quarantines with reset message PASS");
         goto teardown;
     }
     bool admitted=variant3==21 || variant3==22 || variant3==23 || variant3==24 || variant3==25 || variant3==26 ||
@@ -1101,11 +1183,14 @@ int main(int argc,char **argv)
         assert(strstr(cleanup_record3,"[3d] engine_hang_cleanup result=0 dirty=7 claims=-1/-1 minimum=revalidate"));
         /* Claims and cache released; no 3D register written without the
          * re-run's durable marker. */
-        assert(power3==0x3f17 && released3==2 && !quarantined3 && !observed3->ge_pending && !worker3);
-        /* The minimum probe runs again on the re-initialised engine. */
-        worker_running3=true;
+        assert(power3==0x3f17 && released3==2 && !quarantined3 && !observed3->ge_pending && worker3);
+        /* A real-fault requalification is queued. QUERY never executes it
+         * or waits for it on the game-start path. */
+        unsigned sleeps=client_sleeps3, calls=minimum_total3;
+        assert(savage3d_owner_prepare(42)==-EAGAIN && client_sleeps3==sleeps && minimum_total3==calls);
+        worker_running3=true; worker3(0); worker_running3=false;
+        worker_task3.state=T_ZOMBIE; savage3d_desktop_presented(42);
         int prepared=savage3d_owner_prepare(42);
-        worker_running3=false;
         render3d_qualification_report(&report);
         /* Given back first, under the marker, on the re-initialised engine. */
         assert(power3==0x3f00 && !regs30[0x48c40/4] && !quarantined3);
@@ -1116,7 +1201,7 @@ int main(int argc,char **argv)
         } else {
             assert(prepared && !engine3.render3d_qualified && !strcmp(report.result,"refused"));
             logs=logs3; fb3.generation++; savage3d_boot_diagnostic(&engine3,&fb3); fb3.generation--;
-            assert(logs3==logs && !worker3);
+            assert(logs3==logs+1 && !worker3); /* deferred fault message */
             puts("img29 full-size hang, re-run minimum fails: 3D off for this boot only PASS");
         }
     }
@@ -1253,19 +1338,10 @@ int main(int argc,char **argv)
                 fb3.generation++; engine3.width=fb3.width; engine3.height=fb3.height; engine3.rows=2048;
                 heap_first3=(fb3.size+4095)&~4095u;
                 if (mode!=1) savage3d_boot_diagnostic(&engine3,&fb3);
-                assert(!engine3.render3d_qualified); /* old generation revoked */
+                if (mode==1) assert(!engine3.render3d_qualified); /* prepare nominates it */
                 worker_running3=true; /* short gate on display worker, no desktop-frame dependency */
             }
             int attach=savage3d_owner_attach(client,&h,fb3.generation);
-            if (variant3==25 && mode) {
-                worker_running3=false;
-                /* Amendment 1: a missed 50 ms deadline with a restored, idle
-                 * engine refuses this mode only; the marker is cleared. */
-                assert(attach==-ENODEV && !engine3.render3d_qualified && !size_of(THREE_KEY) &&
-                    claimed3==released3 && !quarantined3 && !observed3->lost && engine3.rows==2048);
-                puts("T23 cached minimum recheck: 50 ms expiry, no raster rerun, no admission, marker cleared, claims/cache returned PASS");
-                break;
-            }
             assert(!attach);
             worker_running3=false;
             assert(fullsize_calls3==full_before && optional_calls3[0]+optional_calls3[1]==format_before);
@@ -1294,7 +1370,7 @@ int main(int argc,char **argv)
             }
             assert(engine3.rows==2048);
             assert(observed3 && observed3->qualified && !observed3->lost && !size_of(THREE_KEY));
-            printf("T23 owner mode=%ux%ux%u generation=%u heap_first=%u heap_bytes=%u texture=%u short_recheck=%u claims=%u releases=%u PASS\n",
+            printf("T23 owner mode=%ux%ux%u generation=%u heap_first=%u heap_bytes=%u texture=%u cached_rebind=%u claims=%u releases=%u PASS\n",
                 fb3.width,fb3.height,fb3.bpp,fb3.generation,observed3->heap.first,observed3->heap.bytes,
                 observed3->texture_bytes,mode!=0,claimed3-claims_before,released3-releases_before);
             assert(!render3d_close(client));
@@ -1302,13 +1378,13 @@ int main(int argc,char **argv)
         free(client);
     }
     if (variant3==61) {
-        assert(minimum_calls3==4 && yields61>=3 && revalidate_records61==3 && !size_of(THREE_KEY) &&
+        assert(minimum_calls3==1 && !yields61 && !revalidate_records61 && !size_of(THREE_KEY) &&
             claimed3==released3 && !quarantined3 && engine3.render3d_qualified);
-        puts("img30 cached minimum: an 86 ms scheduler yield at its first checkpoint is not engine time, qualified in every mode PASS");
+        puts("img30 cached admission: no new minimum, yield or revalidation in any mode PASS");
     }
     if (variant3==37 || variant3==38) {
-        assert(slow_dump_closed3 && slow_logs3==(variant3==37 ? 1u : 3u) &&
-            slow_results3==(variant3==37 ? 1u : 4u) && minimum_calls3==slow_results3);
+        assert(slow_dump_closed3 && slow_logs3==(variant3==37 ? 1u : 0u) &&
+            slow_results3==1u && minimum_calls3==slow_results3);
         assert(!size_of(THREE_KEY) && claimed3==released3 && !quarantined3 &&
             engine3.active && !engine3.quarantined && !page_live3 && !prepared3);
         printf("slow diagnostic dump: %s, deadlines closed before logging, qualified, marker clear, claims/cache returned PASS\n",

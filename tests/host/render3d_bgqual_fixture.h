@@ -106,4 +106,10 @@ static void bgqual_drain(void (*presented)(uint32_t),uint32_t generation)
 #ifdef BGQUAL_LOSE_OWNER
     if (bgqual_test && !strcmp(bgqual_test,"ownerlost")) assert(BGQUAL_WRITES==bgqual_writes_at_loss);
 #endif
+    /* A late filesystem/scheduler interval after CLEAR is diagnostic. The
+     * caller's ordinary successful-admission assertions must still hold. */
+    if (bgqual_test && !strcmp(bgqual_test,"late")) {
+        assert(bgqual_jumped);
+        bgqual_test=0;
+    }
 }

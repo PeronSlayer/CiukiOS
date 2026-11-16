@@ -204,7 +204,7 @@ static void nogate(const struct render3d_host *host)
         int e=i8103d_probe(&device,host);
         printf("i810 nogate variant=%u: e=%d qualified=%u mismatches=%u color_lsb=%u lost=%u\n",variant,e,device.qualified,
             device.oracle_mismatches,device.max_color_error,device.lost);
-        if (!variant) assert(!e && device.qualified && device.oracle_mismatches && device.max_color_error>1 && !device.lost);
+        if (!variant || variant==4) assert(!e && device.qualified && device.oracle_mismatches && device.max_color_error>1 && !device.lost);
         else assert(e<0 && !device.qualified);
         if (variant==2 || variant==3) assert(device.lost);
         assert(enters==leaves);

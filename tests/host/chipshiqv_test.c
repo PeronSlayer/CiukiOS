@@ -355,8 +355,8 @@ static void faults_and_markers(void)
     setup(16); CHECK(!hiqv_attempt_begin(&vfs)); xr_regs[2]=0xff;
     CHECK(!hiqv_start(&fb,0) && !gos && !registers);
     setup(16); CHECK(!hiqv_attempt_begin(&vfs)); corrupt_draw=true;
-    CHECK(!hiqv_start(&fb,0) && engine.quarantined && engine.cpu_safe && marker_size);
-    CHECK(!memcmp(video,saved,fb.size)); CHECK(hiqv_attempt_end(&vfs)<0 && marker_size);
+    CHECK(hiqv_start(&fb,0) && !engine.quarantined && engine.cpu_safe && marker_size);
+    CHECK(!memcmp(video,saved,fb.size)); CHECK(!hiqv_attempt_end(&vfs) && !engine.ops.stop(&engine));
     setup(16); const struct accel_ops *ops=activate();
     busy=true; reset_works=false; frozen=true; engine.ops.set_pause(&engine,pause_test,0);
     unsigned previous=gos, initial_reads=busy_reads; CHECK(ops->sync(ops->ctx)<0);

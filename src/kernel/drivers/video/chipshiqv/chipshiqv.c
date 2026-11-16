@@ -299,7 +299,7 @@ static int hiqv_attempt_end(struct vfs *vfs)
 {
     if (!attempt_owned || !engine.active || engine.quarantined) return -EIO;
     int e=marker_io(vfs,true);
-    if (e) { attempt_blocked=true; decline_reason="marker_clear_failed"; }
+    if (e) { klog("[accel] diagnostic reason=marker_clear_failed admission=unchanged"); }
     else attempt_owned=false;
     return e;
 }

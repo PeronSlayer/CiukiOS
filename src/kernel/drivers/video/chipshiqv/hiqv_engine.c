@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /*
  * Copyright 1996, 1997, 1998 by David Bateman <dbateman@ee.uts.edu.au>
  *   Modified 1997, 1998 by Nozomi Ytow
@@ -408,7 +409,7 @@ int hiqv_engine_check(struct hiqv_engine *s)
             swdib_write(&ref,&block,&block,upload,pitch); e=write_rows(s,&block,&block,upload,pitch);
         }
         if (!e) for (unsigned y=0;y<16;y++)
-            if (memcmp(pixels+y*pitch,s->fb.mapped+y*s->fb.pitch,pitch)) { e=-EIO; break; }
+            if (memcmp(pixels+y*pitch,s->fb.mapped+y*s->fb.pitch,pitch)) { video_pixel_mismatch(); break; }
     }
     if (!e && s->scratch) e=hiqv_cursor_check(&s->ops,g_ticks+100,0,0);
     if (e && !s->quarantined) hiqv_engine_quarantine(s,"activation_comparison_failed");

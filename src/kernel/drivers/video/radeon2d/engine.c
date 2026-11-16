@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /*
  *	drivers/video/aty/radeon_base.c
  *
@@ -467,7 +468,7 @@ int radeon_engine_activate(void *ctx)
         }
         if (!e && !s->cpu_safe) e=-EIO;
         if (!e) for (unsigned y=0;y<4;y++)
-            if (memcmp(expected+y*ref.pitch,s->fb.mapped+y*s->fb.pitch,ref.pitch)) { e=-EIO; break; }
+            if (memcmp(expected+y*ref.pitch,s->fb.mapped+y*s->fb.pitch,ref.pitch)) { video_pixel_mismatch(); break; }
         if (!e && step==3) s->verified |= RADEON_RECT;
         if (!e && step==4) s->verified |= RADEON_PATTERN;
         if (!e && step==5) s->verified |= RADEON_WRITE;

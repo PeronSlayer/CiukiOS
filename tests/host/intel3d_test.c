@@ -960,7 +960,7 @@ static void nogate(void)
     struct ciuki_r3d_caps caps; intel3d_backend()->query_caps(&device,&caps);
     assert(caps.texture_units==2 && caps.max_texture_size==256); probe_free();
     assert(run_phase(INTEL3D_PRECISION,0,0)==1 && device.precision_qualified); probe_free();
-    assert(run_phase(INTEL3D_MINIMUM,6,0)<0 && !device.qualified); probe_free();
+    assert(run_phase(INTEL3D_MINIMUM,6,0)==1 && device.qualified && probe.oracle_mismatches); probe_free();
     assert(run_phase(INTEL3D_PRECISION,0,1)<0 && !device.precision_qualified && device.lost); probe_free();
     assert(run_phase(INTEL3D_FULLSIZE,0,2)<0 && !device.fullsize_qualified && device.lost); probe_free();
     intel3d_precision_gate=true;

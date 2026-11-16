@@ -377,7 +377,7 @@ static void qualification(void *arg)
         engine->render3d_qualified,device.failed_phase,device.failed_register,device.expected,device.actual,
         device.guard_offset,device.coverage_mismatches,device.packets,device.triangles,device.clears,device.copies,
         device.alpha_qualified,device.blend_qualified,device.perspective_qualified,device.selfchecks,device.selfcheck_error,
-        marker_fresh ? "retained" : "clear",device.contained,engine->active && !engine->quarantined);
+        marker_fresh || bg.marker_retained ? "retained" : "clear",device.contained,engine->active && !engine->quarantined);
 }
 
 void mach64_3d_desktop_presented(uint32_t generation) { bg_presented(generation); }

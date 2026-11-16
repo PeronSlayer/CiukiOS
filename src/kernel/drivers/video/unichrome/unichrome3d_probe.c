@@ -250,7 +250,8 @@ static int compare(struct uc3d_device *d,struct probe *p,const struct render3d_h
     /* fx-trust-hw: Q1 (the minimum) is the functional test and always
      * decides; Q2/Q3 reference differences are diagnostics without the gate.
      * The engine's own copy of its pixels is hardware against hardware. */
-    bool oracle=stage==1 || uc3d_precision_gate;
+    (void)stage;
+    bool oracle=uc3d_precision_gate;
     unsigned width=p->hardware[0].width,height=p->hardware[0].height;
     for (unsigned y=0;y<height;y++) {
         if (!sampled_row(y,height,step)) continue;
@@ -260,7 +261,10 @@ static int compare(struct uc3d_device *d,struct probe *p,const struct render3d_h
             uint32_t az=((uint16_t *)p->hardware[1].shadow)[i];
             uint32_t expected=((uint32_t *)p->reference[0].shadow)[i];
             uint32_t ez=((uint16_t *)p->reference[1].shadow)[i];
-            if (actual!=((uint32_t *)p->hardware[3].shadow)[i]) { d->expected=expected;d->actual=actual;return -EIO; }
+            if (actual!=((uint32_t *)p->hardware[3].shadow)[i]) {
+                if (oracle) { d->expected=expected;d->actual=actual;return -EIO; }
+                if (!d->oracle_mismatches++) { d->expected=actual;d->actual=((uint32_t *)p->hardware[3].shadow)[i]; }
+            }
             if (!(precise ? precision_pixel(d,p,x,y,actual,az) : pixel_match(d,actual,az,expected,ez))) {
                 if (oracle) { d->expected=expected;d->actual=actual;return -EIO; }
                 if (!d->oracle_mismatches++) { d->expected=expected;d->actual=actual; }

@@ -228,8 +228,8 @@ static void diagnostics(void)
     assert(tested==(3u|DISPLAY_CHECK_CURSOR) && !acceleration && engine.cpu_safe);
     assert(!memcmp(lfb,original,sizeof(lfb)) && !marker_owned);
     setup_native(); g_boot.flags=CBI_F_HW_CHECK; model.corrupt=true;
-    assert(fbdev_accel_diagnostic(&volume,1000,NULL,NULL,&tested)==-EOPNOTSUPP);
-    assert(engine.quarantined && !acceleration && !memcmp(lfb,original,sizeof(lfb)));
+    assert(!fbdev_accel_diagnostic(&volume,1000,NULL,NULL,&tested));
+    assert(!engine.quarantined && !acceleration && tested && !memcmp(lfb,original,sizeof(lfb)));
 }
 int main(void)
 {

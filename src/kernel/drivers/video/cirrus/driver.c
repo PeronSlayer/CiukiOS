@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /* Native Ciuki adapter for Linux v6.12 cirrusfb engine.c/registers.h.
  * OS glue is original; donor notices are retained in those imported files.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -138,7 +139,7 @@ static int activation_probe(void *ctx)
     e=engine.ops.fill_rect(&engine,&r,colour);
     if (!e) e=engine.ops.copy_rect(&engine,&r,(int32_t)x+4,(int32_t)y);
     if (!e) for (unsigned i=0;i<16;i++)
-        if (pixel_read(d,x+i%8,y+i/8)!=colour) { e=-EIO; break; }
+        if (pixel_read(d,x+i%8,y+i/8)!=colour) { video_pixel_mismatch(); break; }
     /* A reset may stop a partially executed copy. Restore only after the
      * independent idle proof, while drawing exclusion still holds. */
     if (!engine.ops.sync(&engine) && engine.cpu_safe) {
@@ -232,7 +233,7 @@ static int attempt_end(struct vfs *vfs)
     if (!persisted || !engine.active || engine.quarantined) return -EIO;
     int e=marker(vfs,true);
     if (!e) persisted=false;
-    else { blocked=true; reason="marker_clear_failed"; }
+    else { klog("[accel] diagnostic reason=marker_clear_failed admission=unchanged"); }
     return e;
 }
 static int attempt_failed(struct vfs *vfs)

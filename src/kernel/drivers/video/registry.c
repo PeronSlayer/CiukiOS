@@ -215,7 +215,16 @@ void display_driver_software(const char *reason)
     software_reason=reason ? reason : "pending";
     if (reason && console_splash_accel) console_splash_accel(false,false,reason);
 }
-void display_driver_record(void) { if (bound && bound->record) bound->record(); }
+static unsigned pixel_mismatches;
+void display_pixel_mismatch(void)
+{ __atomic_fetch_add(&pixel_mismatches,1,__ATOMIC_RELAXED); }
+void display_driver_record(void)
+{
+    unsigned count=__atomic_exchange_n(&pixel_mismatches,0,__ATOMIC_RELAXED);
+    if (count) klog("[accel] diagnostic driver=%s reason=pixel_mismatch count=%u admission=unchanged",
+        bound ? bound->id : "display",count);
+    if (bound && bound->record) bound->record();
+}
 void display_driver_desktop_presented(uint32_t generation)
 { if (bound && bound->desktop_presented) bound->desktop_presented(generation); }
 void display_driver_count(unsigned operation, bool native)

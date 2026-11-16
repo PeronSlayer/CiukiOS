@@ -1059,8 +1059,8 @@ static void deferred_boots(void)
     }
     boot_fixture_accel(false); clear_error=true;
     fbdev_accel_schedule(&settings_vfs); run_accel_init();
-    CHECK(!acceleration && engine.quarantined && disk_size==14);
-    CHECK(log_matches("quarantined reason=marker_clear_failed")==1);
+    CHECK(acceleration && !engine.quarantined && engine.active && disk_size==14);
+    CHECK(log_matches("diagnostic reason=marker_clear_failed")==1);
     software_desktop(); finish();
     for (unsigned failure=1;failure<=6;failure++) {
         boot_fixture_accel(false); marker_fault=failure;
@@ -1240,6 +1240,12 @@ static void port_ownership(void)
     finish();
     binding_allowed=false; binding_pci_count=0; accel_vfs=NULL;
 }
+static void pixel_diagnostic_ready(void)
+{
+    CHECK(acceleration==&engine.ops && engine.active && !engine.quarantined && engine.cpu_safe);
+    CHECK(!disk_size && m.packets==PROBE_DRAWS && log_matches("bci_test mismatch")>=1);
+    CHECK(log_matches("admission=unchanged")>=1);
+}
 static void failed_access_handoff(void)
 {
     for (unsigned failure=0;failure<6;failure++) {
@@ -1251,6 +1257,7 @@ static void failed_access_handoff(void)
         if (failure==4) binding_fail_release=1;
         if (failure==5) binding_fail_release=2;
         fbdev_accel_schedule(&settings_vfs); run_accel_init();
+        if (failure>=3) { pixel_diagnostic_ready(); finish(); continue; }
         CHECK(!acceleration && engine.quarantined && port_claim<0);
         CHECK(binding_available(1));
         if (failure>=2) CHECK(binding_available(2));
@@ -1559,6 +1566,8 @@ static void supersavage_window_and_records(void)
             CHECK(model_read(&m,0x816c)!=(engine.descriptor));
             CHECK(read_2d(&engine,0x816c)!=(engine.descriptor));
             CHECK((read_2d(&engine,0x816c)&GBD_READ_MASK)==(engine.descriptor));
+        } else if (variant==3) {
+            pixel_diagnostic_ready(); CHECK(!memcmp(last,before,sizeof(before)));
         } else {
             CHECK(engine.quarantined && !engine.active && disk_size==30);
             CHECK(log_matches(variant<3 ? "descriptor_readback_failed" : variant==3 ? "bci_test_readback_failed" : "idle_timeout")>=1);
@@ -1626,10 +1635,10 @@ static void engine_depth_and_trace_thread(void)
         if (!field) m.cr[0x50]&=~0x30u;
         else m.reg[0x816c/4]=(m.reg[0x816c/4]&~0xff0000u)|0x80000u;
         accel_count=0;
-        CHECK(bci_test(&test_engine,&device)==-EIO);
+        CHECK(!bci_test(&test_engine,&device));
         CHECK(log_matches("wrote=004a8166 read=66666666 read_valid=1 restored=1")==1);
         CHECK(log_matches("mismatch phase=fill x=92 y=62 read=66666666")==1);
-        CHECK(test_engine.quarantined && test_engine.cpu_safe && m.packets==2); /* prime, fill */
+        CHECK(!test_engine.quarantined && test_engine.cpu_safe && m.packets==PROBE_DRAWS); /* prime, fill */
         CHECK(!memcmp(last,&before,4));
         finish();
     }
@@ -1762,7 +1771,10 @@ static void gbd_idle_and_async_regressions(void)
         fbdev_accel_schedule(&settings_vfs); run_accel_init();
         init_interleave=NULL;
         CHECK(setup_frames>=20 && setup_consoles==setup_frames && first_setup_frame_us<1000000);
-        /* A dropped or corrupted prime stops before the marker command. */
+        if (failure) {
+            pixel_diagnostic_ready(); CHECK(!memcmp(last,&before,4)); finish(); continue;
+        }
+        /* Completed diagnostic commands do not disable the engine. */
         CHECK(m.packets==(failure ? 1u : PROBE_DRAWS));
         expect_probe_commands(0,0x004a8166,failure ? 1u : PROBE_DRAWS);
         CHECK(!memcmp(last,&before,4));
@@ -1842,10 +1854,10 @@ static void queued_gbd_depth(void)
     model_write(&m,0x816c,test_engine.descriptor);
     CHECK((read_2d(&test_engine,0x816c)&GBD_READ_MASK)==(test_engine.descriptor));
     accel_count=0;
-    CHECK(bci_test(&test_engine,&device)==-EIO && test_engine.quarantined);
+    CHECK(!bci_test(&test_engine,&device) && !test_engine.quarantined);
     CHECK(log_matches("wrote=008641b6 read=b6b6b6b6 read_valid=1 restored=1")==1);
     CHECK(!memcmp(last,&before,4) && m.register_packets==registers_sent);
-    CHECK(test_engine.cpu_safe && !test_engine.ops.capabilities(&test_engine));
+    CHECK(test_engine.cpu_safe && test_engine.ops.capabilities(&test_engine));
     printf("f1-65 MMIO-only depth=32 wrote=008641b6 read=b6b6b6b6 restored=1 quarantined=1\n");
     finish();
 
@@ -1874,6 +1886,7 @@ static void queued_gbd_depth(void)
         }
         CHECK(!memcmp(frame,device.mapped,device.size));
         free(frame);
+        if (variant==2) { pixel_diagnostic_ready(); finish(); continue; }
         unsigned draws=variant>=3 ? 0u : variant==2 ? 2u : PROBE_DRAWS; /* stale depth stops at the marker */
         CHECK(engine.submitted && m.packets==draws);
         CHECK(engine.operations==draws);
@@ -1938,6 +1951,9 @@ static void shared_enable_and_failure_readbacks(void)
             uint32_t before=bpp==32 ? 0x00dce4ec : 0xe4ec;
             memcpy(last,&before,bpp/8);
             fbdev_accel_schedule(&settings_vfs); run_accel_init();
+            if (variant>=1 && variant<=3) {
+                pixel_diagnostic_ready(); CHECK(!memcmp(last,&before,bpp/8)); finish(); continue;
+            }
             uint32_t gbd=bpp==16 ? 0x10100401u : 0x10200401u;
             uint8_t cr50=bpp==16 ? 0xd1 : 0xf1;
             CHECK(engine.descriptor==gbd && m.register_packets==4 &&
@@ -2052,7 +2068,7 @@ static void supersavage_completion_fence(void)
         uint8_t *frame=malloc(device.size); CHECK(frame!=NULL);
         memcpy(frame,device.mapped,device.size);
         fbdev_accel_schedule(&settings_vfs); run_accel_init();
-        bool ready=variant==0 || variant==6;
+        bool ready=variant==0 || variant==6 || variant==7;
         CHECK(engine.active==ready && engine.quarantined==!ready);
         CHECK(!!engine.ops.capabilities(&engine)==ready);
         CHECK(!memcmp(frame,device.mapped,device.size)); free(frame);
@@ -2142,10 +2158,10 @@ static void supersavage_depth_preamble(void)
     uint32_t before=0x0097a5b2;
     uint8_t *last=device.mapped+(device.height-1)*device.pitch+(device.width-1)*4;
     memcpy(last,&before,4); accel_count=0;
-    CHECK(bci_test(&test_engine,&device)==-EIO && test_engine.quarantined);
+    CHECK(!bci_test(&test_engine,&device) && !test_engine.quarantined);
     CHECK(log_matches("wrote=00cd00e8 read=e8e8e8e8 read_valid=1 restored=1")==1);
     CHECK(test_engine.cpu_safe && !test_engine.event_pending &&
-          test_engine.status==0x07e00000 && !test_engine.ops.capabilities(&test_engine));
+          test_engine.status==0x07e00000 && test_engine.ops.capabilities(&test_engine));
     CHECK(!memcmp(last,&before,4));
     puts("f1-88 Amendment 1 old-order injection: CR50=f1 GBD=10200401 event complete wrote=00cd00e8 read=e8e8e8e8 restored=1 caps=0 PASS");
     finish();
@@ -2368,15 +2384,14 @@ static void f1_95_first_fill_after_reset(void)
         m.colour_8bpp=variant==0; m.ignore_copy=variant==1; m.partial=variant==2;
         uint32_t saved[PROBE_PIXELS]; save_probe_block(saved);
         fbdev_accel_schedule(&settings_vfs); run_accel_init();
-        CHECK(!acceleration && engine.quarantined && !engine.active && engine.cpu_safe);
-        CHECK(!engine.ops.capabilities(&engine) && disk_size==30 && probe_block_equals(saved));
-        CHECK(log_matches("bci_test result=failed error=-5")==1 && log_matches("read_valid=1 restored=1")==1);
-        CHECK(log_matches("quarantined reason=bci_test_readback_failed")==1);
+        pixel_diagnostic_ready(); CHECK(probe_block_equals(saved));
+        CHECK(engine.ops.capabilities(&engine) && log_matches("read_valid=1 restored=1")==1);
         static const char *mismatch[]={"mismatch phase=fill x=1020 y=766 read=4a4a4a4a",
             "mismatch phase=copy x=1016 y=766 read=00000000","mismatch phase=prime x=1021 y=766 read=a5a5a5a5"};
         CHECK(log_matches(mismatch[variant])==1);
-        CHECK(m.packets==(variant==0 ? 2u : variant==1 ? 3u : 1u));
-        printf("f1-95 safety variant=%u %s quarantined=1 restored=16\n",variant,mismatch[variant]);
+        CHECK(m.packets==PROBE_DRAWS);
+        printf("f1-95 diagnostic variant=%u %s quarantined=0 restored=16\n",variant,mismatch[variant]);
+        m.colour_8bpp=m.partial=m.ignore_copy=false;
         software_desktop(); finish();
     }
 
@@ -2549,13 +2564,14 @@ static void f2_92_service(unsigned bpp)
         service_finish(vram_rows);
         service_prepare(bpp,vram_rows,first);
         if (variant==0) m.image_corrupt=true; else m.drop_offscreen=true;
-        q=request(CIUKI_ACCEL_OFFSCREEN); CHECK(fbdev_accel_request(&q)==0);
-        CHECK(test_engine.write_state==(variant==0 ? -1 : 1) && !test_engine.offscreen_ok && !test_engine.quarantined);
-        CHECK(log_matches(variant==0 ? "write_test result=failed phase=write write=0 offscreen=0" :
+        q=request(CIUKI_ACCEL_OFFSCREEN); CHECK(fbdev_accel_request(&q)>0);
+        CHECK(test_engine.write_state==1 && test_engine.offscreen_ok && !test_engine.quarantined);
+        CHECK(log_matches(variant==0 ? "write_test result=failed phase=offscreen write=0 offscreen=0" :
                                        "write_test result=ok phase=offscreen write=1 offscreen=0")==1);
+        m.image_corrupt=m.drop_offscreen=false; /* subsequent functional draw */
         rows=xrgb_rows(16,4,0x55);
         struct fb_rect visible={8,8,16,4};
-        CHECK(fbdev_accel_write(42,&visible,&visible,rows,16*4)==(variant==0 ? 1 : 0));
+        CHECK(fbdev_accel_write(42,&visible,&visible,rows,16*4)==0);
         CHECK(pixel_is(8,8,0x55u) && pixel_is(23,11,(0x55u+15u*2654435761u+3u*40503u)&0xffffffu));
         q=request(CIUKI_ACCEL_FILL); q.rect=(struct ciuki_rect){0,0,30,30,8,8}; q.colour=0x0a0b0c;
         unsigned packets=m.packets;

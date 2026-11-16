@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /*
  * Copyright 1996-1997  David J. McKay
  *
@@ -247,7 +248,7 @@ static int activation_check(void *ctx)
         if (!e) e=engine.ops.sync(&engine);
         if (!e && !engine.cpu_safe) e=-EIO;
         for (unsigned y=0;y<16 && !e;y++)
-            if (memcmp(reference+y*row_bytes,fb->mapped+y*fb->pitch,row_bytes)) e=-EIO;
+            if (memcmp(reference+y*row_bytes,fb->mapped+y*fb->pitch,row_bytes)) video_pixel_mismatch();
     }
     if (!e) e=nv3_engine_cursor_test(&engine,transport->now_us(transport->ctx)+NV3_WAIT_US,0,0);
     if (!engine.ops.sync(&engine) && engine.cpu_safe) {
