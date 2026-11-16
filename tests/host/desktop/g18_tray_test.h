@@ -13,6 +13,47 @@ static int g18_request(int i,unsigned op,const uint32_t *words,unsigned count,co
     if(fd>=0){m.fd_count=1;m.fds[0]=fd;}
     return desk_v3_receive(&d,v3_root,&m);
 }
+static unsigned g18_attachment_opens;
+static int g18_attachment_open(struct desktop *desktop,const char *path)
+{
+    assert(desktop==&d && !strcmp(path,"/Users/Test/note.txt"));
+    g18_attachment_opens++;
+    return 0;
+}
+static int g18_attachment_request(int i,const char *title,const char *path)
+{
+    struct ciuki_message message;
+    unsigned title_n=(unsigned)strlen(title),path_n=(unsigned)strlen(path);
+    v3msg(&message,DESK_V3_LAUNCH,8+title_n+path_n,d.clients[i].v3_id,d.clients[i].v3_generation);
+    desk_put32(message.data+16,title_n);
+    memcpy(message.data+20,title,title_n);
+    desk_put32(message.data+20+title_n,path_n);
+    memcpy(message.data+24+title_n,path,path_n);
+    return desk_v3_receive(&d,v3_root,&message);
+}
+static void g18_attachments(int i)
+{
+    int (*previous_open)(struct desktop *,const char *)=d.open_path;
+    char previous_app[sizeof d.clients[v3_root].application];
+    memcpy(previous_app,d.clients[v3_root].application,sizeof previous_app);
+    unsigned before=g18_attachment_opens;
+    d.open_path=g18_attachment_open;
+    strcpy(d.clients[v3_root].application,"unrelated");
+    assert(g18_attachment_request(i,"shell-open","/Users/Test/note.txt")==-EPERM);
+    assert(g18_attachment_opens==before);
+    strcpy(d.clients[v3_root].application,"telegram");
+    assert(g18_attachment_request(i,"shell-open","relative.txt")==-EPERM);
+    assert(g18_attachment_request(i,"unrelated","/Users/Test/note.txt")==-EPERM);
+    assert(g18_attachment_opens==before);
+    assert(!g18_attachment_request(i,"shell-open","/Users/Test/note.txt"));
+    assert(g18_attachment_opens==before+1);
+    d.power.state=1;
+    assert(g18_attachment_request(i,"shell-open","/Users/Test/note.txt")==-EBUSY);
+    assert(g18_attachment_opens==before+1);
+    d.power.state=0;
+    d.open_path=previous_open;
+    memcpy(d.clients[v3_root].application,previous_app,sizeof previous_app);
+}
 static void row_g18_tray(unsigned m)
 {
     row_name="G18 tray and flash"; wm_begin(m,1);
@@ -22,6 +63,7 @@ static void row_g18_tray(unsigned m)
     int i=wm_v3_window(0,-1,60,100,260,180); assert(i>=0);
     int j=wm_v3_window(0,-1,340,120,180,140); assert(j>=0);
     step("two Win32 windows"); int focus=d.focus;
+    g18_attachments(i);
     /* fx-exeicons DESK_V3_WINDOW_ICON: a 32 px icon also gives the 16 px one
      * (2x2 average) until the program sends its own; size 0 drops both. The
      * window ends without icons, so this row's frames stay as they were. */

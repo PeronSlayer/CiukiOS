@@ -4862,6 +4862,13 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         else desk_power_reply(d,i,p.serial,p.flags);
         break;
     case DESK_V3_LAUNCH:
+        /* fx-tg3: an authenticated Telegram session opens a user-selected
+         * attachment through the existing file association service. */
+        if (!strcmp(anchor->application,"telegram") && !strcmp(p.title,"shell-open") && p.argument[0]=='/') {
+            error=d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS;
+            d->launch_deferred=0;
+            break;
+        }
         /* fx-q3vise: a window that carries a Win32 HWND (DESK_V3_WIN32_HWND)
          * may open Files on a folder: ShellExecute(Ex) of a directory. */
         error=(!netsurf_wallpaper_request(c,&p) &&
