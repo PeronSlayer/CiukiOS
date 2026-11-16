@@ -1,5 +1,10 @@
 # Layout-1 legacy searches and imported account roots
 
+Enumeration policy is amended by [fx-viewpolicy](fx-viewpolicy.md): DOS and
+Win32 wildcard searches list machine compatibility views and omit data aliases;
+exact data-view names remain accessible. The search-state and alias rules below
+still apply.
+
 ## Sources and implementation decision
 
 Research checked on 2026-11-15, before implementation:

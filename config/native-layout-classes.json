@@ -8037,7 +8037,6 @@
          ["6954fe92282ff694b9564ff892ff977958bf731ac68ab7a7a0d0ed9734f74ece", [4365]],
          ["6ace2c73a4edeaddcf29d9cb89bb5836d77f297d0bc55f9e96f30108fb4b057f", [1313]],
          ["6e5fc5e5baa43cd1d011b4e5f1895b935455f1c7ce95b00dc60d741e6197db97", [1822]],
-         ["70981138c2cbfc902561c2f8deb0f8d6b33ef64d34916586240b9d8ce44ee20d", [979]],
          ["70d89b061a5ea11ee3bc767cab720898d6c1d3f90aec40e08b3cadfd27c4ad9f", [81]],
          ["74e1e0f385075e721cdd82d0f400bd0b6f28fdebfbb5853c6994534b6455c5ba", [1011]],
          ["7632a96678e65da60815f5bc4176357bd33bf63cc7a8f86929cf8827397144cd", [4103]],
@@ -8065,13 +8064,11 @@
          ["a9397280648b497f1103d0c585f4a16a59760792b3f499a8c56513b308fc4172", [4087]],
          ["a9ce195949c3dde91564e38f87eca69888d653ec6c20e89fd93933a04ccf774a", [826]],
          ["a9dad19236c653f64d90bdec12b67536a41bb3c468b467bc8f5548b716d986dc", [120]],
-         ["aaf7a9a3a1d2e0c08d207c689f4ebd552e1712eb8ea725baf0da4af7269601b5", [977]],
          ["adec4722750f491c7bcd3375c8d68cc4e81586113cbec6195e0823978be05826", [3976]],
          ["af57f7c810ca211b9fd3f50fb9570034c0a047f06d6737fa1734467b04b8f398", [817]],
          ["b06674c7599e04fa1435dd1dd7994ac619c07acfe30aad19aab89240bdacb7f0", [4206]],
          ["b60df4ca4f4808d38f455db58bb67133978370df1ff4f9e2a1b250968cf7dd5f", [16]],
          ["b6789d682a4ccad6842ea77adf753c7f02ee337f7c78cf143ac73a7189020f11", [4075]],
-         ["b6e8931a6ba194ce4a8eeb15f6b7b885355fc97369a89aabdd5e97c022538707", [4132]],
          ["b89bad811736d555aef6bebb5def07be10ea103bf6dbd743e989c1cdbabcf3cc", [145]],
          ["beee833bc6aad4ee79143ae9d5d82241e6b780aea84f06bf578b2547f6712ec3", [629]],
          ["c3681356bc1e21dddfeffe520244e34ccc81d588f53beadd85ed4bf9a0211f7d", [4140]],
@@ -8091,12 +8088,63 @@
          ["e8b63a83586416db8ef57adfcfd31d0d7e32ff88bf3492f23db11e99d0b60330", [4079]],
          ["e9a795f23451e84ec97cf52cc194f94ef66bedff51b5a90d529838a188c82ee0", [775]],
          ["eb40f244a8d8e61bf1ee059a91495abb6c5626059da5f8c5690d3030c14b075f", [9]],
-         ["ee5e84145b2cfbc0fe0a17d11cfbb3cabd2071326400841a43ce7693291fd3ad", [733]],
          ["f3af97cea5327e9c636b916643bce585a36929dca5f8e72a7a65856d9aac960c", [1732]],
          ["f5468ada03f34d02233a83d30ec87ceb6776e62314079c1d4cf5ae2b06b563bb", [1826]],
          ["f5e905364645677d32bb87a7243380bfeec439ee04684fa3ee526fee6c7ba3b0", [3620]],
          ["f64b60ef6cfa5b7035e9729febcbb95fae5f97851cb96d1eabcd786143e3e610", [3073]],
          ["ff1ebdb582868366c90729076297025ffd8392fe26f894ddf89824e5db6bcbc2", [4366]]
+       ]},
+      {"action": "reference", "folders": ["DOCUMENTS", "PROFILE"],
+       "reason": "Reviewed existing Files navigation, tree, command dispatch or drag payload spelling while refreshing this touched module; uses the established folder helpers and compatibility program view (fx-viewpolicy).", "hits": [
+         ["dbed51a765ddbe532ecbd2c836ec1db600e2bfd7c1d8b059b59b0d6d59dded07", [749]]
+       ]},
+      {"action": "reference", "folders": ["DESKTOP"],
+       "reason": "Reviewed existing Files navigation, tree, command dispatch or drag payload spelling while refreshing this touched module; uses the established folder helpers and compatibility program view (fx-viewpolicy).", "hits": [
+         ["9996e667b15ac0b07d44acf092567b9960e5ea8cbb88b7bd25fac7b13623c08b", [1112]]
+       ]},
+      {"action": "reference", "folders": ["DESKTOP"],
+       "reason": "Reviewed existing Files navigation, tree, command dispatch or drag payload spelling while refreshing this touched module; uses the established folder helpers and compatibility program view (fx-viewpolicy).", "hits": [
+         ["ae194154373d75e8df186f1e5b37d19577df5b40d3ccd34b23c7d1f8be0e1385", [1114]]
+       ]},
+      {"action": "reference", "folders": ["DESKTOP"],
+       "reason": "Reviewed existing Files navigation, tree, command dispatch or drag payload spelling while refreshing this touched module; uses the established folder helpers and compatibility program view (fx-viewpolicy).", "hits": [
+         ["0c3f83eb46f054e60b4c8557313aeed3eb93c1a0727153aaf3c162b17d4f472d", [1115]]
+       ]},
+      {"action": "reference", "folders": ["DESKTOP"],
+       "reason": "Reviewed existing Files navigation, tree, command dispatch or drag payload spelling while refreshing this touched module; uses the established folder helpers and compatibility program view (fx-viewpolicy).", "hits": [
+         ["69cb1ccaa2f615f58b58be3ef1fc1b0efd1bc01e427e76b8b3149430e20399dc", [1119]]
+       ]},
+      {"action": "view", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
+       "reason": "Reviewed existing Files navigation, tree, command dispatch or drag payload spelling while refreshing this touched module; uses the established folder helpers and compatibility program view (fx-viewpolicy).", "hits": [
+         ["f17dc4210d1848d45b9278bc575bd3486cb38a79fc2d8a7ebac3c82407f242de", [1387]]
+       ]},
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "Reviewed existing Files navigation, tree, command dispatch or drag payload spelling while refreshing this touched module; uses the established folder helpers and compatibility program view (fx-viewpolicy).", "hits": [
+         ["dedb4e0df535ee2655c31fd71bff097daff1c6360ba22ef6ddee7834e02a9a50", [4380]]
+       ]},
+      {"action": "reference", "folders": ["PROFILE", "DOCUMENTS"],
+       "reason": "Reviewed existing Files navigation, tree, command dispatch or drag payload spelling while refreshing this touched module; uses the established folder helpers and compatibility program view (fx-viewpolicy).", "hits": [
+         ["69dd146054c3e6e45fe546fcf87debca636894d154a9c2073c0220388ae9f993", [4381]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed existing Files navigation, tree, command dispatch or drag payload spelling while refreshing this touched module; uses the established folder helpers and compatibility program view (fx-viewpolicy).", "hits": [
+         ["d33a8902765a32b38195fa60a5411dd665b37a99e01c5ef81252c4dea7e72f7b", [4628]]
+       ]},
+      {"action": "reference", "folders": ["TEMP"],
+       "reason": "Reviewed existing Files navigation, tree, command dispatch or drag payload spelling while refreshing this touched module; uses the established folder helpers and compatibility program view (fx-viewpolicy).", "hits": [
+         ["26d273956fc434b28e98bc82364b5abf539d8ceda495ac8280ac02535dc5a378", [4727]]
+       ]},
+      {"action": "view", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
+       "reason": "Reviewed existing Files navigation, tree, command dispatch or drag payload spelling while refreshing this touched module; uses the established folder helpers and compatibility program view (fx-viewpolicy).", "hits": [
+         ["251d6b461a29947bdc87ea74ef1cb72624043f6ac538b9dea8dcaec52baaa70d", [4759]]
+       ]},
+      {"action": "reference", "folders": ["DESKTOP"],
+       "reason": "Reviewed existing Files navigation, tree, command dispatch or drag payload spelling while refreshing this touched module; uses the established folder helpers and compatibility program view (fx-viewpolicy).", "hits": [
+         ["9495acf7cbe97ed97ae4daed6cdc6f2e896c712869b6a51f43053c62df56bcf8", [5102]]
+       ]},
+      {"action": "reference", "folders": ["DESKTOP"],
+       "reason": "Reviewed existing Files navigation, tree, command dispatch or drag payload spelling while refreshing this touched module; uses the established folder helpers and compatibility program view (fx-viewpolicy).", "hits": [
+         ["3002ecadda7f30a7c15c20d024664db789041aecb569abe4350b1b14e443ff75", [5104]]
        ]}
     ],
     "apps/files/app.h": [
@@ -25826,6 +25874,10 @@
       {"action": "retain", "folders": ["SYSTEM", "NATIVE"],
        "reason": "Layout-1 view/placement table shared by the kernel and the image builder (fx-layout R3-1..R3-4): a logical spelling and its physical target, generated from or checked against the normative folder table; confers no authority.", "hits": [
          ["623fc893323af81bb799b8aa0b35f6d73dff692c1bae3bbfc86f591a6cd498a7", [16]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Generated view classes reuse SYSTEM metadata for the pinned physical loader anchor; no authority or placement changes (fx-viewpolicy).", "hits": [
+         ["461f5ba980a871dd457d7e94d96f17dcd761304cac6c014ac78420726c91bf40", [59]]
        ]}
     ],
     "src/kernel/fs/owner_internal.h": [
@@ -27088,6 +27140,236 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "FAT selector probe comment describes bounded device commands, not a command directory.", "hits": [
          ["3b4737ffa0fc793d31162e49bddb76d99b3cc0d57abaf69b4bf38d2b1687c539", [32]]
+       ]}
+    ],
+    "src/kernel/fs/native_namespace_kinds.inc": [
+      {"action": "retain", "folders": ["NATIVE"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["b4446ee5255ed354dafafca8373eb2b3585e4cf77e53ac4e40c311ea329c7aaa", [3]]
+       ]},
+      {"action": "retain", "folders": ["SHARED"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["f18ea6a602eb2851b066b52332714c36087ebddac69e4977566fece5e4248772", [4]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_APPDATA"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["62d351e9c997e10ec977365b75369347640f037548452c1035353cdd0c2eba3a", [5]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_DESKTOP"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["6e58699e2b0938e1cc857990d4981877f9b095ca6f2eba5e9ff9e18285608107", [6]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_DOCUMENTS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["526bd77ae47a93b70f437104e0de41fcea10aff1c7ba21a02b2e30870d973563", [7]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_FAVORITES"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["c85b754b51aa65c034f278be2027344acbf9743f9e9add8087a709aad28c939f", [8]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_MUSIC"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["d107129b88e40824c5d06f30004f2bf6dd710e36c3c38a811a8a0d48448c211a", [9]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_PICTURES"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["75abb2fb7d52f6b5155bc6b35b12b4e9f755d04be2bc87a12595b8dd60644f6b", [10]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_START_MENU"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["2b79b3c023b53f3e92e772bd5fa7ec5765ca21ec445b4a44fc4d52c4c480c032", [11]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_PROGRAMS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["03bd58120607ae1b0921849c0ac442d69f8061848e8c3c98febe163db1cdd615", [12]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_STARTUP"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["2b46fe7be2f939797c7c4e111fb77018ff46f4fb305dee32db75333d3d9b09de", [13]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_TEMPLATES"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["5f95864b757ce065013caafe98ef5881d3e27cca47d81fa2e707ab4e402e56af", [14]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_VIDEOS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["20b41b386e73260d645c7c4099b9122e9e0b7d8d0000e4213875d37b51ac06b0", [15]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["2f19ebb14548678a2bd87d53427179554f08564b06140cec86ef3bff6f2fc999", [16]]
+       ]},
+      {"action": "retain", "folders": ["APPLICATIONS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["8ffb6a2a76a46cfca3cb8984136c518caf9d9b37c6d3b91c34aacefa3b5c3a3a", [17]]
+       ]},
+      {"action": "retain", "folders": ["ASSETS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["a90d4bf3e379cd6f3370ae2793027608c75ce9b39e9b407339867590183fd59a", [18]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM_CACHE"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["dcdaece7aea7a5df597624ab0b55f2b749b9891427f5652364a756eab34a662c", [19]]
+       ]},
+      {"action": "retain", "folders": ["COMMANDS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["0feb7089b48e70ab06cec38352d682bf496581b3e4d51ccf62e6ffe1c70505e9", [20]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_WINDOWS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["4be79fc3c291f8176564a6708749ee9c77d50ed34eb6984b3e0eacc5b9f1e98e", [21]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_COMMAND"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["e75f9356856f0af256e3e6ddf337b5ef7152264d070f7122345214f4054d4099", [22]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_CURSORS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["ff38e5ffb4edfefb91d53d3c9a5a13e686b996d75a374ce4d054a02e13246249", [23]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_FONTS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["049a4905f602586cc0c62270c79c0bbe6a2538340fe5f24aca76901945420524", [24]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_HELP"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["01fe11fb567d5f960601ea67754da9dbf4e4ac662a18213b72f48caeaad09d79", [25]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_INF"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["d07259e4dc010b40d74d077e24d1b8dba72ad0a17d9364c805c614b4bd9313b9", [26]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_MEDIA"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["d23dc54784e906e4d5e7bd0d28619b3e78a42e0d022eec5a257e0d9aeba92793", [27]]
+       ]},
+      {"action": "retain", "folders": ["COMPAT_SYSTEM"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["224098facd9768b3f2220080f1698cbc0296e1156b2270630dfaecb0f6ac8068", [28]]
+       ]},
+      {"action": "retain", "folders": ["CURSORS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["78a8890e035441169e9e8d76cac0d4bbb6283d1f4bcb3ab40fefd5d7172ea2f1", [29]]
+       ]},
+      {"action": "retain", "folders": ["DOS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["f7d72ec6b5d6548c66a95db4e87c24d23a7750c422046e70290c0dc6be7d348e", [30]]
+       ]},
+      {"action": "retain", "folders": ["DRIVERS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["c37bc69aa015f429c5378ae92ac49ae45b8569aa0aefc8291582e3a8519f0e45", [31]]
+       ]},
+      {"action": "retain", "folders": ["FIRMWARE"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["2094f63ac9f8c4406d566e56844fe4f5baca210559f73402aa0fd4dfccde9c6c", [32]]
+       ]},
+      {"action": "retain", "folders": ["FONTS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["485a42cafff2f3cc55eac8166751f82477f387c4a71f96240bd6f3d23bcb0515", [33]]
+       ]},
+      {"action": "retain", "folders": ["HARDWARE"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["d82c6d70922719f1f9a9f1acb0d1f174d8c5dd4e84b0aa4a2b14d8de6b8bf91f", [34]]
+       ]},
+      {"action": "retain", "folders": ["ICONS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["cd71d334e539e6289ad8752e96c2c03e47866bfbab163c9097ed42068dd41753", [35]]
+       ]},
+      {"action": "retain", "folders": ["LICENSES"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["624c5197f9d36b9e826a814cbe75f7d3099d12e88e81710326fa156f869f5d3e", [36]]
+       ]},
+      {"action": "retain", "folders": ["LOCALE"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["0396133cef0c8e0691b121d8d6e912b41e474f27681b3cbd464b75f9e16ae0db", [37]]
+       ]},
+      {"action": "retain", "folders": ["LOGS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["86a933e2a8eb3f06f3903b5495480b653de0ed569d050d83e32cad0f93f78220", [38]]
+       ]},
+      {"action": "retain", "folders": ["NETSURF"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["9d660ae3bf5812fe632ccb86589d99914e3801fe3bc5e392a5a64bbd1d564dce", [39]]
+       ]},
+      {"action": "retain", "folders": ["DEFAULT_PROFILE"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["5350def813dde1307f417f8a6891559749f6cef9228e694566e190241068f2b1", [40]]
+       ]},
+      {"action": "retain", "folders": ["REGISTRY"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["a7710be8657217171647c0894bbdc8e7f5b577d5b8056104e13a91f8e3db8269", [41]]
+       ]},
+      {"action": "retain", "folders": ["RESCUE"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["ac7c3d2806382af4c786546059ffeb20cb2fad0050329db8cebe3268e12ad484", [42]]
+       ]},
+      {"action": "retain", "folders": ["ROLLBACK"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["8cc93624ed0f62100c4ddba022fdcfac41a8caea064e96db9cb69fa6e8a8045f", [43]]
+       ]},
+      {"action": "retain", "folders": ["SECURITY"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["13312e6b9fc50f512ab72bbfa5481e0ff20c449d523a96bf9e1369b1e10e3dee", [44]]
+       ]},
+      {"action": "retain", "folders": ["SERVICES"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["6f4e07be14ad609659c2fd6e85ea24edb7c95b9b23eb09056a4eca756cf12c61", [45]]
+       ]},
+      {"action": "retain", "folders": ["SETTINGS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["4eb69305dd10e812cb0cef632b280b0b6dcfc9701a1d955751871adf281e5e54", [46]]
+       ]},
+      {"action": "retain", "folders": ["SOUNDS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["af080dae55bfd25cf4a907c9672f07fd01b258db96db619e09ba91923f9c7649", [47]]
+       ]},
+      {"action": "retain", "folders": ["SPOOL"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["4aeda4ad4f31ac5026f7ef1109df1c5965720e7ed524fc7191a86c2e5858c0f9", [48]]
+       ]},
+      {"action": "retain", "folders": ["SYSBCKUP"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["9788dd1655c9c41bbab0904af0abd64620faa73e68c04e4eed826adb216ca092", [49]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM_TEMP"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["9e080fd645832e33043388ac6b12eae08f8b9d7769d9742dc76baeae6a3197ac", [50]]
+       ]},
+      {"action": "retain", "folders": ["UPDATE"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["21763847768b3b147387ce475fb0e627a251e80e31448237ae289f03021129ab", [51]]
+       ]},
+      {"action": "retain", "folders": ["WALLPAPERS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["44e83af6b218026ced62a812c20fb666145ae7ec13a030f7d2ff725535afbb52", [52]]
+       ]},
+      {"action": "retain", "folders": ["WEB"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["0a7c3b6f93359c9b2dafd461c90f46a25c37f0f8d0d3da570439ebe7a6362cf0", [53]]
+       ]},
+      {"action": "retain", "folders": ["WIN16"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["98e7310f139843925fbb3695608f968ea215fea6c48c961593f5e1611c94eb9a", [54]]
+       ]},
+      {"action": "retain", "folders": ["WIN32"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["abf3345a4395f7e544b06babeec3fa41fee3ace1ea5fe6587251366e20f76aa6", [55]]
+       ]},
+      {"action": "retain", "folders": ["USERS"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["3af346d1e78de9a1f5641a12809f96d814edf5d59afa9cb38d3ef2042a6f24c1", [56]]
+       ]},
+      {"action": "retain", "folders": ["PROGRAM_FILES"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["e4404f86a84fa9ce5f4d6bd40b22b5c429e41f3e5bf28c1d65ea9f5dda404d5e", [57]]
+       ]},
+      {"action": "retain", "folders": ["COMMON_FILES"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["82efda8f9d542a0371cc16de4cd167e20c4f1850abed0a72bebb12f2e31eeca6", [58]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Generated physical target classification from the normative folder view_kind; controls enumeration only (fx-viewpolicy).", "hits": [
+         ["94035866cc0ba697094b4b854a2300c7884345cf1cc9f29daade4c8ed25e0c95", [60]]
        ]}
     ]
   }

@@ -1,5 +1,10 @@
 # Native layout review fixes
 
+The blanket DOS wildcard exclusion below is superseded by
+[fx-viewpolicy](fx-viewpolicy.md): machine compatibility views are listed,
+data aliases are omitted, and exact names remain accessible. Native recursive
+callers continue to skip every annotated alias.
+
 Research checked on 2026-11-15 before implementation:
 
 | Primary source | Decision against the current implementation |

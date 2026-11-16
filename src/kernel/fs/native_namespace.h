@@ -14,12 +14,13 @@ struct security_subject;
 #define NL_NS_MARKER_MAX 65536u
 enum { NL_NS_MACHINE=1, NL_NS_USER=2, NL_NS_SESSION=3 };
 enum { NL_NS_TOMBSTONE=1u, NL_NS_SUFFIX=2u };
+enum { NL_NS_COMPAT=1, NL_NS_DATA=2 }; /* machine compatibility or data link */
 struct nl_ns_view {
     char source[NL_NS_PATH]; /* logical, absolute, no trailing slash */
     char target[NL_NS_PATH]; /* physical, or "{profile}/..." for NL_NS_SESSION */
     uint32_t uid;            /* NL_NS_USER only */
     uint16_t length;         /* strlen(source) */
-    uint8_t scope, flags, visible;
+    uint8_t scope, flags, visible, kind;
 };
 struct nl_namespace {
     uint64_t generation;
@@ -67,6 +68,8 @@ int native_layout_map(const struct nl_namespace *,const struct security_subject 
  * whether a physical root entry is hidden behind a view of the same name. */
 const char *nl_namespace_root_view(const struct nl_namespace *,unsigned index);
 const char *nl_namespace_root_target(const struct nl_namespace *,unsigned index);
+/* Exact searches also expose data aliases omitted from the root browser. */
+const char *nl_namespace_root_entry(const struct nl_namespace *,unsigned index,bool exact,const char **target);
 bool nl_namespace_root_hidden(const struct nl_namespace *,const char *name);
 /* img53L: nested machine views listed under the physical directory their
  * logical parent resolves to (directory: absolute physical path). The n-th
@@ -74,6 +77,9 @@ bool nl_namespace_root_hidden(const struct nl_namespace *,const char *name);
  * directory is hidden behind one of them. */
 const char *nl_namespace_child_view(const struct nl_namespace *,const char *directory,unsigned index,const char **target);
 bool nl_namespace_child_hidden(const struct nl_namespace *,const char *directory,const char *name);
+/* Class of a listed alias (0: ordinary entry). Includes physical placeholders
+ * of session views; those entries must never invite a walk into user data. */
+unsigned nl_namespace_entry_kind(const struct nl_namespace *,const char *directory,const char *name);
 /* The single installed namespace of the system volume. Bound before any
  * client or service resolves a path on it; never rebound while clients run. */
 struct vfs;

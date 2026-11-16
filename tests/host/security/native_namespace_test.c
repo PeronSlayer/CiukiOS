@@ -253,6 +253,12 @@ static void test_table(void)
     CHECK(nl_namespace_map(n,1001,0,"/a/x",out,sizeof(out))==1 && !strcmp(out,"/b/x"));
     CHECK(nl_namespace_map(n,1001,0,"/old/x",out,sizeof(out))==-EACCES);
     CHECK(nl_namespace_map(n,1007,0,"/old/x",out,sizeof(out))==0);
+    CHECK(!nl_namespace_add(n,"/Programs/shared",SHARED "/Desktop",NL_NS_MACHINE,0,0,false));
+    CHECK(nl_namespace_entry_kind(n,"/Programs","shared")==NL_NS_DATA);
+    CHECK(!nl_namespace_add(n,"/Programs/native",SYS "/Applications/native",NL_NS_MACHINE,0,0,false));
+    CHECK(nl_namespace_entry_kind(n,"/Programs","native")==NL_NS_COMPAT);
+    CHECK(!nl_namespace_add(n,"/Programs/unknown","/unmanaged",NL_NS_MACHINE,0,0,false));
+    CHECK(nl_namespace_entry_kind(n,"/Programs","unknown")==NL_NS_DATA);
     static const char *const bad[]={"CIUKI-NATIVE-LAYOUT 2\nend\n","CIUKI-NATIVE-LAYOUT 1\nview\t/q\t/r\n",
         "CIUKI-NATIVE-LAYOUT 1\nview\t/q\t/r\nend\nx","CIUKI-NATIVE-LAYOUT 1\nview\t/q\n end\n",
         "CIUKI-NATIVE-LAYOUT 1\nview\t/q\t{profile}/r\nend\n","CIUKI-NATIVE-LAYOUT 1\nview\t/a\t/z\nend\n",
@@ -353,7 +359,12 @@ static void test_legacy_view_listing(void)
         CHECK(listed(names,n,"shadow")==1 && !listed(names,n,"gone") && !listed(names,n,"hidden"));
     }
     unsigned n=w32_list_names(&bob,"C:\\WINDOWS\\*",names,64);
-    CHECK(listed(names,n,"Desktop")==1 && listed(names,n,"Start Menu")==1 && listed(names,n,"Profiles")==1);
+    CHECK(!listed(names,n,"Desktop") && !listed(names,n,"Start Menu") && !listed(names,n,"Profiles"));
+    CHECK(!listed(names,n,"TEMP") && listed(names,n,"SYSTEM")==1); /* session placeholder is a data link */
+    n=w32_list_names(&bob,"C:\\WINDOWS\\Desktop",names,64);
+    CHECK(n==1 && listed(names,n,"Desktop")==1); /* exact name stays accessible */
+    n=w32_list_names(&bob,"C:\\WINDOWS\\TEMP",names,64);
+    CHECK(n==1 && listed(names,n,"TEMP")==1);
     n=w32_list_names(&systemp,"C:\\System\\*",names,64);
     CHECK(listed(names,n,"Update")==1 && listed(names,n,"VMM.ELF")==1);
     n=w32_list_names(&bob,"C:\\WINDOWS\\Start Menu\\*",names,64);
@@ -363,7 +374,12 @@ static void test_legacy_view_listing(void)
     n=w32_list_names(&bob,"C:\\Program Files\\Tool\\*",names,64);
     CHECK(n==3 && listed(names,n,"tool.exe")==1);
     n=w32_list_names(&bob,"C:\\CiukiOS\\Shared\\DOCUME~1\\*",names,64);
-    CHECK(listed(names,n,"Desktop")==1 && listed(names,n,"shared.txt")==1);
+    CHECK(!listed(names,n,"Desktop") && listed(names,n,"shared.txt")==1);
+    n=w32_list_names(&bob,"C:\\Documents\\D*",names,64); CHECK(!n);
+    n=w32_list_names(&bob,"C:\\Documents\\Desktop",names,64);
+    CHECK(n==1 && listed(names,n,"Desktop")==1);
+    n=w32_list_names(&bob,"C:\\Documents",names,64);
+    CHECK(n==1 && listed(names,n,"Documents")==1); /* hidden root data alias, exact name */
     /* A search retains its original parent when the table later changes cwd. */
     struct vfs_table t; struct vfs_find f; struct fat_entry e;
     CHECK(!vfs_table_init_subject(&vfs,&t,2,bob.p->subject)); as(&bob);
@@ -379,7 +395,10 @@ static void test_legacy_view_listing(void)
 }
 static void test_view_listing(void)
 {
-    char names[32][64]; unsigned count=list_names(&bob,"/Programs",names,32);
+    char names[32][64]; unsigned count=list_names(&bob,"/",names,32);
+    CHECK(count<=32 && listed(names,count,"Windows")==1 && listed(names,count,"Program Files")==1);
+    CHECK(listed(names,count,"Programs")==1 && !listed(names,count,"System"));
+    count=list_names(&bob,"/Programs",names,32);
     CHECK(count<=32);
     CHECK(listed(names,count,"Tool")==1);     /* the physical program folder */
     CHECK(listed(names,count,"terminal")==1); /* bundled directory entry */
@@ -441,6 +460,17 @@ static int walk_unlink(void *ctx,const char *path) { return sys1(ctx,CIUKI_SYS_U
 static int walk_rmdir(void *ctx,const char *path) { return sys1(ctx,CIUKI_SYS_RMDIR,path,0,0); }
 static void test_recursive_documents(void)
 {
+    CHECK(nl_namespace_entry_kind(views,"/", "Windows")==NL_NS_COMPAT);
+    CHECK(nl_namespace_entry_kind(views,"/Programs", "terminal")==NL_NS_COMPAT);
+    CHECK(nl_namespace_entry_kind(views,SHARED "/Documents", "Desktop")==NL_NS_DATA);
+    CHECK(nl_namespace_entry_kind(views,SYS "/Compat/Windows", "TEMP")==NL_NS_DATA);
+    /* The native browser retains the physical session placeholder as a link. */
+    int fd=sys_open(&bob,"/Windows",O_RDONLY); CHECK(fd>=0); unsigned temp=0;
+    while(sys_getdents(&bob,fd)>0) {
+        struct ciuki_dirent entry; CHECK(!ua_read(bob.p->memory,&entry,DATA,sizeof(entry)));
+        if(path_equal(entry.d_name,"TEMP")) { CHECK(entry.d_flags&CIUKI_DIRENT_VIEW); temp++; }
+    }
+    CHECK(temp==1); CHECK(!sys_close(&bob,fd));
     kernel_file("C:" SHARED "/Desktop/keep.txt","shared desktop sentinel");
     struct fm_vfs fs={.ctx=&admin,.list=walk_list,.stat_path=walk_stat,.unlink=walk_unlink,.rmdir=walk_rmdir};
     struct fm_job *job=calloc(1,sizeof(*job)); CHECK(job);
@@ -470,13 +500,23 @@ static void test_recursive_documents(void)
     CHECK(!ua_read(admin.p->memory,&wi,DATA,sizeof(wi)));
     CHECK((wi.attributes&CIUKI_FILE_ATTRIBUTE_REPARSE_POINT) && !(wi.attributes&(16|128)));
     struct vfs_table table; vfs_table_init(&vfs,&table,2); struct vfs_find find; struct fat_entry ent;
-    for(int e=vfs_find_first(&table,"C:\\*.*",VFS_FIND_DOS|0x37,&find,&ent);!e;e=vfs_find_next(&table,&find,&ent))
-        CHECK(!path_equal(ent.name,"Windows") && !path_equal(ent.name,"Program Files"));
+    unsigned windows=0,programs=0;
+    for(int e=vfs_find_first(&table,"C:\\*.*",VFS_FIND_DOS|0x37,&find,&ent);!e;e=vfs_find_next(&table,&find,&ent)) {
+        windows+=path_equal(ent.name,"Windows"); programs+=path_equal(ent.name,"Program Files");
+    }
+    CHECK(windows==1 && programs==1);
     CHECK(!vfs_find_first(&table,"C:\\WINDOWS",VFS_FIND_DOS|0x10,&find,&ent));
-    for(int e=vfs_find_first(&table,"C:\\Documents\\*.*",VFS_FIND_DOS|0x37,&find,&ent);!e;e=vfs_find_next(&table,&find,&ent))
-        CHECK(!path_equal(ent.name,"Desktop"));
+    const uint8_t modes[]={VFS_FIND_DOS,VFS_FIND_LFN};
+    for(unsigned i=0;i<2;i++) {
+        for(int e=vfs_find_first(&table,"C:\\Documents\\*.*",modes[i]|0x37,&find,&ent);!e;e=vfs_find_next(&table,&find,&ent))
+            CHECK(!path_equal(ent.name,"Desktop"));
+        CHECK(!vfs_find_first(&table,"C:\\Documents\\Desktop",modes[i]|0x10,&find,&ent));
+        CHECK(path_equal(ent.name,"Desktop") && find.namespace_view);
+        CHECK(!vfs_find_first(&table,i ? "C:\\Documents" : "C:\\DOCUME~1",modes[i]|0x10,&find,&ent));
+        CHECK(path_equal(ent.name,"Documents") && find.namespace_view);
+    }
     vfs_table_destroy(&table);
-    puts("PASS recursive /Documents delete: ordinary file removed, shared Desktop sentinel retained; DOS wildcard views skipped");
+    puts("PASS recursive /Documents delete: ordinary file removed, shared Desktop sentinel retained; machine views listed, data wildcard views skipped");
 }
 
 static void test_native_dos_stores(void)
