@@ -1,0 +1,24 @@
+// Authored resources: no commercial game data.
+LANGUAGE 9, 1
+STRINGTABLE
+BEGIN
+  188, "Return to test"
+  204, "English fallback"
+  220, "English neutral alternative"
+  236, "English primary alternative"
+END
+LANGUAGE 0x10, 1
+STRINGTABLE
+BEGIN
+  188, "Ritorna al test"
+END
+LANGUAGE 0, 0
+STRINGTABLE
+BEGIN
+  220, "Neutral fallback"
+END
+LANGUAGE 0x10, 0
+STRINGTABLE
+BEGIN
+  236, "Italian primary fallback"
+END

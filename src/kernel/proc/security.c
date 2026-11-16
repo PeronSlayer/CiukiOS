@@ -52,6 +52,16 @@ static struct security_subject system_subject;
 static struct proc_fd owner_endpoint_fds[CIUKI_OPEN_MAX];
 static uint32_t session_high_water, process_high_water = 1, launch_high_water;
 static uint32_t role_generations[CIUKI_SECURITY_ROLE_SSHD+1];
+/* A sequence, not registry authority or data. Only the two sealed publishers
+ * can change it. No scheduling points occur in these state transitions. */
+static uint32_t registry_cache_epoch = 1, registry_cache_ready, registry_cache_writing;
+static void registry_cache_advance(void)
+{
+    if (registry_cache_epoch == UINT32_MAX) registry_cache_epoch = 0;
+    else if (registry_cache_epoch) registry_cache_epoch++;
+}
+static uint32_t registry_cache_bit(uint32_t role)
+{ return role == CIUKI_SECURITY_ROLE_ACCOUNT ? 1 : role == CIUKI_SECURITY_ROLE_REGISTRY ? 2 : 0; }
 static const struct security_grant_ops *security_grants;
 static struct ciuki_security_console boot_console = { .version=1, .size=64,
     .console_generation=1, .grant_generation=1, .state=CIUKI_SECURITY_CONSOLE_TRUSTED,
@@ -87,6 +97,7 @@ static bool physical_attention_waiting(void)
 
 void security_init(struct process *p)
 {
+    registry_cache_epoch=1; registry_cache_ready=registry_cache_writing=0;
     system_subject = (struct security_subject){
         .credential = { .version = 1, .size = 64, .uid = CIUKI_UID_SYSTEM,
             .primary_gid = CIUKI_GID_SYSTEM, .group_count = 1 },
@@ -712,6 +723,11 @@ static void security_role_stopping(struct process *p)
     if (!role) return;
     /* A failed private preparation retires its reservation, not a live gate. */
     if (!p->published) { p->subject->role=0; return; }
+    uint32_t cache_bit=registry_cache_bit(role);
+    if (cache_bit) {
+        registry_cache_ready&=~cache_bit; registry_cache_writing&=~cache_bit;
+        registry_cache_advance();
+    }
     if (role_generations[role]!=UINT32_MAX) role_generations[role]++;
     if (role==1 || role==2 || role==3) {
         for (unsigned i=0;i<CIUKI_SECURITY_SESSION_MAX;i++) {
@@ -1131,7 +1147,9 @@ static int security_call(struct trap_frame *tf, struct remote_audit *audit)
     audit->operation = a.operation;
     if (a.version != 1) return -EOPNOTSUPP;
     if (a.size != 64 || a.result || a.state || a.reserved[0] || a.reserved[1]) return -EINVAL;
-    if (a.operation < 1 || a.operation > 16) return -EINVAL;
+    if (a.operation < 1 || a.operation > CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH) return -EINVAL;
+    bool cache_query = a.operation == CIUKI_SECURITY_REGISTRY_CACHE_QUERY;
+    bool cache_publish = a.operation == CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH;
     bool extended = a.operation >= 8 && a.operation <= 15;
     bool query = a.operation <= CIUKI_SECURITY_QUERY_PEER;
     bool create = a.operation == CIUKI_SECURITY_SESSION_CREATE;
@@ -1141,15 +1159,18 @@ static int security_call(struct trap_frame *tf, struct remote_audit *audit)
     if ((create || spawn || end || (a.operation>=8 && a.operation<=11)) && !security_logon(p)) return -EPERM;
     if (remote && !security_sshd_lineage(p)) { audit->why = "caller is not the SSH service"; return -EPERM; }
     if (!security_process_live(p)) return -EACCES;
-    if ((a.flags && !end) || (end && a.flags != CIUKI_SECURITY_END_BEGIN && a.flags != CIUKI_SECURITY_END_COLLECT) ||
+    if ((a.flags && !end && !cache_publish) || (cache_publish && a.flags>1) ||
+        ((cache_query || cache_publish) && a.session_id) ||
+        (end && a.flags != CIUKI_SECURITY_END_BEGIN && a.flags != CIUKI_SECURITY_END_COLLECT) ||
         (!create && !remote && (a.credential_address || a.profile_address)) || (remote && (a.profile_address || a.session_id)) ||
         (!spawn && !remote && !extended && a.spawn_address) ||
         (a.operation != CIUKI_SECURITY_QUERY_PROCESS && a.target_pid) ||
-        (a.operation != CIUKI_SECURITY_QUERY_PEER && a.endpoint_fd) ||
+        (a.operation != CIUKI_SECURITY_QUERY_PEER && !cache_query && a.endpoint_fd) ||
         ((query || create) && a.session_id) || (!query && !extended && (a.output_address || a.output_bytes))) return -EINVAL;
     if (query && a.output_bytes != 64) return -EINVAL;
     if (a.operation == CIUKI_SECURITY_QUERY_PROCESS && (!a.target_pid || a.target_pid > INT32_MAX)) return -EINVAL;
-    if (a.operation == CIUKI_SECURITY_QUERY_PEER && (a.endpoint_fd < 0 || a.endpoint_fd >= CIUKI_OPEN_MAX)) return -EBADF;
+    if ((a.operation == CIUKI_SECURITY_QUERY_PEER || cache_query) &&
+        (a.endpoint_fd < 0 || a.endpoint_fd >= CIUKI_OPEN_MAX)) return -EBADF;
     if (end && !a.session_id) return -EINVAL;
     union {
         struct ciuki_security_launch launch;
@@ -1230,6 +1251,33 @@ static int security_call(struct trap_frame *tf, struct remote_audit *audit)
         query ? 64 : record_bytes, true))) goto done;
     if (!security_process_live(p)) { err = -EACCES; goto done; }
     switch (a.operation) {
+    case CIUKI_SECURITY_REGISTRY_CACHE_QUERY: {
+        struct security_peer peer = {0};
+        err = channel_peer_get ? channel_peer_get(p,a.endpoint_fd,&peer) : -EBADF;
+        if (!err) {
+            if (!channel_peer_live(&peer) || security_subject_role(peer.subject)!=CIUKI_SECURITY_ROLE_REGISTRY)
+                err=-EACCES;
+            else {
+                a.state=peer.generation;
+                a.result=registry_cache_ready==3 && !registry_cache_writing ? registry_cache_epoch : 0;
+            }
+            channel_peer_put(&peer);
+        }
+        break;
+    }
+    case CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH: {
+        uint32_t bit=registry_cache_bit(security_role(p));
+        if (!security_system(p) || !bit) { err=-EPERM; break; }
+        if (a.flags) {
+            if (registry_cache_writing & bit) { err=-EBUSY; break; }
+            registry_cache_writing|=bit;
+        } else {
+            if (!(registry_cache_writing & bit)) { err=-EINVAL; break; }
+            registry_cache_writing&=~bit; registry_cache_ready|=bit;
+        }
+        registry_cache_advance();
+        break;
+    }
     case CIUKI_SECURITY_QUERY_SELF: credential = *security_credential(p); break;
     case CIUKI_SECURITY_QUERY_PROCESS: err = security_query_process(p, a.target_pid, &credential); break;
     case CIUKI_SECURITY_QUERY_PEER: {

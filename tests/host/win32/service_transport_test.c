@@ -10,6 +10,13 @@
 #include <sys/stat.h>
 /* fx-cdclose: ntdll's transport-lock wait record (server.c). */
 static unsigned diag_samples;
+static int cache_enabled,cache_writing;
+static int live;
+static uint32_t cache_epoch=10;
+uint32_t w32r_host_cache_query(uint32_t endpoint,uint32_t generation)
+{assert(endpoint==7&&generation);return live&&cache_enabled&&!cache_writing ? cache_epoch : 0;}
+int rb_cache_barrier(int begin)
+{assert(cache_writing!=!!begin);cache_writing=!!begin;cache_epoch++;return 0;}
 void w32_diag(const char *event,const char *module,const char *symbol)
 {
     if(strcmp(event,"registry-rpc"))return;
@@ -22,7 +29,7 @@ static struct rb_broker broker;
 static struct ciuki_message responses[44];
 static uint8_t input[RB_BODY_MAX];
 static unsigned locked,requests,connections,slot,refs,response_count,response_at,received,rpcs;
-static int live,lose_reply,refuse,corrupt,lose_read;
+static int lose_reply,refuse,corrupt,lose_read;
 static uint32_t fd=7,generation;
 static struct wr_io disk_io;
 static const char *leaf(const char *n){const char *p=strrchr(n,'/');return p?p+1:n;}
@@ -109,19 +116,102 @@ static uint32_t request(void)
 }
 /* Count logical CSC1 RPCs, not their 192-byte channel fragments. Exercise
  * production ntdll and broker dispatch for an installer-like workload. */
+static uint32_t last_value;
 static struct w32r_reply fixture_call(unsigned op,uint32_t key,const char *path,
                                      const void *data,unsigned length)
 {
     uint8_t wire[128]={0},out[128];size_t p=strlen(path)+1;
-    struct w32r_request q={.version=1,.op=op,.key=key,.access=0xf003f,
+    struct w32r_request q={.version=1,.op=op,.key=key,.access=op==W32R_OPEN||op==W32R_CREATE ? 0xf003f : 0,
         .path_bytes=(uint32_t)p,.name_bytes=1,.type=length?3:0,.data_bytes=length};
     memcpy(wire,&q,sizeof(q));memcpy(wire+sizeof(q),path,p);
     if(length)memcpy(wire+sizeof(q)+p+1,data,length);
     uint32_t used=0;assert(!w32_server_exchange(wire,(uint32_t)(sizeof(q)+p+1+length),out,sizeof(out),&used));
     struct w32r_reply reply;memcpy(&reply,out,sizeof(reply));assert(used>=sizeof(reply)&&!reply.error);
-    if(op==W32R_QUERY)assert(reply.data_bytes==4&&used==sizeof(reply)+4);
+    if(op==W32R_QUERY){assert(reply.data_bytes==4&&used==sizeof(reply)+4);memcpy(&last_value,out+sizeof(reply),4);}
     if(op==W32R_ENUM_VALUE)assert(reply.data_bytes==4&&!reply.name_bytes&&used==sizeof(reply)+5);
     return reply;
+}
+static void cache_fixture(void)
+{
+    cache_enabled=1;
+    uint32_t key=fixture_call(W32R_OPEN,W32R_HKLM,"RpcFixture",NULL,0).key;
+    uint32_t value=1234;fixture_call(W32R_SET,key,"",&value,4);
+    unsigned before=rpcs;
+    for(unsigned i=0;i<1000;i++) {
+        fixture_call(W32R_QUERY,key,"",NULL,0);assert(last_value==1234);
+    }
+    assert(rpcs==before+1);
+    printf("PASS fx-hlmode registry cache: 1000 repeated value reads, %u broker RPC, 999 local hits\n",rpcs-before);
+    before=rpcs;
+    for(unsigned i=0;i<1000;i++) {
+        uint32_t opened=fixture_call(W32R_OPEN,W32R_HKLM,"RpcFixture",NULL,0).key;
+        fixture_call(W32R_QUERY,opened,"",NULL,0);assert(last_value==1234);
+        fixture_call(W32R_CLOSE,opened,"",NULL,0);
+    }
+    assert(rpcs==before+2);
+    printf("PASS fx-hlmode registry handles: 1000 open/query/close cycles, %u broker RPCs\n",rpcs-before);
+    uint32_t a=fixture_call(W32R_OPEN,W32R_HKLM,"RpcFixture",NULL,0).key;
+    uint32_t b=fixture_call(W32R_OPEN,W32R_HKLM,"RpcFixture",NULL,0).key;
+    assert(a!=b&&a!=key&&b!=key);fixture_call(W32R_CLOSE,a,"",NULL,0);
+    fixture_call(W32R_QUERY,b,"",NULL,0);assert(last_value==1234);
+    fixture_call(W32R_CLOSE,b,"",NULL,0);
+    /* Another client writes the same key through the real broker. Its
+     * publication barrier invalidates this process before the next read. */
+    uint8_t wire[128]={0},out[128];uint32_t used;
+    struct w32r_request closed={.version=1,.op=W32R_QUERY,.key=a,.path_bytes=1,.name_bytes=1};
+    memcpy(wire,&closed,sizeof(closed));before=rpcs;
+    assert(!w32_server_exchange(wire,sizeof(closed)+2,out,sizeof(out),&used));
+    assert(((struct w32r_reply *)out)->error==6 && rpcs==before);
+    struct w32r_request readonly={.version=1,.op=W32R_OPEN,.key=W32R_HKLM,.access=0x20019,
+        .path_bytes=11,.name_bytes=1};
+    memset(wire,0,sizeof(wire));memcpy(wire,&readonly,sizeof(readonly));
+    memcpy(wire+sizeof(readonly),"RpcFixture",11);
+    assert(!w32_server_exchange(wire,sizeof(readonly)+12,out,sizeof(out),&used));
+    uint32_t readkey=((struct w32r_reply *)out)->key;assert(readkey&&!((struct w32r_reply *)out)->error);
+    struct w32r_request denied={.version=1,.op=W32R_SET,.key=readkey,.type=3,
+        .path_bytes=1,.name_bytes=1,.data_bytes=4};
+    memset(wire,0,sizeof(wire));memcpy(wire,&denied,sizeof(denied));
+    memcpy(wire+sizeof(denied)+2,&value,4);
+    assert(!w32_server_exchange(wire,sizeof(denied)+6,out,sizeof(out),&used));
+    assert(((struct w32r_reply *)out)->error==5);
+    fixture_call(W32R_CLOSE,readkey,"",NULL,0);
+    memset(wire,0,sizeof(wire));
+    struct w32r_request q={.version=1,.op=W32R_OPEN,.key=W32R_HKLM,.access=0xf003f,
+        .path_bytes=11,.name_bytes=1};
+    memcpy(wire,&q,sizeof(q));memcpy(wire+sizeof(q),"RpcFixture",11);
+    size_t bytes=0;assert(!wr_dispatch(&server,999,wire,sizeof(q)+12,out,sizeof(out),&bytes));
+    uint32_t other=((struct w32r_reply *)out)->key;assert(other&&!((struct w32r_reply *)out)->error);
+    q=(struct w32r_request){.version=1,.op=W32R_SET,.key=other,.type=3,.path_bytes=1,.name_bytes=1,.data_bytes=4};
+    memset(wire,0,sizeof(wire));
+    value=5678;memcpy(wire,&q,sizeof(q));memcpy(wire+sizeof(q)+2,&value,4);
+    assert(!rb_cache_barrier(1));
+    assert(!wr_dispatch(&server,999,wire,sizeof(q)+6,out,sizeof(out),&bytes));
+    assert(!((struct w32r_reply *)out)->error);assert(!rb_cache_barrier(0));
+    before=rpcs;fixture_call(W32R_QUERY,key,"",NULL,0);assert(last_value==5678&&rpcs==before+1);
+    fixture_call(W32R_QUERY,key,"",NULL,0);assert(rpcs==before+1);
+    /* Missing publisher, account publication and in-progress writers all
+     * bypass/retire reads. A value fetched inside publication cannot stick. */
+    assert(!rb_cache_barrier(1));before=rpcs;
+    fixture_call(W32R_QUERY,key,"",NULL,0);fixture_call(W32R_QUERY,key,"",NULL,0);
+    assert(rpcs==before+2);assert(!rb_cache_barrier(0));
+    before=rpcs;fixture_call(W32R_QUERY,key,"",NULL,0);fixture_call(W32R_QUERY,key,"",NULL,0);
+    assert(rpcs==before+1);
+    cache_enabled=0;before=rpcs;fixture_call(W32R_QUERY,key,"",NULL,0);
+    fixture_call(W32R_QUERY,key,"",NULL,0);assert(rpcs==before+2);
+    cache_enabled=1;
+    /* Negative results have the same coherence, and caller buffer limits
+     * cannot turn a cached reply into an out-of-bounds copy. */
+    q=(struct w32r_request){.version=1,.op=W32R_QUERY,.key=key,.path_bytes=1,.name_bytes=8};
+    memset(wire,0,sizeof(wire));memcpy(wire,&q,sizeof(q));memcpy(wire+sizeof(q)+1,"missing",8);
+    before=rpcs;
+    for(unsigned i=0;i<10;i++) {
+        assert(!w32_server_exchange(wire,sizeof(q)+9,out,sizeof(out),&used));
+        assert(used==40&&((struct w32r_reply *)out)->error==2);
+    }
+    assert(rpcs==before+1);
+    fixture_call(W32R_CLOSE,key,"",NULL,0);
+    cache_enabled=0;
+    puts("PASS fx-hlmode registry coherence: external writes, pending/account publication, disabled cache, negative reads and close");
 }
 static void installer_fixture(void)
 {
@@ -187,7 +277,7 @@ int main(int argc,char **argv)
     server.io=(struct wr_io){NULL,mapped_read,mapped_write,mapped_patch,mapped_sync,mapped_log};server.secured=1;server.subject.uid=1000;server.subject.session=1;
     struct rb_authority authority={NULL,role,retain,release,inspect};struct rb_storage storage={.read=read_root,.write=write_root};
     assert(!rb_init(&broker,&authority,&storage,&server));
-    installer_fixture();unsigned initial_requests=requests;
+    installer_fixture();cache_fixture();unsigned initial_requests=requests;
     for(unsigned i=0;i<12;i++)assert(!request());assert(requests==initial_requests+12&&connections==1&&!locked);
     size_t length=sizeof(struct w32r_request)+6+65536;uint8_t *wire=calloc(1,length),*out=malloc(65576);assert(wire&&out);
     struct w32r_request large={.version=1,.op=W32R_SET,.key=W32R_HKLM,.type=3,.path_bytes=1,.name_bytes=5,.data_bytes=65536};

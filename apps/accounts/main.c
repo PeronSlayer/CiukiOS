@@ -13,6 +13,7 @@
 #include "kernel_sys.h"
 #include "production.h"
 #include "server.h"
+#include <ciuki/abi.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -22,6 +23,12 @@
 #define STORE_DIRECTORY "/System/Security"
 
 static struct acct_server server;
+int acct_cache_barrier(int begin)
+{
+    struct ciuki_security_args a={.version=1,.size=64,
+        .operation=CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH,.flags=!!begin};
+    return acct_sys_security(&a,NULL,0,NULL,0);
+}
 static struct acct_posix_io io_state;
 static struct acct_legacy_io legacy_io; /* sec-user-02: G32 settings for first-boot migration */
 static struct acct_owner_link owner_link; /* sec-own */

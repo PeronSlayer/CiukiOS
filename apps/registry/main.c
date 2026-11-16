@@ -1,6 +1,7 @@
 /* Sealed /System/Services/registry. The desktop and w32srv remain users.
  * SPDX-License-Identifier: MIT */
 #include "server.h"
+#include <ciuki/abi.h>
 #include "restart_store.h"
 #include <string.h>
 #include <errno.h>
@@ -35,6 +36,14 @@ static int recovery_rpc(void *p,uint32_t op,const void *in,uint32_t n,void *out,
 static int recovery_entropy(void *p,void *out,size_t n){(void)p;return getentropy(out,n)?-errno:0;}
 static struct rb_recovery recovery={.root="",.rpc=recovery_rpc,.entropy=recovery_entropy,.log=checker_log};
 static int recovery_ready;
+/* Host broker fixtures can bind this same private seam without native
+ * syscalls. Production never publishes registry data without fencing caches. */
+int rb_cache_barrier(int begin)
+{
+    struct ciuki_security_args a={.version=1,.size=64,
+        .operation=CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH,.flags=!!begin};
+    return acct_sys_security(&a,NULL,0,NULL,0);
+}
 /* ---- end fx-bc-st2 ---- */
 static struct rb_server server;
 static struct wr_server registry;
@@ -53,6 +62,10 @@ int main(void)
         wr_destroy(&registry);acct_sys_log("[registry] service unavailable; startup refused");acct_sys_wait_readable(NULL,0,30000);
     }
     server.broker.checker=&checker; /* sec-sysvc2 */
+    if (rb_cache_barrier(1) || rb_cache_barrier(0)) {
+        acct_sys_log("[registry] cache publication unavailable; service refused");
+        return 1;
+    }
     recovery_ready=!rb_recovery_init(&recovery);
     server.broker.recovery=recovery_ready?&recovery:NULL; /* fx-bc-st2 */
     struct rj_posix evidence_directory;struct rj_io evidence_io;int quarantined=0;uint64_t retry=0;

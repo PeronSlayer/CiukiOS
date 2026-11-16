@@ -1046,6 +1046,15 @@ enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
  * of the account, session 0; spawn_address: ciuki_spawn_args with a pipe-only
  * descriptor map). The kernel audits every such start. */
 #define CIUKI_SECURITY_SPAWN_REMOTE 16u
+/* fx-hlmode: coherence for process-local registry reads. CACHE_QUERY takes
+ * a live REGISTRY client endpoint_fd, returns stamp in result (0 disables
+ * caching) and endpoint generation in state. CACHE_PUBLISH is SYSTEM
+ * REGISTRY/ACCOUNT only: flags 1 begins
+ * publication, 0 completes it. A pending writer disables caching. No data,
+ * credential or authority is supplied by a client. Service teardown fences
+ * old stamps; wrap permanently disables caching for this boot. */
+#define CIUKI_SECURITY_REGISTRY_CACHE_QUERY 17u
+#define CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH 18u
 #define CIUKI_SECURITY_LAUNCH_DESKTOP 1u
 #define CIUKI_SECURITY_LAUNCH_W32SRV 2u
 #define CIUKI_SECURITY_LAUNCH_PREPARING 1u

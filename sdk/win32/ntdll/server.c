@@ -17,6 +17,9 @@ static uint32_t w32r_gate(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c) {
 #endif
 }
 #include "registry_broker.h"
+static void registry_handles_reset(void);
+#include "registry_cache.h"
+#include "registry_handles.h"
 static void disconnect(void)
 {
     if(endpoint!=UINT32_MAX)w32r_gate(CIUKI_SYS_CLOSE,endpoint,0,0);
@@ -126,7 +129,7 @@ static uint32_t server_exchange(const void *in,uint32_t n,void *out,uint32_t cap
     __atomic_store_n(&active,NtCurrentTeb(),__ATOMIC_RELEASE);
     unsigned attempts=0;
     const struct w32r_request *request=in;
-    if(request->op<=W32R_FLUSH || request->op==W32R_COMPAT){e=broker_exchange(in,n,out,cap,used);goto done;}
+    if(request->op<=W32R_FLUSH || request->op==W32R_COMPAT){e=registry_handle_exchange(in,n,out,cap,used);goto done;}
     if(pending){
         e=drive(pump,context);if(e)goto done;
         if(pending->hello)connected=1;

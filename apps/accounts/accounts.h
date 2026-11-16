@@ -334,6 +334,8 @@ int acct_work(struct acct_service *, struct acct_response *);
 #define ACCT_ENDPOINT_LOGON 5u
 int acct_body_decode(unsigned service, unsigned operation, const void *, size_t,
                      uint64_t frame_generation, struct acct_request *);
+/* Publish a committed database behind the kernel registry cache barrier. */
+int acct_publish_db(struct acct_service *, const struct acct_db *);
 int acct_public_encode(const struct acct_response *, void *, size_t, size_t *);
 int acct_reply_body(unsigned service, unsigned operation, const struct acct_response *, void *, size_t, size_t *);
 int acct_reply_frame(const struct acct_subject *, unsigned operation, uint64_t request_id,

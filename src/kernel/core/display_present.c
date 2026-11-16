@@ -35,6 +35,10 @@ static bool active, transfer;
  * Keep the tuple across a failed restore; a retry must never become EACCES. */
 static bool restore_pending;
 static unsigned restore_attempts;
+static bool restore_transient(int error)
+{
+    return error==-ETIMEDOUT || error==-EAGAIN || error==-EINTR || error==-EBUSY;
+}
 static uint64_t restore_retry_after;
 static uint32_t retired_holder;
 static uint32_t holder, desktop_pid, token, fb_generation, scale;
@@ -216,6 +220,7 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
         int e=-EAGAIN;
         kmutex_unlock(&lease_lock); return e;
     }
+    bool retiring=active;
     if (active) { restore_attempts=0; restore_pending=true; }
     active=false; transfer=true; /* invalid before a parked pin/copy can resume */
     if (lease_perf_end) lease_perf_end(token);
@@ -225,9 +230,12 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     uint16_t mode=saved_mode;
     struct present_record summary=record;
     kmutex_unlock(&lease_lock);
-    if (summary.frames && restore_attempts==1) present_log(&summary,"revoke",false);
+    if (summary.frames && retiring) present_log(&summary,"revoke",false);
     struct process *d=proc_find(pid);
     int e=d ? (fallback ? display_recover_for_present(d,mode) : display_set_for_present(d,mode,true)) : -ESRCH;
+    /* Admission did not program a mode. Keep its retry outside the budget
+     * reserved for failed hardware transactions. */
+    if (!fallback && restore_transient(e)) restore_attempts--;
     if (e && !fallback && restore_attempts>=3 && d) e=display_recover_for_present(d,mode);
     if (!e) e=grants_display_suspend(false);
     if (!e) {
@@ -236,7 +244,7 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     }
     kmutex_lock(&lease_lock);
     if (!e) { retired_holder=holder; holder=desktop_pid=0; restore_pending=false; }
-    else { restore_retry_after=deadline_after_ms(restore_attempts>=3 ? 1000u : 50u*restore_attempts); }
+    else { restore_retry_after=deadline_after_ms(restore_attempts>=3 ? 1000u : 50u*(restore_attempts ? restore_attempts : 1u)); }
     transfer=false;
     kmutex_unlock(&lease_lock);
     klog("[display] present_lease=revoke token=%u result=%d",key,e);

@@ -43,6 +43,7 @@ struct seam_hooks {
   DWORD (*lease_token)(void);
   uintptr_t (*cover)(void);
   uint32_t (*pixel)(uintptr_t hwnd, int x, int y);
+  void (*mode_prepare)(void);
 };
 static DD *primary(DD *d, DWORD back) {
   DDDESC2 desc = {0};
@@ -103,7 +104,9 @@ void host_ddraw_seam(uintptr_t hwnd, const struct seam_hooks *h) {
   CHECK(COOP(d, hwnd, DDSCL_NORMAL) == 0);
   CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
   CHECK(IsWindowVisible(hwnd));
+  h->mode_prepare();
   CHECK(SETMODE(d, 640, 480, 16) == 0);
+  puts("PASS fx-hlmode DirectDraw SetDisplayMode: delayed prepare and answered timeout retries through production USER");
   CHECK(h->lease_token());
   CHECK(METHOD(d,19,DDRESULT (*)(DD *))(d)==0); /* RestoreDisplayMode */
   /* SetDisplayMode leases through w32_user_display_lease on this thread. */

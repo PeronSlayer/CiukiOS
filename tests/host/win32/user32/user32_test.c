@@ -470,6 +470,9 @@ static UINT outgoing_peak;
 static UINT outgoing_count, in_head, in_tail, reject_opcode;
 static DWORD lease_token = 0x40, lease_generation = 0x80, lease_serial;
 static BOOL lease_eio;
+static int lease_retry_error;
+static UINT lease_retry_count,lease_release_retries;
+static DWORD lease_hold_ms,lease_hold_until;
 static DWORD frames_seen, frames_refused, frame_token, frame_generation;
 static uint64_t fake_ns;
 /* q3exec3: a test may add the desktop's own events around a request's
@@ -604,7 +607,21 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
        * fake grant which concealed the captionless CDS regression. */
       carrier_invalid=!desk_v3_lease_carrier_valid(u32_style(carrier),!!u32_wire_owner(carrier));
     }
-    if (sent->data[1] == DESK_V3_LEASE && sent->data[1] != reject_opcode && !lease_eio && !carrier_invalid) {
+    int lease_error=0;
+    if(sent->data[1]==DESK_V3_LEASE) {
+      BOOL grant=desk_get32(sent->data+16)!=0;
+      lease_error=lease_eio ? -5 : 0;
+      if(grant && lease_retry_count) {
+        lease_retry_count--;lease_error=lease_retry_error;
+        /* A BUSY prepare retry belongs to the current foreground window.
+         * Ordinary fixture activations have no compositor focus event. */
+        if(lease_error==-16)for(UINT i=0;i<U32_WINDOWS;i++)
+          if(u32_windows[i].wire==desk_get32(sent->data+8))u32_foreground=u32_windows[i].handle;
+      }
+      if(!grant && lease_release_retries) {lease_release_retries--;lease_error=-110;}
+      if(lease_hold_ms) {lease_hold_until=GetTickCount()+lease_hold_ms;lease_hold_ms=0;}
+    }
+    if (sent->data[1] == DESK_V3_LEASE && sent->data[1] != reject_opcode && !lease_error && !carrier_invalid) {
       DWORD flags = desk_get32(sent->data + 16);
       lease_event(desk_get32(sent->data + 8), desk_get32(sent->data + 12),
                   flags ? 1 : 3, flags ? desk_get32(sent->data + 20) : 320,
@@ -619,7 +636,7 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       desk_put32(reply->data + 16, sent->data[1]);
       desk_put32(reply->data + 20,
                  carrier_invalid ? (DWORD)-22 :
-                 sent->data[1] == DESK_V3_LEASE && lease_eio ? (DWORD)-5 :
+                 sent->data[1] == DESK_V3_LEASE && lease_error ? (DWORD)lease_error :
                  sent->data[1] == reject_opcode ? (DWORD)-12 : 0);
       if (sent->data[1] == reject_opcode)
         reject_opcode = 0;
@@ -629,6 +646,8 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     return 0;
   }
   if (call == CIUKI_SYS_CHANNEL_RECV) {
+    if(lease_hold_until && (int32_t)(GetTickCount()-lease_hold_until)<0)return (DWORD)-11;
+    lease_hold_until=0;
     if (in_head == in_tail)
       return (DWORD)-11;
     *(struct ciuki_message *)(uintptr_t)b = incoming[in_head++ % 256];
@@ -2997,6 +3016,17 @@ static void q3_devmode(uint8_t *dm, UINT size, DWORD fields, DWORD w, DWORD h, D
   w32_put32(dm + 108, w);
   w32_put32(dm + 112, h);
 }
+static HWND mode_retiring,mode_replacement;
+static void mode_destroy_during_wait(void) {
+  ui_kernel_schedule(0);
+  /* Deliver the original answer while destruction pumps, then reuse its
+   * slot before the suspended lease caller regains USER. */
+  lease_hold_until=GetTickCount();
+  CHECK(DestroyWindow(mode_retiring));
+  mode_replacement=CreateWindowExA(0,"USER fixture","replacement during mode wait",
+      WS_POPUP|WS_VISIBLE,0,0,32,32,0,0,0,0);
+  CHECK(mode_replacement);
+}
 static DWORD child_idle_at;
 static void child_becomes_idle(void) {
   /* This callback runs on the caller's sleep. Another GUI thread must be
@@ -3137,6 +3167,24 @@ static void test_quake3(void) {
   CHECK(w32_user_display_mode(mode) && mode[0] == 640 && mode[1] == 480 && mode[2] == 32);
   UINT leases = sent_count(DESK_V3_LEASE);
   CHECK(ChangeDisplaySettingsA(dm, 4) == 0 && sent_count(DESK_V3_LEASE) == leases);
+  /* A mode RPC remains in flight past both the ordinary 2 s UI timeout and
+   * the kernel's 5 s prepare bound. Consume one answer, never duplicate it. */
+  DWORD wait_start=GetTickCount();lease_hold_ms=6200;
+  CHECK(ChangeDisplaySettingsA(dm,4|0x40000000u)==0);
+  CHECK(GetTickCount()-wait_start>=6200 && sent_count(DESK_V3_LEASE)==leases+2);
+  /* Definitive prepare/busy/interrupted replies are safe to retry; waits
+   * release USER. Permanent I/O failures below retain their typed failure. */
+  const int transient_errors[]={-110,-11,-4,-16};
+  for(UINT i=0;i<4;i++) {
+    leases=sent_count(DESK_V3_LEASE);lease_retry_count=2;lease_retry_error=transient_errors[i];
+    CHECK(ChangeDisplaySettingsA(dm,4|0x40000000u)==0 && !lease_retry_count);
+    CHECK(sent_count(DESK_V3_LEASE)==leases+4);
+  }
+  lease_release_retries=2;leases=sent_count(DESK_V3_LEASE);
+  CHECK(ChangeDisplaySettingsA(0,0)==0 && !lease_release_retries);
+  CHECK(sent_count(DESK_V3_LEASE)==leases+3);
+  CHECK(ChangeDisplaySettingsA(dm,4)==0);
+  puts("PASS fx-hlmode CDS: 6200 ms pending grant, no replay, answered transient retries and restore retries");
   /* An explicit reset must consult the driver even for the current mode. */
   lease_eio = 1;
   CHECK(ChangeDisplaySettingsA(dm, 4 | 0x40000000u /* CDS_RESET */) == -1);
@@ -3296,6 +3344,17 @@ static void test_quake3(void) {
     CHECK(!drawn.active && !w32_user_display_mode(0));
   }
   CHECK(DestroyWindow(game));
+  mode_retiring=CreateWindowExA(0,"USER fixture","retired during mode wait",WS_POPUP|WS_VISIBLE,
+      0,0,32,32,0,0,0,0);
+  CHECK(mode_retiring);
+  struct u32_window *retired_slot=u32_window(mode_retiring);
+  lease_hold_ms=20;ui_kernel_schedule(mode_destroy_during_wait);
+  struct dd_lease retired_lease={0};
+  CHECK(w32_user_display_lease((uintptr_t)mode_retiring,640,480,16,&retired_lease)!=0);
+  CHECK(!IsWindow(mode_retiring) && !retired_lease.active && u32_window(mode_replacement)==retired_slot);
+  CHECK(!retired_slot->lease_wanted && !retired_slot->lease.active && !retired_slot->lease_failed);
+  CHECK(DestroyWindow(mode_replacement));
+  puts("PASS fx-hlmode mode teardown: answer pumped during destruction, reused window slot untouched, no stale tuple");
   puts("TRACE fx-q3lease USER: existing Q3 window, STATIC popup tool carrier, 640x480x16 CDS test/retry, shared drawable token, restore");
   host_modules = saved;
   puts("TRACE quake3: ChangeDisplaySettingsA full-screen record, EnumDisplaySettingsA, CloseWindow");
@@ -4228,7 +4287,9 @@ struct seam_hooks {
   DWORD (*lease_token)(void);
   uintptr_t (*cover)(void);
   uint32_t (*pixel)(uintptr_t, int, int);
+  void (*mode_prepare)(void);
 };
+static void seam_mode_prepare(void) {lease_retry_count=2;lease_retry_error=-110;lease_hold_ms=6200;}
 HOST_WEAK void host_ddraw_seam(uintptr_t, const struct seam_hooks *);
 HOST_WEAK void *host_ddraw_keep_exclusive(uintptr_t);
 HOST_WEAK void host_ddraw_replace_destroyed(void *,uintptr_t);
@@ -4633,8 +4694,9 @@ static void test_production_gdi(void) {
   const struct seam_hooks hooks = {seam_deactivate, seam_regrant,
                                    seam_hold,       seam_frames,
                                    seam_token,      seam_cover,
-                                   seam_pixel};
+                                   seam_pixel, seam_mode_prepare};
   host_ddraw_seam((uintptr_t)dd_window, &hooks);
+  CHECK(!lease_retry_count && !lease_hold_ms);
   CHECK(IsWindowVisible(dd_window));
   CHECK(SetForegroundWindow(dd_window));
   extern BOOL W32API CiukiUserInputPointer(HWND,UINT);

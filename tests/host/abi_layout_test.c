@@ -1455,7 +1455,9 @@ _Static_assert(CP_DESKTOP_THEMES==26,"fx-cpia Desktop Themes page");
 _Static_assert(CP_VISUAL_EFFECTS==27,"fx-cpia Visual Effects page");
 _Static_assert(CP_DESKTOP_WEB==28,"fx-cpia Desktop Web page");
 _Static_assert(CP_PRINTERS_PAGE==29,"fx-cpia Printers launch page");
-_Static_assert(CP_PAGES==30,"fx-cpia page count, existing IDs unchanged");
+_Static_assert(CP_PERFORMANCE==30 && CP_DEFAULT_PROGRAMS==31 && CP_ACCESS_WIZARD==32,
+               "appended Control Panel navigation routes, existing IDs unchanged");
+_Static_assert(CP_PAGES==33,"Control Panel route count");
 _Static_assert(CP_CAT_APPEARANCE==0 && CP_CAT_HARDWARE==1 && CP_CAT_CONNECTIONS==2 && CP_CAT_ACCOUNTS==3,"fx-cpia category order");
 _Static_assert(CP_CAT_TIME==4 && CP_CAT_ACCESS==5 && CP_CAT_PROGRAMS==6 && CP_CAT_SYSTEM==7 && CP_CATEGORIES==8,"fx-cpia category count");
 
@@ -3326,6 +3328,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_SECURITY_SERVICE_CANCEL", CIUKI_SECURITY_SERVICE_CANCEL, 14u},
     {"constant.CIUKI_SECURITY_SERVICE_LISTEN", CIUKI_SECURITY_SERVICE_LISTEN, 15u},
     {"constant.CIUKI_SECURITY_SPAWN_REMOTE", CIUKI_SECURITY_SPAWN_REMOTE, 16u},
+    {"constant.CIUKI_SECURITY_REGISTRY_CACHE_QUERY", CIUKI_SECURITY_REGISTRY_CACHE_QUERY, 17u},
+    {"constant.CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH", CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH, 18u},
     {"constant.CIUKI_SECURITY_LAUNCH_DESKTOP", CIUKI_SECURITY_LAUNCH_DESKTOP, 1u},
     {"constant.CIUKI_SECURITY_LAUNCH_W32SRV", CIUKI_SECURITY_LAUNCH_W32SRV, 2u},
     {"constant.CIUKI_SECURITY_LAUNCH_PREPARING", CIUKI_SECURITY_LAUNCH_PREPARING, 1u},

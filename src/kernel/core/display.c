@@ -325,6 +325,13 @@ static int mode_failure(uint16_t id, const char *stage, int error)
     irq_restore(flags);
     return -EIO;
 }
+/* The delegated presenter must distinguish preparation admission from a
+ * permanent mode failure. Preserve only errors which precede scanout changes;
+ * firmware/programming failures still require the existing recovery policy. */
+static bool mode_prepare_retryable(int error)
+{
+    return error==-ETIMEDOUT || error==-EAGAIN || error==-EINTR || error==-EBUSY;
+}
 static int apply(uint16_t id, struct fb_device *out)
 {
     uint8_t info[256];
@@ -611,9 +618,16 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
         present_refresh_actual=current_refresh;present_refresh_request=current_refresh_request;
     }
     int e = provider ? 0 : biosvm_video_prepare();
-    if (e) { switching = false; klog("[display] mode_path mode=%u path=%s result=%d",id,path,-EIO); return refuse(id, mode_failure(id,"bios-prepare",e)); }
+    if (e) {
+        switching = false;
+        int result=mode_failure(id,"bios-prepare",e);
+        if (delegated && mode_prepare_retryable(e)) result=e;
+        klog("[display] mode_path mode=%u path=%s result=%d",id,path,result);
+        return refuse(id,result);
+    }
     if (grants_display_busy()) { switching = false; return refuse(id, -EBUSY); }
     e = fbdev_change_begin();
+    bool retry_prepare=delegated && mode_prepare_retryable(e);
     if (e) mode_failure(id,"framebuffer-begin",e);
     if (!e) {
         struct fb_device next;
@@ -675,7 +689,7 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
         fbdev_change_end();
     }
     switching = false;
-    if (e) e = -EIO;
+    if (e && !retry_prepare) e = -EIO;
     klog("[display] mode_path mode=%u path=%s result=%d",id,path,e);
     log_mode(id, e);
     return e;

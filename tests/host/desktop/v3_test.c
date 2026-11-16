@@ -1136,6 +1136,17 @@ static void input_and_lease(void)
     d.now_ns+=50000000ull; lease_error=0; desk_v3_revoke(&d); assert(!d.v3_lease_state && !d.v3_lease_pid && !d.v3_lease_tuple.token); cleanup();
     /* boot38's failed restore followed by a stream of EACCES results must
      * stay bounded even when thousands of event-loop turns are ready. */
+    setup();root=peer(10,42);a=create(root,20,1,1,0,0);d.v3_lease=lease;request_lease(root,1);
+    lease_error=-ETIMEDOUT;
+    for(unsigned retry=0;retry<5;retry++) {
+        desk_v3_revoke(&d);assert(d.v3_lease_state==2 && d.v3_lease_pid==42);
+        d.now_ns+=200000000ull;
+    }
+    lease_error=-EIO;desk_v3_revoke(&d);
+    assert(d.v3_lease_state==2 && d.v3_revoke_failures==1);
+    d.now_ns+=200000000ull;
+    lease_error=0;desk_v3_revoke(&d);assert(!d.v3_lease_state);cleanup();
+    puts("PASS fx-hlmode desktop: five preparation timeouts retain the tuple, one later EIO spends only one failure, then restore");
     setup(); root=peer(10,42); a=create(root,20,1,1,0,0); d.v3_lease=lease;
     request_lease(root,1); unsigned attempts=revoke_calls;
     lease_error=-EIO; desk_v3_revoke(&d);
@@ -1146,6 +1157,17 @@ static void input_and_lease(void)
     assert(revoke_calls==attempts+2 && d.v3_lease_state==2);
     d.now_ns+=100000000ull; desk_v3_revoke(&d);
     assert(revoke_calls==attempts+3 && d.v3_lease_state==3 && !d.clients[a].v3_lease_wanted);
+    /* A terminal restore is a real driver failure. Reporting BUSY here
+     * would make USER retry a state that the desktop will never retry. */
+    msg(&m,DESK_V3_LEASE,16,1,1);memset(m.data+16,0,16);
+    m.sender_pid=d.clients[root].pid;assert(desk_v3_receive(&d,root,&m)==-EIO);
+    assert(d.v3_lease_state==3 && revoke_calls==attempts+3);
+    flush();
+    int terminal=0;
+    for(unsigned k=0;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_V3_RESULT &&
+        desk_get32(fake_messages[k].data+16)==DESK_V3_LEASE &&
+        (int32_t)desk_get32(fake_messages[k].data+20)==-EIO)terminal=1;
+    assert(terminal);
     for (unsigned turn=0;turn<4000;turn++) { d.now_ns+=1000000ull; desk_v3_revoke(&d); }
     assert(revoke_calls==attempts+3 && !desk_redraw(&d));
     flush(); unsigned lost=0;
@@ -1817,6 +1839,7 @@ int main(int argc,char **argv)
     zero_token_requests();
     gaps_access();
     setvbuf(stdout,NULL,_IONBF,0);
+    if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}
     if(argc==2 && !strcmp(argv[1],"--gl-present-only")){gl_completion();return 0;}
 #ifdef DESKTOP_GUEST_FIXTURE
     assert(argc==2);guest_fixture_run(argv[1]);return 0;

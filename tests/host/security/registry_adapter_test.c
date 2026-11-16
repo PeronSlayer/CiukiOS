@@ -70,6 +70,50 @@ static struct proc_thread *registry_role_fixture(unsigned role,struct process **
     CHECK(!prepare_image(*out,&f,s,0));proc_strings_free(s);proc_publish(*out,0);return thread_of(*out);
 }
 static int account(void *p,uint32_t uid,struct rb_identity *out,int *enabled){(void)p;*out=(struct rb_identity){.uid=uid,.machine_sid={1,2,3},.volume=31,.account_generation=1};*enabled=1;return 0;}
+static struct ciuki_security_args cache_call(struct proc_thread *thread,unsigned op,int fd,unsigned flags,int error)
+{
+    acting=thread;
+    struct ciuki_security_args a={.version=1,.size=64,.operation=op,.endpoint_fd=fd,.flags=flags};
+    CHECK(acct_sys_security(&a,NULL,0,NULL,0)==error);return a;
+}
+static void test_registry_cache_stamp(struct proc_thread *registry,struct proc_thread *client,
+                                      const struct ciuki_security_link *link)
+{
+    const unsigned query=CIUKI_SECURITY_REGISTRY_CACHE_QUERY,publish=CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH;
+    CHECK(!cache_call(client,query,link->endpoint_fd,0,0).result);
+    cache_call(client,publish,0,1,-EPERM);
+    cache_call(registry,publish,0,2,-EINVAL);
+    cache_call(client,query,-1,0,-EBADF);
+    cache_call(registry,publish,0,1,0);cache_call(registry,publish,0,1,-EBUSY);
+    cache_call(registry,publish,0,0,0);
+    CHECK(!cache_call(client,query,link->endpoint_fd,0,0).result); /* ACCOUNT not ready */
+    struct process *account_process;
+    struct proc_thread *account_thread=registry_role_fixture(CIUKI_SECURITY_ROLE_ACCOUNT,&account_process);
+    cache_call(account_thread,publish,0,1,0);cache_call(account_thread,publish,0,0,0);
+    struct ciuki_security_args a=cache_call(client,query,link->endpoint_fd,0,0);
+    uint32_t before=a.result;CHECK(before&&a.state==link->endpoint_generation);
+    cache_call(account_thread,publish,0,1,0);
+    CHECK(!cache_call(client,query,link->endpoint_fd,0,0).result);
+    cache_call(account_thread,publish,0,0,0);
+    CHECK(cache_call(client,query,link->endpoint_fd,0,0).result>before);
+    /* Account death makes cached authorization unusable even if REGISTRY's
+     * client channel remains live. Stop also clears an abandoned writer. */
+    cache_call(account_thread,publish,0,1,0);
+    uint32_t account_pid=account_process->pid;
+    g_current=&controller;stop_collect(account_process);CHECK(!proc_find(account_pid));
+    CHECK(!cache_call(client,query,link->endpoint_fd,0,0).result);
+    account_thread=registry_role_fixture(CIUKI_SECURITY_ROLE_ACCOUNT,&account_process);
+    cache_call(account_thread,publish,0,1,0);cache_call(account_thread,publish,0,0,0);
+    CHECK(cache_call(client,query,link->endpoint_fd,0,0).result>before);
+    /* Exhaustion disables caching permanently, without a wrap or panic. */
+    registry_cache_epoch=UINT32_MAX;
+    cache_call(account_thread,publish,0,1,0);cache_call(account_thread,publish,0,0,0);
+    CHECK(!cache_call(client,query,link->endpoint_fd,0,0).result);
+    account_pid=account_process->pid;
+    g_current=&controller;stop_collect(account_process);CHECK(!proc_find(account_pid));
+    acting=client;
+    puts("PASS fx-hlmode kernel cache stamp: live endpoint generation, sealed publishers, pending writes, account restart and wrap fence");
+}
 static int read_root(void *p,unsigned root,char **out,size_t *n){(void)p;CHECK(root==1);static const char text[]="; ciuki-registry generation=1\n[System]\n";*n=sizeof(text)-1;*out=malloc(*n);CHECK(*out);memcpy(*out,text,*n);return 0;}
 static int write_root(void *p,unsigned root,const char *v,size_t n,uint64_t g){(void)p;(void)root;(void)v;(void)n;(void)g;CHECK(false);return -EIO;}
 struct rt;struct rt *reg_hardware(uint64_t previous){(void)previous;return NULL;}
@@ -354,6 +398,7 @@ int main(void)
     acting=client_thread;struct ciuki_security_link in={.version=1,.size=64,.service=4},out;
     struct ciuki_security_args a={.version=1,.size=64,.operation=CIUKI_SECURITY_SERVICE_CONNECT};
     CHECK(!acct_sys_security(&a,&in,64,&out,64));
+    test_registry_cache_stamp(server_thread,client_thread,&out);
     acting=server_thread;rb_server_step(s,0);unsigned occupied=0;
     for(unsigned i=0;i<RB_LINK_MAX;i++)occupied+=s->clients[i].lease!=0;CHECK(occupied==1);
     acting=client_thread;struct ciuki_message m={.length=96};uint8_t *h=m.data;

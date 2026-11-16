@@ -170,7 +170,7 @@ int acct_recovery_boot(struct acct_service *s, const char *root, struct acct_rec
         }
         if (!e) e = map_write(map_path, f->next.generation, f->map, count);
         if (!e) e = acct_store_commit(&s->store, &s->db, &f->next, NULL, 0);
-        if (!e) { s->db = f->next; committed = 1; }
+        if (!e) { e=acct_publish_db(s,&f->next); committed = !e; }
     }
     if (!committed) {
         /* Nothing was committed: a permanent failure abandons the import, so

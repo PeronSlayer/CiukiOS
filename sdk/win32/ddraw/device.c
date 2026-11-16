@@ -385,8 +385,12 @@ static DDRESULT API set_mode(DD *c, DWORD w, DWORD h, DWORD bpp, DWORD refresh,
                                  : 0)
       : dd_backend->lease ? dd_backend->lease(d->hwnd, w, h, bpp, &lease)
                           : DDERR_UNSUPPORTED;
-  if (result)
+  if (result) {
+    /* USER may have revoked the previous tuple before a replacement failed.
+     * Reconcile it before the caller can lock or present an old primary. */
+    dd_sync(d);
     return result;
+  }
   if (d->surfaces)
     dd_lose(d);
   if (d->windowed_shim)
