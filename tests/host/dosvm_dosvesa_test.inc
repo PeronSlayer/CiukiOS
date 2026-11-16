@@ -210,6 +210,80 @@ static void test_vesa_banked_transport(void)
     fs_bios_mode_flags=saved_flags;
     puts("PASS DOS VBE on a banked adapter: four modes, both guest memory models, physical restore and offscreen page flush, no borrowed PTEs, pitch/display-start pass-through and retained RAM on return");
 }
+/* fx-dosvesa (T23 trial, Duke Nukem 3D at 800x600x8, VGA-compatible VESA):
+ * BUILD's VES2.H draws min(pages, 8) LFB pages, polls 3DAh before every
+ * flip and loads the DAC through 3C8h/3C9h with a retrace wait per two
+ * entries. The full-screen owner borrows its whole VBE extent, every display
+ * start counts as a flip, and Input Status 1 plus the DAC are the owner's own
+ * ports while the model's DAC is read back before any service that uses it. */
+static void vesa_linear_lease(struct dosvm *v,struct dosvm_key key)
+{
+    bool passthrough=fs_vbe_passthrough,direct=fs_direct_available;
+    fs_vbe_passthrough=true;fs_direct_available=true;fs_direct_phys=0x300000;fs_direct_cache=0;
+    fs_bios_pitch=fs_bios_start=fs_bios_pending=0;fs_bios_mode_flags=0x049B;
+    (void)vesa_call(v,0x4F02,0x4103,0,0);
+    CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen && v->vbe_hardware);
+    const unsigned frame=(800u*600u+PAGE_SIZE-1)/PAGE_SIZE,image=800u*600u;
+    /* 1. Every page of the VBE extent is the adapter's (not only page 0). */
+    CHECK(v->vbe_hw_bytes>=8u*image && v->vbe_direct.pages==v->vbe_hw_bytes/PAGE_SIZE && v->vbe_direct.pages>frame);
+    for (unsigned i=0;i<v->vbe_direct.pages;i++)
+        CHECK(as_lookup(&v->as,v->vbe_buffer.base+i*PAGE_SIZE,0)==fs_direct_phys+i*PAGE_SIZE);
+    /* 2. A BUILD page cycle: draw page n, flip to it (INT 10h and the PM
+     * gateway), never a copy inside 4F07h, and every flip counted. */
+    uint32_t starts=v->video_starts; unsigned copies=fs_linear_writes;
+    for (unsigned n=1;n<8;n++) {
+        uint8_t pixel=(uint8_t)(0x40+n); vbe_test_store(v,n*image+800*300+400,&pixel,1);
+        CHECK(((uint8_t *)P2V(fs_direct_phys))[n*image+800*300+400]==pixel);
+        if (n&1) (void)vesa_call(v,0x4F07,0,0,n*600);
+        else {
+            struct v86_frame f=vf(0xC14F,0,(n*image>>2)&0xFFFF,n*image>>18);
+            CHECK(!dosvm_vbe_pm_start(v,&f) && (uint16_t)f.tf.eax==0x004F);
+        }
+        CHECK(fs_bios_start==n*image && v->vbe_start==n*image);
+    }
+    CHECK(v->video_starts==starts+7 && fs_linear_writes==copies);
+    /* 3. The linear profile: status and DAC after the first frame. */
+    uint8_t pixel=9; vbe_test_store(v,0,&pixel,1);
+    dosvm_fullscreen_poll(); dosvm_fullscreen_poll();
+    CHECK(fullscreen_frame_seen && linear_ports && linear_dac && linear_stale);
+    dosvm_fullscreen_switch(v->task);
+    CHECK(fs_grant.owner && fs_grant.linear && fs_grant.linear_dac);
+    for (unsigned p=0x3B0;p<0x3E0;p++)
+        CHECK(!(fs_bitmap[p/8]&(1u<<(p%8)))==(p==0x3BA || p==0x3DA || (p>=0x3C6 && p<=0x3C9)));
+    /* The guest writes the adapter's DAC itself; the worker must not undo it. */
+    const uint8_t own[3]={0x11,0x22,0x33};
+    cvga_write_port(&fs_card,0x3C8,5);for (unsigned k=0;k<3;k++) cvga_write_port(&fs_card,0x3C9,own[k]);
+    v->vga.display_changes++; dosvm_fullscreen_poll();
+    CHECK(!memcmp(fs_card.dac[5],own,3) && memcmp(v->vga.dac[5],own,3));
+    /* A monitor-retired access (a burst after another exit) reaches the
+     * adapter in the guest's order, without the model's cursor. */
+    unsigned reads=fs_status_reads; g_current=v->task;
+    (void)port_in(v,0x3DA,1);
+    port_out(v,0x3C8,1,6);port_out(v,0x3C9,1,0x0A);port_out(v,0x3C9,1,0x0B);port_out(v,0x3C9,1,0x0C);
+    g_current=&caller;
+    CHECK(fs_status_reads==reads+1 && fs_card.dac[6][0]==0x0A && fs_card.dac[6][2]==0x0C && v->vga.dac[6][0]!=0x0A);
+    /* 4F07h keeps the profile; any other service reads the DAC back first. */
+    (void)vesa_call(v,0x4F07,0,0,0); CHECK(linear_ports && linear_stale);
+    struct v86_frame read=vf(0x1015,5,0,0); CHECK(!dosvm_vga_bios(v,&read));
+    CHECK(!linear_ports && !linear_stale && !memcmp(v->vga.dac[5],own,3) && v->vga.dac[6][1]==0x0B);
+    CHECK((uint8_t)(read.tf.edx>>8)==0x11 && (uint8_t)(read.tf.ecx>>8)==0x22 && (uint8_t)read.tf.ecx==0x33);
+    dosvm_fullscreen_switch(v->task); CHECK(!fs_grant.owner);
+    CHECK(!memcmp(fs_card.dac[5],own,3)); /* the readback changed no colour */
+    /* The worker reopens it once model and adapter agree again. */
+    dosvm_fullscreen_poll(); CHECK(linear_ports && linear_dac && linear_grants==2 && linear_reclaims==1);
+    /* The switch away reads the owner's last palette back before the desktop. */
+    cvga_write_port(&fs_card,0x3C8,7);for (unsigned k=0;k<3;k++) cvga_write_port(&fs_card,0x3C9,(uint8_t)(0x30+k));
+    CHECK(!dosvm_fullscreen_leave(key,false) && !v->fullscreen && !fs_display);
+    CHECK(v->vga.dac[7][0]==0x30 && v->vga.dac[7][2]==0x32 && !linear_ports && !linear_stale);
+    /* Re-entry loads that palette into the adapter from the model. */
+    memset(fs_card.dac,0,sizeof(fs_card.dac));
+    CHECK(!dosvm_fullscreen_enter(key) && !memcmp(fs_card.dac[5],own,3) && fs_card.dac[7][1]==0x31);
+    CHECK(!linear_ports && v->vbe_direct.pages==v->vbe_hw_bytes/PAGE_SIZE);
+    CHECK(!dosvm_fullscreen_leave(key,false));
+    (void)vesa_call(v,0x4F02,3,0,0);
+    fs_vbe_passthrough=passthrough;fs_direct_available=direct;
+    puts("PASS fx-dosvesa linear lease: whole VBE extent borrowed, BUILD page cycle without copies, 7/7 flips counted, status+DAC profile, guest palette kept, readback before INT 10h and return");
+}
 static void test_dosvesa(void)
 {
     struct ciuki_boot_info saved=g_boot;
@@ -234,6 +308,7 @@ static void test_dosvesa(void)
     if (!finding || finding==3) vesa_rfix_pitch(v,key);
     if (!finding || finding==4) vesa_rfix_mask(v,key);
     if (!finding || finding==5) vesa_rfix_cursor(v,key);
+    if (!finding || finding==6) vesa_linear_lease(v,key);
     if (rfix) {
         destroy(v,true);empty();fs_expected_owner=0;edid_inventory=false;g_boot=saved;return;
     }
@@ -430,8 +505,13 @@ static void test_dosvesa(void)
     CHECK(!dosvm_read(v,v->vbe_buffer.base,&byte,1) && byte==7);
     unsigned page=656*480;
     byte=11; vbe_test_store(v,page,&byte,1);
+    /* fx-dosvesa: the offscreen page is the adapter's own memory (the whole
+     * VBE extent is borrowed): the store is there before the flip, with no
+     * copy inside 4F07h. */
+    unsigned copies=fs_linear_writes;
     (void)vesa_call(v,0x4F07,0x80,0,480);
-    CHECK(v->fullscreen && fs_mode_sets==sets && fs_ends==ends && fs_linear[page]==11 && fs_bios_start==page);
+    CHECK(v->fullscreen && fs_mode_sets==sets && fs_ends==ends && ((uint8_t *)P2V(fs_direct_phys))[page]==11 && fs_bios_start==page);
+    CHECK(fs_linear_writes==copies && v->vbe_direct.pages==v->vbe_hw_bytes/PAGE_SIZE);
     CHECK(!dosvm_fullscreen_leave(key,false) && !v->fullscreen && !fs_display);
     struct v86_frame pos=vesa_call(v,0x4F07,1,0,0); CHECK((uint16_t)pos.tf.edx==480);
     CHECK(!dosvm_fullscreen_enter(key) && v->vbe_direct.pages && fs_linear[page]==11 && fs_bios_start==page);

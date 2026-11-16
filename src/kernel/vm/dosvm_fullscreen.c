@@ -71,6 +71,17 @@ static uint64_t fullscreen_guest_cycles;
 static bool fullscreen_frame_seen;
 static bool fullscreen_palette_frame;
 static bool fullscreen_linear,fullscreen_model_changed;
+/* fx-dosvesa: the linear port profile (arch/vga_io.h). linear_ports: the
+ * VBE owner holds Input Status 1 directly; linear_dac: and the DAC ports;
+ * linear_stale: the model's DAC (v->vga) may lag the adapter, so nothing
+ * loads the model into the adapter until linear_reclaim has read it back.
+ * Windows 98's VDD likewise stops trapping the ports of the VM that owns the
+ * display and reads the state back when that VM loses it (Microsoft Q75008;
+ * Windows 95 DDK Disable_Local_Trapping/Enable_Local_Trapping). */
+static bool linear_ports,linear_dac,linear_stale,linear_logged;
+static unsigned linear_grants,linear_reclaims;
+#define FS_LINEAR_DAC_RECLAIMS 32u /* past this, a session keeps the DAC trapped */
+static void linear_close(struct dosvm *);
 static uint64_t fullscreen_sample_tick;
 static bool fullscreen_sample_frame;
 static uint32_t fullscreen_palette;
@@ -512,6 +523,13 @@ void dosvm_fullscreen_switch(const struct task *t)
     struct arch_vga_grant g={.owner=owner,.direct=fullscreen_direct,.status_virtual=fullscreen_status_virtual,
         .seq_extension=owner && fullscreen_owner->vga.seq_index>=ARCH_VGA_SEQ_STANDARD,
         .gc_extension=owner && fullscreen_owner->vga.gc_index>=ARCH_VGA_GC_STANDARD};
+    /* fx-dosvesa: the VBE owner's linear profile, only while it runs on its
+     * own task and no firmware call or display transaction pins it. */
+    if (!owner && linear_ports && fullscreen_owner && fullscreen_owner->fullscreen && fullscreen_linear &&
+        !fullscreen_revoked && !fullscreen_return && !fullscreen_power && !fullscreen_busy && !fullscreen_mode_vm &&
+        !fullscreen_owner->fullscreen_hold && fullscreen_owner->info.state<DOSVM_STOPPING &&
+        fullscreen_owner->task==t)
+        g=(struct arch_vga_grant){.owner=true,.linear=true,.linear_dac=linear_dac};
     arch_vga_grant(&g);
 }
 static void unhold(struct dosvm *v)
@@ -636,6 +654,7 @@ static void mode_clock_resume(struct dosvm *v)
  * geometry change, and never releases the provider's desktop snapshot. */
 int dosvm_fullscreen_mode_begin(struct dosvm *v)
 {
+    if (fullscreen_owner==v) linear_close(v); /* fx-dosvesa: the guest's DAC before the mode set */
     uint32_t flags=irq_save();
     if (fullscreen_owner!=v || !v->fullscreen) { irq_restore(flags); return 0; }
     fullscreen_mode_vm=v;
@@ -688,6 +707,8 @@ int dosvm_fullscreen_vbe_begin(struct dosvm *v)
         if (fullscreen_owner!=v || !v->fullscreen) { irq_restore(flags);return 0; }
         if (!fullscreen_busy && !fullscreen_mode_vm) {
             fullscreen_busy=true;fullscreen_service_task=g_current;v->fullscreen_hold=true;
+            /* fx-dosvesa: firmware never runs on the owner's linear grant. */
+            if (v->task==g_current) dosvm_fullscreen_switch(g_current);
             irq_restore(flags);return 1;
         }
         irq_restore(flags);
@@ -707,10 +728,13 @@ void dosvm_fullscreen_vbe_end(struct dosvm *v,int acquired)
     }
     fullscreen_busy=false;fullscreen_service_task=0;
     irq_restore(flags);
+    if (!failed) unhold(v);
+    flags=irq_save();
+    if (!failed && v->task==g_current) dosvm_fullscreen_switch(g_current); /* fx-dosvesa: reopen */
+    irq_restore(flags);
     /* A failed pitch rollback must not resume a guest against an unknown
      * scanout. The worker revokes aliases and restores the desktop in order. */
     if (failed) { display_fullscreen_return_request();dosvm_present_notify(v); }
-    else unhold(v);
 }
 bool dosvm_fullscreen_vbe_status(struct dosvm *v,uint8_t *status)
 {
@@ -818,6 +842,115 @@ static bool linear_palette(struct dosvm *v,bool force)
     fullscreen_palette=changes; fullscreen_guest_dac_bits=v->vga.dac_bits;
     return true;
 }
+/* fx-dosvesa: the model's DAC cursor onto the adapter before the owner takes
+ * the DAC ports (vga_hardware.c indexes() order: the write index under a
+ * read cursor, the cursor, then the components already transferred). */
+static void linear_dac_cursor(const cvga_state *g)
+{
+    if (g->dac_read_mode) outb(0x3C8,g->dac_write_index);
+    outb(g->dac_read_mode ? 0x3C7 : 0x3C8,g->dac_index);
+    for (unsigned k=0;k<g->dac_component && k<3;k++) {
+        if (g->dac_read_mode) (void)inb(0x3C9);
+        else outb(0x3C9,g->dac_pending[k]);
+    }
+}
+/* The adapter's DAC, mask and write index into the model. The guest is
+ * stopped at an instruction boundary (a service call, a trapped access) or
+ * parked. A triplet half written at that moment cannot be read back and
+ * restarts at its index, as the direct VGA profile's capture and Windows 98
+ * (vga_hardware.c read_registers). Each 16-entry slice re-selects its read
+ * address, so an interrupt between slices cannot shift the readback. */
+static void linear_dac_capture(struct dosvm *v)
+{
+    cvga_state *g=&v->vga;
+    uint8_t mask=g->dac_bits==8 ? 255 : 63;
+    uint32_t flags=irq_save();
+    uint8_t index=inb(0x3C8);
+    g->dac_mask=inb(0x3C6);
+    irq_restore(flags);
+    for (unsigned i=0;i<256;i+=16) {
+        flags=irq_save();
+        outb(0x3C7,(uint8_t)i);
+        for (unsigned j=i;j<i+16;j++) for (unsigned k=0;k<3;k++) g->dac[j][k]=inb(0x3C9)&mask;
+        irq_restore(flags);
+    }
+    flags=irq_save();
+    outb(0x3C8,index);
+    g->dac_index=g->dac_write_index=index; g->dac_component=0; g->dac_read_mode=0;
+    /* Status reads went to the adapter: its AC flip-flop was reset by the
+     * guest's last one, as every AC access sequence begins (IBM VGA). */
+    g->attr_data_phase=0;
+    memcpy(fullscreen_dac,g->dac,sizeof(fullscreen_dac));
+    fullscreen_mask=g->dac_mask; fullscreen_guest_dac_bits=g->dac_bits;
+    fullscreen_dac_index=index; fullscreen_dac_component=0; fullscreen_dac_cursor=true;
+    g->display_changes++; fullscreen_palette=g->display_changes;
+    irq_restore(flags);
+}
+/* Close the linear profile; read the DAC back when the owner held it. The
+ * caller's context excludes the owner's execution (its own trap or service
+ * call, or a park). */
+static void linear_close(struct dosvm *v)
+{
+    if (!linear_ports && !linear_stale) return;
+    uint32_t flags=irq_save();
+    bool stale=linear_stale;
+    linear_ports=false; /* the next switch (or the one below) denies the ports */
+    if (v && v->task==g_current) dosvm_fullscreen_switch(g_current);
+    irq_restore(flags);
+    if (stale && v) { linear_dac_capture(v); linear_reclaims++; }
+    linear_stale=false; linear_dac=false;
+}
+/* A guest service that reads or writes the model's DAC (INT 10h other than
+ * the 4F07h display start, the PM palette entry) first takes it back. */
+void dosvm_fullscreen_linear_reclaim(struct dosvm *v)
+{
+    if (fullscreen_owner!=v || (!linear_ports && !linear_stale)) return;
+    linear_close(v);
+}
+/* A trapped or monitor-retired access to a port the linear profile grants
+ * (a burst after another exit, the window between a return request and the
+ * park) goes straight to the adapter, byte for byte, as the direct VGA
+ * profile does in dosvm_fullscreen_port. */
+bool dosvm_fullscreen_linear_port(struct dosvm *v, unsigned port, bool write, uint8_t *byte)
+{
+    if (!linear_ports || fullscreen_owner!=v) return false;
+    bool status=port==0x3BA || port==0x3DA;
+    if (!status && !(linear_dac && port>=0x3C6 && port<=0x3C9)) return false;
+    uint32_t flags=irq_save();
+    bool access=fs_access();
+    if (access) { if (write) outb((uint16_t)port,*byte); else *byte=inb((uint16_t)port); }
+    irq_restore(flags);
+    return access;
+}
+/* The display worker opens the profile once the owner's first frame is out
+ * and the adapter's DAC equals the model's (linear_palette just ran). */
+static void linear_grant(struct dosvm *v)
+{
+    const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
+    /* linear_stale without linear_ports: a read-back is still running in the
+     * owner's preempted service call; the next poll retries. */
+    if (linear_ports || linear_stale || !m || !v->vbe_hardware || display_fullscreen_native() ||
+        (vm_u16(v->vbe_hw_info)&0x20) || !fullscreen_frame_seen || fullscreen_return ||
+        fullscreen_revoked || fullscreen_power || fullscreen_mode_vm || v->fullscreen_hold ||
+        v->fullscreen_suspended || v->fullscreen_model || v->fullscreen_error ||
+        v->vbe_direct.revoking || v->vbe_direct.copying || v->info.state>=DOSVM_STOPPING) return;
+    bool dac=m->bpp==8 && linear_reclaims<FS_LINEAR_DAC_RECLAIMS;
+    /* The guest writes the adapter's width itself: only when both agree
+     * (dac_native would otherwise convert every component). */
+    if (dac && display_fullscreen_dac_bits()!=fullscreen_dac_bits) return;
+    if (dac && ((fullscreen_dac_bits!=6 && fullscreen_dac_bits!=8) || fullscreen_dac_bits!=v->vga.dac_bits ||
+        fullscreen_guest_dac_bits!=v->vga.dac_bits || fullscreen_palette!=v->vga.display_changes ||
+        fullscreen_mask!=v->vga.dac_mask || memcmp(fullscreen_dac,v->vga.dac,sizeof(fullscreen_dac)))) return;
+    uint32_t flags=irq_save();
+    if (dac) { linear_dac_cursor(&v->vga); fullscreen_dac_cursor=false; }
+    linear_dac=dac; linear_stale=dac; linear_ports=true; linear_grants++;
+    irq_restore(flags);
+    if (!linear_logged) {
+        linear_logged=true;
+        klog("[dosvm] fullscreen_ports vm=%u generation=%u policy=linear status=hardware dac=%s",
+            v->info.key.id,v->info.key.generation,dac ? "hardware" : "shadow");
+    }
+}
 /* Complete a BIOS mode set in the same full-screen session. A real error
  * queues the normal contained return; transient EBUSY never becomes a
  * windowed continuation and cannot spin indefinitely. */
@@ -923,6 +1056,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     boost=boost_begin();
     fullscreen_linear=v->vbe_mode!=0; fullscreen_model_changed=false; fullscreen_status_virtual=false;
     fullscreen_direct=false; /* decided once the provider is known, before any grant */
+    linear_ports=linear_dac=linear_stale=linear_logged=false; linear_grants=linear_reclaims=0;
     fullscreen_park_timeout=false;
     v->fullscreen_error=0; v->fullscreen_retry=false;
     v->fullscreen_cause=DOSVM_FS_NONE; fullscreen_cause_next=0;
@@ -1107,6 +1241,13 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
     v->fullscreen=false;
     int e=map_aperture(v,false);
     irq_restore(flags);
+    /* fx-dosvesa: the DAC the linear owner wrote, before the provider
+     * restores the desktop (the VM is parked or its park timed out). */
+    unsigned grants=linear_grants,reclaims=linear_reclaims;
+    bool linear_held=linear_stale;
+    linear_close(v);
+    if (grants) klog("[dosvm] fullscreen_ports vm=%u generation=%u policy=linear grants=%u reclaims=%u dac_readback=%u",
+        key.id,key.generation,grants,reclaims+linear_held,(unsigned)linear_held);
     display_fullscreen_checkpoint("vga-capture",0);
     uint64_t capture_began=g_ticks;
     uint16_t wanted=0,captured=0;
@@ -1186,6 +1327,8 @@ void dosvm_fullscreen_stopping(struct dosvm *v)
     if (fullscreen_owner==v) {
         display_fullscreen_return_request();
         uint32_t flags=irq_save();
+        linear_ports=false; /* fx-dosvesa: a stopping VM's DAC is not read back */
+        linear_stale=linear_dac=false;
         arch_vga_io(false);
         /* Fault/stop can run with IF clear. Withdraw immediately, then the
          * display worker copies back before restoring the provider. */
@@ -1269,11 +1412,14 @@ void dosvm_fullscreen_poll(void)
              * screen reloaded its palette every retrace while its first
              * pixel store came 4120 ms into the 5 s first-frame watchdog). */
             const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
-            bool palette=linear_palette(v,false) && m && m->bpp==8; /* direct colour ignores the DAC */
+            /* fx-dosvesa: while the owner holds the DAC the model lags it;
+             * loading the model would undo the guest's own palette. */
+            bool palette=!linear_stale && linear_palette(v,false) && m && m->bpp==8; /* direct colour ignores the DAC */
             flags=irq_save(); palette|=fullscreen_palette_frame; fullscreen_palette_frame=false; irq_restore(flags);
             int frame=v->fullscreen_error ? v->fullscreen_error : dosvm_vbe_flush(v,false);
             if (frame<0) { v->fullscreen_error=frame; fullscreen_return=true; return_cause(DOSVM_FS_PRESENT_ERROR); }
             if (frame>0) fullscreen_sample_frame=true;
+            if (frame>=0) linear_grant(v);
             if ((frame>0 || (frame==0 && palette)) && !fullscreen_frame_seen) {
                 fullscreen_frame_seen=true;
                 klog("[dosvm] fullscreen_first_frame vm=%u generation=%u tick=%llu source=%s",

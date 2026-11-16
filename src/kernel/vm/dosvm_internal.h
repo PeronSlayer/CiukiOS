@@ -904,6 +904,10 @@ int dosvm_io_burst(struct dosvm *, struct v86_frame *);
 int dosvm_port_bursts(struct dosvm *, struct v86_frame *);
 int dosvm_vga_dac_burst(struct dosvm *, struct v86_frame *);
 bool dosvm_fullscreen_dac_write(struct dosvm *, uint16_t, uint8_t);
+/* fx-dosvesa: the linear (VBE) owner's directly held status/DAC ports: a
+ * trapped access passes to the adapter; a DAC service reads it back first. */
+bool dosvm_fullscreen_linear_port(struct dosvm *, unsigned port, bool write, uint8_t *byte);
+void dosvm_fullscreen_linear_reclaim(struct dosvm *);
 int dosvm_fullscreen_prepare_power(void);
 void dosvm_fullscreen_finish_power(void);
 bool dosvm_io_fast(struct dosvm *, struct v86_frame *, const struct dpmi_seg *, int *);

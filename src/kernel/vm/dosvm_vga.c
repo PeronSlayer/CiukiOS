@@ -220,6 +220,15 @@ int dosvm_vga_port(struct dosvm *v, uint16_t port, unsigned width,
         unsigned p = port + i;
         uint8_t byte = 0xFF;
         if (p <= 0x3DF) {
+            /* fx-dosvesa: a port the VBE owner holds goes to the adapter. */
+            if (v->fullscreen && (p == 0x3BA || p == 0x3DA || (p >= 0x3C6 && p <= 0x3C9))) {
+                byte = (uint8_t)(*value >> (8 * i));
+                if (dosvm_fullscreen_linear_port(v, p, write, &byte)) {
+                    result |= (uint32_t)byte << (8 * i);
+                    continue;
+                }
+                byte = 0xFF;
+            }
             if (write) {
                 unsigned reg = video_register(&v->vga, p);
                 if (p == 0x3C8 || p == 0x3C9) v->video_dac_burst = true; /* fx-27 */
@@ -559,6 +568,9 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
     unsigned function = (f->tf.eax >> 8) & 255;
     if (!function) v->video_read_window = false;
     if (function == 0x0E) dosvm_console_byte(v, (uint8_t)f->tf.eax);
+    /* fx-dosvesa: a VBE owner holding the DAC gives it back to the model
+     * before any service but the display start (the per-frame 4F07h). */
+    if (hardware_mode && v->vbe_mode && (uint16_t)f->tf.eax != 0x4F07) dosvm_fullscreen_linear_reclaim(v);
     dosvm_vga_model(v);                          /* before any BIOS mutation, including VBE */
     if ((f->tf.eax & 0xFF00) == 0x4F00) return dosvm_vbe_bios(v,f);
     bool linear_mode=v->vbe_mode!=0;

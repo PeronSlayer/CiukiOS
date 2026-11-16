@@ -10,6 +10,8 @@ int dosvm_fullscreen_leave(struct dosvm_key k,bool b) { (void)k;(void)b;return 0
 void dosvm_fullscreen_model_begin(struct dosvm *v) { (void)v; }
 void dosvm_fullscreen_model_end(struct dosvm *v) { (void)v; }
 int dosvm_fullscreen_mode_begin(struct dosvm *v) { (void)v;return 0; }
+/* dosvm_vga_vbe.c re-enters a retained full screen after 4F02h; no owner here. */
+int dosvm_fullscreen_enter(struct dosvm_key k) { (void)k;return -EOPNOTSUPP; }
 void dosvm_fullscreen_mode_changed(struct dosvm *v) { (void)v; }
 void dosvm_fullscreen_view_changed(struct dosvm *v) { (void)v; }
 int dosvm_fullscreen_vbe_begin(struct dosvm *v) { (void)v;return 0; }
@@ -20,6 +22,8 @@ bool dosvm_fullscreen_aperture(struct dosvm *v,uint32_t l,unsigned n,bool w)
 bool dosvm_fullscreen_pinned(const struct dosvm *v) { return v->fullscreen_hold; }
 /* fx-dosvga: no native DAC to program; the virtual VGA keeps the write. */
 bool dosvm_fullscreen_dac_write(struct dosvm *v,uint16_t p,uint8_t b) { (void)v;(void)p;(void)b;return false; }
+bool dosvm_fullscreen_linear_port(struct dosvm *v,unsigned p,bool w,uint8_t *b) { (void)v;(void)p;(void)w;(void)b;return false; }
+void dosvm_fullscreen_linear_reclaim(struct dosvm *v) { (void)v; }
 bool dosvm_fullscreen_active(struct dosvm_key key) { (void)key;return false; }
 bool dosvm_fullscreen_vga_lease(const struct dosvm *v) { (void)v;return false; }
 bool dosvm_fullscreen_service(void) { return false; }

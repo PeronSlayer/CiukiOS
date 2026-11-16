@@ -161,3 +161,124 @@ Regression coverage and verification commands belong to
 `build/codex/fx-rfix-vesa-report.md`. Host seams model BIOS DAC cursor
 mutation, mode-set mask reset, and failed or differently rounded pitch
 rollback; they provide no physical timing or hardware evidence.
+
+## Full-screen VESA speed and flicker (2026-11-17)
+
+Trial report: Duke Nukem 3D in VESA 800x600x8 lags and flickers on the S3
+SuperSavage/IX trial machine (1024x768 panel, 14.8 MiB usable VRAM). The
+evidence is the private trial log of that session (storage lines removed);
+the records below are quoted from it.
+
+### Sources
+
+- Duke Nukem 3D's engine source as released by 3D Realms/Ken Silverman,
+  [VES2.H](https://github.com/fabiensanglard/vanilla_duke3D/blob/master/SRC/VES2.H)
+  and [ENGINE.C](https://github.com/fabiensanglard/vanilla_duke3D/blob/master/SRC/ENGINE.C):
+  `setvesa` maps a 4 MiB LFB with DPMI 0800h, `numpages=min(maxpages,8)`
+  with `maxpages=NumberOfImagePages+1`, `nextpage` draws page n and calls
+  `setvisualpage(n)`. In a VGA-compatible mode (ModeAttributes D5 clear)
+  `setvisualpage` runs `qlimitrate` (`in al,3DAh; test al,1; jnz`) and then
+  the VBE 2.0 protected-mode display start (4F07h BL=00h, start in dwords);
+  `VBE_setPalette` writes 3C8h/3C9h and waits for a horizontal blank
+  (`while (inp(0x3da)&1); while (!(inp(0x3da)&1));`) every two entries.
+- [VESA VBE Core 3.0](https://pdos.csail.mit.edu/6.828/2012/readings/hardware/vbe3.pdf),
+  function 07h: BL=00h sets the start immediately, 80h during vertical
+  retrace, 02h/82h schedule an alternate start; 04h reports a scheduled flip.
+- Intel SDM Vol. 3A (`docs/design/framebuffer-write-combining.md`) 12.11.3
+  (aligned power-of-two variable ranges), 12.11.2.1 (default type),
+  Table 12-7 (MTRR/PAT combination); Linux `early_init_intel` PAT erratum
+  for the P6 family; Linux Savage DRM `savage_driver_firstopen` (several WC
+  MTRRs, `third_party/linux-savage-drm`, v6.1.100); vesafb's power-of-two
+  MTRR search (Linux v4.0).
+- Windows 9x full-screen VM model (not NT NTVDM): the VDD does not trap the
+  display ports of the VM that owns the display and reads the state back when
+  that VM loses it (Microsoft Q75008; Windows 95 DDK
+  `Enable_Local_Trapping`/`Disable_Local_Trapping`), already the basis of the
+  direct VGA profile (`src/kernel/arch/vga_io.h`). A full-screen VM addresses
+  the real video memory.
+- IBM VGA DAC registers (FreeVGA mirror,
+  [colorreg.htm](https://www.cs.jhu.edu/~huang/cs318/fall19/project/specs/freevga/vga/colorreg.htm)):
+  3C8h is read/write (write index), the red/green/blue position inside a
+  triplet is not readable.
+
+### Cause per symptom
+
+1. **Lag: the guest's LFB was uncached.** `[display] mtrr wc base=e8000000
+   size=15532032 result=unsafe-range ranges=0` at every DOS VBE mode set:
+   `display.c fullscreen_map` maps the BIOS VRAM extent (0xED0000 bytes) and
+   `mtrr.c` accepted at most two power-of-two pairs, so the window stayed UC.
+   Every guest store to VRAM and every kernel copy was an uncached bus write.
+2. **Lag and flicker: only page 0 was the adapter's.** `dosvm_vbe_direct_enter`
+   borrowed `pitch*height` (118 pages at 800x600); BUILD's pages 1-7 lived in
+   VM RAM and `dosvm_vbe_flush` copied each dirty page into the UC aperture
+   inside every 4F07h, between the game's `qlimitrate` test and the BIOS's
+   CRTC write. One frame in eight was drawn straight into UC VRAM, the
+   other seven into RAM plus a ~480 KB uncached copy at the flip: uneven
+   frame times, and display-start writes that land at an arbitrary point of
+   the frame (a start split across the vertical sync shows a wrong page for
+   one refresh). `vm_perf_video ... frames=0 flips=0` did not show any of
+   this because VBE display starts were not counted.
+3. **The VGA port cost.** `perf_port port=03da exits=302 us=216393` and
+   `port=03c9 exits=137 us=102103` are not a per-access trap cost: the
+   sampled phases `vm_perf_phase cause=vga_io ns=2290/685089/2047/34998/6227`
+   put 2.3 us in exit entry and 2 us in the handler, and 685 us after the
+   handler, where `dosvm_port_bursts`/`dosvm_vga_dac_burst` retire BUILD's own
+   HBLANK and `qlimitrate` polling loops in the monitor's decoder. The handler
+   is already the in-kernel one (`dosvm_vga_port`); `path=int vector=fe` in
+   `perf_cost` names the window's top-ranked vector, not the I/O path. Still,
+   every first IN/OUT of a loop paid a #GP exit and the palette load ran in
+   the decoder, in bounded slices, instead of natively.
+
+### Decisions and implementation
+
+- `src/kernel/core/mtrr.c`: up to eight aligned pairs per window (detail in
+  the design amendment), a UC-default-only partial prefix when pairs run out,
+  `covered=` in the record.
+- `src/kernel/vm/dosvm_vga_vbe.c`: a firmware-provider (BIOS) full screen
+  borrows the whole VBE extent the guest can address (`vbe_hw_bytes`, at most
+  its RAM backing and the provider's mapping, 16 MiB ceiling), so every page
+  of a multi-page game is the adapter's and 4F07h programs only the CRTC
+  through the BIOS, with no copy in between. The native provider keeps the
+  visible-frame lease. Revocation copies the extent back with dword reads.
+  Every accepted display start (4F07h 00h/80h/02h/82h, 03h/83h, the PM
+  entry, the window's virtual flips) increments `video_starts`, which
+  `vm_perf_video flips=` reports.
+- `src/kernel/arch/vga_io.h`, `src/kernel/vm/dosvm_fullscreen.c`,
+  `src/kernel/vm/dosvm_vga.c`: a third port profile, `linear`, for the owner
+  of a VGA-compatible VBE full screen behind the firmware provider: Input
+  Status 1 (3BAh/3DAh) and, in 8-bpp modes whose guest and adapter DAC widths
+  agree, the DAC (3C6h-3C9h) are the owner's ports. The display worker opens
+  it after the first frame once the adapter's DAC equals the model (it
+  replays the model's DAC cursor first); it is closed with the DAC read back
+  into the model (256 entries, mask, write index; a half-written triplet
+  restarts at its index) before any INT 10h service other than 4F07h, the PM
+  palette entry, a mode change and the switch away; firmware VBE calls run
+  with the ports denied and reopen them at their end. While the owner holds
+  the DAC the worker never loads the model into the adapter. A monitor-retired
+  access to a granted port goes to the adapter byte for byte. After 32
+  read-backs in one session the DAC stays trapped (status only). Records:
+  `[dosvm] fullscreen_ports vm= generation= policy=linear status=hardware
+  dac=hardware|shadow` at the first grant, and at the return
+  `[dosvm] fullscreen_ports ... policy=linear grants= reclaims= dac_readback=`.
+- 4F07h with BL=80h/82h keeps the BIOS's own retrace wait; BL=00h stays
+  immediate (VBE 3.0) and the guest's own retrace test now precedes the CRTC
+  write by a firmware call only. No retrace is synthesised by the kernel.
+- No change to the Savage DDX glue or to `display.c`. If the trial still
+  shows `result=no-free-range`, the next step is to bound the WC request by
+  the PCI BAR in `display.c fullscreen_map` (owned by fx-q3lease): one 16 MiB
+  pair would then cover the window.
+
+### Host evidence
+
+`tests/host/mtrr_test.c` (`odd_aperture_tests`: the trial geometry needs six
+pairs, the padded BAR case, a UC-default partial prefix, refusal with a WB
+default or a BIOS pair inside the frame, the runtime replan and slot
+restoration; it fails on the previous planner) and
+`tests/host/dosvm_dosvesa_test.inc` (`vesa_linear_lease`: 800x600x8 BUILD page
+cycle over the whole borrowed extent with no copy inside 4F07h, seven flips
+counted through INT 10h and the PM gateway, the linear bitmap, a guest DAC
+write the worker keeps, monitor pass-through, read-back before INT 10h
+1015h, regrant, read-back at the switch away and reload at re-entry; it fails
+on the previous lease at its first check). Commands and figures:
+`build/codex/fx-dosvesa-report.md`. No QEMU, image or hardware result is
+claimed.

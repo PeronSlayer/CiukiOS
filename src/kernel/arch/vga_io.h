@@ -54,6 +54,18 @@
  *   S3 extension index (SR08h unlock, SR09h-SR1Fh clocks and panel
  *   controls, RE046-B pp. 5-6; CR38h/CR39h) never reaches the adapter.
  *
+ * - linear (fx-dosvesa): the owner of a VBE linear full screen behind the
+ *   firmware provider (VGA-compatible mode, ModeAttributes D5 clear) holds
+ *   Input Status 1 (3BAh/3DAh) and, in an 8-bpp mode whose DAC width the
+ *   adapter shares, the DAC ports 3C6h-3C9h. Everything else exits: in a
+ *   linear mode the other VGA registers are the VM's model, never the
+ *   adapter's. Duke Nukem 3D's VGA-compatible VESA path polls 3DAh before
+ *   every flip (qlimitrate) and loads its palette through 3C8h/3C9h with a
+ *   horizontal-retrace wait per two entries (BUILD VES2.H VBE_setPalette);
+ *   T23 trial log: `perf_port port=03da exits=302 us=216393`, `port=03c9
+ *   exits=137 us=102103` per 5 s at 800x600. dosvm_fullscreen.c reads the
+ *   DAC back before any service that uses the model's copy (Q75008).
+ *
  * In either profile 3BAh/3DAh exit when the adapter's retrace bit is not a
  * scanout (fx-war2ret, QEMU's std VGA): status_virtual. 3BCh-3BFh is a
  * parallel port and is never granted; ports no VGA register decodes stay
@@ -123,6 +135,8 @@ struct arch_vga_grant {
     bool seq_extension;  /* filtered: the shadow sequencer index is an S3 extension */
     bool gc_extension;   /* filtered: the shadow graphics controller index is one */
     bool status_virtual; /* fx-war2ret: 3BAh/3DAh exit, the VM's retrace clock answers */
+    bool linear;         /* fx-dosvesa: the linear profile (status only, plus the DAC below) */
+    bool linear_dac;     /* linear: 3C6h-3C9h are the owner's too */
 };
 static inline enum arch_vga_port_class arch_vga_port_class_of(unsigned port)
 {
@@ -132,6 +146,11 @@ static inline enum arch_vga_port_class arch_vga_port_class_of(unsigned port)
 static inline bool arch_vga_port_denied(unsigned port, const struct arch_vga_grant *g)
 {
     if (!g->owner) return true;
+    if (g->linear) {
+        if (port==0x3BA || port==0x3DA) return false;
+        if (port>=0x3C6 && port<=0x3C9) return !g->linear_dac;
+        return true;
+    }
     switch (arch_vga_port_class_of(port)) {
     case ARCH_VGA_PORT_READONLY: return false;
     case ARCH_VGA_PORT_OWNED: case ARCH_VGA_PORT_INDEX: return !g->direct;

@@ -89,3 +89,39 @@ or the page-rounded frame. Unsupported, unaligned or unsafe extents retain UC.
 Generic MMIO replacement remains UC. Drain writes before revoking mappings.
 No LFB alias exists during the UP MTRR update; firmware has returned and
 registry ownership is claimed before remapping. Physical qualification is pending.
+
+## fx-dosvesa amendment: several pairs for an odd VBE aperture (2026-11-17)
+
+Trial evidence (Duke Nukem 3D in VESA 800x600, S3 SuperSavage/IX):
+`[display] mtrr wc base=e8000000 size=15532032 result=unsafe-range ranges=0`.
+The full-screen DOS window maps the BIOS VRAM extent, 237 x 64 KiB
+(0xED0000 bytes); no one or two power-of-two pairs cover it inside that
+extent, so the guest's linear framebuffer stayed UC while the desktop (3 MiB,
+padded to 4 MiB) was WC.
+
+The planner now walks up from the base and covers the window with as many
+naturally aligned power-of-two pairs as it needs (Intel SDM Vol. 3A 12.11.3;
+same document as above), up to eight: the remainder is taken in one padded
+block when that block is aligned and stays inside the aperture, otherwise the
+largest aligned block that does not pass the end of the frame. The trial
+window becomes 8 + 4 + 2 MiB + 512 + 256 + 64 KiB (six pairs). Linux keeps the
+same constraint and uses several ranges where one does not fit: the Savage
+DRM programs three WC ranges for the Savage3D BAR
+(`third_party/linux-savage-drm/savage_bci.c`, Linux v6.1.100,
+`savage_driver_firstopen`), and vesafb searched downwards for a power of two
+that `mtrr_add` accepts
+([vesafb.c, v4.0](https://github.com/torvalds/linux/blob/v4.0/drivers/video/fbdev/vesafb.c)).
+MTRR WC (not PAT WC) stays the mechanism on the P6 family: Linux clears PAT
+on family 6 models below 15 because of the "page with PAT WC while the MTRR
+is UC may consolidate to UC" erratum
+([intel.c, v6.1](https://github.com/torvalds/linux/blob/v6.1/arch/x86/kernel/cpu/intel.c),
+`early_init_intel`).
+
+When the free pairs run out before the end of the window, the covered prefix
+(visible frame and DOS window first) is kept only if the default memory type
+is UC and no BIOS pair touches the rest: the window is mapped with PAT index 0,
+so the uncovered tail stays UC through the MTRR default (SDM Table 12-7).
+Otherwise the old UC fallback applies (`no-free-range`). Every block is still
+checked against all BIOS pairs and E820 entries; any overlap refuses the plan.
+The record gains `covered=` and keeps one `result=ok slot=N` line per pair.
+Host coverage: `tests/host/mtrr_test.c` `odd_aperture_tests`.

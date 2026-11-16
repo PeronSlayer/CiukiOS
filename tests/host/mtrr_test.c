@@ -147,7 +147,10 @@ static void arithmetic_tests(void)
     expect_plan(0xE0300000, 5u << 20, 8u << 20, 2, 1u << 20, 4u << 20);
     expect_plan(0xFFFFE000, 8192, 8192, 1, 8192, 0); /* exclusive end at 4 GiB */
     struct mtrr_state s = snapshot(); struct wc_plan p;
-    CHECK(!strcmp(plan_wc(&s, 0xE0100000, 5u << 20, 8u << 20, &p), "unsafe-range") && !p.count);
+    /* fx-dosvesa: three aligned pairs (1+2+2 MiB) instead of a refusal. */
+    CHECK(!strcmp(plan_wc(&s, 0xE0100000, 5u << 20, 8u << 20, &p), "ok") && p.count == 3);
+    CHECK(p.range[0].size == (1u << 20) && p.range[1].size == (2u << 20) && p.range[2].size == (2u << 20));
+    CHECK(p.range[1].base == 0xE0200000 && p.range[2].base == 0xE0400000 && p.covered == (5u << 20));
     CHECK(!strcmp(plan_wc(&s, 0xE0000001, 1, PAGE_SIZE, &p), "invalid-range"));
     CHECK(!strcmp(plan_wc(&s, 0xA0000, 0x20000, 0x20000, &p), "invalid-range"));
     CHECK(!strcmp(plan_wc(&s, 0xE0000000, 0, 0, &p), "invalid-range"));
@@ -411,12 +414,71 @@ static void uniform_tests(void)
     fresh(); leaf_max = 0; CHECK(mtrr_range_uniform(32 * M, 4 * M));
     fresh(); CHECK(mtrr_range_uniform(32 * M, 4 * M) && !msr_writes && !event_count);
 }
+/* fx-dosvesa (trial log duke3d-vesa-800: `mtrr wc base=e8000000
+ * size=15532032 result=unsafe-range ranges=0`): the full-screen DOS window
+ * maps the BIOS VRAM extent, 237 x 64 KiB, which no one or two power-of-two
+ * pairs cover inside the aperture. The old planner left the guest's LFB UC. */
+static void odd_aperture_tests(void)
+{
+    const uint32_t base = 0xE8000000u, vram = 15532032u; /* 0xED0000 */
+    const uint64_t sizes[] = {8u << 20, 4u << 20, 2u << 20, 512u << 10, 256u << 10, 64u << 10};
+    fresh();
+    g_boot.e820[1] = (struct ciuki_e820){.base = 0xE0000000, .length = 512u << 20, .type = 2};
+    struct mtrr_state s = snapshot(); struct wc_plan p;
+    CHECK(!strcmp(plan_wc(&s, base, vram, vram, &p), "ok") && p.count == ARRAY_SIZE(sizes));
+    uint64_t at = base;
+    for (unsigned i = 0; i < p.count && i < ARRAY_SIZE(sizes); i++) {
+        CHECK(p.range[i].base == at && p.range[i].size == sizes[i] && p.range[i].slot == i + 1);
+        CHECK(!(p.range[i].base & (p.range[i].size - 1)));
+        at += sizes[i];
+    }
+    CHECK(at == (uint64_t)base + vram && p.covered == vram);
+    /* A larger aperture (the PCI BAR) lets the same window pad to 16 MiB. */
+    CHECK(!strcmp(plan_wc(&s, base, vram, 16u << 20, &p), "ok") && p.count == 1 && p.range[0].size == (16u << 20));
+    /* Only three free pairs: the 14 MiB prefix is WC when the default type is
+     * UC and nothing cacheable covers the 1.3 MiB tail; otherwise refuse. */
+    for (unsigned i = 4; i < 8; i++) bios_range(i, (uint64_t)(i + 8) << 30, 1u << 20, TYPE_WB);
+    s = snapshot();
+    CHECK(!strcmp(plan_wc(&s, base, vram, vram, &p), "no-free-range") && !p.count); /* default WB */
+    msrs[MTRR_DEF] = MTRR_ENABLE | MTRR_FIXED; s = snapshot();                       /* default UC */
+    CHECK(!strcmp(plan_wc(&s, base, vram, vram, &p), "partial") && p.count == 3);
+    CHECK(p.range[0].size == (8u << 20) && p.range[1].size == (4u << 20) && p.range[2].size == (2u << 20));
+    CHECK(p.covered == (14u << 20) && p.range[2].slot == 3);
+    /* Any BIOS pair inside the frame still refuses the whole plan, WB or UC. */
+    for (unsigned type = 0; type <= TYPE_WB; type += TYPE_WB) {
+        bios_range(7, 0xE8E00000, 1u << 20, type); s = snapshot();
+        CHECK(!strcmp(plan_wc(&s, base, vram, vram, &p), "unsafe-range") && !p.count);
+    }
+    /* The runtime path the DOS full screen uses (display.c fullscreen_map ->
+     * vmm_replace_framebuffer): six pairs programmed, PAT index 0 PTEs, the
+     * BIOS pair intact, and the next desktop remap returns the five slots. */
+    fresh();
+    g_boot.e820[1] = (struct ciuki_e820){.base = 0xE0000000, .length = 512u << 20, .type = 2};
+    g_boot.version = 2; g_boot.display.tag = CBI_DISPLAY_TAG; g_boot.display.size = sizeof(g_boot.display);
+    g_boot.display.vram_bytes = vram; g_boot.flags &= ~CBI_F_VBE_CTRL_VALID;
+    for (unsigned i = 1; i < 8; i++) msrs[0x200 + 2 * i] = 0xD0000000u + i; /* stale invalid fields */
+    void *window = vmm_reserve_mmio(16u << 20);
+    CHECK(window && vmm_replace_framebuffer(window, 16u << 20, base, vram) == window);
+    CHECK(enabled && owned.count == 6 && owned.covered == vram);
+    CHECK(strstr(log_line, "result=ok slot=6") != 0);
+    for (unsigned i = 0; i < 6; i++) {
+        CHECK(msrs[0x202 + 2 * i] == (owned.range[i].base | TYPE_WC));
+        CHECK(msrs[0x203 + 2 * i] == ((address_mask(36) & ~(owned.range[i].size - 1)) | MTRR_VALID));
+    }
+    CHECK(!(msrs[0x20F] & MTRR_VALID) && msrs[0x200] == TYPE_WB && (msrs[0x201] & MTRR_VALID));
+    for (uint32_t i = 0; i < vram; i += 64u << 10)
+        CHECK(vmm_kernel_pte((uint32_t)(uintptr_t)window + i) == (base + i + PTE_P + PTE_W));
+    CHECK(vmm_replace_framebuffer(window, 16u << 20, base, 3u << 20) == window && enabled && owned.count == 1);
+    for (unsigned i = 2; i < 7; i++) CHECK(msrs[0x200 + 2 * i] == 0xD0000000u + i && !(msrs[0x201 + 2 * i] & MTRR_VALID));
+    puts("MTRR odd VBE aperture: six aligned pairs, padded BAR, UC-default partial prefix, runtime replan PASS");
+}
 int main(void)
 {
     arithmetic_tests();
     for (unsigned g = 0; g < 2; g++) for (unsigned i = 0; i < 2; i++) for (unsigned s = 0; s < 2; s++)
         sequence_tests(g, i, s);
     gating_tests(); mapping_tests(); runtime_mapping_tests(); firmware_mapping_tests(); uniform_tests();
+    odd_aperture_tests();
     printf("MTRR host tests: %s (%u checks, %u failures)\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

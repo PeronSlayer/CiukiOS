@@ -23,11 +23,16 @@ struct mtrr_state {
     uint64_t cap, def;
     struct mtrr_pair pair[256]; /* VCNT is eight bits; no large stack frame */
 };
+/* fx-dosvesa: a VBE aperture is rarely a power of two (the trial adapter
+ * reports 237 x 64 KiB = 15532032 bytes), so one window may need several
+ * aligned power-of-two pairs (Intel SDM Vol. 3A 12.11.3: each variable
+ * range is a power of two, naturally aligned). Eight is the P6/K7 VCNT. */
+#define WC_RANGES 8u
 struct wc_range { uint64_t base, size; unsigned slot; };
-struct wc_plan { unsigned count; struct wc_range range[2]; };
+struct wc_plan { unsigned count; uint64_t covered; struct wc_range range[WC_RANGES]; };
 static struct mtrr_state state;
 static struct wc_plan owned;
-static struct mtrr_pair original[2];
+static struct mtrr_pair original[WC_RANGES];
 static bool attempted, enabled;
 static uint32_t framebuffer_phys, framebuffer_bytes;
 
@@ -110,8 +115,35 @@ bool mtrr_range_uniform(uint32_t base, uint32_t size)
     return true;
 }
 
+/* A valid variable pair overlapping [base, base+size) whose type is not UC.
+ * Pages outside every pair take the default type (SDM 12.11.2.1). */
+static bool cacheable_pair(const struct mtrr_state *s, uint64_t base, uint64_t size)
+{
+    for (unsigned i = 0; i < s->count; i++) {
+        uint64_t b, n;
+        if (!(s->pair[i].mask & MTRR_VALID)) continue;
+        if (!decode_pair(s, &s->pair[i], &b, &n) || (overlaps(base, size, b, n) && (s->pair[i].base & 0xFF)))
+            return true;
+    }
+    return false;
+}
+
 /* Pure range planning against a synthetic/BIOS MSR snapshot. No MSR writes
- * occur unless the entire one- or two-pair plan has been accepted. */
+ * occur unless the entire plan has been accepted.
+ *
+ * fx-dosvesa: cover [phys, phys + bytes) with naturally aligned power-of-two
+ * blocks walking up from the base: at each step the remainder is taken in
+ * one padded block when that block is aligned and safe (only the last block
+ * may pad, never past the aperture), otherwise the largest aligned block that
+ * does not pass the end of the frame. Linux's vesafb does the same search
+ * from the top (largest power of two, halving until mtrr_add accepts it;
+ * drivers/video/fbdev/vesafb.c), but keeps only one range; arch_phys_wc_add
+ * (arch/x86/kernel/cpu/mtrr/mtrr.c) also needs one aligned power of two.
+ * When the free pairs run out before the end, the covered prefix is kept
+ * only if the default type is UC and no cacheable pair touches the rest:
+ * the caller maps the whole window with PAT index 0 (WB), so the uncovered
+ * tail stays UC through the MTRR default (SDM Table 12-7: UC MTRR + WB PAT =
+ * UC). The prefix holds the visible frame and the DOS VM's window. */
 static const char *plan_wc(const struct mtrr_state *s, uint32_t phys, uint32_t bytes,
                            uint64_t aperture_bytes, struct wc_plan *p)
 {
@@ -126,33 +158,46 @@ static const char *plan_wc(const struct mtrr_state *s, uint32_t phys, uint32_t b
     if (aperture_bytes < needed) return "aperture-size";
     uint64_t limit = (uint64_t)phys + aperture_bytes;
     if (limit > 0x100000000ull) limit = 0x100000000ull;
-    unsigned free_slots[2], free_count = 0;
+    unsigned free_slots[WC_RANGES], free_count = 0;
     for (unsigned i = 0; i < s->count; i++) {
         if (s->pair[i].mask & MTRR_VALID) {
             uint64_t b, n;
             if (!decode_pair(s, &s->pair[i], &b, &n)) return "invalid-bios-range";
-        } else if (free_count < 2) free_slots[free_count++] = i;
+        } else if (free_count < WC_RANGES) free_slots[free_count++] = i;
     }
     if (!free_count) return "no-free-range";
-    uint64_t whole = round_power(needed);
-    if (range_safe(s, phys, whole, limit)) {
-        p->count = 1;
-        p->range[0] = (struct wc_range){ phys, whole, free_slots[0] };
-        return "ok";
+    struct wc_range blocks[64];
+    unsigned count = 0;
+    uint64_t at = phys, end = (uint64_t)phys + needed;
+    while (at < end) {
+        uint64_t left = end - at, align = at & (0 - at);
+        uint64_t pad = round_power(left);
+        if (count == ARRAY_SIZE(blocks)) return "unsafe-range";
+        if (!(at & (pad - 1)) && range_safe(s, at, pad, limit)) {
+            blocks[count++] = (struct wc_range){ at, pad, 0 };
+            break;
+        }
+        uint64_t size = align;
+        while (size > left) size >>= 1;
+        if (!range_safe(s, at, size, limit)) return "unsafe-range";
+        blocks[count++] = (struct wc_range){ at, size, 0 };
+        at += size;
     }
-    /* The first range ends exactly at a boundary; only the last may pad. */
-    for (uint64_t first = whole >> 1; first >= PAGE_SIZE; first >>= 1) {
-        if (first >= needed || (phys & (first - 1))) continue;
-        uint64_t second = round_power(needed - first);
-        if (!range_safe(s, phys, first, limit) ||
-            !range_safe(s, (uint64_t)phys + first, second, limit)) continue;
-        if (free_count < 2) return "no-free-range";
-        p->count = 2;
-        p->range[0] = (struct wc_range){ phys, first, free_slots[0] };
-        p->range[1] = (struct wc_range){ (uint64_t)phys + first, second, free_slots[1] };
-        return "ok";
+    unsigned used = count < free_count ? count : free_count;
+    uint64_t covered = blocks[used - 1].base + blocks[used - 1].size - phys;
+    if (covered > needed) covered = needed;
+    if (used < count) {
+        /* Partial: the uncovered tail must already be UC by the MTRRs. */
+        if ((s->def & 0xFF) != 0 || cacheable_pair(s, (uint64_t)phys + covered, needed - covered))
+            return "no-free-range";
     }
-    return "unsafe-range";
+    p->count = used;
+    p->covered = covered;
+    for (unsigned i = 0; i < used; i++) {
+        p->range[i] = blocks[i];
+        p->range[i].slot = free_slots[i];
+    }
+    return used < count ? "partial" : "ok";
 }
 
 /* IF is already off. Intel SDM §12.11.8 UP sequence, including globals.
@@ -284,11 +329,13 @@ static bool framebuffer_configure(uint32_t phys, uint32_t bytes, bool runtime)
     for (unsigned i = 0; i < plan.count; i++)
         original[i] = state.pair[plan.range[i].slot];
     owned = plan;
-    why = enabled ? "ok" : "readback-failed";
+    if (!enabled) why = "readback-failed";
 done:
     irq_restore(flags);
-    klog("[display] mtrr wc base=%08x size=%u result=%s ranges=%u hypervisor=%s",
-         phys, bytes, why, plan.count, hypervisor);
+    /* fx-dosvesa: covered= is the write-combined prefix (all of `size`
+     * unless result=partial); one record per programmed pair follows. */
+    klog("[display] mtrr wc base=%08x size=%u result=%s ranges=%u covered=%llu hypervisor=%s",
+         phys, bytes, why, plan.count, enabled ? plan.covered : 0ull, hypervisor);
     if (enabled) for (unsigned i = 0; i < plan.count; i++)
         klog("[display] mtrr wc base=%08x size=%llu result=ok slot=%u",
              (uint32_t)plan.range[i].base, plan.range[i].size, plan.range[i].slot);

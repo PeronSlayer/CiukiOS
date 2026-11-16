@@ -263,6 +263,7 @@ static int vbe_set_start(struct dosvm *v,struct v86_frame *f,unsigned start,unsi
         v->vbe_flip_pending=(operation&2) && !(operation&0x80);
         if (!v->vbe_flip_pending) v->vbe_start=start;
         v->video_presented=false; v->vga.display_changes++;
+        v->video_starts++; /* fx-dosvesa: vm_perf_video flips= counts VBE flips too */
         return 1;
     }
     if (v->fullscreen && dosvm_fullscreen_mode_begin(v)) return -EAGAIN;
@@ -272,6 +273,7 @@ static int vbe_set_start(struct dosvm *v,struct v86_frame *f,unsigned start,unsi
     v->vbe_pending_start=start;
     v->vbe_flip_due_us=vbe_next_retrace(v);
     v->vbe_flip_pending=operation!=0;
+    v->video_starts++; /* fx-dosvesa: as a CRTC start-address flip (dosvm_vga.c) */
     if (!operation) {
         v->vbe_start=start; v->vbe_scanout_dirty=true;
         v->video_presented=false; v->vga.display_changes++;
@@ -309,6 +311,7 @@ int dosvm_vbe_pm_palette(struct dosvm *v,struct v86_frame *f)
         !dpmi_ptr(v,(uint16_t)f->tf.es,f->tf.edi,cx*4,false,&address)) return 0;
     uint8_t palette[1024];
     if (dosvm_read(v,address,palette,cx*4)) return -EFAULT;
+    if (v->fullscreen) dosvm_fullscreen_linear_reclaim(v); /* fx-dosvesa: model first */
     if (v->fullscreen && v->vbe_hardware) {
         int e=vbe_hardware_call(v,0x4F09,bl,cx,dx,palette,cx*4,NULL);
         if (e) return e==-EOPNOTSUPP ? 0 : e;
@@ -704,7 +707,8 @@ static int vbe_bios(struct dosvm *v,struct v86_frame *f)
             if ((uint16_t)r.eax==0x004F) {
                 if (bl==5 || bl==6) v->vbe_stereo=bl==5;
                 else { v->vbe_right_start=f->tf.edx; v->vbe_pending_start=f->tf.ecx;
-                    v->vbe_flip_pending=bl==3; if (bl==0x83) v->vbe_start=f->tf.ecx; }
+                    v->vbe_flip_pending=bl==3; if (bl==0x83) v->vbe_start=f->tf.ecx;
+                    v->video_starts++; }
             }
             vm_low(&f->tf.eax,(uint16_t)r.eax);return 0;
         }
@@ -899,7 +903,24 @@ bool dosvm_vbe_direct_enter(struct dosvm *v)
      * the borrowed aperture. */
     if (!m || !v->vbe_linear || v->vbe_copy_scanout || v->video_direct || !v->fullscreen_hold || v->vbe_direct.pages ||
         !v->vbe_buffer.used || display_fullscreen_lfb(&lfb)) return false;
-    unsigned pages=(m->pitch*m->height+PAGE_SIZE-1)/PAGE_SIZE;
+    /* fx-dosvesa (trial log duke3d-vesa-800): borrow every page the guest's
+     * VBE memory reaches, not only the visible frame. Duke Nukem 3D cycles
+     * min(NumberOfImagePages+1, 8) pages of its LFB (BUILD ENGINE.C nextpage,
+     * VES2.H setvisualpage); with only page 0 borrowed, frames 1-7 were drawn
+     * in RAM and copied to the adapter by dosvm_vbe_flush inside every 4F07h,
+     * between the game's own retrace test (qlimitrate) and the CRTC write,
+     * and page 0 alone was drawn straight into VRAM: uneven frame times and
+     * flips that missed the retrace. A full-screen VM owns the adapter's
+     * memory as under the Windows 98 VDD; physical and RAM offsets match. */
+    unsigned frame=(m->pitch*m->height+PAGE_SIZE-1)/PAGE_SIZE;
+    unsigned pages=frame;
+    if (v->vbe_hardware && v->vbe_hw_bytes/PAGE_SIZE>frame) {
+        pages=v->vbe_hw_bytes/PAGE_SIZE;
+        if (pages>lfb.bytes/PAGE_SIZE) pages=lfb.bytes/PAGE_SIZE;
+        if (pages>v->vbe_buffer.pages) pages=v->vbe_buffer.pages;
+        if (pages>DOS_VBE_BYTES/PAGE_SIZE) pages=DOS_VBE_BYTES/PAGE_SIZE;
+        if (pages<frame) pages=frame; /* the checks below still refuse a short extent */
+    }
     uint32_t bytes=pages*PAGE_SIZE;
     if (!lfb.mapped || !lfb.physical || (lfb.physical&(PAGE_SIZE-1)) ||
         (uint64_t)lfb.physical+bytes>0x100000000ull || lfb.bytes<bytes ||
@@ -960,9 +981,13 @@ bool dosvm_vbe_direct_revoke(struct dosvm *v)
     /* The withdrawn VM cannot issue stores, and pool aliases cannot be
      * republished. No allocation, wait or pool dirty sampler touches MMIO. */
     for (unsigned i=0;i<v->vbe_direct.pages;i++) {
-        uint8_t *to=P2V(v->vbe_direct.saved[i]&~0xFFFu);
-        volatile const uint8_t *from=v->vbe_direct.lfb.mapped+i*PAGE_SIZE;
-        for (unsigned k=0;k<PAGE_SIZE;k++) to[k]=from[k];
+        /* Dword reads: the whole borrowed extent (up to the 16 MiB ceiling)
+         * returns on every revocation, and each uncached/WC read is one bus
+         * cycle (Intel SDM Vol. 3A 12.3: WC reads are not cached). */
+        typedef uint32_t lfb_word __attribute__((may_alias));
+        lfb_word *to=P2V(v->vbe_direct.saved[i]&~0xFFFu);
+        volatile const lfb_word *from=(volatile const lfb_word *)(v->vbe_direct.lfb.mapped+i*PAGE_SIZE);
+        for (unsigned k=0;k<PAGE_SIZE/4;k++) to[k]=from[k];
         uint32_t phys;
         (void)dosvm_pool_frame(v,v->vbe_direct.base+i*PAGE_SIZE,true,false,&phys);
         /* Do not yield inside a fault/IRQ-off stop. A normal display worker
