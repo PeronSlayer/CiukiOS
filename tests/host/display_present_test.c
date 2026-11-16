@@ -30,6 +30,7 @@ static struct fb_device device={.present=true,.width=640,.height=480,.pitch=2560
     .red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8,.generation=1,.mode_id=0x118};
 static uint8_t user[640*480*4+4096],scanout[640*480*4];
 static bool suspended,connected=true,grant_available=true,mode_fail,allocation_fail,pin_fail,read_fail;
+static bool mode_fail_sticky;
 static unsigned allocations,pins,writes,returns,mode_calls,revoked_writes,mode_prepares;
 static bool prepare_kill;
 static unsigned gpu_presents;
@@ -50,11 +51,16 @@ void fbdev_cursor_hide(void){assert(suspended);}
 void display_present_returned(void){returns++;}
 int display_set_for_present(struct process *p,uint16_t mode,bool delegated){
     assert(p==&desktop&&delegated);mode_calls++;
-    if(mode_fail){mode_fail=false;return -EIO;}
+    if(mode_fail || mode_fail_sticky){mode_fail=false;return -EIO;}
     if(prepare_kill){prepare_kill=false;game.state=PROC_STOPPING;}
     if(device.mode_id!=mode){device.mode_id=mode;device.generation++;}
     return 0;
 }
+static unsigned recovery_calls;
+int display_recover_for_present(struct process *p,uint16_t mode)
+{ recovery_calls++; return mode_fail_sticky ? -EBUSY : display_set_for_present(p,mode,true); }
+int display_recovery_query(struct ciuki_display_recovery *q)
+{ q->state=CIUKI_DISPLAY_RECOVERY_NORMAL; return 0; }
 int grants_display_suspend(bool on){assert(!on||!suspended);suspended=on;return 0;}
 gen_t gen_alloc(void){return ++fresh;}
 static pthread_mutex_t host_mutex=PTHREAD_MUTEX_INITIALIZER;
@@ -410,6 +416,26 @@ int main(void)
     render3d_native_frame();
     screenshot_tests();
     process_owner_exit_tests();
+    /* Persistent hardware refusal: the watchdog and desktop share one
+     * three-attempt recovery budget. Neither a new lease nor old-token
+     * frames may enter while restoration remains incomplete. */
+    a=grant_args();w32_display_call(&dt,&a);assert(!a.error);
+    mode_fail_sticky=true;unsigned attempts=mode_calls;
+    q=holder_args(&a,W32_DISPLAY_REVOKE);w32_display_call(&dt,&q);
+    assert(q.error==EIO && mode_calls==attempts+1 && restore_pending && suspended);
+    for(unsigned turn=0;turn<4000;turn++)display_present_poll();
+    assert(mode_calls==attempts+1);
+    g_ticks+=50;display_present_poll();assert(mode_calls==attempts+2);
+    g_ticks+=100;display_present_poll();assert(mode_calls==attempts+3);
+    for(unsigned turn=0;turn<4000;turn++){g_ticks++;display_present_poll();}
+    assert(mode_calls==attempts+3 && display_present_active() && suspended && !active);
+    q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(q.error==EACCES);
+    q=grant_args();w32_display_call(&dt,&q);assert(q.error==EBUSY);
+    assert(display_present_revoke_kernel()==-EAGAIN && mode_calls==attempts+3 && recovery_calls==5);
+    mode_fail_sticky=false; g_ticks+=1000; display_present_poll();
+    assert(!display_present_active() && !suspended && recovery_calls==6);
+    complete();
+    puts("PASS fx-displayfallback: three shared restore attempts, bounded recovery cadence, invalid frames fenced, late writer completion resumes desktop");
     return 0;
 }
 #ifdef DESKTOP_ADAPTER_FIXTURE
@@ -429,6 +455,8 @@ void presenter_adapter_init(void)
 {assert(!active);game.pid=42;game.state=PROC_LIVE;connected=grant_available=true;revoked_writes=0;}
 void presenter_adapter_failure(int kind)
 {if(kind==1)mode_fail=true;else if(kind==2)connected=false;}
+void presenter_adapter_advance(unsigned ms){g_ticks+=ms;}
+unsigned presenter_adapter_mode_calls(void){return mode_calls;}
 int presenter_adapter_suspended(void){return suspended;}
 void presenter_adapter_timeout(void){g_ticks+=10000;display_present_poll();}
 void presenter_adapter_frame(void)

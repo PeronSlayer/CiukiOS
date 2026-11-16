@@ -299,7 +299,7 @@ static inline int desk_task_visible(const struct desk_client *c)
 /* fx-owned-dialogs-2: an owned pop-up that never takes the activation
  * (menus, combo lists, tooltips; protocol.h DESK_OWNED_NOACTIVATE). */
 static inline int desk_noactivate(const struct desk_client *c)
-{ return c->window && c->owned_sub && (c->v3_style&DESK_OWNED_NOACTIVATE); }
+{ return c->window && (c->owned_sub || (c->v3_peer && c->owner_id)) && (c->v3_style&DESK_OWNED_NOACTIVATE); }
 struct desktop;
 int desk_ping_tracked(const struct desktop *, const struct desk_client *);
 struct desk_ops {
@@ -426,6 +426,7 @@ struct desk_arrange_undo {
 #define DESK_HUNG_NS 5000000000ull
 #define DESK_SESSION_POLL_NS 20000000ull  /* Win32 broker status cadence */
 enum { DESK_SESSION_IDLE, DESK_SESSION_QUERY };
+#define DESK_DIALOG_DISPLAY_RECOVERY 4
 enum { DESK_PART_WINDOW, DESK_PART_LEGACY, DESK_PART_WIN32 };
 enum { DESK_PART_WAITING, DESK_PART_QUERIED, DESK_PART_ASKING, DESK_PART_AGREED, DESK_PART_GONE };
 struct desk_session_part {
@@ -575,8 +576,14 @@ struct desktop {
     struct desk_lease_tuple v3_lease_tuple;
     uint32_t v3_lease_preferred_mode;
     int v3_lease_error, v3_reactivate_pending;
+    int (*display_recovery)(struct ciuki_display_recovery *);
+    int (*display_retry)(struct ciuki_display_recovery *);
+    uint32_t display_recovery_serial, display_recovery_state;
+    uint64_t display_recovery_after;
     uint64_t v3_lease_started, v3_restore_started, v3_restore_presents;
     unsigned v3_restoring, v3_restore_reported;
+    unsigned v3_revoke_attempts; /* state 2: timed retry; state 3: restore refused */
+    uint64_t v3_revoke_after;
     uint32_t v3_restore_watchdog_ms, v3_restore_watchdog_pending, v3_restore_watchdog_reported;
     void (*v3_lease_poll)(struct desktop *);
     /* f5-08 adapter: choose/set mode + delegate atomically; revoke synchronously
@@ -585,7 +592,7 @@ struct desktop {
                     uint32_t w, uint32_t h, uint32_t bpp, uint32_t generation);
     int (*v3_restart)(struct desktop *, uint32_t pid, uint32_t flags);
     uint32_t v3_dialog_pid, v3_restart_flags;
-    int v3_dialog_kind; /* 1 crash, 2 restart confirmation */
+    int v3_dialog_kind; /* 1 crash, 2 restart, 3 launch refusal, 4 display recovery */
     int v3_details_open;
     char v3_details[640];
     int (*v3_fault_close)(uint32_t);
@@ -619,6 +626,8 @@ struct desktop {
     struct desk_box resize_start;
     struct desk_box geometry_preview;
     int geometry_outline;
+    int v3_outline_window; /* slot + 1; cleared on disconnect */
+    struct desk_box v3_outline;
     int keyboard_geometry;       /* 1 move, 2 size; drag identifies the window */
     int geometry_zoomed;
     struct desk_box geometry_restore;
@@ -869,6 +878,8 @@ struct desktop {
     int (*joystick_control)(struct desktop *, struct ciuki_joystick_control *);
     int (*mixer_set)(struct desktop *, uint32_t left, uint32_t right, uint32_t mute);
     int (*mixer_line)(struct desktop *, const struct ciuki_mixer_line *);
+    int mixer_async, mixer_reply_active, mixer_reply_client;
+    uint32_t mixer_reply_pid, mixer_reply_serial, mixer_reply_request;
     /* Title-bar double-click (maximize and restore). */
     uint64_t title_click_ns; int title_click_window; int32_t title_click_x, title_click_y;
     /* G4: the caption icon's double click closes (WM-11); the taskbar's Undo record. */
@@ -1128,6 +1139,8 @@ static inline void desk_sound(struct desktop *d, unsigned e)
 void desk_init(struct desktop *, const struct desk_ops *, uint32_t, uint32_t);
 int desk_v3_receive(struct desktop *, int, const struct ciuki_message *);
 void desk_v3_revoke(struct desktop *);
+void desk_display_recovery_poll(struct desktop *);
+int desk_display_retry(struct desktop *);
 void desk_v3_pointer_release(struct desktop *);
 void desk_v3_restack(struct desktop *);
 void desk_native_flags(struct desktop *, int, unsigned);
@@ -1246,6 +1259,7 @@ void desk_gfx_complete(struct desktop *, int index, int result, uint64_t complet
 void desk_direct_settle(struct desktop *) __attribute__((weak));
 void desk_stats_sample(struct desktop *);
 void desk_display_reply(struct desktop *, int result);
+void desk_mixer_reply(struct desktop *, int result);
 uint64_t desk_launch_wait(const struct desktop *, uint64_t now); /* ns; short startup polling only */
 int desk_load_portrait(uint32_t *pixels);
 #endif

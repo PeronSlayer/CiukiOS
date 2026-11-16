@@ -74,7 +74,8 @@ static int rpc(struct acct_owner_link *l, unsigned op, const void *in, size_t n,
     if (!n || n>CIUKI_SECURITY_SERVICE_BODY_MAX) return -EINVAL;
     int e=link_connect(l); if (e) return e;
     if (l->serial==UINT64_MAX) { link_close(l); return -EOVERFLOW; }
-    uint64_t id=++l->serial, deadline=acct_sys_monotonic_ms()+RPC_TIMEOUT_MS;
+    uint64_t id=++l->serial, started=acct_sys_monotonic_ms(), deadline=started+RPC_TIMEOUT_MS;
+    const char *phase="send"; size_t received=0;
     struct ciuki_message m;
     for (size_t at=0;at<n;) {
         memset(&m,0,sizeof(m)); uint8_t *h=m.data; size_t take=n-at>192?192:n-at;
@@ -86,6 +87,7 @@ static int rpc(struct acct_owner_link *l, unsigned op, const void *in, size_t n,
         if (e) goto fail;
         at+=take;
     }
+    phase="reply";
     size_t at=0, total=0; int first=1;
     while (first || at<total) {
         int got=acct_sys_channel_recv(l->fd,&m,0);
@@ -109,10 +111,18 @@ static int rpc(struct acct_owner_link *l, unsigned op, const void *in, size_t n,
         if (first) { total=length; first=0; if (total>cap) { e=-EIO; goto fail; } }
         else if (total!=length) { e=-EIO; goto fail; }
         if (count>total-at || (!count && total)) { e=-EIO; goto fail; }
-        memcpy((uint8_t *)out+at,h+64,count); at+=count;
+        memcpy((uint8_t *)out+at,h+64,count); at+=count; received=at;
     }
     *used=at; return 0;
 fail:
+    if (e==-ETIMEDOUT) {
+        /* Identify the blocked protocol step without logging credentials or
+         * account contents. The management audit alone only says CREATE. */
+        char line[160];
+        snprintf(line,sizeof(line),"[accounts] OWNER timeout op=%u phase=%s request_bytes=%u received_bytes=%u elapsed_ms=%llu",
+                 op,phase,(unsigned)n,(unsigned)received,(unsigned long long)(acct_sys_monotonic_ms()-started));
+        acct_sys_log(line);
+    }
     link_close(l); return e;
 }
 static int query(struct acct_owner_link *l, unsigned op, uint64_t volume, uint32_t uid, uint64_t transaction,

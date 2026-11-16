@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include "../../sdk/private/namespace_walk.h"
 #include "../files/operations.h"
 #include "worker_role.h"
 #include "desktop.h"
@@ -29,6 +30,7 @@
 #include "../logon/logon_proto.h"
 #ifdef __i386__
 #include <ciuki/devices.h>
+#include <ciuki/recovery.h>
 #endif
 #include "catalog.h"
 #include "gate.h"
@@ -231,13 +233,13 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
      * (5 % beside a full-screen VM, kernel task.c); a 1 ms retry loop spent
      * it and starved the very worker that held the mailbox. */
     if (d->mailbox_retry) loop_deadline_for(now,now+DESK_MAILBOX_RETRY_NS,&wait,PAUSE_MAILBOX);
-    if (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty)
+    if (!d->v3_lease_state && (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty))
         loop_deadline(now,desk_frame_time(d,now),&wait);
     reason=PAUSE_ANIMATION;
-    if (d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
-    if (d->animation.active)
+    if (!d->v3_lease_state && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
+    if (!d->v3_lease_state && d->animation.active)
         loop_deadline(now,d->animation.started+(d->animation.step+1)*25000000ull,&wait);
-    for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
+    if (!d->v3_lease_state) for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
     reason=PAUSE_TIMER;
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
         loop_deadline(now,input_settings_retry_ns,&wait);
@@ -264,6 +266,9 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         else if (c->ping_pending && !c->ping_queued && !c->unresponsive) loop_deadline(now,c->ping_sent_ns+5000000000ull,&wait);
     }
     if (desk_modal_alert_deadline(d)!=UINT64_MAX) { reason=PAUSE_TIMER; loop_deadline(now,desk_modal_alert_deadline(d),&wait); }
+    if (d->v3_lease_state==2 || (d->v3_lease_state==3 && d->v3_lease_poll)) {
+        reason=PAUSE_TIMER; loop_deadline(now,d->v3_revoke_after,&wait);
+    }
     if (d->shell && !d->power.state) {
         reason=PAUSE_TIMER;
         for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].notice_flash_ns)
@@ -1376,6 +1381,7 @@ static int master_candidate_save(int fd);
 #endif
 static int mixer_apply(struct desktop *d, uint32_t left, uint32_t right, uint32_t mute)
 {
+    if (d->mixer_reply_active) return -EBUSY;
     if (d->power.state) return -EBUSY;
     if (d->mixer_fd<0) return -ENODEV;
     if (!settings_writer_started) return -EIO;
@@ -1386,6 +1392,7 @@ static int mixer_apply(struct desktop *d, uint32_t left, uint32_t right, uint32_
 }
 static int mixer_line_apply(struct desktop *d,const struct ciuki_mixer_line *line)
 {
+    if (d->mixer_reply_active) return -EBUSY;
     if (d->power.state) return -EBUSY;
     int fd=d->mixer_fd>=0 ? d->mixer_fd : line->recording ? d->mixer_observer_fd : -1;
     if (fd<0 || !settings_writer_started) return -ENODEV;
@@ -1502,7 +1509,7 @@ static void custom_stop(void);
 static int shutdown_wait(struct desktop *d)
 {
     master_candidate_latest(d); /* fx-9b: a press after the last mixer poll too */
-    if (master_candidate_save(d->mixer_fd)) return 0; /* fx-9b: the last key change first */
+    if (d->mixer_reply_active || master_candidate_save(d->mixer_fd)) return 0; /* fx-9b: the last key change first */
     if (custom_busy() || media_busy() || media_remove_busy() || observer_repair_busy() || shell_reads.job.started) return 0;
     if (desk_autoplay_busy(d)) return 0;
     if (desk_folder_busy(d)) return 0;
@@ -1677,6 +1684,8 @@ static void display_poll(struct desktop *d)
 static void display_start(struct desktop *d)
 {
     d->display_set = display_apply;
+    d->display_recovery=ciuki_display_recovery_query;
+    d->display_retry=ciuki_display_recovery_retry;
     struct ciuki_display_info info = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(info)};
     if (ciuki_display_query(&info)) return;
     for (unsigned i = 0; i < info.mode_count && i < CIUKI_DISPLAY_MAX_MODES; i++) if (info.modes[i].current) d->display_mode = info.modes[i].id;
@@ -2185,7 +2194,7 @@ static void mixer_read(struct desktop *d)
             int32_t packed=ciuki_master_pack(m.left,m.right,m.mute);
             if (m.save_state==CIUKI_MIXER_UNSAVED && !m.save_error && packed!=last_ec_preference) {
                 if (packed!=ec_candidate) { ec_candidate=packed; ec_candidate_ns=d->now_ns; ec_candidate_master=m; }
-                else if (d->now_ns-ec_candidate_ns>=MASTER_QUIET_NS && !d->power.state) master_candidate_save(fd);
+                else if (d->now_ns-ec_candidate_ns>=MASTER_QUIET_NS && !d->power.state && !d->mixer_reply_active) master_candidate_save(fd);
             }
         }
     }
@@ -2358,6 +2367,9 @@ static void storage_poll(struct desktop *d, uint64_t now)
 #ifdef __i386__
     static uint64_t next;
     static char reported[26][80];
+    static unsigned scan_seen[26], percent_seen[26];
+    static uint32_t watched;
+    static int discovered;
     static struct ciuki_devices_info info;
     if (d->sh.gate || now<next) return;
     next=now+2000000000ull;
@@ -2370,10 +2382,39 @@ static void storage_poll(struct desktop *d, uint64_t now)
             present|=1u<<(v->id-0x41000);
     }
     for (unsigned drive=2;drive<26;drive++) if (!(present&(1u<<drive))) reported[drive][0]=0;
+    uint32_t candidates=present|watched|(discovered ? 0u : 0x03fffffcu);
+    discovered=1; /* also announce checks completed before the desktop opened */
+    for (unsigned drive=2;drive<26;drive++) if (candidates&(1u<<drive)) {
+        struct ciuki_scan_progress scan;
+        if (ciuki_scan_progress(drive,CIUKI_SCAN_QUERY,&scan) || !scan.state) {
+            watched&=~(1u<<drive);scan_seen[drive]=percent_seen[drive]=0;continue;
+        }
+        watched|=1u<<drive;
+        if (scan_seen[drive]==scan.state && percent_seen[drive]==scan.percent) continue;
+        scan_seen[drive]=scan.state;percent_seen[drive]=scan.percent;
+        char text[260],key[16]; const char *label; const char *verb;
+        if (scan.state==CIUKI_SCAN_CHECKING) {
+            snprintf(text,sizeof(text),_("ScanDisk is checking drive %c: - %u%%.\nThis drive is read-only until the check finishes. You can keep using other drives."),'A'+drive,scan.percent);
+            label=_("Skip");verb="skip";
+        } else if (scan.state==CIUKI_SCAN_SKIPPED) {
+            snprintf(text,sizeof(text),_("ScanDisk was skipped for drive %c:.\nThis drive stays read-only. Click ScanDisk to finish checking and enable saving."),'A'+drive);
+            label=_("ScanDisk");verb="start";
+        } else if (scan.state==CIUKI_SCAN_READY) {
+            snprintf(text,sizeof(text),_("ScanDisk has finished checking drive %c:.\nYou can now save files to this drive."),'A'+drive);
+            label=_("Open");verb="open";
+        } else {
+            snprintf(text,sizeof(text),_("ScanDisk could not finish checking drive %c:.\nThis drive stays read-only. Open ScanDisk to review the problem."),'A'+drive);
+            label=_("ScanDisk");verb="open";
+        }
+        snprintf(key,sizeof(key),"%s:%c",verb,'A'+drive);
+        desk_shell_notify_system(d,SH_NOTIFY_SCANDISK,NC_NORMAL,_("ScanDisk"),text,key,label);
+        if (scan.state==CIUKI_SCAN_READY) watched&=~(1u<<drive);
+    }
     for (unsigned i=0;i<info.count && i<CIUKI_DEVICES_MAX;i++) {
         const struct ciuki_device_record *v=&info.devices[i];
         if (v->id<0x41002 || v->id>=0x4101a || strcmp(v->driver,"fat")) continue;
         unsigned drive=v->id-0x41000;
+        if (watched&(1u<<drive)) continue;
         if (!strcmp(reported[drive],v->reason)) continue;
         snprintf(reported[drive],sizeof(reported[drive]),"%s",v->reason);
         char text[200];
@@ -2383,6 +2424,16 @@ static void storage_poll(struct desktop *d, uint64_t now)
     }
 #else
     (void)d; (void)now;
+#endif
+}
+void desk_storage_scan(struct desktop *d,unsigned drive,unsigned action)
+{
+#ifdef __i386__
+    struct ciuki_scan_progress scan;
+    if (ciuki_scan_progress(drive,action,&scan))
+        desk_shell_notify(d,_("ScanDisk"),_("The drive is busy or you do not have permission to change this check. Please try again."),DU_DLG_ICON_ERROR,SH_NOTIFY_DETAILS);
+#else
+    (void)d;(void)drive;(void)action;
 #endif
 }
 static int run_submit(struct desktop *,const char *);
@@ -3017,9 +3068,10 @@ static void shell_service(struct desktop *d)
         if (job_size!=sizeof(job)) job_error=EIO;
         if ((job.mask & 1) && !job_error && job.master.save_state==CIUKI_MIXER_SAVED)
             last_ec_preference=ciuki_master_pack(job.master.left,job.master.right,job.master.mute);
-        if (job_error) desk_shell_notify_error(d,_("Volume change failed"),job_error);
-        else if ((job.mask & 1) && job.master.save_state==CIUKI_MIXER_UNSAVED)
+        desk_mixer_reply(d,-job_error);
+        if ((job.mask & 1) && job.master.save_state==CIUKI_MIXER_UNSAVED)
             desk_shell_notify_error(d,_("Volume applied but not saved"),(int)job.master.save_error);
+        else if (job_error) desk_shell_notify_error(d,_("Volume change failed"),job_error);
         if (!job_error && (!job.save_only || (job.mask & ~1u))) desk_sound(d,SOUND_VOLUME);
         if (job.serial==mixer_serial) mixer_pending.mask=0;
         if (job.serial == mixer_serial && !sh->volume_drag && !sh->want_mixer) sh->want_reload|=4;
@@ -3336,6 +3388,7 @@ static void links_directory(struct links_scan *s, const char *path, unsigned des
     DIR *dir=opendir(path); if (!dir) return;
     struct dirent *entry;
     while (s->budget && s->count<cap && (entry=readdir(dir))) {
+        if(ciuki_walk_entry_view(entry)) continue;
         s->budget--;
         if ((entry->d_name[0]=='.' && strcmp(entry->d_name,".ciuki")) || strchr(entry->d_name,'/') || strchr(entry->d_name,'\\')) continue;
         char file[260]; int n=snprintf(file,sizeof(file),"%s/%s",path,entry->d_name);
@@ -4053,7 +4106,7 @@ static void shell_setup(struct desktop *d, int gate)
     observers_prepare(d);
     if (mixer_session_restore(d->mixer_fd,d->mixer_observer_fd)<0)
         fprintf(stderr,"[desktop] warning check=mixer-preference-restore error=%d\n",errno);
-    d->mixer_set=mixer_apply; d->mixer_line=mixer_line_apply;
+    d->mixer_set=mixer_apply; d->mixer_line=mixer_line_apply; d->mixer_async=1;
     d->joystick_control=desktop_joystick_control;
     d->touchpad_query=desktop_touchpad_query;
     struct utsname u;

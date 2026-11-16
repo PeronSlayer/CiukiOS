@@ -437,7 +437,7 @@ int main(int argc,char **argv)
     assert(d.sh.folder->editing<0 && fake_lookup(DESK_FOLDER "/word selection.txt")>=0);
     puts("PASS fx-w98func2 raw filesystem desktop rename uses shared word selection and cancel");
     desk_render_release(&d);
-    free(d.sh.text_editor);free(d.sh.shutdown_ui);
+    desk_shell_reset(&d);
     fake_assert_clean(); desk_folder_destroy(&d); free(d.sh.icons); free(d.sh.wall); free((void *)d.portrait); free(d.pixels);
     puts("PASS desktop folder: listing, scripted New Folder, unique folder/text/BMP, FAT rename/errors, Trash collisions, association launches, shared clipboard copy/move, positions/rename/reparse/Arrange, conditional Pictures isolation");
     return 0;

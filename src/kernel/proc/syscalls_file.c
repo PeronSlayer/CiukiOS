@@ -348,6 +348,7 @@ static int file_info_call(struct file_operation *op, const struct trap_frame *tf
         struct px_path result; /* sec-k03: READ through the subject's resolver */
         err = px_resolve_as_locked(s, op->cwd, op->path[0], false, px_process_subject(op->process), &result);
         if (!err) err = px_file_info_get_locked(result.node, &record);
+        if (!err && result.view) record.flags |= CIUKI_FILE_INFO_NAMESPACE_VIEW;
         if (!err) err = copy_to_user(tf->ecx, &record, sizeof(record));
     }
     vfs_unlock(s->vfs);

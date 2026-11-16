@@ -74,14 +74,41 @@ policy is an implementation decision; the modern documentation is not evidence
 of Win98's precise cache algorithm. The existing 3/12-second host deadlines
 remain unchanged.
 
-Go/Home remains the previously documented native home command. The reviewed
-sources do not establish a Windows 98 filesystem Home target; its inclusion in
-a Windows 98 parity checklist requires the lead's interpretation, not a new
-filesystem or browser-home-page guess.
+The directive's final lead note resolves Go/Home and Alt+Home: both open the
+user's personal folder, the committed profile root (`profile_root_path()`),
+with the existing `profile_home()` fallback for a profile-less session. The
+native-layout contract distinguishes USERPROFILE (profile root) from HOME
+(Documents), so HOME alone cannot implement this decision. English Home and
+Italian Cartella personale captions stay unchanged. The second-pass navigation
+fixture checks both routes and Back for native and legacy roots with distinct
+Documents paths, as well as the profile-less fallback. This is the lead's
+CiukiOS decision; the Resource Kit Appendix G folder/tree shortcuts do not
+establish a Windows 98 filesystem Home target. The Microsoft per-user file
+management reference above likewise distinguishes profile and Documents
+identities, while explicitly describing Windows 2000 behavior.
+
+The pending merge's controller conflict assigned dialog ID 261 independently
+to inline-operation Retry and DOS Previous Versions. Keep Retry at 261 and
+assign Previous Versions 262, retaining both result handlers and the merged
+listing/recursive-walk changes. The Explorer error fixtures exercise Retry;
+the Properties fixture exercises version enumeration, paging and Restore.
+The first post-merge bilingual run stopped at catalog compilation: incoming
+display-recovery code had four missing Italian messages. Those entries were
+added to the desktop catalog so the normal localization gate and bilingual
+Files harnesses can run without bypasses.
 
 ## Host evidence
 
-The final source passes 49 host test methods: 44 deskui/Files/Recycle UI tests,
+After resolving the pending merge and Home decision, all 44 deskui/Files and
+Recycle UI test methods pass (953.401 seconds), including both languages'
+second/third-pass regressions and the incoming view/walk tests. Ten production
+translation units compile again with native i686 flags, `-Werror` and the
+4096-byte frame limit. The localization check passes with 8,817 marked strings.
+Exact commands, the initially missing catalog entries, and the separation from
+prior-source evidence are recorded in the implementation report.
+
+Before the pending merge, the implementation passed 49 host test methods:
+44 deskui/Files/Recycle UI tests,
 two Desktop folder/taskbar tests and three Recycle Bin model tests. Ten touched
 production translation units compile with native i686 flags, `-Werror` and the
 4096-byte frame limit. Localization checks all 8,796 marked strings. Tests ran

@@ -150,12 +150,15 @@ int main(int argc,char **argv)
     a.host.fonts_path=baseline;a.host.font_catalog=catalog;a.host.font_install=install;a.host.font_remove=remove_font;
     du_init(&ui,pixels,CP_WIDTH,CP_HEIGHT);assert(!cp_attach(&a,&ui,CP_FONTS));
     assert(ui.menu_count==1 && !strcmp(ui.menus[0].label,"&File"));
+    assert(!a.font_count && du_get(&ui,CP_FONT_DELETE)->disabled && (a.font_commands[1].flags&DU_ITEM_DISABLED));
     event(&a,DU_EV_ACTIVATE,CP_FONT_INSTALL,0,NULL,0);
     assert(ui.dialog.id==CP_FONT_PICK && ui.dialog.kind==DU_DLG_OPEN);
     int copy_box=0;for(unsigned i=0;i<ui.dialog.count;i++)if(ui.dialog.items[i].kind==DU_CHECKBOX) {
         assert(strstr(ui.dialog.items[i].text,"Copy fonts to Fonts folder") && ui.dialog.items[i].value);copy_box++;
     }
     assert(copy_box==1);du_dialog_close(&ui);
+    event(&a,DU_EV_DIALOG,CP_FONT_PICK,1,source,DU_FILE_READONLY);
+    assert(!a.font_job && !notifications && access(target,F_OK));
     event(&a,DU_EV_DIALOG,CP_FONT_PICK,0,source,DU_FILE_READONLY);finish(&a);
     assert(a.font_count==1 && a.fonts[0].installed && a.font_face && notifications==1 && !access(target,F_OK));
     assert(strstr(a.fonts[0].registration,"(TrueType)"));
@@ -174,6 +177,7 @@ int main(int argc,char **argv)
     du_input(&ui,&delete_key);assert(ui.dialog.id==CP_FONT_CONFIRM);du_dialog_close(&ui);
     event(&a,DU_EV_DIALOG,CP_FONT_CONFIRM,0,NULL,0);finish(&a);
     assert(a.font_count==0 && access(target,F_OK) && notifications==2);
+    assert(du_get(&ui,CP_FONT_DELETE)->disabled && (a.font_commands[1].flags&DU_ITEM_DISABLED));
     event(&a,DU_EV_DIALOG,CP_FONT_PICK,0,source,0);finish(&a);
     assert(a.font_count==1 && !strcmp(a.fonts[0].path,source) && !access(source,F_OK) && access(target,F_OK));
     assert(notifications==3);assert(!remove_font(NULL,&a.fonts[0]) && !access(source,F_OK) && notifications==4);

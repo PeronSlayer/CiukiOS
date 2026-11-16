@@ -389,6 +389,8 @@ static int enter(void *ctx,uint32_t generation)
 { (void)ctx; return fbdev_render3d_enter(generation); }
 static void leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
 static void job_yield(void *ctx) { (void)ctx; fbdev_render3d_yield(); }
+static void mesa_park(void *ctx) { (void)ctx; fbdev_render3d_park(); }
+static int mesa_resume(void *ctx,uint32_t generation) { (void)ctx; return fbdev_render3d_resume(generation); }
 static bool safe_extent(uint32_t first,uint32_t bytes)
 {
     if (first<0x100000 || !bytes || bytes>UINT32_MAX-first) return false;
@@ -1099,6 +1101,7 @@ static void qualification(void)
             .mode_width=fb->width,.mode_height=fb->height,
             .texture_bytes=SAVAGE3D_TEXTURE_MIN,
             .memory={0,memory_read,memory_write,enter,leave},.job_yield=job_yield,.lost_notify=lost_notify,
+            .mesa_park=mesa_park,.mesa_resume=mesa_resume,
             .probe_checkpoint=probe_checkpoint,.probe_phase=probe_phase,.probe_slice=probe_slice,
             .reserve=reserve_heap,.unreserve=return_heap,.detach_owner=return_heap};
         /* Budget optional D24/S8 from this same claimed heap before fixing
@@ -1488,15 +1491,31 @@ struct savage_mesa_client {
     struct savage3d_device *device;
     struct mesa_drm_config config;
     struct mesa_drm *drm;
+    bool async_ready;
     /* fx-q3mesa2 diagnostics (rate-limited records, no per-frame output). */
-    uint64_t frames,control_errors,scanouts_at_open;
+    uint64_t frames,control_errors,scanouts_at_open,idle_at_open,poll_at_open;
     int last_error; uint32_t last_command;
+    /* Wall time, including presenter yields and engine waits. poll_us is
+     * nested within these intervals, never an additional CPU-time charge. */
+    uint64_t submit_us,transfer_us,present_us,submit_jobs;
 };
+static uint64_t mesa_clock(const struct savage_mesa_client *m)
+{ return m->device->engine->io.now_us(m->device->engine->io.ctx); }
 static int mesa_submit(void *ctx,const uint32_t *words,unsigned count)
 {
     struct savage_mesa_client *m=ctx;
-    return savage3d_mesa_submit(m->device,&m->config,words,count);
+    uint64_t start=mesa_clock(m);
+    m->submit_jobs++;
+    int e=m->async_ready ? savage3d_mesa_queue(m->device,&m->config,words,count) :
+        savage3d_mesa_submit(m->device,&m->config,words,count);
+    m->submit_us+=mesa_clock(m)-start;return e;
 }
+static uint64_t mesa_tail(void *ctx)
+{ return ((struct savage_mesa_client *)ctx)->device->engine->drm_tail; }
+static int mesa_wait(void *ctx,uint64_t ticket)
+{ return savage3d_mesa_wait(((struct savage_mesa_client *)ctx)->device,ticket); }
+static int mesa_poll(void *ctx)
+{ return savage3d_mesa_poll(((struct savage_mesa_client *)ctx)->device); }
 static void *mesa_alloc(void *ctx,size_t bytes)
 {
     struct savage_mesa_client *m=ctx;
@@ -1537,7 +1556,7 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         .color_pitch=c->color_pitch,.depth_pitch=c->depth_pitch,.texture=c->texture,.texture_bytes=c->texture_bytes,
         .aperture_pitch=8192};
     if(a->kind==CIUKI_DRM_QUERY) { *out=0; s->host.free(s->host.ctx,m); return 0; }
-    struct mesa_drm_host host={m,mesa_alloc,mesa_free,mesa_submit};
+    struct mesa_drm_host host={m,mesa_alloc,mesa_free,mesa_submit,mesa_tail,mesa_wait};
     m->drm=mesa_drm_create(&host,c);
     int e=m->drm ? mesa_drm_start(m->drm) : -ENOMEM;
     /* Zero the whole private heap with explicit offscreen linear 2D fills.
@@ -1551,7 +1570,10 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     }
     if(!e) e=savage3d_mesa_guards(d,c,true);
     if(e) { mesa_drm_destroy(m->drm); s->host.free(s->host.ctx,m); return e; }
+    m->async_ready=true;
     m->scanouts_at_open=d->scanouts;
+    m->idle_at_open=d->engine->idle_waits;m->poll_at_open=d->engine->poll_us;
+    m->submit_us=m->submit_jobs=0; /* exclude private-heap initialization */
     klog("[3d] mesa open width=%u height=%u color=%u depth=%u front=%08x back=%08x zbuf=%08x texture=%08x texture_bytes=%u pitch=%u",
         c->width,c->height,c->color_bits,c->depth_bits,c->front,c->back,c->depth,c->texture,c->texture_bytes,c->color_pitch);
     *out=m; return 0;
@@ -1563,13 +1585,17 @@ static void mesa_totals(const struct savage_mesa_client *m,const char *state,int
     klog("[3d] mesa %s frames=%llu submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu last_command=%u last_error=%d scanouts=%llu error=%d",
         state,m->frames,t.submissions,t.words,t.draws,t.rejected,m->control_errors,m->last_command,m->last_error,
         m->device->scanouts-m->scanouts_at_open,error);
+    klog("[3d] mesa cost transport=pio submit_us=%llu transfer_us=%llu present_us=%llu idle_waits=%llu poll_us=%llu submit_jobs=%llu",
+        m->submit_us,m->transfer_us,m->present_us,m->device->engine->idle_waits-m->idle_at_open,
+        m->device->engine->poll_us-m->poll_at_open,m->submit_jobs);
 }
 static int mesa_close(void *ctx)
 {
     if(!ctx) return 0;
     struct savage_mesa_client *m=ctx;
     if(m->service->busy || m->service->queued) return -EBUSY;
-    int e=m->service->backend->idle(m->device);
+    int e=savage3d_mesa_sync(m->device);
+    if(!e) e=m->service->backend->idle(m->device);
     if(!e) e=savage3d_mesa_retire(m->device,&m->config);
     if(e) { mesa_totals(m,"close_refused",e); return e; }
     mesa_totals(m,"close",0);
@@ -1593,15 +1619,19 @@ static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,u
 static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write)
 {
     struct savage_mesa_client *m=ctx;
-    return savage3d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
+    uint64_t start=mesa_clock(m);
+    int e=savage3d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
+    m->transfer_us+=mesa_clock(m)-start;return e;
 }
 static int mesa_present(void *ctx,const struct fb_device *fb)
 {
     struct savage_mesa_client *m=ctx;
+    uint64_t start=mesa_clock(m);
     /* fx-q3mesa2: sampled guards per frame (the complete pages are checked
      * at open and at close, and scanout checks the front buffer's own). */
     int e=savage3d_mesa_guards_sample(m->device,&m->config);
     if(!e) e=savage3d_mesa_present(m->device,&m->config,fb);
+    m->present_us+=mesa_clock(m)-start;
     uint64_t frame=++m->frames;
     if(e || frame<=2 || frame==60 || !(frame%600)) {
         uint32_t front=0,back=0,screen=0; int read=0;
@@ -1619,4 +1649,4 @@ static int mesa_present(void *ctx,const struct fb_device *fb)
     return e;
 }
 const struct drm_driver savage_mesa_drm_driver={.id=1,.open=mesa_open,.close=mesa_close,
-    .control=mesa_control,.transfer=mesa_transfer,.present=mesa_present};
+    .control=mesa_control,.transfer=mesa_transfer,.present=mesa_present,.poll=mesa_poll};

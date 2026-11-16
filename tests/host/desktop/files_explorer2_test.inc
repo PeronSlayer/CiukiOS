@@ -200,6 +200,8 @@ static void second_pass_navigation(void)
 {
     char *saved_home=getenv("HOME") ? strdup(getenv("HOME")) : NULL;
     char *saved_profile=getenv("CIUKI_PROFILE") ? strdup(getenv("CIUKI_PROFILE")) : NULL;
+    char *saved_root=getenv("USERPROFILE") ? strdup(getenv("USERPROFILE")) : NULL;
+    assert(!unsetenv("USERPROFILE"));
     assert(!setenv("HOME","/Users/Alice",1) && !setenv("CIUKI_PROFILE","Alice",1));
     fake_image_tree(); fake_create("/Users",FM_DIR); fake_create("/Users/Alice",FM_DIR);
     start("/Documents");
@@ -210,9 +212,26 @@ static void second_pass_navigation(void)
     activate(910); assert(!strcmp(app.model.path,"/Users/Alice"));
     key(FM_FIND_KEY); assert(app.find_window && app.find_form && !du_dialog_id(&ui));
     files_destroy(&app); fake_assert_clean();
+    /* HOME is Documents on native profiles. Both Go Home routes must open
+     * the committed profile root, including the supported legacy layout. */
+    const char *roots[]={"/CiukiOS/Users/Alice","/Windows/Profiles/Alice"};
+    for (unsigned i=0;i<sizeof(roots)/sizeof(*roots);i++) {
+        char documents[FM_PATH]; snprintf(documents,sizeof(documents),"%s/Documents",roots[i]);
+        assert(!setenv("USERPROFILE",roots[i],1) && !setenv("HOME",documents,1));
+        fake_image_tree();
+        if (!i) { fake_create("/CiukiOS",FM_DIR); fake_create("/CiukiOS/Users",FM_DIR); }
+        else { fake_create("/Windows",FM_DIR); fake_create("/Windows/Profiles",FM_DIR); }
+        fake_create(roots[i],FM_DIR); fake_create(documents,FM_DIR);
+        start(documents); du_focus(&ui,LIST);
+        chord(DU_KEY_LALT,DU_KEY_HOME); assert(!strcmp(app.model.path,roots[i]));
+        chord(DU_KEY_LALT,DU_KEY_LEFT); assert(!strcmp(app.model.path,documents));
+        activate(910); assert(!strcmp(app.model.path,roots[i]));
+        files_destroy(&app); fake_assert_clean();
+    }
     if (saved_home) { assert(!setenv("HOME",saved_home,1)); free(saved_home); } else unsetenv("HOME");
     if (saved_profile) { assert(!setenv("CIUKI_PROFILE",saved_profile,1)); free(saved_profile); } else unsetenv("CIUKI_PROFILE");
-    puts("PASS fx-explorer2 Go Home: real menu and Alt+Home use the active profile, Back preserves history; F3 remains Find");
+    if (saved_root) { assert(!setenv("USERPROFILE",saved_root,1)); free(saved_root); } else unsetenv("USERPROFILE");
+    puts("PASS fx-explorer2 Go Home: menu and Alt+Home use the native/legacy profile root with profile-less fallback, Back preserves history; F3 remains Find");
 }
 static void second_pass_tests(void)
 { retry_model_tests(); retry_ui_tests(); second_pass_navigation(); }

@@ -80,6 +80,7 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_TEXTURE_BYTES (layout().heap_first+layout().heap_bytes)
 #define D3D_EXTRA_CLEANUP free(model.gpu.depth_pixels); free(model.gpu.saved);
 #define D3D_DRIVER_ID 6
+#define D3D_DRAW_OFFSET() ((model.gpu.registers[0x1c80/4]&0x1fffffu)*32)
 #define D3D_REJECTED 0u
 #define D3D_TEXTURE_UPLOADS (unsigned)model.gpu.uploaded
 #define D3D_TRIANGLES model.gpu.draws

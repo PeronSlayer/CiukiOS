@@ -35,6 +35,11 @@ static void durable_destination(void)
     char path[512],temporary[512],text[32]={0};
     snprintf(path,sizeof(path),"%s/desktop.cfg",directory);snprintf(temporary,sizeof(temporary),"%s/desktop.new",directory);
     assert(!cfg_write_at(path,temporary,"first\n",6));
+    FILE *reserved=fopen(temporary,"wb"); assert(reserved && fputs("another writer",reserved)>0 && !fclose(reserved));
+    assert(!cfg_write_at(path,temporary,"first\n",6));
+    char reserved_text[32]={0}; reserved=fopen(temporary,"rb");
+    assert(reserved && fread(reserved_text,1,sizeof(reserved_text),reserved)==14 && !fclose(reserved));
+    assert(!memcmp(reserved_text,"another writer",14) && !unlink(temporary));
     size_t length=123;
     open_error=EIO; assert(cfg_read_at(path,text,sizeof(text),&length)==EIO && !length); open_error=0;
     partial_read_error=1; assert(cfg_read_at(path,text,sizeof(text),&length)==EIO && !length); partial_read_error=0;

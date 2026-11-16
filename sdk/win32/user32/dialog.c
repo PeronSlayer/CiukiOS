@@ -3,6 +3,7 @@
  * modal loop and the dialog item helpers.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "unicode.h"
+#include <w32/services.h>
 #include "../../../apps/libdeskui/dibparse.h"
 extern HANDLE W32API FindResourceA(HANDLE, const void *, const void *);
 extern HANDLE W32API LoadResource(HANDLE, HANDLE);
@@ -21,7 +22,7 @@ struct dialog {
   UINT defid;
   HANDLE menu;
   UINT diagnostic_kind;
-  BOOL diagnostic_shown, diagnostic_done, initializing;
+  BOOL diagnostic_shown, diagnostic_done, diagnostic_text, initializing;
 };
 static struct dialog *dialog(HWND h) {
   struct u32_window *w = u32_window(h);
@@ -32,12 +33,10 @@ static struct dialog *dialog(HWND h) {
  * One 160-byte aggregate and standard button ID bits bound all scanning. */
 void u32_dialog_log(struct u32_window *w, BOOL shown, UINT result) {
   struct dialog *d = w ? w->dialog : 0;
-  if (!d || d->initializing || (shown ? d->diagnostic_shown : d->diagnostic_done)) return;
+  if (!d || d->initializing || (shown ? d->diagnostic_shown && d->diagnostic_text : d->diagnostic_done)) return;
   if (shown && d->ended) return;
   if (!shown && !d->diagnostic_shown && !d->ended) return;
   if (!shown && !d->ended && d->modal) result=(UINT)-1;
-  if (shown) d->diagnostic_shown = 1;
-  else d->diagnostic_done = 1;
   char text[161] = {0};
   UINT at=0, buttons=0;
   for (UINT i=0; i<U32_WINDOWS; i++) {
@@ -50,6 +49,12 @@ void u32_dialog_log(struct u32_window *w, BOOL shown, UINT result) {
     if (label[0] && at && at<160) text[at++]=' ';
     for (UINT j=0; label[j] && at<160; j++) text[at++]=label[j];
   }
+  /* Some launcher dialogs populate their STATICs after ShowWindow returns.
+   * Keep the initial record, then capture the first nonempty static label;
+   * never collect edit/password contents or stream changing application text. */
+  if (shown && d->diagnostic_shown && !at) return;
+  if (shown) { d->diagnostic_shown=1; d->diagnostic_text=at!=0; }
+  else d->diagnostic_done=1;
   u32_ui_log(w, d->diagnostic_kind | (shown ? 0 : CIUKI_W32_UI_RESULT), buttons, result, text);
 }
 /* The desktop's end-of-session turn recognises a program's prompt as a
@@ -74,13 +79,35 @@ int u32_muldiv(int a, int b, int c) {
 }
 
 /* ---- resources ---------------------------------------------------------- */
+static void resource_record(HINSTANCE instance, const char *name, unsigned type, DWORD size, BOOL ok) {
+  static UINT records;
+  if ((type!=5 && type!=6) || records>=128) return;
+  records++;
+  DWORD saved=GetLastError();
+  char key[33]={0}, line[240];
+  extern int wsprintfA(char *, const char *, ...);
+  if ((uintptr_t)name<=65535) wsprintfA(key,"#%u",(UINT)(uintptr_t)name);
+  else for (UINT i=0;i<32 && name[i];i++) key[i]=(unsigned char)name[i]>=32 ? name[i] : '?';
+  wsprintfA(line,"[user32] resource module=%u type=%u name=%s bytes=%u result=%u error=%u",
+      U32_PTR(instance),type,key,size,ok,ok ? 0 : saved);
+#ifdef W32_HOST_MODEL
+  const struct w32_services *s=w32_get_services ? w32_get_services() : 0;
+  if (s && s->diagnostic) s->diagnostic(s->opaque,"info","user32.dll",line);
+#else
+  u32_backend.gate(CIUKI_SYS_DEBUG_WRITE,U32_PTR(line),w32_strlen(line),0);
+#endif
+  SetLastError(saved);
+}
 const void *u32_resource(HINSTANCE instance, const char *name, unsigned type,
                          DWORD *size) {
   HANDLE r = FindResourceA(instance, name, (void *)(uintptr_t)type);
-  if (!r)
+  if (!r) {
+    resource_record(instance,name,type,0,0);
     return 0;
+  }
   const void *p = LoadResource(instance, r);
   DWORD n = SizeofResource(instance, r);
+  resource_record(instance,name,type,n,p && n);
   if (!p || !n)
     return 0;
   if (size)

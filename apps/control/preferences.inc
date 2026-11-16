@@ -3,7 +3,9 @@
  * Apply/OK submits it. The baseline advances after durable completion. */
 struct cp_preferences {
     struct ciuki_settings original;
+    struct ciuki_settings pending;
     struct pp_config power;
+    struct pp_config pending_power;
     struct sound_scheme sounds;
     struct ciuki_mixer_line lines[5], line_original[5];
     unsigned line_mask;
@@ -185,21 +187,40 @@ static int preferences_merge(struct cp_app *a,struct ciuki_settings *now)
         nf_pack(now);
     } else if(a->page==CP_POWER) {
         PREF(monitor_seconds);
-        struct pp_config personal=a->pw_cfg, existing;
+        struct pp_config personal;
+        pp_load(&personal,now->extra);
+        struct pp_config existing=personal;
         /* Button and lid are machine settings when the machine store exists
          * (sec-k08); without it they stay in the user's file as before. */
-        bool machine=a->host.power_machine_save!=NULL;
-        if(machine) { personal.power_button=a->preferences->power.power_button; personal.lid=a->preferences->power.lid; }
-        if(memcmp(&personal,&a->preferences->power,sizeof(personal))) {
-            pp_load(&existing,now->extra);
-            if(machine) { personal.power_button=existing.power_button; personal.lid=existing.lid; }
-            if(pp_store(&personal,now->extra,sizeof(now->extra))) return -1;
+        const struct pp_config *old=&a->preferences->power, *edit=&a->pw_cfg;
+#define POWER(field) do { if(memcmp(&old->field,&edit->field,sizeof(old->field))) personal.field=edit->field; } while(0)
+        POWER(count); POWER(active); POWER(show_meter); POWER(password); POWER(hibernate);
+        for(unsigned k=0;k<PP_SCHEMES_MAX;k++) {
+            if(strcmp(old->schemes[k].name,edit->schemes[k].name))
+                memcpy(personal.schemes[k].name,edit->schemes[k].name,sizeof(personal.schemes[k].name));
+            for(unsigned s=0;s<PP_SOURCES;s++) for(unsigned t=0;t<PP_TIMERS;t++) { POWER(schemes[k].timer[s][t]); }
         }
+#define ALARM(which) POWER(which.enabled); POWER(which.level); POWER(which.sound); POWER(which.message); POWER(which.action); POWER(which.force)
+        ALARM(low); ALARM(critical);
+#undef ALARM
+        if(!a->host.power_machine_save) { POWER(power_button); POWER(lid); }
+#undef POWER
+        if(memcmp(&personal,&existing,sizeof(personal)) && pp_store(&personal,now->extra,sizeof(now->extra))) return -1;
         if(a->secure_resume!=a->preferences->secure_resume &&
             desk_secure_store(now->extra,sizeof(now->extra),DESK_SECURE_RESUME,a->secure_resume)) return -1;
     }
 #undef PREF
     return 0;
+}
+void cp_settings_reload_result(struct cp_app *a,int error)
+{
+    if(a->preferences) a->preferences->reload_error=error;
+    else a->settings_reload_error=error;
+    if(error) {
+        if(a->page==CP_DISPLAY) a->display_dirty=1;
+        a->display_accept=a->dt_accept=a->regional_accept=0;
+        a->close_pending=a->navigation_pending=0;
+    }
 }
 static void preferences_done(struct cp_app *a,int error)
 {
@@ -212,7 +233,11 @@ static void preferences_done(struct cp_app *a,int error)
         p->accept=0; a->close_pending=a->navigation_pending=0;
         preferences_sync(a); return;
     }
+    if(p->settings_writing) { a->cfg=p->pending; if(a->page==CP_POWER) a->pw_cfg=p->pending_power; }
     preferences_snapshot(a);
+    /* Sound schemes use their own store, but open sheets need the same
+     * post-Apply notification as desktop.cfg preferences. */
+    if(a->page==CP_SOUNDS && a->host.apply) (void)a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0);
     p->settings_writing=0;
     a->access_loaded=a->cfg.access;
     a->ac_wiz_dpi_set=a->ac_wiz_swap_set=0;
@@ -271,30 +296,54 @@ static int preferences_apply(struct cp_app *a,int accept)
         static struct ciuki_settings now, before; static char out[CFG_TEXT_MAX];
         /* load() already said why (unreadable file, or the profile path is a folder); keep that
          * message instead of the generic disk-space advice below (fx-cpfunc). */
-        if(load(a,&now)) { p->accept=0; preferences_sync(a); return -1; }
+        int machine=a->page==CP_POWER && a->host.power_machine_save &&
+            (p->power.power_button!=a->pw_cfg.power_button || p->power.lid!=a->pw_cfg.lid);
+        if(a->host.settings_begin && a->host.settings_begin(a->host.ctx,machine)) {
+            p->accept=0;
+            text(a,C_STATUS,errno==EBUSY ? _("Waiting for settings to finish saving...") :
+                _("Settings could not be applied. Check access and free disk space, then choose Apply to retry."));
+            preferences_sync(a); return -1;
+        }
+        if(load(a,&now)) { if(a->host.settings_end) a->host.settings_end(a->host.ctx); p->accept=0; preferences_sync(a); return -1; }
         before=now;
         if(preferences_merge(a,&now)) goto failed;
         int cfg_changed=memcmp(&before,&now,sizeof(now))!=0;
-        if(a->page==CP_POWER && a->host.power_machine_save &&
-            (p->power.power_button!=a->pw_cfg.power_button || p->power.lid!=a->pw_cfg.lid)) {
+        if(machine) {
             struct pp_machine m; char buf[PP_MACHINE_MAX+1];
-            pp_machine_take(&m,&a->pw_cfg);
+            size_t bytes=0; pp_machine_defaults(&m);
+            int error=a->host.power_machine_load ? a->host.power_machine_load(a->host.ctx,buf,sizeof(buf),&bytes) : -ENOSYS;
+            if(error && error!=-ENOENT) goto failed;
+            if(!error && pp_machine_parse(&m,buf,bytes)) goto failed;
+            if(p->power.power_button!=a->pw_cfg.power_button) m.power_button=a->pw_cfg.power_button;
+            if(p->power.lid!=a->pw_cfg.lid) m.lid=a->pw_cfg.lid;
             size_t n=pp_machine_format(&m,buf,sizeof(buf));
             if(!n || a->host.power_machine_save(a->host.ctx,buf,n)) goto failed;
-            p->power.power_button=a->pw_cfg.power_button; p->power.lid=a->pw_cfg.lid;
+            pp_machine_apply(&a->pw_cfg,&m);
+            p->power.power_button=m.power_button; p->power.lid=m.lid;
         }
         size_t n=cfg_changed ? cfg_format(&now,out,sizeof(out)) : 0;
         p->file_before_write=a->cfg_loaded;
         if(cfg_changed && (!n || !a->host.save || a->host.save(a->host.ctx,out,n))) goto failed;
         if(cfg_changed) a->cfg_loaded=1;
-        a->cfg=now; p->writing=1; p->settings_writing=cfg_changed;
+        p->pending=now; p->pending_power=a->pw_cfg;
+        p->writing=1; p->settings_writing=cfg_changed;
+        if(a->page==CP_POWER) {
+            int button=a->pw_cfg.power_button,lid=a->pw_cfg.lid;
+            pp_load(&p->pending_power,now.extra);
+            if(a->host.power_machine_save) { p->pending_power.power_button=button; p->pending_power.lid=lid; }
+        }
+        if(!cfg_changed) { a->cfg=now; if(a->page==CP_POWER) a->pw_cfg=p->pending_power; }
         p->reload_error=!a->host.apply || a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0);
-        if(!cfg_changed || !a->host.save_async) preferences_done(a,0);
+        if(!cfg_changed || !a->host.save_async) {
+            if(a->host.settings_end) a->host.settings_end(a->host.ctx);
+            preferences_done(a,0);
+        }
     }
     text(a,C_STATUS,p->writing ? _("Saving settings...") : p->reload_error ?
         _("Settings saved. Choose Apply to retry updating the desktop.") : _("Settings saved and applied."));
     preferences_sync(a); return 0;
 failed:
+    if(a->host.settings_end) a->host.settings_end(a->host.ctx);
     p->accept=0;
     text(a,C_STATUS,_("Settings could not be applied. Check access and free disk space, then choose Apply to retry."));
     preferences_sync(a); return -1;

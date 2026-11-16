@@ -30,6 +30,25 @@ int32_t recovery_syscall_subject(struct process *p, const struct security_subjec
     int32_t serviced;
     if (sysvc_syscall && sysvc_syscall(p, (struct security_subject *)subject, tf, &serviced)) return serviced;
     /* end sec-sysvc */
+    if (op == CIUKI_RECOVERY_SCAN_PROGRESS) {
+        struct ciuki_scan_progress r;
+        if (tf->edx!=sizeof(r)) return -EINVAL;
+        if (copy_from_user(&r,tf->ecx,sizeof(r))) return -EFAULT;
+        if (r.version!=CIUKI_SCAN_PROGRESS_VERSION || r.size!=sizeof(r) ||
+            r.drive>=26 || r.action>CIUKI_SCAN_START) return -EINVAL;
+        struct storage *storage=storage_get();
+        if (!storage || !storage->ready) return -ENODEV;
+        if (r.action!=CIUKI_SCAN_QUERY) {
+            if (!authority) return -EPERM;
+            vfs_lock(&storage->vfs,0);
+            int e=security_storage_broker(subject,storage,r.drive);
+            vfs_unlock(&storage->vfs);
+            if (e) return e;
+        }
+        int e=storage_scan_progress(storage,r.drive,&r);
+        if (e) return fs_errno(e);
+        return copy_to_user(tf->ecx,&r,sizeof(r)) ? -EFAULT : 0;
+    }
     if (op == CIUKI_RECOVERY_SCANDISK || op == CIUKI_RECOVERY_REPORT) {
         struct ciuki_scandisk r;
         if (tf->edx != sizeof(r)) return -EINVAL;

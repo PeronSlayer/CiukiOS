@@ -8,6 +8,7 @@
 #include <ciuki/signal.h>
 #include <ciuki/setup_mode.h>
 #include "../fs/native_layout_names.h"
+#include "../../shared/profile_legacy.h"
 #pragma weak desktop_close
 #include <ciuki/desktop.h>
 extern struct ciuki_boot_info g_boot __attribute__((weak));
@@ -297,7 +298,7 @@ static int profile_template(const struct ciuki_security_profile *p, uint32_t uid
     }
     /* Syntax alone grants nothing: session creation still independently
      * verifies this complete descriptor through security_owner_verify. */
-    if(nl_name_native_root(p->path)) return 0;
+    if(nl_name_native_root(p->path) || nl_legacy_profile_id(p->path,NULL)) return 0;
     /* k02 resolves retained G32 numeric roots as well as the new u<hex> form. */
     static const char prefix[] = "/Windows/Profiles/";
     unsigned n = sizeof(prefix) - 1;
@@ -538,6 +539,13 @@ bool security_sshd_lineage(const struct process *p)
         p = lineage_parent(p);
     }
     return false;
+}
+bool security_subject_ssh_profile(const struct security_subject *s)
+{
+    if (!security_subject_live(s)) return false;
+    struct process *p=proc_find(security_subject_pid(s));
+    return p && p->subject==s && security_system(p) &&
+        !security_credential(p)->session_id && security_sshd_lineage(p);
 }
 const char *security_role_image(uint32_t role)
 {

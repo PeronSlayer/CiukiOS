@@ -1766,6 +1766,20 @@ static void test_ui_evidence(void) {
   CHECK(DestroyWindow(dlg));
   unsigned destroys=0;for(unsigned i=0;i<ui_record_count;i++)if(ui_records[i].event==CIUKI_W32_UI_DESTROY && ui_records[i].hwnd==U32_PTR(dlg))destroys++;
   CHECK(destroys==1);
+  /* boot38's blank modeless Ok/Cancel dialog can initialize labels after
+   * it becomes visible. Record that first static label, never the edit. */
+  t=u32_alloc(sizeof(*t));CHECK(t);memset(t,0,sizeof(*t));
+  t->cx=200;t->cy=100;t->count=2;t->style=WS_CAPTION;
+  for(unsigned i=0;i<2;i++){t->items[i].style=WS_CHILD|WS_VISIBLE;t->items[i].id=10+i;t->items[i].cx=80;t->items[i].cy=10;}
+  strcpy(t->items[0].klass,"STATIC");strcpy(t->items[1].klass,"EDIT");t->items[1].style|=ES_PASSWORD;
+  dlg=u32_dialog_create(FIXTURE,t,0,0,0,0);CHECK(dlg);u32_free(t);
+  ShowWindow(dlg,5);shown=ui_record_count;
+  CHECK(!ui_records[shown-1].text[0]);
+  CHECK(SetDlgItemTextA(dlg,11,"SECRET_MUST_NOT_APPEAR") && ui_record_count==shown);
+  CHECK(SetDlgItemTextA(dlg,10,"Initialized after show"));
+  CHECK(ui_record_count==shown+1 && !strcmp(ui_records[shown].text,"Initialized after show"));
+  CHECK(SetDlgItemTextA(dlg,10,"Updated again") && ui_record_count==shown+1);
+  DestroyWindow(dlg);
   u32_backend.call=ui_kernel_call;
   test_msgbox();
   puts("PASS UI diagnostics: hidden/modeless show, class/title, long static text, password exclusion, repeat show, result and destroy");

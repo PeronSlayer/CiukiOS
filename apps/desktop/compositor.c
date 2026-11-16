@@ -391,7 +391,8 @@ int desk_task_pages(const struct desktop *d,int *capacity,int *page)
     }
     *page=current>=0 && current<DESK_CLIENTS && desk_task_visible(&d->clients[current]) ? (int)task_position(d,current)/ *capacity : 0;
     if (d->sh.task_page_manual && !d->sh.taskbar_key) *page=d->sh.task_page;
-    if(*page<0)*page=0;if(*page>=pages)*page=pages-1;
+    if(*page<0)*page=0;
+    if(*page>=pages)*page=pages-1;
     return pages;
 }
 struct desk_box desk_task_pager(const struct desktop *d,int direction)
@@ -1551,7 +1552,7 @@ int desk_web_paint(struct desktop *d,struct desk_box clip)
 }
 static int client_only(const struct desktop *d, struct desk_box clip)
 {
-    if (d->geometry_outline || d->animation.active || d->menu_open || d->sh.levels || d->sh.volume_open || d->sh.network_open || d->sh.media_open || d->sh.tooltip || (d->sh.text_editor && d->sh.text_editor->popup) || desk_shell_chrome_intersects(d,clip) || d->sh.switcher ||
+    if (d->geometry_outline || d->v3_outline_window || d->animation.active || d->menu_open || d->sh.levels || d->sh.volume_open || d->sh.network_open || d->sh.media_open || d->sh.tooltip || (d->sh.text_editor && d->sh.text_editor->popup) || desk_shell_chrome_intersects(d,clip) || d->sh.switcher ||
         clip.y<DESK_BAR || (d->shell && !(clip.x+clip.w<=desk_taskbar(d).x || clip.x>=desk_taskbar(d).x+desk_taskbar(d).w || clip.y+clip.h<=desk_taskbar(d).y || clip.y>=desk_taskbar(d).y+desk_taskbar(d).h)))
         return -1;
     for (int i=0;i<DESK_CLIENTS;i++) {
@@ -1629,8 +1630,9 @@ static void scene(struct desktop *d, struct desk_box clip)
         }
         d->mouse_x=x;d->mouse_y=y;
     }
-    if(d->geometry_outline) {
-        struct desk_box b=d->geometry_preview;
+    for(int outline=0;outline<2;outline++) {
+        if(outline ? !d->v3_outline_window : !d->geometry_outline)continue;
+        struct desk_box b=outline ? d->v3_outline : d->geometry_preview;
         struct desk_paint p=paint_of(d,clip);
         for(int k=0;k<3;k++) {
             uint32_t ink=k==1 ? 0xffffffu : 0x101010u;
@@ -2269,6 +2271,7 @@ static int copy_occluders(struct desktop *d,int index,struct desk_box *out)
      * its overlays, the zoom/minimise outline, the Start orb, notifications.
      * A copy may neither carry those pixels away nor cover them. */
     if(d->geometry_outline) out[n++]=d->geometry_preview;
+    if(d->v3_outline_window) out[n++]=d->v3_outline;
     if (d->animation.active) {
         struct desk_box a=d->animation.box;
         out[n++]=(struct desk_box){a.x,a.y,a.w,3}; out[n++]=(struct desk_box){a.x,a.y+a.h-3,a.w,3};
@@ -3180,6 +3183,12 @@ int desk_redraw(struct desktop *d)
 }
 static int redraw_frame(struct desktop *d)
 {
+    if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT) {
+        d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0;
+    }
+    /* Retain damage for lease return without cursor synchronization, fence
+     * polls or composition against a display owned by another process. */
+    if (d->v3_lease_state) return 0;
     int sync_error=desk_pointer_sync(d);
     if (sync_error) { errno=-sync_error; return -1; }
     desk_pointer_tick(d);
@@ -3194,9 +3203,6 @@ static int redraw_frame(struct desktop *d)
         command_query(d);
     }
 
-    /* f2-95: while a leased program owns the display, retained damage waits
-     * at the frame cadence (it is drawn when the lease ends). */
-    if (d->v3_lease_state) { d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0; }
     if (d->monitor_off) { d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0; }
     if (d->saver_active) {
         d->hw_cursor=0; pointer_hide(d);

@@ -25,6 +25,8 @@ struct mesa_drm {
     uint32_t registers[0x40];
     unsigned error,initialized;
     uint32_t completed_event;
+    struct { uint32_t count; uint64_t ticket; } events[64];
+    unsigned event_head,event_count;
 };
 void mesa_drm_bci_write(struct mesa_drm *m,uint32_t word) {
     if (m->output_count<CM_OUTPUT_WORDS) m->output[m->output_count++]=word;
@@ -41,9 +43,8 @@ void *mesa_drm_memdup(struct mesa_drm *m,const void *p,size_t bytes) {
     return d ? memcpy(d,p,bytes) : (void *)(intptr_t)-ENOMEM;
 }
 uint32_t mesa_drm_read(struct mesa_drm *m,uint32_t reg) {
-    /* PIO submissions complete synchronously through the qualified owner.
-     * Linux event aging still handles the 16-bit wrap exactly. No unbounded
-     * register wait or shadow-status/AGP mapping is introduced. */
+    /* Only used by the original verifier's synchronous adapter. Async
+     * logical waits use retained physical tickets, never a fabricated tag. */
     return reg==SAVAGE_STATUS_WORD1 ? m->completed_event&0xffffu : 0;
 }
 #pragma clang diagnostic push
@@ -194,7 +195,7 @@ static int preflight(struct mesa_drm *m,const drm_savage_cmdbuf_t *b,unsigned *d
     return 0;
 }
 struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa_drm_config *c) {
-    if(!h || !h->alloc || !h->free || !h->submit || !c || !config_valid(c)) return NULL;
+    if(!h || !h->alloc || !h->free || !h->submit || (!!h->tail!=!!h->wait) || !c || !config_valid(c)) return NULL;
     struct mesa_drm *m=h->alloc(h->ctx,sizeof(*m)); if(!m) return NULL;
     memset(m,0,sizeof(*m)); m->host=*h; m->config=*c;
     m->output=h->alloc(h->ctx,CM_OUTPUT_WORDS*4); m->temp=h->alloc(h->ctx,CM_TEMP_BYTES);
@@ -222,6 +223,21 @@ void mesa_drm_destroy(struct mesa_drm *m) {
     if(m->output) h.free(h.ctx,m->output);
     h.free(h.ctx,m);
 }
+static int wait_logical(struct mesa_drm *m,uint32_t count)
+{
+    uint32_t issued=(m->upstream.event_wrap<<16)|m->upstream.event_counter;
+    if (!count || !(count&65535u) || count>issued) return -EINVAL;
+    if (count<=m->completed_event) return 0;
+    for (unsigned i=0;i<m->event_count;i++) {
+        unsigned at=(m->event_head+i)%64;
+        if (m->events[at].count!=count) continue;
+        int e=m->host.wait(m->host.ctx,m->events[at].ticket);
+        if (e) return e;
+        m->completed_event=count;
+        m->event_head=(at+1)%64; m->event_count-=i+1; return 0;
+    }
+    return -EINVAL;
+}
 int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) {
     if(!m || !data) return -EINVAL;
     int e=0; unsigned draws=0;
@@ -248,11 +264,10 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
         if(!m->initialized || bytes!=sizeof(drm_savage_cmdbuf_t)) { e=-EINVAL; break; }
         drm_savage_cmdbuf_t b=*(const drm_savage_cmdbuf_t *)data;
         e=preflight(m,&b,&draws);
-        /* fx-q3mesa2: the owner returned the engine to 2D (and the 3D clock
-         * to its firmware value) after the previous submission. Linux keeps
-         * DRAWCTRL0/1 cached across ioctls because nothing else programs
-         * them; here the cache describes hardware this client no longer
-         * owned, so the unchanged emitter writes both registers again. */
+        /* CPU barriers or periodic retirement may return the engine to 2D
+         * between controls. Without a retained-state epoch in this verifier,
+         * conservatively invalidate its clip cache on every command buffer;
+         * the original emitter then establishes both registers again. */
         m->upstream.state.s4.drawctrl0=m->upstream.state.s4.drawctrl1=UINT32_MAX;
         if(!e) e=savage_bci_cmdbuf(&device,&b,&file);
         break;
@@ -260,20 +275,30 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
     case DRM_SAVAGE_BCI_EVENT_EMIT:
         if(!m->initialized || bytes!=sizeof(drm_savage_event_emit_t) || (((drm_savage_event_emit_t *)data)->flags&~3u)) e=-EINVAL;
         else {
+            if (m->upstream.event_wrap==65535u && m->upstream.event_counter==65535u) { e=-ENOSPC; break; }
+            if (m->host.wait && m->event_count==64) {
+                e=wait_logical(m,m->events[m->event_head].count);
+                if (e) break;
+            }
             e=savage_bci_event_emit(&device,data,&file);
-            /* Each accepted host submission returns only after its owner
-             * fence completed both engines. Keep upstream's logical event
-             * allocation/wrap, but an event-only ioctl has no outstanding
-             * work to fence again. Never enter/power/restore the GPU merely
-             * to mark already completed work. Rejections still propagate. */
+            /* The owner fences every PIO window with its own physical tag.
+             * Snapshot that tail, preserving the original logical wrap.
+             * A logical tag must never overwrite the physical namespace. */
             m->output_count=0;
+            if (!e && m->host.tail) {
+                unsigned at=(m->event_head+m->event_count)%64;
+                m->events[at].count=((drm_savage_event_emit_t *)data)->count;
+                m->events[at].ticket=m->host.tail(m->host.ctx); m->event_count++;
+            }
         }
         break;
     case DRM_SAVAGE_BCI_EVENT_WAIT:
         if(!m->initialized || bytes!=sizeof(drm_savage_event_wait_t) ||
             (((drm_savage_event_wait_t *)data)->flags&~3u) ||
-            ((drm_savage_event_wait_t *)data)->count>m->completed_event) e=-EINVAL;
-        /* All accepted PIO submissions have already completed. */
+            !((drm_savage_event_wait_t *)data)->count ||
+            !(((drm_savage_event_wait_t *)data)->count&65535u)) e=-EINVAL;
+        else if (m->host.wait) e=wait_logical(m,((drm_savage_event_wait_t *)data)->count);
+        else if (((drm_savage_event_wait_t *)data)->count>m->completed_event) e=-EINVAL;
         break;
     default: e=-EINVAL; break;
     }
@@ -284,7 +309,7 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
         m->stats.rejected++;
         memset(m->pages,0,sizeof(m->pages)); m->upstream.current_dma_page=m->upstream.first_dma_page=0;
     } else {
-        m->completed_event=(m->upstream.event_wrap<<16)|m->upstream.event_counter;
+        if (!m->host.wait) m->completed_event=(m->upstream.event_wrap<<16)|m->upstream.event_counter;
         m->stats.submissions++; m->stats.words+=m->output_count; m->stats.draws+=draws;
     }
     return e;

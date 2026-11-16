@@ -36,7 +36,7 @@ static int mixer_volume=70;
 static int mixer(void *c, int *v, int *m) { (void)c; *v = mixer_volume; *m = 0; return 0; }
 static unsigned master_applies;
 static int master_apply(void *c,unsigned request,int volume,int muted)
-{ (void)c;assert(request==DESK_SETTINGS_MASTER && volume==20 && muted==1);master_applies++;return 0; }
+{ (void)c;if(request==DESK_SETTINGS_RELOAD) return 0;assert(request==DESK_SETTINGS_MASTER && volume==20 && muted==1);master_applies++;return 0; }
 static uint64_t now(void *c) { (void)c; return 1791763200ull + 20 * 3600 + 46 * 60 + 12; }
 static int display(void *c, struct ciuki_display_info *d) { (void)c; display_fixture(d); return 0; }
 static int wallpapers(void *c, char names[][CFG_PATH_MAX], unsigned capacity)
@@ -398,7 +398,9 @@ static void joystick_page(void)
     setting_click(1120);
     assert(a.game_open && joystick_pending.operation==CIUKI_JOY_GET_GAME && joystick_pending.axis==1 && a.joystick_busy);
     reply=joystick_pending;reply.attached=0;cp_joystick_result(&a,&reply,0);
-    assert(!a.joystick_busy && a.game_joy_ready && du_get(&u,2200)->kind==DU_COMBO && du_get(&u,2200)->value==(int)a.joystick_game-1 && strstr(du_get(&u,2201)->text,"DOS default"));
+    assert(a.joystick_busy && a.game_discovering && joystick_pending.operation==CIUKI_JOY_NEXT);
+    reply=joystick_pending;cp_joystick_result(&a,&reply,-ENODEV);
+    assert(!a.joystick_busy && !a.game_discovering && a.game_joy_ready && du_get(&u,2200)->kind==DU_COMBO && du_get(&u,2200)->value==(int)a.joystick_game-1 && strstr(du_combo_text(du_get(&u,2201)),"DOS default"));
     setting_click(2210);assert(!a.game_open && du_get(&u,1121) && !joystick_game_saved && !joystick_game_record.device);
     assert(cp_page_index("joystick")==CP_JOYSTICK);
     cp_detach(&a);du_release(&u);
@@ -440,6 +442,13 @@ static void power_emit(int type, int id, int index, const char *text)
 /* The open dropdown's item whose label is `label`, chosen by the user. */
 static void power_pick(const char *label)
 {
+    if(u.combo_open) {
+        struct du_widget *w=u.combo_open;
+        for(unsigned k=0;k<w->count;k++) if(!strcmp(w->items[k].text[0],label)) {
+            int id=w->id;du_combo_drop(&u,w,0);power_emit(DU_EV_SELECT,id,(int)k,NULL);return;
+        }
+        assert(!"combo item");
+    }
     assert(u.popup && u.popup_count);
     for (unsigned k=0;k<u.popup_count;k++) if (!strcmp(u.popup[k].label,label)) {
         int id=u.popup[k].id, owner=u.popup_owner; du_menu_close(&u); power_emit(DU_EV_ACTIVATE,id,owner,NULL); return;
@@ -447,7 +456,8 @@ static void power_pick(const char *label)
     assert(!"popup item");
 }
 static int popup_has(const char *label)
-{ for (unsigned k=0;k<u.popup_count;k++) if (!strcmp(u.popup[k].label,label)) return 1; return 0; }
+{ if(u.combo_open) for(unsigned k=0;k<u.combo_open->count;k++) if(!strcmp(u.combo_open->items[k].text[0],label)) return 1;
+    for (unsigned k=0;k<u.popup_count;k++) if (!strcmp(u.popup[k].label,label)) return 1; return 0; }
 static void power_policy_page(void)
 {
     saved_n=0; saves=applies=0;
@@ -460,23 +470,23 @@ static void power_policy_page(void)
     struct du_widget *tabs=du_get(&u,PW_TABS);
     assert(tabs && tabs->count==3 && !strcmp(tabs->items[0].text[0],"Power Schemes") && !strcmp(tabs->items[1].text[0],"Power Meter") &&
            !strcmp(tabs->items[2].text[0],"Advanced") && !tabs->active);
-    assert(!strcmp(du_get(&u,PW_SCHEME)->text,"Home/Office Desk") && du_get(&u,PW_DELETE)->disabled && !du_get(&u,PW_HEAD_DC));
-    assert(!strcmp(du_get(&u,PW_CELL+PP_MONITOR)->text,"After 15 mins") && du_get(&u,PW_CELL+PP_STANDBY)->disabled);
+    assert(!strcmp(du_combo_text(du_get(&u,PW_SCHEME)),"Home/Office Desk") && du_get(&u,PW_DELETE)->disabled && !du_get(&u,PW_HEAD_DC));
+    assert(!strcmp(du_combo_text(du_get(&u,PW_CELL+PP_MONITOR)),"After 15 mins") && du_get(&u,PW_CELL+PP_STANDBY)->disabled);
     assert(strstr(du_get(&u,PW_NOTE)->text,"cannot resume yet"));
     /* Turn off monitor: After 25 mins, saved as the user's scheme. */
-    setting_click(PW_CELL+PP_MONITOR); assert(u.popup_count==16 && popup_has("Never") && popup_has("After 5 hours"));
+    setting_click(PW_CELL+PP_MONITOR); assert(u.combo_open && u.combo_open->count==16 && popup_has("Never") && popup_has("After 5 hours"));
     power_pick("After 25 mins");
     assert(saves==1 && applies==1 && strstr(saved,"power_scheme=0\n") && strstr(saved,"power_scheme0=Home/Office Desk,1200,1500,0,1200,900,0\n"));
-    assert(!strcmp(du_get(&u,PW_CELL+PP_MONITOR)->text,"After 25 mins"));
+    assert(!strcmp(du_combo_text(du_get(&u,PW_CELL+PP_MONITOR)),"After 25 mins"));
     /* Save As, then Delete (built-ins cannot be deleted). */
     setting_click(PW_SAVE_AS); assert(du_dialog_id(&u)==PW_SAVE_NAME);
     du_dialog_close(&u); power_emit(DU_EV_DIALOG,PW_SAVE_NAME,0,"Always On");   /* OK closes the box */
     assert(saves==1 && strstr(du_get(&u,3)->text,"Type a new name"));
     power_emit(DU_EV_DIALOG,PW_SAVE_NAME,0,"Presentation");
-    assert(saves==2 && !strcmp(du_get(&u,PW_SCHEME)->text,"Presentation") && !du_get(&u,PW_DELETE)->disabled);
+    assert(saves==2 && !strcmp(du_combo_text(du_get(&u,PW_SCHEME)),"Presentation") && !du_get(&u,PW_DELETE)->disabled);
     assert(strstr(saved,"power_scheme=3\n") && strstr(saved,"power_scheme3=Presentation,1200,1500,0,1200,900,0\n"));
-    setting_click(PW_SCHEME); assert(u.popup_count==4); power_pick("Always On");
-    assert(saves==3 && !strcmp(du_get(&u,PW_SCHEME)->text,"Always On") && !strcmp(du_get(&u,PW_CELL+PP_DISKS)->text,"Never"));
+    setting_click(PW_SCHEME); assert(u.combo_open && u.combo_open->count==4); power_pick("Always On");
+    assert(saves==3 && !strcmp(du_combo_text(du_get(&u,PW_SCHEME)),"Always On") && !strcmp(du_combo_text(du_get(&u,PW_CELL+PP_DISKS)),"Never"));
     setting_click(PW_SCHEME); power_pick("Presentation");
     setting_click(PW_DELETE); assert(du_dialog_id(&u)==PW_DELETE_CONFIRM);
     du_dialog_close(&u); power_emit(DU_EV_DIALOG,PW_DELETE_CONFIRM,0,NULL);
@@ -491,8 +501,8 @@ static void power_policy_page(void)
     power_events_record.standby_reason=CIUKI_POWER_STANDBY_AVAILABLE;
     attach(CP_HOME); a.host.power_status=apm_t23_fixture; a.host.power_events=power_events; cp_open(&a,CP_POWER);
     tabs=du_get(&u,PW_TABS); assert(tabs->count==4 && !strcmp(tabs->items[1].text[0],"Alarms"));
-    assert(!strcmp(du_get(&u,PW_SCHEME)->text,"Portable/Laptop") && du_get(&u,PW_HEAD_DC) && !du_get(&u,PW_CELL+PP_STANDBY)->disabled);
-    assert(!strcmp(du_get(&u,PW_CELL+PP_TIMERS+PP_MONITOR)->text,"After 2 mins") && strstr(du_get(&u,PW_SOURCE)->text,"runs on batteries"));
+    assert(!strcmp(du_combo_text(du_get(&u,PW_SCHEME)),"Portable/Laptop") && du_get(&u,PW_HEAD_DC) && !du_get(&u,PW_CELL+PP_STANDBY)->disabled);
+    assert(!strcmp(du_combo_text(du_get(&u,PW_CELL+PP_TIMERS+PP_MONITOR)),"After 2 mins") && strstr(du_get(&u,PW_SOURCE)->text,"runs on batteries"));
     power_emit(DU_EV_SELECT,PW_TABS,1,NULL);
     assert(du_get(&u,PW_LOW)->value && du_get(&u,PW_LOW_LEVEL)->value==10 && !strcmp(du_get(&u,PW_LOW_VALUE)->text,"10%"));
     setting_click(PW_CRIT_ACTION); assert(u.popup_count==3 && popup_has("Stand by")); power_pick("Shut down");
@@ -794,7 +804,7 @@ static void machine_power_buttons(void)
             unsigned before=saves, applied=applies;
             int active=pp_active(&a.pw_cfg,&a.pw_summary);
             int edited=a.pw_cfg.active!=active || a.pw_cfg.schemes[active].timer[src][timer]!=1500;
-            setting_click(PW_CELL+src*PP_TIMERS+timer); assert(u.popup_count);
+            setting_click(PW_CELL+src*PP_TIMERS+timer); assert(u.combo_open);
             power_pick("After 25 mins");
             assert(saves==before+(unsigned)edited && applies==applied+(unsigned)edited && machine_saves==2);
             struct pp_config stored; assert(!pp_load(&stored,saved));
@@ -802,7 +812,7 @@ static void machine_power_buttons(void)
         }
         cp_open(&a,CP_POWER);   /* re-read the user's timers and machine actions */
         for (int src=0; src<PP_SOURCES; src++) for (int timer=0; timer<PP_TIMERS; timer++)
-            assert(!strcmp(du_get(&u,PW_CELL+src*PP_TIMERS+timer)->text,"After 25 mins"));
+            assert(!strcmp(du_combo_text(du_get(&u,PW_CELL+src*PP_TIMERS+timer)),"After 25 mins"));
         power_events_record.standby_reason=CIUKI_POWER_STANDBY_NO_FIRMWARE; cp_tick(&a);
         assert(du_get(&u,PW_CELL+PP_STANDBY)->disabled && du_get(&u,PW_CELL+PP_TIMERS+PP_STANDBY)->disabled);
         assert(!du_get(&u,PW_CELL+PP_DISKS)->disabled && strstr(du_get(&u,PW_NOTE)->text,"no standby state"));

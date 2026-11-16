@@ -252,6 +252,13 @@ struct files_app {
     int (*dos_profile_read)(const char *,const char *,struct dosbox_profile *);
     int (*dos_profile_write)(const struct dosbox_profile *);
     int (*dos_update)(unsigned game); /* worker: 0 is the desktop DOS namespace */
+    int (*dos_version)(unsigned op,struct ciuki_dosvm_save_version *); /* worker */
+    struct ciuki_dosvm_save_version dos_versions[16],dos_version_selected;
+    struct du_item dos_version_items[16];
+    char dos_version_labels[16][128];
+    uint32_t dos_version_cursor;
+    unsigned dos_version_count;
+    int dos_version_choice;
     int dos_updating;
     int property_dos_page, property_last_page;
     unsigned property_page_count;

@@ -27,6 +27,27 @@
 static struct fake disk; static struct block_cache cache; static struct fat_volume volume; static struct vfs vfs;
 static struct nl_plan_account accounts[NL_PLAN_ACCOUNTS]; static unsigned account_count;
 static unsigned rebinds,unbinds;
+int __real_nl_plan_cursor_next(const struct nl_plan *,struct nl_plan_cursor *,struct nl_plan_op *);
+int __wrap_nl_plan_cursor_next(const struct nl_plan *p,struct nl_plan_cursor *c,struct nl_plan_op *out)
+{
+    int e=__real_nl_plan_cursor_next(p,c,out);
+    if(getenv("NLX_ORACLE")) {
+        struct nl_plan_op expected; int reference=nl_plan_next(p,&expected); CHECK(reference==e);
+        if(!e) {
+            CHECK(expected.kind==out->kind);
+            if(out->kind!=NL_PLAN_DONE) CHECK(!strcmp(expected.source,out->source) && !strcmp(expected.target,out->target));
+        }
+    }
+    return e;
+}
+int native_layout_generations(struct vfs_table *t,uint64_t *a,uint64_t *o)
+{
+    (void)t;
+    if(getenv("NLX_GENERATION_ERROR")) return -EIO;
+    if(!getenv("NLX_ACCOUNTS")) return -ENOENT;
+    *a=strtoull(getenv("NLX_ACCOUNTS"),0,10); *o=getenv("NLX_OWNERS")?strtoull(getenv("NLX_OWNERS"),0,10):1;
+    return 0;
+}
 static int kind(struct vfs_table *t,const char *path)
 {
     char full[80]; struct fat_entry e; snprintf(full,sizeof(full),"C:%s",path);
@@ -110,7 +131,9 @@ static int start(const char *image,bool print,uint8_t digest[32],unsigned cut)
     if(!cut && getenv("NLX_CUT")) cut=(unsigned)atoi(getenv("NLX_CUT"));
     int e=up(image,cut);
     unsigned result=0,layout=9; bool user=false; int probe=-1;
+    uint32_t began=fs_now_ms();
     if(!e) e=nl_exec_boot(&vfs,2,identity(),&result,&user);
+    uint32_t executor_ms=fs_now_ms()-began;
     if(cut) _exit(0); /* the power is gone: nothing is flushed, nothing torn down */
     if(e==-FS_EUCLEAN && !vfs.volumes[2]) { printf("MOUNT refused\n"); return e; }
     probe=native_layout_probe(&vfs,2); layout=probe<0 ? 9u : (unsigned)probe;
@@ -124,8 +147,8 @@ static int start(const char *image,bool print,uint8_t digest[32],unsigned cut)
     for(unsigned i=0;i<line_count;i++) { sha256_update(&sha,lines[i],strlen(lines[i])+1); if(print) printf("L\t%s\n",lines[i]); free(lines[i]); }
     free(lines); lines=0;
     uint8_t tail[2]={(uint8_t)layout,(uint8_t)(withheld ? 1 : 0)}; sha256_update(&sha,tail,2); sha256_final(&sha,digest);
-    if(print) printf("RESULT\terror=%d\tresult=%u\tuser=%u\tlayout=%u\twithheld=%u\trebinds=%u\tunbinds=%u\tevents=%u\n",
-                     e,result,user,layout,withheld,rebinds,unbinds,disk.events);
+    if(print) printf("RESULT\terror=%d\tresult=%u\tuser=%u\tlayout=%u\twithheld=%u\trebinds=%u\tunbinds=%u\tevents=%u\texecutor_ms=%u\n",
+                     e,result,user,layout,withheld,rebinds,unbinds,disk.events,executor_ms);
     unsigned events=disk.events; down();
     return e ? e : (int)events;
 }
@@ -135,7 +158,7 @@ static int start(const char *image,bool print,uint8_t digest[32],unsigned cut)
  * file plus an adversarial subset of the volatile cache), and a fresh
  * process starts from that disk: it must end on the uncut start's tree. */
 static const char *matrix_base,*matrix_work,*matrix_accounts,*self; static char reference_hex[65];
-static unsigned stride=1,taken,recuts,last_cut; static int (*device_write)(struct blkdev *,uint64_t,uint32_t,const void *),(*device_flush)(struct blkdev *);
+static unsigned stride=1,taken,recuts,last_cut,verified; static int (*device_write)(struct blkdev *,uint64_t,uint32_t,const void *),(*device_flush)(struct blkdev *);
 static void copy(const char *from,const char *to)
 {
     int in=open(from,O_RDONLY),out=open(to,O_WRONLY|O_CREAT|O_TRUNC,0600); CHECK(in>=0 && out>=0);
@@ -177,6 +200,16 @@ static void snapshot(void)
     }
     int status=0; CHECK(waitpid(pid,&status,0)==pid);
     if(!WIFEXITED(status) || WEXITSTATUS(status)) { printf("FAIL cut after event %u (%c lba %llu) status=%d\n",last_cut,disk.trace[last_cut-1].kind,(unsigned long long)disk.trace[last_cut-1].lba,status); exit(1); }
+    const char *checkpoint=getenv("NLX_CHECKPOINT");
+    if(checkpoint) {
+        char temporary[4096]; CHECK(snprintf(temporary,sizeof(temporary),"%s.new",checkpoint)<(int)sizeof(temporary));
+        FILE *out=fopen(temporary,"w"); CHECK(out); CHECK(fprintf(out,"%u\n",last_cut)>0);
+        CHECK(!fflush(out) && !fsync(fileno(out)) && !fclose(out)); CHECK(!rename(temporary,checkpoint));
+    }
+    verified++;
+    if(getenv("NLX_LIMIT") && verified>=(unsigned)atoi(getenv("NLX_LIMIT"))) {
+        printf("PAUSED\tverified=%u\tevent=%u\n",verified,last_cut); _exit(75);
+    }
 }
 static int cut_write(struct blkdev *d,uint64_t lba,uint32_t n,const void *p) { int e=device_write(d,lba,n,p); snapshot(); return e; }
 static int cut_flush(struct blkdev *d) { int e=device_flush(d); snapshot(); return e; }
@@ -188,6 +221,7 @@ int main(int argc,char **argv)
         CHECK(argc==4 && !up(argv[2],0));
         static struct vfs_table table; CHECK(!vfs_table_init(&vfs,&table,2));
         struct nl_exec_request r={.action=(uint32_t)atoi(argv[3]),.volume=identity()}; memset(r.update,7,32);
+        if(getenv("NLX_ACCOUNTS")) { r.generations=true; r.accounts=strtoull(getenv("NLX_ACCOUNTS"),0,10); r.owners=getenv("NLX_OWNERS")?strtoull(getenv("NLX_OWNERS"),0,10):1; }
         uint8_t wire[512]; struct nl_exec_request back; nl_exec_request_encode(&r,wire);
         CHECK(!nl_exec_request_decode(wire,&back) && back.action==r.action && back.volume==r.volume);
         wire[70]^=1; CHECK(nl_exec_request_decode(wire,&back)==-FS_EUCLEAN);

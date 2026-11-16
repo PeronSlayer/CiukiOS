@@ -44,7 +44,7 @@ static void publish(struct printers *a)
 static void click(struct printers *a,int id)
 {
     struct du_event e={.type=DU_EV_ACTIVATE,.id=id};
-    event(&a->ui,&e,a);assert(a->work.started);du_job_finish(&a->work);publish(a);
+    event(&a->ui,&e,a);assert(a->work.started && du_get(&a->ui,ADD)->disabled && !strcmp(du_get(&a->ui,STATUS)->text,"Working..."));du_job_finish(&a->work);publish(a);
 }
 static void printer_key(struct printers *a,int code,int down)
 {
@@ -72,6 +72,15 @@ int main(void)
     assert(printer_add_argument(a,"--network=relative")==-EINVAL);
     a->requested_add=0; a->add_target[0]=0; wizard(a,0);
     background(a);publish(a);assert(a->printers==1 && strstr(a->labels[0],"Default"));
+    assert(du_get(&a->ui,PAUSE)->disabled && du_get(&a->ui,RESUME)->disabled && du_get(&a->ui,CANCEL)->disabled);
+    struct cp_config config=a->config;memset(&a->config,0,sizeof(a->config));refresh(a);
+    assert(!a->printers && du_get(&a->ui,DEFAULT)->disabled && du_get(&a->ui,PROPERTIES)->disabled && du_get(&a->ui,SHORTCUT)->disabled);
+    struct du_event empty={.type=DU_EV_ACTIVATE,.id=DEFAULT};event(&a->ui,&empty,a);assert(!a->work.started);
+    a->config=config;refresh(a);
+    /* Wizard Cancel discards choices and wipes its password without any write. */
+    wizard(a,1);assert(du_get(&a->ui,KIND)->kind==DU_COMBO && du_get(&a->ui,DRIVER)->kind==DU_COMBO);
+    du_set_text(du_get(&a->ui,PASSWORD),"discard me");empty.id=BACK;event(&a->ui,&empty,a);
+    assert(!a->wizard && !a->work.started && !du_get(&a->ui,PASSWORD)->text[0]);
     a->requested=1;a->requested_properties=1;strcpy(a->requested_name,a->config.printers[0].name);
     schedule(a,0);while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}idle(a);
     assert(a->property.active==4 && !a->requested_properties);
@@ -80,7 +89,8 @@ int main(void)
     schedule(a,0);while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}idle(a);
     assert(!a->property.active && strstr(du_get(&a->ui,STATUS)->text,"no longer available"));a->requested=0;
     a->ui.dirty=0;struct du_event e={.type=DU_EV_ACTIVATE,.id=ADD};event(&a->ui,&e,a);assert(a->wizard && a->ui.dirty && !du_get(&a->ui,NAME)->hidden && du_get(&a->ui,LIST)->hidden);
-    e.id=DRIVER;event(&a->ui,&e,a);assert(a->driver==CP_POSTSCRIPT);event(&a->ui,&e,a);assert(a->driver==CP_PCL);
+    e=(struct du_event){.type=DU_EV_SELECT,.id=DRIVER,.index=CP_POSTSCRIPT};event(&a->ui,&e,a);assert(a->driver==CP_POSTSCRIPT);
+    e.index=CP_PCL;event(&a->ui,&e,a);assert(a->driver==CP_PCL);e=(struct du_event){.type=DU_EV_ACTIVATE};
     du_set_text(du_get(&a->ui,PORT),"relative");e.id=FINISH;event(&a->ui,&e,a);assert(a->wizard && !a->work.started && strstr(du_get(&a->ui,STATUS)->text,"absolute"));
     du_set_text(du_get(&a->ui,NAME),"");du_set_text(du_get(&a->ui,PORT),"/dev/lpt0");event(&a->ui,&e,a);assert(a->wizard && !a->work.started);
     du_set_text(du_get(&a->ui,NAME),"Office Laser");char port[256];snprintf(port,sizeof(port),"%s/output",tmp);du_set_text(du_get(&a->ui,PORT),port);a->driver=CP_POSTSCRIPT;click(a,FINISH);assert(!a->wizard && !a->error && a->printers==2);
@@ -188,7 +198,7 @@ int main(void)
     /* fx-netprint: Add Printer for a network printer, Connect and Capture Printer Port. */
     connect_printer=fake_connect;e.type=DU_EV_ACTIVATE;e.id=ADD;event(&a->ui,&e,a);
     assert(a->wizard && !a->network && !du_get(&a->ui,KIND)->hidden && du_get(&a->ui,PASSWORD)->hidden && du_get(&a->ui,CAPTURE_NEW)->hidden);
-    e.id=KIND;event(&a->ui,&e,a);
+    e=(struct du_event){.type=DU_EV_SELECT,.id=KIND,.index=1};event(&a->ui,&e,a);e.type=DU_EV_ACTIVATE;
     assert(a->network && !du_get(&a->ui,PASSWORD)->hidden && du_get(&a->ui,PASSWORD)->secret && !du_get(&a->ui,CAPTURE_NEW)->hidden && !strcmp(du_get(&a->ui,PORT)->text,"\\\\"));
     du_set_text(du_get(&a->ui,NAME),"Laser on SERVER");du_set_text(du_get(&a->ui,PORT),"/dev/lpt0");e.id=FINISH;event(&a->ui,&e,a);
     assert(a->wizard && !a->work.started && strstr(du_get(&a->ui,STATUS)->text,"network path"));

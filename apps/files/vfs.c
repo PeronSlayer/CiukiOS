@@ -37,8 +37,11 @@ static int metadata_stat(void *ctx, const char *path, struct fm_meta *m)
         .accessed=(int64_t)s.st_atime, .time_mask=FM_TIME_ACCESSED};
 #if defined(__ciuki__) || defined(__i386__)
     struct ciuki_file_info info;
-    if (!ciuki_file_info_get(path, &info)) {
+    if (ciuki_file_info_get(path, &info)) {
+        if (errno != EOPNOTSUPP) return -errno;
+    } else {
         m->attributes = info.attributes; m->allocated = info.allocated;
+        if (info.flags & CIUKI_FILE_INFO_NAMESPACE_VIEW) m->attributes |= FM_ATTR_VIEW;
         m->allocated_known = !!(info.mask & CIUKI_FILE_INFO_ALLOCATED);
         m->time_mask=0;
         if (info.mask & CIUKI_FILE_INFO_CREATED) { m->created=info.created; m->time_mask|=FM_TIME_CREATED; }
@@ -91,6 +94,9 @@ static int list(void *ctx, const char *path, unsigned flags, fm_emit emit, void 
         }
 #endif
         if (r == -ENOENT) { r = 0; continue; }   /* removed during enumeration */
+#if defined(CIUKI_DIRENT_METADATA)
+        if (entry->d_flags & CIUKI_DIRENT_VIEW) meta.attributes |= FM_ATTR_VIEW;
+#endif
         if (!r && (flags & FM_LIST_SNIFF) && meta.type == FM_FILE && meta.size >= 52 && !strchr(entry->d_name, '.') && sniffed < 128) {
             sniffed++; meta.exec = (uint32_t)sniff(full);
         }

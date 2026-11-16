@@ -187,3 +187,183 @@ static void w98func2_cases(void)
     w98func2_runner_typing();
     w98func2_transport();w98func2_start_documents();w98func2_windows();w98func2_editors();w98func2_shutdown_clock_paging();
 }
+
+/* Review regressions: raw shell input, production editor and form widgets. */
+static void revfix_rename_begin(void)
+{
+    d.sh.folder=calloc(1,sizeof(*d.sh.folder));assert(d.sh.folder);d.sh.folder->editing=-1;
+    desk_focus(&d,-1);d.sh.icon_selected=0;tap(DU_KEY_F2);assert(d.sh.icon_editing==0);
+}
+static void revfix_edit_lifetime(void)
+{
+    setup();int run=desk_internal_open(&d,DESK_INTERNAL_RUN);
+    strcpy(d.sh.run_text,"alpha beta");d.sh.run_length=10;d.sh.run->cursor=10;d.sh.run->select_all=0;
+    with(DU_KEY_LCTRL,0x1e);du_clipboard_set("changed text");with(DU_KEY_LCTRL,0x2f);
+    key(DU_KEY_LSHIFT,1);tap(DU_KEY_LEFT);tap(DU_KEY_LEFT);key(DU_KEY_LSHIFT,0);
+    struct du_widget *rw=&d.sh.text_editor->widgets[0];size_t cursor=rw->cursor,anchor=rw->anchor;
+    assert(cursor!=anchor && rw->edit_undo.kind);
+    revfix_rename_begin();
+    with(DU_KEY_LCTRL,0x1e);du_clipboard_set("renamed computer");with(DU_KEY_LCTRL,0x2f);
+    key(DU_KEY_LSHIFT,1);tap(DU_KEY_LEFT);key(DU_KEY_LSHIFT,0);
+    struct du_widget *iw=&d.sh.text_editor->widgets[0];size_t ic=iw->cursor,ia=iw->anchor;
+    for(int k=0;k<3;k++) {desk_composite(&d,(struct desk_box){0,0,W,H});}
+    assert(iw->cursor==ic && iw->anchor==ia && iw->edit_undo.kind);
+    assert(rw->cursor==cursor && rw->anchor==anchor && rw->edit_undo.kind);
+    with(DU_KEY_LCTRL,0x2c);assert(strcmp(d.sh.icon_edit,"renamed computer"));
+    desk_focus(&d,run);with(DU_KEY_LCTRL,0x2c);assert(!strcmp(d.sh.run_text,"alpha beta"));
+    free(d.sh.folder);d.sh.folder=NULL;clean();puts("PASS revfix 1 independent Run/rename selection and Undo survive alternating repaint");
+}
+static void revfix_popup_shortcuts(void)
+{
+    for(int chord=0;chord<5;chord++) {
+        setup();int other=window_new(42,"files"),run=desk_internal_open(&d,DESK_INTERNAL_RUN);(void)other;
+        tap(KEY_MENU);assert(d.sh.text_editor && d.sh.text_editor->popup);
+        struct du_ui *u=d.sh.text_editor;
+        if(chord==0) {alt(DU_KEY_TAB);assert(d.focus!=run);}
+        else if(chord==1) {alt(DU_KEY_F4);assert(!d.clients[run].window);u=NULL;}
+        else if(chord==2) {with(DU_KEY_LCTRL,DU_KEY_ESC);assert(d.sh.levels);}
+        else if(chord==3) {alt(DU_KEY_SPACE);assert(d.sh.levels && d.sh.menus[0].kind==SH_MENU_TASK);}
+        else {win(0x12);assert(!strcmp(launched,"files"));}
+        if(u)assert(!u->popup);
+        clean();
+    }
+    puts("PASS revfix 5 edit popups yield Alt+Tab, Alt+F4, Ctrl+Esc, Alt+Space and Win+E");
+}
+static void revfix_menu_priority(void)
+{
+    for(int shutdown=0;shutdown<2;shutdown++) {
+        setup();int index=desk_internal_open(&d,shutdown?DESK_INTERNAL_SHUTDOWN:DESK_INTERNAL_RUN);
+        struct desk_box content=desk_content(&d.clients[index]);
+        if(!shutdown) {strcpy(d.sh.run_text,"alpha beta");d.sh.run_length=10;d.sh.run->cursor=10;d.sh.run->select_all=0;tap(DU_KEY_LEFT);}
+        else tap(DU_KEY_UP);
+        struct du_widget *w=shutdown?NULL:&d.sh.text_editor->widgets[0];
+        size_t cursor=w?w->cursor:0,anchor=w?w->anchor:0;int sel=d.sh.shutdown_sel;
+        alt(DU_KEY_SPACE);assert(d.sh.levels);
+        struct sh_menu *m=&d.sh.menus[0];m->box.x=content.x+50;m->box.y=content.y+40;
+        /* The menu background overlaps Open / the first shutdown radio. */
+        left(content.x+60,content.y+52);
+        if(w)assert(w->cursor==cursor && w->anchor==anchor && !w->pressed);
+        else assert(d.sh.shutdown_sel==sel && d.sh.shutdown_ui->dialog.capture<0);
+        assert(d.sh.levels);clean();
+    }
+    puts("PASS revfix 6 shell menus own pointer input above Run and Shutdown controls");
+}
+static void revfix_shutdown_activation(void)
+{
+    setup();int shut=desk_internal_open(&d,DESK_INTERNAL_SHUTDOWN);tap(DU_KEY_TAB);
+    int other=window_new(42,"files");desk_move(&d,other,500,70);desk_focus(&d,other);
+    struct du_rect button=d.sh.shutdown_ui->dialog.items[0].box;
+    point(button.x+10,button.y+10);event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,1,0);
+    assert(d.focus==shut && !d.sh.want_power && d.sh.shutdown_ui->dialog.capture==0);
+    point(2,2);event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_LEFT,0,0);
+    assert(!d.sh.want_power && d.clients[shut].window && d.sh.shutdown_ui->dialog.capture<0);
+    button=d.sh.shutdown_ui->dialog.items[1].box;left(button.x+10,button.y+10);
+    assert(!d.clients[shut].window && !d.sh.want_power);
+    clean();puts("PASS revfix 7 activating Shutdown button captures, drag-off cancels, release inside activates");
+}
+static void revfix_shutdown_frame(void)
+{
+    setup();int shut=desk_internal_open(&d,DESK_INTERNAL_SHUTDOWN);
+    struct desk_box content=desk_content(&d.clients[shut]);
+    left(content.x+content.w-12,content.y+8);
+    assert(d.clients[shut].window && d.sh.shutdown_ui && !d.sh.shutdown_ui->dialog.dragging);
+    left(content.x+20,content.y+8);assert(!d.sh.shutdown_ui->dialog.dragging);
+    assert(d.sh.shutdown_ui->dialog.box.y==d.clients[shut].frame.y);
+    clean();puts("PASS revfix 8 Shutdown client has no invisible caption or Close target");
+}
+static void revfix_clip_offer(int owner,unsigned op,unsigned format,unsigned flags,const void *data,unsigned bytes)
+{
+    static unsigned serial;
+    struct desk_clip_wire q={.serial=++serial,.op=op,.format=format,.flags=flags,.bytes=bytes,.token=op==DESK_CLIP_OPEN ? 0x98u : 0};
+    struct ciuki_message m;int fd=-1;
+    if(bytes) {
+        uint32_t width,height;desk_clip_dims(bytes,&width,&height);fd=ciuki_surface_create(width,height,1);
+        void *map=fake_ops.map(fd,PROT_READ);assert(map);memcpy(map,data,bytes);
+        struct ciuki_surface_info info;assert(!fake_ops.info(fd,&info));fake_ops.unmap(map,info.allocation_bytes);
+    }
+    assert(!desk_clip_message(&m,2,1,&q,fd));m.data[2]=(uint8_t)d.clients[owner].minor;m.sender_pid=d.clients[owner].pid;
+    desk_flush(&d,owner);desk_clip_tick(&d);
+    desk_receive(&d,owner,&m);desk_clip_tick(&d);assert(d.clients[owner].window);
+}
+static int revfix_render_seen(unsigned from,unsigned format)
+{
+    for(unsigned k=from;k<fake_sent;k++) {
+        struct desk_packet p;assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        if(p.opcode==DESK_CLIPBOARD_EVENT && p.clip.kind==DESK_CLIP_RENDER && p.clip.format==format)return 1;
+    }
+    return 0;
+}
+static void revfix_delayed_paste(void)
+{
+    for(int rename=0;rename<2;rename++)for(int outcome=0;outcome<7;outcome++) {
+        setup();int owner=window_new(42,"files"),run=-1;
+        if(rename)revfix_rename_begin();
+        else run=desk_internal_open(&d,DESK_INTERNAL_RUN);
+        du_clip_bind(desk_clip_local,&d);
+        revfix_clip_offer(owner,DESK_CLIP_OPEN,0,0,NULL,0);
+        revfix_clip_offer(owner,DESK_CLIP_EMPTY,0,0,NULL,0);
+        revfix_clip_offer(owner,DESK_CLIP_PUT,1,DESK_CLIP_DELAYED,NULL,0);
+        revfix_clip_offer(owner,DESK_CLIP_PUT,16,DESK_CLIP_DELAYED,NULL,0);
+        revfix_clip_offer(owner,DESK_CLIP_CLOSE,0,0,NULL,0);
+        with(DU_KEY_LCTRL,0x1e);assert(d.sh.text_editor);struct du_widget *w=&d.sh.text_editor->widgets[0];
+        char before[DU_TEXT_MAX];snprintf(before,sizeof(before),"%s",w->text);size_t cursor=w->cursor,anchor=w->anchor;
+        unsigned sent=fake_sent;
+        if(outcome==0 || outcome==6) {
+            tap(KEY_MENU);assert(d.sh.text_editor->popup && !(d.sh.text_editor->text_menu[3].flags&DU_ITEM_DISABLED));
+            assert(!desk_clip_local_status(&d));
+            /* The keyboard Paste mnemonic uses the same asynchronous route. */
+            if(outcome==0)tap(0x19);
+            else {
+                struct du_popup_box popup;assert(du_menu_popup(d.sh.text_editor,0,&popup));
+                left(popup.box.x+20,popup.box.y+3+3*DU_MENU_ITEM_H+DU_MENU_ITEM_H/2);
+            }
+        } else with(DU_KEY_LCTRL,0x2f);
+        assert(desk_clip_local_status(&d)==1 && !strcmp(w->text,before) && w->cursor==cursor && w->anchor==anchor);
+        assert(desk_clip_wake(&d,d.now_ns)==d.now_ns+10000000ull);
+        desk_flush(&d,owner);desk_clip_tick(&d);assert(revfix_render_seen(sent,1));
+        if(outcome==1) {d.now_ns+=DESK_CLIP_RENDER_NS;desk_clip_tick(&d);desk_shell_tick(&d);}
+        else if(outcome==2) {desk_drop_client(&d,owner);desk_clip_tick(&d);desk_shell_tick(&d);}
+        else if(outcome==3) {tap(0x2d);assert(!strcmp(w->text,"x"));}
+        else if(outcome==4) {desk_focus(&d,owner);}
+        else if(outcome==5) {if(rename)tap(DU_KEY_ESC);else desk_drop_client(&d,run);}
+        if(outcome!=1 && outcome!=2) {
+            sent=fake_sent;revfix_clip_offer(owner,DESK_CLIP_PUT,1,DESK_CLIP_RENDERED,"delayed text",13);
+            if(outcome==0 || outcome==6)assert(revfix_render_seen(sent,16));
+            uint8_t locale[4];desk_put32(locale,0x409);
+            revfix_clip_offer(owner,DESK_CLIP_PUT,16,DESK_CLIP_RENDERED,locale,4);
+            desk_shell_tick(&d);
+        }
+        if(outcome==0 || outcome==6) {
+            assert(!strcmp(w->text,"delayed text"));with(DU_KEY_LCTRL,0x2c);assert(!strcmp(w->text,before));
+        } else if(outcome==1 || outcome==2 || outcome==4) {
+            assert(!strcmp(w->text,before) && w->cursor==cursor && w->anchor==anchor);
+        } else if(outcome==3)assert(!strcmp(w->text,"x"));
+        if(outcome<5 || rename)assert(!d.sh.text_paste);
+        if(rename) {free(d.sh.folder);d.sh.folder=NULL;}
+        clean();
+    }
+    puts("PASS revfix 2 delayed Run/rename Paste renders source then locale, preserves failure selection and cancels stale targets");
+}
+static void revfix_paste_status(void)
+{
+    setup();desk_internal_open(&d,DESK_INTERNAL_RUN);
+    strcpy(d.sh.run_text,"selected");d.sh.run_length=8;d.sh.run->cursor=8;d.sh.run->select_all=1;
+    assert(!du_clip_open() && !du_clip_empty() && !du_clip_close());
+    with(DU_KEY_LCTRL,0x2f);with(DU_KEY_LCTRL,0x2f);
+    assert(!strcmp(d.sh.run_text,"selected")); /* repeated missing-format reads */
+    foreign_clip_text("published");assert(!du_clip_open());with(DU_KEY_LCTRL,0x2f);
+    assert(!strcmp(d.sh.run_text,"selected"));assert(!du_clip_close()); /* busy opener */
+    foreign_clip_text("");with(DU_KEY_LCTRL,0x2f);assert(!d.sh.run_text[0]);
+    with(DU_KEY_LCTRL,0x2c);assert(!strcmp(d.sh.run_text,"selected"));
+    clean();puts("PASS revfix 2 missing/busy clipboard preserves selection; valid empty text replaces it with Undo");
+}
+static void revfix_cases(void)
+{
+    const char *which=getenv("CIUKI_REVFIX_CASE");
+    if(!which || !strcmp(which,"1"))revfix_edit_lifetime();
+    if(!which || !strcmp(which,"2")) {revfix_delayed_paste();revfix_paste_status();}
+    if(!which || !strcmp(which,"5"))revfix_popup_shortcuts();
+    if(!which || !strcmp(which,"6"))revfix_menu_priority();
+    if(!which || !strcmp(which,"7"))revfix_shutdown_activation();
+    if(!which || !strcmp(which,"8"))revfix_shutdown_frame();
+}

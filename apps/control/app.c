@@ -65,6 +65,7 @@ static int preferences_page(int page);
 static int preferences_dirty(const struct cp_app *a);
 static void preferences_changed(struct cp_app *a);
 static void preferences_sync(struct cp_app *a);
+static void settings_refresh(struct cp_app *a);
 static void preferences_access_loaded(struct cp_app *a);
 static void preferences_midi_baseline(struct cp_app *a);
 static void preferences_sf_adopt(struct cp_app *a,const struct cp_sf_view *view);
@@ -114,6 +115,9 @@ static struct du_widget *slider(struct cp_app *a, int id, int x, int y, int w, i
 static void text(struct cp_app *a, int id, const char *s)
 { struct du_widget *w = du_get(a->ui, id); if (w && strcmp(w->text,s)) { du_set_text(w,s); du_invalidate(a->ui,w->box); } }
 static int load(struct cp_app *a,struct ciuki_settings *out);
+static void property_commands(struct cp_app *,int apply_id);
+static int load_for_save(struct cp_app *,struct ciuki_settings *);
+static int save_settings(struct cp_app *,const char *,size_t);
 #include "codecs_ui.inc"
 #include "datetime.inc"   /* G1: Date/Time Properties */
 static void changed(struct cp_app *a);
@@ -143,6 +147,16 @@ static void list_style(struct du_widget *w, const char *title);
 #include "hardware.inc"   /* G30: device actions, Add New Hardware, Performance, Hardware Profiles */
 
 /* ---- settings: merge the panel's keys into the file as it is now ---- */
+static void property_commands(struct cp_app *a,int apply_id)
+{
+    struct du_widget *ok=add(a,DU_BUTTON,CP_OK,CP_WIDTH-272,CP_HEIGHT-34,80,24,"OK");
+    ok->def=1; ok->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+    struct du_widget *cancel=du_get(a->ui,C_CLOSE);
+    if(cancel) { cancel->id=CP_CANCEL; cancel->box=(struct du_rect){CP_WIDTH-184,CP_HEIGHT-34,80,24}; du_set_text(cancel,_("Cancel")); }
+    else cancel=add(a,DU_BUTTON,CP_CANCEL,CP_WIDTH-184,CP_HEIGHT-34,80,24,_("Cancel"));
+    cancel->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+    add(a,DU_BUTTON,apply_id,CP_WIDTH-96,CP_HEIGHT-34,88,24,_("Apply"))->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+}
 static int load(struct cp_app *a, struct ciuki_settings *out)
 {
     static char buffer[CFG_TEXT_MAX]; size_t n = 0;
@@ -160,6 +174,24 @@ static int load(struct cp_app *a, struct ciuki_settings *out)
     if (!result) cfg_parse(out,buffer,n);
     if (!result) a->cfg_loaded=1;
     return 0;
+}
+/* All personal-file writers, including older explicit operations, participate
+ * in the same exclusion protocol as the staged preferences and Display. */
+static int load_for_save(struct cp_app *a,struct ciuki_settings *out)
+{
+    if(a->host.settings_begin && a->host.settings_begin(a->host.ctx,0)) {
+        text(a,C_STATUS,errno==EBUSY ? _("Waiting for settings to finish saving...") :
+            _("Settings could not be applied. Check access and free disk space, then choose Apply to retry.")); return -1;
+    }
+    if(!load(a,out)) return 0;
+    if(a->host.settings_end) a->host.settings_end(a->host.ctx);
+    return -1;
+}
+static int save_settings(struct cp_app *a,const char *text,size_t n)
+{
+    int result=!n || !a->host.save ? -1 : a->host.save(a->host.ctx,text,n);
+    if((result || !a->host.save_async) && a->host.settings_end) a->host.settings_end(a->host.ctx);
+    return result;
 }
 /* sec-user-04: a Standard user or Guest removes only programs installed in his
  * own profile; all-users entries stay visible, their Remove disabled with the
@@ -188,9 +220,12 @@ static int secure_pref_save(struct cp_app *a, const char *key, int value)
         a->display_dirty=1; return 0;
     }
     static struct ciuki_settings now; static char out[CFG_TEXT_MAX];
-    if (load(a,&now) || desk_secure_store(now.extra,sizeof(now.extra),key,value)) return -1;
+    if (load_for_save(a,&now)) return -1;
+    if(desk_secure_store(now.extra,sizeof(now.extra),key,value)) {
+        if(a->host.settings_end) a->host.settings_end(a->host.ctx); return -1;
+    }
     size_t n=cfg_format(&now,out,sizeof(out));
-    if (!n || !a->host.save || a->host.save(a->host.ctx,out,n)) return -1;
+    if (save_settings(a,out,n)) return -1;
     a->cfg_loaded=1;
     if (!strcmp(key,DESK_SECURE_SAVER)) (void)desk_secure_store(a->cfg.extra,sizeof(a->cfg.extra),key,value);
     if (a->host.apply) (void)a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0);
@@ -217,7 +252,7 @@ static void changed(struct cp_app *a)
     if(a->preferences) { preferences_changed(a); return; }
     if(a->page==CP_DATETIME) { text(a,C_STATUS,_("Choose Apply to save, or Cancel to discard changes.")); dt_sync(a); return; }
     static struct ciuki_settings now;
-    if (load(a,&now)) return; /* never merge against a failed/partial read */
+    if (load_for_save(a,&now)) return; /* never merge against a failed/partial read */
     if (a->page==CP_MOUSE) { now.mouse_speed=a->cfg.mouse_speed; now.mouse_spi_speed=a->cfg.mouse_spi_speed; now.double_click_ms=a->cfg.double_click_ms;
         now.touchpad_tapping=a->cfg.touchpad_tapping; now.touchpad_scrolling=a->cfg.touchpad_scrolling;
         now.mouse_swap=a->cfg.mouse_swap; now.mouse_trails=a->cfg.mouse_trails;
@@ -258,7 +293,7 @@ static void changed(struct cp_app *a)
     }
     static char out[CFG_TEXT_MAX];
     size_t n = cfg_format(&now, out, sizeof(out));
-    if (!n || !a->host.save || a->host.save(a->host.ctx, out, n)) { text(a, C_STATUS, _("The settings could not be saved.")); return; }
+    if (save_settings(a,out,n)) { text(a, C_STATUS, _("The settings could not be saved.")); return; }
     a->cfg_loaded=1;
     if(a->page==CP_KEYBOARD) {
         a->cfg=now;
@@ -319,21 +354,41 @@ int cp_display_store(struct cp_app *a)
         snprintf(a->status,sizeof(a->status),_("A desktop Web item has an invalid URL."));return -EINVAL;
     }
     static struct ciuki_settings current; static char out[CFG_TEXT_MAX];
-    if (load(a,&current)) return -1;
+    if(a->host.settings_begin && a->host.settings_begin(a->host.ctx,0)) {
+        text(a,C_STATUS,errno==EBUSY ? _("Waiting for settings to finish saving...") :
+            _("Settings could not be applied. Check access and free disk space, then choose Apply to retry.")); return -1;
+    }
+    if (load(a,&current)) { if(a->host.settings_end) a->host.settings_end(a->host.ctx); return -1; }
     /* Preserve fields changed by another open applet since this one opened. */
 #define DISPLAY(field) do { if(memcmp(&a->cfg.field,&a->display_original.field,sizeof(a->cfg.field))) \
     memcpy(&current.field,&a->cfg.field,sizeof(a->cfg.field)); } while(0)
     DISPLAY(web_enabled); DISPLAY(web_revision); DISPLAY(web);
     DISPLAY(desktop_theme_name); DISPLAY(desktop_themes); DISPLAY(pointer_scheme);
-    DISPLAY(pointer_name); DISPLAY(pointer_file); DISPLAY(document_icon); DISPLAY(recycle_icon);
-    DISPLAY(appearance); DISPLAY(appearance_set); DISPLAY(scheme); DISPLAY(schemes);
+    DISPLAY(pointer_name);
+    for(unsigned k=0;k<CFG_POINTER_ROLES;k++) { DISPLAY(pointer_file[k]); }
+    DISPLAY(document_icon); DISPLAY(recycle_icon);
+    DISPLAY(appearance.dpi);
+    unsigned effects=a->cfg.appearance.effects^a->display_original.appearance.effects;
+    current.appearance.effects=(current.appearance.effects&~effects)|(a->cfg.appearance.effects&effects);
+    for(unsigned k=0;k<AP_ITEMS;k++) {
+        DISPLAY(appearance.item[k].colour); DISPLAY(appearance.item[k].gradient); DISPLAY(appearance.item[k].text);
+        DISPLAY(appearance.item[k].size); DISPLAY(appearance.item[k].font); DISPLAY(appearance.item[k].points);
+        unsigned style=a->cfg.appearance.item[k].style^a->display_original.appearance.item[k].style;
+        current.appearance.item[k].style=(current.appearance.item[k].style&~style)|(a->cfg.appearance.item[k].style&style);
+    }
+    for(unsigned k=0;k<AP_EDGES;k++) { DISPLAY(appearance.edge[k]); }
+    for(unsigned k=0;k<AP_DIMENSIONS;k++) { DISPLAY(appearance.dimension[k]); }
+    DISPLAY(appearance_set); DISPLAY(scheme);
+    for(unsigned k=0;k<AP_SCHEMES;k++) { DISPLAY(schemes[k]); }
     DISPLAY(theme); DISPLAY(wallpaper); DISPLAY(wallpaper_mode); DISPLAY(wallpaper_pattern); DISPLAY(desktop_color);
     DISPLAY(saver_enabled); DISPLAY(saver_seconds); DISPLAY(saver_kind); DISPLAY(desktop_icons);
     DISPLAY(display_mode); DISPLAY(display_refresh); DISPLAY(icon_spacing_x); DISPLAY(icon_spacing_y); DISPLAY(icon_font);
 #undef DISPLAY
     int secure=desk_secure_pref(a->cfg.extra,DESK_SECURE_SAVER);
     if(secure!=desk_secure_pref(a->display_original.extra,DESK_SECURE_SAVER) &&
-        desk_secure_store(current.extra,sizeof(current.extra),DESK_SECURE_SAVER,secure)) return -ENOSPC;
+        desk_secure_store(current.extra,sizeof(current.extra),DESK_SECURE_SAVER,secure)) {
+        if(a->host.settings_end) a->host.settings_end(a->host.ctx); return -ENOSPC;
+    }
     /* fx-settings-save: Apply writes everything it can. A theme's sound
      * scheme that cannot be saved no longer stops its wallpaper, colours,
      * pointers, saver and icons (desktop.cfg) from being saved; the failure
@@ -356,6 +411,7 @@ int cp_display_store(struct cp_app *a)
             if(restore) (void)a->host.save_sounds(a->host.ctx,a->sound_text,restore);
             if(a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_SOUND_RELOAD,0,0);
         }
+        if(a->host.settings_end) a->host.settings_end(a->host.ctx);
         text(a, C_STATUS, _("Display settings could not be saved.")); return -1;
     }
     if(sounds_saved && a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_SOUND_RELOAD,0,0);
@@ -365,6 +421,7 @@ int cp_display_store(struct cp_app *a)
     if(a->cfg.appearance_set) desk_appearance_apply(&a->cfg.appearance);
     a->display_preview = 1; a->display_dirty = 0;
     a->display_write = a->host.save_async;
+    if(!a->display_write && a->host.settings_end) a->host.settings_end(a->host.ctx);
     if (a->host.apply) a->host.apply(a->host.ctx, DESK_SETTINGS_RELOAD, 0, 0);
     if (a->display_write) text(a, C_STATUS, _("Saving display settings..."));
     else {
@@ -481,7 +538,7 @@ void cp_settings_saved(struct cp_app *a, int error)
     if (a->regional_saving) {
         a->regional_saving=0;
         if (!error && a->regional_accept) a->quit=1;
-        if (!error) { a->cfg.regional=a->regional_edit; a->regional_language_saved=a->regional_language; }
+        if (!error) { a->cfg.regional=a->regional_edit=a->regional_pending; a->regional_language_saved=a->regional_language; }
         if(error) a->close_pending=a->navigation_pending=0;
         a->regional_accept=0;
     }
@@ -507,7 +564,8 @@ void cp_settings_saved(struct cp_app *a, int error)
             du_message(a->ui,D_INFO,_("Settings not saved"),body,DU_DLG_ICON_ERROR,NULL,0,0,0);
         if (error==EISDIR) a->settings_directory_reported=1;
     } else {
-        text(a,C_STATUS,_("Settings saved and applied."));
+        text(a,C_STATUS,(a->preferences ? a->preferences->reload_error : a->settings_reload_error) ?
+            _("Settings saved. Choose Apply to retry updating the desktop.") : _("Settings saved and applied."));
     }
     cp_display_sync(a);
     preferences_sync(a);
@@ -896,6 +954,7 @@ static void pointer_browse_poll(struct cp_app *a)
  * heartbeat, so adoption must never depend on cp_tick. */
 void cp_jobs_poll(struct cp_app *a)
 {
+    settings_refresh(a);
     /* Every caller, including cp_tick, must preserve modal/capture ownership. */
     if (a->ui->capture>=0 || a->ui->dialog.kind) return;
     if (a->device_refresh_pending) cp_device_refresh(a);
@@ -2821,10 +2880,7 @@ static void build(struct cp_app *a)
         fit(add(a, DU_BUTTON, C_BACK, 12, CP_HEIGHT - 34, 110, 24, _("Control Panel")))->anchors = DU_ANCHOR_BOTTOM;
     }
     if (a->page == CP_DISPLAY || a->preferences) {
-        add(a,DU_BUTTON,CP_OK,CP_WIDTH-272,CP_HEIGHT-34,80,24,"OK")->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
-        du_get(u,CP_OK)->def=1;
-        add(a,DU_BUTTON,CP_CANCEL,CP_WIDTH-184,CP_HEIGHT-34,80,24,_("Cancel"))->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
-        add(a,DU_BUTTON,CP_APPLY,CP_WIDTH-96,CP_HEIGHT-34,88,24,_("Apply"))->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+        property_commands(a,CP_APPLY);
     } else if (a->page != CP_HOME) add(a, DU_BUTTON, C_CLOSE, CP_WIDTH - 88, CP_HEIGHT - 34, 80, 24, _("Close"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
     if (a->page == CP_HOME) add(a, DU_STATUS, C_STATUS, 0, CP_HEIGHT - 20, CP_WIDTH, 20, a->status)->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
     else add(a, DU_LABEL, C_STATUS, 12, CP_HEIGHT - 62, 476, 16, a->status)->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
@@ -3108,6 +3164,9 @@ static void build(struct cp_app *a)
     }
     } else if (a->page == CP_SOUNDS) {
     /* Sounds */
+    /* cp_attach selects the skin, clearing its appearance. Measure these
+     * lists with the saved UI font on the first open, too. */
+    if (!desk_appearance_active && a->cfg.appearance_set) desk_appearance_apply(&a->cfg.appearance);
     add(a, DU_LABEL, C_VOL_L, 24, 36, 180, 14, _("Master &volume:"));
     slider(a, C_VOL, 24, 54, 160, 100, 10);
     add(a, DU_LABEL, C_VOL_V, 194, 60, 48, 17, "");
@@ -3121,9 +3180,9 @@ static void build(struct cp_app *a)
     int count=a->host.sound_schemes ? a->host.sound_schemes(a->host.ctx,a->sound_names,SOUND_SCHEMES_MAX) : 0;
     a->sound_name_count=count>=0 && count<=(int)SOUND_SCHEMES_MAX ? (unsigned)count : 0;
     for (unsigned k=0;k<a->sound_name_count;k++) a->scheme_items[k+3].text[0]=a->sound_names[k];
-    /* fx-w98ui: both lists show whole rows (2 + 18 header + n x 17 + 2), no half-cut last row. */
+    /* Fit whole rows using the active font, including Windows Standard TTF. */
     w = add(a,DU_LISTVIEW,C_SCHEME,24,120,270,56,""); w->items = a->scheme_items; w->count = 3+a->sound_name_count;
-    list_style(w,_("Sound scheme"));
+    list_style(w,_("Sound scheme")); w->box.h-=du_list_body(w).h%DU_ROW;
     add(a,DU_BUTTON,C_SCHEME_SAVE,306,124,82,24,_("Save As..."));
     add(a,DU_BUTTON,C_SCHEME_DELETE,396,124,80,24,_("Delete"));
     for (unsigned k = 0; k < SOUND_EVENTS; k++) {
@@ -3131,6 +3190,7 @@ static void build(struct cp_app *a)
     }
     w = add(a,DU_LISTVIEW,C_SOUND_LIST,24,182,452,90,""); w->items = a->sound_items; w->count = SOUND_EVENTS;
     list_style(w,_("Event")); w->column_count = 2;
+    w->box.h-=du_list_body(w).h%DU_ROW;
     w->columns[0] = (struct du_column){_("Event"),170,0}; w->columns[1] = (struct du_column){_("Assigned sound"),258,0};
     {   /* fx-l10nfit: the event names decide the first column (16 px icon, 30 px of chrome). */
         int need=du_list_text_width(w,0)+30;
@@ -3283,6 +3343,7 @@ void cp_open(struct cp_app *a, int page)
     if (a->setup_busy) { text(a,C_STATUS,_("Waiting for component changes to finish...")); return; }
     if (a->regional_saving) { text(a,C_STATUS,_("Waiting for regional settings to finish saving...")); return; }
     if(page!=a->page) {
+        a->settings_reload_error=0;
         preferences_discard(a);
         if(preferences_page(page)) load(a,&a->cfg);
     }
@@ -3371,11 +3432,11 @@ int cp_wallpaper_set(struct cp_app *a, const char *path)
 {
     if (!a || !path || !wallpaper_path(path) || strlen(path)>=sizeof(a->cfg.wallpaper)) return -EINVAL;
     static struct ciuki_settings current; static char out[CFG_TEXT_MAX];
-    if (load(a,&current)) return -EIO;
+    if (load_for_save(a,&current)) return -EIO;
     snprintf(current.wallpaper,sizeof(current.wallpaper),"%s",path);
     current.wallpaper_mode=a->cfg.wallpaper_mode;
     size_t n=cfg_format(&current,out,sizeof(out));
-    if (!n || !a->host.save || a->host.save(a->host.ctx,out,n)) {
+    if (save_settings(a,out,n)) {
         text(a,C_STATUS,_("The wallpaper could not be saved."));return -EIO;
     }
     snprintf(a->cfg.wallpaper,sizeof(a->cfg.wallpaper),"%s",path);
@@ -3413,6 +3474,72 @@ int cp_attach(struct cp_app *a, struct du_ui *u, int page)
     return 0;
 }
 void cp_detach(struct cp_app *a) { accounts_wipe(a); certificates_secret_clear(a); ratings_close(a); cp_job_finish(&a->pointer_job); preferences_discard(a); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }
+
+/* WM_SETTINGCHANGE equivalent: one pending refresh, adopted only when the
+ * sheet is safe to rebuild. A broadcast must never discard a local draft. */
+void cp_settings_changed(struct cp_app *a)
+{
+    a->settings_refresh_pending=1;
+}
+static void settings_refresh(struct cp_app *a)
+{
+    if(!a->settings_refresh_pending || a->building || !a->ui || a->ui->capture>=0 || a->ui->dialog.kind ||
+       a->ui->popup_count || a->ui->combo_open || a->quit || a->close_pending || a->navigation_pending ||
+       a->display_write || a->mode_state || a->regional_saving || a->dt_saving || a->network_saving ||
+       (a->preferences && a->preferences->writing) || preferences_dirty(a) ||
+       (a->page==CP_DISPLAY && (a->display_dirty || a->display_preview ||
+        (cp_display_selected_mode(a) && cp_display_selected_mode(a)!=a->display_original_mode))) ||
+       (a->page==CP_REGIONAL && regional_dirty(a)) ||
+       (a->page==CP_DATETIME && dt_dirty(a)) ||
+       (a->page==CP_INTERNET && internet_dirty(a)) ||
+       (a->page==CP_NETWORK && network_dirty(a)) ||
+       a->game_open || a->user_busy || a->account_busy || a->setup_busy || a->remove_busy ||
+       a->menu_busy || a->sf_busy || a->network_busy || a->pointer_job.started || a->codec_busy ||
+       a->dun_busy || a->np_busy || a->mm_busy || a->provider_busy || a->cert_busy ||
+       a->game_busy || a->joystick_busy || a->joystick_save_pending || a->joystick_calibrating) return;
+    /* Task pages own their drafts and explicit operations. A desktop.cfg
+     * broadcast only changes the toolkit theme there, not their inventory. */
+    static struct ciuki_settings current;
+    if(load(a,&current)) return; /* retain the notification for a later retry */
+    static struct cp_internet_options internet_current;
+    if(a->page==CP_INTERNET && a->host.internet_load && a->host.internet_load(a->host.ctx,&internet_current)) return;
+    a->settings_refresh_pending=0;
+    a->cfg=current;
+    if(a->page==CP_INTERNET && a->host.internet_load) a->internet=a->internet_original=internet_current;
+    if(a->page==CP_NETWORK) a->network_loaded=0;
+    if(a->page==CP_MULTIMEDIA && a->sf_active) sf_submit(a,CP_SF_CATALOG,NULL);
+    if(a->preferences) {
+        if(a->page==CP_POWER) {
+            (void)pp_load(&a->pw_cfg,current.extra); pw_machine_load(a);
+            a->secure_resume=desk_secure_pref(current.extra,DESK_SECURE_RESUME);
+        }
+        if(a->page==CP_SOUNDS) {
+            if(a->host.load_sounds) { size_t n=0;
+                if(!a->host.load_sounds(a->host.ctx,a->sound_text,sizeof(a->sound_text),&n))
+                    (void)sound_parse(&a->sounds,a->sound_text,n);
+            }
+            if(a->host.mixer) a->mixer_ok=!a->host.mixer(a->host.ctx,&a->volume,&a->muted);
+        }
+        a->access_loaded=current.access;
+        preferences_snapshot(a);
+    }
+    if(a->page==CP_REGIONAL) {
+        a->regional_edit=current.regional;
+        int language=cim_cfg_language(current.extra,strlen(current.extra));
+        a->regional_language=a->regional_language_saved=language>=0 ? language : ciuki_intl_language();
+    }
+    if(a->page==CP_DATETIME) { a->dt_clock_24h_saved=current.clock_24h; a->dt_clock_seconds_saved=current.clock_seconds; }
+    if(a->page==CP_DISPLAY) {
+        a->display_original=current; a->preview_valid=0;
+        a->display_original_sounds=a->sounds;
+    }
+    du_theme_use(a->ui,cfg_effective_theme(&current));
+    if(current.appearance_set) desk_appearance_apply(&current.appearance);
+    /* Task pages contain typed names/passwords and action selections. Only
+     * settings sheets are reconstructed, retaining their current tab. */
+    if(a->preferences || a->page==CP_DISPLAY || a->page==CP_REGIONAL || a->page==CP_DATETIME || a->page==CP_INTERNET || a->page==CP_NETWORK) build(a);
+    else a->ui->dirty=1;
+}
 
 void cp_device_refresh(struct cp_app *a)
 {

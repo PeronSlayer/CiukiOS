@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "owner_internal.h"
 #include "native_plan.h"
+#include "native_executor.h"
 #include "native_layout_names.h"
+#include "../../../apps/accounts/account_rules.h"
 #include "vfs.h"
 #pragma weak native_layout_views
 
@@ -90,15 +92,11 @@ static int no_pending_account(struct layout_roots *w)
 }
 static bool login_valid(const uint8_t *p)
 {
-    if(!p[0] || !opadded(p,32)) return false;
-    for(unsigned i=0;p[i];i++) if(!((p[i]>='a' && p[i]<='z') || (p[i]>='A' && p[i]<='Z') ||
-        (p[i]>='0' && p[i]<='9') || p[i]=='_' || p[i]=='-')) return false;
-    return true;
+    return opadded(p,32) && acct_rule_name_stored((const char *)p);
 }
 static bool login_same(const uint8_t *p,const char *name)
 {
-    char a[64]={0},b[64]={0}; memcpy(a,p,32); memcpy(b,name,strlen(name)+1);
-    return nl_name_fold_equal(a,b);
+    return acct_rule_name_equal((const char *)p,name);
 }
 static bool picture_valid(const uint8_t *p)
 {
@@ -243,6 +241,17 @@ static int candidate(struct layout_roots *w,const struct nl_plan_account *rows,u
     struct fat_entry entry; int e=physical_stat(w,path,&entry);
     return !e?1:e==-ENOENT || e==-FS_ENOTDIR?0:e;
 }
+int native_layout_generations(struct vfs_table *t,uint64_t *accounts,uint64_t *owners)
+{
+    if(!accounts || !owners) return -EINVAL;
+    *accounts=*owners=0;
+    struct layout_roots *w=oalloc(sizeof(*w)); if(!w) return -ENOMEM;
+    int e=roots_open(w,t,false);
+    if(e==-ENOENT) e=roots_open(w,t,true);
+    if(!e) e=account_set(w);
+    if(!e) { *accounts=ow64(w->account+16); *owners=w->store.generation; }
+    owner_close(&w->store); ofree(w,sizeof(*w)); return e;
+}
 int native_layout_accounts(struct vfs_table *t,struct nl_plan_account *rows,unsigned capacity,unsigned *count)
 {
     if(!count || (capacity && !rows)) return -EINVAL;
@@ -269,8 +278,21 @@ int native_layout_accounts(struct vfs_table *t,struct nl_plan_account *rows,unsi
         size_t length=strlen(login); static const char base[]="/CiukiOS/Users/";
         if(length>31) { e=-EINVAL; break; }
         memcpy(out->new_root,base,sizeof(base)-1); memcpy(out->new_root+sizeof(base)-1,login,length+1);
-        int occupied=r->retired || !nl_name_native_root(out->new_root)?1:candidate(w,rows,i,out->new_root);
-        if(occupied>0) { suffix(out->new_root+sizeof(base)-1+length,out->uid); occupied=candidate(w,rows,i,out->new_root); }
+        bool spelled=false; int occupied=1;
+        for(unsigned fallback=0;fallback<3 && occupied>0;fallback++) {
+            if(fallback==2 && spelled) break; /* occupied valid suffix: never choose another root */
+            if(fallback==1) suffix(out->new_root+sizeof(base)-1+length,out->uid);
+            else if(fallback==2) {
+                /* Match acct_profile_root: a login with non-ASCII bytes
+                 * cannot use even the suffixed spelling. Keep the login in
+                 * ACCOUNT and bind its profile to u<eight-hex-uid>. */
+                memset(out->new_root,0,sizeof(out->new_root)); memcpy(out->new_root,base,sizeof(base)-1);
+                suffix(out->new_root+sizeof(base)-1,out->uid); out->new_root[sizeof(base)-1]='u';
+            }
+            bool valid=nl_name_native_root(out->new_root);
+            if(fallback==1) spelled=valid;
+            occupied=!valid || (!fallback && r->retired)?1:candidate(w,rows,i,out->new_root);
+        }
         if(occupied) e=occupied<0?occupied:-EEXIST;
     }
     if(!e) *count=total;

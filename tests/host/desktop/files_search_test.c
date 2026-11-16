@@ -104,6 +104,9 @@ static void model_tests(void)
     struct fm_model *m=calloc(1,sizeof(*m)); assert(m); fm_init(m,&fake_vfs);
     struct fm_search_query *q=calloc(1,sizeof(*q)); assert(q); strcpy(q->look_in,"C:\\");
     q->recursive=1; strcpy(q->named,"*.TXT"); assert(!fm_search(m,q) && m->count==4 && !m->search_incomplete);
+    int alias=fake_create("/one/view",FM_DIR); fake_nodes[alias].meta.attributes=FM_ATTR_VIEW;
+    fake_file("/one/view/duplicate.txt",10,'v');
+    assert(!fm_search(m,q) && m->count==4 && !m->search_incomplete);
     /* G6 attributes govern result visibility and traversal, with metadata retained. */
     fake_nodes[fake_lookup("/one/same.txt")].meta.attributes=2;
     fake_nodes[fake_lookup("/one/sub")].meta.attributes=4;

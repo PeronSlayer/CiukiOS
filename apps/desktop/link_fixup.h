@@ -20,6 +20,7 @@
  * components, case-insensitive, '/' and '\\' equivalent. */
 #ifndef CIUKI_LINK_FIXUP_H
 #define CIUKI_LINK_FIXUP_H
+#include "../../sdk/private/namespace_walk.h"
 #include "shell_link.h"
 #include <dirent.h>
 #include <errno.h>
@@ -221,6 +222,7 @@ static inline int nl_fix_tree(const struct nl_fix_map *map,unsigned count,const 
     while(!error) {
         errno=0;entry=readdir(dir);
         if(!entry) { if(errno) error=-errno;break; }
+        if(ciuki_walk_entry_view(entry)) continue;
         const char *name=entry->d_name; size_t n=strlen(name);
         if(!strcmp(name,".") || !strcmp(name,"..")) continue;
         int w=snprintf(child,1024,"%s/%s",directory,name);

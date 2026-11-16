@@ -452,7 +452,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->width=desk_get32(b+20); p->height=desk_get32(b+24); p->scale=desk_get32(b+28);
         p->count=desk_get32(b+32);
         if (p->count>DESK_TITLE_MAX || (n!=36+p->count && n!=44+p->count) || !desk_utf8_valid(b+36,p->count) ||
-            (p->style&~DESK_V3_STYLES) || (p->style&3)>DESK_V3_TOOL ||
+            (p->style&~(DESK_V3_STYLES|DESK_OWNED_NOACTIVATE)) || (p->style&3)>DESK_V3_TOOL ||
+            ((p->style&DESK_OWNED_NOACTIVATE) && (!p->owner || (p->style&3)!=DESK_V3_POPUP ||
+                (p->style&(DESK_V3_MODAL|DESK_V3_DESKTOP)))) ||
             ((p->style&DESK_V3_DESKTOP) && ((p->style&3)!=DESK_V3_POPUP || (p->style&(DESK_V3_TOPMOST|DESK_V3_MODAL)))) ||
             ((p->style&DESK_V3_POPUP_BITS) && ((p->style&3)!=DESK_V3_POPUP || (p->style&DESK_V3_DESKTOP))) ||
             (!!p->owner != !!p->owner_generation) || ((p->style&DESK_V3_MODAL) && !p->owner)) return 0;
@@ -462,12 +464,20 @@ static int v3_parse(const struct ciuki_message *m, int client,
             if (p->flags>3) return 0;
         }
         memcpy(p->title,b+36,p->count); fd=1; expected=n; break;
+    case DESK_V3_TRACK_OUTLINE:
+        if (!client || n!=20) return 0;
+        p->flags=desk_get32(b);p->x=(int32_t)desk_get32(b+4);p->y=(int32_t)desk_get32(b+8);
+        p->width=desk_get32(b+12);p->height=desk_get32(b+16);
+        if(p->flags>1 || p->x < -8192 || p->x>8192 || p->y < -8192 || p->y>8192 ||
+           !p->width || p->width>8192 || !p->height || p->height>8192)return 0;
+        expected=20;break;
     case DESK_V3_PLACE:
         if (!client || n!=28) return 0;
         p->x=(int32_t)desk_get32(b); p->y=(int32_t)desk_get32(b+4);
         p->width=desk_get32(b+8); p->height=desk_get32(b+12); p->scale=desk_get32(b+16);
         p->flags=desk_get32(b+20); p->style=desk_get32(b+24);
-        if (p->flags>3 || (p->style&~DESK_V3_STYLES) || (p->style&3)>DESK_V3_TOOL ||
+        if (((p->style&DESK_OWNED_NOACTIVATE) && ((p->style&3)!=DESK_V3_POPUP ||
+                (p->style&(DESK_V3_MODAL|DESK_V3_DESKTOP)))) || p->flags>3 || (p->style&~(DESK_V3_STYLES|DESK_OWNED_NOACTIVATE)) || (p->style&3)>DESK_V3_TOOL ||
             ((p->style&DESK_V3_DESKTOP) && ((p->style&3)!=DESK_V3_POPUP || (p->style&(DESK_V3_TOPMOST|DESK_V3_MODAL)))) ||
             ((p->style&DESK_V3_POPUP_BITS) && ((p->style&3)!=DESK_V3_POPUP || (p->style&DESK_V3_DESKTOP)))) return 0;
         expected=28; break;
@@ -609,7 +619,8 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->width=desk_get32(b); p->height=desk_get32(b+4); p->scale=desk_get32(b+8); p->serial=desk_get32(b+12);
         p->x=(int32_t)desk_get32(b+16); p->y=(int32_t)desk_get32(b+20);
         p->flags=desk_get32(b+24); p->style=desk_get32(b+28);
-        if (!p->serial || p->flags>3 || (p->style&~DESK_V3_STYLES) || (p->style&3)>DESK_V3_TOOL ||
+        if (((p->style&DESK_OWNED_NOACTIVATE) && ((p->style&3)!=DESK_V3_POPUP ||
+                (p->style&(DESK_V3_MODAL|DESK_V3_DESKTOP)))) || !p->serial || p->flags>3 || (p->style&~(DESK_V3_STYLES|DESK_OWNED_NOACTIVATE)) || (p->style&3)>DESK_V3_TOOL ||
             ((p->style&DESK_V3_DESKTOP) && ((p->style&3)!=DESK_V3_POPUP || (p->style&(DESK_V3_TOPMOST|DESK_V3_MODAL)))) ||
             ((p->style&DESK_V3_POPUP_BITS) && ((p->style&3)!=DESK_V3_POPUP || (p->style&DESK_V3_DESKTOP)))) return 0;
         expected=32; break;

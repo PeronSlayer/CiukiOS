@@ -50,7 +50,7 @@ enum {
     D_DELETE = 200, D_REPLACE, D_ERROR, D_PROPERTIES, D_INFO, D_PROGRESS, D_CANCEL_JOB, D_BIN_PURGE, D_BIN_EMPTY, D_BIN_PROPS, D_BIN_ITEM, D_INSERT, D_FIND = 228,
     D_FAVORITE = 230,   /* fx-bc-fm1 Add Favorite */
     D_CUSTOMIZE = 238, D_CUSTOMIZE_BROWSE = 239,   /* fx-explorer: Customize this Folder and its picture browser */
-    D_RETRY = 260, D_RETRY_OPERATION,
+    D_RETRY = 260, D_RETRY_OPERATION, D_DOS_VERSIONS,
     C_GO_DOCUMENTS = 300, C_GO_GAMES, C_GO_CONTROL, C_GO_DESKTOP, C_MUSIC, C_GO_RECYCLE, C_RESTORE, C_EMPTY_BIN, C_BIN_PROPS, C_DELETE_NOW,
     C_OPTIONS = 310, C_ATTRIBUTES = 311,
     C_CLEANUP = 312, C_FORMAT = 313, C_COPY_DISK = 314, C_BACKUP = 315, C_DEFRAG = 316, C_CONVERT = 317, C_AUTOPLAY = 318, C_SHARING = 319,
@@ -84,7 +84,7 @@ enum { FAV_ITEM_BASE=0x10000, FAV_ITEM_SPAN=0x1000, FAV_MORE_INDEX=0xfff };
 
 #include "object_summary.h"
 #include "../libdeskui/internal.h"
-enum scan_kind { SCAN_NAVIGATE, SCAN_REFRESH, SCAN_HISTORY, SCAN_TREE, SCAN_MEDIA, SCAN_OPEN, SCAN_SEARCH, SCAN_COMPLETE, SCAN_PREFS, SCAN_ADDRESS, SCAN_FAVORITES, SCAN_FAVORITE_OPEN, SCAN_NETWORK, SCAN_TYPES, SCAN_DOS_UPDATE };
+enum scan_kind { SCAN_NAVIGATE, SCAN_REFRESH, SCAN_HISTORY, SCAN_TREE, SCAN_MEDIA, SCAN_OPEN, SCAN_SEARCH, SCAN_COMPLETE, SCAN_PREFS, SCAN_ADDRESS, SCAN_FAVORITES, SCAN_FAVORITE_OPEN, SCAN_NETWORK, SCAN_TYPES, SCAN_DOS_UPDATE, SCAN_DOS_VERSIONS, SCAN_DOS_RESTORE };
 static void network_dialog(struct files_app *,int);
 static void folder_options_changed(struct files_app *,const struct du_event *);
 static int folder_options_accept(struct files_app *,int);
@@ -122,6 +122,7 @@ struct files_worker {
     int stopping, busy;
 };
 static int scan_submit(struct files_app *, enum scan_kind, const char *, int);
+static void dos_versions_dialog(struct files_app *);
 static int types_read(struct files_scan *);
 static void types_free(struct files_type_catalog *);
 static void types_publish(struct files_app *,struct files_scan *);
@@ -2137,6 +2138,16 @@ static void *scan_run(void *arg)
         else if (s->kind==SCAN_PREFS) { /* storage-only request */ }
         else if (s->kind==SCAN_TYPES) s->error=types_read(s);
         else if (s->kind==SCAN_DOS_UPDATE) s->error=a->dos_update ? a->dos_update(a->property_game) : -ENOSYS;
+        else if (s->kind==SCAN_DOS_RESTORE) s->error=a->dos_version ? a->dos_version(CIUKI_DOSVM_SAVE_RESTORE,&a->dos_version_selected) : -ENOSYS;
+        else if (s->kind==SCAN_DOS_VERSIONS) {
+            a->dos_version_count=0;
+            while (!s->error && a->dos_version_count<16) {
+                struct ciuki_dosvm_save_version v={.version=1,.size=sizeof(v),.game=a->property_game,.cursor=a->dos_version_cursor};
+                s->error=a->dos_version ? a->dos_version(CIUKI_DOSVM_SAVE_VERSIONS,&v) : -ENOSYS;
+                if (s->error || !v.archive[0]) break;
+                a->dos_versions[a->dos_version_count++]=v; a->dos_version_cursor=v.cursor;
+            }
+        }
         else if(s->kind==SCAN_NETWORK) s->error=a->network_action?a->network_action(&a->network):-ENOSYS;
         else if (s->kind==SCAN_FAVORITES || s->kind==SCAN_FAVORITE_OPEN) s->error=favorites_work(s);
         else if (s->kind == SCAN_SEARCH) s->error = fm_search(&a->model, &a->find_edit);
@@ -2270,6 +2281,8 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     struct files_app *b = &s->state;
     b->network_action=a->network_action;
     b->dos_update=a->dos_update; b->property_game=a->property_game;
+    b->dos_version=a->dos_version; b->dos_version_cursor=a->dos_version_cursor;
+    b->dos_version_selected=a->dos_version_selected;
     if(kind==SCAN_NETWORK)b->network=a->network;
     b->tree_incomplete=a->tree_incomplete;
     b->tree_epoch=a->tree_epoch; b->tree_state_count=a->tree_state_count;
@@ -2343,7 +2356,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     a->tree_dirty = 0; a->tree_scanning=kind==SCAN_TREE;
     a->reading = 1;
     a->find_running = kind == SCAN_SEARCH || (kind == SCAN_REFRESH && a->model.searching);
-    if (kind == SCAN_NAVIGATE || kind == SCAN_HISTORY || kind == SCAN_REFRESH || kind == SCAN_SEARCH || kind==SCAN_ADDRESS || kind==SCAN_NETWORK || kind==SCAN_DOS_UPDATE) {
+    if (kind == SCAN_NAVIGATE || kind == SCAN_HISTORY || kind == SCAN_REFRESH || kind == SCAN_SEARCH || kind==SCAN_ADDRESS || kind==SCAN_NETWORK || kind==SCAN_DOS_UPDATE || kind==SCAN_DOS_VERSIONS || kind==SCAN_DOS_RESTORE) {
         a->loading = 1;
         snprintf(a->loading_path, sizeof(a->loading_path), "%s", (kind == SCAN_REFRESH || kind == SCAN_SEARCH) ? a->model.path : s->target);
         if (kind == SCAN_HISTORY) {
@@ -2429,6 +2442,19 @@ static void scan_poll(struct files_app *a)
     a->reading = a->find_running = a->tree_scanning = 0;
     du_timer_stop(a->ui, T_BROWSER);
     if (s->kind==SCAN_TYPES) { types_publish(a,s); scan_free(s); navigation_flush(a); return; }
+    if (s->kind==SCAN_DOS_VERSIONS || s->kind==SCAN_DOS_RESTORE) {
+        a->loading=0; a->dos_updating=0;
+        if (s->error) error_box(a,_("Previous versions"),
+            s->error==-EBUSY || s->error==-EACCES ? _("Close all DOS windows before restoring a previous version.") :
+            _("The previous version could not be opened or restored. Your DOS data has been kept."),s->error);
+        else if (s->kind==SCAN_DOS_RESTORE)
+            du_message(a->ui,D_INFO,_("Previous versions"),_("The selected version has been restored. The displaced DOS data is kept as a previous version."),DU_DLG_ICON_INFO,NULL,0,0,0);
+        else {
+            a->dos_version_count=b->dos_version_count; a->dos_version_cursor=b->dos_version_cursor;
+            memcpy(a->dos_versions,b->dos_versions,sizeof(a->dos_versions)); dos_versions_dialog(a);
+        }
+        files_update(a); scan_free(s); navigation_flush(a); return;
+    }
     if (s->kind==SCAN_DOS_UPDATE) {
         a->loading=0; a->dos_updating=0;
         if (s->error) error_box(a,_("Update CiukiDOS"),
@@ -4349,7 +4375,10 @@ static void command(struct files_app *a, int id)
         break;
     }
     case C_GO_ROOT: files_navigate(a, FM_COMPUTER); break;
-    case C_GO_HOME: files_navigate(a,profile_home()); break;
+    case C_GO_HOME: {
+        const char *root=profile_root_path();
+        files_navigate(a,root ? root : profile_home()); break;
+    }
     case C_GO_RECYCLE: files_navigate(a, FM_RECYCLE); break;
     case C_RESTORE: if (fm_selected(m, NULL)) run_bin_selection(a, BIN_RESTORE); break;
     case C_EMPTY_BIN: confirm_empty(a); break;
@@ -4464,6 +4493,19 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
     if (disk_dialog_result(a,e)) return;
     if (favorites_dialog_result(a,e)) return;
     switch (e->id) {
+    case D_DOS_VERSIONS:
+        if (e->index==0 || e->index==1) {
+            if (e->index==0 && a->dos_version_choice>=0 && (unsigned)a->dos_version_choice<a->dos_version_count)
+                a->dos_version_selected=a->dos_versions[a->dos_version_choice];
+            int error=scan_submit(a,e->index==0 ? SCAN_DOS_RESTORE : SCAN_DOS_VERSIONS,NULL,0);
+            if (error) files_launch_failed(a,error);
+            else {
+                a->dos_updating=1;
+                if (a->ui->dialog.sheet) du_dialog_nest(a->ui);
+                du_message(a->ui,D_INFO,_("Previous versions"),_("Opening the selected DOS data..."),DU_DLG_ICON_INFO,NULL,0,0,0);
+            }
+        }
+        break;
     case D_CUSTOMIZE_BROWSE: customize_folder(a,e->index==0 ? e->text : NULL); break;
     case D_NETWORK:break; /* request submitted by the sheet accept callback */
     case D_ERROR: {

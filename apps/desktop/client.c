@@ -259,6 +259,9 @@ void desk_drop_client(struct desktop *d, int i)
         for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].v3_peer==(unsigned)i+1) desk_drop_client(d,j);
     }
     if (d->v3_lease_window==c->window_id && c->window_id) desk_v3_revoke(d);
+    if(d->v3_outline_window==i+1) {
+        desk_damage_add(&d->damage,d->v3_outline,d->width,d->height);d->v3_outline_window=0;
+    }
     if (d->v3_reactivate_pending==i+1)d->v3_reactivate_pending=0;
     if (d->v3_pointer_window==i+1) desk_v3_pointer_release(d);
     if (c->v3_peer && c->window_id) for (int j=0;j<DESK_CLIENTS;j++)
@@ -820,6 +823,17 @@ int desk_display_frame_commit(struct desktop *d, int redraw)
     if (d->display_reply_mode && d->display_reply_preview) return DESK_DISPLAY_PREVIEW_FRAME;
     return DESK_DISPLAY_COMPLETE_FRAME;
 }
+void desk_mixer_reply(struct desktop *d,int result)
+{
+    if(!d->mixer_reply_active) return;
+    int i=d->mixer_reply_client;
+    if(i>=0 && i<DESK_CLIENTS && d->clients[i].channel>=0 && d->clients[i].pid==d->mixer_reply_pid) {
+        struct ciuki_message m; desk_message(&m,DESK_TASK_RESULT,16);
+        desk_put32(m.data+4,d->mixer_reply_serial); desk_put32(m.data+8,d->mixer_reply_request);
+        desk_put32(m.data+12,(uint32_t)result); desk_queue(d,i,&m);
+    }
+    d->mixer_reply_active=0;
+}
 void desk_display_reply(struct desktop *d, int result)
 {
     if (!d->display_reply_mode) return;
@@ -837,6 +851,18 @@ void desk_display_reply(struct desktop *d, int result)
 void desk_display_relayout(struct desktop *d, uint32_t width, uint32_t height)
 {
     desk_render_release(d);
+    if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_SAFE && d->width && d->height) {
+        for (unsigned i=0;i<DESK_CLIENTS;i++) {
+            struct desk_client *c=&d->clients[i];
+            if (!c->window || c->internal) continue;
+            c->frame.x=(int32_t)((int64_t)c->frame.x*width/d->width);
+            c->frame.y=(int32_t)((int64_t)c->frame.y*height/d->height);
+            if (c->resizable) {
+                c->frame.w=(int32_t)((int64_t)c->frame.w*width/d->width);
+                c->frame.h=(int32_t)((int64_t)c->frame.h*height/d->height);
+            }
+        }
+    }
     d->width = width; d->height = height;
     d->drag = -1; d->resize_edges = 0; d->geometry_outline=0;
     d->title_hot = d->title_down = 0;
@@ -1675,6 +1701,15 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
                 break; /* reply only after the kernel accepts the complete new frame */
             }
         }
+        if (!result && p.request == DESK_SETTINGS_MASTER && d->mixer_async) {
+            result=d->mixer_reply_active ? -EBUSY : d->mixer_set ?
+                d->mixer_set(d,p.values[0],p.values[1],p.values[2]) : -ENODEV;
+            if(!result) {
+                d->mixer_reply_active=1; d->mixer_reply_client=i; d->mixer_reply_pid=c->pid;
+                d->mixer_reply_serial=p.serial; d->mixer_reply_request=DESK_SETTINGS;
+                break;
+            }
+        }
         if (!result && p.request == DESK_SETTINGS_MASTER) {
             if (d->mixer_fd < 0) result = -ENODEV;
             else {
@@ -1697,11 +1732,16 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         break;
     case DESK_MIXER_SET: {
         /* Desktop-launched Volume Control, Music Player and Terminal use the master control handle. */
-        int32_t result = !c->mixer ? -EPERM : d->power.state ? -EBUSY : p.values[0] ? 0 : d->mixer_set ? d->mixer_set(d, p.width, p.height, p.flags) : -ENODEV;
-        if (p.values[0] && c->mixer && !d->power.state) {
+        int32_t result = !c->mixer ? -EPERM : d->power.state ? -EBUSY : d->mixer_reply_active ? -EBUSY : p.values[0] ? 0 : d->mixer_set ? d->mixer_set(d, p.width, p.height, p.flags) : -ENODEV;
+        if (!result && p.values[0]) {
             struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=p.values[0],.recording=p.values[1],
                 .left=p.width,.right=p.height,.mute=p.values[1] ? 0 : p.flags,.selected=p.values[1] ? p.flags : 0};
             result=d->mixer_line ? d->mixer_line(d,&line) : -ENODEV;
+        }
+        if(!result && d->mixer_async) {
+            d->mixer_reply_active=1; d->mixer_reply_client=i; d->mixer_reply_pid=c->pid;
+            d->mixer_reply_serial=p.serial; d->mixer_reply_request=DESK_MIXER_SET;
+            break;
         }
         desk_message(&reply, DESK_TASK_RESULT, 16); desk_put32(reply.data + 4, p.serial);
         desk_put32(reply.data + 8, DESK_MIXER_SET); desk_put32(reply.data + 12, (uint32_t)result);
@@ -1945,6 +1985,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     d->now_ns = now;
     desk_saver_tick(d);
     desk_modal_alert_tick(d);   /* fx-owned-dialogs */
+    desk_display_recovery_poll(d);
     if (d->v3_lease_poll) d->v3_lease_poll(d);
     if (d->v3_lease_state) exclusive_liveness(d);
     if (d->v3_lease_state==2) desk_v3_revoke(d);
@@ -4105,6 +4146,7 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
         if (d->v3_lease_state && d->v3_lease_window!=c->window_id) error=-EPERM;
         else if (d->v3_lease_state) { desk_v3_revoke(d); if (d->v3_lease_state) error=-EBUSY; }
     }
+    else if (d->display_recovery_state!=CIUKI_DISPLAY_RECOVERY_NORMAL) error=-EBUSY;
     else if (d->focus!=i || d->power.state || d->sh.user_gate || d->sh.levels || d->v3_lease_state) error=-EBUSY;
     else if (p->flags==DESK_V3_LEASE_CARRIER &&
              !desk_v3_lease_carrier_valid(c->v3_style,c->owner_id)) error=-EINVAL;
@@ -4124,6 +4166,36 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
         d->power.state,d->sh.user_gate,d->sh.levels,d->v3_lease_state,d->v3_lease_pid);
     return error;
 }
+int desk_display_retry(struct desktop *d)
+{
+    struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
+    int error=d->display_retry ? d->display_retry(&q) : -ENOSYS;
+    if (!error) d->display_recovery_state=q.state;
+    d->display_recovery_after=0;
+    if (error) snprintf(d->notice,sizeof(d->notice),"%s",_("The display could not be restored. Retry when the video driver is ready."));
+    return error;
+}
+/* The kernel publishes only verified safe/text recovery. Polling is cheap
+ * and bounded even while the graphical grant is unavailable. */
+void desk_display_recovery_poll(struct desktop *d)
+{
+    if (!d->display_recovery || d->now_ns<d->display_recovery_after) return;
+    d->display_recovery_after=d->now_ns+250000000ull;
+    struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
+    if (d->display_recovery(&q)) return;
+    if (q.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || d->display_recovery_state!=CIUKI_DISPLAY_RECOVERY_TEXT)
+        d->display_recovery_state=q.state;
+    if (q.serial==d->display_recovery_serial) return;
+    d->display_recovery_serial=q.serial;
+    if (q.state==CIUKI_DISPLAY_RECOVERY_SAFE)
+        desk_shell_notice_dialog(d,_("Display recovery"),_("The video driver restored a safe display mode."),
+            DU_DLG_ICON_WARNING,DESK_DIALOG_DISPLAY_RECOVERY,0,0,NULL);
+    if (q.state==CIUKI_DISPLAY_RECOVERY_TEXT) {
+        d->hw_cursor=d->hw_cursor_shown=0;
+        /* A completed text recovery has retired the kernel tuple, too. */
+        if (d->v3_lease_state==3) { d->v3_lease_state=2; d->v3_revoke_after=0; }
+    }
+}
 void desk_v3_revoke(struct desktop *d)
 {
     if (!d->v3_lease_state) {
@@ -4131,9 +4203,12 @@ void desk_v3_revoke(struct desktop *d)
         memset(&d->v3_lease_tuple,0,sizeof(d->v3_lease_tuple));
         return;
     }
+    uint64_t now=d->time_ns ? d->time_ns() : d->now_ns;
+    if (d->v3_lease_state==3 || (d->v3_lease_state==2 && now<d->v3_revoke_after)) return;
     int i=-1;
     for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window_id==d->v3_lease_window) i=k;
     if (!d->v3_restoring) {
+        d->v3_revoke_attempts=0;
         d->v3_restoring=1; d->v3_restore_reported=0;
         d->v3_restore_started=d->time_ns ? d->time_ns() : d->now_ns;
         d->v3_restore_presents=d->presents;
@@ -4143,14 +4218,39 @@ void desk_v3_revoke(struct desktop *d)
     }
     exclusive_liveness(d);
     d->v3_lease_state=2;
-    if (d->v3_lease && d->v3_lease(d,d->v3_lease_pid,0,
-        d->v3_lease_w,d->v3_lease_h,d->v3_lease_bpp,d->v3_lease_generation)) return;
-    if (i>=0) v3_lease_event(d,i,3);
+    int error=d->v3_lease ? d->v3_lease(d,d->v3_lease_pid,0,
+        d->v3_lease_w,d->v3_lease_h,d->v3_lease_bpp,d->v3_lease_generation) : 0;
+    if (error) {
+        if (!d->v3_revoke_attempts) {
+            /* Invalidate the application's surfaces even if hardware recovery
+             * is still pending. Never let it render through the old tuple. */
+            if (i>=0) v3_lease_event(d,i,3);
+            desk_v3_pointer_release(d);
+        }
+        if (++d->v3_revoke_attempts>=3) {
+            d->v3_lease_state=3; d->v3_lease_error=error;
+            now=d->time_ns ? d->time_ns() : d->now_ns;
+            d->v3_revoke_after=now+1000000000ull;
+            if (i>=0) d->clients[i].v3_lease_wanted=0;
+            fprintf(stderr,"[win32] display restore=failed pid=%u attempts=%u error=%d\n",
+                d->v3_lease_pid,d->v3_revoke_attempts,error);
+        } else {
+            now=d->time_ns ? d->time_ns() : d->now_ns;
+            d->v3_revoke_after=now+(50000000ull << (d->v3_revoke_attempts-1));
+        }
+        return;
+    }
+    if (i>=0 && !d->v3_revoke_attempts) v3_lease_event(d,i,3);
     /* Publish the final event before retiring its tuple. Failed restores
      * retain the complete owner above so the retry cannot repaint early. */
     d->v3_lease_state=0; d->v3_lease_window=0; d->v3_lease_carrier=0; d->v3_lease_pid=0;
     d->v3_lease_w=d->v3_lease_h=d->v3_lease_bpp=0; d->v3_lease_started=0;
+    d->v3_revoke_attempts=0; d->v3_revoke_after=0;
     memset(&d->v3_lease_tuple,0,sizeof(d->v3_lease_tuple));
+    if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT) {
+        d->v3_restoring=0;d->v3_reactivate_pending=0;
+        __atomic_store_n(&d->v3_restore_watchdog_pending,0,__ATOMIC_RELEASE);
+    }
     desk_v3_pointer_release(d); d->cursor_dirty=1; d->scanout_valid=0;
     desk_accel_reset(d,0); d->cursor_loaded=DESK_CURSOR_COUNT; d->hw_cursor=0;
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
@@ -4226,6 +4326,7 @@ int desk_v3_dialog_accept(struct desktop *d)
     int result=0;
     if (d->v3_dialog_kind==1) result=d->v3_fault_close ? d->v3_fault_close(d->v3_dialog_pid) : d->terminate ? d->terminate(d->v3_dialog_pid,SIGKILL) : -ENOSYS;
     else if (d->v3_dialog_kind==2) result=d->v3_restart ? d->v3_restart(d,d->v3_dialog_pid,d->v3_restart_flags) : -ENOSYS;
+    else if (d->v3_dialog_kind==DESK_DIALOG_DISPLAY_RECOVERY) result=desk_display_retry(d);
     d->v3_dialog_kind=0; d->v3_dialog_pid=0;
     return result;
 }
@@ -4425,6 +4526,10 @@ void desk_layout_select(struct desktop *d,int i,unsigned layout)
     }
     d->sh.cfg.keyboard=(int)desk_layout_for(d,d->focus);
     desk_preferences_changed(d);
+    /* The connection snapshot carries the default. USER needs one window
+     * identity to update the selected GUI thread and all its windows. */
+    if(i>=0 && d->clients[i].version==DESK_V3_VERSION && d->clients[i].v3_win32_tid)
+        input_state(d,i,0);
 }
 void desk_layout_reload(struct desktop *d,int previous_default)
 {
@@ -4823,8 +4928,15 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         v3_apply_limits(c);
         if (c->resizable && !c->collapsed && !c->minimized) desk_resize(d,i,c->frame);
         break;
+    case DESK_V3_TRACK_OUTLINE:
+        if(d->v3_outline_window && d->v3_outline_window!=i+1) {error=-EBUSY;break;}
+        if(d->v3_outline_window)desk_damage_add(&d->damage,d->v3_outline,d->width,d->height);
+        d->v3_outline_window=p.flags ? i+1 : 0;
+        d->v3_outline=(struct desk_box){p.x,p.y,(int)p.width,(int)p.height};
+        if(p.flags)desk_damage_add(&d->damage,d->v3_outline,d->width,d->height);
+        break;
     case DESK_V3_PLACE:
-        if ((p.style&DESK_V3_MODAL) && !c->owner_id) { error=-EINVAL; break; }
+        if ((p.style&(DESK_V3_MODAL|DESK_OWNED_NOACTIVATE)) && !c->owner_id) { error=-EINVAL; break; }
         if (c->owner_id) for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window_id==c->owner_id &&
             (d->clients[k].v3_style&DESK_V3_TOPMOST)) p.style|=DESK_V3_TOPMOST;
     {
@@ -4991,6 +5103,7 @@ int desk_v3_mode(const struct ciuki_display_info *info, unsigned w, unsigned h, 
 }
 void desk_v3_reactivate(struct desktop *d, int i)
 {
+    if (d->display_recovery_state!=CIUKI_DISPLAY_RECOVERY_NORMAL) return;
     if (i<0 || d->v3_lease_state || d->power.state || d->sh.user_gate || d->sh.levels || d->sh.switcher || !d->v3_lease) return;
     struct desk_client *c=&d->clients[i];
     if (!c->v3_lease_wanted) {d->v3_reactivate_pending=0;return;}

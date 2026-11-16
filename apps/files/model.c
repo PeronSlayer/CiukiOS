@@ -483,16 +483,18 @@ static int collect(const char *name, const struct fm_meta *meta, void *ctx)
     memset(e, 0, sizeof(*e)); strcpy(e->name, name); e->meta = *meta;
     return 0;
 }
+static int collect_walk(const char *name, const struct fm_meta *meta, void *ctx)
+{ return meta->attributes & FM_ATTR_VIEW ? 0 : collect(name,meta,ctx); }
 static int listing(struct fm_vfs *fs, const char *path, struct listing *l)
 {
     memset(l, 0, sizeof(*l));
-    int r = fs->list(fs->ctx, path, FM_LIST_METADATA, collect, l);
+    int r = fs->list(fs->ctx, path, FM_LIST_METADATA, collect_walk, l);
     if (r) { free(l->entries); memset(l, 0, sizeof(*l)); }
     return r;
 }
 
-/* Jobs use raw listing(): hiding belongs only to the browser, not to copies
- * or recursive deletion/properties. */
+/* Walks include hidden files, but skip namespace views. Browsers use collect
+ * directly and continue to show views as folders. */
 /* fx-explorer: shell namespace items become entries with a record behind
  * them. Names stay unique so refresh and selection keep their identity. */
 static int collect_shell(void *ctx, const struct fm_shell_item *item)
@@ -1234,6 +1236,7 @@ static int count_step(struct fm_job *j)
             if (r) return fail(j, r);
         }
         if (f->meta.type == FM_OTHER) return fail(j, -ENOTSUP);
+        if (f->meta.attributes & FM_ATTR_VIEW) return fail(j, -EBUSY);
         j->total_items++; t->items++;
         if (f->meta.type == FM_FILE) {
             j->total_bytes += f->meta.size; t->bytes += f->meta.size;
@@ -1324,6 +1327,7 @@ static int job_step(struct fm_job *j)
     if (!f->phase) {
         JOB_IO(j,r,j->fs.stat_path(j->fs.ctx, f->source, &f->meta));
         if (r) return fail(j, r);
+        if (f->meta.attributes & FM_ATTR_VIEW) return fail(j, -EBUSY);
         if (j->undoing && j->kind==FM_MOVE && fm_same_path(f->source,f->target)) {
             JOB_IO(j,r,j->fs.rename(j->fs.ctx,f->source,f->target)); if (r) return fail(j,r); pop(j); return 1;
         }
@@ -1352,6 +1356,7 @@ static int job_step(struct fm_job *j)
         } else if (j->kind == FM_COPY || j->kind == FM_MOVE) {
             JOB_IO(j,r,j->fs.stat_path(j->fs.ctx, f->target, &f->existing));
             f->exists = !r;
+            if (f->exists && (f->existing.attributes & FM_ATTR_VIEW)) return fail(j,-EBUSY);
             if (j->undoing && f->exists) return fail(j, -EEXIST);
             if (r && r != -ENOENT) return fail(j, r);
             if (f->exists && f->existing.dev == f->meta.dev && f->existing.ino == f->meta.ino) return fail(j, -EINVAL);

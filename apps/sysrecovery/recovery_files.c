@@ -6,6 +6,7 @@
  * uses lstat so a link is never followed.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define _POSIX_C_SOURCE 200809L
+#include "../../sdk/private/namespace_walk.h"
 #include "recovery_files.h"
 #include <dirent.h>
 #include <errno.h>
@@ -43,6 +44,7 @@ static int v_list(void *c, const char *path, unsigned flags, fm_emit emit, void 
     int e = 0; struct dirent *entry;
     char full[FM_PATH];
     while (!e && (entry = readdir(d))) {
+        if(ciuki_walk_entry_view(entry))continue;
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
         int n = snprintf(full, sizeof(full), "%s%s%s", path, path[strlen(path) - 1] == '/' ? "" : "/", entry->d_name);
         if (n < 0 || (size_t)n >= sizeof(full)) { e = -ENAMETOOLONG; break; }

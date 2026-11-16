@@ -23,6 +23,11 @@ int savage3d_plan_vram(uint32_t, const struct render3d_extent *, unsigned,
                       uint32_t, uint32_t, struct savage3d_plan *);
 struct savage3d_device;
 struct mesa_drm_config;
+struct savage3d_saved_state { uint32_t tile, bitmap[4], write_mask, power; };
+int savage3d_mesa_queue(struct savage3d_device *,const struct mesa_drm_config *,const uint32_t *,unsigned);
+int savage3d_mesa_wait(struct savage3d_device *,uint64_t);
+int savage3d_mesa_sync(struct savage3d_device *);
+int savage3d_mesa_poll(struct savage3d_device *);
 int savage3d_mesa_guards(struct savage3d_device *,const struct mesa_drm_config *,bool);
 int savage3d_mesa_guards_sample(struct savage3d_device *,const struct mesa_drm_config *);
 int savage3d_mesa_pixel(struct savage3d_device *,const struct mesa_drm_config *,unsigned,uint32_t *);
@@ -236,6 +241,12 @@ struct savage3d_device {
     uint32_t generation;
     uint32_t texture_bytes;
     bool qualified, probing, locked, lost;
+    /* The saved state and reset hook outlive submit's stack. Only the
+     * display worker resumes this retained drawing claim. */
+    struct savage3d_saved_state mesa_saved;
+    bool mesa_active, mesa_parked;
+    void (*mesa_park)(void *);
+    int (*mesa_resume)(void *,uint32_t);
     bool diagnosing; /* Auxiliary draws cannot qualify the original minimum. */
     bool fullsize_qualified, fullsize_testing, perspective_qualified;
     bool depth24_qualified, depth24_testing, color565_qualified, color565_testing;

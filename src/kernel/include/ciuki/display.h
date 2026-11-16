@@ -16,6 +16,9 @@ int display_set(struct process *, uint16_t mode);
 /* Same desktop authority and rollback as call 74; a delegated mode does
  * not wait for a desktop frame until its lease is returned. */
 int display_set_for_present(struct process *, uint16_t mode, bool delegated);
+/* Return 0 after qualified firmware/safe/text recovery, error if still unsafe. */
+int display_recover_for_present(struct process *, uint16_t mode);
+int display_recovery_query(struct ciuki_display_recovery *);
 struct ciuki_w32_display_args;
 uint32_t w32_display_call(struct proc_thread *, struct ciuki_w32_display_args *);
 bool display_present_active(void);

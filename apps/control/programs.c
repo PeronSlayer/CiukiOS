@@ -1,4 +1,5 @@
 /* Installed-program inventory and bounded removal. SPDX-License-Identifier: MIT */
+#include "../../sdk/private/namespace_walk.h"
 #include "programs.h"
 #include "../desktop/catalog.h"
 #include <dirent.h>
@@ -147,6 +148,7 @@ static int program_delete_check(const char *name)
 }
 static int walk(const char *name,unsigned depth,unsigned *budget,int remove,uint64_t *size)
 {
+    int view=ciuki_walk_path_view(name);if(view)return view<0 ? view : remove ? -EBUSY : 0;
     if(!depth || !*budget)return -E2BIG;
     --*budget;
     struct stat st;if(program_stat(name,&st))return -errno;
@@ -164,6 +166,7 @@ static int walk(const char *name,unsigned depth,unsigned *budget,int remove,uint
         int error=0;struct dirent *e;
         errno=0;
         while((e=readdir(d))){
+        if(ciuki_walk_entry_view(e))continue;
             if(!strcmp(e->d_name,".") || !strcmp(e->d_name,".."))continue;
             if(strchr(e->d_name,'/') || strchr(e->d_name,'\\')){error=-EINVAL;break;}
             char child[1024];int n=snprintf(child,sizeof(child),"%s/%s",name,e->d_name);
@@ -250,6 +253,7 @@ static int records(struct cp_program_store *s,const char *dir,const char *locati
     DIR *d=opendir(full);if(!d)return errno==ENOENT ? 0 : -errno;
     int matched=0;struct dirent *e;
     while((e=readdir(d))){
+        if(ciuki_walk_entry_view(e))continue;
         if(!strcmp(e->d_name,".") || !strcmp(e->d_name,".."))continue;
         if(!(*budget)--){error=-E2BIG;break;}
         char rel[260];int n=snprintf(rel,sizeof(rel),"%s/%s",dir,e->d_name);
@@ -390,6 +394,7 @@ static void icon_folder(struct icon_scan *x,const char *dir,const char *folder_l
     DIR *d=opendir(full);if(!d)return;
     struct dirent *ent;
     while(x->budget && (ent=readdir(d))){
+        if(ciuki_walk_entry_view(ent))continue;
         x->budget--;
         if(ent->d_name[0]=='.')continue;
         char rel[260],child[1024];
@@ -597,6 +602,7 @@ int cp_program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,
         DIR *d=opendir(full);if(!d){if(errno==ENOENT)continue;return -errno;}
         struct dirent *ent;unsigned entries=WALK_ENTRIES;
         while((ent=readdir(d))){
+        if(ciuki_walk_entry_view(ent))continue;
             if(!entries--){e=-E2BIG;break;}
             if(ent->d_name[0]=='.')continue;
             struct desk_uninstall_entry candidate;

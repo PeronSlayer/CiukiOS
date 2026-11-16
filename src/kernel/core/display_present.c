@@ -30,6 +30,12 @@ static bool present_client(struct process *desktop, uint32_t pid)
  * outer level rather than an address that only the link order puts below it. */
 static struct kmutex lease_lock = KMUTEX_CLASS("display.lease", KMUTEX_LEVEL_OUTER);
 static bool active, transfer;
+/* Invalid presentation and unfinished desktop restoration are separate states.
+ * Keep the tuple across a failed restore; a retry must never become EACCES. */
+static bool restore_pending;
+static unsigned restore_attempts;
+static uint64_t restore_retry_after;
+static uint32_t retired_holder;
 static uint32_t holder, desktop_pid, token, fb_generation, scale;
 static uint16_t saved_mode;
 static struct ciuki_present_surface layout;
@@ -183,7 +189,7 @@ static int present_account(const char *path, const struct band_plan *b, uint32_t
     return 0;
 }
 
-bool display_present_active(void) { return active || transfer; }
+bool display_present_active(void) { return active || transfer || restore_pending; }
 static bool owner_live(uint32_t pid)
 {
     struct process *p=proc_find(pid);
@@ -199,26 +205,39 @@ static bool valid(struct process *p, const struct ciuki_w32_display_args *a)
 static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_t expected_holder)
 {
     kmutex_lock(&lease_lock);
-    if (expected_token && (!active || token!=expected_token || fb_generation!=expected_generation || holder!=expected_holder)) {
+    if (expected_token && (token!=expected_token || fb_generation!=expected_generation ||
+        (active || restore_pending ? holder : retired_holder)!=expected_holder)) {
         kmutex_unlock(&lease_lock); return -EACCES;
     }
     if (transfer) { kmutex_unlock(&lease_lock); return -EBUSY; }
-    if (!active) { kmutex_unlock(&lease_lock); return 0; }
+    if (!active && !restore_pending) { kmutex_unlock(&lease_lock); return expected_token ? 1 : 0; }
+    if (restore_pending && !deadline_passed(restore_retry_after)) {
+        int e=-EAGAIN;
+        kmutex_unlock(&lease_lock); return e;
+    }
+    if (active) { restore_attempts=0; restore_pending=true; }
     active=false; transfer=true; /* invalid before a parked pin/copy can resume */
-    uint32_t pid=desktop_pid;
+    bool fallback=restore_attempts>=3;
+    if (restore_attempts<3) restore_attempts++;
+    uint32_t pid=desktop_pid, key=token;
     uint16_t mode=saved_mode;
     struct present_record summary=record;
     kmutex_unlock(&lease_lock);
-    if (summary.frames) present_log(&summary,"revoke",false);
+    if (summary.frames && restore_attempts==1) present_log(&summary,"revoke",false);
     struct process *d=proc_find(pid);
-    int e=d ? display_set_for_present(d,mode,true) : -ESRCH;
-    int resumed=grants_display_suspend(false);
-    if (!e) e=resumed;
-    if (!e) display_present_returned();
+    int e=d ? (fallback ? display_recover_for_present(d,mode) : display_set_for_present(d,mode,true)) : -ESRCH;
+    if (e && !fallback && restore_attempts>=3 && d) e=display_recover_for_present(d,mode);
+    if (!e) e=grants_display_suspend(false);
+    if (!e) {
+        struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
+        if (display_recovery_query(&q) || q.state!=CIUKI_DISPLAY_RECOVERY_TEXT) display_present_returned();
+    }
     kmutex_lock(&lease_lock);
-    holder=desktop_pid=0; transfer=false;
+    if (!e) { retired_holder=holder; holder=desktop_pid=0; restore_pending=false; }
+    else { restore_retry_after=deadline_after_ms(restore_attempts>=3 ? 1000u : 50u*restore_attempts); }
+    transfer=false;
     kmutex_unlock(&lease_lock);
-    klog("[display] present_lease=revoke token=%u result=%d",token,e);
+    klog("[display] present_lease=revoke token=%u result=%d",key,e);
     return e ? e : 1;
 }
 int display_present_revoke_kernel(void) { return revoke(0,0,0); }
@@ -226,7 +245,7 @@ void display_present_process_exit(struct process *p)
 {
     kmutex_lock(&lease_lock);
     uint32_t key=token, generation=fb_generation, pid=holder;
-    bool needed=p && active && (p->pid==holder || p->pid==desktop_pid);
+    bool needed=p && (active || restore_pending) && (p->pid==holder || p->pid==desktop_pid);
     kmutex_unlock(&lease_lock);
     if (needed) (void)revoke(key,generation,pid);
 }
@@ -234,21 +253,24 @@ void display_present_poll(void)
 {
     kmutex_lock(&lease_lock);
     uint32_t key=token, generation=fb_generation, pid=holder;
-    bool needed=active && (!owner_live(holder) || !owner_live(desktop_pid) ||
+    bool needed=(restore_pending && deadline_passed(restore_retry_after)) ||
+        (active && (!owner_live(holder) || !owner_live(desktop_pid) ||
         !grants_display_owner(proc_find(desktop_pid)) ||
         !present_client(proc_find(desktop_pid),holder) ||
-        (awaiting_first_frame && deadline_passed(first_frame_deadline)));
+        (awaiting_first_frame && deadline_passed(first_frame_deadline))));
     kmutex_unlock(&lease_lock);
     if (needed) (void)revoke(key,generation,pid);
 }
 extern int render3d_native_prepare(void) __attribute__((weak));
 static int grant(struct process *d, struct ciuki_w32_display_args *a)
 {
+    struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
+    if (display_recovery_query(&q) || q.state!=CIUKI_DISPLAY_RECOVERY_NORMAL) return -EBUSY;
     struct process *p=proc_find(a->pid);
     if (!p || (p->personality!=PROC_WIN32 && p->personality!=PROC_NATIVE) || p->state!=PROC_LIVE) return -ESRCH;
     if (!cvp_surface_valid(&a->surface) || a->scale>3 || a->mode>UINT16_MAX) return -EINVAL;
     kmutex_lock(&lease_lock);
-    if (active || transfer || frame_running || display_fullscreen_active()) {
+    if (active || transfer || restore_pending || frame_running || display_fullscreen_active()) {
         uint32_t owner=holder;
         bool held=active, moving=transfer, frame=frame_running, fullscreen=display_fullscreen_active();
         kmutex_unlock(&lease_lock);
@@ -318,7 +340,7 @@ int display_present_selftest(uint16_t mode, uint32_t hold_ms, struct display_lea
     struct process *d=proc_find(supervisor_desktop_pid());
     if (!d || d->state!=PROC_LIVE) return -ESRCH;
     kmutex_lock(&lease_lock);
-    if (active || transfer || frame_running || display_fullscreen_active()) {
+    if (active || transfer || restore_pending || frame_running || display_fullscreen_active()) {
         kmutex_unlock(&lease_lock); return -EBUSY;
     }
     transfer=true;

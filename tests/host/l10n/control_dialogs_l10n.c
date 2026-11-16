@@ -38,6 +38,13 @@ static int review_power(void *ctx,struct ciuki_power_status *p)
 }
 static void capture_page(const char *folder,const char *name)
 {
+    if(fixture.page==CP_JOYSTICK && fixture.game_open) {
+        const int ids[]={G_JOY,G_COM1,G_COM2,G_COM3,G_COM4,G_LPT,G_PORT};
+        for(unsigned k=0;k<sizeof(ids)/sizeof(ids[0]);k++) {
+            const struct du_widget *w=du_get(&ui,ids[k]);
+            if(w && !w->hidden) assert(du_label_width(du_combo_text(w))+24<=w->box.w);
+        }
+    }
     la_prepare();ui.dirty=1;du_render(&ui);la_save(folder,name,pixels,CP_WIDTH,CP_HEIGHT);tabnav_walk(&ui,name);la_audit(&ui,name,CP_WIDTH);
 }
 static void extra_pages(const char *folder)
@@ -55,6 +62,22 @@ static void extra_pages(const char *folder)
     for(int tab=0;tab<5;tab++) {
         fixture.pw_tab=tab;build(&fixture);char name[64];snprintf(name,sizeof(name),"power-battery-tab%d",tab);capture_page(folder,name);
     }
+    cp_open(&fixture,CP_JOYSTICK);fixture.game_open=1;fixture.joystick_game=1;
+    fixture.game_loaded=fixture.game_joy_ready=1;fixture.game_discovering=0;
+    game_ports_defaults(&fixture.game_ports);fixture.game_ports_original=fixture.game_ports;
+    fixture.game_joystick=fixture.game_joystick_original=(struct ciuki_joystick_control){.version=1,.size=sizeof(fixture.game_joystick)};
+    fixture.game_controller_count=1;
+    fixture.game_controllers[0]=(struct ciuki_joystick_control){.version=1,.size=sizeof(fixture.game_joystick),.device=257,.generation=12};
+    fixture.devices_ok=1;fixture.devices.count=1;
+    fixture.devices.devices[0]=(struct ciuki_device_record){.id=1,.state=CIUKI_DEVICE_READY,.class_id=CIUKI_DEVICE_PORT,.resource_count=1};
+    strcpy(fixture.devices.devices[0].name,"COM1");strcpy(fixture.devices.devices[0].driver,"uart");
+    fixture.devices.devices[0].resources[0]=(struct ciuki_device_resource){.type=CIUKI_RESOURCE_IO,.start=0x3f8,.end=0x3ff};
+    build(&fixture);capture_page(folder,"game-properties-ready");
+    fixture.game_ports.com[0]=0x3f8;strcpy(fixture.devices.devices[0].reason,"Owner: Native application");
+    fixture.game_ports.lpt_mode=GAME_LPT_RAW;game_notes(&fixture);build(&fixture);capture_page(folder,"game-properties-ports");
+    fixture.game_joystick=fixture.game_joystick_original=(struct ciuki_joystick_control){.version=1,.size=sizeof(fixture.game_joystick),.attached=3};
+    fixture.devices_ok=0;game_notes(&fixture);build(&fixture);capture_page(folder,"game-properties-missing");
+    fixture.game_open=0;
 }
 #endif
 int main(int argc,char **argv)

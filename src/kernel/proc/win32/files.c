@@ -588,6 +588,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       else {
         struct ciuki_w32_file_info info;
         file_info(&info, entry, entry->size);
+        if (state->search.namespace_view) info.attributes = (info.attributes & ~128u) | CIUKI_FILE_ATTRIBUTE_REPARSE_POINT;
         if (a->bytes != sizeof(info) ||
             copy_to_user(a->buffer, &info, sizeof(info)))
           error = 998;
@@ -1012,6 +1013,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         struct ciuki_w32_file_info f;
         file_info(&f, &r.node->entry,
                   r.node->network ? r.node->network->info.size : r.node->ro ? r.node->ro_size : r.node->entry.size);
+        if (r.view) f.attributes = (f.attributes & ~128u) | CIUKI_FILE_ATTRIBUTE_REPARSE_POINT;
         if (a->bytes != sizeof(f) || copy_to_user(a->buffer, &f, sizeof(f)))
           e = -EFAULT;
       }

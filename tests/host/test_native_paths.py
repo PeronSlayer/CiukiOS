@@ -40,23 +40,127 @@ class Mapping(unittest.TestCase):
         self.assertEqual(layout.physical('/SYSTEM/DOS/UNIFIED.IMG'), '/System/DOS/UNIFIED.IMG')  # loader-pinned
         self.assertEqual(layout.physical('/Documents/Music/a.mid'), '/CiukiOS/Shared/Music/a.mid')  # marker view
         self.assertEqual(layout.physical('/WINDOWS/Profiles/U000003E8/Settings/DOS/J.COW'),
-                         '/CiukiOS/Users/CiukiUser/Settings/DOS/J.COW')
-        self.assertEqual(layout.physical('/WINDOWS/Profiles/U000001F4'), '/CiukiOS/Users/CiukiAdministrator')
+                         '/CiukiOS/Users/U000003E8/Settings/DOS/J.COW')
+        self.assertEqual(layout.physical('/WINDOWS/Profiles/U000001F4'), '/CiukiOS/Users/U000001F4')
         self.assertEqual(layout.physical('/WINDOWS/Profiles/All Users/Desktop'), '/CiukiOS/Shared/Desktop')
         self.assertEqual(layout.physical('/Windows/TEMP/x', profile='/CiukiOS/Users/Guest'),
                          '/CiukiOS/Users/Guest/AppData/Local/Temp/x')
         self.assertEqual(layout.physical('/TESTS/LAN/W.EXE'), '/TESTS/LAN/W.EXE')
-        with self.assertRaises(ValueError):
-            layout.physical('/WINDOWS/Profiles/U00000BAD/x')
+        self.assertEqual(layout.physical('/WINDOWS/Profiles/U00000BAD/x'), '/CiukiOS/Users/U00000BAD/x')
         for logical in list(STAGED) + ['/Windows/COMMAND/X.COM', '/WINDOWS/Profiles/U000003E8/x']:
             self.assertFalse(layout.physical(logical).casefold().startswith('/windows'), logical)
+
+    def test_explicit_views_win_and_uid_case_never_guesses_a_login(self):
+        layout = native_paths.Layout(1, [('/Windows/Profiles/U000003E8', '/CiukiOS/Users/OldName'),
+                                       ('/Windows/Profiles/U000003E8/Desktop', '/CiukiOS/Shared/Desktop')])
+        for selector in ('U000003E8', 'u000003e8', 'u000003E8', 'U000003e8'):
+            self.assertEqual(layout.physical('/wInDoWs/PrOfIlEs/' + selector + '/Documents/x'),
+                             '/CiukiOS/Users/OldName/Documents/x')
+            self.assertEqual(layout.physical('/Windows/Profiles/' + selector + '/Desktop/x'),
+                             '/CiukiOS/Shared/Desktop/x')
+            self.assertEqual(layout.profile_folders(selector), {selector.upper(), 'OLDNAME'})
+            self.assertEqual(native_paths.login_for(selector), 'CiukiUser')  # separate seed convenience
+        self.assertEqual(native_paths.Layout(1).physical('/Windows/Profiles/u000003e8/x'),
+                         '/CiukiOS/Users/u000003e8/x')  # exactly the runtime view, no CiukiUser guess
+        committed = native_paths.Layout(1, profiles={1000: '/CiukiOS/Users/BeforeRename'})
+        self.assertEqual(committed.profile_folders('u000003e8'), {'U000003E8', 'BEFORERENAME'})
+
+    def test_committed_allocation_selection_and_corruption(self):
+        import hashlib
+        import struct
+        import zlib
+        def envelope(magic, span):
+            row = bytearray(512)
+            struct.pack_into('<4sHHII4QII', row, 0, magic, 1, 64, 512, 0, 2, 9, 7, 7, 0, span)
+            return row
+        def seal(row):
+            struct.pack_into('<I', row, 48, zlib.crc32(row))
+            return bytes(row)
+        row = envelope(b'CAFR', 288)
+        struct.pack_into('<IIQQQ', row, 64, 1000, 1, 21, 5, 7)
+        row[140:147] = b'OldName'
+        root = b'/CiukiOS/Users/OldName'
+        row[192:192+len(root)] = root
+        payload = seal(row)
+        table = envelope(b'CTBL', 56)
+        struct.pack_into('<4sIIIQ', table, 64, b'CAFR', 1, 512, 0, 512)
+        table[88:120] = hashlib.sha256(payload).digest()
+        data = seal(table) + payload
+        blob = bytearray(64) + data
+        blob[:8] = b'CIABLOB1'
+        struct.pack_into('<IIQQ', blob, 8, len(blob), 0, 2, 0)
+        blob[32:64] = hashlib.sha256(blob).digest()
+        self.assertEqual(native_paths.allocation_profiles([bytes(blob)]), {1000: root.decode()})
+        damaged = bytearray(blob); damaged[-1] ^= 1
+        with self.assertRaises(ValueError):
+            native_paths.allocation_profiles([damaged])
+        with self.assertRaises(ValueError):
+            native_paths.allocation_profiles([bytes(blob), bytes(blob[:-1])])
+        self.assertEqual(native_paths.allocation_profiles([]), {})
 
     def test_layout0_is_identity(self):
         layout = native_paths.Layout(0)
         for logical in list(STAGED) + ['/WINDOWS/Profiles/U000003E8/x']:
             self.assertEqual(layout.physical(logical), logical)
+            self.assertEqual(layout.logical(logical), logical)
         self.assertEqual(layout.profile_folders('U000003E8'), {'U000003E8'})
-        self.assertEqual(native_paths.Layout(1).profile_folders('U000003E8'), {'U000003E8', 'CIUKIUSER'})
+        self.assertEqual(native_paths.Layout(1).profile_folders('U000003E8'), {'U000003E8'})
+
+    def test_reverse_views_and_profile_roots(self):
+        layout = native_paths.Layout(1, native_paths.parse_marker(MARKER))
+        cases = {
+            '/CiukiOS/System/Compat/Windows/WIN.INI': '/Windows/WIN.INI',
+            '/CiukiOS/System/LOGS/SELFTEST.LOG': '/System/LOGS/SELFTEST.LOG',
+            '/CiukiOS/Shared/Desktop/Game.lnk': '/Windows/Desktop/Game.lnk',
+            '/CiukiOS/Shared/Start Menu/Programs/Game.lnk': '/Windows/Start Menu/Programs/Game.lnk',
+            '/CiukiOS/Shared/Documents/beta.txt': '/Documents/beta.txt',
+            '/CiukiOS/Shared/Music/song.mid': '/Documents/Music/song.mid',
+            '/CiukiOS/System/Applications/calc/calc': '/Programs/calc/calc',
+            '/Programs/Game/Game.exe': '/Program Files/Game/Game.exe',
+            '/CiukiOS/System/Profiles/Default/Desktop/x.lnk': '/Windows/Profiles/Default/Desktop/x.lnk',
+            '/CiukiOS/Users/CiukiUser/Start Menu/Programs/Game.lnk': '/Windows/Profiles/CiukiUser/Start Menu/Programs/Game.lnk',
+            '/ciukios/users/guest/Desktop/x.lnk': '/Windows/Profiles/guest/Desktop/x.lnk',
+            '/CiukiOS/Users/CiukiAdministrator': '/Windows/Profiles/CiukiAdministrator',
+            '/CiukiOS/Users/NewLogin/Documents/x': '/Windows/Profiles/NewLogin/Documents/x',
+            '/CiukiOS/Users/CiukiUser/AppData/Local/Temp/x': '/Windows/Profiles/CiukiUser/AppData/Local/Temp/x',
+            '/System/DOS/UNIFIED.IMG': '/System/DOS/UNIFIED.IMG',
+            '/System/Update/NATIVE.LAY': '/System/Update/NATIVE.LAY',
+            '/TESTS/W.EXE': '/TESTS/W.EXE',
+            '/CiukiOS/Systematic/x': '/CiukiOS/Systematic/x',
+            '/CiukiOS/UsersExtra/x': '/CiukiOS/UsersExtra/x',
+        }
+        for physical, logical in cases.items():
+            with self.subTest(physical=physical):
+                self.assertEqual(layout.logical(physical), logical)
+                self.assertEqual(layout.physical(logical).casefold(), physical.casefold())
+        self.assertEqual(layout.logical('/CiukiOS/Shared'), '/Windows/Profiles/All Users')
+        self.assertEqual(layout.logical('/CiukiOS/Users'), '/Windows/Profiles')
+        with self.assertRaises(ValueError):
+            layout.logical('relative/file')
+
+    def test_reverse_rejects_shadowed_views(self):
+        layout = native_paths.Layout(1, [('/Documents/Moved', '/Elsewhere')])
+        self.assertEqual(layout.logical('/Elsewhere/x'), '/Documents/Moved/x')
+        # /Documents/Moved/x no longer reaches this physical file. Preserve
+        # its native spelling rather than falsely reporting that logical path.
+        self.assertEqual(layout.logical('/CiukiOS/Shared/Documents/Moved/x'),
+                         '/Windows/Profiles/All Users/Documents/Moved/x')
+        self.assertEqual(layout.logical('/CiukiOS/System/Compat/Windows/Start Menu/x'),
+                         '/System/Compat/Windows/Start Menu/x')
+
+    def test_reverse_profiles_follow_explicit_views_without_seed_guesses(self):
+        layout = native_paths.Layout(1, [('/Windows/Profiles/U000003E8', '/CiukiOS/Users/OldName'),
+                                       ('/Windows/Profiles/U000003E8/Desktop', '/CiukiOS/Shared/Desktop')])
+        for physical, logical in (
+                ('/ciukios/users/oldname/Documents/x', '/Windows/Profiles/U000003E8/Documents/x'),
+                ('/CiukiOS/Users/CiukiUser/Documents/x', '/Windows/Profiles/CiukiUser/Documents/x'),
+                ('/CiukiOS/Users/OldName/Desktop/x', '/Windows/Profiles/OldName/Desktop/x')):
+            with self.subTest(physical=physical):
+                self.assertEqual(layout.logical(physical), logical)
+                self.assertEqual(layout.physical(logical).casefold(), physical.casefold())
+                self.assertIn(logical, layout.logical_spellings(physical))
+        self.assertNotIn('/Windows/Profiles/U000003E8/Desktop/x',
+                         layout.logical_spellings('/CiukiOS/Users/OldName/Desktop/x'))
 
     def test_marker_format(self):
         with self.assertRaises(ValueError):
@@ -81,6 +185,9 @@ class Mapping(unittest.TestCase):
         self.assertEqual(native_paths.dos_physical(native_paths.Layout(0), 'C:\\SYSTEM\\LOGS\\X'), 'C:\\SYSTEM\\LOGS\\X')
         self.assertEqual(native_paths.mtools_physical(layout, '::/SYSTEM/TESTS'), '::/CiukiOS/System/TESTS')
         self.assertEqual(native_paths.mtools_physical(layout, '::/Windows/'), '::/CiukiOS/System/Compat/Windows/')
+        self.assertEqual(native_paths.dos_logical(layout, 'c:\\CiukiOS\\System\\LOGS\\X'), 'C:\\System\\LOGS\\X')
+        self.assertEqual(native_paths.dos_logical(layout, 'D:\\CiukiOS\\System\\X'), 'D:\\CiukiOS\\System\\X')
+        self.assertEqual(native_paths.dos_logical(native_paths.Layout(0), 'C:\\WINDOWS\\X'), 'C:\\WINDOWS\\X')
         with tempfile.TemporaryDirectory() as folder:
             missing = Path(folder) / 'not-fat.img'
             missing.write_bytes(b'fixture')

@@ -79,14 +79,15 @@ void dosvm_fullscreen_poll(void){
     if(delegated_dos_request){delegated_dos_request=false;assert(!display_fullscreen_begin(0x13));}
 }
 static bool owner = true, busy, fail_firmware, fail_restore, bad_info, fail_window, check_boot;
-static bool fail_framebuffer_claim;
+static bool fail_framebuffer_claim,fail_desktop_only,fail_safe_only;
+static uint16_t fail_selected_mode;
 static uint8_t *aperture, *window;
 static uint8_t *firmware_window;
 static uint32_t window_size;
-static uint16_t called[16];
-static unsigned sequence[64], sequence_count;
+static uint16_t called[64];
+static unsigned sequence[256], sequence_count;
 static unsigned char user[8192];
-static void event(unsigned n) { assert(sequence_count < 64); sequence[sequence_count++] = n; }
+static void event(unsigned n) { assert(sequence_count < ARRAY_SIZE(sequence)); sequence[sequence_count++] = n; }
 bool supersavage_display_supported(const struct fb_device *f,uint16_t mode)
 { (void)f;return is_supersavage && native_supported && (mode==3 || mode==0x13 || dos_video_mode(mode)); }
 int supersavage_display_write(uint32_t offset,const void *p,uint32_t bytes)
@@ -125,7 +126,8 @@ static void mode_info(uint16_t id, uint8_t m[256])
 {
     memset(m, 0, 256); wr16(m, 0x91); m[24] = 1; m[27] = 6;
     uint16_t w = id == 0x118 || id == 0x117 ? 1024 : 640, h = id == 0x118 || id == 0x117 ? 768 : 480;
-    m[25] = id == 0x118 || id == 0x112 ? 32 : 16;
+    if (id==0x115) { w=800;h=600; }
+    m[25] = id == 0x118 || id == 0x112 || id==0x115 ? 32 : 16;
     wr16(m + 18, w); wr16(m + 20, h); wr16(m + 50, w * (m[25] / 8) + (id==0x117 ? 0 : 16));
     wr32(m + 40, id == 0x118 ? 0xE0000000 : 0xE1000003);
     if (m[25] == 32) { m[54] = m[56] = m[58] = m[60] = 8; m[55] = 16; m[57] = 8; m[61] = 24; }
@@ -134,6 +136,11 @@ static void mode_info(uint16_t id, uint8_t m[256])
         m[25]=8;m[27]=4;wr16(m+50,640);memset(m+54,0,8);
     }
 }
+static int text_error;
+static unsigned text_calls;
+void console_init_text(void) { assert(!fbdev_get()->present && !accel_ports_owned); }
+void console_write(const char *s,size_t n) { assert(n && strstr(s,"session is still running")); }
+int biosvm_video_text(void) { assert(fbdev_firmware_ready() && text_calls<16); text_calls++; return text_error; }
 static int dpms_error;
 static int dpms_off_error;
 static unsigned dpms_state, dpms_calls;
@@ -153,7 +160,9 @@ int biosvm_video_switch(uint16_t id, uint8_t m[256])
     if (is_supersavage) assert(native_ends>=native_begins && suspended);
     event(4); assert(!fbdev_get()->present && !fbdev_get()->mapped);
     assert(resources[fbdev_get()->handle].state == RS_QUIESCING || resources[fbdev_get()->handle].state == RS_RELEASED);
-    assert(switches < 16); called[switches++] = id;
+    assert(switches < ARRAY_SIZE(called)); called[switches++] = id;
+    if (id==fail_selected_mode) return -EIO;
+    if ((fail_desktop_only && id==0x118) || (fail_safe_only && id!=0x118)) return -EIO;
     if (fail_restore || fail_firmware) { fail_firmware = false; return -EIO; }
     mode_info(id, m);
     if (bad_info) { bad_info = false; wr32(m + 40, 0x100000); }
@@ -385,6 +394,9 @@ static void fixture(void)
     power_failed_rollbacks=0;
     dpms_error=dpms_off_error=0;
     delegated_saved=false;delegated_mode=0;delegated_refresh=0;
+    recovery=(struct ciuki_display_recovery){.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(recovery)};
+    text_error=0;text_calls=0;fail_selected_mode=0;
+    recovery_retry_pending=recovery_retry_running=false;recovery_retry_after=0;
     initialized = changing = switching = awaiting_frame = check_display = check_boot = check_sweeping = false;
     check_result=0; check_deadline=0;
     acceleration=0; accel_ports_owned=false; accel_stops=0; accel_stop_error=0;
@@ -394,7 +406,7 @@ static void fixture(void)
     resource_count = generation = 1; sequence_count = switches = copies = frames = 0;
     g_ticks = 100; current = &desktop; owner = true;
     prepare_failure = busy = fail_firmware = fail_restore = bad_info = fail_window = false;
-    fail_framebuffer_claim=false;
+    fail_framebuffer_claim=fail_desktop_only=fail_safe_only=false;
     g_boot = (struct ciuki_boot_info){.version = 2, .flags = CBI_F_VBE_CTRL_VALID, .vbe_mode = 0x118,
         .fb_phys = 0xE0000000, .fb_width = 1024, .fb_height = 768, .fb_bpp = 32, .fb_pitch = 4112,
         .fb_red_size = 8, .fb_red_pos = 16, .fb_green_size = 8, .fb_green_pos = 8, .fb_blue_size = 8, .fb_rsvd_size = 8,

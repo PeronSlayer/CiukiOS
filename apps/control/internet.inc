@@ -425,9 +425,7 @@ static void internet_build(struct cp_app *a)
     }
     }
     add(a,DU_LABEL,1749,24,306,508,18,_("Saved settings apply to new browser windows."));
-    struct du_widget *cancel=du_get(a->ui,C_CLOSE); cancel->id=CP_CANCEL; du_set_text(cancel,_("Cancel"));
-    add(a,DU_BUTTON,CP_OK,CP_WIDTH-272,CP_HEIGHT-34,80,24,"OK")->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
-    add(a,DU_BUTTON,I_APPLY,CP_WIDTH-184,CP_HEIGHT-34,88,24,_("Apply"))->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+    property_commands(a,I_APPLY);
     internet_sync(a);
 }
 static int internet_event(struct cp_app *a,const struct du_event *e)
@@ -471,7 +469,7 @@ static int internet_event(struct cp_app *a,const struct du_event *e)
         if(error==EPERM) text(a,C_STATUS,_("Your Internet settings were saved, but only administrators can change Content Advisor: that change was not saved."));
         else { char body[200];snprintf(body,sizeof(body),_("Internet settings could not be saved: %s (%d)."),ciuki_strerror(error),error);text(a,C_STATUS,body); }
     }
-    else { a->internet_original=a->internet; text(a,C_STATUS,_("Saved. Open a new browser window to apply.")); if(e->id==CP_OK) a->quit=1; }
+    else { a->internet_original=a->internet; if(a->host.apply) (void)a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0); text(a,C_STATUS,_("Saved. Open a new browser window to apply.")); if(e->id==CP_OK) a->quit=1; }
     internet_sync(a);
     return 1;
 }

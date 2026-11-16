@@ -2,6 +2,7 @@
  * Independent L0/L1 readers check these bytes; no kernel or SDK ABI changes.
  * SPDX-License-Identifier: MIT */
 #include "../../src/shared/native_locations.h"
+#include "../../src/shared/profile_legacy.h"
 #define ACFR_MAX 32u
 #define ACFR_BYTES (512u*(ACFR_MAX+1u))
 #define ACFR_FILE "allocations"
@@ -42,6 +43,10 @@ static int acfr_sfn(const uint8_t p[11])
 static int acfr_legacy(const char *root)
 {
     if(!*root) return 1;
+    char padded[64]={0}; size_t n=strlen(root);
+    if(n>=sizeof(padded)) return 0;
+    memcpy(padded,root,n);
+    if(nl_legacy_profile_id(padded,NULL)) return 1;
     if(strncmp(root,"/Windows/Profiles/",18)) return 0;
     const char *p=root+18;
     if(*p=='u') {

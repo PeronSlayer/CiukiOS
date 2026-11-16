@@ -640,6 +640,20 @@ static void test_amendment_environment(struct proc_thread *logon)
         strings=proc_strings_new(); CHECK(strings && !proc_strings_add(strings,remote_bad[i],(uint32_t)strlen(remote_bad[i])+1,true));
         CHECK(credential_environment(&strings,copy,&profile,child,true)==-EINVAL); proc_strings_free(strings);
     }
+    /* Dropbear omits PATH: production generation agrees on both layouts. */
+    for (unsigned native=0;native<2;native++) {
+        memset(profile.path,0,sizeof(profile.path));
+        strcpy(profile.path,native ? "/CiukiOS/Users/OldName" : "/Windows/Profiles/u00000003");
+        const char *path=native ? "PATH=/CiukiOS/System/Commands:/CiukiOS/System/Applications:/Programs" : "PATH=/Programs:/System";
+        strings=proc_strings_new(); CHECK(strings);
+        CHECK(!credential_environment(&strings,copy,&profile,child,true));
+        bool found=false;
+        for(unsigned i=0;i<strings->envc;i++) {
+            const char *value=(const char *)P2V(strings->pages[strings->envp[i]/PAGE_SIZE])+strings->envp[i]%PAGE_SIZE;
+            found|=!strcmp(value,path);
+        }
+        CHECK(found); proc_strings_free(strings);
+    }
     committed_timezone_error=-ENOENT;
     kfree(copy); proc_discard(child); retire(id);
     puts("H01 environment: retained target subject, mapped G32 root, LC_ALL/settings/validated TZ, override and corruption refusal PASS");
@@ -1240,6 +1254,21 @@ static void test_security_remote_spawn(struct proc_thread *logon)
     struct process *sshd; struct proc_thread *st=role_fixture(CIUKI_SECURITY_ROLE_SSHD,&sshd);
     sshd->actions[SIGCHLD].handler=SIG_IGN;
     CHECK(security_system(sshd) && security_sshd_lineage(sshd));
+    CHECK(security_subject_ssh_profile(sshd->subject));
+    CHECK(!security_subject_ssh_profile(logon->process->subject));
+    /* Dropbear authenticates in a SYSTEM child, not in the listener's role.
+     * The accepted ACCOUNT link carries the kernel's lineage attestation. */
+    struct process *connection; CHECK(!proc_prepare(sshd,&connection));
+    struct ciuki_file image=fixture_file(); struct proc_strings *args=proc_strings_new();
+    CHECK(args && !proc_strings_add(args,"sshd",5,false));
+    CHECK(!prepare_image(connection,&image,args,0)); proc_strings_free(args); proc_publish(connection,0);
+    CHECK(!security_role(connection) && security_subject_ssh_profile(connection->subject));
+    struct process *account; struct proc_thread *at=role_fixture(CIUKI_SECURITY_ROLE_ACCOUNT,&account);
+    struct ciuki_security_link client=connect_security(process_thread(connection),2);
+    struct ciuki_security_link accepted=accept_security(at,2);
+    CHECK(!client.flags && accepted.flags==CIUKI_SECURITY_LINK_SSH_PROFILE && !accepted.peer_role);
+    CHECK(!desktop_close(connection,client.endpoint_fd) && !desktop_close(account,accepted.endpoint_fd));
+    stop_collect(connection); stop_collect(account);
     const struct ciuki_file_ops ops={.open=security_image_open};proc_set_file_ops(&ops);
     expected_uid=1000;
     const uint32_t path=SEC_ARGS+0x500, vector=SEC_ARGS+0x600, argument=SEC_ARGS+0x700;
@@ -1267,6 +1296,7 @@ static void test_security_remote_spawn(struct proc_thread *logon)
     CHECK(cc->uid==1000 && cc->primary_gid==545 && cc->group_count==2 && cc->groups[0]==544 && cc->groups[1]==545);
     CHECK(!cc->session_id && !cc->flags && !child->subject->session && !security_role(child));
     CHECK(!security_system(child) && security_admin(child) && security_sshd_lineage(child));
+    CHECK(!security_subject_ssh_profile(child->subject));
     CHECK(desktop_fd(child,0) && desktop_fd(child,1) && desktop_fd(child,1)==desktop_fd(child,2));
     CHECK(!sshd->fds[pipe[0]].object && !sshd->fds[pipe[1]].object);
     for (unsigned i=3;i<CIUKI_OPEN_MAX;i++) CHECK(!child->fds[i].object);

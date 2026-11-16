@@ -318,8 +318,49 @@ static void sort_stability_tests(void)
     assert(!memcmp(values,input,sizeof(values)));
 }
 
+/* A view is visible in the browser, but absent from every recursive walk. */
+static int view_move(void *ctx,const char *from,const char *to)
+{ return !strcmp(from,"/system") ? -EXDEV : fake_vfs.rename(ctx,from,to); }
+static void view_walk_tests(void)
+{
+    for(unsigned kind=FM_COPY;kind<=FM_PROPERTIES;kind++) {
+        fixture();
+        int view=fake_create("/system/Desktop",FM_DIR); fake_nodes[view].meta.attributes|=FM_ATTR_VIEW;
+        fake_file("/system/Desktop/keep.txt",123,'k');
+        struct fm_model m; fm_init(&m,&fake_vfs); assert(!fm_navigate(&m,"/system"));
+        unsigned i=index_of(&m,"Desktop"); assert(m.entries[i].meta.type==FM_DIR);
+        fm_destroy(&m);
+        struct fm_job j; char *paths[]={"/system"};
+        struct fm_vfs fs=fake_vfs; fs.rename=view_move;
+        assert(!fm_job_start(&j,&fs,(enum fm_job_kind)kind,paths,1,"/Documents")); finish(&j);
+        assert(fake_lookup("/system/Desktop/keep.txt")>=0);
+        assert(fake_lookup("/Documents/system/Desktop")<0);
+        if(kind==FM_PROPERTIES)assert(j.bytes==33018);
+        fm_job_destroy(&j); fake_assert_clean();
+    }
+    fixture();
+    int view=fake_create("/Documents/Desktop",FM_DIR); fake_nodes[view].meta.attributes|=FM_ATTR_VIEW;
+    fake_file("/Documents/Desktop/keep.txt",123,'k');
+    struct fm_job j; char *paths[]={"/Documents/Desktop"};
+    assert(!fm_job_start(&j,&fake_vfs,FM_DELETE,paths,1,NULL)); finish(&j);
+    assert(j.state==FM_FAILED && j.error==EBUSY && fake_lookup("/Documents/Desktop/keep.txt")>=0);
+    fm_job_destroy(&j); fake_assert_clean();
+    for(unsigned kind=FM_COPY;kind<=FM_MOVE;kind++) {
+        fixture(); fake_create("/Documents/system",FM_DIR);
+        fake_nodes[fake_lookup("/Documents/system")].meta.attributes=FM_ATTR_VIEW;
+        fake_file("/Documents/system/keep.txt",7,'k');
+        char *source[]={"/system"};
+        assert(!fm_job_start(&j,&fake_vfs,(enum fm_job_kind)kind,source,1,"/Documents")); j.yes_all=1;finish(&j);
+        assert(j.state==FM_FAILED && j.error==EBUSY && fake_lookup("/Documents/system/keep.txt")>=0);
+        assert(fake_lookup("/Documents/system/readme.txt")<0 && fake_lookup("/system/readme.txt")>=0);
+        fm_job_destroy(&j); fake_assert_clean();
+    }
+    puts("PASS Files view walks: browser folder, copy/move/delete/properties skip aliases, direct deletion refused");
+}
+
 int main(void)
 {
+    view_walk_tests();
     sort_stability_tests();
     fx17_tests();
     retained_original_tests();

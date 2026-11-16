@@ -7,8 +7,10 @@
 #include "fake.h"
 #include "replay_base.h"
 #include <deskui.h>
+#include "../../../apps/libdeskui/internal.h"
 #include "../../../apps/libdeskui/clipboard.h"
 #include "../../../apps/libdeskui/clipstore.h"
+#include "../../../apps/desktop/clipboard.h"
 #include "../../../apps/desktop/folder.h"
 #include "../../../apps/w32srv/console_protocol.h"
 #include <assert.h>
@@ -38,6 +40,12 @@ static void foreign_clip_text(const char *text)
     free(data);q.op=DESK_CLIP_CLOSE;q.bytes=0;assert(!clip_request(&live_clip,42,&q,NULL,&r,&out));du_clip_observe(live_clip.sequence);
 }
 
+int ciuki_surface_create(uint32_t width,uint32_t height,uint32_t format)
+{
+    assert(format==CIUKI_SURFACE_XRGB8888);
+    for(int fd=200;fd<FAKE_FDS;fd++)if(fake_fd_free(fd)) {fake_surface(fd,width,height,0);return fd;}
+    return -1;
+}
 static unsigned checked;
 static char launched[64], launched_arg[96];
 static unsigned launch_count;
@@ -117,7 +125,7 @@ static void clean(void)
 {
     du_clip_bind(NULL,NULL);clip_destroy(&live_clip);
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
-    free(d.sh.text_editor);d.sh.text_editor=NULL;free(d.sh.shutdown_ui);d.sh.shutdown_ui=NULL;
+    desk_clip_destroy(&d);desk_shell_reset(&d);
     desk_render_release(&d); free(d.sh.icons); d.sh.icons=NULL; free(d.pixels); assert(!fake_live());
 }
 static int window_new(unsigned pid,const char *application)
@@ -1032,7 +1040,8 @@ static void task_creation_order(void)
 #include "w98func2_test.h"
 int main(void)
 {
-    w98func2_cases();
+    if(getenv("CIUKI_REVFIX_CASE")) {revfix_cases();puts("PASS G4 taskbar review regressions");return 0;}
+    revfix_cases();w98func2_cases();
     const char *regression=getenv("CIUKI_RFIX_CASE");
     if (regression && !strcmp(regression,"numeric")) { numeric_internal_fields(); return 0; }
     if (regression && !strcmp(regression,"indicator")) { gaps_input(); return 0; }
