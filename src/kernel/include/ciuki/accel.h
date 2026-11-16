@@ -53,6 +53,11 @@ struct accel_ops {
      * quarantine). The cursor is not an engine writer. 0: hidden or none. */
     int (*cursor_off)(void *);
     bool queued_commands; /* command() only; legacy entry points stay synchronous */
+    /* fx-s3virge, optional, presenter held: the driver's own monitor power
+     * entry point (a ported DDX's DPMS function). mode is the VESA DPMS
+     * state 0 on, 1 standby, 2 suspend, 3 off. -EOPNOTSUPP: use the firmware.
+     * Last member: positional initialisers of this structure stay valid. */
+    int (*dpms)(void *, int mode);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy

@@ -58,6 +58,7 @@ static void machine(void)
     free(shadow); shadow = 0;
     window_phys = window_bytes = 0; window_base = 0; window_task = 0;
     windowed_fixture = true; switches = syncs = console_changes = 0; switch_error = 0;
+    fail_window_worker = false; window_worker_starts = 0;
     g_boot.flags = CBI_F_VBE_CTRL_VALID | CBI_F_TEXT_MODE;
     g_boot.vbe_ctrl[5] = 2;
     g_boot.display.vram_bytes = 1u << 20;
@@ -127,6 +128,17 @@ int main(void)
     /* A failed mode set leaves the text console. */
     machine(); switch_error = -EBUSY;
     CHECK(!fbdev_init() && fbdev_windowed_start() == -EBUSY && !fbdev_get()->present && !changing && !window_worker.id);
+    /* The already sleeping service is reused on a successful retry. */
+    CHECK(window_task && window_worker_starts == 1);
+    switch_error = 0;
+    CHECK(!fbdev_windowed_start() && fbdev_get()->present && window_worker_starts == 1);
+    /* No presenter worker means no mode set or graphical publication. */
+    machine(); fail_window_worker = true;
+    CHECK(!fbdev_init() && fbdev_windowed_start() == -ENOMEM);
+    CHECK(!switches && !console_changes && !window_worker_starts && !window_task &&
+          !fbdev_get()->present && !changing && !locks && (g_boot.flags & CBI_F_TEXT_MODE));
+    fail_window_worker = false;
+    CHECK(!fbdev_windowed_start() && fbdev_get()->present && window_worker_starts == 1);
     /* Safe mode, a linear inventory and no inventory never start it. */
     machine(); g_boot.flags |= CBI_F_SAFE_MODE;
     CHECK(!fbdev_init() && !fbdev_windowed_start() && !switches);

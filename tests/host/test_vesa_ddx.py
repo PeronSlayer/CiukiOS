@@ -37,7 +37,7 @@ class VesaDdxTests(unittest.TestCase):
             subprocess.run([sys.executable, '-B', str(ROOT / script), '--check'], check=True)
         vesa = json.loads((ROOT / 'third_party/xf86-video-vesa-2.3.0/UPSTREAM.json').read_text())
         self.assertEqual(vesa['archive_sha256'], '8ed85a0e94523539d81d5ae6639fa22ceb1c1e3baf89128915db65d4d2900d7a')
-        for name in ('xorg-server-1.7.7-vbe', 'xorg-server-headers'):
+        for name in ('xorg-server-headers',):
             record = json.loads((ROOT / 'third_party' / name / 'UPSTREAM.json').read_text())
             self.assertEqual(record['archive_sha256'], '54c4d32bfeb8852adbea3ddae6981f3bc2eadb330124d9b35226c617c01926ff')
         # The complete driver release is present, not a selection.
@@ -52,7 +52,7 @@ class VesaDdxTests(unittest.TestCase):
                 head = view.read_text(encoding='latin-1').split('\n', 2)[1]
                 applied |= {token.split('(')[0] for token in head.split('Patches applied: ')[1].split('.')[0].split()}
         documented = set()
-        for name in ('xf86-video-vesa-2.3.0', 'xorg-server-1.7.7-vbe'):
+        for name in ('xf86-video-vesa-2.3.0', 'xorg-server-headers'):
             documented |= set(re.findall(r'^\| ([A-Z]\d) \|', (ROOT / 'third_party' / name / 'PATCHES.md').read_text(), re.M))
         applied.discard('none')
         self.assertEqual(applied, documented)
@@ -62,9 +62,9 @@ class VesaDdxTests(unittest.TestCase):
         with self.folder() as temp:
             binary = Path(temp) / 'vesa_ddx_test'
             subprocess.run([*HOST, str(ROOT / 'tests/host/vesa_ddx_test.c'), str(DDX), '-o', str(binary)], check=True)
-            result = subprocess.run([str(binary)], capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            out = result.stdout
+            done = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            out = done.stdout
             self.assertEqual(out.count('PASS vesa ddx:'), 10, out)
 
     def test_windowed_frame_buffer_in_fbdev(self):
@@ -72,11 +72,11 @@ class VesaDdxTests(unittest.TestCase):
         # RAM shadow, presented through the firmware-video window sync.
         with self.folder() as temp:
             binary = Path(temp) / 'fbdev_windowed_test'
-            subprocess.run([*HOST[:-1], '-I', str(ROOT / 'src/kernel/include'),
+            subprocess.run([*HOST, '-I', str(ROOT / 'src/kernel/include'),
                             str(ROOT / 'tests/host/fbdev_windowed_test.c'), '-o', str(binary)], check=True)
-            result = subprocess.run([str(binary)], capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            out = result.stdout
+            done = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            out = done.stdout
             self.assertIn('fbdev windowed frame buffer: PASS (0 failures)', out)
 
     def test_windowed_console(self):
@@ -106,9 +106,10 @@ class VesaDdxTests(unittest.TestCase):
 
     def test_canonical_kernel_flags(self):
         build = runpy.run_path(str(RECIPE))
-        self.assertIn('[SRC / "drivers/video/vesa" / name for name in ("ddx.c",)]', RECIPE.read_text())
+        recipe = runpy.run_path(str(DDX.parent / 'build.py'))
+        self.assertIn('drivers/video/vesa/build.py', RECIPE.read_text())
         with self.folder() as temp:
-            for name in ('drivers/video/vesa/ddx.c', 'vm/biosvm.c', 'core/display.c', 'drivers/video/registry.c',
+            for name in ('vm/biosvm.c', 'core/display.c', 'drivers/video/registry.c',
                          'core/selftest_checks.c', 'core/console.c', 'drivers/fbdev.c', 'drivers/fbdev_window.c',
                          'drivers/video/native.c', 'drivers/video/swdib.c',
                          'drivers/video/s3savage/supersavage_mode.c', 'drivers/video/s3savage/supersavage_display.c'):
@@ -116,24 +117,32 @@ class VesaDdxTests(unittest.TestCase):
                 subprocess.run(['clang', *build['CFLAGS'], '-I', str(ROOT / 'src/kernel/include'),
                                 '-I', str(ROOT / 'src/kernel/net/lwip/libc'), '-DCIUKI_BUILD_ID="t"',
                                 '-DCIUKI_VERSION="t"', '-c', str(ROOT / 'src/kernel' / name), '-o', str(obj)], check=True)
-            obj = Path(temp) / 'drivers-video-vesa-ddx.c.o'
+            parts = []
+            for index, source in enumerate(recipe['sources']()):
+                part = Path(temp) / f'vesa-part-{index}.o'
+                subprocess.run(['clang', *build['CFLAGS'], *recipe['flags'](build['KERNEL_FRAME_LIMIT']),
+                                *recipe['includes'](), '-c', str(source), '-o', str(part)], check=True)
+                parts.append(part)
+            obj = recipe['combine'](lambda args: subprocess.run(args, check=True), parts, Path(temp) / 'vesa.o')
             dis = subprocess.run(['llvm-objdump', '-d', '--no-show-raw-insn', str(obj)],
                                  capture_output=True, text=True, check=True).stdout
             self.assertEqual(build['audit_disassembly'](dis, {}), [])
             undefined = set(subprocess.run(['llvm-nm', '-u', str(obj)], capture_output=True, text=True,
                                            check=True).stdout.split()) - {'U'}
-            self.assertLessEqual(undefined, {'memcpy', 'memset', '__udivdi3', '__stack_chk_fail', '__stack_chk_guard'})
+            self.assertLessEqual(undefined, recipe['ALLOWED_UNDEFINED'])
             defined = subprocess.run(['llvm-nm', '--defined-only', str(obj)], capture_output=True, text=True,
                                      check=True).stdout
             for symbol in ('VESA', 'VBESetVBEMode', 'VBEGetModePool', 'VBESaveRestore', 'VBEDPMSSet', 'VBEBankSwitch',
                            'VBEReadPanelID', 'vbeDoEDID', 'vesa_ddx_set_mode', 'vesa_ddx_leave_vt'):
-                self.assertRegex(defined, r' [TDB] ' + symbol + r'\n')
+                self.assertRegex(defined, r' [TtDdBb] ' + symbol + r'\n')
             def globals_of(path):
                 output = subprocess.check_output(['llvm-nm', '-g', '--defined-only', str(path)], text=True)
                 return {line.split()[-1] for line in output.splitlines() if line.split()}
             driver_symbols = globals_of(obj)
+            self.assertTrue(driver_symbols)
+            self.assertTrue(all(name.startswith('vesa_ddx_') for name in driver_symbols), sorted(driver_symbols))
             for other in Path(temp).glob('*.o'):
-                if other != obj:
+                if other != obj and other not in parts:
                     self.assertEqual(driver_symbols & globals_of(other), set(), str(other))
 
     def test_no_independent_vbe_mode_setting_remains(self):

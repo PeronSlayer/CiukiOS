@@ -1,0 +1,345 @@
+/* CiukiOS X server service shim shared by the DDX ports (xddx).
+ * SPDX-License-Identifier: MIT
+ *
+ * The xf86 DDX interface headers (xf86str.h, xf86.h, vgaHW.h, xaa.h,
+ * xf86Cursor.h, ...) are the unmodified xorg-server 1.7.7 files under
+ * ../../xserver. This header supplies only what those files and the driver
+ * take from the device-independent X server (dix, mi, fb, the X protocol
+ * headers), libpciaccess and the C library. Names, layouts and values follow
+ * xorg-server 1.7.7 (include/misc.h, include/scrnintstr.h, include/regionstr.h,
+ * include/colormapst.h, hw/xfree86/common/compiler.h, xproto X.h/Xmd.h) and
+ * libpciaccess 0.10 (pciaccess.h); only members the port reads are kept.
+ * Nothing here programs hardware. */
+#ifndef XDDX_DIX_H
+#define XDDX_DIX_H
+#include <stddef.h>
+#include <stdint.h>
+#include <stdarg.h>
+
+/* ---- configuration of the X server the drivers are built for ----
+ * (a driver port's own config.h supplies its PACKAGE_VERSION macros) */
+#ifndef XSERVER_LIBPCIACCESS
+#define XSERVER_LIBPCIACCESS 1
+#endif
+#define HAVE_XEXTPROTO_71 1
+#define XORG_VERSION_CURRENT 10707000
+#define XvExtension 1
+#define XFreeXDGA 1
+#define DPMSExtension 1
+#define _X_EXPORT
+#define _X_ATTRIBUTE_PRINTF(a, b) __attribute__((format(printf, a, b)))
+#define _X_DEPRECATED
+#define _X_INTERNAL
+#define _X_UNUSED __attribute__((unused))
+#define _XFUNCPROTOBEGIN
+#define _XFUNCPROTOEND
+#define X_BIG_ENDIAN 4321
+#define X_LITTLE_ENDIAN 1234
+#define X_BYTE_ORDER X_LITTLE_ENDIAN
+#define IMAGE_BYTE_ORDER 0 /* LSBFirst */
+#define BITMAP_BIT_ORDER 0
+#define LOG2_BYTES_PER_SCANLINE_PAD 2
+#define MAXSCREENS 16
+#define MAXFORMATS 8
+
+/* ---- Xmd.h / X.h / misc.h ---- */
+typedef uint8_t CARD8;
+typedef uint16_t CARD16;
+typedef uint32_t CARD32;
+typedef uint64_t CARD64;
+typedef int8_t INT8;
+typedef int16_t INT16;
+typedef int32_t INT32;
+typedef int64_t INT64;
+typedef CARD8 BYTE;
+typedef CARD8 BOOL;
+typedef int Bool;
+typedef void *pointer;
+typedef CARD32 XID;
+typedef CARD32 Atom;
+typedef CARD32 Time;
+typedef CARD32 Pixel;
+typedef CARD32 VisualID;
+typedef CARD32 Mask;
+typedef XID Window, Drawable, Font, Pixmap, Cursor, Colormap, GContext, KeySym;
+typedef unsigned char KeyCode;
+#ifndef TRUE
+#define TRUE 1
+#define FALSE 0
+#endif
+#ifndef NULL
+#define NULL ((void *)0)
+#endif
+#define None 0L
+#define Success 0
+#define BadValue 2
+#define BadMatch 8
+#define BadAlloc 11
+#define BadImplementation 17
+#define LSBFirst 0
+#define MSBFirst 1
+#define StaticGray 0
+#define GrayScale 1
+#define StaticColor 2
+#define PseudoColor 3
+#define TrueColor 4
+#define DirectColor 5
+#define DynamicClass 1
+#define StaticGrayMask (1 << StaticGray)
+#define GrayScaleMask (1 << GrayScale)
+#define StaticColorMask (1 << StaticColor)
+#define PseudoColorMask (1 << PseudoColor)
+#define TrueColorMask (1 << TrueColor)
+#define DirectColorMask (1 << DirectColor)
+#define GXclear 0x0
+#define GXand 0x1
+#define GXandReverse 0x2
+#define GXcopy 0x3
+#define GXandInverted 0x4
+#define GXnoop 0x5
+#define GXxor 0x6
+#define GXor 0x7
+#define GXnor 0x8
+#define GXequiv 0x9
+#define GXinvert 0xa
+#define GXorReverse 0xb
+#define GXcopyInverted 0xc
+#define GXorInverted 0xd
+#define GXnand 0xe
+#define GXset 0xf
+#define ScreenSaverReset 0
+#define ScreenSaverActive 1
+#define SCREEN_SAVER_ON 0
+#define SCREEN_SAVER_OFF 1
+#define SCREEN_SAVER_FORCER 2
+#define SCREEN_SAVER_CYCLE 3
+#define DPMSModeOn 0
+#define DPMSModeStandby 1
+#define DPMSModeSuspend 2
+#define DPMSModeOff 3
+#define XvInputMask 0x00000001
+#define XvOutputMask 0x00000002
+#define XvVideoMask 0x00000004
+#define XvStillMask 0x00000008
+#define XvImageMask 0x00000010
+#define XvPixmapMask 0x00010000
+#define XvWindowMask 0x00020000
+#define XvGettable 0x01
+#define XvSettable 0x02
+#define XvRGB 0
+#define XvYUV 1
+#define XvPacked 0
+#define XvPlanar 1
+#define XvTopToBottom 0
+#define XvBottomToTop 1
+#define min(a, b) (((a) < (b)) ? (a) : (b))
+#define max(a, b) (((a) > (b)) ? (a) : (b))
+#define MAXSHORT 32767
+#define MINSHORT (-MAXSHORT)
+#define BitmapBytePad(w) ((((w) + 31) >> 5) << 2)
+#define currentTime xddx_time()
+typedef struct { CARD32 months, milliseconds; } TimeStamp;
+typedef enum {
+    X_PROBED, X_CONFIG, X_DEFAULT, X_CMDLINE, X_NOTICE, X_ERROR, X_WARNING,
+    X_INFO, X_NONE, X_NOT_IMPLEMENTED, X_UNKNOWN = -1
+} MessageType; /* os.h */
+typedef void *DevPrivateKey;
+typedef struct { int numerator, denominator; } XvRationalRec;
+#define _printf_attribute(a, b) __attribute__((format(printf, a, b)))
+#define _X_ATTRIBUTE_MALLOC
+#define _X_NORETURN
+
+/* ---- opaque dix objects the interface headers only point at ---- */
+typedef struct _Screen *ScreenPtr;
+typedef struct _Visual *VisualPtr;
+typedef struct _DrawableStub *DrawablePtr;
+typedef struct _PixmapStub *PixmapPtr;
+typedef struct _GCStub { int unused; } GC, *GCPtr;
+typedef void (*GetImageProcPtr)(void);
+typedef void (*GetSpansProcPtr)(void);
+typedef void (*CopyWindowProcPtr)(void);
+typedef void (*BackingStoreSaveAreasProcPtr)(void);
+typedef void (*BackingStoreRestoreAreasProcPtr)(void);
+typedef struct _WindowStub *WindowPtr;
+typedef struct _ClientStub *ClientPtr;
+typedef struct _ColormapStub *ColormapPtr;
+typedef struct _CursorStub *CursorPtr;
+typedef struct _PictureStub *PicturePtr;
+typedef struct _FontStub *FontPtr;
+typedef struct _CharInfoStub *CharInfoPtr;
+typedef struct _GlyphStub *GlyphPtr;
+typedef struct _GlyphListStub *GlyphListPtr;
+typedef struct _PictFormatStub *PictFormatPtr;
+typedef struct _DeviceIntStub *DeviceIntPtr;
+typedef struct _InputInfoStub *InputInfoPtr;
+typedef struct _PropertyStub *PropertyPtr;
+typedef struct _xEventStub *xEventPtr;
+typedef struct _xEventStub xEvent;
+typedef struct _NewClientInfoStub NewClientInfoRec;
+typedef struct _SpriteStub *SpritePtr;
+typedef union _DevUnion { pointer ptr; long val; unsigned long uval; pointer (*fptr)(void); } DevUnion;
+typedef struct { short x, y; } DDXPointRec, *DDXPointPtr;
+typedef struct { short x, y; unsigned short width, height; } xRectangle;
+typedef struct { short x1, y1, x2, y2; } xSegment;
+typedef struct { short x, y; unsigned short width, height; short angle1, angle2; } xArc;
+typedef struct { short x, y; } xPoint;
+typedef struct { CARD16 red, green, blue, alpha; } xRenderColor;
+typedef struct { INT32 x, y; } xPointFixed;
+typedef struct { INT32 l, r, y; } xSpanFix;
+typedef struct { xSpanFix top, bot; } xTrap;
+typedef struct { xPointFixed p1, p2, p3; } xTriangle;
+typedef struct { INT16 x, y; CARD16 width, height; } xGlyphInfoStub;
+typedef struct _Box { short x1, y1, x2, y2; } BoxRec, *BoxPtr;
+typedef struct _RegData { long size, numRects; } RegDataRec, *RegDataPtr;
+typedef struct _Region { BoxRec extents; RegDataPtr data; } RegionRec, *RegionPtr;
+#define REGION_NULL(screen, region) do { (region)->extents = (BoxRec){0, 0, 0, 0}; (region)->data = NULL; } while (0)
+#define REGION_EMPTY(screen, region) REGION_NULL(screen, region)
+#define REGION_EQUAL(screen, a, b) xddx_region_equal((a), (b))
+#define REGION_COPY(screen, dst, src) (*(dst) = *(src), TRUE)
+#define REGION_NUM_RECTS(region) ((region)->data ? (int)(region)->data->numRects : 1)
+#define REGION_RECTS(region) ((region)->data ? (BoxPtr)((region)->data + 1) : &(region)->extents)
+int xddx_region_equal(RegionPtr, RegionPtr);
+CARD32 xddx_time(void);
+
+typedef struct _Visual {
+    VisualID vid;
+    short class, bitsPerRGBValue, ColormapEntries, nplanes;
+    unsigned long redMask, greenMask, blueMask;
+    int offsetRed, offsetGreen, offsetBlue;
+} VisualRec;
+typedef Bool (*CloseScreenProcPtr)(int, ScreenPtr);
+typedef Bool (*SaveScreenProcPtr)(ScreenPtr, int);
+typedef void (*ScreenBlockHandlerProcPtr)(int, pointer, pointer, pointer);
+typedef void (*ScreenWakeupHandlerProcPtr)(int, pointer, unsigned long, pointer);
+typedef Bool (*CreateScreenResourcesProcPtr)(ScreenPtr);
+typedef struct _Screen {
+    int myNum;
+    short width, height, mmWidth, mmHeight;
+    short numVisuals;
+    VisualPtr visuals;
+    unsigned char rootDepth;
+    CloseScreenProcPtr CloseScreen;
+    SaveScreenProcPtr SaveScreen;
+    pointer devPrivate;
+} ScreenRec;
+typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
+typedef struct { unsigned short red, green, blue; } LOCO;
+typedef struct { CARD8 depth, bitsPerPixel, scanlinePad; } PixmapFormatRec, *PixmapFormatPtr;
+typedef struct _miPointerScreenFuncRec *miPointerScreenFuncPtr;
+typedef struct { CARD16 red, green, blue, pad; } xColorItemStub;
+typedef int (*ProcFunctionPtr)(ClientPtr);
+typedef struct _OsTimerRec *OsTimerPtr;
+typedef CARD32 (*OsTimerCallback)(OsTimerPtr, CARD32, pointer);
+
+/* ---- libpciaccess ---- */
+typedef uint64_t pciaddr_t;
+struct pci_mem_region {
+    void *memory;
+    pciaddr_t bus_addr, base_addr, size;
+    unsigned is_IO : 1, is_prefetchable : 1, is_64 : 1;
+};
+struct pci_device {
+    uint16_t domain;
+    uint8_t bus, dev, func;
+    uint16_t vendor_id, device_id, subvendor_id, subdevice_id;
+    uint32_t device_class;
+    uint8_t revision;
+    struct pci_mem_region regions[6];
+    pciaddr_t rom_size;
+    int irq;
+    intptr_t user_data;
+    int vgaarb_rsrc;
+};
+#define PCI_DEV_MAP_FLAG_WRITABLE (1U << 0)
+#define PCI_DEV_MAP_FLAG_WRITE_COMBINE (1U << 1)
+#define PCI_DEV_MAP_FLAG_CACHABLE (1U << 2)
+int pci_device_map_range(struct pci_device *, pciaddr_t base, pciaddr_t size, unsigned flags, void **addr);
+int pci_device_unmap_range(struct pci_device *, void *memory, pciaddr_t size);
+int pci_device_read_rom(struct pci_device *, void *buffer);
+int pci_device_cfg_read_u8(struct pci_device *, uint8_t *, pciaddr_t);
+int pci_device_cfg_read_u32(struct pci_device *, uint32_t *, pciaddr_t);
+int pci_device_cfg_write_u32(struct pci_device *, uint32_t, pciaddr_t);
+
+/* ---- compiler.h: every device access is one platform service call ----
+ * xf86 compiler.h implements these as inline port instructions and direct
+ * dereferences. The port routes them through the services of the CiukiOS
+ * lease that owns the device (and the register model on the host). Width and
+ * order of each access are unchanged. */
+unsigned xddx_inb(unsigned long port);
+void xddx_outb(unsigned long port, unsigned value);
+unsigned xddx_inw(unsigned long port);
+void xddx_outw(unsigned long port, unsigned value);
+CARD32 xddx_mmio_read(const void *base, unsigned long offset, unsigned width);
+void xddx_mmio_write(void *base, unsigned long offset, unsigned width, CARD32 value);
+#define inb(port) ((unsigned char)xddx_inb(port))
+#define outb(port, value) xddx_outb((port), (unsigned char)(value))
+#define inw(port) ((unsigned short)xddx_inw(port))
+#define outw(port, value) xddx_outw((port), (unsigned short)(value))
+#define MMIO_IN8(base, offset) ((CARD8)xddx_mmio_read((base), (offset), 8))
+#define MMIO_IN16(base, offset) ((CARD16)xddx_mmio_read((base), (offset), 16))
+#define MMIO_IN32(base, offset) xddx_mmio_read((base), (offset), 32)
+#define MMIO_OUT8(base, offset, value) xddx_mmio_write((base), (offset), 8, (CARD8)(value))
+#define MMIO_OUT16(base, offset, value) xddx_mmio_write((base), (offset), 16, (CARD16)(value))
+#define MMIO_OUT32(base, offset, value) xddx_mmio_write((base), (offset), 32, (CARD32)(value))
+#define mem_barrier() ((void)0)
+#define write_mem_barrier() ((void)0)
+#define slowbcopy_tobus(src, dst, count) xddx_bus_copy((dst), (src), (count))
+#define slowbcopy_frombus(src, dst, count) xddx_bus_copy((dst), (src), (count))
+#define xf86SlowBcopy(src, dst, count) xddx_bus_copy((dst), (src), (count))
+void xddx_bus_copy(void *dst, const void *src, int count);
+
+/* ---- os.h / C library ---- */
+void *xddx_alloc(unsigned long bytes, int zero);
+void *xddx_realloc(void *old, unsigned long bytes);
+void xddx_free(void *);
+#define xalloc(n) xddx_alloc((n), 0)
+#define xcalloc(n, s) xddx_alloc((unsigned long)(n) * (s), 1)
+#define xnfcalloc(n, s) xddx_alloc((unsigned long)(n) * (s), 1)
+#define xnfalloc(n) xddx_alloc((n), 0)
+#define xrealloc(p, n) xddx_realloc((p), (n))
+#define xnfrealloc(p, n) xddx_realloc((p), (n))
+#define xfree(p) xddx_free(p)
+#define Xalloc(n) xddx_alloc((n), 0)
+#define Xfree(p) xddx_free(p)
+#define DebugF(...) ((void)0) /* os.h without DEBUG */
+/* xf86_OSproc.h */
+#define VIDMEM_FRAMEBUFFER 0x01
+#define VIDMEM_MMIO 0x02
+#define VIDMEM_MMIO_32BIT 0x04
+#define VIDMEM_READSIDEEFFECT 0x08
+#define VIDMEM_SPARSE 0x10
+#define VIDMEM_READONLY 0x20
+void xf86UnMapVidMem(int screenNum, pointer base, unsigned long size);
+void ErrorF(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
+void FatalError(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
+Atom MakeAtom(const char *string, unsigned length, Bool makeit);
+#define MAKE_ATOM(a) MakeAtom(a, sizeof(a) - 1, TRUE)
+/* Delays are a platform service (and are counted by the host model). */
+int xddx_usleep(unsigned int microseconds);
+#define usleep xddx_usleep
+
+/* ---- globals.h, mi, fb, micmap ---- */
+extern ScreenInfo screenInfo;
+extern unsigned long serverGeneration;
+extern Bool noXvExtension, noPanoramiXExtension, noRenderExtension;
+extern int monitorResolution;
+void miClearVisualTypes(void);
+Bool miSetVisualTypes(int depth, int visuals, int bitsPerRGB, int preferredVis);
+Bool miSetPixmapDepths(void);
+int miGetDefaultVisualMask(int depth);
+Bool miCreateDefColormap(ScreenPtr);
+void miInitializeBackingStore(ScreenPtr);
+Bool miDCInitialize(ScreenPtr, miPointerScreenFuncPtr);
+Bool fbScreenInit(ScreenPtr, pointer bits, int xsize, int ysize, int dpix, int dpiy, int width, int bpp);
+Bool fbPictureInit(ScreenPtr, PictFormatPtr, int);
+#define DEGREES_0 0
+#define DEGREES_90 1
+#define DEGREES_180 2
+#define DEGREES_270 3
+
+/* ---- xaalocal.h: the accessor xaaROP.c uses ---- */
+#define GET_XAAINFORECPTR_FROM_SCRNINFOPTR(pScrn) xddx_xaa_info(pScrn)
+struct _XAAInfoRec;
+struct _ScrnInfoRec;
+struct _XAAInfoRec *xddx_xaa_info(struct _ScrnInfoRec *);
+#endif

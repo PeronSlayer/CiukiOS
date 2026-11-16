@@ -310,22 +310,32 @@ static void slowbcopy_tobus(const unsigned char *src, unsigned char *dst, int co
 static int pci_device_map_range(struct pci_device *dev, unsigned long base, unsigned long size,
                                 unsigned flags, void **addr)
 {
-    *addr = xddx.error ? 0 : xddx.sv.map(xddx.sv.ctx, (uint32_t)base, (uint32_t)size, true);
+    *addr = 0;
+    if (!xddx.error) {
+        int e = xddx.sv.map(xddx.sv.ctx, XDDX_MAP_FRAMEBUFFER, base, (uint32_t)size, addr);
+        if (e && !xddx.error) xddx.error = e;
+    }
     return *addr ? 0 : XDDX_ENOMEM;
 }
 static int pci_device_unmap_range(struct pci_device *dev, void *memory, unsigned long size)
 {
-    if (memory) xddx.sv.unmap(xddx.sv.ctx, memory, (uint32_t)size);
+    if (memory) xddx.sv.unmap(xddx.sv.ctx, XDDX_MAP_FRAMEBUFFER, memory, (uint32_t)size);
     return 0;
 }
 static pointer xf86MapDomainMemory(int scrnIndex, int flags, struct pci_device *dev, unsigned long base,
                                    unsigned long size)
 {
-    return xddx.error ? 0 : xddx.sv.map(xddx.sv.ctx, (uint32_t)base, (uint32_t)size, base != 0xa0000);
+    void *mapped = 0;
+    if (!xddx.error) {
+        int e = xddx.sv.map(xddx.sv.ctx, base == 0xa0000 ? XDDX_MAP_VGA : XDDX_MAP_FRAMEBUFFER,
+                          base, (uint32_t)size, &mapped);
+        if (e && !xddx.error) xddx.error = e;
+    }
+    return mapped;
 }
 static void xf86UnMapVidMem(int scrnIndex, pointer base, unsigned long size)
 {
-    if (base) xddx.sv.unmap(xddx.sv.ctx, base, (uint32_t)size);
+    if (base) xddx.sv.unmap(xddx.sv.ctx, XDDX_MAP_VGA, base, (uint32_t)size);
 }
 
 /* ---- configuration (hw/xfree86/common: xf86Config, xf86Helper, xf86Option) ---- */

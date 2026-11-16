@@ -1,90 +1,125 @@
-# fx-vesaddx: generic VESA display driver (X.Org VESA DDX port)
+# fx-vesaddx: integrated generic VESA DDX host evidence
 
-Date: 2026-11-16. Design: [vesa-ddx-port.md](../design/vesa-ddx-port.md).
-Host evidence only; no image was built and no guest was booted.
+Checked 2026-11-16; `date -Iseconds` returned `2026-11-16T17:08:19+01:00`.
+Design: [vesa-ddx-port.md](../design/vesa-ddx-port.md), shared contract:
+[xddx.md](../design/xddx.md). Exact commands, exit statuses, logs and the
+upstream-function mapping are in `build/codex/fx-vesaddx-report.md` in the
+assigned worktree. These are host results; no OS image was built or booted.
 
-## Sources
+## Research and implementation decisions
 
-| Source | Use |
+- [VBE Core Functions 3.0](https://pdos.csail.mit.edu/6.828/2018/readings/hardware/vbe3.pdf),
+  mode attributes and functions 02h/05h: bank numbers use granularity units;
+  D14 selects linear access. Compared with pristine `VESAWindowWindowed`
+  and `VESABankSwitch`; retain those upstream procedures for physical banks
+  and check VRAM bounds before copying. A bank refusal must stop writes.
+- [xf86-video-vesa 2.3.0](https://xorg.freedesktop.org/releases/individual/driver/xf86-video-vesa-2.3.0.tar.bz2),
+  whole release, SHA-256
+  `8ed85a0e94523539d81d5ae6639fa22ceb1c1e3baf89128915db65d4d2900d7a`;
+  [xorg-server 1.7.7](https://xorg.freedesktop.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
+  SHA-256 `54c4d32bfeb8852adbea3ddae6981f3bc2eadb330124d9b35226c617c01926ff`.
+  The inventory/view generators verify the pristine files and twelve
+  documented view adaptations. Imported server files now live only in
+  `third_party/xorg-server-headers`; the old duplicate VBE tree is gone.
+- [X.Org DDX design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+  supplies lifecycle context; exact interfaces come from the pinned 1.7.7
+  source. Keep the firmware/native profiles inside one shared service layer,
+  one `xddx_services` contract and private combined objects per driver.
+- Read-only Windows 98 Resource Kit, owner copy
+  `/home/peronslayer/Desktop/CiukiOS/build/rskt/wrkc24_3.htm` and
+  `wrkc30_3.htm`: shared DIB services/generic recovery and primary VGA
+  ownership. These do not prescribe the X ABI or panic implementation.
+  DOS V86 sessions and NT NTVDM are unrelated to this kernel BIOS transport.
+
+The lead's 16:08 minimum remains VBE 2.0. Banked DOS leases retain VM RAM
+and expose geometry/VRAM metadata with no physical/mapped device aperture.
+Normal context parks bank zero for panic; an unsafe/unavailable aperture
+leaves serial evidence. The DOS-video lane's overlapping loader/display/
+BIOS-VM changes need the lead's integration of physical IDs/pitches with
+this banked metadata contract; the separate lane was read, not edited.
+
+## Integrated results
+
+All tests ran sequentially at `nice -n 19`. No sanitizer environment was
+changed; existing script policies were retained. UBSan-only runs are
+separate evidence and do not establish an ASan/LSan pass.
+
+| Check | Current result |
 | --- | --- |
-| [xf86-video-vesa 2.3.0](https://xorg.freedesktop.org/releases/individual/driver/xf86-video-vesa-2.3.0.tar.bz2), `src/vesa.c`, `src/vesa.h`, `man/vesa.man` | The driver, ported whole. Archive SHA-256 `8ed85a0e94523539d81d5ae6639fa22ceb1c1e3baf89128915db65d4d2900d7a`, equal to the staged batch |
-| [xorg-server 1.7.7](https://xorg.freedesktop.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2), `hw/xfree86/vbe/vbe.c`, `vbeModes.c`, `vbe.h`, `vbeModes.h` | The VBE module the driver calls. SHA-256 `54c4d32bfeb8852adbea3ddae6981f3bc2eadb330124d9b35226c617c01926ff`; SHA-1 and MD5 equal to the [release announcement](https://lists.x.org/archives/xorg-announce/2010-May/001310.html) |
-| xorg-server 1.7.7 `hw/xfree86/common/xf86Mode.c` (`xf86ValidateModes`, `xf86PruneDriverModes`, `xf86CheckModeForMonitor`), `hw/xfree86/common/xf86str.h`, `hw/xfree86/int10/xf86int10.h`, `hw/xfree86/vgahw/vgaHW.h`, `miext/shadow/shpacked.c` | Reference for the server services the glue implements (names, fields, constants, the packed shadow update loop). Not copied as code |
-| [VESA BIOS Extension Core Functions Standard 3.0](https://pdos.csail.mit.edu/6.828/2018/readings/hardware/vbe3.pdf), functions 00h to 0Bh, 10h (VBE/PM), 11h (VBE/FP), 15h (VBE/DDC) | The BIOS model of the host tests; D11, D14 and D15 of function 02h; the 6-bit DAC default |
-| `third_party/xf86-video-savage-2.3.9/ciuki/xserver.h` and `build/codex/fx-savageddx-report.md` of the Savage lane (read on 2026-11-16 15:15) | Style of the shared server layer |
+| `test_xddx.py` | PASS, 2 tests: common headers/inventory, canonical i686 objects, no FPU, allowed undefined symbols, `llvm-nm` external-symbol isolation and actual VESA+ViRGE link. VESA exports 17 `vesa_ddx_*`; ViRGE exports 22 `s3v_port_*`; no collision |
+| `test_vesa_ddx.py --sanitizer undefined` | PASS, 8 tests. All 10 driver-model groups, banked DOS display leases, windowed fbdev, real-font production console in 8/16/24/32 bits, registry handoff, provenance, target compilation and source rule |
+| `test_vesa_ddx.py --dosvm --sanitizer undefined` | PASS, four packed modes with both guest memory models; offscreen flush, retained RAM, no direct aperture PTEs, scanline/display-start pass-through |
+| `test_edid.py --loader --sanitizer undefined` | PASS: complete assembled `video_select`, both inventory loops, duplicate/rejected/failed mode queries, full table, text return and VBE 1.2 refusal under x86emu |
+| `test_edid.py --v86 --sanitizer undefined` | PASS, 7,757,070 checks, zero failures: window sync, full-screen banked writes, panic aperture, VGA/packed chains, VT/power, firmware failures and quarantine |
+| `test_edid.py --target` | PASS, canonical i686 compilation of 21 production units; no image/link build |
+| `test_edid.py` default/`--indexed`/`--native`, each with `--sanitizer undefined` | PASS: decoder/panel, RGB332 rendering and both existing native-provider binaries |
+| Linear `fbdev_test.c` with fatal UBSan | PASS, 69,648 reference comparisons, zero failures |
+| `test_render3d.py` service/scalar-recovery/sampled-scalar methods | PASS, 3 tests including 20,808 exact perspective-recovery oracle cases |
+| `test_loader_model` | PASS, 29 tests |
+| `test_display_modes`, `test_selftest`, `test_savage_reset`, `test_display_fallback`, `test_accellost`, `test_firmware_records`, `test_boot_modes`, `test_normal_boot` | PASS, respectively 8/13/2/1/3/9/20/17 tests; normal-boot uses scripted fake-QEMU only |
+| `test_display_driver_model`, `test_display_driver_names`, `test_lock_levels`, direct `test_dosvesa_pm.py` | PASS, 14/4/4 tests and PM-ROM assertions. Earlier stale ABI-count and generic-name failures no longer reproduce |
+| ABI section `host_kernel_tests.sh --abi` | ABI assertions PASS, 4,385 target/native checks, then command exits 1 at LSan shutdown; separately run `abi_devctl_unique.py` passes (112 distinct commands) |
+| `gen_api_reference.py --check` | PASS; no public ABI/SDK change in this continuation |
 
-Windows 9x V86 and NT NTVDM are not involved: the driver calls the video
-BIOS through the kernel's own BIOS VM.
+Default ASan/UBSan runs of VESA, DOSVM, loader, BIOS VM, EDID, indexed,
+native-provider and linear-fbdev gates exit 1 because LeakSanitizer cannot
+inspect sandboxed processes (ptrace). The final VESA model completes all
+ten groups with no ASan/UBSan finding; these remain failed default gates,
+not sanitizer passes. No leak suppression was added.
 
-## Decisions
+`test_s3virge_ddx.py`: 64-bit 1,040 golden digests match, but LSan rejects
+runtime exits; 32-bit binaries are blocked with status -31/SIGSYS. Integrity,
+soft-float differential, target-object and wiring checks pass. Its complete
+runtime gate needs an environment that permits both mechanisms.
 
-Recorded with their reasons in the design document (screens per depth, first
-use, refresh policy, monitor section, PanelID, display memory, real-mode
-pages, adapters outside the PCI match table). Twelve replacements in upstream
-text are listed in `third_party/xf86-video-vesa-2.3.0/PATCHES.md` and
-`third_party/xorg-server-1.7.7-vbe/PATCHES.md`. Three of them correct
-upstream memory errors found by the sanitizers of the host model: the mode
-list allocated one byte short (B1), the mode-information copy one byte past a
-255-byte structure for VBE 1.x and 2.0 (B5), a shift into the sign bit (B4).
+`test_kernel_latency` and `irq_work_replay.py` stop at the existing fixture
+macro `proc_task_switch` (`kernel_latency_test.c:38`) expanding the later
+`process.h:134` declaration. Latency reports one error and one explicit LSan
+skip among 16 tests; IRQ replay completes six timer/deferred/shared-IRQ
+handler models before PIT compilation fails. Later replay groups do not run.
+The production BIOS VM is covered separately above.
 
-## Host results (2026-11-16, clang, `nice -n 19`)
+## Corrections and measurement
 
-| Suite | Result |
-| --- | --- |
-| `tests/host/test_vesa_ddx.py` | 5 tests OK: upstream integrity and views; driver model 10 cases with ASan and UBSan; registry hand-off; canonical i686 flags, no FPU or SIMD instruction, undefined symbols `memcpy`, `memset`, `__udivdi3`, stack protector only; source rule |
-| `tests/host/vesa_ddx_test.c` | 10 PASS: ScreenInit/SwitchMode sequences; LeaveVT/EnterVT/CloseScreen; regeneration and cache; palette and DAC; explicit refresh (DDC, 4F0Bh, CRTC block, retry, PanelID); DPMS and blank; banked windows A and B; font save/restore; adapters (PCI class, non-PCI, VBE 1.2, missing or oversized state, pruning); a transport fault at each of the BIOS calls and an allocation failure at each allocation |
-| `tests/host/v86_test.c` (production `biosvm.c` and driver; `test_edid.py --v86`) | PASS, 7 270 746 checks, 0 failures |
-| `test_edid.py` (default, `--target`, `--indexed`, `--native`) | PASS |
-| `test_display_modes` (8), `test_selftest`, `test_savage_reset` (2), `test_display_fallback` (1), `test_accellost`, `test_firmware_records`, `test_boot_modes`, `test_normal_boot`, `test_dosvesa_pm` | OK |
-| `test_display_driver_model` | 13 of 14. `test_abi_oracle` stops at `abi_layout_test.c:1458`, `CP_PAGES == 30` (Control Panel page count; no file of this lane) |
-| `test_display_driver_names` | 3 of 4. `apps/control/setting_search.h:812` matches the name rule (no file of this lane) |
-| `test_kernel_latency` | 15 of 16. `test_scheduler_and_sampler` does not compile at `ciuki/process.h:134` (no file of this lane) |
-| `scripts/test/host_kernel_tests.sh` | Stops in the native-layout group (`native_layout_inventory.py --check-classes`, stale `apps/control` rows) and at the ABI oracle above. The groups after that point did not run in the script; the v86 build line it contains was run by hand |
+Resolved the two merge-conflicted test files in favour of the shared layer,
+retaining this lane's windowed benchmark. The kernel-flags test now builds
+through the common recipe and audits the final localized object. The final
+VRAM-bank fixture was corrected after ASan found its unbounded full-window
+copy; it now models a partial aperture without overrunning host backing.
 
-`tests/host/v86_test.c` did not link on the base tree (`storage_probe_readonly`
-and `storage_boot_services_start`, used by `init.c` since b50911069); two
-stubs were added. The three failures called "no file of this lane" also
-occur on the fork point: commit 606e38ee3 exported with `git archive` and the
-three tests run there stop at the same lines.
+Presentation worker creation now precedes hardware mode setting. Allocation
+failure leaves text mode intact; the focused host fixture also proves reuse
+of the sleeping worker after a refused mode set. No new panic path, public
+record or memory/time limit was added.
 
-### Windowed frame buffers (second round, 2026-11-16)
+Optimized 800x600 host/model sync benchmark, 300 rounds per workload:
 
-| Suite | Result |
-| --- | --- |
-| `test_vesa_ddx.py` | 6 tests OK (adds `fbdev_windowed_test.c`: start on the text console, mode ranking, shadow as frame buffer, presenter into the shadow, sync rounds, mode change without device window, refused layouts, failed start, safe mode and linear inventories untouched) |
-| `vesa_ddx_test.c` banked case | whole-surface sync: no write for an unchanged frame, changed blocks only, forced rewrite |
-| `v86_test.c` `test_window_sync` | PASS; total 7 274 694 checks, 0 failures |
-| `test_edid.py --loader` | PASS: assembled `mode_validate` and `display_mode_copy` under x86emu, eight windowed scenarios; the linear rule gives the same answers as before |
-| `test_loader_model` | 29 OK (adds the windowed inventory rule) |
-| `fbdev_test.c` | PASS, 69 648 reference comparisons (linear path) |
-| `test_boot_modes`, `test_display_modes`, `test_selftest`, `test_normal_boot`, `test_savage_reset`, `test_display_fallback`, `test_accellost`, `test_firmware_records`, `test_lock_levels`, `test_edid.py` (other modes) | OK |
+| Depth | Workload | ns/round | Host CPU % at 30 Hz | Bytes/s | Modeled BIOS calls/s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 8 | unchanged | 34,942 | 0.105 | 0 | 0.0 |
+| 8 | 256-byte change | 57,226 | 0.172 | 7,680 | 115.4 |
+| 8 | full | 175,150 | 0.525 | 14,359,680 | 1,800.0 |
+| 16 | unchanged | 71,748 | 0.215 | 0 | 0.0 |
+| 16 | 256-byte change | 107,614 | 0.323 | 7,680 | 58.5 |
+| 16 | full | 334,929 | 1.005 | 28,711,680 | 1,770.0 |
 
-The loader's second pass over the mode list (`.windowed` in `video_select`)
-is assembled and its two routines are executed, but the loop itself runs
-only in a real boot.
+The full workload includes one initial unchanged frame. These timings model
+host RAM and BIOS callbacks. Production `window_sync` logs preserve rounds,
+written bytes, total/last/max microseconds and TSC calibration for physical
+firmware/bus/scheduling measurement; host timings cannot replace that.
 
-Evidence that remains for a windowed adapter (QEMU needs a VGA BIOS without
-linear modes; otherwise hardware): `[display] windowed_start mode=… result=0`,
-`[vesa] Setting up VESA Mode`, a visible desktop, the frame rate of the
-window task, a mode change, a VGA full-screen lease and its return.
+## Lead qualification still required
 
-Not run: `tests/host/test_runner*`, `test_dos_calibrate`, `test_acceptance`
-(runner lock), `tests/host/irq_work_replay.py` (its source list was updated).
-
-## Evidence that remains
-
-QEMU (lead), image with this change, serial log:
-
-- `[vesa] driver=xf86-video-vesa-2.3.0 vbe=xorg-server-1.7.7 pci=1234:1111 class=030000 pci_match=1` at the first mode change;
-- `[display] mode_driver=vesa engine_driver=swdib` at fbdev bind (standard VGA);
-- `[vesa] Setting up VESA Mode 0x… (WxH)` for each mode set, and `[display] mode_path mode=… path=firmware-vbe result=0`;
-- no `[vesa] set_mode … result=` record and no `[biosvm] step=failure`;
-- time of the first mode change (PreInit queries every BIOS mode twice) and of a DOS full-screen entry and return, against the acceptance budgets;
-- `acc-desktop-cd`, the DOS VESA suite and the self-test rows `display.fs_13`, `display.fs_101`, `display.vbe_state`.
-
-Hardware: mode set, VGA lease and return, colour-depth change, DPMS, suspend
-and resume on an adapter whose modes the VESA driver sets; `display.vbe_state`
-`bytes=` below 8192 (a larger state is not saved and
-`[vesa] Cannot allocate memory to save SVGA state.` appears); an indexed
-full-screen DOS mode on a BIOS with a switchable DAC (colours at 8-bit
-precision); an explicit refresh rate on a CRT.
+- Complete the merge index/review/commit and reconcile fx-dosvideo's overlap.
+  File contents have no conflict markers; no staging or merge command ran.
+- Repeat default sanitizer gates with working LSan, ViRGE i386 execution and
+  the repaired latency/IRQ fixture; canonical build and acceptance belong
+  to the lead. No new display-policy decision is requested.
+- On a VBE 2.0+ adapter without linear modes: windowed startup/visible
+  desktop, console, mode/depth changes, full DOS VGA/packed/offscreen writes
+  and return, colours/DAC, DPMS, suspend/resume and safely parked-bank panic.
+  Confirm physical aliases/cache attributes and actual 30 Hz sync cost.
+- Confirm first-use PreInit latency, DOS entry/return latency, explicit CRT
+  refresh/DDC/panel behaviour, state-save boundary (<8192 bytes), serial
+  failure evidence and unavailable-bank panic fallback. No hardware or OS
+  image result is inferred from these host models.

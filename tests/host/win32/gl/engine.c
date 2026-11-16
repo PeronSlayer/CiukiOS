@@ -350,7 +350,7 @@ int main(int argc, char **argv) {
     extern void gl_quake3_rage128(void); gl_quake3_rage128(); test_reset(); return 0;
   }
 #endif
-#if !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_VMWARE) && !defined(GL_KERNEL_FAMILY_I830) && !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_SIS300) && !defined(GL_KERNEL_FAMILY_VIRGE) && !defined(GL_KERNEL_FAMILY_UNICHROME) && !defined(GL_KERNEL_FAMILY_I810) && !defined(GL_KERNEL_FAMILY_RAGE128)
+#if !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_VMWARE) && !defined(GL_KERNEL_FAMILY_I830) && !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_SIS300) && !defined(GL_KERNEL_FAMILY_UNICHROME) && !defined(GL_KERNEL_FAMILY_I810) && !defined(GL_KERNEL_FAMILY_RAGE128)
   if (argc > 1 && !strcmp(argv[1], "--hardware-mixed")) {
     extern void gl_quake3_mixed(void); gl_quake3_mixed(); test_reset(); return 0;
   }
@@ -358,12 +358,6 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--hardware")) {
     gl_hardware_tests(); test_reset(); return 0;
   }
-#ifdef GL_KERNEL_FAMILY_VIRGE
-  if (argc>1 && !strcmp(argv[1],"--virge-quake3")) {
-    extern void gl_quake3_savage(int);
-    gl_quake3_savage(0); test_reset(); return 0;
-  }
-#endif
 #ifdef GL_KERNEL_FAMILY_UNICHROME
   if (argc>1 && !strcmp(argv[1],"--unichrome-quake3")) {
     extern void gl_quake3_savage(int);

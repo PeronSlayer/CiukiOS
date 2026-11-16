@@ -316,7 +316,7 @@ driver names.
 | VIA UniChrome / UniChrome Pro | f2-108: native FILL/COPY/SYNC, staged WRITE when UMA scratch is proved; VBE modes, software cursor; shared `1023:8400/8500` belong exclusively to Trident f2-113. Host evidence only; see [port record](via-unichrome.md). |
 | SiS 300/540/630; separate SiS 315/330 and 550/650/660 derivatives | f2-109 native MMIO FILL/COPY/SYNC, PATTERN and legacy monochrome cursor; private INVERT; host model and hardware gates in [validation](../validation/f2-109-sis.md) |
 | S3 Trio64 / Trio64V+ / UV+ / V2 (`s3trio64`) | f2-118: separate Haiku r1beta5 RGB565 backend; host evidence in `s3-trio64-virge.md`; hardware qualification pending |
-| S3 ViRGE / VX / DX/GX / GX2 / MX / MX+ (`s3virge`) | f2-118: separate Haiku r1beta5 RGB565 backend, optional mono cursor; host evidence in `s3-trio64-virge.md`; hardware qualification pending |
+| S3 ViRGE / VX / DX/GX / GX2 / MX / MX+ / Trio3D / Trio3D/2X (`s3virge`) | fx-s3virge: complete X.Org xf86-video-s3virge 1.10.4 DDX on the shared `xddx` layer (mode setting, 2D, cursor, DPMS, VT switch); no 3D upstream; `f7-family-s3-virge.md`; hardware qualification pending |
 | NeoMagic MagicGraph | [f2-121](neomagic-2d.md): NM2200/2230/2360/2380, Linux v6.12 F/C/Y/W, X.Org monochrome cursor, native-only activation check; older chips and 32 bpp use software; physical qualification pending |
 | ATI Mach64 / Rage Mobility | f2-114: native FILL/COPY/SYNC and optional legacy cursor; VBE modes; [transport](mach64-2d.md); physical qualification pending. |
 | 3dfx Voodoo3 / single-chip VSA-100 | f2-117: native FILL/COPY/SYNC and optional legacy cursor; VBE modes; [transport](tdfx-2d.md); physical qualification pending. |
@@ -581,3 +581,22 @@ sweeps still fail. The established configuration sweeps and their two-depth
 qualification remain unchanged. A missing optional sweep follows the same clean
 path. The keyed guard must be cleared successfully before the comparison's
 fresh durable activation. See [f2-112 host validation](../validation/f2-112-savage-family.md).
+
+## fx-s3virge: ported X.Org DDX drivers and the driver DPMS entry
+
+A display driver may be a complete X.Org DDX compiled unmodified against the
+shared X server service layer `src/kernel/drivers/video/xddx` (see
+[`xddx.md`](xddx.md)); the first is the S3 ViRGE family
+([`f7-family-s3-virge.md`](f7-family-s3-virge.md)). Such a driver maps the
+model's events onto the DDX entry points: `start` is ScreenInit/ModeInit or
+EnterVT, `accel_ops.stop` is LeaveVT, the mode provider is SwitchMode (or a
+server restart on another depth or pitch), and its recovery is the upstream
+reset path. Ownership, leases, markers and quarantine are unchanged and stay
+in the driver's CiukiOS glue.
+
+`struct accel_ops` has one new optional member, `dpms` (last, so positional
+initialisers stay valid): the driver's own monitor power entry point, called
+under the presenter through `display_monitor_power_native`. `display.c` asks it first for
+a monitor sleep or wake; `-EOPNOTSUPP` (every driver without the member)
+selects the existing firmware path. While a driver holds the monitor asleep,
+`switching` bars other display transactions as it does for the firmware path.

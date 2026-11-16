@@ -1,6 +1,6 @@
 /* Generic VESA display driver: the X.Org xf86-video-vesa 2.3.0 DDX and the
  * xorg-server 1.7.7 VBE module, compiled from their pristine sources
- * (third_party/xf86-video-vesa-2.3.0, third_party/xorg-server-1.7.7-vbe),
+ * (third_party/xf86-video-vesa-2.3.0, third_party/xorg-server-headers),
  * plus the X server services they call. This file is the glue only: it holds
  * no VBE call and no register programming of its own. Every INT 10h request,
  * VGA port access and window write below comes from the upstream functions

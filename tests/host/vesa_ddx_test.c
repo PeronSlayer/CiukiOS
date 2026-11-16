@@ -50,6 +50,8 @@ static struct {
 struct event { char kind; uint32_t a, b, c, d; };
 static struct event events[4096];
 static unsigned event_count, int10_count, port_count, fail_int10_at, fail_alloc_at, alloc_count, live_allocs;
+static enum xddx_map_kind fail_map_kind;
+static bool fail_map;
 static unsigned real_pages, log_lines, panel_notices, panel_w, panel_h;
 static bool reject_800;
 static char last_log[256];
@@ -93,9 +95,16 @@ static void mode_info(const struct bios_mode *m, uint8_t *b)
 }
 static void window_sync(bool load)
 {
-    /* The 64 KiB window shows VRAM at bank * granularity. */
-    uint8_t *at = vram + bios.bank[0] * GRANULARITY * 1024u;
-    if (load) memcpy(low + 0xa0000, at, 0x10000); else memcpy(at, low + 0xa0000, 0x10000);
+    /* The final valid bank can expose less than a whole aperture. Bytes
+     * beyond installed VRAM read as open bus and do not back host memory. */
+    unsigned offset = bios.bank[0] * GRANULARITY * 1024u;
+    CHECK(offset < sizeof(vram));
+    unsigned bytes = sizeof(vram) - offset;
+    if (bytes > 0x10000) bytes = 0x10000;
+    if (load) {
+        memset(low + 0xa0000, 0xff, 0x10000);
+        memcpy(low + 0xa0000, vram + offset, bytes);
+    } else memcpy(vram + offset, low + 0xa0000, bytes);
 }
 static void state_blob(uint8_t *p, bool load)
 {
@@ -160,6 +169,7 @@ static int bios_int10(void *ctx, struct xddx_regs *r)
     case 0x4f05:
         CHECK(bh == 0 && bl <= 1);
         if (bios.refuse_bank || (bios.refuse_bank_b && bl==1)) { r->ax = failed; break; }
+        if ((r->dx & 0xffff) >= sizeof(vram) / (GRANULARITY * 1024u)) { r->ax = failed; break; }
         if (bl == 0) { window_sync(false); bios.bank[0] = r->dx & 0xffff; window_sync(true); }
         else bios.bank[1] = r->dx & 0xffff;
         r->ax = ok; break;
@@ -255,15 +265,21 @@ static void real_free(void *ctx, void *base, unsigned pages)
     real_pages &= ~mask;
 }
 static const void *real_view(void *ctx, uint32_t linear) { (void)ctx; return linear < 0x100000 ? low + linear : 0; }
-static void *map(void *ctx, uint32_t physical, uint32_t bytes, bool framebuffer)
+static int map(void *ctx, enum xddx_map_kind kind, uint64_t physical, uint32_t bytes, void **mapped)
 {
     (void)ctx; (void)bytes;
+    bool framebuffer = kind == XDDX_MAP_FRAMEBUFFER;
     record('M', physical, bytes, framebuffer, 0);
-    if (framebuffer) return (void *)(uintptr_t)physical; /* never dereferenced: unmapped on the host */
+    *mapped = 0;
+    if (fail_map && kind == fail_map_kind) return -EIO;
+    if (framebuffer) { *mapped = (void *)(uintptr_t)physical; return 0; } /* opaque token */
+    CHECK(kind == XDDX_MAP_VGA);
     CHECK(physical == 0xa0000 && bytes == 0x10000);
-    return low + 0xa0000;
+    *mapped = low + 0xa0000;
+    return 0;
 }
-static void unmap(void *ctx, void *mapped, uint32_t bytes) { (void)ctx; (void)mapped; (void)bytes; }
+static void unmap(void *ctx, enum xddx_map_kind kind, void *mapped, uint32_t bytes)
+{ (void)ctx; (void)kind; (void)mapped; (void)bytes; }
 static void *test_alloc(void *ctx, size_t bytes)
 {
     (void)ctx;
@@ -295,6 +311,7 @@ static void machine(void)
     for (unsigned i = 0; i < MODES; i++) put16(low + 0xc0200 + i * 2, modes[i].number);
     put16(low + 0xc0200 + MODES * 2, 0xffff);
     event_count = int10_count = port_count = fail_int10_at = fail_alloc_at = alloc_count = 0;
+    fail_map = false;
     log_lines = panel_notices = panel_w = panel_h = 0; reject_800 = false; real_pages = 0;
 }
 static void start(uint32_t class24, bool pci)
@@ -778,6 +795,21 @@ static void test_faults(void)
 {
     struct vesa_ddx_result out;
     struct vesa_ddx_status st;
+    /* Both mapping kinds use the shared errno/out-pointer contract. A
+     * refused map must stop subsequent BIOS/port access and remain retryable. */
+    for (unsigned kind = XDDX_MAP_FRAMEBUFFER; kind <= XDDX_MAP_VGA; kind++) {
+        start(0x030000, true);
+        fail_map = true;
+        fail_map_kind = (enum xddx_map_kind)kind;
+        CHECK(set(0x118, &out) == -EIO);
+        CHECK(events[event_count - 1].kind == 'M');
+        unsigned calls = int10_count, ports = port_count;
+        vesa_ddx_forget();
+        CHECK(int10_count == calls && port_count == ports);
+        fail_map = false;
+        CHECK(!set(0x118, &out));
+        stop();
+    }
     /* Transport failure at every INT 10h call of first use, leave and return:
      * the error is returned and nothing else touches the hardware. */
     unsigned total = 0, tried = 0;
@@ -866,6 +898,8 @@ static void benchmark(void)
 int main(int argc,char **argv)
 {
     if (argc==2) { CHECK(!strcmp(argv[1],"--benchmark"));benchmark();return 0; }
+    /* Preserve the per-group evidence even when a sanitizer aborts at exit. */
+    setvbuf(stdout, NULL, _IONBF, 0);
     test_desktop_and_switch();
     test_vt_switch();
     test_regeneration_and_cache();

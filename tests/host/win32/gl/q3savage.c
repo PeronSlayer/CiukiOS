@@ -17,7 +17,7 @@
 #if !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_I810) && !defined(GL_KERNEL_FAMILY_I830) && \
     !defined(GL_KERNEL_FAMILY_RAGE128) && !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && \
     !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_SIS300) && !defined(GL_KERNEL_FAMILY_VMWARE) && \
-    !defined(GL_KERNEL_FAMILY_VIRGE) && !defined(GL_KERNEL_FAMILY_UNICHROME)
+    !defined(GL_KERNEL_FAMILY_UNICHROME)
 extern void gl_hardware_native(int), gl_hardware_disable(void), gl_kernel_teardown(void);
 extern void gl_kernel_mode(unsigned, unsigned), gl_kernel_fullscreen_setup(unsigned, unsigned);
 extern unsigned gl_kernel_draws(void);

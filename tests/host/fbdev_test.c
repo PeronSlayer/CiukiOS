@@ -76,7 +76,7 @@ void kmutex_lock(struct kmutex *m) { (void)m; CHECK(locks == 0); locks++; }
 void kmutex_unlock(struct kmutex *m) { (void)m; CHECK(locks == 1); locks--; }
 static struct task marker_worker;
 /* fx-vesaddx: fbdev_windowed_test.c drives a windowed adapter on this fixture. */
-static bool windowed_fixture;
+static bool windowed_fixture, fail_window_worker;
 static struct task window_worker;
 unsigned window_worker_starts;
 static bool fail_marker_worker;
@@ -91,7 +91,7 @@ void task_sleep_ms(uint32_t ms) { CHECK(ms==1); g_ticks+=ms; }
 #endif
 struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
 {
-    if (windowed_fixture && !strcmp(name, "display-window")) { CHECK(fn && !arg && prio == P_NORMAL && !locks); return &window_worker; }
+    if (windowed_fixture && !strcmp(name, "display-window")) { CHECK(fn && !arg && prio == P_NORMAL && !locks); return fail_window_worker ? NULL : &window_worker; }
     CHECK(!strcmp(name, "display-marker") && fn && !arg && prio == P_NORMAL && !locks);
     marker_worker_creates++;
     marker_worker.prio = prio;

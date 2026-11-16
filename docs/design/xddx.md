@@ -1,0 +1,151 @@
+# xddx: the shared X server service contract for DDX ports
+
+Directive `fx-xddx`, 2026-11-16: one source layer at
+`src/kernel/drivers/video/xddx/`, one platform service record and one imported
+xorg-server 1.7.7 inventory at `third_party/xorg-server-headers/`. VESA and
+ViRGE use this layer now. Savage is the next consumer, followed by every
+other DDX/Mesa family (Rage 128, Matrox, i810/i830, SiS, VIA, 3dfx, NVIDIA,
+Radeon, Mach64, VMware). A port extends this layer; it does not copy a server
+shim into its own third-party directory.
+
+## Research and boundary
+
+The primary source is [xorg-server 1.7.7](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
+archive SHA-256 `54c4d32bfeb8852adbea3ddae6981f3bc2eadb330124d9b35226c617c01926ff`.
+Every imported file was compared byte for byte with the staged release tree
+at integration. `UPSTREAM.json` records original release paths and hashes;
+`SHA256SUMS` covers exactly the imported inventory. There is one copy of
+`COPYING`, `vbe.h`, `vbeModes.h`, the VBE sources and the VGA sources.
+
+In that source, `vbe.c:VBEExtendedInit` allocates a real-mode page through
+`xf86Int10AllocPages` and issues BIOS calls through `xf86ExecX86int10`.
+The broker therefore remains a transport: VBE requests come from the
+upstream module, never from a new CiukiOS mode-setting implementation.
+`hw/xfree86/common/modeline2c.awk` emits each mode and its half-size
+double-scan counterpart; the shared generator preserves both.
+
+The [X.Org DDX design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+explains the server's Probe, PreInit, ScreenInit, mode/VT switches and
+CloseScreen roles. That web document describes 1.9.3; the pinned 1.7.7
+source determines exact signatures and layouts here. The Windows 98
+Resource Kit, chapter 24, “Display Driver Overview” (`wrk c24`, extracted
+`wrkc24_3.htm`), describes shared drawing services used by display
+minidrivers and generic fallback when a driver fails. It supports keeping
+platform ownership and generic display recovery outside each chip driver;
+it is not the specification of the X.Org ABI.
+
+## Files and compilation profiles
+
+| Path | Role |
+| --- | --- |
+| `third_party/xorg-server-headers/include/` | Pristine 1.7.7 DDX headers, including VBE, int10, VGA, XAA, cursor, colormap, DGA and PCI interfaces |
+| `third_party/xorg-server-headers/src/` | Pristine `vgaHW.c`, `xaaROP.c`, `vbe.c`, `vbeModes.c`, `vbe_module.c`; loader registration is not compiled |
+| `third_party/xorg-server-headers/data/`, `vbe/` | Default modes and original VBE module build files |
+| `include/xddx_services.h` | The sole platform contract: `xddx_services`, `xddx_regs`, mapping kinds; no X server types |
+| `include/xddx_port.h` | Native server-role interface: PCI identity, options, layout, mode, lifecycle, drawing, cursor, DPMS, palette, fault |
+| `include/xddx.h` | Native server internals and driver descriptor; not included by platform glue |
+| `include/xddx_dix.h`, wrappers | Device-independent server, protocol, libpciaccess and freestanding libc vocabulary needed by the pristine headers |
+| `xserver.c`, `server.c` | Native profile: X services and server lifecycle; registers are programmed by the upstream driver and `vgaHW.c` |
+| `include/xserver.h`, `server.inc` | Firmware profile: VBE transport and server services included by VESA, with its existing reduced internal X vocabulary |
+| `gen/` | Generated VBE headers/source compilation views; each include replacement and safety/arithmetic adaptation is documented in the sole server `PATCHES.md` |
+| `softfloat.c` | Integer implementation of binary64 arithmetic, local to each combined driver object |
+| `generate.py`, `defmodes.inc` | Shared inventory verification, exact-match compilation-view patches and default mode generation |
+| `build.py` | Shared source selection, include order, flags and symbol-localizing link step |
+
+The two existing internal compilation profiles remain inside this one
+layer. Their X records are private to their translation units and must not
+cross the platform boundary or be included together. Platform glue for
+both drivers includes the same `xddx_services.h`; their public-to-kernel
+port headers can be included together. A profile is a source composition,
+not a build-time OS/image variant. The native profile is the base for new
+chip ports. The firmware profile preserves the VESA broker, BIOS error
+latch, banked-window, text-font, refresh and monitor behaviour already
+covered by its host model. Native VBE/DDC module entry points remain absent
+when that profile does not have firmware support; merely supplying an
+`int10` callback does not enable those modules in the native profile.
+
+## Platform services and ownership
+
+- `ctx`, `alloc` and `free` are common. `free` receives exactly the number
+  of bytes passed to `alloc`, including the layer's allocation header.
+  This preserves the BIOS broker's heap-versus-page allocation distinction.
+- `map` returns zero and an output pointer on success, negative errno on
+  failure. `unmap` receives the same mapping kind and size. Register,
+  framebuffer and legacy VGA mappings are distinct. Native drivers may
+  dereference their mappings; VESA's linear framebuffer is an opaque token
+  owned by fbdev, while its 64 KiB VGA window is a readable/writable alias.
+- Native access uses `reg_read/reg_write`, `port_in/port_out`, `delay_us`
+  and `now_us`; optional `rom` reads the video BIOS image. Engine waits
+  latch a fault after 500 ms; retrace waits continue after 40 ms as the
+  upstream bounded retrace loops do. Platform glue owns all resource leases.
+- Firmware access uses `int10`, `real_alloc/real_free`, `real_view` and
+  checked `port_read/port_write`. Real allocations are zeroed pages below
+  1 MiB. `biosvm.c` supplies these services under its firmware-video leases;
+  the VBE profile never creates a hardware owner. A transport failure
+  latches the first errno and suppresses further BIOS/port/map access in
+  that operation. A BIOS VBE status is a register result, not an errno.
+- `mode_allowed` is required by the firmware profile; `timing_allowed` and
+  `panel` are optional monitor protection/catalogue callbacks.
+- Optional `log` receives a format and `va_list`. Native services format
+  bounded error/warning text without FPU printf; firmware messages use the
+  retained integer views. Callbacks are synchronous and retain no va_list.
+
+Services unused by a profile can be NULL; each profile validates its
+required set on open. There are no new panic paths. Error cleanup returns
+allocations and mappings through the same platform that supplied them.
+
+## Arithmetic and private symbols
+
+The lead selected the shared binary64 runtime over new driver-specific
+integer PLL rewrites. ViRGE's upstream double arithmetic remains unchanged;
+its native and no-FPU 32-bit register sequences must match the same golden
+file. VESA's existing, explicitly documented view adaptations remain
+unchanged by this integration. No new arithmetic substitution is added.
+
+Every family recipe uses `xddx/build.py` and produces one relocatable
+object. The native profile includes `xserver.c`, `server.c`, `softfloat.c`,
+`vgaHW.c` and `xaaROP.c`; VESA includes its firmware services and VBE views
+in `ddx.c` and links the same soft-float source. The combine step localizes
+all defined symbols except the family's kernel boundary (`s3v_port_*` or
+`vesa_ddx_*`). X names, upstream globals, statics and runtime names
+(`__adddf3`, etc.) remain private. Only the documented kernel C subset,
+64-bit division and stack protector may remain undefined. Shared source
+does not imply shared driver state.
+
+## Adding a service or driver
+
+1. Identify the caller and exact 1.7.7 declaration/behaviour in primary
+   sources. Record it in the design and the appropriate `PATCHES.md`.
+2. Add missing pristine headers/modules once to the server tree. Update
+   `UPSTREAM.json` original paths, file hashes and users, then regenerate
+   `SHA256SUMS` with `xddx/generate.py --sums third_party/xorg-server-headers`.
+   Never modify an imported file. Compilation-view changes are exact-match
+   entries in the common generator, documented individually.
+3. Add the X service to the applicable shared vocabulary and server
+   implementation. If it requires a new platform capability, extend
+   `xddx_services.h` once, define its lifetime/error rules, and adapt/test
+   the affected kernel providers and host models. Do not add another
+   services record or a private copy of a shim to a driver directory.
+4. Keep chip programming in upstream code. Driver-specific glue supplies
+   its descriptor, mode limits, generation hooks and prefix wrappers;
+   kernel glue supplies leases, mappings, clock, memory and monitor policy.
+5. Add a family build recipe using the shared flags/include/combine helpers.
+   Compile under canonical kernel flags, audit no FPU and undefined symbols,
+   inspect `llvm-nm --defined-only --extern-only`, and link it together with
+   the existing ports to catch duplicate globals (including included .c files).
+6. Extend host behaviour/fault tests before relying on the service. Run
+   the affected suites sequentially at `nice -n 19`. Runtime qualification
+   remains the lead's responsibility.
+
+## Integration gates
+
+`tests/host/test_xddx.py` verifies the single provenance inventory, both
+platform headers together, both combined objects under kernel flags,
+external symbol isolation, permitted undefined symbols, the no-FPU audit
+and an actual relocatable link of both ports. `test_vesa_ddx.py` verifies
+VBE views and BIOS/windowed/font/VT behaviour, including refused mapping
+kinds; `test_s3virge_ddx.py` covers all eight chips, native/soft-float golden
+sequences, differential arithmetic and kernel glue. The V86, fbdev and
+display suites cover the surrounding consumers. Leak detection stays
+enabled wherever the repository test enables it; sandbox failure is not a
+passing gate. Host evidence is recorded in `build/codex/fx-xddx-report.md`.

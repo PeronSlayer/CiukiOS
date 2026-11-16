@@ -9,6 +9,7 @@ import importlib.util
 import ast
 import json
 import re
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -81,8 +82,26 @@ class DisplayDriverTests(unittest.TestCase):
                 continue
             sources.extend(part.left.right.value+'/'+name
                            for name in ast.literal_eval(node.generators[0].iter))
+        # Private combined DDX objects are built by recipes rather than the
+        # kernel's direct source loop. Include their in-tree translation
+        # units when checking the complete graph (upstream/server objects
+        # are intentionally private to those recipes).
+        recipe_paths = {node.value for node in ast.walk(builder)
+                        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                        and re.fullmatch(r'drivers/video/[^/]+/build\.py', node.value)}
+        self.assertTrue({'drivers/video/vesa/build.py', 'drivers/video/s3virge/build.py'} <= recipe_paths)
+        for path in sorted(recipe_paths):
+            recipe = runpy.run_path(str(ROOT/'src/kernel'/path))
+            for source in recipe['sources']():
+                if source.is_relative_to(ROOT/'src/kernel/drivers/video') and 'xddx' not in source.parts:
+                    sources.append(source.relative_to(ROOT/'src/kernel').as_posix())
+        # drivers/video/xddx is the X server service layer shared by the DDX
+        # ports: each port's recipe (for example s3virge/build.py) compiles it
+        # into that driver's own object, never as a kernel translation unit.
         expected = {p.relative_to(ROOT/'src/kernel').as_posix()
-                    for p in (ROOT/'src/kernel/drivers/video').rglob('*.c')}
+                    for p in (ROOT/'src/kernel/drivers/video').rglob('*.c')
+                    if 'xddx' not in p.parts}
+        self.assertIn('drivers/video/s3virge/build.py', (ROOT/'scripts'/'build_kernel.py').read_text())
         self.assertEqual(set(sources), expected)
         self.assertEqual(len(sources), len(set(sources)))
         objects = [Path(p).parent.name+'_'+Path(p).stem for p in sources]
@@ -127,7 +146,7 @@ class DisplayDriverTests(unittest.TestCase):
         # for every registered driver only if each declares every durable
         # attempt file its sources read. Shared marker code counts for the
         # drivers built on it.
-        shared = {'s3trio64': ['s3legacy'], 's3virge': ['s3legacy'],
+        shared = {'s3trio64': ['s3legacy'], 's3virge': ['native.c'],
                   'i740': ['native.c'], 'i810': ['native.c']}
         video = ROOT/'src/kernel/drivers/video'
         registry = (video/'registry.c').read_text()
@@ -139,6 +158,7 @@ class DisplayDriverTests(unittest.TestCase):
                     if f.suffix in ('.c', '.h'): yield f.read_text()
         declared, groups = {}, {}
         for source in sorted(video.rglob('*.c')):
+            if 'xddx' in source.parts: continue  # shared X server services: no display_driver, own include path
             text = subprocess.check_output(['clang', '--target=i686-unknown-elf', '-ffreestanding',
                 '-I', str(ROOT/'src/kernel/include'), '-E', '-P', str(source)], text=True)
             for name, body in re.findall(r'const struct display_driver\s+(\w+)\s*=\s*\{(.*?)\};', text, re.S):
@@ -248,9 +268,6 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/s3savage/supersavage_display.c',
             'drivers/video/s3savage/supersavage_mode.c',
             'drivers/video/s3trio64/engine.c',
-            'drivers/video/s3virge/engine.c',
-            'drivers/video/s3virge/virge3d.c',
-            'drivers/video/s3virge/virge3d_probe.c',
             'drivers/video/sis/cursor.c',
             'drivers/video/sis/engine.c',
             'drivers/video/sis/register.c',

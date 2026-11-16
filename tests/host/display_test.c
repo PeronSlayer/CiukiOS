@@ -150,6 +150,10 @@ static int dpms_error;
 static int dpms_off_error;
 static unsigned dpms_state, dpms_calls;
 int biosvm_video_dpms(unsigned state) { assert(suspended); dpms_calls++; dpms_state=state; return state && dpms_off_error ? dpms_off_error : dpms_error; }
+/* fbdev's optional firmware entry points are weak in the included source.
+ * Declare the same attributes before these fixture definitions. */
+int biosvm_video_prepare(void) __attribute__((weak));
+int biosvm_video_switch(uint16_t id, uint8_t m[256]) __attribute__((weak));
 int biosvm_video_prepare(void) { return prepare_failure ? -EPERM : 0; }
 int biosvm_video_reset(const char *successor,int (*reset)(void),bool *reset_done)
 {

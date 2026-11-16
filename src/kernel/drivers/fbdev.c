@@ -1169,6 +1169,16 @@ void fbdev_cursor_hide(void)
     presenter_unlock();
 }
 
+int display_monitor_power_native(int mode)
+{
+    int e=-EOPNOTSUPP;
+    kmutex_lock(&presenter);
+    if (acceleration && !changing && !accel_inflight && acceleration->dpms)
+        e=acceleration->dpms(acceleration->ctx,mode);
+    presenter_unlock();
+    return e;
+}
+
 /* fx-selftest2 (fbdev.h). The presenter excludes the desktop's cursor
  * requests, so the driver's CRTC read-back cannot interleave with them; a
  * mode change, an engine request between its slices or a batch owner keeps
@@ -1598,6 +1608,15 @@ int fbdev_windowed_start(void)
     if (!console_framebuffer_changed) return -ENODEV;
     int e = biosvm_video_prepare();
     if (e) return e;
+    /* Presentation is required for a usable banked desktop. Allocate its
+     * worker before changing hardware; an allocation refusal leaves text
+     * mode intact. It sleeps without doing work until a frame is present,
+     * and a refused mode set can reuse it on a later start attempt. */
+    if (!window_task) {
+        window_task = task_create_kernel("display-window", window_main, 0, P_NORMAL);
+        if (!window_task) return -ENOMEM;
+        task_start(window_task);
+    }
     kmutex_lock(&presenter);
     changing = true; /* admits firmware video; nothing draws without a frame buffer */
     presenter_unlock();
@@ -1617,11 +1636,6 @@ int fbdev_windowed_start(void)
     /* The rest of the system sees a graphical boot in this mode. */
     g_boot.vbe_mode = best->id; g_boot.fb_width = best->width; g_boot.fb_height = best->height;
     g_boot.fb_bpp = (uint8_t)best->bpp; g_boot.fb_pitch = best->pitch;
-    if (!window_task) {
-        window_task = task_create_kernel("display-window", window_main, 0, P_NORMAL);
-        if (!window_task) return -ENOMEM;
-        task_start(window_task);
-    }
     return 0;
 }
 
