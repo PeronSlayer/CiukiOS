@@ -202,6 +202,18 @@ class DialogTests(unittest.TestCase):
         self.assertIn('PASS '+mode, text)
         return text
 
+    def test_orbz_installer_text(self):
+        text = self.execute('orbz')
+        self.assertIn('PASS fx-orbz text:', text)
+        for a,b in (('controls-hidden','controls-reference'),('ansi','unicode')):
+            self.assertEqual((OUT/f'frames/orbz-{a}.bin').read_bytes(),
+                             (OUT/f'frames/orbz-{b}.bin').read_bytes())
+        review=ROOT/'build/codex/fx-orbz-frames'
+        review.mkdir(parents=True,exist_ok=True)
+        for name in re.findall(r'^FRAME (orbz-\S+) ',text,re.M):
+            raw=(OUT/f'frames/{name}.bin').read_bytes()
+            (review/f'{name}.png').write_bytes(png(640,480,raw))
+
     def test_font_selection_metrics_aliases_resources_and_budget(self):
         text = self.execute('fonts')
         stats = re.search(r'FONTSTATS (.*)', text).group(1)

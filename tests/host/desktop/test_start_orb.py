@@ -69,7 +69,7 @@ class StartOrbTests(unittest.TestCase):
                 image.save(dest / (raw.stem + ".png"))
                 image.crop((0, 0, 96, 72)).resize((192, 144), Image.Resampling.NEAREST).save(
                     dest / (raw.stem + "-orb-2x.png"))
-            self.assertEqual(len(digests), 20)
+            self.assertEqual(len(digests), 64)
             if os.environ.get("CIUKI_RECORD_ORB_GOLDENS") == "1":
                 GOLDENS.write_text(json.dumps(digests, indent=2, sort_keys=True)+"\n")
             self.assertEqual(digests, json.loads(GOLDENS.read_text()))

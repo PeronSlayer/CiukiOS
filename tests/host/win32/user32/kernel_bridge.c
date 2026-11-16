@@ -61,6 +61,10 @@ uint32_t ui_kernel_child_handle(uint32_t gui) {
   return h;
 }
 void ui_kernel_close_handle(uint32_t h) { CHECK(!w32_handle_close(ui_processes[0], h)); }
+uint32_t ui_kernel_child_feedback(uint32_t arm) {
+  if (arm) ui_processes[1]->w32->launch_feedback_until=g_ticks+5000;
+  return ui_processes[1]->w32->launch_feedback_until!=0;
+}
 void ui_kernel_child_wait(uint32_t pending, uint32_t timeout) {
   unsigned previous = current_thread;
   ui_kernel_switch(2);

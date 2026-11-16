@@ -6025,53 +6025,55 @@ int desk_shell_button(struct desktop *d, int button, int down)
         }
         desk_menu_close(d);
     }
-    if(button==CIUKI_BUTTON_LEFT && d->sh.cfg.language_indicator && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_LANGUAGE),x,y)) {
-        unsigned layout=(unsigned)cfg_keyboard_next(&d->sh.cfg,1);
-        d->sh.cfg.keyboard_default=(int)layout;
-        d->sh.want_save=1;
-        desk_layout_select(d,d->focus,layout);return 1;
-    }
-    /* G22: handle the second click before the popup's outside-click path. */
-    if (button==CIUKI_BUTTON_LEFT && desk_contains(volume_icon_box(d),x,y)) {
-        if (d->sh.volume_click_ns && d->now_ns-d->sh.volume_click_ns <=
-            (uint64_t)d->sh.cfg.double_click_ms*1000000ull) {
-            d->sh.volume_click_ns=0;
-            if (d->sh.volume_open) damage(d,outer(volume_popup(d)));
-            d->sh.volume_open=0;
-            launch_named(d,"mixer",NULL);
+    if (desk_hit(d,x,y)<0) {
+        if(button==CIUKI_BUTTON_LEFT && d->sh.cfg.language_indicator && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_LANGUAGE),x,y)) {
+            unsigned layout=(unsigned)cfg_keyboard_next(&d->sh.cfg,1);
+            d->sh.cfg.keyboard_default=(int)layout;
+            d->sh.want_save=1;
+            desk_layout_select(d,d->focus,layout);return 1;
+        }
+        /* G22: handle the second click before the popup's outside-click path. */
+        if (button==CIUKI_BUTTON_LEFT && desk_contains(volume_icon_box(d),x,y)) {
+            if (d->sh.volume_click_ns && d->now_ns-d->sh.volume_click_ns <=
+                (uint64_t)d->sh.cfg.double_click_ms*1000000ull) {
+                d->sh.volume_click_ns=0;
+                if (d->sh.volume_open) damage(d,outer(volume_popup(d)));
+                d->sh.volume_open=0;
+                launch_named(d,"mixer",NULL);
+                return 1;
+            }
+            d->sh.volume_click_ns=d->now_ns ? d->now_ns : 1;
+        } else d->sh.volume_click_ns=0;
+        /* G1: double-clicking the tray clock opens Date/Time Properties. */
+        if (button==CIUKI_BUTTON_LEFT && desk_contains(desk_shell_clock_box(d),x,y)) {
+            if (d->sh.clock_click_ns && d->now_ns-d->sh.clock_click_ns<=(uint64_t)d->sh.cfg.double_click_ms*1000000ull) {
+                d->sh.clock_click_ns=0;
+                if (program_index(d,"control")>=0) launch_named(d,"control","--panel=datetime");
+            } else d->sh.clock_click_ns=d->now_ns ? d->now_ns : 1;
             return 1;
         }
-        d->sh.volume_click_ns=d->now_ns ? d->now_ns : 1;
-    } else d->sh.volume_click_ns=0;
-    /* G1: double-clicking the tray clock opens Date/Time Properties. */
-    if (button==CIUKI_BUTTON_LEFT && desk_contains(desk_shell_clock_box(d),x,y)) {
-        if (d->sh.clock_click_ns && d->now_ns-d->sh.clock_click_ns<=(uint64_t)d->sh.cfg.double_click_ms*1000000ull) {
-            d->sh.clock_click_ns=0;
-            if (program_index(d,"control")>=0) launch_named(d,"control","--panel=datetime");
-        } else d->sh.clock_click_ns=d->now_ns ? d->now_ns : 1;
-        return 1;
-    }
-    if (button==CIUKI_BUTTON_RIGHT && desk_contains(desk_shell_tray_icon_box(d, SH_TRAY_POWER),x,y)) {
-        /* G11: right click on the power meter (Windows 98: the battery status
-         * and the properties). */
-        if (d->sh.volume_open) damage(d,outer(volume_popup(d)));
-        if (d->sh.network_open) damage(d,outer(network_popup(d)));
-        if (d->sh.media_open) damage(d,outer(media_popup(d)));
-        d->sh.volume_open=d->sh.network_open=d->sh.media_open=0;
-        desk_menu_open(d,SH_MENU_POWER_METER,x,y); return 1;
-    }
-    if (button==CIUKI_BUTTON_RIGHT) {
-        int page=desk_contains(volume_icon_box(d),x,y) ? CP_SOUNDS :
-            desk_contains(desk_shell_tray_icon_box(d, SH_TRAY_ACCESS),x,y) ? CP_ACCESS :
-            desk_contains(network_icon_box(d),x,y) ? CP_NETWORK :
-            desk_contains(media_icon_box(d),x,y) ? CP_AUTOPLAY :
-            desk_contains(desk_shell_clock_box(d),x,y) ? CP_DATETIME : CP_HOME;
-        if (page!=CP_HOME) {
+        if (button==CIUKI_BUTTON_RIGHT && desk_contains(desk_shell_tray_icon_box(d, SH_TRAY_POWER),x,y)) {
+            /* G11: right click on the power meter (Windows 98: the battery status
+             * and the properties). */
             if (d->sh.volume_open) damage(d,outer(volume_popup(d)));
             if (d->sh.network_open) damage(d,outer(network_popup(d)));
             if (d->sh.media_open) damage(d,outer(media_popup(d)));
             d->sh.volume_open=d->sh.network_open=d->sh.media_open=0;
-            d->sh.menu_owner=page; desk_menu_open(d,SH_MENU_TRAY_SETTINGS,x,y); return 1;
+            desk_menu_open(d,SH_MENU_POWER_METER,x,y); return 1;
+        }
+        if (button==CIUKI_BUTTON_RIGHT) {
+            int page=desk_contains(volume_icon_box(d),x,y) ? CP_SOUNDS :
+                desk_contains(desk_shell_tray_icon_box(d, SH_TRAY_ACCESS),x,y) ? CP_ACCESS :
+                desk_contains(network_icon_box(d),x,y) ? CP_NETWORK :
+                desk_contains(media_icon_box(d),x,y) ? CP_AUTOPLAY :
+                desk_contains(desk_shell_clock_box(d),x,y) ? CP_DATETIME : CP_HOME;
+            if (page!=CP_HOME) {
+                if (d->sh.volume_open) damage(d,outer(volume_popup(d)));
+                if (d->sh.network_open) damage(d,outer(network_popup(d)));
+                if (d->sh.media_open) damage(d,outer(media_popup(d)));
+                d->sh.volume_open=d->sh.network_open=d->sh.media_open=0;
+                d->sh.menu_owner=page; desk_menu_open(d,SH_MENU_TRAY_SETTINGS,x,y); return 1;
+            }
         }
     }
     if (d->sh.media_open) {
@@ -6113,7 +6115,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
         return 1;
     }
     struct desk_box bar = desk_taskbar(d);
-    if (y >= 0 && y < DESK_BAR) {
+    if (y >= 0 && y < DESK_BAR && desk_hit(d,x,y)<0) {
         if (d->sh.resources.visible && desk_contains(desk_shell_tray_icon_box(d, SH_TRAY_RESOURCES),x,y) && button == CIUKI_BUTTON_LEFT) {
             /* G30: the icon opens the running Resource Meter window, as double-clicking it does in Windows 98. */
             for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && !strcmp(d->clients[i].application,"resmeter")) { desk_task_switch(d,d->clients[i].window_id); break; }
@@ -6266,6 +6268,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
 static int hover_target(const struct desktop *d)
 {
     int x=d->mouse_x,y=d->mouse_y;
+    if (desk_hit(d,x,y)>=0) return 0;
     for (unsigned k=0;k<SH_PROGRAM_TRAY;k++) if (desk_contains(program_tray_box(d,k),x,y)) return 256+(int)k;
     if (desk_contains(clock_box(d),x,y)) return 1;
     if (desk_contains(network_icon_box(d),x,y)) return 2;

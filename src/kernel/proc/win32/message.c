@@ -232,6 +232,7 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
             if (a->tid != t->tid || a->token) a->error = 87;
             else if (t->process->w32->gui && t->w32->queue && !w32_queue_bits(t)) {
                 t->process->w32->input_idle = true;
+                t->process->w32->launch_feedback_until = 0;
                 a->result = 1;
             }
             return 0;

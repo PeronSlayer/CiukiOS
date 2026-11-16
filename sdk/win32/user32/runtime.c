@@ -161,6 +161,7 @@ struct u32_thread *u32_thread_for(DWORD id) {
   for (UINT i = 0; i < U32_THREADS; i++)
     if (!threads[i].id) {
       threads[i].id = id;
+      threads[i].cursor = (HCURSOR)(uintptr_t)32512u;
       return &threads[i];
     }
   u32_fail(8);

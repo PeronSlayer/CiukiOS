@@ -887,6 +887,7 @@ static void menus_frames(HWND, const char *);
 #include "rich_test.inc"
 #include "propsheet_test.inc"
 #include "installer_ui.inc"
+#include "orbz.inc"
 
 static const char *mode;
 static void harness_run(void) {
@@ -907,7 +908,9 @@ static void harness_run(void) {
   CHECK(u32_graphics());
   CHECK(gdi_host_fonts(fonts_dir, install_dir));
   SetCaretBlinkTime(0xffffffffu);
-  if (!strcmp(mode, "fonts"))
+  if (!strcmp(mode, "orbz"))
+    test_orbz_text();
+  else if (!strcmp(mode, "fonts"))
     test_fonts();
   else if (!strcmp(mode, "ui-evidence"))
     test_ui_evidence();

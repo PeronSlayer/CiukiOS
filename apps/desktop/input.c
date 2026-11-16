@@ -313,7 +313,7 @@ int desk_hit(const struct desktop *d, int32_t x, int32_t y)
         (desk_contains(d->clients[i].frame, x, y) || desk_resize_hit(&d->clients[i], x, y)) &&
         (best < 0 || desk_layer_above(&d->clients[i],&d->clients[best]))) best = i;
     if(best>=0 && desk_web_client(&d->clients[best]) && d->shell && desk_web_icon_hit && desk_web_icon_hit(d,x,y)) return -1;
-    if (d->shell && desk_contains(desk_taskbar(d),x,y) && desk_taskbar_above(d,best)) return -1;
+    if (d->shell && (desk_contains(desk_taskbar(d),x,y) || (y>=0 && y<DESK_BAR)) && desk_taskbar_above(d,best)) return -1;
     return best;
 }
 unsigned desk_resize_hit(const struct desk_client *c, int32_t x, int32_t y)
@@ -366,7 +366,7 @@ void desk_cursor_update(struct desktop *d)
     } else if (!d->sh.levels && !d->sh.switcher && !d->sh.volume_open && !d->sh.network_open &&
                !d->sh.media_open && !(desk_shell_notification_hit && desk_shell_notification_hit(d,d->mouse_x,d->mouse_y))) {
         int i=desk_hit(d,d->mouse_x,d->mouse_y);
-        if (i>=0 && d->mouse_y>=DESK_BAR && (!d->shell || d->mouse_y<(int)d->height-DESK_BAR)) {
+        if (i>=0) {
             struct desk_client *c=&d->clients[i];
             int modal=desk_modal_target(d,i);
             /* Windows 98 keeps the plain arrow over a disabled owner (a click only beeps and flashes its dialog);

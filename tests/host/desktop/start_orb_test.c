@@ -92,6 +92,62 @@ static void window(void)
     desk_zoom(&d,0);
     assert(c->zoomed && c->frame.y==DESK_BAR && c->frame.h==(int)d.height-2*DESK_BAR);
 }
+static void fullscreen_cases(const char *directory)
+{
+    struct desk_client *c=&d.clients[0];
+    uint32_t *surface=malloc(bytes); assert(surface);
+    for (size_t p=0;p<bytes/4;p++) surface[p]=0x263b50u;
+    c->pixels=surface; c->info.width=d.width; c->info.height=d.height;
+    const char *names[]={"win32-fullscreen","dos-fullscreen","native-fullscreen"};
+    d.sh.notify.visible_count=0; d.sh.notification.active=0;
+    d.sh.cfg.taskbar_top=1;
+    for (unsigned k=0;k<3;k++) {
+        c->version=k==2 ? DESK_SHELL_VERSION : DESK_V3_VERSION;
+        c->v3_style=k==2 ? 0 : DESK_V3_POPUP;
+        c->dosbox=k==1; c->zoomed=0;
+        c->frame=(struct desk_box){0,0,(int)d.width,(int)d.height};
+        d.focus=0; d.sh.bar_raised=0; desk_v3_restack(&d);
+        desk_damage_add(&d.damage,c->frame,d.width,d.height); parity();
+        assert(!desk_taskbar_above(&d,0) && !desk_start_contains(&d,40,15));
+        assert(desk_hit(&d,40,15)==0);
+        frame(directory,names[k]);
+        desk_taskbar_raise(&d); parity();
+        assert(desk_taskbar_above(&d,0) && desk_start_contains(&d,40,15));
+        frame(directory,k==0 ? "fullscreen-shell-raised" : k==1 ? "dos-shell-raised" : "native-shell-raised");
+    }
+    c->dosbox=0; c->version=DESK_V3_VERSION; c->v3_style=DESK_V3_POPUP;
+    c->window_id=101;
+    struct desk_client *dialog=&d.clients[1]; *dialog=*c;
+    dialog->window_id=102; dialog->owner_id=101;
+    dialog->frame=desk_frame(300,180,350,250); dialog->v3_style=DESK_V3_MODAL;
+    dialog->order=++d.order; d.focus=1; d.sh.bar_raised=0; desk_v3_restack(&d);
+    assert(!desk_taskbar_above(&d,0) && !desk_taskbar_above(&d,1));
+    desk_damage_add(&d.damage,(struct desk_box){0,0,(int)d.width,(int)d.height},d.width,d.height); parity();
+    frame(directory,"fullscreen-owned-dialog");
+    memset(dialog,0,sizeof(*dialog)); dialog->channel=-1; d.focus=0;
+    c->v3_style=0; c->zoomed=1; c->frame=desk_work_area(&d);
+    desk_v3_restack(&d);
+    desk_damage_add(&d.damage,(struct desk_box){0,0,(int)d.width,(int)d.height},d.width,d.height); parity();
+    assert(c->frame.y==DESK_BAR && desk_start_contains(&d,40,15));
+    frame(directory,"win32-maximized");
+    c->v3_style=DESK_V3_POPUP; c->zoomed=0;
+    d.sh.bar_raised=0; desk_v3_restack(&d);
+    c->frame=(struct desk_box){30,0,100,100};
+    /* A partial cover clips only the covered pixels of the Start artwork. */
+    d.sh.cfg.taskbar_top=0; c->order=++d.order;
+    desk_damage_add(&d.damage,(struct desk_box){0,0,(int)d.width,(int)d.height},d.width,d.height); parity();
+    assert(desk_start_contains(&d,15,15) && !desk_start_contains(&d,40,15));
+    frame(directory,"partial-start-cover");
+    d.saver_active=1; desk_damage_add(&d.damage,(struct desk_box){0,0,(int)d.width,(int)d.height},d.width,d.height); parity();
+    assert(!desk_start_contains(&d,15,15)); frame(directory,"screen-saver"); d.saver_active=0;
+    d.v3_lease_state=1; assert(!desk_start_contains(&d,15,15)); d.v3_lease_state=0;
+    c->v3_style=DESK_V3_NOICON;
+    c->frame=desk_frame(320,180,200,160);
+    assert(!desk_caption_icon_box(&d,c).w);
+    desk_damage_add(&d.damage,(struct desk_box){0,0,(int)d.width,(int)d.height},d.width,d.height); parity();
+    frame(directory,"caption-no-icon");
+    c->pixels=&window_pixel; c->info.width=c->info.height=1; free(surface);
+}
 static void exercise(const char *directory)
 {
     struct desk_box b=desk_start_button(&d), shadow=desk_start_bounds(&d);
@@ -159,6 +215,7 @@ static void exercise(const char *directory)
     point(cx,py); parity(); click();
     assert(d.menu_open && d.sh.notification.active); parity();   /* fx-notify: the orb opens the menu, the notification stays */
     click(); assert(!d.menu_open); parity(); d.width=width;
+    fullscreen_cases(directory);
 }
 int main(int argc, char **argv)
 {

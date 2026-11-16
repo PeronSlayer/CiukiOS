@@ -5,6 +5,7 @@ deterministic scenario, then randomized sequences mix every row; on every
 presenter (software upload, 2D engine, engine with the T23 offscreen caches,
 command batches at 32 and 16 bpp) each frame must equal a full redraw."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -36,6 +37,19 @@ def build_fixture(folder):
 
 
 class WindowModelTests(unittest.TestCase):
+    def test_orbz_shell_stack_on_every_presenter(self):
+        source=(ROOT/'tests/host/desktop/window_model_test.c').read_text()
+        rows=source.split('static void (*const rows[])(unsigned)=',1)[1].split('};',1)[0]
+        index=re.findall(r'\brow_\w+',rows).index('row_orbz')
+        parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='orbz-model-',dir=parent) as temp:
+            binary=build_fixture(Path(temp))
+            result=subprocess.run([str(binary),'0'],capture_output=True,text=True,
+                                  env={**os.environ,'WM_ROW':str(index),'WM_ROWS_ONLY':'1'})
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('PASS fx-15 window model',result.stdout)
+            print(result.stdout,end='')
+
     def test_g8_file_operation_dialogs_redraw(self):
         from .test_file_operations import run_ui_replay
         run_ui_replay(self)
