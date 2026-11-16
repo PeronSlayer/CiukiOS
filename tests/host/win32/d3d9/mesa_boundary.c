@@ -53,7 +53,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
         .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
     if(a->kind==CIUKI_DRM_QUERY) { *p=NULL;return 0; }
     attachment_depth_bits=a->levels;
-    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit};
+    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,NULL,NULL};
     model.gpu.drm=mesa_drm_create(&h,&c); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
     model.opens++; *p=&model.gpu;return 0;
 }
