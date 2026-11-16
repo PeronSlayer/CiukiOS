@@ -153,11 +153,11 @@ int game_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
     pthread_mutex_lock(&game_cpu);
     if (op < 32) game_calls[op]++;
     game_guest_step();
-    /* The process's descriptor 7 is the guest surface (fake_desc[0]). */
-    if (op == CIUKI_DOSVM_CREATE) { CHECK(c->surface_fd == 7); c->surface_fd = 0; }
+    /* The process's descriptor 8 is the guest surface (fake_desc[0]). */
+    if (op == CIUKI_DOSVM_CREATE) { CHECK(c->surface_fd == 8); c->surface_fd = 0; }
     int e = dosvm_call(op, c, sizeof(*c));
     if (op == CIUKI_DOSVM_CREATE) {
-        c->surface_fd = 7;
+        c->surface_fd = 8;
         if (!e) {
             game_vm = dosvm_lookup((struct dosvm_key){c->id, c->generation});
             /* DOOM is game 2 of the catalogue; a plain DOS Box names none. */

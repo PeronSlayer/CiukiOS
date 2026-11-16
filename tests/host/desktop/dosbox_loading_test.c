@@ -70,6 +70,7 @@ int ciuki_font_raster(struct ciuki_font_face *f, unsigned g, unsigned e, struct 
 void ciuki_font_bitmap_free(struct ciuki_font_bitmap *b) { (void)b; }
 
 static unsigned surfaces;
+static unsigned window_admitted, text_waits;
 static uint64_t clock_ms, enter_ms, first_frame_ms;
 static unsigned title_set, finished_panel, close_requests;
 static int phase, scenario, armed, entered, presents, damage_count, error_seen, closed;
@@ -141,9 +142,11 @@ static int replay_poll(struct pollfd *fds,nfds_t n,int timeout)
     assert(timeout==-1);error_idle_waits++;clock_ms+=10000;fds[0].revents=POLLIN;return 1;
 }
 int ciuki_surface_create(uint32_t w, uint32_t h, uint32_t f)
-{ assert(w == 640 && h == 480 && f == CIUKI_SURFACE_XRGB8888); return 7+(int)surfaces++; }
+{ assert(w == 640 && h == 480 && f == CIUKI_SURFACE_XRGB8888);
+  if (surfaces) assert(window_admitted); /* no guest allocation before CREATE_WINDOW */
+  return 7+(int)surfaces++; }
 void *ciuki_surface_map(int fd, int prot)
-{ assert((fd == 7 || fd==8) && prot == (PROT_READ | PROT_WRITE)); return fd==7 ? guest_screen : screen; }
+{ assert((fd == 7 || fd==8) && prot == (PROT_READ | PROT_WRITE)); return fd==8 ? guest_screen : screen; }
 int ciuki_surface_info(int fd,struct ciuki_surface_info *info)
 {
     (void)fd; *info=(struct ciuki_surface_info){sizeof(*info),640,480,2560,CIUKI_SURFACE_XRGB8888,sizeof(screen)};
@@ -154,6 +157,7 @@ int ciuki_channel_send(int fd, const struct ciuki_message *m, uint32_t flags)
     assert(fd == 3 && !flags);
     const struct ciuki_surface_info info = {sizeof(info), 640, 480, 2560, CIUKI_SURFACE_XRGB8888, sizeof(screen)};
     struct desk_packet p; assert(desk_parse(m, 1, &info, &p));
+    if (p.opcode==DESK_CREATE_WINDOW) { assert(surfaces==1 && m->fds[0]==7); window_admitted++; }
     if (p.opcode == DESK_DAMAGE) {
         damage_count++;
         unsigned x=desk_get32(m->data+4), y=desk_get32(m->data+8);
@@ -284,7 +288,7 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
         return 0;
     }
     if (op == CIUKI_DOSVM_CREATE) {
-        assert(c->surface_fd == 7);
+        assert(c->surface_fd == 8);
         assert(c->launch.game==(scenario==6 || scenario==43 || network_custom ? 0u : 2u));
         assert(dosvm_launch_network(c)==network_expected);
         assert(c->launch.kernel==CIUKI_DOSVM_UNIFIED);
@@ -304,10 +308,11 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
     case CIUKI_DOSVM_BACKGROUND: assert(c->focused==(scenario==43 || scenario==44)); return 0;   /* MS-DOS mode: exclusive */
     case CIUKI_DOSVM_POLICY: assert(!c->policy.marking && c->policy.idle_sensitivity==50); return 0;
     case CIUKI_DOSVM_WAIT_PRESENT:
-        assert(c->wait.timeout_ms==CIUKI_DOSVM_WAIT_MAX_MS);
+        assert(c->wait.timeout_ms==7 || c->wait.timeout_ms==CIUKI_DOSVM_WAIT_MAX_MS);
+        if (c->wait.timeout_ms==7) text_waits++;
         /* timeout_ms is a maximum, not the producer period. VIDEO/STATE
          * wake early; only an actual TIMEOUT consumes the full deadline. */
-        clock_ms+=nonvideo==1 ? c->wait.timeout_ms : 15; c->wait.frame_ms=15;
+        clock_ms+=nonvideo==1 || c->wait.timeout_ms<15 ? c->wait.timeout_ms : 15; c->wait.frame_ms=15;
         c->wait.events=nonvideo==1 ? CIUKI_DOSVM_EVENT_TIMEOUT : nonvideo==2 ? CIUKI_DOSVM_EVENT_STATE : CIUKI_DOSVM_EVENT_VIDEO;
         last_events=c->wait.events;
         timeout_waits+=last_events==CIUKI_DOSVM_EVENT_TIMEOUT;
@@ -741,6 +746,7 @@ int main(int argc, char **argv)
         assert(nonvideo_presents==(scenario==0 || scenario==5 ? 1u : scenario==8 ? 2u : 0u));
         printf("PASS no-VIDEO events: TIMEOUT=%u STATE=%u redraw_presents=%u scenario=%d\n",timeout_waits,state_waits,nonvideo_presents,scenario);
     }
+    printf("PASS fx-doswinlag client: text_waits=%u window_admitted=%u before_guest_allocation=1\n",text_waits,window_admitted);
     printf("PASS dosbox loading replay scenario=%d full_damage=%u bar_updates=%u max_bar_per_second<=4 settings_damage=%u error_paints=%d notice_paints=%u loading_static=%u\n",
            scenario,full_damage,bar_updates,settings_damage,error_seen,notice_seen,loading_seen);
     return 0;

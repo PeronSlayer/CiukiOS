@@ -1488,6 +1488,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_war2b_test.inc"
 #include "dosvm_duke3dsvga_test.inc"
 #include "dosvm_duke3daudio_test.inc"
+#include "dosvm_doswinlag_test.inc"
 int main(void)
 {
     ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
@@ -1496,6 +1497,10 @@ int main(void)
     if (getenv("CIUKI_VM_DUKE3DAUDIO")) {
         test_duke_audio_startup();test_duke_audio_dpmi_irq();test_duke_audio_exec_chain();
         printf("fx-duke3daudio checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
+    }
+    if (getenv("CIUKI_VM_DOSWINLAG")) {
+        test_doswinlag(); test_idle(); test_video_presenter();
+        free(ram); fflush(stdout); return 0;
     }
     if (getenv("CIUKI_VM_DUKE3DSVGA")) {
         test_duke_svga_mapping();test_duke_svga_lease();test_duke_audio_lifetime();
@@ -1731,6 +1736,7 @@ int main(void)
     test_t26("all");
     test_dospm();
     test_idle();
+    test_doswinlag();
     test_fullscreen_transport();
     test_fullscreen_service();
     test_fullscreen_dpmi_refusal();

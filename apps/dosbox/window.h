@@ -24,6 +24,7 @@ struct dosbox_window {
     int font_menu, font_choice, hover;
     int marking, selecting, selected, x0, y0, x1, y1;
     unsigned columns, rows, scroll_x, scroll_y;
+    int text_diff; /* incremental text paints retain unchanged destination pixels */
     unsigned base_zoom, base_font, base_screen;
     int base_valid; /* configured defaults remain distinct from the active remembered view */
     int ctrl, alt;          /* fx-pif: modifiers for the Shortcut key box */
@@ -948,9 +949,14 @@ static inline void db_paint_rows(struct dosbox_window *w, struct du_canvas *c, c
         }
         if (source_rows && (w->properties || w->font_menu || (w->offer && y>=DB_OFFER_Y && y<DB_OFFER_Y+DB_OFFER_H) || (w->notice[0] && y>=458) || (db_tip_visible(w) && y<DB_TIP_BOTTOM) ||
             !changed)) continue;
-        if (damage_rows) damage_rows[y/32]|=1u<<(y%32);
+        int diff=plain && source_rows && w->text_diff;
+        if (damage_rows && !diff) damage_rows[y/32]|=1u<<(y%32);
         if (plain) {
-            uint32_t *dest=c->pixels+y*640;
+            /* One scratch line, not another retained frame. Graphics keeps
+             * its existing direct copy/filter paths. Fit's two/three-row
+             * footprint is still resolved before comparing text pixels. */
+            static uint32_t text_line[640];
+            uint32_t *dest=diff ? text_line : c->pixels+y*640;
             const uint32_t *src=guest+sy*640;
             if (fit) {
                 db_fit_scanline(dest,src,&fit[y-DOSBOX_TOOLBAR],sx0);
@@ -959,6 +965,14 @@ static inline void db_paint_rows(struct dosbox_window *w, struct du_canvas *c, c
                 unsigned count=640-sx0;
                 memcpy(dest,src+sx0,count*sizeof(*dest));
                 for (unsigned x=count;x<640;x++) dest[x]=src[639];
+            }
+            if (diff) {
+                uint32_t *previous=c->pixels+y*640;
+                int changed=0;
+                for (unsigned x=0;x<640;x++) if (previous[x]!=dest[x]) {
+                    previous[x]=dest[x]; changed=1;
+                }
+                if (changed && damage_rows) damage_rows[y/32]|=1u<<(y%32);
             }
             continue;
         }

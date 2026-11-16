@@ -127,6 +127,23 @@ static void fit_tests(const char *folder)
     db_paint_rows(&w,&canvas,guest,empty,damage);
     for (unsigned i=0;i<15;i++) assert(!damage[i]);
     puts("PASS fx-dosfit graphics: all 480 single-pixel lines, RGB, edges, three-row coverage, sparse erase, idle damage");
+    /* The text path applies the same filter but never damages unchanged
+     * output, even when the source page/scanline was marked again. */
+    w.text_diff=1;
+    uint32_t all[15]; memset(all,255,sizeof(all)); memset(damage,0,sizeof(damage));
+    db_paint_rows(&w,&canvas,guest,all,damage);
+    for (unsigned i=0;i<15;i++) assert(!damage[i]);
+    guest[120*640+83]^=0xffffff;
+    db_paint_rows(&w,&canvas,guest,all,damage);
+    unsigned changed_rows=0;
+    for (unsigned y=28;y<480;y++) {
+        changed_rows+=!!(damage[y/32]&(1u<<(y%32)));
+        for (unsigned x=0;x<640;x++) assert(pixels[y*640+x]==fit_reference(guest,x,y-28));
+    }
+    assert(changed_rows && changed_rows<=2);
+    memset(damage,0,sizeof(damage)); db_paint_rows(&w,&canvas,guest,all,damage);
+    for (unsigned i=0;i<15;i++) assert(!damage[i]);
+    puts("PASS fx-doswinlag text viewport: exact Fit pixels, single-pixel damage <=2 rows, repeated text damage=0");
     fit_text_geometry(glyphs,80,50);
     fit_text_geometry(glyphs,40,25);
 }

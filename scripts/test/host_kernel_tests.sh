@@ -44,6 +44,11 @@ if [[ ${1:-} == --native-layout ]]; then
     exit 0
 fi
 dosvm_exceptions=0  # --dosvm-exceptions: shared fixtures, focused exception checks only
+dosvm_doswinlag=0
+if [[ ${1:-} == --dosvm-doswinlag ]]; then
+    dosvm_doswinlag=1
+    set -- --dosvm
+fi
 dosvm_duke3dsvga=0
 dosvm_duke3daudio=0
 if [[ ${1:-} == --dosvm-duke3daudio ]]; then
@@ -634,6 +639,8 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "${guest_cpu[@]}" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_test"
 if ((dosvm_duke3daudio)); then
     CIUKI_VM_DUKE3DAUDIO=1 "$out/dosvm_test"
+elif ((dosvm_doswinlag)); then
+    CIUKI_VM_DOSWINLAG=1 "$out/dosvm_test"
 elif ((dosvm_duke3dsvga)); then
     CIUKI_VM_DUKE3DSVGA=1 "$out/dosvm_test"
 elif ((dosvm_war2b)); then
@@ -721,6 +728,11 @@ fi
 if ((dosvm_exceptions)); then
     host_run_group dosvm-exceptions group_dosvm_default
     host_summary dosvm-exceptions
+    exit
+fi
+if ((dosvm_doswinlag)); then
+    host_run_group dosvm-doswinlag group_dosvm_default
+    host_summary dosvm-doswinlag
     exit
 fi
 host_run_group dosvm-default group_dosvm_default
