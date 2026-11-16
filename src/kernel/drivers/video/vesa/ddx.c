@@ -314,6 +314,13 @@ int vesa_ddx_set_mode(const struct vesa_ddx_request *q, struct vesa_ddx_result *
     s->stamp = ++xddx.stamp;
     DisplayModePtr mode = xddx_find(s, q->mode);
     if (!mode) return -XDDX_EOPNOTSUPP;
+    if (!q->linear) {
+        VbeModeInfoBlock *b = ((VbeModeInfoData *)mode->Private)->data;
+        /* The broker maps one 64 KiB ISA window. Reject a BIOS extent
+         * beyond that mapping before the upstream window arithmetic runs. */
+        if (!b->WinGranularity || b->WinSize < b->WinGranularity || b->WinSize > 64)
+            return -XDDX_EOPNOTSUPP;
+    }
     xddx.owner = index;
     int e = 0;
     if (xddx.current >= 0 && xddx.current != index) {
@@ -438,6 +445,50 @@ int vesa_ddx_palette(unsigned first, unsigned count, const uint8_t *bgr0, unsign
     xddx.owner = -1;
     return xddx.error;
 }
+static int xddx_window_result(struct xddx_screen *s)
+{
+    /* A dual-window switch may set A and then fail on B. Neither cached
+     * bank is a proof after failure; force both on the next update. */
+    if (xddx.error) VESAGetRec(&s->scrn)->curBank = -1;
+    return xddx.error;
+}
+int vesa_ddx_window_write(uint32_t offset, const void *data, uint32_t bytes)
+{
+    struct xddx_screen *s = xddx_active();
+    if (!s || s->linear || !s->shadow_window) return -XDDX_ENODEV;
+    VESAPtr v = VESAGetRec(&s->scrn);
+    uint32_t capacity = (uint32_t)v->vbeInfo->TotalMemory * 65536u;
+    if (offset > capacity || bytes > capacity - offset) return -XDDX_EINVAL;
+    /* Keep the upstream bank cache across page flushes. Guest bank changes
+     * address VM RAM; the broker admits no physical VBE 05h pass-through. */
+    const uint8_t *src = data;
+    xddx.error = 0;
+    while (bytes && !xddx.error) {
+        CARD32 size = 0;
+        /* A VRAM byte address, independent of the client's logical pitch. */
+        uint8_t *window = s->shadow_window(&s->screen, 0, offset, SHADOW_WINDOW_WRITE, &size, 0);
+        if (xddx.error) break;
+        if (!window || !size) return -XDDX_EIO;
+        uint32_t n = bytes < size ? bytes : size;
+        if (src) slowbcopy_tobus(src, window, (int)n);
+        else for (uint32_t i = 0; i < n; i++) ((volatile uint8_t *)window)[i] = 0;
+        offset += n; if (src) src += n; bytes -= n;
+    }
+    return xddx_window_result(s);
+}
+int vesa_ddx_window_park(void **mapped, uint32_t *bytes)
+{
+    struct xddx_screen *s = xddx_active();
+    *mapped = 0; *bytes = 0;
+    if (!s || s->linear || !s->shadow_window) return -XDDX_ENODEV;
+    xddx.error = 0;
+    CARD32 size = 0;
+    void *window = s->shadow_window(&s->screen, 0, 0, SHADOW_WINDOW_WRITE, &size, 0);
+    if (xddx.error) return xddx_window_result(s);
+    if (!window || !size || size > 0x10000u) return -XDDX_EIO;
+    *mapped = window; *bytes = size;
+    return 0;
+}
 int vesa_ddx_shadow_write(uint32_t offset, const void *data, uint32_t bytes)
 {
     struct xddx_screen *s = xddx_active();
@@ -448,7 +499,7 @@ int vesa_ddx_shadow_write(uint32_t offset, const void *data, uint32_t bytes)
     xddx.damage_offset = offset; xddx.damage_bytes = bytes;
     xddx_trace(VESA_DDX_SHADOWUPDATE);
     s->shadow_update(&s->screen, 0);
-    return xddx.error;
+    return xddx_window_result(s);
 }
 int vesa_ddx_shadow_sync(const void *surface, uint32_t bytes, bool force, uint32_t *written)
 {
@@ -476,7 +527,7 @@ int vesa_ddx_shadow_sync(const void *surface, uint32_t bytes, bool force, uint32
         done += at - first;
     }
     if (written) *written = done;
-    return xddx.error;
+    return xddx_window_result(s);
 }
 bool vesa_ddx_shadow_changed(const void *surface, uint32_t bytes)
 {

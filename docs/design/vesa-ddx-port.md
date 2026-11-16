@@ -167,6 +167,35 @@ Limits, each a deliberate boundary of this round:
 
 ## Verification
 
+### Continuation: banked leases and emergency console
+
+The lead's 16:08 decisions retain VBE 2.0 as the minimum. Research of
+[VBE 3.0](https://pdos.csail.mit.edu/6.828/2018/readings/hardware/vbe3.pdf),
+pp. 30–39 and 46–47, and the pristine driver's `VESAWindowWindowed` and
+`VESABankSwitch` confirms that a banked aperture addresses VRAM in
+`WinGranularity` units, independently of `WinSize`; D14 is for linear mode
+setting only. A leased banked mode therefore uses the same upstream window
+procedure to write VRAM, including offscreen pages. The existing private
+`display_lfb` result can describe its size and geometry with physical address
+zero and `mapped=NULL`: DOS retains its RAM backing and cannot borrow device
+PTEs. This preserves the DOS subsystem's physical VBE scanline, display-start
+and palette pass-through. No SDK or userspace ABI changes are needed.
+
+Panic cannot schedule the BIOS VM. Normal desktop transactions park the
+upstream window at offset zero and publish its already mapped aperture only
+after success. Panic uses that aperture directly for the complete text rows
+that fit in the window. It performs no BIOS call, allocation or lock. The
+descriptor is disarmed before any transaction and is unavailable during a
+lease, suspend, recovery or firmware failure; serial panic evidence remains
+available there. With a 64 KiB window and 1600-byte pitch it shows two text
+rows at the top of the display, scrolling to the latest panic lines.
+
+These are CiukiOS broker decisions, not claims that the VBE standard or the
+Windows 98 Resource Kit prescribes a panic implementation. The Resource Kit
+chapter 30 (`build/rskt/wrkc30_3.htm`, read-only owner copy) distinguishes the
+BIOS-selected primary VGA from secondary GUI displays; this fallback continues
+to use only the primary adapter. It adds no secondary-controller policy.
+
 Host gate `tests/host/test_vesa_ddx.py`: upstream integrity and current
 views; `vesa_ddx_test.c`, the production unit against a VBE 3.0 BIOS, VGA
 register and banked-window model, with every expected INT 10h and port

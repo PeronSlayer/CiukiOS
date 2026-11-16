@@ -7,6 +7,8 @@
 
 struct display_match { uint16_t vendor, device; uint8_t class_code, class_mask; };
 /* Kernel-only export, valid until provider end; no user ABI or RAM ownership.
+ * A firmware banked lease reports geometry/VRAM bytes with physical=0 and
+ * mapped=NULL. Copy through display_fullscreen_write; never borrow PTEs.
  * cache_flags contains PTE_PCD/PTE_PWT only, matching the retained alias. */
 struct display_lfb {
     uint32_t physical, bytes, pitch;

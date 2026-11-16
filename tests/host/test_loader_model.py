@@ -557,7 +557,7 @@ class LoaderModelTests(unittest.TestCase):
         for key,value,reason in [('attributes',0x5b,'attributes'),('attributes',0x0b,'attributes'),
                                  ('banked_pitch',799,'scanline'),('memory_model',6,'geometry_or_memory_model')]:
             bad=copy.deepcopy(banked);bad[key]=value;self.assertEqual(model.windowed_eligibility(c,bad),reason)
-        for key,value in [('a_attributes',3),('a_segment',0xb000),('granularity',0),('size',32)]:
+        for key,value in [('a_attributes',3),('a_segment',0xb000),('granularity',0),('size',32),('size',128)]:
             bad=copy.deepcopy(banked);bad['window'][key]=value;self.assertEqual(model.windowed_eligibility(c,bad),'window')
         small=copy.deepcopy(c);small['total_memory_64k']=4;self.assertEqual(model.windowed_eligibility(small,banked),'capacity')
         source=(ROOT/'src/boot/ciukldr/video.inc').read_text()

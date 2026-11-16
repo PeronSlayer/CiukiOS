@@ -2116,13 +2116,17 @@ static void test_window_sync(void)
     /* After a mode set the adapter's memory is unknown: everything is written. */
     CHECK(!biosvm_video_window_sync(frame,sizeof(frame),&written) && written==sizeof(frame));
     memcpy(video_vram+video_bank*0x10000u,ram+0xA0000,0x10000);
-    CHECK(!memcmp(video_vram,frame,sizeof(frame)) && video_calls_of(0x4F05)==7 && video_calls_of(0x4F05)==video_call_count);
+    CHECK(!memcmp(video_vram,frame,sizeof(frame)) && video_calls_of(0x4F05)==8 && video_calls_of(0x4F05)==video_call_count && !video_bank);
+    uint32_t aperture=0;unsigned calls=video_call_count;
+    flags=0;
+    CHECK(biosvm_video_window_panic(&aperture)==ram+0xA0000 && aperture==65536 && video_call_count==calls);
+    flags=V86_IF;
     CHECK(!video_active && !video_claimed && !video_lease_count && !firmware.io && !vm_memory(0,0xA0000,1,false));
     /* An unchanged frame costs no BIOS call; a change costs its blocks. */
     video_call_count=0;
     CHECK(!biosvm_video_window_sync(frame,sizeof(frame),&written) && !written && !video_call_count);
     memset(frame+70000,0xA5,100);
-    CHECK(!biosvm_video_window_sync(frame,sizeof(frame),&written) && written>=100 && written<=612 && video_call_count==1);
+    CHECK(!biosvm_video_window_sync(frame,sizeof(frame),&written) && written>=100 && written<=612 && video_call_count==2 && !video_bank);
     memcpy(video_vram+video_bank*0x10000u,ram+0xA0000,0x10000);
     CHECK(!memcmp(video_vram,frame,sizeof(frame)));
     CHECK(biosvm_video_window_sync(frame,sizeof(frame)-1,&written)==-V86_EIO && !video_claimed);
@@ -2140,13 +2144,55 @@ static void test_window_sync(void)
     CHECK(!biosvm_video_window_sync(frame,sizeof(frame),&written) && written==sizeof(frame));
     memcpy(video_vram+video_bank*0x10000u,ram+0xA0000,0x10000);
     CHECK(!memcmp(video_vram,frame,sizeof(frame)));
+    /* A returned BIOS refusal leaves the old bank selected. The server
+     * latch prevents a bus write there, and the next round retries all. */
+    memset(frame+70000,0x23,512);video_fail_ax=0x4F05;
+    CHECK(biosvm_video_window_sync(frame,sizeof(frame),&written)==-V86_EIO);
+    CHECK(!biosvm_video_window_sync(frame,sizeof(frame),&written) && written==sizeof(frame));
+    memcpy(video_vram+video_bank*65536,ram+0xA0000,65536);
+    CHECK(!memcmp(video_vram,frame,sizeof(frame)));
     /* A transport fault forgets the screen; the next rounds wait for a mode set. */
-    memset(frame,0x11,4096); execution_fault=2;
+    memset(frame+70000,0x11,4096); execution_fault=2;
     CHECK(biosvm_video_window_sync(frame,sizeof(frame),&written)==-V86_EIO);
     execution_fault=0;
     struct vesa_ddx_status st; vesa_ddx_status(&st);
     CHECK(st.state==VESA_DDX_IDLE);
     puts("PASS biosvm windowed frame buffer: full write after a mode set, no call for an unchanged frame, changed blocks only, lease exclusion, forced rewrite after the return, fault containment");
+}
+static void test_windowed_fullscreen(void)
+{
+    uint8_t info[256],pixels[4096];uint32_t aperture;
+    memset(pixels,0x6d,sizeof(pixels));video_fixture();
+    CHECK(!biosvm_video_switch(0x103,info));
+    CHECK(!biosvm_video_fullscreen_begin(0x103,info) && video_set_bx==0x8103 && fullscreen_video);
+    CHECK(!biosvm_video_window_panic(&aperture));
+    memset(video_vram,0xa5,sizeof(video_vram));memset(ram+0xA0000,0xa5,65536);
+    CHECK(!biosvm_video_fullscreen_write(0,NULL,800*600));
+    memcpy(video_vram+video_bank*65536,ram+0xA0000,65536);
+    for (unsigned i=0;i<800*600;i++) CHECK(!video_vram[i]);
+    CHECK(!biosvm_video_fullscreen_write(65536-128,pixels,sizeof(pixels)));
+    memcpy(video_vram+video_bank*65536,ram+0xA0000,65536);
+    CHECK(!memcmp(video_vram+65536-128,pixels,sizeof(pixels)));
+    /* Offscreen VRAM; a guest bank change cannot alter the device bank. */
+    CHECK(!biosvm_video_fullscreen_write(900000,pixels,sizeof(pixels)));
+    struct biosvm_regs r={.eax=0x4F05,.ebx=0,.edx=9};
+    CHECK(biosvm_video_fullscreen_vbe(&r,NULL,0)==-EINVAL); /* guest bank stays virtual */
+    CHECK(!biosvm_video_fullscreen_write(0,pixels,sizeof(pixels)) && !video_bank);
+    CHECK(!memcmp(ram+0xA0000,pixels,sizeof(pixels)));
+    CHECK(biosvm_video_fullscreen_write(4u<<20,pixels,1)==-EINVAL);
+    CHECK(!video_active && video_claimed && !firmware.io && !vm_memory(0,0xA0000,1,false));
+    CHECK(!biosvm_video_fullscreen_set_mode(0x13,NULL));
+    CHECK(biosvm_video_fullscreen_write(0,pixels,1)==-ENODEV);
+    CHECK(!biosvm_video_fullscreen_set_mode(0x103,info) && video_set_bx==0x8103);
+    CHECK(!biosvm_video_fullscreen_end(0x103,info) && !video_claimed && !fullscreen_video);
+    CHECK(biosvm_video_window_panic(&aperture)==ram+0xA0000 && aperture==65536);
+    CHECK(biosvm_video_fullscreen_write(0,pixels,1)==-V86_EIO);
+    CHECK(!biosvm_video_fullscreen_begin(0x103,info));execution_fault=1;
+    CHECK(biosvm_video_fullscreen_write(65536,pixels,sizeof(pixels))==-V86_EIO);
+    CHECK(family_disabled(BIOS_VIDEO) && !biosvm_video_window_panic(&aperture) && !video_active);
+    CHECK(biosvm_video_fullscreen_end(0x103,info)==-V86_EIO && !fullscreen_video);
+    boot_fixture(false);
+    puts("PASS biosvm banked DOS lease: D14 clear, VRAM clear/cross-bank/offscreen writes, guest bank changes, VGA chains, bounds, lease-only access, desktop panic aperture and transport quarantine");
 }
 static void test_video_timeout_recovery(void)
 {
@@ -2711,6 +2757,7 @@ int main(int argc,char **argv)
     test_fullscreen_vbe_services();
     test_fullscreen_large_state();
     test_window_sync();
+    test_windowed_fullscreen();
     test_fullscreen_fault_apm();
     test_video_timeout_recovery();
     test_video_accelerator_live();

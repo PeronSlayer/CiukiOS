@@ -37,7 +37,7 @@ static inline int dos_video_detected_mode(const struct ciuki_boot_display *d,uin
         chosen=count;
         for (unsigned i=0;i<count;i++) {
             const struct ciuki_boot_display_mode *m=&d->modes[i];
-            if (!m->linear || m->width<320 || m->height<200 ||
+            if (m->width<320 || m->height<200 ||
                 (m->width==d->modes[first].width && m->height==d->modes[first].height)) continue;
             int duplicate=0;
             for (unsigned j=0;j<i;j++) if (d->modes[j].width==m->width && d->modes[j].height==m->height)
@@ -47,13 +47,13 @@ static inline int dos_video_detected_mode(const struct ciuki_boot_display *d,uin
         if (chosen==count) return 0;
     }
     const struct ciuki_boot_display_mode *m=&d->modes[chosen];
-    if (!m->linear || m->width<320 || m->width>2048 || m->height<200 || m->height>2048) return 0;
+    if (m->width<320 || m->width>2048 || m->height<200 || m->height>2048) return 0;
     static const uint8_t depths[]={8,15,16,32};
     unsigned bpp=depths[(number-DOS_VBE_DETECTED_FIRST)%4];
     unsigned pitch=(m->width*((bpp+7)/8)+3u)&~3u,firmware=0;
     for (unsigned i=0;i<count;i++) {
         const struct ciuki_boot_display_mode *v=&d->modes[i];
-        if (v->linear && v->width==m->width && v->height==m->height && v->bpp==bpp) {
+        if (v->width==m->width && v->height==m->height && v->bpp==bpp) {
             pitch=v->pitch;firmware=v->id;
             if (v->id==current) break;
         }

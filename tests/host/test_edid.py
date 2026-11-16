@@ -58,7 +58,7 @@ if __name__ == '__main__':
     run_args=[]
     if args.loader:
         wrapper=out/'loader.asm'
-        wrapper.write_text('%include "src/boot/ciukldr.asm"\nsection .edid_symbols\ndw display_ddc_read, display_panel_read, boot_info, display_palette_set\ndw mode_validate, display_mode_copy, mode_buffer, validate_windowed, candidate_mode\n')
+        wrapper.write_text('%include "src/boot/ciukldr.asm"\nsection .edid_symbols\ndw display_ddc_read, display_panel_read, boot_info, display_palette_set\ndw mode_validate, display_mode_copy, mode_buffer, validate_windowed, candidate_mode, video_select\n')
         loader=out/'loader.bin'
         subprocess.run(['nasm','-f','bin',str(wrapper),'-o',str(loader)],cwd=ROOT,env=env,check=True)
         run_args=[str(loader)]

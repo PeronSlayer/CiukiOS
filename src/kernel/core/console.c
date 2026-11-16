@@ -11,6 +11,7 @@
 #include <ciuki/cpustat.h>
 #include <ciuki/sync.h>
 #include <ciuki/splash.h>
+#include <ciuki/biosvm.h>
 
 extern const uint8_t font_cfn_latin1[];    /* A0h-FFh, 96 widths + rows */
 extern const uint8_t font_cfn_regular[];   /* 95 widths + 95 * 16 rows (u16 LE) */
@@ -52,11 +53,14 @@ static volatile bool display_owned, repaint_pending;
  * desktop failure, watchdog) switches drawing on and repaints the history. */
 static volatile bool quiet;
 static bool panic_drawing, paint_valid;
+static bool panic_window;
 static uint32_t committed, painted_lines;
 static unsigned painted_rows;
 static uint64_t next_paint;
 static const char *pinned_page;
+#ifdef CIUKI_SPLASH_BIN
 static struct task *console_task;          /* the console worker (sched_init) */
+#endif
 /* A service turn paints at most eight cells or one copied scanline. The
  * presenter claim is always released before a scheduling point. */
 #define PAINT_CELLS 8u
@@ -74,7 +78,8 @@ static uint32_t line_begin_as(bool overlay)
 {
     uint32_t flags = irq_save();
     draw_enabled = con_kind != CON_LFB ||
-                   (__atomic_load_n(&fb, __ATOMIC_ACQUIRE) && (overlay || (!display_owned && !quiet)) && fbdev_console_begin());
+                   (__atomic_load_n(&fb, __ATOMIC_ACQUIRE) && (overlay || (!display_owned && !quiet)) &&
+                    (panic_window || fbdev_console_begin()));
     irq_restore(flags); /* presenter claim, not IF, protects the pixels */
     return flags;
 }
@@ -82,7 +87,7 @@ static uint32_t line_begin(void) { return line_begin_as(false); }
 
 static void line_end(uint32_t flags)
 {
-    if (con_kind == CON_LFB && draw_enabled)
+    if (con_kind == CON_LFB && draw_enabled && !panic_window)
         fbdev_console_end();
     irq_restore(flags);
 }
@@ -107,6 +112,7 @@ static void put_px(uint32_t x, uint32_t y, uint32_t c)
 {
     uint8_t *p = fb + y * pitch + x * (bpp / 8);
     switch (bpp) {
+    case 8: *p = (uint8_t)c; break;
     case 32: *(volatile uint32_t *)p = c; break;
     case 24: p[0] = c; p[1] = c >> 8; p[2] = c >> 16; break;
     case 16: case 15: *(volatile uint16_t *)p = (uint16_t)c; break;
@@ -803,6 +809,19 @@ void console_reclaim(void)
     quiet = false;
     panic_drawing = true;
     console_display_owned(false);
+    if (fb_shadow) {
+        uint32_t bytes=0;
+        uint8_t *window=biosvm_video_window_panic ? biosvm_video_window_panic(&bytes) : 0;
+        /* Use only complete text rows of the already selected bank. Never
+         * enter firmware or wait for the presenter with interrupts off. */
+        fb=0;
+        if (window && pitch && bytes/pitch>=CELL_H) {
+            if (height>bytes/pitch) height=bytes/pitch;
+            rows=height/CELL_H;
+            fb=window;
+            panic_window=true;
+        }
+    }
 }
 
 /* The released LFB still shows the desktop: redraw history and the line in
@@ -832,7 +851,8 @@ static void repaint(void)
     uint32_t target = committed;
     uint8_t *mapping = fb;
     unsigned paint_rows = rows, paint_cols = cols;
-    unsigned head = hist_head, n = hist_count < rows - 1 ? hist_count : rows - 1;
+    unsigned reserve = panic_window && !linelen ? 0 : 1;
+    unsigned head = hist_head, n = hist_count < rows - reserve ? hist_count : rows - reserve;
     char tail[MAX_COLS + 1]; memcpy(tail, linebuf, linelen); tail[linelen] = 0;
     repaint_pending = false;
     irq_restore(f);
@@ -977,7 +997,9 @@ void console_worker_init(void)
 {
     struct task *t = task_create_kernel("console", console_worker, 0, P_NORMAL);
     if (!t) panic("console: cannot create worker");
+#ifdef CIUKI_SPLASH_BIN
     console_task = t;
+#endif
     splash_worker_class();         /* f0-55b: above init while the splash is up */
     task_start(t);
 }

@@ -1508,6 +1508,9 @@ static uint8_t ddx_desktop_crtc[59];
 static uint16_t ddx_panel_width, ddx_panel_height;
 static uint8_t ddx_palette[1024];
 static bool ddx_window_stale;
+static bool power_video_left;
+static void *ddx_panic_window;
+static uint32_t ddx_panic_bytes;
 _Static_assert(BIOSVM_VIDEO_STATE >= BIOSVM_STACK + PAGE_SIZE &&
     BIOSVM_VIDEO_STATE + BIOSVM_VIDEO_STATE_SIZE <= 0x20000u && DDX_PAGES <= 8u,
     "the driver's real-mode pages must fit the BIOS reservation and one segment");
@@ -1525,6 +1528,7 @@ static void video_aperture(bool active)
  * full-screen transactions); lenient: a logging failure never stops them. */
 static void ddx_enter(bool logged, bool lenient)
 {
+    __atomic_store_n(&ddx_panic_window,0,__ATOMIC_RELEASE);
     video_aperture(true);
     ddx_budget=DDX_BUDGET_MS; ddx_logged=logged; ddx_lenient=lenient; ddx_transport_failed=false;
 }
@@ -1745,6 +1749,17 @@ static int ddx_mode(uint16_t mode, const uint8_t *crtc, struct vesa_ddx_result *
 }
 /* A desktop mode: verify the read-back and load the indexed palette the
  * desktop uses (the server reloads its colormap after a mode switch). */
+static int ddx_park_window(void)
+{
+    void *window=0;
+    uint32_t bytes=0;
+    int e=vesa_ddx_window_park(&window,&bytes);
+    if (!e) {
+        ddx_panic_bytes=bytes;
+        __atomic_store_n(&ddx_panic_window,window,__ATOMIC_RELEASE);
+    }
+    return e;
+}
 static int ddx_desktop(uint16_t mode, const uint8_t *crtc, unsigned mask, struct vesa_ddx_result *result)
 {
     int e=ddx_mode(mode,crtc,result);
@@ -1756,6 +1771,8 @@ static int ddx_desktop(uint16_t mode, const uint8_t *crtc, unsigned mask, struct
         if (vesa_ddx_palette(0,256,ddx_palette,6)) e=-V86_EIO;
         if (ddx_transport_failed) vesa_ddx_forget();
     }
+    if (!e && !result->linear)
+        e=ddx_park_window();
     if (!e) {
         ddx_desktop_mode=mode; ddx_desktop_timed=crtc!=0;
         if (crtc) memcpy(ddx_desktop_crtc,crtc,59);
@@ -1864,6 +1881,10 @@ int biosvm_video_dpms(unsigned state)
     if (!e) {
         ddx_transport_failed=false;
         e=vesa_ddx_dpms(state==4 ? 3 : state); /* X DPMSModeOn/Standby/Off */
+        struct vesa_ddx_status st;
+        struct vesa_ddx_request q;
+        vesa_ddx_status(&st);
+        if (!e && !state && ddx_request(st.mode,NULL,&q) && !q.linear) e=ddx_park_window();
         if (ddx_transport_failed) vesa_ddx_forget();
         if (e && e!=-EOPNOTSUPP) e=-EIO;
     } else e=-EIO;
@@ -1895,6 +1916,8 @@ int biosvm_video_window_sync(const void *surface, uint32_t bytes, uint32_t *writ
     ddx_enter(false,false);
     bool force=ddx_window_stale;
     e=vesa_ddx_shadow_sync(surface,bytes,force,written);
+    if (!e) e=ddx_park_window();
+    if (e && e!=-EINVAL) ddx_window_stale=true; /* the copied shadow may precede a refused bank */
     if (ddx_transport_failed) vesa_ddx_forget();
     else if (!e) ddx_window_stale=false;
     ddx_leave();
@@ -1904,9 +1927,18 @@ done_sync:
     return e;
 }
 
+void *biosvm_video_window_panic(uint32_t *bytes)
+{
+    *bytes=0;
+    if (video_active || fullscreen_video || video_recovering || family_disabled(BIOS_VIDEO) || power_video_left)
+        return 0;
+    void *window=__atomic_load_n(&ddx_panic_window,__ATOMIC_ACQUIRE);
+    if (window) *bytes=ddx_panic_bytes;
+    return window;
+}
+
 /* Suspend and resume are a VT switch of the driver: VESALeaveVT restores
  * the state ScreenInit saved, VESAEnterVT sets the desktop mode again. */
-static bool power_video_left;
 int biosvm_video_power_state(bool restore)
 {
     int e=biosvm_video_prepare();if(e)return e;
@@ -1963,7 +1995,7 @@ static int fullscreen_set_mode(uint16_t mode, bool packed, const uint8_t crtc[59
     if (packed) {
         struct vesa_ddx_result result;
         e=ddx_mode(mode,crtc,&result);
-        if (!e && (result.current&0x7FFF)!=(mode|0x4000u)) e=-V86_EIO;
+        if (!e && (result.current&0x7FFF)!=(mode|(result.linear ? 0x4000u : 0u))) e=-V86_EIO;
         if (!e) memcpy(info,result.info,256);
         return e;
     }
@@ -2029,6 +2061,22 @@ done_mode:
 }
 int biosvm_video_fullscreen_set_mode(uint16_t mode, uint8_t info[256])
 { return biosvm_video_fullscreen_timing(mode,NULL,info); }
+
+int biosvm_video_fullscreen_write(uint32_t offset, const void *data, uint32_t bytes)
+{
+    if (!g_current || g_current==vm_thread || !(read_eflags()&V86_IF)) return -EINVAL;
+    kmutex_lock(&request_mutex);
+    int e=-V86_EIO;
+    if (!fullscreen_video || !video_claimed || video_recovering || family_disabled(BIOS_VIDEO)) goto done_write;
+    if ((e=video_owner("fullscreen_write"))) goto done_write;
+    ddx_enter(false,false);
+    e=vesa_ddx_window_write(offset,data,bytes);
+    if (ddx_transport_failed) { vesa_ddx_forget(); e=-V86_EIO; }
+    ddx_leave();
+done_write:
+    kmutex_unlock(&request_mutex);
+    return e;
+}
 /* The exclusive client's own VBE requests (DOS VBE pass-through of the
  * services that do not set a mode). This entry never accepts a guest
  * address or opens a new device lease. Keep AH failures as BIOS status;

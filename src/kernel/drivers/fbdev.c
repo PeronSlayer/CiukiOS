@@ -1242,7 +1242,7 @@ static int windowed_decode(uint16_t id, const uint8_t m[256], struct fb_device *
     indexed_layout(d);
     unsigned granularity = m[4] | (unsigned)m[5] << 8, window = m[6] | (unsigned)m[7] << 8;
     if ((m[0] & 0x51) != 0x11 || (m[2] & 7) != 7 || (m[8] | (unsigned)m[9] << 8) != 0xA000 ||
-        !granularity || window < granularity || m[24] != 1 || m[27] != (d->bpp==8 ? 4 : 6) ||
+        !granularity || window < granularity || window > 64 || m[24] != 1 || m[27] != (d->bpp==8 ? 4 : 6) ||
         !layout_valid(d) || d->width < 640 || d->width > 2048 || d->height < 480 || d->height > 2048 ||
         d->size > g_boot.display.vram_bytes || !window_phys || d->size > window_bytes) return -EINVAL;
     return 0;
@@ -1536,6 +1536,7 @@ bool fbdev_firmware_ready(void)
  * shows and writes the difference through the bank window. Nothing here
  * runs for a linear frame buffer. */
 #define WINDOW_PERIOD_MS 33u
+static uint64_t window_rounds, window_written, window_total_us, window_max_us, window_log_tick;
 /* One round. The shadow is never freed and the driver checks the frame size
  * under the firmware lock: a mode change in between costs one refused round,
  * never a write outside the frame. */
@@ -1544,7 +1545,19 @@ static int window_round(void)
     const uint8_t *surface = device.windowed && device.present && !changing ? window_base : 0;
     uint32_t bytes = device.size;
     if (!surface || !biosvm_video_window_sync) return -ENODEV;
-    return biosvm_video_window_sync(surface, bytes, 0);
+    uint64_t start = g_tsc_per_ms ? framebuffer_cycles() : 0;
+    uint32_t written=0;
+    int e=biosvm_video_window_sync(surface,bytes,&written);
+    uint64_t cycles = g_tsc_per_ms ? framebuffer_cycles()-start : 0;
+    uint64_t us = g_tsc_per_ms ? cycles/g_tsc_per_ms*1000 + (cycles%g_tsc_per_ms)*1000/g_tsc_per_ms : 0;
+    window_rounds++;window_written+=written;window_total_us+=us;
+    if (us>window_max_us) window_max_us=us;
+    if (g_ticks-window_log_tick>=1000) {
+        window_log_tick=g_ticks;
+        klog("[display] window_sync rounds=%llu written=%llu total_us=%llu last_us=%llu max_us=%llu tsc_per_ms=%llu result=%d",
+             window_rounds,window_written,window_total_us,us,window_max_us,g_tsc_per_ms,e);
+    }
+    return e;
 }
 static void window_main(void *arg)
 {

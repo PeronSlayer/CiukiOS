@@ -12,6 +12,7 @@
 static unsigned char memory[0x40000];
 static unsigned attempts[4][4],caps[4],selected,scenario;
 static unsigned returned_cf;
+static unsigned mode_queries[256],text_sets,linear_sets;
 static uint8_t base_edid[128],extension[128];
 static unsigned memio(x86emu_t *e,u32 address,u32 *value,unsigned type)
 {
@@ -32,6 +33,32 @@ static int intr(x86emu_t *e,u8 number,unsigned type)
     unsigned ax=e->x86.R_AX,bx=e->x86.R_BX,port=e->x86.R_CX,block=e->x86.R_DX;
     unsigned address=e->x86.R_ES_BASE+e->x86.R_DI;
     assert(address<sizeof(memory)-128);
+    if (scenario>=16) {
+        e->x86.R_AX=0x004f;
+        if (ax==0x4f00) {
+            uint8_t *p=memory+address;
+            memset(p,0,512);memcpy(p,"VESA",4);
+            p[5]=scenario==21 ? 1 : 3;p[4]=scenario==21 ? 2 : 0;
+            p[16]=0x00;p[17]=0x30; /* mode list at 3000:0000 */
+            p[18]=64;
+        } else if (ax==0x4f01) {
+            assert(port>=0x100 && port<0x200);mode_queries[port-0x100]++;
+            uint8_t *p=memory+address;memset(p,0,256);
+            p[0]=0x1b;p[2]=7;p[4]=16;p[6]=64;p[9]=0xa0;
+            p[16]=0x20;p[17]=3;p[18]=0x20;p[19]=3;p[20]=0x58;p[21]=2;
+            p[24]=1;p[25]=8;p[27]=4;
+            if (scenario==18 || port==0x102) p[2]=3; /* reject in both passes */
+            if (scenario==17 && port==0x103) {
+                p[0]|=0x80;p[43]=0xe0;p[50]=0x20;p[51]=3;
+            }
+            if (scenario==20 && port==0x103) e->x86.R_AX=0x014f;
+        } else if (ax==0x4f02) {
+            assert(bx&0x4000);linear_sets++;e->x86.R_AX=0x014f;
+        } else if (ax==3) text_sets++;
+        else if (ax==0x4f15 || ax==0x4f11) e->x86.R_AX=0x014f;
+        else assert((ax&0xff00)==0x0e00); /* rejection print */
+        return 1;
+    }
     if (ax==0x4f09) {
         assert(!bx && port==256 && !block);
         uint8_t expected[1024];ciuki_indexed_palette(expected);
@@ -87,10 +114,11 @@ static void run(unsigned address)
     x86emu_set_seg_register(e,e->x86.R_CS_SEL,0x2000);
     x86emu_set_seg_register(e,e->x86.R_DS_SEL,0x2000);
     x86emu_set_seg_register(e,e->x86.R_ES_SEL,0x2000);
-    e->x86.R_SP=0x7bfe;e->x86.R_IP=address;e->max_instr=100000;
+    e->x86.R_SP=0x7bfe;e->x86.R_IP=address;e->max_instr=2000000;
     (void)x86emu_run(e,X86EMU_RUN_MAX_INSTR);
     assert(e->x86.R_IP==0x7001 && e->x86.R_SP==0x7c00);
-    assert(e->x86.R_DS==0x2000 && e->x86.R_ES==0x2000 && !e->x86.R_FS && !e->x86.R_GS);
+    assert(e->x86.R_DS==0x2000 && e->x86.R_ES==0x2000 && !e->x86.R_GS);
+    assert(e->x86.R_FS==(scenario>=16 && scenario!=21 ? 0x3000 : 0)); /* video_select owns the list segment */
     returned_cf=e->x86.R_FLG&1;
     x86emu_done(e);
 }
@@ -98,11 +126,12 @@ int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);assert(argc==2);
     FILE *f=fopen(argv[1],"rb");assert(f);
-    uint8_t loader[24594];assert(fread(loader,1,sizeof(loader),f)==sizeof(loader));fclose(f);
+    uint8_t loader[24596];assert(fread(loader,1,sizeof(loader),f)==sizeof(loader));fclose(f);
     unsigned read=word(loader+24576),panel=word(loader+24578),info=word(loader+24580);
     unsigned palette=word(loader+24582);
     unsigned validate=word(loader+24584),copy=word(loader+24586),buffer=word(loader+24588);
     unsigned windowed=word(loader+24590),candidate=word(loader+24592);
+    unsigned select=word(loader+24594);
     memset(base_edid+1,255,6);base_edid[8]=0x4c;base_edid[9]=0x2d;
     base_edid[18]=1;base_edid[19]=4;
     extension[0]=2;extension[1]=3;checksum(extension);
@@ -158,12 +187,42 @@ int main(int argc,char **argv)
         bool good=scenario==9 || scenario==14 || scenario==15 || scenario==8;
         assert(returned_cf==(good ? 0u : 1u));
         if (!good || scenario==8) continue;
+        /* The mapped ISA aperture is 64 KiB, even on a malformed BIOS. */
+        m[6]=128;run(validate);assert(returned_cf);m[6]=64;
         memory[0x20000+candidate]=0x03;memory[0x20000+candidate+1]=0x01;
         run(copy);
         assert(b->display.mode_count==1 && b->display.modes[0].id==0x103 && b->display.modes[0].width==800 &&
             b->display.modes[0].height==600 && b->display.modes[0].bpp==(scenario==14 ? 16 : 8) &&
             b->display.modes[0].pitch==(scenario==14 ? 1600 : 800) && b->display.modes[0].linear==0);
     }
-    puts("PASS assembled loader: capabilities/secondary ports, header/checksum retries, extensions/bounds, absent EDID, segment restoration, VBE panel reply and RGB332 palette/safe failure; windowed-mode validation and linear=0 inventory");
+    /* Execute video_select as a whole, including both inventory loops,
+     * mode-query failures, deduplication, capacity and the text return. */
+    for (scenario=16;scenario<=21;scenario++) {
+        memset(memory,0,sizeof(memory));memcpy(memory+0x20000,loader,24576);
+        memset(mode_queries,0,sizeof(mode_queries));text_sets=linear_sets=0;
+        unsigned count=scenario==19 ? 256 : 4;
+        for (unsigned i=0;i<count;i++) {
+            unsigned id=scenario==19 ? 0x100+i : i==3 ? 0x101 : 0x101+i;
+            memory[0x30000+i*2]=(uint8_t)id;memory[0x30001+i*2]=(uint8_t)(id>>8);
+        }
+        memory[0x30000+count*2]=memory[0x30001+count*2]=0xff;
+        run(select);
+        struct ciuki_boot_info *b=(void *)(memory+0x20000+info);
+        assert(text_sets==1 && (b->flags&CBI_F_TEXT_MODE) && !b->fb_phys && !b->fb_width);
+        if (scenario==21) { assert(!b->display.mode_count && !mode_queries[1]);continue; }
+        assert((b->flags&CBI_F_VBE_CTRL_VALID) && b->display.vbe_version==0x300);
+        if (scenario==17) {
+            assert(linear_sets==1 && b->display.mode_count==1 && b->display.modes[0].id==0x103 && b->display.modes[0].linear);
+            assert(mode_queries[1]==2 && mode_queries[2]==1 && mode_queries[3]==2);
+        } else {
+            assert(!linear_sets);
+            unsigned expected=scenario==18 ? 0 : scenario==19 ? CBI_DISPLAY_MAX : scenario==20 ? 1 : 2;
+            assert(b->display.mode_count==expected);
+            for (unsigned i=0;i<expected;i++) assert(!b->display.modes[i].linear && b->display.modes[i].pitch==800);
+            assert(mode_queries[1]==(scenario==19 ? 2u : 4u) && mode_queries[2]==2 && mode_queries[3]==2);
+            if (scenario==19) assert(b->display.modes[CBI_DISPLAY_MAX-1].id==0x180); /* rejected 102h skipped */
+        }
+    }
+    puts("PASS assembled loader: DDC/panel/palette, windowed validation/export; complete video_select linear/second-pass loops, duplicates, rejected/failed queries, table capacity, text return and VBE 1.2 refusal");
     return 0;
 }

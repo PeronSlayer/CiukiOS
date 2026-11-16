@@ -80,6 +80,13 @@ int vesa_ddx_palette(unsigned first, unsigned count, const uint8_t *bgr0, unsign
 /* ShadowFB update of a windowed frame buffer (VESAWindowWindowed and
  * VESABankSwitch): copy bytes into the shadow at offset and present them. */
 int vesa_ddx_shadow_write(uint32_t offset, const void *data, uint32_t bytes);
+/* Exclusive banked client's VRAM, including offscreen pages. Uses the
+ * upstream window procedure; does not expose an aperture to the client.
+ * data=NULL clears the span (mode-set initialization). */
+int vesa_ddx_window_write(uint32_t offset, const void *data, uint32_t bytes);
+/* Park the upstream window at zero in normal thread context. The broker
+ * may lend the returned mapping to its emergency console after success. */
+int vesa_ddx_window_park(void **mapped, uint32_t *bytes);
 /* Present a whole surface of a windowed screen: bytes must be the screen's
  * frame size. Only the parts that differ from what the screen shows are
  * written through the window (force: all of it, after the adapter's memory

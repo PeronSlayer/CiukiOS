@@ -1519,6 +1519,7 @@ int main(void)
         test_keycollapse_returns(); test_key_exposure();
         printf("DOS VM keyboard return checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
+    if (getenv("CIUKI_VM_VESA_BANKED")) { setvbuf(stdout,NULL,_IOLBF,0); test_vesa_banked_transport(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSFSMODE")) { setvbuf(stdout,NULL,_IOLBF,0); test_fullscreen_vbe(); test_fullscreen_dosfull(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSVESA")) { setvbuf(stdout,NULL,_IOLBF,0); test_dosvesa(); test_edid_vbe(); test_vbe_window(); test_fullscreen_vbe(); test_101_native(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_EDID")) { setvbuf(stdout,NULL,_IOLBF,0); test_edid_vbe(); test_vbe_window(); test_vbe_coverage(); test_fullscreen_vbe(); free(ram); fflush(stdout); return 0; }

@@ -402,7 +402,7 @@ def windowed_eligibility(controller, mode):
     window = mode.get('window', {})
     if window.get('a_attributes', 0) & 7 != 7 or window.get('a_segment') != 0xa000:
         return 'window'
-    if not window.get('granularity') or window.get('size', 0) < window['granularity']:
+    if not window.get('granularity') or not window['granularity'] <= window.get('size', 0) <= 64:
         return 'window'
     width, height, bpp = mode['width'], mode['height'], mode['bpp']
     if width <= 0 or height <= 0 or mode['memory_model'] != (4 if bpp==8 else 6) or mode.get('planes', 1) != 1:

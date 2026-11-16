@@ -280,7 +280,7 @@ static void xddx_outb(unsigned long port, unsigned char value);
 #define inb(p) xddx_inb(p)
 #define outb(p, v) xddx_outb((p), (unsigned char)(v))
 static void slowbcopy_frombus(unsigned char *src, unsigned char *dst, int count);
-static void slowbcopy_tobus(unsigned char *src, unsigned char *dst, int count);
+static void slowbcopy_tobus(const unsigned char *src, unsigned char *dst, int count);
 
 /* ---- shadow.h ---- */
 typedef struct _shadowBuf *shadowBufPtr;

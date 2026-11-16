@@ -114,6 +114,8 @@ int main(void)
     CHECK(fbdev_mode_decode(0x103, info, &next) == -EINVAL);
     window_info(&g_boot.display.modes[1], info); info[2] = 3;
     CHECK(fbdev_mode_decode(0x103, info, &next) == -EINVAL);
+    window_info(&g_boot.display.modes[1], info); put(info+6,128);
+    CHECK(fbdev_mode_decode(0x103, info, &next) == -EINVAL);
     window_info(&g_boot.display.modes[1], info); put(info + 16, 2048); put(info + 20, 2048);
     CHECK(fbdev_mode_decode(0x103, info, &next) == -EINVAL);
     /* Only modes above 800x600: the smallest one. */

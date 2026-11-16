@@ -8,7 +8,9 @@ only kernel-provided symbols), and the absence of independent VBE
 mode-setting code in the kernel. No image, no guest boot.
 """
 from pathlib import Path
+import argparse
 import json
+import os
 import re
 import runpy
 import subprocess
@@ -60,7 +62,9 @@ class VesaDdxTests(unittest.TestCase):
         with self.folder() as temp:
             binary = Path(temp) / 'vesa_ddx_test'
             subprocess.run([*HOST, str(ROOT / 'tests/host/vesa_ddx_test.c'), str(DDX), '-o', str(binary)], check=True)
-            out = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout
+            result = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            out = result.stdout
             self.assertEqual(out.count('PASS vesa ddx:'), 10, out)
 
     def test_windowed_frame_buffer_in_fbdev(self):
@@ -70,8 +74,28 @@ class VesaDdxTests(unittest.TestCase):
             binary = Path(temp) / 'fbdev_windowed_test'
             subprocess.run([*HOST[:-1], '-I', str(ROOT / 'src/kernel/include'),
                             str(ROOT / 'tests/host/fbdev_windowed_test.c'), '-o', str(binary)], check=True)
-            out = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout
+            result = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            out = result.stdout
             self.assertIn('fbdev windowed frame buffer: PASS (0 failures)', out)
+
+    def test_windowed_console(self):
+        with self.folder() as temp:
+            binary = Path(temp) / 'console'
+            font = Path(temp) / 'font.o'
+            subprocess.run(['nasm', '-f', 'elf64', str(ROOT / 'src/kernel/arch/font.asm'), '-o', str(font)],
+                           cwd=ROOT, check=True)
+            subprocess.run([*HOST, '-DCONSOLE_REAL_FONTS', '-Wl,-z,noexecstack',
+                            '-I', str(ROOT / 'src/kernel/include'),
+                            str(ROOT / 'tests/host/console_latency_test.c'), str(font), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_banked_dos_lease(self):
+        with self.folder() as temp:
+            binary = Path(temp) / 'display'
+            subprocess.run([*HOST, '-I', str(ROOT / 'src/kernel/include'),
+                            str(ROOT / 'tests/host/display_test.c'), '-o', str(binary)], check=True)
+            subprocess.run([str(binary), 'banked-lease'], check=True)
 
     def test_generic_adapters_are_handed_to_the_driver(self):
         with self.folder() as temp:
@@ -85,7 +109,9 @@ class VesaDdxTests(unittest.TestCase):
         self.assertIn('[SRC / "drivers/video/vesa" / name for name in ("ddx.c",)]', RECIPE.read_text())
         with self.folder() as temp:
             for name in ('drivers/video/vesa/ddx.c', 'vm/biosvm.c', 'core/display.c', 'drivers/video/registry.c',
-                         'core/selftest_checks.c', 'drivers/fbdev.c', 'drivers/fbdev_window.c'):
+                         'core/selftest_checks.c', 'core/console.c', 'drivers/fbdev.c', 'drivers/fbdev_window.c',
+                         'drivers/video/native.c', 'drivers/video/swdib.c',
+                         'drivers/video/s3savage/supersavage_mode.c', 'drivers/video/s3savage/supersavage_display.c'):
                 obj = Path(temp) / (name.replace('/', '-') + '.o')
                 subprocess.run(['clang', *build['CFLAGS'], '-I', str(ROOT / 'src/kernel/include'),
                                 '-I', str(ROOT / 'src/kernel/net/lwip/libc'), '-DCIUKI_BUILD_ID="t"',
@@ -102,6 +128,13 @@ class VesaDdxTests(unittest.TestCase):
             for symbol in ('VESA', 'VBESetVBEMode', 'VBEGetModePool', 'VBESaveRestore', 'VBEDPMSSet', 'VBEBankSwitch',
                            'VBEReadPanelID', 'vbeDoEDID', 'vesa_ddx_set_mode', 'vesa_ddx_leave_vt'):
                 self.assertRegex(defined, r' [TDB] ' + symbol + r'\n')
+            def globals_of(path):
+                output = subprocess.check_output(['llvm-nm', '-g', '--defined-only', str(path)], text=True)
+                return {line.split()[-1] for line in output.splitlines() if line.split()}
+            driver_symbols = globals_of(obj)
+            for other in Path(temp).glob('*.o'):
+                if other != obj:
+                    self.assertEqual(driver_symbols & globals_of(other), set(), str(other))
 
     def test_no_independent_vbe_mode_setting_remains(self):
         # The only INT 10h issuers left in the kernel are the VESA driver's
@@ -133,4 +166,49 @@ class VesaDdxTests(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument('--sanitizer', choices=('address,undefined', 'undefined'), default='address,undefined')
+    parser.add_argument('--benchmark', action='store_true')
+    parser.add_argument('--dosvm', action='store_true')
+    options, rest = parser.parse_known_args()
+    HOST = [('-fsanitize=' + options.sanitizer) if f.startswith('-fsanitize=') else f for f in HOST]
+    if options.dosvm:
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='vesa-dosvm-', dir=parent) as directory:
+            temp = Path(directory)
+            subprocess.run([sys.executable, '-B', str(ROOT/'tests/host/vm/prepare_lifecycle.py'), str(ROOT), str(temp)], check=True)
+            pool = subprocess.check_output([sys.executable, '-B', str(ROOT/'tests/host/vm/pool_build.py'),
+                                            str(ROOT), str(temp), '--plain'], text=True).strip()
+            audio = []
+            for unit in ('vm_source', 'opl3', 'mixer'):
+                obj = temp / (unit + '.o')
+                subprocess.run([*HOST, '-include', str(ROOT/'tests/host/vm_audio_shim.h'),
+                                '-I', str(ROOT/'src/kernel/include'), '-c', str(ROOT/f'src/kernel/audio/{unit}.c'),
+                                '-o', str(obj)], check=True)
+                audio.append(str(obj))
+            binary = temp/'dosvm'
+            sources = ['tests/host/dosvm_test.c', 'tests/host/dosvm_uaddr_model.c',
+                       'src/kernel/net/ipx_config.c', 'src/kernel/net/bridge.c',
+                       'src/kernel/vm/dosvm_ipx.c', 'src/kernel/vm/dosvm_ne2000.c',
+                       'src/kernel/lib/fmt.c', 'src/kernel/lib/sha256.c', 'src/kernel/vm/virtual_vga.c',
+                       'src/kernel/vm/virtual_vga_bios.c', 'src/kernel/vm/vga_x86.c', 'src/kernel/vm/vga_presenter.c']
+            subprocess.run([*HOST, '-Wno-pointer-to-int-cast', '-ffunction-sections', '-fdata-sections',
+                            '-Wl,--gc-sections', '-I', str(ROOT/'src/kernel/include'), '-I', str(temp),
+                            *(str(ROOT/p) for p in sources), *audio, pool, '-pthread', '-Wl,-u,pool_fixture_start',
+                            '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, env={**os.environ, 'CIUKI_VM_VESA_BANKED': '1'})
+        raise SystemExit(0)
+    if options.benchmark:
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='vesa-window-bench-', dir=parent) as temp:
+            binary = Path(temp) / 'benchmark'
+            # Timing is an optimized host/model measurement, separate from
+            # the sanitizer gate. No sanitizer environment is overridden.
+            subprocess.run(['clang', '-std=c17', '-O2', '-Wall', '-Wextra', '-Werror',
+                            str(ROOT / 'tests/host/vesa_ddx_test.c'), str(DDX), '-o', str(binary)], check=True)
+            subprocess.run([str(binary), '--benchmark'], check=True)
+        raise SystemExit(0)
+    sys.argv[1:] = rest
     unittest.main()

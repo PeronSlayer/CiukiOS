@@ -272,6 +272,9 @@ static void xf86ExecX86int10(xf86Int10InfoPtr p)
     p->si = (int)r.si; p->di = (int)r.di; p->es = r.es;
     /* Observations for the status report; they change no request. */
     bool ok = (r.ax & 0xffff) == 0x004f;
+    /* VESAWindowWindowed ignores VESABankSwitch's return value. A refused
+     * bank must latch an error before any bus copy can hit the old bank. */
+    if (function == 0x4f05 && !ok) xddx.error = -XDDX_EIO;
     if (function == 0x4f02 && ok) xddx.dac_bits = 6; /* VBE 3.0 4.11: a mode set selects 6 bits */
     if (function == 0x4f08 && ok && subfunction <= 1) xddx.dac_bits = (uint8_t)(r.bx >> 8);
     if (function == 0x4f10) xddx.dpms_status = (uint16_t)r.ax;
@@ -298,7 +301,7 @@ static void slowbcopy_frombus(unsigned char *src, unsigned char *dst, int count)
     if (xddx.error || !src) return;
     while (count-- > 0) *dst++ = *bus++;
 }
-static void slowbcopy_tobus(unsigned char *src, unsigned char *dst, int count)
+static void slowbcopy_tobus(const unsigned char *src, unsigned char *dst, int count)
 {
     volatile unsigned char *bus = dst;
     if (xddx.error || !dst) return;
@@ -602,4 +605,3 @@ static Bool xddx_base_close(int index, ScreenPtr screen) { return TRUE; }
 static Bool xddx_base_resources(ScreenPtr screen) { return TRUE; }
 static void *xddx_base_pixmap(ScreenPtr screen) { return screen; }
 static void xddx_base_access(int index, Bool enable) {}
-

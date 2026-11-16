@@ -35,6 +35,7 @@ static unsigned fs_linear_writes;
 static unsigned fs_linear_bytes;
 static int fs_linear_error;
 static bool fs_direct_available;
+static bool fs_banked_available;
 static uint32_t fs_direct_phys,fs_direct_cache;
 static unsigned fs_direct_bad;
 /* Codex review of 1bb063bd0, P1: a provider alias outside P2V, as for the
@@ -45,7 +46,7 @@ bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t cache)
 void framebuffer_write_drain(void) {}
 int display_fullscreen_lfb(struct display_lfb *out)
 {
-    if (!fs_direct_available) return -EOPNOTSUPP;
+    if (!fs_direct_available && !fs_banked_available) return -EOPNOTSUPP;
     const struct dos_video_mode *m=dos_video_mode(fs_expected_owner->vbe_mode);
     CHECK(fs_display && m);
     *out=(struct display_lfb){.physical=fs_direct_phys,.mapped=fs_direct_mmio ? fs_direct_mmio : P2V(fs_direct_phys),
@@ -54,6 +55,7 @@ int display_fullscreen_lfb(struct display_lfb *out)
     if (fs_direct_bad==2) out->pitch++;
     if (fs_direct_bad==3) out->physical++;
     if (fs_direct_bad==4) out->bpp=32;
+    if (fs_banked_available) { out->physical=0;out->mapped=NULL; }
     return 0;
 }
 bool display_fullscreen_supported(uint16_t mode)

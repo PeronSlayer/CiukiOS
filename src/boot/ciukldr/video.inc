@@ -64,8 +64,8 @@ video_select:
     add bp, 2
     jmp .mode
 .windowed:
-    ; fx-vesaddx: an adapter without any linear mode (VBE 1.2 class BIOS,
-    ; or VBE 2.0 without LFB). Export its packed windowed modes with
+    ; fx-vesaddx: a VBE 2.0+ adapter without any linear mode.
+    ; Export its packed windowed modes with
     ; linear=0 and stay in text mode: the kernel's VESA driver sets one and
     ; presents through the bank window. With a linear mode nothing changes.
     cmp dword [B(display)+ciuki_boot_display.mode_count], 0
@@ -418,6 +418,8 @@ mode_validate:
     jz .bad
     cmp [mode_buffer+6], ax
     jb .bad
+    cmp word [mode_buffer+6], 64
+    ja .bad
 .attributes_ok:
     mov al, [mode_buffer+25]
     cmp al, 32

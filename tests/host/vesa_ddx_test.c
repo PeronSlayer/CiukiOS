@@ -6,12 +6,14 @@
  * model. Every expected INT 10h and port sequence below is written from the
  * upstream source it names, not from the port's output.
  * SPDX-License-Identifier: MIT */
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "../../src/kernel/drivers/video/vesa/ddx.h"
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #x); dump(); exit(1); } } while (0)
@@ -27,6 +29,7 @@ static const struct bios_mode modes[] = {
     {0x11b, 1280, 1024, 24, 24, true, true, false, false}, {0x10c, 132, 60, 4, 4, false, true, true, false},
     {0x122, 1600, 1200, 32, 24, true, false, false, false}, /* listed, not supported by the hardware */
     {0x120, 640, 480, 8, 8, false, true, false, false},  {0x121, 800, 600, 8, 8, false, true, false, true},
+    {0x123, 800, 600, 16, 16, false, true, false, false},
 };
 #define MODES (sizeof(modes) / sizeof(*modes))
 #define LFB 0xe0000000u
@@ -35,6 +38,7 @@ static uint8_t low[0x100000 + 4096], vram[4u << 20], saved_window[0x10000];
 static struct {
     unsigned version, state_bytes, total_blocks;
     bool dac8, crtc_ok, dpms, panel, ddc, pixel_clock, no_state, edid_bad;
+    bool refuse_bank, refuse_bank_b;
     uint16_t current;
     uint8_t dac_bits, power, palette[1024], crtc[59];
     unsigned bank[2], start_x, start_y, scan;
@@ -155,6 +159,7 @@ static int bios_int10(void *ctx, struct xddx_regs *r)
         r->ax = ok; break; }
     case 0x4f05:
         CHECK(bh == 0 && bl <= 1);
+        if (bios.refuse_bank || (bios.refuse_bank_b && bl==1)) { r->ax = failed; break; }
         if (bl == 0) { window_sync(false); bios.bank[0] = r->dx & 0xffff; window_sync(true); }
         else bios.bank[1] = r->dx & 0xffff;
         r->ax = ok; break;
@@ -656,6 +661,30 @@ static void test_banked(void)
     CHECK(a && a == b && bios.bank[1] == bios.bank[0]);
     struct vesa_ddx_status st; vesa_ddx_status(&st);
     CHECK(st.calls[VESA_DDX_SHADOWUPDATE] == 6);
+    /* Exclusive clients can write every VRAM page, independent of the
+     * desktop shadow size and the guest's changed logical scanline. */
+    memset(frame,0x6b,4096);
+    CHECK(!vesa_ddx_window_write(0x10000-128,frame,4096));window_sync(false);
+    CHECK(!memcmp(vram+0x10000-128,frame,4096));
+    CHECK(!vesa_ddx_window_write(sizeof(vram)-4096,frame,4096));window_sync(false);
+    CHECK(!memcmp(vram+sizeof(vram)-4096,frame,4096));
+    CHECK(vesa_ddx_window_write(UINT32_MAX,frame,2)==-EINVAL);
+    CHECK(vesa_ddx_window_write(sizeof(vram),frame,1)==-EINVAL);
+    CHECK(!vesa_ddx_window_write(0,NULL,800*600));window_sync(false);
+    for (unsigned i=0;i<800*600;i++) CHECK(!vram[i]);
+    void *parked=0;uint32_t aperture_bytes=0;
+    CHECK(!vesa_ddx_window_park(&parked,&aperture_bytes) && parked==low+0xa0000 && aperture_bytes==65536);
+    CHECK(!bios.bank[0] && !bios.bank[1]);
+    bios.refuse_bank=true;
+    uint8_t before=low[0xa0000];
+    CHECK(vesa_ddx_window_write(70000,frame,4096)==-EIO && low[0xa0000]==before);
+    bios.refuse_bank=false;CHECK(!vesa_ddx_window_write(70000,frame,4096));bios.refuse_bank=true;
+    CHECK(vesa_ddx_window_park(&parked,&aperture_bytes)==-EIO && !parked && !aperture_bytes);
+    bios.refuse_bank=false;CHECK(!vesa_ddx_window_park(&parked,&aperture_bytes));
+    bios.refuse_bank_b=true;
+    CHECK(vesa_ddx_window_write(70000,frame,4096)==-EIO && bios.bank[0]==4 && !bios.bank[1]);
+    bios.refuse_bank_b=false;
+    CHECK(!vesa_ddx_window_park(&parked,&aperture_bytes) && !bios.bank[0] && !bios.bank[1]);
     /* A linear screen has no shadow: the compositor owns the pixels. */
     CHECK(!set(0x101, &out) && vesa_ddx_shadow_write(0, frame, 16) == -ENODEV && vesa_ddx_shadow_sync(frame, 640 * 480, true, 0) == -ENODEV);
     stop();
@@ -797,8 +826,46 @@ static void test_faults(void)
     puts("PASS vesa ddx: transport fault at each BIOS call and allocation failure at each allocation are contained");
 }
 
-int main(void)
+static uint64_t monotonic_ns(void)
 {
+    struct timespec now;CHECK(!clock_gettime(CLOCK_MONOTONIC,&now));
+    return (uint64_t)now.tv_sec*1000000000u+(unsigned)now.tv_nsec;
+}
+static void benchmark(void)
+{
+    /* Host CPU/model cost only. The BIOS callback copies RAM for a bank
+     * change; it cannot model ISA/PCI wait states or real firmware time. */
+    static uint8_t surface[800*600*2];
+    const unsigned numbers[]={0x121,0x123};
+    for (unsigned m=0;m<2;m++) {
+        start(0x030000,true);struct vesa_ddx_result out;CHECK(!set(numbers[m],&out));
+        unsigned bytes=800*600*(m+1),rounds=300;uint32_t written;
+        memset(surface,0,bytes);CHECK(!vesa_ddx_shadow_sync(surface,bytes,true,&written));
+        for (unsigned load=0;load<3;load++) {
+            uint64_t total_written=0;unsigned calls=int10_count;
+            uint64_t begin=monotonic_ns();
+            for (unsigned i=0;i<rounds;i++) {
+                event_count=0;
+                if (load==1) surface[(i*4096u)%bytes]^=1;
+                if (load==2) memset(surface,(int)i,bytes);
+                bool changed=vesa_ddx_shadow_changed(surface,bytes);
+                if (changed) {
+                    CHECK(!vesa_ddx_shadow_sync(surface,bytes,false,&written));total_written+=written;
+                    void *p;uint32_t n;CHECK(!vesa_ddx_window_park(&p,&n));
+                }
+            }
+            uint64_t ns=monotonic_ns()-begin;
+            printf("window sync model: bpp=%u load=%s rounds=%u ns_per_round=%llu cpu_pct_at_30hz=%.3f written_per_second=%llu bios_calls_per_second=%.1f\n",
+                   (m+1)*8,load==0 ? "unchanged" : load==1 ? "256-byte" : "full",rounds,
+                   (unsigned long long)(ns/rounds),(double)ns/rounds*30/10000000,
+                   (unsigned long long)(total_written*30/rounds),(int10_count-calls)*30.0/rounds);
+        }
+        stop();
+    }
+}
+int main(int argc,char **argv)
+{
+    if (argc==2) { CHECK(!strcmp(argv[1],"--benchmark"));benchmark();return 0; }
     test_desktop_and_switch();
     test_vt_switch();
     test_regeneration_and_cache();
