@@ -37,7 +37,7 @@ static int midi_endpoint(void *ctx,struct ciuki_audio_endpoint *q)
 }
 static const char *const pages[] = {"home", "display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers",
     "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional",
-    "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications"};
+    "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications", "themes", "effects", "desktop-web", "printers"};
 static uint32_t portrait[256 * 256], pixels[1024 * 768];
 static struct cp_app a; static struct du_ui u;
 static int account_read;

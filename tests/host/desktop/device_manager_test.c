@@ -129,7 +129,7 @@ int main(int argc, char **argv)
     assert(app.page==CP_HOME && kind(DU_TREE)->count==CP_CATEGORIES);
     render(renders,"control-folder");
     unsigned seen[CP_PAGES]={0}, count=0;
-    static const char *const page_files[]={"display","mouse","keyboard","sounds","datetime","system","devices","drivers","network","power","adapter","fonts","autoplay","programs","joystick","multimedia","users","passwords","regional","internet","addhw","access","taskbar","modems","telephony","notifications"};
+    static const char *const page_files[]={"display","mouse","keyboard","sounds","datetime","system","devices","drivers","network","power","adapter","fonts","autoplay","programs","joystick","multimedia","users","passwords","regional","internet","addhw","access","taskbar","modems","telephony","notifications","themes","effects","desktop-web","printers"};
     _Static_assert(sizeof(page_files)/sizeof(*page_files)==CP_PAGES,"every applet has a render filename");
     for (int cat=0;cat<CP_CATEGORIES;cat++) {
         du_focus(&ui,CP_CATEGORY); at_tap(&ui,DU_KEY_HOME);
@@ -142,13 +142,13 @@ int main(int argc, char **argv)
             if (!app.applet_items[row].icon16) fprintf(stderr,"missing applet icon: page=%d label=%s\n",page,app.applet_items[row].text[0]);
             assert(app.applet_items[row].icon16);
             du_focus(&ui,kind(DU_LISTVIEW)->id); at_tap(&ui,DU_KEY_HOME);
-            for (unsigned k=0;k<row;k++) at_tap(&ui,DU_KEY_RIGHT);   /* the applets are large icons: Right steps one icon */
+            for (unsigned k=0;k<row;k++) at_tap(&ui,DU_KEY_DOWN);   /* Tiles form one vertical column. */
             at_tap(&ui,DU_KEY_ENTER); assert(app.page==page);
             char name[64]; snprintf(name,sizeof(name),"control-%s",page_files[page]); render(renders,name);
-            assert(ui.count<DU_WIDGETS); click("Control Panel"); assert(app.page==CP_HOME);
+            assert(ui.count<DU_WIDGETS); if(page==CP_DESKTOP_WEB)click("Internet Options"); click("Control Panel"); assert(app.page==CP_HOME);
         }
     }
-    assert(count==CP_APPLETS && !seen[CP_ADAPTER] && !seen[CP_FONTS] && !seen[CP_DEVICES] && !seen[CP_DRIVERS]);
+    assert(count==CP_APPLETS && !seen[CP_ADAPTER] && seen[CP_FONTS]==1 && !seen[CP_DEVICES] && !seen[CP_DRIVERS]);
     const int inspectors[]={CP_DEVICES,CP_DRIVERS,CP_ADAPTER,CP_FONTS};
     for (unsigned k=0;k<4;k++) {
         cp_open(&app,inspectors[k]); char name[64]; snprintf(name,sizeof(name),"control-%s",page_files[inspectors[k]]); render(renders,name);
@@ -255,11 +255,11 @@ int main(int argc, char **argv)
     sample.devices[0].id=CIUKI_DEVICE_ACCELERATOR_ID;
     strcpy(sample.devices[0].driver_display_name,"Recording display driver");
     strcpy(sample.devices[0].reason,"none"); sample.devices[0].accel_ready=1;
-    cp_engine_refresh(&app); assert(strstr(app.engine_line,"Recording display driver: active"));
+    cp_engine_refresh(&app); assert(!strcmp(app.chip_name,"Recording display driver") && !strcmp(app.engine_line,"2D acceleration: enabled"));
     sample.devices[0].state=CIUKI_DEVICE_QUARANTINED; strcpy(sample.devices[0].reason,"engine_timeout");
-    cp_engine_refresh(&app); assert(strstr(app.engine_line,"quarantined (engine_timeout)"));
+    cp_engine_refresh(&app); assert(strstr(app.engine_line,"2D acceleration: disabled:") && strstr(app.engine_line,"hardware error"));
     sample.devices[0].state=CIUKI_DEVICE_READY; sample.devices[0].accel_ready=0;
-    cp_engine_refresh(&app); assert(strstr(app.engine_line,"Recording display driver: software"));
+    cp_engine_refresh(&app); assert(strstr(app.engine_line,"2D acceleration: disabled:"));
     puts("PASS device manager: nine categorized applets, keyboard navigation, bounded class tree, refresh, Properties, drivers/leases, system and preserving BOOT.CFG edits");
     return 0;
 }

@@ -1018,7 +1018,7 @@ static void list_focus(void)
         assert(!memcmp(scheme->find, "high", k + 1));
         assert(!strncmp(scheme->items[scheme->active].text[0], "High", k + 1));
     }
-    a.display_tab = CP_THEMES; cp_open(&a, CP_DISPLAY);
+    cp_open(&a, CP_DESKTOP_THEMES);
     assert(!du_get(&u, 4100)->find_len);   /* the same list ID on another tab starts fresh */
     a.display_tab = CP_APPEARANCE; cp_open(&a, CP_DISPLAY);
     assert(!du_get(&u, 4100)->find_len);   /* a different tab starts a fresh search */
@@ -1082,7 +1082,7 @@ static void multimedia_codecs(void)
 static void notifications_page(void)
 {
     assert(cp_page_index("notifications")==CP_NOTIFICATIONS);
-    unsigned listed=0; for (unsigned k=0;k<CP_APPLETS;k++) listed+=cp_applets[k].page==CP_NOTIFICATIONS && cp_applets[k].category==CP_CAT_SYSTEM;
+    unsigned listed=0; for (unsigned k=0;k<CP_APPLETS;k++) listed+=cp_applets[k].page==CP_NOTIFICATIONS && cp_applets[k].category==CP_CAT_APPEARANCE;
     assert(listed==1);
     /* The desktop saved two right-click mutes. */
     static struct ciuki_settings seed; cfg_defaults(&seed);
@@ -1286,7 +1286,7 @@ int main(int argc, char **argv)
         assert(tabs == 1 && visible == 1);   /* the two taskbar tabs sit on the sheet, not in a second tab control */
     }
     render_settled(&u); at_save(renders, "control-taskbar", &u); cp_detach(&a);
-    /* The home is a folder window: large icons, an "N object(s)" status bar and no Close button. */
+    /* The category home has icon/description tiles, a setting count and no Close button. */
     attach(CP_HOME);
     {
         struct du_widget *grid = NULL, *status = NULL;
@@ -1294,8 +1294,8 @@ int main(int argc, char **argv)
             if (u.widgets[i].kind == DU_LISTVIEW) grid = &u.widgets[i];
             if (u.widgets[i].kind == DU_STATUS) status = &u.widgets[i];
         }
-        assert(grid && grid->view == DU_ICONS && grid->count && grid->items[0].icon32 && status);
-        char want[32]; snprintf(want, sizeof(want), "%u object(s)", grid->count);
+        assert(grid && grid->view == DU_TILES && grid->count && grid->items[0].icon32 && status);
+        char want[32]; snprintf(want, sizeof(want), grid->count==1 ? "%u setting" : "%u settings", grid->count);
         assert(!strcmp(status->text, want) && !find(DU_BUTTON, "Close"));
     }
     render_settled(&u); at_save(renders, "control-home", &u);

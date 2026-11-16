@@ -22,6 +22,7 @@ _Static_assert(__builtin_offsetof(struct du_widget,hotkey_capture)==2636,"append
 /* fx-explorer: opt-in list options use the widget's existing alignment
  * padding. Existing widget offsets remain unchanged; fx-w98func2 appends
  * edit state and updates the containing i686 UI extents below. */
+_Static_assert(DU_TILES==5,"deskui tile view appends to the existing view constants");
 _Static_assert(DU_LIST_SINGLE_CLICK==1u,"deskui single-click option");
 _Static_assert(DU_LIST_SCROLL_COLUMNS==2u,"deskui horizontal column scrolling option");
 _Static_assert((DU_LIST_SINGLE_CLICK&DU_LIST_SCROLL_COLUMNS)==0u,"deskui list options are distinct");
@@ -1447,8 +1448,16 @@ _Static_assert(CP_MULTIMEDIA==15 && CP_USERS==16 && CP_PASSWORDS==17 && CP_REGIO
 _Static_assert(CP_INTERNET==19,"G26 appended Internet page");
 _Static_assert(CP_ADDHW==20 && CP_ACCESS==21 && CP_TASKBAR==22,
                "G30 Add New Hardware, G25 Accessibility and G20 Taskbar pages appended after Internet");
-_Static_assert(CP_MODEMS==23 && CP_TELEPHONY==24 && CP_PAGES==26,"fx-tapi Modems and Telephony pages appended after Taskbar");
+_Static_assert(CP_MODEMS==23 && CP_TELEPHONY==24,"fx-tapi Modems and Telephony pages appended after Taskbar");
 _Static_assert(CP_NOTIFICATIONS==25,"fx-notify Notifications page appended after Telephony");
+_Static_assert(CP_DESKTOP_THEMES==26,"fx-cpia Desktop Themes page");
+_Static_assert(CP_VISUAL_EFFECTS==27,"fx-cpia Visual Effects page");
+_Static_assert(CP_DESKTOP_WEB==28,"fx-cpia Desktop Web page");
+_Static_assert(CP_PRINTERS_PAGE==29,"fx-cpia Printers launch page");
+_Static_assert(CP_PAGES==30,"fx-cpia page count, existing IDs unchanged");
+_Static_assert(CP_CAT_APPEARANCE==0 && CP_CAT_HARDWARE==1 && CP_CAT_CONNECTIONS==2 && CP_CAT_ACCOUNTS==3,"fx-cpia category order");
+_Static_assert(CP_CAT_TIME==4 && CP_CAT_ACCESS==5 && CP_CAT_PROGRAMS==6 && CP_CAT_SYSTEM==7 && CP_CATEGORIES==8,"fx-cpia category count");
+
 
 _Static_assert(DESK_INPUT_SETTINGS==83 && DESK_INPUT_STATE==84,"G12 input protocol");
 _Static_assert(DESK_INPUT_LEGACY_VALUES==21,"fx-bc-acc1 input values");

@@ -37,6 +37,13 @@ static void geometry_frames(const char *folder)
             char name[96];snprintf(name,sizeof(name),"browser-%dx%d-category%d",sizes[s][0],sizes[s][1],category);
             geometry_check(name);frame(folder,name);geometry_check(name);
         }
+        static const char *const queries[]={"SoundFonts","ripetizione","WEB","nessunrisultato"};
+        for(unsigned q=0;q<sizeof(queries)/sizeof(*queries);q++) {
+            du_set_text(du_get(&u,CP_HOME_SEARCH),queries[q]);du_post(&u,DU_EV_CHANGE,CP_HOME_SEARCH,0);
+            char name[96];snprintf(name,sizeof(name),"browser-%dx%d-search%u",sizes[s][0],sizes[s][1],q);
+            frame(folder,name);
+        }
+        du_set_text(du_get(&u,CP_HOME_SEARCH),"");du_post(&u,DU_EV_CHANGE,CP_HOME_SEARCH,0);
         cp_open(&a,CP_MOUSE);
         static struct du_menu_item popup[]={{"Fixture popup",9999,0,0,0}};
         du_popup(&u,popup,1,32,32,9999);cp_open(&a,CP_HOME);
@@ -47,5 +54,5 @@ static void geometry_frames(const char *folder)
         du_resize(&u,pixels,sizes[s][0],sizes[s][1]);geometry_check("restore");
         cp_open(&a,CP_HOME);geometry_check("restored-rebuild");cp_detach(&a);
     }
-    puts("PASS browser geometry: six sizes, seven categories, applet return, maximize/rebuild/restore");
+    puts("PASS browser geometry: six sizes, eight categories, applet return, maximize/rebuild/restore");
 }

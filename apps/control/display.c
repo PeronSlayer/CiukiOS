@@ -31,15 +31,20 @@ void cp_settings_message(struct ciuki_message *m, uint32_t serial, unsigned requ
     }
 }
 
-/* Reuse the existing launch protocol; OPEN_POWER means Shut Down, not the
- * Power Management applet. Only these two panel arguments are authorised. */
+/* Reuse the shell launch protocol, with a bounded list of settings targets. */
 int cp_applet_message(struct ciuki_message *m,uint32_t serial,int page)
 {
-    const char *arg=page==CP_DISPLAY ? "--panel=display" : page==CP_POWER ? "--panel=power" : NULL;
+    const char *target="control",*arg=NULL;
+    if(page==CP_PRINTERS_PAGE) { target="printers";arg=""; }
+    else if(page==CP_DISPLAY) arg="--panel=display";
+    else if(page==CP_POWER) arg="--panel=power";
+    else if(page==CP_DESKTOP_THEMES) arg="--panel=themes";
+    else if(page==CP_VISUAL_EFFECTS) arg="--panel=effects";
+    else if(page==CP_DESKTOP_WEB) arg="--panel=desktop-web";
     if (!arg) return -EINVAL;
-    unsigned t=7,n=(unsigned)strlen(arg);
+    unsigned t=(unsigned)strlen(target),n=(unsigned)strlen(arg);
     desk_message(m,DESK_LAUNCH,16+t+n);m->data[0]=DESK_SHELL_VERSION;m->data[2]=DESK_RESIZE_MINOR;
-    desk_put32(m->data+4,serial);desk_put32(m->data+8,t);memcpy(m->data+12,"control",t);
+    desk_put32(m->data+4,serial);desk_put32(m->data+8,t);memcpy(m->data+12,target,t);
     desk_put32(m->data+12+t,n);memcpy(m->data+16+t,arg,n);
     return 0;
 }

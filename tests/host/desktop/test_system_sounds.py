@@ -87,10 +87,10 @@ class SystemSoundsTests(unittest.TestCase):
                     "apps/desktop/settings.c", "apps/desktop/wallpaper.c", "apps/desktop/image.c", "apps/control/fonts.c",
                     "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c", *desktop.TOOLKIT], frame)
         self.assertEqual(frame.stat().st_size, 560*436*4)
-        capture("control-sounds", frame.read_bytes(), 560, 436)
+        capture("sounds-control-events", frame.read_bytes(), 560, 436)
         for suffix in ('multimedia','midi','codecs'):   # midi: fx-midicustom Single instrument tab
             extra=Path(str(frame)+'.'+suffix)
-            capture('control-'+suffix,extra.read_bytes(),560,436);extra.unlink()
+            capture('sounds-control-'+suffix,extra.read_bytes(),560,436);extra.unlink()
         from PIL import Image
         Image.frombytes("RGB", (560,436), frame.read_bytes(), "raw", "BGRX").save(folder / "f4-12-sounds.png")
         frame.unlink()

@@ -5,7 +5,7 @@ static const struct ciuki_audio_endpoint *mm_endpoint(struct cp_app *a,unsigned 
 static void mm_controllers(struct cp_app *a)
 {
     const char *const roles[]={_("Playback"),_("Recording"),"MIDI"};unsigned count=0;
-    add(a,DU_BUTTON,CP_MM_BACK,24,44,120,24,_("Multimedia"));
+    add(a,DU_BUTTON,CP_MM_BACK,24,44,du_label_width(_("Sounds and Audio Devices"))+24,24,_("Sounds and Audio Devices"));
     add(a,DU_LABEL,9380,24,84,508,18,_("Available multimedia controllers and devices"));
     for(unsigned role=0;role<3;role++) {
         a->endpoint_count[role]=0;
@@ -39,7 +39,7 @@ static void mm_poll(struct cp_app *a)
 static void mm_build(struct cp_app *a)
 {
     if(a->mm_active==2) {mm_controllers(a);return;}
-    add(a,DU_BUTTON,CP_MM_BACK,24,44,120,24,_("Multimedia"));
+    add(a,DU_BUTTON,CP_MM_BACK,24,44,du_label_width(_("Sounds and Audio Devices"))+24,24,_("Sounds and Audio Devices"));
     add(a,DU_LABEL,9380,24,84,508,18,_("Installed multimedia codec and driver modules"));
     for(unsigned i=0;i<a->mm.count;i++)a->mm_items[i]=(struct du_item){.text={a->mm.codecs[i].name,a->mm.codecs[i].builtin ? _("System driver") : _("Installed driver")}};
     struct du_widget *list=add(a,DU_LISTVIEW,CP_MM_LIST,24,112,508,168,"");list->items=a->mm_items;list->count=a->mm.count;list->active=a->mm_selected;

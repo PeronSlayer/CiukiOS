@@ -75,7 +75,13 @@ static void changed_mode(uint16_t id)
     assert(found);
 }
 static void select(int id, int index)
-{ struct du_event e = {.type = DU_EV_SELECT, .id = id, .index = index}; u.event(&u, &e, u.user); }
+{
+    if(id==CP_DISPLAY_TABS_ID) {
+        if(index>=4) { cp_open(&a,index==CP_EFFECTS ? CP_VISUAL_EFFECTS : index==CP_THEMES ? CP_DESKTOP_THEMES : CP_DESKTOP_WEB);return; }
+        if(a.page!=CP_DISPLAY)cp_open(&a,CP_DISPLAY);
+    }
+    struct du_event e = {.type = DU_EV_SELECT, .id = id, .index = index}; u.event(&u, &e, u.user);
+}
 static unsigned hwid_calls;
 static int hwid_lookup(void *ctx,unsigned vendor,unsigned device,char *out,size_t size)
 {

@@ -217,7 +217,7 @@ void cp_settings_reload_result(struct cp_app *a,int error)
     if(a->preferences) a->preferences->reload_error=error;
     else a->settings_reload_error=error;
     if(error) {
-        if(a->page==CP_DISPLAY) a->display_dirty=1;
+        if(cp_display_page(a->page)) a->display_dirty=1;
         a->display_accept=a->dt_accept=a->regional_accept=0;
         a->close_pending=a->navigation_pending=0;
     }

@@ -71,6 +71,8 @@ static int ns_control_list(void *ctx, const char *path, const struct fm_vfs *fs,
 {
     (void)ctx; (void)path; (void)fs; int r = 0;
     for (unsigned k = 0; !r && k < CP_APPLETS; k++) {
+        /* fx-cpia: Printers already has its shell-folder junction below. */
+        if(cp_applets[k].page==CP_PRINTERS_PAGE) continue;
         char argument[64]; snprintf(argument, sizeof(argument), "--panel=%s", cp_applets[k].name);
         const char *category = cp_applets[k].category < CP_CATEGORIES ? D_("desktop", cp_categories[cp_applets[k].category].label) : "";
         r = ns_item(emit, out, D_("desktop", cp_applets[k].label), NULL, "/Programs/control", argument, cp_applets[k].icon, _("Control Panel applet"), category, 1, 0);

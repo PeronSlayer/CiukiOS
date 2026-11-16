@@ -363,6 +363,7 @@ static void internet_build(struct cp_app *a)
         }
         add(a,DU_LABEL,1743,24,250,508,18,_("Default search page (http or https)"));
         add(a,DU_EDIT,I_SEARCH,24,272,508,24,a->internet.search);
+        add(a,DU_BUTTON,CP_INTERNET_WEB,24,306,240,24,_("Desktop Web..."));
         break;
     case 1:
         add(a,DU_LABEL,1740,24,92,508,18,_("Days to keep pages in history (0 to 999)"));
@@ -424,7 +425,7 @@ static void internet_build(struct cp_app *a)
         break;
     }
     }
-    add(a,DU_LABEL,1749,24,306,508,18,_("Saved settings apply to new browser windows."));
+    add(a,DU_LABEL,1749,24,334,508,18,_("Saved settings apply to new browser windows."));
     property_commands(a,I_APPLY);
     internet_sync(a);
 }
@@ -434,6 +435,13 @@ static int internet_event(struct cp_app *a,const struct du_event *e)
     if(e->id>=I_TAB0 && e->id<I_TAB0+7) {
         if(internet_capture(a))text(a,C_STATUS,_("Enter valid Internet settings before changing pages."));
         else { a->internet_tab=e->id-I_TAB0==6?INTERNET_ADVANCED_TAB:e->id-I_TAB0;build(a); }
+        return 1;
+    }
+    if(e->id==CP_INTERNET_WEB) {
+        if(a->host.open_applet) {
+            if(a->host.open_applet(a->host.ctx,CP_DESKTOP_WEB)) text(a,C_STATUS,_("Desktop Web could not be opened."));
+        } else if(internet_dirty(a)) text(a,C_STATUS,_("Apply or cancel your Internet changes before opening Desktop Web."));
+        else cp_open(a,CP_DESKTOP_WEB);
         return 1;
     }
     if(e->id==I_USE_DEFAULT || e->id==I_USE_BLANK) {
