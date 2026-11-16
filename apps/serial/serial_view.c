@@ -3,6 +3,7 @@
  * the Properties dialog and the status bar. */
 #include "serial.h"
 #include "l10n.h"
+#include "../libdeskui/internal.h"
 #include "../desktop/profile.h" /* sec-user-04: My Documents is per user */
 #include <errno.h>
 #include <stdio.h>
@@ -41,6 +42,13 @@ static void sync_menu(struct serial_app *a)
     a->view_items[7].flags = t->outputs & SERIAL_RTS_CTS ? DU_ITEM_CHECKED : 0;
     a->view_items[8].flags = t->auto_zmodem ? DU_ITEM_CHECKED : 0;
 }
+static struct du_rect serial_caret(struct du_ui *u,const struct du_widget *w,void *user)
+{
+    (void)u;struct serial_app *a=user;
+    if(w->id!=SV_CANVAS || !(a->term.connected && !a->term.scroll_back && a->term.screen.cursor_visible))return (struct du_rect){0};
+    const struct screen *s=&a->term.screen;struct du_rect b=grid_box();
+    return (struct du_rect){b.x+s->col*CELL_W,b.y+s->row*CELL_H+13,CELL_W,2};
+}
 void serial_paint(struct du_ui *u, void *user)
 {
     struct serial_app *a = user; struct du_canvas c = u->canvas; struct du_rect box = grid_box();
@@ -63,8 +71,7 @@ void serial_paint(struct du_ui *u, void *user)
             if (attr & SCREEN_UNDERLINE) du_fill(&c, (struct du_rect){cell.x, cell.y + CELL_H - 2, CELL_W, 1}, ink);
         }
     }
-    if (!back && a->term.connected && (u->now / 500000000ull) % 2 == 0)   /* a blinking block cursor */
-        du_fill(&c, (struct du_rect){box.x + s->col * CELL_W, box.y + s->row * CELL_H + 13, CELL_W, 2}, 0xc0c0c0u);
+    if(u->input_caret_on)du_fill(&c,du_active_text_caret(u),0xc0c0c0u);
 }
 static void translate_items(struct du_menu_item *items, unsigned count, const char *context)
 {
@@ -99,7 +106,7 @@ int serial_open_profile(struct serial_app *a, const char *path)
 }
 void serial_attach(struct serial_app *a, struct du_ui *u)
 {
-    a->ui = u; u->event = serial_event; u->user = a; u->paint = serial_paint;
+    a->ui = u; u->event = serial_event; u->user = a; u->paint = serial_paint; u->text_caret=serial_caret;
     memcpy(a->file_items, file_template, sizeof(file_template));
     memcpy(a->call_items, call_template, sizeof(call_template)); memcpy(a->transfer_items, transfer_template, sizeof(transfer_template));
     memcpy(a->view_items, view_template, sizeof(view_template)); memcpy(a->help_items, help_template, sizeof(help_template));
@@ -120,7 +127,9 @@ void serial_tick(struct serial_app *a, unsigned elapsed_ms)
 {
     struct serial_term *t = &a->term; uint64_t before = t->received + t->transmitted; unsigned bells = t->screen.bells;
     int had_transfer = t->xm_active || t->text != NULL;
+    int old_col=t->screen.col,old_row=t->screen.row;
     serial_pump(t, elapsed_ms);
+    if(old_col!=t->screen.col || old_row!=t->screen.row)du_caret_restart(a->ui);
     if (bells != t->screen.bells && a->ui->sound) a->ui->sound(a->ui->sound_ctx, du_message_sound(DU_DLG_ICON_INFO));
     if (t->received + t->transmitted != before || had_transfer || bells != t->screen.bells) du_invalidate(a->ui, grid_box());
     sync_menu(a);

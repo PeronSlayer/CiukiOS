@@ -13,6 +13,11 @@ int du_tree_command(struct du_ui *, struct du_widget *, unsigned);
 #define DU_DOUBLE_CLICK_NS 500000000ull
 
 void du_region_add(struct du_rect *, unsigned *, struct du_rect);
+void du_caret_restart(struct du_ui *);
+/* Custom append-only secret controls publish only measured mask geometry.
+ * Canvas cursor records its width, offset the inset; text stays private. */
+void du_masked_field(struct du_widget *,const char *mask,unsigned inset);
+void du_draw_masked_caret(struct du_ui *);
 void du_emit(struct du_ui *, struct du_event);
 int du_focusable(const struct du_widget *);
 int du_nav_next(const struct du_widget *, unsigned count, int focus, int back);

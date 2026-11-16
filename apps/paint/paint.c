@@ -1899,6 +1899,13 @@ static void footprint(void)
     }
     c->clip=saved;
 }
+static struct du_rect paint_caret(struct du_ui *u,const struct du_widget *w,void *ctx)
+{
+    (void)u;(void)ctx;
+    if(w->id!=P_CANVAS || !text_on || du_ta_has_selection(&text_edit))return (struct du_rect){0};
+    int x,y;text_position((int)text_edit.cursor,&x,&y);
+    return du_intersection(w->cursor_box,(struct du_rect){i2sx(x),i2sy(y),imax(1,zoom),16*text_scale*zoom});
+}
 static void render(struct du_ui *u, void *arg)
 {
     (void)arg; struct du_canvas *c = &u->canvas; struct du_rect saved = c->clip;
@@ -1941,7 +1948,7 @@ static void render(struct du_ui *u, void *arg)
             }
             if (text[i] == '\n') { px = tx; py += 16 * text_scale; } else px += cell * text_scale;
         }
-        if (!du_ta_has_selection(&text_edit) && u->focused_window && !u->dialog.kind && du_focused(u)==P_CANVAS) {
+        if (u->input_caret_on && !du_ta_has_selection(&text_edit) && u->focused_window && !u->dialog.kind && du_focused(u)==P_CANVAS) {
             text_position((int)text_edit.cursor,&cx,&cy);
             ui_rect(i2sx(cx), i2sy(cy), imax(1,zoom), 16 * text_scale * zoom, DU_INK);
         }
@@ -2564,7 +2571,7 @@ int paint_attach(struct du_ui *u)
     if (!img_alloc(&cv,DEF_W,DEF_H)) { du_ta_free(&text_edit); ui=NULL; return -ENOMEM; }
     img_fill(&cv,WHITE); path[0]=0; scx=scy=0;
     translate_menus();
-    u->menus=menus; u->menu_count=sizeof(menus)/sizeof(menus[0]); u->event=event; u->paint=render; u->layout=relayout; u->user=NULL;
+    u->menus=menus; u->menu_count=sizeof(menus)/sizeof(menus[0]); u->event=event; u->paint=render; u->text_caret=paint_caret; u->layout=relayout; u->user=NULL;
     if (!du_add(u,DU_CANVAS,P_CANVAS,(struct du_rect){0,0,1,1},"")) goto full;
     du_add(u,DU_SCROLLBAR,P_HSCROLL,(struct du_rect){0,0,1,1},"");
     du_add(u,DU_SCROLLBAR,P_VSCROLL,(struct du_rect){0,0,1,1},"");
@@ -2585,7 +2592,7 @@ void paint_detach(void)
     open_finish();
     cancel_pointer(); du_dialog_close(ui); du_menu_close(ui);
     img_free(&cv); img_free(&old); pool_free(); img_free(&flt); img_free(&clip); img_free(&selection_mask); du_ta_free(&text_edit);
-    ui->event=NULL; ui->paint=NULL; ui->layout=NULL; ui->menus=NULL; ui->menu_count=ui->count=0;
+    ui->event=NULL; ui->paint=NULL; ui->text_caret=NULL; ui->layout=NULL; ui->menus=NULL; ui->menu_count=ui->count=0;
     ui=NULL; quit_cb=NULL; decline_cb=NULL; printing_cb=NULL; title_cb=NULL; callback_host=NULL; text=NULL;
     ui=NULL; quit_cb=NULL; decline_cb=NULL; title_cb=NULL; callback_host=NULL; wallpaper_cb=NULL; wallpaper_folder=NULL; text=NULL;
 }

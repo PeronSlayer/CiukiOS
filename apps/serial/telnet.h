@@ -58,6 +58,7 @@ int telnet_parse_recent(const char *entry, char *host, size_t cap, unsigned *por
 unsigned telnet_port_number(const char *text);                /* "telnet", "daytime", "echo", "qotd", "chargen" or a number */
 
 struct telnet_app {
+    uint64_t text_blink_phase;
     struct du_ui *ui; struct telnet_session s;
     struct du_menu menus[4]; struct du_menu_item connect_items[8], edit_items[2], terminal_items[3], help_items[1];
     char recent_labels[TELNET_RECENT][180];

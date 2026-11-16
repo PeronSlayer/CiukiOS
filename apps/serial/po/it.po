@@ -597,8 +597,8 @@ msgid "&Local Echo"
 msgstr "&Eco locale"
 
 #: apps/serial/telnet_view.c
-msgid "&Blinking Cursor"
-msgstr "Cursore &lampeggiante"
+msgid "&Blinking Text"
+msgstr "&Testo lampeggiante"
 
 #: apps/serial/telnet_view.c
 msgid "Bloc&k Cursor"

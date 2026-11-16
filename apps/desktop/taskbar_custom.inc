@@ -13,7 +13,7 @@ static void toolbar_activate(struct desktop *d,int slot)
     struct desk_toolbar_slot *s=&slots[slot];
     d->sh.custom_refresh=1;
     if (s->kind==DESK_TOOLBAR_OVERFLOW) { desk_menu_open(d,SH_MENU_TOOLBAR_ALL,s->box.x,s->box.y+s->box.h);return; }
-    if (s->kind==DESK_TOOLBAR_ADDRESS) { d->sh.address_focus=1;d->sh.bar_raised=1;desk_focus(d,-1);damage(d,desk_taskbar(d));return; }
+    if (s->kind==DESK_TOOLBAR_ADDRESS) { d->sh.address_focus=1;d->shell_caret_hidden=0;d->shell_caret_next=0;d->sh.bar_raised=1;desk_focus(d,-1);damage(d,desk_taskbar(d));return; }
     if (s->kind==DESK_TOOLBAR_FOLDER) {
         desk_menu_open(d,SH_MENU_FOLDER_BASE+s->arg,s->box.x,s->box.y+s->box.h);return;
     }
@@ -37,7 +37,7 @@ static void draw_toolbars(struct desktop *d,struct desk_box clip)
             const char *shown=d->sh.address_text[0] ? d->sh.address_text : d->sh.address_focus ? "" : _("Address");
             while (*shown && du_text_width(shown)>field.w-12) shown++;
             du_text(&c,field.x+4,field.y+4,shown,SH_INK);
-            if (d->sh.address_focus) du_vline(&c,field.x+4+du_text_width(shown),field.y+3,field.h-6,SH_INK);
+            if (d->sh.address_focus && d->focus<0 && !d->shell_caret_hidden) du_vline(&c,field.x+4+du_text_width(shown),field.y+3,field.h-6,SH_INK);
         } else if (s->kind==DESK_TOOLBAR_ITEM) {
             /* fx-exeicons: a Quick Launch shortcut or program shows its own icon. */
             const uint32_t *ic=d->sh.custom && d->sh.custom->entries[s->arg].own_icon ? du_file_icon_flags(d->sh.custom->entries[s->arg].path,0,16,0) : NULL;
@@ -101,6 +101,18 @@ static void bar_autohide(struct desktop *d)
     if (!s->bar_hidden && d->now_ns-s->bar_leave_ns>=500000000ull) { s->bar_hidden=1;damage_all(d); }
 }
 
+static struct desk_box address_caret(struct desktop *d)
+{
+    if(!d->sh.address_focus || d->focus>=0 || d->sh.bar_hidden)return (struct desk_box){0};
+    struct desk_toolbar_slot slots[DESK_TOOLBAR_SLOTS];int n=desk_toolbar_slots(d,slots);
+    for(int i=0;i<n;i++)if(slots[i].kind==DESK_TOOLBAR_ADDRESS) {
+        struct desk_box b=slots[i].box;
+        const char *text=d->sh.address_text;
+        while(*text && du_text_width(text)>b.w-16)text++;
+        return (struct desk_box){b.x+6+du_text_width(text),b.y+5,1,b.h-10};
+    }
+    return (struct desk_box){0};
+}
 static int address_key(struct desktop *d,int code,int value)
 {
     struct desk_shell *s=&d->sh;
@@ -109,6 +121,7 @@ static int address_key(struct desktop *d,int code,int value)
         if (value) s->modifiers|=mask;else s->modifiers&=~mask;return 1;
     }
     if (!value) return 1;
+    d->shell_caret_hidden=0;d->shell_caret_next=0;
     if (code==DU_KEY_ESC || code==DU_KEY_TAB) s->address_focus=0;
     else if (code==DU_KEY_ENTER) {
         if (s->address_length) snprintf(s->custom_open,sizeof(s->custom_open),"%s",s->address_text);

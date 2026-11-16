@@ -8,6 +8,7 @@
  */
 #include "../accounts/account_rules.h"
 #include "ui.h"
+#include "../../src/shared/caret_clock.h"
 #include "../libdeskui/keymap.h"
 #include "../desktop/theme.h"
 #include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
@@ -42,6 +43,7 @@ static void rd(const uint8_t *p, uint32_t *v) { *v=(uint32_t)p[0]|(uint32_t)p[1]
 void lui_init(struct lui *u, const struct lui_host *h, const uint32_t *portrait, int layout)
 {
     memset(u,0,sizeof(*u));
+    u->caret_blink_ms=530;u->caret_on=1;
     u->host=h; u->portrait=portrait; u->layout=layout; u->visible=1; u->dirty=1;
     u->mouse_x=LUI_W/2; u->mouse_y=LUI_H/2; u->selected=-1;
     u->state.mode=LGN_MODE_STARTING;
@@ -103,6 +105,7 @@ static const char *message_text(uint32_t m)
 static void enroll_refresh(struct lui *u);   /* sec-user-04 */
 static void enter_mode(struct lui *u, uint32_t mode)
 {
+    u->caret_next=0;u->caret_on=1;
     wipe_secret(u); u->busy=0; u->retry_until=0; u->status[0]=0; u->focus=0;
     switch (mode) {
     case LGN_MODE_WELCOME: u->view=LUI_VIEW_LIST; u->selected=-1; list(u); break;
@@ -181,6 +184,9 @@ void lui_wake(struct lui *u) { u->next_query=0; u->dirty=1; }
 void lui_tick(struct lui *u)
 {
     uint64_t now=now_of(u);
+    struct du_rect caret=lui_caret_rect(u);
+    if(du_caret_step(now*1000000,u->caret_blink_ms,u->visible && !u->busy && caret.w>0,
+                     &u->caret_on,&u->caret_next) && !u->dirty)u->dirty=2;
     if (!u->busy && now>=u->next_query) (void)query(u,LGN_CMD_QUERY);
     if (u->state_valid && u->state.mode==LGN_MODE_WELCOME && !u->list_valid && now>=u->retry_until) {
         list(u); if (!u->list_valid) u->retry_until=now+1000;
@@ -536,6 +542,10 @@ static void type_key(struct lui *u, unsigned code)
 }
 void lui_input(struct lui *u, const struct ciuki_input_event *e)
 {
+    if((e->type==CIUKI_INPUT_KEY && e->value) || (e->type==CIUKI_INPUT_BUTTON && e->value)) {
+        u->caret_on=1;u->caret_next=0;
+    }
+
     /* fx-logon-latency: both events mean the trusted domain owns the
      * console now; a HIDDEN answer is re-asked quickly (query_interval). */
     if (e->type==CIUKI_INPUT_ATTENTION) {
@@ -642,6 +652,17 @@ static void button(struct du_canvas *c, const struct lui_item *it, int focus)
     int tw=du_text_width_font(desk_theme->font_ui,it->label);
     text(c,desk_theme->font_ui,it->box.x+(it->box.w-tw)/2,it->box.y+(it->box.h-desk_font_cap(desk_theme->font_ui))/2,it->label,desk_theme->ink);
     if (focus) du_focus_ring(c,(struct du_rect){it->box.x+3,it->box.y+3,it->box.w-6,it->box.h-6});
+}
+struct du_rect lui_caret_rect(struct lui *u)
+{
+    const struct lui_item *it=focused(u);
+    if(!u->visible || u->busy || !it || !field_action(it->action))return (struct du_rect){0};
+    const char *value=field_text(u,it->action);char shown[LGN_SECRET_BYTES];
+    if(it->action==LUI_FIELD_NAME || it->action==LUI_FIELD_LABEL)snprintf(shown,sizeof(shown),"%s",value);
+    else {size_t n=0;for(const char *p=value;*p;p++)n+=((unsigned char)*p&0xc0)!=0x80;memset(shown,'*',n);shown[n]=0;}
+    int x=it->box.x+6+du_text_width_font(desk_theme->font_ui,shown);
+    if(x>it->box.x+it->box.w-4)x=it->box.x+it->box.w-4;
+    return (struct du_rect){x,it->box.y+4,1,it->box.h-8};
 }
 static void field(struct du_canvas *c, const struct lui_item *it, const char *value, int secret, int focus)
 {
@@ -907,7 +928,7 @@ void lui_paint(struct lui *u, struct du_canvas *c)
                      chosen ? _("  - administrator") : "");
             du_text_fit(c,it->box.x+4,it->box.y+2,it->box.w-8,row,chosen ? WHITE : SOFT);
         } else if (field_action(it->action))
-            field(c,it,field_text(u,it->action),it->action==LUI_FIELD_PASSWORD || it->action==LUI_FIELD_OLD || it->action==LUI_FIELD_CONFIRM,f);
+            field(c,it,field_text(u,it->action),it->action==LUI_FIELD_PASSWORD || it->action==LUI_FIELD_OLD || it->action==LUI_FIELD_CONFIRM,f && u->caret_on);
         else if (it->action==LUI_TYPED || it->action==LUI_BACK || it->action==LUI_OVERRIDE) {
             if (it->action==LUI_BACK && it->box.y<400) { button(c,it,f); continue; }
             text(c,desk_theme->font_ui,it->box.x,it->box.y+8,it->label,hot || f ? WHITE : SOFT);

@@ -565,6 +565,8 @@ BOOL W32API TranslateMessage(const MSG *m) {
  * WM_PAINT again and again, and a declined close left the desktop's
  * "Closing..." state). */
 void u32_dispatch_after(const MSG *m) {
+  if(m->hwnd==GetFocus() && (m->message==WM_KEYDOWN || m->message==WM_CHAR ||
+      m->message==WM_SYSKEYDOWN || m->message==WM_SYSCHAR))u32_caret_input();
   /* fx-bc-w32q round 6: a WM_PAINT handler that did not call BeginPaint
    * leaves the frame and the erase pending: DispatchMessage sends
    * WM_NCPAINT and WM_ERASEBKGND now (Wine 10.0 win32u/message.c

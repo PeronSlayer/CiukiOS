@@ -2,6 +2,7 @@
  * Control Panel pages (control.h). Settings I/O goes through cp_host; the
  * optional Fonts page reads its trusted store through libfont. */
 #include "control.h"
+#include "../libdeskui/internal.h"
 #include "l10n.h"                  /* fx-l10n: the control text domain */
 #include "../desktop/profile.h"
 #include "../desktop/saver.h"

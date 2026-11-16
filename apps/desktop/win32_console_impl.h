@@ -245,6 +245,10 @@ void desk_console_poll(struct desktop *d) {
         continue;
       }
       unsigned old_font = v->state.font;
+      if(d->focus==index && (v->state.info.dwCursorPosition.X!=state.info.dwCursorPosition.X ||
+          v->state.info.dwCursorPosition.Y!=state.info.dwCursorPosition.Y)) {
+        d->shell_caret_hidden=0;d->shell_caret_next=0;
+      }
       v->state = state;
       v->revision = state.revision;
       if (v->follow)
@@ -308,6 +312,19 @@ static void dc_copy(struct desk_console_view *v) {
   if (!error)
     v->mark = v->selecting = v->selected = 0;
 }
+static struct desk_box dc_caret(struct desktop *d,int index)
+{
+  struct desk_console_view *v=d->clients[index].console_view;
+  if(!v || d->focus!=index || !v->state.cursor.bVisible || v->mark || v->properties)return (struct desk_box){0};
+  int h=(int)v->state.font,w=h/2;
+  int x=v->state.info.dwCursorPosition.X-v->state.info.srWindow.Left;
+  int y=v->state.info.dwCursorPosition.Y-(int)v->top;
+  if(x<0 || x>=80 || y<0 || y>=25)return (struct desk_box){0};
+  int height=(h*(int)v->state.cursor.dwSize+99)/100;
+  if(height<1)height=1;if(height>h)height=h;
+  struct desk_box body=desk_content(&d->clients[index]);
+  return (struct desk_box){body.x+x*w,body.y+28+(y+1)*h-height,w,height};
+}
 static void dc_paint(struct desktop *d, int index, struct du_canvas *canvas,
                      struct desk_box body) {
   (void)d;
@@ -366,20 +383,9 @@ static void dc_paint(struct desktop *d, int index, struct du_canvas *canvas,
             canvas->pixels[(py + dy) * canvas->width + px + dx] =
                 glyph[(dy * 16 / h) * 8 + dx * 8 / w];
     }
-  if (v->state.cursor.bVisible && !v->mark) {
-    int x = v->state.info.dwCursorPosition.X - v->state.info.srWindow.Left,
-        y = v->state.info.dwCursorPosition.Y - (int)v->top;
-    int cursor_height = (h * (int)v->state.cursor.dwSize + 99) / 100;
-    if (cursor_height < 1)
-      cursor_height = 1;
-    if (cursor_height > h)
-      cursor_height = h;
-    if (x >= 0 && x < 80 && y >= 0 && y < 25)
-      du_fill(canvas,
-              (struct du_rect){body.x + x * w,
-                               body.y + 28 + (y + 1) * h - cursor_height, w,
-                               cursor_height},
-              dc_colour(v->state.info.wAttributes));
+  if(!d->shell_caret_hidden) {
+    struct desk_box r=dc_caret(d,index);
+    du_fill(canvas,(struct du_rect){r.x,r.y,r.w,r.h},dc_colour(v->state.info.wAttributes));
   }
   du_fill(canvas, (struct du_rect){body.x, body.y + body.h - 20, body.w, 20},
           SH_FACE);
@@ -483,6 +489,7 @@ int desk_console_pointer(struct desktop *d) {
   return 1;
 }
 static int dc_key(struct desktop *d, int index, int code, int value) {
+  if(value) {d->shell_caret_hidden=0;d->shell_caret_next=0;}
   struct desk_console_view *v = d->clients[index].console_view;
   if (!v)
     return 1;

@@ -274,6 +274,7 @@ BOOL u32_message(struct ciuki_w32_message_args *);
 BOOL u32_sent(void);
 void u32_pump(void);
 void u32_caret_sync(void);
+void u32_caret_input(void);
 void u32_flush(void);
 void u32_flush_now(void); /* fx-claude-w32ui: publish paced damage before blocking */
 BOOL u32_connect(void);

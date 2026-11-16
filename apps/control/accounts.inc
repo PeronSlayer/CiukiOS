@@ -207,7 +207,7 @@ static void accounts_secret_paint(struct du_ui *u, void *ctx)
         struct du_widget *w=&u->dialog.items[i]; int id=w->id;
         if (id!=UA_OLD && id!=UA_NEW && id!=UA_CONFIRM) continue;
         const char *value=id==UA_OLD ? a->account_request.old_password : id==UA_NEW ? a->account_request.password : a->account_request.confirm;
-        char mask[CPA_SECRET]; size_t n=accounts_secret_chars(value); memset(mask,'*',n); mask[n]=0;
+        char mask[CPA_SECRET]; size_t n=accounts_secret_chars(value); memset(mask,'*',n); mask[n]=0;du_masked_field(w,mask,6);
         struct du_canvas *c=&u->canvas;
         du_fill(c,w->box,DU_WINDOW); du_edge(c,w->box,DU_SUNKEN);
         if (u->dialog.focus==(int)i) du_outline(c,(struct du_rect){w->box.x+2,w->box.y+2,w->box.w-4,w->box.h-4},DU_SELECT);

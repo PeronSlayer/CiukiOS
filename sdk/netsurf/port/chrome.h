@@ -41,3 +41,10 @@ extern struct gui_download_table ciuki_download_table;
  * builds; the main loop runs it once the page has loaded. */
 extern bool ciuki_frame_bench;
 void ciuki_frame_bench_run(void *root,struct gui_window *);
+
+/* Private framebuffer caret bridge (not a native SDK interface). */
+void ciuki_chrome_caret_set(void (*)(void *),void *);
+void ciuki_chrome_caret_clear(void *);
+bool ciuki_chrome_caret_visible(void);
+void ciuki_chrome_caret_packet(const struct desk_packet *);
+int ciuki_chrome_caret_timeout(int);

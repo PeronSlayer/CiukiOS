@@ -1501,6 +1501,7 @@ int dosvm_vga_present(struct dosvm *v, int (*row)(void *, unsigned, const void *
     uint32_t starts = v->video_starts;
     unsigned phase = ((tick / DOSVM_BLINK_TICKS) & 1 ? 0 : CVGA_BLINK_VISIBLE) |
                      ((tick / DOSVM_CURSOR_TICKS) & 1 ? 0 : CVGA_CURSOR_VISIBLE);
+    phase=dosvm_caret_phase(&v->caret_clock,&v->vga,tick,current.text,v->fullscreen,phase);
     if (v->video_presented && display == v->video_display && changes == v->video_changes &&
         !memcmp(&current, &v->video_geometry, sizeof(current)) && (!current.text || phase == v->video_phase)) {
         v->video_tick = tick; v->video_phase = phase; v->video_seen_start = starts;

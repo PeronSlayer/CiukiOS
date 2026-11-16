@@ -20,6 +20,8 @@
 #include "ciuki_port/budget.h"
 #include "apps/libdeskui/clipboard.h"
 
+extern void ciuki_chrome_caret_packet(const struct desk_packet *) __attribute__((weak));
+extern int ciuki_chrome_caret_timeout(int) __attribute__((weak));
 static bool clip_waiting;
 static uint64_t clip_now(void)
 {
@@ -200,6 +202,7 @@ static bool input(nsfb_t *fb,nsfb_event_t *event,int timeout)
         struct desk_packet p;
         if(!ciuki_browser_unhold(s,&p) && !receive(s,&p))break;
         ciuki_browser_packet(s,&p);
+        if(ciuki_chrome_caret_packet)ciuki_chrome_caret_packet(&p);
         if(p.opcode==DESK_KEY || p.opcode==DESK_MOTION || p.opcode==DESK_BUTTON) {
             ciuki_chrome_dispatch(s,&p.event);
         } else if((p.opcode==DESK_V3_ACTIVATE && !p.focused) || p.opcode==DESK_V3_POINTER_STATE)ciuki_chrome_release();
@@ -217,6 +220,7 @@ static bool input(nsfb_t *fb,nsfb_event_t *event,int timeout)
     if(s->ping && !du3_ui_progress(&s->connection,s->window,s->generation,s->ping))s->ping=0;
     if(s->closed) { event->type=NSFB_EVENT_CONTROL;event->value.controlcode=NSFB_CONTROL_QUIT;return true; }
     if(ciuki_browser_event(s,event))return true;
+    if(ciuki_chrome_caret_timeout)timeout=ciuki_chrome_caret_timeout(timeout);
     if(timeout) {
         int r;
         if(ciuki_browser_wait)r=ciuki_browser_wait(s->connection.channel,timeout);

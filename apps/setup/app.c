@@ -175,7 +175,7 @@ int st_init(struct st_app *a, struct du_ui *u, const struct st_host *h)
 {
     memset(a, 0, sizeof(*a));
     a->ui = u; a->h = *h;
-    u->event = NULL; u->user = a;
+    u->event = NULL; u->user = a;u->text_caret=st_text_caret;
     a->file = malloc(ST_FILE_BYTES);
     int memory = !a->file || du_ta_init(&a->text, ST_TEXT_BYTES);
     a->text_ready = !memory;
@@ -243,6 +243,7 @@ void st_accounts_clear(struct st_app *a)
 
 void st_free(struct st_app *a)
 {
+    a->ui->text_caret=NULL;
     st_accounts_clear(a);
     if (a->text_ready) du_ta_free(&a->text);
     free(a->file); a->file = NULL; a->text_ready = 0;
@@ -542,6 +543,7 @@ static int pump(struct st_app *a, int wait)
     int n = a->h.input ? a->h.input(a->h.ctx, events, CIUKI_INPUT_READ_MAX) : -1;
     for (int i = 0; i < n; i++) st_input_event(a, &events[i]);
     a->now = now_ns(a);
+    du_tick(a->ui,a->now);
     power_poll(a);
     if (a->page == ST_PAGE_COPY && a->now >= a->tip_deadline) {
         a->tip = (a->tip + 1) % st_tip_count;
@@ -1083,6 +1085,7 @@ static void unattended_tick(struct st_app *a)
 static void tick(struct st_app *a)
 {
     a->now = now_ns(a);
+    du_tick(a->ui,a->now);
     power_tick(a);
     if (a->power_action || a->power_terminal || a->quit) return;
     power_poll(a);
