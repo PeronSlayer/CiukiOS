@@ -100,6 +100,7 @@ struct storage {
     bool disks[STORAGE_DISKS], ready, stopped;
     bool writer_running, writer_quiescing; /* protected by vfs namespace */
     bool bootlog_pending, pagefile_pending; /* one-time services awaiting writable C: */
+    uint32_t shutdown_log_dirty; /* advisory log failures; applied under the final volume reservation */
     bool scandisk_skip; /* explicit Skip/autoscan=0, not a corruption override */
     unsigned next_drive;
     uint32_t sequence, writer_ticks;

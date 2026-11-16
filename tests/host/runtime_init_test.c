@@ -281,10 +281,17 @@ void storage_system_volume_settle(struct storage *s, struct storage_volume *v)
 static bool boot_option(const char *option) { (void)option; return false; }
 void storage_scandisk_policy(struct storage *s, uint32_t boot_flags, bool autoscan_disabled)
 { (void)s; (void)boot_flags; (void)autoscan_disabled; }
-/* fx-diskmgmt2 moved the boot log and pagefile starts behind one storage
- * service entry; this harness covers storage_init's ordering, not them. */
+static bool migration_done, layout_bound, settings_loaded, services_started;
+void native_migrate_boot(void) __attribute__((weak));
+void native_layout_boot(void) __attribute__((weak));
+void native_migrate_boot(void) { CHECK(!services_started); migration_done=true; }
+void native_layout_boot(void) { CHECK(migration_done && !services_started); layout_bound=true; }
+void system_settings_load(struct vfs *v)
+{ CHECK(v && layout_bound && !services_started); settings_loaded=true; }
+/* fx-shutdownL: even a scheduled writer must see no pending named-file
+ * services until migration, layout selection and settings have completed. */
 void storage_boot_services_start(struct storage *s, bool disk_log, bool paging)
-{ (void)s; (void)disk_log; (void)paging; }
+{ CHECK(s && layout_bound && settings_loaded); CHECK(disk_log==paging); services_started=true; }
 bool storage_setup_requested(void) { return setup_requested; }
 void storage_setup_media(struct storage *s, struct ata_device *d[STORAGE_DISKS])
 { CHECK(setup_requested && s->setup_mode && d[0] && !s->volumes[4].present); setup_media_calls++; }
@@ -319,6 +326,8 @@ static int verdict(const char *probe, bool ok, const char *reason)
 
 static void reset(uint32_t flags, bool firmware, bool lfb)
 {
+    host_storage=(struct storage){.ready=true};
+    migration_done=layout_bound=settings_loaded=services_started=false;
     if (firmware) flags |= CBI_F_INPUT_FORCED;
     probes_operator_mode = false;
     state = (struct drivers_state){ 0 };
@@ -343,6 +352,7 @@ static void verify(const char *expected, unsigned optional, const char *fb, cons
 {
     unsigned before = records;
     drivers_init();
+    CHECK(migration_done && layout_bound && settings_loaded && services_started);
     CHECK(records == before && !frame_count && !sequence); /* ordinary boot: klog only */
     CHECK(logs >= 5 && strstr(log_lines[0], "[init] flag "));
     bool input_log = false, ata_log = false;

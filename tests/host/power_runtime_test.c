@@ -21,7 +21,7 @@ static inline void irq_restore(uint32_t flags) { (void)flags; }
 static struct storage disk;
 static struct process desktop;
 static int sync_error, quiesce_error, off_error;
-static bool qualified, setup_active;
+static bool qualified, setup_active, stop_on_sync_error;
 static char order[32], durable[256], last[256];
 static unsigned stages, checkpoints;
 static unsigned maintenance_calls;
@@ -59,7 +59,7 @@ int storage_sync(void)
     snprintf(before_sync,sizeof(before_sync),"%s",strstr(history,"[power] preflight") ? strstr(history,"[power] preflight") : last);
     stage('S');
     if (during_sync) { int (*nested)(void)=during_sync; during_sync=0; nested_result=nested(); }
-    if (!sync_error) disk.stopped=true;
+    if (!sync_error || stop_on_sync_error) disk.stopped=true;
     return sync_error;
 }
 void net_shutdown(void) { assert(disk.stopped); stage('N'); }
@@ -179,6 +179,7 @@ static void reset(void)
     security_fixture_identity(&desktop,501,1,false,0); stages=checkpoints=0; audio_stage=false; audio_error=0;
     desktop.setup_capability=false; setup_active=false;
     power_progress=0; stopped=false; power_running=storage_flushed=false; power_requests=0;
+    storage_flush_error=0; stop_on_sync_error=false;
     during_sync=0; nested_result=0; pci_reset_result=0;
     order[0]=durable[0]=last[0]=0; sync_error=quiesce_error=0; off_error=-EIO; qualified=true;
     s5_qualified=false; s5_result=-EIO; s5_offs=s5_forced_offs=0;
@@ -811,6 +812,19 @@ int main(void)
         assert(power_syscall(action)==-EBUSY && !strcmp(order,"S") && !disk.stopped);
         assert(strstr(durable,"storage flush failed"));
         reset(); sync_error=-EIO; assert(power_syscall(action)==-EIO && !strcmp(order,"S"));
+        /* fx-shutdownL: a failed log/data barrier after irreversible storage
+         * stop must still reach reset or soft-off, including repeated off. */
+        for (unsigned fault=0;fault<2;fault++) {
+            reset(); sync_error=fault ? -EIO : -ENOENT; stop_on_sync_error=true;
+            assert(power_call(action)==(action==CIUKI_POWER_REBOOT ? POWER_RESET : -EIO));
+            assert(!strcmp(order,action==CIUKI_POWER_REBOOT ? "SNQR" : "SNQP"));
+            assert(storage_flushed && storage_flush_error==sync_error);
+            assert(strstr(history,"continuing shutdown with dirty volumes"));
+            if (action==CIUKI_POWER_OFF) {
+                assert(power_syscall(action)==-EIO && !strcmp(order,"SNQPP"));
+                assert(strstr(history,"storage=failed"));
+            }
+        }
         /* fx-reboot-busy point of no return: a restart resets anyway (hard PCI
          * reset first), a power off ends safe to turn off. */
         const int past=action==CIUKI_POWER_REBOOT ? POWER_RESET : -ENOTSUP;

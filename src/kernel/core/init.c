@@ -15,6 +15,7 @@
 #include <ciuki/biosvm.h>
 #include <ciuki/registry.h>
 #include <ciuki/storage.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/audio.h>
 #include <ciuki/net.h>
 #include <ciuki/usb.h>
@@ -240,6 +241,18 @@ void drivers_init(void)
      * layout runs first; the probe then selects what the executor admitted. */
     if (native_migrate_boot) native_migrate_boot();
     if (native_layout_boot) native_layout_boot();
+    /* fx-shutdownL: storage_init only mounts and starts the writer. No
+     * logical system-file client may open before migration AND view binding:
+     * releasing the migration hold alone left a worker race before the bind.
+     * Settings must also be loaded before the pagefile consumes their policy. */
+    struct storage *boot_storage = storage_get();
+    if (boot_storage && boot_storage->ready) {
+        if (system_settings_load) system_settings_load(&boot_storage->vfs);
+        bool probe = (g_boot.flags & CBI_F_TEST_REQUEST) &&
+            storage_probe_readonly(g_boot.test_request, g_boot.test_request_len);
+        struct storage_start_policy policy = storage_start_policy(probe, boot_storage->setup_mode);
+        storage_boot_services_start(boot_storage, policy.bootlog, policy.pagefile);
+    }
     file_clock_start(CIUKI_BUILD_EPOCH, true);
     /* fx-ota: pending update or rollback set, before any system file opens
      * (the apply restarts the machine; the rollback continues this start). */

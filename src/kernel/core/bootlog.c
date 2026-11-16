@@ -755,7 +755,12 @@ int bootlog_shutdown(void)
     stats.active = false;
     stopping = metadata_dirty = false;
     drop_drain();
-    return failed(result);
+    int error=failed(result);
+    /* EBUSY is reserved for the unchanged, still-owned sink above. An
+     * earlier VFS EBUSY is a terminal diagnostic failure once we have
+     * closed/detached: reporting it as an owner refusal would retry forever.
+     * Keep the original error in the snapshot for diagnosis. */
+    return error==-FS_EBUSY ? -FS_EIO : error;
 }
 void bootlog_snapshot(struct bootlog_stats *out)
 {

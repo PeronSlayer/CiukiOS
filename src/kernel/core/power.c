@@ -553,9 +553,12 @@ int32_t power_status_query(uint32_t address, uint32_t bytes)
 #endif
 /* fx-5: call 73 is one sequence. A concurrent request is refused with EBUSY
  * (nothing changed; the desktop retries). Completed stages are latched so a
- * repeated request resumes after them: storage once durable is not flushed
+ * repeated request resumes after them: a completed storage phase is not run
  * again, and a stopped machine goes straight to reset or soft-off. */
-static bool power_running, storage_flushed;
+static bool power_running, storage_flushed; /* storage phase completed, including a failed terminal barrier */
+static int storage_flush_error;
+static const char *storage_state(void)
+{ return storage_flushed ? storage_flush_error ? "failed" : "durable" : "pending"; }
 static uint32_t power_requests;
 /* fx-hlautorun: the component (CIUKI_POWER_COMPONENT_*) and instance that
  * refused the last REBOOT/OFF, reported in QUERY bits 8-23, so the logon
@@ -591,7 +594,16 @@ static int flush_storage(void)
     if (!s || !s->ready) return 0;
     int e = storage_sync_within && flush_budget_ms != UINT32_MAX ? storage_sync_within(flush_budget_ms) : storage_sync();
     if (e) { power_refused("flush", CIUKI_POWER_COMPONENT_STORAGE, 0, e); klog("[power] storage flush failed: %d", e); power_checkpoint(); }
-    else storage_flushed = true;
+    /* fx-shutdownL: a failed final barrier may already have stopped the
+     * writer and detached the pager. Returning to the caller strands the
+     * machine. Preserve the failure and finish device stop/reset/soft-off;
+     * FAT's dirty/error flags must not be described as a clean dismount. */
+    if (!e || s->stopped) {
+        storage_flushed = true;
+        storage_flush_error = e;
+        if (e) klog("[power] storage is stopped with error=%d; continuing shutdown with dirty volumes",e);
+        return 0;
+    }
     return e;
 }
 /* fx-reboot-busy (proc/power_end.c, weak for the harnesses without the
@@ -713,7 +725,7 @@ static int power_sequence(bool off, struct process *caller)
                 klog("[power] stage=reset after hard reset result=%d fallback=8042-triple-fault", h); power_checkpoint();
                 kernel_reboot();
             }
-            klog("[power] point of no return: storage is durable and stopped, the device stop failed (error %d); it is now safe to turn off your computer", e);
+            klog("[power] point of no return: storage is %s and stopped, the device stop failed (error %d); it is now safe to turn off your computer", storage_state(), e);
             power_progress = CIUKI_POWER_STOPPED;
             power_checkpoint(); return -ENOTSUP;
         }
@@ -764,7 +776,7 @@ static int power_sequence(bool off, struct process *caller)
 static int power_force(bool off, uint32_t pid)
 {
     klog("[power] forced %s requested by pid %u running=%u progress=%u storage=%s", off ? "power off" : "reboot",
-         pid, power_running, power_progress, storage_flushed ? "durable" : "pending");
+         pid, power_running, power_progress, storage_state());
     if (!storage_flushed) {
         uint64_t end = deadline_after_ms(POWER_FORCE_FLUSH_MS);
         int e;
@@ -1010,7 +1022,7 @@ int32_t power_syscall(uint32_t action)
     irq_restore(f);
     if (busy) { klog("[power] %s request by pid %u refused: sequence in progress", off ? "power off" : "reboot", caller->pid); return -EBUSY; }
     klog("[power] %s requested by pid %u attempt=%u progress=%u storage=%s", off ? "power off" : "reboot", caller->pid,
-         attempt, power_progress, storage_flushed ? "durable" : "pending");
+         attempt, power_progress, storage_state());
     power_refused_bits = 0;
     int e = power_sequence(off, caller);
     /* fx-reboot-busy: a refusal before the storage flush completed reopens
@@ -1019,7 +1031,7 @@ int32_t power_syscall(uint32_t action)
      * restarts from the stopped disk: the caller shows the safe-to-turn-off
      * end state. A successful reset never returns here. */
     struct storage *volumes = storage_get();
-    bool stopped = storage_flushed || (volumes && volumes->stopped);   /* a failed log flush stops storage too */
+    bool stopped = storage_flushed || (volumes && volumes->stopped);
     if (e && !stopped) {
         release_display_attempts();
         if (power_end_release)
