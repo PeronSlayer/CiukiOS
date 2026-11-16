@@ -3486,6 +3486,12 @@ static __attribute__((noinline)) int find_view_alias(const char *leaf,struct fat
     }
     return path_from_ucs2(units,n,ent->alias,sizeof(ent->alias));
 }
+/* The freestanding kernel has no strchr. */
+static bool find_pattern_wild(const char *p)
+{
+    for (; *p; p++) if (*p=='*' || *p=='?') return true;
+    return false;
+}
 static __attribute__((noinline)) int find_view(struct vfs_table *t,struct vfs_find *f,const struct nl_namespace *views,struct fat_entry *ent) {
     struct fat_volume *vol=t->vfs->volumes[f->drive];
     for (;;) {
@@ -3497,12 +3503,8 @@ static __attribute__((noinline)) int find_view(struct vfs_table *t,struct vfs_fi
         }
         if (!leaf || !target) { f->cursor=UINT32_MAX; return -FS_ENOENT; }
         f->cursor++;
-        if (f->attr_mask&(VFS_FIND_DOS|VFS_FIND_LFN)) {
-            bool wildcard=false;
-            for (const char *p=f->pattern;*p;p++)
-                if (*p=='*' || *p=='?') { wildcard=true; break; }
-            if (wildcard) continue;
-        }
+        if ((f->attr_mask&(VFS_FIND_DOS|VFS_FIND_LFN)) &&
+            find_pattern_wild(f->pattern)) continue;
         uint32_t dir=vol->type==32 ? vol->root : 0; int e=0; const char *s=target+1;
         while (*s && !e) {
             char name[FS_NAME_BYTES]; unsigned n=0;

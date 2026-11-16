@@ -738,6 +738,18 @@
     "status": "retained"
   },
   {
+    "icon": "user-desktop",
+    "label": "Desktop Web",
+    "object": "applet:desktop-web",
+    "previous": "user-desktop",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "preferences-desktop-wallpaper",
     "label": "Display",
     "object": "applet:display",
@@ -750,8 +762,32 @@
     "status": "retained"
   },
   {
+    "icon": "applications-graphics",
+    "label": "Visual Effects",
+    "object": "applet:effects",
+    "previous": "applications-graphics",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "preferences-desktop-font",
+    "label": "Fonts",
+    "object": "applet:fonts",
+    "previous": "preferences-desktop-font",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "internet-web-browser",
-    "label": "Internet",
+    "label": "Internet Options",
     "object": "applet:internet",
     "previous": "internet-web-browser",
     "previous_derived_sizes": [
@@ -811,7 +847,7 @@
   },
   {
     "icon": "preferences-desktop-multimedia",
-    "label": "Multimedia",
+    "label": "Sounds and Audio Devices",
     "object": "applet:multimedia",
     "previous": "preferences-desktop-multimedia",
     "previous_derived_sizes": [
@@ -847,9 +883,21 @@
   },
   {
     "icon": "system-shutdown",
-    "label": "Power",
+    "label": "Power Management",
     "object": "applet:power",
     "previous": "system-shutdown",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "printer",
+    "label": "Printers",
+    "object": "applet:printers",
+    "previous": "printer",
     "previous_derived_sizes": [
       48
     ],
@@ -883,7 +931,7 @@
   },
   {
     "icon": "audio-card",
-    "label": "Sounds and Audio",
+    "label": "System Sounds",
     "object": "applet:sounds",
     "previous": "audio-card",
     "previous_derived_sizes": [
@@ -932,6 +980,18 @@
     "label": "Telephony",
     "object": "applet:telephony",
     "previous": "x-office-address-book",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "preferences-desktop-theme",
+    "label": "Desktop Themes",
+    "object": "applet:themes",
+    "previous": "preferences-desktop-theme",
     "previous_derived_sizes": [
       48
     ],
@@ -1546,6 +1606,17 @@
     "status": "retained"
   },
   {
+    "icon": "applications-graphics",
+    "object": "apps/desktop/settings_catalog.h:applications-graphics",
+    "previous": "applications-graphics",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "audio-card",
     "object": "apps/desktop/settings_catalog.h:audio-card",
     "previous": "audio-card",
@@ -1676,6 +1747,17 @@
     "status": "retained"
   },
   {
+    "icon": "preferences-desktop-font",
+    "object": "apps/desktop/settings_catalog.h:preferences-desktop-font",
+    "previous": "preferences-desktop-font",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "preferences-desktop-locale",
     "object": "apps/desktop/settings_catalog.h:preferences-desktop-locale",
     "previous": "preferences-desktop-locale",
@@ -1742,6 +1824,17 @@
     "status": "retained"
   },
   {
+    "icon": "printer",
+    "object": "apps/desktop/settings_catalog.h:printer",
+    "previous": "printer",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "system-installer",
     "object": "apps/desktop/settings_catalog.h:system-installer",
     "previous": "system-installer",
@@ -1767,6 +1860,17 @@
     "icon": "system-users",
     "object": "apps/desktop/settings_catalog.h:system-users",
     "previous": "system-users",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "user-desktop",
+    "object": "apps/desktop/settings_catalog.h:user-desktop",
+    "previous": "user-desktop",
     "previous_derived_sizes": [
       48
     ],

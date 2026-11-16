@@ -3,6 +3,7 @@
 #define main storage_fixture_main
 #include "storage_test.c"
 #undef main
+#include "../../../src/kernel/fs/native_layout.h"
 static unsigned races;
 static void irq_loss_reads(const char *path)
 {
@@ -115,6 +116,23 @@ static void metadata_commands(const char *path) {
     assert(!cache_init(&cache,131072));
     assert(!fat_prepare_removable(&vol,&cache,block(),0,block()->capacity));
     vol.preparing=false; vfs_init(&v); assert(!vfs_attach(&v,4,&vol)); assert(!vfs_table_init(&v,&table,4));
+    /* fx-nativelayout-l2 defers recovery-journal discovery on removable
+     * mounts. It deliberately forbids read-ahead to keep each probe turn
+     * within three sectors. Qualify that mount phase separately, then
+     * discard its cached sectors so the listing remains a cold workload. */
+    assert(vol.layout_probe_pending && !vol.layout_checked);
+    unsigned probe_before=m.read_commands;
+    int probe;
+    do {
+        unsigned turn_before=m.read_commands;
+        probe=fat_layout_probe_step(&vol,3);
+        assert(probe>=0 && m.read_commands-turn_before<=3);
+    } while (!probe);
+    unsigned probe_commands=m.read_commands-probe_before;
+    assert(probe==1 && vol.layout_checked && !vol.layout_probe_pending && !vol.layout_recovery);
+    assert(probe_commands==13); /* 192 LFN/SFN slots and the end marker. */
+    printf("F1-78 mount probe: READ(10) commands=%u, at most 3 per turn\n",probe_commands);
+    cache_invalidate(&cache,block(),false);
     m.read_commands=0; unsigned before=m.read_commands,entries=0;
     struct vfs_find find; struct fat_entry entry;
     int e=vfs_find_first(&table,"E:/*",0,&find,&entry);

@@ -110,7 +110,8 @@ int main(int argc, char **argv)
     assert(polls == before && du_next_deadline(&u) == UINT64_MAX);
     for (int tab = 1; tab < CP_DISPLAY_TABS; tab++) {
         struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
-        u.event(&u, &(struct du_event){.type=DU_EV_SELECT,.id=CP_DISPLAY_TABS_ID,.index=tab}, u.user);
+        if(tab>=4) cp_open(&a,tab==CP_EFFECTS ? CP_VISUAL_EFFECTS : tab==CP_THEMES ? CP_DESKTOP_THEMES : CP_DESKTOP_WEB);
+        else u.event(&u, &(struct du_event){.type=DU_EV_SELECT,.id=CP_DISPLAY_TABS_ID,.index=tab}, u.user);
         du_render(&u); clock_gettime(CLOCK_MONOTONIC, &t1);
         assert(a.display_tab == tab && cancels == 1);
         assert((t1.tv_sec-t0.tv_sec)*1000000000ll+t1.tv_nsec-t0.tv_nsec < 100000000ll);

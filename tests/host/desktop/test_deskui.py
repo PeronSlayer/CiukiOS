@@ -39,6 +39,7 @@ TOOLKIT = ["apps/libdeskui/draw.c", "apps/libdeskui/widgets.c", "apps/libdeskui/
 # the four dialog-places-goldens.json frames cover mounted media and Save.
 # fx-w98ui (2026-11-15): input, menu, message, popup, progress, view0 and view2 re-pinned after review for the
 # design-language list gutter (plain-text rows start under the column caption, no empty icon slot).
+# fx-cpia2: view0/view1/view2 reviewed; tree selection stays inside its column.
 TOOLKIT_FRAMES = {
     'deskui-input.xrgb': '833d4dbf7f61a84da24006e5bb644f203f63186de8553ac95539be5aa15d1f81',
     'deskui-menu.xrgb': 'b3cb2e3686ac688a699a0e95bd33936d545c0f0d0b7c29de95727161ccd104f4',
@@ -46,9 +47,9 @@ TOOLKIT_FRAMES = {
     'deskui-open.xrgb': 'f61f579f436666299669297bff40d933716f316fc9a0e04c2acc2aeee214caae',
     'deskui-popup.xrgb': 'dc2bad25cc14e3a8191eff607178b315ff63f76b5352d4a0f84b2e8682d72e90',
     'deskui-progress.xrgb': '05051fda30a7244bd4df8c569daccb75a811e2b783caa6046d4edc4f5b23ee10',
-    'deskui-view0.xrgb': 'f9f97342914d1a1652e937a6887561bb4e410261d19fe478d4a3379def15b232',
-    'deskui-view1.xrgb': '26cc77326b0cc117215cd2389e275852a86b5a4a34109881bb8bb99e5e05758b',
-    'deskui-view2.xrgb': 'f61c16b04aac94a38300e7f84e569ecb439907964b39b608fe2f5ed21ed10e4e',
+    'deskui-view0.xrgb': 'eacd8f580afbe0d87d3d87488408dd4415b12c4a0e3326e6527b75cca0d8a6a6',
+    'deskui-view1.xrgb': '0a1d3ad9448c53833d912f209452c054b06d0083d76724de1793106d1731b82e',
+    'deskui-view2.xrgb': '6bc256e43381e3175dbd6eb7db7adc7f6249dbcd3e11b527604ac1abec8d0a67',
 }
 # G15 help widget frames.
 HELP_TOOLKIT_FRAMES = {

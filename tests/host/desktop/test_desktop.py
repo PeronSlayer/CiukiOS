@@ -480,6 +480,10 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("PASS control display", result.stdout)
             names = sorted(p.stem for p in renders.glob("*.xrgb"))
             self.assertEqual(names, ["control-display-fill", "control-display-fit", "control-display-migrated-fill", "control-home", "control-keyboard", "control-mouse", "control-mouse-pointers", "control-taskbar"])
+            # Retain every frame before a pin mismatch stops the comparison.
+            for name in names:
+                width, height = map(int, (renders / f"{name}.size").read_text().split())
+                capture(f"positions-{name}",(renders / f"{name}.xrgb").read_bytes(),width,height)
             for name in names:
                 width, height = map(int, (renders / f"{name}.size").read_text().split())
                 # Own namespace: test_devices pins control-keyboard in its initial state,
@@ -518,6 +522,9 @@ class DesktopTests(unittest.TestCase):
                                     check=False, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn("PASS control display modes", result.stdout)
+            for raw in renders.glob("*.xrgb"):
+                width,height=map(int,raw.with_suffix(".size").read_text().split())
+                capture(raw.stem,raw.read_bytes(),width,height)
             for raw in renders.glob("*.xrgb"):
                 width,height=map(int,raw.with_suffix(".size").read_text().split())
                 control_frame(self,raw.stem,raw.read_bytes(),width,height)

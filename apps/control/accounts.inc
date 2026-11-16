@@ -138,7 +138,7 @@ static void accounts_build(struct cp_app *a)
     int line=accounts_line(), y=8, width=CP_WIDTH-16;
     add(a,DU_LABEL,UA_HEAD,8,y,width,line,v->self_admin ? _("Pick an account to change:") : _("Your account:"));
     y+=line+4;
-    struct du_widget *w=add(a,DU_LISTVIEW,UA_LIST,8,y,width,7*DU_ROW+4,"");
+    struct du_widget *w=add(a,DU_LISTVIEW,UA_LIST,8,y,width,6*DU_ROW+4,"");
     w->view=DU_DETAILS; w->items=a->account_items; w->count=a->account_count; w->column_count=3;
     w->inactive_selection=1;
     for(unsigned i=0;i<a->account_count;i++)if(a->account_items[i].selected)w->active=i;
@@ -196,6 +196,7 @@ static void accounts_build(struct cp_app *a)
             t && (t->uid==CPA_UID_RECOVERY || t->uid==CPA_UID_GUEST) ? _("The built-in CiukiAdministrator and Guest accounts keep their name and type.") : "";
         snprintf(a->account_note,sizeof(a->account_note),"%s",why);
     }
+    /* Keep the full four-line service notice above the common breadcrumb. */
     add(a,DU_LABEL,UA_NOTE,8,y,width,4*line,a->account_note);
     /* The common footer provides Close and the Control Panel navigation. */
 }

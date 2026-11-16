@@ -42,6 +42,43 @@ static void frame(const char *name)
     char path[1024]; snprintf(path, sizeof(path), "%s/deskui-%s.xrgb", out, name);
     FILE *f = fopen(path, "wb"); assert(f); assert(fwrite(pixels, 4, W * H, f) == W * H); fclose(f);
 }
+static void test_tiles(void)
+{
+    struct du_ui *ui=calloc(1,sizeof(*ui));assert(ui);du_init(ui,pixels,W,H);
+    ui->event=handler;ui->focused_window=1;
+    struct du_item rows[8]={0};for(unsigned k=0;k<8;k++) {
+        rows[k].text[0]="Topic";rows[k].text[1]="One topic per applet.";
+    }
+    struct du_widget *w=du_add(ui,DU_LISTVIEW,99,(struct du_rect){8,8,300,180},"");
+    w->view=DU_TILES;w->items=rows;w->count=8;
+    int width,height;assert(!du_list_cell(w,&width,&height) && width==280 && height==48);
+    assert(du_list_hit(w,16,20)==0 && du_list_hit(w,160,70)==1);
+    du_focus(ui,99);
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=DU_KEY_END,.value=1};du_input(ui,&e);
+    assert(w->active==7 && w->scroll>0);
+    du_list_ensure(w,7);du_render(ui);
+    struct du_rect row=du_list_row(w,7),label=du_list_label(w,7);
+    assert(row.w>0 && label.x==row.x+40 && label.w==row.w-44);
+    assert(du_list_hit(w,row.x+8,row.y+8)==7);
+    e.code=DU_KEY_ENTER;du_input(ui,&e);assert(last()->type==DU_EV_OPEN && last()->index==7);
+    uint32_t *wide=calloc(800*H,sizeof(*wide));assert(wide);
+    du_resize(ui,wide,800,H);w=du_get(ui,99);w->box.w=620;w->scroll=0;w->active=0;
+    assert(!du_list_cell(w,&width,&height) && width==300 && height==48);
+    struct du_rect first=du_list_row(w,0),second=du_list_row(w,1),third=du_list_row(w,2);
+    assert(second.x==first.x+width && second.y==first.y && third.x==first.x && third.y==first.y+height);
+    assert(du_list_hit(w,second.x+8,second.y+8)==1);
+    e.code=DU_KEY_DOWN;du_input(ui,&e);assert(w->active==2);
+    e.code=DU_KEY_RIGHT;du_input(ui,&e);assert(w->active==3);
+    e.code=DU_KEY_END;du_input(ui,&e);assert(w->active==7 && w->scroll>0);
+    du_list_ensure(w,7);row=du_list_row(w,7);
+    assert(du_list_hit(w,row.x+8,row.y+8)==7);du_render(ui);
+    /* A long translated name must collapse the grid before it is clipped. */
+    rows[0].text[0]="A long applet caption that requires the whole pane";
+    w->scroll=0;
+    assert(!du_list_cell(w,&width,&height) && width==600);
+    assert(du_list_row(w,1).x==du_list_row(w,0).x);
+    du_release(ui);free(wide);free(ui);
+}
 static int lister(void *ctx, const char *path, struct du_file_entry *e, unsigned cap, unsigned *n)
 {
     (void)ctx; (void)cap;
@@ -463,6 +500,7 @@ int main(int argc, char **argv)
     du_dialog_close(&u); free(large);
     test_wheel();
     test_list_find();
+    test_tiles();
     free(pixels);
     rt_client_tests();
     puts("PASS deskui: geometry, hit-testing, edit/clipboard/UTF-8, list/tree/scroll/columns, focus/release, menus/accelerators/mnemonics, dialogs, timers, frames");

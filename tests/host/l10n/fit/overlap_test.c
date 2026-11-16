@@ -2,6 +2,7 @@
  * Absolute layout audit shared by every instrumented host render. */
 #include "../../../../apps/libdeskui/deskui.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 void ciuki_text_audit(const char *, const char *, size_t, int, int, int, int, int, int, int, int);
@@ -49,6 +50,16 @@ void ciuki_layout_audit(const struct du_widget *widgets, unsigned count, struct 
                 } while(s);
                 if(width>w->box.w) issue("layout:label",w,0,width,w->box.w);
                 if(lines>1 && lines*line>w->box.h) issue("layout:lines",w,0,lines*line,w->box.h);
+            }
+        }
+        if(w->kind==DU_LISTVIEW && w->view==DU_TILES && w->items) {
+            for(unsigned row=0;row<w->count;row++) {
+                int tile_width,tile_height;
+                if(du_list_cell(w,&tile_width,&tile_height))abort();
+                for(unsigned col=0;col<2;col++) {
+                    int need=w->items[row].text[col] ? du_text_width(w->items[row].text[col]) : 0;
+                    if(need>tile_width-44)issue("layout:tile-caption",w,(int)row,need,tile_width-44);
+                }
             }
         }
         if(w->kind==DU_LISTVIEW && w->view==DU_DETAILS && w->items) {

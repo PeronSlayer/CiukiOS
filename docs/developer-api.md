@@ -12657,7 +12657,13 @@ enum du_view { DU_DETAILS, DU_ICONS, DU_LIST, DU_SMALL
 FM-1: Small Icons, row-major 16 px
 
 ```c
-, DU_THUMBS };
+, DU_THUMBS, DU_TILES
+```
+
+one icon and two single-line captions per row
+
+```c
+};
 
 #define DU_LIST_SINGLE_CLICK 1u
 ```

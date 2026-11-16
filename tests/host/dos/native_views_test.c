@@ -41,6 +41,15 @@
 #define fstrlen strlen
 #define fmemcpy memcpy
 #define fstrcpy strcpy
+/* K2043's REPE CMPSB stops at the first unequal byte. Unlike the libc
+ * interceptor's bulk span check, that also models a short path literal
+ * differing at its NUL before a longer configured view's source_bytes. */
+static int fmemcmp(const void *left,const void *right,size_t n)
+{
+    const unsigned char *a=left,*b=right;
+    for (size_t i=0;i<n;i++) if (a[i]!=b[i]) return (int)a[i]-(int)b[i];
+    return 0;
+}
 struct ciuki_view { struct ciuki_view *next; UWORD source_bytes; char data[1]; };
 UBYTE CiukiRealMode;
 struct dirent { char dir_name[11]; UBYTE dir_attrib; uint32_t cluster; };

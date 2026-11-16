@@ -261,7 +261,7 @@ struct du_icon_position {
     int x;
     int y;
 };
-enum du_view { DU_DETAILS, DU_ICONS, DU_LIST, DU_SMALL /* FM-1: Small Icons, row-major 16 px */, DU_THUMBS };
+enum du_view { DU_DETAILS, DU_ICONS, DU_LIST, DU_SMALL /* FM-1: Small Icons, row-major 16 px */, DU_THUMBS, DU_TILES /* one icon and two single-line captions per row */ };
 
 #define DU_LIST_SINGLE_CLICK 1u  /* open on release; modified clicks select */
 #define DU_LIST_SCROLL_COLUMNS 2u /* pixel horizontal scrolling in Details */

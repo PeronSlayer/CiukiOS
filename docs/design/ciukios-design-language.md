@@ -51,7 +51,7 @@ the `desk_theme` fields and their `DU_*` macros.
 | Content | `window` (`DU_WINDOW`) | `#ffffff` | Fields, lists, trees, documents. |
 | Ink | `ink` (`DU_INK`) | `#101a24` | All text on face and content. |
 | Secondary ink | `gray` (`DU_GRAY`) | `#526475` | Disabled text, empty-state messages. |
-| Selection | `select` / `select_ink` | `#245780` / `#ffffff` | Selected list row, menu highlight. |
+| Selection | `select` / `select_ink` | `#245780` / `#ffffff` | Selected list row, menu highlight; `select` also colours navigation links. |
 | Accent | `accent` (`DU_ACCENT`) | `#a96f24` | Check marks, radio dots, selected-tab marker, sorted column. |
 | Focus | `focus` | `#37658d` | Keyboard focus ring. |
 | Hover | `hover` | `#e3eef8` | Hot item under the pointer. |
@@ -166,11 +166,19 @@ left to right), Help last. A message box centres its buttons.
 5. The command row: "Control Panel" (back to the folder) at the left; OK,
    Cancel, Apply (or Close for pages that apply at once) at the right.
 
-**Control Panel home:** a category tree on the left (as wide as its longest
-name, 182-240 px); on the right a header band with the category name
-(`DU_HEADER`), then the applets as large icons with two-line captions; the
-status bar counts the objects. A one-line description of the category under
-the band is the next step (wording owned by lane fx-cpfunc).
+**Control Panel home:** a category tree on the left, measured from its longest
+translated name; on the right a header band (`DU_HEADER`), Search field, two
+category task links in a Tasks group and the applet list. Task links use
+left-aligned text in the theme selection colour with a 16 px Tango arrow, hover
+underlining and the scheme's keyboard focus ring or rectangle. Each 48 px tile
+has a Tango 32 px icon, an applet name and one line of descriptive text. The list scrolls vertically;
+it uses multiple columns when the longest translated captions fit, reserving
+scrollbar space before choosing the column count. The tree leaves trailing
+space beyond its longest caption, including its selection rectangle;
+names and descriptions must fit at the minimum window size in both languages.
+Search covers all categories and both languages. A breadcrumb above the
+command row identifies the category and applet; Back restores the browser.
+The taxonomy and source inventory are in `control-panel-taxonomy.md`.
 
 ## 10. Lists, trees and tables
 

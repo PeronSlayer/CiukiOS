@@ -85,7 +85,7 @@ int main(int argc, char **argv)
     assert(!cp_attach(&app, &ui, cp_page_index("access")));
     assert(app.page == CP_ACCESS);
     /* The applet is listed under Input in the Control Panel. */
-    unsigned listed = 0; for (unsigned k = 0; k < CP_APPLETS; k++) listed += cp_applets[k].page == CP_ACCESS && cp_applets[k].category == CP_CAT_INPUT;
+    unsigned listed = 0; for (unsigned k = 0; k < CP_APPLETS; k++) listed += cp_applets[k].page == CP_ACCESS && cp_applets[k].category == CP_CAT_ACCESS;
     assert(listed == 1);
     main_tabs();
     assert(count_kind(DU_CHECKBOX) == 3 && count_kind(DU_BUTTON) >= 5);

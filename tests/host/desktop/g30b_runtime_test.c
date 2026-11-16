@@ -14,24 +14,49 @@ struct ciuki_boot_info g_boot;
 static struct vfs settings_volume;
 static const char *settings_perf, *settings_hw;
 static int settings_fd, settings_tables, settings_fail, settings_legacy;
+static int settings_native;
+static unsigned settings_markers, settings_performance, settings_hardware, settings_fallback, settings_trial;
 void klog(const char *format, ...) { (void)format; }
 #include "../../../src/kernel/core/loader_progress.inc"
 int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
-{ assert(v == &settings_volume && drive == 2 && !settings_tables); memset(t,0,sizeof(*t)); settings_tables++; return 0; }
-void vfs_table_destroy(struct vfs_table *t) { (void)t; assert(settings_tables == 1 && !settings_fd); settings_tables--; }
+{
+    assert(v == &settings_volume && drive == 2 && !settings_tables);
+    memset(t,0,sizeof(*t)); settings_tables++;
+    settings_markers=settings_performance=settings_hardware=settings_fallback=settings_trial=0;
+    return 0;
+}
+void vfs_table_destroy(struct vfs_table *t)
+{
+    (void)t; assert(settings_tables == 1 && !settings_fd);
+    unsigned fallback=settings_legacy || !settings_hw;
+    assert(settings_markers>=1 && settings_markers<=2+fallback && settings_performance==1 &&
+        settings_hardware==1 && settings_fallback==fallback && settings_trial==1);
+    settings_tables--;
+}
 int vfs_open(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share share, uint8_t attr)
 {
-    (void)t; (void)share; (void)attr; assert(flags == VFS_READ && !settings_fd);
-    if (!strcmp(path, "C:\\SYSTEM\\UPDATE\\NATIVE.LAY")) return -FS_ENOENT;
-    if (!strcmp(path, "C:\\SYSTEM\\SETTINGS\\performance.cfg")) { if (!settings_perf) return -FS_ENOENT; settings_fd = 3; }
-    else if (!strcmp(path, "C:\\SYSTEM\\HWPROF.CFG")) { if (!settings_hw || settings_legacy) return -FS_ENOENT; settings_fd = 4; }
-    else if (!strcmp(path, "C:\\SYSTEM\\SETTINGS\\trial.cfg")) return -FS_ENOENT;   /* fx-ota ssh: no trial configuration here */
-    else { assert(!strcmp(path, "C:\\SYSTEM\\SETTINGS\\hwprofiles.cfg")); if (!settings_hw) return -FS_ENOENT; settings_fd = 4; }
+    (void)t; assert(settings_tables == 1 && flags == VFS_READ && share == VFS_DENY_NONE && !attr && !settings_fd);
+    if (!strcmp(path, "C:\\SYSTEM\\UPDATE\\NATIVE.LAY")) {
+        settings_markers++;
+        if (!settings_native) return -FS_ENOENT;
+        settings_fd=5; /* presence query only; always closed before file I/O */
+    } else if (!strcmp(path, "C:\\SYSTEM\\HWPROF.CFG")) {
+        settings_hardware++;
+        if (!settings_hw || settings_legacy) return -FS_ENOENT;
+        settings_fd=4;
+    } else {
+        const char *folder=settings_native ? "C:\\CIUKIOS\\SYSTEM\\SETTINGS\\" : "C:\\SYSTEM\\SETTINGS\\";
+        size_t n=strlen(folder); assert(!strncmp(path,folder,n));
+        const char *leaf=path+n;
+        if (!strcmp(leaf,"performance.cfg")) { settings_performance++; if (!settings_perf) return -FS_ENOENT; settings_fd=3; }
+        else if (!strcmp(leaf,"trial.cfg")) { settings_trial++; return -FS_ENOENT; }
+        else { assert(!strcmp(leaf,"hwprofiles.cfg")); settings_fallback++; if (!settings_hw) return -FS_ENOENT; settings_fd=4; }
+    }
     return settings_fd;
 }
 int vfs_read(struct vfs_table *t, int fd, void *out, size_t cap, size_t *n)
 {
-    (void)t; assert(fd == settings_fd); if (settings_fail) return -FS_EIO;
+    (void)t; assert(fd == settings_fd && fd != 5); if (settings_fail) return -FS_EIO;
     const char *source = fd == 3 ? settings_perf : settings_hw;
     *n = strlen(source); if (*n > cap) *n = cap; memcpy(out, source, *n); return 0;
 }
@@ -78,23 +103,27 @@ static void boot_settings(void)
 static void settings_io(void)
 {
     settings_volume.volumes[2] = (void *)1;
-    settings_perf = "version=1\nrole=2\nread_ahead=0\ngraphics=0\nvm=2\n";
-    hp_init(&profiles); assert(!hp_copy(&profiles, 0, "Docked"));
-    struct ciuki_device_record nic = {.id=0x10058, .class_id=CIUKI_DEVICE_NETWORK, .state=CIUKI_DEVICE_READY};
-    struct dc_result r; assert(!hp_apply(&profiles, 1, &nic, DC_DISABLE, NULL, &r));
-    assert(hp_save(&profiles, text, sizeof(text)) > 0); settings_hw = text;
-    system_profile_select(1); system_settings_load(&settings_volume);
-    assert(system_performance()->role == 2 && !system_performance()->read_ahead && system_performance()->vm == 2);
-    assert(!system_device_allowed(nic.id, "e100") && !settings_fd && !settings_tables);
-    settings_legacy = 1; system_hw_parse("", 0, 0); system_settings_load(&settings_volume);
-    assert(!system_device_allowed(nic.id, "e100") && !settings_fd && !settings_tables);
-    system_boot_hw_copy(text, strlen(text), 1); settings_fail = 1;
-    system_settings_load(&settings_volume); /* read error retains the loader's exact boot policy */
-    assert(!system_device_allowed(nic.id, "e100") && system_performance()->graphics == 1 && !settings_fd && !settings_tables);
-    settings_fail = 0; settings_perf = "version=1\nvm=9\n"; system_settings_load(&settings_volume);
-    assert(system_performance()->vm == 0 && !settings_fd && !settings_tables);
-    system_settings_load(NULL); assert(!settings_fd && !settings_tables);
-    puts("PASS G30B settings VFS: canonical/legacy paths, exact boot choice, invalid/read-error defaults and balanced cleanup");
+    for (settings_native=0;settings_native<2;settings_native++) {
+        settings_legacy=settings_fail=0;
+        settings_perf = "version=1\nrole=2\nread_ahead=0\ngraphics=0\nvm=2\n";
+        hp_init(&profiles); assert(!hp_copy(&profiles, 0, "Docked"));
+        struct ciuki_device_record nic = {.id=0x10058, .class_id=CIUKI_DEVICE_NETWORK, .state=CIUKI_DEVICE_READY};
+        struct dc_result r; assert(!hp_apply(&profiles, 1, &nic, DC_DISABLE, NULL, &r));
+        assert(hp_save(&profiles, text, sizeof(text)) > 0); settings_hw = text;
+        system_profile_select(1); system_settings_load(&settings_volume);
+        assert(system_performance()->role == 2 && !system_performance()->read_ahead && system_performance()->vm == 2);
+        assert(!system_device_allowed(nic.id, "e100") && !settings_fd && !settings_tables);
+        settings_legacy = 1; system_hw_parse("", 0, 0); system_settings_load(&settings_volume);
+        assert(!system_device_allowed(nic.id, "e100") && !settings_fd && !settings_tables);
+        system_boot_hw_copy(text, strlen(text), 1); settings_fail = 1;
+        system_settings_load(&settings_volume); /* read error retains the loader's exact boot policy */
+        assert(!system_device_allowed(nic.id, "e100") && system_performance()->graphics == 1 && !settings_fd && !settings_tables);
+        settings_fail = 0; settings_perf = "version=1\nvm=9\n"; system_settings_load(&settings_volume);
+        assert(system_performance()->vm == 0 && !settings_fd && !settings_tables);
+        system_settings_load(NULL); assert(!settings_fd && !settings_tables);
+    }
+    settings_native=0;
+    puts("PASS G30B settings VFS: both layouts, bounded marker queries, exact file paths/counts, exact boot choice, invalid/read-error defaults and balanced cleanup");
 }
 static void early_handoff(void)
 {

@@ -214,3 +214,34 @@ and Resource Kit `wrkc10_7.htm` describe matching and legacy aliases, but do
 not decide CiukiOS's synthetic-view policy. The local scan preserves the
 merged runtime policy; no expected entry was removed from the regression.
 The lead's policy decision is pending.
+
+
+## Second merge resolution
+
+The final lead note limits this continuation to the eight conflicted files and
+focused host checks. Preserve the base's `find_pattern_wild` helper: its scan
+recognizes `*` and `?` without importing unavailable `strchr` into the freestanding
+kernel. This leaves DOS/LFN view policy to the separate `fx-viewpolicy` lane.
+Microsoft [FindFirstFileA](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstfilea)
+and Resource Kit `wrkc10_7.htm`, lines 57–96 (read-only original), describe wildcard
+searches and physical short aliases; neither decides synthetic-view visibility.
+
+Keep the stricter fixture checks on both merged sides: non-null/non-invalid
+handles and positive open counts ([CloseHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-closehandle));
+exact per-Apply sound reload and settings broadcast increments
+([WM_SETTINGCHANGE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange)).
+Keep the expanded G30B native/legacy marker and fallback assertions. The three
+localization conflicts contain identical machine literals; retain the more
+specific filesystem/binary annotations. Re-render conflicting Control Panel
+pins against the combined code and inspect changed frames before selecting pins.
+
+
+Focused verification: 14 tests, five pass and nine return fatal LSan/ptrace errors
+after C assertions/PASS output. Canonical freestanding VFS and native shell/
+Control Panel units compile; diskmaint links. All 29 conflicting frames were
+rendered and visually inspected; 23 match the base, while six certificate/
+Content Advisor frames combine its taxonomy footer with retained list alignment.
+All 36 conflicting/related captured pins match the resolved JSON. The focused DOS
+file-API regression retains the existing `layoutfind_test.inc:63` failure; this
+belongs to `fx-viewpolicy` and its expectation was not changed. Exact commands
+and result distinctions are in `build/codex/fx-suitefix2-report.md`.

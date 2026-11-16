@@ -9,10 +9,24 @@
 #define CELL_W 76
 #define CELL_H 68
 #define THUMB_CELL 96
-static int grid(enum du_view v) { return v == DU_ICONS || v == DU_THUMBS; }
+#define SB (desk_appearance_active ? desk_metric(AP_SCROLLBAR,16) : 16)
+static int grid(enum du_view v) { return v == DU_ICONS || v == DU_THUMBS || v == DU_TILES; }
 static size_t wrap_line(int font, const char *s, int room);
 static int cell_w(const struct du_widget *w)
 {
+    if (w->view==DU_TILES) {
+        /* Reserve the scrollbar before choosing columns: adding it must not
+         * squeeze a translated caption or change the grid's column count. */
+        int available=w->box.w-4-SB, need=240;
+        if (available<4) available=4;
+        for (unsigned i=0;i<w->count;i++) for (unsigned col=0;col<2;col++) {
+            const char *text=w->items[i].text[col];
+            int width=text ? du_text_width(text)+44 : 0;
+            if (width>need) need=width;
+        }
+        int cols=available/need;
+        return cols>1 ? available/cols : available;
+    }
     if (w->view==DU_THUMBS) return THUMB_CELL;
     int width=CELL_W;
     /* Opt-in folder grids reserve two complete caption lines, including
@@ -34,8 +48,7 @@ static int cell_w(const struct du_widget *w)
     }
     return width;
 }
-static int cell_h(const struct du_widget *w) { return w->view == DU_THUMBS ? THUMB_CELL : CELL_H; }
-#define SB (desk_appearance_active ? desk_metric(AP_SCROLLBAR,16) : 16)
+static int cell_h(const struct du_widget *w) { return w->view == DU_TILES ? 48 : w->view == DU_THUMBS ? THUMB_CELL : CELL_H; }
 
 struct layout {
     struct du_rect body, area, header;
@@ -348,8 +361,14 @@ static struct du_rect label_rect(const struct du_widget *w, const struct layout 
     int tw = du_text_width(name);
     if (w->kind == DU_TREE) {
         int x = tree_x(w, l, w->items[i].depth) + 8 + 16 + 3;
-        return (struct du_rect){x - 2, r.y + 1, tw + 4, DU_ROW - 2};
+        int room=l->area.x+l->area.w-x;
+        int width=tw+4;
+        if (width>room) width=room;
+        if (width<0) width=0;
+        return (struct du_rect){x - 2, r.y + 1, width, DU_ROW - 2};
     }
+    if (w->view==DU_TILES)
+        return (struct du_rect){r.x+40,r.y+4,r.w-44,r.h-8};
     if (grid(w->view)) {
         char lines[DU_LABEL_LINES][64]; unsigned n = wrap(name, lines, cell_w(w), label_full(w, i));
         int lw = du_text_width(lines[0]); for (unsigned k = 1; k < n; k++) if (du_text_width(lines[k]) > lw) lw = du_text_width(lines[k]);
@@ -372,6 +391,7 @@ struct du_rect du_list_label(const struct du_widget *w, unsigned index)
 static struct du_rect select_bounds(const struct du_widget *w, const struct layout *l, unsigned i)
 {
     struct du_rect r = cell(w, l, i), lab = label_rect(w, l, i);
+    if (w->view==DU_TILES) return r;
     if (w->kind != DU_TREE && grid(w->view)) {
         int size = w->view == DU_THUMBS ? 64 : 32;
         struct du_rect icon = {r.x + (cell_w(w) - size) / 2, r.y + 4, size, size};
@@ -412,6 +432,7 @@ int du_list_hit(const struct du_widget *w, int x, int y)
         if (r.y > l.area.y + l.area.h || r.x > l.area.x + l.area.w) continue;
         if (!du_contains(r, x, y)) continue;
         if (w->kind == DU_TREE) return x >= tree_x(w, &l, w->items[i].depth) + 6 ? (int)i : -1;
+        if (w->view==DU_TILES) return (int)i;
         if (grid(w->view)) {
             int size = w->view == DU_THUMBS ? 64 : 32;
             struct du_rect icon = {r.x + (cell_w(w) - size) / 2, r.y + 4, size, size};
@@ -591,6 +612,16 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
         int drop = w->drop_hot == (int)i + 1, lit = drop || (sel && focused && window);
         enum du_icon_mode mode = it->ghost && !drop ? DU_ICON_GHOST : lit ? DU_ICON_SELECTED : DU_ICON_NORMAL;
         const char *name = it->text[0] ? it->text[0] : "";
+        if (w->view==DU_TILES) {
+            if(lit) du_fill(c,r,DU_SELECT);
+            else if(sel && w->inactive_selection) du_fill(c,r,DU_FACE);
+            int size=it->icon32 ? 32 : 16;
+            du_icon_blit(c,r.x+4,r.y+(r.h-size)/2,it->icon32 ? it->icon32 : it->icon16,size,mode);
+            du_text_fit(c,r.x+40,r.y+5,r.w-44,name,lit ? DU_SELECT_INK : base_ink);
+            if(it->text[1]) du_text_fit(c,r.x+40,r.y+24,r.w-44,it->text[1],lit ? DU_SELECT_INK : DU_GRAY);
+            if(act && focused && window) du_dotted(c,r);
+            continue;
+        }
         if (grid(w->view)) {
             const uint32_t *preview = w->view == DU_THUMBS && w->previews ? w->previews[i] : NULL;
             int size = preview ? 64 : it->icon32 ? 32 : 16;
