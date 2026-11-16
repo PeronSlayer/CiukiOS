@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """Compilation views of pristine X.Org sources for the DDX ports.
 
-Shared by every lane. upstream/ trees under third_party are never edited:
+Shared by every lane. Imported files under third_party are never edited:
 a view is the upstream text with every #include directive turned into a
-comment on its line (I1: the X server headers do not exist in CiukiOS; the
-including unit includes xddx/include/xserver.h and the views in dependency
+comment on its line (I1: the firmware profile supplies the server vocabulary;
+the including unit includes xddx/include/xserver.h and the views in dependency
 order), with the listed replacements (each must match exactly once) and a
 #line directive naming the upstream file.
 
 Run directly, this module writes or checks (--check) the views of the X
 server parts the layer itself owns in xddx/gen/: the vendored headers of
-third_party/xorg-server-headers and the VBE module of
-third_party/xorg-server-1.7.7-vbe (PATCHES.md in those directories).
-A driver lane calls render()/verify()/write() from its own generate.py.
+third_party/xorg-server-headers (PATCHES.md), plus defmodes.inc from its
+vesamodes/extramodes following upstream modeline2c.awk. verify(tree) accepts
+both flat and upstream/ inventories, so driver generators use the same API.
+--sums deliberately rewrites the named trees' manifests. Without tree
+arguments, verify the server, VESA and ViRGE trees. --check never writes.
 """
 from pathlib import Path
 import hashlib
@@ -22,17 +24,17 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
 HEADERS = ROOT / 'third_party/xorg-server-headers'
-VBE = ROOT / 'third_party/xorg-server-1.7.7-vbe'
+XSERVER = HEADERS
 INCLUDE = re.compile(r'(?m)^([ \t]*#[ \t]*include\b[^\n]*)$')
 
 SOURCES = {
-    'vbe.h': (HEADERS / 'upstream/hw/xfree86/vbe/vbe.h', 'xorg-server-1.7.7/hw/xfree86/vbe/vbe.h'),
-    'vbeModes.h': (HEADERS / 'upstream/hw/xfree86/vbe/vbeModes.h', 'xorg-server-1.7.7/hw/xfree86/vbe/vbeModes.h'),
-    'vbe.c': (VBE / 'upstream/hw/xfree86/vbe/vbe.c', 'xorg-server-1.7.7/hw/xfree86/vbe/vbe.c'),
-    'vbeModes.c': (VBE / 'upstream/hw/xfree86/vbe/vbeModes.c', 'xorg-server-1.7.7/hw/xfree86/vbe/vbeModes.c'),
+    'vbe.h': (HEADERS / 'include/vbe.h', 'xorg-server-1.7.7/hw/xfree86/vbe/vbe.h'),
+    'vbeModes.h': (HEADERS / 'include/vbeModes.h', 'xorg-server-1.7.7/hw/xfree86/vbe/vbeModes.h'),
+    'vbe.c': (HEADERS / 'src/vbe.c', 'xorg-server-1.7.7/hw/xfree86/vbe/vbe.c'),
+    'vbeModes.c': (HEADERS / 'src/vbeModes.c', 'xorg-server-1.7.7/hw/xfree86/vbe/vbeModes.c'),
 }
 # (id, file, upstream text, replacement); explained in
-# third_party/xorg-server-1.7.7-vbe/PATCHES.md
+# third_party/xorg-server-headers/PATCHES.md
 PATCHES = [
     ('B1', 'vbe.c',
      '    while (modes[i] != 0xffff)\n\ti++;\n    block->VideoModePtr = xalloc(sizeof(CARD16) * i + 1);\n',
@@ -72,21 +74,65 @@ PATCHES = [
 ]
 
 
+SKIP = {'SHA256SUMS', 'UPSTREAM.json', 'PATCHES.md', 'NOTICE.txt'}
+FLAGS = {
+    '': '0',
+    '+hsync +vsync': 'V_PHSYNC | V_PVSYNC',
+    '+hsync -vsync': 'V_PHSYNC | V_NVSYNC',
+    '-hsync +vsync': 'V_NHSYNC | V_PVSYNC',
+    '-hsync -vsync': 'V_NHSYNC | V_NVSYNC',
+    '+hsync +vsync interlace': 'V_PHSYNC | V_PVSYNC | V_INTERLACE',
+    '+hsync -vsync interlace': 'V_PHSYNC | V_NVSYNC | V_INTERLACE',
+    '-hsync +vsync interlace': 'V_NHSYNC | V_PVSYNC | V_INTERLACE',
+    '-hsync -vsync interlace': 'V_NHSYNC | V_NVSYNC | V_INTERLACE',
+}
+MODELINE = re.compile(r'^[a-zA-Z]+[ \t]+[^ \t]+[ \t0-9.]+')
+
+
+def files(tree):
+    """Imported files: everything except the port's own records and code."""
+    return sorted(str(p.relative_to(tree)) for p in tree.rglob('*')
+                  if p.is_file() and p.name not in SKIP and 'ciuki' not in p.relative_to(tree).parts)
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def verify(root):
-    """Every file under root/upstream matches root/SHA256SUMS, and nothing else is there."""
-    listed = set()
-    for row in (root / 'SHA256SUMS').read_text().splitlines():
-        value, name = row.split('  ', 1)
-        listed.add(name)
-        if digest(root / name) != value:
-            raise ValueError('upstream file changed: ' + str(root / name))
-    actual = {str(p.relative_to(root)) for p in (root / 'upstream').rglob('*') if p.is_file()}
-    if actual != listed:
-        raise ValueError('upstream file inventory changed: ' + str(root))
+def verify(tree, rewrite=False):
+    sums = tree / 'SHA256SUMS'
+    if rewrite:
+        sums.write_text(''.join('%s  %s\n' % (digest(tree / n), n) for n in files(tree)))
+    listed = dict(reversed(row.split('  ', 1)) for row in sums.read_text().splitlines())
+    if sorted(listed) != files(tree):
+        raise SystemExit('%s: imported file inventory changed: %s' % (tree.name, sorted(set(listed) ^ set(files(tree)))))
+    for name, value in listed.items():
+        if digest(tree / name) != value:
+            raise SystemExit('%s: imported file changed: %s' % (tree.name, name))
+    return len(listed)
+
+
+def defmodes():
+    out = ['/* Generated by xddx/generate.py from data/vesamodes and data/extramodes of\n'
+           ' * third_party/xorg-server-headers (xorg-server 1.7.7), following the\n'
+           ' * server\'s modeline2c.awk. Do not edit. Fields: name, clock kHz, H display/\n'
+           ' * sync start/sync end/total, V display/sync start/sync end/total, flags. */\n']
+    row = '    {"%s", %d, {%d, %d, %d, %d}, {%d, %d, %d, %d}, %s},\n'
+    for source in ('vesamodes', 'extramodes'):
+        for line in (XSERVER / 'data' / source).read_text().splitlines():
+            if line[:8].lower() != 'modeline':
+                continue
+            f = line.split()
+            flags = FLAGS[MODELINE.sub('', line).lower().strip()]
+            clock = float(f[2])
+            h = [float(v) for v in f[3:7]]
+            v = [float(x) for x in f[7:11]]
+            # awk prints %d of a number by truncation toward zero
+            out.append(row % (f[1].strip('"'), int(clock * 1000), *map(int, h), *map(int, v), flags))
+            out.append(row % ('%dx%d' % (int(h[0] / 2), int(v[0] / 2)), int(clock * 500),
+                              *(int(x / 2) for x in h), *(int(x / 2) for x in v), flags + ' | V_DBLSCAN'))
+    return ''.join(out)
+
 
 
 def render(sources, patches):
@@ -126,11 +172,18 @@ def write(folder, views, check):
 
 
 def main():
-    check = '--check' in sys.argv
-    verify(HEADERS)
-    verify(VBE)
-    write(HERE / 'gen', render(SOURCES, PATCHES), check)
-    print('xddx: pristine X server headers and VBE module, generated views PASS')
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    trees = [(ROOT / a) if not Path(a).is_absolute() else Path(a) for a in args] or [XSERVER, ROOT / 'third_party/xf86-video-vesa-2.3.0', ROOT / 'third_party/xf86-video-s3virge-1.10.4']
+    counted = [(t.name, verify(t, '--sums' in sys.argv)) for t in trees]
+    write(HERE / 'gen', render(SOURCES, PATCHES), '--check' in sys.argv)
+    target = HERE / 'defmodes.inc'
+    text = defmodes()
+    if '--check' in sys.argv:
+        if not target.exists() or target.read_text() != text:
+            raise SystemExit('stale generated file: xddx/defmodes.inc')
+    else:
+        target.write_text(text)
+    print('xddx: ' + ', '.join('%s %d files verified' % c for c in counted) + '; default modes current')
 
 
 if __name__ == '__main__':

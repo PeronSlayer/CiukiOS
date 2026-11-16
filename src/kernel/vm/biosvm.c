@@ -1617,13 +1617,18 @@ static int ddx_port_write(void *ctx, uint16_t port, uint8_t value)
 /* fbdev owns every linear frame-buffer mapping and lease: the driver gets
  * an address token it never dereferences. The legacy window is the alias
  * the firmware VM already uses while the aperture is mapped. */
-static void *ddx_map(void *ctx, uint32_t physical, uint32_t bytes, bool framebuffer)
+static int ddx_map(void *ctx, enum xddx_map_kind kind, uint64_t physical, uint32_t bytes, void **mapped)
 {
     (void)ctx;
-    if (framebuffer) return (void *)(uintptr_t)physical;
-    return physical==0xA0000u && bytes==0x10000u ? vm_memory(0,physical,bytes,true) : 0;
+    *mapped=0;
+    if (physical>UINT32_MAX) return -V86_EIO;
+    if (kind==XDDX_MAP_FRAMEBUFFER) *mapped=(void *)(uintptr_t)physical;
+    else if (kind==XDDX_MAP_VGA && physical==0xA0000u && bytes==0x10000u)
+        *mapped=vm_memory(0,(uint32_t)physical,bytes,true);
+    return *mapped ? 0 : -V86_EIO;
 }
-static void ddx_unmap(void *ctx, void *mapped, uint32_t bytes) { (void)ctx;(void)mapped;(void)bytes; }
+static void ddx_unmap(void *ctx, enum xddx_map_kind kind, void *mapped, uint32_t bytes)
+{ (void)ctx;(void)kind;(void)mapped;(void)bytes; }
 static void *ddx_alloc(void *ctx, size_t bytes)
 {
     (void)ctx;

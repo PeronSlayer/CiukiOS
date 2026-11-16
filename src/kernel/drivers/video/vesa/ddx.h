@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "../xddx/include/xddx.h"
+#include "../xddx/include/xddx_services.h"
 /* The display function found by PCI enumeration; present=false for an
  * adapter without one (the entity is then configured without PCI data). */
 struct vesa_ddx_pci {

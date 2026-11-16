@@ -13946,6 +13946,10 @@
          ["454f582990a3fe08108596f4e968f87654dfc8391a51552ce3f19f0ba7298fa3", [349]],
          ["4a52a7059707f6509dfb83ac751355a54e0c3a0944599ad32124c370dd9b3708", [837]],
          ["4d4ede2faf1ae71eb81ec0851cecb320e363b03dda725a4429c1f00696247ddc", [286]],
+         ["cde52ca2bcbb58e4401dbaed595ac6fbb148d914e8dc0fa18ad365fcd958f685", [287]],
+         ["52540c5e39426821e672f7d96da25601350ac88670f83986d54776b2132c8768", [288]],
+         ["34c9c751101aac178e86240ea0c51b7cf26250ccd7372e945ef8ebd7f9b92b34", [289]],
+         ["51df930d593b12d65453a88e07244001ec3d0ee5440313a2db86207bee04b5ee", [290]],
          ["4f26808c4987c4297e08b7c14296a44ae1f9b2f08b1385d81e2ec4ce53835550", [281]],
          ["5193d86c58315b90470e11bec36f4efd455d1c41221740d9a4d556f76588b924", [313]],
          ["530def5b982d9a8b77df50606614ab96ba4246e4d787c65ee49443df52406481", [330]],
@@ -20981,38 +20985,15 @@
          ["5d5c9dc259da692a9d1ee7343cdf01254cba5956bf61bc2e514739d211462bed", [43]]
        ]}
     ],
-    "src/kernel/drivers/video/s3virge/engine.c": [
+    "src/kernel/drivers/video/s3virge/driver.c": [
+      {"action": "move", "folders": ["SETTINGS"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["6a0c8311be7325ff8d4c8cd5758114430771b4f9152f1844f7738a3297532a79", [43]],
+         ["fdc81ea34155b799022624c80fa095b4e808ce91f2fd7323d66132d7e4c8951a", [595]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["6312205f60b4435ec776bf381894491c1161d55d4598d5e0a80659dfcca69d6d", [44]]
-       ]}
-    ],
-    "src/kernel/drivers/video/s3virge/registers.h": [
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["c9154c8bdd6a3016ab0e898c162518fba52739dea5d1cee3d9b2b710ba69c140", [45]]
-       ]}
-    ],
-    "src/kernel/drivers/video/s3virge/virge3d.c": [
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["13549c8fc433586bc32ab4457372c8b8792d603f955336b856aac6d2f7f253e6", [116]],
-         ["14fdf4431fa4fa885a4cd902cda9f7c9e8552f5839650c316437e917fc3c0e35", [231]],
-         ["17dbf95d5db0dd8a78b57881272304f118c2ab0299d126db157585c35e825c3c", [103]],
-         ["231f054fdb29ffd5af290b5c116593951ee7aae03ee9417b04804802543ea960", [100]],
-         ["27dd21c887f469a03af52727680caa4db4b7e331219da6331d0f836b99d5e2a6", [104]],
-         ["387a73c6f2b373d24cebcef07386b04b641fecac03269192f0ef3a374b2a4dbd", [99]],
-         ["3bb52dec46c72fd2907c36badee4b787dbb32a3edd2e15154e11f37bf3c44b18", [101]],
-         ["3f43db1521795d534e2f328c7e3b10ab8ecefe7534e030411ef3fd6c4956d0cc", [102]],
-         ["481f7123d5a676e0ae45bf67883a4d60df9e7724296ff168382d6c1028d593e9", [233]],
-         ["79592eda64789a82ef09486572fd903d2fe25de1afe902f0996d3490e8b7a897", [319]],
-         ["8e846328008d01ffbef9712196a0e30c50b0b11c11c18ceafb17288a06f4b60d", [235]],
-         ["a6978196956d0b90e02e8da4ce9d00122b216b74694f797d346e442aab4faf44", [229]],
-         ["a8ec6c75e21aa9c3953b5cb0c81d98bf3369c10d5b89d7b7f4eb6b6d183c263c", [291]],
-         ["ccf16d3cdc68ab907cee6b1cf4bd47c0b8ba216ed622d1abaeb289c8a03b84ce", [234]],
-         ["dd231c8fc0d34b706f27105d09ee1bf1ceec7b489ef21df8a4c810a450a98582", [105]],
-         ["eb65036aaa0141a54625097b45456107932f140247fe54570b433d6a68295cc0", [227]],
-         ["fb7be66f43563a8731ff2e49deefe0a3966329da7e184386cc18fd046b1736af", [143]]
+         ["f586315788f389426673e8e7433bc1c4de7b9fa7a535183c2fa181a39b735578", [205]]
        ]}
     ],
     "src/kernel/drivers/video/sis/engine.c": [

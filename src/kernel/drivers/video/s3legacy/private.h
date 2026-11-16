@@ -49,7 +49,7 @@ struct s3_device {
     int reg_claim, port_claim, cursor_claim;
     gen_t reg_generation, port_generation, cursor_generation;
 };
-extern const struct s3_backend s3trio64_backend, s3virge_backend;
+extern const struct s3_backend s3trio64_backend;
 int s3_wait(struct s3_device *, unsigned);
 void s3_fault(struct s3_device *, const char *);
 void s3_launch(struct s3_device *);

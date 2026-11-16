@@ -9,7 +9,7 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x); exit(1); } } while (0)
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
-extern const struct display_driver s3trio64_driver,s3virge_driver;
+extern const struct display_driver s3trio64_driver;
 const struct display_driver s3savage_driver={0};
 static struct pci_func gpu[2];
 static unsigned gpu_count=1;
@@ -160,7 +160,7 @@ int s3_access_end(struct s3_device *s)
 { CHECK(s->cpu_safe && s->cursor_hidden && !s->active); releases++; return 0; }
 static struct s3_device device(const struct s3_backend *b)
 {
-    return (struct s3_device){.backend=b,.id=b==&s3trio64_backend ? "s3trio64" : "s3virge",
+    return (struct s3_device){.backend=b,.id="s3trio64",
         .name="test",.reason="pending",.cpu_safe=true,.cursor_hidden=true,
         .reg_claim=-1,.port_claim=-1,.cursor_claim=-1};
 }
@@ -332,14 +332,9 @@ static void ownership(void)
     lease.end++; gpu[0].bar[0]+=0x1000000; CHECK(!display_driver_bind(&fb));
     gpu[0].bar[0]=fb.phys; gpu[0].device=0x8c2e; CHECK(!display_driver_bind(&fb));
     const uint16_t trio_ids[]={0x8811,0x8814,0x8901};
-    const uint16_t virge_ids[]={0x5631,0x883d,0x8a01,0x8a10,0x8c01,0x8c03};
     for (unsigned n=0;n<ARRAY_SIZE(trio_ids);n++) {
         setup(&s3trio64_backend,16,trio_ids[n]);
         CHECK(!strcmp(display_driver_bound()->id,"s3trio64") && !f.count && !f.reads);
-    }
-    for (unsigned n=0;n<ARRAY_SIZE(virge_ids);n++) {
-        setup(&s3virge_backend,16,virge_ids[n]);
-        CHECK(!strcmp(display_driver_bound()->id,"s3virge") && !f.count && !f.reads);
     }
     setup(&s3trio64_backend,16,0x8811);
     struct s3_device original=device(&s3trio64_backend);
@@ -348,14 +343,8 @@ static void ownership(void)
     f.cr[0x50]=0x91; f.cr[0x13]=144; f.cr[0x51]=0x10;
     CHECK(!s3trio64_backend.firmware(&original));
     original.pci.revision=0x40; CHECK(s3trio64_backend.firmware(&original));
-    setup(&s3virge_backend,24,0x8a01); CHECK(!strcmp(display_driver_bound()->id,"s3virge"));
-    CHECK(!s3_eligible(&fb,&s3virge_backend));
-    fb.bpp=32; CHECK(!s3_eligible(&fb,&s3virge_backend));
-    setup(&s3virge_backend,16,0x883d);
-    struct s3_device vx=device(&s3virge_backend); f.cr[0x67]=0x40; activate(&vx);
-    setup(&s3virge_backend,16,0x5631); struct s3_device s=device(&s3virge_backend); activate(&s);
-    unsigned writes=f.count;
-    CHECK(s3_copy(&s,&(struct fb_rect){0,0,26,2},1,1)==-EOPNOTSUPP && f.count==writes && !s.quarantined);
+    /* The ViRGE family is no longer an s3legacy backend (fx-s3virge: X.Org
+     * DDX port, tests/host/test_s3virge_ddx.py). */
     puts("PASS registry ownership and family/errata refusals");
 }
 static void adapter(const struct s3_backend *b,uint16_t id,const char *name)
@@ -384,13 +373,10 @@ static void adapter(const struct s3_backend *b,uint16_t id,const char *name)
 int main(void)
 {
     commands(&s3trio64_backend,16,0x8811);
-    commands(&s3virge_backend,16,0x8a01);
-    commands(&s3virge_backend,16,0x8a10);
-    faults(&s3trio64_backend,0x8811); faults(&s3virge_backend,0x8a01);
-    lifecycle(&s3trio64_backend,0x8811); lifecycle(&s3virge_backend,0x8a01);
+    faults(&s3trio64_backend,0x8811);
+    lifecycle(&s3trio64_backend,0x8811);
     ownership();
     adapter(&s3trio64_backend,0x8811,"S3 Trio64");
-    adapter(&s3virge_backend,0x8a01,"S3 ViRGE");
     puts("PASS f2-118 fake-register suite");
     return 0;
 }

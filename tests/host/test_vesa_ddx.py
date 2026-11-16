@@ -35,7 +35,7 @@ class VesaDdxTests(unittest.TestCase):
             subprocess.run([sys.executable, '-B', str(ROOT / script), '--check'], check=True)
         vesa = json.loads((ROOT / 'third_party/xf86-video-vesa-2.3.0/UPSTREAM.json').read_text())
         self.assertEqual(vesa['archive_sha256'], '8ed85a0e94523539d81d5ae6639fa22ceb1c1e3baf89128915db65d4d2900d7a')
-        for name in ('xorg-server-1.7.7-vbe', 'xorg-server-headers'):
+        for name in ('xorg-server-headers',):
             record = json.loads((ROOT / 'third_party' / name / 'UPSTREAM.json').read_text())
             self.assertEqual(record['archive_sha256'], '54c4d32bfeb8852adbea3ddae6981f3bc2eadb330124d9b35226c617c01926ff')
         # The complete driver release is present, not a selection.
@@ -50,7 +50,7 @@ class VesaDdxTests(unittest.TestCase):
                 head = view.read_text(encoding='latin-1').split('\n', 2)[1]
                 applied |= {token.split('(')[0] for token in head.split('Patches applied: ')[1].split('.')[0].split()}
         documented = set()
-        for name in ('xf86-video-vesa-2.3.0', 'xorg-server-1.7.7-vbe'):
+        for name in ('xf86-video-vesa-2.3.0', 'xorg-server-headers'):
             documented |= set(re.findall(r'^\| ([A-Z]\d) \|', (ROOT / 'third_party' / name / 'PATCHES.md').read_text(), re.M))
         applied.discard('none')
         self.assertEqual(applied, documented)
@@ -60,7 +60,9 @@ class VesaDdxTests(unittest.TestCase):
         with self.folder() as temp:
             binary = Path(temp) / 'vesa_ddx_test'
             subprocess.run([*HOST, str(ROOT / 'tests/host/vesa_ddx_test.c'), str(DDX), '-o', str(binary)], check=True)
-            out = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout
+            done = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            out = done.stdout
             self.assertEqual(out.count('PASS vesa ddx:'), 10, out)
 
     def test_windowed_frame_buffer_in_fbdev(self):
@@ -70,7 +72,9 @@ class VesaDdxTests(unittest.TestCase):
             binary = Path(temp) / 'fbdev_windowed_test'
             subprocess.run([*HOST[:-1], '-I', str(ROOT / 'src/kernel/include'),
                             str(ROOT / 'tests/host/fbdev_windowed_test.c'), '-o', str(binary)], check=True)
-            out = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout
+            done = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            out = done.stdout
             self.assertIn('fbdev windowed frame buffer: PASS (0 failures)', out)
 
     def test_generic_adapters_are_handed_to_the_driver(self):
@@ -82,7 +86,7 @@ class VesaDdxTests(unittest.TestCase):
 
     def test_canonical_kernel_flags(self):
         build = runpy.run_path(str(RECIPE))
-        self.assertIn('[SRC / "drivers/video/vesa" / name for name in ("ddx.c",)]', RECIPE.read_text())
+        self.assertIn('drivers/video/vesa/build.py', RECIPE.read_text())
         with self.folder() as temp:
             for name in ('drivers/video/vesa/ddx.c', 'vm/biosvm.c', 'core/display.c', 'drivers/video/registry.c',
                          'core/selftest_checks.c', 'drivers/fbdev.c', 'drivers/fbdev_window.c'):

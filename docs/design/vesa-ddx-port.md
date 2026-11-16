@@ -12,55 +12,38 @@ for all DDX ports.
 | Upstream | Version | Where | Role |
 | --- | --- | --- | --- |
 | [xf86-video-vesa](https://xorg.freedesktop.org/releases/individual/driver/xf86-video-vesa-2.3.0.tar.bz2) | 2.3.0, archive SHA-256 `8ed85a0e…00d7a` | `third_party/xf86-video-vesa-2.3.0/upstream/` (the complete release) | The driver: probe, PreInit, ScreenInit, mode set, VT switch, palette, fonts, bank switch, DPMS, DGA table |
-| [xorg-server](https://xorg.freedesktop.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2) VBE module | 1.7.7, archive SHA-256 `54c4d32b…926ff`, SHA-1 as in the [release announcement](https://lists.x.org/archives/xorg-announce/2010-May/001310.html) | `third_party/xorg-server-1.7.7-vbe/upstream/` (`vbe.c`, `vbeModes.c`) | Every VBE request the driver issues and the BIOS mode pool. The driver has no VBE code of its own: upstream moved it to this server module |
-| xorg-server headers | 1.7.7 | `third_party/xorg-server-headers/upstream/` (`vbe.h`, `vbeModes.h`) | Vendored once for all DDX ports |
+| [xorg-server](https://xorg.freedesktop.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2) VBE module | 1.7.7, archive SHA-256 `54c4d32b…926ff`, SHA-1 as in the [release announcement](https://lists.x.org/archives/xorg-announce/2010-May/001310.html) | `third_party/xorg-server-headers/src/` (`vbe.c`, `vbeModes.c`) | Every VBE request the driver issues and the BIOS mode pool. The driver has no VBE code of its own: upstream moved it to this server module |
+| xorg-server headers | 1.7.7 | `third_party/xorg-server-headers/include/` (`vbe.h`, `vbeModes.h`) | Vendored once for all DDX ports |
 
 xorg-server 1.7.7 is the last release of the server series current when the
 driver was released (January 2010). The upstream trees are byte for byte the
 release content, with `SHA256SUMS`, `UPSTREAM.json` and `PATCHES.md` beside
-each. The xorg-server archive was not among the staged sources; it was
-downloaded from the X.Org release server and its checksums match the
-announcement. It is kept in `build/downloads/fx-vesaddx/` of the worktree
-(not tracked) and should be added to the staged batch.
+each. The shared server inventory is verified against the staged
+xorg-server 1.7.7 release; original paths and hashes are recorded once in
+`third_party/xorg-server-headers/UPSTREAM.json`.
 
 ## Structure
 
-```
-third_party/xf86-video-vesa-2.3.0/   upstream/, SHA256SUMS, UPSTREAM.json, PATCHES.md,
-                                     ciuki/generate.py, ciuki/gen/vesa.{c,h}.inc
-third_party/xorg-server-1.7.7-vbe/   upstream/ (module sources), PATCHES.md
-third_party/xorg-server-headers/     upstream/ (headers), PATCHES.md
-src/kernel/drivers/video/xddx/       shared X server service layer of all DDX ports
-    include/xddx.h                   platform services a kernel broker lends
-    include/xserver.h                the X server interface the drivers see
-    server.inc                       the services
-    generate.py, gen/                view generator; views of the server parts
-src/kernel/drivers/video/vesa/       ddx.h (kernel boundary), ddx.c (lifecycle glue)
-src/kernel/vm/biosvm.c               the kernel broker: firmware-video transaction
-```
+The shared contract is [xddx.md](xddx.md). Its sole platform header is
+`xddx/include/xddx_services.h`; VESA uses the firmware compilation profile
+(`include/xserver.h`, `server.inc`, generated VBE views), while native DDX
+ports use the pristine server headers and the native server profile. Both
+use the shared generator, source inventory, soft runtime and build helpers.
 
-The kernel compiles one translation unit, `vesa/ddx.c`: the server interface,
-the generated views of the pristine sources, the shared services, then the
-driver's lifecycle glue. The views are the upstream text with `#include`
-directives turned into comments and twelve listed replacements (floating
-point to integers, three upstream memory errors, one undefined shift); the
-generators fail when an upstream file or a view differs. No file under
-`src/kernel` contains a VBE mode-setting request any more
-(`test_vesa_ddx.py`).
+`vesa/ddx.c` includes the server vocabulary, generated views, services and
+lifecycle glue. `vesa/build.py` links it as one private object, exporting
+only `vesa_ddx_*`. `biosvm.c` implements the platform callbacks with the
+firmware-video transaction's leases. All imported X server files, including
+the VBE module, now live in `third_party/xorg-server-headers`; the duplicate
+VBE tree and metadata have been consolidated there.
 
-### The shared layer (lead decision 2026-11-16 15:12)
-
-All DDX ports use one implementation of the X server services at
-`src/kernel/drivers/video/xddx/`. When this lane reached the decision the
-Savage lane had a private vocabulary header and no shared directory yet, so
-this lane created the layer with the services the VESA driver and the VBE
-module call. It follows the Savage lane's style where the two overlap: one
-header with the upstream names, static services in the driver's translation
-unit, a services structure of callbacks returning negative errno, a first
-error latch after which no hardware access is issued, integers instead of
-floating point. What the Savage shims define differently (macros that discard
-messages, a mode record without list links, a Savage-specific int10 record)
-must be merged into this header by that lane; the report lists the points.
+The existing twelve view adaptations (integer arithmetic, memory safety,
+undefined shift and includes) remain documented in the driver and server
+`PATCHES.md` files. The upstream files stay unmodified; generators reject
+changed inputs or stale views. No kernel file constructs independent VBE
+mode-setting requests (`test_vesa_ddx.py`). Mapping callbacks now use the
+shared mapping-kind/negative-errno/output-pointer contract; allocation
+release retains its exact byte count, and logging retains its va_list.
 
 ## Mapping of CiukiOS events to driver entry points
 
