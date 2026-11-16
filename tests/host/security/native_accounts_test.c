@@ -41,9 +41,20 @@ int acct_sys_security(struct ciuki_security_args *a, const void *in, uint32_t in
 }
 int acct_sys_channel_send(int fd, const struct ciuki_message *m)
 { (void)fd; owner_request=*m; return timeout_link==3?-EAGAIN:timeout_link?0:-ENOSYS; }
+static unsigned timeout_slice_max; /* fx-ownertimeout: longest single wait */
 int acct_sys_channel_recv(int fd, struct ciuki_message *m, int wait)
 {
     (void)fd; (void)wait;
+    /* fx-ownertimeout: 4 = PID 1 admitted the batch and replies at 12 s
+     * (two tree digests under the writer turn); 5 = PID 1 never admitted
+     * it and the kernel revoked the link at its 5 s admission bound. */
+    if(timeout_link==4 && timeout_clock>=12000) {
+        memset(m,0,sizeof(*m)); memcpy(m->data,owner_request.data,64); m->sender_pid=1;
+        w32(m->data+20,2); w32(m->data+36,4); w32(m->data+48,0); w32(m->data+52,4); w32(m->data+56,0);
+        memcpy(m->data+64,"OKAY",4); m->length=68;
+        return 1;
+    }
+    if(timeout_link==5 && timeout_clock>=5000) return -ESRCH;
     if(timeout_link==2) {
         memset(m,0,sizeof(*m)); memcpy(m->data,owner_request.data,64); m->length=64; m->sender_pid=1;
         w32(m->data+20,2); w32(m->data+36,0); w32(m->data+48,(uint32_t)-EAGAIN); w32(m->data+52,0); w32(m->data+56,0);
@@ -52,7 +63,8 @@ int acct_sys_channel_recv(int fd, struct ciuki_message *m, int wait)
     return timeout_link?-EAGAIN:-ENOSYS;
 }
 int acct_sys_close(int fd) { (void)fd; return 0; }
-int acct_sys_wait_readable(const int *fds, unsigned count, unsigned timeout_ms) { (void)fds; (void)count; timeout_clock+=timeout_ms; return 0; }
+int acct_sys_wait_readable(const int *fds, unsigned count, unsigned timeout_ms)
+{ (void)fds; (void)count; if(timeout_ms>timeout_slice_max) timeout_slice_max=timeout_ms; timeout_clock+=timeout_ms; return 0; }
 uint64_t acct_sys_monotonic_ms(void) { return timeout_link?timeout_clock:1; }
 void acct_sys_log(const char *line) { assert(timeout_link); snprintf(timeout_log,sizeof(timeout_log),"%s",line); }
 static void owner_timeout(void)
@@ -680,6 +692,28 @@ static unsigned entries(const char *path)
     while ((e=readdir(d))) if (strcmp(e->d_name,".") && strcmp(e->d_name,"..")) n++;
     closedir(d); return n;
 }
+/* fx-ownertimeout: a batch exchange the kernel is still working on is not
+ * abandoned at 5 s (the evidence boot's first RESERVE: "OWNER timeout op=7
+ * ... elapsed_ms=5023", then no account database for the whole boot);
+ * queries keep the 5 s bound (owner-timeout case) and a link the kernel
+ * revoked is seen within one wait slice. */
+static void owner_slow_batch(void)
+{
+    static struct acct_owner_link link; struct acct_owner owner; assert(!acct_owner_kernel(&link,&tree,&owner));
+    uint8_t request[160], reply[16]; size_t used=0; memset(request,0,sizeof(request)); w32(request+8,7);
+    timeout_link=4; timeout_clock=0; timeout_slice_max=0;
+    assert(!owner.call(owner.ctx,request,sizeof(request),reply,sizeof(reply),&used));
+    assert(used==4 && !memcmp(reply,"OKAY",4) && timeout_clock>=12000 && timeout_clock<12000+250 && timeout_slice_max<=250);
+    timeout_link=5; timeout_clock=0; timeout_slice_max=0;
+    assert(owner.call(owner.ctx,request,sizeof(request),reply,sizeof(reply),&used)==-ESRCH);
+    assert(timeout_clock>=5000 && timeout_clock<5000+250 && link.fd==-1);
+    static const char transport[]="[accounts] OWNER transport op=7 phase=reply result=-3 elapsed_ms=";
+    assert(!strncmp(timeout_log,transport,sizeof(transport)-1));
+    timeout_link=4; timeout_clock=0; /* a query keeps the 5 s bound */
+    assert(acct_owner_kernel_identity(&link,NULL,NULL)==-ETIMEDOUT && timeout_clock==5000);
+    timeout_link=0;
+    puts("PASS fx-ownertimeout OWNER batch: reply at 12 s accepted (waits sliced at 250 ms), revoked link seen at 5 s, queries still bounded at 5 s");
+}
 static void staging(const char *base)
 {
     snprintf(tree_base,sizeof(tree_base),"%s",base);
@@ -784,6 +818,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1],"helper")) helper();
     else if (!strcmp(argv[1],"owner-timeout")) owner_timeout();
     else if (!strcmp(argv[1],"owner-refusal")) owner_refusal();
+    else if (!strcmp(argv[1],"owner-slow-batch")) owner_slow_batch();
     else if (!strcmp(argv[1],"manage-retry")) { assert(argc==4); management_retry(argv[2],argv[3]); }
     else if (!strcmp(argv[1],"manage-cancel")) { assert(argc==3); management_cancel(argv[2]); }
     else if (!strcmp(argv[1],"manage-hard")) management_hard_error();

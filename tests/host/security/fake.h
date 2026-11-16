@@ -38,6 +38,11 @@ struct fake {
     uint8_t checkpoint_digest[32];
     uint32_t logon_generation, account_generation, authentication_epoch;
     unsigned reserve_calls;
+    /* fx-ownertimeout: the next lose_replies[op] OWNER batch calls of that
+     * operation are executed and then answer ETIMEDOUT, as the production
+     * transport does when the kernel finishes after the client's deadline. */
+    unsigned lose_replies[8];
+    unsigned orphans_timeouts; /* the next ORPHANS queries answer ETIMEDOUT */
     int replace_root, change_tree, corrupt_manifest, deny_enrollment, locked, reserve_create;
     unsigned char manifest[ACCT_MANIFEST_MAX];
     size_t manifest_bytes;

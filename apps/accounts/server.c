@@ -148,7 +148,7 @@ int acct_server_open(struct acct_server *s, uint64_t now)
         s->firstboot_result=ACCT_FIRSTBOOT_PROMOTED;
         firstboot_promoted(s);
     }
-    else if (!e && s->service.available && s->firstboot_result==-EAGAIN) s->firstboot_result=ACCT_FIRSTBOOT_NOTHING;
+    else if (!e && s->service.available && acct_firstboot_transient(s->firstboot_result)) s->firstboot_result=ACCT_FIRSTBOOT_NOTHING;
     if (!e && !s->service.available) {
         s->service.store.firstboot_step=ACCT_BOOT_PROMOTE;
         s->firstboot_result=acct_firstboot_promote(&s->service);
@@ -159,13 +159,21 @@ int acct_server_open(struct acct_server *s, uint64_t now)
          * After durable progress, resume through the same recovery as open:
          * exact sealed intent, or abort an orphan and retire its G. OWNER
          * remains attached, including its active receipt/candidate. */
-        if (s->firstboot_result==-EAGAIN) {
+        /* fx-ownertimeout: every transient result retries, not only EAGAIN.
+         * An OWNER RESERVE that timed out (ETIMEDOUT) used to fall through
+         * to "open; no published database" and nothing ever retried: the
+         * logon stayed unavailable for the whole boot. The next attempt
+         * resumes through recovery, which aborts the abandoned reservation
+         * (OWNER ORPHANS) and bootstraps at the next generation. */
+        if (acct_firstboot_transient(s->firstboot_result)) {
             s->firstboot_pending=1;
             if (s->firstboot_retries!=UINT64_MAX) s->firstboot_retries++;
-            s->next_open=now+ACCT_SERVER_FIRSTBOOT_RETRY_MS;
+            s->next_open=now+acct_firstboot_backoff_ms(s->firstboot_result,s->firstboot_backoff);
+            if (s->firstboot_result!=-EAGAIN && s->firstboot_backoff<64) s->firstboot_backoff++;
             return 0;
         }
     }
+    if (!e) s->firstboot_backoff=0;
     /* end sec-user-02 */
     if (!e) {
         s->opened=1; s->last_open_error=0;
@@ -175,10 +183,11 @@ int acct_server_open(struct acct_server *s, uint64_t now)
         return 1;
     }
     firstboot_refused(s,e);
-    if (e==-EAGAIN) {
+    if (acct_firstboot_transient(e)) {
         s->firstboot_result=e;
         if (s->firstboot_retries!=UINT64_MAX) s->firstboot_retries++;
-        s->next_open=now+ACCT_SERVER_FIRSTBOOT_RETRY_MS;
+        s->next_open=now+acct_firstboot_backoff_ms(e,s->firstboot_backoff);
+        if (e!=-EAGAIN && s->firstboot_backoff<64) s->firstboot_backoff++;
         return 0;
     }
     if (resuming) acct_service_close(&s->service);

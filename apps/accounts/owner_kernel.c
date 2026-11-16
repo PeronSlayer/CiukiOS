@@ -35,6 +35,21 @@
 #define OWNER_ROLE 4u
 #define QUERY_BYTES 160u
 #define RPC_TIMEOUT_MS 5000u /* CIUKI_SECURITY_SERVICE_TIMEOUT_MS */
+/* fx-ownertimeout: an exchange the kernel OWNER has admitted is worked on by
+ * PID 1 until it replies; the kernel's own 5 s bound covers only admission
+ * and reply draining (src/kernel/proc/channel.c channel_security_timeout:
+ * an unadmitted request is revoked, and every receive here runs that check,
+ * so a request PID 1 never took ends in ESRCH at about 5 s). Batch
+ * operations 1..7, ORPHANS (owner_recover) and SNAPSHOT hash the staged
+ * profile trees (owner_manifest_validate: RESERVE twice, PREPARE, COMMIT,
+ * recovery), each digest up to four bounded passes, the later ones under
+ * the drive's writer turn (fx-ownerlivelock). On a busy boot under TCG that
+ * is well beyond 5 s, and a client that gave up at 5 s abandoned a
+ * reservation the kernel completed anyway. Those operations keep waiting
+ * while the link stays live, bounded by OWNER_WORK_TIMEOUT_MS; the wait is
+ * sliced so a revoked link is seen promptly. */
+#define OWNER_WORK_TIMEOUT_MS 60000u
+#define RPC_WAIT_SLICE_MS 250u
 #define STAGING_ROOT "/System/Security/Staging"
 #define SNAPSHOT_FILE "/System/Security/Owner/snapshot"
 #define TREE_NODES 8192u
@@ -65,6 +80,9 @@ static int link_connect(struct acct_owner_link *l)
     l->fd=out.endpoint_fd; l->endpoint=out.endpoint_generation; l->peer_pid=out.peer_pid;
     return 0;
 }
+/* fx-ownertimeout: the reply bound of one operation (see OWNER_WORK_TIMEOUT_MS). */
+static unsigned rpc_timeout_ms(unsigned op)
+{ return (op>=1 && op<=7) || op==Q_ORPHANS || op==Q_SNAPSHOT ? OWNER_WORK_TIMEOUT_MS : RPC_TIMEOUT_MS; }
 /* One request/reply exchange. A transport failure closes the link (the next
  * call reconnects); a status reply leaves it usable. Durable OWNER STATUS
  * resolves a reply lost after admission (contract 3.5). */
@@ -74,7 +92,7 @@ static int rpc(struct acct_owner_link *l, unsigned op, const void *in, size_t n,
     if (!n || n>CIUKI_SECURITY_SERVICE_BODY_MAX) return -EINVAL;
     int e=link_connect(l); if (e) return e;
     if (l->serial==UINT64_MAX) { link_close(l); return -EOVERFLOW; }
-    uint64_t id=++l->serial, started=acct_sys_monotonic_ms(), deadline=started+RPC_TIMEOUT_MS;
+    uint64_t id=++l->serial, started=acct_sys_monotonic_ms(), deadline=started+rpc_timeout_ms(op);
     const char *phase="send"; size_t received=0;
     struct ciuki_message m;
     for (size_t at=0;at<n;) {
@@ -94,7 +112,8 @@ static int rpc(struct acct_owner_link *l, unsigned op, const void *in, size_t n,
         if (got==-EAGAIN) {
             uint64_t now=acct_sys_monotonic_ms();
             if (now>=deadline) { e=-ETIMEDOUT; goto fail; }
-            int fds[1]={l->fd}, w=acct_sys_wait_readable(fds,1,(unsigned)(deadline-now));
+            uint64_t left=deadline-now; if (left>RPC_WAIT_SLICE_MS) left=RPC_WAIT_SLICE_MS;
+            int fds[1]={l->fd}, w=acct_sys_wait_readable(fds,1,(unsigned)left);
             if (w<0) { e=w; goto fail; }
             continue;
         }

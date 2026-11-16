@@ -363,6 +363,53 @@ static void test_production_tables(void)
     for (unsigned i=0;i<ACCT_KERNEL_LINKS;i++) CHECK(!prod_srv.kernel.links[i].occupied);
     puts("sec-int-01 production tables: interim OWNER refuses every owner operation (ENOSYS), live open fails closed (EIO without evidence, ENOSYS with it, boot flags unreadable), EIO status replies PASS");
 }
+/* fx-ownertimeout: first boot on a busy disk. The kernel OWNER finishes the
+ * first RESERVE after the client's deadline (reply lost: ETIMEDOUT), then the
+ * recovery's ORPHANS query times out once. The old server opened without a
+ * database after the RESERVE timeout and never retried (the logon stayed
+ * "unavailable" for the whole boot); now both are transient: the service
+ * stays closed, retries with backoff, aborts the abandoned reservation and
+ * provisions at the next generation. */
+static void test_firstboot_owner_timeout(void)
+{
+    static struct fake busy; static struct acct_server srv;
+    fake_init(&busy);
+    struct acct_store store=fake_store(&busy);
+    CHECK(!acct_server_init(&srv,&store,1));
+    fake_provision(&busy,1);
+    busy.lose_replies[ACCT_OWNER_RESERVE]=1; busy.orphans_timeouts=1;
+    uint64_t now=1000, first=now;
+    /* Recovery's ORPHANS query times out first: retried after 100 ms, not
+     * after the 30 s open retry of a refused open. */
+    CHECK(!acct_server_open(&srv,now) && !srv.opened && srv.firstboot_result==-ETIMEDOUT && srv.next_open==now+100);
+    CHECK(!busy.reserve_calls && !busy.orphans_timeouts);
+    now=srv.next_open;
+    /* The RESERVE reply is lost after the kernel reserved: still closed, pending. */
+    CHECK(!acct_server_open(&srv,now) && !srv.opened && srv.kernel.leased && srv.firstboot_pending);
+    CHECK(acct_firstboot_transient(srv.firstboot_result) && busy.reserve_calls==1 && busy.owner_used==1);
+    busy.orphans_timeouts=1; /* and the resume's ORPHANS times out once more */
+    unsigned attempts=2;
+    while (!srv.opened && attempts<20) {
+        CHECK(srv.next_open>now && srv.next_open-now<=5000);
+        CHECK(!acct_server_open(&srv,srv.next_open-1));  /* not before its time */
+        now=srv.next_open; acct_server_open(&srv,now); attempts++;
+    }
+    CHECK(srv.opened && srv.service.available && srv.firstboot_result==ACCT_FIRSTBOOT_PROMOTED);
+    CHECK(srv.service.db.count==3 && busy.reserve_calls==2 && busy.owner_used==2);
+    CHECK(busy.owners[0].reply.state==3 && busy.owners[1].reply.state==2); /* abandoned G aborted, next G committed */
+    CHECK(!busy.lose_replies[ACCT_OWNER_RESERVE] && !busy.orphans_timeouts && now-first<10000);
+    /* Classification and backoff (server.h, firstboot.h). */
+    CHECK(acct_firstboot_transient(-ETIMEDOUT) && acct_firstboot_transient(-EBUSY) && acct_firstboot_transient(-EAGAIN) &&
+          acct_firstboot_transient(-ESRCH) && !acct_firstboot_transient(-EIO) && !acct_firstboot_transient(-EINVAL) &&
+          !acct_firstboot_transient(0));
+    CHECK(acct_firstboot_backoff_ms(-EAGAIN,9)==100 && acct_firstboot_backoff_ms(-ETIMEDOUT,0)==100 &&
+          acct_firstboot_backoff_ms(-ETIMEDOUT,3)==800 && acct_firstboot_backoff_ms(-EBUSY,40)==5000);
+    printf("fx-ownertimeout first boot: RESERVE reply lost and ORPHANS timeout retried (%u attempts, %llu ms), abandoned reservation aborted, seed promoted PASS\n",
+           attempts,(unsigned long long)(now-first));
+    acct_server_close(&srv);
+    CHECK(!srv.kernel.leased);
+    fake_destroy(&busy);
+}
 static void test_lease_and_gate(void)
 {
     struct acct_store store=fake_store(&fake);
@@ -758,6 +805,7 @@ int main(int argc, char **argv)
     for (struct process **p=(struct process *[]){lp,up,ap,0};*p;p++) (*p)->actions[SIGCHLD].handler=SIG_IGN;
     test_storage_posix();
     test_production_tables();
+    test_firstboot_owner_timeout();
     test_lease_and_gate();
     test_retained_subjects();
     test_list_exchange();

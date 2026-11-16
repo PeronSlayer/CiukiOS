@@ -61,6 +61,10 @@ class NativeAccountTests(unittest.TestCase):
     def test_owner_refusal_diagnostic(self):
         self.run_case('owner-refusal')
 
+    def test_owner_slow_batch(self):
+        """fx-ownertimeout: an admitted OWNER batch is not abandoned at 5 s."""
+        self.run_case('owner-slow-batch')
+
     def test_management_eagain(self):
         for operation in ('create', 'rename', 'delete', 'password', 'type'):
             sites = ['binding', 'admit', 'allocation', 'database', 'database-rename',

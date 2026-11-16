@@ -32,6 +32,7 @@ struct acct_server {
     const struct acct_legacy_io *legacy;
     int firstboot_result, firstboot_pending;
     uint64_t firstboot_retries;
+    unsigned firstboot_backoff; /* fx-ownertimeout: consecutive non-EAGAIN transient refusals */
     /* Each (step, errno) below 128 is reported once, even if a different
      * refusal intervenes. All errors supplied by these adapters fit. */
     uint64_t firstboot_refusals[ACCT_BOOT_STEP_COUNT][2];
@@ -43,8 +44,10 @@ struct acct_server {
  * passes 0, so acct_service_open demands real tables. 0 or -errno. */
 int acct_server_init(struct acct_server *, const struct acct_store *tables, int host_test);
 /* Opens or resumes unpublished startup when the retry time has come.
- * EAGAIN retries every FIRSTBOOT_RETRY_MS with no deadline; other open
- * failures use OPEN_RETRY_MS. Returns 1 once open, 0 while closed. */
+ * EAGAIN retries every FIRSTBOOT_RETRY_MS with no deadline; the other
+ * transient results (acct_firstboot_transient: ETIMEDOUT, EBUSY, ...) retry
+ * with acct_firstboot_backoff_ms, also with no deadline (fx-ownertimeout);
+ * other open failures use OPEN_RETRY_MS. Returns 1 once open, 0 while closed. */
 int acct_server_open(struct acct_server *, uint64_t now);
 /* SERVICE_ACCEPT on AUTH and ACCOUNTS until both backlogs are empty. */
 void acct_server_accept(struct acct_server *);

@@ -377,11 +377,14 @@ static int owner_call(void *ctx, const void *body, size_t n, void *reply, size_t
         ++f->abort_calls; if(!entry) return acct_owner_reply_encode(&unknown,reply,cap,bytes);
         if(entry->reply.state==2) return -EBUSY; entry->reply.state=3;
     } else if(op!=7) return -EINVAL;
-    e=event(f); if(e) return e; return acct_owner_reply_encode(&entry->reply,reply,cap,bytes);
+    e=event(f); if(e) return e;
+    if(op<8 && f->lose_replies[op]) { f->lose_replies[op]--; return -ETIMEDOUT; } /* fx-ownertimeout */
+    return acct_owner_reply_encode(&entry->reply,reply,cap,bytes);
 }
 static int orphans(void *ctx, uint64_t volume, uint64_t active_g)
 {
     struct fake *f=ctx;
+    if(f->orphans_timeouts) { f->orphans_timeouts--; return -ETIMEDOUT; } /* fx-ownertimeout */
     for(unsigned i=0;i<f->owner_used;++i) if(f->owners[i].request.volume==volume && f->owners[i].request.transaction!=active_g &&
         (f->owners[i].reply.state==1 || f->owners[i].reply.state==5)) { f->owners[i].reply.state=3; int e=event(f); if(e) return e; }
     return 0;

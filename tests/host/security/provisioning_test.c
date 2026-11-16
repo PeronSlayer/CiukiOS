@@ -201,15 +201,27 @@ static void bootstrap_fallback(void)
     check_promoted(&f,&s,1); assert(!credential_calls && bootstrap_calls==5);
     uint32_t sid[3];memcpy(sid,s.db.sid,12);
     assert(!memcmp(sid,(uint8_t[12]){[0 ... 11]=0x53},12));
-    /* A password change must still refuse missing credential entropy. */
+    /* A password change never uses the bootstrap fallback: without strong
+     * credential entropy it stays pending. fx-acct53L made a readiness
+     * refusal retriable inside the service (worker timer, 100 ms, the job
+     * kept) instead of a terminal EAGAIN reply, so the worker is polled
+     * here as server_work polls it (fx-ownertimeout: the old fake_run
+     * expectation of one terminal EAGAIN predates that contract). */
     struct acct_request q;struct acct_response r;
     fake_request(&q,ACCT_PASSWORD,s.db.generation,1000,NULL,"new password");
-    assert(fake_run(&s,1,&q,&r)==-EAGAIN && credential_calls==1 && bootstrap_calls==5);
+    q.service=ACCT_ENDPOINT_ACCOUNTS; assert(!fake_reserve(&s,1,&q));
+    uint64_t generation=s.db.generation; uint8_t salt[16]; memcpy(salt,s.db.records[2].salt,16);
+    assert(!acct_submit(&s,1,&q,sizeof(q),&r));
+    for (unsigned i=1;i<=3;i++) {
+        assert(acct_work(&s,&r)==-EAGAIN && r.retry_after_ms==100 && s.active.occupied && !s.completed);
+        assert(credential_calls==i && bootstrap_calls==5 && s.db.generation==generation && !memcmp(s.db.records[2].salt,salt,16));
+        f.now+=100;
+    }
     acct_service_close(&s);fake_powercut(&f);
     st=fake_store(&f);st.kernel.bootstrap_material=bootstrap_material;st.kernel.entropy=unavailable_credentials;
     assert(!acct_service_open(&s,&st,1) && s.available && !memcmp(s.db.sid,sid,12) && bootstrap_calls==5);
     check_promoted(&f,&s,1);acct_service_close(&s);fake_destroy(&f);
-    puts("PASS fx-entropysid provisioning: bounded bootstrap wait, SID and blank salt only, durable SID reused after restart, password change still EAGAIN without strong entropy");
+    puts("PASS fx-entropysid provisioning: bounded bootstrap wait, SID and blank salt only, durable SID reused after restart, password change stays pending (EAGAIN retries, no fallback salt) without strong entropy");
 }
 
 /* ---- missing/contradictory evidence: closed, nothing published ---- */
