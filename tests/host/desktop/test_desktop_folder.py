@@ -27,7 +27,7 @@ class DesktopFolderTests(unittest.TestCase):
             folder=Path(tmp)
             env=dict(os.environ,TMPDIR=tmp,ASAN_OPTIONS='detect_leaks=0')
             common=['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
-                    '-include',str(ROOT / 'tests/host/desktop/replay_base.h'),'-D_POSIX_C_SOURCE=200809L','-fsanitize=address,undefined','-fno-sanitize-recover=undefined',
+                    '-include',str(ROOT / 'tests/host/desktop/replay_base.h'),'-D_POSIX_C_SOURCE=200809L','-DCIUKI_DESK_CLIP_STATE','-fsanitize=address,undefined','-fno-sanitize-recover=undefined',
                     *icon_assets.defines(),'-I',str(ROOT / 'apps/desktop'),'-I',str(ROOT / 'src/kernel/include')]
             sources=['tests/host/desktop/desktop_folder_test.c','tests/host/desktop/fake.c','tests/host/desktop/fake_vfs.c',
                      *('apps/desktop/'+n+'.c' for n in ('client','protocol','input','compositor','theme','shell','autoplay','autoplay_content','settings','power_policy','wallpaper','keymap','folder')),

@@ -352,3 +352,12 @@ int desk_clip_key(struct desktop *d,int code,int down,int alt)
     }
     return e ? e : 1;
 }
+/* fx-w98audit: whether the clipboard holds a format (the desktop menu greys
+ * Paste and Paste Shortcut without CF_HDROP, as Windows 98's shell does). */
+int desk_clip_has_format(struct desktop *d, unsigned format)
+{
+    if (enter()) return -1;
+    int found=0; struct desk_clipboard *s=d->clipboard;
+    for (unsigned k=0;s && k<s->store.count;k++) if (s->store.items[k].format==format) found=1;
+    pthread_mutex_unlock(&lock); return found;
+}

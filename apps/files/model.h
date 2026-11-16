@@ -123,6 +123,7 @@ struct fm_search_query {
     int64_t date_from, date_to;
     uint64_t size_bytes;
     unsigned date_kind; /* 0 modified (the historical default), 1 created, 2 accessed */
+    int match_case;     /* fx-w98audit: Find Options > Case Sensitive for "Containing text" */
 };
 struct rb_item;
 struct rb_job;

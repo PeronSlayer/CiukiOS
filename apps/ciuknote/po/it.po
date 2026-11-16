@@ -289,14 +289,6 @@ msgid "&Down"
 msgstr "&Giù"
 
 #: apps/ciuknote/app.c
-msgid "[x] Match &case"
-msgstr "[x] &Maiuscole/minuscole"
-
-#: apps/ciuknote/app.c
-msgid "[ ] Match &case"
-msgstr "[ ] &Maiuscole/minuscole"
-
-#: apps/ciuknote/app.c
 msgid "WordPad could not be started for:"
 msgstr "Impossibile avviare WordPad per:"
 
@@ -340,6 +332,10 @@ msgstr "T&rova:"
 #: apps/ciuknote/app.c
 msgid "Find &Next"
 msgstr "Trova s&uccessivo"
+
+#: apps/ciuknote/app.c
+msgid "Match &case"
+msgstr "&Maiuscole/minuscole"
 
 #: apps/ciuknote/app.c
 msgid "Re&place with:"

@@ -186,6 +186,46 @@ static void clock_tooltip(void)
     puts("PASS fx-w98audit clock tooltip: Regional Settings long date (dddd, MMMM dd, yyyy), pictures and fallback");
 }
 
+/* Windows 98 SE: the speaker icon's own menu; the clock gives the taskbar menu
+ * headed by Adjust Date/Time; the language and accessibility indicators have
+ * tooltips. */
+static void tray_menus_and_tips(void)
+{
+    struct desk_box v=desk_shell_tray_icon_box(&d,SH_TRAY_VOLUME);
+    assert(v.w>0);
+    point(v.x+v.w/2,v.y+v.h/2); press(CIUKI_BUTTON_RIGHT);
+    assert(d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_TRAY_VOLUME && d.sh.menus[0].count==2);
+    assert(d.sh.menus[0].items[0].action==SH_ACT_VOLUME_CONTROLS);
+    assert(d.sh.menus[0].items[1].action==SH_ACT_CONTROL && d.sh.menus[0].items[1].arg==CP_MULTIMEDIA+1);
+    assert(!strcmp(d.sh.menus[0].items[0].label,"Open Volume Controls") && !strcmp(d.sh.menus[0].items[1].label,"Adjust Audio Properties"));
+    parity(); frame("tray-volume-menu");
+    close_all();
+    struct desk_box c=desk_shell_clock_box(&d);
+    point(c.x+c.w/2,c.y+c.h/2); press(CIUKI_BUTTON_RIGHT);
+    assert(d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_TASKBAR);
+    assert(d.sh.menus[0].items[0].action==SH_ACT_CONTROL && d.sh.menus[0].items[0].arg==CP_DATETIME+1);
+    assert(!strcmp(d.sh.menus[0].items[0].label,"Adjust Date/Time") && (d.sh.menus[0].items[1].flags&SH_ITEM_SEPARATOR));
+    assert(menu_item(0,SH_ACT_CASCADE)>=0 && menu_item(0,SH_ACT_TASKBAR_PROPERTIES)>=0);
+    close_all();
+    /* An empty taskbar spot keeps the plain taskbar menu. */
+    struct desk_box bar=desk_taskbar(&d);
+    point(bar.x+bar.w/2,bar.y+bar.h/2); press(CIUKI_BUTTON_RIGHT);
+    assert(d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_TASKBAR && d.sh.menus[0].items[0].action==SH_ACT_CASCADE);
+    close_all();
+    char tip[256];
+    d.sh.cfg.language_indicator=1; d.sh.cfg.keyboard_mask=3; d.sh.cfg.keyboard=1;   /* US + Italian installed, Italian active */
+    struct desk_box l=desk_shell_tray_icon_box(&d,SH_TRAY_LANGUAGE); assert(l.w>0);
+    point(l.x+l.w/2,l.y+l.h/2); d.sh.tooltip=9; desk_shell_tooltip_text(&d,tip,sizeof(tip));
+    assert(!strcmp(tip,"Italian"));
+    d.acc.shown_visible=1; d.acc.shown_bits=(1u<<ACC_F_STICKY)|(1u<<ACC_F_MOUSE);
+    d.sh.tooltip=10; desk_shell_tooltip_text(&d,tip,sizeof(tip));
+    assert(!strcmp(tip,"StickyKeys, MouseKeys"));
+    d.sh.tooltip=0; d.acc.shown_visible=0; d.acc.shown_bits=0;
+    d.sh.cfg.language_indicator=0; d.sh.cfg.keyboard_mask=1; d.sh.cfg.keyboard=0;
+    point(400,300); close_all();
+    puts("PASS fx-w98audit tray: speaker menu (Open Volume Controls, Adjust Audio Properties), clock Adjust Date/Time, language and accessibility tooltips");
+}
+
 static void make_windows(unsigned count)
 {
     for (unsigned k=0;k<count;k++) {
@@ -240,6 +280,7 @@ int main(int argc, char **argv)
         alt_print_screen();
         alt_tab_rows();
         clock_tooltip();
+        tray_menus_and_tips();
         free(d.pixels);
     }
     puts("PASS fx-w98audit shell");

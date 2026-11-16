@@ -376,7 +376,7 @@ static void test_find_replace(void)
     ENTER; assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "Cannot find \"the\"")); ENTER; assert(!ui.dialog.kind);
     assert(!strcmp(W(W_FIND)->text, "the") && !strcmp(status_pos(), "Ln 1, Col 29"));
     /* Match case through its button, direction through the other. */
-    click_widget(W_FCASE); assert(app.match_case && !strcmp(W(W_FCASE)->text, "[x] Match &case"));
+    click_widget(W_FCASE); assert(app.match_case && W(W_FCASE)->kind == DU_CHECKBOX && W(W_FCASE)->value);   /* fx-w98audit: a check box */
     select_range(0, 0); du_focus(&ui, W_FIND); ENTER; du_ta_selection(&app.ta, &a, &b); assert(a == 12 && b == 15);
     click_widget(W_FDIR); assert(app.find_up && !strcmp(W(W_FDIR)->text, "&Up"));
     click_widget(W_FNEXT); assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "Cannot find \"the\"")); ENTER;   /* nothing before it, case-sensitive */

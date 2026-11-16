@@ -180,6 +180,9 @@ struct folder_worker {
     unsigned revision;
     int pending, busy, ready, stopping, error, different, hide_infotips;
     int bin_full, migrated; uint32_t fixed;   /* G2: the Recycle Bin icon's state, read beside the folder */
+    /* fx-w98audit: whether the shared Undo stack holds a step (Edit/desktop
+     * menu Undo enablement); re-read only when its file changes. */
+    int undo_available; struct fm_meta undo_meta; int undo_known;
     struct desk_file_item container;
     struct desk_union *merged;                 /* sec-user-05: the per-user Desktop is made here once */
     const char *activity;
@@ -307,7 +310,7 @@ static int folder_init(struct desktop *d, const struct fm_vfs *fs,int deferred)
         if (!f->merged) { free(f); return -ENOMEM; }
         fs=&f->merged->vfs;
     }
-    fm_init(&f->model, fs); fm_init(&f->result,fs); f->dialog_window=-1; f->wizard_window=-1; f->editing = -1; f->index = -1;
+    fm_init(&f->model, fs); fm_init(&f->result,fs); f->dialog_window=-1; f->wizard_window=-1; f->editing = -1; f->index = -1; f->undo_state=-1;
     int r=0;
     if (f->merged && !deferred) (void)desk_union_ensure(f->merged);   /* sec-user-05: the user's Desktop exists from the start */
     snprintf(f->model.path,sizeof(f->model.path),"%s",folder_path(d));
@@ -842,6 +845,17 @@ static void *folder_poll_worker(void *arg)
         w->different=!w->error && (check.changed || check.count!=w->snapshot.count);
         if (!w->migrated) { (void)rb_migrate(fs); if (w->merged) (void)desk_union_ensure(w->merged); w->migrated=1; }
         w->bin_full=rb_full(fs,w->fixed);
+        {
+            const struct fm_vfs *physical=w->merged ? w->merged->base : fs;
+            struct fm_meta meta; int missing=physical->stat_path(physical->ctx,FM_UNDO_FILE,&meta);
+            if (missing) { w->undo_available=0; w->undo_known=1; memset(&w->undo_meta,0,sizeof(w->undo_meta)); }
+            else if (!w->undo_known || meta.size!=w->undo_meta.size || meta.modified!=w->undo_meta.modified || meta.ino!=w->undo_meta.ino) {
+                folder_activity(w,"undo-state");
+                struct fm_undo_log log; int e=fm_undo_load(physical,&log);
+                w->undo_available=!e && log.count; if (!e) fm_undo_free(&log);
+                w->undo_meta=meta; w->undo_known=1;
+            }
+        }
         if (w->different) {
             folder_activity(w,"directory-refresh");
             w->result.sort=w->snapshot.sort; w->result.descending=w->snapshot.descending;
@@ -936,6 +950,7 @@ static void poll_service(struct desktop *d)
     if (w->ready && !folder_view_pinned(d,0)) {
         f->hide_infotips=w->hide_infotips;
         if (w->bin_full!=f->bin_full && !f->busy) { f->bin_full=w->bin_full; desk_shell_bin_state(d,f->bin_full); }
+        if (w->undo_known && !f->busy) f->undo_state=w->undo_available;   /* fx-w98audit */
         if (!w->error && w->different && w->revision==f->revision) {
             f->container=w->container;
             free(m->result_paths); m->result_paths=w->result.result_paths; m->result_count=w->result.result_count;

@@ -106,7 +106,7 @@ static int search_content(struct search_walk *w)
                     value=c&((1u<<(6-remaining))-1); continue;
                 }
             }
-            c=ciuki_match_fold(c);
+            if (!w->q->match_case) c=ciuki_match_fold(c);   /* fx-w98audit: Options > Case Sensitive */
             while (at && c!=w->needle[at]) at=w->prefix[at-1];
             if (c==w->needle[at]) at++;
             if (at == length) { result = 1; break; }
@@ -222,8 +222,10 @@ int fm_search(struct fm_model *m, const struct fm_search_query *query)
     if (!out || !w) { free(out); free(w); return -ENOMEM; }
     fm_init(out, &m->fs); out->show_hidden = m->show_hidden; out->hide_system = m->hide_system;
     out->query = *query; w->m = out; w->q = &out->query;
-    for (size_t at=0; query->containing[at];)
-        w->needle[w->needle_length++]=ciuki_match_fold(ciuki_match_next(query->containing,&at));
+    for (size_t at=0; query->containing[at];) {
+        unsigned c=ciuki_match_next(query->containing,&at);
+        w->needle[w->needle_length++]=query->match_case ? c : ciuki_match_fold(c);
+    }
     for (unsigned i=1,at=0;i<w->needle_length;i++) {
         while (at && w->needle[i]!=w->needle[at]) at=w->prefix[at-1];
         if (w->needle[i]==w->needle[at]) at++;

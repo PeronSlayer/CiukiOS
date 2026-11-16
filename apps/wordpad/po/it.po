@@ -916,16 +916,6 @@ msgid "&Down"
 msgstr "&Giù"
 
 #: apps/wordpad/app.c
-msgctxt "dialog:wordpad-find-on"
-msgid "[x] Match &case"
-msgstr "[x] &Maiuscole/minuscole"
-
-#: apps/wordpad/app.c
-msgctxt "dialog:wordpad-find"
-msgid "[ ] Match &case"
-msgstr "[ ] &Maiuscole/minuscole"
-
-#: apps/wordpad/app.c
 msgid "The font table is full:"
 msgstr "La tabella dei caratteri è piena:"
 
@@ -1224,6 +1214,16 @@ msgstr "Trova &cosa:"
 msgctxt "dialog:wordpad-find"
 msgid "Find &Next"
 msgstr "Trova &successivo"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-find"
+msgid "Match &case"
+msgstr "&Maiuscole/minuscole"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-find"
+msgid "Whole w&ord"
+msgstr "Solo parole &intere"
 
 #: apps/wordpad/app.c
 msgctxt "dialog:wordpad-find"

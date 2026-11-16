@@ -44,7 +44,7 @@ class W98AuditShellTests(unittest.TestCase):
             print(result.stdout, end="")
             self.assertIn("PASS fx-w98audit shell", result.stdout)
             frames = sorted(folder.glob("*.xrgb"))
-            self.assertEqual(len(frames), 6)
+            self.assertEqual(len(frames), 8)
             if review:
                 from PIL import Image
                 out = Path(review)

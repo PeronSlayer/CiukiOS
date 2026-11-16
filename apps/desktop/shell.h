@@ -102,7 +102,7 @@ enum sh_menu_kind { SH_MENU_NONE, SH_MENU_START, SH_MENU_PROGRAMS, SH_MENU_DEVEL
                     SH_MENU_SYSTEM_TOOLS, SH_MENU_SETTINGS_CATEGORY, SH_MENU_SETTINGS_LAST = SH_MENU_SETTINGS_CATEGORY + CP_CATEGORIES - 1,
                     SH_MENU_DRAG, SH_MENU_TASKBAR, SH_MENU_FIND,
                     SH_MENU_POWER /* G11: tray scheme choice */, SH_MENU_POWER_METER /* G11: tray right click */,
-                    SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_ENTERTAINMENT, SH_MENU_COMMUNICATIONS /* Accessories > Communications (fx-tapi) */, SH_MENU_NOTIFY /* fx-notify: right click on a notification */, SH_MENU_LINK_ITEM, SH_MENU_WIN32_ITEM, SH_MENU_BUILTIN_ITEM, SH_MENU_GAME_ITEM, SH_MENU_START_BUTTON /* fx-w98audit: right click on Start: Open, Explore, Find */, SH_MENU_FOLDER_BASE=100 };
+                    SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_ENTERTAINMENT, SH_MENU_COMMUNICATIONS /* Accessories > Communications (fx-tapi) */, SH_MENU_NOTIFY /* fx-notify: right click on a notification */, SH_MENU_LINK_ITEM, SH_MENU_WIN32_ITEM, SH_MENU_BUILTIN_ITEM, SH_MENU_GAME_ITEM, SH_MENU_START_BUTTON /* fx-w98audit: right click on Start: Open, Explore, Find */, SH_MENU_TRAY_VOLUME /* fx-w98audit: Open Volume Controls, Adjust Audio Properties */, SH_MENU_FOLDER_BASE=100 };
 enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_ACT_RUN, SH_ACT_SHUTDOWN,
                  SH_ACT_DOCUMENT, SH_ACT_CONTROL, SH_ACT_KEYS, SH_ACT_ARRANGE, SH_ACT_ICON_OPEN,
                  SH_ACT_ICON_PROPERTIES, SH_ACT_REFRESH, SH_ACT_TASK_RESTORE, SH_ACT_TASK_MINIMIZE,
@@ -126,7 +126,9 @@ enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_AC
                  SH_ACT_NOTIFY /* fx-notify: 0 mute the sender, 1 Notifications settings */,
                  /* fx-bc-ux1 (DT-7): a system icon's Explore (two-pane Files), Find and Map/Disconnect Network Drive (arg 0/1). */
                  SH_ACT_ICON_EXPLORE, SH_ACT_ICON_FIND, SH_ACT_NET_DRIVE, SH_ACT_ICON_TARGET, SH_ACT_START_TARGET, SH_ACT_LINK_PROPERTIES, SH_ACT_LINK_TARGET, SH_ACT_GAME_SETTINGS, SH_ACT_WIN32_PROPERTIES, SH_ACT_WIN32_TARGET, SH_ACT_BUILTIN_PROPERTIES, SH_ACT_BUILTIN_TARGET, SH_ACT_GAME_TARGET, SH_ACT_GAME_DATA,
-                 SH_ACT_START_BUTTON /* fx-w98audit: the Start button menu, arg 0 Open, 1 Explore, 2 Find */, SH_ACT_ACTIONS_END };
+                 SH_ACT_START_BUTTON /* fx-w98audit: the Start button menu, arg 0 Open, 1 Explore, 2 Find */,
+                 SH_ACT_VOLUME_CONTROLS /* fx-w98audit round 2: tray volume menu, Open Volume Controls */,
+                 SH_ACT_LINK_DELETE /* fx-w98audit: delete an installed shortcut (arg: v3 link index) */, SH_ACT_ACTIONS_END };
 _Static_assert(SH_ACT_ACTIONS_END <= 256, "sh_item.action is a byte");
 #define SH_ITEM_SEPARATOR 1u
 #define SH_ITEM_DISABLED 2u

@@ -283,6 +283,39 @@ static void bin_view_tests(void)
     puts("PASS Files Recycle Bin view: columns, original name/location/date, menus, sorting, read-only items, item properties, Restore, Delete, Empty with the sound event");
 }
 
+/* fx-w98audit: the Recycle Bin icon inside a folder (the Desktop folder in
+ * Files): Open, Explore, Empty Recycle Bin, Properties (Windows 98). */
+static void bin_icon_menu_tests(void)
+{
+    setup("/Documents/Desktop");
+    fake_file("/Documents/Desktop/gone.txt", 10, 1);
+    assert(!files_navigate(&app, "/Documents/Desktop"));
+    select_row(list_find("gone.txt")); key(DU_KEY_DELETE); yes(); tick();
+    int bin = list_find("Recycle Bin"); assert(bin >= 0 && fm_entry_shell(&app.model, (unsigned)bin));
+    struct du_rect r = du_list_label(LIST(), (unsigned)bin);
+    clock_ns += 600000000ull; motion(r.x + r.w / 2, r.y + r.h / 2); press(2); release(2);
+    assert(ui.popup && app.model.entries[bin].selected);
+    int empty = -1, props = -1;
+    for (unsigned i = 0; i < app.popup_count; i++) {
+        if (app.popup[i].id == K_EMPTY_BIN) empty = (int)i;
+        if (app.popup[i].id == K_PROPERTIES) props = (int)i;
+    }
+    assert(empty == 2 && props == 4 && !(app.popup[empty].flags & DU_ITEM_DISABLED));
+    dump("bin-icon-menu");
+    key(DU_KEY_ESC);
+    activate(K_EMPTY_BIN);
+    assert(du_dialog_id(&ui) == D_BIN_EMPTY && !strcmp(ui.dialog.text, "Are you sure you want to delete 'gone.txt'?"));
+    yes(); tick();
+    int info = fake_lookup("/RECYCLED/INFO2"); assert(info >= 0 && fake_nodes[info].meta.size == RB_HEADER);
+    assert(list_find("Recycle Bin") >= 0);   /* the folder view stays where it was */
+    activate(K_EMPTY_BIN);   /* now empty: Windows 98 says so */
+    assert(du_dialog_id(&ui) != D_BIN_EMPTY && strstr(ui.dialog.text, "already empty")); key(DU_KEY_ENTER);
+    bin = list_find("Recycle Bin"); select_row(bin);
+    activate(K_PROPERTIES); assert(du_dialog_id(&ui) == D_BIN_PROPS); key(DU_KEY_ESC);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS fx-w98audit Files: Recycle Bin icon menu Open/Explore/Empty Recycle Bin/Properties outside the bin");
+}
+
 static void properties_tests(void)
 {
     setup(FM_RECYCLE);
@@ -407,7 +440,7 @@ int main(int argc, char **argv)
     out_dir = argc > 1 ? argv[1] : NULL;
     pixels = calloc(WIDTH * HEIGHT + 1, 4); assert(pixels);
     pixels[WIDTH * HEIGHT] = 0xdeadbeefu;
-    delete_tests(); bin_view_tests(); properties_tests(); drop_tests(); export_tests();
+    delete_tests(); bin_view_tests(); bin_icon_menu_tests(); properties_tests(); drop_tests(); export_tests();
     puts("PASS Files Recycle Bin UI");
     return 0;
 }

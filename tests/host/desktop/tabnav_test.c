@@ -141,9 +141,38 @@ static void shared_mnemonics(void)
     key(0x13); assert(activated==403);           /* R unique: runs */
     puts("PASS fx-w98audit mnemonics: shared dialog mnemonic moves focus without pressing, unique presses; shared menu key cycles, unique runs");
 }
+/* fx-w98audit: Enter in a list inside a dialog presses the default button
+ * (the dialog manager gives Enter to the default push button); outside a
+ * dialog the list still opens its item. */
+static int opened;
+static void open_event(struct du_ui *u, const struct du_event *e, void *ctx)
+{ event(u,e,ctx); if (e->type == DU_EV_OPEN) opened = 1; }
+static void dialog_list_enter(void)
+{
+    du_init(&ui,pixels,640,480); ui.event=open_event;
+    const char *buttons[]={"OK","Cancel"};
+    static struct du_item rows[2]={{.text={"First"}},{.text={"Second"}}};
+    du_form_dialog(&ui,61,"Choose","",360,240,buttons,2,1);
+    ui.dialog.items[0].def=1;
+    struct du_widget *l=du_property_control(&ui,4,DU_LISTVIEW,310,(struct du_rect){16,30,200,120},"");
+    l->items=rows; l->count=2; l->view=DU_DETAILS;
+    ui.dialog.focus=4; ui.dialog.changed=open_event; opened=0; result=-1;
+    key(DU_KEY_DOWN); assert(ui.dialog.kind && l->active==1);   /* arrows still move in the list */
+    key(DU_KEY_ENTER); assert(result==0 && !opened && !ui.dialog.kind);
+    du_form_dialog(&ui,62,"Choose","",360,240,buttons,2,1);
+    for (unsigned i=0;i<2;i++) ui.dialog.items[i].def=0;     /* no default button: the list keeps Enter */
+    l=du_property_control(&ui,4,DU_LISTVIEW,311,(struct du_rect){16,30,200,120},"");
+    l->items=rows; l->count=2; l->view=DU_DETAILS;
+    ui.dialog.focus=4; ui.dialog.changed=open_event; opened=0; result=-1;
+    key(DU_KEY_ENTER); assert(opened && ui.dialog.kind); du_dialog_close(&ui);
+    du_init(&ui,pixels,640,480); ui.event=open_event;
+    l=add(DU_LISTVIEW,20,30,""); l->items=rows; l->count=2; l->view=DU_DETAILS;
+    du_focus(&ui,20); opened=0; key(DU_KEY_ENTER); assert(opened);
+    puts("PASS fx-w98audit dialog list: Enter presses the default button; a window list or a dialog without a default keeps Enter");
+}
 int main(void)
 {
-    basic(); text_and_pages(); dialogs(); shared_mnemonics();
+    basic(); text_and_pages(); dialogs(); shared_mnemonics(); dialog_list_enter();
     puts("PASS fx-tabnav: native order/wrap/skip, radio arrows/group exit, lists, defaults/cancel, mnemonics, explicit Tab and property pages");
     return 0;
 }

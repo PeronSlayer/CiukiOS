@@ -13,4 +13,6 @@ int desk_clip_local_status(struct desktop *);
 void desk_clip_local_cancel(struct desktop *);
 int desk_clip_capture(struct desktop *, int active);
 int desk_clip_key(struct desktop *, int code, int down, int alt);
+/* fx-w98audit: 1 when the clipboard holds the format, 0 when not, -1 unknown. */
+int desk_clip_has_format(struct desktop *, unsigned format);
 #endif

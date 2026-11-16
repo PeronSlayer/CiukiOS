@@ -725,6 +725,17 @@ static void organize_changed(struct du_ui *u,const struct du_event *e,void *ctx)
 }
 /* Windows 98 Organize Favorites (Resource Kit chapter 6, "To organize
  * Favorites"): create, rename, move and delete favorites and subfolders. */
+/* fx-w98audit: Enter in a dialog list presses the default button (libdeskui);
+ * this list is a folder view, so Enter on a folder opens it, as a double click does. */
+static int organize_key(struct du_ui *u, unsigned code)
+{
+    struct files_app *a=u->dialog.sheet_ctx; struct files_organize *o=a ? a->organize : NULL;
+    if (code!=DU_KEY_ENTER || !o || u->dialog.focus!=6 || (u->modifiers&DU_ALT)) return 0;
+    unsigned row=u->dialog.items[6].active;
+    if (row>=o->count || !o->v[row].dir) return 0;
+    struct du_event open={.type=DU_EV_OPEN,.id=OG_LIST,.index=(int)row,.keyboard=1};
+    organize_changed(u,&open,a); return 1;
+}
 static void organize_show(struct files_app *a)
 {
     struct files_organize *o=a->organize; if (!o) return;
@@ -741,7 +752,7 @@ static void organize_show(struct files_app *a)
     du_form_dialog(a->ui,D_FAV_ORGANIZE,_("Organize Favorites"),
         _("To create a new folder, click Create Folder. To rename, move or delete\nan item, select it and click Rename, Move to Folder or Delete."),
         480,340,close,1,0);
-    struct du_dialog *d=&a->ui->dialog; d->changed=organize_changed; d->sheet_ctx=a;
+    struct du_dialog *d=&a->ui->dialog; d->changed=organize_changed; d->sheet_ctx=a; d->on_key=organize_key;
     char text[FM_PATH+16], *root=malloc(FM_PATH);
     if (root) {
         favorite_root(root); size_t n=strlen(root);

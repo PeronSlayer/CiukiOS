@@ -52,6 +52,7 @@ static void shortcut_programs_menu(struct desktop *,struct sh_menu *,int);
 /* G25 accessibility glue (access_desktop.c); weak so hosts that omit it keep working. */
 extern void desk_access_confirmed(struct desktop *, int feature, int yes) __attribute__((weak));
 extern void desk_access_indicator_draw(struct desktop *, struct du_canvas *, struct desk_box) __attribute__((weak));
+extern int desk_clip_has_format(struct desktop *, unsigned) __attribute__((weak));   /* fx-w98audit: clipboard.c, absent in some hosts */
 extern void desk_access_flash_draw(struct desktop *, struct desk_box) __attribute__((weak));
 extern void desk_access_magnifier_set(struct desktop *, int on) __attribute__((weak));
 extern int desk_access_magnifier_on(const struct desktop *) __attribute__((weak));
@@ -602,6 +603,39 @@ static int icon_is_entry(const struct desktop *d, int index)
 }
 static int icon_can_rename(const struct desktop *d, int index)
 { return index==0 || index==1 || network_icon(d,index); }
+/* fx-w98audit: files on the clipboard: 1 yes, 0 no, -1 unknown. CiukiOS
+ * Files keeps them in the desktop's clipboard store as CF_HDROP (i386,
+ * apps/files/clipboard.c); host builds use a session file only workers read. */
+static int files_clipboard_state(struct desktop *d)
+{
+#if defined(__i386__) || defined(CIUKI_DESK_CLIP_STATE)
+    if (desk_clip_has_format) return desk_clip_has_format(d,DESK_CF_HDROP);
+#endif
+    (void)d; return -1;
+}
+/* fx-w98audit: an installed shortcut (.lnk on the desktop or in the Start
+ * menu, not a persisted synthetic game source) is an ordinary file. */
+static int link_deletable(const struct desktop *d, int link)
+{ return link>=0 && (unsigned)link<d->v3_link_count && d->v3_links[link].desktop!=2 && d->v3_links[link].source[0]=='/'; }
+/* The deletable installed link behind a desktop icon, or -1. */
+static int icon_link(const struct desktop *d, int index)
+{
+    if (index<3 || index>=d->sh.icon_count || d->sh.icons[index].action!=SH_ACT_WIN32_LINK) return -1;
+    char *end=NULL; unsigned long link=strtoul(d->sh.icons[index].argument,&end,10);
+    if (end==d->sh.icons[index].argument || *end || link>=d->v3_link_count) return -1;
+    return link_deletable(d,(int)link) ? (int)link : -1;
+}
+/* Delete asks first (Windows 98 wording, the Recycle Bin policy), as for files. */
+static void link_delete(struct desktop *d, int link, unsigned flags)
+{
+    if (!link_deletable(d,link)) return;
+    char source[sizeof(d->v3_links[0].source)];
+    snprintf(source,sizeof(source),"%s",d->v3_links[link].source);
+    char *paths[]={source};
+    int r=desk_folder_delete_request(d,paths,1,flags);
+    if (r==-EBUSY) desk_shell_message(d,_("Desktop"),_("Another file operation is in progress.\nTry again when it has finished."),1);
+    else if (r) desk_shell_notify_error(d,_("Cannot delete the shortcut"),r);
+}
 static const char *icon_position_name(const struct desktop *d, int index)
 {
     if (index < 3) return index == 0 ? "/Computer" : index == 1 ? (d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents") : "/Trash";
@@ -980,9 +1014,11 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item_text(m,C_("menu:desktop","Line &up"),NULL,SH_ACT_ARRANGE,1,d->sh.cfg.icon_auto_arrange ? SH_ITEM_DISABLED : 0);   /* fx-w98audit: Auto Arrange keeps the grid; Windows 98 greys Line Up Icons */
         item_text(m,C_("menu:desktop","Re&fresh"),"view-refresh",SH_ACT_REFRESH,0,0);
         item_text(m,C_("menu:desktop","&New"),"document-new",SH_ACT_SUBMENU,SH_MENU_NEW,d->sh.folder ? 0 : SH_ITEM_DISABLED);
-        item_text(m,C_("menu:desktop","&Paste"),"edit-paste",SH_ACT_FILE,DF_PASTE,d->sh.folder ? 0 : SH_ITEM_DISABLED);
-        item(m,_("Paste Shortcut"),NULL,SH_ACT_FILE,DF_PASTE_SHORTCUT,d->sh.folder ? 0 : SH_ITEM_DISABLED);
-        item(m,_("Undo    Ctrl+Z"),"edit-undo",SH_ACT_FILE,DF_UNDO,d->sh.folder ? 0 : SH_ITEM_DISABLED);
+        /* fx-w98audit: Windows 98 greys Paste/Paste Shortcut with no files on
+         * the clipboard and Undo with nothing to undo; unknown keeps them on. */
+        item_text(m,C_("menu:desktop","&Paste"),"edit-paste",SH_ACT_FILE,DF_PASTE,d->sh.folder && files_clipboard_state(d) ? 0 : SH_ITEM_DISABLED);
+        item(m,_("Paste Shortcut"),NULL,SH_ACT_FILE,DF_PASTE_SHORTCUT,d->sh.folder && files_clipboard_state(d) ? 0 : SH_ITEM_DISABLED);
+        item(m,_("Undo    Ctrl+Z"),"edit-undo",SH_ACT_FILE,DF_UNDO,d->sh.folder && d->sh.folder->undo_state ? 0 : SH_ITEM_DISABLED);
         item(m,_("Show Desktop Icons"),NULL,SH_ACT_ICONS_SHOW,0,d->sh.cfg.desktop_icons ? SH_ITEM_CHECKED : 0);
         separator(m);
         item_text(m,C_("menu:desktop","P&roperties"),"document-properties",SH_ACT_CONTROL,CP_DISPLAY+1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
@@ -1045,6 +1081,8 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             (d->sh.icons[d->sh.menu_owner].action==SH_ACT_WIN32_LINK || (d->sh.menu_owner>=3 && d->sh.icons[d->sh.menu_owner].action==SH_ACT_LAUNCH) ||
              (icon_is_entry(d,d->sh.menu_owner) && properties_link_path(d->sh.icons[d->sh.menu_owner].argument))))
             item(m,_("Find Target..."),NULL,SH_ACT_ICON_TARGET,d->sh.menu_owner,0);
+        if (icon_link(d,d->sh.menu_owner)>=0)   /* fx-w98audit: an installed program's desktop shortcut can be deleted */
+            item_text(m,C_("menu:icon","&Delete"),"edit-delete",SH_ACT_LINK_DELETE,icon_link(d,d->sh.menu_owner),0);
         separator(m);
         item_text(m, C_("menu:icon","P&roperties"), "document-properties", SH_ACT_ICON_PROPERTIES, d->sh.menu_owner, 0);
         break;
@@ -1090,6 +1128,10 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         int arrangeable=0, minimizable=0, undo=desk_arrange_undo_kind(d);
         for (int i=0;i<DESK_CLIENTS;i++) { arrangeable+=desk_arrangeable(d,i); minimizable+=desk_minimizable(d,i); }
         unsigned none=arrangeable ? 0 : SH_ITEM_DISABLED;
+        if (d->sh.menu_owner==-2) {   /* fx-w98audit: right click on the clock: the taskbar menu headed by Adjust Date/Time */
+            item_text(m,C_("menu:taskbar","&Adjust Date/Time"),"office-calendar",SH_ACT_CONTROL,CP_DATETIME+1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
+            separator(m);
+        }
         /* fx-l10n: the Undo items replace one another (context without the
          * menu: prefix, so their shared key is not a duplicate). */
         item_text(m,C_("menu:taskbar","&Cascade Windows"),NULL,SH_ACT_CASCADE,0,none);
@@ -1155,6 +1197,8 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
     case SH_MENU_LINK_ITEM:
         item(m,_("Open"),NULL,SH_ACT_WIN32_LINK,d->sh.menu_owner,SH_ITEM_DEFAULT);
         item(m,_("Find Target..."),NULL,SH_ACT_LINK_TARGET,d->sh.menu_owner,0);
+        if (link_deletable(d,d->sh.menu_owner))   /* fx-w98audit: a Start menu shortcut is a file: Delete sends it to the Recycle Bin */
+            item_text(m,C_("menu:icon","&Delete"),"edit-delete",SH_ACT_LINK_DELETE,d->sh.menu_owner,0);
         item(m,_("Properties"),"document-properties",SH_ACT_LINK_PROPERTIES,d->sh.menu_owner,0);
         break;
     case SH_MENU_WIN32_ITEM:
@@ -1177,6 +1221,10 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item_text(m,C_("menu:start button","&Open"),NULL,SH_ACT_START_BUTTON,0,program_index(d,"files")<0 ? SH_ITEM_DISABLED : SH_ITEM_DEFAULT);
         item_text(m,C_("menu:start button","&Explore"),"folder",SH_ACT_START_BUTTON,1,program_index(d,"files")<0 ? SH_ITEM_DISABLED : 0);
         item_text(m,C_("menu:start button","&Find..."),"system-search",SH_ACT_START_BUTTON,2,0);
+        break;
+    case SH_MENU_TRAY_VOLUME:    /* fx-w98audit: the Windows 98 SE speaker icon: Open Volume Controls (default), Adjust Audio Properties */
+        item_text(m,C_("menu:tray volume","&Open Volume Controls"),NULL,SH_ACT_VOLUME_CONTROLS,0,program_index(d,"mixer")<0 ? SH_ITEM_DISABLED : SH_ITEM_DEFAULT);
+        item_text(m,C_("menu:tray volume","&Adjust Audio Properties"),"preferences-desktop-multimedia",SH_ACT_CONTROL,CP_MULTIMEDIA+1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
         break;
     case SH_MENU_START_ITEM:
         item(m,_("Open"),NULL,SH_ACT_START_OPEN,0,SH_ITEM_DEFAULT);
@@ -1724,8 +1772,10 @@ static void act(struct desktop *d, const struct sh_item *it)
         else if (it->arg==1) shell_explore(d,sh_start_folder());
         else { desk_menu_close(d); launch_named(d,"files",sh_start_folder()); }
         break;
+    case SH_ACT_VOLUME_CONTROLS: launch_named(d,"mixer",NULL); break;
     case SH_ACT_NET_DRIVE: shell_files_args(d,it->arg ? "--disconnect-drive" : "--map-drive","Computer"); break; /* l10n-ignore: the Files argument */
     case SH_ACT_LINK_PROPERTIES: desk_shortcut_properties(d,(unsigned)it->arg,0); break;
+    case SH_ACT_LINK_DELETE: link_delete(d,it->arg,0); break;
     case SH_ACT_LINK_TARGET:
         if (it->arg>=0 && (unsigned)it->arg<d->v3_link_count) {
             char arg[FM_PATH+16];snprintf(arg,sizeof(arg),"--find-target=%s",d->v3_links[it->arg].source);launch_named(d,"files",arg);
@@ -2190,6 +2240,19 @@ static void tooltip_text(const struct desktop *d, char *text, size_t size)
         return;
     }
     if (d->sh.tooltip==8) { snprintf(text,size,"%s",_("Click here to begin.")); return; }
+    if (d->sh.tooltip==9) {   /* fx-w98audit: the language indicator names the input language (Windows 98 internat) */
+        snprintf(text,size,"%s",_(ciuki_keymap_info((unsigned)d->sh.cfg.keyboard)->name)); return;
+    }
+    if (d->sh.tooltip==10) {  /* fx-w98audit: the accessibility indicator names the features it shows */
+        static const char *const names[]={[ACC_F_STICKY]=N_("StickyKeys"),[ACC_F_FILTER]=N_("FilterKeys"),[ACC_F_MOUSE]=N_("MouseKeys")};
+        size_t used=0; text[0]=0;
+        for (unsigned f=ACC_F_STICKY;f<=ACC_F_MOUSE && used<size;f++) if (names[f] && (d->acc.shown_bits&(1u<<f))) {
+            int n=snprintf(text+used,size-used,"%s%s",used ? ", " : "",_(names[f]));
+            if (n>0) used+=(size_t)n;
+        }
+        if (!text[0]) snprintf(text,size,"%s",_("Accessibility Options"));
+        return;
+    }
     if (d->sh.tooltip != 2) { date_text(d, text, size, 1); return; }
     const struct ciuki_net_state *n = &d->sh.network;
     if (!n->present) snprintf(text, size, "%s", _("No network adapter"));
@@ -2232,7 +2295,9 @@ static struct desk_box tooltip_box(const struct desktop *d)
         d->sh.tooltip==2 ? network_icon_box(d) : d->sh.tooltip==3 ? volume_icon_box(d) :
         d->sh.tooltip==4 ? media_icon_box(d) : d->sh.tooltip==5 ? notification_icon_box(d) :
         d->sh.tooltip==6 ? desk_shell_tray_icon_box(d, SH_TRAY_POWER) :
-        d->sh.tooltip==7 ? desk_shell_tray_icon_box(d, SH_TRAY_RESOURCES) : clock_box(d);
+        d->sh.tooltip==7 ? desk_shell_tray_icon_box(d, SH_TRAY_RESOURCES) :
+        d->sh.tooltip==9 ? desk_shell_tray_icon_box(d, SH_TRAY_LANGUAGE) :
+        d->sh.tooltip==10 ? desk_shell_tray_icon_box(d, SH_TRAY_ACCESS) : clock_box(d);
     struct desk_box result=tray_popup(d,anchor,w,h);
     desk_theme=saved; return result;
 }
@@ -6138,17 +6203,22 @@ int desk_shell_button(struct desktop *d, int button, int down)
             desk_menu_open(d,SH_MENU_POWER_METER,x,y); return 1;
         }
         if (button==CIUKI_BUTTON_RIGHT) {
-            int page=desk_contains(volume_icon_box(d),x,y) ? CP_SOUNDS :
-                desk_contains(desk_shell_tray_icon_box(d, SH_TRAY_ACCESS),x,y) ? CP_ACCESS :
+            /* fx-w98audit: Windows 98 gives the speaker icon its own menu
+             * (Open Volume Controls, Adjust Audio Properties) and the clock the
+             * taskbar menu headed by Adjust Date/Time. */
+            int volume=desk_contains(volume_icon_box(d),x,y), clock=desk_contains(desk_shell_clock_box(d),x,y);
+            int page=desk_contains(desk_shell_tray_icon_box(d, SH_TRAY_ACCESS),x,y) ? CP_ACCESS :
                 desk_contains(network_icon_box(d),x,y) ? CP_NETWORK :
-                desk_contains(media_icon_box(d),x,y) ? CP_AUTOPLAY :
-                desk_contains(desk_shell_clock_box(d),x,y) ? CP_DATETIME : CP_HOME;
-            if (page!=CP_HOME) {
+                desk_contains(media_icon_box(d),x,y) ? CP_AUTOPLAY : CP_HOME;
+            if (volume || clock || page!=CP_HOME) {
                 if (d->sh.volume_open) damage(d,outer(volume_popup(d)));
                 if (d->sh.network_open) damage(d,outer(network_popup(d)));
                 if (d->sh.media_open) damage(d,outer(media_popup(d)));
                 d->sh.volume_open=d->sh.network_open=d->sh.media_open=0;
-                d->sh.menu_owner=page; desk_menu_open(d,SH_MENU_TRAY_SETTINGS,x,y); return 1;
+                if (volume) { d->sh.menu_owner=-1; desk_menu_open(d,SH_MENU_TRAY_VOLUME,x,y); }
+                else if (clock) { d->sh.menu_owner=-2; desk_menu_open(d,SH_MENU_TASKBAR,x,y); }
+                else { d->sh.menu_owner=page; desk_menu_open(d,SH_MENU_TRAY_SETTINGS,x,y); }
+                return 1;
             }
         }
     }
@@ -6355,6 +6425,8 @@ static int hover_target(const struct desktop *d)
     if (desk_contains(notification_icon_box(d),x,y)) return 5;
     if (desk_shell_power_shown(d) && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_POWER),x,y)) return 6;
     if (d->sh.resources.visible && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_RESOURCES),x,y)) return 7;
+    if (desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_LANGUAGE),x,y)) return 9;   /* fx-w98audit */
+    if (desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_ACCESS),x,y)) return 10;
     for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && desk_contains(desk_task_button(d,i),x,y)) return 16+i;
     if(desk_hit(d,x,y)<0 && !d->sh.levels && !d->sh.band && !d->sh.dnd.active &&
         (!d->sh.folder || !d->sh.folder->hide_infotips))
@@ -7643,6 +7715,9 @@ int desk_shell_key(struct desktop *d, int code, int value)
         if (d->sh.folder) {
             if (code==DU_KEY_F2 && icon_is_entry(d, s)) { desk_folder_rename(d,s); return 1; }
             if (code==DU_KEY_F2 && icon_can_rename(d,s)) { desktop_icon_rename_begin(d,s); return 1; }
+            if (code==DU_KEY_DELETE && primary<0 && icon_link(d,s)>=0) {   /* fx-w98audit: an installed shortcut */
+                link_delete(d,icon_link(d,s),(d->sh.modifiers&(DU_CTRL|DU_ALT|DU_SHIFT))==DU_SHIFT ? RB_PERMANENT : 0); return 1;
+            }
             if (code==DU_KEY_DELETE && primary>=0) {
                 /* G2: Shift+Delete bypasses the Recycle Bin. */
                 int multi=selection_sync(d)>1;

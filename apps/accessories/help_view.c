@@ -12,17 +12,28 @@
 
 #define LIST_W 214
 #define TOP 48
+static void display_state(struct help_app *);
 static void status(struct help_app *a, const char *text) { du_set_text(du_get(a->ui,H_STATUS),text); du_invalidate_widget(a->ui,H_STATUS); }
 static void search_clear(struct help_app *a)
 {
     a->hit_count=0; struct du_widget *w=du_get(a->ui,H_SEARCH_LIST);
     if (w) { w->count=0; w->items=NULL; w->active=w->scroll=0; du_invalidate_widget(a->ui,H_SEARCH_LIST); }
+    display_state(a);
 }
 
 static void show(struct du_ui *u, int id, int visible)
 {
     struct du_widget *w = du_get(u, id);
     if (w && w->hidden == visible) { w->hidden = !visible; du_invalidate(u, w->box); }
+}
+
+static void display_state(struct help_app *a)
+{
+    struct du_widget *tabs=du_get(a->ui,H_TABS), *button=du_get(a->ui,H_DISPLAY);
+    if (!tabs || !button) return;
+    struct du_widget *list=du_get(a->ui,tabs->active==HELP_TAB_INDEX ? H_INDEX_LIST : H_SEARCH_LIST);
+    button->disabled=!list || !list->count || list->active>=list->count;
+    du_invalidate_widget(a->ui,H_DISPLAY);
 }
 
 void help_layout(struct help_app *a)
@@ -35,11 +46,14 @@ void help_layout(struct help_app *a)
     du_get(a->ui, H_BACK)->box = (struct du_rect){2, 22, 72, 22};
     du_get(a->ui, H_TABS)->box = (struct du_rect){2, TOP, LIST_W, ph};
     du_get(a->ui, H_TREE)->box = (struct du_rect){x, y0, w, h};
-    du_get(a->ui, H_INDEX_EDIT)->box = (struct du_rect){x, y0, w, 22};
-    du_get(a->ui, H_INDEX_LIST)->box = (struct du_rect){x, y0 + 26, w, h - 26};
-    du_get(a->ui, H_SEARCH_EDIT)->box = (struct du_rect){x, y0, w, 22};
-    du_get(a->ui, H_SEARCH_GO)->box = (struct du_rect){x, y0 + 26, w, 23};
-    du_get(a->ui, H_SEARCH_LIST)->box = (struct du_rect){x, y0 + 53, w, h - 53};
+    du_get(a->ui, H_INDEX_LABEL)->box = (struct du_rect){x, y0, w, 18};
+    du_get(a->ui, H_SEARCH_LABEL)->box = (struct du_rect){x, y0, w, 18};
+    du_get(a->ui, H_INDEX_EDIT)->box = (struct du_rect){x, y0 + 20, w, 22};
+    du_get(a->ui, H_INDEX_LIST)->box = (struct du_rect){x, y0 + 46, w, h - 76};
+    du_get(a->ui, H_SEARCH_EDIT)->box = (struct du_rect){x, y0 + 20, w, 22};
+    du_get(a->ui, H_SEARCH_GO)->box = (struct du_rect){x, y0 + 46, w, 23};
+    du_get(a->ui, H_SEARCH_LIST)->box = (struct du_rect){x, y0 + 73, w, h - 103};
+    du_get(a->ui, H_DISPLAY)->box = (struct du_rect){x, y0 + h - 26, w, 23};
     struct du_widget *t = du_get(a->ui, H_TEXT);
     t->box = (struct du_rect){LIST_W + 6, TOP, c->width - LIST_W - 8, ph};
     t->box.h-=a->wizard ? 62 : 86;
@@ -58,7 +72,8 @@ void help_layout(struct help_app *a)
     if (a->topic==-2) t->box.w-=18;
     if (a->pane_hidden) {
         for (int id=H_TABS; id<=H_SEARCH_LIST; id++) show(a->ui,id,0);
-        if (du_focused(a->ui)>=H_TABS && du_focused(a->ui)<=H_SEARCH_LIST) du_focus(a->ui,H_TEXT);
+        show(a->ui,H_INDEX_LABEL,0); show(a->ui,H_SEARCH_LABEL,0); show(a->ui,H_DISPLAY,0);
+        if ((du_focused(a->ui)>=H_TABS && du_focused(a->ui)<=H_SEARCH_LIST) || du_focused(a->ui)==H_DISPLAY) du_focus(a->ui,H_TEXT);
     }
     du_ta_fit(&a->ta, t->box);
     help_surface_update(a);
@@ -397,6 +412,8 @@ void help_tab(struct help_app *a, int tab)
     show(u, H_TREE, tab == HELP_TAB_CONTENTS);
     show(u, H_INDEX_EDIT, tab == HELP_TAB_INDEX); show(u, H_INDEX_LIST, tab == HELP_TAB_INDEX);
     show(u, H_SEARCH_EDIT, tab == HELP_TAB_SEARCH); show(u, H_SEARCH_GO, tab == HELP_TAB_SEARCH); show(u, H_SEARCH_LIST, tab == HELP_TAB_SEARCH);
+    show(u,H_INDEX_LABEL,tab==HELP_TAB_INDEX); show(u,H_SEARCH_LABEL,tab==HELP_TAB_SEARCH);
+    show(u,H_DISPLAY,tab!=HELP_TAB_CONTENTS); display_state(a);
     du_focus(u, tab == HELP_TAB_CONTENTS ? H_TREE : tab == HELP_TAB_INDEX ? H_INDEX_EDIT : H_SEARCH_EDIT);
 }
 static void index_fill(struct help_app *a)
@@ -426,6 +443,7 @@ static void index_fill(struct help_app *a)
     w->items = a->index_rows; w->count = a->index_count;
     if (w->active>=w->count) w->active=0;
     du_invalidate_widget(a->ui,H_INDEX_LIST);
+    display_state(a);
 }
 static void index_seek(struct help_app *a)
 {
@@ -453,6 +471,7 @@ void help_search_run(struct help_app *a)
     else snprintf(a->hit_status, sizeof(a->hit_status), P_("%u topic found.", "%u topics found.", a->hit_count), a->hit_count);
     status(a, a->hit_status);
     du_invalidate_widget(a->ui, H_SEARCH_LIST);
+    display_state(a);
 }
 
 static const struct du_menu_item file_template[] = {
@@ -514,18 +533,21 @@ int help_attach(struct help_app *a, struct du_ui *u)
     w->items = a->tabs; w->count = 3;
     w = du_add(u, DU_TREE, H_TREE, zero, "");
     w->inactive_selection = 1; w->help = _("Books hold the topics. Click a topic to read it; press Enter or double-click a book to open it.");
+    du_add(u,DU_LABEL,H_INDEX_LABEL,zero,_("Type a &keyword:"));
     w = du_add(u, DU_EDIT, H_INDEX_EDIT, zero, "");
     w->help = _("Type the first letters of a word to find it in the index list.");
     w = du_add(u, DU_LISTVIEW, H_INDEX_LIST, zero, "");
     w->view = DU_DETAILS; w->inactive_selection = 1; w->columns[0] = (struct du_column){_("Index"), LIST_W - 28, 0}; w->column_count = 1;
-    w->help = _("Click an entry to read its topic.");
+    w->help = _("Select an entry, then click Display to read its topic.");
+    du_add(u,DU_LABEL,H_SEARCH_LABEL,zero,_("Type the &words to find:"));
     w = du_add(u, DU_EDIT, H_SEARCH_EDIT, zero, "");
     w->help = _("Type the words to look for. A topic is listed when it contains every word.");
     w = du_add(u, DU_BUTTON, H_SEARCH_GO, zero, _("List &Topics"));
     du_set_tip(w, _("Search all topics")); w->help = _("Lists the topics that contain every word you typed.");
     w = du_add(u, DU_LISTVIEW, H_SEARCH_LIST, zero, "");
     w->view = DU_DETAILS; w->inactive_selection = 1; w->columns[0] = (struct du_column){_("Topics found"), LIST_W - 28, 0}; w->column_count = 1;
-    w->help = _("Click a topic to read it.");
+    w->help = _("Select a topic, then click Display to read it.");
+    du_add(u,DU_BUTTON,H_DISPLAY,zero,_("&Display"));
     w = du_add(u, DU_TEXTAREA, H_TEXT, zero, "");
     w->data = &a->ta;
     w=du_add(u,DU_SCROLLBAR,H_PAGE_SCROLL,zero,""); w->vertical=1; w->hidden=1;
@@ -581,15 +603,16 @@ void help_event(struct du_ui *u, const struct du_event *e, void *user)
         if (e->id == H_TABS) help_tab(a, e->index);
         else if (e->id == H_TREE && e->index >= 0 && (unsigned)e->index < a->row_count) {
             if (a->rows[e->index].topic >= 0) { if (a->topic==-2) (void)help_document_show(a,(unsigned)a->rows[e->index].topic); else help_show_topic(a, a->rows[e->index].topic); }
-        } else if (e->id == H_INDEX_LIST && e->index >= 0 && (unsigned)e->index < a->index_count) {
-            if (a->topic==-2) (void)help_document_show(a,a->index[e->index].topic); else help_show_topic(a, (int)a->index[e->index].topic);
-        } else if (e->id == H_SEARCH_LIST && e->index >= 0 && (unsigned)e->index < a->hit_count) {
-            int hit = (int)a->hits[e->index].topic;
-            if (a->topic==-2) (void)help_document_show(a,(unsigned)hit); else help_show_topic(a, hit); status(a, a->hit_status);
-        }
+        } else if (e->id==H_INDEX_LIST || e->id==H_SEARCH_LIST) display_state(a);
         break;
     case DU_EV_OPEN:
-        if (e->id==H_LINKS && e->index>=0 && (unsigned)e->index<a->link_count) {
+        if (e->id==H_INDEX_LIST && e->index>=0 && (unsigned)e->index<a->index_count) {
+            if (a->topic==-2) (void)help_document_show(a,a->index[e->index].topic); else help_show_topic(a,(int)a->index[e->index].topic);
+        } else if (e->id==H_SEARCH_LIST && e->index>=0 && (unsigned)e->index<a->hit_count) {
+            unsigned hit=a->hits[e->index].topic;
+            if (a->topic==-2) (void)help_document_show(a,hit); else help_show_topic(a,(int)hit);
+            status(a,a->hit_status);
+        } else if (e->id==H_LINKS && e->index>=0 && (unsigned)e->index<a->link_count) {
             int error=help_follow(a,a->link_targets[e->index]);
             if (error) du_message(u,H_D_INFO,_("CiukiOS Help"),error==-ENOSYS ? _("This help command or link is not supported.") : _("The requested help topic was not found."),DU_DLG_ICON_WARNING,NULL,0,0,0);
         } else if (e->id == H_TREE && e->index >= 0 && (unsigned)e->index < a->row_count) {
@@ -616,7 +639,15 @@ void help_event(struct du_ui *u, const struct du_event *e, void *user)
         }
         break;
     case DU_EV_ACTIVATE:
-        if (e->id>=H_WIZ_BACK && e->id<=H_WIZ_NO) help_wizard_action(a,e->id);
+        if (e->id==H_DISPLAY) {
+            int id=du_get(u,H_TABS)->active==HELP_TAB_INDEX ? H_INDEX_LIST : H_SEARCH_LIST;
+            struct du_widget *list=du_get(u,id);
+            if (list && list->active<list->count) {
+                struct du_event open={.type=DU_EV_OPEN,.id=id,.index=(int)list->active};
+                help_event(u,&open,a);
+            }
+        }
+        else if (e->id>=H_WIZ_BACK && e->id<=H_WIZ_NO) help_wizard_action(a,e->id);
         else if (e->id == H_M_OPEN) du_file_dialog(u, H_D_OPEN, 0, _("Open"), "/", "", du_posix_lister, NULL);
         else if (e->id == H_M_EXIT) { if (a->quit) a->quit(a->host); }
         else if (e->id == H_M_COPY) copy_selection(a);
