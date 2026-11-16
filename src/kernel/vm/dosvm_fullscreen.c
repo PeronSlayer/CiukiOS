@@ -848,6 +848,9 @@ static void fullscreen_changed(struct dosvm *v,bool set_mode)
         fullscreen_dac_bits=m && m->bpp==8 ? bits : 0;
         if (!m || (m->bpp==8 && bits!=6 && bits!=8)) e=-EOPNOTSUPP;
         if (!e) e=dosvm_vbe_fullscreen_restore(v,set_mode);
+        /* Restore may switch the physical DAC back to the guest's retained
+         * 6/8-bit width. Sample after it, before any palette conversion. */
+        if (!e) fullscreen_dac_bits=display_fullscreen_dac_bits();
         if (!e) { (void)linear_palette(v,true); e=v->fullscreen_error ? v->fullscreen_error : dosvm_vbe_flush(v,true); if (e>0) e=0; }
         if (!e) (void)dosvm_vbe_direct_enter(v);
     } else if (!e) {

@@ -156,7 +156,7 @@ int bootinfo_validate(const struct ciuki_boot_info *bi, const char **why)
             const struct ciuki_boot_display_mode *m = &d->modes[i];
             if (m->id < 0x100 || m->id >= 0x200 || m->width < 320 || m->width > 2048 ||
                 m->height < 200 || m->height > 2048 || (m->bpp != 8 && m->bpp != 15 && m->bpp != 16 && m->bpp != 24 && m->bpp != 32) ||
-                m->linear != 1 || m->reserved || m->pitch < m->width * ((m->bpp + 7) / 8) ||
+                m->linear > 1 || m->reserved || m->pitch < m->width * ((m->bpp + 7) / 8) ||
                 (uint32_t)m->pitch * m->height > d->vram_bytes)
                 FAIL("display_mode");
             for (unsigned j = 0; j < i; j++) if (d->modes[j].id == m->id) FAIL("display_duplicate");

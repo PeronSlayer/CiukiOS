@@ -24,6 +24,8 @@ struct dos_video_mode {
 #define DOS_VBE_DETECTED_COUNT 192u
 extern const struct dos_video_mode *dos_video_hardware_mode(uint16_t) __attribute__((weak));
 extern int dos_video_hardware_available(uint16_t) __attribute__((weak));
+/* Exact BIOS IDs take precedence over the historical synthetic aliases. */
+extern const struct dos_video_mode *dos_video_firmware_mode(uint16_t) __attribute__((weak));
 static inline int dos_video_detected_mode(const struct ciuki_boot_display *d,uint16_t current,
                                           uint16_t number,struct dos_video_mode *out)
 {
@@ -66,6 +68,8 @@ static inline int dos_video_native_legacy(uint16_t mode)
 { return mode==0x101 || mode==0x103 || mode==0x111 || mode==0x114; }
 static inline const struct dos_video_mode *dos_video_mode(uint16_t number)
 {
+    const struct dos_video_mode *physical=dos_video_firmware_mode ? dos_video_firmware_mode(number) : 0;
+    if (physical) return physical;
     static const struct dos_video_mode modes[] = {
         {0x101,640,480,640,8,25175,0}, {0x103,800,600,800,8,40000,0},
         {0x111,640,480,1280,16,25175,0}, {0x114,800,600,1600,16,40000,0},

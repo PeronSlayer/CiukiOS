@@ -55,6 +55,13 @@ if [[ ${1:-} == --dosvm-duke3daudio ]]; then
     dosvm_duke3daudio=1
     set -- --dosvm
 fi
+dosvm_dosvideo=0
+dosvm_sanitizer=address,undefined
+if [[ ${1:-} == --dosvm-dosvideo || ${1:-} == --dosvm-dosvideo-ubsan ]]; then
+    dosvm_dosvideo=1
+    if [[ $1 == --dosvm-dosvideo-ubsan ]]; then dosvm_sanitizer=undefined; fi
+    set -- --dosvm
+fi
 if [[ ${1:-} == --dosvm-duke3dsvga ]]; then
     dosvm_duke3dsvga=1
     set -- --dosvm
@@ -589,7 +596,7 @@ else
             -Wl,--gc-sections -fsanitize=address,undefined -I "$root/src/kernel/include" \
             "$root/tests/host/ledger_test.c" -o "$out/ledger_test_normal"
     }
-    if ((!dosvm_exceptions && !dosvm_dosvga && !dosvm_t26)); then host_run_group dosvm-profile-build group_profile_build; fi
+    if ((!dosvm_exceptions && !dosvm_dosvga && !dosvm_t26 && !dosvm_dosvideo)); then host_run_group dosvm-profile-build group_profile_build; fi
 fi
 # fx-vme: CPU gating belongs to both full and DOS-only canonical runs.
 group_cpu_vme() {
@@ -597,9 +604,9 @@ group_cpu_vme() {
         -I "$root/src/kernel/include" "$root/tests/host/cpu_vme_test.c" -o "$out/cpu_vme_test"
     "$out/cpu_vme_test"
 }
-host_run_group cpu-vme group_cpu_vme
+if ((!dosvm_dosvideo)); then host_run_group cpu-vme group_cpu_vme; fi
 group_vme_arch() { python3 -B "$root/tests/host/test_vme_arch.py"; }
-host_run_group vme-arch group_vme_arch
+if ((!dosvm_dosvideo)); then host_run_group vme-arch group_vme_arch; fi
 network_sources=("$root/src/kernel/net/ipx_config.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/vm/dosvm_ipx.c" "$root/src/kernel/vm/dosvm_ne2000.c")
 guest_cpu=()
 if [[ -f /usr/include/x86emu.h ]]; then
@@ -617,7 +624,7 @@ python3 "$root/tests/host/vm/prepare_lifecycle.py" "$root" "$out"
 # f4-05: the VM audio sources, the integer OPL3 port and the f4-01 mixer are
 # their own units, as in the kernel; the shim shares the harness's physical IF.
 for unit in vm_source opl3 mixer; do
-    clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize="$dosvm_sanitizer" \
         -include "$root/tests/host/vm_audio_shim.h" -I "$root/src/kernel/include" \
         -c "$root/src/kernel/audio/$unit.c" -o "$out/dosvm_audio_$unit.o"
 done
@@ -628,7 +635,9 @@ built_plain_pool="$(python3 "$root/tests/host/vm/pool_build.py" "$root" "$out/vm
 host_run_group dosvm-setup group_dosvm_setup
 group_dosvm_default() {
 rm -f "$out/dosvm_test"
-clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=address,undefined \
+local test_pool="$pool"
+if [[ $dosvm_sanitizer == undefined ]]; then test_pool="$plain_pool"; fi
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize="$dosvm_sanitizer" \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I "$root/src/kernel/include" -I "$out" "$root/tests/host/dosvm_test.c" \
     "$root/tests/host/dosvm_uaddr_model.c" "${network_sources[@]}" \
@@ -636,11 +645,13 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$root/src/kernel/vm/virtual_vga.c" "$root/src/kernel/vm/virtual_vga_bios.c" \
     "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \
     "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
-    "${guest_cpu[@]}" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_test"
+    "${guest_cpu[@]}" "$test_pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_test"
 if ((dosvm_duke3daudio)); then
     CIUKI_VM_DUKE3DAUDIO=1 "$out/dosvm_test"
 elif ((dosvm_doswinlag)); then
     CIUKI_VM_DOSWINLAG=1 "$out/dosvm_test"
+elif ((dosvm_dosvideo)); then
+    CIUKI_VM_DOSVIDEO=1 "$out/dosvm_test"
 elif ((dosvm_duke3dsvga)); then
     CIUKI_VM_DUKE3DSVGA=1 "$out/dosvm_test"
 elif ((dosvm_war2b)); then
@@ -673,6 +684,11 @@ fi
 if ((dosvm_duke3daudio)); then
     host_run_group dosvm-duke3daudio group_dosvm_default
     host_summary dosvm-duke3daudio
+    exit 0
+fi
+if ((dosvm_dosvideo)); then
+    host_run_group dosvm-dosvideo group_dosvm_default
+    host_summary dosvm-dosvideo
     exit 0
 fi
 if ((dosvm_duke3dsvga)); then

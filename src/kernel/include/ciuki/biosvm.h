@@ -135,6 +135,7 @@ void biosvm_input_snapshot(struct biosvm_input_diag *out);
 void biosvm_trap(struct trap_frame *tf);
 uint32_t biosvm_task_cr3(const struct task *t, uint32_t normal);
 uint32_t biosvm_task_esp0(const struct task *t, uint32_t normal);
+void biosvm_task_switch(const struct task *t); /* IF=0; firmware-only video I/O grant */
 
 #define BIOSVM_MAP_COUNT 7u
 struct biosvm_mapping { uint32_t start, end, flags; }; /* page-aligned, end exclusive */

@@ -47,10 +47,11 @@ video_select:
     push bp
     call mode_query
     jc .reject
-    call mode_validate
-    jc .reject
+    ; DOS inventory is independent of desktop LFB admission/ranking.
     xor dx, dx
     call display_mode_copy
+    call mode_validate
+    jc .reject
     call mode_rank
     pop bp
     mov [ds:mode_scores+bp], ax
@@ -593,10 +594,63 @@ display_palette_set:
     stc
     ret
 
-; fx-edid: export every validated packed/indexed LFB mode in renderer bounds.
+; DOS packed/indexed inventory includes banked-only modes. Desktop ranking
+; still runs mode_validate independently and accepts only its validated LFBs.
 ; DX=1 keeps the actual boot mode in a full table (last slot replacement).
 display_mode_copy:
     pusha
+    mov [dos_inventory_keep], dx
+    cmp byte [mode_buffer+24], 1
+    jne .done
+    mov ax, [mode_buffer]
+    and ax, 0x19 ; supported colour graphics; LFB is optional for DOS
+    cmp ax, 0x19
+    jne .done
+    mov al, [mode_buffer+25]
+    cmp al, 8
+    je .indexed
+    cmp al, 15
+    je .direct
+    cmp al, 16
+    je .direct
+    cmp al, 24
+    je .direct
+    cmp al, 32
+    jne .done
+.direct:
+    cmp byte [mode_buffer+27], 6
+    jne .done
+    jmp .layout
+.indexed:
+    cmp byte [mode_buffer+27], 4
+    jne .done
+.layout:
+    mov bx, 16
+    test word [mode_buffer], 0x80
+    jz .pitch
+    cmp dword [mode_buffer+40], 0
+    je .done
+    cmp word [B(vbe_ctrl)+4], 0x300
+    jb .pitch
+    mov bx, 50
+.pitch:
+    movzx eax, word [mode_buffer+bx]
+    mov [dos_inventory_pitch], ax
+    movzx ecx, byte [mode_buffer+25]
+    add ecx, 7
+    shr ecx, 3
+    movzx ebx, word [mode_buffer+18]
+    imul ecx, ebx
+    cmp eax, ecx
+    jb .done
+    movzx ecx, word [mode_buffer+20]
+    mul ecx
+    test edx, edx
+    jnz .done
+    movzx ecx, word [B(vbe_ctrl)+18]
+    shl ecx, 16
+    cmp eax, ecx
+    ja .done
     cmp word [candidate_mode], 0x100
     jb .done
     cmp word [candidate_mode], 0x200
@@ -622,8 +676,8 @@ display_mode_copy:
 .new:
     cmp bx, CBI_DISPLAY_MAX
     jb .append
-    test dx, dx
-    jz .done
+    cmp word [dos_inventory_keep], 0
+    je .done
     sub di, 12
     jmp .write
 .append:
@@ -634,12 +688,19 @@ display_mode_copy:
     mov [di+2], eax
     movzx ax, byte [mode_buffer+25]
     mov [di+6], ax
-    mov ax, [valid_pitch]
+    mov ax, [dos_inventory_pitch]
     mov [di+8], ax
-    mov word [di+10], 1 ; linear=1, reserved=0
+    xor ax, ax
+    test word [mode_buffer], 0x80
+    jz .banked
+    inc ax
+.banked:
+    mov [di+10], ax ; linear=0/1, reserved=0
 .done:
     popa
     ret
+dos_inventory_pitch dw 0
+dos_inventory_keep dw 0
 
 display_controller_copy:
     movzx eax, word [B(vbe_ctrl)+4]

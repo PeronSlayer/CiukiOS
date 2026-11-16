@@ -1,0 +1,21 @@
+# DOS firmware video
+
+Research checked on 2026-11-16 before implementation.
+
+The [VESA VBE 3.0 specification](https://www.sra.uni-hannover.de/Lehre/SS21/V_BSB/doc/vbe3.pdf), functions 00h/01h/02h/06h/08h, defines a terminated firmware mode list, separate banked and linear pitches, and six-bit DAC precision after a mode set. Firmware mode numbers must retain their meaning; a synthetic resolution/depth projection must not hide or rename the physical inventory in full screen. Guest pointers and framebuffer addresses still require translation into VM-owned storage.
+
+[Quake's original DOS video implementation](https://github.com/id-Software/Quake/blob/master/WinQuake/vid_ext.c), VID_InitExtra/VID_ExtraGetModeInfo, enumerates 4F00h/4F01h and maps four MiB with DPMI before selecting a mode. It requires supported indexed colour modes and an LFB for resolutions above 320x200. Keep that pre-mode mapping valid through mode changes.
+
+[Intel SDM volume 3B](https://cdrdv2-public.intel.com/874250/253669-090-sdm-vol-3b.pdf), section 23.2.8.1, permits native V86 I/O through the TSS permission bitmap. Grant only the firmware worker's already claimed VGA/dispi ports during a video call; revoke at exit and reinstall on task switches. Keep PIC/PIT/RTC/input and unrelated devices trapped. This is independent of the DOS guest's more restrictive VGA grant.
+
+The owner's Windows 98 Resource Kit, chapter 25 (wrkc25_1.htm and wrkc25_3.htm), describes MS-DOS virtual machines, automatic video-port monitoring and full-screen game settings; chapter 28 (wrkc28_3.htm) describes VDD ownership and restoration. This is the Windows 9x V86 model, not NTVDM. Interactive VESA requests use the existing full-screen ownership transaction; a retained window has virtual VGA.
+
+The private Warcraft II log does not measure 120 seconds inside INT 10h. The bios-call watermark precedes execution, and its step_ms measures time since the previous watermark. The cited mode-13h call returns 616 ms after bios-call; the first 4101h call returns 940 ms later, including logging/scheduling. Add execution-only elapsed time and trap deltas before attributing remaining hardware latency to firmware or SMI. Do not increase memory limits or firmware deadlines.
+
+The later lead amendment supplies a physical-screen photo: correct indexed pixels occupy approximately 102 of 480 rows, the size of one 64-KiB window at pitch 640. The code establishes the mechanism: dosvm_vbe_bios pinned every hardware-backed VBE call, including the VM-local 4F05h bank selector; its fullscreen_hold flag prevented video_direct from exchanging the window's native PTEs. Software bank metadata advanced, while native A000h stores repeatedly overwrote bank zero. Keep the local bank selector outside the firmware pin. The regression first reproduces the stale-PTE control, then renders twelve complete frames through five actual PTE banks per frame and compares every output pixel. BIOS WinFuncPtr uses the same corrected gateway. The physical firmware's bank register is used only by the banked-only copy transport.
+
+For retained DOS calls, queue bios-call/bios-return evidence instead of synchronously draining both disk logs twice for each query/palette operation. Initial ownership transfer and recovery keep their durable checkpoints. New fullscreen_exec records distinguish submission/execution time and I/O-trap counts from time between display watermarks. Actual cutscene cadence and SMI attribution require lead measurements on the T23; host replay proves the full-frame data path and the absence of per-bank firmware calls.
+
+The [VBE 2.0 specification](https://www.phatcode.net/res/221/files/vbe20.pdf), functions 01h/05h, also permits a packed mode with only a banked window. The loader must collect DOS mode inventory independently of desktop LFB admission. A full-screen DOS banked-only mode can retain its VM buffer and flush through the firmware's writable window, using its reported granularity and size; it must never advertise a physical LFB lease.
+
+Implementation and host evidence are recorded in build/codex/fx-dosvideo-report.md. The desktop mode-setting path remains owned by the fx-vesaddx lane; changes here concern DOS retained full-screen calls and their admission/transport.

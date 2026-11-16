@@ -1,5 +1,7 @@
-/* Synthetic VBE with legacy VGA, windowed (banked) and linear modes; pool RAM
+/* VBE with legacy VGA, windowed (banked) and linear modes; pool RAM
  * remains VM-owned and guest physical tokens never grant host memory.
+ * Interactive firmware-backed discovery enters full screen before returning
+ * the physical mode inventory. A retained window exposes virtual VGA only.
  * war2vbe (2026-10-25, docs/design/dos-dpmi-contract.md, "VBE modes in the
  * DOS window"): every listed mode works on any display from the VM's own
  * buffer; the window presenter scales it, and a native display mode provider
@@ -39,7 +41,8 @@ void dosvm_vbe_init(struct dosvm *v)
     unsigned count=0;
     for (unsigned number=0x100;number<0x200;number++) {
         const struct dos_video_mode *m=dos_video_mode(number);
-        if (!m || (number>=DOS_VBE_DETECTED_FIRST && dos_video_hardware_available && !dos_video_hardware_available(number))) continue;
+        bool physical=dos_video_firmware_mode && dos_video_firmware_mode(number);
+        if (!m || ((physical || number>=DOS_VBE_DETECTED_FIRST) && dos_video_hardware_available && !dos_video_hardware_available(number))) continue;
         bool duplicate=false;
         for (unsigned old=0x100;old<number;old++) {
             if (!(v->vbe_modes[(old-0x100)/32]&(1u<<(old%32)))) continue;
@@ -47,9 +50,11 @@ void dosvm_vbe_init(struct dosvm *v)
             if (before && before->width==m->width && before->height==m->height &&
                 before->pitch==m->pitch && before->bpp==m->bpp) { duplicate=true;break; }
         }
-        if (duplicate) continue;
+        if (duplicate && !physical) continue;
         v->vbe_modes[(number-0x100)/32]|=1u<<(number%32);
-        vm_w16(rom+0x100+2*count++,number);
+        /* The ROM reserves 256 words here, including ten VGA IDs and the
+         * terminator. Never overwrite the separate full-screen list. */
+        if (count<245) vm_w16(rom+0x100+2*count++,number);
         unsigned bytes=((uint32_t)m->pitch*m->height+65535u)&~65535u;
         if (bytes>v->vbe_bytes) v->vbe_bytes=bytes;
     }
@@ -88,6 +93,11 @@ static bool vbe_available(struct dosvm *v,uint16_t mode)
 {
     if (mode<0x100 || mode>=0x200) return false;
     return dos_video_mode(mode) && (v->vbe_modes[(mode-0x100)/32]&(1u<<(mode%32)));
+}
+static bool vbe_present(const struct dosvm *v)
+{
+    for (unsigned i=0;i<ARRAY_SIZE(v->vbe_modes);i++) if (v->vbe_modes[i]) return true;
+    return false;
 }
 bool dosvm_vbe_window(const struct dosvm *v,uint32_t linear,uint32_t *buffer)
 {
@@ -403,6 +413,35 @@ static int vbe_bios(struct dosvm *v,struct v86_frame *f)
     unsigned ax=(uint16_t)f->tf.eax,bx=(uint16_t)f->tf.ebx;
     unsigned bl=bx&255;
     unsigned cx=(uint16_t)f->tf.ecx,dx=(uint16_t)f->tf.edx;
+    bool physical_inventory=(g_boot.flags&CBI_F_VBE_CTRL_VALID) &&
+        g_boot.display.tag==CBI_DISPLAY_TAG && g_boot.display.mode_count;
+    if (physical_inventory && v->window_input && !v->fullscreen) {
+        /* A malformed probe must not begin a physical ownership transfer. */
+        if (ax==0x4F00) {
+            uint8_t signature[4];
+            if (!vm_buffer(v,f->es,f->tf.edi,4,false) ||
+                dosvm_read(v,vm_ptr(f->es,f->tf.edi),signature,4) ||
+                !vm_buffer(v,f->es,f->tf.edi,memcmp(signature,"VBE2",4) ? 256 : 512,true)) return -EFAULT;
+        } else if (ax==0x4F01 && !vm_buffer(v,f->es,f->tf.edi,256,true)) return -EFAULT;
+    }
+    /* VESA discovery is itself a request for the real adapter. Enter before
+     * answering: Quake enumerates once, before it ever issues 4F02h. The VM
+     * is already stopped in this INT 10h monitor, so it can acknowledge its
+     * own park. Other tasks still use the ordinary park handshake. */
+    if (physical_inventory && v->window_input && !v->fullscreen &&
+        (ax==0x4F00 || (ax==0x4F01 && (cx&0x1FF)>=0x100) ||
+         (ax==0x4F02 && (bx&0x1FF)>=0x100))) {
+        bool parked=v->fullscreen_parked;
+        if (v->task==g_current) v->fullscreen_parked=true;
+        (void)dosvm_fullscreen_enter(dosvm_key(v));
+        v->fullscreen_parked=parked;
+    }
+    bool vga_only=physical_inventory && v->window_input && !v->fullscreen;
+    if (vga_only && ax!=0x4F00 &&
+        !(ax==0x4F01 && vbe_vga_mode(cx&0x1FF)) &&
+        !(ax==0x4F02 && vbe_vga_mode(bx&0x1FF)) && ax!=0x4F03) {
+        vm_low(&f->tf.eax,0x014F);return 0;
+    }
     /* A game often probes VBE while its mode-13h logo is already full
      * screen. Release the native provider only after parking/revoking the
      * guest, then let the BIOS retain the same VGA mode and desktop snapshot.
@@ -422,7 +461,7 @@ static int vbe_bios(struct dosvm *v,struct v86_frame *f)
     bool ok=false;
     uint8_t info[512]={0};
     if (ax==0x4F04) return vbe_state(v,f);
-    if (ax==0x4F00 && vbe_available(v,0x101)) {
+    if (ax==0x4F00 && vbe_present(v)) {
         /* VBE 1.x callers supply 256 bytes; only VBE2 requests permit 512. */
         if (!vm_buffer(v,f->es,f->tf.edi,4,false) ||
             dosvm_read(v,vm_ptr(f->es,f->tf.edi),info,4)) return -EFAULT;
@@ -431,22 +470,37 @@ static int vbe_bios(struct dosvm *v,struct v86_frame *f)
         vm_w32(info+6,0xF0003810);vm_w32(info+10,1);vm_w32(info+14,0xF0003900);
         vm_w16(info+18,vbe_memory(v)/65536);vm_w16(info+20,1);
         vm_w32(info+22,0xF0003810);vm_w32(info+26,0xF0003820);vm_w32(info+30,0xF0003840);
-        if (v->fullscreen) {
+        if (v->fullscreen || vga_only) {
             uint8_t *list=(uint8_t *)P2V(v->frames[0xF3])+0xB00;
             unsigned n=0;
-            for (unsigned id=0x100;id<0x200;id++)
-                if (vbe_available(v,id) && display_fullscreen_supported(id) &&
-                    (uint32_t)dos_video_mode(id)->pitch*dos_video_mode(id)->height<=vbe_memory(v)) vm_w16(list+2*n++,id);
+            if (!vga_only && physical_inventory) {
+                /* Preserve every firmware ID, including identical tuples.
+                 * The desktop projection and native-driver allowlist do not
+                 * define DOS capabilities. Memory here is the pre-mode VM
+                 * aperture, not the previous mode's smaller scanout lease. */
+                for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
+                    unsigned id=g_boot.display.modes[i].id;
+                    if (vbe_available(v,id) && display_fullscreen_supported(id)) vm_w16(list+2*n++,id);
+                }
+            } else if (!vga_only) {
+                for (unsigned id=0x100;id<0x200;id++)
+                    if (vbe_available(v,id) && display_fullscreen_supported(id)) vm_w16(list+2*n++,id);
+            } else {
+                const uint16_t vga[]={0,1,2,3,0x0D,0x0E,0x10,0x11,0x12,0x13};
+                for (unsigned i=0;i<ARRAY_SIZE(vga);i++) vm_w16(list+2*n++,vga[i]);
+            }
             vm_w16(list+2*n,0xFFFF); vm_w32(info+14,0xF0003B00);
             if (g_boot.display.vbe_version<0x300) vm_w16(info+4,0x0200);
             vm_w32(info+10,vm_u32(g_boot.vbe_ctrl+10)&(g_boot.display.vbe_version>=0x300 ? 31u : 7u));
         }
         int e=vbe_output(v,f,info,bytes); if (e) return e; ok=true;
     } else if (ax==0x4F01 && !(cx&~0x41FFu) &&
-               vbe_vga_mode(cx&0x1FF) && vbe_available(v,0x101)) {
+               vbe_vga_mode(cx&0x1FF) && vbe_present(v)) {
         vbe_vga_info(info,vbe_vga_mode(cx&0x1FF));
         int e=vbe_output(v,f,info,256); if (e) return e; ok=true;
     } else if (ax==0x4F01 && !(cx&~0x41FFu) && vbe_available(v,cx&0x1FF)) {
+        if (v->fullscreen && physical_inventory &&
+            (!dos_video_firmware_mode || !dos_video_firmware_mode(cx&0x1FF))) { vm_low(&f->tf.eax,0x014F);return 0; }
         if (v->fullscreen && !display_fullscreen_supported(cx&0x1FF)) { vm_low(&f->tf.eax,0x014F);return 0; }
         const struct dos_video_mode *m=dos_video_mode(cx&0x1FF);
         /* Supported, colour, graphics, VGA-compatible window (D6 clear) and
@@ -486,17 +540,26 @@ static int vbe_bios(struct dosvm *v,struct v86_frame *f)
             if (pages<2) flags&=~0x1800u;
             vm_w16(info,(vm_u16(info)&~0x20u)|flags|(vm_u16(hw)&0x20));
             vm_w32(info+62,vm_u32(hw+62));
+            if (!(vm_u16(hw)&0x80)) { vm_w16(info,vm_u16(info)&~0x80u);vm_w32(info+40,0); }
         }
         int e=vbe_output(v,f,info,256); if (e) return e; ok=true;
     } else if (ax==0x4F02 && !(bx&~0x81FFu) &&
-               vbe_vga_mode(bx&0x1FF) && vbe_available(v,0x101)) {
+               vbe_vga_mode(bx&0x1FF) && vbe_present(v)) {
         /* Reuse the VGA BIOS transaction, including retained full-screen mode sets,
          * BDA updates, font/palette setup and presenter invalidation. */
         struct v86_frame mode=*f;
         vm_low(&mode.tf.eax,(bx&0x1FF)|((bx&0x8000)>>8));
         int e=dosvm_vga_bios(v,&mode); if (e) return e; ok=true;
     } else if (ax==0x4F02 && !(bx&~0xC9FFu) && vbe_available(v,bx&0x1FF)) {
+        if (v->fullscreen && physical_inventory &&
+            (!dos_video_firmware_mode || !dos_video_firmware_mode(bx&0x1FF))) { vm_low(&f->tf.eax,0x014F);return 0; }
         if (v->fullscreen && !display_fullscreen_supported(bx&0x1FF)) { vm_low(&f->tf.eax,0x014F);return 0; }
+        if (v->fullscreen && physical_inventory && (bx&0x4000)) {
+            uint8_t hw[256];
+            if (vbe_hardware_call(v,0x4F01,0,bx&0x1FF,0,hw,256,NULL) || !(vm_u16(hw)&0x80)) {
+                vm_low(&f->tf.eax,0x014F);return 0;
+            }
+        }
         uint8_t crtc[59]={0};
         const struct dos_video_mode *m=dos_video_mode(bx&0x1FF);
         if (!vbe_view_valid(m,m->pitch,0,vbe_memory(v))) { vm_low(&f->tf.eax,0x014F);return 0; }
@@ -565,7 +628,7 @@ static int vbe_bios(struct dosvm *v,struct v86_frame *f)
             dosvm_vga_direct(v); /* windowed model: open window A at bank 0 */
             dosvm_launch_video(v); ok=!v->fullscreen || !v->fullscreen_error;
         }
-    } else if (ax==0x4F03 && vbe_available(v,0x101)) {
+    } else if (ax==0x4F03 && vbe_present(v)) {
         uint8_t mode,ctl;
         if (dosvm_read(v,0x449,&mode,1) || dosvm_read(v,0x487,&ctl,1)) return -EFAULT;
         vm_low(&f->tf.ebx,(v->vbe_mode ? v->vbe_mode|(v->vbe_linear ? 0x4000 : 0) : mode)|((ctl&0x80)<<8)); ok=true;
@@ -678,7 +741,7 @@ static int vbe_bios(struct dosvm *v,struct v86_frame *f)
                 ok=e!=0;
             }
         }
-    } else if (ax==0x4F08 && vbe_available(v,0x101) && (bl==0 || bl==1)) {
+    } else if (ax==0x4F08 && vbe_present(v) && (bl==0 || bl==1)) {
         const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
         if (m && m->bpp!=8) { vm_low(&f->tf.eax,0x034F); return 0; }
         if (v->fullscreen && v->vbe_hardware) {
@@ -744,7 +807,12 @@ int dosvm_vbe_bios(struct dosvm *v,struct v86_frame *f)
 {
     unsigned ax=(uint16_t)f->tf.eax;
     int acquired=0;
-    if (v->fullscreen && v->vbe_hardware && ax!=0x4F02 && ax!=0x4F04) {
+    /* 4F05h changes the VM's RAM window, never the physical BIOS bank.
+     * A firmware pin sets fullscreen_hold, which deliberately blocks PTE
+     * remaps in video_direct(): pinning this local call acknowledged every
+     * bank while leaving A000h mapped to bank zero (Warcraft II's 102-row
+     * strip). No firmware continuation or yielding work needs that pin. */
+    if (v->fullscreen && v->vbe_hardware && ax!=0x4F02 && ax!=0x4F04 && ax!=0x4F05) {
         acquired=dosvm_fullscreen_vbe_begin(v);
         if (acquired<0) return acquired;
     }
@@ -777,7 +845,7 @@ int dosvm_vbe_map(struct dosvm *v,struct v86_frame *f,unsigned ax)
              g_boot.display.vram_bytes,v->info.pool_used,v->memory.quota);
     }
     if (ax!=0x0800 || !bytes || offset>=v->vbe_bytes || bytes>v->vbe_bytes-offset ||
-        !vbe_available(v,0x101) || !dosvm_vbe_backing(v)) return 1;
+        !vbe_present(v) || !dosvm_vbe_backing(v)) return 1;
     unsigned slot=8;
     for (unsigned i=0;i<8;i++) {
         if (v->vbe_map_refs[client][i] && v->vbe_map_address[client][i]==v->vbe_buffer.base+offset) { slot=i;break; }

@@ -23,6 +23,7 @@
 #include <ciuki/sync.h>
 #include <ciuki/timing.h>
 #include "../fs/fs_port.h"
+#include "../arch/io_permissions.h"
 
 extern void v86_enter(const struct v86_frame *f, uint32_t *continuation);
 extern void v86_leave(uint32_t continuation) __attribute__((noreturn));
@@ -56,6 +57,20 @@ enum bios_family { BIOS_INPUT, BIOS_APM, BIOS_VIDEO, BIOS_FAMILIES };
 static bool family_quarantined[BIOS_FAMILIES];
 static bool video_resetting;
 static bool fullscreen_video;
+static bool fullscreen_io, video_direct_running, video_dispi;
+/* The firmware owns all registers in its claimed VGA ranges, including S3
+ * extensions. This grant is deliberately separate from the guest VDD grant.
+ * The scheduler clears the complete bitmap before calling this hook. */
+void biosvm_task_switch(const struct task *t)
+{
+    if (t!=vm_thread || !video_direct_running) return;
+    const struct arch_io_range ports[]={
+        {CIUKI_VGA_MONO_FIRST,CIUKI_VGA_MONO_END},
+        {CIUKI_VGA_COLOR_FIRST,CIUKI_VGA_COLOR_END},
+        {0x1CE,0x1D2}
+    };
+    arch_io_install(ports,video_dispi ? 3 : 2);
+}
 /* fx-q3vbe (T23 712f000a: one 4F02 timeout in a Quake III lease return left
  * the desktop and every DOS full screen without mode sets). A video call
  * that only ran out of time (firmware still executing: no denied port,
@@ -104,7 +119,6 @@ static void bda_tick(void)
 }
 static struct { int handle; gen_t generation; } video_leases[4];
 static unsigned video_lease_count;
-static bool video_dispi;
 static bool request_pending, request_done;
 static unsigned request_test;
 static struct biosvm_regs request_regs;
@@ -615,8 +629,13 @@ static int run_vm_body(struct biosvm_regs *regs, uint32_t ms, unsigned test)
         uint32_t old_cr3 = read_cr3();
         arch_vme_install(0, false); /* firmware keeps its software-IF monitor */
         write_cr3(vm_as.pd_phys);
+        cli();
+        video_direct_running=fullscreen_io && video_active && !synthetic;
+        biosvm_task_switch(vm_thread);
         v86_enter(&frame, &continuation);
         cli();
+        video_direct_running=false;
+        arch_io_install(0,0);
         continuation = 0;
         write_cr3(old_cr3);
         tss_set_kernel_stack((uint32_t)(uintptr_t)vm_thread->kstack + KSTACK_SIZE);
@@ -1682,23 +1701,34 @@ static void fullscreen_aperture(bool active)
     for (uint32_t p=0xA0000;p<0xC0000;p+=PAGE_SIZE)
         pt[p>>12]=active ? p|PTE_P|PTE_U|PTE_W|PTE_PCD|PTE_PWT : 0;
     video_active=active;
+    fullscreen_io=active;
     firmware.io=active ? video_io : 0;
     firmware.max_call_ms=active ? 2000 : 0;
 }
 static int fullscreen_call(struct biosvm_regs *r, uint32_t *budget, bool vbe, bool recovery)
 {
     if (!(g_boot.flags&CBI_F_SMBIOS_QEMU)) log_regs("fullscreen","in",r);
-    int e=display_fullscreen_checkpoint("bios-call",0);
+    /* A running DOS mode change retains its desktop snapshot and device
+     * claims. Queue its evidence without synchronously draining disks on
+     * every BIOS query/palette call. Entry and recovery stay durable. */
+    bool retained=fullscreen_video && !recovery;
+    int e=retained ? display_fullscreen_record("bios-call",0) : display_fullscreen_checkpoint("bios-call",0);
     if (e && !recovery) return e;
     if (!*budget) return -V86_ETIMEDOUT;
     /* Durable logging is outside the firmware's cumulative 2 s budget. */
     uint64_t begin=deadline_after_ms(0);
+    uint64_t io=firmware.stats.insn[V86_IN]+firmware.stats.insn[V86_OUT]+
+        firmware.stats.insn[V86_INS]+firmware.stats.insn[V86_OUTS];
+    unsigned function=(uint16_t)r->eax;
     e=submit(r,*budget,0);
     uint64_t elapsed=deadline_after_ms(0)-begin;
     *budget=elapsed>=*budget ? 0 : *budget-(uint32_t)elapsed;
     if (!e && vbe && (uint16_t)r->eax!=0x004F) e=-V86_EIO;
     if (!(g_boot.flags&CBI_F_SMBIOS_QEMU)) log_regs("fullscreen","out",r);
-    int logged=display_fullscreen_checkpoint("bios-return",e);
+    klog("[biosvm] fullscreen_exec fn=%04x elapsed_ms=%llu io_traps=%llu result=%d",function,elapsed,
+        firmware.stats.insn[V86_IN]+firmware.stats.insn[V86_OUT]+
+        firmware.stats.insn[V86_INS]+firmware.stats.insn[V86_OUTS]-io,e);
+    int logged=retained ? display_fullscreen_record("bios-return",e) : display_fullscreen_checkpoint("bios-return",e);
     if (!e && !recovery) e=logged;
     return e;
 }
@@ -1708,9 +1738,13 @@ static int fullscreen_set_mode(uint16_t mode, bool packed, const uint8_t crtc[59
 {
     int e;
     struct biosvm_regs r;
-    /* The fixed synthetic inventory is selected by the display service;
+    /* The display service selects a validated firmware ID and transport;
      * guest registers/firmware pointers are never forwarded. */
-    r=(struct biosvm_regs){.interrupt=0x10,.eax=packed ? 0x4F02 : mode,.ebx=packed ? mode|0x4000 : 0};
+    bool linear=true;
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++)
+        if (g_boot.display.modes[i].id==mode) linear=g_boot.display.modes[i].linear;
+    unsigned model=linear ? 0x4000 : 0;
+    r=(struct biosvm_regs){.interrupt=0x10,.eax=packed ? 0x4F02 : mode,.ebx=packed ? mode|model : 0};
     if (crtc) {
         if (!packed || g_boot.display.vbe_version<0x300) return -EOPNOTSUPP;
         memcpy(P2V(BIOSVM_SCRATCH+0x900),crtc,59);
@@ -1720,7 +1754,7 @@ static int fullscreen_set_mode(uint16_t mode, bool packed, const uint8_t crtc[59
     if (!e) {
         r=(struct biosvm_regs){.interrupt=0x10,.eax=packed ? 0x4F03 : 0x0F00};
         e=fullscreen_call(&r,budget,packed,false);
-        if (!e && (packed ? (r.ebx&0x7FFF)!=(mode|0x4000) : (r.eax&0x7F)!=mode)) e=-V86_EIO;
+        if (!e && (packed ? (r.ebx&0x7FFF)!=(mode|model) : (r.eax&0x7F)!=mode)) e=-V86_EIO;
     }
     if (!e && packed) {
         memset(P2V(BIOSVM_SCRATCH+0x800),0,256);
@@ -1813,6 +1847,7 @@ int biosvm_video_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
         if (bytes!=256 || !data) return -EINVAL;
         output=true;
         break;
+    case 0x4F05: if (r->ebx>1 || bytes) return -EINVAL; break;
     case 0x4F06: if (bl>3 || bytes) return -EINVAL; break;
     case 0x4F07:
         if ((r->ebx&0xFF00) || (bl>6 && bl!=0x80 && bl!=0x82 && bl!=0x83) || bytes) return -EINVAL;

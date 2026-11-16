@@ -22,7 +22,7 @@ if __name__ == '__main__':
     env = {**os.environ, 'TMPDIR': str(out)}
     if args.target:
         flags=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['CFLAGS']
-        for name in ('drivers/video/panelprobe/panel_detect.c','core/bootinfo.c','core/display.c','core/main.c',
+        for name in ('drivers/video/panelprobe/panel_detect.c','core/bootinfo.c','core/display.c','core/task.c','core/main.c',
                      'core/selftest_checks.c','core/display_present.c','drivers/fbdev.c','drivers/video/swdib.c',
                      'vm/dosvm_vga_vbe.c','vm/vga_presenter.c','vm/biosvm.c','vm/dosvm_fullscreen.c',
                      'vm/dosvm_vga.c','vm/dpmi.c','vm/dpmi_dos.c','vm/virtual_vga.c','vm/virtual_vga_bios.c','vm/vga_hardware.c',
@@ -58,7 +58,7 @@ if __name__ == '__main__':
     run_args=[]
     if args.loader:
         wrapper=out/'loader.asm'
-        wrapper.write_text('%include "src/boot/ciukldr.asm"\nsection .edid_symbols\ndw display_ddc_read, display_panel_read, boot_info, display_palette_set\n')
+        wrapper.write_text('%include "src/boot/ciukldr.asm"\nsection .edid_symbols\ndw display_ddc_read, display_panel_read, boot_info, display_palette_set, display_mode_copy, mode_buffer, candidate_mode\n')
         loader=out/'loader.bin'
         subprocess.run(['nasm','-f','bin',str(wrapper),'-o',str(loader)],cwd=ROOT,env=env,check=True)
         run_args=[str(loader)]
