@@ -30,6 +30,7 @@
 static int timeout_link;
 static uint64_t timeout_clock;
 static char timeout_log[160];
+static struct ciuki_message owner_request;
 int acct_sys_security(struct ciuki_security_args *a, const void *in, uint32_t in_bytes, void *out, uint32_t out_bytes)
 {
     (void)a; (void)in; (void)in_bytes; assert(!timeout_link || out_bytes==64);
@@ -38,8 +39,18 @@ int acct_sys_security(struct ciuki_security_args *a, const void *in, uint32_t in
     *r=(struct ciuki_security_link){.endpoint_fd=7,.endpoint_generation=1,.service=3,.server_role=4,.peer_pid=1};
     return 0;
 }
-int acct_sys_channel_send(int fd, const struct ciuki_message *m) { (void)fd; (void)m; return timeout_link?0:-ENOSYS; }
-int acct_sys_channel_recv(int fd, struct ciuki_message *m, int wait) { (void)fd; (void)m; (void)wait; return timeout_link?-EAGAIN:-ENOSYS; }
+int acct_sys_channel_send(int fd, const struct ciuki_message *m)
+{ (void)fd; owner_request=*m; return timeout_link==3?-EAGAIN:timeout_link?0:-ENOSYS; }
+int acct_sys_channel_recv(int fd, struct ciuki_message *m, int wait)
+{
+    (void)fd; (void)wait;
+    if(timeout_link==2) {
+        memset(m,0,sizeof(*m)); memcpy(m->data,owner_request.data,64); m->length=64; m->sender_pid=1;
+        w32(m->data+20,2); w32(m->data+36,0); w32(m->data+48,(uint32_t)-EAGAIN); w32(m->data+52,0); w32(m->data+56,0);
+        return 1;
+    }
+    return timeout_link?-EAGAIN:-ENOSYS;
+}
 int acct_sys_close(int fd) { (void)fd; return 0; }
 int acct_sys_wait_readable(const int *fds, unsigned count, unsigned timeout_ms) { (void)fds; (void)count; timeout_clock+=timeout_ms; return 0; }
 uint64_t acct_sys_monotonic_ms(void) { return timeout_link?timeout_clock:1; }
@@ -51,6 +62,16 @@ static void owner_timeout(void)
     assert(link.fd==-1 && !link.identified);
     assert(!strcmp(timeout_log,"[accounts] OWNER timeout op=8 phase=reply request_bytes=160 received_bytes=0 elapsed_ms=5000"));
     puts("PASS OWNER timeout: exact operation, transport phase and elapsed wait recorded without request contents");
+}
+static void owner_refusal(void)
+{
+    struct acct_owner_link link={.fd=-1}; timeout_link=2; timeout_clock=0;
+    assert(acct_owner_kernel_identity(&link,NULL,NULL)==-EAGAIN && link.fd==7);
+    assert(!strcmp(timeout_log,"[accounts] OWNER refused op=8 phase=reply result=-11 elapsed_ms=0"));
+    timeout_link=3;
+    assert(acct_owner_kernel_identity(&link,NULL,NULL)==-EAGAIN && link.fd==-1);
+    assert(!strcmp(timeout_log,"[accounts] OWNER transport op=8 phase=send result=-11 elapsed_ms=5000"));
+    puts("PASS OWNER refusal diagnostic: server EAGAIN distinguished from send-queue exhaustion, exact opcode/phase/result/elapsed time");
 }
 
 static const char *root_of(struct fake *f, uint32_t uid)
@@ -85,6 +106,198 @@ static uint32_t uid_of(struct acct_service *s, const char *name)
 {
     for (unsigned i=0;i<s->db.count;++i) if (!strcmp(s->db.records[i].name,name)) return s->db.records[i].uid;
     return 0;
+}
+
+/* fx-acct53L: refuse real boundary calls without changing their contracts.
+ * The worker is polled exactly as server_work polls it, with a fake clock. */
+static struct acct_store boundaries;
+static const char *refusal;
+static unsigned refusals, injected, notes, final_audits;
+static int terminal_status;
+static struct acct_service *retry_service;
+static uint64_t retry_generation;
+static char noted_step[128];
+static uint8_t refused_batch[ACCT_OWNER_BODY_MAX];
+static size_t refused_bytes;
+static int at_step(const char *step)
+{
+    if(!refusals || strcmp(refusal,step)) return 0;
+    refusals--; injected++; return 1;
+}
+static int transient_binding(void *ctx,uint64_t volume,uint32_t uid,char root[64],struct acct_owner_binding *b)
+{
+    if(at_step("binding")) return -EAGAIN;
+    return boundaries.owner.binding(ctx,volume,uid,root,b);
+}
+static int transient_stage(void *ctx,const struct acct_owner_request *q,void *p,size_t cap,size_t *n)
+{
+    if(at_step("stage")) return -EAGAIN;
+    return boundaries.owner.stage(ctx,q,p,cap,n);
+}
+static int transient_call(void *ctx,const void *p,size_t n,void *out,size_t cap,size_t *bytes)
+{
+    unsigned op=a32((const uint8_t *)p+8);
+    const char *step=op==7?"reserve":op==1?"prepare":op==2?"commit":"other";
+    if(!strcmp(step,refusal) || (!strcmp(refusal,"reserve-after") && op==7)) {
+        if(!refused_bytes) { memcpy(refused_batch,p,n); refused_bytes=n; }
+        assert(n==refused_bytes && !memcmp(refused_batch,p,n));
+        if(at_step(step)) return -EAGAIN;
+        if(!strcmp(refusal,"reserve-after") && refusals) {
+            int e=boundaries.owner.call(ctx,p,n,out,cap,bytes);
+            if(!e && at_step("reserve-after")) return -EAGAIN;
+            return e;
+        }
+    }
+    return boundaries.owner.call(ctx,p,n,out,cap,bytes);
+}
+static int transient_write(void *ctx,const char *name,const void *p,size_t n)
+{
+    if((!strcmp(name,"accounts.db.txn") && at_step("intent")) ||
+       (!strcmp(name,"accounts.results.new") && at_step("admit")) ||
+       (!strcmp(name,"accounts.local.new") && at_step("local")) ||
+       (!strncmp(name,"accounts.alloc.",15) && at_step("allocation")) ||
+       (!strcmp(name,"acct.prepared") && at_step("prepared-marker")) ||
+       (!strcmp(name,"acct.commit") && at_step("commit-marker")) ||
+       (!strcmp(name,"acct.done") && at_step("done-marker")) ||
+       (!strcmp(name,"accounts.db.new") && at_step("database")) ||
+       (!strcmp(name,"allocations.new") && at_step("allocation-table")) ||
+       (!strcmp(name,"bootstrap.state.new") && at_step("bootstrap")) ||
+       (!strcmp(name,"accounts.results.new") && retry_service->db.generation>retry_generation && at_step("finish"))) {
+        /* Includes a short write: restart must use the original bytes. */
+        assert(!boundaries.io.write(ctx,name,p,n/2)); return -EAGAIN;
+    }
+    return boundaries.io.write(ctx,name,p,n);
+}
+static int transient_read(void *ctx,const char *name,void *p,size_t cap,size_t *bytes)
+{
+    if((!strcmp(name,"bootstrap.state") && at_step("read-state")) ||
+       (!strcmp(name,"accounts.db.txn") && at_step("read-intent"))) return -EAGAIN;
+    return boundaries.io.read(ctx,name,p,cap,bytes);
+}
+static int transient_rename(void *ctx,const char *from,const char *to)
+{
+    if((!strcmp(from,"accounts.results.new") && at_step("snapshot-rename")) ||
+       (!strcmp(from,"accounts.local.new") && at_step("local-rename")) ||
+       (!strcmp(from,"accounts.db.new") && at_step("database-rename"))) return -EAGAIN;
+    return boundaries.io.rename(ctx,from,to);
+}
+static int transient_remove(void *ctx,const char *name)
+{
+    if(!strcmp(name,"acct.commit") && at_step("cleanup")) return -EAGAIN;
+    return boundaries.io.remove(ctx,name);
+}
+static void transient_note(void *ctx,unsigned op,const char *step,int status,unsigned retries)
+{
+    (void)ctx; (void)op; (void)retries;
+    assert(step && *step);
+    if(status==-EAGAIN) notes++;
+    if(status) snprintf(noted_step,sizeof(noted_step),"%s",step);
+}
+static void transient_audit(void *ctx,unsigned op,uint32_t caller,uint32_t target,const char *type,int status)
+{
+    (void)ctx; (void)op; (void)caller; (void)target; (void)type;
+    assert(status==terminal_status); final_audits++;
+}
+static void management_retry(const char *operation,const char *site)
+{
+    struct fake f; fake_init(&f); f.layout=1;
+    struct acct_service s; fake_boot(&f,&s);
+    password(&s,1000,"","adminpass"); assert(!create(&s,"Bob"));
+    struct acct_request q; struct acct_response r;
+    unsigned op=!strcmp(operation,"create")?ACCT_CREATE:!strcmp(operation,"rename")?ACCT_RENAME:
+        !strcmp(operation,"delete")?ACCT_DELETE:!strcmp(operation,"password")?ACCT_PASSWORD:ACCT_ROLE;
+    fake_request(&q,op,s.db.generation,op==ACCT_CREATE?0:1001,op==ACCT_CREATE?"newbob":"Robert","newpass");
+    q.groups=ACCT_STANDARD; q.service=ACCT_ENDPOINT_ACCOUNTS;
+    assert(!fake_reserve(&s,1,&q));
+    struct acct_request exact=q;
+    boundaries=s.store; refusal=site; refusals=3; injected=notes=final_audits=0; refused_bytes=0; terminal_status=0;
+    retry_service=&s; retry_generation=s.db.generation;
+    s.store.owner.binding=transient_binding; s.store.owner.stage=transient_stage; s.store.owner.call=transient_call;
+    s.store.io.write=transient_write; s.store.io.remove=transient_remove; s.store.io.rename=transient_rename;
+    s.store.io.read=transient_read;
+    s.store.kernel.manage_note=transient_note; s.store.kernel.audit=transient_audit;
+    unsigned before_entropy=f.entropy_calls, before_owners=f.owner_used;
+    uint64_t before_generation=s.db.generation; uint32_t before_uid=s.store.high_uid;
+    if(!strcmp(site,"entropy")) { f.fail_entropy=f.entropy_calls+1; refusals=1; }
+    assert(!acct_submit(&s,1,&q,sizeof(q),&r));
+    unsigned polls=0, delays=0;
+    for(;;) {
+        int e=acct_work(&s,&r); polls++;
+        assert(s.available && !s.faulted);
+        if(e==1) { assert(!r.error); break; }
+        assert(e==-EAGAIN && r.retry_after_ms==100 && s.active.occupied && !s.completed);
+        assert(!final_audits && (s.finish_pending || s.results->receipts[s.results->count-1].state==ACCT_RECEIPT_PENDING));
+        struct acct_db *candidate=s.mutation;
+        unsigned events=f.event, entropy=f.entropy_calls;
+        assert(acct_work(&s,&r)==-EAGAIN && r.retry_after_ms==100 &&
+               s.mutation==candidate && events==f.event && entropy==f.entropy_calls);
+        f.now+=100; delays++;
+        assert(polls<10);
+    }
+    assert(delays==(!strcmp(site,"entropy")?1:3) && notes==delays && final_audits==1);
+    assert(!strcmp(site,"entropy") || (!refusals && injected==3));
+    assert(s.db.generation==before_generation+1 && s.store.high_uid==before_uid+(op==ACCT_CREATE));
+    assert(f.owner_used==before_owners+(op==ACCT_CREATE || op==ACCT_DELETE));
+    assert(f.entropy_calls==before_entropy+(op==ACCT_CREATE || op==ACCT_PASSWORD)+(!strcmp(site,"entropy")));
+    assert(!s.mutation && !s.store.pending_commit && !s.store.pending_blob && !s.store.pending_write);
+    if(op==ACCT_CREATE) { assert(uid_of(&s,"newbob")==before_uid); assert(!strcmp(root_of(&f,before_uid),"/CiukiOS/Users/newbob")); }
+    if(op==ACCT_RENAME) { assert(uid_of(&s,"Robert")==1001); assert(!strcmp(root_of(&f,1001),"/CiukiOS/Users/Bob")); }
+    if(op==ACCT_DELETE) assert(!uid_of(&s,"Bob") && retired(&f,1001));
+    if(op==ACCT_PASSWORD) assert(acct_verify(&s.db.records[s.db.count-1],"newpass"));
+    uint64_t committed=s.db.generation; unsigned entropy=f.entropy_calls;
+    s.store.kernel.audit=NULL;
+    assert(!fake_run(&s,1,&exact,&r) && s.db.generation==committed && f.entropy_calls==entropy);
+    restart(&f,&s); assert(s.db.generation==committed);
+    acct_service_close(&s); fake_destroy(&f);
+    printf("PASS fx-acct53L %s/%s: %u timed refusals step=%s, exact candidate/receipt, one commit, cached replay and clean reopen\n",
+           operation,site,delays,noted_step);
+}
+static void management_cancel(const char *site)
+{
+    struct fake f; fake_init(&f); f.layout=1; struct acct_service s; fake_boot(&f,&s);
+    struct acct_request q; struct acct_response r;
+    fake_request(&q,ACCT_CREATE,s.db.generation,0,"newbob","password1"); q.service=2; q.groups=ACCT_STANDARD;
+    assert(!fake_reserve(&s,1,&q));
+    boundaries=s.store; refusal=site; refusals=3; injected=notes=final_audits=0; refused_bytes=0;
+    retry_service=&s; retry_generation=s.db.generation; terminal_status=-ESRCH;
+    s.store.owner.call=transient_call; s.store.kernel.manage_note=transient_note; s.store.kernel.audit=transient_audit;
+    if(!strcmp(site,"entropy")) f.fail_entropy=f.entropy_calls+1;
+    unsigned entropy=f.entropy_calls;
+    assert(!acct_submit(&s,1,&q,sizeof(q),&r));
+    assert(acct_work(&s,&r)==-EAGAIN && s.available && !s.faulted && !final_audits);
+    f.peers[1].alive=0;
+    unsigned polls=0;
+    for(;;) {
+        f.now+=100; int e=acct_work(&s,&r);
+        assert(s.available && !s.faulted && ++polls<8);
+        if(e==1) { assert(r.error==-ESRCH); break; }
+        assert(e==-EAGAIN && r.retry_after_ms==100 && !final_audits);
+    }
+    int committed=!strcmp(site,"commit");
+    assert(final_audits==1 && f.entropy_calls==entropy+1);
+    assert(!strcmp(noted_step,"caller-live"));
+    assert(!!uid_of(&s,"newbob")==committed);
+    assert(s.results->receipts[s.results->count-1].state==(committed?ACCT_RECEIPT_COMMITTED:ACCT_RECEIPT_ABORTED));
+    assert(!s.mutation && !s.store.pending_commit && !s.store.pending_blob && !s.store.pending_write);
+    acct_service_close(&s); fake_destroy(&f);
+    printf("PASS fx-acct53L cancelled %s: no repeated salt, %s, caller-live diagnostic and clean teardown\n",site,committed?"committed intent completed":"reversible request aborted");
+}
+static void management_hard_error(void)
+{
+    struct fake f; fake_init(&f); f.layout=1; struct acct_service s; fake_boot(&f,&s);
+    struct acct_request q; struct acct_response r;
+    fake_request(&q,ACCT_CREATE,s.db.generation,0,"newbob","password1"); q.service=2; q.groups=ACCT_STANDARD;
+    assert(!fake_reserve(&s,1,&q));
+    boundaries=s.store; refusal="intent"; refusals=1; injected=notes=final_audits=0; refused_bytes=0;
+    retry_service=&s; retry_generation=s.db.generation; terminal_status=-EIO;
+    s.store.io.write=transient_write; s.store.kernel.manage_note=transient_note; s.store.kernel.audit=transient_audit;
+    assert(!acct_submit(&s,1,&q,sizeof(q),&r));
+    assert(acct_work(&s,&r)==-EAGAIN && s.available && !s.faulted && s.mutation && s.store.pending_write);
+    f.failed=1; f.now+=100;
+    assert(acct_work(&s,&r)==1 && r.error==-EIO && !s.available && s.faulted && !s.mutation && final_audits==1);
+    assert(!strcmp(noted_step,"accounts.db.txn"));
+    acct_service_close(&s); fake_destroy(&f);
+    puts("PASS fx-acct53L hard I/O after transient partial intent: database fails closed, candidate and continuations wiped");
 }
 static void expect_root(struct fake *f, uint32_t uid, const char *format, ...)
     __attribute__((format(printf,3,4)));
@@ -570,6 +783,10 @@ int main(int argc, char **argv)
     assert(argc>=2);
     if (!strcmp(argv[1],"helper")) helper();
     else if (!strcmp(argv[1],"owner-timeout")) owner_timeout();
+    else if (!strcmp(argv[1],"owner-refusal")) owner_refusal();
+    else if (!strcmp(argv[1],"manage-retry")) { assert(argc==4); management_retry(argv[2],argv[3]); }
+    else if (!strcmp(argv[1],"manage-cancel")) { assert(argc==3); management_cancel(argv[2]); }
+    else if (!strcmp(argv[1],"manage-hard")) management_hard_error();
     else if (!strcmp(argv[1],"first-boot")) first_boot(argc>2?argv[2]:NULL);
     else if (!strcmp(argv[1],"create-cuts")) create_cuts();
     else if (!strcmp(argv[1],"enrollment")) enrollment();

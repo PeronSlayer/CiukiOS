@@ -94,6 +94,9 @@ struct acct_kernel {
      * and target uids, the target's type and the result. No name, password
      * or picture. NULL in host fixtures that do not record. */
     void (*audit)(void *, unsigned operation, uint32_t caller, uint32_t target, const char *type, int status);
+    /* Private diagnostic, separate from the stable management audit record.
+     * A retry is nonterminal; failure names the last executing sub-step. */
+    void (*manage_note)(void *, unsigned operation, const char *step, int status, unsigned retries);
 };
 
 enum acct_owner_op { ACCT_OWNER_PREPARE = 1, ACCT_OWNER_COMMIT,

@@ -43,22 +43,21 @@ static int rm(struct acct_store *s, const char *p)
 { int e=s->io.remove(s->io.ctx,p); return e==-ENOENT?0:e; }
 static int write_file(struct acct_store *s, const char *p, const void *v, size_t n)
 {
-    int e=s->io.write(s->io.ctx,p,v,n);
-    if (!e) e=s->io.flush(s->io.ctx,p);
-    if (!e) e=s->io.barrier(s->io.ctx);
-    return e;
+    return acct_store_durable(s,p,v,n);
 }
 /* Validate all candidates and the intent, including candidates not selected.
  * A flushed .new plus valid old state can finish the monotonic transition even
  * if interruption preceded the intent. A corrupt candidate closes the gate. */
 int acct_boot_read(struct acct_store *s, struct acct_bootstrap *out)
 {
+    acct_manage_step(s,"bootstrap-state-read");
     static const char *const names[]={"bootstrap.state","bootstrap.state.new","bootstrap.state.bak"};
     struct acct_bootstrap states[3]; int have[3]={0}; int best=-1; uint8_t data[161], hashes[3][32]; size_t n;
     for(unsigned i=0;i<3;++i) {
         int e=s->io.read(s->io.ctx,names[i],data,sizeof(data),&n);
         if(e==-ENOENT) continue;
-        if(e || acct_boot_decode(&states[i],data,n) || states[i].volume!=s->volume) return -EIO;
+        if(e) return e;
+        if(acct_boot_decode(&states[i],data,n) || states[i].volume!=s->volume) return -EIO;
         have[i]=1; sha256(data,n,hashes[i]);
         if(best<0 || states[i].generation>states[best].generation) best=(int)i;
     }

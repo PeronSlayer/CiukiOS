@@ -58,6 +58,32 @@ class NativeAccountTests(unittest.TestCase):
     def test_owner_timeout_diagnostic(self):
         self.run_case('owner-timeout')
 
+    def test_owner_refusal_diagnostic(self):
+        self.run_case('owner-refusal')
+
+    def test_management_eagain(self):
+        for operation in ('create', 'rename', 'delete', 'password', 'type'):
+            sites = ['binding', 'admit', 'allocation', 'database', 'database-rename',
+                     'allocation-table', 'finish', 'snapshot-rename', 'bootstrap', 'read-state']
+            if operation in ('create', 'delete'):
+                sites += ['reserve', 'reserve-after', 'prepare', 'commit', 'intent', 'cleanup', 'stage',
+                          'prepared-marker', 'commit-marker', 'done-marker', 'read-intent']
+            else:
+                sites += ['local', 'local-rename']
+            if operation in ('create', 'password'):
+                sites += ['entropy']
+            for site in sites:
+                with self.subTest(operation=operation, site=site):
+                    self.run_case('manage-retry', operation, site)
+
+    def test_revocation_during_management_retry(self):
+        for site in ('entropy', 'reserve', 'commit'):
+            with self.subTest(site=site):
+                self.run_case('manage-cancel', site)
+
+    def test_hard_io_failure_after_transient(self):
+        self.run_case('manage-hard')
+
     def test_first_boot_and_management(self):
         table = Path(self.tmp.name) / 'allocations'
         result = subprocess.run([str(self.accounts), 'first-boot', str(table)], text=True, capture_output=True,

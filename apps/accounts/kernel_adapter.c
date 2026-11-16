@@ -493,6 +493,15 @@ static void audit(void *ctx, unsigned operation, uint32_t caller, uint32_t targe
              (unsigned)caller,(unsigned)target,type ? type : "-",status);
     acct_sys_log(line);
 }
+static void manage_note(void *ctx, unsigned operation, const char *step, int status, unsigned retries)
+{
+    (void)ctx;
+    if (!acct_sys_log) return;
+    char line[192];
+    snprintf(line,sizeof(line),"[accounts] manage-detail operation=%u step=%s result=%d retries=%u",
+             operation,step?step:"dispatch",status,retries);
+    acct_sys_log(line);
+}
 int acct_kernel_adapter_init(struct acct_kernel_adapter *k, struct acct_kernel *out)
 {
     if (!k || !out) return -EINVAL;
@@ -506,6 +515,7 @@ int acct_kernel_adapter_init(struct acct_kernel_adapter *k, struct acct_kernel *
         .subject_get=subject_get, .peer_alive=peer_alive, .same_link=ciuki_accounts_same_link,
         .release_peer=release_peer, .active_uid=active_uid, .monotonic_ms=monotonic_ms, .entropy=entropy,
         .bootstrap_material=bootstrap_material,
+        .manage_note=manage_note,
         .allocate=allocate, .deallocate=deallocate, .picture_valid=picture_valid, .auth_binding=auth_binding,
         .gate_state=gate_state, .role_generations=role_generations, .auth_outcome=auth_outcome,
         .enrollment_authorized=enrollment_authorized, .session_lock=session_lock, .service_link=service_link,

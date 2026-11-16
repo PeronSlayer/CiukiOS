@@ -137,6 +137,9 @@ int acct_owner_call(struct acct_store *s, unsigned op, const struct acct_owner_r
         ACCT_BOOT_COMPACT, ACCT_BOOT_RESERVE };
     enum acct_boot_step step=op<sizeof(steps)/sizeof(*steps)?steps[op]:ACCT_BOOT_RECOVER;
     s->firstboot_step=step;
+    static const char *const names[]={ "owner", "owner-prepare", "owner-commit", "owner-abort",
+        "owner-status", "owner-checkpoint", "owner-compact", "owner-reserve" };
+    acct_manage_step(s,op<sizeof(names)/sizeof(*names)?names[op]:names[0]);
     struct call_frame { uint8_t request[ACCT_OWNER_BODY_MAX], reply[ACCT_OWNER_REPLY_MAX]; };
     struct call_frame *f=acct_frame_alloc(&s->kernel,sizeof(*f)); size_t n=0, m=0;
     if(!f) return acct_boot_result(s,step,-ENOMEM);
