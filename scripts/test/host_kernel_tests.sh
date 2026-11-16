@@ -161,6 +161,8 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_update_layout.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_update_stream.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_updateux_reporting.py
 python3 -B -m unittest discover -s "$root/tests/host/reliability" -p 'test_*.py'
+nice -n 19 python3 -B "$root/tests/host/test_xddx.py"
+nice -n 19 python3 -B "$root/tests/host/test_vesa_ddx.py"
 python3 -B "$root/tests/host/test_display_driver_model.py"
 python3 -B "$root/tests/host/test_accellost.py"
 python3 -B "$root/tests/host/test_radeon2d.py"
@@ -182,7 +184,7 @@ python3 -B "$root/tests/host/test_cirrus.py"
 python3 -B "$root/tests/host/test_tdfx.py"
 python3 -B "$root/tests/host/test_tdfx3d.py"
 python3 -B "$root/tests/host/test_s3legacy.py"
-python3 -B "$root/tests/host/test_virge3d.py"
+python3 -B "$root/tests/host/test_s3virge_ddx.py"
 python3 -B "$root/tests/host/test_intel_legacy_video.py"
 python3 -B "$root/tests/host/test_neomagic.py"
 python3 -B "$root/tests/host/test_chipshiqv.py"
@@ -553,6 +555,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast \
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/fbdev_test.c" -o "$out/fbdev_test"
 "$out/fbdev_test"
+# fx-vesaddx: the same fbdev on an adapter without a linear frame buffer.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/fbdev_windowed_test.c" -o "$out/fbdev_windowed_test"
+"$out/fbdev_windowed_test"
 
 # f1-26: the same renderer plus a bounded register model of Savage commands.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -586,7 +592,7 @@ bash "$root/tests/host/joystick/run.sh"
 # F1 V86 decoder, device models, worker aborts and firmware event adapter.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/v86_test.c" \
-    "$root/src/kernel/core/apm.c" -o "$out/v86_test"
+    "$root/src/kernel/core/apm.c" "$root/src/kernel/drivers/video/vesa/ddx.c" -o "$out/v86_test"
 "$out/v86_test"
 
 else

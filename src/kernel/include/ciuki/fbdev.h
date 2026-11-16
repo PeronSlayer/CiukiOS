@@ -31,12 +31,23 @@ struct fb_device {
     bool present;
     int handle;
     gen_t generation;
+    /* fx-vesaddx: the adapter has no linear frame buffer. mapped and phys
+     * are a RAM shadow of the frame; fbdev's window task presents it through
+     * the VESA driver's bank window. Always false for a linear mode. */
+    bool windowed;
 };
 
 /* Call once after registry/vmm initialization, in thread context with IF=1.
  * Missing LFB succeeds with present=false. Invalid metadata/claim fails
  * before framebuffer access. Further calls leave the active mode untouched. */
 int fbdev_init(void);
+/* fx-vesaddx: after input initialization, thread context. When the loader
+ * found no linear mode and exported windowed ones (linear=0), set the best
+ * of them through the firmware-video service and publish the RAM shadow as
+ * the frame buffer. 0 when not applicable (a linear frame buffer, no
+ * windowed mode, safe text console); negative errno when the mode set
+ * failed, the text console then stays. */
+int fbdev_windowed_start(void) __attribute__((weak));
 struct vfs;
 /* Queue only after storage mount and driver activation; never touches the
  * engine synchronously. Safe mode retains software presentation. */
@@ -147,6 +158,12 @@ int fbdev_engine_info(uint32_t generation, struct ciuki_display_engine_info *);
 int fbdev_accel_validate(uint64_t deadline, bool (*cancel)(void *), void *, uint32_t *tested);
 int fbdev_accel_diagnostic(struct vfs *, uint64_t, bool (*)(void *), void *, uint32_t *);
 void fbdev_cursor_hide(void);
+/* fx-s3virge: monitor power through the active accelerator's own DPMS entry
+ * point, under the presenter. -EOPNOTSUPP when there is none (or a mode
+ * change or engine request is in flight): the caller uses the firmware.
+ * Weak, and tested before use by display.c, so host harnesses that replace
+ * fbdev need no stub. */
+int display_monitor_power_native(int mode) __attribute__((weak));
 /* Strictly bounded screen copy, native or synchronized software.
  * -EAGAIN requires reconstruction/presentation from the caller's RAM frame;
  * failed overlapping hardware copies may already have modified scanout. */

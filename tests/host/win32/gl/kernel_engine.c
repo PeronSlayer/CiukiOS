@@ -14,8 +14,6 @@
 #include "../../vmwaresvga3d_gl_engine.c"
 #elif defined(GL_KERNEL_FAMILY_SIS300)
 #include "../../sis3d_gl_engine.c"
-#elif defined(GL_KERNEL_FAMILY_VIRGE)
-#include "virge_engine.c"
 #elif defined(GL_KERNEL_FAMILY_UNICHROME)
 #include "kernel_unichrome.c"
 #else

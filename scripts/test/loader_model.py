@@ -386,6 +386,49 @@ def mode_eligibility(controller, mode, allow_low_bpp=False):
     return None
 
 
+def windowed_eligibility(controller, mode):
+    """fx-vesaddx: a packed mode without a usable linear frame buffer.
+
+    Mirrors mode_validate with validate_windowed set (video.inc): supported,
+    graphics, VGA-compatible window; window A relocatable, readable and
+    writable at A000h; the windowed pitch and masks at every VBE version.
+    """
+    if controller.get('signature') != 'VESA' or controller.get('version', 0) < 0x200:
+        return 'controller'
+    if mode.get('query_ax', 0x4f) != 0x4f:
+        return 'query'
+    if mode['attributes'] & 0x51 != 0x11:
+        return 'attributes'
+    window = mode.get('window', {})
+    if window.get('a_attributes', 0) & 7 != 7 or window.get('a_segment') != 0xa000:
+        return 'window'
+    if not window.get('granularity') or not window['granularity'] <= window.get('size', 0) <= 64:
+        return 'window'
+    width, height, bpp = mode['width'], mode['height'], mode['bpp']
+    if width <= 0 or height <= 0 or mode['memory_model'] != (4 if bpp==8 else 6) or mode.get('planes', 1) != 1:
+        return 'geometry_or_memory_model'
+    if bpp not in (32, 24, 16, 15, 8):
+        return 'bpp'
+    pitch = mode['banked_pitch']
+    if pitch < width * ((bpp+7)//8):
+        return 'scanline'
+    capacity = controller.get('total_memory_64k')
+    if capacity is None:
+        return 'unknown_capacity'
+    if pitch * height > capacity * 65536:
+        return 'capacity'
+    return None
+
+
+def windowed_inventory(controller, modes):
+    """Desktop window candidates, only when no desktop linear mode validates.
+    The separate DOS inventory retains banked IDs even on a linear adapter.
+    The loader stays in text mode and the kernel's VESA driver sets one."""
+    if any(not mode_eligibility(controller, m, allow_low_bpp=True) for m in modes):
+        return []
+    return [m['mode'] for m in modes if not windowed_eligibility(controller, m)]
+
+
 def select_video(controller, modes, configured=None, safe=False):
     rejected = {str(m['mode']): mode_eligibility(controller, m) for m in modes
                 if mode_eligibility(controller, m)}

@@ -132,7 +132,7 @@ def main():
         # fx-bc-pwst: v86_test.c's main takes argc/argv ("refresh" selects
         # the refresh-rate cases); no argument runs every case.
         replay(folder, 'firmware-input', 'v86_test.c', [('irq_input', 'BIOS-input-capture', 100)], [],
-               ['src/kernel/core/apm.c'],
+               ['src/kernel/core/apm.c', 'src/kernel/drivers/video/vesa/ddx.c'],
                flags=['-D_POSIX_C_SOURCE=200809L'], argc=True)
         source = (HOST / 'i8042_test.c').read_text()
         source = source.replace('!arg && prio == P_DEVICE', '!arg && prio == P_INTERACTIVE')

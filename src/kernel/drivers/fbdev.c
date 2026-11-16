@@ -1160,6 +1160,16 @@ void fbdev_cursor_hide(void)
     presenter_unlock();
 }
 
+int display_monitor_power_native(int mode)
+{
+    int e=-EOPNOTSUPP;
+    kmutex_lock(&presenter);
+    if (acceleration && !changing && !accel_inflight && acceleration->dpms)
+        e=acceleration->dpms(acceleration->ctx,mode);
+    presenter_unlock();
+    return e;
+}
+
 /* fx-selftest2 (fbdev.h). The presenter excludes the desktop's cursor
  * requests, so the driver's CRTC read-back cannot interleave with them; a
  * mode change, an engine request between its slices or a batch owner keeps
@@ -1200,8 +1210,47 @@ int fbdev_selftest(struct fbdev_selftest *out, bool read_cursor)
 
 /* VBE 3.0 functions 01h/02h: a mode can change its LFB address. Reject RAM
  * aliases and invalid RGB masks before claiming or mapping the result. */
+/* fx-vesaddx: the firmware-video service and the page allocator are absent
+ * from the host fixtures that never reach a windowed adapter. */
+extern int biosvm_video_prepare(void) __attribute__((weak));
+extern int biosvm_video_switch(uint16_t mode, uint8_t info[256]) __attribute__((weak));
+extern int biosvm_video_window_sync(const void *surface, uint32_t bytes, uint32_t *written) __attribute__((weak));
+/* drivers/fbdev_window.c: zeroed kernel RAM for the shadow, with its physical address. */
+extern uint8_t *fbdev_window_alloc(uint32_t bytes, uint32_t *phys, uint32_t *capacity) __attribute__((weak));
+/* fx-vesaddx: RAM shadow of a windowed (banked) frame buffer. Allocated
+ * once for the largest windowed mode of the inventory and kept. */
+static uint32_t window_phys, window_bytes;
+static uint8_t *window_base;
+static struct task *window_task;
+static bool windowed_inventory(uint16_t id)
+{
+    for (unsigned i = 0; i < g_boot.display.mode_count && i < CBI_DISPLAY_MAX; i++)
+        if (g_boot.display.modes[i].id == id) return !g_boot.display.modes[i].linear;
+    return false;
+}
+/* VBE function 01h for a packed mode without a usable linear frame buffer:
+ * supported, graphics, VGA-compatible window (D6 clear), window A readable
+ * and writable at A000h. Pitch and masks are the windowed fields at every
+ * VBE version. The frame lives in the shadow, not at a device address. */
+static int windowed_decode(uint16_t id, const uint8_t m[256], struct fb_device *d)
+{
+    *d = (struct fb_device){.mode_id = id, .handle = -1, .present = true, .windowed = true,
+        .width = m[18] | (uint32_t)m[19] << 8, .height = m[20] | (uint32_t)m[21] << 8,
+        .pitch = m[16] | (uint32_t)m[17] << 8, .bpp = m[25], .phys = window_phys,
+        .red_size = m[31], .red_pos = m[32], .green_size = m[33], .green_pos = m[34],
+        .blue_size = m[35], .blue_pos = m[36], .rsvd_size = m[37], .rsvd_pos = m[38]};
+    d->size = d->pitch * d->height;
+    indexed_layout(d);
+    unsigned granularity = m[4] | (unsigned)m[5] << 8, window = m[6] | (unsigned)m[7] << 8;
+    if ((m[0] & 0x51) != 0x11 || (m[2] & 7) != 7 || (m[8] | (unsigned)m[9] << 8) != 0xA000 ||
+        !granularity || window < granularity || window > 64 || m[24] != 1 || m[27] != (d->bpp==8 ? 4 : 6) ||
+        !layout_valid(d) || d->width < 640 || d->width > 2048 || d->height < 480 || d->height > 2048 ||
+        d->size > g_boot.display.vram_bytes || !window_phys || d->size > window_bytes) return -EINVAL;
+    return 0;
+}
 int fbdev_mode_decode(uint16_t id, const uint8_t m[256], struct fb_device *d)
 {
+    if (windowed_inventory(id)) return windowed_decode(id, m, d);
     unsigned p = g_boot.display.vbe_version >= 0x300 ? 50 : 16;
     unsigned f = g_boot.display.vbe_version >= 0x300 ? 54 : 31;
     *d = (struct fb_device){.mode_id = id, .handle = -1, .present = true,
@@ -1231,7 +1280,7 @@ static bool change_idle(int handle, gen_t generation)
     if (drawing) return false;
     framebuffer_write_drain();
     console_framebuffer_revoke();
-    vmm_revoke_mmio(device.mapped, device.size);
+    if (!device.windowed) vmm_revoke_mmio(device.mapped, device.size); /* the shadow is kernel RAM */
     device.mapped = 0;
     device.present = false;
     return true;
@@ -1332,7 +1381,7 @@ static int change_begin(bool recovery, bool reset)
     }
     acceleration=0; /* successful stop may have revoked register mappings */
     batch_cursor_shape=false;
-    if (!change_window) {
+    if (!change_window && !device.windowed) { /* a windowed frame needs no device window */
         uint32_t capacity = device.size;
         for (unsigned i = 0; i < g_boot.display.mode_count; i++) {
             uint32_t size = (uint32_t)g_boot.display.modes[i].pitch * g_boot.display.modes[i].height;
@@ -1376,7 +1425,9 @@ int fbdev_change_reset_begin(void)
 
 int fbdev_change_commit(const struct fb_device *next)
 {
-    if (!changing || !layout_valid(next) || (uint64_t)next->size + (next->phys & 0xfff) > change_capacity) return -EINVAL;
+    if (!changing || !layout_valid(next)) return -EINVAL;
+    if (next->windowed ? next->phys != window_phys || !window_phys || next->size > window_bytes :
+        (uint64_t)next->size + (next->phys & 0xfff) > change_capacity) return -EINVAL;
     struct fb_device d = *next;
     const struct resource *old = registry_get((unsigned)device.handle);
     if (old && old->state == RS_QUIESCING) {
@@ -1386,7 +1437,9 @@ int fbdev_change_commit(const struct fb_device *next)
     d.handle = registry_claim(RES_MMIO, d.phys, d.phys + d.size, "fbdev", false);
     if (d.handle < 0) return d.handle;
     d.generation = registry_get((unsigned)d.handle)->generation;
-    d.mapped = vmm_replace_framebuffer(change_window, change_capacity, d.phys, d.size);
+    /* A windowed frame is the RAM shadow through the kernel's direct map:
+     * no device window, no MTRR, no cache alias. */
+    d.mapped = d.windowed ? window_base : vmm_replace_framebuffer(change_window, change_capacity, d.phys, d.size);
     if (!d.mapped || registry_activate(d.handle, d.generation)) {
         registry_quarantine(d.handle, d.generation);
         return -EIO;
@@ -1472,7 +1525,109 @@ void fbdev_change_clear(void)
  * accelerator can exist. Read by the transaction's own thread. */
 bool fbdev_firmware_ready(void)
 {
-    return !initialized || (changing && !acceleration && !accel_initializing);
+    /* A windowed desktop has no accelerator and no device mapping: its
+     * presentation through the bank window is firmware video at any time. */
+    return !initialized || ((changing || device.windowed) && !acceleration && !accel_initializing);
+}
+
+/* ---- fx-vesaddx: windowed (banked) frame buffer ----
+ * Every writer (presenter, console, DOS windows) draws into the RAM shadow
+ * exactly as into a linear frame buffer. This task presents it: about 30
+ * times a second the VESA driver compares the shadow with what the adapter
+ * shows and writes the difference through the bank window. Nothing here
+ * runs for a linear frame buffer. */
+#define WINDOW_PERIOD_MS 33u
+static uint64_t window_rounds, window_written, window_total_us, window_max_us, window_log_tick;
+/* One round. The shadow is never freed and the driver checks the frame size
+ * under the firmware lock: a mode change in between costs one refused round,
+ * never a write outside the frame. */
+static int window_round(void)
+{
+    const uint8_t *surface = device.windowed && device.present && !changing ? window_base : 0;
+    uint32_t bytes = device.size;
+    if (!surface || !biosvm_video_window_sync) return -ENODEV;
+    uint64_t start = g_tsc_per_ms ? framebuffer_cycles() : 0;
+    uint32_t written=0;
+    int e=biosvm_video_window_sync(surface,bytes,&written);
+    uint64_t cycles = g_tsc_per_ms ? framebuffer_cycles()-start : 0;
+    uint64_t us = g_tsc_per_ms ? cycles/g_tsc_per_ms*1000 + (cycles%g_tsc_per_ms)*1000/g_tsc_per_ms : 0;
+    window_rounds++;window_written+=written;window_total_us+=us;
+    if (us>window_max_us) window_max_us=us;
+    if (g_ticks-window_log_tick>=1000) {
+        window_log_tick=g_ticks;
+        klog("[display] window_sync rounds=%llu written=%llu total_us=%llu last_us=%llu max_us=%llu tsc_per_ms=%llu result=%d",
+             window_rounds,window_written,window_total_us,us,window_max_us,g_tsc_per_ms,e);
+    }
+    return e;
+}
+static void window_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        task_sleep_ms(WINDOW_PERIOD_MS);
+        (void)window_round();
+    }
+}
+int fbdev_windowed_start(void)
+{
+    if (!initialized || device.present || changing || (g_boot.flags & CBI_F_SAFE_MODE)) return 0;
+    /* Largest frame up to 800x600; 16 bits before 8, then deeper ones. */
+    static const uint8_t depth[] = {16, 8, 32, 24};
+    const struct ciuki_boot_display_mode *best = 0;
+    unsigned best_rank = 0;
+    uint32_t largest = 0;
+    for (unsigned i = 0; i < g_boot.display.mode_count && i < CBI_DISPLAY_MAX; i++) {
+        const struct ciuki_boot_display_mode *m = &g_boot.display.modes[i];
+        if (m->linear || m->width < 640 || m->height < 480) continue;
+        uint32_t size = (uint32_t)m->pitch * m->height;
+        if (size > largest) largest = size;
+        unsigned preference = 0;
+        for (unsigned d = 0; d < ARRAY_SIZE(depth); d++) if (m->bpp == depth[d]) preference = ARRAY_SIZE(depth) - d;
+        if (!preference) continue;
+        uint32_t area = (uint32_t)m->width * m->height;
+        /* Up to 800x600 the largest frame wins; beyond it the smallest. */
+        unsigned rank = m->width <= 800 && m->height <= 600 ? 0x40000000u + area * 8u + preference
+                                                             : 0x20000000u - area * 8u + preference;
+        if (rank > best_rank) { best_rank = rank; best = m; }
+    }
+    if (!best) return 0;
+    if (!biosvm_video_prepare || !biosvm_video_switch || !fbdev_window_alloc) return -ENODEV;
+    if (!window_base) {
+        window_base = fbdev_window_alloc(largest, &window_phys, &window_bytes);
+        if (!window_base) return -ENOMEM;
+    }
+    if (!console_framebuffer_changed) return -ENODEV;
+    int e = biosvm_video_prepare();
+    if (e) return e;
+    /* Presentation is required for a usable banked desktop. Allocate its
+     * worker before changing hardware; an allocation refusal leaves text
+     * mode intact. It sleeps without doing work until a frame is present,
+     * and a refused mode set can reuse it on a later start attempt. */
+    if (!window_task) {
+        window_task = task_create_kernel("display-window", window_main, 0, P_NORMAL);
+        if (!window_task) return -ENOMEM;
+        task_start(window_task);
+    }
+    kmutex_lock(&presenter);
+    changing = true; /* admits firmware video; nothing draws without a frame buffer */
+    presenter_unlock();
+    static uint8_t info[256];
+    struct fb_device next;
+    e = biosvm_video_switch(best->id, info);
+    if (!e) e = fbdev_mode_decode(best->id, info, &next);
+    if (!e && (next.width != best->width || next.height != best->height || next.bpp != best->bpp ||
+        next.pitch != best->pitch)) e = -EINVAL;
+    if (!e) e = fbdev_change_commit(&next);
+    kmutex_lock(&presenter);
+    changing = false;
+    presenter_unlock();
+    klog("[display] windowed_start mode=%u %ux%ux%u pitch=%u shadow=%u result=%d",
+        best->id, best->width, best->height, best->bpp, best->pitch, window_bytes, e);
+    if (e) return e;
+    /* The rest of the system sees a graphical boot in this mode. */
+    g_boot.vbe_mode = best->id; g_boot.fb_width = best->width; g_boot.fb_height = best->height;
+    g_boot.fb_bpp = (uint8_t)best->bpp; g_boot.fb_pitch = best->pitch;
+    return 0;
 }
 
 void fbdev_change_end(void)

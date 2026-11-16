@@ -543,6 +543,31 @@ class LoaderModelTests(unittest.TestCase):
         data=json.loads((ROOT/'tests/fixtures/hardware/t23/replay.json').read_text())
         return copy.deepcopy(data['video_sets'][1])
 
+    def test_windowed_inventory_only_without_a_linear_mode(self):
+        # fx-vesaddx: the rule of mode_validate with validate_windowed set.
+        data=self.video();c=data['controller'];linear=data['modes'][0]
+        banked=copy.deepcopy(linear);banked['mode']=0x103;banked['attributes']=0x1b;banked['physical_base']=0
+        banked['bpp']=8;banked['memory_model']=4;banked['width']=800;banked['height']=600;banked['banked_pitch']=800
+        banked['window']={'a_attributes':7,'a_segment':0xa000,'granularity':64,'size':64}
+        self.assertEqual(model.mode_eligibility(c,banked,allow_low_bpp=True),'attributes')
+        self.assertIsNone(model.windowed_eligibility(c,banked))
+        # Desktop window candidates are unnecessary with a linear mode;
+        # the independent DOS inventory retains both firmware IDs.
+        self.assertEqual(model.windowed_inventory(c,[linear,banked]),[])
+        self.assertEqual([m['id'] for m in model.display_inventory(c,[linear,banked])['modes']],
+                         [linear['mode'],banked['mode']])
+        self.assertEqual(model.windowed_inventory(c,[banked]),[0x103])
+        for key,value,reason in [('attributes',0x5b,'attributes'),('attributes',0x0b,'attributes'),
+                                 ('banked_pitch',799,'scanline'),('memory_model',6,'geometry_or_memory_model')]:
+            bad=copy.deepcopy(banked);bad[key]=value;self.assertEqual(model.windowed_eligibility(c,bad),reason)
+        for key,value in [('a_attributes',3),('a_segment',0xb000),('granularity',0),('size',32),('size',128)]:
+            bad=copy.deepcopy(banked);bad['window'][key]=value;self.assertEqual(model.windowed_eligibility(c,bad),'window')
+        small=copy.deepcopy(c);small['total_memory_64k']=4;self.assertEqual(model.windowed_eligibility(small,banked),'capacity')
+        source=(ROOT/'src/boot/ciukldr/video.inc').read_text()
+        for text in ('.windowed:','mov byte [validate_windowed], 1','and ax, 0x51','cmp word [mode_buffer+8], 0xa000',
+                     'cmp byte [desktop_linear], 0', 'mov byte [desktop_linear], 1'):
+            self.assertIn(text,source)
+
     def test_vbe_version_masks_capacity_address_and_flags(self):
         data=self.video();c=data['controller'];m=data['modes'][0]
         m['linear_pitch']=1

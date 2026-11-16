@@ -1,5 +1,10 @@
 # S3 Trio64 and ViRGE native 2D ports (f2-118)
 
+> fx-s3virge (2026-11-16): the ViRGE half of this document is history. The
+> ViRGE backend (`s3virge/engine.c`) is replaced by the X.Org DDX port
+> described in [`f7-family-s3-virge.md`](f7-family-s3-virge.md); the Trio64
+> backend and the shared `s3legacy` lifecycle are unchanged.
+
 The two separate registry adapters are `s3trio64` (S3 Trio64) and `s3virge`
 (S3 ViRGE). They retain firmware VBE modes. There is no native mode provider,
 host DMA, bus mastering, reset, PLL, panel programming or destructive VRAM test.

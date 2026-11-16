@@ -10,6 +10,8 @@
 #include <ciuki/display.h>
 #include <ciuki/registry.h>
 #include <ciuki/biosvm.h>
+#pragma weak biosvm_video_prepare
+#pragma weak biosvm_video_switch
 #include <ciuki/supervisor.h>
 #include <ciuki/bootlog.h>
 #include <ciuki/cpu.h>
@@ -149,6 +151,10 @@ static int dpms_error;
 static int dpms_off_error;
 static unsigned dpms_state, dpms_calls;
 int biosvm_video_dpms(unsigned state) { assert(suspended); dpms_calls++; dpms_state=state; return state && dpms_off_error ? dpms_off_error : dpms_error; }
+/* fbdev's optional firmware entry points are weak in the included source.
+ * Declare the same attributes before these fixture definitions. */
+int biosvm_video_prepare(void) __attribute__((weak));
+int biosvm_video_switch(uint16_t id, uint8_t m[256]) __attribute__((weak));
 int biosvm_video_prepare(void) { return prepare_error ? prepare_error : prepare_failure ? -EPERM : 0; }
 int biosvm_video_reset(const char *successor,int (*reset)(void),bool *reset_done)
 {
@@ -314,8 +320,24 @@ int grants_display_suspend(bool on) {
     return 0;
 }
 static unsigned firmware_bad_layout;
-static unsigned bank_number,bank_calls;
-static bool bank_error;
+static bool firmware_banked;
+static unsigned banked_writes;
+static int banked_write_error;
+static void banked_reply(uint8_t info[256])
+{
+    wr16(info,0x1b);info[2]=7;wr16(info+4,16);wr16(info+6,64);wr16(info+8,0xa000);
+    wr16(info+16,(uint16_t)(info[50]|(unsigned)info[51]<<8));
+    memcpy(info+31,info+54,8);wr32(info+40,0);
+}
+int biosvm_video_fullscreen_write(uint32_t offset,const void *data,uint32_t bytes)
+{
+    assert(suspended && firmware_banked && !fbdev_get()->present && firmware_window);
+    assert(offset<=DOS_VBE_BYTES && bytes<=DOS_VBE_BYTES-offset);banked_writes++;
+    if (banked_write_error) return banked_write_error;
+    if (data) memcpy(firmware_window+offset,data,bytes);
+    else memset(firmware_window+offset,0,bytes);
+    return 0;
+}
 int biosvm_video_fullscreen_begin(uint16_t mode,uint8_t info[256]) {
     assert(suspended && !fbdev_get()->present && !accel_ports_owned && (mode==3 || mode==0x13 || dos_video_mode(mode)));
     const struct dos_video_mode *m=dos_video_mode(mode);
@@ -333,6 +355,12 @@ int biosvm_video_fullscreen_begin(uint16_t mode,uint8_t info[256]) {
         if (firmware_bad_layout==3) info[25]=32;
         if (firmware_bad_layout==4) info[24]=2;
         if (firmware_bad_layout==5) info[54]=8;
+        if (firmware_banked) {
+            banked_reply(info);
+            if (firmware_bad_layout==6) info[9]=0xc0;
+            if (firmware_bad_layout==7) info[2]=3;
+            if (firmware_bad_layout==8) wr16(info+6,128);
+        }
     }
     event(9); return fs_begin_failure ? -EIO : 0;
 }
@@ -343,13 +371,12 @@ int biosvm_video_fullscreen_timing(uint16_t mode,const uint8_t crtc[59],uint8_t 
 int biosvm_video_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
 {
     (void)data;(void)bytes;
-    if ((uint16_t)r->eax==0x4F05) { assert(!r->ebx);bank_number=r->edx;bank_calls++; }
-    r->eax=bank_error ? 0x014F : 0x004F;return 0;
+    r->eax=0x004F;return 0;
 }
 int biosvm_video_fullscreen_end(uint16_t mode,uint8_t info[256]) {
     assert(suspended && !fbdev_get()->present && mode==0x118); event(10);
     if (fs_end_failure) return -EIO;
-    mode_info(mode,info); return 0;
+    mode_info(mode,info); if (firmware_banked) banked_reply(info); return 0;
 }
 uint32_t supervisor_desktop_pid(void) { return 2; }
 /* sec-k04: display.c asks the retained subject (security_device.h). The
@@ -420,10 +447,9 @@ static void fixture(void)
     monitor_acpi_blocks=0;dos_mode_cache_ready=false;memset(dos_mode_cache,0,sizeof(dos_mode_cache));
     free(aperture); free(window); aperture = window = 0;
     free(bank_aperture);bank_aperture=NULL;
-    fullscreen_bank_aperture=NULL;fullscreen_banked=fullscreen_bank_valid=false;bank_calls=0;
-    bank_error=false;
     free(firmware_window); firmware_window=0; fullscreen_window=0;
     memset(&fullscreen_lfb,0,sizeof(fullscreen_lfb)); firmware_bad_layout=0;
+    fullscreen_banked=firmware_banked=false;banked_writes=0;banked_write_error=0;
     fullscreen_display=fullscreen_native=awaiting_native_frame=suspended=fs_begin_failure=fs_end_failure=false;
     native_supported=false;native_begin_error=native_end_error=native_publish_error=0;
     present_provider=0; native_publishes=0;
@@ -1279,18 +1305,19 @@ static void fullscreen_mode_tests(void)
     fixture();dos_physical_fixture();
     g_boot.display.modes[g_boot.display.mode_count++]=(struct ciuki_boot_display_mode){0x130,640,480,8,640,0,0};
     assert(display_fullscreen_supported(0x130));
+    firmware_banked=true;
     assert(!display_fullscreen_begin(0x130) && fullscreen_banked);
     struct display_lfb banked;
     assert(!display_fullscreen_lfb(&banked) && !banked.physical && !banked.mapped && banked.bytes);
     uint8_t pixels[50000];for (unsigned i=0;i<sizeof(pixels);i++) pixels[i]=(uint8_t)(i*17);
-    assert(!display_fullscreen_write(65000,pixels,sizeof(pixels)) && bank_calls==2 && bank_number==7);
-    assert(!memcmp((const void *)fullscreen_bank_aperture,pixels+49688,sizeof(pixels)-49688));
-    assert(!display_fullscreen_write(115000,pixels,16) && bank_calls==2);
+    assert(!display_fullscreen_write(65000,pixels,sizeof(pixels)) && banked_writes==2);
+    assert(!memcmp(firmware_window+65000,pixels,sizeof(pixels)));
+    assert(!display_fullscreen_write(115000,pixels,16) && banked_writes==3);
     assert(display_fullscreen_write(banked.bytes,pixels,1)==-EINVAL);
-    bank_error=true;assert(display_fullscreen_write(0,pixels,1)==-EIO && !switching && !fullscreen_bank_valid);
-    bank_error=false;
+    banked_write_error=-EIO;assert(display_fullscreen_write(0,pixels,1)==-EIO && !switching);
+    banked_write_error=0;
     assert(!display_fullscreen_end() && !fullscreen_banked && fbdev_get()->present);
-    puts("PASS fx-dosvideo banked-only: retained firmware mode, no LFB lease, 16-KiB granularity/64-KiB window, cross-window writes, bank cache, bounds and desktop restoration");
+    puts("PASS fx-dosvideo banked-only: retained firmware mode, no LFB lease, broker copy transport, cross-window writes, bounds and desktop restoration");
     fixture();dos_physical_fixture();is_supersavage=native_supported=true;
     assert(!display_fullscreen_begin(0x13) && fullscreen_native);
     struct fb_device original=previous;
@@ -1321,10 +1348,48 @@ static void fullscreen_mode_tests(void)
     fs_begin_failure=false; assert(!display_fullscreen_end());
     puts("PASS fx-dosfsmode display: firmware/native mode chains keep desktop snapshot, suspension and lease; only explicit end restores");
 }
+static void banked_lease_tests(void)
+{
+    const uint16_t modes[]={0x101,0x103,0x111,0x114};
+    for (unsigned i=0;i<ARRAY_SIZE(modes);i++) {
+        fixture();dos_physical_fixture();firmware_banked=true;
+        for (unsigned j=0;j<g_boot.display.mode_count;j++) g_boot.display.modes[j].linear=0;
+        /* A RAM-backed desktop; its mapping must never be revoked as MMIO. */
+        device.windowed=true;window_base=device.mapped;window_phys=device.phys;window_bytes=device.size;
+        struct fb_device saved=device;
+        assert(display_fullscreen_supported(modes[i]) && !display_fullscreen_begin(modes[i]));
+        assert(fullscreen_banked && banked_writes==1 && suspended);
+        struct display_lfb lfb;
+        assert(!display_fullscreen_lfb(&lfb) && !lfb.physical && !lfb.mapped && lfb.bytes==DOS_VBE_BYTES);
+        uint8_t bytes[4096];memset(bytes,0x3c,sizeof(bytes));
+        assert(!display_fullscreen_write(65536-128,bytes,sizeof(bytes)));
+        assert(!memcmp(firmware_window+65536-128,bytes,sizeof(bytes)));
+        assert(!display_fullscreen_write(lfb.bytes-1,bytes,1));
+        assert(display_fullscreen_write(lfb.bytes,bytes,1)==-EINVAL);
+        assert(display_fullscreen_write(UINT32_MAX,bytes,2)==-EINVAL);
+        assert(display_fullscreen_write(0,NULL,1)==-EINVAL);
+        banked_write_error=-EIO;assert(display_fullscreen_write(0,bytes,1)==-EIO);banked_write_error=0;
+        assert(!display_fullscreen_set_mode(modes[(i+1)%ARRAY_SIZE(modes)]) && fullscreen_banked);
+        assert(!display_fullscreen_set_mode(0x13) && !fullscreen_banked);
+        assert(display_fullscreen_lfb(&lfb)==-EOPNOTSUPP);
+        assert(!display_fullscreen_set_mode(modes[i]) && fullscreen_banked);
+        assert(!display_fullscreen_end() && !fullscreen_banked && !suspended);
+        assert(fbdev_get()->windowed && fbdev_get()->mapped==saved.mapped && fbdev_get()->phys==saved.phys);
+        assert(!display_fullscreen_active() && display_fullscreen_write(0,bytes,1)==-EIO);
+    }
+    for (unsigned bad=6;bad<=8;bad++) {
+        fixture();dos_physical_fixture();firmware_banked=true;firmware_bad_layout=bad;
+        for (unsigned j=0;j<g_boot.display.mode_count;j++) g_boot.display.modes[j].linear=0;
+        device.windowed=true;window_base=device.mapped;window_phys=device.phys;window_bytes=device.size;
+        assert(display_fullscreen_begin(0x101)==DISPLAY_FULLSCREEN_WINDOWED && !fullscreen_display && !banked_writes);
+    }
+    puts("PASS banked DOS leases: 8/16-bit modes, metadata without LFB, clear, cross-bank/offscreen writes and bounds, failures, packed/VGA chains and RAM desktop restoration");
+}
 int main(int argc,char **argv)
 {
     if(argc==2) {
         if(!strcmp(argv[1],"power-save"))power_display_tests();
+        else if(!strcmp(argv[1],"banked-lease"))banked_lease_tests();
         else {assert(!strcmp(argv[1],"rounded-refresh"));rounded_refresh_tests();}
         free(aperture);free(window);free(firmware_window);return 0;
     }

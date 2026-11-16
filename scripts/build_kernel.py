@@ -275,6 +275,18 @@ def main() -> int:
         o = OBJ / ("bearssl_" + c.stem + ".o")
         run(["clang", *CFLAGS, *bear_recipe["flags"](), *bear_recipe["includes"](), "-c", str(c), "-o", str(o)])
         objs.append(o)
+    # fx-s3virge: the X.Org S3 ViRGE DDX and the shared X server service layer
+    # (drivers/video/xddx), compiled with the kernel's code-generation flags
+    # into one object that exports only the driver's port interface.
+    for recipe_path in ("drivers/video/s3virge/build.py", "drivers/video/vesa/build.py"):
+        recipe = runpy.run_path(str(SRC / recipe_path))
+        family = Path(recipe_path).parent.name
+        port_objs = []
+        for c in recipe["sources"]():
+            o = OBJ / (family + "ddx_" + c.stem + ".o")
+            run(["clang", *CFLAGS, *recipe["flags"](KERNEL_FRAME_LIMIT), *recipe["includes"](), "-c", str(c), "-o", str(o)])
+            port_objs.append(o)
+        objs.append(recipe["combine"](run, port_objs, OBJ / (family + "_ddx.o")))
     for name in lwip_recipe["SOURCES"]:
         c = lwip_source / "src" / name
         o = OBJ / ("lwip_" + name.replace("/", "_") + ".o")
@@ -298,7 +310,7 @@ def main() -> int:
                         "vmwaresvga/vmwaresvga3d.c", "vmwaresvga/vmwaresvga3d_owner.c", "mach64/engine.c", "mach64/driver.c", "mach64/mach64_3d.c", "mach64/mach64_3d_owner.c",
                         "rage128/driver.c", "rage128/engine.c", "rage128/rage3d.c", "rage128/mesa_drm.c", "rage128/mesa_owner.c", "rage128/mesa_cce.c", "rage128/mesa_platform.c", "cirrus/engine.c", "cirrus/driver.c", "tdfx/driver.c", "tdfx/engine.c", "tdfx/tdfx3d.c",
                         "tdfx/tdfx3d_experiment.c", "tdfx/tdfx3d_backend.c", "tdfx/tdfx3d_owner.c", "tdfx/tdfx3d_probe.c", "s3legacy/engine.c",
-                        "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/engine.c", "s3virge/virge3d.c", "s3virge/virge3d_probe.c",
+                        "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
                         "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c", "i740/driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c",)] +
                     [SRC / "drivers/video/s3savage" / name for name in ("s3savage_register.c", "savage2d.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "supersavage_display.c", "supersavage_mode.c")] +

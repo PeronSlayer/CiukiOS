@@ -6,6 +6,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/task.h>
 #include <ciuki/fbdev.h>
+#include <ciuki/biosvm.h>
 #define CIUKI_CPU_H
 static uint16_t text_cells[80*25];
 #define P2V(p) ((p)==0xB8000 ? (void *)text_cells : (void *)(uintptr_t)(p))
@@ -20,15 +21,20 @@ const uint8_t font_cfn_regular[95+95*32]={0};
 static uint32_t flags=0x200;
 static unsigned claims,moves,points,locks;
 static bool take_display, claim_held, deny_claim;
+static bool allow_irq_off;
+static unsigned unmaps;
+static uint8_t emergency[65536+32], reference[sizeof(pixels)];
+static bool emergency_available=true;
+void *biosvm_video_window_panic(uint32_t *bytes) { CHECK(!flags);*bytes=65536;return emergency_available ? emergency+16 : NULL; }
 static uint32_t irq_save(void) { uint32_t f=flags;flags=0;locks++;return f; }
 static void irq_restore(uint32_t f) { flags=f; }
 static struct fb_device device;
-const struct fb_device *fbdev_get(void) { CHECK(flags & 0x200); return &device; }
+const struct fb_device *fbdev_get(void) { CHECK((flags & 0x200) || allow_irq_off); return &device; }
 bool fbdev_console_begin(void) { CHECK(!claim_held); claims++; if (deny_claim) return false; claim_held=true; return true; }
 void fbdev_console_end(void) { CHECK((flags & 0x200) && claim_held); claim_held=false; }
 void fbdev_console_region(uint32_t bytes) { (void)bytes; }
 void *vmm_map_framebuffer(uint32_t p,uint32_t n) { (void)p;CHECK(n<=sizeof(pixels));return pixels; }
-void vmm_revoke_mmio(void *p,uint32_t n) { (void)p;(void)n; }
+void vmm_revoke_mmio(void *p,uint32_t n) { (void)p;(void)n;unmaps++; }
 uint64_t ktime_cycles(void) { return g_ticks*1000; }
 void kpreempt_point(void) { CHECK(!claim_held); points++; if (take_display) { take_display=false;console_display_owned(true); } }
 void serial_write(const char *s,size_t n) { (void)s;(void)n; }
@@ -118,5 +124,38 @@ int main(void)
     old=claims;console_reclaim();console_write("panic\n",6);
     CHECK(claims==old+rows*((cols+PAINT_CELLS-1)/PAINT_CELLS) && !pinned_page);
     CHECK(flags==0x200 && !claim_held);
+    /* Actual console.c on a banked desktop; guard both the shadow and the
+     * aperture. Normal service draws RAM; panic writes the parked bank
+     * directly, even when the interrupted presenter holds its claim. */
+    for (unsigned bits=8;bits<=32;bits+=8) {
+        panic_drawing=panic_window=false;allow_irq_off=false;flags=0x200;
+        device=(struct fb_device){.present=true,.windowed=true,.mapped=pixels,.width=640,.height=480,
+            .bpp=bits,.pitch=640*(bits/8),.size=640*480*(bits/8),
+            .red_size=bits==8 ? 3 : bits==16 ? 5 : 8,.red_pos=bits==8 ? 5 : bits==16 ? 11 : 16,
+            .green_size=bits==8 ? 3 : bits==16 ? 6 : 8,.green_pos=bits<=16 ? (bits==8 ? 2 : 5) : 8,
+            .blue_size=bits==8 ? 2 : bits==16 ? 5 : 8};
+        memset(pixels,0xa5,sizeof(pixels));memset(emergency,0xa5,sizeof(emergency));
+        console_framebuffer_changed(&device);
+        console_write("windowed console\n",17);g_ticks+=100;finish_frame();
+        CHECK(pixels[0]!=0xa5 || pixels[1]!=0xa5); /* includes the 8-bit store */
+        memcpy(reference,pixels,sizeof(pixels));
+        unsigned old_unmaps=unmaps;console_framebuffer_revoke();CHECK(unmaps==old_unmaps && !fb);
+        console_framebuffer_changed(&device);
+        flags=0;allow_irq_off=true;deny_claim=claim_held=true;
+        old=claims;unsigned old_points=points;
+        console_reclaim();console_write("panic on banked adapter\n",24);
+        CHECK(!flags && claims==old && points==old_points && fb==emergency+16 && panic_window);
+        CHECK(rows==65536/device.pitch/CELL_H && !memcmp(reference,pixels,sizeof(pixels)));
+        CHECK(emergency[16]!=0xa5 || emergency[17]!=0xa5);
+        for (unsigned i=0;i<16;i++) CHECK(emergency[i]==0xa5 && emergency[sizeof(emergency)-1-i]==0xa5);
+        /* A complete row is visible, including the last committed line
+         * when only one text row fits (640x480x32). */
+        CHECK(!memcmp(hist[(hist_head+HIST_LINES-1)%HIST_LINES],"panic on banked adapter",22));
+        emergency_available=false;panic_window=false;fb_shadow=true;
+        console_reclaim();CHECK(!fb && !panic_window);emergency_available=true;
+        deny_claim=claim_held=false;
+    }
+    flags=0x200;allow_irq_off=false;
+    puts("PASS windowed console: 8/16/24/32-bit RAM rendering, no RAM unmap, IF-clear panic to bank zero without claim/yield/BIOS, guarded aperture and unavailable-bank refusal");
     puts("console latency: <=8 cells/one scanline per call, IF enabled, claim released before yield, scroll, busy/grant retry, pinned-page silence and panic PASS");
 }

@@ -356,7 +356,6 @@ class RenderTests(unittest.TestCase):
             'sis': 'R3D_UNQUALIFIED',
             'unichrome': 'R3D_UNQUALIFIED',
             'vmwaresvga': 'R3D_UNQUALIFIED',
-            's3virge': 'R3D_UNQUALIFIED',
             'i740': 'R3D_NOT_IMPLEMENTED',
             'riva128': 'R3D_NOT_IMPLEMENTED',
             'nv2d': 'R3D_SOFTWARE_ONLY',

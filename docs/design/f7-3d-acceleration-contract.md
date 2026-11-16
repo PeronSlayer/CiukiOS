@@ -1635,6 +1635,8 @@ research and host-only results are recorded in the round 3 report.
 
 ## 20. S3 ViRGE family integration (f7-32 partial, f7-unify2)
 
+**Superseded by fx-s3virge (2026-11-16):** the S3d candidate described in this section is removed. No upstream Mesa/DRM driver exists for the family, so its `render3d` nomination is NULL and OpenGL is software; the family document now describes the X.Org DDX port. The text below is kept as the record of f7-32.
+
 The [ViRGE candidate design](f7-family-s3-virge.md) remains authoritative.
 Registration is `R3D_UNQUALIFIED`, with a restricted original-5333:5631 S3d
 candidate; the other matched ViRGE revisions remain software-only. Native

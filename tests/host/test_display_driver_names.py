@@ -106,6 +106,10 @@ EXACT={
         'const char *via=p.provider==CIUKI_POWER_PROVIDER_ACPI ? " (ACPI)" : p.provider==CIUKI_POWER_PROVIDER_APM ? " (APM 1.2)" : "";',
         'p.ownership==CIUKI_POWER_QUARANTINED ? _("Uncertain; claims retained") : _("Pending"),via,p.error);',   # fx-l10n: marked for translation
     },
+    'apps/control/setting_search.h': {
+        # Font-search translation: Italian "and so on", not the VIA chipset.
+        '{CP_FONTS, "Hide Variations (Bold, Italic, etc.) | Nascondi varianti (Grassetto, Corsivo e così via)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */',
+    },
 }
 VENDORED=('sdk/win32/lz32/mspack/',)
 

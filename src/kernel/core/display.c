@@ -26,15 +26,14 @@ static struct fb_device present_previous;
 static uint32_t present_refresh_actual,present_refresh_request;
 static void *fullscreen_window;
 static struct display_lfb fullscreen_lfb;
-static bool fullscreen_banked, fullscreen_bank_valid;
-static unsigned fullscreen_bank,fullscreen_bank_number,fullscreen_bank_granularity,fullscreen_bank_size,fullscreen_bank_offset;
-static volatile uint8_t *fullscreen_bank_aperture;
+static bool fullscreen_banked;
 static int fullscreen_tail=-1;
 static gen_t fullscreen_tail_generation;
 static unsigned fullscreen_palette_bits=6;
 
 static bool switching, awaiting_frame;
 static bool monitor_asleep;
+static bool monitor_native; /* asleep through the driver's DPMS, not the firmware's */
 static int monitor_power_run(int state);
 static bool awaiting_restored_frame;
 static bool fullscreen_display;
@@ -217,6 +216,15 @@ int display_monitor_query(struct ciuki_monitor_info *out)
         if (g_boot.panel_source==CBI_PANEL_SAVAGE || g_boot.panel_source==CBI_PANEL_NEOMAGIC)
             out->flags|=CIUKI_MONITOR_PANEL_ACTIVE;
         out->native_width=g_boot.panel_width;out->native_height=g_boot.panel_height;
+    } else if (!(out->flags&CIUKI_MONITOR_EDID_VALID) && biosvm_video_panel) {
+        /* fx-vesaddx: the VBE/FP PanelID the VESA driver read when no DDC
+         * monitor answered (VBEReadPanelID). Information only: the firmware
+         * does not say whether it scales, so it is not an active bound. */
+        unsigned width=0,height=0;
+        if (biosvm_video_panel(&width,&height)) {
+            out->flags|=CIUKI_MONITOR_PANEL;
+            out->native_width=width;out->native_height=height;
+        }
     }
     return 0;
 }
@@ -307,7 +315,7 @@ static const struct ciuki_boot_display_mode *listed(uint16_t id)
     struct ciuki_monitor_info monitor={.version=CIUKI_MONITOR_VERSION,.size=sizeof(monitor)};
     if (display_monitor_query(&monitor)) return 0;
     for (unsigned i = 0; i < g_boot.display.mode_count && i < CBI_DISPLAY_MAX; i++)
-        if (g_boot.display.modes[i].id == id && g_boot.display.modes[i].linear &&
+        if (g_boot.display.modes[i].id == id && (g_boot.display.modes[i].linear != fbdev_get()->windowed) &&
             monitor_allows(&monitor,&g_boot.display.modes[i]))
             return &g_boot.display.modes[i];
     return 0;
@@ -943,6 +951,21 @@ static int monitor_power_run(int state)
         (display_present_active && display_present_active()) || (switching && !monitor_asleep)) return -EBUSY;
     if (state==-1 && !monitor_asleep) return 0;
     if (state!=-1 && monitor_asleep) return 0;
+    /* fx-s3virge: a display driver ported from an X.Org DDX programs the
+     * monitor power state with its own DPMS entry point, while it keeps the
+     * mode (no firmware call, no mode transaction). `switching` still bars
+     * other display transactions while the monitor sleeps. */
+    if (monitor_native) {
+        int woke=display_monitor_power_native(0);
+        if (woke) return woke;
+        monitor_native=false; monitor_asleep=false; switching=false;
+        return 0;
+    }
+    if (!monitor_asleep && display_monitor_power_native) {
+        int slept=display_monitor_power_native(state==1 ? 1 : 3);
+        if (!slept) { monitor_native=true; monitor_asleep=true; switching=true; return 0; }
+        if (slept!=-EOPNOTSUPP) return slept;
+    }
     int e=biosvm_video_prepare();
     if (e) return e;
     if (!monitor_asleep) {
@@ -1119,7 +1142,7 @@ static uint16_t fullscreen_firmware(uint16_t mode)
     if (dos_video_firmware_mode(mode)) return mode;
     for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
         const struct ciuki_boot_display_mode *b=&g_boot.display.modes[i];
-        if (b->linear && b->width==m->width && b->height==m->height && b->bpp==m->bpp && b->pitch==m->pitch) return b->id;
+        if (b->width==m->width && b->height==m->height && b->bpp==m->bpp && b->pitch==m->pitch) return b->id;
     }
     return 0;
 }
@@ -1147,22 +1170,10 @@ int display_fullscreen_write(uint32_t offset,const void *data,uint32_t bytes)
     if (fullscreen_native) return fullscreen_provider->write(offset,data,bytes);
     if (fullscreen_banked) {
         if (!data || offset>fullscreen_lfb.bytes || bytes>fullscreen_lfb.bytes-offset) return -EINVAL;
-        const uint8_t *src=data;
         switching=true;
-        while (bytes) {
-            unsigned bank=offset/fullscreen_bank_granularity,at=offset%fullscreen_bank_granularity;
-            if (!fullscreen_bank_valid || fullscreen_bank!=bank) {
-                struct biosvm_regs r={.eax=0x4F05,.ebx=fullscreen_bank_number,.edx=bank};
-                int e=biosvm_video_fullscreen_vbe(&r,NULL,0);
-                if (e || (uint16_t)r.eax!=0x004F) { fullscreen_bank_valid=false;switching=false;return e ? e : -EIO; }
-                fullscreen_bank=bank;fullscreen_bank_valid=true;
-            }
-            unsigned n=fullscreen_bank_size-at;if (n>bytes) n=bytes;
-            volatile uint8_t *dst=fullscreen_bank_aperture+fullscreen_bank_offset+at;
-            for (unsigned i=0;i<n;i++) dst[i]=src[i];
-            offset+=n;src+=n;bytes-=n;
-        }
-        switching=false;return 0;
+        int e=biosvm_video_fullscreen_write(offset,data,bytes);
+        switching=false;
+        return e;
     }
     if (!fullscreen_lfb.mapped) return -EIO;
     if (!data || offset>fullscreen_lfb.bytes || bytes>fullscreen_lfb.bytes-offset) return -EINVAL;
@@ -1222,47 +1233,47 @@ static int fullscreen_map(uint16_t mode,const uint8_t info[256])
     unsigned attributes=(unsigned)info[0]|(unsigned)info[1]<<8;
     unsigned width=(unsigned)info[18]|(unsigned)info[19]<<8;
     unsigned height=(unsigned)info[20]|(unsigned)info[21]<<8;
-    bool linear=(attributes&0x80)!=0;
-    unsigned pitch_at=linear && g_boot.display.vbe_version>=0x300 ? 50 : 16;
+    bool banked=!(attributes&0x80);
+    unsigned pitch_at=!banked && g_boot.display.vbe_version>=0x300 ? 50 : 16;
     unsigned pitch=(unsigned)info[pitch_at]|(unsigned)info[pitch_at+1]<<8;
     uint32_t physical=(uint32_t)info[40]|(uint32_t)info[41]<<8|(uint32_t)info[42]<<16|(uint32_t)info[43]<<24;
-    if (!linear) {
-        unsigned gran=(unsigned)info[4]|(unsigned)info[5]<<8;
-        unsigned size=(unsigned)info[6]|(unsigned)info[7]<<8;
-        unsigned bank=(info[2]&5)==5 ? 0 : 1;
-        unsigned segment=(unsigned)info[8+2*bank]|(unsigned)info[9+2*bank]<<8;
-        unsigned start=segment<<4;
-        if (!m || (attributes&0x19)!=0x19 || info[24]!=1 || info[25]!=m->bpp ||
-            info[27]!=(m->bpp==8 ? 4 : 6) || width!=m->width || height!=m->height || pitch!=m->pitch ||
-            (info[2+bank]&5)!=5 || !gran || gran>size || size>64 ||
-            start<0xA0000 || start+size*1024>0xC0000 || !fullscreen_rgb_layout(m,info,31)) return -EOPNOTSUPP;
-        if (!fullscreen_bank_aperture) fullscreen_bank_aperture=vmm_map_mmio(0xA0000,0x20000,true);
-        if (!fullscreen_bank_aperture) return -ENOMEM;
-        unsigned bytes=g_boot.display.vram_bytes;
-        if (bytes>DOS_VBE_BYTES) bytes=DOS_VBE_BYTES;
-        if (bytes<fullscreen_bytes(m)) return -EOPNOTSUPP;
-        fullscreen_bank_granularity=gran*1024;fullscreen_bank_size=size*1024;
-        fullscreen_bank_number=bank;fullscreen_bank_offset=start-0xA0000;
-        fullscreen_bank_valid=false;fullscreen_banked=true;
-        /* Metadata for the retained copy transport, never a direct lease. */
-        fullscreen_lfb=(struct display_lfb){.bytes=bytes,.pitch=pitch,.width=width,.height=height,.bpp=m->bpp};
-        fullscreen_palette_bits=6;return 0;
-    }
-    /* Borrow only the stopped desktop's exact aperture. Firmware pointers
-     * never authorize RAM or another device, and the guest layout is fixed. */
+    /* DOS uses the returned firmware tuple, independently of desktop LFB
+     * admission. Banked clients retain RAM pages and copy-flush through the
+     * broker; no device window or physical address is lent to the VM. */
     const struct resource *r=registry_get(previous.handle);
-    if (!m || (attributes&0x91)!=0x91 || info[24]!=1 || info[25]!=m->bpp ||
-        info[27]!=(m->bpp==8 ? 4 : 6) || width!=m->width || height!=m->height || pitch!=m->pitch ||
+    if (!m || info[24]!=1 || info[25]!=m->bpp ||
+        info[27]!=(m->bpp==8 ? 4 : 6) || width!=m->width || height!=m->height || pitch!=m->pitch)
+        return -EOPNOTSUPP;
+    if (banked) {
+        unsigned gran=info[4]|(unsigned)info[5]<<8, win=info[6]|(unsigned)info[7]<<8;
+        unsigned bank=(info[2]&5)==5 ? 0 : 1;
+        unsigned segment=info[8+2*bank]|(unsigned)info[9+2*bank]<<8;
+        unsigned start=segment<<4;
+        if ((attributes&0x19)!=0x19 || (info[2+bank]&5)!=5 ||
+            !gran || gran>win || win>64 || start<0xA0000 || start+win*1024>0xC0000)
+            return -EOPNOTSUPP;
+    } else if ((attributes&0x91)!=0x91 ||
         physical!=previous.phys || (physical&(PAGE_SIZE-1)) ||
         !r || r->generation!=previous.generation || r->state!=RS_QUIESCING || r->type!=RES_MMIO ||
         r->start!=physical || r->end-r->start!=previous.size) return -EOPNOTSUPP;
-    if (!fullscreen_rgb_layout(m,info,g_boot.display.vbe_version>=0x300 ? 54 : 31)) return -EOPNOTSUPP;
+    if (!fullscreen_rgb_layout(m,info,!banked && g_boot.display.vbe_version>=0x300 ? 54 : 31)) return -EOPNOTSUPP;
     /* Extend only the stopped desktop's known framebuffer, using the
      * boot BIOS VRAM extent and a separate non-overlapping registry lease.
      * Reject RAM aliases and ownership conflicts (engine COB/cursor, etc.). */
     unsigned bytes=g_boot.display.vram_bytes;
     if (bytes>DOS_VBE_BYTES) bytes=DOS_VBE_BYTES;
     bytes&=~(PAGE_SIZE-1u);
+    if (banked) {
+        if (bytes<fullscreen_bytes(m)) return -EOPNOTSUPP;
+        int e=biosvm_video_fullscreen_write(0,NULL,fullscreen_bytes(m));
+        if (e) return e;
+        /* Metadata only: the VM retains RAM pages and copy-flushes VRAM.
+         * No physical address or mapped bank aperture escapes the broker. */
+        fullscreen_lfb=(struct display_lfb){0,bytes,pitch,m->width,m->height,m->bpp,0,NULL};
+        fullscreen_banked=true;
+        fullscreen_palette_bits=biosvm_video_dac_bits ? biosvm_video_dac_bits() : 6;
+        return 0;
+    }
     if (bytes<fullscreen_bytes(m) || (uint64_t)physical+bytes>UINT32_MAX) return -EOPNOTSUPP;
     for (unsigned i=0;i<g_boot.e820_count;i++) {
         const struct ciuki_e820 *ram=&g_boot.e820[i];
@@ -1287,7 +1298,13 @@ static int fullscreen_map(uint16_t mode,const uint8_t info[256])
         }
     }
     fullscreen_lfb=(struct display_lfb){physical,bytes,pitch,m->width,m->height,m->bpp,cache,mapped};
-    fullscreen_palette_bits=6;
+    /* fx-vesaddx: the VESA driver sets every mode with display memory
+     * preserved (D15), so a guest's mode set is cleared here, as
+     * fbdev_change_clear does for a desktop mode. In an indexed mode the
+     * driver may have selected 8-bit DAC precision (VESASetMode, 4F08h). */
+    typedef uint32_t lfb_clear __attribute__((may_alias));
+    for (uint32_t i=0,frame=fullscreen_bytes(m);i+4<=frame;i+=4) *(volatile lfb_clear *)(mapped+i)=0;
+    fullscreen_palette_bits=biosvm_video_dac_bits ? biosvm_video_dac_bits() : 6;
     return 0;
 }
 static int fullscreen_windowed(int error)
@@ -1428,7 +1445,7 @@ static int fullscreen_mode_apply(uint16_t mode,const uint8_t crtc[59],bool force
         if (!fullscreen_window) return -ENOMEM;
     }
     switching=true;
-    fullscreen_banked=fullscreen_bank_valid=false;
+    fullscreen_banked=false;
     if (fullscreen_lfb.mapped) {
         vmm_revoke_mmio((void *)fullscreen_lfb.mapped,fullscreen_lfb.bytes);
         memset(&fullscreen_lfb,0,sizeof(fullscreen_lfb));
@@ -1493,7 +1510,7 @@ int display_fullscreen_end(void)
     if (!fullscreen_display) return 0;
     if (switching) return -EBUSY;
     switching=true;
-    fullscreen_banked=fullscreen_bank_valid=false;
+    fullscreen_banked=false;
     display_fullscreen_return_request();
     /* Logging failure must never prevent an already needed recovery. */
     display_fullscreen_checkpoint("desktop-restore",0);

@@ -177,6 +177,39 @@ static void vesa_rfix_cursor(struct dosvm *v,struct dosvm_key key)
     CHECK(!dosvm_fullscreen_leave(key,false));fs_direct_available=false;fs_vbe_passthrough=false;
     puts("PASS fx-rfix-vesa 5: firmware RM/PM, worker and failed palette operations preserve interleaved direct DAC triplets");
 }
+static void test_vesa_banked_transport(void)
+{
+    window_fixtures();fs_vbe_available=fs_banked_available=fs_vbe_passthrough=true;
+    fs_direct_available=fs_native=false;fs_direct_bad=0;
+    unsigned saved_flags=fs_bios_mode_flags;fs_bios_mode_flags=0x1b; /* physical mode has no LFB */
+    struct dosvm *v;CHECK(!dosvm_create(0,&v));
+    struct dosvm_key key=dosvm_key(v);v->owner_pid=10;fs_expected_owner=v;
+    CHECK(dosvm_input_focus(key,true));v->fullscreen_parked=true;
+    const unsigned modes[]={0x101,0x103,0x111,0x114};
+    for (unsigned i=0;i<ARRAY_SIZE(modes);i++) for (unsigned linear=0;linear<2;linear++) {
+        (void)vesa_call(v,0x4F02,modes[i]|(linear ? 0x4000 : 0),0,0);
+        uint8_t pixel=0x73;CHECK(!dosvm_write(v,v->vbe_buffer.base+65536,&pixel,1));
+        CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen && v->vbe_hardware && !v->vbe_direct.pages);
+        CHECK(v->vbe_hw_bytes && fs_linear[65536]==pixel);
+        /* The virtual linear model and the virtual bank window both keep
+         * RAM backing; neither can borrow the physical bank aperture. */
+        CHECK(!dosvm_vbe_direct_enter(v));
+        pixel=0x39;CHECK(!dosvm_write(v,v->vbe_buffer.base+900000,&pixel,1));
+        *vbe_pte(v,900000/PAGE_SIZE)|=PTE_D;
+        CHECK(dosvm_vbe_flush(v,false)>=0 && fs_linear[900000]==pixel);
+        unsigned calls=fs_bios_calls[6];
+        (void)vesa_call(v,0x4F06,2,dos_video_mode(modes[i])->pitch+16,0);
+        CHECK(fs_bios_calls[6]>calls);
+        (void)vesa_call(v,0x4F07,0x80,0,1);
+        CHECK(v->fullscreen && !v->vbe_direct.pages);
+        CHECK(!dosvm_fullscreen_leave(key,false) && !v->fullscreen && !fs_display);
+        uint8_t retained=0;CHECK(!dosvm_read(v,v->vbe_buffer.base+900000,&retained,1) && retained==pixel);
+    }
+    destroy(v,true);empty();fs_expected_owner=0;
+    fs_vbe_available=fs_banked_available=fs_vbe_passthrough=false;
+    fs_bios_mode_flags=saved_flags;
+    puts("PASS DOS VBE on a banked adapter: four modes, both guest memory models, physical restore and offscreen page flush, no borrowed PTEs, pitch/display-start pass-through and retained RAM on return");
+}
 static void test_dosvesa(void)
 {
     struct ciuki_boot_info saved=g_boot;

@@ -7,6 +7,8 @@
 
 struct display_match { uint16_t vendor, device; uint8_t class_code, class_mask; };
 /* Kernel-only export, valid until provider end; no user ABI or RAM ownership.
+ * A firmware banked lease reports geometry/VRAM bytes with physical=0 and
+ * mapped=NULL. Copy through display_fullscreen_write; never borrow PTEs.
  * cache_flags contains PTE_PCD/PTE_PWT only, matching the retained alias. */
 struct display_lfb {
     uint32_t physical, bytes, pitch;
@@ -154,6 +156,13 @@ const struct display_driver *display_driver_bind(const struct fb_device *);
 const struct display_driver *display_driver_bound(void);
 const struct pci_func *display_driver_owner(void);
 const struct display_mode_provider *display_driver_modes(const struct fb_device *);
+/* The driver that sets this adapter's modes: a family driver's id when its
+ * native mode provider is admitted, DISPLAY_DRIVER_GENERIC_ID for every
+ * other adapter (the ported X.Org VESA driver), NULL when a native-managed
+ * adapter's ownership is unproved (fails closed, as display_driver_mode_bind). */
+#define DISPLAY_DRIVER_GENERIC_ID "vesa"
+#define DISPLAY_DRIVER_GENERIC_NAME "VESA BIOS Extensions"
+const char *display_driver_mode_owner(const struct fb_device *);
 /* No provider: success with NULL. A native-managed adapter with unproved
  * ownership fails closed, rather than selecting firmware implicitly. */
 int display_driver_mode_bind(const struct fb_device *, const struct display_mode_provider **);
