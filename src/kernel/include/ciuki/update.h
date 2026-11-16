@@ -42,6 +42,9 @@ struct update_header {
     char target_identity[UPDATE_HEX];   /* SHA-256 of the new SFC.LST */
     uint32_t files;                     /* "file" lines */
     bool layout_migration;              /* capability=layout-migration=nlm1: confirm, then migrate to the native layout */
+    bool classified, restart;
+    uint32_t restart_files;
+    char title[64], components[192];
     size_t first_file;                  /* offset of the first "file" line */
 };
 struct update_entry {
@@ -61,6 +64,7 @@ static inline uint32_t update_entry_payload(const struct update_entry *e)
 /* 0 or -errno (EINVAL: malformed; E2BIG: limits; ENAMETOOLONG).
  * cup=2 adds "file patch <size> <sha256> <base size> <base sha256> <delta
  * size> <delta sha256> <path>"; a cup=1 manifest with a patch line is malformed. */
+bool update_restart_path(const char *path);
 int update_manifest_parse(const char *text, size_t n, struct update_header *out);
 /* The index-th "file" line (0-based); -ENOENT past the last. Payload offsets
  * are the running sum of the payload bytes of the preceding entries
@@ -125,6 +129,7 @@ struct update_source {
 #define UPDATE_STAGE_DIR "/System/Update/Stage"
 #define UPDATE_MANIFEST "/System/Update/MANIFEST.CUP"   /* header + manifest + signature */
 #define UPDATE_PENDING "/System/Update/PENDING"          /* written last: arms the apply */
+#define UPDATE_RECOVER "/System/Update/RECOVER" /* apply/rollback, durable until transaction completes */
 #define UPDATE_BASE "/System/Update/BASE.TXT"            /* base image SHA-256, once known */
 #define UPDATE_APPLIED "/System/Update/APPLIED.TXT"      /* last applied: identity, version */
 #define UPDATE_ROLLBACK_DIR "/System/Rollback"
@@ -137,9 +142,11 @@ struct update_status {
     char base[UPDATE_HEX];        /* BASE.TXT or "unknown" */
     char target[UPDATE_HEX];      /* pending package's target identity, or "" */
     char version[48];             /* pending package's version */
-    bool pending, rollback_set;
+    bool pending, rollback_set, recovering, rollback_recovery;
     bool layout_migration;        /* the applied package (the rollback set's manifest) carries the capability */
-    uint32_t pending_files;
+    uint32_t pending_files, restart_files;
+    char title[64], components[192];
+    bool restart;
 };
 int update_status(struct vfs_table *t, unsigned drive, struct update_status *out);
 
@@ -151,16 +158,25 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
                  const char *current_identity, bool armed, char reason[96]);
 /* Remove a pending (not yet applied) package. */
 int update_cancel(struct vfs_table *t, unsigned drive);
+/* Startup cleanup after durable publication but interrupted staging cleanup. */
+int update_recovery_finish(struct vfs_table *, unsigned);
 
 /* Boot-time apply (the old kernel, before any system file is opened): copies
  * each current file to /System/Rollback/<path> (and the manifest), then puts
  * the verified staged bytes in place (<path>.cup, commit, delete, rename).
  * Idempotent: a power cut anywhere resumes at the next start. *applied is the
  * number of files changed this run; result 0 means PENDING is gone and the
- * caller must arm the boot status and reboot. -ENOENT: nothing pending. */
+ * caller publishes the boot status; only a changed kernel needs reloading.
+ * -ENOENT: nothing pending. */
 struct update_result { uint32_t files, applied, skipped; char target[UPDATE_HEX]; char version[48]; bool kernel_changed;
     bool rolled_back; /* H2: the failed apply restored the rollback set and cancelled the package */ };
 #define UPDATE_ABSENT_SUFFIX ".absent"  /* <rollback path>.absent: the target did not exist (M2) */
+/* Live uses the complete boot transaction, after fencing opens and checking
+ * every holder. EBUSY leaves the package staged; names lists programs to close. */
+int update_live_apply(struct vfs_table *, unsigned, struct update_result *, char names[256]);
+void update_progress(unsigned phase, unsigned done, unsigned total);
+extern void (*update_metadata_observer)(const struct update_header *);
+extern void (*update_progress_observer)(unsigned phase, unsigned done, unsigned total);
 int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result *out);
 extern uint64_t update_apply_margin_bytes; /* free bytes required beyond the apply's peak (1 MiB) */
 /* fx-delta-update: files of at least this size (8 MiB) are published in place
@@ -189,7 +205,7 @@ void update_trial_defaults(struct update_trial *out);
 
 /* ---- kernel glue (fs/update_boot.c; every symbol weak for host harnesses) ---- */
 /* core/init.c, right after storage_init: trial settings, rollback or apply
- * (then restart), the "[update] identity=..." record. */
+ * (reload a changed kernel), the "[update] identity=..." record. */
 void update_boot_service(void);
 /* The storage writer's one-second turn (core/bootstat.c): trial boot watchdog. */
 void update_watchdog_poll(void);

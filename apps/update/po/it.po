@@ -30,5 +30,5 @@ msgid "EBUSY (confirm or roll back first)"
 msgstr "EBUSY (confermare o ripristinare prima)"
 
 #: apps/update/update_main.c
-msgid "usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | trial on [key=value ...] | trial off\n"
-msgstr "Sintassi: ciuki-update [status] | stage <pacchetto.cup> | confirm | cancel | rollback | trial on [chiave=valore ...] | trial off\n"
+msgid "usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | retry | trial on [key=value ...] | trial off\n"
+msgstr "uso: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | retry | trial on [key=value ...] | trial off\n"

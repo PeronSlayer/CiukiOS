@@ -1147,12 +1147,35 @@ static void test_elf_cooperative(void)
     g_current=saved;
     puts("proc ELF M2: untouched 4MiB BSS has no data frames, bounded metadata/copy, every BSS byte zero, allocation-failure rollback PASS");
 }
+static void test_update_holders(void)
+{
+    struct process *p; CHECK(!proc_prepare(proc_supervisor(),&p));
+    char name[32]={0};
+    CHECK(proc_update_holder("/Programs/ClosedApp",name)==-EBUSY); /* loader in flight */
+    proc_set_name(p,"/Programs/Telegram/Telegram");p->state=PROC_LIVE;
+    CHECK(proc_update_holder("/Programs/Telegram/assets/ui.dat",name)==-EBUSY && !strcmp(name,"Telegram"));
+    CHECK(!proc_update_holder("/Programs/OtherApp",name));
+    p->personality=PROC_WIN32;
+    proc_update_image_used(p,"/WINDOWS/SYSTEM/shared.DLL");
+    CHECK(proc_update_holder("/WINDOWS/SYSTEM/shared.DLL",name)==-EBUSY);
+    struct process *other;CHECK(!proc_prepare(proc_supervisor(),&other));other->state=PROC_LIVE;
+    proc_set_name(other,"CiukiNote");proc_update_image_used(other,"/WINDOWS/SYSTEM/shared.DLL");
+    char names[256];CHECK(proc_update_holders("/WINDOWS/SYSTEM/shared.DLL",names)==-EBUSY && strstr(names,"Telegram") && strstr(names,"CiukiNote"));
+    proc_discard(other);
+    CHECK(!proc_update_holder("/WINDOWS/SYSTEM/unused.dll",name));
+    CHECK(!proc_update_holder("/System/Fonts/Unused.ttf",name));
+    alloc_fail=0;proc_update_image_used(p,"/WINDOWS/SYSTEM/another.dll");alloc_fail=-1;
+    CHECK(p->update_images_unknown && proc_update_holder("/WINDOWS/SYSTEM/unknown.dll",name)==-EBUSY);
+    p->state=PROC_ZOMBIE;CHECK(!proc_update_holder("/Programs/Telegram/Telegram",name));
+    proc_discard(p);
+    puts("PASS fx-updateux production process holders: executable, app assets, DLL, fonts, preparing, exited");
+}
 int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
     controller.state = T_RUNNING;
-    test_bounded_mapping(); test_elf(); test_elf_cooperative(); test_arena(); test_stack(); test_queue(); test_processes(); test_stopped_thread_creation(); test_creation_failure(); test_spawn_syscall(); test_limits(); test_enumeration();
+    test_bounded_mapping(); test_elf(); test_elf_cooperative(); test_arena(); test_stack(); test_queue(); test_processes(); test_stopped_thread_creation(); test_creation_failure(); test_spawn_syscall(); test_limits(); test_enumeration(); test_update_holders();
     if (argc == 2) test_real_payload(argv[1]);
     struct trap_frame tf = { .vector = 14, .cs = 8,
         .eip = (uint32_t)(uintptr_t)copy_user_fault_start };

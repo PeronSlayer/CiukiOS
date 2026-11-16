@@ -1526,11 +1526,13 @@ static void writer_unlock(struct vfs *v,uint32_t taken) {
  * FIFO volume admission. A drive attached meanwhile restarts the pair. */
 static int path_lock_writer(struct vfs_table *t,const char *a,const char *b,const char *c,uint32_t *turn) {
     *turn=0;
+    if(vfs_update_blocked())return -FS_EBUSY;
     for (;;) {
         uint32_t want=vfs_path_mask(t,a) | (b ? vfs_path_mask(t,b) : 0) | (c ? vfs_path_mask(t,c) : 0), taken;
         int e=turn_acquire(t->vfs,want,t->request,&taken); if (e) return e;
         e=path_lock(t,a,b,c);
         if (e) { turn_release(t->vfs,taken); return e; }
+        if(vfs_update_blocked()) { writer_unlock(t->vfs,taken); return -FS_EBUSY; }
         if (!(turn_drives(t->vfs,t->vfs->active)&~taken)) { *turn=taken; return 0; }
         writer_unlock(t->vfs,taken);
     }
@@ -1747,6 +1749,7 @@ __attribute__((noinline)) static int layout_ready(struct vfs *v,struct fat_volum
 }
 /* noinline: callers such as vfs_log_rotate keep the i686 4 KiB frame. */
 __attribute__((noinline)) int vfs_fat_transaction_locked(struct vfs *v, struct fat_volume *vol, struct fat_transaction_args a) {
+    if(vfs_update_blocked() && (a.op==FAT_TX_CREATE || a.op==FAT_TX_REMOVE || a.op==FAT_TX_RENAME || a.op==FAT_TX_RENAME_REPLACE))return -FS_EBUSY;
     unsigned drive=26;
     for (unsigned d=0;d<26;d++) if (v->volumes[d]==vol) { drive=d; break; }
     if (drive==26 || !(v->active&(1u<<drive))) return -FS_EIO;
@@ -2133,7 +2136,50 @@ static struct vfs_node *node_find(struct vfs *v, struct fat_volume *vol, const s
 }
 static int table_range_check(struct vfs_table *,struct vfs_node *,struct vfs_description *,uint64_t,uint64_t,bool);
 static int handle_free(struct vfs_table *t) { for (unsigned i=0;i<VFS_HANDLES;i++) if (!t->handles[i]) return (int)i; return -FS_EMFILE; }
+static uintptr_t update_owner;
+int vfs_update_begin(void)
+{
+    uintptr_t empty=0;
+    return __atomic_compare_exchange_n(&update_owner,&empty,fs_task_token(),false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE) ? 0 : -FS_EBUSY;
+}
+void vfs_update_end(void)
+{
+    uintptr_t owner=fs_task_token();
+    (void)__atomic_compare_exchange_n(&update_owner,&owner,0,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
+}
+int vfs_update_barrier(struct vfs_table *t,unsigned drive)
+{
+    /* Drain a namespace writer that entered before the fence. New namespace
+     * publications recheck the fence after waits; no lock spans the apply. */
+    vfs_lock(t->vfs,0);uint32_t turn=0;
+    int e=vfs_turn_take_locked(t->vfs,vfs_drive_mask(drive),&turn);
+    vfs_turn_drop_locked(t->vfs,turn);vfs_unlock(t->vfs);return e;
+}
+bool vfs_update_blocked(void)
+{
+    uintptr_t owner=__atomic_load_n(&update_owner,__ATOMIC_ACQUIRE);
+    return owner && owner!=fs_task_token();
+}
+int vfs_update_in_use(struct vfs_table *t,const char *path,char name[32])
+{
+    int e=path_lock(t,path,0,0); if(e) return e;
+    struct resolved r; struct fat_entry ent;
+    e=lookup(t,path,&r,&ent); name[0]=0;
+    if(!e) {
+        struct fat_volume *vol=t->vfs->volumes[r.drive];
+        bool busy=node_find(t->vfs,vol,&ent)!=0;
+        if(px_legacy_busy && px_legacy_busy(t->vfs,vol,&ent)) busy=true;
+        if(busy) {
+            if(px_update_holder) px_update_holder(t->vfs,vol,&ent,name);
+            if(!name[0]) __builtin_memcpy(name,"System service or DOS program",30);
+            e=-FS_EBUSY;
+        }
+    }
+    vfs_unlock(t->vfs);
+    return e==-FS_ENOENT ? 0 : e;
+}
 static int open_claim(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share deny, uint8_t attr, unsigned mode, unsigned *status, bool lfn, unsigned hint, bool access_date) {
+    if (vfs_update_blocked()) return -FS_EBUSY;
     if (!(flags&3) || flags&~63u || deny>VFS_DENY_ALL || (flags&VFS_TRUNCATE && !(flags&VFS_WRITE)) || (flags&VFS_EXCLUSIVE && !(flags&VFS_CREATE))) return -FS_EINVAL;
     if (mode>4 && mode!=255) return -FS_EINVAL;
     int handled=0,net=vn_open(t,path,flags,(unsigned)deny,mode,status,&handled); if(handled) return net;
@@ -2163,6 +2209,7 @@ static int open_claim(struct vfs_table *t, const char *path, unsigned flags, enu
         if (e!=-FS_EAGAIN || !t->subject) break;
         if (attempt+1==TABLE_ATTEMPTS) { e=-FS_EBUSY; break; }
     }
+    if (!e && vfs_update_blocked()) e=-FS_EBUSY;
     if (e) goto out;
     if (flags&VFS_FAIL_EXISTING) { e=-FS_EEXIST; goto out; }
     if (!create && (flags&(VFS_CREATE|VFS_EXCLUSIVE))==(VFS_CREATE|VFS_EXCLUSIVE)) { e=-FS_EEXIST; goto out; }

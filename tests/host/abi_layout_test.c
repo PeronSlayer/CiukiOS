@@ -1454,7 +1454,8 @@ _Static_assert(CP_DESKTOP_THEMES==26,"fx-cpia Desktop Themes page");
 _Static_assert(CP_VISUAL_EFFECTS==27,"fx-cpia Visual Effects page");
 _Static_assert(CP_DESKTOP_WEB==28,"fx-cpia Desktop Web page");
 _Static_assert(CP_PRINTERS_PAGE==29,"fx-cpia Printers launch page");
-_Static_assert(CP_PAGES==30,"fx-cpia page count, existing IDs unchanged");
+_Static_assert(CP_PERFORMANCE==30 && CP_DEFAULT_PROGRAMS==31 && CP_ACCESS_WIZARD==32 && CP_PAGES==33,
+               "appended Control Panel navigation routes, existing IDs unchanged");
 _Static_assert(CP_CAT_APPEARANCE==0 && CP_CAT_HARDWARE==1 && CP_CAT_CONNECTIONS==2 && CP_CAT_ACCOUNTS==3,"fx-cpia category order");
 _Static_assert(CP_CAT_TIME==4 && CP_CAT_ACCESS==5 && CP_CAT_PROGRAMS==6 && CP_CAT_SYSTEM==7 && CP_CATEGORIES==8,"fx-cpia category count");
 
@@ -2318,12 +2319,23 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_RECOVERY_COMPONENT", CIUKI_RECOVERY_COMPONENT, 12u},
     /* fx-ota: update packages. */
     {"constant.CIUKI_RECOVERY_UPDATE", CIUKI_RECOVERY_UPDATE, 13u},
-    {"constant.CIUKI_UPDATE_VERSION", CIUKI_UPDATE_VERSION, 1u},
+    {"constant.CIUKI_UPDATE_VERSION", CIUKI_UPDATE_VERSION, 2u},
     {"constant.CIUKI_UPDATE_STATUS", CIUKI_UPDATE_STATUS, 0u},
     {"constant.CIUKI_UPDATE_STAGE", CIUKI_UPDATE_STAGE, 1u},
     {"constant.CIUKI_UPDATE_CONFIRM", CIUKI_UPDATE_CONFIRM, 2u},
     {"constant.CIUKI_UPDATE_CANCEL", CIUKI_UPDATE_CANCEL, 3u},
     {"constant.CIUKI_UPDATE_ROLLBACK", CIUKI_UPDATE_ROLLBACK, 4u},
+    {"constant.CIUKI_UPDATE_RETRY", CIUKI_UPDATE_RETRY, 5u},
+    {"constant.CIUKI_UPDATE_PHASE_IDLE", CIUKI_UPDATE_PHASE_IDLE, 0u},
+    {"constant.CIUKI_UPDATE_PHASE_VERIFY", CIUKI_UPDATE_PHASE_VERIFY, 1u},
+    {"constant.CIUKI_UPDATE_PHASE_COPY", CIUKI_UPDATE_PHASE_COPY, 2u},
+    {"constant.CIUKI_UPDATE_PHASE_FINALIZE", CIUKI_UPDATE_PHASE_FINALIZE, 3u},
+    {"constant.CIUKI_UPDATE_PHASE_PENDING", CIUKI_UPDATE_PHASE_PENDING, 4u},
+    {"constant.CIUKI_UPDATE_PHASE_DONE", CIUKI_UPDATE_PHASE_DONE, 5u},
+    {"constant.CIUKI_UPDATE_PHASE_FAILED", CIUKI_UPDATE_PHASE_FAILED, 6u},
+    {"constant.CIUKI_UPDATE_FLAG_LIVE", CIUKI_UPDATE_FLAG_LIVE, 16u},
+    {"constant.CIUKI_UPDATE_FLAG_RESTART", CIUKI_UPDATE_FLAG_RESTART, 32u},
+    {"constant.CIUKI_UPDATE_FLAG_BUSY", CIUKI_UPDATE_FLAG_BUSY, 64u},
     {"constant.CIUKI_UPDATE_STATE_NONE", CIUKI_UPDATE_STATE_NONE, 0u},
     {"constant.CIUKI_UPDATE_STATE_ARMED", CIUKI_UPDATE_STATE_ARMED, 1u},
     {"constant.CIUKI_UPDATE_STATE_FALLBACK", CIUKI_UPDATE_STATE_FALLBACK, 2u},
@@ -2332,7 +2344,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_UPDATE_FLAG_TRIAL", CIUKI_UPDATE_FLAG_TRIAL, 4u},
     {"constant.CIUKI_UPDATE_FLAG_HELD", CIUKI_UPDATE_FLAG_HELD, 8u},
     {"constant.ESTALE", ESTALE, 116u},
-    {"sizeof.ciuki_update_job", sizeof(struct ciuki_update_job), 640u},
+    {"sizeof.ciuki_update_job", sizeof(struct ciuki_update_job), 1172u},
     {"alignof.ciuki_update_job", _Alignof(struct ciuki_update_job), 4u},
     {"offsetof.ciuki_update_job.version", __builtin_offsetof(struct ciuki_update_job, version), 0u},
     {"offsetof.ciuki_update_job.size", __builtin_offsetof(struct ciuki_update_job, size), 4u},
@@ -2349,6 +2361,15 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_update_job.generation", __builtin_offsetof(struct ciuki_update_job, generation), 536u},
     {"offsetof.ciuki_update_job.pending_files", __builtin_offsetof(struct ciuki_update_job, pending_files), 540u},
     {"offsetof.ciuki_update_job.reason", __builtin_offsetof(struct ciuki_update_job, reason), 544u},
+    {"offsetof.ciuki_update_job.sequence", __builtin_offsetof(struct ciuki_update_job, sequence), 640u},
+    {"offsetof.ciuki_update_job.phase", __builtin_offsetof(struct ciuki_update_job, phase), 644u},
+    {"offsetof.ciuki_update_job.progress", __builtin_offsetof(struct ciuki_update_job, progress), 648u},
+    {"offsetof.ciuki_update_job.restart_files", __builtin_offsetof(struct ciuki_update_job, restart_files), 652u},
+    {"offsetof.ciuki_update_job.title", __builtin_offsetof(struct ciuki_update_job, title), 656u},
+    {"offsetof.ciuki_update_job.components", __builtin_offsetof(struct ciuki_update_job, components), 720u},
+    {"offsetof.ciuki_update_job.in_use", __builtin_offsetof(struct ciuki_update_job, in_use), 912u},
+    {"offsetof.ciuki_update_job.error", __builtin_offsetof(struct ciuki_update_job, error), 1168u},
+
     {"constant.CIUKI_SYSTEM_SETTING_TRIAL", CIUKI_SYSTEM_SETTING_TRIAL, 10u},
     {"constant.CIUKI_COMPONENT_VERSION", CIUKI_COMPONENT_VERSION, 1u},
     {"constant.CIUKI_COMPONENT_REMOVE", CIUKI_COMPONENT_REMOVE, 0u},

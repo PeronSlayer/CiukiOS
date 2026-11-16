@@ -1897,8 +1897,8 @@ msgid "CiukiOS Update;update;updates;package;restore previous version;rollback"
 msgstr "CiukiOS Update;aggiornamento;aggiornamenti;pacchetto;ripristina versione precedente;ripristino"
 
 #: apps/accessories/help_topics.c
-msgid "CiukiOS Update\n\nCiukiOS Update installs signed CiukiOS update packages (.cup).\nOpen it from the top of the Start menu or from Settings.\n\nIt lists the packages in the Updates folder of Documents; Check\nRemovable Disks also looks at floppies, CDs and other drives, and\nBrowse opens any package. \"Ready to install\" marks the package\nbuilt for this computer. Install checks the signature and every\nfile, then CiukiOS installs the update while restarting and\nkeeps the previous version.\n\nRestore Previous Version returns to the version before the last\nupdate. Only administrators can install or restore updates.\n"
-msgstr "CiukiOS Update\n\nCiukiOS Update installa i pacchetti di aggiornamento firmati di\nCiukiOS (.cup). Si apre dall'inizio del menu Avvio o da\nImpostazioni.\n\nElenca i pacchetti della cartella Updates di Documenti; Controlla\ndischi rimovibili cerca anche su floppy, CD e altre unità, e\nSfoglia apre qualsiasi pacchetto. \"Pronto per l'installazione\"\nindica il pacchetto creato per questo computer. Installa controlla\nla firma e ogni file, poi CiukiOS installa l'aggiornamento durante\nil riavvio e conserva la versione precedente.\n\nRipristina versione precedente torna alla versione precedente\nl'ultimo aggiornamento. Solo gli amministratori possono installare\no ripristinare gli aggiornamenti.\n"
+msgid "CiukiOS Update\n\nCiukiOS Update installs signed CiukiOS update packages (.cup).\nOpen it from the top of the Start menu or from Settings.\n\nIt lists the packages in the Updates folder of Documents; Check\nRemovable Disks also looks at floppies, CDs and other drives, and\nBrowse opens any package. \"Ready to install\" marks the package\nbuilt for this computer. Install checks the signature and every\nfile. Closed applications and their files can be updated now\nwithout restarting. The window shows Verify, Copy and Finalize\nprogress and keeps the previous version for recovery.\n\nIf files are in use, close the named programs and click Retry.\nCore system updates need a restart. Choose Restart now or Later;\nLater keeps the update pending and leaves a tray notification.\nThe next normal restart installs it. Updates sent over SSH also\nopen this window, or show it when you next log on.\n\nRestore Previous Version returns to the version before the last\nupdate. Only administrators can install or restore updates.\n"
+msgstr "CiukiOS Update\n\nCiukiOS Update installa pacchetti CiukiOS firmati (.cup).\nAprirlo dal menu Start o da Impostazioni.\n\nElenca i pacchetti nella cartella Updates di Documenti.\nControlla dischi rimovibili cerca anche sugli altri dischi;\nSfoglia permette di scegliere un pacchetto. \"Pronto per\nl'installazione\" indica un pacchetto per questo computer.\nInstalla verifica la firma e tutti i file. I programmi chiusi\ne i loro file possono essere aggiornati senza riavviare.\nLa finestra mostra verifica, copia e completamento e conserva\nla versione precedente per il ripristino.\n\nSe alcuni file sono in uso, chiudere i programmi indicati e\nscegliere Riprova. I componenti di sistema richiedono un riavvio.\nScegliere Riavvia ora oppure Più tardi: l'aggiornamento resta\nin attesa e una notifica nell'area di notifica ricorda il riavvio.\nIl prossimo riavvio normale lo installa. Gli aggiornamenti\ninviati tramite SSH aprono la finestra, anche al prossimo accesso.\n\nRipristina versione precedente torna alla versione prima\n dell'ultimo aggiornamento. Solo gli amministratori possono\ninstallare o ripristinare aggiornamenti.\n"
 
 #: apps/accessories/help_topics.c apps/accessories/quickview_main.c apps/accessories/quickview_view.c
 msgid "Quick View"
@@ -3886,7 +3886,7 @@ msgstr "Impossibile aprire: la registrazione supera il limite di 60 secondi o il
 msgid "File operation failed (error %d)"
 msgstr "Operazione sul file non riuscita (errore %d)"
 
-#: apps/accessories/recorder.c apps/accessories/scandisk_view.c
+#: apps/accessories/recorder.c apps/accessories/scandisk_view.c apps/accessories/update_view.c
 msgid "Ready"
 msgstr "Pronto"
 
@@ -4338,6 +4338,70 @@ msgid "The update could not be installed."
 msgstr "Impossibile installare l'aggiornamento."
 
 #: apps/accessories/update_view.c
+msgid "Verifying package"
+msgstr "Verifica del pacchetto"
+
+#: apps/accessories/update_view.c
+msgid "Copying files"
+msgstr "Copia dei file"
+
+#: apps/accessories/update_view.c
+msgid "Finalizing installation"
+msgstr "Completamento dell'installazione"
+
+#: apps/accessories/update_view.c
+msgid "Restart required"
+msgstr "Riavvio necessario"
+
+#: apps/accessories/update_view.c
+msgid "Installed. No restart is needed."
+msgstr "Installato. Non è necessario riavviare."
+
+#: apps/accessories/update_view.c
+msgid "Installation refused or failed"
+msgstr "Installazione rifiutata o non riuscita"
+
+#: apps/accessories/update_view.c
+msgid "Core system"
+msgstr "Componenti di sistema"
+
+#: apps/accessories/update_view.c
+msgid "Applications and libraries"
+msgstr "Applicazioni e librerie"
+
+#: apps/accessories/update_view.c
+msgid "Help and documentation"
+msgstr "Guida e documentazione"
+
+#: apps/accessories/update_view.c
+msgid "Fonts and sound"
+msgstr "Caratteri e suoni"
+
+#: apps/accessories/update_view.c
+msgid "Icons and artwork"
+msgstr "Icone e immagini"
+
+#: apps/accessories/update_view.c
+msgid "Version records"
+msgstr "Informazioni sulla versione"
+
+#: apps/accessories/update_view.c
+msgid "Web browser"
+msgstr "Browser Web"
+
+#: apps/accessories/update_view.c
+msgid "Hardware information"
+msgstr "Informazioni sull'hardware"
+
+#: apps/accessories/update_view.c
+msgid "DOS programs"
+msgstr "Programmi DOS"
+
+#: apps/accessories/update_view.c
+msgid "\nSave your work and close: "
+msgstr "\nSalvare il lavoro e chiudere: "
+
+#: apps/accessories/update_view.c
 msgid "Select an update to see its details."
 msgstr "Selezionare un aggiornamento per visualizzarne i dettagli."
 
@@ -4360,8 +4424,20 @@ msgid "The list is full. Remove packages you do not need from the Updates folder
 msgstr "L'elenco è pieno. Rimuovere dalla cartella Updates i pacchetti non necessari."
 
 #: apps/accessories/update_view.c
-msgid "The update is ready. CiukiOS installs it while restarting and keeps the previous version. Restart now?"
-msgstr "L'aggiornamento è pronto. CiukiOS lo installa durante il riavvio e conserva la versione precedente. Riavviare ora?"
+msgid "Restart now"
+msgstr "Riavvia ora"
+
+#: apps/accessories/update_view.c
+msgid "Later"
+msgstr "Più tardi"
+
+#: apps/accessories/update_view.c
+msgid "A restart is required to finish installing this update. Restart now, or choose Later to keep it pending until your next normal restart."
+msgstr "È necessario riavviare per completare l'installazione. Scegliere Riavvia ora oppure Più tardi per installare l'aggiornamento al prossimo riavvio normale."
+
+#: apps/accessories/update_view.c
+msgid "The update was installed. No restart is needed."
+msgstr "L'aggiornamento è stato installato. Non è necessario riavviare."
 
 #: apps/accessories/update_view.c
 msgid "CiukiOS could not restart now. Restart from Start > Shut Down to install the update."
@@ -4385,8 +4461,8 @@ msgstr "La versione precedente di CiukiOS viene ripristinata durante il riavvio.
 
 #: apps/accessories/update_view.c
 #, c-format
-msgid "Install CiukiOS version %.40s? Save your work first: the update is installed when CiukiOS restarts."
-msgstr "Installare la versione %.40s di CiukiOS? Salvare prima il lavoro: l'aggiornamento viene installato al riavvio di CiukiOS."
+msgid "Install CiukiOS version %.40s? CiukiOS checks the files and installs them now when possible. You will be asked if a restart is required."
+msgstr "Installare la versione %.40s di CiukiOS? CiukiOS verifica i file e li installa subito quando possibile. Se occorre riavviare, verrà chiesta conferma."
 
 #: apps/accessories/update_view.c
 msgid "The new version is confirmed. The previous version stays available from the Startup menu."
@@ -4443,6 +4519,10 @@ msgstr "&Annulla aggiornamento"
 #: apps/accessories/update_view.c
 msgid "&Restore Previous Version"
 msgstr "&Ripristina versione precedente"
+
+#: apps/accessories/update_view.c
+msgid "&Retry after closing"
+msgstr "&Riprova dopo la chiusura"
 
 #: apps/accessories/viewer_main.c
 msgid "Printing"

@@ -73,6 +73,10 @@ void kpreempt_point(void)
     if (grant_at_yield) { grant_at_yield = false; console_display_owned(true); }
 }
 void serial_write(const char *s, size_t n) { (void)s; (void)n; }
+int ksnprintf(char *out,size_t bytes,const char *fmt,...)
+{
+    va_list ap;va_start(ap,fmt);int n=vsnprintf(out,bytes,fmt,ap);va_end(ap);return n;
+}
 void klog(const char *fmt, ...)
 {
     va_list ap; va_start(ap, fmt);
@@ -546,6 +550,23 @@ static void phase_records(void)
     boot_flags = 0;
 }
 
+static void update_splash(const char *out)
+{
+    screen(1024,768,32,true,800);
+    console_splash_update("Verifying package",0);
+    CHECK(splash_bar.shown_level==0 && strstr(splash_bar.accel_shown,"Verifying package"));
+    console_splash_update("Copying files",500);
+    CHECK(splash_bar.shown_level==500 && strstr(splash_bar.accel_shown,"CiukiOS Update: Copying files"));
+    save(out,"splash-update-copy");
+    console_splash_update("Finalizing installation",950);
+    CHECK(splash_bar.shown_level==950 && strstr(splash_bar.accel_shown,"Finalizing installation"));
+    save(out,"splash-update-finalize");
+    console_display_owned(true);unsigned before=claims;
+    console_splash_update("Installation complete",1000);CHECK(claims==before);
+    screen(1024,768,32,false,800);before=claims;
+    console_splash_update("Verifying package",0);CHECK(claims==before);
+    puts("PASS fx-updateux boot splash: verify/copy/finalize text and bar, quiet mode and desktop handover");
+}
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -668,6 +689,7 @@ int main(int argc, char **argv)
     worker_runs_above_init();
     phases_before_first_paint();
     phase_records();
+    update_splash(out);
     free(lfb); free(claim_copy);
     printf("splash progress: phases, golden frames, claims <= %u pixels, deferral and handover, "
            "first frame, worker turns and phase records PASS\n", SPLASH_CLAIM_PIXELS);

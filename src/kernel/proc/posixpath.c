@@ -474,6 +474,7 @@ int px_fat_transaction_locked(struct px_node *n,struct px_node *parent,struct px
                                struct fat_transaction_args a) {
     struct vfs *v=n->space->vfs;
     bool namespace_op=a.op==FAT_TX_CREATE || a.op==FAT_TX_REMOVE || a.op==FAT_TX_RENAME || a.op==FAT_TX_RENAME_REPLACE;
+    if(namespace_op && vfs_update_blocked())return -FS_EBUSY;
     if (namespace_op && (n->namespace_busy || (replacement && replacement->namespace_busy))) return -FS_EAGAIN;
     if(namespace_op) policy_namespace_changed(v,n->drive);
     struct px_node *old_parent=n->parent;
@@ -1819,6 +1820,7 @@ int px_open_as_locked(struct px_namespace *s, struct px_node *cwd, const char *p
                       uint32_t flags, struct file_description *d, const struct security_subject *subject)
 {
     if (!subject) return -EACCES;
+    if (vfs_update_blocked()) return -EBUSY;
     int handled=0,net=pn_open(s,cwd,path,flags,d,subject,&handled); if(handled) return net;
     if (!(flags & (O_CREAT | O_TRUNC)) || px_validate(path)) return open_inner(s, cwd, path, flags, d, subject);
     uint32_t turn; int err = px_error(vfs_turn_take_locked(s->vfs, path_drives(s, cwd, path), &turn));
@@ -1844,6 +1846,7 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
     struct px_path r;
     int err = px_resolve_as_locked(s, cwd, path, !!(flags & O_CREAT), subject, &r);
     if (err) return err;
+    if (vfs_update_blocked()) return -EBUSY;
     /* Retained before any side effect; file_description_close releases it. */
     if (subject != PX_KERNEL && !d->subject) {
         if (!security_subject_get) return -EACCES;
@@ -1946,6 +1949,7 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         px_changed_locked(r.node);
         if (err) return px_error(err);
     }
+    if (vfs_update_blocked()) return -EBUSY;
     d->node = r.node;
     if (r.node->kind==PX_LPT) {
         err=lpt_device_open ? lpt_device_open(d,flags) : -ENODEV;
@@ -2665,6 +2669,16 @@ int px_legacy_share(struct vfs *v, struct fat_volume *vol, const struct fat_entr
     return n && n->delete_pending ? -EACCES : n ? native_share(n,access,deny,mode,owner) : 0;
 }
 
+void px_update_holder(struct vfs *v,struct fat_volume *vol,const struct fat_entry *e,char name[32])
+{
+    struct px_namespace *s=space_find(v); if(!s) return;
+    struct px_node *n=node_find(s,vol,e); if(!n) return;
+    for(struct file_description *d=s->descriptions;d;d=d->next) if(d->references && d->node==n) {
+        uint32_t pid=0;
+        if(proc_object_holder) proc_object_holder(&d->object,d->win32 ? (uint32_t)d->lock_owner.id : 0,&pid,name);
+        return;
+    }
+}
 bool px_legacy_busy(struct vfs *v, struct fat_volume *vol, const struct fat_entry *e)
 {
     struct px_namespace *s = space_find(v); if (!s) return false;

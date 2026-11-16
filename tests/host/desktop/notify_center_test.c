@@ -212,7 +212,10 @@ int main(void)
     memset(&job, 0, sizeof(job)); assert(!desk_update_notice(&job, &un));
     job.flags = CIUKI_UPDATE_FLAG_PENDING; job.pending_files = 2; snprintf(job.pending_version, sizeof(job.pending_version), "1.0.0-beta.2");
     assert(desk_update_notice(&job, &un) && un.urgency == NC_NORMAL && !strcmp(un.key, "restart") && !strcmp(un.label, "Restart now"));
-    assert(strstr(un.text, "ready (version 1.0.0-beta.2) (2 files)") && strstr(un.text, "installed at the next restart"));
+    assert(strstr(un.text, "this update (version 1.0.0-beta.2) (2 files)") && strstr(un.text, "installed at the next restart"));
+    job.flags|=CIUKI_UPDATE_FLAG_BUSY;assert(!desk_update_notice(&job,&un));
+    job.flags=CIUKI_UPDATE_FLAG_LIVE;job.phase=CIUKI_UPDATE_PHASE_DONE;
+    assert(desk_update_notice(&job,&un) && !un.key && strstr(un.text,"No restart is needed"));
     memset(&job, 0, sizeof(job)); job.state = CIUKI_UPDATE_STATE_ARMED;
     assert(desk_update_notice(&job, &un) && !un.key && !strcmp(un.title, "CiukiOS was updated"));
     job.state = CIUKI_UPDATE_STATE_FALLBACK; snprintf(job.reason, sizeof(job.reason), "fails=3 limit=3");

@@ -3349,23 +3349,39 @@ _Static_assert(sizeof(struct ciuki_sfc_restore) == 432, "SFC restore ABI");
  * or general baseline-edit capability is returned. */
 #define CIUKI_RECOVERY_COMPONENT 12u
 /* fx-ota: CiukiOS update packages (docs/design/ciukios-update.md 7), call 99
- * op UPDATE (administrators, or SYSTEM). STATUS fills the out fields; STAGE
+ * op UPDATE. Mutations require administrator or SYSTEM authority; STATUS
+ * is read-only for every session. STAGE
  * reads `path` (a .cup package) as the caller, verifies its signature and
- * every file hash as SYSTEM and stages it under C:\SYSTEM\UPDATE for the
- * next start (EILSEQ bad signature/hash, ESTALE built for another installed
- * version or base image, EBUSY an unconfirmed update is still armed, ENOSPC);
+ * every file hash as SYSTEM, stages it under C:\SYSTEM\UPDATE and applies
+ * live when no boot component or file holder requires deferral. RETRY checks
+ * holders again. Pending sets wait for a user-approved normal restart.
+ * Errors: EILSEQ bad signature/hash, ESTALE built for another installed
+ * version or base image, EBUSY pending/unconfirmed transaction, ENOSPC.
+ * Version 2 appends progress and component fields; the 640-byte version-1
+ * prefix remains accepted. New applications use the 1172-byte record.
  * CONFIRM settles an ARMED version (Last Known Good: the rollback set stays
  * selectable); CANCEL removes a staged package; ROLLBACK asks the loader for
  * the previous version at the next start (ENOENT without a rollback set).
  * `reason` receives the outcome in words. identity = SHA-256 of the installed
  * C:\SYSTEM\SFC.LST; base = SHA-256 of the base image once a package said it. */
 #define CIUKI_RECOVERY_UPDATE 13u
-#define CIUKI_UPDATE_VERSION 1u
+#define CIUKI_UPDATE_VERSION 2u
 #define CIUKI_UPDATE_STATUS 0u
 #define CIUKI_UPDATE_STAGE 1u
 #define CIUKI_UPDATE_CONFIRM 2u
 #define CIUKI_UPDATE_CANCEL 3u
 #define CIUKI_UPDATE_ROLLBACK 4u
+#define CIUKI_UPDATE_RETRY 5u
+#define CIUKI_UPDATE_PHASE_IDLE 0u
+#define CIUKI_UPDATE_PHASE_VERIFY 1u
+#define CIUKI_UPDATE_PHASE_COPY 2u
+#define CIUKI_UPDATE_PHASE_FINALIZE 3u
+#define CIUKI_UPDATE_PHASE_PENDING 4u
+#define CIUKI_UPDATE_PHASE_DONE 5u
+#define CIUKI_UPDATE_PHASE_FAILED 6u
+#define CIUKI_UPDATE_FLAG_LIVE 16u
+#define CIUKI_UPDATE_FLAG_RESTART 32u
+#define CIUKI_UPDATE_FLAG_BUSY 64u
 #define CIUKI_UPDATE_STATE_NONE 0u
 #define CIUKI_UPDATE_STATE_ARMED 1u
 #define CIUKI_UPDATE_STATE_FALLBACK 2u
@@ -3389,8 +3405,16 @@ struct ciuki_update_job {
     uint32_t generation; /* 536: out: updates applied on this installation */
     uint32_t pending_files; /* 540: out */
     char reason[96]; /* 544: out */
+    uint32_t sequence; /* 640: update attempt in this boot */
+    uint32_t phase; /* 644: CIUKI_UPDATE_PHASE_* */
+    uint32_t progress; /* 648: phase progress, 0..100 */
+    uint32_t restart_files; /* 652: static restart class count */
+    char title[64]; /* 656: signed package title */
+    char components[192]; /* 720: signed component descriptions */
+    char in_use[256]; /* 912: programs to close, separated by semicolons */
+    int32_t error; /* 1168: last update error, 0 on success */
 };
-_Static_assert(sizeof(struct ciuki_update_job) == 640, "update job ABI");
+_Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
 #define CIUKI_COMPONENT_VERSION 1u
 #define CIUKI_COMPONENT_REMOVE 0u
 #define CIUKI_COMPONENT_ADD 1u

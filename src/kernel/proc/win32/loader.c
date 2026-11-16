@@ -21,6 +21,7 @@ extern int file_image_open_as(struct px_node *, const struct security_subject *,
                               struct ciuki_file *) __attribute__((weak));
 extern int file_image_authorize(struct px_node *, const struct security_subject *, const char *) __attribute__((weak));
 static int loader_native_path(struct process *p, const char *name, char path[CIUKI_PATH_MAX]);
+extern void proc_update_image_used(struct process *,const char *) __attribute__((weak));
 /* Every image/DLL open is authorized as the loading process (READ|EXEC on
  * the resolved object) before a snapshot exists. */
 int w32_loader_open(struct process *p, const char *name, struct ciuki_file *out) {
@@ -32,6 +33,7 @@ int w32_loader_open(struct process *p, const char *name, struct ciuki_file *out)
     int err = loader_native_path(p, name, path);
     if (err)
         return err;
+    if(proc_update_image_used)proc_update_image_used(p,path);
     if (file_image_open_as)
         return file_image_open_as(p->cwd, p->subject, path, false, out);
     return ops->open(p->cwd, path, out);

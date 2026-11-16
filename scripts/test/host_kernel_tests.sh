@@ -7,6 +7,14 @@ mkdir -p "$out"
 export TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1
 
 source "$root/tests/host/runner.sh"
+if [[ ${1:-} == --updateux ]]; then
+    nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_updateux_reporting.py
+    nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_update_package.py
+    nice -n 19 python3 -B "$root/tests/host/test_updateux.py" --group storage
+    nice -n 19 python3 -B "$root/tests/host/test_updateux.py" --group proc
+    nice -n 19 python3 -B "$root/tests/host/test_updateux.py" --group ui
+    exit 0
+fi
 if [[ ${1:-} == --abi ]]; then
     bash "$root/scripts/test/host_abi_tests.sh"
     exit 0
@@ -128,6 +136,7 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_sysrecovery.py
 # BearSSL verifier with a throwaway key; the storage harness above cuts the apply).
 python3 -B -m unittest discover -s "$root/tests/host" -p test_update_package.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_update_stream.py
+python3 -B -m unittest discover -s "$root/tests/host" -p test_updateux_reporting.py
 python3 -B -m unittest discover -s "$root/tests/host/reliability" -p 'test_*.py'
 python3 -B "$root/tests/host/test_display_driver_model.py"
 python3 -B "$root/tests/host/test_accellost.py"

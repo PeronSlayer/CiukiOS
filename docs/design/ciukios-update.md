@@ -324,6 +324,73 @@ is a separate NT mechanism, not evidence about Win98 profiles.
 
 ## 1. Reference behaviour and sources
 
+### fx-updateux: live installation and consent (supersedes D1)
+
+Research: Microsoft's [System Reboots](https://learn.microsoft.com/en-us/windows/win32/msi/system-reboots)
+and [Restart Manager](https://learn.microsoft.com/en-us/windows/win32/rstmgr/about-restart-manager)
+describe detecting holders, offering to close applications, and requesting a restart
+when critical files remain in use. This is a behaviour model, not a claim that
+Vista's Restart Manager exists in Windows 98. Microsoft's [MoveFileEx](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexa)
+documents ordered NT PendingFileRenameOperations. Microsoft's archived [MoveFileEx reference](https://techshelps.github.io/MSDN/WINBASE/devdoc/live/pdwbase/filesio_9oe0.htm)
+and [KB 300920](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/300/920.HTM)
+document the distinct WININIT.INI [rename] mechanism (vendor text on mirrors). The local Windows 98
+Resource Kit, `wrkc27_2.htm` (Using Windows Update), describes selecting updates
+and retaining the previous version through Restore.
+
+Decision: new packages sign a restart-file count and a live/restart classification.
+The kernel recomputes it; missing classification in an older package means restart.
+Boot components, drivers, settings and hives are conservative restart classes.
+DOS `.IMG` bases are live candidates only when no VFS holder uses that exact
+file: `dosvm_disk.c` retains `base_open` through the VM lifetime and closes it
+at disk close. Existing immutable BASES retention in the builder is unchanged.
+Applications and their private assets, libraries, help and documentation can be
+live candidates; open descriptions and loaded programs override that candidate.
+Mixed packages stay whole: CUP signs one final identity and has no dependency
+graph or intermediate identity to justify a split.
+
+Live apply reuses the verified staging, rollback records and idempotent apply.
+A deferred application/DOS/driver-file update can continue the installing start:
+only publication of VMM.ELF requires reloading the kernel with an extra restart.
+A resumed apply that finds VMM.ELF already installed also continues that start.
+During preflight and publication an admission fence refuses new filesystem opens
+from other tasks and new process starts, and excludes competing namespace
+publication after draining an earlier writer; unrelated existing handles keep working.
+Win32 loader source basenames are retained until process exit (at most 256
+per process, allocation failure defers conservatively); matching a basename also
+covers Windows/native aliases conservatively. Native executables and their app
+folders are checked against live and preparing processes. Open native, DOS and
+kernel descriptions are checked against the resolved FAT object. Fonts already
+loaded by `sdk/libfont/font.c` use an independent memory buffer and
+[FT_New_Memory_Face](https://freetype.org/freetype2/docs/reference/ft2-face_creation.html#ft_new_memory_face);
+the file is closed after reading, so those buffers do not pin the source file.
+Holders are named, never killed. The bounded list is refreshed on Retry; after
+listed holders close, any remaining holders are shown. The user may close them and retry or leave the
+package pending for a normal restart. Desktop polling exposes remote staging,
+progress, outcome and restart consent, including at the next logon. The default
+deployment tool never initiates a restart; explicit `--restart` is unattended use.
+
+| Power cut during live apply | Recovery at the next start |
+| --- | --- |
+| Before PENDING is durable | Installed files unchanged; staging can be retried |
+| PENDING exists, before any publication | Boot apply verifies and installs the complete package |
+| Rollback copy, temporary file or in-place publication | Same signed rollback manifest identifies this transaction; boot apply resumes idempotently from retained staged/rollback bytes |
+| Identity/version bookkeeping, before PENDING removal | Boot apply repeats finalization and removes PENDING |
+| After PENDING removal | Complete file set and APPLIED.TXT are durable; rollback set remains selectable |
+| Recoverable I/O failure during apply | Existing apply restores the rollback set; if restoration also fails, PENDING/recovery evidence remains for startup recovery |
+
+This is the existing FAT durability contract, not a claim of hardware qualification.
+The fence is volatile; startup recovery runs before user programs can open targets.
+A durable `RECOVER` marker distinguishes apply from rollback. It survives PENDING
+removal while rollback runs, and is removed only after durable completion. An
+interrupted rollback therefore resumes even if staging was already cancelled;
+an interrupted final cleanup after publication only removes staging remnants.
+If a resumed rollback restores VMM.ELF while the loader had loaded the newer
+kernel (rather than FALLBACK), the recovery start reloads the restored kernel.
+New staging and user cancellation refuse to discard an unfinished transaction.
+Read-only STATUS uses a cached snapshot after its first query; verification/copy
+updates that snapshot without disk reads, while boot-status counters refresh in
+memory. Standard users can observe progress but cannot change update files.
+
 | Model | What CiukiOS takes from it | Source |
 | --- | --- | --- |
 | Windows 98 `WININIT.INI` `[rename]` | Pending file operations recorded while the system runs and performed at the **next start, before the rest of the system loads**; `NUL` as the destination deletes; entries run in order; the file is renamed `WININIT.BAK` afterwards so the operations run once | Wine `programs/wineboot/wineboot.c` (`wininit()`: "Performs the rename operations dictated in %SystemRoot%\Wininit.ini", processed before `pendingRename()`), [raw.githubusercontent.com/wine-mirror/wine/master/programs/wineboot/wineboot.c](https://raw.githubusercontent.com/wine-mirror/wine/master/programs/wineboot/wineboot.c); the Resource Kit's "Finished updating files, continuing to load Windows" message (`build/rskt/wrkappd_3.htm`, `wrkc27_1.htm`, read in place) |
@@ -339,7 +406,7 @@ is a separate NT mechanism, not evidence about Win98 profiles.
 
 Decisions taken from them:
 
-- **D1. Apply at the next start, before any system file is opened, by the running
+- **D1 (original; superseded by fx-updateux above). Apply at the next start, before any system file is opened, by the running
   (old) kernel; then restart once.** The real-mode loader reads FAT only
   (`startup-recovery.md` 2.1), so WININIT's "before the system loads" point is
   the first thing the kernel does after the system volume is mounted
@@ -633,9 +700,11 @@ trial settings (5.4), then:
 - **PENDING present**: `bootstat_update_arm(..., complete=false)` **first** (a
   start that dies inside the apply counts toward the fallback, and the loader
   loads the rollback kernel once that exists), `update_boot_apply`, the record,
-  `bootstat_update_arm(..., complete=true)`, then `storage_sync()`,
+  `bootstat_update_arm(..., complete=true)`. If VMM.ELF changed during this
+  run, `storage_sync()`,
   `netlog_flush(NETLOG_FLUSH_MS)` (weak; the netlog lane's streamed records
-  reach the collector) and `kernel_reboot()`. A failed apply (review H2) never
+  reach the collector) and `kernel_reboot()` reload it. Otherwise this
+  start continues without an extra restart. A failed apply (review H2) never
   leaves a mixed system:
   `update_boot_apply` itself restores the set and cancels the package
   (`rolled_back`), the kernel settles the boot status and the start continues
@@ -745,15 +814,16 @@ a completed start clears the count.
 
 - **`/WINDOWS/COMMAND/ciuki-update`** (`apps/update/update_main.c`, console only):
   `status` (default), `stage <package.cup>` or `<package.cup>`, `confirm`,
-  `cancel`, `rollback`, `trial on [key=value ...]`, `trial off`. Output is
+  `cancel`, `rollback`, `retry`, `trial on [key=value ...]`, `trial off`. Output is
   `key=value` lines and `result=<0|-errno> [error=...]`; exit 0 success, 1
-  refused/failed, 2 usage. The restart that applies a staged package is the
+  refused/failed, 2 usage. STAGE/RETRY also return `disposition=applied-live`,
+  `waiting-user` or `refused`. The restart that applies a staged package is the
   caller's (the desktop's Restart, or the SSH lane's reboot command): system
   call 73 belongs to the desktop (`ciuki/power.h`).
 - **SDK:** `int ciuki_update(struct ciuki_update_job *)` (`ciuki/recovery.h`,
   `sdk/libciuki/recovery.c`); errors: `EPERM`, `EILSEQ`, `ESTALE`, `EBUSY`,
   `ENOENT`, `ENOSPC`, `EINVAL`.
-- **ABI:** `CIUKI_RECOVERY_UPDATE 13u`, `struct ciuki_update_job` (640 bytes,
+- **ABI:** `CIUKI_RECOVERY_UPDATE 13u`, `struct ciuki_update_job` (version 2: 1172 bytes; the 640-byte version-1 prefix remains accepted,
   rows in `tests/host/abi_layout_test.c`), `CIUKI_SYSTEM_SETTING_TRIAL 10u`,
   `ESTALE 116`.
 
@@ -770,9 +840,11 @@ installed full banks, even when the base image's historical SFC listed one.
 signed full-bank payload from the pinned prepared source. It requires a
 streaming-capable installed agent for the real 148,398,306-byte bank and
 checks staging space independently of an OS update. The package preserves
-SFC identity and all MIDI preferences. Install with `ciuki-update stage`,
-restart, then confirm; verify the bank in Control Panel's SoundFonts catalogue.
-The OS deploy tool's identity shortcut cannot verify this optional operation.
+SFC identity and all MIDI preferences. Install with `ciuki-update stage`:
+an unused bank applies live; otherwise close its holders and retry, or choose
+a normal restart and then confirm. Verify the bank in Control Panel's SoundFonts
+catalogue. Deployment checks the returned disposition as well as identity,
+because this optional payload preserves the SFC identity.
 Source validation and delivery details: `docs/validation/fx-sfoptional.md` and
 `assets/audio/soundfonts/README.md`.
 
@@ -837,16 +909,20 @@ Source validation and delivery details: `docs/validation/fx-sfoptional.md` and
   and hashes `/System/DOS/` and `/System/Web/` too.
 - `scripts/ciuki_deploy.py --host <ip>`: build the package against the last
   deployed manifest (`legacy/local/deploy/installed-manifest.json`; `--base` the
-  first time), `scp` it to `/Documents/Updates/`, `ssh ... ciuki-update stage`,
-  the SSH lane's reboot command, wait for SSH, poll `ciuki-update status` until
-  `identity=` is the target (or `state=fallback`), `ciuki-update confirm`, save
+  first time), `scp` it to `/Documents/Updates/`, `ssh ... ciuki-update stage`.
+  `applied-live` verifies the target identity without rebooting. `waiting-user`
+  stops the series without confirming or advancing installed state; the desktop
+  user chooses Restart now or Later. Explicit `--restart` enables the unattended
+  reboot, waits for SSH, polls `ciuki-update status` until `identity=` is the
+  target (or `state=fallback`), and runs `ciuki-update confirm`. Completed parts save
   the deployed manifest, collect `ciuki-logs` and the netlog files into
   `legacy/local/physical/<identity>/deploy-<timestamp>/`, one result line, and a
   JSON line per deployment in `legacy/local/deploy/journal.jsonl`. Plain
   `ssh`/`scp` with the lead key (`legacy/local/ssh/lead_ed25519`).
   fx-delta-update/fx-cupsize: `--budget`, `--max-part-bytes`, `--base-image`, `--delta`, `--rollback-bytes`
   pass to `make_update.build_packages`; the parts are deployed in order (stage,
-  reboot, identity, confirm), and after each confirmed part its state file
+  live completion or an explicitly requested restart, identity, confirm when armed),
+  and after each completed part its state file
   becomes the installed manifest; `--package` takes several files.
 
 ## 9. Interfaces with the other lanes

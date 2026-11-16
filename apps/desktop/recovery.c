@@ -23,6 +23,9 @@ static unsigned queued, shown;
 static uint64_t terminal_launch_ns;
 static struct desk_update_notice update_notice;   /* fx-notify: posted once the shell runs */
 static int update_pending;
+static uint64_t update_poll_ns;
+static uint32_t update_sequence, update_phase, update_generation;
+static char update_target[68];
 static int terminal_zoomed_pid;
 
 static void notice(const char *title, const char *text, int icon, int dialog)
@@ -139,6 +142,28 @@ static int terminal_client(const struct desktop *d)
 }
 void desk_recovery_tick(struct desktop *d)
 {
+    if(d->shell && !d->terminal_shell && !d->sh.gate && !d->sh.user_gate &&
+       (!update_poll_ns || d->now_ns-update_poll_ns>=1000000000ull)) {
+        update_poll_ns=d->now_ns ? d->now_ns : 1;
+        struct ciuki_update_job j={.action=CIUKI_UPDATE_STATUS};
+        if(!ciuki_update(&j) && (j.sequence!=update_sequence || j.phase!=update_phase ||
+           j.generation!=update_generation || strcmp(j.target,update_target))) {
+            int attention=j.sequence!=update_sequence || strcmp(j.target,update_target) ||
+                          (j.phase==CIUKI_UPDATE_PHASE_PENDING && update_phase!=j.phase);
+            update_sequence=j.sequence; update_phase=j.phase; update_generation=j.generation;
+            snprintf(update_target,sizeof(update_target),"%s",j.target);
+            update_pending=desk_update_notice(&j,&update_notice);
+            if(j.phase!=CIUKI_UPDATE_PHASE_IDLE || (j.flags & CIUKI_UPDATE_FLAG_PENDING)) {
+                int open=0;
+                for(int i=0;i<DESK_CLIENTS;i++) if(d->clients[i].window &&
+                   !strcmp(d->clients[i].application,"update")) {
+                    open=1;
+                    if(attention) { if(d->clients[i].minimized)desk_minimize(d,i); else desk_focus(d,i); }
+                }
+                if(!open)(void)desk_task_launch(d,"update",NULL);
+            }
+        }
+    }
     if (update_pending && d->shell && !d->sh.gate && !d->sh.user_gate) {
         update_pending = 0;
         desk_shell_notify_system(d, SH_NOTIFY_UPDATE, update_notice.urgency, update_notice.title, update_notice.text,

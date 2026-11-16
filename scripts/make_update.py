@@ -563,6 +563,44 @@ def package_version(version: str, part: int = 1, total: int = 1) -> str:
 LAYOUT_MIGRATION = False  # set by `build --layout-migration`
 
 
+def restart_path(path: str) -> bool:
+    """Conservative static classes, mirrored by update_restart_path in the kernel.
+
+    Runtime file/program holders can upgrade a live candidate to deferred.
+    """
+    p = path.casefold()
+    if p in ("/system/sfc.lst", "/system/build.txt"):
+        return False
+    if p.startswith("/system/dos/") and p.endswith(".img"):
+        return False  # VMs retain a VFS handle to the exact base they use.
+    if p.endswith((".sys", ".vxd", ".drv", ".ko")):
+        return True
+    if p.startswith(("/programs/", "/library/", "/help/", "/documents/",
+                     "/system/assets/", "/system/icons/", "/system/licenses/",
+                     "/system/help/", "/system/docs/", "/system/fonts/", "/system/soundfonts/",
+                     "/system/win32/", "/system/netsurf/", "/system/cursors/",
+                     "/system/sounds/", "/system/wallpapers/", "/system/hwids/")):
+        return False
+    if p.startswith("/windows/"):
+        return p.endswith((".sys", ".vxd", ".drv", ".ini", ".dat", ".cfg"))
+    return True
+
+
+def component_names(entries) -> str:
+    groups = set()
+    for e in entries:
+        p = e[3].casefold()
+        groups.add("Core system" if restart_path(p) else
+                   "Help and documentation" if any(x in p for x in ("/help/", "/docs/", "/licenses/")) else
+                   "DOS programs" if p.startswith("/system/dos/") else
+                   "Web browser" if "/netsurf/" in p else
+                   "Hardware information" if "/hwids/" in p else
+                   "Fonts and sound" if "font" in p or "/sounds/" in p else
+                   "Icons and artwork" if any(x in p for x in ("/icons/", "/assets/", "/cursors/", "/wallpapers/")) else
+                   "Version records" if p in ("/system/sfc.lst", "/system/build.txt") else "Applications and libraries")
+    return "; ".join(sorted(groups))
+
+
 def manifest_text(version: str, base_image: str, base_identity: str, target_identity: str, entries) -> str:
     created = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     patches = any(e[0] == "patch" for e in entries)
@@ -572,6 +610,9 @@ def manifest_text(version: str, base_image: str, base_identity: str, target_iden
         raise SystemExit(f"package version too long for the update agent ({len(version)} > 47): {version}")
     lines = [f"cup={2 if patches else 1}", f"version={version}", f"created={created}", f"base_image_sha256={base_image}",
              f"base_identity={base_identity}", f"target_identity={target_identity}"]
+    restart_files = sum(restart_path(e[3]) for e in entries)
+    lines += ["title=CiukiOS Update", f"apply={'restart' if restart_files or LAYOUT_MIGRATION else 'live'}",
+              f"restart_files={restart_files}", f"components={component_names(entries)}"]
     # fx-layout-exec: the one package that installs the bridge also asks for the native layout. The agent
     # seals the request when this version is confirmed and the executor runs at the next start. Agents
     # without the executor ignore the key (unknown header keys are signed but not interpreted).

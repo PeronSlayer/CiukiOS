@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * CiukiOS Update window (fx-bc-ux1, SY-14): the installation's status, the
  * update packages found in the update folders, on removable disks or chosen
- * with Browse, Install (stage + restart), Confirm, Cancel and Restore
+ * with Browse, Install (live when safe, otherwise restart consent), Confirm, Cancel and Restore
  * previous version, as Windows 98's Windows Update product list and Restore
  * page (Resource Kit wrkc27_2.htm). */
 #include "update_centre.h"
@@ -9,6 +9,8 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+#include <pthread.h>
 
 static void set_text(struct upd_app *a, int id, const char *text)
 {
@@ -38,8 +40,51 @@ static void ask(struct upd_app *a, int id, const char *text)
     static const char *buttons[2]; buttons[0] = _("&Yes"); buttons[1] = _("&No");
     du_message(a->ui, id, _("CiukiOS Update"), text, DU_DLG_ICON_QUESTION, buttons, 2, 0, 1);
 }
+static const char *phase_name(uint32_t phase)
+{
+    switch(phase) {
+    case CIUKI_UPDATE_PHASE_VERIFY:return _("Verifying package");
+    case CIUKI_UPDATE_PHASE_COPY:return _("Copying files");
+    case CIUKI_UPDATE_PHASE_FINALIZE:return _("Finalizing installation");
+    case CIUKI_UPDATE_PHASE_PENDING:return _("Restart required");
+    case CIUKI_UPDATE_PHASE_DONE:return _("Installed. No restart is needed.");
+    case CIUKI_UPDATE_PHASE_FAILED:return _("Installation refused or failed");
+    default:return _("Ready");
+    }
+}
+static void component_text(const char *source,char out[256])
+{
+    static const char *const labels[]={N_("Core system"),N_("Applications and libraries"),
+        N_("Help and documentation"),N_("Fonts and sound"),N_("Icons and artwork"),N_("Version records"),
+        N_("Web browser"),N_("Hardware information"),N_("DOS programs")};
+    out[0]=0;
+    while(*source) {
+        while(*source==' ' || *source==';')source++;
+        if(!*source)break;
+        const char *end=strchr(source,';');size_t n=end ? (size_t)(end-source) : strlen(source);
+        const char *translated=NULL;
+        for(unsigned i=0;i<sizeof(labels)/sizeof(*labels);i++)if(strlen(labels[i])==n && !strncmp(source,labels[i],n))translated=_(labels[i]);
+        char item[192];if(!translated){snprintf(item,sizeof(item),"%.*s",(int)n,source);translated=item;}
+        size_t at=strlen(out);snprintf(out+at,256-at,"%s%s",at ? "; " : "",translated);
+        source+=n;
+    }
+}
 static void show(struct upd_app *a)
 {
+    char activity[768],components[256];
+    component_text(a->status.components,components);
+    snprintf(activity,sizeof(activity),"%s: %.63s  %.47s\n%.255s%s%.255s",
+             phase_name(a->status.phase),a->status.title[0] ? a->status.title : _("CiukiOS Update"),
+             a->status.pending_version,components,a->status.in_use[0] ? _("\nSave your work and close: ") : "",a->status.in_use);
+    if(a->status.phase==CIUKI_UPDATE_PHASE_FAILED) {
+        size_t at=strlen(activity);
+        snprintf(activity+at,sizeof(activity)-at,"\n%s",upd_error_text(a->status.error));
+    }
+    set_text(a,UPD_ACTIVITY,activity);
+    struct du_widget *progress=du_get(a->ui,UPD_PROGRESS);
+    int level=a->status.phase==CIUKI_UPDATE_PHASE_DONE ? 100 : (int)a->status.progress;
+    if(level<0)level=0; if(level>100)level=100;
+    if(progress && progress->value!=level) { progress->value=level; du_invalidate_widget(a->ui,UPD_PROGRESS); }
     upd_status_text(&a->status, a->status_text, sizeof(a->status_text));
     if (a->status_error) snprintf(a->status_text, sizeof(a->status_text), "%s", upd_error_text(a->status_error));
     set_text(a, UPD_STATUS, a->status_text);
@@ -64,11 +109,14 @@ static void show(struct upd_app *a)
                   (unsigned long long)((p->payload + 1023) / 1024), p->path);
     set_text(a, UPD_DETAILS, a->details);
     int pending = (a->status.flags & CIUKI_UPDATE_FLAG_PENDING) != 0;
-    set_disabled(a, UPD_INSTALL, !p || p->state != UPD_READY || pending);
-    set_disabled(a, UPD_RESTART, !pending);
-    set_disabled(a, UPD_CANCEL_STAGED, !pending);
-    set_disabled(a, UPD_CONFIRM, !(a->status.state == CIUKI_UPDATE_STATE_ARMED && (a->status.flags & CIUKI_UPDATE_FLAG_HELD)));
-    set_disabled(a, UPD_RESTORE, !(a->status.flags & CIUKI_UPDATE_FLAG_ROLLBACK_SET) || pending);
+    int busy=a->worker || (a->status.flags & CIUKI_UPDATE_FLAG_BUSY);
+    set_disabled(a, UPD_INSTALL, !p || p->state != UPD_READY || pending || busy);
+    set_disabled(a, UPD_RETRY, !pending || !a->status.in_use[0] || busy);
+    set_disabled(a, UPD_CLOSE, busy);
+    set_disabled(a, UPD_RESTART, !pending || busy);
+    set_disabled(a, UPD_CANCEL_STAGED, !pending || busy);
+    set_disabled(a, UPD_CONFIRM, !(a->status.state == CIUKI_UPDATE_STATE_ARMED && (a->status.flags & CIUKI_UPDATE_FLAG_HELD)) || busy);
+    set_disabled(a, UPD_RESTORE, !(a->status.flags & CIUKI_UPDATE_FLAG_ROLLBACK_SET) || pending || busy);
 }
 static void classify_all(struct upd_app *a)
 {
@@ -117,16 +165,71 @@ static void add_path(struct upd_app *a, const char *path)
     a->selected = at; show(a);
     if (a->packages[at].state == UPD_INVALID) info(a, UPD_D_INFO, a->details, DU_DLG_ICON_WARNING);
 }
+static void restart_prompt(struct upd_app *a)
+{
+    static const char *buttons[2]; buttons[0]=_("Restart now"); buttons[1]=_("Later");
+    a->prompted_sequence=a->status.sequence;
+    snprintf(a->prompted_target,sizeof(a->prompted_target),"%s",a->status.target);
+    du_message(a->ui,UPD_D_RESTART,_("CiukiOS Update"),
+               _("A restart is required to finish installing this update. Restart now, or choose Later to keep it pending until your next normal restart."),
+               DU_DLG_ICON_QUESTION,buttons,2,0,1);
+}
+static void installed(struct upd_app *a,int error)
+{
+    classify_all(a); show(a);
+    if(error)info(a,UPD_D_INFO,upd_error_text(error),DU_DLG_ICON_ERROR);
+    else if(a->status.flags & CIUKI_UPDATE_FLAG_PENDING)restart_prompt(a);
+    else info(a,UPD_D_INFO,_("The update was installed. No restart is needed."),DU_DLG_ICON_INFO);
+}
 int upd_install(struct upd_app *a)
 {
-    if (a->selected < 0 || (unsigned)a->selected >= a->count) return -EINVAL;
-    const struct upd_package *p = &a->packages[a->selected];
-    if (p->state != UPD_READY) return -EINVAL;
-    int r = call(a, CIUKI_UPDATE_STAGE, p->path);
-    if (r) { info(a, UPD_D_INFO, upd_error_text(r), DU_DLG_ICON_ERROR); return r; }
-    (void)call(a, CIUKI_UPDATE_STATUS, NULL); classify_all(a); show(a);
-    ask(a, UPD_D_RESTART, _("The update is ready. CiukiOS installs it while restarting and keeps the previous version. Restart now?"));
-    return 0;
+    if(a->selected<0 || (unsigned)a->selected>=a->count || a->packages[a->selected].state!=UPD_READY)return -EINVAL;
+    int r=call(a,CIUKI_UPDATE_STAGE,a->packages[a->selected].path);
+    installed(a,r); return r;
+}
+struct upd_worker {
+    pthread_t thread;
+    const struct upd_host *host;
+    struct ciuki_update_job job;
+    int done,error;
+};
+static void *install_worker(void *arg)
+{
+    struct upd_worker *w=arg;
+    w->error=w->host && w->host->call ? w->host->call(w->host->ctx,&w->job) : -ENOSYS;
+    __atomic_store_n(&w->done,1,__ATOMIC_RELEASE);
+    return NULL;
+}
+static void start_install(struct upd_app *a,uint32_t action)
+{
+    if(a->worker)return;
+    struct upd_worker *w=calloc(1,sizeof(*w));
+    if(!w) { info(a,UPD_D_INFO,upd_error_text(-ENOMEM),DU_DLG_ICON_ERROR); return; }
+    w->host=a->host; w->job.version=CIUKI_UPDATE_VERSION; w->job.size=sizeof(w->job); w->job.action=action;
+    if(action==CIUKI_UPDATE_STAGE && a->selected>=0)
+        snprintf(w->job.path,sizeof(w->job.path),"%s",a->packages[a->selected].path);
+    int e=pthread_create(&w->thread,NULL,install_worker,w);
+    if(e) { free(w); info(a,UPD_D_INFO,upd_error_text(-e),DU_DLG_ICON_ERROR); return; }
+    a->worker=w; a->status.phase=CIUKI_UPDATE_PHASE_VERIFY; a->status.progress=0; show(a);
+}
+void upd_poll(struct upd_app *a)
+{
+    if(a->worker && __atomic_load_n(&a->worker->done,__ATOMIC_ACQUIRE)) {
+        struct upd_worker *w=a->worker; pthread_join(w->thread,NULL); a->worker=NULL;
+        int e=w->error; if(!e)a->status=w->job; free(w); installed(a,e); return;
+    }
+    struct ciuki_update_job previous=a->status;
+    int e=call(a,CIUKI_UPDATE_STATUS,NULL);
+    if(e) { a->status=previous; return; }
+    if(memcmp(&previous,&a->status,sizeof(previous))) { classify_all(a); show(a); }
+    if(!a->worker && (a->status.flags & CIUKI_UPDATE_FLAG_PENDING) && !a->ui->dialog.kind &&
+       (a->prompted_sequence!=a->status.sequence || strcmp(a->prompted_target,a->status.target)))restart_prompt(a);
+}
+static void update_service(struct du_ui *u,void *ctx)
+{ (void)u; struct upd_app *a=ctx; if(a->worker && __atomic_load_n(&a->worker->done,__ATOMIC_ACQUIRE))upd_poll(a); }
+void upd_destroy(struct upd_app *a)
+{
+    if(a->worker) { pthread_join(a->worker->thread,NULL); free(a->worker); a->worker=NULL; }
 }
 static void simple(struct upd_app *a, uint32_t action, const char *done)
 {
@@ -154,6 +257,7 @@ static void browse(struct upd_app *a)
 void upd_event(struct du_ui *u, const struct du_event *e, void *user)
 {
     struct upd_app *a = user; (void)u;
+    if(e->type==DU_EV_TICK) { upd_poll(a); return; }
     if ((e->type == DU_EV_SELECT || e->type == DU_EV_OPEN) && e->id == UPD_LIST) {
         a->selected = e->index >= 0 && (unsigned)e->index < a->count ? e->index : -1; show(a);
         if (e->type == DU_EV_OPEN && a->selected >= 0 && a->packages[a->selected].state == UPD_READY && !du_get(u, UPD_INSTALL)->disabled)
@@ -162,7 +266,7 @@ void upd_event(struct du_ui *u, const struct du_event *e, void *user)
     }
     if (e->type == DU_EV_DIALOG) {
         if (e->id == UPD_D_BROWSE && !e->index && e->text && e->text[0]) add_path(a, e->text);
-        else if (e->id == UPD_D_INSTALL && !e->index) (void)upd_install(a);
+        else if (e->id == UPD_D_INSTALL && !e->index) start_install(a,CIUKI_UPDATE_STAGE);
         else if (e->id == UPD_D_RESTORE && !e->index)
             simple(a, CIUKI_UPDATE_ROLLBACK, _("The previous version of CiukiOS is restored while restarting. Restart now?"));
         else if (e->id == UPD_D_RESTART && !e->index) restart(a);
@@ -173,7 +277,7 @@ void upd_event(struct du_ui *u, const struct du_event *e, void *user)
     case UPD_INSTALL: {
         if (a->selected < 0) break;
         char text[240];
-        snprintf(text, sizeof(text), _("Install CiukiOS version %.40s? Save your work first: the update is installed when CiukiOS restarts."),
+        snprintf(text, sizeof(text), _("Install CiukiOS version %.40s? CiukiOS checks the files and installs them now when possible. You will be asked if a restart is required."),
                  a->packages[a->selected].version);
         ask(a, UPD_D_INSTALL, text); break;
     }
@@ -183,15 +287,16 @@ void upd_event(struct du_ui *u, const struct du_event *e, void *user)
     case UPD_CONFIRM: simple(a, CIUKI_UPDATE_CONFIRM, _("The new version is confirmed. The previous version stays available from the Startup menu.")); break;
     case UPD_CANCEL_STAGED: simple(a, CIUKI_UPDATE_CANCEL, _("The update was cancelled. Nothing changes at the next restart.")); break;
     case UPD_RESTORE: ask(a, UPD_D_RESTORE, _("Restore the previous version of CiukiOS? The files of the last update are replaced by the saved ones.")); break;
-    case UPD_CLOSE: a->closing = 1; break;
+    case UPD_RETRY: start_install(a,CIUKI_UPDATE_RETRY); break;
+    case UPD_CLOSE: if(!a->worker)a->closing = 1; break;
     default: break;
     }
 }
 void upd_paint(struct du_ui *u, void *user)
 {
     (void)user;
-    static const int ids[2] = { UPD_STATUS, UPD_DETAILS };
-    for (unsigned i = 0; i < 2; i++) {
+    static const int ids[3] = { UPD_STATUS, UPD_DETAILS, UPD_ACTIVITY };
+    for (unsigned i = 0; i < 3; i++) {
         struct du_widget *w = du_get(u, ids[i]);
         if (!w || w->hidden) continue;
         du_fill(&u->canvas, w->box, DU_FACE); du_text_wrap(&u->canvas, w->box, w->text, DU_INK);
@@ -207,24 +312,29 @@ static int button(struct du_ui *u, int id, int x, int y, int w, const char *text
 void upd_attach(struct upd_app *a, struct du_ui *u, const struct upd_host *host)
 {
     memset(a, 0, sizeof(*a)); a->ui = u; a->host = host; a->selected = -1;
-    du_add(u, DU_LABEL, UPD_HEADING, (struct du_rect){ 16, 10, 508, 20 }, _("CiukiOS Update keeps this computer up to date with signed CiukiOS packages."));
-    du_add(u, DU_CANVAS, UPD_STATUS, (struct du_rect){ 16, 34, 508, 54 }, "")->no_tabstop=1;
-    du_add(u, DU_LABEL, UPD_LIST_LABEL, (struct du_rect){ 16, 94, 508, 18 }, _("&Available updates:"));
-    struct du_widget *list = du_add(u, DU_LISTVIEW, UPD_LIST, (struct du_rect){ 16, 114, 508, 140 }, "");
+    du_add(u, DU_LABEL, UPD_HEADING, (struct du_rect){ 16, 10, 588, 20 }, _("CiukiOS Update keeps this computer up to date with signed CiukiOS packages."));
+    du_add(u, DU_CANVAS, UPD_STATUS, (struct du_rect){ 16, 34, 588, 54 }, "")->no_tabstop=1;
+    du_add(u, DU_LABEL, UPD_LIST_LABEL, (struct du_rect){ 16, 216, 588, 18 }, _("&Available updates:"));
+    struct du_widget *list = du_add(u, DU_LISTVIEW, UPD_LIST, (struct du_rect){ 16, 238, 588, 110 }, "");
     list->view = DU_DETAILS; list->inactive_selection = 1; list->column_count = 3;
     list->columns[0] = (struct du_column){ _("Version"), 170, 0 };
     list->columns[1] = (struct du_column){ _("Status"), 190, 0 };
     list->columns[2] = (struct du_column){ _("Package"), 140, 0 };
-    du_add(u, DU_CANVAS, UPD_DETAILS, (struct du_rect){ 16, 260, 508, 58 }, "")->no_tabstop=1;
-    int x = button(u, UPD_INSTALL, 16, 326, 100, _("&Install..."));
-    x = button(u, UPD_BROWSE, x, 326, 100, _("&Browse..."));
-    (void)button(u, UPD_SCAN, x, 326, 170, _("Check Removable &Disks"));
-    x = button(u, UPD_RESTART, 16, 362, 100, _("Restart &Now"));
-    x = button(u, UPD_CONFIRM, x, 362, 100, _("Con&firm"));
-    x = button(u, UPD_CANCEL_STAGED, x, 362, 110, _("&Cancel Update"));
-    (void)button(u, UPD_RESTORE, 16, 398, 150, _("&Restore Previous Version"));
-    du_add(u, DU_BUTTON, UPD_CLOSE, (struct du_rect){ 444, 398, 80, 26 }, _("Close"));
-    u->event = upd_event; u->user = a; u->paint = upd_paint;
+    du_add(u, DU_CANVAS, UPD_DETAILS, (struct du_rect){ 16, 354, 588, 64 }, "")->no_tabstop=1;
+    du_add(u,DU_CANVAS,UPD_ACTIVITY,(struct du_rect){16,98,588,90},"")->no_tabstop=1;
+    struct du_widget *progress=du_add(u,DU_PROGRESS,UPD_PROGRESS,(struct du_rect){16,192,588,16},"");
+    progress->total=100;
+    int x = button(u, UPD_INSTALL, 16, 426, 100, _("&Install..."));
+    x = button(u, UPD_BROWSE, x, 426, 100, _("&Browse..."));
+    (void)button(u, UPD_SCAN, x, 426, 170, _("Check Removable &Disks"));
+    x = button(u, UPD_RESTART, 16, 462, 100, _("Restart &Now"));
+    x = button(u, UPD_CONFIRM, x, 462, 100, _("Con&firm"));
+    x = button(u, UPD_CANCEL_STAGED, x, 462, 110, _("&Cancel Update"));
+    (void)button(u, UPD_RESTORE, 16, 498, 150, _("&Restore Previous Version"));
+    (void)button(u,UPD_RETRY,300,498,140,_("&Retry after closing"));
+    du_add(u, DU_BUTTON, UPD_CLOSE, (struct du_rect){ 524, 498, 80, 26 }, _("Close"));
+    u->event = upd_event; u->user = a; u->paint = upd_paint; u->service=update_service;
     upd_refresh(a, 0);
     du_focus(u, UPD_LIST);
+    du_timer_start(u,1,250000000ull,1);
 }

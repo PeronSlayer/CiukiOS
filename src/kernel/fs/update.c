@@ -18,6 +18,13 @@
 #include <ciuki/update.h>
 #include <ciuki/bootstat.h>
 #include <ciuki/sha256.h>
+#include <ciuki/abi.h>
+
+void (*update_metadata_observer)(const struct update_header *);
+void (*update_progress_observer)(unsigned,unsigned,unsigned);
+void update_progress(unsigned phase,unsigned done,unsigned total)
+{ if(update_progress_observer) update_progress_observer(phase,done,total); }
+extern int proc_update_holders(const char *,char names[256]) __attribute__((weak));
 #include "vfs.h"
 #include "path.h"
 
@@ -472,6 +479,11 @@ int update_status(struct vfs_table *t, unsigned drive, struct update_status *out
     struct work *w = work_new(t, drive);
     if (!w) return -FS_ENOMEM;
     size_t n = 0; char text[80];
+    if(!join(w->a,drive,UPDATE_RECOVER,0) && exists(w,w->a,0)) {
+        out->recovering=true;
+        out->rollback_recovery=read_text(w,UPDATE_RECOVER,text,sizeof(text),&n) ||
+            n!=6 || __builtin_memcmp(text,"apply\n",6);
+    }
     if (!read_text(w, UPDATE_BASE, text, sizeof(text), &n) && n >= 64 && update_hex_text(text, 64)) { __builtin_memcpy(out->base, text, 64); out->base[64] = 0; }
     if (!join(w->a, drive, UPDATE_PENDING, 0) && exists(w, w->a, 0)) {
         out->pending = true;
@@ -479,11 +491,24 @@ int update_status(struct vfs_table *t, unsigned drive, struct update_status *out
             __builtin_memcpy(out->target, w->header.target_identity, UPDATE_HEX);
             __builtin_memcpy(out->version, w->header.version, sizeof(out->version));
             out->pending_files = w->header.files;
+            out->layout_migration = w->header.layout_migration;
+            out->restart = w->header.restart;
+            out->restart_files = w->header.restart_files;
+            __builtin_memcpy(out->title,w->header.title,sizeof(out->title));
+            __builtin_memcpy(out->components,w->header.components,sizeof(out->components));
         }
     }
     if (!join(w->a, drive, UPDATE_ROLLBACK_MANIFEST, 0) && exists(w, w->a, 0)) {
         out->rollback_set = true;
-        if (!load_manifest(w, UPDATE_ROLLBACK_MANIFEST)) out->layout_migration = w->header.layout_migration;
+        if (!load_manifest(w, UPDATE_ROLLBACK_MANIFEST)) {
+            if(!out->pending)out->layout_migration = w->header.layout_migration;
+            if(!out->pending) {
+                __builtin_memcpy(out->target,w->header.target_identity,sizeof(out->target));
+                __builtin_memcpy(out->version,w->header.version,sizeof(out->version));
+                __builtin_memcpy(out->title,w->header.title,sizeof(out->title));
+                __builtin_memcpy(out->components,w->header.components,sizeof(out->components));
+            }
+        }
     }
     work_free(w);
     return 0;
@@ -502,6 +527,14 @@ int update_cancel(struct vfs_table *t, unsigned drive)
     work_free(w);
     return e;
 }
+int update_recovery_finish(struct vfs_table *t,unsigned drive)
+{
+    struct work *w=work_new(t,drive); if(!w)return -FS_ENOMEM;
+    int e=join(w->a,drive,UPDATE_RECOVER,0);
+    if(!e) { e=err(vfs_delete(t,w->a)); if(e==-FS_ENOENT)e=0; }
+    if(!e)e=err(vfs_flush_drive(t,drive));
+    work_free(w); return e;
+}
 static void say(char reason[96], const char *text)
 {
     size_t n = update_slen(text); if (n > 95) n = 95;
@@ -511,6 +544,7 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
                  bool armed, char reason[96])
 {
     say(reason, "");
+    update_progress(CIUKI_UPDATE_PHASE_VERIFY,0,1);
     if (armed) { say(reason, "an update is waiting for confirmation: ciuki-update confirm or rollback first"); return -FS_EBUSY; }
     if (!pkg || !pkg->read || pkg->bytes < UPDATE_HEADER_BYTES) { say(reason, "not a CiukiOS update package"); return -FS_EINVAL; }
     struct work *w = work_new(t, drive);
@@ -531,7 +565,14 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
                    w->header.cup > UPDATE_CUP_MAX ? "the package needs a newer update agent (this one reads " UPDATE_CAPABILITIES ")" :
                    "malformed manifest");
     }
+    if(!e && update_metadata_observer) update_metadata_observer(&w->header);
     if (!e && update_payload_total(w->manifest, m, &w->header) != p) { say(reason, "payload size does not match the manifest"); e = -FS_EINVAL; }
+    if(!e) {
+        struct update_status previous;
+        e=update_status(t,drive,&previous);
+        if(!e && (previous.pending || previous.recovering))e=-FS_EBUSY;
+        if(e)say(reason,"an update is already pending; finish or cancel it first");
+    }
     if (!e && (!current_identity || !update_same_fold(w->header.base_identity, current_identity))) {
         say(reason, "the package was built for another installed version (base identity)"); e = -FS_ESTALE_LOCAL;
     }
@@ -577,6 +618,7 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
         if (e) say(reason, "cannot create the staging folder");
     }
     for (unsigned i = 0; !e && i < w->header.files; i++) {
+        update_progress(CIUKI_UPDATE_PHASE_VERIFY,i,w->header.files);
         e = update_manifest_entry(w->manifest, m, &w->header, i, &w->entry);
         if (e || w->entry.action == UPDATE_REMOVE) continue;
         bool patch = w->entry.action == UPDATE_PATCH;
@@ -620,20 +662,67 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
     work_free(w);
     return e;
 }
+static void holder_add(char names[256],const char *name)
+{
+    size_t n=update_slen(names),k=update_slen(name);
+    if(!k || n+k+3>=256)return;
+    /* Bounded list, duplicates are harmless but avoid the common repeated owner. */
+    for(size_t i=0;i<n;i++) if(!__builtin_strncmp(names+i,name,k) &&
+       (i==0 || names[i-1]==' ') && (!names[i+k] || names[i+k]==';'))return;
+    if(n) { names[n++]=';'; names[n++]=' '; }
+    __builtin_memcpy(names+n,name,k+1);
+}
+int update_live_apply(struct vfs_table *t,unsigned drive,struct update_result *out,char names[256])
+{
+    __builtin_memset(out,0,sizeof(*out)); names[0]=0;
+    struct work *w=work_new(t,drive); if(!w)return -FS_ENOMEM;
+    int e=load_manifest(w,UPDATE_MANIFEST);
+    if(!e && w->header.restart)e=-FS_EBUSY;
+    bool fenced=false;
+    if(!e) { e=vfs_update_begin(); fenced=!e; }
+    if(!e) {
+        e=vfs_update_barrier(t,drive);
+        if(e) { vfs_update_end();fenced=false; }
+    }
+    for(unsigned i=0;fenced && i<w->header.files;i++) {
+        struct update_entry entry;
+        int r=update_manifest_entry(w->manifest,w->manifest_bytes,&w->header,i,&entry);
+        char name[32]={0};
+        char programs[256]={0};
+        if(!r && proc_update_holders)r=proc_update_holders(entry.path,programs);
+        if(r==-FS_EBUSY) { holder_add(names,programs); e=r; }
+        else if(r) { e=r; break; }
+        r=join(w->a,drive,entry.path,0);
+        if(!r)r=vfs_update_in_use(t,w->a,name);
+        if(r==-FS_EBUSY) { holder_add(names,name); e=r; }
+        else if(r) { e=r; break; }
+    }
+    work_free(w);
+    if(!e)e=update_boot_apply(t,drive,out);
+    if(fenced)vfs_update_end();
+    return e;
+}
 int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result *out)
 {
     __builtin_memset(out, 0, sizeof(*out));
     struct work *w = work_new(t, drive);
     if (!w) return -FS_ENOMEM;
     int e = join(w->a, drive, UPDATE_PENDING, 0);
-    if (!e && !exists(w, w->a, 0)) e = -FS_ENOENT;
+    bool pending=!e && exists(w,w->a,0);
+    if (!e && !pending) e = -FS_ENOENT;
     if (!e) e = load_manifest(w, UPDATE_MANIFEST);
     if (e) {
-        /* A staged package that no longer verifies is dropped, never applied. */
-        if (e != -FS_ENOENT) (void)update_cancel(t, drive);
+        /* If publication already began, an unreadable manifest must not
+         * discard the recovery evidence over a partly installed set. */
+        bool recovering=pending && !join(w->a,drive,UPDATE_RECOVER,0) && exists(w,w->a,0);
         work_free(w);
+        if(recovering) {
+            struct update_result back;
+            out->rolled_back=update_boot_rollback(t,drive,&back)==0;
+        } else if(e!=-FS_ENOENT) (void)update_cancel(t,drive);
         return e;
     }
+    update_progress(CIUKI_UPDATE_PHASE_COPY,0,w->header.files);
     out->files = w->header.files;
     __builtin_memcpy(out->target, w->header.target_identity, UPDATE_HEX);
     __builtin_memcpy(out->version, w->header.version, sizeof(out->version));
@@ -682,7 +771,9 @@ int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result 
         if (!e) e = join(w->b, drive, UPDATE_ROLLBACK_MANIFEST, 0);
         if (!e) e = copy_file(w, w->a, w->b);
     }
+    if(!e)e=write_text(w,UPDATE_RECOVER,"apply\n",6);
     for (unsigned i = 0; !e && i < w->header.files; i++) {
+        update_progress(CIUKI_UPDATE_PHASE_COPY,i,w->header.files);
         e = update_manifest_entry(w->manifest, w->manifest_bytes, &w->header, i, &w->entry);
         if (e) break;
         e = join(w->a, drive, w->entry.path, 0);                       /* target */
@@ -729,10 +820,11 @@ int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result 
                                  update_in_place(w->entry.path, w->entry.size));
         if (!e) {
             out->applied++;
-            if (update_same_fold(w->entry.path, "/System/VMM.ELF")) out->kernel_changed = true;
+            if (update_same_fold(w->entry.path, "/System/VMM.ELF") || update_same_fold(w->entry.path, "/CiukiOS/System/VMM.ELF")) out->kernel_changed = true;
         }
     }
     if (!e) {
+        update_progress(CIUKI_UPDATE_PHASE_FINALIZE,0,1);
         char text[200]; size_t n = 0;
         static const char k1[] = "identity=", k2[] = "\nversion=", k3[] = "\n";
         __builtin_memcpy(text + n, k1, sizeof(k1) - 1); n += sizeof(k1) - 1;
@@ -750,6 +842,7 @@ int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result 
         }
     }
     if (!e) e = update_cancel(t, drive); /* PENDING first, then the staged bytes */
+    if(!e)e=update_recovery_finish(t,drive);
     work_free(w);
     if (e) {
         /* H2: a failure once the set exists (I/O, a torn staged file, no
@@ -772,14 +865,17 @@ int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_resu
     int e = load_manifest(w, UPDATE_ROLLBACK_MANIFEST);
     if (e) {
         /* No manifest, no set: a folder an interrupted purge left behind goes. */
-        if (e == -FS_ENOENT && !join(w->a, drive, UPDATE_ROLLBACK_DIR, 0)) (void)purge_tree(w, w->a, 0);
+        if (e == -FS_ENOENT && !join(w->a, drive, UPDATE_ROLLBACK_DIR, 0)) {
+            (void)purge_tree(w, w->a, 0); (void)update_recovery_finish(t,drive);
+        }
         work_free(w);
         return e;
     }
     out->files = w->header.files;
     __builtin_memcpy(out->version, w->header.version, sizeof(out->version));
     /* A pending package of a version being rolled back never applies. */
-    e = update_cancel(t, drive);
+    e=write_text(w,UPDATE_RECOVER,"rollback\n",9);
+    if(!e)e = update_cancel(t, drive);
     for (unsigned i = w->header.files; !e && i-- > 0;) {
         e = update_manifest_entry(w->manifest, w->manifest_bytes, &w->header, i, &w->entry);
         if (e) break;
@@ -794,7 +890,7 @@ int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_resu
             uint8_t d[32]; uint32_t size;
             if (!hash_file(w, w->c, d, &size) && file_matches(w, w->a, size, d)) { out->skipped++; continue; }
             e = install_file(w, w->a, w->c, 0, 0, rb.size, update_in_place(w->entry.path, rb.size));
-            if (!e) { out->applied++; if (update_same_fold(w->entry.path, "/System/VMM.ELF")) out->kernel_changed = true; }
+            if (!e) { out->applied++; if (update_same_fold(w->entry.path, "/System/VMM.ELF") || update_same_fold(w->entry.path, "/CiukiOS/System/VMM.ELF")) out->kernel_changed = true; }
         } else if (exists(w, absent, 0)) {   /* M2: the target did not exist before the update */
             int d = vfs_delete(w->t, w->a);
             if (d && d != -FS_ENOENT) e = err(d); else out->applied++;
@@ -809,6 +905,7 @@ int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_resu
             static const char text[] = "rolled_back=1\n";
             e = write_text(w, UPDATE_APPLIED, text, sizeof(text) - 1);
         }
+        if (!e) e=update_recovery_finish(t,drive);
         if (!e) (void)vfs_flush_drive(w->t, drive);
     }
     work_free(w);

@@ -613,6 +613,106 @@ static void patch_scenario(void)
     patch_cuts();
     update_inplace_min_bytes = 8u << 20;
 }
+
+/* fx-updateux: same production transaction, live preflight, admission races,
+ * every media event cut, and a retained rollback. */
+static bool running_program;
+int proc_update_holders(const char *path,char name[256])
+{
+    if(running_program && !strcmp(path,"/Programs/desktop")) {
+        strcpy(name,"Ciuki desktop"); return -FS_EBUSY;
+    }
+    return 0;
+}
+static void live_fixture(void)
+{
+    fixture();
+    char k[65],d[65],t[65],sf[65];
+    hexof(old_kernel,sizeof(old_kernel),k);hexof(new_desktop,sizeof(new_desktop),d);hexof(new_tool,sizeof(new_tool),t);
+    snprintf(new_sfc,sizeof(new_sfc),"; live fixture\n%s %u /Programs/desktop\n%s %u /Programs/newtool\n%s %u /System/VMM.ELF\n",
+             d,NEW_DESKTOP,t,NEW_TOOL,k,OLD_KERNEL);
+    hexof(new_sfc,strlen(new_sfc),new_identity);hexof(new_sfc,strlen(new_sfc),sf);
+    char manifest[2048];
+    int n=snprintf(manifest,sizeof(manifest),
+        "cup=1\nversion=live-fixture\nbase_image_sha256=unknown\nbase_identity=%s\ntarget_identity=%s\n"
+        "title=CiukiOS Update\ncomponents=Applications and libraries; Version records\napply=live\nrestart_files=0\n"
+        "file replace %u %s /Programs/desktop\nfile add %u %s /Programs/newtool\n"
+        "file remove 0 - /Programs/oldtool\nfile replace %u %s /System/SFC.LST\n",
+        old_identity,new_identity,NEW_DESKTOP,d,NEW_TOOL,t,(unsigned)strlen(new_sfc),sf);
+    CHECK(n>0 && (size_t)n<sizeof(manifest));
+    uint8_t h[16];memcpy(h,"CUP1",4);fs_wr32(h+4,(uint32_t)n);fs_wr32(h+8,2);
+    fs_wr32(h+12,NEW_DESKTOP+NEW_TOOL+(uint32_t)strlen(new_sfc));
+    uint32_t at=0;append(&at,h,16);append(&at,manifest,(size_t)n);append(&at,"OK",2);
+    append(&at,new_desktop,sizeof(new_desktop));append(&at,new_tool,sizeof(new_tool));append(&at,new_sfc,strlen(new_sfc));package_bytes=at;
+}
+static void check_live(void)
+{
+    CHECK(file_is("C:/System/VMM.ELF",old_kernel,sizeof(old_kernel)));
+    CHECK(file_is("C:/Programs/desktop",new_desktop,sizeof(new_desktop)));
+    CHECK(file_is("C:/Programs/newtool",new_tool,sizeof(new_tool)));
+    CHECK(!present("C:/Programs/oldtool") && !present("C:/System/Update/PENDING"));
+    CHECK(file_is("C:/System/SFC.LST",new_sfc,strlen(new_sfc)));
+    CHECK(file_is("C:/System/Rollback/Programs/desktop",old_desktop,sizeof(old_desktop)));
+    CHECK(!present("C:/System/Update/RECOVER"));
+}
+static int live_work(void)
+{ struct update_result out;char names[256];return update_live_apply(&table,2,&out,names); }
+static void after_live_cut(void)
+{
+    struct update_status status;OK(update_status(&table,2,&status));
+    struct update_result out;
+    if(status.rollback_recovery) { OK(update_boot_rollback(&table,2,&out)); check_old(true); }
+    else {
+        int e=update_boot_apply(&table,2,&out);CHECK(!e || e==-FS_ENOENT);
+        if(e==-FS_ENOENT) { OK(update_cancel(&table,2)); OK(update_recovery_finish(&table,2)); }
+        check_live();OK(update_boot_rollback(&table,2,&out));check_old(true);
+    }
+}
+static void *fenced_opener(void *arg)
+{
+    (void)arg;
+    if(!vfs_update_blocked() || vfs_open(&table,"C:/Programs/desktop",VFS_READ,VFS_DENY_NONE,0)!=-FS_EBUSY ||
+       vfs_update_begin()!=-FS_EBUSY)return (void *)1;
+    vfs_update_end();
+    if(!vfs_update_blocked() || vfs_delete(&table,"C:/Programs/desktop")!=-FS_EBUSY ||
+       vfs_rename(&table,"C:/Programs/desktop","C:/Programs/moved")!=-FS_EBUSY ||
+       vfs_mkdir(&table,"C:/Programs/racing",0)!=-FS_EBUSY)return (void *)1;
+    return NULL;
+}
+static void live_scenario(void)
+{
+    live_fixture(); struct storage *s=start();OK(storage_enable_write(s,2));install_old();
+    OK(stage_work());
+    struct update_status st;OK(update_status(&table,2,&st));
+    CHECK(st.pending && !st.restart && st.restart_files==0 && !strcmp(st.title,"CiukiOS Update"));
+    char names[256];struct update_result out;
+    int fd=vfs_open(&table,"C:/Programs/desktop",VFS_READ,VFS_DENY_NONE,0);CHECK(fd>=0);
+    CHECK(update_live_apply(&table,2,&out,names)==-FS_EBUSY && names[0]);check_old(true);OK(vfs_close(&table,fd));
+    running_program=true;
+    CHECK(update_live_apply(&table,2,&out,names)==-FS_EBUSY && strstr(names,"Ciuki desktop"));check_old(true);
+    running_program=false;
+    OK(vfs_update_begin());CHECK(!vfs_update_blocked());
+    pthread_t opener;void *opened=NULL;CHECK(!pthread_create(&opener,NULL,fenced_opener,NULL));CHECK(!pthread_join(opener,&opened) && !opened);vfs_update_end();
+    OK(update_live_apply(&table,2,&out,names));CHECK(!out.kernel_changed && out.files==4);check_live();
+    OK(update_boot_rollback(&table,2,&out));check_old(true);
+    stop(s,true);bootlog_reset();fake_reset(&media[0]);
+    s=start();OK(storage_enable_write(s,2));install_old();OK(stage_work());stop(s,true);bootlog_reset();media[0].undo_count=0;
+    unsigned events=count_events(live_work);
+    s=start();OK(storage_enable_write(s,2));media[0].cut_at=media[0].events+events/2;
+    CHECK(live_work()<0 && media[0].cut);discard_cut(s);bootlog_reset();
+    s=start();OK(storage_enable_write(s,2));OK(update_status(&table,2,&st));CHECK(st.pending && st.recovering);
+    write_file("C:/System/Update/MANIFEST.CUP","damaged",7);
+    CHECK(update_boot_apply(&table,2,&out)<0 && out.rolled_back);check_old(true);
+    stop(s,false);bootlog_reset();fake_reset(&media[0]);
+    puts("PASS fx-updateux damaged manifest after partial live publication restores the retained rollback set");
+    cut_every_event("live apply",live_work,after_live_cut);
+    s=start();OK(storage_enable_write(s,2));int cleanup=update_boot_rollback(&table,2,&out);CHECK(!cleanup || cleanup==-FS_ENOENT);
+    const char *paths[]={"C:/System/VMM.ELF","C:/Programs/desktop","C:/Programs/oldtool","C:/System/SFC.LST","C:/System/Update/APPLIED.TXT"};
+    for(unsigned i=0;i<sizeof(paths)/sizeof(*paths);i++){int e=vfs_delete(&table,paths[i]);CHECK(!e || e==-FS_ENOENT);}
+    (void)vfs_rmdir(&table,"C:/System/Update");(void)vfs_rmdir(&table,"C:/Programs");stop(s,true);bootlog_reset();media[0].undo_count=0;
+    puts("PASS fx-updateux live: holders, launch preflight, open fence, live identity, rollback, every-event power cuts");
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 4);
@@ -625,6 +725,7 @@ int main(int argc, char **argv)
     cuts();
     resumed_apply_no_room();
     patch_scenario();
+    live_scenario();
     for (unsigned i = 0; i < 3; i++) fake_close(&media[i]);
     printf("fx-ota update apply: %u checks\n", checks);
     return 0;

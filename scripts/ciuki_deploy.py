@@ -5,7 +5,7 @@ ciukios-update.md section 8, directive fx-ota "Autonomous operation").
   ciuki_deploy.py --host 192.168.1.23 [--user CiukiUser] [--key legacy/local/ssh/lead_ed25519]
                   [--base legacy/local/deploy/installed-manifest.json | build/f0/build-manifest.json | ciukios.img]
                   [--image build/f0/ciukios.img] [--package X.cup] [--remote-dir /Documents/Updates]
-                  [--reboot-command ciuki-reboot] [--logs-command ciuki-logs] [--timeout 600] [--no-confirm]
+                  [--restart] [--reboot-command ciuki-reboot] [--logs-command ciuki-logs] [--timeout 600] [--no-confirm]
                   [--base-image <installed ciukios.img>] [--delta auto|always|never]
                   [--budget <free bytes of the system volume> [--rollback-bytes N]]
 
@@ -14,9 +14,10 @@ Steps, each logged to the deployment journal legacy/local/deploy/journal.jsonl:
      against the installed base (default: the manifest this script saved at
      the previous successful deployment; the first time pass --base);
   2. scp it to <remote-dir> and run `ciuki-update stage <package>` over ssh;
-  3. reboot (the SSH lane's reboot command), wait for SSH to return;
-  4. read `ciuki-update status`: identity= must be the package's target
-     identity and state= must not be fallback; `ciuki-update confirm` unless
+  3. report applied-live, or wait for the desktop user; only --restart
+     initiates an unattended reboot and waits for SSH to return;
+  4. after completion, read `ciuki-update status`: identity= must be the package's
+     target identity and state= must not be fallback; after a restart, confirm unless
      --no-confirm (update_confirm=manual holds the Last Known Good decision
      for this script);
   5. collect the boot logs (`ciuki-logs` and the netlog files of
@@ -109,6 +110,9 @@ class Deploy:
         for line in text.splitlines():
             for m in re.finditer(r"(\w+)=(\S+)", line):
                 status.setdefault(m.group(1), m.group(2))
+        for line in text.splitlines():
+            if line.startswith(("reason=", "in_use=")):
+                key,value=line.split("=",1); status[key]=value
         return status
 
     def finish(self, ok: bool, summary: str):
@@ -139,6 +143,8 @@ class Deploy:
                 ok, summary = self.deploy_one(package, f"{k}/{len(parts)}")
                 if not ok:
                     return self.finish(False, summary if len(parts) == 1 else f"part {k}/{len(parts)}: {summary}")
+                if getattr(self,"pending",False):
+                    return self.finish(True,summary)  # no state advance and no later part before consent
                 # the installed file set for the next part and the next deployment
                 if state is not None:
                     shutil.copyfile(state, INSTALLED)
@@ -167,7 +173,7 @@ class Deploy:
         self.step("status-before", **{k: before.get(k, "?") for k in ("identity", "state", "rollback_set")})
         staged = self.ssh(f"ciuki-update stage {remote}", check=False)
         st = self.parse_status(staged.stdout)
-        self.step("stage", result=st.get("result", staged.returncode), reason=st.get("reason", staged.stderr.strip()[:120]))
+        self.step("stage", disposition=st.get("disposition", "waiting-user"), result=st.get("result", staged.returncode), reason=st.get("reason", staged.stderr.strip()[:120]))
         if staged.returncode != 0:
             return False, f"staging refused: {st.get('reason', staged.stderr.strip())}"
         # The staged copy holds every byte: overwrite the uploaded package with
@@ -180,7 +186,21 @@ class Deploy:
             self.step("package-freed", remote=remote)
         except subprocess.CalledProcessError:
             self.step("package-freed", remote=remote, result="failed")
-        # 3. reboot and wait
+        disposition = st.get("disposition", "waiting-user")
+        if disposition == "applied-live":
+            # Identity equality alone is insufficient for optional packages
+            # whose private payload does not change SFC.LST.
+            after = self.parse_status(self.ssh("ciuki-update status").stdout)
+            if after.get("identity") != target:
+                return False, "live installation returned an unexpected identity"
+            folder = self.collect(target)
+            return True, f"applied-live identity={target} version={header.get('version', '?')} logs={folder}"
+        if disposition != "waiting-user":
+            return False, f"installation refused: {st.get('reason', 'unknown result')}"
+        if not a.restart:
+            self.pending = True
+            return True, f"waiting-user target={target}; choose Restart now or Later in CiukiOS Update"
+        # 3. explicit unattended reboot and wait
         # The machine restarts under the session, so the command never
         # returns: a dropped connection or a timeout here is the expected
         # outcome (QEMU end-to-end, img34), not a failure.
@@ -191,7 +211,7 @@ class Deploy:
         self.step("reboot", command=a.reboot_command)
         if not self.wait_ssh(True, a.timeout):
             return False, f"no SSH within {a.timeout}s after the reboot (the loader falls back after {before.get('limit', '?')} failed starts)"
-        # the apply boot restarts once more; wait for the final identity
+        # Kernel replacement may restart the apply boot; wait for final identity.
         deadline = time.monotonic() + a.timeout
         status = {}
         while time.monotonic() < deadline:
@@ -252,6 +272,7 @@ def main(argv=None):
     parser.add_argument("--with-private-payloads", action="store_true",
                         help="also ship the image's private payloads (owner's own machine; docs/design/private-payloads.md)")
     parser.add_argument("--remote-dir", default="/Documents/Updates")
+    parser.add_argument("--restart", action="store_true", help="explicit unattended restart for a pending update; default waits for the desktop user")
     parser.add_argument("--reboot-command", default="ciuki-reboot")
     parser.add_argument("--logs-command", default="ciuki-logs")
     parser.add_argument("--timeout", type=int, default=600)

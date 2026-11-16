@@ -620,6 +620,18 @@ static void splash_handover(void)
          splash_bar.claims, splash_bar.deferred, splash_bar.max_claim_pixels, us);
 }
 
+void console_splash_update(const char *text,uint32_t permille)
+{
+    uint32_t f=irq_save();
+    if(quiet && !splash_bar.ended) {
+        ksnprintf(splash_bar.accel,sizeof(splash_bar.accel),"CiukiOS Update: %.45s",text);
+        splash_bar.determinate=true;
+        splash_bar.level=permille>1000 ? 1000 : permille;
+    }
+    bool active=splash_bar.active;
+    irq_restore(f);
+    if(active) { splash_update(true); splash_accel_update(true); }
+}
 void console_splash_phase(enum splash_phase phase)
 {
     uint32_t level = splash_phase_permille(phase);
@@ -675,6 +687,7 @@ static void splash_handover(void) {}
 static uint32_t splash_service(void) { return 100; }
 static void splash_stop(void) {}
 static void splash_worker_class(void) {}
+void console_splash_update(const char *text,uint32_t permille) { (void)text; (void)permille; }
 void console_splash_phase(enum splash_phase phase) { (void)phase; }
 void console_splash_accel(bool accelerated, bool used, const char *reason) { (void)accelerated; (void)used; (void)reason; }
 #endif

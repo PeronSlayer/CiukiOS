@@ -51,6 +51,8 @@ static inline int splash_storage_phase(unsigned kind)
 /* Thread context with IF=1. Stores the phase and draws the bar at once when
  * the splash is on screen; a no-op on verbose boots and after the handover. */
 void console_splash_phase(enum splash_phase phase);
+/* Update transaction progress, independent of the ordinary boot phases. */
+void console_splash_update(const char *text, uint32_t permille);
 
 /* f1-97/f2-92: the 2D accelerator state, drawn under the bar by the console
  * worker: `2D engine: NO (<reason>)`, `2D engine: OK (drawing: software)`

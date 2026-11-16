@@ -8,15 +8,40 @@
 #include <ciuki/bootstat.h>
 #include <ciuki/update.h>
 
-void bootstat_update_get(struct bootstat_record *out) { if (out) memset(out, 0, sizeof(*out)); }
-int bootstat_update_settle(bool rollback_set) { (void)rollback_set; return -ENOSYS; }
+bool host_update_available;
+int host_update_live_error;
+unsigned host_update_reads,host_update_lives;
+struct update_status host_update_status;
+static struct bootstat_record host_bootstat;
+void bootstat_update_get(struct bootstat_record *out) { if (out) *out=host_bootstat; }
+int bootstat_update_settle(bool rollback_set) { (void)rollback_set; host_bootstat.update_state=BOOTSTAT_UPDATE_NONE; return host_update_available ? 0 : -ENOSYS; }
 int bootstat_update_request_fallback(void) { return -ENOSYS; }
 void bootstat_hold_completion(bool hold) { (void)hold; }
 int update_status(struct vfs_table *t, unsigned drive, struct update_status *out)
-{ (void)t; (void)drive; if (out) memset(out, 0, sizeof(*out)); return -ENOSYS; }
+{ (void)t; (void)drive; host_update_reads++; if (out) *out=host_update_status; return host_update_available ? 0 : -ENOSYS; }
 int update_stage(struct vfs_table *t, unsigned drive, const struct update_source *pkg,
                  const char *current_identity, bool armed, char reason[96])
 { (void)t; (void)drive; (void)pkg; (void)current_identity; (void)armed; if (reason) reason[0] = 0; return -ENOSYS; }
 int update_cancel(struct vfs_table *t, unsigned drive) { (void)t; (void)drive; return -ENOSYS; }
 bool update_trial_parse(const char *text, size_t n, struct update_trial *out)
 { (void)text; (void)n; if (out) memset(out, 0, sizeof(*out)); return false; }
+
+void (*update_progress_observer)(unsigned,unsigned,unsigned);
+void (*update_metadata_observer)(const struct update_header *);
+int update_live_apply(struct vfs_table *t,unsigned drive,struct update_result *out,char names[256])
+{
+    (void)t; (void)drive; memset(out,0,sizeof(*out)); names[0]=0; host_update_lives++;
+    if(!host_update_available)return -ENOSYS;
+    if(update_progress_observer)update_progress_observer(2,2,4);
+    if(host_update_live_error==-EBUSY)strcpy(names,"Telegram; CiukiNote");
+    else {
+        host_update_status.pending=false;
+        if(!host_update_live_error)strcpy(host_update_status.identity,host_update_status.target);
+        else out->rolled_back=true;
+    }
+    return host_update_live_error;
+}
+int bootstat_update_arm(uint8_t limit,bool rollback_set,bool complete)
+{ (void)limit; (void)rollback_set;
+  if(!host_update_available)return -ENOSYS;
+  host_bootstat.update_state=BOOTSTAT_UPDATE_ARMED;if(complete)host_bootstat.update_generation++;return 0; }

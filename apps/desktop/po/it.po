@@ -3751,14 +3751,18 @@ msgid "The updated version did not start correctly, so CiukiOS returned to the p
 msgstr "La versione aggiornata non si è avviata correttamente, perciò CiukiOS è tornato alla versione precedente.%s%.90s"
 
 #: apps/desktop/update_notice.h
-#, c-format
-msgid "A signed update for this computer is ready%s (%u file). It is installed at the next restart; the previous version stays available."
-msgstr "Un aggiornamento firmato per questo computer è pronto%s (%u file). Verrà installato al prossimo riavvio; la versione precedente resta disponibile."
+msgid "The update was installed. No restart is needed."
+msgstr "L'aggiornamento è stato installato. Non è necessario riavviare."
 
 #: apps/desktop/update_notice.h
 #, c-format
-msgid "A signed update for this computer is ready%s (%u files). It is installed at the next restart; the previous version stays available."
-msgstr "Un aggiornamento firmato per questo computer è pronto%s (%u file). Verrà installato al prossimo riavvio; la versione precedente resta disponibile."
+msgid "A restart is required to finish this update%s (%u file). It is installed at the next restart; the previous version stays available."
+msgstr "È necessario riavviare per completare l'aggiornamento%s (%u file). Verrà installato al prossimo riavvio; la versione precedente resta disponibile."
+
+#: apps/desktop/update_notice.h
+#, c-format
+msgid "A restart is required to finish this update%s (%u files). It is installed at the next restart; the previous version stays available."
+msgstr "È necessario riavviare per completare l'aggiornamento%s (%u file). Verrà installato al prossimo riavvio; la versione precedente resta disponibile."
 
 #: apps/desktop/update_notice.h
 msgid "The update is installed and waits for confirmation (ciuki-update confirm). Restarting without it returns to the previous version."

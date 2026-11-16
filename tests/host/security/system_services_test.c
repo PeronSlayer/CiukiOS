@@ -1311,9 +1311,8 @@ static void h13_cost(void)
 /* ---- end sec-k08 ---- */
 /* ---- fx-census: call-99 UPDATE and the SSH lineage's panel snapshot ----
  * CIUKI_RECOVERY_UPDATE (fx-ota) stages, confirms, cancels and rolls back
- * system files: every action, STATUS included, is an administrator's or
- * SYSTEM's (ciukios-update.md section 4, sysvc_admin), refused before the
- * update agent runs and without touching the caller's record.
+ * system files: mutations require administrator or SYSTEM authority.
+ * fx-updateux permits read-only STATUS so every session sees remote progress.
  * DISPLAY_GET_CAPTURE reads the whole panel: only the SYSTEM processes of
  * the SSH service lineage (security_sshd_lineage); an administrator, a
  * Standard user, Guest and a SYSTEM process outside that lineage are refused
@@ -1333,12 +1332,13 @@ static int32_t capture_as(struct actor *a,uint32_t bytes)
 static void test_census_refusals(void)
 {
     struct actor *refused[]={&alice,&bob,&guest,&service_subject};
-    static const uint32_t actions[]={CIUKI_UPDATE_STATUS,CIUKI_UPDATE_STAGE,CIUKI_UPDATE_CONFIRM,CIUKI_UPDATE_CANCEL,CIUKI_UPDATE_ROLLBACK,99};
+    static const uint32_t actions[]={CIUKI_UPDATE_STAGE,CIUKI_UPDATE_CONFIRM,CIUKI_UPDATE_CANCEL,CIUKI_UPDATE_ROLLBACK,CIUKI_UPDATE_RETRY,99};
     struct ciuki_update_job r;
     for(unsigned i=0;i<4;i++) for(unsigned k=0;k<sizeof(actions)/sizeof(*actions);k++) {
         CHECK(update_as(refused[i],actions[k],&r)==-EPERM);
-        CHECK(!r.reason[0] && !r.state && !r.flags && !r.identity[0]);   /* nothing reported back */
+        CHECK(r.reason[0] && !r.state && !r.flags && !r.identity[0]);   /* explicit refusal, no agent side effects */
     }
+    for(unsigned i=0;i<4;i++) { int32_t status=update_as(refused[i],CIUKI_UPDATE_STATUS,&r); CHECK(status!=-EPERM && status!=-EACCES); }
     /* The administrator reaches the update agent (host stub: not available). */
     int32_t e=update_as(&admin,CIUKI_UPDATE_STATUS,&r); CHECK(e!=-EPERM && e!=-EACCES);
     r=(struct ciuki_update_job){.version=CIUKI_UPDATE_VERSION,.size=sizeof(r)-4};
@@ -1351,8 +1351,45 @@ static void test_census_refusals(void)
     uint32_t role=systemp.p->subject->role; systemp.p->subject->role=CIUKI_SECURITY_ROLE_SSHD;
     CHECK(capture_as(&systemp,sizeof(struct ciuki_display_capture))==-ENOTTY);
     systemp.p->subject->role=role;
-    puts("fx-census H16 UPDATE: every action refused to Standard users, Guest and a no-session subject (EPERM, record untouched); "
+    puts("fx-census H16 UPDATE: mutations refused to Standard users, Guest and a no-session subject; read-only STATUS allowed; "
          "DISPLAY_GET_CAPTURE refused outside the SSH service lineage, administrators and plain SYSTEM included PASS");
+}
+/* fx-updateux: production syscall adapter, mock transaction boundary (the
+ * real FAT transaction and cuts are covered by test_update_apply.c). */
+extern bool host_update_available;
+extern int host_update_live_error;
+extern unsigned host_update_reads,host_update_lives;
+extern struct update_status host_update_status;
+static void test_updateux_adapter(void)
+{
+    host_update_available=true;memset(&host_update_status,0,sizeof(host_update_status));
+    memset(host_update_status.identity,'a',64);memset(host_update_status.target,'b',64);
+    strcpy(host_update_status.version,"adapter-fixture");strcpy(host_update_status.title,"CiukiOS Update");
+    strcpy(host_update_status.components,"Applications and libraries");
+    host_update_status.pending=true;host_update_status.rollback_set=true;host_update_status.pending_files=4;
+    host_update_live_error=-EBUSY;
+    struct ciuki_update_job r;CHECK(!update_as(&admin,CIUKI_UPDATE_RETRY,&r));
+    CHECK(r.phase==CIUKI_UPDATE_PHASE_PENDING && (r.flags & CIUKI_UPDATE_FLAG_RESTART) && strstr(r.in_use,"Telegram"));
+    unsigned reads=host_update_reads,lives=host_update_lives;
+    for(unsigned i=0;i<5;i++) { CHECK(!update_as(&alice,CIUKI_UPDATE_STATUS,&r)); CHECK(r.phase==CIUKI_UPDATE_PHASE_PENDING); }
+    CHECK(host_update_reads==reads && host_update_lives==lives); /* cached observer performs no disk work */
+    CHECK(update_as(&alice,CIUKI_UPDATE_RETRY,&r)==-EPERM);
+    CHECK(!update_as(&alice,CIUKI_UPDATE_STATUS,&r) && r.phase==CIUKI_UPDATE_PHASE_PENDING);
+    update_busy=true;update_view.phase=CIUKI_UPDATE_PHASE_COPY;update_view.progress=50;
+    CHECK(!update_as(&alice,CIUKI_UPDATE_STATUS,&r) && r.phase==CIUKI_UPDATE_PHASE_COPY && r.progress==50 && (r.flags & CIUKI_UPDATE_FLAG_BUSY));
+    CHECK(update_as(&admin,CIUKI_UPDATE_RETRY,&r)==-EBUSY && host_update_lives==lives);update_busy=false;
+    /* Legacy callers cannot overwrite or receive bytes past their 640-byte record. */
+    memset(&r,0x5a,sizeof(r));r.version=1;r.size=640;r.action=CIUKI_UPDATE_STATUS;
+    CHECK(!service(&alice,CIUKI_RECOVERY_UPDATE,&r,640));CHECK(r.version==1 && r.size==640 && r.sequence==0x5a5a5a5a);
+    host_update_live_error=0;
+    CHECK(!update_as(&admin,CIUKI_UPDATE_RETRY,&r));
+    CHECK(r.phase==CIUKI_UPDATE_PHASE_DONE && (r.flags & CIUKI_UPDATE_FLAG_LIVE) && !(r.flags & CIUKI_UPDATE_FLAG_PENDING) && r.generation==1);
+    host_update_status.pending=true;host_update_live_error=-EILSEQ;
+    CHECK(update_as(&admin,CIUKI_UPDATE_RETRY,&r)==-EILSEQ && r.phase==CIUKI_UPDATE_PHASE_FAILED && r.error==-EILSEQ);
+    CHECK(strstr(r.reason,"previous version was restored"));
+    CHECK(!update_as(&alice,CIUKI_UPDATE_STATUS,&r) && r.phase==CIUKI_UPDATE_PHASE_FAILED && !(r.flags & CIUKI_UPDATE_FLAG_BUSY));
+    host_update_available=false;update_cached=false;memset(&update_view,0,sizeof(update_view));
+    puts("PASS fx-updateux syscall: cached read-only progress, named holders, retry/live/result, mutation authority, serialization, version-1 prefix");
 }
 int main(int argc,char **argv)
 {
@@ -1376,6 +1413,7 @@ int main(int argc,char **argv)
     test_fonts();
     test_k08_settings(); /* sec-k08 */
     test_census_refusals(); /* fx-census */
+    test_updateux_adapter();
 #ifdef CIUKI_POLICY_COVERAGE
     h13_native(); h13_cost(); /* sec-k08: H13 native frontend and bounded cost */
 #endif
