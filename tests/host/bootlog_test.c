@@ -38,7 +38,7 @@ void bootlog_host_yield(void)
     batch_yields++;
 }
 static uint32_t published_size;
-static int fail_seek, fail_write, fail_truncate,fail_commit;
+static int fail_seek, fail_write, fail_truncate,fail_commit,commit_result;
 static bool short_write;
 static void (*device_write)(const char *,unsigned);
 static void (*commit_hook)(void);
@@ -98,7 +98,7 @@ int vfs_log_publish(struct vfs_table *t, int h, bool finish)
     (void)t; (void)finish; storage_call(); CHECK(h == 1);
     publications++; published_size = disk_size; return fail_commit ? -FS_EIO : 0;
 }
-int vfs_commit(struct vfs_table *t, int h) { (void)t; storage_call(); CHECK(h == 1); commits++;if (commit_hook) commit_hook();return fail_commit ? -FS_EIO : 0; }
+int vfs_commit(struct vfs_table *t, int h) { (void)t; storage_call(); CHECK(h == 1); commits++;if (commit_hook) commit_hook();return fail_commit ? -FS_EIO : commit_result; }
 int vfs_close(struct vfs_table *t, int h) { (void)t; storage_call(); CHECK(h == 1); return 0; }
 static struct bootlog_stats snapshot(void) { struct bootlog_stats s; bootlog_snapshot(&s); return s; }
 static void drain(void)
@@ -115,7 +115,7 @@ static void reset_model(void)
     bootlog_reset(); old_length=0; memset(&fs, 0, sizeof(fs)); memset(&volume, 0, sizeof(volume));
     fs.volumes[2] = &volume;
     calls = turns = commits = truncations = disk_position = publications = model_now = 0;
-    fail_seek = fail_write = fail_truncate = fail_commit = 0; short_write = false;
+    fail_seek = fail_write = fail_truncate = fail_commit = commit_result = 0; short_write = false;
     sync_waiting=storage_turn=service_sync=produce_during_sync=false;device_write=NULL;commit_hook=NULL;
 }
 /* fx-ota netlog: every captured record is offered to the LAN stream, with
@@ -898,4 +898,18 @@ static void shutdown_drain_owner(void)
     CHECK(!bootlog_shutdown() && !shutdown_pauses && !snapshot().active && !memcmp(disk,line,sizeof(line)-1));
     puts("bootlog: shutdown waits for the storage task's drain turn (39 ms T23 case), bounded refusal changes nothing, retry seals the log PASS");
 }
-int main(void) { checkpoint_notifications();netlog_feed(); self_barrier_pressure();report_snapshot();statistic_budget(); stalled_metadata();bounded_pause();class_pressure();turn_budget();commit_race();pressure_watermarks();throughput(4000000);throughput(300000);recovered_prefix(); retention(); errors(); shutdown_drain_owner(); synchronous_records();sync_bounds();overlapping_watermarks();nonblocking_records();batching_and_cadence();runtime_summaries(); return 0; }
+static void terminal_shutdown_errors(void)
+{
+    const int errors[]={-FS_EBUSY,-VFS_ETIMEOUT,-VFS_ECANCELLED};
+    for (unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++) {
+        reset_model(); CHECK(!bootlog_activate(&fs,true,1));
+        bootlog_capture("last record\n",12); commit_result=errors[i];
+        int expected=errors[i]==-FS_EBUSY ? -FS_EIO : errors[i];
+        CHECK(bootlog_shutdown()==expected);
+        CHECK(snapshot().error==errors[i] && !snapshot().active && !attached && handle<0 && !draining);
+        CHECK(bootlog_shutdown()==expected); /* retired error never becomes owner busy */
+    }
+    reset_model();
+    puts("PASS shutdown terminal errors: VFS busy, timeout and cancellation retire the sink, preserve the original error, never impersonate a live owner");
+}
+int main(void) { checkpoint_notifications();netlog_feed(); self_barrier_pressure();report_snapshot();statistic_budget(); stalled_metadata();bounded_pause();class_pressure();turn_budget();commit_race();pressure_watermarks();throughput(4000000);throughput(300000);recovered_prefix(); retention(); errors(); shutdown_drain_owner(); terminal_shutdown_errors(); synchronous_records();sync_bounds();overlapping_watermarks();nonblocking_records();batching_and_cadence();runtime_summaries(); return 0; }

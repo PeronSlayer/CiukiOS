@@ -91,6 +91,8 @@ int bootlog_sync(bool (*cancel)(void *), void (*pause)(void *), void *);
  * -EAGAIN while durability is unconfirmed (also when no sink is active).
  * A pending request still receives an eventual storage-task commit. */
 int bootlog_try_sync(void);
+/* EBUSY: sink still owned, no shutdown change. Other errors: sink retired;
+ * the original diagnostic error remains available through snapshot. */
 int bootlog_shutdown(void);
 void bootlog_snapshot(struct bootlog_stats *);
 /* Read-only report snapshot. At most 4096 pending bytes, oldest first; no

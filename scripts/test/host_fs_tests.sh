@@ -32,6 +32,15 @@ build/host/fs/test_storage build/host/fs/storage-work.img build/host/fs/fat12.im
 fsck.fat -n build/host/fs/storage-work.img
 rm build/host/fs/storage-work.img
 }
+group_shutdown_layout() {
+    python3 -B tests/host/test_shutdown_layout.py
+}
+if [[ ${1:-} == --shutdown-layout ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group shutdown-layout group_shutdown_layout
+    host_summary filesystem-shutdown-layout
+    exit
+fi
 if [[ ${1:-} == --storage ]]; then
     ((missing == 0)) || exit 1
     python3 tests/host/fs/fixtures.py

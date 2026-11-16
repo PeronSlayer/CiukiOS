@@ -2234,6 +2234,9 @@ static int shutdown_volumes(struct storage *s)
     if (s==&system_storage) last_holder_valid=false;
     s->stopped = true;
     s->writer_quiescing=false;
+    uint32_t log_dirty=__atomic_load_n(&s->shutdown_log_dirty,__ATOMIC_ACQUIRE);
+    for (unsigned d=0;d<26;d++) if ((log_dirty&vfs_drive_mask(d)) && s->vfs.volumes[d] &&
+        s->vfs.volumes[d]->writable_session) s->vfs.volumes[d]->dirty_preserved=true;
     int result = s->writer_error;
     /* Preflight all volumes before setting ANY clean flag. */
     for (unsigned d = 0; d < 26; d++) {
@@ -2487,6 +2490,16 @@ int storage_sync_until(struct storage *s, const struct vfs_request *request)
     return result;
 }
 
+/* A failed diagnostic is not a veto on the power request. Retain the
+ * in-use FAT indication even when the remaining data barriers succeed;
+ * ENOENT is not a hardware I/O error and must not forge that separate bit. */
+static void shutdown_log_failure(struct storage *s, const char *stage, int error, uint32_t drives)
+{
+    /* Do not add an unbounded namespace wait to an advisory error path.
+     * shutdown_volumes applies this under its existing bounded reservation. */
+    __atomic_fetch_or(&s->shutdown_log_dirty,drives,__ATOMIC_RELEASE);
+    klog("[storage] shutdown log_error stage=%s result=%d action=continue dirty=retained",stage,error);
+}
 /* G29d at shutdown: the starts still queued for CIUKIST.LOG are written
  * (best effort, advisory). It never waits for a flush in progress: that
  * flush holds the log open, or is about to open it, and may be stalled in a
@@ -2496,6 +2509,7 @@ int storage_startup_log_shutdown(struct storage *s)
 {
     if (!s || !s->ready || s->stopped) return 0;
     int e=vfs_startup_flush(&s->vfs,false);
+    if (e<0 && e!=-FS_EBUSY) shutdown_log_failure(s,"startup-log",e,VFS_ALL_DRIVES);
     return e==-FS_EBUSY ? e : 0;
 }
 int storage_sync_within(uint32_t budget_ms)
@@ -2510,7 +2524,8 @@ int storage_sync(void)
     static const char marker[]="[storage] shutdown requested\n";
     if (blackbox_capture) blackbox_capture(marker,sizeof(marker)-1);
     int e=blackbox_checkpoint ? blackbox_checkpoint() : 0;
-    if (e) { klog("[storage] shutdown refused stage=blackbox result=%d",e); return e; }
+    if (e==-FS_EBUSY) { klog("[storage] shutdown refused stage=blackbox result=%d",e); return e; }
+    if (e) shutdown_log_failure(&system_storage,"blackbox",e,vfs_drive_mask(2));
     e=storage_startup_log_shutdown(&system_storage);
     if (e) { holder_begin(&system_storage,"startup-log",2); klog("[storage] shutdown refused stage=startup-log result=%d",e); return e; }
     /* T23 c42f556e: the log's last writes wait for C: at most
@@ -2522,25 +2537,27 @@ int storage_sync(void)
         struct fs_request_scope scope; fs_request_enter(&scope,&request);
         e = bootlog_shutdown();
         fs_request_leave(&scope);
-        if (e==-VFS_ETIMEOUT || e==-VFS_ECANCELLED) e=-FS_EBUSY;
     }
     /* fx-5: EBUSY is a refusal before any change (bootlog_shutdown waited
      * for the drain owner first): the writer, cache and mounts continue and
      * call 73 may retry. Latching `stopped` here ended the storage writer
-     * after the first, refused, T23 power-off (image 9a60215f). A real log
-     * failure still stops storage without a clean mark. */
-    if (e) {
+     * after the first, refused, T23 power-off (image 9a60215f). Once the
+     * log owner has retired, an error is advisory: commit/detach still run. */
+    if (e==-FS_EBUSY) {
         holder_begin(&system_storage,"bootlog",2);
         klog("[storage] shutdown refused stage=bootlog result=%d",e);
-        if (e != -FS_EBUSY) system_storage.stopped = true;
         return e;
     }
+    if (e) shutdown_log_failure(&system_storage,"bootlog",e,vfs_drive_mask(2));
     e=storage_shutdown(&system_storage);
     if (e) klog("[storage] shutdown refused stage=volumes result=%d",e);
     if (!e) {
         static const char complete[]="[storage] shutdown complete\n";
         if (blackbox_capture) blackbox_capture(complete,sizeof(complete)-1);
-        if (blackbox_checkpoint) e=blackbox_checkpoint();
+        if (blackbox_checkpoint) {
+            int log_error=blackbox_checkpoint();
+            if (log_error) klog("[storage] shutdown log_error stage=blackbox-final result=%d action=continue",log_error);
+        }
     }
     return e;
 }
@@ -2736,8 +2753,8 @@ void storage_init(void)
         .disk = 0, .partition = 1, .readonly = true, .reason = "loader_fingerprints_absent" });
     if (s->setup_mode) storage_setup_records(devices);
     if (policy.optical_poller) optical_start_service(s);
-    if (system_settings_load) system_settings_load(&s->vfs);
-    storage_boot_services_start(s,policy.bootlog,policy.pagefile);
+    /* core/init.c starts named-file services after migration and view binding.
+     * Leave both pending flags clear while the writer runs before that point. */
     if (policy.writer) {
         if (timer) task_start(timer);
         else klog("[storage] writeback unavailable; volumes read-only error=%d", s->writer_error);

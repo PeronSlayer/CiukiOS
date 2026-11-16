@@ -233,6 +233,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/blackbox_test.c" -o "$out/blackbox_test"
 "$out/blackbox_test"
 "$out/bootlog_test"
+nice -n 19 python3 -B "$root/tests/host/test_shutdown_layout.py"
 # fx-ota netlog: queue, settings, RFC 5424/5426 format, frames, panic path,
 # and the development-PC receiver (its real-stack case: tests/host/lwip/run.py).
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
