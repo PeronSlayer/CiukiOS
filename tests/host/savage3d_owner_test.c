@@ -124,6 +124,12 @@ static uint32_t regs30[0x80000/4];
 static unsigned slow_logs3, slow_results3;
 static bool slow_dump_closed3=true;
 static unsigned diagnostics30, minimum_pixels30, layouts30, minimum_states30, minimum_vertices30;
+void klog_periodic(const char *fmt,...)
+{
+    char line[256];va_list args;va_start(args,fmt);
+    int n=kvsnprintf(line,sizeof(line),fmt,args);va_end(args);
+    assert(n>0 && n<(int)sizeof(line));
+}
 static bool diagnostic_expired;
 static unsigned diagnostic_read_checks;
 static unsigned sweep_lines3,sweep_states3,sweep_pixels3,sweep_summaries3;

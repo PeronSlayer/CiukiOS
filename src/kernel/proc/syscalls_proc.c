@@ -135,10 +135,12 @@ static const struct { const char *start, *end, *fixup; } copy_fixups[] = {
     { copy_user_fault_start, copy_user_fault_end, copy_user_fixup }
 };
 
+#include "../core/lease_perf.h"
 void proc_trap_dispatch(struct trap_frame *tf)
 {
     if (tf->vector == 14) {
         struct process *p = proc_current();
+        if (p && lease_perf_fault) lease_perf_fault(p->pid);
         if (p && p->launch.active && !p->launch.finished && proc_launch_enabled()) p->launch.page_faults++;
     }
     /* The complete frame has already been saved by isr_common. Match only a

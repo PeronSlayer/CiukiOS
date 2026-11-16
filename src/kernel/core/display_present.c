@@ -11,6 +11,7 @@
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
 #include "../vm/vga_presenter.h"
+#include "lease_perf.h"
 extern bool w32_service_desktop_client(struct process *, uint32_t);
 extern bool channel_connected(const struct process *, const struct process *);
 /* f7-14: a Win32 client holds a desktop service link; a native client holds
@@ -217,6 +218,7 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     }
     if (active) { restore_attempts=0; restore_pending=true; }
     active=false; transfer=true; /* invalid before a parked pin/copy can resume */
+    if (lease_perf_end) lease_perf_end(token);
     bool fallback=restore_attempts>=3;
     if (restore_attempts<3) restore_attempts++;
     uint32_t pid=desktop_pid, key=token;
@@ -322,6 +324,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
             gamma.red[i]=gamma.green[i]=gamma.blue[i]=(uint16_t)(i*257);
         }
         active=true;
+        if (lease_perf_begin) lease_perf_begin(holder,desktop_pid,token,fb_generation);
         a->token=token; a->generation=fb_generation; a->scale=scale;
     }
     transfer=false;

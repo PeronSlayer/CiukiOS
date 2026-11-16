@@ -680,6 +680,7 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
     const bool untimed = final_observation(budget);
     const uint32_t bound = wait_bound_us(budget);
     const unsigned polls = wait_bound_polls(budget);
+    bool waited=false;
     for (unsigned i = 0; i < polls; i++) {
         bool final = false;
         if (i) {
@@ -695,19 +696,27 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
             stream_yield_slice(s, budget, now, &yielded);
         }
         /* Busy reads keep the completion wait's pacing. */
-        if ((i || fifo_busy) && s->io.delay_us(s->io.ctx, POLL_US)) { s->reason = "delay_failed"; return -EIO; }
-        if (!budget_read(s,budget)) return -EIO;
+        if ((i || fifo_busy) && s->io.delay_us(s->io.ctx, POLL_US)) { s->reason = "delay_failed"; goto failed; }
+        if (!budget_read(s,budget)) goto failed;
         uint32_t status = s->io.read32(s->io.ctx, s->status_reg);
         s->last_raw = status;
-        if (status == UINT32_MAX) { s->reason = "dead_mmio"; return -EIO; }
+        if (status == UINT32_MAX) { s->reason = "dead_mmio"; goto failed; }
         uint32_t used = status & s->fifo_mask;
+        s->fifo_used_last=used; s->fifo_used_sum+=used; s->fifo_samples++;
+        if (used>s->fifo_used_max) s->fifo_used_max=used;
         fifo_busy = used != 0;
         fifo_free = used < BCI_FIFO_WORDS ? BCI_FIFO_WORDS - used : 0;
-        if (fifo_free >= need) return 0;
+        if (fifo_free >= need) {
+            if (waited) s->fifo_wait_us+=s->io.now_us(s->io.ctx)-start;
+            return 0;
+        }
         s->fifo_waits++;
+        waited=true;
         if (final) break;
     }
     s->reason = "fifo_timeout";
+failed:
+    if (waited) s->fifo_wait_us+=s->io.now_us(s->io.ctx)-start;
     return -EIO;
 }
 /* Chunked BCI writes, each chunk from the window start like every packet
@@ -1004,6 +1013,7 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
     unsigned slot=(s->drm_head+s->drm_count)%SAVAGE_DRM_RING;
     s->drm_ring[slot].tag=tag; s->drm_ring[slot].ticket=++s->drm_tail;
     s->drm_ring[slot].deadline=deadline; s->drm_count++;
+    if (s->drm_count>s->drm_high_water) s->drm_high_water=s->drm_count;
     s->stream.stage="queued"; *done=at; return 0;
 }
 /* One window for the whole list: a list that does not fit is refused with

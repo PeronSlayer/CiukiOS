@@ -262,7 +262,8 @@ static int fd_call(struct file_operation *op, const struct trap_frame *tf)
         if (!err) { op->buffer = fs_page_alloc(); if (!op->buffer) err = -ENOMEM; }
     }
     if (err) return err;
-    vfs_lock(d->node->space->vfs,(d->node->volume || d->node->ro) ? vfs_drive_mask(d->node->drive) : 0);
+    bool memory_seek=tf->eax==CIUKI_SYS_LSEEK64 && d->node->volume && !d->node->ro;
+    vfs_lock(d->node->space->vfs,!memory_seek && (d->node->volume || d->node->ro) ? vfs_drive_mask(d->node->drive) : 0);
     if (tf->eax != CIUKI_SYS_LSEEK64 && caught()) err = -EINTR;
     if (!err) switch (tf->eax) {
     case CIUKI_SYS_LSEEK64: {

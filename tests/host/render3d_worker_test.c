@@ -11,9 +11,13 @@
 #define CIUKI_CPU_H
 static uint32_t irq_save(void) { return 0; }
 static void irq_restore(uint32_t f) { (void)f; }
+#ifdef CIUKI_RENDER3D_CORE_SOURCE
+#include CIUKI_RENDER3D_CORE_SOURCE
+#else
 #include "../../src/kernel/core/render3d_transport.c"
+#endif
 volatile uint64_t g_ticks;
-static unsigned allocations, dispatches, sleep_count;
+static unsigned allocations, allocation_calls, dispatches, sleep_count;
 static uint32_t physical_bytes, physical_peak;
 static struct { void *p; uint32_t bytes; } blocks[9000];
 static bool stop_worker, fail_alloc, fail_read, fail_write;
@@ -32,7 +36,7 @@ void *desktop_buffer_alloc(uint32_t n,enum mm_owner owner) {
     if (p) {
         unsigned i=0; while (i<9000 && blocks[i].p) i++; assert(i<9000);
         blocks[i].p=p; blocks[i].bytes=bytes;
-        allocations++; physical_bytes+=bytes;
+        allocations++; allocation_calls++; physical_bytes+=bytes;
         if (physical_bytes>physical_peak) physical_peak=physical_bytes;
     }
     return p;
@@ -61,6 +65,15 @@ int ua_write(const struct uaddr *u,uint32_t address,const void *data,uint32_t n)
     memcpy(user_memory,data,n);return 0;
 }
 void task_sleep_ms(uint32_t ms) { g_ticks+=ms;sleep_count++;if (!stop_worker) { dispatches++;w32_render3d_poll(); } }
+uint64_t deadline_after_ms(uint32_t ms) { return g_ticks+ms; }
+bool kwait_wait_until(struct kwait *q,kwait_cond_fn cond,void *arg,uint64_t deadline)
+{
+    (void)q;
+    if (!cond(arg) && !stop_worker) { dispatches++;w32_render3d_poll(); }
+    if (!cond(arg)) g_ticks=deadline;
+    return cond(arg);
+}
+void kwait_wake_all(struct kwait *q) { (void)q; }
 int render3d_native_init(struct render3d_service *s,const struct render3d_host *h) {
     render3d_init(s,h,device.generation,0,0,(struct render3d_extent){0});return 0;
 }
@@ -304,7 +317,7 @@ done:
         puts("PASS unleased DRM: metadata query without qualification grants no caps; OPEN refused before preparation/allocation/worker wake");
     }
     assert(!render3d_close(service));rfree(0,service);service=0;
-    assert(!allocations && !physical_bytes && !resident_bytes && !thread.cleanup && !thread.operation);
+    assert(allocation_calls && !allocations && !physical_bytes && !resident_bytes && !thread.cleanup && !thread.operation);
     puts("PASS production worker: copied caps/software gate, output fault, bounded stalled queue, allocation refusal, mode generation, process death, zero allocations");
     return 0;
 }

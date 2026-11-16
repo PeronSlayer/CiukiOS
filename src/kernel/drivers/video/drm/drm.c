@@ -21,6 +21,9 @@ int drm_close_service(struct render3d_service *s) {
 bool drm_client_owned(const struct render3d_service *s,uint32_t pid) {
     const struct drm_client *c=s->drm; return c && c->pid==pid;
 }
+uint32_t drm_client_pid(const struct render3d_service *s) {
+    const struct drm_client *c=s->drm; return c ? c->pid : 0;
+}
 int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
                  void *data,uint32_t bytes,const struct fb_device *fb,bool lease_verified) {
     /* QUERY is metadata only. The nominated owner's QUERY branch plans a

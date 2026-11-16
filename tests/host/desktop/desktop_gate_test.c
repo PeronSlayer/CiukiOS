@@ -91,9 +91,6 @@ int mixer_preferences_restore(int fd, int (*apply)(int, unsigned, void *, size_t
 #undef mmap
 /* f2-33: only the Task Manager scenario lists processes; not exercised here. */
 int ciuki_proc_list(void *buffer, uint32_t bytes) { (void)buffer; (void)bytes; errno = ENOSYS; return -1; }
-/* Like app_replay, this gate has no FAT metadata service. */
-int ciuki_file_info_get(const char *path, struct ciuki_file_info *out)
-{ (void)path; (void)out; errno=ENOSYS; return -1; }
 /* Gate/replay hosts leave audio hooks unset; the worker has its own host harness. */
 void desk_sound_init(struct desktop *d) { (void)d; }
 void desk_sound_results(struct desktop *d) { (void)d; }
@@ -589,9 +586,16 @@ static void idle_policy_test(void)
     d->damage.count=d->move_damage.count=d->present_damage.count=d->cursor_dirty=1;
     d->pointer_next=now-1;d->animation.active=1;d->animation.started=now-50000000ull;
     d->pointer_trail_count=1;d->pointer_trail[0].until=now-1;
+    d->shell_caret_next=d->sh.rename_click_ns=d->sh.hover_since=now-1;
+    d->sh.hover_target=1;c->notice_flash_ns=now-1;
+    d->sh.notify.visible_count=1;
+    d->sh.notify.visible[0].shown=now-1; /* covered notification animation */
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
     assert(desktop_pause_ns(d,now,0,now+8000000ull)==8000000ull);
     assert(!desktop_pause_ns(d,now,1,UINT64_MAX));
+    d->shell_caret_next=d->sh.rename_click_ns=d->sh.hover_since=0;
+    d->sh.hover_target=0;c->notice_flash_ns=0;
+    d->sh.notify.visible_count=0;
     d->v3_lease_state=0;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)<=DESK_FRAME_NS);
     d->damage.count=d->move_damage.count=d->present_damage.count=d->cursor_dirty=0;

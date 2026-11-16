@@ -126,7 +126,11 @@ static void assertions(void)
     desk_damage_add(&d.damage,(struct desk_box){0,0,20,20},d.width,d.height);
     unsigned damage=d.damage.count;
     uint64_t presents=d.presents;
+    uint64_t network_poll=d.sh.network_poll_ns;
+    int reload=d.sh.want_reload;
     for (unsigned frame=0;frame<120;frame++) {
+        desk_shell_tick(&d);
+        assert(d.sh.network_poll_ns==network_poll && d.sh.want_reload==reload);
         fake_presents=0;
         assert(!desk_redraw(&d) && !fake_presents && d.presents==presents && d.damage.count==damage && d.cursor_dirty);
         assert(!memcmp(lfb,d.pixels,(size_t)d.width*d.height*4));

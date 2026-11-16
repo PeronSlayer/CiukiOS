@@ -13,8 +13,12 @@ struct wire_job {
     void *data;
     bool queued, done, cancelled;
     int error;
+    uint32_t capacity;
 };
 static struct wire_job *pending, *staging;
+static struct wire_job *idle_job; /* one charged arena, only for a live DRM lease */
+/* Static queue outlives a killed caller's stack waiter and cleanup hook. */
+static struct kwait job_completions;
 static struct render3d_service *service;
 static bool polling;
 static struct ciuki_r3d_caps caps_snapshot;
@@ -54,13 +58,37 @@ static uint64_t now(void *ctx) { (void)ctx; return g_ticks*1000; }
 /* Only on a passing presenter conflict while synchronizing a GPU-resident
  * attachment (render3d.c); the worker holds no lock across it. */
 static void pause_ms(void *ctx) { (void)ctx; task_sleep_ms(1); }
+static bool job_done(void *arg) { return ((struct wire_job *)arg)->done; }
+extern bool display_present_drm_live(uint32_t,uint32_t,uint32_t);
 static void drop(struct wire_job *j)
 {
     uint32_t flags=irq_save();
-    bool last=!--j->refs; irq_restore(flags);
-    if (!last) return;
+    bool last=!--j->refs;
+    if (!last) { irq_restore(flags); return; }
+    if (!idle_job && j->done && !j->error && j->args.action==CIUKI_R3D_DRM &&
+        j->capacity<=327680 && service && service->admission && !service->quarantined &&
+        drm_client_owned(service,j->process)) {
+        idle_job=j; irq_restore(flags); return;
+    }
+    irq_restore(flags);
     rfree(0,j->data);
     rfree(0,j);
+}
+static void idle_trim(void)
+{
+    /* Lease validation can sleep. Detach first so a preempting caller cannot
+     * borrow/free this object while the worker validates it. */
+    uint32_t flags=irq_save();
+    struct wire_job *j=idle_job; idle_job=0;
+    irq_restore(flags);
+    if (!j) return;
+    bool keep=service && service->admission && !service->quarantined &&
+        drm_client_owned(service,j->process) &&
+        display_present_drm_live(j->process,j->args.token,j->args.generation);
+    flags=irq_save();
+    if (keep && !idle_job) { idle_job=j; j=0; }
+    irq_restore(flags);
+    if (j) { rfree(0,j->data); rfree(0,j); }
 }
 static void cleanup(void *arg)
 {
@@ -182,6 +210,7 @@ void w32_render3d_poll(void)
     if (selftest_requested && !selftest_done) selftest_draw();
     if (service) {
         if(service->drm) drm_reap(service,display_present_drm_live);
+        idle_trim();
         for (unsigned i=0;i<R3D_CONTEXTS;i++) {
             struct render3d_context *c=&service->contexts[i];
             struct process *p=c->live ? proc_find(c->process) : 0;
@@ -210,7 +239,9 @@ void w32_render3d_poll(void)
         }
         p=proc_find(j->process);
         if (service && (j->cancelled || !p || p->state!=PROC_LIVE)) render3d_process_exit(service,j->process);
-        flags=irq_save(); j->error=e; j->done=true; irq_restore(flags); drop(j);
+        flags=irq_save(); j->error=e; j->done=true; irq_restore(flags);
+        kwait_wake_all(&job_completions);
+        drop(j);
     }
     uint32_t saved=irq_save();
     if (service) render3d_wire_caps(service,&caps_snapshot);
@@ -251,9 +282,24 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
         }
     }
     if (display_worker_start()) { a->error=ENOMEM; return 0; }
-    struct wire_job *j=ralloc(0,sizeof(*j));
+    struct wire_job *j=0;
+    uint32_t take_flags=irq_save();
+    if (a->action==CIUKI_R3D_DRM && idle_job && idle_job->process==t->process->pid &&
+        idle_job->args.token==a->token && idle_job->args.generation==a->generation) {
+        j=idle_job; idle_job=0;
+    }
+    irq_restore(take_flags);
+    if (!j) {
+        j=ralloc(0,sizeof(*j));
+        if (j) memset(j,0,sizeof(*j));
+    }
     if (!j) { a->error=ENOMEM; return 0; }
-    memset(j,0,sizeof(*j)); j->args=*a; j->process=t->process->pid; j->refs=1;
+    /* A retained arena has no outstanding caller/worker references. Every
+     * byte read by this job is overwritten below; output is zeroed again. */
+    void *arena=j->data; uint32_t capacity=j->capacity;
+    if (!capacity) arena=0;
+    memset(j,0,sizeof(*j)); j->data=arena; j->capacity=capacity;
+    j->args=*a; j->process=t->process->pid; j->refs=1;
     t->cleanup=cleanup; t->operation=j;
     bool output=a->action==CIUKI_R3D_QUERY || a->action==CIUKI_R3D_READ ||
         (a->action==CIUKI_R3D_DRM && (a->kind==CIUKI_DRM_QUERY || a->kind==CIUKI_DRM_OPEN || a->kind==CIUKI_DRM_READ));
@@ -262,22 +308,23 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
     if (!e) staging=j;
     irq_restore(flags);
     if (!e && a->bytes) {
-        j->data=ralloc(0,a->bytes);
-        if (!j->data) e=-ENOMEM;
-        else if (output || a->action==CIUKI_R3D_PRESENT) memset(j->data,0,a->bytes);
-        else e=ua_read(t->process->memory,j->data,a->address,a->bytes);
+        if (a->bytes>j->capacity) {
+            void *larger=ralloc(0,a->bytes);
+            if (!larger) e=-ENOMEM;
+            else { rfree(0,j->data); j->data=larger; j->capacity=a->bytes; }
+        }
+        if (!e && (output || a->action==CIUKI_R3D_PRESENT)) memset(j->data,0,a->bytes);
+        else if (!e) e=ua_read(t->process->memory,j->data,a->address,a->bytes);
     }
     flags=irq_save();
     if (!e && pending) e=-EAGAIN;
     if (!e) { j->refs++; j->queued=true; pending=j; }
     irq_restore(flags);
     if (!e) display_worker_wake();
-    uint64_t start=g_ticks;
-    for (unsigned i=0;!e && !j->done && i<4096;i++) {
-        if (g_ticks-start>=2000) { e=-ETIMEDOUT; break; }
-        task_sleep_ms(1);
-    }
-    if (!e && !j->done) e=-ETIMEDOUT;
+    /* The predicate is tested with IRQs excluded by kwait: a completion
+     * between publication and sleep cannot be lost. The caller's reference
+     * keeps the copied payload alive until wait unlink. */
+    if (!e && !kwait_wait_until(&job_completions,job_done,j,deadline_after_ms(2000))) e=-ETIMEDOUT;
     if (!e) e=j->error;
     if (!e && output) e=ua_write(t->process->memory,a->address,j->data,a->bytes);
     if (!e) { *a=j->args; a->result=1; }
