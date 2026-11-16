@@ -43,8 +43,9 @@ list allocated one byte short (B1), the mode-information copy one byte past a
 
 `tests/host/v86_test.c` did not link on the base tree (`storage_probe_readonly`
 and `storage_boot_services_start`, used by `init.c` since b50911069); two
-stubs were added. The three failures called "no file of this lane" were not
-re-run on an unmodified tree; the files they name are untouched here.
+stubs were added. The three failures called "no file of this lane" also
+occur on the fork point: commit 606e38ee3 exported with `git archive` and the
+three tests run there stop at the same lines.
 
 Not run: `tests/host/test_runner*`, `test_dos_calibrate`, `test_acceptance`
 (runner lock), `tests/host/irq_work_replay.py` (its source list was updated).

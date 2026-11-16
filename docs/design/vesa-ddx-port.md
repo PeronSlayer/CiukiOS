@@ -137,13 +137,28 @@ driver owns no device, lease or mapping.
 - DPMS issues the set request only; an unsupported BIOS answers
   `-EOPNOTSUPP`, a refused state `-EIO`.
 
-## Not wired, and why
+## Windowed (banked) frame buffers: state and plan
 
-A windowed (banked) frame buffer works in the driver and in the host model,
-but nothing in the system reaches it: the loader exports only linear modes
-and fbdev maps a linear frame buffer. The hardware baseline requires VBE 2.0.
-Supporting a banked-only adapter needs a loader and fbdev change (a shadow
-frame buffer as the desktop surface) and an owner decision.
+Lead decision 2026-11-16 15:50: adapters without a linear frame buffer
+(Trident, Cirrus, early S3) are to work end to end. The driver side exists
+and is tested: a windowed screen uses ShadowFB, `VESAWindowWindowed` and
+`VESABankSwitch` (`vesa_ddx_shadow_write`, host model with windows A and B).
+The system side is not written. The points below were read in the code on
+2026-11-16; none is implemented.
+
+| Layer | Today | Needed |
+| --- | --- | --- |
+| Loader `src/boot/ciukldr/video.inc` | `mode_validate` requires attribute bits 91h (linear) and `display_mode_copy` exports `linear=1` only; `video_select` sets the mode with D14 and reads the base at offset 40 | Accept a packed mode with attribute bits 11h and window A at A000h when no linear mode validates; export it with `linear=0`; set it without D14; draw the splash through 4F05h windows; pass the window geometry (granularity, size, window B) in the boot information (a new boot-info version) |
+| Boot information `ciuki/boot_info.h` | `fb_phys`, `fb_pitch`, `fb_width`, one layout | A windowed marker and the window record; `tests/host/test_loader_model.py` and the x86emu loader test cover the selection |
+| fbdev `src/kernel/drivers/fbdev.c` | `fbdev_mode_decode` requires 91h and a base of 1 MiB or more; `fbdev_change_commit` claims and maps the physical extent; `device.mapped` is the scanout | A shadow in RAM as `device.mapped` for a windowed mode (no MMIO lease), with dirty rows flushed through the driver; `fbdev_mode_decode` accepts the windowed layout |
+| Flush | none | After each presenter operation, console line and `display_frame_complete`, copy the dirty rows with `vesa_ddx_shadow_write` inside a firmware-video transaction (`biosvm.c`: leases, aperture, one 4F05h per granularity step). Software drawing only: no family driver is bound on such an adapter |
+| Desktop grant `src/kernel/proc/grants.c`, console `src/kernel/core/console.c` | The desktop and the console write the mapped scanout | They write the shadow; the flush above presents it. The console's panic path cannot enter the BIOS VM and stays invisible on a windowed adapter until the next flush |
+| DOS full screen `display.c` `fullscreen_map` | Requires 91h and the desktop's physical aperture | Windowed DOS VBE modes keep their window presentation, or flush through the driver the same way |
+
+Order: boot information and loader model first (host-testable with the
+loader model and x86emu), then fbdev shadow and flush with a host model of
+the window, then the grant and console paths, then QEMU with a VGA device
+whose BIOS offers windowed modes only.
 
 ## Verification
 
