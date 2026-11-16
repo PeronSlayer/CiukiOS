@@ -129,6 +129,33 @@ Read-only fields and action buttons have no invented stored key. Aliases
 
 ## Mapping and implementation decision
 
+### Home visual review (fx-cpia2, 2026-11-16)
+
+The [Microsoft Control Panel UX reference](https://learn.microsoft.com/en-us/windows/win32/shell/user-experience-guidelines)
+uses home tasks as navigation to existing settings. The Windows 7
+[Links guidelines](https://learn.microsoft.com/en-us/windows/win32/uxguide/ctrl-links)
+describe text links as lightweight navigation, with link colour and hover
+underlining. Apply that presentation to the two existing category tasks:
+left-aligned text with a small Tango `go-next` icon in a translated Tasks
+group, with keyboard focus and Enter/Space activation. Reuse the theme's
+selection colour for readable navigation text (the tan accent is intended
+for control marks); use the scheme's focus ring or dotted rectangle.
+Keep their existing destinations and persistence semantics.
+
+The [XP/Vista/7 category table](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/legacy/cc144183(v=vs.85))
+supports the existing responsibilities; this polish changes no category.
+Inspection found hard-coded single-column tiles and insufficient trailing
+space in the category tree. Measure tree names with a 54 px allowance for
+indent, icon and margins; constrain selection rectangles to the tree body.
+Tile columns are chosen from the longest translated name or description,
+reserving the scrollbar, so a wide pane uses multiple columns without
+truncating captions. Narrow panes retain one column.
+
+Use distinct existing [Tango 0.8.90](https://tango.freedesktop.org/releases/)
+subjects for every applet: Visual Effects uses `applications-graphics` and
+Desktop Web uses `user-desktop`. Themes retains `preferences-desktop-theme`;
+only System uses the exact approved Ciuki portrait. No asset is redrawn.
+
 | Old location | New location | Reason / storage |
 | --- | --- | --- |
 | Appearance > Display > Themes | Appearance and Personalization > Desktop Themes | One complete-theme topic; same Display transaction and theme keys |

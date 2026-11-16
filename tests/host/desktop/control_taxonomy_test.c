@@ -43,6 +43,13 @@ int main(void)
     app.host=(struct cp_host){.load=load,.save=save,.display=display,.open_applet=launch};
     du_init(&ui,pixels,CP_WIDTH,CP_HEIGHT);ui.focused_window=1;assert(!cp_attach(&app,&ui,CP_HOME));
     unsigned seen[CP_PAGES]={0};
+    /* Every applet has its own subject, including results spanning categories. */
+    for(unsigned k=0;k<CP_APPLETS;k++) for(unsigned j=0;j<k;j++) {
+        assert(strcmp(cp_applets[k].icon,cp_applets[j].icon));
+        const uint32_t *left=du_icon_argb(du_icon_name(cp_applets[k].icon),32);
+        const uint32_t *right=du_icon_argb(du_icon_name(cp_applets[j].icon),32);
+        assert(left && right && memcmp(left,right,32*32*sizeof(*left)));
+    }
     for(int category=0;category<CP_CATEGORIES;category++) {
         post(DU_EV_SELECT,CP_CATEGORY,category);
         struct du_widget *list=applet_list();assert(list->view==DU_TILES && list->count);
@@ -105,6 +112,25 @@ int main(void)
     assert(app.page==CP_UNINSTALL && app.setup_tab==1);
     cp_open(&app,CP_HOME);post(DU_EV_SELECT,CP_CATEGORY,CP_CAT_ACCESS);post(DU_EV_ACTIVATE,CP_HOME_TASK1,0);
     assert(app.page==CP_ACCESS && app.ac_tab==2);
+    /* Exercise links through toolkit input, including cancelled pointer capture. */
+    cp_open(&app,CP_HOME);post(DU_EV_SELECT,CP_CATEGORY,CP_CAT_APPEARANCE);
+    struct du_widget *link=du_get(&ui,CP_HOME_TASK0);
+    assert(link && link->kind==DU_CANVAS && link->pointer_cursor==DESK_CURSOR_HAND);
+    int x=link->box.x+8,y=link->box.y+8;
+    struct ciuki_input_event input={.type=CIUKI_INPUT_MOTION,.value=x,.value2=y};du_input(&ui,&input);
+    assert(link->hot);
+    input=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=1,.value=1};du_input(&ui,&input);
+    input=(struct ciuki_input_event){.type=CIUKI_INPUT_MOTION,.value=0,.value2=0};du_input(&ui,&input);
+    input=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=1,.value=0};du_input(&ui,&input);
+    assert(app.page==CP_HOME && !link->pressed && !link->hot);
+    input=(struct ciuki_input_event){.type=CIUKI_INPUT_MOTION,.value=x,.value2=y};du_input(&ui,&input);
+    input=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=1,.value=1};du_input(&ui,&input);
+    input.value=0;du_input(&ui,&input);assert(app.page==CP_DESKTOP_THEMES);
+    cp_open(&app,CP_HOME);du_focus(&ui,CP_HOME_TASK0);at_tap(&ui,DU_KEY_TAB);
+    assert(du_focused(&ui)==CP_HOME_TASK1);
+    at_tap(&ui,DU_KEY_ENTER);assert(app.page==CP_DISPLAY && app.display_tab==CP_BACKGROUND);
+    cp_open(&app,CP_HOME);du_focus(&ui,CP_HOME_TASK0);at_tap(&ui,DU_KEY_SPACE);
+    assert(app.page==CP_DESKTOP_THEMES);
     assert(cp_page_index("adapter")==CP_ADAPTER && cp_page_index("passwords")==CP_PASSWORDS && cp_page_index("autoplay")==CP_AUTOPLAY);
     cp_detach(&app);
     puts("PASS taxonomy: category ownership, bilingual setting search, tasks, aliases, breadcrumbs, launches, staged Apply/Cancel and unchanged keys");

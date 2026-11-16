@@ -86,6 +86,47 @@ static void taxonomy_task(struct cp_app *a,int task)
     if(t->page==CP_UNINSTALL) a->setup_tab=(unsigned)t->tab;
     build(a);
 }
+/* Local navigation links use the toolkit's focusable/captured canvas rather
+ * than a push-button face. Keep hit targets as wide as their icon and text. */
+static void taxonomy_link_event(struct cp_app *a,const struct du_event *e)
+{
+    struct du_widget *w=du_get(a->ui,e->id);
+    if(a->page!=CP_HOME || !w || w->hidden || w->disabled) return;
+    int activate=e->type==DU_EV_ACTIVATE ||
+        (e->type==DU_EV_KEY && !(e->modifiers&(DU_CTRL|DU_ALT)) &&
+         (e->key==DU_KEY_ENTER || e->key==DU_KEY_SPACE));
+    if(e->type==DU_EV_POINTER) {
+        int inside=du_contains(w->box,e->x,e->y);
+        if(e->index==DU_POINTER_DOWN && e->key==1) w->pressed=1;
+        if(e->index==DU_POINTER_UP && e->key==1) {
+            activate=w->pressed && inside;w->pressed=0;
+        }
+        if(e->index==DU_POINTER_CANCEL) w->pressed=0;
+        w->hot=(uint8_t)(e->index!=DU_POINTER_CANCEL && inside);
+        du_invalidate(a->ui,w->box);
+    }
+    if(activate) taxonomy_task(a,e->id-CP_HOME_TASK0);
+}
+static void taxonomy_paint(struct cp_app *a)
+{
+    if(a->page!=CP_HOME) return;
+    struct du_ui *u=a->ui;
+    for(int i=0;i<2;i++) {
+        const struct du_widget *w=du_get(u,CP_HOME_TASK0+i);
+        if(!w || w->hidden) continue;
+        int x=w->box.x+22,y=w->box.y+(w->box.h-DU_GLYPH_H)/2;
+        uint32_t ink=w->disabled ? DU_GRAY : DU_SELECT;
+        du_icon_blit(&u->canvas,w->box.x+2,w->box.y+(w->box.h-16)/2,w->icon,16,
+                     w->disabled ? DU_ICON_DISABLED : DU_ICON_NORMAL);
+        du_text_fit(&u->canvas,x,y,w->box.w-26,w->text,ink);
+        if(w->hot && !w->disabled)
+            du_hline(&u->canvas,x,y+DU_GLYPH_H,du_text_width(w->text),ink);
+        if(du_focused(u)==w->id && u->focused_window) {
+            if(desk_theme->focus_style==DESK_FOCUS_RING) du_focus_ring(&u->canvas,w->box);
+            else du_dotted(&u->canvas,w->box);
+        }
+    }
+}
 static void taxonomy_filter(struct cp_app *a)
 {
     unsigned count=0;
@@ -100,9 +141,10 @@ static void taxonomy_filter(struct cp_app *a)
     if(!list) return;
     list->items=a->applet_items;list->count=count;
     list->active=0;list->scroll=list->hscroll=0;
-    int y=a->search[0] ? 72 : 138;
+    int y=a->search[0] ? 72 : 158;
     list->box.y=y;list->box.h=(a->building ? CP_HEIGHT : a->ui->canvas.height)-28-y;
     for(int i=0;i<2;i++) du_get(a->ui,CP_HOME_TASK0+i)->hidden=!!a->search[0];
+    du_get(a->ui,CP_HOME_DESCRIPTION)->hidden=!!a->search[0];
     text(a,C_HOME_TITLE,a->search[0] ? _("Search results") : D_("desktop",cp_categories[a->category].label));
     snprintf(a->status,sizeof(a->status),count ? P_("%u setting","%u settings",count) : _("No settings match your search."),count);
     text(a,C_STATUS,a->status);
@@ -115,7 +157,7 @@ static void taxonomy_home(struct cp_app *a)
             .icon16=du_icon_argb(du_icon_name(cp_categories[k].icon),16),.selected=k==a->category};
     struct du_widget *tree=add(a,DU_TREE,CP_CATEGORY,8,8,182,CP_HEIGHT-36,"");
     tree->items=a->category_items;tree->count=CP_CATEGORIES;tree->active=(unsigned)a->category;
-    int pane=du_list_text_width(tree,0)+42;
+    int pane=du_list_text_width(tree,0)+54;
     if(pane<182)pane=182;
     tree->box.w=pane;tree->inactive_selection=1;tree->anchors=DU_ANCHOR_GROW_Y;
     int x=pane+16,width=CP_WIDTH-x-8;
@@ -125,11 +167,16 @@ static void taxonomy_home(struct cp_app *a)
     label->buddy=CP_HOME_SEARCH;
     struct du_widget *edit=add(a,DU_EDIT,CP_HOME_SEARCH,x+72,38,width-72,24,a->search);
     edit->anchors=DU_ANCHOR_GROW_X;edit->text_limit=sizeof(a->search);
+    add(a,DU_GROUP,CP_HOME_DESCRIPTION,x,72,width,78,_("Tasks"))->anchors=DU_ANCHOR_GROW_X;
     for(int i=0;i<2;i++) {
-        struct du_widget *task=add(a,DU_BUTTON,CP_HOME_TASK0+i,x,72+i*30,width,24,_(cp_tasks[a->category][i].label));
-        task->anchors=DU_ANCHOR_GROW_X; task->hidden=!!a->search[0];
+        const char *caption=_(cp_tasks[a->category][i].label);
+        struct du_widget *task=add(a,DU_CANVAS,CP_HOME_TASK0+i,x+12,90+i*24,du_text_width(caption)+26,22,caption);
+        task->icon=du_icon_argb(du_icon_name("go-next"),16);task->icon_size=16;
+        task->pointer_cursor=DESK_CURSOR_HAND;task->help=caption;
+        snprintf(task->tip,sizeof(task->tip),"%s",caption);
+        task->hidden=!!a->search[0];
     }
-    struct du_widget *list=add(a,DU_LISTVIEW,C_APPLETS,x,138,width,CP_HEIGHT-166,"");
+    struct du_widget *list=add(a,DU_LISTVIEW,C_APPLETS,x,158,width,CP_HEIGHT-186,"");
     list->view=DU_TILES;list->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
     taxonomy_filter(a);
 }

@@ -699,6 +699,7 @@ static void paint(struct du_ui *u, void *user)
 {
     struct cp_app *a = user;
     struct du_canvas *c = &u->canvas;
+    taxonomy_paint(a);
     user_paint(a);
     provider_paint(a);
     certificates_paint(a);
@@ -1767,7 +1768,7 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         }
         break;
     case CP_HOME_TASK0: case CP_HOME_TASK1:
-        if(e->type==DU_EV_ACTIVATE) taxonomy_task(a,e->id-CP_HOME_TASK0);
+        taxonomy_link_event(a,e);
         break;
     case C_APPLETS:
         if (e->type == DU_EV_OPEN && e->index >= 0 && (unsigned)e->index < du_get(u,C_APPLETS)->count) {

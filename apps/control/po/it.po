@@ -8589,10 +8589,6 @@ msgid "Search results"
 msgstr "Risultati della ricerca"
 
 #: apps/control/taxonomy.inc
-msgid "&Search:"
-msgstr "&Cerca:"
-
-#: apps/control/taxonomy.inc
 #, c-format
 msgid "%u setting"
 msgid_plural "%u settings"
@@ -8602,6 +8598,14 @@ msgstr[1] "%u impostazioni"
 #: apps/control/taxonomy.inc
 msgid "No settings match your search."
 msgstr "Nessuna impostazione corrisponde alla ricerca."
+
+#: apps/control/taxonomy.inc
+msgid "&Search:"
+msgstr "&Cerca:"
+
+#: apps/control/taxonomy.inc
+msgid "Tasks"
+msgstr "Attività"
 
 #: apps/control/users.inc
 #, c-format

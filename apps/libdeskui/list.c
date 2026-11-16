@@ -14,7 +14,19 @@ static int grid(enum du_view v) { return v == DU_ICONS || v == DU_THUMBS || v ==
 static size_t wrap_line(int font, const char *s, int room);
 static int cell_w(const struct du_widget *w)
 {
-    if (w->view==DU_TILES) return w->box.w>SB+8 ? w->box.w-4-SB : 4;
+    if (w->view==DU_TILES) {
+        /* Reserve the scrollbar before choosing columns: adding it must not
+         * squeeze a translated caption or change the grid's column count. */
+        int available=w->box.w-4-SB, need=240;
+        if (available<4) available=4;
+        for (unsigned i=0;i<w->count;i++) for (unsigned col=0;col<2;col++) {
+            const char *text=w->items[i].text[col];
+            int width=text ? du_text_width(text)+44 : 0;
+            if (width>need) need=width;
+        }
+        int cols=available/need;
+        return cols>1 ? available/cols : available;
+    }
     if (w->view==DU_THUMBS) return THUMB_CELL;
     int width=CELL_W;
     /* Opt-in folder grids reserve two complete caption lines, including
@@ -349,7 +361,11 @@ static struct du_rect label_rect(const struct du_widget *w, const struct layout 
     int tw = du_text_width(name);
     if (w->kind == DU_TREE) {
         int x = tree_x(w, l, w->items[i].depth) + 8 + 16 + 3;
-        return (struct du_rect){x - 2, r.y + 1, tw + 4, DU_ROW - 2};
+        int room=l->area.x+l->area.w-x;
+        int width=tw+4;
+        if (width>room) width=room;
+        if (width<0) width=0;
+        return (struct du_rect){x - 2, r.y + 1, width, DU_ROW - 2};
     }
     if (w->view==DU_TILES)
         return (struct du_rect){r.x+40,r.y+4,r.w-44,r.h-8};

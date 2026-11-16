@@ -22,6 +22,24 @@ static void geometry_check(const char *name)
         status->box.x,status->box.y,status->box.w,status->box.h);
     /* Baseline runs retain broken frames and diagnostics for review. */
     if (!getenv("CIUKI_CPUI_BASELINE")) assert(ok);
+    if (!getenv("CIUKI_CPUI_BASELINE")) {
+        struct du_rect body=du_list_body(tree);
+        for(unsigned k=0;k<tree->count;k++) {
+            struct du_rect label=du_list_label(tree,k);
+            assert(label.x+label.w<=body.x+body.w-8);
+            assert(label.w>=du_text_width(tree->items[k].text[0])+4);
+        }
+        for(int k=0;k<2;k++) {
+            const struct du_widget *link=du_get(&u,CP_HOME_TASK0+k);
+            assert(link && link->kind==DU_CANVAS && link->pointer_cursor==DESK_CURSOR_HAND);
+            assert(link->box.w>=du_text_width(link->text)+26);
+            assert(link->box.x+link->box.w<=list->box.x+list->box.w-8);
+        }
+        if(u.canvas.width==1018 && list->count>1) {
+            struct du_rect first=du_list_row(list,0),second=du_list_row(list,1);
+            assert(first.y==second.y && second.x>first.x);
+        }
+    }
 }
 static void geometry_frames(const char *folder)
 {
@@ -44,6 +62,13 @@ static void geometry_frames(const char *folder)
             frame(folder,name);
         }
         du_set_text(du_get(&u,CP_HOME_SEARCH),"");du_post(&u,DU_EV_CHANGE,CP_HOME_SEARCH,0);
+        du_post(&u,DU_EV_SELECT,CP_CATEGORY,CP_CAT_APPEARANCE);
+        du_focus(&u,CP_HOME_TASK0);u.focused_window=1;
+        const struct du_widget *link=du_get(&u,CP_HOME_TASK0);
+        struct ciuki_input_event hover={.type=CIUKI_INPUT_MOTION,.value=link->box.x+8,.value2=link->box.y+8};
+        du_input(&u,&hover);
+        char name[96];snprintf(name,sizeof(name),"browser-%dx%d-task-focus-hover",sizes[s][0],sizes[s][1]);
+        frame(folder,name);
         cp_open(&a,CP_MOUSE);
         static struct du_menu_item popup[]={{"Fixture popup",9999,0,0,0}};
         du_popup(&u,popup,1,32,32,9999);cp_open(&a,CP_HOME);

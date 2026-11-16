@@ -39,7 +39,7 @@ static const struct cp_applet cp_applets[] = {
     {CP_DISPLAY, CP_CAT_APPEARANCE, "display", "Display", "preferences-desktop-wallpaper"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_TASKBAR, CP_CAT_APPEARANCE, "taskbar", "Taskbar & Start Menu", "preferences-system-windows"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_DESKTOP_THEMES, CP_CAT_APPEARANCE, "themes", "Desktop Themes", "preferences-desktop-theme"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
-    {CP_VISUAL_EFFECTS, CP_CAT_APPEARANCE, "effects", "Visual Effects", "preferences-desktop-theme"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
+    {CP_VISUAL_EFFECTS, CP_CAT_APPEARANCE, "effects", "Visual Effects", "applications-graphics"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_FONTS, CP_CAT_APPEARANCE, "fonts", "Fonts", "preferences-desktop-font"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_PRINTERS_PAGE, CP_CAT_HARDWARE, "printers", "Printers", "printer"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_SOUNDS, CP_CAT_SOUND, "sounds", "System Sounds", "audio-card"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
@@ -51,7 +51,7 @@ static const struct cp_applet cp_applets[] = {
     {CP_DATETIME, CP_CAT_TIME, "datetime", "Date and Time", "office-calendar"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_REGIONAL, CP_CAT_TIME, "regional", "Regional Settings", "preferences-desktop-locale"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_INTERNET, CP_CAT_CONNECTIONS, "internet", "Internet Options", "internet-web-browser"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
-    {CP_DESKTOP_WEB, CP_CAT_CONNECTIONS, "desktop-web", "Desktop Web", "internet-web-browser"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
+    {CP_DESKTOP_WEB, CP_CAT_CONNECTIONS, "desktop-web", "Desktop Web", "user-desktop"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_NETWORK, CP_CAT_CONNECTIONS, "network", "Network", "network-wired"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     /* fx-tapi: tapi32's Modems Properties and Dialing Properties (Windows 98
      * modem.cpl and telephon.cpl), started as /System/Win32/telephon.exe. */

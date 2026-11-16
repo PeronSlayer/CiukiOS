@@ -61,7 +61,23 @@ static void test_tiles(void)
     assert(row.w>0 && label.x==row.x+40 && label.w==row.w-44);
     assert(du_list_hit(w,row.x+8,row.y+8)==7);
     e.code=DU_KEY_ENTER;du_input(ui,&e);assert(last()->type==DU_EV_OPEN && last()->index==7);
-    du_release(ui);free(ui);
+    uint32_t *wide=calloc(800*H,sizeof(*wide));assert(wide);
+    du_resize(ui,wide,800,H);w=du_get(ui,99);w->box.w=620;w->scroll=0;w->active=0;
+    assert(!du_list_cell(w,&width,&height) && width==300 && height==48);
+    struct du_rect first=du_list_row(w,0),second=du_list_row(w,1),third=du_list_row(w,2);
+    assert(second.x==first.x+width && second.y==first.y && third.x==first.x && third.y==first.y+height);
+    assert(du_list_hit(w,second.x+8,second.y+8)==1);
+    e.code=DU_KEY_DOWN;du_input(ui,&e);assert(w->active==2);
+    e.code=DU_KEY_RIGHT;du_input(ui,&e);assert(w->active==3);
+    e.code=DU_KEY_END;du_input(ui,&e);assert(w->active==7 && w->scroll>0);
+    du_list_ensure(w,7);row=du_list_row(w,7);
+    assert(du_list_hit(w,row.x+8,row.y+8)==7);du_render(ui);
+    /* A long translated name must collapse the grid before it is clipped. */
+    rows[0].text[0]="A long applet caption that requires the whole pane";
+    w->scroll=0;
+    assert(!du_list_cell(w,&width,&height) && width==600);
+    assert(du_list_row(w,1).x==du_list_row(w,0).x);
+    du_release(ui);free(wide);free(ui);
 }
 static int lister(void *ctx, const char *path, struct du_file_entry *e, unsigned cap, unsigned *n)
 {
