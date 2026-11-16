@@ -58,6 +58,7 @@ import argparse
 import datetime as dt
 import hashlib
 import http.server
+import importlib.util
 import json
 import os
 import re
@@ -67,6 +68,7 @@ import sys
 import tempfile
 import zlib
 from pathlib import Path
+from functools import lru_cache
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_KEY = ROOT / "legacy/local/update-key/update-private.pem"
@@ -267,8 +269,47 @@ def fat_volume(image: Path) -> str:
     return str(image)
 
 
-def mcopy_out(image: Path, path: str) -> bytes:
+def mcopy_physical(image: Path, path: str) -> bytes:
+    """Raw FAT access; mtools does not know the kernel's logical views."""
     return run(["mcopy", "-n", "-i", fat_volume(image), "::" + path, "-"], capture_output=True).stdout
+
+
+@lru_cache(maxsize=32)
+def image_views(image: Path, stamp: tuple):
+    """Cache per image version, never by the selected new-image layout.
+
+    The marker and built-in table are also what native_layout_image.plan()
+    uses to prove every `placed` entry is reachable by its logical name.
+    """
+    del stamp
+    try:
+        marker = mcopy_physical(image, "/System/Update/NATIVE.LAY")
+    except subprocess.CalledProcessError:
+        # Legacy images have no marker. A broken native marker is parsed
+        # below and refused, never retried through the old logical tree.
+        return None
+    spec = importlib.util.spec_from_file_location("update_native_views", ROOT / "scripts/native_layout_views.py")
+    views = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(views)
+    try:
+        return views, views.marker_views(marker)
+    except ValueError as error:
+        raise SystemExit(f"make_update: {image}: {error}") from error
+
+
+def image_path(image: Path, path: str) -> str:
+    image = Path(image).resolve()
+    stat = image.stat()
+    mapping = image_views(image, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+    if mapping is None:
+        return path
+    views, rows = mapping
+    return views.resolve(rows, path)
+
+
+def mcopy_out(image: Path, path: str) -> bytes:
+    """Read a logical builder/SFC/package path on either installed layout."""
+    return mcopy_physical(image, image_path(image, path))
 
 
 def base_files(base: Path, with_private: bool = False) -> tuple[dict[str, tuple[str, int]], str | None]:
@@ -295,12 +336,16 @@ def base_files(base: Path, with_private: bool = False) -> tuple[dict[str, tuple[
         # can use them as bases.
         known = {p.casefold() for p in files}
         for folder in ("/System/DOS", "/System/Web"):
-            listing = subprocess.run(["mdir", "-b", "-/", "-i", fat_volume(base), "::" + folder], capture_output=True, text=True)
+            physical = image_path(base, folder)
+            listing = subprocess.run(["mdir", "-a", "-b", "-/", "-i", fat_volume(base), "::" + physical], capture_output=True, text=True)
             for line in listing.stdout.splitlines() if listing.returncode == 0 else []:
                 path = line.strip()
                 if not path.startswith("::/") or path.endswith("/"):
                     continue
                 path = path[2:]
+                if not path.casefold().startswith(physical.casefold() + "/"):
+                    continue
+                path = folder + path[len(physical):]   # retain the package's logical spelling
                 if path.casefold() in known:
                     continue
                 try:

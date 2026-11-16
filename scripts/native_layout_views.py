@@ -89,6 +89,40 @@ def resolve(rows, path, profile=None):
     return target + path[len(best[0]):]
 
 
+def marker_views(data):
+    """Built-in views plus the image's NATIVE.LAY rows, as at kernel boot.
+
+    Do not infer bundled programs/native commands from the current build or
+    its inventory: the installed marker owns those exact-file/directory views.
+    """
+    if len(data) > 65536 or not data.endswith(b'\n'):
+        raise ValueError('invalid native layout marker extent')
+    try:
+        lines = data.decode('ascii').split('\n')
+    except UnicodeDecodeError as error:
+        raise ValueError('non-ASCII native layout marker') from error
+    if lines[0] != 'CIUKI-NATIVE-LAYOUT 1' or lines[-2:] != ['end', '']:
+        raise ValueError('invalid native layout marker header/end')
+    rows = list(views())
+    seen = {s.casefold() for s, _, scope in rows if scope == MACHINE}
+    for line in lines[1:-2]:
+        fields = line.split('\t')
+        if len(fields) != 3 or fields[0] != 'view':
+            raise ValueError('invalid native layout marker row')
+        source, target = fields[1:]
+        for path in (source, target):
+            parts = path.split('/')[1:]
+            if not path.startswith('/') or len(path) >= 160 or not parts or any(
+                    not p or p in ('.', '..') or p[-1] in '. ' or
+                    any(ord(c) < 32 or ord(c) > 126 or c in '\\:*?"<>|' for c in p) for p in parts):
+                raise ValueError('invalid native layout marker path')
+        if source.casefold() in seen or len(rows) == 320:
+            raise ValueError('duplicate or excessive native layout marker views')
+        seen.add(source.casefold())
+        rows.append((source, target, MACHINE))
+    return tuple(rows)
+
+
 def views():
     rows = []
     table = folders()

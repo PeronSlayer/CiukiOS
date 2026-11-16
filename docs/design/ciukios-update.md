@@ -324,6 +324,45 @@ is a separate NT mechanism, not evidence about Win98 profiles.
 
 ## 1. Reference behaviour and sources
 
+### Native image path handling (fx-updlayout)
+
+`make_update.py` reads raw FAT volumes through mtools. The upstream
+[mtools manual](https://www.gnu.org/software/mtools/manual/mtools.html)
+defines `-i image` and `::/path` as paths inside that physical volume; these
+tools cannot apply CiukiOS namespace views. Before extraction, read the
+physical `/System/Update/NATIVE.LAY` marker. With it, resolve logical names
+through `scripts/native_layout_views.py` plus the marker's machine views,
+exactly as the image builder proves its `placed` map and the kernel binds
+`native_namespace.c`. Without it, retain layout-0 paths. Base and target are
+detected independently; the host's current image-layout configuration is
+irrelevant. `config/native-layout-classes.json` classifies consumers for the
+layout audit; the executable mapping comes from the shared folder/view table
+and the image's marker, including bundled applications and native commands.
+Malformed markers are refused. Recursive inventories of DOS/Web map their
+physical prefixes back to logical names. All extraction, delta base lookup,
+private payloads and split identities use that same boundary.
+
+CUP entries, SFC lines and build/state manifests retain **logical paths**.
+The installed VFS resolves every update open, mkdir, rename and delete; paths
+inside the pinned Update/Rollback trees retain their logical suffix as an
+archive key. `native_layout_boot()` runs before `update_boot_service()`.
+SFC/recovery use the same VFS view. VMM.ELF, BOOT.CFG, HWPROF.CFG,
+DOSBOOT.CFG, DOS, Update and Rollback remain in the physical `/System`
+anchor, including the loader fallback `/System/Rollback/System/VMM.ELF`.
+Updates preserve the installed marker; they do not migrate layouts or install
+new namespace views. An added file uses the installed view of its logical
+parent. In particular, an update from a differently laid out image still
+keeps the installed system's namespace.
+
+This preserves the early ordered replacement model documented by upstream
+[Wine wineboot](https://raw.githubusercontent.com/wine-mirror/wine/master/programs/wineboot/wineboot.c)
+(Win9x `wininit`, distinct from NT pending renames). The Windows 98 Resource
+Kit, `build/rskt/wrkc27_3.htm`, “Checking for Correct File Versions” and
+“Replacing Corrupted Files”, requires checking altered/deleted system files
+and backing up the current file before restoration. That supports retaining
+the logical SFC baseline and rollback copies while changing only FAT access
+on the package-building host.
+
 | Model | What CiukiOS takes from it | Source |
 | --- | --- | --- |
 | Windows 98 `WININIT.INI` `[rename]` | Pending file operations recorded while the system runs and performed at the **next start, before the rest of the system loads**; `NUL` as the destination deletes; entries run in order; the file is renamed `WININIT.BAK` afterwards so the operations run once | Wine `programs/wineboot/wineboot.c` (`wininit()`: "Performs the rename operations dictated in %SystemRoot%\Wininit.ini", processed before `pendingRename()`), [raw.githubusercontent.com/wine-mirror/wine/master/programs/wineboot/wineboot.c](https://raw.githubusercontent.com/wine-mirror/wine/master/programs/wineboot/wineboot.c); the Resource Kit's "Finished updating files, continuing to load Windows" message (`build/rskt/wrkappd_3.htm`, `wrkc27_1.htm`, read in place) |

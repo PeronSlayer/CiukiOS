@@ -132,6 +132,7 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_sysrecovery.py
 # fx-ota: update packages (make_update.py, the kernel's manifest parser and
 # BearSSL verifier with a throwaway key; the storage harness above cuts the apply).
 python3 -B -m unittest discover -s "$root/tests/host" -p test_update_package.py
+python3 -B -m unittest discover -s "$root/tests/host" -p test_update_layout.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_update_stream.py
 python3 -B -m unittest discover -s "$root/tests/host/reliability" -p 'test_*.py'
 python3 -B "$root/tests/host/test_display_driver_model.py"
