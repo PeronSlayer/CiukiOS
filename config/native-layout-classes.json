@@ -2961,6 +2961,12 @@
        ]}
     ],
     "apps/desktop/clipboard.c": [
+      {"action": "reference", "folders": ["COMMON_DESKTOP"],
+       "reason": "Desktop UI declarations, state or comments; lexical desktop token, no filesystem location or namespace operation.", "hits": [
+         ["305d807007aae73696327c78a8b5388fe6b13401a492a266b6f6c5e96eae77c4", [91]],
+         ["84aa79058140febfa57e795befe3efdf471e72868ca1b5fcaba5aeed2d644e4d", [100]],
+         ["12accae7d8bd4bb527d666d990668a02c1f33e5548deed13b171f9722b1522df", [108]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["111cbcd1f5c28484abd385ccc8ccee336c5e96fb1752b59ba75974be4775f08c", [269]],
@@ -2984,6 +2990,11 @@
        ]}
     ],
     "apps/desktop/clipboard.h": [
+      {"action": "reference", "folders": ["COMMON_DESKTOP"],
+       "reason": "Desktop UI declarations, state or comments; lexical desktop token, no filesystem location or namespace operation.", "hits": [
+         ["088c6b17dad944711f3ac86f275a78083ba7e4dcaa4b703ab5f2b13593ae354c", [12]],
+         ["996b193b9606a1b9923c7c3198c0e568fca8f49e27a27c02d5641c604333d089", [13]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["00550e29c3f13355d4459262595e8fdff6b8bbb79f26d541736efec87f63ba04", [9]],
@@ -4650,6 +4661,10 @@
        ]}
     ],
     "apps/desktop/input.c": [
+      {"action": "reference", "folders": ["COMMON_DESKTOP"],
+       "reason": "Desktop UI declarations, state or comments; lexical desktop token, no filesystem location or namespace operation.", "hits": [
+         ["1298fd7edea528e2be0925a15cf06d3dc281ecf513ecf7ac7065587a64059c68", [195]]
+       ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["bea4fd299ba669039ce40d7392726cbd6120b7d5ac20c92a6f66bc870b044431", [546]]
@@ -5377,6 +5392,10 @@
        ]}
     ],
     "apps/desktop/protocol.h": [
+      {"action": "reference", "folders": ["COMMON_DESKTOP"],
+       "reason": "Desktop UI declarations, state or comments; lexical desktop token, no filesystem location or namespace operation.", "hits": [
+         ["a2181642a6ec88c98e76015ecfa927909557d756018ec6d03f431bf8751de672", [203]]
+       ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["cb459b9cd7eaa8b83cf32eb5c03b18738eecc37f736dff7fc40778c478396c71", [284]]
@@ -5885,6 +5904,11 @@
        ]}
     ],
     "apps/desktop/shell.c": [
+      {"action": "reference", "folders": ["COMMON_DESKTOP"],
+       "reason": "Desktop UI declarations, state or comments; lexical desktop token, no filesystem location or namespace operation.", "hits": [
+         ["1f5772f5a4df9b999161ba96cc5f439f66b022c519cf543e44def67c4c92ecc3", [128]],
+         ["3525243779ebdb2c3435b263f44842160f948323c992909b9bbf18e4ba301eaf", [129]]
+       ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["1599c5215a23c5deb9c3928ee1562274e85c3920928aaefe77de88127f68fd9f", [125]],
@@ -6441,6 +6465,10 @@
        ]}
     ],
     "apps/desktop/shell.h": [
+      {"action": "reference", "folders": ["COMMON_DESKTOP"],
+       "reason": "Desktop UI declarations, state or comments; lexical desktop token, no filesystem location or namespace operation.", "hits": [
+         ["0c4bcd2731db8bc200ab8cddcd1b60289de97cc3d86f60272d4d6ac376d0c59f", [381]]
+       ]},
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["a95eaaf4b361eb3f6b55c79de186368110561439ecd388d83d811a9fee991978", [489]],
@@ -15446,6 +15474,12 @@
        ]}
     ],
     "scripts/test/win32_inventory.py": [
+      {"action": "reference", "folders": ["REGISTRY", "SYSTEM"],
+       "reason": "Offline evidence maps hive paths to physical placement and merges the split logical System directory without conflating child files.", "hits": [
+         ["7249c8d95d7437d179e9d2b898046a95d285edd9b22f3cc27bc9cb90089f2a73", [276]],
+         ["2e24571c0dbc81d83a42bc66fd5e8bedccf16a1bfc8252a6187658fed95820da", [408]],
+         ["aa89c0db48feca554ffcb5069ff59d7efd59e52e3f15874ceaa79c43b6ebd4ec", [412]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["0f0af1c6f55a765e043221bb7b8e715e05761997196aadf8c8ffcf7283202692", [8]],
@@ -15464,7 +15498,6 @@
          ["d3b3ffbc77bf2d3252d047f35a62dde462688740eacc41976b8d4df650b55c78", [27]],
          ["dafd184242bf414e1ea8737c20ac6ee5d99552b8f3c87e58f5616fc64af14222", [55]],
          ["f15e5427848f23a194bd0968e9933aadf567811f2a6c5c72c9937b45d00f774b", [381]],
-         ["f6464926e9e5a225d47e2215a89929bd660580db23a9bbd88ca762a10d0ae5b6", [273]],
          ["fab5d167a93385439e6b0ec8b6d76a2f8f34e56db5d37786cd3b5e71601306ba", [65]]
        ]}
     ],
@@ -18223,6 +18256,10 @@
        ]}
     ],
     "sdk/win32/user32/classic.c": [
+      {"action": "reference", "folders": ["COMMON_DESKTOP"],
+       "reason": "Window hit-test comment: desktop denotes the frame compositor, not a filesystem folder.", "hits": [
+         ["8b754d41eea8349606ccf8c540a8b5401d320f81842b7f048dcc9e1e687278a9", [1045]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["2a4f3ac91afec6b031f3e504c7dfee8e5e60e4dac892d1f5cc2690988822d688", [1201]],
@@ -21725,6 +21762,11 @@
        ]}
     ],
     "src/kernel/include/ciuki/abi.h": [
+      {"action": "reference", "folders": ["USER_DOS"],
+       "reason": "DOS save-version command documentation; desktop denotes game ID zero, not a physical Desktop folder.", "hits": [
+         ["8e80a116c3329e0f1d928b173a76f4b0c6513e1861d744f577309a5731c3467f", [4237]],
+         ["f69177305c7f0ce60b7b15e190ad51afb5899ef002fcbc158a82a4428ddc4c6d", [4238]]
+       ]},
       {"action": "move", "folders": ["DRIVERS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["5fb9bbe172e12a8fdfa34f4cbb7412c84c8095308980ac21ed2eb22666279960", [3220]]
@@ -23051,6 +23093,11 @@
        ]}
     ],
     "src/kernel/proc/posixpath.c": [
+      {"action": "reference", "folders": ["SYSTEM", "APPLICATIONS"],
+       "reason": "Comments describing existing logical-to-physical nested namespace views and enumeration deduplication, not new physical path consumers.", "hits": [
+         ["e8ac14ee2a673fe4857512161b5be0d754da00f9841f1f9c97faa75bfe2faa67", [2432]],
+         ["b9aff32ece42358eb86bc00afd05ebc2d00cc774e50e50ddbff66d2c8f40cca9", [2433]]
+       ]},
       {"action": "move", "folders": ["SYSTEM", "USERS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["1486d7ff4b0c919289e26679a5297a6d75e95d6eddecac0a4982abd8b3ac9a4c", [2240]],
@@ -24098,6 +24145,10 @@
        ]}
     ],
     "src/kernel/vm/dosvm_saves.c": [
+      {"action": "view", "folders": ["DOS"],
+       "reason": "Unified DOS base fallback is a logical VFS path under the pinned DOS boot anchor; retained bases remain authoritative when present.", "hits": [
+         ["78aa51fe53dc47c8ec50ae8f1e797e6368c7f668ae4710e26dd1be68a822e7df", [235]]
+       ]},
       {"action": "move", "folders": ["DOS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["47ffdd94b8e738ec8071e0bcfdd593ec6085b60cc5d5887b6f28ae1e69b994f0", [157]],
@@ -26516,6 +26567,14 @@
        ]}
     ],
     "apps/desktop/shell_text_controls.inc": [
+      {"action": "reference", "folders": ["COMMON_DESKTOP"],
+       "reason": "Desktop UI declarations, state or comments; lexical desktop token, no filesystem location or namespace operation.", "hits": [
+         ["461eb42bc68f726336b87e3d983203e3bf9507acb1b4e8b0515cd2d21a020bdc", [6]],
+         ["aa2bef67924276d4563639c52f80c5bfd90a3b5e29d39631835ca8f3f43f5495", [7]],
+         ["fa415cf1257a9179ac8fa82b9891c5cc13bf9ff40a585e406680d4e3cc9af85f", [14]],
+         ["171823d89b1975f53c9faf6c46d52bce98e7b611cb00c6af859f403a7b2ec894", [20]],
+         ["613617ff1c8616e4aefe3f951308513eace2e827a02a018771a9f41b3cd81fb7", [132]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["161935e3fd625a5a97773b8d333acaf5e3e7187b8dafbc0b50bf182c43bbfdca", [27]],
@@ -26921,6 +26980,15 @@
        ]}
     ],
     "scripts/test/native_paths.py": [
+      {"action": "reference", "folders": ["PROFILE", "SYSTEM"],
+       "reason": "Offline evidence reverse mapping preserves account identity and logical Windows spellings across both layouts; not a runtime path consumer.", "hits": [
+         ["bbdf253ee8b88e03355bf5160774c5bd5637b47aa6388a9227a5833307986d38", [93]],
+         ["2732117f1ab505d1b75bed2cffd4da7ef133ebe531f42872ccfda9c04a3bb372", [97]],
+         ["c5c937fd885fd14b05490c2149aaa79b3d4bb079aa1432777165f25811f0cc8d", [98]],
+         ["d02ad81f90e28ba2ddc51f08bbb10e0c376d4b2ecffefcbad2e3d81c5e1aa4cc", [120]],
+         ["bea9b5317369f5584106c478c592be225549c84eb63e9c3b213368b4db758147", [129]],
+         ["c5886838b37ac9dbca2dfa60ea132158dbbf9dab6856c0a64b50b5d85972b787", [131]]
+       ]},
       {"action": "reference", "folders": ["DOS", "PROFILE", "UPDATE"],
        "reason": "Offline host fixture adapter resolves actual native placement and profile aliases; these are test infrastructure references.", "hits": [
          ["063307c38d4e243f5858deea2ae5a6c80415e87e227377527fe3c759ccfa589e", [15]],
@@ -26933,6 +27001,22 @@
          ["defcc19327e351b0090f2c80bbbb56dfb8f4e67c2da004a4d1efc971b7e2fc52", [5]],
          ["df8f7c137c6cd334eabc8bdfc5ca59c073b4ff5cf5e20bcc53926c36da8ad470", [106]],
          ["e6d132d08b921c028fbeffba808a7fcf4414ac076a12c54f76b0b4ff009fba51", [27]]
+       ]}
+    ],
+    "src/kernel/vm/dos_save_recovery.inc": [
+      {"action": "view", "folders": ["DOS"],
+       "reason": "Unified DOS base fallback is a logical VFS path under the pinned DOS boot anchor; retained bases remain authoritative when present.", "hits": [
+         ["fff5339033e326bc8b781b1ef5d90d3c5d15aaa281ffbca09842a5462b88e072", [73]],
+         ["c3d842f8e1a96fcd399a1a695b08d1db698c9d2e403fda0cbfb72b2c10ca4304", [78]]
+       ]}
+    ],
+    "src/kernel/fs/native_namespace.c": [
+      {"action": "reference", "folders": ["SYSTEM", "APPLICATIONS"],
+       "reason": "Comments describing existing logical-to-physical nested namespace views and enumeration deduplication, not new physical path consumers.", "hits": [
+         ["77a4ad61889bda2b67d02c1abeb3b83ce851604904900c4bdfafa399c57a357d", [216]],
+         ["b3935b3b436b3cc09a924bed345faa76f3c3a2d76839d83057296156ed5faec6", [217]],
+         ["61c311796498c3a53dec7bd1e01d912877a5c7f46c6bb42b0df28ec307816339", [247]],
+         ["f1c5b1314a04c38793c8145c80f770946e253d8a8eccb763ab5ad40622970cb8", [248]]
        ]}
     ]
   }
