@@ -33,6 +33,14 @@ DWORD dd_bytes, dd_budget;
 static struct dd_object *objects;
 static volatile DWORD lock_owner;
 static DWORD lock_depth;
+/* fx-q3mesa: counted waiters, as in gdi32/objects.c: no W32_WORD wake
+ * (int 0x80) when nobody waits, on each DirectDraw call of a game frame. */
+static volatile uint32_t lock_waiters;
+static void dd_release_word(const struct w32_services *s) {
+  __atomic_exchange_n(&lock_owner, 0, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&lock_waiters, __ATOMIC_SEQ_CST))
+    s->wake_word(s->opaque, &lock_owner);
+}
 void dd_lock(void) {
   const struct w32_services *s = w32_get_services();
   DWORD tid = s->thread_id(s->opaque);
@@ -40,6 +48,11 @@ void dd_lock(void) {
     lock_depth++;
     return;
   }
+  if (__sync_bool_compare_and_swap(&lock_owner, 0, tid)) {
+    lock_depth = 1;
+    return;
+  }
+  __atomic_add_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
   while (!__sync_bool_compare_and_swap(&lock_owner, 0, tid)) {
     DWORD observed = __atomic_load_n(&lock_owner, __ATOMIC_RELAXED);
     /* fx-exitproc: the pacing worker or a game thread died holding it. */
@@ -49,15 +62,13 @@ void dd_lock(void) {
     if (observed)
       s->wait_word(s->opaque, &lock_owner, observed);
   }
+  __atomic_sub_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
   lock_depth = 1;
 }
 void dd_unlock(int *unused) {
   (void)unused;
-  if (!--lock_depth) {
-    const struct w32_services *s = w32_get_services();
-    __atomic_store_n(&lock_owner, 0, __ATOMIC_RELEASE);
-    s->wake_word(s->opaque, &lock_owner);
-  }
+  if (!--lock_depth)
+    dd_release_word(w32_get_services());
 }
 DWORD dd_suspend(void) {
   const struct w32_services *s = w32_get_services();
@@ -65,8 +76,7 @@ DWORD dd_suspend(void) {
     return 0;
   DWORD depth = lock_depth;
   lock_depth = 0;
-  __atomic_store_n(&lock_owner, 0, __ATOMIC_RELEASE);
-  s->wake_word(s->opaque, &lock_owner);
+  dd_release_word(s);
   return depth;
 }
 void dd_resume(DWORD depth) {

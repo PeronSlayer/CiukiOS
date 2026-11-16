@@ -282,6 +282,17 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
         }
     }
     if (display_worker_start()) { a->error=ENOMEM; return 0; }
+    /* fx-q3mesa: a caller blocked on its job lends its priority to the
+     * worker that executes it (sync.c kwait owner donation), as a Windows or
+     * Linux DRM ioctl runs in the calling thread at its priority. Without it
+     * the priority-9 game waited for the priority-7 worker behind desktop
+     * threads on each of its ~22 DRM controls per frame (T23 7cbb63e5:
+     * Render3D blocked 200-400 ms/s while the worker used 106 ms/s). */
+    struct task *worker=display_worker_task();
+    if (worker && job_completions.owner!=worker) {
+        job_completions.owner_preemptible=true; /* a producer: no lock/preemption hold */
+        kwait_set_owner(&job_completions,worker);
+    }
     struct wire_job *j=0;
     uint32_t take_flags=irq_save();
     if (a->action==CIUKI_R3D_DRM && idle_job && idle_job->process==t->process->pid &&

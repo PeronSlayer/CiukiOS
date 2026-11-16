@@ -54,6 +54,11 @@ struct process *proc_find(uint32_t p) { return p==7 ? &process : 0; }
 const struct fb_device *fbdev_get(void) { return &device; }
 int display_worker_start(void) { return 0; }
 void display_worker_wake(void) { }
+/* fx-q3mesa: callers blocked on job completion lend priority to the worker. */
+static struct task worker_task;
+static unsigned owner_sets;
+struct task *display_worker_task(void) { return &worker_task; }
+void kwait_set_owner(struct kwait *q,struct task *owner) { q->owner=owner; owner_sets++; }
 int ua_read(const struct uaddr *u,void *out,uint32_t address,uint32_t n) {
     (void)u;
     if (fail_read || address!=1 || n>sizeof(user_memory)) return -EFAULT;
@@ -318,6 +323,7 @@ done:
     }
     assert(!render3d_close(service));rfree(0,service);service=0;
     assert(allocation_calls && !allocations && !physical_bytes && !resident_bytes && !thread.cleanup && !thread.operation);
+    assert(job_completions.owner==&worker_task && job_completions.owner_preemptible && owner_sets==1);
     puts("PASS production worker: copied caps/software gate, output fault, bounded stalled queue, allocation refusal, mode generation, process death, zero allocations");
     return 0;
 }

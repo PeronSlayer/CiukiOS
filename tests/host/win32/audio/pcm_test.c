@@ -36,7 +36,9 @@ void wa_free(void *p) {
 }
 uint32_t wa_private_bytes(void) { return allocated + sizeof(engine); }
 void W32API CiukiAudioLock(void) {}
-void W32API CiukiAudioUnlock(void) {}
+static unsigned signals, quiet;
+void W32API CiukiAudioUnlock(void) { signals++; }
+void W32API CiukiAudioUnlockQuiet(void) { quiet++; }
 static unsigned sound_notices;
 static uintptr_t sound_hwnd;
 void W32API CiukiAudioNotify(uint32_t kind,uintptr_t hwnd) {
@@ -280,7 +282,18 @@ static void com_buffers(void) {
   assert(!set_pan(b, 10000));
   assert(!set_frequency(b, 11025));
   assert(!cooperative(d,(void *)0x1234,1));
+  /* fx-q3mesa: a game frame's cursor read, Lock and Unlock do not wake the
+   * mixer worker; Play does. */
+  unsigned signalled = signals, quieted = quiet;
+  uint32_t played, written;
+  for (unsigned i = 0; i < 3; i++) {
+    assert(!position(b, &played, &written));
+    assert(!lock_buffer(b, 0, 8, &p, &n, &q, &m, 0) && n == 8 && !m);
+    assert(!unlock_buffer(b, p, n, q, m));
+  }
+  assert(signals == signalled && quiet == quieted + 9);
   assert(!play(b, 0, 0, 1));
+  assert(signals == signalled + 1);
   assert(sound_notices==1 && sound_hwnd==0x1234);
   wa_pump(&engine);
   assert(!stop(b));

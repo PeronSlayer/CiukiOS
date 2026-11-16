@@ -37,6 +37,11 @@ void gdi_free(void *p, DWORD n) {
     s->free(s->opaque, p, n);
   }
 }
+/* fx-q3mesa: waiters are counted, so an uncontended unlock issues no
+ * W32_WORD wake (each one was an int 0x80). A waiter counts itself before
+ * its CAS; the owner clears the word with XCHG and then reads the count, so
+ * a waiter it does not see finds the word free (see ntdll/critical.c). */
+static volatile uint32_t lock_waiters;
 void gdi_lock(void) {
   const struct w32_services *s = w32_get_services();
   DWORD tid = s->thread_id ? s->thread_id(s->opaque) : 1;
@@ -46,6 +51,11 @@ void gdi_lock(void) {
     lock_depth++;
     return;
   }
+  if (__sync_bool_compare_and_swap(&lock_owner, 0, tid)) {
+    lock_depth = 1;
+    return;
+  }
+  __atomic_add_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
   for (;;) {
     DWORD owner = __sync_val_compare_and_swap(&lock_owner, 0, tid);
     if (!owner)
@@ -57,15 +67,16 @@ void gdi_lock(void) {
     if (s->wait_word)
       s->wait_word(s->opaque, &lock_owner, owner);
   }
+  __atomic_sub_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
   lock_depth = 1;
 }
 void gdi_unlock(int *unused) {
   (void)unused;
   if (--lock_depth)
     return;
-  __atomic_store_n(&lock_owner, 0, __ATOMIC_RELEASE);
+  __atomic_exchange_n(&lock_owner, 0, __ATOMIC_SEQ_CST);
   const struct w32_services *s = w32_get_services();
-  if (s->wake_word)
+  if (s->wake_word && __atomic_load_n(&lock_waiters, __ATOMIC_SEQ_CST))
     s->wake_word(s->opaque, &lock_owner);
 }
 static void init(void) {

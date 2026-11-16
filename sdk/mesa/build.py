@@ -63,17 +63,17 @@ def includes():
             MESA / 'src/gallium/include', MESA / 'src/gallium/auxiliary', ROOT / 'src/kernel/include')] + FAMILY['includes'](ROOT)
 
 
-def build(folder, sdk=None, sanitize=False, pe=False):
+def build(folder, sdk=None, sanitize=False, pe=False, extra_flags=()):
     folder = Path(folder); folder.mkdir(parents=True, exist_ok=True)
     # Several family tests share one archive folder. Serialize builders of a
     # folder; each object is reused only when its exact command signature and
     # dependency times match, so objects compiled with other flags rebuild.
     with open(folder/'.build.lock','w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return _build(folder, sdk, sanitize, pe)
+        return _build(folder, sdk, sanitize, pe, tuple(extra_flags))
 
 
-def _build(folder, sdk, sanitize, pe):
+def _build(folder, sdk, sanitize, pe, extra_flags=()):
     env = dict(os.environ)
     for key in ('CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH'):
         env.pop(key, None)
@@ -99,6 +99,9 @@ def _build(folder, sdk, sanitize, pe):
                   '-isystem',subprocess.check_output([cc,'-print-resource-dir'],text=True).strip()+'/include']
     elif not pe:
         flags += ['-fPIC','-D_GNU_SOURCE']
+    # fx-q3mesa host microbenchmark only: i686 code generation for the host
+    # library (tests/host/q3mesa_bench.py). Canonical builds pass nothing.
+    flags += list(extra_flags)
     if sanitize:
         flags += ['-fsanitize='+(sanitize if isinstance(sanitize,str) else 'address,undefined'),'-fno-sanitize-recover=undefined',
                   # fx-q3mesa2: upstream Mesa 7.11.2 sets bit 31 with `1 << 31`

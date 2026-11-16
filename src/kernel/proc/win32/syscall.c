@@ -176,7 +176,7 @@ static void w32_latency_record(struct task *task, struct proc_thread *thread,
     uint64_t start, uint64_t end, uint64_t blocked, uint32_t operation, uint32_t action)
 {
     uint64_t elapsed=end-start;
-    if (lease_perf_syscall) lease_perf_syscall(thread->process->pid,elapsed);
+    if (lease_perf_syscall) lease_perf_syscall(thread->process->pid,elapsed,operation,action);
     if (end-task->w32_slow_window>=2000) {
         if (task->w32_slow_suppressed)
             klog("[win32] syscall-suppressed pid=%u tid=%u task=%u start_ms=%llu end_ms=%llu count=%u max_ms=%u",

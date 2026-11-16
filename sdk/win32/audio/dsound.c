@@ -513,7 +513,7 @@ static int32_t API position(struct com *c, uint32_t *play, uint32_t *write) {
     *play = b->source.heard * b->source.format.align;
   if (write)
     *write = wa_write_cursor(b->device->engine, &b->source);
-  CiukiAudioUnlock();
+  CiukiAudioUnlockQuiet();
   return 0;
 }
 static int32_t API get_format(struct com *c, void *out, uint32_t n,
@@ -576,7 +576,7 @@ static int32_t API lock_buffer(struct com *c, uint32_t offset, uint32_t n,
   if (flags & 2)
     n = bytes;
   if (offset >= bytes || !n || n > bytes || b->locked) {
-    CiukiAudioUnlock();
+    CiukiAudioUnlockQuiet();
     return DSERR_INVALIDPARAM;
   }
   uint32_t first = n < bytes - offset ? n : bytes - offset;
@@ -593,7 +593,7 @@ static int32_t API lock_buffer(struct com *c, uint32_t offset, uint32_t n,
     b->bytes2 = *n2;
   }
   b->locked = 1;
-  CiukiAudioUnlock();
+  CiukiAudioUnlockQuiet();
   return 0;
 }
 static int32_t API unlock_buffer(struct com *c, void *p1, uint32_t n1, void *p2,
@@ -604,7 +604,7 @@ static int32_t API unlock_buffer(struct com *c, void *p1, uint32_t n1, void *p2,
               n1 <= b->bytes1 && n2 <= b->bytes2;
   if (valid)
     b->locked = 0;
-  CiukiAudioUnlock();
+  CiukiAudioUnlockQuiet();
   return valid ? 0 : DSERR_INVALIDPARAM;
 }
 static int32_t API play(struct com *c, uint32_t reserved, uint32_t priority,

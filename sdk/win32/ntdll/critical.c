@@ -68,7 +68,7 @@ NTSTATUS W32API RtlEnterCriticalSection(RTL_CRITICAL_SECTION *c) {
         return 0;
     if (!s->wait_word || !s->wake_word)
         return STATUS_NOT_IMPLEMENTED;
-    __atomic_add_fetch(&c->LockCount, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&c->LockCount, 1, __ATOMIC_SEQ_CST);
     ULONG tid = s->thread_id(s->opaque);
     for (;;) {
         ULONG owner = 0;
@@ -91,12 +91,22 @@ NTSTATUS W32API RtlEnterCriticalSection(RTL_CRITICAL_SECTION *c) {
 }
 NTSTATUS W32API RtlLeaveCriticalSection(RTL_CRITICAL_SECTION *c) {
     const struct w32_services *s = w32_get_services();
-    if (!c || !s || c->OwningThread != s->thread_id(s->opaque) || c->RecursionCount <= 0)
+    if (!c || !s || __atomic_load_n(&c->OwningThread, __ATOMIC_RELAXED) != s->thread_id(s->opaque) ||
+        c->RecursionCount <= 0)
         return STATUS_INVALID_PARAMETER;
-    __atomic_sub_fetch(&c->LockCount, 1, __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&c->LockCount, 1, __ATOMIC_SEQ_CST);
     if (!--c->RecursionCount) {
-        __atomic_store_n(&c->OwningThread, 0, __ATOMIC_RELEASE);
-        if (s->wake_word)
+        /* fx-q3mesa: wake only when a waiter is counted, as Windows signals
+         * the section's event only when LockCount shows waiters. LockCount
+         * is -1 plus the owner's entries plus the waiters; a waiter adds
+         * itself before its owner CAS and its sleep on the old owner. The
+         * owner store and this load are sequentially consistent (XCHG): a
+         * waiter counted after the load sees OwningThread 0 and does not
+         * sleep, one counted before it is woken. An unconditional wake made
+         * every LeaveCriticalSection an int 0x80. A new holder counted
+         * meanwhile costs one spurious wake. */
+        __atomic_exchange_n(&c->OwningThread, 0, __ATOMIC_SEQ_CST);
+        if (s->wake_word && __atomic_load_n(&c->LockCount, __ATOMIC_SEQ_CST) >= 0)
             s->wake_word(s->opaque, &c->OwningThread);
     }
     return 0;

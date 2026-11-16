@@ -428,7 +428,7 @@ uint64_t cpu_irq_enter(const struct trap_frame *tf)
     if (tf->vector == 0x20) pit_late(tf, now);
     if (g_current) charge(g_current, now);
     if (g_current && tf->vector == 0x20) {
-        lease_perf_sample(g_current,(tf->cs&3)==3 || (tf->eflags&(1u<<17)));
+        lease_perf_sample(g_current,(tf->cs&3)==3 || (tf->eflags&(1u<<17)),tf->eip);
         if ((tf->cs & 3) == 3 || (tf->eflags & (1u << 17))) g_current->user_ticks++;
         else {
             g_current->kernel_ticks++;

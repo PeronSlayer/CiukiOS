@@ -53,6 +53,43 @@ class Kernel32Files(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS GetSystemPowerStatus',result.stdout)
 
+    def test_tick_count_shared_page(self):
+        """fx-q3mesa: GetTickCount from the IRQ0 shared page (tick_shared_test.c)."""
+        out=ROOT/'build/host/win32/tick-shared';out.mkdir(parents=True,exist_ok=True)
+        program=out/'tick'
+        for sanitizer in ('undefined','address,undefined'):
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL',
+                '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+                '-fsanitize='+sanitizer,'-fno-sanitize-recover=all',
+                '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+                str(ROOT/'tests/host/win32/tick_shared_test.c'),
+                str(ROOT/'sdk/win32/kernel32/time.c'),'-o',str(program)],check=True)
+            result=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('PASS GetTickCount shared tick',result.stdout)
+
+    def test_lock_wake_without_waiters(self):
+        """fx-q3mesa: production lock bodies issue no W32_WORD wake without a waiter."""
+        out=ROOT/'build/host/win32/lock-wake';out.mkdir(parents=True,exist_ok=True)
+        def extract(path,begin,end,name):
+            text=(ROOT/path).read_text();a=text.index(begin);b=text.index(end,a)
+            (out/name).write_text(text[a:b])
+        extract('sdk/win32/opengl32/context.c','static unsigned tid(void) {','void *gl_alloc(','gl_lock.inc')
+        extract('sdk/win32/gdi32/objects.c','static volatile uint32_t lock_waiters;','static void init(void) {','gdi_lock.inc')
+        extract('sdk/win32/ddraw/objects.c','static volatile uint32_t lock_waiters;','void dd_resume(DWORD depth) {','dd_lock.inc')
+        program=out/'lock'
+        for sanitizer in ('thread','address,undefined'):
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL',
+                '-fsanitize='+sanitizer,'-fno-sanitize-recover=all','-I'+str(out),
+                '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+                str(ROOT/'tests/host/win32/lock_wake_test.c'),str(ROOT/'sdk/win32/ntdll/critical.c'),
+                str(ROOT/'sdk/win32/services/bytes.c'),'-pthread','-o',str(program)],check=True)
+            result=subprocess.run([program],capture_output=True,text=True,timeout=120,
+                env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('PASS lock wakes',result.stdout)
+            print(sanitizer+':\n'+result.stdout,end='')
+
     def test_local_time_views(self):
         """G1: Win32 and DOS views of the system zone agree (localtime_views_test.c)."""
         out=ROOT/'build/host/win32/local-time';out.mkdir(parents=True,exist_ok=True)
