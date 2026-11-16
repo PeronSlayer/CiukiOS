@@ -44,7 +44,13 @@ static void park_worker(uint64_t deadline)
 }
 bool scheduling_wait(struct kwait *q,kwait_cond_fn cond,void *arg,uint64_t deadline)
 {
-    assert(in_worker);
+    if (!in_worker) {
+        while (!cond(arg) && g_ticks<deadline) {
+            if (runnable || deadline_passed(wake_at)) run_worker();
+            else g_ticks=wake_at<deadline ? wake_at : deadline;
+        }
+        return cond(arg);
+    }
     if (inject_before_wait) { inject_before_wait=false; display_worker_wake(); }
     if (cond(arg)) { immediate_waits++; return true; }
     sleep_queue=q; sleep_condition=cond; sleep_argument=arg;

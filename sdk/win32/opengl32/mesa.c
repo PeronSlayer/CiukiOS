@@ -19,7 +19,13 @@ void gl_mesa_shutdown(void) {}
 #else
 #include "../../mesa/device.h"
 struct shared_device { struct cm_device *device; unsigned refs; };
-struct mesa_state { struct shared_device *shared; struct cm_context *context; struct cm_cost previous; unsigned frames; };
+struct mesa_state {
+    struct shared_device *shared;
+    struct cm_context *context;
+    struct cm_cost previous,window_cost;
+    unsigned frames,window_frames,fallback;
+    uint64_t window_ms;
+};
 static struct shared_device *shared;
 static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload) {
     (void)unused;
@@ -169,6 +175,25 @@ int gl_mesa_present(struct gl_context *c,int front) {
     c->hardware_draws+=now.draws-m->previous.draws;
     c->software_draws+=now.software_spans-m->previous.software_spans;
     m->frames++;
+    m->fallback|=now.fallback_mask;
+    uint64_t clock=gl_now_ms();
+    if (!m->window_ms && clock) {
+        m->window_ms=clock;m->window_cost=m->previous;m->window_frames=m->frames-1;
+        m->fallback=now.fallback_mask;
+    }
+    if (clock && clock-m->window_ms>=1000) {
+        char line[256]; unsigned at=0;
+        text(line,&at,"[gl] second");
+        number(line,&at," ms=",clock-m->window_ms);
+        number(line,&at," frames=",m->frames-m->window_frames);
+        number(line,&at," submissions=",now.submissions-m->window_cost.submissions);
+        number(line,&at," software_spans=",now.software_spans-m->window_cost.software_spans);
+        number(line,&at," vertex_bytes=",now.vertex_bytes-m->window_cost.vertex_bytes);
+        number(line,&at," upload_bytes=",now.upload_bytes-m->window_cost.upload_bytes);
+        number(line,&at," fallback=",m->fallback);
+        text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
+        m->window_ms=clock;m->window_frames=m->frames;m->window_cost=now;m->fallback=0;
+    }
     /* fx-q3mesa2: the owner's hardware runs need the software-fallback and
      * batching figures without setting CIUKI_GL_CENSUS: frames 1 and 60 and
      * every 600th go to the kernel log by default (one bounded line; the
@@ -184,7 +209,7 @@ int gl_mesa_present(struct gl_context *c,int front) {
         number(line,&at," vertex_bytes=",now.vertex_bytes-m->previous.vertex_bytes);
         number(line,&at," upload_bytes=",now.upload_bytes-m->previous.upload_bytes);
         number(line,&at," fallback=",now.fallback_mask);
-        text(line,&at,"\n"); gl_debug_write(line,at);
+        text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
     }
     m->previous=now;
     return 1;

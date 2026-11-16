@@ -21,7 +21,8 @@ class KernelLatencyTests(unittest.TestCase):
             source = (ROOT / 'src/kernel/proc/win32/syscall.c').read_text()
             begin = source.index('static void w32_latency_begin(')
             end = source.index('int32_t w32_syscall(', begin)
-            (temp / 'syscall_latency_policy.inc').write_text(source[begin:end])
+            (temp / 'syscall_latency_policy.inc').write_text(
+                '#include "' + str(ROOT / 'src/kernel/core/lease_perf.h') + '"\n' + source[begin:end])
             (temp / 'activity_poll.inc').write_text(source[source.index('/* IRQ0 only captures'):source.index('/* Native calls issued')])
             (temp / 'native_latency_hooks.inc').write_text(source[source.index('/* Native calls issued by the Win32 personality'):])
             native = (ROOT / 'src/kernel/core/syscall.c').read_text()

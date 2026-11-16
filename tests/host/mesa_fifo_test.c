@@ -50,6 +50,7 @@ static void async_fifo(void)
     tag_count=tag_next=0;
     for (unsigned i=0;i<SAVAGE_DRM_RING;i++) CHECK(!savage2d_drm_queue(s,command,2,&done,false));
     CHECK(s->drm_count==SAVAGE_DRM_RING && s->drm_done==3);
+    CHECK(s->drm_high_water==SAVAGE_DRM_RING);
     advance_events=true;
     CHECK(!savage2d_drm_queue(s,command,2,&done,false));
     CHECK(s->drm_count==SAVAGE_DRM_RING && s->drm_done==4 && !s->cpu_safe);
@@ -59,6 +60,7 @@ static void async_fifo(void)
     m.fifo_model=true;m.fifo_used=32;m.fifo_drain=0;release_fifo=true;
     unsigned waits=s->fifo_waits;
     CHECK(!savage2d_drm_queue(s,command,2,&done,false) && s->fifo_waits>waits);
+    CHECK(s->fifo_used_max==32 && s->fifo_samples && s->fifo_wait_us>0);
     m.fifo_model=false;release_fifo=false;
     m.reg[SAVAGE_EVENT_STATUS/4]=tags[tag_count-1];CHECK(!savage2d_drm_finish(s));
     unsigned before=emitted;const uint32_t invalid[]={0x9601001eu,0,0x12345678};

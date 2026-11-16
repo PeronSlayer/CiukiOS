@@ -244,7 +244,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
         loop_deadline(now,input_settings_retry_ns,&wait);
     if (desk_clip_wake) loop_deadline(now,desk_clip_wake(d,now),&wait);
-    if(d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
+    if(!d->v3_lease_state && d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
     loop_deadline(now,timer,&wait);
     extern uint64_t desk_w32_storage_deadline(void) __attribute__((weak));
     if (desk_w32_storage_deadline) loop_deadline(now,desk_w32_storage_deadline(),&wait);
@@ -271,9 +271,9 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     }
     if (d->shell && !d->power.state) {
         reason=PAUSE_TIMER;
-        for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].notice_flash_ns)
+        for (int i=0;!d->v3_lease_state && i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].notice_flash_ns)
             loop_deadline(now,d->clients[i].notice_flash_ns,&wait);
-        if (d->sh.band) {
+        if (!d->v3_lease_state && d->sh.band) {
             int scrolling=d->mouse_x<=0 && d->sh.icon_scroll>0;
             if (d->mouse_x>=(int)d->width-1) for (int k=0;k<d->sh.icon_count;k++)
                 if (d->sh.icons[k].box.x+d->sh.icons[k].box.w>(int)d->width) { scrolling=1; break; }
@@ -286,14 +286,14 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
             loop_deadline(now,d->children[i].close_ns,&wait);
         reason=PAUSE_NOTIFY;
         /* fx-notify: entry/exit animation frames, unpaused timeouts, the queue. */
-        uint64_t notify=desk_shell_notify_deadline(d,now);
+        uint64_t notify=d->v3_lease_state ? 0 : desk_shell_notify_deadline(d,now);
         if (notify) loop_deadline(now,notify,&wait);
         reason=PAUSE_ACCESS;
         if (desk_access_wake) { uint64_t access=desk_access_wake(d,now); if (access) loop_deadline(now,access,&wait); }
         if (desk_serialkeys_wake) { uint64_t serial=desk_serialkeys_wake(d,now); if (serial) loop_deadline(now,serial,&wait); }
         reason=PAUSE_HOVER;
-        if (d->sh.rename_click_ns) loop_deadline(now,d->sh.rename_click_ns,&wait);   /* fx-deskbasics: slow-click rename */
-        if (!d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
+        if (!d->v3_lease_state && d->sh.rename_click_ns) loop_deadline(now,d->sh.rename_click_ns,&wait);   /* fx-deskbasics: slow-click rename */
+        if (!d->v3_lease_state && !d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
             !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open)
             loop_deadline(now,d->sh.hover_since+600000000ull,&wait);
     } else if (d->shell && !d->sh.gate) {
@@ -4379,14 +4379,16 @@ int main(int argc, char **argv)
         if (!gate) { desktop_wait("sound-results"); desk_sound_results(d); }
         if (d->shell) {
             struct timespec rtc;
-            if (!fullscreen_test && !clock_gettime(CLOCK_REALTIME,&rtc) && rtc.tv_sec>=0 && d->realtime_second!=(uint64_t)rtc.tv_sec) {
+            if (!d->v3_lease_state && !fullscreen_test && !clock_gettime(CLOCK_REALTIME,&rtc) && rtc.tv_sec>=0 && d->realtime_second!=(uint64_t)rtc.tv_sec) {
                 uint64_t previous=d->realtime_second+(uint64_t)(int64_t)d->local_offset;
                 d->realtime_second=(uint64_t)rtc.tv_sec;
                 desktop_time_refresh(d);
                 desk_shell_clock_damage(d,previous);
             }
             if (!d->power.state) {
-                desktop_wait("shell-tick"); desk_shell_tick(d); desk_links_refresh(d); links_service(d);
+                desktop_wait("shell-tick"); desk_shell_tick(d);
+                if (!d->v3_lease_state) desk_links_refresh(d);
+                links_service(d);
                 if (desk_access_tick) desk_access_tick(d);
             }
         }

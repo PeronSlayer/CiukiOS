@@ -18,6 +18,7 @@
 #include <ciuki/com.h>
 #include <ciuki/security_device.h>
 #include "latency.h"
+#include "../../core/lease_perf.h"
 #pragma weak com_control
 #pragma weak com_rw_user
 /* fx-w32write: largest WriteFile relayed as one native write (32 pages). */
@@ -782,7 +783,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         ua_unpin(p->memory, &pin);
       cost_switch(cost, COST_OTHER);
     } else {
-      vfs_lock(s->vfs, vfs_drive_mask(d->node->drive));
+      vfs_lock(s->vfs, a->action==W32_F_SEEK && d->node->volume && !d->node->ro ?
+          0 : vfs_drive_mask(d->node->drive));
       int e = 0;
       if (a->action == W32_F_SEEK) {
         int64_t pos = 0;
@@ -879,6 +881,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       error = dos_error(e);
     }
   release:
+    if (cost && cost->barriers && lease_perf_path)
+      lease_perf_path(p->pid,a->action,a->flags,d->node->entry.name);
     if (relay_owned) {
       vfs_lock(s->vfs,0);
       d->win32_relay_active=false;
@@ -1116,6 +1120,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
     else spool_ring(s->vfs);
   }
 done:
+  if (!by_handle && cost && cost->barriers && lease_perf_path)
+    lease_perf_path(p->pid,a->action,a->flags,path);
   if (error)
     a->error = error;
   cost_switch(cost, COST_SETUP);
@@ -1268,6 +1274,8 @@ uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
   cost_switch(&probe,COST_OTHER);
 #ifndef FS_HOST
   if (g_current) __atomic_store_n(&g_current->cost,saved_cost,__ATOMIC_RELEASE);
+  if (lease_perf_file) lease_perf_file(t->process->pid,a->action,probe.barriers,
+      probe.barriers && g_tsc_per_ms ? probe.cycles[COST_BARRIER]*1000/g_tsc_per_ms : 0);
   uint32_t kernel_ms=g_current ? (uint32_t)(g_current->kernel_ticks-kernel0) : 0;
   uint32_t blocked_ms=g_current ? (uint32_t)(g_current->blocked_ticks-blocked0) : 0;
   probe.switches=g_current ? g_current->dispatches-dispatches0 : 0;

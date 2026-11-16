@@ -9,6 +9,7 @@
 #include <ciuki/display.h>
 #include <ciuki/w32_core.h>
 #include "latency.h"
+#include "../../core/lease_perf.h"
 extern uint32_t w32_snapshot_call(struct proc_thread *,struct ciuki_w32_snapshot_args *);
 extern uint32_t w32_process_call(struct proc_thread *,struct ciuki_w32_spawn_args *);
 extern uint32_t w32_file_call(struct proc_thread *,struct ciuki_w32_file_args *);
@@ -175,6 +176,7 @@ static void w32_latency_record(struct task *task, struct proc_thread *thread,
     uint64_t start, uint64_t end, uint64_t blocked, uint32_t operation, uint32_t action)
 {
     uint64_t elapsed=end-start;
+    if (lease_perf_syscall) lease_perf_syscall(thread->process->pid,elapsed);
     if (end-task->w32_slow_window>=2000) {
         if (task->w32_slow_suppressed)
             klog("[win32] syscall-suppressed pid=%u tid=%u task=%u start_ms=%llu end_ms=%llu count=%u max_ms=%u",

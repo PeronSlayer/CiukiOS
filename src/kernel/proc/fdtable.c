@@ -275,7 +275,15 @@ int file_seek_locked(struct file_description *d, int64_t off, uint32_t whence, i
         if(whence>SEEK_END || (off<0 && (uint64_t)(-(off+1))+1>base) || (off>=0 && (uint64_t)off>(uint64_t)INT64_MAX-base)) return -EINVAL;
         d->position=off<0 ? base-((uint64_t)(-(off+1))+1) : base+(uint64_t)off; d->cursor=0; *out=(int64_t)d->position; return 0;
     }
-    int live=px_ro_check_locked(d->node); if (live) return live;
+    /* A FAT seek reads only the pinned identity and position. Like FAT
+     * reads, validate under namespace protection without reserving the
+     * drive behind an unrelated writer. Legacy providers may perform I/O. */
+    struct px_node *n=d->node;
+    int live=n->volume && !n->ro ?
+        (n->drive<26 && n->volume->mounted && !n->volume->dev->quarantined &&
+         n->space->vfs->volumes[n->drive]==n->volume &&
+         n->space->vfs->generation[n->drive]==n->generation ? 0 : -EIO) : px_ro_check_locked(n);
+    if (live) return live;
     if (!vfs_identity_live(d->node->space->vfs,d->identity)) return -EIO;
     if (whence > SEEK_END) return -EINVAL;
     if (d->node->kind == PX_NULL || d->node->kind == PX_CONSOLE || d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_COM || d->node->kind == PX_LPT || d->node->kind == PX_DISK) return -ESPIPE;

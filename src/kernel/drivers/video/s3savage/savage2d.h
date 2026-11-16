@@ -61,6 +61,8 @@ struct savage2d {
      * and the display service's slice hook. */
     uint32_t rows, offscreen_first;
     uint64_t writes, write_words, pauses, fifo_waits;
+    uint64_t fifo_wait_us,fifo_used_sum,fifo_samples;
+    unsigned fifo_used_last,fifo_used_max,drm_high_water;
     int (*pause)(void *);
     void *pause_arg;
     /* Write self-test: 0 untested, 1 passed, -1 failed (writes and offscreen

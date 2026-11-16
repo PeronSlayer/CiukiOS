@@ -264,11 +264,13 @@ void cpu_stretch_snapshot(char name[16], uint32_t *duration_ms)
     irq_restore(flags);
 }
 
+#include "lease_perf.inc"
 static void charge(struct task *t, uint64_t now)
 {
     uint64_t d = now - t->account_start;
     uint64_t firmware = firmware_take(t, t->account_start, now);
     t->run_cycles += d;
+    lease_perf_charge(t,d);
     classes[t->account_prio] += d;
     t->account_start = now;
     sched_charge_runtime(t, d - firmware, per_ms()); /* f2-96: budgets exclude SMM */
@@ -426,6 +428,7 @@ uint64_t cpu_irq_enter(const struct trap_frame *tf)
     if (tf->vector == 0x20) pit_late(tf, now);
     if (g_current) charge(g_current, now);
     if (g_current && tf->vector == 0x20) {
+        lease_perf_sample(g_current,(tf->cs&3)==3 || (tf->eflags&(1u<<17)));
         if ((tf->cs & 3) == 3 || (tf->eflags & (1u << 17))) g_current->user_ticks++;
         else {
             g_current->kernel_ticks++;
@@ -720,12 +723,12 @@ extern unsigned storage_stall_poll(uint32_t now_ms) __attribute__((weak));
 static void cpu_worker(void *arg)
 {
     (void)arg;
-    for (;;) { task_sleep_ms(1000); if (w32_activity_poll) w32_activity_poll();
+    for (;;) { task_sleep_ms(1000); lease_perf_poll(); if (w32_activity_poll) w32_activity_poll();
         if (storage_stall_poll) (void)storage_stall_poll((uint32_t)g_ticks);
         ledger_poll(g_ticks); if (reclaim_poll) reclaim_poll(g_ticks);
         if (pager_poll) pager_poll(g_ticks);
         if (display_fullscreen_stall_poll) display_fullscreen_stall_poll();
-        task_sleep_ms(1000); if (w32_activity_poll) w32_activity_poll();
+        task_sleep_ms(1000); lease_perf_poll(); if (w32_activity_poll) w32_activity_poll();
         if (storage_stall_poll) (void)storage_stall_poll((uint32_t)g_ticks);
         ledger_poll(g_ticks); if (reclaim_poll) reclaim_poll(g_ticks); cpu_emit();
         if (display_fullscreen_stall_poll) display_fullscreen_stall_poll(); }

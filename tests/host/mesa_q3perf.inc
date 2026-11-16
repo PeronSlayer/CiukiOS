@@ -20,6 +20,7 @@ static void q3_perf(void)
     unsigned uploads=0,triangles=0;
     struct cm_cost initial;cm_get_cost(gl_mesa_context(gl_current()),&initial);
     for (unsigned frame=0;frame<9;frame++) {
+        mesa_clock_ms=100+frame*400;
         uint64_t start=cpu_ns(),control_before=control_cpu_ns;
         unsigned w=model.gpu.words,j=model.gpu.submits,e=model.events,wait=model.waits,t=model.gpu.triangles;
         w32_glClear(GL_DEPTH_BUFFER_BIT);
@@ -38,6 +39,7 @@ static void q3_perf(void)
             triangles+=model.gpu.triangles-t;
         }
     }
+    assert(mesa_second_records==2); /* one bounded aggregate every 1200 ms */
     struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);
     assert(!cost.error && !cost.fallback_mask && cost.software_spans==initial.software_spans && !model.reads);
     printf("Q3PERF_REPLAY frames=8 triangles=%u words=%llu submissions=%llu events=%llu waits=%llu host_cpu_ns=%llu host_dri_wgl_ns=%llu host_draw_pipeline_ns=%llu host_verifier_decoder_ns=%llu cpu_readback_bytes=0 software_spans=0\n",

@@ -24,4 +24,5 @@ int drm_dispatch(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_ar
 void drm_reap(struct render3d_service *,bool (*)(uint32_t,uint32_t,uint32_t));
 int drm_close_service(struct render3d_service *);
 bool drm_client_owned(const struct render3d_service *,uint32_t);
+uint32_t drm_client_pid(const struct render3d_service *);
 #endif

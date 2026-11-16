@@ -15,6 +15,18 @@
 #include <ciuki/fbdev.h>
 #include <time.h>
 static uint64_t control_cpu_ns;
+static uint64_t mesa_clock_ms;
+static unsigned mesa_second_records;
+uint64_t gl_test_now_ms(void) { return mesa_clock_ms; }
+void test_gl_diagnostic(const char *line)
+{
+    if (!strncmp(line,"[gl] second",11)) {
+        assert(strlen(line)<246 && strstr(line," ms=") && strstr(line," frames=") &&
+            strstr(line," submissions=") && strstr(line," software_spans=0") &&
+            strstr(line," vertex_bytes=") && strstr(line," upload_bytes=") && strstr(line," fallback=0"));
+        mesa_second_records++;
+    }
+}
 static uint64_t cpu_ns(void)
 {
     struct timespec t;assert(!clock_gettime(CLOCK_PROCESS_CPUTIME_ID,&t));

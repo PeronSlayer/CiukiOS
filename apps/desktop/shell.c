@@ -6389,6 +6389,17 @@ int desk_shell_folder_click(struct desktop *d, int single)
 void desk_shell_tick(struct desktop *d)
 {
     if (!d->shell) return;
+    /* The lease covers every shell pixel. Keep service/power recovery live,
+     * and defer caret, hover, icon inventory and panel refresh until return.
+     * Their retained deadlines are ignored by desktop_pause_ns as well. */
+    if (d->v3_lease_state) {
+        service_notice_next(d);
+        desk_power_policy_tick(d);
+        if (desk_recovery_tick && !d->sh.gate) desk_recovery_tick(d);
+        program_balloon_tick(d);
+        nv_step(d); /* retain notification policy and sender callbacks */
+        return;
+    }
     shell_edit_tick(d);
     web_sync(d);
     web_point_tick(d);

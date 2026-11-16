@@ -1486,6 +1486,7 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
  * existing qualified owner and authenticates a live display lease per call. */
 #include "mesa_drm.h"
 #include "../drm/drm.h"
+#include "../drm/frame_perf.h"
 struct savage_mesa_client {
     struct render3d_service *service;
     struct savage3d_device *device;
@@ -1498,6 +1499,9 @@ struct savage_mesa_client {
     /* Wall time, including presenter yields and engine waits. poll_us is
      * nested within these intervals, never an additional CPU-time charge. */
     uint64_t submit_us,transfer_us,present_us,submit_jobs;
+    struct drm_frame_perf perf;
+    uint64_t control_us,read_bytes,upload_bytes;
+    uint64_t submit_base,transfer_base,present_base,poll_base,fifo_base,stall_base;
 };
 static uint64_t mesa_clock(const struct savage_mesa_client *m)
 { return m->device->engine->io.now_us(m->device->engine->io.ctx); }
@@ -1514,8 +1518,35 @@ static uint64_t mesa_tail(void *ctx)
 { return ((struct savage_mesa_client *)ctx)->device->engine->drm_tail; }
 static int mesa_wait(void *ctx,uint64_t ticket)
 { return savage3d_mesa_wait(((struct savage_mesa_client *)ctx)->device,ticket); }
+static void mesa_perf_emit(struct savage_mesa_client *m)
+{
+    uint64_t now=mesa_clock(m);
+    if (now-m->perf.start<1000000) return;
+    struct savage2d *s=m->device->engine;
+    uint32_t pid=drm_client_pid(m->service);
+    klog_periodic("[3d] second pid=%u start_us=%llu end_us=%llu frames=%llu intervals=%llu avg_us=%llu max_us=%llu gap_us=%llu",
+        pid,m->perf.start,now,m->perf.frames,m->perf.intervals,
+        m->perf.intervals ? m->perf.sum_us/m->perf.intervals : 0,m->perf.max_us,
+        m->perf.last ? now-m->perf.last : 0);
+    klog_periodic("[3d] driver pid=%u control_us=%llu submit_us=%llu transfer_us=%llu present_us=%llu fence_poll_us=%llu fifo_wait_us=%llu",
+        pid,m->control_us,m->submit_us-m->submit_base,m->transfer_us-m->transfer_base,
+        m->present_us-m->present_base,s->poll_us-m->poll_base,s->fifo_wait_us-m->fifo_base);
+    klog_periodic("[3d] queue pid=%u transport=pio ring=%u ring_max=%u fifo_last=%u fifo_avg=%llu fifo_max=%u fifo_samples=%llu stalls=%llu dma=0 upload_bytes=%llu read_bytes=%llu",
+        pid,s->drm_count,s->drm_high_water,s->fifo_used_last,
+        s->fifo_samples ? s->fifo_used_sum/s->fifo_samples : 0,s->fifo_used_max,
+        s->fifo_samples,s->fifo_waits-m->stall_base,m->upload_bytes,m->read_bytes);
+    drm_frame_perf_reset(&m->perf,now);
+    m->control_us=m->upload_bytes=m->read_bytes=0;
+    m->submit_base=m->submit_us; m->transfer_base=m->transfer_us; m->present_base=m->present_us;
+    m->poll_base=s->poll_us; m->fifo_base=s->fifo_wait_us; m->stall_base=s->fifo_waits;
+    s->drm_high_water=s->drm_count; s->fifo_samples=s->fifo_used_sum=0; s->fifo_used_max=0;
+}
 static int mesa_poll(void *ctx)
-{ return savage3d_mesa_poll(((struct savage_mesa_client *)ctx)->device); }
+{
+    struct savage_mesa_client *m=ctx;
+    int e=savage3d_mesa_poll(m->device);
+    mesa_perf_emit(m); return e;
+}
 static void *mesa_alloc(void *ctx,size_t bytes)
 {
     struct savage_mesa_client *m=ctx;
@@ -1574,6 +1605,11 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     m->scanouts_at_open=d->scanouts;
     m->idle_at_open=d->engine->idle_waits;m->poll_at_open=d->engine->poll_us;
     m->submit_us=m->submit_jobs=0; /* exclude private-heap initialization */
+    m->perf.start=mesa_clock(m);
+    m->poll_base=d->engine->poll_us; m->fifo_base=d->engine->fifo_wait_us;
+    m->stall_base=d->engine->fifo_waits;
+    d->engine->drm_high_water=d->engine->drm_count;
+    d->engine->fifo_samples=d->engine->fifo_used_sum=0; d->engine->fifo_used_max=0;
     klog("[3d] mesa open width=%u height=%u color=%u depth=%u front=%08x back=%08x zbuf=%08x texture=%08x texture_bytes=%u pitch=%u",
         c->width,c->height,c->color_bits,c->depth_bits,c->front,c->back,c->depth,c->texture,c->texture_bytes,c->color_pitch);
     *out=m; return 0;
@@ -1605,7 +1641,9 @@ static int mesa_close(void *ctx)
 static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes)
 {
     struct savage_mesa_client *m=ctx;
+    uint64_t start=mesa_clock(m);
     int e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
+    m->control_us+=mesa_clock(m)-start;
     if(e) {
         /* The first refused control and every 1024th: Mesa treats a refused
          * command buffer as fatal, so this names what ended the client. */
@@ -1621,6 +1659,7 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
     struct savage_mesa_client *m=ctx;
     uint64_t start=mesa_clock(m);
     int e=savage3d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
+    if (!e) { if (write) m->upload_bytes+=bytes; else m->read_bytes+=bytes; }
     m->transfer_us+=mesa_clock(m)-start;return e;
 }
 static int mesa_present(void *ctx,const struct fb_device *fb)
@@ -1632,6 +1671,7 @@ static int mesa_present(void *ctx,const struct fb_device *fb)
     int e=savage3d_mesa_guards_sample(m->device,&m->config);
     if(!e) e=savage3d_mesa_present(m->device,&m->config,fb);
     m->present_us+=mesa_clock(m)-start;
+    if (!e) drm_frame_perf_present(&m->perf,mesa_clock(m));
     uint64_t frame=++m->frames;
     if(e || frame<=2 || frame==60 || !(frame%600)) {
         uint32_t front=0,back=0,screen=0; int read=0;
