@@ -1,0 +1,349 @@
+/* Resource-backed X.Org Savage display provider. All chip register programs
+ * live in the pristine DDX compilation view. SPDX-License-Identifier: MIT */
+#include <ciuki/kernel.h>
+#include <ciuki/cpu.h>
+#include <ciuki/mtrr.h>
+#include <ciuki/indexed_palette.h>
+#include <ciuki/display.h>
+#include <ciuki/dos_video_modes.h>
+#include <ciuki/timing.h>
+#include "platform.h"
+#include "savage2d.h"
+#include "../xddx/include/bios.h"
+#include "../xddx/include/resources.h"
+#include "../xddx/include/vgahw.h"
+#include <ciuki/vga_ports.h>
+enum {MONO,COLOR,APERTURE,REGISTERS,CURSOR,COB,EXTRA,RESOURCE_COUNT};
+static struct xddx_resource resources[RESOURCE_COUNT]={
+    {.handle=-1},{.handle=-1},{.handle=-1},{.handle=-1},{.handle=-1},{.handle=-1},{.handle=-1}};
+static const struct pci_func *gpu;
+static struct fb_device desktop,lease_fb;
+static struct savage_ddx *ddx;
+static _Alignas(8) uint8_t storage[32768];
+static struct xddx_vgahw vga;
+static struct xddx_bios_lease bios_lease;
+static struct fb_device scanout;
+static void *linear_window;
+static unsigned linear_capacity;
+static volatile uint8_t *linear_mapping;
+static unsigned bpp;
+static bool published,away,power_saved;
+static unsigned strikes;
+static int transaction_error;
+static uint16_t ids[257];
+static bool platform_idle(int handle,gen_t generation)
+{ (void)handle;(void)generation;return true; /* synchronous CPU owner, command producer stopped */ }
+static bool platform_borrowed(void)
+{
+    const struct resource *r=lease_fb.handle>=0?registry_get(lease_fb.handle):NULL;
+    return r && r->generation==lease_fb.generation && r->state==RS_QUIESCING &&
+        r->type==RES_MMIO && r->start==desktop.phys && r->end-r->start>=lease_fb.size;
+}
+static int platform_release(void)
+{
+    if (linear_mapping) {vmm_revoke_mmio((void *)linear_mapping,linear_capacity);linear_mapping=NULL;}
+    int e=0;
+    for(unsigned i=0;i<RESOURCE_COUNT;i++) {int r=xddx_release(&resources[i],platform_idle);if (r && !e) e=r;}
+    return e;
+}
+static int platform_checkpoint(void)
+{
+    if (deadline_passed(bios_lease.deadline_ms)) return -ETIMEDOUT;
+    for (unsigned i=0;i<4;i++) if (!xddx_resource_valid(&resources[i])) return -EIO;
+    return 0;
+}
+static uint8_t platform_vin(void *arg,uint16_t port)
+{ (void)arg;return platform_checkpoint()?255:inb(port); }
+static void platform_vout(void *arg,uint16_t port,uint8_t value)
+{ (void)arg;if (!platform_checkpoint()) outb(port,value); }
+static uint8_t platform_vread(void *arg,unsigned at)
+{ (void)arg;return !platform_checkpoint() && at<0x20000?resources[APERTURE].mapped[at]:255; }
+static void platform_vwrite(void *arg,unsigned at,uint8_t value)
+{ (void)arg;if (!platform_checkpoint() && at<0x20000) resources[APERTURE].mapped[at]=value; }
+static int platform_map(void *arg,uint64_t physical,uint32_t bytes,bool fb,void **out)
+{
+    (void)arg;int e=platform_checkpoint();if(e)return e;
+    if (!fb) {
+        if (physical!=resources[REGISTERS].physical || bytes!=SAVAGE_MMIO_BYTES) return -EINVAL;
+        *out=(void *)resources[REGISTERS].mapped;
+    } else {
+        /* Upstream's full framebuffer/tile mappings are opaque identities.
+         * Every actual CPU access uses the checked platform_fb_write/lfb service. */
+        if (!bytes || physical>UINT32_MAX || physical+bytes>UINT32_MAX) return -EINVAL;
+        *out=(void *)(uintptr_t)physical;
+    }
+    return 0;
+}
+static int platform_unmap(void *arg,void *address,uint32_t bytes)
+{ (void)arg;(void)address;(void)bytes;return 0; /* owning transaction revokes aliases after restore */ }
+static int platform_read(void *arg,uint32_t at,unsigned width,uint32_t *value)
+{
+    (void)arg;int e=platform_checkpoint();if(e)return e;
+    if ((width!=1 && width!=2 && width!=4) || at>SAVAGE_MMIO_BYTES-width || at%width) return -EINVAL;
+    if (at>=0x83b0 && at+width<=0x83e0) {
+        uint16_t port=(uint16_t)(at-0x8000);
+        if (!ciuki_vga_port_span(port,width)) return -EINVAL;
+        *value=width==1?inb(port):width==2?cpu_inw(port):inl(port);
+    } else {
+        volatile uint8_t *p=resources[REGISTERS].mapped+at;
+        *value=width==1?*p:width==2?*(volatile uint16_t *)p:*(volatile uint32_t *)p;
+    }
+    return 0;
+}
+static int platform_write(void *arg,uint32_t at,unsigned width,uint32_t value)
+{
+    (void)arg;int e=platform_checkpoint();if(e)return e;
+    if ((width!=1 && width!=2 && width!=4) || at>SAVAGE_MMIO_BYTES-width || at%width) return -EINVAL;
+    if (at>=0x83b0 && at+width<=0x83e0) {
+        uint16_t port=(uint16_t)(at-0x8000);
+        if (!ciuki_vga_port_span(port,width)) return -EINVAL;
+        if(width==1)outb(port,(uint8_t)value);else if(width==2)cpu_outw(port,(uint16_t)value);else outl(port,value);
+    } else {
+        volatile uint8_t *p=resources[REGISTERS].mapped+at;
+        if(width==1)*p=(uint8_t)value;else if(width==2)*(volatile uint16_t *)p=(uint16_t)value;else *(volatile uint32_t *)p=value;
+    }
+    return 0;
+}
+static int platform_delay(void *arg,unsigned us)
+{ (void)arg;int e=platform_checkpoint();return e?e:udelay(us); }
+static int platform_vinit(void *arg,const struct xddx_crtc_mode *m,struct xddx_vga *r)
+{ (void)arg;int e=platform_checkpoint();if(!e)xddx_vga_mode(m,bpp,(unsigned)m->HDisplay*(bpp/8),r);return e; }
+static int platform_vsave(void *arg,struct xddx_vga *r,unsigned flags)
+{ (void)arg;int e=platform_checkpoint();if(!e)e=xddx_vga_save(&vga,r,flags);return e?e:platform_checkpoint(); }
+static int platform_vrestore(void *arg,const struct xddx_vga *r,unsigned flags)
+{ (void)arg;int e=platform_checkpoint();if(!e)e=xddx_vga_restore(&vga,r,flags);return e?e:platform_checkpoint(); }
+static int platform_protect(void *arg,bool on)
+{ (void)arg;int e=platform_checkpoint();if(!e)e=xddx_vga_protect(&vga,on);return e?e:platform_checkpoint(); }
+static int platform_firmware(void *arg,struct xddx_int10 *r,void *data,unsigned bytes)
+{
+    (void)arg;int e=platform_checkpoint();if(e)return e;
+    struct xddx_services service;biosvm_xddx_services(&bios_lease,&service);
+    e=service.int10_data(service.ctx,r,data,bytes);
+    return e;
+}
+static int platform_int10(void *arg,struct xddx_int10 *r)
+{ return platform_firmware(arg,r,NULL,0); }
+static int platform_fb_write(void *arg,uint32_t at,const void *data,uint32_t bytes)
+{
+    (void)arg;const struct xddx_resource *c=&resources[CURSOR];
+    int e=platform_checkpoint();if(e)return e;
+    unsigned offset=c->physical-desktop.phys;
+    if (!xddx_resource_valid(c) || !c->mapped || at<offset || at-offset>c->bytes || bytes>c->bytes-(at-offset)) return -EINVAL;
+    const uint8_t *p=data;for(unsigned i=0;i<bytes;i++)c->mapped[at-offset+i]=p[i];
+    framebuffer_write_drain();return 0;
+}
+static int platform_tuple(uint16_t id,struct fb_device *f,struct xddx_crtc_mode *m)
+{
+    const struct dos_video_mode *d=dos_video_mode(id);
+    if (d) *f=(struct fb_device){.mode_id=id,.width=d->width,.height=d->height,.bpp=d->bpp};
+    else {
+        bool found=false;
+        for(unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
+            const struct ciuki_boot_display_mode *b=&g_boot.display.modes[i];
+            if(b->id==id && b->linear){*f=(struct fb_device){.mode_id=id,.width=b->width,.height=b->height,.bpp=(uint8_t)b->bpp};found=true;break;}
+        }
+        if(!found)return -EOPNOTSUPP;
+    }
+    if(f->bpp!=8 && f->bpp!=16 && f->bpp!=32)return -EOPNOTSUPP;
+    int e=xddx_resolve_mode(f->width,f->height,g_boot.edid,m);if(e)return e;
+    f->pitch=f->width*(f->bpp/8);f->size=f->pitch*f->height;f->phys=desktop.phys;
+    if(f->bpp==16){f->red_size=5;f->red_pos=11;f->green_size=6;f->green_pos=5;f->blue_size=5;}
+    else if(f->bpp==32){f->red_size=f->green_size=f->blue_size=8;f->red_pos=16;f->green_pos=8;f->rsvd_size=8;f->rsvd_pos=24;}
+    return f->size>g_boot.display.vram_bytes-PAGE_SIZE ? -ENOSPC : 0;
+}
+bool savage_display_supported(const struct fb_device *f,uint16_t id)
+{
+    /* Standard VGA text/planar modes belong to the canonical VESA/VGA
+     * exclusive-client path, not a packed Savage ModeInit. */
+    if(id<0x100 || !f || !f->present || strikes>=3 || ddx || g_boot.display.vram_bytes<1024*1024 ||
+        g_boot.display.vram_bytes>32u*1024*1024u || f->size>g_boot.display.vram_bytes)return false;
+    const struct pci_func *candidate=NULL;unsigned count=0;
+    for(unsigned i=0;i<pci_count();i++){const struct pci_func *p=pci_get(i);if(p && p->class_code==3){candidate=p;count++;}}
+    if(count!=1 || !savage2d_supported(candidate) || (candidate->command&3)!=3 ||
+        (candidate->bar[savage2d_framebuffer_bar(candidate)]&~15u)!=f->phys ||
+        !xddx_extent(f->phys,g_boot.display.vram_bytes))return false;
+    struct fb_device mode;struct xddx_crtc_mode m;struct fb_device was=desktop;desktop=*f;
+    int e=platform_tuple(id,&mode,&m);desktop=was;return !e;
+}
+int savage_display_prepare(const struct fb_device *f,uint16_t id)
+{
+    if(!savage_display_supported(f,id))return -EOPNOTSUPP;
+    desktop=lease_fb=*f;gpu=NULL;
+    for(unsigned i=0;i<pci_count();i++){const struct pci_func *p=pci_get(i);if(p && p->class_code==3)gpu=p;}
+    return biosvm_video_prepare();
+}
+static int platform_claim(void)
+{
+    unsigned delta=(savage2d_chip(gpu->device)==SAVAGE_3D || savage2d_chip(gpu->device)==SAVAGE_MX)?SAVAGE_EARLY_MMIO:0;
+    uint32_t mmio=(gpu->bar[0]&~15u)+delta;
+    if(!xddx_extent(mmio,SAVAGE_MMIO_BYTES) || !platform_borrowed())return -EIO;
+    const enum res_type types[]={RES_PORT,RES_PORT,RES_MMIO,RES_MMIO};
+    const uint32_t starts[]={CIUKI_VGA_MONO_FIRST,CIUKI_VGA_COLOR_FIRST,0xa0000,mmio};
+    const uint32_t sizes[]={CIUKI_VGA_MONO_END-CIUKI_VGA_MONO_FIRST,CIUKI_VGA_COLOR_END-CIUKI_VGA_COLOR_FIRST,0x20000,SAVAGE_MMIO_BYTES};
+    for(unsigned i=0;i<4;i++){
+        int e=xddx_claim(&resources[i],types[i],starts[i],sizes[i],"savage-ddx");if(e)return e;
+        if(i>=2 && (e=xddx_map(&resources[i],false)))return e;
+        bios_lease.handles[i]=resources[i].handle;bios_lease.generations[i]=resources[i].generation;
+    }
+    bios_lease.deadline_ms=deadline_after_ms(4500);
+    vga.bus=(struct vga_hardware_bus){.in=platform_vin,.out=platform_vout,.read=platform_vread,.write=platform_vwrite,.readable_enable=true};
+    return 0;
+}
+static int platform_alias(void)
+{
+    if(!platform_borrowed())return -EIO;
+    unsigned size=PAGE_ALIGN_UP(scanout.size);
+    if (size>lease_fb.size && resources[EXTRA].handle<0) {
+        int e=xddx_claim(&resources[EXTRA],RES_MMIO,desktop.phys+lease_fb.size,size-lease_fb.size,"savage-ddx-framebuffer");if(e)return e;
+    }
+    if(linear_mapping){vmm_revoke_mmio((void *)linear_mapping,linear_capacity);linear_mapping=NULL;}
+    if(linear_capacity<size){linear_window=vmm_reserve_mmio(size);linear_capacity=size;}
+    linear_mapping=linear_window?vmm_replace_framebuffer(linear_window,linear_capacity,desktop.phys,size):NULL;
+    return linear_mapping?0:-ENOMEM;
+}
+static int platform_palette(void)
+{
+    if(scanout.bpp!=8)return 0;
+    int bits=savage_ddx_dac_bits(ddx);if(bits!=8)return bits<0?bits:-EIO;
+    uint8_t colors[1024];ciuki_indexed_palette(colors);return savage_ddx_palette(ddx,0,256,colors);
+}
+int savage_display_begin(uint16_t id)
+{
+    if(!gpu || ddx)return -EBUSY;
+    transaction_error=0;published=away=false;vga.fonts=false;
+    int e=platform_claim();if(e){(void)platform_release();return e;}
+    struct xddx_crtc_mode m;e=platform_tuple(id,&scanout,&m);if(e)goto failed;
+    uint8_t info[XDDX_VBE_INFO_BYTES];
+    struct xddx_regs query={.num=0x10,.ax=0x4f00};
+    e=platform_firmware(NULL,&query,info,sizeof(info));
+    if(e)goto failed;
+    unsigned count=0;
+    if((uint16_t)query.ax==0x004f) for(;count<256;count++){memcpy(&ids[count],info+512+count*2,2);if(ids[count]==0xffff)break;}
+    uint32_t vram=g_boot.display.vram_bytes,cob=0;
+    /* The qualified shared Mesa/DRM PIO transport requires no COB on
+     * Savage4-class parts. Request the upstream DisableCOB option; early
+     * chips and Savage2000 retain the driver's mandatory overflow buffer. */
+    bool disable_cob=savage2d_chip(gpu->device)!=SAVAGE_3D && savage2d_chip(gpu->device)!=SAVAGE_MX && savage2d_chip(gpu->device)!=SAVAGE_2000;
+    struct savage_ddx_layout layout;e=savage_ddx_layout(gpu->device,vram,disable_cob,&layout);if(e)goto failed;
+    enum savage_chip chip=savage2d_chip(gpu->device);
+    (void)chip;cob=layout.cob_bytes?layout.cob:0;
+    unsigned cursor=layout.cursor;
+    if(cursor<desktop.size || scanout.size>cursor){e=-ENOSPC;goto failed;}
+    e=xddx_claim(&resources[CURSOR],RES_MMIO,desktop.phys+cursor,PAGE_SIZE,"savage-ddx-cursor");if(e)goto failed;
+    e=xddx_map(&resources[CURSOR],true);if(e)goto failed;
+    if(cob){e=xddx_claim(&resources[COB],RES_MMIO,desktop.phys+cob,SAVAGE_COB_BYTES,"savage-ddx-cob");if(e)goto failed;}
+    struct savage_ddx_config c={.vendor=gpu->vendor,.device=gpu->device,.vram_bytes=vram,
+        .usable_fb_bytes=layout.usable,.cursor_offset=cursor,.cob_offset=cob,.cob_index=layout.cob_index,.disable_cob=!cob,
+        .bci_threshold_lo=layout.threshold_lo,.bci_threshold_hi=layout.threshold_hi,.use_bios=true,.disable_tile=true,
+        .bios_mode_ids=ids,.bios_mode_id_count=count,.edid=g_boot.edid};
+    for(unsigned i=0;i<3;i++){c.bar[i]=gpu->bar[i]&~15u;c.bar_bytes[i]=i==0?32u<<20:128u<<20;}
+    struct savage_ddx_services svc={.checked_map=platform_map,.checked_unmap=platform_unmap,.read=platform_read,.write=platform_write,.checked_delay_us=platform_delay,
+        .vga_init=platform_vinit,.vga_save=platform_vsave,.vga_restore=platform_vrestore,.vga_protect=platform_protect,
+        .int10=platform_int10,.int10_data=platform_firmware,.fb_write=platform_fb_write};
+    e=savage_ddx_open(storage,sizeof(storage),&c,&svc,&ddx);if(e)goto failed;
+    bpp=scanout.bpp;e=savage_ddx_screen_init(ddx,&m,bpp);
+    if(!e)e=platform_palette();
+    if(!e)e=savage_ddx_sync(ddx); /* upstream completion before CPU/publication */
+    if(!e){scanout.pitch=savage_ddx_pitch(ddx);scanout.size=scanout.pitch*scanout.height;e=platform_alias();}
+failed:
+    transaction_error=e;if(e && ddx && savage_ddx_state(ddx)==SAVAGE_DDX_FAULT)strikes++;
+    return e; /* display.c invokes end even for a partial transaction */
+}
+int savage_display_set_timing(uint16_t id,const uint8_t crtc[59])
+{
+    if(!ddx || published || away || !platform_borrowed())return -EIO;
+    struct xddx_crtc_mode m;struct fb_device next;int e=platform_tuple(id,&next,&m);if(e)return e;
+    if(crtc){
+        unsigned ht=crtc[0]|(unsigned)crtc[1]<<8,hs=crtc[2]|(unsigned)crtc[3]<<8,he=crtc[4]|(unsigned)crtc[5]<<8;
+        unsigned vt=crtc[6]|(unsigned)crtc[7]<<8,vs=crtc[8]|(unsigned)crtc[9]<<8,ve=crtc[10]|(unsigned)crtc[11]<<8;
+        uint32_t clock;memcpy(&clock,crtc+13,4);
+        if(clock%1000 || !ht || !vt || ht>4096 || vt>4096 || hs<next.width || he<hs || he>ht ||
+            vs<next.height || ve<vs || ve>vt || (crtc[12]&~15u))return -EINVAL;
+        m.Clock=(int)(clock/1000);m.CrtcHTotal=m.HTotal=(int)ht;m.CrtcHSyncStart=m.HSyncStart=(int)hs;
+        m.CrtcHSyncEnd=m.HSyncEnd=(int)he;m.CrtcHBlankEnd=(int)ht;
+        m.CrtcVTotal=m.VTotal=(int)vt;m.CrtcVSyncStart=m.VSyncStart=(int)vs;m.CrtcVSyncEnd=m.VSyncEnd=(int)ve;m.CrtcVBlankEnd=(int)vt;
+        m.Flags=((crtc[12]&1)?0x20:0)|((crtc[12]&2)?0x10:0)|((crtc[12]&4)?2:1)|((crtc[12]&8)?8:4);
+    }
+    bios_lease.deadline_ms=deadline_after_ms(4500);bpp=next.bpp;
+    e=savage_ddx_switch_mode(ddx,&m,bpp);
+    if(!e){scanout=next;e=platform_palette();}
+    if(!e)e=savage_ddx_sync(ddx);
+    if(!e){scanout.pitch=savage_ddx_pitch(ddx);scanout.size=scanout.pitch*scanout.height;e=platform_alias();}
+    if(e){transaction_error=e;strikes++;}return e;
+}
+int savage_display_set_mode(uint16_t id)
+{ return savage_display_set_timing(id,NULL); }
+int savage_display_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
+{
+    if(!ddx || published || away || !r || (bytes && !data) || !xddx_guest_vbe_request(r,bytes))return -EOPNOTSUPP;
+    bios_lease.deadline_ms=deadline_after_ms(2000);
+    struct xddx_regs x={.num=0x10,.ax=r->eax,.bx=r->ebx,.cx=r->ecx,.dx=r->edx,.si=r->esi,.di=r->edi};
+    int e=platform_firmware(NULL,&x,data,bytes);
+    if(!e){r->eax=x.ax;r->ebx=x.bx;r->ecx=x.cx;r->edx=x.dx;r->esi=x.si;r->edi=x.di;}return e;
+}
+int savage_display_end(void)
+{
+    if(!ddx)return platform_release();
+    if(published && !resources[REGISTERS].mapped){
+        /* fbdev committed a fresh lease generation after publish. Borrow
+         * only that current stopped lease; the desktop snapshot is layout,
+         * never authority to access an old registry handle. */
+        const struct fb_device *current=fbdev_get();
+        if(!current || current->phys!=desktop.phys)return -EIO;
+        lease_fb=*current;
+        int e=platform_claim();if(e)return e;
+    }
+    bios_lease.deadline_ms=deadline_after_ms(4500);
+    int e=savage_ddx_close(ddx);
+    if(!e){ddx=NULL;away=false;}
+    else {
+        /* A failed partial snapshot/restore cannot authorize the generic
+         * firmware fallback beside this owner. Retain quarantine/ledger. */
+        (void)biosvm_xddx_quarantine(&bios_lease);
+        for(unsigned i=CURSOR;i<RESOURCE_COUNT;i++)if(xddx_resource_valid(&resources[i]))
+            registry_quarantine(resources[i].handle,resources[i].generation);
+    }
+    int released=platform_release();return e?e:released;
+}
+void savage_display_complete(bool recovered)
+{
+    if(recovered && !ddx){transaction_error=0;published=false;}
+    else if(!recovered && !transaction_error){transaction_error=-EIO;strikes++;}
+}
+int savage_display_write(uint32_t at,const void *data,uint32_t bytes)
+{
+    if(!data || !linear_mapping || at>scanout.size || bytes>scanout.size-at)return -EIO;
+    const uint8_t *p=data;for(unsigned i=0;i<bytes;i++)linear_mapping[at+i]=p[i];return 0;
+}
+int savage_display_lfb(struct display_lfb *out)
+{
+    if(!out || !linear_mapping || !platform_borrowed())return -EIO;
+    unsigned size=PAGE_ALIGN_UP(scanout.size),cache=0;
+    if(!vmm_cache_alias_ok(scanout.phys,size,cache)){cache=PTE_PCD|PTE_PWT;if(!vmm_cache_alias_ok(scanout.phys,size,cache))return -EOPNOTSUPP;}
+    *out=(struct display_lfb){scanout.phys,scanout.size,scanout.pitch,(uint16_t)scanout.width,(uint16_t)scanout.height,scanout.bpp,cache,linear_mapping};return 0;
+}
+int savage_display_publish(struct fb_device *out)
+{
+    struct display_lfb lfb;if(!out || savage_display_lfb(&lfb))return -EIO;
+    *out=scanout;out->mapped=NULL;out->present=false;published=true;return platform_release();
+}
+int savage_display_dpms(const struct fb_device *f,unsigned mode)
+{
+    if(mode>3)return -EINVAL;
+    if(!ddx){int e=savage_display_prepare(f,f->mode_id);if(e)return e;e=savage_display_begin(f->mode_id);if(e)return e;}
+    bios_lease.deadline_ms=deadline_after_ms(4500);
+    int e=savage_ddx_dpms(ddx,mode);
+    if(!e && !mode)e=savage_display_end();
+    return e;
+}
+int savage_display_power(const struct fb_device *f,bool resume)
+{
+    if(!resume){
+        int e=savage_display_prepare(f,f->mode_id);if(e)return e;e=savage_display_begin(f->mode_id);if(e)return e;
+        e=savage_ddx_leave_vt(ddx);if(!e){away=true;power_saved=true;}return e;
+    }
+    if(!power_saved || !ddx || !away)return -EIO;
+    bios_lease.deadline_ms=deadline_after_ms(4500);
+    int e=savage_ddx_enter_vt(ddx);if(!e){away=false;e=savage_ddx_commit(ddx);if(!e){ddx=NULL;e=platform_release();}}
+    if(!e)power_saved=false;return e;
+}

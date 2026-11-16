@@ -74,7 +74,7 @@ PATCHES = [
 ]
 
 
-SKIP = {'SHA256SUMS', 'UPSTREAM.json', 'PATCHES.md', 'NOTICE.txt'}
+SKIP = {'SHA256SUMS', 'UPSTREAM.json', 'PATCHES.md', 'NOTICE.txt', 'README.md'}
 FLAGS = {
     '': '0',
     '+hsync +vsync': 'V_PHSYNC | V_PVSYNC',

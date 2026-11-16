@@ -5,6 +5,7 @@ its default leak detection; no sanitizer option is suppressed here.
 """
 from pathlib import Path
 import os
+import runpy
 import importlib.util
 import ast
 import json
@@ -84,8 +85,9 @@ class DisplayDriverTests(unittest.TestCase):
                     and isinstance(part.left.right, ast.Constant)
                     and str(part.left.right.value).startswith('drivers/video')):
                 continue
-            sources.extend(part.left.right.value+'/'+name
-                           for name in ast.literal_eval(node.generators[0].iter))
+            if part.left.right.value != 'drivers/video/xddx':
+                sources.extend(part.left.right.value+'/'+name
+                               for name in ast.literal_eval(node.generators[0].iter))
         # Private combined DDX objects are built by recipes rather than the
         # kernel's direct source loop. Include their in-tree translation
         # units when checking the complete graph (upstream/server objects
@@ -212,10 +214,13 @@ class DisplayDriverTests(unittest.TestCase):
                 first = source.index('int ciuki_display_engine_info(')
                 last = source.index('\nint ciuki_display_info(',first)
                 (tmp/'display_query_wrapper.inc').write_text(source[first:last])
+            if any('savage_fullscreen_fixture.inc' in (ROOT/p).read_text() for p in sources if str(p).endswith('.c')):
+                sources=list(sources)+[str(p.relative_to(ROOT)) for p in runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()]
             binary = tmp/'test'
             sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                 '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined',
+                '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
                 '-I',str(ROOT/'src/kernel/include'),'-I',str(tmp),*extra,
                 *(str(ROOT/s) for s in sources),'-o',str(binary)],check=True)
             subprocess.run([str(binary),*arguments],check=True)
@@ -266,11 +271,17 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/s3legacy/driver.c',
             'drivers/video/s3legacy/engine.c',
             'drivers/video/s3legacy/platform.c',
-            'drivers/video/s3savage/s3savage_register.c',
-            'drivers/video/s3savage/savage2d.c',
+            'drivers/video/s3savage/register.c',
+            'drivers/video/s3savage/owner.c',
             'drivers/video/s3savage/savage3d_owner.c',
-            'drivers/video/s3savage/supersavage_display.c',
-            'drivers/video/s3savage/supersavage_mode.c',
+            'drivers/video/s3savage/platform.c',
+            'drivers/video/s3savage/engine_ddx.c',
+            'drivers/video/s3savage/ddx.c',
+            'drivers/video/xddx/services.c',
+            'drivers/video/xddx/vga_mode.c',
+            'drivers/video/xddx/vgahw.c',
+            'drivers/video/xddx/resources.c',
+            'drivers/video/xddx/dri1.c',
             'drivers/video/s3trio64/engine.c',
             'drivers/video/sis/cursor.c',
             'drivers/video/sis/engine.c',
@@ -316,8 +327,9 @@ class DisplayDriverTests(unittest.TestCase):
                     self.assertNotIn(name,symbols,f'duplicate target symbol {name}: {obj}, {symbols.get(name)}')
                     symbols[name]=obj
         builder=(ROOT/'scripts/build_kernel.py').read_text()
-        for name in ('registry.c','attempt.c','s3savage_register.c','swdib.c',
-                     'savage2d.c','supersavage_display.c','supersavage_mode.c'):
+        self.assertIn('drivers/video/s3savage/build.py',builder)
+        for name in ('registry.c','attempt.c','register.c','swdib.c',
+                     'owner.c','platform.c','engine_ddx.c'):
             self.assertIn('"'+name+'"',builder)
 
     def test_keyed_attempt_markers(self):

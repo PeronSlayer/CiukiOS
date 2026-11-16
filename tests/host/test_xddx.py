@@ -33,7 +33,7 @@ class XddxTests(unittest.TestCase):
         self.assertFalse((ROOT / 'third_party/xorg-server-1.7.7-vbe').exists())
         self.assertFalse((SERVER / 'upstream').exists())
 
-    def test_both_platform_headers_and_private_objects(self):
+    def test_all_platform_headers_and_private_objects(self):
         build = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
@@ -42,13 +42,14 @@ class XddxTests(unittest.TestCase):
             # Both kernel consumers see exactly the same services definition.
             header = out / 'headers.c'
             header.write_text('#include "src/kernel/drivers/video/vesa/ddx.h"\n'
+                              '#include "src/kernel/drivers/video/s3savage/ddx.h"\n'
                               '#include "third_party/xf86-video-s3virge-1.10.4/ciuki/s3v_port.h"\n'
                               'static const struct xddx_services services = {0};\n'
                               'const struct xddx_services *test(void) { return &services; }\n')
             run(['clang', *build['CFLAGS'], '-I', ROOT, '-I', VIDEO / 'xddx/include',
                  '-fsyntax-only', header])
             ports, exported = [], set()
-            for family, prefix in (('vesa', 'vesa_ddx_'), ('s3virge', 's3v_port_')):
+            for family, prefix in (('vesa', 'vesa_ddx_'), ('s3virge', 's3v_port_'), ('s3savage', 'savage_ddx_')):
                 recipe = runpy.run_path(str(VIDEO / family / 'build.py'))
                 objects = []
                 for index, source in enumerate(recipe['sources']()):

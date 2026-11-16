@@ -18,6 +18,9 @@ enum xddx_map_kind {
     XDDX_MAP_FRAMEBUFFER,/* video memory (a write-combined PCI range); see xddx_services.map */
     XDDX_MAP_VGA         /* legacy A0000h window (font planes), 64 KiB */
 };
+struct xddx_crtc_mode;
+struct xddx_vga;
+struct xddx_option { const char *name, *value; };
 /* Platform services. Mappings and port access come from leases the caller
  * already owns; the port never creates a hardware owner of its own. */
 struct xddx_services {
@@ -61,5 +64,20 @@ struct xddx_services {
     bool (*mode_allowed)(void *, unsigned width, unsigned height);
     bool (*timing_allowed)(void *, uint32_t clock_hz, unsigned htotal, unsigned vtotal);
     void (*panel)(void *, unsigned width, unsigned height);
+    /* Checked extensions: errors latch in the calling compilation view.
+     * These borrow the caller's exact leases; no service acquires ownership.
+     * checked_unmap may fail and must then retain its mapping ledger entry. */
+    int (*checked_map)(void *, uint64_t physical, uint32_t bytes, bool framebuffer, void **);
+    int (*checked_unmap)(void *, void *, uint32_t bytes);
+    int (*read)(void *, uint32_t offset, unsigned width, uint32_t *);
+    int (*write)(void *, uint32_t offset, unsigned width, uint32_t value);
+    int (*checked_delay_us)(void *, unsigned);
+    int (*vga_init)(void *, const struct xddx_crtc_mode *, struct xddx_vga *);
+    int (*vga_save)(void *, struct xddx_vga *, unsigned flags);
+    int (*vga_restore)(void *, const struct xddx_vga *, unsigned flags);
+    int (*vga_protect)(void *, bool);
+    /* Private scratch marshaling, bounded by the firmware provider. */
+    int (*int10_data)(void *, struct xddx_regs *, void *, unsigned bytes);
+    int (*fb_write)(void *, uint32_t offset, const void *, uint32_t bytes);
 };
 #endif

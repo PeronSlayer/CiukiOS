@@ -149,7 +149,9 @@ static void probe2_golden3d(void)
         {0x960400e2,0x80b000,0x10200040,0x801000,0x11200040},
         {0x4bcc0900,0,0,0x00400040},
         {0x960100d7,0xffffffff},
-        {0x960400e2,0,0,0,0},
+        /* Upstream SetGBD_PM: linear/block-write disabled (0x10),
+         * Bpp=32, stride=128, offset=0; PBD/SBD have no GBD bit 0. */
+        {0x960400e2,0,0x10200080,0,0x10200080},
     };
     CHECK(ARRAY_SIZE(sizes)==ARRAY_SIZE(golden));
     probe_capture3d=true;
@@ -177,7 +179,10 @@ static void probe2_golden3d(void)
     for (unsigned i=0;i<4;i++) {
         const struct savage3d_probe_sample *s=&v->samples[i];
         CHECK(!strcmp(s->stage,stages[i]) && s->valid==7 && !s->error && s->us<1000);
-        CHECK((s->status&test_engine.fifo_mask)==0 && s->event);
+        CHECK((s->status&test_engine.fifo_mask)==0);
+        /* DDX attachment proves idle without emitting the old owner's
+         * qualification event. Later samples follow actual 3D fences. */
+        CHECK(i ? s->event!=0 : s->event==0);
         CHECK(s->tile_color==0xc0220040 && s->tile_depth==0x801201c0);
         for (unsigned j=0;j<4;j++) CHECK(s->color[j]==s->physical_color[j]);
     }
@@ -187,7 +192,7 @@ static void probe2_golden3d(void)
     CHECK(v->samples[3].copy[0]==0xff4080c0 && v->samples[3].copy[1]==0xffc04080);
     CHECK(!v->samples[3].color[3] && !v->samples[3].copy[3] && !v->samples[3].depth[3]);
     for (unsigned i=0;i<3;i++) CHECK(v->results[i].valid && !v->results[i].failures && v->results[i].depth==16384);
-    puts("probe2 literal 25-command minimum in 24 packets, 17 states, 22 vertex words, four idle staged samples PASS");
+    puts("probe2 literal 25-packet minimum, 17 states, 22 vertex words, four idle staged samples PASS");
 }
 static void probe2_decisions3d(void)
 {

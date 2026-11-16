@@ -18,17 +18,8 @@ class SavageResetTests(unittest.TestCase):
         subprocess.run([binary], check=True)
 
     def test_engine_reset_and_reinit(self):
-        out = ROOT / 'build/host'
-        out.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='savage-reset-', dir=out) as temp:
-            temp = Path(temp)
-            source = (ROOT / 'tests/host/savage2d_test.c').read_text()
-            signature = '\nint main(void)\n'
-            self.assertEqual(source.count(signature), 1)
-            (temp / 'savage_fullscreen_fixture.inc').write_text(
-                source.replace(signature, '\nint savage_regression_main(void)\n'))
-            self.build_run('tests/host/savage_display_reset_test.c', temp,
-                           [str(ROOT / 'src/kernel/lib/fmt.c')])
+        subprocess.run(['python3','-B',str(ROOT/'tests/host/test_savage_ddx.py'),'--ubsan'],check=True)
+        subprocess.run(['python3','-B',str(ROOT/'tests/host/test_savage_owner.py'),'--ubsan'],check=True)
 
     def test_firmware_quarantine_handoff(self):
         out = ROOT / 'build/host'

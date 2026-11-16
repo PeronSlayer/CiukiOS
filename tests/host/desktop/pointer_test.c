@@ -1,5 +1,5 @@
 /* f2-96: one pointer on screen. The production compositor against a model of
- * the Savage engine and its hardware cursor (savage2d.c semantics: CURSOR_SET
+ * the Savage engine and its hardware cursor (owner.c semantics: CURSOR_SET
  * hides before loading, SHOW needs a loaded shape, a stopped or quarantined
  * engine hides the cursor, fbdev answers EBUSY/EAGAIN without touching it).
  * After every frame: the scanout is exactly the scene without a pointer or

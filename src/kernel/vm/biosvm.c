@@ -1513,6 +1513,7 @@ static int video_io_policy(void *arg, uint16_t port, unsigned width, bool write,
  * remaining direct calls are an exclusive client's validated mode/bank
  * requests and VBE pass-through, and the VGA text console. */
 #include "../drivers/video/vesa/ddx.h"
+#include "../drivers/video/xddx/include/bios.h"
 #define DDX_BUDGET_MS 6000u /* firmware time of one transaction, PreInit included */
 #define DDX_CALL_MS 2000u   /* one BIOS call, as before */
 #define DDX_PAGES (BIOSVM_VIDEO_STATE_SIZE / PAGE_SIZE)
@@ -2230,6 +2231,115 @@ done_vbe:
     kmutex_unlock(&request_mutex);
     return e;
 }
+/* Kernel display driver firmware calls borrow the owner's exact active VGA,
+ * aperture and register leases. The caller pins its display transaction and
+ * has stopped command producers. No registry owner or guest permission changes. */
+static bool xddx_leases_valid(const struct xddx_bios_lease *l)
+{
+    if (!l) return false;
+    bool mono=false,color=false,aperture=false,registers=false;
+    for (unsigned i=0;i<XDDX_BIOS_LEASES;i++) {
+        const struct resource *r=l->handles[i]>=0 ? registry_get(l->handles[i]) : NULL;
+        if (!r || r->generation!=l->generations[i] || r->state!=RS_ACTIVE) return false;
+        if (r->type==RES_PORT && r->start==CIUKI_VGA_MONO_FIRST && r->end==CIUKI_VGA_MONO_END) mono=true;
+        else if (r->type==RES_PORT && r->start==CIUKI_VGA_COLOR_FIRST && r->end==CIUKI_VGA_COLOR_END) color=true;
+        else if (r->type==RES_MMIO && r->start==0xa0000 && r->end==0xc0000) aperture=true;
+        else if (r->type==RES_MMIO && r->start>=0x100000 && r->end>r->start) registers=true;
+        else return false;
+    }
+    return mono && color && aperture && registers;
+}
+int biosvm_xddx_quarantine(const struct xddx_bios_lease *lease)
+{
+    if(!initialized || !lease || !g_current || g_current==vm_thread)return -EINVAL;
+    if(!kmutex_lock_until(&request_mutex,deadline_after_ms(100)))return -V86_ETIMEDOUT;
+    int e=0;
+    for(unsigned i=0;i<XDDX_BIOS_LEASES;i++) {
+        const struct resource *r=lease->handles[i]>=0?registry_get(lease->handles[i]):NULL;
+        if(!r || r->generation!=lease->generations[i] || r->state==RS_RELEASED){e=-V86_EIO;break;}
+    }
+    if(!e){
+        quarantine_family(BIOS_VIDEO,"ddx_restore_failed");
+        for(unsigned i=0;i<XDDX_BIOS_LEASES;i++)registry_quarantine(lease->handles[i],lease->generations[i]);
+    }
+    kmutex_unlock(&request_mutex);return e;
+}
+static int biosvm_xddx_call(const struct xddx_bios_lease *lease,struct biosvm_regs *r,void *data,unsigned bytes)
+{
+    if (!xddx_bios_request(r,bytes) || (bytes && !data) || !g_current ||
+        g_current==vm_thread || !(read_eflags()&V86_IF) || !initialized ||
+        !xddx_leases_valid(lease)) return -EINVAL;
+    uint64_t now=deadline_after_ms(0);
+    if (lease->deadline_ms<=now || lease->deadline_ms-now>5000) return -V86_ETIMEDOUT;
+    if (!kmutex_lock_until(&request_mutex,lease->deadline_ms)) return -V86_ETIMEDOUT;
+    int e=-V86_EIO;
+    if (fullscreen_video || video_claimed || video_active || family_disabled(BIOS_VIDEO) ||
+        video_recovering || !xddx_leases_valid(lease)) goto xddx_done;
+    bool executed=false;
+    struct biosvm_regs call=*r;
+    call.ds=call.es=call.fs=call.gs=0;
+    if (bytes) {
+        memset(P2V(BIOSVM_SCRATCH+0x800),0,1026);
+        if ((uint16_t)call.eax==0x4f00) memcpy(P2V(BIOSVM_SCRATCH+0x800),"VBE2",4);
+        if ((uint16_t)call.eax==0x4f09 && ((call.ebx&255)!=1 && (call.ebx&255)!=3))
+            memcpy(P2V(BIOSVM_SCRATCH+0x800),data,bytes);
+        call.es=BIOSVM_SCRATCH>>4;call.edi=0x800;
+    }
+    ddx_enter(false,false);
+    now=deadline_after_ms(0);
+    if (now>=lease->deadline_ms) e=-V86_ETIMEDOUT;
+    else {
+        uint64_t left=lease->deadline_ms-now;
+        executed=true;ddx_budget=(uint32_t)(left>2000 ? 2000 : left);
+        struct xddx_regs x={.num=call.interrupt,.ax=call.eax,.bx=call.ebx,.cx=call.ecx,.dx=call.edx,.si=call.esi,.di=call.edi,.es=call.es};
+        e=ddx_int10(NULL,&x);
+        call.eax=x.ax;call.ebx=x.bx;call.ecx=x.cx;call.edx=x.dx;call.esi=x.si;call.edi=x.di;call.es=x.es;
+    }
+    ddx_leave();
+    if(executed)ddx_hardware_changed(); /* Savage may have changed the VESA screen state. */
+    if (!xddx_leases_valid(lease) && !e) e=-V86_EIO;
+    if (!e && bytes && (uint16_t)call.eax==0x004f) {
+        uint8_t *buffer=P2V(BIOSVM_SCRATCH+0x800);
+        if ((uint16_t)r->eax==0x4f00) {
+            uint32_t far;memcpy(&far,buffer+14,4);
+            uint32_t physical=(far>>16)*16+(far&65535);
+            unsigned count=0;
+            while (count<=256) {
+                uint32_t p=physical+count*2;
+                if (p<0x400 || p>0xffffe || !(((uint32_t *)P2V(low_pt))[p>>12]&PTE_P)) { e=-V86_EIO;break; }
+                uint16_t mode;memcpy(&mode,P2V(p),2);memcpy(buffer+512+count*2,&mode,2);
+                if (mode==0xffff) break;
+                if (count++==256) { e=-V86_EIO;break; }
+            }
+            /* Never export a firmware pointer to the kernel DDX adapter. */
+            memset(buffer+6,0,4);memset(buffer+14,0,4);memset(buffer+22,0,12);
+        }
+        if (!e) memcpy(data,buffer,bytes);
+    }
+    if (!e) { *r=call;r->ds=r->es=r->fs=r->gs=0; }
+    else if (executed) {
+        quarantine_family(BIOS_VIDEO,"ddx_firmware_failed");
+        for (unsigned i=0;i<XDDX_BIOS_LEASES;i++) registry_quarantine(lease->handles[i],lease->generations[i]);
+    }
+xddx_done:
+    kmutex_unlock(&request_mutex);
+    return e;
+}
+
+/* Borrow the canonical X server broker with exact resource generations. No
+ * second VM endpoint or independent interrupt executor is created. */
+static int ddx_borrowed_data(void *ctx,struct xddx_regs *x,void *data,unsigned bytes)
+{
+    struct biosvm_regs r={.interrupt=x->num,.eax=x->ax,.ebx=x->bx,.ecx=x->cx,.edx=x->dx,.esi=x->si,.edi=x->di,.es=x->es};
+    int e=biosvm_xddx_call(ctx,&r,data,bytes);
+    if(!e){x->ax=r.eax;x->bx=r.ebx;x->cx=r.ecx;x->dx=r.edx;x->si=r.esi;x->di=r.edi;x->es=r.es;}
+    return e;
+}
+static int ddx_borrowed_int10(void *ctx,struct xddx_regs *x)
+{ return ddx_borrowed_data(ctx,x,NULL,0); }
+void biosvm_xddx_services(const struct xddx_bios_lease *lease,struct xddx_services *out)
+{ *out=(struct xddx_services){.ctx=(void *)lease,.int10=ddx_borrowed_int10,.int10_data=ddx_borrowed_data}; }
+
 /* Return to the desktop through VESAEnterVT after the client lease. */
 int biosvm_video_fullscreen_end(uint16_t mode, uint8_t info[256])
 {

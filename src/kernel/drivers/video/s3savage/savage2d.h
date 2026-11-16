@@ -3,6 +3,7 @@
 #ifndef CIUKI_SAVAGE2D_H
 #define CIUKI_SAVAGE2D_H
 #include <ciuki/accel.h>
+#include "ddx.h"
 /* Private source compatibility for the frozen legacy snapshot. */
 #define CIUKI_ACCEL_DRIVER_SAVAGE CIUKI_ACCEL_DRIVER_LEGACY_NATIVE
 const struct accel_ops *savage2d_init(const struct fb_device *, struct vfs *);
@@ -17,11 +18,10 @@ struct pci_func;
 #define SAVAGE_EARLY_STATUS 0x48c00u
 #define SAVAGE_EARLY_MMIO 0x1000000u
 #define SAVAGE_COB_BYTES 0x20000u
-#define SAVAGE_COB_LIMIT 0x800000u /* MM48C14 offset bits 22:11 */
 #define SAVAGE_DRM_RING 64u
 enum savage_chip {
     SAVAGE_UNKNOWN, SAVAGE_3D, SAVAGE_MX, SAVAGE_4, SAVAGE_PRO,
-    SAVAGE_TWISTER, SAVAGE_DDR, SAVAGE_SUPER
+    SAVAGE_TWISTER, SAVAGE_DDR, SAVAGE_SUPER, SAVAGE_2000
 };
 enum savage_chip savage2d_chip(uint16_t device);
 unsigned savage2d_framebuffer_bar(const struct pci_func *);
@@ -44,12 +44,12 @@ struct savage_io {
     void (*write16)(void *, uint32_t, uint16_t);
 };
 struct savage2d {
+    struct savage_ddx *ddx;
+    _Alignas(8) uint8_t ddx_storage[32768];
     struct savage_io io;
     struct accel_ops ops;
     uint32_t width, height, descriptor, offset, cursor_offset;
     uint8_t *cursor;
-    uint8_t saved40, saved31, saved50, saved45, saved55;
-    uint32_t saved_bci, saved_gbd[2];
     uint32_t idle_mask, idle_value, status;
     uint32_t event_before, event_status;
     uint16_t event_tag;
@@ -80,8 +80,6 @@ struct savage2d {
     unsigned drm_head, drm_count;
     uint16_t drm_observed;
     uint64_t drm_tail, drm_done;
-    bool queueing, queue_pending, queue_busy; /* native batch only, drained by sync */
-    unsigned queue_free; /* conservative FIFO credits for this 2D stream */
     /* Never set by normal 2D activation. Only a completed guarded offscreen
      * 3D qualification may enable this shared-owner transport. */
     bool render3d_qualified;
@@ -161,41 +159,22 @@ struct savage2d {
     /* fx-q3vbe: what the video BIOS left in the VGA enable, I/O address
      * select, extension keys, pipe selector and BCI status controls before
      * this activation. Every stop gives it back before a firmware call. */
-    uint8_t saved_vga, saved_misc, saved38, saved39, saved_sr08, saved_sr26;
-    uint32_t saved_c10, saved_c0c;
     bool ports_saved;
 };
 /* Idle presenter/drawing exclusion is required for a cache transfer. */
 int savage2d_cache_transfer(void *, bool);
-/* fx-t30 review: the idle test of a status read, as the waits judge it
- * (learns the mask on the first idle read, notes contradictions). Inline
- * so the 3D owner's MM48C24 idle guard (RE046-B p. 2) needs no link to
- * the 2D driver in host fixtures. */
-static inline bool savage2d_status_idle(struct savage2d *s, uint32_t value)
+/* Strict status predicates of upstream WaitIdleEmpty3D/4/2K. The retained
+ * PIO owner needs a nonblocking CPU-access proof; no alternative manual
+ * signature, mask learning or status-bit relaxation is permitted. */
+static inline bool savage2d_status_idle(struct savage2d *s,uint32_t value)
 {
-    if (s->chip == SAVAGE_3D || s->chip == SAVAGE_MX) {
-        if (value == UINT32_MAX) { s->reason = "dead_mmio"; return false; }
-        /* Linux v6.12 savage3D_waitidle / X.Org WaitIdleEmpty3D:
-         * engine idle AND every queued entry consumed, not just bit 19. */
-        s->idle_mask = 0x0008ffffu; s->idle_value = 0x00080000u;
-        return (value & s->idle_mask) == s->idle_value;
-    }
-    /* X.Org uses this same empty/idle mask for SuperSavage and Savage4.
-     * RE046-B assigns PF/idle differently (p. 231); accept only a complete
-     * signature. No reference supports discarding SuperSavage FIFO bits. */
-    bool xorg = (value & 0x00e1ffffu) == 0x00e00000u;
-    bool manual = (value & 0x00cfffffu) == 0x004e0000u;
-    if (value == UINT32_MAX) { s->reason = "dead_mmio"; return false; }
-    if (!s->idle_mask) {
-        if (xorg) { s->idle_mask = 0x00e1ffffu; s->idle_value = 0x00e00000u; }
-        else if (manual) { s->idle_mask = 0x00cfffffu; s->idle_value = 0x004e0000u; }
-    } else if ((s->idle_value == 0x00e00000u && manual) ||
-               (s->idle_value == 0x004e0000u && xorg)) {
-        s->reason = "status_contradiction";
-        return false;
-    }
-    return s->idle_mask && (value & s->idle_mask) == s->idle_value;
+    if(s->chip==SAVAGE_2000){s->idle_mask=0x009fffffu;s->idle_value=0;}
+    else if(s->chip==SAVAGE_3D || s->chip==SAVAGE_MX){s->idle_mask=0x0008ffffu;s->idle_value=0x00080000u;}
+    else {s->idle_mask=0x00e1ffffu;s->idle_value=0x00e00000u;}
+    if(value==UINT32_MAX){s->reason="dead_mmio";return false;}
+    return (value&s->idle_mask)==s->idle_value;
 }
+
 bool savage2d_supported(const struct pci_func *);
 /* f2-92: engine-only rows [first, end) for a mode, VRAM size and cursor
  * page offset (0: none); false when nothing fits. */
@@ -203,7 +182,7 @@ bool savage2d_offscreen_span(const struct fb_device *, uint32_t vram, uint32_t c
                              uint32_t *first, uint32_t *end);
 /* No register/file access: decide before scheduling marker persistence. */
 bool savage2d_eligible(const struct fb_device *);
-/* Part-B marker export boundary: BEGIN preserves eligibility/EngineConfig
+/* Part-B marker export boundary: BEGIN preserves eligibility
  * and grants one durable activation only after keyed commit + close. END
  * clears that pinned key only after fresh BEGIN; failure annotates it without
  * truncation. Retained diagnostic markers grant neither permission. All three
@@ -261,10 +240,7 @@ int savage2d_render3d_stream(struct savage2d *, const uint32_t *, unsigned, unsi
 int savage2d_start_chip(struct savage2d *, const struct savage_io *, const struct fb_device *,
     enum savage_chip, uint8_t *cursor, uint32_t cursor_offset, uint32_t cob_offset);
 bool savage2d_cob_span(const struct fb_device *, uint32_t vram, uint32_t *offset);
-#define SAVAGE_CONFIGS 96u
 #define SAVAGE_SWEEP_BYTES (256u * 1024u)
-struct savage_config { uint32_t descriptor; uint8_t depth; };
-bool savage2d_config(unsigned, const struct fb_device *, struct savage_config *);
 struct savage_sweep_result {
     unsigned tried, passed, skipped, timeouts, completed;
     int first, error;

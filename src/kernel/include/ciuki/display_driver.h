@@ -5,6 +5,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/registry.h>
 
+struct biosvm_regs;
 struct display_match { uint16_t vendor, device; uint8_t class_code, class_mask; };
 /* Kernel-only export, valid until provider end; no user ABI or RAM ownership.
  * A firmware banked lease reports geometry/VRAM bytes with physical=0 and
@@ -43,6 +44,10 @@ struct display_mode_provider {
     uint8_t indexed_dac_bits;
     /* Reprogram an existing DOS lease without replacing its desktop snapshot. */
     int (*set_mode)(uint16_t);
+    /* The DDX makes its own firmware/native choice inside SwitchMode. */
+    bool bios_modes;
+    int (*set_timing)(uint16_t, const uint8_t crtc[59]);
+    int (*vbe)(struct biosvm_regs *, void *, unsigned);
 };
 struct display_selftest_result {
     unsigned tried, passed, skipped, timeouts, completed;
@@ -146,6 +151,9 @@ struct display_driver {
      * failure. No VFS, firmware calls or presenter acquisition inside reset. */
     const char *reset_access;
     int (*display_reset)(const struct fb_device *);
+    /* Stopped/revoked framebuffer transaction, outside presenter. */
+    int (*dpms)(const struct fb_device *, unsigned mode);
+    int (*power)(const struct fb_device *, bool resume);
 };
 #define DISPLAY_CHECK_CURSOR (1u << 4)
 /* Selection is read-only, before any activation. Ambiguous PCI ownership

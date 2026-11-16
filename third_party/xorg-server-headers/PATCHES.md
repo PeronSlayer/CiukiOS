@@ -48,3 +48,10 @@ Definitions the server layer supplies where the module expects server headers:
 `DEBUG_VERB` (2, defined by the including unit before `vbeModes.c`), and
 `DebugF(...)` expanding to nothing (its only use formats clocks as doubles).
 `src/vbe_module.c` (loader registration) is not compiled.
+
+Savage adds pristine `xf86Modes.h`, `dri.h`, `xf86cvt.c` and `configure.ac`
+to this same inventory. `ciuki/generate.py` extracts the original vgaHWInit
+and KGA functions and VGA flags from `src/vgaHW.c` / `include/vgaHW.h`;
+its reduced timing record uses integer HSync/VRefresh and resolved CRTC
+fields. This compilation view is used by the checked shared VGA service.
+No source in the imported inventory is modified.

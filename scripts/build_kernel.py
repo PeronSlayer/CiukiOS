@@ -278,7 +278,7 @@ def main() -> int:
     # fx-s3virge: the X.Org S3 ViRGE DDX and the shared X server service layer
     # (drivers/video/xddx), compiled with the kernel's code-generation flags
     # into one object that exports only the driver's port interface.
-    for recipe_path in ("drivers/video/s3virge/build.py", "drivers/video/vesa/build.py"):
+    for recipe_path in ("drivers/video/s3virge/build.py", "drivers/video/vesa/build.py", "drivers/video/s3savage/build.py"):
         recipe = runpy.run_path(str(SRC / recipe_path))
         family = Path(recipe_path).parent.name
         port_objs = []
@@ -313,7 +313,8 @@ def main() -> int:
                         "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
                         "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c", "i740/driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c",)] +
-                    [SRC / "drivers/video/s3savage" / name for name in ("s3savage_register.c", "savage2d.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "supersavage_display.c", "supersavage_mode.c")] +
+                    [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
+                    [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
                     [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c")] +
                     [SRC / "drivers/video/nv2d" / name for name in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c")] +
                     [SRC / "drivers/video/riva128" / name for name in ("driver.c", "engine.c")] +

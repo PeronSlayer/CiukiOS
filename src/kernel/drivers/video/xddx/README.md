@@ -1,18 +1,18 @@
-# xddx: the shared X server service layer of the DDX ports
+# Shared X server services for DDX ports
 
-Lead decision 2026-11-16 15:12: every ported X.Org driver (VESA, Savage and
-the later families) uses this one CiukiOS implementation of the X server
-services, never a private copy. Design: `docs/design/vesa-ddx-port.md`.
+The canonical contract, profiles, provenance and extension rules are in
+[the design](../../../../../docs/design/xddx.md). VESA, ViRGE and Savage
+share `include/xddx_services.h`; native X records and reduced firmware X
+records remain private to their compilation units. Platform headers coexist.
 
-| File | Content |
-| --- | --- |
-| `include/xddx.h` | Platform services a kernel broker lends to a driver port: serialized INT 10h, real-mode pages, low-memory view, VGA ports, mappings, memory, log, monitor catalogue. `vm/biosvm.c` implements them inside its firmware-video transaction. |
-| `include/xserver.h` | The X server interface as the drivers see it: types with the upstream field names, prototypes of every service. Integer only. |
-| `server.inc` | The services: memory with per-screen ownership, messages, int10 transport with a first-error latch, port and bus access, configuration and options, monitor section, mode list (`xf86ValidateModes`, `xf86PruneDriverModes`), the registrations a `ScreenInit` makes (colormap, DPMS, shadow, DGA). No VBE call and no register programming. |
-| `generate.py` | Renders compilation views of pristine upstream files (shared by the lanes) and owns the views of the vendored X server headers and of the VBE module in `gen/`. |
-| `gen/` | Generated: `vbe.h.inc`, `vbeModes.h.inc`, `vbe.c.inc`, `vbeModes.c.inc` (xorg-server 1.7.7). Do not edit. |
+`xserver.c` / `server.c` implement the native profile. `include/xserver.h`
+and `server.inc` supply the firmware vocabulary and VESA services. Savage
+extends that vocabulary, using checked services, `xddx_crtc_mode` resolved
+timings, standard VGA (`vga_mode.c`, `vgahw.c`), options (`services.c`),
+resource ownership (`resources.c`) and DRI1 lifecycle (`dri1.c`).
 
-A driver is compiled as one translation unit: `xserver.h`, the views of the
-headers and sources it uses, then `server.inc`, then its own lifecycle glue
-(`vesa/ddx.c` is the model). A lane that needs a service this layer lacks adds
-its prototype to `xserver.h` and its implementation to `server.inc`.
+`generate.py` owns reproducible VBE views, default modes and inventory
+verification. Each family recipe uses `build.py` to localize X symbols in
+its combined object. Pristine server sources are imported once under
+`third_party/xorg-server-headers/`; its `ciuki/generate.py` owns the standard
+VGA function/constant compilation view. No chip register recipes belong here.

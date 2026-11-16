@@ -18,6 +18,7 @@
  * SPDX-License-Identifier: MIT */
 #ifndef CIUKI_XDDX_XSERVER_H
 #define CIUKI_XDDX_XSERVER_H
+#include "services.h"
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -54,6 +55,7 @@ typedef unsigned long IOADDRESS;
 #define NULL ((void *)0)
 #endif
 
+#ifndef XDDX_SAVAGE_PORT
 /* ---- libc subset (glue implementations, bounded) ---- */
 void *memcpy(void *, const void *, size_t);
 void *memset(void *, int, size_t);
@@ -75,6 +77,7 @@ static void *xddx_realloc(void *, size_t);
 #define xrealloc(p, n) xddx_realloc((p), (n))
 #define xfree(p) xddx_free((void *)(p))
 
+#endif
 /* ---- xf86str.h: modes and monitor ---- */
 typedef enum {
     MODE_OK = 0, MODE_HSYNC, MODE_VSYNC, MODE_H_ILLEGAL, MODE_V_ILLEGAL,
@@ -94,6 +97,9 @@ enum { MODECHECK_INITIAL = 0, MODECHECK_FINAL = 1 };
 #define M_T_DEFAULT 0x10
 #define M_T_USERDEF 0x20
 #define M_T_DRIVER 0x40
+#ifdef XDDX_SAVAGE_PORT
+typedef struct xddx_crtc_mode DisplayModeRec, *DisplayModePtr;
+#else
 typedef struct _DisplayModeRec {
     struct _DisplayModeRec *prev, *next;
     char *name;
@@ -107,6 +113,7 @@ typedef struct _DisplayModeRec {
     INT32 *Private;
     int HSync, VRefresh; /* integer Hz (upstream: float) */
 } DisplayModeRec, *DisplayModePtr;
+#endif
 typedef struct { int hi, lo; } range; /* integer Hz (upstream: float kHz/Hz) */
 #define XDDX_HSYNC_31_5 31500 /* upstream literal 31.5 (kHz) */
 #define XDDX_VBE_MODE_LIMIT 512 /* bound of the BIOS mode-list scan (VBE module patch B1) */
@@ -151,7 +158,13 @@ struct pci_id_match {
     uint32_t device_class, device_class_mask;
     intptr_t match_data;
 };
-struct pci_device { uint16_t vendor_id, device_id; uint32_t device_class; };
+struct pci_device { uint16_t vendor_id, device_id; uint32_t device_class;
+    struct { uint64_t base_addr; uint32_t size; } regions[3];
+    void *port;
+};
+typedef uint64_t pciaddr_t;
+typedef struct {int numChipset, PCIid, res;} PciChipsets;
+typedef union {void *ptr;} DevUnion;
 #define PCI_DEV_MAP_FLAG_WRITABLE 1u
 #define PCI_DEV_MAP_FLAG_WRITE_COMBINE 2u
 
@@ -168,6 +181,7 @@ typedef struct {
     unsigned long redMask, greenMask, blueMask;
 } VisualRec, *VisualPtr;
 typedef struct _Screen {
+    ScrnInfoPtr ciuki_scrn;
     int myNum;
     VisualPtr visuals;
     short numVisuals;
@@ -193,6 +207,8 @@ typedef enum { BUS_NONE, BUS_PCI, BUS_last } BusType;
 typedef struct { int index; struct { BusType type; } location; } EntityInfoRec, *EntityInfoPtr;
 typedef void *GDevPtr;
 typedef struct _ScrnInfoRec {
+    struct _vgaHW *vga;
+    int colorKey;
     int driverVersion;
     const char *driverName;
     ScreenPtr pScreen;
@@ -245,11 +261,16 @@ typedef enum { X_PROBED, X_CONFIG, X_DEFAULT, X_CMDLINE, X_NOTICE, X_ERROR,
                X_WARNING, X_INFO, X_NONE, X_NOT_IMPLEMENTED, X_UNKNOWN = -1 } MessageType;
 
 /* ---- int10 (xf86int10.h) ---- */
+#ifdef XDDX_SAVAGE_PORT
+typedef struct xddx_regs xf86Int10InfoRec, *xf86Int10InfoPtr;
+#else
 typedef struct {
     int entityIndex, scrnIndex;
     int Flags;
     int num, ax, bx, cx, dx, si, di, es, bp, flags;
 } xf86Int10InfoRec, *xf86Int10InfoPtr;
+#endif
+#ifndef XDDX_SAVAGE_PORT
 #define SEG_ADDR(x) (((x) >> 4) & 0x00F000)
 #define SEG_OFF(x) ((x) & 0x0FFFF)
 #define SET_BIOS_SCRATCH 0x1
@@ -261,6 +282,7 @@ static void xf86Int10FreePages(xf86Int10InfoPtr, void *pbase, int num);
 static pointer xf86int10Addr(xf86Int10InfoPtr, CARD32 addr);
 static void xf86ExecX86int10(xf86Int10InfoPtr);
 
+#endif
 /* ---- vgaHW.h register names (xorg-server 1.7.7 hw/xfree86/vgahw/vgaHW.h) ---- */
 #define VGA_ATTR_INDEX 0x3C0
 #define VGA_ATTR_DATA_W 0x3C0
@@ -275,6 +297,7 @@ static void xf86ExecX86int10(xf86Int10InfoPtr);
 #define VGA_CRTC_INDEX_OFFSET 0x04
 #define VGA_CRTC_DATA_OFFSET 0x05
 #define VGA_IN_STAT_1_OFFSET 0x0A
+#ifndef XDDX_SAVAGE_PORT
 static unsigned char xddx_inb(unsigned long port);
 static void xddx_outb(unsigned long port, unsigned char value);
 #define inb(p) xddx_inb(p)
@@ -282,17 +305,20 @@ static void xddx_outb(unsigned long port, unsigned char value);
 static void slowbcopy_frombus(unsigned char *src, unsigned char *dst, int count);
 static void slowbcopy_tobus(const unsigned char *src, unsigned char *dst, int count);
 
+#endif
 /* ---- shadow.h ---- */
 typedef struct _shadowBuf *shadowBufPtr;
 typedef void (*ShadowUpdateProc)(ScreenPtr, shadowBufPtr);
 typedef void *(*ShadowWindowProc)(ScreenPtr, CARD32 row, CARD32 offset, int mode,
                                   CARD32 *size, void *closure);
 #define SHADOW_WINDOW_WRITE 4
+#ifndef XDDX_SAVAGE_PORT
 static void shadowUpdatePacked(ScreenPtr, shadowBufPtr);
 static Bool shadowSetup(ScreenPtr);
 static Bool shadowAdd(ScreenPtr, void *pixmap, ShadowUpdateProc, ShadowWindowProc, int, void *);
 static void shadowRemove(ScreenPtr, void *pixmap);
 
+#endif
 /* ---- colormap, DGA ---- */
 typedef struct { unsigned short red, green, blue; } LOCO;
 typedef void xf86LoadPaletteProc(ScrnInfoPtr, int, int *, LOCO *, VisualPtr);
@@ -320,6 +346,7 @@ typedef struct {
     void *FillRect, *BlitRect, *BlitTransRect;
 } DGAFunctionRec, *DGAFunctionPtr;
 
+#ifndef XDDX_SAVAGE_PORT
 /* ---- server services (each implemented once in ddx.c) ---- */
 static ScrnInfoPtr *xf86Screens;
 static unsigned long serverGeneration;
@@ -384,4 +411,81 @@ static int pci_device_unmap_range(struct pci_device *, void *memory, unsigned lo
 static pointer xf86MapDomainMemory(int scrnIndex, int flags, struct pci_device *, unsigned long base,
                                    unsigned long size);
 static void xf86UnMapVidMem(int scrnIndex, pointer base, unsigned long size);
+#endif /* server registration services */
+
+#include "../../../../../../third_party/xorg-server-headers/ciuki/vga_constants.h"
+typedef struct xddx_vga vgaRegRec, *vgaRegPtr;
+#ifdef XDDX_SAVAGE_PORT
+typedef enum {
+    DDC_UNCHECKED,
+    DDC_NONE,
+    DDC_1,
+    DDC_2,
+    DDC_1_2
+}
+ddc_lvl;
+
+typedef struct {
+    xf86Int10InfoPtr pInt10;
+    int version;
+    pointer memory;
+    int real_mode_base;
+    int num_pages;
+    Bool init_int10;
+    ddc_lvl ddc;
+    Bool ddc_blank;
+} vbeInfoRec, *vbeInfoPtr;
+#endif
+typedef uint32_t Pixel;
+typedef struct {
+    struct { ScreenPtr pScreen; unsigned bitsPerPixel; } drawable;
+    unsigned offset, pitch;
+} PixmapRec, *PixmapPtr;
+#define xf86ScreenToScrn(s) ((s)->ciuki_scrn)
+#define exaGetPixmapOffset(p) ((p)->offset)
+#define exaGetPixmapPitch(p) ((p)->pitch)
+#define exaMarkSync(s) ((void)(s))
+typedef struct { unsigned FullPlanemask; } XAAInfoRec, *XAAInfoRecPtr;
+typedef struct { unsigned Flags; } xf86CursorInfoRec, *xf86CursorInfoPtr;
+typedef struct _vgaHW {
+    vgaRegRec SavedReg, ModeReg;
+    int IOBase;
+    Bool ShowOverscan;
+    void *port;
+    uint8_t (*readCrtc)(struct _vgaHW *, unsigned);
+    uint8_t (*readSeq)(struct _vgaHW *, unsigned);
+    uint8_t (*readST01)(struct _vgaHW *);
+    void (*writeCrtc)(struct _vgaHW *, unsigned, unsigned);
+    void (*writeSeq)(struct _vgaHW *, unsigned, unsigned);
+} vgaHWRec, *vgaHWPtr;
+typedef void *I2CBusPtr, *ExaDriverPtr, *XF86VideoAdaptorPtr, *XF86OffscreenImagePtr;
+typedef struct {int16_t x,y;uint16_t width,height;} xRectangle;
+
+#ifdef XDDX_SAVAGE_PORT
+#define TRACE(x) ((void)0)
+#define xf86DrvMsg(...) ((void)0)
+#define xf86Msg(...) ((void)0)
+#define ErrorF(...) ((void)0)
+#define xf86GetVerbosity() 0
+#define strerror(e) "service error"
+#define mem_barrier() __asm__ volatile("" ::: "memory")
+#define RES_SHARED_VGA 0
+#define RES_UNDEFINED 0
+#define VF_STREAMS_ON 1
+#define GXclear 0
+#define GXcopy 3
+#define GXnoop 5
+#define GXinvert 10
+#define GXset 15
+#define ROP_PAT 1
+#define ROP_SRC 2
+#define NO_SRC_ROP(r) ((r)==GXclear || (r)==GXset || (r)==GXnoop || (r)==GXinvert)
+#define HARDWARE_CURSOR_TRUECOLOR_AT_8BPP 1
+#define SCRN_ARG_TYPE ScrnInfoPtr
+#define SCRN_INFO_PTR(arg) ScrnInfoPtr pScrn = (arg)
+#define VT_FUNC_ARGS_DECL ScrnInfoPtr arg
+#define SWITCH_MODE_ARGS_DECL ScrnInfoPtr arg, DisplayModePtr mode
+#define ADJUST_FRAME_ARGS_DECL ScrnInfoPtr arg, int x, int y
+#define ADJUST_FRAME_ARGS(p,x,y) p,x,y
+#endif
 #endif

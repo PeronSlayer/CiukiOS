@@ -155,6 +155,10 @@ static void t23_scanout(unsigned w,unsigned h,unsigned generation)
     g_boot.display.vram_bytes=15532032;
     struct savage_io io=model_io();
     CHECK(!savage2d_start(&test_engine,&io,&device,true,m.cursor_page,15532032-4096));
+    CHECK(test_engine.active && test_engine.cpu_safe && !test_engine.quarantined);
+    /* The DDX reset/programming phase has completed. Subsequent packets
+     * belong to the independent 3D interpreter, as in prepare(). */
+    m.ddx_reprogramming=false;
     test_engine.io.write32=write_engine3d;
     acceleration=&test_engine.ops; m.exact_clock=true;
 }

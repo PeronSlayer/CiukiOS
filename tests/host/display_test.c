@@ -15,7 +15,7 @@
 #include <ciuki/supervisor.h>
 #include <ciuki/bootlog.h>
 #include <ciuki/cpu.h>
-#include "../../src/kernel/drivers/video/s3savage/supersavage_display.h"
+#include "../../src/kernel/drivers/video/s3savage/platform.h"
 #include <ciuki/display_driver.h>
 #include <ciuki/dos_video_modes.h>
 #undef irq_save
@@ -52,6 +52,8 @@ static int blackbox_error;
 int blackbox_checkpoint(void) { blackbox_syncs++; return blackbox_error; }
 static bool native_supported;
 static int native_begin_error,native_end_error;
+static bool ddx_fixture;
+static unsigned ddx_timings,ddx_vbe_calls;
 static unsigned native_prepares,native_begins,native_ends,native_completes,native_publishes,native_mode_sets;
 static int native_publish_error;
 static bool native_recovered;
@@ -94,17 +96,17 @@ static uint16_t called[64];
 static unsigned sequence[256], sequence_count;
 static unsigned char user[8192];
 static void event(unsigned n) { assert(sequence_count < ARRAY_SIZE(sequence)); sequence[sequence_count++] = n; }
-bool supersavage_display_supported(const struct fb_device *f,uint16_t mode)
-{ (void)f;return is_supersavage && native_supported && (mode==3 || mode==0x13 || dos_video_native_legacy(mode)); }
-int supersavage_display_write(uint32_t offset,const void *p,uint32_t bytes)
+bool savage_display_supported(const struct fb_device *f,uint16_t mode)
+{ (void)f;return is_supersavage && native_supported && (!ddx_fixture || (mode>=0x100 && native_begins==native_ends)) && (mode==3 || mode==0x13 || dos_video_native_legacy(mode)); }
+int savage_display_write(uint32_t offset,const void *p,uint32_t bytes)
 { (void)offset;(void)p;(void)bytes;return 0; }
-int supersavage_display_prepare(const struct fb_device *f,uint16_t mode)
+int savage_display_prepare(const struct fb_device *f,uint16_t mode)
 { assert(f->present && (mode==3 || mode==0x13 || dos_video_mode(mode))); native_prepares++; return native_supported ? 0 : -EOPNOTSUPP; }
-int supersavage_display_begin(uint16_t mode)
+int savage_display_begin(uint16_t mode)
 { (void)mode; assert(suspended && !fbdev_get()->present && !accel_ports_owned); native_begins++; event(11); return native_begin_error; }
-int supersavage_display_end(void)
+int savage_display_end(void)
 { assert(suspended && !fbdev_get()->present); native_ends++; event(12); return native_end_error; }
-void supersavage_display_complete(bool recovered)
+void savage_display_complete(bool recovered)
 { native_completes++;native_recovered=recovered; }
 static int native_publish(struct fb_device *out)
 {
@@ -117,12 +119,19 @@ static int native_publish(struct fb_device *out)
 }
 static int native_set_mode(uint16_t mode)
 { assert(suspended && !fbdev_get()->present && (mode==3 || mode==0x13 || dos_video_mode(mode))); native_mode_sets++; return 0; }
+static int ddx_timing(uint16_t mode,const uint8_t crtc[59])
+{assert(crtc);ddx_timings++;return native_set_mode(mode);}
+static int ddx_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
+{(void)data;(void)bytes;ddx_vbe_calls++;r->eax=0x004f;return 0;}
+static const struct display_mode_provider ddx_modes={
+    savage_display_supported,savage_display_prepare,savage_display_begin,
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe};
 static const struct display_mode_provider fixture_modes = {
-    supersavage_display_supported,supersavage_display_prepare,supersavage_display_begin,
-    supersavage_display_write,supersavage_display_end,supersavage_display_complete,NULL,native_publish,8,native_set_mode
+    savage_display_supported,savage_display_prepare,savage_display_begin,
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL
 };
 const struct display_mode_provider *display_driver_modes(const struct fb_device *fb)
-{ (void)fb; return is_supersavage ? &fixture_modes : NULL; }
+{ (void)fb; return is_supersavage ? ddx_fixture?&ddx_modes:&fixture_modes : NULL; }
 const struct display_driver *display_driver_bound(void) { return 0; } /* fx-t30-dosvga: no bound driver here */
 int display_driver_mode_bind(const struct fb_device *fb,const struct display_mode_provider **out)
 { *out=display_driver_modes(fb); return 0; }
@@ -452,6 +461,7 @@ static void fixture(void)
     fullscreen_banked=firmware_banked=false;banked_writes=0;banked_write_error=0;
     fullscreen_display=fullscreen_native=awaiting_native_frame=suspended=fs_begin_failure=fs_end_failure=false;
     native_supported=false;native_begin_error=native_end_error=native_publish_error=0;
+    ddx_fixture=false;ddx_timings=ddx_vbe_calls=0;
     present_provider=0; native_publishes=0;
     fullscreen_return_timed=false;fullscreen_return_tick=0;
     fullscreen_recovering=fullscreen_log_failed=false;
@@ -1318,6 +1328,24 @@ static void fullscreen_mode_tests(void)
     banked_write_error=0;
     assert(!display_fullscreen_end() && !fullscreen_banked && fbdev_get()->present);
     puts("PASS fx-dosvideo banked-only: retained firmware mode, no LFB lease, broker copy transport, cross-window writes, bounds and desktop restoration");
+    fixture();dos_physical_fixture();is_supersavage=native_supported=ddx_fixture=true;
+    assert(!display_fullscreen_begin(0x101) && fullscreen_native);
+    struct fb_device desktop_snapshot=previous;
+    assert(!display_fullscreen_vbe_prepare(0x101) && fullscreen_native && !native_ends);
+    struct biosvm_regs ddx_query={.eax=0x4f01,.ecx=0x101};uint8_t ddx_info[256];
+    assert(!display_fullscreen_vbe(&ddx_query,ddx_info,sizeof(ddx_info)) && ddx_vbe_calls==1);
+    struct biosvm_regs dac_query={.eax=0x4f08,.ebx=0x600};
+    assert(!display_fullscreen_vbe(&dac_query,NULL,0) && display_fullscreen_dac_bits()==6);
+    unsigned ddx_sets=native_mode_sets;
+    assert(!display_fullscreen_set_mode(0x101) && native_mode_sets==ddx_sets+1 && !native_ends && fullscreen_native && display_fullscreen_dac_bits()==8);
+    uint8_t ddx_crtc[59]={0};
+    assert(!display_fullscreen_vbe_mode(0x101,ddx_crtc) && ddx_timings==1);
+    assert(!memcmp(&previous,&desktop_snapshot,sizeof(previous)) && suspended);
+    assert(ddx_timings==1);
+    assert(!display_fullscreen_set_mode(3) && !fullscreen_native && native_ends==1);
+    assert(!memcmp(&previous,&desktop_snapshot,sizeof(previous)));
+    assert(!display_fullscreen_end() && native_ends==1 && !suspended);
+    puts("PASS Savage DDX DOS VBE routing: retained provider, SwitchMode, broker pass-through and original desktop snapshot");
     fixture();dos_physical_fixture();is_supersavage=native_supported=true;
     assert(!display_fullscreen_begin(0x13) && fullscreen_native);
     struct fb_device original=previous;

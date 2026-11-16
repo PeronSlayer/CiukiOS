@@ -265,7 +265,7 @@ int vesa_ddx_open(const struct xddx_services *sv, const struct vesa_ddx_pci *pci
     xddx.dac_bits = 6;
     if (pci && pci->present) {
         xddx.pci_present = true;
-        xddx.pci = (struct pci_device){pci->vendor, pci->device, pci->class24};
+        xddx.pci = (struct pci_device){.vendor_id=pci->vendor, .device_id=pci->device, .device_class=pci->class24};
     }
     xf86Screens = xddx.table;
     serverGeneration = 1;

@@ -42,7 +42,6 @@ struct xddx_pci {
 };
 /* X server configuration options (xorg.conf Option lines). No entry selects
  * every upstream default. Frequency options are given in kHz. */
-struct xddx_option { const char *name, *value; };
 /* One X screen configuration: what a server run fixes at PreInit. */
 struct xddx_layout {
     unsigned bpp;   /* 8, 16, 24 or 32 bits per framebuffer pixel */

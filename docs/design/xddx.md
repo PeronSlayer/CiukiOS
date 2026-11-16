@@ -2,9 +2,8 @@
 
 Directive `fx-xddx`, 2026-11-16: one source layer at
 `src/kernel/drivers/video/xddx/`, one platform service record and one imported
-xorg-server 1.7.7 inventory at `third_party/xorg-server-headers/`. VESA and
-ViRGE use this layer now. Savage is the next consumer, followed by every
-other DDX/Mesa family (Rage 128, Matrox, i810/i830, SiS, VIA, 3dfx, NVIDIA,
+xorg-server 1.7.7 inventory at `third_party/xorg-server-headers/`. VESA,
+ViRGE and Savage use this layer now, followed by every other DDX/Mesa family (Rage 128, Matrox, i810/i830, SiS, VIA, 3dfx, NVIDIA,
 Radeon, Mach64, VMware). A port extends this layer; it does not copy a server
 shim into its own third-party directory.
 
@@ -106,8 +105,8 @@ Every family recipe uses `xddx/build.py` and produces one relocatable
 object. The native profile includes `xserver.c`, `server.c`, `softfloat.c`,
 `vgaHW.c` and `xaaROP.c`; VESA includes its firmware services and VBE views
 in `ddx.c` and links the same soft-float source. The combine step localizes
-all defined symbols except the family's kernel boundary (`s3v_port_*` or
-`vesa_ddx_*`). X names, upstream globals, statics and runtime names
+all defined symbols except the family's kernel boundary (`s3v_port_*`,
+`vesa_ddx_*` or `savage_ddx_*`). X names, upstream globals, statics and runtime names
 (`__adddf3`, etc.) remain private. Only the documented kernel C subset,
 64-bit division and stack protector may remain undefined. Shared source
 does not imply shared driver state.
@@ -139,13 +138,42 @@ does not imply shared driver state.
 
 ## Integration gates
 
-`tests/host/test_xddx.py` verifies the single provenance inventory, both
-platform headers together, both combined objects under kernel flags,
+`tests/host/test_xddx.py` verifies the single provenance inventory, all three
+platform headers together, all three combined objects under kernel flags,
 external symbol isolation, permitted undefined symbols, the no-FPU audit
-and an actual relocatable link of both ports. `test_vesa_ddx.py` verifies
+and an actual relocatable link of all three ports. `test_vesa_ddx.py` verifies
 VBE views and BIOS/windowed/font/VT behaviour, including refused mapping
 kinds; `test_s3virge_ddx.py` covers all eight chips, native/soft-float golden
 sequences, differential arithmetic and kernel glue. The V86, fbdev and
 display suites cover the surrounding consumers. Leak detection stays
 enabled wherever the repository test enables it; sandbox failure is not a
 passing gate. Host evidence is recorded in `build/codex/fx-xddx-report.md`.
+
+## Savage integration into the canonical layer
+
+Step 2 of `fx-integgfx` preserves the native and firmware profiles above.
+The incoming Savage compilation view extends the firmware vocabulary rather
+than replacing the native server records or the tested VESA broker. Its
+resolved timing record is named `xddx_crtc_mode`, distinct from the native
+server's size/refresh request `xddx_mode`; configuration options and all
+platform callbacks have one definition in `xddx_services.h`. Checked Savage
+MMIO, VGA snapshot, scratch and framebuffer writes extend that contract;
+checked delay has a separate name because native delay returns void.
+
+The pinned Savage `savage_vbe.c` sends firmware operations through int10;
+`savage_driver.c` retains UseBIOS and EnterVT/LeaveVT policy. Its checked
+firmware provider borrows the existing serialized broker under exact leases,
+while DOS requests retain Step 1's independent native-I/O transport. The staged Linux
+`savagefb_driver.c` and Linux 6.1 `savage_state.c` corroborate the distinction
+between scanout and authenticated command transport; no replacement engine
+recipe is introduced. These are the primary releases linked above and in
+[savage-ddx-port.md](savage-ddx-port.md). The X.Org DDX design explains the
+lifecycle; exact records follow the pinned 1.7.7 sources. Windows 98 Resource
+Kit chapters 24 and 26 (read-only local text) support shared drawing/fallback
+and full acceleration by default, without defining an X server ABI.
+
+Additional pristine server modules needed by Savage are imported once into
+the canonical inventory. Redundant incoming upstream/VBE trees are removed;
+every import is compared against the staged release archive. The host gate
+includes all three platform headers, audits external symbols with nm, and
+links the three ports together to detect collisions from included C views.

@@ -593,9 +593,11 @@ static int provider_publish(struct fb_device *out)
     return release();
 }
 static const struct display_mode_provider modes = {
-    supported, prepare, provider_begin, provider_write, provider_end, provider_complete, provider_lfb,
-    provider_publish, 6, /* S3VScreenInit: xf86HandleColormaps(pScreen, 256, 6, ...) */
-    provider_set_mode
+    .supported=supported, .prepare=prepare, .begin=provider_begin,
+    .write=provider_write, .end=provider_end, .complete=provider_complete,
+    .lfb=provider_lfb, .publish=provider_publish,
+    .indexed_dac_bits=6, /* S3VScreenInit: xf86HandleColormaps(pScreen, 256, 6, ...) */
+    .set_mode=provider_set_mode
 };
 
 const struct display_driver s3virge_driver = {

@@ -976,13 +976,15 @@ static int monitor_power_run(int state)
         if (e) { (void)grants_display_suspend(false); return e; }
         switching=true;
     }
-    e=biosvm_video_dpms(state==-1 ? 0 : state==1 ? 1 : 4);
+    const struct display_driver *driver=display_driver_bound();
+    e=driver && driver->dpms ? driver->dpms(&monitor_previous,state==-1?0:state==1?1:3) :
+        biosvm_video_dpms(state==-1 ? 0 : state==1 ? 1 : 4);
     if (!e && state!=-1) { monitor_asleep=true; return 0; }
     /* Never discard the suspended transaction on a failed wake: input can
      * retry it. Failed entry restores the on state before resuming drawing. */
     if (e && monitor_asleep) return e;
     if (e && e!=-EOPNOTSUPP) {
-        int rollback=biosvm_video_dpms(0);
+        int rollback=driver && driver->dpms ? driver->dpms(&monitor_previous,0) : biosvm_video_dpms(0);
         if(rollback){monitor_asleep=true;return rollback;}
     }
     int restored=fbdev_change_commit(&monitor_previous);
@@ -1008,7 +1010,8 @@ int display_power_suspend(void)
     power_display=*fbdev_get();power_refresh_request=current_refresh_request;
     e=fbdev_change_begin();if(e){(void)grants_display_suspend(false);return e;}
     switching=true;
-    e=biosvm_video_power_state(false);
+    const struct display_driver *driver=display_driver_bound();
+    e=driver && driver->power ? driver->power(&power_display,false) : biosvm_video_power_state(false);
     power_video_valid=!e;
     /* VBE state save is optional. A normalized mode/CRTC reprogram is a
      * supported fallback; an execution fault remains a hard refusal. */
@@ -1023,7 +1026,8 @@ int display_power_suspend(void)
 int display_power_resume(void)
 {
     if(!power_display_saved)return 0;
-    int e=power_video_valid ? biosvm_video_power_state(true) : -EOPNOTSUPP;
+    const struct display_driver *driver=display_driver_bound();
+    int e=power_video_valid ? (driver && driver->power ? driver->power(&power_display,true) : biosvm_video_power_state(true)) : -EOPNOTSUPP;
     if(e){struct fb_device restored;uint32_t request=requested_refresh;requested_refresh=power_refresh_request;
         e=apply(power_display.mode_id,&restored);requested_refresh=request;}
     else e=fbdev_change_commit(&power_display);
@@ -1215,7 +1219,7 @@ unsigned display_fullscreen_dac_bits(void)
     if (!fullscreen_display || switching) return 0;
     /* VBE mode setting restores six-bit precision (VBE 2.0, 4.2/4.11).
      * Native providers describe the precision their packed setup verifies. */
-    return fullscreen_native ? fullscreen_provider->indexed_dac_bits : fullscreen_palette_bits;
+    return fullscreen_native && !fullscreen_provider->vbe ? fullscreen_provider->indexed_dac_bits : fullscreen_palette_bits;
 }
 static bool fullscreen_rgb_layout(const struct dos_video_mode *m,const uint8_t info[256],unsigned masks)
 {
@@ -1359,7 +1363,7 @@ int display_fullscreen_begin(uint16_t mode)
     const struct display_mode_provider *provider=0;
     int binding=display_driver_mode_bind(fbdev_get(),&provider);
     if (binding) return fullscreen_windowed(binding);
-    if (tuple) provider=0; /* DOS VBE uses the real card BIOS, including S3 panels. */
+    if (tuple && (!provider || !provider->bios_modes)) provider=0; /* DOS VBE uses the real card BIOS, including S3 panels. */
     bool native = provider != 0;
     if (native) {
         int e = provider->prepare(fbdev_get(),mode);
@@ -1401,6 +1405,7 @@ int display_fullscreen_begin(uint16_t mode)
     awaiting_frame=false; /* the DOS transfer now supersedes the returned lease's repaint */
     fullscreen_native=native;
     fullscreen_provider=provider;
+    if(native)fullscreen_palette_bits=provider->indexed_dac_bits;
     fullscreen_return_budget=NATIVE_RETURN_MS;
     fullscreen_return_timed=false;
     if (native) {
@@ -1451,7 +1456,8 @@ static int fullscreen_mode_apply(uint16_t mode,const uint8_t crtc[59],bool force
         memset(&fullscreen_lfb,0,sizeof(fullscreen_lfb));
     }
     int e=0;
-    if (fullscreen_native && (m || force_bios)) {
+    if (fullscreen_native && (((m || force_bios) && !fullscreen_provider->bios_modes) ||
+        (fullscreen_provider->bios_modes && mode<0x100))) {
         e=fullscreen_provider->end();
         if (!e) {
             fullscreen_provider->complete(true);
@@ -1462,13 +1468,15 @@ static int fullscreen_mode_apply(uint16_t mode,const uint8_t crtc[59],bool force
             if (!e && m) e=fullscreen_map(mode,info);
         }
     } else if (fullscreen_native) {
-        e=fullscreen_provider->set_mode ? fullscreen_provider->set_mode(mode) : -EOPNOTSUPP;
+        e=crtc ? (fullscreen_provider->set_timing ? fullscreen_provider->set_timing(mode,crtc) : -EOPNOTSUPP) :
+            fullscreen_provider->set_mode ? fullscreen_provider->set_mode(mode) : -EOPNOTSUPP;
     } else {
         uint8_t info[256];
         uint16_t firmware=m ? fullscreen_firmware(mode) : mode;
         e=biosvm_video_fullscreen_timing(firmware,crtc,info);
         if (!e && m) e=fullscreen_map(mode,info);
     }
+    if(!e && fullscreen_native)fullscreen_palette_bits=fullscreen_provider->indexed_dac_bits;
     switching=false;
     klog("[display] fullscreen_mode mode=%u provider=%s result=%d",mode,
         fullscreen_native ? "native-driver" : "firmware-video",e);
@@ -1486,7 +1494,7 @@ int display_fullscreen_set_mode(uint16_t mode)
  * for queries; no physical register or arbitrary BIOS entry escapes. */
 int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
 {
-    if (!r || !fullscreen_display || fullscreen_native || switching) return -EOPNOTSUPP;
+    if (!r || !fullscreen_display || (fullscreen_native && !fullscreen_provider->vbe) || switching) return -EOPNOTSUPP;
     struct biosvm_regs call=*r;
     unsigned ax=(uint16_t)call.eax;
     if (ax==0x4F01 || ax==0x4F0B) {
@@ -1495,7 +1503,7 @@ int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
         if (ax==0x4F01) call.ecx=firmware; else call.edx=firmware;
     }
     switching=true;
-    int e=biosvm_video_fullscreen_vbe(&call,data,bytes);
+    int e=fullscreen_native ? fullscreen_provider->vbe(&call,data,bytes) : biosvm_video_fullscreen_vbe(&call,data,bytes);
     switching=false;
     if (!e) {
         *r=call;

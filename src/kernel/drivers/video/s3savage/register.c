@@ -1,9 +1,9 @@
-/* Adapter for the in-tree family driver. No upstream fragments copied.
+/* X.Org Savage DDX registration over CiukiOS resource/DRM owners.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/display_driver.h>
 #include "savage2d.h"
-#include "supersavage_display.h"
+#include "platform.h"
 #include "../render3d.h"
 extern const struct render3d_backend *savage3d_backend(void) __attribute__((weak));
 static const struct render3d_family render_family = {
@@ -16,13 +16,13 @@ static const struct display_match matches[] = {
 #undef SAVAGE_DEVICE
 };
 static bool mode_adapter(const struct pci_func *p)
-{ return p && p->vendor == 0x5333 && p->device == 0x8c2e; }
+{ return savage2d_supported(p); }
 static const struct display_mode_provider modes = {
-    supersavage_display_supported, supersavage_display_prepare,
-    supersavage_display_begin, supersavage_display_write,
-    supersavage_display_end, supersavage_display_complete, supersavage_display_lfb,
-    supersavage_display_publish, 8, /* packed setup verifies SR1B bit 4 */
-    supersavage_display_set_mode
+    savage_display_supported, savage_display_prepare,
+    savage_display_begin, savage_display_write,
+    savage_display_end, savage_display_complete, savage_display_lfb,
+    savage_display_publish, 8, /* packed setup verifies SR1B bit 4 */
+    savage_display_set_mode, true, savage_display_set_timing, savage_display_vbe
 };
 static int selftest(uint64_t deadline, void (*line)(void *, const char *), void *ctx,
                     struct display_selftest_result *out)
@@ -52,6 +52,7 @@ static int cursor_test(const struct accel_ops *ops,uint64_t deadline,bool (*canc
 }
 extern void savage3d_desktop_presented(uint32_t) __attribute__((weak));
 const struct display_driver s3savage_driver = {
+    .dpms=savage_display_dpms, .power=savage_display_power,
     .desktop_presented=savage3d_desktop_presented,
     .render3d=&render_family,
     .claim_prefix="savage", .claim_alias="savage2d",   /* fx-regrelease leak report */

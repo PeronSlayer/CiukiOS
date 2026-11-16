@@ -102,6 +102,7 @@ static void fullsize_resources3d(struct render3d_service *s,const struct render3
 static void fullsize3d(unsigned w,unsigned h,unsigned fault)
 {
     prepare(32); m.reg[0x48578/4]=0;
+    restore_fixture3d();
     memset(ram3d,0x7a,sizeof(ram3d));
     draw3d=copy3d=writes3d=memory3d=count3d=corruption3d=0; dropping3d=bad_restore3d=false;
     gpu3d=(struct savage3d_device){.engine=&test_engine,.heap={0x800000,sizeof(ram3d)},.generation=42,
@@ -166,6 +167,7 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     uint64_t gate_start=m.us;
     fullsize_color_fault3d=fault>=14 && fault<=17 ? fault : 0;
     int e=savage3d_fullsize_probe(&gpu3d,&reference3d);
+    FULL_CHECK(fault!=3 || restore_drops3d);
     fullsize_color_fault3d=0;
     tile_dead3d=false; clear_busy_us3d=0; clear_hang3d=false;
     gpu3d.probe_checkpoint=0;
@@ -663,6 +665,7 @@ static void lightmap_precision3d(const uint32_t handles[2][4],const uint32_t con
 static void large_batch3d(void)
 {
     prepare(32); m.reg[0x48578/4]=0;
+    restore_fixture3d();
     memset(ram3d,0x7a,sizeof(ram3d)); count3d=corruption3d=draw3d=copy3d=0;
     dropping3d=bad_restore3d=false;
     gpu3d=(struct savage3d_device){.engine=&test_engine,.heap={0x800000,sizeof(ram3d)},.generation=42,
@@ -861,6 +864,7 @@ static void runtime_partial3d(unsigned w,unsigned h)
 static void attachments3d(unsigned w,unsigned h,bool d24,unsigned fault,bool paced)
 {
     prepare(32); m.reg[0x48578/4]=0; m.exact_clock=true;
+    restore_fixture3d();
     memset(ram3d,0x7a,sizeof(ram3d));
     draw3d=copy3d=writes3d=memory3d=count3d=corruption3d=0;
     dropping3d=bad_restore3d=false; attachment_fault3d=0;
@@ -900,6 +904,7 @@ static void attachments3d(unsigned w,unsigned h,bool d24,unsigned fault,bool pac
     qualification_yields3d=attachment_phases3d=0;
     if (paced) { gpu3d.probe_checkpoint=qualification_checkpoint3d; gpu3d.probe_phase=attachment_phase3d; }
     int e=d24 ? savage3d_depth24_probe(&gpu3d,&reference3d) : savage3d_color565_probe(&gpu3d,&reference3d);
+    FULL_CHECK(fault!=5 || restore_drops3d);
     gpu3d.probe_checkpoint=0; gpu3d.probe_phase=0;
     /* fx-t31: 7 (the chip's 16 significant bits) and 8 (one level at a
      * 565 boundary) qualify under the exact models; 9 (a 15-bit chip) is

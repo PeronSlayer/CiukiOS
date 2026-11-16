@@ -1554,6 +1554,7 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
 /* Complete Mesa driver device-control adapter. The framework supplies the
  * existing qualified owner and authenticates a live display lease per call. */
 #include "mesa_drm.h"
+#include "../xddx/include/dri1.h"
 #include "../drm/drm.h"
 #include "../drm/frame_perf.h"
 struct savage_mesa_client {
@@ -1561,6 +1562,7 @@ struct savage_mesa_client {
     struct savage3d_device *device;
     struct mesa_drm_config config;
     struct mesa_drm *drm;
+    struct xddx_dri1 dri1;
     bool async_ready;
     /* fx-q3mesa2 diagnostics (rate-limited records, no per-frame output). */
     uint64_t frames,control_errors,scanouts_at_open,idle_at_open,poll_at_open;
@@ -1626,6 +1628,28 @@ static void mesa_free(void *ctx,void *p)
     struct savage_mesa_client *m=ctx;
     m->service->host.free(m->service->host.ctx,p);
 }
+/* X.Org DRI1 screen hooks are backed by the same verified Linux DRM
+ * instance and authenticated display generation. No raw X client maps. */
+static int dri_screen(void *ctx)
+{
+    struct savage_mesa_client *m=ctx;
+    struct mesa_drm_host host={m,mesa_alloc,mesa_free,mesa_submit,mesa_tail,mesa_wait};
+    m->drm=mesa_drm_create(&host,&m->config);return m->drm?0:-ENOMEM;
+}
+static int dri_finish(void *ctx)
+{ return mesa_drm_start(((struct savage_mesa_client *)ctx)->drm); }
+static int dri_resume(void *ctx)
+{
+    struct savage_mesa_client *m=ctx;
+    if(m->device->lost || m->service->generation!=m->device->generation)return -EIO;
+    /* The secure PIO owner saves/programs/restores tiled surfaces at every
+     * job. Synchronization invalidates its cached GPU context exactly as
+     * SAVAGEDRIResume invalidates ctxOwner after a VT transition. */
+    return savage3d_mesa_sync(m->device);
+}
+static int dri_close(void *ctx)
+{ struct savage_mesa_client *m=ctx;mesa_drm_destroy(m->drm);m->drm=NULL;return 0; }
+static const struct xddx_dri1_ops dri_ops={dri_screen,dri_finish,dri_resume,dri_close};
 static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,
     struct ciuki_drm_info *info,void **out)
 {
@@ -1656,9 +1680,8 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         .color_pitch=c->color_pitch,.depth_pitch=c->depth_pitch,.texture=c->texture,.texture_bytes=c->texture_bytes,
         .aperture_pitch=8192};
     if(a->kind==CIUKI_DRM_QUERY) { *out=0; s->host.free(s->host.ctx,m); return 0; }
-    struct mesa_drm_host host={m,mesa_alloc,mesa_free,mesa_submit,mesa_tail,mesa_wait};
-    m->drm=mesa_drm_create(&host,c);
-    int e=m->drm ? mesa_drm_start(m->drm) : -ENOMEM;
+    int e=xddx_dri1_screen_init(&m->dri1,m,&dri_ops,s->generation);
+    if(!e)e=xddx_dri1_finish_screen_init(&m->dri1);
     /* Zero the whole private heap with explicit offscreen linear 2D fills.
      * No stale pixels or texture bytes from a previous process are exposed. */
     for(uint32_t at=c->heap_first;!e && at<c->heap_first+c->heap_bytes;) {
@@ -1669,7 +1692,7 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         if(!e) kpreempt_point();
     }
     if(!e) e=savage3d_mesa_guards(d,c,true);
-    if(e) { mesa_drm_destroy(m->drm); s->host.free(s->host.ctx,m); return e; }
+    if(e) { if(m->dri1.state)(void)xddx_dri1_close_screen(&m->dri1); s->host.free(s->host.ctx,m); return e; }
     m->async_ready=true;
     m->scanouts_at_open=d->scanouts;
     m->idle_at_open=d->engine->idle_waits;m->poll_at_open=d->engine->poll_us;
@@ -1705,13 +1728,16 @@ static int mesa_close(void *ctx)
     if(e) { mesa_totals(m,"close_refused",e); return e; }
     mesa_totals(m,"close",0);
     struct render3d_service *s=m->service;
-    mesa_drm_destroy(m->drm); s->host.free(s->host.ctx,m); return 0;
+    e=xddx_dri1_close_screen(&m->dri1);if(e)return e;
+    s->host.free(s->host.ctx,m); return 0;
 }
 static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes)
 {
     struct savage_mesa_client *m=ctx;
     uint64_t start=mesa_clock(m);
-    int e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
+    int e=0;
+    if(a->resource==0 /* DRM_SAVAGE_BCI_INIT */)e=xddx_dri1_resume(&m->dri1,m->service->generation);
+    if(!e)e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
     m->control_us+=mesa_clock(m)-start;
     if(e) {
         /* The first refused control and every 1024th: Mesa treats a refused

@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import tempfile
@@ -83,6 +84,7 @@ def _native_hardware_replay(demo=False, sanitize=True, benchmark=False):
     units = [ROOT / "tests/host/gl_native_kernel.c"] + [ROOT / "src/kernel/drivers/video" / n for n in (
         "render3d.c", "render3d_scalar.c", "render3d_native.c", "render3d_transport.c", "s3savage/savage3d.c")]
     units += [ROOT / "src/kernel/lib/fmt.c"]
+    units += runpy.run_path(str(ROOT/"tests/host/test_savage_owner.py"))["sources"]()
     for i, unit in enumerate(units):
         obj = out / f"kernel{i}.o"
         subprocess.run([*common, *kernel, "-c", str(unit), "-o", str(obj)], check=True)

@@ -4,6 +4,10 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$root/build/host"
 mkdir -p "$out"
+if [[ ${1:-} == --savage-ddx ]]; then
+    python3 -B "$root/tests/host/test_savage_ddx.py" "${@:2}"
+    exit 0
+fi
 export TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1
 
 source "$root/tests/host/runner.sh"
@@ -191,6 +195,7 @@ python3 -B "$root/tests/host/test_chipshiqv.py"
 python3 -B "$root/tests/host/test_display_commands.py"
 python3 -B "$root/tests/host/test_display_driver_names.py"
 python3 -B "$root/tests/host/test_savage_family.py"
+python3 -B "$root/tests/host/test_savage_ddx.py"
 python3 -B "$root/tests/host/test_savage_reset.py"
 python3 -B "$root/tests/host/test_render3d.py"
 python3 -B "$root/tests/host/test_mesa_savage.py"
@@ -222,16 +227,6 @@ python3 -B "$root/tests/host/test_edid.py"
 python3 -B "$root/tests/host/test_edid.py" --loader
 python3 -B "$root/tests/host/test_edid.py" --indexed
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_checkpoint_queue
-clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -I "$root/src/kernel/include" "$root/tests/host/supersavage_mode_test.c" \
-    "$root/src/kernel/drivers/video/s3savage/supersavage_mode.c" "$root/src/kernel/vm/vga_hardware.c" \
-    "$root/src/kernel/vm/virtual_vga.c" -o "$out/supersavage_mode_test"
-ASAN_OPTIONS=detect_leaks=0 "$out/supersavage_mode_test"
-clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -I "$root/src/kernel/include" "$root/tests/host/supersavage_display_test.c" \
-    "$root/src/kernel/drivers/video/s3savage/supersavage_mode.c" "$root/src/kernel/vm/vga_hardware.c" \
-    "$root/src/kernel/vm/virtual_vga.c" -o "$out/supersavage_display_test"
-ASAN_OPTIONS=detect_leaks=0 "$out/supersavage_display_test"
 # fx-trust-hw: DOS full-screen VGA readback is diagnostics; a floating bus refuses.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/vga_readback_test.c" \
@@ -560,10 +555,8 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/fbdev_windowed_test.c" -o "$out/fbdev_windowed_test"
 "$out/fbdev_windowed_test"
 
-# f1-26: the same renderer plus a bounded register model of Savage commands.
-clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -I "$root/src/kernel/include" "$root/tests/host/savage2d_test.c" "$root/src/kernel/lib/fmt.c" -o "$out/savage2d_test"
-ASAN_OPTIONS=detect_leaks=0 "$out/savage2d_test"
+# X.Org DDX through the production resource owner and framebuffer renderer.
+python3 -B "$root/tests/host/test_savage_owner.py"
 
 # f2-125: per-game controller/COM/LPT panel, persistence and launch services.
 python3 -B "$root/tests/host/desktop/test_game_properties.py"

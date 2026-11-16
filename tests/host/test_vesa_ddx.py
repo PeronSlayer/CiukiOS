@@ -112,7 +112,7 @@ class VesaDdxTests(unittest.TestCase):
             for name in ('vm/biosvm.c', 'core/display.c', 'drivers/video/registry.c',
                          'core/selftest_checks.c', 'core/console.c', 'drivers/fbdev.c', 'drivers/fbdev_window.c',
                          'drivers/video/native.c', 'drivers/video/swdib.c',
-                         'drivers/video/s3savage/supersavage_mode.c', 'drivers/video/s3savage/supersavage_display.c'):
+                         'drivers/video/s3savage/ddx.c', 'drivers/video/s3savage/platform.c'):
                 obj = Path(temp) / (name.replace('/', '-') + '.o')
                 subprocess.run(['clang', *build['CFLAGS'], '-I', str(ROOT / 'src/kernel/include'),
                                 '-I', str(ROOT / 'src/kernel/net/lwip/libc'), '-DCIUKI_BUILD_ID="t"',
