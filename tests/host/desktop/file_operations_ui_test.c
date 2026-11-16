@@ -316,9 +316,27 @@ int main(int argc,char **argv)
     strcpy(type->extension,".fm2"); assert(!fm_filetype_get(type) && !strcmp(type->progid,"CiukiOS.fm2")); free(type);
     action(FILES_TYPES); du_set_text(&ui.dialog.items[5],".fm2"); ui.dialog.focus=4; key(DU_KEY_ENTER); settle();
     char removed[260]; assert(fm_registry_get(".fm2","",removed,sizeof(removed))==-ENOENT);
+    select_name("a.txt"); action(FILES_OPEN_WITH);
+    assert(du_dialog_id(&ui)==242 && ui.dialog.items[6].kind==DU_LISTVIEW && ui.dialog.items[6].count);
+    assert(ui.dialog.changed);
+    du_set_text(&ui.dialog.items[3],"/sentinel"); ui.dialog.focus=6; key(DU_KEY_DOWN);
+    assert(ui.dialog.items[6].active<ui.dialog.items[6].count);
+    const char *chosen=ui.dialog.items[6].items[ui.dialog.items[6].active].text[0];
+    assert(chosen && *chosen);
+    assert(!strncmp(ui.dialog.items[3].text,"/Programs/",10)); key(DU_KEY_ESC);
     select_name("a.txt"); action(FILES_SEND_TO); assert(ui.popup_count>=5); action(400); settle();
     assert(fake_lookup("/Documents/Desktop/Shortcut to a.txt.lnk")>=0);
     action(FILES_SEND_TO); action(401); settle(); assert(fake_lookup("/Documents/a.txt")>=0);
+    char settings[128],documents_record[160];
+    char *old_settings=getenv("CIUKI_SETTINGS") ? strdup(getenv("CIUKI_SETTINGS")) : NULL;
+    assert(snprintf(settings,sizeof(settings),"%s/desktop.cfg",argv[1])<(int)sizeof(settings));
+    assert(snprintf(documents_record,sizeof(documents_record),"%s/documents.target",argv[1])<(int)sizeof(documents_record));
+    FILE *documents=fopen(documents_record,"wb"); assert(documents && fputs("/redirected\n",documents)>0 && !fclose(documents));
+    fake_create("/redirected",FM_DIR); assert(!setenv("CIUKI_SETTINGS",settings,1));
+    select_name("a.txt"); action(FILES_SEND_TO); action(401); settle(); assert(fake_lookup("/redirected/a.txt")>=0);
+    assert(!remove(documents_record));
+    if (old_settings) { assert(!setenv("CIUKI_SETTINGS",old_settings,1)); free(old_settings); } else assert(!unsetenv("CIUKI_SETTINGS"));
+
     struct fm_model *send=calloc(1,sizeof(*send)); assert(send); fm_init(send,&fake_vfs); strcpy(send->path,FM_SENDTO);
     r=(struct desk_launch_record){.label="Destination",.target="/dest",.show=1}; static char link[FM_PATH]; assert(!fm_shortcut(send,&r,link)); fm_destroy(send); free(send);
     action(FILES_SEND_TO); assert(app.popup_count==6); action(405); settle(); assert(fake_lookup("/dest/a.txt")>=0);
@@ -421,8 +439,16 @@ int main(int argc,char **argv)
     char new_label[260]; assert(!fm_shellnew_label(".ciuki",new_label,sizeof(new_label)));
     assert(app.popup_count==1 && !strcmp(app.popup[0].label,new_label)); action(460); settle();
     char new_path[FM_PATH]; snprintf(new_path,sizeof(new_path),"/work/New %s.ciuki",new_label); assert(fake_lookup(new_path)>=0);
+    assert(app.rename_index>=0 && !du_get(&ui,109)->hidden && !strcmp(app.model.entries[app.rename_index].name,fm_basename(new_path)));
+    key(DU_KEY_ESC);
+    char description[260]; memset(description,'x',250); strcpy(description+250,"é");
+    assert(!fm_registry_set(".ciuki","","CiukiOS.explorer3") && !fm_registry_set("CiukiOS.explorer3","",description));
+    action(25); settle();
+    int created=fm_select_name(&app.model,fm_basename(new_path),0); assert(created>=0);
+    assert(!strcmp(app.model.entries[created].registered_type,description) && !strcmp(app.texts[created].type,description));
     files_destroy(&app); du_release(&ui); wr_destroy(&registry); fm_registry_exchange=NULL; fake_assert_clean(); fake_reset();
     free(pixels); free(reference);
     printf("PASS G8 UI: Copy To/Move To folder browser and cancellation, Undo, SendTo/user folder, create/paste/new shortcuts, Bitmap, Open With once/always, File Types and ShellNew; %u frames equal full redraw\n",frames);
+    fflush(stdout);
     return 0;
 }

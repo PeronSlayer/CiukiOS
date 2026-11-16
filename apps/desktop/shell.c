@@ -4037,12 +4037,13 @@ static void dnd_evaluate(struct desktop *d)
         } else if (kind == SH_DROP_ICON || kind == SH_DROP_DESKTOP) {
             if (volume_optical(d, fm_volume(destination))) allowed = 0;
             for (unsigned i = 0; i < g->count && allowed; i++) if (g->types[i] == 'D' && fm_beneath(destination, g->paths[i])) allowed = 0;
-            effect = fm_drop_items_effect(g->paths,g->types,g->count,fm_volume(destination),g->keys,allowed);
+            effect = fm_drop_paths_effect(g->paths,g->types,g->count,destination,g->keys,allowed);
             if (effect && fm_drop_check(g->paths, g->count, destination, effect)) effect = FM_EFFECT_NONE;
         }
         if (kind==SH_DROP_PROGRAM) effect=FM_EFFECT_COPY;
         if ((kind == SH_DROP_ICON || kind == SH_DROP_TRASH || kind==SH_DROP_PROGRAM) && effect) drop_index = target;
     }
+    allowed &= g->source_allowed; effect &= allowed;
     if (kind != g->kind || target != g->target) {
         g->folder_hover_ns = d->now_ns;
         g->folder_opened = 0;
@@ -4071,6 +4072,7 @@ static void dnd_start(struct desktop *d,int32_t origin_x,int32_t origin_y)
     g->start_x = origin_x; g->start_y = origin_y; g->image = (struct desk_box){0, 0, 0, 0};
     g->source_volume = g->count ? fm_volume(g->paths[0]) : 0;
     g->source_allowed = volume_optical(d, g->source_volume) ? FM_EFFECT_COPY | FM_EFFECT_LINK : FM_EFFECTS;
+    for (unsigned i=0;i<g->count;i++) if (g->types[i]=='S') g->source_allowed &= FM_EFFECT_LINK;
     for (unsigned i=0;i<g->count;i++) if (rb_stored_path(g->paths[i])) g->source_allowed &= FM_EFFECT_MOVE;
     tooltip_hide(d);
     dnd_evaluate(d); dnd_image_damage(d); desk_cursor_update(d);

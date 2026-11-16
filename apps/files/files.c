@@ -525,7 +525,7 @@ int main(int argc, char **argv)
         else if (!strncmp(argv[i],"--properties=",13)) { property=argv[i]+13; if (!property[0]) return 2; }
         /* G2: the desktop's Recycle Bin icon opens the bin, or its Properties. */
         else if (!strcmp(argv[i], "recycle:properties")) { path = "Recycle Bin"; bin_properties = 1; }  /* l10n-ignore */
-        else if (!strcmp(argv[i], "find:")) { find = 1; path = FM_COMPUTER; }
+        else if (!strncmp(argv[i], "find:",5)) { find = 1; path = argv[i]+5; }
         else if (!strcmp(argv[i], "people:")) people=1;
         else if (!strcmp(argv[i], "computer:")) computer=1;
         else if (!strcmp(argv[i], "dialup:")) dialup=1;
@@ -571,7 +571,7 @@ int main(int argc, char **argv)
     du_help_topic(&m->ui, "files");   /* G15: F1 opens this program's Help topic */
     struct files_app *a = &m->app;
     a->presentation=presentation;
-    a->network_action=fm_network_action;
+    a->network_action=fm_network_action; a->network_targets=fm_network_drive_targets;
     fm_registry_exchange=files_registry_exchange;
     du_file_icon_registry=fm_registry_get;
     a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder;a->target_open=target_open; a->dos_settings=dos_settings;a->dos_command_settings=dos_command_settings;a->sharing=sharing;
@@ -589,7 +589,7 @@ int main(int argc, char **argv)
     if (property) snprintf(a->property_request,sizeof(a->property_request),"%s",property);
     if (test) a->checkpoint = checkpoint;
     m->window.close_request = close_request; m->window.message = on_message; m->window.user = a;
-    a->show_bin_properties = bin_properties; a->find_initial = find;
+    a->show_bin_properties = bin_properties; a->find_initial = find; a->find_window=find;
     a->show_folder_options=folder_options;
     a->show_network_drive=network_drive;
     const struct fm_vfs *browser_fs=fm_native_vfs();

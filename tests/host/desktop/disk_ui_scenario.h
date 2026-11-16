@@ -31,7 +31,7 @@ static int disk_test_format(int write,struct ciuki_media_format *r)
 static int disk_test_space(unsigned drive,struct ciuki_media_space *r)
 {
     /* Existing Files status text also makes this cheap, cached query. */
-    assert(drive==2);
+    if (drive!=2) return -ENOENT;
     *r=(struct ciuki_media_space){.cluster_bytes=4096,.total_clusters=32768,.free_clusters=disk_test_full ? 0 : 16,
         .flags=disk_test_counting ? CIUKI_MEDIA_SPACE_COUNTING : 0};
     return 0;

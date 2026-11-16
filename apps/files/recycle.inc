@@ -1054,7 +1054,54 @@ __attribute__((noinline)) static int rb_begin_export(struct fm_job *j)
     for (unsigned i=0;i<52;i++) rb_bin_free(&bins[i]);
     free(bins); return r;
 }
+/* Recycle preparation and index publication share transfer Retry/Cancel.
+ * The adapter retries the refused VFS boundary, preserving reserved names,
+ * descriptors, completed siblings and partial write offsets. */
+struct rb_retry { struct fm_job *job; struct fm_vfs fs; };
+static int rb_retry_stat_path(void *ctx,const char *path,struct fm_meta *meta)
+{ struct rb_retry *r=ctx; int e; do { e=r->fs.stat_path(r->fs.ctx,path,meta); } while (e<0 && job_retry(r->job,e)); return e; }
+static int rb_retry_mkdir(void *ctx,const char *path)
+{ struct rb_retry *r=ctx; int e; do { e=r->fs.mkdir(r->fs.ctx,path); } while (e<0 && job_retry(r->job,e)); return e; }
+static int rb_retry_rename(void *ctx,const char *from,const char *to)
+{ struct rb_retry *r=ctx; int e; do { e=r->fs.rename(r->fs.ctx,from,to); } while (e<0 && job_retry(r->job,e)); return e; }
+static int rb_retry_unlink(void *ctx,const char *path)
+{ struct rb_retry *r=ctx; int e; do { e=r->fs.unlink(r->fs.ctx,path); } while (e<0 && job_retry(r->job,e)); return e; }
+static int rb_retry_rmdir(void *ctx,const char *path)
+{ struct rb_retry *r=ctx; int e; do { e=r->fs.rmdir(r->fs.ctx,path); } while (e<0 && job_retry(r->job,e)); return e; }
+static int rb_retry_open(void *ctx,const char *path,int mode)
+{ struct rb_retry *r=ctx; int e; do { e=r->fs.open(r->fs.ctx,path,mode); } while (e<0 && job_retry(r->job,e)); return e; }
+static int rb_retry_read(void *ctx,int fd,void *data,unsigned bytes)
+{ struct rb_retry *r=ctx; int e; do { e=r->fs.read(r->fs.ctx,fd,data,bytes); } while (e<0 && job_retry(r->job,e)); return e; }
+static int rb_retry_write(void *ctx,int fd,const void *data,unsigned bytes)
+{ struct rb_retry *r=ctx; int e; do { e=r->fs.write(r->fs.ctx,fd,data,bytes); } while (e<0 && job_retry(r->job,e)); return e; }
+static int rb_retry_sync(void *ctx,int fd)
+{ struct rb_retry *r=ctx; int e; do { e=r->fs.sync(r->fs.ctx,fd); } while (e<0 && job_retry(r->job,e)); return e; }
+static int rb_retry_close(void *ctx,int fd)
+{ struct rb_retry *r=ctx; return r->fs.close(r->fs.ctx,fd); }
+static int rb_retry_list(void *ctx,const char *path,unsigned flags,fm_emit emit,void *arg)
+{
+    struct rb_retry *r=ctx; int e; struct listing names;
+    do {
+        memset(&names,0,sizeof(names));
+        e=r->fs.list(r->fs.ctx,path,flags,collect,&names);
+        if (e) { free(names.entries); names.entries=NULL; }
+    } while (e && job_retry(r->job,e));
+    if (!e) for (unsigned i=0;i<names.count && !e;i++) e=emit(names.entries[i].name,&names.entries[i].meta,arg);
+    free(names.entries); return e;
+}
+static struct fm_vfs rb_retry_fs(struct rb_retry *r)
+{
+    return (struct fm_vfs){.ctx=r,.list=rb_retry_list,.stat_path=rb_retry_stat_path,
+        .mkdir=rb_retry_mkdir,.rename=rb_retry_rename,.unlink=rb_retry_unlink,.rmdir=rb_retry_rmdir,
+        .open=rb_retry_open,.read=rb_retry_read,.write=rb_retry_write,.sync=rb_retry_sync,.close=rb_retry_close};
+}
+static int rb_job_begin_once(struct fm_job *);
 __attribute__((noinline)) static int rb_job_begin(struct fm_job *j)
+{
+    struct rb_retry retry={j,j->fs}; j->fs=rb_retry_fs(&retry);
+    int e=rb_job_begin_once(j); j->fs=retry.fs; return e;
+}
+__attribute__((noinline)) static int rb_job_begin_once(struct fm_job *j)
 {
     struct rb_job *b = j->bin;
     if (b->begun) return 0;
@@ -1129,7 +1176,13 @@ static void rb_rollback(struct fm_job *j,char drive)
         if (e && !j->cleanup_error) j->cleanup_error=-e;
     }
 }
+static void rb_job_finish_once(struct fm_job *);
 __attribute__((noinline)) static void rb_job_finish(struct fm_job *j)
+{
+    struct rb_retry retry={j,j->fs}; j->fs=rb_retry_fs(&retry);
+    rb_job_finish_once(j); j->fs=retry.fs;
+}
+__attribute__((noinline)) static void rb_job_finish_once(struct fm_job *j)
 {
     struct rb_job *b = j->bin;
     if (b->finished) return;

@@ -65,6 +65,12 @@ int main(void)
     struct wr_io io;wr_posix_io(&io,tmp);assert(wr_init(&registry,&io,0));fm_registry_exchange=registry_exchange;
     a->dispatch=launch_handler;
     du_init(&a->ui,pixels,660,430);setup(a);assert(du_get(&a->ui,LIST)->hidden==0 && du_get(&a->ui,NAME)->hidden);
+    assert(printer_add_argument(a,"--add")==1);
+    assert(printer_add_argument(a,"--network=//SERVER/LASER")==1);
+    printer_add_requested(a); assert(a->wizard && a->network);
+    assert(!strcmp(du_get(&a->ui,PORT)->text,"\\\\SERVER\\LASER") && !strcmp(du_get(&a->ui,NAME)->text,"LASER"));
+    assert(printer_add_argument(a,"--network=relative")==-EINVAL);
+    a->requested_add=0; a->add_target[0]=0; wizard(a,0);
     background(a);publish(a);assert(a->printers==1 && strstr(a->labels[0],"Default"));
     a->requested=1;a->requested_properties=1;strcpy(a->requested_name,a->config.printers[0].name);
     schedule(a,0);while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}idle(a);

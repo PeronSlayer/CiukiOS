@@ -68,7 +68,19 @@ static void view_pick(int id)
     struct du_rect title=du_menu_title(&ui,2); click(title.x+title.w/2,title.y+title.h/2);
     menu_click(app.view_items,app.menus[2].count,title.x,title.y+title.h,id);
 }
-static void popup_pick(int id) { menu_click(app.popup,app.popup_count,ui.popup_x,ui.popup_y,id); }
+static void popup_pick(int id)
+{
+    if (ui.cascades) {
+        unsigned level=ui.cascades-1;
+        for (unsigned i=0;i<ui.cascade[level].count;i++) {
+            int at=ui.cascade[level].item;
+            if (at>=0 && ui.cascade[level].items[at].id==id) { key(DU_KEY_ENTER); return; }
+            key(DU_KEY_DOWN);
+        }
+        assert(!"cascade item missing");
+    }
+    menu_click(app.popup,app.popup_count,ui.popup_x,ui.popup_y,id);
+}
 static void dialog_pick(unsigned index)
 { struct du_rect b=du_dialog_button(&ui,index); click(b.x+b.w/2,b.y+b.h/2); }
 static int find(const char *name)
@@ -506,7 +518,7 @@ static void expansion_tests(void)
     key(0x4e); assert(app.tree[node("/Documents/Deep")].expanded); /* idempotent + */
     key(0x37); unsigned max_depth=0;
     for (unsigned i=0;i<app.tree_count;i++) if(app.tree[i].depth>max_depth) max_depth=app.tree[i].depth;
-    assert(max_depth==FM_DEPTH && app.tree_count<=FILES_TREE);
+    assert(max_depth>40 && !app.tree_incomplete);
     assert(!strcmp(app.model.path,"/Documents") && du_focused(&ui)==TREE);
     frame("surface-expand-all");
     int old_split=app.split; app.split=650; ui.canvas.width=700; ui.canvas.height=470; files_layout(&app);
@@ -524,7 +536,7 @@ static void expansion_tests(void)
     memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520);
     struct fm_vfs blocked=fake_vfs; blocked.list=blocking_list;
     assert(!files_setup(&app,&ui,&blocked,"/Documents"));
-    tree_focus("/Documents/Wide"); key(0x37); assert(app.tree_count<=FILES_TREE && app.tree_count>=FILES_TREE-6); key(0x4a);
+    tree_focus("/Documents/Wide"); key(0x37); assert(app.tree_count>=400 && !app.tree_incomplete); key(0x4a);
     const unsigned expand[]={0x37,0x37,0x4e},cancel[]={0x4a,DU_KEY_ESC,0x4a};
     for (unsigned i=0;i<3;i++) {
         tree_focus("/Documents/Deep"); block_arm("/Documents/Deep");

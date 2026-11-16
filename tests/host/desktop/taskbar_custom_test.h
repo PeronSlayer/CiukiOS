@@ -189,16 +189,17 @@ static void g20_toolbars(void)
     assert(d.sh.edit.operation==SH_EDIT_TOOLBAR && !strcmp(d.sh.edit.path,"/Documents/Tools"));d.sh.edit.operation=0;
     /* External drags create shortcuts, preserving the source. */
     struct sh_dnd *g=&d.sh.dnd;
+    g->source_allowed=FM_EFFECTS;
     g->active=1;g->button=1;g->source=-1;g->count=1;g->paths=calloc(1,sizeof(char *));g->paths[0]=strdup("/Documents/source.txt");g->types=malloc(1);g->types[0]='F'; g->items=calloc(1,sizeof(*g->items)); assert(g->items && !desk_folder_capture_path(&d,g->paths[0],g->items));
     struct desk_box q=desk_quick_launch_button(&d);point(q.x+5,q.y+5);assert(g->kind==SH_DROP_QUICK && g->effect==FM_EFFECT_LINK);
     event(CIUKI_INPUT_BUTTON,1,0,0);assert(d.sh.edit.operation==SH_EDIT_ADD && d.sh.edit.sources_count==1 && !strcmp(d.sh.edit.destination,SH_QUICK_FOLDER));frame_matches("G20 drop shortcut into Quick Launch");
-    d.sh.edit.operation=0;g->active=1;g->button=1;g->source=-1;g->count=1;g->paths=calloc(1,sizeof(char *));g->paths[0]=strdup("/Documents/source.txt");g->types=malloc(1);g->types[0]='F'; g->items=calloc(1,sizeof(*g->items)); assert(g->items && !desk_folder_capture_path(&d,g->paths[0],g->items));
+    d.sh.edit.operation=0;g->source_allowed=FM_EFFECTS;g->active=1;g->button=1;g->source=-1;g->count=1;g->paths=calloc(1,sizeof(char *));g->paths[0]=strdup("/Documents/source.txt");g->types=malloc(1);g->types[0]='F'; g->items=calloc(1,sizeof(*g->items)); assert(g->items && !desk_folder_capture_path(&d,g->paths[0],g->items));
     struct desk_box b=desk_start_button(&d);point(b.x+b.w/2,b.y+b.h/2);assert(g->kind==SH_DROP_START);
     d.now_ns+=600000000ull;desk_shell_tick(&d);assert(d.menu_open && d.sh.menus[0].kind==SH_MENU_START);frame_matches("G20 hover opens Start during an external drag");
     struct sh_menu *menu=&d.sh.menus[0];point(menu->box.x+60,g20_menu_y(menu,g20_menu_index(menu,"Programs")));
     assert(d.sh.levels==2 && !strcmp(g->destination,SH_PROGRAMS_FOLDER));event(CIUKI_INPUT_BUTTON,1,0,0);
     assert(d.sh.edit.operation==SH_EDIT_ADD && !strcmp(d.sh.edit.destination,SH_PROGRAMS_FOLDER) && !d.menu_open);frame_matches("G20 drop shortcut into Programs");
-    d.sh.edit.operation=0;g->active=1;g->button=1;g->source=-1;g->count=1;g->paths=calloc(1,sizeof(char *));g->paths[0]=strdup("/Documents/Tools");g->types=malloc(1);g->types[0]='D'; g->items=calloc(1,sizeof(*g->items)); assert(g->items && !desk_folder_capture_path(&d,g->paths[0],g->items));
+    d.sh.edit.operation=0;g->source_allowed=FM_EFFECTS;g->active=1;g->button=1;g->source=-1;g->count=1;g->paths=calloc(1,sizeof(char *));g->paths[0]=strdup("/Documents/Tools");g->types=malloc(1);g->types[0]='D'; g->items=calloc(1,sizeof(*g->items)); assert(g->items && !desk_folder_capture_path(&d,g->paths[0],g->items));
     point(W-5,H-10);assert(g->kind==SH_DROP_TOOLBAR);event(CIUKI_INPUT_BUTTON,1,0,0);assert(d.sh.edit.operation==SH_EDIT_TOOLBAR);frame_matches("G20 folder drag creates a toolbar");
     free(d.sh.custom);d.sh.custom=NULL;clean();
 }

@@ -63,8 +63,8 @@ int main(int argc,char **argv)
     const int causes[]={EACCES,EROFS,ENOSPC,EEXIST};
     const char *reasons[]={"Access is denied","read-only","free disk space","already exists"};
     for(unsigned i=0;i<4;i++) {
-        injected=causes[i];activate(12);assert(du_dialog_id(&ui)==202 && strstr(ui.dialog.text,reasons[i]));
-        assert(!strstr(ui.dialog.text,"I/O error"));du_dialog_close(&ui);
+        injected=causes[i];activate(12);assert(du_dialog_id(&ui)==(i<3 ? 261 : 202) && strstr(ui.dialog.text,reasons[i]));
+        assert(!strstr(ui.dialog.text,"I/O error"));key(DU_KEY_ESC);
     }
     injected=0;files_destroy(&app);fake_reset();fake_assert_clean();
     puts("PASS fx-filesops profile UI: Documents destination, New Folder/(2), immediate inline rename, F2/case-only, text document, invalid-before-extension and precise failure dialogs");return 0;

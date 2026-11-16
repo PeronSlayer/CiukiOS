@@ -158,7 +158,7 @@ static void retry_ui_start(void)
 }
 static void retry_ui_tests(void)
 {
-    const int errors[]={ENOSPC,EROFS,EBUSY};
+    const int errors[]={ENOSPC,EROFS,EBUSY,EACCES,EPERM};
     for (unsigned k=0;k<sizeof(errors)/sizeof(*errors);k++) {
         retry_fixture(RETRY_WRITE,errors[k]); retry_ui_start(); retry_wait(260);
         assert(app.job_active && ui.dialog.buttons==2 && atomic_load(&retry_calls)==1);
@@ -208,7 +208,7 @@ static void second_pass_navigation(void)
     du_focus(&ui,LIST); chord(DU_KEY_LALT,DU_KEY_HOME); assert(!strcmp(app.model.path,"/Users/Alice"));
     chord(DU_KEY_LALT,DU_KEY_LEFT); assert(!strcmp(app.model.path,"/Documents"));
     activate(910); assert(!strcmp(app.model.path,"/Users/Alice"));
-    key(FM_FIND_KEY); assert(du_dialog_id(&ui)==D_FIND); key(DU_KEY_ESC);
+    key(FM_FIND_KEY); assert(app.find_window && app.find_form && !du_dialog_id(&ui));
     files_destroy(&app); fake_assert_clean();
     if (saved_home) { assert(!setenv("HOME",saved_home,1)); free(saved_home); } else unsetenv("HOME");
     if (saved_profile) { assert(!setenv("CIUKI_PROFILE",saved_profile,1)); free(saved_profile); } else unsetenv("CIUKI_PROFILE");

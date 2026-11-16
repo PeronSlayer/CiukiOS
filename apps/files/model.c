@@ -27,6 +27,7 @@ extern int getpid(void);
 #include <strings.h>
 #include <errno.h>
 #include <time.h>
+#include <locale.h>
 #include "l10n.h"
 
 static unsigned fold(unsigned c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
@@ -48,8 +49,12 @@ static int undo_guard(unsigned);
 static int op_reg_error(uint32_t);
 static int compare(const char *a, const char *b)
 {
-    while (*a && fold((unsigned char)*a) == fold((unsigned char)*b)) { a++; b++; }
-    return (int)fold((unsigned char)*a) - (int)fold((unsigned char)*b);
+    size_t x=0,y=0;
+    while (a[x] && b[y]) {
+        unsigned ca=ciuki_match_fold(ciuki_match_next(a,&x)), cb=ciuki_match_fold(ciuki_match_next(b,&y));
+        if (ca!=cb) return ca<cb ? -1 : 1;
+    }
+    return (unsigned char)a[x]-(unsigned char)b[y];
 }
 int fm_same_path(const char *a, const char *b) { return !compare(a, b); }
 const char *fm_basename(const char *path) { const char *p = strrchr(path, '/'); return p ? p + 1 : path; }
@@ -103,6 +108,12 @@ unsigned fm_drop_items_effect(char *const *paths, const char *types, unsigned co
                               int target_volume, unsigned keys, unsigned allowed)
 {
     if (!paths || !types || !count) return FM_EFFECT_NONE;
+    for (unsigned i=0;i<count;i++) if (types[i]=='S') {
+        if (keys&(FM_KEY_CTRL|FM_KEY_SHIFT)) {
+            if ((keys&(FM_KEY_CTRL|FM_KEY_SHIFT))!=(FM_KEY_CTRL|FM_KEY_SHIFT)) return FM_EFFECT_NONE;
+        }
+        return target_volume && (allowed&FM_EFFECT_LINK) ? FM_EFFECT_LINK : FM_EFFECT_NONE;
+    }
     if (!(keys & (FM_KEY_CTRL | FM_KEY_SHIFT | FM_KEY_ALT)) && target_volume && target_volume!=FM_VOLUME_NETWORK &&
         fm_volume(paths[0])!=FM_VOLUME_NETWORK && (allowed & FM_EFFECT_LINK)) {
         unsigned programs = 0;
@@ -120,6 +131,22 @@ unsigned fm_drop_items_effect(char *const *paths, const char *types, unsigned co
         if (programs == count) return FM_EFFECT_LINK;
     }
     return fm_drop_effect(fm_volume(paths[0]),target_volume,keys,allowed);
+}
+unsigned fm_drop_paths_effect(char *const *paths,const char *types,unsigned count,
+                              const char *destination,unsigned keys,unsigned allowed)
+{
+    int target=fm_volume(destination);
+    if (count && paths && types && target==FM_VOLUME_NETWORK &&
+        !(keys&(FM_KEY_CTRL|FM_KEY_SHIFT|FM_KEY_ALT))) {
+        size_t root=unc_root(destination); int same=root!=0;
+        for (unsigned i=0;i<count && same;i++) {
+            size_t n=unc_root(paths[i]);
+            same=n==root && types[i]!='S';
+            if (same) { char a[FM_PATH],b[FM_PATH]; memcpy(a,paths[i],n);a[n]=0;memcpy(b,destination,root);b[root]=0;same=fm_same_path(a,b); }
+        }
+        if (same && (allowed&FM_EFFECT_MOVE)) return FM_EFFECT_MOVE;
+    }
+    return fm_drop_items_effect(paths,types,count,target,keys,allowed);
 }
 
 int fm_drop_check(char *const *sources, unsigned count, const char *destination, unsigned effect)
@@ -647,6 +674,15 @@ static int order(const struct fm_model *m, const struct fm_entry *a, const struc
     if (a->meta.type == FM_DIR && b->meta.type != FM_DIR) return -1;
     if (a->meta.type != FM_DIR && b->meta.type == FM_DIR) return 1;
     int result = 0;
+    if (!m->path[0] && (column==1 || column==3)) {
+        unsigned bit=column==1 ? 1u : 2u;
+        int known_a=!!(a->volume_known&bit),known_b=!!(b->volume_known&bit);
+        if (known_a!=known_b) return known_a ? -1 : 1;
+        uint64_t va=column==1 ? a->volume_total : a->volume_free;
+        uint64_t vb=column==1 ? b->volume_total : b->volume_free;
+        int result=known_a && va!=vb ? (va<vb ? -1 : 1) : compare(a->name,b->name);
+        return descending ? -result : result;
+    }
     if (a->bin && b->bin) {
         const struct rb_item *ia = rb_entry_item(m, a), *ib = rb_entry_item(m, b);
         if (!ia || !ib) return compare(a->name, b->name);
@@ -842,23 +878,29 @@ unsigned fm_selected(const struct fm_model *m, uint64_t *bytes)
     return n;
 }
 
-int fm_find(struct fm_model *m, unsigned ch, uint64_t now)
+int fm_find_display(struct fm_model *m, unsigned ch, uint64_t now,
+                    const char *(*display)(void *,unsigned), void *ctx)
 {
     if (ch<32 || ch==127 || ch>0x10ffff || (ch>=0xd800 && ch<=0xdfff) || !m->count) return -EINVAL;
     char encoded[5];unsigned bytes=ciuki_input_utf8(ch,encoded);if(!bytes)return -EINVAL;
-    if (now>m->find_deadline || m->find_length+bytes>=sizeof(m->find))m->find_length=0;
+    int fresh=now>m->find_deadline || !m->find_length || m->find_length+bytes>=sizeof(m->find);
+    if (fresh)m->find_length=0;
     memcpy(m->find+m->find_length,encoded,bytes);m->find_length+=bytes;m->find[m->find_length]=0;
     m->find_deadline=now+1000000000u;
     /* One shared Latin type-ahead (apps/desktop/utf8_match.h): case pairs
      * including accented letters; a repeated letter cycles its matches. */
     size_t need=ciuki_match_repeated(m->find,m->find_length);
-    unsigned start=need<m->find_length ? m->active+1 : 0;
+    unsigned start=fresh || need<m->find_length ? m->active+1 : m->active;
     for(unsigned k=0;k<m->count;k++) {
         unsigned i=(start+k)%m->count;
-        if(ciuki_match_prefix(m->entries[i].name,m->find,need)) {fm_select(m,i,0);return (int)i;}
+        const struct rb_item *bin=rb_entry_item(m,&m->entries[i]);
+        const char *name=display ? display(ctx,i) : bin ? rb_item_leaf(bin) : m->entries[i].name;
+        if(ciuki_match_prefix(name,m->find,need)) {fm_select(m,i,0);return (int)i;}
     }
     return -ENOENT;
 }
+int fm_find(struct fm_model *m, unsigned ch, uint64_t now)
+{ return fm_find_display(m,ch,now,NULL,NULL); }
 
 int fm_clipboard(struct fm_model *m, int cut)
 {
@@ -898,6 +940,7 @@ int fm_unique(struct fm_model *m, const char *base, const char *ext, char *out)
 
 static int create_item(struct fm_model *m, const char *name, int directory)
 {
+    m->mutation_done=0;
     if (!m->path[0] || fm_is_recycle(m->path)) return -EPERM;
     char path[FM_PATH];
     int r = fm_valid_name(name);
@@ -912,7 +955,7 @@ static int create_item(struct fm_model *m, const char *name, int directory)
         if (!r) r = closed;
         if (r) m->fs.unlink(m->fs.ctx, path);
     }
-    if (!r) { r = fm_refresh(m); if (!r) fm_select_name(m, name, 0); }
+    if (!r) { m->mutation_done=1; r = fm_refresh(m); if (!r) fm_select_name(m, name, 0); }
     return r;
 }
 int fm_create(struct fm_model *m,const char *name,int directory)
@@ -923,6 +966,7 @@ int fm_create(struct fm_model *m,const char *name,int directory)
 
 static int rename_item(struct fm_model *m, unsigned index, const char *name)
 {
+    m->mutation_done=0;
     if (!m->path[0] || fm_is_recycle(m->path)) return -EPERM;
     if (index >= m->count) return -ENOENT;
     char source[FM_PATH], target[FM_PATH];
@@ -944,6 +988,7 @@ static int rename_item(struct fm_model *m, unsigned index, const char *name)
     }
     if (r && r != -ENOENT) return r;
     r = m->fs.rename(m->fs.ctx, source, target);
+    if (!r) m->mutation_done=1;
     if (!r && !m->searching) { r = fm_refresh(m); if (!r) fm_select_name(m, name, 0); }
     return r;
 }
@@ -1022,10 +1067,7 @@ static int fail(struct fm_job *j, int r)
 static int job_retry(struct fm_job *j, int error)
 {
     if (!j->retry_io || j->cancel) return 0;
-    /* Retry only what the user can correct (file in use, write-protected
-     * medium, disk full). Access denied ends the item with the ordinary
-     * error, as Windows 98 does. */
-    if (error!=-EBUSY && error!=-EROFS && error!=-ENOSPC) return 0;
+    if (error!=-EBUSY && error!=-EROFS && error!=-ENOSPC && error!=-EACCES && error!=-EPERM) return 0;
     int again=j->retry_io(j->retry_ctx,error);
     if (!again) j->cancel=1;
     return again;

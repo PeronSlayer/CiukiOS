@@ -48,6 +48,27 @@ static int network_find(unsigned letter,struct ciuki_network_mapping *m)
     }
     return -ENOENT;
 }
+int fm_network_drive_targets(char targets[26][FM_PATH])
+{
+    memset(targets,0,26*FM_PATH);
+    struct ciuki_network_mapping *m=calloc(1,sizeof(*m)); if (!m) return -ENOMEM;
+    int e=0;
+    for (unsigned i=0;i<26;i++) {
+        memset(m,0,sizeof(*m)); m->operation=CIUKI_NETWORK_QUERY; m->index=i;
+        e=provider_call(m); if (e==-ENOENT) { e=0; break; } if (e) break;
+        if (m->letter<'A' || m->letter>'Z' || !memchr(m->target,0,sizeof(m->target))) { e=-EIO; break; }
+        memcpy(targets[m->letter-'A'],m->target,FM_PATH);
+    }
+    free(m); return e;
+}
+int fm_network_drive_target(unsigned drive,char out[FM_PATH])
+{
+    out[0]=0; if (drive>=26) return -EINVAL;
+    struct ciuki_network_mapping *m=calloc(1,sizeof(*m)); if (!m) return -ENOMEM;
+    int e=network_find(drive+'A',m);
+    if (!e) { memcpy(out,m->target,FM_PATH); out[FM_PATH-1]=0; }
+    free(m); return e;
+}
 int fm_network_action(struct files_network_request *q)
 {
     if(!q)return -EINVAL;

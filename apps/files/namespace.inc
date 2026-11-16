@@ -149,7 +149,13 @@ static int ns_share_emit(const char *name, const struct fm_meta *meta, void *v)
     char target[FM_PATH];
     if (snprintf(target, sizeof(target), "%s/%s", s->server, name) >= (int)sizeof(target)) return 0;
     if (meta->type == FM_DIR) return ns_item(s->emit, s->out, name, target, NULL, NULL, "place:remote", _("Network share"), "", 1, 1);
-    return ns_item(s->emit, s->out, name, NULL, "/Programs/printers", "--add", "printer", _("Network printer"), target, 1, 0);
+    struct fm_shell_item *item=calloc(1,sizeof(*item)); if (!item) return -ENOMEM;
+    snprintf(item->name,sizeof(item->name),"%s",name); strcpy(item->program,"/Programs/printers");
+    strcpy(item->argument[0],"--add");
+    int length=snprintf(item->argument[1],sizeof(item->argument[1]),"--network=%s",target);
+    strcpy(item->icon,"printer"); snprintf(item->type,sizeof(item->type),"%s",_("Network printer")); item->rank=1;
+    int e=length<0 || (size_t)length>=sizeof(item->argument[1]) ? -ENAMETOOLONG : s->emit(s->out,item);
+    free(item); return e;
 }
 static int ns_network_list(void *ctx, const char *path, const struct fm_vfs *fs, fm_shell_emit emit, void *out)
 {

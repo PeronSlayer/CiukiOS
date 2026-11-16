@@ -5,9 +5,12 @@ static int search_glob(const char *p, const char *n)
     const char *star = NULL, *retry = NULL;
     if (!compare(p, "*.*")) return 1;
     while (*n) {
-        if (*p == '?' || (*p && fold((unsigned char)*p) == fold((unsigned char)*n))) { p++; n++; }
-        else if (*p == '*') { star = p++; retry = n; }
-        else if (star) { p = star + 1; n = ++retry; }
+        size_t pn=0,nn=0;
+        unsigned nc=ciuki_match_fold(ciuki_match_next(n,&nn));
+        unsigned pc=*p ? ciuki_match_fold(ciuki_match_next(p,&pn)) : 0;
+        if (*p=='?' || (pc && pc==nc)) { p+=pn; n+=nn; }
+        else if (*p=='*') { star=p++; retry=n; }
+        else if (star) { size_t step=0; ciuki_match_next(retry,&step); retry+=step; n=retry; p=star+1; }
         else return 0;
     }
     while (*p == '*') p++;
@@ -31,10 +34,9 @@ int fm_search_name(const char *pattern, const char *name)
         if (strchr(token, '*') || strchr(token, '?')) {
             if (search_glob(token, name)) return 1;
         } else {
-            for (const char *n = name; *n; n++) {
-                unsigned i = 0;
-                while (i < used && n[i] && fold((unsigned char)n[i]) == fold((unsigned char)token[i])) i++;
-                if (i == used) return 1;
+            for (size_t at=0; name[at];) {
+                if (ciuki_match_prefix(name+at,token,used)) return 1;
+                ciuki_match_next(name,&at);
             }
         }
     }
@@ -52,6 +54,10 @@ int fm_search_size(const char *text, uint64_t *out)
 }
 int fm_search_date(const char *text, int end, int64_t *out)
 {
+    char iso[11];
+    if (strlen(text)==10 && text[2]=='/' && text[5]=='/' && ciuki_intl_language()==CIUKI_LANG_IT) {
+        snprintf(iso,sizeof(iso),"%.4s-%.2s-%.2s",text+6,text+3,text); text=iso;
+    }
     if (strlen(text) != 10 || text[4] != '-' || text[7] != '-') return -EINVAL;
     for (unsigned i = 0; i < 10; i++) if (i != 4 && i != 7 && (text[i] < '0' || text[i] > '9')) return -EINVAL;
     unsigned y = (unsigned)(text[0]-'0')*1000 + (unsigned)(text[1]-'0')*100 + (unsigned)(text[2]-'0')*10 + (unsigned)(text[3]-'0');
@@ -68,7 +74,7 @@ struct search_walk {
     struct fm_model *m;
     const struct fm_search_query *q;
     struct { struct listing list; char path[FM_PATH]; unsigned next; struct fm_meta meta; } frames[FM_DEPTH];
-    unsigned depth, visited, path_capacity, prefix[256];
+    unsigned depth, visited, path_capacity, prefix[256], needle[256], needle_length;
     unsigned char buffer[4096];
     char full[FM_PATH];
 };
@@ -77,7 +83,7 @@ static void search_warning(struct search_walk *w, int error)
 static int search_content(struct search_walk *w)
 {
     const struct fm_vfs *fs = &w->m->fs;
-    unsigned length = (unsigned)strlen(w->q->containing), at = 0;
+    unsigned length=w->needle_length, at=0, value=0, remaining=0;
     int fd = fs->open(fs->ctx, w->full, 0);
     if (fd < 0) return fd;
     int result = 0;
@@ -88,9 +94,21 @@ static int search_content(struct search_walk *w)
         if (!n) break;
         if ((unsigned)n > sizeof(w->buffer)) { result = -EIO; break; }
         for (int i = 0; i < n; i++) {
-            unsigned c = fold(w->buffer[i]);
-            while (at && c != fold((unsigned char)w->q->containing[at])) at = w->prefix[at-1];
-            if (c == fold((unsigned char)w->q->containing[at])) at++;
+            unsigned c=w->buffer[i];
+            if (remaining && (c&0xc0)==0x80) {
+                value=(value<<6)|(c&63);
+                if (--remaining) continue;
+                c=value;
+            } else {
+                remaining=0;
+                if (c>=0xc2 && c<=0xf4) {
+                    remaining=c<0xe0 ? 1 : c<0xf0 ? 2 : 3;
+                    value=c&((1u<<(6-remaining))-1); continue;
+                }
+            }
+            c=ciuki_match_fold(c);
+            while (at && c!=w->needle[at]) at=w->prefix[at-1];
+            if (c==w->needle[at]) at++;
             if (at == length) { result = 1; break; }
         }
         if (result) break;
@@ -204,11 +222,12 @@ int fm_search(struct fm_model *m, const struct fm_search_query *query)
     if (!out || !w) { free(out); free(w); return -ENOMEM; }
     fm_init(out, &m->fs); out->show_hidden = m->show_hidden; out->hide_system = m->hide_system;
     out->query = *query; w->m = out; w->q = &out->query;
-    unsigned length = (unsigned)strlen(query->containing);
-    for (unsigned i = 1, at = 0; i < length; i++) {
-        while (at && fold((unsigned char)query->containing[i]) != fold((unsigned char)query->containing[at])) at = w->prefix[at-1];
-        if (fold((unsigned char)query->containing[i]) == fold((unsigned char)query->containing[at])) at++;
-        w->prefix[i] = at;
+    for (size_t at=0; query->containing[at];)
+        w->needle[w->needle_length++]=ciuki_match_fold(ciuki_match_next(query->containing,&at));
+    for (unsigned i=1,at=0;i<w->needle_length;i++) {
+        while (at && w->needle[i]!=w->needle[at]) at=w->prefix[at-1];
+        if (w->needle[i]==w->needle[at]) at++;
+        w->prefix[i]=at;
     }
     int r = fm_posix_path(out->path, query->look_in);
     if (!r && fm_is_recycle(out->path)) r = -EINVAL;

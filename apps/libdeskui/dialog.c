@@ -1595,7 +1595,7 @@ static void process(struct du_ui *u)
     unsigned me = d->serial;
     for (unsigned k = 0; k < n && d->kind && d->serial == me; k++) {
         struct du_event *e = &pending[k];
-        if (d->sheet && d->changed) FROM_DIALOG(u, DU_APP_CALL(u, d->changed(u, e, d->sheet_ctx)));
+        if (d->changed) FROM_DIALOG(u, DU_APP_CALL(u, d->changed(u, e, d->sheet_ctx)));
         if (d->serial != me) {
             /* fx-owned-dialogs-2: the application closed or stacked on this
              * dialog. Its remaining events never reach whatever dialog is

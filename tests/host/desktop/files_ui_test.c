@@ -265,8 +265,8 @@ static int load_floppy(unsigned d)
     media_state.removable_mask|=1u; media_state.generation[0]=5; return 0;
 }
 static struct ciuki_media_space space_reply;
-static int space_drive=-1;
-static int read_space(unsigned d, struct ciuki_media_space *sp) { space_drive=(int)d; *sp=space_reply; return 0; }
+static unsigned space_drives;
+static int read_space(unsigned d, struct ciuki_media_space *sp) { space_drives|=1u<<d; *sp=space_reply; return 0; }
 static void dialog_answer(int index)
 {
     int id=du_dialog_id(&ui); assert(id); du_dialog_close(&ui);
@@ -295,9 +295,11 @@ static void floppy_ui_tests(void)
     assert(!files_navigate(&app,FM_COMPUTER)); row=list_find("A:"); assert(row>=0);
     space_reply=(struct ciuki_media_space){.version=CIUKI_MEDIA_VERSION,.size=sizeof(space_reply),.drive=0,.flags=CIUKI_MEDIA_SPACE_COUNTING,
         .cluster_bytes=512,.total_clusters=2847,.free_clusters=2847};
+    struct du_event refresh={.type=DU_EV_ACTIVATE,.id=25};
+    files_event(&ui,&refresh,&app); files_test_wait(&app); row=list_find("A:");
     fm_select(&app.model,(unsigned)row,0); files_update(&app);
-    assert(space_drive==0 && strstr(du_get(&ui,108)->text,"Free Space: calculating..., Capacity: "));
-    space_reply.flags=0; space_reply.free_clusters=2000; files_update(&app);
+    assert((space_drives&1u) && strstr(du_get(&ui,108)->text,"Free Space: calculating..., Capacity: "));
+    space_reply.flags=0; space_reply.free_clusters=2000; files_event(&ui,&refresh,&app); files_test_wait(&app);
     assert(strstr(du_get(&ui,108)->text,"Free Space: ") && !strstr(du_get(&ui,108)->text,"calculating"));
     fprintf(stderr,"fx-17b status: %s\n",du_get(&ui,108)->text);
     /* Remove the diskette while browsing it: back to Computer, A: stays. */
@@ -1141,7 +1143,7 @@ int main(int argc, char **argv)
     assert(!files_setup(&app, &ui, &fake_vfs, "/"));
     assert(!strcmp(app.model.path, "/") && app.model.count == 4);
     /* The integrated navigation surface must be present in the pinned frames. */
-    assert(app.menus[0].count == 18 && ui.menu_count == 7);   /* fx-bc-fm1: Tools */
+    assert(app.menus[0].count == 14 && ui.menu_count == 7);   /* fx-bc-fm1: Tools */
     assert(!strcmp(app.menus[5].label, "&Tools") && !strcmp(app.menus[6].label, "&Help"));
     assert(!strcmp(app.menus[4].label, "F&avorites"));
     assert(!du_get(&ui, 103)->hidden && !du_get(&ui, 105)->hidden);
@@ -1171,6 +1173,8 @@ int main(int argc, char **argv)
     struct du_rect fbox = du_menu_box(&ui, app.file_items, app.menus[0].count, file.x, file.y + file.h);
     dump("menu-file");
     click(fbox.x + 40, fbox.y + 3 + 17 + 17 + 9 + 8);
+    assert(ui.cascades && ui.cascade[ui.cascades-1].items[0].id==12);
+    key(DU_KEY_DOWN); key(DU_KEY_ENTER);
     assert(checkpoint_count == 2 && app.rename_index >= 0 && fake_lookup("/system/New Folder") >= 0);
     dump("cp2-new-folder");
 

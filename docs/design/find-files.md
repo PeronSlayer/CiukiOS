@@ -12,19 +12,23 @@ specifications, and Date Modified/Advanced criteria. Microsoft's
 [Searching for One or More Files](https://learn.microsoft.com/en-us/windows/win32/fileio/searching-for-one-or-more-files)
 describes wildcard enumeration and returned size, attributes and times.
 
-Use the existing Files window, worker and file-action controller. F3 opens
-criteria for the current folder; desktop F3, Win+F and Start > Find > Files
-or Folders open Files with `find:`. This is an ordinary launch argument,
+Use the existing Files worker and file-action controller. F3 opens a dedicated
+Find window with the current folder preselected; desktop F3, Win+F and Start > Find > Files
+or Folders open Files with `find:` (`find:<path>` preserves a concrete initial location). This is an ordinary launch argument,
 requiring no syscall or protocol allocation. Keep Win+Ctrl+F separate.
 
-The criteria have three pages (Name & Location, Date, Advanced),
-with Find Now, Cancel and Next Page. Named accepts case-insensitive `*` and
+The Find window has three directly selectable tabs (Name & Location, Date,
+Advanced), Find Now and Stop Search. Criteria remain available above results;
+editing or switching a tab preserves the other tabs. Closing the window cancels
+its worker through the ordinary Files lifetime. Named accepts case-insensitive `*` and
 `?`, `*.*` also matches extensionless names, bare terms match name substrings,
 and space/semicolon-separated alternatives accept quoted names. Containing
-Text is a literal, case-insensitive byte search, including across read boundaries.
+Text is a literal UTF-8 search using the case pairs of the installed Latin
+layouts, including code points split across read boundaries. A wildcard `?`
+consumes one Unicode character.
 All criteria combine with AND. Look In accepts a folder, a drive or Computer;
 Include Subfolders defaults on. Date bounds are inclusive local calendar dates
-(YYYY-MM-DD). Size is at least/at most KiB (1024 bytes), with inclusive bounds.
+(ISO YYYY-MM-DD, also DD/MM/YYYY in the Italian UI). Size is at least/at most KiB (1024 bytes), with inclusive bounds.
 Type selects all items, folders, files or a filename extension pattern.
 
 Searches run on the existing cancellable browser worker. F3 while searching
@@ -41,9 +45,12 @@ Properties and Paste into a result folder reuse existing Files operations.
 Creation and background Paste require a concrete destination and are disabled
 in results. Open Containing Folder is an additional result action.
 
-The current text matcher folds ASCII case and searches bytes (including binary
-files); it does not decode Unicode text or apply locale-specific case mappings.
-Criteria use Next Page rather than expanding the toolkit's global dialog limit.
+The text matcher uses the shared Latin UTF-8 case pairs; it does not infer
+a file encoding or perform Unicode normalization. Binary contents remain
+searchable. The criteria form builder is shared by the retained controls and
+component fixtures. Its old Next Page dialog is no longer the native F3 route.
+The dedicated window reuses hidden Links/Web widget slots; the global widget
+limit and ordinary Files window allocation do not increase.
 
 ## G4/G6 merge integration
 

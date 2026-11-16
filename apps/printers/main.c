@@ -89,7 +89,7 @@ struct printers {
     unsigned handler_count,handler_next;
     uint32_t pending_serial;
     int requested,close_pending,requested_properties;
-    char requested_name[64];
+    char requested_name[64], add_target[CP_PATH]; int requested_add;
     char shortcut[FM_PATH];
     int (*dispatch)(struct printers *,const char *);
 };
@@ -324,6 +324,26 @@ static void wizard(struct printers *a,int show)
     a->network=0;wizard_kind(a);
     du_invalidate(&a->ui,(struct du_rect){0,0,660,430});
 }
+static int printer_add_argument(struct printers *a,const char *argument)
+{
+    if (!strcmp(argument,"--add")) { a->requested_add=1; return 1; }
+    if (strncmp(argument,"--network=",10)) return 0;
+    const char *target=argument+10; size_t n=strlen(target);
+    if (!n || n>=sizeof(a->add_target)) return -EINVAL;
+    for (size_t i=0;i<=n;i++) a->add_target[i]=target[i]=='/' ? '\\' : target[i];
+    if (!cp_port_network(a->add_target)) { a->add_target[0]=0; return -EINVAL; }
+    a->requested_add=1; return 1;
+}
+static void printer_add_requested(struct printers *a)
+{
+    if (!a->requested_add) return;
+    wizard(a,1);
+    if (*a->add_target) {
+        a->network=1; wizard_kind(a); du_set_text(du_get(&a->ui,PORT),a->add_target);
+        const char *name=strrchr(a->add_target,'\\');
+        du_set_text(du_get(&a->ui,NAME),name ? name+1 : a->add_target);
+    }
+}
 static void printer_properties(struct printers *a)
 {
     if(a->wizard || a->handlers || !a->printers || a->selected>=CP_PRINTERS || !a->config.printers[a->selected].present)return;
@@ -524,6 +544,9 @@ int main(int argc,char **argv)
     struct printers *a=calloc(1,sizeof(*a));if(!a)return 1;
     int channel=3;
     for(int i=1;i<argc;i++){
+        int add=printer_add_argument(a,argv[i]);
+        if (add<0) { drop_free(a); free(a); return 2; }
+        if (add) continue;
         if(!strncmp(argv[i],"--channel-fd=",13)){char *end;long n=strtol(argv[i]+13,&end,10);if(*end || n<3 || n>=128){free(a);return 2;}channel=(int)n;}
         else if(!strcmp(argv[i],"--test=printers"))continue;
         else if(!strcmp(argv[i],"--properties"))a->requested_properties=1;
@@ -550,6 +573,6 @@ int main(int argc,char **argv)
     if(du_window_open(&a->window,&a->ui,channel,660,430,_("Printers"))){drop_free(a);free(a);return 1;}
     setup(a);a->window.message=message;a->window.close_request=close_request;a->window.query_end_session=query_end_session;a->window.user=a;
     du_window_accept_files(&a->window,1);
-    wizard(a,0);du_timer_start(&a->ui,1,1000000000ull,1);schedule(a,a->drop_count?PRINT_DROP:0);
+    wizard(a,0); printer_add_requested(a); du_timer_start(&a->ui,1,1000000000ull,1);schedule(a,a->drop_count?PRINT_DROP:0);
     int r=du_run(&a->window,idle,a);du_job_finish(&a->work);drop_free(a);cp_ui_destroy(&a->property);du_window_destroy(&a->window);free(a);return r<0;
 }
