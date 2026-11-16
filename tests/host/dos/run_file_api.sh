@@ -17,10 +17,16 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     src/kernel/vm/dos_unified_ifs.c tests/host/dos_file_api_test.c \
     -o build/host/dos/dos_file_api_test
 ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
-    build/host/dos/dos_file_api_test
+    build/host/dos/dos_file_api_test "$@"
 
 }
-host_run_group file-api group_file_api
+host_run_group file-api group_file_api "$@"
+if [[ ${1:-} == --devices ]]; then host_summary dos-device-paths; exit; fi
+group_device_paths() {
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+    build/host/dos/dos_file_api_test --devices
+}
+host_run_group device-paths group_device_paths
 group_continuation() {
 ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
     build/host/dos/dos_file_api_test --continuation
