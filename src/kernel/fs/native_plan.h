@@ -43,6 +43,13 @@ int nl_plan_target(const struct nl_plan *,const char *path,char out[NL_PLAN_PATH
 /* The first operation the current tree still needs; NL_PLAN_DONE when it is
  * the complete layout-1 tree. Never changes the volume. */
 int nl_plan_next(const struct nl_plan *,struct nl_plan_op *);
+/* Volatile continuation of the same traversal. Advance only after the last
+ * returned operation succeeded. After recovery create a fresh cursor over
+ * the replayed tree; no cursor state is trusted across a boot. */
+struct nl_plan_cursor;
+struct nl_plan_cursor *nl_plan_cursor_new(void);
+void nl_plan_cursor_free(struct nl_plan_cursor *);
+int nl_plan_cursor_next(const struct nl_plan *,struct nl_plan_cursor *,struct nl_plan_op *);
 /* Dry run before the first move: adds to `views` (already holding the
  * built-in table and any staged rows) every row the migrated tree needs, and
  * reports the first blocker with its path. 0 with *blocker==NL_BLOCK_NONE

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "system_owner_test.c"
 #include "../../../src/kernel/fs/native_plan.h"
+#include "../../../src/kernel/fs/native_executor.h"
 #include <stdatomic.h>
 
 static struct nl_plan_account mappings[OWNER_PROFILES];
@@ -167,7 +168,7 @@ static void verify_records(bool inverse)
     prior_generation=s->generation;
     for(unsigned i=0;i<mapping_count;i++) saved_generations[i]=s->profiles[i].binding.generation;
 }
-static void service_restart(bool native,bool make_receipt)
+static void service_restart(bool native,bool make_receipt,bool executor)
 {
     struct acct_store tables=service_tables(); layout_fact=native;
     /* img53L: a layout-1 volume carries its sealed baseline marker in the
@@ -183,7 +184,14 @@ static void service_restart(bool native,bool make_receipt)
     CHECK(!acct_server_init(&service_server,&tables,0)); service_server.tree=&service_tree;
     CHECK(acct_server_open(&service_server,0)==1 && service_server.service.available);
     struct acct_service *s=&service_server.service;
-    CHECK(s->db.records[3].uid==1002 && !strcmp(s->db.records[3].name,"Jos\xc3\xa9"));
+    if(executor) {
+        CHECK(s->db.count==5 && s->db.records[3].uid==1001 &&
+              !strcmp(s->db.records[3].name,"John Smith"));
+        CHECK(s->db.records[4].uid==1002 && !strcmp(s->db.records[4].name,"\xc3\x89lodie"));
+    } else {
+        CHECK(s->db.count==4 && s->db.records[3].uid==1002 &&
+              !strcmp(s->db.records[3].name,"Jos\xc3\xa9"));
+    }
     for(unsigned i=0;i<mapping_count;i++) {
         char root[64]={0}; struct acct_owner_binding b={0};
         if(saved_retired[i]) { CHECK(s->store.owner.binding(s->store.owner.ctx,volume_id,mappings[i].uid,root,&b)==-EACCES); continue; }
@@ -270,6 +278,96 @@ static void damaged_records(void)
     CHECK(!t_write(0,path,0,markers[slot],48)); CHECK(!vfs_flush_drive(&service_table,2));
     puts("PASS damaged records: selected snapshot hash and malformed commit marker fail closed without older-owner fallback or writes");
 }
+static void executor_migration(void)
+{
+    /* Real service publications: a space login and a Unicode login whose
+     * folder cannot be spelled. Neither is an executor stand-in. */
+    struct acct_store tables=service_tables();
+    CHECK(!acct_server_init(&service_server,&tables,0)); service_server.tree=&service_tree;
+    CHECK(acct_server_open(&service_server,0)==1);
+    struct acct_service *s=&service_server.service; struct acct_db *next=malloc(sizeof(*next)); CHECK(next);
+    *next=s->db; next->generation=s->store.high_generation+1;
+    memset(next->records[3].name,0,32); strcpy(next->records[3].name,"John Smith");
+    CHECK(!acct_store_local_commit(&s->store,&s->db,next)); s->db=*next;
+    uint64_t live_accounts=0,live_owners=0;
+    CHECK(!owner_system_generations(&live_accounts,&live_owners) && live_accounts==s->db.generation &&
+          live_accounts>volume_vfs->policy[2]->owners->committed_accounts_high);
+    next->generation=s->store.high_generation+1; next->count=5; next->next_uid=1003;
+    next->records[4]=(struct acct_record){.uid=1002,.groups=ACCT_STANDARD}; strcpy(next->records[4].name,"\xc3\x89lodie");
+    CHECK(!acct_store_commit(&s->store,&s->db,next,NULL,0)); s->db=*next; free(next);
+    acct_server_close(&service_server);
+    /* Model an installed historical named root through a trusted fixture
+     * publication, with the same directory identity/key/locator. Other roots
+     * remain u<uid>, covering both old shapes in the same real migration. */
+    struct owner_store *store=volume_vfs->policy[2]->owners;
+    struct owner_record *named=&store->profiles[3];
+    static const char historical[]="/Windows/Profiles/John Smith-000003e9";
+    struct fat_entry entry;
+    CHECK(!fat_lookup(system_volume,system_volume->root,"Windows",&entry));
+    CHECK(!fat_lookup(system_volume,entry.first,"Profiles",&entry)); uint32_t parent=entry.first;
+    CHECK(!fat_lookup(system_volume,parent,"u000003e9",&entry));
+    int renamed=fat_rename_replace(system_volume,&entry,NULL,parent,"John Smith-000003e9",false);
+    if(renamed) printf("historical fixture rename=%d readonly=%u reasons=%u\n",renamed,system_volume->readonly,system_volume->ro_reasons);
+    CHECK(!renamed && !fat_commit(system_volume));
+    memset(named->binding.path,0,64); strcpy(named->binding.path,historical); CHECK(!owner_persist(store));
+    static const char historical_unicode[]="/Windows/Profiles/\xc3\x89lodie-000003ea";
+    named=&store->profiles[4];
+    CHECK(!fat_lookup(system_volume,parent,"u000003ea",&entry));
+    CHECK(!fat_rename_replace(system_volume,&entry,NULL,parent,"\xc3\x89lodie-000003ea",false) && !fat_commit(system_volume));
+    memset(named->binding.path,0,64); strcpy(named->binding.path,historical_unicode); CHECK(!owner_persist(store));
+    CHECK(!t_write(0,"/Windows/Profiles/\xc3\x89lodie-000003ea/Documents/note.txt",0,"unicode owner",13));
+    CHECK(!owner_system_generations(&live_accounts,&live_owners));
+    record_evidence(); owner_system_detach();
+    uint64_t accounts_generation=0,owners_generation=0;
+    CHECK(!native_layout_generations(&service_table,&accounts_generation,&owners_generation));
+    CHECK(accounts_generation==live_accounts && owners_generation==live_owners && owners_generation==prior_generation);
+    CHECK(!native_layout_accounts(&service_table,mappings,OWNER_PROFILES,&mapping_count) && mapping_count==5);
+    CHECK(!strcmp(mappings[3].old_root,historical) && !strcmp(mappings[3].new_root,"/CiukiOS/Users/John Smith"));
+    CHECK(!strcmp(mappings[4].old_root,historical_unicode) && !strcmp(mappings[4].new_root,"/CiukiOS/Users/u000003ea"));
+    /* The fallback is a real allocation, not an unconditional success. */
+    parents("/CiukiOS/Users/u000003ea"); unsigned writes=sys_disk->writes;
+    struct nl_plan_account collision[OWNER_PROFILES]; unsigned count=0;
+    CHECK(native_layout_accounts(&service_table,collision,OWNER_PROFILES,&count)==-EEXIST && !count && sys_disk->writes==writes);
+    CHECK(!t_rmdir(0,"/CiukiOS/Users/u000003ea"));
+    CHECK(!t_write(0,"/System/Security/accounts.local.new",0,"pending",7)); writes=sys_disk->writes;
+    uint64_t pending_accounts=1,pending_owners=1;
+    CHECK(native_layout_generations(&service_table,&pending_accounts,&pending_owners)==-EBUSY &&
+          !pending_accounts && !pending_owners && sys_disk->writes==writes);
+    CHECK(!t_remove(0,"/System/Security/accounts.local.new"));
+    for(unsigned i=3;i<5;i++) {
+        const char *login=i==3?"John Smith":"\xc3\x89lodie"; char root[64];
+        CHECK(!acct_profile_root(1,mappings[i].uid,login,NULL,root) && !strcmp(root,mappings[i].new_root));
+    }
+    struct nl_exec_request request={.action=NL_EXEC_MIGRATE,.generations=true,.volume=volume_id,
+        .accounts=accounts_generation,.owners=owners_generation};
+    parents("/System/Update");
+    /* Both stale generations are refused by the actual boot executor before
+     * any source disappears, including a valid CRC and the right volume. */
+    for(unsigned stale=0;stale<2;stale++) {
+        struct nl_exec_request bad=request; if(stale) bad.owners++; else bad.accounts++;
+        CHECK(!nl_exec_request_write(&service_table,2,&bad)); unsigned result=0; bool user=false;
+        CHECK(!nl_exec_boot(volume_vfs,2,volume_id,&result,&user) && result==NL_EXEC_REFUSED && !user);
+        CHECK(exists_at(historical) && !exists_at(mappings[3].new_root));
+    }
+    CHECK(!t_remove(0,NL_EXEC_BAD)); CHECK(!nl_exec_request_write(&service_table,2,&request));
+    unsigned result=0,admitted=0; bool user=false;
+    CHECK(!nl_exec_boot(volume_vfs,2,volume_id,&result,&user) && result==NL_EXEC_MIGRATED && !user);
+    CHECK(!nl_exec_admission(volume_vfs,2,&admitted) && admitted==1);
+    verify_records(false); service_restart(true,true,true); unbind_layout();
+    /* Service restart publishes a newer ACCOUNT generation during the trial.
+     * An idle boot must still admit the complete native tree. */
+    CHECK(!nl_exec_boot(volume_vfs,2,volume_id,&result,&user) && result==NL_EXEC_IDLE);
+    CHECK(!nl_exec_admission(volume_vfs,2,&admitted) && admitted==1);
+    CHECK(!native_layout_generations(&service_table,&accounts_generation,&owners_generation));
+    CHECK(accounts_generation>request.accounts && owners_generation>=request.owners);
+    request.action=NL_EXEC_ROLLBACK; CHECK(!nl_exec_request_write(&service_table,2,&request));
+    CHECK(!nl_exec_boot(volume_vfs,2,volume_id,&result,&user) && result==NL_EXEC_ROLLED_BACK && user);
+    verify_records(true); service_restart(false,false,true); unbind_layout();
+    char data[16]={0}; size_t bytes=0;
+    CHECK(!t_read(0,"/Windows/Profiles/\xc3\x89lodie-000003ea/Documents/note.txt",0,data,sizeof(data),&bytes) && bytes==13 && !memcmp(data,"unicode owner",13));
+    CHECK(exists_at(historical));
+    puts("PASS executor ACCOUNT/OWNER migration: numeric and named old roots, spaces, Unicode fallback, stale generations, service restart and inverse");
+}
 static int (*create_device_write)(struct blkdev *,uint64_t,uint32_t,const void *);
 static atomic_uint create_writer_checks;
 static atomic_int create_writer_error;
@@ -345,13 +443,16 @@ static void create_native(void)
 int __wrap_main(int argc,char **argv);
 int __wrap_main(int argc,char **argv)
 {
-    setvbuf(stdout,0,_IONBF,0); CHECK(argc==2 || (argc==3 && !strcmp(argv[2],"create")));
+    setvbuf(stdout,0,_IONBF,0); CHECK(argc==2 || (argc==3 &&
+        (!strcmp(argv[2],"--executor") || !strcmp(argv[2],"create"))));
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram); controller.state=T_RUNNING; g_current=&controller; proc_init();
     struct process *account; account_thread=role_fixture(CIUKI_SECURITY_ROLE_ACCOUNT,&account); account->actions[SIGCHLD].handler=SIG_IGN;
-    layout_mount(argv[1]); test_first_boot(); choose_roots(); retained_and_device();
+    layout_mount(argv[1]); test_first_boot();
+    if(argc==3 && !strcmp(argv[2],"--executor")) { executor_migration(); goto finished; }
+    choose_roots(); retained_and_device();
     parents("/CiukiOS/System"); parents("/CiukiOS/Users");
     move_roots(false);
-    if(argc==3) { create_native(); goto cleanup; }
+    if(argc==3) { create_native(); goto finished; }
     /* A malformed/stale plan refuses the entire batch without writes. */
     unsigned writes=sys_disk->writes; struct nl_plan_account bad[OWNER_PROFILES]; memcpy(bad,mappings,sizeof(bad));
     bad[mapping_count-1].uid++; CHECK(native_layout_rebind(&service_table,bad,mapping_count,false)==-EIO && sys_disk->writes==writes);
@@ -367,7 +468,7 @@ int __wrap_main(int argc,char **argv)
     CHECK(!t_write(0,"/CiukiOS/System/Security/accounts.local.new",0,"pending",7)); writes=sys_disk->writes;
     CHECK(native_layout_rebind(&service_table,mappings,mapping_count,false)==-EBUSY && sys_disk->writes==writes);
     CHECK(!t_remove(0,"/CiukiOS/System/Security/accounts.local.new")); CHECK(!vfs_flush_drive(&service_table,2));
-    cut_matrix(false); verify_records(false); service_restart(true,true); unbind_layout();
+    cut_matrix(false); verify_records(false); service_restart(true,true,false); unbind_layout();
     writes=sys_disk->writes; CHECK(!native_layout_rebind(&service_table,mappings,mapping_count,false) && sys_disk->writes==writes);
     CHECK(!t_rename(0,mappings[4].new_root,"/CiukiOS/Users/retained-test")); CHECK(!t_mkdir(0,mappings[4].new_root)); writes=sys_disk->writes;
     CHECK(native_layout_rebind(&service_table,mappings,mapping_count,false)==-EIO && sys_disk->writes==writes);
@@ -376,10 +477,10 @@ int __wrap_main(int argc,char **argv)
     /* Current trial bytes survive the inverse; no stale ACCOUNT snapshot. */
     CHECK(!t_write(0,"/CiukiOS/Users/CiukiUser/Documents/trial.dat",0,"trial-save",10));
     CHECK(!vfs_flush_drive(&service_table,2)); move_roots(true);
-    cut_matrix(true); verify_records(true); service_restart(false,false); unbind_layout();
+    cut_matrix(true); verify_records(true); service_restart(false,false,false); unbind_layout();
     writes=sys_disk->writes; CHECK(!native_layout_rebind(&service_table,mappings,mapping_count,true) && sys_disk->writes==writes);
     char save[16]={0}; size_t n=0; CHECK(!t_read(0,"/Windows/Profiles/u000003e8/Documents/trial.dat",0,save,sizeof(save),&n) && n==10 && !memcmp(save,"trial-save",10));
-cleanup:
+finished:
     CHECK(!vfs_flush_drive(&service_table,2)); unmount_image();
     g_current=&controller; stop_collect(account);
     for(unsigned i=0;i<CIUKI_OPEN_MAX;i++) if(proc_supervisor()->fds[i].object) CHECK(!desktop_close(proc_supervisor(),(int32_t)i));

@@ -3,8 +3,8 @@
  * fx-layout-exec.md). Every relocation is one journalled intent (nl_arm,
  * nl_replay); directories are created with ordinary FAT operations; an
  * emptied source directory is parked, not deleted, so the inverse returns
- * the same object. The plan is asked again from the current tree after every
- * step, so a run cut anywhere continues by asking again.
+ * the same object. A volatile indexed traversal advances after each durable
+ * step; a cut rebuilds it from the current tree after journal replay.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/abi.h>
 #include "fat.h"
@@ -46,7 +46,30 @@ struct exec {
     char where[NL_PLAN_PATH], scratch[NL_PLAN_PATH];
     char grow[244]; /* a full-length placeholder name: 20 long-name slots and one short */
     uint8_t *intent, *file; /* 64 KiB each */
+    struct tree_index *index;
+    struct nl_plan_cursor *cursor;
+    bool forward_complete;
+    const char *phase;
+    unsigned progress;
+    int generations_error;
 };
+
+static void progress(struct exec *x,const char *phase,unsigned done,unsigned total)
+{
+    unsigned percent=total ? (unsigned)((uint64_t)done*100/total) : 0;
+    if(percent>100) percent=100;
+    bool changed=!x->phase || strncmp(x->phase,phase,32);
+    if(changed) { x->phase=phase; x->progress=0; }
+    else if(percent/5<=x->progress/5) return;
+#ifndef FS_HOST
+    /* Migration must be visible even when ordinary boot logs are quiet. */
+    if(changed) console_wake();
+#endif
+    unsigned first=changed ? 0 : (x->progress/5+1)*5;
+    for(unsigned p=first;p<=percent;p+=5)
+        exec_log("[layout] %s: items %u/%u (%u%%) - milestone %u%% - Do not switch off.",phase,done,total,percent,p);
+    x->progress=percent;
+}
 
 /* ---- records ----------------------------------------------------------- */
 static uint32_t crc(const uint8_t *p,size_t n)
@@ -222,14 +245,17 @@ static int compare(const char *a,const char *b)
 {
     for(;;a++,b++) { unsigned p=fold((unsigned char)*a),q=fold((unsigned char)*b); if(p!=q) return p<q ? -1 : 1; if(!p) return 0; }
 }
+#include "native_executor_index.inc"
 static int tree_kind(void *ctx,const char *path)
 {
-    struct exec *x=ctx; struct fat_entry *e=fs_alloc(sizeof(*e)); if(!e) return -FS_ENOMEM;
+    struct exec *x=ctx; if(x->index) return index_kind(ctx,path);
+    struct fat_entry *e=fs_alloc(sizeof(*e)); if(!e) return -FS_ENOMEM;
     int k=present(x->v,path,e); fs_free(e); return k;
 }
 static int tree_next(void *ctx,const char *directory,const char *after,char name[FS_NAME_BYTES],bool *is_dir)
 {
-    struct exec *x=ctx; struct fat_entry *e=fs_alloc(sizeof(*e)); char *best=fs_alloc(FS_NAME_BYTES);
+    struct exec *x=ctx; if(x->index) return index_next(ctx,directory,after,name,is_dir);
+    struct fat_entry *e=fs_alloc(sizeof(*e)); char *best=fs_alloc(FS_NAME_BYTES);
     int r=e && best ? walk(x->v,directory,e) : -FS_ENOMEM; bool found=false,dir=false;
     if(!r && !(e->attr&FAT_ATTR_DIR)) r=-FS_ENOTDIR;
     uint32_t parent=r ? 0 : e->first,cursor=0;
@@ -413,21 +439,34 @@ static void hex32(char *out,uint32_t value)
 /* ---- forward ------------------------------------------------------------ */
 static int forward(struct exec *x)
 {
+    if(x->forward_complete) return 0;
     struct nl_plan_op *op=&x->op; unsigned steps=0;
+    int setup=index_open(x); if(setup) return setup;
+    if(!x->cursor) x->cursor=nl_plan_cursor_new();
+    if(!x->cursor) return -FS_ENOMEM;
+    progress(x,"Moving",fs_rd32(x->j.checkpoint+100),x->run.moves);
     for(;;steps++) {
         int e=fence(x,false);
-        if(!e) e=nl_plan_next(&x->plan,op);
+        if(!e) e=nl_plan_cursor_next(&x->plan,x->cursor,op);
         if(e) return e;
-        if(op->kind==NL_PLAN_DONE) { exec_log("[layout] migration: %u operations in this run, tree complete",steps); return 0; }
-        if(op->kind==NL_PLAN_MKDIR) e=make_directories(x,op->source);
+        if(op->kind==NL_PLAN_DONE) { x->forward_complete=true; exec_log("[layout] migration: %u operations in this run, tree complete",steps); return 0; }
+        if(op->kind==NL_PLAN_MKDIR) {
+            e=make_directories(x,op->source);
+            if(!e) e=index_changed(x,NULL,op->source);
+        }
         else if(op->kind==NL_PLAN_RMDIR) {
             /* Parked, not deleted: the inverse returns the same directory
              * object (its first cluster is the OWNER proof of a profile). */
             static const char base[]=NL_EXEC_PARK "/D";
             memcpy(x->scratch,base,sizeof(base)-1); hex32(x->scratch+sizeof(base)-1,(uint32_t)(nl_get64(x->j.checkpoint+88)+1));
             e=relocate(x,op->source,x->scratch,0);
-        } else e=relocate(x,op->source,op->target,0);
+            if(!e) e=index_changed(x,op->source,x->scratch);
+        } else {
+            e=relocate(x,op->source,op->target,0);
+            if(!e) e=index_changed(x,op->source,op->target);
+        }
         if(e) { memcpy(x->where,op->source,strlen(op->source)+1); return e; }
+        progress(x,"Moving",fs_rd32(x->j.checkpoint+100),x->run.moves);
         if(!(steps&15)) fs_service();
     }
 }
@@ -441,6 +480,7 @@ static int marker_digest(struct exec *x,const char *path,uint8_t digest[32])
 static int commit(struct exec *x)
 {
     struct fat_volume *v=x->v; uint8_t digest[32];
+    progress(x,"Committing",0,1);
     int e=fence(x,false);
     if(!e && x->run.account_count && !x->rebound) return WANT_REBIND;
     if(!e && present(v,NL_EXEC_STAGED,&x->c)==1) {
@@ -460,7 +500,7 @@ static int commit(struct exec *x)
     if(!e) e=publish(x,1);
     if(!e) e=fence(x,false);
     if(!e) e=remove_file(x,NL_EXEC_REQUEST);
-    if(!e) { x->result=NL_EXEC_MIGRATED; exec_log("[layout] migration committed: layout=1 relocations=%u (trial; the journal keeps the inverse)",fs_rd32(x->j.checkpoint+100)); }
+    if(!e) { progress(x,"Committing",1,1); x->result=NL_EXEC_MIGRATED; exec_log("[layout] migration committed: layout=1 relocations=%u (trial; the journal keeps the inverse)",fs_rd32(x->j.checkpoint+100)); }
     return e;
 }
 
@@ -477,12 +517,17 @@ static int leftovers(struct exec *x,const char *directory,unsigned depth)
     if(depth>48) return 0;
     struct frame { char path[NL_PLAN_PATH],home[NL_PLAN_PATH],name[FS_NAME_BYTES]; } *f=fs_page_alloc();
     if(!f) return -FS_ENOMEM;
-    int e=0; f->name[0]=0;
-    for(;;) {
-        bool is_dir=false;
+    struct fat_entry *entry=fs_alloc(sizeof(*entry));
+    int e=entry?walk(x->v,directory,entry):-FS_ENOMEM;
+    uint32_t parent=e?0:entry->first,cursor=0;
+    while(!e) {
         e=fence(x,false); if(e) break;
-        int r=tree_next(x,directory,f->name[0] ? f->name : (const char *)0,f->name,&is_dir);
-        if(r<=0) { e=r; break; }
+        e=fat_next(x->v,parent,&cursor,entry);
+        if(e==-FS_ENOENT) { e=0; break; }
+        if(e) break;
+        if((entry->attr&FAT_ATTR_VOLUME) || !compare(entry->name,".") || !compare(entry->name,"..")) continue;
+        bool is_dir=(entry->attr&FAT_ATTR_DIR)!=0;
+        memcpy(f->name,entry->name,strlen(entry->name)+1);
         size_t n=strlen(directory),k=strlen(f->name);
         if(n+k+2>NL_PLAN_PATH) continue;
         memcpy(f->path,directory,n); f->path[n]='/'; memcpy(f->path+n+1,f->name,k+1);
@@ -505,10 +550,12 @@ static int leftovers(struct exec *x,const char *directory,unsigned depth)
             if(empty==1) { e=walk(x->v,f->path,&x->c); if(!e) e=fat_remove(x->v,&x->c,true); if(!e) e=fat_commit(x->v); if(e) break; }
         }
     }
+    if(entry) fs_free(entry);
     fs_page_free(f); return e;
 }
 static int inverse(struct exec *x)
 {
+    index_close(x);
     struct nl_journal *j=&x->j; unsigned count=fs_rd32(j->checkpoint+100);
     uint8_t *settled=fs_contig_alloc(NL_LOG_MAX),h[512]; if(!settled) return -FS_ENOMEM;
     char from[160],to[160]; int e=0;
@@ -520,6 +567,7 @@ static int inverse(struct exec *x)
         if(reference && reference<=count) settled[reference-1]=1;
     }
     for(unsigned i=count;!e && i-->0;) {
+        progress(x,"Rolling back",count-1-i,count);
         if(settled[i]) continue;
         e=j->io.read(j->io.ctx,NL_LOG0,(uint64_t)i*NL_INTENT_BYTES,h,512); if(e) break;
         memcpy(to,h+128,160); memcpy(from,h+288,160);
@@ -532,6 +580,7 @@ static int inverse(struct exec *x)
         if(!e) e=relocate(x,from,to,nl_get64(h+16));
         if(!(i&15)) fs_service();
     }
+    if(!e) progress(x,"Rolling back",count,count);
     fs_contig_free(settled,NL_LOG_MAX);
     if(!e && present(x->v,"/CiukiOS",&x->c)==2) {
         e=leftovers(x,"/CiukiOS",0);
@@ -613,8 +662,10 @@ static int stage_marker(struct exec *x,const struct nl_namespace *views,unsigned
 static int start(struct exec *x,const struct nl_exec_request *request)
 {
     struct fat_volume *v=x->v; struct run *r=&x->run; int e=0;
-    if(request->volume!=x->volume || (request->generations && x->generations_known &&
-        (request->accounts!=x->accounts_generation || request->owners!=x->owners_generation))) {
+    progress(x,"Planning",0,1);
+    if(x->generations_error) return x->generations_error;
+    if(request->volume!=x->volume || (x->generations_known && (!request->generations ||
+        (request->accounts!=x->accounts_generation || request->owners!=x->owners_generation)))) {
         /* The accounts changed after the request was sealed: the update
          * agent seals a new one in the running system. */
         e=write_bad(x,NL_EXEC_BLOCK_STALE,"/");
@@ -639,7 +690,10 @@ static int start(struct exec *x,const struct nl_exec_request *request)
     struct nl_namespace *views=fs_contig_alloc(sizeof(*views)); struct nl_plan_survey *survey=fs_contig_alloc(sizeof(*survey));
     e=views && survey ? 0 : -FS_ENOMEM; unsigned builtin=0; bool initialized=false;
     if(!e) { nl_namespace_init(views,1); initialized=true; e=nl_namespace_defaults(views); builtin=views->count; }
+    if(!e) e=index_open(x);
     if(!e) e=nl_plan_survey(&x->plan,views,survey);
+    index_close(x); /* staging creates journal/park names before execution */
+    if(!e) progress(x,"Planning",1,1);
     if(!e && !survey->blocker) {
         bool known=false; uint32_t free_clusters=fat_free_estimate(v,&known);
         uint64_t need=((uint64_t)(2u*survey->moves+16u)*2u+2u)*NL_INTENT_BYTES+4u*MARKER_MAX;
@@ -733,11 +787,19 @@ static int run(struct exec *x)
             if(!x->have_run) e=load_run(x);
             if(e==-FS_ENOENT) e=-FS_EUCLEAN;
             if(!e && x->run.volume!=x->volume) e=-ESTALE;
-            if(!e && x->run.generations && x->generations_known &&
-               (x->run.accounts_generation!=x->accounts_generation || x->run.owners_generation>x->owners_generation)) e=-ESTALE;
             if(e==-ESTALE) exec_log("[layout] migration journal belongs to another volume or account state; refused");
             if(!e) e=walk(v,NL_EXEC_JOURNAL,&x->c);
             if(!e) e=journal_open(x,x->c.first,false);
+            /* After TRIAL_NEW accounts can legitimately change. A retained
+             * inverse must use current OWNER records, never reject an idle
+             * native boot just because its account generation advanced. */
+            unsigned opened_state=fs_rd32(x->j.checkpoint+72);
+            if(!e && opened_state>=NL_PREPARED && opened_state<=NL_METADATA_READY) {
+                if(x->generations_error) e=x->generations_error;
+                else if(x->run.generations && x->generations_known &&
+                        (x->run.accounts_generation!=x->accounts_generation ||
+                         x->run.owners_generation>x->owners_generation)) e=-ESTALE;
+            }
             if(e) return e;
         }
         if(x->adapter.was_readonly) { unsigned layout; return nl_admission(&x->j,&layout) ? -FS_EROFS : 0; }
@@ -799,7 +861,7 @@ static struct exec *exec_new(struct vfs *vfs,unsigned drive,struct fat_volume *v
     return x;
 }
 static void exec_free(struct exec *x)
-{ nl_fat_unbind(&x->adapter); fs_contig_free(x->intent,NL_INTENT_BYTES); fs_contig_free(x->file,MARKER_MAX); fs_contig_free(x,sizeof(*x)); }
+{ index_close(x); nl_plan_cursor_free(x->cursor); nl_fat_unbind(&x->adapter); fs_contig_free(x->intent,NL_INTENT_BYTES); fs_contig_free(x->file,MARKER_MAX); fs_contig_free(x,sizeof(*x)); }
 static int locked_run(struct exec *x)
 {
     vfs_lock(x->vfs,0); vfs_reserve_locked(x->vfs,vfs_drive_mask(x->drive)); vfs_tag_locked(x->vfs,"layout");
@@ -828,7 +890,11 @@ int nl_exec_boot(struct vfs *vfs,unsigned drive,uint64_t volume,unsigned *result
     struct fat_volume *v=vfs->volumes[drive]; if(!v) return -FS_ENOENT;
     struct exec *x=exec_new(vfs,drive,v,volume); struct vfs_table *t=fs_contig_alloc(sizeof(*t));
     int e=x && t ? vfs_table_init(vfs,t,drive) : -FS_ENOMEM; bool table=!e;
-    if(!e && native_layout_generations && !native_layout_generations(t,&x->accounts_generation,&x->owners_generation)) x->generations_known=true;
+    if(!e && native_layout_generations) {
+        int g=native_layout_generations(t,&x->accounts_generation,&x->owners_generation);
+        if(!g) x->generations_known=true;
+        else if(g!=-ENOENT) x->generations_error=g;
+    }
     for(unsigned turn=0;!e && turn<8;turn++) {
         e=locked_run(x);
         if(e==WANT_ACCOUNTS) {

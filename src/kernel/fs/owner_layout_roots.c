@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "owner_internal.h"
 #include "native_plan.h"
+#include "native_executor.h"
 #include "native_layout_names.h"
-#include "vfs.h"
 #include "../../../apps/accounts/account_rules.h"
+#include "vfs.h"
 #pragma weak native_layout_views
 
 #define ACCOUNT_BYTES (96u+18u*256u)
@@ -239,6 +240,17 @@ static int candidate(struct layout_roots *w,const struct nl_plan_account *rows,u
     for(unsigned i=0;i<count;i++) if(nl_name_fold_equal(rows[i].new_root,path)) return 1;
     struct fat_entry entry; int e=physical_stat(w,path,&entry);
     return !e?1:e==-ENOENT || e==-FS_ENOTDIR?0:e;
+}
+int native_layout_generations(struct vfs_table *t,uint64_t *accounts,uint64_t *owners)
+{
+    if(!accounts || !owners) return -EINVAL;
+    *accounts=*owners=0;
+    struct layout_roots *w=oalloc(sizeof(*w)); if(!w) return -ENOMEM;
+    int e=roots_open(w,t,false);
+    if(e==-ENOENT) e=roots_open(w,t,true);
+    if(!e) e=account_set(w);
+    if(!e) { *accounts=ow64(w->account+16); *owners=w->store.generation; }
+    owner_close(&w->store); ofree(w,sizeof(*w)); return e;
 }
 int native_layout_accounts(struct vfs_table *t,struct nl_plan_account *rows,unsigned capacity,unsigned *count)
 {
