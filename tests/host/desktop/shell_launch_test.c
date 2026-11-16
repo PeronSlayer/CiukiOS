@@ -1,7 +1,10 @@
 /* Production shell launcher with an explicit descriptor/process boundary.
  * SPDX-License-Identifier: MIT */
+#define _GNU_SOURCE 1
 #define _DEFAULT_SOURCE 1
+#ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdint.h>
 static int fixture_history_get(uint32_t,const char *,const char *,char *,unsigned);
 static int fixture_history_set(uint32_t,const char *,const char *,const char *);
@@ -36,6 +39,7 @@ static int fixture_history_set(uint32_t,const char *,const char *,const char *);
 #include <time.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include "dos_alias_fixture.h"
 #include "program_icon_fixture.h"
 #include "../../../apps/control/internet_storage.h"
 static const char *findnet_options_path="/nonexistent/fx-findnet-internet.cfg";
@@ -141,6 +145,38 @@ static FILE *sequence_fopen(const char *path,const char *mode)
 #define fopen sequence_fopen
 #endif
 static int snapshot_read_error;
+static unsigned snapshot_failed_reads;
+struct snapshot_cookie { size_t at; int error; };
+static ssize_t snapshot_stream_read(void *ctx,char *out,size_t capacity)
+{
+    struct snapshot_cookie *cookie=ctx;
+    const char partial[]="theme=bad\n";
+    size_t n=sizeof(partial)-1-cookie->at;
+    if (!n) { snapshot_failed_reads++;errno=cookie->error;return -1; }
+    if (n>capacity) n=capacity;
+    memcpy(out,partial+cookie->at,n);cookie->at+=n;return (ssize_t)n;
+}
+static int snapshot_stream_close(void *ctx) { free(ctx);return 0; }
+#undef fopen
+static FILE *snapshot_fopen(const char *path,const char *mode)
+{
+    if (snapshot_read_error) {
+        struct snapshot_cookie *cookie=malloc(sizeof(*cookie));
+        assert(cookie);*cookie=(struct snapshot_cookie){.error=snapshot_read_error};
+        /* Positional hooks keep the fixture's close/write syscall macros
+         * from rewriting the libc structure's member names. */
+        cookie_io_functions_t hooks={snapshot_stream_read,NULL,NULL,snapshot_stream_close};
+        FILE *f=fopencookie(cookie,"r",hooks);
+        if (!f) free(cookie);
+        return f;
+    }
+#ifdef DESK_FOOTPRINT_TEST
+    return sequence_fopen(path,mode);
+#else
+    return fopen(path,mode);
+#endif
+}
+#define fopen snapshot_fopen
 static int snapshot_read(const char *path,char *text,size_t capacity,size_t *length)
 {
     if (snapshot_read_error) { memcpy(text,"theme=bad\n",10); *length=10; return snapshot_read_error; }
@@ -231,8 +267,8 @@ int desk_w32_flush(void)
 #undef CU_CALL
 #undef write
 #undef opendir
-#ifdef DESK_FOOTPRINT_TEST
 #undef fopen
+#ifdef DESK_FOOTPRINT_TEST
 #undef cfg_writer_start
 #undef desk_wall_worker_start
 #undef fm_native_vfs
@@ -1943,6 +1979,30 @@ static void test_history_bounds(void)
     puts("PASS Run history bounds: four attempts, deadline, later-save recovery, ordinary shutdown and Log Off drain without Force");
 }
 #ifndef DESK_FOOTPRINT_TEST
+static FILE *customize_stream;
+static int customize_stat(void *ctx,const char *path,struct fm_meta *meta)
+{
+    (void)ctx;
+    if (!strcmp(path,"/Games/quake3.exe")) { *meta=(struct fm_meta){.type=FM_FILE,.exec=1};return 0; }
+    struct stat st;if (stat(path,&st)) return -errno;
+    *meta=(struct fm_meta){.type=S_ISDIR(st.st_mode) ? FM_DIR : FM_FILE,.size=(uint64_t)st.st_size};
+    return 0;
+}
+static int customize_open(void *ctx,const char *path,int write_file)
+{
+    (void)ctx;assert(!write_file && !customize_stream);
+    customize_stream=fopen(path,"rb");return customize_stream ? 1 : -errno;
+}
+static int customize_read(void *ctx,int fd,void *out,unsigned cap)
+{
+    (void)ctx;assert(fd==1 && customize_stream);
+    size_t n=fread(out,1,cap,customize_stream);return ferror(customize_stream) ? -EIO : (int)n;
+}
+static int customize_close(void *ctx,int fd)
+{
+    (void)ctx;assert(fd==1 && customize_stream);
+    int error=fclose(customize_stream) ? -errno : 0;customize_stream=NULL;return error;
+}
 static void test_custom_launch_result(void)
 {
     extern int customize_launch_result;
@@ -1950,12 +2010,15 @@ static void test_custom_launch_result(void)
     char directory[]="/tmp/ciuki-custom-launch-XXXXXX";assert(mkdtemp(directory));
     char path[512];snprintf(path,sizeof(path),"%s/Game.lnk",directory);
     assert(!sh_shortcut_add(directory,"C:\\Games\\quake3.exe","Game","+set r_mode 3"));
+    static const struct fm_vfs fs={.stat_path=customize_stat,.open=customize_open,.read=customize_read,.close=customize_close};
+    shortcut_edit_fs=&fs;
     customize_launch_result=15;
-    assert(!custom_open_path(path) && !strcmp(customize_launched.target,"C:\\Games\\quake3.exe"));
+    assert(!custom_open_path(path) && !strcmp(customize_launched.target,"/Games/quake3.exe"));
     assert(!strcmp(customize_launched.arguments,"+set r_mode 3"));
     customize_launch_result=0;assert(!custom_open_path(path));
     customize_launch_result=-ENOENT;assert(custom_open_path(path)==-ENOENT);
     assert(custom_open_path("/no-such-shortcut.lnk")==-ENOENT);
+    assert(!customize_stream);shortcut_edit_fs=NULL;
     customize_launch_result=15;assert(!unlink(path));assert(!rmdir(directory));
     puts("PASS fx-accfix5 customize: positive PID and zero succeed, negative launch and shortcut errors survive");
 }
@@ -2251,8 +2314,10 @@ static void test_failed_settings_snapshot(void)
     const char original[]="theme=light\nwallpaper=/Documents/Normal.png\ndisplay_mode=324\naudit_unknown=keep\n";
     assert(!cfg_write_at(d.sh.profile.settings,d.sh.profile.temporary,original,sizeof(original)-1));
     settings_snapshot_loaded=settings_snapshot_error=0;
+    unsigned failed_reads=snapshot_failed_reads;
     snapshot_read_error=EIO; settings_load(&d);
     assert(settings_snapshot_error==EIO && !settings_snapshot_loaded);
+    assert(snapshot_failed_reads==failed_reads+1);
     settings_writer=(struct cfg_writer){0};
     assert(!cfg_writer_start(&settings_writer,d.sh.profile.settings,d.sh.profile.temporary)); settings_writer_started=1;
     d.sh.cfg.clock_24h=0; assert(settings_save(&d)==-1 && errno==EIO);
@@ -2519,6 +2584,7 @@ static void test_program_sidecar_icons(void)
 }
 int main(int argc,char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     ciuki_intl_set_language("en");
     if (argc==2 && !strcmp(argv[1],"--power-capacity")) { test_power_capacity(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--program-icons")) { test_program_sidecar_icons(); return 0; }

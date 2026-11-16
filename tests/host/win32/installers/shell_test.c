@@ -42,7 +42,7 @@ static void recent_sendto(void){
 static void folder_identifiers(void){
   /* The exact 9x NSIS route: current-user CSIDL, with/without CREATE,
    * PIDL -> ANSI path, and task-allocator ownership. */
-  const unsigned ids[]={0,2,8,9,16,23,25};
+  const unsigned ids[]={0,2,8,9,16,23,25,31};
   for(unsigned i=0;i<sizeof(ids)/sizeof(*ids);i++){
     char expected[260],actual[260];WCHAR wide[260];void *pidl=0;
     assert(SHGetSpecialFolderPathA(0,expected,(int)ids[i],0));
@@ -60,7 +60,7 @@ static void folder_identifiers(void){
     }
     shell_free(pidl);
   }
-  void *bad=(void *)1;assert(SHGetSpecialFolderLocation(0,31,&bad)<0 && !bad);
+  void *bad=(void *)1;assert(SHGetSpecialFolderLocation(0,255,&bad)<0 && !bad);
   assert(SHGetSpecialFolderLocation(0,16,0)<0);
   char path[260]="sentinel";assert(!SHGetPathFromIDListA(0,path) && !path[0]);
   puts("PASS NSIS 9x desktop/programs PIDL paths, ownership and malformed identifiers");
@@ -594,6 +594,10 @@ static void profile_folders(void){
   }
   host_profile("","");char path[260];assert(SHGetSpecialFolderPathA(0,path,5,0) && !strcmp(path,"C:\\Documents"));
   assert(!SHGetSpecialFolderPathA(0,path,40,0)); /* no profile: no CSIDL_PROFILE, as Windows 98 */
+  host_admin_member=0;
+  assert(SHGetFolderPathA(0,0x4000|40,K32_INVALID,0,path)==(HRESULT)0x80070005u && !path[0]);
+  host_admin_member=1;
+  assert(!SHGetFolderPathA(0,0x4000|40,K32_INVALID,0,path) && !strcmp(path,"C:\\Windows\\Profiles\\Default"));
   puts("PASS g32b Shell A/W/PIDL: Alice/Bob personal folders, CREATE, common folder and default profile; sec-user-05 profile/local application data");
 }
 int main(int argc,char **argv){
@@ -601,6 +605,6 @@ int main(int argc,char **argv){
   char path[260];const unsigned ids[]={2,5,7,11,16,20,22,23,24,25,26,35,36,37,38,43,46};
   for(unsigned i=0;i<sizeof(ids)/sizeof(*ids);i++)assert(SHGetSpecialFolderPathA(0,path,(int)ids[i],1));
   assert(!SHGetSpecialFolderPathA(0,path,3,0) && !path[0]);
-  assert(!SHGetSpecialFolderPathA(0,path,31,0) && !path[0]);
+  assert(SHGetSpecialFolderPathA(0,path,31,0) && !strcmp(path,"C:\\WINDOWS\\Favorites"));
   recent_sendto();folder_identifiers();links();automatic_link_persistence();operations();recycle();quota_and_info_failures();execute();expanded_commands();versions();profile_folders();host_finish();puts("PASS installer shell host adapter");return 0;
 }

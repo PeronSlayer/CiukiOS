@@ -22,6 +22,7 @@ void vfs_table_destroy(struct vfs_table *t) { (void)t; assert(settings_tables ==
 int vfs_open(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share share, uint8_t attr)
 {
     (void)t; (void)share; (void)attr; assert(flags == VFS_READ && !settings_fd);
+    if (!strcmp(path, "C:\\SYSTEM\\UPDATE\\NATIVE.LAY")) return -FS_ENOENT;
     if (!strcmp(path, "C:\\SYSTEM\\SETTINGS\\performance.cfg")) { if (!settings_perf) return -FS_ENOENT; settings_fd = 3; }
     else if (!strcmp(path, "C:\\SYSTEM\\HWPROF.CFG")) { if (!settings_hw || settings_legacy) return -FS_ENOENT; settings_fd = 4; }
     else if (!strcmp(path, "C:\\SYSTEM\\SETTINGS\\trial.cfg")) return -FS_ENOENT;   /* fx-ota ssh: no trial configuration here */

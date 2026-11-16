@@ -42,8 +42,9 @@ SHELL_SOURCES = [ROOT / "apps/desktop" / n for n in ("shell.c", "autoplay.c", "a
 # G16 (2026-10-24): the two dialogs frames show the toolkit Open dialog (New Folder, List/Details, Files of type).
 # F2-99: only the new software arrow/shadow footprint differs (integ-fix1 pixel comparison).
 # Fix C (2026-10-24): reviewed G16b/G28b dialogs in the G23 appearance tree; see build/codex/fixc-report.md.
-RUN_GOLDEN = "81d10ef0b66321059cee9d8a70531c3e6ebb857089aa7a08282c6fcb776e33d6"  # tray: language/power indicator rules
-SHUTDOWN_GOLDEN = "61c744a6d2b98f471ab6dcbcdffc470dbae54da52232209103060a6dc1b7e932"  # audit E: Shut Down CiukiOS radio dialog (no Stand by on the fixture); fx-dosmode: Restart in MS-DOS mode row
+# fx-suitefix2: both complete frames visually reviewed after the integrated UI lanes.
+RUN_GOLDEN = "18e113f014efc2f59007f290d558949aa0e54231fe8e218c70fbd3a4f974d90b"
+SHUTDOWN_GOLDEN = "e237a40c3728470cec7550d8d1f5144f823d9d0a67d53f0cae32c662875b2bd6"
 LOOK_GOLDENS = {
     "ciuki-blue-desktop.ppm": "04d5b3a1c8a26366400be21249dfd0a2b23d963d36a9a686c25df0ddf20789b6",
     "ciuki-blue-dialogs.ppm": "87b3c3bf8dd18a8627124b1a446bf9daeaa8aaeb745af6599e2e8ac19c9f89f9",
@@ -624,10 +625,23 @@ class DesktopTests(unittest.TestCase):
             broker_binary = folder / "broker-test"
             broker_sources = [ROOT / "apps/desktop" / n for n in
                               ("win32_native.c", "win32_launch.c", "win32_service.c", "win32_restart.c")]
+            # Only the boundary fixture uses glibc's fopencookie. Keep GNU
+            # feature macros out of production units with POSIX-only headers.
+            launcher_source = ROOT / "tests/host/desktop/shell_launch_test.c"
+            launcher_object = folder / "launcher.o"
+            broker_object = folder / "broker-launcher.o"
+            object_flags = [arg for arg in compile_command if not arg.startswith("-Wl,")]
+            for target, flags in ((launcher_object, []), (broker_object, ["-DDESK_BROWSER_BROKER_TEST"])):
+                subprocess.run([*object_flags, "-D_GNU_SOURCE", *flags,
+                                "-I", str(ROOT / "sdk/win32/include"),
+                                "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
+                                "-c", str(launcher_source), "-o", str(target)], check=True, env=env)
+            sources = [launcher_object if p == launcher_source else p for p in sources]
+            broker_inputs = [broker_object if p == launcher_object else p for p in sources]
             subprocess.run([*compile_command, "-DDESK_BROWSER_BROKER_TEST",
                             "-I", str(ROOT / "sdk/win32/include"),
                             "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
-                            *(str(p) for p in sources + broker_sources), "-pthread", "-o", str(broker_binary)],
+                            *(str(p) for p in broker_inputs + broker_sources), "-pthread", "-o", str(broker_binary)],
                            check=True, env=env)
             broker = subprocess.run([str(broker_binary), "--browser-reopen"],
                                     env=dict(env, CIUKI_DESK_DIAG="1"), capture_output=True, text=True)

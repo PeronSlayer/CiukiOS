@@ -174,7 +174,7 @@ int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
 }
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
-    assert(fd==123 && flags==1 && m->length==256);
+    assert(fd==123 && flags==(DONTWAIT|CIUKI_CHANNEL_REPLY) && m->length==256);
     struct w32r_packet p;memcpy(&p,m->data,256);assert(!p.error && p.total==sizeof(struct w32r_reply));
     return 256;
 }

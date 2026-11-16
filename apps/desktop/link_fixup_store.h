@@ -99,7 +99,7 @@ static inline int nl_fix_replace(const char *path,const void *bytes,size_t n)
         if(nl_fix_get32(b+12)!=n || memcmp(b+48,after,32) ||
            nl_fix_get32(b+8)!=length || memcmp(b+16,before,32)) { e=-ESTALE;goto done; }
     } else if(e==-ENOENT) {
-        memset(b,0,112);memcpy(b,"CNLFIX1\0",8);nl_fix_put32(b+8,(uint32_t)length);nl_fix_put32(b+12,(uint32_t)n);
+        memset(b,0,112);memcpy(b,"CNLFIX1\0",8);nl_fix_put32(b+8,(uint32_t)length);nl_fix_put32(b+12,(uint32_t)n); /* l10n-ignore: binary magic */
         memcpy(b+16,before,32);memcpy(b+48,after,32);memcpy(b+112,current,length);
         struct sha256_ctx ctx;sha256_init(&ctx);sha256_update(&ctx,b,80);sha256_update(&ctx,current,length);sha256_final(&ctx,b+80);
         char name[1024];e=nl_fix_backup_path(path,name);if(e) goto done;

@@ -7014,8 +7014,13 @@ static int logo_chord(struct desktop *d, int code)
     if (d->sh.levels) desk_menu_close(d);
     switch (code) {
     case 0x20: (void)desk_show_desktop(d); break;                                  /* D */
-    case 0x32: if (shift) { if (desk_arrange_undo_kind(d)==DESK_ARRANGE_MINIMIZE_ALL) (void)desk_arrange_undo(d); }
-               else (void)desk_minimize_all(d); break;   /* M */
+    case 0x32:                                                                    /* M */
+        if (shift) {
+            if (desk_arrange_undo_kind(d) == DESK_ARRANGE_MINIMIZE_ALL) (void)desk_arrange_undo(d);
+        } else {
+            (void)desk_minimize_all(d);
+        }
+        break;
     case 0x12: shell_explore(d, "Computer"); break; /* l10n-ignore */           /* E: Windows Explorer (two panes) on My Computer */
     case 0x21: desk_shell_find(d, ctrl); break;                                   /* F, Ctrl+F */
     case 0x13: desk_internal_open(d, DESK_INTERNAL_RUN); break;                   /* R */

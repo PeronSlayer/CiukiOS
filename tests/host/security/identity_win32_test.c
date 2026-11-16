@@ -117,7 +117,7 @@ HANDLE W32API CreateFileA(const char *p, DWORD access, DWORD share, SECURITY_ATT
     }
     handles++; return (HANDLE)(uintptr_t)(0x100 + nfiles);
 }
-BOOL W32API CloseHandle(HANDLE h) { (void)h; CHECK(handles); handles--; return 1; }
+BOOL W32API CloseHandle(HANDLE h) { CHECK(h && h != K32_INVALID); CHECK(handles); handles--; return 1; }
 /* The document-redirection merge uses wide filesystem boundaries. This
  * fixture has no documents.target contents; ordinary profile lookup applies. */
 BOOL W32API CreateDirectoryW(const WCHAR *w, SECURITY_ATTRIBUTES *sa)
@@ -532,6 +532,7 @@ int main(void)
     admin_member = 1; CHECK(IsUserAnAdmin());
     admin_member = 0; CHECK(!IsUserAnAdmin() && membership_calls == 4);
     puts("H11 shell folders: CSIDL_PROFILE/LOCAL_APPDATA and the XP per-user Programs/Desktop/StartUp/Start Menu from the profile, HKCU value wins, CSIDL_COMMON_* machine, no-profile layout, IsUserAnAdmin membership PASS");
+    CHECK(!handles);
     printf("H11 Win32 facades: checks=%u PASS\n", checks);
     fflush(stdout);
     return 0;

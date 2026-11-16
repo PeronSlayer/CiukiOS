@@ -220,11 +220,20 @@ class CatalogTests(unittest.TestCase):
     def test_only_complete_promotions_are_runnable_and_inputs_are_preserved(self):
         titles, _ = games.load()
         plans = games.installation_plans()
+        # fx-acc28 moved these installers to optical media. Their former
+        # D: routes cannot qualify the new E: inputs without lead calibration.
+        pending = {'shadowwarrior', 'wacky', 'duke2', 'raptor', 'hocus'}
+        self.assertEqual({ident for ident, plan in plans.items()
+                          if any(s['status'] != 'calibrated' for s in plan['steps'])}, pending)
         for title in titles:
             plan = plans[title['id']]
             case = games.installation_case(title, plan)
-            if title['id'] not in ('wolf3d', 'keen4', 'jazz', 'biomenace', 'descent', 'descent2', 'doom', 'hocus', 'heretic', 'duke2', 'blakestone', 'cosmo', 'raptor', 'hexen', 'terminal', 'duke3d', 'shadowwarrior', 'quake', 'wacky', 'rott'):
+            if title['id'] in pending:
                 self.assertTrue(case['pending']['blocking'])
+                self.assertNotIn('dos_install', case)
+                for phase in plan['steps']:
+                    self.assertEqual(phase['status'], 'needs-lead-calibration')
+                    self.assertNotIn('calibration', phase)
                 continue
             self.assertNotIn('pending', case)
             self.assertEqual(case['dos_install']['steps'], [
@@ -262,8 +271,12 @@ class CatalogTests(unittest.TestCase):
                              [{'sleep': 4}, {'keys': ['ret'], **held}, {'sleep': 6}, {'keys': ['up', 'ret'], **held}])
             play = steps['play']['actions']
             self.assertEqual(play[:3], [{'keys': ['up'], **held}, {'sleep': 3}, {'keys': ['ctrl'], **held}])
-            self.assertEqual([next(iter(a)) for a in play[3:]], ['mouse', 'mouse', 'sleep'])
-            self.assertEqual(play[-1], {'sleep': 30})
+            self.assertEqual(play[3:], [
+                {'mouse': {'dx': 40, 'dy': -12, 'button': 'left'}, 'pause': 1},
+                {'mouse': {'dx': -40, 'dy': 12}, 'pause': 1},
+                {'screendump': 'active-gameplay'},
+                *games.input_actions(title['idle']), {'sleep': 30}])
+            self.assertEqual(steps['quit']['actions'], games.input_actions(['y']))
             title['enter'] = [{'wait': 4}]
             save_title(root, title)
             with self.assertRaisesRegex(ValueError, '1..64 key chords'):
@@ -608,7 +621,7 @@ class CatalogTests(unittest.TestCase):
 
 
 class FrameTests(unittest.TestCase):
-    def test_raptor_draft_waits_for_registration_before_typing(self):
+    def test_promoted_raptor_waits_for_registration_before_typing(self):
         import dos_gameplay
         value = dos_gameplay.load_steps('raptor')
         with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
@@ -636,7 +649,8 @@ class FrameTests(unittest.TestCase):
             with patch.object(acceptance.time, 'sleep'):
                 session._perform(session.ctx['queue'].pop(0), qmp, now)
             self.assertEqual(qmp.pressed()[-1], 'a')
-            self.assertFalse(value['verified'])
+            # Lead promotion f8586efb5 retained these registration barriers.
+            self.assertTrue(value['verified'])
 
     def test_screen_barrier_holds_following_keys_through_slow_fades_and_fails_closed(self):
         spec = {'region': [10, 10, 20, 20], 'sha256': 'a' * 64, 'timeout': 10}

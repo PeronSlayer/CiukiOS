@@ -27,6 +27,14 @@ static unsigned mode;
 static char step_name[96];
 static unsigned frames_checked, visible_pixels_checked;
 
+static int oracle_window_visible(const struct desk_client *c)
+{
+    /* Show Desktop covers ordinary tool windows that Minimize All cannot
+     * minimize. Native and Win32 topmost windows stay above that layer. */
+    return c->window && !c->minimized &&
+        (!d.sh.desktop_raised || (c->v3_style & DESK_V3_TOPMOST) || (c->native_flags & DESK_NATIVE_TOPMOST));
+}
+
 static void visible_oracle(void)
 {
     /* 32 bpp only: the scanout holds the exact XRGB pixels. A pixel of a
@@ -37,7 +45,7 @@ static void visible_oracle(void)
     struct desk_box occluders[SH_OVERLAYS]; unsigned occluder_count=d.shell ? desk_shell_occluders(&d,occluders) : 0;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d.clients[i];
-        if (!c->window || c->minimized || c->collapsed || !c->pixels || c->internal) continue;
+        if (!oracle_window_visible(c) || c->collapsed || !c->pixels || c->internal) continue;
         struct desk_box b=desk_content(c);
         if (b.w!=(int)c->info.width || b.h!=(int)c->info.height || c->gfx_width) continue;
         for (int y=b.y;y<b.y+b.h;y++) for (int x=b.x;x<b.x+b.w;x++) {
@@ -49,7 +57,7 @@ static void visible_oracle(void)
                 if(desk_contains(q,x,y) && (x<q.x+3 || x>=q.x+q.w-3 || y<q.y+3 || y>=q.y+q.h-3)) continue;
             }
             int covered=0;
-            for (int j=0;j<DESK_CLIENTS && !covered;j++) if (j!=i && d.clients[j].window && !d.clients[j].minimized &&
+            for (int j=0;j<DESK_CLIENTS && !covered;j++) if (j!=i && oracle_window_visible(&d.clients[j]) &&
                 d.clients[j].order>c->order && desk_contains(desk_outer(&d.clients[j]),x,y)) covered=1;
             for (unsigned k=0;k<occluder_count && !covered;k++) {
                 struct desk_box q=occluders[k]; q.x-=8; q.y-=16; q.w+=16; q.h+=32;

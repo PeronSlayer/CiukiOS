@@ -26,6 +26,13 @@ char host_root[1024];
 unsigned host_cancel,host_full,host_refusals,host_spawned,host_closed;
 static DWORD error;
 unsigned host_info_failure;
+unsigned host_admin_member=1;
+BOOL W32API CheckTokenMembership(HANDLE token,const void *sid,BOOL *member)
+{
+  static const uint8_t administrators[16]={1,2,0,0,0,0,0,5,32,0,0,0,0x20,2,0,0};
+  assert(!token && sid && member && !memcmp(sid,administrators,sizeof(administrators)));
+  *member=!!host_admin_member;return 1;
+}
 static HANDLE info_handle;
 char host_last_exe[260],host_last_command[32768];
 char host_last_environment[4096];

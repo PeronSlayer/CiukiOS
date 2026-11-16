@@ -58,6 +58,8 @@ def build_footprint(folder, env, overrides=None, extra_flags=()):
         # setup in memory_footprint_test.h explicitly undefines hooks.
         trace = source.is_relative_to(ROOT / "apps") or source.is_relative_to(ROOT / "sdk/libreg") or source.name == "shell_launch_test.c"
         flags = ["-include", str(host / "footprint_alloc.h")] if trace else []
+        if source.name == "shell_launch_test.c":
+            flags += ["-D_GNU_SOURCE"]  # fopencookie partial-read failure boundary
         actual = (overrides or {}).get(source, source)
         subprocess.run([*common, *extra_flags, *flags, "-c", str(actual), "-o", str(target)], check=True, env=env)
         objects.append(str(target))
