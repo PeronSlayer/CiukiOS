@@ -284,6 +284,12 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(merged, "regional_locale=it_IT\nregional_date=yyyy-MM-dd\ntheme=Ciuki Blue\nkeyboard=it\nui_language=it\n")
         self.assertEqual(tool.merge("", tool.values_for("it", "keep")), "regional_locale=it_IT\nui_language=it\n")
         self.assertNotIn("ui_language", tool.merge(merged, tool.values_for("en", "keep")))
+        # English UI on an Italian machine must not force a UTC initial zone.
+        english_italy = tool.merge(merged, tool.values_for("en", "keep", "it_IT"))
+        self.assertIn("regional_locale=it_IT\n", english_italy)
+        self.assertNotIn("ui_language", english_italy)
+        self.assertIn("keyboard=it\n", english_italy)
+        self.assertEqual(tool.merge(english_italy, tool.values_for("en", "keep", "keep")), english_italy)
         SCRATCH.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="l10n-stage-", dir=SCRATCH) as temp:
             out = io.StringIO()
@@ -292,6 +298,10 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(tool.main(["--stage", temp, "--language", "it"]), 0)
             text = (Path(temp) / "System/Settings/desktop.cfg").read_text()
             self.assertEqual(text, "regional_locale=it_IT\nui_language=it\nkeyboard=it\n")
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(tool.main(["--stage", temp, "--language", "en", "--region", "it_IT", "--keyboard", "keep"]), 0)
+            text = (Path(temp) / "System/Settings/desktop.cfg").read_text()
+            self.assertEqual(text, "regional_locale=it_IT\nkeyboard=it\n")
             with self.assertRaises(SystemExit):
                 tool.write_image(ROOT / "build/f0/ciukios.img", {})
 

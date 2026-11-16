@@ -36,11 +36,14 @@ void klog(const char *fmt, ...)
 }
 
 static char store[512];
+static char fresh_settings[512];
 static size_t store_n;
 static unsigned store_writes;
 static int store_error;
+static int store_read_error;
 static int mem_read(char *t, size_t cap, size_t *n)
 {
+    if (store_read_error) return store_read_error;
     if (!store_n) return -ENOENT;
     CHECK(store_n <= cap); memcpy(t, store, store_n); *n = store_n; return 0;
 }
@@ -118,7 +121,8 @@ static void test_default_migration(void)
     CHECK(!fat_mount(&volumes[1], &cache, &disk[1].dev, 0, disk[1].dev.capacity, true));
     vfs_init(&media_observation.vfs);
     CHECK(!vfs_attach(&media_observation.vfs, 2, &volumes[1]));
-    machine_settings("keyboard=us\nregional_locale=it_IT\nui_language=en\n");
+    /* The actual file staged in a fresh image: English UI, Italian region. */
+    machine_settings(fresh_settings);
     CHECK(!timezone_store_default(id, sizeof(id)) && !strcmp(id, "Europe/Rome"));
     CHECK(timezone_store_default(id, 2) == -E2BIG);
     /* The real FAT store, as used at the first package-update boot. */
@@ -133,6 +137,20 @@ static void test_default_migration(void)
     CHECK(!strcmp(persisted_config.zone, "Europe/Rome") && persisted_config.rtc_local && persisted_config.rtc_bias_minutes == 60);
     timezone_reset(); file_clock_start(42, true);
     CHECK(now() == civil(2026, 11, 13, 20, 29, 58) && rtc_writes() == writes);
+    /* Control Panel's zone operation through the real FAT configuration
+     * store, including a restart and a return to the original zone. */
+    time_test_authority(true);
+    strcpy(q.zone, "Asia/Kolkata"); strcpy(q.rule, "IST-5:30");
+    CHECK(!op(CIUKI_TIME_SET_ZONE, &q) && q.offset_minutes == 330);
+    CHECK(q.utc_seconds == civil(2026, 11, 13, 20, 29, 58));
+    CHECK(q.local_seconds == civil(2026, 11, 14, 1, 59, 58) && rtc_get() == q.local_seconds);
+    timezone_reset(); file_clock_start(42, true);
+    CHECK(!op(CIUKI_TIME_GET, &q) && !strcmp(q.zone, "Asia/Kolkata"));
+    CHECK(q.utc_seconds == civil(2026, 11, 13, 20, 29, 58) && q.rtc_bias_minutes == 330);
+    q = (struct ciuki_time_zone){.flags = CIUKI_TIME_AUTO_DST};
+    strcpy(q.zone, "Europe/Rome"); strcpy(q.rule, ROME);
+    CHECK(!op(CIUKI_TIME_SET_ZONE, &q) && q.local_seconds == civil(2026, 11, 13, 21, 29, 58));
+    time_test_authority(false);
     timezone_set_store(mem_read, mem_write);
     static const int dates[][5] = {
         {1, 15, 12, 0, 60}, {7, 1, 12, 0, 120},
@@ -174,6 +192,11 @@ static void test_default_migration(void)
         strcpy(store, saved[i]); store_n = strlen(store); store_writes = 0;
         timezone_reset(); file_clock_start(42, true);
         CHECK(!store_writes && !strcmp(store, saved[i]));
+        if (i == sizeof(saved)/sizeof(saved[0]) - 1) {
+            int64_t utc = now(); unsigned writes = rtc_writes();
+            CHECK(timezone_discipline(-3600000) == -EAGAIN && now() == utc);
+            CHECK(!store_writes && rtc_writes() == writes);
+        }
     }
     /* Fresh read-only Setup media retains the fallback interpretation but
      * reports that its RTC convention is unset, unlike explicit RTC UTC. */
@@ -185,7 +208,17 @@ static void test_default_migration(void)
         CHECK(now() == wall && !store_writes && rtc_writes() == w && strstr(klog_text, "result=deferred"));
         CHECK(!op(CIUKI_TIME_GET, &q) && (q.flags & CIUKI_TIME_RTC_UNSET));
         CHECK(!(q.flags & CIUKI_TIME_RTC_LOCAL) && q.local_seconds == wall);
+        CHECK(timezone_discipline(-3600000) == -EAGAIN && now() == wall);
+        CHECK(!store_writes && rtc_writes() == w && !tz_busy);
+        transport_has_sample = true; transport_offset = -3600000; service_step();
+        CHECK(transport_state.result == CIUKI_SNTP_IO && transport_state.error == -EAGAIN);
+        CHECK(now() == wall && !store_writes && rtc_writes() == w);
     }
+    /* A read error cannot be mistaken for an explicit UTC-RTC setting. */
+    store_error = 0; store_read_error = -EIO; timezone_reset(); file_clock_start(42, true);
+    CHECK(timezone_discipline(-3600000) == -EAGAIN && now() == wall);
+    CHECK(!store_writes && rtc_writes() == w);
+    store_read_error = 0;
     store_error = 0; timezone_reset(); file_clock_start(42, true);
     CHECK(now() == wall - 3600 && store_writes == 1);
     CHECK(!op(CIUKI_TIME_GET, &q) && !(q.flags & CIUKI_TIME_RTC_UNSET));
@@ -209,6 +242,25 @@ static void test_default_migration(void)
     CHECK(!timezone_store_default(id, sizeof(id)) && !strcmp(id, "Etc/UTC"));
     store_n = 0; timezone_reset(); file_clock_start(42, true);
     CHECK(now() == wall && !op(CIUKI_TIME_GET, &q) && !strcmp(q.zone, "Etc/UTC"));
+    /* Reproduce the fresh-image failure before the region was seeded:
+     * SNTP correctly supplies UTC, but the UTC zone displays one hour less. */
+    rtc_set(civil(2026, 11, 16, 12, 45, 0));
+    store_n = 0; timezone_reset(); file_clock_start(42, true);
+    CHECK(!timezone_discipline(-3600000) && !op(CIUKI_TIME_GET, &q));
+    CHECK(q.local_seconds == civil(2026, 11, 16, 11, 45, 0));
+    /* With the staged region the same local RTC already seeds true UTC;
+     * a small network correction cannot remove the CET hour. */
+    machine_settings(fresh_settings);
+    rtc_set(civil(2026, 11, 16, 12, 45, 0));
+    store_n = 0; timezone_reset(); file_clock_start(42, true);
+    CHECK(now() == civil(2026, 11, 16, 11, 45, 0));
+    CHECK(!op(CIUKI_TIME_GET, &q) && q.local_seconds == civil(2026, 11, 16, 12, 45, 0));
+    transport_has_sample = true; transport_offset = 2000; service_step();
+    CHECK(transport_state.result == CIUKI_SNTP_STEP && !transport_state.error);
+    CHECK(!op(CIUKI_TIME_GET, &q) && q.local_seconds == civil(2026, 11, 16, 12, 45, 2));
+    CHECK(rtc_get() == q.local_seconds && q.rtc_bias_minutes == 60);
+    timezone_reset(); file_clock_start(42, true);
+    CHECK(!op(CIUKI_TIME_GET, &q) && q.local_seconds == civil(2026, 11, 16, 12, 45, 2));
     machine_settings("");
     CHECK(!vfs_detach(&media_observation.vfs, 2));
     vfs_destroy(&media_observation.vfs);
@@ -424,8 +476,47 @@ static void test_sntp_discipline(void)
     puts("PASS SNTP discipline: negative/positive 500ppm slew, millisecond steps, shared realtime deadlines, monotonic unchanged, local RTC and persistence failure");
 }
 
+static void test_sync_conventions(void)
+{
+    /* A real service sample across each DST boundary, in each RTC mode.
+     * Confirm the persisted bias by reseeding from the written RTC. */
+    const int64_t before[] = {civil(2026, 3, 29, 0, 59, 58), civil(2026, 10, 25, 0, 59, 58)};
+    const int bias[] = {60, 120}, after_bias[] = {120, 60};
+    for (int local = 0; local <= 1; local++) for (unsigned i = 0; i < 2; i++) {
+        boot(bias[i], before[i] + (local ? bias[i]*60 : 0), local);
+        uint64_t tick = g_ticks;
+        transport_has_sample = true; transport_offset = 4000; service_step();
+        CHECK(transport_state.result == CIUKI_SNTP_STEP && !transport_state.error);
+        CHECK(now() == before[i] + 4 && g_ticks == tick);
+        CHECK(rtc_get() == before[i] + 4 + (local ? after_bias[i]*60 : 0));
+        struct ciuki_time_zone q = {0};
+        unsigned writes = rtc_writes();
+        CHECK(!op(CIUKI_TIME_GET, &q) && q.offset_minutes == after_bias[i]);
+        CHECK(q.rtc_bias_minutes == (local ? after_bias[i] : 0) && rtc_writes() == writes);
+        timezone_reset(); file_clock_start(42, true);
+        CHECK(now() == before[i] + 4 && !op(CIUKI_TIME_GET, &q));
+        CHECK(q.local_seconds == before[i] + 4 + after_bias[i]*60 && rtc_writes() == writes);
+        CHECK(!!(q.flags & CIUKI_TIME_RTC_LOCAL) == local);
+        /* Control Panel's SET_ZONE operation applies immediately without
+         * moving UTC, and its half-hour offset survives the next boot. */
+        time_test_authority(true);
+        q = (struct ciuki_time_zone){0};
+        strcpy(q.zone, "Asia/Kolkata"); strcpy(q.rule, "IST-5:30");
+        CHECK(!op(CIUKI_TIME_SET_ZONE, &q) && q.utc_seconds == before[i] + 4);
+        CHECK(q.local_seconds == before[i] + 4 + 19800);
+        CHECK(rtc_get() == before[i] + 4 + (local ? 19800 : 0));
+        timezone_reset(); file_clock_start(42, true);
+        CHECK(!op(CIUKI_TIME_GET, &q) && !strcmp(q.zone, "Asia/Kolkata"));
+        CHECK(q.utc_seconds == before[i] + 4 && q.local_seconds == before[i] + 4 + 19800);
+        CHECK(q.rtc_bias_minutes == (local ? 330 : 0));
+        time_test_authority(false);
+    }
+    puts("PASS clocktz: SNTP across both DST changes, local/UTC RTC write and reboot, instant zone change and persistence");
+}
+
 static void test_fat(void)
 {
+    time_test_authority(true); /* Creating files at the volume root needs admin. */
     struct ciuki_time_zone q = {0};
     boot(120, civil(2026, 7, 1, 12, 0, 0), 1);
     int fd = file_open(client, "/summer.txt", O_CREAT | O_EXCL | O_RDWR, 0666); CHECK(fd >= 0);
@@ -472,7 +563,11 @@ static void test_fat(void)
 int CIUKI_LOCALTIME_HOST_MAIN(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
-    CHECK(argc == 3);
+    CHECK(argc == 4);
+    FILE *defaults = fopen(argv[3], "rb"); CHECK(defaults);
+    size_t defaults_n = fread(fresh_settings, 1, sizeof(fresh_settings) - 1, defaults);
+    CHECK(defaults_n && defaults_n < sizeof(fresh_settings) - 1 && !ferror(defaults));
+    CHECK(!fclose(defaults)); fresh_settings[defaults_n] = 0;
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
     controller.state = T_RUNNING; g_current = &controller; proc_init();
     CHECK(!fake_open(&disk[0], argv[1]) && !fake_open(&disk[1], argv[2]));
@@ -482,7 +577,7 @@ int CIUKI_LOCALTIME_HOST_MAIN(int argc, char **argv)
     client_thread = make_process(proc_supervisor(), &client); g_current = client_thread->task; g_current->state = T_RUNNING;
     client->cwd = space->root; px_retain(client->cwd); client->cwd_retain = px_retain; client->cwd_release = px_release;
     time_test_authority(false);
-    test_default_migration(); test_boot_and_dst(); test_set(); test_sntp_control(); test_sntp_discipline(); test_fat();
+    test_default_migration(); test_boot_and_dst(); test_set(); test_sntp_control(); test_sntp_discipline(); test_sync_conventions(); test_fat();
     all_closed(); stop_collect(client);
     for (unsigned i = 0; i < 2; i++) CHECK(!vfs_detach(&vfs, i + 2));
     vfs_destroy(&vfs); cache_destroy(&cache);

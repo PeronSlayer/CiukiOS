@@ -168,3 +168,62 @@ CiukiOS's own SMB server does not yet answer the RAP `NetRemoteTOD` call Windows
 The separate [Internet Time service](internet-time.md) now supplies optional
 SNTP synchronization, with UTC slew/step, the existing local-RTC transaction,
 and an administrator-controlled Internet Time tab. NET TIME remains available.
+
+## fx-clocktz: fresh images and network time
+
+The bare image previously supplied neither desktop.cfg nor clock.cfg. Its
+boot migration consequently chose Etc/UTC, even on the Italian trial machine.
+SNTP starts enabled when sntp.cfg is absent. Thus the first UTC network sample
+replaced a local-RTC calendar interpreted as UTC: 12:45 CET became 11:45 on
+the taskbar. This path explains the reported offset; the trial's disk settings
+and synchronization log were not supplied, so it is not a measured attribution
+for either reported image. The RTC decoder itself makes no zone adjustment.
+
+Research checked for this repair:
+
+* The local Windows 98 Resource Kit, chapter 3 `wrkc03_2.htm`, Regional
+  Settings, groups region, keyboard and time-zone selection; appendix D
+  `wrkappd_1.htm`, Time Zone, preserves the current zone when an unattended
+  answer omits it. Chapter 23 `wrkc23_2.htm`, Table 23.1, identifies Date/Time
+  as the tool for changing the zone. These establish user configuration,
+  not automatic location inference from an English display language.
+* Microsoft's [regional default table](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/default-time-zones)
+  maps Italy to W. Europe Standard Time (Rome). This modern table corroborates
+  the geographic mapping; it is not a Windows 98 implementation reference.
+* [SetLocalTime](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-setlocaltime)
+  specifies UTC inside the system, and [TIME_ZONE_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/ns-timezoneapi-time_zone_information)
+  defines the standard/daylight biases. Retain the existing UTC kernel and
+  local-RTC model and Rome's +60/+120 minute rule.
+* [RFC 4330, sections 3–5](https://www.rfc-editor.org/rfc/rfc4330)
+  defines UTC network timestamps. Do not add a regional correction to the
+  SNTP packet; apply the configured zone only when displaying time or writing
+  a local RTC. Explicit UTC RTC mode must continue to write UTC.
+* Linux's [MC146818 register definitions](https://raw.githubusercontent.com/torvalds/linux/v6.12/include/linux/mc146818rtc.h)
+  and [RTC implementation](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/rtc/rtc-mc146818-lib.c)
+  confirm BCD/binary and 12/24-hour decoding; neither supplies a geographic
+  zone. The existing `fs_rtc_decode` follows those field conventions.
+
+Fresh canonical images now seed desktop.cfg with the Italian region and
+English UI, independently of the keyboard. Boot's existing migration resolves
+Europe/Rome from that region, persists its seasonal bias and leaves the RTC
+untouched. Setup and explicit clock.cfg settings still override this seed.
+The mutable settings file is excluded from both SFC and system update payloads,
+so updating an installed machine does not replace its regional choices.
+No clock.cfg is baked into the image: its RTC bias must come from the calendar
+on the target machine, not the build date. Locale fallback for old images
+without a region remains neutral UTC; their location cannot be inferred from
+the RTC. The fresh-image regional choice is explicit in
+`config/desktop-defaults.cfg` and can be changed during provisioning.
+
+When migration cannot persist its RTC convention, or clock.cfg is unreadable
+or invalid, network discipline returns EAGAIN before changing either clock or
+RTC. This avoids applying a UTC sample to an unresolved local clock. A later
+boot retries migration. Manual zone
+selection continues through the existing checked persistence/RTC transaction.
+Provisioning can independently select language and region with
+`scripts/ciuki_language_setup.py --stage <stage> --language en --region it_IT`;
+`--region keep` retains the staged region when changing only the language.
+
+Netlog formats the kernel UTC epoch with `Z`; SSH logs use `gmtime` and `Z`.
+Their UTC hours intentionally differ from the local taskbar in CET/CEST.
+Neither logging path writes the RTC or changes the clock.

@@ -47,6 +47,11 @@ WALLPAPERS = ("Ciuk1.png", "Ciuk2.png", "Ciuk3.png")
 WALLPAPER_SIZES = ((800, 600), (1024, 768), (1280, 800), (1280, 1024), (1400, 1050))
 
 
+def default_settings_payloads():
+    """Seed the fresh machine's region without baking in an RTC/DST bias."""
+    return {"/system/settings/desktop.cfg": ROOT / "config/desktop-defaults.cfg"}
+
+
 def wallpaper_cache_payloads(out=None):
     """Pre-render the default with the production C renderer, never a PIL substitute."""
     out = Path(out) if out is not None else DESKTOP / "wallpaper-cache"
@@ -422,8 +427,10 @@ def desktop_payloads():
                 "protocol_version": desktop["protocol_version"],
                 "elf": desktop["elf"], "portrait": desktop["portrait"], "icons": desktop["icons"], "fonts": fonts}
     # The owner's three adaptive Ciuki scenes (assets/wallpapers/ciuki, 1448x1086 PNG; Ciuk2 is the
-    # default wallpaper of apps/desktop/settings.c). /system/settings holds desktop.cfg (written at run
-    # time); the owner may add PNG/JPEG/BMP files to /system/wallpapers. Never Microsoft's
+    # default wallpaper of apps/desktop/settings.c). Seed the machine region
+    # before boot resolves its local RTC; desktop.cfg stays mutable at runtime.
+    sources.update(default_settings_payloads())
+    # The owner may add PNG/JPEG/BMP files to /system/wallpapers. Never Microsoft's
     # third_party/win_bg bitmaps: see docs/desktop.md.
     sources.update({f"/system/wallpapers/{name}": ROOT / "assets/wallpapers/ciuki" / name for name in WALLPAPERS})
     cache_sources, cache = wallpaper_cache_payloads()
