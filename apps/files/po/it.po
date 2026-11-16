@@ -747,6 +747,10 @@ msgid "Error Renaming File or Folder"
 msgstr "Errore durante la ridenominazione del file o della cartella"
 
 #: apps/files/app.c
+msgid "Error Creating Folder"
+msgstr "Errore durante la creazione della cartella"
+
+#: apps/files/app.c
 msgid "Error Creating File"
 msgstr "Errore durante la creazione del file"
 
@@ -805,6 +809,22 @@ msgstr "Disco %u, partizione %u: %s\n"
 #, c-format
 msgid "Folder view settings could not be saved: %s"
 msgstr "Impossibile salvare le impostazioni di visualizzazione delle cartelle: %s"
+
+#: apps/files/app.c apps/files/dos_page.inc
+msgid "Previous versions"
+msgstr "Versioni precedenti"
+
+#: apps/files/app.c
+msgid "Close all DOS windows before restoring a previous version."
+msgstr "Chiudi tutte le finestre DOS prima di ripristinare una versione precedente."
+
+#: apps/files/app.c
+msgid "The previous version could not be opened or restored. Your DOS data has been kept."
+msgstr "Impossibile aprire o ripristinare la versione precedente. I dati DOS sono stati conservati."
+
+#: apps/files/app.c
+msgid "The selected version has been restored. The displaced DOS data is kept as a previous version."
+msgstr "La versione selezionata è stata ripristinata. I dati DOS sostituiti sono conservati come versione precedente."
 
 #: apps/files/app.c apps/files/dos_page.inc
 msgid "Update CiukiDOS"
@@ -1348,10 +1368,6 @@ msgid "Display &delete confirmation dialog"
 msgstr "Visualizza finestra di conferma &eliminazione"
 
 #: apps/files/app.c
-msgid "Error Creating Folder"
-msgstr "Errore durante la creazione della cartella"
-
-#: apps/files/app.c
 msgid "Cannot create the folder:"
 msgstr "Impossibile creare la cartella:"
 
@@ -1799,6 +1815,10 @@ msgstr "Impossibile avviare Visualizzazione rapida:"
 msgid "Cannot start Music Player:"
 msgstr "Impossibile avviare Music Player:"
 
+#: apps/files/app.c apps/files/dos_page.inc
+msgid "Opening the selected DOS data..."
+msgstr "Apertura dei dati DOS selezionati..."
+
 #: apps/files/app.c apps/files/search_ui.inc
 msgid "Cannot start the search:"
 msgstr "Impossibile avviare la ricerca:"
@@ -2109,7 +2129,7 @@ msgstr "Il backup differenziale richiede il catalogo del backup completo."
 msgid "Job"
 msgstr "Processo"
 
-#: apps/files/disk_ui.inc apps/files/transfer_ui.h
+#: apps/files/disk_ui.inc apps/files/dos_page.inc apps/files/transfer_ui.h
 msgid "Restore"
 msgstr "Ripristino"
 
@@ -2451,6 +2471,27 @@ msgstr "Premere la combinazione di tasti che aprirà il collegamento. BACKSPACE 
 msgid "Updating CiukiDOS and keeping your DOS files..."
 msgstr "Aggiornamento di CiukiDOS e conservazione dei file DOS..."
 
+#: apps/files/dos_page.inc
+msgid "More versions"
+msgstr "Altre versioni"
+
+#: apps/files/dos_page.inc apps/files/explorer_bars.inc apps/files/sendto_ui.inc
+msgid "Close"
+msgstr "Chiudi"
+
+#: apps/files/dos_page.inc
+#, c-format
+msgid "%04u-%02u-%02u %02u:%02u:%02u   %.12s   %u bytes"
+msgstr "%04u-%02u-%02u %02u:%02u:%02u   %.12s   %u byte"
+
+#: apps/files/dos_page.inc
+msgid "Choose a date, DOS base and size. Restoring keeps the current data as a previous version."
+msgstr "Scegli data, base DOS e dimensione. Il ripristino conserva i dati attuali come versione precedente."
+
+#: apps/files/dos_page.inc
+msgid "No previous versions are available on this page."
+msgstr "Non sono disponibili versioni precedenti in questa pagina."
+
 #: apps/files/explorer_bars.inc
 msgid "The name is too long. Type a shorter name."
 msgstr "Il nome è troppo lungo. Digitare un nome più breve."
@@ -2571,10 +2612,6 @@ msgstr "Cerca cartella"
 #: apps/files/explorer_bars.inc
 msgid "Choose the folder you want to move this item to:"
 msgstr "Scegliere la cartella in cui spostare questo elemento:"
-
-#: apps/files/explorer_bars.inc apps/files/sendto_ui.inc
-msgid "Close"
-msgstr "Chiudi"
 
 #: apps/files/explorer_bars.inc
 msgid "Organize Favorites"
@@ -3072,6 +3109,10 @@ msgstr "Immagine CD-ROM"
 #: apps/files/model.c
 msgid "ZIP Archive"
 msgstr "Archivio ZIP"
+
+#: apps/files/model.c
+msgid "Folder Shortcut"
+msgstr "Collegamento a cartella"
 
 #: apps/files/model.c
 msgid "File Folder"
@@ -4619,40 +4660,3 @@ msgstr "Seleziona un tipo per modificarne azioni e icona."
 #: apps/files/types_catalog.inc
 msgid "Loading registered file types..."
 msgstr "Caricamento dei tipi di file registrati..."
-
-#: apps/files/app.c apps/files/dos_page.inc
-msgid "Previous versions"
-msgstr "Versioni precedenti"
-
-#: apps/files/dos_page.inc
-msgid "More versions"
-msgstr "Altre versioni"
-
-#: apps/files/dos_page.inc
-msgid "Choose a date, DOS base and size. Restoring keeps the current data as a previous version."
-msgstr "Scegli data, base DOS e dimensione. Il ripristino conserva i dati attuali come versione precedente."
-
-#: apps/files/dos_page.inc
-msgid "No previous versions are available on this page."
-msgstr "Non sono disponibili versioni precedenti in questa pagina."
-
-#: apps/files/app.c apps/files/dos_page.inc
-msgid "Opening the selected DOS data..."
-msgstr "Apertura dei dati DOS selezionati..."
-
-#: apps/files/app.c
-msgid "Close all DOS windows before restoring a previous version."
-msgstr "Chiudi tutte le finestre DOS prima di ripristinare una versione precedente."
-
-#: apps/files/app.c
-msgid "The previous version could not be opened or restored. Your DOS data has been kept."
-msgstr "Impossibile aprire o ripristinare la versione precedente. I dati DOS sono stati conservati."
-
-#: apps/files/app.c
-msgid "The selected version has been restored. The displaced DOS data is kept as a previous version."
-msgstr "La versione selezionata è stata ripristinata. I dati DOS sostituiti sono conservati come versione precedente."
-
-#: apps/files/dos_page.inc
-#, c-format
-msgid "%04u-%02u-%02u %02u:%02u:%02u   %.12s   %u bytes"
-msgstr "%04u-%02u-%02u %02u:%02u:%02u   %.12s   %u byte"
