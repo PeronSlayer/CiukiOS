@@ -32,7 +32,8 @@
 enum dosvm_audio_error { DOSVM_AUDIO_OK, DOSVM_AUDIO_DMA_FAULT, DOSVM_AUDIO_DMA_MODE };
 enum dosvm_sb_kind { DOSVM_SB_PCM, DOSVM_SB_SILENCE, DOSVM_SB_ADPCM };
 enum dosvm_audio_record_kind { DOSVM_AUDIO_RESET=1, DOSVM_AUDIO_VERSION,
-    DOSVM_AUDIO_PLAY, DOSVM_AUDIO_DMA };
+    DOSVM_AUDIO_PLAY, DOSVM_AUDIO_DMA, DOSVM_AUDIO_RETIRE, DOSVM_AUDIO_SUSPEND,
+    DOSVM_AUDIO_RESUME, DOSVM_AUDIO_FIRST_IRQ, DOSVM_AUDIO_IRQ_ENTER };
 enum dosvm_sb_state { DOSVM_SB_IDLE, DOSVM_SB_RUNNING, DOSVM_SB_PAUSED,
     DOSVM_SB_IRQ_WAIT, DOSVM_SB_DMA_WAIT, DOSVM_SB_ERROR };
 enum dosvm_sb_reason { DOSVM_SB_START, DOSVM_SB_REPLACE, DOSVM_SB_RESET,
@@ -122,6 +123,9 @@ struct dosvm_audio_queue {
 
 struct dosvm_audio {
     bool suspended; /* device timeline frozen; renderer silenced */
+    bool reset_pending; /* successful outer EXEC; wait for the shell's input boundary */
+    uint16_t reset_psp; /* parent must be selected again, after extender cleanup */
+    uint64_t suspend_tick, suspend_tsc;
     /* Lifetime cadence evidence survives the periodic diagnostic resets and
      * guest DSP/OPL resets; released with this VM generation. */
     uint64_t opl_writes;
@@ -153,7 +157,7 @@ struct dosvm_audio {
      * emitted by the VM worker outside guest interrupt chains. */
     struct {
         struct { uint32_t a, b, c; uint8_t kind; } event[16];
-        uint8_t head, count, used[5];
+        uint8_t head, count, used[DOSVM_AUDIO_IRQ_ENTER+1];
         struct { uint32_t a, b, c; } state_event[16];
         uint8_t state_head, state_count, sb_state, periodic;
         uint32_t dropped;

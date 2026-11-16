@@ -22,6 +22,19 @@ extern void audio_vm_diagnostic(struct dosvm_key, struct audio_vm_diagnostic *) 
 #define SB_IS16(x) ((x)->format & DOSVM_FORMAT_16BIT)
 static const char sb_copyright[] = "COPYRIGHT (C) CREATIVE TECHNOLOGY LTD, 1992.";
 
+/* Bounded, timestamped evidence: emission can follow the port transaction
+ * by seconds. No formatting or I/O in the device/IRQ/park paths. */
+static void audio_lifetime_record(struct dosvm *v, unsigned kind)
+{
+    if (v->audio.diag.used[kind] >= ((g_boot.flags & CBI_F_VERBOSE) ? 4u : 1u)) return;
+    const struct dosvm_sb16 *s=&v->audio.sb;
+    unsigned channel=s->x.channel;
+    const struct dosvm_dma_channel *d=&v->audio.dma.ch[channel];
+    uint32_t state=s->x.active | (uint32_t)s->x.paused<<1 | (uint32_t)s->causes<<8 |
+        channel<<16 | (uint32_t)d->masked<<24;
+    dosvm_audio_record(v,kind,(uint32_t)g_ticks,state,(uint32_t)d->address<<16 | d->count);
+}
+
 /* ---- PCM segment queue (consumer side copies under irq_save) ---- */
 static int16_t *sb_pcm_slot(struct dosvm_audio_queue *q, unsigned index)
 {
@@ -116,6 +129,7 @@ static void sb_cause(struct dosvm *v, uint8_t cause, uint64_t at)
         s->irq_entry_pending = true; s->irq_entry_ready = false;
         v->sb_irq_dispatch_pending = true;
         s->irq_edges++; dosvm_irq_raise(v->info.key, s->irq);
+        audio_lifetime_record(v,DOSVM_AUDIO_FIRST_IRQ);
         g_need_resched = true; /* wake-to-dispatch includes a running clock task */
     }
 }
@@ -123,6 +137,7 @@ void dosvm_audio_irq_enter(struct dosvm *v, unsigned irq)
 {
     struct dosvm_sb16 *s = &v->audio.sb;
     if (irq != s->irq || !s->irq_entry_pending) return;
+    audio_lifetime_record(v,DOSVM_AUDIO_IRQ_ENTER);
     uint64_t us = g_tsc_per_ms ?
         (dosvm_perf_clock() - s->irq_tsc) * 1000u / g_tsc_per_ms + s->irq_backlog_us :
         (v->audio.clock - s->irq_at) * 1000000u / DOSVM_AUDIO_HZ;
@@ -848,7 +863,7 @@ bool dosvm_audio_advance(struct dosvm *v, uint64_t elapsed)
         v->audio.diag.cadence_pending = true;
         v->audio.diag.next_cadence = g_ticks + 5000;
     }
-    if ((g_boot.flags & CBI_F_VERBOSE) && (s->causes & 3) && !s->irq_reported &&
+    if (!suspended && (g_boot.flags & CBI_F_VERBOSE) && (s->causes & 3) && !s->irq_reported &&
         g_ticks - s->irq_tick > 500 && !v->audio.diag.irq_wait.pending &&
         v->audio.diag.irq_wait_records < 16) {
         s->irq_reported = true;
@@ -874,6 +889,7 @@ void dosvm_audio_reset(struct dosvm *v)
     if (!v->audio.q.page_count) return;
     uint32_t flags = irq_save();
     unsigned irq = v->audio.sb.irq;
+    audio_lifetime_record(v,DOSVM_AUDIO_RETIRE);
     /* Withdraw the device's pending edge, never invent an EOI for an ISR
      * still owned by the guest. Other virtual IRQs keep their state. */
     if (irq < 16) {
@@ -881,6 +897,7 @@ void dosvm_audio_reset(struct dosvm *v)
         v->irq.owed &= (uint16_t)~(1u << irq);
     }
     audio_device_init(v);
+    v->audio.reset_pending = false;
     v->memory.pool.dma_dirty = true; /* release old DMA pins at the monitor's settle point */
     audio_queue_reset(&v->audio.q);
     v->audio.advance_end = v->audio.clock;
@@ -892,7 +909,16 @@ void dosvm_audio_suspend(struct dosvm *v, bool suspended)
     if (!v->audio.q.page_count || v->audio.suspended == suspended) return;
     uint32_t flags = irq_save();
     dosvm_opl_sync(v); /* settle before suspension; rebase before resuming */
+    if (suspended) {
+        v->audio.suspend_tick = g_ticks;
+        v->audio.suspend_tsc = dosvm_perf_clock();
+    } else if (v->audio.sb.irq_entry_pending) {
+        /* A retained edge did not wait on the guest during suspension. */
+        v->audio.sb.irq_tick += g_ticks - v->audio.suspend_tick;
+        v->audio.sb.irq_tsc += dosvm_perf_clock() - v->audio.suspend_tsc;
+    }
     v->audio.suspended = suspended;
+    audio_lifetime_record(v,suspended ? DOSVM_AUDIO_SUSPEND : DOSVM_AUDIO_RESUME);
     audio_queue_reset(&v->audio.q);
     if (audio_vm_quiesce) audio_vm_quiesce(v->info.key, suspended);
     irq_restore(flags);
@@ -1055,7 +1081,7 @@ void dosvm_audio_record(struct dosvm *v, unsigned kind, uint32_t a, uint32_t b, 
 {
     if (!kind || kind >= ARRAY_SIZE(v->audio.diag.used)) return;
     bool verbose = g_boot.flags & CBI_F_VERBOSE;
-    if (!verbose && kind != DOSVM_AUDIO_PLAY) return;
+    if (!verbose && kind != DOSVM_AUDIO_PLAY && kind < DOSVM_AUDIO_RETIRE) return;
     uint32_t f = irq_save();
     if (v->audio.diag.used[kind] < (verbose ? 4u : 1u)) {
         v->audio.diag.used[kind]++;
@@ -1231,6 +1257,12 @@ void dosvm_audio_log(struct dosvm *v)
     else if (kind == DOSVM_AUDIO_VERSION) klog("[vm-audio] vm=%u version=%u.%02u", id, a, b);
     else if (kind == DOSVM_AUDIO_PLAY) klog("[vm-audio] vm=%u play_dma=%u hz=%u units=%u", id, a, b, c);
     else if (kind == DOSVM_AUDIO_DMA) klog("[vm-audio] vm=%u dma=%u address=%06x bytes=%u", id, a, b, c);
+    else if (kind >= DOSVM_AUDIO_RETIRE && kind <= DOSVM_AUDIO_IRQ_ENTER) {
+        static const char *const action[]={"retire","suspend","resume","first-irq","irq-enter"};
+        klog("[vm-audio] vm=%u gen=%u lifecycle=%s tick=%u active=%u paused=%u causes=%u dma=%u masked=%u address=%04x count=%04x",
+            id,v->info.key.generation,action[kind-DOSVM_AUDIO_RETIRE],a,b&1,(b>>1)&1,
+            (b>>8)&255,(b>>16)&255,b>>24,c>>16,c&65535);
+    }
     else if (state_record) {
         static const char *const states[] = {"idle", "running", "paused", "irq_wait", "dma_wait", "error"};
         static const char *const reasons[] = {"start", "replace", "reset", "dsp", "dma_io", "dma_tc",

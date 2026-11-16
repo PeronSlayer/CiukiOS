@@ -139,6 +139,8 @@ static void test_duke_audio_lifetime(void)
             dospipe_session=calloc(1,sizeof(*dospipe_session));CHECK(dospipe_session);
             v->unified=dospipe_session;dospipe_return(v,0,0);
             v->unified=NULL;free(dospipe_session);dospipe_session=NULL;
+            CHECK(v->audio.reset_pending && v->audio.sb.x.active);
+            idle_wait(v,DOSVM_IDLE_28); /* final shell input, after the whole chain */
             CHECK(!v->audio.sb.x.active && !v->audio.sb.speaker && !v->audio.sb.causes &&
                   !v->sb_irq_dispatch_pending && !v->audio.mpu_uart && !v->audio.mpu_ack);
             for (unsigned i=0;i<8;i++) CHECK(v->audio.dma.ch[i].masked);
@@ -172,5 +174,5 @@ static void test_duke_audio_lifetime(void)
         }
         destroy(peer,true);destroy(v,true);vq_end();empty();
     }
-    puts("PASS fx-duke3dsvga audio: outer EXEC reset, suspension/park silence, DMA freeze/resume, PCM/OPL/MIDI reset, 48/44.1 kHz, gain/consumer and second VM preserved");
+    puts("PASS fx-duke3dsvga audio: final shell reset after EXEC, suspension/park silence, DMA freeze/resume, PCM/OPL/MIDI reset, 48/44.1 kHz, gain/consumer and second VM preserved");
 }
