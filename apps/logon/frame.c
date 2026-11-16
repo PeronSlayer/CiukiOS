@@ -166,6 +166,7 @@ void lui_frame_bind(struct desktop *d, struct lui_frame *f, struct lui *u)
     /* Like du_window_present: toolkit content is logical, the output
      * surface is physical. The hardware cursor remains in physical pixels. */
     desk_theme_logical(1);
+    if(u->dirty==2)c.clip=lui_caret_rect(u);
     lui_paint(u,&c);
     desk_theme_logical(0);
     uint64_t begin=frame_us(f);

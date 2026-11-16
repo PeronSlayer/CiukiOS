@@ -157,6 +157,20 @@ static const struct lui_item *item(int action, int index)
     return NULL;
 }
 static void press(int action, int index) { const struct lui_item *it = item(action, index); CHECK(it); click(it->box.x + 2, it->box.y + 2); }
+static void caretblink_case(void)
+{
+    (void)item(LUI_FIELD_NAME,0);
+    ui.focus=0;ui.caret_blink_ms=100;ui.caret_on=1;ui.caret_next=0;ui.next_query=now+10000;
+    ui.dirty=0;lui_tick(&ui);CHECK(ui.caret_next==(now+100)*1000000ull);
+    struct du_rect r=lui_caret_rect(&ui);CHECK(r.w==1 && r.h>0);
+    now+=100;lui_tick(&ui);CHECK(!ui.caret_on && ui.dirty==2);
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LEFT,.value=1};
+    lui_input(&ui,&e);CHECK(ui.caret_on && !ui.caret_next);
+    ui.caret_blink_ms=0;lui_tick(&ui);CHECK(ui.caret_on && ui.caret_next==UINT64_MAX);
+    ui.visible=0;lui_tick(&ui);CHECK(!ui.caret_next && !lui_caret_rect(&ui).w);
+    ui.visible=1;ui.caret_blink_ms=530;ui.caret_next=0;ui.dirty=1;
+    puts("PASS trusted logon caret: configured rate, phase reset, steady and hidden-domain suppression");
+}
 static void set_mode(uint32_t mode) { script.mode = mode; script.generation++; now += LUI_QUERY_MS; lui_wake(&ui); lui_tick(&ui); }
 static uint64_t frame_hash(void)
 {
@@ -242,6 +256,7 @@ int main(int argc, char **argv)
     CHECK(ui.view == LUI_VIEW_LIST && zero(ui.password, sizeof(ui.password)) && calls[LGN_OP_BEGIN_AUTH] == 2);
     press(LUI_TYPED, 0);
     CHECK(ui.view == LUI_VIEW_TYPED);
+    caretblink_case();
     type("bad"); key(DU_KEY_BACKSPACE); key(DU_KEY_BACKSPACE); key(DU_KEY_BACKSPACE);
     key(DU_KEY_ENTER);                                   /* empty name: next field, no request */
     key(DU_KEY_ENTER);

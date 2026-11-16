@@ -5,6 +5,7 @@
 #include "internal.h"
 #include "l10n.h"
 #include "textarea.h"
+#include "../../src/shared/caret_clock.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -453,9 +454,30 @@ unsigned du_cursor_at(const struct du_ui *u)
     return i >= 0 && (unsigned)i < u->count ? widget_cursor(&u->widgets[i],u) : u->cursor;
 }
 
+static void caret_damage(struct du_ui *u,struct du_rect r)
+{
+    if(r.w<=0 || r.h<=0)return;
+    if(u->dialog_view) {if(!u->dialog_dirty)u->dialog_dirty=2;}
+    else {
+        int dialog_dirty=u->dialog_dirty,popup_dirty=u->popup_dirty;
+        du_invalidate(u,r);
+        u->dialog_dirty=dialog_dirty;u->popup_dirty=popup_dirty;
+    }
+}
+void du_caret_restart(struct du_ui *u)
+{
+    if (!u->input_caret_on) {
+        int view=u->dialog_shown && u->dialog_focused ? du_view_enter(u) : 0;
+        caret_damage(u,du_active_text_caret(u));
+        du_view_leave(u,view);
+    }
+    u->input_caret_on=1;u->input_caret_deadline=u->now ? du_caret_after(u->now,u->input_blink_ms) : 0;
+}
+
 void du_focus(struct du_ui *u, int id)
 {
     for (unsigned i = 0; i < u->count; i++) if (u->widgets[i].id == id) {
+        du_caret_restart(u);
         if (u->focus != (int)i) { if (u->focus>=0) du_invalidate(u,u->widgets[u->focus].box); u->focus=(int)i; du_invalidate(u,u->widgets[i].box); }
         return;
     }
@@ -503,6 +525,7 @@ void du_window_focus(struct du_ui *u, int focused)
     if (!focused) { u->input_dead=0;du_release(u); du_menu_close(u); }
     if (u->focused_window != focused) {
         u->focused_window = focused;
+        du_caret_restart(u);
         du_post(u, DU_EV_FOCUS, 0, focused);
     }
     if (u->focus>=0 && (unsigned)u->focus<u->count) du_invalidate(u,u->widgets[u->focus].box);
@@ -536,6 +559,7 @@ void du_timer_stop(struct du_ui *u, int id)
 { for (int i = 0; i < DU_TIMERS; i++) if (u->timers[i].id == id) u->timers[i].active = 0; }
 
 static struct du_rect ta_caret(struct du_widget *w);
+static struct du_rect caret_rect(struct du_ui *,int);
 void du_tick(struct du_ui *u, uint64_t now)
 {
     if (now > u->now) u->now = now;
@@ -545,15 +569,12 @@ void du_tick(struct du_ui *u, uint64_t now)
         if(step!=u->menu_animation_step) { du_invalidate(u,(struct du_rect){0,0,u->canvas.width,u->canvas.height}); u->menu_animation_step=step; }
         if(step==6) u->menu_opened=0;
     }
-    if(u->input_blink_ms && u->now>=u->input_caret_deadline) {
-        u->input_caret_on=!u->input_caret_on;u->input_caret_deadline=u->now+(uint64_t)u->input_blink_ms*1000000;
-        if(u->focus>=0 && (unsigned)u->focus<u->count) {
-            struct du_widget *f=&u->widgets[u->focus];
-            /* Only the caret repaints on a blink: the whole text body would cost 2.5 % of the T23 at idle. */
-            if(f->kind==DU_TEXTAREA && f->data) du_invalidate(u,du_intersection(ta_caret(f),f->box));
-            else if(f->kind==DU_EDIT) du_invalidate(u,f->box);
-        }
-    }
+    int caret_view=u->dialog_shown && u->dialog_focused ? du_view_enter(u) : 0;
+    struct du_rect caret=du_active_text_caret(u);
+    if (du_caret_step(u->now,u->input_blink_ms,caret.w>0 && caret.h>0,
+                      &u->input_caret_on,&u->input_caret_deadline))
+        caret_damage(u,caret);
+    du_view_leave(u,caret_view);
     if (u->service) u->service(u,u->user);
     du_dialog_tick(u);
     du_tip_tick(u);
@@ -578,8 +599,10 @@ uint64_t du_next_deadline(const struct du_ui *u)
 {
     uint64_t next = du_dialog_deadline(u), tip = du_tip_deadline(u);
     if (tip < next) next = tip;
-    if(u->input_blink_ms && u->focused_window && u->focus>=0 && (unsigned)u->focus<u->count &&
-       (u->widgets[u->focus].kind==DU_EDIT || u->widgets[u->focus].kind==DU_TEXTAREA) && u->input_caret_deadline<next)next=u->input_caret_deadline;
+    /* Logical geometry may fit a textarea; no phase or focus is changed. */
+    struct du_rect caret=caret_rect((struct du_ui *)u,1);
+    uint64_t blink=u->input_caret_deadline ? u->input_caret_deadline : u->now;
+    if (u->input_blink_ms && caret.w>0 && caret.h>0 && blink<next) next=blink;
     for (int i = 0; i < DU_TIMERS; i++) if (u->timers[i].active && u->timers[i].deadline < next) next = u->timers[i].deadline;
     return next;
 }
@@ -808,30 +831,55 @@ void du_draw_edit(struct du_canvas *c, struct du_widget *w, int focused)
 
 /* ---- buttons, status, progress, scrollbars ---- */
 /* Logical active caret, independent of blink and paint suppression. */
-struct du_rect du_active_text_caret(struct du_ui *u)
+static struct du_rect caret_rect(struct du_ui *u,int owned)
 {
     struct du_rect hidden={0};
-    if (!u->focused_window || u->menu>=0 || u->popup) return hidden;
-    int dialog=du_dialog_active(u);
+    int owned_view=owned && u->dialog_shown && u->dialog_focused;
+    int dialog=du_dialog_active(u) || (owned_view && u->dialog.kind);
+    int focused=owned_view && !u->dialog_view ? u->dialog_focused : u->focused_window;
+    if (!focused || u->menu>=0 || u->popup) return hidden;
     int index=dialog ? u->dialog.focus : u->focus;
     unsigned count=dialog ? u->dialog.count : u->count;
     if (index<0 || (unsigned)index>=count) return hidden;
     struct du_widget *w=dialog ? &u->dialog.items[index] : &u->widgets[index];
     if (w->hidden || w->disabled) return hidden;
-    if (w->kind==DU_CANVAS && !dialog && u->text_caret)
+    if(w->kind==DU_CANVAS && w->secret) {
+        int x=w->box.x+(int)w->offset+(int)w->cursor;
+        if(x>w->box.x+w->box.w-4)x=w->box.x+w->box.w-4;
+        return du_intersection(w->box,(struct du_rect){x,w->box.y+3,1,w->box.h-6});
+    }
+    if (w->kind==DU_CANVAS && u->text_caret)
         return du_intersection(w->box,u->text_caret(u,w,u->user));
     if (w->kind==DU_TEXTAREA && w->data) {
         struct du_textarea *ta=w->data;
-        if (ta->readonly || du_ta_has_selection(ta)) return hidden;
+        if (du_ta_has_selection(ta)) return hidden;
         du_ta_fit(ta,w->box); return du_ta_caret(ta,w->box);
     }
-    if (w->kind!=DU_EDIT || w->cursor!=w->anchor) return hidden;
+    if ((w->kind!=DU_EDIT && !(w->kind==DU_COMBO && w->editable)) || w->cursor!=w->anchor) return hidden;
     size_t chars=0,start=char_at(w->text,w->offset);
     for (size_t p=start;p<w->cursor && w->text[p];p=du_utf8_next(w->text,p)) chars++;
-    int x=text_x(w)+desk_text_measure_n(desk_theme->font_ui,w->text+start,chars)-1;
+    char stars[DU_TEXT_MAX];const char *shown=w->text+start;
+    if(w->secret) {memset(stars,'*',chars);stars[chars]=0;shown=stars;}
+    int x=text_x(w)+desk_text_measure_n(desk_theme->font_ui,shown,chars)-1;
     int y=w->box.y+(w->box.h-DU_GLYPH_H)/2-3;
-    return du_intersection((struct du_rect){w->box.x+2,w->box.y+2,w->box.w-4,w->box.h-4},
+    return du_intersection((struct du_rect){w->box.x+2,w->box.y+2,w->box.w-4-(w->kind==DU_COMBO ? 17 : 0),w->box.h-4},
         (struct du_rect){x,y,1,DU_GLYPH_H+6});
+}
+
+struct du_rect du_active_text_caret(struct du_ui *u)
+{ return caret_rect(u,0); }
+
+void du_masked_field(struct du_widget *w,const char *mask,unsigned inset)
+{
+    w->secret=1;w->offset=inset;w->cursor=(size_t)desk_text_measure_n(desk_theme->font_ui,mask,du_cells(mask));
+}
+void du_draw_masked_caret(struct du_ui *u)
+{
+    int dialog=du_dialog_active(u),index=dialog ? u->dialog.focus : u->focus;
+    unsigned count=dialog ? u->dialog.count : u->count;
+    if(index<0 || (unsigned)index>=count || !u->input_caret_on)return;
+    const struct du_widget *w=dialog ? &u->dialog.items[index] : &u->widgets[index];
+    if(w->kind==DU_CANVAS && w->secret)du_fill(&u->canvas,du_active_text_caret(u),DU_INK);
 }
 
 void du_draw_button(struct du_canvas *c, const struct du_widget *w, int focused)
@@ -1326,7 +1374,7 @@ void du_draw_widget(struct du_ui *u, struct du_widget *w, int focused)
         du_ta_draw(c,w->box,(struct du_textarea *)w->data,focused && u->focused_window);break;
     case DU_CHECKBOX: case DU_RADIO: draw_check(c, w, focused && u->focused_window); break;
     case DU_TOOLBAR: draw_band(c, w); break;
-    case DU_COMBO: du_draw_combo(c, w, focused, u->focused_window); break;
+    case DU_COMBO: draw_caret_visible=u->input_caret_on;du_draw_combo(c, w, focused, u->focused_window);draw_caret_visible=1;break;
     case DU_TRACKBAR: du_draw_trackbar(c, w, focused && u->focused_window); break;
     case DU_UPDOWN: du_draw_updown(c, w); break;
     }
@@ -1612,6 +1660,7 @@ void du_render(struct du_ui *u)
         }
         c->clip=repaint;
         if (u->paint) u->paint(u,u->user);
+        c->clip=repaint;du_draw_masked_caret(u);
         c->clip=repaint; du_draw_menus(u);
         if (!u->dialog_owned) {
             /* fx-owned-dialogs-2: the dialogs below the current one first,
@@ -1639,8 +1688,9 @@ void du_render_dialog(struct du_ui *u)
     int entered=du_view_enter(u);
     struct du_canvas *c=&u->canvas;
     struct du_rect all={0,0,c->width,c->height};
-    c->clip=all; du_fill(c,all,DU_FACE);
-    if (u->dialog.kind) { c->clip=all; du_draw_dialog(u); }
+    struct du_rect repaint=u->dialog_dirty==2 ? du_active_text_caret(u) : all;
+    c->clip=repaint; du_fill(c,repaint,DU_FACE);
+    if (u->dialog.kind) { c->clip=repaint; du_draw_dialog(u); }
     if (u->popup && u->popup_in_dialog && !u->popup_windows) {
         /* Only the pop-up: the menu bar belongs to the main window. */
         unsigned menus=u->menu_count; u->menu_count=0;
@@ -2087,6 +2137,9 @@ static void key_down(struct du_ui *u, unsigned code)
 void du_input(struct du_ui *u, const struct ciuki_input_event *e)
 {
     if (e->monotonic_ns > u->now) u->now = e->monotonic_ns;
+    if ((e->type==CIUKI_INPUT_KEY && e->value) || e->type==CIUKI_INPUT_TEXT ||
+        (e->type==CIUKI_INPUT_BUTTON && e->value) || (e->type==CIUKI_INPUT_MOTION && u->buttons))
+        du_caret_restart(u);
     if (e->type==CIUKI_INPUT_CONSUMER) {
         if (e->lost_count==CIUKI_HID_VERSION && e->value==1 &&
             (unsigned)e->code>=CIUKI_CONSUMER_PLAY_PAUSE && (unsigned)e->code<=CIUKI_CONSUMER_PREVIOUS)
@@ -2131,7 +2184,6 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
         u->input_text_count=ciuki_input_compose_layout((int)u->input_layout,&u->input_dead,ch,ciuki_input_dead((int)u->input_layout,code,(u->modifiers&DU_SHIFT ? CIUKI_KEYMAP_SHIFT : 0) | (u->keys[0x138] ? CIUKI_KEYMAP_ALTGR : 0) | (u->caps ? CIUKI_KEYMAP_CAPS : 0)),u->input_text);
         if(ch && !u->input_text_count)return;
         u->input_text_ready=ch!=0;
-        u->input_caret_on=1;u->input_caret_deadline=u->now+(uint64_t)u->input_blink_ms*1000000;
         key_down(u, code);u->input_text_ready=0;
         return;
     }

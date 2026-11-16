@@ -1328,6 +1328,17 @@ static void paint_stop(struct st_app *a, struct du_canvas *c)
 }
 
 /* A masked field: one '*' per typed character, never the text itself. */
+struct du_rect st_text_caret(struct du_ui *u,const struct du_widget *w,void *ctx)
+{
+    (void)u;struct st_app *a=ctx;
+    unsigned field=(unsigned)(w->id-ST_ID_SECRET);
+    if(field>=ST_SECRET_FIELDS)return (struct du_rect){0};
+    size_t chars=0,n=secret_len(a->acct.secret[field]);
+    for(size_t i=0;i<n;i++)chars+=((unsigned char)a->acct.secret[field][i]&0xc0)!=0x80;
+    char stars[ST_SECRET_BYTES];memset(stars,'*',chars);stars[chars]=0;
+    return du_intersection((struct du_rect){w->box.x+3,w->box.y+3,w->box.w-6,w->box.h-6},
+        (struct du_rect){w->box.x+4+st_text_width(F_UI,stars),w->box.y+4,1,w->box.h-8});
+}
 static void paint_secret(struct st_app *a, struct du_canvas *c, const struct du_widget *w, int focused)
 {
     unsigned field = (unsigned)(w->id - ST_ID_SECRET);
@@ -1340,7 +1351,7 @@ static void paint_secret(struct st_app *a, struct du_canvas *c, const struct du_
     struct du_rect old = c->clip;
     c->clip = du_intersection(old, text);
     int width = st_text_line(c, F_UI, text.x + 1, text.y, text.h, stars, DU_INK);
-    if (focused) du_vline(c, text.x + 1 + width, text.y + 1, text.h - 2, DU_INK);
+    if (focused && a->ui->input_caret_on) du_vline(c, text.x + 1 + width, text.y + 1, text.h - 2, DU_INK);
     c->clip = old;
 }
 
@@ -1451,6 +1462,17 @@ void st_render(struct st_app *a)
 {
     struct du_ui *u = a->ui;
     struct du_canvas *c = &u->canvas;
+    struct du_rect caret=du_active_text_caret(u);
+    if(u->dirty==3 && u->update_count==1 && !memcmp(&u->invalid,&caret,sizeof(caret))) {
+        c->clip=caret;
+        if(u->dialog.kind)du_draw_dialog(u);
+        else if(u->focus>=0 && (unsigned)u->focus<u->count) {
+            struct du_widget *w=&u->widgets[u->focus];
+            if(w->kind==DU_CANVAS)canvas_paint(a,c,w,u->focused_window);
+            else du_draw_widget(u,w,u->focused_window);
+        }
+        c->clip=(struct du_rect){0,0,c->width,c->height};u->dirty=0;u->update_count=0;return;
+    }
     c->clip = (struct du_rect){0, 0, c->width, c->height};
     du_fit_labels(u);       /* fx-l10nfit: Setup draws its controls itself; buttons still take the room of their labels */
     st_page_paint(a);

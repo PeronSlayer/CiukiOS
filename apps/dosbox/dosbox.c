@@ -38,6 +38,7 @@
 #include "../libdeskui/job.h"
 
 static struct dosbox_window window;
+static unsigned desktop_blink_ms=530;
 static int dos_channel=-1;   /* fx-pif: the desktop channel, for DOS_POLICY */
 /* fx-bc-dospipe: pipe mode (--pipe, desktop DOS_PIPE): the status that ends
  * it (INT 21h/4Dh word or -errno) and its report to the desktop. */
@@ -211,7 +212,8 @@ static int pre_create_service(int channel, uint32_t *server, int *configured, in
             if (packet.placement_version) db_placement(&window,&packet.placement);
             if (packet.width != CIUKI_DOSVM_WIDTH || packet.height != CIUKI_DOSVM_HEIGHT) return -1;
             *configured = 1;
-        } else if (packet.opcode == DESK_FOCUS) *focused = packet.focused ? 1 : 0;
+        } else if(packet.opcode==DESK_INPUT_STATE) {desktop_blink_ms=window.caret_blink_ms=packet.input_settings[3];db_caret_restart(&window);}
+        else if (packet.opcode == DESK_FOCUS) *focused = packet.focused ? 1 : 0;
         else if (packet.opcode == DESK_PING) {
             desk_message(&m, DESK_PONG, 8); desk_put32(m.data + 4, packet.serial);
             if (send_packet(channel, &m)) return -1;
@@ -455,7 +457,9 @@ static int dosbox_settings(int channel, const char *path,const char *command)
     desk_put32(m.data+12,(uint32_t)len); memcpy(m.data+16,title,len);
     m.fd_count=1; m.fds[0]=surface;
     if (send_packet(channel,&m) || session_answer(channel,0,DESK_SESSION_AGREE)) goto out;
+    window.caret_blink_ms=desktop_blink_ms;window.caret_focused=1;db_caret_restart(&window);
     while (window.properties) {
+        db_caret_tick(&window,now_ms()*1000000);
         if (configured && window.dirty) {
             db_paint(&window,&canvas,blank);
             desk_message(&m,DESK_DAMAGE,20);
@@ -463,7 +467,10 @@ static int dosbox_settings(int channel, const char *path,const char *command)
             if (send_packet(channel,&m)) goto out;
         }
         struct pollfd wait={channel,POLLIN,0};
-        if (poll(&wait,1,-1)<0 && errno!=EINTR) goto out;
+        uint64_t caret_now=now_ms()*1000000;
+        int caret_wait=window.caret_next && window.caret_next!=UINT64_MAX ?
+            (window.caret_next>caret_now ? (int)((window.caret_next-caret_now+999999)/1000000) : 0) : -1;
+        if (poll(&wait,1,caret_wait)<0 && errno!=EINTR) goto out;
         int n=ciuki_channel_recv(channel,&m,DONTWAIT);
         if (n<0 && (errno==EAGAIN || errno==EINTR)) continue;
         if (n<=0) { result=0; goto out; }
@@ -472,6 +479,9 @@ static int dosbox_settings(int channel, const char *path,const char *command)
         for (unsigned i=0;i<m.fd_count && i<CIUKI_MESSAGE_FD_MAX;i++) close(m.fds[i]);
         if (!valid) goto out;
         server=m.sender_pid;
+        if(packet.opcode==DESK_INPUT_STATE) {desktop_blink_ms=window.caret_blink_ms=packet.input_settings[3];db_caret_restart(&window);}
+        if(packet.opcode==DESK_FOCUS) {window.caret_focused=packet.focused!=0;db_caret_restart(&window);}
+        if((packet.opcode==DESK_KEY && packet.event.value) || (packet.opcode==DESK_BUTTON && packet.event.value))db_caret_restart(&window);
         if (packet.opcode==DESK_CLOSED || packet.opcode==DESK_CLOSE_REQUEST || (packet.opcode==DESK_END_SESSION && packet.focused)) { result=0; break; }
         if (packet.opcode==DESK_QUERY_END_SESSION) { if (session_answer(channel,packet.serial,DESK_SESSION_AGREE)) goto out; continue; }
         if (packet.opcode==DESK_PING) {
@@ -812,6 +822,7 @@ int main(int argc, char **argv)
             fprintf(stderr,"dosbox: %s\n",fullscreen_notice);
         }
     }
+    window.caret_blink_ms=desktop_blink_ms;window.caret_focused=focused;db_caret_restart(&window);
     if (id) {
         command(&c,id,generation); c.focused=window.profile.screen==DOSBOX_SCREEN_EXCLUSIVE || !window.profile.background;
         if (ciuki_dosvm(CIUKI_DOSVM_BACKGROUND,&c)) goto done;
@@ -911,6 +922,9 @@ int main(int argc, char **argv)
                     autorun_next<autorun_count ? -EBUSY : dos_clip_drop(desk_session_path(drag,sizeof(drag),"files.drag") ? drag : DESK_DRAG_FILE);
                 db_notice(&window,e ? _("Cannot insert dropped paths now. Finish the current input or check the guest code page.") :
                     _("Dropped paths inserted. Press Enter when the command is ready."));
+            } else if(packet.opcode==DESK_INPUT_STATE) {
+                desktop_blink_ms=window.caret_blink_ms=packet.input_settings[3];db_caret_restart(&window);
+                if(id && db_policy(&window,id,generation))goto done;
             } else if (packet.opcode == DESK_PING) {
                 desk_message(&m, DESK_PONG, 8); desk_put32(m.data + 4, packet.serial);
                 if (send_packet(channel, &m)) goto done;
@@ -951,6 +965,8 @@ int main(int argc, char **argv)
                     if (dos_clip_input(&packet)) continue;
                 }
                 command(&c, id, generation);
+                if(packet.opcode==DESK_FOCUS)window.caret_focused=packet.focused!=0;
+                if(packet.opcode==DESK_FOCUS || packet.event.value)db_caret_restart(&window);
                 unsigned op = packet.opcode == DESK_FOCUS ? CIUKI_DOSVM_FOCUS : CIUKI_DOSVM_INPUT;
                 if (op == CIUKI_DOSVM_FOCUS) {
                     focused=packet.focused ? 1 : 0; c.focused=focused;
@@ -980,6 +996,7 @@ int main(int argc, char **argv)
                       autorun_next>=autorun_count);
         /* G5 draws selection into the intact guest surface. G17 maps those
          * changed pixels through the same viewport as ordinary VGA damage. */
+        db_caret_tick(&window,now_ms()*1000000);
         if (dos_clip_dirty()) window.dirty=1;
         if (failure) goto panel;
         /* The last frame is not on screen yet: serve the channel (its

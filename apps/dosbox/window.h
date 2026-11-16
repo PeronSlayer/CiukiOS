@@ -8,6 +8,7 @@
 #include "fit.h"
 #include "../libdeskui/deskui.h"
 #include <stddef.h>
+#include "../../src/shared/caret_clock.h"
 
 #define DOSBOX_TOOLBAR 28
 #define DOSBOX_VIEW_HEIGHT (480-DOSBOX_TOOLBAR)
@@ -16,6 +17,9 @@ enum dosbox_action { DB_NONE, DB_MARK, DB_COPY, DB_PASTE, DB_FULLSCREEN, DB_APPL
                      DB_OFFER_SETUP, DB_OFFER_RUN };
 struct dosbox_window {
     struct dosbox_profile profile, draft;
+    unsigned caret_blink_ms;
+    int caret_on, caret_focused;
+    uint64_t caret_next;
     int properties, page, field, dirty, mouse_x, mouse_y, pressed, shift;
     int font_menu, font_choice, hover;
     int marking, selecting, selected, x0, y0, x1, y1;
@@ -783,7 +787,7 @@ static inline void db_paint_advanced(struct dosbox_window *w, struct du_canvas *
     for (int f=DB_ADV_CONFIG;f<=DB_ADV_AUTOEXEC;f++) {
         struct du_rect r=db_adv_rect(f); int on=db_adv_enabled(w,f);
         du_text_fit(c,r.x,r.y-16,r.w,f==DB_ADV_CONFIG ? D_("dosbox", N_("CONFIG.SYS for CiukiDOS mode:")) : D_("dosbox", N_("AUTOEXEC.BAT for CiukiDOS mode:")),on ? DU_INK : DU_SHADOW);
-        db_lines(c,r,f==DB_ADV_CONFIG ? m->config : m->autoexec,w->advanced_field==f,on);
+        db_lines(c,r,f==DB_ADV_CONFIG ? m->config : m->autoexec,w->advanced_field==f && w->caret_focused && w->caret_on,on);
     }
     struct du_rect b=db_adv_rect(DB_ADV_WIZARD); int wizard=db_adv_enabled(w,DB_ADV_WIZARD);
     db_button(c,b,D_("dosbox", N_("Configuration...")),0,0);
@@ -851,10 +855,10 @@ static inline void db_paint_sheet(struct dosbox_window *w, struct du_canvas *c)
         if (kind==DB_KIND_LABEL) { du_text_fit(c,row.x+8,row.y+7,row.w-16,db_tr(db_fields[i].name),DU_INK); continue; }
         if (kind==DB_KIND_BUTTON) { db_button(c,ctl,db_tr(db_fields[i].name),0,0); if (focus) db_dots(c,(struct du_rect){ctl.x+3,ctl.y+3,ctl.w-6,ctl.h-6}); continue; }
         du_text_fit(c,row.x+8,row.y+7,220,db_tr(db_fields[i].name),DU_INK);
-        if (kind==DB_KIND_TEXT) db_edit(c,ctl,db_text(&w->draft,i),focus);
+        if (kind==DB_KIND_TEXT) db_edit(c,ctl,db_text(&w->draft,i),focus && w->caret_focused && w->caret_on);
         else if (kind==DB_KIND_HOTKEY) {
             char key[48]; dosbox_hotkey_text(*db_value(&w->draft,i),key,sizeof(key));
-            db_edit(c,ctl,key,focus);
+            db_edit(c,ctl,key,focus && w->caret_focused && w->caret_on);
         } else if (kind==DB_KIND_COMBO) db_combo(c,ctl,db_tr(db_fields[i].choices[db_choice(&w->draft,i)]),focus,0);
         else {
             char value[16]; snprintf(value,sizeof(value),"%u",*db_value(&w->draft,i));
@@ -882,9 +886,44 @@ static inline void db_paint_sheet(struct dosbox_window *w, struct du_canvas *c)
     db_button(c,db_button_rect(2),D_("dosbox", N_("Apply")),0,0);
     if (w->advanced) db_paint_advanced(w,c);
 }
+/* Only actual text fields own a caret; hotkey capture is not text input. */
+static inline struct du_rect db_caret_rect(struct dosbox_window *w)
+{
+    if(!w->properties || !w->caret_focused || w->wizard)return (struct du_rect){0};
+    if(w->advanced) {
+        int f=w->advanced_field;
+        if((f!=DB_ADV_CONFIG && f!=DB_ADV_AUTOEXEC) || !db_adv_enabled(w,f))return (struct du_rect){0};
+        struct du_rect b=db_adv_rect(f);const char *text=f==DB_ADV_CONFIG ? w->dosmode_draft.config : w->dosmode_draft.autoexec;
+        unsigned total=1;const char *last=text;
+        for(const char *p=text;*p;p++)if(*p=='\n') {total++;last=p+1;}
+        unsigned rows=(unsigned)(b.h-6)/DB_ADV_LINE;
+        int x=b.x+4+du_text_width(last);if(x>b.x+b.w-4)x=b.x+b.w-4;
+        return (struct du_rect){x,b.y+3+(int)((total<rows ? total : rows)-1)*DB_ADV_LINE,1,13};
+    }
+    if(w->advanced_focus || w->field<0 || (unsigned)w->field>=DB_FIELD_COUNT)return (struct du_rect){0};
+    int kind=db_kind((unsigned)w->field);if(kind!=DB_KIND_TEXT && kind!=DB_KIND_HOTKEY)return (struct du_rect){0};
+    char hotkey[48];const char *text;
+    if(kind==DB_KIND_HOTKEY) {dosbox_hotkey_text(*db_value(&w->draft,(unsigned)w->field),hotkey,sizeof(hotkey));text=hotkey;}
+    else text=db_text(&w->draft,(unsigned)w->field);
+    struct du_rect b=db_control((unsigned)w->field);
+    while(*text && du_text_width(text)>b.w-10)text++;
+    int x=b.x+4+du_text_width(text);if(x>b.x+b.w-4)x=b.x+b.w-4;
+    return (struct du_rect){x,b.y+4,1,14};
+}
+static inline void db_caret_tick(struct dosbox_window *w,uint64_t now)
+{
+    struct du_rect r=db_caret_rect(w);
+    if(du_caret_step(now,w->caret_blink_ms,r.w>0 && r.h>0,&w->caret_on,&w->caret_next) && !w->dirty)w->dirty=2;
+}
+static inline void db_caret_restart(struct dosbox_window *w)
+{ w->caret_on=1;w->caret_next=0;w->dirty=1; }
 static inline void db_paint_rows(struct dosbox_window *w, struct du_canvas *c, const uint32_t *guest,
                                  const uint32_t *source_rows, uint32_t *damage_rows)
 {
+    if(w->dirty==2 && w->properties) {
+        struct du_rect saved=c->clip;c->clip=du_intersection(saved,db_caret_rect(w));
+        db_paint_sheet(w,c);c->clip=saved;w->dirty=0;return;
+    }
     /* Fit averages every covered row; 100% copies selected scanlines.
      * 125% resolves horizontal coordinates once per paint, not per pixel.
      * Selection retains the scalar path and its guest-cell coordinates. */

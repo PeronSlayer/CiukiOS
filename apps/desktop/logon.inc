@@ -154,6 +154,16 @@ static void logon_cancel(struct desktop *d)
     else d->sh.user_status[0]=0;
     damage_all(d);
 }
+static struct desk_box logon_caret(struct desktop *d)
+{
+    struct desk_box b=logon_box(d);
+    if(d->sh.user_pending || d->sh.user_want || d->sh.user_choose)return (struct desk_box){0};
+    char mask[USERS_PASSWORD];size_t n=strlen(d->sh.user_request.password);
+    memset(mask,'*',n);mask[n]=0;
+    int width=desk_text_measure(desk_theme->font_ui,d->sh.user_focus ? mask : d->sh.user_request.name);
+    if(width>b.w-40)width=b.w-40;
+    return (struct desk_box){b.x+18+width,b.y+78+d->sh.user_focus*55,1,20};
+}
 static void logon_paint(struct desktop *d,struct desk_box clip)
 {
     struct du_canvas c=canvas(d,clip); struct desk_box b=logon_box(d);
@@ -171,6 +181,7 @@ static void logon_paint(struct desktop *d,struct desk_box clip)
         memset(mask,'*',n); mask[n]=0;
         du_text_fit(&c,r.x+6,r.y+5,r.w-12,i ? mask : d->sh.user_request.name,SH_INK);
     }
+    if(!d->shell_caret_hidden) {struct desk_box r=logon_caret(d);du_fill(&c,(struct du_rect){r.x,r.y,r.w,r.h},SH_INK);}
     du_text_fit(&c,b.x+12,b.y+167,b.w-24,d->sh.user_status,SH_INK);
     push_button(&c,(struct desk_box){b.x+b.w-174,b.y+b.h-36,75,23},"OK",1);
     push_button(&c,(struct desk_box){b.x+b.w-90,b.y+b.h-36,75,23},_("Cancel"),0);
@@ -188,6 +199,9 @@ int desk_logon_input(struct desktop *d,const struct ciuki_input_event *e)
         d->cursor_dirty=1; return 1;
     }
     if (s->user_pending || s->user_want || s->user_choose) return 1;
+    if((e->type==CIUKI_INPUT_KEY && e->value) || (e->type==CIUKI_INPUT_BUTTON && e->value)) {
+        d->shell_caret_hidden=0;d->shell_caret_next=0;
+    }
     if (e->type==CIUKI_INPUT_BUTTON && e->code==CIUKI_BUTTON_LEFT && e->value) {
         struct desk_box b=logon_box(d); int x=d->mouse_x,y=d->mouse_y;
         if (desk_contains((struct desk_box){b.x+b.w-174,b.y+b.h-36,75,23},x,y)) logon_submit(d);

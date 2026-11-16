@@ -4745,7 +4745,10 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_dosvm_policy.guest_keys", __builtin_offsetof(struct ciuki_dosvm_policy,guest_keys), 8u},
     {"offsetof.ciuki_dosvm_policy.exclusive_foreground", __builtin_offsetof(struct ciuki_dosvm_policy,exclusive_foreground), 12u},
     {"offsetof.ciuki_dosvm_policy.detect_windows", __builtin_offsetof(struct ciuki_dosvm_policy,detect_windows), 16u},
-    {"offsetof.ciuki_dosvm_policy.reserved", __builtin_offsetof(struct ciuki_dosvm_policy,reserved), 20u},
+    {"constant.CIUKI_DOSVM_CARET_SYSTEM", CIUKI_DOSVM_CARET_SYSTEM, 1u},
+    {"offsetof.ciuki_dosvm_policy.caret_flags", __builtin_offsetof(struct ciuki_dosvm_policy,caret_flags), 20u},
+    {"offsetof.ciuki_dosvm_policy.caret_blink_ms", __builtin_offsetof(struct ciuki_dosvm_policy,caret_blink_ms), 24u},
+    {"offsetof.ciuki_dosvm_policy.reserved", __builtin_offsetof(struct ciuki_dosvm_policy,reserved), 28u},
     /* fx-pif: Windows shortcut keys a DOS program receives (PIF option bits). */
     {"constant.CIUKI_DOSVM_KEY_ALT_TAB", CIUKI_DOSVM_KEY_ALT_TAB, 0x20u},
     {"constant.CIUKI_DOSVM_KEY_ALT_ESC", CIUKI_DOSVM_KEY_ALT_ESC, 0x40u},

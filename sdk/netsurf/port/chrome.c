@@ -17,6 +17,8 @@
 #else
 #include "../../../src/shared/native_locations.h"
 #endif
+#include "src/shared/caret_clock.h"
+#include <limits.h>
 #include <unistd.h>
 #include <libnsfb.h>
 #include <libnsfb_event.h>
@@ -81,6 +83,55 @@ static bool status_dirty;
 static bool profile_requested;
 static struct cp_internet_options browser_internet;
 static char saved_download[128];
+/* The page owns geometry/redraw; the common clock owns phase and wakeup. */
+static void (*content_caret_redraw)(void *);
+static void *content_caret_ctx;
+static int content_caret_on=1;
+static uint64_t content_caret_next;
+static uint64_t caret_now(void)
+{
+    struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return ui.now;
+    return (uint64_t)t.tv_sec*1000000000ull+t.tv_nsec;
+}
+static bool content_caret_active(void)
+{ return active && ui.focused_window && ui.focus<0 && !ui.dialog.kind && !ui.popup && content_caret_redraw; }
+static void content_caret_restart(void)
+{
+    content_caret_next=0;
+    if(!content_caret_on && content_caret_redraw)content_caret_redraw(content_caret_ctx);
+    content_caret_on=1;
+}
+void ciuki_chrome_caret_set(void (*redraw)(void *),void *ctx)
+{ content_caret_redraw=redraw;content_caret_ctx=ctx;content_caret_restart(); }
+void ciuki_chrome_caret_clear(void *ctx)
+{ if(ctx==content_caret_ctx) {content_caret_redraw=NULL;content_caret_ctx=NULL;content_caret_next=0;} }
+bool ciuki_chrome_caret_visible(void)
+{ return content_caret_active() && content_caret_on; }
+void ciuki_chrome_caret_packet(const struct desk_packet *p)
+{
+    if(!active)return;
+    if(p->opcode==DESK_INPUT_STATE) {
+        ui.input_layout=p->input_settings[0];ui.input_blink_ms=p->input_settings[3];
+        ui.input_wheel_lines=p->input_settings[6];ui.input_double_ms=p->input_settings[9];
+        du_caret_restart(&ui);content_caret_restart();
+    } else if(p->opcode==DESK_V3_ACTIVATE) {
+        du_window_focus(&ui,p->focused!=0);content_caret_restart();
+        if(content_caret_redraw)content_caret_redraw(content_caret_ctx);
+    }
+}
+int ciuki_chrome_caret_timeout(int timeout)
+{
+    if(!active)return timeout;
+    uint64_t now=caret_now(),next=du_next_deadline(&ui);
+    if(content_caret_active() && ui.input_blink_ms) {
+        uint64_t due=content_caret_next ? content_caret_next : du_caret_after(now,ui.input_blink_ms);
+        if(due<next)next=due;
+    }
+    if(next==UINT64_MAX)return timeout;
+    uint64_t ms=next>now ? (next-now)/1000000+((next-now)%1000000!=0) : 0;
+    int wait=ms>INT_MAX ? INT_MAX : (int)ms;
+    return timeout<0 || wait<timeout ? wait : timeout;
+}
 static uint32_t launch_request;
 static unsigned input_records;
 static unsigned bookmarks;
@@ -832,8 +883,17 @@ static void window_tick(void *unused)
     window_poll();
     (void)framebuffer_schedule(250,window_tick,NULL);
 }
+static void chrome_caret_tick(void)
+{
+    if(active) {
+        uint64_t now=caret_now();du_tick(&ui,now);
+        if(du_caret_step(now,ui.input_blink_ms,content_caret_active(),&content_caret_on,&content_caret_next) && content_caret_redraw)
+            content_caret_redraw(content_caret_ctx);
+    }
+}
 void ciuki_chrome_render(void)
 {
+    chrome_caret_tick();
     profile_poll();
     if(ciuki_browser_chromeless()) {
         if(ciuki_browser_embedded() && active) {
@@ -859,14 +919,16 @@ void ciuki_chrome_render(void)
         wallpaper_restore();ui.canvas.clip=(struct du_rect){0,0,ui.canvas.width,ui.canvas.height};
         du_draw_menus(&ui);ui.dirty=0;ui.update_count=0;return;
     }
-    ui.update_count=0; /* strip rendering owns its exact invalid rectangles */
+    struct du_rect changed=ui.invalid;int partial=ui.dirty==3 && ui.update_count>0;
     if(ui.dialog.kind) {
         chrome_ui_render();ciuki_browser_damage(surface,(nsfb_bbox_t){0,0,ui.canvas.width,ui.canvas.height});status_dirty=false;return;
     }
     /* Render only chrome strips, preserving the framebuffer's owned content. */
     if(ui.dirty) {
-        ui.dirty=3;ui.invalid=(struct du_rect){0,0,ui.canvas.width,CIUKI_BROWSER_TOP};chrome_ui_render();
-        ciuki_browser_damage(surface,(nsfb_bbox_t){0,0,ui.canvas.width,CIUKI_BROWSER_TOP});
+        struct du_rect r=partial ? du_intersection(changed,(struct du_rect){0,0,ui.canvas.width,CIUKI_BROWSER_TOP}) :
+            (struct du_rect){0,0,ui.canvas.width,CIUKI_BROWSER_TOP};
+        ui.dirty=3;ui.invalid=r;chrome_ui_render();
+        ciuki_browser_damage(surface,(nsfb_bbox_t){r.x,r.y,r.x+r.w,r.y+r.h});
     }
     if(status_dirty) {
         ui.dirty=3;ui.invalid=(struct du_rect){0,ui.canvas.height-CIUKI_BROWSER_STATUS,ui.canvas.width,CIUKI_BROWSER_STATUS};chrome_ui_render();
@@ -952,7 +1014,8 @@ static void open_profile_page(const char *name)
 }
 static void focus_address(void)
 {
-    du_focus(&ui,URL);toolbar_keys=true;
+    du_focus(&ui,URL);du_caret_restart(&ui);toolbar_keys=true;
+    if(content_caret_redraw)content_caret_redraw(content_caret_ctx);
     struct du_widget *edit=du_get(&ui,URL);
     edit->anchor=0;edit->cursor=strlen(edit->text);edit->selection.ns=0;ui.dirty=1;
 }
@@ -971,6 +1034,10 @@ void ciuki_chrome_help_print(void)
 bool ciuki_chrome_input(const struct ciuki_input_event *input)
 {
     if(!active)return false;
+    if((input->type==CIUKI_INPUT_KEY && input->value) || input->type==CIUKI_INPUT_TEXT ||
+       (input->type==CIUKI_INPUT_BUTTON && input->value)) {
+        ui.now=caret_now();du_caret_restart(&ui);content_caret_restart();
+    }
     if(ciuki_browser_chromeless()) {
         if(ciuki_browser_embedded() && ui.dialog.kind) { du_input(&ui,input);return true; }
         return false;

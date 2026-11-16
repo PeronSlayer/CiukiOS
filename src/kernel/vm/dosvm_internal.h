@@ -8,6 +8,7 @@
 #include <ciuki/storage.h>
 #include <ciuki/sync.h>
 #include "dosvm_devices.h"
+#include "dosvm_caret.h"
 #include "dosvm_lpt.h"
 #include "virtual_vga_bios.h"
 #include "dosvm_audio_state.h"
@@ -611,6 +612,7 @@ struct dosvm {
     unsigned video_blank;      /* read index in the vertical blank, 0 outside */
     uint64_t video_vblank_us;  /* host time (us) the next vertical blank is due */
     uint64_t video_tick;
+    struct dosvm_caret_clock caret_clock;
     uint64_t video_due_us, video_period_us;
     uint64_t video_flip_us;
     /* fx-doswin3: host tick of the last write that changed the CRTC start

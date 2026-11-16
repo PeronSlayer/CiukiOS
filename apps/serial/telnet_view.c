@@ -4,6 +4,7 @@
  * 80x24 terminal with its scroll-back buffer. */
 #include "telnet.h"
 #include "l10n.h"
+#include "../libdeskui/internal.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +42,13 @@ static void sync_menu(struct telnet_app *a)
     a->edit_items[1].flags = s->state == TELNET_ONLINE ? 0 : DU_ITEM_DISABLED;
     a->terminal_items[0].flags = s->log ? DU_ITEM_DISABLED : 0; a->terminal_items[1].flags = s->log ? 0 : DU_ITEM_DISABLED;
 }
+static struct du_rect telnet_caret(struct du_ui *u,const struct du_widget *w,void *user)
+{
+    (void)u;struct telnet_app *a=user;
+    if(w->id!=TV_CANVAS || !(a->s.state==TELNET_ONLINE && !a->s.scroll_back && a->s.screen.cursor_visible))return (struct du_rect){0};
+    const struct screen *s=&a->s.screen;struct du_rect b=grid_box();
+    return (struct du_rect){b.x+s->col*CELL_W,b.y+s->row*CELL_H+(a->s.prefs.block_cursor ? 0 : 13),CELL_W,(a->s.prefs.block_cursor ? CELL_H : 2)};
+}
 void telnet_paint(struct du_ui *u, void *user)
 {
     struct telnet_app *a = user; struct du_canvas c = u->canvas; struct du_rect box = grid_box();
@@ -63,11 +71,7 @@ void telnet_paint(struct du_ui *u, void *user)
             if (cells[x].attr & SCREEN_UNDERLINE) du_fill(&c, (struct du_rect){cell.x, cell.y + CELL_H - 2, CELL_W, 1}, ink);
         }
     }
-    int blink_off = a->s.prefs.blink && (u->now / 500000000ull) % 2;
-    if (!back && a->s.state == TELNET_ONLINE && s->cursor_visible && !blink_off) {
-        struct du_rect cursor = {box.x + s->col * CELL_W, box.y + s->row * CELL_H + (a->s.prefs.block_cursor ? 0 : 13), CELL_W, a->s.prefs.block_cursor ? CELL_H : 2};
-        du_fill(&c, cursor, 0x000000u);
-    }
+    if(u->input_caret_on)du_fill(&c,du_active_text_caret(u),0x000000u);
 }
 static void translate_items(struct du_menu_item *items, unsigned count, const char *context)
 { for (unsigned i = 0; i < count; i++) if (items[i].label && items[i].label[0]) items[i].label = C_(context, items[i].label); }
@@ -82,7 +86,7 @@ static const struct du_menu_item terminal_template[3] = {
 static const struct du_menu_item help_template[1] = {{NC_("menu:telnet-help", "&About Telnet"), TV_ABOUT, 0, 0, 0}};
 void telnet_attach(struct telnet_app *a, struct du_ui *u)
 {
-    a->ui = u; u->event = telnet_event; u->user = a; u->paint = telnet_paint;
+    a->ui = u; u->event = telnet_event; u->user = a; u->paint = telnet_paint; u->text_caret=telnet_caret;
     memcpy(a->connect_items, connect_template, sizeof(connect_template)); memcpy(a->edit_items, edit_template, sizeof(edit_template));
     memcpy(a->terminal_items, terminal_template, sizeof(terminal_template)); memcpy(a->help_items, help_template, sizeof(help_template));
     translate_items(a->connect_items, 3, "menu:telnet-connect"); translate_items(a->edit_items, 2, "menu:telnet-edit");
@@ -98,9 +102,22 @@ void telnet_attach(struct telnet_app *a, struct du_ui *u)
 void telnet_tick(struct telnet_app *a)
 {
     uint64_t before = a->s.received + a->s.sent; enum telnet_state state = a->s.state;
+    int old_col=a->s.screen.col,old_row=a->s.screen.row;
     telnet_pump(&a->s);
+    if(old_col!=a->s.screen.col || old_row!=a->s.screen.row)du_caret_restart(a->ui);
+    uint64_t phase=a->ui->now/500000000ull;
+    if(phase!=a->text_blink_phase && a->s.prefs.blink) {
+        struct du_rect b=grid_box();
+        for(int y=0;y<SCREEN_ROWS;y++) {
+            int source=y-a->s.scroll_back;
+            const struct screen_cell *cells=source>=0 ? a->s.screen.cells[source] : screen_history_row(&a->s.screen,(unsigned)(-source-1));
+            if(cells)for(int x=0;x<SCREEN_COLS;x++)if(cells[x].attr&SCREEN_BLINK)
+                du_invalidate(a->ui,(struct du_rect){b.x+x*CELL_W,b.y+y*CELL_H,CELL_W,CELL_H});
+        }
+    }
+    a->text_blink_phase=phase;
     if (state != a->s.state && a->s.state == TELNET_ONLINE && a->prefs_path[0]) (void)telnet_prefs_save(&a->s.prefs, a->prefs_path);   /* the recent list */
-    if (a->s.received + a->s.sent != before || state != a->s.state || a->s.prefs.blink) du_invalidate(a->ui, grid_box());
+    if (a->s.received + a->s.sent != before || state != a->s.state) du_invalidate(a->ui, grid_box());
     sync_menu(a); status(a);
 }
 static void connect_dialog(struct telnet_app *a)
@@ -130,7 +147,7 @@ static void prefs_dialog(struct telnet_app *a)
     const struct telnet_prefs *p = &a->s.prefs;
     du_form_dialog(a->ui, TV_D_PREFS, _("Terminal Preferences"), _("Terminal Options"), 400, 250, buttons, 2, 1);
     du_property_control(a->ui, 4, DU_CHECKBOX, 510, (struct du_rect){20, 40, 170, 22}, _("&Local Echo"))->value = p->local_echo;
-    du_property_control(a->ui, 5, DU_CHECKBOX, 511, (struct du_rect){20, 64, 170, 22}, _("&Blinking Cursor"))->value = p->blink;
+    du_property_control(a->ui, 5, DU_CHECKBOX, 511, (struct du_rect){20, 64, 170, 22}, _("&Blinking Text"))->value = p->blink;
     du_property_control(a->ui, 6, DU_CHECKBOX, 512, (struct du_rect){20, 88, 170, 22}, _("Bloc&k Cursor"))->value = p->block_cursor;
     du_property_control(a->ui, 7, DU_CHECKBOX, 513, (struct du_rect){20, 112, 170, 22}, _("&VT100 Arrows"))->value = p->vt100_arrows;
     du_property_control(a->ui, 8, DU_LABEL, 0, (struct du_rect){20, 148, 100, 20}, _("Buffer &Size:"));

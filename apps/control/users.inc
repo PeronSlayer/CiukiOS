@@ -109,7 +109,7 @@ static void user_paint(struct cp_app *a)
     for (int id=U_OLD;id<=U_CONFIRM;id++) {
         struct du_widget *w=du_get(a->ui,id); if (!w) continue;
         const char *value=id==U_OLD ? a->user_request.old_password : id==U_NEW ? a->user_request.password : a->user_request.confirm;
-        char mask[USERS_PASSWORD]; size_t n=strlen(value); memset(mask,'*',n); mask[n]=0;
+        char mask[USERS_PASSWORD]; size_t n=strlen(value); memset(mask,'*',n); mask[n]=0;du_masked_field(w,mask,6);
         struct du_canvas *c=&a->ui->canvas;
         du_fill(c,w->box,DU_WINDOW); du_edge(c,w->box,DU_SUNKEN);
         if (du_focused(a->ui)==id) du_outline(c,(struct du_rect){w->box.x+2,w->box.y+2,w->box.w-4,w->box.h-4},DU_SELECT);

@@ -74,7 +74,7 @@ static void update(struct terminal *t)
     if(t->follow || t->top>max)t->top=max;
     struct du_widget *s=du_get(t->ui,SCROLL); s->total=(int)n; s->page=(int)t->rows; s->value=(int)t->top;
     struct du_rect grid=du_get(t->ui,GRID)->box;
-    if (t->output_serial!=t->updated_serial) du_invalidate(t->ui,grid);
+    if (t->output_serial!=t->updated_serial) {du_caret_restart(t->ui);du_invalidate(t->ui,grid);}
     else if (t->top!=t->view_top) du_scroll(t->ui,grid,0,((int)t->view_top-(int)t->top)*TERM_CELL_H);
     else {
         unsigned output=term_visual_rows(t),first=output>t->top ? output-t->top : 0;
@@ -330,6 +330,19 @@ static void layout(struct du_ui *u,void *ctx)
     t->rows=(unsigned)(g->box.h/TERM_CELL_H); if(!t->rows)t->rows=1;
     t->selection_a=t->selection_b=0; t->selecting=0; t->text_selection.ns=0; update(t);
 }
+static struct du_rect terminal_caret(struct du_ui *u,const struct du_widget *w,void *ctx)
+{
+    (void)u;
+    struct terminal *t=ctx;
+    if(w->id!=GRID || (t->busy && !(t->foreground==TERM_FOREGROUND_CHILD && !t->child_eof)) ||
+       !t->follow || t->anchor!=t->cursor || t->selection_a!=t->selection_b || !t->columns) return (struct du_rect){0};
+    prompt(t,t->prompt_text,sizeof(t->prompt_text));
+    size_t at=strlen(t->prompt_text)-input_columns(t,strlen(t->input))+input_columns(t,t->cursor);
+    unsigned row=term_visual_rows(t)+(unsigned)(at/t->columns);
+    if(row<t->top || row-t->top>=t->rows)return (struct du_rect){0};
+    return (struct du_rect){w->box.x+(int)(at%t->columns)*TERM_CELL_W,
+        w->box.y+(int)(row-t->top)*TERM_CELL_H+13,TERM_CELL_W,2};
+}
 static void paint(struct du_ui *u,void *ctx)
 {
     struct terminal *t=ctx; struct du_rect box=du_get(u,GRID)->box; struct du_canvas c=u->canvas; c.clip=du_intersection(c.clip,box);
@@ -348,10 +361,7 @@ static void paint(struct du_ui *u,void *ctx)
             char one[4]; du_text_font(&c,DESK_FONT_MONO,box.x+(int)x*TERM_CELL_W,box.y+(int)y*TERM_CELL_H+2,cell_text((unsigned char)text[x],one),selected ? DU_SELECT_INK : 0xe8f0e8);
         }
     }
-    if((!t->busy || (t->foreground==TERM_FOREGROUND_CHILD && !t->child_eof)) && t->follow && t->anchor==t->cursor && a==b) {
-        size_t at=strlen(p)-input_columns(t,strlen(t->input))+input_columns(t,t->cursor); unsigned row=output+(unsigned)(at/t->columns);
-        if(row>=t->top && row-t->top<t->rows)du_fill(&c,(struct du_rect){box.x+(int)(at%t->columns)*TERM_CELL_W,box.y+(int)(row-t->top)*TERM_CELL_H+13,TERM_CELL_W,2},0xe8f0e8);
-    }
+    if(u->input_caret_on)du_fill(&c,du_active_text_caret(u),0xe8f0e8);
 }
 static void insert(struct terminal *t,unsigned ch)
 {
@@ -497,7 +507,7 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
 int term_attach(struct terminal *t,struct du_ui *u,const struct term_host *h)
 {
     memset(t,0,sizeof(*t)); t->host=*h; t->ui=u; snprintf(t->cwd,sizeof(t->cwd),"%s",profile_home()); t->columns=80; t->rows=25; t->follow=1;
-    u->event=term_event; u->paint=paint; u->layout=layout; u->user=t;
+    u->event=term_event; u->paint=paint; u->text_caret=terminal_caret; u->layout=layout; u->user=t;
     struct du_widget *g=du_add(u,DU_CANVAS,GRID,(struct du_rect){0},""); if(!g)return -ENOMEM; g->accepts_tab=1; g->pointer_cursor=DESK_CURSOR_TEXT;
     struct du_widget *s=du_add(u,DU_SCROLLBAR,SCROLL,(struct du_rect){0},""); if(!s)return -ENOMEM; s->vertical=1;
     /* Keep the grid at 80x25: actions are available from the context menu. */

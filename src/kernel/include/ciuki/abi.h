@@ -4357,13 +4357,16 @@ struct ciuki_dosvm_text_chunk {
 #define CIUKI_DOSVM_KEY_PRTSC 0x400u
 #define CIUKI_DOSVM_KEY_CTRL_ESC 0x800u
 #define CIUKI_DOSVM_KEYS 0xFE0u
+#define CIUKI_DOSVM_CARET_SYSTEM 1u /* policy: windowed cursor follows desktop rate/focus */
 struct ciuki_dosvm_policy {
     uint32_t marking; /* 0/1: pause at the existing guest checkpoint */
     uint32_t idle_sensitivity; /* 0..100: empty BIOS keyboard poll detection */
     uint32_t guest_keys; /* fx-pif: CIUKI_DOSVM_KEY_* bits */
     uint32_t exclusive_foreground; /* 0/1: foreground VM preference, independent of background suspension */
     uint32_t detect_windows; /* 0/1: expose the enhanced Windows compatibility version; zero preserves hiding */
-    uint32_t reserved[5];
+    uint32_t caret_flags; /* zero preserves legacy VGA timing; CARET_SYSTEM opts in */
+    uint32_t caret_blink_ms; /* 0 steady, otherwise 1..1200 ms */
+    uint32_t reserved[3];
 };
 /* fx-pif CREATE limits (Windows 98 PIF Memory page). They overlay the damage
  * words, which CREATE takes nowhere else; zero is Auto everywhere. The

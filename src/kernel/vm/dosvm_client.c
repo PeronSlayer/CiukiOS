@@ -93,6 +93,7 @@ static void window_focus(struct binding *b, bool focused)
     b->focused = focused;
     dosvm_input_focus(b->key, focused);
     struct dosvm *v=dosvm_lookup(b->key);
+    if (v) {v->caret_clock.focused=focused;v->caret_clock.next=0;}
     if (v && v->task && !focused) task_input_withdraw(v->task);
 }
 static int window_input(struct binding *b, const struct ciuki_input_event *e)
@@ -102,6 +103,7 @@ static int window_input(struct binding *b, const struct ciuki_input_event *e)
      * message to this window follows). */
     if (!dosvm_input_event(b->key,e)) return -EAGAIN;
     struct dosvm *v=dosvm_lookup(b->key);
+    if (v && e->type==CIUKI_INPUT_KEY && e->value) v->caret_clock.next=0;
     if (v && v->task && !v->fullscreen) task_input_forward(g_current,v->task);
     return 0;
 }
@@ -657,12 +659,15 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
     }
     if (op == CIUKI_DOSVM_POLICY) {
         if (c.policy.marking>1 || c.policy.idle_sensitivity>100 || c.policy.exclusive_foreground>1 || c.policy.detect_windows>1 ||
-            (c.policy.guest_keys&~CIUKI_DOSVM_KEYS)) return -EINVAL;
+            (c.policy.guest_keys&~CIUKI_DOSVM_KEYS) || (c.policy.caret_flags&~CIUKI_DOSVM_CARET_SYSTEM) ||
+            c.policy.caret_blink_ms>1200 || (!c.policy.caret_flags && c.policy.caret_blink_ms)) return -EINVAL;
         allowed.policy.marking=c.policy.marking;
         allowed.policy.idle_sensitivity=c.policy.idle_sensitivity;
         allowed.policy.guest_keys=c.policy.guest_keys;
         allowed.policy.exclusive_foreground=c.policy.exclusive_foreground;
         allowed.policy.detect_windows=c.policy.detect_windows;
+        allowed.policy.caret_flags=c.policy.caret_flags;
+        allowed.policy.caret_blink_ms=c.policy.caret_blink_ms;
     }
     if (op == CIUKI_DOSVM_WAIT_PRESENT) {
         if (!c.wait.timeout_ms || c.wait.timeout_ms > CIUKI_DOSVM_WAIT_MAX_MS) return -EINVAL;
@@ -830,6 +835,8 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
             binding_priority(b,v);
             v->guest_keys=(uint16_t)c.policy.guest_keys;   /* fx-pif: PIF Windows shortcut keys */
             v->detect_windows=c.policy.detect_windows!=0;
+            if(v->caret_clock.system!=(c.policy.caret_flags!=0) || v->caret_clock.blink_ms!=c.policy.caret_blink_ms) v->caret_clock.next=0;
+            v->caret_clock.system=c.policy.caret_flags!=0;v->caret_clock.blink_ms=c.policy.caret_blink_ms;
             if (v->window_marking) dosvm_kbd_release(v);
             dosvm_idle_wake(v);
             g_need_resched=true;

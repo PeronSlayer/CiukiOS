@@ -20,6 +20,10 @@ static void shell_edit_cancel_paste(struct desktop *d)
 void desk_shell_edit_blur(struct desktop *d)
 {
     shell_edit_cancel_paste(d);
+    if(d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_CONSOLE)damage(d,dc_caret(d,d->focus));
+    for(int k=0;k<3;k++)if(d->sh.text_editors[k]) {
+        struct du_rect r=du_active_text_caret(d->sh.text_editors[k]);damage(d,(struct desk_box){r.x,r.y,r.w,r.h});
+    }
     if(d->sh.text_editor) {du_popups_close(d->sh.text_editor);du_release(d->sh.text_editor);}
     if(d->sh.shutdown_ui) {
         struct du_dialog *dialog=&d->sh.shutdown_ui->dialog;
@@ -32,6 +36,7 @@ static void shell_widget_state(struct desktop *d,struct du_ui *u)
     u->canvas.pixels=d->pixels;u->canvas.width=d->width;u->canvas.height=d->height;
     u->canvas.clip=(struct du_rect){0,0,(int)d->width,(int)d->height};
     u->input_layout=(unsigned)d->sh.cfg.keyboard;u->caps=d->text_caps;
+    u->input_blink_ms=(unsigned)d->sh.cfg.cursor_blink_ms;
     u->input_double_ms=(unsigned)d->sh.cfg.double_click_ms;
     u->now=d->now_ns;u->modifiers=d->sh.modifiers;
     u->keys[DU_KEY_LSHIFT]=!!(u->modifiers&DU_SHIFT);u->keys[DU_KEY_RSHIFT]=0;
@@ -98,6 +103,7 @@ static void shell_edit_sync(struct desktop *d,int mode,struct du_ui *u)
     *all=w->anchor==0 && w->cursor==strlen(w->text) && w->cursor!=0;
     if(mode==1)d->sh.run_length=(unsigned)strlen(text);
     else d->sh.background_valid=0;
+    d->shell_caret_hidden=0;d->shell_caret_next=0;
     damage_all(d);
 }
 static void shell_edit_draw(struct desktop *d,int mode,struct du_canvas *c,struct du_rect box,int focused)
@@ -120,7 +126,7 @@ static int shell_edit_pointer(struct desktop *d,int mode,int button,int down)
     struct du_ui *u=shell_edit_ui(d,mode);if(!u)return 0;
     int inside=du_contains(u->widgets[0].box,d->mouse_x,d->mouse_y);
     if(!inside && !u->popup && u->capture<0)return 0;
-    if(down)shell_edit_cancel_paste(d);
+    if(down) {shell_edit_cancel_paste(d);d->shell_caret_hidden=0;d->shell_caret_next=0;}
     d->sh.text_editor=u;d->sh.text_editor_mode=mode;
     if(mode==1 && d->sh.run)d->sh.run->focus=0;
     struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=d->mouse_x,.value2=d->mouse_y,.monotonic_ns=d->now_ns};

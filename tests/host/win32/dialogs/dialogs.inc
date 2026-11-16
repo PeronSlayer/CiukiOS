@@ -656,6 +656,26 @@ static void test_edit(void) {
   SendMessageA(e, EM_GETRECT, 0, (LPARAM)&format);
   CHECK(caret.x == format.left + u32_text_width(f, "Hello", 5));
   CHECK(caret.y == format.top);
+  /* fx-caretblink: the production caret inverter follows the setting,
+   * restarts even at an unchanged position, and stops when deactivated. */
+  CHECK(SetForegroundWindow(parent));u32_activate(u32_window(parent),1,1);SetFocus(e);
+  CHECK(GetForegroundWindow()==parent && GetFocus()==e);
+  UINT saved_blink=GetCaretBlinkTime();
+  CHECK(SetCaretBlinkTime(100));CHECK(GetCaretBlinkTime()==100);
+  CHECK(SetCaretPos(caret.x,caret.y));
+  struct u32_window *caret_root=u32_root(u32_window(e));
+  POINT caret_origin=u32_origin(u32_window(e)),caret_surface=u32_surface_origin(caret_root);
+  uint32_t *caret_pixel=(uint32_t *)((uint8_t *)caret_root->surface.pixels+
+      (caret_origin.y-caret_surface.y+caret.y)*caret_root->surface.pitch)+caret_origin.x-caret_surface.x+caret.x;
+  uint32_t caret_visible=*caret_pixel;
+  ui_kernel_pause(100);u32_caret_sync();CHECK(*caret_pixel!=caret_visible);
+  CHECK(SetCaretPos(caret.x,caret.y));CHECK(*caret_pixel==caret_visible);
+  CHECK(SetCaretBlinkTime(0xffffffffu));ui_kernel_pause(1000);u32_caret_sync();
+  CHECK(GetCaretBlinkTime()==0xffffffffu && *caret_pixel==caret_visible);
+  SetFocus(parent);u32_caret_sync();CHECK(*caret_pixel!=caret_visible);
+  SetFocus(e);CHECK(SetCaretBlinkTime(saved_blink));
+  puts("TRACE caret blink: configured interval, same-position restart, steady and focus suppression");
+
   /* Shift+Left selects; typing replaces; one-step undo. */
   uint8_t keys[256] = {0};
   keys[VK_SHIFT] = 0x80;

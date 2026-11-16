@@ -10,6 +10,7 @@
 #include "numeric_alt.h"
 #include "utf8_match.h"
 #include "../libdeskui/internal.h"
+#include "../../src/shared/caret_clock.h"
 #include "version_name.h"
 #include "../files/entry_order.h"
 #include "../libdeskui/deskui.h"
@@ -110,6 +111,8 @@ static void shell_notice_record(const char *kind, int icon, const char *title, c
 #define SH_TIP       0xffffe1u      /* tooltip paper */
 static void tooltip_hide(struct desktop *d);
 static void logon_paint(struct desktop *,struct desk_box);
+static struct desk_box logon_caret(struct desktop *);
+static struct desk_box address_caret(struct desktop *);
 static struct desk_box program_tray_box(const struct desktop *,unsigned);
 static void nv_menu_action(struct desktop *, int);   /* fx-notify, shell_notify.h */
 /* G4: the taskbar's keyboard focus (KB-13) and the access keys of menus (SM-9). */
@@ -6401,18 +6404,21 @@ void desk_shell_tick(struct desktop *d)
     int editing=edited>=0;
     for(int i=0;i<DESK_CLIENTS;i++)if(d->clients[i].window && !d->clients[i].minimized &&
         d->clients[i].internal==DESK_INTERNAL_RUN && d->focus==i)run=i;
-    unsigned old_caret=d->shell_caret_hidden;
-    uint64_t interval=(uint64_t)d->sh.cfg.cursor_blink_ms*1000000;
-    if(!editing && run<0) {d->shell_caret_hidden=0;d->shell_caret_next=0;}
-    else if(!interval) {d->shell_caret_hidden=0;d->shell_caret_next=UINT64_MAX;}
-    else if(!d->shell_caret_next || d->shell_caret_next==UINT64_MAX)d->shell_caret_next=d->now_ns+interval;
-    else if(d->now_ns>=d->shell_caret_next) {
-        d->shell_caret_hidden^=1;d->shell_caret_next=d->now_ns+interval;
+    struct desk_box caret={0};
+    if(d->sh.user_gate>0) caret=logon_caret(d);
+    else if(!d->sh.levels && !d->sh.gate && !d->power.state && !d->saver_active) {
+        if(d->sh.address_focus && d->focus<0)caret=address_caret(d);
+        int mode=run>=0 && d->sh.run && !d->sh.run->focus ? 1 : editing && d->focus<0 ? (d->sh.icon_editing>=0 ? 2 : 3) : 0;
+        if(mode && !caret.w) {
+            struct du_ui *u=shell_edit_ui(d,mode);
+            if(u) {u->focused_window=1;struct du_rect r=du_active_text_caret(u);caret=(struct desk_box){r.x,r.y,r.w,r.h};}
+        } else if(d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_CONSOLE)
+            caret=dc_caret(d,d->focus);
     }
-    if(old_caret!=d->shell_caret_hidden) {
-        if(run>=0)damage(d,desk_content(&d->clients[run]));
-        if(editing)icon_repaint(d,edited);
-    }
+    int on=!d->shell_caret_hidden;
+    if(du_caret_step(d->now_ns,(unsigned)d->sh.cfg.cursor_blink_ms,caret.w>0 && caret.h>0,&on,&d->shell_caret_next))
+        damage(d,caret);
+    d->shell_caret_hidden=!on;
     while(d->pointer_trail_count && d->pointer_trail[d->pointer_trail_count-1].until<=d->now_ns) {
         unsigned k=--d->pointer_trail_count;
         damage(d,(struct desk_box){d->pointer_trail[k].x-64,d->pointer_trail[k].y-64,128,128});

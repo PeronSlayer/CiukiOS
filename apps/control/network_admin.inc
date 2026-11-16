@@ -216,7 +216,7 @@ static void np_paint(struct cp_app *a)
         return;
     }
     const char *values[]={a->np_record.head.old_password,a->np_record.head.password,a->np_confirm};
-    for(unsigned i=0;i<3;i++) {struct du_widget *w=du_get(a->ui,CP_NP_OLD+(int)i);if(!w)continue;char stars[16];size_t n=strlen(values[i]);memset(stars,'*',n);stars[n]=0;du_fill(&a->ui->canvas,w->box,DU_WINDOW);du_edge(&a->ui->canvas,w->box,DU_SUNKEN);du_text_fit(&a->ui->canvas,w->box.x+6,w->box.y+5,w->box.w-12,stars,DU_INK);}
+    for(unsigned i=0;i<3;i++) {struct du_widget *w=du_get(a->ui,CP_NP_OLD+(int)i);if(!w)continue;char stars[16];size_t n=strlen(values[i]);memset(stars,'*',n);stars[n]=0;du_masked_field(w,stars,6);du_fill(&a->ui->canvas,w->box,DU_WINDOW);du_edge(&a->ui->canvas,w->box,DU_SUNKEN);du_text_fit(&a->ui->canvas,w->box.x+6,w->box.y+5,w->box.w-12,stars,DU_INK);}
 }
 static int np_event(struct cp_app *a,const struct du_event *e)
 {

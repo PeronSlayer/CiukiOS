@@ -6,6 +6,7 @@
  * the same location and record layout as its writer, never a public ABI.
  */
 #include "../libdeskui/job.h"
+#include "../libdeskui/internal.h"
 #include "../desktop/network_launch.h"
 #include "../../sdk/libciuki/name_wire.h"
 #include "../netshare/browse_view.h"
@@ -544,7 +545,7 @@ static int fn_capture(struct fn_objects *a)
 static void fn_paint(struct du_ui *u,void *v)
 {
     struct fn_objects *a=v;struct du_widget *w=du_get(u,FN_PASSWORD);if(!w)return;
-    du_fill(&u->canvas,w->box,0xffffff);du_edge(&u->canvas,w->box,DU_SUNKEN);char mask[64];size_t n=strlen(a->desired.password);memset(mask,'*',n);mask[n]=0;du_text_fit(&u->canvas,w->box.x+5,w->box.y+5,w->box.w-10,mask,0);
+    du_fill(&u->canvas,w->box,0xffffff);du_edge(&u->canvas,w->box,DU_SUNKEN);char mask[64];size_t n=strlen(a->desired.password);memset(mask,'*',n);mask[n]=0;du_masked_field(w,mask,5);du_text_fit(&u->canvas,w->box.x+5,w->box.y+5,w->box.w-10,mask,0);
     if(u->focus>=0 && u->widgets[u->focus].id==FN_PASSWORD)du_dotted(&u->canvas,(struct du_rect){w->box.x+2,w->box.y+2,w->box.w-4,w->box.h-4});
 }
 static void fn_connect(struct fn_objects *a,const struct fn_connection *c)

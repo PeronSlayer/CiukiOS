@@ -1,3 +1,4 @@
+#include "../../../src/shared/caret_clock.h"
 /* Windows classic look drawn from GDI primitives: edges, frame controls,
  * text helpers, system brushes, font layout data, the caret, personality-
  * owned non-client bands (menu bar, borders, scroll bars) and their hit
@@ -591,7 +592,10 @@ struct caret {
   HANDLE bitmap;
   POINT pos;
   int width, height, hidden;
-  BOOL drawn, paint_hidden;
+  BOOL drawn, paint_hidden, active;
+  int on;
+  uint64_t next, elapsed;
+  DWORD sampled;
   UINT blink;
   RECT published; HWND published_root; DWORD published_wire, published_generation;
 };
@@ -649,7 +653,8 @@ static void caret_publish(struct caret *c) {
     c->published_wire=root->wire;c->published_generation=root->generation;
   }
 }
-void u32_caret_sync(void) { caret_publish(caret_for(u32_tid(),0)); }
+static void caret_update(struct caret *, BOOL);
+void u32_caret_sync(void) { struct caret *c=caret_for(u32_tid(),0);caret_update(c,0);caret_publish(c); }
 static void caret_xor(struct caret *c) {
   const struct u32_graphics *g = u32_graphics();
   HDC dc = g && IsWindow(c->hwnd) ? GetDC(c->hwnd) : 0;
@@ -659,14 +664,35 @@ static void caret_xor(struct caret *c) {
   }
   c->drawn = !c->drawn;
 }
-static void W32API caret_timer(HWND h, UINT m, uintptr_t id, DWORD t) {
-  (void)m, (void)id, (void)t;
-  U32_GUARD;
-  struct caret *c = caret_for(u32_tid(), 0);
-  if (c && c->hwnd == h && !c->hidden && !c->paint_hidden)
-    caret_xor(c);
-}
 #define CARET_TIMER ((uintptr_t)0xfffe)
+static BOOL caret_active(struct caret *c) {
+  struct u32_window *w=c ? u32_window(c->hwnd) : 0,*root=w ? u32_root(w) : 0;
+  return root && !c->hidden && GetFocus()==c->hwnd && u32_foreground==root->handle &&
+    IsWindowVisible(c->hwnd) && !IsIconic(root->handle);
+}
+static void W32API caret_timer(HWND, UINT, uintptr_t, DWORD);
+static void caret_update(struct caret *c, BOOL restart) {
+  if(!c || !c->hwnd)return;
+  BOOL active=caret_active(c);
+  if(restart || active!=c->active) {
+    KillTimer(c->hwnd,CARET_TIMER);c->next=0;c->on=1;
+    if(active && c->blink && c->blink!=0xffffffffu)
+      SetTimer(c->hwnd,CARET_TIMER,c->blink,caret_timer);
+  }
+  c->active=active;
+  DWORD sampled=GetTickCount();c->elapsed+=(uint64_t)(DWORD)(sampled-c->sampled)*1000000;c->sampled=sampled;
+  du_caret_step(c->elapsed,c->blink==0xffffffffu ? 0 : c->blink,
+                active,&c->on,&c->next);
+  BOOL visible=active && c->on && !c->paint_hidden;
+  if(visible!=c->drawn)caret_xor(c);
+}
+void u32_caret_input(void) {struct caret *c=caret_for(u32_tid(),0);caret_update(c,1);caret_publish(c);}
+static void W32API caret_timer(HWND h, UINT m, uintptr_t id, DWORD t) {
+  (void)m;(void)id;(void)t;
+  U32_GUARD;
+  struct caret *c=caret_for(u32_tid(),0);
+  if(c && c->hwnd==h)caret_update(c,0);
+}
 BOOL W32API DestroyCaret(void) {
   U32_GUARD;
   struct caret *c = caret_for(u32_tid(), 0);
@@ -697,8 +723,6 @@ BOOL W32API CreateCaret(HWND h, HANDLE bitmap, int w, int height) {
   c->hidden = 1;
   c->drawn = 0;
   c->pos = (POINT){0, 0};
-  if (c->blink && c->blink != 0xffffffffu)
-    SetTimer(h, CARET_TIMER, c->blink, caret_timer);
   return 1;
 }
 BOOL W32API ShowCaret(HWND h) {
@@ -708,8 +732,7 @@ BOOL W32API ShowCaret(HWND h) {
     return 0;
   if (c->hidden > 0)
     c->hidden--;
-  if (!c->hidden && !c->drawn && !c->paint_hidden)
-    caret_xor(c);
+  caret_update(c,1);
   u32_caret_sync();
   return 1;
 }
@@ -729,14 +752,11 @@ BOOL W32API SetCaretPos(int x, int y) {
   struct caret *c = caret_for(u32_tid(), 0);
   if (!c || !c->hwnd)
     return 0;
-  if (c->pos.x == x && c->pos.y == y)
-    return 1;
   BOOL was = c->drawn;
   if (was)
     caret_xor(c);
   c->pos = (POINT){x, y};
-  if (!c->hidden && !c->paint_hidden)
-    caret_xor(c);
+  caret_update(c,1);
   u32_caret_sync();
   return 1;
 }
@@ -753,8 +773,7 @@ void u32_caret_preferences(void)
   UINT blink=u32_input_value(DESK_INPUT_BLINK);
   for(UINT i=0;i<sizeof(carets)/sizeof(carets[0]);i++)if(carets[i].tid) {
     struct caret *c=&carets[i];c->blink=blink;
-    if(!blink && c->hwnd && !c->hidden && !c->paint_hidden && !c->drawn)caret_xor(c);
-    if(c->hwnd) {KillTimer(c->hwnd,CARET_TIMER);if(blink)SetTimer(c->hwnd,CARET_TIMER,blink,caret_timer);}
+    caret_update(c,1);
   }
 }
 BOOL W32API SetCaretBlinkTime(UINT n) {
@@ -763,12 +782,8 @@ BOOL W32API SetCaretBlinkTime(UINT n) {
   if (!c)
     return 0;
   if(!u32_input_setting(DESK_INPUT_BLINK,n==0xffffffffu ? 0 : n,0))return 0;
-  c->blink = n;
-  if (c->hwnd) {
-    KillTimer(c->hwnd, CARET_TIMER);
-    if (n && n != 0xffffffffu)
-      SetTimer(c->hwnd, CARET_TIMER, n, caret_timer);
-  }
+  c->blink=n==0xffffffffu ? 0 : n;
+  caret_update(c,1);
   return 1;
 }
 UINT W32API GetCaretBlinkTime(void) {
@@ -788,8 +803,7 @@ void u32_caret_paint(HWND h, HDC dc) {
     c->paint_hidden = 1;
   } else {
     c->paint_hidden = 0;
-    if (!c->hidden && !c->drawn)
-      caret_xor(c);
+    caret_update(c,0);
   }
 }
 void u32_caret_destroyed(HWND h) {

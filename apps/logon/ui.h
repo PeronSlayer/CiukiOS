@@ -73,6 +73,9 @@ struct lui {
     struct lgn_state state;
     int state_valid, visible, dirty, view, focus, selected, busy;
     uint64_t next_query, retry_until, last_generation;
+    unsigned caret_blink_ms;
+    int caret_on;
+    uint64_t caret_next;
     struct { uint32_t uid; int blank_logon; char name[32]; } accounts[LUI_ACCOUNTS];
     unsigned count;
     int list_valid;
@@ -106,6 +109,7 @@ struct lui {
 void lui_init(struct lui *, const struct lui_host *, const uint32_t *portrait, int layout);
 /* Periodic work: state queries and account list. now in ms. */
 void lui_tick(struct lui *);
+struct du_rect lui_caret_rect(struct lui *);
 /* One input event from the trusted grant (MOTION already in design pixels). */
 void lui_input(struct lui *, const struct ciuki_input_event *);
 /* Paints the design canvas (LUI_W x LUI_H) when visible. */

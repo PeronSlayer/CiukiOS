@@ -123,7 +123,7 @@ static void dun_paint(struct cp_app *a)
 {
     if(a->page!=CP_INTERNET || a->internet_tab!=7)return;
     struct du_widget *w=du_get(a->ui,CP_DUN_PASSWORD);if(!w)return;
-    char stars[128];size_t n=strlen(a->dun_password);memset(stars,'*',n);stars[n]=0;
+    char stars[128];size_t n=strlen(a->dun_password);memset(stars,'*',n);stars[n]=0;du_masked_field(w,stars,6);
     du_fill(&a->ui->canvas,w->box,DU_WINDOW);du_edge(&a->ui->canvas,w->box,DU_SUNKEN);
     du_text_fit(&a->ui->canvas,w->box.x+6,w->box.y+5,w->box.w-12,stars,DU_INK);
 }

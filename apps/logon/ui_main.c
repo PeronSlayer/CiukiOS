@@ -234,6 +234,19 @@ static int machine_layout(void)
     fclose(f);
     return logon_keyboard_layout(&keyboard);
 }
+/* The secure desktop has no application channel. Until a user session owns
+ * it, its preference is the same saved machine default as its keyboard. */
+static unsigned machine_blink(void)
+{
+    FILE *f=fopen(DESK_SETTINGS_PATH,"r");unsigned blink=530;if(!f)return blink;
+    char line[128];
+    while(fgets(line,sizeof(line),f))if(!strncmp(line,"cursor_blink_ms=",16)) {
+        char *end;unsigned long n=strtoul(line+16,&end,10);
+        while(*end==' ' || *end=='\r' || *end=='\n')end++;
+        if(end!=line+16 && !*end && n<=1200)blink=(unsigned)n;
+    }
+    fclose(f);return blink;
+}
 static void sleep_ms(unsigned ms)
 { struct timespec t={.tv_sec=(time_t)(ms/1000u),.tv_nsec=(long)(ms%1000u)*1000000L}; nanosleep(&t,NULL); }
 
@@ -265,6 +278,10 @@ static int step(const struct ciuki_input_event *events,int n,int owed)
         lui_input(&ui,&e);
     }
     int was_visible=ui.visible;
+    if(ui.visible && now_ms(NULL)>=ui.next_query) {
+        unsigned blink=machine_blink();
+        if(blink!=ui.caret_blink_ms) {ui.caret_blink_ms=blink;ui.caret_next=0;ui.caret_on=1;ui.dirty=1;}
+    }
     lui_tick(&ui);
     if (ui.visible && desk_theme_poll(DESK_SETTINGS_PATH,monotonic_ns())) {
         /* fx-logon-latency: a theme change rebuilds the cached layer. */
@@ -300,7 +317,7 @@ int main(void)
     load_portrait(&portrait);
     lgn_client_init(&logon_link,&lgn_client_ciuki,LGN_SERVICE_LOGON,LGN_ROLE_LOGON);
     lgn_client_init(&auth_link,&lgn_client_ciuki,LGN_SERVICE_AUTH,LGN_ROLE_ACCOUNT);
-    lui_init(&ui,&host,portrait,machine_layout());
+    lui_init(&ui,&host,portrait,machine_layout());ui.caret_blink_ms=machine_blink();
     (void)desk_theme_poll(DESK_SETTINGS_PATH,monotonic_ns());
     du_screen_init(&screen,LUI_W,LUI_H);
     screen.display=N.display; screen.input=N.input;

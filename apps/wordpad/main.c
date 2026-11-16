@@ -25,7 +25,7 @@ struct pad_main {
     struct media_stage *media_stages;uint32_t media_serial;
     struct wp_app app; struct du_ui ui; struct du_window window; struct cp_ui printing;
     struct du_job opening; const char *path; char *raw; size_t length; int open_error; char resolved[CN_PATH]; uint64_t open_revision;
-    uint64_t links_at; /* next automatic-link check (monotonic seconds; the caret timer wakes the loop) */
+    uint64_t links_at; /* next automatic-link check (monotonic seconds) */
     struct wp_float_host floats;   /* fx-bc-ax8 */
 };
 
@@ -187,6 +187,13 @@ static void idle(void *arg)
 {
     struct pad_main *m = arg;
     media_stages_cleanup(m,0);
+    int automatic_links=0,link_timer=0;
+    for(unsigned i=0;i<m->app.doc.npics;i++)
+        if(m->app.doc.pics[i] && m->app.doc.pics[i]->objkind==WP_OBJ_AUTLINK) {automatic_links=1;break;}
+    for(unsigned i=0;i<DU_TIMERS;i++)if(m->ui.timers[i].active && m->ui.timers[i].id==1)link_timer=1;
+    /* Link updates remain scheduled even with a steady or unfocused caret. */
+    if(automatic_links && !link_timer)du_timer_start(&m->ui,1,2000000000ull,1);
+    else if(!automatic_links && link_timer)du_timer_stop(&m->ui,1);
     struct timespec now;
     if (!clock_gettime(CLOCK_MONOTONIC,&now) && (uint64_t)now.tv_sec>=m->links_at) {
         m->links_at=(uint64_t)now.tv_sec+2;   /* automatic links: OLEUPDATE_ALWAYS */

@@ -987,7 +987,7 @@ static void owned_message(struct du_window *w, struct desk_packet *p)
             /* A pop-up (WinHelp context pop-up) closes when it is deactivated. */
             if (u->dialog.kind && owned_popup(&u->dialog)) du_dialog_close(u);
         }
-        u->focused_window = p->focused != 0;
+        u->focused_window=p->focused != 0;du_caret_restart(u);
         du_view_leave(u, entered);
         u->dialog_dirty = 1;
         break;
@@ -1067,7 +1067,14 @@ int du_window_turn(struct du_window *w, uint64_t now)
             if(w->ui->input_layout!=p.input_settings[0])w->ui->input_dead=0;
             w->ui->input_layout=p.input_settings[0];w->ui->input_blink_ms=p.input_settings[3];
             w->ui->input_wheel_lines=p.input_settings[6];w->ui->input_double_ms=p.input_settings[9];
-            w->ui->input_caret_on=1;w->ui->input_caret_deadline=0;w->ui->dirty=1;
+            du_caret_restart(w->ui);w->ui->dirty=1;
+            if(w->ui->dialog_shown)w->ui->dialog_dirty=1;
+            for(unsigned k=0;k<DU_TOOLS;k++) if(w->owned_tools[k].tool) {
+                struct du_ui *t=w->owned_tools[k].tool;
+                t->input_layout=p.input_settings[0];t->input_blink_ms=p.input_settings[3];
+                t->input_wheel_lines=p.input_settings[6];t->input_double_ms=p.input_settings[9];
+                t->now=w->ui->now;du_caret_restart(t);t->dirty=1;
+            }
             /* Let property sheets observe the desktop's settings broadcast. */
             if(w->message) w->message(w,&p,w->user);
             break;
@@ -1247,6 +1254,12 @@ int du_window_wait(struct du_window *w, uint64_t deadline)
     if (w->completion) fds[n++]=(struct pollfd){w->completion->fd[0],POLLIN,0};
     for (unsigned i=0;i<u->wait_count && i<4;i++)
         if (u->wait_fds[i]>=0) fds[n++]=(struct pollfd){u->wait_fds[i],POLLIN,0};
+    /* Callers with their own I/O deadline must still wake every focused caret,
+     * including owned tool windows sharing this channel. */
+    uint64_t next=du_next_deadline(u);if(next<deadline)deadline=next;
+    for(unsigned k=0;k<DU_TOOLS;k++) if(w->owned_tools[k].state==2 && w->owned_tools[k].tool) {
+        next=du_next_deadline(w->owned_tools[k].tool);if(next<deadline)deadline=next;
+    }
     int r=poll(fds,n,du_wait_ms(du_now(),deadline));
     if (r<0) return errno==EINTR ? 0 : -1;
     for (unsigned i=0;i<n;i++) if (fds[i].revents&POLLNVAL) { errno=EBADF; return -1; }

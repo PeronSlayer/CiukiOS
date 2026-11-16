@@ -71,7 +71,7 @@ static void certificates_paint(struct cp_app *a)
 {
     if(a->page!=CP_INTERNET || a->internet_tab!=6)return;
     struct du_widget *w=du_get(a->ui,CP_CERT_PASSWORD);if(!w)return;
-    char mask[128];size_t n=strlen(a->cert_request.password);memset(mask,'*',n);mask[n]=0;
+    char mask[128];size_t n=strlen(a->cert_request.password);memset(mask,'*',n);mask[n]=0;du_masked_field(w,mask,6);
     du_fill(&a->ui->canvas,w->box,DU_WINDOW);du_edge(&a->ui->canvas,w->box,DU_SUNKEN);
     if(du_focused(a->ui)==w->id)du_outline(&a->ui->canvas,(struct du_rect){w->box.x+2,w->box.y+2,w->box.w-4,w->box.h-4},DU_SELECT);
     du_text_fit(&a->ui->canvas,w->box.x+6,w->box.y+5,w->box.w-12,mask,DU_INK);

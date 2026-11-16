@@ -79,7 +79,7 @@ static void provider_paint(struct cp_app *a)
     for(unsigned i=0;i<3;i++) {
         struct du_widget *w=du_get(a->ui,CP_PROVIDER_OLD+(int)i);if(!w)continue;
         const char *s=i==0 ? a->provider_request.old_password : i==1 ? a->provider_request.password : a->provider_request.confirm;
-        char mask[15];size_t n=strlen(s);memset(mask,'*',n);mask[n]=0;
+        char mask[15];size_t n=strlen(s);memset(mask,'*',n);mask[n]=0;du_masked_field(w,mask,6);
         du_fill(&a->ui->canvas,w->box,DU_WINDOW);du_edge(&a->ui->canvas,w->box,DU_SUNKEN);
         if(du_focused(a->ui)==w->id)du_outline(&a->ui->canvas,(struct du_rect){w->box.x+2,w->box.y+2,w->box.w-4,w->box.h-4},DU_SELECT);
         du_text_fit(&a->ui->canvas,w->box.x+6,w->box.y+5,w->box.w-12,mask,DU_INK);

@@ -814,4 +814,20 @@ static void timezone_defaults(void)
     st_free(&a);
     puts("PASS Setup time-zone defaults: Language=it with US keyboard, keyboard changes, collected Rome/local answers, explicit UTC preserved, English fallback");
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();timezone_defaults();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();memory_failures();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
+static void caretblink_case(void)
+{
+    fixture();init();a.page=ST_PAGE_ACCOUNT;st_page_build(&a);focus(ST_ID_SECRET);
+    ui.input_blink_ms=100;ui.now=f.now=1000000000ull;ui.input_caret_on=1;ui.input_caret_deadline=1100000000ull;
+    st_render(&a);struct du_rect r=du_active_text_caret(&ui);assert(r.w==1 && r.h>0);
+    uint32_t visible=pixels[r.y*ST_W+r.x];
+    du_tick(&ui,1100000000ull);assert(!ui.input_caret_on && ui.dirty==3);
+    assert(ui.invalid.x==r.x && ui.invalid.y==r.y && ui.invalid.w==r.w && ui.invalid.h==r.h);
+    st_render(&a);assert(pixels[r.y*ST_W+r.x]!=visible);
+    ui.input_blink_ms=0;ui.input_caret_deadline=0;du_tick(&ui,1200000000ull);
+    assert(ui.input_caret_on && du_next_deadline(&ui)==UINT64_MAX);
+    ui.input_blink_ms=100;ui.input_caret_deadline=1300000000ull;
+    f.now=1300000000ull;ui.dirty=0;st_turn(&a);assert(!ui.input_caret_on); /* real Setup loop ticks */
+    du_window_focus(&ui,0);assert(!du_active_text_caret(&ui).w);st_free(&a);
+    puts("PASS Setup caret: secret canvas, exact rate, rectangle-only renderer, steady, focus and production loop tick");
+}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();timezone_defaults();caretblink_case();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();memory_failures();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

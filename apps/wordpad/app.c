@@ -786,7 +786,7 @@ static void paint_doc(struct wp_app *a, struct du_canvas *c)
     unsigned first = wp_layout_line_at_y(&a->lay, a->top);
     for (unsigned i = first; i < a->lay.n && a->lay.lines[i].y - a->top < b.h; i++)
         paint_line(a, &cv, b, &a->lay, i, ox, oy, 1, 1, lo, hi);
-    if (lo == hi && a->caret_on && a->ui->focused_window && du_focused(a->ui) == W_DOC && !a->ui->dialog.kind) {
+    if (lo == hi && a->ui->input_caret_on && a->ui->focused_window && du_focused(a->ui) == W_DOC && !a->ui->dialog.kind) {
         int x, y, h; caret_xy(a, a->cursor, &x, &y, &h);
         du_fill(&cv, (struct du_rect){ox + x, oy + y, 1, h}, 0x000000u);
     }
@@ -3139,11 +3139,6 @@ void wp_event(struct du_ui *u, const struct du_event *e, void *ctx)
         if (e->key == DU_KEY_ESC && a->find_mode && id >= W_FLABEL && id <= W_RALL) { hide_find(a); return; }
         if (id == W_DOC || id == 0 || a->preview) handle_key(a, e);
         return;
-    case DU_EV_TICK:
-        if (e->id == 1) { a->caret_on = !a->caret_on; if (!has_selection(a) && !a->preview) {
-            int x, y, h; caret_xy(a, a->cursor, &x, &y, &h);
-            du_invalidate(u, du_intersection(a->doc_box, (struct du_rect){a->doc_box.x + PAD - a->left + x - 1, a->doc_box.y - a->top + y, 3, h})); } }
-        return;
     case DU_EV_SELECT:
         if (id == W_FONTBTN && e->index >= 0 && (unsigned)e->index < a->doc.nfonts) { struct wp_cstyle st = {e->index, 0, -1, 0, 0}; apply_chars(a, &st); }
         else if (id == W_SIZEBTN && e->index >= 0 && (unsigned)e->index < sizeof(sizes_hp) / sizeof(*sizes_hp)) { struct wp_cstyle st = {-1, (int)sizes_hp[e->index], -1, 0, 0}; apply_chars(a, &st); }
@@ -3258,7 +3253,6 @@ int wp_attach(struct wp_app *a, struct du_ui *u)
     du_add(u, DU_BUTTON, W_FCASE, zero, C_("dialog:wordpad-find", "[ ] Match &case")); du_add(u, DU_BUTTON, W_FCLOSE, zero, "X");
     du_add(u, DU_LABEL, W_RLABEL, zero, C_("dialog:wordpad-find", "Replace &with:")); du_add(u, DU_EDIT, W_REPL, zero, "");
     du_add(u, DU_BUTTON, W_RONE, zero, C_("dialog:wordpad-find", "&Replace")); du_add(u, DU_BUTTON, W_RALL, zero, C_("dialog:wordpad-find", "Replace &All"));
-    du_timer_start(u, 1, 530000000ull, 1);
     settings_load(a);
     wp_layout_ui(a);
     du_focus(u, W_DOC);

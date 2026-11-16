@@ -2083,6 +2083,7 @@ void du_draw_dialog(struct du_ui *u)
         c->clip = old;
     }
     if (d->on_draw) { struct du_rect keep = c->clip; d->on_draw(u); c->clip = keep; }
+    du_draw_masked_caret(u);
     desk_theme=saved;
 }
 
