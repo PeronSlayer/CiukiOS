@@ -346,7 +346,8 @@ place: `wrkc03_2.htm`, Optional Components / Dependencies / NoChoice, and
 `wrkc27_2.htm`, Tables 27.3–27.4 and the uninstall note. Dependencies and SFC
 ownership keep the round-2 behavior. Startup Disk remains deferred after beta.
 
-The lead's fx-cp-setup-r3 decision supersedes round 2 only for soundfonts:
+Historical decision, superseded for the full bank by fx-sfoptional below:
+the lead's fx-cp-setup-r3 decision supersedes round 2 only for soundfonts:
 FluidR3 banks and their inventory stay installed as system files; they are
 absent from the removable catalogue, warnings and COMPONEN sources. The
 licence/source component classification remains for provenance. Repository
@@ -390,3 +391,23 @@ absent. Removed soundfont sources: three files / 167,125,842 bytes.
 The spare exceeds the required 20 MiB by 19,492,864 bytes. All other groups
 fit without compression or scope reduction. This is not a newly built ISO
 measurement. The lead retains actual ISO alignment/size/hash qualification.
+
+### Full SoundFont optional (fx-sfoptional)
+
+The lead's fx-sfoptional directive supersedes round 3 for the full bank.
+The canonical 512 MiB disk requires only `FluidR3_Ciuki.sf2`, its inventory
+and notices; the reduced bank is the automatic default on every RAM profile.
+The full `FluidR3_GM.sf2` has its own optional `soundfont` catalogue row and
+is staged only into the matching Setup CD's `COMPONEN` tree. Its pinned
+size/hash are recorded on the ready disk without shipping its bytes there.
+The detached native Setup catalogue projects this optional record to
+`/CiukiOS/System/SoundFonts` without scanning an installed volume.
+
+Control Panel > Hardware and Sound > Sounds and Audio Devices > SoundFonts
+offers **Install the full General MIDI bank from CD**, using the existing
+asynchronous, administrator-only component service and matching-CD digest
+checks. **Add SoundFont...** still accepts a user's `.sf2` file. Installation
+preserves bank preferences and MIDI schemes; **Set as default** remains an
+explicit user action. The optional full bank is outside mandatory SFC and
+normal OS update diffs; a separate signed CUP supplies it through the update
+agent. See `docs/validation/fx-sfoptional.md` and the source-bank README.

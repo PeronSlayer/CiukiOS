@@ -125,19 +125,21 @@ int main(int argc,char **argv)
     int listed=sf_catalog(&store,entries,8);assert(listed==2 && entries[1].location==SF_LEGACY && !strcmp(entries[1].info.name,"Old Bank"));
     assert(sf_remove(&store,entries[1].path)==-EACCES);
     store.admin=0;assert(sf_remove(&store,entries[0].path)==-EACCES);store.admin=1;assert(!sf_remove(&store,entries[0].path));
-    /* The bundled default: the full bank only with enough memory. */
+    /* Optional full bank never overrides the reduced default, at any RAM. */
     char path[300],gm[700],reduced[700];
     snprintf(gm,sizeof(gm),"%s/FluidR3_GM.sf2",system);snprintf(reduced,sizeof(reduced),"%s/FluidR3_Ciuki.sf2",legacy);
     assert(!sf_default_bank(&store,1ull<<30,1ull<<30,path,sizeof(path)) && !path[0]);
     assert(!link(good,gm) && !link(good,reduced));
-    assert(!strcmp(sf_default_bank(&store,512ull<<20,300ull<<20,path,sizeof(path)),gm));
+    assert(!strcmp(sf_default_bank(&store,512ull<<20,300ull<<20,path,sizeof(path)),reduced));
     assert(!strcmp(sf_default_bank(&store,256ull<<20,200ull<<20,path,sizeof(path)),reduced));
     assert(!strcmp(sf_default_bank(&store,512ull<<20,100ull<<20,path,sizeof(path)),reduced));
     /* The bundled bank is a protected system file: listed, never removed. */
     listed=sf_catalog(&store,entries,8);int builtin=0;
     for(int i=0;i<listed;i++)if(!strcmp(entries[i].path,gm)){builtin=1;assert(entries[i].builtin && entries[i].location==SF_SYSTEM);}
     assert(builtin && sf_builtin(&store,gm) && !sf_builtin(&store,reduced) && sf_remove(&store,gm)==-EPERM && !access(gm,F_OK));
-    unlink(gm);unlink(reduced);unlink(legacy_copy);unlink(noname);
+    unlink(reduced);
+    assert(!sf_default_bank(&store,1ull<<30,1ull<<30,path,sizeof(path)) && !path[0]);
+    unlink(gm);unlink(legacy_copy);unlink(noname);
     /* A corrupt settings file is rejected, never half-applied. */
     char backup[620];snprintf(backup,sizeof(backup),"%s.bak",settings);assert(!unlink(backup));
     FILE *f=fopen(settings,"w");assert(f);fputs("CiukiSoundFont1\n/x.sf2\n101 0 0\n",f);fclose(f);
@@ -220,7 +222,7 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<MS_BLOCK*2;i++)assert(!pcm[i]);
     ms_destroy(s);free(bank);
     printf("PASS fx-midisf SF2: %u accepted/%u rejected corpus banks (probe == memory), truncation, 3000 mutations; "
-           "user/admin/compatibility catalogue, install/remove/default persistence, default bank by memory; "
+           "user/admin/compatibility catalogue, install/remove/default persistence, reduced default on every RAM profile; "
            "renderer sources/volume/GM-GS resets/master volume/reload; %u-voice cap, stealing, CPU guard, effects tail\n",
            accepted,rejected,MS_VOICES);
     return 0;

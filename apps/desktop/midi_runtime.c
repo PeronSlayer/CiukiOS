@@ -106,8 +106,8 @@ static void settings(uint64_t now)
     }
     struct sf_options o;if(sf_options_load(&rt.store,&o))sf_options_default(&o);
     uint64_t total=0,available=0;(void)memory(&total,&available);
-    /* No choice: the bundled bank for this machine. A resident default is
-     * kept, else its own memory use would flip the choice back and forth. */
+    /* No choice: the reduced bundled bank on every machine. Keep a resident
+     * default; installing an optional bank must not change the selection. */
     int chosen=o.path[0]!=0;
     if(!chosen) {
         if(rt.engine && rt.default_bank)snprintf(o.path,sizeof(o.path),"%s",rt.options.path);

@@ -34,7 +34,7 @@ SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons
                "/system/services/", "/windows/command/",   # img34: command tools; fx-ota M4: accounts, logon, logon-ui, registry follow the kernel ABI; in the identity
                "/system/locale/",   # fx-l10n: compiled message catalogs (docs/design/localization.md)
                "/system/dos/bases/",  # fx-dosrebase: immutable journal bases
-               "/system/soundfonts/fluidr3_gm.sf2", "/system/soundfonts/fluidr3_ciuki.sf2")   # fx-midisf: bundled banks; user-installed banks are not system files
+               "/system/soundfonts/fluidr3_ciuki.sf2")   # optional/user banks are outside the mandatory baseline
 IMAGE_BYTES = 512 * 1024 * 1024
 HEADER = struct.Struct("<4sHHIHH")
 DEFAULT_CONFIG = b"safe=0 serial=1\n"
@@ -1030,8 +1030,8 @@ def firmware_payloads(folder=None):
     return sources, {"/System", "/System/firmware"}, record
 
 
-def soundfont_payloads(folder=None):
-    """Install only measured, pinned banks; never fetch or generate an image input."""
+def soundfont_inventory(folder=None):
+    """Validate the source inventory; the full bank need not be on the disk."""
     folder=Path(folder or ROOT / "assets/audio/soundfonts")
     from importlib.util import spec_from_file_location, module_from_spec
     spec=spec_from_file_location("ciuki_soundfont_recipe", ROOT / "assets/audio/soundfonts/prepare.py")
@@ -1042,15 +1042,36 @@ def soundfont_payloads(folder=None):
     require(record.get("schema")==1 and record.get("archive_sha256")==recipe.ARCHIVE_SHA256, "FluidR3 source archive pin")
     banks=record.get("banks", [])
     require({b["file"] for b in banks}=={"FluidR3_GM.sf2", "FluidR3_Ciuki.sf2"} and len(banks)==2, "two FluidR3 banks required")
-    sources={"/system/SoundFonts/soundfonts.json":inventory}
     for bank in banks:
-        name=bank["file"];path=folder/name
-        require(path.is_file() and path.stat().st_size==bank["bytes"] and sha256(path)==bank["sha256"], "FluidR3 bank size/hash")
+        name=bank["file"]
         require(bank.get("license")=="MIT" and bank.get("gm_programs")==128 and bank.get("drum_bank")==128, "FluidR3 GM coverage/licence")
-        if name=="FluidR3_GM.sf2":require(bank["sha256"]==recipe.FULL_SHA256, "full FluidR3 pin")
+        require(type(bank.get("bytes")) is int and bank["bytes"]>0 and
+                re.fullmatch(r"[0-9a-f]{64}",bank.get("sha256", "")), "FluidR3 bank record")
+        if name=="FluidR3_GM.sf2":
+            require(bank["sha256"]==recipe.FULL_SHA256 and bank["bytes"]==148398306, "full FluidR3 pin")
         else:require(bank["bytes"]<=32*1024*1024, "reduced FluidR3 budget")
+    return record
+
+
+def soundfont_optional_records(folder=None):
+    """Pinned CD-only records; catalogue generation needs no full-bank bytes."""
+    return [{"path":"/system/SoundFonts/"+b["file"], "size":b["bytes"], "sha256":b["sha256"]}
+            for b in soundfont_inventory(folder)["banks"] if b["file"]=="FluidR3_GM.sf2"]
+
+
+def soundfont_payloads(folder=None, *, optional=False):
+    """Validate only the requested distribution: reduced disk or full CD/CUP."""
+    folder=Path(folder or ROOT / "assets/audio/soundfonts")
+    record=soundfont_inventory(folder)
+    sources={} if optional else {"/system/SoundFonts/soundfonts.json":folder/"inventory.json"}
+    for bank in record["banks"]:
+        name=bank["file"]
+        if (name=="FluidR3_GM.sf2")!=optional:continue
+        path=folder/name
+        require(path.is_file() and path.stat().st_size==bank["bytes"] and sha256(path)==bank["sha256"], "FluidR3 bank size/hash")
         sources["/system/SoundFonts/"+name]=path
-    for name in ("LICENSE-FluidR3.txt", "AUTHORS-FluidR3.txt"):
+    for name in (() if optional else ("LICENSE-FluidR3.txt", "AUTHORS-FluidR3.txt")):
+        require((folder/name).is_file(), "FluidR3 licence/author notice missing")
         sources["/system/licenses/"+name]=folder/name
     return sources, record
 
@@ -1450,7 +1471,8 @@ def build_with_stage(kernel, out, boot_cfg, stage):
         component_spec = importlib.util.spec_from_file_location("image_setup_components", ROOT / "scripts/setup_components.py")
         optional_components = importlib.util.module_from_spec(component_spec)
         component_spec.loader.exec_module(optional_components)
-        optional_components.stage(json.loads((ROOT / "config/cd-components.json").read_text()), sources, scratch / "components")
+        optional_components.stage(json.loads((ROOT / "config/cd-components.json").read_text()), sources, scratch / "components",
+                                  optional_records=soundfont_optional_records())
         payloads = payload_records(sources)
         if private_paths:
             private_module().mark(payloads, private_paths)

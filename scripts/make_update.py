@@ -34,6 +34,10 @@
   make_update.py inspect <package.cup> [--pub config/update-public-key.pem] [--base-image ciukios.img]
       Print the manifest and verify the signature and every payload hash
       (with --base-image, also every patch's result).
+  make_update.py soundfont --base <installed manifest|image> --out <optional.cup>
+                          [--base-image <installed image>] [--folder <prepared banks>] [--free-bytes N]
+      Build the separate signed optional full FluidR3 bank payload, preserving
+      SFC identity and MIDI preferences. Normal OS updates leave it untouched.
   make_update.py serve [--dir build/f0/update] [--bind 0.0.0.0] [--port 8080]
       Plain HTTP on the LAN (http.server) for a CiukiOS that fetches by URL;
       the trial cycle (scripts/ciuki_deploy.py) copies packages over scp.
@@ -44,8 +48,8 @@ Package layout (docs/design/ciukios-update.md 3.1; src/kernel/include/ciuki/upda
 CDL1 delta (fs/update_delta.c, docs/design/ciukios-update.md 3.4):
   "CDL1" | u32 base bytes | u32 target bytes | u32 ops | ops; op = u32 word
   (bit 31 COPY, bits 0-30 length) + COPY: u32 base offset / ADD: the literal bytes.
-The manifest lists only system files (the SFC.LST baseline set, plus
-/System/BUILD.TXT and /System/SFC.LST, whose SHA-256 is the installed identity).
+Normal update manifests list system payloads and identity records. The explicit
+soundfont command alone adds the optional full bank outside the SFC baseline.
 """
 # SPDX-License-Identifier: GPL-2.0-only
 from __future__ import annotations
@@ -70,14 +74,14 @@ PUBLIC_PEM = ROOT / "config/update-public-key.pem"
 PUBLIC_HEADER = ROOT / "src/kernel/include/ciuki/update_key.h"
 MAGIC = b"CUP1"
 HEADER = struct.Struct("<4sIII")
-# The system file set an update may touch: the image builder's SFC baseline
-# (scripts/build_image.py SFC_INCLUDE) plus the identity files.
+# The mandatory baseline, exactly scripts/build_image.py SFC_INCLUDE.
 INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", "/system/assets/",
            "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
            "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe",
            "/windows/dialer.exe", "/system/services/", "/windows/command/", "/system/locale/", "/system/dos/bases/",
-           "/system/soundfonts/fluidr3_gm.sf2", "/system/soundfonts/fluidr3_ciuki.sf2",   # fx-midisf: same SFC rows as build_image SFC_INCLUDE
-           "/system/dos/", "/system/web/", "/system/build.txt", "/system/sfc.lst")
+           "/system/soundfonts/fluidr3_ciuki.sf2")
+UPDATE_ONLY = ("/system/dos/", "/system/web/", "/system/build.txt", "/system/sfc.lst")
+UPDATE_INCLUDE = INCLUDE + UPDATE_ONLY
 IDENTITY_LAST = ("/system/build.txt", "/system/sfc.lst")   # the identity switches last
 PATH_MAX = 159
 HEX = re.compile(r"^[0-9a-f]{64}$")
@@ -169,7 +173,7 @@ def manifest_files(manifest: dict, with_private: bool = False) -> dict[str, tupl
         path = record["path"]
         if record.get("private") and not with_private:
             continue
-        if path.casefold().startswith(INCLUDE):
+        if path.casefold().startswith(UPDATE_INCLUDE):
             files[path] = (record["sha256"], int(record["size"]))
     return files
 
@@ -185,7 +189,7 @@ def sfc_list_text(files: dict[str, tuple[str, int]], exclude=frozenset()) -> str
     lines = []
     for name, (digest, size) in sorted(files.items(), key=lambda item: item[0].casefold()):
         if name.casefold() != "/system/sfc.lst" and name.casefold() != "/system/build.txt" and \
-                name.casefold().startswith(INCLUDE[:-4]) and name.casefold() not in exclude:
+                name.casefold().startswith(INCLUDE) and name.casefold() not in exclude:
             lines.append(f"{digest} {size} {name}\n")
     return "; CiukiOS System File Checker baseline: sha256 size path\n" + "".join(lines)
 
@@ -280,12 +284,13 @@ def base_files(base: Path, with_private: bool = False) -> tuple[dict[str, tuple[
             if line.startswith(";") or not line.strip():
                 continue
             digest, size, path = line.split(" ", 2)
-            files[path] = (digest, int(size))
+            if path.casefold().startswith(UPDATE_INCLUDE):
+                files[path] = (digest, int(size))
         files["/System/SFC.LST"] = (sha256_bytes(text.encode("ascii")), len(text))
         build = mcopy_out(base, "/System/BUILD.TXT")
         files["/System/BUILD.TXT"] = (sha256_bytes(build), len(build))
         # fx-delta-update: /System/DOS/ and /System/Web/ are update files outside
-        # the SFC baseline (INCLUDE beyond SFC_INCLUDE): list and hash them, so an
+        # the SFC baseline (UPDATE_ONLY beyond SFC_INCLUDE): list and hash them, so an
         # image base knows them (they were shipped as `add` before) and a patch
         # can use them as bases.
         known = {p.casefold() for p in files}
@@ -991,6 +996,57 @@ def build_package(image: Path, base: Path, out: Path | None, key: Path, base_ima
     return parts[0][0]
 
 
+def soundfont_sources(folder=None):
+    import importlib.util
+    spec=importlib.util.spec_from_file_location("optional_bank_builder",ROOT / "scripts/build_image.py")
+    image_builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(image_builder)
+    sources=image_builder.soundfont_payloads(folder,optional=True)[0]
+    bank_folder=Path(folder or ROOT / "assets/audio/soundfonts")
+    for name in ("LICENSE-FluidR3.txt","AUTHORS-FluidR3.txt"):
+        source=bank_folder/name
+        if not source.is_file():raise SystemExit("make_update: FluidR3 licence/author notice missing")
+        sources["/system/licenses/"+name]=source
+    return sources
+
+
+def build_soundfont(base: Path, out: Path, key: Path, pub: Path = PUBLIC_PEM,
+                   folder: Path | None = None, free_bytes: int | None = None,
+                   base_image_file: Path | None = None) -> Path:
+    """Explicit optional payload for the existing agent, outside normal diffs.
+
+    Preserve SFC identity: this bank is not a required system file. Stage with
+    ciuki-update, restart, then confirm; identity-based OS deploy shortcuts do
+    not prove this optional payload was installed.
+    """
+    payloads=soundfont_sources(folder)
+    old, image_sha = base_files(base)
+    identity = identity_of(old)
+    # Outside normal diffs, but existing bank/notice files still cost rollback
+    # space. Recover their provenance for this explicit optional transaction.
+    prior=base_provenance(base,image_sha)
+    delivered={p.casefold() for p in payloads}
+    for row in prior.get("payloads",[]):
+        if row["path"].casefold() in delivered:
+            old[row["path"]]=(row["sha256"],int(row["size"]))
+    image_sha = image_sha or "unknown"
+    if image_sha != "unknown" and not HEX.fullmatch(image_sha):
+        raise SystemExit("make_update: invalid base image SHA-256")
+    if free_bytes is not None and free_bytes < 0:
+        raise SystemExit("make_update: --free-bytes must be nonnegative")
+    source_image=base_image_file or (base if base.suffix==".img" else None)
+    sources=Sources([source_image])
+    limit=installed_package_limit(old,sources)
+    overrides={p:Path(s).read_bytes() for p,s in sorted(payloads.items(),key=lambda item:item[0].casefold())}
+    builder=Builder(base,sources,False,DELTA_THRESHOLD,overrides)
+    present={p.casefold() for p in old}
+    entries=[("replace" if path.casefold() in present else "add",len(data),sha256_bytes(data),path)
+             for path,data in overrides.items()]
+    if not package_fits(entries,builder.payload_of,limit):
+        raise SystemExit("make_update: optional full bank requires a package-stream=u32 agent; pass --base-image for its capability")
+    check_staging_space([(old,entries)],builder,old,free_bytes,0,4096)
+    return write_package(builder,entries,out,key,pub,"FluidR3-GM-optional",image_sha,identity,identity,limit)
+
+
 def parse_package(data: bytes):
     if len(data) < HEADER.size or data[:4] != MAGIC:
         raise SystemExit("make_update: not a CUP1 package")
@@ -1120,6 +1176,14 @@ def main(argv=None):
     b.add_argument("--cluster-bytes", type=int, default=4096, help="the system volume's cluster size")
     b.add_argument("--with-private-payloads", action="store_true",
                    help="also ship the image's private payloads (owner's own machine only; docs/design/private-payloads.md)")
+    sf = sub.add_parser("soundfont", help="build the separate optional full FluidR3 bank CUP")
+    sf.add_argument("--base", required=True, help="installed build/state manifest or image")
+    sf.add_argument("--base-image", help="installed image for agent capability checks with a manifest base")
+    sf.add_argument("--out", required=True)
+    sf.add_argument("--folder", help="prepared pinned SoundFont directory")
+    sf.add_argument("--key", default=str(DEFAULT_KEY))
+    sf.add_argument("--pub", default=str(PUBLIC_PEM))
+    sf.add_argument("--free-bytes", type=int)
     i = sub.add_parser("inspect")
     i.add_argument("package")
     i.add_argument("--pub", default=str(PUBLIC_PEM))
@@ -1142,6 +1206,10 @@ def main(argv=None):
                        cluster=args.cluster_bytes, with_private_payloads=args.with_private_payloads,
                        max_part_bytes=args.max_part_bytes, retain_dos_base=tuple(Path(p) for p in args.retain_dos_base),
                        free_bytes=args.free_bytes)
+    elif args.command == "soundfont":
+        build_soundfont(Path(args.base),Path(args.out),Path(args.key),Path(args.pub),
+                        Path(args.folder) if args.folder else None,args.free_bytes,
+                        Path(args.base_image) if args.base_image else None)
     elif args.command == "inspect":
         return inspect(args)
     elif args.command == "serve":

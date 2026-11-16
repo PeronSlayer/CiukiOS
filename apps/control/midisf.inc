@@ -3,7 +3,7 @@
  * synth operations run on main.c's SoundFont/settings worker. */
 static void sf_submit(struct cp_app *a,unsigned action,const char *path)
 {
-    if(a->sf_busy || !a->host.sf_begin)return;
+    if(a->sf_busy || a->setup_busy || !a->host.sf_begin)return;
     memset(&a->sf_request,0,sizeof(a->sf_request));
     a->sf_request.action=action;a->sf_request.system=a->sf_system;a->sf_request.options=a->sf.options;
     if(action==CP_MC_SAVE)a->sf_request.mapper=a->mc_edit;
@@ -84,7 +84,7 @@ static void sf_build(struct cp_app *a)
         a->sf_items[i]=(struct du_item){.text={f->info.name,a->sf_details[i],a->sf_presets[i],_(places[f->location<3 ? f->location : 0]),
             a->sf.active[0] && !strcmp(f->path,a->sf.active) ? _("Default") : ""}};
     }
-    w=add(a,DU_LISTVIEW,CP_SF_LIST,24,118,508,96,"");w->items=a->sf_items;w->count=a->sf.count;w->active=a->sf_selected;
+    w=add(a,DU_LISTVIEW,CP_SF_LIST,24,118,508,76,"");w->items=a->sf_items;w->count=a->sf.count;w->active=a->sf_selected;
     list_style(w,_("SoundFont"));w->column_count=5;
     w->columns[0]=(struct du_column){_("SoundFont"),160,0};w->columns[1]=(struct du_column){_("Size"),86,0};
     w->columns[2]=(struct du_column){_("Presets"),62,0};w->columns[3]=(struct du_column){_("Installed for"),114,0};
@@ -97,20 +97,28 @@ static void sf_build(struct cp_app *a)
     for(unsigned i=0;i<4;i++) {
         if(i==2)x=24;
         int width=du_label_width(labels[i])+24;if(width<100)width=100;
-        w=add(a,DU_BUTTON,ids[i],x,222+(int)(i/2)*30,width,24,labels[i]);x+=width+8;
-        w->disabled=a->sf_busy || !a->host.sf_begin || (i==1 && !removable) || (i==2 && !chosen);
+        w=add(a,DU_BUTTON,ids[i],x,202+(int)(i/2)*30,width,24,labels[i]);x+=width+8;
+        w->disabled=a->sf_busy || a->setup_busy || !a->host.sf_begin || (i==1 && !removable) || (i==2 && !chosen);
     }
-    w=add(a,DU_CHECKBOX,CP_SF_SYSTEM,24,286,508,22,_("Install for all users (administrators only)"));
-    w->value=a->sf_system;w->disabled=!a->sf.admin || a->sf_busy;
-    w=add(a,DU_CHECKBOX,CP_SF_REVERB,24,314,200,22,_("Reverb"));w->value=(int)a->sf.options.reverb;w->disabled=a->sf_busy;
-    w=add(a,DU_CHECKBOX,CP_SF_CHORUS,232,314,200,22,_("Chorus"));w->value=(int)a->sf.options.chorus;w->disabled=a->sf_busy;
+    w=add(a,DU_BUTTON,CP_SF_FULL,24,262,508,24,_("Install the full General MIDI bank from CD"));
+    w->disabled=a->sf_busy || a->setup_busy || !a->sf.admin || !a->host.setup_begin;
+    w=add(a,DU_CHECKBOX,CP_SF_SYSTEM,24,290,508,22,_("Install for all users (administrators only)"));
+    w->value=a->sf_system;w->disabled=!a->sf.admin || a->sf_busy || a->setup_busy;
+    w=add(a,DU_CHECKBOX,CP_SF_REVERB,24,314,200,22,_("Reverb"));w->value=(int)a->sf.options.reverb;w->disabled=a->sf_busy || a->setup_busy;
+    w=add(a,DU_CHECKBOX,CP_SF_CHORUS,232,314,200,22,_("Chorus"));w->value=(int)a->sf.options.chorus;w->disabled=a->sf_busy || a->setup_busy;
     add(a,DU_LABEL,9462,24,346,150,20,_("Master gain:"));
-    w=slider(a,CP_SF_GAIN,180,340,352,100,0);du_trackbar_set(w,0,100,0,1,10,0);w->value=(int)a->sf.options.gain;w->disabled=a->sf_busy;
+    w=slider(a,CP_SF_GAIN,180,340,352,100,0);du_trackbar_set(w,0,100,0,1,10,0);w->value=(int)a->sf.options.gain;w->disabled=a->sf_busy || a->setup_busy;
 }
 static void sf_open(struct cp_app *a)
 {a->sf_active=2;a->mm_active=a->codec_open=0;sf_submit(a,CP_SF_CATALOG,NULL);build(a);}
 static int sf_event(struct cp_app *a,const struct du_event *e)
 {
+    if(e->id==CP_SF_FULL_CD && e->type==DU_EV_DIALOG) {
+        if(!a->sf_component)return 1;
+        if(!e->index){setup_issue(a,CP_COMPONENT_ADD,"soundfont");a->sf_component=a->setup_busy;}
+        else a->sf_component=0;
+        return 1;
+    }
     if(a->page!=CP_MULTIMEDIA)return 0;
     if(e->id==CP_SF_TABS && e->type==DU_EV_SELECT && e->index>=0 && e->index<3) {
         if(e->index){sf_open(a);a->sf_active=(unsigned)e->index;build(a);}else{a->sf_active=0;build(a);}
@@ -127,8 +135,8 @@ static int sf_event(struct cp_app *a,const struct du_event *e)
     if(a->sf_active==1 && mc_event(a,e))return 1;
     if(e->id==CP_SF_FILE && e->type==DU_EV_DIALOG){if(!e->index && e->text[0])sf_submit(a,CP_SF_INSTALL,e->text);return 1;}
     if(e->id==CP_SF_LIST && e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->sf.count){a->sf_selected=(unsigned)e->index;build(a);return 1;}
-    if(e->id<CP_SF_OPEN || e->id>CP_SF_TABS)return 0;
-    if(a->sf_busy)return 1;
+    if(e->id<CP_SF_OPEN || e->id>CP_SF_FULL)return 0;
+    if(a->sf_busy || a->setup_busy)return 1;
     if(e->id==CP_SF_SYSTEM && e->type==DU_EV_CHANGE){a->sf_system=a->sf.admin && du_get(a->ui,CP_SF_SYSTEM)->value;return 1;}
     if((e->id==CP_SF_REVERB || e->id==CP_SF_CHORUS || e->id==CP_SF_GAIN) && e->type==DU_EV_CHANGE) {
         preferences_midi_baseline(a);
@@ -137,6 +145,11 @@ static int sf_event(struct cp_app *a,const struct du_event *e)
         preferences_changed(a);return 1;
     }
     if(e->type!=DU_EV_ACTIVATE)return 0;
+    if(e->id==CP_SF_FULL) {
+        if(!a->sf.admin)return 1;
+        setup_issue(a,CP_COMPONENT_ADD,"soundfont");a->sf_component=a->setup_busy;
+        build(a);return 1;
+    }
     if(e->id==CP_SF_ADD) {
         const struct du_file_filter filter={_("SoundFont banks (*.sf2)"),"*.sf2"};
         const struct du_file_options o={.flags=DU_FILE_FILE_MUST_EXIST|DU_FILE_PATH_MUST_EXIST,.title=_("Add SoundFont"),

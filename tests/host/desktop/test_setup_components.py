@@ -19,6 +19,42 @@ def generator():
 
 
 class SetupComponentsTests(unittest.TestCase):
+    def test_full_bank_cd_only_and_native_projection(self):
+        g=generator();config=json.loads((ROOT/'config/cd-components.json').read_text())
+        spec=importlib.util.spec_from_file_location('sf_cd_builder',ROOT/'scripts/build_cd.py')
+        cd_builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(cd_builder)
+        for path in ('/system/SoundFonts/FluidR3_Ciuki.sf2','/system/SoundFonts/soundfonts.json',
+                     '/system/licenses/LICENSE-FluidR3.txt','/system/licenses/AUTHORS-FluidR3.txt'):
+            self.assertEqual(cd_builder.assign(path,config['components'])['id'],'system')
+        self.assertEqual(cd_builder.assign('/system/SoundFonts/FluidR3_GM.sf2',config['components'])['id'],'soundfont')
+        with tempfile.TemporaryDirectory() as temporary:
+            work=Path(temporary);small=work/'small';small.write_bytes(b'reduced')
+            full=work/'full';full.write_bytes(b'full bank')
+            sources={'/system/SoundFonts/FluidR3_Ciuki.sf2':small}
+            optional={'/system/SoundFonts/FluidR3_GM.sf2':full}
+            extra=[dict(path=p,size=s.stat().st_size,sha256=g.digest(s)) for p,s in optional.items()]
+            spec=importlib.util.spec_from_file_location('sf_native_payload',ROOT/'scripts/native_layout_payloads.py')
+            native=importlib.util.module_from_spec(spec);spec.loader.exec_module(native)
+            projection=work/'payload-map.json';projection.write_bytes(native.manifest(sources))
+            sources[native.STAGED]=projection
+            g.stage(config,sources,work/'catalogue',optional_records=extra)
+            self.assertNotIn(next(iter(optional)),sources)
+            catalogue=sources[g.CATALOG].read_bytes()
+            self.assertIn(b'F\tsoundfont\t',catalogue);self.assertNotIn(b'FluidR3_Ciuki.sf2',catalogue)
+            import hashlib
+            state=sources['/System/SFC.CMP'].read_bytes()
+            self.assertEqual(len(state),2080);self.assertEqual(state[:32],hashlib.sha256(catalogue).digest())
+            self.assertEqual(state[32:],bytes([1])+bytes(2047))
+            self.assertIn(b'/CiukiOS/System/SoundFonts/FluidR3_GM.sf2',sources[g.NATIVE_CATALOG].read_bytes())
+            records=[dict(path=p,size=s.stat().st_size,sha256=g.digest(s)) for p,s in sources.items()]
+            with self.assertRaisesRegex(ValueError,'differs'):g.stage_cd(config,records,sources,work/'absent')
+            g.stage_cd(config,records,sources,work/'iso',optional_sources=optional)
+            self.assertEqual((work/'iso/COMPONEN/SETUP.LST').read_bytes(),catalogue)
+            self.assertEqual([p.read_bytes() for p in (work/'iso/COMPONEN').glob('*.BIN')],[b'full bank'])
+            full.write_bytes(b'bad')
+            with self.assertRaisesRegex(ValueError,'differs'):g.stage_cd(config,records,sources,work/'bad',optional_sources=optional)
+            with self.assertRaisesRegex(ValueError,'already installed'):g.with_optional_records(extra,extra)
+
     def test_native_placement_keeps_optional_catalogue_logical(self):
         spec=importlib.util.spec_from_file_location('setup_cd',ROOT/'scripts/build_cd.py')
         cd=importlib.util.module_from_spec(spec);spec.loader.exec_module(cd)
@@ -50,19 +86,19 @@ class SetupComponentsTests(unittest.TestCase):
             "/system/SoundFonts/FluidR3_GM.sf2", "/System/Win32/w32srv", "/system/dos/UNIFIED.IMG",
             "/system/dos/FREEDOS.IMG", "/System/firmware/R100_cp.bin", "/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe")]
         data, files = g.catalogue(config, records)
-        self.assertEqual(len(files), 10)
-        self.assertEqual(sum(line.startswith(b"C\t") for line in data.splitlines()), 10)
+        self.assertEqual(len(files), 11)
+        self.assertEqual(sum(line.startswith(b"C\t") for line in data.splitlines()), 11)
         self.assertNotIn(b"/Programs/hearts", data)
         self.assertNotIn(b"VMM.ELF", data)
         self.assertNotIn(b"provision.seed", data)
         self.assertNotIn(b"licenses", data)
         self.assertEqual(data, g.catalogue(config, records[::-1])[0])
-        self.assertNotIn(b"soundfont", data)
-        self.assertNotIn(b"FluidR3_GM.sf2", data)
+        self.assertIn(b"C\tsoundfont\t", data)
+        self.assertIn(b"FluidR3_GM.sf2", data)
         self.assertIn(b"D\tq3a-demo\twindows", data)
         self.assertIn(b"D\tdos-reference\tdos", data)
         cyclic = json.loads(json.dumps(config))
-        cyclic["optional_components"][0]["requires"] = ["games-native"]
+        next(r for r in cyclic["optional_components"] if r["id"]=="games-native")["requires"] = ["games-native"]
         with self.assertRaises(ValueError):
             g.catalogue(cyclic, records)
         config["optional_components"].append(config["optional_components"][0])
@@ -78,7 +114,7 @@ class SetupComponentsTests(unittest.TestCase):
             sources = {}
             for p in ("/Programs/mines", "/Programs/hearts", "/Programs/calc", "/Programs/netsurf",
                       "/Programs/recorder", "/System/sdk/include/stdio.h", "/Programs/control",
-                      "/system/SoundFonts/FluidR3_GM.sf2", "/System/Win32/w32srv", "/system/dos/UNIFIED.IMG",
+                      "/system/SoundFonts/FluidR3_GM.sf2", "/system/SoundFonts/FluidR3_Ciuki.sf2", "/System/Win32/w32srv", "/system/dos/UNIFIED.IMG",
                       "/system/dos/FREEDOS.IMG", "/System/firmware/R100_cp.bin", "/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe"):
                 dest = installed / p[1:]
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -92,9 +128,9 @@ class SetupComponentsTests(unittest.TestCase):
             g.stage_cd(config, records, sources, cd)
             self.assertTrue(sources["/system/SoundFonts/FluidR3_GM.sf2"].is_file())
             catalogue = (cd / "COMPONEN/SETUP.LST").read_bytes()
-            self.assertNotIn(b"soundfont", catalogue)
-            self.assertNotIn(b"FluidR3_GM.sf2", catalogue)
-            self.assertEqual(len(list((cd / "COMPONEN").glob("*.BIN"))), 11)
+            self.assertIn(b"C\tsoundfont\t", catalogue)
+            self.assertIn(b"FluidR3_GM.sf2", catalogue)
+            self.assertEqual(len(list((cd / "COMPONEN").glob("*.BIN"))), 12)
             # The build uses staging hard links; a physical ISO is independent
             # from the installed disk. Break fixture links before corruption tests.
             for file in (cd / "COMPONEN").glob("*.BIN"):

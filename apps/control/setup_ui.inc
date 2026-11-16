@@ -42,6 +42,20 @@ static void setup_poll(struct cp_app *a)
     }
     a->setup_busy=0; a->setup_loaded=1;
     if (a->setup.count<0 || a->setup.count>(int)CP_COMPONENT_MAX) a->setup.count=0;
+    if(a->sf_component) {
+        int error=a->setup.error;
+        if(a->page==CP_MULTIMEDIA)build(a);
+        if(error==CP_COMPONENT_NO_CD || error==CP_COMPONENT_WRONG_CD) {
+            const char *const buttons[]={_("Retry"),_("Cancel")};
+            du_message(a->ui,CP_SF_FULL_CD,_("CiukiOS Setup"),error==CP_COMPONENT_WRONG_CD ? _("This CD belongs to another build. Insert the matching CiukiOS Setup CD, then choose Retry.") : _("Insert the CiukiOS Setup CD, then choose Retry."),DU_DLG_ICON_INFO,buttons,2,0,1);
+        }else {
+            a->sf_component=0;
+            text(a,C_STATUS,error ? sf_error(error) : _("Full General MIDI bank installed. Select it and click Set as default to use it."));
+            sf_submit(a,CP_SF_CATALOG,NULL);
+        }
+        if(a->close_pending && !a->setup_busy)cp_close(a);
+        return;
+    }
     if (a->setup.action<0) {
         a->setup_wanted=0;
         for (int i=0;i<a->setup.count;i++) {

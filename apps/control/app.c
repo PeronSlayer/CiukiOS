@@ -130,6 +130,7 @@ static void list_style(struct du_widget *w, const char *title);
 #include "provider.inc"
 #include "network_admin.inc"
 #include "midicustom.inc"
+static void setup_issue(struct cp_app *,int,const char *);
 #include "midisf.inc"
 #include "multimedia.inc"
 #include "certificates.inc"

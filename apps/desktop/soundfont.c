@@ -318,10 +318,10 @@ done:
 }
 const char *sf_default_bank(const struct sf_store *store,uint64_t total,uint64_t available,char *out,size_t cap)
 {
-    const char *full=total>=384ull<<20 && available>=224ull<<20 ? "FluidR3_GM.sf2" : NULL;
-    const char *names[]={full,"FluidR3_Ciuki.sf2","FluidR3_GM.sf2"};
+    (void)total;(void)available; /* loading still enforces the measured memory budget */
+    const char *names[]={"FluidR3_Ciuki.sf2"};
     const char *dirs[]={store->system_dir,store->legacy_dir};
-    for(unsigned n=0;n<3;n++)for(unsigned d=0;names[n] && d<2;d++) {
+    for(unsigned n=0;n<1;n++)for(unsigned d=0;d<2;d++) {
         if(!dirs[d])continue;
         struct stat st;
         if(snprintf(out,cap,"%s/%s",dirs[d],names[n])<(int)cap && !stat(out,&st) && S_ISREG(st.st_mode))return out;

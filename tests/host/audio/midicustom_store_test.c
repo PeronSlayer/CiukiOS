@@ -6,14 +6,26 @@
 #include <errno.h>
 #include <unistd.h>
 #include "../../../apps/desktop/midi_config.h"
+/* The private publication helper uses native ABI constants after host libc. */
+#undef _SC_PAGESIZE
+#undef _SC_OPEN_MAX
+#undef _SC_ARG_MAX
+#undef _SC_THREAD_KEYS_MAX
+#undef _SC_THREAD_STACK_MIN
+#include "../../../apps/desktop/midi_config_map.h"
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc==2);char path[512];snprintf(path,sizeof(path),"%s/mapper",argv[1]);
     struct mc_config *c=calloc(1,sizeof(*c)),*d=calloc(1,sizeof(*d));assert(c && d);
     assert(!mc_load(path,c) && !c->present && c->count==1 && !c->custom);
+    struct ciuki_midi_map map;
+    mc_map(c,&map);assert(!map.enabled && map.version==1 && map.size==sizeof(map));
+    for(unsigned i=0;i<16;i++)assert(map.channel[i]==CIUKI_MIDI_SYNTH);
     c->present=c->custom=1;c->count=2;c->selected=1;strcpy(c->schemes[1].name,"Orchestra");
     for(unsigned i=0;i<16;i++)c->schemes[1].channel[i]=i%3 ? i%2 : 100;
+    mc_map(c,&map);assert(map.enabled);
+    for(unsigned i=0;i<16;i++)assert(map.channel[i]==c->schemes[1].channel[i]);
     c->instruments=1;strcpy(c->instrument[0].name,"External synthesizer");c->instrument[0].endpoint=100;
     strcpy(c->instrument[0].definition,"/Documents/instrument.ins");
     assert(!mc_save(path,c) && !mc_load(path,d));assert(!memcmp(c,d,sizeof(*c)));

@@ -6894,6 +6894,10 @@ msgid "Play test"
 msgstr "Prova"
 
 #: apps/control/midisf.inc
+msgid "Install the full General MIDI bank from CD"
+msgstr "Installa il banco General MIDI completo dal CD"
+
+#: apps/control/midisf.inc
 msgid "Install for all users (administrators only)"
 msgstr "Installa per tutti gli utenti (solo amministratori)"
 
@@ -8302,6 +8306,26 @@ msgid "Invalid component dependencies. Refresh and try again."
 msgstr "Dipendenze tra componenti non valide. Aggiornare e riprovare."
 
 #: apps/control/setup_ui.inc
+msgid "Retry"
+msgstr "Riprova"
+
+#: apps/control/setup_ui.inc
+msgid "CiukiOS Setup"
+msgstr "Installazione di CiukiOS"
+
+#: apps/control/setup_ui.inc
+msgid "This CD belongs to another build. Insert the matching CiukiOS Setup CD, then choose Retry."
+msgstr "Il CD appartiene a un'altra build. Inserire il CD di installazione di CiukiOS corrispondente, quindi scegliere Riprova."
+
+#: apps/control/setup_ui.inc
+msgid "Insert the CiukiOS Setup CD, then choose Retry."
+msgstr "Inserire il CD di installazione di CiukiOS, quindi scegliere Riprova."
+
+#: apps/control/setup_ui.inc
+msgid "Full General MIDI bank installed. Select it and click Set as default to use it."
+msgstr "Banco General MIDI completo installato. Selezionalo e fai clic su Imposta come predefinito per usarlo."
+
+#: apps/control/setup_ui.inc
 msgid "Startup disk could not be created. Check the disk and retry."
 msgstr "Impossibile creare il disco di ripristino. Controllare il disco e riprovare."
 
@@ -8317,22 +8341,6 @@ msgstr "Impossibile creare il disco di ripristino (%s). Inserire un floppy scriv
 #: apps/control/setup_ui.inc
 msgid "Startup Disk"
 msgstr "Disco di ripristino"
-
-#: apps/control/setup_ui.inc
-msgid "Retry"
-msgstr "Riprova"
-
-#: apps/control/setup_ui.inc
-msgid "CiukiOS Setup"
-msgstr "Installazione di CiukiOS"
-
-#: apps/control/setup_ui.inc
-msgid "This CD belongs to another build. Insert the matching CiukiOS Setup CD, then choose Retry."
-msgstr "Il CD appartiene a un'altra build. Inserire il CD di installazione di CiukiOS corrispondente, quindi scegliere Riprova."
-
-#: apps/control/setup_ui.inc
-msgid "Insert the CiukiOS Setup CD, then choose Retry."
-msgstr "Inserire il CD di installazione di CiukiOS, quindi scegliere Riprova."
 
 #: apps/control/setup_ui.inc
 #, c-format
