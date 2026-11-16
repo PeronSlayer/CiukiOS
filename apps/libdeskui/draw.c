@@ -315,7 +315,8 @@ int du_text_width_font(int font, const char *s) { return desk_text_measure(font,
 
 static void text_font_rows(struct du_canvas *c, int font, int x, int y, const char *s, size_t chars, uint32_t colour)
 {
-    if(desk_appearance_active) {
+    /* fx-ciukigram2: a zoomed font id (DESK_FONT_ZOOMED + id) is scaled like an appearance font. */
+    if(desk_appearance_active || font>=DESK_FONT_ZOOMED) {
         struct desk_paint target=painter(c);
         desk_paint_text_n_aa(&target,font,x,y+desk_font_cap(font),s,chars,colour,desk_theme->text_aa);
         return;
