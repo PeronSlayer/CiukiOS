@@ -1,11 +1,15 @@
 /* fx-shutdownL: real FAT/VFS, pre-view RAM capture, layout activation,
  * log rotation, pagefile and shutdown. No guest/image build.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include "scandisk.h" /* ABI before the host C library's macros */
+#include <ciuki/vfs_hooks.h>
 #define main storage_fixture_main
 #include "test_storage.c"
 #undef main
 #include "native_namespace.h"
 #include "pagefile.h"
+#include <pthread.h>
+#include "../../../apps/desktop/settings.h"
 
 static void seed_native(struct storage *s)
 {
@@ -35,7 +39,9 @@ static void no_anchor_files(struct storage *s)
 }
 static void previous_contains(const char *path, const char *tag)
 {
-    int fd=vfs_open(&table,path,VFS_READ,0,0); CHECK(fd>=0);
+    int fd=vfs_open(&table,path,VFS_READ,0,0);
+    if (fd<0) fprintf(stderr,"readback %s: %d\n",path,fd);
+    CHECK(fd>=0);
     char text[16384]; size_t done=0;
     OK(vfs_read(&table,fd,text,sizeof(text)-1,&done)); text[done]=0;
     CHECK(strstr(text,tag)); OK(vfs_close(&table,fd));
@@ -149,11 +155,170 @@ static void raw_log_failure(void)
     clean_flags(s,false); storage_destroy(s); reset();
     puts("PASS blackbox failure: initial/final diagnostic barriers do not veto shutdown; FAT dirty evidence retained");
 }
+static void suspended_transaction(void)
+{
+    struct storage *s=start(); seed_native(s); OK(storage_enable_write(s,2));
+    CHECK(native_layout_probe(&s->vfs,2)==1);
+    vfs_table_destroy(&table);
+    /* A cold lookup releases its reservation around a warm-sector read.
+     * No file handle/identity is required, but detach still owes its pin. */
+    s->vfs.transaction_users[2]=1;
+    unsigned writes=media[0].writes;
+    CHECK(storage_shutdown(s)==-FS_EBUSY);
+    CHECK(!s->stopped && s->vfs.volumes[2] && !s->writer_quiescing);
+    CHECK(media[0].writes==writes && strstr(busy_record,"holder=transaction"));
+    struct vfs_holder holder; CHECK(storage_last_holder(&holder));
+    CHECK(holder.drive==2 && !strcmp(holder.kind,"transaction"));
+    s->vfs.transaction_users[2]=0;
+    OK(storage_shutdown(s)); clean_flags(s,true);
+    native_layout_release(&s->vfs); storage_destroy(s); reset();
+    puts("PASS native shutdown: suspended handle-free VFS transaction refuses before stop; retirement and retry mark both FATs clean");
+}
+static pthread_mutex_t cold_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cold_changed=PTHREAD_COND_INITIALIZER;
+static bool cold_entered,cold_release;
+static int cold_read(struct blkdev *dev,uint64_t lba,uint32_t n,void *data)
+{
+    pthread_mutex_lock(&cold_lock);
+    cold_entered=true; pthread_cond_broadcast(&cold_changed);
+    while (!cold_release) pthread_cond_wait(&cold_changed,&cold_lock);
+    pthread_mutex_unlock(&cold_lock);
+    return disk_read(dev,lba,n,data);
+}
+static uint64_t cold_now(void *arg) { (void)arg; return (uint64_t)fs_now_ms()*1000u; }
+static void cold_pause(void *arg) { (void)arg; struct timespec t={0,1000000}; nanosleep(&t,0); }
+static void *cold_lookup(void *arg)
+{
+    struct vfs_request request={.deadline=cold_now(0)+5000000,.now=cold_now,.pause=cold_pause,
+        .operation="stat",.site="profile",.task={.name="settings-read",.id=73}};
+    table.request=&request;
+    struct fat_entry file; *(int *)arg=vfs_stat(&table,"C:/SHORT.BIN",&file);
+    table.request=0; return 0;
+}
+static void cold_transaction(void)
+{
+    struct storage *s=start(); seed_native(s); OK(storage_enable_write(s,2));
+    CHECK(native_layout_probe(&s->vfs,2)==1);
+    cache_invalidate(&s->cache,&s->volumes[2].io,true); s->vfs.lookup_epoch++;
+    disks[0].dev.read=cold_read; cold_entered=cold_release=false;
+    int result=-1; pthread_t reader; CHECK(!pthread_create(&reader,0,cold_lookup,&result));
+    pthread_mutex_lock(&cold_lock);
+    struct timespec end; clock_gettime(CLOCK_REALTIME,&end); end.tv_sec+=5;
+    while (!cold_entered) CHECK(!pthread_cond_timedwait(&cold_changed,&cold_lock,&end));
+    pthread_mutex_unlock(&cold_lock);
+    CHECK(storage_shutdown(s)==-FS_EBUSY && !s->stopped);
+    struct vfs_holder holder; CHECK(storage_last_holder(&holder));
+    CHECK(!strcmp(holder.kind,"transaction") && !strcmp(holder.process,"settings-read"));
+    pthread_mutex_lock(&cold_lock); cold_release=true; pthread_cond_broadcast(&cold_changed); pthread_mutex_unlock(&cold_lock);
+    CHECK(!pthread_join(reader,0) && !result);
+    CHECK(!s->vfs.transaction_users[2] && !s->vfs.lifetimes);
+    disks[0].dev.read=disk_read;
+    vfs_table_destroy(&table); OK(storage_shutdown(s)); clean_flags(s,true);
+    native_layout_release(&s->vfs); storage_destroy(s); reset();
+    puts("PASS actual cold lookup/shutdown race: names settings-read task and stat operation while its sector read is blocked, then clean retry");
+}
+static void named_holders(void)
+{
+    const char *names[]={"C:/System/Logs/SSH.LOG", "C:/System/Logs/BOOT.LOG",
+        "C:/CIUKIST.LOG", "C:/CiukiOS/Users/CiukiUser/Settings/desktop.cfg",
+        "C:/System/registry.hive"};
+    for (unsigned i=0;i<sizeof(names)/sizeof(*names);i++) {
+        struct storage *s=start(); seed_native(s); OK(storage_enable_write(s,2));
+        CHECK(native_layout_probe(&s->vfs,2)==1);
+        OK(vfs_mkdir(&table,"C:/CiukiOS/Users/CiukiUser",0));
+        OK(vfs_mkdir(&table,"C:/CiukiOS/Users/CiukiUser/Settings",0));
+        int h=vfs_open(&table,names[i],VFS_READ|VFS_WRITE|VFS_CREATE,0,0); CHECK(h>=0);
+        static const char language[]="regional_locale=it_IT\n";
+        size_t done=0; OK(vfs_write(&table,h,language,sizeof(language)-1,&done)); CHECK(done==sizeof(language)-1);
+        CHECK(storage_shutdown(s)==-FS_EBUSY && !s->stopped);
+        CHECK(strstr(busy_record,"holder=open") && strstr(busy_record,"file="));
+        OK(vfs_close(&table,h)); vfs_table_destroy(&table);
+        OK(storage_shutdown(s)); clean_flags(s,true);
+        native_layout_release(&s->vfs); storage_destroy(s); reset();
+    }
+    puts("PASS native shutdown holders: SSH/boot/startup logs, personal language settings and registry file; close before durable clean dismount");
+}
+static void terminal_pagefile_error(void)
+{
+    struct storage *s=start(); seed_native(s); OK(storage_enable_write(s,2));
+    CHECK(native_layout_probe(&s->vfs,2)==1);
+    storage_boot_services_start(s,false,true);
+    struct pagefile *pf=storage_pagefile(); CHECK(pf);
+    uint32_t existing; OK(pagefile_backend.open(pf,&existing)); CHECK(pf->open);
+    vfs_table_destroy(&table);
+    s->writer_error=-FS_EIO; /* sticky terminal writeback failure */
+    CHECK(storage_shutdown(s)==-FS_EIO && s->stopped);
+    CHECK(pf->detached && !pf->open); /* no reopen on stopped storage */
+    clean_flags(s,false);
+    native_layout_release(&s->vfs); storage_destroy(s); reset();
+    puts("PASS terminal storage error: detached native pagefile stays closed; failed durability retains dirty flags");
+}
+static void dirty_native_boot(bool background)
+{
+    struct storage *s=start(); seed_native(s); OK(storage_enable_write(s,2));
+    CHECK(native_layout_probe(&s->vfs,2)==1);
+    OK(vfs_mkdir(&table,"C:/CiukiOS/Users/CiukiUser",0));
+    OK(vfs_mkdir(&table,"C:/CiukiOS/Users/CiukiUser/Settings",0));
+    int h=vfs_open(&table,"C:/CiukiOS/Users/CiukiUser/Settings/desktop.cfg",VFS_WRITE|VFS_CREATE,0,0);
+    CHECK(h>=0); size_t done=0;
+    static const char language[]="regional_locale=it_IT\n";
+    OK(vfs_write(&table,h,language,sizeof(language)-1,&done)); OK(vfs_commit(&table,h)); OK(vfs_close(&table,h));
+    storage_boot_services_start(s,true,false);
+    static const char before[]="before dirty restart native layout\n";
+    bootlog_capture(before,sizeof(before)-1);
+    CHECK(bootlog_try_sync()==-FS_EAGAIN);
+    for (unsigned turn=0;bootlog_try_sync()==-FS_EAGAIN;turn++) { CHECK(turn<100); OK(bootlog_drain()); }
+    /* Drop volatile state without closing/publishing the reserved log. */
+    media[0].cut=true;
+    bootlog_capture("lost RAM\n",9); CHECK(bootlog_shutdown()==-FS_EIO);
+    vfs_table_destroy(&table); native_layout_release(&s->vfs); storage_destroy(s);
+    fake_power_loss(&media[0]); bootlog_reset();
+    /* The real independent ScanDisk engine precedes FAT recovery. */
+    struct ciuki_scandisk scan={.drive=2,.flags=CIUKI_SCANDISK_FIX|CIUKI_SCANDISK_AT_START};
+    OK(scandisk_run(&media[0].dev,&scan)); CHECK((scan.flags&CIUKI_SCANDISK_DIRTY) && !scan.crosslinked_files && !scan.invalid_chains);
+    s=start();
+    if (background) {
+        OK(fat_check_start(&s->volumes[2].fat));
+        OK(storage_enable_write(s,2));
+        unsigned turn=0;
+        while (s->volumes[2].fat.mount_pending) {
+            CHECK(turn++<10000);
+            s->volumes[2].census_next_ms=0;
+            (void)storage_census_service(s,fs_now_ms());
+        }
+        printf("native dirty census: bounded turns=%u\n",turn);
+    }
+    OK(storage_enable_write(s,2));
+    CHECK(!s->volumes[2].fat.readonly && s->volumes[2].fat.repaired_logs);
+    CHECK(native_layout_probe(&s->vfs,2)==1);
+    static const char early[]="early dirty boot buffered before layout\n";
+    bootlog_capture(early,sizeof(early)-1);
+    storage_boot_services_start(s,true,false);
+    struct bootlog_stats st; bootlog_snapshot(&st);
+    if (!st.active || st.error) fprintf(stderr,"dirty boot log active=%u error=%d readonly=%u pending=%u\n",st.active,st.error,s->volumes[2].fat.readonly,s->bootlog_pending);
+    CHECK(st.active && !st.error);
+    previous_contains(BOOTLOG_PREVIOUS,before);
+    previous_contains("C:/CiukiOS/Users/CiukiUser/Settings/desktop.cfg",language);
+    /* The desktop's production parser consumes the recovered personal
+     * file, rather than treating any arbitrary test string as a language. */
+    h=vfs_open(&table,"C:/CiukiOS/Users/CiukiUser/Settings/desktop.cfg",VFS_READ,0,0); CHECK(h>=0);
+    char config[128]; OK(vfs_read(&table,h,config,sizeof(config),&done)); OK(vfs_close(&table,h));
+    static struct ciuki_settings desktop; cfg_defaults(&desktop);
+    CHECK(!cfg_parse(&desktop,config,done) && !strcmp(reg_locale(&desktop.regional),"it_IT"));
+    CHECK(bootlog_try_sync()==-FS_EAGAIN);
+    for (unsigned turn=0;bootlog_try_sync()==-FS_EAGAIN;turn++) { CHECK(turn<100); OK(bootlog_drain()); }
+    previous_contains(BOOTLOG_PATH,early);
+    no_anchor_files(s);
+    vfs_table_destroy(&table); OK(storage_sync()); clean_flags(s,true);
+    native_layout_release(&s->vfs); storage_destroy(s); reset();
+    printf("PASS native dirty boot (%s): real ScanDisk, reserved-log recovery, layout binding, desktop settings parser reaches Italian locale, early records durable\n",background ? "bounded census" : "synchronous FAT");
+}
 int main(int argc,char **argv)
 {
     CHECK(argc==4);
     for (unsigned i=0;i<3;i++) OK(fake_open(&media[i],argv[i+1]));
     baseline(); boot_sequence(false); boot_sequence(true);
+    suspended_transaction(); cold_transaction(); named_holders(); terminal_pagefile_error(); dirty_native_boot(false); dirty_native_boot(true);
     missing_log(false); missing_log(true); earlier_busy_log(); startup_log_failure(); raw_log_failure();
     shutdown_busy_tests(); shutdown_background_reader_tests(); failure_tests();
     for (unsigned i=0;i<3;i++) fake_close(&media[i]);

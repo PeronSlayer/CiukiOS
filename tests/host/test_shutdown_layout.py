@@ -39,9 +39,10 @@ class ShutdownLayoutTests(unittest.TestCase):
         run(['python3', '-B', ROOT / 'tests/host/fs/fixtures.py'])
         fs = ['fs_port', 'blkreq', 'cache', 'partition', 'path', 'fat', 'vfs',
               'fs_ro', 'iso9660', 'ntfs_fs', 'ntfs_ro', 'mount', 'pagefile',
-              'native_namespace', 'native_activation']
+              'native_namespace', 'native_activation', 'scandisk']
         sources = [f'src/kernel/fs/{name}.c' for name in fs]
         sources += ['src/kernel/core/bootlog.c', 'src/kernel/core/blackbox.c',
+                    'apps/desktop/settings.c', 'apps/desktop/theme.c',
                     'src/kernel/drivers/blkpart.c', 'src/kernel/probes/fat_probes.c',
                     'src/kernel/lib/sha256.c', 'src/kernel/lib/fmt.c',
                     'tests/host/fs/fake.c', 'tests/host/fs/scan.c',
@@ -51,6 +52,22 @@ class ShutdownLayoutTests(unittest.TestCase):
              '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
              '-I', ROOT / 'src/kernel/fs', *[ROOT / s for s in sources], '-o', exe])
         run([exe, *[OUT / f'fs/fat{bits}.img' for bits in (32, 12, 16)]])
+        # The dismount's lifetime guard is shared with native cwd/fd users
+        # and the process-ending phase. Retain their production harnesses
+        # in this focused group, under the same runner sanitizer policy.
+        base = sources[:-1]
+        for name in ('test_storage_namespace', 'test_power_end'):
+            run(['python3', '-B', ROOT / 'tests/host/fs/fixtures.py'])
+            extra = ['tests/host/security/subject_fixture.c']
+            if name == 'test_power_end':
+                extra += [f'src/kernel/fs/{part}.c' for part in
+                          ('update', 'update_manifest', 'update_delta')]
+            exe = OUT / f'fs/{name}'
+            run([*FLAGS, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                 '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
+                 '-I', ROOT / 'src/kernel/fs',
+                 *[ROOT / s for s in [*base, *extra, f'tests/host/fs/{name}.c']], '-o', exe])
+            run([exe, *[OUT / f'fs/fat{bits}.img' for bits in (32, 12, 16)]])
 
 
 if __name__ == '__main__':

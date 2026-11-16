@@ -15,6 +15,13 @@
 #include <ciuki/biosvm.h>
 #include <ciuki/registry.h>
 #include <ciuki/storage.h>
+#include <ciuki/bootlog.h>
+#include <ciuki/blackbox.h>
+#include <ciuki/task.h>
+#pragma weak bootlog_snapshot
+#pragma weak bootlog_sync
+#pragma weak blackbox_checkpoint
+#pragma weak console_wake
 #include <ciuki/system_settings.h>
 #include <ciuki/audio.h>
 #include <ciuki/net.h>
@@ -58,6 +65,28 @@ extern void net_settings_load(struct vfs *);
 static struct drivers_state state;
 static struct activation_entry activation_ledger[ACTIVATION_LEDGER_MAX];
 static unsigned activation_count;
+static bool boot_log_cancel(void *arg) { (void)arg; return false; }
+static void boot_log_pause(void *arg) { (void)arg; task_sleep_ms(1); }
+static void boot_log_checkpoint(void)
+{
+    if (!bootlog_sync || !bootlog_snapshot) return;
+    /* The writer may have taken the pending activation from init. A
+     * sync on an inactive sink returns immediately. Wait for activation
+     * first, then flush a fixed watermark so new producers cannot extend
+     * this boot checkpoint indefinitely. */
+    uint64_t began=g_ticks;
+    struct bootlog_stats log={0};
+    for (unsigned turn=0;turn<BOOTLOG_SYNC_TIMEOUT_MS;turn++) {
+        bootlog_snapshot(&log);
+        if (log.active || log.error || g_ticks-began>=BOOTLOG_SYNC_TIMEOUT_MS) break;
+        task_sleep_ms(1);
+    }
+    int e=log.error ? log.error : log.active ? bootlog_sync(boot_log_cancel,boot_log_pause,0) : -FS_EAGAIN;
+    if (e) {
+        klog("[init] early disk log checkpoint failed error=%d",e);
+        if (console_wake) console_wake();
+    }
+}
 
 /* f0-55: the boot splash bar follows these records (ciuki/splash.h). */
 static void splash_report(enum splash_phase phase) { if (console_splash_phase) console_splash_phase(phase); }
@@ -235,6 +264,18 @@ void drivers_init(void)
         .tick = tick, .safe_flag_before = safe_flag_before, .present = storage, .quarantined = quarantine });
     splash_report(SPLASH_PHASE_ATA);
     storage_init();
+    struct storage *boot_storage = storage_get();
+    bool probe = (g_boot.flags & CBI_F_TEST_REQUEST) &&
+        storage_probe_readonly(g_boot.test_request, g_boot.test_request_len);
+    struct storage_start_policy policy = storage_start_policy(probe, boot_storage && boot_storage->setup_mode);
+    /* The raw recorder has no path/view dependency. Persist mount/repair
+     * records before migration or namespace selection can fail. BOOT.LOG
+     * receives its replay after the selected layout is bound. */
+    klog("[init] volumes mounted; selecting system layout");
+    if (policy.bootlog && blackbox_checkpoint) {
+        int e=blackbox_checkpoint();
+        if (e) { klog("[init] mount checkpoint failed error=%d",e); if (console_wake) console_wake(); }
+    }
     /* fx-layout R3-4: the system volume's layout is decided here, once,
      * before any system file is opened by name (update apply included). */
     /* fx-layout-exec: a requested or interrupted migration to the native
@@ -244,14 +285,20 @@ void drivers_init(void)
     /* fx-shutdownL: storage_init only mounts and starts the writer. No
      * logical system-file client may open before migration AND view binding:
      * releasing the migration hold alone left a worker race before the bind.
-     * Settings must also be loaded before the pagefile consumes their policy. */
-    struct storage *boot_storage = storage_get();
+     * Logging starts as soon as binding is safe, before settings can fail.
+     * Only the pagefile needs the settings policy. */
     if (boot_storage && boot_storage->ready) {
+        storage_boot_services_start(boot_storage, policy.bootlog, false);
+        klog("[init] layout bound; publishing early boot records");
+        if (policy.bootlog) boot_log_checkpoint();
+        struct storage_volume *system=&boot_storage->volumes[2];
+        if (policy.bootlog && system->present && (system->error || system->fat.readonly || system->fat.layout_recovery || system->fat.mount_pending)) {
+            klog("[init] system volume unavailable error=%d layout_recovery=%u pending=%u; recovery required",
+                 system->error,system->fat.layout_recovery,system->fat.mount_pending);
+            if (console_wake) console_wake();
+        }
         if (system_settings_load) system_settings_load(&boot_storage->vfs);
-        bool probe = (g_boot.flags & CBI_F_TEST_REQUEST) &&
-            storage_probe_readonly(g_boot.test_request, g_boot.test_request_len);
-        struct storage_start_policy policy = storage_start_policy(probe, boot_storage->setup_mode);
-        storage_boot_services_start(boot_storage, policy.bootlog, policy.pagefile);
+        storage_boot_services_start(boot_storage, false, policy.pagefile);
     }
     file_clock_start(CIUKI_BUILD_EPOCH, true);
     /* fx-ota: pending update or rollback set, before any system file opens
@@ -300,7 +347,10 @@ void drivers_init(void)
         registry_check_leaks("ata0");
         registry_check_leaks("ata1");
     }
-    if (native_files) klog("[files] initialization failed: %d", native_files);
+    if (native_files) {
+        klog("[files] initialization failed: %d", native_files);
+        if (console_wake) console_wake();
+    }
     /* fx-selftest: a T boot schedules the 2D activation itself, after its
      * pre-desktop mode checks (probes/selftest.c), like the H page avoids it. */
     if (fbdev_accel_schedule && !(g_boot.flags & CBI_F_HW_CHECK) && !(g_boot.flags & CBI_F_SELF_TEST))

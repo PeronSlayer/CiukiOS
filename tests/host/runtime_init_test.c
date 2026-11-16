@@ -104,7 +104,7 @@ uint32_t g_cpu_signature = 0x000006B1u;
 uint32_t pmm_total_usable(void) { return 32768; }
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
-void task_sleep_ms(uint32_t ms) { CHECK(ms == 10010); g_ticks += ms; }
+void task_sleep_ms(uint32_t ms) { CHECK(ms == 10010 || ms == 1); g_ticks += ms; }
 static char order[16], provenance[256];
 static uint32_t expected_flags;
 static int fb_result, input_result, bios_result, adapter_result, ata_result;
@@ -281,17 +281,42 @@ void storage_system_volume_settle(struct storage *s, struct storage_volume *v)
 static bool boot_option(const char *option) { (void)option; return false; }
 void storage_scandisk_policy(struct storage *s, uint32_t boot_flags, bool autoscan_disabled)
 { (void)s; (void)boot_flags; (void)autoscan_disabled; }
-static bool migration_done, layout_bound, settings_loaded, services_started;
+static bool migration_done, layout_bound, settings_loaded, services_started, early_log_started, mount_checkpoint;
+static int early_log_error, bootstrap_error;
+static unsigned recovery_screens, early_log_turns;
+void console_wake(void) { recovery_screens++; }
 void native_migrate_boot(void) __attribute__((weak));
 void native_layout_boot(void) __attribute__((weak));
-void native_migrate_boot(void) { CHECK(!services_started); migration_done=true; }
+int blackbox_checkpoint(void)
+{
+    CHECK(!migration_done && !layout_bound && !setup_requested &&
+          !((g_boot.flags&CBI_F_TEST_REQUEST) && g_boot.test_request_len));
+    mount_checkpoint=true; return 0;
+}
+void native_migrate_boot(void)
+{
+    CHECK(!services_started);
+    if (!setup_requested && !(g_boot.flags&CBI_F_TEST_REQUEST)) CHECK(mount_checkpoint);
+    migration_done=true;
+}
 void native_layout_boot(void) { CHECK(migration_done && !services_started); layout_bound=true; }
 void system_settings_load(struct vfs *v)
-{ CHECK(v && layout_bound && !services_started); settings_loaded=true; }
+{ CHECK(v && layout_bound && early_log_started && !services_started); settings_loaded=true; }
 /* fx-shutdownL: even a scheduled writer must see no pending named-file
  * services until migration, layout selection and settings have completed. */
 void storage_boot_services_start(struct storage *s, bool disk_log, bool paging)
-{ CHECK(s && layout_bound && settings_loaded); CHECK(disk_log==paging); services_started=true; }
+{
+    CHECK(s && layout_bound);
+    if (!settings_loaded) { CHECK(!paging); early_log_started=true; }
+    else { CHECK(!disk_log); services_started=true; }
+}
+void bootlog_snapshot(struct bootlog_stats *out)
+{
+    CHECK(early_log_started && !settings_loaded);
+    *out=(struct bootlog_stats){.error=early_log_error,.active=early_log_turns++>=2};
+}
+int bootlog_sync(bool (*cancel)(void *),void (*pause)(void *),void *arg)
+{ CHECK(early_log_turns>=3 && early_log_started && !settings_loaded && cancel && pause && !cancel(arg)); return 0; }
 bool storage_setup_requested(void) { return setup_requested; }
 void storage_setup_media(struct storage *s, struct ata_device *d[STORAGE_DISKS])
 { CHECK(setup_requested && s->setup_mode && d[0] && !s->volumes[4].present); setup_media_calls++; }
@@ -307,7 +332,7 @@ void file_clock_start(int64_t build_epoch, bool rtc_qualified)
     CHECK(build_epoch == 0 && rtc_qualified);
 }
 static bool files_ready;
-int files_bootstrap(struct vfs *vfs) { CHECK(vfs); files_ready=true; return 0; }
+int files_bootstrap(struct vfs *vfs) { CHECK(vfs); files_ready=true; return bootstrap_error; }
 void fbdev_accel_schedule(struct vfs *vfs)
 {
     CHECK(vfs==&storage_get()->vfs && state.initialized && files_ready);
@@ -327,7 +352,8 @@ static int verdict(const char *probe, bool ok, const char *reason)
 static void reset(uint32_t flags, bool firmware, bool lfb)
 {
     host_storage=(struct storage){.ready=true};
-    migration_done=layout_bound=settings_loaded=services_started=false;
+    migration_done=layout_bound=settings_loaded=services_started=early_log_started=mount_checkpoint=false;
+    early_log_error=bootstrap_error=0; recovery_screens=early_log_turns=0;
     if (firmware) flags |= CBI_F_INPUT_FORCED;
     probes_operator_mode = false;
     state = (struct drivers_state){ 0 };
@@ -594,6 +620,11 @@ int main(void)
     activation_ledger[1].seq = 3;
     activation_ledger[1].tick = activation_ledger[0].tick - 1;
     CHECK(!drivers_activation_ordered());
+    /* A diagnostic/storage failure must reveal the console, not strand
+     * quiet boot on its last progress value. Initialization still returns. */
+    reset(0,false,true); early_log_error=-EIO; bootstrap_error=-EIO;
+    verify("FNA",2,"ready","ready","absent",0);
+    CHECK(recovery_screens==2 && files_ready && services_started);
     /* Even overflow is bounded: no overwrite beyond the 32-entry ledger. */
     activation_count = ACTIVATION_LEDGER_MAX - 1;
     logs = 0;

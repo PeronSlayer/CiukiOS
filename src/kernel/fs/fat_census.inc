@@ -22,7 +22,7 @@ struct fat_background {
     unsigned name_total, name_expected;
     uint8_t name_sum;
     uint16_t name[260];
-    uint32_t published, original_last, original_a, original_b, pos;
+    uint32_t published, original_last, original_a, original_b, pos, log_zeros;
     uint32_t reclaim_first, reclaim_count;
     uint32_t growth_a, growth_b, growth_target, growth_sector;
     uint32_t free_count, first_free;
@@ -173,7 +173,7 @@ static int background_next(struct fat_volume *v,struct fat_background *b) {
     b->cluster=b->anchor=b->file.first;b->length=b->distance=0;b->power=1;
     uint32_t cb=(uint32_t)v->spc*512;
     b->needed=b->file.size/cb+(b->file.size%cb!=0);
-    b->log=3;b->log_file=false;
+    b->log=3;b->log_file=false;b->log_zeros=0;
     if (d->kind==2) {
         const char *names[]={"BOOT.LOG","BOOT1.LOG","BOOT2.LOG"};
         for (unsigned i=0;i<3;i++) if (path_equal(b->file.alias,names[i])) { b->log=i;b->log_file=true; }
@@ -206,7 +206,10 @@ static int background_chain_advance(struct fat_volume *v,struct fat_background *
         if (b->directory && !b->root) {
             if (b->depth==SCAN_DEPTH) return corrupt(v,"directory_depth_limit",c);
             unsigned parent=b->stack[b->depth-1].kind;
-            unsigned kind=b->depth==1 && path_equal(b->file.alias,"SYSTEM") ? 1 :
+            /* Integrity runs before views bind; native logs have one extra
+             * physical ancestor. Keep the recognition in this bounded walk. */
+            unsigned kind=b->depth==1 && path_equal(b->file.alias,"CIUKIOS") ? 3 :
+                (b->depth==1 || parent==3) && path_equal(b->file.alias,"SYSTEM") ? 1 :
                 parent==1 && path_equal(b->file.alias,"LOGS") ? 2 : 0;
             if (kind==2) v->log_directory=b->file.first;
             b->stack[b->depth++]=(struct background_dir){.dir=b->file.first,.cluster=b->file.first,.kind=kind};
@@ -359,7 +362,11 @@ static int background_log(struct fat_volume *v,struct fat_background *b) {
     if (length && b->pos+length>b->file.size) b->file.size=b->pos+length;
     b->needed=b->file.size/cb+(b->file.size%cb!=0);
     b->pos+=512;
-    if (b->pos>=BOOTLOG_LIMIT) background_log_done(b);
+    /* Match recover_log_size: the largest legitimate zero gap separates
+     * the protected prefix from the runtime ring. Reading a whole empty
+     * 2.75 MiB reservation one sector per turn delays boot needlessly. */
+    b->log_zeros=length ? 0 : b->log_zeros+512;
+    if (b->pos>=BOOTLOG_LIMIT || b->log_zeros>BOOTLOG_PROTECTED+BOOTLOG_BATCH) background_log_done(b);
     else if (!(b->pos%cb)) b->phase=BG_LOG_LINK;
     return 0;
 }

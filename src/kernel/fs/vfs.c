@@ -567,7 +567,21 @@ void vfs_io_end_locked(struct vfs *v,struct vfs_io_state state) {
  * reported as a segment), waiters run, and the guard is readmitted through
  * the ordinary FIFO reservation, uncancellably, with the same attribution.
  * transaction_users keeps the letter attached meanwhile. */
-static void window_pause(struct vfs *v,unsigned d,struct vfs_hold_info *saved) {
+static void lifetime_begin(struct vfs *v,unsigned d,struct vfs_lifetime *pin) {
+    *pin=(struct vfs_lifetime){.next=v->lifetimes,.owner=holder_snapshot(&v->namespace_owner),.drive=d};
+    const struct vfs_node *node=v->io_file[d];
+    if (node) {
+        size_t n=strlen(node->entry.name); if (n>=sizeof(pin->file)) n=sizeof(pin->file)-1;
+        memcpy(pin->file,node->entry.name,n); pin->file[n]=0;
+    }
+    v->lifetimes=pin; v->transaction_users[d]++;
+}
+static void lifetime_end(struct vfs *v,struct vfs_lifetime *pin) {
+    struct vfs_lifetime **link=&v->lifetimes;
+    while (*link && *link!=pin) link=&(*link)->next;
+    if (*link) { *link=pin->next; v->transaction_users[pin->drive]--; }
+}
+static void window_pause(struct vfs *v,unsigned d,struct vfs_hold_info *saved,struct vfs_lifetime *pin) {
     struct hold_record record; unsigned count=0;
     fs_lock_take(&v->lock);
     *saved=v->holds[d];
@@ -580,13 +594,13 @@ static void window_pause(struct vfs *v,unsigned d,struct vfs_hold_info *saved) {
     v->hold_token[d]=0; drives_released(v,1u<<d);
     v->mutating&=~(1u<<d);
     __atomic_store_n(&v->io_owner[d],0,__ATOMIC_RELAXED); v->io_mode[d]=0;
-    v->transaction_users[d]++; v->window_pauses++;
+    lifetime_begin(v,d,pin); v->window_pauses++;
     fs_event_wake(&v->volume_changed);
     fs_lock_drop(&v->lock);
     struct vfs_pending_waits none={0};
     if (count) diagnostics_publish(v,&record,count,&none);
 }
-static void window_resume(struct vfs *v,unsigned d,const struct vfs_hold_info *saved,enum vfs_window mode) {
+static void window_resume(struct vfs *v,unsigned d,const struct vfs_hold_info *saved,enum vfs_window mode,struct vfs_lifetime *pin) {
     fs_lock_take(&v->lock);
     namespace_publish(v,&saved->task,saved->op);
     for (unsigned i=0;i<12;i++) __atomic_store_n(&v->namespace_owner.site[i],saved->site[i],__ATOMIC_RELAXED);
@@ -604,7 +618,7 @@ static void window_resume(struct vfs *v,unsigned d,const struct vfs_hold_info *s
     if (tickets) fs_event_wake(&v->volume_changed);
     __atomic_store_n(&v->holder,'-',__ATOMIC_RELAXED);
     __atomic_store_n(&v->io_owner[d],fs_task_token(),__ATOMIC_RELAXED); v->io_mode[d]=(uint8_t)mode;
-    v->transaction_users[d]--;
+    lifetime_end(v,pin);
     struct vfs_pending_waits pending=waits_detach(v);
     fs_lock_drop(&v->lock);
     diagnostics_publish(v,0,0,&pending);
@@ -620,9 +634,9 @@ static int io_window(void *ctx,struct fat_volume *vol,bool write,int (*call)(voi
     /* Announce a write before it can become visible: a reader readmitted
      * while it is in flight sees a changed sequence and restarts. */
     if (write) vol->mutation_sequence++;
-    struct vfs_hold_info saved; window_pause(v,d,&saved);
+    struct vfs_hold_info saved; struct vfs_lifetime pin; window_pause(v,d,&saved,&pin);
     int e=call(arg);
-    window_resume(v,d,&saved,mode);
+    window_resume(v,d,&saved,mode,&pin);
     v->io_sequence[d]=snapshot;
     if (!e && mode==VFS_WINDOW_VALIDATE && vol->mutation_sequence!=snapshot) {
         __atomic_add_fetch(&v->window_restarts,1,__ATOMIC_RELAXED); e=-FS_EAGAIN;
@@ -1309,10 +1323,10 @@ static int release_description(struct vfs *v,struct vfs_description *d) {
             /* This phase only retires the description's speculative reads.
              * Its live slot and io_file pin the file; no FAT workspace or
              * metadata guard is needed during the wait/cache scan. */
-            struct vfs_hold_info saved;
-            if (announce) window_pause(v,drive,&saved);
+            struct vfs_hold_info saved; struct vfs_lifetime pin;
+            if (announce) window_pause(v,drive,&saved,&pin);
             cache_stream_close(&d->stream);
-            if (announce) window_resume(v,drive,&saved,VFS_WINDOW_NONE);
+            if (announce) window_resume(v,drive,&saved,VFS_WINDOW_NONE,&pin);
             vfs_io_end_locked(v,io);
             if (announce) v->io_file[drive]=previous;
         }
@@ -1711,7 +1725,7 @@ int vfs_file_wait_locked(struct vfs *v,const bool *busy) {
 static __attribute__((noinline)) int warm_sector(struct vfs *v,struct fat_volume *vol,unsigned drive,uint64_t sector) {
     uint32_t active=v->active; unsigned default_drive=v->default_drive;
     struct vfs_hold_info owner=holder_snapshot(&v->namespace_owner);
-    v->transaction_users[drive]++; /* no detach while the read runs */
+    struct vfs_lifetime pin; lifetime_begin(v,drive,&pin); /* no detach while the read runs */
     vfs_unlock(v);
     /* f1-93: the whole read-ahead run of the sector (FAT copy, cluster or
      * root directory), so one warm serves the rest of the walk.
@@ -1725,7 +1739,7 @@ static __attribute__((noinline)) int warm_sector(struct vfs *v,struct fat_volume
      * open-file readers, f1-93). */
     vfs_lock(v,0); vfs_tag_locked(v,owner.op); vfs_site_locked(v,owner.site);
     vfs_reserve_locked(v,active);
-    v->transaction_users[drive]--; fs_event_wake(&v->volume_changed);
+    lifetime_end(v,&pin); fs_event_wake(&v->volume_changed);
     v->default_drive=default_drive; vfs_tag_locked(v,owner.op); vfs_site_locked(v,owner.site);
     if (!e && (!(v->active&(1u<<drive)) || v->volumes[drive]!=vol)) e=-FS_EIO;
     return e;
@@ -1887,7 +1901,7 @@ retry:
             pinned[i]=true; v->descriptions[i].refs++; v->descriptions[i].io_active=true;
         }
     }
-    v->transaction_users[drive]++;
+    struct vfs_lifetime pin; lifetime_begin(v,drive,&pin);
     a.sequence=vol->mutation_sequence;
     vfs_unlock(v);
     const struct fat_transaction_guard callbacks={&g,transaction_guard_enter,transaction_guard_leave,transaction_guard_wait,
@@ -1898,7 +1912,7 @@ retry:
     guard_gate(&g,false);
     v->default_drive=g.default_drive;
     vfs_tag_locked(v,g.op); vfs_site_locked(v,g.site);
-    v->transaction_users[drive]--;
+    lifetime_end(v,&pin);
     if (replacement_id) { replacement_id->writer=false; vfs_identity_put(v,replacement_id); }
     if (identity) { identity->writer=false; vfs_identity_put(v,identity); }
     if (node) node->pins--;
