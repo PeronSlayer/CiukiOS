@@ -196,9 +196,7 @@ static void network_build(struct cp_app *a)
         add(a,DU_BUTTON,N_RENEW,124,336,88,24,_("Renew"))->disabled=(uint8_t)(a->network_busy || !n->config.dhcp || !n->config.enabled);
         add(a,DU_BUTTON,N_RELEASE,224,336,88,24,_("Release"))->disabled=(uint8_t)(a->network_busy || !n->config.dhcp || !n->config.enabled);
     }
-    struct du_widget *cancel=du_get(a->ui,C_CLOSE); cancel->id=CP_CANCEL; du_set_text(cancel,_("Cancel")); cancel->box.x=CP_WIDTH-184;
-    add(a,DU_BUTTON,CP_OK,CP_WIDTH-272,CP_HEIGHT-34,80,24,"OK")->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
-    add(a,DU_BUTTON,N_APPLY,CP_WIDTH-96,CP_HEIGHT-34,88,24,_("Apply"))->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+    property_commands(a,N_APPLY);
     network_sync(a);
     add(a,DU_BUTTON,N_REFRESH,24,336,88,24,_("Refresh"))->disabled=(uint8_t)a->network_busy;
     if(a->host.np_begin)add(a,DU_BUTTON,CP_NP_OPEN,368,44,164,24,_("Clients and bindings..."))->disabled=a->network_busy;

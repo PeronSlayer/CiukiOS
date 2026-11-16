@@ -23,6 +23,7 @@ static int mixer_job_run(void *record, size_t n)
             int saved=master_preference_save(REG_DIRECTORY,job.master.left,job.master.right,job.master.mute);
             job.master.save_state=saved ? CIUKI_MIXER_UNSAVED : CIUKI_MIXER_SAVED;
             job.master.save_error=saved ? -errno : 0;
+            if(saved) error=errno ? errno : EIO;
         }
     }
     for (unsigned i=1;i<=5;i++) if (job.mask & (1u<<i)) {

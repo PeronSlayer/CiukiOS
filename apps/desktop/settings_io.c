@@ -34,11 +34,20 @@ int cfg_read_at(const char *path,char *text,size_t capacity,size_t *length)
 }
 int cfg_write_at(const char *path,const char *temporary,const char *text,size_t n)
 {
+    char unique[512];
+    int count=snprintf(unique,sizeof(unique),"%s.XXXXXX",temporary);
+    if(count<0 || (size_t)count>=sizeof(unique)) return io_error("temporary",temporary,ENAMETOOLONG);
     char parent[512];size_t length=strlen(path);
     if(length>=sizeof(parent))return io_error("parent",path,ENAMETOOLONG);
     memcpy(parent,path,length+1);char *slash=strrchr(parent,'/');
     if(slash && slash!=parent) { *slash=0; if(mkdir(parent,0755) && errno!=EEXIST)return io_error("mkdir",parent,errno); }
-    int fd=open(temporary,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0666);if(fd<0)return io_error("open-temporary",temporary,errno);
+    struct stat temp_info;
+    if(!stat(temporary,&temp_info) && S_ISDIR(temp_info.st_mode)) return io_error("open-temporary",temporary,EISDIR);
+    int fd=mkstemp(unique);if(fd<0)return io_error("open-temporary",temporary,errno);
+    temporary=unique;
+    if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0) {
+        int error=errno; close(fd); unlink(temporary); return io_error("cloexec-temporary",temporary,error);
+    }
     const char *operation="write",*failed_path=temporary;
     int error=0;size_t done=0;
     while(done<n) {

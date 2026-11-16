@@ -24,7 +24,7 @@ static const char *const dt_months[] = {N_("January"), N_("February"), N_("March
 static const char *const dt_weekdays[] = {N_("Sunday"), N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday")};
 static int dt_dirty(const struct cp_app *a)
 {
-    return a->dt_date_dirty || a->dt_time_dirty || a->dt_zone_dirty || a->internet_dirty ||
+    return a->settings_reload_error || a->dt_date_dirty || a->dt_time_dirty || a->dt_zone_dirty || a->internet_dirty ||
         a->cfg.clock_24h!=a->dt_clock_24h_saved || a->cfg.clock_seconds!=a->dt_clock_seconds_saved;
 }
 static void dt_sync(struct cp_app *a)
@@ -285,10 +285,8 @@ static void dt_build(struct cp_app *a)
     dt_texts(a);
     add(a, DU_LABEL, C_TIME_NOTE1, 20, 284, 520, 14, a->dt_tab == 2 ? "" : a->dt_tab ? a->dt_dst_line : a->dt_zone_line);
     if (!a->dt_tab) du_get(u, C_TIME_NOTE1)->box = (struct du_rect){20, 298, 520, 14};
-    w = add(a, DU_BUTTON, C_DT_APPLY, CP_WIDTH - 96, CP_HEIGHT - 34, 88, 24, _("Apply"));
-    w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !can;
-    w=du_get(u,C_CLOSE); w->id=CP_CANCEL; du_set_text(w,_("Cancel")); w->box.x=CP_WIDTH-184;
-    add(a,DU_BUTTON,CP_OK,CP_WIDTH-272,CP_HEIGHT-34,80,24,"OK")->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+    property_commands(a,C_DT_APPLY);
+    du_get(u,C_DT_APPLY)->disabled=!can;
     if (!a->time_ok) text(a, C_STATUS, _("The time zone service is not available: the clock is shown in UTC."));
     else if (!can) text(a, C_STATUS, _("Only the desktop and Control Panel may change the clock."));
 }
@@ -372,6 +370,12 @@ static const char *dt_error(int e)
 static void dt_apply(struct cp_app *a)
 {
     if(!dt_dirty(a)) return;
+    if(a->settings_reload_error && !a->dt_date_dirty && !a->dt_time_dirty && !a->dt_zone_dirty && !a->internet_dirty &&
+        a->cfg.clock_24h==a->dt_clock_24h_saved && a->cfg.clock_seconds==a->dt_clock_seconds_saved) {
+        cp_settings_reload_result(a,!a->host.apply || a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0));
+        text(a,C_STATUS,a->settings_reload_error ? _("Settings saved. Choose Apply to retry updating the desktop.") : _("Settings saved and applied."));
+        dt_sync(a); return;
+    }
     if(a->internet_dirty) { internet_apply(a); if(a->internet_dirty) return; }
     struct ciuki_time_zone q;
     int e = 0, changed = 0;
@@ -400,11 +404,11 @@ static void dt_apply(struct cp_app *a)
     a->dt_zone_dirty = a->dt_date_dirty = a->dt_time_dirty = 0;
     if(a->cfg.clock_24h!=a->dt_clock_24h_saved || a->cfg.clock_seconds!=a->dt_clock_seconds_saved) {
         static struct ciuki_settings current; static char out[CFG_TEXT_MAX];
-        if(load(a,&current)) return;
+        if(load_for_save(a,&current)) return;
         if(a->cfg.clock_24h!=a->dt_clock_24h_saved) current.clock_24h=a->cfg.clock_24h;
         if(a->cfg.clock_seconds!=a->dt_clock_seconds_saved) current.clock_seconds=a->cfg.clock_seconds;
         size_t n=cfg_format(&current,out,sizeof(out));
-        if(!n || !a->host.save || a->host.save(a->host.ctx,out,n)) { text(a,C_STATUS,_("The settings could not be saved.")); return; }
+        if(save_settings(a,out,n)) { text(a,C_STATUS,_("The settings could not be saved.")); return; }
         if(a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0);
         a->dt_saving=a->host.save_async;
         if(!a->dt_saving) { a->dt_clock_24h_saved=a->cfg.clock_24h; a->dt_clock_seconds_saved=a->cfg.clock_seconds; }

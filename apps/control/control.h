@@ -186,6 +186,10 @@ struct cp_host {
     int (*open_telephony)(void *, int modems); /* fx-tapi: Win32 Modems/Dialing Properties (telephon.exe) */
     int (*disk_management)(void *);
     int (*apply)(void *, unsigned request, int value, int flag);      /* DESK_SETTINGS */
+    /* Nonblocking exclusion across read/merge/durable completion. machine also
+     * excludes other Power sheets editing the sealed button/lid policy. */
+    int (*settings_begin)(void *, int machine);
+    void (*settings_end)(void *);
     uint64_t (*monotonic)(void *);                                    /* nanoseconds */
     uint64_t (*now)(void *);                                          /* UTC seconds */
     int (*game_begin)(void *, unsigned, const struct game_ports_settings *); /* NULL=load */
@@ -339,6 +343,7 @@ struct cp_app {
     unsigned provider_selected, provider_active, provider_busy;
     char provider_note[128];
     int settings_directory_reported; /* same unresolved file collision: one dialog */
+    int settings_reload_error; /* persisted file; notification submission needs retry */
     struct users_view users;
     struct users_request user_request;
     struct du_item user_items[USERS_MAX];
@@ -653,6 +658,7 @@ void cp_display_result(struct cp_app *, int result);
 void cp_display_cancel(struct cp_app *);
 void cp_display_saved(struct cp_app *, int error);
 void cp_settings_saved(struct cp_app *, int error);
+void cp_settings_reload_result(struct cp_app *, int error);
 void cp_audio_saved(struct cp_app *,int error);
 void cp_display_checkpoint(struct cp_app *);
 void cp_program_removed(struct cp_app *, int result); /* fx-accuninst G9 */

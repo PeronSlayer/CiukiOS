@@ -29,6 +29,7 @@
 #endif
 #include "../desktop/sound_storage.h"
 #include "../desktop/settings_io.h"
+#include "settings_transaction.h"
 #include <ciuki/audio.h>
 #include <ciuki/proc.h>
 #include "../../sdk/sysroot-overlay/include/ciuki/registry.h" /* fx-accuninst: Programs root */
@@ -63,6 +64,7 @@
 enum { CP_SETTINGS_NONE, CP_SETTINGS_APPLET, CP_SETTINGS_REMOVAL };
 struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generation() shown */ struct users_worker users_worker; char settings_temp[160]; struct cp_network_worker network_worker; struct cp_app app; struct du_ui ui; struct du_window window; struct cfg_writer writer;
     int settings_profile_seen;
+    struct cp_settings_guard settings_guard, power_guard;
     struct cp_display_status display_status;
     struct cp_job mm_job;
     char mm_path[260];
@@ -341,6 +343,18 @@ static void remember_size(struct cp_main *m)
     if (!cp_geometry_save(folder ? folder : CFG_DIR,w,h)) { m->saved_w=w; m->saved_h=h; }
 }
 
+static void settings_end(void *ctx)
+{
+    struct cp_main *m=ctx;
+    cp_settings_guard_end(&m->power_guard); cp_settings_guard_end(&m->settings_guard);
+}
+static int settings_begin(void *ctx,int machine)
+{
+    struct cp_main *m=ctx;
+    if(cp_settings_guard_begin(&m->settings_guard,profile_settings())) return -1;
+    if(machine && cp_settings_guard_begin(&m->power_guard,PP_MACHINE_FILE)) { settings_end(m); return -1; }
+    return 0;
+}
 static int load(void *ctx, char *text, size_t size, size_t *length)
 {
     struct cp_main *m=ctx;
@@ -373,7 +387,7 @@ static int save(void *ctx, const char *text, size_t length)
         return 0;
     }
     int result=cfg_writer_submit(&m->writer,text,length);
-    if (!result) { m->settings_owner=CP_SETTINGS_APPLET;m->settings_profile_seen=1; }
+    if (!result) m->settings_owner=CP_SETTINGS_APPLET;
     return result;
 }
 /* BOOT.CFG is a pre-existing bounded boot file. In-place replacement fits
@@ -740,6 +754,7 @@ static void settings_poll(struct cp_main *m)
     int error;
     if (!settings_result(m,&error)) return;
     unsigned owner=m->settings_owner;m->settings_owner=CP_SETTINGS_NONE;
+    if (!error) m->settings_profile_seen=1;
     if (owner==CP_SETTINGS_REMOVAL) {
         m->remove_settings_done=1;m->remove_settings_error=error;
         if (m->settings_next) {
@@ -749,13 +764,18 @@ static void settings_poll(struct cp_main *m)
             error=errno ? errno : EIO;owner=CP_SETTINGS_APPLET;
         }
     }
-    if (owner==CP_SETTINGS_APPLET) cp_settings_saved(&m->app,error);
+    if (m->app.host.settings_end) m->app.host.settings_end(m);
+    int reload_error=0;
     if (m->reload_pending) {
         unsigned pending=(unsigned)m->reload_pending;m->reload_pending=0;
-        if (!error && (pending&(1u<<DESK_SETTINGS_RELOAD))) (void)apply(m,DESK_SETTINGS_RELOAD,0,0);
+        if (!error && (pending&(1u<<DESK_SETTINGS_RELOAD))) reload_error=apply(m,DESK_SETTINGS_RELOAD,0,0);
         /* Inventory invalidation belongs to removal, even if an overlapping
          * applet save failed. It must not erase that applet's reload either. */
         if (pending&(1u<<DESK_SETTINGS_PROGRAMS)) (void)apply(m,DESK_SETTINGS_PROGRAMS,0,0);
+    }
+    if (owner==CP_SETTINGS_APPLET) {
+        cp_settings_reload_result(&m->app,reload_error);
+        cp_settings_saved(&m->app,error);
     }
 }
 static void game_work(void *arg)
@@ -1854,6 +1874,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     m->writer.notify=notify_completion; m->writer.notify_ctx=m;
     m->writer_started=!cfg_writer_start(&m->writer,profile_settings(),m->settings_temp);
     struct cp_host *h = &m->app.host;
+    h->settings_begin=settings_begin; h->settings_end=settings_end;
     h->print_text = panel_print_text;
     h->font_catalog=font_catalog;h->font_install=font_install;h->font_remove=font_remove;
     h->user_begin=user_begin; h->user_poll=user_poll;
@@ -1954,6 +1975,7 @@ static void control_destroy(struct cp_main *m)
     cp_job_finish(&m->assets);
     if (!m->assets_ready) { free(m->pci_cache); free(m->usb_cache); }
     if (m->writer_started) cfg_writer_stop(&m->writer);
+    settings_end(m);
     free(m->settings_next);m->settings_next=NULL;
     network_worker_stop(&m->network_worker);
     cp_detach(&m->app); completion_stop(m); du_window_destroy(&m->window); free(m->hwid_pci); free(m->hwid_usb);

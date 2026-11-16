@@ -425,9 +425,7 @@ static void internet_build(struct cp_app *a)
     }
     }
     add(a,DU_LABEL,1749,24,306,508,18,_("Saved settings apply to new browser windows."));
-    struct du_widget *cancel=du_get(a->ui,C_CLOSE); cancel->id=CP_CANCEL; du_set_text(cancel,_("Cancel")); cancel->box.x=CP_WIDTH-184;
-    add(a,DU_BUTTON,CP_OK,CP_WIDTH-272,CP_HEIGHT-34,80,24,"OK")->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
-    add(a,DU_BUTTON,I_APPLY,CP_WIDTH-96,CP_HEIGHT-34,88,24,_("Apply"))->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+    property_commands(a,I_APPLY);
     internet_sync(a);
 }
 static int internet_event(struct cp_app *a,const struct du_event *e)

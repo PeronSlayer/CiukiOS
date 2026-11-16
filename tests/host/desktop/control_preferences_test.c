@@ -189,6 +189,78 @@ static void concurrent_merge(void)
     assert(other.mouse_swap && other.wheel_lines==12 && other.repeat_delay==3 && strstr(other.extra,"external=kept"));
     cp_detach(&app); puts("PASS two-window field merge keeps unedited mouse fields and unrelated preferences");
 }
+static char machine_power[PP_MACHINE_MAX+1];
+static size_t machine_power_n;
+static int read_machine_power(void *ctx,char *out,size_t size,size_t *n)
+{ (void)ctx; assert(machine_power_n<size); memcpy(out,machine_power,machine_power_n); *n=machine_power_n; return 0; }
+static int write_machine_power(void *ctx,const char *s,size_t n)
+{ (void)ctx; assert(n<sizeof(machine_power)); memcpy(machine_power,s,n); machine_power_n=n; return 0; }
+static void review_power_merge(void)
+{
+    defaults(); open_page(CP_POWER);
+    static struct ciuki_settings current; cfg_defaults(&current); cfg_parse(&current,saved,saved_n);
+    struct pp_config power; pp_load(&power,current.extra);
+    power.schemes[0].timer[PP_AC][PP_DISKS]=1200;
+    power.low.level=19; power.low.sound=1;
+    assert(!pp_store(&power,current.extra,sizeof(current.extra)));
+    saved_n=cfg_format(&current,saved,sizeof(saved));
+    app.pw_cfg.show_meter=!app.pw_cfg.show_meter;
+    emit(DU_EV_ACTIVATE,CP_APPLY,0);
+    cfg_parse(&current,saved,saved_n); pp_load(&power,current.extra);
+    assert(power.schemes[0].timer[PP_AC][PP_DISKS]==1200);
+    assert(power.low.level==19 && power.low.sound && app.pw_cfg.low.level==19);
+    app.host.power_machine_load=read_machine_power; app.host.power_machine_save=write_machine_power;
+    struct pp_machine m={.power_button=PP_BUTTON_SHUTDOWN,.lid=PP_LID_SHUTDOWN};
+    machine_power_n=pp_machine_format(&m,machine_power,sizeof(machine_power));
+    app.pw_cfg.power_button=PP_BUTTON_STANDBY;
+    emit(DU_EV_ACTIVATE,CP_APPLY,0);
+    pp_machine_defaults(&m); assert(!pp_machine_parse(&m,machine_power,machine_power_n));
+    assert(m.power_button==PP_BUTTON_STANDBY && m.lid==PP_LID_SHUTDOWN && app.pw_cfg.lid==PP_LID_SHUTDOWN);
+    cp_detach(&app);
+    puts("PASS review Power: latest personal timers/alarms and machine lid survive independent edits and are adopted");
+}
+static void review_display_merge(void)
+{
+    defaults(); open_page(CP_DISPLAY);
+    static struct ciuki_settings current; cfg_defaults(&current); cfg_parse(&current,saved,saved_n);
+    current.appearance_set=1; current.appearance.dpi=144; current.appearance.item[AP_MENU].style|=2;
+    current.appearance.effects^=AP_SMOOTH;
+    strcpy(current.pointer_file[1],"/other-window.cur");
+    saved_n=cfg_format(&current,saved,sizeof(saved));
+    app.cfg.appearance.item[AP_MENU].style^=1;
+    app.cfg.appearance.effects^=AP_FULL_DRAG;
+    strcpy(app.cfg.pointer_file[0],"/my-window.cur"); app.display_dirty=1;
+    emit(DU_EV_ACTIVATE,CP_APPLY,0); cfg_parse(&current,saved,saved_n);
+    assert(current.appearance.dpi==144);
+    assert((current.appearance.item[AP_MENU].style&3)==3);
+    assert(!(current.appearance.effects&AP_SMOOTH) && !(current.appearance.effects&AP_FULL_DRAG));
+    assert(!strcmp(current.pointer_file[0],"/my-window.cur") && !strcmp(current.pointer_file[1],"/other-window.cur"));
+    assert(app.cfg.appearance.dpi==144); cp_detach(&app);
+    puts("PASS review Display: DPI, style/effect bits and cursor roles merge independently");
+}
+static void review_commands(int geometry)
+{
+    const int pages[]={CP_DATETIME,CP_INTERNET,CP_NETWORK};
+    const int apply_ids[]={1610,1704,1414};
+    for(unsigned k=0;k<3;k++) {
+        defaults(); open_page(pages[k]); if(pages[k]==CP_NETWORK) cp_jobs_poll(&app);
+        struct du_widget *ok=du_get(&ui,CP_OK),*cancel=du_get(&ui,CP_CANCEL),*apply=du_get(&ui,apply_ids[k]);
+        assert(ok && cancel && apply);
+        if(geometry) assert(ok->box.x+ok->box.w<=cancel->box.x && cancel->box.x+cancel->box.w<=apply->box.x);
+        else {
+            assert(ok->def);
+            if(pages[k]==CP_INTERNET) {
+                du_set_text(du_get(&ui,1700),"https://keyboard.example/"); emit(DU_EV_CHANGE,1700,0);
+                du_focus(&ui,1700);
+                struct ciuki_input_event key={.type=CIUKI_INPUT_KEY,.code=DU_KEY_ENTER,.value=1};
+                du_input(&ui,&key); key.value=0; du_input(&ui,&key);
+                assert(app.quit && browser_writes==1);
+            }
+        }
+        cp_detach(&app);
+    }
+    puts(geometry ? "PASS review command geometry: OK, Cancel, Apply" : "PASS review keyboard default: Enter applies Internet and closes; all three sheets default OK");
+}
 static void sound_and_power(void)
 {
     defaults(); open_page(CP_SOUNDS);
@@ -458,9 +530,55 @@ static void choice_lists(void)
     assert(!strcmp(app.regional_edit.value[REG_TIME],"HH:mm 'hours'"));cp_detach(&app);
     puts("PASS Power/Regional lists: choices stage, Apply/reopen persists, Cancel discards, examples map to private pictures");
 }
+static int regional_guard_held;
+static unsigned regional_guard_begins,regional_guard_ends;
+static int regional_guard_begin(void *ctx,int machine)
+{
+    (void)ctx; assert(!machine);
+    if(regional_guard_held) { errno=EBUSY; return -1; }
+    regional_guard_held=1; regional_guard_begins++; return 0;
+}
+static void regional_guard_end(void *ctx)
+{ (void)ctx; assert(regional_guard_held); regional_guard_held=0; regional_guard_ends++; }
+static void regional_merge_guard(void)
+{
+    static struct ciuki_settings other;
+    defaults(); cfg_defaults(&other); reg_copy(other.regional.value[REG_THOUSAND]," ");
+    saved_n=cfg_format(&other,saved,sizeof(saved));
+    open_page(CP_REGIONAL); emit(DU_EV_SELECT,1800,1);
+    regional_guard_held=0; regional_guard_begins=regional_guard_ends=0;
+    app.host.settings_begin=regional_guard_begin; app.host.settings_end=regional_guard_end;
+    du_set_text(du_get(&ui,1820+REG_DECIMAL),",");
+    cfg_defaults(&other);
+    reg_copy(other.regional.value[REG_TIME],"HH:mm"); saved_n=cfg_format(&other,saved,sizeof(saved));
+    emit(DU_EV_ACTIVATE,1802,0);
+    assert(!writes && !app.quit && !du_get(&ui,1802)->disabled);
+    assert(regional_guard_begins==1 && regional_guard_ends==1 && !regional_guard_held);
+    assert(!strcmp(app.regional_edit.value[REG_DECIMAL],","));
+    assert(!strcmp(app.cfg.regional.value[REG_DECIMAL],"."));
+    reg_copy(other.regional.value[REG_THOUSAND]," "); saved_n=cfg_format(&other,saved,sizeof(saved));
+    emit(DU_EV_ACTIVATE,1803,0);
+    assert(writes==1 && app.quit && regional_guard_begins==2 && regional_guard_ends==2 && !regional_guard_held);
+    assert(!strcmp(app.cfg.regional.value[REG_DECIMAL],",") && !strcmp(app.cfg.regional.value[REG_THOUSAND]," "));
+    assert(!strcmp(app.cfg.regional.value[REG_TIME],"HH:mm"));
+    cp_detach(&app); open_page(CP_REGIONAL);
+    assert(!strcmp(app.cfg.regional.value[REG_DECIMAL],",") && !strcmp(app.cfg.regional.value[REG_THOUSAND]," "));
+    assert(!strcmp(app.cfg.regional.value[REG_TIME],"HH:mm")); cp_detach(&app);
+    puts("PASS Regional merge guard: conflicting symbols release exclusion, draft retries, independent fields and merged baseline persist");
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
-    choice_lists(); settings_broadcast(); ordinary_pages(); failure_and_async(); concurrent_merge(); sound_and_power(); existing_sheets(); network_and_multimedia(); audio_acknowledgements(); taskbar_clear_completion(); missing_preferences_file();
+    const char *review=getenv("CIUKI_REVFIX_CASE");
+    if(review) {
+        if(!strcmp(review,"power")) review_power_merge();
+        else if(!strcmp(review,"display")) review_display_merge();
+        else if(!strcmp(review,"default")) review_commands(0);
+        else if(!strcmp(review,"order")) review_commands(1);
+        else assert(0);
+        return 0;
+    }
+    review_power_merge(); review_display_merge(); review_commands(0); review_commands(1);
+    regional_merge_guard(); choice_lists(); settings_broadcast(); ordinary_pages(); failure_and_async(); concurrent_merge(); sound_and_power(); existing_sheets(); network_and_multimedia(); audio_acknowledgements(); taskbar_clear_completion(); missing_preferences_file();
     puts("PASS fx-cpfunc preferences"); return 0;
 }

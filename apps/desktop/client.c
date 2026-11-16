@@ -823,6 +823,17 @@ int desk_display_frame_commit(struct desktop *d, int redraw)
     if (d->display_reply_mode && d->display_reply_preview) return DESK_DISPLAY_PREVIEW_FRAME;
     return DESK_DISPLAY_COMPLETE_FRAME;
 }
+void desk_mixer_reply(struct desktop *d,int result)
+{
+    if(!d->mixer_reply_active) return;
+    int i=d->mixer_reply_client;
+    if(i>=0 && i<DESK_CLIENTS && d->clients[i].channel>=0 && d->clients[i].pid==d->mixer_reply_pid) {
+        struct ciuki_message m; desk_message(&m,DESK_TASK_RESULT,16);
+        desk_put32(m.data+4,d->mixer_reply_serial); desk_put32(m.data+8,d->mixer_reply_request);
+        desk_put32(m.data+12,(uint32_t)result); desk_queue(d,i,&m);
+    }
+    d->mixer_reply_active=0;
+}
 void desk_display_reply(struct desktop *d, int result)
 {
     if (!d->display_reply_mode) return;
@@ -1690,6 +1701,15 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
                 break; /* reply only after the kernel accepts the complete new frame */
             }
         }
+        if (!result && p.request == DESK_SETTINGS_MASTER && d->mixer_async) {
+            result=d->mixer_reply_active ? -EBUSY : d->mixer_set ?
+                d->mixer_set(d,p.values[0],p.values[1],p.values[2]) : -ENODEV;
+            if(!result) {
+                d->mixer_reply_active=1; d->mixer_reply_client=i; d->mixer_reply_pid=c->pid;
+                d->mixer_reply_serial=p.serial; d->mixer_reply_request=DESK_SETTINGS;
+                break;
+            }
+        }
         if (!result && p.request == DESK_SETTINGS_MASTER) {
             if (d->mixer_fd < 0) result = -ENODEV;
             else {
@@ -1712,11 +1732,16 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         break;
     case DESK_MIXER_SET: {
         /* Desktop-launched Volume Control, Music Player and Terminal use the master control handle. */
-        int32_t result = !c->mixer ? -EPERM : d->power.state ? -EBUSY : p.values[0] ? 0 : d->mixer_set ? d->mixer_set(d, p.width, p.height, p.flags) : -ENODEV;
-        if (p.values[0] && c->mixer && !d->power.state) {
+        int32_t result = !c->mixer ? -EPERM : d->power.state ? -EBUSY : d->mixer_reply_active ? -EBUSY : p.values[0] ? 0 : d->mixer_set ? d->mixer_set(d, p.width, p.height, p.flags) : -ENODEV;
+        if (!result && p.values[0]) {
             struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=p.values[0],.recording=p.values[1],
                 .left=p.width,.right=p.height,.mute=p.values[1] ? 0 : p.flags,.selected=p.values[1] ? p.flags : 0};
             result=d->mixer_line ? d->mixer_line(d,&line) : -ENODEV;
+        }
+        if(!result && d->mixer_async) {
+            d->mixer_reply_active=1; d->mixer_reply_client=i; d->mixer_reply_pid=c->pid;
+            d->mixer_reply_serial=p.serial; d->mixer_reply_request=DESK_MIXER_SET;
+            break;
         }
         desk_message(&reply, DESK_TASK_RESULT, 16); desk_put32(reply.data + 4, p.serial);
         desk_put32(reply.data + 8, DESK_MIXER_SET); desk_put32(reply.data + 12, (uint32_t)result);

@@ -61,12 +61,14 @@ static struct cp_main *event_panel;
 static int (*adopted)(struct cp_main *);   /* fx-uaccounts: event_mode 2 check; NULL = program inventory */
 static uint32_t pixels[CP_WIDTH*CP_HEIGHT];
 static unsigned settings_reloads,program_reloads;
+static int review_queue_error;
 int cp_decoder_fd(void) { return -1; } /* No preview requested by these fixtures. */
 uint64_t du_now(void) { return virtual_ns; }
 static struct ciuki_message queued_request;
 int du_window_queue(struct du_window *w,struct ciuki_message *msg)
 {
     (void)w; queued_request=*msg;
+    if(review_queue_error) return -ENOBUFS;
     if (msg->data[1]==DESK_SETTINGS) {
         if (desk_get32(msg->data+8)==DESK_SETTINGS_RELOAD) settings_reloads++;
         if (desk_get32(msg->data+8)==DESK_SETTINGS_PROGRAMS) program_reloads++;
@@ -722,11 +724,124 @@ static void recording_broker(void)
     puts("PASS recording broker: shared mixer request preserves recording flag, source, independent level and explicit selection");
 }
 
+static int review_write_error;
+static unsigned review_write_calls;
+static int review_write(struct cfg_writer *w,const char *text,size_t n)
+{ review_write_calls++; return review_write_error ? review_write_error : cfg_write_file(w,text,n); }
+static void review_emit(struct cp_main *m,int type,int id,int value)
+{
+    struct du_widget *w=du_get(&m->ui,id); if(w && type==DU_EV_CHANGE) w->value=value;
+    struct du_event e={.type=type,.id=id,.index=value}; m->ui.event(&m->ui,&e,m->ui.user);
+}
+static void review_finish_save(struct cp_main *m)
+{
+    for(unsigned k=0;k<3000;k++) {
+        settings_poll(m);
+        if(!settings_busy(m)) return;
+        struct timespec t={.tv_nsec=1000000}; nanosleep(&t,NULL);
+    }
+    assert(!"settings completion timed out");
+}
+static void review_transactions(int first_profile,int page)
+{
+    char folder[]="build/host/cp-review-XXXXXX"; assert(mkdtemp(folder));
+    char cwd[512],path[1024],temporary[1060]; assert(getcwd(cwd,sizeof(cwd)));
+    snprintf(path,sizeof(path),"%s/%s/desktop.cfg",cwd,folder); snprintf(temporary,sizeof(temporary),"%s.cpl",path);
+    const char *old=getenv("CIUKI_SETTINGS"); char *original=old ? strdup(old) : NULL;
+    assert(!setenv("CIUKI_SETTINGS",path,1));
+    static struct cp_main m; init_panel(&m,CP_HOME);
+    m.app.host.load=load; m.app.host.save=save; m.app.host.apply=apply; m.app.host.save_async=1;
+    m.app.host.settings_begin=settings_begin; m.app.host.settings_end=settings_end;
+    m.writer.write=review_write; assert(!cfg_writer_start(&m.writer,path,temporary)); m.writer_started=1;
+    review_write_calls=0;
+    cp_open(&m.app,page);
+    int ok=page==CP_REGIONAL ? 1803 : CP_OK;
+    int apply_id=page==CP_DATETIME ? 1610 : page==CP_REGIONAL ? 1802 : CP_APPLY;
+    if(page==CP_MOUSE) review_emit(&m,DU_EV_CHANGE,1503,1);
+    else if(page==CP_DATETIME) m.app.cfg.clock_seconds^=1;
+    else { assert(page==CP_REGIONAL); review_emit(&m,DU_EV_SELECT,1801,1); }
+    if(first_profile) {
+        review_write_error=EIO; review_emit(&m,DU_EV_ACTIVATE,ok,0); review_finish_save(&m);
+        assert(!m.settings_profile_seen && !m.app.quit && !du_get(&m.ui,CP_APPLY)->disabled);
+        du_dialog_close(&m.ui); review_write_error=0;
+        review_emit(&m,DU_EV_ACTIVATE,ok,0); review_finish_save(&m);
+        assert(m.settings_profile_seen && m.app.quit);
+        puts("PASS review first profile: real loader/submission/completion failure retries inherited settings and creates the file");
+    } else {
+        review_queue_error=1; review_emit(&m,DU_EV_ACTIVATE,ok,0); review_finish_save(&m);
+        assert(!m.app.quit && !du_get(&m.ui,apply_id)->disabled);
+        assert(strstr(du_get(&m.ui,3)->text,"retry updating the desktop"));
+        unsigned writes_before=review_write_calls;
+        review_queue_error=0; review_emit(&m,DU_EV_ACTIVATE,ok,0);
+        assert(m.app.quit && !settings_busy(&m) && review_write_calls==writes_before);
+        puts("PASS review deferred reload: durable save followed by queue failure keeps OK open and Apply retries reload");
+    }
+    cfg_writer_stop(&m.writer); m.writer_started=0; finish_panel(&m);
+    assert(!unlink(path) && !rmdir(folder));
+    if(original) { assert(!setenv("CIUKI_SETTINGS",original,1)); free(original); } else assert(!unsetenv("CIUKI_SETTINGS"));
+}
+static void review_concurrent_apply(void)
+{
+    char folder[]="build/host/cp-concurrent-XXXXXX"; assert(mkdtemp(folder));
+    char cwd[512],path[1024],temporary[1060]; assert(getcwd(cwd,sizeof(cwd)));
+    snprintf(path,sizeof(path),"%s/%s/desktop.cfg",cwd,folder); snprintf(temporary,sizeof(temporary),"%s.cpl",path);
+    FILE *f=fopen(path,"wb"); assert(f && fputs("mouse_swap=0\nrepeat_delay=1\n",f)>0 && !fclose(f));
+    const char *old=getenv("CIUKI_SETTINGS"); char *original=old ? strdup(old) : NULL;
+    assert(!setenv("CIUKI_SETTINGS",path,1));
+    int to_child[2],to_parent[2]; assert(!pipe(to_child) && !pipe(to_parent));
+    pid_t child=fork(); assert(child>=0);
+    static struct cp_main m; init_panel(&m,CP_HOME);
+    m.app.host.load=load; m.app.host.save=save; m.app.host.apply=apply; m.app.host.save_async=1;
+    m.app.host.settings_begin=settings_begin; m.app.host.settings_end=settings_end;
+    m.writer.write=child ? regional_write : review_write;
+    assert(!cfg_writer_start(&m.writer,path,temporary)); m.writer_started=1;
+    cp_open(&m.app,child ? CP_MOUSE : CP_KEYBOARD);
+    if(!child) {
+        close(to_child[1]); close(to_parent[0]); char token;
+        review_emit(&m,DU_EV_CHANGE,1500,3);
+        assert(read(to_child[0],&token,1)==1);
+        review_emit(&m,DU_EV_ACTIVATE,CP_APPLY,0);
+        assert(!settings_busy(&m) && !du_get(&m.ui,CP_APPLY)->disabled);
+        assert(write(to_parent[1],"B",1)==1);
+        assert(read(to_child[0],&token,1)==1);
+        review_emit(&m,DU_EV_ACTIVATE,CP_OK,0); review_finish_save(&m);
+        assert(m.app.quit && m.app.cfg.mouse_swap && m.app.cfg.repeat_delay==3);
+        cfg_writer_stop(&m.writer); m.writer_started=0; finish_panel(&m);
+        close(to_child[0]); close(to_parent[1]); _exit(0);
+    }
+    close(to_child[0]); close(to_parent[1]);
+    removal_ui=pthread_self(); regional_writes=regional_release=regional_fail_write=0;
+    review_emit(&m,DU_EV_CHANGE,1503,1); review_emit(&m,DU_EV_ACTIVATE,CP_APPLY,0);
+    regional_wait(1);
+    assert(write(to_child[1],"G",1)==1);
+    struct pollfd fd={.fd=to_parent[0],.events=POLLIN}; assert(poll(&fd,1,5000)>0);
+    char token; assert(read(to_parent[0],&token,1)==1 && token=='B');
+    regional_allow(1); review_finish_save(&m); assert(!m.settings_guard.held);
+    assert(write(to_child[1],"R",1)==1); int status; assert(waitpid(child,&status,0)==child && WIFEXITED(status) && !WEXITSTATUS(status));
+    char *text=malloc(CFG_TEXT_MAX); assert(text); size_t n;
+    assert(!cfg_read_at(path,text,CFG_TEXT_MAX,&n)); static struct ciuki_settings cfg;
+    cfg_defaults(&cfg); cfg_parse(&cfg,text,n); free(text);
+    assert(cfg.mouse_swap && cfg.repeat_delay==3);
+    cfg_writer_stop(&m.writer); m.writer_started=0; finish_panel(&m);
+    close(to_child[1]); close(to_parent[0]); assert(!unlink(path) && !rmdir(folder));
+    if(original) { assert(!setenv("CIUKI_SETTINGS",original,1)); free(original); } else assert(!unsetenv("CIUKI_SETTINGS"));
+    puts("PASS review concurrent Apply: two processes, held durable write, busy draft retained, retry merges both edits");
+}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     setvbuf(stdout,NULL,_IONBF,0);
+    const char *review=getenv("CIUKI_REVFIX_CASE");
+    if(review) {
+        if(!strcmp(review,"first-profile")) review_transactions(1,CP_MOUSE);
+        else if(!strcmp(review,"reload")) { review_transactions(0,CP_MOUSE); review_transactions(0,CP_DATETIME); review_transactions(0,CP_REGIONAL); }
+        else if(!strcmp(review,"concurrent")) review_concurrent_apply();
+        else assert(0);
+        return 0;
+    }
     keyboard_profile_binding(); settings_broadcast_broker();
+    review_transactions(1,CP_MOUSE); review_transactions(0,CP_MOUSE); review_transactions(0,CP_DATETIME); review_transactions(0,CP_REGIONAL);
+    review_concurrent_apply();
     assert(argc==2); recording_broker(); touchpad_broker(); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]);removal_workers(); regional_removal_overlap(1,0);regional_removal_overlap(0,0);
     toolkit_completion();
     regional_removal_overlap(0,1);regional_removal_overlap(0,2);worker_pages(); component_worker(); independent_jobs(); guarded_adoption();
