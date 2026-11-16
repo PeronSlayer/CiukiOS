@@ -47,7 +47,7 @@ static const char *const hidden = "C:\\GIOCHI\\HALF-LIFE\\SYSDATA";
 static const char *const files[] = {"C:\\GIOCHI\\HALF-LIFE\\hl.exe", "C:\\AUTOEXEC.BAT", 0};
 static char cwd[MAX_PATH] = "C:\\GIOCHI\\HALF-LIFE";
 static int is_dir(const char *p) {
-    if (!strcmp(p, "C:\\")) return 1;
+    if (!strcmp(p, "C:\\") || !strcmp(p, "E:\\")) return 1;
     for (int i = 0; tree[i]; i++) if (!strcasecmp(tree[i], p)) return 1;
     return 0;
 }
@@ -57,6 +57,8 @@ BOOL WINAPI SetCurrentDirectoryW(LPCWSTR path) {
     else if (!strcmp(rel, "..")) { strcpy(p, cwd); char *cut = strrchr(p, '\\'); if (cut) *cut = 0; }
     else snprintf(p, sizeof(p), "%s\\%s", cwd, rel);   /* relative (DlgDirList's "[name]") */
     size_t n = strlen(p);
+    if (n == 2 && p[1] == ':') { p[2] = '\\'; p[3] = 0; n = 3; }
+    if (p[1] == ':') p[0] = (char)up(p[0]);
     if (n > 3 && p[n - 1] == '\\') p[--n] = 0;
     if (!is_dir(p)) return FALSE;
     strcpy(cwd, p);
@@ -103,10 +105,18 @@ BOOL WINAPI FindClose(HANDLE h) { (void)h; return TRUE; }
 /* ---- the dialog: lst2 (owner-drawn list box) and stc1 ---- */
 #define DLG ((HWND)0x100)
 #define LIST ((HWND)0x102)
+#define DRIVES ((HWND)0x103)
+static WCHAR drive_text[6] = {'[', '-', 'e', '-', ']', 0};
 static struct { WCHAR text[32][MAX_PATH]; LPARAM data[32]; int count, sel; } box = {.sel = -1};
 static WCHAR static1[MAX_PATH];
-HWND WINAPI GetDlgItem(HWND d, INT id) { return d == DLG && id == lst2 ? LIST : NULL; }
+HWND WINAPI GetDlgItem(HWND d, INT id) { return d != DLG ? NULL : id == lst2 ? LIST : id == cmb2 ? DRIVES : NULL; }
 LRESULT WINAPI SendMessageW(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    if (h == DRIVES && m == CB_GETCURSEL) return 0;
+    if (h == DRIVES && m == CB_GETLBTEXTLEN) return 5;
+    if (h == DRIVES && m == CB_GETLBTEXT) {
+        memcpy((void *)lp, drive_text, sizeof(drive_text));
+        return 5;
+    }
     if (h != LIST) return 0;
     switch (m) {
     case LB_RESETCONTENT: box.count = 0; box.sel = -1; return 0;
@@ -168,7 +178,8 @@ DWORD WINAPI GetSysColor(INT i) { (void)i; return 0; }
 BOOL WINAPI DrawFocusRect(HDC d, const RECT *r) { (void)d; (void)r; return TRUE; }
 HANDLE WINAPI LoadImageA(HINSTANCE i, LPCSTR n, UINT t, INT cx, INT cy, UINT f) {
     (void)i; (void)t; (void)cx; (void)cy; (void)f;
-    return !strcmp(n, "FOLDER") ? (HANDLE)0x11 : !strcmp(n, "FOLDER2") ? (HANDLE)0x12 : (HANDLE)0x13;
+    return !strcmp(n, "FOLDER") ? (HANDLE)0x11 : !strcmp(n, "FOLDER2") ? (HANDLE)0x12 :
+           !strcmp(n, "CDROM") ? (HANDLE)0x14 : (HANDLE)0x13;
 }
 
 /* ---- the rest of filedlg31.c's imports, unused by these paths ---- */
@@ -187,6 +198,19 @@ INT WINAPI LoadStringW(HINSTANCE i, UINT id, LPWSTR b, INT n) { (void)i; (void)i
 UINT WINAPI GetDlgItemTextW(HWND d, INT id, LPWSTR s, INT n) { (void)d; (void)id; if (n) s[0] = 0; return 0; }
 BOOL WINAPI SetDlgItemTextW(HWND d, INT id, LPCWSTR s) { (void)d; if (id == stc1) memcpy(static1, s, (fd31_wcslen(s) + 1) * 2); return TRUE; }
 UINT WINAPI GetDriveTypeA(LPCSTR r) { (void)r; return DRIVE_FIXED; }
+UINT WINAPI GetDriveTypeW(LPCWSTR r) {
+    CHECK(r[1] == ':' && r[2] == '\\' && !r[3]);
+    return r[0] == 'e' ? DRIVE_CDROM : DRIVE_FIXED;
+}
+static BOOL no_label;
+BOOL WINAPI GetVolumeInformationW(LPCWSTR r, LPWSTR label, DWORD cap, LPDWORD serial,
+                                  LPDWORD component, LPDWORD flags, LPWSTR fs, DWORD fcap) {
+    (void)serial; (void)component; (void)flags; (void)fs; (void)fcap;
+    CHECK(r[1] == ':' && r[2] == '\\' && !r[3] && cap >= 8);
+    if (no_label) return FALSE;
+    w(label, r[0] == 'e' ? "HALFLIFE" : r[0] == 'd' ? "DATA" : "CIUKIOS");
+    return TRUE;
+}
 DWORD WINAPI GetFullPathNameW(LPCWSTR n, DWORD l, LPWSTR b, LPWSTR *f) { (void)n; (void)l; (void)b; (void)f; return 0; }
 DWORD WINAPI GetShortPathNameW(LPCWSTR a, LPWSTR b, DWORD n) { (void)a; (void)b; (void)n; return 0; }
 HANDLE WINAPI GetPropA(HWND h, LPCSTR n) { (void)h; (void)n; return NULL; }
@@ -200,7 +224,11 @@ UINT WINAPI RegisterWindowMessageA(LPCSTR s) { (void)s; return 0xc000; }
 INT WINAPI MultiByteToWideChar(UINT c, DWORD f, LPCSTR s, INT n, LPWSTR d, INT m) { (void)c; (void)f; (void)s; (void)n; (void)d; (void)m; return 0; }
 INT WINAPI WideCharToMultiByte(UINT c, DWORD f, LPCWSTR s, INT n, LPSTR d, INT m, LPCSTR x, LPBOOL u) { (void)c; (void)f; (void)s; (void)n; (void)d; (void)m; (void)x; (void)u; return 0; }
 BOOLEAN WINAPI RtlCreateUnicodeStringFromAsciiz(PUNICODE_STRING u, LPCSTR s) { (void)u; (void)s; return FALSE; }
-LPWSTR WINAPI PathFindFileNameW(LPCWSTR p) { return (LPWSTR)p; }
+LPWSTR WINAPI PathFindFileNameW(LPCWSTR p) {
+    const WCHAR *name = p;
+    for (; *p; p++) if (*p == '\\' || *p == '/' || *p == ':') name = p + 1;
+    return (LPWSTR)name;
+}
 LPSTR WINAPI PathFindFileNameA(LPCSTR p) { return (LPSTR)p; }
 LPWSTR WINAPI PathFindExtensionW(LPCWSTR p) { return (LPWSTR)p + fd31_wcslen(p); }
 LPSTR WINAPI PathFindExtensionA(LPCSTR p) { return (LPSTR)p + strlen(p); }
@@ -238,6 +266,69 @@ static void double_click(OPENFILENAMEW *ofn, int item) {
     box.sel = item;
     FD31_DirListDblClick(&data);
 }
+
+#ifdef FD31_DESTINATION_BROWSE
+static int accepted_paths;
+static int drive_changes;
+static UINT_PTR CALLBACK changed_drive(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    (void)hwnd; (void)lp;
+    CHECK(msg == 0xc002 && wp == cmb2 && !strcmp(cwd, "E:\\"));
+    drive_changes++;
+    return 0;
+}
+static UINT_PTR CALLBACK accept_path(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    (void)hwnd; (void)wp;
+    CHECK(msg == 0xc001 && same(((OPENFILENAMEW *)lp)->lpstrFile, "C:\\New parent\\Half-Life"));
+    accepted_paths++;
+    return 0;
+}
+static void destinations(void) {
+    WCHAR file[MAX_PATH];
+    w(file, "C:\\GIOCHI\\Uncreated\\Half-Life");
+    OPENFILENAMEW ofn = {.lStructSize = sizeof(ofn), .lpstrFile = file,
+                         .nMaxFile = MAX_PATH, .Flags = OFN_NOVALIDATE};
+    strcpy(cwd, "E:\\");
+    CHECK(FD31_InitialDir(&ofn, DLG));
+    CHECK(!strcmp(cwd, "C:\\GIOCHI") && same(file, "C:\\GIOCHI\\Uncreated\\Half-Life"));
+    ofn.lpstrInitialDir = L"C:\\Programmi";
+    CHECK(FD31_InitialDir(&ofn, DLG) && !strcmp(cwd, "C:\\Programmi"));
+    ofn.lpstrInitialDir = L"Z:\\Unavailable";
+    CHECK(!FD31_InitialDir(&ofn, DLG) && !strcmp(cwd, "C:\\Programmi"));
+    ofn.lpstrInitialDir = L"\\\\SRV\\GAMES\\Uncreated";
+    CHECK(FD31_InitialDir(&ofn, DLG) && !strcmp(cwd, "\\\\SRV\\GAMES"));
+    ofn.lpstrInitialDir = L"\\\\SRV\\Absent\\Uncreated";
+    CHECK(!FD31_InitialDir(&ofn, DLG) && !strcmp(cwd, "\\\\SRV\\GAMES"));
+    strcpy(cwd, "C:\\Programmi");
+    ofn.lpstrInitialDir = NULL;
+    w(file, "hl.exe");
+    CHECK(FD31_InitialDir(&ofn, DLG) && !strcmp(cwd, "C:\\Programmi"));
+    /* Missing parents reach FILEOK unmodified; no directory is created. */
+    ofn.lpfnHook = accept_path;
+    FD31_DATA data = {.hwnd = DLG, .ofnW = &ofn, .hook = TRUE,
+                      .fileokstring = 0xc001, .lParam = (LPARAM)&ofn};
+    CHECK(FD31_Validate(&data, L"C:\\New parent\\Half-Life", edt1, 0, FALSE));
+    CHECK(accepted_paths == 1 && same(file, "C:\\New parent\\Half-Life") &&
+          !strcmp(cwd, "C:\\Programmi"));
+    CHECK(ofn.nFileOffset == 14 && !is_dir("C:\\New parent"));
+    /* The raw API string remains [-x-]; only its owner-draw text changes. */
+    DRAWITEMSTRUCT d = {.CtlType = ODT_COMBOBOX, .CtlID = cmb2, .itemID = 0,
+                         .hwndItem = DRIVES, .rcItem = {0, 0, 160, 16}};
+    const char *labels[] = {"c: [CIUKIOS]", "d: [DATA]", "e: [HALFLIFE]"};
+    for (int i = 0; i < 3; i++) {
+        drive_text[2] = 'c' + i;
+        CHECK(FD31_WMDrawItem(DLG, 0, 0, 0, &d));
+        CHECK(same(text_draw.text, labels[i]) && drive_text[0] == '[');
+        CHECK(icon_draw.icon == (i == 2 ? hCDRom : hHDisk));
+    }
+    no_label = TRUE;
+    CHECK(FD31_WMDrawItem(DLG, 0, 0, 0, &d) && same(text_draw.text, "e:"));
+    no_label = FALSE;
+    ofn.lpfnHook = changed_drive;
+    data.lbselchstring = 0xc002;
+    CHECK(FD31_DiskChange(&data) && drive_changes == 1 && !strcmp(cwd, "E:\\"));
+    puts("PASS fd31 destination: initial path on another drive, missing ancestors, explicit precedence, FILEOK raw path, drive labels and icons");
+}
+#endif
 
 int main(void) {
     OPENFILENAMEW ofn = {.lStructSize = sizeof(ofn)};
@@ -282,6 +373,9 @@ int main(void) {
     CHECK(box.count == 2 && same(box.text[0], "[..]") && same(box.text[1], "[quake]") && !box.data[1]);
     double_click(&ofn, 1);
     CHECK(!strcmp(cwd, "\\\\SRV\\GAMES\\quake"));
+#ifdef FD31_DESTINATION_BROWSE
+    destinations();
+#endif
     if (failures) { printf("FAIL fd31 folder tree: %d\n", failures); return 1; }
     puts("PASS fd31 folder tree: path folders open and indented, sorted subfolders closed one level below, "
          "plain names, icon and text per level, double click opens the named folder");

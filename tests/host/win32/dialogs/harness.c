@@ -20,7 +20,9 @@ extern int gdi_host_fonts(const char *, const char *);
 static char fonts_dir[512], install_dir[512], drive_dir[512], out_dir[512];
 static char host_cwd[260] = "C:\\";
 static BOOL is5_drives;
+static BOOL dlgdir_drives;
 static char is5_cwd_c[260]="C:\\", is5_cwd_e[260]="E:\\";
+static char dlgdir_cwd_d[260]="D:\\";
 
 /* ---- files: C:\WINDOWS\FONTS is the union of the read-only system faces
  * and the writable install directory; other C:\ paths map under drive_c. */
@@ -37,9 +39,10 @@ static int host_path(const char *w32, char *out, size_t cap, int writing) {
   int native=!strncmp(w32,CP_ROOT,sizeof(CP_ROOT)-1) &&
              (w32[sizeof(CP_ROOT)-1]=='/' || !w32[sizeof(CP_ROOT)-1]);
   BOOL drive_e=is5_drives && !strncasecmp(w32,"E:\\",3);
-  if (!native && !drive_e && strncasecmp(w32, "C:\\", 3))
+  BOOL drive_d=dlgdir_drives && !strncasecmp(w32,"D:\\",3);
+  if (!native && !drive_e && !drive_d && strncasecmp(w32, "C:\\", 3))
     return 0;
-  snprintf(out, cap, "%s/%s%s", drive_dir, drive_e ? "E/" : "", native ? w32+1 : w32+3);
+  snprintf(out, cap, "%s/%s%s", drive_dir, drive_e ? "E/" : drive_d ? "D/" : "", native ? w32+1 : w32+3);
   for (char *p = out + strlen(drive_dir); *p; p++)
     if (*p == '\\')
       *p = '/';
@@ -341,8 +344,10 @@ static BOOL W32API fake_set_dir(const char *p) {
   if (!p)
     return 0;
   if (is5_drives && p[0] && p[1]==':' && !p[2])
-    snprintf(win,sizeof(win),"%s",p[0]=='E' || p[0]=='e' ? is5_cwd_e : is5_cwd_c);
-  else if (!strncasecmp(p, "C:\\", 3) || (is5_drives && !strncasecmp(p,"E:\\",3)))
+    snprintf(win,sizeof(win),"%s",p[0]=='E' || p[0]=='e' ? is5_cwd_e :
+             dlgdir_drives && (p[0]=='D' || p[0]=='d') ? dlgdir_cwd_d : is5_cwd_c);
+  else if (!strncasecmp(p, "C:\\", 3) || (is5_drives && !strncasecmp(p,"E:\\",3)) ||
+           (dlgdir_drives && !strncasecmp(p,"D:\\",3)))
     snprintf(win, sizeof(win), "%s", p);
   else
     snprintf(win, sizeof(win), "%s%s%s", host_cwd,
@@ -356,7 +361,8 @@ static BOOL W32API fake_set_dir(const char *p) {
     return 0;
   }
   snprintf(host_cwd, sizeof(host_cwd), "%s", win);
-  if (is5_drives) snprintf(win[0]=='E' ? is5_cwd_e : is5_cwd_c,260,"%s",win);
+  if (is5_drives) snprintf(win[0]=='E' || win[0]=='e' ? is5_cwd_e :
+      dlgdir_drives && (win[0]=='D' || win[0]=='d') ? dlgdir_cwd_d : is5_cwd_c,260,"%s",win);
   return 1;
 }
 static DWORD W32API fake_get_dir(DWORD n, char *out) {
@@ -407,6 +413,10 @@ static HANDLE W32API fake_find_first(const char *pattern, uint8_t *data) {
     found.attrs[found.count++] = S_ISDIR(st.st_mode) ? 0x10
                                  : len > 3 && !strcmp(name + len - 3, ".RW") ? 0
                                  : 0x20;
+    if (dlgdir_drives) {
+      if (strstr(name, "HIDDEN")) found.attrs[found.count - 1] |= 2;
+      if (strstr(name, "SYSTEM")) found.attrs[found.count - 1] |= 4;
+    }
   }
   globfree(&g);
   /* Enumerate in byte order whatever the host locale (glob sorts by strcoll). */
@@ -439,13 +449,25 @@ static BOOL W32API fake_find_next(HANDLE h, uint8_t *data) {
 static BOOL W32API fake_find_close(HANDLE h) {
   return h == (HANDLE)(uintptr_t)0x9900;
 }
-static DWORD W32API fake_drives(void) { return (1u << 2) | (is5_drives ? 1u << 4 : 0); }
+static DWORD W32API fake_drives(void) { return (1u << 2) | (is5_drives ? 1u << 4 : 0) | (dlgdir_drives ? 1u << 3 : 0); }
 /* fx-claude-w32ui: DlgDirList lists a drive by its type, as Wine's
  * LISTBOX_Directory does: C: is the one fixed disk, every other root has
  * no drive (DRIVE_NO_ROOT_DIR). */
 static DWORD W32API fake_drive_type(const char *root) {
+  if (dlgdir_drives && root && root[1] == ':') {
+    if (root[0] == 'D' || root[0] == 'd') return 3;
+    if (root[0] == 'E' || root[0] == 'e') return 5;
+  }
   return root && (root[0] == 'C' || root[0] == 'c' ||
       (is5_drives && (root[0]=='E' || root[0]=='e'))) && root[1] == ':' ? 3 : 1;
+}
+static BOOL W32API fake_volume(const char *root, char *label, DWORD cap, DWORD *serial,
+                               DWORD *component, DWORD *flags, char *fs, DWORD fcap) {
+  (void)serial; (void)component; (void)flags; (void)fs; (void)fcap;
+  if (!root || !fake_drive_type(root) || root[1] != ':' || root[2] != '\\') return 0;
+  snprintf(label, cap, "%s", root[0] == 'E' || root[0] == 'e' ? "HALFLIFE" :
+           root[0] == 'D' || root[0] == 'd' ? "DATA" : "CIUKIOS");
+  return 1;
 }
 #define ICON_MODULE ((HANDLE)(uintptr_t)0x6100)
 static const uint8_t *icon_module_image;
@@ -542,6 +564,7 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
                   {"FindClose", (void *)fake_find_close},
                   {"SetCurrentDirectoryA", (void *)fake_set_dir},
                   {"GetCurrentDirectoryA", (void *)fake_get_dir},
+                  {"GetVolumeInformationA", (void *)fake_volume},
                   {"GetLogicalDrives", (void *)fake_drives},
                   {"GetDriveTypeA", (void *)fake_drive_type}};
     for (UINT i = 0; i < sizeof(kernel) / sizeof(*kernel); i++)
@@ -888,6 +911,7 @@ static void menus_frames(HWND, const char *);
 #include "propsheet_test.inc"
 #include "installer_ui.inc"
 #include "orbz.inc"
+#include "dlgdir.inc"
 
 static const char *mode;
 static void harness_run(void) {
@@ -962,6 +986,8 @@ static void harness_run(void) {
     test_native_property_sheet();
   else if (!strcmp(mode, "installer-contract"))
     test_installer_contract();
+  else if (!strcmp(mode, "dlgdir"))
+    test_dlgdir();
   else if (!strcmp(mode, "vise"))
     test_vise();
 

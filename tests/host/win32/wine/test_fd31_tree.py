@@ -58,7 +58,7 @@ def file_sections(patch, target):
     return ''.join(p for p in parts[1:] if p.startswith('--- a/' + target + '\n'))
 
 
-def build(name, patches):
+def build(name, patches, sanitizer='undefined'):
     """filedlg31.c with PATCHES applied in recipe order, as unit.c, linked
     with fd31_tree_test.c; returns the binary."""
     pristine = source()
@@ -84,7 +84,8 @@ def build(name, patches):
     cdlg = cdlg[:cdlg.index('#include "commctrl.h"')] + cdlg[cdlg.index('extern BOOL GetFileName31A'):]
     (work / 'fd31_cdlg.h').write_text(cdlg)
     binary = work / 'fd31'
-    subprocess.run([*FLAGS, '-I' + str(work), '-I' + str(pristine / 'include'),
+    flags = [f for f in FLAGS if not f.startswith('-fsanitize=')]
+    subprocess.run([*flags, '-fsanitize=' + sanitizer, '-I' + str(work), '-I' + str(pristine / 'include'),
                     '-I' + str(pristine / 'dlls/comdlg32'), '-include', str(HERE / 'fd31_prelude.h'),
                     str(HERE / 'fd31_tree_test.c'), '-o', str(binary)], check=True)
     return binary
@@ -97,6 +98,17 @@ class FolderTreeTests(unittest.TestCase):
         result = subprocess.run([build('recipe', wu.PATCHES)], capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS fd31 folder tree', result.stdout)
+        self.assertIn('PASS fd31 destination:', result.stdout)
+
+    def test_destination_address_and_leak_sanitizers(self):
+        result = subprocess.run([build('recipe-asan', wu.PATCHES, 'address,undefined')],
+                                capture_output=True, text=True, timeout=60)
+        self.assertIn('PASS fd31 destination:', result.stdout, result.stdout + result.stderr)
+        self.assertNotIn('FD31 CHECK', result.stdout)
+        if ('LeakSanitizer has encountered a fatal error' in result.stderr and
+                'ERROR: AddressSanitizer' not in result.stderr and 'runtime error:' not in result.stderr):
+            self.skipTest('UBSan/assertions passed; LeakSanitizer cannot inspect threads in this sandbox; leak detection remains enabled')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_without_0023_the_list_is_flat_and_bracketed(self):
         """The regression: the recipe before 0023 (Wine's flat "[name]" list)."""
