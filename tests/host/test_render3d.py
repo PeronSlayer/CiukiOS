@@ -272,6 +272,9 @@ class RenderTests(unittest.TestCase):
     def test_mesa_submission(self):
         self.run_shader_case("mesa-submit")
 
+    def test_mesa_async(self):
+        self.run_shader_case("mesa-async")
+
     def test_review4(self):
         self.run_shader_case("review4")
 
@@ -333,7 +336,9 @@ class RenderTests(unittest.TestCase):
             'sdk/libgl/software/renderer.c',
             'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
             'src/kernel/drivers/video/render3d_native.c',
-            'src/kernel/drivers/video/s3savage/savage3d.c'],args=[case])
+            'src/kernel/drivers/video/s3savage/savage3d.c',
+            'src/kernel/drivers/video/drm/drm.c'],args=[case],
+            flags=['-DSAVAGE_ASYNC_TEST'] if case=='mesa-async' else [])
 
     def test_registry(self):
         # Backend directive order; registration never implies qualification.

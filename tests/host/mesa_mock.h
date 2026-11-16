@@ -21,6 +21,8 @@ struct mock {
     void (*on_clear)(struct mock *,const uint32_t *packet,uint32_t mask);
     void (*on_swap)(struct mock *,const uint32_t *packet);
     void *frame_oracle;
+    uint64_t completed_ticket;
+    unsigned completion_waits;
 };
 static void *allocate(void *ctx,size_t bytes) { (void)ctx; return calloc(1,bytes); }
 static void deallocate(void *ctx,void *p) { (void)ctx; free(p); }
@@ -73,6 +75,14 @@ static int control(void *ctx,unsigned cmd,void *arg,size_t bytes) {
     int e=mesa_drm_ioctl(m->drm,cmd,arg,bytes);
     if(e) m->rejected++;
     return e;
+}
+/* Packet decoding is immediate in this GL oracle; completion is a separate
+ * modeled frontier. The real FIFO tests defer hardware events themselves. */
+static inline uint64_t async_tail(void *ctx) { return ((struct mock *)ctx)->submits; }
+static inline int async_wait(void *ctx,uint64_t ticket) {
+    struct mock *m=ctx; assert(ticket<=m->submits);
+    if (ticket>m->completed_ticket) { m->completion_waits++;m->completed_ticket=ticket; }
+    return 0;
 }
 static struct mesa_drm_config layout(void) {
     return (struct mesa_drm_config){.chipset=7,.width=640,.height=480,.color_bits=32,.depth_bits=24,

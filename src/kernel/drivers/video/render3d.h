@@ -282,6 +282,10 @@ int render3d_native_refresh(struct render3d_service *);
  * same task. No allocation, file I/O or logging inside this interval. */
 int fbdev_render3d_enter(uint32_t);
 void fbdev_render3d_leave(void);
+/* Private retained drawing claim; park releases presenter, not exclusion.
+ * Resume is cleanup-capable after admission/lease revocation. */
+void fbdev_render3d_park(void);
+int fbdev_render3d_resume(uint32_t);
 /* Inside enter/leave only: yields the presenter mutex, keeps the job's claim. */
 void fbdev_render3d_yield(void);
 int fbdev_render3d_prepare(uint32_t);

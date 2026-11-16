@@ -1562,6 +1562,9 @@ int fbdev_render3d_cache(uint32_t generation,int (*transfer)(void *,bool),void *
     fbdev_render3d_leave();
     return e;
 }
+static bool render3d_parked;
+static uint32_t render3d_pin_generation;
+static const struct accel_ops *render3d_pin_acceleration;
 int fbdev_render3d_enter(uint32_t generation)
 {
     if (!initialized || !live()) return -EBUSY;
@@ -1579,12 +1582,30 @@ int fbdev_render3d_enter(uint32_t generation)
         accel_inflight=false; __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
         presenter_unlock(); return -EIO;
     }
+    render3d_pin_generation=generation;
+    render3d_pin_acceleration=acceleration;
     return 0;
 }
 void fbdev_render3d_leave(void)
 {
+    render3d_parked=false;
+    render3d_pin_acceleration=0;
     framebuffer_write_drain(); accel_inflight=false;
     __atomic_store_n(&drawing,0,__ATOMIC_RELEASE); presenter_unlock();
+}
+void fbdev_render3d_park(void)
+{
+    framebuffer_write_drain(); render3d_parked=true; presenter_unlock();
+}
+int fbdev_render3d_resume(uint32_t generation)
+{
+    kmutex_lock(&presenter);
+    if (!render3d_parked || !accel_inflight || drawing!=PRESENT_BUSY ||
+        generation!=render3d_pin_generation || generation!=device.generation ||
+        !render3d_pin_acceleration || acceleration!=render3d_pin_acceleration) {
+        presenter_unlock(); return -EIO;
+    }
+    render3d_parked=false; return 0;
 }
 /* Between bounded CPU windows of an entered render3d job (f2-92 slicing):
  * release only the presenter mutex and its preemption hold. The job keeps

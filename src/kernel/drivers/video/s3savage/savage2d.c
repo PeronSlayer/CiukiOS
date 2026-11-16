@@ -632,6 +632,18 @@ int savage2d_render3d_packet(struct savage2d *s, const uint32_t *words, unsigned
     s->pause=pause;
     return e;
 }
+/* Cleanup capability, not drawing admission: only the exact shared-state
+ * give-back packet, after strict idle, while the retained presenter is held.
+ * Lease/mode teardown may already have withdrawn 3D qualification. */
+int savage2d_drm_restore(struct savage2d *s,uint32_t mask,const uint32_t bitmap[4])
+{
+    if (!s || !bitmap || !s->active || s->quarantined || !s->cpu_safe || s->event_pending ||
+        s->chip!=SAVAGE_SUPER || s->cob_offset) return -EIO;
+    const uint32_t words[]={0x960100d7u,mask,0x960400e2u,bitmap[0],bitmap[1],bitmap[2],bitmap[3]};
+    int (*pause)(void *)=s->pause;s->pause=0;
+    int e=send_bci_domain(s,words,ARRAY_SIZE(words),BCI_WAIT_2D|0x00010000u,true);
+    s->pause=pause;return e;
+}
 static int submit(struct savage2d *s, const uint32_t *words, unsigned n)
 {
     if (!s->active || s->quarantined) { s->fallbacks++; return -ENODEV; }
@@ -877,6 +889,120 @@ int savage2d_drm_stream(struct savage2d *s,const uint32_t *p,unsigned n,unsigned
 { return render3d_stream(s,p,n,done,true,true); }
 int savage2d_drm_continue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
 { return render3d_stream(s,p,n,done,true,false); }
+/* The retained Mesa owner is the only writer of these tags. A tag proves
+ * its ordered prefix (WAIT both engines precedes it), never later work.
+ * Do not use Linux's BIOS-zero shortcut: a reset invalidates our tickets. */
+int savage2d_drm_poll(struct savage2d *s)
+{
+    if (!s || !s->active || s->quarantined) return -EIO;
+    if (!s->drm_count) return 0;
+    uint32_t raw=s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS);
+    s->event_status=raw;
+    if (raw==UINT32_MAX) { s->reason="dead_event_mmio"; return render3d_hang(s); }
+    uint16_t tag=(uint16_t)raw;
+    if (tag!=s->drm_observed) {
+        unsigned i;
+        for (i=0;i<s->drm_count;i++)
+            if (s->drm_ring[(s->drm_head+i)%SAVAGE_DRM_RING].tag==tag) break;
+        if (!tag || i==s->drm_count) { s->reason="unexpected_event"; return render3d_hang(s); }
+        unsigned at=(s->drm_head+i)%SAVAGE_DRM_RING;
+        s->drm_done=s->drm_ring[at].ticket; s->drm_observed=tag;
+        s->drm_head=(at+1)%SAVAGE_DRM_RING; s->drm_count-=i+1;
+    }
+    s->event_pending=s->drm_count!=0;
+    /* Even an empty ring needs strict idle before CPU access/restoration. */
+    if (s->drm_count && s->io.now_us(s->io.ctx)>=s->drm_ring[s->drm_head].deadline) {
+        s->reason="event_timeout"; return render3d_hang(s);
+    }
+    return 0;
+}
+int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
+{
+    if (!s || !s->active || s->quarantined || ticket>s->drm_tail) return -EIO;
+    if (ticket<=s->drm_done) return 0;
+    uint64_t start=s->io.now_us(s->io.ctx),yielded=start;
+    uint64_t deadline=s->drm_ring[s->drm_head].deadline;
+    struct bci_budget budget={.untimed=true,.deadline=deadline,.yield_after=start+WAIT_US};
+    int e=0;
+    for (unsigned i=0;i<RENDER3D_POLLS;i++) {
+        e=savage2d_drm_poll(s);
+        if (e || s->drm_done>=ticket) break;
+        uint64_t now=s->io.now_us(s->io.ctx);
+        stream_yield_slice(s,&budget,now,&yielded);
+        if (s->io.delay_us(s->io.ctx,POLL_US)) { s->reason="delay_failed"; e=render3d_hang(s); break; }
+    }
+    s->poll_us+=s->io.now_us(s->io.ctx)-start;
+    if (!e && s->drm_done<ticket) { s->reason="render3d_poll_limit"; e=render3d_hang(s); }
+    return e;
+}
+int savage2d_drm_finish(struct savage2d *s)
+{
+    int e=savage2d_drm_wait(s,s->drm_tail);
+    if (e) return e;
+    uint64_t start=s->io.now_us(s->io.ctx);
+    struct bci_budget budget={.untimed=true,.deadline=start+RENDER3D_WAIT_US,.yield_after=start+WAIT_US};
+    e=wait_idle_budget(s,&budget);
+    return e ? render3d_hang(s) : 0;
+}
+int savage2d_drm_validate(const uint32_t *p,unsigned n)
+{
+    if (!p || !n || n>131072u) return -EINVAL;
+    for (unsigned at=0;at<n;) {
+        unsigned size=mesa_packet_size(p+at,n-at);
+        /* Upstream logical tags must never enter this physical namespace. */
+        if (!size || size>n-at || (p[at]&0xffff0000u)==BCI_EVENT) return -EINVAL;
+        at+=size;
+    }
+    return 0;
+}
+int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done,bool setup)
+{
+    if (done) *done=0;
+    if (!s || !done) return -EINVAL;
+    int valid=savage2d_drm_validate(p,n); if (valid) return valid;
+    if (!s->active || s->quarantined) return -EIO;
+    if (!s->render3d_qualified || s->chip!=SAVAGE_SUPER || s->cob_offset) return -EOPNOTSUPP;
+    if (s->drm_tail==UINT64_MAX) return -ENOSPC;
+    if (s->drm_count==SAVAGE_DRM_RING) {
+        int e=savage2d_drm_wait(s,s->drm_ring[s->drm_head].ticket);
+        if (e) return e;
+    }
+    if (s->cpu_safe) {
+        uint32_t raw=s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS);
+        if (raw==UINT32_MAX) return fail(s,"dead_event_mmio");
+        s->drm_observed=(uint16_t)raw; s->event_tag=(uint16_t)raw;
+    }
+    uint16_t tag=(uint16_t)(s->event_tag+1u); if (!tag) tag=1;
+    uint64_t start=s->io.now_us(s->io.ctx),deadline=start+RENDER3D_WAIT_US;
+    if (s->drm_count && s->drm_ring[s->drm_head].deadline<deadline)
+        deadline=s->drm_ring[s->drm_head].deadline;
+    struct bci_budget budget={.untimed=true,.deadline=deadline,.yield_after=start+WAIT_US};
+    s->stream=(struct savage_stream_record){.stage="feed",.total=n,.event_expected=tag};
+    struct bci_budget window={.start=start};
+    s->event_tag=tag; s->event_pending=true; s->cpu_safe=false; s->submitted=true;
+    s->io.drain(s->io.ctx); fifo_free=0; fifo_busy=false;
+    int e=0; unsigned at=0;
+    if (setup) {
+        const uint32_t mask[]={0x960100d7u,UINT32_MAX};
+        e=fifo_send_budget(s,mask,2,&budget);
+    }
+    while (!e && at<n) {
+        if (at && (window_closed(s,&window) || budget.reads>=SLICED_POLLS)) { s->stream.closed=true; break; }
+        unsigned size=mesa_packet_size(p+at,n-at);
+        e=fifo_send_budget(s,p+at,size,&budget);
+        if (!e) { at+=size; s->stream.commands++; }
+    }
+    const uint32_t fence[]={BCI_WAIT_2D|0x00010000u,BCI_EVENT|tag};
+    if (!e) e=fifo_send_budget(s,fence,2,&budget);
+    fifo_free=0; fifo_busy=false;
+    stream_merge(s,&budget); s->stream.words=at; s->stream.error=e;
+    s->stream.us=s->io.now_us(s->io.ctx)-start;
+    if (e) return render3d_hang(s);
+    unsigned slot=(s->drm_head+s->drm_count)%SAVAGE_DRM_RING;
+    s->drm_ring[slot].tag=tag; s->drm_ring[slot].ticket=++s->drm_tail;
+    s->drm_ring[slot].deadline=deadline; s->drm_count++;
+    s->stream.stage="queued"; *done=at; return 0;
+}
 /* One window for the whole list: a list that does not fit is refused with
  * the engine proven idle (-ETIMEDOUT, contained), never left half-written. */
 int savage2d_render3d_batch(struct savage2d *s,const uint32_t *words,unsigned n)
@@ -1265,6 +1391,9 @@ static int start_chip_config(struct savage2d *s, const struct savage_io *io, con
         write_rect, offscreen_rows, set_pause, .verify_write=verify_write, .cursor_off=cursor_off,
         .command_bits=command_bits, .command=command, .queued_commands=true};
     s->queueing=s->queue_pending=false; s->queue_free=0;
+    /* Old tickets belong to the retired/lost 3D owner. Reactivation cannot
+     * turn a reset into completion; keep the monotonic ticket frontier. */
+    s->drm_head=s->drm_count=0;s->drm_observed=0;
     /* fx-t29: consumed by this attempt, successful or not. Until it
      * succeeds, the 3D-only containment (the hang, its offscreen target and
      * the graphics-engine-idle proof) stays: a failed re-initialisation

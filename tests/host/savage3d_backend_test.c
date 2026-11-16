@@ -1195,9 +1195,15 @@ static void mesa_submit3d(void)
     }
     puts("Mesa submission: shared mask/descriptors/power restored after completion, failed restore and wrong event quarantine, lost-device no-write PASS");
 }
+#ifdef SAVAGE_ASYNC_TEST
+#include "savage3d_async.inc"
+#endif
 int main(int argc,char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
+#ifdef SAVAGE_ASYNC_TEST
+    if(argc==2 && !strcmp(argv[1],"mesa-async")) { mesa_async3d();return failures?1:0; }
+#endif
     if(argc==2 && !strcmp(argv[1],"mesa-transfer")) { mesa_transfers3d();return failures?1:0; }
     if(argc==2 && !strcmp(argv[1],"mesa-submit")) { mesa_submit3d();return failures?1:0; }
     /* The existing cases test the precision oracle itself; "nogate" runs the

@@ -60,4 +60,9 @@ subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
     '-I',str(ROOT/'tests/host'),'-I',str(out),str(ROOT/'tests/host/mesa_fifo_test.c'),
     str(ROOT/'src/kernel/lib/fmt.c'),'-o',str(fifo)],check=True)
 subprocess.run([str(fifo)],check=True)
+events=out/'mesa_async_event_test'
+subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+    '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-I',str(ROOT/'src/kernel/include'),
+    str(ROOT/'tests/host/mesa_async_event_test.c'),'-o',str(events)],check=True)
+subprocess.run([str(events)],check=True)
 target_compile()

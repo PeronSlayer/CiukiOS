@@ -81,5 +81,8 @@ void drm_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,uint32_t,ui
     if(c && !lease_live(c->pid,c->token,c->generation)) {
         int e=drm_close_service(s);
         if(e) { s->quarantined=true; s->admission=false; }
+    } else if (c && c->driver->poll) {
+        int e=c->driver->poll(c->private);
+        if(e) { s->quarantined=true; s->admission=false; }
     }
 }

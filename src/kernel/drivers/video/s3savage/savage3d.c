@@ -256,7 +256,6 @@ static bool sweeping(const struct savage3d_device *d)
  * and CR58_4, which a Savage4 mirrors there, were set, and the verified
  * write of bit 15 failed: the -5 of phase 2. The tiled aperture is set by
  * MM48C40 alone, with the SuperSavage offset shift of 6 (X.Org). */
-struct saved_state { uint32_t tile, bitmap[4], write_mask, power; };
 static uint32_t mmio_read(struct savage3d_device *d,uint32_t reg)
 { return d->engine->io.read32(d->engine->io.ctx,reg); }
 static uint64_t now_us(struct savage3d_device *d)
@@ -313,7 +312,7 @@ static uint32_t bitmap_read(struct savage3d_device *d,uint32_t reg)
  * and value, write nothing. */
 static int unreadable(struct savage3d_device *d,uint32_t reg,uint32_t value)
 { d->expected=reg; d->actual=value; d->refusal="state_unreadable"; return -ENXIO; }
-static int save_state(struct savage3d_device *d,struct saved_state *saved)
+static int save_state(struct savage3d_device *d,struct savage3d_saved_state *saved)
 {
     d->dirty=0;
     saved->write_mask=bitmap_read(d,0x8128);
@@ -357,7 +356,7 @@ static int power_write(struct savage3d_device *d,uint32_t value)
     s->io.drain(s->io.ctx);
     return 0;
 }
-static int power_on(struct savage3d_device *d,const struct saved_state *saved)
+static int power_on(struct savage3d_device *d,const struct savage3d_saved_state *saved)
 {
     if (power_matches(saved->power,SAVAGE3D_VENDOR_POWER)) return 0;
     if (power_write(d,SAVAGE3D_VENDOR_POWER)) return -ENXIO; /* a clean refusal: nothing written */
@@ -378,7 +377,7 @@ static int power_on(struct savage3d_device *d,const struct saved_state *saved)
  * MM48C24) follows it, or runs alone when no command was submitted (a
  * phase-2 failure used to leave MM48C24 in S3's configuration and charge
  * the 2D engine: T23 e53ffd38 "restored=ffffffff"). */
-static int restore_state(struct savage3d_device *d,const struct saved_state *saved)
+static int restore_state(struct savage3d_device *d,const struct savage3d_saved_state *saved)
 {
     uint32_t before=d->engine->status; uint64_t started=now_us(d);
     if (d->dirty&SAVAGE3D_DIRTY_DIAGNOSTIC) {
@@ -460,7 +459,7 @@ static int restore_borrowed(struct savage3d_device *d,uint32_t tile,uint32_t pow
 static int hang_restore(void *ctx)
 {
     struct savage3d_device *d=ctx;
-    const struct saved_state *saved=d->job_saved;
+    const struct savage3d_saved_state *saved=d->job_saved;
     if (!saved) return -EIO;
     return restore_borrowed(d,saved->tile,saved->power);
 }
@@ -482,7 +481,7 @@ int savage3d_pending_restore(struct savage3d_device *d)
 /* fx-t26 lead decision: publish the VRAM range every target of this job
  * lies in (attachments with their guard pages, textures included), so a
  * lockup can be proven offscreen; 0/0 when unknown or unhooked. */
-static void hook_job(struct savage3d_device *d,const struct saved_state *saved,
+static void hook_job(struct savage3d_device *d,const struct savage3d_saved_state *saved,
                      struct render3d_resource *const r[R3D_REFS])
 {
     d->job_saved=saved;
@@ -500,7 +499,7 @@ static void hook_job(struct savage3d_device *d,const struct saved_state *saved,
  * write of the first qualification job. Reads only; the MM485xx reads are
  * the ones the T23 already answered with FFFFFFFFh without side effects, and
  * MM850C is read here only, never written (fx-savage3d2). */
-static void evidence_before(struct savage3d_device *d,const struct saved_state *saved)
+static void evidence_before(struct savage3d_device *d,const struct savage3d_saved_state *saved)
 {
     if (!d->probing || d->evidence.valid) return;
     struct savage3d_evidence *v=&d->evidence;
@@ -1269,7 +1268,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     int e=validate(d,q,r); if (e) return e; /* no write on invalid extents */
     if (!d->locked || (!d->qualified && !d->probing) || d->lost || d->refused) return -ENODEV;
     d->slice_started=now_us(d);
-    struct saved_state saved;
+    struct savage3d_saved_state saved;
     uint64_t job_start=d->slice_started,started;
     d->failed_phase=1; e=save_state(d,&saved); if (e) return e;
     hook_job(d,&saved,r);
@@ -1393,7 +1392,7 @@ static int scanout(void *owner,const struct render3d_resource *source,const stru
         fb->green_size!=(bytes==2 ? 6 : 8) || fb->green_pos!=(bytes==2 ? 5 : 8) ||
         fb->red_size!=(bytes==2 ? 5 : 8) || fb->red_pos!=(bytes==2 ? 11 : 16) ||
         fb->blue_size!=(bytes==2 ? 5 : 8) || fb->blue_pos) return -EOPNOTSUPP;
-    struct saved_state saved;
+    struct savage3d_saved_state saved;
     d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
     int e=save_state(d,&saved); if (e) return e;
     e=setreg(d,0xd7,UINT32_MAX);
@@ -2659,15 +2658,14 @@ int savage3d_color565_probe(struct savage3d_device *d,struct render3d_service *r
 
 /* Whole Mesa streams enter the same bounded PIO owner and use its qualified
  * power, shared-state restore, hang containment and quarantine sequences. */
-static int mesa_restore_state(struct savage3d_device *d,const struct saved_state *saved)
+static int mesa_restore_state(struct savage3d_device *d,const struct savage3d_saved_state *saved)
 {
     if (d->dirty&SAVAGE3D_DIRTY_BCI) {
         /* Ordered BCI register writes need one completion proof for the
          * complete restore, rather than one proof for each register block.
          * Keep every halfword readback and the original failure/dirty path. */
-        const uint32_t words[]={0x960100d7u,saved->write_mask,0x960400e2u,
-            saved->bitmap[0],saved->bitmap[1],saved->bitmap[2],saved->bitmap[3]};
-        int e=packet(d,words,ARRAY_SIZE(words));
+        int e=savage2d_drm_restore(d->engine,saved->write_mask,saved->bitmap);
+        if (!e) d->packets++;
         for (unsigned i=0;!e && i<5;i++) {
             uint32_t expected=i ? saved->bitmap[i-1] : saved->write_mask;
             uint32_t read=bitmap_read(d,i ? 0x8170+(i-1)*4 : 0x8128);
@@ -2681,11 +2679,99 @@ static int mesa_restore_state(struct savage3d_device *d,const struct saved_state
     }
     return restore_state(d,saved);
 }
+static int mesa_resume(struct savage3d_device *d)
+{
+    if (!d->mesa_active || !d->mesa_parked || d->locked || !d->mesa_resume) return -EBUSY;
+    int e=d->mesa_resume(d->memory.ctx,d->generation);
+    if (!e) { d->mesa_parked=false; d->locked=true; }
+    return e;
+}
+static void mesa_park(struct savage3d_device *d)
+{
+    d->mesa_parked=true; d->locked=false; d->mesa_park(d->memory.ctx);
+}
+static int mesa_release(struct savage3d_device *d,int e)
+{
+    if (d->dirty && d->engine->cpu_safe && !d->engine->event_pending && !d->engine->quarantined) {
+        d->slice_started=now_us(d);
+        int restored=mesa_restore_state(d,&d->mesa_saved);
+        if (restored) e=restored;
+    }
+    if (d->dirty && savage2d_render3d_contained(d->engine)) {
+        d->pending_tile=d->mesa_saved.tile; d->pending_power=d->mesa_saved.power; d->pending_valid=true;
+    }
+    if (e || d->dirty) quarantine(d);
+    if ((!d->dirty && d->engine->cpu_safe && !d->engine->event_pending) ||
+        savage2d_render3d_contained(d->engine)) {
+        d->engine->stream_yield=0; d->engine->stream_yield_arg=0;
+        hook_job(d,0,0); d->mesa_active=false; leave(d);
+    } else mesa_park(d); /* unproven writer/state retains exclusion */
+    return e ? e : d->dirty ? -EIO : 0;
+}
+int savage3d_mesa_sync(struct savage3d_device *d)
+{
+    if (!d || !d->engine) return -EIO;
+    if (!d->mesa_active) return d->dirty || !d->engine->cpu_safe || d->engine->event_pending ? -EIO : 0;
+    int e=mesa_resume(d); if (e) return e;
+    e=savage2d_drm_finish(d->engine);
+    return mesa_release(d,e);
+}
+int savage3d_mesa_wait(struct savage3d_device *d,uint64_t ticket)
+{
+    if (!d || !d->engine || ticket>d->engine->drm_tail) return -EINVAL;
+    if (d->lost || d->engine->quarantined) return -EIO;
+    if (ticket<=d->engine->drm_done) return 0;
+    int e=mesa_resume(d); if (e) return e;
+    e=savage2d_drm_wait(d->engine,ticket);
+    if (e) return mesa_release(d,e);
+    mesa_park(d); return 0;
+}
+int savage3d_mesa_poll(struct savage3d_device *d)
+{
+    if (!d || !d->mesa_active) return 0;
+    int e=mesa_resume(d); if (e) return e;
+    e=savage2d_drm_poll(d->engine);
+    if (e) return mesa_release(d,e);
+    if (!d->engine->drm_count) {
+        e=savage2d_drm_finish(d->engine);
+        return mesa_release(d,e);
+    }
+    mesa_park(d); return 0;
+}
+int savage3d_mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n)
+{
+    if (!d || !qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
+    if (!d->mesa_park || !d->mesa_resume) return -EOPNOTSUPP;
+    int valid=savage2d_drm_validate(p,n); if (valid) return valid;
+    bool setup=!d->mesa_active;
+    int e=setup ? enter(d) : mesa_resume(d); if (e) return e;
+    if (setup) {
+        e=save_state(d,&d->mesa_saved);
+        if (e) { leave(d); return e; }
+        d->mesa_active=true;
+        d->engine->stream_yield=d->job_yield ? stream_yield_hook : 0;
+        d->engine->stream_yield_arg=d;
+        hook_job(d,&d->mesa_saved,0);
+        d->engine->render3d_first=c->heap_first; d->engine->render3d_end=c->heap_first+c->heap_bytes;
+        e=power_on(d,&d->mesa_saved);
+    }
+    unsigned at=0;
+    while (!e && at<n) {
+        unsigned done=0;
+        d->dirty|=SAVAGE3D_DIRTY_BCI;
+        e=savage2d_drm_queue(d->engine,p+at,n-at,&done,setup && !at);
+        if (!e && !done) e=-EIO;
+        at+=done;
+        if (!e && at<n && d->job_yield) d->job_yield(d->memory.ctx);
+    }
+    if (e) return mesa_release(d,e);
+    mesa_park(d); return 0;
+}
 int savage3d_mesa_submit(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n)
 {
     if(!d || !qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
     int e=enter(d); if(e) return e;
-    struct saved_state saved;
+    struct savage3d_saved_state saved;
     d->slice_started=now_us(d);
     e=save_state(d,&saved);
     if(e) { leave(d); return e; }
@@ -2725,6 +2811,7 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
     uint32_t count=texture ? c->texture_bytes : c->width*c->height*bpp;
     uint32_t offset=texture ? c->texture : region==CIUKI_DRM_FRONT ? c->front : region==CIUKI_DRM_BACK ? c->back : c->depth;
     if(region<CIUKI_DRM_TEXTURE || region>CIUKI_DRM_DEPTH || first>count || bytes>count-first) return -EINVAL;
+    int barrier=savage3d_mesa_sync(d); if (barrier) return barrier;
     int e=enter(d); if(e) return e;
     uint32_t saved=mmio_read(d,0x48c40);
     if(saved==UINT32_MAX) { leave(d); return -EIO; }
@@ -2748,6 +2835,7 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
 int savage3d_mesa_present(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb)
 {
     if(!d || !qualified(d,d->generation) || !fb || c->color_bits!=fb->bpp) return -EOPNOTSUPP;
+    int barrier=savage3d_mesa_sync(d); if (barrier) return barrier;
     struct render3d_resource r={.kind=c->color_bits==16?R3D_COLOR565:R3D_COLOR,.format=c->color_bits==16?R3D_RGB565:R3D_RGBA8888,
         .width=c->width,.height=c->height,.pitch=c->width*4u,.offset=c->front-4096u,
         .reserved=((c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u)+8192u,
@@ -2785,6 +2873,7 @@ static int mesa_guards(struct savage3d_device *d,const struct mesa_drm_config *c
 int savage3d_mesa_guards(struct savage3d_device *d,const struct mesa_drm_config *c,bool initialize)
 {
     if(!d || !qualified(d,d->generation)) return -ENODEV;
+    int barrier=savage3d_mesa_sync(d); if (barrier) return barrier;
     int e=enter(d); if(e) return e;
     e=mesa_guards(d,c,initialize,true,4);
     leave(d);return e;
@@ -2792,6 +2881,7 @@ int savage3d_mesa_guards(struct savage3d_device *d,const struct mesa_drm_config 
 int savage3d_mesa_guards_sample(struct savage3d_device *d,const struct mesa_drm_config *c)
 {
     if(!d || !qualified(d,d->generation)) return -ENODEV;
+    int barrier=savage3d_mesa_sync(d); if (barrier) return barrier;
     int e=enter(d); if(e) return e;
     e=mesa_guards(d,c,false,false,256);
     leave(d);return e;
