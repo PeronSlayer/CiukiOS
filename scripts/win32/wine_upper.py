@@ -62,9 +62,9 @@ PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patc
            # fx-bc-w32q: RichEdit20W/RichEdit50W are Unicode classes under the 9x version.
            '0024-riched20-unicode-class.patch',
            # fx-bc-oleoop: ACTXPRXY links the one system MSVCRT (as 0004 does).
-           '0025-actxprxy-msvcrt.patch',
-           # fx-dlgdir: initial destination paths, uncreated paths and drive labels.
-           '0039-comdlg32-destination-browse.patch')
+           '0025-actxprxy-msvcrt.patch')
+           # fx-dlgdir 0039-comdlg32-destination-browse.patch is held out until the lead re-records
+           # config/wine-upper.json (two identical builds) and requalifies comdlg32 (H1 evidence).
 # fx-bc-oleoop: Wine programs built with the upper DLLs. RPCSS.EXE (the COM
 # class table, running object table and endpoint mapper) runs from the
 # Windows 9x system directory, C:\WINDOWS\SYSTEM, as on Windows 98.
