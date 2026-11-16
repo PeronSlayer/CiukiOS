@@ -246,4 +246,4 @@ static int share(void *a,void *b) {
     return _mesa_share_state(dst,src);
 }
 extern int cm_savage_wire_control(void *,cm_exchange,unsigned,void *,size_t);
-const struct cm_driver cm_savage_driver={1,create,destroy,make_current,swap,finish,cost,cm_savage_wire_control,share};
+const struct cm_driver cm_savage_driver={1,create,destroy,make_current,swap,finish,cost,cm_savage_wire_control,share,262144};

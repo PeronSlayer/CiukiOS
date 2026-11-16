@@ -37,6 +37,7 @@ int savage3d_mesa_transfer(struct savage3d_device *,const struct mesa_drm_config
 int savage3d_mesa_present(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *);
 const struct render3d_backend *savage3d_backend(void);
 #define SAVAGE3D_ALIAS_BYTES (1024u * 8192u)
+#define SAVAGE3D_MESA_HOLD_US 20000u
 #define SAVAGE3D_BATCH_WORDS (256u * 28u)
 /* fx-t29: windows of one triangle list. Each 20 ms window is fenced and
  * proven complete before the next (savage2d_render3d_stream); a list that
@@ -245,6 +246,9 @@ struct savage3d_device {
      * display worker resumes this retained drawing claim. */
     struct savage3d_saved_state mesa_saved;
     bool mesa_active, mesa_parked;
+    /* fx-q3mesa3: now_us of the last accepted stream submission; the
+     * periodic poll keeps a drained claim for SAVAGE3D_MESA_HOLD_US. */
+    uint64_t mesa_queued_us;
     void (*mesa_park)(void *);
     int (*mesa_resume)(void *,uint32_t);
     bool diagnosing; /* Auxiliary draws cannot qualify the original minimum. */

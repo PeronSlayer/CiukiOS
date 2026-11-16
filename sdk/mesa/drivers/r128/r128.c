@@ -302,4 +302,4 @@ static int share(void *a,void *b) {
     return _mesa_share_state(dst,src);
 }
 extern int cm_r128_wire_control(void *,cm_exchange,unsigned,void *,size_t);
-const struct cm_driver cm_r128_driver={CM_R128_DRIVER_ID,create,destroy,make_current,swap,finish,cost,cm_r128_wire_control,share};
+const struct cm_driver cm_r128_driver={CM_R128_DRIVER_ID,create,destroy,make_current,swap,finish,cost,cm_r128_wire_control,share,65536};

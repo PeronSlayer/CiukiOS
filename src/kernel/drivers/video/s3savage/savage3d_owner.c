@@ -1666,10 +1666,11 @@ static int mesa_present(void *ctx,const struct fb_device *fb)
 {
     struct savage_mesa_client *m=ctx;
     uint64_t start=mesa_clock(m);
-    /* fx-q3mesa2: sampled guards per frame (the complete pages are checked
-     * at open and at close, and scanout checks the front buffer's own). */
-    int e=savage3d_mesa_guards_sample(m->device,&m->config);
-    if(!e) e=savage3d_mesa_present(m->device,&m->config,fb);
+    /* fx-q3mesa2/3: sampled guards per frame (the complete pages are
+     * checked at open and at close). savage3d_mesa_present samples every
+     * plane and, after the copy, the front buffer's own pages, under one
+     * barrier and one claim. */
+    int e=savage3d_mesa_present(m->device,&m->config,fb);
     m->present_us+=mesa_clock(m)-start;
     if (!e) drm_frame_perf_present(&m->perf,mesa_clock(m));
     uint64_t frame=++m->frames;

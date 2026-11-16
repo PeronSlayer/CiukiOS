@@ -13,6 +13,8 @@ struct cm_device {
     struct ciuki_drm_info info;
     struct cm_display display;
     unsigned char *scratch;
+    unsigned char *staging; /* fx-q3mesa3: retained wire record (cm_device_staging) */
+    size_t staging_bytes;
     int error,probe;
 };
 static int exchange(struct cm_device *d,struct ciuki_w32_render3d_args *a,void *data) {
@@ -25,10 +27,16 @@ static int exchange(struct cm_device *d,struct ciuki_w32_render3d_args *a,void *
     int e=d->exchange(d->opaque,a,data);
     return e;
 }
+/* fx-q3mesa3: each record is one W32_RENDER3D system call, one display
+ * worker job and, on Savage, one engine barrier and drawing claim. Records
+ * use the family's kernel bound (Savage 256 KiB: a 256x256 RGBA8888 mip
+ * chain is 2 records instead of 6); 64 KiB for every other family. */
 static int transfer(struct cm_device *d,unsigned plane,unsigned offset,void *data,unsigned bytes,int write) {
     unsigned char *p=data;
+    unsigned limit=d->driver->transfer_bytes;
+    if(limit<4096 || limit>262144) limit=65536;
     while(bytes) {
-        unsigned n=bytes>65536?65536:bytes;
+        unsigned n=bytes>limit?limit:bytes;
         struct ciuki_w32_render3d_args a={.kind=write?CIUKI_DRM_UPLOAD:CIUKI_DRM_READ,
             .resource=offset,.format=plane,.bytes=n};
         int e=exchange(d,&a,p); if(e) return e;
@@ -59,6 +67,20 @@ static int spans(void *opaque,int write) {
         }
     }
     return 0;
+}
+/* fx-q3mesa3: a family's wire encoder copies each command buffer into one
+ * record (Savage: ~22 a frame in Quake III, up to 320 KiB). The record is
+ * retained and grown to the largest size used instead of a malloc/free
+ * pair per control through Wine msvcrt's private heap. Controls of one
+ * device are serialized by its caller (WGL lock / native GL ownership). */
+void *cm_device_staging(void *opaque,size_t bytes) {
+    struct cm_device *d=opaque;
+    if(!d || !bytes) return NULL;
+    if(bytes>d->staging_bytes) {
+        unsigned char *larger=malloc(bytes); if(!larger) return NULL;
+        free(d->staging); d->staging=larger; d->staging_bytes=bytes;
+    }
+    return d->staging;
 }
 static int control_exchange(void *opaque,struct ciuki_w32_render3d_args *a,void *data)
 { return exchange(opaque,a,data); }
@@ -100,7 +122,7 @@ void cm_device_close(struct cm_device *d) {
     if(!d) return;
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_CLOSE};
     if(!d->probe) (void)exchange(d,&a,NULL);
-    free(d->scratch); free(d->display.aperture); free(d->display.framebuffer); free(d);
+    free(d->staging); free(d->scratch); free(d->display.aperture); free(d->display.framebuffer); free(d);
 }
 struct cm_context *cm_device_context(struct cm_device *d,struct cm_context *share,int double_buffer,unsigned alpha,unsigned stencil) {
     if(!d) return NULL;

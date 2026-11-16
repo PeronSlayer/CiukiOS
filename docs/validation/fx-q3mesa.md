@@ -378,3 +378,128 @@ bound and the same deadlines and slices.
   game. `[3d] calls … faults=` should be far below ~200/s.
 - `[3d] tasks`: the mixer's ticks, `[cpu] top=` and frames/s
   (`[3d] mesa close frames=` over the lease).
+
+## 8. Third session (2026-11-16 evening): kernel glue per frame
+
+Scope from the lead: the remaining kernel time in the game thread, the
+texture upload path through our DRM glue, and lease presentation. Upstream
+Mesa 7.11.2 and the pinned Linux Savage DRM files are unchanged;
+`savage2d.c`, `supersavage_*.c` and the probe/gate code are untouched.
+
+### 8.1 What the T23 hardware session shows (7cbb63e5, pid 53)
+
+- Steady play (1028–1086 s), `[win32] activity` of the game thread:
+  user ≈300, kernel ≈135, blocked ≈400 ms/s. The longest call is
+  `Render3D:514` (10–23 ms) in almost every window.
+- From 1015 s to 1027 s the game was still reading files (`file-cost-window`:
+  2 663 calls, 548 ms kernel in 4 s). That is the level load, not play.
+- `[3d] mesa cost` over the lease: `present_us` 5.5 ms, `transfer_us`
+  2.9 ms, `submit_us` 14.7 ms, `poll_us` 4.7 ms and 40 idle waits per frame.
+  `upload_bytes=0` in frame 60, so texture uploads happen while the level
+  loads, not in steady play.
+- The CPU is a single Pentium III. Every microsecond the display worker
+  spends is taken from the game.
+
+### 8.2 Finding: the worker released the engine between controls
+
+- The display worker runs `w32_render3d_poll` before every job and every
+  10 ms during a lease. Its `drm_reap` called the driver poll,
+  `savage3d_mesa_poll`.
+- Whenever the queued stream had drained, that poll finished it and called
+  `mesa_release`. That restored the 2D state, set the 3D engine's power back
+  to the firmware value and left the drawing claim.
+- The client's next control then entered again (`savage3d_mesa_queue`
+  setup), re-saved the shared state and powered the 3D engine on.
+- A CPU-bound game drains the engine between most of its ~22 controls per
+  frame, so most controls paid this cycle.
+- On Linux the DRI client keeps the hardware lock context. Mesa 7.11.2
+  `savage_xmesa.c` `savageGetLock` (lines 824–870) re-emits state only on
+  real contention, and explicitly ignores 2D use of the engine.
+
+Change (`savage3d.c`, `savage3d.h`): `savage3d_mesa_poll` still retires
+completed tickets on every poll (`savage2d_drm_poll`). The ring's event
+deadlines therefore stay current, the same as before. A drained claim is
+released only after the client has submitted nothing for
+`SAVAGE3D_MESA_HOLD_US` (20 ms, two worker periods).
+
+The other paths are unchanged and still synchronize and release at once:
+
+- presentation (every frame);
+- CPU transfers;
+- close and lease loss (`drm_reap` closes a dead lease first);
+- mode teardown.
+
+Host cost model (`tests/host/savage3d_async.inc`, production owner and
+2D engine model, 22 drained controls then the frame barrier):
+
+| Per frame | Before | After |
+| --- | ---: | ---: |
+| BCI words written | 418 | 187 |
+| MM48C24 power writes | 44 | 2 |
+| status/halfword register reads | 550 | 46 |
+| event-status reads | 88 | 25 |
+
+Every register read is an uncached PCI/AGP read. Intel SDM Vol. 3A §11.3:
+UC accesses are not combined, reordered or speculated. Each completes
+before the next one starts.
+
+### 8.3 Lease presentation
+
+- The owner's `mesa_present` used to call `savage3d_mesa_guards_sample`
+  (barrier, claim, 128 sampled guard words) and then `savage3d_mesa_present`
+  (barrier, claim, copy).
+- After the copy, `scanout` checked both guard pages of the front buffer
+  completely: 2 048 uncached reads every frame.
+- Now one call makes one barrier and one claim. It samples all four planes,
+  copies, and then samples the front buffer's pages at the same density
+  (16 words per page, `sampled_guards`): 160 reads per frame instead of
+  2 176.
+- The copy's destination ends where the private heap begins (`heap_first`
+  is the front guard page when the leased mode fills the framebuffer). An
+  overrun therefore reaches the first sampled word.
+- Open and close still check the complete pages.
+- The native (non-Mesa) scanout keeps its full check.
+
+The new test case checks the read count, the copied pixel, the restored
+state, and a sampled overrun (refused, `-EIO`, offset reported). It also
+checks that an unsampled overrun is caught by the full check at close.
+
+### 8.4 Texture upload records
+
+- `sdk/mesa/device.c` split every texture upload into 64 KiB records.
+- Each record is one `W32_RENDER3D` system call, one worker job and, on
+  Savage, one engine barrier and claim (`savage3d_mesa_transfer` begins
+  with `savage3d_mesa_sync`).
+- The kernel's wire bound (`render3d_wire_valid`) and
+  `savage3d_mesa_transfer` both accept 256 KiB. The other families' kernel
+  transfers stop at 64 KiB (i810, matrox, sis).
+- `struct cm_driver` now carries `transfer_bytes`: Savage 262 144, every
+  other family 65 536, so they do not change.
+- A 256×256 RGBA8888 mip chain is now 2 records instead of 6.
+  `mesa_wgl_test` uploads 1 MiB + 2 KiB in 5 records (17 before).
+
+Not changed:
+
+- The upstream 2.2 upload synchronization (`savagetex.c` 1043–1047:
+  flush, emit, wait idle).
+- The per-dword uncached writes into the heap. The heap mapping is UC:
+  `vmm_replace_mmio`, outside the framebuffer's MTRR write-combining range.
+  See "Decisions".
+
+### 8.5 Wire staging
+
+`savage_wire.c` used to `malloc` and `free` a staging record (up to 320 KiB)
+for every command buffer, through Wine msvcrt's private heap.
+`cm_device_staging` now keeps one record per device and grows it to the
+largest size used. It is freed when the device closes.
+
+### 8.6 Records to read on the next T23 run
+
+- `[3d] mesa cost`: `present_us` and `idle_waits` per frame should fall.
+  The present no longer reads 2 048 guard words, and a frame should have
+  about one release instead of one per control.
+- `[3d] tasks`: the display worker's ticks per frame.
+- `[win32] activity`: the game's `blocked_ms`.
+- `[gl] second … upload_bytes=`: texture traffic during play. If it is
+  not 0, the UC heap mapping is the next item.
+- `[3d] mesa close frames=` over the lease: frames per second.
