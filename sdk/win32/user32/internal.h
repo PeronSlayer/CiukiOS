@@ -172,6 +172,9 @@ struct u32_thread {
   DWORD id;
   HANDLE imm_default;
   HWND focus, active;
+  HCURSOR cursor;
+  int cursor_count;
+  HWND cursor_window; /* current WM_SETCURSOR input owner */
   MSG last;
   uint8_t keys[256];
   struct u32_send_frame *send;

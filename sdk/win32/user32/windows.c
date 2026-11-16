@@ -2641,8 +2641,11 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       SetCursor((HCURSOR)(uintptr_t)32651u);   /* G15: What's This? keeps the help arrow over every window */
       return 1;
     }
-    if (w && w->cls->c.hCursor)
-      SetCursor(w->cls->c.hCursor);
+    if (w && w->parent && SendMessageA(w->parent, WM_SETCURSOR, wp, lp))
+      return 1;
+    if ((HWND)wp != h) return 0; /* a parent's default does not claim its child's cursor */
+    SetCursor((int16_t)lp == HTCLIENT && w && w->cls->c.hCursor
+                  ? w->cls->c.hCursor : (HCURSOR)(uintptr_t)32512u);
     return 1;
   case WM_SYSCOMMAND:
     switch (wp & 0xfff0) {

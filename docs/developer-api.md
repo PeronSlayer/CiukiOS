@@ -9369,8 +9369,14 @@ Legacy flags retain their original geometry for native clients.
 #define DESK_V3_FRAME_SHIFT 13u
 #define DESK_V3_FRAME_MASK 57344u
 #define DESK_V3_SIZING 65536u
+#define DESK_V3_NOICON 131072u
+```
+
+caption without WS_SYSMENU; task icon remains
+
+```c
 #define DESK_V3_POPUP_BITS (DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING)
-#define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING)
+#define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON)
 ```
 
 The width of a POPUP's captionless frame on each side.

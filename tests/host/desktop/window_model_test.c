@@ -3344,6 +3344,26 @@ static void row_g27b_serial(unsigned m)
     app_paint(a,0,280,400,20,0x557799);step("complete cancel or error status");
     app_close(a);step("serial closes");wm_end();
 }
+static void row_orbz(unsigned m)
+{
+    row_name="fx-orbz shell stack"; wm_begin(m,1);
+    d.sh.cfg.taskbar_top=1;
+    int v=wm_v3_window(DESK_V3_POPUP,-1,0,0,d.width,d.height); assert(v>=0);
+    desk_focus(&d,v);desk_v3_restack(&d);step("full screen hides both bars and Start");
+    assert(!desk_taskbar_above(&d,v) && !desk_start_contains(&d,40,15) && desk_hit(&d,40,15)==v);
+    int dialog=wm_v3_window(DESK_V3_OVERLAPPED|DESK_V3_NOICON,v,140,120,240,140);assert(dialog>=0);
+    desk_focus(&d,dialog);desk_v3_restack(&d);step("owned installer dialog keeps full screen above shell");
+    assert(!desk_taskbar_above(&d,v) && !desk_caption_icon_box(&d,&d.clients[dialog]).w);
+    desk_taskbar_raise(&d);step("foreground shell owns the whole Start artwork");
+    assert(desk_start_contains(&d,40,15));
+    wm_v3_close(dialog);desk_focus(&d,v);step("return to full screen");
+    wm_v3_place_at(v,30,0,100,100,0);d.sh.cfg.taskbar_top=0;
+    desk_focus(&d,v);desk_v3_restack(&d);step("partial Start coverage");
+    assert(desk_start_contains(&d,15,15) && !desk_start_contains(&d,40,15));
+    wm_v3_place_at(v,110,50,100,100,0);step("uncover Start");
+    assert(desk_start_contains(&d,40,15));
+    wm_end();
+}
 static void (*const rows[])(unsigned)={row_create,row_stretched,row_scroll_overlays,row_move,row_show_hide,row_minimize,
     row_close,row_death,row_activation,row_caption,row_menus,row_tooltip,row_popups,row_switcher,row_internal,row_icons,
     row_fullscreen, row_gfx, row_topbar, row_theme, row_strips, row_lease, row_selection, row_drag,
@@ -3369,7 +3389,7 @@ static void (*const rows[])(unsigned)={row_create,row_stretched,row_scroll_overl
     row_feedback_native, row_feedback_win32, row_feedback_dos, row_feedback_failure,
     row_feedback_timeout, row_feedback_overlap, row_feedback_precedence, row_q3vise_folder,
     row_logon_locks /* sec-user-04 */, row_drag_layout_chords, row_hidden_create,
-    row_desktop_cache_visibility};
+    row_desktop_cache_visibility,row_orbz};
 static void wm_rows(unsigned m)
 {
     /* WM_ROW=<index> runs one row (the per-row evidence against older code).

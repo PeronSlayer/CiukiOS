@@ -738,6 +738,14 @@ HWND W32API WindowFromPoint(POINT p) {
  * process_mouse_message, send_parent_notify; fx-winpos, MDI review
  * finding 3). The MDI client activates the child under the point this way. */
 void u32_mouse_notify(const MSG *m) {
+  if (!u32_capture && ((m->message >= WM_MOUSEMOVE && m->message <= 0x209u) ||
+                      (m->message >= WM_NCMOUSEMOVE && m->message <= 0xadu))) {
+    struct u32_thread *t = u32_thread();
+    if (t) t->cursor_window = m->hwnd;
+    UINT hit = m->message >= WM_MOUSEMOVE ? HTCLIENT : (UINT)m->wParam;
+    SendMessageA(m->hwnd, WM_SETCURSOR, (WPARAM)m->hwnd,
+                 (LPARAM)(hit | (m->message << 16)));
+  }
   UINT event;
   switch (m->message) {
   case WM_LBUTTONDOWN:

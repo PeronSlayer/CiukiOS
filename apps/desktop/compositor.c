@@ -164,7 +164,7 @@ struct desk_box desk_caption_icon_box(const struct desktop *d, const struct desk
 {
     /* fx-owned-dialogs: a native dialog window (DS_MODALFRAME) has no caption icon. */
     if (!d->shell || !c->window || (c->v3_style&3)==DESK_V3_POPUP || desk_theme->title_style==DESK_TITLE_PINSTRIPE || c->frame.w<56 ||
-        c->owned_sub)
+        c->owned_sub || (c->v3_style&DESK_V3_NOICON))
         return (struct desk_box){0};
     return (struct desk_box){c->frame.x+6,c->frame.y+4,16,16};
 }
@@ -461,6 +461,10 @@ int desk_start_contains(const struct desktop *d, int32_t x, int32_t y)
 {
     struct desk_box b=desk_start_button(d);
     if (!inside(b,x,y)) return 0;
+    if (d->saver_active || d->v3_lease_state) return 0;
+    for (int i=0;i<DESK_CLIENTS;i++)
+        if (desk_scene_visible(d,&d->clients[i]) && !desk_taskbar_above(d,i) &&
+            inside(d->clients[i].frame,x,y)) return 0;
     int r=b.h/2, px=2*(x-b.x)+1, py=2*(y-b.y)+1;
     int cx=px<2*r ? 2*r : px>2*(b.w-r) ? 2*(b.w-r) : px;
     int dx=px-cx, dy=py-2*r;
@@ -874,7 +878,7 @@ static struct desk_frame_style frame_style(struct desktop *d, int i)
     unsigned hot=code && (code-1)/4==i ? 1u<<((code-1)%4) : 0;
     return (struct desk_frame_style){
         .title=c->closing ? _("Closing...") : c->unresponsive ? _("Not responding") : c->title,
-        .icon=desk_shell_window_icon && !c->owned_sub ? desk_shell_window_icon(d,i,16) : NULL,
+        .icon=desk_shell_window_icon && !c->owned_sub && !(c->v3_style&DESK_V3_NOICON) ? desk_shell_window_icon(d,i,16) : NULL,
         .active=((i==d->focus) != !!c->flash) && !c->unresponsive, .alert=c->unresponsive, .collapsed=c->collapsed, .maximized=c->zoomed,
         .buttons=(c->v3_style&DESK_V3_CONTEXTHELP) && (c->v3_style&3)==DESK_V3_OVERLAPPED ? DESK_TB_CLOSE|DESK_TB_HELP :
             d->shell && !c->owner_id && (c->v3_style&3)!=DESK_V3_TOOL ? DESK_TB_CLOSE|DESK_TB_MINIMIZE|(desk_can_zoom(c) ? DESK_TB_COLLAPSE : 0) : DESK_TB_CLOSE,
@@ -1421,9 +1425,14 @@ void desk_stack_damage(struct desktop *d)
     for (int i=0;d->shell && i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i]; struct desk_box overlap;
         if (desk_scene_visible(d,c) && d->stack_window[i]==c->window_id &&
-            (d->stack_order[i]<d->stack_bar_order)!=desk_taskbar_above(d,i) &&
-            desk_intersect(desk_outer(c),desk_taskbar(d),&overlap))
-            desk_damage_add(&d->damage,overlap,d->width,d->height);
+            (d->stack_order[i]<d->stack_bar_order)!=desk_taskbar_above(d,i)) {
+            if (desk_intersect(desk_outer(c),desk_taskbar(d),&overlap))
+                desk_damage_add(&d->damage,overlap,d->width,d->height);
+            if (desk_intersect(desk_outer(c),(struct desk_box){0,0,(int)d->width,DESK_BAR},&overlap))
+                desk_damage_add(&d->damage,overlap,d->width,d->height);
+            if (desk_intersect(desk_outer(c),desk_start_bounds(d),&overlap))
+                desk_damage_add(&d->damage,overlap,d->width,d->height);
+        }
     }
     d->stack_bar_order=d->sh.bar_order;
     for (int i=0;i<DESK_CLIENTS;i++) {
@@ -1568,6 +1577,27 @@ static int client_only(const struct desktop *d, struct desk_box clip)
     }
     return -1;
 }
+static void paint_bars(struct desktop *d, struct desk_box clip)
+{
+    const struct desk_theme *t=desk_theme;
+    struct desk_paint p=paint_of(d,clip);
+    desk_paint_bar(&p,0,0,(int)d->width,DESK_BAR,t->topbar,d->lfb_bytes_per_pixel==2);
+    if (d->shell && desk_shell_topbar) DESK_PROFILE("bars_menus", desk_shell_topbar(d,clip));
+    else {
+        portrait_at(d,clip,8,6,20);
+        desk_paint_text(&p,t->font_bold,34,20,"CiukiOS",t->topbar_text);   /* no tagline in the top bar (owner, 2026-10-12) */
+    }
+    char clock[24];
+    uint64_t s = d->now_ns / 1000000000ull;
+    snprintf(clock,sizeof(clock),"%02u:%02u:%02u",(unsigned)(s/3600%100),(unsigned)(s/60%60),(unsigned)(s%60));
+    if (!d->shell) desk_paint_text(&p,t->font_ui,(int)d->width-12-desk_text_measure(t->font_ui,clock),20,clock,t->topbar_text);
+    if (d->shell && desk_shell_bar) desk_shell_bar(d,clip);
+}
+static void visible_start(struct desktop *d, int index, struct desk_box clip)
+{
+    (void)index;
+    if (desk_shell_start) desk_shell_start(d,clip);
+}
 static void scene(struct desktop *d, struct desk_box clip)
 {
     if (d->saver_active) { saver_scene(d,clip); return; }
@@ -1577,8 +1607,6 @@ static void scene(struct desktop *d, struct desk_box clip)
      * windows' shadows and shell overlays still need the ordinary painter. */
     int only=client_only(d,clip);
     if (only>=0) { DESK_PROFILE("windows",client_rows(d,&d->clients[only],clip)); return; }
-    const struct desk_theme *t=desk_theme;
-    struct desk_paint p=paint_of(d,clip);
     int windows[DESK_CLIENTS]; unsigned count=0;
     uint64_t last=0;
     for (unsigned n=0; n<DESK_CLIENTS; n++) {
@@ -1591,25 +1619,16 @@ static void scene(struct desktop *d, struct desk_box clip)
     /* Cache maintenance does not write pixels, even with a covered desktop. */
     if (d->shell && desk_shell_background) desk_shell_background(d,(struct desk_box){0,0,0,0});
     visible_paint(d,clip,windows,count,paint_background,-1);
-    desk_paint_bar(&p,0,0,(int)d->width,DESK_BAR,t->topbar,d->lfb_bytes_per_pixel==2);
-    if (d->shell && desk_shell_topbar) DESK_PROFILE("bars_menus", desk_shell_topbar(d,clip));
-    else {
-        portrait_at(d,clip,8,6,20);
-        desk_paint_text(&p,t->font_bold,34,20,"CiukiOS",t->topbar_text);   /* no tagline in the top bar (owner, 2026-10-12) */
-    }
-    char clock[24];
-    uint64_t s = d->now_ns / 1000000000ull;
-    snprintf(clock,sizeof(clock),"%02u:%02u:%02u",(unsigned)(s/3600%100),(unsigned)(s/60%60),(unsigned)(s%60));
-    if (!d->shell) desk_paint_text(&p,t->font_ui,(int)d->width-12-desk_text_measure(t->font_ui,clock),20,clock,t->topbar_text);
+    if (!d->shell) paint_bars(d,clip);
     int bar_painted=0;
     for (unsigned n=0; n<count; n++) {
         if (d->shell && !bar_painted && !desk_taskbar_above(d,windows[n])) {
-            if (desk_shell_bar) desk_shell_bar(d,clip);
+            paint_bars(d,clip);
             bar_painted=1;
         }
         visible_paint(d,clip,windows+n+1,count-n-1,visible_window,windows[n]);
     }
-    if (d->shell && !bar_painted && desk_shell_bar) desk_shell_bar(d,clip);
+    if (d->shell && !bar_painted) paint_bars(d,clip);
     if (d->shell && desk_shell_overlay) desk_shell_overlay(d,clip);
     if (d->animation.active) {
         struct desk_box b=d->animation.box;
@@ -1642,7 +1661,13 @@ static void scene(struct desktop *d, struct desk_box clip)
             desk_paint_fill(&p,b.x+b.w-1-k,b.y+k,1,b.h-2*k,ink);
         }
     }
-    if (d->shell && desk_shell_start) DESK_PROFILE("bars_menus", desk_shell_start(d,clip));
+    if (d->shell && desk_shell_start) {
+        int above[DESK_CLIENTS]; unsigned n=0;
+        for (unsigned k=0;k<count;k++) if (!desk_taskbar_above(d,windows[k])) above[n++]=windows[k];
+        struct desk_box b;
+        if (desk_intersect(clip,desk_start_bounds(d),&b))
+            visible_paint(d,b,above,n,visible_start,-1);
+    }
 }
 struct pointer_render {
     struct desk_box box;
@@ -2280,6 +2305,7 @@ static int copy_occluders(struct desktop *d,int index,struct desk_box *out)
     if(d->shell) {
         struct desk_box boxes[SH_OVERLAYS];unsigned count=desk_shell_occluders ? desk_shell_occluders(d,boxes) : 0;
         out[n++]=desk_taskbar(d);
+        out[n++]=(struct desk_box){0,0,(int)d->width,DESK_BAR};
         for(unsigned i=0;i<count;i++) {
             struct desk_box b=boxes[i];
             if(desk_theme->shadow_size) { b.x-=6;b.y-=6;b.w+=12;b.h+=12; }

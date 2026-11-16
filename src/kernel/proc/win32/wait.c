@@ -202,8 +202,10 @@ uint32_t w32_wait_call(struct proc_thread *t, struct ciuki_w32_wait_args *a)
          * window existing or a Sleep. Yielding PeekMessage publishes idle
          * separately; PM_NOYIELD and zero-time waits do not.
          * The whole queue must be empty, even for a filtered input wait. */
-        if (a->wake_mask && t->w32->queue && !w32_queue_bits(t) && t->process->w32->gui)
+        if (a->wake_mask && t->w32->queue && !w32_queue_bits(t) && t->process->w32->gui) {
             t->process->w32->input_idle = true;
+            t->process->w32->launch_feedback_until = 0;
+        }
         uint64_t wake = deadline;
         for (struct w32_object *o = w32_objects; o; o = o->next)
             if (o->type == W32_OBJ_TIMER && o->u.timer.armed && o->u.timer.due < wake)

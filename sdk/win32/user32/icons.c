@@ -25,15 +25,12 @@ struct icon {
 };
 static struct icon icons[64];
 static DWORD serial = 0x10000;
-static HCURSOR current;
-static int cursor_count;
 static DWORD cached[16][4], cached_generation[16];
 void u32_icons_cleanup(void) {
   for (unsigned k=0;k<64;k++) u32_free(icons[k].cursor_file);
   w32_fill(icons, 0, sizeof(icons));
   w32_fill(cached, 0, sizeof(cached));
   w32_fill(cached_generation, 0, sizeof(cached_generation));
-  current = 0; cursor_count = 0;
 }
 extern HANDLE W32API FindResourceA(HANDLE, const void *, const void *);
 extern HANDLE W32API LoadResource(HANDLE, HANDLE);
@@ -41,6 +38,7 @@ extern DWORD W32API SizeofResource(HANDLE, HANDLE);
 extern HANDLE W32API GetModuleHandleA(const char *);
 extern void *W32API GetProcAddress(HANDLE, const char *);
 static struct icon *find(HANDLE h) {
+  if (!h) return 0;
   for (UINT i = 0; i < 64; i++)
     if (icons[i].id == U32_PTR(h))
       return &icons[i];
@@ -96,7 +94,14 @@ static UINT shape(HCURSOR h) {
   }
 }
 static BOOL publish(void) {
-  struct u32_window *w = u32_root(u32_window(u32_foreground));
+  struct u32_thread *t = u32_thread();
+  if (!t) return 0;
+  HCURSOR current = t->cursor;
+  int cursor_count = t->cursor_count;
+  struct u32_window *target = u32_window(t->cursor_window);
+  if (!target) target=u32_window(u32_foreground);
+  if (target && target->tid != t->id) return 1;
+  struct u32_window *w = u32_root(target);
   if (!w)
     return 1;
   UINT id = 0;
@@ -150,18 +155,20 @@ static BOOL publish(void) {
 }
 int W32API ShowCursor(BOOL show) {
   U32_GUARD;
-  int before = cursor_count;
-  if (show && cursor_count < 32767)
-    cursor_count++;
-  if (!show && cursor_count > -32768)
-    cursor_count--;
+  struct u32_thread *t = u32_thread();
+  if (!t) return 0;
+  int before = t->cursor_count;
+  if (show && t->cursor_count < 32767)
+    t->cursor_count++;
+  if (!show && t->cursor_count > -32768)
+    t->cursor_count--;
   /* fx-hlrun: the cursor is shown while the display count is >= 0
    * (Microsoft ShowCursor); the desktop uses only that, so a call that keeps
    * the visibility sends nothing. Half-Life's launcher calls ShowCursor(TRUE)
    * and ShowCursor(FALSE) on every pass of its idle loop. */
-  if ((before >= 0) != (cursor_count >= 0))
+  if ((before >= 0) != (t->cursor_count >= 0))
     publish();
-  return cursor_count;
+  return t->cursor_count;
 }
 HCURSOR W32API SetCursor(HCURSOR h) {
   U32_GUARD;
@@ -175,15 +182,18 @@ HCURSOR W32API SetCursor(HCURSOR h) {
     u32_fail(6);
     return 0;
   }
-  HCURSOR old = current;
-  current = h;
+  struct u32_thread *t = u32_thread();
+  if (!t) return 0;
+  HCURSOR old = t->cursor;
+  t->cursor = h;
   if (!publish())
-    current = old;
+    t->cursor = old;
   return old;
 }
 HCURSOR W32API GetCursor(void) {
   U32_GUARD;
-  return current;
+  struct u32_thread *t = u32_thread();
+  return t ? t->cursor : 0;
 }
 HCURSOR W32API CreateCursor(HINSTANCE instance, int x, int y, int width,
                             int height, const void *and_bits,
@@ -221,7 +231,7 @@ BOOL W32API DestroyCursor(HCURSOR h) {
     return u32_fail(6);
   if (i->shared)
     return 1;
-  if (current == h)
+  if (GetCursor() == h)
     SetCursor((HCURSOR)(uintptr_t)32512);
   u32_free(i->cursor_file);
   w32_fill(i, 0, sizeof(*i));
@@ -990,7 +1000,8 @@ BOOL u32_window_icon(struct u32_window *w) {
   if (!big && !small)
     big = find(exe_icon());
   if (!big && !small)
-    return 1;   /* the desktop's default */
+    big = find(LoadIconA(0, (const char *)(uintptr_t)32512u)); /* IDI_APPLICATION */
+  if (!big && !small) return 0;
   uint32_t *argb = u32_alloc((1024 + 256) * 4);
   if (!argb)
     return 0;

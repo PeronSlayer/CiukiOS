@@ -4011,16 +4011,32 @@ static int v3_find(const struct desktop *d, int peer, unsigned id, unsigned gene
 /* The taskbar is a stack member, not an unconditional final overlay. */
 static uint64_t stack_order(const struct desktop *d, int i)
 { return i==DESK_CLIENTS ? d->sh.bar_order : d->clients[i].order; }
-static unsigned stack_band(const struct desktop *d, int i, int v3)
+static int foreground_fullscreen(const struct desktop *d)
 {
-    if (i==DESK_CLIENTS) return d->sh.cfg.taskbar_top && !d->sh.cfg.taskbar_autohide;
+    int i=d->focus;
+    for (int n=0;i>=0 && i<DESK_CLIENTS && n<DESK_CLIENTS;n++) {
+        const struct desk_client *c=&d->clients[i];
+        if (!desk_scene_visible(d,c)) break;
+        if (!c->zoomed && c->frame.x<=0 && c->frame.y<=0 &&
+            (int64_t)c->frame.x+c->frame.w>=d->width &&
+            (int64_t)c->frame.y+c->frame.h>=d->height) return i;
+        i=desk_window_slot(d,c->owner_id);
+    }
+    return -1;
+}
+static unsigned stack_band(const struct desktop *d, int i, int v3, int full)
+{
+    if (i==DESK_CLIENTS) return full>=0 && !d->sh.bar_raised ? 0u :
+        d->sh.cfg.taskbar_top && !d->sh.cfg.taskbar_autohide;
     const struct desk_client *c=&d->clients[i];
+    if (i==full && !d->sh.bar_raised) return 1u;
     if (c->notice_flash_ns) return 0; /* unactivated service notices stay below applications */
     return (c->taskman && d->sh.close_program) ? 2u : (c->internal && c->internal!=DESK_INTERNAL_CONSOLE) ? (v3 ? 2u : 0u) : !!(c->v3_style&DESK_V3_TOPMOST);
 }
 void desk_v3_restack(struct desktop *d)
 {
     /* Stable band partition, then owner-before-owned topological sorting. */
+    int full=foreground_fullscreen(d);
     int list[DESK_CLIENTS+1], n=0, any=d->shell, v3=0;
     for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window) {
         list[n++]=k;
@@ -4036,7 +4052,7 @@ void desk_v3_restack(struct desktop *d)
         list[b]=key;
     }
     for (int a=0;a<n;a++) for (int b=0;b+1<n;b++) {
-        if (stack_band(d,list[b],v3)>stack_band(d,list[b+1],v3)) {
+        if (stack_band(d,list[b],v3,full)>stack_band(d,list[b+1],v3,full)) {
             int t=list[b]; list[b]=list[b+1]; list[b+1]=t;
         }
     }

@@ -3011,6 +3011,7 @@ static void child_becomes_idle(void) {
   }
 }
 static void test_input_idle(void) {
+  extern uint32_t ui_kernel_child_feedback(uint32_t);
   HANDLE h = (HANDLE)(uintptr_t)ui_kernel_child_handle(1);
   DWORD start = GetTickCount();
   /* GUI PE metadata is not a runtime queue. INFINITE must not enter the
@@ -3025,9 +3026,11 @@ static void test_input_idle(void) {
   CHECK(WaitForInputIdle(h, 0) == W32_WAIT_TIMEOUT);
   ui_kernel_child_wait(0, 0); /* nonblocking poll is not a wait for input */
   CHECK(WaitForInputIdle(h, 0) == W32_WAIT_TIMEOUT);
+  CHECK(ui_kernel_child_feedback(1));
   child_idle_at = GetTickCount() + 20;
   ui_kernel_schedule(child_becomes_idle);
   CHECK(WaitForInputIdle(h, 100) == 0);
+  CHECK(!ui_kernel_child_feedback(0));
   ui_kernel_child_wait(1, 1); /* a satisfied latch survives later work */
   CHECK(WaitForInputIdle(h, 0) == 0);
   ui_kernel_close_handle(U32_PTR(h));
@@ -3036,11 +3039,14 @@ static void test_input_idle(void) {
   ui_kernel_child_wait(0, 0);
   ui_kernel_switch(2);
   MSG msg;
+  CHECK(ui_kernel_child_feedback(1));
   CHECK(!PeekMessageA(&msg,0,0,0,2 /* PM_NOYIELD */));
+  CHECK(ui_kernel_child_feedback(0));
   ui_kernel_switch(0);
   CHECK(WaitForInputIdle(h,0)==W32_WAIT_TIMEOUT);
   ui_kernel_switch(2);
   CHECK(!PeekMessageA(&msg,0,0,0,0));
+  CHECK(!ui_kernel_child_feedback(0));
   ui_kernel_switch(0);
   CHECK(WaitForInputIdle(h,0)==0);
   ui_kernel_close_handle(U32_PTR(h));
@@ -4651,6 +4657,7 @@ static void test_production_gdi(void) {
   host_gdi_exit();
 }
 #include "idle_test.inc"
+#include "orbz_test.inc"
 #include "imm_test.inc"
 #ifndef U32_TEST_EXTERNAL_MODULES
 #include "../shell/clients.inc"
@@ -4749,13 +4756,31 @@ static void test_hidden_create(void) {
   CHECK(!IsWindowVisible(reparent) && DestroyWindow(reparent));
   puts("PASS fx-hiddencreate: atomic hidden create, delayed ShowWindow, SWP_SHOWWINDOW, message-only identity/enumeration/broadcast/dispatch");
 }
+static unsigned orbz_icon_ink;
+static const char *orbz_icon_frame;
+static void orbz_icon_capture(const struct ciuki_message *sent, BOOL after) {
+  if (after || sent->data[1]!=DESK_V3_WINDOW_ICON || desk_get32(sent->data+16)!=16) return;
+  orbz_icon_ink=0;
+  for (unsigned i=0;i<HARNESS_SURFACES;i++) if (surfaces[i].fd==sent->fds[0]) {
+    const uint32_t *pixels=surfaces[i].s.pixels;
+    for (unsigned p=0;p<256;p++) if ((pixels[p]>>24) && (pixels[p]&0xffffffu)) orbz_icon_ink++;
+    if (orbz_icon_frame) {
+      char path[256];snprintf(path,sizeof(path),"build/host/win32/user32/orbz-%s-icon16.xrgb",orbz_icon_frame);
+      FILE *f=fopen(path,"wb");CHECK(f && fwrite(pixels,4,256,f)==256 && !fclose(f));
+    }
+  }
+}
 static void test_window_icons(void) {
+  desk_reply_hook=orbz_icon_capture;
   WNDCLASSA c = {.lpfnWndProc = DefWindowProcA, .lpszClassName = "fx-exeicons",
                  .hIcon = LoadIconA(0, (const char *)(uintptr_t)32515)};
   CHECK(c.hIcon && RegisterClassA(&c));
+  orbz_icon_frame="class";
   UINT begin = outgoing_count;
   HWND h = CreateWindowExA(0, "fx-exeicons", "Icon", WS_CAPTION, 10, 10, 120, 80, 0, 0, 0, 0);
   CHECK(h && window_icon_sends(begin, 32) == 1 && window_icon_sends(begin, 16) == 1);
+  CHECK(orbz_icon_ink>20); /* no small class icon: resample the large icon, never a black square */
+  orbz_icon_frame=0;
   CHECK(!SendMessageA(h, 0x7f, 1, 0) && !SendMessageA(h, 0x7f, 0, 0));
   HICON other = LoadIconA(0, (const char *)(uintptr_t)32513);
   begin = outgoing_count;
@@ -4767,6 +4792,14 @@ static void test_window_icons(void) {
   HWND bare = CreateWindowExA(0, "fx-exeicons", "Popup", WS_POPUP, 10, 10, 50, 50, 0, 0, 0, 0);
   CHECK(bare && !window_icon_sends(begin, 32) && !window_icon_sends(begin, 16));
   CHECK(DestroyWindow(bare) && DestroyWindow(h));
+  WNDCLASSA empty={.lpfnWndProc=DefWindowProcA,.lpszClassName="orbz-no-icons"};
+  CHECK(RegisterClassA(&empty));orbz_icon_ink=0;
+  orbz_icon_frame="default";
+  h=CreateWindowExA(0,empty.lpszClassName,"Default application icon",WS_CAPTION|WS_SYSMENU,
+                    10,10,120,80,0,0,0,0);
+  CHECK(h && orbz_icon_ink>20);CHECK(DestroyWindow(h));
+  orbz_icon_frame=0;
+  desk_reply_hook=0;
   discard();
 }
 
@@ -5237,6 +5270,7 @@ static void run(void) {
   test_raw_association_dde();
   test_hidden_create();
   test_window_icons();
+  test_orbz_cursor();
 #ifndef U32_TEST_EXTERNAL_MODULES
   test_cursor_files();
 #endif

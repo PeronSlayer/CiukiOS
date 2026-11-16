@@ -606,11 +606,31 @@ static int char_width(struct control *c, const struct u32_font_info *f,
                       uint8_t ch) {
   return c->password ? f->widths[(uint8_t)c->password] : f->widths[ch];
 }
+/* EDIT tabs are measured from the start of each display line, in dialog
+ * units (four units per average character). Controls never reach GDI. */
+static int edit_advance(struct control *c, const struct u32_font_info *f,
+                        uint8_t ch, int x) {
+  if (c->password) return char_width(c,f,ch);
+  if (ch == '\t') {
+    int base = f->base_x > 0 ? f->base_x : 1;
+    if (c->tab_count > 1) {
+      for (UINT k=0;k<c->tab_count;k++) {
+        int stop = (int)((int64_t)c->tabs[k]*base/4);
+        if (stop > x) return stop-x;
+      }
+    }
+    int units = c->tab_count == 1 ? c->tabs[0] : 32;
+    int step = (int)((int64_t)units*base/4);
+    if (step < 1) step = 1;
+    return step - x % step;
+  }
+  return ch < 32 || ch == 127 ? 0 : char_width(c,f,ch);
+}
 static int span_width(struct control *c, const struct u32_font_info *f,
                       UINT from, UINT to) {
   int x = 0;
   for (UINT i = from; i < to && c->text[i]; i++)
-    x += c->text[i] == '\t' ? 0 : char_width(c, f, (uint8_t)c->text[i]);
+    x += edit_advance(c,f,(uint8_t)c->text[i],x);
   return x;
 }
 /* Line starts: hard breaks at CR LF; soft wrap when multiline without
@@ -647,7 +667,7 @@ static void layout(HWND h, struct control *c) {
       int x = 0;
       UINT space = 0;
       for (UINT i = at; i < end; i++) {
-        x += char_width(c, f, (uint8_t)c->text[i]);
+        x += edit_advance(c, f, (uint8_t)c->text[i],x);
         if (c->text[i] == ' ')
           space = i + 1;
         if (x > width && i > at) {
@@ -714,7 +734,7 @@ static UINT point_pos(HWND h, struct control *c, POINT p) {
   POINT origin = pos_point(h, c, at);
   x = origin.x;
   while (at < end) {
-    int cw = char_width(c, f, (uint8_t)c->text[at]);
+    int cw = edit_advance(c, f, (uint8_t)c->text[at],x-origin.x);
     if (p.x < x + cw / 2)
       break;
     x += cw;
@@ -859,30 +879,30 @@ static void edit_paint(HWND h, HDC dc) {
       break;
     UINT start = c->lines[line], end = line_end(c, (UINT)line);
     POINT p = pos_point(h, c, start);
-    char buffer[512];
-    UINT at = start;
     int x = p.x;
-    while (at < end) {
-      UINT n = 0;
+    for (UINT at=start;at<end;) {
+      char buffer[512]; UINT n=0;
       BOOL selected = show_sel && at >= a && at < b;
-      while (at + n < end && n < sizeof(buffer) &&
-             (show_sel && at + n >= a && at + n < b) == selected) {
-        buffer[n] = c->password ? c->password : c->text[at + n];
-        n++;
+      int width=0;
+      uint8_t ch=(uint8_t)c->text[at];
+      if (!c->password && (ch<32 || ch==127)) {
+        width=edit_advance(c,f,ch,x-p.x); n=1;
+      } else {
+        while (at+n<end && n<sizeof(buffer) &&
+               (show_sel && at+n>=a && at+n<b)==selected) {
+          ch=(uint8_t)c->text[at+n];
+          if (!c->password && (ch<32 || ch==127)) break;
+          buffer[n]=c->password ? c->password : (char)ch;
+          width+=char_width(c,f,ch); n++;
+        }
       }
-      int width = 0;
-      for (UINT i = 0; i < n; i++)
-        width += f->widths[(uint8_t)buffer[i]];
-      if (x + width >= fr.left && x < fr.right) {
+      if (x+width>=fr.left && x<fr.right) {
         if (selected)
-          u32_color_rect(dc,
-                         (RECT){x, p.y, x + width, p.y + f->height},
-                         GetSysColor(COLOR_HIGHLIGHT));
-        text_at(dc, x, p.y, buffer, (int)n,
-                selected ? GetSysColor(COLOR_HIGHLIGHTTEXT) : ink);
+          u32_color_rect(dc,(RECT){x,p.y,x+width,p.y+f->height},GetSysColor(COLOR_HIGHLIGHT));
+        if (c->password || ((uint8_t)c->text[at]>=32 && (uint8_t)c->text[at]!=127))
+          text_at(dc,x,p.y,buffer,(int)n,selected ? GetSysColor(COLOR_HIGHLIGHTTEXT) : ink);
       }
-      x += width;
-      at += n;
+      x+=width; at+=n;
     }
   }
   restore_font(dc, old);
@@ -1198,11 +1218,14 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     return (LRESULT)((pos & 0xffffu) | (line_of(c, pos) << 16));
   }
   case EM_SETTABSTOPS:
-    if (wp > 32 || (!lp && wp))
+    if (!multiline(w) || wp > 32 || (!lp && wp))
       return 0;
+    for (UINT i=0;i<wp;i++)
+      if (((const int *)lp)[i]<=0 || (i && ((const int *)lp)[i]<=((const int *)lp)[i-1])) return 0;
     c->tab_count = (UINT)wp;
     for (UINT i = 0; i < wp; i++)
       c->tabs[i] = ((const int *)lp)[i];
+    layout(h,c);
     return 1;
   case WM_CONTEXTMENU:
     edit_context_menu(h, lp);

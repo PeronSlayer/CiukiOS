@@ -160,6 +160,7 @@ UINT u32_style(struct u32_window *w) {
                                           : DESK_V3_OVERLAPPED) |
          (w->exstyle & WS_EX_TOPMOST ? DESK_V3_TOPMOST : 0) |
          (w->exstyle & WS_EX_CONTEXTHELP ? DESK_V3_CONTEXTHELP : 0) |
+         (!(w->style & WS_SYSMENU) ? DESK_V3_NOICON : 0) |
          /* a modal dialog's prompt, only with an owner the desktop knows (the protocol requires one) */
          (u32_dialog_modal(w) && u32_wire_owner(w) ? DESK_V3_MODAL : 0);
 }

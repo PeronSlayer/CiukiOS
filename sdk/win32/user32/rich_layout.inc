@@ -62,7 +62,7 @@ static int rich_glyph(HDC dc, struct rich_edit *r, UINT ch,
       at += 48;
     return 48 - at;
   }
-  if (ch == '\n' || ch == WP_SOFT_BREAK)
+  if (ch < 32 || ch == 127 || ch == WP_SOFT_BREAK)
     return 0;
   if (dc && g) {
     WCHAR text[2];
@@ -100,7 +100,7 @@ static void rich_draw_glyph(HDC dc, struct rich_edit *r, UINT ch,
   if (selected)
     u32_color_rect(dc, (RECT){x, y, x + width, y + height},
                    GetSysColor(COLOR_HIGHLIGHT));
-  if (ch == '\t' || ch == '\n' || ch == WP_SOFT_BREAK)
+  if (ch < 32 || ch == 127 || ch == WP_SOFT_BREAK)
     return;
   WCHAR text[2];
   int n = 1;
