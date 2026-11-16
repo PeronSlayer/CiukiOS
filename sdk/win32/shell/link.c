@@ -65,16 +65,49 @@ static HRESULT W32API name##_get_a(struct interface *i,char *s,int n){return get
 static HRESULT W32API name##_get_w(struct interface *i,WCHAR *s,int n){return get(i->owner->field,s,n,1);} \
 static HRESULT W32API name##_set_a(struct interface *i,const char *s){return set_field(i,i->owner->field,sizeof(i->owner->field),s,0);} \
 static HRESULT W32API name##_set_w(struct interface *i,const WCHAR *s){return set_field(i,i->owner->field,sizeof(i->owner->field),s,1);}
-FIELD(description,label)
+/* fx-installers: Windows keeps descriptions up to INFOTIPSIZE (1024)
+ * characters; the desktop label holds 63 bytes, so a longer description is
+ * cut at a UTF-8 character boundary instead of failing the installer. */
+static HRESULT W32API description_get_a(struct interface *i,char *s,int n){return get(i->owner->label,s,n,0);}
+static HRESULT W32API description_get_w(struct interface *i,WCHAR *s,int n){return get(i->owner->label,s,n,1);}
+static HRESULT description_set(struct interface *i,const void *s,int wide){
+  char *whole=shell_alloc(3072);if(!whole)return (HRESULT)0x8007000eu;
+  HRESULT r=set(whole,3072,s,wide);
+  if(!r){
+    struct link *l=i->owner;DWORD n=w32_strlen(whole);
+    if(n>=sizeof(l->label)){n=sizeof(l->label)-1;while(n && ((uint8_t)whole[n]&0xc0)==0x80)n--;}
+    w32_copy(l->label,whole,n);l->label[n]=0;l->dirty=1;
+  }
+  shell_free(whole);return r;
+}
+static HRESULT W32API description_set_a(struct interface *i,const char *s){return description_set(i,s,0);}
+static HRESULT W32API description_set_w(struct interface *i,const WCHAR *s){return description_set(i,s,1);}
 FIELD(directory,cwd)
 FIELD(arguments,args)
-static HRESULT W32API path_set_a(struct interface *i,const char *s){return set_field(i,i->owner->target,sizeof(i->owner->target),s,0);}
-static HRESULT W32API path_set_w(struct interface *i,const WCHAR *s){return set_field(i,i->owner->target,sizeof(i->owner->target),s,1);}
+/* fx-installers: SetPath("\"C:\\A\\B.EXE\"") stores the path without its
+ * surrounding quotes (Wine shelllink.c IShellLinkW_fnSetPath). */
+static HRESULT path_set(struct interface *i,const void *s,int wide){
+  if(!s)return E_INVALID;
+  unsigned n=0;
+  if(wide){const WCHAR *w=s;while(w[n])n++;if(n>=2 && w[0]=='"' && w[n-1]=='"'){
+      WCHAR *copy=shell_alloc(n*sizeof(WCHAR));if(!copy)return (HRESULT)0x8007000eu;
+      w32_copy(copy,w+1,(n-2)*sizeof(WCHAR));copy[n-2]=0;HRESULT r=set_field(i,i->owner->target,sizeof(i->owner->target),copy,1);shell_free(copy);return r;}}
+  else{const char *a=s;while(a[n])n++;if(n>=2 && a[0]=='"' && a[n-1]=='"'){
+      char *copy=shell_alloc(n);if(!copy)return (HRESULT)0x8007000eu;
+      w32_copy(copy,a+1,n-2);copy[n-2]=0;HRESULT r=set_field(i,i->owner->target,sizeof(i->owner->target),copy,0);shell_free(copy);return r;}}
+  return set_field(i,i->owner->target,sizeof(i->owner->target),s,wide);
+}
+static HRESULT W32API path_set_a(struct interface *i,const char *s){return path_set(i,s,0);}
+static HRESULT W32API path_set_w(struct interface *i,const WCHAR *s){return path_set(i,s,1);}
 static int hot_valid(DWORD value){return !value || (!(value&0xfffff000u) && (value&255u));}
 static HRESULT W32API hot_get(struct interface *i,uint16_t *out){if(!out)return E_INVALID;*out=i->owner->hotkey;return 0;}
 static HRESULT W32API hot_set(struct interface *i,uint16_t value){if(!hot_valid(value))return E_INVALID;i->owner->hotkey=value;i->owner->dirty=1;return 0;}
 static HRESULT W32API show_get(struct interface *i,int *out){if(!out)return E_INVALID;*out=(int)i->owner->show;return 0;}
-static HRESULT W32API show_set(struct interface *i,int show){if(show!=1 && show!=3 && show!=7)return E_INVALID;i->owner->show=(DWORD)show;i->owner->dirty=1;return 0;}
+/* fx-installers: any SW_ value is accepted (Wine stores it); the shortcut
+ * keeps the three states a Windows shortcut offers: maximized (3), the
+ * minimized family (2, 6, 7, 11) as SW_SHOWMINNOACTIVE, normal otherwise. */
+static HRESULT W32API show_set(struct interface *i,int show){
+  i->owner->show=show==3?3u:(show==2 || show==6 || show==7 || show==11)?7u:1u;i->owner->dirty=1;return 0;}
 static HRESULT W32API icon_get_a(struct interface *i,char *s,int cap,int *index){if(!index)return E_INVALID;*index=i->owner->icon_index;return get(i->owner->icon,s,cap,0);}
 static HRESULT W32API icon_get_w(struct interface *i,WCHAR *s,int cap,int *index){if(!index)return E_INVALID;*index=i->owner->icon_index;return get(i->owner->icon,s,cap,1);}
 static HRESULT icon_set(struct interface *i,const void *s,int index,int wide){HRESULT r=set_field(i,i->owner->icon,sizeof(i->owner->icon),s,wide);if(!r)i->owner->icon_index=index;return r;}

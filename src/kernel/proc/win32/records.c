@@ -235,7 +235,7 @@ void w32_identity(struct ciuki_w32_identity *a)
 {
     memset((uint8_t *)a + 16, 0, sizeof(*a) - 16);
     a->major = 4; a->minor = 10; a->build = 2222; a->platform = 1;
-    a->get_version = 0x80000000 | (2222u << 16) | (10u << 8) | 4;
+    a->get_version = 0xC0000000u | (10u << 8) | 4; /* fx-installers: Windows 98 SE packed value */
     a->directx = 0x0007000a; /* installation identity, no D3D capability claim */
     a->cpu_features = (g_cpu_fxsr ? 1u : 0u) | (g_cpu_sse ? 2u : 0u);
     memcpy(a->csd, " A ", 4);

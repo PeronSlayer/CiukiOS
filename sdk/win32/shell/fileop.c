@@ -14,6 +14,14 @@ static int list(const char *s,const char **paths,unsigned *count){
   }
   return at<32768 && *count;
 }
+/* fx-installers: Windows clears FILE_ATTRIBUTE_READONLY before deleting
+ * or overwriting (Wine shlfileop.c SHNotifyDeleteFileW/RemoveDirectoryW/
+ * CopyFileW); games installed from CD keep the read-only bit on every
+ * file, and an uninstaller's tree delete must not stop at the first one. */
+BOOL W32API SetFileAttributesA(const char *,DWORD);
+static void writable(const char *path,DWORD attr){
+  if(attr!=~0u && (attr&1))SetFileAttributesA(path,attr&~1u&~16u?attr&~1u&~16u:0x80);
+}
 static DWORD relation(const char *a,const char *b){
   char x[260],y[260];
   if(!GetFullPathNameA(a,260,x,0) || !GetFullPathNameA(b,260,y,0))return 0;
@@ -57,11 +65,12 @@ static DWORD tree(const char *src,const char *dst,unsigned op,unsigned flags,uns
   }
   if(!(attr&16)){
     BOOL ok;
-    if(op==DELETE)ok=DeleteFileA(src);
+    if(op==DELETE){writable(src,attr);ok=DeleteFileA(src);}
     else if(op==RENAME)ok=MoveFileA(src,dst);
     else {
+      writable(dst,GetFileAttributesA(dst));
       ok=CopyFileA(src,dst,0);
-      if(ok && op==MOVE)ok=DeleteFileA(src);
+      if(ok && op==MOVE){writable(src,attr);ok=DeleteFileA(src);}
     }
     return ok?0:GetLastError();
   }
@@ -93,7 +102,7 @@ static DWORD tree(const char *src,const char *dst,unsigned op,unsigned flags,uns
     if(!result && GetLastError()!=18)result=GetLastError();
     FindClose(find);
   }
-  if(!result && (op==DELETE || op==MOVE) && !RemoveDirectoryA(src))result=GetLastError();
+  if(!result && (op==DELETE || op==MOVE)){if(attr&1)SetFileAttributesA(src,attr&~1u);if(!RemoveDirectoryA(src))result=GetLastError();}
   return result;
 }
 /* ---- Recycle Bin (G2, docs/design/recycle-bin.md) ----
@@ -481,6 +490,20 @@ done:
   shell_free(orphans);shell_free(sizes);shell_free(removed);shell_free(buf);DeleteFileA(lock);return result;
 }
 
+static int wildcard(const char *name){for(;*name;name++)if(*name=='*' || *name=='?')return 1;return 0;}
+static DWORD fileop_item(SHELL_FILEOP *a,const char *src,const char *to,unsigned ns,struct shell_progress *progress){
+  char target[260];
+  if(a->operation!=DELETE){
+    DWORD attr=GetFileAttributesA(to);
+    if(a->operation!=RENAME && attr!=~0u && (attr&16)){
+      if(!shell_join(target,to,base(src)))return 0x79;to=target;
+    }else if(ns>1 && !(a->flags&1))return 0x72;
+  }
+  if(a->operation==DELETE && (a->flags&0x40)){
+    int moved=0;DWORD result=rb_recycle(src,&moved);if(result || moved)return result;
+  }
+  return tree(src,to,a->operation,a->flags,0,progress);
+}
 int W32API SHFileOperationA(SHELL_FILEOP *a){
   if(!a)return 87;
   a->aborted=0;a->mappings=0;
@@ -505,22 +528,42 @@ int W32API SHFileOperationA(SHELL_FILEOP *a){
       char probe[260];DWORD pn=GetFullPathNameA(src[0],260,probe,0);
       if(pn && pn<260 && probe[1]==':'){char r[4]={probe[0],':','\\',0};recycle=GetDriveTypeA(r)==3;}
     }
-    const char *text=a->operation==DELETE?(recycle?"Send the selected files to the Recycle Bin?":"Permanently delete the selected files?"):"Continue the file operation?";
-    if(MessageBoxA(a->window,text,a->title?a->title:"File operation",0x21)!=1){a->aborted=1;return 0;}
+    /* fx-installers: Windows asks before a delete, and before replacing an
+     * existing file or folder; a plain copy, move or rename into free
+     * names proceeds without a question (Microsoft Learn SHFILEOPSTRUCT,
+     * FOF_NOCONFIRMATION: "Respond with Yes to All for any dialog box"). */
+    int ask=a->operation==DELETE;
+    for(unsigned i=0;i<ns && !ask && a->operation!=RENAME;i++){
+      const char *to=dst[(a->flags&1)?i:0];DWORD attr=GetFileAttributesA(to);char joined[260];
+      if(attr!=~0u && (attr&16) && !wildcard(base(src[i])) && shell_join(joined,to,base(src[i])))attr=GetFileAttributesA(joined);
+      else if(attr!=~0u && (attr&16) && wildcard(base(src[i])))attr=~0u;
+      ask=attr!=~0u;
+    }
+    if(a->operation==RENAME)ask=GetFileAttributesA(dst[0])!=~0u;
+    const char *text=a->operation==DELETE?(recycle?"Send the selected files to the Recycle Bin?":"Permanently delete the selected files?"):"Replace the existing files?";
+    if(ask && MessageBoxA(a->window,text,a->title?a->title:"File operation",0x21)!=1){a->aborted=1;return 0;}
   }
   struct shell_progress *progress=shell_progress_begin(a);DWORD result=0;
-  for(unsigned i=0;i<ns;i++){
-    char target[260];const char *to=0;
-    if(a->operation!=DELETE){
-      to=dst[(a->flags&1)?i:0];DWORD attr=GetFileAttributesA(to);
-      if(a->operation!=RENAME && attr!=~0u && (attr&16)){
-        if(!shell_join(target,to,base(src[i]))){result=0x79;break;}to=target;
-      }else if(ns>1 && !(a->flags&1)){result=0x72;break;}
+  for(unsigned i=0;i<ns && !result;i++){
+    /* fx-installers: a wildcard in the file-name position (Microsoft Learn
+     * SHFILEOPSTRUCT pFrom; Wine shlfileop.c parse_file_list) names every
+     * match in its folder; FOF_FILESONLY (0x80) skips the folders. */
+    if(wildcard(base(src[i])) && a->operation!=RENAME){
+      char folder[260];if(!shell_copy(folder,260,src[i])){result=0x79;break;}
+      char *leaf=(char *)base(folder);*leaf=0;
+      WIN32_FIND_DATAA data;HANDLE find=FindFirstFileA(src[i],&data);
+      if(find==K32_INVALID){DWORD e=GetLastError();if(e!=2 && e!=18)result=e;continue;}
+      do{
+        if(!w32_strcmp(data.name,".") || !w32_strcmp(data.name,".."))continue;
+        if((a->flags&0x80) && (data.attributes&16))continue;
+        char item[260];DWORD n=w32_strlen(folder),m=w32_strlen(data.name);
+        if(n+m>=260){result=0x79;break;}
+        w32_copy(item,folder,n);w32_copy(item+n,data.name,m+1);
+        result=fileop_item(a,item,dst[(a->flags&1)?i:0],ns,progress);
+      }while(!result && FindNextFileA(find,&data));
+      FindClose(find);continue;
     }
-    if(a->operation==DELETE && (a->flags&0x40)){
-      int moved=0;result=rb_recycle(src[i],&moved);if(result)break;if(moved)continue;
-    }
-    result=tree(src[i],to,a->operation,a->flags,0,progress);if(result)break;
+    result=fileop_item(a,src[i],a->operation!=DELETE?dst[(a->flags&1)?i:0]:0,ns,progress);
   }
   shell_progress_end(progress);if(result==0x75)a->aborted=1;return (int)result;
 }

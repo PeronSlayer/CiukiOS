@@ -5,6 +5,8 @@
 #include "../../../../apps/desktop/shell_link.h"
 #include "../../../../apps/libdeskui/iconx.h"
 #include <assert.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -254,6 +256,32 @@ static void moved_links(struct interface *link,struct interface *persist)
   assert(RemoveDirectoryA("C:\\Tracking") && RemoveDirectoryA("E:\\Tracking"));
   puts("PASS fx-bc IShellLink moved-target search: rename, cross-volume copy/delete, NOSEARCH, NOUPDATE, update, ambiguity and timeout");
 }
+/* fx-installers: IShellLink setters as installers call them, and the
+ * SHGetFolderPath answers of Microsoft Learn. */
+static void link_setters_and_folder_answers(void){
+  SHELL_GUID cls=guid(0x21401),factory_id=guid(1),link_id=guid(0x214ee);
+  struct factory *factory=0;struct interface *link=0;
+  assert(!DllGetClassObject(&cls,&factory_id,(void **)&factory));
+  assert(!METHOD(factory,3,HRESULT(*)(struct factory *,void *,const SHELL_GUID *,void **))(factory,0,&link_id,(void **)&link));
+  assert(!METHOD(link,20,HRESULT(*)(struct interface *,const char *))(link,"\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\""));
+  char text[1100];
+  assert(!METHOD(link,3,HRESULT(*)(struct interface *,char *,int,void *,DWORD))(link,text,260,0,0) && !strcmp(text,"C:\\Program Files\\Ciuki Fixture\\fixture.exe"));
+  char long_text[201];memset(long_text,'d',200);long_text[200]=0;
+  assert(!METHOD(link,7,HRESULT(*)(struct interface *,const char *))(link,long_text));
+  assert(!METHOD(link,6,HRESULT(*)(struct interface *,char *,int))(link,text,sizeof(text)) && strlen(text)==63 && text[0]=='d');
+  int show=0;
+  assert(!METHOD(link,15,HRESULT(*)(struct interface *,int))(link,2));
+  assert(!METHOD(link,14,HRESULT(*)(struct interface *,int *))(link,&show) && show==7);
+  assert(!METHOD(link,15,HRESULT(*)(struct interface *,int))(link,5));
+  assert(!METHOD(link,14,HRESULT(*)(struct interface *,int *))(link,&show) && show==1);
+  METHOD(link,2,unsigned(*)(struct interface *))(link);
+  char a[260];WCHAR w[260];
+  assert(!SHGetFolderPathA(0,0,0,0,a) && !strcmp(a,"C:\\WINDOWS\\Desktop"));   /* CSIDL_DESKTOP */
+  char favorites[260];assert(SHGetSpecialFolderPathA(0,favorites,6,0));RemoveDirectoryA(favorites);
+  assert(SHGetFolderPathA(0,6,0,0,a)==1 && !a[0]);                                   /* S_FALSE */
+  assert(SHGetFolderPathW(0,6,0,0,w)==(HRESULT)0x80004005u && !w[0]);               /* E_FAIL */
+  puts("PASS fx-installers IShellLink quoted SetPath, long description, any SetShowCmd; SHGetFolderPath CSIDL_DESKTOP, A S_FALSE / W E_FAIL");
+}
 static void links(void){
   SHELL_GUID cls=guid(0x21401),factory_id=guid(1),link_id=guid(0x214ee),persist_id=guid(0x10b);
   struct factory *factory=0;struct interface *link=0,*persist=0;
@@ -342,7 +370,24 @@ static void operations(void){
   assert(RemoveDirectoryA("C:\\Source Tree\\namespace-view"));
   op=(SHELL_FILEOP){.operation=2,.from="C:\\other.txt\0",.to="D:\\read-only.txt\0",.flags=0x14};assert(SHFileOperationA(&op)==19);
   host_full=1;op.to="C:\\full.txt\0";assert(SHFileOperationA(&op)==112);host_full=0;
-  host_cancel=1;op.flags=0;assert(!SHFileOperationA(&op) && op.aborted);host_cancel=0;
+  /* fx-installers: the question comes only before replacing an existing file. */
+  host_cancel=1;op.flags=0;op.to="C:\\Destination\0";assert(!SHFileOperationA(&op) && op.aborted);
+  op.to="C:\\fresh.txt\0";op.aborted=0;op.flags=4;assert(!SHFileOperationA(&op) && !op.aborted && GetFileAttributesA("C:\\fresh.txt")!=~0u);
+  host_cancel=0;assert(DeleteFileA("C:\\fresh.txt"));
+  /* Wildcards in the file-name position and read-only files (CD installs):
+   * an uninstaller's FO_DELETE of "...\\*.*" with FOF_NOCONFIRMATION|FOF_SILENT. */
+  assert(shell_mkdirs("C:\\Game\\Maps"));host_put("C:\\Game\\a.dat","a");host_put("C:\\Game\\b.dat","b");
+  host_put("C:\\Game\\Maps\\m1.map","m");assert(SetFileAttributesA("C:\\Game\\b.dat",1) && (GetFileAttributesA("C:\\Game\\b.dat")&1));
+  assert(SetFileAttributesA("C:\\Game\\Maps\\m1.map",1));
+  op=(SHELL_FILEOP){.operation=3,.from="C:\\Game\\*.dat\0",.flags=0x14};assert(!SHFileOperationA(&op));
+  assert(GetFileAttributesA("C:\\Game\\a.dat")==~0u && GetFileAttributesA("C:\\Game\\b.dat")==~0u && GetFileAttributesA("C:\\Game\\Maps")!=~0u);
+  host_put("C:\\Game\\c.txt","c");
+  op=(SHELL_FILEOP){.operation=3,.from="C:\\Game\\*.*\0",.flags=0x94};assert(!SHFileOperationA(&op)); /* FOF_FILESONLY */
+  assert(GetFileAttributesA("C:\\Game\\c.txt")==~0u && GetFileAttributesA("C:\\Game\\Maps\\m1.map")!=~0u);
+  op=(SHELL_FILEOP){.operation=3,.from="C:\\Game\\*.*\0",.flags=0x14};assert(!SHFileOperationA(&op));
+  assert(GetFileAttributesA("C:\\Game\\Maps")==~0u && RemoveDirectoryA("C:\\Game"));
+  op=(SHELL_FILEOP){.operation=3,.from="C:\\Absent\\*.*\0",.flags=0x14};assert(SHFileOperationA(&op)==3 || !SHFileOperationA(&op));
+  puts("PASS fx-installers SHFileOperation: wildcards, FOF_FILESONLY, read-only files deleted, question only before replacing");
   op=(SHELL_FILEOP){.operation=2,.from="C:\\Source Tree\0",.to="C:\\Source Tree\\Child Folder\0",.flags=0x14};assert(SHFileOperationA(&op)==0x76);
   op=(SHELL_FILEOP){.operation=3,.from="C:\\Destination\\Source Tree\0",.flags=0x14};assert(!SHFileOperationA(&op));
   assert(CopyFileA("C:\\other.txt","C:\\temporary.txt",1));
@@ -557,6 +602,75 @@ static void execute(void){
   puts("PASS ShellExecute folders: Files launch, Explorer-class window and title, reuse, explore, other drive, refusal");
   execute_dde();
 }
+/* fx-installers: a 16-bit NE image carrying a Windows 3.1 VS_VERSION_INFO
+ * with the given file version (version.c locate_ne), written in binary. */
+static void ne_versioned(const char *name,uint32_t ms,uint32_t ls,char tag){
+  uint8_t f[640];memset(f,0,sizeof(f));f[0]='M';f[1]='Z';f[60]=64;
+  uint8_t *ne=f+64;ne[0]='N';ne[1]='E';ne[0x24]=64;ne[0x26]=88;
+  uint8_t *rt=ne+64;rt[0]=4;rt[2]=0x10;rt[3]=0x80;rt[4]=1;rt[10]=32;rt[12]=6;rt[16]=1;rt[17]=0x80;
+  uint8_t *v=f+512;v[0]=72;v[2]=52;memcpy(v+4,"VS_VERSION_INFO",16);
+  uint32_t sig=0xfeef04bdu,one=0x10000;memcpy(v+20,&sig,4);memcpy(v+24,&one,4);memcpy(v+28,&ms,4);memcpy(v+32,&ls,4);
+  f[600]=(uint8_t)tag;   /* distinguishes the copies */
+  HANDLE h=CreateFileA(name,0x40000000u,0,0,2,0x80,0);assert(h!=K32_INVALID);
+  DWORD wrote=0;assert(WriteFile(h,f,sizeof(f),&wrote,0) && wrote==sizeof(f));CloseHandle(h);
+}
+static char file_tag(const char *name){
+  HANDLE h=CreateFileA(name,0x80000000u,1,0,3,0x80,0);assert(h!=K32_INVALID);
+  uint8_t f[640];DWORD got=0;assert(ReadFile(h,f,sizeof(f),&got,0) && got==sizeof(f));CloseHandle(h);return (char)f[600];
+}
+static unsigned temporaries(const char *dir){
+  char p[1400];snprintf(p,sizeof(p),"%s/C/%s",host_root,dir);unsigned n=0;
+  DIR *d=opendir(p);assert(d);for(struct dirent *e;(e=readdir(d));)n+=!strncmp(e->d_name,"VER",3) && strstr(e->d_name,".TMP")!=0;closedir(d);return n;
+}
+/* Microsoft Learn VerInstallFile: temporary copy in the destination
+ * directory, VIF_TEMPFILE on a recoverable conflict, override by renaming
+ * the temporary file; compressed sources are compared after expansion. */
+static void verinstall_temporary(void){
+  extern DWORD VerInstallFileA(DWORD,const char *,const char *,const char *,const char *,const char *,char *,DWORD *);
+  assert(shell_mkdirs("C:\\Media"));assert(shell_mkdirs("C:\\Dest"));assert(shell_mkdirs("C:\\Old"));
+  ne_versioned("C:\\Media\\ctl3d.dll",0x00010000,0,'o');            /* 1.0 on the media */
+  ne_versioned("C:\\Dest\\ctl3d.dll",0x00020000,0,'n');             /* 2.0 installed */
+  char tmp[260];DWORD cap=sizeof(tmp);
+  DWORD r=VerInstallFileA(0,"ctl3d.dll","ctl3d.dll","C:\\Media","C:\\Dest",0,tmp,&cap);
+  assert(r==(1u|2u|4u) && !strncmp(tmp,"VER",3) && strstr(tmp,".TMP") && cap==strlen(tmp)+1);
+  assert(file_tag("C:\\Dest\\ctl3d.dll")=='n' && temporaries("Dest")==1);
+  /* Too small a szTmpFile: the size needed, VIF_BUFFTOOSMALL, no orphan. */
+  char small[4];DWORD tiny=sizeof(small);
+  r=VerInstallFileA(0,"ctl3d.dll","ctl3d.dll","C:\\Media","C:\\Dest",0,small,&tiny);
+  assert(r==(0x40000u|2u|4u) && tiny==12 && temporaries("Dest")==1);
+  /* The override renames the earlier temporary file over the destination. */
+  char again[260];cap=sizeof(again);
+  assert(!VerInstallFileA(1,tmp,"ctl3d.dll","C:\\Dest","C:\\Dest",0,again,&cap) && !again[0] && cap==1);
+  assert(file_tag("C:\\Dest\\ctl3d.dll")=='o' && !temporaries("Dest"));
+  /* A newer source installs at once; the old copy elsewhere goes, unless VIFF_DONTDELETEOLD. */
+  ne_versioned("C:\\Media\\ctl3d.dll",0x00030000,0,'3');ne_versioned("C:\\Old\\ctl3d.dll",0x00010000,0,'x');
+  cap=sizeof(tmp);assert(!VerInstallFileA(2,"ctl3d.dll","ctl3d.dll","C:\\Media","C:\\Dest","C:\\Old",tmp,&cap));
+  assert(file_tag("C:\\Dest\\ctl3d.dll")=='3' && GetFileAttributesA("C:\\Old\\ctl3d.dll")!=~0u);
+  cap=sizeof(tmp);assert(!VerInstallFileA(0,"ctl3d.dll","ctl3d.dll","C:\\Media","C:\\Dest","C:\\Old",tmp,&cap));
+  assert(GetFileAttributesA("C:\\Old\\ctl3d.dll")==~0u && !temporaries("Dest"));
+  /* A write-protected destination: VIF_WRITEPROT with the temporary file. */
+  char host[1400];snprintf(host,sizeof(host),"%s/C/Dest/ctl3d.dll",host_root);assert(!chmod(host,0444));
+  cap=sizeof(tmp);r=VerInstallFileA(0,"ctl3d.dll","ctl3d.dll","C:\\Media","C:\\Dest",0,tmp,&cap);
+  assert(r==(0x40u|1u) && temporaries("Dest")==1);
+  char doomed[300];snprintf(doomed,sizeof(doomed),"C:\\Dest\\%s",tmp);assert(DeleteFileA(doomed));
+  assert(!chmod(host,0644));
+  /* An SZDD source (CTL3D.DL_ style) is expanded before the comparison:
+   * a compressed 1.0 never replaces the installed 3.0. */
+  uint8_t plain[640];
+  ne_versioned("C:\\Old\\plain",0x00010000,0,'z');
+  {HANDLE h=CreateFileA("C:\\Old\\plain",0x80000000u,1,0,3,0x80,0);DWORD got=0;assert(ReadFile(h,plain,sizeof(plain),&got,0)&&got==sizeof(plain));CloseHandle(h);}
+  static uint8_t szdd[14+640+640/8+1];uint32_t n=0;
+  memcpy(szdd,"SZDD\x88\xf0\x27\x33" "A",9);szdd[9]='L';uint32_t length=sizeof(plain);memcpy(szdd+10,&length,4);n=14;
+  for(uint32_t i=0;i<sizeof(plain);i+=8){szdd[n++]=0xff;for(uint32_t k=0;k<8;k++)szdd[n++]=plain[i+k];}
+  {HANDLE h=CreateFileA("C:\\Media\\CTL3D.DL_",0x40000000u,0,0,2,0x80,0);DWORD wrote=0;assert(WriteFile(h,szdd,n,&wrote,0)&&wrote==n);CloseHandle(h);}
+  cap=sizeof(tmp);r=VerInstallFileA(0,"CTL3D.DL_","ctl3d.dll","C:\\Media","C:\\Dest",0,tmp,&cap);
+  assert(r==(1u|2u|4u) && file_tag("C:\\Dest\\ctl3d.dll")=='3');
+  snprintf(doomed,sizeof(doomed),"C:\\Dest\\%s",tmp);assert(file_tag(doomed)=='z' && DeleteFileA(doomed));
+  const char *made[]={"C:\\Media\\ctl3d.dll","C:\\Media\\CTL3D.DL_","C:\\Dest\\ctl3d.dll","C:\\Old\\plain"};
+  for(unsigned i=0;i<sizeof(made)/sizeof(*made);i++)assert(DeleteFileA(made[i]));
+  assert(RemoveDirectoryA("C:\\Media") && RemoveDirectoryA("C:\\Dest") && RemoveDirectoryA("C:\\Old"));
+  puts("PASS fx-installers VerInstallFile: temporary in the destination, VIF_TEMPFILE/SRCOLD/WRITEPROT/BUFFTOOSMALL, override rename, old copy, SZDD compared expanded");
+}
 static void versions(void){
   extern DWORD VerInstallFileA(DWORD,const char *,const char *,const char *,const char *,const char *,char *,DWORD *);
   extern DWORD GetFileVersionInfoSizeA(const char *,DWORD *);
@@ -582,6 +696,7 @@ static void versions(void){
   assert(GetFileVersionInfoA("gdi32.dll",0,sizeof(data),data) && VerQueryValueA(data,"\\",&fixed,&bytes));
   assert(bytes==52 && w32_u32((uint8_t *)fixed+8)==0x4000a && w32_u32((uint8_t *)fixed+12)==(2222u<<16));
   puts("PASS manifest version / force-install redirect preserves builtin store");
+  verinstall_temporary();
 }
 static void profile_folders(void){
   const unsigned ids[]={0,16,2,5,6,7,8,9,11,21,26};
@@ -621,5 +736,5 @@ int main(int argc,char **argv){
   assert(!SHGetSpecialFolderPathA(0,path,3,0) && !path[0]);
   assert(SHGetSpecialFolderPathA(0,path,31,0) && !strcmp(path,"C:\\WINDOWS\\Favorites"));
   assert(!SHGetSpecialFolderPathA(0,path,0x7e,0) && !path[0]);
-  recent_sendto();folder_identifiers();links();automatic_link_persistence();operations();recycle();quota_and_info_failures();execute();expanded_commands();versions();profile_folders();host_finish();puts("PASS installer shell host adapter");return 0;
+  recent_sendto();folder_identifiers();links();link_setters_and_folder_answers();automatic_link_persistence();operations();recycle();quota_and_info_failures();execute();expanded_commands();versions();profile_folders();host_finish();puts("PASS installer shell host adapter");return 0;
 }

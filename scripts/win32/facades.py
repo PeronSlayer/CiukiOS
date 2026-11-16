@@ -42,6 +42,8 @@ def build(out):
     imports.update(GetComputerNameA=8)  # RegConnectRegistry local-name check
     # fx-bc-acc1: VerInstallFile keeps a forced-over newer file in the Version Conflict Manager folder.
     imports.update(GetWindowsDirectoryA=8,CreateDirectoryA=8,GetSystemTimeAsFileTime=4,WriteFile=20)
+    # fx-installers: VerInstallFile's temporary file in the destination directory (VERxxxx.TMP, renamed into place).
+    imports.update(MoveFileA=8,SetFileAttributesA=8,GetTickCount=0)
     definition = out / 'kernel32-imports.def'
     definition.write_text('LIBRARY kernel32.dll\nEXPORTS\n' + ''.join(f' {n}@{a}\n' for n, a in imports.items()))
     run(['llvm-dlltool', '-m', 'i386', '-k', '-d', definition, '-l', out/'kernel32.lib'])

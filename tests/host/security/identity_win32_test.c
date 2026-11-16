@@ -384,7 +384,9 @@ int main(void)
     CHECK(!SHGetFolderPathA(0,28|0x4000,0,0,path) && !strcmp(path,hkcu_local_appdata));
     CHECK(!SHGetFolderPathA(0,28|0x4000,0,1,path) && !strcmp(path,"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local"));
     hkcu_local_appdata=NULL;
-    CHECK(SHGetFolderPathA(0,0,0,0,path)==(HRESULT)0x80070057u && !path[0]);
+    /* fx-installers: CSIDL_DESKTOP (0) answers the desktop directory (Wine shellpath.c CSIDL_Data[0]). */
+    {char special[260];CHECK(SHGetSpecialFolderPathA(0,special,0,0));
+     CHECK(!SHGetFolderPathA(0,0x4000,0,0,path) && !strcmp(path,special));}
     CHECK(SHGetFolderPathA(0,5,(HANDLE)42,0,path)==(HRESULT)0x80004001u && !path[0]);
     CHECK(SHGetFolderPathA(0,5,0,2,path)==(HRESULT)0x80070057u && !path[0]);
     admin_member=0;

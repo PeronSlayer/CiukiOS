@@ -215,7 +215,7 @@ static int32_t h1_kernel(void *record, uint32_t size) {
         a->minor = 10;
         a->build = 2222;
         a->platform = 1;
-        a->get_version = 0x80000000u | (2222u << 16) | (10u << 8) | 4;
+        a->get_version = 0xC0000000u | (10u << 8) | 4;
         a->directx = 0x0007000a;
         w32_copy(a->csd, " A ", 4);
         return 0;

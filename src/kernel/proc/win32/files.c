@@ -896,8 +896,19 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
   if (path2[0])
     drives |= vfs_drive_mask((unsigned)(full2[0] - 'A'));
   vfs_lock(s->vfs, drives);
+  /* fx-installers: OPEN_ALWAYS (4) for reading an existing file opens it
+   * (Microsoft Learn CreateFile: success, last error ERROR_ALREADY_EXISTS);
+   * only the creation of a missing file writes. C runtime opens with
+   * O_RDONLY|O_CREAT and setup engines reading their CD media use it. */
+  bool open_always_read = a->action == W32_F_OPEN && a->disposition == 4 &&
+                          !(a->access & 0x40010000u) && !(a->flags & 0x04000000u);
+  if (open_always_read) {
+    struct px_path existing;
+    open_always_read = a->path && !px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &existing);
+  }
   bool write = a->action == W32_F_OPEN
-                   ? (a->access & 0x40010000u) || (a->flags & 0x04000000u) || a->disposition != 3
+                   ? (a->access & 0x40010000u) || (a->flags & 0x04000000u) ||
+                         (a->disposition != 3 && !open_always_read)
                    : a->action == W32_F_DELETE || a->action == W32_F_MOVE ||
                          a->action == W32_F_MKDIR || a->action == W32_F_RMDIR ||
                          a->action == W32_F_ATTR || a->action == W32_F_TIMES;
@@ -930,7 +941,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         flags |= O_CREAT | O_EXCL;
       if (a->disposition == 2)
         flags |= O_CREAT | O_TRUNC;
-      if (a->disposition == 4)
+      if (a->disposition == 4 && !open_always_read) /* an existing file opened for reading */
         flags |= O_CREAT;
       if (a->disposition == 5)
         flags |= O_TRUNC;

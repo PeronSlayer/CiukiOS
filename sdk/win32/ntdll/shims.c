@@ -171,7 +171,7 @@ void w32_shim_version(struct ciuki_w32_identity *a){
     const uint32_t versions[5][4]={{4,0,950,1},{4,90,3000,1},{4,0,1381,2},{5,0,2195,2},{5,1,2600,2}};
     if(!w32_shims.version||w32_shims.version>5)return;
     const uint32_t *v=versions[w32_shims.version-1];a->major=v[0];a->minor=v[1];a->build=v[2];a->platform=v[3];
-    a->get_version=v[0]|v[1]<<8|(v[3]==1?0x80000000u:0)|(v[2]&0x7fff)<<16;w32_fill(a->csd,0,sizeof(a->csd));
+    a->get_version=v[0]|v[1]<<8|((v[3]^2u)&3u)<<30|(v[3]==2?(v[2]&0x3fff)<<16:0);w32_fill(a->csd,0,sizeof(a->csd));
 }
 /* A typed W21 failure: one diagnostic per export, the last error of
  * CONVENTION (5 ERROR_ACCESS_DENIED; fx-winpos: 7 keeps it, as the Windows

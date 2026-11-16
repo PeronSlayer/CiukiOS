@@ -1,10 +1,12 @@
 /* Linux adapter for Win32 calls: real files and production registry service.
  * The shim is not guest or original-installer evidence.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
+#define _GNU_SOURCE /* fx-installers: FNM_CASEFOLD */
 #define _POSIX_C_SOURCE 200809L
 #include "../../../../apps/w32srv/registry.h"
 #include <assert.h>
 #include <dirent.h>
+#include <fnmatch.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -112,6 +114,9 @@ BOOL W32API CheckTokenMembership(HANDLE token,const void *sid,BOOL *member){
 DWORD W32API GetFileAttributesA(const char *w){char p[1400];struct stat st;if(!path(w,p) || stat(p,&st)){fail();return ~0u;}
   /* A host mode without owner write is FILE_ATTRIBUTE_READONLY (fx-exeicons: desktop.ini folders). */
   DWORD ro=st.st_mode&0200?0:1;return S_ISDIR(st.st_mode)?16|ro|(namespace_view(w)?CIUKI_FILE_ATTRIBUTE_REPARSE_POINT:0):ro?ro:128;}
+/* fx-installers: FILE_ATTRIBUTE_READONLY is the owner-write bit, as GetFileAttributesA reads it. */
+BOOL W32API SetFileAttributesA(const char *w,DWORD a){char p[1400];struct stat st;if(!path(w,p) || stat(p,&st))return fail();
+  return chmod(p,(a&1)?(st.st_mode&07555):(st.st_mode|0200))?fail():1;}
 DWORD W32API GetFullPathNameA(const char *w,DWORD cap,char *p,char **part){
   char source[260],out[260];unsigned ends[130],depth=0,n=3;
   if(strlen(w)>=sizeof(source) || w[1]!=':'){error=123;return 0;}
@@ -202,12 +207,14 @@ BOOL W32API CopyFileA(const char *a,const char *b,BOOL exclusive){
   do{ok=ReadFile(in,bytes,sizeof(bytes),&got,0);if(ok && got)ok=WriteFile(out,bytes,got,&wrote,0) && wrote==got;}while(ok && got);
   DWORD e=error;CloseHandle(in);CloseHandle(out);if(!ok)DeleteFileA(b);error=e;return ok;
 }
-struct find {DIR *dir;char path[1400];};
+struct find {DIR *dir;char path[1400],pattern[260];};
 void (*host_scan_hook)(const char *);
 uint64_t host_find_filetime;
 static BOOL next(struct find *f,WIN32_FIND_DATAA *d){
   struct dirent *e;
   while((e=readdir(f->dir))){if(!strcmp(e->d_name,".") || !strcmp(e->d_name,".."))continue;
+    /* fx-installers: Win32 patterns ("*.*" also names files without a dot). */
+    if(f->pattern[0] && strcmp(f->pattern,"*.*") && fnmatch(f->pattern,e->d_name,FNM_CASEFOLD))continue;
     memset(d,0,sizeof(*d));assert(strlen(e->d_name)<sizeof(d->name));strcpy(d->name,e->d_name);
     char p[1700];snprintf(p,sizeof(p),"%s/%s",f->path,e->d_name);struct stat st;assert(!stat(p,&st));d->attributes=(S_ISDIR(st.st_mode)?16:128)|(namespace_view(e->d_name)?CIUKI_FILE_ATTRIBUTE_REPARSE_POINT:0);d->size_low=(DWORD)st.st_size;d->size_high=(DWORD)((uint64_t)st.st_size>>32);
     uint64_t ft=host_find_filetime?host_find_filetime:(1791700000ull+11644473600ull)*10000000ull;d->write.low=(DWORD)ft;d->write.high=(DWORD)(ft>>32);return 1;}
@@ -215,8 +222,9 @@ static BOOL next(struct find *f,WIN32_FIND_DATAA *d){
 }
 HANDLE W32API FindFirstFileA(const char *w,WIN32_FIND_DATAA *d){
   if(host_scan_hook)host_scan_hook(w);
-  char p[1400];if(!path(w,p))return K32_INVALID;char *last=strrchr(p,'/');if(!last || strcmp(last+1,"*")){error=2;return K32_INVALID;}*last=0;
-  struct find *f=calloc(1,sizeof(*f));assert(f);strcpy(f->path,p);f->dir=opendir(p);
+  char p[1400];if(!path(w,p))return K32_INVALID;char *last=strrchr(p,'/');if(!last || !strpbrk(last+1,"*?") || strlen(last+1)>=260){error=2;return K32_INVALID;}*last=0;
+  struct find *f=calloc(1,sizeof(*f));assert(f);strcpy(f->path,p);if(strcmp(last+1,"*"))strcpy(f->pattern,last+1);f->dir=opendir(p);
+  if(!f->dir)error=3;
   if(!f->dir || !next(f,d)){if(f->dir)closedir(f->dir);free(f);return K32_INVALID;}return f;
 }
 static int wide_path(const WCHAR *w,char out[260])

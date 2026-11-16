@@ -377,6 +377,10 @@ static void *run(void *unused) {
   wide_env[2]=0x2603;spawn_calls=0;process.pid=0xfeed;
   CHECK(!CreateProcessA(0,command,&security,&security,1,0x400,wide_env,0,&startup,&process));
   CHECK(GetLastError()==1113&&!spawn_calls&&process.pid==0xfeed);
+  /* fx-installers: an unset cb and an NT lpDesktop are ignored, as Windows 98 does. */
+  char desktop[]="WinSta0\\Default";struct startup_a loose={.size=0,.desktop=desktop};spawn_calls=0;expected_environment="A=B\0\0";
+  CHECK(CreateProcessA(0,command,&security,&security,1,0,env,0,&loose,&process)&&spawn_calls==2);
+  spawn_calls=0;
   injected_error=0;
   CHECK(LockFile((HANDLE)4,0x1234,2,8,1)&&io_low==0x1234&&io_high==2&&io_bytes==8&&io_flags==3);
   OVERLAPPED lock={.internal=0xfeed,.offset=0x1234,.offset_high=2};

@@ -91,18 +91,16 @@ HANDLE W32API CreateMutexA(SECURITY_ATTRIBUTES *sa, BOOL o, const char *n) {
   snprintf(last_name, sizeof(last_name), "%s", n ? n : "(null)");
   return (HANDLE)(uintptr_t)0x48;
 }
+/* fx-installers: Windows 98 answers only the short ANSI record. */
+static unsigned version_ex_refusals;
 BOOL W32API GetVersionExA(OSVERSIONINFOA *v) {
-  if (v->size != sizeof(OSVERSIONINFOA) &&
-      v->size != sizeof(OSVERSIONINFOEXA)) {
+  if (v->size != sizeof(OSVERSIONINFOA)) {
+    version_ex_refusals += v->size == sizeof(OSVERSIONINFOEXA);
     SetLastError(87);
     return 0;
   }
   v->major = 4, v->minor = 10, v->build = 0x040a08ae, v->platform = 1;
   strcpy(v->csd, " A");
-  if (v->size == sizeof(OSVERSIONINFOEXA)) {
-    OSVERSIONINFOEXA *x = (OSVERSIONINFOEXA *)v;
-    x->service_major = 0, x->service_minor = 0, x->suite = 0, x->product = 1;
-  }
   return 1;
 }
 DWORD W32API GetEnvironmentVariableA(const char *n, char *out, DWORD cap) {
@@ -253,7 +251,8 @@ static void files_modules_objects(void) {
   memset(&x, 0xa5, sizeof(x));
   x.base.size = sizeof(x);
   CHECK(GetVersionExW(&x.base) && x.product == 1 && !x.suite &&
-        x.base.platform == 1);
+        !x.service_major && !x.service_minor && x.base.platform == 1 &&
+        x.base.build == 0x040a08ae && version_ex_refusals == 1);
   v.size = sizeof(OSVERSIONINFOA);
   CHECK(!GetVersionExW(&v) && last_error == 87);
   /* Environment: length, required size, missing variable. */

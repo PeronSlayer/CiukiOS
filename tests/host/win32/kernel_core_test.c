@@ -294,7 +294,7 @@ static void test_records(void)
     CHECK(w32_last_error(w32_status(-ENOEXEC))==193 && w32_last_error(w32_status(-EFAULT))==998);
     for(unsigned p=1;p<=128;p<<=1){uint32_t native;CHECK(!w32_protection(p,&native));CHECK(!w32_protection(p|W32_PAGE_NOCACHE,&native));}
     uint32_t native;CHECK(w32_protection(3,&native)==W32_STATUS_INVALID_PARAMETER);CHECK(w32_protection(0x101,&native)==W32_STATUS_INVALID_PARAMETER);CHECK(w32_protection(0x404,&native)==W32_STATUS_INVALID_PARAMETER);
-    struct ciuki_w32_identity id={0};w32_identity(&id);CHECK(id.major==4&&id.minor==10&&id.build==2222&&id.platform==1&&(id.get_version>>31)&&!strcmp(id.csd," A ")&&id.directx==0x7000a);
+    struct ciuki_w32_identity id={0};w32_identity(&id);CHECK(id.major==4&&id.minor==10&&id.build==2222&&id.platform==1&&id.get_version==0xc0000a04u&&!strcmp(id.csd," A ")&&id.directx==0x7000a);
     uint8_t desc[8];arch_w32_fs_encode(desc,0x12345678);CHECK(desc[0]==255&&desc[1]==31&&desc[2]==0x78&&desc[3]==0x56&&desc[4]==0x34&&desc[5]==0xf2&&desc[6]==0x40&&desc[7]==0x12);
     CHECK(w32_counter_sample(9,1193,false,1190)==9*1193+3);
     CHECK(w32_counter_sample(9,1190,true,1189)==10*1193+4);

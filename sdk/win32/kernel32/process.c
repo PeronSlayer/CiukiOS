@@ -28,14 +28,12 @@ BOOL W32API CreateProcessA(const char *application, char *command,
                            struct process_info *out) {
   (void)ps;
   (void)ts;
-  if (!startup || startup->size != sizeof(*startup) || !out ||
-      (!application && !command)) {
+  /* fx-installers: STARTUPINFO.cb is not validated by Windows (Wine
+   * kernelbase CreateProcessInternalW reads the fields as given), and
+   * Windows 98 has one desktop, so lpDesktop ("WinSta0\\Default" from
+   * launchers written for NT) is ignored rather than refused. */
+  if (!startup || !out || (!application && !command)) {
     SetLastError(87);
-    return 0;
-  }
-  /* No descriptor for an arbitrary desktop exists before f5-09. */
-  if (startup->desktop && *startup->desktop) {
-    SetLastError(120);
     return 0;
   }
   char module[260], path[778], cwd[778];

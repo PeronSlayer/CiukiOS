@@ -280,7 +280,9 @@ BOOL W32API IsUserAnAdmin(void)
 /* --- end sec-user-05 --- */
 HRESULT W32API SHGetFolderPathA(HANDLE w,int id,HANDLE token,DWORD flags,char *out) {
   (void)w;if(!out)return (HRESULT)0x80070057u;out[0]=0;
-  if(flags>1 || !((unsigned)id&255))return (HRESULT)0x80070057u;
+  /* fx-installers: CSIDL_DESKTOP (0) is a valid folder here too (Wine
+   * shellpath.c CSIDL_Data[0]; SHGetSpecialFolderPath already accepts it). */
+  if(flags>1)return (HRESULT)0x80070057u;
   char default_user[200];const char *profile=0;
   if(token){
     if(token!=(HANDLE)(uintptr_t)~(uintptr_t)0)return (HRESULT)0x80004001u;
@@ -329,7 +331,10 @@ HRESULT W32API SHGetFolderPathW(HANDLE w,int id,HANDLE token,DWORD flags,WCHAR *
   char redirected[260];
   if(!token && !flags && ((unsigned)id&255)==5 && redirected_documents(redirected))
     return SHGetSpecialFolderPathW(w,out,id,0)?0:(HRESULT)(0x80070000u|GetLastError());
+  /* fx-installers: Microsoft Learn SHGetFolderPath: a missing folder is
+   * S_FALSE for the ANSI function and E_FAIL for the Unicode one. */
   char a[260];HRESULT r=SHGetFolderPathA(w,id,token,flags,a);
+  if(r==1)return (HRESULT)0x80004005u;
   return r?r:shell_wide(a,out,260)?0:(HRESULT)0x80070057u;
 }
 #include "known_folders.inc"

@@ -338,7 +338,7 @@ BOOL W32API WritePrivateProfileStringA(const char *section, const char *key,
   BOOL ok = s && out;
   DWORD n = 0, at = 0, ins = 0, ien = 0, fen = 2;
   char fe[2] = {'\r', '\n'}, ie[2] = {0, 0}, le[2];
-  int active = 0, matched = 0, replaced = 0, ended = 0;
+  int active = 0, matched = 0, replaced = 0, ended = 0, seen = 0;
   /* New lines follow the file's own first terminator (default CRLF). */
   for (DWORD i = 0; ok && i < size; i++)
     if (s[i] == '\r' || s[i] == '\n') {
@@ -368,7 +368,12 @@ BOOL W32API WritePrivateProfileStringA(const char *section, const char *key,
     }
     if (active && !key)
       continue;
-    if (active && l.kind == 2 && equal(s, l.key, key)) {
+    /* fx-installers: only the first matching key is replaced or deleted;
+     * later duplicates stay (Wine profile.c PROFILE_Find/PROFILE_DeleteKey).
+     * Installers append raw "NUL=..." lines to WININIT.INI [rename], and one
+     * WritePrivateProfileString must not erase the other pending entries. */
+    if (active && l.kind == 2 && !seen && equal(s, l.key, key)) {
+      seen = 1;
       if (value && !replaced) {
         DWORD e = eol_of(s, l, le);
         ok = ok && append(out, &n, s + l.key.at, l.key.n) &&

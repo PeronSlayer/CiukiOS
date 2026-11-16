@@ -530,6 +530,19 @@ int main(int argc, char **argv) {
     CHECK(refused.error==5&&!refused.result);
   }
   CHECK(path_request("C:\\System", W32_F_MKDIR) == 5);
+  /* fx-installers: OPEN_ALWAYS for reading an existing protected (or CD)
+   * file opens it; creating a missing one is still a refused write. The
+   * pinned system face is placed through the kernel VFS, as the image does. */
+  {
+    struct vfs_table placed; CHECK(!vfs_table_init(&vfs, &placed, 2));
+    int face=vfs_open(&placed,"C:/WINDOWS/FONTS/LiberationMono-Italic.ttf",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0);
+    CHECK(face>=0 && !vfs_close(&placed,face)); vfs_table_destroy(&placed);
+    struct ciuki_w32_file_args shared=open_request("C:\\WINDOWS\\FONTS\\LiberationMono-Italic.ttf",0x80000000u,1,4);
+    CHECK(shared.error==183 && shared.result);close_handle(shared.result);  /* ERROR_ALREADY_EXISTS */
+    CHECK(open_request("C:\\System\\absent.dat",0x80000000u,1,4).error==5);
+    CHECK(open_request("C:\\WINDOWS\\FONTS\\LiberationMono-Italic.ttf",0xc0000000u,1,4).error==5);
+    CHECK(open_request("C:\\WINDOWS\\FONTS\\LiberationMono-Italic.ttf",0x80000000u,1,2).error==5);
+  }
   /* q3exec4: Installer VISE creates a product tree one component at a
    * time with a trailing backslash (C:\Q3Ademo\, C:\Q3Ademo\demoq3\);
    * a path rooted on the current drive (\demoq3\) is a directory of C:. */

@@ -476,9 +476,22 @@ static int identity(struct ciuki_w32_identity *a) {
   if(ok)w32_shim_version(a);
   return ok;
 }
+/* fx-installers: the packed value as Windows composes it (Wine
+ * dlls/kernelbase/version.c GetVersion): major/minor in the low word,
+ * (platform ^ 2) << 14 in the high word, the build only on NT. Windows 98
+ * SE answers 0xC0000A04: bit 31 marks Windows 9x and bit 30 separates it
+ * from Win32s (platform 0, 0x8000xxxx); the old "Windows Me/98/95" MSDN
+ * table calls the rest of the high word reserved. The former 0x88AE0A04
+ * (build 2222 in bits 16-30, bit 30 clear) read as Win32s to code that
+ * tests bit 30 and gave the MSVC runtime a 0x08AE _osver. */
+static DWORD packed_version(const struct ciuki_w32_identity *a) {
+  DWORD v = (a->major & 0xff) | (a->minor & 0xff) << 8 |
+            ((a->platform ^ 2u) & 3u) << 30;
+  return a->platform == 2 ? v | (a->build & 0x3fff) << 16 : v;
+}
 DWORD W32API GetVersion(void) {
   struct ciuki_w32_identity a;
-  return identity(&a) ? a.get_version : 0;
+  return identity(&a) ? packed_version(&a) : 0;
 }
 /* f5-15B: Microsoft "GetProcessVersion": the major (high word) and minor
  * (low word) subsystem version of the image of the given process, 0 or the
@@ -503,6 +516,15 @@ DWORD W32API GetProcessVersion(DWORD pid) {
   w32_copy(&minor, base + nt + 24 + 50, 2);
   return ((DWORD)major << 16) | minor;
 }
+/* fx-installers: Windows 95/98/Me answer only the 148-byte OSVERSIONINFOA;
+ * OSVERSIONINFOEX needs NT 4.0 SP6 or later (Microsoft KB 189249 and the
+ * MSDN "Getting the System Version" sample, which retries with the short
+ * record when the EX call fails). The EX size is accepted when a version
+ * shim reports an NT platform. On Windows 9x dwBuildNumber carries the
+ * major and minor version in its high word and the build in the low word
+ * (MSDN OSVERSIONINFO, "Windows Me/98/95"; Wine ntdll/version.c: Windows
+ * 98 SE = 0x040A08AE, " A "). kernel32's own GetVersionExW asks for the
+ * short record and fills its EX tail itself. */
 BOOL W32API GetVersionExA(OSVERSIONINFOA *out) {
   if (!out || (out->size != sizeof(*out)&&out->size!=sizeof(OSVERSIONINFOEXA))) {
     SetLastError(87);
@@ -512,10 +534,16 @@ BOOL W32API GetVersionExA(OSVERSIONINFOA *out) {
   if (!identity(&a))
     return 0;
   DWORD requested=out->size;
+  if (requested != sizeof(*out) && a.platform != 2) {
+    SetLastError(87);
+    return 0;
+  }
+  DWORD build = a.platform == 1 ? (a.major & 0xff) << 24 | (a.minor & 0xff) << 16 | (a.build & 0xffff)
+                                : a.build;
   OSVERSIONINFOA v = {.size = requested,
                       .major = a.major,
                       .minor = a.minor,
-                      .build = a.build,
+                      .build = build,
                       .platform = a.platform};
   w32_copy(v.csd, a.csd, 4);
   *out = v;
