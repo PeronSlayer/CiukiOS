@@ -205,8 +205,8 @@ int users_prepare_profile(const char *root,const struct user_profile *p)
         int e=dirs(path); if (e) return e;
     }
     if (native) {
-        static const char *const extra[]={"Documents/Saves","Pictures","Music","Videos","Downloads",
-            "AppData/Local/Temp","AppData/Local/CiukiOS/Logs","AppData/Local/Temporary Internet Files",
+        static const char *const extra[]={"Documents/Saves","Pictures","Music","Videos","Downloads", /* l10n-ignore: profile directory names */
+            "AppData/Local/Temp","AppData/Local/CiukiOS/Logs","AppData/Local/Temporary Internet Files", /* l10n-ignore: profile directory names */
             "AppData/Local/Cookies","AppData/Local/History","NetHood","PrintHood","Settings"};
         for (unsigned i=0;i<sizeof(extra)/sizeof(*extra);i++) {
             snprintf(path,sizeof(path),"%s%s/%s",root,p->root,extra[i]);

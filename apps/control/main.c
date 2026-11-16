@@ -1331,7 +1331,7 @@ static void idle(void *arg)
     cp_panel_print_poll(m->printing, &m->ui);
     settings_poll(m);
     if (cp_display_status_poll(&m->display_status,du_now())) cp_engine_refresh(&m->app);
-    if (m->app.page==CP_DISPLAY || m->app.page==CP_SYSTEM || m->app.page==CP_DEVICES || m->app.page==CP_DRIVERS) m->assets_requested=1;
+    if (cp_display_page(m->app.page) || m->app.page==CP_SYSTEM || m->app.page==CP_DEVICES || m->app.page==CP_DRIVERS) m->assets_requested=1;
     if (m->window.configured && m->ui.frame_count) { registration_poll(m); removal_poll(m); programs_poll(m); }
     unsigned icons=du_file_icons_generation();   /* fx-exeicons: program icons the worker published */
     if (icons!=m->icon_generation) { m->icon_generation=icons; cp_uninstall_icons(&m->app); }
@@ -1929,7 +1929,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     if (width>(int)h->screen_w-16) width=CP_WIDTH;
     if (height>(int)h->screen_h-100) height=CP_HEIGHT;
     m->saved_w=width; m->saved_h=height; m->title_page=-99;
-    if ((page!=CP_DISPLAY && page!=CP_ADAPTER && page!=CP_FONTS ? du_window_open_resizable(&m->window, &m->ui, channel, width, height, _("Control Panel"), CP_WIDTH, CP_HEIGHT) :
+    if ((!cp_display_page(page) && page!=CP_ADAPTER && page!=CP_FONTS ? du_window_open_resizable(&m->window, &m->ui, channel, width, height, _("Control Panel"), CP_WIDTH, CP_HEIGHT) :
          du_window_open(&m->window, &m->ui, channel, CP_WIDTH, CP_HEIGHT, _("Control Panel")))) {
         fprintf(stderr, "Control Panel: desktop connection failed: %s\n", strerror(errno));
         if (m->writer_started) cfg_writer_stop(&m->writer);

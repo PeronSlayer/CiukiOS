@@ -114,7 +114,7 @@ msgstr "%s non è un file di impostazioni dell'Accesso facilitato guidato oppure
 msgid "OK"
 msgstr "OK"
 
-#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/datetime.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/midicustom.inc apps/control/midisf.inc apps/control/network.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
+#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/midicustom.inc apps/control/midisf.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -1056,8 +1056,8 @@ msgid "Display Properties"
 msgstr "Proprietà - Schermo"
 
 #: apps/control/app.c
-msgid "Sounds and Audio"
-msgstr "Suoni e audio"
+msgid "System Sounds"
+msgstr "Suoni di sistema"
 
 #: apps/control/app.c
 msgid "Date and Time"
@@ -1072,8 +1072,12 @@ msgid "Network"
 msgstr "Rete"
 
 #: apps/control/app.c
-msgid "Power"
+msgid "Power Management"
 msgstr "Risparmio energia"
+
+#: apps/control/app.c apps/control/internet.inc
+msgid "Fonts"
+msgstr "Caratteri"
 
 #: apps/control/app.c
 msgid "Storage and removable devices"
@@ -1087,9 +1091,9 @@ msgstr "Installazione applicazioni"
 msgid "Game controllers"
 msgstr "Periferiche di gioco"
 
-#: apps/control/app.c apps/control/internet.inc apps/control/multimedia.inc
-msgid "Multimedia"
-msgstr "Multimedia"
+#: apps/control/app.c apps/control/multimedia.inc
+msgid "Sounds and Audio Devices"
+msgstr "Suoni e periferiche audio"
 
 #: apps/control/app.c apps/control/main.c
 msgid "User Accounts"
@@ -1099,9 +1103,9 @@ msgstr "Account utente"
 msgid "Regional Settings"
 msgstr "Impostazioni internazionali"
 
-#: apps/control/app.c
-msgid "Internet Properties"
-msgstr "Proprietà Internet"
+#: apps/control/app.c apps/control/taxonomy.inc
+msgid "Internet Options"
+msgstr "Opzioni Internet"
 
 #: apps/control/app.c apps/control/hardware.inc
 msgid "Add New Hardware"
@@ -1124,8 +1128,36 @@ msgid "Notifications"
 msgstr "Notifiche"
 
 #: apps/control/app.c
+msgid "Desktop Themes"
+msgstr "Temi del desktop"
+
+#: apps/control/app.c
+msgid "Visual Effects"
+msgstr "Effetti visivi"
+
+#: apps/control/app.c apps/control/taxonomy.inc
+msgid "Desktop Web"
+msgstr "Web sul desktop"
+
+#: apps/control/app.c
+msgid "Printers"
+msgstr "Stampanti"
+
+#: apps/control/app.c apps/control/game_properties.inc apps/control/hardware.inc apps/control/network_admin.inc apps/control/provider.inc apps/control/regional.inc apps/control/setup_ui.inc
+msgid "Apply"
+msgstr "Applica"
+
+#: apps/control/app.c
 msgid "Settings could not be read. Your saved preferences have been kept."
 msgstr "Impossibile leggere le impostazioni. Le preferenze salvate sono state mantenute."
+
+#: apps/control/app.c apps/control/main.c apps/control/preferences.inc
+msgid "Waiting for settings to finish saving..."
+msgstr "Attesa del completamento del salvataggio delle impostazioni..."
+
+#: apps/control/app.c apps/control/preferences.inc
+msgid "Settings could not be applied. Check access and free disk space, then choose Apply to retry."
+msgstr "Impossibile applicare le impostazioni. Controllare i permessi e lo spazio libero, poi riprovare con Applica."
 
 #: apps/control/app.c
 #, c-format
@@ -1197,10 +1229,6 @@ msgstr "Attesa del completamento del salvataggio delle impostazioni dello scherm
 msgid "Waiting for network settings to finish saving..."
 msgstr "Salvataggio delle impostazioni di rete in corso..."
 
-#: apps/control/app.c apps/control/main.c
-msgid "Waiting for settings to finish saving..."
-msgstr "Attesa del completamento del salvataggio delle impostazioni..."
-
 #: apps/control/app.c
 msgid "Waiting for Control Panel operations to finish..."
 msgstr "Attesa del completamento delle operazioni del Pannello di controllo..."
@@ -1234,7 +1262,11 @@ msgstr "Programma rimosso."
 msgid "Settings not saved"
 msgstr "Impostazioni non salvate"
 
-#: apps/control/app.c apps/control/preferences.inc
+#: apps/control/app.c apps/control/datetime.inc apps/control/preferences.inc apps/control/regional.inc
+msgid "Settings saved. Choose Apply to retry updating the desktop."
+msgstr "Impostazioni salvate. Scegliere Applica per aggiornare il desktop."
+
+#: apps/control/app.c apps/control/datetime.inc apps/control/preferences.inc apps/control/regional.inc
 msgid "Settings saved and applied."
 msgstr "Impostazioni salvate e applicate."
 
@@ -1942,6 +1974,10 @@ msgstr "Selezionare un programma di installazione o un file di registrazione .ci
 #: apps/control/app.c
 msgid "Installer requested."
 msgstr "Programma di installazione richiesto."
+
+#: apps/control/app.c
+msgid "Printers could not be opened."
+msgstr "Impossibile aprire Stampanti."
 
 #: apps/control/app.c
 msgid "The settings window could not be opened."
@@ -2826,13 +2862,6 @@ msgid "Zone %u: %s; critical %s; passive %s (0.1 K)"
 msgstr "Zona %u: %s; critica %s; passiva %s (0,1 K)"
 
 #: apps/control/app.c
-#, c-format
-msgid "%u object(s)"
-msgid_plural "%u object(s)"
-msgstr[0] "%u oggetto"
-msgstr[1] "%u oggetti"
-
-#: apps/control/app.c
 msgid "Buttons and Motion"
 msgstr "Pulsanti e movimento"
 
@@ -2852,10 +2881,6 @@ msgstr "SoundFont"
 msgid "Control Panel"
 msgstr "Pannello di controllo"
 
-#: apps/control/app.c apps/control/datetime.inc apps/control/game_properties.inc apps/control/hardware.inc apps/control/internet.inc apps/control/network.inc apps/control/network_admin.inc apps/control/provider.inc apps/control/regional.inc apps/control/setup_ui.inc
-msgid "Apply"
-msgstr "Applica"
-
 #: apps/control/app.c
 msgid "Background"
 msgstr "Sfondo"
@@ -2871,18 +2896,6 @@ msgstr "Impostazioni"
 #: apps/control/app.c
 msgid "Screen Saver"
 msgstr "Screen saver"
-
-#: apps/control/app.c
-msgid "Effects"
-msgstr "Effetti"
-
-#: apps/control/app.c
-msgid "Themes"
-msgstr "Temi"
-
-#: apps/control/app.c
-msgid "Web"
-msgstr "Web"
 
 #: apps/control/app.c
 msgid "&Picture:"
@@ -3071,6 +3084,14 @@ msgstr "Area dello schermo:"
 #: apps/control/app.c
 msgid "Advanced..."
 msgstr "Avanzate..."
+
+#: apps/control/app.c
+msgid "Manage printers, print jobs and the default printer."
+msgstr "Gestisci stampanti, processi di stampa e stampante predefinita."
+
+#: apps/control/app.c
+msgid "Open Printers"
+msgstr "Apri Stampanti"
 
 #: apps/control/app.c
 msgid "Installed fonts and preview"
@@ -5304,6 +5325,14 @@ msgstr "Stampa su file"
 msgid "&LPT1:"
 msgstr "&LPT1:"
 
+#: apps/control/game_properties.inc
+msgid "&Output file:"
+msgstr "&File di output:"
+
+#: apps/control/game_properties.inc
+msgid "&Port:"
+msgstr "&Porta:"
+
 #: apps/control/hardware.inc
 #, c-format
 msgid "CiukiOS Device Manager\nInventory generation: %u%s\n\n"
@@ -6006,10 +6035,6 @@ msgid "Largest"
 msgstr "Molto grande"
 
 #: apps/control/internet.inc
-msgid "Fonts"
-msgstr "Tipi di carattere"
-
-#: apps/control/internet.inc
 msgid "Fonts used for pages that do not specify their own."
 msgstr "Tipi di carattere usati per le pagine che non specificano i propri."
 
@@ -6294,6 +6319,10 @@ msgid "Default search page (http or https)"
 msgstr "Pagina di ricerca predefinita (http o https)"
 
 #: apps/control/internet.inc
+msgid "Desktop Web..."
+msgstr "Web sul desktop..."
+
+#: apps/control/internet.inc
 msgid "Days to keep pages in history (0 to 999)"
 msgstr "Giorni di permanenza delle pagine nella cronologia (da 0 a 999)"
 
@@ -6402,6 +6431,10 @@ msgid "Custom rating services (.rat)..."
 msgstr "Servizi di classificazione personalizzati (.rat)..."
 
 #: apps/control/internet.inc
+msgid "Multimedia"
+msgstr "Multimedia"
+
+#: apps/control/internet.inc
 msgid "Show &pictures"
 msgstr "Mostra &immagini"
 
@@ -6448,6 +6481,14 @@ msgstr "Le impostazioni salvate si applicano alle nuove finestre del browser."
 #: apps/control/internet.inc
 msgid "Enter valid Internet settings before changing pages."
 msgstr "Immettere impostazioni Internet valide prima di cambiare pagina."
+
+#: apps/control/internet.inc
+msgid "Desktop Web could not be opened."
+msgstr "Impossibile aprire Web sul desktop."
+
+#: apps/control/internet.inc
+msgid "Apply or cancel your Internet changes before opening Desktop Web."
+msgstr "Applica o annulla le modifiche Internet prima di aprire Web sul desktop."
 
 #: apps/control/internet.inc
 msgid "Enter valid Internet settings first."
@@ -7876,14 +7917,6 @@ msgid "Wait for the SoundFont operation to finish, then choose Apply."
 msgstr "Attendere la fine dell'operazione SoundFont, poi scegliere Applica."
 
 #: apps/control/preferences.inc
-msgid "Settings saved. Choose Apply to retry updating the desktop."
-msgstr "Impostazioni salvate. Scegliere Applica per aggiornare il desktop."
-
-#: apps/control/preferences.inc
-msgid "Settings could not be applied. Check access and free disk space, then choose Apply to retry."
-msgstr "Impossibile applicare le impostazioni. Controllare i permessi e lo spazio libero, poi riprovare con Applica."
-
-#: apps/control/preferences.inc
 msgid "MIDI settings could not be saved. Choose Apply to retry."
 msgstr "Impossibile salvare le impostazioni MIDI. Riprovare con Applica."
 
@@ -8383,6 +8416,193 @@ msgstr "Componenti (deselezionare una casella per rimuoverne i file installati):
 msgid " (partial)"
 msgstr " (parziale)"
 
+#: apps/control/taxonomy.inc
+msgid "Background, colors and screen setup."
+msgstr "Sfondo, colori e schermo."
+
+#: apps/control/taxonomy.inc
+msgid "Taskbar and Start menu choices."
+msgstr "Barra e menu Avvio."
+
+#: apps/control/taxonomy.inc
+msgid "Choose or save a complete theme."
+msgstr "Scegli o salva un tema completo."
+
+#: apps/control/taxonomy.inc
+msgid "Animation, text smoothing and icons."
+msgstr "Animazioni, caratteri e icone."
+
+#: apps/control/taxonomy.inc
+msgid "Install and preview typefaces."
+msgstr "Installa e visualizza caratteri."
+
+#: apps/control/taxonomy.inc
+msgid "Printers, jobs and default printer."
+msgstr "Stampanti e processi di stampa."
+
+#: apps/control/taxonomy.inc
+msgid "Event sounds and volume."
+msgstr "Suoni degli eventi e volume."
+
+#: apps/control/taxonomy.inc
+msgid "Audio devices, MIDI and SoundFonts."
+msgstr "Periferiche audio, MIDI e SoundFont."
+
+#: apps/control/taxonomy.inc
+msgid "Buttons, motion and pointers."
+msgstr "Pulsanti, movimento e puntatori."
+
+#: apps/control/taxonomy.inc
+msgid "Layouts, repeat speed and caret."
+msgstr "Layout, ripetizione e cursore."
+
+#: apps/control/taxonomy.inc
+msgid "Test and calibrate controllers."
+msgstr "Prova e calibra i controller."
+
+#: apps/control/taxonomy.inc
+msgid "Tools for seeing, hearing and input."
+msgstr "Strumenti di accesso facilitato."
+
+#: apps/control/taxonomy.inc
+msgid "Clock, time zone and synchronization."
+msgstr "Ora, fuso e sincronizzazione."
+
+#: apps/control/taxonomy.inc
+msgid "Language and regional formats."
+msgstr "Lingua e formati locali."
+
+#: apps/control/taxonomy.inc
+msgid "Web pages shown on the desktop."
+msgstr "Pagine Web sul desktop."
+
+#: apps/control/taxonomy.inc
+msgid "Browser, privacy and desktop Web."
+msgstr "Browser, privacy e Web sul desktop."
+
+#: apps/control/taxonomy.inc
+msgid "Adapters, addressing and sharing."
+msgstr "Schede, indirizzi e condivisione."
+
+#: apps/control/taxonomy.inc
+msgid "Modem devices and connections."
+msgstr "Modem e connessioni."
+
+#: apps/control/taxonomy.inc
+msgid "Locations and dialing rules."
+msgstr "Località e regole di composizione."
+
+#: apps/control/taxonomy.inc
+msgid "Energy use, battery and sleep."
+msgstr "Energia, batteria e sospensione."
+
+#: apps/control/taxonomy.inc
+msgid "Removable media and AutoPlay."
+msgstr "Supporti rimovibili e AutoPlay."
+
+#: apps/control/taxonomy.inc
+msgid "Find and install hardware."
+msgstr "Rileva e installa l'hardware."
+
+#: apps/control/taxonomy.inc
+msgid "Programs and system components."
+msgstr "Programmi e componenti di sistema."
+
+#: apps/control/taxonomy.inc
+msgid "Accounts, passwords and permissions."
+msgstr "Account, password e autorizzazioni."
+
+#: apps/control/taxonomy.inc
+msgid "Alerts, sounds and quiet time."
+msgstr "Avvisi, suoni e non disturbare."
+
+#: apps/control/taxonomy.inc
+msgid "System information and maintenance."
+msgstr "Informazioni e manutenzione."
+
+#: apps/control/taxonomy.inc
+msgid "Change the theme"
+msgstr "Cambia il tema"
+
+#: apps/control/taxonomy.inc
+msgid "Change the background"
+msgstr "Cambia lo sfondo"
+
+#: apps/control/taxonomy.inc
+msgid "Choose audio devices"
+msgstr "Scegli le periferiche audio"
+
+#: apps/control/taxonomy.inc
+msgid "Change mouse settings"
+msgstr "Imposta il mouse"
+
+#: apps/control/taxonomy.inc
+msgid "Change Internet options"
+msgstr "Imposta le opzioni Internet"
+
+#: apps/control/taxonomy.inc
+msgid "Set up a connection"
+msgstr "Configura una connessione"
+
+#: apps/control/taxonomy.inc
+msgid "Manage user accounts"
+msgstr "Gestisci gli account"
+
+#: apps/control/taxonomy.inc
+msgid "Change your password"
+msgstr "Cambia la password"
+
+#: apps/control/taxonomy.inc
+msgid "Set the date and time"
+msgstr "Imposta data e ora"
+
+#: apps/control/taxonomy.inc
+msgid "Change language and formats"
+msgstr "Cambia lingua e formati"
+
+#: apps/control/taxonomy.inc
+msgid "Open accessibility options"
+msgstr "Apri accesso facilitato"
+
+#: apps/control/taxonomy.inc
+msgid "Adjust contrast and magnification"
+msgstr "Contrasto e ingrandimento"
+
+#: apps/control/taxonomy.inc
+msgid "Remove a program"
+msgstr "Rimuovi un programma"
+
+#: apps/control/taxonomy.inc
+msgid "Add system components"
+msgstr "Aggiungi componenti di sistema"
+
+#: apps/control/taxonomy.inc
+msgid "View system information"
+msgstr "Informazioni sul sistema"
+
+#: apps/control/taxonomy.inc
+msgid "Manage hardware devices"
+msgstr "Gestisci le periferiche"
+
+#: apps/control/taxonomy.inc
+msgid "Search results"
+msgstr "Risultati della ricerca"
+
+#: apps/control/taxonomy.inc
+msgid "&Search:"
+msgstr "&Cerca:"
+
+#: apps/control/taxonomy.inc
+#, c-format
+msgid "%u setting"
+msgid_plural "%u settings"
+msgstr[0] "%u impostazione"
+msgstr[1] "%u impostazioni"
+
+#: apps/control/taxonomy.inc
+msgid "No settings match your search."
+msgstr "Nessuna impostazione corrisponde alla ricerca."
+
 #: apps/control/users.inc
 #, c-format
 msgid "User service unavailable (%d)."
@@ -8487,11 +8707,3 @@ msgstr "Elimina utente"
 #: apps/control/users.inc
 msgid "Remove this user from the logon list?\nThe profile's files will be kept."
 msgstr "Rimuovere l'utente dall'elenco di accesso?\nI file del profilo verranno conservati."
-
-#: apps/control/game_properties.inc
-msgid "&Output file:"
-msgstr "&File di output:"
-
-#: apps/control/game_properties.inc
-msgid "&Port:"
-msgstr "&Porta:"

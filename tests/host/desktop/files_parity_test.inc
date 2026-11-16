@@ -145,7 +145,12 @@ static void parity_roots(void)
     struct du_event open={.type=DU_EV_OPEN,.id=LIST,.index=display}; files_event(&ui,&open,&app); settle();
     assert(!strcmp(spawned[0],"/Programs/control") && !strcmp(spawned[1],"--panel=display"));
     int printers=find("Printers"); assert(printers>=0);
-    open.index=printers; files_event(&ui,&open,&app); settle(); assert(!strcmp(app.model.path,FM_PRINTERS));
+    unsigned printer_rows=0;for(unsigned k=0;k<app.model.count;k++)printer_rows+=!strcmp(app.model.entries[k].name,"Printers");
+    assert(printer_rows==1); /* Shared catalog and shell junction expose one destination. */
+    const struct fm_shell_item *printer_item=fm_entry_shell(&app.model,(unsigned)printers);
+    assert(printer_item && !strcmp(printer_item->target,FM_PRINTERS));
+    open.index=printers; files_event(&ui,&open,&app); settle();
+    assert(!strcmp(app.model.path,FM_PRINTERS));
     /* Printers: Add Printer first, then the spooler's printers (its default when unconfigured). */
     assert(app.model.count==2 && !strcmp(app.model.entries[0].name,"Add Printer") && !strcmp(fm_entry_shell(&app.model,1)->name,"Generic / Text Only"));
     open.index=1; files_event(&ui,&open,&app); settle(); assert(!strcmp(spawned[0],"/Programs/printers") && !strcmp(spawned[1],"--queue=0"));

@@ -366,7 +366,7 @@ static void display_acceleration(void)
 }
 static void web_properties(void)
 {
-    reset_file();attach(CP_DISPLAY);app.host.save=hw_save;tab(CP_WEB);
+    reset_file();attach(CP_DESKTOP_WEB);app.host.save=hw_save;
     assert(du_get(&ui,CP_WEB_LIST) && du_get(&ui,CP_WEB_URL));
     du_post(&ui,DU_EV_ACTIVATE,CP_WEB_ENABLE,0);assert(app.cfg.web_enabled);
     du_set_text(du_get(&ui,CP_WEB_URL),"file:///Documents/Desktop.html");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);

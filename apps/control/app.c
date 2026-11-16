@@ -34,8 +34,8 @@ enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
 enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
 enum { C_REGISTERED=6290 };   /* fx-bc-ux1: three labels */
 enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR, C_KEY_HARDWARE };
-static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications"};
-static const char *const page_labels[CP_PAGES] = {N_("Display Properties"), N_("Mouse"), N_("Keyboard"), N_("Sounds and Audio"), N_("Date and Time"), N_("System"), N_("System"), N_("System"), N_("Network"), N_("Power"), N_("Display Properties"), N_("Display Properties"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Multimedia"), N_("User Accounts"), N_("User Accounts"), N_("Regional Settings"), N_("Internet Properties"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications")};
+static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications", "themes", "effects", "desktop-web", "printers"};
+static const char *const page_labels[CP_PAGES] = {N_("Display Properties"), N_("Mouse"), N_("Keyboard"), N_("System Sounds"), N_("Date and Time"), N_("System"), N_("System"), N_("System"), N_("Network"), N_("Power Management"), N_("Display Properties"), N_("Fonts"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Sounds and Audio Devices"), N_("User Accounts"), N_("User Accounts"), N_("Regional Settings"), N_("Internet Options"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications"), N_("Desktop Themes"), N_("Visual Effects"), N_("Desktop Web"), N_("Printers")};
 static int wallpaper_path(const char *path)
 {
     if (!path || path[0]!='/' || strstr(path,"/../") || strstr(path,"/./")) return 0;
@@ -141,6 +141,7 @@ static void list_style(struct du_widget *w, const char *title);
 #include "joystick.inc"
 #include "users.inc"
 #include "accounts.inc"   /* sec-user-04: User Accounts over the account service */
+#include "taxonomy.inc"
 static const char *class_icon(unsigned k);
 static const char *product(struct cp_app *a, const struct ciuki_device_record *d, char *resolved, size_t size);
 static void list_style(struct du_widget *w, const char *title);
@@ -215,7 +216,7 @@ static int uninstall_locked(const struct cp_app *a, const struct desk_uninstall_
  * caller's own desktop.cfg like the other pages; the desktop reloads it. */
 static int secure_pref_save(struct cp_app *a, const char *key, int value)
 {
-    if(a->page==CP_DISPLAY && a->display_session) {
+    if(cp_display_page(a->page) && a->display_session) {
         if(desk_secure_store(a->cfg.extra,sizeof(a->cfg.extra),key,value)) return -1;
         a->display_dirty=1; return 0;
     }
@@ -277,7 +278,7 @@ static void changed(struct cp_app *a)
         cfg_keyboard_sanitize(&now);
         now.keyboard=now.keyboard_default;
     }
-    else if (a->page==CP_DISPLAY) {
+    else if (cp_display_page(a->page)) {
         snprintf(now.wallpaper,sizeof(now.wallpaper),"%s",a->cfg.wallpaper);
         now.wallpaper_mode=a->cfg.wallpaper_mode; now.wallpaper_pattern=a->cfg.wallpaper_pattern; now.desktop_color=a->cfg.desktop_color;
     }
@@ -703,7 +704,7 @@ static void paint(struct du_ui *u, void *user)
     certificates_paint(a);
     dun_paint(a);
     np_paint(a);
-    if (a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SETTINGS) {
+    if (cp_display_page(a->page) && a->display_tab==CP_SCREEN_SETTINGS) {
         /* A monitor preview, like the Settings sheet in Windows 98. */
         int width=CP_MONITOR_W,height=CP_MONITOR_H;
         if(a->display.width && a->display.height) {
@@ -716,8 +717,8 @@ static void paint(struct du_ui *u, void *user)
         du_edge(c,(struct du_rect){x-2,y-2,width+4,height+4},DU_SUNKEN);
         put(c,center-16,y+height+8,32,8,DU_SHADOW);
         du_raised(c,(struct du_rect){center-32,y+height+16,64,6},0,0);
-    } else if (a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SAVER) saver_monitor(a,c);
-    else if (a->page == CP_DISPLAY && a->display_tab == CP_BACKGROUND) {
+    } else if (cp_display_page(a->page) && a->display_tab==CP_SCREEN_SAVER) saver_monitor(a,c);
+    else if (cp_display_page(a->page) && a->display_tab == CP_BACKGROUND) {
         if (!a->preview_valid) {
             /* An image wallpaper not decoded yet: paint the desktop colour now and
              * decode after this frame (timer), so the window never opens black
@@ -756,7 +757,7 @@ static void paint(struct du_ui *u, void *user)
         }
     } else if (a->page == CP_DATETIME) {
         dt_paint(a, c);
-    } else if (a->page == CP_DISPLAY && a->display_tab == CP_APPEARANCE) {
+    } else if (cp_display_page(a->page) && a->display_tab == CP_APPEARANCE) {
         const struct ap_item *v=&a->cfg.appearance.item[a->appearance_item];
         struct desk_paint target={c->pixels,c->width,c->height,c->clip.x,c->clip.y,c->clip.w,c->clip.h};
         desk_paint_hgradient(&target,316,72,206,40,v->colour,v->gradient);
@@ -895,7 +896,7 @@ static void sync(struct cp_app *a)
         struct du_widget *v=&u->widgets[i];
         if (v->value!=before[i].value || v->disabled!=before[i].disabled || v->def!=before[i].def || v->active!=before[i].active) du_invalidate_widget(u,v->id);
     }
-    if (a->page==CP_DISPLAY && !a->preview_valid) {
+    if (cp_display_page(a->page) && !a->preview_valid) {
         du_invalidate(u,(struct du_rect){24,44,208,188});
         for (int i=0;i<6;i++) { struct du_widget *v=du_get(u,C_COL0+i); if (v && !v->hidden) du_invalidate(u,(struct du_rect){v->box.x-1,v->box.y-1,v->box.w+2,v->box.h+2}); }
     }
@@ -1324,7 +1325,7 @@ static void web_build(struct cp_app *a)
 }
 static int web_event(struct cp_app *a,const struct du_event *e)
 {
-    if(a->page!=CP_DISPLAY || a->display_tab!=CP_WEB) return 0;
+    if(!cp_display_page(a->page) || a->display_tab!=CP_WEB) return 0;
     struct cfg_web_item *item=&a->cfg.web[a->web_selected]; int changed=0;
     if(e->id==CP_WEB_ENABLE && e->type==DU_EV_ACTIVATE) { a->cfg.web_enabled=!a->cfg.web_enabled;du_get(a->ui,CP_WEB_ENABLE)->value=a->cfg.web_enabled;changed=1; }
     else if(e->id==CP_WEB_LIST && e->type==DU_EV_SELECT && e->index>=0 && e->index<CFG_WEB_ITEMS) {
@@ -1572,12 +1573,12 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
     if (nf_event(a,e)) return;   /* fx-notify */
     int save = 0;
     if (e->type == DU_EV_KEY && e->key == DU_KEY_ESC) { cp_close(a); return; }
-    if (e->type==DU_EV_KEY && a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SAVER &&
+    if (e->type==DU_EV_KEY && cp_display_page(a->page) && a->display_tab==CP_SCREEN_SAVER &&
         du_focused(u)==CP_SAVER_WAIT && (e->key==DU_KEY_UP || e->key==DU_KEY_DOWN)) {
         struct du_event arrow={.type=DU_EV_ACTIVATE,.id=e->key==DU_KEY_UP ? CP_SAVER_UP : CP_SAVER_DOWN};
         event(u,&arrow,user); return;
     }
-    if (e->type == DU_EV_KEY && e->key == DU_KEY_ENTER && a->page == CP_DISPLAY) {
+    if (e->type == DU_EV_KEY && e->key == DU_KEY_ENTER && cp_display_page(a->page)) {
         struct du_event ok = {.type=DU_EV_ACTIVATE,.id=CP_OK}; event(u,&ok,user); return;
     }
     if ((e->id==CP_CANCEL || e->id==C_CLOSE) && e->type==DU_EV_ACTIVATE) { cp_close(a); return; }
@@ -1595,7 +1596,7 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         return;
     }
     if (e->type==DU_EV_TICK && e->id==CP_T_SAVER) {
-        if (a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SAVER)
+        if (cp_display_page(a->page) && a->display_tab==CP_SCREEN_SAVER)
             du_invalidate(u,(struct du_rect){208,54,144,108});
         return;
     }
@@ -1740,6 +1741,13 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         }
         break;
     case C_BACK: if (e->type == DU_EV_ACTIVATE) cp_open(a, CP_HOME); break;
+    case CP_PRINTERS_OPEN:
+        if(e->type==DU_EV_ACTIVATE && a->host.open_applet && a->host.open_applet(a->host.ctx,CP_PRINTERS_PAGE))
+            text(a,C_STATUS,_("Printers could not be opened."));
+        break;
+    case CP_INTERNET_PARENT:
+        if(e->type==DU_EV_ACTIVATE) cp_open(a,CP_INTERNET);
+        break;
     case CP_TAPI_OPEN:
         if (e->type==DU_EV_ACTIVATE && a->host.open_telephony)
             text(a,CP_TAPI_STATUS,a->host.open_telephony(a->host.ctx,a->page==CP_MODEMS) ? _("The settings window could not be opened.") : _("Opening..."));
@@ -1749,8 +1757,17 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         break;
     case CP_CATEGORY:
         if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < CP_CATEGORIES) {
-            a->category=e->index; build(a); du_focus(u,CP_CATEGORY);
+            a->category=e->index; a->search[0]=0; build(a); du_focus(u,CP_CATEGORY);
         }
+        break;
+    case CP_HOME_SEARCH:
+        if(e->type==DU_EV_CHANGE) {
+            snprintf(a->search,sizeof(a->search),"%s",du_get(u,CP_HOME_SEARCH)->text);
+            taxonomy_filter(a);
+        }
+        break;
+    case CP_HOME_TASK0: case CP_HOME_TASK1:
+        if(e->type==DU_EV_ACTIVATE) taxonomy_task(a,e->id-CP_HOME_TASK0);
         break;
     case C_APPLETS:
         if (e->type == DU_EV_OPEN && e->index >= 0 && (unsigned)e->index < du_get(u,C_APPLETS)->count) {
@@ -1776,14 +1793,14 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         }
         break;
     case CP_DISPLAY_TABS_ID:
-        if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < CP_DISPLAY_TABS && !a->mode_state) {
+        if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < 4 && a->page==CP_DISPLAY && !a->mode_state) {
             if(a->web_invalid) { text(a,C_STATUS,_("Correct the Web item before changing pages."));return; }
             if (a->display_tab != e->index) cp_preview_cancel(a);
             a->display_tab=e->index; build(a); du_focus(u,CP_DISPLAY_TABS_ID);
         }
         break;
     case CP_OK:
-        if (a->page==CP_DISPLAY && e->type == DU_EV_ACTIVATE) {
+        if (cp_display_page(a->page) && e->type == DU_EV_ACTIVATE) {
             a->display_accept=1;
             struct du_event apply={.type=DU_EV_ACTIVATE,.id=CP_APPLY};
             cp_display_event(a,&apply);
@@ -2200,7 +2217,7 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
     case C_QUICK_LAUNCH: if (e->type == DU_EV_CHANGE || e->type == DU_EV_ACTIVATE) { a->cfg.quick_launch = !a->cfg.quick_launch; save = 1; } break;
     default: break;
     }
-    if (save && a->page == CP_DISPLAY) {
+    if (save && cp_display_page(a->page)) {
         a->cfg.appearance.item[AP_DESKTOP].colour=a->cfg.desktop_color;
         a->display_dirty = 1;
         text(a,C_STATUS,_("Choose Apply to save, or Cancel to discard changes."));
@@ -2211,7 +2228,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *user)
 {
     event_dispatch(u,e,user);
     struct cp_app *a=user;
-    if(a->page==CP_DISPLAY && a->display_session && !a->display_write && !a->mode_state) {
+    if(cp_display_page(a->page) && a->display_session && !a->display_write && !a->mode_state) {
         static struct ciuki_settings projected;
         projected=a->display_original; display_copy(&projected,&a->cfg);
         a->display_dirty=a->display_sounds_dirty || memcmp(&projected,&a->display_original,sizeof(projected)) ||
@@ -2794,7 +2811,7 @@ static void flatten_page(struct cp_app *a)
 static int build_tab(const struct cp_app *a)
 {
     switch (a->page) {
-    case CP_DISPLAY: return a->display_tab;
+    case CP_DISPLAY: case CP_DESKTOP_THEMES: case CP_VISUAL_EFFECTS: case CP_DESKTOP_WEB: return a->display_tab;
     case CP_SYSTEM: return a->system_tab;
     case CP_TASKBAR: return a->taskbar_tab;
     case CP_REGIONAL: return (int)a->regional_tab;
@@ -2836,35 +2853,10 @@ static void build(struct cp_app *a)
     u->count = 0; u->focus = -1; u->menus=NULL;u->menu_count=0;
     struct du_widget *w;
     if (a->page == CP_HOME) {
-        for (int k=0;k<CP_CATEGORIES;k++) {
-            a->category_items[k]=(struct du_item){.text={D_("desktop", cp_categories[k].label)},   /* fx-l10n: settings_catalog.h is the desktop domain */
-                .icon16=du_icon_argb(du_icon_name(cp_categories[k].icon),16),.selected=k==a->category};
-        }
-        w=add(a,DU_TREE,CP_CATEGORY,8,8,182,CP_HEIGHT-36,"");
-        w->items=a->category_items; w->count=CP_CATEGORIES; w->active=(unsigned)a->category;
-        /* fx-l10nfit: the category pane is as wide as its longest name (42 px of icon and margins). */
-        int pane=du_list_text_width(w,0)+42;
-        pane=pane<182 ? 182 : pane>240 ? 240 : pane;
-        w->box.w=pane;
-        w->inactive_selection=1; w->anchors=DU_ANCHOR_GROW_Y;
-        unsigned count=0;
-        for (unsigned k=0;k<CP_APPLETS;k++) if (cp_applets[k].category==a->category) {
-            a->applet_pages[count]=cp_applets[k].page;
-            a->applet_items[count++]=(struct du_item){.text={D_("desktop", cp_applets[k].label)},
-                .icon16=du_icon_argb(du_icon_name(cp_applets[k].icon),16),
-                .icon32=du_icon_argb(du_icon_name(cp_applets[k].icon),32)};
-        }
-        /* fx-w98ui (design language, "Control Panel home"): the right pane opens with a header band naming the
-         * selected category, then the applets as large icons; the status bar counts them. */
-        add(a,DU_HEADER,C_HOME_TITLE,pane+16,8,CP_WIDTH-pane-24,24,D_("desktop", cp_categories[a->category].label))->anchors=DU_ANCHOR_GROW_X;
-        w=add(a,DU_LISTVIEW,C_APPLETS,pane+16,38,CP_WIDTH-pane-24,CP_HEIGHT-66,"");
-        w->items=a->applet_items; w->count=count; w->view=DU_ICONS;
-        w->wrap=1; /* Fit every applet caption in two complete lines on a uniform grid. */
-        w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
-        snprintf(a->status,sizeof(a->status),P_("%u object(s)","%u object(s)",count),count);
+        taxonomy_home(a);
     } else {
         a->tab_items[0].text[0] = _(page_labels[a->page]);
-        int tab_height=CP_HEIGHT-(a->page==CP_DISPLAY || a->page==CP_UNINSTALL ? 76 : 80);
+        int tab_height=CP_HEIGHT-(cp_display_page(a->page) || a->page==CP_UNINSTALL ? 76 : 80);
         if(a->page==CP_MULTIMEDIA)tab_height=CP_HEIGHT-72;
         w = add(a, DU_TABS, C_TABS, 8, 8, CP_WIDTH - 16, tab_height, "");
         w->items = a->tab_items; w->count = 1;
@@ -2879,7 +2871,7 @@ static void build(struct cp_app *a)
         w->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
         fit(add(a, DU_BUTTON, C_BACK, 12, CP_HEIGHT - 34, 110, 24, _("Control Panel")))->anchors = DU_ANCHOR_BOTTOM;
     }
-    if (a->page == CP_DISPLAY || a->preferences) {
+    if (cp_display_page(a->page) || a->preferences) {
         property_commands(a,CP_APPLY);
     } else if (a->page != CP_HOME) add(a, DU_BUTTON, C_CLOSE, CP_WIDTH - 88, CP_HEIGHT - 34, 80, 24, _("Close"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
     if (a->page == CP_HOME) add(a, DU_STATUS, C_STATUS, 0, CP_HEIGHT - 20, CP_WIDTH, 20, a->status)->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
@@ -2890,11 +2882,11 @@ static void build(struct cp_app *a)
     else if(a->np_active)np_build(a);
     else if (user_page(a)) {
         user_build(a);
-    } else if (a->page == CP_DISPLAY) {
-        const char *const tabs[]={_("Background"),_("Appearance"),_("Settings"),_("Screen Saver"),_("Effects"),_("Themes"),_("Web")};
-        for (int k=0;k<CP_DISPLAY_TABS;k++) a->display_tabs[k].text[0]=tabs[k];
+    } else if (cp_display_page(a->page)) {
+        const char *const tabs[]={_("Background"),_("Appearance"),_("Settings"),_("Screen Saver")};
+        for (int k=0;k<4;k++) a->display_tabs[k].text[0]=tabs[k];
         w=du_get(u,C_TABS); w->id=CP_DISPLAY_TABS_ID; w->items=a->display_tabs;
-        w->count=CP_DISPLAY_TABS; w->active=(unsigned)a->display_tab; w->disabled=a->mode_state!=0;
+        w->count=a->page==CP_DISPLAY ? 4 : 0; w->active=a->page==CP_DISPLAY ? (unsigned)a->display_tab : 0; w->disabled=a->mode_state!=0;
         if (a->display_tab==CP_BACKGROUND) {
             add(a,DU_LABEL,C_WALL_L,248,44,240,16,_("&Picture:"));
             wallpaper_remember(a);
@@ -3005,6 +2997,9 @@ static void build(struct cp_app *a)
             add(a,DU_BUTTON,CP_REFRESH,gap,344,refresh,24,_("Refresh"));
 
         }
+    } else if (a->page == CP_PRINTERS_PAGE) {
+        add(a,DU_LABEL,CP_HOME_DESCRIPTION,24,64,508,36,_("Manage printers, print jobs and the default printer."));
+        add(a,DU_BUTTON,CP_PRINTERS_OPEN,24,116,240,24,_("Open Printers"))->disabled=!a->host.open_applet;
     } else if (a->page == CP_INTERNET) {
         internet_build(a);
     } else if(a->page==CP_FONTS) {
@@ -3305,6 +3300,7 @@ static void build(struct cp_app *a)
     if (a->page == CP_SYSTEM && a->system_tab!=6) cp_display_refresh(a);
     cp_tick(a); sync(a); regional_sync(a); dt_sync(a); setup_sync(a); hp_wait_sync(a); user_options_sync(a); game_sync(a);
     flatten_page(a);
+    if(a->page!=CP_HOME) taxonomy_breadcrumb(a);
     /* Honor the current surface when returning from an applet after a resize. */
     int dx = u->canvas.width - CP_WIDTH, dy = u->canvas.height - CP_HEIGHT;
     for (unsigned k = 0; k < u->count; k++) {
@@ -3371,18 +3367,22 @@ void cp_open(struct cp_app *a, int page)
     a->machine_locked=a->host.self_admin && !a->host.self_admin(a->host.ctx);
     if (a->game_save) { game_note(a,_("Waiting for game properties to finish saving..."));return; }
     if (a->mode_state==CP_MODE_SAVE) { text(a,C_STATUS,_("Waiting for display settings to finish saving...")); return; }
-    if (a->display_session && page != CP_DISPLAY && page != CP_ADAPTER && page != CP_FONTS && !cp_display_leave(a)) {
+    if (a->display_session && page != a->page && page != CP_ADAPTER && page != CP_FONTS && !cp_display_leave(a)) {
         a->next_page=page; a->navigation_pending=1; return;
     }
     if (page == CP_ADAPTER) { page=CP_DISPLAY; a->display_tab=CP_SCREEN_SETTINGS; }
+    else if(page==CP_DESKTOP_THEMES) a->display_tab=CP_THEMES;
+    else if(page==CP_VISUAL_EFFECTS) a->display_tab=CP_EFFECTS;
+    else if(page==CP_DESKTOP_WEB) a->display_tab=CP_WEB;
+    else if(page==CP_DISPLAY && a->display_tab>CP_SCREEN_SAVER) a->display_tab=CP_BACKGROUND;
 
     /* Preview state cancels immediately; installed fonts remain owned until detach. */
-    if (a->page == CP_DISPLAY && page != CP_DISPLAY) cp_preview_cancel(a);
+    if (cp_display_page(a->page) && page != CP_DISPLAY) cp_preview_cancel(a);
     if (page==CP_DEVICES) a->system_tab=1;
     if (page==CP_DRIVERS) a->system_tab=3;
     if (page==CP_SYSTEM && a->system_tab!=2 && a->system_tab!=4 && a->system_tab!=5 && a->system_tab!=6) a->system_tab=0;
     aw_stop(a);
-    if (page==CP_DISPLAY && !a->display_session) {
+    if (cp_display_page(page) && !a->display_session) {
         a->web_invalid=0;
         load(a,&a->cfg); a->display_original=a->cfg; a->display_original_sounds=a->sounds; a->display_sounds_dirty=0; a->theme_previous_saved=0; a->display_session=1; a->display_original_mode=0;
         cp_display_refresh(a);
@@ -3451,7 +3451,7 @@ void cp_assets_ready(struct cp_app *a)
     a->preview_valid=0;
     a->wall_count=a->host.wallpapers ? (unsigned)a->host.wallpapers(a->host.ctx,a->wall_names,CP_WALLPAPERS) : 0;
     if (a->wall_count>CP_WALLPAPERS) a->wall_count=0;
-    if (a->page==CP_DISPLAY || a->page==CP_DEVICES || a->page==CP_DRIVERS || a->page==CP_SYSTEM) cp_open(a,a->page);
+    if (cp_display_page(a->page) || a->page==CP_DEVICES || a->page==CP_DRIVERS || a->page==CP_SYSTEM) cp_open(a,a->page);
 }
 int cp_attach(struct cp_app *a, struct du_ui *u, int page)
 {
@@ -3487,7 +3487,7 @@ static void settings_refresh(struct cp_app *a)
        a->ui->popup_count || a->ui->combo_open || a->quit || a->close_pending || a->navigation_pending ||
        a->display_write || a->mode_state || a->regional_saving || a->dt_saving || a->network_saving ||
        (a->preferences && a->preferences->writing) || preferences_dirty(a) ||
-       (a->page==CP_DISPLAY && (a->display_dirty || a->display_preview ||
+       (cp_display_page(a->page) && (a->display_dirty || a->display_preview ||
         (cp_display_selected_mode(a) && cp_display_selected_mode(a)!=a->display_original_mode))) ||
        (a->page==CP_REGIONAL && regional_dirty(a)) ||
        (a->page==CP_DATETIME && dt_dirty(a)) ||
@@ -3529,7 +3529,7 @@ static void settings_refresh(struct cp_app *a)
         a->regional_language=a->regional_language_saved=language>=0 ? language : ciuki_intl_language();
     }
     if(a->page==CP_DATETIME) { a->dt_clock_24h_saved=current.clock_24h; a->dt_clock_seconds_saved=current.clock_seconds; }
-    if(a->page==CP_DISPLAY) {
+    if(cp_display_page(a->page)) {
         a->display_original=current; a->preview_valid=0;
         a->display_original_sounds=a->sounds;
     }
@@ -3537,7 +3537,7 @@ static void settings_refresh(struct cp_app *a)
     if(current.appearance_set) desk_appearance_apply(&current.appearance);
     /* Task pages contain typed names/passwords and action selections. Only
      * settings sheets are reconstructed, retaining their current tab. */
-    if(a->preferences || a->page==CP_DISPLAY || a->page==CP_REGIONAL || a->page==CP_DATETIME || a->page==CP_INTERNET || a->page==CP_NETWORK) build(a);
+    if(a->preferences || cp_display_page(a->page) || a->page==CP_REGIONAL || a->page==CP_DATETIME || a->page==CP_INTERNET || a->page==CP_NETWORK) build(a);
     else a->ui->dirty=1;
 }
 

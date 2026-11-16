@@ -29,7 +29,7 @@ static inline const char *sh_start_folder(void) { return profile_machine_folder(
 static inline const char *sh_programs_folder(void) { return profile_machine_folder(36,SH_PROGRAMS_FOLDER); }
 static inline const char *sh_desktop_folder(void) { return profile_machine_folder(34,SH_DESKTOP_FOLDER); }
 static inline const char *sh_quick_folder(char *out,size_t cap)
-{ return profile_machine_child(44,"Microsoft/Internet Explorer/Quick Launch",SH_QUICK_FOLDER,out,cap); }
+{ return profile_machine_child(44,"Microsoft/Internet Explorer/Quick Launch",SH_QUICK_FOLDER,out,cap); } /* l10n-ignore: filesystem path, not UI text */
 static inline const char *sh_links_folder(char *out,size_t cap)
 { return profile_machine_child(42,"Links",SH_LINKS_FOLDER,out,cap); }
 #define SH_FOLDERS 32

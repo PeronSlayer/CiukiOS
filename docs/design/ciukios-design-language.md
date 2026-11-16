@@ -166,11 +166,14 @@ left to right), Help last. A message box centres its buttons.
 5. The command row: "Control Panel" (back to the folder) at the left; OK,
    Cancel, Apply (or Close for pages that apply at once) at the right.
 
-**Control Panel home:** a category tree on the left (as wide as its longest
-name, 182-240 px); on the right a header band with the category name
-(`DU_HEADER`), then the applets as large icons with two-line captions; the
-status bar counts the objects. A one-line description of the category under
-the band is the next step (wording owned by lane fx-cpfunc).
+**Control Panel home:** a category tree on the left, measured from its longest
+translated name; on the right a header band (`DU_HEADER`), Search field, two
+category task links and the applet list. Each 48 px tile has a Tango 32 px icon,
+an applet name and one line of descriptive text. The list scrolls vertically;
+names and descriptions must fit at the minimum window size in both languages.
+Search covers all categories and both languages. A breadcrumb above the
+command row identifies the category and applet; Back restores the browser.
+The taxonomy and source inventory are in `control-panel-taxonomy.md`.
 
 ## 10. Lists, trees and tables
 

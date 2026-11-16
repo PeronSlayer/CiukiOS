@@ -78,7 +78,7 @@ int main(int argc,char **argv)
     du_init(&u,pixels,CP_WIDTH,CP_HEIGHT); u.focused_window=1;
     CHECK(!cp_attach(&a,&u,CP_HOME));
     CHECK(a.sounds.volume==33 && !strcmp(a.sounds.file[SOUND_ERROR],"/Documents/Bark.wav"));
-    a.display_tab=CP_THEMES; cp_open(&a,CP_DISPLAY);
+    cp_open(&a,CP_DESKTOP_THEMES);
     struct du_widget *themes=du_get(&u,4100); CHECK(themes && themes->count>=3);
 
     /* 1. A theme with its sound scheme: both are saved. */
