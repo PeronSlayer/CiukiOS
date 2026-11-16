@@ -129,6 +129,63 @@ Read-only fields and action buttons have no invented stored key. Aliases
 
 ## Mapping and implementation decision
 
+### Category and title audit (fx-cpia3)
+
+Research checked the Microsoft [category assignments](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/legacy/cc144183(v=vs.85)),
+[canonical item/task names](https://learn.microsoft.com/en-us/windows/win32/shell/controlpanel-canonical-names)
+and [Control Panel UX](https://learn.microsoft.com/en-us/windows/win32/shell/user-experience-guidelines)
+against the constructors and event routes in `apps/control`. Categories remain
+areas of responsibility; a catalog entry may navigate to an existing spoke.
+The Resource Kit `wrkc05_8.htm` explicitly keeps Startup Disk under Add/Remove
+Programs; `wrkappa_2.htm` keeps installed keyboard layouts under Keyboard.
+Those boundaries and existing persistence owners stay intact.
+
+| Existing function / dialog family | Category route | Audit decision |
+| --- | --- | --- |
+| Display background, appearance, icon spacing/font, screen settings, Advanced, saver settings/password/power | Appearance and Personalization > Display | Keep four tabs and their dialogs; breadcrumb uses Display, window uses Display Properties |
+| Complete themes; effects and document/recycle icons; fonts and preview/install/delete | Appearance and Personalization > Desktop Themes; Visual Effects; Fonts | Three existing independent items |
+| Taskbar, Start menu customization/shortcut wizard; notification visibility/sounds/quiet time | Appearance and Personalization > Taskbar & Start Menu; Notifications | Retain both items and every subordinate dialog |
+| Mixer/event schemes; multimedia endpoint, recording, MIDI mapper/port wizard, SoundFonts, codecs/controllers | Hardware and Sound > System Sounds; Sounds and Audio Devices | Retain the existing service owners and subordinate dialogs |
+| Keyboard layouts, repeat/caret and hardware; Mouse buttons/motion/pointer schemes; game calibration/routing/per-game properties | Hardware and Sound > Keyboard; Mouse; Game controllers | Independent existing items; Keyboard uses upstream Tango preferences-desktop-keyboard-shortcuts for readable contrast |
+| Printer launcher; power schemes/alarms/meter/bay/buttons/hibernate; hardware detection/resource wizard | Hardware and Sound > Printers; Power Management; Add New Hardware | Keep existing items and launch routes |
+| Removable inventory and remembered AutoPlay choices | Hardware and Sound > Storage and removable devices | One function, one item; do not add an AutoPlay duplicate |
+| Browser/general/formatting, history/cache, zones/custom security/sites, connections/LAN/dial-up, content advisor/ratings/certificates, advanced | Network and Internet > Internet Options | Existing tabs and dialogs remain reachable; certificates and Content Advisor are subordinate Internet functions |
+| Web desktop items and geometry | Network and Internet > Desktop Web | Keep its Internet Options parent link |
+| Default browser and file associations/Open With | Programs > Default Programs | Add a catalog route to existing Internet Options > Programs; same handlers and state |
+| Network adapter/TCP-IP/IPX, bindings/providers/password and identity/access control; modems and dialing locations | Network and Internet > Network; Modems; Telephony | Retain existing items and all dialogs |
+| Account creation/rename/picture/type/permissions/enable/delete, own/other/network password forms | User Accounts and Security > User Accounts | Passwords is a merged own-password task (sec-user-04), not a separate applet; retain category task and launch alias |
+| Clock/calendar/time zone/SNTP; regional number/currency/time/date/UI language | Clock, Language and Region > Date and Time; Regional Settings | Retain both items |
+| Sticky/Filter/ToggleKeys, SoundSentry/ShowSounds, contrast/magnifier, MouseKeys, reset/feedback/SerialKeys and their dialogs | Accessibility > Accessibility Options | Keep existing tabs and dialog families |
+| Accessibility Wizard and ACW save/load | Accessibility > Accessibility Wizard | Add a catalog route to the existing wizard, sharing its settings transaction |
+| Install/remove/details/owned files; system components/media/details; Startup Disk confirmation/progress | Programs > Add/Remove Programs | Keep three existing tabs; no second Startup Disk/component implementation |
+| Version/registration, CPU/RAM, logs/serial/BOOT.CFG, hardware profiles/copy/rename/delete/properties, startup entries, Disk Management launcher | System and Maintenance > System | Keep tabs and existing launch link; hardware profiles are a subordinate System function |
+| Device tree/properties/resources/firmware, disable/enable/remove/update/reinstall/report, driver-pack install/remove/files | System and Maintenance > Device Manager | Expose existing devices entry directly |
+| Driver inventory/properties/configuration/resource leases and packs | System and Maintenance > Drivers | Expose existing drivers entry directly |
+| Performance, filesystem/cache, virtual memory, graphics status/settings | System and Maintenance > Performance | Add a catalog route to existing System > Performance |
+| Scheduled tasks and other maintenance applications | Outside apps/control | No constructors or dialogs in this applet; do not invent settings or duplicate the shell's System Tools menu |
+
+Search clears every category selection while retaining the previous browser
+category, including after visiting a result in another category. Clearing the
+query restores that category. Titles use property-sheet names where applicable
+(Display/Mouse/Keyboard/System Properties); catalog and breadcrumb names remain
+the short applet names. Descriptions are short sentences ending in a period in
+both languages. New navigation tokens append to the private settings catalog;
+existing launch values, system ABI and stored settings do not change.
+
+The mandatory Background amendment keeps wallpaper and pattern separate, as
+Microsoft's [SystemParametersInfo desktop parameters](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow)
+do (`SPI_SETDESKPATTERN` versus `SPI_SETDESKWALLPAPER`). Only the Pattern
+combo selects patterns, enabled for no wallpaper or Center placement. The old
+eight `pattern:N` rows wrote a wallpaper spec accepted by the parser and pure
+renderer but rejected by the desktop worker's non-file allowlist (`EINVAL`).
+Normalize these saved values after parsing the whole file, including saved
+desktop themes, to `wallpaper=none` and an appended named pattern. Preserve
+the eight old masks and shaded colours; the six existing pattern indices and
+names retain their values. This is a compatible normalization using the same
+two stored keys. Use one bounded wallpaper index-to-spec helper for selection
+and synchronization; ignore out-of-range events. Browse-added files, refreshed
+inventories and the full file list use that same mapping.
+
 ### Home visual review (fx-cpia2, 2026-11-16)
 
 The [Microsoft Control Panel UX reference](https://learn.microsoft.com/en-us/windows/win32/shell/user-experience-guidelines)

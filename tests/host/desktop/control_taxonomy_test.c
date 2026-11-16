@@ -29,6 +29,11 @@ static void query(const char *text)
 {
     du_set_text(du_get(&ui,CP_HOME_SEARCH),text);post(DU_EV_CHANGE,CP_HOME_SEARCH,0);
     assert(!strcmp(app.search,text));
+    const struct du_widget *tree=du_get(&ui,CP_CATEGORY);
+    assert(tree && tree->selection_external);
+    assert(tree->active==(text[0] ? tree->count : (unsigned)app.category));
+    for(unsigned k=0;k<tree->count;k++)
+        assert(!!tree->items[k].selected==(!text[0] && (int)k==app.category));
 }
 static int result(int page)
 {
@@ -63,6 +68,20 @@ int main(void)
         }
     }
     for(unsigned k=0;k<CP_APPLETS;k++)assert(seen[cp_applets[k].page]==1);
+    cp_open(&app,CP_PERFORMANCE);assert(app.page==CP_SYSTEM && app.system_tab==4);
+    assert(!strcmp(cp_window_title(&app),"Performance") && strstr(app.breadcrumb,"System and Maintenance > Performance"));
+    cp_open(&app,CP_HOME);cp_open(&app,CP_SYSTEM);assert(app.system_tab==0);
+    struct du_widget *system_tabs=NULL;
+    for(unsigned k=0;k<ui.count;k++) if(ui.widgets[k].kind==DU_TABS) system_tabs=&ui.widgets[k];
+    assert(system_tabs && system_tabs->count==7);
+    post(DU_EV_SELECT,system_tabs->id,6);assert(app.system_tab==6 && du_get(&ui,CP_STARTUP_LIST));
+    cp_open(&app,CP_DEFAULT_PROGRAMS);assert(app.page==CP_INTERNET && app.internet_tab==4);
+    assert(!strcmp(cp_window_title(&app),"Default Programs") && strstr(app.breadcrumb,"Programs > Default Programs"));
+    cp_open(&app,CP_ACCESS_WIZARD);assert(app.page==CP_ACCESS && app.ac_view!=0);
+    assert(!strcmp(cp_window_title(&app),"Accessibility Wizard") && strstr(app.breadcrumb,"Accessibility > Accessibility Wizard"));
+    cp_open(&app,CP_KEYBOARD);assert(!strcmp(cp_window_title(&app),"Keyboard Properties"));
+    cp_open(&app,CP_MOUSE);assert(!strcmp(cp_window_title(&app),"Mouse Properties"));
+    cp_open(&app,CP_HOME);post(DU_EV_SELECT,CP_CATEGORY,CP_CAT_SYSTEM);
     /* Filtering keeps the edit instance, cursor and its production Undo state. */
     query("repeat");struct du_widget *search=du_get(&ui,CP_HOME_SEARCH);du_focus(&ui,CP_HOME_SEARCH);
     search->cursor=search->anchor=2;at_tap(&ui,0x1e /* A */);
@@ -80,9 +99,16 @@ int main(void)
     assert(du_get(&ui,CP_BREADCRUMB) && strstr(app.breadcrumb,"Internet Options"));
     post(DU_EV_ACTIVATE,CP_WEB_ENABLE,0);assert(app.display_dirty && !writes);
     cp_open(&app,CP_HOME);assert(!writes && !app.cfg.web_enabled && !strcmp(app.search,"web content"));
+    assert(app.category==CP_CAT_SYSTEM);
     query("no-setting-has-this-name");assert(!applet_list()->count);
     query("");
+    assert(app.category==CP_CAT_SYSTEM && result(CP_DEVICES)>=0 && result(CP_DRIVERS)>=0 && result(CP_PERFORMANCE)>=0);
+    query("Virtual Memory");assert(result(CP_PERFORMANCE)>=0 && result(CP_ADDHW)<0);
+    query("Make NetSurf the default");assert(result(CP_DEFAULT_PROGRAMS)>=0 && result(CP_INTERNET)<0);
+    query("");
     cp_open(&app,CP_DISPLAY);struct du_widget *tabs=du_get(&ui,CP_DISPLAY_TABS_ID);assert(tabs && tabs->count==4);
+    assert(!strcmp(cp_window_title(&app),"Display Properties"));
+    assert(strstr(app.breadcrumb," > Display") && !strstr(app.breadcrumb,"Properties"));
     post(DU_EV_SELECT,CP_DISPLAY_TABS_ID,CP_WEB);assert(app.display_tab==CP_BACKGROUND);
     cp_open(&app,CP_VISUAL_EFFECTS);assert(app.display_tab==CP_EFFECTS && app.display_session);
     assert(!du_get(&ui,CP_DISPLAY_TABS_ID)->count);

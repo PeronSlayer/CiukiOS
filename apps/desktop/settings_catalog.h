@@ -11,7 +11,8 @@
 enum { CP_HOME = -1, CP_DISPLAY, CP_MOUSE, CP_KEYBOARD, CP_SOUNDS, CP_DATETIME, CP_SYSTEM,
        CP_DEVICES, CP_DRIVERS, CP_NETWORK, CP_POWER, CP_ADAPTER, CP_FONTS, CP_AUTOPLAY, CP_UNINSTALL,
        CP_JOYSTICK, CP_MULTIMEDIA, CP_USERS, CP_PASSWORDS, CP_REGIONAL, CP_INTERNET, CP_ADDHW, CP_ACCESS, CP_TASKBAR,
-       CP_MODEMS, CP_TELEPHONY, CP_NOTIFICATIONS /* fx-notify */, CP_DESKTOP_THEMES, CP_VISUAL_EFFECTS, CP_DESKTOP_WEB, CP_PRINTERS_PAGE, CP_PAGES };   /* fx-tapi: Win32 Modems/Telephony sheets */
+       CP_MODEMS, CP_TELEPHONY, CP_NOTIFICATIONS /* fx-notify */, CP_DESKTOP_THEMES, CP_VISUAL_EFFECTS, CP_DESKTOP_WEB, CP_PRINTERS_PAGE,
+       CP_PERFORMANCE, CP_DEFAULT_PROGRAMS, CP_ACCESS_WIZARD, CP_PAGES };   /* appended navigation routes to existing pages */
 enum { CP_CAT_APPEARANCE, CP_CAT_HARDWARE, CP_CAT_CONNECTIONS, CP_CAT_ACCOUNTS,
        CP_CAT_TIME, CP_CAT_ACCESS, CP_CAT_PROGRAMS, CP_CAT_SYSTEM, CP_CATEGORIES };
 /* Private source aliases; category selection is never persisted. */
@@ -44,10 +45,11 @@ static const struct cp_applet cp_applets[] = {
     {CP_PRINTERS_PAGE, CP_CAT_HARDWARE, "printers", "Printers", "printer"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_SOUNDS, CP_CAT_SOUND, "sounds", "System Sounds", "audio-card"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_MULTIMEDIA, CP_CAT_SOUND, "multimedia", "Sounds and Audio Devices", "preferences-desktop-multimedia"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
-    {CP_KEYBOARD, CP_CAT_INPUT, "keyboard", "Keyboard", "input-keyboard"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
+    {CP_KEYBOARD, CP_CAT_INPUT, "keyboard", "Keyboard", "preferences-desktop-keyboard-shortcuts"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_MOUSE, CP_CAT_INPUT, "mouse", "Mouse", "input-mouse"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_JOYSTICK, CP_CAT_INPUT, "joystick", "Game controllers", "input-gaming"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_ACCESS, CP_CAT_ACCESS, "access", "Accessibility Options", "preferences-desktop-accessibility"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {CP_ACCESS_WIZARD, CP_CAT_ACCESS, "accwiz", "Accessibility Wizard", "preferences-desktop"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_DATETIME, CP_CAT_TIME, "datetime", "Date and Time", "office-calendar"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_REGIONAL, CP_CAT_TIME, "regional", "Regional Settings", "preferences-desktop-locale"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_INTERNET, CP_CAT_CONNECTIONS, "internet", "Internet Options", "internet-web-browser"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
@@ -61,12 +63,16 @@ static const struct cp_applet cp_applets[] = {
     {CP_AUTOPLAY, CP_CAT_DEVICES, "storage", "Storage and removable devices", "drive-removable-media"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_ADDHW, CP_CAT_DEVICES, "addhw", "Add New Hardware", "preferences-desktop-peripherals"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_UNINSTALL, CP_CAT_PROGRAMS, "programs", "Add/Remove Programs", "system-installer"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {CP_DEFAULT_PROGRAMS, CP_CAT_PROGRAMS, "default-programs", "Default Programs", "application-x-executable"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     /* sec-user-04: Users and Passwords merged into User Accounts (contract
      * 7.1); "passwords" stays a launch alias (app.c page_names). */
     {CP_USERS, CP_CAT_ACCOUNTS, "users", "User Accounts", "system-users"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     /* fx-notify section 7: show, sounds, do not disturb, hidden applications. */
     {CP_NOTIFICATIONS, CP_CAT_APPEARANCE, "notifications", "Notifications", "dialog-information"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
-    {CP_SYSTEM, CP_CAT_SYSTEM, "system", "System", "ciuki"} /* l10n-ignore: shared data; translated through l10n_shared.inc */
+    {CP_SYSTEM, CP_CAT_SYSTEM, "system", "System", "ciuki"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
+    {CP_DEVICES, CP_CAT_SYSTEM, "devices", "Device Manager", "applications-system"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
+    {CP_DRIVERS, CP_CAT_SYSTEM, "drivers", "Drivers", "package-x-generic"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
+    {CP_PERFORMANCE, CP_CAT_SYSTEM, "performance", "Performance", "utilities-system-monitor"} /* l10n-ignore: shared data; translated through l10n_shared.inc */
 };
 #define CP_APPLETS (sizeof(cp_applets) / sizeof(cp_applets[0]))
 #endif

@@ -714,6 +714,18 @@
     "status": "retained"
   },
   {
+    "icon": "preferences-desktop",
+    "label": "Accessibility Wizard",
+    "object": "applet:accwiz",
+    "previous": "preferences-desktop",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "preferences-desktop-peripherals",
     "label": "Add New Hardware",
     "object": "applet:addhw",
@@ -738,6 +750,18 @@
     "status": "retained"
   },
   {
+    "icon": "application-x-executable",
+    "label": "Default Programs",
+    "object": "applet:default-programs",
+    "previous": "application-x-executable",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "user-desktop",
     "label": "Desktop Web",
     "object": "applet:desktop-web",
@@ -750,10 +774,34 @@
     "status": "retained"
   },
   {
+    "icon": "applications-system",
+    "label": "Device Manager",
+    "object": "applet:devices",
+    "previous": "applications-system",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "preferences-desktop-wallpaper",
     "label": "Display",
     "object": "applet:display",
     "previous": "preferences-desktop-wallpaper",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "package-x-generic",
+    "label": "Drivers",
+    "object": "applet:drivers",
+    "previous": "package-x-generic",
     "previous_derived_sizes": [
       48
     ],
@@ -810,10 +858,10 @@
     "status": "retained"
   },
   {
-    "icon": "input-keyboard",
+    "icon": "preferences-desktop-keyboard-shortcuts",
     "label": "Keyboard",
     "object": "applet:keyboard",
-    "previous": "input-keyboard",
+    "previous": "preferences-desktop-keyboard-shortcuts",
     "previous_derived_sizes": [
       48
     ],
@@ -874,6 +922,18 @@
     "label": "Notifications",
     "object": "applet:notifications",
     "previous": "dialog-information",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "utilities-system-monitor",
+    "label": "Performance",
+    "object": "applet:performance",
+    "previous": "utilities-system-monitor",
     "previous_derived_sizes": [
       48
     ],
@@ -1606,9 +1666,31 @@
     "status": "retained"
   },
   {
+    "icon": "application-x-executable",
+    "object": "apps/desktop/settings_catalog.h:application-x-executable",
+    "previous": "application-x-executable",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "applications-graphics",
     "object": "apps/desktop/settings_catalog.h:applications-graphics",
     "previous": "applications-graphics",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "applications-system",
+    "object": "apps/desktop/settings_catalog.h:applications-system",
+    "previous": "applications-system",
     "previous_derived_sizes": [
       48
     ],
@@ -1662,17 +1744,6 @@
     "icon": "input-gaming",
     "object": "apps/desktop/settings_catalog.h:input-gaming",
     "previous": "input-gaming",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/settings_catalog.h",
-    "status": "retained"
-  },
-  {
-    "icon": "input-keyboard",
-    "object": "apps/desktop/settings_catalog.h:input-keyboard",
-    "previous": "input-keyboard",
     "previous_derived_sizes": [
       48
     ],
@@ -1736,6 +1807,28 @@
     "status": "retained"
   },
   {
+    "icon": "package-x-generic",
+    "object": "apps/desktop/settings_catalog.h:package-x-generic",
+    "previous": "package-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "preferences-desktop",
+    "object": "apps/desktop/settings_catalog.h:preferences-desktop",
+    "previous": "preferences-desktop",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "preferences-desktop-accessibility",
     "object": "apps/desktop/settings_catalog.h:preferences-desktop-accessibility",
     "previous": "preferences-desktop-accessibility",
@@ -1750,6 +1843,17 @@
     "icon": "preferences-desktop-font",
     "object": "apps/desktop/settings_catalog.h:preferences-desktop-font",
     "previous": "preferences-desktop-font",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "preferences-desktop-keyboard-shortcuts",
+    "object": "apps/desktop/settings_catalog.h:preferences-desktop-keyboard-shortcuts",
+    "previous": "preferences-desktop-keyboard-shortcuts",
     "previous_derived_sizes": [
       48
     ],
@@ -1871,6 +1975,17 @@
     "icon": "user-desktop",
     "object": "apps/desktop/settings_catalog.h:user-desktop",
     "previous": "user-desktop",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "utilities-system-monitor",
+    "object": "apps/desktop/settings_catalog.h:utilities-system-monitor",
+    "previous": "utilities-system-monitor",
     "previous_derived_sizes": [
       48
     ],

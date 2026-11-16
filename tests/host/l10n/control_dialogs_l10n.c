@@ -17,6 +17,9 @@ static int fixture_display(void *ctx,struct ciuki_display_info *info)
 {(void)ctx;display_fixture(info);return 0;}
 static void capture(const char *folder,const char *name)
 {
+#if defined(CIUKI_CPUI) && !defined(CIUKI_CPUI_BASELINE_BUILD)
+    cpui_title=cp_window_title(&fixture);
+#endif
     assert(ui.dialog.kind);
     la_prepare();
     ui.dirty=1;du_render(&ui);la_save(folder,name,pixels,CP_WIDTH,CP_HEIGHT);
@@ -38,6 +41,9 @@ static int review_power(void *ctx,struct ciuki_power_status *p)
 }
 static void capture_page(const char *folder,const char *name)
 {
+#ifndef CIUKI_CPUI_BASELINE_BUILD
+    cpui_title=cp_window_title(&fixture);
+#endif
     if(fixture.page==CP_JOYSTICK && fixture.game_open) {
         const int ids[]={G_JOY,G_COM1,G_COM2,G_COM3,G_COM4,G_LPT,G_PORT};
         for(unsigned k=0;k<sizeof(ids)/sizeof(ids[0]);k++) {

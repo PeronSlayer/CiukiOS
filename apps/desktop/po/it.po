@@ -1179,6 +1179,18 @@ msgstr "Opzioni Internet"
 msgid "Power Management"
 msgstr "Risparmio energia"
 
+#: apps/desktop/l10n_shared.inc
+msgid "Drivers"
+msgstr "Driver"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Performance"
+msgstr "Prestazioni"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Default Programs"
+msgstr "Programmi predefiniti"
+
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Graphics Demo"
 msgstr "Demo grafica"
@@ -1945,6 +1957,38 @@ msgstr "Cerchi"
 #: apps/desktop/settings.c
 msgid "Tiles"
 msgstr "Piastrelle"
+
+#: apps/desktop/settings.c
+msgid "Dots"
+msgstr "Punti"
+
+#: apps/desktop/settings.c
+msgid "Sparse dots"
+msgstr "Punti radi"
+
+#: apps/desktop/settings.c
+msgid "Fine checkerboard"
+msgstr "Scacchi piccoli"
+
+#: apps/desktop/settings.c
+msgid "Diagonal \\"
+msgstr "Diagonale \\"
+
+#: apps/desktop/settings.c
+msgid "Diagonal /"
+msgstr "Diagonale /"
+
+#: apps/desktop/settings.c
+msgid "Horizontal lines"
+msgstr "Linee orizzontali"
+
+#: apps/desktop/settings.c
+msgid "Vertical lines"
+msgstr "Linee verticali"
+
+#: apps/desktop/settings.c
+msgid "Lattice"
+msgstr "Reticolo"
 
 #: apps/desktop/settings.c
 msgid "Platinum"

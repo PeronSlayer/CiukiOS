@@ -8,6 +8,7 @@
 #include "../../../apps/libdeskui/internal.h"
 #include "../../../apps/desktop/settings.h"
 static const char *cpui_frame;
+static const char *cpui_title;
 void ciuki_layout_audit(const struct du_widget *, unsigned, struct du_rect);
 void ciuki_text_audit(const char *kind, const char *text, size_t chars,
     int x, int y, int need, int h, int cx, int cy, int have, int ch)
@@ -88,7 +89,7 @@ static const uint32_t *cpui_screen(const uint32_t *client, int *width, int *heig
     int x=(1024-w-2*b)/2,y=(768-h-t-b)/2;
     /* Match the owner's browser position for its real client geometry. */
     if (w==738 && h==540) { x=216; y=72; }
-    struct desk_frame_style style={.title=ciuki_dgettext(w==660 ? "printers" : "control",w==660 ? "Printers" : "Control Panel"),.active=1,
+    struct desk_frame_style style={.title=cpui_title ? cpui_title : ciuki_dgettext(w==660 ? "printers" : "control",w==660 ? "Printers" : "Control Panel"),.active=1,
         .buttons=DESK_TB_CLOSE|DESK_TB_MINIMIZE|DESK_TB_COLLAPSE};
     desk_paint_frame(&paint,x,y,w+2*b,h+t+b,&style);
     for (int row=0;row<h;row++)

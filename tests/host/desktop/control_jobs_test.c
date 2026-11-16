@@ -210,7 +210,7 @@ static uint64_t epoch(void *ctx) { (void)ctx; return 1791711660+virtual_ns/10000
 static void init_panel(struct cp_main *m,int page)
 {
     memset(m,0,sizeof(*m)); assert(!completion_start(m));
-    m->assets_ready=1; m->title_page=-99;
+    m->assets_ready=1; m->window_title=NULL;
     du_init(&m->ui,pixels,CP_WIDTH,CP_HEIGHT);
     m->window.ui=&m->ui; m->window.configured=1; m->window.channel=-1;
     m->saved_w=CP_WIDTH; m->saved_h=CP_HEIGHT;
