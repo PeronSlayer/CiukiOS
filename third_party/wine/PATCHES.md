@@ -1,5 +1,17 @@
 # P5 patches
 
+## fx-dlgdir classic destination browsing
+
+`patches/0039-comdlg32-destination-browse.patch` applies after 0023 to
+Wine 10.0 `dlls/comdlg32/filedlg31.c`. It formats drive labels and chooses
+drive icons using complete volume roots, retaining `[-x-]` for the public
+combo API. It initializes the folder tree from an explicit initial directory
+or the path in the edit buffer, using existing ancestors for an uncreated
+destination, and delivers OFN_NOVALIDATE input unchanged to FILEOK hooks.
+This is authored CiukiOS code under LGPL-2.1-or-later; no upstream source or
+additional C inclusion is imported. Research, limits and host evidence are
+recorded in `docs/validation/fx-dlgdir.md` and the implementer's report.
+
 ## fx-winhelp viewer port
 
 `scripts/win32/wine_help.py` applies the existing upper patches and patches

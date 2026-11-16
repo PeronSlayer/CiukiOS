@@ -7,6 +7,7 @@ host renders of the classic look, not Windows captures.
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -104,6 +105,24 @@ class DialogTests(unittest.TestCase):
             vectors.append('static const unsigned vk_'+key+'[]={'+','.join(map(str, session['virtual_keys'][key]))+'};')
         (OUT/'session.h').write_text('\n'.join(vectors)+'\n')
         user32.icon_header(OUT)
+        # Deterministic conversions of the approved Tango family for the
+        # authored directory-dialog application's WM_DRAWITEM handler.
+        spec = importlib.util.spec_from_file_location('dlgdir_icons', ROOT/'apps/desktop/convert_icons.py')
+        converter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(converter)
+        icons = []
+        for key, name in (('folder', 'places-folder'), ('disk', 'devices-drive-harddisk'),
+                          ('cd', 'devices-media-optical')):
+            w, h, pixels = converter.png_rgba((ROOT/f'assets/icons/sources/{name}.png').read_bytes())
+            bitmap = bytearray()
+            for y in reversed(range(16)):
+                for x in range(16):
+                    at = ((y*h//16)*w + x*w//16)*4
+                    r, g, b, alpha = pixels[at:at+4]
+                    bitmap.extend((b, g, r, alpha))
+            raw = struct.pack('<IiiHHIIiiII', 40, 16, 32, 1, 32, 0, 1024, 0, 0, 0, 0) + bitmap + bytes(64)
+            icons.append(f'static const unsigned char dlgdir_{key}_bits[] = {{'+','.join(map(str, raw))+'};')
+        (OUT/'dlgdir-icons.h').write_text('\n'.join(icons)+'\n')
         # fx-exeicons: icon files the USER extraction checks copy to C: (upper.inc).
         sys.path.insert(0, str(ROOT/'tests/host/desktop'))
         import icon_fixtures as fx
@@ -306,6 +325,20 @@ class DialogTests(unittest.TestCase):
 
     def test_list_combo_and_scroll_bars(self):
         self.execute('lists')
+
+    def test_classic_directory_dialog_english_italian(self):
+        text = self.execute('dlgdir')
+        review = ROOT/'build/codex/fx-dlgdir-frames'
+        review.mkdir(parents=True, exist_ok=True)
+        manifest = {}
+        for name, width, height in re.findall(r'^FRAME (dlgdir-\S+) (\d+) (\d+)$', text, re.M):
+            raw = (OUT/'frames'/(name+'.bin')).read_bytes()
+            encoded = png(int(width), int(height), raw)
+            (review/(name+'.png')).write_bytes(encoded)
+            manifest[name] = hashlib.sha256(encoded).hexdigest()
+        self.assertEqual(set(manifest), {'dlgdir-en', 'dlgdir-it', 'dlgdir-drives-en', 'dlgdir-drives-it'})
+        (review/'manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
+        self.assertIn('PASS dlgdir navigation filtering selection clipping A/W', text)
 
     def test_programmatic_text_sends_no_user_edit_notifications(self):
         # fx-bc-w32q: Wine COMDLG32 ChooseFont recursed without bound.

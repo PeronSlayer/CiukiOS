@@ -482,7 +482,7 @@ static int dir_list(HWND dlg, char *spec, int list, int path, UINT type,
       if (!(attrib & 0x8000u) &&
           (int)SendMessageA(c, dir, attrib & ~0x4010u, (LPARAM)pattern) == -2)
         return 0;
-      if ((int)SendMessageA(c, dir, (attrib & 0x4010u) | 0x8000u,
+      if ((int)SendMessageA(c, dir, (attrib & 0x4016u) | 0x8000u,
                             (LPARAM) "*.*") == -2)
         return 0;
     } else if ((int)SendMessageA(c, dir, attrib, (LPARAM)pattern) == -2)
@@ -501,7 +501,7 @@ static int dir_list(HWND dlg, char *spec, int list, int path, UINT type,
  * as "name\\", "[-x-]" a drive and comes back as "x:", both returning TRUE;
  * a file name returns FALSE, with "." appended when it has no extension.
  * Wine 10.0 dlls/user32/dialog.c DIALOG_DlgDirSelect. */
-static BOOL dir_select(HWND dlg, char *out, int len, int id, BOOL combo) {
+static char *dir_selection(HWND dlg, int id, BOOL combo, BOOL *directory) {
   HWND c = GetDlgItem(dlg, id);
   if (!c)
     return 0;
@@ -515,14 +515,18 @@ static BOOL dir_select(HWND dlg, char *out, int len, int id, BOOL combo) {
   if (!b)
     return 0;
   w32_fill(b, 0, (DWORD)size + 3);
-  SendMessageA(c, combo ? 0x148u /* CB_GETLBTEXT */ : 0x189u /* LB_GETTEXT */, (WPARAM)item, (LPARAM)b);
-  BOOL directory = b[0] == '[';
+  if (SendMessageA(c, combo ? 0x148u /* CB_GETLBTEXT */ : 0x189u /* LB_GETTEXT */,
+                   (WPARAM)item, (LPARAM)b) < 0) {
+    u32_free(b);
+    return 0;
+  }
+  *directory = size >= 2 && b[0] == '[' && b[size - 1] == ']';
   char *p = b;
-  if (directory && b[1] == '-') {
+  if (*directory && size == 5 && b[1] == '-' && b[3] == '-') {
     b[3] = ':';
     b[4] = 0;
     p = b + 2;
-  } else if (directory) {
+  } else if (*directory) {
     UINT n = w32_strlen(b);
     if (n)
       b[n - 1] = '\\';
@@ -537,9 +541,21 @@ static BOOL dir_select(HWND dlg, char *out, int len, int id, BOOL combo) {
       b[n + 1] = 0;
     }
   }
-  if (out && len > 0)
-    u32_strcpy(out, (UINT)len, p);
-  u32_free(b);
+  if (p != b) {
+    UINT n = w32_strlen(p);
+    for (UINT i = 0; i <= n; i++)
+      b[i] = p[i];
+  }
+  return b;
+}
+static BOOL dir_select(HWND dlg, char *out, int len, int id, BOOL combo) {
+  BOOL directory = 0;
+  char *text = dir_selection(dlg, id, combo, &directory);
+  if (text) {
+    if (out && len > 0)
+      u32_strcpy(out, (UINT)len, text);
+    u32_free(text);
+  }
   return directory;
 }
 BOOL W32API DlgDirSelectExA(HWND dlg, char *out, int len, int id) {
@@ -551,11 +567,14 @@ BOOL W32API DlgDirSelectComboBoxExA(HWND dlg, char *out, int len, int id) {
   return dir_select(dlg, out, len, id, 1);
 }
 static BOOL dir_select_w(HWND dlg, WCHAR *out, int len, int id, BOOL combo) {
-  char a[264];
-  BOOL r = dir_select(dlg, a, sizeof(a), id, combo);
-  if (out && len > 0)
-    u32_to_wide(out, (UINT)len, a, -1);
-  return r;
+  BOOL directory = 0;
+  char *text = dir_selection(dlg, id, combo, &directory);
+  if (text) {
+    if (out && len > 0)
+      u32_to_wide(out, (UINT)len, text, -1);
+    u32_free(text);
+  }
+  return directory;
 }
 BOOL W32API DlgDirSelectExW(HWND dlg, WCHAR *out, int len, int id) {
   U32_GUARD;

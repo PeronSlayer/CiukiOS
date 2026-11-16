@@ -17,7 +17,7 @@ from tests.host.win32.wine import test_filedlg as fd
 
 OUT = wu.ROOT / 'build/host/win32/installer-ui'
 SOURCE = wu.ROOT / 'tests/win32/fixtures/ui_contract.c'
-CASES = ('common-controls', 'common-dialogs', 'rich-edit-wizard')
+CASES = ('common-controls', 'common-dialogs', 'rich-edit-wizard', 'folder-browse')
 IMPORTS = {
     'comctl32': ('InitCommonControlsEx', 'ImageList_Create', 'ImageList_SetImageCount',
                 'ImageList_GetImageCount', 'ImageList_Destroy', 'ImageList_ReplaceIcon',
@@ -26,7 +26,9 @@ IMPORTS = {
     'comdlg32': ('PrintDlgA', 'PrintDlgW', 'PageSetupDlgA', 'ChooseFontA', 'ChooseColorA',
                 'FindTextA', 'ReplaceTextA', 'CommDlgExtendedError'),
     'gdi32': ('DeleteDC',),
-    'user32': ('DefWindowProcA', 'CreateWindowExA', 'RegisterClassA', 'SendMessageA',
+    'shell32': ('SHBrowseForFolderA', 'SHBrowseForFolderW', 'SHGetPathFromIDListA'),
+    'ole32': ('CoInitialize', 'CoUninitialize', 'CoTaskMemFree'),
+    'user32': ('DefWindowProcA', 'CreateWindowExA', 'RegisterClassA', 'SendMessageA', 'SendMessageW', 'PostMessageW',
                'DestroyWindow', 'SetWindowTextA', 'GetWindowTextA', 'SetScrollInfo',
                'GetScrollInfo', 'SetParent', 'PostMessageA', 'IsWindowEnabled',
                'RegisterWindowMessageA', 'GetParent', 'SetWindowLongA', 'GetWindowLongA',

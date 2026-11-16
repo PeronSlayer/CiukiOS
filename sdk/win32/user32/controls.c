@@ -1680,6 +1680,10 @@ static int dir_fill(HWND h, UINT add, UINT attrib, const char *spec) {
         DWORD fa = w32_u32(data);
         char *name = (char *)data + 44, text[264];
         name[259] = 0;
+        /* FindFirstFile enumerates hidden/system entries too. The DDL
+         * flags apply to directories as well as ordinary files. */
+        if ((fa & 0x6u) & ~attrib)
+          continue;
         if (fa & 0x10u) {
           if (!(attrib & DDL_DIRECTORY) || !u32_stricmp(name, "."))
             continue;
@@ -1806,6 +1810,22 @@ static void list_select(HWND h, struct control *c, int index, UINT keys,
   list_show(h, c, index);
   changed(h);
 }
+/* USER owns the item clip. A parent's opaque fill (or an oversized icon)
+ * cannot paint adjacent rows, the combo button or a non-client scrollbar.
+ * Restore all DC state after the callback, including its own clip changes.
+ * Microsoft DRAWITEMSTRUCT; Wine listbox.c/combo.c set_control_clipping. */
+static void draw_owner_item(HWND target, UINT id, DRAWITEMSTRUCT *d) {
+  const struct u32_graphics *g = u32_graphics();
+  if (!g || !g->save_dc || !g->restore_dc || !g->intersect_clip_rect)
+    return;
+  int saved = g->save_dc(DC32(d->hDC));
+  if (!saved)
+    return;
+  if (g->intersect_clip_rect(DC32(d->hDC), d->rcItem.left, d->rcItem.top,
+                             d->rcItem.right, d->rcItem.bottom))
+    SendMessageA(target, WM_DRAWITEM, id, (LPARAM)d);
+  g->restore_dc(DC32(d->hDC), saved);
+}
 static void list_paint(HWND h, HDC dc) {
   struct u32_window *w = u32_window(h);
   struct control *c = control(h);
@@ -1832,13 +1852,13 @@ static void list_paint(HWND h, HDC dc) {
                           (UINT)i,
                           1,
                           (selected ? 1u : 0u) |
-                              (focus && i == c->caret ? 16u : 0u),
+                              (focus && i == c->caret ? 16u : 0u) |
+                              (enabled(h) ? 0u : 4u),
                           h,
                           dc,
                           row,
                           it->data};
-      SendMessageA(w->parent ? w->parent : w->owner, WM_DRAWITEM, w->id,
-                   (LPARAM)&d);
+      draw_owner_item(w->parent ? w->parent : w->owner, w->id, &d);
       if (!(c = control(h)) || !(w = u32_window(h)))
         return;
     } else {
@@ -2550,23 +2570,26 @@ static void combo_paint(HWND h, HDC dc) {
     BOOL focus = GetFocus() == h && !c->dropped;
     if (focus)
       u32_color_rect(dc, text, GetSysColor(COLOR_HIGHLIGHT));
-    if (c->selection >= 0 && (UINT)c->selection < c->count) {
-      if (w->style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) {
-        DRAWITEMSTRUCT d = {3,     w->id, (UINT)c->selection, 1,
-                            (focus ? 1u : 0u) | 0x1000u,
-                            h,     dc,    text,
-                            c->items[c->selection].data};
-        SendMessageA(w->parent, WM_DRAWITEM, w->id, (LPARAM)&d);
-      } else {
-        RECT t = text;
-        t.left += 2;
-        u32_label(dc, t, c->items[c->selection].text, c->font,
-                  focus ? GetSysColor(COLOR_HIGHLIGHTTEXT)
-                        : enabled(h) ? dc_text(dc) : GetSysColor(COLOR_GRAYTEXT),
-                  0x824u);
-      }
+    BOOL selected = c->selection >= 0 && (UINT)c->selection < c->count;
+    BOOL owner = !!(w->style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE));
+    if (owner) {
+      DRAWITEMSTRUCT d = {3, w->id, (UINT)c->selection, 1,
+                          (focus ? 1u | 16u : 0u) | 0x1000u |
+                              (enabled(h) ? 0u : 4u),
+                          h, dc, text,
+                          selected ? c->items[c->selection].data : 0};
+      draw_owner_item(w->parent ? w->parent : w->owner, w->id, &d);
+      if (!control(h))
+        return;
+    } else if (selected) {
+      RECT t = text;
+      t.left += 2;
+      u32_label(dc, t, c->items[c->selection].text, c->font,
+                focus ? GetSysColor(COLOR_HIGHLIGHTTEXT)
+                      : enabled(h) ? dc_text(dc) : GetSysColor(COLOR_GRAYTEXT),
+                0x824u);
     }
-    if (focus)
+    if (focus && !owner)
       DrawFocusRect(dc, &text);
   }
   if (combo_type(w) == CBS_SIMPLE) {

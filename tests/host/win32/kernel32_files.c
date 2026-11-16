@@ -680,6 +680,27 @@ int main(int argc, char **argv) {
   CHECK(path_request("C:\\System\\x", W32_F_DELETE) == 5 &&
         disk[0].writes == writes);
   CHECK(!path_request("D:\\Fixture dir", W32_F_CHDIR));
+  /* fx-dlgdir: the installer switches bare drive letters, not roots.
+   * Both directions must remember their own directory; FULLPATH on C:
+   * must not disturb the active D: directory. */
+  put_path(USER, "C:");
+  a = (struct ciuki_w32_file_args){.action = W32_F_FULLPATH, .path = USER,
+                                   .buffer = USER2, .bytes = 260};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error);
+  char remembered[260];
+  CHECK(!ua_read(client->memory, remembered, USER2, a.result) && !strcmp(remembered, "C:\\WINDOWS"));
+  a = (struct ciuki_w32_file_args){.action = W32_F_CWD, .buffer = USER2, .bytes = 260};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error);
+  CHECK(!ua_read(client->memory, remembered, USER2, a.result) && !strcmp(remembered, "D:\\Fixture dir"));
+  CHECK(!path_request("C:", W32_F_CHDIR));
+  a = (struct ciuki_w32_file_args){.action = W32_F_CWD, .buffer = USER2, .bytes = 260};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error);
+  CHECK(!ua_read(client->memory, remembered, USER2, a.result) && !strcmp(remembered, "C:\\WINDOWS"));
+  CHECK(!path_request("D:", W32_F_CHDIR));
+  a = (struct ciuki_w32_file_args){.action = W32_F_CWD, .buffer = USER2, .bytes = 260};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error);
+  CHECK(!ua_read(client->memory, remembered, USER2, a.result) && !strcmp(remembered, "D:\\Fixture dir"));
+  puts("PASS fx-dlgdir per-drive current directories: bare C:/D: switch and fullpath preserve independent paths");
   put_path(USER, "C:Long File.txt");
   a = (struct ciuki_w32_file_args){.action = W32_F_STAT,
                                    .path = USER,

@@ -506,6 +506,66 @@ static void paste_child(void) {
     } else code = 5;
     ExitProcess(code);
 }
+/* fx-dlgdir: a filesystem SHBrowseForFolder picker is a PIDL/tree-view
+ * path, independent of DlgDirList. Historical Win32 layout, private to this
+ * fixture; no dependency on generated modern shell SDK headers. */
+typedef int (CALLBACK *folder_callback)(HWND, UINT, LPARAM, LPARAM);
+typedef struct {
+    HWND owner;
+    const void *root;
+    void *display;
+    const void *title;
+    UINT flags;
+    folder_callback callback;
+    LPARAM data;
+    int image;
+} folder_info;
+void *WINAPI SHBrowseForFolderA(folder_info *);
+void *WINAPI SHBrowseForFolderW(folder_info *);
+BOOL WINAPI SHGetPathFromIDListA(const void *, char *);
+HRESULT WINAPI CoInitialize(void *);
+void WINAPI CoUninitialize(void);
+void WINAPI CoTaskMemFree(void *);
+_Static_assert(sizeof(folder_info) == 32, "Win98 BROWSEINFO");
+static unsigned folder_events;
+static int CALLBACK choose_folder(HWND h, UINT message, LPARAM param, LPARAM data) {
+    (void)param;
+    if (message == 1 /* BFFM_INITIALIZED */) {
+        folder_events++;
+        if (data != 2) {
+            if (data) SendMessageW(h, WM_USER + 103 /* SETSELECTIONW */, 1, (LPARAM)L"C:\\TEST\\DOCS");
+            else SendMessageA(h, WM_USER + 102 /* SETSELECTIONA */, 1, (LPARAM)"C:\\TEST\\DOCS");
+        }
+        PostMessageW(h, WM_COMMAND, data == 2 ? IDCANCEL : IDOK, 0);
+    }
+    return 0;
+}
+static void folders(void) {
+    unsigned before = errors;
+    part = "folder-browse";
+    HRESULT hr = CoInitialize(NULL);
+    CHECK(SUCCEEDED(hr));
+    for (unsigned i = 0; i < 3; i++) {
+        WCHAR display[MAX_PATH];
+        folder_info info = {owner, NULL, display, i == 1 ? (const void *)L"Choose Folder" :
+            (const void *)"Scelta cartella", 1 /* RETURNONLYFSDIRS */, choose_folder, i, 0};
+        unsigned events = folder_events;
+        void *pidl = i == 1 ? SHBrowseForFolderW(&info) : SHBrowseForFolderA(&info);
+        CHECK(folder_events == events + 1);
+        if (i == 2) CHECK(!pidl);
+        else {
+            char path[MAX_PATH];
+            CHECK(pidl != NULL);
+            if (pidl) {
+                CHECK(SHGetPathFromIDListA(pidl, path));
+                CHECK(equal(path, "C:\\TEST\\DOCS"));
+                CoTaskMemFree(pidl);
+            }
+        }
+    }
+    if (SUCCEEDED(hr)) CoUninitialize();
+    result(before);
+}
 void WINAPI entry(void) {
     const char *command = GetCommandLineA();
     for (const char *c = command; c && *c; c++)
@@ -522,7 +582,7 @@ void WINAPI entry(void) {
     owner = CreateWindowExA(0, klass.lpszClassName, "Ciuki installer contract",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE, 10, 10, 640, 480, NULL, NULL, klass.hInstance, NULL);
     CHECK(owner != NULL);
-    if (owner) { controls(); dialogs(); wizard(); DestroyWindow(owner); pump(NULL); }
+    if (owner) { controls(); dialogs(); wizard(); folders(); DestroyWindow(owner); pump(NULL); }
     CHECK(!icon || DestroyIcon(icon));
     emit("UIFIX done checks="); number(checks); emit(" errors="); number(errors); emit("\r\n");
     ExitProcess(errors ? 1 : 0);
