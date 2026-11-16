@@ -51,6 +51,19 @@ static void di_event(HWND h, UINT opcode, UINT type, UINT code, int x, int y,
   event(w, opcode, values, 10);
   u32_pump();
 }
+/* The same packet left in the channel for the next USER pump. */
+static void di_event_queued(HWND h, UINT opcode, UINT type, UINT code, int x,
+                            int y, DWORD stamp) {
+  struct u32_window *w = u32_window(h);
+  struct ciuki_input_event e = {.type = type,
+                                .code = code,
+                                .value = x,
+                                .value2 = y,
+                                .monotonic_ns = (uint64_t)stamp * 1000000};
+  UINT values[10] = {0};
+  w32_copy(values, &e, 40);
+  event(w, opcode, values, 10);
+}
 static unsigned enum_count, enum_size;
 static BOOL W32API count_object(const void *record, void *context) {
   (void)context;
@@ -610,6 +623,27 @@ static void stream(HWND h) {
   count = 8;
   CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_OK && count == 1 &&
         data[0].dwSequence > first);
+  /* fx-q3mesa: Quake III's IN_DIMouse reads one record per call. A request
+   * the buffer satisfies returns without a USER pump; the first request it
+   * cannot satisfy pumps, so later arrivals follow older records. */
+  count = DI_INFINITE;
+  CHECK(vt->GetDeviceData(mouse, 20, 0, &count, 0) == DI_OK);
+  di_event_queued(h, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, 1, 0, 1020);
+  di_event_queued(h, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, 2, 0, 1021);
+  unsigned queued = notifications;
+  count = 1;
+  CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_OK && count == 1 &&
+        data[0].dwOfs == 0 && data[0].dwData == 1 && notifications == queued + 2);
+  di_event_queued(h, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, 3, 0, 1022);
+  count = 1;
+  CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_OK && count == 1 &&
+        data[0].dwData == 2 && notifications == queued + 2);
+  count = 1;
+  CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_OK && count == 1 &&
+        data[0].dwData == 3 && notifications == queued + 3);
+  count = 1;
+  CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_OK && count == 0);
+  puts("PASS fx-q3mesa DirectInput buffered reads pump only when the buffer is short");
   CHECK(vt->Unacquire(mouse) == DI_OK && GetClipCursor(&actual) &&
         !memcmp(&actual, &ordinary, sizeof(actual)));
   CHECK(GetCapture() == h);

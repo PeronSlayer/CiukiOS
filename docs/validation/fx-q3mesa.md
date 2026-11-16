@@ -211,3 +211,170 @@ Otherwise the figures are software figures again.
   `[win32] activity` for the game thread (blocked_ms and longest
   `Render3D`), and `[3d] mesa close frames=` / `[3d] mesa cost` for
   frames/s over the lease.
+
+## 7. Continuation (second session, 2026-11-16 evening)
+
+The lead asked for the remaining avoidable costs in our glue. The single
+hardware session shows the WinMM mixer thread at 20.5 % of the CPU, the
+display worker at 10.6 % and the game thread at 45 % (16 % kernel). Its
+per-second `[win32] activity` lines for the mixer (task 160) give 40–60 ms/s
+user and 60–95 ms/s kernel time. Upstream Mesa and the pinned DRM verifier
+are unchanged.
+
+### 7.1 Mixer thread (WinMM worker, `sdk/win32/audio`)
+
+**Per-frame renderer cost.** `wa_render` ran once per output frame. For each
+frame it scanned all 64 source slots twice: one pass for the callback
+reserve, with two wide divisions per playing source, and one pass to mix. It
+also divided about a dozen times per frame: lerp, the advance quotient and
+remainder, two line-gain `/100` and six master-volume `/65535`, even at unit
+gain. `wa_consumed` replayed every consumed frame over all 64 slots, up to
+256 × 64 ledger stamps per pass. The changes:
+
+- Registered sources, their repeat bound and their line gains are taken once
+  per call. None of them can change inside a call: the worker holds the
+  guard and no callback runs there.
+- Unit line and master gains skip their identity arithmetic, which is exact:
+  `q·65535 + r·65535/65535 = m` and `v·100/100 = v`.
+- A zero lerp phase returns the sample. The advance quotient (at most a few)
+  uses subtraction.
+- `notify` returns at once without notifications.
+- `wa_consumed` scans back from the newest consumed frame per source. The
+  ledger index repeats every `WA_LEAD` frames, so `WA_LEAD` stamps cover
+  every entry the forward replay could have applied last.
+
+Output, event order, ledger stamps and cursors are bit-identical. The new
+`tests/host/win32/audio/mix_equivalence_test.c` runs the previous renderer
+(`mix_oracle.c`, commit afa52e1c9) as the oracle over 400 random scenarios
+(2.47 M frames). The scenarios cover formats, rates, frequencies up to
+100 kHz, loops, wave chains with loop flags, notifications, pan/volume,
+routes, gains and focus. It fails on a deliberately broken line gain and on a
+broken consumed scan.
+
+Measured cost of a Quake III-like stream: SNDDMA's 64-KiB, 22 050-Hz 16-bit
+stereo looping secondary buffer in the 44.1-kHz engine (`win_snd.c`).
+
+| Build | Before ns/output frame | After | Ratio |
+| --- | ---: | ---: | ---: |
+| host x86-64 -O2 | 67.3 | 12.9 | 5.2× |
+| host i686 -O2 `-march=pentiumpro -mno-sse -mno-mmx` | 68.7 | 13.8 | 5.0× |
+
+At 44 100 frames/s that is the measured 40–60 ms/s of mixer user time on the
+T23 (about 12–15× the host cost), which should fall to about 8–12 ms/s.
+
+**System calls per worker pass** (about 190 passes/s for a 44.1-kHz stream:
+`WA_LEAD` 512, refill wait `(lead − 256)/rate`):
+
+| Call | Before | After |
+| --- | ---: | ---: |
+| `ResetEvent(changed)` | every pass | only after a `SetEvent` under the guard (`change_signalled`) |
+| `AUDIO_GET_STATUS` | 1 + 1 per pump (`wa_pump` re-polled) | 1 (`wa_pump_polled`) |
+| `write` | 1 | 1 |
+| `WaitForSingleObject` | 1 | 1 |
+| `/dev/mixer` line poll (10 Hz) | open + 3 DEVCTL + close (path lookup; the close takes the kernel audio service lock) | 3 DEVCTL on one kept descriptor, dropped and reopened on a refused read |
+
+That is about 5.5 → 3.2 calls per pass, or about 1 050 → 600 calls/s. The
+kernel part of each `write` (the mixer service kick in `audio_write_user`) is
+unchanged. It is the same quantum mixing the audio worker would otherwise do.
+
+### 7.2 Game thread kernel time
+
+**Heap segment churn (the largest find).** The chain:
+
+- Mesa in `opengl32.dll` allocates through Wine's `msvcrt.dll`.
+- Wine 10.0 `dlls/msvcrt/heap.c` `msvcrt_init_heap` (lines 830–837 of the
+  tree `scripts/win32/build-wine-dlls.sh` builds) creates its own heap with
+  `HeapCreate(0, 0, 0)` for `_MSVCR_VER <= 100`. Our `RtlCreateHeap` gives it a 4-KiB initial
+  commit, so its allocations live in growth segments of 64 KiB or more.
+- `free_locked` returned a growth segment to the system on the free that
+  emptied it.
+
+Mesa 7.11.2 TNL allocates per draw: `t_draw.c` `get_space`/`free_space`
+(lines 41–60). Quake III's `GL_UNSIGNED_BYTE` colour array needs
+`count·16` bytes of float space in `_tnl_import_array` (line 180). The Savage
+wire encoder also `malloc`s a staging copy of each command buffer (up to
+320 KiB, ~22 per frame).
+
+So a steady alloc/free that missed the free blocks did, on every call:
+
+- a `W32_VM_ALLOC` system call;
+- a zeroed segment header;
+- demand-zero faults on every touched page;
+- a `W32_VM_FREE` system call.
+
+A host replay of that pattern against the previous `heap.c` maps and unmaps
+1 000 segments for 1 000 16-KiB alloc/free pairs. This matches the
+~200–260 page faults/s and the `VirtualAlloc`/`VirtualFree` "longest" calls
+in the T23 records.
+
+The fix: a wholly free growth segment is kept up to `RETAINED_FREE` (1 MiB)
+per heap. The newest is kept, and the smallest other wholly free segments are
+returned beyond the budget. Large-block segments (at or above the NT
+VirtualAlloc threshold, `0x7f000`) are still returned at once. NT behaves the
+same way: a heap gives memory back only beyond its `DeCommitTotalFreeThreshold`
+(PE load configuration directory,
+https://learn.microsoft.com/windows/win32/debug/pe-format#load-configuration-layout),
+and large blocks are VirtualAlloc'ed and freed directly.
+
+`tests/host/win32/heap_retain_test.c` (ASan/UBSan) checks:
+
+- 1 000 × 16-KiB alloc/free pairs: 1 map, 0 unmaps;
+- 2 × 1 000 varying 4–320-KiB requests: the second pass makes 0 maps and
+  0 unmaps;
+- 600-KiB blocks: unmapped on every free;
+- 24 simultaneous 100-KiB segments: the kept total stays ≤ 1 MiB;
+- `RtlValidateHeap` passes, and destroy returns every mapping.
+
+**DirectInput buffered reads.** `GetDeviceData` ran a full USER pump (several
+system calls) on every call. Quake III's `IN_DIMouse`
+(https://github.com/id-Software/Quake-III-Arena/blob/master/code/win32/win_input.c) reads
+one record per call until the buffer is empty: 17 pumps for 16 records. A
+request the buffer already satisfies now returns the oldest records without
+a pump. Size queries and flushes (no output buffer), zero counts and requests
+the buffer cannot satisfy still pump first, so arrival order is kept.
+`GetDeviceState` is unchanged. The new case in `session_test.c` drives the
+production USER/v3 stack with packets left in the channel. It checks that the
+records come back in order and that only the short request pumps (counted by
+the device's notification event).
+
+### 7.3 Display worker
+
+Its per-frame cost is the PIO submission (14.7 ms/frame of `submit_us`) and
+the engine polls (`poll_us`, 4.7 ms/frame over the session). Both are in
+`savage2d.c`, which fx-savageddx owns and this lane must not touch. The
+remaining glue on the worker, per job, is:
+
+- the lease check: two `kmutex` sections;
+- `drm_reap`/`mesa_poll`;
+- `idle_trim`, the context scan and the caps snapshot;
+- the staging verifier output: a 186-KiB copy per frame, which Linux also
+  makes when it builds the BCI stream.
+
+Each of these is microseconds against milliseconds of PIO. Nothing was
+changed there without a measurement; `[3d] tasks`/`[3d] prof` from the next
+T23 run will show whether any of it is visible.
+
+**Finding for the savage2d.c owner (fx-savageddx); not changed here.** On
+SuperSavage without a command overflow buffer, the BCI queue holds 32
+entries, so the Mesa path (`savage2d_drm_queue` → `fifo_send_budget`) asks
+`fifo_space` for room every 32 words or fewer. Whenever the previous status
+read showed used entries (`fifo_busy`), `fifo_space` waits `POLL_US` = 5 µs
+**before** its first status read, and 5 µs between reads. The pinned Linux
+verifier's own wait, `savage_bci_wait_fifo_s4`
+(`third_party/linux-savage-drm/savage_bci.c` lines 103–114), reads
+`ALT_STATUS_WORD0` first and paces with `udelay(1)` only while the queue is
+still too full. At 46.5 k words per frame that is about 1 450 queue checks,
+or up to about 7 ms per frame of fixed delay, inside the measured 14.7 ms
+of PIO submission per frame. That holds even when the engine already
+drained. Reading first with Linux's 1-µs pacing would keep the same 32-entry
+bound and the same deadlines and slices.
+
+### 7.4 Records to compare on the next T23 run
+
+- `[win32] activity` for the mixer thread: user_ms should be about 10 ms/s,
+  down from 40–60. kernel_ms should be lower by the dropped status, reset and
+  line-poll calls.
+- `[3d] ops` for the game: `3.x` VirtualAlloc and `4.x` VirtualFree near 0 in
+  game. `[3d] calls … faults=` should be far below ~200/s.
+- `[3d] tasks`: the mixer's ticks, `[cpu] top=` and frames/s
+  (`[3d] mesa close frames=` over the lease).

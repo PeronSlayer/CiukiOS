@@ -1186,7 +1186,14 @@ static HRESULT W32API get_data(IDirectInputDevice *p, DWORD size, void *out,
       flags & ~DIGDD_PEEK)
     return DIERR_INVALIDPARAM;
   d->refs++;
-  CiukiUserInputPump();
+  /* fx-q3mesa: a request the buffer already satisfies returns the oldest
+   * records without a USER pump (several system calls). Quake III drains
+   * the mouse one record per call (win_input.c IN_DIMouse), so a frame with
+   * 16 buffered records pumped 17 times. Records stay in arrival order:
+   * the next request the buffer cannot satisfy pumps first, as do size
+   * queries and flushes (no output), which must count everything arrived. */
+  if (!out || !*count || !d->capacity || d->count < *count)
+    CiukiUserInputPump();
   HRESULT hr = status(d);
   if (!hr && d->joystick)
     hr = joy_refresh(d, 1);

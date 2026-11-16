@@ -14,6 +14,16 @@
 /* NT x86 VirtualAllocThreshold: larger requests get a private segment that is
  * returned to the system when the block is freed. */
 #define LARGE_BLOCK 0x7f000u
+/* fx-q3mesa: wholly free growth segments are kept, up to this many bytes per
+ * heap, instead of being returned on the free that empties them. Returning
+ * each one at once made a steady alloc/free pattern that does not fit the
+ * existing free blocks (Mesa TNL's per-draw conversion space, t_draw.c
+ * get_space/free_space; the per-control DRM staging copy) map, zero-fault
+ * and release a segment on every call. NT keeps such memory too: a heap
+ * gives pages back only beyond its DeCommitTotalFreeThreshold (PE load
+ * configuration directory), and blocks at or above the VirtualAlloc
+ * threshold, which are still released at once here. */
+#define RETAINED_FREE 0x100000u
 #define EXACT_BINS 64
 #define BINS 96
 struct block {
@@ -250,6 +260,23 @@ void *W32API RtlDestroyHeap(void *p) {
     v->free(v->opaque, h, sizeof(*h));
     return 0;
 }
+/* Return every kept wholly free growth segment (a full maximum-size heap or
+ * a refused mapping must not fail while kept memory could serve it). */
+static int release_kept(struct heap *h) {
+    struct segment *initial = h->segments;
+    while (initial && initial->next)
+        initial = initial->next;
+    int released = 0;
+    for (struct segment *o = h->segments, *next; o; o = next) {
+        next = o->next;
+        if (o != initial && !o->first->used && !o->first->next) {
+            bin_remove(h, o->first);
+            release_segment(h, o);
+            released = 1;
+        }
+    }
+    return released;
+}
 static void *allocate_locked(struct heap *h, ULONG flags, uint32_t size) {
     ULONG combined = flags | h->flags;
     if (size > MAX_HEAP_SIZE - 16 - w32_shims.heap_pad)
@@ -257,7 +284,10 @@ static void *allocate_locked(struct heap *h, ULONG flags, uint32_t size) {
     ULONG cap = capacity_for(h, size);
     struct block *b = cap >= LARGE_BLOCK ? 0 : bin_take(h, cap);
     if (!b) {
-        struct segment *s = grow(h, cap > 65536 - 64 ? cap : 65536 - 64);
+        ULONG want = cap > 65536 - 64 ? cap : 65536 - 64;
+        struct segment *s = grow(h, want);
+        if (!s && release_kept(h))
+            s = grow(h, want);
         if (!s)
             return 0;
         b = s->first;
@@ -300,11 +330,29 @@ static void free_locked(struct heap *h, struct block *b) {
     struct segment *s = owner(h, b), *initial = h->segments;
     while (initial && initial->next)
         initial = initial->next;
-    /* Return wholly free extra segments (large blocks, growth); keep the
-     * initial commit, which is the oldest segment. */
+    /* Return wholly free large-block segments at once. Keep a wholly free
+     * growth segment, the most recently used, and return the smallest other
+     * wholly free ones while the kept total would exceed RETAINED_FREE; keep
+     * the initial commit, which is the oldest segment. */
     if (s && s != initial && b == s->first && !b->next) {
-        release_segment(h, s);
-        return;
+        if (b->capacity >= LARGE_BLOCK || s->bytes > RETAINED_FREE) {
+            release_segment(h, s);
+            return;
+        }
+        for (;;) {
+            ULONG kept = 0;
+            struct segment *smallest = 0;
+            for (struct segment *o = h->segments; o; o = o->next)
+                if (o != s && o != initial && !o->first->used && !o->first->next) {
+                    kept += o->bytes;
+                    if (!smallest || o->bytes < smallest->bytes)
+                        smallest = o;
+                }
+            if (!smallest || kept <= RETAINED_FREE - s->bytes)
+                break;
+            bin_remove(h, smallest->first);
+            release_segment(h, smallest);
+        }
     }
     bin_insert(h, b);
 }

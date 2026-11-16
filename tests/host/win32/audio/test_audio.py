@@ -21,6 +21,19 @@ class Audio(unittest.TestCase):
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('PASS capture PCM oracle',p.stdout)
 
+    def test_mix_equivalence(self):
+        # fx-q3mesa: production renderer against its previous version.
+        out=ROOT/'build/host/win32/audio';out.mkdir(parents=True,exist_ok=True)
+        sources=[str(ROOT/'tests/host/win32/audio/mix_equivalence_test.c'),str(ROOT/'tests/host/win32/audio/mix_oracle.c'),str(ROOT/'sdk/win32/audio/mix.c'),str(ROOT/'sdk/win32/services/bytes.c')]
+        for optimized in (False,True):
+            exe=out/('mix-equivalence-cost' if optimized else 'mix-equivalence')
+            flags=['-O2'] if optimized else ['-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all']
+            subprocess.run(['clang','-std=c17',*flags,'-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),*sources,'-o',str(exe)],check=True)
+            p=subprocess.run([exe,'400' if not optimized else '50',*(['cost'] if optimized else [])],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+            self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+            self.assertIn('PASS mix equivalence',p.stdout)
+            print(p.stdout,end='')
+
     def test_synth(self):
         from .fixture import soundfont
         out=ROOT/'build/host/win32/audio';out.mkdir(parents=True,exist_ok=True)

@@ -123,6 +123,9 @@ void wa_unregister(struct wa_engine *, struct wa_source *);
 void wa_source_init(struct wa_source *, const struct wa_format *);
 uint32_t wa_poll(struct wa_engine *);
 uint32_t wa_pump(struct wa_engine *);
+/* wa_pump without its own status poll: the caller polled successfully in
+ * this worker pass (fx-q3mesa). */
+uint32_t wa_pump_polled(struct wa_engine *);
 /* fx-dosaudioidle: nothing can sound (no source playing unpaused, no MIDI
  * output open, no callback or rendered frame pending) and the last second
  * rendered was exact silence. The worker then stops feeding silence, so the

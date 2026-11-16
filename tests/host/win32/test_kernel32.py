@@ -82,6 +82,19 @@ class Kernel32Files(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('PASS GetTickCount shared tick',result.stdout)
 
+    def test_heap_retains_free_growth_segments(self):
+        """fx-q3mesa: a steady alloc/free maps no segment per call (heap_retain_test.c)."""
+        out=ROOT/'build/host/win32/heap-retain';out.mkdir(parents=True,exist_ok=True)
+        program=out/'heap'
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL',
+            '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            str(ROOT/'tests/host/win32/heap_retain_test.c'),
+            str(ROOT/'sdk/win32/services/bytes.c'),'-o',str(program)],check=True)
+        result=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-q3mesa heap keeps free growth segments',result.stdout)
+
     def test_lock_wake_without_waiters(self):
         """fx-q3mesa: production lock bodies issue no W32_WORD wake without a waiter."""
         out=ROOT/'build/host/win32/lock-wake';out.mkdir(parents=True,exist_ok=True)

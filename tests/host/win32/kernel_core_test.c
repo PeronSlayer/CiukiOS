@@ -152,7 +152,14 @@ static int counted_section_bind(struct uaddr *u,uint32_t va,uint32_t phys,uint32
 #include "../../../src/kernel/proc/win32/context.c"
 #include "../../../src/kernel/proc/win32/exception.c"
 #include "../../../src/kernel/proc/win32/pe.c"
+/* This unity seam includes process.c first, so loader.c's weak declaration
+ * of proc_update_image_used (fx-updateux) follows its definition. Both
+ * diagnostics concern that fixture hook only. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wignored-attributes"
+#pragma clang diagnostic ignored "-Wpointer-bool-conversion"
 #include "../../../src/kernel/proc/win32/loader.c"
+#pragma clang diagnostic pop
 #include "../../../src/kernel/proc/win32/personality.c"
 /* f5-19b: NE classification, Win16 hosts and groups (personality.c and
  * objects.c call into it); its own rules: win16_kernel_test.c. */
