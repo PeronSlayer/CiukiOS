@@ -536,6 +536,7 @@ void dosvm_fullscreen_checkpoint(struct dosvm *v)
     v->fullscreen_park_tick=g_ticks;
     uint64_t cycles=dosvm_perf_clock();
     v->fullscreen_parked=true;
+    dosvm_audio_suspend(v,true);
     irq_restore(flags);
     /* fx-22: a suspended VM is not scheduled (VMM Suspend_VM; VPICD
      * simulates no interrupt into it). The former 1 ms sleep loop kept the
@@ -563,6 +564,7 @@ void dosvm_fullscreen_checkpoint(struct dosvm *v)
     dosvm_pit_sync(v); /* discard the park, including an unserviced HLT */
     dosvm_opl_sync(v);
     v->fullscreen_parked=false;
+    dosvm_audio_suspend(v,false);
     irq_restore(flags);
 }
 static int park(struct dosvm *v,unsigned timeout)

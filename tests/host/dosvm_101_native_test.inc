@@ -42,7 +42,7 @@ static void test_101_native_inventory(bool detected)
         const struct dos_video_mode *m=dos_video_mode(modes[mode]);
         unsigned pages=(m->pitch*m->height+PAGE_SIZE-1)/PAGE_SIZE;
         unsigned backing_pages=v->vbe_buffer.pages;
-        CHECK(v->vbe_buffer.bytes==(detected ? 3u*1024*1024 : DOS_VBE_LEGACY_BYTES));
+        CHECK(v->vbe_buffer.bytes==4u*1024*1024);
         CHECK(backing_pages>pages && backing_pages<=DOS_VBE_BYTES/PAGE_SIZE);
         uint32_t tail=v->vbe_buffer.base+v->vbe_buffer.bytes-1;
         uint32_t saved[DOS_VBE_BYTES/PAGE_SIZE];

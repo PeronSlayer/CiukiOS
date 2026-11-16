@@ -15,12 +15,12 @@ static void test_edid_vbe(void)
     g_boot.panel_width=1024;g_boot.panel_height=768;g_boot.vbe_mode=0x118;
     edid_inventory=true;
     struct dosvm *v;CHECK(!dosvm_create(0,&v));
-    CHECK(v->vbe_bytes==3u*1024*1024 && !v->vbe_buffer.used);
+    CHECK(v->vbe_bytes==4u*1024*1024 && !v->vbe_buffer.used);
     uint8_t info[512];
     struct v86_frame f=vf(0x4f00,0,0,0);f.es=0x2000;
     CHECK(!dosvm_write(v,0x20000,"VBE2",4));
     CHECK(!dosvm_vbe_bios(v,&f) && (uint16_t)f.tf.eax==0x004f);
-    CHECK(!dosvm_read(v,0x20000,info,sizeof(info)) && vm_u16(info+18)==48);
+    CHECK(!dosvm_read(v,0x20000,info,sizeof(info)) && vm_u16(info+18)==64);
     uint32_t list=vm_far(vm_u32(info+14));unsigned found=0;
     for (unsigned i=0;i<256;i++) {
         uint16_t id;CHECK(!dosvm_read(v,list+2*i,&id,2));
@@ -41,7 +41,7 @@ static void test_edid_vbe(void)
         if (bpp==32) CHECK(info[31]==8 && info[32]==16 && info[33]==8 && info[37]==8);
         f=vf(0x4f02,0x4000|id,0,0);
         CHECK(!dosvm_vbe_bios(v,&f) && (uint16_t)f.tf.eax==0x004f && v->vbe_mode==id);
-        CHECK(v->vbe_buffer.bytes==3u*1024*1024);
+        CHECK(v->vbe_buffer.bytes==4u*1024*1024);
         if (backing) CHECK(backing==v->vbe_buffer.base);else backing=v->vbe_buffer.base;
         uint32_t red=bpp==8 ? 1 : bpp==15 ? 0x7c00 : bpp==16 ? 0xf800 : 0x00ff0000;
         v->vga.dac[1][0]=63;v->vga.dac[1][1]=v->vga.dac[1][2]=0;
@@ -52,7 +52,7 @@ static void test_edid_vbe(void)
         f=vf(0x4f02,id,0,0);CHECK(!dosvm_vbe_bios(v,&f) && !v->vbe_linear);
         f=vf(0x4f05,0,0,47);CHECK(!dosvm_vbe_bios(v,&f) && (uint16_t)f.tf.eax==0x004f);
         uint32_t offset;CHECK(dosvm_vbe_window(v,0xa0000,&offset) && offset==backing+47*65536);
-        f=vf(0x4f05,0,0,48);CHECK(!dosvm_vbe_bios(v,&f) && (uint16_t)f.tf.eax==0x014f);
+        f=vf(0x4f05,0,0,64);CHECK(!dosvm_vbe_bios(v,&f) && (uint16_t)f.tf.eax==0x014f);
     }
     /* An unlisted id cannot be queried or selected. */
     f=vf(0x4f01,0,0x144,0);f.es=0x2000;

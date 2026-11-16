@@ -34,7 +34,7 @@ void dosvm_opl_sync(struct dosvm *v)
     struct dosvm_opl *o = &v->audio.opl;
     uint64_t rate = g_tsc_per_ms, now = rate ? dosvm_perf_stamp() : g_ticks;
     if (rate != o->timer_rate) o->timer_fraction = 0;
-    else if (!v->fullscreen_parked && now >= o->timer_at) {
+    else if (!v->fullscreen_parked && !v->audio.suspended && now >= o->timer_at) {
         uint64_t elapsed = now - o->timer_at;
         if (rate) {
             uint64_t fraction = elapsed % rate * 1000u + o->timer_fraction;
@@ -154,7 +154,7 @@ uint8_t dosvm_opl_io(struct dosvm *v, unsigned port, bool write, uint8_t value)
     struct dosvm_opl *o = &v->audio.opl;
     /* Wall time is sampled lazily by status/data writes (or suspension),
      * once per consumed timer timestamp; every ISA cycle still counts. */
-    if (!v->fullscreen_parked) o->timer_us++;
+    if (!v->fullscreen_parked && !v->audio.suspended) o->timer_us++;
     if (o->io_us < 999) o->io_us++;
     /* YMF262 status is defined only with A0=A1=0. Other reads float;
      * DOSBox likewise returns FFh on bank 1 and data ports. */

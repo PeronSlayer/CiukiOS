@@ -613,7 +613,7 @@ static void test_fullscreen_vbe(void)
     struct v86_frame f=vf(0x4F00,0,0,0);f.es=0x2000;
     CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F);
     uint8_t info[512];CHECK(!dosvm_read(v,0x20000,info,256));
-    CHECK(!memcmp(info,"VESA",4) && vm_u16(info+4)==0x300 && vm_u16(info+18)==16);
+    CHECK(!memcmp(info,"VESA",4) && vm_u16(info+4)==0x300 && vm_u16(info+18)==64);
     const unsigned modes[]={0x101,0x103,0x111,0x114};
     const unsigned vga_modes[]={0,1,2,3,0x0D,0x0E,0x10,0x11,0x12,0x13};
     uint8_t list[70];CHECK(!dosvm_read(v,vm_far(vm_u32(info+14)),list,sizeof(list)));
@@ -680,7 +680,7 @@ static void test_fullscreen_vbe(void)
         struct ciuki_rect damage;v->video_presented=false;
         CHECK(dosvm_vga_present(v,capture_row,frame_buffer,g_ticks,&damage)==1);
         CHECK(*(uint32_t *)frame_buffer!=0 && damage.width==640 && damage.height==480);
-        unsigned pages=v->vbe_buffer.pages;uint32_t saved[256];CHECK(pages==256);
+        unsigned pages=v->vbe_buffer.pages;uint32_t saved[1024];CHECK(pages==1024);
         for (unsigned p=0;p<pages;p++) as_lookup(&v->as,v->vbe_buffer.base+p*PAGE_SIZE,&saved[p]);
         /* Warcraft II's 101h BIOS transport uses the VBE six-bit default;
          * native indexed transport uses its verified eight-bit CLUT.
@@ -769,8 +769,8 @@ static void test_fullscreen_vbe(void)
     /* DPMI maps only the private token, never arbitrary physical memory. */
     v->dpmi.clients=1;
     f=vf(0x0800,DOS_VBE_PHYS>>16,0,0);CHECK(dosvm_vbe_map(v,&f,0x0800)==1);
-    f.tf.esi=17;CHECK(dosvm_vbe_map(v,&f,0x0800)==1);
-    f=vf(0x0800,DOS_VBE_PHYS>>16,0,0);f.tf.esi=16;f.tf.edi=0;
+    f.tf.esi=65;CHECK(dosvm_vbe_map(v,&f,0x0800)==1);
+    f=vf(0x0800,DOS_VBE_PHYS>>16,0,0);f.tf.esi=64;f.tf.edi=0;
     CHECK(!dosvm_vbe_map(v,&f,0x0800) && (((f.tf.ebx&65535)<<16)|(f.tf.ecx&65535))==v->vbe_buffer.base);
     CHECK(dpmi_linear_owned(v,v->vbe_buffer.base,v->vbe_buffer.bytes));
     f=vf(0x0800,0xFEC0,0,0);f.tf.edi=4096;CHECK(dosvm_vbe_map(v,&f,0x0800)==1);

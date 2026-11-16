@@ -82,7 +82,9 @@ static unsigned fx27_run(struct dosvm *v, uint32_t end, unsigned budget, bool sc
  * (fx-16: no seed demand), PM flat 32-bit client or V86. */
 static struct dosvm *fx27_vm(bool pm)
 {
-    struct dosvm *v = dpmi_vm(true);
+    /* Some replays select VBE after entering DPMI: leave room for both
+     * the 4 MiB aperture and the host stack. This is a fixture quota. */
+    struct dosvm *v = dpmi_vm_commitment(true,DOSVM_LOW_CAP+8u*1024*1024);
     v86_start();
     if (pm) {
         enter(v, true); CHECK(in_pm());

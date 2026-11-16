@@ -10,6 +10,7 @@
 #include <ciuki/audio.h>
 #include <ciuki/audio_vm.h>
 #include "dosproof.h"
+#include "vm_control.h"
 #include <ciuki/dosvm_audio.h>
 #include <ciuki/opl3.h>
 #include <ciuki/midi_service.h>
@@ -67,7 +68,7 @@ struct vm_slot {
     struct dosvm_key key;
     uint32_t token, epoch;
     uint8_t state, gain[2];
-    bool muted;
+    bool muted, paused, restore_registers;
     /* Runtime probe only: withhold new queue reads for a schedule of up to
      * 20 ms. Never enabled by normal attach or transport policy. */
     bool probe_jitter, probe_allow;
@@ -283,6 +284,7 @@ int audio_vm_attach(struct dosvm_key key)
     s->key = key; s->token = token;
     if (!++s->epoch) s->epoch = 1;
     s->state = AUDIO_VM_PENDING; s->gain[0] = s->gain[1] = 100; s->muted = false;
+    s->paused = s->restore_registers = false;
     s->recover_anchor = false;
     s->probe_jitter = false; s->probe_allow = true;
     s->published = 0;
@@ -314,6 +316,20 @@ void audio_vm_detach(struct dosvm_key key)
 void audio_vm_kick(void)
 {
     if (kick_armed) { kick_armed = false; audio_wake(); }
+}
+void audio_vm_quiesce(struct dosvm_key key, bool paused)
+{
+    if (!key.id || key.id > DOSVM_LIMIT) return;
+    struct vm_slot *s = &vm_slots[key.id - 1];
+    uint32_t f = irq_save();
+    if (s->state != AUDIO_VM_FREE && s->key.generation == key.generation) {
+        s->paused = paused;
+        s->restore_registers = !paused;
+        if (!++s->epoch) s->epoch = 1;
+        rate_epoch++; /* discard the 44.1 kHz converter's old lookahead */
+    }
+    irq_restore(f);
+    audio_wake();
 }
 int audio_vm_set_gain(struct dosvm_key key, unsigned left, unsigned right, bool mute)
 {
@@ -721,6 +737,7 @@ static void synth_volume(struct vm_slot *s, const struct dosvm_audio_info *info)
 static uint64_t events_due(struct vm_slot *s, uint32_t token)
 {
     for (unsigned guard = 0; guard < 4096; guard++) {
+        if (s->epoch != s->live_epoch || s->paused) return UINT64_MAX;
         if (!s->ev_count) {
             if (!s->probe_allow) return UINT64_MAX;
             int n = dosvm_audio_events(s->key, token, s->ev, VM_EVENTS);
@@ -1014,7 +1031,7 @@ static void render(struct vm_slot *s, uint32_t token, uint32_t epoch, int64_t (*
     memset(pcm_buf, 0, frames * 2 * sizeof(pcm_buf[0]));
     memset(opl_buf, 0, frames * 2 * sizeof(opl_buf[0]));
     unsigned i = 0;
-    while (i < frames && s->state != AUDIO_VM_FREE) {
+    while (i < frames && s->state != AUDIO_VM_FREE && s->epoch == epoch && !s->paused) {
         if (s->hold) {
             /* Output silence without consuming timeline; OPL voices keep sounding. */
             unsigned n = s->hold < frames - i ? s->hold : frames - i;
@@ -1032,7 +1049,7 @@ static void render(struct vm_slot *s, uint32_t token, uint32_t epoch, int64_t (*
                 s->starving = s->seg_known || (info.active && !info.paused && !s->gap_ahead);
             }
         }
-        if (s->state == AUDIO_VM_FREE) break;
+        if (s->state == AUDIO_VM_FREE || s->epoch != epoch || s->paused) break;
         uint64_t future = UINT64_MAX;
         int started = s->stream ? START_DATA : stream_start(s, token, s->next_t, &future);
         uint64_t next = events_due(s, token);
@@ -1043,7 +1060,7 @@ static void render(struct vm_slot *s, uint32_t token, uint32_t epoch, int64_t (*
         fm_render(s,&opl_buf[i*2],n);
         s->next_t += n; i += n;
     }
-    if (s->state == AUDIO_VM_FREE) return;
+    if (s->state == AUDIO_VM_FREE || s->epoch != epoch || s->paused) return;
     s->rendered_to = output + frames;
     s->stats.rendered += frames;
 
@@ -1076,7 +1093,9 @@ static void vm_mix_48(int64_t (*sums)[2], unsigned frames, uint64_t output, uint
         if (s->live_epoch != epoch) {
             bool recover = s->recover_anchor;
             slot_reset(s, epoch); s->recover_anchor = recover;
+            if (s->restore_registers && !s->paused) opl_resync(s);
         }
+        if (s->paused) continue;
         render(s, token, epoch, sums, frames, output, played);
     }
 }
@@ -1237,7 +1256,7 @@ unsigned audio_vm_playing_count(void)
     unsigned count = 0;
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
         struct vm_slot *s = &vm_slots[i];
-        if (s->state == AUDIO_VM_FREE) continue;
+        if (s->state == AUDIO_VM_FREE || s->paused) continue;
         if (s->busy && s->live_epoch == s->epoch) { count++; continue; }
         struct dosvm_audio_info info;
         if (dosvm_audio_info(s->key, &info) && queued_input(&info)) count++;
@@ -1251,6 +1270,13 @@ bool audio_vm_active(void)
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
         struct vm_slot *s = &vm_slots[i];
         if (s->state == AUDIO_VM_FREE) continue;
+        /* The refill worker owns physical MIDI cleanup, including an idle
+         * transport woken solely to silence a suspended VM. */
+        if (s->paused) {
+            if (s->live_epoch != s->epoch) slot_reset(s, s->epoch);
+            continue;
+        }
+        if (s->restore_registers && s->live_epoch != s->epoch) { any = true; continue; }
         if (s->busy && s->live_epoch == s->epoch) { any = true; continue; }
         /* A revoked token (another consumer, such as the f3 probe, attached)
          * ends the source here: its queue is not ours to play. */
