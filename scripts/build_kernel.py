@@ -286,7 +286,9 @@ def main() -> int:
             o = OBJ / (family + "ddx_" + c.stem + ".o")
             run(["clang", *CFLAGS, *recipe["flags"](KERNEL_FRAME_LIMIT), *recipe["includes"](), "-c", str(c), "-o", str(o)])
             port_objs.append(o)
-        objs.append(recipe["combine"](run, port_objs, OBJ / (family + "_ddx.o")))
+        # "<family>_ddxport.o": "<family>_ddx.o" is the object name of the
+        # family's own drivers/video/<family>/ddx.c glue in the list below.
+        objs.append(recipe["combine"](run, port_objs, OBJ / (family + "_ddxport.o")))
     for name in lwip_recipe["SOURCES"]:
         c = lwip_source / "src" / name
         o = OBJ / ("lwip_" + name.replace("/", "_") + ".o")
