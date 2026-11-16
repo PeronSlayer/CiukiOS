@@ -78,6 +78,18 @@ int acct_sys_entropy(void *buffer, size_t bytes)
     uint32_t r=CU_CALL(GETENTROPY,CU_PTR(buffer),(uint32_t)bytes,0,0,0,0);
     int e=ciuki_error(r); return e ? -e : 0;
 }
+int acct_sys_bootstrap_material(uint64_t volume, void *buffer, size_t bytes)
+{
+    if (!buffer || !volume || (bytes!=12 && bytes!=16)) return -EINVAL;
+    uint8_t material[CIUKI_ENTROPY_BOOTSTRAP_BYTES]={0};
+    uint32_t r=CU_CALL(GETENTROPY,CU_PTR(material),sizeof(material),CIUKI_ENTROPY_BOOTSTRAP,
+                       (uint32_t)volume,(uint32_t)(volume>>32),0);
+    int e=ciuki_error(r);
+    if (!e) memcpy(buffer,material+(bytes==12?0:12),bytes);
+    volatile uint8_t *erase=material;
+    for (size_t i=0;i<sizeof(material);i++) erase[i]=0;
+    return e ? -e : 0;
+}
 int acct_sys_boot_flags(uint32_t *flags)
 {
     struct ciuki_recovery_status s;

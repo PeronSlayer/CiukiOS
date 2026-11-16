@@ -995,6 +995,12 @@ enum ciuki_syscall {
      * ecx/edx=0. Returns a close-on-exec descriptor of that same backing. */
     CIUKI_SYS_SURFACE_REOPEN = 103,
 };
+/* GETENTROPY edx=1: sealed ACCOUNT only, ecx=28, esi/edi=volume low/high,
+ * ebp=0. Non-secret first-boot SID (12 bytes) and empty-password salt (16).
+ * EAGAIN for at most five seconds of entropy waiting, then labelled diversity
+ * fallback. edx=0 remains the strong, nonblocking random API. */
+#define CIUKI_ENTROPY_BOOTSTRAP 1u
+#define CIUKI_ENTROPY_BOOTSTRAP_BYTES 28u
 /* f5-03a: additive Win32 family, outside the native numbering (78-95 stay
  * free for F6). Only Win32-personality processes may use it. */
 enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };

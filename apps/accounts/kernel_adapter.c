@@ -275,6 +275,8 @@ static int active_uid(void *ctx, uint32_t uid)
 { (void)ctx; return uid==CIUKI_UID_INVALID ? -EINVAL : live_session(uid); }
 static uint64_t monotonic_ms(void *ctx) { (void)ctx; return acct_sys_monotonic_ms(); }
 static int entropy(void *ctx, void *p, size_t n) { (void)ctx; return acct_sys_entropy(p,n); }
+static int bootstrap_material(void *ctx, uint64_t volume, void *p, size_t n)
+{ (void)ctx; return acct_sys_bootstrap_material(volume,p,n); }
 static void *allocate(void *ctx, size_t n)
 {
     void *p=malloc(n);
@@ -503,6 +505,7 @@ int acct_kernel_adapter_init(struct acct_kernel_adapter *k, struct acct_kernel *
         .lease_acquire=lease_acquire, .lease_release=lease_release, .retain_peer=retain_peer,
         .subject_get=subject_get, .peer_alive=peer_alive, .same_link=ciuki_accounts_same_link,
         .release_peer=release_peer, .active_uid=active_uid, .monotonic_ms=monotonic_ms, .entropy=entropy,
+        .bootstrap_material=bootstrap_material,
         .allocate=allocate, .deallocate=deallocate, .picture_valid=picture_valid, .auth_binding=auth_binding,
         .gate_state=gate_state, .role_generations=role_generations, .auth_outcome=auth_outcome,
         .enrollment_authorized=enrollment_authorized, .session_lock=session_lock, .service_link=service_link,

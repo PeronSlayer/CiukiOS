@@ -758,8 +758,13 @@ flags=0, state_generation=1, explicit origin/volume/hash. Enrollment uses its
 manifest's next_uid bound. State replacement uses .new/.txn/.bak and the same
 fsync/intent protocol as accounts; validate every candidate, intent and checksum.
 States and flags never regress. SID_READY persists the generated SID and its
-protected `machine.sid` copy before any owner/account publication. The SID must be a nonzero entropy-backed
-installation identity, never a build-time constant. Its transition
+protected `machine.sid` copy before any owner/account publication. The SID must be a nonzero per-install
+identity, never a build-time constant. The fx-entropysid directive amends
+the original entropy-only generation rule: prefer credited kernel entropy,
+then permit the bounded, explicitly labelled public-identity fallback in
+[kernel entropy Amendment 6](kernel-entropy.md#amendment-6-first-boot-identity-fx-entropysid).
+This exception also covers the ready seed's empty-password salt, never real
+credential randomness. Its transition
 also seals the reserved G and complete account staging digest, including the
 fresh ready empty verifier, so recovery resumes that same recipe/output rather
 than accepting a new blank account from a copied seed; never regenerate

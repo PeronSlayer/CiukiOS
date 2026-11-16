@@ -8,6 +8,7 @@
 #include <ciuki/entropy.h>
 #include <ciuki/entropy_pool.h>
 #include <ciuki/entropy_jent.h>
+#include <ciuki/clock.h>
 
 static struct entropy_pool pool;
 static struct kmutex lock;
@@ -18,11 +19,17 @@ static struct { uint32_t words[4], count, sources, last; } fast;
 static uint32_t drained_last;
 static bool booted, worker_started;
 /* f6-21: the desktop presented its first full frame, or no desktop frame
- * will come (test boots, a missing or stopped desktop). Gates jitter retries. */
+ * will come. An unseeded pool must not wait for the entropy-dependent logon. */
 static volatile bool desktop_ready;
 static unsigned reported_reseeds;
 static bool reported_failure;
 static uint64_t boot_start, boot_per_ms;
+static struct {
+    uint64_t volume, started;
+    uint8_t bytes[CIUKI_ENTROPY_BOOTSTRAP_BYTES];
+    bool requested, ready;
+} bootstrap;
+#define BOOTSTRAP_WAIT_MS 5000u
 /* f6-19: the jitter source is one of two credited sources. Boot tries the
  * default OSR once (no boot delay beyond one attempt); the worker retries
  * with interrupts live, raising the OSR, then retires it for this boot. */
@@ -328,6 +335,63 @@ int entropy_get(void *out, size_t bytes)
     if (g_current) kmutex_unlock(&lock);
     return e;
 }
+/* Public identity is allowed a bounded diversity fallback. Never credit it
+ * to the random pool or use it for passwords/keys. No waits or I/O under the
+ * pool lock; clock service reads its already maintained wall-clock state. */
+int entropy_bootstrap(void *out, uint64_t volume)
+{
+    if (!out || !volume) return -EINVAL;
+    struct ciuki_timespec wall = {0};
+    if (file_clock_now(CLOCK_REALTIME, NULL, &wall)) memset(&wall, 0, sizeof(wall));
+    uint64_t cycles = g_cpu_tsc ? jitter_clock() : 0, now = now_ms();
+    kmutex_lock(&lock);
+    if (bootstrap.requested && bootstrap.volume != volume) { kmutex_unlock(&lock); return -EPERM; }
+    if (!bootstrap.requested) {
+        bootstrap.requested = true; bootstrap.volume = volume; bootstrap.started = now;
+    }
+    bool generated = false, fallback = false;
+    if (!bootstrap.ready) {
+        int e = entropy_pool_read(&pool, bootstrap.bytes, sizeof(bootstrap.bytes), now);
+        if (e && e != -EAGAIN) { kmutex_unlock(&lock); return e; }
+        if (e && now - bootstrap.started < BOOTSTRAP_WAIT_MS) { kmutex_unlock(&lock); return e; }
+        if (e) {
+            /* Copy, never finalize/consume the live conditioner. Even a failed
+             * pool has boot/clock/IRQ diversity, without any credit claim. */
+            struct sha256_ctx hash = pool.conditioner;
+            uint32_t words[7];
+            uint32_t flags = irq_save();
+            memcpy(words, fast.words, sizeof(fast.words));
+            words[4] = fast.count; words[5] = fast.sources; words[6] = fast.last;
+            irq_restore(flags);
+            uint8_t digest[32];
+            /* A failed pool erased its conditioner; begin a valid SHA state. */
+            if (pool.failed) sha256_init(&hash);
+            static const char domain[] = "Ciuki public bootstrap identity v1";
+            sha256_update(&hash, domain, sizeof(domain));
+            sha256_update(&hash, words, sizeof(words));
+            sha256_update(&hash, &boot_start, sizeof(boot_start));
+            sha256_update(&hash, &boot_per_ms, sizeof(boot_per_ms));
+            sha256_update(&hash, &cycles, sizeof(cycles));
+            sha256_update(&hash, &now, sizeof(now));
+            sha256_update(&hash, &wall, sizeof(wall));
+            sha256_update(&hash, &g_boot, sizeof(g_boot));
+            sha256_update(&hash, &volume, sizeof(volume));
+            sha256_final(&hash, digest);
+            memcpy(bootstrap.bytes, digest, sizeof(bootstrap.bytes));
+            entropy_erase(&hash, sizeof(hash)); entropy_erase(digest, sizeof(digest)); entropy_erase(words, sizeof(words));
+            fallback = true;
+        }
+        unsigned nonzero = 0;
+        for (unsigned i = 0; i < 12; i++) nonzero |= bootstrap.bytes[i];
+        if (!nonzero) bootstrap.bytes[0] = 1;
+        bootstrap.ready = true; generated = true;
+    }
+    memcpy(out, bootstrap.bytes, sizeof(bootstrap.bytes));
+    uint64_t waited = now - bootstrap.started;
+    kmutex_unlock(&lock);
+    if (generated) klog("[entropy] bootstrap source=%s wait_ms=%llu", fallback ? "diversity-fallback" : "strong", waited);
+    return 0;
+}
 /* Record on a reseed, a health change or a jitter state change. */
 static void report(void)
 {
@@ -364,7 +428,7 @@ static void entropy_worker(void *unused)
 /* f6-21: CPU jitter collection, in its own idle-class task (level 0): it
  * runs only when no other task is runnable, is never boosted, and works in
  * turns of at most ENTROPY_TURN_US (jitter_boundary). The first runtime
- * attempt also waits for the desktop's first frame. */
+ * attempt waits for the desktop's first frame only if already seeded. */
 static void jitter_collector(void *unused)
 {
     (void)unused;
@@ -374,14 +438,14 @@ static void jitter_collector(void *unused)
     }
     for (;;) {
         kmutex_lock(&lock);
-        bool need = entropy_pool_wants_credit(&pool), failed = pool.failed;
+        bool need = entropy_pool_wants_credit(&pool), failed = pool.failed, ready = pool.ready;
         kmutex_unlock(&lock);
         if (failed) {
             if (raw) { raw_release(); klog("[entropy] raw stopped samples=%u reason=collector", raw_sent); }
             entropy_jent_close(); return;
         }
         bool want = need || raw;
-        bool retry = jitter == JITTER_RETRY && want && desktop_ready && now_ms() >= jitter_retry_ms;
+        bool retry = jitter == JITTER_RETRY && want && (desktop_ready || !ready) && now_ms() >= jitter_retry_ms;
         if (retry || (jitter == JITTER_READY && want)) {
             turns_open(&turns, jitter_clock(), g_current->dispatches); collecting = true;
             if (retry) jitter_restart();

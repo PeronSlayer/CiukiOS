@@ -101,6 +101,9 @@ class ProvisioningTests(unittest.TestCase):
         self.assertIn("PASS H08 ready seed promotion", out)
         self.assertIn("PASS H08 Setup seed promotion", out)
 
+    def test_bounded_bootstrap_fallback(self):
+        self.assertIn("PASS fx-entropysid provisioning:", self.run_case("bootstrap-fallback"))
+
     def test_contradictory_evidence(self):
         self.assertIn("PASS H08 contradictory evidence", self.run_case("contradictory"))
 

@@ -116,7 +116,10 @@ int acct_service_bootstrap(struct acct_service *s, const void *seed, size_t byte
     }
     if (!e && d->origin == ACCT_READY) {
         struct acct_record *r = &d->records[2];
-        e = acct_boot_result(&s->store,ACCT_BOOT_ENTROPY_SALT,k->entropy(k->ctx, r->salt, 16));
+        /* The ready seed's empty password carries no secret. Only this salt
+         * and the public machine identity may use bounded bootstrap material. */
+        e = k->bootstrap_material ? k->bootstrap_material(k->ctx,s->store.volume,r->salt,16) : k->entropy(k->ctx,r->salt,16);
+        e = acct_boot_result(&s->store,ACCT_BOOT_ENTROPY_SALT,e);
         if (!e) e = acct_derive("", r->salt, ACCT_ITERATIONS, r->verifier);
         if (!e) { r->kdf = 1; r->iterations = ACCT_ITERATIONS; r->flags |= ACCT_PASSWORD_SET; }
     }

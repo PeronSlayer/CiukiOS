@@ -192,6 +192,8 @@ int acct_sys_entropy(void *buffer, size_t bytes)
   if (bytes==12) sid_creations++;
   uint8_t *b=buffer; for (size_t i=0;i<bytes;i++) b[i]=(uint8_t)(++entropy_counter*7u+1u); return 0; }
 int acct_sys_boot_flags(uint32_t *flags) { *flags=0; return 0; }
+int acct_sys_bootstrap_material(uint64_t volume, void *buffer, size_t bytes)
+{ CHECK(volume); return acct_sys_entropy(buffer,bytes); }
 int acct_sys_file_present(const char *path) { (void)path; return 0; }
 static char refusals[32][128], promotion_line[128]; static unsigned refusal_count, promotion_logs;
 void acct_sys_log(const char *line)

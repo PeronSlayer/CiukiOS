@@ -3570,6 +3570,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_SYS_RESOLVE4", CIUKI_SYS_RESOLVE4, 89u},
     {"constant.CIUKI_SYS_NETCTL", CIUKI_SYS_NETCTL, 90u},
     {"constant.CIUKI_SYS_GETENTROPY", CIUKI_SYS_GETENTROPY, 91u},
+    {"constant.CIUKI_ENTROPY_BOOTSTRAP", CIUKI_ENTROPY_BOOTSTRAP, 1u},
+    {"constant.CIUKI_ENTROPY_BOOTSTRAP_BYTES", CIUKI_ENTROPY_BOOTSTRAP_BYTES, 28u},
     {"constant.CIUKI_SYS_TIME", CIUKI_SYS_TIME, 97u},
     {"sizeof.ciuki_sockaddr_in", sizeof(struct ciuki_sockaddr_in), 16u},
     {"alignof.ciuki_sockaddr_in", _Alignof(struct ciuki_sockaddr_in), 4u},

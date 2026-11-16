@@ -6,6 +6,8 @@
 #include <ciuki/entropy.h>
 #include <ciuki/entropy_pool.h>
 #include <ciuki/entropy_jent.h>
+#include <ciuki/security.h>
+#include <ciuki/clock.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +53,18 @@ volatile uint64_t g_ticks;
 bool g_cpu_tsc=true;
 struct task *g_current;
 static struct process process;
+static struct ciuki_credential credential;
+static uint32_t role;
+const struct ciuki_credential *security_credential(const struct process *p) { CHECK(p==&process); return &credential; }
+uint32_t security_role(const struct process *p) { CHECK(p==&process); return role; }
+static int64_t wall_seconds=1700000000;
+static bool wall_failure;
+int file_clock_now(uint32_t clock, const struct process *p, struct ciuki_timespec *out)
+{
+    CHECK(clock==CLOCK_REALTIME && !p);
+    *out=(struct ciuki_timespec){.tv_sec=wall_seconds,.tv_nsec=123000000};
+    return wall_failure ? -EIO : 0;
+}
 static struct task worker, collector;
 static bool refuse_worker, refuse_collector, readonly, write_failure;
 static unsigned started, locked, logs, safe_points, pauses, boot_logs, raw_logs;
@@ -63,12 +77,14 @@ void kmutex_init(struct kmutex *m) { memset(m,0,sizeof(*m)); }
 void kmutex_lock(struct kmutex *m) { (void)m;CHECK(!locked++); }
 void kmutex_unlock(struct kmutex *m) { (void)m;CHECK(locked--==1); }
 static char last_record[512], last_jitter[512];
+static char last_bootstrap[128];
 static unsigned jitter_logs;
 void klog(const char *fmt,...) { CHECK(strncmp(fmt,"[entropy]",9)==0);logs++;
     if(strstr(fmt,"boot rounds="))boot_logs++;
     char line[512];va_list ap;va_start(ap,fmt);vsnprintf(line,sizeof(line),fmt,ap);va_end(ap);
     if(!strncmp(line,"[entropy] sources=",18))strcpy(last_record,line);
     if(!strncmp(line,"[entropy] jitter ",17)){strcpy(last_jitter,line);jitter_logs++;}
+    if(!strncmp(line,"[entropy] bootstrap ",20))strcpy(last_bootstrap,line);
 }
 uint32_t serial_evidence_begin(size_t bytes)
 {
@@ -174,6 +190,64 @@ static unsigned turn_rounds(struct entropy_turns *t, uint64_t *now, uint64_t cos
     unsigned k=1;
     while(turns_round(t,*now+=cost,dispatches)==TURN_CONTINUE)k++;
     return k;
+}
+static void bootstrap_policy(void)
+{
+    stalled=true; uint64_t saved_clock=fake_clock;
+    uint8_t first[28], varied[28], strong[28], sentinel[28];
+    struct trap_frame tf={.ebx=4096,.ecx=28,.edx=CIUKI_ENTROPY_BOOTSTRAP,.esi=42};
+    memset(&bootstrap,0,sizeof(bootstrap));
+    entropy_pool_init(&pool); pool.source_ready=true;
+    g_ticks=2000; memset(user_buffer,0xa5,sizeof(user_buffer));
+    role=CIUKI_SECURITY_ROLE_LOGON; CHECK(entropy_syscall(&tf)==-EPERM && !bootstrap.requested);
+    role=CIUKI_SECURITY_ROLE_ACCOUNT;
+    credential.uid=1000; CHECK(entropy_syscall(&tf)==-EPERM && !bootstrap.requested); credential.uid=0;
+    credential.session_id=1; CHECK(entropy_syscall(&tf)==-EPERM && !bootstrap.requested); credential.session_id=0;
+    tf.ecx=27; CHECK(entropy_syscall(&tf)==-EINVAL); tf.ecx=28;
+    tf.esi=0; CHECK(entropy_syscall(&tf)==-EINVAL); tf.esi=42;
+    tf.ebp=1; CHECK(entropy_syscall(&tf)==-EINVAL); tf.ebp=0;
+    tf.edx=2; CHECK(entropy_syscall(&tf)==-EINVAL); tf.edx=CIUKI_ENTROPY_BOOTSTRAP;
+    readonly=true; CHECK(entropy_syscall(&tf)==-EFAULT && !bootstrap.requested); readonly=false;
+    CHECK(entropy_syscall(&tf)==-EAGAIN && bootstrap.started==2000 && user_buffer[0]==0xa5);
+    g_ticks=6999; CHECK(entropy_syscall(&tf)==-EAGAIN && user_buffer[0]==0xa5);
+    struct entropy_pool before=pool;
+    g_ticks=7000; CHECK(!entropy_syscall(&tf)); memcpy(first,user_buffer,28);
+    CHECK(!strcmp(last_bootstrap,"[entropy] bootstrap source=diversity-fallback wait_ms=5000"));
+    CHECK(memcmp(first,(uint8_t[12]){0},12) && !memcmp(&pool,&before,sizeof(pool)));
+    CHECK(!entropy_bootstrap(varied,42) && !memcmp(first,varied,28));
+    CHECK(entropy_bootstrap(varied,43)==-EPERM);
+    write_failure=true; CHECK(entropy_syscall(&tf)==-EFAULT); write_failure=false;
+    /* Published identity material cannot enable any ordinary random consumer. */
+    memset(sentinel,0xa5,28); CHECK(entropy_get(sentinel,28)==-EAGAIN);
+    CHECK(!memcmp(sentinel,(uint8_t[28]){[0 ... 27]=0xa5},28));
+    tf.edx=0;tf.esi=0; CHECK(entropy_syscall(&tf)==-EAGAIN);
+    /* Distinct wall/TSC/IRQ/volume inputs diversify copies of the same image.
+     * Deterministic fixtures test input binding, never entropy quality. */
+    for (unsigned variant=0;variant<4;variant++) {
+        memset(&bootstrap,0,sizeof(bootstrap)); g_ticks=2000;
+        CHECK(entropy_bootstrap(varied,42+(variant==3))==-EAGAIN);
+        if (variant==0) wall_seconds++;
+        if (variant==1) fake_clock++;
+        if (variant==2) fast.words[0]^=0x12345678;
+        g_ticks=7000;CHECK(!entropy_bootstrap(varied,42+(variant==3)) && memcmp(first,varied,28));
+        if (variant==0) wall_seconds--;
+        fake_clock=saved_clock;
+        if (variant==2) fast.words[0]^=0x12345678;
+    }
+    /* A failed source/clock is bounded too; fallback is still not readiness. */
+    memset(&bootstrap,0,sizeof(bootstrap)); entropy_pool_fail(&pool); wall_failure=true; g_cpu_tsc=false;
+    CHECK(entropy_bootstrap(varied,42)==-EAGAIN);
+    g_ticks+=5000;CHECK(!entropy_bootstrap(varied,42) && pool.failed && !pool.ready);
+    wall_failure=false;g_cpu_tsc=true;
+    /* Strong material wins before the deadline, with no fallback or redraw. */
+    memset(&bootstrap,0,sizeof(bootstrap));entropy_pool_init(&pool);pool.source_ready=true;
+    uint8_t seed[256];memset(seed,0x53,sizeof(seed));entropy_pool_credit(&pool,seed,sizeof(seed),g_ticks);
+    before=pool; CHECK(!entropy_pool_read(&before,strong,28,g_ticks));
+    CHECK(!entropy_bootstrap(varied,42) && !memcmp(strong,varied,28));
+    CHECK(!strcmp(last_bootstrap,"[entropy] bootstrap source=strong wait_ms=0"));
+    CHECK(!entropy_bootstrap(first,42) && !memcmp(first,varied,28));
+    role=0;stalled=false;
+    puts("PASS fx-entropysid bootstrap: sealed ACCOUNT only, exact shape and volume, transactional copy, strong preferred, 5 s fallback and stable retry, varied clone inputs, failed clocks/sources bounded, ordinary entropy remains EAGAIN");
 }
 static void turns_policy(void)
 {
@@ -355,24 +429,35 @@ int main(void)
         step();
         CHECK(drains<=128 && !pool.failed);
     }
-    /* f6-21: past the 1 s mark the first runtime retry still waits for the
-     * desktop's first frame; interrupt timing alone initialises the pool. */
-    CHECK(g_ticks>1000 && inits==boot_inits);
-    CHECK(reads==boot_reads && pool.sources==ENTROPY_SOURCE_IRQ && pool.irq_bits==256 && pool.initialised_ms==g_ticks && jitter_attempts==1);
+    /* fx-entropysid: unseeded first logon cannot wait for a desktop frame.
+     * The runtime attempt fails too; IRQ timing still seeds independently. */
+    CHECK(g_ticks>1000 && inits==boot_inits+1 && !desktop_ready);
+    CHECK(reads==boot_reads && pool.sources==ENTROPY_SOURCE_IRQ && pool.irq_bits==256 && pool.initialised_ms==g_ticks && jitter_attempts==2);
     char expected[200];
     snprintf(expected,sizeof(expected),"[entropy] sources=2 irq_mask=4801 estimate_bits=256 initialised_ms=%llu health=ok reseeds=1 jitter=retry irq_bits=256",
              (unsigned long long)g_ticks);
     CHECK(!strcmp(last_record,expected));
     uint8_t secret[32];CHECK(!entropy_get(secret,sizeof(secret)));
     printf("T23 IRQ-only initialisation after %u drains of 128 edges: %s\n",drains,expected);
-    step();CHECK(inits==boot_inits && jitter_attempts==1);
-    entropy_desktop_presented();step();
-    CHECK(inits==boot_inits+1 && init_first==4 && jitter==JITTER_RETRY && jitter_attempts==2 && jitter_retry_ms==g_ticks+30000);
+    CHECK(init_first==4 && jitter==JITTER_RETRY && jitter_retry_ms==31000);
     CHECK(strstr(last_jitter,"attempt=runtime result=-1 osr=8 ") && strstr(last_jitter," state=retry turns=1 pauses=0 turn_max_us=0 round_max_us=0"));
+    /* Once seeded, keep the desktop gate even after backoff expires. */
+    g_ticks=jitter_retry_ms;step();CHECK(inits==boot_inits+1 && jitter_attempts==2);
+    entropy_desktop_presented();
     init_failure=false;g_ticks=jitter_retry_ms;
     step();
     CHECK(jitter==JITTER_READY && reads==boot_reads+8 && pool.sources==(ENTROPY_SOURCE_IRQ|ENTROPY_SOURCE_JITTER) && pool.estimate_bits==256);
     CHECK(strstr(last_jitter,"attempt=runtime result=0 osr=9 ") && strstr(last_record,"[entropy] sources=3 irq_mask=4801 ") && strstr(last_record," jitter=ready "));
+    /* Successful runtime jitter alone releases the first-logon dependency;
+     * before the minimum delay there is no attempt and no credited IRQ. */
+    g_current=NULL;booted=seeded=false;pit_reads=0;g_ticks=0;init_failure=true;stackprot_init();
+    worker_started=false;started=0;desktop_ready=false;entropy_start();
+    init_failure=false;boot_inits=inits;boot_reads=reads;
+    g_ticks=999;step();CHECK(inits==boot_inits && !pool.ready);
+    g_ticks=1000;step();
+    CHECK(inits==boot_inits+1 && reads==boot_reads+16 && pool.ready && !desktop_ready && !pool.irq_bits && pool.sources==ENTROPY_SOURCE_JITTER);
+    CHECK(!entropy_get(secret,sizeof(secret)));
+    puts("PASS fx-entropysid: jitter retries before the desktop only when unseeded, one-second minimum, failed retry leaves IRQ fallback intact, successful retry releases entropy for first logon");
     /* No collector task: jitter is retired at start, interrupt timing stays. */
     g_current=NULL;booted=seeded=false;pit_reads=0;g_ticks=0;stackprot_init();CHECK(jitter==JITTER_READY);
     worker_started=false;started=0;refuse_collector=true;collector_entry=NULL;freed=closes;desktop_ready=false;
@@ -381,8 +466,9 @@ int main(void)
     unsigned retired_reads=reads;for(unsigned i=0;i<64;i++)entropy_irq(0);g_ticks+=10;step();
     CHECK(reads==retired_reads && strstr(last_record," health=ok ") && strstr(last_record," jitter=failed "));
     g_boot.flags=0;refuse_collector=false;
+    bootstrap_policy();
     g_current=NULL;
-    puts("PASS f6-21 split: interrupt timing in the P_NORMAL worker, jitter in an idle-class collector (turns, pauses, collection-time budget), first runtime retry after the desktop's first frame (or at once on test boots), no collector -> jitter retired");
+    puts("PASS f6-21 split: interrupt timing in the P_NORMAL worker, jitter in an idle-class collector (turns, pauses, collection-time budget), seeded retry after the desktop's first frame, unseeded retry before logon, no collector -> jitter retired");
     puts("PASS f6-19 two credited sources: boot jitter failure keeps health=ok, IRQ-only initialisation (sources=2, irq_mask=4801), runtime retry resumes above the failed OSRs and adds jitter (sources=3), backoff and retirement, stopped counter uncredited");
     puts("PASS production boot/guard, absent/stalled TSC/PIT, library-init refusal, IRQ mix, worker saturation/resume/retirement and syscall 91 surface");
     puts("PASS post-boot opt-in raw stream: exactly 1048576 ordered low bytes, bounded hex frames, serial backpressure/drain, concurrent DRBG/reseed, cap/pause, allocation/serial/collector failure cleanup");
