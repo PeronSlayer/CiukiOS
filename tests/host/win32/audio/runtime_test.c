@@ -197,11 +197,12 @@ static int multiple_native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c,uintpt
   for(unsigned i=0;i<c/2;i++)if(pcm[i]){if(!multiple_fd[at].marker)multiple_fd[at].marker=pcm[i];break;}
   multiple_fd[at].accepted+=c/4;return (int)c;
 }
+static unsigned mixer_opens, line_reads, line_refusal;
 int wa_native_model(uint32_t n, uintptr_t a, uintptr_t b, uintptr_t c,
                     uintptr_t d) {
   if(multiple_model)return multiple_native(n,a,b,c,d);
   if (n == CIUKI_SYS_OPEN) {
-    if (!strcmp((const char *)a, "/dev/mixer")) return 19;
+    if (!strcmp((const char *)a, "/dev/mixer")) { mixer_opens++; return 19; }
     assert(!strcmp((const char *)a, "/dev/audio"));
     if (b == (O_RDONLY | O_NONBLOCK)) { opened_capture=preferred_capture; return capture_available ? 18 : -19; }
     assert(b == (O_WRONLY | O_NONBLOCK));
@@ -217,7 +218,8 @@ int wa_native_model(uint32_t n, uintptr_t a, uintptr_t b, uintptr_t c,
     return 0;
   }
   if (n == CIUKI_SYS_DEVCTL) {
-    if(a==19){if(b!=MIXER_ENUM_ENDPOINT)return -ENODEV;
+    if(a==19){if(b==MIXER_GET_LINE){line_reads++;if(line_refusal)return line_refusal;}
+      if(b!=MIXER_ENUM_ENDPOINT)return -ENODEV;
       struct ciuki_audio_endpoint *q=(void *)c;assert(d==sizeof(*q));
       if(q->role==CIUKI_ENDPOINT_PLAYBACK){if(q->index)return -ENOENT;q->identity=0x1001;q->selected=1;strcpy(q->name,"Primary fixture output");return 0;}
       if(q->role==CIUKI_ENDPOINT_CAPTURE){if(!capture_available || q->index>=4)return -ENOENT;q->source=q->index;q->identity=0x1004+q->source;q->selected=q->source==preferred_capture;strcpy(q->name,"Fixture capture");return 0;}return -ENOENT;
@@ -397,7 +399,7 @@ static void reset_worker(uint32_t rate) {
   device_phase_us=dispatch_us=processing_us=0;
   completion_header=0; completions=0;
   native_consumed=native_accepted=0;
-  lines_have=0; quitting=0; stop_at=1000;
+  lines_have=0; lines_fd=-1; quitting=0; stop_at=1000;
   if (rate) assert(!wa_open(&engine,rate));
 }
 static uint32_t fired[32], fire_count;
@@ -636,7 +638,7 @@ struct position_fixture {uint32_t type,value[2];};
 extern uint32_t W32API waveOutGetPosition(uintptr_t,struct position_fixture *,uint32_t);
 static void test_multiple_outputs(void)
 {
-  wa_close(&engine);multiple_model=1;multiple_preferred=0;quitting=0;
+  wa_close(&engine);multiple_model=1;multiple_preferred=0;quitting=0;lines_fd=-1;lines_have=0;
   struct wa_format f={1,2,48000,192000,4,16,0};uintptr_t first,other,mapper;
   assert(waveOutGetNumDevs()==2);
   assert(!waveOutOpen(&first,0,&f,0,0,0) && !waveOutOpen(&other,1,&f,0,0,0));
@@ -674,7 +676,7 @@ static void test_multiple_outputs(void)
   multiple_fd[0].consumed=multiple_fd[0].accepted;multiple_fd[1].consumed=multiple_fd[1].accepted;worker_pass();
   assert((ah.flags&WA_DONE) && (bh.flags&WA_DONE));assert(!waveOutClose(first) && !waveOutClose(other));
   wa_close(&engine);for(unsigned i=1;i<WA_OUTPUT_CONTEXTS;i++)if(outputs[i].engine){wa_close(outputs[i].engine);wa_free(outputs[i].engine);outputs[i]=(struct output_context){.fd=-1};}
-  assert(multiple_closed==multiple_opened && !private_bytes);multiple_model=0;
+  assert(multiple_closed==multiple_opened && !private_bytes);multiple_model=0;lines_fd=-1;lines_have=0;
   puts("PASS two physical waveOut engines: separate PCM, consumed positions, frozen handles, mapper preference, callbacks and teardown");
 }
 static unsigned barrier_calls;
@@ -745,6 +747,18 @@ int main(void) {
    * MCI/wave call, holding the audio lock. winmm's process detach
    * (lpReserved non-NULL) neither takes that lock nor waits for the
    * worker: the mock WaitForSingleObject asserts on the held lock. */
+  /* fx-q3mesa: one /dev/mixer description serves every 100-ms line poll;
+   * a refused descriptor is dropped and reopened by the next poll. */
+  lines_fd = -1; lines_have = 0; mixer_opens = line_reads = 0;
+  uint32_t saved_now = now;
+  for (unsigned i = 0; i < 5; i++) { now = saved_now + i * 100; lines_poll(); }
+  assert(mixer_opens == 1 && line_reads == 15 && lines_fd == 19);
+  line_refusal = -EBADF; now += 100; lines_poll();
+  assert(lines_fd < 0 && line_reads == 16);
+  line_refusal = 0; now += 100; lines_poll();
+  assert(mixer_opens == 2 && lines_fd == 19 && line_reads == 19);
+  now = saved_now;
+  puts("PASS fx-q3mesa mixer line poll keeps one descriptor");
   uint32_t entries = lock_entries, waited = waits;
   guard.RecursionCount = 1;
   guard.OwningThread = 9;

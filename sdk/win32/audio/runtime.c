@@ -33,6 +33,10 @@ static uint32_t private_bytes;
 
 static HANDLE worker;
 static HANDLE changed;
+/* fx-q3mesa: set under the guard with every SetEvent(changed). The worker
+ * resets the auto-reset event only after a signal, instead of one
+ * ResetEvent system call per pass (about 190 passes/s per 44.1-kHz stream). */
+static uint32_t change_signalled;
 static volatile uint32_t quitting;
 static volatile uint32_t module_pinned;
 extern void wa_timers_tick(uint32_t);
@@ -217,8 +221,10 @@ void W32API CiukiAudioLock(void) {
 void W32API CiukiAudioUnlock(void) {
   /* The frozen cross-DLL API uses unlock as its conservative change signal.
    * Signal while locked: the worker cannot clear a newer observation. */
-  if (changed)
+  if (changed) {
+    change_signalled = 1;
     SetEvent(changed);
+  }
   LeaveCriticalSection(&guard);
 }
 /* fx-q3mesa: DirectSound GetCurrentPosition, Lock and Unlock run once or
@@ -235,20 +241,29 @@ void W32API CiukiAudioUnlockQuiet(void) {
 }
 static uint32_t lines_previous;
 static int lines_have;
+/* fx-q3mesa: the worker keeps one read-only /dev/mixer description for its
+ * 10-Hz line poll instead of a path lookup, open and close (which takes the
+ * kernel audio service lock) every 100 ms. Any refused read drops it; the
+ * next poll opens a fresh one. Process teardown closes it. */
+static int lines_fd=-1;
 static void lines_poll(void) {
   uint32_t now=GetTickCount();
   if (lines_have && now-lines_previous<100) return;
   lines_previous=now; lines_have=1;
-  int fd=native(CIUKI_SYS_OPEN,(uintptr_t)"/dev/mixer",O_RDONLY,0,0);
+  if (lines_fd<0) lines_fd=native(CIUKI_SYS_OPEN,(uintptr_t)"/dev/mixer",O_RDONLY,0,0);
+  int fd=lines_fd;
   if (fd<0) return;
   for (unsigned i=0;i<3;i++) {
     struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=i+1};
-    if (!native(CIUKI_SYS_DEVCTL,fd,MIXER_GET_LINE,(uintptr_t)&line,sizeof(line)) &&
-        line.available && line.left<=100 && line.right<=100) {
+    int r=native(CIUKI_SYS_DEVCTL,fd,MIXER_GET_LINE,(uintptr_t)&line,sizeof(line));
+    if (!r && line.available && line.left<=100 && line.right<=100) {
       for(unsigned n=0;n<WA_OUTPUT_CONTEXTS;n++)if(outputs[n].engine){outputs[n].engine->line_gain[i][0]=line.mute ? 0 : line.left;outputs[n].engine->line_gain[i][1]=line.mute ? 0 : line.right;}
     }
+    /* A missing line is a normal answer; a refused descriptor is not. */
+    if (r==-EBADF || r==-EACCES || r==-ENOTTY || r==-EIO) {
+      native(CIUKI_SYS_CLOSE,fd,0,0,0); lines_fd=-1; break;
+    }
   }
-  native(CIUKI_SYS_CLOSE,fd,0,0,0);
 }
 static uint32_t output_pass(struct wa_engine *e)
 {
@@ -265,7 +280,7 @@ static uint32_t output_pass(struct wa_engine *e)
      * callback backpressure or a temporarily full native stream. */
     for (unsigned i = 0; i < WA_LEAD / WA_QUANTUM; i++) {
       uint64_t before = e->accepted;
-      r = wa_pump(e);
+      r = wa_pump_polled(e); /* wa_poll above observed this pass's counter */
       if (r || e->accepted == before ||
           e->accepted - e->consumed >= WA_LEAD)
         break;
@@ -296,7 +311,10 @@ static uint32_t output_pass(struct wa_engine *e)
 }
 static uint32_t worker_pass(void) {
   EnterCriticalSection(&guard);
-  ResetEvent(changed);
+  if (change_signalled) {
+    change_signalled = 0;
+    ResetEvent(changed);
+  }
   lines_poll();
   uint32_t input_observed = GetTickCount();
   wa_input_tick();
