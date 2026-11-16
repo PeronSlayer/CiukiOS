@@ -2552,7 +2552,19 @@ static void find_logs(struct fat_volume *v) {
     v->log_directory=UINT32_MAX;
     int e=fat_lookup(v,v->type==32 ? v->root : 0,"SYSTEM",&entry);
     if (e || !(entry.attr&FAT_ATTR_DIR)) return;
-    e=fat_lookup(v,entry.first,"LOGS",&entry);
+    uint32_t parent=entry.first;
+    struct fat_entry marker;
+    /* Recovery runs before namespace views bind. Use the same physical
+     * baseline selector as mount.c, never the logical /System alias. */
+    if (!fat_lookup(v,parent,"UPDATE",&marker) && (marker.attr&FAT_ATTR_DIR) &&
+        !fat_lookup(v,marker.first,"NATIVE.LAY",&marker) && !(marker.attr&FAT_ATTR_DIR)) {
+        e=fat_lookup(v,v->type==32 ? v->root : 0,"CIUKIOS",&entry);
+        if (e || !(entry.attr&FAT_ATTR_DIR)) return;
+        e=fat_lookup(v,entry.first,"SYSTEM",&entry);
+        if (e || !(entry.attr&FAT_ATTR_DIR)) return;
+        parent=entry.first;
+    }
+    e=fat_lookup(v,parent,"LOGS",&entry);
     if (!e && (entry.attr&FAT_ATTR_DIR)) v->log_directory=entry.first;
 }
 static bool boot_log(struct fat_volume *v, uint32_t dir, const struct fat_entry *file) {

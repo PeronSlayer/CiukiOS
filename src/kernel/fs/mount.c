@@ -2158,8 +2158,8 @@ int storage_shutdown(struct storage *s)
         if (e) { holder_begin(s,"pagefile",2); if (readers && dosvm_image_shutdown_resume) dosvm_image_shutdown_resume(); return e; }
     }
     int e=shutdown_volumes(s);
-    if (e && paged) { if (pager_resume) pager_resume(); else if (pagefile_reattach) pagefile_reattach(&system_pagefile); }
-    if (e && readers && dosvm_image_shutdown_resume) dosvm_image_shutdown_resume();
+    if (e && !s->stopped && paged) { if (pager_resume) pager_resume(); else if (pagefile_reattach) pagefile_reattach(&system_pagefile); }
+    if (e && !s->stopped && readers && dosvm_image_shutdown_resume) dosvm_image_shutdown_resume();
     return e;
 }
 /* T23 trial c42f556e: the shutdown preflight waits for the namespace, for
@@ -2204,9 +2204,17 @@ static int shutdown_volumes(struct storage *s)
              wait_ms,-FS_EBUSY);
         s->writer_quiescing=false; vfs_unlock(&s->vfs); fs_event_wake(&s->vfs.volume_changed); return -FS_EBUSY;
     }
-    vfs_tag_locked(&s->vfs,"commit"); vfs_site_locked(&s->vfs,"mount");
+    /* Unlike an ordinary commit, dismount cannot admit data readers during
+     * its unlocked I/O phases. They would acquire new lifetime pins after
+     * preflight, making detach fail after storage was already stopped. */
+    vfs_tag_locked(&s->vfs,"shutdown"); vfs_site_locked(&s->vfs,"mount");
     /* fx-5: the first holder is recorded; the refusal changes nothing. */
     const char *busy = 0; unsigned busy_drive = 0, busy_node = 0; bool busy_ro = false;
+    /* A suspended lookup/transaction can own no node or identity at all.
+     * vfs_detach_locked checks this lifetime counter too: refuse here,
+     * while the writer and all mounts can still serve a retry. */
+    for (unsigned d=0;d<26 && !busy;d++)
+        if (vfs_drive_present(&s->vfs,d) && s->vfs.transaction_users[d]) { busy="transaction"; busy_drive=d; }
     for (unsigned i = 0; i < VFS_NODES && !busy; i++) if (s->vfs.nodes[i].refs && (!s->vfs.nodes[i].ro || s->vfs.nodes[i].generation==s->vfs.generation[s->vfs.nodes[i].drive]))
         { busy = "open"; busy_drive = s->vfs.nodes[i].drive; busy_node = i; }
     for (unsigned d=0;d<26 && !busy;d++) if (s->vfs.volumes[d] && vfs_identity_busy(&s->vfs,s->vfs.volumes[d])) { busy="identity"; busy_drive=d; }
@@ -2221,7 +2229,18 @@ static int shutdown_volumes(struct storage *s)
          * writer (executable snapshot, FAT transaction): owner=kernel. */
         struct vfs_holder h={0};
         holder_text(h.kind,sizeof(h.kind),busy); h.drive=busy_drive<26 ? busy_drive : 25;
-        if (busy[0]=='o') open_holder(s,busy_node,&h);
+        if (busy[0]=='t') {
+            holder_text(h.owner,sizeof(h.owner),"kernel");
+            for (const struct vfs_lifetime *pin=s->vfs.lifetimes;pin;pin=pin->next) if (pin->drive==h.drive) {
+                holder_text(h.process,sizeof(h.process),pin->owner.task.name);
+                holder_text(h.file,sizeof(h.file),pin->file);
+                klog("[storage] shutdown transaction drive=%c task=%s#%u op=%s site=%s file=%s",
+                     'A'+h.drive,pin->owner.task.name,pin->owner.task.id,pin->owner.op,pin->owner.site,
+                     pin->file[0] ? pin->file : "-");
+                break;
+            }
+        }
+        else if (busy[0]=='o') open_holder(s,busy_node,&h);
         else if (!px_volume_holder || !px_volume_holder(&s->vfs,busy_ro ? 0 : s->vfs.volumes[h.drive],
                                                          busy_ro ? s->vfs.ro_volumes[h.drive] : 0,&h))
             holder_text(h.owner,sizeof(h.owner),"kernel");
@@ -2253,7 +2272,11 @@ static int shutdown_volumes(struct storage *s)
     }
     if (!result) for (unsigned d = 0; d < 26; d++) if (vfs_drive_present(&s->vfs,d)) {
         result = vfs_detach_locked(&s->vfs, d);
-        if (result) break;
+        if (result) {
+            klog("[storage] shutdown detach drive=%c result=%d transactions=%u holder=detach-invariant",
+                 'A'+d,result,s->vfs.transaction_users[d]);
+            break;
+        }
     }
     vfs_unlock(&s->vfs);
     return result;
@@ -2714,6 +2737,14 @@ void storage_init(void)
         s->raw[slot].lba48 = dev->lba48;
         drivers_storage_add((struct activation_entry){ .kind = ACTIVATION_STORAGE,
             .disk = slot, .error = e, .readonly = true, .reason = "disk_scan" });
+    }
+    /* The boot volume's raw recorder is bound by enumeration. Persist the
+     * RAM prefix before the integrity walk: a failure inside that walk
+     * must leave evidence even though logical log paths cannot open yet. */
+    if (policy.bootlog && blackbox_checkpoint) {
+        klog("[storage] mounted volumes; checkpoint before integrity");
+        int checkpoint=blackbox_checkpoint();
+        if (checkpoint) klog("[storage] mount checkpoint result=%d",checkpoint);
     }
     for (unsigned d=2;d<26;d++) {
         struct storage_volume *v=storage_volume(s,d);

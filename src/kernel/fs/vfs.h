@@ -142,6 +142,15 @@ struct vfs_hold_info {
     bool file_read; /* diagnostic covers a private file read, not a drive reservation */
     uint8_t attribution; /* explicit operation/site; fallback text is not a tag */
 };
+/* Stack-owned while a cold walk, transaction or device window has dropped
+ * its reservation. Namespace protected; diagnostic ownership survives the
+ * gap even when the operation has no open file node yet. */
+struct vfs_lifetime {
+    struct vfs_lifetime *next;
+    struct vfs_hold_info owner;
+    unsigned drive;
+    char file[40];
+};
 #define VFS_ATTR_OPERATION 1u
 #define VFS_ATTR_SITE 2u
 #define VFS_ATTR_COMPLETE (VFS_ATTR_OPERATION | VFS_ATTR_SITE)
@@ -187,6 +196,7 @@ struct vfs {
      * metadata operations wait for these short per-file I/O phases. */
     uint32_t readers[26];
     uint32_t transaction_users[26]; /* lifetime only; never reader exclusion */
+    struct vfs_lifetime *lifetimes;
     /* f1-89 writer turn: one FAT-mutating operation per letter plans and
      * publishes at a time. Namespace operations keep it for their whole
      * life; data operations (write, extend, truncate, publish, attributes)
