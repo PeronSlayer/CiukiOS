@@ -36,6 +36,22 @@
 #undef _SC_THREAD_STACK_MIN
 #include <unistd.h>
 #define CU_PTR(p) ((uintptr_t)(p))
+/* Keep the production folder-ID/layout selection, replacing only the
+ * selected common locations with this fixture's temporary directories. */
+#include "profile.h"
+static const char *links_common_roots[2];
+static unsigned links_native_layout;
+static const char *gate_profile_common_folder(uint32_t id)
+{
+    const char *path=profile_common_folder(id);
+    if (!links_common_roots[0]) return path;
+    assert(id==34 || id==36);
+    const char *expected=id==36 ?
+        (links_native_layout ? "/CiukiOS/Shared/Start Menu/Programs" : "/Windows/Start Menu/Programs") :
+        (links_native_layout ? "/CiukiOS/Shared/Desktop" : "/Windows/Desktop");
+    assert(path && !strcmp(path,expected));
+    return links_common_roots[id==34];
+}
 static int output_fd=-1;
 static bool poll_resources,poll_invalid,expect_resource_sleep;
 static unsigned poll_resource_step,poll_resource_sleeps;
@@ -50,7 +66,9 @@ __attribute__((unused)) static uint32_t gate_display_call(uintptr_t op,uintptr_t
 #define CIUKI_RAW_H
 #define mmap gate_mmap
 #define main desktop_main
+#define profile_common_folder gate_profile_common_folder
 #include "../../../apps/desktop/desktop.c"
+#undef profile_common_folder
 /* The deterministic gate has no bundled-volume backend. */
 static unsigned game_queries;
 int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
@@ -73,6 +91,9 @@ int mixer_preferences_restore(int fd, int (*apply)(int, unsigned, void *, size_t
 #undef mmap
 /* f2-33: only the Task Manager scenario lists processes; not exercised here. */
 int ciuki_proc_list(void *buffer, uint32_t bytes) { (void)buffer; (void)bytes; errno = ENOSYS; return -1; }
+/* Like app_replay, this gate has no FAT metadata service. */
+int ciuki_file_info_get(const char *path, struct ciuki_file_info *out)
+{ (void)path; (void)out; errno=ENOSYS; return -1; }
 /* Gate/replay hosts leave audio hooks unset; the worker has its own host harness. */
 void desk_sound_init(struct desktop *d) { (void)d; }
 void desk_sound_results(struct desktop *d) { (void)d; }
@@ -724,6 +745,14 @@ static void links_policy_test(void)
     snprintf(path,sizeof(path),"%s/Gamma.ciuki",roots[3]); link_write(path,"Gamma","/Programs/gamma",1700000000);
     const char *saved[4]; memcpy(saved,links_roots,sizeof(saved));
     for (unsigned r=0;r<4;r++) links_roots[r]=roots[r];
+    /* A bypass of the folder-ID selector must fail, even though the
+     * selected location is redirected to the same temporary tree. */
+    links_roots[0]="";
+    char *saved_profile=getenv("USERPROFILE") ? strdup(getenv("USERPROFILE")) : NULL;
+    assert(!getenv("USERPROFILE") || saved_profile);
+    assert(!unsetenv("USERPROFILE"));
+    links_common_roots[0]=roots[0]; links_common_roots[1]=roots[1];
+    links_native_layout=0;
     struct links_worker *w=calloc(1,sizeof(*w)); assert(w);
     assert(!pthread_mutex_init(&w->mutex,NULL) && !pthread_cond_init(&w->changed,NULL));
     /* The worker belongs to a desktop, as links_start sets it (fx-deskstall
@@ -735,14 +764,23 @@ static void links_policy_test(void)
     assert(!strcmp(w->published[1].launch.label,"Beta") && !strcmp(w->published[2].launch.label,"Gamma"));
     assert(game_queries==queries+CIUKI_DOSVM_GAME_COUNT && w->reads==3 && w->scans==1 && w->game_scans==1);
     struct desk_link_entry first[3]; memcpy(first,w->published,sizeof(first));
-    /* fx-commondesktop: switching profiles adds that user's Programs without
-     * losing either common root. Test two users and the profile-less mode. */
+    /* Both layouts keep both common roots while switching between two
+     * users. A profile-less process selects the layout-0 locations. */
     char personal[260]; snprintf(personal,sizeof(personal),"%s/personal",base); assert(!mkdir(personal,0700));
     snprintf(path,sizeof(path),"%s/Personal.lnk",personal); link_write(path,"Personal","/Programs/personal",1700000000);
-    for (unsigned user=0;user<3;user++) {
-        struct user_profile profile;
-        users_profile(&profile,user==0 ? "" : user==1 ? "First" : "Second",user,USERS_PROFILES);
-        assert(!user || strstr(profile.programs,"/Windows/Profiles/"));
+    for (unsigned layout=0;layout<2;layout++) for (unsigned user=layout;user<3;user++) {
+        links_native_layout=layout;
+        links_roots[1]=layout ? "" : roots[1];
+        if (layout) assert(!setenv("USERPROFILE",user==2 ? "/CiukiOS/Users/Second" : "/CiukiOS/Users/First",1));
+        else if (user) assert(!setenv("USERPROFILE",user==1 ? "/Windows/Profiles/First" : "/Windows/Profiles/Second",1));
+        else assert(!unsetenv("USERPROFILE"));
+        if (!layout) {
+            struct user_profile profile;
+            users_profile(&profile,user==0 ? "" : user==1 ? "First" : "Second",user,USERS_PROFILES);
+            assert(!user || strstr(profile.programs,"/Windows/Profiles/"));
+        }
+        assert(user ? profile_root_path() && !strcmp(profile_root_path(),getenv("USERPROFILE")) : !profile_root_path());
+        assert(profile_native(profile_root_path())==!!layout);
         struct desk_link_entry entries[16]; struct link_stamp stamps[16];
         struct links_scan scan={.out=entries,.stamps=stamps,.cap=16};
         if (user) snprintf(scan.programs,sizeof(scan.programs),"%s",personal);
@@ -753,7 +791,11 @@ static void links_policy_test(void)
             if (!strcmp(entries[i].launch.label,"Beta")) { assert(!entries[i].desktop); common_programs++; }
         }
         assert(common_desktop==1 && common_programs==1);
+        /* Passing the common Programs itself must not scan it twice. */
+        snprintf(scan.programs,sizeof(scan.programs),"%s",gate_profile_common_folder(36));
+        assert(links_list(&scan)==3);
     }
+    links_native_layout=0; links_roots[1]=roots[1]; assert(!unsetenv("USERPROFILE"));
     snprintf(path,sizeof(path),"%s/Personal.lnk",personal); assert(!unlink(path)); assert(!rmdir(personal));
     /* Unchanged shortcuts keep their records: no read, no game query, same bytes. */
     links_scan_once(w,0);
@@ -779,6 +821,8 @@ static void links_policy_test(void)
     }
     assert(scans==1 && !games);
     for (unsigned r=0;r<4;r++) links_roots[r]=saved[r];
+    links_common_roots[0]=links_common_roots[1]=NULL;
+    if (saved_profile) { assert(!setenv("USERPROFILE",saved_profile,1)); free(saved_profile); }
     pthread_mutex_destroy(&w->mutex); pthread_cond_destroy(&w->changed); free(w); free(d);
     snprintf(path,sizeof(path),"%s/Tools/Beta.lnk",roots[0]); assert(!unlink(path));
     snprintf(path,sizeof(path),"%s/Tools",roots[0]); assert(!rmdir(path));
@@ -788,7 +832,8 @@ static void links_policy_test(void)
     for (unsigned r=0;r<4;r++) assert(!rmdir(roots[r]));
     assert(!rmdir(base));
     printf("PASS F2-95 shortcut scan: records reused when unchanged (reads=4 over 3 scans), games queried only on request, "
-           "fx-idle43 60 s idle: scans=%u (img43: 6) game_queries=%u; explicit refresh remains immediate\n",scans,games);
+           "fx-idle43 60 s idle: scans=%u (img43: 6) game_queries=%u; explicit refresh remains immediate; "
+           "layout0=profileless+two-users layout1=two-users common-programs=deduplicated\n",scans,games);
 }
 
 /* fx-accellost (T23 74f361b1: 5,186 "stall stage=shell" records with no input

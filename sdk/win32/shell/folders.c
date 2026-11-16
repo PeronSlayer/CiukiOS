@@ -156,7 +156,7 @@ static int redirected_documents(char out[260])
   w32_copy(record,settings,end); shell_copy(record+end,sizeof(record)-end,"documents.target");
   if(!document_dos_path(record,dos))return 0;
   WCHAR wide[260]; if(!shell_utf8_decode(dos,wide,260))return 0;
-  HANDLE f=CreateFileW(wide,0x80000000u,7,0,3,0,0); if(f==(HANDLE)~0u)return 0;
+  HANDLE f=CreateFileW(wide,0x80000000u,7,0,3,0,0); if(f==K32_INVALID)return 0;
   DWORD used=0; BOOL read=ReadFile(f,bytes,sizeof(bytes),&used,0); CloseHandle(f);
   if(!read || used<2 || used==sizeof(bytes) || bytes[0]!='/' || bytes[used-1]!='\n')return 0;
   bytes[used-1]=0;

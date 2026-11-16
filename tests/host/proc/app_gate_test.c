@@ -73,6 +73,12 @@ int main(void)
     if (vfs_attach(&vfs,2,&volume) || files_attach(&vfs,&space)) abort();
     struct file_ledger before, after, detached;
     files_snapshot(space,&before);
+    /* fx-mesasavage's two resident identities account for the baseline
+     * increase; neither is an extra lookup allocation or an orphan. */
+    if (!space->dri || !space->drm || space->dri->parent != space->dev ||
+        space->drm->parent != space->dri || space->dri->kind != PX_DEV ||
+        space->drm->kind != PX_DRM || strcmp(space->dri->entry.name,"dri") ||
+        strcmp(space->drm->entry.name,"card0")) abort();
     /* Same node creation/reuse used by a file lookup in the gate; no open
      * references survive. Repeated lookups must reuse the named identity. */
     struct fat_entry entry = {.parent=2,.index=7};

@@ -36,8 +36,8 @@ import re, sys
 root, out = map(Path, sys.argv[1:])
 s = (root / "src/kernel/core/task.c").read_text()
 body = s[s.index("static struct task *rq_head"):s.index("static struct task *all_tasks")].replace("static ","static __attribute__((unused)) ")
-# fx-fgproc: priority_base asks task_foreground (focused process boost).
-for name in ("rq_remove", "task_foreground", "priority_base", "priority_init", "rq_link", "rq_push", "tick_reached", "device_throttled", "device_urgent", "rq_take", "rq_pop"):
+# fx-fgproc/fx-t23desk: include the production predicates used by the queue.
+for name in ("rq_remove", "task_foreground", "priority_base", "priority_init", "rq_link", "starvation_eligible", "rq_push", "tick_reached", "device_throttled", "device_urgent", "rq_take", "rq_pop"):
     match = re.search(r"^static [^\n]+\b"+name+r"\([^\n]*\)\n\{",s,re.M)
     assert match, name
     depth, end = 1, match.end()
