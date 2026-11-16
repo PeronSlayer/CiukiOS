@@ -75,6 +75,7 @@ def load(root=ROOT):
             if phase in title:
                 validate_inputs(title[phase])
         validate_gameplay_note(title)
+        validate_checkpoint_input(title)
         coverage = title['coverage_targets']
         require(isinstance(coverage, dict) and set(coverage) == {'video', 'extender', 'extender_version', 'extender_evidence', 'music', 'mouse', 'joystick'}, 'coverage fields')
         require(type(coverage['mouse']) is bool and type(coverage['joystick']) is bool, 'input coverage boolean')
@@ -113,6 +114,10 @@ def load(root=ROOT):
         calibration = title['calibration']
         if calibration is not None:
             validate_calibration(calibration)
+            checkpoint = checkpoint_input(title)
+            if checkpoint and calibration['single'] is not None:
+                require({k: checkpoint[k] for k in ('region', 'sha256')} == calibration['single'],
+                        'captured marker must equal the reviewed gameplay checkpoint')
             for role, record in calibration.get('roles', {}).items():
                 steps = record['steps']
                 require(steps['title'] == title['id'] and title['lan'] is not None and
@@ -331,6 +336,26 @@ def validate_gameplay_note(value):
         require(value['idle'] == value['quit'][:len(value['idle'])]
                 and len(value['idle']) < len(value['quit']),
                 'safe idle must be a strict prefix of quit inputs')
+
+
+def checkpoint_input(value):
+    phase = value.get('begin') or value.get('enter', [])
+    last = phase[-1] if phase else None
+    return last.get('wait_screen') if isinstance(last, dict) and last.get('wait_screen', {}).get('checkpoint') else None
+
+
+def validate_checkpoint_input(value, region=None):
+    """A retained gameplay frame precedes live play and follows all entry input."""
+    markers = [item['wait_screen'] for phase in ('start', 'enter', 'begin', 'play', 'idle', 'quit')
+               for item in value.get(phase, []) if isinstance(item, dict)
+               and item.get('wait_screen', {}).get('checkpoint')]
+    if not markers:
+        return
+    checkpoint = checkpoint_input(value)
+    require(len(markers) == 1 and checkpoint is markers[0],
+            'checkpoint marker must be the final enter/begin input, exactly once')
+    if region is not None:
+        require(checkpoint['region'] == region, 'checkpoint marker must cover the complete gameplay region')
 
 
 def start_step(title):

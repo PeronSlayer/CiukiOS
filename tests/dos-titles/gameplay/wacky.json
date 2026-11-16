@@ -164,5 +164,5 @@
       }
     }
   ],
-  "gameplay_note": "fx-swcal round 2: wait for the live TIGI race HUD before controls; Up/Ctrl previously landed in the track preview. Exercise default Alt throttle, steering and Ctrl fire, capture live gameplay, then hold the ESC race menu during audio observation. Leave Race returns to track selection: wait for that screen, ESC to the main menu, wait for it, then Up selects Leave Game from Single Player Racing. Do not send eight Down keys at track selection or leave the main menu idle until Demo Mode. Fresh lead review must confirm countdown, movement, audio and natural return."
+  "gameplay_note": "fx-accdos53L: img53L still ran the older promoted route, not this fx-swcal draft. It finished in the race menu (Save And Quit highlighted), with no DOS return. Retain the existing observable TIGI HUD, Back To Race, track-selection and main-menu barriers and the mapped Leave Race / ESC / Up to Leave Game route. Exercise Alt throttle, steering and Ctrl fire, capture live gameplay, then hold the race menu during audio observation. Lead must review the actual Quit/outro transitions and natural return before promotion; no blind eight-Down navigation."
 }

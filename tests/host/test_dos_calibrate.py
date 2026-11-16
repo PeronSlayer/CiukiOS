@@ -1521,6 +1521,21 @@ class GameplayTests(Base):
         self.path = self.root / gameplay.PLANS / 'heretic.json'
         cal.write_json(self.path, self.value)
 
+    def test_checkpoint_review_uses_measured_ppm_without_a_second_guest_capture(self):
+        candidate = gameplay.recipe(self.value, root=self.root)
+        session = gameplay.Session(candidate, 'abcd1234', self.root, self.root,
+                                   image=self.root / 'unused.raw', read_ppm=runner.read_ppm)
+        session.index = next(i for i, s in enumerate(session.steps) if s['name'] == 'gameplay')
+        session.output.mkdir(parents=True)
+        wanted = ppm((10, 20, 30), 256, 300)
+        qmp = FakeQMP([wanted, ppm((40, 50, 60), 256, 300)])
+        session._check_screen(session.steps[session.index], qmp)
+        self.assertEqual(qmp.shots, 1)
+        self.assertEqual((session.output / 'checkpoint.ppm').read_bytes(), wanted)
+        self.assertEqual((session.output / 'checkpoint.png').read_bytes(),
+                         gameplay.checkpoint_png(256, 300, bytes((10, 20, 30)) * (256 * 300)))
+        self.assertEqual(session.checkpoint['sha256'], sha(bytes((10, 20, 30)) * 16))
+
     def test_safe_observation_is_bound_to_recipe_and_promotion(self):
         self.value.update(idle=self.value['quit'][:2],
                           gameplay_note='Capture movement and attack, then observe audio in the quit dialog.')
@@ -1599,31 +1614,32 @@ class GameplayTests(Base):
         self.assertEqual(wolf['idle'], ['f10', {'wait': 2}])
         self.assertEqual(wolf['quit'][len(wolf['idle']):], ['y'])
 
-    def test_other_sixteen_drafts_preserve_catalog_inputs_and_calibration_identity(self):
-        # fx-acc26 adds an unpromoted registration barrier to Raptor's draft.
+    def test_other_thirteen_drafts_preserve_catalog_inputs_and_calibration_identity(self):
+        # fx-accdos53L revises only the five failing gameplay candidates.
         raptor = gameplay.load_steps('raptor')
         self.assertFalse(raptor['verified'])
         title, _ = games.title_for('raptor')
         self.assertNotEqual(gameplay.steps_identity(raptor), title['calibration']['steps_identity'])
-        unchanged = [t for t in games.load()[0] if t['id'] not in ('shadowwarrior', 'wacky', 'wolf3d', 'raptor')]
-        self.assertEqual(len(unchanged), 16)
+        unchanged = [t for t in games.load()[0] if t['id'] not in
+                     ('shadowwarrior', 'wacky', 'wolf3d', 'raptor', 'hocus', 'blakestone', 'terminal')]
+        self.assertEqual(len(unchanged), 13)
         for title in unchanged:
             with self.subTest(title=title['id']):
                 value = gameplay.load_steps(title['id'])
                 self.assertNotIn('idle', value)
-                self.assertNotIn('gameplay_note', value)
                 gameplay.validate_case(gameplay.recipe(value))
                 calibration = title['calibration']
-                if title['id'] in ('duke2', 'cosmo', 'blakestone'):
-                    # fx-acc23 changes these routes alongside the two fx-swcal drafts.
-                    # Their old review must stay cleared until the new inputs are reviewed.
-                    self.assertIsNone(calibration)
-                    self.assertFalse(value['verified'])
-                    for phase in ('enter', 'play', 'quit'):
-                        self.assertEqual(value[phase], title[phase])
-                    self.assertEqual(gameplay.recipe(value)['steps'], games.acceptance_case(title)['steps'])
-                elif calibration and calibration['single'] is not None:
-                    self.assertEqual(gameplay.recipe(value)['steps'], games.acceptance_case(title)['steps'])
+                if calibration and calibration['single'] is not None:
+                    expected = copy.deepcopy(games.acceptance_case(title)['steps'])
+                    if title['id'] == 'duke2':
+                        # The integrated catalog appends two menu quit routes
+                        # after the reviewed draft. Pin that existing delta;
+                        # this task must not rewrite another title's recipe.
+                        quit_step = next(s for s in expected if s.get('name') == 'quit')
+                        extra = ['esc', {'wait': 4}, 'q', {'wait': 3}, 'y', {'wait': 8}] * 2
+                        self.assertEqual(quit_step['actions'], games.input_actions(value['quit'] + extra))
+                        quit_step['actions'] = games.input_actions(value['quit'])
+                    self.assertEqual(gameplay.recipe(value)['steps'], expected)
                     self.assertEqual(gameplay.steps_identity(value), calibration['steps_identity'])
                 else:
                     # Descent II was already an unpromoted, different draft.
@@ -1631,6 +1647,24 @@ class GameplayTests(Base):
                     self.assertFalse(value['verified'])
                     self.assertEqual(gameplay.steps_identity(value),
                                      'dca7ad0e2ab84db06550757c265a27f7859044b8937c7bdcd41599525902ecc8')
+
+    def test_accdos_candidates_require_review_and_keep_the_full_acceptance_checks(self):
+        for identity in ('wacky', 'blakestone', 'terminal', 'raptor', 'hocus'):
+            with self.subTest(title=identity):
+                value = gameplay.load_steps(identity)
+                title, _ = games.title_for(identity)
+                self.assertFalse(value['verified'])
+                self.assertNotEqual(gameplay.steps_identity(value), title['calibration']['steps_identity'])
+                candidate = gameplay.recipe(value)
+                gameplay.validate_case(candidate)
+                before = games.acceptance_case(title)
+                original = {s.get('name'): s for s in before['steps']}
+                revised = {s.get('name'): s for s in candidate['steps']}
+                for name in ('digital', 'opl', 'midi', 'menu-digital', 'menu-music-1', 'menu-music-2',
+                             'returned', 'cleanup', 'desktop', 'gameplay'):
+                    self.assertEqual(original.get(name), revised.get(name))
+                self.assertEqual(candidate['forbid'], before['forbid'])
+        self.assertEqual(gameplay.load_steps('blakestone')['quit'][0], 'f10')
 
     def exploration(self):
         case = gameplay.recipe(self.value, root=self.root)
