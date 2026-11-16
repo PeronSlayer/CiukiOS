@@ -32,6 +32,7 @@ static unsigned fullscreen_palette_bits=6;
 
 static bool switching, awaiting_frame;
 static bool monitor_asleep;
+static bool monitor_native; /* asleep through the driver's DPMS, not the firmware's */
 static int monitor_power_run(int state);
 static bool awaiting_restored_frame;
 static bool fullscreen_display;
@@ -925,6 +926,21 @@ static int monitor_power_run(int state)
         (display_present_active && display_present_active()) || (switching && !monitor_asleep)) return -EBUSY;
     if (state==-1 && !monitor_asleep) return 0;
     if (state!=-1 && monitor_asleep) return 0;
+    /* fx-s3virge: a display driver ported from an X.Org DDX programs the
+     * monitor power state with its own DPMS entry point, while it keeps the
+     * mode (no firmware call, no mode transaction). `switching` still bars
+     * other display transactions while the monitor sleeps. */
+    if (monitor_native) {
+        int woke=display_monitor_power_native(0);
+        if (woke) return woke;
+        monitor_native=false; monitor_asleep=false; switching=false;
+        return 0;
+    }
+    if (!monitor_asleep && display_monitor_power_native) {
+        int slept=display_monitor_power_native(state==1 ? 1 : 3);
+        if (!slept) { monitor_native=true; monitor_asleep=true; switching=true; return 0; }
+        if (slept!=-EOPNOTSUPP) return slept;
+    }
     int e=biosvm_video_prepare();
     if (e) return e;
     if (!monitor_asleep) {

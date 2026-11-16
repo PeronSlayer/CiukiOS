@@ -1169,6 +1169,16 @@ void fbdev_cursor_hide(void)
     presenter_unlock();
 }
 
+int display_monitor_power_native(int mode)
+{
+    int e=-EOPNOTSUPP;
+    kmutex_lock(&presenter);
+    if (acceleration && !changing && !accel_inflight && acceleration->dpms)
+        e=acceleration->dpms(acceleration->ctx,mode);
+    presenter_unlock();
+    return e;
+}
+
 /* fx-selftest2 (fbdev.h). The presenter excludes the desktop's cursor
  * requests, so the driver's CRTC read-back cannot interleave with them; a
  * mode change, an engine request between its slices or a batch owner keeps

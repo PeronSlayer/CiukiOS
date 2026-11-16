@@ -1,0 +1,602 @@
+/* S3 ViRGE / DX / GX / GX2 / MX / VX and Trio3D: CiukiOS display driver on
+ * the X.Org xf86-video-s3virge 1.10.4 DDX (directive fx-s3virge).
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * Platform glue only: PCI identity, resource leases and mappings, the
+ * activation marker, quarantine, and the mode-provider transaction of the
+ * display service. Every register is programmed by the unmodified upstream
+ * driver in third_party/xf86-video-s3virge-1.10.4 (see ddx.h for the event
+ * mapping and docs/design/f7-family-s3-virge.md for the port).
+ *
+ * 3D: none. Upstream has no working 3D driver for this family (the Mesa
+ * s3v DRI driver was removed before Mesa 7.11.2 and never had a kernel DRM
+ * module in Linux), so render3d stays NULL and OpenGL is software. */
+#include <ciuki/kernel.h>
+#include <ciuki/cpu.h>
+#include <ciuki/display.h>
+#include <ciuki/display_driver.h>
+#include <ciuki/dos_video_modes.h>
+#include <ciuki/mm.h>
+#include <ciuki/registry.h>
+#include <ciuki/swdib.h>
+#include <ciuki/sync.h>
+#include <ciuki/timing.h>
+#include <ciuki/vga_ports.h>
+#include "../native.h"
+#include "ddx.h"
+
+enum { C_COLOUR, C_MONO, C_REGISTERS, C_CURSOR, C_VGA, NCLAIMS };
+#define REGISTER_BYTES 0x10000u
+#define VGA_BYTES 0x10000u
+static struct virge {
+    struct video_native native;
+    struct virge_ddx ddx;
+    struct virge_arena arena;
+    struct xddx_pci pci;
+    uint32_t vram;
+    int claims[NCLAIMS];
+    gen_t generations[NCLAIMS];
+    void *windows[NCLAIMS];             /* reserved once: stable addresses */
+    volatile uint8_t *mapped[NCLAIMS];
+    bool acquired, cursor_page, vga_window;
+} state = {
+    .native = {.id = "s3virge", .name = "S3 ViRGE", .marker = "C:/system/settings/accel-s3virge.cfg",
+               .reason = "pending", .cpu_safe = true},
+    .claims = {-1, -1, -1, -1, -1},
+};
+extern const struct display_driver s3virge_driver;
+
+/* ---- resource leases ---- */
+static bool extent(uint32_t base, uint32_t bytes)
+{
+    uint64_t end = (uint64_t)base + bytes;
+    if (!bytes || end > UINT32_MAX || (base < g_boot.kernel_end && end > g_boot.kernel_start)) return false;
+    for (unsigned n = 0; n < g_boot.e820_count; n++) {
+        const struct ciuki_e820 *e = &g_boot.e820[n];
+        if (e->type == CBI_E820_RAM && base < e->base + e->length && end > e->base) return false;
+    }
+    return true;
+}
+static bool lease_idle(int handle, gen_t generation)
+{
+    (void)handle; (void)generation;
+    /* Synchronous CPU access only: no DMA, interrupt or worker to drain once
+     * the mappings below are revoked. */
+    for (unsigned i = 0; i < NCLAIMS; i++) if (state.mapped[i]) return false;
+    return true;
+}
+static int release(void)
+{
+    static const uint32_t sizes[NCLAIMS] = {0, 0, REGISTER_BYTES, PAGE_SIZE, VGA_BYTES};
+    int e = 0;
+    for (unsigned i = 0; i < NCLAIMS; i++) {
+        if (state.mapped[i]) vmm_revoke_mmio((void *)state.mapped[i], sizes[i]);
+        state.mapped[i] = 0;
+    }
+    for (unsigned i = 0; i < NCLAIMS; i++) {
+        if (state.claims[i] < 0) continue;
+        int r = registry_quiesce(state.claims[i], state.generations[i], lease_idle);
+        if (!r) r = registry_release(state.claims[i], state.generations[i]);
+        if (r) { (void)registry_quarantine(state.claims[i], state.generations[i]); e = -EIO; }
+        state.claims[i] = -1;
+    }
+    state.acquired = false;
+    return e;
+}
+static int claim(unsigned which, enum res_type type, uint32_t base, uint32_t bytes)
+{
+    int h = registry_claim(type, base, base + bytes, state.native.id, false);
+    if (h < 0) return h;
+    state.claims[which] = h;
+    state.generations[which] = registry_get((unsigned)h)->generation;
+    return registry_activate(h, state.generations[which]);
+}
+static int window(unsigned which, uint32_t base, uint32_t bytes)
+{
+    if (!state.windows[which]) state.windows[which] = vmm_reserve_mmio(bytes);
+    void *at = state.windows[which] ? vmm_replace_mmio(state.windows[which], bytes, base, bytes) : 0;
+    if (!at) return -ENOMEM;
+    /* The port keeps the addresses across LeaveVT/EnterVT (s3v_port.h). */
+    if (at != state.windows[which] && state.ddx.port) virge_ddx_close(&state.ddx);
+    state.mapped[which] = at;
+    return 0;
+}
+/* VGA ports as Windows assigns them (3BCh-3BFh is a parallel port), the
+ * 64 KiB new-MMIO window at BAR0 + 16 MiB, the last page of video memory
+ * (hardware cursor image) when it lies outside the frame, and the legacy
+ * A0000h window for the X server's font-plane save and restore. */
+static int acquire(const struct fb_device *f, uint32_t frame_bytes)
+{
+    if (state.acquired) return 0;
+    uint32_t bar = (uint32_t)state.pci.bar0;
+    int e = claim(C_COLOUR, RES_PORT, CIUKI_VGA_COLOR_FIRST, CIUKI_VGA_COLOR_END - CIUKI_VGA_COLOR_FIRST);
+    if (!e) e = claim(C_MONO, RES_PORT, CIUKI_VGA_MONO_FIRST, CIUKI_VGA_MONO_END - CIUKI_VGA_MONO_FIRST);
+    if (!e && !extent(bar + 0x1000000u, REGISTER_BYTES)) e = -ENODEV;
+    if (!e) e = claim(C_REGISTERS, RES_MMIO, bar + 0x1000000u, REGISTER_BYTES);
+    if (!e) e = window(C_REGISTERS, bar + 0x1000000u, REGISTER_BYTES);
+    state.cursor_page = false;
+    uint32_t page = state.vram - PAGE_SIZE;
+    if (!e && state.vram >= PAGE_SIZE && frame_bytes <= page && extent(bar + page, PAGE_SIZE) &&
+        !claim(C_CURSOR, RES_MMIO, bar + page, PAGE_SIZE) && !window(C_CURSOR, bar + page, PAGE_SIZE)) state.cursor_page = true;
+    else if (!e && state.claims[C_CURSOR] >= 0) e = -EBUSY; /* claimed but not mapped */
+    state.vga_window = false;
+    if (!e && !claim(C_VGA, RES_MMIO, 0xA0000, VGA_BYTES) && !window(C_VGA, 0xA0000, VGA_BYTES)) state.vga_window = true;
+    else if (!e && state.claims[C_VGA] >= 0) e = -EBUSY;
+    (void)f;
+    if (e) { (void)release(); return e; }
+    state.acquired = true;
+    return 0;
+}
+
+/* ---- platform services of the port ---- */
+static int sv_map(void *ctx, enum xddx_map_kind kind, uint64_t physical, uint32_t bytes, void **out)
+{
+    (void)ctx;
+    if (!state.acquired) return -EIO;
+    if (kind == XDDX_MAP_REGISTERS && physical == state.pci.bar0 + 0x1000000u && bytes == REGISTER_BYTES) {
+        *out = (void *)state.mapped[C_REGISTERS];
+        return 0;
+    }
+    if (kind == XDDX_MAP_VGA && physical == 0xA0000 && bytes == VGA_BYTES && state.vga_window) {
+        *out = (void *)state.mapped[C_VGA];
+        return 0;
+    }
+    if (kind == XDDX_MAP_FRAMEBUFFER && physical == state.pci.bar0) {
+        /* The driver dereferences this mapping only for the cursor image in
+         * the last 1024 bytes of video memory; that page alone is mapped.
+         * The size it probed (CR36) must be the size the leases cover. */
+        if (!state.cursor_page) { *out = (void *)&state; return 0; } /* Option "SWCursor": never dereferenced */
+        if (bytes != state.vram) return -ENODEV;
+        *out = (void *)((uintptr_t)state.mapped[C_CURSOR] - (bytes - PAGE_SIZE));
+        return 0;
+    }
+    return -EINVAL;
+}
+static void sv_unmap(void *ctx, enum xddx_map_kind kind, void *address, uint32_t bytes)
+{ (void)ctx; (void)kind; (void)address; (void)bytes; /* leases end in release() */ }
+static uint32_t sv_read(void *ctx, uint32_t offset, unsigned width)
+{
+    (void)ctx;
+    volatile uint8_t *p = state.mapped[C_REGISTERS];
+    if (!p || offset > REGISTER_BYTES - width / 8) return UINT32_MAX;
+    return width == 8 ? *(p + offset) : width == 16 ? *(volatile uint16_t *)(p + offset) : *(volatile uint32_t *)(p + offset);
+}
+static void sv_write(void *ctx, uint32_t offset, unsigned width, uint32_t value)
+{
+    (void)ctx;
+    volatile uint8_t *p = state.mapped[C_REGISTERS];
+    if (!p || offset > REGISTER_BYTES - width / 8) return;
+    if (width == 8) *(p + offset) = (uint8_t)value;
+    else if (width == 16) *(volatile uint16_t *)(p + offset) = (uint16_t)value;
+    else *(volatile uint32_t *)(p + offset) = value;
+}
+static bool port_owned(uint16_t port)
+{
+    return state.acquired && ((port >= CIUKI_VGA_COLOR_FIRST && port < CIUKI_VGA_COLOR_END) ||
+                              (port >= CIUKI_VGA_MONO_FIRST && port < CIUKI_VGA_MONO_END));
+}
+static uint8_t sv_in(void *ctx, uint16_t port) { (void)ctx; return port_owned(port) ? inb(port) : 0xff; }
+static void sv_out(void *ctx, uint16_t port, uint8_t value) { (void)ctx; if (port_owned(port)) outb(port, value); }
+static void sv_delay(void *ctx, unsigned us) { (void)ctx; (void)udelay(us); }
+static uint64_t sv_now(void *ctx)
+{
+    (void)ctx;
+    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks * 1000;
+    uint64_t c = ktime_cycles();
+    return c / g_tsc_per_ms * 1000 + c % g_tsc_per_ms * 1000 / g_tsc_per_ms;
+}
+static void *sv_alloc(void *ctx, size_t bytes) { (void)ctx; return virge_arena_alloc(&state.arena, bytes); }
+static void sv_free(void *ctx, void *p) { (void)ctx; virge_arena_free(&state.arena, p); }
+static void sv_log(void *ctx, const char *text) { (void)ctx; klog("[s3virge] ddx %s", text); }
+/* No video BIOS image service: the driver then skips its BIOS-string
+ * heuristics (the MELCO WGP-VG memory clock default; the MX reference clock
+ * is guessed from the memory clock PLL either way). */
+static const struct xddx_services services = {
+    0, sv_map, sv_unmap, sv_read, sv_write, sv_in, sv_out, sv_delay, sv_now, sv_alloc, sv_free, 0, sv_log
+};
+
+/* ---- identity ---- */
+static const struct display_match matches[] = {
+    {0x5333, 0x5631, 3, 255}, {0x5333, 0x883d, 3, 255}, {0x5333, 0x8a01, 3, 255}, {0x5333, 0x8a10, 3, 255},
+    {0x5333, 0x8c01, 3, 255}, {0x5333, 0x8c03, 3, 255}, {0x5333, 0x8904, 3, 255}, {0x5333, 0x8a13, 3, 255},
+};
+static bool probe(const struct pci_func *p)
+{
+    return p && p->class_code == 3 && virge_ddx_device(p->vendor, p->device) && (p->command & 3) == 3 &&
+        !(p->bar[0] & 7) && (p->bar[0] & ~15u);
+}
+static bool adopt(const struct pci_func *p, const struct fb_device *f)
+{
+    uint32_t vram = g_boot.display.vram_bytes;
+    if (!probe(p) || (p->bar[0] & ~15u) != f->phys || !vram || vram > 0x1000000 || (vram & (PAGE_SIZE - 1))) return false;
+    state.pci = (struct xddx_pci){.vendor = p->vendor, .device = p->device, .revision = p->revision,
+        .bar0 = p->bar[0] & ~15u, .primary = true};
+    state.vram = vram;
+    state.ddx.services = &services;
+    return true;
+}
+static bool eligible(const struct fb_device *f)
+{
+    struct video_native *s = &state.native;
+    const char *why;
+    struct xddx_layout l;
+    struct xddx_mode m;
+    const struct pci_func *p = display_driver_owner();
+    if (display_accel_disabled(&why)) { s->reason = why; return false; }
+    if (s->quarantined || s->attempted || !f || !f->mapped || !probe(p)) return false;
+    if (!virge_ddx_describe(p->device, f, g_boot.display.vram_bytes, &l, &m)) { s->reason = "unsupported_format"; return false; }
+    return true;
+}
+
+/* ---- 2D and cursor ---- */
+static int outcome(struct video_native *s, int e, const char *what)
+{
+    if (!e) { s->operations++; return 0; }
+    if (e == -EOPNOTSUPP || e == -EINVAL) return -EOPNOTSUPP; /* nothing was submitted */
+    return video_fault(s, what, e);
+}
+static int fill(void *ctx, const struct fb_rect *r, uint32_t colour)
+{
+    struct video_native *s = ctx;
+    if (!s->ready || s->quarantined) return -EIO;
+    return outcome(s, virge_ddx_fill(&state.ddx, r, colour), "engine_timeout");
+}
+static int copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
+{
+    struct video_native *s = ctx;
+    if (!s->ready || s->quarantined) return -EIO;
+    return outcome(s, virge_ddx_copy(&state.ddx, r, x, y), "engine_timeout");
+}
+static int pattern(void *ctx, const struct fb_rect *r, const uint8_t bits[8], uint32_t fg, uint32_t bg)
+{
+    struct video_native *s = ctx;
+    if (!s->ready || s->quarantined) return -EIO;
+    return outcome(s, virge_ddx_pattern(&state.ddx, r, bits, fg, bg), "engine_timeout");
+}
+static int cursor_set(void *ctx, const struct accel_cursor *c)
+{
+    struct video_native *s = ctx;
+    if (!s->cursor_available) return -EOPNOTSUPP;
+    if (!s->ready || s->quarantined) return -EIO;
+    int e = virge_ddx_cursor_set(&state.ddx, c);
+    s->shape = !e;
+    return e;
+}
+static int cursor_move(void *ctx, int32_t x, int32_t y)
+{
+    struct video_native *s = ctx;
+    if (!s->cursor_available) return -EOPNOTSUPP;
+    if (!s->ready || s->quarantined) return -EIO;
+    return virge_ddx_cursor_move(&state.ddx, x, y);
+}
+static int cursor_show(void *ctx, bool show)
+{
+    struct video_native *s = ctx;
+    if (!s->cursor_available) return -EOPNOTSUPP;
+    if (show && (!s->ready || s->quarantined)) return -EIO;
+    return virge_ddx_cursor_show(&state.ddx, show);
+}
+static int dpms(void *ctx, int mode)
+{
+    struct video_native *s = ctx;
+    if (!s->ready || s->quarantined) return -EOPNOTSUPP;
+    return virge_ddx_dpms(&state.ddx, mode);
+}
+static unsigned capabilities(void *ctx)
+{
+    struct video_native *s = ctx;
+    return s->ready && !s->quarantined ? virge_ddx_capabilities(&state.ddx) : 0;
+}
+static int idle(struct video_native *s)
+{
+    (void)s;
+    if (!state.ddx.screen) return virge_ddx_quiet(&state.ddx) || state.ddx.lease ? 0 : -EIO;
+    return virge_ddx_sync(&state.ddx) ? -EIO : 0;
+}
+static int hide(struct video_native *s) { (void)s; return virge_ddx_cursor_show(&state.ddx, false); }
+/* video_stop, after the idle proof and the hidden cursor: LeaveVT gives the
+ * firmware's mode back before any other owner touches the adapter. */
+static int restore(struct video_native *s) { (void)s; return virge_ddx_stop(&state.ddx); }
+static int stop(void *ctx)
+{
+    struct video_native *s = ctx;
+    int e = video_stop(s);
+    if (e) return e;
+    if (!state.ddx.lease) e = release();
+    /* A healthy stop (mode change, exclusive lease) may be followed by a new
+     * activation with its own marker; a quarantine may not. */
+    if (!e && !s->quarantined) s->attempted = s->armed = false;
+    return e;
+}
+/* Activation reference: every primitive the chip offers against swdib on a
+ * saved 16x16 block, then the cursor register path. A primitive upstream
+ * withholds on this chip (solid fill on the Trio3D) is not a failure. */
+static int probe_pixels(void *ctx)
+{
+    struct video_native *s = ctx;
+    const unsigned bytes = s->fb.bpp / 8, pitch = 16 * bytes;
+    uint8_t saved[16 * 16 * 3], reference[sizeof(saved)];
+    struct fb_device ref = s->fb;
+    ref.width = ref.height = 16; ref.pitch = pitch; ref.size = 16 * pitch; ref.mapped = reference;
+    int e = video_sync(s);
+    if (e) return e;
+    for (unsigned y = 0; y < 16; y++) memcpy(saved + y * pitch, s->fb.mapped + y * s->fb.pitch, pitch);
+    memcpy(reference, saved, ref.size);
+    unsigned passed = 0;
+    for (unsigned op = 0; op < 5 && !e; op++) {
+        struct fb_rect r = {0, 0, 16, 16};
+        if (op < 2) {
+            if (op) r = (struct fb_rect){0, 0, 6, 6};
+            uint32_t c = swdib_pack(&s->fb, op ? 0xce7312 : 0x39a6e7);
+            e = s->ops.fill_rect(s, &r, c);
+            if (!e) swdib_fill(&ref, &r, c);
+        } else if (op < 4) {
+            r = (struct fb_rect){op == 2 ? 0 : 4, op == 2 ? 0 : 4, 12, 12};
+            int dst = op == 2 ? 4 : 0;
+            e = s->ops.copy_rect(s, &r, dst, dst);
+            if (!e) swdib_copy(&ref, &r, dst, dst);
+        } else {
+            const uint8_t bits[8] = {0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81};
+            uint32_t fg = swdib_pack(&s->fb, 0x57ad23), bg = swdib_pack(&s->fb, 0xcc318a);
+            e = s->ops.pattern_rect(s, &r, bits, fg, bg);
+            if (!e) swdib_pattern(&ref, &r, bits, fg, bg);
+        }
+        if (e == -EOPNOTSUPP) { e = 0; continue; }
+        if (!e) e = video_sync(s);
+        if (!e) for (unsigned y = 0; y < 16; y++)
+            if (memcmp(reference + y * pitch, s->fb.mapped + y * s->fb.pitch, pitch)) { e = -EIO; break; }
+        if (!e) passed++;
+    }
+    if (!e && !passed) e = -EOPNOTSUPP;
+    if (!e && s->cursor_available) e = video_cursor_test(&s->ops, g_ticks + 100, NULL, NULL);
+    int quiet = video_sync(s);
+    if (!quiet && s->cpu_safe) {
+        for (unsigned y = 0; y < 16; y++) memcpy(s->fb.mapped + y * s->fb.pitch, saved + y * pitch, pitch);
+        s->io.drain(s->io.ctx);
+    }
+    if (e || quiet) return video_fault(s, "native_comparison_failed", e ? e : quiet);
+    s->operations = 0;
+    s->pending_record = true; s->reason = "active";
+    return 0;
+}
+static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
+{
+    (void)vfs;
+    struct video_native *s = &state.native;
+    const struct pci_func *p = display_driver_owner(), *proved = 0;
+    const struct display_driver *table[] = {&s3virge_driver};
+    const char *why;
+    struct xddx_layout l;
+    struct xddx_mode m;
+    if (display_accel_disabled(&why) || s->quarantined || !s->armed || !f || f != fbdev_get() || !f->mapped || !probe(p) ||
+        !virge_ddx_describe(p->device, f, g_boot.display.vram_bytes, &l, &m) ||
+        display_driver_select(f, table, 1, &proved) != &s3virge_driver || p != proved || !adopt(p, f)) return 0;
+    s->fb = *f; s->cpu_safe = true; s->reason = "transport_refused"; s->pending_record = true;
+    if (acquire(f, f->size)) return 0;
+    state.pci.primary = state.vga_window; /* without the A0000h window: mode-only save, as for a secondary head */
+    video_hardware_io(s, (void *)state.mapped[C_REGISTERS]);
+    s->idle = idle; s->hide = hide; s->restore = restore;
+    s->ops = (struct accel_ops){.ctx = s, .sync = video_sync, .copy_rect = copy, .fill_rect = fill, .pattern_rect = pattern,
+        .cursor_set = cursor_set, .cursor_move = cursor_move, .cursor_show = cursor_show, .stop = stop,
+        .capabilities = capabilities, .cpu_ready = video_cpu_ready, .set_pause = video_pause, .dpms = dpms};
+    int e = virge_ddx_start(&state.ddx, &state.pci, f, state.vram, state.cursor_page);
+    klog("[s3virge] start result=%d reason=%s mode=%ux%ux%u pitch=%u cursor_page=%u vga_window=%u arena_peak=%u",
+         e, state.ddx.reason ? state.ddx.reason : "none", f->width, f->height, f->bpp, f->pitch,
+         (unsigned)state.cursor_page, (unsigned)state.vga_window, state.arena.peak);
+    if (e) {
+        /* The port left the adapter in the firmware's mode (a refused mode
+         * never reached it; a failed ScreenInit was undone by LeaveVT). Only
+         * an engine that stopped answering leaves an unproved state. */
+        if (e == -ETIMEDOUT) { s->touched = true; (void)video_fault(s, "engine_timeout", e); return 0; }
+        s->reason = state.ddx.reason ? state.ddx.reason : "mode_refused";
+        (void)release();
+        s->attempted = s->armed = false;
+        return 0;
+    }
+    unsigned caps = virge_ddx_capabilities(&state.ddx);
+    s->cursor_available = caps & 2;
+    s->touched = true; s->ready = true;
+    if (!(caps & 1) || fbdev_accel_probe(f, probe_pixels, s)) {
+        /* Not quarantined: no usable primitive. Give the firmware mode back. */
+        if (!s->quarantined && !stop(s)) s->reason = "no_primitive";
+        return 0;
+    }
+    return &s->ops;
+}
+static const struct accel_ops *fallback(void)
+{
+    struct video_native *s = &state.native;
+    if (!s->touched) return 0;
+    (void)video_sync(s);
+    return &s->ops;
+}
+static int begin(struct vfs *v) { return video_marker_begin(&state.native, v); }
+static int end(struct vfs *v) { return video_marker_end(&state.native, v); }
+static int failed(struct vfs *v) { return video_marker_failed(&state.native, v); }
+static void record(void)
+{
+    struct video_native *s = &state.native;
+    if (s->pending_record) {
+        s->pending_record = false;
+        struct s3v_info info;
+        s3v_port_info(state.ddx.port, &info);
+        klog("[accel] driver=%s ready=%u quarantined=%u cpu_ready=%u reason=%s ops=%llu engine_timeouts=%u retrace_timeouts=%u",
+             s->id, s->ready, s->quarantined, s->cpu_safe, s->reason, s->operations, info.engine_timeouts, info.retrace_timeouts);
+    }
+}
+static void quarantine(const char *why) { (void)video_fault(&state.native, why, -EIO); }
+static bool summary(bool *r, bool *u, const char **why) { return video_summary(&state.native, r, u, why); }
+static void snapshot(struct ciuki_accel_info *out) { video_snapshot(&state.native, out); out->capabilities = capabilities(&state.native); }
+
+/* ---- application modes: the display service's mode-provider transaction ----
+ * The shell screen's engine is stopped (LeaveVT) before begin; the service restores
+ * and repaints the shell screen after end. The four legacy VBE tuples (640x480 and
+ * 800x600 at 8 and 16 bpp) are VESA DMT modes of the driver's default list. */
+#define NATIVE_STRIKES 3u
+static unsigned strikes;
+static const struct pci_func *adapter;
+static void *linear_window;
+static volatile uint8_t *linear;
+static uint32_t linear_phys;
+static uint16_t linear_mode;
+static int frame_handle;
+static gen_t frame_generation;
+static bool published, restore_failed;
+
+static const struct pci_func *single_adapter(void)
+{
+    const struct pci_func *found = 0;
+    unsigned displays = 0;
+    for (unsigned i = 0; i < pci_count(); i++) {
+        const struct pci_func *p = pci_get(i);
+        if (p && p->class_code == 3) { displays++; found = p; }
+    }
+    return displays == 1 && probe(found) ? found : 0;
+}
+static bool mode_adapter(const struct pci_func *p) { return probe(p); }
+static bool supported(const struct fb_device *f, uint16_t mode)
+{
+    const struct dos_video_mode *m = dos_video_mode(mode);
+    const struct pci_func *p = single_adapter();
+    struct xddx_layout l;
+    struct xddx_mode want;
+    uint32_t vram = g_boot.display.vram_bytes;
+    return strikes < NATIVE_STRIKES && !state.native.quarantined && dos_video_native_legacy(mode) && m && p &&
+        f && f->present && (p->bar[0] & ~15u) == f->phys && f->size >= DOS_VBE_LEGACY_BYTES && vram && vram <= 0x1000000 &&
+        !(vram & (PAGE_SIZE - 1)) && virge_ddx_app_mode(p->device, m->width, m->height, m->bpp, m->pitch, vram, &l, &want);
+}
+static int prepare(const struct fb_device *f, uint16_t mode)
+{
+    if (!supported(f, mode)) return -EOPNOTSUPP;
+    if (state.ddx.lease || linear) return -EBUSY;
+    adapter = single_adapter();
+    linear_phys = f->phys;
+    frame_handle = f->handle; frame_generation = f->generation;
+    if (!linear_window) linear_window = vmm_reserve_mmio(DOS_VBE_LEGACY_BYTES);
+    return linear_window ? 0 : -ENOMEM;
+}
+static bool frame_leased(void)
+{
+    /* fbdev_change_begin stopped the engine, revoked the screen aliases and
+     * proved this lease idle; it is borrowed for the transaction only. */
+    const struct resource *r = registry_get(frame_handle);
+    return r && r->generation == frame_generation && r->state == RS_QUIESCING && r->type == RES_MMIO &&
+        r->start == linear_phys && r->end - linear_phys >= DOS_VBE_LEGACY_BYTES;
+}
+static int enter(uint16_t mode)
+{
+    const struct dos_video_mode *m = dos_video_mode(mode);
+    if (!m || !adapter) return -EOPNOTSUPP;
+    state.pci = (struct xddx_pci){.vendor = adapter->vendor, .device = adapter->device, .revision = adapter->revision,
+        .bar0 = adapter->bar[0] & ~15u, .primary = true};
+    state.vram = g_boot.display.vram_bytes;
+    state.ddx.services = &services;
+    int e = acquire(0, DOS_VBE_LEGACY_BYTES);
+    if (e) return e == -EINVAL ? -EOPNOTSUPP : e; /* an overlapping owner: the firmware path decides */
+    state.pci.primary = state.vga_window;
+    e = virge_ddx_lease_begin(&state.ddx, &state.pci, m->width, m->height, m->bpp, m->pitch, state.vram, state.cursor_page);
+    klog("[display] native_s3virge phase=enter mode=%x result=%d", mode, e);
+    return e;
+}
+static int provider_begin(uint16_t mode)
+{
+    linear_mode = 0; published = false; restore_failed = false;
+    if (strikes >= NATIVE_STRIKES) return -EOPNOTSUPP;
+    if (!adapter || !linear_window || state.ddx.lease || state.ddx.screen) return -EBUSY;
+    int e = display_fullscreen_checkpoint("native-claim", 0);
+    if (e) return e;
+    if (!frame_leased()) return -EIO;
+    e = enter(mode);
+    if (e) {
+        if (e != -EOPNOTSUPP) strikes++;
+        return e; /* display_fullscreen_end owns the rollback (provider end) */
+    }
+    linear = vmm_replace_framebuffer(linear_window, DOS_VBE_LEGACY_BYTES, linear_phys, DOS_VBE_LEGACY_BYTES);
+    if (!linear) return -ENOMEM;
+    linear_mode = mode;
+    return 0;
+}
+static int provider_set_mode(uint16_t mode)
+{
+    if (!state.ddx.lease || published) return -EIO;
+    if (!dos_video_native_legacy(mode)) return -EOPNOTSUPP;
+    if (!frame_leased()) return -EIO;
+    linear_mode = 0;
+    int e = enter(mode); /* SwitchMode inside one layout, else CloseScreen + ScreenInit */
+    if (e) { if (e != -EOPNOTSUPP) strikes++; return e; }
+    linear_mode = mode;
+    return 0;
+}
+static int provider_end(void)
+{
+    linear_mode = 0;
+    if (linear) vmm_revoke_mmio((void *)linear, DOS_VBE_LEGACY_BYTES);
+    linear = 0;
+    if (!state.ddx.lease && !state.acquired) return 0; /* begin never reached the adapter */
+    int e = 0;
+    if (state.ddx.lease) {
+        /* After a published mode the engine's stop released the leases. */
+        e = acquire(0, DOS_VBE_LEGACY_BYTES);
+        if (!e) e = virge_ddx_lease_end(&state.ddx); /* LeaveVT: the shell screen's firmware mode */
+    }
+    klog("[display] native_s3virge phase=restore result=%d", e);
+    restore_failed = e != 0;
+    int released = release();
+    return e ? e : released;
+}
+static void provider_complete(bool recovered)
+{
+    if (restore_failed && !recovered) strikes++;
+    if (!recovered) return;
+    restore_failed = false; published = false;
+}
+static int provider_write(uint32_t offset, const void *data, uint32_t bytes)
+{
+    if (!linear || offset > DOS_VBE_LEGACY_BYTES || bytes > DOS_VBE_LEGACY_BYTES - offset) return -EIO;
+    const uint8_t *p = data;
+    for (unsigned i = 0; i < bytes; i++) linear[offset + i] = p[i];
+    return 0;
+}
+static int provider_lfb(struct display_lfb *out)
+{
+    const struct dos_video_mode *m = dos_video_mode(linear_mode);
+    if (!out || !m || !linear || !frame_leased() || (linear_phys & (PAGE_SIZE - 1))) return -EOPNOTSUPP;
+    uint32_t cache = 0;
+    if (!vmm_cache_alias_ok(linear_phys, DOS_VBE_LEGACY_BYTES, cache)) {
+        cache = PTE_PCD | PTE_PWT;
+        if (!vmm_cache_alias_ok(linear_phys, DOS_VBE_LEGACY_BYTES, cache)) return -EOPNOTSUPP;
+    }
+    *out = (struct display_lfb){.physical = linear_phys, .bytes = DOS_VBE_LEGACY_BYTES, .pitch = m->pitch,
+        .width = m->width, .height = m->height, .bpp = m->bpp, .cache_flags = cache, .mapped = linear};
+    return 0;
+}
+static int provider_publish(struct fb_device *out)
+{
+    const struct dos_video_mode *m = dos_video_mode(linear_mode);
+    struct display_lfb lfb;
+    if (!out || !m || m->bpp != 16 || provider_lfb(&lfb)) return -EOPNOTSUPP;
+    *out = (struct fb_device){.phys = lfb.physical, .size = m->pitch * m->height, .pitch = m->pitch,
+        .width = m->width, .height = m->height, .bpp = m->bpp, .red_size = 5, .red_pos = 11,
+        .green_size = 6, .green_pos = 5, .blue_size = 5, .mode_id = m->number};
+    vmm_revoke_mmio((void *)linear, DOS_VBE_LEGACY_BYTES);
+    linear = 0;
+    published = true;
+    /* fbdev claims the layout next; the engine's start takes the leases again. */
+    return release();
+}
+static const struct display_mode_provider modes = {
+    supported, prepare, provider_begin, provider_write, provider_end, provider_complete, provider_lfb,
+    provider_publish, 6, /* S3VScreenInit: xf86HandleColormaps(pScreen, 256, 6, ...) */
+    provider_set_mode
+};
+
+const struct display_driver s3virge_driver = {
+    .id = "s3virge", .name = "S3 ViRGE",
+    .attempt_files = {"C:/system/settings/accel.cfg", "C:/system/settings/accel-s3virge.cfg"},
+    .matches = matches, .match_count = ARRAY_SIZE(matches), .framebuffer_bar = 0,
+    .probe = probe, .eligible = eligible, .start = start, .fallback = fallback,
+    .attempt_begin = begin, .attempt_end = end, .attempt_failed = failed, .record = record,
+    .quarantine = quarantine, .summary = summary, .snapshot = snapshot,
+    .modes = &modes, .mode_adapter = mode_adapter, .cursor_test = video_cursor_test,
+    /* .render3d stays NULL: no upstream 3D driver exists for this family. */
+};

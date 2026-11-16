@@ -147,6 +147,12 @@ int fbdev_engine_info(uint32_t generation, struct ciuki_display_engine_info *);
 int fbdev_accel_validate(uint64_t deadline, bool (*cancel)(void *), void *, uint32_t *tested);
 int fbdev_accel_diagnostic(struct vfs *, uint64_t, bool (*)(void *), void *, uint32_t *);
 void fbdev_cursor_hide(void);
+/* fx-s3virge: monitor power through the active accelerator's own DPMS entry
+ * point, under the presenter. -EOPNOTSUPP when there is none (or a mode
+ * change or engine request is in flight): the caller uses the firmware.
+ * Weak, and tested before use by display.c, so host harnesses that replace
+ * fbdev need no stub. */
+int display_monitor_power_native(int mode) __attribute__((weak));
 /* Strictly bounded screen copy, native or synchronized software.
  * -EAGAIN requires reconstruction/presentation from the caller's RAM frame;
  * failed overlapping hardware copies may already have modified scanout. */
