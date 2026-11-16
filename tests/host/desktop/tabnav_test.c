@@ -112,9 +112,38 @@ static void dialogs(void)
     ui.dialog.items[1].disabled=1; key(DU_KEY_TAB); assert(ui.dialog.focus==2);
     chord(DU_KEY_LSHIFT,DU_KEY_TAB); assert(ui.dialog.focus==0); du_dialog_close(&ui);
 }
+/* fx-w98audit: Win32 dialog keyboard interface ("Dialog Box Programming
+ * Considerations", Mnemonics): a button whose mnemonic is shared only gets
+ * the focus; a unique one is pressed. Menus: a shared access key highlights
+ * the next item, a unique one runs it. */
+static void shared_mnemonics(void)
+{
+    du_init(&ui,pixels,640,480); ui.event=event;
+    const char *buttons[]={"OK","Cancel","&Help"};
+    du_form_dialog(&ui,60,"Find","",400,240,buttons,3,1);
+    struct du_widget *c=du_property_control(&ui,4,DU_CHECKBOX,300,(struct du_rect){16,30,160,22},"&Match case");
+    struct du_widget *m=du_property_control(&ui,5,DU_BUTTON,301,(struct du_rect){200,30,90,22},"&More");
+    struct du_widget *w=du_property_control(&ui,6,DU_CHECKBOX,302,(struct du_rect){16,60,160,22},"&Wrap around");
+    ui.dialog.focus=0; activated=0; result=-1;
+    chord(DU_KEY_LALT,0x32); assert(ui.dialog.focus==4 && !c->value && !activated);   /* M: focus only */
+    chord(DU_KEY_LALT,0x32); assert(ui.dialog.focus==5 && !activated && ui.dialog.kind); /* M again: the button, not pressed */
+    chord(DU_KEY_LALT,0x32); assert(ui.dialog.focus==4 && !c->value);
+    chord(DU_KEY_LALT,0x11); assert(ui.dialog.focus==6 && w->value);                    /* W is unique: toggled */
+    m->disabled=1;
+    chord(DU_KEY_LALT,0x32); assert(ui.dialog.focus==4 && c->value);                    /* M unique again: toggled */
+    du_dialog_close(&ui);
+    static const struct du_menu_item items[]={{"&Undo",401,0,0,0},{"&Update Link",402,0,0,0},{"&Redo",403,0,0,0}};
+    du_popup(&ui,items,3,40,40,0); activated=0;
+    key(0x16); assert(!activated && ui.popup);   /* U shared: highlight Undo */
+    key(0x16); assert(!activated && ui.popup);   /* U again: Update Link */
+    key(DU_KEY_ENTER); assert(activated==402);
+    du_popup(&ui,items,3,40,40,0); activated=0;
+    key(0x13); assert(activated==403);           /* R unique: runs */
+    puts("PASS fx-w98audit mnemonics: shared dialog mnemonic moves focus without pressing, unique presses; shared menu key cycles, unique runs");
+}
 int main(void)
 {
-    basic(); text_and_pages(); dialogs();
+    basic(); text_and_pages(); dialogs(); shared_mnemonics();
     puts("PASS fx-tabnav: native order/wrap/skip, radio arrows/group exit, lists, defaults/cancel, mnemonics, explicit Tab and property pages");
     return 0;
 }

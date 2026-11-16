@@ -1877,6 +1877,15 @@ static void dialog_key(struct du_ui *u, unsigned code)
             d->focus = next;
             struct du_widget *w = &d->items[next];
             du_nav_select(w);
+            /* fx-w98audit (Win32 dialog keyboard interface): a mnemonic shared
+             * by several controls only moves the focus; a button is pressed
+             * when its mnemonic is unique or it is the default button. */
+            unsigned sharing = 0;
+            for (unsigned k = 0; k < d->count; k++)
+                if (!d->items[k].hidden && !d->items[k].disabled && du_mnemonic(d->items[k].text) == (ch >= 'A' && ch <= 'Z' ? ch + 32 : ch)) sharing++;
+            if (sharing > 1 && !w->def && (w->kind == DU_BUTTON || w->kind == DU_TOOLBUTTON || w->kind == DU_CHECKBOX || w->kind == DU_RADIO)) {
+                dialog_damage(u); return;
+            }
             if (w->kind == DU_BUTTON && (unsigned)next < d->buttons) {
                 if ((d->kind == DU_DLG_OPEN || d->kind == DU_DLG_SAVE) && next == 0) accept_file(u);
                 else finish(u,next);

@@ -674,7 +674,7 @@ int cn_attach(struct cn_app *a, struct du_ui *u)
     du_add(u, DU_LABEL, W_FLABEL, zero, _("Find &what:")); du_add(u, DU_EDIT, W_FIND, zero, "");
     du_add(u, DU_BUTTON, W_FNEXT, zero, _("Find &Next")); du_add(u, DU_BUTTON, W_FDIR, zero, _("&Down"));
     du_add(u, DU_BUTTON, W_FCASE, zero, _("[ ] Match &case")); du_add(u, DU_BUTTON, W_FCLOSE, zero, "X");
-    du_add(u, DU_LABEL, W_RLABEL, zero, _("Replace &with:")); du_add(u, DU_EDIT, W_REPL, zero, "");
+    du_add(u, DU_LABEL, W_RLABEL, zero, _("Re&place with:")); du_add(u, DU_EDIT, W_REPL, zero, "");
     du_add(u, DU_BUTTON, W_RONE, zero, _("&Replace")); du_add(u, DU_BUTTON, W_RALL, zero, _("Replace &All"));
     if (a->portrait) {
         uint32_t *pixels = malloc(256 * 256 * 4);

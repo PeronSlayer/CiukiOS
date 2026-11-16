@@ -342,7 +342,7 @@ msgid "Find &Next"
 msgstr "Trova s&uccessivo"
 
 #: apps/ciuknote/app.c
-msgid "Replace &with:"
+msgid "Re&place with:"
 msgstr "Sostituisci &con:"
 
 #: apps/ciuknote/app.c

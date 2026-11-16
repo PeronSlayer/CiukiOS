@@ -45,13 +45,14 @@ SHELL_SOURCES = [ROOT / "apps/desktop" / n for n in ("shell.c", "autoplay.c", "a
 # fx-suitefix2: both complete frames visually reviewed after the integrated UI lanes.
 RUN_GOLDEN = "18e113f014efc2f59007f290d558949aa0e54231fe8e218c70fbd3a4f974d90b"
 SHUTDOWN_GOLDEN = "e237a40c3728470cec7550d8d1f5144f823d9d0a67d53f0cae32c662875b2bd6"
+# fx-w98audit: the two dialogs frames show the Start menu with "&Log Off..." (access key L), reviewed.
 LOOK_GOLDENS = {
     "ciuki-blue-desktop.ppm": "04d5b3a1c8a26366400be21249dfd0a2b23d963d36a9a686c25df0ddf20789b6",
-    "ciuki-blue-dialogs.ppm": "87b3c3bf8dd18a8627124b1a446bf9daeaa8aaeb745af6599e2e8ac19c9f89f9",
+    "ciuki-blue-dialogs.ppm": "306fa4c1558784644f172c70ceaf542c6589aea45c904666a1ee932b34fc8df7",
     "ciuki-blue-tray-disabled.ppm": "58b53db9d02746b111befb7768fe2e19aafa6fd69f50329afca61cf2b295a2d9",
     "ciuki-blue-tray-media.ppm": "6eef54e49fd301f45f0b6785244bb86d11d2dca4a90522ece51306727bc716d0",
     "platinum-desktop.ppm": "8db6168f956d818c9952d0d3cf082893481331ab0d398b4caf4a9efa8a85b0e1",
-    "platinum-dialogs.ppm": "f2b2d63fba48f515524c75a1909ce924b13ebebca4a9570124f477ca39b67c37",
+    "platinum-dialogs.ppm": "c84b4821c31dad394468fbfcb6d0f0f5f2dcc0082ec92566b9d932940c2d964d",
     "platinum-tray-disabled.ppm": "5749eb33736fdf480bd30827f1dde89abd4bc5505ce0b89f697e3c0371cf0b60",
     "platinum-tray-media.ppm": "86f5e264f38bdc26049d2b8fef3a1c3170997b53cf533b37acbed4d6d22a93fb"
 }

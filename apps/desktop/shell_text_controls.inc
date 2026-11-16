@@ -166,8 +166,10 @@ static void shutdown_changed(struct du_ui *u,const struct du_event *e,void *ctx)
 }
 static int shutdown_accept(struct du_ui *u,int button,void *ctx)
 {
-    struct desktop *d=ctx;int index=d->focus;
-    if(index<0 || d->clients[index].internal!=DESK_INTERNAL_SHUTDOWN)return 1;
+    /* fx-w98audit: the dialog's own window, not whichever window has the
+     * focus (after Help, OK and Cancel used to do nothing). */
+    struct desktop *d=ctx;int index=d->sh.shutdown_ui_window-1;
+    if(index<0 || index>=DESK_CLIENTS || d->clients[index].internal!=DESK_INTERNAL_SHUTDOWN)return 1;
     shutdown_changed(u,&(struct du_event){.type=DU_EV_CHANGE},d);
     if(button==0)shutdown_commit(d,index);
     else if(button==1)desk_request_close(d,index);

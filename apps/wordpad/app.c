@@ -63,7 +63,7 @@ static const struct du_menu_item edit_template[] = {
     {NC_("menu:wordpad-edit", "Cu&t"), M_CUT, K_X, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "&Copy"), M_COPY, K_C, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "&Paste"), M_PASTE, K_V, DU_CTRL, 0},
     {NC_("menu:wordpad-edit", "C&lear"), M_CLEAR, DU_KEY_DELETE, 0, 0}, {NC_("menu:wordpad-edit", "Select &All"), M_SELALL, K_A, DU_CTRL, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:wordpad-edit", "&Find..."), M_FIND, K_F, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "Find &Next"), M_FINDNEXT, K_F3, 0, 0}, {NC_("menu:wordpad-edit", "R&eplace..."), M_REPLACE, K_H, DU_CTRL, 0},
-    {NC_("menu:wordpad-edit", "&Edit Object"), M_OBJECT_EDIT, 0, 0, 0}, {NC_("menu:wordpad-edit", "&Update Link"), M_OBJECT_UPDATE, 0, 0, 0},
+    {NC_("menu:wordpad-edit", "Edit &Object"), M_OBJECT_EDIT, 0, 0, 0}, {NC_("menu:wordpad-edit", "Up&date Link"), M_OBJECT_UPDATE, 0, 0, 0},
     {NC_("menu:wordpad-edit", "Lin&ks..."), M_LINKS, 0, 0, 0}};
 static const struct du_menu_item view_template[] = {
     {NC_("menu:wordpad-view", "&Toolbar"), M_TOOLBAR, 0, 0, 0}, {NC_("menu:wordpad-view", "&Format Bar"), M_FORMATBAR, 0, 0, 0}, {NC_("menu:wordpad-view", "&Ruler"), M_RULER, 0, 0, 0}, {NC_("menu:wordpad-view", "&Status Bar"), M_STATUS, 0, 0, 0},
@@ -3251,7 +3251,7 @@ int wp_attach(struct wp_app *a, struct du_ui *u)
     du_add(u, DU_LABEL, W_FLABEL, zero, C_("dialog:wordpad-find", "Find &what:")); du_add(u, DU_EDIT, W_FIND, zero, "");
     du_add(u, DU_BUTTON, W_FNEXT, zero, C_("dialog:wordpad-find", "Find &Next")); du_add(u, DU_BUTTON, W_FDIR, zero, C_("dialog:wordpad-find", "&Down"));
     du_add(u, DU_BUTTON, W_FCASE, zero, C_("dialog:wordpad-find", "[ ] Match &case")); du_add(u, DU_BUTTON, W_FCLOSE, zero, "X");
-    du_add(u, DU_LABEL, W_RLABEL, zero, C_("dialog:wordpad-find", "Replace &with:")); du_add(u, DU_EDIT, W_REPL, zero, "");
+    du_add(u, DU_LABEL, W_RLABEL, zero, C_("dialog:wordpad-find", "Re&place with:")); du_add(u, DU_EDIT, W_REPL, zero, "");
     du_add(u, DU_BUTTON, W_RONE, zero, C_("dialog:wordpad-find", "&Replace")); du_add(u, DU_BUTTON, W_RALL, zero, C_("dialog:wordpad-find", "Replace &All"));
     settings_load(a);
     wp_layout_ui(a);

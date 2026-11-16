@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <locale.h>
+#include "../desktop/tz_env.h"   /* fx-w98audit: desk_localtime */
 /* Windows 98 transfer feedback: two folders and a travelling document. The
  * job's ordinary progress tick supplies animation time, including counting. */
 static inline void fm_progress_animation(struct du_ui *ui)
@@ -168,15 +170,19 @@ static inline void fm_dialog_size(char *out, size_t n, uint64_t bytes)
     uint64_t scaled = bytes; unsigned u = 0;
     while (scaled >= 1024 * 1024 && u < 3) { scaled /= 1024; u++; }
     uint64_t hundredths = scaled * 100 / 1024;
-    if (hundredths < 1000) snprintf(out, n, "%llu.%02llu %s", (unsigned long long)(hundredths / 100), (unsigned long long)(hundredths % 100), units[u]);
-    else if (hundredths < 10000) snprintf(out, n, "%llu.%llu %s", (unsigned long long)(hundredths / 100), (unsigned long long)(hundredths % 100 / 10), units[u]);
+    /* fx-w98audit: the regional decimal symbol, as in Properties and Details ("1,50 KB" in Italian). */
+    const char *point = localeconv()->decimal_point;
+    if (!point || !*point) point = ".";
+    if (hundredths < 1000) snprintf(out, n, "%llu%s%02llu %s", (unsigned long long)(hundredths / 100), point, (unsigned long long)(hundredths % 100), units[u]);
+    else if (hundredths < 10000) snprintf(out, n, "%llu%s%llu %s", (unsigned long long)(hundredths / 100), point, (unsigned long long)(hundredths % 100 / 10), units[u]);
     else snprintf(out, n, "%llu %s", (unsigned long long)(hundredths / 100), units[u]);
 }
 
 static inline void fm_dialog_time(char *out, size_t n, int64_t stamp)
 {
     out[0]=0; time_t when=(time_t)stamp; struct tm t;
-    if (stamp>0 && gmtime_r(&when,&t)) strftime(out,n,"%Y-%m-%d %H:%M",&t);
+    /* fx-w98audit: local time (the system zone), as the Details view shows the same file; it was UTC. */
+    if (stamp>0 && desk_localtime(&when,&t)) strftime(out,n,"%Y-%m-%d %H:%M",&t);
 }
 static inline void fm_replace_dialog(struct du_ui *ui, int id, const struct transfer_view *v)
 {

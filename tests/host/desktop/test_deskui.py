@@ -73,7 +73,7 @@ FILES_FRAMES = {'files-about.xrgb': 'ab8be625fb3443adc6e0b087af935856d2219d28c87
  'files-c-drive.xrgb': '7207cbdcaf4fe3ff15e4c9d2353a6f59c409b6086d09dd092d54fe43a95650f2',
  'files-computer.xrgb': '933b8d77a83acf116e5d1cbb29cd2003852daa60006680c55f7bc68c26e5309a',
  'files-confirm-delete.xrgb': 'f35d008967ff75302bd1c53e8095c62867974c02759da5745479ce50fd1f9fde',
- 'files-context-background.xrgb': '693b77c3af8a20e350410cc37b07f4c129a4c26d7991194b47b5dca90ca9195a',
+ 'files-context-background.xrgb': '7f680036f693bcbb9f1a73ebc35bc44ce5ffcbe40c80ee18d344012a8f6564c3',
  'files-context-item.xrgb': '897b2f7d8533322fc3becb12d6cef7b65108d755fb07ad689f6d253815660073',
  'files-copy-progress.xrgb': '5beb33957d0aca4fa899d076d6c2eba8726162226e5dc1b942abc0657f7f29d8',
  'files-cp1-system.xrgb': '2d675d4d705a5ebbda98b527e3e98394ccfa87370d10a0878fcef8dda7e472e2',
@@ -86,7 +86,7 @@ FILES_FRAMES = {'files-about.xrgb': 'ab8be625fb3443adc6e0b087af935856d2219d28c87
  'files-empty-cd-insert.xrgb': 'fb91c051d8df578ce5bf1eb39b7d92789da15116f7cab8cfb61d94eab7afaf08',
  'files-help.xrgb': '356ba0625f7aced0f46ba8c5dbad619f45df41ec5a28e1944c253dc9fb420ca5',
  'files-menu-file.xrgb': '070711aa2c5cdb6a318957faede1adb8a8a5c64ed657012f1b680695388bee71',
- 'files-menu-view.xrgb': 'b835a7ec740ea5109be66b1adb9edd9659a7e7572eb9654c1d31162687e0384f',
+ 'files-menu-view.xrgb': '9189d1896a12a44d0240ea2c6f929c3f11208c6127ab98804e4cd9dcda8a65fd',
  'files-multi-select.xrgb': 'd2014799ae217db4aa45d48796b6d6c05bd8d6d17eec85078ab07f723c5464fa',
  'files-programs-icons.xrgb': '062360b3a40a830a0064c9e2e8c8b36e96f157a65e39a3c000367828b4154db1',
  'files-properties.xrgb': '2f58c9f6282aa92244f5592de8b485c9149da912701238d3f58b741341527841',
@@ -100,7 +100,7 @@ FILES_FRAMES = {'files-about.xrgb': 'ab8be625fb3443adc6e0b087af935856d2219d28c87
  'files-thumbnails-band.xrgb': 'e8faac47e501128a356a1a94ec8ec897ef09389995860e99806e3015d9cab8b2',
  'files-thumbnails-pending.xrgb': '99352881368ea2621b220bab8e1455fc6e6500890b0c3b0cf48e609e0df54b4a',
  'files-thumbnails-ready.xrgb': '4e24db9be54ff89d71fd8e84a1f559c38dc755196677506211b087ebfef9edb2',
- 'files-tree.xrgb': '9738c1f170f84d76a0b7b9ebe3dc029f8625e9f2cc26efcf335f8bc3dfc5d84f'}
+ 'files-tree.xrgb': '835201da998880fcb75398914da1ef84b7c2d897047cc303819a197181b8bb27'}
 
 # Shared marker for frames awaiting visual review.
 PIN = "PIN-FROM-FIRST-RUN"
@@ -112,6 +112,8 @@ PIN = "PIN-FROM-FIRST-RUN"
 # (reviewed 2026-10-29: the button sits below the Usage group, inside the page).
 # fx-pins46: reviewed Properties backgrounds with fitted Details columns; sheets unchanged.
 # fx-props: aligned General, Shortcut, Permissions and shared game settings; rendered frames inspected.
+# fx-w98audit: files-tree re-pinned (the script now visits /system/Ciuki for the folder-into-itself case first; reviewed).
+# fx-w98audit: g6-file without the Contains: row (a file); files-context-background and files-menu-view show Arrange Icons as a cascade (reviewed).
 G6_FRAMES = {'fx-props-duke.xrgb': '88581a9fb94bb546484e93aab7bf898bc96b623b0c8022b1324117e1aa4bac79',
  'fx-props-permissions.xrgb': '551730dbc55b7ca3c93e172e94896769c81a3b97ba7222cc9dfab8ba7f1a05ca',
  'fx-props-shortcut.xrgb': '61c70e9b70a2a876e967e977b49ddac9b9cfe1889aa5111b0416ab2b82f6dc12',
@@ -119,7 +121,7 @@ G6_FRAMES = {'fx-props-duke.xrgb': '88581a9fb94bb546484e93aab7bf898bc96b623b0c80
  'g6-counting.xrgb': 'fe813f863d422183f283c490a8fc09ece0f707be19897b9a15cb91c189cc54b7',
  'g6-dos-screen.xrgb': 'b1c0ae3c2e7df28bdb2449931b127bf838ddda25451e56003a870399382a190c',
  'g6-drive.xrgb': 'b2f8025767f3b450b9970a9c7c7fbf3239206bdc0d067f6fa4d48f71e271fb5f',
- 'g6-file.xrgb': '1a2ce2eab1a432afaa19da797996504de722e874cb73bd3909c7311d7cebc86b',
+ 'g6-file.xrgb': '3fc40268e1c30e01fc454e76b63473df115126955780b165ac3d13a40b9dd076',
  'g6-folder.xrgb': '69f421916a4ee369ecd2dae02f76e22e22455bf7f6df7378d517b530820cb615',
  'g6-script.xrgb': 'f89e757087a902253106d738b47dca7308dfe163326c66bc5e198f04991fc593',
  'g6-sharing.xrgb': '526e17afb6860bd4a41e23006d7457b641877eea1d9242dffa9413ee7c1b3999',
