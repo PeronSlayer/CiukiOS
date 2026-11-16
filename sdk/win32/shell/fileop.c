@@ -33,6 +33,7 @@ static DWORD tree(const char *src,const char *dst,unsigned op,unsigned flags,uns
   if(!length)return GetLastError();if(length>=260)return 0x79;
   if(length==3 && checked[1]==':' && (checked[2]=='\\' || checked[2]=='/'))return 0x74;
   DWORD attr=GetFileAttributesA(src);if(attr==~0u)return GetLastError();
+  if(attr&CIUKI_FILE_ATTRIBUTE_REPARSE_POINT)return 5;
   char renamed[260];
   if(dst && (flags&8) && GetFileAttributesA(dst)!=~0u){
     char parent[260];if(!shell_copy(parent,260,dst))return 0x79;
@@ -48,7 +49,8 @@ static DWORD tree(const char *src,const char *dst,unsigned op,unsigned flags,uns
     }
     if(attempt>99)return 80;dst=renamed;
   }
-  if(dst){DWORD r=relation(src,dst);if(r)return r;}
+  if(dst){DWORD r=relation(src,dst);if(r)return r;
+    DWORD target=GetFileAttributesA(dst);if(target!=~0u && (target&CIUKI_FILE_ATTRIBUTE_REPARSE_POINT))return 5;}
   if(op==MOVE && GetFileAttributesA(dst)==~0u){
     if(MoveFileA(src,dst))return 0;
     if(GetLastError()!=17)return GetLastError();
@@ -82,6 +84,7 @@ static DWORD tree(const char *src,const char *dst,unsigned op,unsigned flags,uns
   else {
     do {
       if(!w32_strcmp(data.name,".") || !w32_strcmp(data.name,".."))continue;
+      if(data.attributes&CIUKI_FILE_ATTRIBUTE_REPARSE_POINT)continue;
       if((flags&0x1000) && (data.attributes&16))continue;
       char from[260],to[260];
       if(!shell_join(from,src,data.name) || (dst && !shell_join(to,dst,data.name))){result=0x79;break;}
@@ -185,6 +188,7 @@ static DWORD rb_tree_bytes(const char *dir,unsigned depth,uint64_t *total){
   DWORD result=0;
   do{
     if(!w32_strcmp(data.name,".") || !w32_strcmp(data.name,".."))continue;
+    if(data.attributes&CIUKI_FILE_ATTRIBUTE_REPARSE_POINT)continue;
     if(data.attributes&16){char child[260];
       if(!shell_join(child,dir,data.name)){result=0x79;break;}
       result=rb_tree_bytes(child,depth+1,total);if(result)break;
@@ -226,6 +230,7 @@ static DWORD rb_orphans(const char *dir,char drive,const uint8_t *buf,DWORD coun
   DWORD error=0;
   do{
     if(!w32_strcmp(data.name,".") || !w32_strcmp(data.name,"..") || w32_strlen(data.name)>=64 || rb_reserved(data.name))continue;
+    if(data.attributes&CIUKI_FILE_ATTRIBUTE_REPARSE_POINT)continue;
     int known=0;
     for(DWORD i=0;i<count;i++){
       const uint8_t *rec=buf+RB_HDR+i*RB_REC;char name[48];if(!rec[0])continue;rb_stored(rec,drive,name);
@@ -367,6 +372,7 @@ static DWORD rb_recycle(const char *src,int *moved){
     while(k<8){char c=full[3+k];if(c>='a' && c<='z')c=(char)(c-32);if(c!=legacy[k])break;k++;}
     if(k==8 && (!full[11] || full[11]=='\\'))return 0;}
   DWORD attr=GetFileAttributesA(full);if(attr==~0u)return GetLastError();
+  if(attr&CIUKI_FILE_ATTRIBUTE_REPARSE_POINT)return 5;
   uint64_t capacity=0,size=0;
   if(!GetDiskFreeSpaceExA(root,0,&capacity,0))return GetLastError();
   if(!capacity)return 21;

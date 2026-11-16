@@ -235,6 +235,9 @@ static void preferences_done(struct cp_app *a,int error)
     }
     if(p->settings_writing) { a->cfg=p->pending; if(a->page==CP_POWER) a->pw_cfg=p->pending_power; }
     preferences_snapshot(a);
+    /* Sound schemes use their own store, but open sheets need the same
+     * post-Apply notification as desktop.cfg preferences. */
+    if(a->page==CP_SOUNDS && a->host.apply) (void)a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0);
     p->settings_writing=0;
     a->access_loaded=a->cfg.access;
     a->ac_wiz_dpi_set=a->ac_wiz_swap_set=0;

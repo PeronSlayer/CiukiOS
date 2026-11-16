@@ -469,7 +469,7 @@ static int internet_event(struct cp_app *a,const struct du_event *e)
         if(error==EPERM) text(a,C_STATUS,_("Your Internet settings were saved, but only administrators can change Content Advisor: that change was not saved."));
         else { char body[200];snprintf(body,sizeof(body),_("Internet settings could not be saved: %s (%d)."),ciuki_strerror(error),error);text(a,C_STATUS,body); }
     }
-    else { a->internet_original=a->internet; text(a,C_STATUS,_("Saved. Open a new browser window to apply.")); if(e->id==CP_OK) a->quit=1; }
+    else { a->internet_original=a->internet; if(a->host.apply) (void)a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0); text(a,C_STATUS,_("Saved. Open a new browser window to apply.")); if(e->id==CP_OK) a->quit=1; }
     internet_sync(a);
     return 1;
 }

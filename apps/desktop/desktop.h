@@ -299,7 +299,7 @@ static inline int desk_task_visible(const struct desk_client *c)
 /* fx-owned-dialogs-2: an owned pop-up that never takes the activation
  * (menus, combo lists, tooltips; protocol.h DESK_OWNED_NOACTIVATE). */
 static inline int desk_noactivate(const struct desk_client *c)
-{ return c->window && c->owned_sub && (c->v3_style&DESK_OWNED_NOACTIVATE); }
+{ return c->window && (c->owned_sub || (c->v3_peer && c->owner_id)) && (c->v3_style&DESK_OWNED_NOACTIVATE); }
 struct desktop;
 int desk_ping_tracked(const struct desktop *, const struct desk_client *);
 struct desk_ops {
@@ -577,6 +577,8 @@ struct desktop {
     int v3_lease_error, v3_reactivate_pending;
     uint64_t v3_lease_started, v3_restore_started, v3_restore_presents;
     unsigned v3_restoring, v3_restore_reported;
+    unsigned v3_revoke_attempts; /* state 2: timed retry; state 3: restore refused */
+    uint64_t v3_revoke_after;
     uint32_t v3_restore_watchdog_ms, v3_restore_watchdog_pending, v3_restore_watchdog_reported;
     void (*v3_lease_poll)(struct desktop *);
     /* f5-08 adapter: choose/set mode + delegate atomically; revoke synchronously
@@ -619,6 +621,8 @@ struct desktop {
     struct desk_box resize_start;
     struct desk_box geometry_preview;
     int geometry_outline;
+    int v3_outline_window; /* slot + 1; cleared on disconnect */
+    struct desk_box v3_outline;
     int keyboard_geometry;       /* 1 move, 2 size; drag identifies the window */
     int geometry_zoomed;
     struct desk_box geometry_restore;

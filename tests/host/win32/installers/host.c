@@ -94,9 +94,23 @@ BOOL W32API MoveFileA(const char *a,const char *b){
   struct stat st;if(!stat(q,&st)){error=183;return 0;} /* MoveFileA never replaces */
   return !rename(p,q) || fail();
 }
+/* A deterministic namespace-alias fixture; its backing is an ordinary host
+ * directory so a walker that ignores the flag demonstrably reaches data. */
+static int namespace_view(const char *p){
+  const char *leaf=p;for(;*p;p++)if(*p=='/' || *p=='\\')leaf=p+1;
+  return !strcmp(leaf,"namespace-view");
+}
+/* This harness models the administrator installer; token membership stays
+ * a host-boundary fact, rather than being inferred by the shell. */
+BOOL host_administrator=1;
+BOOL W32API CheckTokenMembership(HANDLE token,const void *sid,BOOL *member){
+  static const uint8_t admin[16]={1,2,0,0,0,0,0,5,32,0,0,0,0x20,2,0,0};
+  if(token || !sid || !member){SetLastError(87);return 0;}
+  *member=host_administrator && !memcmp(sid,admin,sizeof(admin));return 1;
+}
 DWORD W32API GetFileAttributesA(const char *w){char p[1400];struct stat st;if(!path(w,p) || stat(p,&st)){fail();return ~0u;}
   /* A host mode without owner write is FILE_ATTRIBUTE_READONLY (fx-exeicons: desktop.ini folders). */
-  DWORD ro=st.st_mode&0200?0:1;return S_ISDIR(st.st_mode)?16|ro:ro?ro:128;}
+  DWORD ro=st.st_mode&0200?0:1;return S_ISDIR(st.st_mode)?16|ro|(namespace_view(w)?CIUKI_FILE_ATTRIBUTE_REPARSE_POINT:0):ro?ro:128;}
 DWORD W32API GetFullPathNameA(const char *w,DWORD cap,char *p,char **part){
   char source[260],out[260];unsigned ends[130],depth=0,n=3;
   if(strlen(w)>=sizeof(source) || w[1]!=':'){error=123;return 0;}
@@ -194,7 +208,7 @@ static BOOL next(struct find *f,WIN32_FIND_DATAA *d){
   struct dirent *e;
   while((e=readdir(f->dir))){if(!strcmp(e->d_name,".") || !strcmp(e->d_name,".."))continue;
     memset(d,0,sizeof(*d));assert(strlen(e->d_name)<sizeof(d->name));strcpy(d->name,e->d_name);
-    char p[1700];snprintf(p,sizeof(p),"%s/%s",f->path,e->d_name);struct stat st;assert(!stat(p,&st));d->attributes=S_ISDIR(st.st_mode)?16:128;d->size_low=(DWORD)st.st_size;d->size_high=(DWORD)((uint64_t)st.st_size>>32);
+    char p[1700];snprintf(p,sizeof(p),"%s/%s",f->path,e->d_name);struct stat st;assert(!stat(p,&st));d->attributes=(S_ISDIR(st.st_mode)?16:128)|(namespace_view(e->d_name)?CIUKI_FILE_ATTRIBUTE_REPARSE_POINT:0);d->size_low=(DWORD)st.st_size;d->size_high=(DWORD)((uint64_t)st.st_size>>32);
     uint64_t ft=host_find_filetime?host_find_filetime:(1791700000ull+11644473600ull)*10000000ull;d->write.low=(DWORD)ft;d->write.high=(DWORD)(ft>>32);return 1;}
   error=18;return 0;
 }

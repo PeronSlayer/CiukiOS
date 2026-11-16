@@ -26,14 +26,32 @@
 #include <unistd.h>
 #include "../../../apps/accounts/profile_fixup.h"
 
-/* owner_kernel.c's transport is never reached: staging uses the tree only. */
+/* Staging uses the tree only; one separate case drives a timed-out link. */
+static int timeout_link;
+static uint64_t timeout_clock;
+static char timeout_log[160];
 int acct_sys_security(struct ciuki_security_args *a, const void *in, uint32_t in_bytes, void *out, uint32_t out_bytes)
-{ (void)a; (void)in; (void)in_bytes; (void)out; (void)out_bytes; return -ENOSYS; }
-int acct_sys_channel_send(int fd, const struct ciuki_message *m) { (void)fd; (void)m; return -ENOSYS; }
-int acct_sys_channel_recv(int fd, struct ciuki_message *m, int wait) { (void)fd; (void)m; (void)wait; return -ENOSYS; }
+{
+    (void)a; (void)in; (void)in_bytes; assert(!timeout_link || out_bytes==64);
+    if(!timeout_link) return -ENOSYS;
+    struct ciuki_security_link *r=out;
+    *r=(struct ciuki_security_link){.endpoint_fd=7,.endpoint_generation=1,.service=3,.server_role=4,.peer_pid=1};
+    return 0;
+}
+int acct_sys_channel_send(int fd, const struct ciuki_message *m) { (void)fd; (void)m; return timeout_link?0:-ENOSYS; }
+int acct_sys_channel_recv(int fd, struct ciuki_message *m, int wait) { (void)fd; (void)m; (void)wait; return timeout_link?-EAGAIN:-ENOSYS; }
 int acct_sys_close(int fd) { (void)fd; return 0; }
-int acct_sys_wait_readable(const int *fds, unsigned count, unsigned timeout_ms) { (void)fds; (void)count; (void)timeout_ms; return 0; }
-uint64_t acct_sys_monotonic_ms(void) { return 1; }
+int acct_sys_wait_readable(const int *fds, unsigned count, unsigned timeout_ms) { (void)fds; (void)count; timeout_clock+=timeout_ms; return 0; }
+uint64_t acct_sys_monotonic_ms(void) { return timeout_link?timeout_clock:1; }
+void acct_sys_log(const char *line) { assert(timeout_link); snprintf(timeout_log,sizeof(timeout_log),"%s",line); }
+static void owner_timeout(void)
+{
+    struct acct_owner_link link={.fd=-1}; timeout_link=1;
+    assert(acct_owner_kernel_identity(&link,NULL,NULL)==-ETIMEDOUT);
+    assert(link.fd==-1 && !link.identified);
+    assert(!strcmp(timeout_log,"[accounts] OWNER timeout op=8 phase=reply request_bytes=160 received_bytes=0 elapsed_ms=5000"));
+    puts("PASS OWNER timeout: exact operation, transport phase and elapsed wait recorded without request contents");
+}
 
 static const char *root_of(struct fake *f, uint32_t uid)
 {
@@ -220,6 +238,31 @@ static void first_boot(const char *output)
     fake_request(&q,ACCT_RENAME,s.db.generation,alice,"Alicia",NULL); assert(!fake_run(&s,1,&q,&r));
     assert(uid_of(&s,"Alicia")==alice); expect_root(&f,alice,"/CiukiOS/Users/Alice");
     restart(&f,&s); expect_root(&f,alice,"/CiukiOS/Users/Alice"); profile_reply(&s,alice,"/CiukiOS/Users/Alice");
+    /* Only a kernel-attested SYSTEM SSH lineage can read eligible profiles.
+     * The renamed administrator keeps Alice's committed OWNER root. */
+    fake_request(&q,ACCT_ROLE,s.db.generation,alice,NULL,NULL); q.groups=ACCT_ADMIN;
+    assert(!fake_run(&s,1,&q,&r));
+    fake_request(&q,ACCT_ENABLE,s.db.generation,alice,NULL,NULL); q.flags=ACCT_ENABLED;
+    assert(!fake_run(&s,1,&q,&r));
+    struct acct_subject saved=f.peers[4].subject;
+    f.peers[4].subject.uid=0; f.peers[4].subject.session_id=0;
+    f.peers[4].subject.role=0; f.peers[4].subject.ssh_profile=1;
+    fake_request(&q,ACCT_PROFILE,0,alice,NULL,NULL);
+    assert(!fake_run(&s,4,&q,&r) && !strcmp((char *)r.body+32,"/CiukiOS/Users/Alice"));
+    f.peers[4].subject.ssh_profile=0;
+    assert(fake_run(&s,4,&q,&r)==-EACCES); /* SYSTEM alone */
+    f.peers[4].subject.role=9;
+    assert(fake_run(&s,4,&q,&r)==-EACCES); /* claimed role without attestation */
+    f.peers[4].subject.ssh_profile=1; f.peers[4].subject.uid=1002;
+    assert(fake_run(&s,4,&q,&r)==-EACCES);
+    f.peers[4].subject.uid=0; f.peers[4].subject.session_id=1;
+    assert(fake_run(&s,4,&q,&r)==-EACCES);
+    f.peers[4].subject.session_id=0;
+    fake_request(&q,ACCT_PROFILE,0,501,NULL,NULL);
+    assert(fake_run(&s,4,&q,&r)==-EACCES); /* Guest, disabled */
+    fake_request(&q,ACCT_PROFILE,0,john,NULL,NULL);
+    assert(fake_run(&s,4,&q,&r)==-EACCES); /* Standard */
+    f.peers[4].subject=saved;
     assert(!create(&s,"alice")); uint32_t second=uid_of(&s,"alice"); assert(second && second!=alice);
     expect_root(&f,second,"/CiukiOS/Users/alice-%08x",second);
     /* The renamed account's new login was never a folder: a later account
@@ -526,6 +569,7 @@ int main(int argc, char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc>=2);
     if (!strcmp(argv[1],"helper")) helper();
+    else if (!strcmp(argv[1],"owner-timeout")) owner_timeout();
     else if (!strcmp(argv[1],"first-boot")) first_boot(argc>2?argv[2]:NULL);
     else if (!strcmp(argv[1],"create-cuts")) create_cuts();
     else if (!strcmp(argv[1],"enrollment")) enrollment();

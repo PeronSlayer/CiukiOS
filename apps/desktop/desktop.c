@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include "../../sdk/private/namespace_walk.h"
 #include "../files/operations.h"
 #include "worker_role.h"
 #include "desktop.h"
@@ -29,6 +30,7 @@
 #include "../logon/logon_proto.h"
 #ifdef __i386__
 #include <ciuki/devices.h>
+#include <ciuki/recovery.h>
 #endif
 #include "catalog.h"
 #include "gate.h"
@@ -231,13 +233,13 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
      * (5 % beside a full-screen VM, kernel task.c); a 1 ms retry loop spent
      * it and starved the very worker that held the mailbox. */
     if (d->mailbox_retry) loop_deadline_for(now,now+DESK_MAILBOX_RETRY_NS,&wait,PAUSE_MAILBOX);
-    if (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty)
+    if (!d->v3_lease_state && (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty))
         loop_deadline(now,desk_frame_time(d,now),&wait);
     reason=PAUSE_ANIMATION;
-    if (d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
-    if (d->animation.active)
+    if (!d->v3_lease_state && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
+    if (!d->v3_lease_state && d->animation.active)
         loop_deadline(now,d->animation.started+(d->animation.step+1)*25000000ull,&wait);
-    for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
+    if (!d->v3_lease_state) for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
     reason=PAUSE_TIMER;
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
         loop_deadline(now,input_settings_retry_ns,&wait);
@@ -264,6 +266,9 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         else if (c->ping_pending && !c->ping_queued && !c->unresponsive) loop_deadline(now,c->ping_sent_ns+5000000000ull,&wait);
     }
     if (desk_modal_alert_deadline(d)!=UINT64_MAX) { reason=PAUSE_TIMER; loop_deadline(now,desk_modal_alert_deadline(d),&wait); }
+    if (d->v3_lease_state==2 || (d->v3_lease_state==3 && d->v3_lease_poll)) {
+        reason=PAUSE_TIMER; loop_deadline(now,d->v3_revoke_after,&wait);
+    }
     if (d->shell && !d->power.state) {
         reason=PAUSE_TIMER;
         for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].notice_flash_ns)
@@ -2360,6 +2365,9 @@ static void storage_poll(struct desktop *d, uint64_t now)
 #ifdef __i386__
     static uint64_t next;
     static char reported[26][80];
+    static unsigned scan_seen[26], percent_seen[26];
+    static uint32_t watched;
+    static int discovered;
     static struct ciuki_devices_info info;
     if (d->sh.gate || now<next) return;
     next=now+2000000000ull;
@@ -2372,10 +2380,39 @@ static void storage_poll(struct desktop *d, uint64_t now)
             present|=1u<<(v->id-0x41000);
     }
     for (unsigned drive=2;drive<26;drive++) if (!(present&(1u<<drive))) reported[drive][0]=0;
+    uint32_t candidates=present|watched|(discovered ? 0u : 0x03fffffcu);
+    discovered=1; /* also announce checks completed before the desktop opened */
+    for (unsigned drive=2;drive<26;drive++) if (candidates&(1u<<drive)) {
+        struct ciuki_scan_progress scan;
+        if (ciuki_scan_progress(drive,CIUKI_SCAN_QUERY,&scan) || !scan.state) {
+            watched&=~(1u<<drive);scan_seen[drive]=percent_seen[drive]=0;continue;
+        }
+        watched|=1u<<drive;
+        if (scan_seen[drive]==scan.state && percent_seen[drive]==scan.percent) continue;
+        scan_seen[drive]=scan.state;percent_seen[drive]=scan.percent;
+        char text[260],key[16]; const char *label; const char *verb;
+        if (scan.state==CIUKI_SCAN_CHECKING) {
+            snprintf(text,sizeof(text),_("ScanDisk is checking drive %c: - %u%%.\nThis drive is read-only until the check finishes. You can keep using other drives."),'A'+drive,scan.percent);
+            label=_("Skip");verb="skip";
+        } else if (scan.state==CIUKI_SCAN_SKIPPED) {
+            snprintf(text,sizeof(text),_("ScanDisk was skipped for drive %c:.\nThis drive stays read-only. Click ScanDisk to finish checking and enable saving."),'A'+drive);
+            label=_("ScanDisk");verb="start";
+        } else if (scan.state==CIUKI_SCAN_READY) {
+            snprintf(text,sizeof(text),_("ScanDisk has finished checking drive %c:.\nYou can now save files to this drive."),'A'+drive);
+            label=_("Open");verb="open";
+        } else {
+            snprintf(text,sizeof(text),_("ScanDisk could not finish checking drive %c:.\nThis drive stays read-only. Open ScanDisk to review the problem."),'A'+drive);
+            label=_("ScanDisk");verb="open";
+        }
+        snprintf(key,sizeof(key),"%s:%c",verb,'A'+drive);
+        desk_shell_notify_system(d,SH_NOTIFY_SCANDISK,NC_NORMAL,_("ScanDisk"),text,key,label);
+        if (scan.state==CIUKI_SCAN_READY) watched&=~(1u<<drive);
+    }
     for (unsigned i=0;i<info.count && i<CIUKI_DEVICES_MAX;i++) {
         const struct ciuki_device_record *v=&info.devices[i];
         if (v->id<0x41002 || v->id>=0x4101a || strcmp(v->driver,"fat")) continue;
         unsigned drive=v->id-0x41000;
+        if (watched&(1u<<drive)) continue;
         if (!strcmp(reported[drive],v->reason)) continue;
         snprintf(reported[drive],sizeof(reported[drive]),"%s",v->reason);
         char text[200];
@@ -2385,6 +2422,16 @@ static void storage_poll(struct desktop *d, uint64_t now)
     }
 #else
     (void)d; (void)now;
+#endif
+}
+void desk_storage_scan(struct desktop *d,unsigned drive,unsigned action)
+{
+#ifdef __i386__
+    struct ciuki_scan_progress scan;
+    if (ciuki_scan_progress(drive,action,&scan))
+        desk_shell_notify(d,_("ScanDisk"),_("The drive is busy or you do not have permission to change this check. Please try again."),DU_DLG_ICON_ERROR,SH_NOTIFY_DETAILS);
+#else
+    (void)d;(void)drive;(void)action;
 #endif
 }
 static int run_submit(struct desktop *,const char *);
@@ -3339,6 +3386,7 @@ static void links_directory(struct links_scan *s, const char *path, unsigned des
     DIR *dir=opendir(path); if (!dir) return;
     struct dirent *entry;
     while (s->budget && s->count<cap && (entry=readdir(dir))) {
+        if(ciuki_walk_entry_view(entry)) continue;
         s->budget--;
         if ((entry->d_name[0]=='.' && strcmp(entry->d_name,".ciuki")) || strchr(entry->d_name,'/') || strchr(entry->d_name,'\\')) continue;
         char file[260]; int n=snprintf(file,sizeof(file),"%s/%s",path,entry->d_name);

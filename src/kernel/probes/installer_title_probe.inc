@@ -20,8 +20,8 @@
 
 #define TITLE_SNAPSHOT_PAGES 96u   /* 16,384 entries of 24 bytes */
 #define TITLE_DEPTH 24u
-#define TITLE_WALK_PAGES 6u
 struct title_frame { struct vfs_find find; unsigned length; bool open; };
+#define TITLE_WALK_PAGES ((TITLE_DEPTH * sizeof(struct title_frame) + FS_PATH_BYTES * 2 + PAGE_SIZE - 1) / PAGE_SIZE)
 static struct {
     bool armed, done, failed, snapshot_ok, ready, installed, uninstall_open, uninstall_done, root_exit_seen;
     const char *name, *failure;

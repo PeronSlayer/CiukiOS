@@ -132,6 +132,25 @@ static void entered(struct model *m) {
 static void release(struct model *m) {
     pthread_mutex_lock(&m->mutex); m->release=true; pthread_cond_broadcast(&m->changed); pthread_mutex_unlock(&m->mutex);
 }
+static void barrier_writer_wait(void) {
+    struct model m; init(&m,1024*1024,512); dirty(&m,300); m.block=true;
+    struct call c={.m=&m,.barrier=&m.dev}; pthread_t thread;
+    CHECK(!pthread_create(&thread,0,call,&c)); entered(&m);
+    /* The foreground barrier owns every stage and is blocked in transport.
+     * Repeated writer passes must sleep, so the barrier and audio can run. */
+    unsigned calls=m.calls;
+    uint32_t now=fs_now_ms()+2000;
+    for (unsigned i=0;i<4;i++) {
+        CHECK(!cache_writeback_tick(&m.cache,now));
+        CHECK(cache_writer_wait_ms(&m.cache,now,250)==250);
+        CHECK(m.calls==calls && !atomic_load(&c.done));
+    }
+    release(&m); CHECK(!pthread_join(thread,0) && !c.result);
+    CHECK(!m.cache.dirty_bytes && !m.cache.devices[0].barrier_active);
+    dirty(&m,1); CHECK(cache_writeback_due(&m.cache,fs_now_ms()+2000));
+    CHECK(!cache_barrier(&m.cache,&m.dev)); finish(&m);
+    puts("PASS native-layout writer: active foreground barrier does not self-wake idle writeback; later dirty work remains scheduled");
+}
 static void reservations(bool invalidate,bool fail) {
     struct model m; init(&m,1024*1024,512); uint8_t b[512];
     CHECK(!cache_read(&m.cache,&m.dev,50000,b)); dirty(&m,300); m.block=true; m.fail_write=fail;
@@ -296,6 +315,7 @@ static void surprise_inflight(void) {
 }
 int main(void) {
     explicit_writer_request();
+    barrier_writer_wait();
     finite_frontier(); surprise_inflight();
     policy(); reservations(false,false); reservations(false,true); reservations(true,true);
     completed_group(false); completed_group(true); buffer_epoch(); throttle(false); throttle(true);

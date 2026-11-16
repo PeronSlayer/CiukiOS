@@ -781,6 +781,10 @@ static void settings_poll(struct cp_main *m)
 static void game_work(void *arg)
 {
     struct cp_main *m=arg;struct cp_game_result *r=&m->game_result;
+    if(!r->saved) {
+        r->devices.version=CIUKI_DEVICES_VERSION;r->devices.size=sizeof(r->devices);
+        r->devices_ok=!ciuki_devices(&r->devices) && cp_snapshot_valid(&r->devices);
+    }
     r->error=r->saved ? dosbox_ports_save(r->game,&r->ports) : dosbox_ports_load(r->game,&r->ports,&r->rejected);
 }
 static int game_begin(void *ctx,unsigned game,const struct game_ports_settings *p)
@@ -1216,6 +1220,9 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *u
 {
     (void)w;
     struct cp_main *m = user;
+    if(p->opcode==DESK_INPUT_STATE && (p->flags&2u) && !(p->flags&DESK_INPUT_THREAD_LAYOUT)) {
+        cp_settings_changed(&m->app); return;
+    }
     if ((p->opcode==DESK_GFX_INFO || p->opcode==DESK_GFX_INFO_ENGINE) && p->serial==m->engine_serial) {
         m->engine_serial=0; m->engine_ok=!p->result; m->engine=p->accelerator; m->generic_engine=p->engine;
         cp_engine_refresh(&m->app);

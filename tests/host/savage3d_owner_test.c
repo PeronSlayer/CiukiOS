@@ -247,7 +247,8 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] runtime") || strstr(line,"[3d] attachment") || strstr(line,"[accel] retry ") ||
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state=") ||
         strstr(line,"[3d] engine_hang ") || strstr(line,"[3d] stream ") || strstr(line,"[3d] engine_hang_cleanup ") ||
-        strstr(line,"[3d] mesa open ") || strstr(line,"[3d] mesa close ") || strstr(line,"[3d] mesa close_refused ");
+        strstr(line,"[3d] mesa open ") || strstr(line,"[3d] mesa close ") || strstr(line,"[3d] mesa close_refused ") ||
+        strstr(line,"[3d] mesa cost ");
     if (!known) fprintf(stderr,"Unexpected owner log (variant %u): %s\n",variant3,line);
     assert(known);
     if (strstr(line,"[3d] mesa ")) {
@@ -576,6 +577,8 @@ int savage2d_drm_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsi
     if(mesa_client3) { assert(s==&engine3 && words && n && locked3);*consumed=n;return 0; }
     assert(0 && "qualification fixture must not enter Mesa client submission"); return -EOPNOTSUPP;
 }
+int savage2d_drm_continue(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed)
+{ return savage2d_drm_stream(s,words,n,consumed); }
 void kpreempt_point(void)
 { assert(mesa_client3 && !mesa_teardown3); }
 /* Variants 21-23 test the owner's decisions after a restored, qualified

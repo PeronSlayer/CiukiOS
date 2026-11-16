@@ -1,28 +1,17 @@
-/* fx-ota ssh: CiukiOS account lookup for Dropbear's user authentication.
- * The SDK's getpwnam() asks the ACCOUNTS service for the LOOKUP (public: uid,
- * name, group type) and then the PROFILE of the account; the PROFILE query
- * answers only the caller's own account or an administrator's request, and
- * "uid 0 alone is never a role" (apps/accounts/service.c), so the SYSTEM
- * service cannot read another account's committed profile. The SSH session
- * needs only the public part: the name (exact spelling), the uid, and whether
- * the account is an administrator (group type ACCT_ADMIN = 3). The profile
- * root is the fixed /Windows/Profiles/u<uid hex> on layout 0 (apps/accounts/enrollment.c),
- * the committed /CiukiOS/Users folder on the native layout (img53L)
- * and the shell is /WINDOWS/COMMAND/ciuki-shell (design D2: the shell runs in the
- * service's SYSTEM lineage and enforces the administrator rule itself).
+/* CiukiOS SSH account lookup: public LOOKUP followed by the narrowly
+ * authorized PROFILE query of the committed ACCOUNT/OWNER binding.
+ * A rename never changes HOME; directory existence is not ownership.
  * SPDX-License-Identifier: MIT */
 #include "ciuki_port.h"
 #include "../../accounts/account_rules.h"
-#include "../../../src/shared/native_locations.h"
 #include <ciuki/abi.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <syslog.h>
-#include <sys/stat.h>
 
 int __ciuki_account_rpc(uint32_t, const void *, uint32_t, void *, uint32_t, uint32_t *);
-enum { ACCOUNTS_LOOKUP = 1 };
+enum { ACCOUNTS_LOOKUP = 1, ACCOUNTS_PROFILE = 8 };
 int ciuki_ssh_session_admin;
 
 static uint32_t rd32(const uint8_t *p)
@@ -39,38 +28,23 @@ static int field(const uint8_t *p, size_t n)
     return 1;
 }
 
-/* img53L: the session's home, <profile root>/Documents, on either layout.
- * Layout 0 keeps the fixed /Windows/Profiles/u<uid hex> root. On the native
- * layout (a /CiukiOS/Users folder exists) the committed root is the one
- * acct_profile_root (apps/accounts/codec.c) wrote: /CiukiOS/Users/<login>,
- * or, when that name was taken or cannot be spelled, <login>-<uid hex> or
- * u<uid hex>. The public LOOKUP reply carries no root and the PROFILE query
- * is not answered to SYSTEM, so the uid-keyed spellings are probed first
- * (they can belong to this uid only), then the login's own folder. No
- * existing folder: the logical /Documents (the shared Documents view). */
-static int ssh_isdir(const char *path) { struct stat st; return !stat(path, &st) && S_ISDIR(st.st_mode); }
-int ciuki_ssh_profile_home(uint32_t uid, const char *name, int (*isdir)(const char *), char *out, size_t capacity)
+int ciuki_ssh_profile_home(uint32_t uid, char *out, size_t capacity)
 {
-    if (!name || !out || !capacity) return EINVAL;
-    if (!isdir) isdir = ssh_isdir;
-    int n;
-    if (!isdir("/CiukiOS/Users")) {
-        n = snprintf(out, capacity, "/Windows/Profiles/u%08x/Documents", (unsigned)uid);
-        return n < 0 || (size_t)n >= capacity ? ENAMETOOLONG : 0;
-    }
-    char root[3][64];
-    snprintf(root[0], sizeof(root[0]), "/CiukiOS/Users/%.31s-%08x", name, (unsigned)uid);
-    snprintf(root[1], sizeof(root[1]), "/CiukiOS/Users/u%08x", (unsigned)uid);
-    snprintf(root[2], sizeof(root[2]), "/CiukiOS/Users/%.31s", name);
-    for (unsigned i = 0; i < 3; i++) {
-        char padded[64] = {0};
-        memcpy(padded, root[i], strlen(root[i]));
-        if (!nl_location_native_root(padded) || !isdir(root[i])) continue;
-        n = snprintf(out, capacity, "%s/Documents", root[i]);
-        return n < 0 || (size_t)n >= capacity ? ENAMETOOLONG : 0;
-    }
-    n = snprintf(out, capacity, "/Documents");
-    return n < 0 || (size_t)n >= capacity ? ENAMETOOLONG : 0;
+    if (!out || !capacity || !uid || uid == CIUKI_UID_INVALID) return EINVAL;
+    uint8_t body[312] = {0}, reply[272] = {0}; uint32_t used = 0;
+    wr32(body, 1); wr32(body + 36, uid);
+    int r = __ciuki_account_rpc(ACCOUNTS_PROFILE, body, sizeof(body), reply, sizeof(reply), &used);
+    if (r) return r == ESRCH ? ENOENT : r;
+    if (used != sizeof(reply) || rd32(reply) != 1 || rd32(reply + 4) != sizeof(reply) ||
+        rd32(reply + 8) != uid || rd32(reply + 12) ||
+        !(rd32(reply + 16) | rd32(reply + 20)) || !(rd32(reply + 24) | rd32(reply + 28)) ||
+        !field(reply + 32, 64) || !field(reply + 96, 96) || reply[32] != '/') return EIO;
+    char expected[96];
+    int n = snprintf(expected, sizeof(expected), "%s/Documents", (const char *)reply + 32);
+    if (n < 0 || (size_t)n >= sizeof(expected) || strcmp(expected, (const char *)reply + 96)) return EIO;
+    if ((size_t)n >= capacity) return ENAMETOOLONG;
+    memcpy(out, reply + 96, (size_t)n + 1);
+    return 0;
 }
 
 /* Account names: the account service's rule (apps/accounts/account_rules.h:
@@ -112,7 +86,7 @@ int ciuki_ssh_account_lookup(const char *name, struct ciuki_ssh_account *out)
      * authorized public key logs on, so a blank account password grants nothing
      * over the network and key logons stay allowed. */
     memcpy(out->name, reply + 32, 32);
-    int home = ciuki_ssh_profile_home(out->uid, out->name, NULL, out->home, sizeof(out->home));
+    int home = ciuki_ssh_profile_home(out->uid, out->home, sizeof(out->home));
     if (home) return home;
     snprintf(out->shell, sizeof(out->shell), "/WINDOWS/COMMAND/ciuki-shell");
     return 0;

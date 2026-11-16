@@ -5,6 +5,7 @@
 #define PROP_DOS_FIRST 800
 #define PROP_DOS_LAST 999
 #define PROP_DOS_UPDATE 998
+#define PROP_DOS_VERSIONS 997
 /* Use Files' existing Windows argument parser. DOS Box joins command words
  * after its launch options; a command remains data and is never executed. */
 static int property_dos_command(const char *arguments,char out[97])
@@ -108,6 +109,8 @@ static void property_dos_controls(struct files_app *a,int page)
     if (page==0) {
         w=du_property_control(a->ui,slot++,DU_BUTTON,PROP_DOS_UPDATE,(struct du_rect){222,326,190,26},_("Update CiukiDOS"));
         w->disabled=!a->dos_update || a->dos_updating;
+        w=du_property_control(a->ui,slot++,DU_BUTTON,PROP_DOS_VERSIONS,(struct du_rect){420,326,154,26},_("Previous versions"));
+        w->disabled=!a->dos_version || a->dos_updating;
     }
 }
 static void property_dos_switch(struct files_app *a)
@@ -129,6 +132,14 @@ static void property_dos_switch(struct files_app *a)
 }
 static void property_dos_action(struct files_app *a,int id)
 {
+    if (id==PROP_DOS_VERSIONS) {
+        int e=property_dos_collect(a); if (e) { files_launch_failed(a,e); return; }
+        a->dos_version_cursor=0;
+        e=scan_submit(a,SCAN_DOS_VERSIONS,NULL,0);
+        if (e) files_launch_failed(a,e);
+        else { a->dos_updating=1; du_message(a->ui,D_INFO,_("Previous versions"),_("Opening the selected DOS data..."),DU_DLG_ICON_INFO,NULL,0,0,0); }
+        return;
+    }
     if (id==PROP_DOS_UPDATE) {
         int e=scan_submit(a,SCAN_DOS_UPDATE,NULL,0);
         if (e) files_launch_failed(a,e);
@@ -155,6 +166,43 @@ static void property_dos_action(struct files_app *a,int id)
         }
     }
     a->ui->dialog.items[2].disabled=0;
+}
+static int dos_versions_accept(struct du_ui *u,int button,void *ctx)
+{
+    struct files_app *a=ctx;
+    if (button==0) {
+        a->dos_version_choice=u->dialog.items[5].value;
+        if (a->dos_version_choice<0 || (unsigned)a->dos_version_choice>=a->dos_version_count) return 1;
+    }
+    return 0;
+}
+static void dos_versions_changed(struct du_ui *u,const struct du_event *event,void *ctx)
+{
+    (void)event; struct files_app *a=ctx; int selected=u->dialog.items[5].value;
+    du_set_text(&u->dialog.items[6],selected>=0 && (unsigned)selected<a->dos_version_count ? a->dos_versions[selected].base : "");
+}
+static void dos_versions_dialog(struct files_app *a)
+{
+    const char *buttons[]={_("Restore"),_("More versions"),_("Close")};
+    du_form_dialog(a->ui,D_DOS_VERSIONS,_("Previous versions"),"",600,240,buttons,3,2);
+    struct du_dialog *d=&a->ui->dialog;
+    for (unsigned i=0;i<3;i++) d->items[i].box=(struct du_rect){d->box.x+240+(int)i*112,d->box.y+202,108,26};
+    d->items[0].disabled=!a->dos_version_count; d->items[1].disabled=a->dos_version_count<16;
+    for (unsigned i=0;i<a->dos_version_count;i++) {
+        const struct ciuki_dosvm_save_version *v=&a->dos_versions[i];
+        snprintf(a->dos_version_labels[i],sizeof(a->dos_version_labels[i]),_("%04u-%02u-%02u %02u:%02u:%02u   %.12s   %u bytes"),
+            1980u+(v->write_date>>9),(v->write_date>>5)&15u,v->write_date&31u,
+            v->write_time>>11,(v->write_time>>5)&63u,(v->write_time&31u)*2u,v->base,v->bytes);
+        a->dos_version_items[i]=(struct du_item){.text={a->dos_version_labels[i]}};
+    }
+    du_property_control(a->ui,4,DU_LABEL,994,(struct du_rect){18,42,564,44},
+        a->dos_version_count ? _("Choose a date, DOS base and size. Restoring keeps the current data as a previous version.") : _("No previous versions are available on this page."));
+    struct du_widget *w=du_property_control(a->ui,5,DU_COMBO,995,(struct du_rect){18,96,564,26},"");
+    du_combo_set(w,a->dos_version_items,a->dos_version_count,a->dos_version_count ? 0 : -1);
+    w=du_property_control(a->ui,6,DU_EDIT,996,(struct du_rect){18,140,564,26},a->dos_version_count ? a->dos_versions[0].base : "");
+    w->disabled=1;
+    d->changed=dos_versions_changed; d->sheet_ctx=a;
+    d->accept=dos_versions_accept; d->accept_ctx=a; d->focus=a->dos_version_count ? 5 : 2;
 }
 static int property_dos_commit(struct files_app *a)
 {

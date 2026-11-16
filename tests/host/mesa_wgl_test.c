@@ -13,6 +13,13 @@
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"
 #include <ciuki/fbdev.h>
+#include <time.h>
+static uint64_t control_cpu_ns;
+static uint64_t cpu_ns(void)
+{
+    struct timespec t;assert(!clock_gettime(CLOCK_PROCESS_CPUTIME_ID,&t));
+    return (uint64_t)t.tv_sec*1000000000u+(uint64_t)t.tv_nsec;
+}
 static struct {
     struct mock gpu;
     struct render3d_service *service;
@@ -56,7 +63,9 @@ static int close_device(void *p) { struct mock *m=p;mesa_drm_destroy(m->drm);m->
 static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
     if(a->resource==DRM_SAVAGE_BCI_EVENT_EMIT) model.events++;
     if(a->resource==DRM_SAVAGE_BCI_EVENT_WAIT) model.waits++;
-    struct mock *m=p;return mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
+    uint64_t start=cpu_ns();
+    struct mock *m=p;int e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
+    control_cpu_ns+=cpu_ns()-start;return e;
 }
 static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t bytes,bool write) {
     (void)p;
@@ -356,6 +365,7 @@ static void q3_world(void) {
     w32_glDisableClientState(GL_COLOR_ARRAY);w32_glDisableClientState(GL_TEXTURE_COORD_ARRAY);
     w32_glEnable(GL_DEPTH_TEST);w32_glDepthMask(GL_TRUE);w32_glMatrixMode(GL_PROJECTION);w32_glLoadIdentity();w32_glMatrixMode(GL_MODELVIEW);
 }
+#include "mesa_q3perf.inc"
 int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
@@ -412,7 +422,7 @@ int main(int argc,char **argv) {
     assert((model.gpu.state[0x27]&255u)==0x99u && ((model.gpu.state[0x27]>>12)&255u)==0x33u);
     assert((model.gpu.state[0x32]&7u)==6u); /* Mesa reverses LEQUAL to GEQUAL. */
     assert((model.gpu.state[0x1e]&0x77u)==0x45u); /* SAM_SrcAlpha / DAM_1SrcAlpha. */
-    { unsigned t=model.gpu.triangles,p=model.presents; q3_2d(); q3_world(); model.gpu.triangles=t;model.presents=p; }
+    { unsigned t=model.gpu.triangles,p=model.presents; q3_2d(); q3_world(); q3_perf(); model.gpu.triangles=t;model.presents=p; }
     HGLRC peer=wglCreateContext(model.dc);assert(peer && wglShareLists(rc,peer));
     assert(wglMakeCurrent(model.dc,peer) && w32_glIsTexture(textures[0]));
     w32_glViewport(0,0,640,480);w32_glBindTexture(GL_TEXTURE_2D,textures[0]);w32_glEnable(GL_TEXTURE_2D);

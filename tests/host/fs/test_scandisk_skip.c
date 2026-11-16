@@ -43,16 +43,14 @@ static void skipped(bool lazy, bool hard, bool disabled, bool orphan, const char
     storage_scandisk_policy(s,disabled ? 0 : CBI_F_SCANDISK_SKIP,disabled);
     OK(storage_enable_write(s,2));
     storage_system_volume_settle(s,v);
-    CHECK(!v->fat.mount_pending && v->fat.scan_complete && !v->fat.readonly && v->fat.writable_session);
-    CHECK(v->fat.dirty_preserved && !v->fat.dirty_recovered && v->write_sequence>v->read_sequence);
+    CHECK(v->fat.readonly && !v->fat.writable_session && v->scan_state==CIUKI_SCAN_SKIPPED);
+    CHECK(!v->fat.dirty_recovered && !v->write_sequence);
     CHECK(!v->fat.repaired_lost && !v->fat.repaired_logs && !v->fat.repaired_copies);
     if (orphan) {
         uint32_t value; OK(fat_get_cluster(&v->fat,lost,&value));
-        CHECK(v->fat.lost_clusters && value==0x0fffffffu);
+        CHECK(value==0x0fffffffu);
     }
-    int fd=vfs_open(&table,"C:/SERVICE.CRS",VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0); CHECK(fd>=0);
-    size_t done; OK(vfs_write(&table,fd,"registry",8,&done)); CHECK(done==8);
-    OK(vfs_commit(&table,fd)); OK(vfs_close(&table,fd));
+    CHECK(vfs_open(&table,"C:/SERVICE.CRS",VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0)==-FS_EROFS);
     stop(s,true);
     for (unsigned f=0;f<2;f++) {
         CHECK(!(fat_flags(&media[0],f)&0x08000000u));
@@ -65,9 +63,8 @@ static void skipped(bool lazy, bool hard, bool disabled, bool orphan, const char
     }
     s=start(); v=storage_volume(s,2); CHECK(v && v->fat.readonly);
     CHECK(v->fat.ro_reasons&FAT_RO_DIRTY); /* next boot still sees unclean state */
-    fd=vfs_open(&table,"C:/SERVICE.CRS",VFS_READ,VFS_DENY_NONE,0); CHECK(fd>=0);
-    char data[8]; OK(vfs_read(&table,fd,data,8,&done)); CHECK(done==8 && !memcmp(data,"registry",8));
-    OK(vfs_close(&table,fd)); stop(s,false);
+    CHECK(vfs_open(&table,"C:/SERVICE.CRS",VFS_READ,VFS_DENY_NONE,0)==-FS_ENOENT);
+    stop(s,false);
     struct ciuki_scandisk report={.flags=CIUKI_SCANDISK_FIX|(hard ? CIUKI_SCANDISK_THOROUGH : 0)};
     OK(scandisk_run(&media[0].dev,&report)); CHECK(report.flags&CIUKI_SCANDISK_RAN);
     /* Production boot remounts after ScanDisk, then the FAT write gate owns
@@ -191,6 +188,6 @@ int main(int argc,char **argv)
     skipped(lazy,false,false,true,NULL);
     unproved_tails(lazy);
     refused(); fake_close(&media[0]);
-    puts("PASS ScanDisk Skip: writable dirty C:, durable registry write, flags retained across shutdown/reboot, actual ScanDisk clears flags, hard gates and Setup retained");
+    puts("PASS ScanDisk Skip: dirty fixed C: stays read-only, flags retained across shutdown/reboot, actual ScanDisk clears flags, hard gates and Setup retained");
     return 0;
 }

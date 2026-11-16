@@ -36,6 +36,8 @@ struct storage_volume {
     uint32_t read_sequence, write_sequence;
     uint32_t census_next_ms; /* fx-17b: next background free-count step */
     uint32_t census_yields;  /* fx-23: steps deferred for a waiting foreground caller */
+    uint32_t scan_state, scan_percent, scan_started_ms, scan_elapsed_ms;
+    int32_t scan_result; /* retained outcome of this mount's integrity gate */
     uint64_t reads, writes, flushes, refused, writes_before_gate;
     /* Selected crash probe only; notification after synchronous completion.
      * No callback in ordinary boot, no controller fault/recovery backdoor. */
@@ -210,6 +212,8 @@ int storage_enable_write(struct storage *, unsigned drive);
  * and an on-demand read-only check (*schedule: the fix needs the next start). */
 struct ciuki_scandisk;
 int storage_scandisk_report(unsigned drive, struct ciuki_scandisk *);
+struct ciuki_scan_progress;
+int storage_scan_progress(struct storage *, unsigned drive, struct ciuki_scan_progress *);
 int storage_scandisk(unsigned drive, struct ciuki_scandisk *, bool *schedule);
 /* fx-17: after a removable device's volumes are published read-only, make
  * each writable one read-write (Windows 98 model, no ownership scan).

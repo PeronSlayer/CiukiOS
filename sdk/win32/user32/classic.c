@@ -1042,6 +1042,17 @@ UINT u32_hit_test(HWND h, POINT screen) {
   RECT window;
   GetWindowRect(h, &window);
   if (!(w->style & WS_CHILD)) {
+    /* The desktop owns the visible frame, but menu Size still hit-tests
+     * that same screen rectangle before tracking starts. */
+    if((w->style&WS_THICKFRAME) && !(w->style&(WS_MINIMIZE|WS_MAXIMIZE)) && PtInRect(&window,screen)) {
+      int fx=GetSystemMetrics(32),fy=GetSystemMetrics(33),grip=GetSystemMetrics(4)+fx;
+      BOOL left=screen.x<window.left+grip,right=screen.x>=window.right-grip;
+      BOOL top=screen.y<window.top+grip,bottom=screen.y>=window.bottom-grip;
+      if(screen.y<window.top+fy)return left?HTTOPLEFT:right?HTTOPRIGHT:HTTOP;
+      if(screen.y>=window.bottom-fy)return left?HTBOTTOMLEFT:right?HTBOTTOMRIGHT:HTBOTTOM;
+      if(screen.x<window.left+fx)return top?HTTOPLEFT:bottom?HTBOTTOMLEFT:HTLEFT;
+      if(screen.x>=window.right-fx)return top?HTTOPRIGHT:bottom?HTBOTTOMRIGHT:HTRIGHT;
+    }
     struct u32_window *root = w;
     POINT so = u32_surface_origin(root);
     UINT width, height;

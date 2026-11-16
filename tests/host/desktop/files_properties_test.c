@@ -66,6 +66,21 @@ static int dos_update(unsigned game)
     assert(!pthread_equal(main_thread,pthread_self()));
     dos_updates++; dos_update_game=game; return 0;
 }
+static unsigned dos_restores;
+static int dos_version_error;
+static struct ciuki_dosvm_save_version dos_restored;
+static int dos_version(unsigned op,struct ciuki_dosvm_save_version *v)
+{
+    assert(!pthread_equal(main_thread,pthread_self()) && v->game==5);
+    if (dos_version_error) return dos_version_error;
+    if (op==CIUKI_DOSVM_SAVE_RESTORE) { dos_restores++; dos_restored=*v; return 0; }
+    assert(op==CIUKI_DOSVM_SAVE_VERSIONS && v->cursor<=18);
+    if (v->cursor==18) { v->archive[0]=0; return 0; }
+    v->cursor++; v->bytes=6144+v->cursor; v->write_date=0x5d6f;
+    memset(v->base,'a',64); v->base[64]=0;
+    snprintf(v->archive,sizeof(v->archive),"G5-20261115-120000-%u.BAK",v->cursor);
+    return 0;
+}
 static uint32_t source_generation=33;
 static int source_media(struct ciuki_media_state *out)
 { memset(out,0,sizeof(*out));out->generation[2]=source_generation;return 0; }
@@ -305,6 +320,27 @@ static void composed_cases(void)
     ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=998},&app);
     assert(app.dos_updating && !files_close_request(&app)); files_test_wait(&app);
     assert(!app.dos_updating && dos_updates==1 && dos_update_game==5 && strstr(ui.dialog.text,"up to date")); cancel();
+    app.dos_version=dos_version;
+    sheet(link); select_page((unsigned)app.property_dos_page);
+    assert(!dos_control(997)->disabled);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=997},&app);
+    assert(app.dos_updating && !files_close_request(&app)); files_test_wait(&app);
+    assert(!app.dos_updating && app.dos_version_count==16 && !strcmp(ui.dialog.title,"Previous versions"));
+    assert(strstr(app.dos_version_labels[0],"aaaa") && strstr(app.dos_version_labels[0],"6145"));
+    unsigned versions_id=(unsigned)ui.dialog.id;
+    /* Next page is another worker read, not a truncated list. */
+    du_dialog_close(&ui);
+    files_event(&ui,&(struct du_event){.type=DU_EV_DIALOG,.id=(int)versions_id,.index=1},&app); files_test_wait(&app);
+    assert(app.dos_version_count==2 && ui.dialog.items[1].disabled);
+    ui.dialog.items[5].value=1; assert(!ui.dialog.accept(&ui,0,&app));
+    du_dialog_close(&ui);
+    files_event(&ui,&(struct du_event){.type=DU_EV_DIALOG,.id=(int)versions_id,.index=0},&app); files_test_wait(&app);
+    assert(dos_restores==1 && dos_restored.cursor==18 && dos_restored.bytes==6162 && strstr(ui.dialog.text,"displaced")); cancel();
+    dos_version_error=-EBUSY;
+    sheet(link); select_page((unsigned)app.property_dos_page);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=997},&app); files_test_wait(&app);
+    assert(!app.dos_updating && strstr(ui.dialog.text,"Close all DOS windows") && dos_restores==1); cancel();
+    dos_version_error=0;
     app.dos_profile_read=NULL; app.dos_profile_write=NULL;
     /* Files uses the private provider to select exactly that directory entry. */
     struct fm_dos_vfs provider; fm_dos_init(&provider,query_private);

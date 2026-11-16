@@ -2,8 +2,8 @@
  * G11 Power Management Properties (docs/design/power-policy.md), included
  * by app.c: the Windows 98 tabs Power Schemes, Alarms (with a battery bay),
  * Power Meter and Advanced. The settings are desktop.cfg's power_* lines
- * (apps/desktop/power_policy.c); each change is saved and the desktop
- * reloads it (DESK_SETTINGS_RELOAD), like the other pages. Status comes
+ * (apps/desktop/power_policy.c); edits are staged until Apply/OK and then
+ * the desktop reloads them (DESK_SETTINGS_RELOAD). Status comes
  * from the cached call-73 record and EVENTS, once per second. */
 enum { PW_TABS = 1850, PW_SCHEME_L, PW_SCHEME, PW_SAVE_AS, PW_DELETE, PW_GROUP, PW_HEAD_AC, PW_HEAD_DC,
        PW_ROW_L0, PW_ROW_L1, PW_ROW_L2, PW_NOTE, PW_SOURCE,
@@ -76,7 +76,6 @@ static void pw_save(struct cp_app *a)
     preferences_changed(a);
 }
 static int pw_active(const struct cp_app *a) { return pp_active(&a->pw_cfg, &a->pw_summary); }
-static void pw_choice_text(char *out, size_t size, uint32_t seconds) { pp_choice_label(seconds, out, size); }
 static const char *pw_action_name(int action)
 { return action == PP_ACTION_STANDBY ? _("Stand by") : action == PP_ACTION_SHUTDOWN ? _("Shut down") : action == PP_ACTION_HIBERNATE ? _("Hibernate") : _("No action"); }
 static void pw_lines(struct cp_app *a)
@@ -132,10 +131,15 @@ static void pw_build(struct cp_app *a)
         add(a,DU_LABEL,PW_ADV_NOTE,24,128,500,24,_("Choose Hibernate in Shut Down or in the power button options."));
     } else if (a->pw_tab == 0) {
         add(a, DU_LABEL, PW_SCHEME_L, 24, 44, 200, 16, C_("dialog:power schemes", "Power &schemes:"));
-        add(a, DU_BUTTON, PW_SCHEME, 24, 64, 300, 24, c->schemes[scheme].name);
+        for (unsigned k=0;k<c->count;k++) a->pw_scheme_items[k]=(struct du_item){.text={k<PP_BUILTIN ? D_("desktop",c->schemes[k].name) : c->schemes[k].name}};
+        w=add(a,DU_COMBO,PW_SCHEME,24,64,300,24,""); du_combo_set(w,a->pw_scheme_items,c->count,(unsigned)scheme);
+        for (unsigned k=0;k<pp_choice_count;k++) {
+            pp_choice_label(pp_choices[k],a->pw_timeout_labels[k],sizeof(a->pw_timeout_labels[k]));
+            a->pw_timeout_items[k]=(struct du_item){.text={a->pw_timeout_labels[k]}};
+        }
         add(a, DU_BUTTON, PW_SAVE_AS, 336, 64, 96, 24, C_("dialog:power schemes", "Sa&ve As..."));
         add(a, DU_BUTTON, PW_DELETE, 440, 64, 96, 24, C_("dialog:power schemes", "&Delete"))->disabled = scheme < PP_BUILTIN;
-        char title[80]; snprintf(title, sizeof(title), _("Settings for %s power scheme"), c->schemes[scheme].name);
+        char title[80]; snprintf(title, sizeof(title), _("Settings for %s power scheme"), scheme<PP_BUILTIN ? D_("desktop",c->schemes[scheme].name) : c->schemes[scheme].name);
         w = add(a, DU_GROUP, PW_GROUP, 16, 100, CP_WIDTH - 32, 172, title); w->anchors = DU_ANCHOR_GROW_X;
         add(a, DU_LABEL, PW_HEAD_AC, 224, 120, 150, 16, _("Plugged in"));
         if (battery) add(a, DU_LABEL, PW_HEAD_DC, 384, 120, 150, 16, _("Running on batteries"));
@@ -143,8 +147,10 @@ static void pw_build(struct cp_app *a)
         for (int t = 0; t < PP_TIMERS; t++) {
             add(a, DU_LABEL, PW_ROW_L0 + t, 32, 146 + t * 32, 180, 16, rows[t]);
             for (int src = 0; src < 1 + battery; src++) {
-                pw_choice_text(a->pw_cells[src][t], sizeof(a->pw_cells[src][t]), c->schemes[scheme].timer[src][t]);
-                w = add(a, DU_BUTTON, PW_CELL + src * PP_TIMERS + t, 224 + src * 160, 142 + t * 32, 150, 24, a->pw_cells[src][t]);
+                unsigned selected=0;
+                for (unsigned k=0;k<pp_choice_count;k++) if(pp_choices[k]==c->schemes[scheme].timer[src][t]) selected=k;
+                w=add(a,DU_COMBO,PW_CELL+src*PP_TIMERS+t,224+src*160,142+t*32,150,24,"");
+                du_combo_set(w,a->pw_timeout_items,pp_choice_count,selected);
                 w->disabled = t == PP_STANDBY && !standby;   /* sec-k08b: per-user scheme timers */
             }
         }
@@ -263,7 +269,10 @@ static int pw_event(struct cp_app *a, const struct du_event *e)
             a->pw_tab = a->pw_tabs_map[e->index]; build(a); du_focus(u, PW_TABS);
         }
         return 1;
-    case PW_SCHEME: case PW_LOW_ACTION: case PW_CRIT_ACTION: case PW_BUTTON: case PW_LID:
+    case PW_SCHEME:
+        if(e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<c->count) pw_chosen(a,PW_SCHEME,e->index);
+        return 1;
+    case PW_LOW_ACTION: case PW_CRIT_ACTION: case PW_BUTTON: case PW_LID:
         if (e->type == DU_EV_ACTIVATE && !(a->machine_locked && (e->id == PW_BUTTON || e->id == PW_LID))) pw_open_menu(a, e->id);
         return 1;
     case PW_SAVE_AS:
@@ -301,7 +310,9 @@ static int pw_event(struct cp_app *a, const struct du_event *e)
     default: break;
     }
     if (e->id >= PW_CELL && e->id < PW_CELL + PP_SOURCES * PP_TIMERS) {
-        if (e->type == DU_EV_ACTIVATE) pw_open_menu(a, e->id);
+        if(e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<pp_choice_count &&
+           ((e->id-PW_CELL)%PP_TIMERS!=PP_STANDBY || pw_standby(a)))
+            pw_chosen(a,e->id,(int)pp_choices[e->index]);
         return 1;
     }
     if (!alarm) return 0;

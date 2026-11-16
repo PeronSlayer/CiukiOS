@@ -539,6 +539,13 @@ bool security_sshd_lineage(const struct process *p)
     }
     return false;
 }
+bool security_subject_ssh_profile(const struct security_subject *s)
+{
+    if (!security_subject_live(s)) return false;
+    struct process *p=proc_find(security_subject_pid(s));
+    return p && p->subject==s && security_system(p) &&
+        !security_credential(p)->session_id && security_sshd_lineage(p);
+}
 const char *security_role_image(uint32_t role)
 {
     static const char *const paths[] = {0, "/System/Services/logon", "/System/Services/logon-ui",

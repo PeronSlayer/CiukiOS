@@ -135,6 +135,14 @@ int desk_w32_native_path(const char *path,char *out,size_t cap)
 { (void)path;(void)out;(void)cap; return -ENOSYS; }
 int desk_w32_windows_path(const char *path,char *out,size_t cap)
 { (void)path;(void)out;(void)cap; return -ENOSYS; }
+static unsigned device_queries;
+int ciuki_devices(struct ciuki_devices_info *out)
+{
+    device_queries++;
+    assert(out->version==CIUKI_DEVICES_VERSION && out->size==sizeof(*out));
+    *out=(struct ciuki_devices_info){.version=CIUKI_DEVICES_VERSION,.size=sizeof(*out)};
+    return 0;
+}
 int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
 { (void)op; (void)c; return -1; }
 /* fx-uaccounts: a machine without network adapters; IPX setting refused. */
@@ -289,8 +297,9 @@ static void jobs(const char *fonts)
     assert(!game_begin(&m,1,&ports));ports.com[0]=0; /* copied before the worker starts */
     await_completion(&m);struct cp_game_result game_result;
     assert(game_poll_result(&m,&game_result)==1 && !game_result.error && game_result.saved && game_result.ports.com[0]==1);
-    assert(!game_begin(&m,1,NULL));await_completion(&m);
-    assert(game_poll_result(&m,&game_result)==1 && !game_result.error && !game_result.saved && game_result.ports.sequence==1);
+    unsigned queries=device_queries;assert(!game_begin(&m,1,NULL));await_completion(&m);
+    assert(device_queries==queries+1);
+    assert(game_poll_result(&m,&game_result)==1 && !game_result.error && !game_result.saved && game_result.ports.sequence==1 && game_result.devices_ok && cp_snapshot_valid(&game_result.devices));
     struct cp_job job={0}; pthread_t release;
     assert(!cp_job_start(&job,gated_work,NULL,notify_completion,&m));
     assert(!cp_job_ready(&job)); assert(cp_job_start(&job,gated_work,NULL,NULL,NULL)==-EBUSY);
@@ -688,6 +697,19 @@ static void touchpad_broker(void)
     puts("PASS touchpad broker: cached capability, one request, modal/capture-safe completion adoption without heartbeat");
 }
 
+static void settings_broadcast_broker(void)
+{
+    static struct cp_main m; init_panel(&m,CP_MOUSE);
+    cfg_defaults(&input_saved);m.app.host.load=input_load;
+    struct desk_packet state={.opcode=DESK_INPUT_STATE};
+    on_message(&m.window,&state,&m);assert(!m.app.settings_refresh_pending);
+    state.flags=2|DESK_INPUT_THREAD_LAYOUT;on_message(&m.window,&state,&m);assert(!m.app.settings_refresh_pending);
+    state.flags=2;input_saved.mouse_swap=1;on_message(&m.window,&state,&m);
+    assert(m.app.settings_refresh_pending);cp_jobs_poll(&m.app);
+    assert(m.app.cfg.mouse_swap && !m.app.settings_refresh_pending && du_get(&m.ui,CP_APPLY)->disabled);
+    finish_panel(&m);
+    puts("PASS settings broker: real on_message filters queries/thread layout and adopts desktop SENDCHANGE without a timer");
+}
 static void recording_broker(void)
 {
     static struct cp_main m;
@@ -817,7 +839,7 @@ int main(int argc,char **argv)
         else assert(0);
         return 0;
     }
-    keyboard_profile_binding();
+    keyboard_profile_binding(); settings_broadcast_broker();
     review_transactions(1,CP_MOUSE); review_transactions(0,CP_MOUSE); review_transactions(0,CP_DATETIME); review_transactions(0,CP_REGIONAL);
     review_concurrent_apply();
     assert(argc==2); recording_broker(); touchpad_broker(); input_properties();pointer_browse_jobs();idle_pages(); jobs(argv[1]);removal_workers(); regional_removal_overlap(1,0);regional_removal_overlap(0,0);

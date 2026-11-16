@@ -45,3 +45,24 @@ and teardown release the guard. An abruptly killed saver may leave a lock file;
 it fails closed until an authorized recovery removes it. Automatic orphan
 recovery and coordination with background desktop/removal-owned writes remain
 lead integration decisions; no PID-only lock stealing or new kernel API is used.
+
+Merge continuation (date checked with `date`, 2026-11-16): rechecked the Microsoft
+references above and the same read-only Resource Kit sections before resolving
+the conflicts with fx-polish1/fx-cpfunc2. Keep the shared default-OK command row,
+the incoming Power/Regional choice lists and settings broadcasts, and both sets
+of host regressions. Regional Apply must merge the incoming per-field edits
+inside the existing read/merge/save guard. If the combined symbols are invalid,
+release that guard before returning the validation error. This preserves the
+retry contract while retaining independently saved Regional fields. The added
+`regional_merge_guard` regression verifies validation failure, guard release,
+retry, merged baseline and reopen persistence.
+
+The combined UI record renders 1,928 frames with zero model findings. All 124
+hashes changed relative to the incoming branch were reviewed in command-row
+crops across both schemes and languages; full Date/Time, Sounds, Power,
+Regional and game-port frames were inspected as well. The control localization
+lane passes all six tests; the catalog check passes for 8,806 marked strings.
+Preferences and production jobs reach their final PASS markers, including both
+branches' regressions, then exit unsuccessfully at the existing LeakSanitizer
+ptrace restriction. Leak detection remains unchanged. Exact continuation
+commands and the final pin-comparison result are in the implementation report.

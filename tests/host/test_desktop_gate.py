@@ -262,6 +262,13 @@ void klog(const char *f,...) {(void)f;}
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS F2-95 shortcut scan:',result.stdout)
 
+    def test_fullscreen_lease_idle_policy(self):
+        binary,env=self.native_desktop_binary()
+        result=subprocess.run([str(binary),'--lease-idle'],capture_output=True,text=True,env=env,timeout=10)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS Q3 lease idle policy:',result.stdout)
+        print(result.stdout.strip())
+
     def test_native_desktop_gate_loop(self):
         binary,env=self.native_desktop_binary()
         spec=importlib.util.spec_from_file_location('first_frame_portrait',ROOT/'apps/desktop/convert_portrait.py')

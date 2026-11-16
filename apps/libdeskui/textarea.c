@@ -521,7 +521,8 @@ int du_ta_key(struct du_textarea *ta, unsigned code, unsigned modifiers)
         }
         if (code == 0x2f) {
             const char *s = du_clipboard_get();
-            du_ta_insert(ta, s, strlen(s), DU_TA_EDIT_OTHER); return 1;
+            if(du_clipboard_paste_ready())du_ta_insert(ta, s, strlen(s), DU_TA_EDIT_OTHER);
+            return 1;
         }
     }
     switch (code) {

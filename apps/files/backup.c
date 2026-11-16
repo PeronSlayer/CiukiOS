@@ -112,7 +112,8 @@ static int add(struct bk_work *,const char *,unsigned);
 struct bk_walk { struct bk_work *w; const char *parent; unsigned depth; };
 static int child(const char *name,const struct fm_meta *m,void *ctx)
 {
-    (void)m; struct bk_walk *walk=ctx; char path[FM_PATH];
+    if(m->attributes&FM_ATTR_VIEW)return 0;
+    struct bk_walk *walk=ctx; char path[FM_PATH];
     if(!strcmp(name,".") || !strcmp(name,".."))return 0;
     if(strchr(name,'/'))return -EINVAL;
     int e=fm_join(path,walk->parent,name);
@@ -129,6 +130,7 @@ static int add(struct bk_work *w,const char *path,unsigned depth)
     if(w->set.count==BK_MAX_FILES)return -E2BIG;
     if((e=parents(w,path,0)))return e;
     struct fm_meta m; e=w->fs->stat_path(w->fs->ctx,path,&m); if(e)return e;
+    if(m.attributes&FM_ATTR_VIEW)return 0;
     if(m.type!=FM_FILE && m.type!=FM_DIR)return -EINVAL;
     struct bk_entry *entry=&w->set.entry[w->set.count++];
     snprintf(entry->path,sizeof(entry->path),"%s",path); entry->type=m.type; entry->time=m.modified;

@@ -120,6 +120,19 @@ static void assertions(void)
     d.damage.count=0; d.mouse_x=600; d.mouse_y=500; d.cursor_dirty=1;
     redraw();
     d.now_ns=10000000;
+    /* A full-screen lease retains desktop damage and does no compositor
+     * or presentation work; returning it paints that retained damage. */
+    d.v3_lease_state=1;d.cursor_dirty=1;
+    desk_damage_add(&d.damage,(struct desk_box){0,0,20,20},d.width,d.height);
+    unsigned damage=d.damage.count;
+    uint64_t presents=d.presents;
+    for (unsigned frame=0;frame<120;frame++) {
+        fake_presents=0;
+        assert(!desk_redraw(&d) && !fake_presents && d.presents==presents && d.damage.count==damage && d.cursor_dirty);
+        assert(!memcmp(lfb,d.pixels,(size_t)d.width*d.height*4));
+    }
+    d.v3_lease_state=0;redraw();assert(!d.damage.count);
+    puts("Q3 lease: 120 covered turns, zero composition/presents, retained damage repainted on return PASS");
     uint64_t rebuilds=d.sh.background_rebuilds;
     for (int n=0;n<16;n++) motion(4);
     assert(!d.damage.count); redraw();

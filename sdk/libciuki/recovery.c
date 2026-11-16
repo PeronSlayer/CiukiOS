@@ -51,6 +51,13 @@ int ciuki_scandisk_report(unsigned drive, struct ciuki_scandisk *out)
 {
     return scandisk_call(CIUKI_RECOVERY_REPORT, drive, 0, out);
 }
+int ciuki_scan_progress(unsigned drive, unsigned action, struct ciuki_scan_progress *out)
+{
+    if (!out) { errno=EINVAL;return -1; }
+    memset(out,0,sizeof(*out));out->version=CIUKI_SCAN_PROGRESS_VERSION;out->size=sizeof(*out);
+    out->drive=drive;out->action=action;
+    return call(CIUKI_RECOVERY_SCAN_PROGRESS,out,sizeof(*out));
+}
 /* ---- sec-sysvc: SYSTEM services (ciuki/recovery.h) ---- */
 int ciuki_boot_config_set(const char *text, size_t length)
 {

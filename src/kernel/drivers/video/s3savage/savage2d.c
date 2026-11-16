@@ -798,7 +798,7 @@ static unsigned mesa_packet_size(const uint32_t *w,unsigned left)
     if(w[0]==0x960400e2u && left>=9 && w[5]==0x4bcc0900u) return 9;
     return mesa_packet_words(w[0]);
 }
-static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed,bool mesa)
+static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed,bool mesa,bool setup_mask)
 {
     if (consumed) *consumed=0;
     /* Only validated triangle-list packets may enter this stream. Validate
@@ -830,7 +830,16 @@ static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,u
         /* One 3D deadline for the whole window; yields past WAIT_US. */
         const uint64_t deadline=start+RENDER3D_WAIT_US,yield_after=start+WAIT_US;
         unsigned at=0;
-        while (at<n) {
+        if (setup_mask) {
+            /* Linux emits setup and drawing into one FIFO stream. This
+             * owner resets the shared write mask on entry; it needs no
+             * separate full-engine fence before the verified commands. */
+            const uint32_t mask[]={0x960100d7u,UINT32_MAX};
+            struct bci_budget setup={.start=start,.untimed=true,.deadline=deadline,.yield_after=yield_after};
+            e=fifo_send_budget(s,mask,2,&setup);
+            stream_merge(s,&setup);
+        }
+        while (!e && at<n) {
             /* The window is a submission limit checked between commands
              * only; the first command always goes (progress per window). */
             if (at && window_closed(s,&window)) { s->stream.closed=true; break; }
@@ -863,9 +872,11 @@ static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,u
     s->pause=pause; return e;
 }
 int savage2d_render3d_stream(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
-{ return render3d_stream(s,p,n,done,false); }
+{ return render3d_stream(s,p,n,done,false,false); }
 int savage2d_drm_stream(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
-{ return render3d_stream(s,p,n,done,true); }
+{ return render3d_stream(s,p,n,done,true,true); }
+int savage2d_drm_continue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
+{ return render3d_stream(s,p,n,done,true,false); }
 /* One window for the whole list: a list that does not fit is refused with
  * the engine proven idle (-ETIMEDOUT, contained), never left half-written. */
 int savage2d_render3d_batch(struct savage2d *s,const uint32_t *words,unsigned n)

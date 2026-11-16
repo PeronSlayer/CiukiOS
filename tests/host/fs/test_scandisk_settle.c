@@ -47,14 +47,14 @@ int main(void)
     assert(!storage_add_disk(s,0,&disk));
     struct storage_volume *v=&s->volumes[2];
     assert(v->fat.mount_pending && v->fat.readonly);
-    storage_scandisk_policy(s,CBI_F_SCANDISK_SKIP,false);
+    storage_scandisk_policy(s,0,false);
     assert(!storage_enable_write(s,2));
     unsigned old_bound=v->fat.fat_sectors/16u+4096u;
     bitmap_pressure=true; /* existing bounded multipass fallback, one cache workspace page */
     storage_system_volume_settle(s,v);
     bitmap_pressure=false;
-    assert(!v->fat.mount_pending && !v->fat.readonly && v->fat.dirty_preserved);
-    assert(settle_steps>old_bound && !v->fat.dirty_recovered && !v->fat.repaired_lost);
+    assert(!v->fat.mount_pending && !v->fat.readonly && !v->fat.dirty_preserved);
+    assert(settle_steps>old_bound && v->fat.dirty_recovered && v->fat.repaired_lost);
     storage_destroy(s); assert(!fs_host_memory_live());
     printf("PASS system-volume settle: %u bounded steps exceed former cap %u, dirty C: is writable before services\n",settle_steps,old_bound);
     return 0;

@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_DOS_SAVE_STORE_H
 #define CIUKI_DOS_SAVE_STORE_H
+#include <ciuki/abi.h>
 #include "dos_save.h"
 #include "../fs/vfs.h"
 /* Legacy machine namespace: kernel-internal VMs and the interim bootstrap
@@ -20,10 +21,11 @@ struct dos_save_file {
     struct fat_cursor read_cursor; /* reader-owned, independent of append */
 };
 void dos_save_file_io(struct dos_save_file *,struct dos_save_io *);
-/* Select without mutation. Written current COWs and Reset markers win.
- * An initialized empty current may yield to an archive on a verified retained
- * base; empty_current (optional) receives the path to preserve before restore.
- * Otherwise search active/archived identities newest first. verify returns 0
+/* Select without mutation. User data and Reset markers win. A checked
+ * current containing only initialization/launcher bookkeeping may yield to
+ * an archive on a verified retained base; empty_current (optional) receives
+ * the path to preserve before restore. Active views precede archives;
+ * candidates of each kind are newest first. verify returns 0
  * for an available verified base, ENOENT for an unavailable one. */
 typedef int (*dos_save_base_verify)(void *,const char sha[65]);
 int dos_save_store_select(struct vfs_table *,const char *root,struct dos_save_identity *,
@@ -32,6 +34,8 @@ int dos_save_store_restore(struct vfs_table *,const char *root,const struct dos_
                            const char *selected,const char *empty_current);
 int dos_save_store_archive(struct vfs_table *,const char *root,const char *path,unsigned game);
 int dos_save_store_archive_empty(struct vfs_table *,const char *root,const char *path,unsigned game);
+int dos_save_store_version(struct vfs_table *,const char *,struct ciuki_dosvm_save_version *);
+int dos_save_store_choose(struct vfs_table *,const char *,const struct ciuki_dosvm_save_version *,dos_save_base_verify,void *);
 /* Archive stale namespaces before returning the new/current file. root is a
  * DOS-spelled directory on the table's volume, at most 96 bytes. Sharing
  * conflicts return -VFS_ESHARE/-VFS_ECRITICAL_SHARE; other denials propagate. */

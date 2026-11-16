@@ -42,8 +42,8 @@ does not authorize release or qualify a system image.
 - WineD3D `adapter_gl.c`: a hidden overlapped window uses private read-only
   `opengl32!gl_caps_context` / `gl_caps_format` entries for the nominated Mesa
   driver. No visible popup, display lease or GPU client is needed. Reject
-  software providers. Missing combiners retain upstream behavior; the extra
-  round 1 rejection is removed according to the lead decision.
+  software providers. The fx-d3dcaps extension below adds exact legacy
+  texture environments for drivers without combiners.
 - WineD3D `wined3d_main.c`: synchronous command stream, GL renderer, maximum
   legacy GL 1.5, upstream backbuffer offscreen mode. Shader backend stays
   automatic (FFP/ARB/NV/ATI selected from actual extensions). Registry and
@@ -132,5 +132,30 @@ i686 Windows target for configure's initial cross-compiler probe. It checks
 the resulting Makefile against the canonical Pentium Pro/no-SSE/no-MMX flags;
 Wine 10's configure argument names do not select those flags in Wine 9.
 
-No authored Direct3D state translator, no removed rendering backend, no
-fabricated GL capabilities and no new panic path are introduced.
+The fx-d3dcaps addition to the same zero-fuzz patch changes these Wine files:
+
+- `wined3d/state.c`: extend the existing FFP backend with legacy REPLACE,
+  MODULATE, DECAL and extension-gated ADD. A shared pure helper checks source
+  arguments, modifiers, stage limits, result destination, texture format and
+  coupled alpha behavior, including Wine's original color-key alpha equations.
+  Ignore unmapped/disabled stages without touching
+  another stage's physical unit. Derive TextureOpCaps and stage/texture counts
+  from the actual GL extensions and limits. The combine backend is unchanged.
+- `wined3d/device.c`: ValidateDevice calls that helper for each active legacy
+  stage and rejects unsupported framebuffer blend factors. Unsupported
+  operations/arguments return their color/alpha HRESULT; excess stages return
+  TOOMANYOPERATIONS. Successful validation still reports one pass.
+- `wined3d/adapter_gl.c`: recognize ARB/EXT_texture_env_add (including its GL
+  1.3 promotion); retain the queried Savage renderer identity for its blend
+  restrictions. Clear unsupported blend-factor caps on these legacy drivers
+  and the additional factors missing from Savage's original register handler.
+- `wined3d/context_gl.c`: initialize a legacy environment with MODULATE when
+  combine is unavailable, avoiding an unconditional invalid combine command.
+- `wined3d/wined3d_private.h`, `wined3d/wined3d_gl.h`: private helper declarations,
+  HRESULT names, extension enum and renderer metadata. No public ABI changes.
+
+Mesa changes for fx-d3dcaps: **none**. Its complete original environment
+handlers and extension tables already expose the supported modes. This is
+hardware state selection inside Wine's existing FFP backend, without a
+software combiner, fabricated extension, removed backend or new panic path.
+See [the source comparison and limits](../../docs/design/direct3d-limited-texture-env.md).

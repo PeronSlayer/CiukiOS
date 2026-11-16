@@ -111,6 +111,11 @@ if [[ ${1:-} == --update || ${1:-} == --shell-links ]]; then
     host_summary filesystem-update-links
     exit
 fi
+if [[ ${1:-} == --scandiskboot ]]; then
+    ((missing == 0)) || exit 1
+    python3 -B tests/host/fs/test_scandiskboot.py "${@:2}"
+    exit 0
+fi
 if [[ ${1:-} == --scandisk-skip ]]; then
     ((missing == 0)) || exit 1
     python3 -B tests/host/fs/test_scandisk_skip.py
@@ -803,6 +808,12 @@ build/host/fs/test_mount_budget
 
 }
 host_run_group capacity group_capacity
+group_scandiskboot() {
+    # Capacity above already runs test_mount_budget. These are the live
+    # admission/Skip/progress and worker-ordering large-volume regressions.
+    python3 -B tests/host/fs/test_scandiskboot.py test_scandiskboot test_storage_census
+}
+host_run_group scandiskboot group_scandiskboot
 group_throughput() {
 # f1-39: production coalescing, shared hits and request accounting.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \

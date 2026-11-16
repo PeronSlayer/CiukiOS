@@ -11,6 +11,8 @@
 #pragma weak native_layout_views /* harnesses without the layout-1 view table */
 #pragma weak nl_namespace_join
 #pragma weak native_layout_map
+#pragma weak nl_namespace_child_view
+#pragma weak nl_namespace_child_hidden
 /* Standalone legacy harnesses do not link the new policy engine. Its
  * subject-aware entry points still deny when the engine is unavailable. */
 #pragma weak policy_epoch
@@ -659,7 +661,7 @@ int px_resolve_subject_locked(struct px_namespace *s,struct px_node *cwd,const c
  * Returns 0 (unchanged), 1 (*physical is a kmalloc'd absolute path) or -errno.
  * noinline: keeps the 1 KiB path buffer out of the resolver's frame. */
 static __attribute__((noinline)) int layout_view(struct px_namespace *s,struct px_node *cwd,const char *path,
-    const struct security_subject *subject,struct px_node *root,char **physical,bool *dot)
+    const struct security_subject *subject,struct px_node *root,char **physical,bool *dot,bool *view)
 {
     if(!native_layout_views || !nl_namespace_join || !native_layout_map) return 0;
     struct px_node *start=*path=='/' ? (root ? root : s->root) : cwd ? cwd : s->root;
@@ -696,6 +698,26 @@ static __attribute__((noinline)) int layout_view(struct px_namespace *s,struct p
         /* One byte is kept for a trailing separator. */
         e=native_layout_map(views,subject==PX_KERNEL?0:subject,logical,mapped,CIUKI_PATH_MAX-1);
     }
+    if(e>0) {
+        /* A mapped ancestor is ordinary traversal. Only substitution at the
+         * final component is a view, including an explicitly selected root. */
+        char *leaf=logical; for(char *p=logical;*p;p++) if(*p=='/') leaf=p;
+        char *parent=kzalloc(CIUKI_PATH_MAX);
+        if(!parent) e=-ENOMEM;
+        else if(leaf && leaf[1]) {
+            char saved=*leaf; *leaf=0;
+            int pe=native_layout_map(views,subject==PX_KERNEL?0:subject,
+                leaf==logical ? "/" : logical,parent,CIUKI_PATH_MAX);
+            *leaf=saved;
+            if(pe<0) e=pe;
+            else {
+                size_t a=strlen(parent),b=strlen(leaf+1);
+                if(a+b+2>=CIUKI_PATH_MAX) e=-ENAMETOOLONG;
+                else { if(a>1) parent[a++]='/'; memcpy(parent+a,leaf+1,b+1); *view=!path_equal(parent,mapped); }
+            }
+        }
+        kfree(parent);
+    }
     kfree(logical);
     if(!e) {
         /* No view applies. A '..' may still have left one ("/Windows/.."):
@@ -719,11 +741,12 @@ static int resolve_subject_common(struct px_namespace *s,struct px_node *cwd,con
     if(!root) { int handled=0; int net=pn_resolve(s,cwd,path,missing_leaf,subject ? subject : PX_KERNEL,out,&handled); if(handled) return net; }
     int err = px_validate(path);
     if (err) return err;
-    char *physical=0; bool dot=false;
-    err=layout_view(s,cwd,path,subject,root,&physical,&dot);
+    char *physical=0; bool dot=false,view=false;
+    err=layout_view(s,cwd,path,subject,root,&physical,&dot,&view);
     if(err<0) return err;
     if(err) {
         err=resolve_walk(s,0,physical,missing_leaf,subject,out,root);
+        if(!err) out->view=view;
         kfree(physical);
         /* A final '.' or '..' named a directory, never a creatable leaf. */
         if(!err && dot) { out->dot=true; if(!out->node) err=-ENOENT; }
@@ -2426,6 +2449,56 @@ static int rename_commit(struct px_namespace *s, struct px_path *pa, struct px_p
     return px_error(err);
 }
 
+/* img53L: a layout-1 directory also lists the nested machine views of its
+ * logical name (/Programs/<bundled entry> onto /CiukiOS/System/Applications,
+ * a native command out of /Windows/COMMAND): the names that open, stat and
+ * spawn of "<folder>/<name>" already resolve. Cursor values from
+ * PX_VIEW_CURSOR index those views after the physical entries. */
+#define PX_VIEW_CURSOR 0xffff0000u
+static __attribute__((noinline)) char *listing_views(struct px_node *dir,const struct nl_namespace **views)
+{
+    *views=0;
+    if(!nl_namespace_child_view || !nl_namespace_child_hidden || !px_native_volume(dir) || !dir->volume || dir->ro) return 0;
+    const struct nl_namespace *table=native_layout_views(dir->space->vfs,dir->drive);
+    if(!table) return 0;
+    struct px_node *chain[FS_PATH_CHARS+1]; unsigned count=0;
+    struct px_node *at=dir;
+    for(;!at->mountpoint;at=at->parent) {
+        if(count==FS_PATH_CHARS || !at->linked || !at->parent) return 0;
+        chain[count++]=at;
+    }
+    if(at!=dir->space->root) return 0; /* the views name paths below the native root */
+    char *path=kzalloc(CIUKI_PATH_MAX); if(!path) return 0;
+    size_t used=0;
+    while(count) {
+        const char *name=chain[--count]->entry.name; size_t k=strlen(name);
+        if(used+k+2>=CIUKI_PATH_MAX) { kfree(path); return 0; }
+        path[used++]='/'; memcpy(path+used,name,k); used+=k;
+    }
+    if(!used) path[used++]='/';
+    path[used]=0; *views=table;
+    return path;
+}
+static int view_node(struct px_namespace *s,const char *target,struct px_node **out)
+{
+    for(unsigned attempt=0;attempt<2;attempt++) {
+        struct px_node *n=s->root; const char *p=target; int e=0;
+        while(*p && !e) {
+            while(*p=='/') p++;
+            if(!*p) break;
+            char name[FS_NAME_BYTES]; size_t k=0;
+            while(p[k] && p[k]!='/') k++;
+            if(k>=sizeof(name)) return -ENAMETOOLONG;
+            memcpy(name,p,k); name[k]=0; p+=k;
+            if(!directory(n)) return -ENOTDIR;
+            e=child_lookup(n,name,&n,attempt>0);
+            if(!e && !node_available(n)) e=-ENOENT;
+        }
+        if(e==-EINPROGRESS) e=-EAGAIN;
+        if(e!=-EAGAIN) { if(!e) *out=n; return e; }
+    }
+    return -EAGAIN;
+}
 int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
 {
     /* A RECYCLER root is traversable/stat-able so mkdir on an existing root
@@ -2439,7 +2512,7 @@ int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
     if(d->node->network) return d->node->kind==PX_DIRECTORY ? pn_getdents(d,out) : -ENOTDIR;
     struct px_node *dir = d->node, *n = 0;
     vfs_tag_locked(dir->space->vfs,"readdir"); vfs_site_locked(dir->space->vfs,"native");
-    uint64_t listed_size = 0; int64_t listed_mtime = 0; uint8_t listed_type = 0, listed_attr = 0;
+    uint64_t listed_size = 0; int64_t listed_mtime = 0; uint8_t listed_type = 0, listed_attr = 0, listed_flags = 0;
     if (dir==dir->space->mnt) {
         uint32_t mask=0; for (unsigned i=3;i<26;i++) if (dir->space->vfs->ro_volumes[i]) mask|=1u<<i;
         vfs_reserve_locked(dir->space->vfs,mask);
@@ -2488,31 +2561,54 @@ int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
         if (err) { px_ro_check_locked(dir); return err==-FS_ENOENT ? 0 : px_error(err); }
         n=ro_node_entry(dir->space,dir,&entry); if (!n) return -ENOMEM; name=n->entry.name;
     } else {
-        struct fat_entry entry; int err;
-        for (;;) {
+        struct fat_entry entry; int err=0;
+        const struct nl_namespace *views; char *logical=listing_views(dir,&views);
+        while (cursor < PX_VIEW_CURSOR) {
             /* f1-93: never a cold directory sector under the reservation.
              * f1-93b: nor a preemption point; the description keeps the
              * walk position so a step does not walk the chain from its start. */
             err = vfs_dir_walk_locked ? vfs_dir_walk_locked(dir->space->vfs, dir->volume, dir->entry.first, 0, &cursor, &entry, false, &d->dir_hint) :
                 vfs_dir_step_locked ? vfs_dir_step_locked(dir->space->vfs, dir->volume, dir->entry.first, 0, &cursor, &entry, false) :
                 VFS_IO(dir->space->vfs,fat_next(dir->volume, dir->entry.first, &cursor, &entry));
-            if (err) return err == -FS_ENOENT ? 0 : px_error(err);
+            if (err == -FS_ENOENT && views) { err = 0; cursor = PX_VIEW_CURSOR; break; }
+            if (err) { kfree(logical); return err == -FS_ENOENT ? 0 : px_error(err); }
             if (path_equal(entry.name, ".") || path_equal(entry.name, "..")) continue;
             if (dir == dir->space->root && (path_equal(entry.name, "mnt") || path_equal(entry.name, "dev"))) continue;
+            /* img53L: a physical name behind a nested view is listed as the view. */
+            if (views && nl_namespace_child_hidden(views, logical, entry.name)) continue;
             break;
         }
-        n = node_entry(dir->space, dir, &entry); if (!n) return -ENOMEM;
-        name = n->entry.name;
-        listed_type = entry.attr & FAT_ATTR_DIR ? DT_DIR : DT_REG;
-        listed_attr = entry.attr & (CIUKI_ATTR_SETTABLE | CIUKI_ATTR_DIRECTORY);
-        listed_size = entry.attr & FAT_ATTR_DIR ? 0 : entry.size;
-        clock_fat_utc(entry.times.write_date, entry.times.write_time, &listed_mtime);
+        if (cursor >= PX_VIEW_CURSOR) {
+            if (!views) { kfree(logical); return 0; }
+            for (;;) {
+                const char *target = 0;
+                const char *leaf = cursor == UINT32_MAX ? 0 : nl_namespace_child_view(views, logical, cursor - PX_VIEW_CURSOR, &target);
+                if (!leaf) { kfree(logical); return 0; }
+                cursor++;
+                err = view_node(dir->space, target, &n);
+                if (err == -ENOENT || err == -ENOTDIR) continue; /* a view without its target is not listed */
+                if (err) { kfree(logical); return px_error(err); }
+                name = leaf; /* the view's logical name; the table outlives the listing */
+                listed_flags = CIUKI_DIRENT_VIEW;
+                break;
+            }
+            kfree(logical);
+        } else {
+            kfree(logical);
+            n = node_entry(dir->space, dir, &entry); if (!n) return -ENOMEM;
+            name = n->entry.name;
+            listed_type = entry.attr & FAT_ATTR_DIR ? DT_DIR : DT_REG;
+            listed_attr = entry.attr & (CIUKI_ATTR_SETTABLE | CIUKI_ATTR_DIRECTORY);
+            listed_size = entry.attr & FAT_ATTR_DIR ? 0 : entry.size;
+            clock_fat_utc(entry.times.write_date, entry.times.write_time, &listed_mtime);
+        }
     }
     if (d->position == INT64_MAX) return -EIO;
     memset(out, 0, sizeof(*out));
     out->d_ino = n->ino; out->d_off = (int64_t)++d->position;
     out->d_reclen = sizeof(*out); out->d_namlen = (uint16_t)strlen(name);
     out->d_type = directory(n) ? DT_DIR : n->kind == PX_FILE ? DT_REG : DT_CHR;
+    out->d_flags = listed_flags;
     if (listed_type) {
         out->d_type = listed_type; out->d_size = listed_size; out->d_mtime = listed_mtime;
         out->d_attributes = listed_attr;
