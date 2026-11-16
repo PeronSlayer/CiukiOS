@@ -97,6 +97,18 @@ uint8_t arch_cpu_family(void) { return 6; }
 #include "../../src/kernel/vm/dosvm_internal.h"
 #include <ciuki/edid.h>
 static bool edid_inventory;
+const struct dos_video_mode *dos_video_firmware_mode(uint16_t number)
+{
+    static struct dos_video_mode modes[CBI_DISPLAY_MAX];
+    if (!edid_inventory || !(g_boot.flags&CBI_F_VBE_CTRL_VALID)) return NULL;
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
+        const struct ciuki_boot_display_mode *b=&g_boot.display.modes[i];
+        if (b->id!=number) continue;
+        modes[i]=(struct dos_video_mode){b->id,b->width,b->height,b->pitch,(uint8_t)b->bpp,0,b->id};
+        return &modes[i];
+    }
+    return NULL;
+}
 const struct dos_video_mode *dos_video_hardware_mode(uint16_t number)
 {
     static struct dos_video_mode modes[DOS_VBE_DETECTED_COUNT];
@@ -107,7 +119,8 @@ const struct dos_video_mode *dos_video_hardware_mode(uint16_t number)
 }
 int dos_video_hardware_available(uint16_t number)
 {
-    const struct dos_video_mode *m=dos_video_hardware_mode(number);
+    const struct dos_video_mode *m=dos_video_firmware_mode(number);
+    if (!m) m=dos_video_hardware_mode(number);
     if (!m) return 0;
     struct ciuki_monitor_info monitor={.flags=CIUKI_MONITOR_PANEL|CIUKI_MONITOR_PANEL_ACTIVE,
         .native_width=g_boot.panel_width,.native_height=g_boot.panel_height};
@@ -1487,11 +1500,15 @@ static void test_t23dosperf(void) {}
 #include "dosvm_protect_test.inc" /* fx-bc-dos3: page-level PIF Protected */
 #include "dosvm_war2b_test.inc"
 #include "dosvm_duke3dsvga_test.inc"
+#include "dosvm_dosvideo_test.inc"
 int main(void)
 {
     ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
     memset(ram, 0, HOST_PAGES * PAGE_SIZE);
     init_slot_storage();
+    if (getenv("CIUKI_VM_DOSVIDEO")) {
+        test_dosvideo();printf("fx-dosvideo checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
+    }
     if (getenv("CIUKI_VM_DUKE3DSVGA")) {
         test_duke_svga_mapping();test_duke_svga_lease();test_duke_audio_lifetime();
         printf("fx-duke3dsvga checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;

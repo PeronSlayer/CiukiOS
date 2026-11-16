@@ -13,7 +13,7 @@ spec.loader.exec_module(model)
 
 class DisplayTests(unittest.TestCase):
     def mode(self, id=0x118, w=1024, h=768, bpp=32):
-        return dict(mode=id, width=w, height=h, bpp=bpp, attributes=0x91, memory_model=6, planes=1,
+        return dict(mode=id, width=w, height=h, bpp=bpp, attributes=0x99, memory_model=6, planes=1,
                     banked_pitch=w*(bpp//8), linear_pitch=w*(bpp//8)+16, physical_base=0xE0000000,
                     masks=dict(red=[8,16], green=[8,8], blue=[8,0], reserved=[8,24]),
                     linear_masks=dict(red=[8,16], green=[8,8], blue=[8,0], reserved=[8,24]))
@@ -39,6 +39,10 @@ class DisplayTests(unittest.TestCase):
         m=self.mode(bpp=24); m['masks']['reserved']=[0,0]
         self.assertEqual(model.display_inventory(c,[m])['modes'][0]['bpp'],24)
         self.assertFalse(model.display_inventory(None,modes)['modes'])
+        banked=self.mode(id=0x160,w=640,h=480,bpp=8)
+        banked.update(attributes=0x19,memory_model=4,physical_base=0,banked_pitch=672,linear_pitch=0)
+        entry=model.display_inventory(c,[banked])['modes'][0]
+        self.assertEqual((entry['id'],entry['pitch'],entry['linear']),(0x160,672,0))
         print('PASS loader display inventory: VBE2/3 pitches, range/LFB/plane/capacity validation, deduplication, 128 entries/boot-mode retention')
 
     def test_loader_strings(self):

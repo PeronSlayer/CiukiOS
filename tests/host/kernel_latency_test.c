@@ -7,6 +7,7 @@
 #define CIUKI_CPU_H
 #include <ciuki/kernel.h>
 #include <ciuki/task.h>
+#include <ciuki/process.h>
 #include <ciuki/sync.h>
 #include <ciuki/cpustat.h>
 #include <ciuki/timing.h>

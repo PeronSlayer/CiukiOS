@@ -51,13 +51,26 @@ int display_fullscreen_lfb(struct display_lfb *out)
     *out=(struct display_lfb){.physical=fs_direct_phys,.mapped=fs_direct_mmio ? fs_direct_mmio : P2V(fs_direct_phys),
         .bytes=fs_direct_bad==1 ? PAGE_SIZE : DOS_VBE_BYTES,.width=m->width,
         .height=m->height,.pitch=m->pitch,.bpp=m->bpp,.cache_flags=fs_direct_cache};
+    if (g_boot.flags&CBI_F_VBE_CTRL_VALID) for (unsigned i=0;i<g_boot.display.mode_count;i++)
+        if (g_boot.display.modes[i].id==m->number && !g_boot.display.modes[i].linear) {
+            out->physical=0;out->mapped=NULL;
+        }
     if (fs_direct_bad==2) out->pitch++;
     if (fs_direct_bad==3) out->physical++;
     if (fs_direct_bad==4) out->bpp=32;
     return 0;
 }
 bool display_fullscreen_supported(uint16_t mode)
-{ return fs_vbe_available && dos_video_mode(mode); }
+{
+    const struct dos_video_mode *m=dos_video_mode(mode);
+    if (!fs_vbe_available || !m) return false;
+    if (g_boot.flags&CBI_F_VBE_CTRL_VALID) {
+        struct ciuki_monitor_info panel={.flags=CIUKI_MONITOR_PANEL|CIUKI_MONITOR_PANEL_ACTIVE,
+            .native_width=g_boot.panel_width,.native_height=g_boot.panel_height};
+        return ciuki_monitor_mode_allows(&panel,m->width,m->height,m->firmware_mode==g_boot.vbe_mode);
+    }
+    return true;
+}
 int display_fullscreen_write(uint32_t offset,const void *p,uint32_t bytes)
 {
     CHECK(fs_display && offset<=DOS_VBE_BYTES && bytes<=DOS_VBE_BYTES-offset);
@@ -191,6 +204,9 @@ int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
     if (ax==0x4F01) {
         m=dos_video_mode((uint16_t)r->ecx);CHECK(bytes==256 && m);
         uint8_t *p=data;memset(p,0,256);vm_w16(p,fs_bios_mode_flags);
+        if (g_boot.flags&CBI_F_VBE_CTRL_VALID) for (unsigned i=0;i<g_boot.display.mode_count;i++)
+            if (g_boot.display.modes[i].id==m->number && !g_boot.display.modes[i].linear)
+                vm_w16(p,vm_u16(p)&~0x80u);
         unsigned pages=DOS_VBE_BYTES/(((unsigned)m->pitch*m->height+65535u)&~65535u);
         if (fs_bios_page_limit && pages>fs_bios_page_limit) pages=fs_bios_page_limit;
         p[29]=p[52]=p[53]=(uint8_t)(pages>256 ? 255 : pages-1);

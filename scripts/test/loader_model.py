@@ -441,10 +441,15 @@ def display_inventory(controller, modes, current=None, firmware_memory=None):
         if isinstance(text, str): text = text.encode('ascii', 'replace')
         result[field] = ''.join(chr(c) if 32 <= c <= 126 else '?' for c in text[:63].split(b'\0', 1)[0])
     for m in modes:
-        if (mode_eligibility(controller, m, allow_low_bpp=True) or not 0x100 <= m['mode'] < 0x200 or
+        linear=bool(m['attributes']&0x80)
+        pitch=m['linear_pitch' if linear and result['vbe_version']>=0x300 else 'banked_pitch']
+        if (m['attributes']&0x19!=0x19 or m['planes']!=1 or m['bpp'] not in (8,15,16,24,32) or
+                m['memory_model']!=(4 if m['bpp']==8 else 6) or
+                (linear and not m['physical_base']) or pitch<m['width']*((m['bpp']+7)//8) or
+                pitch*m['height']>result['vram_bytes'] or not 0x100 <= m['mode'] < 0x200 or
                 not 320 <= m['width'] <= 2048 or not 200 <= m['height'] <= 2048): continue
         item = dict(id=m['mode'], width=m['width'], height=m['height'], bpp=m['bpp'],
-                    pitch=m['linear_pitch' if result['vbe_version'] >= 0x300 else 'banked_pitch'], linear=1, reserved=0)
+                    pitch=pitch, linear=int(linear), reserved=0)
         if any(x['id'] == item['id'] for x in result['modes']): continue
         if len(result['modes']) < 128: result['modes'].append(item)
         elif item['id'] == current: result['modes'][-1] = item

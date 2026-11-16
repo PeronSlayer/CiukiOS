@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT */
 #include <assert.h>
 #include <stdio.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <x86emu.h>
@@ -70,9 +71,20 @@ static int intr(x86emu_t *e,u8 number,unsigned type)
     return 1;
 }
 static unsigned word(const uint8_t *p) { return p[0]|(unsigned)p[1]<<8; }
+static unsigned inventory_info,inventory_buffer,inventory_candidate;
+static bool inventory_case;
 static void execute(const uint8_t *loader,unsigned address)
 {
     memcpy(memory+0x20000,loader,24576);
+    if (inventory_case) {
+        struct ciuki_boot_info *b=(void *)(memory+0x20000+inventory_info);
+        memset(&b->display,0,sizeof(b->display));b->vbe_ctrl[4]=0;b->vbe_ctrl[5]=3;b->vbe_ctrl[18]=64;
+        uint8_t *m=memory+0x20000+inventory_buffer;
+        memset(m,0,256);m[0]=0x19;m[24]=1;m[25]=8;m[27]=4;
+        uint16_t w=640,h=480,pitch=672,id=0x160;
+        memcpy(m+18,&w,2);memcpy(m+20,&h,2);memcpy(m+16,&pitch,2);
+        memcpy(memory+0x20000+inventory_candidate,&id,2);
+    }
     memset(attempts,0,sizeof(attempts));memset(caps,0,sizeof(caps));
     memory[0x27000]=0xf4;memory[0x7bfe]=0;memory[0x7bff]=0x70;
     x86emu_t *e=x86emu_new(X86EMU_PERM_RWX,X86EMU_PERM_RW);assert(e);
@@ -91,9 +103,15 @@ int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);assert(argc==2);
     FILE *f=fopen(argv[1],"rb");assert(f);
-    uint8_t loader[24584];assert(fread(loader,1,sizeof(loader),f)==sizeof(loader));fclose(f);
+    uint8_t loader[24590];assert(fread(loader,1,sizeof(loader),f)==sizeof(loader));fclose(f);
     unsigned read=word(loader+24576),panel=word(loader+24578),info=word(loader+24580);
     unsigned palette=word(loader+24582);
+    inventory_info=info;inventory_buffer=word(loader+24586);inventory_candidate=word(loader+24588);
+    memset(memory,0,sizeof(memory));inventory_case=true;execute(loader,word(loader+24584));inventory_case=false;
+    struct ciuki_boot_info *inventory=(void *)(memory+0x20000+info);
+    assert(inventory->display.mode_count==1 && inventory->display.modes[0].id==0x160 &&
+           inventory->display.modes[0].pitch==672 && !inventory->display.modes[0].linear);
+    puts("PASS fx-dosvideo assembled loader: banked-only indexed mode retained independently of desktop LFB validation, exact BIOS ID and padded pitch");
     memset(base_edid+1,255,6);base_edid[8]=0x4c;base_edid[9]=0x2d;
     base_edid[18]=1;base_edid[19]=4;
     extension[0]=2;extension[1]=3;checksum(extension);

@@ -48,6 +48,7 @@ static uint16_t mouse_error_ax, mouse_error_flags;
 static unsigned mouse_calls;
 static bool video_rom;
 static bool video_indexed;
+static bool video_banked;
 static unsigned dpms_caps=5, dpms_set;
 static bool dpms_set_failure;
 static uint16_t video_fail_ax, video_current_mode;
@@ -57,6 +58,11 @@ static unsigned video_call_count;
 static unsigned video_state_blocks=16;
 static unsigned video_checkpoints;
 static int video_checkpoint_error;
+static unsigned video_records;
+static bool video_preempt_io;
+static unsigned video_native_io;
+int display_fullscreen_record(const char *step,int result)
+{ (void)result;CHECK(step);video_records++;return 0; }
 int display_fullscreen_checkpoint(const char *step,int result)
 {
     (void)result;
@@ -90,6 +96,10 @@ void crit_end(void) { }
 static uint32_t read_cr3(void) { return cr3; }
 static void write_cr3(uint32_t x) { cr3 = x; }
 static uint32_t read_cr4(void) { return cr4_fake; }
+#include "../../src/kernel/arch/io_permissions.h"
+static uint8_t firmware_bitmap[ARCH_IO_BYTES];
+void arch_io_install(const struct arch_io_range *ports,unsigned count)
+{ CHECK(!flags);CHECK(arch_io_bitmap(firmware_bitmap,ports,count)); }
 void arch_vme_install(const uint8_t *map, bool enabled)
 {
     CHECK(!map && !enabled); /* firmware never uses DOS VME policy */
@@ -179,6 +189,10 @@ static void switch_fake(struct task *next)
     g_current = next;
     write_cr3(biosvm_task_cr3(next, next->user ? next->as.pd_phys : 0));
     tss_set_kernel_stack(biosvm_task_esp0(next, (uint32_t)(uintptr_t)next->kstack + KSTACK_SIZE));
+    uint32_t saved_flags=irq_save();
+    arch_io_install(NULL,0);biosvm_task_switch(next);irq_restore(saved_flags);
+    if (next==&native_fake || next==&caller || next==&adapter_fake)
+        for (unsigned p=0;p<sizeof(firmware_bitmap);p++) CHECK(firmware_bitmap[p]==255);
     proc_task_switch(next);
 }
 void schedule(void)
@@ -279,6 +293,10 @@ const struct fb_device *fbdev_get(void) { static struct fb_device fb; return &fb
 int ata_init(void) { CHECK(false); return -ENOSYS; }
 struct ata_device *ata_device_get(unsigned c, unsigned u) { (void)c; (void)u; CHECK(false); return 0; }
 void storage_init(void) {}
+bool storage_probe_readonly(const char *selector,unsigned length)
+{ (void)selector;(void)length;return false; }
+void storage_boot_services_start(struct storage *s,bool disk_log,bool paging)
+{ (void)s;(void)disk_log;(void)paging; }
 struct storage *storage_get(void) { static struct storage s; return &s; }
 void file_clock_start(int64_t epoch, bool qualified) { (void)epoch; (void)qualified; }
 int files_bootstrap(struct vfs *vfs) { CHECK(vfs); return 0; }
@@ -312,6 +330,12 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
     CHECK(g_current == vm_thread);
     CHECK(request_mutex.owner != g_current);
     CHECK(cr3 == vm_as.pd_phys);
+    for (unsigned p=0;p<65536;p++) {
+        bool direct=fullscreen_io && video_active && !synthetic &&
+            (ciuki_vga_port(p) || (video_dispi && p>=0x1CE && p<0x1D2));
+        CHECK(!!(firmware_bitmap[p/8]&(1u<<(p%8)))!=direct);
+    }
+    CHECK(firmware_bitmap[8192]==255);
     enters++;
     *saved = 0x12345678;
     tss_set_kernel_stack(*saved);
@@ -362,7 +386,7 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
             live.tf.ecx=video_normalized_clock ? video_normalized_clock : initial->tf.ecx;
         }
         else if (ax == 0x4F02) {
-            CHECK((initial->tf.ebx & 0x7600) == 0x4000);
+            CHECK((initial->tf.ebx & 0x7600) == (video_banked ? 0u : 0x4000u));
             if(initial->tf.ebx&0x800) {
                 CHECK(initial->es==BIOSVM_SCRATCH>>4 && initial->tf.edi==0x900);
                 memcpy(video_crtc,ram+BIOSVM_SCRATCH+0x900,59);
@@ -378,7 +402,8 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
             putword(m + 18, 2, 640); putword(m + 20, 2, 480); putword(m + 50, 2, 2560);
             if (video_indexed) putword(m+50,2,640);
             putword(m + 40, 4, 0xE0000000);
-        } else if (ax==0x4F06) { live.tf.ebx=640;live.tf.ecx=640;live.tf.edx=1024; }
+        } else if (ax==0x4F05) { CHECK(initial->tf.ebx==0 && initial->tf.edx==3); }
+        else if (ax==0x4F06) { live.tf.ebx=640;live.tf.ecx=640;live.tf.edx=1024; }
         else if (ax==0x4F07) { if (initial->tf.ebx==0x80) g_ticks+=17; }
         else if (ax==0x4F08) { live.tf.ebx=0x800; }
         else if (ax==0x4f09) {
@@ -386,10 +411,11 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
             CHECK(initial->es==BIOSVM_SCRATCH>>4 && initial->tf.edi==0x900);
             const uint8_t *p=ram+BIOSVM_SCRATCH+0x900;
             CHECK(p[3*4]==63 && p[0x1c*4+1]==63 && p[0xe0*4+2]==63 && !p[255*4+3]);
-        } else if (ax == 0x4F03) live.tf.ebx = video_current_mode | 0x4000;
+        } else if (ax == 0x4F03) live.tf.ebx = video_current_mode | (video_banked ? 0 : 0x4000);
         else CHECK(false);
     }
     if (setjmp(leave_env)) {
+        if (video_native_io) ram[0xF0700]=0xCF;
         sti();
         return;
     }
@@ -466,6 +492,21 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
             live.tf.eflags = (live.tf.eflags & ~1u) | (code[0] == 0xF9);
             live.tf.eip++;
             continue;
+        } else if (code[0]>=0xEC && code[0]<=0xEF &&
+                   !(firmware_bitmap[(uint16_t)live.tf.edx/8]&(1u<<(live.tf.edx%8))) &&
+                   (code[0]==0xEC || code[0]==0xEE ||
+                    !(firmware_bitmap[((uint16_t)live.tf.edx+1)/8]&(1u<<((live.tf.edx+1)%8))))) {
+            unsigned width=code[0]&1 ? 2 : 1;
+            if (code[0]&2) {
+                if (width==1) outb((uint16_t)live.tf.edx,(uint8_t)live.tf.eax);
+                else cpu_outw((uint16_t)live.tf.edx,(uint16_t)live.tf.eax);
+            } else {
+                uint32_t value=width==1 ? inb((uint16_t)live.tf.edx) : cpu_inw((uint16_t)live.tf.edx);
+                live.tf.eax=(live.tf.eax&~(width==1 ? 255u : 65535u))|value;
+            }
+            video_native_io++;
+            if (video_preempt_io) { video_preempt_io=false;sti();schedule(); }
+            live.tf.eip++;continue;
         } else if (code[0] == 0x90) {
             live.tf.eip++;
             if (!firmware.shadow)
@@ -1138,6 +1179,9 @@ static void boot_fixture(bool irq_reservations)
     video_recovering = false; video_recoveries = 0; fake_accel_live = false;
     input_enabled = video_active = video_claimed = video_dispi = false;
     video_lease_count = 0; fullscreen_video=false; fullscreen_bytes=0; video_state_blocks=16;
+    fullscreen_io=video_direct_running=video_preempt_io=false;
+    video_banked=false;
+    memset(firmware_bitmap,255,sizeof(firmware_bitmap));video_records=video_native_io=0;
     video_rom = false; video_fail_ax = video_fault_ax = video_current_mode = 0; video_call_count = 0;
     request_pending = request_done = controller_status_valid = false;
     vm_thread = adapter = 0;
@@ -1698,6 +1742,7 @@ static void test_fullscreen_mode_chain(void)
     CHECK(video_saved_mode==0x118);
     unsigned saves=video_state.saves,restores=video_state.restores;
     unsigned leases=video_lease_count,bytes=fullscreen_bytes;
+    unsigned checkpoints=video_checkpoints,records=video_records;
     const uint16_t modes[]={0x101,0x13,0x101};
     for (unsigned i=0;i<ARRAY_SIZE(modes);i++) {
         video_call_count=0;
@@ -1708,6 +1753,25 @@ static void test_fullscreen_mode_chain(void)
         CHECK(!video_active && !firmware.io && !vm_memory(0,0xA0000,1,false));
         for (unsigned j=0;j<video_call_count;j++) CHECK(video_calls[j]!=0x4F04);
     }
+    CHECK(video_checkpoints==checkpoints && video_records>records);
+    /* Real option-ROM instruction stream: 256 retrace reads and a word
+     * CRTC index/data write execute natively, even after a task switch.
+     * PIC/PIT/LPT/RTC access remains denied in the TSS. */
+    uint8_t code[270]={0xBA,0xD4,0x03,0xB8,0x38,0x48,0xEF,0xBA,0xDA,0x03};
+    memset(code+10,0xEC,256);code[266]=0xCF;
+    memcpy(ram+0xF0700,code,267);video_preempt_io=true;
+    uint64_t io=firmware.stats.insn[V86_IN]+firmware.stats.insn[V86_OUT];
+    CHECK(!biosvm_video_fullscreen_set_mode(0x13,info));
+    CHECK(video_native_io>=257 && firmware.stats.insn[V86_IN]+firmware.stats.insn[V86_OUT]==io);
+    for (unsigned p=0;p<65536;p++) CHECK(firmware_bitmap[p/8]&(1u<<(p%8)));
+    ram[0xF0700]=0xCF;
+    g_boot.display.mode_count=1;
+    g_boot.display.modes[0]=(struct ciuki_boot_display_mode){0x130,640,480,8,640,0,0};
+    video_banked=true;video_call_count=0;
+    CHECK(!biosvm_video_fullscreen_set_mode(0x130,info) && video_set_bx==0x130);
+    struct biosvm_regs bank={.eax=0x4F05,.edx=3};
+    CHECK(!biosvm_video_fullscreen_vbe(&bank,NULL,0) && (uint16_t)bank.eax==0x004F);
+    video_banked=false;
     video_fail_ax=0x4F02; video_call_count=0;
     CHECK(biosvm_video_fullscreen_set_mode(0x101,info)==-V86_EIO && fullscreen_video && video_claimed);
     video_fail_ax=0; video_call_count=0;

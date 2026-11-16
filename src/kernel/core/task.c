@@ -1216,6 +1216,8 @@ void schedule(void)
     arch_io_install(0, 0); /* default-deny before any incoming task's grants */
     if (dosvm_task_switch) dosvm_task_switch(next);
     if (ndis_user_switch) ndis_user_switch(next);
+    extern void biosvm_task_switch(const struct task *) __attribute__((weak));
+    if (biosvm_task_switch) biosvm_task_switch(next);
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_PROC);
     proc_task_switch(next);
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_FPU);
