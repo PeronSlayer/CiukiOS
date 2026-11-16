@@ -716,7 +716,7 @@ static const struct accel_ops *finished_start(const struct fb_device *d, struct 
 static void finished_owner_tests(void)
 {
     /* Claim-owner prefixes/aliases come from the driver descriptor (as
-     * s3savage_register.c and sis/register.c declare them). */
+     * register.c and sis/register.c declare them). */
     static const struct { const char *id, *owner; bool checked; const char *prefix, *alias; } cases[] = {
         {"s3savage","savage-vga",true,"savage","savage2d"}, {"s3savage","savage2d",true,"savage","savage2d"},
         {"sis300","sis-registers",true,"sis",NULL}, {"unichrome","unichrome-upload",true,NULL,NULL},

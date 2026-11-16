@@ -1,0 +1,9 @@
+{
+  "name": "xf86-video-vesa",
+  "version": "2.3.0",
+  "url": "https://xorg.freedesktop.org/releases/individual/driver/xf86-video-vesa-2.3.0.tar.bz2",
+  "archive_sha256": "8ed85a0e94523539d81d5ae6639fa22ceb1c1e3baf89128915db65d4d2900d7a",
+  "license": "MIT (upstream/COPYING)",
+  "tree": "upstream/ is the complete release, unmodified; SHA256SUMS lists every file",
+  "build": "ciuki/generate.py writes ciuki/gen/vesa.c.inc and vesa.h.inc (PATCHES.md) with the shared generator of src/kernel/drivers/video/xddx; src/kernel/drivers/video/vesa/ddx.c includes them exactly once"
+}

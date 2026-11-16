@@ -1455,7 +1455,10 @@ _Static_assert(CP_DESKTOP_THEMES==26,"fx-cpia Desktop Themes page");
 _Static_assert(CP_VISUAL_EFFECTS==27,"fx-cpia Visual Effects page");
 _Static_assert(CP_DESKTOP_WEB==28,"fx-cpia Desktop Web page");
 _Static_assert(CP_PRINTERS_PAGE==29,"fx-cpia Printers launch page");
-_Static_assert(CP_PAGES==30,"fx-cpia page count, existing IDs unchanged");
+_Static_assert(CP_PERFORMANCE==30,"appended Performance route");
+_Static_assert(CP_DEFAULT_PROGRAMS==31,"appended Default Programs route");
+_Static_assert(CP_ACCESS_WIZARD==32,"appended Accessibility Wizard route");
+_Static_assert(CP_PAGES==33,"Control Panel route count, existing IDs unchanged");
 _Static_assert(CP_CAT_APPEARANCE==0 && CP_CAT_HARDWARE==1 && CP_CAT_CONNECTIONS==2 && CP_CAT_ACCOUNTS==3,"fx-cpia category order");
 _Static_assert(CP_CAT_TIME==4 && CP_CAT_ACCESS==5 && CP_CAT_PROGRAMS==6 && CP_CAT_SYSTEM==7 && CP_CATEGORIES==8,"fx-cpia category count");
 

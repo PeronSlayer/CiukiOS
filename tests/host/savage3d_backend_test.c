@@ -17,6 +17,7 @@ static unsigned draw3d, copy3d, writes3d, memory3d, corruption3d, allocations3d;
 /* fx-q3-savage: scissored triangles and clears the model executed. */
 static unsigned scissored3d, scissored_clears3d;
 static bool dropping3d, bad_restore3d, black_texture3d;
+static uint32_t restore_pbd3d[2];
 /* fx-savage3d: the T23 answers FFFFFFFFh for the 3D state block (MM485xx);
  * power_stuck3d ignores MM48C24 writes; power_writes3d counts them. */
 static bool state_block_dead3d, power_stuck3d;
@@ -355,7 +356,7 @@ static void interpret3d(void)
             uint32_t addr=reg+i==0xd7 ? 0x8128 : reg+i>=0xe2 ? 0x8170+(reg+i-0xe2)*4 : 0x4850c+(reg+i)*4;
             CHECK(addr!=0x8168 && addr!=0x816c); /* retained GBD */
             /* A dropped PBD/SBD restore (the shared 2D descriptors). */
-            if (!(bad_restore3d && reg==0xe2 && draw3d && !batch3d[2])) m.reg[addr/4]=batch3d[i+1];
+            if (!(bad_restore3d && reg==0xe2 && draw3d && batch3d[1]==restore_pbd3d[0] && batch3d[2]==restore_pbd3d[1])) m.reg[addr/4]=batch3d[i+1];
             if (sweep_reset_fail3d && gpu3d.sweep_active==13 && reg==0x34 && !(batch3d[i+1]&0x80u))
                 m.event_dead=true; /* reset submitted, no completion proof */
         }
@@ -445,6 +446,7 @@ static void interpret3d(void)
 static void write_engine3d(void *ctx,uint32_t off,uint32_t value)
 {
     CHECK(locks==1);
+    if(m.ddx_reprogramming){model_write(ctx,off,value);return;}
     if (off<SAVAGE_BCI || off>=SAVAGE_BCI+128) {
         /* fx-savage3d2: never MM850C (no SuperSavage driver writes it). */
         CHECK(off==0x48c40 || off==SAVAGE3D_BCI_POWER || test_engine.quarantined);
@@ -687,6 +689,7 @@ static void backend3d(unsigned fault,bool variants)
     prepare(32); m.exact_clock=true; m.reg[0x48578/4]=0;
     m.reg[SAVAGE3D_BCI_POWER/4]=firmware_power3d; test_engine.io.read32=read_t23_3d;
     power_stuck3d=fault==6; power_writes3d=0;
+    restore_pbd3d[0]=m.reg[0x8170/4];restore_pbd3d[1]=m.reg[0x8174/4];
     uint32_t old_gbd[2]={m.reg[0x8168/4],m.reg[0x816c/4]};
     memset(ram3d,0x7a,sizeof(ram3d)); draw3d=copy3d=writes3d=memory3d=count3d=0;
     corruption3d=fault==1 || fault==2 ? fault : 0; dropping3d=fault==3; bad_restore3d=fault==4;
@@ -716,7 +719,9 @@ static void backend3d(unsigned fault,bool variants)
     }
     CHECK(!fbdev_render3d_prepare(42));
     uint64_t before_mode_wait=g_ticks;
-    CHECK(fbdev_change_begin()==-ETIMEDOUT && g_ticks-before_mode_wait==5000);
+    int mode_wait_result=fbdev_change_begin();
+    if(mode_wait_result!=-ETIMEDOUT || g_ticks-before_mode_wait!=5000)fprintf(stderr,"mode_wait result=%d elapsed=%llu\n",mode_wait_result,(unsigned long long)(g_ticks-before_mode_wait));
+    CHECK(mode_wait_result==-ETIMEDOUT && g_ticks-before_mode_wait==5000);
     CHECK(render3d_preparing && !changing && !render3d_mode_waiting && device.present);
     if (fault==5) scratch3d.contexts[0].resources[1].offset=gpu3d.heap.first-4096;
     int e=savage3d_probe(&gpu3d);
@@ -728,6 +733,7 @@ static void backend3d(unsigned fault,bool variants)
     }
     fbdev_render3d_prepared();
     bool color_refusal=probe_color_bias3d>3 || probe_color_bias3d< -3;
+    if((e==0)!=(fault==0 && !black_texture3d && !color_refusal))fprintf(stderr,"probe fault=%u error=%d lost=%u contained=%u quarantined=%u refusal=%s\n",fault,e,gpu3d.lost,gpu3d.contained,test_engine.quarantined,gpu3d.refusal?gpu3d.refusal:"none");
     CHECK((e==0)==(fault==0 && !black_texture3d && !color_refusal)); CHECK(!locks && !drawing && !accel_inflight);
     CHECK(m.reg[0x8168/4]==old_gbd[0] && m.reg[0x816c/4]==old_gbd[1]);
     if (!fault && sweep_reset_fail3d) {
@@ -1173,6 +1179,8 @@ static void mesa_submit3d(void)
         m.reg[0x8128/4]=0x12345678u;m.reg[SAVAGE3D_BCI_POWER/4]=0x3f00u;
         const uint32_t words[]={0x4bcc8c00,c.front,0x11200040,0xffabcdef,0,0x00020002};
         memset(ram3d,0x71,sizeof(ram3d));
+        uint32_t saved_descriptors[4];for(unsigned i=0;i<4;i++)saved_descriptors[i]=m.reg[(0x8170+i*4)/4];
+        restore_pbd3d[0]=m.reg[0x8170/4];restore_pbd3d[1]=m.reg[0x8174/4];
         bad_restore3d=variant==1;draw3d=bad_restore3d ? 1 : 0;
         m.event_wrong=variant==2;
         unsigned before=m.event_reads;
@@ -1180,7 +1188,7 @@ static void mesa_submit3d(void)
         if (!variant) {
             CHECK(!e && !gpu3d.dirty && !gpu3d.lost && !locks);
             CHECK(m.reg[0x8128/4]==0x12345678u && m.reg[SAVAGE3D_BCI_POWER/4]==0x3f00u);
-            for (unsigned i=0;i<4;i++) CHECK(!m.reg[(0x8170+i*4)/4]);
+            for (unsigned i=0;i<4;i++) CHECK(m.reg[(0x8170+i*4)/4]==saved_descriptors[i]);
             CHECK(load3d(destination3d(c.front,256,4,0,0),4)==0xffabcdefu);
             CHECK(load3d(c.front-4,4)==0x71717171u);
             printf("Q3PERF_OWNER payload_words=6 mmio_words=%u completion_event_reads=%u mask_restored=1 descriptors_restored=1 power_restored=1\n",

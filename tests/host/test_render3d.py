@@ -87,6 +87,11 @@ class RenderTests(unittest.TestCase):
                  '-fsanitize='+sanitizer, '-fno-sanitize-recover=undefined',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                  '-I', str(ROOT/'src/kernel/include'), '-I', str(ROOT/'tests/host'), '-I', str(OUT)]
+        if any('savage2d_fixture.inc' in (ROOT/p).read_text() or
+               'savage3d_backend_fixture.inc' in (ROOT/p).read_text() for p in sources if str(p).endswith('.c')):
+            sources=list(sources)+[str(p.relative_to(ROOT)) for p in runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()]
+        elif any(Path(p).name=='savage3d_owner.c' or 'savage3d_owner.c' in (ROOT/p).read_text() for p in sources if str(p).endswith('.c')):
+            sources=list(sources)+['src/kernel/drivers/video/xddx/dri1.c']
         binary = OUT/name
         subprocess.run(command+list(flags)+[str(ROOT/p) for p in sources]+['-lm','-o',str(binary)],check=True)
         subprocess.run([str(binary),*args],check=True)
@@ -416,7 +421,7 @@ class RenderTests(unittest.TestCase):
         new += ['src/kernel/proc/win32/'+n for n in ('syscall.c','records.c')]
         objects=[]
         for rel in sorted(set(changed+new)):
-            if not rel.startswith('src/kernel/') or not rel.endswith('.c'): continue
+            if not rel.startswith('src/kernel/') or not rel.endswith('.c') or not (ROOT/rel).is_file(): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
             subprocess.run(['clang',*env['CFLAGS'],'-I',str(ROOT/'src/kernel/include'),
                             '-c',str(ROOT/rel),'-o',str(obj)],check=True)

@@ -1,3 +1,4 @@
+import runpy
 """Win32 production GL/GDI model, ABI and stored render checksums."""
 # SPDX-License-Identifier: MIT
 import importlib.util
@@ -95,6 +96,7 @@ class GLTests(unittest.TestCase):
   units += [ROOT/'src/kernel/drivers/video'/n for n in video_units]
   units += [ROOT/n for n in family.get('support_sources',())]
   units += [ROOT/'src/kernel/lib/fmt.c']
+  units += runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()
   units += [Path(p) for p in extra_sources]
   cls.binary=out/(('engine' if sanitize else 'benchmark')+('' if gamma_hooks else '-no-gamma')+('' if kernel_family=='savage' else '-'+family['name']))
   flags=['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-ffp-contract=off','-Wall','-Wextra','-Werror','-Wno-unused-function','-fno-vectorize','-fno-slp-vectorize','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/libgl/vendor/include')]

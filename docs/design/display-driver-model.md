@@ -554,6 +554,29 @@ short reads/writes, invalid ids and yielding re-entry. The production register
 suite also checks that retained diagnostic END/annotation cannot clear a
 marker. These are host models, not evidence of hardware or guest execution.
 
+## fx-savageddx: upstream Savage runtime
+
+The complete X.Org xf86-video-savage 2.3.9 release supplies Savage display,
+mode/VT, engine/GBD, 2D, cursor, palette, DPMS and reset programming. The old
+independent mode, display and 2D files are deleted. `s3savage/owner.c` retains
+ownership, diagnostics, CPU proofs and the validated Mesa/DRM PIO transport;
+`platform.c` supplies resource-backed mode services. DOS VBE mode chains keep
+the DDX provider and call SwitchMode; its private S3 firmware calls borrow
+the canonical shared X server/biosvm transport without widening guest rights.
+
+Every DDX uses `video/xddx/include/xserver.h` and `include/xddx.h`, extended
+from the canonical VESA lane. Shared VGA, monitor, option, resource and DRI1
+services live there, with xorg-server 1.7.7 headers vendored once. DM1, DM6,
+DM9, generation checks, quarantine and lease authority remain above the driver.
+A live snapshot keeps its aliases/leases until upstream restoration completes.
+
+See [the Savage port contract](savage-ddx-port.md) for the function/path/test
+mapping, complete compilation patch list, sources, supported server boundary
+and evidence limits. The focused gate is
+`nice -n 19 bash scripts/test/host_kernel_tests.sh --savage-ddx` (default ASan
+and UBSan with leak detection). The report records the companion UBSan gate,
+affected display/3D suites and required lead hardware validation.
+
 ## f2-112 family transport interfaces
 
 The registry appends the optional, read-only `framebuffer_bar_for(pci)` hook.

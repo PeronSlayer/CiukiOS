@@ -1461,7 +1461,7 @@ static int idle(void *device)
     struct savage3d_device *d=device;
     return d->engine->cpu_safe && !d->engine->quarantined ? 0 : -EIO;
 }
-/* The 2D owner (savage2d.c) hides its cursor before release and records the
+/* The 2D owner (owner.c) hides its cursor before release and records the
  * quarantine; host backend fixtures that model only the engine omit it. */
 extern void savage2d_render3d_fault(struct savage2d *,bool locked) __attribute__((weak));
 /* fx-savage3d2 (T23 e53ffd38: a phase-2 failure with writes=0 quarantined

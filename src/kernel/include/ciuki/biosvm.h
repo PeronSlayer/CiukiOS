@@ -9,8 +9,12 @@ struct kwait;
 #define BIOSVM_SCRATCH 0x10000u
 int biosvm_video_switch_timing(uint16_t mode,const uint8_t crtc[59],uint8_t info[256],uint32_t *rate);
 #define BIOSVM_STACK 0x11000u
-/* Dedicated to VBE 4F04, inside boot-memory.md's fixed BIOS reservation.
- * Separate from the interrupt stub, mouse ring, mode-info scratch and stack. */
+/* The VESA driver's real-mode pages (its VBE buffer and the 4F04 state),
+ * inside boot-memory.md's fixed BIOS reservation. Separate from the
+ * interrupt stub, mouse ring, pass-through scratch and stack. A saved state
+ * may use up to BIOSVM_VIDEO_STATE_MAX bytes; the other pages hold the VBE
+ * buffers of the initialized screen and of a PreInit in progress. */
+#define BIOSVM_VIDEO_STATE_MAX 0x2000u
 #define BIOSVM_VIDEO_STATE 0x12000u
 #define BIOSVM_VIDEO_STATE_SIZE 0x4000u
 #define BIOSVM_MOUSE_OFFSET 0x100u
@@ -65,8 +69,12 @@ struct biosvm_failure {
     uint32_t elapsed_ms, deadline_ms, budget_ms;
 };
 void biosvm_last_failure(struct biosvm_failure *out);
-/* Only fbdev's quiesced transaction calls this kernel-only entry. 4F02
- * (LFB), 4F01 into private scratch, 4F03 readback; serialized as one request.
+/* Only fbdev's quiesced transaction calls these kernel-only entries. Since
+ * fx-vesaddx every VBE mode-setting sequence behind them is the ported X.Org
+ * VESA driver (drivers/video/vesa/ddx.c): a desktop mode is VESAScreenInit
+ * or VESASwitchMode, an exclusive lease and suspend are VESALeaveVT and
+ * VESAEnterVT, DPMS is VESADisplayPowerManagementSet. This broker lends the
+ * serialized INT 10h transport, the VGA ports and the real-mode pages.
  * No allowlist widening for biosvm_call or DOS guests. */
 /* Initialize VM dependencies before LFB revocation; switch claims video
  * resources after acceleration stops, then releases on completed calls. */
@@ -93,6 +101,13 @@ int biosvm_video_fullscreen_timing(uint16_t mode, const uint8_t crtc[59], uint8_
 int biosvm_video_fullscreen_vbe(struct biosvm_regs *, void *data, unsigned bytes);
 int biosvm_video_fullscreen_end(uint16_t desktop_mode, uint8_t info[256]);
 int biosvm_video_power_state(bool restore);
+/* Present a windowed desktop's RAM shadow through the VESA driver's bank
+ * window; -EBUSY while a lease, recovery or mode transaction owns video. */
+int biosvm_video_window_sync(const void *surface, uint32_t bytes, uint32_t *written);
+/* Palette precision the driver last programmed (6, or 8 after a successful
+ * 4F08h in an indexed mode); the VBE/FP PanelID size it read, if any. */
+unsigned biosvm_video_dac_bits(void) __attribute__((weak));
+bool biosvm_video_panel(unsigned *width, unsigned *height) __attribute__((weak));
 int biosvm_input_power_pause(bool pause);
 enum biosvm_backend biosvm_backend_state(void);
 void biosvm_stats(struct v86_stats *out);

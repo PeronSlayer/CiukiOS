@@ -309,12 +309,11 @@ class SelftestTests(unittest.TestCase):
         self.assertIn('"desktop.c", "selftest_frames.c",', build)
         self.assertIn('void selftest_request_figure(const char *request, const char *figure)',
                       (ROOT / 'src/kernel/probes/selftest.c').read_text())
-        register = (ROOT / 'src/kernel/drivers/video/s3savage/s3savage_register.c').read_text()
+        register = (ROOT / 'src/kernel/drivers/video/s3savage/register.c').read_text()
         self.assertIn('.evidence=savage2d_evidence', register)
-        savage = (ROOT / 'src/kernel/drivers/video/s3savage/savage2d.c').read_text()
+        savage = (ROOT / 'src/kernel/drivers/video/s3savage/owner.c').read_text()
         body = savage.split('static int cursor_readback(void)', 1)[1].split('\n}\n', 1)[0]
-        self.assertEqual(sorted(set(re.findall(r'port_cr_(?:read|write)\(s, (0x[0-9a-f]+)', body))),
-                         ['0x38', '0x39', '0x45'])   # CR45 bit 0 and the extension keys it already uses
+        self.assertIn('savage_ddx_cursor_visible(engine.ddx)',body)
         self.assertNotIn('write32', body)
         owner = (ROOT / 'src/kernel/drivers/video/s3savage/savage3d_owner.c').read_text()
         self.assertIn('r->expected=device.expected; r->actual=device.actual;', owner)

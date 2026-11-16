@@ -95,6 +95,7 @@ static void quarantine_family(unsigned f,const char *why)
     (void)why;family_quarantined[f]=true;
     for (unsigned i=0;i<video_lease_count;i++) registry_quarantine(video_leases[i].handle,video_leases[i].generation);
 }
+static void ddx_hardware_changed(void) {} /* canonical cached VESA state invalidation */
 #include "biosvm_video_reset.inc"
 static int reset_device(void)
 {

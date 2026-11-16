@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import tempfile
@@ -55,6 +56,7 @@ class AccelerationTests(unittest.TestCase):
         flags = ["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined"]
         subprocess.run([*flags, "-I", str(ROOT / "src/kernel/include"), str(ROOT / "tests/host/savage2d_test.c"),
                         str(ROOT / "src/kernel/lib/fmt.c"),
+                        *map(str,runpy.run_path(str(ROOT/"tests/host/test_savage_owner.py"))["sources"]()),
                         "-o", str(out / "savage2d_test")], check=True)
         subprocess.run([str(out / "savage2d_test")], check=True, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 

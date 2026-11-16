@@ -5,6 +5,7 @@ its default leak detection; no sanitizer option is suppressed here.
 """
 from pathlib import Path
 import os
+import runpy
 import importlib.util
 import ast
 import json
@@ -188,10 +189,13 @@ class DisplayDriverTests(unittest.TestCase):
                 first = source.index('int ciuki_display_engine_info(')
                 last = source.index('\nint ciuki_display_info(',first)
                 (tmp/'display_query_wrapper.inc').write_text(source[first:last])
+            if any('savage_fullscreen_fixture.inc' in (ROOT/p).read_text() for p in sources if str(p).endswith('.c')):
+                sources=list(sources)+[str(p.relative_to(ROOT)) for p in runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()]
             binary = tmp/'test'
             sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                 '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined',
+                '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
                 '-I',str(ROOT/'src/kernel/include'),'-I',str(tmp),*extra,
                 *(str(ROOT/s) for s in sources),'-o',str(binary)],check=True)
             subprocess.run([str(binary),*arguments],check=True)
@@ -242,11 +246,17 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/s3legacy/driver.c',
             'drivers/video/s3legacy/engine.c',
             'drivers/video/s3legacy/platform.c',
-            'drivers/video/s3savage/s3savage_register.c',
-            'drivers/video/s3savage/savage2d.c',
+            'drivers/video/s3savage/register.c',
+            'drivers/video/s3savage/owner.c',
             'drivers/video/s3savage/savage3d_owner.c',
-            'drivers/video/s3savage/supersavage_display.c',
-            'drivers/video/s3savage/supersavage_mode.c',
+            'drivers/video/s3savage/platform.c',
+            'drivers/video/s3savage/engine_ddx.c',
+            'drivers/video/s3savage/ddx.c',
+            'drivers/video/xddx/services.c',
+            'drivers/video/xddx/vga_mode.c',
+            'drivers/video/xddx/vgahw.c',
+            'drivers/video/xddx/resources.c',
+            'drivers/video/xddx/dri1.c',
             'drivers/video/s3trio64/engine.c',
             'drivers/video/s3virge/engine.c',
             'drivers/video/s3virge/virge3d.c',
@@ -295,8 +305,8 @@ class DisplayDriverTests(unittest.TestCase):
                     self.assertNotIn(name,symbols,f'duplicate target symbol {name}: {obj}, {symbols.get(name)}')
                     symbols[name]=obj
         builder=(ROOT/'scripts/build_kernel.py').read_text()
-        for name in ('registry.c','attempt.c','s3savage_register.c','swdib.c',
-                     'savage2d.c','supersavage_display.c','supersavage_mode.c'):
+        for name in ('registry.c','attempt.c','register.c','swdib.c',
+                     'owner.c','platform.c','engine_ddx.c','ddx.c'):
             self.assertIn('"'+name+'"',builder)
 
     def test_keyed_attempt_markers(self):

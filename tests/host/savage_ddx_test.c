@@ -1,0 +1,503 @@
+/* Mode service/register-sequence model for the pinned X.Org DDX.
+ * The model does not emulate Savage rendering or qualify real hardware.
+ * SPDX-License-Identifier: MIT */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "src/kernel/drivers/video/s3savage/ddx.h"
+
+#define DECLARE_REF(ret, name, args) extern ret reference_##name args
+DECLARE_REF(size_t,savage_ddx_context_bytes,(void));
+DECLARE_REF(int,savage_ddx_open,(void *,size_t,const struct savage_ddx_config *,const struct savage_ddx_services *,struct savage_ddx **));
+DECLARE_REF(int,savage_ddx_screen_init,(struct savage_ddx *,const struct savage_ddx_mode *,unsigned));
+DECLARE_REF(int,savage_ddx_switch_mode,(struct savage_ddx *,const struct savage_ddx_mode *,unsigned));
+DECLARE_REF(int,savage_ddx_leave_vt,(struct savage_ddx *));
+DECLARE_REF(int,savage_ddx_enter_vt,(struct savage_ddx *));
+DECLARE_REF(int,savage_ddx_close,(struct savage_ddx *));
+DECLARE_REF(int,savage_ddx_fill,(struct savage_ddx *,int,int,int,int,uint32_t,bool));
+DECLARE_REF(int,savage_ddx_copy,(struct savage_ddx *,int,int,int,int,int,int,int));
+DECLARE_REF(int,savage_ddx_pattern,(struct savage_ddx *,int,int,int,int,uint32_t,uint32_t,uint32_t,int));
+DECLARE_REF(int,savage_ddx_mono,(struct savage_ddx *,int,int,int,int,const void *,size_t,unsigned,uint32_t,int));
+DECLARE_REF(int,savage_ddx_upload,(struct savage_ddx *,int,int,int,int,const void *,size_t,unsigned));
+DECLARE_REF(int,savage_ddx_sync,(struct savage_ddx *));
+DECLARE_REF(int,savage_ddx_reset,(struct savage_ddx *));
+DECLARE_REF(int,savage_ddx_cursor_image,(struct savage_ddx *,const uint8_t *,uint32_t,uint32_t));
+DECLARE_REF(int,savage_ddx_cursor_move,(struct savage_ddx *,int,int));
+DECLARE_REF(int,savage_ddx_cursor_show,(struct savage_ddx *,bool));
+DECLARE_REF(int,savage_ddx_palette,(struct savage_ddx *,unsigned,unsigned,const uint8_t *));
+DECLARE_REF(int,savage_ddx_dri_resume,(struct savage_ddx *,const struct savage_ddx_dri *));
+DECLARE_REF(int,savage_ddx_dpms,(struct savage_ddx *,unsigned));
+DECLARE_REF(void,savage_ddx_test_clock,(unsigned,unsigned *,unsigned *,unsigned *));
+enum { READ=1, WRITE, MAP, UNMAP, DELAY, VGA_INIT, VGA_SAVE, VGA_RESTORE, PROTECT, BIOS, FB_WRITE };
+struct event { uint32_t type, offset, width, value, extra; };
+struct model {
+    struct event events[20000];
+    unsigned count, status, maps, unmaps, calls, fail_at;
+    uint32_t mmio[0x80000/4];
+    uint8_t cr[2][256], sr[256], ci, si, misc, enable;
+    bool expanded, frozen_status, fail_unmap, fail_save, gate_mmio, mmio_was_enabled;
+    uint64_t delay;
+};
+static int record(struct model *m,unsigned t,uint32_t off,uint32_t w,uint32_t v,uint32_t x)
+{
+    /* A stuck retrace can repeat 65,536 identical reads. Keep a bounded
+     * sample of that diagnostic case, while counting every bus cycle. */
+    if (!m->frozen_status || m->count<512) {
+        assert(m->count<sizeof(m->events)/sizeof(m->events[0]));
+        m->events[m->count++]=(struct event){t,off,w,v,x};
+    }
+    return ++m->calls==m->fail_at ? -5 : 0;
+}
+static unsigned iga(struct model *m) { return m->sr[0x26]==0x4f ? 1 : 0; }
+static uint8_t vin(struct model *m,unsigned p)
+{
+    switch(p) {
+    case 0x3c3:return m->enable;
+    case 0x3cc:return m->misc;
+    case 0x3c4:return m->si;
+    case 0x3c5:return m->sr[m->si];
+    case 0x3d4:case 0x3b4:return m->ci;
+    case 0x3d5:case 0x3b5:return m->cr[iga(m)][m->ci];
+    case 0x3da:case 0x3ba:if (!m->frozen_status) m->status^=9;return (uint8_t)m->status;
+    default:return 0;
+    }
+}
+static void vout(struct model *m,unsigned p,uint8_t v)
+{
+    switch(p) {
+    case 0x3c3:m->enable=v;break;
+    case 0x3c2:m->misc=v;break;
+    case 0x3c4:m->si=v;break;
+    case 0x3c5:m->sr[m->si]=v;break;
+    case 0x3d4:case 0x3b4:m->ci=v;break;
+    case 0x3d5:case 0x3b5:m->cr[iga(m)][m->ci]=v;if(m->ci==0x40 && (v&1))m->mmio_was_enabled=true;break;
+    }
+}
+static int rd(void *p,uint32_t off,unsigned width,uint32_t *out)
+{
+    struct model *m=p;
+    assert((width==1 || width==2 || width==4) && off+width<=sizeof(m->mmio));
+    uint32_t value=0;
+    if (off>=0x8300 && off<0x8400) {
+        for(unsigned i=0;i<width;i++) value|=(uint32_t)vin(m,off-0x8000+i)<<(i*8);
+    } else memcpy(&value,(uint8_t *)m->mmio+off,width);
+    if(m->gate_mmio && off==0x48c60 && !m->mmio_was_enabled)value=UINT32_MAX;
+    *out=value;
+    return record(m,READ,off,width,value,0);
+}
+static int wr(void *p,uint32_t off,unsigned width,uint32_t value)
+{
+    struct model *m=p;
+    int e=record(m,WRITE,off,width,value,0);
+    if (e) return e;
+    assert((width==1 || width==2 || width==4) && off+width<=sizeof(m->mmio));
+    if (off>=0x8300 && off<0x8400) {
+        for(unsigned i=0;i<width;i++) vout(m,off-0x8000+i,(uint8_t)(value>>(i*8)));
+    } else memcpy((uint8_t *)m->mmio+off,&value,width);
+    return 0;
+}
+static int map(void *p,uint64_t physical,uint32_t bytes,bool fb,void **out)
+{
+    struct model *m=p;
+    int e=record(m,MAP,(uint32_t)physical,bytes,fb,0);
+    if (!e) { m->maps++; *out=m->mmio; }
+    return e;
+}
+static int unmap(void *p,void *address,uint32_t bytes)
+{
+    struct model *m=p;
+    assert(address==m->mmio);
+    int e=record(m,UNMAP,0,bytes,0,0);
+    if (m->fail_unmap) { m->fail_unmap=false; return -5; }
+    if (!e) m->unmaps++;
+    return e;
+}
+static int delay(void *p,unsigned us)
+{
+    struct model *m=p;m->delay+=us;
+    return record(m,DELAY,0,0,us,0);
+}
+static int fb_write(void *p,uint32_t offset,const void *data,uint32_t bytes)
+{
+    struct model *m=p;
+    const uint8_t *source=data;uint32_t hash=2166136261u;
+    for(unsigned i=0;i<bytes;i++) hash=(hash^source[i])*16777619u;
+    return record(m,FB_WRITE,offset,bytes,hash,0);
+}
+static int vinit(void *p,const struct savage_ddx_mode *mode,struct savage_ddx_vga *r)
+{
+    memset(r,0,sizeof(*r));
+    r->CRTC[0]=(uint8_t)((mode->CrtcHTotal>>3)-5);
+    r->CRTC[4]=(uint8_t)(mode->CrtcHSyncStart>>3);
+    r->CRTC[0x11]=0x20;r->CRTC[0x17]=0xe3;
+    return record(p,VGA_INIT,mode->HDisplay,mode->VDisplay,mode->Clock,0);
+}
+static int vsave(void *p,struct savage_ddx_vga *r,unsigned flags)
+{
+    struct model *fault_model=p;
+    if (fault_model->fail_save) { (void)record(fault_model,VGA_SAVE,0,0,flags,0); return -5; }
+
+    struct model *m=p;
+    memset(r,0,sizeof(*r));memcpy(r->CRTC,m->cr[0],sizeof(r->CRTC));
+    r->MiscOutReg=m->misc;
+    return record(p,VGA_SAVE,flags,0,0,0);
+}
+static int vrestore(void *p,const struct savage_ddx_vga *r,unsigned flags)
+{
+    struct model *m=p;
+    int e=record(m,VGA_RESTORE,flags,0,0,0);
+    if (!e && (flags&1)) { memcpy(m->cr[0],r->CRTC,sizeof(r->CRTC));m->misc=r->MiscOutReg; }
+    return e;
+}
+static int protect(void *p,bool on) { return record(p,PROTECT,on,0,0,0); }
+static int bios(void *p,struct savage_ddx_int10 *r)
+{
+    struct model *m=p;
+    assert(r->num==0x10);
+    int e=record(m,BIOS,r->ax,r->bx,r->cx,r->di);
+    if (e) return e;
+    if (r->ax==0x4f14 && r->bx==0x0103) r->cx=3;
+    r->ax=0x004f;
+    return 0;
+}
+static struct savage_ddx_services services(struct model *m)
+{
+    return (struct savage_ddx_services){.ctx=m,.checked_map=map,.checked_unmap=unmap,.read=rd,.write=wr,.delay_us=delay,.vga_init=vinit,.vga_save=vsave,.vga_restore=vrestore,.vga_protect=protect,.int10=bios,.fb_write=fb_write};
+}
+static struct savage_ddx_config config(unsigned device)
+{
+    return (struct savage_ddx_config){.vendor=0x5333,.device=(uint16_t)device,
+        .bar={0xe0000000,0xe1000000,0xe2000000},.bar_bytes={32<<20,16<<20,32<<20},
+        .vram_bytes=16<<20,.usable_fb_bytes=15<<20,.cob_offset=15<<20,.cob_index=7,
+        .cursor_offset=0xf80000,.bci_threshold_lo=0x1000,.bci_threshold_hi=0x2000,.use_bios=true};
+}
+static struct savage_ddx_mode mode(unsigned index)
+{
+    static const int timing[][9]={
+        {25175,640,656,752,800,480,490,492,525},
+        {40000,800,840,968,1056,600,601,605,628},
+        {65000,1024,1048,1184,1344,768,771,777,806},
+    };
+    const int *t=timing[index];
+    return (struct savage_ddx_mode){.Clock=t[0],.HDisplay=t[1],.HSyncStart=t[2],.HSyncEnd=t[3],.HTotal=t[4],
+        .VDisplay=t[5],.VSyncStart=t[6],.VSyncEnd=t[7],.VTotal=t[8],
+        .CrtcHDisplay=t[1],.CrtcHSyncStart=t[2],.CrtcHSyncEnd=t[3],.CrtcHTotal=t[4],
+        .CrtcHBlankStart=t[1],.CrtcHBlankEnd=t[4],.CrtcVDisplay=t[5],
+        .CrtcVSyncStart=t[6],.CrtcVSyncEnd=t[7],.CrtcVTotal=t[8],
+        .CrtcVBlankStart=t[5],.CrtcVBlankEnd=t[8]};
+}
+static void init_model(struct model *m,unsigned device,bool expanded)
+{
+    memset(m,0,sizeof(*m));m->misc=1;m->enable=1;m->expanded=expanded;
+    m->cr[0][0x17]=0x80;m->cr[0][0x31]=0x8c;m->cr[0][0x6b]=3;
+    m->sr[0x61]=127;m->sr[0x69]=255;m->sr[0x6e]=0x20;
+    for (unsigned i=0;i<8;i++) m->sr[0x54+i]=(uint8_t)(expanded ? 0x91+i : 0x30+i);
+    m->mmio[0x48c00/4]=0x80000;
+    m->mmio[0x48c60/4]=device==0x9102 ? 0 : 0x00e00000;
+}
+static void equal(const struct model *a,const struct model *b)
+{
+    assert(a->count==b->count);
+    for (unsigned i=0;i<a->count;i++) if (memcmp(&a->events[i],&b->events[i],sizeof(struct event))) {
+        fprintf(stderr,"register trace mismatch at %u: kind %u offset %x value %x vs %x\n",i,
+                a->events[i].type,a->events[i].offset,a->events[i].value,b->events[i].value);
+        abort();
+    }
+}
+static void clear_trace(struct model *m) { m->count=0;m->delay=0; }
+static void primitives(struct savage_ddx *d,struct savage_ddx *r,struct model *a,struct model *b,unsigned bpp)
+{
+#define PAIR(name,...) do { clear_trace(a);clear_trace(b); \
+    assert(!savage_ddx_##name(d,__VA_ARGS__));assert(!reference_savage_ddx_##name(r,__VA_ARGS__));equal(a,b); } while(0)
+    PAIR(fill,5,7,19,23,0x1234,false);
+    assert(a->events[a->count-2].value==((7u<<16)|5));
+    assert(a->events[a->count-1].value==((23u<<16)|19));
+    PAIR(fill,1,2,3,4,0,true);
+    PAIR(copy,2,3,4,5,9,11,-1); /* overlapping, reverse X and Y */
+    assert(a->events[a->count-3].value==((13u<<16)|10));
+    assert(a->events[a->count-2].value==((15u<<16)|12));
+    PAIR(copy,10,20,1,2,7,8,0x42); /* color keyed XAA */
+    PAIR(pattern,1,2,7,9,0x12345678,0x87654321,0x1234,-1);
+    assert(a->events[a->count-2].value==0x12345678);
+    assert(a->events[a->count-1].value==0x87654321);
+    uint8_t mono[]={0,1,2,3,4,5,6,7,8};
+    PAIR(mono,1,2,17,2,mono+1,8,4,0x1234,-1);
+    assert(a->events[a->count-1].value==0x10e060a0); /* bits of bytes 5..8 reversed */
+    uint8_t image[129];for(unsigned i=0;i<sizeof(image);i++) image[i]=(uint8_t)i;
+    unsigned row=7*bpp/8;
+    PAIR(upload,1,2,7,2,image+1,sizeof(image)-1,row);
+    uint32_t padded=0;unsigned tail=row%4 ? row%4 : 4;
+    memcpy(&padded,image+1+row+((row-1)/4)*4,tail);
+    assert(a->events[a->count-1].value==padded);
+    clear_trace(a);clear_trace(b);assert(!savage_ddx_sync(d));assert(!reference_savage_ddx_sync(r));equal(a,b);
+    uint8_t cursor[1024];memset(cursor,0xa5,sizeof(cursor));
+    PAIR(cursor_image,cursor,0x123456,0xabcdef);
+    bool uploaded=false;
+    for(unsigned i=0;i<a->count;i++) if(a->events[i].type==FB_WRITE) {
+        assert(a->events[i].offset==0xf80000 && a->events[i].width==1024);uploaded=true;
+    }
+    assert(uploaded);
+    PAIR(cursor_move,-7,-9);assert(a->cr[0][0x4e]==6 && a->cr[0][0x4f]==8);
+    PAIR(cursor_move,31,47);assert(a->cr[0][0x47]==31 && a->cr[0][0x49]==47);
+    PAIR(cursor_show,true);assert(a->cr[0][0x45]&1);
+    PAIR(cursor_show,false);assert(!(a->cr[0][0x45]&1));
+    clear_trace(a);clear_trace(b);
+    assert(!savage_ddx_reset(d));assert(!reference_savage_ddx_reset(r));equal(a,b);
+    assert(a->delay==40000);
+    for(unsigned state=0;state<4;state++) { PAIR(dpms,state); }
+    PAIR(dpms,0);
+#undef PAIR
+}
+static void cases(void)
+{
+    static const uint16_t chips[]={0x8a20,0x8a21,0x8a22,0x8a25,0x8a26,0x8c10,0x8c11,0x8c12,0x8c13,
+        0x8c22,0x8c24,0x8c26,0x8c2a,0x8c2b,0x8c2c,0x8c2d,0x8c2e,0x8c2f,0x8d01,0x8d02,0x8d03,0x8d04,0x9102};
+    struct model *a=malloc(sizeof(*a)),*b=malloc(sizeof(*b));assert(a && b);
+    unsigned cases=0;
+    for (unsigned chip=0;chip<sizeof(chips)/sizeof(chips[0]);chip++)
+    for (unsigned use_bios=0;use_bios<2;use_bios++)
+    for (unsigned expanded=0;expanded<2;expanded++)
+    for (unsigned format=0;format<3;format++) {
+        unsigned bpp=(unsigned[]){8,16,32}[format];
+        init_model(a,chips[chip],expanded);init_model(b,chips[chip],expanded);
+        struct savage_ddx_config c=config(chips[chip]);
+        struct savage_ddx_bios_mode bm[3];
+        for(unsigned i=0;i<3;i++) { struct savage_ddx_mode m=mode(i);
+            bm[i]=(struct savage_ddx_bios_mode){m.HDisplay,m.VDisplay,(uint16_t)(0x100+i),2,{60,75}};
+        }
+        c.bios_modes=bm;c.bios_mode_count=3;c.use_bios=use_bios;
+        void *storage=calloc(1,savage_ddx_context_bytes()),*ref=calloc(1,reference_savage_ddx_context_bytes());
+        assert(storage && ref);
+        struct savage_ddx *d=NULL,*r=NULL;
+        struct savage_ddx_services sa=services(a),sb=services(b);
+        assert(!savage_ddx_open(storage,savage_ddx_context_bytes(),&c,&sa,&d));
+        assert(!reference_savage_ddx_open(ref,reference_savage_ddx_context_bytes(),&c,&sb,&r));
+        struct savage_ddx_mode m=mode(0);
+        assert(!savage_ddx_screen_init(d,&m,bpp));
+        assert(!reference_savage_ddx_screen_init(r,&m,bpp));
+        equal(a,b);assert(savage_ddx_state(d)==SAVAGE_DDX_ACTIVE);
+        assert(savage_ddx_pitch(d)==(uint32_t)((640*(bpp/8)+(savage_ddx_tiled(d)?127:31))&~(savage_ddx_tiled(d)?127u:31u)));
+        unsigned px,py;assert(!savage_ddx_panel(d,&px,&py));assert(!px || (px==1024 && py==768));
+        for(unsigned i=1;i<4;i++) {
+            clear_trace(a);clear_trace(b);m=mode(i%3);
+            assert(!savage_ddx_switch_mode(d,&m,bpp));assert(!reference_savage_ddx_switch_mode(r,&m,bpp));
+            equal(a,b);assert(a->delay<=80100); /* Two upstream 40ms resets plus PLL latch. */
+            assert((a->cr[0][0x67]&0xf0)==(bpp==32?0xd0:bpp==8?0:((chips[chip]>=0x8c10 && chips[chip]<=0x8c2f)?0x50:0x40)));
+        }
+        primitives(d,r,a,b,bpp);
+        clear_trace(a);clear_trace(b);
+        assert(!savage_ddx_leave_vt(d));assert(!reference_savage_ddx_leave_vt(r));equal(a,b);
+        assert(savage_ddx_state(d)==SAVAGE_DDX_AWAY);
+        for(unsigned i=0;i<8;i++) if(px) assert(a->sr[0x54+i]==(uint8_t)(expanded?0x91+i:0x30+i));
+        clear_trace(a);clear_trace(b);
+        assert(!savage_ddx_enter_vt(d));assert(!reference_savage_ddx_enter_vt(r));equal(a,b);
+        clear_trace(a);clear_trace(b);
+        assert(!savage_ddx_close(d));assert(!reference_savage_ddx_close(r));equal(a,b);
+        assert(a->maps==a->unmaps);free(storage);free(ref);cases++;
+    }
+    free(a);free(b);
+    printf("Savage DDX: %u chip/format/BIOS/panel cases, mode/VT/2D/cursor/DPMS/reset traces PASS\n",cases);
+}
+static void failures(void)
+{
+    struct model *m=malloc(sizeof(*m));assert(m);
+    struct savage_ddx_config c=config(0x8c2e);struct savage_ddx_services s=services(m);
+    void *storage=calloc(1,savage_ddx_context_bytes());assert(storage);
+    struct savage_ddx *d=NULL;
+    for(unsigned at=1;at<4;at++) {
+        init_model(m,0x8c2e,false);m->fail_at=at;
+        assert(!savage_ddx_open(storage,savage_ddx_context_bytes(),&c,&s,&d));
+        struct savage_ddx_mode v=mode(0);
+        assert(savage_ddx_screen_init(d,&v,16)==-5);
+        m->fail_at=0;
+        assert(!savage_ddx_close(d));assert(m->maps==m->unmaps);
+    }
+    init_model(m,0x8c2e,false);
+    assert(!savage_ddx_open(storage,savage_ddx_context_bytes(),&c,&s,&d));
+    struct savage_ddx_mode v=mode(0);assert(!savage_ddx_screen_init(d,&v,16));
+    clear_trace(m);v=mode(2);v.HDisplay=v.CrtcHDisplay=1600;
+    assert(savage_ddx_switch_mode(d,&v,16)<0);assert(!m->count);
+    v=mode(0);m->fail_at=m->calls+1;
+    assert(savage_ddx_switch_mode(d,&v,16)==-5);assert(m->count==1);
+    assert(savage_ddx_state(d)==SAVAGE_DDX_FAULT);
+    m->fail_at=0;assert(!savage_ddx_close(d));assert(m->maps==m->unmaps);
+    init_model(m,0x8c2e,false);
+    assert(!savage_ddx_open(storage,savage_ddx_context_bytes(),&c,&s,&d));
+    v=mode(0);assert(!savage_ddx_screen_init(d,&v,16));
+    assert(!savage_ddx_leave_vt(d));m->fail_unmap=true;
+    assert(savage_ddx_close(d)==-5);assert(m->maps-m->unmaps==1);
+    clear_trace(m);assert(!savage_ddx_close(d));
+    assert(m->maps==m->unmaps && m->count==1 && m->events[0].type==UNMAP);
+    init_model(m,0x8c2e,false);m->fail_save=true;
+    assert(!savage_ddx_open(storage,savage_ddx_context_bytes(),&c,&s,&d));
+    assert(savage_ddx_screen_init(d,&v,16)==-5);
+    clear_trace(m);assert(savage_ddx_close(d)==-5);assert(!m->count);
+    /* The incomplete snapshot intentionally retains all three owner leases. */
+    assert(m->maps==3 && !m->unmaps);
+    init_model(m,0x8a22,false);c=config(0x8a22);
+    assert(!savage_ddx_open(storage,savage_ddx_context_bytes(),&c,&s,&d));
+    assert(!savage_ddx_screen_init(d,&v,16));
+    m->frozen_status=true;m->status=0;unsigned before=m->calls;
+    assert(savage_ddx_cursor_move(d,3,4)==-110);
+    assert(m->calls-before>=65536 && m->calls-before<65600);
+    assert(savage_ddx_state(d)==SAVAGE_DDX_FAULT);
+    m->frozen_status=false;assert(!savage_ddx_close(d));
+    init_model(m,0x8c2e,false);c=config(0x8c2e);
+    assert(!savage_ddx_open(storage,savage_ddx_context_bytes(),&c,&s,&d));
+    assert(!savage_ddx_screen_init(d,&v,16));
+    m->mmio[0x48c60/4]=0;clear_trace(m);
+    assert(savage_ddx_reset(d)==-110);assert(m->delay==370000);
+    assert(savage_ddx_state(d)==SAVAGE_DDX_FAULT);
+    m->mmio[0x48c60/4]=0x00e00000;
+    assert(!savage_ddx_close(d));assert(m->maps==m->unmaps);
+    free(storage);free(m);
+    puts("Savage DDX: map/preflight/error/partial-save/release-retry/stuck-retrace/reset-exhaustion PASS");
+}
+static void clocks(void)
+{
+    unsigned cases=0;
+    for(unsigned frequency=10000;frequency<=250000;frequency+=97) {
+        unsigned m,n,r,rm,rn,rr;
+        savage_ddx_test_clock(frequency,&m,&n,&r);
+        reference_savage_ddx_test_clock(frequency,&rm,&rn,&rr);
+        if(m!=rm || n!=rn || r!=rr) {
+            fprintf(stderr,"PLL mismatch %u: %u/%u/%u vs %u/%u/%u\n",frequency,m,n,r,rm,rn,rr);
+            abort();
+        }
+        cases++;
+    }
+    printf("Savage DDX: %u rational PLL comparisons with upstream float PASS\n",cases);
+}
+static bool endless_refresh;
+static int catalogue_bios(void *arg,struct savage_ddx_int10 *r)
+{
+    if(r->ax==0x4f14 && r->bx==0x0201) {
+        struct model *m=arg;int e=record(m,BIOS,r->ax,r->bx,r->cx,r->dx);
+        r->ax=0x4f;r->di=60;r->dx=endless_refresh?1:0;return e;
+    }
+    return bios(arg,r);
+}
+static int catalogue_info(void *arg,struct savage_ddx_int10 *r,void *data,unsigned bytes)
+{
+    assert(bytes==256 && r->ax==0x4f01);
+    uint8_t *p=data;memset(p,0,bytes);
+    unsigned id=r->cx;
+    unsigned format=(id-0x100)%3,geometry=(id-0x100)/3;
+    assert(id>=0x100 && id<0x109);
+    unsigned w=geometry==0?640:geometry==1?800:1024,h=geometry==0?480:geometry==1?600:768;
+    p[18]=(uint8_t)w;p[19]=(uint8_t)(w>>8);p[20]=(uint8_t)h;p[21]=(uint8_t)(h>>8);
+    p[25]=format==0?8:format==1?16:32;p[27]=format?6:4;
+    return bios(arg,r);
+}
+static void catalogue_outputs(void)
+{
+    static const uint16_t ids[]={0x100,0x101,0x102,0x103,0x104,0x105,0x106,0x107,0x108};
+    struct model *m=calloc(1,sizeof(*m));void *memory=calloc(1,savage_ddx_context_bytes());assert(m && memory);
+    struct savage_ddx *d;struct savage_ddx_services svc=services(m);
+    svc.int10=catalogue_bios;svc.int10_data=catalogue_info;
+    for(unsigned output=0;output<4;output++) {
+        init_model(m,0x8c2e,output==0);
+        struct savage_ddx_config c=config(0x8c2e);
+        c.bios_mode_ids=ids;c.bios_mode_id_count=9;
+        c.crt_only=output==1;c.tv_on=output==2;c.pal=output==3;c.primary=output==4;c.secondary=output==5;
+        assert(!savage_ddx_open(memory,savage_ddx_context_bytes(),&c,&svc,&d));
+        struct savage_ddx_mode v=mode(0);
+        assert(!savage_ddx_screen_init(d,&v,8));
+        clear_trace(m);assert(!savage_ddx_switch_mode(d,&v,16));
+        assert(savage_ddx_pitch(d)==1280);
+        clear_trace(m);assert(!savage_ddx_switch_mode(d,&v,32));
+        assert(savage_ddx_pitch(d)==2560);
+        assert(!savage_ddx_leave_vt(d));assert(!savage_ddx_enter_vt(d));assert(!savage_ddx_close(d));
+        assert(m->maps==m->unmaps);
+    }
+    init_model(m,0x8c2e,false);struct savage_ddx_config c=config(0x8c2e);
+    c.bios_mode_ids=ids;c.bios_mode_id_count=9;endless_refresh=true;
+    assert(!savage_ddx_open(memory,savage_ddx_context_bytes(),&c,&svc,&d));
+    struct savage_ddx_mode v=mode(0);
+    assert(savage_ddx_screen_init(d,&v,8)==-75);endless_refresh=false;
+    assert(!savage_ddx_close(d));
+    free(memory);free(m);
+    puts("Savage DDX: upstream per-depth enumeration, bpp switches, LCD/CRT/TV/PAL/DuoView paths and refresh bound PASS");
+}
+static void duoview(void)
+{
+    struct model *m=calloc(1,sizeof(*m));assert(m);init_model(m,0x8c2e,false);
+    void *a=calloc(1,savage_ddx_context_bytes()),*b=calloc(1,savage_ddx_context_bytes());assert(a && b);
+    struct savage_ddx *primary,*secondary;struct savage_ddx_config c=config(0x8c2e);
+    static const struct savage_ddx_bios_mode bios_modes[]={{640,480,0x111,1,{60}},{800,600,0x114,1,{60}}};
+    c.bios_modes=bios_modes;c.bios_mode_count=2;c.primary=true;c.cursor_offset=(8u<<20)-4096;c.usable_fb_bytes=c.cursor_offset-1;
+    struct savage_ddx_services svc=services(m);
+    assert(!savage_ddx_open(a,savage_ddx_context_bytes(),&c,&svc,&primary));
+    c.primary=false;c.secondary=true;c.cursor_offset=(16u<<20)-0x21000;
+    assert(!savage_ddx_open(b,savage_ddx_context_bytes(),&c,&svc,&secondary));
+    assert(!savage_ddx_duoview(primary,secondary));
+    struct savage_ddx_mode v=mode(0);
+    assert(!savage_ddx_screen_init(primary,&v,16));assert(!savage_ddx_screen_init(secondary,&v,16));
+    v=mode(1);clear_trace(m);assert(!savage_ddx_switch_mode(primary,&v,16));
+    assert(!savage_ddx_close(secondary));assert(!savage_ddx_close(primary));
+    assert(m->maps==m->unmaps);free(a);free(b);free(m);
+    puts("Savage DDX: linked primary/secondary screens and upstream SwitchMode replay of CRTC2 PASS");
+}
+static void mmio_enable_order(void)
+{
+    struct model *m=calloc(1,sizeof(*m));void *memory=malloc(savage_ddx_context_bytes());assert(m && memory);
+    init_model(m,0x8c2e,false);m->gate_mmio=true;
+    struct savage_ddx_services svc=services(m);struct savage_ddx_config c=config(0x8c2e);struct savage_ddx *d;
+    assert(!(m->cr[0][0x40]&1));assert(!savage_ddx_open(memory,savage_ddx_context_bytes(),&c,&svc,&d));
+    struct xddx_mode v=mode(0);assert(!savage_ddx_screen_init(d,&v,16));
+    assert(m->mmio_was_enabled);assert(!savage_ddx_close(d));free(memory);free(m);
+    puts("Savage MMIO: upstream enable precedes presence/readiness observation on a firmware-disabled aperture PASS");
+}
+static void palette_dri(void)
+{
+    const unsigned devices[]={0x8a20,0x8c12,0x8a22,0x8c2e,0x9102};
+    for(unsigned i=0;i<sizeof(devices)/sizeof(devices[0]);i++) {
+        struct model *a=malloc(sizeof(*a)),*b=malloc(sizeof(*b));assert(a && b);
+        init_model(a,devices[i],false);init_model(b,devices[i],false);
+        struct savage_ddx_services sa=services(a),sb=services(b);
+        struct savage_ddx_config c=config(devices[i]);struct savage_ddx *d,*r;
+        void *memory=malloc(savage_ddx_context_bytes()),*reference=malloc(savage_ddx_context_bytes());assert(memory && reference);
+        assert(!savage_ddx_open(memory,savage_ddx_context_bytes(),&c,&sa,&d));
+        assert(!reference_savage_ddx_open(reference,savage_ddx_context_bytes(),&c,&sb,&r));
+        struct xddx_mode m=mode(0);
+        assert(!savage_ddx_screen_init(d,&m,8));assert(!reference_savage_ddx_screen_init(r,&m,8));
+        uint8_t palette[]={3,7,11,0,13,17,19,0};
+        clear_trace(a);clear_trace(b);assert(!savage_ddx_palette(d,7,2,palette));
+        assert(!reference_savage_ddx_palette(r,7,2,palette));equal(a,b);
+        clear_trace(a);assert(savage_ddx_palette(d,255,2,palette)==-22 && !a->count);
+        assert(!savage_ddx_switch_mode(d,&m,16));assert(!reference_savage_ddx_switch_mode(r,&m,16));
+        struct savage_ddx_dri dri={.width=640,.height=480,.bpp=16,.pitch=1280,.front=0x200000,.back=0x300000,
+            .depth=0x400000,.heap_first=0x200000,.heap_bytes=0x800000,.context=3};
+        clear_trace(a);clear_trace(b);assert(!savage_ddx_dri_resume(d,&dri));
+        assert(!reference_savage_ddx_dri_resume(r,&dri));equal(a,b);
+        clear_trace(a);dri.front=0;assert(savage_ddx_dri_resume(d,&dri)==-22 && !a->count);
+        assert(!savage_ddx_close(d));assert(!reference_savage_ddx_close(r));
+        free(memory);free(reference);free(a);free(b);
+    }
+    puts("Savage DDX: upstream indexed palette and DRI tiled-surface resume across five families, out-of-heap refusal PASS");
+}
+static void shared_services(void)
+{
+    struct xddx_option options[]={{"UseBIOS","off"},{"LCDClockKHz","65000"}};
+    bool b=true;unsigned clock=0;
+    assert(xddx_option_bool(options,2,"usebios",&b)==1 && !b);
+    assert(xddx_option_int(options,2,"lcdclockkhz",&clock)==1 && clock==65000);
+    options[1].value="42949672960";assert(xddx_option_int(options,2,"LCDClockKHz",&clock)==-22);
+    struct xddx_option frequency={"LCDClock","135.75MHz"};
+    assert(xddx_option_clock(&frequency,1,"LCDClock",&clock)==1 && clock==135750);
+    frequency.value="135750000";assert(xddx_option_clock(&frequency,1,"LCDClock",&clock)==1 && clock==135750);
+    frequency.value="135.75bad";assert(xddx_option_clock(&frequency,1,"LCDClock",&clock)==-22);
+    struct xddx_mode m;assert(!xddx_mode(640,480,NULL,&m));
+    struct xddx_vga v;xddx_vga_mode(&m,16,1280,&v);
+    assert(v.CRTC[0]==95 && v.CRTC[1]==79 && v.CRTC[4]==82 && v.CRTC[16]==234);
+    assert(v.MiscOutReg==0xe3 && v.Sequencer[1]==1 && v.Sequencer[4]==14 && v.Attribute[16]==0x41);
+    assert(!xddx_mode(1280,800,NULL,&m) && m.Clock==83500);
+    uint32_t mask[32]={0x80000001u},bits[32]={0x80000001u};uint8_t image[1024];
+    savage_ddx_cursor_convert(mask,bits,image);
+    assert(image[0]==0x7f && image[1]==0xff && image[2]==0x80 && !image[3]);
+    assert(image[4]==0xff && image[5]==0xfe && !image[6] && image[7]==1);
+    assert(image[8]==255 && image[9]==255 && !image[10] && !image[11]);
+    puts("Shared X server: integer CVT, upstream vgaHWInit golden, option parser and cursor conversion PASS");
+}
+int main(void) { setvbuf(stdout,NULL,_IONBF,0);clocks();cases();failures();catalogue_outputs();duoview();mmio_enable_order();palette_dri();shared_services();return 0; }

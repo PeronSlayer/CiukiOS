@@ -1,0 +1,19 @@
+/* DDX mode-provider glue. SPDX-License-Identifier: MIT */
+#ifndef CIUKI_SAVAGE_PLATFORM_H
+#define CIUKI_SAVAGE_PLATFORM_H
+#include <ciuki/display_driver.h>
+bool savage_display_supported(const struct fb_device *,uint16_t);
+int savage_display_prepare(const struct fb_device *,uint16_t);
+int savage_display_begin(uint16_t);
+int savage_display_set_mode(uint16_t);
+int savage_display_set_timing(uint16_t,const uint8_t crtc[59]);
+int savage_display_vbe(struct biosvm_regs *,void *,unsigned);
+int savage_display_write(uint32_t,const void *,uint32_t);
+int savage_display_end(void);
+void savage_display_complete(bool);
+int savage_display_lfb(struct display_lfb *);
+int savage_display_publish(struct fb_device *);
+/* Called only inside display.c's stopped, revoked framebuffer transaction. */
+int savage_display_dpms(const struct fb_device *,unsigned);
+int savage_display_power(const struct fb_device *,bool resume);
+#endif

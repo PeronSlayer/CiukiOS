@@ -1,0 +1,102 @@
+/* Private kernel port boundary, not a userspace or SDK ABI.
+ * SPDX-License-Identifier: MIT */
+#ifndef CIUKI_SAVAGE_DDX_H
+#define CIUKI_SAVAGE_DDX_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+struct savage_ddx;
+#include "../xddx/include/services.h"
+#define savage_ddx_mode xddx_mode
+#define savage_ddx_vga xddx_vga
+#define savage_ddx_int10 xddx_int10
+#define savage_ddx_services xddx_services
+#define SAVAGE_DDX_MAX_BIOS_MODES 64u
+#define SAVAGE_DDX_MAX_REFRESH 16u
+struct savage_ddx_bios_mode {
+    uint16_t width, height, number;
+    uint8_t count, refresh[SAVAGE_DDX_MAX_REFRESH];
+};
+struct savage_ddx_layout { uint32_t cob,cob_bytes,cob_index,cursor,usable,threshold_lo,threshold_hi; };
+int savage_ddx_layout(uint16_t device,uint32_t vram,bool disable_cob,struct savage_ddx_layout *);
+struct savage_ddx_config {
+    uint16_t vendor, device;
+    uint64_t bar[3];
+    uint32_t bar_bytes[3], vram_bytes;
+    /* Reserved by the existing owner; the DDX must not allocate over these. */
+    uint32_t usable_fb_bytes, cob_offset, cob_index;
+    uint32_t bci_threshold_lo, bci_threshold_hi;
+    uint32_t cursor_offset; /* A separate reserved 4 KiB cursor area. */
+    bool disable_cob, disable_tile, crt_only, force_init;
+    bool use_bios; /* Upstream default is true; no table disables it. */
+    bool tv_on, pal, dvi;
+    bool primary, secondary;
+    unsigned lcd_clock_khz;
+    const uint8_t *edid;
+    const struct xddx_option *options;
+    unsigned option_count;
+    const uint16_t *bios_mode_ids;
+    unsigned bios_mode_id_count;
+    const struct savage_ddx_bios_mode *bios_modes;
+    unsigned bios_mode_count;
+};
+enum savage_ddx_state {
+    SAVAGE_DDX_NEW, SAVAGE_DDX_READY, SAVAGE_DDX_ACTIVE,
+    SAVAGE_DDX_AWAY, SAVAGE_DDX_FAULT, SAVAGE_DDX_CLOSED
+};
+size_t savage_ddx_context_bytes(void);
+size_t savage_ddx_context_align(void);
+int savage_ddx_open(void *storage, size_t bytes, const struct savage_ddx_config *,
+                    const struct savage_ddx_services *, struct savage_ddx **);
+/* ScreenInit hardware lifetime: map, save, ModeInit. The native display
+ * service owns screen/visual registration; the existing Mesa owner owns DRI. */
+/* Attach acceleration to an already programmed scanout; runs the upstream
+ * ScreenInit engine/GBD portion, preserving the firmware display mode. */
+int savage_ddx_attach(struct savage_ddx *, const struct savage_ddx_mode *, unsigned bpp, unsigned pitch);
+int savage_ddx_screen_init(struct savage_ddx *, const struct savage_ddx_mode *, unsigned bpp);
+int savage_ddx_valid_mode(struct savage_ddx *, const struct savage_ddx_mode *, unsigned bpp);
+int savage_ddx_switch_mode(struct savage_ddx *, const struct savage_ddx_mode *, unsigned bpp);
+int savage_ddx_leave_vt(struct savage_ddx *);
+int savage_ddx_enter_vt(struct savage_ddx *);
+/* Release mappings after an accepted scanout handoff, preserving the mode. */
+int savage_ddx_commit(struct savage_ddx *);
+int savage_ddx_close(struct savage_ddx *);
+enum savage_ddx_state savage_ddx_state(const struct savage_ddx *);
+/* Output of upstream SetGBD, not a second stride calculator. */
+uint32_t savage_ddx_pitch(const struct savage_ddx *);
+bool savage_ddx_tiled(const struct savage_ddx *);
+int savage_ddx_panel(const struct savage_ddx *, unsigned *width, unsigned *height);
+/* Copy/invert ROPs are X11 GXcopy=3 and GXinvert=10. Full plane masks only. */
+int savage_ddx_fill(struct savage_ddx *, int x, int y, int w, int h, uint32_t color, bool invert);
+int savage_ddx_copy(struct savage_ddx *, int sx, int sy, int dx, int dy, int w, int h, int key);
+int savage_ddx_pattern(struct savage_ddx *, int x, int y, int w, int h,
+                       uint32_t low, uint32_t high, uint32_t foreground, int background);
+int savage_ddx_mono(struct savage_ddx *, int x, int y, int w, int h,
+                    const void *, size_t bytes, unsigned pitch, uint32_t foreground, int background);
+int savage_ddx_upload(struct savage_ddx *, int x, int y, int w, int h,
+                      const void *, size_t bytes, unsigned pitch);
+int savage_ddx_set_rows(struct savage_ddx *, unsigned);
+uint32_t savage_ddx_descriptor(const struct savage_ddx *);
+int savage_ddx_sync(struct savage_ddx *);
+/* Upstream engine reset only; does not clear a failed mode transaction. */
+int savage_ddx_reset(struct savage_ddx *);
+int savage_ddx_cursor_image(struct savage_ddx *, const uint8_t image[1024], uint32_t fg, uint32_t bg);
+int savage_ddx_cursor_move(struct savage_ddx *, int x, int y);
+void savage_ddx_cursor_convert(const uint32_t mask[32],const uint32_t bits[32],uint8_t image[1024]);
+int savage_ddx_cursor_quiesce(struct savage_ddx *);
+int savage_ddx_cursor_visible(struct savage_ddx *);
+int savage_ddx_cursor_show(struct savage_ddx *, bool);
+int savage_ddx_dac_bits(struct savage_ddx *);
+int savage_ddx_palette(struct savage_ddx *,unsigned first,unsigned count,const uint8_t *bgr0);
+int savage_ddx_dpms(struct savage_ddx *, unsigned mode);
+/* DRI1 uses the existing authenticated Mesa/DRM owner, never raw X clients. */
+struct savage_ddx_dri {
+    uint32_t width,height,bpp,pitch,front,back,depth,heap_first,heap_bytes,context;
+};
+int savage_ddx_dri_resume(struct savage_ddx *,const struct savage_ddx_dri *);
+int savage_ddx_duoview(struct savage_ddx *,struct savage_ddx *);
+#ifdef SAVAGE_DDX_HOST_TEST
+void savage_ddx_test_clock(unsigned frequency, unsigned *, unsigned *, unsigned *);
+#endif
+#endif

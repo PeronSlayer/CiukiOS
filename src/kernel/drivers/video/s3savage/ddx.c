@@ -1,0 +1,731 @@
+/* X.Org Savage DDX platform boundary.
+ * Register programs come exclusively from the pinned upstream routines.
+ * SPDX-License-Identifier: MIT */
+#include "ddx.h"
+#if __STDC_HOSTED__
+#include <string.h>
+#else
+#include <ciuki/kernel.h>
+#endif
+#include "../../../../../third_party/xf86-video-savage-2.3.9/ciuki/xserver.h"
+
+/* X server error-reporting convention: retain the first error until the
+ * entry point returns. Never invent success from a failed firmware service. */
+static void failed(struct savage_ddx *d, int error)
+{ if (!d->error && error) d->error = error < 0 ? error : -5; }
+static uint32_t port_read(struct savage_ddx *d, uint32_t offset, unsigned width)
+{
+    uint32_t value=0;
+    if (!d->error) failed(d,d->services.read(d->services.ctx,offset,width,&value));
+    return value;
+}
+static void port_write(struct savage_ddx *d, uint32_t offset, unsigned width, uint32_t value)
+{
+    if (!d->error) failed(d,d->services.write(d->services.ctx,offset,width,value));
+}
+static void port_delay(struct savage_ddx *d, unsigned us)
+{ if (!d->error) failed(d,d->services.delay_us(d->services.ctx,us)); }
+static int pci_device_map_range(struct pci_device *p, unsigned long base, unsigned long size,
+                                unsigned flags, void **out)
+{
+    struct savage_ddx *d=p->port;
+    if (d->error) return d->error;
+    int e=d->services.checked_map(d->services.ctx,base,size,
+                         (flags&PCI_DEV_MAP_FLAG_WRITE_COMBINE)!=0,out);
+    failed(d,e);
+    if (!e) {
+        bool retained=false;
+        for (unsigned i=0;i<3;i++) if (!d->maps[i].address) {
+            d->maps[i].address=*out;d->maps[i].bytes=size;retained=true;break;
+        }
+        if (!retained) failed(d,-16);
+    }
+    return d->error;
+}
+static int pci_device_unmap_range(struct pci_device *p, void *address, unsigned long size)
+{
+    struct savage_ddx *d=p->port;
+    int e=d->services.checked_unmap(d->services.ctx,address,size);
+    failed(d,e);
+    if (!e) for (unsigned i=0;i<3;i++) if (d->maps[i].address==address && d->maps[i].bytes==size) {
+        d->maps[i].address=NULL;break;
+    }
+    return e;
+}
+/* Presence is checked only after upstream MapMem enabled MMIO. Checking
+ * before SavageEnableMMIO would reject a valid firmware-disabled aperture. */
+static int mapped_presence(struct savage_ddx *d)
+{
+    uint32_t at=(d->sav.Chipset==S3_SAVAGE3D || d->sav.Chipset==S3_SAVAGE_MX)?0x48c00:0x48c60;
+    if(port_read(d,at,4)==UINT32_MAX)failed(d,-5);
+    return d->error;
+}
+static CARD8 read_crtc(vgaHWPtr h, unsigned index);
+static void write_crtc(vgaHWPtr h, unsigned index, unsigned value);
+static CARD8 read_seq(vgaHWPtr h, unsigned index);
+static void write_seq(vgaHWPtr h, unsigned index, unsigned value);
+static CARD8 read_status(vgaHWPtr h);
+static void vgaHWSave(ScrnInfoPtr s, vgaRegPtr out, unsigned flags)
+{
+    struct savage_ddx *d=PORT(SAVPTR(s));
+    if (!d->error) failed(d,d->services.vga_save(d->services.ctx,out,flags));
+}
+static void vgaHWRestore(ScrnInfoPtr s, vgaRegPtr in, unsigned flags)
+{
+    struct savage_ddx *d=PORT(SAVPTR(s));
+    if (!d->error) failed(d,d->services.vga_restore(d->services.ctx,in,flags));
+}
+static Bool vgaHWInit(ScrnInfoPtr s, DisplayModePtr mode)
+{
+    struct savage_ddx *d=PORT(SAVPTR(s));
+    if (!d->error) failed(d,d->services.vga_init(d->services.ctx,mode,&s->vga->ModeReg));
+    return !d->error;
+}
+static void vgaHWProtect(ScrnInfoPtr s, Bool protect)
+{
+    struct savage_ddx *d=PORT(SAVPTR(s));
+    if (!d->error) failed(d,d->services.vga_protect(d->services.ctx,protect!=0));
+}
+static void xf86ExecX86int10(xf86Int10InfoPtr r)
+{
+    struct savage_ddx *d=(void *)((char *)r - offsetof(struct savage_ddx,int10));
+    unsigned function=r->ax;
+    if (!d->error) {
+        if (function==0x4f01 && d->bios_scratch_active) {
+            memset(d->bios_scratch,0,256);
+            failed(d,d->services.int10_data ? d->services.int10_data(d->services.ctx,r,d->bios_scratch,256) : -95);
+        } else failed(d,d->services.int10(d->services.ctx,r));
+        if (!d->error && function>=0x4f00 && (r->ax&0xffff)!=0x004f) failed(d,-5);
+    }
+}
+static Bool VBESetVBEMode(vbeInfoPtr vbe, int mode, void *crtc)
+{
+    (void)crtc;
+    struct savage_ddx_int10 *r=vbe->pInt10;
+    *r=(struct savage_ddx_int10){.num=0x10,.ax=0x4f02,.bx=(uint16_t)mode};
+    xf86ExecX86int10(r);
+    struct savage_ddx *d=(void *)((char *)r - offsetof(struct savage_ddx,int10));
+    if (r->ax!=0x004f) failed(d,-5);
+    return !d->error;
+}
+static void SavageUpdateKey(ScrnInfoPtr s,int r,int g,int b)
+{
+    (void)r;(void)g;(void)b;
+    /* CiukiOS colormaps have no X server overlay pixmap to repaint. */
+    if(SAVPTR(s)->FBStart2nd)failed(PORT(SAVPTR(s)),-95);
+}
+static DevUnion *xf86GetEntityPrivate(int entity, int index)
+{
+    (void)entity; (void)index;
+    return gpScrn ? &PORT(SAVPTR(gpScrn))->entity_private : NULL;
+}
+static void *xf86Int10AllocPages(xf86Int10InfoPtr r,unsigned pages,int *real)
+{
+    struct savage_ddx *d=(void *)((char *)r - offsetof(struct savage_ddx,int10));
+    if (pages!=1 || d->bios_scratch_active) { failed(d,-16);return NULL; }
+    d->bios_scratch_active=true;*real=0x10000;return d->bios_scratch;
+}
+static void xf86Int10FreePages(xf86Int10InfoPtr r,void *address,unsigned pages)
+{
+    struct savage_ddx *d=(void *)((char *)r - offsetof(struct savage_ddx,int10));
+    if (address!=d->bios_scratch || pages!=1) failed(d,-22);
+    d->bios_scratch_active=false;
+}
+static void port_panel_monitor(struct savage_ddx *d)
+{
+    /* Monitor constraints are server services. Keep clocks in kHz. */
+    struct xddx_mode native;
+    if (!xddx_mode((unsigned)d->sav.PanelX,(unsigned)d->sav.PanelY,d->edid,&native))
+        d->sav.maxClock=d->lcd_clock_khz ? (int)d->lcd_clock_khz : native.Clock;
+}
+/* Upstream cursor wait has no bound. Bound the service without changing its
+ * two-edge sequence; failure aborts the operation through the error latch. */
+static void port_hsync(ScrnInfoPtr s, unsigned count)
+{
+    struct savage_ddx *d=PORT(SAVPTR(s));
+    for (unsigned edge=0;edge<count*2 && !d->error;edge++) {
+        unsigned i=0;
+        while ((read_status(s->vga)&1)==(edge%2 ? 0u : 1u) && ++i<65536 && !d->error) {}
+        if (i==65536) failed(d,-110);
+    }
+}
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#include "../../../../../third_party/xf86-video-savage-2.3.9/ciuki/entrypoints.inc"
+#pragma GCC diagnostic pop
+#ifdef SAVAGE_DDX_HOST_TEST
+void savage_ddx_test_clock(unsigned frequency,unsigned *m,unsigned *n,unsigned *r)
+{ SavageCalcClock(frequency,1,1,127,0,4,180000,360000,m,n,r); }
+#endif
+
+static int port_unsupported_rop(int rop)
+{ (void)rop; failed(PORT(SAVPTR(gpScrn)),-95); return 0; }
+static int XAAHelpPatternROP(ScrnInfoPtr s, int *fg, int *bg, unsigned mask, int *rop)
+{
+    (void)fg; (void)bg;
+    if (mask!=PORT(SAVPTR(s))->xaa.FullPlanemask) { failed(PORT(SAVPTR(s)),-95); return 0; }
+    bool source=!NO_SRC_ROP(*rop);
+    *rop=SavageGetSolidROP(*rop);
+    return source ? ROP_PAT : 0;
+}
+static void port_fb_write(struct savage_ddx *d, uint32_t offset, const void *data, uint32_t bytes)
+{
+    if (!d->error) failed(d,d->services.fb_write ?
+        d->services.fb_write(d->services.ctx,offset,data,bytes) : -95);
+}
+static void port_bci_bulk(struct savage_ddx *d, volatile CARD32 *dst, const CARD32 *src, unsigned words)
+{
+    uint32_t offset=(uint32_t)((uintptr_t)dst-(uintptr_t)d->sav.MapBase);
+    for (unsigned i=0;i<words && !d->error;i++) {
+        uint32_t word;memcpy(&word,src+i,4);
+        port_write(d,offset+i*4,4,word);
+    }
+}
+
+static CARD8 read_crtc(vgaHWPtr h, unsigned index)
+{
+    port_write(h->port,0x8000+h->IOBase+4,1,(CARD8)index);
+    return (CARD8)port_read(h->port,0x8000+h->IOBase+5,1);
+}
+static void write_crtc(vgaHWPtr h, unsigned index, unsigned value)
+{
+    port_write(h->port,0x8000+h->IOBase+4,1,(CARD8)index);
+    port_write(h->port,0x8000+h->IOBase+5,1,(CARD8)value);
+}
+static CARD8 read_seq(vgaHWPtr h, unsigned index)
+{
+    port_write(h->port,0x83c4,1,(CARD8)index);
+    return (CARD8)port_read(h->port,0x83c5,1);
+}
+static void write_seq(vgaHWPtr h, unsigned index, unsigned value)
+{
+    port_write(h->port,0x83c4,1,(CARD8)index);
+    port_write(h->port,0x83c5,1,(CARD8)value);
+}
+static CARD8 read_status(vgaHWPtr h)
+{ return (CARD8)port_read(h->port,0x8000+h->IOBase+0xa,1); }
+
+size_t savage_ddx_context_bytes(void) { return sizeof(struct savage_ddx); }
+size_t savage_ddx_context_align(void) { return _Alignof(struct savage_ddx); }
+static bool services_valid(const struct savage_ddx_services *s)
+{
+    return s && s->checked_map && s->checked_unmap && s->read && s->write && s->delay_us &&
+        s->vga_init && s->vga_save && s->vga_restore && s->vga_protect;
+}
+int savage_ddx_open(void *memory, size_t bytes, const struct savage_ddx_config *c,
+                    const struct savage_ddx_services *services, struct savage_ddx **out)
+{
+    const struct savage_ddx_bios_mode *bios=c ? c->bios_modes : NULL;
+    unsigned count=c ? c->bios_mode_count : 0;
+    if (!memory || bytes<sizeof(struct savage_ddx) ||
+        (uintptr_t)memory%_Alignof(struct savage_ddx) || !out || !c ||
+        !services_valid(services) || (count && !bios) || count>SAVAGE_DDX_MAX_BIOS_MODES ||
+        (c->use_bios && !services->int10) ||
+        c->vendor!=0x5333 || !c->vram_bytes || c->vram_bytes>0x10000000 ||
+        c->usable_fb_bytes>c->vram_bytes || c->usable_fb_bytes<1024*1024 ||
+        c->cob_offset>=c->vram_bytes || c->cob_index>7 ||
+        (c->cursor_offset && ((c->cursor_offset&4095) ||
+            c->cursor_offset>c->vram_bytes-4096 || c->usable_fb_bytes>c->cursor_offset))) return -22;
+    int chipset=0;
+    for (const PciChipsets *p=SavagePciChipsets;p->PCIid>=0;p++)
+        if (p->PCIid==c->device) { chipset=p->numChipset; break; }
+    if (!chipset) return -95;
+    for (unsigned i=0;i<count;i++) {
+        if (!bios[i].width || !bios[i].height || bios[i].number<=0x13 ||
+            bios[i].number>0x1ff || !bios[i].count || bios[i].count>SAVAGE_DDX_MAX_REFRESH) return -22;
+        for (unsigned j=0;j<bios[i].count;j++) if (!bios[i].refresh[j]) return -22;
+    }
+    struct savage_ddx *d=memory;
+    memset(d,0,sizeof(*d));
+    d->services=*services;
+    d->pci.port=d;
+    for (unsigned i=0;i<3;i++) {
+        d->pci.regions[i].base_addr=c->bar[i];
+        d->pci.regions[i].size=c->bar_bytes[i];
+    }
+    d->sav=(SavageRec){.Chipset=chipset,.ChipId=c->device,.PciInfo=&d->pci,
+        .vgaIOBase=0x3d0,.videoRambytes=(int)c->vram_bytes,
+        .videoRamKbytes=(int)(c->vram_bytes/1024),.endfb=(int)c->usable_fb_bytes,
+        .cobOffset=c->cob_offset,.cobIndex=c->cob_index,
+        .UseBIOS=c->use_bios && count!=0,.pVbe=services->int10?&d->vbe:NULL,.MCLK=0,.hwc_on=FALSE,
+        .bDisableTile=chipset==S3_SUPERSAVAGE || c->disable_tile,
+        .disableCOB=c->disable_cob,.bciThresholdLo=c->bci_threshold_lo,
+        .bciThresholdHi=c->bci_threshold_hi,.CrtOnly=c->crt_only,.ForceInit=c->force_init,
+        .hwcursor=TRUE,.CursorKByte=(int)(c->cursor_offset/1024),.CursorInfoRec=&d->cursor};
+    d->cursor.Flags=chipset==S3_SAVAGE4 ? 0 : HARDWARE_CURSOR_TRUECOLOR_AT_8BPP;
+    d->xscreen.ciuki_scrn=&d->screen;
+    d->screen=(ScrnInfoRec){.driverPrivate=&d->sav,.vga=&d->vga,.currentMode=&d->current,.colorKey=-1,.entityList=d->entities,.pScreen=&d->xscreen};
+    d->vga=(vgaHWRec){.IOBase=0x3d0,.port=d,.readCrtc=read_crtc,.writeCrtc=write_crtc,
+        .readSeq=read_seq,.writeSeq=write_seq,.readST01=read_status};
+    d->vbe.pInt10=&d->int10;
+    d->table.NumModes=(uint16_t)count;
+    for (unsigned i=0;i<count;i++) {
+        memcpy(d->refresh[i],bios[i].refresh,bios[i].count);
+        d->table.Modes[i]=(SavageModeEntry){bios[i].width,bios[i].height,
+            bios[i].number,bios[i].count,d->refresh[i]};
+    }
+    _Static_assert(offsetof(SavageModeTableRec,Modes)==offsetof(struct savage_ddx,table.Modes)-offsetof(struct savage_ddx,table),"DDX BIOS table prefix");
+    d->sav.ModeTable=(SavageModeTablePtr)&d->table;
+    d->entity_private.ptr=&d->entity;
+    d->entity.HasSecondary=c->primary || c->secondary;
+    d->sav.IsPrimary=c->primary;d->sav.IsSecondary=c->secondary;
+    d->sav.TvOn=c->tv_on || c->pal;d->sav.PAL=c->pal;d->sav.dvi=c->dvi;
+    d->sav.TVSizeX=720;d->sav.TVSizeY=c->pal ? 576 : 480;
+    d->edid=c->edid;d->lcd_clock_khz=c->lcd_clock_khz;
+    d->requested_bios=c->use_bios;
+    if (c->bios_mode_id_count>256 || (c->bios_mode_id_count && !c->bios_mode_ids)) return -22;
+    for (unsigned i=0;i<c->bios_mode_id_count;i++) d->mode_ids[i]=c->bios_mode_ids[i];
+    d->mode_ids[c->bios_mode_id_count]=0xffff;
+    struct {const char *name; Bool *value;} options[]={
+        {"UseBIOS",&d->sav.UseBIOS},{"DisableTile",&d->sav.bDisableTile},
+        {"DisableCOB",&d->sav.disableCOB},{"CrtOnly",&d->sav.CrtOnly},
+        {"TvOn",&d->sav.TvOn},{"PAL",&d->sav.PAL},{"DVI",&d->sav.dvi},
+        {"ForceInit",&d->sav.ForceInit},{"NoAccel",&d->sav.NoAccel},
+        {"ShadowFB",&d->sav.shadowFB},{"IgnoreEDID",&d->sav.IgnoreEDID}};
+    for (unsigned i=0;i<sizeof(options)/sizeof(options[0]);i++) {
+        bool value=*options[i].value!=0;
+        int e=xddx_option_bool(c->options,c->option_count,options[i].name,&value);
+        if (e<0) return e;
+        if (e) *options[i].value=value;
+    }
+    unsigned lcd=d->lcd_clock_khz;
+    int option=xddx_option_int(c->options,c->option_count,"LCDClockKHz",&lcd);
+    if (option<0 || lcd>250000) return -22;
+    option=xddx_option_clock(c->options,c->option_count,"LCDClock",&lcd);
+    if(option<0 || lcd>250000)return -22;
+    d->lcd_clock_khz=lcd;
+    if(d->sav.shadowFB)d->sav.NoAccel=TRUE;
+    bool hw=!d->sav.shadowFB,sw=false;
+    if(xddx_option_bool(c->options,c->option_count,"HWCursor",&hw)<0 ||
+        xddx_option_bool(c->options,c->option_count,"SWCursor",&sw)<0)return -22;
+    d->sav.hwcursor=hw && !sw;
+    /* The existing owner exposes PIO primitives, not the X server's raw
+     * AGP mappings, overlay window, rotation or shadow-status allocation. */
+    const char *server_only[]={"Rotate","Overlay","TransparencyKey","ShadowStatus","BCIforXv","AGPforXv",
+        "DmaMode","DmaType","BusType","AGPMode","AGPSize","DRI"};
+    for(unsigned i=0;i<sizeof(server_only)/sizeof(server_only[0]);i++)
+        if(xddx_option_string(c->options,c->option_count,server_only[i]))return -95;
+    bool use_bios=d->requested_bios;
+    option=xddx_option_bool(c->options,c->option_count,"UseBIOS",&use_bios);
+    if(option<0)return option;
+    d->requested_bios=use_bios;
+    if(d->sav.IgnoreEDID)d->edid=NULL;
+    if(d->sav.PAL){d->sav.TvOn=true;d->sav.TVSizeY=576;}
+    if(d->sav.TvOn)SavageGetTvMaxSize(&d->sav);
+    d->entity.pPrimaryScrn=c->primary?&d->screen:NULL;
+    d->entity.pSecondaryScrn=c->secondary?&d->screen:NULL;
+    d->screen.videoRam=(int)c->vram_bytes/1024;
+    d->sav.HasCRTC2=chipset==S3_SAVAGE_MX || chipset==S3_SUPERSAVAGE;
+    if(c->primary || c->secondary){
+        if(!d->sav.HasCRTC2 || !c->use_bios)return -95;
+        d->screen.videoRam/=2;
+        d->screen.fbOffset=c->secondary?(int)c->vram_bytes/2:0;
+    }
+    d->sav.maxClock=250000;
+    SavageInitStatus(&d->screen);
+    d->state=SAVAGE_DDX_READY;
+    *out=d;
+    return 0;
+}
+static int catalogue(struct savage_ddx *d,unsigned bpp)
+{
+    if (d->catalogue_bpp==bpp || d->mode_ids[0]==0xffff) return 0;
+    if (d->requested_bios) {
+        VbeInfoBlock info={d->mode_ids};
+        memset(d->table.Modes,0,sizeof(d->table.Modes));
+        d->table.NumModes=SavageGetBIOSModes(&d->sav,&info,(int)bpp,d->table.Modes);
+        if (d->error) return d->error;
+        d->sav.UseBIOS=d->table.NumModes!=0;
+    }
+    d->catalogue_bpp=bpp;return 0;
+}
+static int timing_valid(const struct savage_ddx *d, const DisplayModeRec *m, unsigned bpp)
+{
+    if (!d || !m || (bpp!=8 && bpp!=16 && bpp!=32) ||
+        m->Clock<10000 || m->Clock>250000 || m->HDisplay<256 || m->HDisplay>2048 ||
+        m->VDisplay<200 || m->VDisplay>2048 || m->HTotal<m->HDisplay || m->HTotal>4096 ||
+        m->VTotal<m->VDisplay || m->VTotal>4096 || m->CrtcHDisplay!=m->HDisplay ||
+        m->CrtcVDisplay!=m->VDisplay || m->CrtcHTotal!=m->HTotal || m->CrtcVTotal!=m->VTotal ||
+        m->CrtcHSyncStart<m->CrtcHDisplay || m->CrtcHSyncEnd<m->CrtcHSyncStart ||
+        m->CrtcHSyncEnd>m->CrtcHTotal || m->CrtcVSyncStart<m->CrtcVDisplay ||
+        m->CrtcVSyncEnd<m->CrtcVSyncStart || m->CrtcVSyncEnd>m->CrtcVTotal ||
+        (uint64_t)((m->HDisplay*(bpp/8)+127)&~127)*m->VDisplay>(unsigned)d->sav.endfb)
+        return -22;
+    return 0;
+}
+int savage_ddx_valid_mode(struct savage_ddx *d, const struct savage_ddx_mode *m, unsigned bpp)
+{
+    int e=timing_valid(d,m,bpp);
+    if (e) return e;
+    if (d->mapped && (e=catalogue(d,bpp))) return e;
+    unsigned max_clock=bpp==32?220000:250000;
+    if(d->sav.DisplayType==MT_LCD && d->lcd_clock_khz && d->lcd_clock_khz<max_clock)max_clock=d->lcd_clock_khz;
+    if((unsigned)m->Clock>max_clock)return -95;
+    if((d->sav.IsPrimary || d->sav.IsSecondary) && !d->sav.UseBIOS)return -95;
+    if(d->sav.IsSecondary && d->sav.Chipset==S3_SAVAGE_MX && bpp>16 && !d->sav.NoAccel)return -95;
+    DisplayModeRec mode=*m;
+    return SavageValidMode(&d->screen,&mode,FALSE,0)==MODE_OK ? 0 : -95;
+}
+static void set_format(struct savage_ddx *d, unsigned bpp)
+{
+    d->screen.bitsPerPixel=(int)bpp;
+    d->screen.depth=bpp==32 ? 24 : (int)bpp;
+    d->screen.virtualX=d->screen.displayWidth=d->current.HDisplay;
+    d->screen.virtualY=d->current.VDisplay;
+    d->sav.primStreamBpp=(int)bpp;
+    d->sav.Bpp=(int)bpp/8;
+    d->sav.Bpl=d->current.HDisplay*(int)bpp/8;
+    d->sav.ScissB=d->current.VDisplay;
+    d->xaa.FullPlanemask=bpp==32 ? UINT32_MAX : (1u<<bpp)-1;
+}
+int savage_ddx_screen_init(struct savage_ddx *d, const struct savage_ddx_mode *m, unsigned bpp)
+{
+    if (!d || d->state!=SAVAGE_DDX_READY) return -16;
+    int e=timing_valid(d,m,bpp);
+    if (e) return e;
+    d->error=0;gpScrn=&d->screen;
+    if (!SavageMapMem(&d->screen)) { d->state=SAVAGE_DDX_FAULT; return d->error ? d->error : -5; }
+    d->mapped=true;
+    if(mapped_presence(d)){d->state=SAVAGE_DDX_FAULT;return d->error;}
+    SavageDetectOutput(&d->screen);
+    if (d->sav.DisplayType==MT_LCD) SavageGetPanelInfo(&d->screen);
+    if (d->error) { d->state=SAVAGE_DDX_FAULT; return d->error; }
+    if ((e=savage_ddx_valid_mode(d,m,bpp))) { d->state=SAVAGE_DDX_FAULT; return e; }
+    d->current=*m;
+    set_format(d,bpp);
+    SavageSave(&d->screen);
+    if (!d->error) d->saved=true;
+    if (!d->error && !SavageModeInit(&d->screen,&d->current)) failed(d,-5);
+    d->state=d->error ? SAVAGE_DDX_FAULT : SAVAGE_DDX_ACTIVE;
+    return d->error;
+}
+int savage_ddx_attach(struct savage_ddx *d,const struct savage_ddx_mode *m,unsigned bpp,unsigned pitch)
+{
+    if (!d || d->state!=SAVAGE_DDX_READY || !m || m->HDisplay<1 || m->VDisplay<1 ||
+        m->HDisplay>2048 || m->VDisplay>2048 || (bpp!=8 && bpp!=16 && bpp!=32) || pitch<bpp/8u*(unsigned)m->HDisplay || pitch%(bpp/8u)) return -22;
+    d->error=0;gpScrn=&d->screen;
+    if (!SavageMapMem(&d->screen)) { d->state=SAVAGE_DDX_FAULT;return d->error?d->error:-5; }
+    d->mapped=true;
+    if(mapped_presence(d)){d->state=SAVAGE_DDX_FAULT;return d->error;}
+    d->current=*m;set_format(d,bpp);
+    SavageDetectOutput(&d->screen);
+    if(d->sav.DisplayType==MT_LCD)SavageGetPanelInfo(&d->screen);
+    d->screen.virtualX=d->screen.displayWidth=(int)(pitch/(bpp/8u));
+    d->sav.Bpl=(int)pitch;
+    SavageSave(&d->screen);
+    if (!d->error) {
+        SavageInitialize2DEngine(&d->screen);
+        SavageSetGBD(&d->screen);
+    }
+    d->state=d->error?SAVAGE_DDX_FAULT:SAVAGE_DDX_ACTIVE;
+    return d->error;
+}
+int savage_ddx_switch_mode(struct savage_ddx *d, const struct savage_ddx_mode *m, unsigned bpp)
+{
+    if (!d || d->state!=SAVAGE_DDX_ACTIVE) return -16;
+    if(d->sav.IsPrimary){
+        SavageEntPtr ent=d->entity_private.ptr;
+        if(!ent || !ent->pSecondaryScrn || PORT(SAVPTR(ent->pSecondaryScrn))->state!=SAVAGE_DDX_ACTIVE)return -16;
+    }
+    int e=savage_ddx_valid_mode(d,m,bpp);
+    if (e) return e;
+    d->error=0;gpScrn=&d->screen;
+    DisplayModeRec previous=d->current;
+    unsigned previous_bpp=(unsigned)d->screen.bitsPerPixel;
+    d->current=*m;
+    set_format(d,bpp);
+    if (!SavageSwitchMode(&d->screen,&d->current)) failed(d,-5);
+    if(d->sav.IsPrimary){
+        SavageEntPtr ent=d->entity_private.ptr;struct savage_ddx *second=PORT(SAVPTR(ent->pSecondaryScrn));
+        if(second->error){second->state=SAVAGE_DDX_FAULT;failed(d,second->error);}
+    }
+    if (d->error) { d->current=previous; set_format(d,previous_bpp); d->state=SAVAGE_DDX_FAULT; }
+    return d->error;
+}
+int savage_ddx_leave_vt(struct savage_ddx *d)
+{
+    if (!d || !d->saved || (d->state!=SAVAGE_DDX_ACTIVE && d->state!=SAVAGE_DDX_FAULT)) return -16;
+    d->error=0;
+    SavageLeaveVT(&d->screen);
+    if (!d->error) { d->screen.vtSema=FALSE; d->away=true; }
+    d->state=d->error ? SAVAGE_DDX_FAULT : SAVAGE_DDX_AWAY;
+    return d->error;
+}
+int savage_ddx_enter_vt(struct savage_ddx *d)
+{
+    if (!d || d->state!=SAVAGE_DDX_AWAY) return -16;
+    d->error=0;d->away=false;
+    if(!d->sav.IsSecondary)d->saved=false;
+    if (!SavageEnterVT(&d->screen)) failed(d,-5);
+    d->state=d->error ? SAVAGE_DDX_FAULT : SAVAGE_DDX_ACTIVE;
+    return d->error;
+}
+int savage_ddx_commit(struct savage_ddx *d)
+{
+    if(!d || d->state!=SAVAGE_DDX_ACTIVE || d->error)return -16;
+    d->away=true;SavageUnmapMem(&d->screen,TRUE);d->mapped=false;
+    d->state=d->error?SAVAGE_DDX_FAULT:SAVAGE_DDX_CLOSED;
+    return d->error;
+}
+int savage_ddx_close(struct savage_ddx *d)
+{
+    if (!d || d->state==SAVAGE_DDX_CLOSED) return -22;
+    if (d->save_started && !d->saved) return -5; /* Partial snapshot: owner recovery required. */
+    if (d->saved && !d->away) {
+        int e=savage_ddx_leave_vt(d);
+        if (e) return e;
+    }
+    d->error=0;
+    if (d->mapped) {
+        SavageUnmapMem(&d->screen,TRUE);
+        d->mapped=false;
+    } else {
+        /* The upstream unmap clears its fields even on a failed platform
+         * release. Keep an independent lease ledger so the owner can retry. */
+        for (unsigned i=0;i<3;i++) if (d->maps[i].address)
+            pci_device_unmap_range(&d->pci,d->maps[i].address,d->maps[i].bytes);
+    }
+    d->state=d->error ? SAVAGE_DDX_FAULT : SAVAGE_DDX_CLOSED;
+    return d->error;
+}
+enum savage_ddx_state savage_ddx_state(const struct savage_ddx *d)
+{ return d ? d->state : SAVAGE_DDX_CLOSED; }
+uint32_t savage_ddx_pitch(const struct savage_ddx *d)
+{ return d ? (uint32_t)d->sav.lDelta : 0; }
+bool savage_ddx_tiled(const struct savage_ddx *d) { return d && d->sav.bTiled; }
+int savage_ddx_panel(const struct savage_ddx *d, unsigned *width, unsigned *height)
+{
+    if (!d || !width || !height) return -22;
+    *width=(unsigned)d->sav.PanelX; *height=(unsigned)d->sav.PanelY;
+    return 0;
+}
+
+static int active(struct savage_ddx *d)
+{
+    if (!d || d->state!=SAVAGE_DDX_ACTIVE) return -16;
+    gpScrn=&d->screen;
+    return d->error;
+}
+static int drawing(struct savage_ddx *d)
+{int e=active(d);return e?e:d->sav.NoAccel?-95:0;}
+static int operation_done(struct savage_ddx *d)
+{
+    if (d->error) d->state=SAVAGE_DDX_FAULT;
+    return d->error;
+}
+static bool rectangle(const struct savage_ddx *d,int x,int y,int w,int h)
+{
+    return x>=0 && y>=0 && w>=0 && h>=0 && x<=d->current.HDisplay &&
+        y<=d->sav.ScissB && w<=d->current.HDisplay-x && h<=d->sav.ScissB-y;
+}
+int savage_ddx_sync(struct savage_ddx *d)
+{
+    int e=active(d);if (e) return e;
+    SavageAccelSync(&d->screen);
+    return operation_done(d);
+}
+int savage_ddx_reset(struct savage_ddx *d)
+{
+    if (!d || !d->mapped || !d->saved ||
+        (d->state!=SAVAGE_DDX_ACTIVE && d->state!=SAVAGE_DDX_FAULT)) return -16;
+    d->error=0;
+    SavageGEReset(&d->screen,1,__LINE__,__FILE__);
+    return operation_done(d);
+}
+int savage_ddx_fill(struct savage_ddx *d,int x,int y,int w,int h,uint32_t color,bool invert)
+{
+    int e=drawing(d);if (e) return e;
+    if (!rectangle(d,x,y,w,h)) return -22;
+    if (!w || !h) return 0;
+    SavageSetupForSolidFill(&d->screen,(int)color,invert ? GXinvert : GXcopy,d->xaa.FullPlanemask);
+    SavageSubsequentSolidFillRect(&d->screen,x,y,w,h);
+    return operation_done(d);
+}
+int savage_ddx_copy(struct savage_ddx *d,int sx,int sy,int dx,int dy,int w,int h,int key)
+{
+    int e=drawing(d);if (e) return e;
+    if (!rectangle(d,sx,sy,w,h) || !rectangle(d,dx,dy,w,h)) return -22;
+    if (!w || !h) return 0;
+    if (key==-1) {
+        PixmapRec pixmap={{&d->xscreen,(unsigned)d->screen.bitsPerPixel},0,(unsigned)d->sav.lDelta};
+        if (!SavagePrepareCopy(&pixmap,&pixmap,dx>sx ? -1 : 1,dy>sy ? -1 : 1,GXcopy,d->xaa.FullPlanemask)) failed(d,-95);
+        SavageCopy(&pixmap,sx,sy,dx,dy,w,h);
+    } else {
+        SavageSetupForScreenToScreenCopy(&d->screen,dx>sx ? -1 : 1,dy>sy ? -1 : 1,
+                                         GXcopy,d->xaa.FullPlanemask,key);
+        SavageSubsequentScreenToScreenCopy(&d->screen,sx,sy,dx,dy,w,h);
+    }
+    return operation_done(d);
+}
+int savage_ddx_pattern(struct savage_ddx *d,int x,int y,int w,int h,
+                        uint32_t low,uint32_t high,uint32_t fg,int bg)
+{
+    int e=drawing(d);if (e) return e;
+    if (!rectangle(d,x,y,w,h)) return -22;
+    if (!w || !h) return 0;
+    /* XAA HW_PROGRAMMED_BITS: the caller rotates bits to its origin. */
+    SavageSetupForMono8x8PatternFill(&d->screen,0,0,(int)fg,bg,GXcopy,d->xaa.FullPlanemask);
+    SavageSubsequentMono8x8PatternFillRect(&d->screen,(int)low,(int)high,x,y,w,h);
+    return operation_done(d);
+}
+int savage_ddx_mono(struct savage_ddx *d,int x,int y,int w,int h,const void *source,
+                     size_t bytes,unsigned pitch,uint32_t fg,int bg)
+{
+    int e=drawing(d);if (e) return e;
+    if (!rectangle(d,x,y,w,h)) return -22;
+    if (!w || !h) return 0;
+    unsigned row=((unsigned)w+31)/32*4;
+    if (!source || pitch<row || pitch>INT32_MAX || (uint64_t)(h-1)*pitch+row>bytes) return -22;
+    /* XAA consumes aligned DWORD rows, LSB first. Preserve its bitmap body
+     * while adapting arbitrary CiukiOS byte alignment at the boundary. */
+    for (int line=0;line<h && !d->error;line++) {
+        memcpy(d->upload_row,(const uint8_t *)source+(size_t)line*pitch,row);
+        d->sav.WaitQueue(&d->sav,22);
+        SavageWriteBitmapCPUToScreenColorExpand(&d->screen,x,y+line,w,1,
+            (void *)d->upload_row,(int)row,0,(int)fg,bg,GXcopy,d->xaa.FullPlanemask);
+    }
+    return operation_done(d);
+}
+int savage_ddx_upload(struct savage_ddx *d,int x,int y,int w,int h,
+                       const void *source,size_t bytes,unsigned pitch)
+{
+    int e=drawing(d);if (e) return e;
+    if (!rectangle(d,x,y,w,h)) return -22;
+    if (!w || !h) return 0;
+    unsigned row=(unsigned)w*(unsigned)d->screen.bitsPerPixel/8;
+    if (!source || pitch<row || (uint64_t)(h-1)*pitch+row>bytes) return -22;
+    PixmapRec pixmap={{&d->xscreen,(unsigned)d->screen.bitsPerPixel},0,(unsigned)d->sav.lDelta};
+    /* EXA uploads read whole DWORDs. Keep their padding in private storage. */
+    for (int line=0;line<h && !d->error;line++) {
+        memset(d->upload_row,0,(row+3)&~3u);
+        memcpy(d->upload_row,(const uint8_t *)source+(size_t)line*pitch,row);
+        if (!SavageUploadToScreen(&pixmap,x,y+line,w,1,(void *)d->upload_row,(int)((row+3)&~3u))) failed(d,-5);
+    }
+    return operation_done(d);
+}
+int savage_ddx_cursor_image(struct savage_ddx *d,const uint8_t image[1024],uint32_t fg,uint32_t bg)
+{
+    int e=active(d);if (e) return e;
+    if(!d->sav.hwcursor)return -95;
+    if (!image) return -22;
+    if (!d->sav.CursorKByte || !d->services.fb_write) return -95;
+    SavageHideCursor(&d->screen);
+    SavageLoadCursorImage(&d->screen,(void *)image);
+    SavageSetCursorColors(&d->screen,(int)bg,(int)fg);
+    return operation_done(d);
+}
+int savage_ddx_cursor_move(struct savage_ddx *d,int x,int y)
+{
+    int e=active(d);if (e) return e;
+    if (x < -64 || y < -64 || x>65535 || y>65535) return -22;
+    SavageSetCursorPosition(&d->screen,x,y);
+    return operation_done(d);
+}
+int savage_ddx_cursor_show(struct savage_ddx *d,bool show)
+{
+    int e=active(d);if (e) return e;
+    if (show) SavageShowCursor(&d->screen);else SavageHideCursor(&d->screen);
+    return operation_done(d);
+}
+int savage_ddx_dpms(struct savage_ddx *d,unsigned mode)
+{
+    int e=active(d);if (e) return e;
+    if (mode>3) return -22;
+    SavageDPMS(&d->screen,(int)mode,0);
+    return operation_done(d);
+}
+
+int savage_ddx_set_rows(struct savage_ddx *d,unsigned rows)
+{
+    if (!d || rows<(unsigned)d->current.VDisplay || rows>2048 ||
+        (uint64_t)rows*(unsigned)d->sav.lDelta>(unsigned)d->sav.endfb) return -22;
+    d->sav.ScissB=(int)rows;return 0;
+}
+uint32_t savage_ddx_descriptor(const struct savage_ddx *d)
+{ return d ? d->sav.GlobalBD.bd2.HiPart : 0; }
+
+void savage_ddx_cursor_convert(const uint32_t mask[32],const uint32_t bits[32],uint8_t image[1024])
+{
+    for (unsigned y=0;y<64;y++) for (unsigned group=0;group<4;group++) {
+        uint16_t m=0,b=0;
+        if (y<32 && group<2) { unsigned shift=16-group*16;m=(uint16_t)(mask[y]>>shift);b=(uint16_t)(bits[y]>>shift)&m; }
+        uint8_t *p=image+y*16+group*4;uint16_t a=(uint16_t)~m;
+        p[0]=(uint8_t)(a>>8);p[1]=(uint8_t)a;p[2]=(uint8_t)(b>>8);p[3]=(uint8_t)b;
+    }
+}
+int savage_ddx_cursor_quiesce(struct savage_ddx *d)
+{
+    if (!d || !d->mapped) return -16;
+    int retained=d->error;d->error=0;SavageHideCursor(&d->screen);
+    int e=d->error;d->error=retained?retained:e;return e;
+}
+int savage_ddx_cursor_visible(struct savage_ddx *d)
+{
+    if (!d || !d->mapped || d->error) return -16;
+    return (read_crtc(&d->vga,0x45)&1)!=0;
+}
+
+int savage_ddx_dri_resume(struct savage_ddx *d,const struct savage_ddx_dri *c)
+{
+    if (!d || !c || !c->context || d->state!=SAVAGE_DDX_ACTIVE ||
+        (c->bpp!=16 && c->bpp!=32) || !c->width || !c->height ||
+        c->width>2048 || c->height>2048 || c->pitch<c->width*(c->bpp/8) ||
+        !c->heap_bytes || c->heap_first<(uint32_t)d->current.VDisplay*(uint32_t)d->sav.lDelta ||
+        (uint64_t)c->heap_first+c->heap_bytes>(unsigned)d->sav.endfb) return -22;
+    unsigned offsets[]={c->front,c->back,c->depth};
+    for(unsigned i=0;i<3;i++) if ((offsets[i]&2047) || offsets[i]<c->heap_first ||
+        (uint64_t)offsets[i]+(uint64_t)c->pitch*c->height>(uint64_t)c->heap_first+c->heap_bytes) return -22;
+    d->dri=(SAVAGEDRIRec){.chipset=(unsigned)d->sav.Chipset,.width=c->width,.height=c->height,
+        .cpp=c->bpp/8,.frontOffset=c->front,.backOffset=c->back,.depthOffset=c->depth};
+    d->dri_info.devPrivate=&d->dri;d->dri_context=c->context;
+    SAVAGEDRIResume(&d->xscreen);
+    return operation_done(d);
+}
+int savage_ddx_duoview(struct savage_ddx *primary,struct savage_ddx *secondary)
+{
+    if (!primary || !secondary || primary==secondary || !primary->sav.IsPrimary ||
+        !secondary->sav.IsSecondary || primary->sav.Chipset!=secondary->sav.Chipset ||
+        primary->state!=SAVAGE_DDX_READY || secondary->state!=SAVAGE_DDX_READY) return -22;
+    primary->entity=(SavageEntRec){.HasSecondary=TRUE,.TvOn=primary->sav.TvOn,
+        .pPrimaryScrn=&primary->screen,.pSecondaryScrn=&secondary->screen};
+    secondary->entity_private.ptr=&primary->entity;
+    secondary->screen.fbOffset=primary->sav.videoRambytes/2;
+    return 0;
+}
+
+int savage_ddx_layout(uint16_t device,uint32_t vram,bool disable_cob,struct savage_ddx_layout *out)
+{
+    if(!out || vram<1024*1024 || vram>32u*1024*1024)return -22;
+    int chipset=0;
+    for(const PciChipsets *p=SavagePciChipsets;p->PCIid>=0;p++)if(p->PCIid==device){chipset=p->numChipset;break;}
+    if(!chipset)return -95;
+    SavageRec sav={.Chipset=chipset,.videoRambytes=(int)vram,.disableCOB=disable_cob};
+    SavageLayout(&sav);
+    if(sav.CursorKByte<=0 || sav.endfb<=0 || (sav.cobSize && ((sav.cobOffset+sav.cobSize)&0x3fffff)))return -22;
+    *out=(struct savage_ddx_layout){(uint32_t)sav.cobOffset,(uint32_t)sav.cobSize,(uint32_t)sav.cobIndex,
+        (uint32_t)sav.CursorKByte*1024,(uint32_t)sav.endfb,(uint32_t)sav.bciThresholdLo,(uint32_t)sav.bciThresholdHi};
+    return 0;
+}
+
+int savage_ddx_dac_bits(struct savage_ddx *d)
+{
+    int e=active(d);if(e)return e;
+    unsigned value=read_seq(&d->vga,0x1b);
+    return d->error?d->error:(value&0x10)?8:6;
+}
+int savage_ddx_palette(struct savage_ddx *d,unsigned first,unsigned count,const uint8_t *bgr0)
+{
+    int e=active(d);if(e)return e;
+    if(first>256 || count>256-first || (count && !bgr0))return -22;
+    LOCO colors[256];int indices[256];
+    for(unsigned i=0;i<count;i++) {
+        indices[i]=(int)(first+i);
+        colors[first+i]=(LOCO){bgr0[i*4+2],bgr0[i*4+1],bgr0[i*4]};
+    }
+    if(d->sav.Chipset==S3_SAVAGE4)SavageLoadPaletteSavage4(&d->screen,(int)count,indices,colors,NULL);
+    else SavageLoadPalette(&d->screen,(int)count,indices,colors,NULL);
+    return operation_done(d);
+}

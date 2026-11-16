@@ -1,0 +1,6 @@
+6309fd2eacb40c791cc4ea3b2d5a6ac096075c53803d77e1687b6d90aab0f888  upstream/COPYING
+46b757de5acd539e2ff1ef4bedc0149529f2f4c336232ce568f08dcf66a16a6e  upstream/hw/xfree86/vbe/Makefile.am
+c01feaf916698d295fad3402a4af2cb1d0b0b3df3a77e51af622916436288d4e  upstream/hw/xfree86/vbe/Makefile.in
+e023f37f0849efdbe126005a6570e669c69d0cfd393ecea29537962414ea67ca  upstream/hw/xfree86/vbe/vbe.c
+176ed88439a4fd722669e2415bccd42862ad319d1c5be8daec2585e8b0553a47  upstream/hw/xfree86/vbe/vbeModes.c
+d87ab6b261bc5cc90bf76a30f1eea3b83178b0fefc4024f9200009ceeb7add02  upstream/hw/xfree86/vbe/vbe_module.c
