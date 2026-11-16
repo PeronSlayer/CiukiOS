@@ -172,7 +172,7 @@ static void vbe_window_function_cpu(void)
     /* The 4F0Ah SetPrimaryPalette code run in place from the ROM table by a
      * 32-bit DPMI client: CX entries (ECX high half ignored) from DX, ES:EDI
      * blue/green/red/0, through the selector-checked monitor gateway. */
-    v = dpmi_vm(true); int10(v,0x4F02,0x4101,0,0); int10(v,0x4F06,0,644,0); v86_start(); enter(v, true); if_cpu_vm = v;
+    v = dpmi_vm_commitment(true,DOSVM_LOW_CAP+8u*1024*1024); int10(v,0x4F02,0x4101,0,0); int10(v,0x4F06,0,644,0); v86_start(); enter(v, true); if_cpu_vm = v;
     CHECK(in_pm());
     client_desc(v, 900, 0, 0xFFFFF, 0xFA, 0xC0);                  /* flat 32-bit code, 4 GiB */
     client_desc(v, 901, 0, 0xFFFFF, 0xF2, 0xC0);                  /* flat data for ES:EDI */
@@ -448,14 +448,14 @@ static void test_vbe_native_lease_fast_paths(void)
 static void test_vbe_window(void)
 {
     bool available = fs_vbe_available; fs_vbe_available = false;
-    struct dosvm *v; CHECK(!dosvm_create(0, &v)); /* default VM: room for the 1 MiB buffer */
-    /* 4F00h: VBE 2.0, 1 MiB, the mode list with 101h. */
+    struct dosvm *v; CHECK(!dosvm_create(0, &v)); /* default VM: room for the 4 MiB buffer */
+    /* 4F00h: VBE 3.0, 4 MiB, the mode list with 101h. */
     struct v86_frame f = vf(0x4F00, 0, 0, 0); f.es = 0x2000;
     CHECK(!dosvm_write(v, 0x20000, "VBE2", 4));
     CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F);
     uint8_t info[512];
     CHECK(!dosvm_read(v, 0x20000, info, sizeof(info)));
-    CHECK(!memcmp(info, "VESA", 4) && vm_u16(info + 4) == 0x300 && vm_u16(info + 18) == 16);
+    CHECK(!memcmp(info, "VESA", 4) && vm_u16(info + 4) == 0x300 && vm_u16(info + 18) == 64);
     uint8_t list[8]; CHECK(!dosvm_read(v, vm_far(vm_u32(info + 14)), list, sizeof(list)));
     CHECK(vm_u16(list) == 0x101 && vm_u16(list + 2) == 0x103 && vm_u16(list + 4) == 0x111 && vm_u16(list + 6) == 0x114);
     char product[16]; CHECK(!dosvm_read(v, vm_far(vm_u32(info + 26)), product, sizeof(product)));
@@ -466,7 +466,7 @@ static void test_vbe_window(void)
     CHECK(vm_u16(info) == 0x009B && info[2] == 7 && !info[3] && vm_u16(info + 4) == 64 && vm_u16(info + 6) == 64);
     CHECK(vm_u16(info + 8) == 0xA000 && !vm_u16(info + 10) && vm_u32(info + 12) == 0xF0000104);
     CHECK(vm_u16(info + 16) == 640 && vm_u16(info + 18) == 640 && vm_u16(info + 20) == 480);
-    CHECK(info[24] == 1 && info[25] == 8 && info[26] == 1 && info[27] == 4 && info[29] == 2 && info[30] == 1);
+    CHECK(info[24] == 1 && info[25] == 8 && info[26] == 1 && info[27] == 4 && info[29] == 11 && info[30] == 1);
     CHECK(vm_u32(info + 40) == DOS_VBE_PHYS);
     f = vf(0x4F01, 0, 0x111, 0); f.es = 0x2000;
     CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && !dosvm_read(v, 0x20000, info, 256));
@@ -491,7 +491,7 @@ static void test_vbe_window(void)
     /* 4F02h 101h without D14: the windowed model, bank 0 mapped at once. */
     f = vf(0x4F02, 0x0101, 0, 0);
     CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && v->vbe_mode == 0x101 && !v->vbe_linear);
-    CHECK(v->vbe_buffer.used && v->vbe_buffer.pages == 256);
+    CHECK(v->vbe_buffer.used && v->vbe_buffer.pages == 1024);
     vbe_window_maps(v, 0);
     f = vf(0x4F03, 0, 0, 0); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.ebx == 0x0101);
     port_out(v, 0x3C8, 1, 7); port_out(v, 0x3C9, 1, 63); port_out(v, 0x3C9, 1, 0); port_out(v, 0x3C9, 1, 0);
@@ -509,7 +509,7 @@ static void test_vbe_window(void)
     vbe_window_maps(v, 1);
     f = vf(0x4F05, 0x0100, 0, 0); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && (uint16_t)f.tf.edx == 1);
     f = vf(0x4F05, 0x0001, 0, 2); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x014F);
-    f = vf(0x4F05, 0, 0, 16); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x014F && v->vbe_bank == 1);
+    f = vf(0x4F05, 0, 0, 64); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x014F && v->vbe_bank == 1);
     /* Bank 1 store at window offset 0x100: buffer 65792 = pixel (512,102);
      * the bank switch carried bank 0's D pages, not new damage. */
     vbe_window_store(v, 0x100, 9);

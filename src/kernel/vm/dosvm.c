@@ -2057,6 +2057,10 @@ bool dosvm_trap(struct trap_frame *tf)
         if (exec_frame_popped(v, f, top)) {
             v->exec_pending = top;
             observe_retire_seq(v, v->exec_frame[top].seq); /* the child's frames are gone with it */
+            /* The outer program returned; a retained shell/Finished window
+             * must not keep its auto-init DMA or synth voices sounding. */
+            if (!top && !(f->tf.eflags & V86_CF) && !v->exec_overflow)
+                dosvm_audio_reset(v);
             /* The armed command's own EXEC record (the same call site and
              * stack: a batch runs each line from one FreeCOM site), returned
              * without CF wherever the terminate address pointed. */

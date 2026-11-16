@@ -1486,11 +1486,16 @@ static void test_t23dosperf(void) {}
 #include "dosvm_ems_test.inc"     /* fx-wc2-ems: INT 67h in one exit, windowed remap, storm bound */
 #include "dosvm_protect_test.inc" /* fx-bc-dos3: page-level PIF Protected */
 #include "dosvm_war2b_test.inc"
+#include "dosvm_duke3dsvga_test.inc"
 int main(void)
 {
     ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
     memset(ram, 0, HOST_PAGES * PAGE_SIZE);
     init_slot_storage();
+    if (getenv("CIUKI_VM_DUKE3DSVGA")) {
+        test_duke_svga_mapping();test_duke_svga_lease();test_duke_audio_lifetime();
+        printf("fx-duke3dsvga checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
+    }
     if (getenv("CIUKI_VM_WAR2B")) { test_war2b(); printf("fx-war2b checks=%u PASS\n",checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_WAR2LAG")) { test_war2lag(getenv("CIUKI_VM_WAR2LAG")); printf("fx-war2lag checks=%u PASS\n",checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_PROTECT")) { test_protect(); printf("fx-bc-dos3 checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1644,6 +1649,7 @@ int main(void)
 #ifdef CIUKI_DOSVM_GUEST_CPU
     test_rte200();
 #endif
+    test_duke_svga_mapping();test_duke_svga_lease();test_duke_audio_lifetime();
     test_dpmi_lock();
     test_dpmiconf();
     test_dpmi_page_probes();

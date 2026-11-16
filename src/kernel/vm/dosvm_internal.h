@@ -605,6 +605,7 @@ struct dosvm {
         uint8_t fetch;
     } vbe_direct;
     bool vbe_mapped[DPMI_CLIENTS];
+    uint8_t vbe_map_reports; /* bounded first-aperture diagnostics per VM */
     uint32_t vbe_map_address[DPMI_CLIENTS][8],vbe_map_refs[DPMI_CLIENTS][8];
     cvx_bus video_bus;
     bool video_bus_fault, video_presented;

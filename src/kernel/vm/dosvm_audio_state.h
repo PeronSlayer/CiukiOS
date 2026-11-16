@@ -121,6 +121,7 @@ struct dosvm_audio_queue {
 };
 
 struct dosvm_audio {
+    bool suspended; /* device timeline frozen; renderer silenced */
     /* Lifetime cadence evidence survives the periodic diagnostic resets and
      * guest DSP/OPL resets; released with this VM generation. */
     uint64_t opl_writes;
@@ -174,6 +175,8 @@ struct dosvm_audio {
 
 struct dosvm;
 int dosvm_audio_init(struct dosvm *);
+void dosvm_audio_reset(struct dosvm *);
+void dosvm_audio_suspend(struct dosvm *, bool);
 void dosvm_audio_close(struct dosvm *);
 /* Publish elapsed time, service one bounded turn; true retains a continuation.
  * elapsed_ms == 0 resumes the previous allowance, without granting more. */

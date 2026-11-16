@@ -31,7 +31,10 @@ void dosvm_vbe_init(struct dosvm *v)
      * this private, guest-read-only ROM page holds VBE data and the
      * Function 0Ah table that callers copy or call in place. */
     uint8_t *rom=(uint8_t *)P2V(v->frames[0xF3])+0x800;
-    v->vbe_bytes=DOS_VBE_LEGACY_BYTES;
+    /* Build maps 003FFFFFh bytes even for a smaller visible frame. This
+     * is virtual adapter capacity, not the host BAR size. Advertise and
+     * lazily back the same bounded aperture (fx-duke3dsvga). */
+    v->vbe_bytes=4u*1024u*1024u;
     memset(v->vbe_modes,0,sizeof(v->vbe_modes));
     unsigned count=0;
     for (unsigned number=0x100;number<0x200;number++) {
@@ -50,9 +53,9 @@ void dosvm_vbe_init(struct dosvm *v)
         unsigned bytes=((uint32_t)m->pitch*m->height+65535u)&~65535u;
         if (bytes>v->vbe_bytes) v->vbe_bytes=bytes;
     }
-    unsigned hardware=g_boot.display.vram_bytes;
-    if (hardware>DOS_VBE_BYTES) hardware=DOS_VBE_BYTES;
-    if (hardware>v->vbe_bytes) v->vbe_bytes=hardware&~65535u;
+    /* Do not charge the guest pool for all host VRAM (e.g. a 16 MiB
+     * Savage aperture). Only the offered virtual capacity is retained;
+     * direct scanout still borrows the provider's validated visible pages. */
     const uint16_t vga[]={0,1,2,3,0x0D,0x0E,0x10,0x11,0x12,0x13,0xFFFF};
     for (unsigned i=0;i<ARRAY_SIZE(vga);i++) vm_w16(rom+0x100+2*count++,vga[i]);
     memcpy(rom+0x10,"CiukiOS",8);
@@ -767,6 +770,12 @@ int dosvm_vbe_map(struct dosvm *v,struct v86_frame *f,unsigned ax)
     }
     uint32_t bytes=((uint32_t)(uint16_t)f->tf.esi<<16)|(uint16_t)f->tf.edi;
     unsigned offset=address-DOS_VBE_PHYS;
+    if (ax==0x0800 && !v->vbe_mapped[client] && address==DOS_VBE_PHYS && v->vbe_map_reports<4) {
+        v->vbe_map_reports++;
+        klog("[dosvm] vbe_map vm=%u generation=%u token=%08x bytes=%u capacity=%u hardware_bytes=%u pool_used=%u pool_quota=%u",
+             v->info.key.id,v->info.key.generation,address,bytes,v->vbe_bytes,
+             g_boot.display.vram_bytes,v->info.pool_used,v->memory.quota);
+    }
     if (ax!=0x0800 || !bytes || offset>=v->vbe_bytes || bytes>v->vbe_bytes-offset ||
         !vbe_available(v,0x101) || !dosvm_vbe_backing(v)) return 1;
     unsigned slot=8;

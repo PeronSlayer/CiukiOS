@@ -14,6 +14,8 @@
 #include <ciuki/audio_vm.h>
 #include <ciuki/timing.h>
 #include "dosvm_internal.h"
+#include "../audio/vm_control.h"
+#pragma weak audio_vm_quiesce
 extern void audio_vm_diagnostic(struct dosvm_key, struct audio_vm_diagnostic *) __attribute__((weak));
 
 #define PCM_PER_PAGE (PAGE_SIZE / 4u)
@@ -739,6 +741,25 @@ int dosvm_audio_port(struct dosvm *v, uint16_t port, unsigned width, bool write,
     return 0;
 }
 
+static void audio_device_init(struct dosvm *v)
+{
+    struct dosvm_audio *a = &v->audio;
+    dosvm_dma_init(v);
+    dosvm_opl_init(v);
+    memset(&a->midi, 0, sizeof(a->midi));
+    memset(a->midi_regs, 0, sizeof(a->midi_regs));
+    a->mpu_uart = a->mpu_ack = false;
+    a->midi.master=16383;
+    for (unsigned c=0;c<16;c++) midi_fm_channel_init(&a->midi.channel[c]);
+    struct dosvm_sb16 *s = &a->sb;
+    memset(s, 0, sizeof(*s));
+    s->pos = a->clock;
+    s->base = DOSVM_SB_BASE; s->irq = DOSVM_SB_IRQ; s->dma8 = DOSVM_SB_DMA8; s->dma16 = DOSVM_SB_DMA16;
+    s->rate = 22050; s->block_units = 0x800;
+    s->adpcm_sample = 128; s->adpcm_step = 1;
+    sb_mixer_reset(s);
+    v->sb_irq_dispatch_pending = false;
+}
 int dosvm_audio_init(struct dosvm *v)
 {
     struct dosvm_audio *a = &v->audio;
@@ -757,16 +778,7 @@ int dosvm_audio_init(struct dosvm *v)
     }
     for (unsigned i = 0; i < DOSVM_PCM_PAGES; i++) a->q.pcm[i] = P2V(a->q.pages[i]);
     for (unsigned i = 0; i < DOSVM_EVENT_PAGES; i++) a->q.events[i] = P2V(a->q.pages[DOSVM_PCM_PAGES + i]);
-    dosvm_dma_init(v);
-    dosvm_opl_init(v);
-    /* Initialise parser state without writes into a guest's OPL snapshot. */
-    a->midi.master=16383;
-    for (unsigned c=0;c<16;c++) midi_fm_channel_init(&a->midi.channel[c]);
-    struct dosvm_sb16 *s = &a->sb;
-    s->base = DOSVM_SB_BASE; s->irq = DOSVM_SB_IRQ; s->dma8 = DOSVM_SB_DMA8; s->dma16 = DOSVM_SB_DMA16;
-    s->rate = 22050; s->block_units = 0x800;
-    s->adpcm_sample = 128; s->adpcm_step = 1;
-    sb_mixer_reset(s);
+    audio_device_init(v);
     static const uint16_t ranges[][2] = {{0x00, 0x0F}, {0x80, 0x8F}, {0xC0, 0xDF},
         {DOSVM_SB_BASE, DOSVM_SB_BASE + 0xF}, {DOSVM_OPL_BASE, DOSVM_OPL_BASE + 3},
         {DOSVM_MPU_BASE,DOSVM_MPU_BASE+1}};
@@ -799,6 +811,9 @@ void dosvm_audio_sample(struct dosvm *v, bool running)
 bool dosvm_audio_advance(struct dosvm *v, uint64_t elapsed)
 {
     if (!v->audio.q.page_count) return false;
+    dosvm_audio_suspend(v, v->fullscreen_parked || v->fullscreen_suspended);
+    bool suspended = v->audio.suspended;
+    if (suspended) elapsed = 0;
     v->audio.ms += elapsed;
     v->audio.clock += elapsed * DOSVM_AUDIO_PER_MS;
     v->audio.opl.io_us = 0;
@@ -811,7 +826,7 @@ bool dosvm_audio_advance(struct dosvm *v, uint64_t elapsed)
         v->audio.advance_end = pos + DOSVM_AUDIO_SLICE;
         if (v->audio.advance_end > v->audio.clock) v->audio.advance_end = v->audio.clock;
     }
-    sb_advance(v);
+    if (!suspended) sb_advance(v);
     /* The line can stay asserted across many auto-init block boundaries.
      * Keep its original age and a coherent PIC snapshot, even when the
      * ordinary state queue is full. No formatting or output in the tick. */
@@ -845,7 +860,7 @@ bool dosvm_audio_advance(struct dosvm *v, uint64_t elapsed)
         v->audio.diag.irq_wait.pending = true;
         v->audio.diag.irq_wait_records++;
     }
-    return s->x.active && !s->x.paused && s->pos < v->audio.advance_end;
+    return !suspended && s->x.active && !s->x.paused && s->pos < v->audio.advance_end;
 }
 
 /* ---- F4 consumer interface (ciuki/dosvm_audio.h) ---- */
@@ -853,6 +868,34 @@ static void audio_queue_reset(struct dosvm_audio_queue *q)
 {
     q->pcm_head = q->pcm_count = q->event_head = q->event_count = q->seg_head = q->seg_count = 0;
     q->open = q->gap = false;
+}
+void dosvm_audio_reset(struct dosvm *v)
+{
+    if (!v->audio.q.page_count) return;
+    uint32_t flags = irq_save();
+    unsigned irq = v->audio.sb.irq;
+    /* Withdraw the device's pending edge, never invent an EOI for an ISR
+     * still owned by the guest. Other virtual IRQs keep their state. */
+    if (irq < 16) {
+        v->monitor.pic[irq / 8].irr &= (uint8_t)~(1u << (irq % 8));
+        v->irq.owed &= (uint16_t)~(1u << irq);
+    }
+    audio_device_init(v);
+    v->memory.pool.dma_dirty = true; /* release old DMA pins at the monitor's settle point */
+    audio_queue_reset(&v->audio.q);
+    v->audio.advance_end = v->audio.clock;
+    if (audio_vm_quiesce) audio_vm_quiesce(v->info.key, v->audio.suspended);
+    irq_restore(flags);
+}
+void dosvm_audio_suspend(struct dosvm *v, bool suspended)
+{
+    if (!v->audio.q.page_count || v->audio.suspended == suspended) return;
+    uint32_t flags = irq_save();
+    dosvm_opl_sync(v); /* settle before suspension; rebase before resuming */
+    v->audio.suspended = suspended;
+    audio_queue_reset(&v->audio.q);
+    if (audio_vm_quiesce) audio_vm_quiesce(v->info.key, suspended);
+    irq_restore(flags);
 }
 static struct dosvm *audio_vm(struct dosvm_key key, uint32_t consumer)
 {
