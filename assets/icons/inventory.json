@@ -2722,6 +2722,17 @@
     "status": "retained"
   },
   {
+    "icon": "preferences-desktop-multimedia",
+    "object": "apps/desktop/shell.c:preferences-desktop-multimedia",
+    "previous": "preferences-desktop-multimedia",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
     "icon": "preferences-desktop-peripherals",
     "object": "apps/desktop/shell.c:preferences-desktop-peripherals",
     "previous": "preferences-desktop-peripherals",
