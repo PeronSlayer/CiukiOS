@@ -11,6 +11,7 @@ unsigned rt_handles(void);
 int rt_pop(struct ciuki_message *);
 void rt_push(const struct ciuki_message *);
 int rt_close(int);
+int rt_fcntl(int, int, ...);
 int rt_unmap(void *, size_t);
 void rt_client_tests(void);
 extern unsigned rt_renders, rt_compared_rows;

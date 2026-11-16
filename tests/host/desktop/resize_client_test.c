@@ -232,11 +232,17 @@ void rt_client_tests(void)
     configured(500,350,1,0);configured(650,420,2,0);assert(du_window_turn(&w,2)==1);
     assert(w.configure_serial==2 && rt_surfaces()==2);
     rt_eof=1;assert(!du_window_turn(&w,3));du_window_destroy(&w);assert(!rt_surfaces());
-    /* Allocation/map failure keeps the previous allocation valid until teardown. */
+    /* Transient allocation/map failure keeps the old surface usable, then
+     * retries the retained proposal and releases the old surface on commit. */
     for(int map=0;map<2;map++) {
         open_window(&w,&u); rt_fail_create=!map;rt_fail_map=map;
-        configured(500,350,1,0);assert(du_window_turn(&w,2)==-1);
+        configured(500,350,1,0);assert(du_window_turn(&w,2)==1);
+        assert(!w.closed && !w.error && w.request_serial==1);
         assert(rt_surfaces()==1 && rt_handles()==1 && w.info.width==400);
+        rt_fail_create=rt_fail_map=0;assert(du_window_turn(&w,3)==1);drain();
+        assert(w.swap_sent && w.info.width==500 && rt_surfaces()==2);
+        configured(500,350,1,1);assert(du_window_turn(&w,4)==1);drain();
+        assert(!w.closed && !w.error && rt_surfaces()==1);
         du_window_destroy(&w);assert(!rt_surfaces());
     }
     /* A normal close must render promised data before CLOSE drops the
