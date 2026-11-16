@@ -403,6 +403,7 @@ int main(int argc,char **argv) {
     assert(alpha==0 && stencil==8);
     printf("Mesa vendor=%s renderer=%s\n",w32_glGetString(GL_VENDOR),w32_glGetString(GL_RENDERER));
     w32_glViewport(0,0,640,480);
+    if (getenv("Q3MESA_BENCH")) { q3_bench(); return 0; } /* fx-q3mesa host microbenchmark */
     w32_glEnable(GL_DEPTH_TEST);w32_glDepthFunc(GL_LEQUAL);w32_glEnable(GL_BLEND);
     w32_glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     GLuint textures[2];w32_glGenTextures(2,textures);

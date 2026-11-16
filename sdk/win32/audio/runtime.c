@@ -221,6 +221,18 @@ void W32API CiukiAudioUnlock(void) {
     SetEvent(changed);
   LeaveCriticalSection(&guard);
 }
+/* fx-q3mesa: DirectSound GetCurrentPosition, Lock and Unlock run once or
+ * more per game frame (Quake III win_snd.c SNDDMA_GetDMAPos,
+ * SNDDMA_BeginPainting, SNDDMA_Submit). Signalling there made the
+ * priority-15 worker preempt the game for a whole mixer pass per call.
+ * None of them changes what the worker waits for: a playing source is never
+ * idle (wa_idle), cursor reads only observe the device, and the mixer reads
+ * the application's bytes at its own cadence, as DirectSound mixes a
+ * streaming secondary buffer ahead of its play cursor. Play, Stop, format,
+ * notification and waveOut changes keep CiukiAudioUnlock. */
+void W32API CiukiAudioUnlockQuiet(void) {
+  LeaveCriticalSection(&guard);
+}
 static uint32_t lines_previous;
 static int lines_have;
 static void lines_poll(void) {

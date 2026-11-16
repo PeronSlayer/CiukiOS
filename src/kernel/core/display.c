@@ -562,6 +562,9 @@ static void watchdog_main(void *arg)
         irq_restore(flags);
     }
 }
+/* fx-q3mesa: the task that executes Win32 3D/DRM jobs (render3d_transport.c
+ * names it as the owner of its completion queue). */
+struct task *display_worker_task(void) { return watchdog; }
 /* f3-21: the worker also services queued DOS full-screen requests
  * (dosvm_fullscreen_poll); the input filter cannot create it from IRQ
  * context, so window VM creation starts it in thread context. Idempotent. */

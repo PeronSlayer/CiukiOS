@@ -154,6 +154,10 @@ void wa_output_notify(struct wa_engine *,uint32_t,uintptr_t);
 struct wa_engine *W32API CiukiAudioAcquire(uint32_t, uint32_t *);
 void W32API CiukiAudioLock(void);
 void W32API CiukiAudioUnlock(void);
+/* fx-q3mesa: leave the audio guard without the worker change signal, for
+ * calls that change nothing the worker schedules from (cursor reads and the
+ * application's Lock/Unlock of its own buffer bytes). */
+void W32API CiukiAudioUnlockQuiet(void);
 void W32API CiukiAudioFocus(uint32_t);
 void W32API CiukiAudioNotify(uint32_t kind, uintptr_t hwnd);
 void *wa_alloc(uint32_t);

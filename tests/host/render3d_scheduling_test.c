@@ -70,6 +70,8 @@ void scheduling_sleep(uint32_t ms)
     if (runnable || deadline_passed(wake_at)) run_worker();
 }
 static void worker_entry(void) { watchdog_main(0); }
+static unsigned owner_sets;
+void kwait_set_owner(struct kwait *q,struct task *owner) { q->owner=owner; owner_sets++; }
 void *desktop_buffer_alloc(uint32_t n,enum mm_owner owner)
 { (void)owner; return calloc(1,(n+PAGE_SIZE-1)&~(PAGE_SIZE-1)); }
 void desktop_buffer_free(void *p,uint32_t n,enum mm_owner owner)
@@ -112,6 +114,8 @@ int main(void)
     uint64_t before=g_ticks;
     assert(!gdi->query(1,&f,&caps));
     assert(g_ticks-before<=1 && native_inits==1 && notifications);
+    /* fx-q3mesa: the waiting caller donates to the production worker task. */
+    assert(job_completions.owner==display_worker_task() && job_completions.owner && owner_sets==1);
     unsigned sleeps=caller_sleeps, switches=switches_to_worker;
     double start=seconds(); before=g_ticks;
     for (unsigned i=0;i<100000;i++) {

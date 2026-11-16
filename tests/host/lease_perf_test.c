@@ -37,12 +37,13 @@ int main(void)
     assert(p.intervals==1 && p.max_us==2000000 && p.sum_us==2000000);
 
     struct process game={.pid=53},desktop={.pid=9},other={.pid=7};
-    struct task a={.process=&game},b={.process=&desktop},c={.name="display-watchdo"},d={.process=&other};
+    struct task a={.id=159,.name="quake3.exe",.process=&game},b={.id=48,.name="desktop",.process=&desktop},
+        c={.id=76,.name="display-watchdo"},d={.process=&other},a2={.id=160,.name="quake3,ex:",.process=&game};
     g_ticks=100; lease_perf_begin(53,9,77,42);
     lease_perf_charge(&a,400000);lease_perf_charge(&a,200000); /* all game threads */
     lease_perf_charge(&b,70000);lease_perf_charge(&c,110000);lease_perf_charge(&d,900000);
-    lease_perf_syscall(53,120);lease_perf_syscall(53,50);lease_perf_syscall(7,900);
-    lease_perf_sample(&a,true);lease_perf_sample(&a,false);lease_perf_sample(&d,false);
+    lease_perf_syscall(53,120,W32_RENDER3D,0);lease_perf_syscall(53,50,W32_COUNTER,0);lease_perf_syscall(7,900,W32_COUNTER,0);
+    lease_perf_sample(&a,true,0x00401234u);lease_perf_sample(&a,false,0xC0123456u);lease_perf_sample(&d,false,0x00401000u);
     lease_perf_fault(53);lease_perf_fault(7);
     lease_perf_file(53,W32_F_READ,0,0);lease_perf_file(53,W32_F_WRITE,3,9000);
     lease_perf_file(53,W32_F_SEEK,0,0);lease_perf_file(53,W32_F_FLUSH,1,3000);
@@ -51,21 +52,43 @@ int main(void)
     assert(lease_cpu.game==600000 && lease_cpu.desktop_cpu==70000 && lease_cpu.display==110000);
     assert(lease_cpu.calls==2 && lease_cpu.wall_ms==170 && lease_cpu.faults==1);
     assert(lease_cpu.barriers==4 && lease_cpu.barrier_us==12000);
+    /* fx-q3mesa profile: the hottest pages, game/desktop/display tasks and
+     * Win32 operations of the window; other processes are not sampled. */
+    for (unsigned i=0;i<5;i++) lease_perf_sample(&a,true,0x76012000u+i);
+    for (unsigned i=0;i<3;i++) lease_perf_sample(&a2,false,0xC0400000u);
+    lease_perf_sample(&b,true,0x10000000u);lease_perf_sample(&b,false,0xC0000000u);
+    lease_perf_sample(&c,false,0xC0500000u);lease_perf_sample(&d,true,0x76012000u);
+    for (unsigned i=0;i<3;i++) lease_perf_syscall(53,0,W32_COUNTER,0);
+    lease_perf_syscall(53,1,W32_OBJECT,7);
     lease_perf_poll();assert(!records);
-    g_ticks=1100;lease_perf_poll();assert(records==3);
+    g_ticks=1100;lease_perf_poll();assert(records==6);
     assert(strstr(lines[0],"game_us=600000 desktop_us=70000 display_us=110000"));
-    assert(strstr(lines[1],"syscalls=2 wall_ms=170 user_ms=1 kernel_ms=1 faults=1 barriers=4"));
+    assert(strstr(lines[1],"syscalls=6 wall_ms=171 user_ms=6 kernel_ms=4 faults=1 barriers=4"));
     assert(strstr(lines[1],"reads=1 writes=1 seeks=1 flushes=1"));
     assert(strstr(lines[2],"last_leaf=q3config.cfg_unsafe"));
-    assert(!lease_cpu.game && !lease_cpu.calls && !lease_cpu.leaf[0]);
-    g_ticks=2100;lease_perf_poll();assert(records==5); /* idle game still reported */
+    assert(strstr(lines[3],"[3d] prof pid=53 samples=10 user=6 kernel=4 replaced=0 top=76012000:5,c0400000:3,"));
+    assert(strstr(lines[3],"00401000:1") && strstr(lines[3],"c0123000:1"));
+    assert(strstr(lines[4],"[3d] tasks pid=53 other=0 top=g:quake3.e#159:6/1,g:quake3_e#160:0/3,"));
+    assert(strstr(lines[4],"d:desktop#48:1/1") && strstr(lines[4],"k:display-#76:0/1"));
+    /* Ties keep slot order: Render3D was seen before SetEvent-class 256.7. */
+    assert(!strcmp(lines[5],"[3d] ops pid=53 other=0 top=2.0:4/50,514.0:1/120,256.7:1/1"));
+    assert(!lease_cpu.game && !lease_cpu.calls && !lease_cpu.leaf[0] && !lease_prof.samples && !lease_prof.ops[0].count);
+    /* Bounded tables: 70 distinct pages and 20 operations in one window. */
+    for (unsigned i=0;i<70;i++) lease_perf_sample(&a,true,i<<12);
+    for (unsigned i=0;i<20;i++) lease_perf_syscall(53,0,W32_FILE,i);
+    for (unsigned i=0;i<30;i++) lease_perf_syscall(53,0,0x80000000u,27); /* native call 27 */
+    g_ticks=2100;lease_perf_poll();assert(records==11); /* idle game still reported */
+    assert(strstr(lines[8],"samples=70 user=70 kernel=0 replaced=6 top="));
+    assert(strstr(lines[10],"[3d] ops pid=53 other=5 top=65535.27:31/0,"));
+    for (unsigned i=0;i<11;i++) assert(strlen(lines[i])<240);
     lease_perf_end(76);assert(lease_cpu.active);
     lease_perf_fault(53);lease_perf_end(77);assert(!lease_cpu.active);
-    lease_perf_fault(53);lease_perf_charge(&a,999);
-    g_ticks=2110;lease_perf_poll();assert(records==7 && strstr(lines[5],"ended=1"));
-    lease_perf_poll();assert(records==7);
+    lease_perf_fault(53);lease_perf_charge(&a,999);lease_perf_sample(&a,true,0x400000u);
+    g_ticks=2110;lease_perf_poll();assert(records==16 && strstr(lines[11],"ended=1"));
+    assert(strstr(lines[13],"samples=0 user=0 kernel=0 replaced=0 top=-"));
+    lease_perf_poll();assert(records==16);
     lease_perf_begin(54,9,78,43);assert(!lease_cpu.calls && !lease_cpu.faults);
     lease_perf_path(54,W32_F_OPEN,0,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
     assert(strlen(lease_cpu.leaf)==47);
-    puts("Exclusive 3D: frame windows, zero-frame/stall intervals, CPU groups, syscall/PF/barrier attribution, revocation and bounded records PASS");
+    puts("Exclusive 3D: frame windows, zero-frame/stall intervals, CPU groups, syscall/PF/barrier attribution, revocation, page/task/operation profile and bounded records PASS");
 }

@@ -35,6 +35,7 @@ void display_watchdog_poll(void);
 int display_worker_start(void);
 /* Publish queued work before notifying; the predicate closes the sleep race. */
 void display_worker_wake(void);
+struct task *display_worker_task(void);
 /* Entry refused safely: desktop is still/restored writable. No guest lease.
  * -EBUSY asks the parked caller to retry; other negative entry results mean
  * recovery failed. Zero grants full screen. */

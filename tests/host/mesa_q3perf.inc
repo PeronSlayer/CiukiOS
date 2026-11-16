@@ -94,3 +94,56 @@ static void q3_perf(void)
     w32_glDisableClientState(GL_COLOR_ARRAY);w32_glDisableClientState(GL_TEXTURE_COORD_ARRAY);
     w32_glMatrixMode(GL_PROJECTION);w32_glLoadIdentity();w32_glMatrixMode(GL_MODELVIEW);w32_glLoadIdentity();
 }
+/* fx-q3mesa microbenchmark (tests/host/q3mesa_bench.py, never a test gate):
+ * the real Mesa 7.11.2 savage swtcl/DRI/WGL path built with i686 code
+ * generation and no sanitizer. Two sweeps with the same 4000 triangles a
+ * frame, one quad per glDrawElements and sixteen, separate the per-draw and
+ * per-triangle CPU (least squares over the two). Two-texture Q3 state
+ * (lightmap on unit 1, colour array, CVA). Host nanoseconds exclude the mock
+ * verifier/decoder (control_cpu_ns); they measure this host, not a PIII. */
+static void q3_bench(void)
+{
+    GLuint wall=q3_image(64,64,GL_RGB,0,0xff8090a0u),light=q3_image(32,32,GL_RGB,0,0xff404040u);
+    static const float projection[16]={1,0,0,0,0,1.3333f,0,0,0,0,-1.002f,-1,0,0,-8.008f,0};
+    w32_glMatrixMode(GL_PROJECTION);w32_glLoadMatrixf(projection);
+    w32_glMatrixMode(GL_MODELVIEW);w32_glLoadIdentity();
+    w32_glDisable(GL_SCISSOR_TEST);w32_glDisable(GL_CULL_FACE);w32_glDisable(GL_BLEND);
+    w32_glEnable(GL_DEPTH_TEST);w32_glDepthMask(GL_TRUE);
+    w32_glVertexPointer(3,GL_FLOAT,16,q3_xyz);w32_glEnableClientState(GL_VERTEX_ARRAY);
+    w32_glColorPointer(4,GL_UNSIGNED_BYTE,0,q3_colors);w32_glEnableClientState(GL_COLOR_ARRAY);
+    q3_select(0);w32_glEnable(GL_TEXTURE_2D);w32_glBindTexture(GL_TEXTURE_2D,wall);
+    w32_glTexEnvf(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+    w32_glTexCoordPointer(2,GL_FLOAT,0,q3_st0);w32_glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    q3_select(1);w32_glEnable(GL_TEXTURE_2D);w32_glBindTexture(GL_TEXTURE_2D,light);
+    w32_glTexEnvf(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+    w32_glTexCoordPointer(2,GL_FLOAT,0,q3_st1);w32_glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    q3_select(0);
+    unsigned saved_cva=q3.cva;q3.cva=1;
+    static const unsigned quads[2]={1,16};
+    double ns_per_frame[2]={0,0};unsigned draws[2]={0,0},words[2]={0,0};
+    for (unsigned sweep=0;sweep<2;sweep++) {
+        unsigned calls=2000/quads[sweep];
+        uint64_t total=0;unsigned measured=0,w0=0;
+        const char *env=getenv("Q3MESA_BENCH_FRAMES");
+        unsigned frames=env && atoi(env)>1 ? (unsigned)atoi(env) : 21;
+        for (unsigned frame=0;frame<frames;frame++) {
+            mesa_clock_ms=100+frame*400;
+            if (frame==1) w0=model.gpu.words;
+            uint64_t start=cpu_ns(),control=control_cpu_ns;
+            w32_glClear(GL_DEPTH_BUFFER_BIT);
+            for (unsigned i=0;i<calls;i++) (void)q3_surface(-40-(float)(i&7),16,quads[sweep]);
+            assert(w32_gl_swap(model.dc));
+            uint64_t elapsed=cpu_ns()-start-(control_cpu_ns-control);
+            if (frame) { total+=elapsed;measured++; }
+        }
+        ns_per_frame[sweep]=(double)total/measured;draws[sweep]=calls;
+        words[sweep]=(model.gpu.words-w0)/measured;
+    }
+    q3.cva=saved_cva;
+    /* t = draws*d + 4000*v: two equations, two unknowns. */
+    double per_draw=(ns_per_frame[0]-ns_per_frame[1])/(draws[0]-draws[1]);
+    double per_triangle=(ns_per_frame[0]-per_draw*draws[0])/4000.;
+    printf("Q3MESA_BENCH triangles=4000 draws=%u:%u host_ns_per_frame=%.0f:%.0f words_per_frame=%u:%u host_ns_per_draw=%.1f host_ns_per_triangle=%.1f\n",
+        draws[0],draws[1],ns_per_frame[0],ns_per_frame[1],words[0],words[1],per_draw,per_triangle);
+    w32_glDeleteTextures(1,&wall);w32_glDeleteTextures(1,&light);
+}

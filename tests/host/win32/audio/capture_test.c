@@ -17,6 +17,7 @@ void W32API CiukiAudioNotify(uint32_t kind, uintptr_t hwnd) {
 }
 void W32API CiukiAudioLock(void) {}
 void W32API CiukiAudioUnlock(void) {}
+void W32API CiukiAudioUnlockQuiet(void) {}
 struct wa_engine *W32API CiukiAudioAcquire(uint32_t rate, uint32_t *error) {
   (void)rate;
   acquisitions++;

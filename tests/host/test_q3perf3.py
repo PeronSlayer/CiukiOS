@@ -90,7 +90,8 @@ class Q3Perf3Tests(unittest.TestCase):
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-fsanitize=' + san, '-fno-sanitize-recover=undefined',
                         '-I', str(ROOT / 'src/kernel/include'),
-                        str(ROOT / 'tests/host/lease_perf_test.c'), '-o', str(binary)], check=True)
+                        str(ROOT / 'tests/host/lease_perf_test.c'),
+                        str(ROOT / 'src/kernel/lib/fmt.c'), '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
 
     def test_target_objects(self):

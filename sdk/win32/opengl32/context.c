@@ -13,23 +13,36 @@ static unsigned tid(void) {
   const struct w32_services *s = w32_get_services();
   return s->thread_id(s->opaque);
 }
+/* fx-q3mesa: the lock word is 0 free, 1 held, 2 held with possible waiters
+ * (Drepper, "Futexes Are Tricky", 2011, mutex3). An uncontended unlock no
+ * longer issues the W32_WORD wake: Quake III makes thousands of GL calls a
+ * frame and each one ended in an int 0x80 wake with nobody waiting. A
+ * waiter publishes 2 before it sleeps on that value, so the unlock that
+ * replaces 2 by 0 is the one that must wake. */
 void gl_lock(void) {
   unsigned t = tid();
   if (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) == t) {
     depth++;
     return;
   }
-  while (__atomic_exchange_n(&mutex, 1, __ATOMIC_ACQUIRE)) {
-    /* An application's DLL detach may call GL after ExitProcess terminated
-     * the holder. Admit the exit thread and remember the abandoned update
-     * even after that call releases the orphaned lock. */
-    if (w32_exit_takeover()) {
-      if (!++abandonment_generation)
-        abandonment_generation = 1;
-      break;
+  uint32_t c = 0;
+  if (!__atomic_compare_exchange_n(&mutex, &c, 1, 0, __ATOMIC_ACQUIRE,
+                                   __ATOMIC_RELAXED)) {
+    if (c != 2)
+      c = __atomic_exchange_n(&mutex, 2, __ATOMIC_ACQUIRE);
+    while (c) {
+      /* An application's DLL detach may call GL after ExitProcess
+       * terminated the holder. Admit the exit thread and remember the
+       * abandoned update even after that call releases the orphaned lock. */
+      if (w32_exit_takeover()) {
+        if (!++abandonment_generation)
+          abandonment_generation = 1;
+        break;
+      }
+      const struct w32_services *s = w32_get_services();
+      s->wait_word(s->opaque, &mutex, 2);
+      c = __atomic_exchange_n(&mutex, 2, __ATOMIC_ACQUIRE);
     }
-    const struct w32_services *s = w32_get_services();
-    s->wait_word(s->opaque, &mutex, 1);
   }
   depth = 1;
   __atomic_store_n(&owner, t, __ATOMIC_RELEASE);
@@ -39,9 +52,10 @@ void gl_unlock(int *unused) {
   if (--depth)
     return;
   __atomic_store_n(&owner, 0, __ATOMIC_RELEASE);
-  __atomic_store_n(&mutex, 0, __ATOMIC_RELEASE);
-  const struct w32_services *s = w32_get_services();
-  s->wake_word(s->opaque, &mutex);
+  if (__atomic_exchange_n(&mutex, 0, __ATOMIC_RELEASE) == 2) {
+    const struct w32_services *s = w32_get_services();
+    s->wake_word(s->opaque, &mutex);
+  }
 }
 void *gl_alloc(unsigned n) {
   if (!n || n > 64 * 1024 * 1024)

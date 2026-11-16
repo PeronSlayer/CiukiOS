@@ -32,7 +32,7 @@ def build(out,base,flags):
     definition.write_text('LIBRARY kernel32.dll\nEXPORTS\n'+''.join(f' {n}@{a}\n' for n,a in imports.items()))
     subprocess.run(['llvm-dlltool','-m','i386','-k','-d',str(definition),'-l',str(out/'audio-kernel32.lib')],check=True)
     definition=out/'audio-winmm-imports.def'
-    definition.write_text('LIBRARY winmm.dll\nEXPORTS\n CiukiAudioAcquire@8\n CiukiAudioLock@0\n CiukiAudioUnlock@0\n CiukiAudioNotify@8\n CiukiCaptureObject@12\n CiukiCaptureCount@0\n CiukiCaptureCreate@16\n CiukiCaptureEnumerate@12\n wa_alloc\n wa_free\n wa_private_bytes\n')
+    definition.write_text('LIBRARY winmm.dll\nEXPORTS\n CiukiAudioAcquire@8\n CiukiAudioLock@0\n CiukiAudioUnlock@0\n CiukiAudioUnlockQuiet@0\n CiukiAudioNotify@8\n CiukiCaptureObject@12\n CiukiCaptureCount@0\n CiukiCaptureCreate@16\n CiukiCaptureEnumerate@12\n wa_alloc\n wa_free\n wa_private_bytes\n')
     subprocess.run(['llvm-dlltool','-m','i386','-k','-d',str(definition),'-l',str(out/'audio-winmm.lib')],check=True)
     result=[]
     # f5-12B: MCI core, string parser and the waveaudio/sequencer devices

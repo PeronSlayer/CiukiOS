@@ -79,7 +79,47 @@ static int counter(struct ciuki_w32_counter *a) {
   a->header = K32_HEADER(W32_COUNTER, *a);
   return k32_status(w32_ciuki_call(a, sizeof(*a)));
 }
+/* fx-q3mesa: GetTickCount (and winmm timeGetTime) read the clock tick that
+ * IRQ0 publishes in the read-only page every Win32 process maps at
+ * CIUKI_W32_SHARED (kernel counter.c), as Windows NT reads
+ * KUSER_SHARED_DATA and Wine user_shared_data, with no ring transition. The
+ * W32_COUNTER call latched the PIT with seven port accesses per call; Quake
+ * III (Sys_Milliseconds) and the WinMM mixer pass issue it many times per
+ * frame. The value is the counter's at the last tick boundary:
+ * ticks * W32_PIT_DIVISOR * 1000 / W32_PIT_HZ, never above the W32_COUNTER
+ * value (QueryPerformanceCounter) and less than one tick behind it. The page
+ * is written with IRQs off on this uniprocessor kernel; a reader interrupted
+ * between its loads sees a new sequence and retries. Sequence 0 (no tick
+ * published yet) and the host models without the page keep the call. */
+#ifdef W32_HOST_MODEL
+const volatile struct ciuki_w32_shared *k32_shared_page __attribute__((weak));
+#define K32_SHARED k32_shared_page
+#else
+#define K32_SHARED                                                             \
+  ((const volatile struct ciuki_w32_shared *)(uintptr_t)CIUKI_W32_SHARED)
+#endif
+static int shared_ticks(uint64_t *ticks) {
+  const volatile struct ciuki_w32_shared *s = K32_SHARED;
+  if (!s)
+    return 0;
+  for (unsigned tries = 0; tries < 16; tries++) {
+    uint32_t sequence = s->sequence;
+    __asm__ volatile("" ::: "memory");
+    uint32_t low = s->interrupt_lo, high = s->interrupt_hi;
+    __asm__ volatile("" ::: "memory");
+    if (!sequence)
+      return 0;
+    if (!(sequence & 1) && s->sequence == sequence) {
+      *ticks = (((uint64_t)high << 32) | low) / 10000u;
+      return 1;
+    }
+  }
+  return 0;
+}
 DWORD W32API GetTickCount(void) {
+  uint64_t ticks;
+  if (shared_ticks(&ticks))
+    return (DWORD)(ticks * W32_PIT_DIVISOR * 1000u / W32_PIT_HZ);
   struct ciuki_w32_counter a;
   if (!counter(&a))
     return 0;

@@ -14,10 +14,67 @@ struct lease_cpu_window {
     char leaf[48];
 };
 static struct lease_cpu_window lease_cpu;
-static void lease_perf_sample(const struct task *t,bool user)
+/* fx-q3mesa: where the lease's CPU goes, read once a second on the T23.
+ * IRQ0 samples the interrupted EIP of the game's threads into 4 KiB pages
+ * (space-saving top table: a newcomer replaces the least-sampled page and
+ * inherits its count, as cost_sample does), the ticks of each game, desktop
+ * and display-worker task, and each Win32 operation the game issues.
+ * Fixed tables, bounded scans, no allocation, no I/O in the IRQ. */
+#define LEASE_PROF_SLOTS 64u
+#define LEASE_PROF_PRINT 10u
+#define LEASE_TASK_SLOTS 8u
+#define LEASE_TASK_PRINT 6u
+#define LEASE_OP_SLOTS 16u
+#define LEASE_OP_PRINT 10u
+struct lease_prof_window {
+    struct { uint32_t page,count; } pages[LEASE_PROF_SLOTS];
+    struct { uint32_t id,user,kernel; char name[9]; char group; } tasks[LEASE_TASK_SLOTS];
+    struct { uint32_t key,count,ms; } ops[LEASE_OP_SLOTS];
+    uint32_t samples,user,kernel,replaced,tasks_other,ops_other;
+};
+static struct lease_prof_window lease_prof;
+static void lease_prof_page(uint32_t eip)
 {
-    if (!lease_cpu.active || !t || !t->process || t->process->pid!=lease_cpu.pid) return;
-    if (user) lease_cpu.user_ms++; else lease_cpu.kernel_ms++;
+    uint32_t page=eip&~0xFFFu;
+    unsigned low=0;
+    for (unsigned i=0;i<LEASE_PROF_SLOTS;i++) {
+        if (lease_prof.pages[i].count && lease_prof.pages[i].page==page) { lease_prof.pages[i].count++; return; }
+        if (lease_prof.pages[i].count<lease_prof.pages[low].count) low=i;
+    }
+    if (lease_prof.pages[low].count) lease_prof.replaced++;
+    lease_prof.pages[low].page=page;
+    lease_prof.pages[low].count++;
+}
+static void lease_prof_task(const struct task *t,char group,bool user)
+{
+    unsigned slot=LEASE_TASK_SLOTS;
+    for (unsigned i=0;i<LEASE_TASK_SLOTS;i++)
+        if (lease_prof.tasks[i].group && lease_prof.tasks[i].id==t->id) { slot=i; break; }
+    for (unsigned i=0;slot==LEASE_TASK_SLOTS && i<LEASE_TASK_SLOTS;i++)
+        if (!lease_prof.tasks[i].group) {
+            slot=i; lease_prof.tasks[i].id=t->id; lease_prof.tasks[i].group=group;
+            unsigned n=0;
+            for (;n<8 && t->name[n];n++) {
+                char c=t->name[n];
+                lease_prof.tasks[i].name[n]=c>32 && c<127 && c!=',' && c!=':' ? c : '_';
+            }
+            lease_prof.tasks[i].name[n]=0;
+        }
+    if (slot==LEASE_TASK_SLOTS) { lease_prof.tasks_other++; return; }
+    if (user) lease_prof.tasks[slot].user++; else lease_prof.tasks[slot].kernel++;
+}
+static void lease_perf_sample(const struct task *t,bool user,uint32_t eip)
+{
+    if (!lease_cpu.active || !t) return;
+    uint32_t pid=t->process ? t->process->pid : 0;
+    if (pid==lease_cpu.pid) {
+        if (user) lease_cpu.user_ms++; else lease_cpu.kernel_ms++;
+        lease_prof.samples++;
+        if (user) lease_prof.user++; else lease_prof.kernel++;
+        lease_prof_page(eip);
+        lease_prof_task(t,'g',user);
+    } else if (pid && pid==lease_cpu.desktop) lease_prof_task(t,'d',user);
+    else if (!t->process && !strncmp(t->name,"display-",8)) lease_prof_task(t,'k',user);
 }
 static void lease_perf_charge(const struct task *t,uint64_t cycles)
 {
@@ -33,6 +90,7 @@ void lease_perf_begin(uint32_t pid,uint32_t desktop,uint32_t token,uint32_t gene
     cpu_account();
     lease_cpu=(struct lease_cpu_window){.pid=pid,.desktop=desktop,.token=token,
         .generation=generation,.active=true,.start=g_ticks};
+    lease_prof=(struct lease_prof_window){0};
     irq_restore(f);
 }
 void lease_perf_end(uint32_t token)
@@ -43,10 +101,27 @@ void lease_perf_end(uint32_t token)
     }
     irq_restore(f);
 }
-void lease_perf_syscall(uint32_t pid,uint64_t elapsed)
+void lease_perf_syscall(uint32_t pid,uint64_t elapsed,uint32_t operation,uint32_t action)
 {
     uint32_t f=irq_save();
-    if (lease_cpu.active && lease_cpu.pid==pid) { lease_cpu.calls++; lease_cpu.wall_ms+=elapsed; }
+    if (lease_cpu.active && lease_cpu.pid==pid) {
+        lease_cpu.calls++; lease_cpu.wall_ms+=elapsed;
+        /* Native calls (W32_NATIVE_DIAGNOSTIC, action = call number) print as 65535.nr. */
+        uint32_t key=(operation>0xFFFFu ? 0xFFFFu : operation)<<16|(action&0xFFFFu),ms=elapsed>UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed;
+        /* Space-saving like the pages: a newcomer takes the least-counted
+         * slot and inherits its count; `other` counts the replacements. */
+        unsigned slot=LEASE_OP_SLOTS,low=0;
+        for (unsigned i=0;i<LEASE_OP_SLOTS && slot==LEASE_OP_SLOTS;i++) {
+            if (lease_prof.ops[i].count && lease_prof.ops[i].key==key) slot=i;
+            else if (lease_prof.ops[i].count<lease_prof.ops[low].count) low=i;
+        }
+        if (slot==LEASE_OP_SLOTS) {
+            slot=low;
+            if (lease_prof.ops[slot].count) lease_prof.ops_other++;
+            lease_prof.ops[slot].key=key;
+        }
+        lease_prof.ops[slot].count++; lease_prof.ops[slot].ms+=ms;
+    }
     irq_restore(f);
 }
 void lease_perf_fault(uint32_t pid)
@@ -81,6 +156,49 @@ void lease_perf_path(uint32_t pid,uint32_t action,uint32_t flags,const char *lea
     }
     irq_restore(f);
 }
+/* Selection of the largest entries by repeated maximum: at most 10 x 64
+ * comparisons once a second on the cpustat thread, outside the IRQ. */
+static void lease_prof_report(uint32_t pid,struct lease_prof_window *p)
+{
+    char text[200]; unsigned n=0;
+    text[0]=0;
+    for (unsigned k=0;k<LEASE_PROF_PRINT;k++) {
+        unsigned best=LEASE_PROF_SLOTS;
+        for (unsigned i=0;i<LEASE_PROF_SLOTS;i++)
+            if (p->pages[i].count && (best==LEASE_PROF_SLOTS || p->pages[i].count>p->pages[best].count)) best=i;
+        if (best==LEASE_PROF_SLOTS) break;
+        int r=ksnprintf(text+n,sizeof(text)-n,"%s%08x:%u",k ? "," : "",p->pages[best].page,p->pages[best].count);
+        if (r<0 || (unsigned)r>=sizeof(text)-n) break;
+        n+=(unsigned)r; p->pages[best].count=0;
+    }
+    klog_periodic("[3d] prof pid=%u samples=%u user=%u kernel=%u replaced=%u top=%s",
+        pid,p->samples,p->user,p->kernel,p->replaced,n ? text : "-");
+    n=0; text[0]=0;
+    for (unsigned k=0;k<LEASE_TASK_PRINT;k++) {
+        unsigned best=LEASE_TASK_SLOTS;
+        for (unsigned i=0;i<LEASE_TASK_SLOTS;i++)
+            if (p->tasks[i].group && p->tasks[i].user+p->tasks[i].kernel &&
+                (best==LEASE_TASK_SLOTS || p->tasks[i].user+p->tasks[i].kernel>p->tasks[best].user+p->tasks[best].kernel)) best=i;
+        if (best==LEASE_TASK_SLOTS) break;
+        int r=ksnprintf(text+n,sizeof(text)-n,"%s%c:%s#%u:%u/%u",k ? "," : "",p->tasks[best].group,
+            p->tasks[best].name,p->tasks[best].id,p->tasks[best].user,p->tasks[best].kernel);
+        if (r<0 || (unsigned)r>=sizeof(text)-n) break;
+        n+=(unsigned)r; p->tasks[best].user=p->tasks[best].kernel=0;
+    }
+    klog_periodic("[3d] tasks pid=%u other=%u top=%s",pid,p->tasks_other,n ? text : "-");
+    n=0; text[0]=0;
+    for (unsigned k=0;k<LEASE_OP_PRINT;k++) {
+        unsigned best=LEASE_OP_SLOTS;
+        for (unsigned i=0;i<LEASE_OP_SLOTS;i++)
+            if (p->ops[i].count && (best==LEASE_OP_SLOTS || p->ops[i].count>p->ops[best].count)) best=i;
+        if (best==LEASE_OP_SLOTS) break;
+        int r=ksnprintf(text+n,sizeof(text)-n,"%s%u.%u:%u/%u",k ? "," : "",p->ops[best].key>>16,
+            p->ops[best].key&0xFFFFu,p->ops[best].count,p->ops[best].ms);
+        if (r<0 || (unsigned)r>=sizeof(text)-n) break;
+        n+=(unsigned)r; p->ops[best].count=0;
+    }
+    klog_periodic("[3d] ops pid=%u other=%u top=%s",pid,p->ops_other,n ? text : "-");
+}
 static void lease_perf_poll(void)
 {
     uint32_t f=irq_save();
@@ -91,6 +209,9 @@ static void lease_perf_poll(void)
     struct lease_cpu_window w=lease_cpu;
     lease_cpu=(struct lease_cpu_window){.pid=w.pid,.desktop=w.desktop,.token=w.token,
         .generation=w.generation,.active=w.active,.start=end};
+    static struct lease_prof_window prof;
+    prof=lease_prof;
+    lease_prof=(struct lease_prof_window){0};
     irq_restore(f);
     klog_periodic("[3d] cpu pid=%u token=%u generation=%u start_ms=%llu end_ms=%llu game_us=%llu desktop_us=%llu display_us=%llu ended=%u",
         w.pid,w.token,w.generation,w.start,end,w.game*1000/per_ms(),
@@ -98,4 +219,5 @@ static void lease_perf_poll(void)
     klog_periodic("[3d] calls pid=%u syscalls=%llu wall_ms=%llu user_ms=%u kernel_ms=%u faults=%llu barriers=%llu barrier_us=%llu reads=%u writes=%u seeks=%u flushes=%u",
         w.pid,w.calls,w.wall_ms,w.user_ms,w.kernel_ms,w.faults,w.barriers,w.barrier_us,w.reads,w.writes,w.seeks,w.flushes);
     if (w.leaf[0]) klog_periodic("[3d] io pid=%u action=%u flags=%08x last_leaf=%s",w.pid,w.action,w.flags,w.leaf);
+    lease_prof_report(w.pid,&prof);
 }
