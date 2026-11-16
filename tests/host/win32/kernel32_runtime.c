@@ -89,11 +89,15 @@ int w32_kernel32_runtime(void) {
   host.peb.FastPebLock = &cs;
   SetLastError(0xabc);
   CHECK(GetLastError() == 0xabc);
-  CHECK(GetVersion() == 0x88ae0a04u);
+  /* fx-installers: Windows 98 SE packs 0xC0000A04 and 0x040A08AE. */
+  CHECK(GetVersion() == 0xc0000a04u);
   OSVERSIONINFOA version = {.size = sizeof(version)};
   CHECK(GetVersionExA(&version));
-  CHECK(version.major == 4 && version.minor == 10 && version.build == 2222 &&
+  CHECK(version.major == 4 && version.minor == 10 && version.build == 0x040a08ae &&
         version.platform == 1 && !w32_strcmp(version.csd, " A "));
+  OSVERSIONINFOEXA version_ex = {.base = {.size = sizeof(version_ex), .major = 0x5a5a}};
+  CHECK(!GetVersionExA(&version_ex.base) && GetLastError() == 87 &&
+        version_ex.base.major == 0x5a5a);
   version.size = 1;
   version.major = 0x12345678;
   CHECK(!GetVersionExA(&version) && version.major == 0x12345678 &&

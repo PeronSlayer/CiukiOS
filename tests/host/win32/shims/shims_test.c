@@ -13,7 +13,7 @@ void W32API SetLastError(DWORD n){w32_model_teb->LastErrorValue=n;}
 int k32_status(int32_t status){return !status;}
 int32_t w32_ciuki_call(void *record,uint32_t bytes){
     (void)bytes;struct ciuki_w32_header *h=record;
-    if(h->operation==W32_IDENTITY){struct ciuki_w32_identity *a=record;a->major=4;a->minor=10;a->build=2222;a->platform=1;a->get_version=0x88ae0a04;return 0;}
+    if(h->operation==W32_IDENTITY){struct ciuki_w32_identity *a=record;a->major=4;a->minor=10;a->build=2222;a->platform=1;a->get_version=0xc0000a04;return 0;}
     if(h->operation==W32_SYSTEM){struct ciuki_w32_system_args *a=record;a->low=131072;a->high=65536;a->extra=100;return 0;}
     return -1;
 }
