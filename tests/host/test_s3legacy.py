@@ -14,9 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = ['drivers/video/s3legacy/engine.c', 'drivers/video/s3legacy/driver.c',
-           'drivers/video/s3legacy/platform.c', 'drivers/video/s3trio64/engine.c',
-           'drivers/video/s3virge/engine.c', 'drivers/video/s3virge/virge3d.c',
-           'drivers/video/s3virge/virge3d_probe.c']
+           'drivers/video/s3legacy/platform.c', 'drivers/video/s3trio64/engine.c']
 
 
 class S3Tests(unittest.TestCase):

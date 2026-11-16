@@ -234,6 +234,13 @@ void drivers_init(void)
         .reason = state.input_fallback ? "firmware_failed_native_fallback" : state.firmware ? "firmware" : "native",
         .error = state.input_error, .tick = tick, .safe_flag_before = safe_flag_before, .required = true });
     splash_report(SPLASH_PHASE_INPUT);
+    /* fx-vesaddx: an adapter without a linear frame buffer boots on the
+     * text console; with the firmware service available the VESA driver
+     * sets a windowed mode now. Nothing happens on a linear frame buffer. */
+    if (state.fb_called && !state.fb_error && fbdev_windowed_start) {
+        int windowed = fbdev_windowed_start();
+        if (windowed) klog("[init] windowed_framebuffer error=%d console=text", windowed);
+    }
 
     state.ata_sequence = 4;
     tick = g_ticks;

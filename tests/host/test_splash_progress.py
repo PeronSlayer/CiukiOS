@@ -160,7 +160,7 @@ class SplashProgressTests(unittest.TestCase):
     def test_accelerator_summary_record_and_indicator_sources(self):
         # f1-97: one protected record, the splash line drawn by the console
         # worker (never by the decision's caller), the desktop notice.
-        savage = (ROOT / 'src/kernel/drivers/video/s3savage/savage2d.c').read_text()
+        savage = (ROOT / 'src/kernel/drivers/video/s3savage/owner.c').read_text()
         self.assertEqual(savage.count('klog("[accel] summary accelerated=%u driver=savage reason=%s used=%u"'), 1)
         decline = savage.split('static const struct accel_ops *decline(const char *reason)\n{', 1)[1]
         self.assertTrue(decline.lstrip().startswith('summary(false, reason);'))

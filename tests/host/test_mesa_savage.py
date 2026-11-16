@@ -10,7 +10,7 @@ def target_compile():
     flags=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['CFLAGS']
     target=ROOT/'build/host/mesa-kernel';target.mkdir(parents=True,exist_ok=True)
     units=['core/display_present.c','core/render3d_transport.c','drivers/video/render3d.c',
-        'drivers/video/drm/drm.c','drivers/video/s3savage/mesa_drm.c','drivers/video/s3savage/savage2d.c',
+        'drivers/video/drm/drm.c','drivers/video/s3savage/mesa_drm.c','drivers/video/s3savage/owner.c',
         'drivers/video/s3savage/savage3d.c','drivers/video/s3savage/savage3d_owner.c',
         'proc/devnodes.c','proc/posixpath.c','proc/syscalls_file.c']
     objects=[]
@@ -58,7 +58,7 @@ fifo=out/'mesa_fifo_test'
 subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
     '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-I',str(ROOT/'src/kernel/include'),
     '-I',str(ROOT/'tests/host'),'-I',str(out),str(ROOT/'tests/host/mesa_fifo_test.c'),
-    str(ROOT/'src/kernel/lib/fmt.c'),'-o',str(fifo)],check=True)
+    str(ROOT/'src/kernel/lib/fmt.c'),*[str(p) for p in runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()],'-o',str(fifo)],check=True)
 subprocess.run([str(fifo)],check=True)
 events=out/'mesa_async_event_test'
 subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',

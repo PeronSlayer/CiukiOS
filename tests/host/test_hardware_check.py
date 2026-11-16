@@ -1,5 +1,6 @@
 """Host-only hardware page and FAT32 cut/recovery model; no QEMU."""
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import tempfile
@@ -112,11 +113,14 @@ class SavageSweepTests(unittest.TestCase):
         folder=ROOT/'build/host'; folder.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='savage-sweep-',dir=folder) as temp:
             binary=Path(temp)/'sweep'
+            source=(ROOT/'tests/host/savage2d_test.c').read_text()
+            (Path(temp)/'savage_fullscreen_fixture.inc').write_text(source.replace('\nint main(void)\n','\nint savage_regression_main(void)\n'))
+            dependencies=runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                 '-Wno-unused-parameter','-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-pthread',
                 '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-fsanitize=address,undefined',
-                '-I',str(ROOT/'src/kernel/include'),str(ROOT/'tests/host/savage_sweep_test.c'),
-                str(ROOT/'src/kernel/drivers/video/s3savage/savage2d.c'),str(ROOT/'src/kernel/drivers/video/swdib.c'),str(ROOT/'src/kernel/lib/fmt.c'),'-o',str(binary)],check=True)
+                '-I',str(ROOT/'src/kernel/include'),'-I',temp,'-I',str(ROOT/'tests/host'),str(ROOT/'tests/host/savage_sweep_test.c'),
+                *map(str,dependencies),str(ROOT/'src/kernel/lib/fmt.c'),'-o',str(binary)],check=True)
             subprocess.run([str(binary)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
 
 if __name__=='__main__': unittest.main()

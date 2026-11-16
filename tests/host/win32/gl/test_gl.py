@@ -1,3 +1,4 @@
+import runpy
 """Win32 production GL/GDI model, ABI and stored render checksums."""
 # SPDX-License-Identifier: MIT
 import importlib.util
@@ -56,9 +57,6 @@ KERNEL_FAMILIES = {
                 support_sources=('tests/host/vmwaresvga3d_model.c',),
                 extra_defines=('SVGA_H1_HOST=SVGA_HOST_VBOX_GL',),
                 replaces=('s3savage/savage3d.c',)),
- 'virge': dict(name='virge', define='GL_KERNEL_FAMILY_VIRGE', engine='kernel_engine.c',
-                sources=('s3virge/virge3d.c',),
-                replaces=('s3savage/savage3d.c','render3d_native.c')),
  'unichrome': dict(name='unichrome', define='GL_KERNEL_FAMILY_UNICHROME', engine='kernel_engine.c',
                 sources=('unichrome/engine.c','unichrome/unichrome3d.c','unichrome/unichrome3d_state.c',
                          'unichrome/unichrome3d_backend.c','unichrome/unichrome3d_probe.c','swdib.c'),
@@ -95,6 +93,8 @@ class GLTests(unittest.TestCase):
   units += [ROOT/'src/kernel/drivers/video'/n for n in video_units]
   units += [ROOT/n for n in family.get('support_sources',())]
   units += [ROOT/'src/kernel/lib/fmt.c']
+  if kernel_family=='savage':
+   units += runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()
   units += [Path(p) for p in extra_sources]
   cls.binary=out/(('engine' if sanitize else 'benchmark')+('' if gamma_hooks else '-no-gamma')+('' if kernel_family=='savage' else '-'+family['name']))
   flags=['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-ffp-contract=off','-Wall','-Wextra','-Werror','-Wno-unused-function','-fno-vectorize','-fno-slp-vectorize','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/libgl/vendor/include')]
@@ -123,9 +123,9 @@ class GLTests(unittest.TestCase):
   nm=subprocess.check_output(['nm','--defined-only',str(cls.binary)],text=True)
   external=[m[1] for m in re.finditer(r'^[0-9a-fA-F]+ [A-Z] (\S+)$',nm,re.M)]
   assert len(external)==len(set(external)), 'duplicate external GL symbol'
-  if kernel_family in ('i830','rage128','tdfx','sis300','virge','unichrome'):
+  if kernel_family in ('i830','rage128','tdfx','sis300','unichrome'):
    assert not any(n.startswith('savage3d_') for n in external), 'unexpected Savage backend'
-   assert {'i830':'intel3d_backend','rage128':'r1283d_backend','tdfx':'tdfx3d_backend','sis300':'sis3d_backend','virge':'virge3d_backend','unichrome':'uc3d_backend'}[kernel_family] in external
+   assert {'i830':'intel3d_backend','rage128':'r1283d_backend','tdfx':'tdfx3d_backend','sis300':'sis3d_backend','unichrome':'uc3d_backend'}[kernel_family] in external
   cls.present=out/('present' if sanitize else 'present-benchmark')
   subprocess.run(['clang',*flags,'-include',str(ROOT/'tests/host/desktop/replay_base.h'),str(HERE/'present_test.c'),str(ROOT/'apps/desktop/gl_present.c'),str(ROOT/'apps/desktop/protocol.c'),str(ROOT/'apps/libdeskui/v3.c'),'-o',str(cls.present)],check=True)
  def test_export_surface_and_probe_registration(self):
@@ -395,24 +395,6 @@ class Sis300GLTests(unittest.TestCase):
     self.assertGreater(int(fragments),0)
     self.assertEqual(int(cpu),398)
     self.assertGreater(int(cpu_fragments),0)
-
-class VirgeGLTests(unittest.TestCase):
- build=classmethod(GLTests.build.__func__)
- @classmethod
- def setUpClass(cls):
-  cls.build(sanitize=True,kernel_family='virge')
- def test_virge_h1_fallback(self):
-  p=subprocess.run([str(self.binary),'--virge-quake3'],capture_output=True,text=True,timeout=900)
-  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
-  rows=re.findall(r'^GL_VIRGE_H1 scope=(\S+) width=(\d+) height=(\d+) frame=(\d+) gpu_draws=(\d+) gpu_fragments=(\d+) cpu_draws=(\d+) cpu_fragments=(\d+) writes=(\d+) qualified=0$',p.stdout,re.M)
-  self.assertEqual(len(rows),12)
-  self.assertEqual({r[:4] for r in rows},
-    {(scope,w,h,str(f)) for scope in ('complete','complete-multipass')
-     for w,h in (('640','480'),('1024','768')) for f in range(3)})
-  for scope,w,h,frame,gpu,fragments,cpu,cpu_fragments,writes in rows:
-   self.assertEqual((gpu,fragments,writes),('0','0','0'))
-   self.assertEqual(int(cpu),4600 if scope=='complete-multipass' else 3000)
-   self.assertGreater(int(cpu_fragments),0)
 
 class UnichromeGLTests(unittest.TestCase):
  # Production GL/GDI/copied wire to the independent VIA PCI engine model,

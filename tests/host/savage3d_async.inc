@@ -28,6 +28,7 @@ static struct mesa_drm_config async_config3d(void)
 static void async_prepare3d(void)
 {
     prepare(32);m.exact_clock=true;count3d=need3d=writes3d=0;
+    restore_pbd3d[0]=m.reg[0x8170/4];restore_pbd3d[1]=m.reg[0x8174/4];
     async_hold3d=true;async_due3d=0;async_tag3d=0;
     gpu3d=(struct savage3d_device){.engine=&test_engine,.qualified=true,.generation=42,
         .heap={0x800000,sizeof(ram3d)},.memory={0,memory_read3d,memory_write3d,lock3d,unlock3d},

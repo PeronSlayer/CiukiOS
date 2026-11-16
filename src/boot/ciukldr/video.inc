@@ -35,12 +35,14 @@ video_select:
     jmp .list
 .inventory:
     mov [mode_bytes], bx
+    mov byte [desktop_linear], 0
+    mov byte [validate_windowed], 0
     xor bp, bp
 .mode:
     call progress_check
     jc .text
     cmp bp, [mode_bytes]
-    jae .pick
+    jae .windowed
     mov cx, [ds:mode_list+bp]
     mov [candidate_mode], cx
     mov word [ds:mode_scores+bp], 0xffff
@@ -52,6 +54,7 @@ video_select:
     call display_mode_copy
     call mode_validate
     jc .reject
+    mov byte [desktop_linear], 1
     call mode_rank
     pop bp
     mov [ds:mode_scores+bp], ax
@@ -64,6 +67,33 @@ video_select:
 .next:
     add bp, 2
     jmp .mode
+.windowed:
+    ; fx-vesaddx: a VBE 2.0+ adapter without any linear mode.
+    ; Export its packed windowed modes with
+    ; linear=0 and stay in text mode: the kernel's VESA driver sets one and
+    ; presents through the bank window. With a linear mode nothing changes.
+    cmp byte [desktop_linear], 0
+    jne .pick
+    mov byte [validate_windowed], 1
+    xor bp, bp
+.wmode:
+    call progress_check
+    jc .text
+    cmp bp, [mode_bytes]
+    jae .text
+    mov cx, [ds:mode_list+bp]
+    mov [candidate_mode], cx
+    push bp
+    call mode_query
+    jc .wskip
+    call mode_validate
+    jc .wskip
+    xor dx, dx
+    call display_mode_copy
+.wskip:
+    pop bp
+    add bp, 2
+    jmp .wmode
 .pick:
     xor bx, bx
     mov dx, 0xffff
@@ -369,9 +399,32 @@ mode_validate:
     cmp byte [mode_buffer+24], 1
     jne .bad
     mov ax, [mode_buffer]
+    cmp byte [validate_windowed], 0
+    jne .window
     and ax, 0x91
     cmp ax, 0x91
     jne .bad
+    jmp .attributes_ok
+.window:
+    ; Supported, graphics, VGA-compatible window (D6 clear); window A
+    ; relocatable, readable and writable at A000h (VBE 3.0, function 01h).
+    and ax, 0x51
+    cmp ax, 0x11
+    jne .bad
+    mov al, [mode_buffer+2]
+    and al, 7
+    cmp al, 7
+    jne .bad
+    cmp word [mode_buffer+8], 0xa000
+    jne .bad
+    mov ax, [mode_buffer+4]
+    test ax, ax
+    jz .bad
+    cmp [mode_buffer+6], ax
+    jb .bad
+    cmp word [mode_buffer+6], 64
+    ja .bad
+.attributes_ok:
     mov al, [mode_buffer+25]
     cmp al, 32
     je .direct
@@ -392,6 +445,8 @@ mode_validate:
 .pitch:
     mov bx, 16
     mov word [mask_offset], 31
+    cmp byte [validate_windowed], 0
+    jne .vbe2 ; the windowed pitch and masks, also on VBE 3.0
     cmp word [B(vbe_ctrl)+4], 0x0300
     jb .vbe2
     mov bx, 50
@@ -420,11 +475,14 @@ mode_validate:
     shl ecx, 16
     cmp eax, ecx
     ja .bad
+    cmp byte [validate_windowed], 0
+    jne .no_base
     mov edx, [mode_buffer+40]
     test edx, edx
     jz .bad
     add edx, eax
     jc .bad
+.no_base:
     cmp byte [mode_buffer+25], 8
     je .palette
     mov si, [mask_offset]
@@ -542,6 +600,8 @@ candidate_mode dw 0
 mode_bytes dw 0
 valid_pitch dd 0
 mask_offset dw 0
+validate_windowed db 0
+desktop_linear db 0
 
 ; RGB332, matching ciuki/indexed_palette.h. Six-bit DAC B/G/R/unused.
 display_palette_set:

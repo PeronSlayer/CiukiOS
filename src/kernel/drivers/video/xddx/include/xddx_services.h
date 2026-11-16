@@ -1,0 +1,83 @@
+/* Shared platform boundary of every DDX port. Private kernel interface,
+ * not a userspace or SDK ABI. SPDX-License-Identifier: MIT */
+#ifndef CIUKI_XDDX_SERVICES_H
+#define CIUKI_XDDX_SERVICES_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdarg.h>
+
+/* One real-mode software interrupt, as xf86ExecX86int10 issues it. */
+struct xddx_regs {
+    uint32_t ax, bx, cx, dx, si, di;
+    uint16_t es;
+    uint8_t num;
+};
+enum xddx_map_kind {
+    XDDX_MAP_REGISTERS,  /* the driver's register aperture (a PCI memory range) */
+    XDDX_MAP_FRAMEBUFFER,/* video memory (a write-combined PCI range); see xddx_services.map */
+    XDDX_MAP_VGA         /* legacy A0000h window (font planes), 64 KiB */
+};
+struct xddx_crtc_mode;
+struct xddx_vga;
+struct xddx_option { const char *name, *value; };
+/* Platform services. Mappings and port access come from leases the caller
+ * already owns; the port never creates a hardware owner of its own. */
+struct xddx_services {
+    void *ctx;
+    /* Drivers may dereference the returned pointers directly (image transfer
+     * areas, cursor images); each driver port documents which parts. All
+     * other register access goes through reg_read/reg_write with the offset
+     * inside the register aperture.
+     * Between xddx_leave and the next xddx_enter the server accesses
+     * none of its mappings: the platform may withdraw their backing (to give
+     * the device to the firmware) provided the same addresses are valid
+     * again before it enters. Otherwise it must close the port first. */
+    int (*map)(void *, enum xddx_map_kind, uint64_t physical, uint32_t bytes, void **);
+    void (*unmap)(void *, enum xddx_map_kind, void *, uint32_t bytes);
+    uint32_t (*reg_read)(void *, uint32_t offset, unsigned width);
+    void (*reg_write)(void *, uint32_t offset, unsigned width, uint32_t value);
+    uint8_t (*port_in)(void *, uint16_t port);
+    void (*port_out)(void *, uint16_t port, uint8_t value);
+    void (*delay_us)(void *, unsigned);
+    uint64_t (*now_us)(void *);
+    void *(*alloc)(void *, size_t);
+    void (*free)(void *, void *, size_t bytes); /* exact alloc size */
+    /* First `bytes` of the video BIOS image; negative errno when unavailable. */
+    int (*rom)(void *, uint8_t *out, unsigned bytes);
+    /* Optional. printf-style message and its arguments. Native services
+     * consume floating conversions without formatting them; the firmware
+     * profile's generated views use integer messages. Never use FPU printf. */
+    void (*log)(void *, const char *format, va_list);
+    /* Firmware broker capability: required by the VBE profile only.
+     * Transport failures latch and stop further accesses in that operation. */
+    int (*int10)(void *, struct xddx_regs *);
+    /* xf86Int10AllocPages: zeroed 4 KiB pages below 1 MiB, in one segment. */
+    void *(*real_alloc)(void *, unsigned pages, uint32_t *linear);
+    void (*real_free)(void *, void *base, unsigned pages);
+    /* xf86int10Addr: at least 1024 readable bytes at a real-mode linear
+     * address (BIOS strings and the mode list), or NULL. */
+    const void *(*real_view)(void *, uint32_t linear);
+    int (*port_read)(void *, uint16_t port, uint8_t *value);
+    int (*port_write)(void *, uint16_t port, uint8_t value);
+    /* Monitor configuration and optional protection of explicit timings. */
+    bool (*mode_allowed)(void *, unsigned width, unsigned height);
+    bool (*timing_allowed)(void *, uint32_t clock_hz, unsigned htotal, unsigned vtotal);
+    void (*panel)(void *, unsigned width, unsigned height);
+    /* Checked extensions: errors latch in the calling compilation view.
+     * These borrow the caller's exact leases; no service acquires ownership.
+     * checked_unmap may fail and must then retain its mapping ledger entry. */
+    int (*checked_map)(void *, uint64_t physical, uint32_t bytes, bool framebuffer, void **);
+    int (*checked_unmap)(void *, void *, uint32_t bytes);
+    int (*read)(void *, uint32_t offset, unsigned width, uint32_t *);
+    int (*write)(void *, uint32_t offset, unsigned width, uint32_t value);
+    int (*checked_delay_us)(void *, unsigned);
+    int (*vga_init)(void *, const struct xddx_crtc_mode *, struct xddx_vga *);
+    int (*vga_save)(void *, struct xddx_vga *, unsigned flags);
+    int (*vga_restore)(void *, const struct xddx_vga *, unsigned flags);
+    int (*vga_protect)(void *, bool);
+    /* Private scratch marshaling, bounded by the firmware provider. */
+    int (*int10_data)(void *, struct xddx_regs *, void *, unsigned bytes);
+    int (*fb_write)(void *, uint32_t offset, const void *, uint32_t bytes);
+};
+#endif

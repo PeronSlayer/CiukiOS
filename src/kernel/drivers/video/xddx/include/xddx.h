@@ -1,0 +1,103 @@
+/* xddx internals: the state the X server services (xserver.c), the server
+ * role (server.c) and a driver port's descriptor share. Driver ports include
+ * this; platform glue includes xddx_port.h or xddx_services.h.
+ * SPDX-License-Identifier: MIT */
+#ifndef CIUKI_XDDX_H
+#define CIUKI_XDDX_H
+#include "xf86.h"
+#include "xf86_OSproc.h"
+#include "xf86Cursor.h"
+#include "xf86cmap.h"
+#include "xf86xv.h"
+#include "xaa.h"
+#include "dgaproc.h"
+#include "vgaHW.h"
+#include "xddx_port.h"
+
+/* Engine waits: the "0.5 secs" X.Org drivers give their MAXLOOP constants. */
+#define XDDX_ENGINE_BUDGET_US 500000u
+/* Two 50 Hz frames. Upstream bounds each retrace wait by 1,000,000 register
+ * reads and then continues; the port bounds the same wait by time. */
+#define XDDX_RETRACE_BUDGET_US 40000u
+
+struct xddx_screen {
+    bool used, preinit, open; /* open: between ScreenInit and CloseScreen */
+    struct xddx_layout layout;
+    ScrnInfoPtr scrn;
+    ScreenRec screen;
+    VisualRec visual;
+    confScreenRec conf;
+    MonRec monitor;
+    DispRec display;
+    GDevRec device;
+    int entity;
+    DisplayModePtr pool; /* default modes, the monitor's list */
+    XAAInfoRecPtr xaa;
+    xf86CursorInfoPtr cursor;
+    DPMSSetProcPtr dpms;
+    xf86LoadPaletteProc *load_palette;
+    int palette_bits, palette_colors;
+    DGAFunctionPtr dga;
+    DGAModePtr dga_modes;
+    int dga_count;
+    int adaptor_count;
+    BoxRec offscreen;
+    unsigned char *cursor_bits;
+    unsigned long last_use;
+};
+/* A status register a driver polls in a wait loop, and the value that ends
+ * the loop. engine: past the budget the wait latches a fault; otherwise (a
+ * retrace wait) it continues, as upstream does after its own spin limit, and
+ * `toggle` alternates so that both edges are seen. */
+struct xddx_wait { uint32_t offset; uint8_t width; bool engine; uint32_t done, toggle; };
+struct xddx_driver {
+    DriverPtr driver;
+    const struct xddx_wait *waits;
+    unsigned wait_count;
+    /* 0 when the layout and mode are inside the limits the driver's PreInit
+     * and ValidMode set. Read-only. */
+    int (*mode_valid)(uint16_t device, const struct xddx_layout *, const struct xddx_mode *, unsigned vram_kb);
+    /* After CloseScreen, or after a failed ScreenInit: free what the driver
+     * left to the server and drop its pointers to records the server freed. */
+    void (*generation_end)(ScrnInfoPtr, bool failed_start);
+    /* Last framebuffer row the engine may draw to (XAA's screen clip). */
+    int (*last_row)(ScrnInfoPtr);
+};
+struct xddx {
+    const struct xddx_driver *driver;
+    const struct xddx_services *sv;
+    struct xddx_pci pci;
+    struct pci_device dev;
+    const struct xddx_option *options;
+    unsigned option_count;
+    struct xddx_screen screens[XDDX_MAX_SCREENS];
+    struct xddx_screen *current; /* owns the hardware (active or away) */
+    enum xddx_state state;
+    struct xddx_mode mode;
+    unsigned char *reg_map, *fb_map, *vga_map;
+    unsigned long reg_bytes, fb_bytes, vga_bytes;
+    /* wait supervision */
+    const struct xddx_wait *poll;
+    unsigned polls;
+    uint64_t poll_start;
+    bool poll_expired, toggle;
+    const char *fault;
+    unsigned engine_timeouts, retrace_timeouts, messages;
+    int private_indexes;
+    void *blocks; /* live X allocations */
+    unsigned long alloc_owner; /* screen configuration (index + 1) new blocks belong to */
+    unsigned long clock; /* layout use counter */
+    /* server.c working storage (too large for kernel stack frames) */
+    LOCO palette[256], ramp[256];
+    int indices[256];
+    uint32_t planes[256];
+    bool palette_valid, cursor_shown;
+};
+extern struct xddx *xddx_current;
+bool xddx_default_mode(const struct xddx_mode *, int min_clock, int max_clock, int max_htotal, int max_vtotal);
+struct xddx_screen *xddx_screen(ScrnInfoPtr);
+void xddx_reset_server(void);
+void xddx_free_all(void);
+void xddx_free_owner(unsigned long owner);
+void xddx_forget_screen(int index);
+#endif

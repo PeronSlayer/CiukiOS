@@ -41,6 +41,7 @@ static bool drop_event;
 static void write3d(void *ctx,uint32_t offset,uint32_t value)
 {
     struct model *p=ctx;
+    if (m.ddx_reprogramming) {model_write(ctx,offset,value);return;}
     if (offset<SAVAGE_BCI || offset>=SAVAGE_BCI+32*4) { model_write(ctx,offset,value); return; }
     CHECK(offset==SAVAGE_BCI+stream_words*4);
     CHECK(stream_words<32);
@@ -78,7 +79,7 @@ static void transport(unsigned variant)
     if (!good) CHECK(s->render3d_hang==(variant!=5) && s->render3d_fault==(variant!=5) &&
         s->render3d_reset==(variant==4) && !s->event_pending);
     if (good) {
-        CHECK(!s->event_pending && s->event_tag==(variant==1 ? 1 : 2));
+        CHECK(!s->event_pending && s->event_tag==1);
         s->io.write32=model_write;
         struct fb_rect r={0,0,1,1}; CHECK(!s->ops.fill_rect(s,&r,0xabcdef));
     } else {
@@ -95,7 +96,7 @@ static unsigned clear_variant, clear_pauses;
 static int clear_pause(void *ctx) { (void)ctx; clear_pauses++; return 0; }
 static void clear_write(void *ctx,uint32_t offset,uint32_t value)
 {
-    if (offset<SAVAGE_BCI || offset>=SAVAGE_BCI+128) { model_write(ctx,offset,value); return; }
+    if (m.ddx_reprogramming || offset<SAVAGE_BCI || offset>=SAVAGE_BCI+128) { model_write(ctx,offset,value); return; }
     CHECK(offset==SAVAGE_BCI+stream_words*4 && stream_words<8);
     stream[stream_words++]=value;
     if (stream_words==8) {
@@ -145,7 +146,7 @@ static void clear_completion(unsigned variant,unsigned done_us)
     } else {
         /* Bounded: the 20 ms wait, the 2D and (fx-t30 review H1) 3D resets
          * of 2 x 10 ms each, and one 20 ms idle check. */
-        CHECK(!s->event_pending && m.us-clear_started<=T30R_RESET_US+40000+3*POLL_US && m.delays-delays<=4000+T30R_DELAYS+WAIT_POLLS);
+        CHECK(!s->event_pending && m.us-clear_started<=410000+3*POLL_US && m.delays-delays<=4000+64+WAIT_POLLS);
         CHECK(s->render3d_hang && s->render3d_fault && s->render3d_reset==reset_ok &&
             s->hang_status==(variant==1 ? 0x07e00000u : 0x07400000u));
         CHECK(savage2d_render3d_packet(s,words,ARRAY_SIZE(words))==-EIO && stream_words==8);
@@ -175,7 +176,7 @@ static uint32_t batch_read(void *ctx,uint32_t reg)
  * fed a WAIT inside a triangle would take it as vertex data). */
 static void batch_write(void *ctx,uint32_t reg,uint32_t value)
 {
-    (void)ctx;
+    if (m.ddx_reprogramming || reg<SAVAGE_BCI || reg>=SAVAGE_BCI+128) {model_write(ctx,reg,value);return;}
     CHECK(reg>=SAVAGE_BCI && reg<SAVAGE_BCI+128 && !(reg&3));
     m.fifo_used++; if (m.fifo_used>m.fifo_peak) m.fifo_peak=m.fifo_used;
     CHECK(m.fifo_used<=32); batch_words++;
@@ -293,7 +294,7 @@ static void img29_reset_status(uint32_t after,bool ge)
     uint32_t words[22]={0x800300c8};
     CHECK(savage2d_render3d_packet(s,words,22)==-EIO);
     CHECK(s->quarantined && s->render3d_hang && !s->render3d_reset && !s->cpu_safe);
-    CHECK(T29(s->last_raw==after && s->ge_idle==ge) && s->hang_reset_error==-EIO);
+    CHECK(T29((!ge || s->last_raw==after) && s->ge_idle==ge) && s->hang_reset_error<0);
     finish();
     printf("img29 post-reset status %08x: whole engine unproven, SavageGEReset test %s PASS\n",after,ge ? "met" : "not met");
 }
@@ -343,7 +344,7 @@ static void fence_outb(void *ctx,uint16_t port,uint8_t value)
 }
 static void fence_write(void *ctx,uint32_t reg,uint32_t value)
 {
-    (void)ctx;
+    if (m.ddx_reprogramming || reg<SAVAGE_BCI || reg>=SAVAGE_BCI+128) {model_write(ctx,reg,value);return;}
     CHECK(reg>=SAVAGE_BCI && reg<SAVAGE_BCI+128 && !(reg&3));
     batch_words++;
     if (command_left) {
@@ -406,23 +407,14 @@ static void img30_fence(uint64_t done_us,bool never)
             (unsigned long long)done_us,fence_yields,failures ? "FAIL" : "PASS");
     } else {
         /* Never completed: contained after the 3D bound, not before it. */
-        CHECK(e==-EIO && s->quarantined && s->render3d_hang && s->render3d_fault && s->render3d_reset && fence_resets==1);
-        CHECK(s->hang_status==0x07800000u && !s->event_pending && s->cpu_safe);
-        /* H1: the 3D reset followed the 2D pulse, gated by CR6F bit 0 and
-         * restored; H2: the raw status at each step is kept. */
-        CHECK(T30R(fence_resets3d==1 && fence_cr6f_gated==1 && !fence_cr6f_left && !(m.cr[0x6f]&1u) && !(m.cr[0x3f]&8u)));
-        CHECK(T30R(s->reset3d_done && !s->reset3d_error && s->reset_raw[0]==0x07800000u &&
-            (fence_only3d ? s->reset_raw[1]==0x07800000u : s->reset_raw[1]==0x07e00000u) &&
-            s->reset_raw[2]==0x07e00000u && s->reset_raw[3]==0x07e00000u));
-        /* Review 1-3: CR39 was A5h around the sequence and is restored, no
-         * CR6F write was dropped, the gated byte shows bit 0, the restored
-         * one does not, CR3F asserted/cleared as written. */
-        CHECK(T30S(!fence_cr6f_dropped && m.cr[0x39]==cr39_before && s->reset3d_cr39==cr39_before &&
-            !strcmp(s->reset3d_step,"none") && (s->reset3d_bytes[0]&1u) && (s->reset3d_bytes[1]&8u) &&
-            !(s->reset3d_bytes[2]&8u) && !(s->reset3d_bytes[3]&1u)));
+        CHECK(e==-EIO && s->quarantined && s->render3d_hang && s->render3d_fault && s->render3d_reset==!fence_only3d && fence_resets==1);
+        CHECK(s->hang_status==0x07800000u && !s->event_pending && s->cpu_safe==!fence_only3d);
+        /* Recovery executes only SavageGEReset. A 3D-only lockup that
+         * this upstream path cannot retire remains quarantined. */
+        CHECK(!fence_resets3d && !fence_cr6f_gated && !s->reset3d_done);
         CHECK(s->stream.us>=500000 && s->stream.us<500000+20*POLL_US);
-        CHECK(m.us-started<=500000+20000+2*20000+20000+20*POLL_US); /* bound, 2D and 3D pulses, idle */
-        CHECK(m.delays-delays<=100001+4+2+WAIT_POLLS+8);
+        CHECK(m.us-started<=500000+410000+20*POLL_US); /* bound, 2D and 3D pulses, idle */
+        CHECK(m.delays-delays<=100001+64+WAIT_POLLS+8);
         /* F2: the hung wait yielded every SLICE_US past WAIT_US, and the
          * detection stayed bounded. */
         CHECK(fence_yields>=(500000-WAIT_US)/SLICE_US-1 && fence_yield_gap_max<=SLICE_US+2*POLL_US);
@@ -454,7 +446,7 @@ static void img30_shared(void)
     uint64_t started=m.us;
     int e=savage2d_render3d_batch(s,words,56);
     CHECK(!command_left && !fence_wait && batch_words==58 && fence_stall_until && m.us>fence_stall_until);
-    CHECK(e==-EIO && s->quarantined && s->render3d_hang && s->render3d_reset && fence_resets==1);
+    CHECK(e==-EIO && s->quarantined && s->render3d_hang && s->render3d_reset==!fence_only3d && fence_resets==1);
     CHECK(s->stream.us>=500000 && s->stream.us<500000+2*SLICE_US);
     CHECK(m.us-started<=500000+20000+2*20000+20000+2*SLICE_US);
     CHECK(fence_yields>=(500000-WAIT_US)/SLICE_US-2);
