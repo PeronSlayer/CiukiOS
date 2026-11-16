@@ -217,7 +217,12 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   uint8_t b[16]; desk_put32(b, w->handle == cds_mode.carrier ? DESK_V3_LEASE_CARRIER : 1);
   desk_put32(b+4, width); desk_put32(b+8, height); desk_put32(b+12, bpp);
   w->lease_w = width; w->lease_h = height; w->lease_bpp = bpp; w->lease_wanted = 1;
-  if (!u32_wire(w, DESK_V3_LEASE, b, sizeof(b), -1)) {
+  BOOL granted=u32_wire(w, DESK_V3_LEASE, b, sizeof(b), -1);
+  /* The wait drops USER. CLOSED or a peer GUI thread can retire/reuse this
+   * window slot before the answer; never write the old pointer afterwards. */
+  if (u32_window((HWND)hwnd)!=w || w->destroying || w->closing)
+    return DD_INVALID;
+  if (!granted) {
     DWORD error=GetLastError();
     w->lease_failed = error == 31;
     w->lease_wanted = 0; w32_fill(&w->lease, 0, sizeof(w->lease)); u32_display_cache();

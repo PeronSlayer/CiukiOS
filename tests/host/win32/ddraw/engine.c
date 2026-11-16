@@ -61,6 +61,7 @@ int desk_w32_capture(struct desktop *d,uint32_t **out,unsigned *w,unsigned *h) {
 }
 static uint64_t now;
 static DWORD frame_count, window_count, palette_count, gamma_count;
+static BOOL mode_refused;
 static BOOL benchmark_enabled;
 static DD *release_window_surface, *release_window_device;
 static uint8_t benchmark_sink[640 * 480];
@@ -96,6 +97,7 @@ static BOOL display(struct dd_display *d) {
 static DDRESULT lease(uintptr_t hwnd, DWORD w, DWORD h, DWORD b,
                       struct dd_lease *out) {
   assert(hwnd);
+  if(mode_refused) {current.active=0;return DDERR_UNSUPPORTED;}
   current =
       (struct dd_lease){1, current.token + 1,      current.generation + 1, w, h,
                         b, (w * (b / 8) + 3) & ~3u};
@@ -517,6 +519,23 @@ static void edid_modes(void) {
   }
   edid_inventory=0;
   puts("PASS fx-edid DirectDraw: 128 physical records, native size once per 8/16/32-bit format, indexed-only desktop and mode changes");
+}
+static void failed_mode(void) {
+  DD *d=device();
+  assert(!COOP(d,1,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN)&&!SETMODE(d,640,480,16));
+  DD *p=primary(d,0);
+  assert(!((struct dd_surface *)p->owner)->lost);
+  DWORD before=frame_count;mode_refused=1;
+  assert(SETMODE(d,320,200,8)==DDERR_UNSUPPORTED);
+  /* Inspect before another surface method polls: SetDisplayMode itself
+   * must reconcile the revoked old tuple on its failure path. */
+  assert(((struct dd_surface *)p->owner)->lost&&!((struct dd_device *)d->owner)->lease.active);
+  DDDESC2 desc={.old={.size=sizeof(desc)}};
+  assert(LOCK(p,0,&desc.old,DDLOCK_WAIT)==DDERR_SURFACELOST&&frame_count==before);
+  mode_refused=0;
+  assert(!SETMODE(d,640,480,16)&&!RESTORE(p)&&!LOST(p));
+  RELEASE(p);clean(d);
+  puts("PASS fx-hlmode DirectDraw failed replacement: old primary lost before next call, stale Lock refused, new mode and Restore recover");
 }
 static void operations(void) {
   DD *d = device();
@@ -979,6 +998,7 @@ int main(int argc, char **argv) {
   w32_ddraw_set_backend(&backend);
   if (!strcmp(argv[1], "indexed")) { assert(argc==4); indexed(argv[2],argv[3]); }
   else if (!strcmp(argv[1],"edid")) edid_modes();
+  else if (!strcmp(argv[1],"failed-mode")) failed_mode();
   else if (!strcmp(argv[1], "clipboard")) clipboard_capture();
   else if (!strcmp(argv[1], "games")) {
     assert(argc == 3);

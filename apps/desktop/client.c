@@ -4160,8 +4160,9 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
         c->v3_lease_wanted=0;
         if(d->v3_reactivate_pending==i+1)d->v3_reactivate_pending=0;
         if (d->v3_lease_state && d->v3_lease_window!=c->window_id) error=-EPERM;
-        else if (d->v3_lease_state) { desk_v3_revoke(d); if (d->v3_lease_state) error=-EBUSY; }
+        else if (d->v3_lease_state) { desk_v3_revoke(d); if (d->v3_lease_state) error=d->v3_lease_state==3 ? -EIO : -EBUSY; }
     }
+    else if (d->v3_lease_state==3) error=-EIO; /* terminal recovery, not a prepare retry */
     else if (d->display_recovery_state!=CIUKI_DISPLAY_RECOVERY_NORMAL) error=-EBUSY;
     else if (d->focus!=i || d->power.state || d->sh.user_gate || d->sh.levels || d->v3_lease_state) error=-EBUSY;
     else if (p->flags==DESK_V3_LEASE_CARRIER &&
@@ -4225,6 +4226,7 @@ void desk_v3_revoke(struct desktop *d)
     for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window_id==d->v3_lease_window) i=k;
     if (!d->v3_restoring) {
         d->v3_revoke_attempts=0;
+        d->v3_revoke_failures=0;
         d->v3_restoring=1; d->v3_restore_reported=0;
         d->v3_restore_started=d->time_ns ? d->time_ns() : d->now_ns;
         d->v3_restore_presents=d->presents;
@@ -4243,13 +4245,16 @@ void desk_v3_revoke(struct desktop *d)
             if (i>=0) v3_lease_event(d,i,3);
             desk_v3_pointer_release(d);
         }
-        if (++d->v3_revoke_attempts>=3) {
+        int transient=error==-ETIMEDOUT || error==-EAGAIN || error==-EINTR || error==-EBUSY;
+        if (d->v3_revoke_attempts<3) d->v3_revoke_attempts++;
+        if (!transient) d->v3_revoke_failures++;
+        if (d->v3_revoke_failures>=3) {
             d->v3_lease_state=3; d->v3_lease_error=error;
             now=d->time_ns ? d->time_ns() : d->now_ns;
             d->v3_revoke_after=now+1000000000ull;
             if (i>=0) d->clients[i].v3_lease_wanted=0;
             fprintf(stderr,"[win32] display restore=failed pid=%u attempts=%u error=%d\n",
-                d->v3_lease_pid,d->v3_revoke_attempts,error);
+                d->v3_lease_pid,d->v3_revoke_failures,error);
         } else {
             now=d->time_ns ? d->time_ns() : d->now_ns;
             d->v3_revoke_after=now+(50000000ull << (d->v3_revoke_attempts-1));
@@ -4262,6 +4267,7 @@ void desk_v3_revoke(struct desktop *d)
     d->v3_lease_state=0; d->v3_lease_window=0; d->v3_lease_carrier=0; d->v3_lease_pid=0;
     d->v3_lease_w=d->v3_lease_h=d->v3_lease_bpp=0; d->v3_lease_started=0;
     d->v3_revoke_attempts=0; d->v3_revoke_after=0;
+    d->v3_revoke_failures=0;
     memset(&d->v3_lease_tuple,0,sizeof(d->v3_lease_tuple));
     if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT) {
         d->v3_restoring=0;d->v3_reactivate_pending=0;

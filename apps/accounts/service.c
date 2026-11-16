@@ -6,6 +6,18 @@
 #include <stdio.h>
 #include <string.h>
 
+extern int acct_cache_barrier(int begin) __attribute__((weak));
+int acct_publish_db(struct acct_service *s,const struct acct_db *db)
+{
+    int e=acct_cache_barrier ? acct_cache_barrier(1) : 0;
+    if(!e) {
+        s->db=*db;
+        e=acct_cache_barrier ? acct_cache_barrier(0) : 0;
+    }
+    if(e) { s->available=0; s->faulted=1; }
+    return e;
+}
+
 static int try_lock(atomic_flag *f)
 { return !atomic_flag_test_and_set_explicit(f, memory_order_acquire); }
 static void unlock(atomic_flag *f)
@@ -70,6 +82,9 @@ int acct_service_resume(struct acct_service *s)
     else if (e != -ENOENT) return e;
     e=acct_enrollment_recover(s);
     if(e) { s->available=0; return e; }
+    /* A database recovered at service startup also publishes the ACCOUNT
+     * stamp. Without this, caching would stay disabled until the first edit. */
+    if(s->available && (e=acct_publish_db(s,&s->db))) return e;
     s->next_ticket = 1;
     return 0;
 }
@@ -128,7 +143,7 @@ int acct_service_bootstrap(struct acct_service *s, const void *seed, size_t byte
         if (!e) { r->kdf = 1; r->iterations = ACCT_ITERATIONS; r->flags |= ACCT_PASSWORD_SET; }
     }
     if (!e) e = acct_store_bootstrap(&s->store, d);
-    if (!e) { s->db = *d; e=acct_results_open(s); if(!e) s->available=1; }
+    if (!e) { e=acct_publish_db(s,d); if(!e) e=acct_results_open(s); if(!e) s->available=1; }
     if (d) { acct_wipe(d, sizeof(*d)); k->deallocate(k->ctx, d, sizeof(*d)); }
     unlock(&s->worker_lock);
     return e;
@@ -321,7 +336,7 @@ static int commit_mutation(struct acct_service *s, struct acct_job *job)
         (job->request.operation==ACCT_CREATE || job->request.operation==ACCT_DELETE)?
         acct_store_commit(&s->store,&s->db,next,NULL,0):acct_store_local_commit(&s->store,&s->db,next);
     if(e==-EAGAIN) return e;
-    if(!e) s->db=*next;
+    if(!e) e=acct_publish_db(s,next);
     else if(e!=-ESRCH && e!=-ECANCELED) { s->available=0; s->faulted=1; }
     acct_wipe(next,sizeof(*next)); s->store.kernel.deallocate(s->store.kernel.ctx,next,sizeof(*next));
     s->mutation=NULL;

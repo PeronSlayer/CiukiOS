@@ -31,6 +31,7 @@ static struct fb_device device={.present=true,.width=640,.height=480,.pitch=2560
 static uint8_t user[640*480*4+4096],scanout[640*480*4];
 static bool suspended,connected=true,grant_available=true,mode_fail,allocation_fail,pin_fail,read_fail;
 static bool mode_fail_sticky;
+static int transient_mode_error;
 static unsigned allocations,pins,writes,returns,mode_calls,revoked_writes,mode_prepares;
 static bool prepare_kill;
 static unsigned gpu_presents;
@@ -51,6 +52,7 @@ void fbdev_cursor_hide(void){assert(suspended);}
 void display_present_returned(void){returns++;}
 int display_set_for_present(struct process *p,uint16_t mode,bool delegated){
     assert(p==&desktop&&delegated);mode_calls++;
+    if(transient_mode_error)return transient_mode_error;
     if(mode_fail || mode_fail_sticky){mode_fail=false;return -EIO;}
     if(prepare_kill){prepare_kill=false;game.state=PROC_STOPPING;}
     if(device.mode_id!=mode){device.mode_id=mode;device.generation++;}
@@ -420,6 +422,19 @@ int main(void)
      * three-attempt recovery budget. Neither a new lease nor old-token
      * frames may enter while restoration remains incomplete. */
     a=grant_args();w32_display_call(&dt,&a);assert(!a.error);
+    transient_mode_error=-ETIMEDOUT;
+    unsigned transient_start=mode_calls;
+    for(unsigned i=0;i<5;i++) {
+        q=holder_args(&a,W32_DISPLAY_REVOKE);w32_display_call(&dt,&q);
+        assert(q.error==ETIMEDOUT && restore_pending && !active && suspended && !restore_attempts);
+        assert(mode_calls==transient_start+i+1);
+        g_ticks+=50;
+    }
+    transient_mode_error=0;
+    q=holder_args(&a,W32_DISPLAY_REVOKE);w32_display_call(&dt,&q);
+    assert(!q.error && !restore_pending && !suspended);
+    complete();a=grant_args();w32_display_call(&dt,&a);assert(!a.error);
+    puts("PASS fx-hlmode: five transient restore refusals retry without spending the hardware recovery budget");
     mode_fail_sticky=true;unsigned attempts=mode_calls;
     q=holder_args(&a,W32_DISPLAY_REVOKE);w32_display_call(&dt,&q);
     assert(q.error==EIO && mode_calls==attempts+1 && restore_pending && suspended);

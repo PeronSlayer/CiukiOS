@@ -148,7 +148,7 @@ static NTSTATUS open_key(void **out, ULONG access, const struct w32_object_attri
     *out = (void *)(uintptr_t)reply.key;
     if (disposition)
         *disposition = opened ? 2 : reply.disposition;
-    if (!(reply.key & 0x80000000u))
+    if (!(reply.key & 0x80000000u) || (reply.key & 0xf0000000u)==0xa0000000u)
         remember(reply.key);
     return 0;
 }

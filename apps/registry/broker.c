@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #include "broker.h"
+extern int rb_cache_barrier(int begin) __attribute__((weak));
+static int cache_barrier(int begin) { return rb_cache_barrier ? rb_cache_barrier(begin) : 0; }
 #include "../../src/shared/native_locations.h"
 #include "../../sdk/libreg/internal.h"
 #include <errno.h>
@@ -241,7 +243,13 @@ static int native(struct rb_broker *b,struct rb_link *l,const struct rb_identity
                  * Users never uses this writer. No caller pathname is opened. */
                 struct rb_identity fresh={0};e=current(b,l,&fresh);
                 if(!e&&!admin(&fresh))e=-EACCES;
-                if(!e)e=b->storage.write(b->storage.context,root,(char *)l->stage,l->total,generation);
+                if(!e) {
+                    e=cache_barrier(1);
+                    if(!e) {
+                        e=b->storage.write(b->storage.context,root,(char *)l->stage,l->total,generation);
+                        int finished=cache_barrier(0); if(finished) { b->faulted=1; e=finished; }
+                    }
+                }
             }
             reg_tree_free(candidate);
         }
@@ -267,7 +275,12 @@ static int win32_dispatch(struct rb_broker *b,struct rb_link *l,const struct rb_
     struct w32r_request request;memcpy(&request,p,sizeof(request));
     if(request.op>W32R_FLUSH&&request.op!=W32R_COMPAT)return -EOPNOTSUPP;
     b->win32->subject.group_count=c->group_count;memcpy(b->win32->subject.groups,c->groups,sizeof(c->groups));
-    int e=wr_dispatch(b->win32,l->id,p,n,out,cap,used)?-EINVAL:0;
+    int mutation=request.op==W32R_CREATE || request.op==W32R_SET ||
+        request.op==W32R_DELETE_KEY || request.op==W32R_DELETE_VALUE;
+    int e=mutation ? cache_barrier(1) : 0;
+    if(e)return e;
+    e=wr_dispatch(b->win32,l->id,p,n,out,cap,used)?-EINVAL:0;
+    if(mutation) { int finished=cache_barrier(0); if(finished) { b->faulted=1; e=finished; } }
     struct rb_identity fresh={0};if(!e)e=current(b,l,&fresh);
     if(e){b->faulted=1;return e;}
     /* fx-acc4: no commit here. W32R_FLUSH commits inside wr_dispatch and

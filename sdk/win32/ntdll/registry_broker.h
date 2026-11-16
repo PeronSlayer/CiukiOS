@@ -19,7 +19,8 @@ static uint64_t br64(const void *v){const uint8_t *p=v;return br32(p)|(uint64_t)
 static void bw32(void *v,uint32_t n){uint8_t *p=v;for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(n>>(i*8));}
 static void bw64(void *v,uint64_t n){bw32(v,(uint32_t)n);bw32((uint8_t *)v+4,(uint32_t)(n>>32));}
 static uint32_t broker_errno(int32_t e){return e==-13||e==-1?5:e==-11?170:e==-12?8:e==-22?87:e==-95?120:e==-5?1016:1062;}
-static void broker_close(void){if(registry_fd!=UINT32_MAX)w32r_gate(CIUKI_SYS_CLOSE,registry_fd,0,0);registry_fd=UINT32_MAX;registry_generation=registry_peer=0;}
+static void registry_cache_reset(void);
+static void broker_close(void){registry_cache_reset();if(registry_fd!=UINT32_MAX)w32r_gate(CIUKI_SYS_CLOSE,registry_fd,0,0);registry_fd=UINT32_MAX;registry_generation=registry_peer=0;}
 static uint32_t broker_rpc(unsigned op,const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
 {
     *used=0;if(n>RB_BODY_MAX)return 87;

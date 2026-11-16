@@ -30,6 +30,7 @@ static struct task timer;
 static struct resource resources[16];
 static unsigned resource_count, generation, frames, switches, copies;
 static bool prepare_failure, suspended, fs_begin_failure, fs_end_failure;
+static int prepare_error;
 static bool accel_ports_owned;
 static unsigned accel_stops;
 static int accel_stop_error;
@@ -148,7 +149,7 @@ static int dpms_error;
 static int dpms_off_error;
 static unsigned dpms_state, dpms_calls;
 int biosvm_video_dpms(unsigned state) { assert(suspended); dpms_calls++; dpms_state=state; return state && dpms_off_error ? dpms_off_error : dpms_error; }
-int biosvm_video_prepare(void) { return prepare_failure ? -EPERM : 0; }
+int biosvm_video_prepare(void) { return prepare_error ? prepare_error : prepare_failure ? -EPERM : 0; }
 int biosvm_video_reset(const char *successor,int (*reset)(void),bool *reset_done)
 {
     assert(!strcmp(successor,"test-reset") && reset);
@@ -593,6 +594,17 @@ static void switch_tests(void)
     fixture(); fail_window = true;
     assert(display_set(&desktop, 0x111) == -EIO && !switches && fbdev_get()->present);
     assert(strstr(mode_failure_record,"stage=framebuffer-begin error=-12"));
+    const int transient[]={-ETIMEDOUT,-EAGAIN,-EINTR,-EBUSY};
+    for(unsigned i=0;i<ARRAY_SIZE(transient);i++) {
+        fixture(); prepare_error=transient[i];
+        assert(display_set_for_present(&desktop,0x111,true)==transient[i]);
+        assert(!switches && fbdev_get()->mode_id==0x118 && fbdev_get()->present);
+        prepare_error=0;
+        fixture(); acceleration=&test_acceleration;accel_ports_owned=true;accel_stop_error=transient[i];accel_safe=false;
+        assert(display_set_for_present(&desktop,0x111,true)==transient[i]);
+        assert(!switches && fbdev_get()->mode_id==0x118 && fbdev_get()->present);
+    }
+    puts("PASS fx-hlmode admission: delegated BIOS/framebuffer transient errors preserved before programming scanout");
     fixture(); acceleration=&test_acceleration; accel_ports_owned=true;
     assert(!display_set(&desktop,0x111) && accel_stops==1 && !accel_ports_owned);
     const unsigned with_accel[]={0,1,2,3,4,5,6,7,8};

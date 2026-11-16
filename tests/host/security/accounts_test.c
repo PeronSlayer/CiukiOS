@@ -9,6 +9,36 @@
 #include <stdlib.h>
 #include <string.h>
 
+static struct acct_service *cache_watch;
+static uint64_t cache_old,cache_new;
+static unsigned cache_begin,cache_end,cache_active,cache_fail;
+int acct_cache_barrier(int begin)
+{
+    if(!cache_watch)return 0;
+    if(begin) {
+        assert(!cache_active&&cache_watch->db.generation==cache_old);cache_begin++;
+        if(cache_fail==1)return -EIO;
+        cache_active=1;
+    } else {
+        assert(cache_active&&cache_watch->db.generation==cache_new);cache_end++;
+        if(cache_fail==2)return -EIO;
+        cache_active=0;
+    }
+    return 0;
+}
+static void cache_publication(void)
+{
+    struct acct_service s={0};struct acct_db next={0};s.available=1;s.db.generation=1;next.generation=2;
+    cache_watch=&s;cache_old=1;cache_new=2;
+    assert(!acct_publish_db(&s,&next)&&s.db.generation==2&&cache_begin==1&&cache_end==1&&!cache_active);
+    cache_old=2;cache_new=3;next.generation=3;cache_fail=1;
+    assert(acct_publish_db(&s,&next)==-EIO&&s.db.generation==2&&s.faulted&&!s.available&&!cache_active&&cache_end==1);
+    cache_fail=2;s.available=1;s.faulted=0;
+    assert(acct_publish_db(&s,&next)==-EIO&&s.db.generation==3&&s.faulted&&!s.available&&cache_active);
+    cache_watch=NULL;cache_active=0;
+    puts("PASS fx-hlmode ACCOUNT publication: old/new generations bracketed, failed begin leaves old DB, failed end fences service and cache");
+}
+
 static int zeros(const void *p, size_t n)
 {
     const unsigned char *b = p;
@@ -737,6 +767,7 @@ int main(int argc, char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc>=2);
     if(!strcmp(argv[1],"codec")) { assert(argc==3); codec(argv[2]); }
+    else if(!strcmp(argv[1],"cache-publication")) cache_publication();
     else if(!strcmp(argv[1],"crypto")) { assert(argc==5); crypto(argv[2],argv[3],argv[4]); }
     else if(!strcmp(argv[1],"migration")) migration();
     else if(!strcmp(argv[1],"migration-batch")) migration_batch();

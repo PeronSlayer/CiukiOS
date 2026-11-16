@@ -197,7 +197,7 @@ static int execute_inner(struct acct_service *s, struct acct_job *job, struct ac
         e=acct_set_password(s,&next->records[index],q->password);
         if(!e) { s->store.subject=&job->subject; e=acct_store_local_commit(&s->store,&s->db,next); s->store.subject=NULL;
             if(e) { s->available=0; s->faulted=1; } }
-        if(!e) s->db=*next;
+        if(!e) e=acct_publish_db(s,next);
         acct_wipe(next,sizeof(*next));
         return e?e:acct_auth_result(s,job,out,0,3,NULL);
     }
@@ -223,7 +223,7 @@ static int execute_inner(struct acct_service *s, struct acct_job *job, struct ac
     if(e) { acct_wipe(final,sizeof(*final)); return e; }
     e=acct_store_commit(&s->store,NULL,final,owner,1);
     if(e) { s->available=0; s->faulted=1; }
-    if(!e) { s->db=*final; s->available=1; e=acct_results_open(s); }
+    if(!e) { e=acct_publish_db(s,final); if(!e) { s->available=1; e=acct_results_open(s); } }
     if(!e) e=save(s,1);
     if(!e) { en->generation=0; e=acct_auth_result(s,job,out,0,3,NULL); }
     acct_wipe(final,sizeof(*final)); return e;

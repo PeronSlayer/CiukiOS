@@ -72,6 +72,18 @@ BOOL u32_wire(struct u32_window *w, UINT op, const void *data, UINT n, int fd) {
       (w->wire && !w->generation) || (w->closing && op != DESK_CLOSE))) ||
       !u32_connect())
     return 0;
+  /* A lease changes hardware synchronously. The ordinary two-second UI
+   * timeout cannot cancel that operation: abandoning it lets CDS/DDraw
+   * destroy its carrier while the desktop is still granting it. Wait for
+   * this token's definitive reply, pumping and dropping USER between waits.
+   * Only an answered transient refusal can be retried. */
+  BOOL lease = op == DESK_V3_LEASE;
+  BOOL mode_wait = lease || op == DESK_V3_ACTIVATE;
+  HWND hwnd = w ? w->handle : 0;
+  DWORD wire = w ? w->wire : 0, generation = w ? w->generation : 0;
+  UINT retries = 0;
+retry:
+  ;
   DWORD token =
       du3_request(&u32_desktop, op, w ? w->wire : 0, w ? w->generation : 0, data, n, fd);
   if (!token)
@@ -81,8 +93,10 @@ BOOL u32_wire(struct u32_window *w, UINT op, const void *data, UINT n, int fd) {
   struct request request = {requests, token, w ? w->wire : 0, w ? w->generation : 0, u32_tid(), 0, 0};
   requests = &request;
   DWORD start = u32_ticks();
-  while (!request.done && !u32_desktop.disconnected &&
-         (DWORD)(u32_ticks() - start) < 2000) {
+  while (!request.done && !u32_desktop.disconnected && !u32_exiting &&
+         (!mode_wait || (u32_window(hwnd) == w && w->wire == wire &&
+                     w->generation == generation && !w->closing)) &&
+         (mode_wait || (DWORD)(u32_ticks() - start) < 2000)) {
     u32_pump();
     if (!request.done) {
       UINT saved = u32_suspend();
@@ -96,13 +110,33 @@ BOOL u32_wire(struct u32_window *w, UINT op, const void *data, UINT n, int fd) {
   if (*at)
     *at = request.next;
   if (!request.done)
-    return u32_fail(u32_desktop.disconnected ? 1062 : 1460);
+    return u32_fail(u32_desktop.disconnected || u32_exiting ? 1062
+                    : mode_wait ? 1400 : 1460);
+  if (lease && (request.error == -110 || request.error == -11 ||
+                request.error == -4 || request.error == -16) &&
+      u32_window(hwnd) == w && w->wire == wire &&
+      w->generation == generation && !w->closing && !u32_exiting &&
+      (request.error != -16 || !desk_get32(data) || u32_foreground == hwnd)) {
+    /* A release may finish an interrupted restore; a BUSY grant retries
+     * only while its window has focus, never stealing another app's lease.
+     * No application callbacks run here. Revalidate after dropping USER. */
+    UINT saved = u32_suspend();
+    u32_backend.pause(retries < 4 ? 10u << retries : 100u);
+    u32_resume(saved);
+    if (u32_window(hwnd) != w || w->wire != wire ||
+        w->generation != generation || w->closing || u32_exiting)
+      return u32_fail(1400);
+    if (retries < 4) retries++;
+    goto retry;
+  }
   if (request.error)
     return u32_fail(request.error == -1 || request.error == -13 ? 5
                     : request.error == -12                      ? 8
                     : request.error == -16                      ? 170
                     : request.error == -2                       ? 1400
                     : request.error == -5                      ? 31
+                    : request.error == -110                    ? 1460
+                    : request.error == -11 || request.error == -4 ? 1237
                                                                 : 87);
   return 1;
 }

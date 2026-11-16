@@ -43,7 +43,7 @@ class DesktopV3Tests(unittest.TestCase):
         goldens = ROOT / 'tests/host/desktop/v3-goldens.json'
         self.assertEqual(record, json.loads(goldens.read_text()))
 
-    def test_production_presenter_adapter(self):
+    def production_presenter_adapter(self, hlmode_only=False):
         out=ROOT/'build/codex/f5-09-frames'
         out.mkdir(parents=True,exist_ok=True)
         work=ROOT/'build/host/desktop-v3';work.mkdir(parents=True,exist_ok=True)
@@ -66,9 +66,16 @@ class DesktopV3Tests(unittest.TestCase):
         subprocess.run([*common,'-D_POSIX_C_SOURCE=200809L','-include',str(ROOT/'tests/host/desktop/replay_base.h'),
                         '-I'+str(ROOT/'apps/desktop'),*(str(p) for p in sources),str(obj),
                         '-pthread','-Wl,--gc-sections','-o',str(binary)],check=True,env=env)
-        result=subprocess.run([binary,portrait,out],capture_output=True,text=True,env=env,timeout=30)
+        args=[binary,'--hlmode-only'] if hlmode_only else [binary,portrait,out]
+        result=subprocess.run(args,capture_output=True,text=True,env=env,timeout=30)
         (ROOT/'build/codex/f5-09b2-presenter.log').write_text(result.stdout+result.stderr)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_production_presenter_adapter(self):
+        self.production_presenter_adapter()
+
+    def test_hlmode_transient_and_terminal_lease_replies(self):
+        self.production_presenter_adapter(hlmode_only=True)
 
     def test_guest_fixture_and_predicate_dry_run(self):
         import copy
