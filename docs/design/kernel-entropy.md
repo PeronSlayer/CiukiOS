@@ -355,3 +355,27 @@ collector keeps both spinners at `max_wait<=2` and runs no round beside
 them; on a T23-like desktop (AC'97 refill IRQ every 10 ms, 2 ms desktop
 frames every 16 ms) there are no audio-refill overruns and no boosts, the
 refill waits at most one round (91 us measured) and turns stay under 1 ms.
+
+## Amendment 6: first-boot identity (fx-entropysid)
+
+An unseeded pool now permits idle-class jitter retries after the existing
+one-second minimum even before the first desktop frame. This supersedes
+Amendment 5's unconditional desktop gate: first logon itself needs entropy.
+Seeded background collection keeps the gate and every collection/health bound.
+
+The ordinary flags-zero getentropy API remains unchanged. The sealed SYSTEM
+ACCOUNT role alone may request `CIUKI_ENTROPY_BOOTSTRAP` in edx, with ecx=28,
+esi/edi=nonzero installation volume (low/high), ebp=0. These bytes are public
+machine identity (12) and the ready seed's empty-password salt (16), never
+credential randomness. The kernel prefers strong output, returning EAGAIN
+while it waits for up to five seconds from the first request. The next call
+after that deadline uses a separately labelled diversity fallback if needed,
+without changing pool readiness or credit. Material is cached for that volume
+for the boot; another volume is refused. ACCOUNT uses its existing durable
+SID intent and recovery protocol. No SID bytes are logged.
+
+The source research, fallback inputs, observed successful retry in the supplied
+boot capture, uniqueness limits and host verification are recorded in
+[fx-entropysid validation](../validation/fx-entropysid.md). This does not
+qualify jitter on hardware or guarantee uniqueness for exact deterministic VM
+clones with identical external inputs.

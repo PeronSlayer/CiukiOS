@@ -60,6 +60,9 @@ struct acct_kernel {
     int (*active_uid)(void *, uint32_t); /* 1 active/closing, 0 inactive, -errno */
     uint64_t (*monotonic_ms)(void *);
     int (*entropy)(void *, void *, size_t); /* 0 or -errno, all bytes or none */
+    /* Optional production first-boot seam: public SID (12) or blank salt
+     * (16) only. Bounded identity fallback, never credential randomness. */
+    int (*bootstrap_material)(void *, uint64_t volume, void *, size_t);
     void *(*allocate)(void *, size_t);
     void (*deallocate)(void *, void *, size_t); /* caller wipes first */
     int (*picture_valid)(void *, uint32_t uid, const char *relative);

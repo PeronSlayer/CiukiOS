@@ -120,6 +120,8 @@ int acct_sys_entropy(void *buffer, size_t bytes)
 { if (entropy_unready) { entropy_unready--; return -EAGAIN; }
   uint8_t *b=buffer; for (size_t i=0;i<bytes;i++) b[i]=(uint8_t)(++entropy_counter*7u); return 0; }
 int acct_sys_boot_flags(uint32_t *flags) { if (boot_flags_error) return boot_flags_error; *flags=boot_flags_value; return 0; }
+int acct_sys_bootstrap_material(uint64_t volume, void *buffer, size_t bytes)
+{ if (!volume) return -EINVAL; return acct_sys_entropy(buffer,bytes); }
 int acct_sys_file_present(const char *path) { return strstr(path,"/System/Security/Pictures/")!=NULL && picture_present; }
 void acct_sys_log(const char *line) { printf("  [service] %s\n",line); }
 

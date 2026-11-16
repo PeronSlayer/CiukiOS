@@ -29,6 +29,7 @@ uint32_t acct_sys_pid(void);
 int acct_sys_pids(uint32_t *pids, unsigned capacity);
 uint64_t acct_sys_monotonic_ms(void);
 int acct_sys_entropy(void *buffer, size_t bytes); /* 0 or -errno, all bytes or none */
+int acct_sys_bootstrap_material(uint64_t volume, void *buffer, size_t bytes);
 int acct_sys_boot_flags(uint32_t *flags);          /* this start's CIUKI_BOOT_* bits */
 int acct_sys_file_present(const char *path);       /* 1 regular file, 0 absent, -errno */
 void acct_sys_log(const char *line);               /* kernel debug log, one line */

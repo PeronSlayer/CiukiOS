@@ -179,7 +179,9 @@ int acct_boot_identity(struct acct_store *s, struct acct_db *d, int create)
         if(s->io.read(s->io.ctx,"machine.sid",existing,sizeof(existing),&m)!=-ENOENT) return -EIO;
         if(!create) return -ENOENT;
         memset(p,0,128); memcpy(p,"CIUKISPR",8); w32(p+8,b.origin); w64(p+16,s->volume); memcpy(p+40,b.seed_digest,32);
-        e=acct_boot_result(s,ACCT_BOOT_ENTROPY_SID,s->kernel.entropy(s->kernel.ctx,p+24,12)); if(e) return e;
+        e=s->kernel.bootstrap_material ? s->kernel.bootstrap_material(s->kernel.ctx,s->volume,p+24,12) :
+            s->kernel.entropy(s->kernel.ctx,p+24,12);
+        e=acct_boot_result(s,ACCT_BOOT_ENTROPY_SID,e); if(e) return e;
         if(azero(p+24,12)) return acct_boot_result(s,ACCT_BOOT_ENTROPY_SID,-EAGAIN);
         sha256(p,96,p+96); e=durable(s,"bootstrap.sid",p,128); if(e) return e;
     } else {

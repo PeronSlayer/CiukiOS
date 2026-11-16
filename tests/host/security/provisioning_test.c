@@ -176,6 +176,41 @@ static struct outcome promotion(int ready)
     }
     return o;
 }
+/* fx-entropysid: only bootstrap uses the new material seam. Model the
+ * kernel deadline here; the production kernel policy has its own fixture. */
+static unsigned bootstrap_calls, credential_calls;
+static int bootstrap_material(void *ctx, uint64_t volume, void *out, size_t n)
+{
+    struct fake *f=ctx; assert(volume==VOLUME && (n==12 || n==16)); bootstrap_calls++;
+    if (f->now<5000) return -EAGAIN;
+    memset(out,n==12?0x53:0x17,n); return 0;
+}
+static int unavailable_credentials(void *ctx, void *out, size_t n)
+{ (void)ctx; (void)out; (void)n; credential_calls++; return -EAGAIN; }
+static void bootstrap_fallback(void)
+{
+    uint8_t seed[ACCT_FILE_MAX]; size_t n=ready_seed(seed);
+    struct fake f; fake_init(&f); stage(&f,seed,n,1);
+    struct acct_store st=fake_store(&f); struct acct_service s;
+    st.kernel.bootstrap_material=bootstrap_material; st.kernel.entropy=unavailable_credentials;
+    assert(!acct_service_open(&s,&st,1) && !s.available);
+    for (f.now=0;f.now<5000;f.now+=2000) {
+        assert(acct_firstboot_promote(&s)==-EAGAIN && !s.available && !present(&f,"machine.sid") && !present(&f,"accounts.db"));
+    }
+    assert(f.now==6000 && acct_firstboot_promote(&s)==ACCT_FIRSTBOOT_PROMOTED);
+    check_promoted(&f,&s,1); assert(!credential_calls && bootstrap_calls==5);
+    uint32_t sid[3];memcpy(sid,s.db.sid,12);
+    assert(!memcmp(sid,(uint8_t[12]){[0 ... 11]=0x53},12));
+    /* A password change must still refuse missing credential entropy. */
+    struct acct_request q;struct acct_response r;
+    fake_request(&q,ACCT_PASSWORD,s.db.generation,1000,NULL,"new password");
+    assert(fake_run(&s,1,&q,&r)==-EAGAIN && credential_calls==1 && bootstrap_calls==5);
+    acct_service_close(&s);fake_powercut(&f);
+    st=fake_store(&f);st.kernel.bootstrap_material=bootstrap_material;st.kernel.entropy=unavailable_credentials;
+    assert(!acct_service_open(&s,&st,1) && s.available && !memcmp(s.db.sid,sid,12) && bootstrap_calls==5);
+    check_promoted(&f,&s,1);acct_service_close(&s);fake_destroy(&f);
+    puts("PASS fx-entropysid provisioning: bounded bootstrap wait, SID and blank salt only, durable SID reused after restart, password change still EAGAIN without strong entropy");
+}
 
 /* ---- missing/contradictory evidence: closed, nothing published ---- */
 static void contradictory(void)
@@ -397,7 +432,8 @@ int main(int argc, char **argv)
             printf("PASS H08 %s seed promotion: exact published records, one machine SID, seed removed, no residual replay, all %u cuts (%u recovered, %u safely closed)\n",
                    ready ? "ready" : "Setup", o.boundaries, o.recovered, o.closed);
         }
-    } else if (!strcmp(argv[1], "contradictory")) contradictory();
+    } else if (!strcmp(argv[1], "bootstrap-fallback")) bootstrap_fallback();
+    else if (!strcmp(argv[1], "contradictory")) contradictory();
     else if (!strcmp(argv[1], "migration")) migration();
     else if (!strcmp(argv[1], "repair")) repair();
     else return 2;
