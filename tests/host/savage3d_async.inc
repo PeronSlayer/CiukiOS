@@ -113,8 +113,17 @@ static void mesa_async3d(void)
         if (retirement==0) { /* live client, no subsequent control */
             drm_reap(s,async_live3d);CHECK(gpu3d.mesa_active && s->drm);
             async_hold3d=false;
-            m.reg[SAVAGE_EVENT_STATUS/4]=async_tag3d;drm_reap(s,async_live3d);
+            m.reg[SAVAGE_EVENT_STATUS/4]=async_tag3d;
+            /* fx-q3mesa3: a drained stream inside the hold is retired but
+             * keeps the claim (no 2D restore, no re-save on the next control). */
+            unsigned held_writes=writes3d;
+            drm_reap(s,async_live3d);
+            CHECK(gpu3d.mesa_active && gpu3d.mesa_parked && !test_engine.drm_count && test_engine.drm_done==test_engine.drm_tail);
+            CHECK(writes3d==held_writes && accel_inflight && s->drm);
+            m.us=gpu3d.mesa_queued_us+SAVAGE3D_MESA_HOLD_US;
+            drm_reap(s,async_live3d);
             CHECK(!gpu3d.mesa_active && !accel_inflight && s->drm && !async_frees3d);
+            CHECK(m.reg[0x8128/4]==0x12345678 && m.reg[SAVAGE3D_BCI_POWER/4]==0x3f00);
             CHECK(!drm_close_service(s));
         } else {
             /* The production live predicate covers both lease revocation
@@ -139,4 +148,54 @@ static void mesa_async3d(void)
         free(s);async_hold3d=false;finish();
     }
     puts("Async retirement: periodic idle release, lease revocation/process death mid-batch, cleanup after admission loss and failed-restore client/heap/exclusion retention PASS");
+    /* fx-q3mesa3: one lease presentation per frame. The per-frame sample of
+     * all four planes (4 x 2 pages x 16 words) and, after the copy, the
+     * front buffer's own pages (2 x 16 words) under one barrier and claim.
+     * The full check read 2 x 1024 words of the front pages every frame. */
+    for (unsigned fault=0;fault<3;fault++) {
+        async_prepare3d();async_hold3d=false;
+        CHECK(!savage3d_mesa_guards(&gpu3d,&c,true));
+        CHECK(!savage3d_mesa_queue(&gpu3d,&c,words,ARRAY_SIZE(words)));
+        /* 1: a drawing overrun into a sampled word of the depth plane's
+         * trailing guard; 2: into an unsampled word (open/close catch it). */
+        uint32_t depth_tail=c.depth+((c.depth_pitch*((c.height+15)&~15u)+4095u)&~4095u);
+        if (fault==1) store3d(depth_tail+512,0,4);
+        if (fault==2) store3d(depth_tail+516,0,4);
+        unsigned accesses=memory3d,copies=scanout_copies3d;
+        int e=savage3d_mesa_present(&gpu3d,&c,&device);
+        if (fault==1) { CHECK(e==-EIO && gpu3d.guard_offset==depth_tail+512 && scanout_copies3d==copies); }
+        else {
+            CHECK(!e && scanout_copies3d==copies+1 && memory3d-accesses==8*16+2*16);
+            CHECK(!gpu3d.mesa_active && !gpu3d.dirty && !accel_inflight && !drawing && !locks && m.reg[0x8128/4]==0x12345678);
+            uint32_t pixel;memcpy(&pixel,device.mapped+16*device.pitch+16*4,4);CHECK(pixel==0xffabcdef);
+            if (fault==2) CHECK(savage3d_mesa_guards(&gpu3d,&c,false)==-EIO && gpu3d.guard_offset==depth_tail+516);
+            if (!fault) printf("Q3MESA3_PRESENT guard_reads=%u (was 128+2048) copies=1\n",memory3d-accesses);
+        }
+        finish();
+    }
+    puts("fx-q3mesa3 lease presentation: one barrier/claim, sampled plane and front guards, overrun detection PASS");
+    /* fx-q3mesa3 cost model: a CPU-bound game's ~22 controls per frame,
+     * each stream drained before the worker's next poll. Before: every poll
+     * released (2D restore, power back) and every control re-entered
+     * (save, power on). After: one release, at the frame's barrier. */
+    unsigned cost[2][4];
+    for (unsigned held=0;held<2;held++) {
+        async_prepare3d();async_hold3d=false;
+        unsigned w=writes3d,p=power_writes3d,r=m.status_reads,h=m.half_reads,e=m.event_reads;
+        for (unsigned i=0;i<22;i++) {
+            CHECK(!savage3d_mesa_queue(&gpu3d,&c,words,ARRAY_SIZE(words)));
+            if (!held) m.us=gpu3d.mesa_queued_us+SAVAGE3D_MESA_HOLD_US;
+            CHECK(!savage3d_mesa_poll(&gpu3d) && gpu3d.mesa_active==(held!=0) && !locks);
+        }
+        CHECK(!savage3d_mesa_sync(&gpu3d) && !gpu3d.mesa_active && !gpu3d.dirty && !accel_inflight);
+        CHECK(m.reg[0x8128/4]==0x12345678 && m.reg[SAVAGE3D_BCI_POWER/4]==0x3f00);
+        CHECK(load3d(destination3d(c.front,256,4,0,0),4)==0xffabcdef);
+        cost[held][0]=writes3d-w;cost[held][1]=power_writes3d-p;
+        cost[held][2]=(m.status_reads-r)+(m.half_reads-h);cost[held][3]=m.event_reads-e;
+        finish();
+    }
+    CHECK(cost[1][0]<cost[0][0] && cost[1][1]<cost[0][1] && cost[1][2]<cost[0][2]);
+    printf("Q3MESA3_HOLD controls=22 bci_words before=%u after=%u power_writes before=%u after=%u status_half_reads before=%u after=%u event_reads before=%u after=%u\n",
+        cost[0][0],cost[1][0],cost[0][1],cost[1][1],cost[0][2],cost[1][2],cost[0][3],cost[1][3]);
+    puts("fx-q3mesa3 drained-stream hold: tickets retired every poll, one release per frame barrier, state and power restored PASS");
 }

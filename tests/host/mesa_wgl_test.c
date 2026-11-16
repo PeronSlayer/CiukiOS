@@ -429,8 +429,11 @@ int main(int argc,char **argv) {
         if(!frame) uploaded=model.uploaded;
         else assert(model.uploaded==uploaded);
     }
-    printf("WGL costs: frames=%u triangles=%u upload=%u spans=%u\n",model.presents,model.gpu.triangles,uploaded,model.reads);
+    printf("WGL costs: frames=%u triangles=%u upload=%u spans=%u upload_records=%u\n",model.presents,model.gpu.triangles,uploaded,model.reads,model.uploads);
     assert(model.presents==10 && model.gpu.triangles==10 && uploaded==512u*512u*4u+2048u);
+    /* fx-q3mesa3: Savage texture records use the 256 KiB kernel bound
+     * (1 MiB level: 4 records, the 2 KiB texture: 1); 64 KiB made 17. */
+    assert(model.uploads==5);
     assert((model.gpu.state[0x27]&(3u<<25))==(3u<<25));
     assert((model.gpu.state[0x27]&255u)==0x99u && ((model.gpu.state[0x27]>>12)&255u)==0x33u);
     assert((model.gpu.state[0x32]&7u)==6u); /* Mesa reverses LEQUAL to GEQUAL. */

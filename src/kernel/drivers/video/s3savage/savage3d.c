@@ -1380,9 +1380,24 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
 /* Authorized 1:1 native presentation. Use the same EXA destination
  * PBD, source SBD copy as offscreen COPY. The current framebuffer supplies
  * the linear destination stride, never the old scanout mode. */
-static int scanout(void *owner,const struct render3d_resource *source,const struct fb_device *fb)
+/* fx-q3mesa3: the Mesa lease presentation checks the copied front buffer's
+ * guard pages with the per-frame sample (16 words per page, both pages:
+ * 32 uncached reads instead of 2048). The scanout destination ends where the
+ * private heap begins (front guard side 0 is heap_first when the leased
+ * mode fills the framebuffer), so a destination overrun reaches the first
+ * sampled word of that page; the whole pages are checked at open/close. */
+static int sampled_guards(struct savage3d_device *d,const struct render3d_resource *r)
 {
-    struct savage3d_device *d=owner;
+    for (unsigned side=0;side<2;side++) for (unsigned i=0;i<4096;i+=256) {
+        uint32_t off=r->offset+(side ? r->reserved-4096 : 0)+i;
+        uint32_t value=memory_read(d,false,off,4);
+        if (value!=0xa55ac33cu) { d->expected=0xa55ac33cu; d->actual=value; d->guard_offset=off; return -EIO; }
+    }
+    return 0;
+}
+static int scanout_checked(struct savage3d_device *d,const struct render3d_resource *source,
+                           const struct fb_device *fb,bool sampled)
+{
     unsigned bytes=pixel_bytes(source);
     if (!d || !d->locked || d->lost || !fb || !fb->present || fb->generation!=d->generation ||
         source->width>fb->width || source->height>fb->height || fb->bpp!=bytes*8 ||
@@ -1406,7 +1421,7 @@ static int scanout(void *owner,const struct render3d_resource *source,const stru
     if (!e) {
         d->copies++; d->scanouts++;
         struct render3d_resource checked=*source;
-        e=guards(d,&checked,false);
+        e=sampled ? sampled_guards(d,&checked) : guards(d,&checked,false);
     }
     if (d->dirty && d->engine->cpu_safe && !d->engine->event_pending && !d->engine->quarantined) {
         d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
@@ -1415,6 +1430,8 @@ static int scanout(void *owner,const struct render3d_resource *source,const stru
     }
     return e;
 }
+static int scanout(void *owner,const struct render3d_resource *source,const struct fb_device *fb)
+{ return scanout_checked(owner,source,fb,false); }
 /* On-demand download of one resident attachment into its canonical shadow
  * (render3d sync, inside enter/leave on proven-idle engines). Only the tile
  * register is borrowed, restored and verified at the end; the job
@@ -2732,7 +2749,15 @@ int savage3d_mesa_poll(struct savage3d_device *d)
     int e=mesa_resume(d); if (e) return e;
     e=savage2d_drm_poll(d->engine);
     if (e) return mesa_release(d,e);
-    if (!d->engine->drm_count) {
+    /* fx-q3mesa3: the display worker polls before every job and every
+     * 10 ms. A drained stream used to be released at once: the 2D state
+     * restored, the 3D engine power returned, and the client's next
+     * control (Quake III makes ~22 a frame, a few ms apart) entered, saved
+     * and powered everything again. Completed tickets are still retired
+     * here on every poll; the claim itself is kept until the client has
+     * submitted nothing for SAVAGE3D_MESA_HOLD_US. Presentation, CPU
+     * transfers, close and lease loss synchronize and release as before. */
+    if (!d->engine->drm_count && now_us(d)-d->mesa_queued_us>=SAVAGE3D_MESA_HOLD_US) {
         e=savage2d_drm_finish(d->engine);
         return mesa_release(d,e);
     }
@@ -2765,6 +2790,7 @@ int savage3d_mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *
         if (!e && at<n && d->job_yield) d->job_yield(d->memory.ctx);
     }
     if (e) return mesa_release(d,e);
+    d->mesa_queued_us=now_us(d);
     mesa_park(d); return 0;
 }
 int savage3d_mesa_submit(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n)
@@ -2832,6 +2858,7 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
     if(!texture) { int restored=tile_restore(d,saved); if(restored) { quarantine(d); e=restored; } }
     leave(d); return e;
 }
+static int mesa_guards(struct savage3d_device *,const struct mesa_drm_config *,bool,bool,unsigned);
 int savage3d_mesa_present(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb)
 {
     if(!d || !qualified(d,d->generation) || !fb || c->color_bits!=fb->bpp) return -EOPNOTSUPP;
@@ -2841,9 +2868,14 @@ int savage3d_mesa_present(struct savage3d_device *d,const struct mesa_drm_config
         .reserved=((c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u)+8192u,
         .bytes=c->width*c->height*4u,.shadow=(void *)c,.hardware=true,.resident=true};
     int e=enter(d); if(e) return e;
-    /* Existing scanout checks the target's guards and performs a bounded,
-     * explicit GPU copy to the framebuffer selected by the valid lease. */
-    e=scanout(d,&r,fb);
+    /* fx-q3mesa3: one barrier and one claim per frame. The per-frame guard
+     * sample of every plane (formerly savage3d_mesa_guards_sample, called
+     * by the owner first with its own barrier and enter/leave) runs inside
+     * this claim, before the copy. Scanout then performs the bounded,
+     * explicit GPU copy to the framebuffer selected by the valid lease and
+     * samples the copied front buffer's guards (sampled_guards). */
+    e=mesa_guards(d,c,false,false,256);
+    if(!e) e=scanout_checked(d,&r,fb,true);
     leave(d); return e;
 }
 
