@@ -7,16 +7,21 @@
 #include "acc_test.h"
 #include <errno.h>
 #include <sys/stat.h>
+#include <time.h>
+#include <pthread.h>
+#include "l10n.h"
 
 #define I0 "1111111111111111111111111111111111111111111111111111111111111111"
 #define I1 "2222222222222222222222222222222222222222222222222222222222222222"
 #define I2 "3333333333333333333333333333333333333333333333333333333333333333"
 static struct ciuki_update_job kernel;
+static pthread_mutex_t kernel_lock=PTHREAD_MUTEX_INITIALIZER;
 static unsigned stages, cancels, confirms, rollbacks, restarts; static int fail_next; static char staged[256];
 static int call(void *ctx, struct ciuki_update_job *j)
 {
     (void)ctx; assert(j->version == CIUKI_UPDATE_VERSION && j->size == sizeof(*j));
-    if (fail_next) { int e = fail_next; fail_next = 0; return e; }
+    pthread_mutex_lock(&kernel_lock);
+    if (fail_next) { int e = fail_next; fail_next = 0; pthread_mutex_unlock(&kernel_lock); return e; }
     switch (j->action) {
     case CIUKI_UPDATE_STAGE:
         stages++; snprintf(staged, sizeof(staged), "%s", j->path);
@@ -29,7 +34,13 @@ static int call(void *ctx, struct ciuki_update_job *j)
     }
     uint32_t action = j->action; char path[256]; memcpy(path, j->path, sizeof(path));
     *j = kernel; j->action = action; memcpy(j->path, path, sizeof(path));
+    pthread_mutex_unlock(&kernel_lock);
     return 0;
+}
+static void wait_install(struct upd_app *a)
+{
+    for(unsigned i=0;a->worker && i<10000;i++) { struct timespec pause={0,1000000}; nanosleep(&pause,NULL); upd_poll(a); }
+    assert(!a->worker);
 }
 static int restart(void *ctx) { (void)ctx; restarts++; return 0; }
 static const struct upd_host host = { NULL, call, restart, NULL, NULL };
@@ -102,11 +113,11 @@ int main(int argc, char **argv)
     du_invalidate(&ui, (struct du_rect){ 0, 0, UPD_W, UPD_H }); du_render(&ui); at_save(folder, "update-ready", &ui);
     /* A standard user is refused by the kernel (administrators only). */
     at_click_widget(&ui, UPD_INSTALL); assert(ui.dialog.id == UPD_D_INSTALL && strstr(ui.dialog.text, "1.0.0-beta.2"));
-    fail_next = -EPERM; at_tap(&ui, DU_KEY_ENTER);
+    fail_next = -EPERM; at_tap(&ui, DU_KEY_ENTER); wait_install(&app);
     assert(!stages && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "administrator"));
     du_render(&ui); at_save(folder, "update-admin", &ui); at_tap(&ui, DU_KEY_ENTER);
     /* Install: staged, Restart now asked; the desktop restarts on Yes. */
-    at_click_widget(&ui, UPD_INSTALL); at_tap(&ui, DU_KEY_ENTER);
+    at_click_widget(&ui, UPD_INSTALL); at_tap(&ui, DU_KEY_ENTER); wait_install(&app);
     assert(stages == 1 && !strcmp(staged, path) && ui.dialog.id == UPD_D_RESTART);
     assert(app.packages[1].state == UPD_STAGED && strstr(du_get(&ui, UPD_STATUS)->text, "installs when CiukiOS restarts"));
     du_render(&ui); at_save(folder, "update-staged", &ui);
@@ -126,6 +137,39 @@ int main(int argc, char **argv)
     at_click_widget(&ui, UPD_CLOSE); assert(app.closing);
     remove(path); snprintf(path, sizeof(path), "%s/BETA1.CUP", dir); remove(path);
     snprintf(path, sizeof(path), "%s/broken.cup", dir); remove(path); snprintf(path, sizeof(path), "%s/notes.txt", dir); remove(path); remove(dir);
+    /* fx-updateux: SSH-driven status changes, both languages and schemes. */
+    const char *languages[]={"en","it"},*themes[]={"Ciuki Blue","Platinum"};
+    const char *phases[]={"verify","copy","finalize","pending","done","failed"};
+    for(unsigned language=0;language<2;language++)for(unsigned theme=0;theme<2;theme++) {
+        assert(!ciuki_intl_set_language(languages[language]));
+        memset(&kernel,0,sizeof(kernel));memcpy(kernel.identity,I0,65);
+        du_init(&ui,pixels,UPD_W,UPD_H);upd_attach(&app,&ui,&host);ui.focused_window=1;
+        assert(!du_theme_use(&ui,themes[theme]));
+        for(unsigned phase=0;phase<6;phase++) {
+            kernel.sequence=42;kernel.phase=phase+1;kernel.progress=phase==3 ? 100 : 63;
+            kernel.flags=phase<3 ? CIUKI_UPDATE_FLAG_BUSY : phase==3 ? CIUKI_UPDATE_FLAG_PENDING | CIUKI_UPDATE_FLAG_RESTART :
+                         phase==4 ? CIUKI_UPDATE_FLAG_LIVE : 0;
+            snprintf(kernel.title,sizeof(kernel.title),"CiukiOS Update");strcpy(kernel.pending_version,"1.0 Beta update 54");
+            strcpy(kernel.components,"Applications and libraries; Icons and artwork; Version records");
+            strcpy(kernel.target,I1);kernel.pending_files=4;
+            strcpy(kernel.in_use,phase==3 ? "Telegram; CiukiNote" : "");
+            upd_poll(&app);
+            if(phase<3)assert(!ui.dialog.kind && du_get(&ui,UPD_RESTART)->disabled);
+            if(phase==1)assert(strstr(du_get(&ui,UPD_ACTIVITY)->text,language ? "Copia dei file" : "Copying files"));
+            if(phase==3) {
+                assert(ui.dialog.kind && ui.dialog.id==UPD_D_RESTART);
+                assert(strstr(ui.dialog.items[ui.dialog.count-1].text,language ? "Più tardi" : "Later"));
+            }
+            du_render(&ui);char name[96];snprintf(name,sizeof(name),"update-%s-%s-%s",languages[language],theme ? "platinum" : "ciuki-blue",phases[phase]);at_save(folder,name,&ui);
+            if(phase==3) {
+                unsigned before=restarts;at_tap(&ui,DU_KEY_ESC);assert(restarts==before && !ui.dialog.kind);
+                upd_poll(&app);assert(!ui.dialog.kind && (app.status.flags & CIUKI_UPDATE_FLAG_PENDING));
+            }
+            if(phase==4)assert(!ui.dialog.kind && du_get(&ui,UPD_RESTART)->disabled);
+        }
+        upd_destroy(&app);
+    }
+    assert(!ciuki_intl_set_language("en"));
     puts("PASS update: .cup header and manifest, malformed packages refused, identity classification, folder scan, Browse, Install with restart, administrator only, Cancel, Confirm, Restore");
     return 0;
 }

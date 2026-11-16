@@ -57,6 +57,10 @@ int ciuki_system_job(unsigned job, uint32_t *done);
 int ciuki_system_setting_set(unsigned setting, const char *text, size_t length);
 /* fx-ota: CiukiOS update packages (abi.h CIUKI_RECOVERY_UPDATE). The caller
  * fills job->action (and job->path for STAGE); version/size are set here.
+ * STATUS is read-only for every session. STAGE applies live if safe, otherwise
+ * leaves the complete package pending; RETRY rechecks programs after they close.
+ * No action initiates a restart. phase/progress/title/components/in_use describe
+ * the installation and CIUKI_UPDATE_FLAG_RESTART marks deferred completion.
  * Returns 0, or -1 with errno (EPERM: not an administrator; EILSEQ: bad
  * signature or hash; ESTALE: built for another installed version; EBUSY: an
  * unconfirmed update is armed; ENOENT: nothing to roll back). job->reason

@@ -34,11 +34,14 @@ struct security_subject;
 struct w32_delivery;
 struct w32_process;
 struct w32_thread;
+struct proc_update_image;
 struct process {
     uint32_t pid, ppid, pgid, slot;
     struct security_subject *subject; /* immutable; assigned before publication */
     enum proc_personality personality;
     struct w32_process *w32;
+    struct proc_update_image *update_images; /* loaded Win32 source basenames, until exit */
+    bool update_images_unknown; /* allocation/census overflow: conservative fallback */
     uint32_t w32_image, w32_peb, w32_dispatcher, w32_stack_reserve, w32_stack_commit;
     uint32_t w32_source, w32_source_bytes;
     char w32_source_name[778]; /* MAX_PATH ACP characters encoded as UTF-8 */

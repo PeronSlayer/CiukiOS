@@ -367,10 +367,60 @@ static void update_say(struct ciuki_update_job *r, const char *text)
     size_t n = strlen(text); if (n >= sizeof(r->reason)) n = sizeof(r->reason) - 1;
     memcpy(r->reason, text, n); r->reason[n] = 0;
 }
+static struct ciuki_update_job update_view;
+static bool update_busy, update_cached;
+static void update_view_progress(unsigned phase,unsigned done,unsigned total)
+{
+    update_view.phase=phase;
+    update_view.progress=total ? (uint32_t)((uint64_t)done*100u/total) : 0;
+}
+static void update_view_metadata(const struct update_header *h)
+{
+    memcpy(update_view.title,h->title,sizeof(update_view.title));
+    memcpy(update_view.components,h->components,sizeof(update_view.components));
+    memcpy(update_view.pending_version,h->version,sizeof(update_view.pending_version));
+    memcpy(update_view.target,h->target_identity,sizeof(h->target_identity));
+    update_view.pending_files=h->files; update_view.restart_files=h->restart_files;
+}
+static int update_try_live(struct vfs_table *t,unsigned drive,struct ciuki_update_job *r)
+{
+    struct update_result result;
+    int e=update_live_apply(t,drive,&result,update_view.in_use);
+    if(e==-EBUSY) {
+        update_view.phase=CIUKI_UPDATE_PHASE_PENDING;
+        update_say(r,update_view.in_use[0] ? "close the listed programs and retry, or restart later" :
+                   "waiting for the user's restart decision");
+        return 0;
+    }
+    if(!e) {
+        /* A live-only set does not need a trial boot. Count the installation
+         * and retain its rollback set as the known-good current version. */
+        int status=bootstat_update_arm(BOOTSTAT_UPDATE_DEFAULT_LIMIT,true,true);
+        if(!status)status=bootstat_update_settle(true);
+        update_view.flags|=CIUKI_UPDATE_FLAG_LIVE;
+        update_view.phase=CIUKI_UPDATE_PHASE_DONE; update_view.progress=100;
+        update_say(r,status ? "applied live; boot-status bookkeeping could not be saved" : "applied live; no restart is needed");
+    } else update_say(r,result.rolled_back ? "installation failed; the previous version was restored" :
+                         "installation failed; startup recovery may be needed");
+    return sysvc_error(e);
+}
 static int update_job(struct process *p, struct security_subject *s, struct ciuki_update_job *r)
 {
     const struct ciuki_credential *c = security_subject_credential(s);
-    if (!sysvc_admin(s)) return -EPERM;
+    if (r->action!=CIUKI_UPDATE_STATUS && !sysvc_admin(s)) return -EPERM;
+    if(r->action==CIUKI_UPDATE_STATUS && (__atomic_load_n(&update_busy,__ATOMIC_ACQUIRE) || update_cached)) {
+        *r=update_view;
+        if(__atomic_load_n(&update_busy,__ATOMIC_ACQUIRE))r->flags|=CIUKI_UPDATE_FLAG_BUSY;
+        else {
+            struct bootstat_record state; bootstat_update_get(&state);
+            r->state=state.update_state; r->fails=state.update_fails; r->generation=state.update_generation;
+            const struct update_trial *settings=update_trial_settings ? update_trial_settings() : 0;
+            r->flags &= ~CIUKI_UPDATE_FLAG_HELD;
+            if(settings && settings->confirm_manual && state.update_state==BOOTSTAT_UPDATE_ARMED)r->flags|=CIUKI_UPDATE_FLAG_HELD;
+        }
+        r->version=CIUKI_UPDATE_VERSION; r->size=sizeof(*r); r->action=CIUKI_UPDATE_STATUS;
+        return 0;
+    }
     struct vfs_table *t = fs_contig_alloc(sizeof(*t));
     if (!t) return -ENOMEM;
     unsigned drive = 2;
@@ -379,8 +429,17 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
     struct update_status st; memset(&st, 0, sizeof(st));
     struct bootstat_record b; bootstat_update_get(&b);
     if (!e) e = sysvc_error(update_status(t, drive, &st));
+    if(!e && r->action!=CIUKI_UPDATE_STATUS) {
+        memcpy(update_view.identity,st.identity,sizeof(st.identity));memcpy(update_view.base,st.base,sizeof(st.base));
+        if(r->action==CIUKI_UPDATE_RETRY) {
+            memcpy(update_view.title,st.title,sizeof(st.title));memcpy(update_view.components,st.components,sizeof(st.components));
+            memcpy(update_view.pending_version,st.version,sizeof(st.version));memcpy(update_view.target,st.target,sizeof(st.target));
+            update_view.pending_files=st.pending_files;update_view.restart_files=st.restart_files;
+        }
+    }
     if (!e) switch (r->action) {
-    case CIUKI_UPDATE_STATUS: update_say(r, st.pending ? "an update is staged for the next start" : "no update staged"); break;
+    case CIUKI_UPDATE_STATUS:
+        update_say(r,update_view.reason[0] ? update_view.reason : st.pending ? "an update is staged for the next start" : "no update staged"); break;
     case CIUKI_UPDATE_STAGE: {
         size_t n = 0;
         while (n < sizeof(r->path) && r->path[n]) n++;
@@ -397,8 +456,19 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
          * a migrated volume is retired at the next start, before the apply. */
         if (!e && nl_exec_trial && nl_exec_trial(t, drive) == 1) (void)layout_request(t, drive, NL_EXEC_FINALIZE);
         if (f.close) f.close(f.cookie);
+        if(!e) {
+            struct update_status staged;
+            e=sysvc_error(update_status(t,drive,&staged));
+            if(!e && !staged.layout_migration && (!nl_exec_trial || nl_exec_trial(t,drive)!=1))e=update_try_live(t,drive,r);
+            else if(!e) { update_view.phase=CIUKI_UPDATE_PHASE_PENDING; update_say(r,"layout migration pending; restart required"); }
+        }
         break;
     }
+    case CIUKI_UPDATE_RETRY:
+        if(!st.pending) { e=-ENOENT; update_say(r,"no update is pending"); }
+        else if(nl_exec_trial && nl_exec_trial(t,drive)==1) { update_say(r,"layout migration pending; restart required"); }
+        else e=update_try_live(t,drive,r);
+        break;
     case CIUKI_UPDATE_CONFIRM:
         if (b.update_state != BOOTSTAT_UPDATE_ARMED) { update_say(r, "no update is waiting for confirmation"); break; }
         bootstat_hold_completion(false);
@@ -406,7 +476,7 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
         update_say(r, e ? "cannot write the boot status" : "confirmed: this version is the known-good one");
         break;
     case CIUKI_UPDATE_CANCEL:
-        e = sysvc_error(update_cancel(t, drive));
+        e = st.recovering ? -EBUSY : sysvc_error(update_cancel(t, drive));
         update_say(r, e ? "cannot remove the staged package" : "the staged package was removed");
         break;
     case CIUKI_UPDATE_ROLLBACK:
@@ -430,7 +500,9 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
             memcpy(r->identity, st.identity, sizeof(st.identity)); memcpy(r->base, st.base, sizeof(st.base));
             memcpy(r->target, st.target, sizeof(st.target)); memcpy(r->pending_version, st.version, sizeof(r->pending_version));
             r->pending_files = st.pending_files;
-            r->flags = (st.pending ? CIUKI_UPDATE_FLAG_PENDING : 0) | (st.rollback_set ? CIUKI_UPDATE_FLAG_ROLLBACK_SET : 0);
+            r->restart_files = st.restart_files;
+            memcpy(r->title,st.title,sizeof(r->title)); memcpy(r->components,st.components,sizeof(r->components));
+            r->flags = (st.pending || st.recovering ? CIUKI_UPDATE_FLAG_PENDING : 0) | (st.rollback_set ? CIUKI_UPDATE_FLAG_ROLLBACK_SET : 0);
         }
         bootstat_update_get(&b);
         r->state = b.update_state; r->fails = b.update_fails; r->limit = b.update_limit ? b.update_limit : BOOTSTAT_UPDATE_DEFAULT_LIMIT;
@@ -438,6 +510,15 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
         if (b.update_flags & BOOTSTAT_UPF_TRIAL) r->flags |= CIUKI_UPDATE_FLAG_TRIAL;
         const struct update_trial *trial = update_trial_settings ? update_trial_settings() : 0;
         if (trial && trial->confirm_manual && b.update_state == BOOTSTAT_UPDATE_ARMED) r->flags |= CIUKI_UPDATE_FLAG_HELD;
+        r->sequence=update_view.sequence; r->phase=update_view.phase; r->progress=update_view.progress;
+        r->error=update_view.error;
+        if(!r->phase && st.rollback_set && !st.pending && !strncmp(st.identity,st.target,UPDATE_HEX))r->phase=CIUKI_UPDATE_PHASE_DONE;
+        memcpy(r->in_use,update_view.in_use,sizeof(r->in_use));
+        if(r->flags & CIUKI_UPDATE_FLAG_PENDING) {
+            r->flags|=CIUKI_UPDATE_FLAG_RESTART;
+            if(r->phase!=CIUKI_UPDATE_PHASE_FAILED)r->phase=CIUKI_UPDATE_PHASE_PENDING;
+        } else if(update_view.flags & CIUKI_UPDATE_FLAG_LIVE)r->flags|=CIUKI_UPDATE_FLAG_LIVE;
+        if(r->action==CIUKI_UPDATE_CANCEL) { r->phase=CIUKI_UPDATE_PHASE_IDLE; r->in_use[0]=0; }
         vfs_table_destroy(t);
     }
     fs_contig_free(t, sizeof(*t));
@@ -448,12 +529,49 @@ static int update_call(struct process *p, struct security_subject *s, struct tra
 {
     struct ciuki_update_job *r = kzalloc(sizeof(*r));
     if (!r) return -ENOMEM;
-    int e = tf->edx != sizeof(*r) ? -EINVAL : copy_from_user(r, tf->ecx, sizeof(*r));
-    if (!e && (r->version != CIUKI_UPDATE_VERSION || r->size != sizeof(*r))) e = -EINVAL;
-    if (!e) {
-        e = update_job(p, s, r);
-        int back = copy_to_user(tf->ecx, r, sizeof(*r));
-        if (!e) e = back;
+    uint32_t bytes=tf->edx;
+    int e = bytes!=sizeof(*r) && bytes!=640 ? -EINVAL : copy_from_user(r,tf->ecx,bytes);
+    if(!e && !((r->version==CIUKI_UPDATE_VERSION && r->size==sizeof(*r) && bytes==sizeof(*r)) ||
+               (r->version==1 && r->size==640 && bytes==640))) e=-EINVAL;
+    bool decoded=!e;
+    if(decoded) { r->flags=0; memset(r->identity,0,sizeof(*r)-__builtin_offsetof(struct ciuki_update_job,identity)); }
+    bool mutating=!e && r->action!=CIUKI_UPDATE_STATUS;
+    if(mutating && !sysvc_admin(s)) { e=-EPERM; update_say(r,"administrator authority required"); }
+    bool acquired=false;
+    if(mutating && !e) {
+        acquired=!__atomic_exchange_n(&update_busy,true,__ATOMIC_ACQ_REL);
+        if(!acquired) { e=-EBUSY; update_say(r,"another update operation is in progress"); }
+        else {
+            if(r->action==CIUKI_UPDATE_STAGE || r->action==CIUKI_UPDATE_RETRY) {
+                uint32_t sequence=update_view.sequence+1;
+                memset(&update_view,0,sizeof(update_view)); update_view.sequence=sequence ? sequence : 1;
+                memcpy(update_view.title,"CiukiOS Update",14); update_view.phase=CIUKI_UPDATE_PHASE_VERIFY;
+            }
+            update_progress_observer=update_view_progress;
+            update_metadata_observer=update_view_metadata;
+        }
+    }
+    if(!e)e=update_job(p,s,r);
+    if(acquired) {
+        if(e && !(r->flags & CIUKI_UPDATE_FLAG_PENDING) && update_view.pending_version[0]) {
+            memcpy(r->title,update_view.title,sizeof(r->title));memcpy(r->components,update_view.components,sizeof(r->components));
+            memcpy(r->pending_version,update_view.pending_version,sizeof(r->pending_version));memcpy(r->target,update_view.target,sizeof(r->target));
+        }
+        r->sequence=update_view.sequence;
+        if(!r->title[0])memcpy(r->title,update_view.title,sizeof(r->title));
+        if(!r->components[0])memcpy(r->components,update_view.components,sizeof(r->components));
+        if(!r->pending_version[0])memcpy(r->pending_version,update_view.pending_version,sizeof(r->pending_version));
+        if(e && !r->reason[0])update_say(r,e==-EPERM ? "administrator authority required" : "update refused");
+        if(e) { r->phase=CIUKI_UPDATE_PHASE_FAILED; r->error=e; }
+        update_view=*r; update_cached=r->identity[0]!=0;
+        update_progress_observer=0; update_metadata_observer=0;
+        __atomic_store_n(&update_busy,false,__ATOMIC_RELEASE);
+    }
+    if(!mutating && !e && !__atomic_load_n(&update_busy,__ATOMIC_ACQUIRE)) { update_view=*r; update_cached=true; }
+    if(decoded) {
+        if(r->action==CIUKI_UPDATE_STATUS)memset(r->path,0,sizeof(r->path));
+        r->version=bytes==640 ? 1u : CIUKI_UPDATE_VERSION; r->size=bytes;
+        int back=copy_to_user(tf->ecx,r,bytes); if(!e)e=back;
     }
     kfree(r);
     return e;

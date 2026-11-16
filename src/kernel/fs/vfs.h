@@ -476,6 +476,11 @@ struct vfs_policy_target {
 #define VFS_POLICY_DIRECTORY 2u /* authorize the directory of a find pattern */
 #define VFS_POLICY_CREATE_DIR 4u /* missing leaf is a directory */
 /* ---- end sec-k03 ----------------------------------------------------- */
+int vfs_update_begin(void);
+int vfs_update_barrier(struct vfs_table *, unsigned drive);
+void vfs_update_end(void);
+bool vfs_update_blocked(void);
+int vfs_update_in_use(struct vfs_table *, const char *path, char name[32]);
 int vfs_open(struct vfs_table *, const char *path, unsigned flags, enum vfs_share, uint8_t create_attr);
 /* Same atomic namespace transaction as native open; mode 0..4 is DOS sharing,
  * 255 denotes native explicit sharing. status receives 1/2/3 only on success. */

@@ -29,7 +29,27 @@ static const char good[] =
 static void test_manifest(void)
 {
     struct update_header h; struct update_entry e;
+
+    CHECK(!update_restart_path("/Programs/Telegram/Telegram"));
+    CHECK(!update_restart_path("/System/Fonts/Unused.ttf"));
+    CHECK(!update_restart_path("/System/Win32/shared.dll"));
+    CHECK(!update_restart_path("/System/NetSurf/default.css"));
+    CHECK(update_restart_path("/System/Win32/driver.sys"));
+    CHECK(!update_restart_path("/WINDOWS/SYSTEM/unused.DLL"));
+    CHECK(update_restart_path("/system/vmm.elf"));
+    CHECK(!update_restart_path("/System/DOS/UNIFIED.IMG"));
+    CHECK(update_restart_path("/System/Settings/trial.cfg"));
+    CHECK(update_restart_path("/WINDOWS/SYSTEM/driver.vXd"));
+    const char live[]="cup=1\nversion=x\nbase_image_sha256=unknown\nbase_identity="
+        "8888888888888888888888888888888888888888888888888888888888888888\ntarget_identity="
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\napply=live\nrestart_files=0\n"
+        "file add 1 0000000000000000000000000000000000000000000000000000000000000001 /Programs/x\n";
+    CHECK(!update_manifest_parse(live,sizeof(live)-1,&h) && h.classified && !h.restart);
+    char forged[sizeof(live)+16];strcpy(forged,live);char *path=strstr(forged,"/Programs/x");CHECK(path);
+    strcpy(path,"/System/VMM.ELF\n");CHECK(update_manifest_parse(forged,strlen(forged),&h)<0);
     CHECK(update_manifest_parse(good, sizeof(good) - 1, &h) == 0);
+    CHECK(h.restart && !h.classified);
+
     CHECK(h.cup == 1 && !strcmp(h.version, "1.0.1 test") && !strcmp(h.base_image, "unknown") && h.base_identity[0] == '8');
     CHECK(h.files == 4 && h.target_identity[63] == 'f');
     CHECK(!h.layout_migration);
@@ -244,6 +264,7 @@ static void test_patch_manifest(void)
     /* the in-place rule: 8 MiB and up, never the files the loader reads */
     CHECK(update_in_place("/System/DOS/UNIFIED.IMG", 54607872u) && !update_in_place("/System/DOS/UNIFIED.IMG", (8u << 20) - 1));
     CHECK(update_in_place("/System/DOS/UNIFIED.IMG", 8u << 20));
+    CHECK(!update_in_place("/CiukiOS/System/VMM.ELF",64u << 20) && !update_in_place("/CiukiOS/System/DOS/KERNEL.SYS",64u << 20));
     CHECK(!update_in_place("/System/VMM.ELF", 64u << 20) && !update_in_place("/system/dos/kernel.sys", 64u << 20));
 }
 /* An in-memory delta/base/target for the decoder. */

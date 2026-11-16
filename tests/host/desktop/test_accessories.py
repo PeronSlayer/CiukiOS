@@ -276,6 +276,31 @@ RENDERS = {
     "update-ready.xrgb": "PIN-FROM-FIRST-RUN",
     "update-admin.xrgb": "PIN-FROM-FIRST-RUN",
     "update-staged.xrgb": "PIN-FROM-FIRST-RUN",
+    # fx-updateux: reviewed EN/IT, Ciuki Blue/Platinum, all six installation states.
+    "update-en-ciuki-blue-copy.xrgb": "9d2933b492a875bcdcc6b16005b33d391a3e8bcdb3851e5fb0aac4aff196e683",
+    "update-en-ciuki-blue-done.xrgb": "7b6bf538f59b8b7f7b04bbcfad00024e6253ab172919e83550ac5efe2cdd1da9",
+    "update-en-ciuki-blue-failed.xrgb": "938564da3993cbd2c619a692e048e63126247a3971e6d3c1553e4927020d9190",
+    "update-en-ciuki-blue-finalize.xrgb": "b9d036b1e07f236c01ed4e7e2febe9884665c11f89ab5fe5900e44ab5e037596",
+    "update-en-ciuki-blue-pending.xrgb": "d6c6a0ad5d6f338f12bc68764d8a73760e5864dbd6f8921fbc4fca80507f86b8",
+    "update-en-ciuki-blue-verify.xrgb": "751b6f321519b52d4574333497e5133c75143adc63125767428ee51b86f3f6ad",
+    "update-en-platinum-copy.xrgb": "f8d85f6981dbb9b0342e357137b083c5b5a10ecf132c314c1b0c39f57e43cc44",
+    "update-en-platinum-done.xrgb": "af15e9e0e59979c1fc83301aceab47ae8a54dcc54996a3ccde9e970f4afa5f85",
+    "update-en-platinum-failed.xrgb": "377cff8d3d4e9a3749f6c5e048eeb034b10c89b7fb2321c8b9f431d8b7607b7e",
+    "update-en-platinum-finalize.xrgb": "8de077497392c6dd1110eb5c90b359934b67ce5b9357d79565f1dc396af35e67",
+    "update-en-platinum-pending.xrgb": "01d4051c8bfdbc2f35bef3cc0064468a2709053ff24811533679b55154027f5c",
+    "update-en-platinum-verify.xrgb": "3163a16f8b00991ac413fb315fa403a33f669b009fe34b6b54f717be80cd0aa6",
+    "update-it-ciuki-blue-copy.xrgb": "76e57c4446c6ddedb3c7dd553881b522ff182f45ac704e52a43cff612d84f88e",
+    "update-it-ciuki-blue-done.xrgb": "9a2c0cc8f0e013e4755834c1ab0b5c77cbf17dd3ccf2367d9f170989e208c86b",
+    "update-it-ciuki-blue-failed.xrgb": "f6e6374541c67ca476e0ba28158fb7a5366af819b515f80eec3f6d2a87cbe1ac",
+    "update-it-ciuki-blue-finalize.xrgb": "95db7330032920e8e2c3ff288c52a9f990d07cb44116dadf92ddbd22549668be",
+    "update-it-ciuki-blue-pending.xrgb": "485cd426728309ef97ea44c170df44fe2ea40f3f4e449bfdcd545d74111cabbc",
+    "update-it-ciuki-blue-verify.xrgb": "04be4c9c02a9a3fc16f9758bb0132f59d124fdf9b52cf8bf5c6fd8cb562dcd15",
+    "update-it-platinum-copy.xrgb": "eb787da1464fa7f25b05f1a390677f210696f6e5c9028cde267fa6ecee1f419d",
+    "update-it-platinum-done.xrgb": "abc3d12772b4a5b522e52028460f38d44d66ffc4c0d8cc5d49432d1f5230df1d",
+    "update-it-platinum-failed.xrgb": "3dfef11890a84f8a2b8319fd6d6898302525479518631f5be47d7e7c69b704f0",
+    "update-it-platinum-finalize.xrgb": "21c99c4ec16ecf25bf3790d8c1d091bae7456cee723f2069d52ea775fb1c9ab6",
+    "update-it-platinum-pending.xrgb": "db11394c7986266f1f8e6c0d7567601b93ccbcd347091393e4031d3222eb7396",
+    "update-it-platinum-verify.xrgb": "4a4c5f5d19c9ef367361c92750ee1067a30c6f6cfe73cf835880f1cf7e03e675",
     "welcome-home.xrgb": "PIN-FROM-FIRST-RUN",
     "welcome-register.xrgb": "PIN-FROM-FIRST-RUN",
     "welcome-tour.xrgb": "PIN-FROM-FIRST-RUN",
@@ -343,6 +368,15 @@ class AccessoriesTests(unittest.TestCase):
                 (folder / "include/ciuki").symlink_to(ROOT / "sdk/sysroot-overlay/include/ciuki", target_is_directory=True)
                 extra = [*extra, "-I", str(folder / "include"), *ft.includes()]
                 tail = [str(ft.host()), "-pthread"]
+            if name == "update":
+                import runpy
+                l10n = runpy.run_path(str(ROOT / "scripts/l10n.py"))
+                entries = [e for e in l10n["parse_po"]((ROOT / "apps/accessories/po/it.po").read_text()) if not e.obsolete]
+                catalog = folder / "locale/it/LC_MESSAGES/accessories.mo"
+                catalog.parent.mkdir(parents=True)
+                catalog.write_bytes(l10n["mo_bytes"](entries[0].strs[0], entries[1:]))
+                env["CIUKI_LOCALE_DIR"] = str(folder / "locale")
+                tail += ["-pthread"]
             if name == "viewer":
                 tail += VIEWER_WRAP_FLAGS
                 sources += ["tests/host/desktop/scan_fixture.c"]

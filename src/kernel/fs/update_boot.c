@@ -8,6 +8,8 @@
  * "[update] identity=... base=... applied=... rollback=...".
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/update.h>
+#include <ciuki/splash.h>
+#include <ciuki/abi.h>
 #include <ciuki/bootstat.h>
 #include <ciuki/boot_info.h>
 #include <ciuki/storage.h>
@@ -132,6 +134,26 @@ static void record(void)
     if (update_slen(applied) > 19) { __builtin_memcpy(short_applied, applied, 16); short_applied[16] = 0; }
     klog("[update] identity=%s base=%s applied=%s rollback=%s", identity, base, short_applied, rollback);
 }
+/* Re-enter only when this installing/recovering start changed the kernel
+ * loaded by the loader. The original orderly flush/retry budget is shared. */
+static void restart_after_update(const char *operation)
+{
+    int sync=storage_sync();unsigned attempts=1;
+    while(sync==-FS_EBUSY && attempts<UPDATE_SYNC_ATTEMPTS) {
+        task_sleep_ms(UPDATE_SYNC_RETRY_MS);sync=storage_sync();attempts++;
+    }
+    klog("[update] restarting after %s sync=%d attempts=%u",operation,sync,attempts);
+    if(netlog_flush)(void)netlog_flush(UPDATE_NETLOG_FLUSH_MS);
+    kernel_reboot();
+}
+static void update_boot_progress(unsigned phase,unsigned done,unsigned total)
+{
+    const char *text=phase==CIUKI_UPDATE_PHASE_COPY ? "Copying files" :
+                     phase==CIUKI_UPDATE_PHASE_FINALIZE ? "Finalizing installation" : "Verifying package";
+    uint32_t level=phase==CIUKI_UPDATE_PHASE_COPY ? 100u+(total ? (uint32_t)((uint64_t)done*800u/total) : 0) :
+                   phase==CIUKI_UPDATE_PHASE_FINALIZE ? 950u : 0;
+    console_splash_update(text,level);
+}
 void update_boot_service(void)
 {
     struct storage *s = storage_get();
@@ -153,11 +175,11 @@ void update_boot_service(void)
     fatal_restart_seconds = trial.trial ? trial.fatal_restart_seconds : 0;
     (void)bootstat_update_set_trial(trial.trial);
     struct bootstat_record r; bootstat_update_get(&r);
-    struct update_status st;
+    struct update_status st={0};
     if (!update_status(t, 2, &st)) { copy(identity, sizeof(identity), st.identity); copy(base, sizeof(base), st.base); }
     if (st.rollback_set) copy(rollback, sizeof(rollback), r.update_state == BOOTSTAT_UPDATE_ARMED ? "armed" : "present");
     struct update_result out;
-    if (r.update_state == BOOTSTAT_UPDATE_FALLBACK) {
+    if (r.update_state == BOOTSTAT_UPDATE_FALLBACK || st.rollback_recovery) {
         if (!wait_writable(s)) { copy(rollback, sizeof(rollback), "deferred-readonly"); record(); leave(t); return; }
         watchdog_hold = true;
         e = update_boot_rollback(t, 2, &out);
@@ -168,9 +190,15 @@ void update_boot_service(void)
             copy(rollback, sizeof(rollback), e ? "none" : "restored");
             (void)update_identity(t, 2, identity);
         } else copy(rollback, sizeof(rollback), "failed");
+        bool reload=!e && st.rollback_recovery && r.update_state!=BOOTSTAT_UPDATE_FALLBACK && out.kernel_changed;
         record();
         leave(t);
+        if(reload)restart_after_update("rollback");
         return;
+    }
+    if(st.recovering && !st.pending) {
+        (void)update_cancel(t,2);
+        (void)update_recovery_finish(t,2);
     }
     if (st.pending) {
         if (!wait_writable(s)) { copy(applied, sizeof(applied), "deferred-readonly"); record(); leave(t); return; }
@@ -180,7 +208,11 @@ void update_boot_service(void)
         int armed = bootstat_update_arm(trial.fallback_boots, true, false);
         if (armed) klog("[update] boot status unavailable error=%d: no automatic fallback for this update", armed);
         watchdog_hold = true;
+        update_progress_observer=update_boot_progress;
+        update_boot_progress(CIUKI_UPDATE_PHASE_VERIFY,0,1);
         e = update_boot_apply(t, 2, &out);
+        update_progress_observer=0;
+        console_splash_update(e ? "Installation failed" : "Installation complete",1000);
         watchdog_hold = false;
         klog("[update] apply result=%d files=%u changed=%u skipped=%u kernel=%u rolled_back=%u version=%s target=%s",
              e, out.files, out.applied, out.skipped, out.kernel_changed, out.rolled_back, out.version, out.target);
@@ -202,23 +234,18 @@ void update_boot_service(void)
         if (!update_status(t, 2, &st)) copy(base, sizeof(base), st.base);
         copy(rollback, sizeof(rollback), "armed");
         record();
+        bool needs_kernel_restart=out.kernel_changed;
         leave(t);
+        if(!needs_kernel_restart) {
+            (void)bootstat_update_arm(trial.fallback_boots,true,true);
+            (void)bootstat_update_settle(true);
+            klog("[update] applied without kernel reload; continuing this start");
+            return;
+        }
         /* The new files are on disk, the old kernel is in memory: restart
          * (this arm completes the apply boot: not a failure of the new version). */
         (void)bootstat_update_arm(trial.fallback_boots, true, true);
-        /* fx-reboot-busy: no program runs yet; a refusal here is a kernel
-         * holder (the boot log's drain, a writer batch), named by its
-         * "[storage] shutdown busy" record: retry within a bound before the
-         * restart instead of restarting on the first refusal. */
-        int sync = storage_sync();
-        unsigned attempts = 1;
-        while (sync == -FS_EBUSY && attempts < UPDATE_SYNC_ATTEMPTS) {
-            task_sleep_ms(UPDATE_SYNC_RETRY_MS);
-            sync = storage_sync(); attempts++;
-        }
-        klog("[update] restarting after apply sync=%d attempts=%u", sync, attempts);
-        if (netlog_flush) (void)netlog_flush(UPDATE_NETLOG_FLUSH_MS);
-        kernel_reboot();
+        restart_after_update("apply");
     }
     /* update_confirm=manual: the start completes only when ciuki-update
      * confirm runs (the lead's deploy script, over SSH), never on the frame. */

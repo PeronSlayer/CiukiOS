@@ -30,12 +30,18 @@ static inline int desk_update_notice(const struct ciuki_update_job *j, struct de
                  j->reason[0] ? " " : "", j->reason);
         return 1;
     }
+    if(j->flags & CIUKI_UPDATE_FLAG_BUSY)return 0;
+    if(j->phase==CIUKI_UPDATE_PHASE_DONE && (j->flags & CIUKI_UPDATE_FLAG_LIVE)) {
+        snprintf(n->title,sizeof(n->title),"%s",DESK_TR(N_("CiukiOS Update")));
+        snprintf(n->text,sizeof(n->text),"%s",DESK_TR(N_("The update was installed. No restart is needed.")));
+        return 1;
+    }
     if (j->flags & CIUKI_UPDATE_FLAG_PENDING) {
         snprintf(n->title, sizeof(n->title), "%s", DESK_TR(N_("CiukiOS Update")));
         snprintf(n->text, sizeof(n->text), j->pending_files == 1 ?
-                 DESK_TR(N_("A signed update for this computer is ready%s (%u file). It is installed at the next restart; "
+                 DESK_TR(N_("A restart is required to finish this update%s (%u file). It is installed at the next restart; "
                  "the previous version stays available.")) :
-                 DESK_TR(N_("A signed update for this computer is ready%s (%u files). It is installed at the next restart; "
+                 DESK_TR(N_("A restart is required to finish this update%s (%u files). It is installed at the next restart; "
                  "the previous version stays available.")), version, j->pending_files);
         n->key = "restart"; n->label = DESK_TR(N_("Restart now"));
         return 1;

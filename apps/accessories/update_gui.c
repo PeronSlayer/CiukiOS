@@ -59,10 +59,15 @@ static unsigned update_removable(void *ctx, char folders[][32], unsigned cap)
     }
     return n;
 }
+static int close_request(struct du_window *window,void *user)
+{
+    (void)window; struct upd_main *m=user;
+    return !m->app.worker;
+}
 static void idle(void *user)
 {
     struct upd_main *m = user;
-    if (m->app.closing) du_window_close(&m->window);
+    if (m->app.closing && !m->app.worker) du_window_close(&m->window);
 }
 int main(int argc, char **argv)
 {
@@ -73,12 +78,13 @@ int main(int argc, char **argv)
     if (du_window_open(&m->window, &m->ui, channel, UPD_W, UPD_H, _("CiukiOS Update"))) {
         fprintf(stderr, "update: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
+    m->window.close_request=close_request; m->window.user=m;
     static struct upd_host host;
     host = (struct upd_host){ .ctx = m, .call = update_call, .restart = update_restart, .lister = update_list, .removable = update_removable };
     du_help_topic(&m->ui, "update");
     upd_attach(&m->app, &m->ui, &host);
     if (test) du_window_move(&m->window, 24, 40);
     int r = du_run(&m->window, idle, m);
-    du_window_destroy(&m->window); free(m);
+    upd_destroy(&m->app); du_window_destroy(&m->window); free(m);
     return r < 0 ? 1 : 0;
 }

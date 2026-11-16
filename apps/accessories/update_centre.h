@@ -18,8 +18,8 @@
 #include <ciuki/abi.h>
 #include <stddef.h>
 #include <stdint.h>
-#define UPD_W 540
-#define UPD_H 440
+#define UPD_W 620
+#define UPD_H 540
 #define UPD_PACKAGES 32
 #define UPD_MANIFEST_MAX 262144u     /* ciuki/update.h CUP_MANIFEST_MAX */
 #define UPD_SIGNATURE_MAX 80u
@@ -59,11 +59,15 @@ struct upd_host {
 };
 enum { UPD_HEADING = 600, UPD_STATUS, UPD_LIST, UPD_DETAILS, UPD_INSTALL, UPD_BROWSE, UPD_SCAN, UPD_RESTART,
        UPD_CONFIRM, UPD_CANCEL_STAGED, UPD_RESTORE, UPD_CLOSE, UPD_LIST_LABEL,
+       UPD_ACTIVITY, UPD_PROGRESS, UPD_RETRY,
        UPD_D_BROWSE = 640, UPD_D_INSTALL, UPD_D_RESTORE, UPD_D_RESTART, UPD_D_INFO };
 struct upd_app {
     struct du_ui *ui; const struct upd_host *host;
     struct ciuki_update_job status;
     int status_error, closing;
+    uint32_t prompted_sequence;
+    char prompted_target[68];
+    struct upd_worker *worker;
     struct upd_package packages[UPD_PACKAGES];
     unsigned count;
     int selected;
@@ -76,6 +80,8 @@ void upd_event(struct du_ui *, const struct du_event *, void *);
 void upd_paint(struct du_ui *, void *);
 /* Reread the status and the package folders (removable disks too when asked). */
 void upd_refresh(struct upd_app *, int removable);
+void upd_poll(struct upd_app *);
+void upd_destroy(struct upd_app *);
 /* Stage the selected package; 0 or -errno. */
 int upd_install(struct upd_app *);
 #endif

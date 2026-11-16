@@ -207,8 +207,9 @@ class UpdatePackageTests(unittest.TestCase):
             "--key", h.key, "--pub", h.pub, "--layout-migration")
         native_data = native.read_bytes()
         native_lines = native_data[16:16 + struct.unpack_from("<I", native_data, 4)[0]].decode("ascii").splitlines()
-        self.assertEqual(native_lines[6], "capability=layout-migration=nlm1")
-        self.assertTrue(native_lines[7].startswith("file "))
+        self.assertIn("capability=layout-migration=nlm1", native_lines)
+        first_file = next(i for i, line in enumerate(native_lines) if line.startswith("file "))
+        self.assertLess(native_lines.index("capability=layout-migration=nlm1"), first_file)
         self.assertEqual([l for l in native_lines if not l.startswith(("created=", "capability="))],
                          [l for l in lines if not l.startswith("created=")])
         check = run(sys.executable, "-I", MAKE, "inspect", native, "--pub", h.pub)

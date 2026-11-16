@@ -77,10 +77,12 @@ void proc_snapshot(struct proc_ledger *out)
  * programs, no new process starts (a respawned desktop, service or remote
  * session would reopen the files the storage flush waits for). */
 extern bool power_spawn_refused(void) __attribute__((weak));
+extern bool vfs_update_blocked(void) __attribute__((weak));
 int proc_prepare(struct process *parent, struct process **out)
 {
     if (!security_process_live(parent)) return -EACCES;
     if (power_spawn_refused && power_spawn_refused()) return -EBUSY;
+    if (vfs_update_blocked && vfs_update_blocked()) return -EBUSY;
     unsigned slot = 1;
     while (slot < CIUKI_PROCESS_MAX && processes[slot])
         slot++;
@@ -183,6 +185,69 @@ void proc_set_name(struct process *p, const char *path)
         if (n < sizeof(p->name) - 1)
             p->name[n++] = *c >= 32 && *c <= 126 ? *c : '?';
     }
+}
+
+static bool update_fold_component(const char *path,const char *name)
+{
+    if(!name[0])return false;
+    for(const char *s=path;*s;s++) if(s==path || s[-1]=='/' || s[-1]=='\\') {
+        unsigned i=0;
+        while(name[i] && s[i] && s[i]!='/' && s[i]!='\\') {
+            char a=s[i],b=name[i]; if(a>='A' && a<='Z')a+=32; if(b>='A' && b<='Z')b+=32;
+            if(a!=b)break; i++;
+        }
+        if(!name[i] && (!s[i] || s[i]=='/' || s[i]=='\\' || i==CIUKI_PROC_NAME_MAX-1))return true;
+    }
+    return false;
+}
+struct proc_update_image { struct proc_update_image *next; char name[160]; };
+/* Called before the Win32 loader opens a DLL source. Keep the basename
+ * until process exit, including a DLL later unloaded: process shutdown is
+ * the safe boundary for a mutually dependent set of libraries. */
+void proc_update_image_used(struct process *p,const char *path)
+{
+    const char *base=path;
+    for(const char *q=path;*q;q++)if(*q=='/' || *q=='\\')base=q+1;
+    size_t n=strlen(base); if(!n)return;
+    unsigned count=0;
+    for(struct proc_update_image *im=p->update_images;im;im=im->next) {
+        if(update_fold_component(base,im->name))return;
+        count++;
+    }
+    if(n>=160 || count>=256) { p->update_images_unknown=true;return; }
+    struct proc_update_image *im=kzalloc(sizeof(*im));
+    if(!im) { p->update_images_unknown=true;return; }
+    memcpy(im->name,base,n+1);im->next=p->update_images;p->update_images=im;
+}
+static bool process_uses_update(const struct process *p,const char *path)
+{
+    if(p->state==PROC_ZOMBIE)return false;
+    bool loaded=false;
+    for(struct proc_update_image *im=p->update_images;im;im=im->next)
+        if(update_fold_component(path,im->name)) { loaded=true;break; }
+    return p->state==PROC_PREPARING || update_fold_component(path,p->name) || loaded ||
+           (p->update_images_unknown && p->personality==PROC_WIN32);
+}
+int proc_update_holders(const char *path,char names[256])
+{
+    names[0]=0;size_t at=0;int result=0;
+    for(unsigned i=0;i<CIUKI_PROCESS_MAX;i++) {
+        struct process *p=processes[i];
+        if(!p || !process_uses_update(p,path))continue;
+        result=-EBUSY;
+        const char *name=p->name[0] ? p->name : "Program starting";
+        size_t n=strlen(name);
+        if(at+n+3>=256)break; /* retry shows remaining holders after these close */
+        if(at){names[at++]=';';names[at++]=' ';}
+        memcpy(names+at,name,n+1);at+=n;
+    }
+    return result;
+}
+/* Single-owner observer kept for process/lifecycle harnesses. */
+int proc_update_holder(const char *path,char name[32])
+{
+    char names[256];int e=proc_update_holders(path,names);unsigned n=0;
+    while(n<31 && names[n] && names[n]!=';'){name[n]=names[n];n++;}name[n]=0;return e;
 }
 
 /* Consistent copy of published processes in ascending PID order (PID
@@ -352,6 +417,7 @@ static void close_resources(struct process *p)
     if (display_present_process_exit) display_present_process_exit(p);
     if (channel_process_abort) channel_process_abort(p);
     if(w32_process_cleanup)w32_process_cleanup(p);
+    while(p->update_images) { struct proc_update_image *im=p->update_images; p->update_images=im->next; kfree(im); }
     /* f9-02: death revokes a destination-disk lease (no disk I/O). */
     if (usb_force_process_exit) usb_force_process_exit(p);
     if (disk_process_exit) disk_process_exit(p);

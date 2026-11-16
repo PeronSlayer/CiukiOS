@@ -114,6 +114,17 @@ static int header_line(struct update_header *h, const char *s, size_t n)
     if (!eq) return -FS_EINVAL;
     size_t k = (size_t)(eq - s), v = n - k - 1;
     const char *val = eq + 1;
+    if (k == 5 && !__builtin_memcmp(s, "title", 5)) return copy_field(h->title, sizeof(h->title), val, v) ? 0 : -FS_EINVAL;
+    if (k == 10 && !__builtin_memcmp(s, "components", 10)) return copy_field(h->components, sizeof(h->components), val, v) ? 0 : -FS_EINVAL;
+    if (k == 5 && !__builtin_memcmp(s, "apply", 5)) {
+        if (h->classified || !((v == 4 && !__builtin_memcmp(val,"live",4)) ||
+                              (v == 7 && !__builtin_memcmp(val,"restart",7)))) return -FS_EINVAL;
+        h->classified = true; h->restart = v == 7; return 0;
+    }
+    if (k == 13 && !__builtin_memcmp(s, "restart_files", 13)) {
+        if (h->restart_files != UINT32_MAX || !parse_u32(val,v,&h->restart_files)) return -FS_EINVAL;
+        return 0;
+    }
     if (k == 3 && !__builtin_memcmp(s, "cup", 3)) { uint32_t x; if (!parse_u32(val, v, &x)) return -FS_EINVAL; h->cup = x; return 0; }
     if (k == 7 && !__builtin_memcmp(s, "version", 7)) return copy_field(h->version, sizeof(h->version), val, v) ? 0 : -FS_EINVAL;
     if (k == 7 && !__builtin_memcmp(s, "created", 7)) return copy_field(h->created, sizeof(h->created), val, v) ? 0 : -FS_EINVAL;
@@ -204,10 +215,39 @@ static int file_line(const char *s, size_t n, uint32_t cup, struct update_entry 
     if (!copy_field(e->path, sizeof(e->path), w, left)) return -FS_EINVAL;
     return update_path_allowed(e->path) ? 0 : -FS_EACCES;
 }
+bool update_restart_path(const char *path)
+{
+    if (update_same_fold(path,"/System/SFC.LST") || update_same_fold(path,"/System/BUILD.TXT")) return false;
+    size_t path_bytes=update_slen(path);
+    /* dosvm_disk.c retains base_open until disk close; the live census sees
+     * that exact VFS object, including immutable BASES images. */
+    if(starts_fold(path,"/System/DOS") && path[11]=='/' && path_bytes>=4 &&
+       update_same_fold(path+path_bytes-4,".img"))return false;
+    static const char *const driver_suffix[]={".sys",".vxd",".drv",".ko"};
+    for(unsigned i=0;i<sizeof(driver_suffix)/sizeof(*driver_suffix);i++) {
+        size_t bytes=update_slen(driver_suffix[i]);
+        if(path_bytes>=bytes && update_same_fold(path+path_bytes-bytes,driver_suffix[i]))return true;
+    }
+    static const char *const live[] = { "/Programs", "/Library", "/Help", "/Documents",
+        "/System/assets", "/System/icons", "/System/licenses", "/System/help", "/System/docs",
+        "/System/fonts", "/System/soundfonts", "/System/Win32", "/System/NetSurf",
+        "/System/Cursors", "/System/Sounds", "/System/Wallpapers", "/System/hwids" };
+    for (unsigned i=0;i<sizeof(live)/sizeof(*live);i++) if (starts_fold(path,live[i]) && path[update_slen(live[i])]=='/') return false;
+    if (starts_fold(path,"/Windows") && path[8]=='/') {
+        size_t n=update_slen(path);
+        static const char *const suffix[] = { ".sys", ".vxd", ".drv", ".ini", ".dat", ".cfg" };
+        for (unsigned i=0;i<sizeof(suffix)/sizeof(*suffix);i++)
+            if (n>=4 && update_same_fold(path+n-4,suffix[i])) return true;
+        return false;
+    }
+    return true;
+}
 int update_manifest_parse(const char *text, size_t n, struct update_header *out)
 {
     __builtin_memset(out, 0, sizeof(*out));
     if (!text || !n || n > UPDATE_MANIFEST_MAX || text[n - 1] != '\n') return -FS_EINVAL;
+    out->restart_files = UINT32_MAX;
+    uint32_t restart_files = 0;
     size_t at = 0; bool files = false; uint64_t payload = 0;
     while (at < n) {
         size_t end = at;
@@ -222,6 +262,7 @@ int update_manifest_parse(const char *text, size_t n, struct update_header *out)
             if (!files) { files = true; out->first_file = at; }
             if (out->files == UPDATE_FILES_MAX) return -FS_EFBIG;
             out->files++;
+            if (update_restart_path(e.path)) restart_files++;
             payload += update_entry_payload(&e);
             if (payload > UINT32_MAX) return -FS_EFBIG;
         } else {
@@ -233,6 +274,10 @@ int update_manifest_parse(const char *text, size_t n, struct update_header *out)
     }
     if (out->cup < 1 || out->cup > UPDATE_CUP_MAX || !out->version[0] || !out->base_image[0] || !out->base_identity[0] || !out->target_identity[0] || !out->files)
         return -FS_EINVAL;
+    if (out->classified && (out->restart_files != restart_files ||
+        out->restart != (restart_files != 0 || out->layout_migration))) return -FS_EINVAL;
+    if (!out->classified) { out->restart = true; out->restart_files = out->files; }
+    if (!out->title[0]) __builtin_memcpy(out->title,"CiukiOS Update",14);
     return 0;
 }
 int update_manifest_entry(const char *text, size_t n, const struct update_header *h, unsigned index, struct update_entry *out)
@@ -258,7 +303,8 @@ uint64_t update_inplace_min_bytes = 8u << 20;
 bool update_in_place(const char *path, uint32_t size)
 {
     if ((uint64_t)size < update_inplace_min_bytes) return false;
-    return !update_same_fold(path, "/System/VMM.ELF") && !update_same_fold(path, "/System/DOS/KERNEL.SYS");
+    return !update_same_fold(path, "/System/VMM.ELF") && !update_same_fold(path, "/System/DOS/KERNEL.SYS") &&
+           !update_same_fold(path, "/CiukiOS/System/VMM.ELF") && !update_same_fold(path, "/CiukiOS/System/DOS/KERNEL.SYS");
 }
 /* The payload bytes the manifest expects. */
 uint32_t update_payload_total(const char *text, size_t n, const struct update_header *h)

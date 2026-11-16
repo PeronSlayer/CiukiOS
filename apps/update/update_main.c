@@ -6,7 +6,7 @@
  * or failed action, 2 on usage.
  *   ciuki-update [status]
  *   ciuki-update stage <package.cup>                (also: ciuki-update <package.cup>)
- *   ciuki-update confirm | cancel | rollback
+ *   ciuki-update confirm | cancel | rollback | retry
  *   ciuki-update trial on [key=value ...] | trial off
  * The restart that applies a staged package is the caller's: the desktop's
  * Restart, or the SSH session's reboot command (call 73 is the desktop's
@@ -33,6 +33,8 @@ static void show(const struct ciuki_update_job *j)
            j->target[0] ? j->target : "-", j->pending_version[0] ? j->pending_version : "-", j->pending_files);
     printf("rollback_set=%u trial=%u held=%u\n", (j->flags & CIUKI_UPDATE_FLAG_ROLLBACK_SET) ? 1u : 0u,
            (j->flags & CIUKI_UPDATE_FLAG_TRIAL) ? 1u : 0u, (j->flags & CIUKI_UPDATE_FLAG_HELD) ? 1u : 0u);
+    printf("phase=%u progress=%u restart_required=%u\n",j->phase,j->progress,(j->flags & CIUKI_UPDATE_FLAG_RESTART) ? 1u : 0u);
+    if(j->in_use[0])printf("in_use=%s\n",j->in_use);
     if (j->reason[0]) printf("reason=%s\n", j->reason);
 }
 static int run(uint32_t action, const char *path)
@@ -48,11 +50,15 @@ static int run(uint32_t action, const char *path)
     int saved = errno;
     show(&j);
     if (r) {
+        printf("disposition=refused\n");
         printf("result=%d error=%s\n", -saved, saved == EPERM ? _("EPERM (administrators only)") : saved == EILSEQ ? _("EILSEQ (signature or hash)") :
                saved == ESTALE ? _("ESTALE (built for another installed version)") : saved == EBUSY ? _("EBUSY (confirm or roll back first)") :
                saved == ENOENT ? "ENOENT" : saved == ENOSPC ? "ENOSPC" : strerror(saved));
         return 1;
     }
+    if(action==CIUKI_UPDATE_STAGE || action==CIUKI_UPDATE_RETRY)
+        printf("disposition=%s\n",j.flags & CIUKI_UPDATE_FLAG_LIVE ? "applied-live" :
+               j.flags & CIUKI_UPDATE_FLAG_PENDING ? "waiting-user" : "refused");
     printf("result=0\n");
     return 0;
 }
@@ -119,12 +125,13 @@ static int trial(int argc, char **argv)
 int main(int argc, char **argv)
 {
     if (argc == 1 || (argc == 2 && !strcmp(argv[1], "status"))) return run(CIUKI_UPDATE_STATUS, 0);
+    if (argc == 2 && !strcmp(argv[1], "retry")) return run(CIUKI_UPDATE_RETRY,0);
     if (argc == 2 && !strcmp(argv[1], "confirm")) return run(CIUKI_UPDATE_CONFIRM, 0);
     if (argc == 2 && !strcmp(argv[1], "cancel")) return run(CIUKI_UPDATE_CANCEL, 0);
     if (argc == 2 && !strcmp(argv[1], "rollback")) return run(CIUKI_UPDATE_ROLLBACK, 0);
     if (argc >= 3 && !strcmp(argv[1], "trial")) return trial(argc - 2, argv + 2);
     const char *package = argc == 3 && !strcmp(argv[1], "stage") ? argv[2] : argc == 2 && argv[1][0] == '/' ? argv[1] : 0;
     if (package) return run(CIUKI_UPDATE_STAGE, package);
-    fprintf(stderr, _("usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | trial on [key=value ...] | trial off\n"));
+    fprintf(stderr, _("usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | retry | trial on [key=value ...] | trial off\n"));
     return 2;
 }
