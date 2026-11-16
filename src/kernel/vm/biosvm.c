@@ -54,6 +54,7 @@ int biosvm_input_power_pause(bool pause)
  * quarantined above is reserved for invalid shared initialization/ownership. */
 enum bios_family { BIOS_INPUT, BIOS_APM, BIOS_VIDEO, BIOS_FAMILIES };
 static bool family_quarantined[BIOS_FAMILIES];
+static bool video_resetting;
 static bool fullscreen_video;
 /* fx-q3vbe (T23 712f000a: one 4F02 timeout in a Quake III lease return left
  * the desktop and every DOS full screen without mode sets). A video call
@@ -66,7 +67,7 @@ static bool video_recovering;
 static unsigned video_recoveries;
 static bool family_disabled(enum bios_family family)
 {
-    return quarantined || family_quarantined[family] ||
+    return quarantined || family_quarantined[family] || (family==BIOS_VIDEO && video_resetting) ||
         (synthetic && firmware.state == V86_DISABLED);
 }
 /* Firmware only: do not widen the generic monitor or DOS I/O policy. */
@@ -1333,6 +1334,92 @@ static int release_video(void)
     video_claimed = false;
     video_lease_count = 0;
     return 0;
+}
+
+/* A reset lends CPU port access, never a GPU target or running VM. The
+ * existing takeover primitive preserves the old quarantine until the exact
+ * successor consumes it with a fresh generation. request_mutex is held. */
+static bool video_reset_idle(int handle, gen_t generation)
+{
+    (void)handle; (void)generation;
+    if (continuation || request_pending || video_active || firmware.io) return false;
+    uint32_t *pt=P2V(low_pt);
+    for (uint32_t p=0xA0000;p<0xC0000;p+=PAGE_SIZE)
+        if (pt[p>>12]) return false;
+    return true;
+}
+static unsigned video_hardware_resets;
+int biosvm_video_reset(const char *successor, int (*reset)(void), bool *reset_done)
+{
+    if (reset_done) *reset_done=false;
+    if (!successor || !*successor || !reset || !g_current || g_current==vm_thread ||
+        !(read_eflags() & V86_IF)) return -EINVAL;
+    int e=biosvm_init_for(drivers_input_firmware());
+    if (e) return e;
+    if (!kmutex_lock_until(&request_mutex,deadline_after_ms(2000))) return -V86_ETIMEDOUT;
+    if (quarantined || synthetic || fullscreen_video || video_resetting || !video_reset_idle(0,0)) { e=-EBUSY; goto done_reset; }
+    if (video_hardware_resets>=2) { e=-EAGAIN; goto done_reset; }
+    /* Check every retained generation before transferring any access. */
+    struct resource saved[4];
+    for (unsigned i=0;i<video_lease_count;i++) {
+        const struct resource *r=registry_get(video_leases[i].handle);
+        if (!r || r->generation!=video_leases[i].generation || !r->owner ||
+            strncmp(r->owner,"firmware-video",sizeof("firmware-video")) ||
+            (r->state!=RS_ACTIVE && r->state!=RS_QUARANTINED)) { e=-EIO; goto done_reset; }
+        saved[i]=*r;
+    }
+    bool disabled=family_quarantined[BIOS_VIDEO];
+    unsigned count=video_lease_count;
+    video_hardware_resets++;
+    for (unsigned i=0;i<count;i++) {
+        if (saved[i].type!=RES_PORT || saved[i].start!=CIUKI_VGA_COLOR_FIRST ||
+            saved[i].end!=CIUKI_VGA_COLOR_END) continue;
+        e=registry_offer_takeover(video_leases[i].handle,video_leases[i].generation,successor,video_reset_idle);
+        if (e) goto restore_reset_leases;
+    }
+    /* Do not nest the BIOS mutex over the presenter: their address order
+     * is not an interface. Gate every video entry while reset owns VGA;
+     * input/APM retain their own non-video leases and may keep scheduling. */
+    video_resetting=true;
+    kmutex_unlock(&request_mutex);
+    e=reset();
+    if (reset_done) *reset_done=!e;
+    if (!kmutex_lock_until(&request_mutex,deadline_after_ms(2000))) {
+        /* Leave the video gate and retained leases in place. The broker
+         * could not prove its other worker stopped; no firmware retry. */
+        klog("[biosvm] step=video_hardware_reset state=broker-timeout error=%d",-V86_ETIMEDOUT);
+        return -V86_ETIMEDOUT;
+    }
+restore_reset_leases:
+    /* Reclaim only our exact CPU leases, after the reset callback returned.
+     * A failed callback that retained access makes this claim fail safely. */
+    for (unsigned i=0;i<count;i++) {
+        int h=video_leases[i].handle;
+        const struct resource *r=registry_get(h);
+        if (r && r->generation==video_leases[i].generation && r->state==RS_ACTIVE) continue;
+        if (r && r->generation==video_leases[i].generation && r->state==RS_QUARANTINED) {
+            int offered=registry_offer_takeover(h,video_leases[i].generation,"firmware-video",video_reset_idle);
+            if (offered) { if (!e) e=offered; continue; }
+        }
+        h=registry_claim(saved[i].type,saved[i].start,saved[i].end,"firmware-video",false);
+        if (h<0) { if (!e) e=h; continue; }
+        video_leases[i].handle=h; video_leases[i].generation=registry_get(h)->generation;
+        int activated=registry_activate(h,video_leases[i].generation);
+        if (activated && !e) e=activated;
+    }
+    video_resetting=false;
+    if (!e) {
+        family_quarantined[BIOS_VIDEO]=false;
+        video_recovering=true; /* full VBE/text readback must finish it */
+    } else if (disabled) {
+        for (unsigned i=0;i<count;i++) registry_quarantine(video_leases[i].handle,video_leases[i].generation);
+    } else if (release_video()) {
+        quarantine_family(BIOS_VIDEO,"reset_access_release");
+    }
+    klog("[biosvm] step=video_hardware_reset count=%u budget=2 result=%d",video_hardware_resets,e);
+done_reset:
+    kmutex_unlock(&request_mutex);
+    return e;
 }
 
 /* End of a video transaction, aperture revoked. recovery: the transaction

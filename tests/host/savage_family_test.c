@@ -374,6 +374,28 @@ static void family_lifecycle(uint16_t id,unsigned injection)
     cursor_mapping=NULL; registers=NULL;
     fail_cob_claim=fail_cob_activate=fail_cursor_claim=false; finish();
 }
+static void family_display_reset(uint16_t id)
+{
+    (void)family_fixture(id,32);
+    struct savage_io io=family_io();
+    family_resources=true; family_claimed=family_maps=0;
+    memset(family_leases,0,sizeof(family_leases));
+    cob_claim=offscreen_claim=-1;cursor_mapping=NULL;
+    display_resets=0;display_reset_rearm=false;
+    marker_thread_running=true;accel_initializing=true;
+    const struct accel_ops *ops=init_with_io(&device,&settings_vfs,&io);
+    marker_thread_running=false;accel_initializing=false;
+    CHECK(ops && engine.cpu_safe && engine.active);
+    enum savage_chip chip=savage2d_chip(id);
+    m.reset_memory_controls=chip!=SAVAGE_MX && chip!=SAVAGE_SUPER;
+    for(unsigned i=0;i<4;i++) m.reg[(0x8200+4*i)/4]=0x10200000u+4*i;
+    CHECK(!family_driver.display_reset(&device) && engine.cpu_safe && display_reset_rearm);
+    for(unsigned i=0;i<4;i++) CHECK(m.reg[(0x8200+4*i)/4]==0x10200000u+4*i);
+    CHECK(!engine.event_pending && !m.reg[0x48c0c/4] && !(m.reg[BCI_CONTROL/4]&15u));
+    for(unsigned i=1;i<=family_claimed;i++) CHECK(family_leases[i].state==RS_RELEASED);
+    family_resources=false;cob_claim=offscreen_claim=reg_claim=port_claim=cursor_claim=-1;
+    cursor_mapping=NULL;registers=NULL;finish();
+}
 int main(void)
 {
     static const uint16_t ids[]={0x8a20,0x8a21,0x8c10,0x8c11,0x8c12,0x8c13,
@@ -383,6 +405,7 @@ int main(void)
     CHECK(!savage2d_supported(NULL));
     for (unsigned i=0;i<ARRAY_SIZE(ids);i++) {
         family_commands(ids[i],16); family_commands(ids[i],32); family_faults(ids[i]);
+        family_display_reset(ids[i]);
         struct pci_func p={.class_code=3,.vendor=0x5333,.device=ids[i]};
         CHECK(family_driver.mode_adapter(&p)==(ids[i]==0x8c2e));
         printf("Savage family pci=5333:%04x: 16/32bpp F/C/P/W/U goldens, SYNC, timeout, quarantine PASS\n",ids[i]);

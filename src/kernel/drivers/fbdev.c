@@ -1252,7 +1252,7 @@ static bool change_retired(void)
     return old && old->generation==device.generation && !device.present && !device.mapped &&
         !acceleration && (old->state==RS_QUIESCING || old->state==RS_RELEASED);
 }
-static int change_begin(bool recovery)
+static int change_begin(bool recovery, bool reset)
 {
     bool retired=recovery && change_retired();
     /* A probe callback cannot wait for the initialization it is running.
@@ -1296,8 +1296,21 @@ static int change_begin(bool recovery)
     changing = true; /* stop submissions before waiting for the last presenter */
     render3d_mode_waiting=false;
     kmutex_lock(&presenter);
-    if (accel_initializing || accel_inflight || render3d_preparing) {
+    if (accel_initializing || accel_inflight || render3d_preparing || (reset && drawing)) {
         changing = false; presenter_unlock(); return -EBUSY;
+    }
+    if (reset) {
+        int e=adapter && adapter->display_reset ? adapter->display_reset(&device) : -EOPNOTSUPP;
+        if (e) {
+            if (adapter && adapter->fallback) {
+                const struct accel_ops *guard=adapter->fallback();
+                if (guard && !guard->cpu_ready(guard->ctx)) acceleration=guard;
+            }
+            changing=false; presenter_unlock(); return e;
+        }
+        acceleration=0;
+        accel_blocked=quarantine_block=false;
+        accel_recovered_2d=adapter;
     }
     if (acceleration) {
         int e=acceleration->stop(acceleration->ctx);
@@ -1348,8 +1361,27 @@ static int change_begin(bool recovery)
     return e;
 }
 
-int fbdev_change_begin(void) { return change_begin(false); }
-int fbdev_change_recover_begin(void) { return change_begin(true); }
+int fbdev_change_begin(void) { return change_begin(false,false); }
+int fbdev_change_recover_begin(void) { return change_begin(true,false); }
+const char *fbdev_display_reset_access(void)
+{ return adapter && adapter->display_reset ? adapter->reset_access : 0; }
+int fbdev_change_reset_begin(void)
+{
+    if (!changing) return change_begin(true,true);
+    /* The admitted recovery already stopped its accelerator and revoked
+     * scanout. It still owns the change while the broker gates video entry. */
+    kmutex_lock(&presenter);
+    int e=acceleration || accel_initializing || accel_inflight || render3d_preparing || batch_owner || drawing ? -EBUSY :
+        adapter && adapter->display_reset ? adapter->display_reset(&device) : -EOPNOTSUPP;
+    if (!e) { accel_blocked=quarantine_block=false; accel_recovered_2d=adapter; }
+    else if (adapter && adapter->fallback) {
+        /* A failed reset may have destroyed an earlier idle proof. Keep
+         * the driver's unsafe guard, including across change_end. */
+        const struct accel_ops *guard=adapter->fallback();
+        if (guard && !guard->cpu_ready(guard->ctx)) acceleration=guard;
+    }
+    presenter_unlock(); return e;
+}
 
 int fbdev_change_commit(const struct fb_device *next)
 {
@@ -1457,7 +1489,7 @@ void fbdev_change_end(void)
     kmutex_lock(&presenter);
     changing = false;
     const char *why = 0;
-    int e = acceleration ? -ENODEV : recover_check("mode_change", &why);
+    int e = acceleration || !live() ? -ENODEV : recover_check("mode_change", &why);
     if (!e && !(e = adapter->recover(&why))) {
         accel_blocked = quarantine_block = false;
         accel_recovered_2d = adapter;

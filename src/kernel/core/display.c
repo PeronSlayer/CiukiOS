@@ -712,14 +712,29 @@ int display_recovery_query(struct ciuki_display_recovery *q)
     if (q->version!=CIUKI_DISPLAY_RECOVERY_VERSION || q->size!=sizeof(*q)) return -EINVAL;
     uint32_t f=irq_save(); *q=recovery; irq_restore(f); return 0;
 }
+static int recovery_reset(bool *admitted)
+{
+    const char *access=fbdev_display_reset_access();
+    int e=access ? biosvm_video_reset(access,fbdev_change_reset_begin,admitted) : -EOPNOTSUPP;
+    klog("[display] recovery step=hardware-reset result=%d",e);
+    return e;
+}
 int display_recover_for_present(struct process *p,uint16_t mode)
 {
     if (!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p)) return -EPERM;
     if (switching || fullscreen_display || check_display || grants_display_busy()) return -EBUSY;
     switching=true;
     /* Admission waits for initialization, then stops and proves the writer
-     * idle. Nothing below may run after admission refuses. */
+     * idle. A nontransient writer failure earns a qualified reset admission;
+     * busy/preparing owners never lose their resources to recovery. */
     int e=fbdev_change_recover_begin();
+    bool reset_tried=false;
+    if (e && e!=-EBUSY && e!=-EAGAIN && e!=-EINTR && e!=-ETIMEDOUT && !present_provider) {
+        bool admitted=false;
+        reset_tried=true; e=recovery_reset(&admitted);
+        if (e && admitted) fbdev_change_end();
+        if (e && fbdev_cpu_ready()) e=fbdev_change_recover_begin();
+    }
     if (e) {
         switching=false;
         if (recovery.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || recovery.error!=e)
@@ -737,6 +752,13 @@ int display_recover_for_present(struct process *p,uint16_t mode)
     e=biosvm_video_prepare();
     if (!e) e=apply(mode,&next);
     klog("[display] recovery step=firmware-desktop mode=%u result=%d",mode,e);
+    if (e && !reset_tried) {
+        int reset=recovery_reset(NULL);
+        if (!reset) {
+            e=apply(mode,&next);
+            klog("[display] recovery step=reset-desktop mode=%u result=%d",mode,e);
+        }
+    }
     unsigned state=CIUKI_DISPLAY_RECOVERY_NORMAL;
     int primary=e;
     if (e) {
