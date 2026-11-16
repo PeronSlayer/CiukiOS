@@ -19,6 +19,27 @@ def generator():
 
 
 class SetupComponentsTests(unittest.TestCase):
+    def test_shared_sources_preserve_catalogue_and_integrity(self):
+        g=generator(); config=json.loads((ROOT/'config/cd-components.json').read_text())
+        with tempfile.TemporaryDirectory() as temporary:
+            work=Path(temporary); sources={}
+            for i,p in enumerate((*g.SHARED_BOOT_PATHS, '/System/Win32/w32srv')):
+                source=work/f'payload{i}'; source.write_bytes(b'payload'*(i+1)); sources[p]=source
+            g.stage(config,sources,work/'catalogue')
+            records=[dict(path=p,size=s.stat().st_size,sha256=g.digest(s)) for p,s in sources.items()]
+            original=sources[g.CATALOG].read_bytes()
+            shared=g.stage_cd(config,records,sources,work/'iso',shared_boot_paths=g.SHARED_BOOT_PATHS)
+            self.assertEqual(set(shared.values()),set(g.SHARED_BOOT_PATHS))
+            self.assertEqual((work/'iso/COMPONEN/SETUP.LST').read_bytes(),original)
+            for alias,logical in shared.items():
+                self.assertEqual((work/'iso'/alias).read_bytes(),b'')
+                self.assertGreater(sources[logical].stat().st_size,0)
+            ordinary=[p for p in (work/'iso/COMPONEN').glob('*.BIN') if p.stat().st_size]
+            self.assertEqual(len(ordinary),1)
+            sources[g.SHARED_BOOT_PATHS[0]].write_bytes(b'corrupt')
+            with self.assertRaisesRegex(ValueError,'differs from boot payload'):
+                g.stage_cd(config,records,sources,work/'bad',shared_boot_paths=g.SHARED_BOOT_PATHS)
+
     def test_full_bank_cd_only_and_native_projection(self):
         g=generator();config=json.loads((ROOT/'config/cd-components.json').read_text())
         spec=importlib.util.spec_from_file_location('sf_cd_builder',ROOT/'scripts/build_cd.py')

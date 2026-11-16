@@ -24,6 +24,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -59,7 +60,7 @@ MANIFEST_COPY = "CDMANIFE.JSN"
 SAMPLE = "SETUPINF.TXT"
 COMPONENTS = ROOT / "config/cd-components.json"
 LOADER_HEADER = struct.Struct("<4sHHIHH")
-TOOLS = ("mkfs.fat", "fsck.fat", "mmd", "mcopy", "mdir", "mattrib", "xorriso", "git")
+TOOLS = ("mkfs.fat", "fsck.fat", "mmd", "mcopy", "mdir", "mattrib", "mshowfat", "xorriso", "git")
 
 # cd-setup-plan.md section 8, schema version 1 (the sample; \SETUP.INF itself is absent).
 ANSWER_SAMPLE = """; CiukiOS Setup answer file sample (cd-setup-plan.md section 8, schema 2).
@@ -407,7 +408,10 @@ def plan_geometry(files, directories):
     folders = sum(max(1, -(-(count + 2) * 32 // (CLUSTER_SECTORS * SECTOR))) for count in children.values())
     clusters = max(MIN_CLUSTERS, -(-(data + folders) * (100 + HEADROOM_PERCENT) // 100))
     fat = -(-(clusters + 2) * 4 // SECTOR)
-    image = PART_LBA + FAT_RESERVED + 2 * fat + clusters * CLUSTER_SECTORS
+    fat = -(-fat // CLUSTER_SECTORS) * CLUSTER_SECTORS
+    # mkfs aligns FATs to clusters and rounds the volume down to whole tracks.
+    # Budget that tail too, so alignment cannot consume the planned reserve.
+    image = PART_LBA + FAT_RESERVED + 2 * fat + clusters * CLUSTER_SECTORS + SPT - 1
     image = -(-image // IMAGE_GRANULE) * IMAGE_GRANULE
     return image - PART_LBA, {"payload_clusters": data, "directory_clusters": folders, "planned_clusters": clusters}
 
@@ -480,7 +484,8 @@ def build_boot_image(work, files, directories, readonly, mbr_code, loader, epoch
     volume = work / "setup.fat"
     with volume.open("wb") as stream:
         stream.truncate(part_count * SECTOR)
-    run(["mkfs.fat", "--invariant", "-a", "-F", "32", "-S", "512", "-s", str(CLUSTER_SECTORS), "-f", "2",
+    # Normal mkfs alignment keeps both FATs and the data start CD-aligned.
+    run(["mkfs.fat", "--invariant", "-g", f"{HEADS}/{SPT}", "-F", "32", "-S", "512", "-s", str(CLUSTER_SECTORS), "-f", "2",
          "-R", str(FAT_RESERVED), "-b", "6", "-h", str(PART_LBA), "-n", VOLUME_LABEL, volume], epoch,
         stdout=subprocess.DEVNULL)
     initialize_blackbox(volume)
@@ -555,7 +560,8 @@ def check_boot_image(image, part_count, mbr_code, loader, files, epoch):
     require((facts["bytes_per_sector"], facts["sectors_per_cluster"], facts["reserved"], facts["fats"]) ==
             (SECTOR, CLUSTER_SECTORS, FAT_RESERVED, 2), "FAT32 geometry (disk.inc)")
     require(facts["root_entries"] == 0 and facts["total16"] == 0 and facts["fat16_size"] == 0, "FAT32 BPB")
-    require(facts["total_sectors"] == part_count and facts["ext_flags"] == 0, "BPB total/mirroring")
+    require(0 <= part_count - facts["total_sectors"] < SPT and facts["ext_flags"] == 0, "BPB total/mirroring")
+    require((PART_LBA + facts['data_start']) % 4 == 0, 'FAT data start CD alignment')
     require(MIN_CLUSTERS <= facts["clusters"] <= 0x0FFFFFF5 and facts["fat_sectors"] * 128 >= facts["clusters"] + 2,
             "FAT32 cluster count (disk.inc)")
     require(facts["root_cluster"] == 2 and (facts["fsinfo_sector"], facts["backup_sector"]) == (1, 6), "FAT32 BPB fields")
@@ -590,13 +596,15 @@ def iso_names_ok(name, directory):
     return 1 <= len(base) <= 8 and len(ext) <= 3 and set(base) <= allowed and set(ext) <= allowed
 
 
-def build_iso(tree, iso, epoch):
+def build_iso(tree, iso, epoch, shared_extents=()):
     date = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y%m%d%H%M%S00")
     args = ["xorriso", "-as", "mkisofs", "-iso-level", "1", "--norock", "-V", VOLUME_ID, "-A", "CIUKIOS_SETUP",
             "-publisher", "CIUKIOS", "-sysid", "", "-p", "", "--modification-date=" + date,
             "--set_all_file_dates", date, "-uid", "0", "-gid", "0", "-b", BOOT_IMAGE, "-c", CATALOG,
             "-hard-disk-boot", "-o", iso, tree]
     run(args, epoch, capture_output=True)
+    if shared_extents:
+        patch_shared_extents(iso, shared_extents)
     return [str(a) if not isinstance(a, Path) else a.name for a in args]
 
 
@@ -613,7 +621,7 @@ def both32(record, offset, what):
     return little
 
 
-def iso_tree(stream, extent, size, prefix, files, directories):
+def iso_tree(stream, extent, size, prefix, files, directories, record_offsets=None):
     data = read_block(stream, extent, -(-size // CD_BLOCK))[:size]
     at = 0
     while at < size:
@@ -633,13 +641,92 @@ def iso_tree(stream, extent, size, prefix, files, directories):
         if flags & 2:
             require(iso_names_ok(text, True), f"ISO level 1 directory name: {text}")
             directories.append(prefix + text)
-            iso_tree(stream, child_extent, child_size, prefix + text + "/", files, directories)
+            iso_tree(stream, child_extent, child_size, prefix + text + "/", files, directories, record_offsets)
         else:
             require(text.endswith(";1") and iso_names_ok(text[:-2], False), f"ISO level 1 file name: {text}")
             files[prefix + text[:-2]] = (child_extent, child_size)
+            if record_offsets is not None:
+                record_offsets[prefix + text[:-2]] = extent * CD_BLOCK + at - length
 
 
-def check_iso(iso, boot_image, part_count, expected_files, epoch, work):
+def range_sha256(stream, offset, size):
+    stream.seek(offset)
+    digest = hashlib.sha256()
+    while size:
+        block = stream.read(min(size, 1024 * 1024))
+        require(block, "short shared extent read")
+        digest.update(block)
+        size -= len(block)
+    return digest.hexdigest()
+
+
+def shared_boot_extents(image, shared, sources, placement, epoch):
+    """Locate, bound and hash each single FAT run; never assume mcopy packing."""
+    facts = boot_image_facts(image)
+    cluster_bytes = facts['sectors_per_cluster'] * facts['bytes_per_sector']
+    records = []
+    with image.open('rb') as stream:
+        for iso_path, logical in sorted(shared.items()):
+            physical = placement.get(logical, logical)
+            listing = run(['mshowfat', '-i', f'{image}@@{PART_LBA * SECTOR}', '::' + physical],
+                          epoch, capture_output=True, text=True).stdout
+            match = re.fullmatch(re.escape('::' + physical) + r'\s+<(\d+)(?:-(\d+))?>\s*', listing)
+            require(match is not None, f'shared boot file is not one contiguous FAT run: {logical}')
+            first, last = int(match[1]), int(match[2] or match[1])
+            source = Path(sources[logical])
+            size = source.stat().st_size
+            require(size > 0 and 2 <= first <= last < facts['clusters'] + 2 and
+                    last - first + 1 == -(-size // cluster_bytes), f'shared FAT run bounds/length: {logical}')
+            offset = (PART_LBA + facts['data_start']) * SECTOR + (first - 2) * cluster_bytes
+            require(offset % CD_BLOCK == 0, f'shared boot extent is not CD-aligned: {logical}')
+            require(offset + size <= image.stat().st_size, f'shared boot extent outside image: {logical}')
+            digest = sha256_file(source)
+            require(range_sha256(stream, offset, size) == digest, f'shared boot extent SHA-256: {logical}')
+            records.append(dict(path=iso_path, boot_path=logical, physical_path=physical,
+                                boot_offset=offset, size=size, sha256=digest))
+    return records
+
+
+def check_shared_extents(stream, files, shared_extents):
+    boot_block, boot_size = files[BOOT_IMAGE]
+    for row in shared_extents:
+        offset, size = row['boot_offset'], row['size']
+        require(offset >= 0 and offset % CD_BLOCK == 0 and size > 0 and offset + size <= boot_size,
+                'shared ISO extent outside/alignment: ' + row['path'])
+        expected = (boot_block + offset // CD_BLOCK, size)
+        require(files.get(row['path']) == expected, 'shared ISO extent pointer: ' + row['path'])
+        require(range_sha256(stream, expected[0] * CD_BLOCK, size) == row['sha256'],
+                'shared ISO extent SHA-256: ' + row['path'])
+
+
+def patch_shared_extents(iso, shared_extents):
+    """Publish zero-length component entries as subextents of CIUKBOOT.IMG."""
+    with iso.open('r+b') as stream:
+        root = read_block(stream, 16)[156:190]
+        files, directories, offsets = {}, [], {}
+        iso_tree(stream, both32(root, 2, 'root extent'), both32(root, 10, 'root size'),
+                 '', files, directories, offsets)
+        boot_block, boot_size = files[BOOT_IMAGE]
+        require(len({r['path'] for r in shared_extents}) == len(shared_extents), 'duplicate shared ISO path')
+        updates = []
+        for row in shared_extents:
+            path = row['path']
+            require(path.startswith('COMPONEN/') and path in files and files[path][1] == 0,
+                    'shared ISO entry is not an empty component: ' + path)
+            stream.seek(offsets[path])
+            record = stream.read(33)
+            require(record[1] == 0 and record[25:28] == bytes(3), 'shared ISO entry attributes: ' + path)
+            files[path] = (boot_block + row['boot_offset'] // CD_BLOCK, row['size'])
+            updates.append((offsets[path], *files[path]))
+        # Validate all ranges/hashes before changing any directory bytes.
+        check_shared_extents(stream, files, shared_extents)
+        for at, block, size in updates:
+            stream.seek(at + 2)
+            stream.write(struct.pack('<I', block) + struct.pack('>I', block) +
+                         struct.pack('<I', size) + struct.pack('>I', size))
+
+
+def check_iso(iso, boot_image, part_count, expected_files, epoch, work, shared_extents=()):
     """Independent parse (ECMA-119 and El Torito 1.0) and xorriso extraction."""
     facts = {}
     with iso.open("rb") as stream:
@@ -698,6 +785,7 @@ def check_iso(iso, boot_image, part_count, expected_files, epoch, work):
             digest.update(block)
             remaining -= len(block)
         require(digest.hexdigest() == sha256_file(boot_image), "boot image bytes in the ISO")
+        check_shared_extents(stream, files, shared_extents)
     facts.update({"volume_space_blocks": space, "path_table_bytes": path_size, "terminator_block": terminator,
                   "boot_record_block": 17, "image_extent_block": extent, "image_bytes": size,
                   "directories": sorted(directories)})
@@ -861,8 +949,10 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         full_bank = {}
         if b"F\tsoundfont\t" in Path(files[optional_components.CATALOG]).read_bytes():
             full_bank, _ = bi.soundfont_payloads(optional=True)
-        optional_components.stage_cd(config, payloads, files, iso_tree_dir, optional_sources=full_bank)
+        shared = optional_components.stage_cd(config, payloads, files, iso_tree_dir, optional_sources=full_bank,
+                                             shared_boot_paths=optional_components.SHARED_BOOT_PATHS)
         iso_files = {p.relative_to(iso_tree_dir).as_posix(): p for p in iso_tree_dir.rglob("*") if p.is_file()}
+        iso_files.update({p: files[logical] for p, logical in shared.items()})
         digest, listed = content_digest(files, iso_files)
         release = {"schema_version": 1, "version": manifest["version"], "version_full": manifest.get("version_full", "unknown"),
                     "version_display": manifest.get("version_display", manifest["version"]), "git_revision": manifest["git_revision"],
@@ -901,6 +991,8 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         boot_image, part_count, plan = build_boot_image(work, disk_files, directories, readonly, mbr_code, loader, epoch,
                                                         bi.initialize_blackbox, attributes)
         facts, fsck = check_boot_image(boot_image, part_count, mbr_code, loader, disk_files, epoch)
+        require(facts['clusters'] >= plan['planned_clusters'], 'formatted FAT lost the planned media reserve')
+        shared_extents = shared_boot_extents(boot_image, shared, files, placement, epoch)
         boot_sha = sha256_file(boot_image)
         shutil.move(boot_image, iso_tree_dir / BOOT_IMAGE)
         for p in [iso_tree_dir, *iso_tree_dir.rglob("*")]:
@@ -938,6 +1030,7 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
                            "boot_cfg_template": options.decode("ascii"), "boot_cfg_sha256": sha256_bytes(options),
                            "files": boot_records, "directories": directory_records},
             "iso_tree": iso_records,
+            "shared_boot_extents": shared_extents,
             "archives": archives,
             "components": {"present": present, "rows": [c for c in config["components"] if c["id"] in present],
                            "config_sha256": sha256_file(config_path)},
@@ -950,9 +1043,10 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         (iso_tree_dir / MANIFEST_COPY).write_text(json.dumps(cd, indent=2, sort_keys=True) + "\n")
         os.utime(iso_tree_dir / MANIFEST_COPY, (epoch, epoch))
         iso = work / "setup.iso"
-        cd["iso_command"] = build_iso(iso_tree_dir, iso, epoch)
+        cd["iso_command"] = build_iso(iso_tree_dir, iso, epoch, shared_extents)
         expected = {p.relative_to(iso_tree_dir).as_posix(): p for p in iso_tree_dir.rglob("*") if p.is_file()}
-        iso_facts = check_iso(iso, iso_tree_dir / BOOT_IMAGE, part_count, expected, epoch, work)
+        expected.update({p: files[logical] for p, logical in shared.items()})
+        iso_facts = check_iso(iso, iso_tree_dir / BOOT_IMAGE, part_count, expected, epoch, work, shared_extents)
         sectors = -(-iso.stat().st_size // CD_BLOCK)
         cd["iso"] = {"file": "ciukios-setup.iso", "sha256": sha256_file(iso), "bytes": iso.stat().st_size, "sectors": sectors,
                      "limit_sectors": limit_sectors, "limit_bytes": limit_sectors * CD_BLOCK,

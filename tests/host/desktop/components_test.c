@@ -61,6 +61,27 @@ static void link_file(const char *label,const char *target)
     char path[1024],rel[260]; snprintf(rel,sizeof(rel),"/Windows/Start Menu/Programs/%s.lnk",label); fixture_path(path,rel);
     FILE *f=fopen(path,"wb"); assert(f && fwrite(bytes,1,n,f)==n && !fclose(f)); free(bytes);
 }
+static void shared_source_lifecycle(struct cp_component_store *s,const char *id,const char *path)
+{
+    assert(!cp_components_change(s,id,CP_COMPONENT_REMOVE) && !exists(path));
+    char catalogue[1024],line[1024],name[13]={0},source[1024];
+    fixture_path(catalogue,CP_COMPONENT_CATALOG); FILE *f=fopen(catalogue,"rb"); assert(f);
+    while (fgets(line,sizeof(line),f)) {
+        char *destination=strrchr(line,'\t');
+        if (!destination) continue;
+        destination[strcspn(destination,"\n")]=0;
+        if (strcmp(destination+1,path)) continue;
+        char *first=strchr(line,'\t'),*second=first ? strchr(first+1,'\t') : NULL;
+        assert(second); memcpy(name,second+1,12); break;
+    }
+    assert(!fclose(f) && name[0]);
+    snprintf(source,sizeof(source),"%s/COMPONEN/%s",s->cd,name);
+    /* A same-size corrupt alias must fail its catalogue hash before install. */
+    f=fopen(source,"r+b"); assert(f && fputc('X',f)!=EOF && !fclose(f));
+    assert(cp_components_change(s,id,CP_COMPONENT_ADD)==-EIO && !exists(path));
+    f=fopen(source,"r+b"); assert(f && fputc('t',f)!=EOF && !fclose(f));
+    assert(!cp_components_change(s,id,CP_COMPONENT_ADD) && exists(path));
+}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -84,6 +105,9 @@ int main(int argc,char **argv)
     assert(!cp_components_change(&s,"soundfont",CP_COMPONENT_ADD));
     assert(exists("/system/SoundFonts/FluidR3_GM.sf2"));
     puts("PASS soundfonts: optional full bank remove/CD add/admin gate; reduced bank retained; Windows installer dependency follows manifest");
+    shared_source_lifecycle(&s,"dos","/system/dos/UNIFIED.IMG");
+    shared_source_lifecycle(&s,"q3a-demo","/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe");
+    puts("PASS shared CD sources: DOS and Q3 remove/add and same-size corrupt-source rejection");
     assert(cp_components_list(&s,rows,1)==-EOVERFLOW);
     link_file("Minesweeper","/Programs/mines"); link_file("Keep","/Programs/control");
     administrator=0;

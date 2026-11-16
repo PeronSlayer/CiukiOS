@@ -10,6 +10,9 @@ from pathlib import Path
 
 CATALOG = "/system/SETUP.LST"
 NATIVE_CATALOG = "/System/Assets/native-layout/SETUP.LST"
+# fx-cdfit: ISO records share these files' blocks inside CIUKBOOT.IMG.
+SHARED_BOOT_PATHS = ("/System/dos/UNIFIED.IMG",
+                     "/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe")
 
 
 def native_catalogue(data, payload_map, optional_records=()):
@@ -160,7 +163,7 @@ def with_optional_records(records, optional_records):
     return records
 
 
-def stage_cd(config, records, sources, folder, *, optional_sources=None):
+def stage_cd(config, records, sources, folder, *, optional_sources=None, shared_boot_paths=()):
     optional_sources=optional_sources or {}
     extra=[dict(path=p,size=Path(s).stat().st_size,sha256=digest(s)) for p,s in optional_sources.items()]
     data, files = catalogue(config, with_optional_records(records,extra))
@@ -170,7 +173,19 @@ def stage_cd(config, records, sources, folder, *, optional_sources=None):
     target = folder / "COMPONEN"
     target.mkdir(parents=True, exist_ok=True)
     (target / "SETUP.LST").write_bytes(data)
-    # Hard links in the staging tree avoid another local payload copy.
+    # Empty ISO entries get patched to verified ranges inside the boot image.
+    # Return their real sources' logical paths for digest/read-back accounting.
+    shared = {}
+    selected = {p.casefold() for p in shared_boot_paths}
     for _, name, record in files:
         source=optional_sources.get(record['path'],sources.get(record['path']))
-        (target / name).hardlink_to(Path(source).resolve())
+        if record['path'].casefold() in selected:
+            if (record['path'] not in sources or record['path'] in optional_sources or
+                    Path(source).stat().st_size != record['size'] or digest(source) != record['sha256']):
+                raise ValueError('shared component differs from boot payload: ' + record['path'])
+            (target / name).write_bytes(b'')
+            shared['COMPONEN/' + name] = record['path']
+        else:
+            # Hard links avoid another local staging copy for ordinary files.
+            (target / name).hardlink_to(Path(source).resolve())
+    return shared

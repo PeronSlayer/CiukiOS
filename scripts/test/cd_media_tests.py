@@ -22,6 +22,8 @@ import struct
 import subprocess
 import sys
 import unittest
+from unittest import mock
+from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -88,6 +90,8 @@ PAYLOAD = {
     "/system/licenses/duke3d-shareware-LICENSE.TXT": b"3D Realms fixture\n",
     "/Games/CIUKIGAM.IMG": bytes(10240),
     "/system/dos/DOSBOOT.IMG": bytes([0xEB, 0x3C, 0x90]) + bytes(8189),
+    "/System/dos/UNIFIED.IMG": b"unified DOS fixture\n" * 431,
+    "/Programs/Installers/Quake III Arena Demo/Q3ADemo.exe": b"Q3 installer fixture\n" * 619,
     "/WINDOWS/FONTS/LiberationMono-Regular.ttf": b"font fixture" * 50,
     "/system/SoundFonts/soundfonts.json": b"{}\n",
     "/Documents/empty.txt": b"",
@@ -105,6 +109,7 @@ PAYLOAD["/system/SETUP.LST"] = _components.catalogue(
     json.loads(cd.COMPONENTS.read_text()),
     [{"path": p, "sha256": hashlib.sha256(d).hexdigest(), "size": len(d)} for p, d in sorted(PAYLOAD.items())])[0]
 DIRECTORIES = ["/Documents", "/Documents/Desktop", "/Games", "/Program Files", "/Program Files/Common Files",
+               "/Programs/Installers", "/Programs/Installers/Quake III Arena Demo",
                "/Programs", "/System", "/System/Win32", "/System/licenses", "/System/dos", "/System/sdk",
                "/System/sdk/include", "/WINDOWS", "/WINDOWS/FONTS", "/WINDOWS/SYSTEM", "/System/SoundFonts", "/System/Security", "/System/Services"]
 PROVISIONING = {"kind": "ready", "origin": 1, "seed": "/System/Security/provision.seed", "state": "/System/Security/bootstrap.state"}
@@ -169,13 +174,18 @@ def make_disk_image(work, native=False):
     kernel = sha(PAYLOAD["/system/VMM.ELF"])
     # fx-6: the disk kernel has no debug sections; build-clock.json binds the complete ELF.
     full_kernel = sha(b"complete kernel with debug sections, not installed")
+    archive = directory/'ciukidos-unified-source.zip'
+    with __import__('zipfile').ZipFile(archive, 'w') as out:
+        entry = __import__('zipfile').ZipInfo('fixture-source.txt', (2026, 10, 21, 0, 0, 0))
+        out.writestr(entry, b'Synthetic unified DOS corresponding-source fixture\n')
     manifest = {"schema_version": 1, "version": version, "version_full": version + "+build.fixture.g" + head[:12],
                 "version_display": identity["display"], "git_revision": head, "git_dirty": True,
                 "image": "ciukios.img", "image_sha256": sha(image.read_bytes()), "kernel_sha256": kernel,
                 "kernel_full_sha256": full_kernel,
                 "build_epoch": EPOCH, "payloads": [{"path": p, "sha256": sha(d), "size": len(d)} for p, d in sorted(PAYLOAD.items())],
                 "games": {"packages": [{"name": n} for n in ("wolf3d-shareware", "doom-shareware", "quake-shareware", "war2-demo", "duke3d-shareware")]},
-                "provisioning": PROVISIONING}
+                "provisioning": PROVISIONING,
+                "unified_dos": {"corresponding_source": {"sha256": cd.sha256_file(archive)}}}
     if native:
         manifest['native_layout'] = layout_report
     (directory / "build-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -399,6 +409,67 @@ class MediaTests(unittest.TestCase):
         cls.manifest = json.loads((cls.a / "cd-manifest.json").read_text())
         cls.boot = cls.a / "ciukios-setup-boot.img"
         cls.iso = cls.a / "ciukios-setup.iso"
+
+    def test_shared_component_storage_and_rejection(self):
+        rows = self.manifest['shared_boot_extents']
+        self.assertEqual({r['boot_path'].casefold() for r in rows},
+                         {p.casefold() for p in _components.SHARED_BOOT_PATHS})
+        with self.iso.open('rb') as stream:
+            root = cd.read_block(stream, 16)[156:190]
+            files = {}
+            cd.iso_tree(stream, cd.both32(root, 2, 'extent'), cd.both32(root, 10, 'size'), '', files, [])
+            cd.check_shared_extents(stream, files, rows)
+            for row in rows:
+                payload = PAYLOAD[row['boot_path']]
+                self.assertEqual(files[row['path']],
+                                 (files[cd.BOOT_IMAGE][0] + row['boot_offset']//2048, len(payload)))
+                self.assertEqual(self.read(self.iso, files[row['path']][0]*2048, len(payload)), payload)
+                self.assertEqual(self.read(self.boot, row['boot_offset'], len(payload)), payload)
+                # Same bytes at any other LBA must still fail the storage contract.
+                wrong = dict(files); wrong[row['path']] = (files[row['path']][0]+1, len(payload))
+                with self.assertRaisesRegex(ValueError, 'pointer'):
+                    cd.check_shared_extents(stream, wrong, [row])
+            for field, value, error in (('boot_offset', 1, 'alignment'),
+                                        ('boot_offset', self.boot.stat().st_size, 'outside'),
+                                        ('sha256', '0'*64, 'SHA-256')):
+                bad = dict(rows[0], **{field: value})
+                with self.assertRaisesRegex(ValueError, error):
+                    cd.check_shared_extents(stream, files, [bad])
+        with self.assertRaisesRegex(ValueError, 'not an empty component'):
+            cd.patch_shared_extents(self.iso, rows)
+
+        row = rows[0]; logical = row['boot_path']
+        sources = {logical: self.f['image'].parent.parent/'payload'/logical.lstrip('/')}
+        shared = {row['path']: logical}
+        # Allocation failures are fatal, with no fallback duplicate hidden in the ISO.
+        clusters = -(-row['size']//4096)
+        for listing, error in ((f'::{logical} <3-4> <6-7>\n', 'contiguous'),
+                               (f'::{logical} <3>\n', 'bounds/length'),
+                               (f'::{logical} <999999-1000001>\n', 'bounds/length'),
+                               (f'::{logical} <3-{2+clusters}>\n', 'SHA-256')):
+            with mock.patch.object(cd, 'run', return_value=SimpleNamespace(stdout=listing)):
+                with self.assertRaisesRegex(ValueError, error):
+                    cd.shared_boot_extents(self.boot, shared, sources, {}, EPOCH)
+        facts = cd.boot_image_facts(self.boot)
+        facts['data_start'] += 1
+        with mock.patch.object(cd, 'boot_image_facts', return_value=facts):
+            with self.assertRaisesRegex(ValueError, 'CD-aligned'):
+                cd.shared_boot_extents(self.boot, shared, sources, {}, EPOCH)
+
+    def test_projected_canonical_cd_fit(self):
+        # Exact pre-fix completed ISO and actual payload sizes: fx-cdfit validation.
+        # Fixed FAT geometry/reserve: only the two numbered allocations disappear.
+        sizes = dict(zip(_components.SHARED_BOOT_PATHS, (54710272, 48907862)))
+        self.assertEqual({r['boot_path'] for r in self.manifest['shared_boot_extents']}, set(sizes))
+        saved = sum(-(-size//cd.CD_BLOCK)*cd.CD_BLOCK for size in sizes.values())
+        projected = 752975872 - saved
+        self.assertEqual(projected, 649357312)
+        margin = cd.CD_LIMIT_SECTORS * cd.CD_BLOCK - projected
+        self.assertEqual(margin, 87922688)
+        # Allow 2 MiB extra metadata; the projection still leaves over 80 MiB.
+        self.assertGreater(margin - 2*1024*1024, 80*1024*1024)
+        self.assertEqual(cd.HEADROOM_PERCENT, 5)
+        print(f'[cd-test] projected canonical bytes={projected} margin={margin}; not a completed canonical ISO')
 
     def test_no_account_state_on_setup_media(self):
         """sec-user-02 (contract 5.2): the ready seed/state stay off the CD; the
@@ -645,6 +716,8 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(iso["limit_sectors"], 360000)
         self.assertEqual(iso["headroom_sectors"], 360000 - iso["sectors"])
         self.assertEqual(self.manifest["boot_image"]["sha256"], sha(self.boot.read_bytes()))
+        self.assertGreaterEqual(self.manifest['boot_image']['clusters'],
+                                self.manifest['boot_image']['plan']['planned_clusters'])
         self.assertTrue(self.manifest["boot_image"]["files"])
         self.assertIn("system", self.manifest["components"]["present"])
         # Keep the exact field evidence after the large fixtures are deleted.
@@ -707,6 +780,9 @@ class KernelModelTests(unittest.TestCase):
         volume = f"{target/'ciukios-setup-boot.img'}@@{2048*512}"
         records = manifest['boot_image']['files']
         by_path = {r['path']:r for r in records}
+        self.assertEqual(len(manifest['shared_boot_extents']), 2)
+        for row in manifest['shared_boot_extents']:
+            self.assertEqual(row['physical_path'], by_path[row['boot_path']]['physical_path'])
         self.assertEqual(by_path['/Programs/setup']['physical_path'],'/CiukiOS/System/Applications/setup')
         self.assertEqual(by_path['/System/Services/accounts']['physical_path'],'/CiukiOS/System/Services/accounts')
         for r in manifest['iso_tree']:
