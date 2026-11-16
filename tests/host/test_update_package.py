@@ -84,6 +84,56 @@ def tearDownModule():
 
 @unittest.skipUnless(shutil.which("openssl") and shutil.which("mkfs.fat") and shutil.which("mcopy"), "needs openssl, dosfstools, mtools")
 class UpdatePackageTests(unittest.TestCase):
+    def test_optional_soundfont_package_and_normal_update_preservation(self):
+        self.optional_soundfont_case(False)
+
+    def test_optional_soundfont_kernel_verification(self):
+        self.optional_soundfont_case(True)
+
+    def optional_soundfont_case(self,kernel):
+        h=HARNESS;work=h.dir/('soundfont-kernel' if kernel else 'soundfont');work.mkdir()
+        full='/System/SoundFonts/FluidR3_GM.sf2';reduced='/System/SoundFonts/FluidR3_Ciuki.sf2'
+        old=self.system_set({full:b'full installed',reduced:b'reduced'},b'kernel '+make.STREAM_CAPABILITY)
+        # Historical images included the full bank in their SFC baseline.
+        old['/System/SFC.LST']+=f'{sha256(old[full])} {len(old[full])} {full}\n'.encode()
+        image=work/'ciukios.img';self.fat_image(image,old)
+        base=work/'base.json';base.write_text(json.dumps(self.manifest_for(old,'ab'*32,'old')))
+        self.assertNotIn(full,make.base_files(base)[0])
+        self.assertNotIn(full,make.base_files(image)[0])
+        new=self.system_set({reduced:b'reduced'},b'updated kernel '+make.STREAM_CAPABILITY)
+        image_dir=work/'new';image_dir.mkdir();new_image=image_dir/'ciukios.img';self.fat_image(new_image,new)
+        (image_dir/'build-manifest.json').write_text(json.dumps(self.manifest_for(new,'cd'*32,'new')))
+        normal=work/'normal.cup'
+        make.build_package(new_image,base,normal,h.key,None,h.pub,delta='never')
+        self.assertNotIn(full.encode(),make.parse_package(normal.read_bytes())[0])
+        bank=work/'full.sf2';bank.write_bytes(b'full payload fixture'*256)
+        optional_sources={full:bank}
+        for name in ('LICENSE-FluidR3.txt','AUTHORS-FluidR3.txt'):
+            notice=work/name;notice.write_text('Fixture '+name)
+            optional_sources['/System/licenses/'+name]=notice
+        optional=work/'optional.cup'
+        with patch.object(make,'soundfont_sources',return_value=optional_sources):
+            make.build_soundfont(base,optional,h.key,h.pub,free_bytes=16<<20,base_image_file=image)
+            with self.assertRaisesRegex(SystemExit,'staging requires'):
+                make.build_soundfont(base,work/'no-space.cup',h.key,h.pub,free_bytes=0,base_image_file=image)
+        self.assertFalse((work/'no-space.cup').exists())
+        text,sig,payload=make.parse_package(optional.read_bytes())
+        expected_paths=sorted(optional_sources,key=str.casefold)
+        self.assertEqual(payload,b''.join(optional_sources[p].read_bytes() for p in expected_paths))
+        lines=text.decode().splitlines()
+        self.assertIn('base_identity='+sha256(old['/System/SFC.LST']),lines)
+        self.assertIn('target_identity='+sha256(old['/System/SFC.LST']),lines)
+        self.assertEqual([l.split(' ',4)[4] for l in lines if l.startswith('file ')],expected_paths)
+        manifest=work/'manifest.txt';signature=work/'manifest.sig';manifest.write_bytes(text);signature.write_bytes(sig)
+        self.assertIn('signature=valid',run(sys.executable,'-I',MAKE,'inspect',optional,'--pub',h.pub).stdout)
+        self.apply_model(dict(old),optional)
+        with patch.object(make,'soundfont_sources',return_value=optional_sources), patch.object(make,'installed_package_limit',return_value=1024):
+            with self.assertRaisesRegex(SystemExit,'requires a package-stream'):
+                make.build_soundfont(base,work/'old-agent.cup',h.key,h.pub)
+        self.assertFalse((work/'old-agent.cup').exists())
+        if kernel:
+            self.assertIn('update_test: 0 failures',run(h.binary,manifest,signature,h.point,optional).stdout)
+
     def manifest_for(self, files: dict, image_sha: str, version: str):
         payloads = [{"path": p, "sha256": sha256(d), "size": len(d), "attributes": 32} for p, d in sorted(files.items())]
         return {"schema_version": 1, "version": version, "version_full": version + " full", "image": "ciukios.img",
@@ -96,7 +146,7 @@ class UpdatePackageTests(unittest.TestCase):
             files["/WINDOWS/COMMAND/ciuki-update"] = tool
         # the identity files, as scripts/build_image.py stages them
         make = runpy.run_path(str(MAKE))
-        records = {p: (sha256(d), len(d)) for p, d in files.items() if p.casefold().startswith(make["INCLUDE"])}
+        records = {p: (sha256(d), len(d)) for p, d in files.items() if p.casefold().startswith(make["UPDATE_INCLUDE"])}
         sfc = make["sfc_list_text"](records).encode("ascii")
         files["/System/SFC.LST"] = sfc
         files["/System/BUILD.TXT"] = f"schema=1\nsource_commit=test\nkernel_elf_sha256={sha256(kernel)}\n".encode("ascii")
@@ -128,7 +178,7 @@ class UpdatePackageTests(unittest.TestCase):
         old["/Programs/oldtool"] = b"O" * 300                             # removed by the update
         old_files = {**old}
         make = runpy.run_path(str(MAKE))
-        old_records = {p: (sha256(d), len(d)) for p, d in old_files.items() if p.casefold().startswith(make["INCLUDE"]) and p.casefold() not in ("/system/sfc.lst", "/system/build.txt")}
+        old_records = {p: (sha256(d), len(d)) for p, d in old_files.items() if p.casefold().startswith(make["UPDATE_INCLUDE"]) and p.casefold() not in ("/system/sfc.lst", "/system/build.txt")}
         old_files["/System/SFC.LST"] = make["sfc_list_text"](old_records).encode("ascii")
         base_manifest = work / "base-manifest.json"
         base_manifest.write_text(json.dumps(self.manifest_for(old_files, "ab" * 32, "1.0.0 test")))
@@ -205,7 +255,7 @@ class UpdatePackageTests(unittest.TestCase):
     # ---- fx-delta-update ----
     def records(self, files: dict) -> dict:
         make = runpy.run_path(str(MAKE))
-        return {p: (sha256(d), len(d)) for p, d in files.items() if p.casefold().startswith(make["INCLUDE"])}
+        return {p: (sha256(d), len(d)) for p, d in files.items() if p.casefold().startswith(make["UPDATE_INCLUDE"])}
 
     def system_set(self, extra: dict, kernel: bytes) -> dict:
         """A system file set with its SFC.LST and BUILD.TXT, as build_image.py stages them."""
@@ -264,7 +314,7 @@ class UpdatePackageTests(unittest.TestCase):
         new["/WINDOWS/Desktop/User.lnk"] = b"never an update target"
         make = runpy.run_path(str(MAKE))
         for files in (old, new):
-            records = {p: (sha256(d), len(d)) for p, d in files.items() if p.casefold().startswith(make["INCLUDE"])}
+            records = {p: (sha256(d), len(d)) for p, d in files.items() if p.casefold().startswith(make["UPDATE_INCLUDE"])}
             files["/System/SFC.LST"] = make["sfc_list_text"](records).encode("ascii")
         base = work / "base.json"
         base.write_text(json.dumps(self.manifest_for(old, "ab" * 32, "old")))
@@ -563,7 +613,7 @@ class UpdatePackageTests(unittest.TestCase):
             saved = json.loads(state_file.read_text())
             self.assertEqual(saved["version_full"], version)
             records = {r["path"]: (r["sha256"], r["size"]) for r in saved["payloads"]}
-            self.assertEqual(records, {p: (sha256(d), len(d)) for p, d in state.items() if p.casefold().startswith(make["INCLUDE"])})
+            self.assertEqual(records, {p: (sha256(d), len(d)) for p, d in state.items() if p.casefold().startswith(make["UPDATE_INCLUDE"])})
         for (_, target), (base, _) in zip(identities, identities[1:]):
             self.assertEqual(target, base, "each part is built for the identity the previous one installs")
         self.assertEqual(identities[-1][1], sha256(new["/System/SFC.LST"]))
@@ -772,7 +822,7 @@ class UpdateSizePlannerTests(unittest.TestCase):
 class RetainedDosBaseTests(unittest.TestCase):
     def test_sfc_scope_matches_builder(self):
         import build_image
-        self.assertEqual(set(make.INCLUDE[:-4]), set(build_image.SFC_INCLUDE))
+        self.assertEqual(make.INCLUDE, build_image.SFC_INCLUDE)
         self.assertIn("/system/dos/bases/", build_image.SFC_INCLUDE)
 
     def test_retain_previous_explicit_and_existing(self):

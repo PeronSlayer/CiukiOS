@@ -759,7 +759,24 @@ a completed start clears the count.
 
 ## 8. Host tools and the one-command trial cycle
 
-- `scripts/make_update.py keygen | build | inspect | serve` (section 3; usage in
+fx-sfoptional keeps `make_update.INCLUDE == build_image.SFC_INCLUDE`: both
+cover the required reduced `FluidR3_Ciuki.sf2`, excluding the optional full
+bank and user-added banks. `UPDATE_ONLY` separately retains the existing
+DOS/web update roots and identity records. Normal diffs preserve previously
+installed full banks, even when the base image's historical SFC listed one.
+
+`make_update.py soundfont --base <installed manifest or image> --base-image
+<installed image> --out <optional.cup> [--free-bytes N]` creates the separate
+signed full-bank payload from the pinned prepared source. It requires a
+streaming-capable installed agent for the real 148,398,306-byte bank and
+checks staging space independently of an OS update. The package preserves
+SFC identity and all MIDI preferences. Install with `ciuki-update stage`,
+restart, then confirm; verify the bank in Control Panel's SoundFonts catalogue.
+The OS deploy tool's identity shortcut cannot verify this optional operation.
+Source validation and delivery details: `docs/validation/fx-sfoptional.md` and
+`assets/audio/soundfonts/README.md`.
+
+- `scripts/make_update.py keygen | build | soundfont | inspect | serve` (section 3; usage in
   `docs/build-and-run.md`). `keygen` creates the private key under `umask 077`;
   `serve` binds the interface toward the LAN by default and refuses clients
   outside RFC 1918/loopback/link-local (review L3). `build` reads the new image's `build-manifest.json`,

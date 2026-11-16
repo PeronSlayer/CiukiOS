@@ -12,7 +12,7 @@ CATALOG = "/system/SETUP.LST"
 NATIVE_CATALOG = "/System/Assets/native-layout/SETUP.LST"
 
 
-def native_catalogue(data, payload_map):
+def native_catalogue(data, payload_map, optional_records=()):
     """Detached Setup projection, used only after layout qualification.
 
     Classify components with the old builder catalogue first. Only paths
@@ -27,6 +27,13 @@ def native_catalogue(data, payload_map):
         if set(row) != {'source', 'target', 'folder_id', 'bytes', 'sha256'} or row['source'].casefold() in rows:
             raise ValueError('malformed/duplicate payload projection')
         rows[row['source'].casefold()] = row
+    for record in optional_records:
+        path=record['path']
+        if path.casefold() in rows:
+            raise ValueError('optional payload collides with installed projection')
+        ident,target=module.destination(path)
+        rows[path.casefold()]=dict(source=path,target=target,folder_id=ident,
+                                  bytes=record['size'],sha256=record['sha256'])
     lines = data.decode('ascii').splitlines()
     if not lines or lines[0] != 'CIUKICMP1':
         raise ValueError('unsupported Setup catalogue')
@@ -117,24 +124,46 @@ def digest(source):
     return h.hexdigest()
 
 
-def stage(config, sources, folder):
+def stage(config, sources, folder, *, optional_records=()):
     records = [{"path": p, "size": Path(s).stat().st_size,
                 "sha256": digest(s)} for p, s in sources.items() if any(
                     matches(p, entry) for row in config["optional_components"] for entry in row["paths"])]
-    data, _ = catalogue(config, records)
+    records = with_optional_records(records, optional_records)
+    data, files = catalogue(config, records)
     folder.mkdir(parents=True, exist_ok=True)
     output = folder / "SETUP.LST"
     output.write_bytes(data)
     sources[CATALOG] = output
+    if optional_records:
+        # Catalogue files normally start installed. CD-only records start
+        # absent, so the first component scan must not report a torn job.
+        absent={r['path'].casefold() for r in optional_records}
+        state=bytearray(32+16384//8);state[:32]=hashlib.sha256(data).digest()
+        for i,(_,_,record) in enumerate(files):
+            if record['path'].casefold() in absent:state[32+i//8]|=1<<(i%8)
+        status=folder/'SFC.CMP';status.write_bytes(state)
+        sources['/System/SFC.CMP']=status
     payload_map=sources.get('/System/Assets/native-layout/payload-map.json')
     if payload_map is not None:
         detached=folder/'NATIVE.LST'
-        detached.write_bytes(native_catalogue(data,Path(payload_map).read_bytes()))
+        detached.write_bytes(native_catalogue(data,Path(payload_map).read_bytes(),optional_records))
         sources[NATIVE_CATALOG]=detached
 
 
-def stage_cd(config, records, sources, folder):
-    data, files = catalogue(config, records)
+def with_optional_records(records, optional_records):
+    records=list(records)
+    folded={r['path'].casefold() for r in records}
+    for record in optional_records:
+        if record['path'].casefold() in folded:
+            raise ValueError('CD-only optional payload already installed')
+        folded.add(record['path'].casefold()); records.append(record)
+    return records
+
+
+def stage_cd(config, records, sources, folder, *, optional_sources=None):
+    optional_sources=optional_sources or {}
+    extra=[dict(path=p,size=Path(s).stat().st_size,sha256=digest(s)) for p,s in optional_sources.items()]
+    data, files = catalogue(config, with_optional_records(records,extra))
     installed = Path(sources[CATALOG]).read_bytes()
     if data != installed:
         raise ValueError("Windows Setup catalogue differs from the built payload manifest")
@@ -143,4 +172,5 @@ def stage_cd(config, records, sources, folder):
     (target / "SETUP.LST").write_bytes(data)
     # Hard links in the staging tree avoid another local payload copy.
     for _, name, record in files:
-        (target / name).hardlink_to(Path(sources[record["path"]]).resolve())
+        source=optional_sources.get(record['path'],sources.get(record['path']))
+        (target / name).hardlink_to(Path(source).resolve())

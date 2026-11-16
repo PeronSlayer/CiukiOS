@@ -29,6 +29,40 @@ lua = load("lua_payload_build", ROOT / "apps/lua/build_lua.py")
 
 
 class ImagePayloadTests(unittest.TestCase):
+    def soundfont_fixture(self):
+        folder=self.work/'soundfonts';folder.mkdir()
+        record=json.loads((ROOT/'assets/audio/soundfonts/inventory.json').read_text())
+        for row in record['banks']:
+            if row['file']=='FluidR3_Ciuki.sf2':
+                data=b'reduced bank fixture';(folder/row['file']).write_bytes(data)
+                row.update(bytes=len(data),sha256=hashlib.sha256(data).hexdigest())
+        (folder/'inventory.json').write_text(json.dumps(record))
+        for name in ('LICENSE-FluidR3.txt','AUTHORS-FluidR3.txt'):(folder/name).write_text(name)
+        return folder
+
+    def test_soundfont_reduced_disk_and_pinned_optional_record(self):
+        folder=self.soundfont_fixture()
+        sources,_=image.soundfont_payloads(folder)
+        reduced='/system/SoundFonts/FluidR3_Ciuki.sf2';full='/system/SoundFonts/FluidR3_GM.sf2'
+        self.assertIn(reduced,sources);self.assertNotIn(full,sources)
+        record=image.soundfont_optional_records(folder)
+        self.assertEqual(record,[dict(path=full,size=148398306,
+            sha256='74594e8f4250680adf590507a306655a299935343583256f3b722c48a1bc1cb0')])
+        image.stage_sfc(self.work/'sfc',sources)
+        baseline=sources['/System/SFC.LST'].read_text()
+        self.assertIn(reduced,baseline);self.assertNotIn('FluidR3_GM',baseline)
+        with self.assertRaisesRegex(ValueError,'bank size/hash'):image.soundfont_payloads(folder,optional=True)
+        (folder/'FluidR3_GM.sf2').write_bytes(b'corrupt')
+        with self.assertRaisesRegex(ValueError,'bank size/hash'):image.soundfont_payloads(folder,optional=True)
+        inventory=json.loads((folder/'inventory.json').read_text())
+        inventory['banks'][0]['sha256']='0'*64
+        (folder/'inventory.json').write_text(json.dumps(inventory))
+        with self.assertRaisesRegex(ValueError,'full FluidR3 pin'):image.soundfont_optional_records(folder)
+
+    def test_soundfont_required_bank_corruption_refused(self):
+        folder=self.soundfont_fixture();(folder/'FluidR3_Ciuki.sf2').write_bytes(b'corrupt')
+        with self.assertRaisesRegex(ValueError,'bank size/hash'):image.soundfont_payloads(folder)
+
     def test_tiff_fax_notice_and_source_provenance(self):
         sources = image.desktop_license_payloads()
         vendor = ROOT / "third_party/tiff"

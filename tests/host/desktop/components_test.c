@@ -67,21 +67,23 @@ int main(int argc,char **argv)
     assert(argc==3); programs.root=argv[1];
     struct cp_component_store s={.root=argv[1],.cd=argv[2],.admin=admin,.cleanup=cleanup,.restored=restored,.progress=advanced};
     struct cp_component rows[CP_COMPONENT_MAX]; int n=cp_components_list(&s,rows,CP_COMPONENT_MAX);
-    assert(n==10); unsigned games=CP_COMPONENT_MAX;
+    assert(n==11); unsigned games=CP_COMPONENT_MAX;
     for (int i=0;i<n;i++) { assert(rows[i].present==rows[i].files && rows[i].bytes); if (!strcmp(rows[i].id,"games-native")) games=(unsigned)i; }
     assert(games<CP_COMPONENT_MAX && rows[games].files==2);
     unsigned win=CP_COMPONENT_MAX,q3=CP_COMPONENT_MAX;
     for (int i=0;i<n;i++) {
-        assert(strcmp(rows[i].id,"soundfont"));
         assert(!strstr(rows[i].warning,"OPL synthesis"));
         if (!strcmp(rows[i].id,"windows")) win=(unsigned)i;
         if (!strcmp(rows[i].id,"q3a-demo")) q3=(unsigned)i;
     }
     assert(win<CP_COMPONENT_MAX && q3<CP_COMPONENT_MAX && rows[q3].requires==(1u<<win));
-    assert(cp_components_change(&s,"soundfont",0)==-ENOENT);
-    assert(cp_components_change(&s,"soundfont",1)==-ENOENT);
+    assert(!cp_components_change(&s,"soundfont",CP_COMPONENT_REMOVE));
+    assert(!exists("/system/SoundFonts/FluidR3_GM.sf2") && exists("/system/SoundFonts/FluidR3_Ciuki.sf2"));
+    s.cd=NULL;assert(cp_components_change(&s,"soundfont",CP_COMPONENT_ADD)==CP_COMPONENT_NO_CD);s.cd=argv[2];
+    administrator=0;assert(cp_components_change(&s,"soundfont",CP_COMPONENT_ADD)==-EPERM);administrator=1;
+    assert(!cp_components_change(&s,"soundfont",CP_COMPONENT_ADD));
     assert(exists("/system/SoundFonts/FluidR3_GM.sf2"));
-    puts("PASS soundfonts: installed system files excluded from removable catalogue; Windows installer dependency follows manifest");
+    puts("PASS soundfonts: optional full bank remove/CD add/admin gate; reduced bank retained; Windows installer dependency follows manifest");
     assert(cp_components_list(&s,rows,1)==-EOVERFLOW);
     link_file("Minesweeper","/Programs/mines"); link_file("Keep","/Programs/control");
     administrator=0;
@@ -100,11 +102,11 @@ int main(int argc,char **argv)
     assert(!truncate(target,4));
     assert(!cp_components_change(&s,"games-native",0) && progress==100);
     assert(!exists("/Programs/mines") && !exists("/Programs/hearts") && !exists("/Windows/Start Menu/Programs/Minesweeper.lnk") && exists("/Windows/Start Menu/Programs/Keep.lnk"));
-    assert(cp_components_list(&s,rows,CP_COMPONENT_MAX)==10 && rows[games].present==0);
+    assert(cp_components_list(&s,rows,CP_COMPONENT_MAX)==11 && rows[games].present==0);
     s.cd=NULL; assert(cp_components_change(&s,"games-native",1)==CP_COMPONENT_NO_CD); assert(!exists("/Programs/mines")); s.cd=argv[2];
     assert(!cp_components_change(&s,"games-native",1) && progress==100);
     assert(exists("/Programs/mines") && exists("/Programs/hearts") && exists("/Windows/Start Menu/Programs/Minesweeper.lnk"));
-    assert(cp_components_list(&s,rows,CP_COMPONENT_MAX)==10 && rows[games].present==2);
+    assert(cp_components_list(&s,rows,CP_COMPONENT_MAX)==11 && rows[games].present==2);
     /* A verification-write failure after ADD must remain retryable in the UI. */
     char catpath[1024],statepath[1024],record[1024]; unsigned char state[2080]={0};
     fixture_path(catpath,CP_COMPONENT_CATALOG); fixture_path(statepath,"/System/SFC.CMP");
@@ -118,7 +120,7 @@ int main(int argc,char **argv)
     }
     assert(!fclose(cf)); sha256_final(&sha,state);
     cf=fopen(statepath,"wb"); assert(cf && fwrite(state,1,sizeof(state),cf)==sizeof(state) && !fclose(cf));
-    assert(cp_components_list(&s,rows,CP_COMPONENT_MAX)==10 && rows[games].present==2 && rows[games].pending==2);
+    assert(cp_components_list(&s,rows,CP_COMPONENT_MAX)==11 && rows[games].present==2 && rows[games].pending==2);
     assert(!unlink(statepath));
     puts("PASS component retry: existing file bytes with a removed verification bit remain pending for Apply");
     /* P2: the final file job is complete but the last shortcut callback
@@ -127,16 +129,16 @@ int main(int argc,char **argv)
     assert(cp_components_change(&s,"games-native",0)==-EIO);
     assert(!exists("/Programs/mines") && !exists("/Programs/hearts") && exists("/Windows/Start Menu/Programs/Minesweeper.lnk"));
     struct cp_component_store reopened=s;
-    assert(cp_components_list(&reopened,rows,CP_COMPONENT_MAX)==10 && !rows[games].present && rows[games].pending && rows[games].retry_action==1);
+    assert(cp_components_list(&reopened,rows,CP_COMPONENT_MAX)==11 && !rows[games].present && rows[games].pending && rows[games].retry_action==1);
     fail_cleanup=0;
     /* A different next job also resumes the retained cleanup first. */
     assert(cp_components_change(&reopened,"accessories",1)==0);
     assert(!exists("/Windows/Start Menu/Programs/Minesweeper.lnk"));
-    assert(cp_components_list(&reopened,rows,CP_COMPONENT_MAX)==10 && !rows[games].pending && !rows[games].retry_action);
+    assert(cp_components_list(&reopened,rows,CP_COMPONENT_MAX)==11 && !rows[games].pending && !rows[games].retry_action);
     fail_restored=1;
     assert(cp_components_change(&s,"games-native",1)==-EIO);
     assert(exists("/Programs/mines") && exists("/Programs/hearts"));
-    assert(cp_components_list(&reopened,rows,CP_COMPONENT_MAX)==10 && rows[games].present==2 && rows[games].pending && rows[games].retry_action==2);
+    assert(cp_components_list(&reopened,rows,CP_COMPONENT_MAX)==11 && rows[games].present==2 && rows[games].pending && rows[games].retry_action==2);
     fail_restored=0; reopened.cd=NULL;
     /* A restore interrupted after creating its staging link (before the rename) leaves
      * Minesweeper.lnk.cp-new behind; the retry discards it instead of failing with EEXIST. */
@@ -144,7 +146,7 @@ int main(int argc,char **argv)
       FILE *f=fopen(stale,"wb"); assert(f); fputs("partial",f); fclose(f); }
     assert(!cp_components_change(&reopened,"games-native",1));
     assert(exists("/Windows/Start Menu/Programs/Minesweeper.lnk") && !exists("/Windows/Start Menu/Programs/Minesweeper.lnk.cp-new"));
-    assert(cp_components_list(&reopened,rows,CP_COMPONENT_MAX)==10 && !rows[games].pending && !rows[games].retry_action);
+    assert(cp_components_list(&reopened,rows,CP_COMPONENT_MAX)==11 && !rows[games].pending && !rows[games].retry_action);
     assert(!unlink(statepath)); s.service=NULL;
     puts("PASS R4 shortcut recovery: final cleanup/restoration failure persists across reopen, unrelated next job resumes cleanup, link restore retries without CD");
     assert(!cp_components_change(&s,"games-native",0));

@@ -289,7 +289,7 @@ class EligibilityTests(unittest.TestCase):
         war2 = next(c for c in self.config["components"] if c["id"] == "war2-demo")
         self.assertEqual((war2["class"], war2["package"]), ("bundled-shareware", "war2-demo"))
         self.assertIn("PRIOR signed written permission", war2["conditions"])
-        self.assertEqual(assignment["/system/SoundFonts/soundfonts.json"], "soundfont")
+        self.assertEqual(assignment["/system/SoundFonts/soundfonts.json"], "system")
         self.assertIn("WINE100.TXZ", required)
         self.assertIn("NETSURF.TGZ", required)
         self.assertIn("CIUKIOS.ZIP", required)

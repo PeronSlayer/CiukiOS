@@ -21,8 +21,9 @@
  * TinySoundFont's preset/region tables and the headroom). */
 struct sf_info { char name[64]; uint32_t bytes, presets, regions; uint64_t need; };
 enum { SF_USER, SF_SYSTEM, SF_LEGACY };
-/* builtin: a bank the image ships in SF_SYSTEM_DIR (FluidR3); a protected
- * system file (System File Checker baseline), never removed. */
+/* builtin: a reserved FluidR3 bank in SF_SYSTEM_DIR. The required reduced
+ * bank is in SFC; the optional full bank is removed through Setup components,
+ * rather than this tab's user-bank Remove action. */
 struct sf_entry { struct sf_info info; char path[260]; unsigned location, builtin; };
 struct sf_options { char path[260]; unsigned gain, reverb, chorus; };
 struct sf_store { const char *system_dir, *user_dir, *legacy_dir, *settings; int admin; };
@@ -40,9 +41,8 @@ int sf_builtin(const struct sf_store *, const char *path);
 void sf_options_default(struct sf_options *);
 int sf_options_load(const struct sf_store *, struct sf_options *);
 int sf_options_save(const struct sf_store *, const struct sf_options *);
-/* The bundled bank for this machine when the user chose none: the full
- * FluidR3 GM with >= 384 MiB installed and >= 224 MiB free (the Win32
- * loader's former wa_bank_full rule), else the reduced FluidR3_Ciuki. */
+/* With no explicit choice, use FluidR3_Ciuki on every RAM profile. Installing
+ * the optional full bank never changes the user's default or MIDI map. */
 const char *sf_default_bank(const struct sf_store *, uint64_t total_bytes, uint64_t free_bytes, char *out, size_t cap);
 /* The session's store: per-user fonts and settings under the profile's
  * Application Data/SoundFonts, system fonts in SF_SYSTEM_DIR. */

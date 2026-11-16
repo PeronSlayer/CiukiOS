@@ -2409,7 +2409,7 @@ Decisions for implementation:
 ## Decisions of 2026-10-14 (owner, evening) after the cross-review and the research
 
 - **Win16 (Q3, reaffirmed):** a complete Win16 subsystem inside F5 (real NE execution on the DPMI/V86 infrastructure), not only installer substitution. f5-19 gets its own reviewed contract before code.
-- **MIDI (Q6, refined):** both banks ship; the system detects installed RAM and selects the reduced bank (≤ 32 MiB) at 128 MiB and the full FluidR3 bank where RAM allows it safely; the selection is automatic and recorded.
+- **MIDI (Q6, refined; bank distribution superseded by fx-sfoptional):** the canonical disk ships FluidR3_Ciuki (≤ 32 MiB) and uses it automatically on every RAM profile. The full FluidR3 GM bank is an optional Setup CD or separate signed update payload; users select it explicitly in Control Panel. Existing memory admission and custom MIDI routing remain in force. See `docs/validation/fx-sfoptional.md`.
 - **Fonts (Q10, changed):** FreeType everywhere, native path included; `fonts-contract.md` is amended by f2-63; FTL licence recorded.
 - **Playable gate (Q7, changed):** ten minutes on QEMU as well, once per image, at night; the T23 run remains the hardware verdict.
 - **Wine reuse (Q2, conditional):** if f5-14A shows the dependency closure costs more than it yields, CiukiOS writes more DLLs itself (LGPL-2.1-or-later) and Wine reuse is limited to autonomous modules (codecs, comctl32, shell parts).
