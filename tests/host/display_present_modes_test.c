@@ -257,6 +257,36 @@ int DISPLAY_MODE_TEST_MAIN(void)
         assert(!probe_sleep && !accel_initializing);suspended=false;
     }
     puts("PASS fx-displayfallback: real tuple, firmware desktop, deepest safe mode, verified text, Retry authority, blocked firmware, stalled writer and quarantine");
+    for(unsigned fault=0;fault<4;fault++) {
+        fixture();desktop.state=PROC_LIVE;suspended=true;adapter=&reset_driver;
+        if(fault==0) fail_desktop_only=true;
+        if(fault==1) prepare_failure=true; /* quarantined firmware boundary */
+        if(fault==2) { fail_desktop_only=fail_safe_only=true;hardware_reset_error=-EIO; }
+        if(fault==3) {
+            acceleration=&test_acceleration;accel_ports_owned=true;
+            accel_stop_error=-EIO;accel_safe=false; /* admission needs reset first */
+        }
+        reset_repairs=true;
+        assert(!display_recover_for_present(&desktop,0x118) && hardware_reset_calls==1);
+        assert(!accel_ports_owned && !acceleration);
+        if(fault==2) assert(recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && text_calls==1 && !fbdev_get()->present);
+        else assert(recovery.state==CIUKI_DISPLAY_RECOVERY_NORMAL && !text_calls && fbdev_get()->present && fbdev_get()->mode_id==0x118);
+        if(fault==0) assert(switches==2); /* reset precedes safe modes/text */
+    }
+    fixture();desktop.state=PROC_LIVE;suspended=true;adapter=&reset_driver;
+    acceleration=&test_acceleration;accel_ports_owned=true;accel_safe=false;
+    accel_stop_error=-EIO;hardware_reset_error=-EIO;
+    assert(display_recover_for_present(&desktop,0x118)==-EIO && !switches && !text_calls && hardware_reset_calls==1);
+    assert(acceleration==&test_acceleration && !fbdev_cpu_ready());
+    fixture();desktop.state=PROC_LIVE;suspended=true;adapter=&reset_driver;
+    acceleration=&test_acceleration;accel_ports_owned=true;accel_safe=false;
+    accel_stop_error=-EIO;broker_reset_error=-EIO;
+    assert(display_recover_for_present(&desktop,0x118)==-EIO && hardware_reset_calls==1);
+    assert(!changing && !switching && !acceleration && !fbdev_get()->present);
+    fixture();desktop.state=PROC_LIVE;suspended=true;adapter=&reset_driver;
+    acceleration=&test_acceleration;accel_ports_owned=true;accel_stop_error=-EBUSY;
+    assert(display_recover_for_present(&desktop,0x118)==-EBUSY && !hardware_reset_calls && !switches);
+    puts("PASS fx-savagereset: reset before firmware retry, quarantined firmware recovery, failed safe reset to text, unsafe hang containment and busy-owner refusal");
     /* fx-selftest2: the self-test's lease transaction without a client runs
      * the same suspend, delegated mode set, restore, resume and repaint request. */
     fixture(); is_supersavage=native_supported=prepare_failure=true;

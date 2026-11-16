@@ -33,6 +33,9 @@ static bool prepare_failure, suspended, fs_begin_failure, fs_end_failure;
 static bool accel_ports_owned;
 static unsigned accel_stops;
 static int accel_stop_error;
+static bool accel_safe=true,reset_repairs;
+static int hardware_reset_error,broker_reset_error;
+static unsigned hardware_reset_calls;
 static char revoke_record[256], recover_record_line[256];
 static const char *entry_steps[32];
 static int entry_results[32];
@@ -146,6 +149,18 @@ static int dpms_off_error;
 static unsigned dpms_state, dpms_calls;
 int biosvm_video_dpms(unsigned state) { assert(suspended); dpms_calls++; dpms_state=state; return state && dpms_off_error ? dpms_off_error : dpms_error; }
 int biosvm_video_prepare(void) { return prepare_failure ? -EPERM : 0; }
+int biosvm_video_reset(const char *successor,int (*reset)(void),bool *reset_done)
+{
+    assert(!strcmp(successor,"test-reset") && reset);
+    int e=reset();
+    if(reset_done)*reset_done=!e;
+    if (!e && reset_repairs) prepare_failure=fail_desktop_only=fail_safe_only=false;
+    if(!e && broker_reset_error) {
+        prepare_failure=fail_desktop_only=fail_safe_only=true;text_error=-EIO;
+        return broker_reset_error;
+    }
+    return e;
+}
 static int power_state_error;
 static unsigned power_state_saves,power_state_restores;
 static unsigned power_failed_rollbacks;
@@ -364,9 +379,18 @@ static int stop_accel(void *ctx)
 }
 static unsigned test_accel_caps(void *ctx) { (void)ctx;return 0; }
 static int test_accel_sync(void *ctx) { assert(ctx==&accel_ports_owned);return 0; }
-static bool test_accel_ready(void *ctx) { assert(ctx==&accel_ports_owned);return true; }
+static bool test_accel_ready(void *ctx) { assert(ctx==&accel_ports_owned);return accel_safe; }
 static const struct accel_ops test_acceleration={.ctx=&accel_ports_owned,.stop=stop_accel,
     .capabilities=test_accel_caps,.sync=test_accel_sync,.cpu_ready=test_accel_ready};
+static int test_hardware_reset(const struct fb_device *fb)
+{
+    assert(fb==fbdev_get() && changing && presenter.owner);
+    assert(++hardware_reset_calls<=2);
+    if (hardware_reset_error) return hardware_reset_error;
+    accel_ports_owned=false;accel_stop_error=0;accel_safe=true;return 0;
+}
+static const struct display_driver reset_driver __attribute__((unused))={.id="test-reset",.reset_access="test-reset",
+    .display_reset=test_hardware_reset};
 
 void console_framebuffer_revoke(void) { event(2); }
 void console_framebuffer_changed(const struct fb_device *f) { assert(f->mapped && f->present); event(8); }
@@ -400,6 +424,7 @@ static void fixture(void)
     initialized = changing = switching = awaiting_frame = check_display = check_boot = check_sweeping = false;
     check_result=0; check_deadline=0;
     acceleration=0; accel_ports_owned=false; accel_stops=0; accel_stop_error=0;
+    accel_safe=true;reset_repairs=false;hardware_reset_error=broker_reset_error=0;hardware_reset_calls=0;adapter=NULL;
     entry_step_count=failed_revoke_commits=0; revoke_record[0]=0;
     delegated_test=delegated_dos_request=false;delegated_revokes=0;
     change_window = 0; change_capacity = changes = drawing = 0; watchdog = 0;

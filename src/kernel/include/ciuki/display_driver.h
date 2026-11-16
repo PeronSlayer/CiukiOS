@@ -137,6 +137,13 @@ struct display_driver {
      * id (older aliases), for fbdev's leaked-claim report after a failed
      * start (fx-regrelease); NULL means id. Chip names stay in the driver. */
     const char *claim_prefix, *claim_alias;
+    /* Qualified display recovery only, presenter held with submissions and
+     * native owners excluded. reset_access names the stopped CPU VGA lease
+     * successor. reset must reset/verify every writer, release its leases,
+     * and leave firmware mode programming safe; never grants CPU safety on
+     * failure. No VFS, firmware calls or presenter acquisition inside reset. */
+    const char *reset_access;
+    int (*display_reset)(const struct fb_device *);
 };
 #define DISPLAY_CHECK_CURSOR (1u << 4)
 /* Selection is read-only, before any activation. Ambiguous PCI ownership

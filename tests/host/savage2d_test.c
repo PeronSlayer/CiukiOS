@@ -27,27 +27,30 @@ static int binding_claim(enum res_type t,uint32_t s,uint32_t e,const char *o,boo
     binding_claims++;
     if (!binding_allowed || binding_claims==binding_fail_claim || (t==RES_PORT && binding_port_conflict)) return -EBUSY;
     unsigned h=t==RES_PORT ? 1 : 2;
-    CHECK(binding_resources[h].state==RS_RELEASED || !binding_resources[h].owner);
-    binding_resources[h]=(struct resource){t,s,e,o,43+h,RS_CLAIMED,false};
+    if (binding_resources[h].state!=RS_RELEASED && binding_resources[h].owner &&
+        (!binding_successor[h] || strcmp(binding_successor[h],o))) return -EBUSY;
+    gen_t generation=binding_resources[h].generation ? binding_resources[h].generation+2 : 43+h;
+    binding_successor[h]=NULL;
+    binding_resources[h]=(struct resource){t,s,e,o,generation,RS_CLAIMED,false};
     return (int)h;
 }
 static const struct resource *binding_get(unsigned i)
 { return i==1 || i==2 ? &binding_resources[i] : registry_get(i); }
 static int binding_activate(int h, gen_t gen)
-{ CHECK((h==1 || h==2) && gen==43u+h && binding_resources[h].state==RS_CLAIMED); if ((unsigned)h==binding_fail_activate) return -EIO; binding_resources[h].state=RS_ACTIVE; return 0; }
+{ CHECK((h==1 || h==2) && gen==binding_resources[h].generation && binding_resources[h].state==RS_CLAIMED); if ((unsigned)h==binding_fail_activate) return -EIO; binding_resources[h].state=RS_ACTIVE; return 0; }
 static int binding_quarantine(int h, gen_t gen)
-{ CHECK((h==1 || h==2) && gen==43u+h); binding_resources[h].state=RS_QUARANTINED; return 0; }
+{ CHECK((h==1 || h==2) && gen==binding_resources[h].generation); binding_resources[h].state=RS_QUARANTINED; binding_successor[h]=NULL; return 0; }
 static int binding_quiesce(int h, gen_t gen, registry_idle_proof_fn proof)
 {
-    CHECK((h==1 || h==2) && gen==43u+h && binding_resources[h].state==RS_ACTIVE);
+    CHECK((h==1 || h==2) && gen==binding_resources[h].generation && binding_resources[h].state==RS_ACTIVE);
     binding_resources[h].state=RS_QUIESCING;
     return proof(h,gen) ? 0 : -EIO;
 }
 static int binding_release(int h, uint32_t gen)
-{ CHECK((h==1 || h==2) && gen==43u+h && binding_resources[h].state==RS_QUIESCING); if ((unsigned)h==binding_fail_release) return -EIO; binding_resources[h].state=RS_RELEASED; return 0; }
+{ CHECK((h==1 || h==2) && gen==binding_resources[h].generation && binding_resources[h].state==RS_QUIESCING); if ((unsigned)h==binding_fail_release) return -EIO; binding_resources[h].state=RS_RELEASED; return 0; }
 static int binding_offer_takeover(int h, gen_t gen, const char *successor, registry_idle_proof_fn proof)
 {
-    CHECK((h==1 || h==2) && gen==43u+h && !strcmp(successor,"supersavage-mode"));
+    CHECK((h==1 || h==2) && gen==binding_resources[h].generation && successor && *successor);
     binding_resources[h].state=RS_QUARANTINED;
     if (!proof(h,gen)) return -EFAULT;
     binding_successor[h]=successor; return 0;
@@ -232,6 +235,7 @@ struct model {
     bool exact_clock, last_status_busy;
     bool strict_window, window_locked, postreset_enable, gbd_reserved, ignore_fill, depth_locked, corrupt_high, recover_on_final;
     bool clear_on_reset; /* fx-accellost: a CR66 engine reset ends a stuck engine */
+    bool reset_memory_controls; /* non-mobile GEReset preservation oracle */
     /* fx-t29 hypothesis under test, not a documented erratum: the BCI
      * disable of SavageInitialize2DEngine changes what a CR66 reset left
      * (MM48C60 07c00000): status_value becomes bci_off_status (nonzero).
@@ -597,6 +601,8 @@ static void chip_cr_write(struct model *p,uint8_t index,uint8_t value)
         p->reset_phase=value&2u ? 1 : 2;
         if (value&2u) {
             if (p->clear_on_reset) { p->stuck=false; p->busy=0; }
+            if (p->reset_memory_controls)
+                for(unsigned i=0;i<4;i++) p->reg[(0x8200+4*i)/4]=0;
             p->postreset_enable=false;
             p->depth_preamble_seen=false;
             p->first_rect_pending=p->first_rect_8bpp;

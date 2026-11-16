@@ -15,6 +15,7 @@
 #pragma weak savage2d_recoverable
 #pragma weak savage2d_recover
 #pragma weak savage2d_evidence
+#pragma weak savage2d_display_reset
 #ifndef DISPLAY_DRIVER_FIXTURE_PCI
 unsigned pci_count(void) { return 0; }
 const struct pci_func *pci_get(unsigned i) { (void)i; return NULL; }
@@ -25,7 +26,8 @@ const struct display_driver s3savage_driver = {
     .probe=savage2d_supported,.eligible=savage2d_eligible,.start=savage2d_init,.fallback=savage2d_fallback_ops,
     .attempt_begin=savage2d_attempt_begin,.attempt_end=savage2d_attempt_end,.attempt_failed=savage2d_attempt_failed,
     .quarantine=savage2d_quarantine,.record=savage2d_record,.summary=savage2d_summary,.snapshot=savage2d_snapshot,
-    .recoverable=savage2d_recoverable,.recover=savage2d_recover,.evidence=savage2d_evidence
+    .recoverable=savage2d_recoverable,.recover=savage2d_recover,.evidence=savage2d_evidence,
+    .reset_access="savage-vga",.display_reset=savage2d_display_reset
 };
 const struct display_driver mach64_driver = {0};
 const struct display_driver rage128_driver = {0};

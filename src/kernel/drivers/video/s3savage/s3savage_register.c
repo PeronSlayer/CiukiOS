@@ -67,5 +67,6 @@ const struct display_driver s3savage_driver = {
     .check_begin=savage2d_check_begin, .selftest=selftest, .cursor_test=cursor_test,
     .framebuffer_bar_for=savage2d_framebuffer_bar,
     .recoverable=savage2d_recoverable, .recover=savage2d_recover,
-    .evidence=savage2d_evidence
+    .evidence=savage2d_evidence,
+    .reset_access="savage-vga", .display_reset=savage2d_display_reset
 };
