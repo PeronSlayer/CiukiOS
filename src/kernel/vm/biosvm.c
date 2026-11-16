@@ -1507,6 +1507,7 @@ static bool ddx_desktop_timed;
 static uint8_t ddx_desktop_crtc[59];
 static uint16_t ddx_panel_width, ddx_panel_height;
 static uint8_t ddx_palette[1024];
+static bool ddx_window_stale;
 _Static_assert(BIOSVM_VIDEO_STATE >= BIOSVM_STACK + PAGE_SIZE &&
     BIOSVM_VIDEO_STATE + BIOSVM_VIDEO_STATE_SIZE <= 0x20000u && DDX_PAGES <= 8u,
     "the driver's real-mode pages must fit the BIOS reservation and one segment");
@@ -1747,7 +1748,9 @@ static int ddx_mode(uint16_t mode, const uint8_t *crtc, struct vesa_ddx_result *
 static int ddx_desktop(uint16_t mode, const uint8_t *crtc, unsigned mask, struct vesa_ddx_result *result)
 {
     int e=ddx_mode(mode,crtc,result);
-    if (!e && (result->current&mask)!=(mode|0x4000u)) e=-V86_EIO;
+    /* A windowed mode is set and read back without D14. */
+    if (!e && (result->current&mask)!=(mode|(result->linear ? 0x4000u : 0u))) e=-V86_EIO;
+    if (!e && !result->linear) ddx_window_stale=true; /* the adapter's memory no longer matches the shadow */
     if (!e && result->info[25]==8) {
         ciuki_indexed_palette(ddx_palette);
         if (vesa_ddx_palette(0,256,ddx_palette,6)) e=-V86_EIO;
@@ -1868,6 +1871,37 @@ int biosvm_video_dpms(unsigned state)
     if (video_finish(0,false)) e=-EIO;
 done:
     kmutex_unlock(&request_mutex); return e;
+}
+
+/* fx-vesaddx: present the RAM shadow of a windowed (banked) desktop. fbdev
+ * calls this from its window task; the driver writes only what differs from
+ * the adapter's content, through VESAWindowWindowed/VESABankSwitch (one
+ * 4F05h per granularity step). An exclusive lease, a recovery in progress or
+ * a busy accelerator skip the round (-EBUSY); the next one catches up. */
+int biosvm_video_window_sync(const void *surface, uint32_t bytes, uint32_t *written)
+{
+    if (written) *written=0;
+    if (!surface || !bytes || !g_current || g_current==vm_thread || !(read_eflags()&V86_IF)) return -EINVAL;
+    int e=biosvm_video_prepare();
+    if (e) return e;
+    kmutex_lock(&request_mutex);
+    if (fullscreen_video || video_claimed || video_recovering || family_disabled(BIOS_VIDEO)) { e=-EBUSY; goto done_sync; }
+    struct vesa_ddx_status st;
+    vesa_ddx_status(&st);
+    if (!ddx_opened || st.state!=VESA_DDX_ACTIVE) { e=-EBUSY; goto done_sync; }
+    /* An unchanged frame costs a comparison: no lease, no firmware entry. */
+    if (!ddx_window_stale && !vesa_ddx_shadow_changed(surface,bytes)) { e=0; goto done_sync; }
+    if ((e=video_owner("window")) || (e=claim_video())) goto done_sync;
+    ddx_enter(false,false);
+    bool force=ddx_window_stale;
+    e=vesa_ddx_shadow_sync(surface,bytes,force,written);
+    if (ddx_transport_failed) vesa_ddx_forget();
+    else if (!e) ddx_window_stale=false;
+    ddx_leave();
+    e=video_finish(e ? -V86_EIO : 0,false);
+done_sync:
+    kmutex_unlock(&request_mutex);
+    return e;
 }
 
 /* Suspend and resume are a VT switch of the driver: VESALeaveVT restores

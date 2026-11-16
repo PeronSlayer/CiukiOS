@@ -379,6 +379,16 @@ void vesa_ddx_forget(void)
     xddx.owner = -1;
     xddx.dac_bits = 6;
 }
+static bool xddx_differs(const uint8_t *a, const uint8_t *b, uint32_t n)
+{
+    typedef uint32_t __attribute__((may_alias)) word;
+    /* The frame is compared about thirty times a second: words where both
+     * sides are aligned (page-aligned buffers, 256-byte blocks). */
+    if (!(((uintptr_t)a | (uintptr_t)b) & 3u))
+        for (; n >= 4; n -= 4, a += 4, b += 4) if (*(const word *)a != *(const word *)b) return true;
+    while (n--) if (*a++ != *b++) return true;
+    return false;
+}
 static struct xddx_screen *xddx_active(void)
 {
     if (!xddx.open || xddx.current < 0) return 0;
@@ -439,6 +449,40 @@ int vesa_ddx_shadow_write(uint32_t offset, const void *data, uint32_t bytes)
     xddx_trace(VESA_DDX_SHADOWUPDATE);
     s->shadow_update(&s->screen, 0);
     return xddx.error;
+}
+int vesa_ddx_shadow_sync(const void *surface, uint32_t bytes, bool force, uint32_t *written)
+{
+    enum { BLOCK = 256 };
+    struct xddx_screen *s = xddx_active();
+    const uint8_t *now = surface;
+    uint32_t done = 0;
+    if (written) *written = 0;
+    if (!s || !s->shadow_update || !s->shadow_window || !s->fb_bits || !s->fb_pitch) return -XDDX_ENODEV;
+    if (!surface || bytes != s->fb_bytes) return -XDDX_EINVAL;
+    xddx.error = 0;
+    for (uint32_t at = 0; at < bytes && !xddx.error;) {
+        uint32_t n = bytes - at < BLOCK ? bytes - at : BLOCK;
+        if (!force && !xddx_differs(now + at, s->fb_bits + at, n)) { at += n; continue; }
+        /* One span for a run of changed blocks: fewer window crossings. */
+        uint32_t first = at;
+        do {
+            memcpy(s->fb_bits + at, now + at, n);
+            at += n;
+            n = bytes - at < BLOCK ? bytes - at : BLOCK;
+        } while (at < bytes && (force || xddx_differs(now + at, s->fb_bits + at, n)));
+        xddx.damage_offset = first; xddx.damage_bytes = at - first;
+        xddx_trace(VESA_DDX_SHADOWUPDATE);
+        s->shadow_update(&s->screen, 0);
+        done += at - first;
+    }
+    if (written) *written = done;
+    return xddx.error;
+}
+bool vesa_ddx_shadow_changed(const void *surface, uint32_t bytes)
+{
+    const struct xddx_screen *s = xddx_active();
+    if (!s || !s->shadow_update || !s->fb_bits || !surface || bytes != s->fb_bytes) return true;
+    return xddx_differs(surface, s->fb_bits, bytes);
 }
 void vesa_ddx_status(struct vesa_ddx_status *out)
 {

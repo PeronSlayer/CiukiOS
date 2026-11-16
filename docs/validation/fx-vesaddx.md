@@ -47,6 +47,27 @@ stubs were added. The three failures called "no file of this lane" also
 occur on the fork point: commit 606e38ee3 exported with `git archive` and the
 three tests run there stop at the same lines.
 
+### Windowed frame buffers (second round, 2026-11-16)
+
+| Suite | Result |
+| --- | --- |
+| `test_vesa_ddx.py` | 6 tests OK (adds `fbdev_windowed_test.c`: start on the text console, mode ranking, shadow as frame buffer, presenter into the shadow, sync rounds, mode change without device window, refused layouts, failed start, safe mode and linear inventories untouched) |
+| `vesa_ddx_test.c` banked case | whole-surface sync: no write for an unchanged frame, changed blocks only, forced rewrite |
+| `v86_test.c` `test_window_sync` | PASS; total 7 274 694 checks, 0 failures |
+| `test_edid.py --loader` | PASS: assembled `mode_validate` and `display_mode_copy` under x86emu, eight windowed scenarios; the linear rule gives the same answers as before |
+| `test_loader_model` | 29 OK (adds the windowed inventory rule) |
+| `fbdev_test.c` | PASS, 69 648 reference comparisons (linear path) |
+| `test_boot_modes`, `test_display_modes`, `test_selftest`, `test_normal_boot`, `test_savage_reset`, `test_display_fallback`, `test_accellost`, `test_firmware_records`, `test_lock_levels`, `test_edid.py` (other modes) | OK |
+
+The loader's second pass over the mode list (`.windowed` in `video_select`)
+is assembled and its two routines are executed, but the loop itself runs
+only in a real boot.
+
+Evidence that remains for a windowed adapter (QEMU needs a VGA BIOS without
+linear modes; otherwise hardware): `[display] windowed_start mode=… result=0`,
+`[vesa] Setting up VESA Mode`, a visible desktop, the frame rate of the
+window task, a mode change, a VGA full-screen lease and its return.
+
 Not run: `tests/host/test_runner*`, `test_dos_calibrate`, `test_acceptance`
 (runner lock), `tests/host/irq_work_replay.py` (its source list was updated).
 

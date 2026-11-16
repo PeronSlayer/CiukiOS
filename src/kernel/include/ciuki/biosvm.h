@@ -101,6 +101,9 @@ int biosvm_video_fullscreen_timing(uint16_t mode, const uint8_t crtc[59], uint8_
 int biosvm_video_fullscreen_vbe(struct biosvm_regs *, void *data, unsigned bytes);
 int biosvm_video_fullscreen_end(uint16_t desktop_mode, uint8_t info[256]);
 int biosvm_video_power_state(bool restore);
+/* Present a windowed desktop's RAM shadow through the VESA driver's bank
+ * window; -EBUSY while a lease, recovery or mode transaction owns video. */
+int biosvm_video_window_sync(const void *surface, uint32_t bytes, uint32_t *written);
 /* Palette precision the driver last programmed (6, or 8 after a successful
  * 4F08h in an indexed mode); the VBE/FP PanelID size it read, if any. */
 unsigned biosvm_video_dac_bits(void) __attribute__((weak));

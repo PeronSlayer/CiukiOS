@@ -80,6 +80,14 @@ int vesa_ddx_palette(unsigned first, unsigned count, const uint8_t *bgr0, unsign
 /* ShadowFB update of a windowed frame buffer (VESAWindowWindowed and
  * VESABankSwitch): copy bytes into the shadow at offset and present them. */
 int vesa_ddx_shadow_write(uint32_t offset, const void *data, uint32_t bytes);
+/* Present a whole surface of a windowed screen: bytes must be the screen's
+ * frame size. Only the parts that differ from what the screen shows are
+ * written through the window (force: all of it, after the adapter's memory
+ * was changed behind the shadow). *written reports the bytes presented. */
+int vesa_ddx_shadow_sync(const void *surface, uint32_t bytes, bool force, uint32_t *written);
+/* No hardware access: does the surface differ from what the windowed screen
+ * shows? true as well when there is no such screen or the size is wrong. */
+bool vesa_ddx_shadow_changed(const void *surface, uint32_t bytes);
 void vesa_ddx_status(struct vesa_ddx_status *);
 /* The most recent entry points, oldest first; returns how many (<= max). */
 unsigned vesa_ddx_trace(uint8_t *entries, unsigned max);

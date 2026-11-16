@@ -63,6 +63,16 @@ class VesaDdxTests(unittest.TestCase):
             out = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout
             self.assertEqual(out.count('PASS vesa ddx:'), 10, out)
 
+    def test_windowed_frame_buffer_in_fbdev(self):
+        # An adapter without a linear frame buffer: production fbdev on a
+        # RAM shadow, presented through the firmware-video window sync.
+        with self.folder() as temp:
+            binary = Path(temp) / 'fbdev_windowed_test'
+            subprocess.run([*HOST[:-1], '-I', str(ROOT / 'src/kernel/include'),
+                            str(ROOT / 'tests/host/fbdev_windowed_test.c'), '-o', str(binary)], check=True)
+            out = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout
+            self.assertIn('fbdev windowed frame buffer: PASS (0 failures)', out)
+
     def test_generic_adapters_are_handed_to_the_driver(self):
         with self.folder() as temp:
             binary = Path(temp) / 'vesa_handoff_test'
@@ -75,7 +85,7 @@ class VesaDdxTests(unittest.TestCase):
         self.assertIn('[SRC / "drivers/video/vesa" / name for name in ("ddx.c",)]', RECIPE.read_text())
         with self.folder() as temp:
             for name in ('drivers/video/vesa/ddx.c', 'vm/biosvm.c', 'core/display.c', 'drivers/video/registry.c',
-                         'core/selftest_checks.c'):
+                         'core/selftest_checks.c', 'drivers/fbdev.c', 'drivers/fbdev_window.c'):
                 obj = Path(temp) / (name.replace('/', '-') + '.o')
                 subprocess.run(['clang', *build['CFLAGS'], '-I', str(ROOT / 'src/kernel/include'),
                                 '-I', str(ROOT / 'src/kernel/net/lwip/libc'), '-DCIUKI_BUILD_ID="t"',

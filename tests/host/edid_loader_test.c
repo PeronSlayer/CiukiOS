@@ -2,6 +2,7 @@
  * This is host instruction evidence, not a firmware boot.
  * SPDX-License-Identifier: MIT */
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -70,9 +71,15 @@ static int intr(x86emu_t *e,u8 number,unsigned type)
     return 1;
 }
 static unsigned word(const uint8_t *p) { return p[0]|(unsigned)p[1]<<8; }
+static void run(unsigned address);
 static void execute(const uint8_t *loader,unsigned address)
 {
     memcpy(memory+0x20000,loader,24576);
+    run(address);
+}
+/* Run a routine on the image and data already in memory. */
+static void run(unsigned address)
+{
     memset(attempts,0,sizeof(attempts));memset(caps,0,sizeof(caps));
     memory[0x27000]=0xf4;memory[0x7bfe]=0;memory[0x7bff]=0x70;
     x86emu_t *e=x86emu_new(X86EMU_PERM_RWX,X86EMU_PERM_RW);assert(e);
@@ -91,9 +98,11 @@ int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);assert(argc==2);
     FILE *f=fopen(argv[1],"rb");assert(f);
-    uint8_t loader[24584];assert(fread(loader,1,sizeof(loader),f)==sizeof(loader));fclose(f);
+    uint8_t loader[24594];assert(fread(loader,1,sizeof(loader),f)==sizeof(loader));fclose(f);
     unsigned read=word(loader+24576),panel=word(loader+24578),info=word(loader+24580);
     unsigned palette=word(loader+24582);
+    unsigned validate=word(loader+24584),copy=word(loader+24586),buffer=word(loader+24588);
+    unsigned windowed=word(loader+24590),candidate=word(loader+24592);
     memset(base_edid+1,255,6);base_edid[8]=0x4c;base_edid[9]=0x2d;
     base_edid[18]=1;base_edid[19]=4;
     extension[0]=2;extension[1]=3;checksum(extension);
@@ -124,6 +133,37 @@ int main(int argc,char **argv)
         memset(memory,0,sizeof(memory));execute(loader,palette);
         assert(returned_cf==(scenario==7));
     }
-    puts("PASS assembled loader: capabilities/secondary ports, header/checksum retries, extensions/bounds, absent EDID, segment restoration, VBE panel reply and RGB332 palette/safe failure");
+    /* fx-vesaddx: mode validation and inventory export for an adapter
+     * without a linear frame buffer. The linear rule is unchanged. */
+    for (scenario=8;scenario<16;scenario++) {
+        memset(memory,0,sizeof(memory));
+        memcpy(memory+0x20000,loader,24576);
+        struct ciuki_boot_info *b=(void *)(memory+0x20000+info);
+        uint8_t *m=memory+0x20000+buffer;
+        b->vbe_ctrl[4]=0;b->vbe_ctrl[5]=scenario==15 ? 3 : 2;b->vbe_ctrl[18]=16; /* 1 MiB */
+        bool lfb=scenario==8;
+        m[0]=(uint8_t)(0x1b|(lfb ? 0x80 : 0));m[2]=7;m[4]=64;m[6]=64;m[8]=0;m[9]=0xa0;
+        m[16]=0x20;m[17]=3;m[18]=0x20;m[19]=3;m[20]=0x58;m[21]=2;m[24]=1;m[25]=8;m[27]=4; /* 800x600x8 */
+        if (lfb) m[43]=0xe0;
+        if (scenario==10) m[0]|=0x40;      /* no VGA-compatible window */
+        if (scenario==11) m[9]=0xb0;       /* window A elsewhere */
+        if (scenario==12) m[2]=3;          /* window A not writable */
+        if (scenario==13) m[4]=0;          /* no granularity */
+        if (scenario==14) { m[25]=16;m[27]=6;m[16]=0x40;m[17]=6;m[31]=5;m[32]=11;m[33]=6;m[34]=5;m[35]=5; b->vbe_ctrl[18]=32; }
+        if (scenario==15) { m[50]=0;m[51]=0; } /* VBE 3.0: the windowed pitch at offset 16 counts */
+        /* The linear rule first: only the LFB mode passes. */
+        memory[0x20000+windowed]=0;run(validate);
+        assert(returned_cf==(lfb ? 0u : 1u));
+        memory[0x20000+windowed]=1;run(validate);
+        bool good=scenario==9 || scenario==14 || scenario==15 || scenario==8;
+        assert(returned_cf==(good ? 0u : 1u));
+        if (!good || scenario==8) continue;
+        memory[0x20000+candidate]=0x03;memory[0x20000+candidate+1]=0x01;
+        run(copy);
+        assert(b->display.mode_count==1 && b->display.modes[0].id==0x103 && b->display.modes[0].width==800 &&
+            b->display.modes[0].height==600 && b->display.modes[0].bpp==(scenario==14 ? 16 : 8) &&
+            b->display.modes[0].pitch==(scenario==14 ? 1600 : 800) && b->display.modes[0].linear==0);
+    }
+    puts("PASS assembled loader: capabilities/secondary ports, header/checksum retries, extensions/bounds, absent EDID, segment restoration, VBE panel reply and RGB332 palette/safe failure; windowed-mode validation and linear=0 inventory");
     return 0;
 }

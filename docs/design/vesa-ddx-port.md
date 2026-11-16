@@ -137,28 +137,33 @@ driver owns no device, lease or mapping.
 - DPMS issues the set request only; an unsupported BIOS answers
   `-EOPNOTSUPP`, a refused state `-EIO`.
 
-## Windowed (banked) frame buffers: state and plan
+## Windowed (banked) frame buffers
 
-Lead decision 2026-11-16 15:50: adapters without a linear frame buffer
-(Trident, Cirrus, early S3) are to work end to end. The driver side exists
-and is tested: a windowed screen uses ShadowFB, `VESAWindowWindowed` and
-`VESABankSwitch` (`vesa_ddx_shadow_write`, host model with windows A and B).
-The system side is not written. The points below were read in the code on
-2026-11-16; none is implemented.
+Lead decision 2026-11-16 15:50: adapters without a linear frame buffer are
+to work end to end. A linear adapter keeps exactly its previous path: every
+branch below is taken only for an inventory mode with `linear=0`, which the
+loader exports only when no linear mode validates.
 
-| Layer | Today | Needed |
-| --- | --- | --- |
-| Loader `src/boot/ciukldr/video.inc` | `mode_validate` requires attribute bits 91h (linear) and `display_mode_copy` exports `linear=1` only; `video_select` sets the mode with D14 and reads the base at offset 40 | Accept a packed mode with attribute bits 11h and window A at A000h when no linear mode validates; export it with `linear=0`; set it without D14; draw the splash through 4F05h windows; pass the window geometry (granularity, size, window B) in the boot information (a new boot-info version) |
-| Boot information `ciuki/boot_info.h` | `fb_phys`, `fb_pitch`, `fb_width`, one layout | A windowed marker and the window record; `tests/host/test_loader_model.py` and the x86emu loader test cover the selection |
-| fbdev `src/kernel/drivers/fbdev.c` | `fbdev_mode_decode` requires 91h and a base of 1 MiB or more; `fbdev_change_commit` claims and maps the physical extent; `device.mapped` is the scanout | A shadow in RAM as `device.mapped` for a windowed mode (no MMIO lease), with dirty rows flushed through the driver; `fbdev_mode_decode` accepts the windowed layout |
-| Flush | none | After each presenter operation, console line and `display_frame_complete`, copy the dirty rows with `vesa_ddx_shadow_write` inside a firmware-video transaction (`biosvm.c`: leases, aperture, one 4F05h per granularity step). Software drawing only: no family driver is bound on such an adapter |
-| Desktop grant `src/kernel/proc/grants.c`, console `src/kernel/core/console.c` | The desktop and the console write the mapped scanout | They write the shadow; the flush above presents it. The console's panic path cannot enter the BIOS VM and stays invisible on a windowed adapter until the next flush |
-| DOS full screen `display.c` `fullscreen_map` | Requires 91h and the desktop's physical aperture | Windowed DOS VBE modes keep their window presentation, or flush through the driver the same way |
+| Layer | What happens on a windowed adapter |
+| --- | --- |
+| Loader `src/boot/ciukldr/video.inc` | After the linear pass found no mode, a second pass validates packed modes by the windowed rule (attributes supported, graphics, VGA-compatible window; window A relocatable, readable and writable at A000h; windowed pitch and masks) and exports them with `linear=0`. The loader stays in text mode, as it did for such adapters. The boot information needs no new field: the window record comes from the driver's own 4F01h |
+| Boot `src/kernel/core/init.c` | After input initialization `fbdev_windowed_start` picks the mode (largest frame up to 800x600, 16 bits before 8; above that the smallest), sets it through `biosvm_video_switch` (VESAScreenInit of a ShadowFB screen, no D14) and publishes the frame. Not in safe mode. A failure leaves the text console |
+| fbdev `src/kernel/drivers/fbdev.c`, `fbdev_window.c` | `fb_device.windowed`; `mapped` and `phys` are a RAM shadow allocated once for the largest windowed mode. `fbdev_mode_decode` has the windowed layout rule; `fbdev_change_commit` maps no device window; the quiesce step revokes none. Presenter, console, desktop surfaces and DOS windows draw into the shadow unchanged (the desktop never maps the frame buffer itself) |
+| Presentation | The task `display-window` runs about 30 times a second: `biosvm_video_window_sync` compares the shadow with the driver's copy of what the adapter shows (no lease and no firmware entry when equal) and writes the changed 256-byte blocks through `VESAWindowWindowed`/`VESABankSwitch`. After every mode set the whole frame is rewritten. A lease, a recovery or a mode change skips the round |
+| Mode changes, VGA lease, DPMS, suspend | The same entries as on a linear adapter; a windowed mode is read back without D14 |
+| Console `src/kernel/core/console.c` | Draws into the shadow; its revoke does not unmap kernel RAM |
 
-Order: boot information and loader model first (host-testable with the
-loader model and x86emu), then fbdev shadow and flush with a host model of
-the window, then the grant and console paths, then QEMU with a VGA device
-whose BIOS offers windowed modes only.
+Limits, each a deliberate boundary of this round:
+
+- The loader still requires a VBE 2.0 controller (`vbe_minimum` in
+  `platform.inc`, `video_select`): a VBE 1.2 BIOS is refused before disk
+  discovery. Lowering it changes the refusal message, the loader model and
+  the controller-string copy, which reads VBE 2.0 fields.
+- A DOS program's packed VBE mode stays in its desktop window on a windowed
+  adapter (`fullscreen_firmware` accepts linear modes only); standard VGA
+  modes go full screen.
+- A kernel panic text is drawn into the shadow and is not presented.
+- Two copies of the frame exist (fbdev's shadow and the driver's ShadowFB).
 
 ## Verification
 
@@ -167,6 +172,9 @@ views; `vesa_ddx_test.c`, the production unit against a VBE 3.0 BIOS, VGA
 register and banked-window model, with every expected INT 10h and port
 sequence written from the upstream source; `vesa_handoff_test.c` on the
 production registry; the canonical i686 flags without FPU instructions;
-the source rule. `tests/host/v86_test.c` runs the production `biosvm.c` with
-the production driver against its BIOS model. Results and the hardware
+the source rule; `fbdev_windowed_test.c`, the production fbdev on a windowed
+adapter. `tests/host/v86_test.c` runs the production `biosvm.c` with the
+production driver against its BIOS model, including the window sync. The
+assembled loader's windowed validation runs under x86emu
+(`test_edid.py --loader`), its rule is mirrored in the loader model. Results and the hardware
 confirmations that remain are in `docs/validation/fx-vesaddx.md`.

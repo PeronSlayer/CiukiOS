@@ -624,6 +624,22 @@ static void test_banked(void)
     CHECK(!vesa_ddx_shadow_write(123456, frame + 123456, 4000));
     window_sync(false);
     CHECK(!memcmp(vram, frame, 640 * 480));
+    /* Whole-surface sync (the kernel's window task): nothing is written
+     * for an unchanged frame, only the changed blocks otherwise. */
+    uint32_t written = 1;
+    mark();
+    CHECK(!vesa_ddx_shadow_sync(frame, 640 * 480, false, &written) && !written && cursor == event_count);
+    CHECK(!vesa_ddx_shadow_changed(frame, 640 * 480) && vesa_ddx_shadow_changed(frame, 640 * 480 - 4) && vesa_ddx_shadow_changed(frame + 1, 640 * 480));
+    memset(frame + 200000, 0x3c, 300);
+    CHECK(!vesa_ddx_shadow_sync(frame, 640 * 480, false, &written) && written >= 300 && written <= 300 + 512);
+    window_sync(false);
+    CHECK(!memcmp(vram, frame, 640 * 480));
+    memset(vram, 0, sizeof(vram)); window_sync(true); /* the adapter lost its memory behind the shadow */
+    CHECK(!vesa_ddx_shadow_sync(frame, 640 * 480, false, &written) && !written);
+    CHECK(!vesa_ddx_shadow_sync(frame, 640 * 480, true, &written) && written == 640 * 480);
+    window_sync(false);
+    CHECK(!memcmp(vram, frame, 640 * 480));
+    CHECK(vesa_ddx_shadow_sync(frame, 640 * 480 - 1, false, &written) == -EINVAL && vesa_ddx_shadow_sync(0, 640 * 480, false, 0) == -EINVAL);
     /* Leave and return: RestoreFonts resets the bank only with saved fonts; the mode set does. */
     CHECK(!vesa_ddx_leave_vt() && !set(0x120, &out));
     CHECK(!vesa_ddx_shadow_write(0, frame, 640 * 480));
@@ -639,9 +655,9 @@ static void test_banked(void)
     for (unsigned i = cursor; i < event_count; i++) { if (events[i].b == 0) a++; else if (events[i].b == 1) b++; }
     CHECK(a && a == b && bios.bank[1] == bios.bank[0]);
     struct vesa_ddx_status st; vesa_ddx_status(&st);
-    CHECK(st.calls[VESA_DDX_SHADOWUPDATE] == 4);
+    CHECK(st.calls[VESA_DDX_SHADOWUPDATE] == 6);
     /* A linear screen has no shadow: the compositor owns the pixels. */
-    CHECK(!set(0x101, &out) && vesa_ddx_shadow_write(0, frame, 16) == -ENODEV);
+    CHECK(!set(0x101, &out) && vesa_ddx_shadow_write(0, frame, 16) == -ENODEV && vesa_ddx_shadow_sync(frame, 640 * 480, true, 0) == -ENODEV);
     stop();
     puts("PASS vesa ddx: windowed frame buffer through ShadowFB, VESAWindowWindowed and VESABankSwitch (windows A and B)");
 }

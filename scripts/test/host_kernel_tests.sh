@@ -526,6 +526,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast \
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/fbdev_test.c" -o "$out/fbdev_test"
 "$out/fbdev_test"
+# fx-vesaddx: the same fbdev on an adapter without a linear frame buffer.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/fbdev_windowed_test.c" -o "$out/fbdev_windowed_test"
+"$out/fbdev_windowed_test"
 
 # f1-26: the same renderer plus a bounded register model of Savage commands.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \

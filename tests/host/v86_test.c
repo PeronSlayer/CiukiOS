@@ -54,9 +54,12 @@ static uint16_t video_fault_ax, video_set_bx;
 static uint16_t video_calls[2048];
 static unsigned video_call_count;
 /* fx-vesaddx: the modes of this BIOS (VBE 3.0, linear frame buffer). */
-struct video_mode { uint16_t number, width, height; uint8_t bpp; };
+struct video_mode { uint16_t number, width, height; uint8_t bpp; bool windowed; };
 static const struct video_mode video_modes[]={
-    {0x101,640,480,8},{0x105,1024,768,8},{0x111,640,480,16},{0x112,640,480,32},{0x118,1024,768,32}};
+    {0x101,640,480,8,false},{0x105,1024,768,8,false},{0x111,640,480,16,false},{0x112,640,480,32,false},{0x118,1024,768,32,false},
+    {0x103,800,600,8,true}}; /* the last one has no linear frame buffer */
+static uint8_t video_vram[1u<<20];
+static unsigned video_bank;
 static const struct video_mode *video_mode(unsigned number)
 {
     for (unsigned i=0;i<sizeof(video_modes)/sizeof(*video_modes);i++)
@@ -401,12 +404,12 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
         else if (ax == 0x4F02) {
             unsigned number=initial->tf.ebx&0x1FF;
             CHECK(!(initial->tf.ebx & 0x3600));
-            if (number>=0x100 && !video_mode(number)) live.tf.eax=0x014F;
+            if (number>=0x100 && (!video_mode(number) || (video_mode(number)->windowed && (initial->tf.ebx&0x4000)))) live.tf.eax=0x014F;
             else {
                 if(initial->tf.ebx&0x800) { CHECK(driver_page); memcpy(video_crtc,buffer,59); }
                 video_set_bx = (uint16_t)initial->tf.ebx;
                 video_current_mode = (uint16_t)number;
-                video_dac_bits = 6;
+                video_dac_bits = 6; video_bank = 0;
             }
         } else if (ax == 0x4F01) {
             const struct video_mode *v=video_mode(initial->tf.ecx&0x1FF);
@@ -415,14 +418,14 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
             CHECK(m != 0);
             if (!v || !m) live.tf.eax=0x014F;
             else {
-                memset(m, 0, 256); m[0] = 0x9B; m[2]=7; m[24] = 1; m[25] = v->bpp; m[27] = v->bpp==8 ? 4 : 6;
+                memset(m, 0, 256); m[0] = v->windowed ? 0x1B : 0x9B; m[2]=7; m[24] = 1; m[25] = v->bpp; m[27] = v->bpp==8 ? 4 : 6;
                 putword(m+4,2,64); putword(m+6,2,64); putword(m+8,2,0xA000);
                 unsigned pitch=v->width*(v->bpp/8u);
                 putword(m + 16, 2, pitch); putword(m + 18, 2, v->width); putword(m + 20, 2, v->height); putword(m + 50, 2, pitch);
                 if (v->bpp==16) { m[31]=5;m[32]=11;m[33]=6;m[34]=5;m[35]=5; }
                 if (v->bpp==32) { m[31]=8;m[32]=16;m[33]=8;m[34]=8;m[35]=8;m[37]=8;m[38]=24; }
                 memcpy(m+54,m+31,8);
-                putword(m + 40, 4, 0xE0000000);
+                if (!v->windowed) putword(m + 40, 4, 0xE0000000);
             }
         } else if (ax==0x4F06) { live.tf.ebx=640;live.tf.ecx=640;live.tf.edx=1024; }
         else if (ax==0x4F07) { if (initial->tf.ebx==0x80) g_ticks+=17; }
@@ -438,8 +441,16 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
                 else { CHECK(bl==0 || bl==0x80); memcpy(video_palette+first*4,buffer,count*4); }
             }
         }
+        else if (ax==0x4F05) {
+            /* Window A shows 64 KiB of video memory at bank * 64 KiB. */
+            CHECK(!(initial->tf.ebx&0xFFFF) && (initial->tf.edx&0xFFFF)<16);
+            memcpy(video_vram+video_bank*0x10000u,ram+0xA0000,0x10000);
+            video_bank=initial->tf.edx&15;
+            memcpy(ram+0xA0000,video_vram+video_bank*0x10000u,0x10000);
+        }
         else if (ax==0x4F11 || ax==0x4F15) live.tf.eax=0x0100; /* no PanelID, no DDC in this BIOS */
-        else if (ax == 0x4F03) live.tf.ebx = video_readback ? video_readback : video_current_mode | 0x4000;
+        else if (ax == 0x4F03) live.tf.ebx = video_readback ? video_readback :
+            video_current_mode | (video_mode(video_current_mode) && video_mode(video_current_mode)->windowed ? 0 : 0x4000);
         else CHECK(false);
     }
     if (setjmp(leave_env)) {
@@ -1955,7 +1966,7 @@ static void video_inventory(void)
     g_boot.display.mode_count=sizeof(video_modes)/sizeof(*video_modes);
     for (unsigned i=0;i<g_boot.display.mode_count;i++)
         g_boot.display.modes[i]=(struct ciuki_boot_display_mode){video_modes[i].number,video_modes[i].width,
-            video_modes[i].height,video_modes[i].bpp,(uint16_t)(video_modes[i].width*(video_modes[i].bpp/8u)),1,0};
+            video_modes[i].height,video_modes[i].bpp,(uint16_t)(video_modes[i].width*(video_modes[i].bpp/8u)),!video_modes[i].windowed,0};
     g_boot.vbe_mode=0x118;
     strcpy((char *)ram+0xF0800,"Model VBE BIOS");
     for (unsigned i=0;i<g_boot.display.mode_count;i++) putword(ram+0xF0900+i*2,2,video_modes[i].number);
@@ -2088,6 +2099,54 @@ static void test_video_power_transactions(void)
         CHECK(!firmware.io && !firmware.max_call_ms && !vm_memory(0,0xA0000,1,false));
     }
     puts("PASS video sleep transactions through the VESA driver: LeaveVT/EnterVT, unsaved state, unusable driver state, failed/wrong/timeout return and bounded recovery clean all mappings and leases");
+}
+/* fx-vesaddx: an adapter without a linear frame buffer. fbdev's window task
+ * presents its RAM shadow through this transaction. */
+static void test_window_sync(void)
+{
+    static uint8_t frame[800*600];
+    uint8_t m[256];
+    uint32_t written=1;
+    for (unsigned i=0;i<sizeof(frame);i++) frame[i]=(uint8_t)(i*13+(i>>10));
+    video_fixture();
+    memset(video_vram,0,sizeof(video_vram));
+    CHECK(biosvm_video_window_sync(frame,sizeof(frame),&written)==-EBUSY && !written && !video_call_count); /* no screen yet */
+    CHECK(!biosvm_video_switch(0x103,m) && video_set_bx==0x8103 && !(m[0]&0x80) && m[25]==8); /* no D14 */
+    video_call_count=0;
+    /* After a mode set the adapter's memory is unknown: everything is written. */
+    CHECK(!biosvm_video_window_sync(frame,sizeof(frame),&written) && written==sizeof(frame));
+    memcpy(video_vram+video_bank*0x10000u,ram+0xA0000,0x10000);
+    CHECK(!memcmp(video_vram,frame,sizeof(frame)) && video_calls_of(0x4F05)==7 && video_calls_of(0x4F05)==video_call_count);
+    CHECK(!video_active && !video_claimed && !video_lease_count && !firmware.io && !vm_memory(0,0xA0000,1,false));
+    /* An unchanged frame costs no BIOS call; a change costs its blocks. */
+    video_call_count=0;
+    CHECK(!biosvm_video_window_sync(frame,sizeof(frame),&written) && !written && !video_call_count);
+    memset(frame+70000,0xA5,100);
+    CHECK(!biosvm_video_window_sync(frame,sizeof(frame),&written) && written>=100 && written<=612 && video_call_count==1);
+    memcpy(video_vram+video_bank*0x10000u,ram+0xA0000,0x10000);
+    CHECK(!memcmp(video_vram,frame,sizeof(frame)));
+    CHECK(biosvm_video_window_sync(frame,sizeof(frame)-1,&written)==-V86_EIO && !video_claimed);
+    fake_accel_live=true;
+    CHECK(!biosvm_video_window_sync(frame,sizeof(frame),&written)); /* nothing to present: no firmware needed */
+    frame[5]^=1;
+    CHECK(biosvm_video_window_sync(frame,sizeof(frame),&written)==-EBUSY);
+    fake_accel_live=false;
+    CHECK(!biosvm_video_window_sync(frame,sizeof(frame),&written) && written==256);
+    /* A VGA lease owns the adapter; the return rewrites the whole frame. */
+    CHECK(!biosvm_video_fullscreen_begin(0x13,NULL));
+    CHECK(biosvm_video_window_sync(frame,sizeof(frame),&written)==-EBUSY && !written);
+    CHECK(!biosvm_video_fullscreen_end(0x103,m) && video_set_bx==0x8103 && !video_claimed);
+    memset(video_vram,0,sizeof(video_vram)); memset(ram+0xA0000,0,0x10000);
+    CHECK(!biosvm_video_window_sync(frame,sizeof(frame),&written) && written==sizeof(frame));
+    memcpy(video_vram+video_bank*0x10000u,ram+0xA0000,0x10000);
+    CHECK(!memcmp(video_vram,frame,sizeof(frame)));
+    /* A transport fault forgets the screen; the next rounds wait for a mode set. */
+    memset(frame,0x11,4096); execution_fault=2;
+    CHECK(biosvm_video_window_sync(frame,sizeof(frame),&written)==-V86_EIO);
+    execution_fault=0;
+    struct vesa_ddx_status st; vesa_ddx_status(&st);
+    CHECK(st.state==VESA_DDX_IDLE);
+    puts("PASS biosvm windowed frame buffer: full write after a mode set, no call for an unchanged frame, changed blocks only, lease exclusion, forced rewrite after the return, fault containment");
 }
 static void test_video_timeout_recovery(void)
 {
@@ -2651,6 +2710,7 @@ int main(int argc,char **argv)
     test_fullscreen_mode_chain();
     test_fullscreen_vbe_services();
     test_fullscreen_large_state();
+    test_window_sync();
     test_fullscreen_fault_apm();
     test_video_timeout_recovery();
     test_video_accelerator_live();

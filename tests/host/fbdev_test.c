@@ -75,6 +75,10 @@ void kmutex_init(struct kmutex *m) { memset(m, 0, sizeof(*m)); }
 void kmutex_lock(struct kmutex *m) { (void)m; CHECK(locks == 0); locks++; }
 void kmutex_unlock(struct kmutex *m) { (void)m; CHECK(locks == 1); locks--; }
 static struct task marker_worker;
+/* fx-vesaddx: fbdev_windowed_test.c drives a windowed adapter on this fixture. */
+static bool windowed_fixture;
+static struct task window_worker;
+unsigned window_worker_starts;
 static bool fail_marker_worker;
 unsigned marker_worker_creates, marker_worker_starts;
 void kwait_init(struct kwait *q) { memset(q, 0, sizeof(*q)); }
@@ -87,12 +91,17 @@ void task_sleep_ms(uint32_t ms) { CHECK(ms==1); g_ticks+=ms; }
 #endif
 struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
 {
+    if (windowed_fixture && !strcmp(name, "display-window")) { CHECK(fn && !arg && prio == P_NORMAL && !locks); return &window_worker; }
     CHECK(!strcmp(name, "display-marker") && fn && !arg && prio == P_NORMAL && !locks);
     marker_worker_creates++;
     marker_worker.prio = prio;
     return fail_marker_worker ? NULL : &marker_worker;
 }
-void task_start(struct task *t) { CHECK(t == &marker_worker && !locks); marker_worker_starts++; }
+void task_start(struct task *t)
+{
+    if (t == &window_worker) { CHECK(!locks); window_worker_starts++; return; }
+    CHECK(t == &marker_worker && !locks); marker_worker_starts++;
+}
 #ifndef DISPLAY_REGISTRY_FIXTURE_REAL
 static unsigned leak_checks;
 unsigned registry_check_leaks(const char *owner) { CHECK(owner != NULL); leak_checks++; return 0; }
@@ -174,10 +183,26 @@ void *vmm_replace_framebuffer(void *p, uint32_t capacity, uint32_t phys, uint32_
 #endif
 #ifndef DISPLAY_REGISTRY_FIXTURE_REAL
 int registry_quiesce(int h, gen_t g, registry_idle_proof_fn proof)
-{ (void)h; (void)g; (void)proof; return -EINVAL; }
-int registry_release(int h, uint32_t g) { (void)h; (void)g; return -EINVAL; }
+{
+    if (!windowed_fixture) return -EINVAL;
+    CHECK(h == 0 && g == reservation.generation && reservation.state == RS_ACTIVE);
+    reservation.state = RS_QUIESCING;
+    return proof(h, g) ? 0 : -EBUSY;
+}
+int registry_release(int h, uint32_t g)
+{
+    if (!windowed_fixture) return -EINVAL;
+    CHECK(h == 0 && g == reservation.generation && reservation.state == RS_QUIESCING);
+    reservation.state = RS_RELEASED;
+    return 0;
+}
 int registry_claim(enum res_type t, uint32_t s, uint32_t e, const char *o, bool share)
-{ (void)t; (void)s; (void)e; (void)o; (void)share; return -EINVAL; }
+{
+    if (!windowed_fixture) return -EINVAL;
+    CHECK(t == RES_MMIO && s < e && !strcmp(o, "fbdev") && !share);
+    reservation = (struct resource){ t, s, e, o, reservation.generation + 1, RS_CLAIMED, false };
+    return 0;
+}
 #endif
 
 /* Unity build: driver fixtures included after this file (radeon2d, mach64)

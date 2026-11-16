@@ -746,10 +746,12 @@ bool console_init_lfb(void)
 
 /* Revoke the separate early-boot console alias before a VBE transaction.
  * Presenter quiescence prevents even panic/overlay writes while revoked. */
+static bool fb_shadow;
 void console_framebuffer_revoke(void)
 {
     uint8_t *old = __atomic_exchange_n(&fb, 0, __ATOMIC_ACQ_REL);
-    if (con_kind == CON_LFB && old) vmm_revoke_mmio(old, pitch * height);
+    /* fx-vesaddx: a windowed frame is a RAM shadow, not a device window. */
+    if (con_kind == CON_LFB && old && !fb_shadow) vmm_revoke_mmio(old, pitch * height);
 }
 void console_framebuffer_changed(const struct fb_device *d)
 {
@@ -759,6 +761,7 @@ void console_framebuffer_changed(const struct fb_device *d)
     cols = width / CELL_W; if (cols > MAX_COLS) cols = MAX_COLS;
     rows = height / CELL_H; cur_col = cur_row = 0; con_kind = CON_LFB;
     fbdev_console_region(rows * CELL_H);
+    fb_shadow = d->windowed;
     repaint_pending = true; paint_valid = false;
     __atomic_store_n(&fb, d->mapped, __ATOMIC_RELEASE); /* publish after geometry */
 }
