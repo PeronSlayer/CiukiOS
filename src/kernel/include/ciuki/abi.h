@@ -1165,6 +1165,9 @@ struct ciuki_security_console {
     uint32_t authentication_epoch;
     uint32_t reserved[3];
 };
+/* Output-only on ACCOUNT's accepted endpoint: the peer is a live SYSTEM
+ * member of the SSH service lineage. Allows only eligible PROFILE reads. */
+#define CIUKI_SECURITY_LINK_SSH_PROFILE 1u
 struct ciuki_security_link {
     uint32_t version;
     uint32_t size;
@@ -3001,6 +3004,9 @@ struct ciuki_stat {
     struct ciuki_timespec st_ctim; /* 88 */
 };
 
+/* Namespace aliases retain their folder/file type. Recursive walkers skip
+ * these entries; this flag is never an on-disk FAT attribute. */
+#define CIUKI_DIRENT_VIEW 1u
 struct ciuki_dirent {
     uint64_t d_ino; /* 0 */
     int64_t d_off; /* 8 */
@@ -3008,7 +3014,8 @@ struct ciuki_dirent {
     uint16_t d_namlen; /* 18 */
     uint8_t d_type; /* 20 */
     uint8_t d_attributes; /* 21: G6 CIUKI_ATTR_* of the entry, 0 when none */
-    uint8_t reserved[2]; /* 22 */
+    uint8_t d_flags; /* 22: CIUKI_DIRENT_* */
+    uint8_t reserved[1]; /* 23 */
     char d_name[768]; /* 24 */
     uint64_t d_size; /* 792: enumeration metadata, no allocation-chain walk */
     int64_t d_mtime; /* 800: Unix seconds, zero when unavailable */
@@ -3065,6 +3072,8 @@ struct ciuki_file_remove {
 #define CIUKI_FILE_INFO_SETTABLE 15u
 #define CIUKI_FILE_INFO_READ_ONLY_MEDIUM 1u
 #define CIUKI_FILE_INFO_VOLUME_ROOT 2u
+#define CIUKI_FILE_ATTRIBUTE_REPARSE_POINT 0x400u /* Win32 namespace annotation, never a FAT bit */
+#define CIUKI_FILE_INFO_NAMESPACE_VIEW 4u /* GET: final component is an alias */
 #define CIUKI_SHORT_NAME_MAX 16u
 struct ciuki_file_info {
     uint32_t version; /* 0 */
@@ -3103,6 +3112,31 @@ struct ciuki_file_info {
 #define CIUKI_RECOVERY_ENABLE 2u
 #define CIUKI_RECOVERY_SCANDISK 3u
 #define CIUKI_RECOVERY_REPORT 4u
+#define CIUKI_RECOVERY_SCAN_PROGRESS 14u
+/* Live fixed-volume integrity gate. QUERY is unprivileged. SKIP and START
+ * require administrator/SYSTEM and storage broker permission. START resumes
+ * a skipped check; it never overrides a hard read-only cause. No disk I/O
+ * is performed by these controls; the storage worker owns bounded steps. */
+#define CIUKI_SCAN_PROGRESS_VERSION 1u
+#define CIUKI_SCAN_QUERY 0u
+#define CIUKI_SCAN_SKIP 1u
+#define CIUKI_SCAN_START 2u
+#define CIUKI_SCAN_IDLE 0u
+#define CIUKI_SCAN_CHECKING 1u
+#define CIUKI_SCAN_SKIPPED 2u
+#define CIUKI_SCAN_READY 3u
+#define CIUKI_SCAN_FAILED 4u
+struct ciuki_scan_progress {
+    uint32_t version; /* 0 */
+    uint32_t size; /* 4 */
+    uint32_t drive; /* 8: 0 = A: */
+    uint32_t action; /* 12: QUERY, SKIP, START */
+    uint32_t state; /* 16: IDLE, CHECKING, SKIPPED, READY, FAILED */
+    uint32_t percent; /* 20: monotonic per check, 100 only after write admission */
+    uint32_t elapsed_ms; /* 24: wall time since this check started */
+    int32_t result; /* 28: 0 or negative filesystem error */
+};
+_Static_assert(sizeof(struct ciuki_scan_progress)==32,"ScanDisk progress ABI");
 #define CIUKI_RECOVERY_VALID 1u
 #define CIUKI_RECOVERY_AUTHORITY 2u
 #define CIUKI_RECOVERY_COMPLETE 4u
@@ -4233,6 +4267,27 @@ struct ciuki_pthread_condattr {
  * No journal is created or changed. No native C: paths are accepted. */
 #define CIUKI_DOSVM_PRIVATE_ENTRY 28u
 #define CIUKI_DOSVM_SAVE_MIGRATE 29u /* own idle namespace (launch.game, 0 desktop): file-level upgrade; changed=files */
+/* Own-profile, idle namespace. text.buffer/capacity points to exactly one
+ * save_version record; all other command inputs zero. VERSIONS input:
+ * version=1, size, game (0 desktop), cursor (0 first); other fields zero.
+ * Output: one checked BAK identity/date/size, updated cursor; empty archive
+ * means end. RESTORE input: the returned record unchanged. Refuses stale
+ * selections; verifies the complete commit chain and base before archiving
+ * all displaced COWs. Explicitly overrides Reset; never deletes a journal. */
+#define CIUKI_DOSVM_SAVE_VERSIONS 30u
+#define CIUKI_DOSVM_SAVE_RESTORE 31u
+struct ciuki_dosvm_save_version {
+    uint32_t version;
+    uint32_t size;
+    uint32_t game;
+    uint32_t cursor;
+    uint32_t bytes;
+    uint16_t write_date;
+    uint16_t write_time;
+    char base[65];
+    char archive[64];
+    uint8_t reserved[3];
+};
 #define CIUKI_DOSVM_PRIVATE_STAT 0xffffffffu
 struct ciuki_dosvm_private_entry {
     uint32_t version;
@@ -4540,7 +4595,8 @@ _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_reclen) == 16, "ciuki_d
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_namlen) == 18, "ciuki_dirent.d_namlen offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_type) == 20, "ciuki_dirent.d_type offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_attributes) == 21, "ciuki_dirent.d_attributes offset");
-_Static_assert(__builtin_offsetof(struct ciuki_dirent, reserved) == 22, "ciuki_dirent.reserved offset");
+_Static_assert(__builtin_offsetof(struct ciuki_dirent, d_flags) == 22, "ciuki_dirent.d_flags offset");
+_Static_assert(__builtin_offsetof(struct ciuki_dirent, reserved) == 23, "ciuki_dirent.reserved offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_name) == 24, "ciuki_dirent.d_name offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_size) == 792, "ciuki_dirent.d_size offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_mtime) == 800, "ciuki_dirent.d_mtime offset");

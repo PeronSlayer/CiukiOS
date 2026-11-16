@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: MIT */
 #ifndef CIUKI_DROPBEAR_PORT_H
 #define CIUKI_DROPBEAR_PORT_H
+#include "../../../sdk/private/namespace_walk.h"
 #include <sys/types.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -122,7 +123,7 @@ struct ciuki_ssh_account {
 int ciuki_ssh_account_lookup(const char *name, struct ciuki_ssh_account *out);
 /* img53L: <committed profile root>/Documents on either layout (isdir NULL:
  * stat); /Documents when a native profile folder is not found. */
-int ciuki_ssh_profile_home(uint32_t uid, const char *name, int (*isdir)(const char *), char *out, size_t capacity);
+int ciuki_ssh_profile_home(uint32_t uid, char *out, size_t capacity);
 /* Set by fill_passwd() for the session's account; read by the environment builder. */
 extern int ciuki_ssh_session_admin;
 /* /System/Settings/SSH/u<uid hex>/authorized_keys (design D3). */

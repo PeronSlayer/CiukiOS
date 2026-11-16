@@ -499,7 +499,7 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
                 v->save_file.preserve_mismatch=true;
                 e=dos_save_store_restore(&v->disk_table,root,&identity,selected,empty_current);
                 if (!e) klog("[dosvm] game-data game=%u action=retained-base%s base=%s",v->game,
-                             empty_current[0] ? " reason=empty-current" : "",identity.base);
+                             empty_current[0] ? " reason=system-only-current" : "",identity.base);
             }
         }
         /* fx-accuninst G10: removed bundled titles leave this view as one

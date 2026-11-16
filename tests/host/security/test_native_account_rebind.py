@@ -70,6 +70,16 @@ class NativeAccountRebindTests(unittest.TestCase):
                 self.assertEqual(listing.returncode, 0, listing.stdout + listing.stderr)
                 self.assertIn('trial.dat', listing.stdout)
                 print('PASS independent mtools reader: inverse profile contains the current trial.dat')
+            standalone = h15.SystemOwnerTests().volume()
+            with image.open('wb') as target, standalone.open('rb') as source:
+                target.seek(2048 * 512)
+                shutil.copyfileobj(source, target)
+            result = subprocess.run([str(program), str(image), 'create'], capture_output=True,
+                                    text=True, env=env, timeout=600)
+            print('\n'.join(line for line in result.stdout.splitlines() if line.startswith(('PASS ', 'native CREATE'))))
+            with self.subTest(check='native-create'):
+                self.assertIn('PASS native CREATE:', result.stdout, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == '__main__':

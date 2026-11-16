@@ -1,6 +1,7 @@
 /* Local media adapter. FAT/ISO target has no links; the POSIX host adapter
  * walks pinned directory descriptors with O_NOFOLLOW. SPDX-License-Identifier: GPL-2.0-only */
 #define _POSIX_C_SOURCE 200809L
+#include "../../sdk/private/namespace_walk.h"
 #include "driver_pack.h"
 #include "../../src/kernel/include/ciuki/sha256.h"
 #include <dirent.h>
@@ -136,6 +137,7 @@ static int scan(const char *root,const char *prefix,char names[][192],unsigned c
     DIR *dir=opendir(path); if(!dir) return -errno;
     int result=0; struct dirent *de;
     while((de=readdir(dir))) {
+        if(ciuki_walk_entry_view(de)) continue;
         if(!strcmp(de->d_name,".") || !strcmp(de->d_name,"..")) continue;
         if(++*entries>4096) { result=-E2BIG; break; }
         if(!ndp_component(de->d_name)) continue;

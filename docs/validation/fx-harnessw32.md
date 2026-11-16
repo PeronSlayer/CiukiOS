@@ -19,16 +19,19 @@ already translated logical fixture names to physical paths.
   sections 6–7, describes physical directory entries and long names. The FAT
   walk remains physical; namespace interpretation belongs above that reader.
 - Repository authority: `scripts/native_layout_views.py` (the generated kernel
-  views), marker views read by `scripts/test/native_paths.py`, and the seeded
-  UID/login table already checked against `scripts/build_image.py`.
+  views) and marker views read by `scripts/test/native_paths.py`. The seeded
+  UID/login helper is separate from logical pathname resolution.
 
 Use those same views in reverse, with the longest matching physical target
 first. Resolve ties by preferring `/Windows` spellings, then other legacy
 sources over `/CiukiOS` sources, then lexical order. Check that a candidate
 resolves forward to the original physical path; a longer source view can
 otherwise shadow it. Loader-pinned `/System` paths retain that spelling.
-Known personal roots become `/Windows/Profiles/U%08X`; unknown logins retain
-their login as the profile component. Profile contents retain their suffix:
+Personal roots become `/Windows/Profiles/U%08X` only when an explicit view
+maps that selector to the physical root; otherwise they retain their physical
+folder as the profile component. This preserves renamed/colliding roots
+without guessing a seeded login (the `fx-revfix-layout` merge resolution).
+Profile contents retain their suffix:
 without a session identity, a personal Temp must not become a machine Temp.
 Layout 0 remains unchanged.
 

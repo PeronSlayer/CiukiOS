@@ -1185,6 +1185,8 @@ static void channel_link_output(struct channel *c, unsigned side, int32_t fd, st
         .server_role=security_subject_role(c->subjects[1]),.peer_pid=security_subject_pid(peer),
         .peer_process_generation=security_subject_process_generation(peer),.peer_role=security_subject_role(peer),
         .session_id=security_subject_credential(c->subjects[0])->session_id,.service_generation=c->service_generation};
+    if (side==1 && c->service==CIUKI_SECURITY_SERVICE_ACCOUNTS && security_subject_ssh_profile(peer))
+        out->flags=CIUKI_SECURITY_LINK_SSH_PROFILE;
 }
 int channel_security_link(struct process *p, uint32_t operation, const struct ciuki_security_link *in,
                           struct ciuki_security_link *out, uint32_t *result)

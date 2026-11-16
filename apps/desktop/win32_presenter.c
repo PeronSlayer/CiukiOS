@@ -48,7 +48,20 @@ int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int m
 }
 void desk_w32_presenter_poll(struct desktop *d)
 {
-    if (d->v3_lease_state!=1 || !d->display_info) return;
+    if (!d->display_info) return;
+    if (d->v3_lease_state==3) {
+        /* The kernel watchdog may have completed its last recovery attempt
+         * after our last reply. Reconcile only after proof of usable desktop
+         * ownership; never keep issuing the refused hardware transaction. */
+        if (d->now_ns<d->v3_revoke_after) return;
+        d->v3_revoke_after=d->now_ns+1000000000ull;
+        struct ciuki_framebuffer_info fb;
+        if (d->display_info(d->display,&fb) || fb.width!=d->width || fb.height!=d->height) return;
+        d->v3_lease_state=2; d->v3_revoke_after=0;
+        desk_v3_revoke(d);
+        return;
+    }
+    if (d->v3_lease_state!=1) return;
     struct ciuki_framebuffer_info fb;
     if (!d->display_info(d->display,&fb)) {
         /* Successful grant query means the kernel has resumed desktop

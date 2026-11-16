@@ -1067,7 +1067,10 @@ int du_window_turn(struct du_window *w, uint64_t now)
             if(w->ui->input_layout!=p.input_settings[0])w->ui->input_dead=0;
             w->ui->input_layout=p.input_settings[0];w->ui->input_blink_ms=p.input_settings[3];
             w->ui->input_wheel_lines=p.input_settings[6];w->ui->input_double_ms=p.input_settings[9];
-            w->ui->input_caret_on=1;w->ui->input_caret_deadline=0;w->ui->dirty=1;break;
+            w->ui->input_caret_on=1;w->ui->input_caret_deadline=0;w->ui->dirty=1;
+            /* Let property sheets observe the desktop's settings broadcast. */
+            if(w->message) w->message(w,&p,w->user);
+            break;
         case DESK_POWER_EVENT: {
             w->power_serial=p.serial;
             power_answer(w,2); (void)flush(w); /* handler owns the query from here */

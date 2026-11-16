@@ -68,6 +68,7 @@ static int op_stamp(const struct fm_vfs *fs,const char *path,uint64_t *stamp,int
         struct fm_frame *f=&frames[depth-1];
         if (!f->phase) {
             e=fs->stat_path(fs->ctx,f->source,&f->meta); if (e) break;
+            if (f->meta.attributes&FM_ATTR_VIEW) { e=-EBUSY; break; }
             hash=op_hash(hash,f->source,strlen(f->source)+1);
             hash=op_hash(hash,&f->meta.type,sizeof(f->meta.type));
             hash=op_hash(hash,&f->meta.ino,sizeof(f->meta.ino));
@@ -86,7 +87,7 @@ static int op_stamp(const struct fm_vfs *fs,const char *path,uint64_t *stamp,int
                 free_frame(&frames[--depth]); continue;
             }
             if (f->meta.type!=FM_DIR) { e=-ENOTSUP; break; }
-            struct listing l={0}; e=fs->list(fs->ctx,f->source,FM_LIST_METADATA,collect,&l);
+            struct listing l={0}; e=fs->list(fs->ctx,f->source,FM_LIST_METADATA,collect_walk,&l);
             f->entries=l.entries; f->count=l.count; f->phase=1;
             if (l.count>1) qsort(l.entries,l.count,sizeof(*l.entries),op_entry_order);
         }

@@ -84,3 +84,20 @@ classification decisions elsewhere are preserved.
 
 Exact verification, scale measurements and outstanding lead validation are
 recorded in `build/codex/fx-layoutx-report.md`.
+
+## Second merge resolution
+
+The incoming fx-layoutfind fallback loop is retained: a valid occupied login
+tries its uid suffix, a valid occupied suffix refuses, and a login whose
+suffix cannot satisfy the shared native-folder validator uses exactly
+`u<eight-hex-uid>`. This matches `acct_profile_root` and retains the explicit
+reservation of retired roots. The sources above and MS-SAMR account-name
+constraints cited in `fx-layoutfind.md` were rechecked before resolution;
+the ASCII folder fallback is a CiukiOS policy, not a Win9x requirement.
+
+Both real-service fixtures remain: direct rebind with imported José and
+retired ownership, and the executor migration of numeric and historical
+named roots with John Smith and Élodie, followed by rollback. Restart checks
+assert the expected uid and original login for each fixture separately.
+The native CREATE path and its storage-writer/concurrent-log assertions are
+also retained and dispatched independently from the executor mode.

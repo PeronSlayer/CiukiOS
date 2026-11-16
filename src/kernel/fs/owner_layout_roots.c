@@ -278,16 +278,20 @@ int native_layout_accounts(struct vfs_table *t,struct nl_plan_account *rows,unsi
         size_t length=strlen(login); static const char base[]="/CiukiOS/Users/";
         if(length>31) { e=-EINVAL; break; }
         memcpy(out->new_root,base,sizeof(base)-1); memcpy(out->new_root+sizeof(base)-1,login,length+1);
-        int occupied=r->retired || !nl_name_native_root(out->new_root)?1:candidate(w,rows,i,out->new_root);
-        if(occupied>0) {
-            suffix(out->new_root+sizeof(base)-1+length,out->uid);
-            if(!nl_name_native_root(out->new_root)) {
-                memset(out->new_root+sizeof(base)-1,0,64-(sizeof(base)-1));
-                out->new_root[sizeof(base)-1]='u';
-                suffix(out->new_root+sizeof(base),out->uid);
-                memmove(out->new_root+sizeof(base),out->new_root+sizeof(base)+1,9);
+        bool spelled=false; int occupied=1;
+        for(unsigned fallback=0;fallback<3 && occupied>0;fallback++) {
+            if(fallback==2 && spelled) break; /* occupied valid suffix: never choose another root */
+            if(fallback==1) suffix(out->new_root+sizeof(base)-1+length,out->uid);
+            else if(fallback==2) {
+                /* Match acct_profile_root: a login with non-ASCII bytes
+                 * cannot use even the suffixed spelling. Keep the login in
+                 * ACCOUNT and bind its profile to u<eight-hex-uid>. */
+                memset(out->new_root,0,sizeof(out->new_root)); memcpy(out->new_root,base,sizeof(base)-1);
+                suffix(out->new_root+sizeof(base)-1,out->uid); out->new_root[sizeof(base)-1]='u';
             }
-            occupied=candidate(w,rows,i,out->new_root);
+            bool valid=nl_name_native_root(out->new_root);
+            if(fallback==1) spelled=valid;
+            occupied=!valid || (!fallback && r->retired)?1:candidate(w,rows,i,out->new_root);
         }
         if(occupied) e=occupied<0?occupied:-EEXIST;
     }

@@ -5,6 +5,7 @@
  * ACCOUNT is the single writer of every tree it renames).
  */
 #define _POSIX_C_SOURCE 200809L
+#include "../../sdk/private/namespace_walk.h"
 #include "production.h"
 #include <dirent.h>
 #include <errno.h>
@@ -44,6 +45,7 @@ static int t_list(void *ctx, const char *path, int (*each)(void *, const struct 
     struct acct_tree_entry out;
     errno=0;
     while (!e && (entry=readdir(d))) {
+        if(ciuki_walk_entry_view(entry))continue;
         if (!strcmp(entry->d_name,".") || !strcmp(entry->d_name,"..")) continue;
         size_t n=strlen(entry->d_name), base=strlen(path);
         if (n>=sizeof(out.name) || base+n+2>520) { e=-ENAMETOOLONG; break; }

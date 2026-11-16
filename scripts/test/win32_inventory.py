@@ -35,13 +35,18 @@ MAX_FILE = 512 * 1024 ** 2
 FOREIGN_LINK = '<foreign>'
 
 
-def path_class(path):
-    upper = path.upper()
-    if any(upper.startswith(p.upper()) for p in EXCLUDED):
+def path_class(path, layout=None):
+    canonical = native_paths.dos_logical(layout, path) if layout else path
+    spellings = [path]
+    if layout and path[:3].upper() == 'C:\\':
+        spellings = ['C:' + p.replace('/', '\\')
+                     for p in layout.logical_spellings('/' + path[3:].replace('\\', '/'))]
+    uppers = [p.upper() for p in spellings]
+    if any(upper.startswith(p.upper()) for upper in uppers for p in EXCLUDED):
         return 'excluded'
-    if upper.startswith(TEMP):
+    if any(upper.startswith(TEMP) for upper in uppers):
         return 'temp'
-    if upper.startswith('C:\\SYSTEM\\') or upper == 'C:\\SYSTEM':
+    if canonical.upper().startswith('C:\\SYSTEM\\') or canonical.upper() == 'C:\\SYSTEM':
         return 'system'
     return 'ordinary'
 
@@ -54,11 +59,17 @@ def shell_relative(path):
     Match components, not an arbitrary embedded 'Start Menu' directory.
     """
     parts = path.replace('/', '\\').upper().split('\\')
-    if len(parts) < 4 or parts[:2] != ['C:', 'WINDOWS'] or any(p in ('', '.', '..') for p in parts):
+    if len(parts) < 4 or parts[0] != 'C:' or any(p in ('', '.', '..') for p in parts):
         return ()
-    if parts[2] == 'PROFILES':
-        return parts[4:] if len(parts) >= 6 else ()
-    return parts[2:]
+    if parts[1] == 'WINDOWS':
+        if parts[2] == 'PROFILES':
+            return parts[4:] if len(parts) >= 6 else ()
+        return parts[2:]
+    if parts[1:3] == ['CIUKIOS', 'SHARED']:
+        return parts[3:]
+    if parts[1:3] == ['CIUKIOS', 'USERS'] and len(parts) >= 6:
+        return parts[4:]
+    return ()
 
 
 def is_link(path):
@@ -346,10 +357,12 @@ def probe(volume, files, keys, spec):
     layout = native_paths.from_fat(volume, files)
     if spec.get('absent'):
         out['absent'] = []
-        logical = [native_paths.dos_logical(layout, r['path']) for r in _logical_index(layout, files).values()]
+        logical = _logical_index(layout, files)
         for pattern in spec['absent']:
             expression = re.compile(pattern, re.I)
-            hits = sorted(path for path in logical if expression.match(path))
+            hits = sorted(native_paths.dos_logical(layout, r['path']) for r in logical.values()
+                          if any(expression.match('C:' + p.replace('/', '\\')) for p in
+                                 layout.logical_spellings('/' + r['path'][3:].replace('\\', '/'))))
             out['absent'].append({'pattern': pattern, 'count': len(hits), 'present': hits[:PROBE_LIST]})
     if spec.get('registry_absent'):
         out['registry_absent'] = []
@@ -430,7 +443,7 @@ def delta(base, after, probe_spec=None):
         if old and (record['directory'] or (old['size'], old['stamp'], old['first']) == (record['size'], record['stamp'], record['first'])):
             continue
         path = native_paths.dos_logical(after_layout, record['path'])
-        kind = path_class(path)
+        kind = path_class(record['path'], after_layout)
         if kind == 'excluded':
             out['excluded'] += 1
             continue
@@ -456,7 +469,7 @@ def delta(base, after, probe_spec=None):
     for key in sorted(before_files):
         if key not in after_files:
             path = native_paths.dos_logical(before_layout, before_files[key]['path'])
-            kind = path_class(path)
+            kind = path_class(before_files[key]['path'], before_layout)
             if kind == 'excluded':
                 out['excluded'] += 1
                 continue

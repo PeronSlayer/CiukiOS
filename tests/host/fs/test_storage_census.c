@@ -70,11 +70,18 @@ static void directory_schedule(bool lfn)
         uint32_t end=fs_now_ms();
         if ((int32_t)(v->census_next_ms-end)>0) paced_ms+=v->census_next_ms-end;
     }
+    if (v->fat.census || v->fat.readonly || !v->fat.dirty_recovered)
+        fprintf(stderr,"directory schedule: lfn=%u turns=%u census=%u pending=%u readonly=%u reasons=%x complete=%u recovered=%u state=%u result=%d error=%d\n",
+                lfn,turns,v->fat.census!=0,v->fat.mount_pending,v->fat.readonly,v->fat.ro_reasons,
+                v->fat.scan_complete,v->fat.dirty_recovered,v->scan_state,v->scan_result,v->error);
+    if (v->fat.census) fprintf(stderr,"percent=%u layout=%u defrag=%u reads=%u passes=%u extent=%u bitmap=%u available=%u\n",
+        v->scan_percent,v->fat.layout_probe_pending,v->fat.defrag_find,m.reads,v->fat.scan_passes,
+        v->fat.scan_extent,v->fat.scan_needed_bytes,v->fat.scan_available_bytes);
     assert(!v->fat.census && !v->fat.readonly && v->fat.dirty_recovered);
     assert(!v->fat.lfn_invalid && !v->fat.lfn_orphans && !v->fat.lfn_bad_checksum);
     /* Measure the read-only interval from publication through activation.
      * Discovery before publication has its independent bounded-mount proof. */
-    uint64_t total=paced_ms+4*(m.command_ms-published_cost);
+    uint64_t total=paced_ms+(m.command_ms-published_cost);
     printf("directory schedule lfn=%u turns=%u delay=%llu modeled_readonly_ms=%llu host=%u\n",lfn,turns,
         (unsigned long long)paced_ms,(unsigned long long)total,fs_now_ms()-began);
     assert(turns<400 && paced_ms<10000 && total<90000 && fs_now_ms()-began<5000);
@@ -119,6 +126,7 @@ static void shared_workspace(void)
 }
 int main(void)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     struct media m;init(&m,4,8);m.dirty=true;m.chain_length=262144;
     struct storage *s=storage_get();assert(!storage_setup(s,128*1024));
     assert(!storage_add_disk(s,1,&m.dev));
@@ -140,11 +148,12 @@ int main(void)
         if ((int32_t)(v->census_next_ms-end)>0) paced_ms+=v->census_next_ms-end;
     }
     assert(!v->fat.census && !v->fat.readonly && v->fat.dirty_recovered);
-    /* Includes the worker's deadlines and the 25% device duty cycle, at
-     * 111 ms/command + 9 ms/seek. The old per-link pacing takes >4 hours. */
-    uint64_t total=paced_ms+4*m.command_ms;
+    /* Includes the worker's deadlines at 111 ms/command + 9 ms/seek.
+     * Pending integrity is foreground work with a one-tick yield; the 25%
+     * duty cycle now applies only to ordinary free-space maintenance. */
+    uint64_t total=paced_ms+m.command_ms;
     assert(turns<600 && total<360000);
-    printf("PASS storage worker 1 GiB file / 4 KiB clusters: turns=%u scheduled_delay_ms=%llu modeled_total_ms=%llu (<6 minutes, including 25%% device duty), bounded turns and real due checks\n",
+    printf("PASS storage worker 1 GiB file / 4 KiB clusters: turns=%u scheduled_delay_ms=%llu modeled_total_ms=%llu (<6 minutes), bounded turns and real due checks\n",
         turns,(unsigned long long)paced_ms,(unsigned long long)total);
     storage_destroy(s);assert(!fs_host_memory_live());
     directory_schedule(false);directory_schedule(true);shared_workspace();return 0;

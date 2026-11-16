@@ -395,9 +395,72 @@ static void missing_preferences_file(void)
     assert(app.preferences && app.ac_view && du_get(&ui,CP_APPLY)); cp_detach(&app);
     puts("PASS cold Accessibility Wizard entry creates the same staged preference transaction");
 }
+static void settings_broadcast(void)
+{
+    static struct ciuki_settings other;
+    defaults();open_page(CP_MOUSE);
+    cfg_defaults(&other);other.mouse_swap=1;saved_n=cfg_format(&other,saved,sizeof(saved));
+    cp_settings_changed(&app);cp_jobs_poll(&app);
+    assert(app.cfg.mouse_swap && !app.settings_refresh_pending && !writes && du_get(&ui,CP_APPLY)->disabled);
+    emit(DU_EV_CHANGE,1503,0);
+    other.mouse_speed=9;saved_n=cfg_format(&other,saved,sizeof(saved));
+    cp_settings_changed(&app);cp_jobs_poll(&app);
+    assert(!app.cfg.mouse_swap && app.cfg.mouse_speed!=9 && app.settings_refresh_pending);
+    emit(DU_EV_ACTIVATE,CP_APPLY,0);cp_jobs_poll(&app);
+    assert(!app.cfg.mouse_swap && app.cfg.mouse_speed==9 && !app.settings_refresh_pending && writes==1);
+    du_message(&ui,999,"Test","Pending dialog",DU_DLG_ICON_INFO,NULL,0,0,0);
+    other.mouse_swap=1;saved_n=cfg_format(&other,saved,sizeof(saved));
+    cp_settings_changed(&app);cp_jobs_poll(&app);assert(app.settings_refresh_pending && !app.cfg.mouse_swap);
+    du_dialog_close(&ui);cp_jobs_poll(&app);assert(!app.settings_refresh_pending && app.cfg.mouse_swap);
+    cp_detach(&app);
+    defaults();open_page(CP_REGIONAL);emit(DU_EV_SELECT,1800,3);
+    cfg_defaults(&other);reg_defaults(&other.regional,1);saved_n=cfg_format(&other,saved,sizeof(saved));
+    cp_settings_changed(&app);cp_jobs_poll(&app);
+    assert(app.regional_tab==3 && app.regional_edit.italian && !app.settings_refresh_pending && !writes);
+    assert(du_get(&ui,1820+REG_TIME)->kind==DU_COMBO && du_get(&ui,1802)->disabled);
+    cp_detach(&app);
+    defaults();open_page(CP_INTERNET);strcpy(browser_saved.home,"https://example.org/new");
+    cp_settings_changed(&app);cp_jobs_poll(&app);assert(!strcmp(app.internet.home,browser_saved.home) && !app.settings_refresh_pending && !writes);cp_detach(&app);
+    defaults();open_page(CP_NETWORK);cp_jobs_poll(&app);
+    strcpy(network_saved.adapters[0].config.hostname,"changed elsewhere");
+    cp_settings_changed(&app);cp_jobs_poll(&app);assert(!app.settings_refresh_pending);
+    cp_jobs_poll(&app);assert(!strcmp(app.network_edit.hostname,"changed elsewhere"));cp_detach(&app);
+    defaults();open_page(CP_MULTIMEDIA);emit(DU_EV_SELECT,CP_SF_TABS,2);cp_jobs_poll(&app);
+    synth_saved.options.gain=45;cp_settings_changed(&app);cp_jobs_poll(&app);
+    assert(app.sf.options.gain==45 && !app.settings_refresh_pending && du_get(&ui,CP_APPLY)->disabled);cp_detach(&app);
+    puts("PASS settings broadcast: clean sheets refresh, dirty drafts and modal dialogs defer, Apply merges, tabs and clean baseline survive");
+}
+static void choice_lists(void)
+{
+    defaults();open_page(CP_POWER);
+    assert(du_get(&ui,1852)->kind==DU_COMBO && du_get(&ui,1852)->count==PP_BUILTIN);
+    assert(du_get(&ui,1871)->kind==DU_COMBO && du_get(&ui,1871)->count==pp_choice_count);
+    emit(DU_EV_SELECT,1852,PP_ALWAYS_ON);emit(DU_EV_SELECT,1871,4);
+    assert(!writes && app.pw_cfg.active==PP_ALWAYS_ON && app.pw_cfg.schemes[PP_ALWAYS_ON].timer[PP_AC][PP_MONITOR]==300);
+    emit(DU_EV_ACTIVATE,CP_APPLY,0);assert(writes==1);cp_detach(&app);
+    open_page(CP_POWER);assert(app.pw_cfg.active==PP_ALWAYS_ON && du_get(&ui,1871)->value==4);
+    emit(DU_EV_SELECT,1871,0);assert(cp_close(&app));cp_detach(&app);
+    open_page(CP_POWER);assert(du_get(&ui,1871)->value==4);cp_detach(&app);
+    defaults();open_page(CP_REGIONAL);emit(DU_EV_SELECT,1800,1);
+    assert(du_get(&ui,1820+REG_DIGITS)->kind==DU_COMBO && du_get(&ui,1820+REG_GROUPING)->count==10);
+    emit(DU_EV_SELECT,1820+REG_DIGITS,9);emit(DU_EV_SELECT,1820+REG_GROUPING,0);
+    emit(DU_EV_SELECT,1800,3);assert(du_get(&ui,1820+REG_TIME)->kind==DU_COMBO);
+    emit(DU_EV_SELECT,1820+REG_TIME,3);emit(DU_EV_SELECT,1800,4);
+    assert(du_get(&ui,1820+REG_DATE)->kind==DU_COMBO && du_get(&ui,1820+REG_LONG_DATE)->kind==DU_COMBO);
+    emit(DU_EV_SELECT,1820+REG_DATE,4);emit(DU_EV_ACTIVATE,1802,0);assert(writes==1);cp_detach(&app);
+    open_page(CP_REGIONAL);assert(!strcmp(app.regional_edit.value[REG_DIGITS],"9") && !strcmp(app.regional_edit.value[REG_GROUPING],"0") &&
+        !strcmp(app.regional_edit.value[REG_TIME],"HH:mm") && !strcmp(app.regional_edit.value[REG_DATE],"yyyy-MM-dd"));cp_detach(&app);
+    static struct ciuki_settings custom;defaults();cfg_defaults(&custom);
+    strcpy(custom.regional.value[REG_TIME],"HH:mm 'hours'");saved_n=cfg_format(&custom,saved,sizeof(saved));
+    open_page(CP_REGIONAL);emit(DU_EV_SELECT,1800,3);
+    struct du_widget *time=du_get(&ui,1820+REG_TIME);assert(time->value==(int)time->count-1 && strstr(time->items[time->value].text[0],"hours"));
+    emit(DU_EV_SELECT,1820+REG_TIME,3);emit(DU_EV_SELECT,1820+REG_TIME,(int)time->count-1);
+    assert(!strcmp(app.regional_edit.value[REG_TIME],"HH:mm 'hours'"));cp_detach(&app);
+    puts("PASS Power/Regional lists: choices stage, Apply/reopen persists, Cancel discards, examples map to private pictures");
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
-    ordinary_pages(); failure_and_async(); concurrent_merge(); sound_and_power(); existing_sheets(); network_and_multimedia(); audio_acknowledgements(); taskbar_clear_completion(); missing_preferences_file();
+    choice_lists(); settings_broadcast(); ordinary_pages(); failure_and_async(); concurrent_merge(); sound_and_power(); existing_sheets(); network_and_multimedia(); audio_acknowledgements(); taskbar_clear_completion(); missing_preferences_file();
     puts("PASS fx-cpfunc preferences"); return 0;
 }

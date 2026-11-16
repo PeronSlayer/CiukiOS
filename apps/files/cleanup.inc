@@ -27,7 +27,7 @@ static int clean_cancelled(struct fm_cleanup *p)
 static int clean_safe(const struct fm_cleanup *p, const struct fm_meta *m)
 {
     return m->dev == p->dev && (m->type == FM_DIR || m->type == FM_FILE) &&
-           !(m->attributes & (1u | 4u)) && (m->mode & 0200u);
+           !(m->attributes & (1u | 4u | FM_ATTR_VIEW)) && (m->mode & 0200u);
 }
 static int clean_anchor_safe(const struct fm_cleanup *p, const struct fm_meta *m)
 { return m->dev == p->dev && m->type == FM_DIR && !(m->attributes & 1u) && (m->mode & 0200u); }
@@ -61,7 +61,7 @@ static int clean_walk_dir(struct fm_cleanup *, unsigned, unsigned, int);
 static int clean_emit(const char *name, const struct fm_meta *listed, void *ctx)
 {
     struct clean_walk *w = ctx; struct fm_cleanup *p = w->p;
-    (void)listed;
+    if (listed->attributes & FM_ATTR_VIEW) return 0;
     if (clean_cancelled(p)) return -ECANCELED;
     if (!strcmp(name, ".") || !strcmp(name, "..")) return 0;
     if (!*name || strchr(name, '/') || strchr(name, '\\')) return -EINVAL;

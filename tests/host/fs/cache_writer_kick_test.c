@@ -58,8 +58,12 @@ int main(void)
     CHECK((uint32_t)cache.writeback_visits-visits>=total);
     CHECK(cache.writer_kicks-kicks2<=1);
     CHECK(wakes(&cache)-wake2<=1);
+    CHECK(cache_writer_wait_ms(&cache,now_ms,250)==250);
     state->barrier_active=false;
-    /* 4. Ordinary write-back still completes and empties the cache. */
+    /* The real barrier owner drains the finite batch before releasing it. */
+    CHECK(!cache_barrier(&cache,&dev) && !cache.dirty_bytes);
+    /* 4. Newly dirtied work still schedules and empties the cache. */
+    memset(bytes,0x51,sizeof(bytes)); CHECK(!cache_write(&cache,&dev,50000,bytes));
     for (unsigned pass=0;pass<64 && cache.dirty_bytes;pass++) { now_ms+=1000; (void)cache_writeback_tick(&cache,now_ms); }
     CHECK(!cache.dirty_bytes && writes);
     cache_destroy(&cache);

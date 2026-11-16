@@ -31,7 +31,7 @@ static void regional_page(void)
     regional_select(1800,1);
     { struct du_widget *neg=du_get(&u,1820+REG_NEGATIVE); assert(neg && neg->kind==DU_COMBO && neg->count==5); }
     regional_select(1820+REG_NEGATIVE,3); assert(!strcmp(a.regional_edit.value[REG_NEGATIVE],"3") && saves==before);
-    regional_select(1800,1); du_set_text(du_get(&u,1820+REG_DIGITS),"3");
+    regional_select(1800,1); regional_select(1820+REG_DIGITS,3);
     du_set_text(du_get(&u,1820+REG_DECIMAL),".");
     at_click_widget(&u,1802); assert(saves==before && strstr(du_get(&u,3)->text,"must differ"));
     du_set_text(du_get(&u,1820+REG_DECIMAL),",");
@@ -43,13 +43,14 @@ static void regional_page(void)
     assert(settings.regional.italian && !strcmp(settings.regional.value[REG_DIGITS],"3") && !strcmp(settings.regional.value[REG_MEASURE],"1") && !strcmp(settings.regional.value[REG_NEGATIVE],"3"));
     assert(settings.mouse_swap==1 && settings.pointer_scheme==2 && settings.repeat_delay==3);
     assert(!strcmp(settings.regional.value[REG_THOUSAND]," ") && settings.mouse_speed==9 && strstr(settings.extra,"future_key=kept"));
-    regional_select(1800,4); du_set_text(du_get(&u,1820+REG_DATE),"yyyy-MM-dd");
-    regional_select(1800,3); du_set_text(du_get(&u,1820+REG_TIME),"HH.mm.ss");
+    regional_select(1800,4); regional_select(1820+REG_DATE,4);
+    regional_select(1800,3); regional_select(1820+REG_TIME,4);
     at_click_widget(&u,1804); assert(a.quit && saves==before+1); cp_detach(&a);
     attach(CP_REGIONAL); assert(!strcmp(a.regional_edit.value[REG_DATE],"dd/MM/yyyy"));
-    regional_select(1800,4); du_set_text(du_get(&u,1820+REG_DATE),"yyyy-%x");
-    before=saves; at_click_widget(&u,1803); assert(saves==before && !a.quit);
-    du_set_text(du_get(&u,1820+REG_DATE),"yyyy-MM-dd"); save_error=1;
+    regional_select(1800,4); before=saves;
+    assert(du_get(&u,1820+REG_DATE)->kind==DU_COMBO);
+    regional_select(1820+REG_DATE,-1); assert(saves==before && !a.quit);
+    regional_select(1820+REG_DATE,4); save_error=1;
     at_click_widget(&u,1803); assert(!a.quit && !a.regional_saving && saves==before);
     save_error=0; a.host.save_async=1; at_click_widget(&u,1803);
     assert(a.regional_saving && !a.quit && a.regional_accept);

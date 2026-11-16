@@ -3,6 +3,7 @@
 #define INSTALLER_HOST_H
 #include <w32/shell.h>
 extern char host_root[1024];
+extern BOOL host_administrator;
 extern unsigned host_cancel,host_full,host_refusals,host_spawned,host_closed;
 void host_init(const char *);
 void host_finish(void);

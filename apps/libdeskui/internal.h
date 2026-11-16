@@ -2,6 +2,8 @@
  * Private libdeskui interfaces shared by the widget modules. */
 #ifndef CIUKI_DESKUI_INTERNAL_H
 #define CIUKI_DESKUI_INTERNAL_H
+/* Call after du_clipboard_get: transport failure must not replace selection. */
+int du_clipboard_paste_ready(void);
 #include "deskui.h"
 int du_file_menu_command(struct du_ui *, int command, int owner);
 void du_control_help(struct du_widget *);

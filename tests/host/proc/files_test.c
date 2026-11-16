@@ -381,7 +381,7 @@ static void test_namespace(void)
         CHECK(n==(int)sizeof(struct ciuki_dirent) && entry.d_reclen==(int)sizeof(struct ciuki_dirent) && entry.d_off==(int64_t)++cookie);
         CHECK(entry.d_namlen==strlen(entry.d_name));
         for (unsigned i=entry.d_namlen;i<sizeof(entry.d_name);i++) CHECK(!entry.d_name[i]);
-        CHECK(!entry.reserved[0] && !entry.reserved[1]);
+        CHECK(!entry.d_flags && !entry.reserved[0]);
         CHECK(!!(entry.d_attributes&CIUKI_ATTR_DIRECTORY)==(entry.d_type==DT_DIR)); /* G6 */
         if (!strcmp(entry.d_name,"dev")) { CHECK(!dev); dev=true; }
         if (!strcmp(entry.d_name,"mnt")) { CHECK(!mnt); mnt=true; }
