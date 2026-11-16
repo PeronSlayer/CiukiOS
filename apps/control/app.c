@@ -34,8 +34,8 @@ enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
 enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
 enum { C_REGISTERED=6290 };   /* fx-bc-ux1: three labels */
 enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR, C_KEY_HARDWARE };
-static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications", "themes", "effects", "desktop-web", "printers"};
-static const char *const page_labels[CP_PAGES] = {N_("Display Properties"), N_("Mouse"), N_("Keyboard"), N_("System Sounds"), N_("Date and Time"), N_("System"), N_("System"), N_("System"), N_("Network"), N_("Power Management"), N_("Display Properties"), N_("Fonts"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Sounds and Audio Devices"), N_("User Accounts"), N_("User Accounts"), N_("Regional Settings"), N_("Internet Options"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications"), N_("Desktop Themes"), N_("Visual Effects"), N_("Desktop Web"), N_("Printers")};
+static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications", "themes", "effects", "desktop-web", "printers", "performance", "default-programs", "accwiz"};
+static const char *const page_labels[CP_PAGES] = {N_("Display"), N_("Mouse"), N_("Keyboard"), N_("System Sounds"), N_("Date and Time"), N_("System"), N_("Device Manager"), N_("Drivers"), N_("Network"), N_("Power Management"), N_("Display"), N_("Fonts"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Sounds and Audio Devices"), N_("User Accounts"), N_("User Accounts"), N_("Regional Settings"), N_("Internet Options"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications"), N_("Desktop Themes"), N_("Visual Effects"), N_("Desktop Web"), N_("Printers"), N_("Performance"), N_("Default Programs"), N_("Accessibility Wizard")};
 static int wallpaper_path(const char *path)
 {
     if (!path || path[0]!='/' || strstr(path,"/../") || strstr(path,"/./")) return 0;
@@ -56,6 +56,16 @@ static int wallpaper_remember(struct cp_app *a)
     return 1;
 }
 static const char *wall_label(struct cp_app *,unsigned);
+static unsigned wallpaper_count(const struct cp_app *a)
+{ return 2+DESK_BUILTIN_WALLPAPERS+a->wall_count; }
+static int wallpaper_spec(const struct cp_app *a,unsigned k,char *out,size_t size)
+{
+    if(k>=wallpaper_count(a)) return 0;
+    if(k<2) snprintf(out,size,"%s",k ? "ciuki" : "none");
+    else if(k<2+DESK_BUILTIN_WALLPAPERS) snprintf(out,size,"builtin:%s",desk_builtin_wallpapers[k-2].id);
+    else snprintf(out,size,"%s",a->wall_names[k-2-DESK_BUILTIN_WALLPAPERS]);
+    return 1;
+}
 static void items(struct du_item *,char labels[][48],unsigned,const char *(*)(struct cp_app *,unsigned),struct cp_app *);
 static void build(struct cp_app *a);
 static void sync(struct cp_app *a);
@@ -794,19 +804,14 @@ static void sync(struct cp_app *a)
     for (int k = 0; k < CFG_THEMES; k++) a->theme_items[k].selected = k == t;
     if ((w = du_get(u, C_THEME))) w->active = t < 0 ? 0 : (unsigned)t;
     if (wallpaper_remember(a) && (w=du_get(u,C_WALL))) {
-        unsigned count=2+DESK_BUILTIN_WALLPAPERS+a->wall_count+8;
+        unsigned count=wallpaper_count(a);
         items(a->wall_items,a->wall_labels,count,wall_label,a);
         w->count=count; u->dirty=1;
     }
     unsigned wall = 0;
-    for (unsigned k = 0; k < 2 + DESK_BUILTIN_WALLPAPERS + a->wall_count + 8; k++) {
-        const char *spec = k == 0 ? "none" : k == 1 ? "ciuki" : NULL;
-        char built[48];
-        if (!spec && k < 2 + DESK_BUILTIN_WALLPAPERS) { snprintf(built, sizeof(built), "builtin:%s", desk_builtin_wallpapers[k - 2].id); spec = built; }
-        unsigned file_end = 2 + DESK_BUILTIN_WALLPAPERS + a->wall_count;
-        if (!spec && k < file_end) spec = a->wall_names[k - 2 - DESK_BUILTIN_WALLPAPERS];
-        char pattern[16];
-        if (!spec) { snprintf(pattern, sizeof(pattern), "pattern:%u", k - file_end); spec = pattern; }
+    for (unsigned k = 0; k < wallpaper_count(a); k++) {
+        char spec[CFG_PATH_MAX];
+        (void)wallpaper_spec(a,k,spec,sizeof(spec));
         a->wall_items[k].selected = !strcmp(spec, a->cfg.wallpaper);
         if (a->wall_items[k].selected) wall = k;
     }
@@ -815,7 +820,10 @@ static void sync(struct cp_app *a)
     static const int rgb_ids[3]={C_RGB_R,C_RGB_G,C_RGB_B};
     for (unsigned k=0;k<3;k++) if ((w=du_get(u,rgb_ids[k]))) w->value=(int)((a->cfg.desktop_color>>(16-k*8))&255u);
     check_value(a, C_ICONS, a->cfg.desktop_icons);
-    if ((w=du_get(u,CP_WALL_PATTERN))) du_combo_set(w,a->pattern_items,DESK_WALL_PATTERNS,a->cfg.wallpaper_pattern);
+    if ((w=du_get(u,CP_WALL_PATTERN))) {
+        du_combo_set(w,a->pattern_items,DESK_WALL_PATTERNS,a->cfg.wallpaper_pattern);
+        w->disabled=strcmp(a->cfg.wallpaper,"none") && a->cfg.wallpaper_mode!=CFG_WALL_CENTER;
+    }
     char s[64];
     if ((w = du_get(u, C_SPEED))) w->value = a->cfg.mouse_speed - CFG_MOUSE_MIN;
     snprintf(s, sizeof(s), _("%d of %d%s"), a->cfg.mouse_speed, CFG_MOUSE_MAX, a->cfg.mouse_speed == CFG_MOUSE_NORMAL ? _(" (normal)") : ""); text(a, C_SPEED_V, s);
@@ -1894,7 +1902,7 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         break;
     case C_DETAILS: if (e->type == DU_EV_ACTIVATE) details(a); break;
     case C_SYSTEM_TABS:
-        if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < 6) {
+        if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < 7) {
             a->system_tab = e->index;
             cp_open(a,e->index==1 ? CP_DEVICES : e->index==3 ? CP_DRIVERS : CP_SYSTEM);
         }
@@ -1998,20 +2006,13 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         break;
     case C_WALL:
         if (e->type == DU_EV_SELECT && e->index >= 0) {
-            unsigned k = (unsigned)e->index;
-            if (k == 0) strcpy(a->cfg.wallpaper, "none");
-            else if (k == 1) strcpy(a->cfg.wallpaper, "ciuki");
-            else if (k < 2 + DESK_BUILTIN_WALLPAPERS) snprintf(a->cfg.wallpaper, sizeof(a->cfg.wallpaper), "builtin:%s", desk_builtin_wallpapers[k - 2].id);
-            else if (k < 2 + DESK_BUILTIN_WALLPAPERS + a->wall_count) {
-                snprintf(a->cfg.wallpaper, sizeof(a->cfg.wallpaper), "%s", a->wall_names[k - 2 - DESK_BUILTIN_WALLPAPERS]);
-            } else if (k < 2 + DESK_BUILTIN_WALLPAPERS + a->wall_count + 8) {
-                snprintf(a->cfg.wallpaper,sizeof(a->cfg.wallpaper),"pattern:%u",k-2-DESK_BUILTIN_WALLPAPERS-a->wall_count);
-            } else break;
+            if(!wallpaper_spec(a,(unsigned)e->index,a->cfg.wallpaper,sizeof(a->cfg.wallpaper))) break;
             save = 1; a->preview_valid = 0;
         }
         break;
     case CP_WALL_PATTERN:
-        if (e->type==DU_EV_SELECT && e->index>=0 && e->index<DESK_WALL_PATTERNS) {
+        if (e->type==DU_EV_SELECT && e->index>=0 && e->index<DESK_WALL_PATTERNS &&
+            du_get(u,CP_WALL_PATTERN) && !du_get(u,CP_WALL_PATTERN)->disabled) {
             a->cfg.wallpaper_pattern=e->index; save=1; a->preview_valid=0;
         }
         break;
@@ -2259,15 +2260,11 @@ static void list_style(struct du_widget *w, const char *title)
 }
 static const char *wall_label(struct cp_app *a, unsigned k)
 {
+    if(k>=wallpaper_count(a)) return "";
     if (k == 0) return _("(None)");
     if (k == 1) return _("Ciuki portrait");
     if (k < 2 + DESK_BUILTIN_WALLPAPERS) return D_("desktop", desk_builtin_wallpapers[k - 2].label);
     unsigned file_start = 2 + DESK_BUILTIN_WALLPAPERS;
-    if (k >= file_start + a->wall_count) {
-        const char *const names[] = {_("Pattern: dots"), _("Pattern: sparse"), _("Pattern: checker"),
-            _("Pattern: diagonal /"), _("Pattern: diagonal \\"), _("Pattern: horizontal"), _("Pattern: vertical"), _("Pattern: lattice")};
-        return names[k - file_start - a->wall_count];
-    }
     const char *path = a->wall_names[k - file_start], *base = strrchr(path, '/');
     return base ? base + 1 : path;
 }
@@ -2892,7 +2889,7 @@ static void build(struct cp_app *a)
         if (a->display_tab==CP_BACKGROUND) {
             add(a,DU_LABEL,C_WALL_L,248,44,240,16,_("&Picture:"));
             wallpaper_remember(a);
-            unsigned walls=2+DESK_BUILTIN_WALLPAPERS+a->wall_count+8;
+            unsigned walls=wallpaper_count(a);
             items(a->wall_items,a->wall_labels,walls,wall_label,a);
             for (unsigned k=0;k<walls;k++) a->wall_items[k].icon16=NULL;
             w=add(a,DU_LISTVIEW,C_WALL,248,64,CP_WIDTH-272,138,"");
@@ -3334,6 +3331,10 @@ static void build(struct cp_app *a)
 }
 void cp_open(struct cp_app *a, int page)
 {
+    int entry=page;
+    if(page==CP_PERFORMANCE) page=CP_SYSTEM;
+    if(page==CP_DEFAULT_PROGRAMS) page=CP_INTERNET;
+    if(page==CP_ACCESS_WIZARD) page=CP_ACCESS;
     if(a->menu_busy && a->menu_edit.operation==SH_EDIT_CLEAR) { text(a,C_STATUS,_("Updating Start menu...")); return; }
     if(a->network_saving) { text(a,C_STATUS,_("Waiting for network settings to finish saving...")); return; }
     if(a->dt_saving) { text(a,C_STATUS,_("Waiting for settings to finish saving...")); return; }
@@ -3370,7 +3371,7 @@ void cp_open(struct cp_app *a, int page)
     if (a->game_save) { game_note(a,_("Waiting for game properties to finish saving..."));return; }
     if (a->mode_state==CP_MODE_SAVE) { text(a,C_STATUS,_("Waiting for display settings to finish saving...")); return; }
     if (a->display_session && page != a->page && page != CP_ADAPTER && page != CP_FONTS && !cp_display_leave(a)) {
-        a->next_page=page; a->navigation_pending=1; return;
+        a->next_page=entry; a->navigation_pending=1; return;
     }
     if (page == CP_ADAPTER) { page=CP_DISPLAY; a->display_tab=CP_SCREEN_SETTINGS; }
     else if(page==CP_DESKTOP_THEMES) a->display_tab=CP_THEMES;
@@ -3382,6 +3383,8 @@ void cp_open(struct cp_app *a, int page)
     if (cp_display_page(a->page) && page != CP_DISPLAY) cp_preview_cancel(a);
     if (page==CP_DEVICES) a->system_tab=1;
     if (page==CP_DRIVERS) a->system_tab=3;
+    if (entry==CP_SYSTEM && a->page==CP_HOME) a->system_tab=0;
+    if (entry==CP_PERFORMANCE) a->system_tab=4;
     if (page==CP_SYSTEM && a->system_tab!=2 && a->system_tab!=4 && a->system_tab!=5 && a->system_tab!=6) a->system_tab=0;
     aw_stop(a);
     if (cp_display_page(page) && !a->display_session) {
@@ -3391,7 +3394,7 @@ void cp_open(struct cp_app *a, int page)
         a->display_original_refresh=a->host.active_refresh_request;
         for (unsigned i=0;i<a->display.mode_count;i++) if (a->display.modes[i].current) a->display_original_mode=a->display.modes[i].id;
     }
-    if(page==CP_INTERNET) { a->internet_loaded=0;a->internet_tab=0; }
+    if(page==CP_INTERNET) { a->internet_loaded=0;a->internet_tab=entry==CP_DEFAULT_PROGRAMS ? 4 : 0; }
     if(page==CP_NETWORK && a->page!=CP_NETWORK) { a->network_loaded=0; a->network_tab=0; a->network_message[0]=0; }
     if(page==CP_MOUSE && a->page!=CP_MOUSE) { a->mouse_tab=0; a->pointer_role=0; }
     a->pointer_generation++;
@@ -3411,7 +3414,7 @@ void cp_open(struct cp_app *a, int page)
         snprintf(a->status,sizeof(a->status),_("Not enough memory to open settings. Close another program and try again."));
         build(a); return;
     }
-    if (a->page == CP_ACCESS && accwiz_requested) { accwiz_requested=0; ac_wiz_open(a); return; }
+    if (a->page == CP_ACCESS && (accwiz_requested || entry==CP_ACCESS_WIZARD)) { accwiz_requested=0; ac_wiz_open(a); return; }
     if (a->page == CP_ACCESS && acw_requested[0]) { char path[CFG_PATH_MAX]; memcpy(path,acw_requested,sizeof(path)); acw_requested[0]=0; ac_acw_open(a,path); return; }
     if (a->page == CP_DRIVERS) { a->detail_list = C_DRIVERS; a->detail_index = 0; }
     if (a->page == CP_DEVICES || a->page == CP_DRIVERS || a->page == CP_SYSTEM || a->page == CP_AUTOPLAY) refresh(a);

@@ -53,7 +53,7 @@ msgstr "Tastiera"
 msgid "Sound"
 msgstr "Suono"
 
-#: apps/control/access.inc
+#: apps/control/access.inc apps/control/app.c
 msgid "Display"
 msgstr "Schermo"
 
@@ -101,7 +101,7 @@ msgstr "Impostazioni di Lente di ingrandimento"
 msgid "Settings for SerialKeys"
 msgstr "Impostazioni di SerialKey"
 
-#: apps/control/access.inc
+#: apps/control/access.inc apps/control/app.c
 msgid "Accessibility Wizard"
 msgstr "Accesso facilitato guidato"
 
@@ -1051,10 +1051,6 @@ msgstr "&Elimina l'account"
 msgid "The account service is not available (%d). Try again later."
 msgstr "Il servizio account non è disponibile (%d). Riprovare più tardi."
 
-#: apps/control/app.c apps/control/main.c
-msgid "Display Properties"
-msgstr "Proprietà - Schermo"
-
 #: apps/control/app.c
 msgid "System Sounds"
 msgstr "Suoni di sistema"
@@ -1063,9 +1059,17 @@ msgstr "Suoni di sistema"
 msgid "Date and Time"
 msgstr "Data/ora"
 
-#: apps/control/app.c apps/control/codecs_ui.inc apps/control/main.c
+#: apps/control/app.c apps/control/codecs_ui.inc
 msgid "System"
 msgstr "Sistema"
+
+#: apps/control/app.c apps/control/hardware.inc
+msgid "Device Manager"
+msgstr "Gestione periferiche"
+
+#: apps/control/app.c
+msgid "Drivers"
+msgstr "Driver"
 
 #: apps/control/app.c
 msgid "Network"
@@ -1095,7 +1099,7 @@ msgstr "Periferiche di gioco"
 msgid "Sounds and Audio Devices"
 msgstr "Suoni e periferiche audio"
 
-#: apps/control/app.c apps/control/main.c
+#: apps/control/app.c
 msgid "User Accounts"
 msgstr "Account utente"
 
@@ -1142,6 +1146,14 @@ msgstr "Web sul desktop"
 #: apps/control/app.c
 msgid "Printers"
 msgstr "Stampanti"
+
+#: apps/control/app.c
+msgid "Performance"
+msgstr "Prestazioni"
+
+#: apps/control/app.c
+msgid "Default Programs"
+msgstr "Programmi predefiniti"
 
 #: apps/control/app.c apps/control/game_properties.inc apps/control/hardware.inc apps/control/network_admin.inc apps/control/provider.inc apps/control/regional.inc apps/control/setup_ui.inc
 msgid "Apply"
@@ -1743,10 +1755,6 @@ msgid "Monitor"
 msgstr "Schermo"
 
 #: apps/control/app.c
-msgid "Performance"
-msgstr "Prestazioni"
-
-#: apps/control/app.c
 msgid "Advanced Display Properties"
 msgstr "Proprietà avanzate dello schermo"
 
@@ -2155,10 +2163,6 @@ msgstr " (preferita)"
 msgid "No multimedia devices are available.\n"
 msgstr "Nessuna periferica multimediale disponibile.\n"
 
-#: apps/control/app.c apps/control/hardware.inc
-msgid "Device Manager"
-msgstr "Gestione periferiche"
-
 #: apps/control/app.c
 msgid "Codecs"
 msgstr "Codec"
@@ -2218,38 +2222,6 @@ msgstr "Impossibile caricare la combinazione."
 #: apps/control/app.c
 msgid "Ciuki portrait"
 msgstr "Ritratto di Ciuki"
-
-#: apps/control/app.c
-msgid "Pattern: dots"
-msgstr "Motivo: punti"
-
-#: apps/control/app.c
-msgid "Pattern: sparse"
-msgstr "Motivo: rado"
-
-#: apps/control/app.c
-msgid "Pattern: checker"
-msgstr "Motivo: scacchiera"
-
-#: apps/control/app.c
-msgid "Pattern: diagonal /"
-msgstr "Motivo: diagonale /"
-
-#: apps/control/app.c
-msgid "Pattern: diagonal \\"
-msgstr "Motivo: diagonale \\"
-
-#: apps/control/app.c
-msgid "Pattern: horizontal"
-msgstr "Motivo: orizzontale"
-
-#: apps/control/app.c
-msgid "Pattern: vertical"
-msgstr "Motivo: verticale"
-
-#: apps/control/app.c
-msgid "Pattern: lattice"
-msgstr "Motivo: graticcio"
 
 #: apps/control/app.c
 msgid "System devices"
@@ -2562,10 +2534,6 @@ msgstr "Verifica hardware"
 msgid "Logs"
 msgstr "Registri"
 
-#: apps/control/app.c
-msgid "Drivers"
-msgstr "Driver"
-
 #: apps/control/app.c apps/control/hardware.inc
 msgid "Hardware Profiles"
 msgstr "Profili hardware"
@@ -2877,7 +2845,7 @@ msgstr "Audio"
 msgid "SoundFonts"
 msgstr "SoundFont"
 
-#: apps/control/app.c apps/control/main.c
+#: apps/control/app.c apps/control/main.c apps/control/taxonomy.inc
 msgid "Control Panel"
 msgstr "Pannello di controllo"
 
@@ -8425,6 +8393,22 @@ msgid " (partial)"
 msgstr " (parziale)"
 
 #: apps/control/taxonomy.inc
+msgid "Display Properties"
+msgstr "Proprietà - Schermo"
+
+#: apps/control/taxonomy.inc
+msgid "Mouse Properties"
+msgstr "Proprietà - Mouse"
+
+#: apps/control/taxonomy.inc
+msgid "Keyboard Properties"
+msgstr "Proprietà - Tastiera"
+
+#: apps/control/taxonomy.inc
+msgid "System Properties"
+msgstr "Proprietà - Sistema"
+
+#: apps/control/taxonomy.inc
 msgid "Background, colors and screen setup."
 msgstr "Sfondo, colori e schermo."
 
@@ -8527,6 +8511,26 @@ msgstr "Avvisi, suoni e non disturbare."
 #: apps/control/taxonomy.inc
 msgid "System information and maintenance."
 msgstr "Informazioni e manutenzione."
+
+#: apps/control/taxonomy.inc
+msgid "Device status, resources and drivers."
+msgstr "Stato, risorse e driver dei dispositivi."
+
+#: apps/control/taxonomy.inc
+msgid "Installed drivers and resource use."
+msgstr "Driver installati e uso delle risorse."
+
+#: apps/control/taxonomy.inc
+msgid "Memory, file system and graphics."
+msgstr "Memoria, file system e grafica."
+
+#: apps/control/taxonomy.inc
+msgid "Default browser and file types."
+msgstr "Browser predefinito e tipi di file."
+
+#: apps/control/taxonomy.inc
+msgid "Guided accessibility setup."
+msgstr "Configurazione guidata di accessibilità."
 
 #: apps/control/taxonomy.inc
 msgid "Change the theme"

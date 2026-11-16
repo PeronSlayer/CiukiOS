@@ -5,6 +5,26 @@
 #include "../desktop/utf8_match.h"
 #include "setting_search.h"
 struct cp_topic { int page; const char *description; };
+/* Navigation aliases reuse their owner's transaction, handlers and tabs. */
+static int taxonomy_page(const struct cp_app *a)
+{
+    if(a->page==CP_SYSTEM && a->system_tab==4) return CP_PERFORMANCE;
+    if(a->page==CP_INTERNET && a->internet_tab==4) return CP_DEFAULT_PROGRAMS;
+    if(a->page==CP_ACCESS && a->ac_view==AC_V_WIZARD) return CP_ACCESS_WIZARD;
+    return a->page;
+}
+const char *cp_window_title(const struct cp_app *a)
+{
+    int page=taxonomy_page(a);
+    switch(page) {
+    case CP_DISPLAY: case CP_ADAPTER: return _("Display Properties");
+    case CP_MOUSE: return _("Mouse Properties");
+    case CP_KEYBOARD: return _("Keyboard Properties");
+    case CP_SYSTEM: return _("System Properties");
+    case CP_DATETIME: return D_("desktop","Date and Time"); /* l10n-ignore: shared desktop catalog, marked in l10n_shared.inc */
+    default: return page>=0 && page<CP_PAGES ? _(page_labels[page]) : _("Control Panel");
+    }
+}
 static const struct cp_topic cp_topics[] = {
     {CP_DISPLAY,N_("Background, colors and screen setup.")},
     {CP_TASKBAR,N_("Taskbar and Start menu choices.")},
@@ -31,7 +51,12 @@ static const struct cp_topic cp_topics[] = {
     {CP_UNINSTALL,N_("Programs and system components.")},
     {CP_USERS,N_("Accounts, passwords and permissions.")},
     {CP_NOTIFICATIONS,N_("Alerts, sounds and quiet time.")},
-    {CP_SYSTEM,N_("System information and maintenance.")}
+    {CP_SYSTEM,N_("System information and maintenance.")},
+    {CP_DEVICES,N_("Device status, resources and drivers.")},
+    {CP_DRIVERS,N_("Installed drivers and resource use.")},
+    {CP_PERFORMANCE,N_("Memory, file system and graphics.")},
+    {CP_DEFAULT_PROGRAMS,N_("Default browser and file types.")},
+    {CP_ACCESS_WIZARD,N_("Guided accessibility setup.")}
 };
 struct cp_task { int page, tab; const char *label; };
 static const struct cp_task cp_tasks[CP_CATEGORIES][2] = {
@@ -129,6 +154,13 @@ static void taxonomy_paint(struct cp_app *a)
 }
 static void taxonomy_filter(struct cp_app *a)
 {
+    struct du_widget *tree=du_get(a->ui,CP_CATEGORY);
+    if(tree) {
+        tree->selection_external=1;
+        tree->active=a->search[0] ? tree->count : (unsigned)a->category;
+        for(unsigned k=0;k<tree->count;k++)
+            a->category_items[k].selected=!a->search[0] && (int)k==a->category;
+    }
     unsigned count=0;
     for(unsigned k=0;k<CP_APPLETS;k++) {
         const struct cp_applet *topic=&cp_applets[k];
@@ -182,13 +214,15 @@ static void taxonomy_home(struct cp_app *a)
 }
 static void taxonomy_breadcrumb(struct cp_app *a)
 {
-    int page=a->page,category=a->category;
+    int page=taxonomy_page(a),category=a->category;
     if(page==CP_DESKTOP_WEB) category=CP_CAT_CONNECTIONS;
     else for(unsigned k=0;k<CP_APPLETS;k++) if(cp_applets[k].page==page) { category=cp_applets[k].category;break; }
     if(page==CP_DEVICES || page==CP_DRIVERS) category=CP_CAT_SYSTEM;
     if(page==CP_PASSWORDS) category=CP_CAT_ACCOUNTS;
-    a->category=category;
-    snprintf(a->breadcrumb,sizeof(a->breadcrumb),"%s > %s",D_("desktop",cp_categories[category].label),_(page_labels[page]));
+    if(!a->search[0]) a->category=category;
+    const char *label=_(page_labels[page]);
+    for(unsigned k=0;k<CP_APPLETS;k++) if(cp_applets[k].page==page) { label=D_("desktop",cp_applets[k].label);break; }
+    snprintf(a->breadcrumb,sizeof(a->breadcrumb),"%s > %s",D_("desktop",cp_categories[category].label),label);
     if(page==CP_DESKTOP_WEB) snprintf(a->breadcrumb,sizeof(a->breadcrumb),"%s > %s",_("Internet Options"),_("Desktop Web"));
     /* A completion adopted by cp_tick can rebuild the page before this footer. */
     struct du_widget *crumb=du_get(a->ui,CP_BREADCRUMB);

@@ -95,7 +95,13 @@ static void settings(void)
     for (unsigned k=0;k<8;k++) {
         char pattern[24]; snprintf(pattern,sizeof(pattern),"wallpaper=pattern:%u\n",k);
         cfg_defaults(&s); assert(cfg_parse(&s,pattern,strlen(pattern))==0);
-        char value[16]; snprintf(value,sizeof(value),"pattern:%u",k); assert(!strcmp(s.wallpaper,value));
+        assert(!strcmp(s.wallpaper,"none") && s.wallpaper_pattern==DESK_WALL_LEGACY_FIRST+(int)k);
+        char legacy[160];snprintf(legacy,sizeof(legacy),"wallpaper=pattern:%u\nwallpaper_pattern=none\ndesktop_theme0.wallpaper=pattern:%u\ndesktop_theme0.pattern=0\n",k,k);
+        cfg_defaults(&s);assert(!cfg_parse(&s,legacy,strlen(legacy)));
+        assert(!strcmp(s.wallpaper,"none") && s.wallpaper_pattern==DESK_WALL_LEGACY_FIRST+(int)k);
+        assert(!strcmp(s.desktop_themes[0].wallpaper,"none") && s.desktop_themes[0].wallpaper_pattern==s.wallpaper_pattern);
+        n=cfg_format(&s,text,sizeof(text));cfg_defaults(&t);assert(n && !cfg_parse(&t,text,n));
+        assert(!strcmp(t.wallpaper,"none") && t.wallpaper_pattern==s.wallpaper_pattern);
     }
     cfg_defaults(&s);
     static const char bad_pattern[]="wallpaper=pattern:8\nwallpaper=pattern:x\n";
@@ -167,7 +173,7 @@ static void check_mask_patterns(void)
         for (unsigned y=0;y<24;y++) for (unsigned x=0;x<32;x++) {
             uint32_t expected=desk_wallpaper_pattern_pixel(pattern,x,y,COLOUR);
             assert(out[y*32+x]==expected && expected==desk_wallpaper_pattern_pixel(pattern,x+8,y+8,COLOUR));
-            dark+=expected==0; light+=expected==COLOUR;
+            dark+=expected!=COLOUR; light+=expected==COLOUR;
         }
         assert(light && (!pattern || dark));
         assert(!desk_wallpaper_render_pattern(out,32,24,4,4,"/image.bmp",CFG_WALL_CENTER,COLOUR,&image,NULL,pattern));
@@ -197,6 +203,8 @@ static void check_patterns(void)
         uint32_t copy[16*16];
         assert(!desk_wallpaper_render(copy,16,16,2,2,spec,CFG_WALL_FILL,COLOUR,NULL,NULL));
         assert(!memcmp(out,copy,sizeof(out)));
+        assert(!desk_wallpaper_render_pattern(copy,16,16,2,2,"none",CFG_WALL_FILL,COLOUR,NULL,NULL,DESK_WALL_LEGACY_FIRST+(int)k));
+        assert(!memcmp(out+2*16,copy+2*16,12*16*sizeof(*out))); /* exact visible work area, including shaded colours */
     }
 }
 

@@ -499,6 +499,9 @@ static const char *client_icon(const struct desktop *d, int i)
         !desk_application_find(c->application) && !desk_catalog_find(c->application)) return c->application_path;
     if (c->program == DESK_APP_CONTROL) {
         if (!strcmp(c->title,"Display Properties") || !strcmp(c->title,D_("control","Display Properties"))) return cp_applets[0].icon;
+        if (!strcmp(c->title,"Keyboard Properties") || !strcmp(c->title,D_("control","Keyboard Properties"))) return "preferences-desktop-keyboard-shortcuts";
+        if (!strcmp(c->title,"Mouse Properties") || !strcmp(c->title,D_("control","Mouse Properties"))) return "input-mouse";
+        if (!strcmp(c->title,"System Properties") || !strcmp(c->title,D_("control","System Properties"))) return "ciuki";
         char shown[64];   /* fx-l10n: the applet window may be titled in either language */
         for (unsigned k=0;k<CP_APPLETS;k++) if (!strcmp(c->title,cp_applets[k].label) || !strcmp(c->title,shared_label(cp_applets[k].label,shown,sizeof(shown)))) return cp_applets[k].icon;
         return "preferences-desktop";

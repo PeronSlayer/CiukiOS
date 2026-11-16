@@ -170,209 +170,69 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ACCESS, "Win+Up and Win+Down change the level, Win+Page Up inverts, Win+Page Down toggles mouse tracking. | WIN+SU e WIN+GIÙ cambiano il livello, WIN+PGSU inverte i colori, WIN+PGGIÙ attiva o disattiva il rilevamento del mouse."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Yes | Sì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "You have finished the Accessibility Wizard. Text size: %u dpi. Click Finish to keep the settings, or Cancel to restore the previous ones. | La procedura Accesso facilitato guidato è completata. Dimensioni del testo: %u dpi. Fare clic su Fine per mantenere le impostazioni o su Annulla per ripristinare quelle precedenti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "\n\nRestart the computer for the change to take effect. | \n\nRiavviare il computer per rendere effettiva la modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS_WIZARD, "Accessibility Wizard | Accesso facilitato guidato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "\nNative driver remains the default. | \nIl driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "  %s: 0x%llX-0x%llX (inclusive)\n |   %s: 0x%llX-0x%llX (inclusi)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "  %s: base 0x%llX (extent unknown)\n |   %s: base 0x%llX (estensione sconosciuta)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, " (truncated inventory) |  (inventario troncato)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "%s (RAM-only commit) | %s (solo RAM)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "%s: %.64s\nID: %08X   Status: %s\nDriver: %.32s (%.48s)\nNext boot: %s   Reason: %.80s\nBus %u, %02X:%02X.%u   Hardware ID %04X:%04X\n | %s: %.64s\nID: %08X   Stato: %s\nDriver: %.32s (%.48s)\nProssimo avvio: %s   Motivo: %.80s\nBus %u, %02X:%02X.%u   ID hardware %04X:%04X\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, ", Default | , predefinito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, ", Portable | , portatile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "< Back | < Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "A hardware profile with this name already exists. | Esiste già un profilo hardware con questo nome."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Active on %c: %u KiB, %u KiB used | Attiva su %c: %u KiB, %u KiB utilizzati"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Add New Hardware | Installazione nuovo hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "All devices and system summary | Tutte le periferiche e riepilogo di sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "An unavailable drive leaves virtual memory disabled. | Se l'unità non è disponibile, la memoria virtuale resta disattivata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Apply | Applica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Are you sure you want to delete the hardware profile \"%s\"? | Eliminare il profilo hardware \"%s\"?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "At most 8 hardware profiles are supported. | Sono supportati al massimo 8 profili hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Available hardware profiles: | Profili hardware disponibili:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Built-in | Incorporato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Cannot apply: a profile with this name already exists. | Impossibile applicare: esiste già un profilo con questo nome."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Cannot apply: the name is not valid. | Impossibile applicare: il nome non è valido."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Cannot save performance settings (error %d). | Impossibile salvare le impostazioni delle prestazioni (errore %d)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Cannot save: %s. | Impossibile salvare: %s."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Changes to these settings take effect after restarting the computer. | Le modifiche a queste impostazioni diventano effettive dopo il riavvio del computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Choose the default hardware profile and how long the start-up menu waits. | Scegliere il profilo hardware predefinito e il tempo di attesa all'avvio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "CiukiOS Device Manager\nInventory generation: %u%s\n\n | Gestione periferiche di CiukiOS\nGenerazione dell'inventario: %u%s\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Click Next to choose a driver for the first device. | Fare clic su Avanti per scegliere un driver per la prima periferica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Configured: %u..%u KiB | Configurata: %u..%u KiB"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Configured: virtual memory disabled | Configurata: memoria virtuale disattivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Confirm Device Disable | Conferma disattivazione periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Confirm Device Removal | Conferma rimozione periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Confirm Profile Delete | Conferma eliminazione profilo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Copy \"%s\" to: | Copia \"%s\" in:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Copy Profile | Copia profilo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Copy... | Copia..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Current | Attuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Default profile set. | Profilo predefinito impostato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Default | Predefinito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Delete | Elimina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Desktop computer | Computer desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Device Manager report | Rapporto di Gestione periferiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Device Manager | Gestione periferiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Device installed | Periferica installata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Device settings saved. | Impostazioni della periferica salvate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Device | Periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Disable virtual memory | Disattiva memoria virtuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Disabling this device will cause it to stop functioning. Do you really want to disable it? | Se si disattiva la periferica, smetterà di funzionare. Disattivarla?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Disk Compression: | Compressione disco:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Driver name: | Nome del driver:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Driver pack | Pacchetto driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Driver package files | File del pacchetto di driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Driver recorded. Restart to take effect. | Driver registrato. Riavviare per renderlo effettivo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Driver | Driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Driver: %s\nProvider: %s\nVersion: %s\nMatching ID: %s\nService: %s\nQualification: %s\nFiles:\n | Driver: %s\nFornitore: %s\nVersione: %s\nID corrispondente: %s\nServizio: %s\nQualificazione: %s\nFile:\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Driver: %s (%s) | Driver: %s (%s)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Enter a number of seconds from 0 to 999. | Immettere un numero di secondi da 0 a 999."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Enter minimum and maximum sizes in KiB. | Immettere le dimensioni minima e massima in KiB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Enter one drive letter, C through Z. The drive must be a writable fixed FAT volume. | Immettere una lettera di unità da C a Z. L'unità deve essere un volume FAT fisso e scrivibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "File System Properties | Proprietà file system"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "File System... | File system..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "File System: | File system:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Files... | File..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Finish | Fine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Full | Completa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Full; Most: software cursor; Basic: safe software blits; None: DIB.\nRestart the computer to apply the setting. | Completa; Quasi completa: cursore software; Di base: copie software sicure; Nessuna: DIB.\nRiavviare il computer per applicare l'impostazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "General | Generale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Graphics | Grafica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Graphics... | Grafica..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Graphics: | Grafica:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Hard disk (C..Z): | Disco rigido (C..Z):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Hardware Profile Properties | Proprietà profilo hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Hardware Profiles | Profili hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Hardware acceleration | Accelerazione hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Hardware profile \"%s\".\nA portable computer can start with different hardware. | Profilo hardware \"%s\".\nUn computer portatile può avviarsi con hardware diverso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Hardware profile copied. | Profilo hardware copiato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Hardware profile deleted. | Profilo hardware eliminato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Hardware profile moved. | Profilo hardware spostato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Hardware profile renamed. | Profilo hardware rinominato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Hardware profile settings could not be read; defaults are in use. | Impossibile leggere le impostazioni dei profili hardware; sono in uso i valori predefiniti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Hardware types | Tipi di hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "INF: %s\n\nCannot install: %s | INF: %s\n\nImpossibile installare: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Install disabled | Installa disattivato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Install driver from pack | Installa driver dal pacchetto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Install | Installa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Later | In seguito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Let me specify my own settings | Specifica impostazioni personalizzate"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Let the system manage virtual memory | Consenti al sistema di gestire la memoria virtuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Managed automatically by the system | Gestita automaticamente dal sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Memory | Memoria"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Memory: | Memoria:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Minimum (KiB)          Maximum (KiB) | Minimo (KiB)           Massimo (KiB)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Mobile or docking system | Sistema portatile o docking"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Move Down | Sposta giù"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Move Up | Sposta su"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Name | Nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Network server | Server di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "New name for the hardware profile: | Nuovo nome del profilo hardware:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Next > | Avanti >"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Next INF | INF successivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Next files | File successivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "No devices in the selected class.\n | Nessuna periferica nella classe selezionata.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "No driver is available for this type of hardware. Install a driver package first (Device Manager, Install driver from pack). | Nessun driver disponibile per questo tipo di hardware. Installare prima un pacchetto di driver (Gestione periferiche, Installa driver dal pacchetto)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "No driver list is available for this device. Driver name: | Nessun elenco di driver disponibile per la periferica. Nome del driver:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "No files. | Nessun file."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "No more INF packages in this location. Select another folder or CD. | Nessun altro pacchetto INF in questo percorso. Selezionare un'altra cartella o un altro CD."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "No readable INF packages found, or the folder exceeds the bounded scan limit. | Nessun pacchetto INF leggibile trovato oppure la cartella supera il limite di analisi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "No | No"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "No, I want to select the hardware from a list | No, selezionare l'hardware da un elenco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "None | Nessuna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Not enough memory to prepare the report. | Memoria insufficiente per preparare il rapporto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Not enough memory to preview the package. | Memoria insufficiente per l'anteprima del pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Not enough memory. | Memoria insufficiente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Only administrators can change performance settings. | Solo gli amministratori possono modificare le impostazioni delle prestazioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Other... | Altro..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "PC Cards (PCMCIA): | Schede PC (PCMCIA):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Pack folder or mounted CD location: | Cartella del pacchetto o percorso del CD montato:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Pagefile inactive | File di paging inattivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Pagefile unavailable | File di paging non disponibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Performance settings apply after restarting the computer. | Le impostazioni delle prestazioni vengono applicate dopo il riavvio del computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Performance status | Stato delle prestazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Portable | Portatile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Print Device Manager report | Stampa rapporto di Gestione periferiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Print... | Stampa..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Profile | Profilo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Properties... | Proprietà..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Read-ahead | Lettura anticipata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Remove driver package | Rimuovi pacchetto di driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Remove this adapter's imported package? The native driver remains the default. | Rimuovere il pacchetto importato per questa scheda? Il driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Remove | Rimuovi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Rename Profile | Rinomina profilo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Rename... | Rinomina..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Report uses the retained inventory; no hardware detection was performed.\n | Il rapporto usa l'inventario memorizzato; non è stato eseguito alcun rilevamento hardware.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Report | Rapporto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Restart required. Manual settings use the selected fixed FAT drive.\nDisabling virtual memory reduces available program memory. | Riavvio necessario. Le impostazioni manuali usano l'unità FAT fissa selezionata.\nLa disattivazione della memoria virtuale riduce la memoria disponibile per i programmi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Restart the computer for the change to take effect. | Riavviare il computer per rendere effettiva la modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Restart... | Riavvia..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Select a hardware profile first. | Selezionare prima un profilo hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Select the default profile if I do not choose in | Usa il profilo predefinito se non scelgo entro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Select the driver for this %s device: | Selezionare il driver per la periferica di tipo %s:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Select the driver for this hardware device: | Selezionare il driver per la periferica hardware:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Select the driver to use for this device at the next start: | Selezionare il driver da usare per la periferica al prossimo avvio:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Select the type of hardware you want to install: | Selezionare il tipo di hardware da installare:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Selected class or device | Classe o periferica selezionata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Selected class: %s\n\n | Classe selezionata: %s\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Set Default | Predefinito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Settings saved. Restart the computer for the changes to take effect. | Impostazioni salvate. Riavviare il computer per rendere effettive le modifiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Settings saved. Restart the computer to apply them. | Impostazioni salvate. Riavviare il computer per applicarle."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Settings | Impostazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Source | Origine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Start-up settings saved. | Impostazioni di avvio salvate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Status | Stato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "System Resources: | Risorse di sistema:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "System summary\nVersion: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamily %u, model %u, stepping %u\nRAM: %llu KiB   Available at applet start: %llu KiB\nDevices: %u   Drivers: %u   Retained resource leases: %u\n\n | Riepilogo di sistema\nVersione: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamiglia %u, modello %u, stepping %u\nRAM: %llu KiB   Disponibile all'avvio dell'applet: %llu KiB\nPeriferiche: %u   Driver: %u   Risorse assegnate trattenute: %u\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "System summary | Riepilogo di sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "The device is no longer in the inventory. Choose Refresh. | La periferica non è più presente nell'inventario. Scegliere Aggiorna."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The driver could not be recorded. | Impossibile registrare il driver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The driver for %.64s is installed. Device Manager shows its state. | Il driver per %.64s è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The driver for this device is installed. Device Manager shows its state. | Il driver per questa periferica è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "The last hardware profile cannot be deleted. | Impossibile eliminare l'ultimo profilo hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The location is too long. | Il percorso è troppo lungo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "The name is not valid. Use 1 to 31 printable characters, no \"=\", and no leading or trailing space. | Nome non valido. Usare da 1 a 31 caratteri stampabili, senza \"=\" e senza spazi iniziali o finali."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The package could not be installed. | Impossibile installare il pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "The report could not be opened for printing. | Impossibile aprire il rapporto per la stampa."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "The settings could not be saved: %s. | Impossibile salvare le impostazioni: %s."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The shutdown dialog could not be opened. | Impossibile aprire la finestra di chiusura della sessione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The system can search for devices that have no working driver, or you can choose the hardware from a list. | Il sistema può cercare le periferiche prive di un driver funzionante oppure è possibile scegliere l'hardware da un elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The system did not find any new hardware that needs a driver. | Non è stato trovato nuovo hardware che necessiti di un driver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The system found the following devices that have no working driver: | Sono state trovate le seguenti periferiche prive di un driver funzionante:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The system is ready to record the driver for your hardware. | Il sistema è pronto a registrare il driver per l'hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The system is searching for new hardware. Please wait... | Ricerca di nuovo hardware in corso. Attendere..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "This hardware profile is in use and cannot be deleted. | Il profilo hardware è in uso e non può essere eliminato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "This is a portable computer | Questo è un computer portatile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "This wizard helps you install a driver for hardware that is not working yet. | Questa procedura guidata consente di installare un driver per l'hardware che non funziona ancora."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "To continue, click Next. | Per continuare, fare clic su Avanti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "To record the driver, click Finish. You must restart the computer for it to take effect. | Per registrare il driver, fare clic su Fine. Per renderlo effettivo è necessario riavviare il computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Type | Tipo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Typical role of this computer; read-ahead: None, 16, 32 or 64 KiB. | Ruolo tipico del computer; lettura anticipata: Nessuna, 16, 32 o 64 KiB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Unavailable | Non disponibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Unknown device | Periferica sconosciuta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Unknown | Sconosciuto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Update Driver | Aggiorna driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Update Driver: %s | Aggiorna driver: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Update | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Use 0 <= minimum <= maximum <= 1048576 KiB; maximum must be at least 4 KiB. | Usare 0 <= minimo <= massimo <= 1048576 KiB; il massimo deve essere almeno 4 KiB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Virtual Memory | Memoria virtuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Virtual Memory... | Memoria virtuale..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Virtual Memory: | Memoria virtuale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Wait until I select a hardware profile | Attendi la selezione di un profilo hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Warning: you are about to remove this device from your system. It is detected again at the next restart. Do you want to continue? | Avviso: la periferica sta per essere rimossa dal sistema. Verrà rilevata di nuovo al prossimo riavvio. Continuare?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "When CiukiOS starts | All'avvio di CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "When you click Next, the system looks for devices that have no working driver. This can take a moment. | Quando si fa clic su Avanti, il sistema cerca le periferiche prive di un driver funzionante. L'operazione può richiedere qualche istante."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Yes (Recommended) | Sì (consigliato)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Yes | Sì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "You can still choose the hardware from a list. Click Next to see the hardware types. | È comunque possibile scegliere l'hardware da un elenco. Fare clic su Avanti per visualizzare i tipi di hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "You must be an administrator to change this setting. | Per modificare questa impostazione è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "device | periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "disabled | disattivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "enabled | attivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "redetect | nuovo rilevamento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "seconds | secondi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "Action | Azione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "Ask every time | Chiedi ogni volta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "Device | Periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -481,6 +341,12 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DATETIME, "We | Me"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Wednesday | mercoledì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "You do not have permission to change the system time. | Non si dispone dell'autorizzazione per modificare l'ora di sistema."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Default Programs | Programmi predefiniti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Default program settings are not available. | Le impostazioni dei programmi predefiniti non sono disponibili."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "File Types / Open With... | Tipi di file / Apri con..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Make NetSurf the default | Imposta NetSurf come predefinito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Web and HTML file associations are shared with Files. | Le associazioni dei file Web e HTML sono condivise con File."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Web browser: NetSurf | Browser Web: NetSurf"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "3D objects | Oggetti 3D"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "A package includes appearance, wallpaper, sounds, pointers, | Un pacchetto comprende aspetto, sfondo, suoni, puntatori,"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Active title bar | Barra del titolo attiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -583,6 +449,116 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DESKTOP_WEB, "View Web content on the desktop | Visualizza contenuto Web sul desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Web page (http://, https:// or file:///): | Pagina Web (http://, https:// o file:///):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Web page | Pagina Web"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "\n\nRestart the computer for the change to take effect. | \n\nRiavviare il computer per rendere effettiva la modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "\nCurrent power values unknown; no takeover.\n | \nValori di alimentazione attuali sconosciuti; nessuna presa in carico.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "\nNative driver remains the default. | \nIl driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "  %s: 0x%llX-0x%llX (inclusive)\n |   %s: 0x%llX-0x%llX (inclusi)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "  %s: base 0x%llX (extent unknown)\n |   %s: base 0x%llX (estensione sconosciuta)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, " (truncated inventory) |  (inventario troncato)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "%s %llX..%llX (end exclusive)\n | %s %llX..%llX (fine esclusa)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "%s Properties | Proprietà - %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "%s: %.64s\nID: %08X   Status: %s\nDriver: %.32s (%.48s)\nNext boot: %s   Reason: %.80s\nBus %u, %02X:%02X.%u   Hardware ID %04X:%04X\n | %s: %.64s\nID: %08X   Stato: %s\nDriver: %.32s (%.48s)\nProssimo avvio: %s   Motivo: %.80s\nBus %u, %02X:%02X.%u   ID hardware %04X:%04X\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "%u of %u  %s\n%s\nID %u  Parent %u  HID %s\n%s\n%s\n | %u di %u  %s\n%s\nID %u  Padre %u  HID %s\n%s\n%s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "(removed, detected again after a restart)\n | (rimossa, verrà rilevata di nuovo dopo un riavvio)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Activation sequence: %u   Generation: %u\n | Sequenza di attivazione: %u   Generazione: %u\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "All devices and system summary | Tutte le periferiche e riepilogo di sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Assigned resources are read-only. | Le risorse assegnate sono di sola lettura."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Built-in | Incorporato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Bus: %s   Channel/unit: %u/%u\n | Bus: %s   Canale/unità: %u/%u\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "CID %s\n | CID %s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "CiukiOS Device Manager\nInventory generation: %u%s\n\n | Gestione periferiche di CiukiOS\nGenerazione dell'inventario: %u%s\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Close | Chiudi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Confirm Device Disable | Conferma disattivazione periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Confirm Device Removal | Conferma rimozione periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Described capabilities: | Funzionalità descritte:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Device Manager report | Rapporto di Gestione periferiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Device Manager | Gestione periferiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Device installed | Periferica installata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Device settings saved. | Impostazioni della periferica salvate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Disabling this device will cause it to stop functioning. Do you really want to disable it? | Se si disattiva la periferica, smetterà di funzionare. Disattivarla?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Discovered | Rilevato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Driver pack | Pacchetto driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Driver package files | File del pacchetto di driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Driver update pending: %s (loaded after a restart)\n | Aggiornamento driver in sospeso: %s (caricato dopo un riavvio)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Driver | Driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Driver: %s\nProvider: %s\nVersion: %s\nMatching ID: %s\nService: %s\nQualification: %s\nFiles:\n | Driver: %s\nFornitore: %s\nVersione: %s\nID corrispondente: %s\nServizio: %s\nQualificazione: %s\nFile:\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Files... | File..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Firmware devices | Periferiche del firmware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Firmware inventory changed or is invalid. Close and reopen to refresh. | L'inventario del firmware è cambiato o non è valido. Chiudere e riaprire per aggiornare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Firmware inventory is still being collected. Reopen to refresh. | Raccolta dell'inventario del firmware ancora in corso. Riaprire per aggiornare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Firmware inventory is unavailable. | L'inventario del firmware non è disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "General\n\n%s\nClass: %s\nDriver: %s\nStatus: %s\n | Generale\n\n%s\nClasse: %s\nDriver: %s\nStato: %s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "General | Generale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Hardware profile: %s | Profilo hardware: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "INF: %s\n\nCannot install: %s | INF: %s\n\nImpossibile installare: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Install disabled | Installa disattivato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Install driver from pack | Installa driver dal pacchetto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Install | Installa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Interrupt routing unqualified | Instradamento degli interrupt non qualificato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Inventory incomplete or truncated; unlisted facts are unknown. | Inventario incompleto o troncato; i dati non elencati sono sconosciuti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Later | In seguito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Legacy | Legacy"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Loader | Loader"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Memory | Memoria"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "More resources in the lease list. | Altre risorse nell'elenco delle assegnazioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Name | Nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Next INF | INF successivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Next files | File successivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Next | Successiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No devices in the selected class.\n | Nessuna periferica nella classe selezionata.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No driver list is available for this device. Driver name: | Nessun elenco di driver disponibile per la periferica. Nome del driver:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No files. | Nessun file."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No firmware devices recorded. Firmware data may be absent or invalid. | Nessuna periferica del firmware registrata. I dati del firmware potrebbero mancare o non essere validi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No more INF packages in this location. Select another folder or CD. | Nessun altro pacchetto INF in questo percorso. Selezionare un'altra cartella o un altro CD."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No readable INF packages found, or the folder exceeds the bounded scan limit. | Nessun pacchetto INF leggibile trovato oppure la cartella supera il limite di analisi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No resource assignment recorded. | Nessuna assegnazione di risorse registrata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No resources are held while the device is disabled or removed. | Nessuna risorsa è trattenuta mentre la periferica è disattivata o rimossa."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No | No"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "None bound | Nessuno associato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Not enough memory to prepare the report. | Memoria insufficiente per preparare il rapporto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Not enough memory to preview the package. | Memoria insufficiente per l'anteprima del pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Not enough memory. | Memoria insufficiente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Other... | Altro..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "PCI %02X:%02X.%u   ID %04X:%04X\nSubsystem %04X:%04X   Revision %02X\nClass %02X:%02X:%02X\n | PCI %02X:%02X.%u   ID %04X:%04X\nSottosistema %04X:%04X   Revisione %02X\nClasse %02X:%02X:%02X\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Pack folder or mounted CD location: | Cartella del pacchetto o percorso del CD montato:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "PnP BIOS | BIOS PnP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Previous | Precedente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Print Device Manager report | Stampa rapporto di Gestione periferiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Print... | Stampa..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Remove driver package | Rimuovi pacchetto di driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Remove this adapter's imported package? The native driver remains the default. | Rimuovere il pacchetto importato per questa scheda? Il driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Remove | Rimuovi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Report uses the retained inventory; no hardware detection was performed.\n | Il rapporto usa l'inventario memorizzato; non è stato eseguito alcun rilevamento hardware.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Report | Rapporto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Resources\n\n%s\n | Risorse\n\n%s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Resources | Risorse"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Restart... | Riavvia..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Select the driver to use for this device at the next start: | Selezionare il driver da usare per la periferica al prossimo avvio:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Selected class or device | Classe o periferica selezionata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Selected class: %s\n\n | Classe selezionata: %s\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Source | Origine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "System summary\nVersion: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamily %u, model %u, stepping %u\nRAM: %llu KiB   Available at applet start: %llu KiB\nDevices: %u   Drivers: %u   Retained resource leases: %u\n\n | Riepilogo di sistema\nVersione: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamiglia %u, modello %u, stepping %u\nRAM: %llu KiB   Disponibile all'avvio dell'applet: %llu KiB\nPeriferiche: %u   Driver: %u   Risorse assegnate trattenute: %u\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "System summary | Riepilogo di sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "The device is no longer in the inventory. Choose Refresh. | La periferica non è più presente nell'inventario. Scegliere Aggiorna."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "The driver for %.64s is installed. Device Manager shows its state. | Il driver per %.64s è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "The driver for this device is installed. Device Manager shows its state. | Il driver per questa periferica è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "The location is too long. | Il percorso è troppo lungo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "The package could not be installed. | Impossibile installare il pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "The report could not be opened for printing. | Impossibile aprire il rapporto per la stampa."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "This device is disabled.\n | La periferica è disattivata.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Unknown | Sconosciuto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Unsupported or incomplete | Non supportato o incompleto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Update Driver | Aggiorna driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Update Driver: %s | Aggiorna driver: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Update | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Warning: you are about to remove this device from your system. It is detected again at the next restart. Do you want to continue? | Avviso: la periferica sta per essere rimossa dal sistema. Verrà rilevata di nuovo al prossimo riavvio. Continuare?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Yes | Sì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "device | periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "disabled | disattivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "enabled | attivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "redetect | nuovo rilevamento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "(None) | (Nessuno)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "3D objects | Oggetti 3D"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "A package includes appearance, wallpaper, sounds, pointers, | Un pacchetto comprende aspetto, sfondo, suoni, puntatori,"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -604,15 +580,19 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Blue | Blu"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Bold | Grassetto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Brick | Mattone"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Bricks | Mattoni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Browse... | Sfoglia..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Built-in schemes cannot be deleted. | Impossibile eliminare le combinazioni predefinite."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Buttons | Pulsanti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Center | Al centro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Change adapter driver... | Cambia driver della scheda..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Change... | Cambia..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Checkerboard | Scacchiera"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Chip: %s | Chip: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Choose a BMP, PNG, JPEG or GIF image. | Scegliere un'immagine BMP, PNG, JPEG o GIF."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Choose a desktop background | Scegliere uno sfondo per il desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Choose a unique name; the user scheme catalogue may be full. | Scegliere un nome univoco; l'elenco delle combinazioni utente potrebbe essere pieno."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Circles | Cerchi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Ciuki Blue | Blu Ciuki"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Ciuki logo | Logo di Ciuki"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Colors: | Colori:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -630,14 +610,18 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Detection: Plug and Play (EDID) | Rilevamento: Plug and Play (EDID)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Detection: built-in LCD panel; no EDID | Rilevamento: pannello LCD integrato; EDID assente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Detection: no monitor information available | Rilevamento: informazioni sul monitor non disponibili"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Diagonal / | Diagonale /"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Diagonal \\ | Diagonale \\"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Disabled items | Elementi disattivati"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Display | Schermo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Dots | Punti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Driver: %s | Driver: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "EDID: %s %04x; serial %u; %u/%u | EDID: %s %04x; serie %u; %u/%u"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "EDID: not available | EDID: non disponibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Eggplant | Melanzana"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Energy saving features of monitor | Funzioni di risparmio energia del monitor"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Fill | Riempi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Fine checkerboard | Scacchi piccoli"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Fit | Adatta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Font size: | Dimensione caratteri:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Font: | Carattere:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -660,6 +644,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "High Contrast White (extra large) | Contrasto elevato bianco (molto grande)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "High Contrast White (large) | Contrasto elevato bianco (grande)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "High Contrast White | Contrasto elevato bianco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Horizontal lines | Linee orizzontali"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Hot tracking | Elemento evidenziato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Icon spacing (horizontal) | Spaziatura icone (orizzontale)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Icon spacing (vertical) | Spaziatura icone (verticale)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -670,6 +655,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Italic | Corsivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Item | Elemento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Large Fonts (120 dpi) | Caratteri grandi (120 dpi)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Lattice | Reticolo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Lilac (large) | Lilla (grande)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Lilac | Lilla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Manufacturer: %s | Produttore: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -729,6 +715,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Small Fonts (96 dpi) | Caratteri piccoli (96 dpi)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Small caption | Didascalia piccola"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Software version: not reported by the driver | Versione software: non comunicata dal driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Sparse dots | Punti radi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Spruce | Abete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Starfield | Campo stellato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Storm (VGA) | Temporale (VGA)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -744,11 +731,13 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "The screen saver setting could not be saved. | Impossibile salvare l'impostazione dello screen saver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "This screen saver has no additional settings. | Questo screen saver non ha impostazioni aggiuntive."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Tile | Affianca"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Tiles | Piastrelle"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Tooltip | Descrizione comandi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Type a name for this scheme: | Digitare un nome per la combinazione:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Uses the named profile password; change it in Passwords. | Usa la password del profilo con nome; modificarla in Password."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Uses your account password; without one the saver only hides the screen. | Usa la password dell'account; senza password lo screen saver nasconde solo lo schermo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "VBE version: %x.%02x | Versione VBE: %x.%02x"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Vertical lines | Linee verticali"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Video memory: %u KiB | Memoria video: %u KiB"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Wait: | Attesa:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Waiting for settings to finish saving... | Attesa del completamento del salvataggio delle impostazioni..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -767,6 +756,36 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Yellow on black, large fonts | Giallo su nero, caratteri grandi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "minutes | minuti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "screen saver and icon sizes. Save As captures current choices. | screen saver e dimensioni delle icone. Salva con nome registra le scelte attuali."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "\nNative driver remains the default. | \nIl driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Built-in driver: %s\nKernel build: %s\nDevices bound: %u\nState: %s\n\nBoot policy:\n%s | Driver incorporato: %s\nBuild del kernel: %s\nPeriferiche associate: %u\nStato: %s\n\nCriteri di avvio:\n%s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Device installed | Periferica installata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Driver Details | Dettagli driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Driver package files | File del pacchetto di driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Driver: %s\nProvider: %s\nVersion: %s\nMatching ID: %s\nService: %s\nQualification: %s\nFiles:\n | Driver: %s\nFornitore: %s\nVersione: %s\nID corrispondente: %s\nServizio: %s\nQualificazione: %s\nFile:\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Drivers | Driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Files... | File..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "INF: %s\n\nCannot install: %s | INF: %s\n\nImpossibile installare: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Install disabled | Installa disattivato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Install driver from pack | Installa driver dal pacchetto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Install | Installa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Next INF | INF successivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Next files | File successivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "No files. | Nessun file."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "No more INF packages in this location. Select another folder or CD. | Nessun altro pacchetto INF in questo percorso. Selezionare un'altra cartella o un altro CD."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "No readable INF packages found, or the folder exceeds the bounded scan limit. | Nessun pacchetto INF leggibile trovato oppure la cartella supera il limite di analisi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Not enough memory to preview the package. | Memoria insufficiente per l'anteprima del pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Owner: %s\nType: %s\nAssignment: %s\nState: %s\nGeneration: %u | Proprietario: %s\nTipo: %s\nAssegnazione: %s\nStato: %s\nGenerazione: %u"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Pack folder or mounted CD location: | Cartella del pacchetto o percorso del CD montato:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Remove driver package | Rimuovi pacchetto di driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Remove this adapter's imported package? The native driver remains the default. | Rimuovere il pacchetto importato per questa scheda? Il driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Remove | Rimuovi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Resource Lease | Assegnazione risorsa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "The driver for %.64s is installed. Device Manager shows its state. | Il driver per %.64s è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "The driver for this device is installed. Device Manager shows its state. | Il driver per questa periferica è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "The location is too long. | Il percorso è troppo lungo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "The package could not be installed. | Impossibile installare il pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "%u installed fonts; %u unavailable or beyond the list limit. | %u caratteri installati; %u non disponibili o oltre il limite dell'elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "%u of %u fonts. Preview at 96 dpi. | %u di %u caratteri. Anteprima a 96 dpi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "%u of %u fonts; %u unavailable or beyond the list limit. | %u di %u caratteri; %u non disponibili o oltre il limite dell'elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -869,7 +888,6 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Custom rating services (.rat)... | Servizi di classificazione personalizzati (.rat)..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Days to keep pages in history (0 to 999) | Giorni di permanenza delle pagine nella cronologia (da 0 a 999)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Default browser could not be changed. | Impossibile cambiare il browser predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Default program settings are not available. | Le impostazioni dei programmi predefiniti non sono disponibili."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Default search page (http or https) | Pagina di ricerca predefinita (http o https)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Desktop Web could not be opened. | Impossibile aprire Web sul desktop."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Desktop Web... | Web sul desktop..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -894,7 +912,6 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Enter valid limits within the service scale. | Immettere limiti validi all'interno della scala del servizio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Export certificate | Esporta certificato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Export... | Esporta..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "File Types / Open With... | Tipi di file / Apri con..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "File Types could not be opened. | Impossibile aprire Tipi di file."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "File Types opened in Files. | Tipi di file aperto in File."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Fonts used for pages that do not specify their own. | Tipi di carattere usati per le pagine che non specificano i propri."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -945,7 +962,6 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Local intranet: active scripting | Intranet locale: esecuzione script attiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Logon | Accesso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Low | Bassa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Make NetSurf the default | Imposta NetSurf come predefinito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Maximum level: 0 (none) to 4 (unrestricted). | Livello massimo: da 0 (nessuno) a 4 (senza restrizioni)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Maximum: | Massimo:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Medium | Medio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1051,8 +1067,6 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Verifying user name and password | Verifica di nome utente e password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Violence | Violenza"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Visited links: | Collegamenti visitati:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Web and HTML file associations are shared with Files. | Le associazioni dei file Web e HTML sono condivise con File."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Web browser: NetSurf | Browser Web: NetSurf"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Web page font: | Carattere pagina Web:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Working | Operazione in corso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Your Internet settings were saved, but only administrators can change Content Advisor: that change was not saved. | Le impostazioni Internet sono state salvate, ma solo gli amministratori possono modificare Supervisore contenuto: questa modifica non è stata salvata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1528,6 +1542,55 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NOTIFICATIONS, "Right-click a notification to hide those of its application. | Fare clic con il pulsante destro su una notifica per nascondere quelle della sua applicazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NOTIFICATIONS, "Show again | Mostra di nuovo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NOTIFICATIONS, "Show notifications | Mostra notifiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "%s (RAM-only commit) | %s (solo RAM)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Active on %c: %u KiB, %u KiB used | Attiva su %c: %u KiB, %u KiB utilizzati"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "An unavailable drive leaves virtual memory disabled. | Se l'unità non è disponibile, la memoria virtuale resta disattivata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Cannot save performance settings (error %d). | Impossibile salvare le impostazioni delle prestazioni (errore %d)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Changes to these settings take effect after restarting the computer. | Le modifiche a queste impostazioni diventano effettive dopo il riavvio del computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Configured: %u..%u KiB | Configurata: %u..%u KiB"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Configured: virtual memory disabled | Configurata: memoria virtuale disattivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Desktop computer | Computer desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Disable virtual memory | Disattiva memoria virtuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Disk Compression: | Compressione disco:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Enter minimum and maximum sizes in KiB. | Immettere le dimensioni minima e massima in KiB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Enter one drive letter, C through Z. The drive must be a writable fixed FAT volume. | Immettere una lettera di unità da C a Z. L'unità deve essere un volume FAT fisso e scrivibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "File System Properties | Proprietà file system"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "File System... | File system..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "File System: | File system:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Full | Completa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Full; Most: software cursor; Basic: safe software blits; None: DIB.\nRestart the computer to apply the setting. | Completa; Quasi completa: cursore software; Di base: copie software sicure; Nessuna: DIB.\nRiavviare il computer per applicare l'impostazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Graphics | Grafica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Graphics... | Grafica..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Graphics: | Grafica:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Hard disk (C..Z): | Disco rigido (C..Z):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Hardware acceleration | Accelerazione hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Let me specify my own settings | Specifica impostazioni personalizzate"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Let the system manage virtual memory | Consenti al sistema di gestire la memoria virtuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Managed automatically by the system | Gestita automaticamente dal sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Memory: | Memoria:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Minimum (KiB)          Maximum (KiB) | Minimo (KiB)           Massimo (KiB)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Mobile or docking system | Sistema portatile o docking"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Network server | Server di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "None | Nessuna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Only administrators can change performance settings. | Solo gli amministratori possono modificare le impostazioni delle prestazioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "PC Cards (PCMCIA): | Schede PC (PCMCIA):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Pagefile inactive | File di paging inattivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Pagefile unavailable | File di paging non disponibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Performance settings apply after restarting the computer. | Le impostazioni delle prestazioni vengono applicate dopo il riavvio del computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Performance status | Stato delle prestazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Performance | Prestazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Read-ahead | Lettura anticipata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Restart required. Manual settings use the selected fixed FAT drive.\nDisabling virtual memory reduces available program memory. | Riavvio necessario. Le impostazioni manuali usano l'unità FAT fissa selezionata.\nLa disattivazione della memoria virtuale riduce la memoria disponibile per i programmi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Settings saved. Restart the computer for the changes to take effect. | Impostazioni salvate. Riavviare il computer per rendere effettive le modifiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Settings saved. Restart the computer to apply them. | Impostazioni salvate. Riavviare il computer per applicarle."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Settings | Impostazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "System Resources: | Risorse di sistema:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Typical role of this computer; read-ahead: None, 16, 32 or 64 KiB. | Ruolo tipico del computer; lettura anticipata: Nessuna, 16, 32 o 64 KiB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Unavailable | Non disponibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Use 0 <= minimum <= maximum <= 1048576 KiB; maximum must be at least 4 KiB. | Usare 0 <= minimo <= massimo <= 1048576 KiB; il massimo deve essere almeno 4 KiB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Virtual Memory | Memoria virtuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Virtual Memory... | Memoria virtuale..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Virtual Memory: | Memoria virtuale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, ", charging | , in carica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "AC power | Alimentazione da rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Advanced | Avanzate"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1681,64 +1744,30 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_SOUNDS, "Volume | Volume"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "Window close | Chiusura finestra"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "Window open | Apertura finestra"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "\n\nRestart the computer for the change to take effect. | \n\nRiavviare il computer per rendere effettiva la modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "\nCurrent power values unknown; no takeover.\n | \nValori di alimentazione attuali sconosciuti; nessuna presa in carico.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "\nNative driver remains the default. | \nIl driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "  %s: 0x%llX-0x%llX (inclusive)\n |   %s: 0x%llX-0x%llX (inclusi)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "  %s: base 0x%llX (extent unknown)\n |   %s: base 0x%llX (estensione sconosciuta)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, " (truncated inventory) |  (inventario troncato)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "%s %llX..%llX (end exclusive)\n | %s %llX..%llX (fine esclusa)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "%s (RAM-only commit) | %s (solo RAM)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "%s Properties | Proprietà - %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "%s: %.64s\nID: %08X   Status: %s\nDriver: %.32s (%.48s)\nNext boot: %s   Reason: %.80s\nBus %u, %02X:%02X.%u   Hardware ID %04X:%04X\n | %s: %.64s\nID: %08X   Stato: %s\nDriver: %.32s (%.48s)\nProssimo avvio: %s   Motivo: %.80s\nBus %u, %02X:%02X.%u   ID hardware %04X:%04X\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "%u of %u  %s\n%s\nID %u  Parent %u  HID %s\n%s\n%s\n | %u di %u  %s\n%s\nID %u  Padre %u  HID %s\n%s\n%s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "(removed, detected again after a restart)\n | (rimossa, verrà rilevata di nuovo dopo un riavvio)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, ", Default | , predefinito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, ", Portable | , portatile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "< Back | < Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "A hardware profile with this name already exists. | Esiste già un profilo hardware con questo nome."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Activation sequence: %u   Generation: %u\n | Sequenza di attivazione: %u   Generazione: %u\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Active on %c: %u KiB, %u KiB used | Attiva su %c: %u KiB, %u KiB utilizzati"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Add New Hardware | Installazione nuovo hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "All devices and system summary | Tutte le periferiche e riepilogo di sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "An unavailable drive leaves virtual memory disabled. | Se l'unità non è disponibile, la memoria virtuale resta disattivata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Apply to BOOT.CFG | Applica a BOOT.CFG"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Apply | Applica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Are you sure you want to delete the hardware profile \"%s\"? | Eliminare il profilo hardware \"%s\"?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Assigned resources are read-only. | Le risorse assegnate sono di sola lettura."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Assignment | Assegnazione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "At most 8 hardware profiles are supported. | Sono supportati al massimo 8 profili hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Available hardware profiles: | Profili hardware disponibili:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "BOOT.CFG could not be saved. | Impossibile salvare BOOT.CFG."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "BOOT.CFG is unavailable; the log view remains read-only. | BOOT.CFG non è disponibile; la visualizzazione del registro resta in sola lettura."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Boot flags unavailable. | Flag di avvio non disponibili."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Boot options: | Opzioni di avvio:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Bound | Perif."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Build %s | Build %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Build | Build"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Built-in driver: %s\nKernel build: %s\nDevices bound: %u\nState: %s\n\nBoot policy:\n%s | Driver incorporato: %s\nBuild del kernel: %s\nPeriferiche associate: %u\nStato: %s\n\nCriteri di avvio:\n%s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Built-in drivers (kernel build; bindings and boot policy) | Driver incorporati (build del kernel; associazioni e criteri di avvio)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Built-in | Incorporato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Bus: %s   Channel/unit: %u/%u\n | Bus: %s   Canale/unità: %u/%u\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "CID %s\n | CID %s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "CPU details unavailable. | Dettagli della CPU non disponibili."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "CPU: %s | CPU: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Cannot apply: a profile with this name already exists. | Impossibile applicare: esiste già un profilo con questo nome."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Cannot apply: the name is not valid. | Impossibile applicare: il nome non è valido."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Cannot save performance settings (error %d). | Impossibile salvare le impostazioni delle prestazioni (errore %d)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Cannot save: %s. | Impossibile salvare: %s."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Changes take effect at the next desktop start. | Le modifiche avranno effetto al prossimo avvio del desktop."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Changes to these settings take effect after restarting the computer. | Le modifiche a queste impostazioni diventano effettive dopo il riavvio del computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Choose the default hardware profile and how long the start-up menu waits. | Scegliere il profilo hardware predefinito e il tempo di attesa all'avvio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "CiukiOS Device Manager\nInventory generation: %u%s\n\n | Gestione periferiche di CiukiOS\nGenerazione dell'inventario: %u%s\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Click Next to choose a driver for the first device. | Fare clic su Avanti per scegliere un driver per la prima periferica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Close | Chiudi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Configured: %u..%u KiB | Configurata: %u..%u KiB"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Configured: virtual memory disabled | Configurata: memoria virtuale disattivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Confirm Device Disable | Conferma disattivazione periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Confirm Device Removal | Conferma rimozione periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Confirm Profile Delete | Conferma eliminazione profilo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Copy \"%s\" to: | Copia \"%s\" in:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Copy Profile | Copia profilo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1748,59 +1777,22 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_SYSTEM, "Default profile set. | Profilo predefinito impostato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Default | Predefinito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Delete | Elimina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Described capabilities: | Funzionalità descritte:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Desktop computer | Computer desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Details... | Dettagli..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Device Manager report | Rapporto di Gestione periferiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Device Manager | Gestione periferiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Device installed | Periferica installata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Device settings saved. | Impostazioni della periferica salvate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Device | Periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Disable virtual memory | Disattiva memoria virtuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Disable | Disattiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Disabled | Disattivato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Disabling this device will cause it to stop functioning. Do you really want to disable it? | Se si disattiva la periferica, smetterà di funzionare. Disattivarla?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Discovered | Rilevato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Disk Compression: | Compressione disco:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Disk Management... | Gestione disco..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Driver Details | Dettagli driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Driver name: | Nome del driver:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Driver pack | Pacchetto driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Driver package files | File del pacchetto di driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Driver recorded. Restart to take effect. | Driver registrato. Riavviare per renderlo effettivo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Driver update pending: %s (loaded after a restart)\n | Aggiornamento driver in sospeso: %s (caricato dopo un riavvio)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Driver | Driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Driver: %s\nProvider: %s\nVersion: %s\nMatching ID: %s\nService: %s\nQualification: %s\nFiles:\n | Driver: %s\nFornitore: %s\nVersione: %s\nID corrispondente: %s\nServizio: %s\nQualificazione: %s\nFile:\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Driver: %s (%s) | Driver: %s (%s)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Drivers | Driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Enable selected startup item | Attiva l'elemento di avvio selezionato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Enable | Attiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Enabled | Attivato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Enter a number of seconds from 0 to 999. | Immettere un numero di secondi da 0 a 999."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Enter minimum and maximum sizes in KiB. | Immettere le dimensioni minima e massima in KiB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Enter one drive letter, C through Z. The drive must be a writable fixed FAT volume. | Immettere una lettera di unità da C a Z. L'unità deve essere un volume FAT fisso e scrivibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Family %u, model %u, stepping %u | Famiglia %u, modello %u, stepping %u"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "File System Properties | Proprietà file system"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "File System... | File system..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "File System: | File system:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Files... | File..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Finish | Fine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Firmware devices | Periferiche del firmware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Firmware inventory changed or is invalid. Close and reopen to refresh. | L'inventario del firmware è cambiato o non è valido. Chiudere e riaprire per aggiornare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Firmware inventory is still being collected. Reopen to refresh. | Raccolta dell'inventario del firmware ancora in corso. Riaprire per aggiornare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Firmware inventory is unavailable. | L'inventario del firmware non è disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Firmware... | Firmware..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Full | Completa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Full; Most: software cursor; Basic: safe software blits; None: DIB.\nRestart the computer to apply the setting. | Completa; Quasi completa: cursore software; Di base: copie software sicure; Nessuna: DIB.\nRiavviare il computer per applicare l'impostazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "General\n\n%s\nClass: %s\nDriver: %s\nStatus: %s\n | Generale\n\n%s\nClasse: %s\nDriver: %s\nStato: %s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "General | Generale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Graphics | Grafica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Graphics... | Grafica..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Graphics: | Grafica:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Hard disk (C..Z): | Disco rigido (C..Z):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Hardware Profile Properties | Proprietà profilo hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Hardware Profiles | Profili hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Hardware acceleration | Accelerazione hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Hardware check | Verifica hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Hardware profile \"%s\".\nA portable computer can start with different hardware. | Profilo hardware \"%s\".\nUn computer portatile può avviarsi con hardware diverso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Hardware profile copied. | Profilo hardware copiato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1808,174 +1800,66 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_SYSTEM, "Hardware profile moved. | Profilo hardware spostato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Hardware profile renamed. | Profilo hardware rinominato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Hardware profile settings could not be read; defaults are in use. | Impossibile leggere le impostazioni dei profili hardware; sono in uso i valori predefiniti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Hardware profile: %s | Profilo hardware: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Hardware types | Tipi di hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "INF: %s\n\nCannot install: %s | INF: %s\n\nImpossibile installare: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Input policy unavailable. | Criterio di input non disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Input policy: %s | Criterio di input: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Install disabled | Installa disattivato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Install driver from pack | Installa driver dal pacchetto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Install driver from pack... | Installa driver dal pacchetto..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Install | Installa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Interrupt routing unqualified | Instradamento degli interrupt non qualificato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Invalid | Non valido"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Inventory incomplete or truncated; unlisted facts are unknown. | Inventario incompleto o troncato; i dati non elencati sono sconosciuti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Item | Elemento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Later | In seguito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Legacy | Legacy"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Let me specify my own settings | Specifica impostazioni personalizzate"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Let the system manage virtual memory | Consenti al sistema di gestire la memoria virtuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Loader | Loader"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Loader, firmware and native resource leases | Assegnazioni di risorse di loader, firmware e driver nativi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Location | Percorso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Logs | Registri"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Managed automatically by the system | Gestita automaticamente dal sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Memory | Memoria"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Memory: | Memoria:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Minimum (KiB)          Maximum (KiB) | Minimo (KiB)           Massimo (KiB)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Mobile or docking system | Sistema portatile o docking"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "More resources in the lease list. | Altre risorse nell'elenco delle assegnazioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Move Down | Sposta giù"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Move Up | Sposta su"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Name | Nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Network server | Server di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "New name for the hardware profile: | Nuovo nome del profilo hardware:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Next > | Avanti >"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Next INF | INF successivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Next files | File successivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Next | Successiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "No devices in the selected class.\n | Nessuna periferica nella classe selezionata.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "No driver is available for this type of hardware. Install a driver package first (Device Manager, Install driver from pack). | Nessun driver disponibile per questo tipo di hardware. Installare prima un pacchetto di driver (Gestione periferiche, Installa driver dal pacchetto)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "No driver list is available for this device. Driver name: | Nessun elenco di driver disponibile per la periferica. Nome del driver:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "No files. | Nessun file."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "No firmware devices recorded. Firmware data may be absent or invalid. | Nessuna periferica del firmware registrata. I dati del firmware potrebbero mancare o non essere validi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "No more INF packages in this location. Select another folder or CD. | Nessun altro pacchetto INF in questo percorso. Selezionare un'altra cartella o un altro CD."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "No readable INF packages found, or the folder exceeds the bounded scan limit. | Nessun pacchetto INF leggibile trovato oppure la cartella supera il limite di analisi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "No resource assignment recorded. | Nessuna assegnazione di risorse registrata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "No resources are held while the device is disabled or removed. | Nessuna risorsa è trattenuta mentre la periferica è disattivata o rimossa."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "No startup programs. | Nessun programma di avvio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "No | No"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "No, I want to select the hardware from a list | No, selezionare l'hardware da un elenco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "None bound | Nessuno associato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "None | Nessuna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Not enough memory to prepare the report. | Memoria insufficiente per preparare il rapporto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Not enough memory to preview the package. | Memoria insufficiente per l'anteprima del pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Not enough memory. | Memoria insufficiente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Only administrators can change performance settings. | Solo gli amministratori possono modificare le impostazioni delle prestazioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Other... | Altro..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Owner | Proprietario"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Owner: %s\nType: %s\nAssignment: %s\nState: %s\nGeneration: %u | Proprietario: %s\nTipo: %s\nAssegnazione: %s\nStato: %s\nGenerazione: %u"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "PC Cards (PCMCIA): | Schede PC (PCMCIA):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "PCI %02X:%02X.%u   ID %04X:%04X\nSubsystem %04X:%04X   Revision %02X\nClass %02X:%02X:%02X\n | PCI %02X:%02X.%u   ID %04X:%04X\nSottosistema %04X:%04X   Revisione %02X\nClasse %02X:%02X:%02X\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Pack folder or mounted CD location: | Cartella del pacchetto o percorso del CD montato:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Pagefile inactive | File di paging inattivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Pagefile unavailable | File di paging non disponibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Performance settings apply after restarting the computer. | Le impostazioni delle prestazioni vengono applicate dopo il riavvio del computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Performance status | Stato delle prestazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Performance | Prestazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "PnP BIOS | BIOS PnP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Portable | Portatile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Previous | Precedente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Print Device Manager report | Stampa rapporto di Gestione periferiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Print... | Stampa..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Profile | Profilo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Programs run when the desktop starts. Hold Shift to skip once. | Programmi eseguiti all'avvio del desktop. Tenere premuto MAIUSC per saltarli una volta."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Properties... | Proprietà..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "RAM %llu MB, %llu MB available, %u processes | RAM %llu MB, %llu MB disponibili, processi: %u"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Read-ahead | Lettura anticipata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Refresh log | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Refresh | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Registered to: | Registrato a:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Remove driver package | Rimuovi pacchetto di driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Remove driver package... | Rimuovi pacchetto di driver..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Remove this adapter's imported package? The native driver remains the default. | Rimuovere il pacchetto importato per questa scheda? Il driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Remove | Rimuovi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Rename Profile | Rinomina profilo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Rename... | Rinomina..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Report uses the retained inventory; no hardware detection was performed.\n | Il rapporto usa l'inventario memorizzato; non è stato eseguito alcun rilevamento hardware.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Report | Rapporto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Resource Lease | Assegnazione risorsa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Resources\n\n%s\n | Risorse\n\n%s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Resources | Risorse"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Restart required. Manual settings use the selected fixed FAT drive.\nDisabling virtual memory reduces available program memory. | Riavvio necessario. Le impostazioni manuali usano l'unità FAT fissa selezionata.\nLa disattivazione della memoria virtuale riduce la memoria disponibile per i programmi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Restart the computer for the change to take effect. | Riavviare il computer per rendere effettiva la modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Restart... | Riavvia..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Saved. Serial logging changes at the next boot. | Salvato. La registrazione seriale cambierà al prossimo avvio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Select a hardware profile first. | Selezionare prima un profilo hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Select the default profile if I do not choose in | Usa il profilo predefinito se non scelgo entro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Select the driver for this %s device: | Selezionare il driver per la periferica di tipo %s:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Select the driver for this hardware device: | Selezionare il driver per la periferica hardware:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Select the driver to use for this device at the next start: | Selezionare il driver da usare per la periferica al prossimo avvio:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Select the type of hardware you want to install: | Selezionare il tipo di hardware da installare:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Selected class or device | Classe o periferica selezionata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Selected class: %s\n\n | Classe selezionata: %s\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Serial log at next boot | Registro seriale al prossimo avvio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Serial logging changes take effect after restarting CiukiOS. | Le modifiche alla registrazione seriale hanno effetto dopo il riavvio di CiukiOS."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Set Default | Predefinito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Settings saved. Restart the computer for the changes to take effect. | Impostazioni salvate. Riavviare il computer per rendere effettive le modifiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Settings saved. Restart the computer to apply them. | Impostazioni salvate. Riavviare il computer per applicarle."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Settings | Impostazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Source | Origine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Start-up settings saved. | Impostazioni di avvio salvate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "StartUp folder | Cartella Esecuzione automatica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Startup list unavailable. Check registry and shortcuts. | Elenco di avvio non disponibile. Controllare Registro di sistema e collegamenti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Startup | Avvio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "State | Stato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Status | Stato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "System Resources: | Risorse di sistema:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "System summary\nVersion: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamily %u, model %u, stepping %u\nRAM: %llu KiB   Available at applet start: %llu KiB\nDevices: %u   Drivers: %u   Retained resource leases: %u\n\n | Riepilogo di sistema\nVersione: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamiglia %u, modello %u, stepping %u\nRAM: %llu KiB   Disponibile all'avvio dell'applet: %llu KiB\nPeriferiche: %u   Driver: %u   Risorse assegnate trattenute: %u\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "System summary | Riepilogo di sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "System | Sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "The device is no longer in the inventory. Choose Refresh. | La periferica non è più presente nell'inventario. Scegliere Aggiorna."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "The driver could not be recorded. | Impossibile registrare il driver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "The driver for %.64s is installed. Device Manager shows its state. | Il driver per %.64s è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "The driver for this device is installed. Device Manager shows its state. | Il driver per questa periferica è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "The last hardware profile cannot be deleted. | Impossibile eliminare l'ultimo profilo hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "The location is too long. | Il percorso è troppo lungo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "The name is not valid. Use 1 to 31 printable characters, no \"=\", and no leading or trailing space. | Nome non valido. Usare da 1 a 31 caratteri stampabili, senza \"=\" e senza spazi iniziali o finali."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "The package could not be installed. | Impossibile installare il pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "The report could not be opened for printing. | Impossibile aprire il rapporto per la stampa."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "The settings could not be saved: %s. | Impossibile salvare le impostazioni: %s."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "The shutdown dialog could not be opened. | Impossibile aprire la finestra di chiusura della sessione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "The system can search for devices that have no working driver, or you can choose the hardware from a list. | Il sistema può cercare le periferiche prive di un driver funzionante oppure è possibile scegliere l'hardware da un elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "The system did not find any new hardware that needs a driver. | Non è stato trovato nuovo hardware che necessiti di un driver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "The system found the following devices that have no working driver: | Sono state trovate le seguenti periferiche prive di un driver funzionante:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "The system is ready to record the driver for your hardware. | Il sistema è pronto a registrare il driver per l'hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "The system is searching for new hardware. Please wait... | Ricerca di nuovo hardware in corso. Attendere..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "This device is disabled.\n | La periferica è disattivata.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "This hardware profile is in use and cannot be deleted. | Il profilo hardware è in uso e non può essere eliminato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "This is a portable computer | Questo è un computer portatile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "This wizard helps you install a driver for hardware that is not working yet. | Questa procedura guidata consente di installare un driver per l'hardware che non funziona ancora."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "To continue, click Next. | Per continuare, fare clic su Avanti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "To record the driver, click Finish. You must restart the computer for it to take effect. | Per registrare il driver, fare clic su Fine. Per renderlo effettivo è necessario riavviare il computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Type | Tipo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Typical role of this computer; read-ahead: None, 16, 32 or 64 KiB. | Ruolo tipico del computer; lettura anticipata: Nessuna, 16, 32 o 64 KiB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Unavailable | Non disponibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Unknown device | Periferica sconosciuta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Unknown | Sconosciuto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Unsupported or incomplete | Non supportato o incompleto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Update Driver | Aggiorna driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Update Driver... | Aggiorna driver..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Update Driver: %s | Aggiorna driver: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Update | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Uptime unavailable. | Tempo di attività non disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Use 0 <= minimum <= maximum <= 1048576 KiB; maximum must be at least 4 KiB. | Usare 0 <= minimo <= massimo <= 1048576 KiB; il massimo deve essere almeno 4 KiB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Version %s | Versione %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Virtual Memory | Memoria virtuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Virtual Memory... | Memoria virtuale..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Virtual Memory: | Memoria virtuale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Wait until I select a hardware profile | Attendi la selezione di un profilo hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Warning: you are about to remove this device from your system. It is detected again at the next restart. Do you want to continue? | Avviso: la periferica sta per essere rimossa dal sistema. Verrà rilevata di nuovo al prossimo riavvio. Continuare?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "When CiukiOS starts | All'avvio di CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "When you click Next, the system looks for devices that have no working driver. This can take a moment. | Quando si fa clic su Avanti, il sistema cerca le periferiche prive di un driver funzionante. L'operazione può richiedere qualche istante."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Yes (Recommended) | Sì (consigliato)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Yes | Sì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "You can still choose the hardware from a list. Click Next to see the hardware types. | È comunque possibile scegliere l'hardware da un elenco. Fare clic su Avanti per visualizzare i tipi di hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "You must be an administrator to change this setting. | Per modificare questa impostazione è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "device | periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "disabled | disattivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "enabled | attivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "redetect | nuovo rilevamento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "seconds | secondi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_TASKBAR, "Add... | Aggiungi..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_TASKBAR, "Advanced... | Avanzate..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */

@@ -28,7 +28,7 @@ FILES = {
     'multimedia.inc': ['CP_MULTIMEDIA'], 'codecs_ui.inc': ['CP_MULTIMEDIA'],
     'fonts.c': ['CP_FONTS'], 'setup_ui.inc': ['CP_UNINSTALL'],
     'programs_owned.inc': ['CP_UNINSTALL'],
-    'hardware.inc': ['CP_SYSTEM', 'CP_ADDHW'], 'driver_pack_ui.c': ['CP_SYSTEM', 'CP_ADDHW'],
+    'driver_pack_ui.c': ['CP_DEVICES', 'CP_DRIVERS', 'CP_ADDHW'],
 }
 
 def generate():
@@ -46,14 +46,29 @@ def generate():
             for page in pages:
                 rows.add((page, names))
     for name, pages in FILES.items():
-        add(pages, (ROOT / 'apps/control' / name).read_text())
+        source = (ROOT / 'apps/control' / name).read_text()
+        if name == 'internet.inc':
+            # Programs is a category spoke backed by the existing Programs tab.
+            start = source.index('    case 4:', source.index('static void internet_build'))
+            end = source.index('    case 5:', start)
+            add(['CP_DEFAULT_PROGRAMS'], source[start:end])
+            source = source[:start] + source[end:]
+        add(pages, source)
+    settings = (ROOT / 'apps/desktop/settings.c').read_text()
+    add(['CP_DISPLAY'], settings[settings.index('desk_wallpaper_pattern_labels'):settings.index('cfg_theme_names')])
+    hardware = (ROOT / 'apps/control/hardware.inc').read_text()
+    functions = list(re.finditer(r'^static [^;\n]+\([^;\n]*\)', hardware, re.M))
+    for i, f in enumerate(functions):
+        name = re.search(r'(\w+)\(', f[0]).group(1)
+        pages = ['CP_PERFORMANCE'] if name.startswith('perf_') else ['CP_DEVICES'] if name.startswith('dm_') else ['CP_ADDHW'] if name.startswith('aw_') else ['CP_SYSTEM']
+        add(pages, hardware[f.start():functions[i+1].start() if i+1<len(functions) else len(hardware)])
     app = (ROOT / 'apps/control/app.c').read_text()
     # Private helper functions: include their dialogs and dynamic arrays.
     helpers = {'appearance_': ['CP_DISPLAY', 'CP_DESKTOP_THEMES'],
                'web_': ['CP_DESKTOP_WEB'], 'advanced_': ['CP_DISPLAY'],
                'taskbar_': ['CP_TASKBAR'], 'system_pages': ['CP_SYSTEM'],
-               'properties': ['CP_SYSTEM'], 'details': ['CP_SYSTEM'],
-               'firmware_show': ['CP_SYSTEM']}
+               'properties': ['CP_DEVICES'], 'details': ['CP_DRIVERS'],
+               'firmware_show': ['CP_DEVICES']}
     functions = list(re.finditer(r'^static [^;\n]+\([^;\n]*\)\n\{', app, re.M))
     for i, f in enumerate(functions):
         name = re.search(r'(\w+)\(', f[0]).group(1)

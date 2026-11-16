@@ -37,7 +37,11 @@ static int midi_endpoint(void *ctx,struct ciuki_audio_endpoint *q)
 }
 static const char *const pages[] = {"home", "display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers",
     "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional",
-    "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications", "themes", "effects", "desktop-web", "printers"};
+    "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications", "themes", "effects", "desktop-web", "printers"
+#ifndef CIUKI_CPUI_BASELINE_BUILD
+    , "performance", "default-programs", "accwiz"
+#endif
+};
 static uint32_t portrait[256 * 256], pixels[1024 * 768];
 static struct cp_app a; static struct du_ui u;
 static int account_read;
@@ -108,6 +112,9 @@ static unsigned cpfunc_state_buttons(const struct du_widget *items, unsigned cou
 #endif
 static unsigned frame(const char *folder, const char *name)
 {
+#if defined(CIUKI_CPUI) && !defined(CIUKI_CPUI_BASELINE_BUILD)
+    cpui_title=cp_window_title(&a);
+#endif
     la_prepare();
     u.dirty = 1; du_render(&u);
     la_save(folder, name, pixels, u.canvas.width, u.canvas.height);
@@ -194,6 +201,21 @@ int main(int argc, char **argv)
         assert(!cp_attach(&a, &u, cp_page_index(pages[p])));
         char name[64]; snprintf(name, sizeof(name), "control-%s", pages[p]);
         issues += frame(folder, name); frames++;
+#if defined(CIUKI_CPUI) && !defined(CIUKI_CPUI_BASELINE_BUILD)
+        if(!strcmp(pages[p],"display")) {
+            struct du_widget *pictures=NULL;
+            for(unsigned k=0;k<u.count;k++) if(u.widgets[k].kind==DU_LISTVIEW) pictures=&u.widgets[k];
+            assert(pictures);du_post(&u,DU_EV_SELECT,pictures->id,0);
+            for(int pattern=0;pattern<DESK_WALL_PATTERNS;pattern++) {
+                du_post(&u,DU_EV_SELECT,CP_WALL_PATTERN,pattern);
+                snprintf(name,sizeof(name),"control-background-pattern%d",pattern);issues+=frame(folder,name);frames++;
+            }
+            du_combo_drop(&u,du_get(&u,CP_WALL_PATTERN),1);
+            issues+=frame(folder,"control-background-pattern-menu");frames++;
+            du_combo_drop(&u,du_get(&u,CP_WALL_PATTERN),0);
+            cp_open(&a,CP_HOME);cp_open(&a,CP_DISPLAY);
+        }
+#endif
         if(a.page==CP_MULTIMEDIA) {
             /* fx-midisf: the MIDI tab with two catalogued banks (one the
              * default), then Tab order list -> Add SoundFont... */

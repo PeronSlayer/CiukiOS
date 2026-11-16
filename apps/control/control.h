@@ -510,12 +510,12 @@ struct cp_app {
     int pointer_valid;
     unsigned pointer_indices[CFG_POINTER_BUILTINS+CFG_POINTER_USERS];
     struct du_item pointer_schemes[CFG_POINTER_BUILTINS+CFG_POINTER_USERS], pointer_roles[CFG_POINTER_ROLES];
-    struct du_item theme_items[CFG_THEMES], wall_items[CP_WALLPAPERS + 16], key_items[CFG_KEYS_COUNT], tab_items[CP_PAGES];
+    struct du_item theme_items[CFG_THEMES], wall_items[CP_WALLPAPERS + 2 + DESK_BUILTIN_WALLPAPERS], key_items[CFG_KEYS_COUNT], tab_items[CP_PAGES];
     struct du_item layout_items[CFG_KEYS_COUNT], switch_items[3];
     char key_labels[CFG_KEYS_COUNT][80];
     int key_ids[CFG_KEYS_COUNT], key_count, key_selected, layout_choice;
     int keyboard_loaded[14]; /* three-way merge baseline for the keyboard page */
-    char wall_labels[CP_WALLPAPERS + 16][48];
+    char wall_labels[CP_WALLPAPERS + 2 + DESK_BUILTIN_WALLPAPERS][48];
     uint32_t preview[192 * 144];
     int preview_valid;
     struct desk_image image;
@@ -635,6 +635,7 @@ void cp_tick(struct cp_app *);
 void cp_jobs_poll(struct cp_app *);
 void cp_settings_changed(struct cp_app *);
 void cp_open(struct cp_app *, int page);
+const char *cp_window_title(const struct cp_app *);
 void cp_soundfont_install(struct cp_app *, const char *path);
 void cp_uninstall_icons(struct cp_app *);   /* fx-exeicons: refresh Add/Remove icons after the icon worker published */
 int cp_snapshot_valid(const struct ciuki_devices_info *);

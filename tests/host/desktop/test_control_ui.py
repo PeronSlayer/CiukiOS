@@ -74,6 +74,8 @@ class ControlUITests(unittest.TestCase):
                    *LANE.TOOLKIT, 'tests/host/l10n/fit/overlap_test.c']
         includes = ['-DCIUKI_CPUI', '-I', str(ROOT / 'apps/control'), '-I', str(ROOT / 'apps/libdeskui'),
                     '-I', str(ROOT / 'tests/host/desktop'), '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *ft.includes()]
+        if STAGE == 'before':
+            includes.append('-DCIUKI_CPUI_BASELINE_BUILD')
         actual, defects = {}, []
         for fixture in FIXTURES:
             paths = [f'tests/host/l10n/{fixture}.c', *sources]

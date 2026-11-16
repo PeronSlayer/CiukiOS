@@ -17,6 +17,7 @@ static const char *const desk_l10n_shared[] __attribute__((unused)) = {
     N_("User Accounts and Security"), N_("Clock, Language and Region"), N_("Accessibility"),
     N_("Programs"), N_("System and Maintenance"), N_("Desktop Themes"), N_("Desktop Web"), N_("Visual Effects"), N_("Fonts"),
     N_("System Sounds"), N_("Sounds and Audio Devices"), N_("Internet Options"), N_("Power Management"),
+    N_("Drivers"), N_("Performance"), N_("Default Programs"),
     /* Launcher labels (catalog.h) */
     N_("Graphics Demo"), N_("Hardware Report"), N_("System Configuration"), N_("Printers"),
     N_("Network Neighborhood and Sharing"), N_("Resource Meter"), N_("Scheduled Tasks"), N_("System Information"),

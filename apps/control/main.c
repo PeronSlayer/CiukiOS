@@ -89,7 +89,7 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     char *settings_next; size_t settings_next_length;
     int remove_settings_done, remove_settings_error;
     struct ciuki_display_engine_info generic_engine;
-    struct ciuki_accel_info engine; int engine_ok; uint64_t engine_next; int title_page;
+    struct ciuki_accel_info engine; int engine_ok; uint64_t engine_next; const char *window_title;
     uint32_t joystick_serial, touchpad_serial;
     int touchpad_supported; uint64_t touchpad_next;
     struct cp_job codec_job;struct cpc_request codec_request;struct cpc_result codec_result;
@@ -1344,12 +1344,9 @@ static void idle(void *arg)
         if (cp_job_start(&m->assets,read_assets,m,notify_completion,m)) m->assets_ready=1;
     }
     if (m->window.configured && m->ui.frame_count) { cp_fonts_poll(&m->app);cp_menu_poll(&m->app); }
-    if (m->title_page!=m->app.page) {
-        m->title_page=m->app.page;
-        const char *title=m->app.page==CP_DISPLAY ? _("Display Properties") :
-            m->app.page==CP_DEVICES || m->app.page==CP_DRIVERS ? _("System") :
-            m->app.page==CP_PASSWORDS ? _("User Accounts") : _("Control Panel");   /* sec-user-04: the Passwords alias */
-        for (unsigned k=0;k<CP_APPLETS;k++) if (cp_applets[k].page==m->app.page && m->app.page!=CP_DISPLAY) title=D_("desktop", cp_applets[k].label);
+    const char *title=cp_window_title(&m->app);
+    if (!m->window_title || strcmp(m->window_title,title)) {
+        m->window_title=title;
         du_window_set_title(&m->window,title);
     }
     uint64_t mono=du_now();
@@ -1928,7 +1925,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     int width,height; panel_size(&width,&height);
     if (width>(int)h->screen_w-16) width=CP_WIDTH;
     if (height>(int)h->screen_h-100) height=CP_HEIGHT;
-    m->saved_w=width; m->saved_h=height; m->title_page=-99;
+    m->saved_w=width; m->saved_h=height; m->window_title=NULL;
     if ((!cp_display_page(page) && page!=CP_ADAPTER && page!=CP_FONTS ? du_window_open_resizable(&m->window, &m->ui, channel, width, height, _("Control Panel"), CP_WIDTH, CP_HEIGHT) :
          du_window_open(&m->window, &m->ui, channel, CP_WIDTH, CP_HEIGHT, _("Control Panel")))) {
         fprintf(stderr, "Control Panel: desktop connection failed: %s\n", strerror(errno));

@@ -10,8 +10,10 @@
 #include <string.h>
 #include "l10n.h"   /* fx-l10n */
 
-const char *const desk_wallpaper_pattern_names[DESK_WALL_PATTERNS]={"none","bricks","buttons","checkerboard","circles","tiles"};
-const char *const desk_wallpaper_pattern_labels[DESK_WALL_PATTERNS]={N_("None"),N_("Bricks"),N_("Buttons"),N_("Checkerboard"),N_("Circles"),N_("Tiles")};
+const char *const desk_wallpaper_pattern_names[DESK_WALL_PATTERNS]={"none","bricks","buttons","checkerboard","circles","tiles",
+    "dots","sparse","fine-checkerboard","diagonal-down","diagonal-up","horizontal","vertical","lattice"};
+const char *const desk_wallpaper_pattern_labels[DESK_WALL_PATTERNS]={N_("None"),N_("Bricks"),N_("Buttons"),N_("Checkerboard"),N_("Circles"),N_("Tiles"),
+    N_("Dots"),N_("Sparse dots"),N_("Fine checkerboard"),N_("Diagonal \\"),N_("Diagonal /"),N_("Horizontal lines"),N_("Vertical lines"),N_("Lattice")};
 
 const char *const cfg_theme_names[CFG_THEMES] = {N_("Platinum"), N_("Ciuki Blue")};
 const char *const cfg_mode_names[CFG_WALL_MODES] = {"center", "stretch", "tile", "fit", "fill"};
@@ -127,6 +129,13 @@ static int wallpaper_value(const char *v)
     if (!strncmp(v, "pattern:", 8) && v[8] >= '0' && v[8] <= '7' && !v[9]) return 1;
     if (!strncmp(v, "builtin:", 8)) return v[8] != 0 && strlen(v) < 48;
     return v[0] == '/' && !strstr(v, "/../") && printable(v);
+}
+static void wallpaper_normalize(char *wallpaper,int *pattern)
+{
+    if(!strncmp(wallpaper,"pattern:",8) && wallpaper[8]>='0' && wallpaper[8]<='7' && !wallpaper[9]) {
+        *pattern=DESK_WALL_LEGACY_FIRST+wallpaper[8]-'0';
+        strcpy(wallpaper,"none");
+    }
 }
 
 static void extra_add(struct ciuki_settings *s, const char *line)
@@ -511,6 +520,11 @@ int cfg_parse(struct ciuki_settings *s, const char *text, size_t length)
     }
     if (keyboard_seen && !default_seen) s->keyboard_default=s->keyboard;
     cfg_keyboard_sanitize(s);
+    /* Normalize after all keys: a later wallpaper_pattern=none must not
+     * overwrite an old list selection. Saved themes have the same encoding. */
+    wallpaper_normalize(s->wallpaper,&s->wallpaper_pattern);
+    for(unsigned k=0;k<CFG_DESKTOP_THEMES;k++)
+        wallpaper_normalize(s->desktop_themes[k].wallpaper,&s->desktop_themes[k].wallpaper_pattern);
     reg_sanitize(&s->regional);
     if(!s->appearance_set) appearance_from_skin(s);
     /* fx-themes: a file saved with the earlier skin value ("Ciuki Blue" chosen again on an earlier image)
@@ -1071,6 +1085,7 @@ int cfg_desktop_theme_use(struct ciuki_settings *s,const char *name,struct sound
         if(t->scheme[0]) strcpy(s->scheme,t->scheme);
         s->wallpaper_pattern=t->wallpaper_pattern;
         strcpy(s->wallpaper,t->wallpaper); s->wallpaper_mode=t->wallpaper_mode; s->desktop_color=t->desktop_color;
+        wallpaper_normalize(s->wallpaper,&s->wallpaper_pattern);
         s->saver_enabled=t->saver_enabled; s->saver_seconds=t->saver_seconds; s->saver_kind=t->saver_kind;
         (void)cfg_pointer_select(s,(unsigned)t->pointer_scheme); /* a theme replaces every pointer role */
         s->document_icon=t->document_icon; s->recycle_icon=t->recycle_icon; *sounds=t->sounds; strcpy(s->desktop_theme_name,t->name);
