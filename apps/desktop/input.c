@@ -623,6 +623,21 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
             else desk_move(d,d->drag,f.x+dx,f.y+dy);
             break;
         }
+        /* A tray menu may belong to a hidden/unfocused window. Esc still
+         * ends its capture; it must not depend on activating that owner.
+         * Focused owners retain their toolkit's one-level cascade handling. */
+        if (e.code == DU_KEY_ESC && e.value == 1) {
+            int popup = -1;
+            for (int k = 0; k < DESK_CLIENTS; k++) {
+                const struct desk_client *c = &d->clients[k];
+                if (c->window && !c->minimized && desk_noactivate(c) &&
+                    (popup < 0 || c->order > d->clients[popup].order)) popup = k;
+            }
+            if (popup >= 0 && desk_window_slot(d, d->clients[popup].owner_id) != d->focus) {
+                desk_popups_dismiss(d, -1, d->mouse_x, d->mouse_y);
+                break;
+            }
+        }
         /* G25 Magnifier shortcuts (Windows logo key with the arrows and Page keys). */
         if (d->shell && desk_access_shortcut && desk_access_shortcut(d, e.code, e.value)) break;
         /* Shell shortcuts and menus (shell.c): Win, Ctrl+Esc, Alt+Tab, Alt+F4, menu keys, built-in windows. */

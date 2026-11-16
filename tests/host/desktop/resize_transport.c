@@ -57,6 +57,13 @@ static int fd_new(struct surface *s, int writable)
     }
     assert(0); return -1;
 }
+int rt_fcntl(int fd, int command, ...)
+{
+    if (fd >= 10 && fd < 256 && fds[fd].s) {
+        assert(command == F_DUPFD_CLOEXEC); return fd_new(fds[fd].s, fds[fd].writable);
+    }
+    assert(command == F_SETFD); return fcntl(fd, command, FD_CLOEXEC);
+}
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t format)
 {
     if(rt_fail_create) { errno=ENOMEM; return -1; }

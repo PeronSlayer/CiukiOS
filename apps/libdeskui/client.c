@@ -5,6 +5,7 @@
 #include "completion.h"
 #include "clipboard.h"
 #include <poll.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <ciuki/channel.h>
 #include <ciuki/surface.h>
@@ -89,12 +90,31 @@ static int help_launch(struct du_ui *u, const char *topic, void *ctx)
     return queue(w, &m) ? -errno : 0;
 }
 
+/* A fatal return means this desktop connection is no longer usable. Popup
+ * refusal/allocation and temporary backpressure use their local recovery. */
+static int temporary_io(int error)
+{ return error == EINTR || error == EAGAIN || error == ENOMEM; }
+
+static int connection_lost(struct du_window *w, int error, const char *reason)
+{
+    fprintf(stderr, "[deskui] desktop connection lost (%s): %s\n", reason, strerror(error));
+    w->error = error; w->closed = 1; errno = error; return -1;
+}
+
+/* Owned CREATE attachments belong to the FIFO until sent or discarded. */
+static void queued_surface_release(struct ciuki_message *m)
+{
+    if (m->data[3] && m->data[1] == DESK_CREATE_WINDOW && m->fd_count == 1) {
+        close(m->fds[0]); m->fds[0] = 0; m->fd_count = 0;
+    }
+}
+
 static int flush(struct du_window *w)
 {
     while (w->count) {
         if (ciuki_channel_send(w->channel, &w->tx[w->head], DONTWAIT)) {
-            if (errno == EAGAIN || errno == EINTR) return 0;
-            w->error = errno; w->closed = 1; return -1;
+            if (temporary_io(errno)) return 0;
+            return connection_lost(w, errno, "transport");
         }
         if (startup.window==w && startup.copy_end && w->tx[w->head].data[1]==DESK_DAMAGE) {
             uint64_t submitted=du_now();
@@ -107,6 +127,7 @@ static int flush(struct du_window *w)
                 (unsigned long long)startup_us(startup.opened,submitted));
             startup.window=NULL;
         }
+        queued_surface_release(&w->tx[w->head]);
         w->head = (w->head + 1) % DU_TX_MAX; w->count--;
     }
     return 0;
@@ -504,6 +525,9 @@ static int owned_create(struct du_window *w, struct du_owned *o, int width, int 
     for (size_t k = 0, count = (size_t)o->info.stride / 4 * o->info.height; k < count; k++) o->pixels[k] = DU_FACE;
     o->back = malloc((size_t)width * (size_t)height * 4);
     if (!o->back) { owned_free(o); errno = ENOMEM; return -1; }
+    /* Dismissal can free o before a blocked CREATE reaches the desktop. */
+    int queued_surface = fcntl(o->surface, F_DUPFD_CLOEXEC, 0);
+    if (queued_surface < 0) { int error = errno; owned_free(o); errno = error; return -1; }
     o->width = width; o->height = height; o->damaged = 0; o->cursor_sent = ~0u;
     o->sent_caret = (struct du_rect){0};
     o->style = style; o->owner = owner; o->n = n;
@@ -520,7 +544,7 @@ static int owned_create(struct du_window *w, struct du_owned *o, int width, int 
     snprintf(o->title, sizeof(o->title), "%s", title);
     desk_message(&m, DESK_CREATE_WINDOW, 44 + (unsigned)len);
     desk_put32(m.data + 4, (uint32_t)physical_w); desk_put32(m.data + 8, (uint32_t)physical_h); desk_put32(m.data + 12, (uint32_t)len);
-    memcpy(m.data + 16, text, len); m.fd_count = 1; m.fds[0] = o->surface;
+    memcpy(m.data + 16, text, len); m.fd_count = 1; m.fds[0] = queued_surface;
     (void)owned_queue(w, o, &m);
     o->state = 1;
     return 0;
@@ -1028,13 +1052,16 @@ int du_window_turn(struct du_window *w, uint64_t now)
     for (unsigned n = 0; n < 32 && w->count < DU_TX_MAX - 2; n++) {
         struct ciuki_message m;
         int r = next_message(w,&m);
-        if (r < 0) { if (errno == EAGAIN || errno == EINTR) break; w->error = errno; w->closed = 1; return -1; }
-        if (!r) { w->closed = 1; du_release(w->ui); return 0; }
+        if (r < 0) { if (temporary_io(errno)) break; return connection_lost(w, errno, "transport"); }
+        if (!r) {
+            if (!w->closing) fprintf(stderr, "[deskui] desktop connection lost (EOF)\n");
+            w->closed = 1; du_release(w->ui); return 0;
+        }
         struct desk_packet p;
         if (!m.sender_pid || (w->server_pid && m.sender_pid != w->server_pid) ||
             m.data[0] != DESK_SHELL_VERSION || m.data[2] != DESK_RESIZE_MINOR || !desk_parse(&m, 0, NULL, &p)) {
             for (unsigned i=0;i<m.fd_count && i<4;i++) close(m.fds[i]);
-            w->error = EIO; w->closed = 1; return -1;
+            return connection_lost(w, EIO, "invalid protocol message");
         }
         for (unsigned i=0;i<m.fd_count && i<4;i++) close(m.fds[i]);
         w->server_pid = m.sender_pid;
@@ -1141,7 +1168,11 @@ int du_window_turn(struct du_window *w, uint64_t now)
         desk_put32(m.data+4,(uint32_t)(w->close_reply_pending-1));
         if (!queue(w,&m)) w->close_reply_pending=0;
     }
-    if (!w->closing && !w->present_pending && replacement(w)) { w->error = errno; w->closed = 1; return -1; }
+    if (!w->closing && !w->present_pending && replacement(w)) {
+        /* The old surface remains valid. Retry the proposal on the next
+         * event/heartbeat instead of killing the application on allocation. */
+        fprintf(stderr, "[deskui] surface resize deferred: %s\n", strerror(errno));
+    }
     if (w->closing) {
         if (w->closing == 1 && w->count < DU_TX_MAX) {
             if (clip_window==w) du_clip_release(); /* render while the channel is still live */
@@ -1188,7 +1219,7 @@ int du_window_turn(struct du_window *w, uint64_t now)
             if (!w->count) {
                 m.data[0] = DESK_SHELL_VERSION; m.data[2] = DESK_RESIZE_MINOR;
                 if (!ciuki_channel_send(w->channel,&m,DONTWAIT)) { w->swap_sent = 1; w->damaged = 0; w->damage_count=0; }
-                else if (errno != EAGAIN && errno != EINTR) { w->error = errno; w->closed = 1; return -1; }
+                else if (!temporary_io(errno)) return connection_lost(w, errno, "transport");
             }
             break; /* The pending swap (including EAGAIN) is retried next turn. */
         } else if (!queue(w, &m)) {
@@ -1223,7 +1254,7 @@ int du_window_turn(struct du_window *w, uint64_t now)
     }
     return flush(w) ? -1 : 1;
 protocol_error:
-    w->error = EIO; w->closed = 1; return -1;
+    return connection_lost(w, EIO, "invalid protocol message");
 }
 
 int du_window_wait(struct du_window *w, uint64_t deadline)
@@ -1261,7 +1292,7 @@ int du_window_wait(struct du_window *w, uint64_t deadline)
         next=du_next_deadline(w->owned_tools[k].tool);if(next<deadline)deadline=next;
     }
     int r=poll(fds,n,du_wait_ms(du_now(),deadline));
-    if (r<0) return errno==EINTR ? 0 : -1;
+    if (r<0) return temporary_io(errno) ? 0 : -1;
     for (unsigned i=0;i<n;i++) if (fds[i].revents&POLLNVAL) { errno=EBADF; return -1; }
     if (w->completion && fds[1].revents) {
         if (fds[1].revents&(POLLERR|POLLHUP)) { errno=EIO; return -1; }
@@ -1295,6 +1326,10 @@ void du_window_destroy(struct du_window *w)
     if (w->completion) {
         if (w->ui) { w->ui->wake=NULL; w->ui->wake_ctx=NULL; }
         du_completion_destroy(w->completion); free(w->completion); w->completion=NULL;
+    }
+    while (w->count) {
+        queued_surface_release(&w->tx[w->head]);
+        w->head = (w->head + 1) % DU_TX_MAX; w->count--;
     }
     if (w->back && w->ui) du_dialog_close_all(w->ui);
     if (w->ui) du_dialog_window(w->ui, NULL, 0, 0);

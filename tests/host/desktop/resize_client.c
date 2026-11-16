@@ -17,6 +17,7 @@ static void measured_render(struct du_ui *u)
 static int measured_compare(const void *a,const void *b,size_t bytes)
 { rt_compared_rows++; return memcmp(a,b,bytes); }
 #define close rt_close
+#define fcntl rt_fcntl
 #define munmap rt_unmap
 #define du_render measured_render
 #define memcmp measured_compare

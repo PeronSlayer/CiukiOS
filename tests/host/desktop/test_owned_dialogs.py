@@ -79,7 +79,7 @@ class OwnedDialogTests(unittest.TestCase):
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                 objects = list(pool.map(compile_unit, enumerate(units)))
             binary = folder / "owned-dialogs"
-            subprocess.run(["clang", "-fsanitize=address,undefined", *objects, str(ft.host()), "-pthread", "-lm", "-o", str(binary)],
+            subprocess.run(["clang", "-fsanitize=address,undefined", "-Wl,--wrap=fcntl", *objects, str(ft.host()), "-pthread", "-lm", "-o", str(binary)],
                            check=True, env=env)
             portrait = load("owned_portrait", ROOT / "apps/desktop/convert_portrait.py")
             (folder / "portrait.xrgb").write_bytes(portrait.convert(ROOT / "assets/brand/ciuki-logo.png"))

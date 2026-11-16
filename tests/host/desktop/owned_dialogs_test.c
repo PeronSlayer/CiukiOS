@@ -16,6 +16,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,19 @@ static struct mq to_desk, to_client;
 static int client_fd = -1, desk_fd = -1, w32_fd = -1;   /* real descriptors (opened on /dev/null): close() is harmless */
 static struct ciuki_surface_info surfaces[1024];
 static uint32_t sent_flags[4096]; static struct ciuki_message sent[4096]; static unsigned sent_count;
+/* fcntl duplication is another retained surface handle, just like a channel
+ * attachment. Mirror the virtual kernel's descriptor metadata for that fd. */
+int __real_fcntl(int, int, ...);
+int __wrap_fcntl(int fd, int command, ...)
+{
+    if (command == F_GETFL || command == F_GETFD) return __real_fcntl(fd, command);
+    va_list args; va_start(args, command); int value = va_arg(args, int); va_end(args);
+    int result = __real_fcntl(fd, command, value);
+    if ((command == F_DUPFD || command == F_DUPFD_CLOEXEC) && result >= 0) {
+        assert(fd < 1024 && result < 1024); surfaces[result] = surfaces[fd];
+    }
+    return result;
+}
 static void push(struct mq *q, const struct ciuki_message *m)
 { assert(q->count < QUEUE); q->m[(q->head + q->count++) % QUEUE] = *m; }
 static int pop(struct mq *q, struct ciuki_message *m)
