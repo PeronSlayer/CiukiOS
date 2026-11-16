@@ -1157,7 +1157,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/src/kernel/fs/blkreq.c" "$root/src/kernel/fs/cache.c" "$root/src/kernel/fs/path.c" "$root/src/kernel/fs/fat.c" \
     "$root/src/kernel/fs/vfs.c" "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" "$root/tests/host/fs/fake.c" \
     "$root/src/kernel/probes/f2_probes_files.c" -o "$out/localtime_test"
-"$out/localtime_test" "$out/fs/fat32.img" "$out/fs/fat16.img"
+"$out/localtime_test" "$out/fs/fat32.img" "$out/fs/fat16.img" "$root/config/desktop-defaults.cfg"
 
 # f9-01: Setup CD media (boot image, ISO, eligibility, manifest) and the
 # kernel model (cdview, boot-CD identification, Setup-mode storage start).

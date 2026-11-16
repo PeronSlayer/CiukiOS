@@ -47,13 +47,13 @@ static int tz_write_store(const char *text, size_t n)
 
 static struct tzr_config tz_config;
 static struct tzr tz_rule;
-static bool tz_loaded, tz_adjusted, tz_busy, tz_unset;
+static bool tz_loaded, tz_adjusted, tz_busy, tz_unset, tz_configured;
 static uint32_t tz_generation;
 
 void timezone_reset(void)
 {
     uint32_t f = irq_save();
-    tz_loaded = tz_adjusted = tz_busy = tz_unset = false; tz_generation = 0;
+    tz_loaded = tz_adjusted = tz_busy = tz_unset = tz_configured = false; tz_generation = 0;
     irq_restore(f);
 }
 
@@ -67,7 +67,8 @@ static void tz_load(void)
     tzr_config_default(&c);
     int error = tz_read_store(text, sizeof(text), &n);
     bool unset = error == -ENOENT || (!error && !n);
-    if (!error && tzr_config_parse(text, n, &c) && tzr_config_rule(&c, &r)) {
+    bool configured = !error && tzr_config_parse(text, n, &c) && tzr_config_rule(&c, &r);
+    if (configured) {
         /* Old Setup's anonymous zero zone is indistinguishable from an
          * unset zone. Named UTC, nonzero offsets, auto-DST off and RTC UTC
          * are explicit settings and must survive package updates. */
@@ -78,7 +79,10 @@ static void tz_load(void)
         tzr_config_rule(&c, &r);
     }
     uint32_t f = irq_save();
-    if (!tz_loaded) { tz_config = c; tz_rule = r; tz_unset = unset; tz_loaded = true; }
+    if (!tz_loaded) {
+        tz_config = c; tz_rule = r; tz_unset = unset;
+        tz_configured = configured && !unset; tz_loaded = true;
+    }
     irq_restore(f);
 }
 
@@ -170,7 +174,7 @@ int file_clock_rtc_offset_at(int64_t wall)
         }
         if (!error) {
             uint32_t f = irq_save();
-            tz_config = c; tz_rule = r; tz_unset = false; tz_generation++;
+            tz_config = c; tz_rule = r; tz_unset = false; tz_configured = true; tz_generation++;
             irq_restore(f);
             klog("[time] step=default_zone zone=%s bias=%d rtc_unchanged=1", c.zone, c.rtc_bias_minutes);
         } else klog("[time] step=default_zone result=deferred error=%d", error);
@@ -192,7 +196,7 @@ static void tz_leave(const struct tzr_config *c, const struct tzr *r, bool chang
     uint32_t f = irq_save();
     if (c) tz_config = *c;
     if (r) tz_rule = *r;
-    if (changed) { tz_unset = false; tz_generation++; }
+    if (changed) { tz_unset = false; tz_configured = true; tz_generation++; }
     tz_busy = false;
     irq_restore(f);
 }
@@ -331,6 +335,10 @@ static int tz_set_utc(int64_t utc, struct tzr_config *c, const struct tzr *r)
 int timezone_discipline(int64_t offset_ms)
 {
     if (!tz_enter()) return -EBUSY;
+    /* Boot could not persist the local-RTC convention (for example on
+     * read-only media). Its wall calendar is not yet a qualified UTC
+     * instant: a network sample must not overwrite it with UTC. */
+    if (!tz_configured) { tz_leave(0, 0, false); return -EAGAIN; }
     struct tzr_config c = tz_config, old = tz_config;
     struct tzr r = tz_rule;
     uint32_t ms;

@@ -29,6 +29,30 @@ lua = load("lua_payload_build", ROOT / "apps/lua/build_lua.py")
 
 
 class ImagePayloadTests(unittest.TestCase):
+    def test_fresh_clock_region(self):
+        sources = image.default_settings_payloads()
+        self.assertEqual(set(sources), {"/system/settings/desktop.cfg"})
+        settings = sources["/system/settings/desktop.cfg"].read_text()
+        values = dict(line.split("=", 1) for line in settings.splitlines()
+                      if line and not line.startswith("#"))
+        self.assertEqual(values, {"regional_locale": "it_IT", "ui_language": "en"})
+        records = image.payload_records(sources)
+        self.assertEqual(records[0]["sha256"], hashlib.sha256(settings.encode()).hexdigest())
+        update = load("clock_update", ROOT / "scripts/make_update.py")
+        self.assertEqual(update.manifest_files({"payloads": records}), {})
+        self.assertEqual(image.stage_sfc(self.work / "clock-sfc", sources), 0)
+        # This is a small host FAT fixture, not a kernel/image build.
+        if shutil.which("mkfs.fat") and shutil.which("mcopy"):
+            volume = self.work / "clock-fat.img"
+            with volume.open("wb") as stream:
+                stream.truncate(4 * 1024 * 1024)
+            subprocess.run(["mkfs.fat", str(volume)], check=True, stdout=subprocess.DEVNULL)
+            directories = {"/system", "/system/settings"}
+            image.populate_payloads(volume, sources, directories)
+            with patch.object(image, "PART_LBA", 0):
+                image.check_payloads(volume, image.payload_records(sources), directories)
+        print("PASS fresh clock region: Italy, English UI, mutable settings, payload hash and FAT read-back")
+
     def soundfont_fixture(self):
         folder=self.work/'soundfonts';folder.mkdir()
         record=json.loads((ROOT/'assets/audio/soundfonts/inventory.json').read_text())
