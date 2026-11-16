@@ -24,6 +24,17 @@ enum { DESK_FONT_UI, DESK_FONT_BOLD, DESK_FONT_TITLE, DESK_FONT_MONO, DESK_FONT_
        DESK_FONT_LABEL,                                       /* Inter 13: desktop icon labels */
        DESK_FONTS };
 const struct desk_font *desk_font(int id);
+/* fx-ciukigram2: per-application text size. DESK_FONT_ZOOMED + id is font id
+ * `id` (a face or an appearance item, as desk_theme->font_ui) drawn at the
+ * process's text zoom, in percent (100 = as the system, 50..200). The zoom is
+ * a static of the linking process, so each application sets its own; text the
+ * application draws with plain ids, its menus and the toolkit's dialogs keep
+ * the system size. A zoomed size equal to a sibling face's atlas (Inter 12 at
+ * 110 % = Inter 13) is drawn from that atlas, unscaled. */
+enum { DESK_FONT_ZOOMED = 64 };
+void desk_text_zoom_set(int percent);
+int desk_text_zoom(void);
+int desk_font_zoomed(int id);                                /* DESK_FONT_ZOOMED + id, or id at 100 % */
 int desk_font_cap(int id);                                   /* capital height in pixels */
 int desk_font_line(int id);                                  /* ascent + descent */
 /* fx-l10nfit: host review harnesses compile with -DCIUKI_TEXT_AUDIT and link

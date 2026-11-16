@@ -51,4 +51,16 @@ class AppearanceTests(unittest.TestCase):
         result=subprocess.run([binary],check=False,capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertIn('PASS glyph scale',result.stdout)
+    def test_text_zoom(self):
+        """fx-ciukigram2: per-application text size through DESK_FONT_ZOOMED font ids."""
+        out=ROOT/'build/host/text-zoom';out.mkdir(parents=True,exist_ok=True)
+        binary=out/'text-zoom'
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                        '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                        '-I'+str(ROOT/'apps/desktop'),
+                        *[str(ROOT/p) for p in ('tests/host/desktop/text_zoom_test.c','apps/desktop/settings.c','apps/desktop/theme.c')],
+                        '-o',str(binary)],check=True)
+        result=subprocess.run([binary],check=False,capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn('PASS text zoom',result.stdout)
 if __name__=='__main__': unittest.main()

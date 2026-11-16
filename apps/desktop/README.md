@@ -74,6 +74,15 @@ Shell and Control Panel API (all in `theme.h`; libdeskui re-exports it):
   SemiBold, Inter 13 Bold (titles), Inconsolata 12 and 12 Bold (CiukNote,
   6x13 cells), Inter 22 Bold (large), Inter 13 (`DESK_FONT_LABEL`, desktop
   icon labels). U+0020-007E, U+00A0-00FF, U+2022, U+2026.
+- Per-application text size (fx-ciukigram2): `desk_text_zoom_set(percent)`
+  (50-200, a static of the linking process, so each application keeps its
+  own) and `desk_font_zoomed(id)`, which returns `DESK_FONT_ZOOMED + id` (or
+  `id` at 100 %). Zoomed ids measure and draw the face or appearance item at
+  the zoom; plain ids, menus and toolkit dialogs keep the system size. A
+  zoomed size equal to a sibling atlas (Inter 12 at 110 % = Inter 13, SemiBold
+  12 = Bold 13, Bold at 22 px) uses that atlas unscaled; other sizes are
+  resampled like appearance fonts. Host test:
+  `tests/host/desktop/text_zoom_test.c` (`test_appearance.py`).
 - libdeskui: `du_text_font`, `du_text_width_font`, `du_label_width`,
   `du_raised`, `du_well`, `du_focus_ring`, `du_shadow`, widget kinds
   `DU_CHECKBOX`, `DU_RADIO` (radios group by `total`) and `DU_TOOLBAR` (band

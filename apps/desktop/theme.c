@@ -257,7 +257,7 @@ const char *desk_theme_preference(const char *name)
 }
 
 /* ---- fonts ---- */
-const struct desk_font *desk_font(int id) {
+static const struct desk_font *font_plain(int id) {
     if(desk_appearance_active && id>=DESK_FONTS && id<DESK_FONTS+AP_ITEMS) {
         const struct ap_item *v=&desk_appearance.item[id-DESK_FONTS];
         id=v->font;
@@ -265,18 +265,48 @@ const struct desk_font *desk_font(int id) {
     }
     return &desk_fonts[id >= 0 && id < DESK_FONTS ? id : DESK_FONT_UI];
 }
-int desk_font_scale(int id,int x) {
-    if(!desk_appearance_active) return x;
+/* Pixel size a plain font id is drawn at. */
+static int font_pixels(int id) {
+    const struct desk_font *f=font_plain(id);
+    if(!desk_appearance_active) return f->size;
     int points=id>=DESK_FONTS && id<DESK_FONTS+AP_ITEMS ? desk_appearance.item[id-DESK_FONTS].points : 0;
-    int pixels=points ? (points*96+36)/72 : desk_font(id)->size;
+    int pixels=points ? (points*96+36)/72 : f->size;
     /* fx-themes: the faces are fixed-size atlases. A size one pixel from the
      * atlas (8 pt: 11 px against Inter 12) is drawn at the atlas size, as the
      * Windows 98 font mapper picks the nearest size of a raster face, instead
      * of resampling every glyph by 11/12 into a blur. */
-    if(points && pixels-desk_font(id)->size>=-1 && pixels-desk_font(id)->size<=1) pixels=desk_font(id)->size;
+    if(points && pixels-f->size>=-1 && pixels-f->size<=1) pixels=f->size;
     if(!logical) pixels=desk_scale(pixels);
-    int size=desk_font(id)->size;
-    return x<0 ? -((-x*pixels+size/2)/size) : (x*pixels+size/2)/size;
+    return pixels;
+}
+static int text_zoom=100;
+void desk_text_zoom_set(int percent) { text_zoom=percent<50 ? 50 : percent>200 ? 200 : percent; }
+int desk_text_zoom(void) { return text_zoom; }
+int desk_font_zoomed(int id) { return text_zoom==100 || id<0 || id>=DESK_FONTS+AP_ITEMS ? id : DESK_FONT_ZOOMED+id; }
+static int zoom_base(int id) { return id>=DESK_FONT_ZOOMED && id<DESK_FONT_ZOOMED+DESK_FONTS+AP_ITEMS ? id-DESK_FONT_ZOOMED : -1; }
+static int zoom_pixels(int base) { int p=font_pixels(base)*text_zoom; return p>=50 ? (p+50)/100 : 1; }
+/* Sibling atlases of one family: a zoomed face whose size is another face's
+ * atlas size draws that atlas as it is (no resampling blur). */
+static const struct desk_font *zoom_face(int base) {
+    static const uint8_t sibling[][2]={{DESK_FONT_UI,DESK_FONT_LABEL},{DESK_FONT_LABEL,DESK_FONT_UI},
+                                       {DESK_FONT_BOLD,DESK_FONT_TITLE},{DESK_FONT_TITLE,DESK_FONT_BOLD},
+                                       {DESK_FONT_BOLD,DESK_FONT_LARGE},{DESK_FONT_TITLE,DESK_FONT_LARGE}};
+    const struct desk_font *f=font_plain(base);
+    int pixels=zoom_pixels(base);
+    for(unsigned i=0;i<sizeof sibling/sizeof sibling[0];i++)
+        if(f==&desk_fonts[sibling[i][0]] && desk_fonts[sibling[i][1]].size==pixels) return &desk_fonts[sibling[i][1]];
+    return f;
+}
+const struct desk_font *desk_font(int id) {
+    int base=zoom_base(id);
+    return base>=0 ? zoom_face(base) : font_plain(id);
+}
+static int scaled(int x,int pixels,int size) { return x<0 ? -((-x*pixels+size/2)/size) : (x*pixels+size/2)/size; }
+int desk_font_scale(int id,int x) {
+    int base=zoom_base(id);
+    if(base>=0) return scaled(x,zoom_pixels(base),zoom_face(base)->size);
+    if(!desk_appearance_active) return x;
+    return scaled(x,font_pixels(id),font_plain(id)->size);
 }
 
 static int glyph_index(unsigned c)
@@ -530,7 +560,8 @@ int desk_paint_text_n_aa(struct desk_paint *p, int font, int x, int baseline, co
         }
         const struct desk_glyph *g = &f->glyphs[glyph_index(c)];
         int gx = x + desk_font_scale(font,g->left), gy = baseline + desk_font_scale(font,g->top), w = desk_font_scale(font,g->w), h = desk_font_scale(font,g->h);
-        if(desk_appearance_active && font>=DESK_FONTS && font<DESK_FONTS+AP_ITEMS && (desk_appearance.item[font-DESK_FONTS].style&2)) {
+        int item=zoom_base(font)>=0 ? zoom_base(font) : font;
+        if(desk_appearance_active && item>=DESK_FONTS && item<DESK_FONTS+AP_ITEMS && (desk_appearance.item[item-DESK_FONTS].style&2)) {
             const uint8_t *coverage = w > 0 && h > 0 ? scaled_glyph(f, g, (unsigned)w, (unsigned)h) : NULL;
             for(int yy=0;yy<h;yy++) for(int xx=0;xx<w;xx++) {
                 unsigned a=scaled_glyph_alpha(coverage,f->alpha+g->offset,g->w,g->h,w,h,xx,yy);
