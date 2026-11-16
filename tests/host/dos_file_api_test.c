@@ -978,7 +978,8 @@ static void unified_pipe_tests(struct dfv2_backend *back,struct dfv2_ifs *ifs) {
     puts("fx-bc-dospipe IFS: PASS C:\\CIUKI$\\IN/OUT pipe-bound SFTs: full-count reads, end of input, partial writes, broken reader, dup/close counts, access rules, extended open, cancellation, unbound names");
 }
 #include "dos/layoutfind_test.inc"
-static void unified_drive_tests(void) {
+#include "dos/device_paths_test.inc"
+static void unified_drive_tests(bool devices_only) {
     setup();
     struct dos_unified u={0}; struct dfv2_ifs ifs; struct dfv2_backend back;
     struct dfv2_layout *l=&u.layout;
@@ -1004,7 +1005,8 @@ static void unified_drive_tests(void) {
     unified_buffer_tests(&back);
     unified_pipe_tests(&back,&ifs);
     unified_lfn_tests(&back,&u);
-    layout_ifs_tests(&back);
+    device_paths_tests(&back,&u);
+    if (!devices_only) layout_ifs_tests(&back);
     CHECK(fs_rd16(guest+0x94000)==0 && fs_rd16(guest+0x94002)==0x9700);
     CHECK(!memcmp(floppy,guest+0x97000,0x19) && !memcmp(floppy+0x1d,guest+0x9701d,61-0x1d));
     for (unsigned drive=3;drive<=4;drive++) {
@@ -1092,6 +1094,10 @@ static void protected_file_tests(void) {
     close_file(handle);teardown();puts("PASS Win16 protected-selector DOS create/write/seek/read, rights and limits");
 }
 int main(int argc,char **argv) {
+    if (argc==2 && !strcmp(argv[1],"--devices")) {
+        unified_drive_tests(true); device.logical=false; unified_drive_tests(true);
+        assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); fflush(stdout); return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"--win16")){protected_file_tests();return 0;}
     bool continuation=argc==2 && !strcmp(argv[1],"--continuation");
     setup(); resident_allocations=1; frame_tests(); state_tests(); mutation_tests(); sharing_tests(); search_tests(); device_tests(); error_tests(continuation); wait_tests(); trace_tests(); CHECK(aborts==1); teardown();
@@ -1104,10 +1110,10 @@ int main(int argc,char **argv) {
     if (continuation) continuation_tests();
     printf("PASS dos_file_api %s checks=%u reads=%u writes=%u flushes=%u bridge_bytes=%zu\n",continuation ? "H49-continuation" : "H50",checks,reads,writes,barriers,sizeof(bridge));
     if (!continuation) {
-        merged_search_tests(); merged_discard_identity_tests(); forced_private_mount_tests(); unified_drive_tests();
+        merged_search_tests(); merged_discard_identity_tests(); forced_private_mount_tests(); unified_drive_tests(false);
         /* LFN hints and replacement metadata must also cross physical FAT
          * transaction publication, beyond the private logical provider. */
-        device.logical=false; unified_drive_tests(); device.logical=true;
+        device.logical=false; unified_drive_tests(false); device.logical=true;
     }
     assert(!blk_request_pool_host_cleanup()); assert(!allocations_live);
     puts("PASS dos_file_api final cleanup: zero live allocations and transport requests");

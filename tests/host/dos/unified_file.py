@@ -143,6 +143,7 @@ def lfn_regression(cpu, kernel, driver):
         run = boot(cpu, "lfn", kernel, "LFN.COM", {"/CIUKIDF.SYS": driver, "/LFN.COM": probe},
                    args=("--d=" + str(dvol), "--trace-ints"))
         check(passed(run, "lfn") and run.field("CPU")["stop"] == "0", "lfn: " + run.e9[-1000:])
+        check(passed(run, "device-paths-exec"), "lfn: device paths, FCB and EXEC regression")
         check(field(run, "IO")["int13_after"] == "0", "lfn: no guest sectors after IFS activation")
         released(run, "lfn")
         print("H57 LFN: mixed-case create/ordinary I/O/dup/find/aliases/truename/rename/delete, D: and FILETIME", flush=True)

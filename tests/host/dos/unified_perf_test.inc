@@ -1,7 +1,12 @@
 /* H57: real FreeDOS-fork calls plus production write-behind scheduling.
  * Only BIOS, physical transport, clock and supervisor dispatch are modeled.
  * SPDX-License-Identifier: GPL-2.0-only */
+/* fs_port.h already included the host libc clock. The freestanding ABI's
+ * clock constant must not redefine it in this combined host harness. */
+#pragma push_macro("CLOCKS_PER_SEC")
+#undef CLOCKS_PER_SEC
 #include "vm/dos_save_store.h"
+#pragma pop_macro("CLOCKS_PER_SEC")
 #include <ciuki/blkpart.h>
 #include <assert.h>
 extern volatile uint64_t g_ticks;

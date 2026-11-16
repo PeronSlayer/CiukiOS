@@ -17,6 +17,17 @@ org 0x100
 %endmacro
 start:
     mov sp, stack_top
+    cld
+    cmp byte [0x80], device_tail_end-device_tail-1
+    jne .parent
+    cmp byte [0x82], '@'
+    je device_exec_child
+.parent:
+    mov bx, (stack_top - $$ + 0x100 + 15) >> 4
+    mov ah, 0x4a
+    int 0x21
+    EXPECT jnc
+    call device_paths
     call amendment4
     mov si, nul_name
     mov bx, 0x42
@@ -521,6 +532,7 @@ fail:
     mov al, 1
     out 0xea, al
     jmp $
+%include "tests/host/dos/h57/device_paths.inc"
 passed db 'H57 lfn PASS',13,10,0
 failed db 'H57 lfn FAIL line=',0
 ax_text db ' ax=',0

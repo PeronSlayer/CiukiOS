@@ -46,7 +46,7 @@ struct dfv2_ifs_stdio {
     void *arg;
     uint8_t bound; /* bit DFV2_STDIO_IN / DFV2_STDIO_OUT */
 };
-struct dfv2_ifs_search { bool used,lfn; uint8_t guest,required; uint16_t psp,handle; uint32_t stamp,nonce; struct vfs_table *table; struct vfs_find find;
+struct dfv2_ifs_search { bool used,lfn,device; uint8_t guest,required; uint16_t psp,handle; uint32_t stamp,nonce; struct vfs_table *table; struct vfs_find find;
     void *directory; /* gated view: the held, authorized directory whose entries are filtered */ };
 struct dfv2_ifs_stats {
     uint32_t requests,owned,chained,failed,critical,retries,expired,forged,reclaimed;

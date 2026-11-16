@@ -283,38 +283,29 @@ static int lfn_free_handle(struct dfv2_ifs *s,unsigned *handle_out,unsigned *ind
  * Drivers requiring an explicit OPEN request use the documented 7100h
  * fallback to the guest's old open API, which can execute that request. */
 static int lfn_device_open(struct dfv2_ifs *s,struct dfv2_call *k) {
-    struct dos_file_far dev=layout(s)->nul;
-    if (!dev.seg && !dev.off) return IFS_CHAIN;
     int e=lfn_string(s,at(k->ds,k->si),s->lfn.path[0],1); if (e) return e;
     if(s->lfn.path[0][0]=='\\'&&s->lfn.path[0][1]=='\\')return IFS_CHAIN;
+    struct dos_file_far dev; uint16_t attr;
+    e=device_lookup(s,s->lfn.path[0],&dev,&attr); if (e<=0) return e ? e : IFS_CHAIN;
+    unsigned g;
+    if ((e=lfn_path(s,at(k->ds,k->si),s->lfn.path[0],&g))) return e;
+    /* K2043 opens devices on redirected drives without a parent lookup.
+     * lfn_path still checks the host gate's traversal before normalization. */
     uint8_t wanted[11]; fcb_name(s,leaf(s->lfn.path[0]),wanted);
-    for (unsigned guard=0;guard<128;guard++) {
-        if (dev.seg==0xffff && dev.off==0xffff) return IFS_CHAIN;
-        uint8_t b[18]; if (!grd(s,dev,b,sizeof(b))) return IFS_BAD_POINTER;
-        unsigned attr=u16(b+4); bool match=(attr&0x8000)!=0;
-        for (unsigned i=0;i<8;i++) {
-            uint8_t c=b[10+i]; if (!c) c=' '; if (c>='a' && c<='z') c-=32;
-            if (wanted[i]!=c) match=false;
-        }
-        if (match) {
-            unsigned mode=k->bx,access=mode&7,action=k->dx;
-            if ((access>2 && access!=4) || ((mode>>4)&7)>4 || (mode&0x9808) ||
-                (action!=1 && action!=2 && action!=0x10 && action!=0x11 && action!=0x12)) return IFS_BAD_MODE;
-            if (attr&0x800) return IFS_DOS(0x7100);
-            unsigned handle,index; struct dos_file_far jft;
-            if ((e=lfn_free_handle(s,&handle,&index,&jft))) return e;
-            if (s->file[index].used) release_file(s,&s->file[index]);
-            struct sft f={0}; uint16_t date,time; uint8_t tenths; fs_timestamp(&date,&time,&tenths);
-            w16(f.b,1); w16(f.b+2,(mode&~7u)|(access==4 ? 0 : access)); f.b[4]=0x40;
-            w16(f.b+5,(attr&~0x8060u)|0xc0); w16(f.b+7,dev.off); w16(f.b+9,dev.seg);
-            w16(f.b+0xd,time); w16(f.b+0xf,date); w16(f.b+0x31,lfn_psp(s)); w16(f.b+0x33,0xffff);
-            memset(f.b+0x20,' ',11); memcpy(f.b+0x20,wanted,8); uint8_t entry=(uint8_t)index;
-            if (!sft_write(s,index,&f) || !gwr(s,plus(jft,handle),&entry,1)) return IFS_BAD_POINTER;
-            k->ax=(uint16_t)handle; k->cx=1; return 0;
-        }
-        dev=at(u16(b+2),u16(b));
-    }
-    return -FS_ELOOP;
+    unsigned mode=k->bx,access=mode&7,action=k->dx;
+    if ((access>2 && access!=4) || ((mode>>4)&7)>4 || (mode&0x9808) ||
+        (action!=1 && action!=2 && action!=0x10 && action!=0x11 && action!=0x12)) return IFS_BAD_MODE;
+    if (attr&0x800) return IFS_DOS(0x7100);
+    unsigned handle,index; struct dos_file_far jft;
+    if ((e=lfn_free_handle(s,&handle,&index,&jft))) return e;
+    if (s->file[index].used) release_file(s,&s->file[index]);
+    struct sft f={0}; uint16_t date,time; uint8_t tenths; fs_timestamp(&date,&time,&tenths);
+    w16(f.b,1); w16(f.b+2,(mode&~7u)|(access==4 ? 0 : access)); f.b[4]=0x40;
+    w16(f.b+5,(attr&~0x8060u)|0xc0); w16(f.b+7,dev.off); w16(f.b+9,dev.seg);
+    w16(f.b+0xd,time); w16(f.b+0xf,date); w16(f.b+0x31,lfn_psp(s)); w16(f.b+0x33,0xffff);
+    memset(f.b+0x20,' ',11); memcpy(f.b+0x20,wanted,8); uint8_t entry=(uint8_t)index;
+    if (!sft_write(s,index,&f) || !gwr(s,plus(jft,handle),&entry,1)) return IFS_BAD_POINTER;
+    k->ax=(uint16_t)handle; k->cx=1; return 0;
 }
 static int lfn_open(struct dfv2_ifs *s,struct dfv2_call *k,char *name,unsigned g) {
     unsigned mode=k->bx,access=mode&7,action=k->dx,flags=0;
@@ -397,18 +388,31 @@ static int lfn_find(struct dfv2_ifs *s,struct dfv2_call *k,bool first) {
         if (!c) return IFS_DOS(4);
         *c=(struct dfv2_ifs_search){.lfn=true,.guest=(uint8_t)g,.psp=psp,.required=(uint8_t)(k->cx>>8),
             .table=use(s,s->view[g].table,psp)};
-        const struct dos_host_gate *gate=gate_of(s,g);
-        if (gate) {
-            size_t cut=(size_t)(leaf(name)-name); if (cut>3) cut--;
-            memcpy(s->lfn.walk,name,cut); s->lfn.walk[cut]=0;
-            e=gate->retain(gate,c->table,s->lfn.walk,POLICY_READ,-1,&c->directory);
-            if (e) { search_drop(s,c); return gate_denied(s,e); }
+        struct dos_file_far dev; uint16_t dev_attr;
+        e=device_lookup(s,name,&dev,&dev_attr);
+        if (e<0) return e;
+        c->device=e!=0;
+        if (c->device) {
+            if ((e=device_parent(s,g,c->table,name))) return e;
+            if (c->required&~0x40u) return IFS_DOS(18);
+            c->find.drive=s->view[g].drive; c->find.generation=c->table->vfs->generation[c->find.drive];
+            if ((e=device_entry(s,name,&s->lfn.entry))) return e;
+            memcpy(c->find.pattern,s->lfn.entry.name,strlen(s->lfn.entry.name)+1);
+            e=lfn_find_data(s,k,c);
+        } else {
+            const struct dos_host_gate *gate=gate_of(s,g);
+            if (gate) {
+                size_t cut=(size_t)(leaf(name)-name); if (cut>3) cut--;
+                memcpy(s->lfn.walk,name,cut); s->lfn.walk[cut]=0;
+                e=gate->retain(gate,c->table,s->lfn.walk,POLICY_READ,-1,&c->directory);
+                if (e) { search_drop(s,c); return gate_denied(s,e); }
+            }
+            /* No VFS_FIND_DOS: native long-name matching, plus native aliases. */
+            e=vfs_find_first(c->table,name,(uint8_t)((k->cx&0x3f)|VFS_FIND_LFN),&c->find,&s->lfn.entry);
+            e=lfn_find_entry(s,c,e);
+            if (e==IFS_DOS(18)) { int pe=path_error(c->table,name,-FS_ENOENT); if (pe!=-FS_ENOENT) e=pe; }
+            if (!e) e=lfn_find_data(s,k,c);
         }
-        /* No VFS_FIND_DOS: native long-name matching, plus native aliases. */
-        e=vfs_find_first(c->table,name,(uint8_t)((k->cx&0x3f)|VFS_FIND_LFN),&c->find,&s->lfn.entry);
-        e=lfn_find_entry(s,c,e);
-        if (e==IFS_DOS(18)) { int pe=path_error(c->table,name,-FS_ENOENT); if (pe!=-FS_ENOENT) e=pe; }
-        if (!e) e=lfn_find_data(s,k,c);
         if (e) { search_drop(s,c); return e; }
         /* A live handle is never evicted to make room for another search. */
         bool clash;
@@ -424,6 +428,7 @@ static int lfn_find(struct dfv2_ifs *s,struct dfv2_call *k,bool first) {
         s->search[i].handle==k->bx && s->search[i].psp==psp) { c=&s->search[i]; break; }
     if (!c) return -FS_EBADF;
     int e=view_live(s,c->guest); if (e) return e;
+    if (c->device) return IFS_DOS(18);
     use(s,c->table,psp); struct vfs_find old=c->find;
     e=lfn_find_entry(s,c,vfs_find_next(c->table,&c->find,&s->lfn.entry));
     if (!e) e=lfn_find_data(s,k,c);

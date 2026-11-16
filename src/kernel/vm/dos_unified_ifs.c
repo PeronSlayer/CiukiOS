@@ -223,6 +223,55 @@ static int path_error(struct vfs_table *t,char *native,int e) {
     char save=*last; *last=0; struct fat_entry ent; int r=vfs_stat(t,native,&ent); *last=save;
     return r==-FS_ENOENT || r==-FS_ENOTDIR ? IFS_BAD_PARENT : e;
 }
+/* Devices belong to the guest's installed character-driver chain, including
+ * third-party names. Never truncate a long basename or match wildcards. */
+static int device_lookup(struct dfv2_ifs *s,const char *name,struct dos_file_far *header,uint16_t *attributes) {
+    const char *p=leaf(name); unsigned n=0;
+    if (wildcard(p)) return 0;
+    for (const char *c=p;*c && *c!='.';) {
+        uint16_t ch; if (path_decode(&c,&ch) || ++n>8) return 0;
+    }
+    if (!n || n>8) return 0;
+    uint8_t wanted[11]; fcb_name(s,p,wanted);
+    struct dos_file_far dev=layout(s)->nul;
+    if (!dev.seg && !dev.off) return 0;
+    for (unsigned guard=0;guard<128;guard++) {
+        if (dev.off==0xffff) return 0;
+        uint8_t b[18]; if (!grd(s,dev,b,sizeof(b))) return IFS_BAD_POINTER;
+        bool match=(u16(b+4)&0x8000)!=0;
+        for (unsigned i=0;i<8;i++) {
+            uint8_t c=b[10+i]; if (!c) c=' '; if (c>='a' && c<='z') c-=32;
+            if (c!=wanted[i]) match=false;
+        }
+        if (match) { *header=dev; *attributes=u16(b+4); return 1; }
+        dev=at(u16(b+2),u16(b));
+    }
+    return -FS_ELOOP;
+}
+static const struct dos_host_gate *gate_of(struct dfv2_ifs *,unsigned);
+static int gate_denied(struct dfv2_ifs *,int);
+static int device_parent(struct dfv2_ifs *s,unsigned g,struct vfs_table *t,const char *name) {
+    size_t cut=(size_t)(leaf(name)-name);
+    if (cut<3) return IFS_BAD_PARENT;
+    if (cut>3) cut--;
+    char *parent=(char *)s->io; memcpy(parent,name,cut); parent[cut]=0;
+    const struct dos_host_gate *gate=gate_of(s,g); int e;
+    if (gate && (e=gate->check(gate,t,parent,POLICY_READ)))
+        return e==-FS_ENOENT || e==-FS_ENOTDIR ? IFS_BAD_PARENT : gate_denied(s,e);
+    e=vfs_stat(t,parent,&s->oem.entry);
+    if (e) return e==-FS_ENOENT || e==-FS_ENOTDIR ? IFS_BAD_PARENT : e;
+    return s->oem.entry.attr&FAT_ATTR_DIR ? 0 : IFS_BAD_PARENT;
+}
+static int device_entry(struct dfv2_ifs *s,const char *name,struct fat_entry *entry) {
+    uint8_t fcb[11]; fcb_name(s,leaf(name),fcb);
+    memset(entry,0,sizeof(*entry)); entry->attr=0x40;
+    uint16_t units[8]; unsigned n=0;
+    while (n<8 && fcb[n]!=' ') { units[n]=path_from_oem(fcb[n],s->ops.country==39 ? 850 : 437); n++; }
+    int e=path_from_ucs2(units,n,entry->name,sizeof(entry->name)); if (e) return e;
+    memcpy(entry->alias,entry->name,strlen(entry->name)+1);
+    uint8_t tenths; fs_timestamp(&entry->times.write_date,&entry->times.write_time,&tenths);
+    return 0;
+}
 
 /* fx-bc-dospipe: a bound standard-handle name ("X:\\CIUKI$\\IN" or
  * "X:\\CIUKI$\\OUT" on an owned drive X:, any case) in b: DFV2_STDIO_*+1, or 0. */
@@ -889,24 +938,11 @@ static void search_drop(struct dfv2_ifs *s,struct dfv2_ifs_search *c) {
  * the redirector before its own IS_DEVICE branch, so the IFS answers for its
  * drives as the kernel does for local ones: one D_DEVICE (40h) entry named
  * by the device, no wildcards, and the next search ends (index FFh). */
-static bool device_leaf(const char *native) {
-    static const char *const names[]={"NUL","CON","AUX","PRN","CLOCK$","COM1","COM2","COM3","COM4","LPT1","LPT2","LPT3"};
-    const char *l=leaf(native); size_t n=0;
-    for (const char *x=l;*x;x++) if (*x=='*' || *x=='?') return false;
-    while (l[n] && l[n]!='.') n++;
-    for (unsigned i=0;i<sizeof(names)/sizeof(*names);i++) {
-        size_t k=strlen(names[i]),j=0; if (k!=n) continue;
-        for (;j<k;j++) { char c=l[j]; if (c>='a' && c<='z') c=(char)(c-32); if (c!=names[i][j]) break; }
-        if (j==k) return true;
-    }
-    return false;
-}
-static int put_device(struct dfv2_ifs *s,struct dos_file_far dta,unsigned g,const char *native,uint8_t attr) {
+static int put_device(struct dfv2_ifs *s,struct dos_file_far dta,unsigned g,const struct fat_entry *entry,uint8_t attr) {
     uint8_t b[53]; memset(b,0,sizeof(b));
-    b[0]=(uint8_t)(0x80|g); memset(b+1,' ',11);
-    const char *l=leaf(native);
-    for (unsigned i=0;i<8 && l[i] && l[i]!='.';i++) { char c=l[i]; if (c>='a' && c<='z') c=(char)(c-32); b[1+i]=(uint8_t)c; }
+    b[0]=(uint8_t)(0x80|g); fcb_name(s,entry->name,b+1);
     memcpy(b+21,b+1,11); b[12]=attr&0x3f; b[13]=0xff; b[32]=0x40;
+    w16(b+43,entry->times.write_time); w16(b+45,entry->times.write_date);
     s->stats.finds++;
     return gwr(s,dta,b,sizeof(b)) ? 0 : IFS_BAD_POINTER;
 }
@@ -923,6 +959,14 @@ static __attribute__((noinline)) int do_find(struct dfv2_ifs *s,bool first) {
         char native[FS_PATH_BYTES]; unsigned g; if ((e=path(s,DFV2_SDA_FN1,native,&g))) return e;
         uint8_t attr; if (!grd(s,sda(s,DFV2_SDA_ATTR),&attr,1)) return IFS_BAD_POINTER;
         struct vfs_table *t=use(s,s->view[g].table,psp); struct vfs_find find;
+        struct dos_file_far dev; uint16_t dev_attr;
+        e=device_lookup(s,native,&dev,&dev_attr);
+        if (e<0) return e;
+        if (e) {
+            if ((e=device_parent(s,g,t,native))) return e;
+            if ((e=device_entry(s,native,&ent))) return e;
+            return put_device(s,dta,g,&ent,attr);
+        }
         const struct dos_host_gate *gate=gate_of(s,g);
         void *directory=0;
         if (gate) {
@@ -941,7 +985,6 @@ static __attribute__((noinline)) int do_find(struct dfv2_ifs *s,bool first) {
         if (e) {
             if (directory) gate->release(gate,t,directory);
             if (e!=-FS_ENOENT) return e; e=path_error(t,native,e);
-            if (e==-FS_ENOENT && device_leaf(native)) return put_device(s,dta,g,native,attr);
             return e==-FS_ENOENT ? IFS_DOS(18) : e;
         }
         struct dfv2_ifs_search *c=0; unsigned index=0;

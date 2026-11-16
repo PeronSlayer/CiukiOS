@@ -920,7 +920,7 @@ static int disk_write_body(struct dosvm *v, uint32_t lba, const void *sector,uns
     if (v->persistent) {
         disk_access(v,lba);
         int e=dos_save_write_credit(&v->save,lba,sector,credit);
-        if (e==-FS_ENOSPC) klog("[dosvm] game-data game=%u reason=game-data-full quota=%u bytes=%u action=read-only",
+        if (e==-FS_ENOSPC) klog("[dosvm] game-data game=%u reason=game-data-full quota=%u bytes=%u action=write-refused",
                               v->game,v->save.quota,v->save.end);
         if (!e) {
             v->info.dirty=true; v->sector_count=v->save.rows;
