@@ -106,6 +106,10 @@ static int rpc(struct acct_owner_link *l, unsigned op, const void *in, size_t n,
         int32_t status=(int32_t)a32(h+48);
         if (status) {
             if (status>0 || at || length || count) { e=-EIO; goto fail; }
+            char line[160];
+            snprintf(line,sizeof(line),"[accounts] OWNER refused op=%u phase=reply result=%d elapsed_ms=%llu",
+                     op,(int)status,(unsigned long long)(acct_sys_monotonic_ms()-started));
+            acct_sys_log(line);
             return status;
         }
         if (first) { total=length; first=0; if (total>cap) { e=-EIO; goto fail; } }
@@ -121,6 +125,11 @@ fail:
         char line[160];
         snprintf(line,sizeof(line),"[accounts] OWNER timeout op=%u phase=%s request_bytes=%u received_bytes=%u elapsed_ms=%llu",
                  op,phase,(unsigned)n,(unsigned)received,(unsigned long long)(acct_sys_monotonic_ms()-started));
+        acct_sys_log(line);
+    } else {
+        char line[160];
+        snprintf(line,sizeof(line),"[accounts] OWNER transport op=%u phase=%s result=%d elapsed_ms=%llu",
+                 op,phase,e,(unsigned long long)(acct_sys_monotonic_ms()-started));
         acct_sys_log(line);
     }
     link_close(l); return e;

@@ -43,6 +43,14 @@ G32 desktop logon and the interim uid-1000 desktop are unchanged.
   requests to `acct_frame`, answers requests it cannot admit (EIO while the
   service is closed) with a status-only CSC1 reply, retires revoked links,
   retries a refused open every 30 s and closes/reopens after a storage fault.
+  Admitted management EAGAIN retries on the worker's 100 ms timer. The same
+  caller, successful salt/KDF, candidate, reserved G/uid and exact OWNER batch
+  survive; partial durable writes and snapshot renames retain their publication
+  phase. The result journal becomes terminal after resolution. Transient
+  refusals leave the database open; actual I/O/corruption errors retain recovery.
+  `manage-detail` names each refusal's sub-step separately from the stable
+  management audit. OWNER diagnostics distinguish a server status reply from
+  a transport failure (opcode, phase, result and elapsed time).
   CANCEL is a client operation; the server drops partial exchanges with
   `acct_transport_drop` instead.
 - `owner_kernel.c` (sec-own) is the production OWNER adapter: the role-bound

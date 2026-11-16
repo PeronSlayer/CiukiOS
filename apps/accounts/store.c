@@ -12,6 +12,8 @@
 #define TXN "accounts.db.txn"
 #define INTENT_MAX (192u + ACCT_OWNER_BODY_MAX + ACCT_FILE_MAX)
 struct acct_store_workspace {
+    unsigned phase;
+    int local, cleaning, terminal;
     uint8_t intent[INTENT_MAX], bytes[ACCT_FILE_MAX];
     uint8_t current_bytes[ACCT_FILE_MAX];
     size_t intent_bytes, db_bytes;
@@ -24,12 +26,41 @@ struct acct_store_workspace {
     struct acct_db recipe;
 };
 static int rm(struct acct_store *s, const char *p)
-{ int e=s->io.remove(s->io.ctx,p); return e==-ENOENT?0:e; }
-static int durable(struct acct_store *s, const char *p, const void *v, size_t n)
+{ acct_manage_step(s,p); int e=s->io.remove(s->io.ctx,p); return e==-ENOENT?0:e; }
+struct acct_write_workspace { char path[128]; size_t bytes; uint8_t data[]; };
+static int write_durable(struct acct_store *s, const char *p, const void *v, size_t n)
 {
+    acct_manage_step(s,p);
     int e=s->io.write(s->io.ctx,p,v,n);
     if(!e) e=s->io.flush(s->io.ctx,p);
     if(!e) e=s->io.barrier(s->io.ctx);
+    return e;
+}
+static void write_close(struct acct_store *s)
+{
+    if(!s->pending_write) return;
+    size_t n=sizeof(*s->pending_write)+s->pending_write->bytes;
+    acct_wipe(s->pending_write,n); s->kernel.deallocate(s->kernel.ctx,s->pending_write,n); s->pending_write=NULL;
+}
+int acct_store_write_resume(struct acct_store *s)
+{
+    struct acct_write_workspace *w=s->pending_write;
+    if(!w) return 0;
+    int e=write_durable(s,w->path,w->data,w->bytes);
+    if(e!=-EAGAIN) write_close(s);
+    return e;
+}
+int acct_store_durable(struct acct_store *s, const char *p, const void *v, size_t n)
+{
+    int e=write_durable(s,p,v,n);
+    if(e==-EAGAIN && s->subject) {
+        /* Keep partial markers/slots from being parsed before their exact
+         * write is finished. Allocate before returning to the worker timer. */
+        struct acct_write_workspace *w=s->kernel.allocate(s->kernel.ctx,sizeof(*w)+n);
+        if(!w) return -ENOMEM;
+        if(strlen(p)>=sizeof(w->path)) { acct_wipe(w,sizeof(*w)+n); s->kernel.deallocate(s->kernel.ctx,w,sizeof(*w)+n); return -ENAMETOOLONG; }
+        memset(w,0,sizeof(*w)); strcpy(w->path,p); w->bytes=n; memcpy(w->data,v,n); s->pending_write=w;
+    }
     return e;
 }
 static struct acct_store_workspace *alloc(struct acct_store *s)
@@ -41,6 +72,12 @@ static int finish(struct acct_store *s, struct acct_store_workspace *w, int e)
 { acct_wipe(w,sizeof(*w)); s->kernel.deallocate(s->kernel.ctx,w,sizeof(*w)); return e; }
 void acct_store_close(struct acct_store *s)
 {
+    acct_blob_close(s);
+    write_close(s);
+    if(s->pending_commit) {
+        finish(s,s->pending_commit,0);
+        s->pending_commit=NULL;
+    }
     if(s->pending_intent) {
         finish(s,s->pending_intent,0);
         s->pending_intent=NULL;
@@ -50,9 +87,10 @@ void acct_store_close(struct acct_store *s)
  * output, not just its reservation, including after a partial write/flush.
  * The serialized service retries these identical bytes before orphan recovery. */
 static int persist_intent(struct acct_store *s, struct acct_store_workspace *w)
-{ return acct_boot_result(s,ACCT_BOOT_INTENT,durable(s,TXN,w->intent,w->intent_bytes)); }
+{ return acct_boot_result(s,ACCT_BOOT_INTENT,acct_store_durable(s,TXN,w->intent,w->intent_bytes)); }
 static int read_db(struct acct_store *s, const char *p, uint8_t *bytes, struct acct_db *d, size_t *n)
 {
+    acct_manage_step(s,p);
     int e=s->io.read(s->io.ctx,p,bytes,ACCT_FILE_MAX,n);
     return e?e:acct_decode(d,0,bytes,*n);
 }
@@ -61,11 +99,13 @@ static int read_db(struct acct_store *s, const char *p, uint8_t *bytes, struct a
  * A torn/corrupt slot fails closed; an old backup cannot lower reservations. */
 static int watermarks(struct acct_store *s, const uint32_t sid[3], int reserve, uint64_t g, uint32_t uid)
 {
+    acct_manage_step(s,reserve?"allocation-reserve":"allocation-read");
     uint64_t high=0; uint32_t next=1001; int best=-1; size_t n;
     for(unsigned i=0;i<2;++i) {
         uint8_t p[97], sum[32]; const char *name=i?"accounts.alloc.1":"accounts.alloc.0";
         int e=s->io.read(s->io.ctx,name,p,sizeof(p),&n); if(e==-ENOENT) continue;
-        if(e || n!=96 || memcmp(p,"CIUKIALC",8) || a64(p+8)!=s->volume ||
+        if(e) return e;
+        if(n!=96 || memcmp(p,"CIUKIALC",8) || a64(p+8)!=s->volume ||
             !azero(p+40,24)) return -EIO;
         for(unsigned j=0;j<3;++j) if(a32(p+16+4*j)!=sid[j]) return -EIO;
         sha256(p,64,sum); if(!acct_equal_secret(sum,p+64,32) || !a64(p+32) || a32(p+28)<1001) return -EIO;
@@ -81,12 +121,13 @@ static int watermarks(struct acct_store *s, const uint32_t sid[3], int reserve, 
     uint8_t p[96]={0}; memcpy(p,"CIUKIALC",8); w64(p+8,s->volume);
     for(unsigned j=0;j<3;++j) w32(p+16+4*j,sid[j]);
     w32(p+28,uid); w64(p+32,g); sha256(p,64,p+64);
-    int e=durable(s,best==0?"accounts.alloc.1":"accounts.alloc.0",p,96);
+    int e=acct_store_durable(s,best==0?"accounts.alloc.1":"accounts.alloc.0",p,96);
     if(!e) { s->high_generation=g; s->high_uid=uid; }
     return e;
 }
 static int bindings(struct acct_store *s, const struct acct_db *d)
 {
+    acct_manage_step(s,"owner-binding");
     for(unsigned i=0;i<d->count;++i) {
         char root[64]={0}; struct acct_owner_binding b={0};
         int e=s->owner.binding(s->owner.ctx,s->volume,d->records[i].uid,root,&b);
@@ -117,6 +158,7 @@ static int root_taken(void *ctx, const char *root)
 int acct_store_profile_root(struct acct_store *s, uint32_t uid, const char *login,
                             const struct acct_root_names *batch, char out[64])
 {
+    acct_manage_step(s,"profile-root");
     int layout=acct_store_layout(s); if(layout<0) return layout;
     struct root_scope scope={s,batch}; struct acct_root_names names={&scope,root_taken};
     return acct_profile_root((unsigned)layout,uid,login,layout?&names:NULL,out);
@@ -131,10 +173,11 @@ int acct_owner_requests(struct acct_store *s, const struct acct_db *d, struct ac
 {
     if(!s || !d || !q || !count || d->count<2 || d->count>ACCT_MAX) return -EINVAL;
     memset(q,0,sizeof(*q)); q->volume=s->volume; q->transaction=d->generation;
+    acct_manage_step(s,"owner-generation");
     memcpy(q->sid,d->sid,12); int e=acct_boot_result(s,ACCT_BOOT_GENERATION,s->owner.generation(s->owner.ctx,&q->expected_generation));
     for(unsigned i=0;!e && i<d->count;++i) {
         struct acct_owner_binding *b=&q->bindings[q->count++]; b->uid=d->records[i].uid; b->volume=s->volume;
-        e=s->owner.binding(s->owner.ctx,s->volume,b->uid,b->root,b);
+        acct_manage_step(s,"owner-binding"); e=s->owner.binding(s->owner.ctx,s->volume,b->uid,b->root,b);
         if(e==-ENOENT) {
             memset(b,0,sizeof(*b)); b->uid=d->records[i].uid; b->volume=s->volume; b->action=ACCT_OWNER_CREATE;
             struct acct_root_names batch={q,request_taken};
@@ -146,12 +189,13 @@ int acct_owner_requests(struct acct_store *s, const struct acct_db *d, struct ac
 }
 static int marker(struct acct_store *s, struct acct_store_workspace *w, const char *name, int create)
 {
+    acct_manage_step(s,name);
     uint8_t p[96]={0}, found[97]; size_t n;
     memcpy(p,"CIUKIPHS",8); w64(p+8,w->q.transaction); memcpy(p+16,w->q.digest,32);
     /* The filename is part of the checksum; a phase cannot be relabelled. */
     memcpy(p+48,name,strlen(name)); sha256(p,64,p+64);
     int e=s->io.read(s->io.ctx,name,found,sizeof(found),&n);
-    if(e==-ENOENT && create) return durable(s,name,p,96);
+    if(e==-ENOENT && create) return acct_store_durable(s,name,p,96);
     if(e) return e;
     return n==96 && acct_equal_secret(p,found,96)?0:-EIO;
 }
@@ -161,7 +205,7 @@ static int sid_copy(struct acct_store *s, const struct acct_db *d, int create)
     memcpy(p,"CIUKISID",8); for(unsigned i=0;i<3;++i) w32(p+8+4*i,d->sid[i]);
     w64(p+24,s->volume); sha256(p,32,p+32);
     int e=s->io.read(s->io.ctx,"machine.sid",found,sizeof(found),&n);
-    if(e==-ENOENT && create) return durable(s,"machine.sid",p,64);
+    if(e==-ENOENT && create) return acct_store_durable(s,"machine.sid",p,64);
     if(e) return e;
     return n==64 && acct_equal_secret(p,found,64)?0:-EIO;
 }
@@ -183,7 +227,7 @@ int acct_boot_identity(struct acct_store *s, struct acct_db *d, int create)
             s->kernel.entropy(s->kernel.ctx,p+24,12);
         e=acct_boot_result(s,ACCT_BOOT_ENTROPY_SID,e); if(e) return e;
         if(azero(p+24,12)) return acct_boot_result(s,ACCT_BOOT_ENTROPY_SID,-EAGAIN);
-        sha256(p,96,p+96); e=durable(s,"bootstrap.sid",p,128); if(e) return e;
+        sha256(p,96,p+96); e=acct_store_durable(s,"bootstrap.sid",p,128); if(e) return e;
     } else {
         if(e || n!=128 || memcmp(p,"CIUKISPR",8) || a32(p+8)!=b.origin || a32(p+12) ||
             a64(p+16)!=s->volume || azero(p+24,12) || a32(p+36) || memcmp(p+40,b.seed_digest,32) || !azero(p+72,24)) return -EIO;
@@ -205,7 +249,7 @@ static int advance_boot(struct acct_store *s, struct acct_store_workspace *w, un
         memcpy(b.sid,w->next.sid,12); b.transaction=w->q.transaction; b.state=ACCT_SID_READY;
         b.next_uid=w->next.next_uid; e=acct_boot_write(s,&b); if(e) return e;
     }
-    if(sid_copy(s,&w->next,0)) return -EIO;
+    e=sid_copy(s,&w->next,0); if(e) return e;
     if(!w->q.expected_accounts_generation && b.transaction!=w->q.transaction) return -EIO;
     while(b.state<state) {
         ++b.state;
@@ -248,8 +292,10 @@ static int decode_intent(struct acct_store *s, struct acct_store_workspace *w)
 }
 static int run_intent(struct acct_store *s, struct acct_store_workspace *w)
 {
+    if(w->cleaning) { int e=cleanup(s,w); return e?e:w->terminal; }
     int e=watermarks(s,w->next.sid,0,0,0);
-    if(e || s->high_generation<w->next.generation || s->high_uid<w->next.next_uid) return -EIO;
+    if(e) return e;
+    if(s->high_generation<w->next.generation || s->high_uid<w->next.next_uid) return -EIO;
     if(!w->q.expected_accounts_generation) { e=advance_boot(s,w,ACCT_SID_READY); if(e) return e; }
     e=acct_owner_call(s,ACCT_OWNER_STATUS,&w->q,&w->r); if(e) return e;
     int irrevocable=marker(s,w,"acct.commit",0);
@@ -262,7 +308,7 @@ static int run_intent(struct acct_store *s, struct acct_store_workspace *w)
         int visible=read_db(s,DB,w->current_bytes,&w->current,&bytes);
         if((visible && visible!=-ENOENT) || (!visible && w->current.generation==w->q.transaction)) return -EIO;
         e=acct_owner_call(s,ACCT_OWNER_ABORT,&w->q,&w->r);
-        if(!e) e=cleanup(s,w);
+        if(!e) { w->cleaning=1; w->terminal=-ECANCELED; e=cleanup(s,w); }
         return e?e:-ECANCELED;
     }
     /* An installed G without its required receipt cannot be legitimized by
@@ -273,6 +319,7 @@ static int run_intent(struct acct_store *s, struct acct_store_workspace *w)
     if(!visible_error && w->current.generation==w->q.transaction &&
         (w->r.state==ACCT_OWNER_NONE || w->r.state==ACCT_OWNER_ABORTED ||
          (w->r.state==ACCT_OWNER_PENDING && irrevocable==-ENOENT))) return -EIO;
+    acct_manage_step(s,"profile-validate");
     e=acct_boot_result(s,ACCT_BOOT_VALIDATE_STAGE,s->owner.validate_stage(s->owner.ctx,&w->q)); if(e) return e;
     if(w->r.state==ACCT_OWNER_NONE) return -EIO;
     if(w->r.state==ACCT_OWNER_RESERVED) {
@@ -280,11 +327,11 @@ static int run_intent(struct acct_store *s, struct acct_store_workspace *w)
     }
     if(w->r.state==ACCT_OWNER_PENDING) {
         e=marker(s,w,"acct.prepared",1); if(e) return e;
-        e=durable(s,NEW,w->bytes,w->db_bytes); if(e) return e;
+        e=acct_store_durable(s,NEW,w->bytes,w->db_bytes); if(e) return e;
         if(irrevocable==-ENOENT && s->subject && !s->kernel.peer_alive(s->kernel.ctx,s->subject)) {
             e=marker(s,w,"acct.abort",1);
             if(!e) e=acct_owner_call(s,ACCT_OWNER_ABORT,&w->q,&w->r);
-            if(!e) e=cleanup(s,w);
+            if(!e) { w->cleaning=1; w->terminal=-ESRCH; e=cleanup(s,w); }
             return e?e:-ESRCH;
         }
         /* After this barrier cancellation suppresses replies, never rolls back. */
@@ -305,11 +352,12 @@ static int run_intent(struct acct_store *s, struct acct_store_workspace *w)
             e=s->io.rename(s->io.ctx,DB,BAK); if(!e) e=s->io.barrier(s->io.ctx); if(e) return e;
         } else if(w->q.expected_accounts_generation) {
             e=read_db(s,BAK,w->current_bytes,&w->current,&n);
-            if(e || w->current.generation!=w->q.expected_accounts_generation || memcmp(w->current_bytes+64,w->intent+32,32)) return -EIO;
+            if(e) return e;
+            if(w->current.generation!=w->q.expected_accounts_generation || memcmp(w->current_bytes+64,w->intent+32,32)) return -EIO;
         }
         /* Immutable intent contains the complete flushed staging; never derive
          * a new verifier during recovery. Missing .new is reproducible from it. */
-        e=durable(s,NEW,w->bytes,w->db_bytes);
+        e=acct_store_durable(s,NEW,w->bytes,w->db_bytes);
         if(!e) e=s->io.rename(s->io.ctx,NEW,DB);
         if(!e) e=s->io.flush(s->io.ctx,DB); if(!e) e=s->io.barrier(s->io.ctx); if(e) return e;
     }
@@ -317,8 +365,47 @@ static int run_intent(struct acct_store *s, struct acct_store_workspace *w)
     if(!e) e=acfr_store(s,&w->next,&w->r);
     if(!e) e=advance_boot(s,w,ACCT_CONSUMED);
     if(!e) e=marker(s,w,"acct.done",1);
-    if(!e) e=cleanup(s,w);
+    if(!e) { w->cleaning=1; e=cleanup(s,w); }
     return e;
+}
+static int local_run(struct acct_store *, struct acct_store_workspace *);
+/* Resume only the retained workspace. G/uid reservations, the encoded next
+ * database and OWNER digest never change across a validation refusal. */
+int acct_store_continue(struct acct_store *s)
+{
+    struct acct_store_workspace *w=s->pending_commit;
+    if(!w) return -EINVAL;
+    int e=acct_store_write_resume(s);
+    if(e) return e;
+    if(!w->phase) {
+        acct_manage_step(s,"allocation-reserve");
+        e=watermarks(s,w->next.sid,0,0,0);
+        /* A write/flush refusal may have left the identical slot durable. */
+        if(!e && (s->high_generation!=w->next.generation || s->high_uid!=w->next.next_uid))
+            e=watermarks(s,w->next.sid,1,w->next.generation,w->next.next_uid);
+        if(!e) w->phase=1;
+    }
+    if(!e && w->local) {
+        if(w->phase==1) {
+            uint64_t seq=0;
+            e=acct_blob_write(s,"accounts.local",w->intent,w->intent_bytes,&seq);
+            if(!e) w->phase=2;
+        }
+        if(!e) e=local_run(s,w);
+    } else if(!e) {
+        if(w->phase==1) {
+            e=acct_owner_call(s,ACCT_OWNER_RESERVE,&w->q,&w->r);
+            if(!e) w->phase=2;
+        }
+        if(!e && w->phase==2) {
+            e=persist_intent(s,w);
+            if(!e) w->phase=3;
+        }
+        if(!e) e=run_intent(s,w);
+    }
+    if(e==-EAGAIN) return e;
+    s->pending_commit=NULL;
+    return finish(s,w,e);
 }
 int acct_store_commit(struct acct_store *s, const struct acct_db *old, const struct acct_db *next,
                       const struct acct_owner_request *given, unsigned count)
@@ -329,7 +416,7 @@ int acct_store_commit(struct acct_store *s, const struct acct_db *old, const str
     struct acct_store_workspace *w=alloc(s); if(!w) return -ENOMEM;
     int e=acct_encode(next,0,w->bytes,sizeof(w->bytes),&w->db_bytes); size_t n;
     uint8_t probe[1];
-    if(!e) { int found=s->io.read(s->io.ctx,TXN,probe,1,&n); if(found!=-ENOENT) e=-EBUSY; }
+    if(!e) { acct_manage_step(s,"intent-probe"); int found=s->io.read(s->io.ctx,TXN,probe,1,&n); if(found!=-ENOENT) e=found==-EAGAIN?found:-EBUSY; }
     if(!e && old) {
         /* The workspace's current/expected records serve as scratch here;
          * both are rewritten before any later use and wiped by finish. */
@@ -340,7 +427,7 @@ int acct_store_commit(struct acct_store *s, const struct acct_db *old, const str
         if(!e) memcpy(w->intent+32,b+64,32);
         acct_wipe(d,sizeof(*d)); acct_wipe(b,ACCT_FILE_MAX); acct_wipe(expected,ACCT_FILE_MAX);
     }
-    if(!e && old) e=acct_owner_checkpoint(s,old,0);
+    if(!e && old) { acct_manage_step(s,"owner-checkpoint"); e=acct_owner_checkpoint(s,old,0); }
     if(!e) {
         unsigned c; if(given && count) w->q=*given; else e=acct_owner_requests(s,next,&w->q,&c);
         if(!e && (w->q.count>32 || !w->q.count)) e=-EINVAL;
@@ -375,6 +462,7 @@ int acct_store_commit(struct acct_store *s, const struct acct_db *old, const str
     }
     if(!e) {
         uint8_t *manifest=w->manifest; size_t mn=0; char path[128];
+        acct_manage_step(s,"profile-stage");
         e=acct_boot_result(s,ACCT_BOOT_STAGE,s->owner.stage(s->owner.ctx,&w->q,manifest,ACCT_MANIFEST_MAX,&mn));
         if(!e) e=acct_manifest_validate(&w->q,manifest,mn);
         for(unsigned i=0;!e && i<w->q.count;++i) {
@@ -385,7 +473,7 @@ int acct_store_commit(struct acct_store *s, const struct acct_db *old, const str
             if(a32(manifest+64+256*i+4)!=legacy && w->q.bindings[i].action==ACCT_OWNER_CREATE) e=-EACCES;
         }
         snprintf(path,sizeof(path),"/System/Security/Staging/g%016llx/manifest",(unsigned long long)w->q.transaction);
-        if(!e) e=durable(s,path,manifest,mn);
+        if(!e) e=acct_store_durable(s,path,manifest,mn);
         if(!e) sha256(manifest,mn,w->q.manifest_digest);
         acct_wipe(manifest,ACCT_MANIFEST_MAX);
     }
@@ -398,6 +486,11 @@ int acct_store_commit(struct acct_store *s, const struct acct_db *old, const str
             w32(w->intent+8,(uint32_t)w->intent_bytes); w32(w->intent+12,(uint32_t)qn); w32(w->intent+16,(uint32_t)w->db_bytes);
             memcpy(w->intent+192+qn,w->bytes,w->db_bytes); sha256(w->intent,w->intent_bytes,w->intent+96);
             /* Durable reservation precedes any owner reservation/publication. */
+            /* Management retains this workspace before reserving anything. */
+            if(s->subject) {
+                w->next=*next; s->pending_commit=w;
+                return acct_store_continue(s);
+            }
             e=watermarks(s,next->sid,1,next->generation,next->next_uid);
         }
     }
@@ -509,7 +602,8 @@ static int local_run(struct acct_store *s, struct acct_store_workspace *w)
     int e=acct_decode(&w->next,0,w->bytes,w->db_bytes); if(e) return e;
     uint64_t old=a64(w->intent+16); if(!old || w->next.generation<=old) return -EIO;
     e=watermarks(s,w->next.sid,0,0,0);
-    if(e || s->high_generation<w->next.generation || s->high_uid<w->next.next_uid) return -EIO;
+    if(e) return e;
+    if(s->high_generation<w->next.generation || s->high_uid<w->next.next_uid) return -EIO;
     e=bindings(s,&w->next); if(e) return e;
     size_t n=0; e=read_db(s,DB,w->current_bytes,&w->current,&n);
     if(!e && w->current.generation==w->next.generation) {
@@ -523,7 +617,7 @@ static int local_run(struct acct_store *s, struct acct_store_workspace *w)
             e=read_db(s,BAK,w->current_bytes,&w->current,&n);
             if(!e && (w->current.generation!=old || memcmp(w->current_bytes+64,w->intent+32,32))) e=-EIO;
         }
-        if(!e) e=durable(s,NEW,w->bytes,w->db_bytes);
+        if(!e) e=acct_store_durable(s,NEW,w->bytes,w->db_bytes);
         if(!e) e=s->io.rename(s->io.ctx,NEW,DB);
         if(!e) e=s->io.flush(s->io.ctx,DB);
         if(!e) e=s->io.barrier(s->io.ctx);
@@ -559,11 +653,15 @@ int acct_store_local_commit(struct acct_store *s, const struct acct_db *old, con
     if(!e) e=bindings(s,old);
     if(!e) e=acct_owner_checkpoint_recover(s,old);
     if(!e && s->subject && !s->kernel.peer_alive(s->kernel.ctx,s->subject)) e=-ESRCH;
-    if(!e) e=watermarks(s,next->sid,1,next->generation,next->next_uid);
     if(!e) {
         memcpy(w->intent,"CIACTLC4",8); w->intent_bytes=64+w->db_bytes; w32(w->intent+8,(uint32_t)w->intent_bytes);
         w64(w->intent+16,old->generation); memcpy(w->intent+32,w->current_bytes+64,32); memcpy(w->intent+64,w->bytes,w->db_bytes);
-        uint64_t seq=0; e=acct_blob_write(s,"accounts.local",w->intent,w->intent_bytes,&seq);
+        if(s->subject) {
+            w->next=*next; w->local=1; s->pending_commit=w;
+            return acct_store_continue(s);
+        }
+        e=watermarks(s,next->sid,1,next->generation,next->next_uid);
+        uint64_t seq=0; if(!e) e=acct_blob_write(s,"accounts.local",w->intent,w->intent_bytes,&seq);
     }
     if(!e) e=local_run(s,w);
     return finish(s,w,e);

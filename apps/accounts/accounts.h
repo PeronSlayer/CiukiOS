@@ -135,12 +135,26 @@ struct acct_store {
     uint32_t high_uid;
     enum acct_boot_step firstboot_step;
     struct acct_store_workspace *pending_intent; /* exact sealed batch awaiting persistence */
+    struct acct_store_workspace *pending_commit; /* management continuation, never a new batch */
+    char manage_step[128];
+    struct acct_blob_workspace *pending_blob; /* exact snapshot and publication phase */
+    struct acct_write_workspace *pending_write; /* exact interrupted durable file write */
     const struct acct_subject *subject; /* borrowed retained worker subject, or NULL for recovery */
 };
+static inline void acct_manage_step(struct acct_store *s, const char *step)
+{
+    size_t i=0;
+    if(step) for(;i+1<sizeof(s->manage_step) && step[i];i++) s->manage_step[i]=step[i];
+    s->manage_step[i]=0;
+}
 static inline int acct_boot_result(struct acct_store *s, enum acct_boot_step step, int e)
 { if (e) s->firstboot_step=step; return e; }
 /* Store operations require the live service lease and its serialized worker. */
 int acct_store_recover(struct acct_store *, struct acct_db *);
+int acct_store_continue(struct acct_store *);
+int acct_store_write_resume(struct acct_store *);
+int acct_store_durable(struct acct_store *, const char *, const void *, size_t);
+void acct_blob_close(struct acct_store *);
 void acct_store_close(struct acct_store *);
 int acct_store_commit(struct acct_store *, const struct acct_db *,
                       const struct acct_db *, const struct acct_owner_request *, unsigned);
@@ -278,6 +292,11 @@ struct acct_service {
     struct acct_enrollment enrollment;
     int autologon_used, faulted;
     int leased, completed;
+    struct acct_db *mutation; /* validated candidate; preserves successful salt/KDF */
+    unsigned manage_phase, manage_retries;
+    int manage_result, admission_pending, reserve_pending, finish_pending, cancel_pending;
+    char manage_failure[128];
+    uint64_t manage_retry_at;
     atomic_int available;
     uint64_t recovery_barrier; /* fx-bc-st2: ST-14 capture barrier token, 0 when open */
     struct acct_recovery_capture recovery; /* the wire capture's copies (ACCOUNTS ops 10..13) */

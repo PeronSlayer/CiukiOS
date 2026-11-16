@@ -77,6 +77,10 @@ void acct_service_close(struct acct_service *s)
 {
     if (!s) return;
     struct acct_kernel *k = &s->store.kernel;
+    if(s->mutation) {
+        acct_wipe(s->mutation,sizeof(*s->mutation));
+        k->deallocate(k->ctx,s->mutation,sizeof(*s->mutation));
+    }
     if (s->active.occupied) { k->exchange_end(k->ctx,&s->active.subject); k->release_peer(k->ctx, &s->active.subject); }
     if (s->pending.occupied) { k->exchange_end(k->ctx,&s->pending.subject); k->release_peer(k->ctx, &s->pending.subject); }
     acct_attempts_clear(s);
@@ -143,6 +147,8 @@ static int authentication(unsigned op)
  * but never waits for the failed-authentication retry delay. */
 static int throttled(unsigned op)
 { return (authentication(op) && op != ACCT_ENROLL_SOURCE) || op == ACCT_PASSWORD; }
+static int management(unsigned op)
+{ return (op>=ACCT_CREATE && op<=ACCT_PICTURE) || op==ACCT_UPDATE; }
 static uint32_t retry_ms(struct acct_service *s)
 {
     uint64_t now = s->store.kernel.monotonic_ms(s->store.kernel.ctx);
@@ -194,6 +200,10 @@ int acct_submit(struct acct_service *s, int endpoint, struct acct_request *q, si
             }
             unlock(&s->queue_lock);
         }
+    }
+    if(e && management(q->operation)) {
+        if(k->manage_note) k->manage_note(k->ctx,acct_audit_operation(q),"admit-request",e,0);
+        if(k->audit) k->audit(k->ctx,acct_audit_operation(q),subject.uid,q->uid,"-",e);
     }
     if (retained) k->release_peer(k->ctx, &subject);
     clear_passwords(q);
@@ -249,7 +259,9 @@ static int has_administrator(const struct acct_db *d)
 }
 int acct_set_password(struct acct_service *s, struct acct_record *r, const char *password)
 {
+    acct_manage_step(&s->store,"entropy-salt");
     int e = s->store.kernel.entropy(s->store.kernel.ctx, r->salt, 16);
+    if(!e) acct_manage_step(&s->store,"password-derive");
     if (!e) e = acct_derive(password, r->salt, ACCT_ITERATIONS, r->verifier);
     if (!e) {
         r->kdf = 1; r->iterations = ACCT_ITERATIONS;
@@ -277,6 +289,7 @@ static int enable_blank(struct acct_service *s, struct acct_record *r)
 }
 static int skip_occupied_roots(struct acct_service *s, const struct acct_request *q)
 {
+    acct_manage_step(&s->store,"profile-root");
     int skipped=0, layout=acct_store_layout(&s->store);
     if(layout<0) return layout;
     if(layout) {
@@ -294,17 +307,40 @@ static int skip_occupied_roots(struct acct_service *s, const struct acct_request
         if(s->store.high_generation==UINT64_MAX) return -EOVERFLOW;
         uint32_t next=s->store.high_uid==ACCT_LAST_UID?UINT32_MAX:s->store.high_uid+1;
         int e=acct_store_reserve_generation(&s->store,s->db.sid,s->store.high_generation+1,next);
-        if(e) { s->available=0; s->faulted=1; return e; }
+        if(e) { if(e!=-EAGAIN) { s->available=0; s->faulted=1; } return e; }
         skipped=1;
     }
     return -ENOSPC;
 }
+static int commit_mutation(struct acct_service *s, struct acct_job *job)
+{
+    struct acct_db *next=s->mutation;
+    s->store.subject=&job->subject;
+    int e=acct_store_write_resume(&s->store);
+    if(!e) e=s->store.pending_commit?acct_store_continue(&s->store):
+        (job->request.operation==ACCT_CREATE || job->request.operation==ACCT_DELETE)?
+        acct_store_commit(&s->store,&s->db,next,NULL,0):acct_store_local_commit(&s->store,&s->db,next);
+    if(e==-EAGAIN) return e;
+    if(!e) s->db=*next;
+    else if(e!=-ESRCH && e!=-ECANCELED) { s->available=0; s->faulted=1; }
+    acct_wipe(next,sizeof(*next)); s->store.kernel.deallocate(s->store.kernel.ctx,next,sizeof(*next));
+    s->mutation=NULL;
+    return e;
+}
 static int mutate(struct acct_service *s, struct acct_job *job)
 {
+    if(s->mutation) return commit_mutation(s,job);
+    int resumed=acct_store_write_resume(&s->store);
+    if(resumed) {
+        if(resumed!=-EAGAIN) { s->available=0; s->faulted=1; }
+        return resumed;
+    }
     struct acct_request *q = &job->request;
     const struct acct_subject *subject = &job->subject;
     struct acct_kernel *k = &s->store.kernel;
+    acct_manage_step(&s->store,"generation");
     if (q->generation != s->db.generation) return -EAGAIN;
+    acct_manage_step(&s->store,"authorize");
     int is_admin = admin(subject), index = find_uid(&s->db,q->uid);
     int self = subject->uid == q->uid;
     if(q->operation==ACCT_UPDATE && (q->selectors&2048) && self) return -EPERM;
@@ -347,6 +383,7 @@ static int mutate(struct acct_service *s, struct acct_job *job)
      * rename and type change work without a password first. */
     if(was_blank && (q->operation==ACCT_RENAME || q->operation==ACCT_ROLE ||
         (q->operation==ACCT_UPDATE && (q->selectors&(512|1024))))) { retire_blank(next,r); was_blank=0; }
+    acct_manage_step(&s->store,"validate-change");
     switch(e?0:q->operation) {
     case ACCT_CREATE:
         r=&next->records[next->count++]; memset(r,0,sizeof(*r)); r->uid=next->next_uid;
@@ -424,14 +461,11 @@ static int mutate(struct acct_service *s, struct acct_job *job)
     }
     /* Complete-vector validation happens before the first persistent write. */
     if(!e && !has_administrator(next)) e=-EPERM;
-    if(!e) e=acct_validate(next,0);
-    if(!e && !k->peer_alive(k->ctx,subject)) e=-ESRCH;
+    if(!e) { acct_manage_step(&s->store,"validate-database"); e=acct_validate(next,0); }
+    if(!e) { acct_manage_step(&s->store,"caller-live"); if(!k->peer_alive(k->ctx,subject)) e=-ESRCH; }
     if(!e) {
-        s->store.subject=subject;
-        e=(q->operation==ACCT_CREATE || q->operation==ACCT_DELETE)?
-            acct_store_commit(&s->store,&s->db,next,NULL,0):acct_store_local_commit(&s->store,&s->db,next);
-        s->store.subject=NULL;
-        if(!e) s->db=*next; else { s->available=0; s->faulted=1; }
+        s->mutation=next;
+        return commit_mutation(s,job);
     }
     acct_wipe(next,sizeof(*next)); k->deallocate(k->ctx,next,sizeof(*next)); return e;
 }
@@ -474,9 +508,12 @@ static int profile(struct acct_service *s, struct acct_job *job, struct acct_res
 static int execute(struct acct_service *s, struct acct_job *job, struct acct_response *out)
 {
     struct acct_kernel *k=&s->store.kernel; struct acct_request *q=&job->request;
+    if(!s->manage_phase && !s->admission_pending && !s->reserve_pending) acct_manage_step(&s->store,"dispatch");
     if(s->faulted) return -EIO;
-    if(!k->peer_alive(k->ctx,&job->subject)) {
+    if(!k->peer_alive(k->ctx,&job->subject) && !s->manage_phase && !s->admission_pending && !s->reserve_pending) {
+        s->store.subject=&job->subject;
         int e=job->subject.service==2?acct_results_cancel(s,job):0;
+        if(e==-EAGAIN && s->cancel_pending) out->retry_after_ms=100;
         return e?e:-ESRCH;
     }
     if(authentication(q->operation)) return acct_auth_execute(s,job,out);
@@ -501,14 +538,39 @@ static int execute(struct acct_service *s, struct acct_job *job, struct acct_res
         return 0;
     }
     if(q->operation==ACCT_PROFILE) return profile(s,job,out);
-    if(q->operation==ACCT_STATUS || q->operation==ACCT_RESERVE) return acct_results_execute(s,job,out);
+    if(q->operation==ACCT_STATUS || q->operation==ACCT_RESERVE) {
+        s->store.subject=&job->subject;
+        int e=acct_results_execute(s,job,out);
+        if(e==-EAGAIN && s->reserve_pending) out->retry_after_ms=100;
+        return e;
+    }
     /* fx-bc-st2: an ST-14 capture holds ACCOUNT/OWNER at one generation pair
      * while REGISTRY and FILES are captured; management waits (EAGAIN). */
     if(q->operation>=ACCT_RECOVERY_FREEZE) return acct_recovery_execute(s,job,out);
     if(s->recovery_barrier && !acct_recovery_expire(s)) { out->retry_after_ms=1000; return -EAGAIN; }
-    int cached=0; int e=acct_results_admit(s,job,out,&cached); if(e || cached) return e;
-    e=mutate(s,job);
-    return acct_results_finish(s,q,e);
+    s->store.subject=&job->subject;
+    int e=0;
+    if(!s->manage_phase) {
+        int cached=0; e=acct_results_admit(s,job,out,&cached);
+        if(e || cached) {
+            if(e==-EAGAIN && s->admission_pending) out->retry_after_ms=100;
+            return e;
+        }
+        s->manage_phase=1;
+    }
+    if(s->manage_phase==1) {
+        if(!s->mutation && !k->peer_alive(k->ctx,&job->subject)) {
+            acct_manage_step(&s->store,"caller-live"); e=-ESRCH;
+        } else e=mutate(s,job);
+        if(e==-EAGAIN && strcmp(s->store.manage_step,"generation")) {
+            out->retry_after_ms=100; return e;
+        }
+        s->manage_result=e; strcpy(s->manage_failure,s->store.manage_step); s->manage_phase=2;
+    }
+    e=acct_results_finish(s,q,s->manage_result);
+    if(e==-EAGAIN && s->finish_pending) out->retry_after_ms=100;
+    else if(e==s->manage_result) acct_manage_step(&s->store,s->manage_failure);
+    return e;
 }
 /* fx-acc10: the audited operation of a management request. The public wire
  * has no enable, type, rename, picture or administrator-reset operation:
@@ -536,8 +598,11 @@ static void audit_management(const struct acct_service *s, int status)
 {
     const struct acct_request *q = &s->active.request;
     unsigned op = q->operation;
-    if (!s->store.kernel.audit || (op != ACCT_CREATE && op != ACCT_DELETE && op != ACCT_RENAME && op != ACCT_ENABLE &&
-                                   op != ACCT_ROLE && op != ACCT_PASSWORD && op != ACCT_PICTURE && op != ACCT_UPDATE)) return;
+    if (op != ACCT_CREATE && op != ACCT_DELETE && op != ACCT_RENAME && op != ACCT_ENABLE &&
+                                   op != ACCT_ROLE && op != ACCT_PASSWORD && op != ACCT_PICTURE && op != ACCT_UPDATE) return;
+    if(s->store.kernel.manage_note && (status || s->manage_retries))
+        s->store.kernel.manage_note(s->store.kernel.ctx,acct_audit_operation(q),s->store.manage_step,status,s->manage_retries);
+    if(!s->store.kernel.audit) return;
     uint32_t target = q->uid, groups = q->groups;
     if (op == ACCT_CREATE && !status && s->db.count) target = s->db.records[s->db.count - 1].uid;
     /* The type comes from the database (after the commit) except for CREATE
@@ -555,6 +620,11 @@ int acct_work(struct acct_service *s, struct acct_response *out)
     if (!try_lock(&s->worker_lock)) return -EBUSY;
     if (!try_lock(&s->queue_lock)) { unlock(&s->worker_lock); return -EAGAIN; }
     if (!s->active.occupied) { unlock(&s->queue_lock); unlock(&s->worker_lock); return 0; }
+    uint64_t now=s->store.kernel.monotonic_ms(s->store.kernel.ctx);
+    if(s->manage_retry_at>now) {
+        out->retry_after_ms=(uint32_t)(s->manage_retry_at-now);
+        unlock(&s->queue_lock); unlock(&s->worker_lock); return -EAGAIN;
+    }
     uint32_t retry = s->completed ? 0 : retry_ms(s);
     if (!s->faulted && retry && throttled(s->active.request.operation)) {
         out->retry_after_ms = retry;
@@ -567,6 +637,18 @@ int acct_work(struct acct_service *s, struct acct_response *out)
         memset(&s->completion, 0, sizeof(s->completion));
         s->completion.ticket = job.ticket;
         s->completion.error = execute(s, &job, &s->completion);
+        s->store.subject=NULL;
+        if(s->completion.error==-EAGAIN && s->completion.retry_after_ms && !s->faulted &&
+           (s->manage_phase || s->admission_pending || s->reserve_pending || s->cancel_pending)) {
+            if(s->manage_retries!=UINT32_MAX) s->manage_retries++;
+            if(s->store.kernel.manage_note)
+                s->store.kernel.manage_note(s->store.kernel.ctx,acct_audit_operation(&job.request),
+                                           s->store.manage_step,-EAGAIN,s->manage_retries);
+            now=s->store.kernel.monotonic_ms(s->store.kernel.ctx);
+            s->manage_retry_at=now>UINT64_MAX-100?UINT64_MAX:now+100;
+            *out=s->completion;
+            acct_wipe(&job,sizeof(job)); unlock(&s->worker_lock); return -EAGAIN;
+        }
         if(s->faulted) acct_attempts_clear(s);
         if (!s->completion.error && !s->completion.generation) s->completion.generation = s->db.generation;
         s->completed = 1;
@@ -576,6 +658,7 @@ int acct_work(struct acct_service *s, struct acct_response *out)
         if (!try_lock(&s->queue_lock)) { unlock(&s->worker_lock); return -EAGAIN; }
     }
     if (!s->store.kernel.peer_alive(s->store.kernel.ctx, &s->active.subject)) {
+        acct_manage_step(&s->store,"caller-live");
         memset(&s->completion, 0, sizeof(s->completion));
         s->completion.ticket = s->active.ticket; s->completion.error = -ESRCH;
     }
@@ -588,6 +671,9 @@ int acct_work(struct acct_service *s, struct acct_response *out)
     struct acct_subject subject = s->active.subject;
     uint32_t wire_operation=s->active.request.wire_operation;
     audit_management(s, out->error);   /* sec-user-06 */
+    s->manage_phase=s->manage_retries=0; s->manage_retry_at=0;
+    s->manage_result=s->admission_pending=s->reserve_pending=s->finish_pending=s->cancel_pending=0;
+    s->manage_failure[0]=0; acct_manage_step(&s->store,NULL);
     acct_wipe(&s->active, sizeof(s->active));
     s->active = s->pending;
     acct_wipe(&s->pending, sizeof(s->pending));
