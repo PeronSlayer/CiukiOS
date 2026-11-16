@@ -102,7 +102,7 @@ enum sh_menu_kind { SH_MENU_NONE, SH_MENU_START, SH_MENU_PROGRAMS, SH_MENU_DEVEL
                     SH_MENU_SYSTEM_TOOLS, SH_MENU_SETTINGS_CATEGORY, SH_MENU_SETTINGS_LAST = SH_MENU_SETTINGS_CATEGORY + CP_CATEGORIES - 1,
                     SH_MENU_DRAG, SH_MENU_TASKBAR, SH_MENU_FIND,
                     SH_MENU_POWER /* G11: tray scheme choice */, SH_MENU_POWER_METER /* G11: tray right click */,
-                    SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_ENTERTAINMENT, SH_MENU_COMMUNICATIONS /* Accessories > Communications (fx-tapi) */, SH_MENU_NOTIFY /* fx-notify: right click on a notification */, SH_MENU_LINK_ITEM, SH_MENU_WIN32_ITEM, SH_MENU_BUILTIN_ITEM, SH_MENU_GAME_ITEM, SH_MENU_FOLDER_BASE=100 };
+                    SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_ENTERTAINMENT, SH_MENU_COMMUNICATIONS /* Accessories > Communications (fx-tapi) */, SH_MENU_NOTIFY /* fx-notify: right click on a notification */, SH_MENU_LINK_ITEM, SH_MENU_WIN32_ITEM, SH_MENU_BUILTIN_ITEM, SH_MENU_GAME_ITEM, SH_MENU_START_BUTTON /* fx-w98audit: right click on Start: Open, Explore, Find */, SH_MENU_FOLDER_BASE=100 };
 enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_ACT_RUN, SH_ACT_SHUTDOWN,
                  SH_ACT_DOCUMENT, SH_ACT_CONTROL, SH_ACT_KEYS, SH_ACT_ARRANGE, SH_ACT_ICON_OPEN,
                  SH_ACT_ICON_PROPERTIES, SH_ACT_REFRESH, SH_ACT_TASK_RESTORE, SH_ACT_TASK_MINIMIZE,
@@ -125,7 +125,8 @@ enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_AC
                  SH_ACT_FIND_INTERNET, SH_ACT_FIND_PEOPLE, SH_ACT_FIND_COMPUTER, SH_ACT_DISK_TOOL,
                  SH_ACT_NOTIFY /* fx-notify: 0 mute the sender, 1 Notifications settings */,
                  /* fx-bc-ux1 (DT-7): a system icon's Explore (two-pane Files), Find and Map/Disconnect Network Drive (arg 0/1). */
-                 SH_ACT_ICON_EXPLORE, SH_ACT_ICON_FIND, SH_ACT_NET_DRIVE, SH_ACT_ICON_TARGET, SH_ACT_START_TARGET, SH_ACT_LINK_PROPERTIES, SH_ACT_LINK_TARGET, SH_ACT_GAME_SETTINGS, SH_ACT_WIN32_PROPERTIES, SH_ACT_WIN32_TARGET, SH_ACT_BUILTIN_PROPERTIES, SH_ACT_BUILTIN_TARGET, SH_ACT_GAME_TARGET, SH_ACT_GAME_DATA, SH_ACT_ACTIONS_END };
+                 SH_ACT_ICON_EXPLORE, SH_ACT_ICON_FIND, SH_ACT_NET_DRIVE, SH_ACT_ICON_TARGET, SH_ACT_START_TARGET, SH_ACT_LINK_PROPERTIES, SH_ACT_LINK_TARGET, SH_ACT_GAME_SETTINGS, SH_ACT_WIN32_PROPERTIES, SH_ACT_WIN32_TARGET, SH_ACT_BUILTIN_PROPERTIES, SH_ACT_BUILTIN_TARGET, SH_ACT_GAME_TARGET, SH_ACT_GAME_DATA,
+                 SH_ACT_START_BUTTON /* fx-w98audit: the Start button menu, arg 0 Open, 1 Explore, 2 Find */, SH_ACT_ACTIONS_END };
 _Static_assert(SH_ACT_ACTIONS_END <= 256, "sh_item.action is a byte");
 #define SH_ITEM_SEPARATOR 1u
 #define SH_ITEM_DISABLED 2u
@@ -285,6 +286,7 @@ struct desk_shell {
     int desktop_raised;
     int task_page_manual, task_page;
     int switcher, switch_pick, switch_count, switch_list[DESK_CLIENTS];
+    int switch_origin;              /* fx-w98audit: 1 + the full-screen window Alt+Tab deactivated; Esc gives it back */
     int about_tab, about_scroll, shutdown_choice, shutdown_sel, message_kind;   /* shutdown_sel: SD_STANDBY/SD_SHUTDOWN/SD_RESTART radio */
     int confirm;                    /* G2: SH_CONFIRM_*, the message window asks Yes or No */
     char run_text[DESK_RUN_MAX]; unsigned run_length;
@@ -415,6 +417,7 @@ struct desk_box desk_shell_tray_icon_box(const struct desktop *, enum sh_tray_ic
 const char *desk_shell_language_label(const struct desktop *, int *x, int *y);
 struct desk_box desk_shell_clock_box(const struct desktop *);
 void desk_shell_clock_text_at(const struct desktop *, uint64_t, char *, size_t);
+void desk_shell_tooltip_text(const struct desktop *, char *, size_t);   /* fx-w98audit: text of d->sh.tooltip */
 int desk_shell_clock_width_at(const struct desktop *, uint64_t);
 void desk_shell_tray_damage(struct desktop *, int previous_width);
 int desk_shell_power_update(struct desktop *, const struct ciuki_power_status *);
@@ -446,7 +449,8 @@ void desk_shell_notice_dialog(struct desktop *, const char *title, const char *t
 void desk_shell_message(struct desktop *, const char *title, const char *text, int error);
 /* G2: a Yes/No question in the message window; Yes runs desk_folder_confirmed(action), No or closing it desk_folder_cancelled. */
 enum { SH_CONFIRM_NONE, SH_CONFIRM_DELETE, SH_CONFIRM_EMPTY, SH_CONFIRM_CLEANUP, SH_CONFIRM_DOSMODE /* fx-dosmode: desk_dosmode_confirm */, SH_CONFIRM_LINK_REPAIR,
-       SH_CONFIRM_EXTENSION /* fx-deskbasics: Yes renames with the changed extension, No keeps the name */ };
+       SH_CONFIRM_EXTENSION /* fx-deskbasics: Yes renames with the changed extension, No keeps the name */,
+       SH_CONFIRM_LOGOFF /* fx-w98audit: Yes ends the session (want_power 3), No keeps it */ };
 void desk_shell_lowres_present(struct desktop *);
 #define SH_CONFIRM_ACCESS 100   /* G25: 100 + ACC_F_* feature: Yes keeps the feature the hot key switched on, No or closing it switches it off */
 void desk_shell_confirm(struct desktop *, const char *title, const char *text, int icon, int action);

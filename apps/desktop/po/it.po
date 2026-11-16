@@ -2182,18 +2182,18 @@ msgstr "Informazioni su CiukiOS"
 #: apps/desktop/shell.c
 #, c-format
 msgctxt "menu:start"
-msgid "Log Off %.31s..."
-msgstr "Disconnetti %.31s..."
+msgid "&Log Off %.31s..."
+msgstr "Disco&nnetti %.31s..."
+
+#: apps/desktop/shell.c
+msgctxt "menu:start without user"
+msgid "&Log Off..."
+msgstr "Disco&nnetti..."
 
 #: apps/desktop/shell.c
 msgctxt "menu:start"
-msgid "Log Off..."
-msgstr "Disconnetti..."
-
-#: apps/desktop/shell.c
-msgctxt "menu:start"
-msgid "Lock"
-msgstr "Blocca computer"
+msgid "Loc&k"
+msgstr "&Blocca computer"
 
 #: apps/desktop/shell.c
 msgctxt "menu:start"
@@ -2684,6 +2684,21 @@ msgid "Game data..."
 msgstr "Dati di gioco..."
 
 #: apps/desktop/shell.c
+msgctxt "menu:start button"
+msgid "&Open"
+msgstr "&Apri"
+
+#: apps/desktop/shell.c
+msgctxt "menu:start button"
+msgid "&Explore"
+msgstr "&Esplora"
+
+#: apps/desktop/shell.c
+msgctxt "menu:start button"
+msgid "&Find..."
+msgstr "&Trova..."
+
+#: apps/desktop/shell.c
 msgid "Delete"
 msgstr "Elimina"
 
@@ -2751,6 +2766,14 @@ msgstr "Operazione in corso..."
 #: apps/desktop/shell.c
 msgid "Internet search could not be opened"
 msgstr "Impossibile aprire la ricerca in Internet"
+
+#: apps/desktop/shell.c
+msgid "Log Off CiukiOS"
+msgstr "Disconnessione da CiukiOS"
+
+#: apps/desktop/shell.c
+msgid "Are you sure you want to log off?"
+msgstr "Disconnettersi?"
 
 #: apps/desktop/shell.c
 msgid "Keyboard Shortcuts"
@@ -2913,6 +2936,10 @@ msgstr[1] "Notifiche (%u non lette)"
 #, c-format
 msgid "System Resources: %u%%\nUser Resources: %u%%\nGDI Resources: %u%%"
 msgstr "Risorse di sistema: %u%%\nRisorse utente: %u%%\nRisorse GDI: %u%%"
+
+#: apps/desktop/shell.c
+msgid "Click here to begin."
+msgstr "Fare clic qui per iniziare."
 
 #: apps/desktop/shell.c
 msgid "No network adapter"

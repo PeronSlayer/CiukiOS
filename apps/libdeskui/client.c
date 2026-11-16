@@ -1061,7 +1061,7 @@ int du_window_turn(struct du_window *w, uint64_t now)
         if (!m.sender_pid || (w->server_pid && m.sender_pid != w->server_pid) ||
             m.data[0] != DESK_SHELL_VERSION || m.data[2] != DESK_RESIZE_MINOR || !desk_parse(&m, 0, NULL, &p)) {
             for (unsigned i=0;i<m.fd_count && i<4;i++) close(m.fds[i]);
-            return connection_lost(w, EIO, "invalid protocol message");
+            return connection_lost(w, EIO, "invalid protocol message");   /* l10n-ignore: stderr log reason */
         }
         for (unsigned i=0;i<m.fd_count && i<4;i++) close(m.fds[i]);
         w->server_pid = m.sender_pid;
@@ -1254,7 +1254,7 @@ int du_window_turn(struct du_window *w, uint64_t now)
     }
     return flush(w) ? -1 : 1;
 protocol_error:
-    return connection_lost(w, EIO, "invalid protocol message");
+    return connection_lost(w, EIO, "invalid protocol message");   /* l10n-ignore: stderr log reason */
 }
 
 int du_window_wait(struct du_window *w, uint64_t deadline)

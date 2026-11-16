@@ -176,8 +176,8 @@ msgstr "A&nteprime"
 
 #: apps/files/app.c
 msgctxt "menu:files-view"
-msgid "Arrange &Icons..."
-msgstr "Disponi &icone..."
+msgid "Arrange &Icons"
+msgstr "Disponi &icone"
 
 #: apps/files/app.c
 msgctxt "menu:files-view"
@@ -759,6 +759,10 @@ msgid "Rename"
 msgstr "Rinomina"
 
 #: apps/files/app.c
+msgid "You must type a filename."
+msgstr "È necessario digitare un nome di file."
+
+#: apps/files/app.c
 msgid "If you change a file name extension, the file may become unusable.\n\nAre you sure you want to change it?"
 msgstr "Se si cambia l'estensione del nome di un file, il file potrebbe non essere più utilizzabile.\n\nCambiarla comunque?"
 
@@ -902,6 +906,24 @@ msgstr "Impossibile aprire il file."
 #: apps/files/app.c
 msgid "Cannot start the file worker:"
 msgstr "Impossibile avviare il processo dei file:"
+
+#: apps/files/app.c
+#, c-format
+msgid "Cannot copy %s: The destination folder is a subfolder of the source folder."
+msgstr "Impossibile copiare %s: la cartella di destinazione è una sottocartella della cartella di origine."
+
+#: apps/files/app.c
+#, c-format
+msgid "Cannot move %s: The destination folder is a subfolder of the source folder."
+msgstr "Impossibile spostare %s: la cartella di destinazione è una sottocartella della cartella di origine."
+
+#: apps/files/app.c apps/files/transfer_ui.h
+msgid "Error Copying File or Folder"
+msgstr "Errore durante la copia del file o della cartella"
+
+#: apps/files/app.c apps/files/transfer_ui.h
+msgid "Error Moving File or Folder"
+msgstr "Errore durante lo spostamento del file o della cartella"
 
 #: apps/files/app.c
 msgid "Cannot start the selected operation:"
@@ -1646,8 +1668,8 @@ msgstr "A&nteprime"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bg"
-msgid "Arrange &Icons..."
-msgstr "Di&sponi icone..."
+msgid "Arrange &Icons"
+msgstr "Di&sponi icone"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bg"
@@ -4531,14 +4553,6 @@ msgstr "Il file o la cartella è cambiato dopo la selezione.\nPremere F5 per agg
 #: apps/files/transfer_ui.h
 msgid "The operation failed."
 msgstr "Operazione non riuscita."
-
-#: apps/files/transfer_ui.h
-msgid "Error Copying File or Folder"
-msgstr "Errore durante la copia del file o della cartella"
-
-#: apps/files/transfer_ui.h
-msgid "Error Moving File or Folder"
-msgstr "Errore durante lo spostamento del file o della cartella"
 
 #: apps/files/transfer_ui.h
 msgid "Error Deleting File or Folder"

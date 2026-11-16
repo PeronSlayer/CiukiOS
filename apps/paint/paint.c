@@ -2143,7 +2143,7 @@ static void attributes_dialog(void)
     /* Default is a third button, matching the original Attributes panel. */
     custom_dialog(D_ATTR,_("Attributes"),400,210);
     struct du_dialog *d=&ui->dialog;
-    d->items[2]=d->items[0]; d->items[2].id=-1002; du_set_text(&d->items[2],_("&Default"));
+    d->items[2]=d->items[0]; d->items[2].id=-1002; d->items[2].def=0; du_set_text(&d->items[2],_("&Default"));   /* fx-w98audit: OK stays the only default button */
     d->items[0].box.x-=80; d->items[1].box.x-=80;
     d->items[2].box.x=d->box.x+d->box.w-93;
     d->buttons=3; d->cancel=1;

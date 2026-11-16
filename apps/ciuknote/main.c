@@ -24,6 +24,7 @@ struct note_main { struct cn_app app; struct du_ui ui; struct du_window window; 
     struct du_job font_job;
     struct cn_app font_candidate;
     int font_started;
+    char shown_title[64];   /* fx-w98audit: the caption sent last; Open/Save As/New update it */
 };
 static void print_request(void *arg,int setup)
 {
@@ -113,6 +114,22 @@ static void font_service(struct note_main *m)
         (void)du_job_start_ui(&m->font_job,load_fonts,&m->font_candidate,&m->ui);
     }
 }
+/* fx-w98audit: Windows 98 Notepad's caption names the open document after
+ * Open, Save As and New ("Untitled - Notepad", "notes.txt - Notepad"); the
+ * CiukNote caption keeps its "CiukNote - name" form (QEMU cases match it). */
+static void document_title(const struct cn_app *a, char *title, size_t size)
+{
+    if (a->named) snprintf(title, size, "CiukNote - %s", cn_basename(a->path));  /* l10n-ignore: product name */
+    else snprintf(title, size, "CiukNote");  /* l10n-ignore: product name */
+    desk_caption_clean(title);
+}
+static void title_service(struct note_main *m)
+{
+    if (m->app.test || !m->window.configured || m->path) return;   /* scripted runs keep their pinned frames */
+    char title[64]; document_title(&m->app, title, sizeof(title));
+    if (strcmp(title, m->shown_title) && !du_window_set_title(&m->window, title))
+        snprintf(m->shown_title, sizeof(m->shown_title), "%s", title);
+}
 static void idle(void *arg)
 {
     struct note_main *m = arg;
@@ -132,6 +149,7 @@ static void idle(void *arg)
         int r=du_job_start_ui(&m->opening,load_argument,m,&m->ui);
         if (r) { du_message(&m->ui,999,"CiukNote",ciuki_strerror(-r),DU_DLG_ICON_ERROR,NULL,0,0,0); m->path=NULL; }
     }
+    title_service(m);
     if (m->checkpoint > m->sent && !m->window.damaged && !m->ui.dirty &&
         !du_window_ping(&m->window, CHECKPOINT_SERIAL + (unsigned)m->sent + 1)) {
         char line[256];
@@ -198,6 +216,7 @@ int main(int argc, char **argv)
     m->path=path;
     du_window_accept_files(&m->window, 1);   /* fx-19: DragAcceptFiles */
     if (test) du_window_move(&m->window, 24, 48); /* fixed placement for the scripted QEMU case */
+    snprintf(m->shown_title, sizeof(m->shown_title), "%s", title);
     int r = du_run(&m->window, idle, m);
     du_job_finish(&m->opening); free(m->raw);
     du_job_finish(&m->font_job);cn_fonts_shutdown(&m->font_candidate);

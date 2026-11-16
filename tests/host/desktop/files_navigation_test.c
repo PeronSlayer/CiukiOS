@@ -249,7 +249,7 @@ static void ui_tests(void)
     int fit=24;
     for (unsigned i=0;i<list->count;i++) { int n=du_text_width(list->items[i].text[0])+30; if (n>fit) fit=n; }
     assert(list->columns[0].width==fit && !app.model.descending);
-    activate(ICONS); activate(ARRANGE); assert(ui.popup && app.popup_count==6);
+    activate(ICONS); activate(ARRANGE); assert(ui.popup && (app.arrange_items[4].flags&DU_ITEM_SEPARATOR) && app.arrange_items[5].label);   /* fx-w98audit: built in arrange_items, never a->popup */
     frame("navigation-arrange");
     key(DU_KEY_UP); key(DU_KEY_ENTER); assert(!fm_folder_view(&app.navigation,app.model.path,0)->auto_arrange);
     int index=find("one.txt"); assert(index>=0); fm_select(&app.model,(unsigned)index,0); files_update(&app);

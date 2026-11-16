@@ -181,12 +181,12 @@ msgstr "Sostit&uisci..."
 
 #: apps/wordpad/app.c
 msgctxt "menu:wordpad-edit"
-msgid "&Edit Object"
+msgid "Edit &Object"
 msgstr "&Modifica oggetto"
 
 #: apps/wordpad/app.c
 msgctxt "menu:wordpad-edit"
-msgid "&Update Link"
+msgid "Up&date Link"
 msgstr "Agg&iorna collegamento"
 
 #: apps/wordpad/app.c
@@ -1227,7 +1227,7 @@ msgstr "Trova &successivo"
 
 #: apps/wordpad/app.c
 msgctxt "dialog:wordpad-find"
-msgid "Replace &with:"
+msgid "Re&place with:"
 msgstr "Sostituisci co&n:"
 
 #: apps/wordpad/app.c

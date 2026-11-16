@@ -785,11 +785,11 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item_text(m, C_("menu:start","About CiukiOS"), "ciuki", SH_ACT_ABOUT, 0, 0);   /* G15: it left the Help submenu */
         separator(m);
         char logoff_label[44];
-        if (d->sh.profile.name[0]) snprintf(logoff_label,sizeof(logoff_label),C_("menu:start","Log Off %.31s..."),d->sh.profile.name);
-        else snprintf(logoff_label,sizeof(logoff_label),"%s",C_("menu:start","Log Off..."));
+        if (d->sh.profile.name[0]) snprintf(logoff_label,sizeof(logoff_label),C_("menu:start","&Log Off %.31s..."),d->sh.profile.name);
+        else snprintf(logoff_label,sizeof(logoff_label),"%s",C_("menu:start without user","&Log Off..."));
         item_text(m,logoff_label,"system-log-out",SH_ACT_LOGOFF,0,0);
         if (d->sh.profile.name[0] && ((d->sh.users.flags&USERS_LOCK) || d->logon_session)) /* sec-user-03 */
-            item_text(m, C_("menu:start","Lock"), "system-lock-screen", SH_ACT_LOCK, 0, 0);
+            item_text(m, C_("menu:start","Loc&k"), "system-lock-screen", SH_ACT_LOCK, 0, 0);
         item_text(m, C_("menu:start","Sh&ut Down..."), "system-shutdown", SH_ACT_SHUTDOWN, 0, 0);
         break;
     case SH_MENU_FIND:
@@ -977,7 +977,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         break;
     case SH_MENU_DESKTOP:
         item_text(m,C_("menu:desktop","Arrange &icons"),NULL,SH_ACT_SUBMENU,SH_MENU_ARRANGE,0);
-        item_text(m,C_("menu:desktop","Line &up"),NULL,SH_ACT_ARRANGE,1,0);
+        item_text(m,C_("menu:desktop","Line &up"),NULL,SH_ACT_ARRANGE,1,d->sh.cfg.icon_auto_arrange ? SH_ITEM_DISABLED : 0);   /* fx-w98audit: Auto Arrange keeps the grid; Windows 98 greys Line Up Icons */
         item_text(m,C_("menu:desktop","Re&fresh"),"view-refresh",SH_ACT_REFRESH,0,0);
         item_text(m,C_("menu:desktop","&New"),"document-new",SH_ACT_SUBMENU,SH_MENU_NEW,d->sh.folder ? 0 : SH_ITEM_DISABLED);
         item_text(m,C_("menu:desktop","&Paste"),"edit-paste",SH_ACT_FILE,DF_PASTE,d->sh.folder ? 0 : SH_ITEM_DISABLED);
@@ -1172,6 +1172,11 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item(m,_("Find Target..."),NULL,SH_ACT_GAME_TARGET,d->sh.menu_owner,0);
         item(m,_("Properties"),"document-properties",SH_ACT_GAME_SETTINGS,d->sh.menu_owner,0);
         item(m,_("Game data..."),NULL,SH_ACT_GAME_DATA,d->sh.menu_owner,0);
+        break;
+    case SH_MENU_START_BUTTON:   /* fx-w98audit: Windows 98 Start button: Open, Explore, Find (RK App. G; the Start Menu folder) */
+        item_text(m,C_("menu:start button","&Open"),NULL,SH_ACT_START_BUTTON,0,program_index(d,"files")<0 ? SH_ITEM_DISABLED : SH_ITEM_DEFAULT);
+        item_text(m,C_("menu:start button","&Explore"),"folder",SH_ACT_START_BUTTON,1,program_index(d,"files")<0 ? SH_ITEM_DISABLED : 0);
+        item_text(m,C_("menu:start button","&Find..."),"system-search",SH_ACT_START_BUTTON,2,0);
         break;
     case SH_MENU_START_ITEM:
         item(m,_("Open"),NULL,SH_ACT_START_OPEN,0,SH_ITEM_DEFAULT);
@@ -1574,7 +1579,9 @@ static void act(struct desktop *d, const struct sh_item *it)
         break;
     case SH_ACT_EMPTY_RECYCLE: desk_folder_empty_request(d); break;
     case SH_ACT_RUN: desk_internal_open(d, DESK_INTERNAL_RUN); break;
-    case SH_ACT_LOGOFF: d->sh.want_power=3; break;
+    case SH_ACT_LOGOFF:   /* fx-w98audit: Windows 98 asks "Are you sure you want to log off?" first */
+        desk_shell_confirm(d,_("Log Off CiukiOS"),_("Are you sure you want to log off?"),DU_DLG_ICON_QUESTION,SH_CONFIRM_LOGOFF);
+        break;
     case SH_ACT_LOCK: desk_session_lock(d); break;
     case SH_ACT_SHUTDOWN: desk_internal_open(d, DESK_INTERNAL_SHUTDOWN); break;
     case SH_ACT_DOCUMENT:
@@ -1712,6 +1719,11 @@ static void act(struct desktop *d, const struct sh_item *it)
         if (it->arg>=0 && it->arg<=2 && it->arg<d->sh.icon_count) shell_explore(d,it->arg==1 ? shell_documents(d) : d->sh.icons[it->arg].argument);
         break;
     case SH_ACT_ICON_FIND: desk_shell_find(d, it->arg); break;
+    case SH_ACT_START_BUTTON:
+        if (it->arg==2) desk_shell_find(d,0);
+        else if (it->arg==1) shell_explore(d,sh_start_folder());
+        else { desk_menu_close(d); launch_named(d,"files",sh_start_folder()); }
+        break;
     case SH_ACT_NET_DRIVE: shell_files_args(d,it->arg ? "--disconnect-drive" : "--map-drive","Computer"); break; /* l10n-ignore: the Files argument */
     case SH_ACT_LINK_PROPERTIES: desk_shortcut_properties(d,(unsigned)it->arg,0); break;
     case SH_ACT_LINK_TARGET:
@@ -1960,10 +1972,47 @@ static const char *const months[] = {N_("January"), N_("February"), N_("March"),
 static uint64_t wall_seconds(const struct desktop *d) { return d->app_test ? 12 * 3600 : d->realtime_second + (uint64_t)(int64_t)d->local_offset; }
 static void clock_text(const struct desktop *d, char *out, size_t size)
 { desk_shell_clock_text_at(d, wall_seconds(d), out, size); }
+/* Expand a Regional Settings date picture (d dd ddd dddd, M MM MMM MMMM,
+ * yy yyyy, 'quoted text'), as GetDateFormat does. 0 when it does not fit. */
+static int long_date_text(const char *picture, int y, int mo, int day, int wd, char *out, size_t size)
+{
+    size_t used=0; int quote=0;
+    if (!size) return 0;
+    while (*picture) {
+        char token=*picture++, part[64]; unsigned n=1; part[0]=0;
+        if (token=='\'') {
+            if (*picture=='\'') picture++;   /* '' is a literal quote */
+            else { quote=!quote; continue; }
+        } else if (!quote) while (*picture==token) { picture++; n++; }
+        if (!quote && token=='d') {
+            if (n<3) snprintf(part,sizeof(part),n==1 ? "%d" : "%02d",day);
+            else snprintf(part,sizeof(part),n==3 ? "%.3s" : "%s",_(weekdays[wd]));
+        } else if (!quote && token=='M') {
+            if (n<3) snprintf(part,sizeof(part),n==1 ? "%d" : "%02d",mo);
+            else snprintf(part,sizeof(part),n==3 ? "%.3s" : "%s",_(months[mo-1]));
+        } else if (!quote && token=='y') {
+            if (n<3) snprintf(part,sizeof(part),n==1 ? "%d" : "%02d",y%100);
+            else snprintf(part,sizeof(part),"%d",y);
+        } else {
+            if (n+1>sizeof(part)) return 0;
+            memset(part,token,n); part[n]=0;
+        }
+        size_t bytes=strlen(part);
+        if (bytes>=size-used) return 0;
+        memcpy(out+used,part,bytes); used+=bytes;
+    }
+    out[used]=0;
+    return used>0;
+}
 static void date_text(const struct desktop *d, char *out, size_t size, int long_form)
 {
     int y, mo, day, wd;
     civil(wall_seconds(d), &y, &mo, &day, &wd);
+    /* fx-w98audit: the clock tooltip shows the Regional Settings long date
+     * (Windows 98: "Monday, November 16, 2026" for English (United States),
+     * "lunedì 16 novembre 2026" for Italian); names in the session language. */
+    if (long_form && reg_picture(d->sh.cfg.regional.value[REG_LONG_DATE],0) &&
+        long_date_text(d->sh.cfg.regional.value[REG_LONG_DATE],y,mo,day,wd,out,size)) return;
     /* fx-l10n: names and order of the session's language ("domenica 9 novembre 2026"). */
     if (long_form) snprintf(out, size, _("%s, %d %s %d"), _(weekdays[wd]), day, _(months[mo - 1]), y);
     else snprintf(out, size, _("%.3s %d %.3s %d"), _(weekdays[wd]), day, _(months[mo - 1]), y);
@@ -2140,6 +2189,7 @@ static void tooltip_text(const struct desktop *d, char *text, size_t size)
         snprintf(text,size,_("System Resources: %u%%\nUser Resources: %u%%\nGDI Resources: %u%%"),d->sh.resources.system,d->sh.resources.user,d->sh.resources.gdi);
         return;
     }
+    if (d->sh.tooltip==8) { snprintf(text,size,"%s",_("Click here to begin.")); return; }
     if (d->sh.tooltip != 2) { date_text(d, text, size, 1); return; }
     const struct ciuki_net_state *n = &d->sh.network;
     if (!n->present) snprintf(text, size, "%s", _("No network adapter"));
@@ -2152,6 +2202,8 @@ static void tooltip_text(const struct desktop *d, char *text, size_t size)
         snprintf(text, size, _("Network: cable connected (%s %s)"), n->driver, mac);
     } else snprintf(text, size, "%s", n->link == CIUKI_NET_LINK_DOWN ? _("Network: no cable") : _("Network: link unknown"));
 }
+/* fx-w98audit: the text of the shown tooltip (d->sh.tooltip) for host checks and accessibility. */
+void desk_shell_tooltip_text(const struct desktop *d, char *text, size_t size) { if (size) { text[0]=0; tooltip_text(d,text,size); } }
 static struct desk_box volume_popup(const struct desktop *d)
 { return tray_popup(d, volume_icon_box(d), 92, 168); }
 void desk_shell_volume_damage(struct desktop *d)
@@ -4431,11 +4483,17 @@ static void draw_drag_image(struct desktop *d, struct desk_box clip)
 }
 
 /* ---- Alt+Tab switcher -------------------------------------------------- */
+/* fx-w98audit: Windows 98 wraps the Alt+Tab icons into rows of seven; one
+ * row per window ran off a 800 px screen with about 18 windows. */
+#define SWITCHER_COLUMNS 7
+static int switcher_columns(const struct desktop *d)
+{ return d->sh.switch_count < SWITCHER_COLUMNS ? d->sh.switch_count : SWITCHER_COLUMNS; }
 static struct desk_box switcher_box(const struct desktop *d)
 {
-    int32_t w = d->sh.switch_count * 44 + 24;
+    int columns = switcher_columns(d), rows = (d->sh.switch_count + SWITCHER_COLUMNS - 1) / SWITCHER_COLUMNS;
+    int32_t w = columns * 44 + 24, h = 92 + (rows > 1 ? rows - 1 : 0) * 44;
     if (w < 260) w = 260;
-    return (struct desk_box){((int32_t)d->width - w) / 2, ((int32_t)d->height - 92) / 2, w, 92};
+    return (struct desk_box){((int32_t)d->width - w) / 2, ((int32_t)d->height - h) / 2, w, h};
 }
 static void switcher_start(struct desktop *d, int reverse)
 {
@@ -4485,11 +4543,12 @@ static int switcher_leaves_lease(const struct desktop *d)
 static void switcher_open(struct desktop *d, int reverse)
 {
     int left=switcher_leaves_lease(d) ? d->focus : -1;
-    if (left<0) { desk_v3_revoke(d); desk_v3_pointer_release(d); switcher_start(d, reverse); return; }
+    if (left<0) { d->sh.switch_origin=0; desk_v3_revoke(d); desk_v3_pointer_release(d); switcher_start(d, reverse); return; }
     switcher_start(d, reverse);   /* ordered with the holder still focused */
     int others=0;
     for (int k=0;k<d->sh.switch_count;k++) others|=d->sh.switch_list[k]!=left;
     if (!others && d->sh.switcher) { damage(d, outer(switcher_box(d))); d->sh.switcher=0; d->sh.switch_count=0; }
+    d->sh.switch_origin=d->sh.switcher ? left+1 : 0;   /* fx-w98audit: Esc reactivates it */
     desk_focus(d,-1);             /* deactivation, then the revoke (desk_focus) */
     desk_v3_revoke(d); desk_v3_pointer_release(d);
 }
@@ -4504,7 +4563,18 @@ static void switcher_finish(struct desktop *d, int commit)
     if (!d->sh.switcher) return;
     damage(d, outer(switcher_box(d)));
     d->sh.switcher = 0;
-    if (!commit || d->sh.switch_pick < 0 || d->sh.switch_pick >= d->sh.switch_count) return;
+    int origin = d->sh.switch_origin - 1; d->sh.switch_origin = 0;
+    if (!commit) {
+        /* fx-w98audit: Esc leaves the window that was active before Alt+Tab
+         * active; a full-screen program the switcher deactivated is
+         * reactivated (its lease regranted) instead of leaving no focus. */
+        if (origin >= 0 && origin < DESK_CLIENTS && d->clients[origin].window && !d->clients[origin].closing &&
+            d->focus < 0) {
+            if (d->clients[origin].minimized) desk_minimize(d, origin); else desk_focus(d, origin);
+        }
+        return;
+    }
+    if (d->sh.switch_pick < 0 || d->sh.switch_pick >= d->sh.switch_count) return;
     int i = d->sh.switch_list[d->sh.switch_pick];
     if (i < 0 || i >= DESK_CLIENTS || !d->clients[i].window) return;
     if (d->clients[i].minimized) desk_minimize(d, i); else desk_focus(d, i);
@@ -4515,10 +4585,11 @@ static void draw_switcher(struct desktop *d, struct desk_box clip)
     if (!desk_intersect(outer(s), clip, &b)) return;
     struct du_canvas c = canvas(d, b);
     popup_face(d, &c, s);
-    int32_t x = s.x + (s.w - d->sh.switch_count * 44) / 2;
+    int columns = switcher_columns(d);
+    int32_t x = s.x + (s.w - columns * 44) / 2;
     for (int k = 0; k < d->sh.switch_count; k++) {
         int i = d->sh.switch_list[k];
-        struct du_rect cell = {x + k * 44 + 2, s.y + 12, 40, 40};
+        struct du_rect cell = {x + k % SWITCHER_COLUMNS * 44 + 2, s.y + 12 + k / SWITCHER_COLUMNS * 44, 40, 40};
         if (k == d->sh.switch_pick) {
             du_fill(&c, cell, desk_mix(SH_HOT, SH_FACE, 60));
             du_outline(&c, cell, SH_HOT); du_outline(&c, (struct du_rect){cell.x + 1, cell.y + 1, 38, 38}, SH_HOT);
@@ -4528,7 +4599,7 @@ static void draw_switcher(struct desktop *d, struct desk_box clip)
     }
     if (d->sh.switch_pick >= 0 && d->sh.switch_pick < d->sh.switch_count) {
         const char *title = d->clients[d->sh.switch_list[d->sh.switch_pick]].title;
-        struct du_rect field = {s.x + 10, s.y + 60, s.w - 20, 20};
+        struct du_rect field = {s.x + 10, s.y + s.h - 32, s.w - 20, 20};
         du_well(&c, field, SH_WINDOW);
         int32_t tw = bold_width(title);
         struct du_canvas fc = c; fc.clip = du_intersection(c.clip, (struct du_rect){field.x + 3, field.y, field.w - 6, field.h});
@@ -5115,7 +5186,7 @@ void desk_internal_closed(struct desktop *d, int index)
         if (action==SH_CONFIRM_DOSMODE) desk_dosmode_confirm(d,0);
         else if (action==SH_CONFIRM_LINK_REPAIR) { if(d->repair_link)d->repair_link(d,0); }
         else if (action>=SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d,action-SH_CONFIRM_ACCESS,0); }
-        else if (action!=SH_CONFIRM_CLEANUP) desk_folder_cancelled(d);
+        else if (action!=SH_CONFIRM_CLEANUP && action!=SH_CONFIRM_LOGOFF) desk_folder_cancelled(d);
     }
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE && d->v3_dialog_kind) {
         if(d->v3_dialog_kind==1)(void)desk_v3_dialog_accept(d);
@@ -5138,7 +5209,7 @@ void desk_shell_confirm(struct desktop *d, const char *title, const char *text, 
     snprintf(d->sh.message_text, sizeof(d->sh.message_text), "%s", text);
     d->sh.message_kind = icon; d->sh.confirm = action;
     desk_sound(d,du_message_sound(icon));
-    if (!d->shell) { d->sh.confirm = 0; desk_folder_cancelled(d); return; }
+    if (!d->shell) { d->sh.confirm = 0; if (action!=SH_CONFIRM_LOGOFF) desk_folder_cancelled(d); return; }
     shell_notice_record("message",icon,title,text);
     if (action==SH_CONFIRM_CLEANUP) desk_internal_notice(d, DESK_INTERNAL_MESSAGE);
     else desk_internal_open(d, DESK_INTERNAL_MESSAGE);
@@ -5164,6 +5235,7 @@ static void confirm_answer(struct desktop *d, int index, int yes)
     else if (action == SH_CONFIRM_DOSMODE) desk_dosmode_confirm(d, yes);
     else if (action == SH_CONFIRM_LINK_REPAIR) { if(d->repair_link)d->repair_link(d,yes); }
     else if (action >= SH_CONFIRM_ACCESS) { if (desk_access_confirmed) desk_access_confirmed(d, action - SH_CONFIRM_ACCESS, yes); }
+    else if (action == SH_CONFIRM_LOGOFF) { if (yes) d->sh.want_power = 3; }
     else if (yes) desk_folder_confirmed(d, action); else desk_folder_cancelled(d);
     desk_request_close(d, index);
 }
@@ -6000,6 +6072,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
         int start=d->sh.menus[0].kind==SH_MENU_START;
         desk_menu_close(d);
         if (!start && button==CIUKI_BUTTON_LEFT) desk_menu_open(d,SH_MENU_START,0,0);
+        else if (button==CIUKI_BUTTON_RIGHT) { d->sh.menu_owner=-1; desk_menu_open(d,SH_MENU_START_BUTTON,x,y); }   /* fx-w98audit */
         return 1;
     }
     if (d->sh.levels) {
@@ -6020,7 +6093,10 @@ int desk_shell_button(struct desktop *d, int button, int down)
                 int owner=d->sh.menus[l].items[k].arg;
                 desk_menu_close(d);d->sh.menu_owner=owner;desk_menu_open(d,kind,x,y);
             }
-            else if (k >= 0 && button != CIUKI_BUTTON_MIDDLE) activate(d, l, k);
+            /* fx-w98audit: a right click never runs a command (right-clicking
+             * "Shut Down..." used to open the dialog); it only opens a submenu. */
+            else if (k >= 0 && (button == CIUKI_BUTTON_LEFT ||
+                     (button == CIUKI_BUTTON_RIGHT && d->sh.menus[l].items[k].action == SH_ACT_SUBMENU))) activate(d, l, k);
             return 1;
         }
         desk_menu_close(d);
@@ -6112,6 +6188,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
     /* The visible orb wins input over notifications underneath its circle. */
     if (desk_start_contains(d, x, y)) {
         if (button == CIUKI_BUTTON_LEFT) desk_menu_open(d, SH_MENU_START, 0, 0);
+        else if (button == CIUKI_BUTTON_RIGHT) { d->sh.menu_owner=-1; desk_menu_open(d, SH_MENU_START_BUTTON, x, y); }   /* fx-w98audit */
         return 1;
     }
     struct desk_box bar = desk_taskbar(d);
@@ -6270,6 +6347,7 @@ static int hover_target(const struct desktop *d)
     int x=d->mouse_x,y=d->mouse_y;
     if (desk_hit(d,x,y)>=0) return 0;
     for (unsigned k=0;k<SH_PROGRAM_TRAY;k++) if (desk_contains(program_tray_box(d,k),x,y)) return 256+(int)k;
+    if (!d->sh.levels && desk_start_contains(d,x,y)) return 8;   /* fx-w98audit: "Click here to begin." */
     if (desk_contains(clock_box(d),x,y)) return 1;
     if (desk_contains(network_icon_box(d),x,y)) return 2;
     if (desk_contains(volume_icon_box(d),x,y)) return 3;
@@ -7003,6 +7081,9 @@ static int taskbar_keys(struct desktop *d, int code)
         if (pick >= 0 && pick < DESK_CLIENTS) {
             struct desk_box b = desk_task_button(d, pick);
             task_system_menu(d,pick,b.x,desk_taskbar(d).y);
+        } else if (pick == DESK_CLIENTS) {   /* fx-w98audit: the focused Start button has its own menu */
+            struct desk_box b = desk_start_button(d);
+            d->sh.menu_owner = -1; desk_menu_open(d, SH_MENU_START_BUTTON, b.x, b.y + b.h);
         } else { d->sh.menu_owner = -1; desk_menu_open(d, SH_MENU_TASKBAR, 0, desk_taskbar(d).y); }
         d->sh.menus[0].hot = menu_step(&d->sh.menus[0], d->sh.menus[0].count - 1, 1);
         return 1;
@@ -7164,6 +7245,8 @@ int desk_shell_key(struct desktop *d, int code, int value)
     if ((code==CIUKI_KEY_PRINTSCREEN || code==0x54) &&
         dos_key_passes(d,(d->sh.modifiers&DU_ALT) ? CIUKI_DOSVM_KEY_ALT_PRTSC : CIUKI_DOSVM_KEY_PRTSC)) return dos_key_route(d,value);
     if (code==CIUKI_KEY_PRINTSCREEN || code==0x54) {
+        /* fx-w98audit: Alt+Print Screen is a chord; releasing Alt must not reach the program as a lone Alt tap. */
+        if (d->sh.modifiers&DU_ALT) d->sh.alt_used=1;
         extern int desk_clip_key(struct desktop *, int, int, int) __attribute__((weak));
         if (desk_clip_key && desk_clip_key(d,code,value,!!(d->sh.modifiers&DU_ALT))<0)
             desk_shell_message(d,_("Clipboard"),_("The screen could not be copied to the clipboard."),1);

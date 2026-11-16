@@ -27,6 +27,7 @@ struct pad_main {
     struct du_job opening; const char *path; char *raw; size_t length; int open_error; char resolved[CN_PATH]; uint64_t open_revision;
     uint64_t links_at; /* next automatic-link check (monotonic seconds) */
     struct wp_float_host floats;   /* fx-bc-ax8 */
+    char shown_title[64];   /* fx-w98audit: the caption sent last; Open/Save As/New update it */
 };
 
 /* A toolkit tx entry disappears only after channel_send succeeds. Until
@@ -183,9 +184,23 @@ static void load_argument(void *arg)
     m->raw = malloc((size_t)WP_FILE_MAX + 1);
     m->open_error = m->raw ? m->app.fs->load(m->app.fs->ctx, m->resolved, m->raw, (size_t)WP_FILE_MAX + 1, &m->length) : -ENOMEM;
 }
+/* fx-w98audit: Windows 98 WordPad's caption names the open document after
+ * Open, Save As and New ("Document - WordPad"); WordPad keeps its
+ * "WordPad - name" form and now follows the document. */
+static void title_service(struct pad_main *m)
+{
+    if (!m->window.configured || m->path) return;
+    char title[64];
+    if (m->app.named) snprintf(title, sizeof(title), "WordPad - %s", cn_basename(m->app.path));  /* l10n-ignore: product name */
+    else snprintf(title, sizeof(title), "WordPad");  /* l10n-ignore: product name */
+    desk_caption_clean(title);
+    if (strcmp(title, m->shown_title) && !du_window_set_title(&m->window, title))
+        snprintf(m->shown_title, sizeof(m->shown_title), "%s", title);
+}
 static void idle(void *arg)
 {
     struct pad_main *m = arg;
+    title_service(m);
     media_stages_cleanup(m,0);
     int automatic_links=0,link_timer=0;
     for(unsigned i=0;i<m->app.doc.npics;i++)
@@ -258,6 +273,7 @@ int main(int argc, char **argv)
     m->ui.event = print_event;
     m->path = path;
     du_window_accept_files(&m->window, 1);
+    snprintf(m->shown_title, sizeof(m->shown_title), "%s", title);
     int r = du_run(&m->window, idle, m);
     du_job_finish(&m->opening); free(m->raw);
     cp_ui_destroy(&m->printing);

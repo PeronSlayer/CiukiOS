@@ -1279,6 +1279,27 @@ int main(int argc, char **argv)
     assert(du_dialog_id(&ui) && fake_lookup("/system/Copy of BOOT.CFG") >= 0);
     dump("rename-error");
     key(DU_KEY_ENTER);
+    /* fx-w98audit: an empty name says "You must type a filename." (not the
+     * invalid-characters text); trailing periods and spaces are dropped. */
+    key(DU_KEY_F2); assert(app.rename_index >= 0);
+    key(DU_KEY_END); for (int k = 0; k < 40; k++) key(DU_KEY_BACKSPACE);
+    key(DU_KEY_ENTER);
+    assert(du_dialog_id(&ui) && strstr(ui.dialog.text, "You must type a filename.") && !strstr(ui.dialog.text, "characters"));
+    assert(fake_lookup("/system/Copy of BOOT.CFG") >= 0);
+    key(DU_KEY_ENTER); assert(!du_dialog_id(&ui));
+    key(DU_KEY_F2); assert(app.rename_index >= 0);
+    key(DU_KEY_END); key(0x34); key(0x34); key(0x39); key(DU_KEY_ENTER);   /* "Copy of BOOT.CFG.. " */
+    assert(!du_dialog_id(&ui) && fake_lookup("/system/Copy of BOOT.CFG") >= 0);
+    /* fx-w98audit: a folder pasted into itself gets Windows 98's wording. */
+    fm_select_none(&app.model); assert(fm_select_name(&app.model, "Ciuki", 0) >= 0);
+    chord(DU_KEY_LCTRL, 0x2e);
+    assert(!files_navigate(&app, "/system/Ciuki")); files_test_wait(&app);
+    chord(DU_KEY_LCTRL, 0x2f); tick();
+    assert(du_dialog_id(&ui) && strstr(ui.dialog.text, "Cannot copy Ciuki: The destination folder is a subfolder of the source folder."));
+    key(DU_KEY_ENTER); assert(!du_dialog_id(&ui));
+    assert(!files_navigate(&app, "/system")); files_test_wait(&app);
+    fm_select_none(&app.model); assert(fm_select_name(&app.model, "Copy of BOOT.CFG", 0) >= 0); files_update(&app);   /* the script's state before this block */
+    puts("PASS fx-w98audit Files: empty rename message, trailing periods/spaces dropped, folder into itself message");
 
     /* Tree: collapse the root, expand again; address bar navigation. */
     struct du_widget *tree = du_get(&ui, 105);

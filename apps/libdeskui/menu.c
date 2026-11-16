@@ -504,8 +504,19 @@ int du_menu_key(struct du_ui *u, unsigned code)
     if (code == DU_KEY_ENTER || code == DU_KEY_SPACE) { activate(u, level, items, current); return 1; }
     unsigned saved = u->modifiers; u->modifiers &= ~DU_ALT;
     unsigned ch = fold(du_key_char(u, code)); u->modifiers = saved;
-    if (ch) for (unsigned i = 0; i < n; i++)
-        if (!(items[i].flags & DU_ITEM_SEPARATOR) && mnemonic(items[i].label) == ch) { activate(u, level, items, (int)i); return 1; }
+    if (ch) {
+        /* fx-w98audit: Windows menus run a unique access key; when several
+         * items share it, each press highlights the next one (Enter runs it). */
+        int first = -1, next = -1; unsigned matches = 0;
+        for (unsigned i = 0; i < n; i++)
+            if (!(items[i].flags & DU_ITEM_SEPARATOR) && mnemonic(items[i].label) == ch) {
+                matches++;
+                if (first < 0) first = (int)i;
+                if (next < 0 && (int)i > current) next = (int)i;
+            }
+        if (matches == 1) { activate(u, level, items, first); return 1; }
+        if (matches > 1) { set_level_item(u, level, next >= 0 ? next : first); menu_damage(u); return 1; }
+    }
     return 1;
 }
 

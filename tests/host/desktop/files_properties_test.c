@@ -432,6 +432,7 @@ int main(int argc,char **argv)
     sheet("/Documents/Long name.txt");
     assert(strstr(app.property_text,"LONGNA~1.TXT") && strstr(app.property_text,"4.00 KB") && strstr(app.property_text,"Created:"));
     assert(ui.dialog.items[6].value==1 && !ui.dialog.items[4].disabled);
+    assert(!app.property_general[6][0]);   /* fx-w98audit: no Contains: row for a file */
     dump(argv[1],"g6-file");
     ui.dialog.items[4].value=1; cancel(); assert(!sets);
     sheet("/Documents/Long name.txt"); ui.dialog.items[4].value=1; apply();
@@ -453,7 +454,8 @@ int main(int argc,char **argv)
     assert(strstr(ui.dialog.text,"1.2.3.4") && ui.dialog.items[4].hidden); dump(argv[1],"g6-version"); cancel();
     /* fm2 folder/drive Sharing pages through the nw2 Sharing route (fx-bc-fm2/nw2 merge). */
     app.sharing=sharing;
-    sheet("/Documents/Sub"); assert(app.job.files==1 && app.job.bytes==11 && app.job.allocated==4096); dump(argv[1],"g6-folder"); cancel();
+    sheet("/Documents/Sub"); assert(app.job.files==1 && app.job.bytes==11 && app.job.allocated==4096);
+    assert(strstr(app.property_general[6],"1 Files, 0 Folders"));   /* fx-w98audit: a folder keeps Contains: */ dump(argv[1],"g6-folder"); cancel();
     sheet("/"); assert(app.property_drive==2 && app.property_have_space && ui.dialog.items[3].count==3);
     assert(!strcmp(app.property_rows[0],"102,400 bytes 0 MB") && !strcmp(app.property_rows[1],"307,200 bytes 0 MB") && !strcmp(app.property_rows[2],"409,600 bytes 0 MB") && !ui.dialog.text[0]); dump(argv[1],"g6-drive");
     du_set_text(&ui.dialog.items[4],"DATA"); apply(); assert(label_sets==1 && !strcmp(label,"DATA"));

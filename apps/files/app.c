@@ -222,7 +222,7 @@ static const struct du_menu_item view_template[] = {
     {NC_("menu:files-view", "&List"), C_LIST, 0, 0, DU_ITEM_RADIO},
     {NC_("menu:files-view", "&Details"), C_DETAILS, 0, 0, DU_ITEM_RADIO},
     {NC_("menu:files-view", "T&humbnails"), C_THUMBNAILS, 0, 0, DU_ITEM_RADIO}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
-    {NC_("menu:files-view", "Arrange &Icons..."), C_ARRANGE, 0, 0, DU_ITEM_SUBMENU},
+    {NC_("menu:files-view", "Arrange &Icons"), C_ARRANGE, 0, 0, DU_ITEM_SUBMENU},
     {NC_("menu:files-view", "Li&ne Up Icons"), C_LINE_UP, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:files-view", "&Refresh"), C_REFRESH, DU_KEY_F5, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
@@ -1730,7 +1730,18 @@ static int operation_retry(struct files_app *a,int action,const char *name,unsig
 static void rename_commit(struct files_app *a)
 {
     if (a->rename_index < 0) return;
-    const char *typed=W(a,W_RENAME)->text;
+    /* fx-w98audit: Windows 98 drops trailing spaces and periods from a typed
+     * name (Win32 name normalisation) and answers an empty name with "You
+     * must type a filename." instead of the invalid-characters message. */
+    struct du_widget *editor=W(a,W_RENAME);   /* trimmed in place: the edit is being committed */
+    for (size_t n=strlen(editor->text); n && (editor->text[n-1]==' ' || editor->text[n-1]=='.'); n--) editor->text[n-1]=0;
+    if (editor->cursor>strlen(editor->text)) editor->cursor=editor->anchor=strlen(editor->text);
+    const char *typed=editor->text;
+    if (!typed[0]) {
+        rename_hide(a);
+        du_message(a->ui,D_ERROR,_("Rename"),_("You must type a filename."),DU_DLG_ICON_ERROR,NULL,0,0,0);
+        files_update(a); return;
+    }
     int validation=fm_valid_name(typed); /* validate before the bounded copy */
     char name[FM_NAME]; snprintf(name, sizeof(name), "%s", typed);
     unsigned index = (unsigned)a->rename_index;
@@ -2862,6 +2873,15 @@ static int start_job(struct files_app *a, enum fm_job_kind kind, char *const *pa
     int r=job_begin(a);
     if (r) return r;
     r=fm_job_start(&a->job,&a->model.fs,kind,paths,n,destination);
+    if (r==-EINVAL && (kind==FM_COPY || kind==FM_MOVE) && destination) for (unsigned i=0;i<n;i++) if (fm_beneath(destination,paths[i])) {
+        /* fx-w98audit: Windows 98's own wording for a folder copied or moved into itself. */
+        char text[DU_DIALOG_TEXT];
+        snprintf(text,sizeof(text),kind==FM_COPY ? _("Cannot copy %s: The destination folder is a subfolder of the source folder.") :
+                 _("Cannot move %s: The destination folder is a subfolder of the source folder."),fm_basename(paths[i]));
+        fm_operation_result(kind==FM_COPY?"copy":"move",paths[i],r);
+        du_message(a->ui,D_ERROR,kind==FM_COPY ? _("Error Copying File or Folder") : _("Error Moving File or Folder"),text,DU_DLG_ICON_ERROR,NULL,0,0,0);
+        return r;
+    }
     if (r) { fm_operation_result(kind==FM_COPY?"copy":kind==FM_MOVE?"move":kind==FM_DELETE?"delete":"properties",n?paths[0]:destination,r); error_box(a,_("Files"),_("Cannot start the selected operation:"),r); return r; }
     job_launch(a);
     return 0;
@@ -3150,8 +3170,9 @@ static void property_paint(struct du_ui *u,void *ctx)
         if (icon) du_icon_blit(c,x+24,y+40,icon,32,DU_ICON_NORMAL);
         du_text_fit(c,x+66,y+50,508,a->property_general[0],DU_INK);
         static const char *const labels[]={N_("Type:"),N_("Opens with:"),N_("Location:"),N_("Size:"),N_("Size on disk:"),N_("Contains:"),N_("MS-DOS name:"),N_("Created:"),N_("Modified:"),N_("Accessed:")};
-        for (unsigned k=0;k<10;k++) {
-            int row=80+(int)k*23;
+        for (unsigned k=0,shown=0;k<10;k++) {
+            if (k==5 && !a->property_general[k+1][0]) continue;   /* fx-w98audit: no Contains: row for a file */
+            int row=80+(int)shown++*23;
             du_text_fit(c,x+24,y+row,138,_(labels[k]),DU_INK);
             if (k!=2) du_text_fit(c,x+166,y+row,408,a->property_general[k+1],DU_INK);
         }
@@ -3334,6 +3355,7 @@ static void properties_dialog(struct files_app *a)
     if (j->allocated_unknown) snprintf(a->property_general[5],260,"%s",_("Unavailable"));
     else snprintf(a->property_general[5],260,_("%s (%llu bytes)"),allocated,(unsigned long long)j->allocated);
     snprintf(a->property_general[6],260,_("%llu Files, %llu Folders"),(unsigned long long)j->files,(unsigned long long)j->folders);
+    if (j->count==1 && e.meta.type!=FM_DIR) a->property_general[6][0]=0;   /* fx-w98audit: Contains: is a folder (or selection) row, as in Windows 98 */
     snprintf(a->property_general[7],260,"%s",have && j->count==1 && (info->mask&CIUKI_FILE_INFO_SHORT_NAME) ? info->short_name : "-");
     snprintf(a->property_general[8],260,"%s",created);
     snprintf(a->property_general[9],260,"%s",modified);
@@ -3922,11 +3944,13 @@ static void history_popup(struct files_app *a,int forward)
 static void arrange_build(struct files_app *a)
 {
     static const char *const labels[]={NC_("menu:files-arrange", "by &Name"),NC_("menu:files-arrange", "by &Size"),NC_("menu:files-arrange", "by &Type"),NC_("menu:files-arrange", "by &Date")};
-    a->popup_count=0;
-    for (unsigned k=0;k<4;k++) popup_add(a,C_("menu:files-arrange", labels[k]),C_SORT_NAME+(int)k,DU_ITEM_RADIO|(a->model.sort==k?DU_ITEM_CHECKED:0));
-    popup_add(a,NULL,0,DU_ITEM_SEPARATOR);
-    popup_add(a,C_("menu:files-arrange", "&Auto Arrange"),C_AUTO_ARRANGE,(folder_view(a)->auto_arrange?DU_ITEM_CHECKED:0)|(!positioned_view(a)?DU_ITEM_DISABLED:0));
-    memcpy(a->arrange_items,a->popup,6*sizeof(*a->arrange_items));
+    /* fx-w98audit: built in place, never through a->popup: the background
+     * menu that shows it as a cascading submenu lives in a->popup. */
+    for (unsigned k=0;k<4;k++)
+        a->arrange_items[k]=(struct du_menu_item){C_("menu:files-arrange", labels[k]),C_SORT_NAME+(int)k,0,0,DU_ITEM_RADIO|(a->model.sort==k?DU_ITEM_CHECKED:0)};
+    a->arrange_items[4]=(struct du_menu_item){NULL,0,0,0,DU_ITEM_SEPARATOR};
+    a->arrange_items[5]=(struct du_menu_item){C_("menu:files-arrange", "&Auto Arrange"),C_AUTO_ARRANGE,0,0,
+        (folder_view(a)->auto_arrange?DU_ITEM_CHECKED:0)|(!positioned_view(a)?DU_ITEM_DISABLED:0)};
 }
 
 static void arrange_popup(struct files_app *a)
@@ -4047,7 +4071,7 @@ static void context(struct files_app *a, const struct du_event *e)
         popup_add(a, C_("menu:files-popup-bg", "&Details"), C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
         popup_add(a, C_("menu:files-popup-bg", "T&humbnails"), C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
-        popup_add(a, C_("menu:files-popup-bg", "Arrange &Icons..."), C_ARRANGE, 0);
+        popup_add(a, C_("menu:files-popup-bg", "Arrange &Icons"), C_ARRANGE, DU_ITEM_SUBMENU);   /* fx-w98audit: a cascading submenu beside the menu, as in Windows 98 */
         popup_add(a, C_("menu:files-popup-bg", "&Line Up Icons"), C_LINE_UP, positioned_view(a)?0:DU_ITEM_DISABLED);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("menu:files-popup-bg", "Refres&h"), C_REFRESH, 0);

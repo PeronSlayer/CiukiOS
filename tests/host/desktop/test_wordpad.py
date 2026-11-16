@@ -31,12 +31,13 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fx-deskdebt re-pinned every frame but preview-1 after fx-icons (4358d62b5) mapped program:clock, the Date/Time toolbar
 # button, to the Haiku clock (reviewed as a zoomed old/new comparison 2026-10-27; no other pixel changed).
 # A change here is a visible change of WordPad or libdeskui; none of these is guest evidence.
+# fx-w98audit: the replace bar reads "Re&place with:" (unique access key P), reviewed.
 APP_SCREENS = {
     'wp-media-object.xrgb': '5d35dc63da3c5480a01e662b90716c5e6f88f35428114e30dacf680925c968ba',
     'wp-links.xrgb': '15b8ad216a5c27025fc44a3bbe1b35b4e0898f136fbababca5e333614ee6ba19',  # fx-bc-ax8 Edit > Links, reviewed as a screenshot 2026-11-11
     'wp-context.xrgb': '8d679355113dd1c83cb1ced49026a6f4ef54ca2fc729844717116970af359d51',
     'wp-empty.xrgb': 'fdce3bee93d4f53fbab66c84826e5b97a8ae2a7b3af5cc6e7acdd9ef90daf486',
-    'wp-find.xrgb': '96fd9454d69e7ba05876145d2e8e00825fef2c8142ff2c47a51b217725113b46',
+    'wp-find.xrgb': '24cf9389bc784783f611ad7fdbb08d30f5ffa1bed83368ddc9cda545ac0b42ac',
     'wp-font-dialog.xrgb': '49f9faf655e120840704822c2adf4c585c71d4984bc44794632e4ca635e0dbde',
     'wp-formatted.xrgb': 'e33ff25ce1281954a6abb55dfa261fc88ece39b4f0855736652d2f71867c8e1f',
     'wp-insert-object.xrgb': '0a95355c30a2915ff95edfdd233dec6bb94ab94e80ee56e0dde8e1dde4d40fce',
@@ -53,7 +54,7 @@ APP_SCREENS = {
     'wp-insert-ole-object.xrgb': 'bebde3500911570d9e61e986b6248458cc4f9de9df16a1ff5398729589d0ef71',
     'wp-tabs-alignment.xrgb': 'b72ae5823d1d1e7262595bc7b97e510389701f1d6384069f8ab309e8cbd783d4',
     'wp-preview-1.xrgb': '8f7b08096501d7feb445019f4357a6be24ff8dafb3579b44dbcf4000c87dc184',
-    'wp-replace-bar.xrgb': '71621ebbbbb3d71cedbc28bedb9dd33c3823673dea1843ebbd3ffbfc491c0402',
+    'wp-replace-bar.xrgb': '3d4969735077c4f7f90413498790dea6e3acd1295b44e72bc75ea143227572c0',
     'wp-ruler-bullet.xrgb': '179484ec54f9fae48c9417b93360c9c2badbc1a91d114227cfec2b773e9a1cb8',
     'wp-ruler-drag.xrgb': 'c37b34c1e74d99b140587ed299e9a5a6068f9a989eb197be7aede9a2cf33f554',
     'wp-ruler-units.xrgb': 'd9dd785536c5a30d284ce6dc1bbe76eec237a99fb11b0af5d6bd6d0c11bd6ae5',
