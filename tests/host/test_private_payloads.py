@@ -268,6 +268,23 @@ class SchemaTests(Workspace):
 
 
 class ShortcutBytesTests(Workspace):
+    def test_ciukigram_messaging_shell_entries(self):
+        """Public dummy payload exercises the renamed menu/desktop catalogue labels."""
+        manifest = example_manifest("telegram")
+        for kind in ("start_menu", "desktop"):
+            manifest[kind][0]["label"] = "CiukiGram Messaging"
+        self.payload(manifest=manifest)
+        sources, _, metadata = self.run_payloads()
+        paths = ("/WINDOWS/Start Menu/Programs/CiukiGram Messaging.lnk",
+                 "/WINDOWS/Desktop/CiukiGram Messaging.lnk")
+        for path in paths:
+            record = decode_link(sources[path].read_bytes())
+            self.assertEqual(record["label"], "CiukiGram Messaging")
+            self.assertEqual(record["target"], "/Programs/telegram")
+        self.assertEqual(metadata[private.METADATA_KEY][0]["start_menu"], [paths[0]])
+        self.assertEqual(metadata[private.METADATA_KEY][0]["desktop"], [paths[1]])
+        self.assertFalse(any("Unofficial Telegram" in path for path in sources))
+
     def test_q3a_bytes_unchanged(self):
         """The generalised encoder keeps the earlier output for the existing call."""
         fields = [b"Read Me", b"C:\\Programs\\x\\README.txt", b"", b"C:\\Programs\\x", b""]
