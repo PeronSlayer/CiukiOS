@@ -1579,6 +1579,16 @@ void dosvm_idle_block(struct dosvm *v, uint32_t events)
 }
 static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, const uint32_t *events)
 {
+    /* fx-duke3daudio: an observed EXEC return may still be an extender's
+     * termination handler or an intermediate batch/launcher return. Only
+     * the final shell input boundary retires the devices. HLT/1680h are
+     * also used by running applications and cannot establish completion. */
+    if (v->audio.reset_pending && (reason == DOSVM_IDLE_28 || reason == DOSVM_IDLE_16) &&
+        v->info.dos_ready && !v->exec_pending && !v->exec_overflow &&
+        !v->dpmi.active && !v->dpmi.clients &&
+        (!v->audio.reset_psp || (dosvm_file_current_psp &&
+         dosvm_file_current_psp(v) == v->audio.reset_psp)))
+        dosvm_audio_reset(v);
     if (dosvm_print_service && (read_eflags()&0x200)) dosvm_print_service(v);
     /* COMMAND now announces an empty prompt with INT 28h rather than a
      * BIOS read. Preserve the launch gate's detection of returning to input
@@ -2057,10 +2067,12 @@ bool dosvm_trap(struct trap_frame *tf)
         if (exec_frame_popped(v, f, top)) {
             v->exec_pending = top;
             observe_retire_seq(v, v->exec_frame[top].seq); /* the child's frames are gone with it */
-            /* The outer program returned; a retained shell/Finished window
-             * must not keep its auto-init DMA or synth voices sounding. */
-            if (!top && !(f->tf.eflags & V86_CF) && !v->exec_overflow)
-                dosvm_audio_reset(v);
+            /* Stack retirement is observation, not device destruction.
+             * The shell confirms the end of the full chain at input. */
+            if (!top && !(f->tf.eflags & V86_CF) && !v->exec_overflow) {
+                v->audio.reset_pending = true;
+                v->audio.reset_psp = v->exec_frame[top].psp;
+            }
             /* The armed command's own EXEC record (the same call site and
              * stack: a batch runs each line from one FreeCOM site), returned
              * without CF wherever the terminate address pointed. */
@@ -2287,6 +2299,7 @@ static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
             v->exec_frame[v->exec_pending].cs = (uint16_t)f->tf.cs; v->exec_frame[v->exec_pending].ip = f->tf.eip;
             v->exec_frame[v->exec_pending].ss = (uint16_t)f->tf.user_ss;
             v->exec_frame[v->exec_pending].sp = (uint16_t)f->tf.user_esp;
+            v->exec_frame[v->exec_pending].psp = dosvm_file_current_psp ? dosvm_file_current_psp(v) : 0;
             v->exec_frame[v->exec_pending].seq = ++v->observed_seq; /* fx-claude-vme: retire order */
             v->exec_pending++;
         } else v->exec_overflow = true;

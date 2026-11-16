@@ -45,6 +45,11 @@ if [[ ${1:-} == --native-layout ]]; then
 fi
 dosvm_exceptions=0  # --dosvm-exceptions: shared fixtures, focused exception checks only
 dosvm_duke3dsvga=0
+dosvm_duke3daudio=0
+if [[ ${1:-} == --dosvm-duke3daudio ]]; then
+    dosvm_duke3daudio=1
+    set -- --dosvm
+fi
 if [[ ${1:-} == --dosvm-duke3dsvga ]]; then
     dosvm_duke3dsvga=1
     set -- --dosvm
@@ -627,7 +632,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \
     "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
     "${guest_cpu[@]}" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_test"
-if ((dosvm_duke3dsvga)); then
+if ((dosvm_duke3daudio)); then
+    CIUKI_VM_DUKE3DAUDIO=1 "$out/dosvm_test"
+elif ((dosvm_duke3dsvga)); then
     CIUKI_VM_DUKE3DSVGA=1 "$out/dosvm_test"
 elif ((dosvm_war2b)); then
     CIUKI_VM_WAR2B=1 "$out/dosvm_test"
@@ -656,6 +663,11 @@ else
 fi
 
 }
+if ((dosvm_duke3daudio)); then
+    host_run_group dosvm-duke3daudio group_dosvm_default
+    host_summary dosvm-duke3daudio
+    exit 0
+fi
 if ((dosvm_duke3dsvga)); then
     host_run_group dosvm-duke3dsvga group_dosvm_default
     host_summary dosvm-duke3dsvga

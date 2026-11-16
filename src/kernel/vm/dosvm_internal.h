@@ -408,7 +408,7 @@ struct dosvm {
      * (0 standard input, 1 standard output), retained until VM teardown. */
     struct desktop_description *stdio[2];
     uint8_t exec_pending;
-    struct { uint16_t cs, ss, sp; uint32_t ip, seq; } exec_frame[4]; /* seq: observed-frame order */
+    struct { uint16_t cs, ss, sp, psp; uint32_t ip, seq; } exec_frame[4]; /* seq: observed-frame order */
     struct dos_file *files; /* published only after f3-50's checked BIND */
     struct dos_file_volume *file_volume;
     struct v86_frame file_saved;
@@ -1153,6 +1153,7 @@ int dosvm_game_printer_bios(struct dosvm *, unsigned, uint8_t);
 int dosvm_file_session(struct dosvm *,char *,unsigned,uint32_t *) __attribute__((weak));
 /* fx-bc-dospipe: the bound unified kernel's return code (SDA+14h). */
 int dosvm_file_return_code(struct dosvm *,uint16_t *) __attribute__((weak));
+uint16_t dosvm_file_current_psp(struct dosvm *) __attribute__((weak));
 /* fx-bc-dospipe: drop the owner's retained pipe ends (dosvm_client.c). */
 void dosvm_stdio_release(struct dosvm *) __attribute__((weak));
 #endif

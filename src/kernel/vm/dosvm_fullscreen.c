@@ -563,6 +563,16 @@ void dosvm_fullscreen_checkpoint(struct dosvm *v)
     }
     dosvm_pit_sync(v); /* discard the park, including an unserviced HLT */
     dosvm_opl_sync(v);
+    /* fx-duke3daudio: the vm-clock worker need not have run during BIOS
+     * calls. Retire only its still-unserviced parked interval before
+     * clearing parked; otherwise its next turn advances DMA by that gap.
+     * Keep pre-park elapsed time and BIOS wall time, without double-counting
+     * intervals the worker already retired in dosvm_clock_turn. */
+    uint64_t unserviced=g_ticks-v->ticks;
+    if (unserviced>paused) unserviced=paused;
+    v->ticks+=unserviced;
+    v->clock_ms+=unserviced;
+    v->parked_ms+=unserviced;
     v->fullscreen_parked=false;
     dosvm_audio_suspend(v,false);
     irq_restore(flags);

@@ -148,7 +148,12 @@ static void test_audio_normal_records(bool backend)
     dosvm_audio_log(v); CHECK(vm_audio_logs==first+1);
     ms(100); dosvm_audio_log(v);
     snprintf(expected,sizeof(expected),"[vm-audio] vm=%u play_dma=1 hz=11025 units=512",v->info.key.id);
-    CHECK(vm_audio_logs==first+2 && !strcmp(last_vm_audio_log,expected) && !v->audio.diag.count);
+    CHECK(vm_audio_logs==first+2 && !strcmp(last_vm_audio_log,expected) && v->audio.diag.count==1);
+    /* fx-duke3daudio: the first actual edge has its own bounded timestamp;
+     * a delayed play discovery record cannot establish when DMA started. */
+    ms(100);dosvm_audio_log(v);
+    CHECK(vm_audio_logs==first+3 && strstr(last_vm_audio_log,"lifecycle=first-irq tick=") && !v->audio.diag.count);
+    first++;
     for(unsigned i=0;i<64;i++) { dsp_reset(v); wolf_segment(v); }
     ms(100); dosvm_audio_log(v);
     CHECK(vm_audio_logs==first+2 && !v->audio.diag.count && !v->audio.diag.state_count);
