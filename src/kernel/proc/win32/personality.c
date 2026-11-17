@@ -65,6 +65,7 @@ void w32_thread_cleanup(struct proc_thread *t)
 
 /* Only the two IS5 stub operations are replaced; no Win16 code is run. */
 #include "is5boot.h"
+#include "dosagent.h"
 /* f5-19b P6: the single process-creation choke point classifies every MZ
  * image (w32_win16_classify, f5-19a names). A Windows NE launched by a
  * process outside any Win16 group starts the builtin host image with the NE
@@ -78,6 +79,11 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
 {
     if (!s->argc || s->argc > 2) return -EINVAL;
     int bootstrap = is5_redirect(p, file, s, mask);
+    if (bootstrap != 1) return bootstrap;
+    /* fx-dosfromwin: an MS-DOS program (plain MZ, LE/LX, NE for OS/2,
+     * .COM, .PIF, .BAT) starts as the DOS agent before any Win16 or PE rule
+     * can refuse it with error 193 or 11. */
+    bootstrap = dos_redirect(p, file, s, mask);
     if (bootstrap != 1) return bootstrap;
     const char *rule = 0;
     int kind = w32_win16_classify(file, &rule);

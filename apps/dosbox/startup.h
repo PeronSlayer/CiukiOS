@@ -5,14 +5,18 @@
 #define CIUKI_DOSBOX_STARTUP_H
 #include "program.h"
 #include "pipe.h"
-/* pipe (fx-bc-dospipe): the command line ends with DOSBOX_PIPE_REDIRECT. */
-struct dosbox_startup { const char *executable,*arguments,*directory; int pipe; };
+/* pipe (fx-bc-dospipe): the command line ends with DOSBOX_PIPE_REDIRECT.
+ * shell (fx-dosfromwin): the executable is the session's COMMAND.COM and the
+ * arguments are a Win32 caller's command line for it ("/C INSTALL.BAT >
+ * LOG.TXT"): redirection, pipes and separators stay the shell's to read, as
+ * COMMAND.COM reads them on Windows 98; only CR and LF are refused. */
+struct dosbox_startup { const char *executable,*arguments,*directory; int pipe, shell; };
 static inline int dosbox_startup_keys(const struct dosbox_startup *s,struct dosbox_key *keys,unsigned capacity)
 {
     if(!s->executable || !s->arguments || !s->directory || strlen(s->arguments)>125 ||
        strlen(s->directory)>66 || strlen(s->executable)>259 ||
        strpbrk(s->executable," \t\r\n;&|><\"%") || strpbrk(s->directory," \t\r\n;&|><\"%") ||
-       strpbrk(s->arguments,"\r\n;&|><%"))return -1;
+       strpbrk(s->arguments,s->shell ? "\r\n" : "\r\n;&|><%"))return -1;
     if(strlen(s->directory)<3 || s->directory[1]!=':' || s->directory[2]!='\\' ||
        strlen(s->executable)<3 || s->executable[1]!=':' || s->executable[2]!='\\')return -1;
     if(strlen(s->executable)+!!*s->arguments+strlen(s->arguments)+(s->pipe ? strlen(DOSBOX_PIPE_REDIRECT) : 0)>

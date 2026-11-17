@@ -21,6 +21,99 @@ bool w32_is_pe(const struct ciuki_file *f)
     uint8_t magic[2];
     return !read_file(f,0,magic,2) && pe16(magic)==0x5a4d;
 }
+/* fx-dosfromwin: which spawned images are MS-DOS programs. The rule is
+ * Windows' own as Wine 10.0 implements it: server/mapping.c
+ * get_image_params returns STATUS_INVALID_IMAGE_NOT_MZ for a file shorter
+ * than the 64-byte MZ header or without "MZ"; at e_lfanew, "PE\0\0" is a
+ * Win32 image, "NE" with target 2 a 16-bit Windows program and every other
+ * header (NE for OS/2 or BOSS, LE/LX of DOS extenders, none) an MS-DOS
+ * program (STATUS_INVALID_IMAGE_PROTECT / _NE_FORMAT); kernelbase
+ * CreateProcessInternalW starts those in the VDM and, for a file that is not
+ * MZ, ".com"/".pif" as DOS and ".bat"/".cmd" through COMSPEC /c.
+ * CiukiOS keeps the f5-19 Win16 targets 2 and 4 (Windows 386) and the
+ * desktop's e_lfanew bounds (apps/desktop/exe_kind.h: below 64 or past
+ * 16 MiB is no extended header). ".cmd" is NT's batch name; Windows 98
+ * has none, so it is not a DOS name here. An ELF is never a DOS program. */
+/* name ends in suffix (".com"), case-insensitively, after a nonempty base. */
+static bool dos_suffix(const char *name, const char *suffix)
+{
+    unsigned n = 0, k = 0;
+    while (name[n]) n++;
+    while (suffix[k]) k++;
+    if (n <= k) return false;
+    for (unsigned i = 0; i < k; i++) {
+        char c = name[n - k + i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != suffix[i]) return false;
+    }
+    const char b = name[n - k - 1];
+    return b != '/' && b != '\\' && b != ':';
+}
+int w32_dos_kind(const struct ciuki_file *f, const char *name)
+{
+    uint8_t dos[64], next[64];
+    bool mz = !read_file(f, 0, dos, 64) && pe16(dos) == 0x5a4d;
+    if (mz) {
+        uint32_t at = pe32(dos + 60);
+        if (at < 64 || at > 16u * 1024 * 1024 || at > f->bytes) return W32_DOS_PROGRAM;
+        uint32_t got = f->bytes - at < sizeof(next) ? f->bytes - at : sizeof(next);
+        if (got < 2 || read_file(f, at, next, got)) return W32_DOS_PROGRAM;
+        if (got >= 4 && next[0] == 'P' && next[1] == 'E' && !next[2] && !next[3]) return W32_DOS_NONE;
+        if (next[0] == 'P' && next[1] == 'E' && got < 4) return W32_DOS_PROGRAM;
+        if (next[0] == 'N' && next[1] == 'E' && got > 0x36 && (next[0x36] == 2 || next[0x36] == 4))
+            return W32_DOS_NONE;
+        return W32_DOS_PROGRAM;
+    }
+    uint8_t elf[4];
+    if (!read_file(f, 0, elf, 4) && elf[0] == 0x7f && elf[1] == 'E' && elf[2] == 'L' && elf[3] == 'F')
+        return W32_DOS_NONE;
+    if (!name) return W32_DOS_NONE;
+    if (dos_suffix(name, ".com")) return W32_DOS_PROGRAM;
+    if (dos_suffix(name, ".pif")) return W32_DOS_PIF;
+    if (dos_suffix(name, ".bat")) return W32_DOS_BATCH;
+    return W32_DOS_NONE;
+}
+/* Images the Win32 personality starts: every MZ file (w32_is_pe) and a DOS
+ * program named by its extension (.COM, .PIF, .BAT). */
+bool w32_dos_named(const struct ciuki_file *f, const char *name)
+{
+    return !w32_is_pe(f) && w32_dos_kind(f, name) != W32_DOS_NONE;
+}
+/* The interpreter names Windows 98 programs start (COMSPEC, "command.com"). */
+bool w32_dos_shell_name(const char *name)
+{
+    if (!name) return false;
+    const char *base = name, *shell = "command.com";
+    for (const char *p = name; *p; p++) if (*p == '/' || *p == '\\' || *p == ':') base = p + 1;
+    unsigned i = 0;
+    for (; base[i] && shell[i]; i++) {
+        char c = base[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != shell[i]) return false;
+    }
+    return !base[i] && !shell[i];
+}
+/* The agent's command line, Wine's create_vdm_process form
+ * ("%s --app-name \"%s\" %s", dlls/kernelbase/process.c): the agent, the
+ * program the caller named and the caller's whole command line, verbatim.
+ * shell: the program is the command interpreter (--shell). An empty command
+ * line stands for the quoted program alone. */
+int w32_dos_command(char *out, unsigned cap, bool shell, const char *source, const char *command)
+{
+    const char *parts[] = { "\"" W32_DOS_AGENT "\" ", shell ? "--shell \"" : "--app-name \"", source, "\" ",
+                            command && *command ? command : "\"", command && *command ? "" : source,
+                            command && *command ? "" : "\"" };
+    unsigned at = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(parts); i++) {
+        for (const char *p = parts[i]; *p; p++) {
+            if (i == 2 && *p == '"') return -EINVAL;
+            if (at + 1 >= cap) return -ENAMETOOLONG;
+            out[at++] = *p;
+        }
+    }
+    out[at] = 0;
+    return 0;
+}
 #define PE_CHECK(test, reason) do { if (!(test)) { im->failure = reason; return -ENOEXEC; } } while (0)
 int w32_pe_validate(const struct ciuki_file *f, struct w32_image *im)
 {

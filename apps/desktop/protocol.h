@@ -512,8 +512,29 @@ enum desk_opcode {
      *   or -errno when it did not run (-ENOENT, -ENOEXEC, -EINTR, -EIO).
      * DOS_PIPE_EXIT (that DOS Box to desktop, 8 bytes, no fds): s32 status,
      *   the same value; sent once, before the DOS Box closes. */
-    DESK_DOS_PIPE = 110, DESK_DOS_PIPE_EXIT = 111
+    DESK_DOS_PIPE = 110, DESK_DOS_PIPE_EXIT = 111,
+    /* fx-dosfromwin: an MS-DOS program a Win32 or Win16 caller started, as
+     * Windows 98 runs it in a VM window WINOLDAP stands for (Microsoft KB
+     * Q83301). Sent only by the DOS agent (/System/Win32/dosagent.exe, the
+     * process the caller waits on) over its Win32 desktop connection, v2 after
+     * a v2 HELLO; other clients get -EPERM. Version 2, all u32 after the
+     * 4-byte header: serial (nonzero), flags (DESK_DOS_RUN_*), show (the
+     * caller's STARTUPINFO wShowWindow when STARTF_USESHOWWINDOW, else 1),
+     * program bytes (1..DESK_ARG_MAX), argument bytes (0..DESK_DOS_PIPE_ARGS),
+     * directory bytes (0..DESK_DOS_PIPE_DIRECTORY), then the program (an
+     * absolute "X:\..." or native "/..." path of the .EXE, .COM, .BAT or
+     * .PIF; with DESK_DOS_RUN_SHELL the interpreter's name), the DOS
+     * argument text and the working directory (empty: the program's folder),
+     * printable ASCII. With DESK_DOS_RUN_STDIO the message carries three
+     * descriptors (standard input, output, error) and the DOS Box runs in
+     * pipe mode, as for DOS_PIPE. Replies as for DOS_PIPE: TASK_RESULT(serial,
+     * DOS_RUN, pid or -errno), then TASK_RESULT(serial, DOS_PIPE_EXIT, status)
+     * when that DOS Box ends (the INT 21h/4Dh word, or -errno). */
+    DESK_DOS_RUN = 112
 };
+#define DESK_DOS_RUN_STDIO 1u   /* three descriptors: the caller's redirected standard handles */
+#define DESK_DOS_RUN_SHELL 2u   /* the program is the command interpreter: run the DOS session's own */
+#define DESK_DOS_RUN_FLAGS 3u
 #define DESK_DOS_PIPE_ARGS 125u      /* the DOS command tail (PSP:80h) holds 126 bytes with its CR */
 #define DESK_DOS_PIPE_DIRECTORY 96u
 #define DESK_DOS_PIPE_FD 5           /* the DOS Box's descriptor for the requester's standard error */

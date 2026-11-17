@@ -1443,6 +1443,83 @@ static void test_dos_pipe(void)
     assert(!dospipe_results(t,requests,results,serials) && !d.children[3].pipe);
     cleanup(); puts("PASS DOS_PIPE: wire form, Terminal-only authority, descriptors handed to the launch, DOS Box exit report, second TASK_RESULT at process end, kill/failure/requester-gone");
 }
+/* fx-dosfromwin: the DOS agent's DOS_RUN. The fake launcher stands for
+ * win32_launch.c desk_dos_run_launch (its rules: win32_dosrun_test.c); it
+ * records the request, binds child slot 4 and, with STDIO, consumes the three
+ * descriptors as the launch job does. */
+static int dosrun_launches, dosrun_fail, dosrun_pipe, dosrun_show; static uint32_t dosrun_flags; static char dosrun_seen[3][200];
+int desk_dos_run_launch(struct desktop *desktop,uint32_t flags,int pipe,const char *program,const char *arguments,const char *directory)
+{
+    assert(desktop==&d && desktop->launch_request.opcode==DESK_DOS_RUN && pipe==desktop->launch_pipe_on);
+    snprintf(dosrun_seen[0],200,"%s",program); snprintf(dosrun_seen[1],200,"%s",arguments); snprintf(dosrun_seen[2],200,"%s",directory);
+    dosrun_launches++; dosrun_flags=flags; dosrun_pipe=pipe; dosrun_show=desktop->launch_show;
+    if (pipe) { for (unsigned k=0;k<3;k++) desktop->ops.close(desktop->launch_pipe[k]); desktop->launch_pipe_on=0; }
+    if (dosrun_fail) return dosrun_fail;
+    desktop->children[4].pid=5432; desk_dos_pipe_started(desktop,4,&desktop->launch_request,5432);
+    return 5432;
+}
+unsigned desk_dos_run_show(uint32_t show) { return show==3 ? 3u : show==0 || show==7 ? 7u : 1u; }
+static void dosrun_message(struct ciuki_message *m,uint32_t serial,uint32_t flags,uint32_t show,const char *program,
+                           const char *arguments,const char *directory)
+{
+    unsigned a=(unsigned)strlen(program),b=(unsigned)strlen(arguments),c=(unsigned)strlen(directory);
+    request(m,DESK_DOS_RUN,28+a+b+c); m->data[0]=DESK_SHELL_VERSION; desk_put32(m->data+4,serial);
+    desk_put32(m->data+8,flags); desk_put32(m->data+12,show);
+    desk_put32(m->data+16,a); desk_put32(m->data+20,b); desk_put32(m->data+24,c);
+    memcpy(m->data+28,program,a); memcpy(m->data+28+a,arguments,b); memcpy(m->data+28+a+b,directory,c);
+    if (flags&DESK_DOS_RUN_STDIO) { for (unsigned k=0;k<3;k++) { fake_channel(70+(int)k); m->fds[k]=70+(int)k; } m->fd_count=3; }
+}
+static void test_dos_run(void)
+{
+    setup(640,480); int agent=client(7,14,64,48,0x123456); int dos=client(8,15,64,48,0x654321);
+    d.clients[agent].version=d.clients[dos].version=DESK_SHELL_VERSION; desk_flush(&d,agent); desk_flush(&d,dos);
+    d.clients[agent].window=0; d.clients[agent].pid=42;
+    struct ciuki_message m; struct desk_packet packet; uint32_t requests[4],serials[4]; int32_t results[4];
+    /* Wire form: Windows or native absolute names, the show state, no
+     * descriptors unless STDIO; the shell's line keeps its redirection. */
+    dosrun_message(&m,5,0,7,"C:\\GAMES\\DOOM.EXE","-warp 1","C:\\GAMES");
+    assert(desk_parse(&m,1,NULL,&packet) && packet.opcode==DESK_DOS_RUN && packet.serial==5 && packet.values[0]==7);
+    struct ciuki_message bad=m; bad.data[29]='X'; assert(!desk_parse(&bad,1,NULL,&packet));      /* relative */
+    bad=m; desk_put32(bad.data+8,8); assert(!desk_parse(&bad,1,NULL,&packet));                  /* unknown flag */
+    bad=m; desk_put32(bad.data+12,12); assert(!desk_parse(&bad,1,NULL,&packet));                /* show past SW_MAX */
+    bad=m; assert(!desk_parse(&bad,0,NULL,&packet));
+    dosrun_message(&m,6,DESK_DOS_RUN_SHELL,1,"C:\\WINDOWS\\COMMAND.COM","/C A.BAT > LOG","C:\\");
+    assert(desk_parse(&m,1,NULL,&packet) && !strcmp(packet.tooltip,"/C A.BAT > LOG"));
+    /* Only a Win32 service connection without a window may ask. */
+    desk_receive(&d,agent,&m); assert(terminal_result(agent)==-EPERM && !dosrun_launches);
+    d.clients[agent].w32_client=1; d.clients[agent].window=1;
+    desk_receive(&d,agent,&m); assert(terminal_result(agent)==-EPERM && !dosrun_launches);
+    d.clients[agent].window=0;
+    dosrun_message(&m,9,0,7,"C:\\GAMES\\DOOM.EXE","-warp 1","C:\\GAMES");
+    desk_receive(&d,agent,&m);
+    assert(dospipe_results(agent,requests,results,serials)==1 && requests[0]==DESK_DOS_RUN && results[0]==5432 && serials[0]==9);
+    assert(dosrun_launches==1 && !dosrun_pipe && dosrun_show==7 && !strcmp(dosrun_seen[0],"C:\\GAMES\\DOOM.EXE") &&
+           !strcmp(dosrun_seen[1],"-warp 1") && !strcmp(dosrun_seen[2],"C:\\GAMES") && d.children[4].pipe);
+    /* The DOS Box reports the exit word; the agent gets it when the box ends. */
+    struct ciuki_message exitm; request(&exitm,DESK_DOS_PIPE_EXIT,8); exitm.data[0]=DESK_SHELL_VERSION; desk_put32(exitm.data+4,0x0003);
+    d.clients[dos].dosbox=1; d.clients[dos].pid=5432; exitm.sender_pid=5432;
+    desk_receive(&d,dos,&exitm); assert(d.children[4].pipe_reported && d.children[4].pipe_status==3);
+    desk_child_exited(&d,5432,0);
+    assert(dospipe_results(agent,requests,results,serials)==1 && requests[0]==DESK_DOS_PIPE_EXIT && results[0]==3 && serials[0]==9);
+    /* STDIO: the three descriptors go to the launch (pipe mode). */
+    dosrun_message(&m,10,DESK_DOS_RUN_STDIO,1,"/GAMES/TOOL.EXE","","");
+    desk_receive(&d,agent,&m);
+    assert(dospipe_results(agent,requests,results,serials)==1 && results[0]==5432 && dosrun_pipe && dosrun_flags==DESK_DOS_RUN_STDIO && !d.launch_pipe_on);
+    desk_child_exited(&d,5432,9);   /* ended by End Task before reporting */
+    assert(dospipe_results(agent,requests,results,serials)==1 && requests[0]==DESK_DOS_PIPE_EXIT && results[0]==-EINTR);
+    /* A refused launch: one reply, no record; a refused STDIO request's
+     * descriptors are closed by the launcher, show restored. */
+    dosrun_fail=-ENOENT; dosrun_message(&m,11,0,1,"C:\\NONE.EXE","","");
+    desk_receive(&d,agent,&m); assert(terminal_result(agent)==-ENOENT && !d.children[4].pid && d.launch_show==0); dosrun_fail=0;
+    /* The agent terminated while its program runs (TerminateProcess): the
+     * DOS Box ends too, as Windows 98 ends the VM. */
+    dosrun_message(&m,12,0,1,"C:\\GAMES\\DOOM.EXE","","");
+    desk_receive(&d,agent,&m); assert(terminal_result(agent)==5432);
+    d.terminate=terminal_kill; terminal_kill_pid=0;
+    desk_drop_client(&d,agent); assert(terminal_kill_pid==5432);
+    desk_child_exited(&d,5432,9); assert(!d.children[4].pipe);
+    cleanup(); puts("PASS DOS_RUN: wire form, Win32-service-only authority, show state, descriptors with STDIO, exit word as the second TASK_RESULT, End Task, refusal, agent terminated ends the DOS Box");
+}
 static void test_volume_steps(void)
 {
     setup(640,480);desk_shell_enable(&d);d.sh.mixer_state=2;d.sh.volume_open=1;d.sh.volume=50;
@@ -1993,7 +2070,7 @@ int main(void)
     test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
     test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
     test_compositor(); test_icon_full_label(); test_shell(); test_media_shell(); test_graphics_menu();
-    test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe();
+    test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe(); test_dos_run();
     test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
     test_game_data_properties();
     test_power_status();

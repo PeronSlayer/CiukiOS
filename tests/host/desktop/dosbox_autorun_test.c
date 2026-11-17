@@ -66,7 +66,7 @@ static void typed(const char *command, const char *expect)
 int main(void)
 {
     struct dosbox_key explicit_keys[(DOSBOX_KEYS_MAX*4u)];char explicit_text[512];
-    struct dosbox_startup startup={"D:\\PROGRA~7\\LONGAP~9.EXE","/keep \"two words\" \"\"","E:\\WORKIN~3",0};
+    struct dosbox_startup startup={"D:\\PROGRA~7\\LONGAP~9.EXE","/keep \"two words\" \"\"","E:\\WORKIN~3",0,0};
     int events=dosbox_startup_keys(&startup,explicit_keys,(DOSBOX_KEYS_MAX*4u));assert(events>0);
     replay(explicit_keys,events,explicit_text,sizeof(explicit_text));
     assert(!strcmp(explicit_text,"E:\nCD E:\\WORKIN~3\nD:\\PROGRA~7\\LONGAP~9.EXE /keep \"two words\" \"\"\n"));
@@ -87,7 +87,7 @@ int main(void)
     /* fx-bc-dospipe (AX-17): a pipe types COMMAND.COM's own redirections to
      * the VM's pipe-bound names after the tail; FreeCOM's 256-byte line bound
      * holds. Before this lane the DOS Box had no pipe mode. */
-    struct dosbox_startup piped={"D:\\DOCUME~1\\OLD.EXE","/a b","D:\\DOCUME~1",1};
+    struct dosbox_startup piped={"D:\\DOCUME~1\\OLD.EXE","/a b","D:\\DOCUME~1",1,0};
     events=dosbox_startup_keys(&piped,explicit_keys,(DOSBOX_KEYS_MAX*4u));assert(events>0);
     replay(explicit_keys,events,explicit_text,sizeof(explicit_text));
     assert(!strcmp(explicit_text,"D:\nCD D:\\DOCUME~1\nD:\\DOCUME~1\\OLD.EXE /a b <C:\\CIUKI$\\IN >C:\\CIUKI$\\OUT\n"));
@@ -113,6 +113,20 @@ int main(void)
     assert(dosbox_pipe_outcome(1,CIUKI_DOSVM_RUNNING,CIUKI_DOSVM_LAUNCH_FAILED,0,2,&status) && status==-ENOENT);
     assert(dosbox_pipe_outcome(0,CIUKI_DOSVM_STOPPED,0,0,0,&status) && status==-EIO);
     puts("PASS fx-bc-dospipe DOS Box pipe mode: redirected command line, line bound, STATUS outcome (exit word, never ran, EXEC failure, stop)");
+    /* fx-dosfromwin: the session's COMMAND.COM with a Windows caller's line
+     * (DOS_RUN --shell): redirection and separators are the shell's; a
+     * program's tail still refuses them; CR/LF never pass. */
+    struct dosbox_startup shell={"C:\\COMMAND.COM","/C D:\\SETUP\\INSTALL.BAT > LOG.TXT","D:\\SETUP",0,1};
+    events=dosbox_startup_keys(&shell,explicit_keys,(DOSBOX_KEYS_MAX*4u));assert(events>0);
+    replay(explicit_keys,events,explicit_text,sizeof(explicit_text));
+    assert(!strcmp(explicit_text,"D:\nCD D:\\SETUP\nC:\\COMMAND.COM /C D:\\SETUP\\INSTALL.BAT > LOG.TXT\n"));
+    shell.shell=0;assert(dosbox_startup_keys(&shell,explicit_keys,(DOSBOX_KEYS_MAX*4u))<0);
+    shell.shell=1;shell.arguments="/C A.BAT\r\nFORMAT C:";assert(dosbox_startup_keys(&shell,explicit_keys,(DOSBOX_KEYS_MAX*4u))<0);
+    shell.arguments="/C DIR | FIND \"X\"";shell.pipe=1;
+    events=dosbox_startup_keys(&shell,explicit_keys,(DOSBOX_KEYS_MAX*4u));assert(events>0);
+    replay(explicit_keys,events,explicit_text,sizeof(explicit_text));
+    assert(!strcmp(explicit_text,"D:\nCD D:\\SETUP\nC:\\COMMAND.COM /C DIR | FIND \"X\" <C:\\CIUKI$\\IN >C:\\CIUKI$\\OUT\n"));
+    puts("PASS fx-dosfromwin DOS Box shell startup: COMMAND.COM with the caller's line, redirection kept for the shell only, CR/LF refused, pipe mode");
 
     for (int c=32;c<=126;c++) {
         int shift=0; unsigned code=dosbox_key_for((char)c,&shift);

@@ -218,6 +218,7 @@ struct desk_client {
     int awaiting_frame;           /* launched graphical program that has not sent its first DAMAGE yet */
     int launch_frame_pending;    /* first DAMAGE accepted, awaiting successful desktop present */
     int launch_feedback_remote; /* Win32 feedback is owned by the kernel */
+    int w32_client;             /* fx-dosfromwin: accepted through the kernel's Win32 desktop service */
     uint64_t launch_input_ns;     /* original click, retained through first-frame presentation */
     uint64_t launched_ns;         /* its launch time (desktop.c: the gate scenarios' input hold) */
     uint64_t window_ns, damage_ns; /* fx-15: its first CREATE_WINDOW and first frame (first-frame record) */
@@ -1106,6 +1107,14 @@ void desk_launch_completed(struct desktop *, const struct desk_launch_request *,
  * (win32_launch.c: DOS aliases, drive mapping; -errno). */
 void desk_dos_pipe_started(struct desktop *, int child, const struct desk_launch_request *, uint32_t pid);
 int desk_dos_pipe_launch(struct desktop *, const char *program, const char *arguments, const char *directory) __attribute__((weak));
+/* fx-dosfromwin: the DOS Box of a DOS_RUN request (win32_launch.c): the
+ * program (or, with DESK_DOS_RUN_SHELL, the session's interpreter), its
+ * arguments and directory with the same FAT aliases and drive mapping as a
+ * shortcut, a .PIF's program and settings, the caller's show state, and pipe
+ * mode when d->launch_pipe_on holds the caller's descriptors (-errno). */
+int desk_dos_run_launch(struct desktop *, uint32_t flags, int pipe, const char *program, const char *arguments,
+                        const char *directory) __attribute__((weak));
+unsigned desk_dos_run_show(uint32_t show) __attribute__((weak));
 /* Launch with several arguments after the desktop's own (Programs > Games: /Programs/dosbox). */
 int desk_task_launch_args(struct desktop *, const char *name, const char *const *args, unsigned count);
 /* Programs > Games entry index; kernel NULL keeps the game's saved setting. */

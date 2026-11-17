@@ -10284,8 +10284,43 @@ DOS_PIPE_EXIT (that DOS Box to desktop, 8 bytes, no fds): s32 status,
   the same value; sent once, before the DOS Box closes.
 
 ```c
-DESK_DOS_PIPE = 110, DESK_DOS_PIPE_EXIT = 111
+DESK_DOS_PIPE = 110, DESK_DOS_PIPE_EXIT = 111,
+```
+
+fx-dosfromwin: an MS-DOS program a Win32 or Win16 caller started, as
+Windows 98 runs it in a VM window WINOLDAP stands for (Microsoft KB
+Q83301). Sent only by the DOS agent (/System/Win32/dosagent.exe, the
+process the caller waits on) over its Win32 desktop connection, v2 after
+a v2 HELLO; other clients get -EPERM. Version 2, all u32 after the
+4-byte header: serial (nonzero), flags (DESK_DOS_RUN_*), show (the
+caller's STARTUPINFO wShowWindow when STARTF_USESHOWWINDOW, else 1),
+program bytes (1..DESK_ARG_MAX), argument bytes (0..DESK_DOS_PIPE_ARGS),
+directory bytes (0..DESK_DOS_PIPE_DIRECTORY), then the program (an
+absolute "X:\..." or native "/..." path of the .EXE, .COM, .BAT or
+.PIF; with DESK_DOS_RUN_SHELL the interpreter's name), the DOS
+argument text and the working directory (empty: the program's folder),
+printable ASCII. With DESK_DOS_RUN_STDIO the message carries three
+descriptors (standard input, output, error) and the DOS Box runs in
+pipe mode, as for DOS_PIPE. Replies as for DOS_PIPE: TASK_RESULT(serial,
+DOS_RUN, pid or -errno), then TASK_RESULT(serial, DOS_PIPE_EXIT, status)
+when that DOS Box ends (the INT 21h/4Dh word, or -errno).
+
+```c
+DESK_DOS_RUN = 112
 };
+#define DESK_DOS_RUN_STDIO 1u
+```
+
+three descriptors: the caller's redirected standard handles
+
+```c
+#define DESK_DOS_RUN_SHELL 2u
+```
+
+the program is the command interpreter: run the DOS session's own
+
+```c
+#define DESK_DOS_RUN_FLAGS 3u
 #define DESK_DOS_PIPE_ARGS 125u
 ```
 
@@ -11915,6 +11950,70 @@ Read-only state query; a session id is never a transferable credential.
 
 ```c
 int ciuki_security_session(uint32_t session, uint32_t *state);
+#endif
+```
+
+## `ciuki/sizefmt.h`
+
+Source: `sdk/sysroot-overlay/include/ciuki/sizefmt.h`.
+
+fx-winunits: sizes as Windows prints them. One shared formatter for every
+user-visible size in CiukiOS (apps, Setup, Disk Management, Properties,
+Control Panel, terminal tools).
+
+Windows 98/ME/XP label sizes bytes / KB / MB / GB / TB on a binary base
+(1 KB = 1024 bytes) and format them with Shell StrFormatByteSize and
+StrFormatKBSize: the largest unit that keeps the integer part below 1000
+(below 1024 for bytes), three significant digits, the locale's decimal
+separator ("1,25 MB" in Italian Windows). Never KiB/MiB/GiB/TiB.
+docs/validation/fx-winunits.md.
+
+Header-only (static inline) so that host tests and SDK programs need no
+extra object. SPDX-License-Identifier: MIT
+
+```c
+#ifndef CIUKI_SIZEFMT_H
+#define CIUKI_SIZEFMT_H
+
+#include <locale.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+```
+
+StrFormatByteSize: "512 bytes", "1,00 KB", "12,3 MB", "123 GB".
+bytes_format is the translated "%llu bytes" format (NULL: English).
+
+```c
+static inline void ciuki_format_size_as(char *out, size_t n, uint64_t bytes, const char *bytes_format)
+{
+    static const char *const units[] = {"KB", "MB", "GB", "TB"};
+    const char *point = localeconv()->decimal_point;
+    uint64_t scaled = bytes, hundredths;
+    unsigned unit = 0;
+    if (!out || !n) return;
+    if (bytes < 1024) {
+        snprintf(out, n, bytes_format ? bytes_format : "%llu bytes", (unsigned long long)bytes);
+        return;
+    }
+    while (scaled >= 1024ull * 1024ull && unit < 3) { scaled /= 1024; unit++; }
+    hundredths = scaled * 100 / 1024;
+    if (hundredths < 1000)
+        snprintf(out, n, "%llu%s%02llu %s", (unsigned long long)(hundredths / 100), point, (unsigned long long)(hundredths % 100), units[unit]);
+    else if (hundredths < 10000)
+        snprintf(out, n, "%llu%s%llu %s", (unsigned long long)(hundredths / 100), point, (unsigned long long)(hundredths % 100 / 10), units[unit]);
+    else
+        snprintf(out, n, "%llu %s", (unsigned long long)(hundredths / 100), units[unit]);
+}
+
+static inline void ciuki_format_size(char *out, size_t n, uint64_t bytes) { ciuki_format_size_as(out, n, bytes, NULL); }
+```
+
+StrFormatKBSize companion for values the system reports in KB: "128 MB".
+
+```c
+static inline void ciuki_format_size_kb(char *out, size_t n, uint64_t kb) { ciuki_format_size_as(out, n, kb * 1024ull, NULL); }
+
 #endif
 ```
 

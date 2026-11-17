@@ -17,6 +17,13 @@ int desk_w32_dos_prepare(const struct desk_launch_record *,struct desk_dos_start
 /* FAT aliases and the actual DFV2 drive mapping, shared by launch and drops. */
 int desk_w32_dos_path(const char *,char *,size_t,int directory);
 int desk_w32_dos_command(const struct desk_launch_record *,char *,size_t);
+/* fx-dosfromwin (win32_launch.c): a .PIF target's program, arguments and
+ * directory (native paths); DOS_RUN's window state for a wShowWindow. */
+int desk_dos_pif_target(const char *pif_native,const char *arguments,const char *directory,
+                        char *program,size_t program_cap,char *args_out,size_t args_cap,char *dir_out,size_t dir_cap);
+unsigned desk_dos_run_show(uint32_t show);
+struct desktop;
+int desk_dos_run_launch(struct desktop *,uint32_t flags,int pipe,const char *program,const char *arguments,const char *directory);
 int ciuki_win32_uninstall_list(struct desk_uninstall_entry *, unsigned);
 int ciuki_win32_uninstall_page(struct desk_uninstall_entry *, unsigned,const struct desk_uninstall_entry *after);
 int ciuki_win32_uninstall_registered(const char *); /* exact key: 1 present, 0 absent, -errno */

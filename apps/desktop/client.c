@@ -253,6 +253,18 @@ void desk_drop_client(struct desktop *d, int i)
     if (!strcmp(c->application,"help")) { d->help_starting=0; d->help_pending[0]=0; memset(d->help_users,0,sizeof(d->help_users)); }
     if (c->version==DESK_V3_VERSION && !c->v3_peer)
         for (unsigned k=0;k<DESK_CLIENTS;k++) if (d->help_users[k]==c->pid) d->help_users[k]=0;
+    /* fx-dosfromwin: a DOS agent gone before its program ended was
+     * terminated (its caller's TerminateProcess, or a fault): on Windows 98
+     * terminating an MS-DOS program's process ends its VM, so its DOS Box
+     * ends too. A finished program's record is already retired. */
+    if (c->w32_client && c->pid && d->terminate)
+        for (int j=0;j<DESK_CLIENTS;j++) {
+            struct desk_child *k=&d->children[j];
+            if (k->pipe && k->pid && k->pipe_client==i && k->pipe_channel==c->channel && k->pipe_requester==c->pid) {
+                fprintf(stderr,"desktop: dos run requester pid=%u gone; ending DOS Box pid=%u\n",c->pid,k->pid);
+                (void)d->terminate(k->pid,SIGKILL);
+            }
+        }
     /* fx-owned-dialogs: the owned windows of a native (v2) connection share
      * its channel as a v3 program's windows do; they go with it. */
     if (!c->v3_peer) {
@@ -1631,6 +1643,39 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         desk_queue(d,i,&reply);
         break;
     }
+    case DESK_DOS_RUN: {
+        /* fx-dosfromwin: the DOS agent (a Win32 process the kernel started
+         * for a DOS program, the one its caller waits on) asks for the DOS
+         * window. Only a connection of the kernel's Win32 desktop service
+         * may: the kernel admitted it as the session desktop's own user
+         * (security_same at W32_SVC_CONNECT), so the DOS Box runs with no
+         * authority the caller lacked. With DESK_DOS_RUN_STDIO the three
+         * attachments become the pipe-mode DOS Box's 0, 1 and 5. */
+        int result=-EPERM;
+        d->launch_deferred=0;
+        if (c->w32_client && !c->window && desk_dos_run_launch) {
+            desk_launch_origin(d,DESK_LAUNCH_CLIENT,NULL);
+            struct desk_launch_request *r=&d->launch_request;
+            r->client=i; r->channel=c->channel; r->pid=c->pid; r->serial=p.serial; r->opcode=DESK_DOS_RUN;
+            if (p.flags&DESK_DOS_RUN_STDIO) {
+                for (unsigned k=0;k<3;k++) d->launch_pipe[k]=m->fds[k];
+                d->launch_pipe_on=1;
+            }
+            int saved_show=d->launch_show;
+            d->launch_show=desk_dos_run_show ? (int)desk_dos_run_show(p.values[0]) : 1;
+            result=desk_dos_run_launch(d,p.flags,d->launch_pipe_on,p.argument,p.tooltip,p.startup_directory);
+            d->launch_show=saved_show;
+            if (d->launch_pipe_on) { for (unsigned k=0;k<3;k++) d->ops.close(d->launch_pipe[k]); d->launch_pipe_on=0; }
+        } else close_attachments(d,m,-1);
+        fprintf(stderr,"desktop: dos run pid=%u flags=%u result=%d\n",c->pid,(unsigned)p.flags,result);
+        int deferred=!result && d->launch_deferred;
+        memset(&d->launch_request,0,sizeof(d->launch_request)); d->launch_deferred=0;
+        if (deferred) break;
+        desk_message(&reply,DESK_TASK_RESULT,16); desk_put32(reply.data+4,p.serial);
+        desk_put32(reply.data+8,DESK_DOS_RUN); desk_put32(reply.data+12,(uint32_t)result);
+        desk_queue(d,i,&reply);
+        break;
+    }
     case DESK_DOS_PIPE_EXIT:
         /* fx-bc-dospipe: only the DOS Box a DOS_PIPE started reports, once. */
         for (int j=0;j<DESK_CLIENTS;j++)
@@ -2712,7 +2757,7 @@ static void dos_pipe_reply(struct desktop *d,int client,int channel,uint32_t req
 }
 void desk_dos_pipe_started(struct desktop *d,int child,const struct desk_launch_request *r,uint32_t pid)
 {
-    if (r->opcode!=DESK_DOS_PIPE) return;
+    if (r->opcode!=DESK_DOS_PIPE && r->opcode!=DESK_DOS_RUN) return;
     if (child<0 || child>=DESK_CLIENTS || !pid || d->children[child].pid!=pid) {
         dos_pipe_reply(d,r->client,r->channel,r->pid,r->serial,-ECHILD);   /* ended before it was bound */
         return;

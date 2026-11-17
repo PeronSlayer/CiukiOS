@@ -213,7 +213,10 @@ static DWORD dde_execute(struct shell_dde *d,const char *file,const char *parame
 }
 static DWORD command_for(const char *file,const char *verb,const char *parameters,char *exe,char *command){
   const char *ext=extension(file);char templ[2048];
-  if(!w32_stricmp(ext,".exe") || !w32_stricmp(ext,".com") || !w32_stricmp(ext,".bat") || (!*ext && base(file)==file)){
+  /* fx-dosfromwin: a .PIF is a program too (Windows 98 piffile: the
+   * program it names runs with its settings); CreateProcess starts it,
+   * like .COM and .BAT, through the DOS agent. */
+  if(!w32_stricmp(ext,".exe") || !w32_stricmp(ext,".com") || !w32_stricmp(ext,".bat") || !w32_stricmp(ext,".pif") || (!*ext && base(file)==file)){
     if(w32_stricmp(verb,"open"))return 1155;
     if(!shell_copy(exe,260,file))return 206;
     DWORD at=0;command[0]=0;
@@ -323,7 +326,7 @@ static DWORD open_folder(const char *file,BOOL explore){
  * name is resolved over {lpDirectory, current directory}; an extensionless
  * name tries the program extensions (dlls/shlwapi/path.c
  * PathFileExistsDefExtW order .pif .com .exe .bat .lnk .cmd, of which the
- * shell starts .com .exe .bat), and the found file is fully qualified
+ * shell starts .pif .com .exe .bat), and the found file is fully qualified
  * (GetFullPathName). Its comment states the rule: "ShellExecute specifies the
  * command from psei->lpDirectory if present. Not from the current dir as
  * CreateProcess does". Autorun launchers and installers pass a bare
@@ -340,10 +343,11 @@ static int directory_file(const char *file,const char *directory,char out[260]){
   if(!append(joined,sizeof(joined)-4,&at,directory))return 0;
   if(joined[at-1]!='\\' && joined[at-1]!='/' && !append(joined,sizeof(joined)-4,&at,"\\"))return 0;
   if(!append(joined,sizeof(joined)-4,&at,file))return 0;
-  static const char *const program[]={".com",".exe",".bat"};
+  /* fx-dosfromwin: Wine's order with .pif, now started as well. */
+  static const char *const program[]={".pif",".com",".exe",".bat"};
   int found=0;
   if(!*extension(file))
-    for(unsigned i=0;i<3 && !found;i++){
+    for(unsigned i=0;i<4 && !found;i++){
       w32_copy(joined+at,program[i],5);
       DWORD attributes=GetFileAttributesA(joined);
       found=attributes!=0xffffffffu && !(attributes&0x10);

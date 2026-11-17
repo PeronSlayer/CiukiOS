@@ -63,6 +63,16 @@ static uint32_t launch_pe(void *p,const char *command,uint16_t show){
 static uint32_t open_dll(void *p,const char *name,const uint8_t **bytes,uint32_t *size,char *path,uint32_t capacity) {
     struct fixture *f=p;
     if(!strcmp(name,"C:\\Program Files\\App\\PATHDL.DLL")){f->path_tried++;return 126;}
+    /* fx-dosfromwin: an MS-DOS program (MZ without a new header) and a
+     * batch file the 16-bit search finds. */
+    if(!strcmp(name,"dosprog.EXE")) {
+        static const uint8_t dos_child[64]={'M','Z'};static const char found[]="C:\\GAMES\\DOSPROG.EXE";
+        *bytes=dos_child;*size=sizeof(dos_child);memcpy(path,found,sizeof(found));return 0;
+    }
+    if(!strcmp(name,"setup.bat")) {
+        static const uint8_t batch[]="@ECHO OFF\r\n";static const char found[]="C:\\GAMES\\SETUP.BAT";
+        *bytes=batch;*size=sizeof(batch)-1;memcpy(path,found,sizeof(found));return 0;
+    }
     if(!strcmp(name,"pechild.EXE")) {
         static const char found[]="C:\\Game Setup\\PECHILD.EXE";assert(capacity>=sizeof(found));
         *bytes=pe_child;*size=sizeof(pe_child);memcpy(path,found,sizeof(found));return 0;
@@ -370,6 +380,18 @@ int main(int argc,char **argv){
         assert((service(f,h,i,"KERNEL",166,exec,3)&65535)==33);
         assert(!strcmp(f->launched,"\"C:\\Game Setup\\PECHILD.EXE\" /s") && f->launched_show==3);
         puts("PASS fx-installcompat Win16 WinExec: a Win32 child is the file the 16-bit search found, quoted, tail and show kept");
+        /* fx-dosfromwin: WinExec of an MS-DOS program and of a batch file
+         * goes to CreateProcess (the kernel starts the DOS agent) with the
+         * found file; before, the NE loader refused both with error 11. */
+        memcpy(address(f,ds,820,14),"dosprog /x /y",14);
+        uint16_t dos_exec[]={ds,820,1};
+        assert((service(f,h,i,"KERNEL",166,dos_exec,3)&65535)==33);
+        assert(!strcmp(f->launched,"\"C:\\GAMES\\DOSPROG.EXE\" /x /y") && f->launched_show==1);
+        memcpy(address(f,ds,820,10),"setup.bat",10);
+        uint16_t bat_exec[]={ds,820,7};
+        assert((service(f,h,i,"KERNEL",166,bat_exec,3)&65535)==33);
+        assert(!strcmp(f->launched,"\"C:\\GAMES\\SETUP.BAT\"") && f->launched_show==7);
+        puts("PASS fx-dosfromwin Win16 WinExec: an MS-DOS program and a batch file start through CreateProcess with the found file, tail and show");
     }
     memcpy(address(f,ds,600,10),"WINMEM32\0",9);
     memcpy(address(f,ds,640,20),"GetWinMem32Version",19);

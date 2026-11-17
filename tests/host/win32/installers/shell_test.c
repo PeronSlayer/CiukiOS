@@ -575,6 +575,18 @@ static void execute_directory(void){
   assert(DeleteFileA("C:\\Media\\Install\\setup.exe") && DeleteFileA("C:\\Media\\Install\\readme.ciuki"));
   assert(RemoveDirectoryA("C:\\Media\\Install") && RemoveDirectoryA("C:\\Media"));
   puts("PASS fx-installcompat ShellExecute/FindExecutable: relative lpFile found in lpDirectory and started fully qualified");
+  /* fx-dosfromwin: a .PIF is started like a program (Windows 98 piffile),
+   * and an extensionless name finds it first (Wine's .pif .com .exe .bat);
+   * before, ShellExecute looked it up as a document and failed. */
+  assert(shell_mkdirs("C:\\Dos"));
+  host_put("C:\\Dos\\game.pif","PIF");host_put("C:\\Dos\\game.exe","MZ");
+  strcpy(host_last_exe,"not-started");
+  assert((uintptr_t)ShellExecuteA(0,"open","game.pif","/x","C:\\Dos",1)>32);
+  assert(!strcmp(host_last_exe,"C:\\Dos\\game.pif") && !strcmp(host_last_command,"\"C:\\Dos\\game.pif\" /x"));
+  strcpy(host_last_exe,"not-started");
+  assert((uintptr_t)ShellExecuteA(0,0,"game",0,"C:\\Dos",1)>32 && !strcmp(host_last_exe,"C:\\Dos\\game.pif"));
+  assert(DeleteFileA("C:\\Dos\\game.pif") && DeleteFileA("C:\\Dos\\game.exe") && RemoveDirectoryA("C:\\Dos"));
+  puts("PASS fx-dosfromwin ShellExecute: a .PIF starts as a program, an extensionless name finds the .PIF first");
 }
 static void execute(void){
   host_registry("Software\\Classes\\.ciuki","","CiukiFixture");

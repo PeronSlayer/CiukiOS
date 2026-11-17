@@ -2,6 +2,7 @@
  * Only hardware/scheduling/VFS endpoints are mocked.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kheap_limits.h>
+#include <strings.h>
 #define kmalloc fixture_kmalloc
 #define kzalloc fixture_kzalloc
 #define kfree fixture_kfree
@@ -423,6 +424,8 @@ static void make_pe(uint8_t *b,bool dll){memset(b,0,0x2400);put16(b,0x5a4d);put3
 }
 static bool loader_missing;
 static bool is5_siblings, is5_helper_missing, is5_cleanup_record;
+static bool dos_agent_missing;
+static uint8_t dos_batch[0x2400]="@ECHO OFF\r\nCOPY A.TXT B.TXT\r\n";
 static uint8_t is5_ini[0x2400]="[file0]\r\nmain=C:\\TEMP\\_INS1234._MP\r\nexeostype=1\r\nalt0=C:\\TEMP\\ZDataI51.dll\r\nalt1=C:\\TEMP\\_WUTL951.DLL\r\n";
 static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
     (void)cwd;
@@ -440,6 +443,14 @@ static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
         *out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;
     }
     if(!strcmp(path,"/fixture.exe")){*out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;}
+    /* fx-dosfromwin: the DOS agent (a PE), a batch file found by
+     * CreateProcess, and no native COMMAND.COM anywhere on the search path. */
+    if(!strcmp(path,"/System/Win32/dosagent.exe")) {
+        if(dos_agent_missing)return -ENOENT;
+        *out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;
+    }
+    if(!strcmp(path,"/INSTALL.BAT")){*out=(struct ciuki_file){dos_batch,sizeof(dos_batch)-1,pe_read,0};return 0;}
+    { const char *b=strrchr(path,'/'); if(b && (!strcasecmp(b+1,"command.com") || !strcasecmp(b+1,"nothere.com")))return -ENOENT; }
     if(!strcmp(path,"/fixture.dll")){*out=(struct ciuki_file){dll_data,sizeof(dll_data),pe_read,0};return 0;}
     /* f5-19b: the Win16 host image is not installed in this fixture, so a
      * Windows NE keeps the named Win16 refusal (win16-host-missing). */
@@ -475,8 +486,14 @@ static void test_is5_spawn(void) {
     CHECK(!ua_read(p->memory,text,params.environment,5));CHECK(!memcmp(text,"A=B\0\0",5));
     proc_stop(p,0,0);proc_collect();
     w32_fault_count=0;
-    ne[128+54]=1;CHECK(proc_spawn_file(proc_supervisor(),&f,s,0,0,0,0,&p)==-ENOEXEC);
-    CHECK(w32_fault_count==1&&w32_fault_queue[w32_fault_head].code==W32_REFUSE_IMAGE); /* OS/2 NE: not Windows */
+    /* fx-dosfromwin: an OS/2 NE is not Windows; Windows starts it in the
+     * VDM (its DOS stub; Wine get_image_params: STATUS_INVALID_IMAGE_NE_FORMAT),
+     * so it starts the DOS agent instead of the old error 193 refusal. */
+    ne[128+54]=1;CHECK(proc_spawn_file(proc_supervisor(),&f,s,0,0,0,0,&p)>0);
+    CHECK(!ua_read(p->memory,&at,p->w32_peb+16,4));CHECK(!ua_read(p->memory,&params,at,sizeof(params)));
+    CHECK(!ua_read(p->memory,text,params.image_path,29));CHECK(!strcmp(text,"C:\\System\\Win32\\dosagent.exe"));
+    CHECK(w32_fault_count==0);
+    proc_stop(p,0,0);proc_collect();
     w32_fault_count=0;
     ne[128+54]=2;put16(ne+128+12,0x8000);CHECK(proc_spawn_file(proc_supervisor(),&f,s,0,0,0,0,&p)==-ENOEXEC);
     CHECK(w32_fault_count==1&&w32_fault_queue[w32_fault_head].code==W32_REFUSE_WIN16); /* a Windows NE library */
@@ -490,6 +507,93 @@ static void test_is5_spawn(void) {
     proc_stop(p,0,0);proc_collect();is5_cleanup_record=false;
     proc_strings_free(s);CHECK(pages_used==baseline);
     puts("w32 IS5 admission: NE+sibling evidence, generic/OS2/DLL refusal (Win16 named, fx-autorun), helper rollback, argv/environment and teardown PASS");
+}
+/* fx-dosfromwin: every MS-DOS program a caller starts (plain MZ, LE/LX,
+ * OS/2 NE, .COM, .PIF, .BAT) becomes the DOS agent with Wine's
+ * create_vdm_process command line; a Win32, Win16 or ELF image does not. On
+ * the old code each DOS case was refused (-ENOEXEC, error 193). */
+static void dos_agent_child(struct process *p,const char *command)
+{
+    uint32_t at=0;struct ciuki_w32_parameters params;char text[256]={0};
+    CHECK(!ua_read(p->memory,&at,p->w32_peb+16,4));CHECK(!ua_read(p->memory,&params,at,sizeof(params)));
+    CHECK(!ua_read(p->memory,text,params.image_path,sizeof(W32_DOS_AGENT)));CHECK(!strcmp(text,W32_DOS_AGENT));
+    memset(text,0,sizeof(text));
+    CHECK(!ua_read(p->memory,text,params.command_line,(uint32_t)strlen(command)+1));
+    if(strcmp(text,command)){printf("dos agent command: got [%s] expected [%s]\n",text,command);CHECK(false);}
+    CHECK(!ua_read(p->memory,text,params.environment,5));CHECK(!memcmp(text,"A=B\0\0",5));
+}
+static void test_dos_spawn(void)
+{
+    unsigned baseline=pages_used;
+    static uint8_t mz[0x400],le[0x400],os2[0x400],win16[0x400],truncated[0x84],com[2]={0xeb,0xfe},pif[0x171],
+        text[]="hello",elf[0x40]={0x7f,'E','L','F'};
+    memset(mz,0,sizeof(mz));put16(mz,0x5a4d);                                    /* e_lfanew 0: no new header */
+    memcpy(le,mz,sizeof(mz));put32(le+60,0x80);le[0x80]='L';le[0x81]='E';           /* DOS/4GW-style LE */
+    memcpy(os2,mz,sizeof(mz));put32(os2+60,0x80);put16(os2+0x80,0x454e);os2[0x80+0x36]=1;
+    memcpy(win16,os2,sizeof(os2));win16[0x80+0x36]=2;
+    memcpy(truncated,os2,sizeof(truncated));                                       /* NE header cut short */
+    struct { const char *name; uint8_t *data; uint32_t bytes; int kind; } images[]={
+        {"/GAME.EXE",mz,sizeof(mz),W32_DOS_PROGRAM},{"/DOOM.EXE",le,sizeof(le),W32_DOS_PROGRAM},
+        {"/OS2APP.EXE",os2,sizeof(os2),W32_DOS_PROGRAM},{"/OLD.EXE",truncated,sizeof(truncated),W32_DOS_PROGRAM},
+        {"/WIN16.EXE",win16,sizeof(win16),W32_DOS_NONE},{"/fixture.exe",pe_data,sizeof(pe_data),W32_DOS_NONE},
+        {"/TOOLS/EDIT.COM",com,sizeof(com),W32_DOS_PROGRAM},{"/Tools/Edit.Com",com,sizeof(com),W32_DOS_PROGRAM},
+        {"/GAME.PIF",pif,sizeof(pif),W32_DOS_PIF},{"/INSTALL.BAT",text,5,W32_DOS_BATCH},
+        {"/RUN.CMD",text,5,W32_DOS_NONE},{"/README.TXT",text,5,W32_DOS_NONE},{"/LINUX.COM",elf,sizeof(elf),W32_DOS_NONE},
+        {"/.COM",com,sizeof(com),W32_DOS_NONE},{"/XCOM",com,sizeof(com),W32_DOS_NONE}};
+    for(unsigned i=0;i<ARRAY_SIZE(images);i++){
+        struct ciuki_file f={images[i].data,images[i].bytes,pe_read,0};
+        if(w32_dos_kind(&f,images[i].name)!=images[i].kind){printf("dos kind %s: %d\n",images[i].name,w32_dos_kind(&f,images[i].name));CHECK(false);}
+    }
+    CHECK(w32_dos_shell_name("command.com") && w32_dos_shell_name("C:\\WINDOWS\\COMMAND.COM") &&
+          w32_dos_shell_name("c:/dos/Command.Com") && !w32_dos_shell_name("xcommand.com") &&
+          !w32_dos_shell_name("command.exe") && !w32_dos_shell_name(0));
+    char line[96];
+    CHECK(w32_dos_command(line,sizeof(line),false,"C:\\X.BAT","")==0 &&
+          !strcmp(line,"\"" W32_DOS_AGENT "\" --app-name \"C:\\X.BAT\" \"C:\\X.BAT\""));
+    CHECK(w32_dos_command(line,sizeof(line),true,"C:\\WINDOWS\\COMMAND.COM","command.com /c a.bat")==0 &&
+          !strcmp(line,"\"" W32_DOS_AGENT "\" --shell \"C:\\WINDOWS\\COMMAND.COM\" command.com /c a.bat"));
+    CHECK(w32_dos_command(line,sizeof(line),false,"C:\\A\"B","")==-EINVAL);
+    CHECK(w32_dos_command(line,20,false,"C:\\X.BAT","")==-ENAMETOOLONG);
+    /* Native spawns: argv[0] names the program, argv[1] (optional) is the command line. */
+    for(unsigned i=0;i<ARRAY_SIZE(images);i++){
+        if(images[i].kind==W32_DOS_NONE)continue;
+        struct ciuki_file f={images[i].data,images[i].bytes,pe_read,0};
+        struct proc_strings *s=proc_strings_new();CHECK(s);
+        CHECK(!proc_strings_add(s,images[i].name,(uint32_t)strlen(images[i].name)+1,false));
+        char tail[64];bool with_tail=i%2==0;
+        snprintf(tail,sizeof(tail),"%s /Q",images[i].name+1);
+        if(with_tail)CHECK(!proc_strings_add(s,tail,(uint32_t)strlen(tail)+1,false));
+        CHECK(!proc_strings_add(s,"A=B",4,true));
+        struct process *p=0;w32_fault_count=0;
+        int pid=proc_spawn_file(proc_supervisor(),&f,s,0,0,0,0,&p);
+        if(pid<=0){printf("dos spawn %s: %d\n",images[i].name,pid);CHECK(false);}
+        char expected[160];
+        if(with_tail)snprintf(expected,sizeof(expected),"\"%s\" --app-name \"%s\" %s",W32_DOS_AGENT,images[i].name,tail);
+        else snprintf(expected,sizeof(expected),"\"%s\" --app-name \"%s\" \"%s\"",W32_DOS_AGENT,images[i].name,images[i].name);
+        dos_agent_child(p,expected);
+        CHECK(p->personality==PROC_WIN32 && !w32_fault_count);
+        proc_stop(p,0,0);proc_collect();proc_strings_free(s);
+    }
+    /* The agent missing: the spawn fails whole, nothing left behind. */
+    {
+        struct ciuki_file f={mz,sizeof(mz),pe_read,0};
+        struct proc_strings *s=proc_strings_new();CHECK(s);
+        CHECK(!proc_strings_add(s,"/GAME.EXE",10,false));
+        struct process *p=0;dos_agent_missing=true;
+        CHECK(proc_spawn_file(proc_supervisor(),&f,s,0,0,0,0,&p)==-ENOENT);
+        dos_agent_missing=false;proc_strings_free(s);
+    }
+    /* Not DOS programs keep their own paths: a text file is no executable. */
+    {
+        struct ciuki_file f={text,5,pe_read,0};
+        struct proc_strings *s=proc_strings_new();CHECK(s);
+        CHECK(!proc_strings_add(s,"/README.TXT",12,false));
+        struct process *p=0;
+        CHECK(proc_spawn_file(proc_supervisor(),&f,s,0,0,0,0,&p)==-ENOEXEC);
+        proc_strings_free(s);
+    }
+    CHECK(pages_used==baseline);
+    puts("PASS fx-dosfromwin spawn: MZ/LE/OS2-NE/truncated-NE/.COM/.PIF/.BAT start the DOS agent (Wine create_vdm_process line), PE/Win16/ELF/.CMD/text do not, agent missing rolls back");
 }
 static void test_advpack_process_flags(struct proc_thread *parent)
 {
@@ -575,6 +679,45 @@ static void test_advpack_process_flags(struct proc_thread *parent)
         native_path_root=false;
         memcpy(parent->process->w32_source_name,saved_source,sizeof(saved_source));
         puts("PASS fx-installcompat CreateProcess: a searched bare image name reaches the child fully qualified, command line verbatim");
+    }
+    /* fx-dosfromwin: CreateProcess of a batch file and of the command
+     * interpreter (no native COMMAND.COM: the DOS session's own, through the
+     * agent's --shell). The process handle is the agent's; on the old code
+     * the batch file was error 193 and command.com error 2. */
+    {
+        const char shell_env[]="A=B\0COMSPEC=C:\\WINDOWS\\COMMAND\\COMMAND.COM\0";
+        struct { const char *image,*command,*expected; } runs[]={
+            {"C:\\INSTALL.BAT","INSTALL.BAT /Q","\"" W32_DOS_AGENT "\" --app-name \"C:\\INSTALL.BAT\" INSTALL.BAT /Q"},
+            {"command.com","command.com /c install.bat > log.txt",
+             "\"" W32_DOS_AGENT "\" --shell \"C:\\WINDOWS\\COMMAND\\COMMAND.COM\" command.com /c install.bat > log.txt"},
+            {"C:\\WINDOWS\\COMMAND.COM","C:\\WINDOWS\\COMMAND.COM /C X.BAT",
+             "\"" W32_DOS_AGENT "\" --shell \"C:\\WINDOWS\\COMMAND.COM\" C:\\WINDOWS\\COMMAND.COM /C X.BAT"}};
+        CHECK(!ua_write(parent->process->memory,scratch.address+2048,shell_env,sizeof(shell_env)));
+        for(unsigned i=0;i<ARRAY_SIZE(runs);i++){
+            CHECK(!ua_write(parent->process->memory,scratch.address+1024,runs[i].image,(uint32_t)strlen(runs[i].image)+1));
+            CHECK(!ua_write(parent->process->memory,scratch.address+1280,runs[i].command,(uint32_t)strlen(runs[i].command)+1));
+            struct ciuki_w32_spawn_args a={.image=scratch.address+1024,.command=scratch.address+1280,
+                .environment=scratch.address+2048,.environment_bytes=sizeof(shell_env)};
+            CHECK(!w32_process_call(parent,&a));
+            if(a.error){printf("dos CreateProcess %s: error %u\n",runs[i].image,a.error);CHECK(false);}
+            struct process *child=proc_find(a.pid);CHECK(child && child->personality==PROC_WIN32);
+            uint32_t parameters;struct ciuki_w32_parameters p;char got[160]={0};
+            CHECK(!ua_read(child->memory,&parameters,child->w32_peb+16,4));
+            CHECK(!ua_read(child->memory,&p,parameters,sizeof(p)));
+            CHECK(!ua_read(child->memory,got,p.image_path,sizeof(W32_DOS_AGENT)) && !strcmp(got,W32_DOS_AGENT));
+            CHECK(!ua_read(child->memory,got,p.command_line,(uint32_t)strlen(runs[i].expected)+1));
+            if(strcmp(got,runs[i].expected)){printf("dos CreateProcess line: [%s]\n",got);CHECK(false);}
+            CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+            proc_discard(child);
+        }
+        /* A name that is not the interpreter keeps the search's error 2. */
+        const char missing[]="nothere.com";
+        CHECK(!ua_write(parent->process->memory,scratch.address+1024,missing,sizeof(missing)));
+        CHECK(!ua_write(parent->process->memory,scratch.address+1280,missing,sizeof(missing)));
+        struct ciuki_w32_spawn_args a={.image=scratch.address+1024,.command=scratch.address+1280,
+            .environment=scratch.address+2048,.environment_bytes=sizeof(shell_env)};
+        CHECK(!w32_process_call(parent,&a) && a.error==2 && !a.pid);
+        puts("PASS fx-dosfromwin CreateProcess: .BAT and COMMAND.COM (bare via COMSPEC, explicit) start the DOS agent, other missing names stay error 2");
     }
     /* fx-bc-ax8: STARTF_USESTDHANDLES over native descriptors: the parent's
      * descriptors 5 and 6 become the child's 1 and 2; 0 keeps the default. */
@@ -666,6 +809,7 @@ static void test_spawn_exceptions(void)
     put32(pe_data+0x98+96+4*8,0x2300);put32(pe_data+0x98+100+4*8,8);CHECK(!w32_pe_validate(&f,im));make_pe(pe_data,false);
     const struct ciuki_file_ops ops={.open=loader_open};proc_set_file_ops(&ops);
     test_is5_spawn();
+    test_dos_spawn();
     { /* fx-autorun: a DLL started as a program is refused in words too. */
         static uint8_t library[0x2400];make_pe(library,true);
         struct ciuki_file dll={library,sizeof(library),pe_read,0};

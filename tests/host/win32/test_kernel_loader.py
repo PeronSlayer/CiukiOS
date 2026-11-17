@@ -395,6 +395,9 @@ class KernelLoaderTests(unittest.TestCase):
             self.assertEqual(sources['/System/Win32/is5boot.exe'],folder/'is5boot.exe')
             self.assertIn('/system/licenses/IS5-blast.txt',sources)
             self.assertEqual((folder/'is5boot.exe').read_bytes()[:2],b'MZ')
+            # fx-dosfromwin: the DOS agent the kernel starts for MS-DOS programs.
+            self.assertEqual(sources['/System/Win32/dosagent.exe'],folder/'dosagent.exe')
+            self.assertEqual((folder/'dosagent.exe').read_bytes()[:2],b'MZ')
             # fx-bc-ax: Windows Script Host and TWAIN place their components in
             # C:\WINDOWS\SYSTEM as Windows 98 does. The complete Help DLLs
             # also have Windows aliases; their builtin paths stay in the store.

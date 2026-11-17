@@ -694,6 +694,8 @@ int desk_parse(const struct ciuki_message *m, int client,
         return m->data[0]==DESK_SHELL_VERSION && client==(p->opcode==DESK_CLIPBOARD) &&
                clip_parse(m->data+4,m->length-4,client,m->fd_count,&p->clip);
     unsigned fds = client && p->opcode == DESK_CREATE_WINDOW ? 1u : client && p->opcode == DESK_DOS_PIPE ? 3u : 0u;
+    /* fx-dosfromwin: DOS_RUN carries the three standard descriptors only with DESK_DOS_RUN_STDIO. */
+    if (client && p->opcode == DESK_DOS_RUN && m->length >= 12 && (desk_get32(m->data + 8) & DESK_DOS_RUN_STDIO)) fds = 3;
     if (client && resize && p->opcode == DESK_DAMAGE && m->length == 24 && desk_get32(m->data + 20)) fds = 1;
     if (client && resize && p->opcode==DESK_GFX_FRAME && (m->length==68 || m->length==84) && desk_get32(m->data+64)) fds=1;
     if (m->fd_count != fds) return 0;
@@ -1203,6 +1205,28 @@ int desk_parse(const struct ciuki_message *m, int client,
         memcpy(p->argument, t, a); memcpy(p->tooltip, t + a, b); memcpy(p->startup_directory, t + a + b, c);
         n = m->length; break;
     }
+    case DESK_DOS_RUN: {
+        /* fx-dosfromwin: flags, show, then program, arguments and directory
+         * (printable ASCII); the program is absolute ("X:\" or "/"). The
+         * interpreter's command line keeps its redirection and separators;
+         * a program's arguments refuse CR/LF, as DOS_PIPE's typed line does. */
+        if (!client || m->data[0] != DESK_SHELL_VERSION || m->length < 28) return 0;
+        p->serial = desk_get32(m->data + 4); p->flags = desk_get32(m->data + 8); p->values[0] = desk_get32(m->data + 12);
+        unsigned a = desk_get32(m->data + 16), b = desk_get32(m->data + 20), c = desk_get32(m->data + 24);
+        if (!p->serial || (p->flags & ~DESK_DOS_RUN_FLAGS) || p->values[0] > 11 || !a || a > DESK_ARG_MAX ||
+            b > DESK_DOS_PIPE_ARGS || c > DESK_DOS_PIPE_DIRECTORY || m->length != 28 + a + b + c) return 0;
+        const uint8_t *t = m->data + 28;
+        for (unsigned i = 0; i < a + b + c; i++) if (t[i] < 32 || t[i] > 126) return 0;
+        int drive = a >= 3 && ((t[0] >= 'A' && t[0] <= 'Z') || (t[0] >= 'a' && t[0] <= 'z')) && t[1] == ':' && t[2] == '\\';
+        if (!drive && t[0] != '/') return 0;
+        if (c) {
+            const uint8_t *d = t + a + b;
+            int dd = c >= 3 && ((d[0] >= 'A' && d[0] <= 'Z') || (d[0] >= 'a' && d[0] <= 'z')) && d[1] == ':' && d[2] == '\\';
+            if (!dd && d[0] != '/') return 0;
+        }
+        memcpy(p->argument, t, a); memcpy(p->tooltip, t + a, b); memcpy(p->startup_directory, t + a + b, c);
+        n = m->length; break;
+    }
     case DESK_DOS_PIPE_EXIT:
         if (!client || m->data[0] != DESK_SHELL_VERSION || m->length != 8) return 0;
         p->result = (int32_t)desk_get32(m->data + 4);
@@ -1222,7 +1246,7 @@ int desk_parse(const struct ciuki_message *m, int client,
              p->request != DESK_SWITCH_TO && p->request != DESK_LAUNCH && p->request != DESK_SETTINGS && p->request != DESK_MIXER_SET &&
              p->request != DESK_SYSTEM_QUERY && p->request != DESK_TERMINAL_POWER && p->request != DESK_DOS_MODE &&
              p->request != DESK_GFX_QUERY && p->request != DESK_GFX_BENCH &&
-             p->request != DESK_DOS_PIPE && p->request != DESK_DOS_PIPE_EXIT) ||
+             p->request != DESK_DOS_PIPE && p->request != DESK_DOS_PIPE_EXIT && p->request != DESK_DOS_RUN) ||
             p->result < -4095) return 0;
         n = 16;
         break;

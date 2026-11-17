@@ -911,7 +911,7 @@ void desk_w32_poll(struct desktop *d)
         int i=desk_add_client(d,(int)a.endpoint);
         if(i<0)close((int)a.endpoint);else {
             struct desk_client *c=&d->clients[i];
-            c->pid=a.pid; c->awaiting_frame=1; c->launch_feedback_remote=1;
+            c->pid=a.pid; c->awaiting_frame=1; c->launch_feedback_remote=1; c->w32_client=1;
             c->launch_origin=launch_pid_origin(d,a.pid);
             c->launch_origin_pending=!!launch_pid_origin(d,0);
             c->launched_ns=now;
