@@ -472,3 +472,48 @@ class Apps(unittest.TestCase):
                         self.assertIn('APP16_MESSAGEBOX',text)
                 finally:shutil.rmtree(disk)
                 print(f'{name}: complete={complete} handoff={launch[1] if launch else None}')
+
+    def test_installshield5_original_cd_on_drive_d(self):
+        """fx-wormsw16: the owner's complete Worms Armageddon CD as the
+        read-only CD-ROM drive D: (read in place through a symlink, never
+        copied; CIUKI_IS5_CDROM overrides the local location), its stub
+        started by full path as the trial machine's Setup.exe starts it
+        (D:\\Install\\install.exe). The stub loads _SETUP.DLL from its own
+        directory, enumerates the media (INT 21h 1Ah/4Eh), expands its
+        32-bit engine into the Windows directory and hands off by WinExec:
+        the engine command line names D:\\Install\\SETUP.INS. Nothing is
+        written to D:. Skipped without the private media."""
+        configured=os.environ.get('CIUKI_IS5_CDROM')
+        bases=[Path(configured)] if configured else \
+            [base/'legacy/local/worms-cd/full' for base in (ROOT,ROOT.parent/'CiukiOS',Path.home()/'Desktop/CiukiOS')]
+        cd=next((b for b in bases if (b/'Install'/'Install.exe').is_file() and (b/'Install'/'setup.ins').is_file()),None)
+        if not cd:self.skipTest('no local complete InstallShield 5 CD')
+        setup_media()
+        binary=production_binary()
+        stub=cd/'Install'/'Install.exe'
+        log=OUT/'is5-cdrom.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=900,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(stub),CIUKI_APP16_COMMAND='',
+                    CIUKI_APP16_GUEST='D:\\Install\\install.exe',CIUKI_APP16_CDROM=str(cd)))
+        text=log.read_text(errors='replace')
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=0 faults=0',text,text[-3000:])
+        self.assertNotIn('fixture DOS',text)
+        self.assertNotIn('APP16_MESSAGEBOX',text)
+        calls=set(re.findall(r'^([A-Z0-9]+\.\d+) ',text,re.M))
+        for call in ('KERNEL.91','KERNEL.95','KERNEL.102','KERNEL.166','USER.13'):self.assertIn(call,calls)
+        launch=re.search(r'^APP16_LAUNCH_PE show=\d+ "([^"]+)"',text,re.M)
+        self.assertIsNotNone(launch,'no hand-off to the 32-bit engine')
+        self.assertRegex(launch[1].upper(),r'^C:\\WINDOWS\\_INS\d+\._MP$')
+        disk=Path(re.search(r'APP16_FILES (.+)',text)[1])
+        try:
+            self.assertTrue((disk/'D').is_symlink())
+            windows=disk/'C'/'WINDOWS'
+            engine=next(p for p in windows.iterdir() if p.name.upper()==launch[1].upper().rsplit('\\',1)[1])
+            data=engine.read_bytes();offset=int.from_bytes(data[60:64],'little')
+            self.assertEqual((data[:2],data[offset:offset+4]),(b'MZ',b'PE\0\0'))
+            ini=next(p for p in windows.iterdir() if p.name.upper()=='_INS0432.INI').read_text(errors='replace')
+            self.assertIn('-fD:\\Install\\SETUP.INS',ini)
+        finally:shutil.rmtree(disk)

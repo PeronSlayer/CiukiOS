@@ -69,3 +69,83 @@ class Closure(unittest.TestCase):
         self.assertEqual(result['static_demands'],sum(len(v) for v in demands.values()))
         self.assertEqual(result['missing'],[],result)
         self.assertTrue(result['closed'],result)
+
+
+class NativeBindings(unittest.TestCase):
+    """fx-wormsw16: every Win32 export the Win16 USER/GDI/KERNEL adapters
+    bind at run time is exported by the DLL the image installs under that
+    name. The fixture host resolves natives by name from its own table and
+    ignores the module, so a row naming the wrong DLL or a function the
+    production DLL lacks passed every fixture and failed only on the real
+    host ("win16-native-export-missing", 127): the original Worms
+    Armageddon stub calls USER.13 GetTickCount, bound to user32.dll, which
+    has no GetTickCount (Wine 10.0 user.exe16.spec binds KERNEL32's)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import json
+        from pathlib import Path
+        from scripts.win32 import builtins,upper_dlls
+        cls.root=Path(__file__).resolve().parents[3]
+        cls.folder=cls.root/'build/host/win16/native-closure'
+        builtins.build(cls.folder)
+        record=json.loads(upper_dlls.UPPER_RECORD.read_text())
+        # A qualified reused Wine DLL replaces the builtin of that name in
+        # the image (upper_dlls.stage_reused); its exports are Wine's PE's.
+        cls.reused={n.lower() for n,r in record['dlls'].items() if r['qualified'] is True}
+        cls.reused_pe=upper_dlls.UPPER_PE
+        cls.cache={}
+
+    def exports(self,dll):
+        from scripts.win32 import census
+        dll=dll.lower()
+        if dll not in self.cache:
+            path=None
+            if dll in self.reused:
+                path=next((p for p in self.reused_pe.iterdir() if p.name.lower()==dll),None) if self.reused_pe.is_dir() else None
+                if path is None:self.cache[dll]=None;return None   # reused PE not cached here: not checkable
+            else:path=next((p for p in self.folder.iterdir() if p.name.lower()==dll),None)
+            self.assertIsNotNone(path,'no image DLL '+dll)
+            self.cache[dll]={n for e in census.inspect(path.read_bytes())['exports'] for n in e['names']}
+        return self.cache[dll]
+
+    def bindings(self):
+        """(dll, symbol, origin): the typed rows that resolve
+        (backend, symbol) (exports.c, non-special rows), the MMSYSTEM
+        names multimedia.c builds, and every literal resolve in sdk/win16."""
+        import re
+        ui=self.root/'sdk/win16/ui'
+        rows=[l for l in (ui/'export_table.inc').read_text().splitlines() if l.startswith('{')]
+        symbols=re.findall(r'W16_SYMBOL\("([^"]*)"\)',(ui/'export_symbols.inc').read_text())
+        special=re.findall(r'^([01]),$',(ui/'export_special.inc').read_text(),re.M)
+        self.assertEqual((len(rows),len(symbols)),(len(special),len(special)))
+        out=[]
+        for row,symbol,flag in zip(rows,symbols,special):
+            f=re.match(r'\{"([^"]*)","([^"]*)","([^"]*)",(\d+),(\d+),\'(.)\',"([^"]*)"\},?$',row)
+            self.assertIsNotNone(f,row)
+            module,name,ordinal,backend=f[1],f[2],int(f[4]),f[7]
+            if flag=='0':out.append((backend,symbol,f'{module}.{ordinal} {name}'))
+            elif module=='MMSYSTEM' and not (700<=ordinal<800 or ordinal>=1200):
+                wide=ordinal in (2,3) or (200<=ordinal<600 and ordinal%100 in (2,3))
+                out.append(('winmm.dll','midiOutGetErrorTextA' if ordinal==303 else name+('A' if wide else ''),f'{module}.{ordinal} {name}'))
+        for path in sorted((self.root/'sdk/win16').rglob('*.c')):
+            text=path.read_text(errors='replace')
+            for m in re.finditer(r'resolve\([^,()]*,\s*"([A-Za-z0-9_]+\.dll)"\s*,\s*"([A-Za-z0-9_]+)"',text):
+                out.append((m[1],m[2],path.name))
+            if path.name=='multimedia_extra.c':
+                for call in re.findall(r'\bresolve\(c,([^;]*?)\)',text):
+                    out+=[('winmm.dll',n,path.name) for n in re.findall(r'"([A-Za-z0-9_]+)"',call)]
+        return out
+
+    def test_every_native_binding_is_exported_by_the_image_dll(self):
+        bindings=self.bindings()
+        self.assertGreater(len(bindings),300)
+        missing=[];checked=0
+        for dll,symbol,origin in bindings:
+            names=self.exports(dll)
+            if names is None:continue
+            checked+=1
+            if symbol not in names:missing.append(f'{origin}: {dll}!{symbol}')
+        self.assertEqual(missing,[])
+        self.assertIn(('kernel32.dll','GetTickCount','USER.13 GetTickCount'),bindings)
+        print(f'win16 native bindings: {len(bindings)} checked={checked}')

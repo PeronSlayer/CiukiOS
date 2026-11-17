@@ -473,6 +473,15 @@ static void winpos_enumeration(HWND parent) {
   CHECK(DestroyWindow(a) && DestroyWindow(b));
   puts("TRACE fx-winpos enumeration: EnumThreadWindows in stacking order, early stop, unknown thread; "
        "EnumChildWindows depth first, FALSE without children");
+  /* fx-wormsw16: AnyPopup (Wine 10.0 user32/win.c): a visible owned
+   * top-level window; hidden or gone, the answer returns to before. */
+  BOOL before = AnyPopup();
+  HWND popup = CreateWindowExA(0, "winpos", 0, WS_POPUP, 0, 0, 10, 10, parent, 0, 0, 0);
+  CHECK(popup && GetWindow(popup, 4 /* GW_OWNER */) == parent && AnyPopup() == before);
+  ShowWindow(popup, 8 /* SW_SHOWNA */);
+  CHECK(AnyPopup());
+  CHECK(DestroyWindow(popup) && AnyPopup() == before);
+  puts("TRACE fx-wormsw16 AnyPopup: visible owned top-level window only");
 }
 
 /* fx-sfix-r7 (review P2): DispatchMessageW runs DispatchMessageA's

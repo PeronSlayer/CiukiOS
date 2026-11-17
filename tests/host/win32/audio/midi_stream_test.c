@@ -246,6 +246,19 @@ int main(void) {
   gain_error=1;assert(midiOutOpen(&h,0,0,0,0)==6 && !h && fm_fd<0 && !device);gain_error=0;
   assert(!midiOutSetVolume(0,0xffffffffu));
   puts("PASS Win32 MIDI volume before open, close/reopen mute and balance, failed gain update/open cleanup");
+  /* fx-wormsw16: midiOut/midiInGetErrorText (Wine 10.0 winmm.c and the
+   * English winmm.rc table): truncation, size 0, NULL, unknown numbers. */
+  {
+    char text[16];uint16_t wide[8];
+    assert(!midiOutGetErrorTextA(64,text,sizeof text) && !strcmp(text,"The MIDI header"));
+    assert(!midiInGetErrorTextA(2,text,sizeof text) && !strncmp(text,"A device ID has",15));
+    assert(!midiOutGetErrorTextW(0,wide,8) && wide[0]=='T' && wide[5]=='p' && !wide[7]);
+    assert(!midiInGetErrorTextW(69,wide,1) && !wide[0]);
+    assert(!midiOutGetErrorTextA(64,text,0));
+    assert(midiOutGetErrorTextA(64,0,16)==11);
+    assert(midiOutGetErrorTextA(12,text,sizeof text)==9 && midiOutGetErrorTextA(70,text,sizeof text)==9);
+    puts("PASS MIDI error texts");
+  }
 #ifdef CIUKI_MIDISF_ROUTE_TEST
   struct file_description *renderer=(void *)(uintptr_t)1;
   struct ciuki_synth_batch batch={.action=CIUKI_SYNTH_CLAIM,.enabled=1};

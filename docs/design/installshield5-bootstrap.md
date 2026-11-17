@@ -363,3 +363,20 @@ the fallback when it stops before the stub runs, naming the step:
 `reason=win16-host-init:N`, `win16-host-bind:N`, `win16-open-error:N`,
 besides `win16-load-error:N` and `missing-import:MODULE.entry`. See
 `docs/validation/fx-is5win16b.md`.
+
+## The host's LDT and stop records (fx-wormsw16, 2026-11-17)
+
+On the trial machine the Worms Armageddon stub (`D:\Install\install.exe`,
+started by the CD's Setup.exe) ended with exit code 8 and no record: the
+kernel built the host's 1,024-entry LDT table (8 KiB) with `kzalloc`, whose
+small heap refuses requests above 2040 bytes, so `W32_LDT_CREATE` failed
+with 8 for every Win16 host. The tables now come from `w32_alloc`. Every
+stop of the host, for any Win16 program, writes one record before the exit
+or the IS5 fallback:
+`[win32] win16 host-stop reason=STEP:N[:is5] module=NAME pid=P` (steps
+`win16-host-init`, `win16-host-bind`, `win16-open-error`,
+`win16-load-error`, `win16-execute`, `win16-destroy`, `win16-parameters`,
+and `win16-stub-exit:CODE:is5` when an IS5 stub ends without starting its
+32-bit engine). A `win16-execute` failure of an IS5 stub that has not
+started its engine also takes the bootstrap fallback. See
+`docs/validation/fx-wormsw16.md`.

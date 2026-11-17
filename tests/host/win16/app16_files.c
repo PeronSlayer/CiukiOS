@@ -35,6 +35,16 @@ static void path(char out[1024],const char *in) {
     for(;*in && n<1023;in++)if(*in!=':')out[n++]=*in=='\\'?'/':*in;
     out[n]=0;app16_fold(out,start);
 }
+/* fx-wormsw16: CIUKI_APP16_CDROM names a host directory that is the
+ * guest's CD-ROM drive D: (read in place through a symlink, never copied).
+ * The drive is read-only as an ISO 9660 volume is: every create, write,
+ * delete, rename or directory change on it fails with access denied (5)
+ * and nothing reaches the host directory. */
+static int cdrom;
+static int read_only(const char *host) {
+    size_t n=strlen(root);
+    return cdrom && !strncmp(host,root,n) && host[n]=='/' && host[n+1]=='D' && (host[n+2]=='/' || !host[n+2]);
+}
 static void parents(char *name) {for(char *p=name+1;*p;p++)if(*p=='/'){*p=0;mkdir(name,0700);*p='/';}}
 int host_app_file(unsigned op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t d,uintptr_t *out) {
     if(!root[0])return 0;*out=0;
@@ -42,14 +52,17 @@ int host_app_file(unsigned op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t d,ui
         char name[1024];path(name,(const char *)a);
         const char *mode=(c==1 || c==2 || c==4 || c==5)?"w+b":(b&0x40000000u)?"r+b":"rb";
         if(c==1 && !access(name,F_OK)){SetLastError(80);*out=(uintptr_t)-1;return 1;}
+        if(mode[0]!='r' || mode[1]=='+')if(read_only(name)){SetLastError(5);*out=(uintptr_t)-1;return 1;}
         if(mode[0]=='w')parents(name);
         FILE *f=fopen(name,mode);if(!f){SetLastError(2);*out=(uintptr_t)-1;return 1;}
         unsigned i;for(i=0;i<128;i++)if(!files[i])break;assert(i<128);files[i]=f;*out=0x6000+i;return 1;
     }
     if(op==8 || op==9) {
         char from[1024],to[1024];path(from,(const char *)a);
+        if(op==8 && read_only(from)){SetLastError(5);return 1;}
         if(op==8){*out=!unlink(from);if(!*out)SetLastError(2);return 1;}
-        path(to,(const char *)b);parents(to);FILE *in=fopen(from,"rb"),*dest=in?fopen(to,"wb"):0;
+        path(to,(const char *)b);if(read_only(to)){SetLastError(5);return 1;}
+        parents(to);FILE *in=fopen(from,"rb"),*dest=in?fopen(to,"wb"):0;
         if(!in || !dest){if(in)fclose(in);SetLastError(2);return 1;}
         char data[4096];size_t n;int ok=1;while((n=fread(data,1,sizeof(data),in)))if(fwrite(data,1,n,dest)!=n){ok=0;break;}
         *out=ok && !ferror(in);fclose(in);fclose(dest);return 1;
@@ -71,8 +84,8 @@ DWORD W32API GetFullPathNameA(const char *name,DWORD cap,char *out,char **last) 
     if(cap>n){strcpy(out,prefix);strcat(out,name);if(last){*last=strrchr(out,'\\');if(*last)(*last)++;}}
     return (DWORD)n;
 }
-BOOL W32API CreateDirectoryA(const char *name,SECURITY_ATTRIBUTES *security) {(void)security;char p[1024];path(p,name);parents(p);return !mkdir(p,0700) || errno==EEXIST;}
-BOOL W32API MoveFileA(const char *from,const char *to) {char a[1024],b[1024];path(a,from);path(b,to);parents(b);return !rename(a,b);}
+BOOL W32API CreateDirectoryA(const char *name,SECURITY_ATTRIBUTES *security) {(void)security;char p[1024];path(p,name);if(read_only(p)){SetLastError(5);return 0;}parents(p);return !mkdir(p,0700) || errno==EEXIST;}
+BOOL W32API MoveFileA(const char *from,const char *to) {char a[1024],b[1024];path(a,from);path(b,to);if(read_only(a) || read_only(b)){SetLastError(5);return 0;}parents(b);return !rename(a,b);}
 DWORD W32API GetFileAttributesA(const char *name) {char p[1024];path(p,name);struct stat s;if(stat(p,&s)){SetLastError(2);return ~0u;}return S_ISDIR(s.st_mode)?16:32;}
 DWORD W32API GetModuleFileNameA(HANDLE h,char *out,DWORD cap){(void)h;const char *name="C:\\CIUKI\\INSTALL16.EXE";if(cap<=strlen(name))return 0;strcpy(out,name);return (DWORD)strlen(name);}
 unsigned W32API GetWindowsDirectoryA(char *out,unsigned cap){if(cap<11)return 11;strcpy(out,"C:\\WINDOWS");return 10;}
@@ -82,7 +95,7 @@ unsigned W32API GetSystemDirectoryA(char *out,unsigned cap){if(cap<18)return 18;
  * C:\WINDOWS\TEMP\; GetTempFileNameA PREuuuu.TMP, unique 0 creates). */
 DWORD W32API GetTempPathA(DWORD cap,char *out){const char *t="C:\\WINDOWS\\TEMP\\";DWORD n=(DWORD)strlen(t);if(cap<=n)return n+1;strcpy(out,t);return n;}
 DWORD W32API GetCurrentDirectoryA(DWORD cap,char *out){if(cap<4)return 4;strcpy(out,"C:\\");return 3;}
-unsigned W32API GetDriveTypeA(const char *root){if(!root)return 3;unsigned d=(unsigned char)root[0]&~32u;return d=='C'?3:d=='A'?2:1;}
+unsigned W32API GetDriveTypeA(const char *root){if(!root)return 3;unsigned d=(unsigned char)root[0]&~32u;return d=='C'?3:d=='A'?2:d=='D' && cdrom?5:1;}
 DWORD W32API GetTempFileNameA(const char *dir,const char *prefix,DWORD unique,char *out) {
     if(!dir || !prefix || !out){SetLastError(87);return 0;}
     char base[260];size_t n=strlen(dir);if(n>246){SetLastError(206);return 0;}
@@ -104,8 +117,21 @@ unsigned app16_dos_kind(const char *name) {
     char p[1024];path(p,name);struct stat st;
     if(stat(p,&st))return 0;return S_ISDIR(st.st_mode)?2:1;
 }
+/* fx-wormsw16: FindFirst/FindNext (INT 21h 4Eh/4Fh) of the fixture disk;
+ * the directory of the guest pattern is resolved as every other name. */
+int app16_find(const char *,const char *,unsigned,unsigned,char [13],unsigned *,uint32_t *);
+int app16_dos_find(const char *guest,unsigned attributes,unsigned index,char name[13],unsigned *attribute,uint32_t *size) {
+    char directory[300];snprintf(directory,sizeof directory,"%s",guest);
+    char *cut=strrchr(directory,'\\');const char *pattern;
+    if(cut){pattern=guest+(cut-directory)+1;if(cut>directory && cut[-1]==':')cut[1]=0;else *cut=0;}
+    else if(directory[0] && directory[1]==':'){pattern=guest+2;directory[2]='\\';directory[3]=0;}
+    else {pattern=guest;strcpy(directory,"C:\\");}
+    char host[1024];path(host,directory);
+    return app16_find(host,pattern,attributes,index,name,attribute,size);
+}
 unsigned app16_dos_path(unsigned op,const char *name) {
     char p[1024];path(p,name);struct stat st;
+    if(read_only(p))return op==0x41 && stat(p,&st)?2:5;
     if(op==0x39){if(!stat(p,&st))return 5;return mkdir(p,0700)?3:0;}
     if(op==0x3a){if(stat(p,&st) || !S_ISDIR(st.st_mode))return 3;return rmdir(p)?5:0;}
     if(stat(p,&st))return 2;if(S_ISDIR(st.st_mode))return 5;return unlink(p)?5:0;
@@ -150,11 +176,16 @@ int w32v_open(const void *name,int wide,struct w32v_file *f){assert(!wide);HANDL
 int w32v_read(struct w32v_file *f,uint32_t at,void *out,uint32_t bytes){DWORD got;if(SetFilePointer((HANDLE)f->handle,(LONG)at,0,0)!=at)return 0;return ReadFile((HANDLE)f->handle,out,bytes,&got,0) && got==bytes;}
 void w32v_close(struct w32v_file *f){CloseHandle((HANDLE)f->handle);}
 void w32r_last_error(uint32_t e){SetLastError(e);}
-static void put_file(const char *name,const void *bytes,size_t size){char p[1024];path(p,name);parents(p);FILE *f=fopen(p,"wb");assert(f);assert(fwrite(bytes,1,size,f)==size);assert(!fclose(f));}
+static void put_file(const char *name,const void *bytes,size_t size){char p[1024];path(p,name);if(read_only(p))return;parents(p);FILE *f=fopen(p,"wb");assert(f);assert(fwrite(bytes,1,size,f)==size);assert(!fclose(f));}
 void host_app_shell_init(const char *),host_app_shell_done(void);
 void app16_files_init(void) {
     peb.FastPebLock=&ini_lock;teb.ProcessEnvironmentBlock=&peb;w32_model_teb=&teb;RtlInitializeCriticalSection(&ini_lock);
     strcpy(root,"build/host/win16/app-production/fs-XXXXXX");assert(mkdtemp(root));
+    const char *disc=getenv("CIUKI_APP16_CDROM");cdrom=0;
+    if(disc && *disc) {
+        char link[1024],target[1024];snprintf(link,sizeof link,"%s/D",root);
+        assert(realpath(disc,target));assert(!symlink(target,link));cdrom=1;
+    }
     put_file("CIUKI.TXT","woof",4);put_file("A:\\README.TXT","Classic computing, one woof at a time.\r\n",sizeof("Classic computing, one woof at a time.\r\n")-1);
     const uint8_t szdd[]={0x53,0x5a,0x44,0x44,0x88,0xf0,0x27,0x33,'A','E',4,0,0,0,15,'w','o','o','f'};
     put_file("A:\\NOTEPAD.EX_",szdd,sizeof(szdd));const char *dll=getenv("CIUKI_APP16_DLL");assert(dll);FILE *input=fopen(dll,"rb");assert(input);
@@ -182,7 +213,7 @@ void app16_files_init(void) {
  * own module file (the Win386 supervisor reads the bound 32-bit image after
  * its NE header) finds it at its guest path. */
 void app16_files_put(const char *guest,const void *bytes,size_t size) {
-    char name[1024];path(name,guest);parents(name);
+    char name[1024];path(name,guest);if(read_only(name))return;parents(name);
     FILE *f=fopen(name,"wb");assert(f);assert(fwrite(bytes,1,size,f)==size);assert(!fclose(f));
 }
 /* A file of the fixture disk, for the loader (WinExec of an expanded

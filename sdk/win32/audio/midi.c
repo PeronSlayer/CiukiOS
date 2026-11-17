@@ -281,6 +281,53 @@ uint32_t W32API midiOutGetDevCapsA(uintptr_t id, void *p, uint32_t n) {
 uint32_t W32API midiOutGetDevCapsW(uintptr_t id, void *p, uint32_t n) {
   return caps(id, p, n, 1);
 }
+/* fx-wormsw16: midiOutGetErrorText/midiInGetErrorText (Wine 10.0
+ * dlls/winmm/winmm.c: one text table for both directions, NULL text 11
+ * MMSYSERR_INVALPARAM, size 0 succeeds without writing, MMSYSERR 0-11 and
+ * MIDIERR 64-69 from the English string table of dlls/winmm/winmm.rc,
+ * any other number 9 MMSYSERR_BADERRNUM). Win16 MMSYSTEM.203/303 bind
+ * here; the production WinMM had neither export. */
+static uint32_t midi_error_text(uint32_t code, void *out, uint32_t cap, int wide) {
+  static const char *const system[] = {
+    "The specified command was carried out.",
+    "Undefined external error.",
+    "A device ID has been used that is out of range for your system.",
+    "The driver was not enabled.",
+    "The specified device is already in use. Wait until it is free, and then try again.",
+    "The specified device handle is invalid.",
+    "There is no driver installed on your system!",
+    "Not enough memory available for this task. Quit one or more applications to increase available memory, and then try again.",
+    "This function is not supported. Use the Capabilities function to determine which functions and messages the driver supports.",
+    "An error number was specified that is not defined in the system.",
+    "An invalid flag was passed to a system function.",
+    "An invalid parameter was passed to a system function."};
+  static const char *const midi[] = {
+    "The MIDI header was not prepared. Use the Prepare function to prepare the header, and then try again.",
+    "Cannot perform this operation while media data is still playing. Reset the device, or wait until the data is finished playing.",
+    "A MIDI map was not found. There may be a problem with the driver, or the MIDIMAP.CFG file may be corrupt or missing.",
+    "The port is transmitting data to the device. Wait until the data has been transmitted, and then try again.",
+    "The current MIDI Mapper setup refers to a MIDI device that is not installed on the system.",
+    "The current MIDI setup is damaged. Copy the original MIDIMAP.CFG file to the Windows SYSTEM directory, and then try again."};
+  if (!out)
+    return 11;
+  if (!cap)
+    return 0;
+  const char *text = code < 12 ? system[code] : code >= 64 && code < 70 ? midi[code - 64] : 0;
+  if (!text)
+    return 9;
+  uint32_t i = 0;
+  for (; i + 1 < cap && text[i]; i++) {
+    if (wide) w32_put16((uint8_t *)out + i * 2, (uint8_t)text[i]);
+    else ((char *)out)[i] = text[i];
+  }
+  if (wide) w32_put16((uint8_t *)out + i * 2, 0);
+  else ((char *)out)[i] = 0;
+  return 0;
+}
+uint32_t W32API midiOutGetErrorTextA(uint32_t code, char *out, uint32_t cap) { return midi_error_text(code, out, cap, 0); }
+uint32_t W32API midiOutGetErrorTextW(uint32_t code, uint16_t *out, uint32_t cap) { return midi_error_text(code, out, cap, 1); }
+uint32_t W32API midiInGetErrorTextA(uint32_t code, char *out, uint32_t cap) { return midi_error_text(code, out, cap, 0); }
+uint32_t W32API midiInGetErrorTextW(uint32_t code, uint16_t *out, uint32_t cap) { return midi_error_text(code, out, cap, 1); }
 uint32_t W32API midiOutOpen(uintptr_t *out, uint32_t id, uintptr_t cb,
                             uintptr_t user, uint32_t flags) {
   if (!out)
