@@ -4,9 +4,30 @@ static uint16_t async_tag3d;
 static uint64_t async_due3d;
 static bool async_hold3d;
 static unsigned async_frees3d,async_unreserves3d,async_closes3d;
+/* fx-agpport Part B: a serial timed GPU. With async_gpu_us3d set, every
+ * fenced batch completes that long after the previous one (or after its
+ * fence was written, whichever is later) and its tag becomes visible at
+ * that time, in order; async_stuck3d withholds every later tag (a hang).
+ * async_log3d records the BCI words in the order the engine receives them. */
+static uint64_t async_gpu_us3d,async_gpu_free3d;
+static struct { uint16_t tag; uint64_t due; } async_tags3d[64];
+static unsigned async_tag_head3d,async_tag_count3d;
+static bool async_stuck3d;
+static uint32_t async_log3d[1024];
+static unsigned async_logged3d;
 static void async_write3d(void *ctx,uint32_t reg,uint32_t value)
 {
-    if (async_hold3d && reg>=SAVAGE_BCI && reg<SAVAGE_BCI+128 && !count3d &&
+    bool bci=reg>=SAVAGE_BCI && reg<SAVAGE_BCI+128;
+    if (bci && async_gpu_us3d && async_logged3d<ARRAY_SIZE(async_log3d)) async_log3d[async_logged3d++]=value;
+    if (bci && !count3d && (value&0xffff0000u)==0x98000000u && async_gpu_us3d) {
+        uint64_t start=async_gpu_free3d>m.us ? async_gpu_free3d : m.us;
+        async_gpu_free3d=start+async_gpu_us3d;
+        CHECK(async_tag_count3d<64);
+        unsigned slot=(async_tag_head3d+async_tag_count3d++)%64;
+        async_tags3d[slot].tag=(uint16_t)value;async_tags3d[slot].due=async_gpu_free3d;
+        writes3d++;return;
+    }
+    if (async_hold3d && bci && !count3d &&
         (value&0xffff0000u)==0x98000000u) { async_tag3d=(uint16_t)value;writes3d++;return; }
     write_engine3d(ctx,reg,value);
 }
@@ -14,6 +35,10 @@ static uint32_t async_read3d(void *ctx,uint32_t reg)
 {
     if (async_due3d && m.us>=async_due3d) {
         m.reg[SAVAGE_EVENT_STATUS/4]=async_tag3d;async_due3d=0;
+    }
+    while (!async_stuck3d && async_tag_count3d && async_tags3d[async_tag_head3d].due<=m.us) {
+        m.reg[SAVAGE_EVENT_STATUS/4]=async_tags3d[async_tag_head3d].tag;
+        async_tag_head3d=(async_tag_head3d+1)%64;async_tag_count3d--;
     }
     return model_read(ctx,reg);
 }
@@ -30,9 +55,13 @@ static void async_prepare3d_bpp(unsigned bpp)
     prepare(bpp);m.exact_clock=true;count3d=need3d=writes3d=0;
     restore_pbd3d[0]=m.reg[0x8170/4];restore_pbd3d[1]=m.reg[0x8174/4];
     async_hold3d=true;async_due3d=0;async_tag3d=0;
+    async_gpu_us3d=async_gpu_free3d=0;async_tag_head3d=async_tag_count3d=async_logged3d=0;async_stuck3d=false;
     gpu3d=(struct savage3d_device){.engine=&test_engine,.qualified=true,.generation=42,
         .heap={0x800000,sizeof(ram3d)},.memory={0,memory_read3d,memory_write3d,lock3d,unlock3d},
-        .mesa_park=async_park3d,.mesa_resume=async_resume3d};
+        .mesa_park=async_park3d,.mesa_resume=async_resume3d,.present_overlap=true};
+    /* fx-agpport: the Part B cases run with display3d.cfg present_overlap=1;
+     * present_switch_off3d covers the default (off). */
+    test_engine.drm_overlap=true;
     test_engine.render3d_qualified=true;test_engine.io.write32=async_write3d;test_engine.io.read32=async_read3d;
     m.reg[0x8128/4]=0x12345678;m.reg[SAVAGE3D_BCI_POWER/4]=0x3f00;
     memset(ram3d,0x71,sizeof(ram3d));
@@ -49,6 +78,177 @@ static int async_close3d(void *p) { async_closes3d++;return savage3d_mesa_sync(p
 static int async_poll3d(void *p) { return savage3d_mesa_poll(p); }
 static bool async_live3d(uint32_t pid,uint32_t t,uint32_t g) { CHECK(pid==7 && t==11 && g==42);return true; }
 static bool async_gone3d(uint32_t pid,uint32_t t,uint32_t g) { (void)async_live3d(pid,t,g);return false; }
+/* fx-agpport Part B: presentation overlap, on the timed serial GPU.
+ * A frame is what Mesa's verified stream holds: a clear of the back buffer
+ * and SAVAGE_CMD_SWAP (back -> private front, the EXA copy). */
+static void overlap_frame3d(const struct mesa_drm_config *c,uint32_t colour)
+{
+    const uint32_t tiled=0x11200040u;
+    const uint32_t frame[]={0x4bcc8c00u,c->back,tiled,colour,0,(c->height<<16)|c->width,
+        0x960400e2u,c->front,tiled,c->back,tiled,0x4bcc0900u,0,0,(c->height<<16)|c->width};
+    CHECK(!savage3d_mesa_queue(&gpu3d,c,frame,ARRAY_SIZE(frame)));
+}
+static uint32_t overlap_screen3d(void)
+{ uint32_t pixel;memcpy(&pixel,device.mapped+16*device.pitch+16*4,4);return pixel; }
+/* Positions in the word log of each copy whose destination base is `to`. */
+static unsigned overlap_copies3d(uint32_t to,unsigned at[],unsigned limit)
+{
+    unsigned n=0;
+    for (unsigned i=0;i+5<async_logged3d;i++)
+        if (async_log3d[i]==0x960400e2u && async_log3d[i+5]==0x4bcc0900u && async_log3d[i+1]==to && n<limit) at[n++]=i;
+    return n;
+}
+/* fx-agpport: display3d.cfg present_overlap=0 (the default) keeps the
+ * presentation and the ring deadlines exactly as before Part B: the ring is
+ * drained, the copy runs synchronously, the front buffer's guards are read
+ * after it (8x16 + 2x16 words), no ticket is retained, and a batch queued
+ * behind another inherits its deadline. */
+static void present_switch_off3d(void)
+{
+    struct mesa_drm_config c=async_config3d();
+    const uint32_t words[]={0x4bcc8c00,c.front,0x11200040,0xffabcdef,0,0x00020002};
+    async_prepare3d();async_hold3d=false;
+    gpu3d.present_overlap=false;test_engine.drm_overlap=false;
+    CHECK(!savage3d_mesa_guards(&gpu3d,&c,true));
+    CHECK(!savage3d_mesa_queue(&gpu3d,&c,words,ARRAY_SIZE(words)));
+    uint64_t first=test_engine.drm_ring[test_engine.drm_head].deadline;
+    m.us+=1000;
+    CHECK(!savage3d_mesa_queue(&gpu3d,&c,words,ARRAY_SIZE(words)) && test_engine.drm_count==2);
+    CHECK(test_engine.drm_ring[(test_engine.drm_head+1)%SAVAGE_DRM_RING].deadline==first);
+    unsigned accesses=memory3d,copies=scanout_copies3d;
+    CHECK(!savage3d_mesa_present(&gpu3d,&c,&device));
+    CHECK(scanout_copies3d==copies+1 && memory3d-accesses==8*16+2*16);
+    CHECK(!gpu3d.mesa_active && !test_engine.drm_count && test_engine.drm_done==test_engine.drm_tail);
+    CHECK(!gpu3d.present_ticket && !test_engine.drm_visible && !locks && !gpu3d.dirty);
+    CHECK(m.reg[0x8128/4]==0x12345678);
+    /* Switch on: the second batch gets its own bound. */
+    async_prepare3d();async_hold3d=false;
+    CHECK(!savage3d_mesa_queue(&gpu3d,&c,words,ARRAY_SIZE(words)));
+    first=test_engine.drm_ring[test_engine.drm_head].deadline;
+    m.us+=1000;
+    CHECK(!savage3d_mesa_queue(&gpu3d,&c,words,ARRAY_SIZE(words)));
+    CHECK(test_engine.drm_ring[(test_engine.drm_head+1)%SAVAGE_DRM_RING].deadline==first+1000);
+    CHECK(!savage3d_mesa_sync(&gpu3d));
+    puts("fx-agpport present_overlap=0 (default): drained synchronous presentation, front guards after the copy, no retained ticket, chained ring deadlines as before PASS");
+}
+static void present_overlap3d(void)
+{
+    struct mesa_drm_config c=async_config3d();
+    const uint64_t gpu=5000; /* one fenced batch of GPU work */
+    /* 1. The regression: the presentation returns with the frame in flight.
+     * The old sequence drained the ring first (savage3d_mesa_sync): the CPU
+     * came back only after frame N and its copy had completed. */
+    async_prepare3d();async_hold3d=false;async_gpu_us3d=gpu;
+    CHECK(!savage3d_mesa_guards(&gpu3d,&c,true));
+    uint64_t t0=m.us;
+    overlap_frame3d(&c,0xff000011u);
+    uint64_t frame1=test_engine.drm_tail;
+    CHECK(!savage3d_mesa_present(&gpu3d,&c,&device));
+    uint64_t copy1=gpu3d.present_ticket;
+    CHECK(copy1==frame1+1 && copy1==test_engine.drm_tail && test_engine.drm_visible==copy1);
+    CHECK(test_engine.drm_done<frame1 && test_engine.drm_count==2 && m.us-t0<gpu);
+    CHECK(gpu3d.mesa_active && gpu3d.mesa_parked && !locks && accel_inflight && !test_engine.cpu_safe);
+    CHECK(overlap_screen3d()==0xff000011u);
+    printf("PRESENT_OVERLAP return_us=%llu gpu_frame_us=%llu ring=%u done=%llu tail=%llu\n",
+        (unsigned long long)(m.us-t0),(unsigned long long)(2*gpu),test_engine.drm_count,
+        (unsigned long long)test_engine.drm_done,(unsigned long long)test_engine.drm_tail);
+    /* 2. Frame 2 is built and queued while the GPU still holds frame 1; its
+     * presentation waits for copy 1 alone (lastSwap), never for frame 2. */
+    overlap_frame3d(&c,0xff000022u);
+    uint64_t frame2=test_engine.drm_tail,copy1_due=t0+2*gpu,frame2_due=t0+3*gpu;
+    CHECK(frame2==copy1+1 && test_engine.drm_done<copy1 && m.us<copy1_due);
+    unsigned logged=async_logged3d;
+    CHECK(!savage3d_mesa_present(&gpu3d,&c,&device));
+    uint64_t copy2=gpu3d.present_ticket;
+    CHECK(copy2==frame2+1 && test_engine.drm_done==copy1 && m.us>=copy1_due && m.us<frame2_due);
+    CHECK(test_engine.drm_count==2 && gpu3d.mesa_active && !locks);
+    CHECK(overlap_screen3d()==0xff000022u);
+    /* Order in the engine's own stream: SWAP 1, copy 1, SWAP 2, copy 2; the
+     * second copy's first word was written only after copy 1 was proven. */
+    unsigned swaps[4],copies[4];
+    CHECK(overlap_copies3d(c.front,swaps,4)==2 && overlap_copies3d(0,copies,4)==2);
+    CHECK(swaps[0]<copies[0] && copies[0]<swaps[1] && swaps[1]<copies[1] && copies[1]>=logged);
+    /* Each copy carries the full write mask and the centring border fill
+     * of the larger leased mode, and reads the tiled front. */
+    CHECK(copies[0]>=8 && async_log3d[copies[0]-8]==0x960100d7u && async_log3d[copies[0]-7]==UINT32_MAX);
+    CHECK(async_log3d[copies[0]-6]==0x4bcc8c00u && !async_log3d[copies[0]-5]);
+    CHECK(async_log3d[copies[0]+3]==c.front && async_log3d[copies[0]+4]==0x11200040u);
+    /* 3. Lease loss with a frame in flight: refused before any wait or
+     * word. Generation, framebuffer identity, and the device generation. */
+    unsigned emitted=writes3d;uint64_t now=m.us;
+    struct fb_device stale=device;
+    stale.generation++;
+    CHECK(savage3d_mesa_present(&gpu3d,&c,&stale)==-EOPNOTSUPP);
+    stale=device;stale.phys+=4096;
+    CHECK(savage3d_mesa_present(&gpu3d,&c,&stale)==-EOPNOTSUPP);
+    stale=device;stale.present=false;
+    CHECK(savage3d_mesa_present(&gpu3d,&c,&stale)==-EOPNOTSUPP);
+    gpu3d.generation++;
+    CHECK(savage3d_mesa_present(&gpu3d,&c,&device)==-EOPNOTSUPP);
+    gpu3d.generation--;
+    CHECK(writes3d==emitted && m.us==now && gpu3d.present_ticket==copy2 && test_engine.drm_done==copy1);
+    /* CPU access still synchronizes: everything completes, state returns. */
+    CHECK(!savage3d_mesa_sync(&gpu3d));
+    CHECK(test_engine.drm_done==copy2 && m.us>=t0+4*gpu && !gpu3d.mesa_active && !gpu3d.dirty && !accel_inflight && !locks);
+    CHECK(m.reg[0x8128/4]==0x12345678 && m.reg[SAVAGE3D_BCI_POWER/4]==0x3f00);
+    /* A presentation on the released engine starts a new claim. */
+    CHECK(!savage3d_mesa_present(&gpu3d,&c,&device) && gpu3d.mesa_active && gpu3d.present_ticket==copy2+1);
+    CHECK(!savage3d_mesa_sync(&gpu3d) && !gpu3d.mesa_active && m.reg[0x8128/4]==0x12345678);
+    finish();
+    puts("fx-agpport presentation overlap: return with the frame in flight, wait for the previous copy only, SWAP/copy order, lease refusal without a word, CPU barrier PASS");
+    /* 4. An overrun by the frame in flight is caught one presentation
+     * later: no new copy, the ring drained, the shared state given back,
+     * then the charged quarantine. */
+    async_prepare3d();async_hold3d=false;async_gpu_us3d=gpu;
+    CHECK(!savage3d_mesa_guards(&gpu3d,&c,true));
+    overlap_frame3d(&c,0xff000011u);
+    CHECK(!savage3d_mesa_present(&gpu3d,&c,&device));
+    uint32_t back_tail=c.back+((c.color_pitch*((c.height+15)&~15u)+4095u)&~4095u);
+    overlap_frame3d(&c,0xff000022u);
+    store3d(back_tail+256,0,4); /* frame 2's engine write past the back buffer */
+    unsigned shown=scanout_copies3d;
+    CHECK(savage3d_mesa_present(&gpu3d,&c,&device)==-EIO && gpu3d.guard_offset==back_tail+256);
+    CHECK(scanout_copies3d==shown && overlap_screen3d()==0xff000011u);
+    CHECK(gpu3d.lost && test_engine.quarantined && !gpu3d.mesa_active && !gpu3d.dirty && !locks);
+    CHECK(test_engine.drm_done==test_engine.drm_tail && m.reg[0x8128/4]==0x12345678);
+    CHECK(savage3d_mesa_present(&gpu3d,&c,&device)==-EOPNOTSUPP);
+    finish();
+    puts("fx-agpport presentation overlap: guard violation of the frame in flight quarantines at the next presentation, after drain and restore PASS");
+    /* 5. Hang classification. a: a hung Mesa batch alone targets the 3D
+     * heap; b: a ring that holds an unproven presentation copy targets the
+     * scanout too, never "offscreen only"; c: once the copy is proven
+     * complete a later Mesa batch is offscreen again. */
+    for (unsigned variant=0;variant<3;variant++) {
+        async_prepare3d();async_hold3d=false;async_gpu_us3d=gpu;
+        CHECK(!savage3d_mesa_guards(&gpu3d,&c,true));
+        if (variant!=1) async_stuck3d=variant==0;
+        overlap_frame3d(&c,0xff000011u);
+        if (variant) CHECK(!savage3d_mesa_present(&gpu3d,&c,&device));
+        if (variant==1) async_stuck3d=true;
+        if (variant==2) {
+            m.us+=2*gpu;CHECK(!savage3d_mesa_poll(&gpu3d) && test_engine.drm_done==gpu3d.present_ticket);
+            async_stuck3d=true;overlap_frame3d(&c,0xff000022u);
+        }
+        m.us+=600000; /* past the ring's deadline (RENDER3D_WAIT_US) */
+        CHECK(savage3d_mesa_poll(&gpu3d)==-EIO && test_engine.render3d_hang && gpu3d.lost);
+        uint32_t scanout_end=test_engine.offset+device.pitch*device.height;
+        if (variant==1) {
+            CHECK(!test_engine.hang_offscreen && test_engine.hang_first==test_engine.offset &&
+                test_engine.hang_end==c.heap_first+c.heap_bytes && test_engine.hang_first<scanout_end);
+            CHECK(test_engine.drm_visible>test_engine.drm_done);
+        } else {
+            CHECK(test_engine.hang_first==c.heap_first && test_engine.hang_end==c.heap_first+c.heap_bytes);
+            CHECK(test_engine.hang_first>=scanout_end && test_engine.drm_visible<=test_engine.drm_done);
+        }
+        printf("PRESENT_HANG variant=%u offscreen=%u target=%08x-%08x visible=%llu done=%llu\n",variant,
+            test_engine.hang_offscreen,test_engine.hang_first,test_engine.hang_end,
+            (unsigned long long)test_engine.drm_visible,(unsigned long long)test_engine.drm_done);
+        /* Host fixture disposal only (a parked claim keeps its exclusion). */
+        if (gpu3d.mesa_active && gpu3d.mesa_parked) { CHECK(!fbdev_render3d_resume(42));fbdev_render3d_leave(); }
+        async_gpu_us3d=0;finish();
+    }
+    puts("fx-agpport presentation overlap: a hung ring with an unproven scanout copy is never classified offscreen-only PASS");
+}
 static void mesa_async3d(void)
 {
     struct mesa_drm_config c=async_config3d();
@@ -150,10 +350,12 @@ static void mesa_async3d(void)
         free(s);async_hold3d=false;finish();
     }
     puts("Async retirement: periodic idle release, lease revocation/process death mid-batch, cleanup after admission loss and failed-restore client/heap/exclusion retention PASS");
-    /* fx-q3mesa3: one lease presentation per frame. The per-frame sample of
-     * all four planes (4 x 2 pages x 16 words) and, after the copy, the
-     * front buffer's own pages (2 x 16 words) under one barrier and claim.
-     * The full check read 2 x 1024 words of the front pages every frame. */
+    /* fx-q3mesa3 / fx-agpport Part B: one lease presentation per frame. The
+     * per-frame sample of all four planes (4 x 2 pages x 16 words) runs
+     * before the copy is queued; the copy joins the Mesa ring and the claim
+     * is kept. The front buffer's own pages are two of those eight, sampled
+     * again by the next presentation, after this copy has completed (the
+     * synchronous path read them a second time in the same call). */
     for (unsigned fault=0;fault<3;fault++) {
         async_prepare3d();async_hold3d=false;
         CHECK(!savage3d_mesa_guards(&gpu3d,&c,true));
@@ -165,17 +367,29 @@ static void mesa_async3d(void)
         if (fault==2) store3d(depth_tail+516,0,4);
         unsigned accesses=memory3d,copies=scanout_copies3d;
         int e=savage3d_mesa_present(&gpu3d,&c,&device);
-        if (fault==1) { CHECK(e==-EIO && gpu3d.guard_offset==depth_tail+512 && scanout_copies3d==copies); }
+        if (fault==1) {
+            /* Drained, shared state given back, then charged: the state in
+             * which the synchronous presentation found an overrun. */
+            CHECK(e==-EIO && gpu3d.guard_offset==depth_tail+512 && scanout_copies3d==copies);
+            CHECK(gpu3d.lost && !gpu3d.mesa_active && !gpu3d.dirty && !locks && test_engine.quarantined);
+            CHECK(test_engine.drm_done==test_engine.drm_tail && m.reg[0x8128/4]==0x12345678);
+            CHECK(savage3d_mesa_present(&gpu3d,&c,&device)==-EOPNOTSUPP && scanout_copies3d==copies);
+        }
         else {
-            CHECK(!e && scanout_copies3d==copies+1 && memory3d-accesses==8*16+2*16);
-            CHECK(!gpu3d.mesa_active && !gpu3d.dirty && !accel_inflight && !drawing && !locks && m.reg[0x8128/4]==0x12345678);
+            CHECK(!e && scanout_copies3d==copies+1 && memory3d-accesses==8*16);
+            CHECK(gpu3d.mesa_active && gpu3d.mesa_parked && !locks && gpu3d.dirty && accel_inflight);
+            CHECK(gpu3d.present_ticket==test_engine.drm_tail && test_engine.drm_visible==test_engine.drm_tail);
+            CHECK(test_engine.drm_count==2 && !test_engine.drm_done);
             uint32_t pixel;memcpy(&pixel,device.mapped+16*device.pitch+16*4,4);CHECK(pixel==0xffabcdef);
+            CHECK(!savage3d_mesa_sync(&gpu3d));
+            CHECK(!gpu3d.mesa_active && !gpu3d.dirty && !accel_inflight && !drawing && !locks && m.reg[0x8128/4]==0x12345678);
+            CHECK(test_engine.drm_done==gpu3d.present_ticket);
             if (fault==2) CHECK(savage3d_mesa_guards(&gpu3d,&c,false)==-EIO && gpu3d.guard_offset==depth_tail+516);
-            if (!fault) printf("Q3MESA3_PRESENT guard_reads=%u (was 128+2048) copies=1\n",memory3d-accesses);
+            if (!fault) printf("Q3MESA3_PRESENT guard_reads=%u (was 128+2048) copies=1 queued=1\n",memory3d-accesses);
         }
         finish();
     }
-    puts("fx-q3mesa3 lease presentation: one barrier/claim, sampled plane and front guards, overrun detection PASS");
+    puts("fx-q3mesa3 lease presentation: one claim, sampled plane guards, queued copy, overrun detection PASS");
     /* fx-savage16: an RGB565/D16 Mesa client (cpp=zpp=2, 64-pixel tiles)
      * presented to a 16 bpp lease scanout: the private tiled front is
      * copied with the 16-bit descriptors, centred, guards sampled. */
@@ -189,12 +403,16 @@ static void mesa_async3d(void)
         CHECK(!savage3d_mesa_queue(&gpu3d,&c16,fill16,ARRAY_SIZE(fill16)));
         unsigned copies=scanout_copies3d;
         CHECK(!savage3d_mesa_present(&gpu3d,&c16,&device) && scanout_copies3d==copies+1);
+        CHECK(gpu3d.mesa_active && gpu3d.present_ticket==test_engine.drm_tail && !locks);
+        /* A 32 bpp client never presents to the 16 bpp scanout: refused
+         * before any wait or word, the frame in flight untouched. */
+        struct mesa_drm_config c32=async_config3d();
+        unsigned emitted=writes3d;
+        CHECK(savage3d_mesa_present(&gpu3d,&c32,&device)==-EOPNOTSUPP && writes3d==emitted);
+        CHECK(!savage3d_mesa_sync(&gpu3d));
         CHECK(!gpu3d.mesa_active && !gpu3d.dirty && !accel_inflight && !drawing && !locks);
         uint16_t pixel;memcpy(&pixel,device.mapped+16*device.pitch+16*2,2);CHECK(pixel==0xabcd);
         memcpy(&pixel,device.mapped+15*device.pitch+15*2,2);CHECK(pixel==0); /* centring border */
-        /* A 32 bpp client never presents to the 16 bpp scanout. */
-        struct mesa_drm_config c32=async_config3d();
-        CHECK(savage3d_mesa_present(&gpu3d,&c32,&device)==-EOPNOTSUPP);
         finish();
     }
     puts("fx-savage16 lease presentation: RGB565 Mesa front to a 16 bpp scanout, 16-bit descriptors, centred, guards PASS");
@@ -222,4 +440,6 @@ static void mesa_async3d(void)
     printf("Q3MESA3_HOLD controls=22 bci_words before=%u after=%u power_writes before=%u after=%u status_half_reads before=%u after=%u event_reads before=%u after=%u\n",
         cost[0][0],cost[1][0],cost[0][1],cost[1][1],cost[0][2],cost[1][2],cost[0][3],cost[1][3]);
     puts("fx-q3mesa3 drained-stream hold: tickets retired every poll, one release per frame barrier, state and power restored PASS");
+    present_overlap3d();
+    present_switch_off3d();
 }

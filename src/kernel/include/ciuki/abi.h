@@ -3583,6 +3583,7 @@ _Static_assert(sizeof(struct ciuki_system_job) == 32, "system job ABI");
 #define CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC 8u
 #define CIUKI_SYSTEM_SETTING_DOS_BOOT 9u
 #define CIUKI_SYSTEM_SETTING_TRIAL 10u /* fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value */
+#define CIUKI_SYSTEM_SETTING_DISPLAY3D 11u /* fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1 */
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
 struct ciuki_system_setting {
     uint32_t version; /* 0 */
@@ -5132,6 +5133,8 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u
 #define CIUKI_DRM_DEPTH 4u
+/* fx-agpport: the client's AGP texture heap, offsets from agp_texture. */
+#define CIUKI_DRM_AGP_TEXTURE 5u
 struct ciuki_drm_info {
     uint32_t version;
     uint32_t driver;
@@ -5151,6 +5154,13 @@ struct ciuki_drm_info {
     uint32_t texture;
     uint32_t texture_bytes;
     uint32_t aperture_pitch;
+    /* fx-agpport: the client's own AGP texture heap, zero bytes without
+     * AGP. agp_texture is its GPU address in the AGP aperture, the value
+     * Savage DRM hands Mesa as agpTextureHandle: the kernel verifier binds
+     * every texture address to this extent and only the kernel copies into
+     * its pages (CIUKI_DRM_AGP_TEXTURE). It grants no CPU mapping. */
+    uint32_t agp_texture;
+    uint32_t agp_texture_bytes;
 };
 /* CONTROL command streams: header, command_bytes, vertex_bytes, box_count
  * rectangles (8 bytes each), with no client pointers. Each length is checked

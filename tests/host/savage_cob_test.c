@@ -26,6 +26,8 @@ static struct bus {
     uint16_t event;
     uint64_t words, reads;
     uint64_t busy_ns; /* fx-savage16: the model GPU's own busy time */
+    uint64_t blit_ns; /* fx-agpport Part B: one screen-sized 0x4bcc0900 copy */
+    bool blit;
 } bus;
 static void retire(void)
 {
@@ -42,11 +44,14 @@ static void bus_write(void *ctx,uint32_t offset,uint32_t value)
     if (bus.count>=bus.capacity) bus.overflow++;
     uint64_t cost=bus.parse_ns;
     if (!bus.left) {
-        unsigned size=mesa_packet_words(value);
+        /* The EXA copy's blit follows its E2-E5 register packet. */
+        bus.blit=value==0x4bcc0900u;
+        unsigned size=bus.blit ? 4 : mesa_packet_words(value);
         CHECK(size!=0);
         bus.left=size ? size : 1; bus.vertex=(value&0xf8000000u)==0x80000000u;
     }
     if (!--bus.left && bus.vertex) cost+=bus.raster_ns;
+    if (!bus.left && bus.blit) cost+=bus.blit_ns;
     uint64_t start=bus.gpu_free_ns>bus.cpu_ns ? bus.gpu_free_ns : bus.cpu_ns;
     bus.gpu_free_ns=start+cost; bus.busy_ns+=cost;
     CHECK(bus.count<RING);
@@ -112,6 +117,7 @@ struct run { uint64_t frame_us, submit_us, fifo_wait_us, stalls, fence_us, reads
 static struct run run_frames(unsigned frames,uint64_t gpu_ns,uint64_t cpu_ns,uint64_t desktop_ns)
 {
     struct savage2d *s=&test_engine;
+    s->drm_overlap=false;  /* fx-agpport: the drained presentation (present_overlap=0) */
     unsigned n=frame_words();
     bus.write_ns=450; bus.read_ns=1000; bus.parse_ns=50;
     bus.raster_ns=(gpu_ns-(uint64_t)n*bus.parse_ns)/SURFACES;
@@ -283,6 +289,127 @@ static void gpu_estimate(void)
     }
     puts("Savage GPU estimate: proven busy never exceeds the model GPU, gpu-bound >= 80%, cpu-bound waits < 20% PASS");
 }
+/* fx-agpport Part B: presentation overlap in the timed model.
+ *
+ * Each frame is Mesa's own sequence on the production transport: eight
+ * command-buffer flushes with game/TNL work between them, then
+ * savageSwapBuffers (Mesa 7.11.2 savageioctl.c:440-474): wait for the
+ * previous swap's event (lastSwap), queue SAVAGE_CMD_SWAP, emit an event;
+ * then the lease presentation and the rest of the system (desktop_ns).
+ *   old: the presentation drains the ring (savage2d_drm_finish), gives the
+ *        shared state back, copies front -> scanout with two synchronous
+ *        packets, and the next frame sets the claim up again;
+ *   new: it waits for the previous presentation's ticket only and queues
+ *        the mask and the copy behind the SWAP (savage3d_mesa_present).
+ * blit_ns is a model input (a screen-sized engine copy), like the costs
+ * above; the figures are model results, not hardware measurements. */
+struct overlap { uint64_t frame_us, present_us, swap_wait_us, busy_us, wait_us, window_us; unsigned ring_max; int error; };
+static struct overlap run_present(unsigned frames,unsigned warm,uint64_t gpu_ns,uint64_t cpu_ns,uint64_t desktop_ns,bool overlap)
+{
+    struct savage2d *s=&test_engine;
+    s->drm_overlap=overlap;  /* fx-agpport: display3d.cfg present_overlap */
+    unsigned n=frame_words();
+    bus.write_ns=450; bus.read_ns=1000; bus.parse_ns=50; bus.blit_ns=1500000;
+    bus.raster_ns=(gpu_ns-(uint64_t)n*bus.parse_ns)/SURFACES;
+    const uint32_t swap[]={0x960400e2u,0x900000u,0x11200320u,0xa00000u,0x11200320u,0x4bcc0900u,0,0,(600u<<16)|800u};
+    const uint32_t mask[]={0x960100d7u,UINT32_MAX};
+    const uint32_t copy[]={0x960400e2u,0,0x10200320u,0x900000u,0x11200320u,0x4bcc0900u,0,0,(600u<<16)|800u};
+    uint32_t queued[11]; memcpy(queued,mask,sizeof(mask)); memcpy(queued+2,copy,sizeof(copy));
+    const uint32_t bitmap[4]={1,2,3,4};
+    struct overlap r={0};
+    uint64_t last_swap=0,last_copy=0,start=0,busy0=0,wait0=0;
+    const unsigned chunks=8,per=n/chunks;
+    bool setup=true;
+    for (unsigned f=0;f<frames && !r.error;f++) {
+        if (f==warm) {
+            start=bus.cpu_ns; savage2d_gpu_split(s,start/1000u);
+            busy0=s->gpu_busy_us; wait0=s->poll_us+s->fifo_wait_us; s->drm_high_water=s->drm_count;
+        }
+        for (unsigned c=0;c<chunks && !r.error;c++) {
+            bus.cpu_ns+=cpu_ns/chunks;
+            unsigned from=c*per,to=c==chunks-1 ? n : from+per;
+            from=from/SURFACE_WORDS*SURFACE_WORDS; if (c!=chunks-1) to=to/SURFACE_WORDS*SURFACE_WORDS;
+            for (unsigned at=from;at<to && !r.error;) {
+                unsigned done=0;
+                r.error=savage2d_drm_queue(s,frame+at,to-at,&done,setup);
+                if (!r.error && !done) r.error=-EIO;
+                at+=done; setup=false;
+            }
+        }
+        /* savageSwapBuffers: lastSwap wait, SWAP, new event. */
+        uint64_t t=bus.cpu_ns; unsigned done=0;
+        if (!r.error && last_swap>s->drm_done) r.error=savage2d_drm_wait(s,last_swap);
+        if (f>=warm) r.swap_wait_us+=(bus.cpu_ns-t)/1000u;
+        if (!r.error) r.error=savage2d_drm_queue(s,swap,9,&done,false);
+        last_swap=s->drm_tail;
+        /* The lease presentation. */
+        t=bus.cpu_ns;
+        if (!overlap) {
+            if (!r.error) r.error=savage2d_drm_finish(s);
+            if (!r.error) r.error=savage2d_drm_restore(s,UINT32_MAX,bitmap);
+            if (!r.error) r.error=savage2d_render3d_packet(s,mask,2);
+            if (!r.error) r.error=savage2d_render3d_packet(s,copy,9);
+            setup=true;
+        } else {
+            /* One frame in flight: copy N-1 is proven before copy N is
+             * queued, and SWAP N precedes copy N in the ring. */
+            if (!r.error && last_copy>s->drm_done) r.error=savage2d_drm_wait(s,last_copy);
+            CHECK(r.error || (s->drm_done>=last_copy && last_swap>last_copy));
+            s->drm_visible=s->drm_tail+1;
+            if (!r.error) r.error=savage2d_drm_queue(s,queued,11,&done,false);
+            CHECK(r.error || (done==11 && s->drm_tail==last_swap+1));
+            s->drm_visible=last_copy=s->drm_tail;
+        }
+        if (f>=warm) r.present_us+=(bus.cpu_ns-t)/1000u;
+        bus.cpu_ns+=desktop_ns;
+    }
+    uint64_t now=bus.cpu_ns/1000u; savage2d_gpu_split(s,now);
+    unsigned measured=frames-warm;
+    r.window_us=now-start/1000u; r.frame_us=r.window_us/measured;
+    r.present_us/=measured; r.swap_wait_us/=measured;
+    r.busy_us=s->gpu_busy_us-busy0; r.wait_us=s->poll_us+s->fifo_wait_us-wait0; r.ring_max=s->drm_high_water;
+    if (!r.error) r.error=savage2d_drm_finish(s);
+    return r;
+}
+static const char *overlap_bound(const struct overlap *r)
+{ return r->busy_us*10>=r->window_us*8 ? "gpu" : r->wait_us*5<r->window_us ? "cpu" : "mixed"; }
+static void overlap_model(void)
+{
+    static const struct { const char *name; uint64_t gpu_ns, cpu_ns; } cases[]={
+        {"gpu_bound",90000000u,10000000u},  /* 90 ms GPU, 10 ms CPU a frame */
+        {"trial_like",45000000u,20000000u}, /* fx-savagecob's 45 ms, game+verifier */
+        {"balanced",30000000u,30000000u},
+        {"cpu_bound",3000000u,60000000u},   /*  3 ms GPU, 60 ms CPU a frame */
+    };
+    for (unsigned i=0;i<ARRAY_SIZE(cases);i++) {
+        struct overlap r[2];
+        for (unsigned overlap=0;overlap<2;overlap++) {
+            start_cob(0x7e0000); bind_bus(BCI_FIFO_WORDS+COB_ENTRIES);
+            r[overlap]=run_present(18,8,cases[i].gpu_ns,cases[i].cpu_ns,4000000u,overlap);
+            CHECK(!r[overlap].error && !test_engine.quarantined && !bus.overflow);
+            CHECK(test_engine.cpu_safe && !test_engine.event_pending && test_engine.drm_done==test_engine.drm_tail);
+            finish();
+        }
+        uint64_t gpu_us=cases[i].gpu_ns/1000u+3000u; /* frame + SWAP + copy */
+        long long gain=((long long)r[0].frame_us-(long long)r[1].frame_us)*1000/(long long)r[0].frame_us;
+        printf("SAVAGE_OVERLAP_MODEL case=%s gpu_us=%llu cpu_us=%llu old_frame_us=%llu new_frame_us=%llu old_fps_x10=%llu new_fps_x10=%llu gain_permille=%lld old_present_us=%llu new_present_us=%llu old_swap_wait_us=%llu new_swap_wait_us=%llu old_bound=%s new_bound=%s new_ring_max=%u\n",
+            cases[i].name,(unsigned long long)gpu_us,(unsigned long long)(cases[i].cpu_ns/1000u),
+            (unsigned long long)r[0].frame_us,(unsigned long long)r[1].frame_us,
+            (unsigned long long)(10000000u/r[0].frame_us),(unsigned long long)(10000000u/r[1].frame_us),gain,
+            (unsigned long long)r[0].present_us,(unsigned long long)r[1].present_us,
+            (unsigned long long)r[0].swap_wait_us,(unsigned long long)r[1].swap_wait_us,overlap_bound(&r[0]),overlap_bound(&r[1]),r[1].ring_max);
+        /* Never slower; the drain is gone from the presentation. */
+        CHECK(r[1].frame_us<=r[0].frame_us+r[0].frame_us/200);
+        if (i<3) CHECK(r[1].present_us*4<r[0].present_us+400);
+        /* GPU-bound: the frame takes the GPU's own time (the CPU's work and
+         * the rest of the system overlap it) instead of GPU + serial CPU. */
+        if (i<2) CHECK(r[1].frame_us<=gpu_us+gpu_us/50 && r[1].frame_us*100<=r[0].frame_us*96 &&
+            !strcmp(overlap_bound(&r[1]),"gpu"));
+        /* CPU-bound: nothing to overlap, nothing lost. */
+        if (i==3) CHECK(!strcmp(overlap_bound(&r[1]),"cpu") && r[1].frame_us+r[1].frame_us/100>=r[0].frame_us-4000);
+    }
+    puts("Savage presentation overlap: one frame in flight on the timed model, SWAP before copy, previous copy proven before the next, never slower PASS");
+}
 int main(void)
 {
     cob_plan();
@@ -290,5 +417,6 @@ int main(void)
     cob_full();
     cost_model();
     gpu_estimate();
+    overlap_model();
     return failures ? 1 : 0;
 }

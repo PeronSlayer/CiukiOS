@@ -285,6 +285,16 @@ def main() -> int:
         run(["clang", *CFLAGS, *resize_recipe["flags"](), *resize_recipe["includes"](), "-c", str(c), "-o", str(o)])
         resize_objs.append(o)
     objs.append(resize_recipe["combine"](run, resize_objs, OBJ / "fatresize_parted.o"))
+    # fx-agpport: the Linux v6.1.100 agpgart core, its chipset backends and
+    # drm_agpsupport.c, unmodified, over drivers/agp/linux_port.c; one object
+    # exporting only the ciuki_agp_* seam. The platform is drivers/agpgart.c.
+    agp_recipe = runpy.run_path(str(SRC / "drivers/agp/build.py"))
+    agp_objs = []
+    for c in agp_recipe["sources"]():
+        o = OBJ / ("agpgart_" + c.stem.replace("-", "_") + ".o")
+        run(["clang", *CFLAGS, *agp_recipe["flags"](), *agp_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        agp_objs.append(o)
+    objs.append(agp_recipe["combine"](run, agp_objs, OBJ / "agpgart_linux.o"))
     # fx-s3virge: the X.Org S3 ViRGE DDX and the shared X server service layer
     # (drivers/video/xddx), compiled with the kernel's code-generation flags
     # into one object that exports only the driver's port interface.

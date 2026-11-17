@@ -18,6 +18,7 @@ struct mesa_drm {
     struct mesa_drm_stats stats;
     drm_savage_private_t upstream;
     drm_savage_dma_page_t pages[4];
+    drm_local_map_t agp_map;  /* fx-agpport: savage_do_init_bci's agp_textures */
     uint32_t fake[SAVAGE_FAKE_DMA_SIZE/4];
     uint32_t *output;
     unsigned output_count,temp_used;
@@ -78,6 +79,10 @@ static int config_valid(const struct mesa_drm_config *c) {
         if (!in_heap(c,at[i],bytes[i])) return 0;
         for(unsigned j=0;j<i;j++) if (!disjoint(at[i],bytes[i],at[j],bytes[j])) return 0;
     }
+    /* fx-agpport: an AGP heap is page aligned in the 32-bit bus space. */
+    if (c->agp_texture_bytes && (((c->agp_texture|c->agp_texture_bytes)&4095u) ||
+        !c->agp_texture || (uint64_t)c->agp_texture+c->agp_texture_bytes>0x100000000ull)) return 0;
+    if (!c->agp_texture_bytes && c->agp_texture) return 0;
     return 1;
 }
 static unsigned image_size(unsigned w,unsigned h,unsigned bpp,int compressed) {
@@ -117,10 +122,15 @@ static int texture_valid(struct mesa_drm *m,unsigned unit) {
     if(!last) bytes+=(compressed?4:64)*bpp;
     bytes=(bytes+2047u)&~2047u;
     uint32_t address=m->registers[SAVAGE_TEXADDR0_S4+unit];
-    if((address&7u)!=2u) return 0;
+    /* Location bits as savage_state.c savage_verify_texaddr: bit 1 set,
+     * bit 2 clear; bit 0 selects AGP (Mesa savagetex.c ORs 0x1 for
+     * SAVAGE_AGP_HEAP). The whole footprint stays in the client's heap. */
+    uint32_t base=m->config.texture,size=m->config.texture_bytes;
+    if((address&7u)==3u) { base=m->config.agp_texture; size=m->config.agp_texture_bytes; }
+    else if((address&7u)!=2u) return 0;
+    if(!size) return 0;
     address&=~7u;
-    return address>=m->config.texture && bytes<=m->config.texture_bytes &&
-        address-m->config.texture<=m->config.texture_bytes-bytes;
+    return address>=base && bytes<=size && address-base<=size-bytes;
 }
 static int targets_valid(struct mesa_drm *m) {
     const struct mesa_drm_config *c=&m->config;
@@ -209,6 +219,15 @@ struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa
     p->front_offset=c->front; p->back_offset=c->back; p->depth_offset=c->depth;
     p->front_pitch=p->back_pitch=c->color_pitch; p->depth_pitch=c->depth_pitch;
     p->texture_offset=c->texture; p->texture_size=c->texture_bytes;
+    /* fx-agpport: savage_do_init_bci: agp_textures = the _DRM_AGP map named
+     * by init->agp_textures_offset (its offset is the aperture address);
+     * dma_type is SAVAGE_DMA_AGP when the DDX's AGP init succeeded
+     * (savage_dri.c: init.dma_type = psav->AgpDMA ? AGP : PCI). No command
+     * or vertex DMA: "DMA is not supported on SuperSavages" (savage_driver.c). */
+    if(c->agp_texture_bytes) {
+        m->agp_map=(drm_local_map_t){.offset=c->agp_texture,.size=c->agp_texture_bytes};
+        p->agp_textures=&m->agp_map; p->dma_type=SAVAGE_DMA_AGP;
+    }
     p->front_bd=p->back_bd=(c->color_pitch/(c->color_bits/8))|SAVAGE_BD_BW_DISABLE|(c->color_bits<<16)|(1u<<24);
     p->depth_bd=(c->depth_pitch/(p->depth_bpp/8))|SAVAGE_BD_BW_DISABLE|(p->depth_bpp<<16)|(1u<<24);
     p->fake_dma.handle=m->fake; p->fake_dma.size=sizeof(m->fake); p->cmd_dma=&p->fake_dma;
@@ -250,8 +269,9 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
         if(bytes!=sizeof(drm_savage_init_t)) { e=-EINVAL; break; }
         const drm_savage_init_t *i=data;
         if(i->func==SAVAGE_CLEANUP_BCI) { m->initialized=0; break; }
-        if(i->func!=SAVAGE_INIT_BCI || i->dma_type || i->cob_size || i->cmd_dma_offset ||
-            i->buffers_offset || i->agp_textures_offset || i->status_offset ||
+        if(i->func!=SAVAGE_INIT_BCI || i->dma_type!=(m->config.agp_texture_bytes ? SAVAGE_DMA_AGP : 0u) ||
+            i->cob_size || i->cmd_dma_offset || i->buffers_offset ||
+            i->agp_textures_offset!=m->config.agp_texture || i->status_offset ||
             i->front_offset!=m->config.front || i->back_offset!=m->config.back ||
             i->depth_offset!=m->config.depth || i->fb_bpp!=m->config.color_bits ||
             i->depth_bpp!=m->upstream.depth_bpp || i->front_pitch!=m->config.color_pitch ||
@@ -322,7 +342,8 @@ int mesa_drm_start(struct mesa_drm *m)
     drm_savage_init_t i={.func=SAVAGE_INIT_BCI,.fb_bpp=c->color_bits,
         .front_offset=c->front,.back_offset=c->back,.depth_offset=c->depth,
         .front_pitch=c->color_pitch,.back_pitch=c->color_pitch,.depth_pitch=c->depth_pitch,
-        .depth_bpp=c->depth_bits==16?16:32,.texture_offset=c->texture,.texture_size=c->texture_bytes};
+        .depth_bpp=c->depth_bits==16?16:32,.texture_offset=c->texture,.texture_size=c->texture_bytes,
+        .agp_textures_offset=c->agp_texture,.dma_type=c->agp_texture_bytes ? SAVAGE_DMA_AGP : 0u};
     return mesa_drm_ioctl(m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i));
 }
 

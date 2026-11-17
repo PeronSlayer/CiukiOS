@@ -163,3 +163,25 @@ Why every guarantee above still holds:
   of ms of GPU work), far inside the 500 ms ticket bound.
 - Qualification. The 3D layout key includes the COB offset, so the boot
   qualification runs again on the COB layout.
+
+## Presentation with one frame in flight (fx-agpport Part B, 2026-11-17)
+
+This section amends items 5 and 7 above; their other rules stand.
+
+- Presentation no longer drains. As Mesa 7.11.2 `savageSwapBuffers`
+  (savageioctl.c 440-474) waits only for the previous swap's event, the
+  lease presentation waits only for the previous presentation copy's ticket,
+  samples the plane guards at that proven point, and queues the
+  front-to-scanout copy (write mask, optional border fill, EXA copy) into the
+  same ordered Mesa ring. CPU reads and writes of VRAM, heap initialization,
+  close and lease loss still drain first (item 7).
+- Deadlines (item 5): a batch's completion bound is 500 ms from its own
+  queueing, no longer the oldest pending batch's. When a poll observes a
+  retired ticket, the new oldest batch gets the full bound from that
+  observation; a poll without progress moves no deadline. Linux v6.1.100
+  savage_bci.c bounds each event wait from its own start.
+- A ring holding an unproven presentation copy targets the scanout:
+  `savage2d.drm_visible` widens a hang's range so the offscreen-only proof
+  is never claimed for it.
+
+Details, model figures and evidence: `docs/validation/fx-agpport.md`.

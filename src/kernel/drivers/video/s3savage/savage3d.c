@@ -1395,11 +1395,14 @@ static int sampled_guards(struct savage3d_device *d,const struct render3d_resour
     }
     return 0;
 }
-static int scanout_checked(struct savage3d_device *d,const struct render3d_resource *source,
-                           const struct fb_device *fb,bool sampled)
+/* The lease and format proof of a presentation: the framebuffer of the
+ * device generation this owner was qualified for, the engine's own scanout,
+ * the client's pixel format, and a source inside the private heap. */
+static int scanout_valid(const struct savage3d_device *d,const struct render3d_resource *source,
+                         const struct fb_device *fb)
 {
     unsigned bytes=pixel_bytes(source);
-    if (!d || !d->locked || d->lost || !fb || !fb->present || fb->generation!=d->generation ||
+    if (!d || d->lost || !fb || !fb->present || fb->generation!=d->generation ||
         source->width>fb->width || source->height>fb->height || fb->bpp!=bytes*8 ||
         fb->pitch%bytes || fb->pitch/bytes>65535 || fb->pitch<fb->width*bytes ||
         (uint64_t)fb->pitch*fb->height>fb->size || fb->size>d->heap.first ||
@@ -1407,6 +1410,13 @@ static int scanout_checked(struct savage3d_device *d,const struct render3d_resou
         fb->green_size!=(bytes==2 ? 6 : 8) || fb->green_pos!=(bytes==2 ? 5 : 8) ||
         fb->red_size!=(bytes==2 ? 5 : 8) || fb->red_pos!=(bytes==2 ? 11 : 16) ||
         fb->blue_size!=(bytes==2 ? 5 : 8) || fb->blue_pos) return -EOPNOTSUPP;
+    return 0;
+}
+static int scanout_checked(struct savage3d_device *d,const struct render3d_resource *source,
+                           const struct fb_device *fb,bool sampled)
+{
+    unsigned bytes=pixel_bytes(source);
+    if (!d || !d->locked || scanout_valid(d,source,fb)) return -EOPNOTSUPP;
     struct savage3d_saved_state saved;
     d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
     int e=save_state(d,&saved); if (e) return e;
@@ -2859,24 +2869,130 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
     leave(d); return e;
 }
 static int mesa_guards(struct savage3d_device *,const struct mesa_drm_config *,bool,bool,unsigned);
+/* fx-agpport Part B: the per-frame guard sample at the moment the previous
+ * presentation is proven complete, with later work possibly still in the
+ * ring. mesa_guards() records the damaged word and quarantines at once,
+ * which is right on an idle engine. Here the quarantine is deferred so the
+ * caller first drains the ring (savage2d_drm_finish) and gives back the
+ * shared 2D state (mesa_release), exactly the state in which the old
+ * synchronous presentation detected an overrun; mesa_release then
+ * quarantines with guard_offset set (not contained: charged, as before).
+ * `refused` only suppresses quarantine() for the duration of the sample. */
+static int present_guards(struct savage3d_device *d,const struct mesa_drm_config *c)
+{
+    bool refused=d->refused;
+    d->refused=true;
+    int e=mesa_guards(d,c,false,false,256);
+    d->refused=refused;
+    return e;
+}
+/* fx-agpport Part B: presentation with one frame in flight, as upstream.
+ *
+ * Mesa 7.11.2 src/mesa/drivers/dri/savage/savageioctl.c savageSwapBuffers
+ * (440-474): FLUSH_BATCH; wait for the previous swap's event only
+ * (460-461, `savageWaitEvent(imesa, imesa->lastSwap)`); queue
+ * SAVAGE_CMD_SWAP in the command stream (463-469); emit a new event
+ * without waiting for it (471-473, "don't sync, but limit the lag to one
+ * frame"). Linux v6.1.100 drivers/gpu/drm/savage/savage_state.c
+ * savage_dispatch_swap (877) emits that copy into the same ordered BCI stream as
+ * the drawing commands. The presentation never drains the engine.
+ *
+ * CiukiOS renders into a private front buffer, so its lease presentation
+ * is a second copy, private front -> scanout. It now follows the same
+ * sequence instead of a barrier (savage3d_mesa_sync drained the whole ring
+ * and the copy ran synchronously, so CPU and GPU never overlapped across
+ * frames):
+ *   1. lease, generation and format proof (scanout_valid), before any wait;
+ *   2. wait for the previous presentation's ticket only (present_ticket,
+ *      the lastSwap of this copy), with the ring's own deadline and hang
+ *      containment (savage2d_drm_wait);
+ *   3. at that proven moment sample the guard pages of every plane: the
+ *      previous copy and everything before it have completed, so an
+ *      overrun is caught at most one frame after it happened (the whole
+ *      pages stay checked at open and close);
+ *   4. queue the write mask, the border fill when the mode is smaller than
+ *      the framebuffer, and the copy into the Mesa ring, behind the frame's
+ *      own SAVAGE_CMD_SWAP and before anything the client queues next: the
+ *      engine executes in order, so the copy reads the complete frame N and
+ *      SWAP N+1 cannot touch the front buffer before it;
+ *   5. remember the copy's ticket and return without waiting for it.
+ * The words are the ones scanout_checked/copy_resource send (X.Org
+ * xf86-video-savage 2.3.9 EXA copy: 0x960400e2 E2-E5 descriptors and the
+ * 0x4bcc0900 blit; the 0x4bcc8c00 fill to an explicit PBD of Linux
+ * savage_dispatch_clear), in the shapes savage2d_drm_validate accepts.
+ * The ring's shared-state restore (mesa_restore_state at mesa_release)
+ * already covers the write mask and E2-E5, which Mesa's own swap changes.
+ * CPU transfers, close, lease loss and the idle hold still synchronize
+ * (savage3d_mesa_sync). With the present_overlap switch off
+ * (display3d.cfg, the default) or without the retained ring (no
+ * park/resume hooks) the synchronous sequence of before runs unchanged. */
 int savage3d_mesa_present(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb)
 {
     if(!d || !qualified(d,d->generation) || !fb || c->color_bits!=fb->bpp) return -EOPNOTSUPP;
-    int barrier=savage3d_mesa_sync(d); if (barrier) return barrier;
     struct render3d_resource r={.kind=c->color_bits==16?R3D_COLOR565:R3D_COLOR,.format=c->color_bits==16?R3D_RGB565:R3D_RGBA8888,
         .width=c->width,.height=c->height,.pitch=c->width*4u,.offset=c->front-4096u,
         .reserved=((c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u)+8192u,
         .bytes=c->width*c->height*4u,.shadow=(void *)c,.hardware=true,.resident=true};
-    int e=enter(d); if(e) return e;
-    /* fx-q3mesa3: one barrier and one claim per frame. The per-frame guard
-     * sample of every plane (formerly savage3d_mesa_guards_sample, called
-     * by the owner first with its own barrier and enter/leave) runs inside
-     * this claim, before the copy. Scanout then performs the bounded,
-     * explicit GPU copy to the framebuffer selected by the valid lease and
-     * samples the copied front buffer's guards (sampled_guards). */
-    e=mesa_guards(d,c,false,false,256);
-    if(!e) e=scanout_checked(d,&r,fb,true);
-    leave(d); return e;
+    struct savage2d *s=d->engine;
+    if(!d->present_overlap || !d->mesa_park || !d->mesa_resume) {
+        /* fx-q3mesa3 synchronous sequence: one barrier and one claim per
+         * frame, the plane guards sampled before the copy and the front
+         * buffer's own pages after it. */
+        int barrier=savage3d_mesa_sync(d); if (barrier) return barrier;
+        int e=enter(d); if(e) return e;
+        e=mesa_guards(d,c,false,false,256);
+        if(!e) e=scanout_checked(d,&r,fb,true);
+        leave(d); return e;
+    }
+    int e=scanout_valid(d,&r,fb); if(e) return e;
+    if(d->mesa_active) {
+        e=mesa_resume(d); if(e) return e;
+        /* Tickets never decrease; one from before an engine restart is void. */
+        uint64_t previous=d->present_ticket<=s->drm_tail ? d->present_ticket : 0;
+        if(previous>s->drm_done) {
+            e=savage2d_drm_wait(s,previous);
+            if(e) return mesa_release(d,e);
+        }
+        e=present_guards(d,c);
+        if(e) {
+            int drained=savage2d_drm_finish(s);
+            return mesa_release(d,drained ? drained : e);
+        }
+        mesa_park(d);
+    } else {
+        /* Nothing retained: the engine is idle and its state given back. */
+        e=savage3d_mesa_sync(d); if(e) return e;
+        e=enter(d); if(e) return e;
+        e=mesa_guards(d,c,false,false,256);
+        leave(d); if(e) return e;
+    }
+    unsigned bytes=pixel_bytes(&r),n=0;
+    uint32_t bd=0x10000000u|(fb->bpp<<16)|(fb->pitch/bytes);
+    unsigned ox=(fb->width-r.width)/2,oy=(fb->height-r.height)/2;
+    uint32_t words[17];
+    words[n++]=0x960100d7u; words[n++]=UINT32_MAX; /* setreg(0xd7): full write mask */
+    if(ox || oy || fb->width!=r.width || fb->height!=r.height) {
+        const uint32_t border[]={0x4bcc8c00u,0,bd,0,0,(fb->height<<16)|fb->width};
+        memcpy(words+n,border,sizeof(border)); n+=6;
+    }
+    /* copy_resource(d,&r,0,bd,xy): inline descriptors source then
+     * destination, always from the tiled private front. */
+    const uint32_t copy[]={0x960400e2u,0,bd,base(&r),descriptor(&r,true),
+        0x4bcc0900u,0,(oy<<16)|ox,(r.height<<16)|r.width};
+    memcpy(words+n,copy,sizeof(copy)); n+=9;
+    /* The batch about to be written targets the scanout (savage2d.h). */
+    uint64_t visible=s->drm_visible;
+    s->drm_visible=s->drm_tail+1;
+    e=savage3d_mesa_queue(d,c,words,n);
+    if(e) {
+        /* Refused before any word (a written batch that fails is a hang,
+         * already classified with the scanout as its target). */
+        if(!s->quarantined) s->drm_visible=visible;
+        return e;
+    }
+    s->drm_visible=d->present_ticket=s->drm_tail;
+    d->copies++; d->scanouts++;
+    return 0;
 }
 
 /* fx-q3mesa2: `step` is 4 for the complete pages (open, close) and 256 for

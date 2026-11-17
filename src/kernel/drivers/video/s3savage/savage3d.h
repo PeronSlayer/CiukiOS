@@ -251,6 +251,14 @@ struct savage3d_device {
     uint64_t mesa_queued_us;
     void (*mesa_park)(void *);
     int (*mesa_resume)(void *,uint32_t);
+    /* fx-agpport Part B: the ring ticket of the last queued presentation
+     * copy (0: none). The next presentation waits for this ticket alone,
+     * as Mesa 7.11.2 savageSwapBuffers waits for lastSwap
+     * (savageioctl.c:460-461): one frame in flight, never a drain. */
+    uint64_t present_ticket;
+    /* fx-agpport Part B switch (display3d.cfg present_overlap=1), set by the
+     * owner at each Mesa open. Off: the synchronous presentation of before. */
+    bool present_overlap;
     bool diagnosing; /* Auxiliary draws cannot qualify the original minimum. */
     bool fullsize_qualified, fullsize_testing, perspective_qualified;
     bool depth24_qualified, depth24_testing, color565_qualified, color565_testing;

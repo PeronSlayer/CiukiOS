@@ -1,0 +1,686 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-agpport: CiukiOS glue under the unmodified Linux v6.1.100 agpgart.
+ *
+ * Part 1 implements the Linux kernel services declared in
+ * include/ciuki_linux.h on top of struct ciuki_agp_platform. The PCI core
+ * subset follows drivers/pci (v6.1.100): capability walk
+ * (pci.c __pci_find_next_cap_ttl), id matching (pci-driver.c
+ * pci_match_one_device), driver binding (pci_register_driver ->
+ * pci_device_probe), BAR sizing of host bridges (probe.c __pci_read_base,
+ * mmio_always_on for PCI_CLASS_BRIDGE_HOST), enabling (setup-res.c
+ * pci_enable_resources) and bus mastering (pci.c __pci_set_master,
+ * arch/x86/pci/common.c pcibios_set_master).
+ *
+ * Part 2 is the seam of include/ciuki/agp.h: bring-up runs the original
+ * module_init functions in drivers/char/agp/Makefile order, then
+ * drm_agpsupport.c's drm_legacy_agp_init; the DRM calls are the
+ * drm_legacy_agp_* functions libdrm reaches through its ioctls. Records:
+ * "[agp] bridge", "[agp] enable", "[agp] alloc|bind|unbind|free",
+ * "[agp] error", "[agp] disabled", and "[agp] linux:" for upstream printk. */
+#include "include/ciuki_linux.h"
+#include <ciuki/agp.h>
+#include "../../../../third_party/linux-agpgart/drivers/char/agp/agp.h"  /* struct agp_bridge_data */
+
+#define CIUKI_AGP_MAX_DEVICES 64
+#define CIUKI_AGP_MAX_MAPS 8
+#define CIUKI_AGP_MAX_LARGE 32
+
+struct task_struct ciuki_agp_current = { .comm = "ciuki-agp" };
+struct resource iomem_resource = { .start = 0, .end = 0xffffffffu, .name = "PCI mem", .flags = IORESOURCE_MEM };
+
+static const struct ciuki_agp_platform *plat;
+static struct pci_bus buses[256];
+static struct pci_dev devices[CIUKI_AGP_MAX_DEVICES];
+static unsigned device_count;
+static struct pci_dev *requester_dev;
+static LIST_HEAD(drivers);
+static struct { volatile void *virt; uint32_t bytes; } maps[CIUKI_AGP_MAX_MAPS];
+static bool ram_dirty;
+static struct ciuki_agp_stats stats;
+static struct ciuki_agp_status status = { .reason = "not_started" };
+static bool started, failed, drm_live;
+static struct drm_device drm;
+static char log_line[256];
+
+/* ---------------------------------------------------------------- log --- */
+static void emit(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void emit(const char *fmt, ...)
+{
+    if (!plat || !plat->log || !plat->vformat) return;
+    va_list ap; va_start(ap, fmt);
+    plat->vformat(log_line, sizeof(log_line), fmt, ap);
+    va_end(ap);
+    plat->log(plat->ctx, log_line);
+}
+static void linux_line(const char *prefix, const char *fmt, va_list ap)
+{
+    if (!plat || !plat->log || !plat->vformat) return;
+    char body[200];
+    plat->vformat(body, sizeof(body), fmt, ap);
+    size_t n = strlen(body);
+    while (n && (body[n - 1] == '\n' || body[n - 1] == '\r')) body[--n] = 0;
+    if (!n) return;
+    emit("[agp] linux: %s%s", prefix, body);
+}
+int printk(const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt);
+    linux_line("", fmt, ap);
+    va_end(ap);
+    return 0;
+}
+void ciuki_dev_printk(const struct device *d, const char *level, const char *fmt, ...)
+{
+    char prefix[40];
+    prefix[0] = 0;
+    if (d && d->name) {
+        size_t n = strlen(d->name), l = strlen(level);
+        if (n + l + 4 < sizeof(prefix)) {
+            memcpy(prefix, level, l); prefix[l] = ' ';
+            memcpy(prefix + l + 1, d->name, n); prefix[l + 1 + n] = ':'; prefix[l + 2 + n] = ' '; prefix[l + 3 + n] = 0;
+        }
+    }
+    va_list ap; va_start(ap, fmt);
+    linux_line(prefix, fmt, ap);
+    va_end(ap);
+}
+void ciuki_agp_bug(const char *what)
+{
+    emit("[agp] error op=bug condition=%s", what);
+    stats.errors++; failed = true;
+    if (status.up) emit("[agp] disabled reason=%s", what);
+    status.up = false; status.reason = what;
+}
+
+/* ------------------------------------------------------------- memory --- */
+void *kmalloc(size_t bytes, gfp_t flags) { (void)flags; return plat && bytes ? plat->alloc(plat->ctx, bytes) : NULL; }
+void *kzalloc(size_t bytes, gfp_t flags) { return kmalloc(bytes, flags); } /* platform memory is zeroed */
+void *kmalloc_array(size_t n, size_t size, gfp_t flags)
+{ return size && n > SIZE_MAX / size ? NULL : kmalloc(n * size, flags); }
+void kfree(const void *p) { if (plat && p) plat->free(plat->ctx, (void *)p); }
+void *kvmalloc(size_t bytes, gfp_t flags) { return kmalloc(bytes, flags); }
+void kvfree(const void *p) { kfree(p); }
+void *vzalloc(unsigned long bytes) { return kmalloc(bytes, GFP_KERNEL); }
+void vfree(const void *p) { kfree(p); }
+void *ciuki_agp_phys_to_virt(phys_addr_t p) { return (plat->phys_to_virt)(plat->ctx, p); }
+phys_addr_t ciuki_agp_virt_to_phys(const volatile void *v) { return (plat->virt_to_phys)(plat->ctx, v); }
+struct page *alloc_pages(gfp_t gfp, unsigned int order)
+{
+    uint32_t phys = plat->alloc_pages(plat->ctx, 1u << order, (gfp & __GFP_ZERO) != 0);
+    return phys ? pfn_to_page(phys >> PAGE_SHIFT) : NULL;
+}
+struct page *alloc_page(gfp_t gfp) { return alloc_pages(gfp, 0); }
+void __free_pages(struct page *p, unsigned int order) { if (p) plat->free_pages(plat->ctx, page_to_phys(p), 1u << order); }
+void __free_page(struct page *p) { __free_pages(p, 0); }
+unsigned long __get_free_pages(gfp_t gfp, unsigned int order)
+{
+    struct page *p = alloc_pages(gfp, order);
+    return p ? (unsigned long)(uintptr_t)page_address(p) : 0;
+}
+void free_pages(unsigned long addr, unsigned int order)
+{
+    if (addr) plat->free_pages(plat->ctx, virt_to_phys((void *)(uintptr_t)addr), 1u << order);
+}
+unsigned long totalram_pages(void) { return plat->total_pages(plat->ctx); }
+unsigned long find_first_zero_bit(const unsigned long *a, unsigned long size)
+{
+    for (unsigned long i = 0; i < size; i++)
+        if (!(a[i / BITS_PER_LONG] & (1UL << (i % BITS_PER_LONG)))) return i;
+    return size;
+}
+
+/* -------------------------------------------------------------- cache ---
+ * See ciuki_linux.h: the attribute calls are recorded no-ops, wbinvd is the
+ * platform's write-back of the CPU caches. A GATT write through the
+ * write-back direct map marks the caches dirty; the next configuration
+ * write (configure, tlb_flush, which is how every backend hands the table
+ * to its bridge) is preceded by the write-back. */
+int set_memory_uc(unsigned long a, int n) { (void)a; (void)n; return 0; }
+int set_memory_wb(unsigned long a, int n) { (void)a; (void)n; return 0; }
+int set_memory_wc(unsigned long a, int n) { (void)a; (void)n; return 0; }
+int set_pages_uc(struct page *p, int n) { (void)p; (void)n; return 0; }
+int set_pages_wb(struct page *p, int n) { (void)p; (void)n; return 0; }
+int set_pages_array_uc(struct page **p, int n) { (void)p; (void)n; return 0; }
+int set_pages_array_wb(struct page **p, int n) { (void)p; (void)n; return 0; }
+void wbinvd(void) { plat->flush_caches(plat->ctx); stats.flushes++; ram_dirty = false; }
+void wbinvd_on_all_cpus(void) { wbinvd(); }
+static void publish(void) { if (ram_dirty) wbinvd(); }
+void ciuki_agp_note_write(const volatile void *a)
+{
+    for (unsigned i = 0; i < CIUKI_AGP_MAX_MAPS; i++)
+        if (maps[i].virt && (const volatile char *)a >= (const volatile char *)maps[i].virt &&
+            (const volatile char *)a < (const volatile char *)maps[i].virt + maps[i].bytes) return;
+    ram_dirty = true;
+}
+void __iomem *ioremap(phys_addr_t phys, unsigned long bytes)
+{
+    for (unsigned i = 0; i < CIUKI_AGP_MAX_MAPS; i++) if (!maps[i].virt) {
+        void *v = plat->ioremap ? plat->ioremap(plat->ctx, phys, (uint32_t)bytes) : NULL;
+        if (!v) return NULL;
+        maps[i].virt = v; maps[i].bytes = (uint32_t)bytes; return v;
+    }
+    return NULL;
+}
+void __iomem *ioremap_wc(phys_addr_t phys, unsigned long bytes) { return ioremap(phys, bytes); }
+void iounmap(volatile void __iomem *v)
+{
+    for (unsigned i = 0; i < CIUKI_AGP_MAX_MAPS; i++) if (v && maps[i].virt == v) {
+        if (plat->iounmap) plat->iounmap(plat->ctx, (void *)maps[i].virt, maps[i].bytes);
+        maps[i].virt = NULL; maps[i].bytes = 0;
+    }
+}
+void ciuki_agp_rdmsr(u32 msr, u32 *lo, u32 *hi)
+{
+    uint64_t v = plat->rdmsr ? (plat->rdmsr)(plat->ctx, msr) : 0;
+    *lo = (u32)v; *hi = (u32)(v >> 32);
+}
+void ciuki_agp_wrmsr(u32 msr, u32 lo, u32 hi)
+{ if (plat->wrmsr) (plat->wrmsr)(plat->ctx, msr, ((uint64_t)hi << 32) | lo); }
+unsigned long ciuki_agp_jiffies(void) { return (unsigned long)(plat->now_us(plat->ctx) / 1000u); }
+void udelay(unsigned long us) { plat->delay_us(plat->ctx, (unsigned)us); }
+void msleep(unsigned int ms) { plat->delay_us(plat->ctx, ms * 1000u); }
+
+/* ----------------------------------------------- resources, DMA, sg --- */
+int request_resource(struct resource *root, struct resource *n) { (void)root; (void)n; return -EBUSY; }
+int release_resource(struct resource *r) { (void)r; return 0; }
+/* CiukiOS has no PCI resource allocator: firmware assignment is required
+ * (intel-agp.c's "BIOS forgot" path and intel-gtt's flush page fail). */
+int pci_bus_alloc_resource(struct pci_bus *b, struct resource *r, resource_size_t size, resource_size_t align,
+                           resource_size_t min_addr, unsigned long type_mask,
+                           resource_size_t (*alignf)(void *, const struct resource *, resource_size_t, resource_size_t),
+                           void *data)
+{ (void)b; (void)r; (void)size; (void)align; (void)min_addr; (void)type_mask; (void)alignf; (void)data; return -EBUSY; }
+resource_size_t pcibios_align_resource(void *d, const struct resource *r, resource_size_t size, resource_size_t align)
+{ (void)d; (void)size; (void)align; return r->start; }
+int sg_alloc_table(struct sg_table *t, unsigned int n, gfp_t gfp)
+{
+    t->sgl = kmalloc_array(n, sizeof(*t->sgl), gfp);
+    t->nents = t->orig_nents = t->sgl ? n : 0;
+    return t->sgl ? 0 : -ENOMEM;
+}
+void sg_free_table(struct sg_table *t) { kfree(t->sgl); t->sgl = NULL; t->nents = t->orig_nents = 0; }
+int dma_map_sg(struct device *d, struct scatterlist *sg, int n, int dir)
+{
+    (void)d; (void)dir;
+    for (int i = 0; i < n; i++) { sg[i].dma_address = page_to_phys(sg[i].page) + sg[i].offset; sg[i].dma_length = sg[i].length; }
+    return n;
+}
+void dma_unmap_sg(struct device *d, struct scatterlist *sg, int n, int dir) { (void)d; (void)sg; (void)n; (void)dir; }
+dma_addr_t dma_map_page(struct device *d, struct page *p, unsigned long off, size_t size, int dir)
+{ (void)d; (void)size; (void)dir; return page_to_phys(p) + (dma_addr_t)off; }
+void dma_unmap_page(struct device *d, dma_addr_t a, size_t size, int dir) { (void)d; (void)a; (void)size; (void)dir; }
+
+/* ----------------------------------------------------------- PCI core --- */
+static uint32_t cfg_read(const struct pci_dev *d, int where, unsigned bytes)
+{
+    if (where < 0 || where > 255 || (where & (int)(bytes - 1))) return ~0u;
+    return plat->cfg_read(plat->ctx, d->bus->number, (uint8_t)d->devfn, (uint16_t)where, bytes);
+}
+static int cfg_write(const struct pci_dev *d, int where, unsigned bytes, uint32_t v)
+{
+    if (where < 0 || where > 255 || (where & (int)(bytes - 1))) return -EINVAL;
+    publish();  /* GATT entries reach memory before the bridge is told about them */
+    plat->cfg_write(plat->ctx, d->bus->number, (uint8_t)d->devfn, (uint16_t)where, bytes, v);
+    return 0;
+}
+int pci_read_config_byte(const struct pci_dev *d, int w, u8 *v) { *v = (u8)cfg_read(d, w, 1); return 0; }
+int pci_read_config_word(const struct pci_dev *d, int w, u16 *v) { *v = (u16)cfg_read(d, w, 2); return 0; }
+int pci_read_config_dword(const struct pci_dev *d, int w, u32 *v) { *v = cfg_read(d, w, 4); return 0; }
+int pci_write_config_byte(const struct pci_dev *d, int w, u8 v) { return cfg_write(d, w, 1, v); }
+int pci_write_config_word(const struct pci_dev *d, int w, u16 v) { return cfg_write(d, w, 2, v); }
+int pci_write_config_dword(const struct pci_dev *d, int w, u32 v) { return cfg_write(d, w, 4, v); }
+/* drivers/pci/pci.c: __pci_find_next_cap_ttl with PCI_FIND_CAP_TTL (48). */
+u8 pci_find_capability(struct pci_dev *d, int cap)
+{
+    u16 st; pci_read_config_word(d, PCI_STATUS, &st);
+    if (!(st & PCI_STATUS_CAP_LIST)) return 0;
+    u8 pos;
+    switch (d->hdr_type & 0x7f) {
+    case PCI_HEADER_TYPE_NORMAL: case PCI_HEADER_TYPE_BRIDGE: pos = PCI_CAPABILITY_LIST; break;
+    case PCI_HEADER_TYPE_CARDBUS: pos = PCI_CB_CAPABILITY_LIST; break;
+    default: return 0;
+    }
+    pci_read_config_byte(d, pos, &pos);
+    for (int ttl = 48; ttl--; ) {
+        if (pos < 0x40) break;
+        pos &= ~3;
+        u16 ent; pci_read_config_word(d, pos, &ent);
+        u8 id = ent & 0xff;
+        if (id == 0xff) break;
+        if (id == cap) return pos;
+        pos = (u8)(ent >> 8);
+    }
+    return 0;
+}
+/* drivers/pci/setup-res.c pci_enable_resources: set the decode bits the
+ * device's assigned BARs need; the firmware's assignment is kept. */
+int pci_enable_device(struct pci_dev *d)
+{
+    u16 cmd, old; pci_read_config_word(d, PCI_COMMAND, &cmd); old = cmd;
+    for (int i = 0; i < DEVICE_COUNT_RESOURCE; i++) {
+        if (!d->resource[i].flags) continue;
+        if (!d->resource[i].start) { dev_err(&d->dev, "BAR %d: not assigned; can't enable device\n", i); return -EINVAL; }
+        cmd |= (d->resource[i].flags & IORESOURCE_MEM) ? PCI_COMMAND_MEMORY : PCI_COMMAND_IO;
+    }
+    if (cmd != old) {
+        dev_info(&d->dev, "enabling device (%04x -> %04x)\n", old, cmd);
+        pci_write_config_word(d, PCI_COMMAND, cmd);
+    }
+    return 0;
+}
+/* drivers/pci/pci.c __pci_set_master + arch/x86/pci/common.c
+ * pcibios_set_master (pcibios_max_latency 255). */
+void pci_set_master(struct pci_dev *d)
+{
+    u16 old, cmd; pci_read_config_word(d, PCI_COMMAND, &old);
+    cmd = old | PCI_COMMAND_MASTER;
+    if (cmd != old) {
+        dev_info(&d->dev, "enabling bus mastering\n");
+        pci_write_config_word(d, PCI_COMMAND, cmd);
+    }
+    u8 lat; pci_read_config_byte(d, PCI_LATENCY_TIMER, &lat);
+    if (lat < 16) {
+        lat = 64;
+        dev_info(&d->dev, "setting latency timer to %d\n", lat);
+        pci_write_config_byte(d, PCI_LATENCY_TIMER, lat);
+    }
+}
+int pci_assign_resource(struct pci_dev *d, int bar)
+{
+    dev_err(&d->dev, "BAR %d: no CiukiOS PCI resource allocator; firmware left it unassigned\n", bar);
+    return -EBUSY;
+}
+struct pci_dev *ciuki_pci_next(struct pci_dev *from)
+{
+    unsigned i = from ? (unsigned)(from - devices) + 1 : 0;
+    return i < device_count ? &devices[i] : NULL;
+}
+struct pci_dev *pci_get_class(unsigned int class, struct pci_dev *from)
+{
+    for (struct pci_dev *d = from; (d = ciuki_pci_next(d)) != NULL; ) if (d->class == class) return d;
+    return NULL;
+}
+struct pci_dev *pci_get_device(unsigned int vendor, unsigned int device, struct pci_dev *from)
+{
+    for (struct pci_dev *d = from; (d = ciuki_pci_next(d)) != NULL; )
+        if ((vendor == (unsigned)PCI_ANY_ID || d->vendor == vendor) && (device == (unsigned)PCI_ANY_ID || d->device == device))
+            return d;
+    return NULL;
+}
+struct pci_dev *pci_get_domain_bus_and_slot(int domain, unsigned int bus, unsigned int devfn)
+{
+    for (struct pci_dev *d = NULL; (d = ciuki_pci_next(d)) != NULL; )
+        if (d->bus->domain == domain && d->bus->number == bus && d->devfn == devfn) return d;
+    return NULL;
+}
+/* drivers/pci/pci-driver.c pci_match_one_device. */
+static bool id_match(const struct pci_device_id *id, const struct pci_dev *d)
+{
+    return (id->vendor == (u32)PCI_ANY_ID || id->vendor == d->vendor) &&
+           (id->device == (u32)PCI_ANY_ID || id->device == d->device) &&
+           (id->subvendor == (u32)PCI_ANY_ID || id->subvendor == d->subsystem_vendor) &&
+           (id->subdevice == (u32)PCI_ANY_ID || id->subdevice == d->subsystem_device) &&
+           !((id->class ^ d->class) & id->class_mask);
+}
+static const struct pci_device_id *match(const struct pci_driver *drv, const struct pci_dev *d)
+{
+    for (const struct pci_device_id *id = drv->id_table; id && (id->vendor || id->subvendor || id->class_mask); id++)
+        if (id_match(id, d)) return id;
+    return NULL;
+}
+int pci_register_driver(struct pci_driver *drv)
+{
+    list_add_tail(&drv->ciuki_link, &drivers);
+    for (unsigned i = 0; i < device_count; i++) {
+        struct pci_dev *d = &devices[i];
+        const struct pci_device_id *id;
+        if (d->driver || !(id = match(drv, d))) continue;
+        int e = drv->probe(d, id);
+        if (!e) d->driver = drv;
+        else if (e != -ENODEV) emit("[agp] error op=probe driver=%s device=%s error=%d", drv->name, d->name, e);
+    }
+    return 0;
+}
+void pci_unregister_driver(struct pci_driver *drv)
+{
+    for (unsigned i = 0; i < device_count; i++) {
+        struct pci_dev *d = &devices[i];
+        if (d->driver != drv) continue;
+        if (drv->remove) drv->remove(d);
+        d->driver = NULL; d->dev.driver_data = NULL;
+    }
+    list_del(&drv->ciuki_link);
+}
+/* drivers/pci/probe.c __pci_read_base for one 32-bit memory BAR. Linux
+ * sizes every BAR at enumeration (host bridges are mmio_always_on,
+ * quirks.c quirk_mmio_always_on, so their decode stays enabled). CiukiOS
+ * enumerates without sizing; the AGP code reads only the aperture's start,
+ * and its end only in intel-agp.c's "BIOS forgot" test (!start && end).
+ * So only an unassigned host-bridge aperture BAR is sized here, which is
+ * what sends that probe down its protective path instead of configuring
+ * an aperture at address 0. Assigned BARs are not written. */
+static void read_base(struct pci_dev *d, int bar, uint32_t value, bool size_it)
+{
+    struct resource *r = &d->resource[bar];
+    if (value & PCI_BASE_ADDRESS_SPACE_IO) {
+        r->start = value & PCI_BASE_ADDRESS_IO_MASK; r->end = r->start + 3; r->flags = 0x100; /* IORESOURCE_IO */
+        return;
+    }
+    uint32_t mask = (uint32_t)PCI_BASE_ADDRESS_MEM_MASK, size = 0;
+    if (size_it) {
+        int where = PCI_BASE_ADDRESS_0 + bar * 4;
+        u32 probe;
+        pci_write_config_dword(d, where, ~0u);
+        pci_read_config_dword(d, where, &probe);
+        pci_write_config_dword(d, where, value);
+        if (probe && probe != ~0u && !(probe & PCI_BASE_ADDRESS_SPACE_IO)) size = ~(probe & mask) + 1;
+    }
+    if (!size && !(value & mask)) return;
+    r->flags = IORESOURCE_MEM | ((value & PCI_BASE_ADDRESS_MEM_PREFETCH) ? IORESOURCE_PREFETCH : 0);
+    r->start = value & mask;
+    r->end = size ? r->start + size - 1 : r->start + PAGE_SIZE - 1;
+}
+static void add_device(const struct ciuki_agp_pci *p)
+{
+    if (device_count == CIUKI_AGP_MAX_DEVICES) return;
+    struct pci_dev *d = &devices[device_count];
+    memset(d, 0, sizeof(*d));
+    d->ciuki_index = (int)device_count;
+    d->bus = &buses[p->bus]; buses[p->bus].number = p->bus;
+    d->devfn = PCI_DEVFN(p->dev, p->fn);
+    d->vendor = p->vendor; d->device = p->device;
+    d->subsystem_vendor = p->sub_vendor; d->subsystem_device = p->sub_device;
+    d->class = ((unsigned)p->class_code << 16) | ((unsigned)p->subclass << 8) | p->prog_if;
+    d->revision = p->revision; d->hdr_type = p->header_type;
+    static const char hex[] = "0123456789abcdef";
+    char *n = d->name;  /* pci_name: "0000:bb:dd.f" */
+    memcpy(n, "0000:", 5);
+    n[5] = hex[p->bus >> 4]; n[6] = hex[p->bus & 15]; n[7] = ':';
+    n[8] = hex[(p->dev >> 4) & 1]; n[9] = hex[p->dev & 15]; n[10] = '.'; n[11] = (char)('0' + (p->fn & 7)); n[12] = 0;
+    d->dev.name = d->name;
+    device_count++;
+    bool host = p->class_code == 0x06 && p->subclass == 0x00;
+    unsigned bars = (p->header_type & 0x7f) == PCI_HEADER_TYPE_NORMAL ? 6 : (p->header_type & 0x7f) == PCI_HEADER_TYPE_BRIDGE ? 2 : 0;
+    for (unsigned i = 0; i < bars; i++) read_base(d, (int)i, p->bar[i], host && i == 0 && !(p->bar[i] & (uint32_t)PCI_BASE_ADDRESS_MEM_MASK) &&
+                                     !(p->bar[i] & PCI_BASE_ADDRESS_SPACE_IO));
+}
+
+/* --------------------------------------------------------- module table --
+ * drivers/char/agp/Makefile order: agpgart (backend.c, generic.c,
+ * isoch.c), then the chipset objects the hardware baseline needs:
+ * intel-agp + intel-gtt (440BX/ZX, i815, 830MP, i845), nvidia-agp
+ * (nForce2), via-agp (KT266 class). amd-k7, sis, ali: not in the baseline. */
+extern int (*const ciuki_agp_init_agp_init)(void);
+extern int (*const ciuki_agp_init_agp_intel_init)(void);
+extern int (*const ciuki_agp_init_agp_nvidia_init)(void);
+extern int (*const ciuki_agp_init_agp_via_init)(void);
+extern void (*const ciuki_agp_exit_agp_exit)(void);
+extern void (*const ciuki_agp_exit_agp_intel_cleanup)(void);
+extern void (*const ciuki_agp_exit_agp_nvidia_cleanup)(void);
+extern void (*const ciuki_agp_exit_agp_via_cleanup)(void);
+
+static void reset_port(void)
+{
+    memset(devices, 0, sizeof(devices)); memset(buses, 0, sizeof(buses));
+    device_count = 0; requester_dev = NULL; INIT_LIST_HEAD(&drivers);
+    memset(maps, 0, sizeof(maps)); ram_dirty = false;
+    memset(&drm, 0, sizeof(drm)); drm_live = false;
+}
+static void disable_with(const char *reason)
+{
+    emit("[agp] disabled reason=%s", reason);
+    failed = true; status.up = false; status.reason = reason;
+}
+static void modules_exit(void)
+{
+    ciuki_agp_exit_agp_via_cleanup();
+    ciuki_agp_exit_agp_nvidia_cleanup();
+    ciuki_agp_exit_agp_intel_cleanup();
+    ciuki_agp_exit_agp_exit();
+}
+/* CiukiOS functional checks on the configured bridge (driver rule 1:
+ * enable what answers, contain what does not). The aperture must be an
+ * assigned, page-aligned window that the CiukiOS resource registry grants;
+ * the GATT must be below 4 GiB. Register-level readback is not a gate:
+ * the configure() functions above are the upstream sequences. */
+static const char *check_bridge(struct ciuki_agp_status *s)
+{
+    if (!s->aperture_base || (s->aperture_base & (PAGE_SIZE - 1)) || !s->aperture_bytes) return "aperture_unassigned";
+    if ((uint64_t)s->aperture_base + s->aperture_bytes > 0x100000000ull) return "aperture_above_4g";
+    if (!s->gatt_phys || (s->gatt_phys & (PAGE_SIZE - 1))) return "gatt_invalid";
+    if (plat->claim_aperture && plat->claim_aperture(plat->ctx, s->aperture_base, s->aperture_bytes)) return "aperture_conflict";
+    return NULL;
+}
+static const char *chipset_name(const struct agp_bridge_data *b)
+{
+    const struct pci_dev *d = b->dev;
+    if (d->vendor == PCI_VENDOR_ID_INTEL) return "intel-agp";
+    if (d->vendor == PCI_VENDOR_ID_VIA) return "via-agp";
+    if (d->vendor == PCI_VENDOR_ID_NVIDIA) return "nvidia-agp";
+    return "agp";
+}
+int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_status *out)
+{
+    if (started || failed) { if (out) *out = status; return status.up ? 0 : -ENODEV; }
+    plat = ciuki_agp_platform_get ? ciuki_agp_platform_get() : NULL;
+    if (!plat || !plat->pci_count || !plat->pci_get || !plat->cfg_read || !plat->cfg_write ||
+        !plat->alloc_pages || !plat->free_pages || !plat->phys_to_virt || !plat->virt_to_phys ||
+        !plat->alloc || !plat->free || !plat->flush_caches || !plat->now_us || !plat->delay_us ||
+        !plat->total_pages || !requester) {
+        failed = true; status.reason = "no_platform"; if (out) *out = status; return -ENODEV;
+    }
+    started = true;
+    reset_port();
+    memset(&stats, 0, sizeof(stats));
+    /* The Linux probes see the host bridges, memory controllers and other
+     * system functions, plus the one display function that asked for AGP.
+     * Every other display function stays with its CiukiOS owner, so
+     * intel-gtt's IGD lookup (find_gmch) cannot take over an integrated
+     * device that drivers/video/i810 owns. */
+    unsigned n = plat->pci_count(plat->ctx);
+    for (unsigned i = 0; i < n; i++) {
+        struct ciuki_agp_pci p;
+        if (!plat->pci_get(plat->ctx, i, &p)) continue;
+        bool same = p.bus == requester->bus && p.dev == requester->dev && p.fn == requester->fn;
+        if (p.class_code == 0x03 && !same) continue;
+        add_device(&p);
+        if (same) requester_dev = &devices[device_count - 1];
+    }
+    if (!requester_dev) { disable_with("requester_absent"); started = false; if (out) *out = status; return -ENODEV; }
+    /* xf86-video-savage savage_driver.c: psav->IsPCI =
+     * (pci_device_get_agp_info(psav->PciInfo) == NULL); a PCI card never
+     * starts AGP. */
+    if (!pci_find_capability(requester_dev, PCI_CAP_ID_AGP)) {
+        disable_with("requester_not_agp"); started = false; if (out) *out = status; return -ENODEV;
+    }
+    ciuki_agp_init_agp_init();
+    ciuki_agp_init_agp_intel_init();
+    ciuki_agp_init_agp_nvidia_init();
+    ciuki_agp_init_agp_via_init();
+    if (!agp_bridge || list_empty(&agp_bridges)) {
+        modules_exit();
+        disable_with("no_bridge"); started = false; if (out) *out = status; return -ENODEV;
+    }
+    drm.dev = &requester_dev->dev;
+    drm.driver_features = DRIVER_LEGACY;
+    drm.agp = drm_legacy_agp_init(&drm);
+    if (!drm.agp) {
+        modules_exit();
+        disable_with("drm_agp_init"); started = false; if (out) *out = status; return -ENODEV;
+    }
+    drm_live = true;
+    struct agp_kern_info *k = &drm.agp->agp_info;
+    status = (struct ciuki_agp_status){ .up = true, .reason = "up", .chipset = chipset_name(agp_bridge),
+        .vendor = agp_bridge->dev->vendor, .device = agp_bridge->dev->device,
+        .aperture_base = (uint32_t)k->aper_base, .aperture_bytes = (uint32_t)k->aper_size << 20,
+        .gatt_phys = (uint32_t)agp_bridge->gatt_bus_addr, .gatt_entries = (uint32_t)agp_num_entries(),
+        .mode = (uint32_t)k->mode, .max_pages = (uint32_t)k->max_memory };
+    get_agp_version(agp_bridge);
+    status.major = (unsigned)agp_bridge->major_version; status.minor = (unsigned)agp_bridge->minor_version;
+    const char *bad = check_bridge(&status);
+    if (bad) {
+        kfree(drm.agp); drm.agp = NULL; drm_live = false;
+        modules_exit();
+        status.up = false; started = false;
+        disable_with(bad); if (out) *out = status; return -ENODEV;
+    }
+    emit("[agp] bridge vendor=%04x device=%04x driver=%s aperture=%08x aperture_mb=%u gatt=%08x entries=%u mode=%08x version=%u.%u max_pages=%u requester=%04x:%04x",
+         status.vendor, status.device, status.chipset, status.aperture_base, status.aperture_bytes >> 20,
+         status.gatt_phys, status.gatt_entries, status.mode, status.major, status.minor, status.max_pages,
+         requester_dev->vendor, requester_dev->device);
+    if (out) *out = status;
+    return 0;
+}
+void ciuki_agp_status_get(struct ciuki_agp_status *out) { *out = status; }
+void ciuki_agp_disable(const char *reason)
+{
+    /* Runtime fault while AGP memory was in use: new clients keep the
+     * local path. Bound memory stays with its owner until it can prove the
+     * device idle and free it (the scratch page backs every unbound entry). */
+    if (status.up) { emit("[agp] disabled reason=%s binds=%llu unbinds=%llu", reason,
+                          (unsigned long long)stats.binds, (unsigned long long)stats.unbinds); }
+    status.up = false; status.reason = reason; failed = true;
+}
+void ciuki_agp_shutdown(void)
+{
+    if (!drm_live) return;
+    drm_legacy_agp_clear(&drm);
+    kfree(drm.agp); drm.agp = NULL; drm_live = false;
+    modules_exit();
+    if (plat && plat->release_aperture) plat->release_aperture(plat->ctx);
+    status.up = false; status.reason = "shutdown"; started = false;
+}
+
+/* ------------------------------------------------- DRM AGP (libdrm) --- */
+static int live(void) { return drm_live && status.up ? 0 : -ENODEV; }
+static int fail(const char *op, int e)
+{
+    if (e) { stats.errors++; emit("[agp] error op=%s error=%d", op, e); }
+    return e;
+}
+int ciuki_agp_drm_acquire(void) { int e = live(); return fail("acquire", e ? e : drm_legacy_agp_acquire(&drm)); }
+int ciuki_agp_drm_release(void) { return fail("release", drm_live ? drm_legacy_agp_release(&drm) : -ENODEV); }
+int ciuki_agp_drm_info(struct ciuki_agp_info *out)
+{
+    struct drm_agp_info i;
+    int e = live(); if (!e) e = drm_legacy_agp_info(&drm, &i);
+    if (e) return fail("info", e);
+    *out = (struct ciuki_agp_info){ .mode = (uint32_t)i.mode, .aperture_base = (uint32_t)i.aperture_base,
+        .aperture_bytes = (uint32_t)i.aperture_size, .memory_allowed = (uint32_t)i.memory_allowed,
+        .memory_used = (uint32_t)i.memory_used, .bridge_vendor = i.id_vendor, .bridge_device = i.id_device,
+        .version_major = (unsigned)i.agp_version_major, .version_minor = (unsigned)i.agp_version_minor };
+    return 0;
+}
+int ciuki_agp_drm_enable(uint32_t mode)
+{
+    int e = live(); if (e) return fail("enable", e);
+    e = drm_legacy_agp_enable(&drm, (struct drm_agp_mode){ .mode = mode });
+    if (e) return fail("enable", e);
+    u32 bridge_cmd = 0, device_cmd = 0;
+    u8 cap = (u8)agp_bridge->capndx;
+    if (cap) pci_read_config_dword(agp_bridge->dev, cap + PCI_AGP_COMMAND, &bridge_cmd);
+    cap = pci_find_capability(requester_dev, PCI_CAP_ID_AGP);
+    if (cap) pci_read_config_dword(requester_dev, cap + PCI_AGP_COMMAND, &device_cmd);
+    stats.command_bridge = bridge_cmd; stats.command_device = device_cmd;
+    emit("[agp] enable requested=%08x bridge_command=%08x device_command=%08x rate=%ux sba=%u fw=%u",
+         mode, bridge_cmd, device_cmd, (device_cmd & 7) == 4 ? 4u : (device_cmd & 7) == 2 ? 2u : (device_cmd & 7) == 1 ? 1u : 0u,
+         (device_cmd >> 9) & 1u, (device_cmd >> 4) & 1u);
+    if (!(device_cmd & AGPSTAT_AGP_ENABLE) || !(bridge_cmd & AGPSTAT_AGP_ENABLE)) return fail("enable_readback", -EIO);
+    return 0;
+}
+static struct drm_agp_mem *entry(uint32_t handle)
+{
+    if (!drm_live || !drm.agp) return NULL;
+    struct drm_agp_mem *m;
+    list_for_each_entry(m, &drm.agp->memory, head) if (m->handle == handle) return m;
+    return NULL;
+}
+int ciuki_agp_drm_alloc(uint32_t bytes, uint32_t *handle)
+{
+    int e = live(); if (e) return fail("alloc", e);
+    struct drm_agp_buffer b = { .size = bytes, .type = 0 };
+    e = drm_legacy_agp_alloc(&drm, &b);
+    if (e) return fail("alloc", e);
+    *handle = (uint32_t)b.handle; stats.allocs++;
+    emit("[agp] alloc handle=%u bytes=%u pages=%u current_pages=%d", *handle, bytes,
+         (unsigned)DIV_ROUND_UP(bytes, PAGE_SIZE), atomic_read(&agp_bridge->current_memory_agp));
+    return 0;
+}
+int ciuki_agp_drm_bind(uint32_t handle, uint32_t offset, uint32_t *bus)
+{
+    int e = live(); if (e) return fail("bind", e);
+    struct drm_agp_binding b = { .handle = handle, .offset = offset };
+    e = drm_legacy_agp_bind(&drm, &b);
+    publish();
+    if (!e && !status.up) {  /* the backend reported a device fault while binding */
+        struct drm_agp_binding u = { .handle = handle };
+        (void)drm_legacy_agp_unbind(&drm, &u); publish();
+        e = -EIO;
+    }
+    if (e) return fail("bind", e);
+    struct drm_agp_mem *m = entry(handle);
+    stats.binds++; stats.bound_pages += m ? (uint64_t)m->pages : 0;
+    if (bus) *bus = m ? (uint32_t)m->bound : 0;
+    emit("[agp] bind handle=%u pg_start=%u pages=%d bus=%08x binds=%llu unbinds=%llu flushes=%llu",
+         handle, (unsigned)DIV_ROUND_UP(offset, PAGE_SIZE), m ? m->pages : 0, m ? (uint32_t)m->bound : 0,
+         (unsigned long long)stats.binds, (unsigned long long)stats.unbinds, (unsigned long long)stats.flushes);
+    return 0;
+}
+int ciuki_agp_drm_unbind(uint32_t handle)
+{
+    if (!drm_live) return fail("unbind", -ENODEV);
+    struct drm_agp_binding b = { .handle = handle };
+    struct drm_agp_mem *m = entry(handle);
+    int pages = m ? m->pages : 0;
+    int e = drm_legacy_agp_unbind(&drm, &b);
+    publish();
+    if (e) return fail("unbind", e);
+    stats.unbinds++; stats.bound_pages -= (uint64_t)pages;
+    emit("[agp] unbind handle=%u pages=%d binds=%llu unbinds=%llu", handle, pages,
+         (unsigned long long)stats.binds, (unsigned long long)stats.unbinds);
+    return 0;
+}
+int ciuki_agp_drm_free(uint32_t handle)
+{
+    if (!drm_live) return fail("free", -ENODEV);
+    struct drm_agp_mem *m = entry(handle);
+    if (m && m->bound) { stats.unbinds++; stats.bound_pages -= (uint64_t)m->pages; }
+    struct drm_agp_buffer b = { .handle = handle };
+    int e = drm_legacy_agp_free(&drm, &b);
+    publish();
+    if (e) return fail("free", e);
+    stats.frees++;
+    emit("[agp] free handle=%u current_pages=%d", handle, atomic_read(&agp_bridge->current_memory_agp));
+    return 0;
+}
+int ciuki_agp_set_master(void)
+{
+    if (!requester_dev || live()) return -ENODEV;
+    pci_set_master(requester_dev);
+    return 0;
+}
+static int access(uint32_t handle, uint32_t offset, void *data, uint32_t bytes, bool write)
+{
+    struct drm_agp_mem *m = entry(handle);
+    if (!m || !m->memory || !data || !bytes) return -EINVAL;
+    uint64_t total = (uint64_t)m->memory->page_count << PAGE_SHIFT;
+    if (offset > total || bytes > total - offset) return -EINVAL;
+    unsigned char *p = data;
+    while (bytes) {
+        uint32_t page = offset >> PAGE_SHIFT, in = offset & (PAGE_SIZE - 1);
+        uint32_t n = (uint32_t)PAGE_SIZE - in; if (n > bytes) n = bytes;
+        unsigned char *v = (unsigned char *)page_address(m->memory->pages[page]) + in;
+        if (write) memcpy(v, p, n); else memcpy(p, v, n);
+        p += n; offset += n; bytes -= n;
+    }
+    return 0;
+}
+int ciuki_agp_write(uint32_t handle, uint32_t offset, const void *data, uint32_t bytes)
+{
+    int e = access(handle, offset, (void *)data, bytes, true);
+    if (!e) wbinvd();  /* the device reads these pages without snooping */
+    return e;
+}
+int ciuki_agp_read(uint32_t handle, uint32_t offset, void *data, uint32_t bytes)
+{ return access(handle, offset, data, bytes, false); }
+void ciuki_agp_stats_get(struct ciuki_agp_stats *out) { *out = stats; }

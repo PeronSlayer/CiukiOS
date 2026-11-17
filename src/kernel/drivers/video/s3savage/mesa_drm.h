@@ -20,6 +20,10 @@ struct mesa_drm_config {
     uint32_t chipset,width,height,color_bits,depth_bits;
     uint32_t heap_first,heap_bytes;
     uint32_t front,back,depth,color_pitch,depth_pitch,texture,texture_bytes;
+    /* fx-agpport: the client's AGP texture heap (GPU address in the AGP
+     * aperture and size); zero bytes without AGP. As Savage DRM's
+     * agp_textures map (savage_bci.c savage_do_init_bci). */
+    uint32_t agp_texture,agp_texture_bytes;
 };
 struct mesa_drm_stats { uint64_t submissions,words,draws,rejected; };
 struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *,const struct mesa_drm_config *);

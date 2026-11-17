@@ -773,7 +773,16 @@ static void test_settings(void)
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC,"CALL C:\\EVIL.EXE\r\n",18)==-EPERM);
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DOS_BOOT,"1",1)==-EPERM);
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_TRIAL,"update_confirm=manual\n",22)==-EPERM);
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\n",6)==-EPERM);
     }
+    /* fx-agpport: the 3D hardware-path switches, administrators only,
+     * validated as the boot reader parses them. */
+    CHECK(!kernel_exists("C:/System/Settings/display3d.cfg"));
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=2\n",6)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\nssh=1\n",12)==-EINVAL);
+    CHECK(!kernel_exists("C:/System/Settings/display3d.cfg"));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==24 && !memcmp(text,"agp=1\npresent_overlap=1\n",24));
     CHECK(!kernel_exists("C:/System/DOS/CONFIG.SYS") && !kernel_exists("C:/System/DOS/AUTOEXEC.BAT"));
     CHECK(!kernel_exists("C:/System/DOSBOOT.CFG") && !kernel_exists("C:" UPDATE_TRIAL_CFG));
     CHECK(net_ipx_frame_type()==CIUKI_IPX_FRAME_AUTO);

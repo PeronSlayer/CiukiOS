@@ -204,6 +204,14 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
         path = UPDATE_TRIAL_CFG; keep = 2047;
         break;
     }
+    /* fx-agpport: the 3D hardware-path switches read at boot by
+     * system_settings_load (system_settings.h); both off by default. */
+    case CIUKI_SYSTEM_SETTING_DISPLAY3D: {
+        struct system_display3d display3d;
+        if (length > 127 || !system_display3d_parse(text, length, &display3d)) return -EINVAL;
+        path = "/System/Settings/" SYSTEM_DISPLAY3D_FILE; keep = 127;
+        break;
+    }
     default: return -EINVAL;
     }
     bool framing=setting==CIUKI_SYSTEM_SETTING_IPX_FRAME;

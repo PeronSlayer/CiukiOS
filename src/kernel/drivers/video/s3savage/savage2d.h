@@ -80,6 +80,19 @@ struct savage2d {
     unsigned drm_head, drm_count;
     uint16_t drm_observed;
     uint64_t drm_tail, drm_done;
+    /* fx-agpport Part B: the last ticket whose batch writes the visible
+     * scanout (the presentation's queued front->scanout copy; Mesa 7.11.2
+     * savageioctl.c:440-474 queues SAVAGE_CMD_SWAP in the command stream).
+     * While it is not proven complete (drm_visible > drm_done) a hang's
+     * target includes the scanout: render3d_hang never claims the
+     * offscreen-only proof for such a ring. The 3D owner sets it to
+     * drm_tail+1 before it queues the copy. */
+    uint64_t drm_visible;
+    /* fx-agpport Part B switch (display3d.cfg present_overlap=1), set by the
+     * 3D owner per Mesa client. Off: the ring deadlines of before Part B
+     * (a batch inherits the oldest pending batch's deadline, no renewal on
+     * progress), as the presentation drains the ring every frame. */
+    bool drm_overlap;
     /* fx-savage16: GPU busy estimate from the reads the owner already makes
      * (no extra register access). gpu_busy_us adds only time the engine is
      * proven to hold work: from the queueing of a fully written Mesa batch

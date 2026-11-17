@@ -52,7 +52,13 @@ A module implements `open`, `close`, `control`, `transfer` and `present`. `open`
 uses the already qualified display owner and its reserved VRAM heap. It creates
 private front/back/depth/texture extents with guards. The initial Savage module
 uses local memory and PIO only; the upstream DMA/AGP lifecycle is retained as
-source but excluded from admission. Its Linux verifier and fake-DMA buffering
+source but excluded from admission. Since fx-agpport the Savage module also
+gives each client the AGP texture heap of the X.Org DDX (SAVAGEDRIAgpInit, 16
+MiB at AGP 1x) through the Linux v6.1.100 agpgart port
+(`src/kernel/drivers/agp/`, `include/ciuki/agp.h`) when the bridge comes up;
+the kernel copies textures into its pages (`CIUKI_DRM_AGP_TEXTURE`) and the
+verifier binds AGP texture addresses to it. Command and vertex DMA stay off,
+as upstream does on SuperSavage. Its Linux verifier and fake-DMA buffering
 stage output transactionally before the existing owner's bounded PIO transport.
 Invalid streams emit no prefix. Additional Ciuki checks bind destination/depth
 registers and complete texture footprints to those private extents.

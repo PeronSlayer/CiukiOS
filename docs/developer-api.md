@@ -5734,6 +5734,12 @@ f6-27; 4 and 5 are sec-k08 CLOCK and POWER
 fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value
 
 ```c
+#define CIUKI_SYSTEM_SETTING_DISPLAY3D 11u
+```
+
+fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1
+
+```c
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
 struct ciuki_system_setting {
     uint32_t version;
@@ -8623,6 +8629,12 @@ wrong plane. resource selects CIUKI_DRM_FRONT or CIUKI_DRM_BACK.
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u
 #define CIUKI_DRM_DEPTH 4u
+```
+
+fx-agpport: the client's AGP texture heap, offsets from agp_texture.
+
+```c
+#define CIUKI_DRM_AGP_TEXTURE 5u
 struct ciuki_drm_info {
     uint32_t version;
     uint32_t driver;
@@ -8642,6 +8654,17 @@ struct ciuki_drm_info {
     uint32_t texture;
     uint32_t texture_bytes;
     uint32_t aperture_pitch;
+```
+
+fx-agpport: the client's own AGP texture heap, zero bytes without
+AGP. agp_texture is its GPU address in the AGP aperture, the value
+Savage DRM hands Mesa as agpTextureHandle: the kernel verifier binds
+every texture address to this extent and only the kernel copies into
+its pages (CIUKI_DRM_AGP_TEXTURE). It grants no CPU mapping.
+
+```c
+uint32_t agp_texture;
+    uint32_t agp_texture_bytes;
 };
 ```
 
