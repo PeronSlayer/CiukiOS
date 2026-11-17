@@ -34,7 +34,10 @@ void desk_message(struct ciuki_message *m, unsigned op, unsigned n)
  * empty argument must be omitted, as Files and the Help launcher do. */
 int desk_launch_message(struct ciuki_message *m, uint32_t serial, const char *name, const char *argument)
 {
-    size_t t = name ? strlen(name) : 0, a = argument ? strlen(argument) : 0;
+    /* No strlen: protocol.c is also built freestanding for the Win32 user32 layer. */
+    size_t t = 0, a = 0;
+    while (name && name[t] && t <= DESK_TITLE_MAX) t++;
+    while (argument && argument[a] && a <= DESK_ARG_MAX) a++;
     if (!t || t > DESK_TITLE_MAX || a > DESK_ARG_MAX) return -EINVAL;
     desk_message(m, DESK_LAUNCH, (unsigned)(12 + t + (a ? 4 + a : 0)));
     desk_put32(m->data + 4, serial); desk_put32(m->data + 8, (uint32_t)t);
