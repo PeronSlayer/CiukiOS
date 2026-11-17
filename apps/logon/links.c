@@ -478,6 +478,7 @@ static void auth_receive(struct lgn *g)
         lgn_wipe(&m,sizeof(m));
         if (!status && a->got<a->total) continue;
         struct lgn_auth_request done=a->active;
+        done.answered=1; /* fx-safefirst: ACCOUNT's own status */
         lgn_wipe(&a->active,sizeof(a->active)); a->busy=0;
         uint32_t got=a->got;
         lgn_auth_reply(g,&done,status,status ? NULL : a->reply,status ? 0 : got);

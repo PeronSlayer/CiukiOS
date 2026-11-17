@@ -587,6 +587,41 @@ static void channel_request_lifetime(void)
     ksync_depend_revoke(&middle,&locks[1]); CHECK(middle.effective_priority==7);
     puts("fx-savage2dq channel lifetime: trial 46 -> 125 level 15, reply drops immediately, 3 s CPU work at base, independent donor retained PASS");
 }
+/* fx-safefirst (QEMU acc-safe-restart-shutdown, image 080f5cac): the
+ * idle-class UNIFIED.IMG check (dos-image, P_IDLE) is preempted inside its
+ * C: read while PID 1's OWNER COMMIT waits for readers==0 and the boot-log
+ * writer polls its own publication guard (always runnable at 7). P_IDLE has
+ * no starvation dispatch, so without an edge the read never finishes; the
+ * VFS now names the in-flight reader (vfs.c reader_holder), and the waiter's
+ * level lets it finish its 5 ms at once. */
+static struct task verifier;
+static char readers_c;
+static unsigned idle_reader_dispatch(bool edge)
+{
+    priority_reset();
+    verifier=(struct task){.id=29,.generation=1,.prio=P_IDLE,.state=T_BLOCKED};
+    strcpy(verifier.name,"dos-image"); middle.all_next=&verifier; priority_init(&verifier);
+    task_start(&middle);
+    running(&normal); if (edge) ksync_depend(&verifier,&readers_c,KSYNC_DEPEND_DRIVE);
+    normal.state=T_BLOCKED; task_start(&verifier); schedule();
+    unsigned work=5; uint64_t start=g_ticks;
+    while (work && g_ticks-start<2000) {
+        if (g_current==&verifier) work--;
+        run_tick(0); kpreempt_point();
+    }
+    unsigned elapsed=work ? UINT32_MAX : (unsigned)(g_ticks-start);
+    running(&verifier); ksync_depend_release(&readers_c);
+    CHECK(!verifier.inherited_priority && !verifier.effective_priority && !normal.depends_on && !dependents);
+    middle.all_next=0;
+    return elapsed;
+}
+static void idle_reader_inheritance_test(void)
+{
+    unsigned without=idle_reader_dispatch(false), with=idle_reader_dispatch(true);
+    printf("fx-safefirst idle-class reader beside a polling level-7 writer: 5 ms of read %s without the edge (no starvation dispatch for P_IDLE), %u ms with the waiter's edge PASS\n",
+           without==UINT32_MAX ? "never finishes in 2 s" : "finished", with);
+    CHECK(without==UINT32_MAX && with<=40 && !g_starvation_boosts);
+}
 #ifndef SCHED_PRIORITIES_TEST_MAIN
 #define SCHED_PRIORITIES_TEST_MAIN main
 #endif
@@ -597,6 +632,6 @@ int SCHED_PRIORITIES_TEST_MAIN(int argc,char **argv)
     device_donation_recovery();
     input_and_io();completion_test();inversion_test();withdrawal_tests();cycle_test();fifo_test();fifo_cancellation();combined_load();saturation_test();
     input_forwarding();dosvm_wait_dependency_test();dosvm_wait_combined_load();
-    reservation_inheritance_test();holder_dispatch_test();foreground_process_test();compositor_class_test();channel_request_lifetime();
+    reservation_inheritance_test();holder_dispatch_test();idle_reader_inheritance_test();foreground_process_test();compositor_class_test();channel_request_lifetime();
     return 0;
 }

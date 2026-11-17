@@ -535,7 +535,11 @@ static int provisional(const uint8_t *p)
     for (uint32_t i=0;i<count;i++) if (a32(p+16+144*i+8)&1u) return 0;
     return 1;
 }
-static void list_reply(struct lgn *g, int status, const uint8_t *p, size_t n)
+/* fx-safefirst: ACCOUNT said its first boot is still provisioning (EAGAIN)
+ * no longer than LGN_PREPARING_SILENCE_MS ago. */
+static int preparing(const struct lgn *g, uint64_t now)
+{ return g->preparing_at && now-g->preparing_at<LGN_PREPARING_SILENCE_MS; }
+static void list_reply(struct lgn *g, int status, const uint8_t *p, size_t n, int answered)
 {
     g->list_pending=0;
     if (!status && n>=16 && a32(p)==1 && a32(p+4)<=ACCT_MAX && n==16+144*(size_t)a32(p+4) && provisional(p))
@@ -544,7 +548,22 @@ static void list_reply(struct lgn *g, int status, const uint8_t *p, size_t n)
     else if (g->enrolling) { g->enrolling=0; changed(g); }
     if (status || n<16 || a32(p)!=1 || a32(p+4)>ACCT_MAX || n!=16+144*(size_t)a32(p+4)) {
         if (g->accounts_ready) { g->accounts_ready=0; changed(g); }
-        if (!g->unavailable_since) g->unavailable_since=now_of(g);
+        /* fx-safefirst: "first boot in progress" keeps the starting screen
+         * (accounts being prepared), also over a transport silence shorter
+         * than one bounded first-boot step; any other ACCOUNT answer ends
+         * it. Never the dead "unavailable" screen while provisioning runs. */
+        uint64_t now=now_of(g); int starting=0;
+        if (answered && status==-EAGAIN) {
+            g->preparing_at=now ? now : 1; g->unavailable_since=0; starting=1;
+            if (g->mode==LGN_MODE_UNAVAILABLE) set_screen(g,LGN_MODE_STARTING);
+        } else if (answered) g->preparing_at=0;
+        else starting=preparing(g,now);
+        if (starting) {
+            if (g->error!=-EAGAIN) { g->error=-EAGAIN; changed(g); }
+            g->next_list=now+LGN_LIST_RETRY_MS;
+            return;
+        }
+        if (!g->unavailable_since) g->unavailable_since=now;
         /* ENOENT: open but no published database (a G32 upgrade waiting for
          * its enrollment): say so now instead of waiting for a timeout. */
         if (status==-ENOENT && g->unavailable_since>LGN_UNAVAILABLE_MS) g->unavailable_since=now_of(g)-LGN_UNAVAILABLE_MS;
@@ -555,7 +574,7 @@ static void list_reply(struct lgn *g, int status, const uint8_t *p, size_t n)
     }
     g->accounts_generation=a64(p+8);
     if (!g->accounts_ready) { g->accounts_ready=1; changed(g); }
-    g->unavailable_since=0; g->error=0;
+    g->unavailable_since=0; g->error=0; g->preparing_at=0;
     /* Only the ready image's sole enabled CiukiUser (uid 1000) can qualify;
      * ACCOUNT validates the whole tuple. Skipping other installs avoids a
      * refused challenge and its 1 s authentication delay at Welcome. */
@@ -583,7 +602,7 @@ void lgn_auth_reply(struct lgn *g, const struct lgn_auth_request *q, int status,
         else session_event_reply(g,q->link,LGN_NOTICE_PASSWORD);
         return;
     }
-    if (q->purpose==LGN_PURPOSE_LIST) { list_reply(g,status,p,n); return; }
+    if (q->purpose==LGN_PURPOSE_LIST) { list_reply(g,status,p,n,(int)q->answered); return; }
     if (q->purpose==LGN_PURPOSE_PROBE) { probe_reply(g,status,p,n); return; }   /* sec-user-04 */
     if (q->purpose==LGN_PURPOSE_PLAN || q->purpose==LGN_PURPOSE_SOURCE) {
         if (link_waiting(g,q->link,q->attempt)) (void)lgn_reply(g,q->link,status,status ? NULL : body,status ? 0 : n);
@@ -1164,7 +1183,8 @@ static void advance(struct lgn *g)
             for (unsigned i=0;i<g->auth.queued;i++) pending|=g->auth.queue[i].link==NO_LINK && g->auth.queue[i].purpose!=LGN_PURPOSE_LIST;
             pending|=g->auth.busy && g->auth.active.link==NO_LINK && g->auth.active.purpose!=LGN_PURPOSE_LIST;
             if (!pending) set_screen(g,LGN_MODE_WELCOME);
-        } else if (!g->accounts_ready && g->unavailable_since && now-g->unavailable_since>=LGN_UNAVAILABLE_MS && !g->probe_pending)
+        } else if (!g->accounts_ready && g->unavailable_since && now-g->unavailable_since>=LGN_UNAVAILABLE_MS && !g->probe_pending &&
+                   !preparing(g,now))   /* fx-safefirst */
             set_screen(g,LGN_MODE_UNAVAILABLE);
         break;
     case LGN_CREATE: if (now>=s->next_poll) session_create(g); break;

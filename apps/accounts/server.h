@@ -52,9 +52,13 @@ int acct_server_open(struct acct_server *, uint64_t now);
 /* SERVICE_ACCEPT on AUTH and ACCOUNTS until both backlogs are empty. */
 void acct_server_accept(struct acct_server *);
 /* Drains one registered endpoint: frames go to the service while it is
- * open; a request that cannot be admitted gets a status-only reply (EIO
- * while closed). Closed/revoked links are retired. */
+ * open; a request that cannot be admitted gets a status-only reply
+ * (acct_server_closed_status while closed). Closed/revoked links are retired. */
 void acct_server_serve(struct acct_server *, int fd);
+/* fx-safefirst: the status a closed service answers: EAGAIN while no open
+ * attempt was refused for good (first boot still provisioning, transient
+ * refusals retried), EIO after a definitive refusal; 0 once open. */
+int acct_server_closed_status(const struct acct_server *);
 /* Retires registered endpoints whose link is no longer live. */
 void acct_server_sweep(struct acct_server *);
 /* Runs queued work; returns the wait bound (ms) before the next pass. */

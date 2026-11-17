@@ -526,6 +526,20 @@ build/host/fs/test_fat_transactions
 
 }
 host_run_group fat-transactions group_fat_transactions
+group_reader_inheritance() {
+# fx-safefirst: every wait for an in-flight open-file read (publication guard,
+# incompatible ticket, shared description) or for the publication gate names
+# its holder for priority inheritance, and the holder releases the edge.
+clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+    -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+    -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+    src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
+    tests/host/fs/test_reader_inheritance.c -o build/host/fs/test_reader_inheritance
+build/host/fs/test_reader_inheritance
+rm build/host/fs/test_reader_inheritance
+
+}
+host_run_group reader-inheritance group_reader_inheritance
 group_fat_concurrency() {
 rm build/host/fs/test_fat_transactions
 # f1-89: concurrent writers/namespace mutators/readers through the public

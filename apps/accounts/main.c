@@ -7,7 +7,8 @@
  * storage under /System/Security. The system volume identity comes from the
  * kernel OWNER (the same partition LBA << 32 | FAT serial value the builder
  * and Setup stage). Without bootstrap evidence or a usable OWNER store the
- * service stays closed and answers every request with EIO. It never exits on
+ * service stays closed and answers every request with EIO (EAGAIN while
+ * first-boot provisioning is still being retried, fx-safefirst). It never exits on
  * its own: PID 1 would respawn it, so a binding failure idles instead.
  */
 #include "kernel_sys.h"

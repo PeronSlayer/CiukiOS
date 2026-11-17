@@ -263,8 +263,31 @@ struct vfs_reader {
     struct vfs_reader *next;
     const bool *busy;
     unsigned drive;
+    uintptr_t token; /* fx-safefirst: the reading task, named by its waiters */
     struct vfs_hold_info owner;
 };
+/* fx-safefirst (QEMU acc-safe-restart-shutdown, image 080f5cac): an
+ * in-flight open-file read is a hold too. A publication step, an
+ * incompatible metadata ticket or a shared-offset caller that waits for it
+ * lends the reading task its priority (f1-98, fs_depend), exactly as for a
+ * drive reservation or the writer turn; the object is the drive's reader
+ * count, released by the reader at reader_end. Without the edge an idle-
+ * class reader (the background UNIFIED.IMG check, a Win32 IDLE_PRIORITY_CLASS
+ * process) preempted inside its read never ran again while normal-class
+ * waiters kept the CPU busy: the guard waited for readers==0 forever and
+ * every later C: operation queued behind its gate. The oldest matching
+ * reader is named (the first to finish); never the caller itself. */
+static uintptr_t reader_holder(const struct vfs *v,unsigned d,const bool *busy) {
+    uintptr_t self=fs_task_token(), found=0;
+    for (const struct vfs_reader *r=v->reader_owners;r;r=r->next)
+        if (r->drive==d && r->token!=self && (!busy || r->busy==busy)) found=r->token;
+    return found;
+}
+/* The task of a refused publication step whose gate (fx-23) closes
+ * admission on drive d (vfs.h gate_token); 0 when none or the caller. */
+static uintptr_t gate_holder(const struct vfs *v,unsigned d) {
+    return v->publish_waiting[d] && v->gate_token[d]!=fs_task_token() ? v->gate_token[d] : 0;
+}
 static bool read_compatible(const char *op) {
     static const char *const immutable[]={"commit","mkdir","read","open","lookup","readdir","find","stat","chdir"};
     for (unsigned i=0;i<sizeof(immutable)/sizeof(*immutable);i++)
@@ -367,9 +390,14 @@ static int reserve_file_request(struct vfs *v,uint32_t mask,const struct vfs_req
         /* f1-98: lend this waiter's priority to the task it waits for on its
          * first unready drive while it sleeps. */
         uintptr_t needed=0; const void *object=0;
-        for (unsigned d=0;d<26 && !needed;d++) if ((mask&(1u<<d)) &&
-            (waiter.ticket[d]!=v->serving[d] || (v->mutating&(1u<<d)))) {
-            needed=drive_holder(v,d); object=&v->hold_token[d];
+        for (unsigned d=0;d<26 && !needed;d++) if (mask&(1u<<d)) {
+            if (waiter.ticket[d]!=v->serving[d] || ((v->mutating|v->reserved)&(1u<<d))) {
+                needed=drive_holder(v,d); object=&v->hold_token[d];
+            } else if (!gate_exempt && ticket_gated(v,d,waiter.ticket[d])) { /* fx-safefirst */
+                needed=gate_holder(v,d); object=&v->gate_token[d];
+            } else if (v->readers[d] && !compatible) {
+                needed=reader_holder(v,d,0); object=&v->readers[d];
+            }
         }
         fs_depend(needed,object,FS_DEPEND_DRIVE);
         if (request) {
@@ -1587,9 +1615,15 @@ static void guard_gate(struct transaction_guard *g,bool on) {
     if (on && g->read_only) return;
     if (g->gate==on) return;
     g->gate=on;
+    uintptr_t self=fs_task_token();
     for (unsigned d=0;d<26;d++) if (g->mask&(1u<<d)) {
-        if (on && !g->v->publish_waiting[d]++) g->v->gate_ticket[d]=g->v->next[d];
-        if (!on) g->v->publish_waiting[d]--;
+        if (on && !g->v->publish_waiting[d]++) { g->v->gate_ticket[d]=g->v->next[d]; g->v->gate_token[d]=self; }
+        if (!on) {
+            g->v->publish_waiting[d]--;
+            /* fx-safefirst: operations held back by this gate stop lending. */
+            if (g->v->gate_token[d]==self) g->v->gate_token[d]=0;
+            fs_depend_release(&g->v->gate_token[d]);
+        }
     }
     if (!on) fs_event_wake(&g->v->volume_changed);
 }
@@ -1673,7 +1707,13 @@ static __attribute__((noinline)) int wait_unturned(struct vfs *v,unsigned drive,
     struct vfs_hold_info owner=holder_snapshot(&v->namespace_owner);
     vfs_unlock(v); vfs_lock(v,0);
     int e=0;
-    while (!e && busy(arg)) e=fs_event_wait_request(&v->volume_changed,&v->lock,VFS_WAIT_VOLUME);
+    while (!e && busy(arg)) {
+        /* fx-safefirst: the node is busy with in-flight I/O; lend to a reader. */
+        uintptr_t reader=drive<26 ? reader_holder(v,drive,0) : 0;
+        fs_depend(reader,reader ? &v->readers[drive] : 0,FS_DEPEND_DRIVE);
+        e=fs_event_wait_request(&v->volume_changed,&v->lock,VFS_WAIT_VOLUME);
+    }
+    fs_depend(0,0,0);
     vfs_turn_resume_locked(v,drive,depth);
     vfs_unlock(v); vfs_lock(v,active);
     v->default_drive=default_drive; vfs_tag_locked(v,owner.op); vfs_site_locked(v,owner.site);
@@ -1692,10 +1732,31 @@ static void transaction_guard_retire(void *arg) {
     vfs_tag_locked(g->v,g->op); vfs_site_locked(g->v,g->site);
     g->retired=true;
 }
+/* fx-safefirst: what keeps a refused step out (guard_busy, same order):
+ * a reservation or metadata holder, the ticket served before its gate,
+ * else an in-flight open-file reader. The step lends that task its
+ * priority while it sleeps (f1-98); before this it named nobody, so a
+ * starved low-priority reader held every C: publication indefinitely. */
+static void guard_depend(struct transaction_guard *g) {
+    struct vfs *v=g->v; uintptr_t needed=0; const void *object=0;
+    for (unsigned d=0;d<26 && !needed;d++) if (g->mask&(1u<<d)) {
+        bool queued=v->publish_waiting[d] ? (int32_t)(v->gate_ticket[d]-v->serving[d])>0 : v->next[d]!=v->serving[d];
+        if (((v->reserved|v->mutating)&(1u<<d)) || (!g->read_only && queued)) {
+            needed=drive_holder(v,d); object=&v->hold_token[d];
+        }
+        if (!needed && !g->read_only && v->readers[d]) { needed=reader_holder(v,d,0); object=&v->readers[d]; }
+    }
+    fs_depend(needed,object,FS_DEPEND_DRIVE);
+}
 static int transaction_guard_wait(void *arg) {
     struct transaction_guard *g=arg; struct vfs *v=g->v;
     vfs_lock(v,0);
-    int e=guard_busy(g) ? fs_event_wait_request(&v->volume_changed,&v->lock,VFS_WAIT_VOLUME) : 0;
+    int e=0;
+    if (guard_busy(g)) {
+        guard_depend(g);
+        e=fs_event_wait_request(&v->volume_changed,&v->lock,VFS_WAIT_VOLUME);
+        fs_depend(0,0,0);
+    }
     vfs_unlock(v); return e;
 }
 int vfs_file_wait_locked(struct vfs *v,const bool *busy) {
@@ -1704,7 +1765,14 @@ int vfs_file_wait_locked(struct vfs *v,const bool *busy) {
     int e=0;
     while (*busy && !e) {
         vfs_unlock(v); vfs_lock(v,0);
-        while (*busy && !e) e=fs_event_wait_request(&v->volume_changed,&v->lock,VFS_WAIT_VOLUME);
+        while (*busy && !e) {
+            /* fx-safefirst: lend to the in-flight read of that description. */
+            uintptr_t reader=0; const void *object=0;
+            for (unsigned d=0;d<26 && !reader;d++) { reader=reader_holder(v,d,busy); object=&v->readers[d]; }
+            fs_depend(reader,reader ? object : 0,FS_DEPEND_DRIVE);
+            e=fs_event_wait_request(&v->volume_changed,&v->lock,VFS_WAIT_VOLUME);
+        }
+        fs_depend(0,0,0);
         vfs_unlock(v); vfs_lock(v,mask);
     }
     v->default_drive=default_drive; vfs_tag_locked(v,owner.op); vfs_site_locked(v,owner.site);
@@ -2339,9 +2407,26 @@ static void file_wait_complete(struct vfs *v,uint32_t mask,const struct vfs_requ
         error==-VFS_ETIMEOUT ? "volume:timeout" : error ? "volume:cancelled" : "volume",&task,&e->owner);
     e->valid=false;
 }
+/* fx-safefirst: a file-level wait (open-file read admission, a busy shared
+ * description, seek) lends its priority to what reader_admitted and the
+ * busy description wait for: the in-flight read of that description, a
+ * reservation or metadata holder, the ticket being served, else the step
+ * whose publication gate closed admission. */
+static void file_wait_depend(struct vfs *v,uint32_t mask,const bool *busy) {
+    uintptr_t needed=0; const void *object=0;
+    for (unsigned d=0;d<26 && !needed;d++) if (mask&(1u<<d)) {
+        if (busy && *busy) { needed=reader_holder(v,d,busy); object=&v->readers[d]; }
+        if (!needed && (((v->reserved|v->mutating)&(1u<<d)) || v->next[d]!=v->serving[d])) {
+            needed=drive_holder(v,d); object=&v->hold_token[d];
+        }
+        if (!needed && v->publish_waiting[d]) { needed=gate_holder(v,d); object=&v->gate_token[d]; }
+    }
+    fs_depend(needed,object,FS_DEPEND_DRIVE);
+}
 static int file_wait_locked(struct vfs *v,uint32_t mask,const struct vfs_request *request,
-                            uint32_t start,uint64_t begin,struct file_wait_evidence *evidence) {
+                            uint32_t start,uint64_t begin,struct file_wait_evidence *evidence,const bool *busy) {
     if (!request) request=fs_request_current();
+    file_wait_depend(v,mask,busy);
     char holder=first_drive((v->reserved|v->mutating)&mask);
     struct vfs_hold_info owner=holder>='A' && holder<='Z' ? v->holds[holder-'A'] : (struct vfs_hold_info){0};
     struct fs_task_identity task=fs_request_identity(request);
@@ -2350,6 +2435,7 @@ static int file_wait_locked(struct vfs *v,uint32_t mask,const struct vfs_request
     struct vfs_pending_waits pending=waits_detach(v);
     if (!request) fs_event_wait(&v->volume_changed,&v->lock);
     else { fs_lock_drop(&v->lock); request->pause(request->arg); (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE); }
+    fs_depend(0,0,0);
     v->diagnostic_pending=pending;
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) v->diagnostic_waiters[d]--;
     int error=vfs_request_check(request);
@@ -2367,7 +2453,7 @@ static int handle_lock_mode(struct vfs_table *t,int h,bool wait) {
         struct vfs_description *desc=h>=0 && h<(int)VFS_HANDLES ? t->handles[h] : 0;
         if (desc && (desc->io_active || desc->node->pins || (desc->node->identity && desc->node->identity->writer))) {
             if (!wait) { vfs_unlock(t->vfs); return -FS_EBUSY; }
-            error=file_wait_locked(t->vfs,handle_mask(t,h),t->request,start,begin,0);
+            error=file_wait_locked(t->vfs,handle_mask(t,h),t->request,start,begin,0,&desc->io_active);
             vfs_unlock(t->vfs); if (error) return error; continue;
         }
         uint32_t mask=handle_mask(t,h); error=reserve_file_request(t->vfs,mask,t->request,desc ? desc->node->identity : 0);
@@ -2460,7 +2546,7 @@ static void reader_begin(struct vfs *v,struct vfs_reader *reader,unsigned drive,
      * reader's own request only: no task, operation or site is inherited.
      * A reader without an explicit site stays fallback-attributed. */
     const struct vfs_request *r=fs_request_current();
-    *reader=(struct vfs_reader){.next=v->reader_owners,.busy=busy,.drive=drive,
+    *reader=(struct vfs_reader){.next=v->reader_owners,.busy=busy,.drive=drive,.token=fs_task_token(),
         .owner={.task=fs_request_identity(r),.started=fs_now_ms(),.attribution=VFS_ATTR_OPERATION,
             .file_read=true,.read_bytes=n>UINT32_MAX?UINT32_MAX:(uint32_t)n,
             .cache_hits=r && r->read_evidence?r->read_evidence->hits:0,
@@ -2475,6 +2561,7 @@ static void reader_end(struct vfs *v,struct vfs_reader *reader) {
     struct vfs_reader **link=&v->reader_owners;
     while (*link!=reader) link=&(*link)->next;
     *link=reader->next;
+    fs_depend_release(&v->readers[reader->drive]); /* fx-safefirst: its waiters stop lending */
     uint32_t ms=fs_now_ms()-reader->owner.started;
     if(ms>=50){
         v->read_report=reader->owner;v->read_report_ms=ms;v->read_report_drive=reader->drive;v->read_report_valid=true;
@@ -2534,7 +2621,7 @@ int vfs_read_identity_lent_locked(struct vfs *v,struct vfs_file_identity *id,str
     }
     while (*busy || !reader_admitted(v,drive,id,&evidence)) {
         if (*busy) file_wait_owner(v,mask,busy,&evidence);
-        int e=file_wait_locked(v,mask,r,start,begin,&evidence);
+        int e=file_wait_locked(v,mask,r,start,begin,&evidence,busy);
         if (e) { if (saved) vfs_reserve_locked(v,saved); return e; }
     }
     file_wait_complete(v,mask,r,start,&evidence,0);
@@ -2868,7 +2955,7 @@ static int read_impl(struct vfs_table *t, int h, void *buf, size_t n, size_t *do
         bool admitted=d->io_active ? false : reader_admitted(v,drive,node->identity,&evidence);
         if (d->io_active || !admitted) {
             if (d->io_active) file_wait_owner(v,mask,&d->io_active,&evidence);
-            int error=file_wait_locked(v,mask,t->request,start,begin,&evidence);
+            int error=file_wait_locked(v,mask,t->request,start,begin,&evidence,&d->io_active);
             vfs_unlock(v); if (error) return error; continue;
         }
         file_wait_complete(v,mask,t->request,start,&evidence,0);
@@ -2974,7 +3061,7 @@ int vfs_seek(struct vfs_table *t, int h, int64_t off, enum vfs_whence whence, ui
         int error=vfs_admit(t->vfs,0,t->request); if (error) return error;
         struct vfs_description *desc=get(t,h);
         if (desc && (desc->io_active || t->vfs->io_file[desc->node->drive]==desc->node)) {
-            error=file_wait_locked(t->vfs,handle_mask(t,h),t->request,start,begin,0);
+            error=file_wait_locked(t->vfs,handle_mask(t,h),t->request,start,begin,0,&desc->io_active);
             vfs_unlock(t->vfs); if (error) return error; continue;
         }
         if (desc && desc->node->ro) { vfs_unlock(t->vfs); error=handle_lock(t,h); if (error) return error; }

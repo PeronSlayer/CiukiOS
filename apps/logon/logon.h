@@ -30,6 +30,14 @@
 #define LGN_POWER_RETRY_MS 250u          /* EBUSY power request: retry interval, as the desktop */
 #define LGN_POWER_RETRY_TOTAL_MS 5000u   /* and its total window */
 #define LGN_UNAVAILABLE_MS 30000u
+/* fx-safefirst: ACCOUNT answers EAGAIN while its first-boot provisioning is
+ * still in progress (apps/accounts/server.c acct_server_closed_status): the
+ * screen stays "starting" and says the accounts are being prepared. Its
+ * single service loop is busy for one bounded first-boot step at a time
+ * (an OWNER work request may take up to 60 s, owner_kernel.c), so silence
+ * this long after an EAGAIN answer is not unavailability; after it, the
+ * ordinary LGN_UNAVAILABLE_MS rule applies again. */
+#define LGN_PREPARING_SILENCE_MS 120000u
 #define LGN_CREATE_BUSY_MS 10000u
 #define LGN_SUBMIT_MS 30000u
 
@@ -89,6 +97,7 @@ struct lgn_link {
 /* Queued LOGON -> ACCOUNT AUTH request. */
 struct lgn_auth_request {
     uint32_t operation, bytes, purpose, link;
+    uint32_t answered; /* fx-safefirst: set when ACCOUNT itself sent the status (not a transport failure) */
     uint64_t generation, attempt;
     uint8_t body[LGN_BODY_MAX];
 };
@@ -172,6 +181,9 @@ struct lgn {
     int preload_done;
     unsigned preload_tries;
     uint64_t preload_at;
+    /* fx-safefirst: when ACCOUNT last answered "first boot in progress"
+     * (EAGAIN to LIST); 0 after a definitive answer. */
+    uint64_t preparing_at;
 };
 #define LGN_BOOT_SELF_TEST 0x00800000u   /* CBI_F_SELF_TEST in this start's CIUKI_BOOT_* flags */
 

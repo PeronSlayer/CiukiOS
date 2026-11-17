@@ -214,6 +214,10 @@ struct vfs {
      * stream cannot starve a short publication step. */
     uint32_t publish_waiting[26];
     uint32_t gate_ticket[26]; /* fx-23: first ticket issued after a publication step was refused */
+    /* fx-safefirst: the task (fs_task_token) of the step that opened the
+     * gate, so the operations it holds back lend it their priority (f1-98);
+     * 0 once that step leaves while another still gates. Namespace protected. */
+    uintptr_t gate_token[26];
     uint32_t lookup_restarts, lookup_guarded; /* diagnostics: reader restarts */
     /* f1-93 device windows (logical providers). io_owner/io_mode name the
      * task whose VFS_IO_MODE holds the drive's guard and how it may give
