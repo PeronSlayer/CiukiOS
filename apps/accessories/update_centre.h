@@ -75,6 +75,8 @@ struct upd_app {
     char labels[UPD_PACKAGES][96];
     struct du_item items[UPD_PACKAGES];
 };
+/* The desktop refused the restart request (result is -errno). */
+void upd_restart_refused(struct upd_app *, int result);
 void upd_attach(struct upd_app *, struct du_ui *, const struct upd_host *);
 void upd_event(struct du_ui *, const struct du_event *, void *);
 void upd_paint(struct du_ui *, void *);

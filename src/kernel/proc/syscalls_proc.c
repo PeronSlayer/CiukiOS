@@ -264,7 +264,12 @@ int proc_terminate(struct process *caller, int32_t pid, uint32_t signo, int32_t 
      * only through the desktop's close path, never directly by another caller. */
     uint32_t desktop_pid = supervisor_desktop_pid();
     struct process *desktop = desktop_pid ? proc_find(desktop_pid) : 0;
-    if (desktop && target->pgid == desktop->pgid && caller != desktop)
+    /* fx-smallfix: an administrator (kill /F semantics of Windows XP taskkill) may
+     * end any program of the group the desktop launched, as the Task Manager
+     * does; the desktop itself stays protected, and SYSTEM processes are
+     * refused below for every caller that is not SYSTEM. */
+    if (desktop && target->pgid == desktop->pgid && caller != desktop &&
+        (target == desktop || !security_device_admin(caller)))
         return -EPERM;
     /* The same holds for the authority's owner, whatever PID 1 recorded: a
      * delegate never ends the process that delegated to it, nor its group. */

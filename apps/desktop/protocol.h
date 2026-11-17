@@ -702,6 +702,7 @@ void desk_v3_message(struct ciuki_message *, unsigned op, unsigned payload,
 uint32_t desk_get32(const uint8_t *p);
 void desk_put32(uint8_t *p, uint32_t v);
 void desk_message(struct ciuki_message *m, unsigned opcode, unsigned length);
+int desk_launch_message(struct ciuki_message *m, uint32_t serial, const char *name, const char *argument);
 void desk_event_message(struct ciuki_message *m, unsigned opcode,
                         const struct ciuki_input_event *e);
 /* Surface info is required for CREATE and DAMAGE (the attachment on a swap). */

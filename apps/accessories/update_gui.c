@@ -14,7 +14,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-struct upd_main { struct du_window window; struct du_ui ui; struct upd_app app; uint32_t serial; };
+struct upd_main { struct du_window window; struct du_ui ui; struct upd_app app; uint32_t serial, pending; };
 static int update_call(void *ctx, struct ciuki_update_job *j)
 {
     (void)ctx;
@@ -26,13 +26,24 @@ static int update_call(void *ctx, struct ciuki_update_job *j)
 static int update_restart(void *ctx)
 {
     struct upd_main *m = ctx;
-    static const char name[] = "restart";
     struct ciuki_message msg;
-    desk_message(&msg, DESK_LAUNCH, (unsigned)(12 + sizeof(name) - 1 + 4));
     if (!++m->serial) ++m->serial;
-    desk_put32(msg.data + 4, m->serial); desk_put32(msg.data + 8, (uint32_t)(sizeof(name) - 1));
-    memcpy(msg.data + 12, name, sizeof(name) - 1); desk_put32(msg.data + 12 + sizeof(name) - 1, 0);
-    return du_window_queue(&m->window, &msg) ? -errno : 0;
+    /* No argument field: the desktop's parser refuses an empty one, which
+     * silently dropped this request while the window just closed. */
+    int r = desk_launch_message(&msg, m->serial, "restart", NULL);
+    if (r) return r;
+    if (du_window_queue(&m->window, &msg)) return -errno;
+    m->pending = m->serial;
+    return 0;
+}
+/* The desktop answers every request with a TASK_RESULT: a refusal (busy, not
+ * admitted) is shown instead of leaving the window silent. */
+static void update_message(struct du_window *window, const struct desk_packet *p, void *user)
+{
+    (void)window; struct upd_main *m = user;
+    if (p->opcode != DESK_TASK_RESULT || p->request != DESK_LAUNCH || !m->pending || p->serial != m->pending) return;
+    m->pending = 0;
+    if (p->result) upd_restart_refused(&m->app, p->result);
 }
 static int update_list(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count)
 {
@@ -78,7 +89,7 @@ int main(int argc, char **argv)
     if (du_window_open(&m->window, &m->ui, channel, UPD_W, UPD_H, _("CiukiOS Update"))) {
         fprintf(stderr, "update: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
-    m->window.close_request=close_request; m->window.user=m;
+    m->window.close_request=close_request; m->window.user=m; m->window.message=update_message;
     static struct upd_host host;
     host = (struct upd_host){ .ctx = m, .call = update_call, .restart = update_restart, .lister = update_list, .removable = update_removable };
     du_help_topic(&m->ui, "update");

@@ -244,6 +244,12 @@ static void restart(struct upd_app *a)
     int r = a->host && a->host->restart ? a->host->restart(a->host->ctx) : -ENOSYS;
     if (r) info(a, UPD_D_INFO, _("CiukiOS could not restart now. Restart from Start > Shut Down to install the update."), DU_DLG_ICON_WARNING);
 }
+void upd_restart_refused(struct upd_app *a, int result)
+{
+    info(a, UPD_D_INFO, result == -EBUSY ?
+         _("CiukiOS cannot restart now because the desktop is busy. Try again in a moment, or restart from Start > Shut Down.") :
+         _("CiukiOS could not restart now. Restart from Start > Shut Down to install the update."), DU_DLG_ICON_WARNING);
+}
 static void browse(struct upd_app *a)
 {
     static struct du_file_filter filter[2];

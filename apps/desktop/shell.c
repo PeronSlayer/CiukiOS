@@ -7505,8 +7505,13 @@ int desk_shell_key(struct desktop *d, int code, int value)
         }
         if (code == DU_KEY_F4) {
             if (value == 1) {
+                /* fx-smallfix: a full-screen program holding the display lease covers every shell pixel; Alt+F4
+                 * is its close, as the foreground window on Windows, even when the focus left it (the Shut Down
+                 * dialog opened for the desktop would be invisible under the lease). */
+                int target = d->focus;
+                if (target < 0 && d->v3_lease_state) target = desk_window_slot(d, d->v3_lease_window);
                 if (d->sh.levels) desk_menu_close(d);
-                else if (d->focus >= 0) desk_user_close(d, d->focus);
+                else if (target >= 0) desk_user_close(d, target);
                 else desk_internal_open(d, DESK_INTERNAL_SHUTDOWN);
             }
             d->sh.alt_used = 1;

@@ -982,8 +982,12 @@ static void test_enumeration(void)
     CHECK(proc_terminate(p, (int32_t)desk_child->pid, SIGKILL, fd) == -EPERM);
     CHECK(proc_terminate(p, (int32_t)desk->pid, SIGKILL, fd) == -EPERM);
     CHECK(proc_terminate(desk, (int32_t)desk_child->pid, SIGTERM, none) == 0 && posted.pid == desk_child->pid);
-    fake_desktop_pid = 0;
+    /* fx-smallfix: an administrator (ciuki-stop from SSH, no authority descriptor) ends a program of
+     * the desktop's group, never the desktop; a standard user still may not. */
     p->subject->credential.group_count=2;p->subject->credential.groups[0]=544;p->subject->credential.groups[1]=545;
+    CHECK(proc_terminate(p, (int32_t)desk_child->pid, SIGKILL, none) == 0 && posted.pid == desk_child->pid);
+    CHECK(proc_terminate(p, (int32_t)desk->pid, SIGKILL, none) == -EPERM);
+    fake_desktop_pid = 0;
     CHECK(proc_terminate(p, (int32_t)desk_child->pid, SIGKILL, fd) == 0);
     /* Zombies are not targets; their records report state 3 and no threads. */
     stop_collect(other); g_current = pt->task;

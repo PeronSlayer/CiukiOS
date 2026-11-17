@@ -29,6 +29,19 @@ void desk_message(struct ciuki_message *m, unsigned op, unsigned n)
     m->data[0] = DESK_VERSION;
     m->data[1] = (uint8_t)op;
 }
+/* LAUNCH request: name, and the argument only when it is not empty. The desktop
+ * parser refuses a zero-length argument field (desk_parse, DESK_LAUNCH), so an
+ * empty argument must be omitted, as Files and the Help launcher do. */
+int desk_launch_message(struct ciuki_message *m, uint32_t serial, const char *name, const char *argument)
+{
+    size_t t = name ? strlen(name) : 0, a = argument ? strlen(argument) : 0;
+    if (!t || t > DESK_TITLE_MAX || a > DESK_ARG_MAX) return -EINVAL;
+    desk_message(m, DESK_LAUNCH, (unsigned)(12 + t + (a ? 4 + a : 0)));
+    desk_put32(m->data + 4, serial); desk_put32(m->data + 8, (uint32_t)t);
+    memcpy(m->data + 12, name, t);
+    if (a) { desk_put32(m->data + 12 + t, (uint32_t)a); memcpy(m->data + 16 + t, argument, a); }
+    return 0;
+}
 void desk_event_message(struct ciuki_message *m, unsigned op,
                         const struct ciuki_input_event *e)
 {
