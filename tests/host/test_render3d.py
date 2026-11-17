@@ -252,7 +252,7 @@ class RenderTests(unittest.TestCase):
         # 65: the owner's 2026-11-10 default, oracles off (trusted targets).
         # fx-q3native: 72 the img55 Quake III DRM_OPEN during the lease's 2D
         # activation (client waits for the display pin, bounded timeout).
-        for variant in range(1,73):
+        for variant in range(1,74):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

@@ -51,28 +51,53 @@ static void save_target(unsigned i)
         device.fullsize_qualified,device.perspective_qualified,device.depth24_qualified,
         device.color565_qualified,device.sample_delta_q16,device.filter_fraction_bits};
 }
+/* fx-savage16: a tiled plane of this mode, rounded as Mesa 7.11.2 and
+ * xf86-video-savage 2.3.9 round it (savage_accel.c SavageInitAccel: lDelta
+ * to 128 bytes, height to 16-row tiles), in whole pages. */
+static uint32_t target_plane(const struct fb_device *fb,unsigned bytes)
+{
+    uint32_t rows=(fb->height+15)&~15u;
+    return ((((fb->width*bytes+127)&~127u)*rows)+4095)&~4095u;
+}
 static void select_target(const struct fb_device *fb)
 {
     device.fullsize_qualified=device.perspective_qualified=device.depth24_qualified=device.color565_qualified=false;
     device.mode_width=fb->width; device.mode_height=fb->height;
-    for (unsigned i=0;i<3;i++) if (targets[i].full && targets[i].width==fb->width && targets[i].height==fb->height) {
-        const struct target_result *t=&targets[i];
-        device.fullsize_qualified=t->full; device.perspective_qualified=t->perspective;
-        device.depth24_qualified=t->depth24; device.color565_qualified=t->color565;
-        device.sample_delta_q16=t->sample_delta; device.filter_fraction_bits=t->filter_bits;
-        uint32_t rows=(fb->height+15)&~15u;
-        uint32_t color=((fb->width*4+127)&~127u)*rows;
-        uint32_t d24=3*((color+4095)&~4095u)+4*8192u+24576u;
-        if ((uint64_t)d24+device.texture_bytes>device.heap.bytes) device.depth24_qualified=false;
-        /* The texture pool is what this mode's largest admitted targets
-         * leave (f7-1213 review P3-1): a refused D24/S8 returns its share. */
-        uint32_t d16=2*((color+4095)&~4095u)+((((fb->width*2+127)&~127u)*rows+4095)&~4095u)+4*8192u+24576u;
-        uint32_t targets_bytes=device.depth24_qualified ? d24 : d16;
-        if (device.heap.bytes>targets_bytes+SAVAGE3D_TEXTURE_MIN) {
-            uint32_t pool=(device.heap.bytes-targets_bytes)&~4095u;
-            if (pool>device.texture_bytes) device.texture_bytes=pool;
+    const struct target_result *t=0;
+    struct target_result trusted;
+    for (unsigned i=0;i<3 && !t;i++)
+        if (targets[i].full && targets[i].width==fb->width && targets[i].height==fb->height) t=&targets[i];
+    /* fx-savage16: under the owner's 2026-11-10 driver method (oracles off)
+     * the minimum qualifies the engine, not three resolutions. The trial
+     * machine's 512x384x16 Quake III mode matched none of the probe sizes
+     * (640x480, 1024x768, 800x600), so Mesa answered -EOPNOTSUPP and every
+     * other mode (320x240, 400x300, 960x720, ...) fell back to the old
+     * encoder. Every mode the heap admits is trusted once the minimum has
+     * trusted one target; with the precision gate on, only the measured
+     * targets stay qualified. */
+    if (!t && !savage3d_precision_gate)
+        for (unsigned i=0;i<3 && !t;i++) if (targets[i].full) {
+            trusted=targets[i]; trusted.width=fb->width; trusted.height=fb->height;
+            trusted.full=trusted.perspective=trusted.depth24=trusted.color565=true;
+            t=&trusted;
         }
-        break;
+    if (!t) return;
+    device.fullsize_qualified=t->full; device.perspective_qualified=t->perspective;
+    device.depth24_qualified=t->depth24; device.color565_qualified=t->color565;
+    device.sample_delta_q16=t->sample_delta; device.filter_fraction_bits=t->filter_bits;
+    /* Budgets use this mode's own pixel size (fx-savage16; they assumed
+     * 32 bpp colour at every mode): two colour planes of fb->bpp, a D24/S8
+     * (4 bytes) or D16 plane, the guards and the probe scratch. */
+    uint32_t color=target_plane(fb,fb->bpp==16 ? 2u : 4u);
+    uint32_t d24=2*color+target_plane(fb,4)+4*8192u+24576u;
+    if ((uint64_t)d24+device.texture_bytes>device.heap.bytes) device.depth24_qualified=false;
+    /* The texture pool is what this mode's largest admitted targets
+     * leave (f7-1213 review P3-1): a refused D24/S8 returns its share. */
+    uint32_t d16=2*color+target_plane(fb,2)+4*8192u+24576u;
+    uint32_t targets_bytes=device.depth24_qualified ? d24 : d16;
+    if (device.heap.bytes>targets_bytes+SAVAGE3D_TEXTURE_MIN) {
+        uint32_t pool=(device.heap.bytes-targets_bytes)&~4095u;
+        if (pool>device.texture_bytes) device.texture_bytes=pool;
     }
 }
 static struct savage2d *pending_engine;
@@ -1620,6 +1645,9 @@ struct savage_mesa_client {
     struct drm_frame_perf perf;
     uint64_t control_us,read_bytes,upload_bytes;
     uint64_t submit_base,transfer_base,present_base,poll_base,fifo_base,stall_base;
+    /* fx-savage16: control_us split (event waits inside controls, number of
+     * controls) and the engine's GPU busy bases for the [3d] gpu record. */
+    uint64_t event_wait_us,controls,control_submit_us,busy_base,pending_base;
 };
 static uint64_t mesa_clock(const struct savage_mesa_client *m)
 { return m->device->engine->io.now_us(m->device->engine->io.ctx); }
@@ -1635,7 +1663,12 @@ static int mesa_submit(void *ctx,const uint32_t *words,unsigned count)
 static uint64_t mesa_tail(void *ctx)
 { return ((struct savage_mesa_client *)ctx)->device->engine->drm_tail; }
 static int mesa_wait(void *ctx,uint64_t ticket)
-{ return savage3d_mesa_wait(((struct savage_mesa_client *)ctx)->device,ticket); }
+{
+    struct savage_mesa_client *m=ctx;
+    uint64_t start=mesa_clock(m);
+    int e=savage3d_mesa_wait(m->device,ticket);
+    m->event_wait_us+=mesa_clock(m)-start;return e;
+}
 static void mesa_perf_emit(struct savage_mesa_client *m)
 {
     uint64_t now=mesa_clock(m);
@@ -1646,17 +1679,42 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
         pid,m->perf.start,now,m->perf.frames,m->perf.intervals,
         m->perf.intervals ? m->perf.sum_us/m->perf.intervals : 0,m->perf.max_us,
         m->perf.last ? now-m->perf.last : 0);
+    /* fx-savage16: control_us is the wall time of the DRM controls. It
+     * contains their PIO submission (control_submit_us, of which the FIFO
+     * credit wait is GPU backpressure) and the Linux EVENT_WAITs Mesa makes
+     * (event_wait_us: savageSwapBuffers limits the lag to one frame,
+     * texture uploads wait for idle); verify_us is the remainder, the
+     * pinned Linux verifier and its re-emission of the command stream. */
     klog_periodic("[3d] driver pid=%u control_us=%llu submit_us=%llu transfer_us=%llu present_us=%llu fence_poll_us=%llu fifo_wait_us=%llu",
         pid,m->control_us,m->submit_us-m->submit_base,m->transfer_us-m->transfer_base,
         m->present_us-m->present_base,s->poll_us-m->poll_base,s->fifo_wait_us-m->fifo_base);
+    uint64_t own=m->control_submit_us+m->event_wait_us;
+    klog_periodic("[3d] control pid=%u controls=%llu control_us=%llu submit_us=%llu event_wait_us=%llu verify_us=%llu",
+        pid,m->controls,m->control_us,m->control_submit_us,m->event_wait_us,m->control_us>own ? m->control_us-own : 0);
     /* fx-savagecob: cob_entries is the overflow buffer the PIO credit
      * includes (Linux cob_size; 0 = the 32 on-chip entries only). */
     klog_periodic("[3d] queue pid=%u transport=pio ring=%u ring_max=%u fifo_last=%u fifo_avg=%llu fifo_max=%u fifo_samples=%llu stalls=%llu dma=0 upload_bytes=%llu read_bytes=%llu cob_entries=%u",
         pid,s->drm_count,s->drm_high_water,s->fifo_used_last,
         s->fifo_samples ? s->fifo_used_sum/s->fifo_samples : 0,s->fifo_used_max,
         s->fifo_samples,s->fifo_waits-m->stall_base,m->upload_bytes,m->read_bytes,s->cob_entries);
+    /* fx-savage16: busy_us is time the engine provably held work (a lower
+     * bound of GPU busy), pending_us adds the observation latency, which
+     * depends on how often the worker polls (savage2d.h); wait_us is the
+     * CPU time spent waiting for the GPU (completion polls and FIFO
+     * credit). gpu: busy >= 80% of the window, the GPU limits the frame
+     * rate; cpu: busy < 80% and the CPU waited < 20% of the window for the
+     * GPU, so the GPU waits for the CPU; mixed otherwise. */
+    savage2d_gpu_split(s,now);
+    uint64_t window=now-m->perf.start;
+    uint64_t busy=s->gpu_busy_us-m->busy_base,pending=s->gpu_pending_us-m->pending_base;
+    uint64_t wait=(s->poll_us-m->poll_base)+(s->fifo_wait_us-m->fifo_base);
+    klog_periodic("[3d] gpu busy_us=%llu pending_us=%llu window_us=%llu wait_us=%llu frames=%llu pid=%u bound=%s",
+        busy,pending,window,wait,m->perf.frames,pid,
+        busy*10>=window*8 ? "gpu" : wait*5<window ? "cpu" : "mixed");
+    m->busy_base=s->gpu_busy_us; m->pending_base=s->gpu_pending_us;
     drm_frame_perf_reset(&m->perf,now);
     m->control_us=m->upload_bytes=m->read_bytes=0;
+    m->controls=m->control_submit_us=m->event_wait_us=0;
     m->submit_base=m->submit_us; m->transfer_base=m->transfer_us; m->present_base=m->present_us;
     m->poll_base=s->poll_us; m->fifo_base=s->fifo_wait_us; m->stall_base=s->fifo_waits;
     s->drm_high_water=s->drm_count; s->fifo_samples=s->fifo_used_sum=0; s->fifo_used_max=0;
@@ -1718,9 +1776,21 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     uint32_t color=(c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u;
     uint32_t depth=(c->depth_pitch*((c->height+15)&~15u)+4095u)&~4095u;
     c->front=c->heap_first+4096; c->back=c->front+color+8192; c->depth=c->back+color+8192;
-    uint32_t pool=s->heap_end-d->texture_bytes;
-    c->texture=pool+4096; c->texture_bytes=d->texture_bytes>=8192 ? (d->texture_bytes-8192)&~4095u : 0;
-    if(!c->texture_bytes || c->depth+depth+4096>pool || c->texture_bytes<SAVAGE3D_TEXTURE_MIN) {
+    /* fx-savage16: the card texture heap is everything the client's own
+     * planes leave, as xf86-video-savage 2.3.9 sizes it (savage_accel.c
+     * SavageInitAccel: textureSize = videoRambytes - cursor - COB -
+     * front - back - depth - pixmap cache; savage_dri.c SAVAGEDRIScreenInit
+     * passes it to Mesa, whose driCreateTextureHeap applies its own region
+     * granularity and LRU). The pool used to be the size budgeted for the
+     * owner's own encoder (32 bpp colour plus D24/S8 at every mode), which
+     * left a 16 bpp or D16 client's unused share idle. Only the guard pages
+     * between planes are CiukiOS's; the DRM client owns the heap exclusively
+     * (drm_dispatch refuses OPEN beside a hardware context and render3d
+     * creates none beside a DRM client). */
+    c->texture=c->depth+depth+8192;
+    uint64_t end=(uint64_t)c->heap_first+c->heap_bytes;
+    c->texture_bytes=end>(uint64_t)c->texture+4096u ? (uint32_t)((end-c->texture-4096u)&~4095ull) : 0;
+    if(!c->texture_bytes || c->texture_bytes<SAVAGE3D_TEXTURE_MIN) {
         s->host.free(s->host.ctx,m); return -ENOMEM;
     }
     *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=c->chipset,.generation=s->generation,
@@ -1749,10 +1819,15 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     m->perf.start=mesa_clock(m);
     m->poll_base=d->engine->poll_us; m->fifo_base=d->engine->fifo_wait_us;
     m->stall_base=d->engine->fifo_waits;
+    savage2d_gpu_split(d->engine,m->perf.start);
+    m->busy_base=d->engine->gpu_busy_us; m->pending_base=d->engine->gpu_pending_us;
     d->engine->drm_high_water=d->engine->drm_count;
     d->engine->fifo_samples=d->engine->fifo_used_sum=0; d->engine->fifo_used_max=0;
-    klog("[3d] mesa open width=%u height=%u color=%u depth=%u front=%08x back=%08x zbuf=%08x texture=%08x texture_bytes=%u pitch=%u",
-        c->width,c->height,c->color_bits,c->depth_bits,c->front,c->back,c->depth,c->texture,c->texture_bytes,c->color_pitch);
+    /* fx-savage16: cpp/zpp are Mesa's savageScreen->cpp/zpp (bytes per
+     * colour/depth pixel; upstream offers cpp=2 with zpp=2 only). */
+    klog("[3d] mesa open width=%u height=%u color=%u depth=%u front=%08x back=%08x zbuf=%08x texture=%08x texture_bytes=%u pitch=%u cpp=%u zpp=%u heap_bytes=%u",
+        c->width,c->height,c->color_bits,c->depth_bits,c->front,c->back,c->depth,c->texture,c->texture_bytes,c->color_pitch,
+        c->color_bits/8,c->depth_bits==16 ? 2u : 4u,c->heap_bytes);
     *out=m; return 0;
 }
 static void mesa_totals(const struct savage_mesa_client *m,const char *state,int error)
@@ -1783,11 +1858,12 @@ static int mesa_close(void *ctx)
 static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes)
 {
     struct savage_mesa_client *m=ctx;
-    uint64_t start=mesa_clock(m);
+    uint64_t start=mesa_clock(m),submitted=m->submit_us;
     int e=0;
     if(a->resource==0 /* DRM_SAVAGE_BCI_INIT */)e=xddx_dri1_resume(&m->dri1,m->service->generation);
     if(!e)e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
     m->control_us+=mesa_clock(m)-start;
+    m->control_submit_us+=m->submit_us-submitted; m->controls++;
     if(e) {
         /* The first refused control and every 1024th: Mesa treats a refused
          * command buffer as fatal, so this names what ended the client. */

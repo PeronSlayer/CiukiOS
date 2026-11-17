@@ -25,6 +25,7 @@ static struct bus {
     unsigned tag_head, tag_count;
     uint16_t event;
     uint64_t words, reads;
+    uint64_t busy_ns; /* fx-savage16: the model GPU's own busy time */
 } bus;
 static void retire(void)
 {
@@ -47,7 +48,7 @@ static void bus_write(void *ctx,uint32_t offset,uint32_t value)
     }
     if (!--bus.left && bus.vertex) cost+=bus.raster_ns;
     uint64_t start=bus.gpu_free_ns>bus.cpu_ns ? bus.gpu_free_ns : bus.cpu_ns;
-    bus.gpu_free_ns=start+cost;
+    bus.gpu_free_ns=start+cost; bus.busy_ns+=cost;
     CHECK(bus.count<RING);
     bus.finish[(bus.head+bus.count++)%RING]=bus.gpu_free_ns;
     if (bus.count>bus.peak) bus.peak=bus.count;
@@ -248,11 +249,46 @@ static void cob_plan(void)
     CHECK(savage_ddx_cob_plan(0x8a20,15532032,2u<<20,&l)<0);
     puts("Savage COB: upstream layout over the installed memory, firmware fallback and DisableCOB only when no COB fits PASS");
 }
+/* fx-savage16: the [3d] gpu record's estimate against the model GPU's
+ * own busy time. busy_us only adds time proven by reads the transport
+ * already makes, so it never exceeds the GPU's busy time (beyond the
+ * sub-microsecond gaps of a GPU faster than PIO between two words and
+ * whole-microsecond clock steps); pending_us adds the observation latency
+ * (this model polls only at the present, so it spans the frame's CPU work).
+ * Old code: neither counter exists. */
+static void gpu_estimate(void)
+{
+    static const struct { const char *name; uint64_t gpu_ns, cpu_ns; } cases[]={
+        {"gpu_bound",90000000u,10000000u},  /* 90 ms GPU, 10 ms CPU a frame */
+        {"cpu_bound",3000000u,60000000u},   /*  3 ms GPU, 60 ms CPU a frame */
+        {"trial_like",45000000u,20000000u}, /* fx-savagecob's 45 ms, game+verifier */
+    };
+    for (unsigned i=0;i<3;i++) {
+        struct savage2d *s=&test_engine;
+        start_cob(0x7e0000); bind_bus(BCI_FIFO_WORDS+COB_ENTRIES);
+        uint64_t t0=bus.cpu_ns,busy0=s->gpu_busy_us,pending0=s->gpu_pending_us,wait0=s->poll_us+s->fifo_wait_us;
+        struct run r=run_frames(6,cases[i].gpu_ns,cases[i].cpu_ns,4000000u);
+        CHECK(!r.error && !s->quarantined);
+        uint64_t now=bus.cpu_ns/1000u; savage2d_gpu_split(s,now);
+        uint64_t window=now-t0/1000u,busy=s->gpu_busy_us-busy0,pending=s->gpu_pending_us-pending0,truth=bus.busy_ns/1000u;
+        uint64_t wait=s->poll_us+s->fifo_wait_us-wait0;
+        printf("SAVAGE_GPU_MODEL case=%s window_us=%llu true_busy_us=%llu busy_us=%llu pending_us=%llu wait_us=%llu frame_us=%llu\n",
+            cases[i].name,(unsigned long long)window,(unsigned long long)truth,(unsigned long long)busy,
+            (unsigned long long)pending,(unsigned long long)wait,(unsigned long long)r.frame_us);
+        CHECK(busy<=truth+truth/50+64 && pending>=busy && pending<=window && !s->gpu_proof_open && !s->gpu_pending_open);
+        if (i==0) CHECK(truth*10>=window*8 && busy*10>=window*8);      /* bound=gpu */
+        if (i==1) CHECK(truth*4<window && busy*10<window*8 && wait*5<window); /* bound=cpu */
+        if (i==2) CHECK(busy*10>=truth*9);
+        finish();
+    }
+    puts("Savage GPU estimate: proven busy never exceeds the model GPU, gpu-bound >= 80%, cpu-bound waits < 20% PASS");
+}
 int main(void)
 {
     cob_plan();
     cob_admission();
     cob_full();
     cost_model();
+    gpu_estimate();
     return failures ? 1 : 0;
 }

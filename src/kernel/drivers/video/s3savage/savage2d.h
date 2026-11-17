@@ -80,6 +80,19 @@ struct savage2d {
     unsigned drm_head, drm_count;
     uint16_t drm_observed;
     uint64_t drm_tail, drm_done;
+    /* fx-savage16: GPU busy estimate from the reads the owner already makes
+     * (no extra register access). gpu_busy_us adds only time the engine is
+     * proven to hold work: from the queueing of a fully written Mesa batch
+     * to the last read that still saw queued words or a pending event,
+     * a FIFO credit wait with no batch outstanding, and a synchronous
+     * completion wait up to its last busy read. A queue read showing no
+     * word ends the proof. gpu_pending_us runs from the first queued batch
+     * to the read that proved the ring complete (busy plus observation
+     * latency). GPU work done while the CPU still writes a batch onto an
+     * idle ring overlaps CPU work and is attributed to neither. */
+    uint64_t gpu_busy_us, gpu_pending_us;
+    uint64_t gpu_proof_since, gpu_proof_seen, gpu_pending_since;
+    bool gpu_proof_open, gpu_pending_open;
     /* Never set by normal 2D activation. Only a completed guarded offscreen
      * 3D qualification may enable this shared-owner transport. */
     bool render3d_qualified;
@@ -229,6 +242,9 @@ int savage2d_drm_validate(const uint32_t *,unsigned);
 int savage2d_drm_wait(struct savage2d *,uint64_t);
 int savage2d_drm_poll(struct savage2d *);
 int savage2d_drm_finish(struct savage2d *);
+/* fx-savage16: closes the proven/pending GPU intervals at `now` for a
+ * per-second record; open intervals continue from there. */
+void savage2d_gpu_split(struct savage2d *,uint64_t now);
 int savage2d_drm_restore(struct savage2d *,uint32_t,const uint32_t [4]);
 int savage2d_render3d_batch(struct savage2d *, const uint32_t *, unsigned);
 /* fx-t29: one bounded window of a validated triangle stream. Whole commands

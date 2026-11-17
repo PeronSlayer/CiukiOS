@@ -25,9 +25,9 @@ static struct mesa_drm_config async_config3d(void)
         .heap_first=0x800000,.heap_bytes=sizeof(ram3d),.front=0x801000,.back=0x811000,
         .depth=0x821000,.texture=0x831000,.texture_bytes=4096,.color_pitch=256,.depth_pitch=128};
 }
-static void async_prepare3d(void)
+static void async_prepare3d_bpp(unsigned bpp)
 {
-    prepare(32);m.exact_clock=true;count3d=need3d=writes3d=0;
+    prepare(bpp);m.exact_clock=true;count3d=need3d=writes3d=0;
     restore_pbd3d[0]=m.reg[0x8170/4];restore_pbd3d[1]=m.reg[0x8174/4];
     async_hold3d=true;async_due3d=0;async_tag3d=0;
     gpu3d=(struct savage3d_device){.engine=&test_engine,.qualified=true,.generation=42,
@@ -37,6 +37,7 @@ static void async_prepare3d(void)
     m.reg[0x8128/4]=0x12345678;m.reg[SAVAGE3D_BCI_POWER/4]=0x3f00;
     memset(ram3d,0x71,sizeof(ram3d));
 }
+static void async_prepare3d(void) { async_prepare3d_bpp(32); }
 static void *async_alloc3d(void *ctx,size_t bytes) { (void)ctx;return calloc(1,bytes); }
 static void async_free3d(void *ctx,void *p) { (void)ctx;async_frees3d++;free(p); }
 static bool async_qualified3d(void *ctx,uint32_t g) { (void)ctx;return gpu3d.qualified && g==42; }
@@ -175,6 +176,28 @@ static void mesa_async3d(void)
         finish();
     }
     puts("fx-q3mesa3 lease presentation: one barrier/claim, sampled plane and front guards, overrun detection PASS");
+    /* fx-savage16: an RGB565/D16 Mesa client (cpp=zpp=2, 64-pixel tiles)
+     * presented to a 16 bpp lease scanout: the private tiled front is
+     * copied with the 16-bit descriptors, centred, guards sampled. */
+    {
+        async_prepare3d_bpp(16);async_hold3d=false;
+        struct mesa_drm_config c16={.width=64,.height=32,.color_bits=16,.depth_bits=16,
+            .heap_first=0x800000,.heap_bytes=sizeof(ram3d),.front=0x801000,.back=0x811000,
+            .depth=0x821000,.texture=0x831000,.texture_bytes=4096,.color_pitch=128,.depth_pitch=128};
+        const uint32_t fill16[]={0x4bcc8c00,c16.front,0x11100040,0xabcd,0,0x00020002};
+        CHECK(!savage3d_mesa_guards(&gpu3d,&c16,true));
+        CHECK(!savage3d_mesa_queue(&gpu3d,&c16,fill16,ARRAY_SIZE(fill16)));
+        unsigned copies=scanout_copies3d;
+        CHECK(!savage3d_mesa_present(&gpu3d,&c16,&device) && scanout_copies3d==copies+1);
+        CHECK(!gpu3d.mesa_active && !gpu3d.dirty && !accel_inflight && !drawing && !locks);
+        uint16_t pixel;memcpy(&pixel,device.mapped+16*device.pitch+16*2,2);CHECK(pixel==0xabcd);
+        memcpy(&pixel,device.mapped+15*device.pitch+15*2,2);CHECK(pixel==0); /* centring border */
+        /* A 32 bpp client never presents to the 16 bpp scanout. */
+        struct mesa_drm_config c32=async_config3d();
+        CHECK(savage3d_mesa_present(&gpu3d,&c32,&device)==-EOPNOTSUPP);
+        finish();
+    }
+    puts("fx-savage16 lease presentation: RGB565 Mesa front to a 16 bpp scanout, 16-bit descriptors, centred, guards PASS");
     /* fx-q3mesa3 cost model: a CPU-bound game's ~22 controls per frame,
      * each stream drained before the worker's next poll. Before: every poll
      * released (2D restore, power back) and every control re-entered
