@@ -66,6 +66,7 @@ void w32_thread_cleanup(struct proc_thread *t)
 /* fx-is5win16: an InstallShield 5 stub runs on the Win16 host; the
  * substitute bootstrap (is5boot.h) is the logged fallback. */
 #include "is5boot.h"
+#include "dosagent.h"
 /* f5-19b P6: the single process-creation choke point classifies every MZ
  * image (w32_win16_classify, f5-19a names). A Windows NE launched by a
  * process outside any Win16 group starts the builtin host image (also the
@@ -78,6 +79,13 @@ void w32_thread_cleanup(struct proc_thread *t)
 int w32_spawn(struct process *p, const struct ciuki_file *file, const struct proc_strings *s, uint64_t mask)
 {
     if (!s->argc || s->argc > 2) return -EINVAL;
+    /* fx-dosfromwin: an MS-DOS program (plain MZ, LE/LX, NE for OS/2,
+     * .COM, .PIF, .BAT) starts as the DOS agent before any Win16 or PE rule
+     * can refuse it with error 193 or 11. It runs before the IS5 admission:
+     * an IS5 stub is always a Windows NE (target OS 2), which
+     * w32_dos_kind() never names a DOS program. */
+    int bootstrap = dos_redirect(p, file, s, mask);
+    if (bootstrap != 1) return bootstrap;
     /* fx-is5win16 (win16-subsystem-contract.md, original-execution gate):
      * an admitted InstallShield 5 stub (SETUP.INS and an _INST32?.EX_
      * beside a Windows NE, or _ISDEL.EXE with its cleanup record) is a
@@ -102,7 +110,7 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
         if (probe.close) probe.close(probe.cookie);
         if (reason) {
             klog("[win32] is5 path=fallback reason=%s rule=%s pid=%u", reason, rule ? rule : "-", p->pid);
-            int bootstrap = is5_redirect(p, file, s, mask);
+            bootstrap = is5_redirect(p, file, s, mask);
             return bootstrap == 1 ? -ENOEXEC : bootstrap;
         }
         klog("[win32] is5 path=win16 pid=%u", p->pid);

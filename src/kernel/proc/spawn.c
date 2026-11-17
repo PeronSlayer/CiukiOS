@@ -190,12 +190,32 @@ int proc_stack_build(struct uaddr *u, const struct proc_strings *s,
 extern bool w32_is_pe(const struct ciuki_file *) __attribute__((weak));
 extern int w32_spawn(struct process *, const struct ciuki_file *, const struct proc_strings *, uint64_t) __attribute__((weak));
 extern bool w32_refuse_image_name(struct process *,const char *) __attribute__((weak));
+extern bool w32_dos_named(const struct ciuki_file *,const char *) __attribute__((weak));
+
+/* fx-dosfromwin: the last characters of argv[0]'s final component (its
+ * extension), since the process name keeps only 31 characters. */
+static void argv0_tail(const struct proc_strings *s, char tail[8])
+{
+    unsigned n = 0;
+    memset(tail, 0, 8);
+    for (uint32_t at = s->argc ? s->argv[0] : s->used; at < s->used; at++) {
+        char c = ((const char *)P2V(s->pages[at / PAGE_SIZE]))[at % PAGE_SIZE];
+        if (!c) break;
+        if (c == '/' || c == '\\') { n = 0; memset(tail, 0, 8); continue; }
+        if (n == 7) { memmove(tail, tail + 1, 6); n = 6; }
+        tail[n++] = c; tail[n] = 0;
+    }
+}
 
 static int prepare_image(struct process *p, const struct ciuki_file *file,
                           const struct proc_strings *strings, uint64_t mask)
 {
+    char tail[8];
+    argv0_tail(strings, tail);
     if(w32_refuse_image_name&&w32_refuse_image_name(p,p->name))return -ENOSYS;
-    if (w32_is_pe && w32_is_pe(file)) {
+    /* fx-dosfromwin: a .COM, .PIF or .BAT that is not MZ is an MS-DOS
+     * program too; the personality starts it as the DOS agent. */
+    if (w32_is_pe && (w32_is_pe(file) || (w32_dos_named && w32_dos_named(file, tail)))) {
         int err = w32_spawn ? w32_spawn(p, file, strings, mask) : -ENOSYS;
         if (!err) proc_launch_elf(p); /* image and ntdll mapped: end of the spawn stage */
         return err;

@@ -16,6 +16,8 @@
     "spawn exe=C:\\Program Files\\Ciuki Fixture\\fixture.exe command=\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\" \"C:\\Media\\Install\\readme.ciuki\"  cwd=C:\\Media\\Install",
     "spawn exe=other.exe command=\"other.exe\" cwd=C:\\Media\\Install",
     "spawn exe=C:\\Media\\Install\\setup.exe command=\"C:\\Media\\Install\\setup.exe\" cwd=E:\\",
+    "spawn exe=C:\\Dos\\game.pif command=\"C:\\Dos\\game.pif\" /x cwd=C:\\Dos",
+    "spawn exe=C:\\Dos\\game.pif command=\"C:\\Dos\\game.pif\" cwd=C:\\Dos",
     "spawn exe=C:\\Tools\\FM2VIEW.EXE command=\"C:\\Tools\\FM2VIEW.EXE\" /dde cwd=",
     "spawn exe=C:\\Tools\\FM2VIEW.EXE command=\"C:\\Tools\\FM2VIEW.EXE\" /dde cwd=",
     "spawn exe=C:\\Program Files\\User One\\viewer.exe command=\"C:\\Program Files\\User One\\viewer.exe\" \"C:\\A B.ciuki\" \"literal %1 with space\" \"%CIUKI_ASSOC_UNSET%\" cwd=",

@@ -752,6 +752,10 @@ class DesktopTests(unittest.TestCase):
         # all ask the desktop to restart without creating a VM or window.
         self.dosbox_loading_replay((42, 43, 44), False)
 
+    def test_dosbox_waited(self):
+        """fx-dosfromwin: DOS_RUN's waited mode (59 Close on exit on, 60 off)."""
+        self.dosbox_loading_replay((59, 60), False)
+
     def test_dosbox_restart_launch_fields(self):
         for scenario in range(50, 58):
             with self.subTest(scenario=scenario):
@@ -776,6 +780,9 @@ class DesktopTests(unittest.TestCase):
                 result = subprocess.run([str(binary), str(scenario)], capture_output=True, text=True,
                                         timeout=30, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
                 self.assertEqual(result.returncode, 0, f"scenario {scenario}: {result.stderr}")
+                if scenario in (59, 60):
+                    self.assertIn("PASS fx-dosfromwin waited scenario=%d " % scenario, result.stdout)
+                    continue
                 if 50 <= scenario <= 57:
                     self.assertIn("PASS fx-bc restart scenario=%d " % scenario, result.stdout)
                     continue

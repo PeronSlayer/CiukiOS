@@ -76,8 +76,8 @@ NT's NTVDM is not involved anywhere below.
 | Win16 KERNEL.WinExec of a NE | same Win16 group | same group (`w16_host_task`) | conforms |
 | Win16 search order | Windows 3.x is commonly documented with the current directory first; no primary source re-read here | task dir first, then cwd (`find_image`) | recorded, not changed (shared with DLL loading; no failing case; verify against the Windows 3.1 SDK before changing) |
 | Win16 search order (fx-is5win16) | Windows 3.1 Programmer's Reference Vol. 2: current dir, Windows, system, task dir, PATH | — | **fixed** in `w16_search` (search.c) for LoadLibrary/LoadModule/WinExec and OpenFile |
-| DOS program (plain MZ, .COM, .BAT, .PIF) from Win32 CreateProcess/WinExec/ShellExecute, `command.com /c` | runs in a DOS VM (Windows 98 WINOLDAP) | refused with 193 (`w32_win16_classify` → PE validator) | **open gap 1** (needs a desktop DOS-window launch with a waitable handle) |
-| DOS program from Win16 WinExec | DOS VM | error 11 | open, same gap |
+| DOS program (plain MZ, .COM, .BAT, .PIF) from Win32 CreateProcess/WinExec/ShellExecute, `command.com /c` | runs in a DOS VM (Windows 98 WINOLDAP) | refused with 193 (`w32_win16_classify` → PE validator) | gap 1, **closed by fx-dosfromwin** (`docs/validation/fx-dosfromwin.md`: the DOS agent) |
+| DOS program from Win16 WinExec | DOS VM | error 11 | closed by fx-dosfromwin |
 | 8.3 aliases of Joliet CD names | CDFS generates them | `iso9660.c` has no alias generation | open gap (unverified on media) |
 
 ## Part 1b — installer technology matrix (1995–2005)
@@ -105,7 +105,7 @@ replaces the vendor component; evidence ids refer to `tests/suites/*.json`.
 | DirectX DXSETUP / DSETUP | substitution (reports 4.07.00.0716 installed) | `sdk/win32/ldr/installer.c`, `upper/dsetup.c` | DirectXDeviceDriverSetupA |
 | Autorun launchers (MFC, Blizzard) | real | fx-hlautorun, Diablo/StarCraft pending | calibration |
 | Autorun VB5/VB6, Director projectors | unknown | none | fixtures |
-| DOS installers started from Windows | refused (193) | Part 1a | gap 1 |
+| DOS installers started from Windows | refused (193) before fx-dosfromwin; now the DOS agent | Part 1a, `fx-dosfromwin.md` | QEMU case `acc-installer-dos-from-win32` |
 
 ## Part 1c — decision: IS5 16-bit stubs stay on `is5boot` for now
 

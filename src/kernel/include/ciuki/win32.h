@@ -22,6 +22,17 @@ uint32_t w32_record_size(uint32_t operation);
 int w32_record_validate(const void *record, uint32_t bytes, bool win32);
 int32_t w32_syscall(struct trap_frame *tf);
 bool w32_is_pe(const struct ciuki_file *file);
+/* fx-dosfromwin: MS-DOS programs (pe.c, Wine get_image_params and
+ * CreateProcessInternalW rules) start as the DOS agent, the CiukiOS
+ * counterpart of Windows 98's WINOLDAP and Wine's winevdm: a Win32 process
+ * the caller waits on, which runs the program in a desktop DOS window and
+ * exits with its exit code. */
+#define W32_DOS_AGENT "C:\\System\\Win32\\dosagent.exe"
+enum w32_dos_kind { W32_DOS_NONE, W32_DOS_PROGRAM, W32_DOS_BATCH, W32_DOS_PIF };
+int w32_dos_kind(const struct ciuki_file *file, const char *name);
+bool w32_dos_named(const struct ciuki_file *file, const char *name);
+bool w32_dos_shell_name(const char *name);
+int w32_dos_command(char *out, unsigned cap, bool shell, const char *source, const char *command);
 int w32_pe_validate(const struct ciuki_file *file, struct w32_image *image);
 int w32_bootstrap_entry(struct process *, const struct w32_image *, uint32_t *);
 int w32_image_map(struct process *p, const struct ciuki_file *file, const struct w32_image *image, bool builtin);

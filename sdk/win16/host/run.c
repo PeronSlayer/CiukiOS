@@ -969,6 +969,26 @@ static uint32_t load(struct w16_host *h,unsigned i,uint32_t name,uint32_t parame
     return load_command(h,i,command,parameters,execute,dos_exec,show,result);
 }
 /* The command buffer holds 512 bytes; it is reused for a PE command line. */
+/* fx-dosfromwin: Wine 10.0 server/mapping.c get_image_params, as the
+ * kernel's w32_dos_kind: MZ without a Windows (NE target 2 or 4) or PE
+ * header, or a non-MZ file named .COM, .PIF or .BAT. */
+static int w16_dos_suffix(const char *name,const char *suffix) {
+    unsigned n=0,k=0;while(name[n])n++;while(suffix[k])k++;
+    if(n<=k || name[n-k-1]=='\\' || name[n-k-1]=='/' || name[n-k-1]==':')return 0;
+    for(unsigned j=0;j<k;j++){char c=name[n-k+j];if(c>='A' && c<='Z')c=(char)(c-'A'+'a');if(c!=suffix[j])return 0;}
+    return 1;
+}
+static int w16_dos_image(const uint8_t *bytes,uint32_t size,const char *name) {
+    if(size>=64 && bytes[0]=='M' && bytes[1]=='Z') {
+        uint32_t at=(uint32_t)bytes[60]|((uint32_t)bytes[61]<<8)|((uint32_t)bytes[62]<<16)|((uint32_t)bytes[63]<<24);
+        if(at<64 || at>16u*1024*1024 || at>size || size-at<2)return 1;
+        if(bytes[at]=='P' && bytes[at+1]=='E')return size-at<4;
+        if(bytes[at]=='N' && bytes[at+1]=='E' && size-at>0x36 && (bytes[at+0x36]==2 || bytes[at+0x36]==4))return 0;
+        return 1;
+    }
+    if(size>=4 && bytes[0]==0x7f && bytes[1]=='E' && bytes[2]=='L' && bytes[3]=='F')return 0;
+    return w16_dos_suffix(name,".com") || w16_dos_suffix(name,".pif") || w16_dos_suffix(name,".bat");
+}
 static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_t parameters,int execute,int dos_exec,uint16_t show,uint32_t *result) {
     char path[W16_MODULE_PATH],resolved[W16_MODULE_PATH],tail[128]={0};uint32_t error;
     unsigned n=0,start=command[0]=='"',at=start;
@@ -1003,7 +1023,15 @@ static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_
     if(!h->loader.open)return 126;
     error=h->loader.open(h->loader.open_cookie,path,&bytes,&size,resolved,sizeof(resolved));if(error){*result=error<32?error:2;return 0;}
     uint32_t pe=size>=64?((uint32_t)bytes[60]|((uint32_t)bytes[61]<<8)|((uint32_t)bytes[62]<<16)|((uint32_t)bytes[63]<<24)):size;
-    if(pe<=size && size-pe>=4 && bytes[pe]=='P' && bytes[pe+1]=='E') {
+    /* fx-dosfromwin: KERNEL.WinExec/LoadModule of an MS-DOS program (no
+     * Windows NE or PE header, or a .COM/.PIF/.BAT that is not MZ) runs it in
+     * a DOS window, as Windows 3.1 and 98 hand it to WINOLDAP (Microsoft KB
+     * Q83301); before, the NE loader refused it with error 11. The kernel's
+     * CreateProcess classifies it with the same rule (w32_dos_kind) and
+     * starts the DOS agent; the 16-bit result is an instance above 31. A
+     * LoadLibrary of such a file stays error 11. */
+    int dos=execute && w16_dos_image(bytes,size,resolved);
+    if(dos || (pe<=size && size-pe>=4 && bytes[pe]=='P' && bytes[pe+1]=='E')) {
         /* fx-installcompat: the Win32 child is the file the 16-bit search
          * found (KERNEL.WinExec/LoadModule: current directory, Windows and
          * system directories, the task's directory, PATH; Windows 3.1 SDK),

@@ -187,6 +187,131 @@ int desk_dos_pipe_launch(struct desktop *d,const char *program,const char *argum
         "--directory",startup.directory,"--profile-key",startup.profile};
     return desk_task_launch_args(d,"dosbox",args,9);
 }
+/* fx-dosfromwin: a .PIF named as the program. Windows 98 runs the program the
+ * PIF names with its settings (Resource Kit ch. 25 "Changing PIF Files"); the
+ * basic section holds the program (offset 24h, 63 bytes), the Start in folder
+ * (65h, 64 bytes) and the parameters (A5h, 64 bytes), the fields Wine 10.0
+ * reads (programs/winevdm/winevdm.c pifhead_t, read_pif_file, pif_cmd: the
+ * PIF's parameters only when the command line has none). A program without a
+ * folder is the PIF's neighbour. Writes the native program path, the
+ * arguments and the native directory; -errno. */
+int desk_dos_pif_target(const char *pif_native,const char *arguments,const char *directory,
+                        char *program,size_t program_cap,char *args_out,size_t args_cap,char *dir_out,size_t dir_cap)
+{
+    if(!pif_native || pif_native[0]!='/' || !arguments || !directory)return -EINVAL;
+    FILE *f=fopen(pif_native,"rb");if(!f)return -errno;
+    uint8_t head[0x171];size_t n=fread(head,1,sizeof(head),f);int bad=ferror(f);
+    if(fclose(f) || bad)return -EIO;
+    if(n<sizeof(head))return -ENOEXEC;
+    char name[64],start[65],params[65];
+    const struct { const uint8_t *at; size_t size; char *out; } fields[]={{head+0x24,63,name},{head+0x65,64,start},{head+0xA5,64,params}};
+    for(unsigned k=0;k<3;k++){
+        size_t len=0;while(len<fields[k].size && fields[k].at[len])len++;
+        memcpy(fields[k].out,fields[k].at,len);fields[k].out[len]=0;
+        while(len && fields[k].out[len-1]==' ')fields[k].out[--len]=0;
+        for(size_t j=0;j<len;j++)if((unsigned char)fields[k].out[j]<32 || (unsigned char)fields[k].out[j]>126)return -ENOEXEC;
+    }
+    if(!name[0])return -ENOEXEC;
+    int e;
+    if(name[1]==':' || name[0]=='\\' || name[0]=='/') {
+        if(name[0]=='\\' || name[0]=='/'){char drive[68];snprintf(drive,sizeof(drive),"C:%s",name);e=desk_w32_native_path(drive,program,program_cap);}
+        else e=desk_w32_native_path(name,program,program_cap);
+        if(e)return e;
+    } else {
+        const char *slash=strrchr(pif_native,'/');size_t folder=(size_t)(slash-pif_native)+1;
+        if(folder+strlen(name)+1>program_cap)return -ENAMETOOLONG;
+        memcpy(program,pif_native,folder);
+        for(size_t j=0;;j++){program[folder+j]=name[j]=='\\' ? '/' : name[j];if(!name[j])break;}
+    }
+    const char *use=*arguments ? arguments : params;
+    if(strlen(use)>=args_cap)return -E2BIG;
+    strcpy(args_out,use);
+    if(*directory){ if(strlen(directory)>=dir_cap)return -ENAMETOOLONG; strcpy(dir_out,directory); }
+    else if(start[0]) { e=desk_w32_native_path(start,dir_out,dir_cap);if(e)return e; }
+    else dir_out[0]=0;
+    return 0;
+}
+/* fx-dosfromwin: DOS_RUN's DOS Box (the DOS agent's request for a program a
+ * Win32 or Win16 caller started). Program and directory get the FAT aliases
+ * and DFV2 drive mapping of a shortcut launch (desk_w32_dos_prepare), so its
+ * PIF, _DEFAULT.PIF and Apps.inf adoption apply by the program's identity;
+ * a .PIF target runs the program it names with that PIF's settings for this
+ * launch (--pif). With DESK_DOS_RUN_SHELL the program is COMMAND.COM: the DOS
+ * session's own interpreter (C:\COMMAND.COM, its MS-DOS Prompt profile
+ * "@PROMPT", as Windows 98 gives COMMAND.COM the MS-DOS Prompt PIF) gets the
+ * caller's command line, redirection included. --waited makes the DOS Box
+ * report the program's exit word (DOS_PIPE_EXIT) and honour "Close on exit"
+ * at once, as Windows 98 does; with the caller's descriptors (pipe: the
+ * request's attachments wait in d->launch_pipe) it runs in pipe mode. The
+ * caller (client.c) sets the window's first state. Input thread only. */
+int desk_dos_run_launch(struct desktop *d,uint32_t flags,int pipe,const char *program,const char *arguments,const char *directory)
+{
+    static struct desk_launch_record record;static struct desk_dos_startup startup;
+    static char pif_path[260],target[260],args[126],dir[260];
+    if(!desk_task_launch_args)return -ENOSYS;
+    if(!program || !arguments || !directory || (flags&~3u))return -EINVAL;
+    if(strlen(program)>=sizeof(target) || strlen(arguments)>=sizeof(args) || strlen(directory)>=sizeof(dir))return -ENAMETOOLONG;
+    int e=0,pif=0,shell=!!(flags&2u);   /* DESK_DOS_RUN_SHELL */
+    memset(&record,0,sizeof(record));memset(&startup,0,sizeof(startup));
+    if(*directory){e=desk_w32_native_path(directory,dir,sizeof(dir));if(e)return e;}else dir[0]=0;
+    if(shell) {
+        /* The caller's own command line for COMMAND.COM (/C, /K, or none). */
+        for(const char *q=arguments;*q;q++)if(*q=='\r' || *q=='\n')return -EINVAL;
+        char cwd[260];
+        if(dir[0])snprintf(cwd,sizeof(cwd),"%s",dir);
+        else snprintf(cwd,sizeof(cwd),"/");
+        e=desk_w32_dos_path(cwd,startup.directory,sizeof(startup.directory),1);if(e)return e;
+        snprintf(startup.executable,sizeof(startup.executable),"C:\\COMMAND.COM");
+        snprintf(startup.arguments,sizeof(startup.arguments),"%s",arguments);
+        snprintf(startup.profile,sizeof(startup.profile),"@PROMPT");
+    } else {
+        e=desk_w32_native_path(program,target,sizeof(target));if(e)return e;
+        size_t len=strlen(target);
+        if(len>4 && !strcasecmp(target+len-4,".pif")) {
+            snprintf(pif_path,sizeof(pif_path),"%s",target);pif=1;
+            char resolved[260],pif_dir[260];
+            e=desk_dos_pif_target(pif_path,arguments,dir,resolved,sizeof(resolved),args,sizeof(args),pif_dir,sizeof(pif_dir));
+            if(e)return e;
+            snprintf(target,sizeof(target),"%s",resolved);snprintf(dir,sizeof(dir),"%s",pif_dir);
+        } else snprintf(args,sizeof(args),"%s",arguments);
+        record.show=1;snprintf(record.label,sizeof(record.label),"DOS");
+        if(strlen(target)>=sizeof(record.target) || strlen(args)>=sizeof(record.arguments) || strlen(dir)>=sizeof(record.directory))return -ENAMETOOLONG;
+        strcpy(record.target,target);strcpy(record.arguments,args);strcpy(record.directory,dir);
+        e=desk_w32_dos_prepare(&record,&startup);if(e)return e;
+        size_t tl=strlen(startup.executable);
+        if(tl>4 && !strcasecmp(startup.executable+tl-4,".bat")) {
+            /* A batch file runs as Wine's create_cmd_process runs it
+             * ("COMSPEC /s/c batch"), in a secondary COMMAND.COM: the DOS Box
+             * waits for that shell's exit, not for the batch's first
+             * program, and a PAUSE inside it is not the prompt. Its
+             * profile stays the batch file's. */
+            char line[sizeof(startup.arguments)];
+            int ln=snprintf(line,sizeof(line),"/C %s%s%s",startup.executable,startup.arguments[0] ? " " : "",startup.arguments);
+            if(ln<0 || (size_t)ln>125)return -E2BIG;
+            strcpy(startup.arguments,line);
+            snprintf(startup.executable,sizeof(startup.executable),"C:\\COMMAND.COM");
+            shell=1;
+        }
+    }
+    const char *argv[16];unsigned n=0;
+    argv[n++]="--waited";
+    if(pipe)argv[n++]="--pipe";
+    if(shell)argv[n++]="--shell";
+    argv[n++]="--executable";argv[n++]=startup.executable;argv[n++]="--arguments";argv[n++]=startup.arguments;
+    argv[n++]="--directory";argv[n++]=startup.directory;argv[n++]="--profile-key";argv[n++]=startup.profile;
+    if(pif){argv[n++]="--pif";argv[n++]=pif_path;}
+    return desk_task_launch_args(d,"dosbox",argv,n);
+}
+/* fx-dosfromwin: the DOS window's first state for the caller's
+ * STARTUPINFO wShowWindow: SW_SHOWMAXIMIZED (3) maximised; SW_HIDE (0),
+ * SW_SHOWMINIMIZED (2), SW_MINIMIZE (6), SW_SHOWMINNOACTIVE (7) and
+ * SW_FORCEMINIMIZE (11) minimised (a desktop window cannot be hidden; an
+ * installer's hidden batch step must not cover its own window); any other
+ * value normal. Values as a shortcut's Run (1, 3, 7). */
+unsigned desk_dos_run_show(uint32_t show)
+{
+    return show==3 ? 3u : (show==0 || show==2 || show==6 || show==7 || show==11) ? 7u : 1u;
+}
 /* Compatibility formatter; new callers retain all three startup fields. */
 int desk_w32_dos_command(const struct desk_launch_record *r,char *out,size_t cap)
 {

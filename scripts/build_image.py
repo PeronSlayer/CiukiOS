@@ -1102,6 +1102,8 @@ def win32_payloads(folder=None):
              "/System/Win16/win16host.exe": folder / "win16/win16host.exe",
              "/System/Win16/win16host.json": folder / "win16/win16host.json",
              "/System/Win32/is5boot.exe": folder / "is5boot.exe",
+             # fx-dosfromwin: the DOS agent (kernel DOS spawn, sdk/win32/dosagent).
+             "/System/Win32/dosagent.exe": folder / "dosagent.exe",
              "/system/licenses/IS5-blast.txt": ROOT / "sdk/win32/is5boot/blast-LICENSE.txt",
              "/System/Win32/SHIMS.INI": ROOT / "assets/win32/SHIMS.INI",
              "/System/Win32/BUILTIN.BIN": folder / "BUILTIN.BIN",

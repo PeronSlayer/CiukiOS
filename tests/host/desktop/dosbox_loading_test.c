@@ -73,6 +73,9 @@ static unsigned surfaces;
 static unsigned window_admitted, text_waits;
 static uint64_t clock_ms, enter_ms, first_frame_ms;
 static unsigned title_set, finished_panel, close_requests;
+/* fx-dosfromwin: 59/60 run as 23 (the program returns 20 ms after its command)
+ * in waited mode (DOS_RUN): 1 "Close on exit" on, 2 off. */
+static int waited_case; static unsigned pipe_exits; static int32_t pipe_exit_status;
 static int phase, scenario, armed, entered, presents, damage_count, error_seen, closed;
 static unsigned network_expected;
 static int network_custom;
@@ -158,6 +161,7 @@ int ciuki_channel_send(int fd, const struct ciuki_message *m, uint32_t flags)
     const struct ciuki_surface_info info = {sizeof(info), 640, 480, 2560, CIUKI_SURFACE_XRGB8888, sizeof(screen)};
     struct desk_packet p; assert(desk_parse(m, 1, &info, &p));
     if (p.opcode==DESK_CREATE_WINDOW) { assert(surfaces==1 && m->fds[0]==7); window_admitted++; }
+    if (p.opcode==DESK_DOS_PIPE_EXIT) { assert(waited_case && !pipe_exits++); pipe_exit_status=p.result; }
     if (p.opcode == DESK_DAMAGE) {
         damage_count++;
         unsigned x=desk_get32(m->data+4), y=desk_get32(m->data+8);
@@ -289,7 +293,7 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
     }
     if (op == CIUKI_DOSVM_CREATE) {
         assert(c->surface_fd == 8);
-        assert(c->launch.game==(scenario==6 || scenario==43 || network_custom ? 0u : 2u));
+        assert(c->launch.game==(scenario==6 || scenario==43 || network_custom || waited_case ? 0u : 2u));
         assert(dosvm_launch_network(c)==network_expected);
         assert(c->launch.kernel==CIUKI_DOSVM_UNIFIED);
         assert(c->launch.memory==CIUKI_DOSVM_MEMORY_PAGED);
@@ -384,6 +388,7 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
         if ((scenario==18 || scenario==19 || scenario==6) && presents) c->changed|=CIUKI_DOSVM_SAVE_FULL;
         if ((scenario==23 || scenario==24) && entered && clock_ms>enter_ms+20)
             c->changed=CIUKI_DOSVM_PROGRAM_RETURNED|CIUKI_DOSVM_SHELL_READY;
+        if (waited_case && entered && clock_ms>enter_ms+20) c->exit_status=CIUKI_DOSVM_EXIT_VALID|0x0203;
         /* 31: a game shown for 12 s returns (Close on exit closes the window);
          * 32: a game shown at 0.5 s returns at 2 s (Wolfenstein 3-D's memory
          * error after its signon screen): the window stays, "Finished - DOOM". */
@@ -418,6 +423,10 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
             c->scanlines.bits[0]=(1u<<1)|(1u<<17);c->scanlines.bits[265/32]=1u<<(265%32);
         } else { c->presentation.bands[0] = 5; c->presentation.bands[1] = 2; }
         return 0;
+    case CIUKI_DOSVM_SESSION:
+        /* The explicit startup checks the guest's directory before typing the command. */
+        assert(waited_case);
+        snprintf(startup_guest_directory,sizeof(startup_guest_directory),"D:\\DOOM"); return 0;
     case CIUKI_DOSVM_CLOSE:
         if (scenario==25) { errno=EBUSY; return -1; }
         if (scenario==12 && !close_declined) { errno=EBUSY; return -1; }
@@ -480,8 +489,43 @@ int main(int argc, char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc == 2 || argc == 3); scenario = atoi(argv[1]);
     if (argc==3) { nonvideo=(unsigned)atoi(argv[2]); assert(nonvideo==1 || nonvideo==2); }
-    assert(scenario>=0 && scenario<=58);
+    assert(scenario>=0 && scenario<=60);
     if (scenario==58) { shipped_full=1; scenario=33; }
+    if (scenario==59 || scenario==60) {
+        /* fx-dosfromwin: a program a Windows caller waits for. Windows 98
+         * closes its window when it ends with "Close on exit" (no early-exit
+         * hold: the caller is waiting) and keeps "Finished - DOOM" without
+         * it; the exit word goes to the desktop either way, and the DOS Box
+         * exits with AL. Before, the DOS Box had no --waited mode (exit 2). */
+        waited_case=scenario-58; scenario=23;
+        struct dosbox_profile p; char path[192];
+        assert(!dosbox_profile_default_key(&p,"C:\\DOOM\\DOOM.EXE"));
+        if (waited_case==2) { p.close_on_exit=0; assert(!dosbox_profile_save(&p)); }
+        char *waited[]={"dosbox","--name=DOOM","--waited","--executable","D:\\DOOM\\DOOM.EXE","--arguments","-config",
+                        "--directory","D:\\DOOM","--profile-key","C:\\DOOM\\DOOM.EXE"};
+        /* Option rules: --shell and --pif only with --waited, --pif absolute,
+         * --waited only with an explicit program and never CiukiDOS mode. */
+        char *shell_alone[]={"dosbox","--shell","--executable","C:\\COMMAND.COM","--arguments","","--directory","D:\\"};
+        char *pif_relative[]={"dosbox","--waited","--pif","GAME.PIF","--executable","D:\\G.EXE","--arguments","","--directory","D:\\"};
+        char *waited_bare[]={"dosbox","--waited","\\DOOM\\DOOM.EXE"};
+        char *waited_dosmode[]={"dosbox","--waited","--dos-mode","--executable","D:\\G.EXE","--arguments","","--directory","D:\\"};
+        struct { int argc; char **argv; } refused[]={{8,shell_alone},{10,pif_relative},{3,waited_bare},{9,waited_dosmode}};
+        for (unsigned k=0;k<sizeof(refused)/sizeof(*refused);k++) {
+            waited_mode=pipe_mode=dos_mode_session=0; memset(&startup,0,sizeof(startup));
+            assert(dosbox_main(refused[k].argc,refused[k].argv)==2 && !surfaces && !vm_created);
+        }
+        waited_mode=pipe_mode=dos_mode_session=0; memset(&startup,0,sizeof(startup));
+        int result=dosbox_main(11,waited);
+        assert(result==3 && pipe_exits==1 && pipe_exit_status==0x0203 && closed==1 && !error_seen);
+        if (waited_case==1) assert(!title_set && !close_requests);
+        else assert(title_set==1 && close_requests==1 && presents);
+        if (!dosbox_profile_path(p.key,path,sizeof(path))) (void)unlink(path);
+        (void)rmdir(DOSBOX_SETTINGS_DIR);
+        printf("PASS fx-dosfromwin waited scenario=%d %s\n",scenario+waited_case+35,waited_case==1 ?
+               "Close on exit closes at the program's end, exit word reported, exit code AL" :
+               "Close on exit off keeps Finished - DOOM until closed, exit word reported at the close");
+        return 0;
+    }
     if(scenario>=50) {
         struct dosbox_profile p;char path[192];
         assert(!dosbox_profile_default_key(&p,"C:\\LONG FOLDER\\GAME.EXE"));

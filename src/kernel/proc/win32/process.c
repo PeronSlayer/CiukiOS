@@ -143,6 +143,42 @@ static int executable(struct process *p, const char *image, const char *env,
     }
   return e;
 }
+/* fx-dosfromwin: the command interpreter. Windows 98 programs run batch
+ * steps as "command.com /c ..." or through COMSPEC (the C runtime's
+ * system(), Microsoft KB Q150956's CONSPAWN sample), and Wine starts a batch
+ * file as "COMSPEC /s/c" (dlls/kernelbase/process.c create_cmd_process).
+ * CiukiOS's interpreter is the DOS session's own (FreeCOM), not a native
+ * file: when the search finds no COMMAND.COM, the name is the one COMSPEC
+ * gives (or Windows 98's C:\WINDOWS\COMMAND.COM for a bare name), and the
+ * child is the DOS agent with --shell, which runs the command line in a DOS
+ * window's interpreter. A COMMAND.COM that exists is an ordinary DOS
+ * program. */
+static int dos_shell(struct process *p, const char *image, const char *env,
+                     char *resolved, struct ciuki_file *file) {
+  const char *name = image;
+  bool explicit = false;
+  for (const char *q = image; *q; q++)
+    if (*q == '/' || *q == '\\' || *q == ':')
+      explicit = true;
+  if (!explicit) {
+    name = "C:\\WINDOWS\\COMMAND.COM";
+    for (const char *v = env; *v; v += strlen(v) + 1)
+      if ((v[0] | 32) == 'c' && (v[1] | 32) == 'o' && (v[2] | 32) == 'm' &&
+          (v[3] | 32) == 's' && (v[4] | 32) == 'p' && (v[5] | 32) == 'e' &&
+          (v[6] | 32) == 'c' && v[7] == '=' && w32_dos_shell_name(v + 8) &&
+          strlen(v + 8) < FS_PATH_BYTES) {
+        bool quoted = false;
+        for (const char *q = v + 8; *q; q++)
+          quoted |= *q == '"';
+        if (!quoted)
+          name = v + 8;
+      }
+  }
+  if (strlen(name) >= FS_PATH_BYTES)
+    return -ENAMETOOLONG;
+  memcpy(resolved, name, strlen(name) + 1);
+  return w32_loader_open(p, W32_DOS_AGENT, file);
+}
 uint32_t w32_process_call(struct proc_thread *t,
                           struct ciuki_w32_spawn_args *a) {
   uint32_t priority = a->flags & (0x20u | 0x40u | 0x80u | 0x100u);
@@ -160,13 +196,14 @@ uint32_t w32_process_call(struct proc_thread *t,
     priority = t->process->w32 && t->process->w32->priority_class == 0x40
                    ? 0x40
                    : 0x20;
-  char *buffer = w32_alloc(32768 * 2 + FS_PATH_BYTES * 2 + CIUKI_PATH_MAX);
+  char *buffer = w32_alloc(32768 * 3 + FS_PATH_BYTES * 2 + CIUKI_PATH_MAX);
   if (!buffer) {
     a->error = 8;
     return 0;
   }
   char *command = buffer, *env = buffer + 32768, *image = env + 32768,
-       *resolved = image + FS_PATH_BYTES, *directory = resolved + FS_PATH_BYTES;
+       *resolved = image + FS_PATH_BYTES, *directory = resolved + FS_PATH_BYTES,
+       *shell_command = directory + CIUKI_PATH_MAX;
   struct ciuki_w32_startup startup = {0};
   char title[260] = {0};
   int startup_error =
@@ -187,8 +224,18 @@ uint32_t w32_process_call(struct proc_thread *t,
     err = -EINVAL;
   if (!err)
     err = executable(t->process, image, env, resolved, &file);
+  bool shell = false;
+  if (err == -ENOENT && w32_dos_shell_name(image)) {
+    shell = true;
+    err = dos_shell(t->process, image, env, resolved, &file);
+  }
   if (!err)
     qualified_image(t->process, resolved);
+  if (!err && shell) {
+    err = w32_dos_command(shell_command, 32768, true, resolved, command);
+    if (!err)
+      klog("[win32] dos agent shell=%s", resolved);
+  }
   if (!err)
     err = proc_prepare(t->process, &child);
   /* fx-bc-ax8: STARTF_USESTDHANDLES over native descriptors (anonymous
@@ -221,10 +268,14 @@ uint32_t w32_process_call(struct proc_thread *t,
     if (!strings)
       err = -ENOMEM;
   }
-  if (!err)
+  if (!err && shell)
+    err = proc_strings_add(strings, W32_DOS_AGENT, sizeof(W32_DOS_AGENT), false);
+  else if (!err)
     err = proc_strings_add(strings, resolved, (uint32_t)strlen(resolved) + 1,
                            false);
-  bool pe = !err && w32_is_pe(&file);
+  /* fx-dosfromwin: a DOS name (.COM, .PIF, .BAT) goes to the personality
+   * too, which starts the DOS agent for it. */
+  bool pe = !err && (w32_is_pe(&file) || w32_dos_named(&file, resolved));
   /* Native user-return does not yet have the Win32 suspension hook. */
   if (!err && !pe && (a->flags & 4)) {
     a->error = 120;
@@ -232,7 +283,8 @@ uint32_t w32_process_call(struct proc_thread *t,
     err = -EINVAL;
   }
   if (!err && pe)
-    err = proc_strings_add(strings, command, (uint32_t)strlen(command) + 1,
+    err = proc_strings_add(strings, shell ? shell_command : command,
+                           (uint32_t)strlen(shell ? shell_command : command) + 1,
                            false);
   if (!err)
     for (unsigned at = 0; at < a->environment_bytes && env[at];) {
@@ -360,6 +412,6 @@ uint32_t w32_process_call(struct proc_thread *t,
   if (file.close)
     file.close(file.cookie);
   proc_strings_free(strings);
-  w32_free(buffer, 32768 * 2 + FS_PATH_BYTES * 2 + CIUKI_PATH_MAX);
+  w32_free(buffer, 32768 * 3 + FS_PATH_BYTES * 2 + CIUKI_PATH_MAX);
   return 0;
 }
