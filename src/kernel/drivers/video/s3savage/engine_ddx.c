@@ -7,7 +7,11 @@
 #include "savage2d.h"
 #include "engine_ddx.h"
 #include "../xddx/include/vgahw.h"
-static struct xddx_vgahw vga;
+#include "permanent.h"
+/* The retained VGA snapshot (font planes included), allocated once at the
+ * first engine start like the X server's vgaHWGetHWRec/vgaHWSaveFonts,
+ * never in the kernel image (fx-q3lease boot-map headroom). */
+static struct xddx_vgahw *engine_vga;
 static uint8_t vin(void *arg,uint16_t port)
 { struct savage2d *s=arg;return s->io.read_port(s->io.ctx,port); }
 static void vout(void *arg,uint16_t port,uint8_t value)
@@ -57,13 +61,13 @@ static int init(void *arg,const struct xddx_crtc_mode *m,struct xddx_vga *r)
 { struct savage2d *s=arg;xddx_vga_mode(m,s->fb->bpp,s->fb->pitch,r);return 0; }
 static int save(void *arg,struct xddx_vga *r,unsigned flags)
 {
-    vga.bus=(struct vga_hardware_bus){.arg=arg,.in=vin,.out=vout,.readable_enable=true};
-    return xddx_vga_save(&vga,r,flags);
+    engine_vga->bus=(struct vga_hardware_bus){.arg=arg,.in=vin,.out=vout,.readable_enable=true};
+    return xddx_vga_save(engine_vga,r,flags);
 }
 static int restore(void *arg,const struct xddx_vga *r,unsigned flags)
-{ (void)arg;return xddx_vga_restore(&vga,r,flags); }
+{ (void)arg;return xddx_vga_restore(engine_vga,r,flags); }
 static int protect(void *arg,bool on)
-{ (void)arg;return xddx_vga_protect(&vga,on); }
+{ (void)arg;return xddx_vga_protect(engine_vga,on); }
 static int fb_write(void *arg,uint32_t at,const void *data,uint32_t bytes)
 {
     struct savage2d *s=arg;
@@ -72,7 +76,8 @@ static int fb_write(void *arg,uint32_t at,const void *data,uint32_t bytes)
 }
 int savage_engine_ddx_start(struct savage2d *s)
 {
-    vga.fonts=false;
+    if (!engine_vga && !(engine_vga=savage_permanent(sizeof(*engine_vga)))) return -ENOMEM;
+    engine_vga->fonts=false;
     uint16_t device=0;
     for(unsigned i=0;i<pci_count();i++) {
         const struct pci_func *p=pci_get(i);

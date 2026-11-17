@@ -1892,8 +1892,20 @@ void savage2d_record(void)
 }
 /* Safe mode never reaches the activation code. */
 void savage2d_summary_safe_mode(void) { summary(false, "safe_mode"); }
+static const char framebuffer_absent[] = "framebuffer_absent";
 static const struct accel_ops *decline(const char *reason)
 {
+    if (reason == framebuffer_absent) {
+        /* fx-q3lease item 3: a mode transaction (a full-screen lease set by
+         * the video BIOS, or its revoke) is in flight. The engine is not
+         * quarantined and the session summary keeps its value: fbdev
+         * defers this attempt and its fbdev_change_end schedules the next
+         * one against the leased framebuffer (fx-accelrace). */
+        klog("[accel] savage deferred reason=framebuffer_absent quarantined=0");
+        attempt_in_progress = false;
+        attempt_persisted = false;
+        return 0;
+    }
     summary(false, reason);
     klog("[accel] savage quarantined reason=%s us=%llu reset_us=%llu poll_us=%llu trace_us=%llu status=%08x status_valid=%u",
         reason, activation_elapsed(), engine.reset_us, engine.poll_us, trace_us, engine.status, engine.status_logged);
@@ -1920,7 +1932,7 @@ static const char *eligibility(const struct fb_device *d, const struct pci_func 
         if (p && p->class_code == 3) { displays++; gpu = p; }
     }
     if (displays != 1 || !savage2d_supported(gpu)) return "unsupported_device";
-    if (!d || !d->present) return "framebuffer_absent";
+    if (!d || !d->present) return framebuffer_absent;
     if (!(gpu->command & 1u)) return "io_decode_disabled";
     if (!(gpu->command & 2u)) return "memory_decode_disabled";
     enum savage_chip chip = savage2d_chip(gpu->device);
@@ -2208,8 +2220,13 @@ int savage2d_recover(const char **why)
     *why = "render3d_fault";
     return 0;
 }
+/* fx-q3lease: the mode provider's permanent DDX storage is taken at driver
+ * start, while large page runs are still available (platform.c). Fixtures of
+ * the 2D owner alone do not link the provider. */
+extern int savage_display_reserve(void) __attribute__((weak));
 const struct accel_ops *savage2d_init(const struct fb_device *d, struct vfs *vfs)
 {
+    if (savage_display_reserve) (void)savage_display_reserve();
     const struct savage_io io = {0, hw_read, hw_write, hw_now, hw_delay,
         hw_drain, hw_fault, hw_read8, hw_write8, hw_port_read, hw_port_write, hw_read16, hw_write16};
     return init_with_io(d, vfs, &io);

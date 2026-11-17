@@ -101,7 +101,13 @@ bool savage_display_supported(const struct fb_device *f,uint16_t mode)
 int savage_display_write(uint32_t offset,const void *p,uint32_t bytes)
 { (void)offset;(void)p;(void)bytes;return 0; }
 int savage_display_prepare(const struct fb_device *f,uint16_t mode)
-{ assert(f->present && (mode==3 || mode==0x13 || dos_video_mode(mode))); native_prepares++; return native_supported ? 0 : -EOPNOTSUPP; }
+{
+    assert(f->present && (mode==3 || mode==0x13 || dos_video_mode(mode))); native_prepares++;
+    /* The DDX provider (platform.c) prepares only through its supported()
+     * check: standard VGA modes belong to the video BIOS. */
+    if (ddx_fixture && !savage_display_supported(f,mode)) return -EOPNOTSUPP;
+    return native_supported ? 0 : -EOPNOTSUPP;
+}
 int savage_display_begin(uint16_t mode)
 { (void)mode; assert(suspended && !fbdev_get()->present && !accel_ports_owned); native_begins++; event(11); return native_begin_error; }
 int savage_display_end(void)
@@ -382,8 +388,10 @@ int biosvm_video_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
     (void)data;(void)bytes;
     r->eax=0x004F;return 0;
 }
+static int fs_end_error;
 int biosvm_video_fullscreen_end(uint16_t mode,uint8_t info[256]) {
     assert(suspended && !fbdev_get()->present && mode==0x118); event(10);
+    if (fs_end_error) return fs_end_error;
     if (fs_end_failure) return -EIO;
     mode_info(mode,info); if (firmware_banked) banked_reply(info); return 0;
 }
@@ -461,7 +469,7 @@ static void fixture(void)
     fullscreen_banked=firmware_banked=false;banked_writes=0;banked_write_error=0;
     fullscreen_display=fullscreen_native=awaiting_native_frame=suspended=fs_begin_failure=fs_end_failure=false;
     native_supported=false;native_begin_error=native_end_error=native_publish_error=0;
-    ddx_fixture=false;ddx_timings=ddx_vbe_calls=0;
+    ddx_fixture=false;ddx_timings=ddx_vbe_calls=0;fs_end_error=0;
     present_provider=0; native_publishes=0;
     fullscreen_return_timed=false;fullscreen_return_tick=0;
     fullscreen_recovering=fullscreen_log_failed=false;
@@ -614,6 +622,19 @@ static void present_mode_tests(void)
         assert(!switches && native_ends==1 && native_recovered && fbdev_get()->present && !present_provider);
         assert(display_change_counter()); /* desktop must learn the rollback mapping's generation */
     }
+    /* fx-q3lease item 4: with the video BIOS available, a native entry or
+     * publication failure that the driver rolled back cleanly is not a
+     * refused request: the firmware sets the same app mode at once. */
+    for (unsigned publish=0;publish<2;publish++) {
+        fixture(); is_supersavage=native_supported=suspended=true;
+        g_boot.display.modes[1].pitch=1280;
+        if (publish) native_publish_error=-EIO; else native_begin_error=-EIO;
+        assert(!display_set_for_present(&desktop,0x111,true));
+        assert(switches==1 && called[0]==0x111 && native_ends==1 && native_recovered && !present_provider);
+        assert(fbdev_get()->present && fbdev_get()->mode_id==0x111 && strstr(mode_paths,"native-failed-firmware-vbe"));
+        assert(!display_set_for_present(&desktop,0x118,true) && switches==2 && called[1]==0x118 && native_ends==1);
+    }
+    puts("PASS fx-q3lease present: a cleanly rolled-back native failure falls back to firmware VBE for the same request");
     puts("PASS fx-biosvm present: layout alias skips all mode sets; geometry/pitch changes require transactions; native packed grant/restore and failed-entry rollback with BIOS unavailable");
 }
 static void switch_tests(void)
@@ -1028,7 +1049,9 @@ static void return_logging_tests(void)
         /* fx-22: return steps wait (bounded) for the FAT watermark the
          * storage worker commits; still no raw-trail sync on the caller. */
         assert(blackbox_syncs==raws);
-        assert(log_syncs-syncs==(failure==2 ? 0u : 4u) && !log_requests);
+        /* watchdog-return, guest-revoke, desktop-restore, native-restore
+         * (fx-q3lease item 6) and desktop-restored. */
+        assert(log_syncs-syncs==(failure==2 ? 0u : 5u) && !log_requests);
         assert(log_errors==(failure ? 1u : 0u));
         assert(g_ticks-start<=50 && g_ticks-start<=NATIVE_RETURN_MS);
         printf("F1-80 display return log failure=%u watchdog-return->desktop-restored=%llums synchronous_io=0 errors=%u PASS\n",
@@ -1346,6 +1369,54 @@ static void fullscreen_mode_tests(void)
     assert(!memcmp(&previous,&desktop_snapshot,sizeof(previous)));
     assert(!display_fullscreen_end() && native_ends==1 && !suspended);
     puts("PASS Savage DDX DOS VBE routing: retained provider, SwitchMode, broker pass-through and original desktop snapshot");
+    /* fx-q3lease item 6: the trial machine's sequence on a DDX-owned desktop
+     * (Duke Nukem 3D: VESA 101h, then 103h, back to text, hotkey return),
+     * repeated, then a text-only guest. The DDX gives the head back
+     * (LeaveVT, provider end) before the firmware sets any mode, the return
+     * records which owner restores the desktop, and every cycle restores. */
+    for (unsigned cycle=0;cycle<3;cycle++) {
+        fixture();dos_physical_fixture();is_supersavage=native_supported=ddx_fixture=true;
+        struct fb_device desktop_mode=*fbdev_get();
+        assert(!display_fullscreen_begin(0x101) && fullscreen_native && !native_ends);
+        assert(!display_fullscreen_set_mode(0x103) && fullscreen_native && !native_ends);
+        unsigned before=sequence_count;
+        assert(!display_fullscreen_set_mode(3) && !fullscreen_native && native_ends==1);
+        bool left=false,firmware_after_leave=false;
+        for (unsigned i=before;i<sequence_count;i++) {
+            if (sequence[i]==12) left=true;
+            if (sequence[i]==9) { assert(left); firmware_after_leave=true; }
+        }
+        assert(firmware_after_leave);
+        entry_step_count=0;
+        assert(!display_fullscreen_end() && !suspended && fbdev_get()->present);
+        bool restored_by_firmware=false;
+        for (unsigned i=0;i<entry_step_count;i++) {
+            assert(strcmp(entry_steps[i],"native-restore"));
+            if (!strcmp(entry_steps[i],"firmware-restore")) restored_by_firmware=true;
+        }
+        assert(restored_by_firmware && native_ends==1);
+        assert(fbdev_get()->mode_id==desktop_mode.mode_id && fbdev_get()->pitch==desktop_mode.pitch);
+    }
+    fixture();dos_physical_fixture();is_supersavage=native_supported=ddx_fixture=true;
+    for (unsigned cycle=0;cycle<3;cycle++) {
+        /* A text guest on the DDX desktop: the video BIOS owns text modes;
+         * the DDX never began a head, so none is left owned. */
+        assert(!display_fullscreen_begin(3) && !fullscreen_native && !native_begins);
+        entry_step_count=0;
+        assert(!display_fullscreen_end() && !suspended && fbdev_get()->present && !native_begins);
+        bool firmware_restore=false;
+        for (unsigned i=0;i<entry_step_count;i++) if (!strcmp(entry_steps[i],"firmware-restore")) firmware_restore=true;
+        assert(firmware_restore);
+        g_ticks+=16; display_frame_complete(fbdev_get()->generation,false); /* the desktop repainted */
+    }
+    /* A broker that does not answer within its bound (biosvm returns
+     * -ETIMEDOUT, logged there) is a failed primary restore: the fallback
+     * runs and the return completes with a result instead of waiting. */
+    fixture();dos_physical_fixture();is_supersavage=native_supported=ddx_fixture=true;
+    assert(!display_fullscreen_begin(0x101) && !display_fullscreen_set_mode(3) && !fullscreen_native);
+    fs_end_error=-ETIMEDOUT;
+    assert(!display_fullscreen_end() && !fullscreen_display && !switching && !suspended && fbdev_get()->present);
+    puts("PASS fx-q3lease DOS return on a DDX desktop: LeaveVT before firmware, VESA 103h/text guests repeated, named restore owner, bounded broker fallback");
     fixture();dos_physical_fixture();is_supersavage=native_supported=true;
     assert(!display_fullscreen_begin(0x13) && fullscreen_native);
     struct fb_device original=previous;

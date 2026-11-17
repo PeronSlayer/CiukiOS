@@ -9,6 +9,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include "src/kernel/drivers/video/xddx/include/bios.h"
+#include <stdarg.h>
 static struct model card_model;
 static struct resource ledger[32];
 static unsigned ledger_count,bios_calls,map_calls,revoke_calls,fail_claim,fail_map,fail_bios,fail_release;
@@ -46,7 +47,7 @@ void *vmm_replace_mmio(void *w,uint32_t cap,uint32_t physical,uint32_t bytes)
 {
     assert(bytes<=cap);if(++map_calls==fail_map)return NULL;
     if(physical==0xa0000)return aperture_bytes;
-    if(physical==0xe1000000)return card_model.mmio;
+    if(physical==(pci.bar[0]&~15u))return card_model.mmio;
     return w;
 }
 void *vmm_replace_framebuffer(void *w,uint32_t cap,uint32_t physical,uint32_t bytes)
@@ -59,8 +60,59 @@ bool deadline_passed(uint64_t d){return g_ticks>=d;}
 int udelay(uint32_t us){card_model.delay+=us;return 0;}
 void kpreempt_point(void){}
 int biosvm_video_prepare(void){return 0;}
+/* owner.c (linked for the shared savage2d symbols) and the platform glue log
+ * through klog; the fixture keeps every line for the step assertions. */
+static char klog_text[16384];static unsigned klog_used;
+void klog(const char *fmt,...)
+{
+    va_list ap;va_start(ap,fmt);char line[512];int n=vsnprintf(line,sizeof(line),fmt,ap);va_end(ap);
+    if(n<0)return;if((unsigned)n>=sizeof(line))n=sizeof(line)-1;
+    if(klog_used+(unsigned)n+2<sizeof(klog_text)){memcpy(klog_text+klog_used,line,(size_t)n);klog_used+=(unsigned)n;klog_text[klog_used++]='\n';klog_text[klog_used]=0;}
+}
+uint64_t ktime_cycles(void){return g_ticks;}
+void task_yield(void){}
+int registry_offer_takeover(int h,gen_t g,const char *successor,registry_idle_proof_fn proof)
+{(void)h;(void)g;(void)successor;(void)proof;return -95;}
 int biosvm_xddx_quarantine(const struct xddx_bios_lease *l)
 {for(unsigned i=0;i<4;i++)registry_quarantine(l->handles[i],l->generations[i]);return 0;}
+/* fx-q3lease: the trial machine's video BIOS catalogue (bios_count=37 in
+ * its boot log; the 28 linear modes the boot loader listed are reproduced). */
+static const struct {uint16_t id,w,h,bpp;} panel_modes[]={
+    {0x100,640,400,8},{0x101,640,480,8},{0x103,800,600,8},{0x105,1024,768,8},{0x10e,320,200,16},
+    {0x10f,320,200,32},{0x111,640,480,16},{0x112,640,480,32},{0x114,800,600,16},{0x115,800,600,32},
+    {0x117,1024,768,16},{0x118,1024,768,32},{0x12e,320,200,8},{0x131,320,240,8},{0x133,320,240,16},
+    {0x134,320,240,32},{0x141,400,300,8},{0x143,400,300,16},{0x144,400,300,32},{0x151,512,384,8},
+    {0x153,512,384,16},{0x154,512,384,32},{0x171,720,480,8},{0x173,720,480,16},{0x175,720,480,32},
+    {0x17c,720,576,8},{0x17e,720,576,16},{0x17f,720,576,32}};
+#define PANEL_MODES (sizeof(panel_modes)/sizeof(panel_modes[0]))
+/* Listed by 4F00h but refused by 4F01h on the panel (status 014Fh). */
+static const uint16_t panel_refused[]={0x107,0x11a,0x11b};
+static bool panel_catalogue;
+static int panel_firmware(struct xddx_regs *r,void *data,unsigned bytes)
+{
+    uint8_t *p=data;
+    if(r->ax==0x4f00){
+        memset(p,0,bytes);
+        unsigned n=0;
+        for(unsigned i=0;i<PANEL_MODES;i++,n++)memcpy(p+512+n*2,&panel_modes[i].id,2);
+        for(unsigned i=0;i<3;i++,n++)memcpy(p+512+n*2,&panel_refused[i],2);
+        uint16_t last=0xffff;memcpy(p+512+n*2,&last,2);r->ax=0x4f;return 0;
+    }
+    if(r->ax==0x4f01){
+        memset(p,0,bytes);r->ax=0x14f;
+        for(unsigned i=0;i<PANEL_MODES;i++)if(panel_modes[i].id==(r->cx&0x1ff)){
+            unsigned w=panel_modes[i].w,h=panel_modes[i].h,bpp=panel_modes[i].bpp,pitch=w*(bpp/8);
+            p[0]=0x9b;p[16]=(uint8_t)pitch;p[17]=(uint8_t)(pitch>>8);
+            p[18]=(uint8_t)w;p[19]=(uint8_t)(w>>8);p[20]=(uint8_t)h;p[21]=(uint8_t)(h>>8);
+            p[24]=1;p[25]=(uint8_t)bpp;p[27]=bpp==8?4:6;r->ax=0x4f;
+        }
+        return record(&card_model,BIOS,r->ax,r->bx,r->cx,r->dx);
+    }
+    if(r->ax==0x4f14 && r->bx==0x0201){r->ax=0x4f;r->di=60;r->dx=0;return record(&card_model,BIOS,r->ax,r->bx,r->cx,r->dx);}
+    /* The panel's refresh is fixed: the S3 set-refresh call answers 014Fh. */
+    if(r->ax==0x4f14 && r->bx==0x0001){int e=record(&card_model,BIOS,r->ax,r->bx,r->cx,r->dx);r->ax=0x14f;return e;}
+    return bios(&card_model,r);
+}
 static int mock_firmware(void *arg,struct xddx_regs *r,void *data,unsigned bytes)
 {
     const struct xddx_bios_lease *l=arg;
@@ -68,6 +120,7 @@ static int mock_firmware(void *arg,struct xddx_regs *r,void *data,unsigned bytes
     assert(xddx_bios_request(&call,bytes));assert(l->deadline_ms>g_ticks);
     for(unsigned i=0;i<4;i++)assert(ledger[l->handles[i]].generation==l->generations[i] && ledger[l->handles[i]].state==RS_ACTIVE);
     if(++bios_calls==fail_bios)return -5;
+    if(panel_catalogue)return panel_firmware(r,data,bytes);
     if(r->ax==0x4f00){
         uint8_t *p=data;memset(p,0,bytes);
         for(unsigned i=0;i<9;i++){uint16_t id=(uint16_t)(0x100+i);memcpy(p+512+i*2,&id,2);}
@@ -110,6 +163,25 @@ static void reset_platform(void)
         (uint16_t)(i%3==0?8:i%3==1?16:32),(uint16_t)((i/3==0?640:i/3==1?800:1024)*(i%3==0?1:i%3==1?2:4)),1,0};
     init_model(&card_model,0x8c2e,true);g_ticks=0;
 }
+static void panel_platform(void)
+{
+    /* fx-q3lease: the trial machine. SuperSavage/IX with BAR0 MMIO, BAR1
+     * linear framebuffer and no BAR2, 15532032 bytes of VRAM, a 1024x768 TFT
+     * panel without EDID, the desktop in BIOS mode 118h. */
+    reset_platform();panel_catalogue=true;
+    pci.bar[0]=0xc0100000;pci.bar[1]=0xe8000008;pci.bar[2]=0;pci.command=7;
+    struct fb_device f=initial();f.phys=0xe8000000;f.mode_id=0x118;current_fb=f;
+    ledger[0]=(struct resource){RES_MMIO,f.phys,f.phys+f.size,"fbdev",42,RS_QUIESCING,false};
+    g_boot.display.vram_bytes=15532032;g_boot.display.mode_count=PANEL_MODES;
+    for(unsigned i=0;i<PANEL_MODES;i++)g_boot.display.modes[i]=(struct ciuki_boot_display_mode){panel_modes[i].id,
+        panel_modes[i].w,panel_modes[i].h,panel_modes[i].bpp,(uint16_t)(panel_modes[i].w*(panel_modes[i].bpp/8)),1,0};
+    init_model(&card_model,0x8c2e,true);
+}
+static void panel_restore(void)
+{
+    panel_catalogue=false;pci.bar[0]=0xe1000000;pci.bar[1]=0xe0000000;pci.bar[2]=0xe2000000;pci.command=3;
+}
+static void panel_lease(void);
 static void all_released(void)
 {for(unsigned i=1;i<ledger_count;i++)assert(ledger[i].state==RS_RELEASED);}
 int main(void)
@@ -152,6 +224,38 @@ int main(void)
     reset_platform();assert(!savage_display_prepare(&f,0x111));assert(!savage_display_begin(0x111));
     fail_release=resources[REGISTERS].handle;assert(savage_display_end()==-5);assert(!ddx && !resources[REGISTERS].mapped);
     assert(ledger[fail_release].state==RS_QUARANTINED);
+    reset_platform();fail_bios=1;klog_used=0;klog_text[0]=0;
+    assert(!savage_display_prepare(&f,0x111));assert(savage_display_begin(0x111)<0);
+    assert(strstr(klog_text,"[savage-ddx] step=vbe-info mode=273 error=-5"));assert(!savage_display_end());all_released();
     puts("Runtime Savage DDX: partial claims/maps, firmware failure and release quarantine PASS");
+    panel_lease();
     reset_platform();for(unsigned i=0;i<allocation_count;i++)free(allocations[i]);return 0;
+}
+
+static void panel_lease(void)
+{
+    static const uint16_t leases[]={0x112,0x111,0x115,0x114,0x118,0x117};
+    for(unsigned i=0;i<sizeof(leases)/sizeof(leases[0]);i++){
+        panel_platform();struct fb_device f=current_fb;uint16_t id=leases[i];
+        assert(savage_display_supported(&f,id));assert(!savage_display_prepare(&f,id));
+        klog_used=0;klog_text[0]=0;
+        int e=savage_display_begin(id);
+        if(e){printf("panel lease %#x begin=%d\n%s",id,e,klog_text);abort();}
+        struct fb_device next;e=savage_display_publish(&next);
+        if(e){printf("panel lease %#x publish=%d\n%s",id,e,klog_text);abort();}
+        const struct ciuki_boot_display_mode *b=NULL;
+        for(unsigned j=0;j<PANEL_MODES;j++)if(g_boot.display.modes[j].id==id)b=&g_boot.display.modes[j];
+        assert(b);
+        if(next.width!=b->width || next.height!=b->height || next.bpp!=b->bpp || next.pitch!=b->pitch){
+            printf("panel lease %#x published %ux%ux%u pitch %u, listed %ux%ux%u pitch %u\n",id,next.width,next.height,
+                next.bpp,next.pitch,b->width,b->height,b->bpp,b->pitch);abort();}
+        current_fb=next;current_fb.handle=0;current_fb.generation=44;
+        ledger[0].generation=44;ledger[0].end=ledger[0].start+next.size;
+        klog_used=0;klog_text[0]=0;
+        assert(!savage_display_end());savage_display_complete(true);all_released();assert(!ddx && !strikes);
+        char want[64];snprintf(want,sizeof(want),"[savage-ddx] step=leave_vt mode=%u error=0",id);
+        assert(strstr(klog_text,want));
+    }
+    panel_restore();
+    puts("Runtime Savage DDX: panel app leases 640x480/800x600/1024x768 at 16/32 bpp on a BIOS-desktop SuperSavage/IX PASS");
 }

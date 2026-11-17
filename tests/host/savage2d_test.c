@@ -795,5 +795,17 @@ int main(void)
     CHECK(!acceleration->stop(acceleration->ctx));
     for(unsigned i=1;i<=4;i++)CHECK(binding_resources[i].state==RS_RELEASED);
     CHECK(!engine.active && !engine.ddx);finish();
-    puts("Savage production accel_ops: upstream fill/copy and cursor conversion, 16/32-bit pixels, VT stop PASS");return failures?1:0;
+    puts("Savage production accel_ops: upstream fill/copy and cursor conversion, 16/32-bit pixels, VT stop PASS");
+    /* fx-q3lease item 3: an attempt that meets a mode transaction in flight
+     * (a firmware full-screen lease or its revoke) defers; it neither
+     * quarantines the engine nor turns the session summary to software. */
+    boot_fixture_accel(false);summary(true,NULL);
+    struct fb_device absent=*fbdev_get();absent.present=false;
+    CHECK(!savage2d_eligible(&absent));
+    CHECK(!engine.quarantined && !attempt_blocked && summary_state.accelerated);
+    CHECK(log_matches("savage deferred reason=framebuffer_absent quarantined=0")==1);
+    CHECK(!log_matches("savage quarantined reason=framebuffer_absent") && !log_matches("reason=framebuffer_absent used"));
+    finish();
+    puts("Savage owner: a framebuffer absent during a mode transaction defers without quarantine or summary change PASS");
+    return failures?1:0;
 }

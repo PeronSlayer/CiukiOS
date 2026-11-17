@@ -38,6 +38,15 @@ is the full patch list; none is an unrecorded edit to the vendor tree.
    errors through a first-error latch, suppressing later hardware access in
    that operation. Snapshot validity is set only after all save services
    succeed. An outstanding failed unmap remains in a release ledger.
+   The latch takes BIOS *transport* errors only (a refused, faulted or
+   timed-out firmware call). A VBE status other than 004Fh is returned to the
+   caller as `xf86ExecX86int10` does in xorg-server 1.7.7: SavageGetBIOSModes,
+   SavageGetDevice and SavageSetVESAMode read or ignore it as upstream does,
+   and VBESetVBEMode keeps its own 4F02h status check (upstream returns
+   FALSE and SavageSetVESAMode only logs it; the port latches it, so a mode
+   the BIOS refused is never published as set) (fx-q3lease: a panel
+   BIOS that answers 014Fh for listed modes it does not drive faulted every
+   ScreenInit when the status was latched as an error).
 6. **Wait and reset bounds.** Preserve original wait return values/iteration
    limits and stop on a latched service error. Exhaustion latches timeout.
    SavageGEReset's original up-to-nine attempts must report success before
