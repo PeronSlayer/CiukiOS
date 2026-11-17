@@ -34,4 +34,12 @@ struct ciuki_media_format;
  * Execute formats and attaches immediately. */
 int pt_format_drive(unsigned drive, bool execute, struct ciuki_media_format *);
 int pt_info(unsigned disk, uint32_t start, uint32_t sectors, unsigned *filesystem, char label[12]);
+struct ciuki_disk_resize;
+/* fx-diskresize: Resize/Move of the FAT partition [r->start, +r->sectors)
+ * under the editor lease (QUERY, APPLY, SCHEDULE, CANCEL; abi.h
+ * DISK_PARTITION_RESIZE). The table must still match t (same identity).
+ * The kernel's answer (limits, flags, reason) is copied back into *r. */
+int pt_resize(struct pt_table *, struct ciuki_disk_resize *);
+/* STATUS / ABORT: administrator only, no lease. */
+int pt_resize_status(unsigned disk, struct ciuki_disk_resize *);
 #endif

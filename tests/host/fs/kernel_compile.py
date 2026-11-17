@@ -66,6 +66,20 @@ for source in sources:
     subprocess.run(['clang',*flags,'-I'+str(root/'src/kernel/include'),
                     *(bear_includes if source.name=='update_sign.c' else []),'-fstack-usage','-c',str(source),
                     '-o',str(out/(source.stem+'.o'))],check=True)
+# fx-diskresize: the vendored GNU parted FAT resizer, as the kernel build
+# compiles it (recipe flags/includes) and combines it (only frp_* exported).
+resize_recipe=runpy.run_path(str(root/'src/kernel/fs/fatresize/build.py'))
+resize_objs=[]
+for source in resize_recipe['sources']():
+    obj=out/('fatresize_'+source.stem+'.o')
+    subprocess.run(['clang',*flags,*resize_recipe['flags'](),*resize_recipe['includes'](),'-fstack-usage','-c',str(source),
+                    '-o',str(obj)],check=True)
+    resize_objs.append(obj)
+combined=resize_recipe['combine'](lambda cmd: subprocess.run(cmd,check=True),resize_objs,out/'fatresize_parted.o')
+exported={line.split()[-1] for line in subprocess.check_output(['nm','-g','--defined-only',str(combined)],text=True).splitlines()}
+assert exported and all(n.startswith('frp_') or n=='ciuki_fat32_reserved_sectors' for n in exported), exported
+for obj in resize_objs: obj.unlink()
+sources += resize_recipe['sources']()
 print(f'PASS kernel compile: {len(sources)} translation units; exact scripts/build_kernel.py CFLAGS')
 # A kernel link is outside this directive; flag newly required runtime helpers.
 undefined=set()

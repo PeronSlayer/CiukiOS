@@ -114,6 +114,7 @@ fatal:
 %include "src/boot/input_platform.inc"
 %include "src/boot/ciukldr/memory.inc"
 %include "src/boot/ciukldr/disk.inc"
+%include "src/boot/ciukldr/resize.inc"
 %include "src/boot/ciukldr/dosboot.inc"
 %include "src/boot/ciukldr/menu.inc"
 %include "src/boot/ciukldr/startup.inc"

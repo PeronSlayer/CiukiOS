@@ -609,8 +609,13 @@ msgstr "Ignora"
 
 #: apps/desktop/desktop.c
 #, c-format
-msgid "ScanDisk was skipped for drive %c:.\nThis drive stays read-only. Click ScanDisk to finish checking and enable saving."
-msgstr "Il controllo ScanDisk dell’unità %c: è stato ignorato.\nL’unità rimane in sola lettura. Fare clic su ScanDisk per completare il controllo e abilitare il salvataggio."
+msgid "ScanDisk was skipped for drive %c:.\nThe drive passed the quick consistency check and can be used normally. ScanDisk will offer to check it again at the next start."
+msgstr "Il controllo ScanDisk dell’unità %c: è stato ignorato.\nL’unità ha superato il controllo rapido di coerenza e può essere usata normalmente. ScanDisk proporrà di nuovo il controllo al prossimo avvio."
+
+#: apps/desktop/desktop.c
+#, c-format
+msgid "ScanDisk was skipped for drive %c:.\nA quick consistency check is running - %u%%. The drive becomes writable when it finishes. Click ScanDisk to repair it instead."
+msgstr "Il controllo ScanDisk dell’unità %c: è stato ignorato.\nÈ in corso un controllo rapido di coerenza - %u%%. Al termine l’unità diventa scrivibile. Fare clic su ScanDisk per ripararla invece."
 
 #: apps/desktop/desktop.c apps/desktop/shell_notify.h
 msgid "ScanDisk"

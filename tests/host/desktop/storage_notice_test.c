@@ -74,7 +74,7 @@ int main(void)
     CHECK(!strcmp(last_key,"skip:C") && !strcmp(last_label,"Skip"));
     storage_poll(&d,16000000000);CHECK(scan_notices==2);
     desk_storage_scan(&d,2,CIUKI_SCAN_SKIP);
-    storage_poll(&d,18000000000);CHECK(scan_notices==3 && strstr(last,"stays read-only") && !strcmp(last_key,"start:C"));
+    storage_poll(&d,18000000000);CHECK(scan_notices==3 && strstr(last,"consistency check is running") && !strcmp(last_key,"start:C"));
     desk_storage_scan(&d,2,CIUKI_SCAN_START);
     scans[2].percent=63;storage_poll(&d,20000000000);CHECK(scan_notices==4 && strstr(last,"63%"));
     inventory.count=0;scans[2].state=CIUKI_SCAN_READY;scans[2].percent=100;
@@ -82,6 +82,14 @@ int main(void)
     storage_poll(&d,24000000000);CHECK(scan_notices==5);
     inventory.count=1;scans[2].state=CIUKI_SCAN_FAILED;
     storage_poll(&d,26000000000);CHECK(scan_notices==6 && strstr(last,"could not finish") && !strcmp(last_key,"open:C"));
+    /* fx-diskresize: Skip runs the proof only; the drive is then writable
+     * (dirty kept) and the notice says so instead of "stays read-only". */
+    scans[2]=(struct ciuki_scan_progress){.state=CIUKI_SCAN_SKIPPED,.percent=40};
+    storage_poll(&d,28000000000);CHECK(scan_notices==7 && strstr(last_scan,"40%") && !strcmp(last_key,"start:C"));
+    scans[2].percent=100;
+    storage_poll(&d,30000000000);
+    CHECK(scan_notices==8 && strstr(last_scan,"used normally") && !strstr(last_scan,"read-only") && !strcmp(last_key,"open:C"));
+    inventory.count=0;storage_poll(&d,32000000000);CHECK(scan_notices==8);
     puts("desktop storage: live reason/file/cluster notification, gate silence, two-second polling, query failure recovery, deduplication and a new cause/session PASS");
     return 0;
 }

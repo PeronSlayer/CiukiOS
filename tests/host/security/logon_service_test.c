@@ -175,9 +175,26 @@ static int l_recovery_blocked(void *ctx) { (void)ctx; return recovery_pending; }
 static unsigned preload_calls, preload_down;
 static int l_netbios_preload(void *ctx, unsigned *loaded)
 { (void)ctx; preload_calls++; if (preload_down) { preload_down--; return -ENETDOWN; } *loaded = 3; return 0; }
+/* fx-diskresize: C:'s online repair (call 99 SCAN_PROGRESS) and the boot
+ * repair request, as the storage worker would answer them. */
+static unsigned scan_starts, scan_queries, scan_schedules;
+static int scan_start_error, scan_schedule_error;
+static uint32_t scan_state_value, scan_percent_value;
+static int l_scan(void *ctx,unsigned action,uint32_t *state,uint32_t *percent,int32_t *result)
+{
+    (void)ctx;
+    if (action==CIUKI_SCAN_START) {
+        scan_starts++;
+        if (scan_start_error) return scan_start_error;
+        scan_state_value=CIUKI_SCAN_CHECKING; scan_percent_value=0;
+    } else { CHECK(action==CIUKI_SCAN_QUERY); scan_queries++; }
+    *state=scan_state_value; *percent=scan_percent_value; *result=scan_state_value==CIUKI_SCAN_FAILED ? -EROFS : 0;
+    return 0;
+}
+static int l_scan_schedule(void *ctx) { (void)ctx; scan_schedules++; return scan_schedule_error; }
 static const struct lgn_sys logon_sys = { &logon_bind, b_security, b_send, b_recv, b_close, l_wait, b_now,
                                           l_boot_flags, l_power, l_pids, l_log, l_resumes, l_power_query, l_recovery_blocked,
-                                          l_netbios_preload, l_volume_readonly };
+                                          l_netbios_preload, l_volume_readonly, l_scan, l_scan_schedule };
 static struct lgn logon;
 static struct process *logon_p, *ui_p, *account_p;
 
@@ -1014,6 +1031,80 @@ static void scenario_readonly(void)
     CHECK(!logon.session.phase && state().message==LGN_MSG_RO_IO);
     puts("H10 read-only C: persistent cause, autologon withheld, repeated logon refused before session creation, service failure collected with serial cause PASS");
 }
+/* fx-diskresize (owner lockout 2026-11-16): a read-only C: is never a dead
+ * end. The cause is named, "Run ScanDisk now" repairs online with progress
+ * and logon then proceeds; a failed repair offers "Restart and repair",
+ * which schedules the boot ScanDisk and restarts through the power frame. */
+static void scenario_readonly_repair(void)
+{
+    readonly_cause="unproved_tails; cluster=0; file=volume";
+    boot(1); welcome();
+    RUN_UNTIL(logon.accounts_ready && logon.own_generation,4000);
+    struct lgn_state st=state();
+    CHECK(st.message==LGN_MSG_RO_CHECK && st.error==-EROFS && (st.flags&LGN_STATE_SCANDISK) && !(st.flags&LGN_STATE_REPAIR));
+    uint8_t challenge[64];
+    CHECK(ui_begin(2,1000,NULL,0,0,challenge)==-EROFS);
+    int status=0;
+    (void)ui_state(LGN_CMD_SCANDISK_RESTART,0,0,&status); CHECK(status==-EBUSY && !scan_schedules); /* not offered yet */
+    st=ui_state(LGN_CMD_SCANDISK,0,0,NULL);
+    CHECK(scan_starts==1 && st.message==LGN_MSG_RO_SCANNING && !st.progress && !(st.flags&(LGN_STATE_SCANDISK|LGN_STATE_REPAIR)));
+    scan_percent_value=42;
+    for (unsigned i=0;i<60;i++) world();
+    st=state(); CHECK(st.message==LGN_MSG_RO_SCANNING && st.progress==42 && scan_queries);
+    CHECK(ui_begin(2,1000,NULL,0,0,challenge)==-EROFS && !logon.session.phase);
+    /* The worker finished: C: is writable and logon proceeds. */
+    scan_state_value=CIUKI_SCAN_READY; scan_percent_value=100; readonly_cause=NULL;
+    for (unsigned i=0;i<60;i++) world();
+    st=state(); CHECK(st.message==LGN_MSG_NONE && !st.progress && !(st.flags&(LGN_STATE_SCANDISK|LGN_STATE_REPAIR)));
+    auto_ready=0;
+    struct lgn_progress p=authenticate(2,1000,NULL,"");
+    CHECK(p.disposition==LGN_AUTHENTICATED);
+    RUN_UNTIL(logon.session.phase>=LGN_POLL,4000);
+    puts("H10 read-only C: Run ScanDisk now repairs online with progress, logon then proceeds PASS");
+}
+static void scenario_readonly_restart_repair(void)
+{
+    readonly_cause="fat_copies; cluster=3; file=volume";
+    boot(1); welcome();
+    RUN_UNTIL(logon.accounts_ready && logon.own_generation,4000);
+    struct lgn_state st=state();
+    CHECK(st.message==LGN_MSG_RO_COPIES && (st.flags&LGN_STATE_SCANDISK));
+    st=ui_state(LGN_CMD_SCANDISK,0,0,NULL);
+    CHECK(scan_starts==1 && st.message==LGN_MSG_RO_SCANNING);
+    /* The census cannot reconcile FAT copies: the online check fails. */
+    scan_state_value=CIUKI_SCAN_FAILED;
+    for (unsigned i=0;i<60;i++) world();
+    st=state(); CHECK(st.message==LGN_MSG_RO_REPAIR && (st.flags&LGN_STATE_REPAIR) && !(st.flags&LGN_STATE_SCANDISK));
+    int status=0;
+    (void)ui_state(LGN_CMD_SCANDISK,0,0,&status); CHECK(status==-EBUSY && scan_starts==1);
+    scan_schedule_error=-ENODEV;
+    (void)ui_state(LGN_CMD_SCANDISK_RESTART,0,0,&status); CHECK(status==-ENODEV && scan_schedules==1 && !power_calls);
+    CHECK(logon.mode==LGN_MODE_WELCOME);
+    scan_schedule_error=0;
+    st=ui_state(LGN_CMD_SCANDISK_RESTART,0,0,NULL);
+    CHECK(scan_schedules==2 && st.mode==LGN_MODE_POWER && (st.flags&LGN_STATE_RESTART));
+    (void)ui_state(LGN_CMD_POWER_PRESENTED,0,st.console,NULL);
+    RUN_UNTIL(power_calls==1,300);
+    CHECK(power_last==LGN_EVENT_RESTART && !power_session_last);
+    puts("H10 read-only C: failed online repair offers Restart and repair: boot ScanDisk scheduled, then restart PASS");
+}
+static void scenario_readonly_unmounted(void)
+{
+    /* A start refused by the kernel (C: not mounted) and a fixed cause. */
+    readonly_cause="mount_failed; cluster=0; file=volume";
+    boot(1); welcome();
+    RUN_UNTIL(logon.accounts_ready && logon.own_generation,4000);
+    struct lgn_state st=state();
+    CHECK(st.message==LGN_MSG_RO_REPAIR && (st.flags&LGN_STATE_REPAIR) && !scan_starts);
+    readonly_cause="write_protected; cluster=0; file=volume";
+    for (unsigned i=0;i<60;i++) world();
+    st=state(); CHECK(st.message==LGN_MSG_RO_PROTECTED && !(st.flags&(LGN_STATE_SCANDISK|LGN_STATE_REPAIR)));
+    readonly_cause="dirty; cluster=0; file=volume"; scan_start_error=-EBUSY;
+    for (unsigned i=0;i<60;i++) world();
+    st=ui_state(LGN_CMD_SCANDISK,0,0,NULL);
+    CHECK(scan_starts==1 && st.message==LGN_MSG_RO_REPAIR && (st.flags&LGN_STATE_REPAIR));
+    puts("H10 read-only C: unmounted C: offers Restart and repair, fixed causes offer nothing, a refused start offers the boot repair PASS");
+}
 static void scenario_restart(void)
 {
     boot(1);
@@ -1101,6 +1192,9 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "safe-recovery-shutdown")) scenario_safe_power(0, LGN_NOTICE_SHUTDOWN);
     else if (!strcmp(argv[1], "restart")) scenario_restart();
     else if (!strcmp(argv[1], "readonly")) scenario_readonly();
+    else if (!strcmp(argv[1], "readonly-repair")) scenario_readonly_repair();   /* fx-diskresize */
+    else if (!strcmp(argv[1], "readonly-restart-repair")) scenario_readonly_restart_repair();
+    else if (!strcmp(argv[1], "readonly-unmounted")) scenario_readonly_unmounted();
     else if (h12_scenario(argv[1])) {}   /* sec-user-04 */
     else CHECK(false);
     /* Teardown: every session, service and link is released. */

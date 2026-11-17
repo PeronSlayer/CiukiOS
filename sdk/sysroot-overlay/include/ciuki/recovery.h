@@ -21,7 +21,8 @@ int ciuki_scandisk(unsigned drive, uint32_t flags, struct ciuki_scandisk *out);
 /* The check that ran on drive at this start (RAN clear: none). */
 int ciuki_scandisk_report(unsigned drive, struct ciuki_scandisk *out);
 /* Live startup integrity check: QUERY, SKIP, START. Mutations require an
- * administrator; Skip keeps the volume read-only until Start completes. */
+ * administrator; Skip omits the repair but not the consistency proof (the
+ * volume is writable at SKIPPED 100%); Start repairs a read-only volume. */
 int ciuki_scan_progress(unsigned drive, unsigned action, struct ciuki_scan_progress *out);
 /* sec-sysvc: SYSTEM services of call 99 (abi.h "SYSTEM services"). Each
  * returns 0, or -1 with errno (EPERM: not an administrator; ENOENT: no such

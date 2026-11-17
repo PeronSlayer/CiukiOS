@@ -81,5 +81,27 @@ static int volume_readonly(void *ctx, char *cause, unsigned bytes)
     }
     return 0;
 }
+/* fx-diskresize: C:'s live integrity check (call 99 SCAN_PROGRESS). LOGON
+ * is SYSTEM without a session: the kernel's storage-broker check applies. */
+static int scan(void *ctx, unsigned action, uint32_t *state, uint32_t *percent, int32_t *result)
+{
+    (void)ctx;
+    struct ciuki_scan_progress r;
+    if (ciuki_scan_progress(2,action,&r)) return -errno;
+    *state=r.state; *percent=r.percent; *result=r.result;
+    return 0;
+}
+/* The Startup menu's own request bits (bootstat.h REQ_SCANDISK|THOROUGH):
+ * the loader then runs the thorough boot ScanDisk before CiukiOS starts. */
+static int scan_schedule(void *ctx)
+{
+    (void)ctx;
+    struct ciuki_recovery_status s;
+    if (ciuki_recovery_status(&s)) return -errno;
+    if (ciuki_recovery_configure(s.disabled,(uint8_t)(s.request|CIUKI_RECOVERY_REQ_SCANDISK|CIUKI_RECOVERY_REQ_THOROUGH)))
+        return -errno;
+    return 0;
+}
 const struct lgn_sys lgn_sys_ciuki={NULL,lgn_ciuki_security,lgn_ciuki_send,lgn_ciuki_recv,lgn_ciuki_close,lgn_ciuki_wait,
-                                    lgn_ciuki_now,boot_flags,power,pids,log_line,resumes,power_query,recovery_blocked,netbios_preload,volume_readonly};
+                                    lgn_ciuki_now,boot_flags,power,pids,log_line,resumes,power_query,recovery_blocked,netbios_preload,volume_readonly,
+                                    scan,scan_schedule};

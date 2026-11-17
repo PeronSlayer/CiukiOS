@@ -453,19 +453,21 @@ int storage_disk_control(struct storage *s, unsigned disk, const struct storage_
                          uint32_t op, void *record_in, uint32_t size)
 {
     if (!s || !s->ready || disk >= STORAGE_DISKS) return -ENXIO;
-    if (op < DISK_GET_INFO || op > DISK_PARTITION_INFO) return -ENOTTY;
+    if (op < DISK_GET_INFO || op > DISK_PARTITION_RESIZE) return -ENOTTY;
     if (!record_in) return -EINVAL;
     uint32_t want = op == DISK_GET_INFO || op == DISK_LEASE_ACQUIRE || op == DISK_PARTITION_ACQUIRE ? sizeof(struct ciuki_disk_info) :
         op == DISK_LEASE_RELEASE || op == DISK_FLUSH ? sizeof(struct ciuki_disk_request) :
         op == DISK_RECHECK ? sizeof(struct ciuki_disk_recheck) :
         op == DISK_PARTITION_FORMAT || op == DISK_PARTITION_INFO ? sizeof(struct ciuki_disk_format) :
-        op == DISK_PARTITION_RESCAN ? sizeof(struct ciuki_disk_rescan) : sizeof(struct ciuki_disk_lease);
+        op == DISK_PARTITION_RESCAN ? sizeof(struct ciuki_disk_rescan) :
+        op == DISK_PARTITION_RESIZE ? sizeof(struct ciuki_disk_resize) : sizeof(struct ciuki_disk_lease);
     const uint32_t *head = record_in;
     if (size != want || head[1] != want) return -EINVAL;
     if (head[0] != CIUKI_DISK_VERSION) return -EOPNOTSUPP;
     if (op == DISK_PARTITION_INFO) return editor_info(s,disk,c,record_in);
     if (op == DISK_PARTITION_FORMAT) return editor_format(s,disk,c,record_in);
     if (op == DISK_PARTITION_RESCAN) return editor_rescan(s,disk,c,record_in);
+    if (op == DISK_PARTITION_RESIZE) return editor_resize(s,disk,c,record_in);
     if (op == DISK_FLUSH) {
         const struct ciuki_disk_request *q = record_in;
         if (q->flags || q->reserved) return -EINVAL;

@@ -2396,8 +2396,13 @@ static void storage_poll(struct desktop *d, uint64_t now)
         if (scan.state==CIUKI_SCAN_CHECKING) {
             snprintf(text,sizeof(text),_("ScanDisk is checking drive %c: - %u%%.\nThis drive is read-only until the check finishes. You can keep using other drives."),'A'+drive,scan.percent);
             label=_("Skip");verb="skip";
+        } else if (scan.state==CIUKI_SCAN_SKIPPED && scan.percent>=100) {
+            /* fx-diskresize: Skip omits the repair only (Windows 98 AutoScan);
+             * the consistent drive is writable, checked again next start. */
+            snprintf(text,sizeof(text),_("ScanDisk was skipped for drive %c:.\nThe drive passed the quick consistency check and can be used normally. ScanDisk will offer to check it again at the next start."),'A'+drive);
+            label=_("ScanDisk");verb="open";
         } else if (scan.state==CIUKI_SCAN_SKIPPED) {
-            snprintf(text,sizeof(text),_("ScanDisk was skipped for drive %c:.\nThis drive stays read-only. Click ScanDisk to finish checking and enable saving."),'A'+drive);
+            snprintf(text,sizeof(text),_("ScanDisk was skipped for drive %c:.\nA quick consistency check is running - %u%%. The drive becomes writable when it finishes. Click ScanDisk to repair it instead."),'A'+drive,scan.percent);
             label=_("ScanDisk");verb="start";
         } else if (scan.state==CIUKI_SCAN_READY) {
             snprintf(text,sizeof(text),_("ScanDisk has finished checking drive %c:.\nYou can now save files to this drive."),'A'+drive);
@@ -2408,7 +2413,7 @@ static void storage_poll(struct desktop *d, uint64_t now)
         }
         snprintf(key,sizeof(key),"%s:%c",verb,'A'+drive);
         desk_shell_notify_system(d,SH_NOTIFY_SCANDISK,NC_NORMAL,_("ScanDisk"),text,key,label);
-        if (scan.state==CIUKI_SCAN_READY) watched&=~(1u<<drive);
+        if (scan.state==CIUKI_SCAN_READY || (scan.state==CIUKI_SCAN_SKIPPED && scan.percent>=100)) watched&=~(1u<<drive);
     }
     for (unsigned i=0;i<info.count && i<CIUKI_DEVICES_MAX;i++) {
         const struct ciuki_device_record *v=&info.devices[i];

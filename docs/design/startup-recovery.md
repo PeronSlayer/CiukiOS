@@ -369,8 +369,14 @@ Files drive sheet's Check Now (`files_properties_test.c`, frame
 ## 6. Not delivered (gaps)
 
 The fixed-volume dirty-check and Skip behavior below is superseded by
-[fx-scandiskboot](../validation/fx-scandiskboot.md): Skip leaves a dirty fixed
-volume read-only, with a live progress query and a ScanDisk resume action.
+[fx-scandiskboot](../validation/fx-scandiskboot.md) (live progress query and a
+ScanDisk resume action) and then by [fx-diskresize](../validation/fx-diskresize.md):
+Skip omits the repair but not the read-only consistency proof, so a consistent
+dirty volume is writable (dirty indication kept, ScanDisk offered at the next
+start) as in Windows 98; a volume that fails the proof is reported, and LOGON
+offers "Run ScanDisk now" (online repair) or "Restart and repair" instead of a
+silent read-only C:. The loader discards type-ahead before its ScanDisk
+message and runs a scheduled check without it.
 
 - The kernel's own dirty-mount repair still frees lost clusters when the
   user skipped ScanDisk (Esc, `autoscan=0`); only the ScanDisk engine

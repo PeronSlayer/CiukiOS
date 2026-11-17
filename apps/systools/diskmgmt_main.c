@@ -20,6 +20,7 @@ struct app {
     struct dm_snapshot result;
     int error, restart, close_pending;
     char letter;
+    struct dm_resize_answer resize; /* fx-diskresize */
 };
 static int administrator(void)
 {
@@ -39,8 +40,12 @@ static int space(char letter,uint64_t *bytes)
 static void work(void *ctx)
 {
     struct app *a=ctx;a->letter=0;a->restart=0;a->error=0;
-    if(a->request.op!=DM_REFRESH) a->error=dm_execute(&a->request,administrator(),&a->letter,&a->restart);
+    memset(&a->resize,0,sizeof(a->resize));
+    if(a->request.op==DM_RESIZE || a->request.op==DM_RESIZE_QUERY)
+        a->error=dm_execute_resize(&a->request,administrator(),&a->resize,&a->restart);
+    else if(a->request.op!=DM_REFRESH) a->error=dm_execute(&a->request,administrator(),&a->letter,&a->restart);
     int collect=dm_collect(&a->result,space); if(!a->error)a->error=collect;
+    a->result.resize=a->resize;
 }
 static void notify(void *ctx) { du_wake(&((struct app *)ctx)->ui); }
 static int begin(void *ctx,const struct dm_request *r)

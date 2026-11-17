@@ -459,9 +459,13 @@ int storage_add_disk(struct storage *s,unsigned disk,struct blkdev *dev)
 /* IO.SYS order (Microsoft Q51978): a primary on each physical disk,
  * logical drives on each disk, then additional primaries. Optical and
  * removable enumeration follows this complete fixed-disk pass. */
+/* fx-diskresize (fs/storage_resize.c): an interrupted or scheduled resize
+ * completes before the disk's table is read for mounting. */
+void storage_resize_boot(struct storage *, unsigned, struct blkdev *) __attribute__((weak));
 int storage_add_disks(struct storage *s,struct blkdev *const devices[STORAGE_DISKS])
 {
     if(!s || !s->ready || s->stopped || !devices)return -FS_EINVAL;
+    if(storage_resize_boot)for(unsigned d=0;d<STORAGE_DISKS;d++)if(devices[d] && !s->disks[d])storage_resize_boot(s,d,devices[d]);
     struct boot_disk_scan *scans[STORAGE_DISKS]={0};unsigned primary[STORAGE_DISKS];
     int error=0;
     for(unsigned d=0;d<STORAGE_DISKS;d++)if(devices[d]) {
@@ -1505,6 +1509,9 @@ static void boot_scandisk(struct storage *s, struct storage_volume *v, unsigned 
         ((flags & CBI_F_SCANDISK_THOROUGH) || (v->fat.ro_reasons & FAT_RO_IO_FLAG) ? CIUKI_SCANDISK_THOROUGH : 0);
     klog("[scandisk] start drive=%c reasons=0x%x scheduled=%u thorough=%u", 'A' + d, v->fat.ro_reasons,
          !!(flags & CBI_F_SCANDISK), !!(r->flags & CIUKI_SCANDISK_THOROUGH));
+    /* A deferred (census) mount is replaced by remount_from_disk's full
+     * mount: release its census state first. */
+    fat_census_end(&v->fat);
     refresh_volume(v);
     cache_invalidate(&s->cache, &v->io, true);
     (void)scandisk_run(&v->io, r);
@@ -1557,6 +1564,10 @@ int storage_scandisk(unsigned d, struct ciuki_scandisk *r, bool *schedule)
 void storage_scandisk_policy(struct storage *s, uint32_t flags, bool autoscan_disabled)
 {
     s->scandisk_skip=!!(flags & CBI_F_SCANDISK_SKIP) || autoscan_disabled;
+    /* fx-diskresize: name the source; a bare state=2 hid the loader Esc. */
+    if (s->scandisk_skip)
+        klog("[scandisk] policy skip=1 source=%s; repair omitted, consistency proof kept",
+             (flags & CBI_F_SCANDISK_SKIP) ? "loader_esc" : "autoscan=0");
 }
 static void scan_state(struct storage_volume *v, unsigned state, int result)
 {
@@ -1583,11 +1594,21 @@ int storage_scan_progress(struct storage *s, unsigned d, struct ciuki_scan_progr
             e=-FS_EBUSY;
         else if (action==CIUKI_SCAN_SKIP) {
             if (v->scan_state!=CIUKI_SCAN_CHECKING && v->scan_state!=CIUKI_SCAN_SKIPPED) e=-FS_EINVAL;
-            else { v->fat.skip_recovery=true;scan_state(v,CIUKI_SCAN_SKIPPED,0); }
-        } else if (v->scan_state!=CIUKI_SCAN_SKIPPED && v->scan_state!=CIUKI_SCAN_CHECKING) e=-FS_EINVAL;
+            /* fx-diskresize: Skip omits the repair; the read-only proof
+             * continues. A repair already under way (proof complete) is
+             * ordered and bounded: it finishes rather than stop half done. */
+            else if (!(v->fat.mount_pending && v->fat.scan_complete && !v->fat.skip_recovery)) {
+                v->fat.skip_recovery=true;scan_state(v,CIUKI_SCAN_SKIPPED,0);
+            }
+        } else if (v->scan_state>CIUKI_SCAN_FAILED || v->scan_state==CIUKI_SCAN_READY) e=-FS_EINVAL;
         else {
+            /* Start: a skipped, running, failed or never-started check of a
+             * read-only fixed volume repairs now. Hard causes still refuse
+             * write admission at the end (the census never clears them). */
+            bool running=v->fat.mount_pending && (v->scan_state==CIUKI_SCAN_CHECKING || v->scan_state==CIUKI_SCAN_SKIPPED);
             e=v->fat.type==32 ? fat_check_start(&v->fat) : 0;
             if (!e) {
+                if (!running) { v->scan_started_ms=fs_now_ms(); v->scan_percent=0; }
                 v->fat.skip_recovery=false;v->census_next_ms=0;
                 scan_state(v,CIUKI_SCAN_CHECKING,0);
             }
@@ -1598,7 +1619,8 @@ int storage_scan_progress(struct storage *s, unsigned d, struct ciuki_scan_progr
         r->drive=d;r->action=action;r->state=v->scan_state;r->percent=v->scan_percent;
         r->result=v->scan_result;
         r->elapsed_ms=v->scan_state==CIUKI_SCAN_CHECKING ? fs_now_ms()-v->scan_started_ms : v->scan_elapsed_ms;
-        if (r->state==CIUKI_SCAN_READY && (v->error || v->fat.readonly)) {
+        bool finished=r->state==CIUKI_SCAN_READY || (r->state==CIUKI_SCAN_SKIPPED && r->percent==100);
+        if (finished && (v->error || v->fat.readonly)) {
             r->state=CIUKI_SCAN_FAILED;r->result=v->error ? v->error : -FS_EROFS;
         }
     }
@@ -1623,17 +1645,39 @@ int storage_enable_write(struct storage *s, unsigned d)
     if (v->write_requested && v->write_generation!=v->io.media_generation) {
         vfs_unlock(&s->vfs);return -FS_EIO;
     }
+    /* A repeated activation never undoes Skip: the running proof (worker
+     * turns for a deferred volume) or its retained outcome stays. */
     if (!v->removable && v->scan_state==CIUKI_SCAN_SKIPPED) { vfs_unlock(&s->vfs);return 0; }
     if (!v->removable && v->scan_state==CIUKI_SCAN_IDLE) v->fat.skip_recovery=s->scandisk_skip;
     v->write_requested=true;v->write_generation=v->io.media_generation;
-    bool pending=v->fat.mount_pending;
+    bool pending=v->fat.mount_pending, skipped=false;
     if (!v->removable && v->scan_state==CIUKI_SCAN_IDLE && (pending || (s->scandisk_skip &&
         (v->fat.ro_reasons&(FAT_RO_DIRTY|FAT_RO_IO_FLAG|FAT_RO_LOST))))) {
         v->scan_started_ms=fs_now_ms();v->scan_percent=0;
-        scan_state(v,s->scandisk_skip ? CIUKI_SCAN_SKIPPED : CIUKI_SCAN_CHECKING,0);
-        if (s->scandisk_skip) { vfs_unlock(&s->vfs);return 0; }
+        /* fx-diskresize (Windows 98 Resource Kit ch. 10, AutoScan): Skip
+         * omits the repair, never the read-only consistency proof, and
+         * never leaves a consistent volume read-only. The proof runs now
+         * (immediate volume) or in the worker's bounded turns (deferred). */
+        skipped=s->scandisk_skip;
+        scan_state(v,skipped ? CIUKI_SCAN_SKIPPED : CIUKI_SCAN_CHECKING,0);
     }
     vfs_unlock(&s->vfs);
+#ifndef FS_HOST
+    /* fx-diskresize: the system volume above the deferred-mount size (a C:
+     * grown by Disk Management) keeps the Windows 98 order: the real
+     * ScanDisk engine repairs it before anything starts when the loader
+     * scheduled it (unclean shutdown or "Restart and repair"); the census
+     * cannot repair cross-links or FAT copies. Data volumes keep the
+     * background census. */
+    if (pending && d==2 && !skipped && (g_boot.flags & CBI_F_SCANDISK)) {
+        vfs_lock(&s->vfs,vfs_drive_mask(d)); vfs_tag_locked(&s->vfs,"mount"); vfs_site_locked(&s->vfs,"mount");
+        boot_scandisk(s, v, d);
+        pending=v->fat.mount_pending;
+        if (!pending && v->scan_state==CIUKI_SCAN_CHECKING) scan_state(v,v->error ? CIUKI_SCAN_FAILED : CIUKI_SCAN_IDLE,v->error);
+        vfs_unlock(&s->vfs);
+        if (v->error) return v->error;
+    }
+#endif
     if (pending) return 0;
 #ifndef FS_HOST
     /* G14: ScanDisk repairs what the read gate would refuse (cross-links,
@@ -1643,12 +1687,23 @@ int storage_enable_write(struct storage *s, unsigned d)
     vfs_unlock(&s->vfs);
     if (v->error) return v->error;
 #endif
-    if (!v->read_gate) { v->refused++; return -FS_EROFS; }
+    if (!v->read_gate) {
+        v->refused++;
+        if (skipped) { vfs_lock(&s->vfs,vfs_drive_mask(d)); scan_state(v,CIUKI_SCAN_FAILED,-FS_EROFS); vfs_unlock(&s->vfs); }
+        return -FS_EROFS;
+    }
     vfs_lock(&s->vfs,vfs_drive_mask(d)); vfs_tag_locked(&s->vfs,"mount"); vfs_site_locked(&s->vfs,"mount");
     refresh_volume(v);
     int e = VFS_IO(&s->vfs,fat_enable_write(&v->fat));
     if (!e && !v->write_sequence) v->write_sequence = ++s->sequence;
     if (!e && d == 2) e = VFS_IO(&s->vfs,log_directory(&v->fat));
+    if (skipped) {
+        /* SKIPPED at 100%: writable, repair skipped, dirty indication kept
+         * for the next start. Otherwise the retained cause is reported and
+         * Start (the logon's "Run ScanDisk now") may repair it online. */
+        if (!e && !v->fat.readonly) { v->scan_percent=100; scan_state(v,CIUKI_SCAN_SKIPPED,0); }
+        else scan_state(v,CIUKI_SCAN_FAILED,e<0 ? e : -FS_EROFS);
+    }
     vfs_unlock(&s->vfs);
     /* FAT census/repair already services every 128 entries. This outer
      * checkpoint must follow release of namespace and volume locks. */
@@ -1783,7 +1838,8 @@ void storage_boot_services_start(struct storage *s,bool disk_log,bool paging)
 void storage_system_volume_settle(struct storage *s, struct storage_volume *v)
 {
     if (!s || !v || !v->fat.mount_pending || !v->write_requested) return;
-    if (v->scan_state==CIUKI_SCAN_SKIPPED) return;
+    /* fx-diskresize: Skip omits the repair only; C:'s consistency proof
+     * still finishes here, before logon, so a consistent C: is writable. */
     uint32_t began=fs_now_ms(), steps=0;
     /* Ownership walks directories as well as FAT sectors. A FAT-size turn
      * estimate can stop a healthy dirty volume before its proof finishes.
@@ -1811,8 +1867,7 @@ uint32_t storage_writer_wait_ms(struct storage *s, uint32_t now)
     for (unsigned d=0;d<26;d++) {
         const struct storage_volume *v=&s->volumes[d];
         bool small_resume=v->scan_state==CIUKI_SCAN_CHECKING && v->fat.type!=32;
-        if (!v->present || v->scan_state==CIUKI_SCAN_SKIPPED ||
-            (!v->fat.census && !v->fat.layout_probe_pending && !small_resume) || !v->fat.mounted) continue;
+        if (!v->present || (!v->fat.census && !v->fat.layout_probe_pending && !small_resume) || !v->fat.mounted) continue;
         int32_t left=(int32_t)(v->census_next_ms-now);
         uint32_t delay=!v->census_next_ms || left<=0 ? 1u : (uint32_t)left;
         if (delay<wait) wait=delay;
@@ -1829,12 +1884,13 @@ unsigned storage_census_service(struct storage *s, uint32_t now)
         if (!__atomic_load_n(&s->volumes[d].present,__ATOMIC_RELAXED)) continue;
         vfs_lock(&s->vfs,0);
         struct storage_volume *v=&s->volumes[d];
-        bool paused=v->scan_state==CIUKI_SCAN_SKIPPED;
+        /* fx-diskresize: a skipped check keeps its proof-only turns (no
+         * repair: skip_recovery); only the repair is omitted. */
         bool small_resume=v->scan_state==CIUKI_SCAN_CHECKING && v->fat.type!=32;
         bool work=v->fat.census || v->fat.layout_probe_pending || small_resume;
-        bool due=v->present && !paused && work && v->fat.mounted &&
+        bool due=v->present && work && v->fat.mounted &&
             (!v->census_next_ms || (int32_t)(now-v->census_next_ms)>=0);
-        bool counting=v->present && !paused && work;
+        bool counting=v->present && work;
         bool contended=due && s->vfs.diagnostic_waiters[d];
         if (contended) { v->census_next_ms=now+CENSUS_YIELD_MS; v->census_yields++; }
         vfs_unlock(&s->vfs);
@@ -1842,7 +1898,7 @@ unsigned storage_census_service(struct storage *s, uint32_t now)
         vfs_lock(&s->vfs,vfs_drive_mask(d)); vfs_tag_locked(&s->vfs,"census"); vfs_site_locked(&s->vfs,"mount");
         int e=1; uint32_t began=fs_now_ms();
         bool integrity=v->fat.mount_pending || small_resume;
-        if (v->scan_state!=CIUKI_SCAN_SKIPPED && (v->fat.census || v->fat.layout_probe_pending || small_resume) && census_owned(s,v,d)) {
+        if ((v->fat.census || v->fat.layout_probe_pending || small_resume) && census_owned(s,v,d)) {
             refresh_volume(v);
             struct fs_request_scope scope; fs_request_enter(&scope,&census_request);
             e=small_resume ? VFS_IO(&s->vfs,fat_enable_write(&v->fat)) :
@@ -1861,11 +1917,13 @@ unsigned storage_census_service(struct storage *s, uint32_t now)
                 unsigned percent=fat_census_percent(&v->fat);
                 if (percent>99) percent=99;
                 if (percent>v->scan_percent) v->scan_percent=percent;
+                bool skip=v->scan_state==CIUKI_SCAN_SKIPPED;
                 if (e<0 || (!v->fat.mount_pending && v->fat.readonly))
                     scan_state(v,CIUKI_SCAN_FAILED,e<0 ? e : -FS_EROFS);
+                else if (!v->fat.mount_pending && skip) { v->scan_percent=100; scan_state(v,CIUKI_SCAN_SKIPPED,0); }
                 else if (!v->fat.mount_pending) scan_state(v,CIUKI_SCAN_READY,0);
                 else if (previous/10!=v->scan_percent/10 || !(v->scan_elapsed_ms/2000==
-                         (fs_now_ms()-v->scan_started_ms)/2000)) scan_state(v,CIUKI_SCAN_CHECKING,0);
+                         (fs_now_ms()-v->scan_started_ms)/2000)) scan_state(v,skip ? CIUKI_SCAN_SKIPPED : CIUKI_SCAN_CHECKING,0);
             }
             fs_request_leave(&scope);
             if (e<0) {
@@ -1873,7 +1931,8 @@ unsigned storage_census_service(struct storage *s, uint32_t now)
                 fat_census_end(&v->fat);
                 if (integrity) { v->fat.mount_pending=false;v->fat.scan_deferred=true; }
             }
-        } else if (integrity && v->write_requested && v->scan_state==CIUKI_SCAN_CHECKING &&
+        } else if (integrity && v->write_requested &&
+            (v->scan_state==CIUKI_SCAN_CHECKING || v->scan_state==CIUKI_SCAN_SKIPPED) &&
             (v->error || s->writer_error || !v->part.parent || v->part.parent->quarantined ||
              v->write_generation!=v->part.parent->media_generation)) {
             /* A replaced/failed device cannot acquire authorization later.
@@ -2306,8 +2365,8 @@ bool storage_readonly_info(unsigned drive, char *text, unsigned bytes)
         v->scan_state==CIUKI_SCAN_IDLE) return false;
     ksnprintf(text,bytes,"%s; cluster=%u; file=%s",v->fat.readonly_reason ? fat_readonly_reason(&v->fat) :
         v->error==-FS_EIO ? "metadata_unreadable" : v->error ? "mount_failed" :
-        v->scan_state==CIUKI_SCAN_SKIPPED ? "scandisk_skipped" :
-        v->fat.mount_pending ? "integrity_pending" : fat_readonly_reason(&v->fat),
+        v->fat.mount_pending ? "integrity_pending" :
+        v->scan_state==CIUKI_SCAN_SKIPPED ? "scandisk_skipped" : fat_readonly_reason(&v->fat),
         v->fat.readonly_cluster,v->fat.readonly_file[0] ? v->fat.readonly_file : "volume");
     return true;
 }

@@ -16,11 +16,26 @@ static void controls(struct dm_app *a)
     du_get(a->ui,DMV_NEW)->disabled=locked || !r || !r->free;
     du_get(a->ui,DMV_FORMAT)->disabled=locked || !r || r->free || r->container || r->system || r->active || r->mounted;
     du_get(a->ui,DMV_DELETE)->disabled=locked || !r || r->free || r->system || r->active;
+    /* fx-diskresize: Resize/Move on a FAT16/FAT32 partition, the system
+     * volume included (it is resized at the next start). */
+    du_get(a->ui,DMV_RESIZE)->disabled=locked || !r || r->free || r->container || r->unformatted ||
+        (r->filesystem!=16 && r->filesystem!=32);
     du_get(a->ui,DMV_REFRESH)->disabled=a->busy || a->editing;
     du_get(a->ui,DMV_LIST)->disabled=a->busy || a->editing;
     for(int id=DMV_SIZE;id<=DMV_CANCEL;id++) du_get(a->ui,id)->hidden=!a->editing;
     du_get(a->ui,DMV_HINT)->hidden=!a->editing;
-    if (a->editing) {
+    du_get(a->ui,DMV_BEFORE)->hidden=!a->editing || a->pending.op!=DM_RESIZE;
+    du_get(a->ui,DMV_SIZE)->box.x=a->editing && a->pending.op==DM_RESIZE ? 124 : 12;
+    if (a->editing && a->pending.op==DM_RESIZE) {
+        for(int id=DMV_PRIMARY;id<=DMV_LOGICAL;id++) du_get(a->ui,id)->hidden=1;
+        du_get(a->ui,DMV_LABEL)->hidden=1; du_get(a->ui,DMV_QUICK)->hidden=1;
+        du_get(a->ui,DMV_SIZE)->hidden=0; du_get(a->ui,DMV_SIZE)->disabled=0;
+        du_get(a->ui,DMV_BEFORE)->disabled=a->pending.region.system;
+        char hint[160];
+        snprintf(hint,sizeof(hint),_("Free space before (MiB), new size (MiB): from %u to %u MiB in all."),
+                 (a->snapshot.resize.min_sectors+2047u)/2048u,a->snapshot.resize.max_sectors/2048u);
+        du_set_text(du_get(a->ui,DMV_HINT),hint);
+    } else if (a->editing) {
         int creating=a->pending.op==DM_CREATE;
         for(int id=DMV_SIZE;id<=DMV_LOGICAL;id++) du_get(a->ui,id)->hidden=!creating;
         du_get(a->ui,DMV_LABEL)->hidden=creating; du_get(a->ui,DMV_QUICK)->hidden=creating;
@@ -60,7 +75,12 @@ static void rows(struct dm_app *a)
 static int begin(struct dm_app *a,const struct dm_request *q)
 {
     int e=a->host.begin ? a->host.begin(a->host.ctx,q) : -ENOSYS;
-    if (!e) { a->busy=1; snprintf(a->message,sizeof(a->message),"%s",q->op==DM_REFRESH ? _("Reading disks...") : _("Working... Please wait before closing.")); }
+    if (!e) {
+        a->busy=1; a->running=q->op;
+        snprintf(a->message,sizeof(a->message),"%s",q->op==DM_REFRESH || q->op==DM_RESIZE_QUERY ? _("Reading disks...") :
+                 q->op==DM_RESIZE ? _("Resizing... This can take several minutes. Do not turn off the computer.") :
+                 _("Working... Please wait before closing."));
+    }
     else snprintf(a->message,sizeof(a->message),_("Cannot start disk operation (%d)."),e);
     controls(a); return e;
 }
@@ -72,12 +92,47 @@ void dmv_poll(struct dm_app *a)
     if (!done) return;
     a->busy=0; a->editing=0;
     if (done<0) e=done;
-    if (e) snprintf(a->message,sizeof(a->message),_("Operation refused or failed (%d). Refresh before retrying."),e);
+    enum dm_operation op=a->running;
+    const struct dm_resize_answer *ra=&a->snapshot.resize;
+    if (op==DM_RESIZE_QUERY && !e && ra->valid) {
+        /* fx-diskresize: the limits are known; open the Resize/Move fields. */
+        if (a->selected>=(int)a->snapshot.count) a->selected=-1;
+        rows(a);
+        struct dm_region *r=selected(a);
+        if (r && ra->max_sectors>=ra->min_sectors) {
+            a->pending=(struct dm_request){.op=DM_RESIZE,.region=*r,.identity=a->snapshot.disk[r->disk].id,
+                .sectors=r->sectors,.new_start=r->start};
+            a->editing=1;
+            char size[32]; snprintf(size,sizeof(size),"%u",r->sectors/2048u);
+            du_set_text(du_get(a->ui,DMV_SIZE),size); du_set_text(du_get(a->ui,DMV_BEFORE),"0");
+            snprintf(a->message,sizeof(a->message),"%s",r->system ?
+                _("C: keeps its start. CiukiOS resizes it the next time it starts.") :
+                _("Move the start right with free space before; the data is kept."));
+            controls(a);
+            return;
+        }
+    }
+    if (e && (op==DM_RESIZE || op==DM_RESIZE_QUERY) && ra->reason[0])
+        snprintf(a->message,sizeof(a->message),_("Resize/Move refused (%d): %s."),e,ra->reason);
+    else if (e) snprintf(a->message,sizeof(a->message),_("Operation refused or failed (%d). Refresh before retrying."),e);
+    else if (op==DM_RESIZE && restart)
+        snprintf(a->message,sizeof(a->message),"%s",_("The change is scheduled. CiukiOS resizes the partition the next time it starts: restart to complete it."));
+    else if (op==DM_RESIZE)
+        snprintf(a->message,sizeof(a->message),"%s",_("Resize/Move complete. The data on the partition is unchanged."));
     else if (letter) snprintf(a->message,sizeof(a->message),_("Format complete. The new drive is %c:."),letter);
-    else snprintf(a->message,sizeof(a->message),"%s",a->host.administrator ? _("Ready. Select unallocated space or an unmounted data partition.") : _("Administrator access required. Disk Management is read-only."));
+    else {
+        unsigned pending=DISK_SLOTS;
+        for (unsigned d=0;d<DISK_SLOTS;d++) if (a->snapshot.resize_state[d]) pending=d;
+        if (pending<DISK_SLOTS && a->snapshot.resize_state[pending]==CIUKI_RESIZE_FAILED)
+            snprintf(a->message,sizeof(a->message),_("The resize scheduled on disk %u could not run at the last start (%d). The partition is unchanged."),
+                     pending,a->snapshot.resize_error[pending]);
+        else if (pending<DISK_SLOTS)
+            snprintf(a->message,sizeof(a->message),_("A resize on disk %u is scheduled for the next start."),pending);
+        else snprintf(a->message,sizeof(a->message),"%s",a->host.administrator ? _("Ready. Select unallocated space or an unmounted data partition.") : _("Administrator access required. Disk Management is read-only."));
+    }
     if (a->selected>=(int)a->snapshot.count) a->selected=-1;
     rows(a);
-    if (e || restart || letter) sysui_box(a->ui,DMV_RESULT,_("Disk Management"),a->message,e ? DU_DLG_ICON_ERROR : DU_DLG_ICON_INFO);
+    if (e || restart || letter || op==DM_RESIZE) sysui_box(a->ui,DMV_RESULT,_("Disk Management"),a->message,e ? DU_DLG_ICON_ERROR : DU_DLG_ICON_INFO);
 }
 static void paint(struct du_ui *u,void *ctx)
 {
@@ -123,6 +178,15 @@ static void edit(struct dm_app *a,enum dm_operation op)
 static void confirm(struct dm_app *a)
 {
     char text[440]; const struct dm_request *q=&a->pending;
+    if (q->op==DM_RESIZE) {
+        snprintf(text,sizeof(text),_("Resize/Move on disk %u: start LBA %u to %u, %u MiB to %u MiB?\n\n%s\nBack up important files before changing partitions."),
+                 q->region.disk,q->region.start,q->new_start,q->region.sectors/2048u,q->sectors/2048u,
+                 q->region.system ? _("C: is in use: CiukiOS resizes it the next time it starts, before anything else uses it.") :
+                 _("The drive is taken offline while its data is moved; files on it stay as they are."));
+        const char *buttons[]={C_("disk action","Resize"),_("Cancel")};
+        du_message(a->ui,DMV_CONFIRM,_("Confirm partition operation"),text,DU_DLG_ICON_WARNING,buttons,2,1,1);
+        return;
+    }
     const char *action=q->op==DM_CREATE ? C_("disk action","Create") : q->op==DM_FORMAT ? C_("disk action","Format") : C_("disk action","Delete");
     snprintf(text,sizeof(text),q->op==DM_CREATE ? _("Create on disk %u, start LBA %u, %u MiB?\n\n%s\nBack up important files before changing partitions.") :
         q->op==DM_FORMAT ? _("Format on disk %u, start LBA %u, %u MiB?\n\n%s\nBack up important files before changing partitions.") :
@@ -153,6 +217,11 @@ void dmv_event(struct du_ui *u,const struct du_event *e,void *ctx)
     if(!a->host.administrator)return;
     if(e->id==DMV_NEW)edit(a,DM_CREATE);
     if(e->id==DMV_FORMAT)edit(a,DM_FORMAT);
+    if(e->id==DMV_RESIZE) {
+        struct dm_region *r=selected(a); if(!r)return;
+        struct dm_request q={.op=DM_RESIZE_QUERY,.region=*r,.identity=a->snapshot.disk[r->disk].id,.sectors=r->sectors,.new_start=r->start};
+        begin(a,&q);
+    }
     if(e->id==DMV_CANCEL) { a->editing=0; a->message[0]=0; controls(a); }
     if(e->id==DMV_DELETE) {
         struct dm_region *r=selected(a); if(!r)return;
@@ -163,6 +232,24 @@ void dmv_event(struct du_ui *u,const struct du_event *e,void *ctx)
         for(int id=DMV_PRIMARY;id<=DMV_LOGICAL;id++) du_get(u,id)->value=id==e->id;
     }
     if(e->id==DMV_APPLY) {
+        if(a->pending.op==DM_RESIZE) {
+            char *end1,*end2; const char *before=du_get(u,DMV_BEFORE)->text,*size=du_get(u,DMV_SIZE)->text;
+            unsigned long gap=strtoul(before,&end1,10),mib=strtoul(size,&end2,10);
+            const struct dm_resize_answer *ra=&a->snapshot.resize;
+            uint32_t current=a->pending.region.sectors,limit=ra->max_sectors;
+            /* The whole remaining space or the current size are exact
+             * sector counts; anything else is whole MiB. */
+            uint64_t remaining=(uint64_t)gap*2048u<=limit ? limit-(uint64_t)gap*2048u : 0;
+            uint32_t sectors=!gap && mib==current/2048u ? current : mib==remaining/2048u ? (uint32_t)remaining : (uint32_t)mib*2048u;
+            if (!*before || *before=='-' || *end1 || !*size || *size=='-' || *end2 || !mib || gap>limit/2048u ||
+                (a->pending.region.system && gap) || mib>limit/2048u || (uint64_t)gap*2048u+sectors>limit ||
+                sectors<ra->min_sectors) {
+                sysui_box(u,DMV_RESULT,_("Resize/Move"),_("Enter free space before and a new size within the limits shown."),DU_DLG_ICON_ERROR); return;
+            }
+            a->pending.new_start=a->pending.region.start+(uint32_t)gap*2048u;
+            a->pending.sectors=sectors;
+            confirm(a); return;
+        }
         if(a->pending.op==DM_CREATE) {
             char *end; const char *text=du_get(u,DMV_SIZE)->text; unsigned long mib=strtoul(text,&end,10);
             uint32_t max=a->pending.region.sectors;
@@ -189,6 +276,7 @@ void dmv_init(struct dm_app *a,struct du_ui *u,const struct dm_host *h)
     du_add(u,DU_BUTTON,DMV_NEW,(struct du_rect){12,10,148,26},_("New Partition..."));
     du_add(u,DU_BUTTON,DMV_FORMAT,(struct du_rect){168,10,110,26},_("Format..."));
     du_add(u,DU_BUTTON,DMV_DELETE,(struct du_rect){286,10,158,26},_("Delete Partition..."));
+    du_add(u,DU_BUTTON,DMV_RESIZE,(struct du_rect){452,10,150,26},_("Resize/Move..."));
     du_add(u,DU_BUTTON,DMV_REFRESH,(struct du_rect){636,10,100,26},_("Refresh"));
     struct du_widget *w=du_add(u,DU_LISTVIEW,DMV_LIST,(struct du_rect){12,46,724,222},"");w->view=DU_DETAILS;w->column_count=7;
     const struct du_column columns[]={{_("Disk / Partition"),150,0},{_("Drive"),45,0},{_("Label"),144,0},{_("File system"),78,0},{_("Size"),78,1},{_("Free"),78,1},{_("Status"),140,0}};
@@ -205,6 +293,7 @@ void dmv_init(struct dm_app *a,struct du_ui *u,const struct dm_host *h)
     du_add(u,DU_BUTTON,DMV_CANCEL,(struct du_rect){636,465,100,24},_("Cancel"));
     du_add(u,DU_STATUS,DMV_STATUS,(struct du_rect){0,516,DM_WIDTH,44},"");
     du_add(u,DU_LABEL,DMV_HINT,(struct du_rect){12,412,724,14},"");
+    du_add(u,DU_EDIT,DMV_BEFORE,(struct du_rect){12,427,100,24},"");
     controls(a);
     struct dm_request q={.op=DM_REFRESH};begin(a,&q);
 }

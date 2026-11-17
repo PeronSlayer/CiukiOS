@@ -65,7 +65,7 @@ int disk_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, ui
     if (!file_fd_object(p, fd)) return -EBADF;
     struct file_description *d = file_fd(p, fd);
     if (!d || d->node->kind != PX_DISK) return -ENOTTY;
-    if (op < DISK_GET_INFO || op > DISK_PARTITION_INFO) return -ENOTTY;
+    if (op < DISK_GET_INFO || op > DISK_PARTITION_RESIZE) return -ENOTTY;
     union {
         struct ciuki_disk_info info;
         struct ciuki_disk_request request;
@@ -73,6 +73,7 @@ int disk_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, ui
         struct ciuki_disk_recheck recheck;
         struct ciuki_disk_format format;
         struct ciuki_disk_rescan rescan;
+        struct ciuki_disk_resize resize; /* fx-diskresize */
     } record;
     if (bytes < sizeof(record.request) || bytes > sizeof(record)) return -EINVAL;
     unsigned slot = d->node->drive;

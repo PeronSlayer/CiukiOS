@@ -140,6 +140,15 @@ class LogonServiceTests(unittest.TestCase):
     def test_readonly_system_volume(self):
         self.run_scenario('readonly', ('H10 read-only C:',))
 
+    def test_readonly_run_scandisk_now(self):   # fx-diskresize
+        self.run_scenario('readonly-repair', ('Run ScanDisk now repairs online',))
+
+    def test_readonly_restart_and_repair(self):
+        self.run_scenario('readonly-restart-repair', ('offers Restart and repair',))
+
+    def test_readonly_unmounted_and_fixed_causes(self):
+        self.run_scenario('readonly-unmounted', ('unmounted C: offers Restart and repair',))
+
     def test_power_refused_component(self):
         self.run_scenario('power-refused', ('H10 power refusal component:',))
 

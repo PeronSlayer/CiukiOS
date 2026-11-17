@@ -65,7 +65,9 @@ enum lui_action {
     LUI_RETRY, LUI_LOCK, LUI_LOGOFF, LUI_POWER_MENU, LUI_TASKMGR, LUI_CANCEL, LUI_LOGOFF_CONFIRM, LUI_END_SESSION,
     LUI_SET_PASSWORD, LUI_DISMISS,
     /* sec-user-04: administrator log-off of a locked session, G32 enrollment */
-    LUI_OVERRIDE, LUI_OVERRIDE_OK, LUI_FIELD_OLD, LUI_FIELD_CONFIRM, LUI_FIELD_LABEL, LUI_ROW, LUI_PLAN_OK, LUI_ENROLL_OK
+    LUI_OVERRIDE, LUI_OVERRIDE_OK, LUI_FIELD_OLD, LUI_FIELD_CONFIRM, LUI_FIELD_LABEL, LUI_ROW, LUI_PLAN_OK, LUI_ENROLL_OK,
+    /* fx-diskresize: read-only C: offers on the welcome screen */
+    LUI_SCANDISK, LUI_REPAIR
 };
 struct lui_item { int action, index; struct du_rect box; const char *label; };
 struct lui {

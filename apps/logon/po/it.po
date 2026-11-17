@@ -488,3 +488,52 @@ msgstr "  - amministratore"
 #: apps/logon/ui.c
 msgid "Safe Mode"
 msgstr "Modalità provvisoria"
+
+#: apps/logon/ui.c
+msgid "C: is read-only because disk metadata is damaged."
+msgstr "C: è in sola lettura perché i metadati del disco sono danneggiati."
+
+#: apps/logon/ui.c
+msgid "C: is read-only because its FAT copies disagree."
+msgstr "C: è in sola lettura perché le copie della FAT non coincidono."
+
+#: apps/logon/ui.c
+msgid "C: is read-only because the disk check is incomplete."
+msgstr "C: è in sola lettura perché il controllo del disco è incompleto."
+
+#: apps/logon/ui.c
+msgid "C: is read-only because its integrity check is still running."
+msgstr "C: è in sola lettura perché il controllo di integrità è ancora in corso."
+
+#: apps/logon/ui.c
+msgid "C: is read-only because of a disk I/O error."
+msgstr "C: è in sola lettura a causa di un errore di I/O del disco."
+
+#: apps/logon/ui.c
+msgid "C: is read-only."
+msgstr "C: è in sola lettura."
+
+#: apps/logon/ui.c
+#, c-format
+msgid "ScanDisk is checking and repairing drive C: - %u%%. You can log on when it finishes."
+msgstr "ScanDisk sta controllando e riparando l'unità C: - %u%%. Al termine sarà possibile accedere."
+
+#: apps/logon/ui.c
+msgid "ScanDisk could not repair C: while CiukiOS is running. Click Restart and repair: ScanDisk will repair the disk before CiukiOS starts."
+msgstr "ScanDisk non ha potuto riparare C: con CiukiOS in esecuzione. Fare clic su Riavvia e ripara: ScanDisk riparerà il disco prima dell'avvio di CiukiOS."
+
+#: apps/logon/ui.c
+msgid "Click Run ScanDisk now to check and repair the disk, then log on."
+msgstr "Fare clic su Esegui ScanDisk ora per controllare e riparare il disco, quindi accedere."
+
+#: apps/logon/ui.c
+msgid "C: is read-only. Restart and let ScanDisk check the disk."
+msgstr "C: è in sola lettura. Riavviare e lasciare che ScanDisk controlli il disco."
+
+#: apps/logon/ui.c
+msgid "Run ScanDisk now"
+msgstr "Esegui ScanDisk ora"
+
+#: apps/logon/ui.c
+msgid "Restart and repair"
+msgstr "Riavvia e ripara"

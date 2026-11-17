@@ -275,6 +275,16 @@ def main() -> int:
         o = OBJ / ("bearssl_" + c.stem + ".o")
         run(["clang", *CFLAGS, *bear_recipe["flags"](), *bear_recipe["includes"](), "-c", str(c), "-o", str(o)])
         objs.append(o)
+    # fx-diskresize: GNU parted 3.6's FAT resizer and its libparted subset,
+    # one object exporting only the frp_* seam (fs/fatresize/bridge.h): the
+    # vendored names (fat_open, fat_create, ...) never meet the kernel's FAT.
+    resize_recipe = runpy.run_path(str(SRC / "fs/fatresize/build.py"))
+    resize_objs = []
+    for c in resize_recipe["sources"]():
+        o = OBJ / ("fatresize_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *resize_recipe["flags"](), *resize_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        resize_objs.append(o)
+    objs.append(resize_recipe["combine"](run, resize_objs, OBJ / "fatresize_parted.o"))
     # fx-s3virge: the X.Org S3 ViRGE DDX and the shared X server service layer
     # (drivers/video/xddx), compiled with the kernel's code-generation flags
     # into one object that exports only the driver's port interface.
