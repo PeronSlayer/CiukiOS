@@ -1,0 +1,636 @@
+{
+  "schema_version": 1,
+  "image": "full",
+  "acceptance": true,
+  "cases": [
+    {
+      "id": "acc-disk-resize",
+      "kind": "acceptance",
+      "probe": "acceptance",
+      "profile": "qemu-t23",
+      "timeout": 7000,
+      "item": 18,
+      "resets": 1,
+      "disk_resize": true,
+      "title": "Disk Management Resize/Move: D: (FAT32) moved right by 512 MiB online, C: extended into the freed space at the next start, partitions and files checked on the overlay after shutdown",
+      "expected": {
+        "evidence_kind": "acceptance"
+      },
+      "items": {
+        "18": [
+          "ui",
+          "resize-start",
+          "restart",
+          "shutdown",
+          "resize-disk"
+        ]
+      },
+      "forbid": [
+        "^\\[resize\\] (?:online|start-up) disk=\\d+ result=-\\d+ ",
+        "^\\[resize\\] republish drive=\\w result=-?\\d+"
+      ],
+      "steps": [
+        {
+          "template": "boot",
+          "prefix": "b1",
+          "check": "boot",
+          "settle": 10
+        },
+        {
+          "name": "b1-quiet",
+          "check": "boot",
+          "settle": 20
+        },
+        {
+          "name": "b1-census",
+          "check": "ui",
+          "since": "boot",
+          "timeout": 300,
+          "required": false,
+          "wait": "^\\[storage\\] free_count clusters=\\d+ free=\\d+ elapsed_ms=\\d+ source=background$",
+          "note": "a data volume whose free-space census is running is scheduled, not resized online: wait for a census to end"
+        },
+        {
+          "name": "b1-census-settle",
+          "check": "ui",
+          "settle": 60
+        },
+        {
+          "name": "d1-run",
+          "check": "ui",
+          "actions": [
+            {
+              "keys": "meta_l+r",
+              "pause": 1
+            }
+          ],
+          "screen_settle": {
+            "changed": true,
+            "stable": 1.5,
+            "timeout": 30
+          },
+          "note": "Win+R opens Run"
+        },
+        {
+          "name": "d1-type",
+          "check": "ui",
+          "actions": [
+            {
+              "text": "diskmgmt"
+            },
+            {
+              "keys": "ret"
+            }
+          ]
+        },
+        {
+          "name": "d1-window",
+          "check": "ui",
+          "timeout": 120,
+          "settle": 20,
+          "wait": [
+            "^\\[user \\d+\\] \\[desktop\\] launch name=diskmgmt pid=(?P<d1_pid>[1-9]\\d*) error=0 ",
+            "^\\[user \\d+\\] \\[desktop\\] focus pid=<<d1_pid>> window=\\d+ titled=\\d internal=0 app=diskmgmt$"
+          ],
+          "fail": [
+            "^\\[user \\d+\\] \\[desktop\\] launch name=diskmgmt pid=0 "
+          ],
+          "note": "Disk Management; the window reads the disks (about 20 s under TCG)"
+        },
+        {
+          "name": "d1-select",
+          "check": "ui",
+          "actions": [
+            {
+              "keys": [
+                "tab",
+                "tab",
+                "home",
+                "down"
+              ],
+              "pause": 0.5
+            },
+            {
+              "sleep": 1
+            },
+            {
+              "screendump": "resize-d"
+            }
+          ],
+          "note": "list: row 1 is D:"
+        },
+        {
+          "name": "d1-resize-button",
+          "check": "ui",
+          "actions": [
+            {
+              "keys": [
+                "shift+tab",
+                "shift+tab"
+              ],
+              "pause": 0.5
+            },
+            {
+              "keys": "ret"
+            },
+            {
+              "sleep": 15
+            },
+            {
+              "screendump": "resize-d-fields"
+            }
+          ],
+          "note": "Resize/Move... asks the kernel for the limits and opens the fields"
+        },
+        {
+          "name": "d1-apply",
+          "check": "ui",
+          "actions": [
+            {
+              "keys": [
+                "tab",
+                "tab"
+              ],
+              "pause": 0.4
+            },
+            {
+              "text": "512"
+            },
+            {
+              "keys": "tab",
+              "pause": 0.4
+            },
+            {
+              "keys": [
+                "backspace",
+                "backspace",
+                "backspace",
+                "backspace",
+                "backspace",
+                "backspace"
+              ],
+              "pause": 0.2
+            },
+            {
+              "text": "3072"
+            },
+            {
+              "sleep": 1
+            },
+            {
+              "screendump": "resize-d-typed"
+            },
+            {
+              "keys": "tab",
+              "pause": 0.4
+            },
+            {
+              "keys": "ret",
+              "pause": 2
+            },
+            {
+              "screendump": "resize-d-confirm"
+            },
+            {
+              "keys": "shift+tab",
+              "pause": 0.5
+            },
+            {
+              "keys": "ret"
+            }
+          ]
+        },
+        {
+          "name": "d1-online",
+          "check": "ui",
+          "timeout": 1800,
+          "wait": "^\\[resize\\] online disk=0 result=0 ",
+          "fail": [
+            "^\\[resize\\] online disk=\\d+ result=-\\d+ ",
+            "^\\[resize\\] scheduled disk=0 ",
+            "^\\[resize\\] republish drive=D result=-?\\d+"
+          ],
+          "note": "D: detached, resized by the libparted FAT resizer, published again"
+        },
+        {
+          "name": "d1-done",
+          "check": "ui",
+          "actions": [
+            {
+              "sleep": 5
+            },
+            {
+              "screendump": "resize-d-done"
+            },
+            {
+              "keys": "ret",
+              "pause": 1
+            },
+            {
+              "keys": "alt+f4"
+            },
+            {
+              "sleep": 4
+            }
+          ],
+          "note": "the completion box, then Disk Management is closed"
+        },
+        {
+          "name": "c1-run",
+          "check": "ui",
+          "actions": [
+            {
+              "keys": "meta_l+r",
+              "pause": 1
+            }
+          ],
+          "screen_settle": {
+            "changed": true,
+            "stable": 1.5,
+            "timeout": 30
+          },
+          "note": "Win+R opens Run"
+        },
+        {
+          "name": "c1-type",
+          "check": "ui",
+          "actions": [
+            {
+              "text": "diskmgmt"
+            },
+            {
+              "keys": "ret"
+            }
+          ]
+        },
+        {
+          "name": "c1-window",
+          "check": "ui",
+          "timeout": 120,
+          "settle": 20,
+          "wait": [
+            "^\\[user \\d+\\] \\[desktop\\] launch name=diskmgmt pid=(?P<c1_pid>[1-9]\\d*) error=0 ",
+            "^\\[user \\d+\\] \\[desktop\\] focus pid=<<c1_pid>> window=\\d+ titled=\\d internal=0 app=diskmgmt$"
+          ],
+          "fail": [
+            "^\\[user \\d+\\] \\[desktop\\] launch name=diskmgmt pid=0 "
+          ],
+          "note": "Disk Management; the window reads the disks (about 20 s under TCG)"
+        },
+        {
+          "name": "c1-select",
+          "check": "ui",
+          "actions": [
+            {
+              "keys": [
+                "tab",
+                "tab",
+                "home"
+              ],
+              "pause": 0.5
+            },
+            {
+              "sleep": 1
+            },
+            {
+              "screendump": "resize-c"
+            }
+          ],
+          "note": "list: row 0 is C:"
+        },
+        {
+          "name": "c1-resize-button",
+          "check": "ui",
+          "actions": [
+            {
+              "keys": [
+                "shift+tab",
+                "shift+tab"
+              ],
+              "pause": 0.5
+            },
+            {
+              "keys": "ret"
+            },
+            {
+              "sleep": 15
+            },
+            {
+              "screendump": "resize-c-fields"
+            }
+          ],
+          "note": "Resize/Move... asks the kernel for the limits and opens the fields"
+        },
+        {
+          "name": "c1-apply",
+          "check": "ui",
+          "actions": [
+            {
+              "keys": [
+                "tab",
+                "tab"
+              ],
+              "pause": 0.4
+            },
+            {
+              "keys": [
+                "backspace",
+                "backspace",
+                "backspace",
+                "backspace",
+                "backspace",
+                "backspace"
+              ],
+              "pause": 0.2
+            },
+            {
+              "text": "1023"
+            },
+            {
+              "sleep": 1
+            },
+            {
+              "screendump": "resize-c-typed"
+            },
+            {
+              "keys": "tab",
+              "pause": 0.4
+            },
+            {
+              "keys": "ret",
+              "pause": 2
+            },
+            {
+              "screendump": "resize-c-confirm"
+            },
+            {
+              "keys": "shift+tab",
+              "pause": 0.5
+            },
+            {
+              "keys": "ret"
+            }
+          ]
+        },
+        {
+          "name": "c1-scheduled",
+          "check": "ui",
+          "timeout": 300,
+          "wait": "^\\[resize\\] scheduled disk=0 2048\\+1046528 -> 2048\\+2095104 result=0$",
+          "fail": "^\\[resize\\] scheduled disk=\\d+ \\d+\\+\\d+ -> \\d+\\+\\d+ result=-\\d+$"
+        },
+        {
+          "name": "c1-restart",
+          "check": "restart",
+          "arm": "reset",
+          "settle": 5,
+          "actions": [
+            {
+              "sleep": 3
+            },
+            {
+              "screendump": "resize-c-scheduled"
+            },
+            {
+              "keys": "ret",
+              "pause": 1
+            },
+            {
+              "keys": "alt+f4"
+            },
+            {
+              "sleep": 3
+            },
+            {
+              "keys": [
+                "esc",
+                "esc",
+                "ctrl+esc",
+                "u"
+              ],
+              "pause": 1.0
+            },
+            {
+              "sleep": 2
+            },
+            {
+              "keys": "r",
+              "pause": 1.0
+            },
+            {
+              "keys": "ret"
+            }
+          ],
+          "note": "Start > Shut Down... > Restart (R) > Enter"
+        },
+        {
+          "name": "c1-power",
+          "check": "restart",
+          "timeout": 240,
+          "wait": [
+            "^\\[power\\] reboot requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+            "^\\[storage\\] completion drive=C kind=durable result=0 ",
+            "^\\[power\\] stage=reset fallback=8042-triple-fault$"
+          ],
+          "fail": [
+            "^\\[power\\] native quiesce failed"
+          ]
+        },
+        {
+          "name": "c1-reset",
+          "check": "restart",
+          "wait_event": "RESET",
+          "timeout": 120
+        },
+        {
+          "template": "boot",
+          "prefix": "b2",
+          "check": "boot",
+          "settle": 10,
+          "timeout": 3600
+        },
+        {
+          "name": "b2-startup",
+          "check": "resize-start",
+          "since": "boot",
+          "timeout": 120,
+          "wait": [
+            "^\\[resize\\] start-up disk=0 state=\\d+: running the scheduled resize$",
+            "^\\[resize\\] start-up disk=0 result=0 "
+          ],
+          "fail": "^\\[resize\\] start-up disk=\\d+ result=-\\d+ "
+        },
+        {
+          "name": "b2-screen",
+          "check": "boot",
+          "screen": {
+            "geometry": [
+              1024,
+              768
+            ],
+            "desktop": true
+          }
+        },
+        {
+          "name": "b2-quiet",
+          "check": "boot",
+          "settle": 20
+        },
+        {
+          "name": "v1-run",
+          "check": "after-ui",
+          "actions": [
+            {
+              "keys": "meta_l+r",
+              "pause": 1
+            }
+          ],
+          "screen_settle": {
+            "changed": true,
+            "stable": 1.5,
+            "timeout": 30
+          },
+          "note": "Win+R opens Run",
+          "required": false
+        },
+        {
+          "name": "v1-type",
+          "check": "after-ui",
+          "actions": [
+            {
+              "text": "diskmgmt"
+            },
+            {
+              "keys": "ret"
+            }
+          ],
+          "required": false
+        },
+        {
+          "name": "v1-window",
+          "check": "after-ui",
+          "timeout": 120,
+          "settle": 20,
+          "wait": [
+            "^\\[user \\d+\\] \\[desktop\\] launch name=diskmgmt pid=(?P<v1_pid>[1-9]\\d*) error=0 ",
+            "^\\[user \\d+\\] \\[desktop\\] focus pid=<<v1_pid>> window=\\d+ titled=\\d internal=0 app=diskmgmt$"
+          ],
+          "fail": [
+            "^\\[user \\d+\\] \\[desktop\\] launch name=diskmgmt pid=0 "
+          ],
+          "note": "Disk Management; the window reads the disks (about 20 s under TCG)",
+          "required": false
+        },
+        {
+          "name": "v1-shot",
+          "check": "after-ui",
+          "required": false,
+          "actions": [
+            {
+              "screendump": "resize-final"
+            },
+            {
+              "keys": "alt+f4"
+            },
+            {
+              "sleep": 3
+            }
+          ],
+          "note": "Disk Management lists C: at about 1023 MiB and D: at 3072 MiB (reviewed by eye)"
+        },
+        {
+          "name": "b2-shutdown",
+          "check": "shutdown",
+          "arm": "shutdown",
+          "settle": 3,
+          "actions": [
+            {
+              "keys": [
+                "esc",
+                "esc",
+                "ctrl+esc",
+                "u"
+              ],
+              "pause": 1.0
+            },
+            {
+              "sleep": 2
+            },
+            {
+              "keys": "s",
+              "pause": 1.0
+            },
+            {
+              "keys": "ret"
+            }
+          ],
+          "note": "Start > Shut Down... > Shut down (S) > Enter"
+        },
+        {
+          "name": "b2-power",
+          "check": "shutdown",
+          "timeout": 240,
+          "wait": [
+            "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+            "^\\[storage\\] completion drive=C kind=durable result=0 ",
+            "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+          ],
+          "fail": [
+            "^\\[power\\] no qualified soft-off provider",
+            "^\\[power\\] native quiesce failed"
+          ]
+        },
+        {
+          "name": "b2-off",
+          "check": "shutdown",
+          "wait_event": "SHUTDOWN",
+          "timeout": 120
+        }
+      ],
+      "assertions": [
+        {
+          "name": "online-d",
+          "check": "ui",
+          "from": "d1-apply",
+          "to": "d1-online",
+          "min": 1,
+          "pattern": "^\\[resize\\] online disk=0 result=0 "
+        },
+        {
+          "name": "precheck-d",
+          "check": "ui",
+          "from": "d1-apply",
+          "to": "d1-online",
+          "min": 1,
+          "pattern": "^\\[resize\\] precheck start=1048576 result=0 "
+        },
+        {
+          "name": "scheduled-c",
+          "check": "ui",
+          "from": "c1-apply",
+          "to": "c1-scheduled",
+          "min": 1,
+          "max": 1,
+          "pattern": "^\\[resize\\] scheduled disk=0 "
+        },
+        {
+          "name": "startup-c",
+          "check": "resize-start",
+          "from": "b2-loader",
+          "to": "b2-startup",
+          "min": 1,
+          "max": 1,
+          "pattern": "^\\[resize\\] start-up disk=0 result=0 "
+        },
+        {
+          "name": "no-resize-error",
+          "check": "resize-start",
+          "from": "start",
+          "to": "end",
+          "max": 0,
+          "pattern": "^\\[resize\\] (?:online|start-up) disk=\\d+ result=-\\d+ "
+        }
+      ]
+    }
+  ]
+}

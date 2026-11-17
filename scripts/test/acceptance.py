@@ -81,7 +81,7 @@ ROOT = Path(__file__).resolve().parents[2]
 KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
-             'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'selftest', 'dos_extenders', 'play_gate'}
+             'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'selftest', 'dos_extenders', 'play_gate'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard', 'dismiss_low_resources'}
@@ -549,6 +549,9 @@ def validate_case(case, root=ROOT):
     if 'winsock_probe' in case:
         import winsock_probe
         winsock_probe.validate(case)
+    if 'disk_resize' in case:
+        import disk_resize
+        disk_resize.validate(case)
     media = case.get('media', {})
     refuse(isinstance(media, dict) and len(media) <= 6, 'media: at most 6 generated images')
     for name, spec in media.items():
@@ -683,6 +686,8 @@ def validate_case(case, root=ROOT):
                 refuse('known_failure' not in item or isinstance(item['known_failure'], dict) and item['known_failure'].get('directive'),
                        'assertion %s: known_failure {"directive": ...}' % item['name'])
                 checks.add(item.get('check', 'main'))
+    if 'disk_resize' in case:
+        checks.add('resize-disk')   # fx-accresize: the overlay evidence row (disk_resize.verify)
     disk = case.get('disk')
     if disk is not None:
         refuse(isinstance(disk, dict) and set(disk) <= DISK_KEYS and any(disk.get(k) for k in DISK_EVIDENCE),

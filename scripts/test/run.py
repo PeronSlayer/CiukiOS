@@ -2215,6 +2215,9 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if 'winsock_probe' in case:
             import winsock_probe
             result['winsock_probe']=winsock_probe.stage(host,case,image,overlay,directory,root,cancel_event)
+        if 'disk_resize' in case:
+            import disk_resize
+            result['disk_resize_fixture']=disk_resize.stage(host,case,image,overlay,directory,root,cancel_event)
         result['fixtures']=prepare_fixtures(host,case,directory,image,result['image']['sha256'])
         if 'browser_download' in case:
             import browser_download
@@ -2729,6 +2732,15 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
                     delta={'error':str(e)}
                 disk=acceptance.disk_check(case['disk'],delta)
+            if 'disk_resize' in case:
+                # fx-accresize: partitions, BPBs, fsck.fat and file hashes of the overlay after shutdown.
+                import disk_resize
+                try:
+                    if not result['cleanup']['clean']:raise EvidenceError('QEMU must stop before the overlay check')
+                    if not overlay.is_file() or 'disk_resize_fixture' not in result:raise EvidenceError('no staged overlay to check')
+                    disk=disk_resize.verify(host,case,overlay,directory,result['disk_resize_fixture'])
+                except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
+                    disk=disk_resize.failed(e)
             selftest=None
             if 'selftest' in case:
                 try:

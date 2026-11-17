@@ -8,6 +8,7 @@
 #   scripts/test/acceptance.sh --image PATH         another canonical image
 #   scripts/test/acceptance.sh --list               validate the suite and list its cases (no QEMU)
 #   scripts/test/acceptance.sh --suite sec-users    another acceptance suite (sec-user-06: the
+#   scripts/test/acceptance.sh --suite acc-disk-resize   fx-accresize: Disk Management Resize/Move (tests/suites/acc-disk-resize.json)
 #                                                   security runtime cases, tests/suites/sec-users.json)
 #
 # run.py runs the cases one at a time, each QEMU in its own systemd user scope
@@ -38,7 +39,7 @@ for arg in "$@"; do
     case $arg in --suite|--suite=*|--list) ;; *) [ "$previous" = --suite ] || args+=("$arg") ;; esac
     previous=$arg
 done
-case $suite in acc-t23|sec-users|lan-t23) ;; *) echo "acceptance: unknown acceptance suite: $suite" >&2; exit 2 ;; esac
+case $suite in acc-t23|sec-users|lan-t23|acc-disk-resize) ;; *) echo "acceptance: unknown acceptance suite: $suite" >&2; exit 2 ;; esac
 if [ "$list" -eq 1 ]; then
     # Parses every case exactly as run.py does before a boot; no QEMU, no image.
     python3 -B scripts/test/acceptance.py validate "$suite"
