@@ -394,7 +394,8 @@ Worktree `wt/fx-t30-3d`; paths are relative to
   681–745).
 - Idle mask `00e1ffff/00e00000` (`savage2d.c` 168–191).
 - At most 32 FIFO entries without a COB (`savage2d.c` 605–660).
-- No DMA and no COB.
+- No DMA. Since fx-savagecob the upstream COB is enabled and the PIO credit
+  is `cob_size + 32` entries (Linux `savage_bci_wait_fifo_s4`).
 - Watermarks `1818h`/`4F000000h` with both flush bits (`savage3d.c` 874,
   894).
 - Texture address bit 1 set (`savage3d.c` 883–884).

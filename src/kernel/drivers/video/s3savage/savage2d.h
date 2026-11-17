@@ -156,6 +156,11 @@ struct savage2d {
     void *stream_yield_arg;
     enum savage_chip chip;
     uint32_t status_reg, fifo_mask, cob_offset, saved_cob;
+    /* fx-savagecob: BCI entries the COB adds to the 32 on-chip ones (Linux
+     * cob_size; 0 without a COB and on Savage2000, whose count is COB-only
+     * qwords), and the videoRambytes the upstream layout used (0: the
+     * firmware total). */
+    uint32_t cob_entries, vram_bytes;
     /* fx-q3vbe: what the video BIOS left in the VGA enable, I/O address
      * select, extension keys, pipe selector and BCI status controls before
      * this activation. Every stop gives it back before a firmware call. */
@@ -235,8 +240,9 @@ int savage2d_render3d_batch(struct savage2d *, const uint32_t *, unsigned);
  * may continue in a new window); an error only for an unproven completion
  * (render3d_hang) or a refused/invalid request. */
 int savage2d_render3d_stream(struct savage2d *, const uint32_t *, unsigned, unsigned *consumed);
-/* Early chips require a disjoint driver-owned 128 KiB VRAM COB. Zero means
- * unavailable. No register access on invalid family/geometry/reservation. */
+/* A disjoint driver-owned 128 KiB VRAM COB: required on early chips and
+ * Savage2000, the upstream default on Savage4-class parts (fx-savagecob).
+ * Zero means none. No register access on invalid family/geometry/reservation. */
 int savage2d_start_chip(struct savage2d *, const struct savage_io *, const struct fb_device *,
     enum savage_chip, uint8_t *cursor, uint32_t cursor_offset, uint32_t cob_offset);
 bool savage2d_cob_span(const struct fb_device *, uint32_t vram, uint32_t *offset);

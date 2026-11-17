@@ -88,7 +88,9 @@ int savage_engine_ddx_start(struct savage2d *s)
         if ((unsigned)s->chip>=sizeof(ids)/sizeof(ids[0])) return -EINVAL;
         device=ids[s->chip];
     }
-    uint32_t vram=g_boot.display.vram_bytes;
+    /* fx-savagecob: the memory the owner's upstream layout used; above the
+     * firmware total only when the COB lies there. */
+    uint32_t vram=s->vram_bytes ? s->vram_bytes : g_boot.display.vram_bytes;
     if (!vram) vram=s->fb->size+PAGE_SIZE;
     struct savage_ddx_layout layout;
     int layout_error=savage_ddx_layout(device,vram,!s->cob_offset,&layout);

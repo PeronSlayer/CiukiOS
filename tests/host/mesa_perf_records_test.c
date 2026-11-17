@@ -25,7 +25,7 @@ int main(void)
     setbuf(stdout,NULL);
     struct savage2d engine={.poll_us=250,.fifo_wait_us=120,.fifo_waits=9,
         .drm_count=2,.drm_high_water=8,.fifo_samples=4,.fifo_used_sum=48,
-        .fifo_used_max=32,.fifo_used_last=24,.io.now_us=clock_now};
+        .fifo_used_max=32,.fifo_used_last=24,.cob_entries=32768,.io.now_us=clock_now};
     struct savage3d_device device={.engine=&engine};
     struct savage_mesa_client m={.device=&device,.perf.start=100,
         .submit_us=5000,.transfer_us=2000,.present_us=3000,.control_us=10000,
@@ -35,7 +35,7 @@ int main(void)
     clock_us=1000100;mesa_perf_emit(&m);assert(records==3);
     assert(strstr(lines[0],"frames=3 intervals=2 avg_us=25000 max_us=30000 gap_us=949100"));
     assert(strstr(lines[1],"control_us=10000 submit_us=5000 transfer_us=2000 present_us=3000 fence_poll_us=200 fifo_wait_us=100"));
-    assert(strstr(lines[2],"transport=pio ring=2 ring_max=8 fifo_last=24 fifo_avg=12 fifo_max=32 fifo_samples=4 stalls=9 dma=0 upload_bytes=65536 read_bytes=0"));
+    assert(strstr(lines[2],"transport=pio ring=2 ring_max=8 fifo_last=24 fifo_avg=12 fifo_max=32 fifo_samples=4 stalls=9 dma=0 upload_bytes=65536 read_bytes=0 cob_entries=32768"));
     assert(engine.poll_us==250 && m.submit_us==5000 && !m.control_us && !m.upload_bytes);
     assert(!engine.fifo_samples && !engine.fifo_used_sum && engine.drm_high_water==2);
     clock_us=2000100;mesa_perf_emit(&m);assert(records==6);

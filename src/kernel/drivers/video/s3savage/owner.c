@@ -56,6 +56,12 @@
  * used BCI entries. */
 #define FIFO_USED_MASK 0x001fffffu
 #define FIFO_CHUNK BCI_FIFO_WORDS
+/* fx-savagecob: with the upstream COB, Linux v6.1 savage_bci.c
+ * savage_bci_wait_fifo_s4/_s3d admit n words while used <= cob_size +
+ * SAVAGE_BCI_FIFO_SIZE - n, and savage_fake_dma_flush feeds the BCI one
+ * SAVAGE_DMA_PAGE_SIZE (1024-dword) page per BEGIN_BCI, each from the BCI
+ * window start (savage_drv.h). */
+#define DMA_PAGE_WORDS 1024u
 /* X.Org caps the addressable video memory at 2048 lines
  * (savage_accel.c:271-272, cyMemory) and the scissor at 2047
  * (savage_xaa.c:319-320); offscreen rows stay below that. */
@@ -468,7 +474,7 @@ int savage2d_render3d_packet(struct savage2d *s, const uint32_t *words, unsigned
 {
     if (!s || !words || !n || n>30) return -EINVAL;
     if (!s->active || s->quarantined) return -EIO;
-    if (!s->render3d_qualified || s->chip!=SAVAGE_SUPER || s->cob_offset) return -EOPNOTSUPP;
+    if (!s->render3d_qualified || s->chip!=SAVAGE_SUPER) return -EOPNOTSUPP;
     /* No sliced wait may release presenter halfway through a global-state
      * transition. This <=32-word burst retains both-engine idle/event proof. */
     int (*pause)(void *)=s->pause; s->pause=0;
@@ -484,7 +490,7 @@ int savage2d_render3d_packet(struct savage2d *s, const uint32_t *words, unsigned
 int savage2d_drm_restore(struct savage2d *s,uint32_t mask,const uint32_t bitmap[4])
 {
     if (!s || !bitmap || !s->active || s->quarantined || !s->cpu_safe || s->event_pending ||
-        s->chip!=SAVAGE_SUPER || s->cob_offset) return -EIO;
+        s->chip!=SAVAGE_SUPER) return -EIO;
     const uint32_t words[]={0x960100d7u,mask,0x960400e2u,bitmap[0],bitmap[1],bitmap[2],bitmap[3]};
     int (*pause)(void *)=s->pause;s->pause=0;
     int e=send_bci_domain(s,words,ARRAY_SIZE(words),BCI_WAIT_2D|0x00010000u,true);
@@ -501,10 +507,12 @@ static bool valid_rect(struct savage2d *s, const struct fb_rect *r)
         (s->rows > s->height && top >= s->offscreen_first && bottom <= s->rows);
 }
 /* f2-92: wait until `need` more entries fit the 32-entry on-chip queue
- * (no command overflow buffer: X.Org sets bciThresholdHi = 32 then,
- * savage_driver.c:1941). X.Org's WaitQueue4 polls the same used count
- * (savage_driver.c:501-516); savagefb's savage4_waitfifo too. Same
- * deadline, pacing and slices as the completion wait. */
+ * plus the command overflow buffer, if any (fx-savagecob: Linux v6.1
+ * savage_bci_wait_fifo_s4 maxUsed = cob_size + 32 - n; without a COB
+ * X.Org sets bciThresholdHi = 32, savage_driver.c:1926). X.Org's
+ * WaitQueue4 polls the same used count (savage_driver.c:501-516);
+ * savagefb's savage4_waitfifo too. Same deadline, pacing and slices as the
+ * completion wait. */
 static bool fifo_busy; /* the last queue read showed used entries */
 static unsigned fifo_free; /* entries known free since that read */
 static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budget)
@@ -540,7 +548,8 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
         s->fifo_used_last=used; s->fifo_used_sum+=used; s->fifo_samples++;
         if (used>s->fifo_used_max) s->fifo_used_max=used;
         fifo_busy = used != 0;
-        fifo_free = used < BCI_FIFO_WORDS ? BCI_FIFO_WORDS - used : 0;
+        const unsigned capacity = BCI_FIFO_WORDS + s->cob_entries;
+        fifo_free = used < capacity ? capacity - used : 0;
         if (fifo_free >= need) {
             if (waited) s->fifo_wait_us+=s->io.now_us(s->io.ctx)-start;
             return 0;
@@ -564,7 +573,8 @@ static int fifo_send_budget(struct savage2d *s, const uint32_t *words, unsigned 
         /* As many entries as the last read proved free, at least one. */
         if (budget_expired(s,budget) || fifo_space(s,1,budget)) return -EIO;
         unsigned chunk = n < fifo_free ? n : fifo_free;
-        if (chunk > FIFO_CHUNK) chunk = FIFO_CHUNK;
+        const unsigned page = s->cob_entries ? DMA_PAGE_WORDS : FIFO_CHUNK;
+        if (chunk > page) chunk = page;
         for (unsigned i = 0; i < chunk; i++) s->io.write32(s->io.ctx, SAVAGE_BCI + i * 4, words[i]);
         fifo_free -= chunk; words += chunk; n -= chunk;
     }
@@ -627,7 +637,7 @@ static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,u
         at+=size;
     }
     if (!s->active || s->quarantined) return -EIO;
-    if (!s->render3d_qualified || s->chip!=SAVAGE_SUPER || s->cob_offset) return -EOPNOTSUPP;
+    if (!s->render3d_qualified || s->chip!=SAVAGE_SUPER) return -EOPNOTSUPP;
     int (*pause)(void *)=s->pause; s->pause=0;
     int e=sync_engine(s);
     if (!e) {
@@ -765,7 +775,7 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
     if (!s || !done) return -EINVAL;
     int valid=savage2d_drm_validate(p,n); if (valid) return valid;
     if (!s->active || s->quarantined) return -EIO;
-    if (!s->render3d_qualified || s->chip!=SAVAGE_SUPER || s->cob_offset) return -EOPNOTSUPP;
+    if (!s->render3d_qualified || s->chip!=SAVAGE_SUPER) return -EOPNOTSUPP;
     if (s->drm_tail==UINT64_MAX) return -ENOSPC;
     if (s->drm_count==SAVAGE_DRM_RING) {
         int e=savage2d_drm_wait(s,s->drm_ring[s->drm_head].ticket);
@@ -1063,6 +1073,7 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
     s->io=*io;s->fb=d;s->width=d->width;s->height=d->height;s->rows=d->height;
     s->cursor=cursor;s->cursor_offset=cursor_offset;s->chip=chip;s->supersavage=chip==SAVAGE_SUPER;
     s->cob_offset=cob_offset;s->status_reg=early_chip(chip)?SAVAGE_EARLY_STATUS:SAVAGE_STATUS;
+    s->cob_entries=cob_offset && chip!=SAVAGE_2000 ? SAVAGE_COB_BYTES/4u : 0;
     s->fifo_mask=early_chip(chip)?0xffff:FIFO_USED_MASK;
     s->ops=(struct accel_ops){s,sync_engine,copy_rect,fill_rect,pattern_rect,
         cursor_set,cursor_move,cursor_show,stop_engine,capabilities,cpu_ready,
@@ -1966,6 +1977,21 @@ bool savage2d_eligible(const struct fb_device *d)
     return !reason;
 }
 
+/* fx-savagecob: xf86-video-savage 2.3.9 SavagePreInit (savage_driver.c
+ * 1815-1821): "Unlock system registers" (CR38 = 48h), then CR36
+ * CONFG_REG1; on Savage4 also CR68 (memory control 1). The lock register
+ * and CRTC index are given back; nothing else is written. */
+static void probe_memory_config(const struct savage_io *io, enum savage_chip chip, uint8_t *cr36, uint8_t *cr68)
+{
+    uint8_t index = io->read_port(io->ctx, 0x3d4);
+    io->write_port(io->ctx, 0x3d4, 0x38);
+    uint8_t lock = io->read_port(io->ctx, 0x3d5);
+    io->write_port(io->ctx, 0x3d5, 0x48);
+    io->write_port(io->ctx, 0x3d4, 0x36); *cr36 = io->read_port(io->ctx, 0x3d5);
+    if (chip == SAVAGE_4) { io->write_port(io->ctx, 0x3d4, 0x68); *cr68 = io->read_port(io->ctx, 0x3d5); }
+    io->write_port(io->ctx, 0x3d4, 0x38); io->write_port(io->ctx, 0x3d5, lock);
+    io->write_port(io->ctx, 0x3d4, index);
+}
 static const struct accel_ops *init_with_io(const struct fb_device *d, struct vfs *vfs,
                                           const struct savage_io *io)
 {
@@ -2024,11 +2050,29 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
     }
     uint32_t vram = g_boot.display.tag == CBI_DISPLAY_TAG ? g_boot.display.vram_bytes : 0;
     enum savage_chip chip = savage2d_chip(gpu->device);
-    uint32_t cob = 0;
-    if(early_chip(chip) || chip==SAVAGE_2000) {
-        if (!savage2d_cob_span(d,vram,&cob)) {
+    uint32_t cob = 0, layout_vram = 0;
+    {
+        /* fx-savagecob: the upstream default layout (DisableCOB off) over
+         * the memory upstream PreInit probes. Early chips and Savage2000
+         * still require their COB; Savage4-class parts run without one
+         * (upstream DisableCOB) only when none fits. */
+        const bool required = early_chip(chip) || chip==SAVAGE_2000;
+        uint8_t cr36 = 0, cr68 = 0;
+        if (io->read_port && io->write_port) probe_memory_config(io, chip, &cr36, &cr68);
+        uint32_t installed = savage_ddx_installed_vram(gpu->device, cr36, cr68);
+        struct savage_ddx_layout plan = {0};
+        int pe = vram ? savage_ddx_cob_plan(gpu->device, vram, installed, &plan) : -EINVAL;
+        if (!pe && plan.cob_bytes && (plan.cob < d->size || d->phys > UINT32_MAX - plan.cob - SAVAGE_COB_BYTES ||
+            !safe_extent(d->phys + plan.cob, SAVAGE_COB_BYTES))) pe = -ENOSPC;
+        if (!pe && plan.cob_bytes) { cob = plan.cob; layout_vram = plan.vram; }
+        klog("[accel] savage cob offset=%08x entries=%u index=%u installed=%u firmware=%u cr36=%02x result=%d",
+            cob, cob && chip != SAVAGE_2000 ? SAVAGE_COB_BYTES/4u : 0, cob ? plan.cob_index : 0,
+            installed, vram, cr36, pe);
+        if (required && !cob) {
             hw_fault(0); attempt_blocked=true; return decline("cob_unavailable");
         }
+    }
+    if (cob) {
         if (cob_claim < 0) {
             cob_claim = registry_claim(RES_MMIO,d->phys+cob,d->phys+cob+SAVAGE_COB_BYTES,"savage-cob",false);
             if (cob_claim < 0) { hw_fault(0); engine.quarantined=true; return decline("cob_claim_failed"); }
@@ -2038,7 +2082,9 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
             }
         }
     }
-    uint32_t usable = cob ? cob : vram;
+    /* A COB above the firmware total (fx-savagecob) leaves the cursor and
+     * the offscreen rows inside it, where they were without a COB. */
+    uint32_t usable = cob && cob < vram ? cob : vram;
     uint32_t off = usable >= PAGE_SIZE && usable <= 32 * 1024 * 1024u ? (usable - PAGE_SIZE) & ~(PAGE_SIZE - 1u) : 0;
     if (off >= d->size && off && d->phys <= UINT32_MAX - off - PAGE_SIZE) {
         uint32_t phys = d->phys + off;
@@ -2073,6 +2119,7 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
         }
     }
     initializing = true;
+    engine.vram_bytes = layout_vram;
     int err = start_engine(&engine, io, d, chip, cursor, cursor_phys - d->phys, cob);
 
     if (!err) err = bci_test(&engine, d);
