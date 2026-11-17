@@ -276,9 +276,22 @@ void W32API entry(void) {
     int quoted=*p=='"';if(quoted)p++;
     while(*p && (quoted?*p!='"':*p!=' ' && *p!='\t')){if(n+1==sizeof(stub))ExitProcess(206);stub[n++]=*p++;}
     stub[n]=0;
+    /* A launcher may start the stub by bare name from its own directory:
+     * Worms Armageddon's CD SETUP.EXE enters INSTALL\ and runs "install.exe"
+     * (lpCurrentDirectory). CreateProcess resolves such a name against the
+     * current directory (Microsoft Learn, CreateProcessA lpApplicationName /
+     * lpCommandLine search order), so the stub path is made absolute the
+     * same way before its directory is taken as the source. */
+    if(n){
+        char full[IS5_PATH];DWORD m=GetFullPathNameA(stub,sizeof(full),full,0);
+        if(m && m<sizeof(full)){for(unsigned i=0;i<=m;i++)stub[i]=full[i];}
+    }
     struct state *s=allocate(sizeof(*s));if(!s)ExitProcess(8);
     for(unsigned i=0;i<sizeof(*s);i++)((uint8_t *)s)[i]=0;
     unsigned failure=1;int result=run(s,stub,is5_tail(command),&failure);
+    /* An unreadable or foreign stub is "cannot find the installation engine",
+     * not a temporary-file failure. */
+    if(result==193 && !s->step)failure=0;
     if(result && failure<4)report(s,failure,result);
     release(s);ExitProcess((DWORD)result);
 }
