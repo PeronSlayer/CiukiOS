@@ -176,22 +176,10 @@ static void W32API unmap_ls(uint32_t segptr){if(active)w16_host_unmap_ls(&active
 static uint32_t W32API map_sl(uint32_t segptr){return active?w16_host_map_sl(&active->host,segptr):0;}
 static const struct ciuki_win16_thunk_provider thunk_provider={sizeof(thunk_provider),connect32,call16,map_ls,unmap_ls,map_sl};
 static int same(const char *a,const char *b){while(*a && w16_upper(*a)==w16_upper(*b)){a++;b++;}return !*a && !*b;}
+DWORD W32API SearchPathA(const char *,const char *,const char *,DWORD,char *,char **);
 DWORD W32API GetSystemDirectoryA(char *,DWORD);
 DWORD W32API GetWindowsDirectoryA(char *,DWORD);
 DWORD W32API GetEnvironmentVariableA(const char *,char *,DWORD);
-DWORD W32API GetFileAttributesA(const char *);
-DWORD W32API GetFullPathNameA(const char *,DWORD,char *,char **);
-static int native_probe(void *p,const char *candidate,char *out,uint32_t cap) {
-    (void)p;DWORD attributes=GetFileAttributesA(candidate);
-    if(attributes==0xffffffffu || (attributes&0x10))return 0;
-    char *part;DWORD n=GetFullPathNameA(candidate,cap,out,&part);
-    return n && n<cap;
-}
-/* fx-is5win16: modules and programs are found in the Windows 3.1 order
- * (w16_search, search.c): current directory, Windows, system, the current
- * task's directory, PATH. The task's directory is that of the task loading
- * the module; a dependency opened before its task is published uses the
- * LOADING executable's path, as before. */
 static uint32_t find_image(struct native_host *n,const char *name,char *resolved) {
     const char *application=n->application;
     if(n->host.binding.current) {
@@ -204,19 +192,27 @@ static uint32_t find_image(struct native_host *n,const char *name,char *resolved
         struct w16_module *m=&n->host.loader.modules[i];
         if(m->state==W16_MOD_LOADING && !m->library)application=m->path;
     }
-    char windows[W16_MODULE_PATH],system[W16_MODULE_PATH];uint32_t size;
-    if(!(size=GetWindowsDirectoryA(windows,sizeof(windows))) || size>=sizeof(windows))windows[0]=0;
-    if(!(size=GetSystemDirectoryA(system,sizeof(system))) || size>=sizeof(system))system[0]=0;
-    char *path=0;
-    if((size=GetEnvironmentVariableA("PATH",0,0)) && size<=32768 && (path=HeapAlloc(GetProcessHeap(),0,size))) {
-        uint32_t copied=GetEnvironmentVariableA("PATH",path,size);
-        if(!copied || copied>=size)path[0]=0;
+    char directory[W16_MODULE_PATH];unsigned length=0,end=0;
+    while(application[length] && length+1<sizeof(directory)) {
+        directory[length]=application[length];if(directory[length]=='/' || directory[length]=='\\')end=length+1;length++;
     }
-    uint32_t found=w16_search(name,".DLL",application,windows,system,path,native_probe,0,resolved,W16_MODULE_PATH);
-    if(path)HeapFree(GetProcessHeap(),0,path);
-    if(!found)return 0;
-    unsigned length=0;while(resolved[length])length++;
-    return length;
+    directory[end]=0;
+    uint32_t found=end?SearchPathA(directory,name,".DLL",W16_MODULE_PATH,resolved,0):0;
+    if(!found)found=SearchPathA(".",name,".DLL",W16_MODULE_PATH,resolved,0);
+    uint32_t size;
+    if(!found && (size=GetSystemDirectoryA(directory,sizeof(directory))) && size<sizeof(directory))
+        found=SearchPathA(directory,name,".DLL",W16_MODULE_PATH,resolved,0);
+    if(!found && (size=GetWindowsDirectoryA(directory,sizeof(directory))) && size<sizeof(directory))
+        found=SearchPathA(directory,name,".DLL",W16_MODULE_PATH,resolved,0);
+    if(!found && (size=GetEnvironmentVariableA("PATH",0,0)) && size<=32768) {
+        char *path=HeapAlloc(GetProcessHeap(),0,size);
+        if(path) {
+            uint32_t copied=GetEnvironmentVariableA("PATH",path,size);
+            if(copied && copied<size)found=SearchPathA(path,name,".DLL",W16_MODULE_PATH,resolved,0);
+            HeapFree(GetProcessHeap(),0,path);
+        }
+    }
+    return found;
 }
 static uint32_t open_image(void *p,const char *name,const uint8_t **bytes,uint32_t *size,char *path,uint32_t capacity) {
     struct native_host *n=p;char resolved[W16_MODULE_PATH];
@@ -344,64 +340,6 @@ static uint32_t launch_pe(void *p,const char *command,uint16_t show) {
     if(!CreateProcessA(0,copy,0,0,0,0,0,0,&startup,&process))return GetLastError();
     CloseHandle(process.thread);CloseHandle(process.process);return 33;
 }
-/* fx-is5win16: an InstallShield 5 stub runs here, on the Win16 host
- * (the Win16 contract's original-execution gate). The kernel admits the
- * same images (proc/win32/is5boot.h): a Windows NE with SETUP.INS and an
- * _INST32?.EX_ engine archive beside it, or _ISDEL.EXE. When the stub or
- * its _SETUP.DLL imports a KERNEL/USER/GDI/... entry this host does not
- * export, the stub would stop at an undefined dynalink; the substitute
- * bootstrap (/System/Win32/is5boot.exe) then starts the original 32-bit
- * engine instead, with the record
- *   [win32] is5 path=fallback reason=missing-import:MODULE.entry module=...
- * and this process ends with the bootstrap's exit code. */
-DWORD W32API GetExitCodeProcess(HANDLE,DWORD *);
-static int is5_sibling(const char *path,const char *name,char *out) {
-    unsigned end=0,n=0;for(unsigned i=0;path[i];i++)if(path[i]=='\\' || path[i]=='/' || path[i]==':')end=i+1;
-    if(end+13>W16_MODULE_PATH)return 0;
-    for(;n<end;n++)out[n]=path[n];
-    for(unsigned i=0;name[i];i++)out[n++]=name[i];
-    out[n]=0;return GetFileAttributesA(out)!=0xffffffffu;
-}
-static int is5_image(const char *path) {
-    char sibling[W16_MODULE_PATH];const char *base=path;
-    for(const char *q=path;*q;q++)if(*q=='\\' || *q=='/' || *q==':')base=q+1;
-    if(same(base,"_ISDEL.EXE"))return 1;
-    if(!is5_sibling(path,"SETUP.INS",sibling))return 0;
-    static const char *const archives[]={"_INST32I.EX_","_INST32A.EX_","_INST32M.EX_","_INST32P.EX_"};
-    for(unsigned i=0;i<4;i++)if(is5_sibling(path,archives[i],sibling))return 1;
-    return 0;
-}
-/* Starts the substitute bootstrap with the stub's own path and argument
- * tail and ends this process with its exit code. */
-static void is5_fallback(const char *path,const char *tail,const char *reason) {
-    w32_diag("is5",path,reason);
-    char command[512];unsigned c=0;command[c++]='"';
-    for(unsigned i=0;path[i] && c+3<sizeof(command);i++)command[c++]=path[i];
-    command[c++]='"';
-    if(*tail && c+1<sizeof(command))command[c++]=' ';
-    for(unsigned i=0;tail[i] && c+1<sizeof(command);i++)command[c++]=tail[i];
-    command[c]=0;
-    struct shell_startup startup={.size=sizeof(startup)};struct shell_process process;
-    if(!CreateProcessA("C:\\System\\Win32\\is5boot.exe",command,0,0,0,0,0,0,&startup,&process))ExitProcess(GetLastError());
-    CloseHandle(process.thread);
-    DWORD code=0;WaitForSingleObject(process.process,0xffffffffu);
-    if(!GetExitCodeProcess(process.process,&code))code=1;
-    CloseHandle(process.process);ExitProcess(code);
-}
-/* The stub's and its _SETUP.DLL's builtin imports, before the stub runs. */
-static void is5_check(struct native_host *n,const char *path,const uint8_t *bytes,uint32_t size,const char *tail) {
-    char missing[64],reason[96],sibling[W16_MODULE_PATH],resolved[W16_MODULE_PATH];
-    uint32_t result=w16_host_missing_import(&n->host,bytes,size,missing,sizeof(missing));
-    const uint8_t *dll;uint32_t dll_size;
-    if(!result && is5_sibling(path,"_SETUP.DLL",sibling) && !open_image(n,sibling,&dll,&dll_size,resolved,sizeof(resolved)))
-        result=w16_host_missing_import(&n->host,dll,dll_size,missing,sizeof(missing));
-    if(result!=1)return;
-    const char prefix[]="missing-import:";unsigned at=0;
-    for(;prefix[at];at++)reason[at]=prefix[at];
-    for(unsigned i=0;missing[i] && at+1<sizeof(reason);i++)reason[at++]=missing[i];
-    reason[at]=0;
-    is5_fallback(path,tail,reason);
-}
 static int ansi(const UNICODE_STRING *text,char *out,unsigned capacity) {
     if(text->Length/2>=capacity)return 0;
     int n=WideCharToMultiByte(0,0,text->Buffer,text->Length/2,out,(int)capacity-1,0,0);
@@ -432,19 +370,9 @@ void W32API entry(void) {
     while(*tail==' ' || *tail=='\t')tail++;
     const uint8_t *bytes;uint32_t size;error=open_image(n,path,&bytes,&size,resolved,sizeof(resolved));
     if(error)ExitProcess(error);
-    int is5=is5_image(path);
-    if(is5)is5_check(n,path,bytes,size,tail);
     char *environment=GetEnvironmentStringsA();unsigned task;
     error=w16_host_task(&n->host,bytes,size,path,tail,environment,(uint16_t)parameters->ShowWindowFlags,&task);
     if(environment)FreeEnvironmentStringsA(environment);
-    /* A stub the Win16 loader refuses (no code, a refused segment) also
-     * keeps the bootstrap path, named by the loader's error. */
-    if(error && is5) {
-        char reason[32]="win16-load-error:";unsigned at=17,value=error;char digits[10];unsigned d=0;
-        do{digits[d++]=(char)('0'+value%10);value/=10;}while(value);
-        while(d)reason[at++]=digits[--d];
-        reason[at]=0;is5_fallback(path,tail,reason);
-    }
     if(error)ExitProcess(error);
     uint32_t workers;
     while((workers=__atomic_load_n(&n->worker_count,__ATOMIC_ACQUIRE)))wait_word(n,&n->worker_count,workers);

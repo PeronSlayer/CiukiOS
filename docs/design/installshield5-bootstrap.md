@@ -333,21 +333,3 @@ disc (`test_is5boot.LocalEngineTests`): the disc menu, install click and
 engine's first dialog in a profile session; the failure box visible and
 recorded with a missing TEMP; the opt-in complete install from the disc menu
 (166 s, 115 files, about 401 MB, the same as the direct `D:\SETUP.EXE` run).
-
-## The original stub first (fx-is5win16, 2026-11-17)
-
-The bootstrap is now the fallback, not the path. An admitted stub runs on
-the Win16 host (the Win16 contract's original-execution gate), which
-expands the engine and writes the handoff files itself; the kernel records
-`[win32] is5 path=win16 pid=N`. The bootstrap starts only when the kernel
-cannot hand the stub to the host (`reason=win16-refused`,
-`win16-member-launch`, `win16-host-missing`) or when the host finds a
-builtin import of the stub or its `_SETUP.DLL` it does not export, or the
-Win16 loader refuses the stub (`reason=missing-import:MODULE.entry`,
-`win16-load-error:N`, recorded once by the host process). The host waits
-for the bootstrap and ends with its exit code, so a waiting CreateProcess
-caller sees the same lifetime as before. Host traces of original stubs
-(1996–97 IS5 versions) show a second handoff form: `_INS0432.INI` with a
-`[CommandLine]` section, or the engine arguments on its command line; the
-original stub writes whichever its version uses. See
-`docs/validation/fx-is5win16.md`.

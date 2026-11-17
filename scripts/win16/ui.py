@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DIRECTORY = ROOT / 'sdk/win16/ui'
-SOURCES = ('core.c', 'records.c', 'messages.c', 'reverse.c', 'callback.c', 'resources.c', 'native.c', 'exports.c', 'special.c', 'buffers.c', 'gdi.c', 'dialogs.c', 'version.c', 'images.c', 'kernel.c', 'gdi_extra.c', 'shell.c', 'multimedia.c', 'print.c', 'find.c', 'multimedia_extra.c', 'format.c', 'dde.c', 'transfer.c', 'compat31.c')
+SOURCES = ('core.c', 'records.c', 'messages.c', 'reverse.c', 'callback.c', 'resources.c', 'native.c', 'exports.c', 'special.c', 'buffers.c', 'gdi.c', 'dialogs.c', 'version.c', 'images.c', 'kernel.c', 'gdi_extra.c', 'shell.c', 'multimedia.c', 'print.c', 'find.c', 'multimedia_extra.c', 'format.c', 'dde.c', 'transfer.c')
 
 
 def generated():

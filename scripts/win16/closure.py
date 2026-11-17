@@ -28,9 +28,6 @@ def exports():
     source=(ROOT/'sdk/win16/host/run.c').read_text()
     for ordinal,name in re.findall(r'K\((\d+),"([^"]+)"',source):result['KERNEL',name.upper()]=int(ordinal)
     for name in re.findall(r'M\("([^"]+)",',source):result['WINMEM32',name.upper()]=0
-    # fx-is5win16: the SOUND/KEYBOARD driver rows use their own macros.
-    for macro,ordinal,name in re.findall(r'\b(SND|KBD)\((\d+),"([^"]+)"',source):
-        result['SOUND' if macro=='SND' else 'KEYBOARD',name.upper()]=int(ordinal)
     for m,name,ordinal in re.findall(r'\{"([A-Z0-9]+)","([^"]+)",(\d+),W16_EXPORT_',source):
         result[module(m),name.upper()]=int(ordinal)
     equates=(ROOT/'sdk/win16/rt/thunk16.c').read_text()

@@ -211,16 +211,10 @@ uint32_t w16_host_task(struct w16_host *h,const uint8_t *bytes,uint32_t size,con
         env_bytes++;
     }
     if(env_bytes>=32760){e=87;goto failed;}
-    /* fx-is5win16: after the strings, the DOS 3+ program-name tail (word 1
-     * and the module's path), as Windows and Wine's GetDOSEnvironment16
-     * (krnl386.exe16/task.c) give it to a task. */
-    unsigned path_bytes=0;while(path && path[path_bytes] && path_bytes<W16_MODULE_PATH-1)path_bytes++;
-    unsigned tail_at=env_bytes?env_bytes+1:2;
-    if((e=w16_global_dos_alloc(&h->globals,tail_at+2+path_bytes+1,t->handle,&dos)))goto failed;
+    if((e=w16_global_dos_alloc(&h->globals,env_bytes+2,t->handle,&dos)))goto failed;
     s->env_block=(uint16_t)dos;
     uint32_t n;uint8_t *env=w16_global_pointer(&h->globals,s->env_block,&n);
     if(env_bytes)w16_copy(env,environment,env_bytes);env[env_bytes]=env[env_bytes+1]=0;
-    w16_put16(env+tail_at,1);if(path_bytes)w16_copy(env+tail_at+2,path,path_bytes);env[tail_at+2+path_bytes]=0;
     uint8_t *psp=w16_global_pointer(&h->globals,s->psp_block,&n);
     psp[0]=0xcd;psp[1]=0x20;w16_put16(psp+0x2c,(uint16_t)dos);
     for(unsigned j=0;j<20;j++)psp[0x18+j]=(uint8_t)(j<5?j:255);

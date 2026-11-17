@@ -93,8 +93,7 @@ int w16ui_export_call(struct w16ui *c, const struct w16ui_export *entry, uint32_
         unsigned kind = handle_kind(type), record = record_kind(type);
         if (equal(entry->name,"SetWindowPos") && i==1 && (original[i]<=1 || original[i]>=0xfffe))
             args[i]=original[i]>=0xfffe?(uintptr_t)(intptr_t)(int16_t)original[i]:original[i];
-        else if (kind) ok = kind == W16UI_WINDOW ? w16ui_window32(c,(uint16_t)original[i],&args[i]) :
-                                                   w16ui_handle32(c,kind,(uint16_t)original[i],&args[i]);
+        else if (kind) ok = w16ui_handle32(c,kind,(uint16_t)original[i],&args[i]);
         else if (type == 's') args[i] = (uintptr_t)(intptr_t)(int16_t)original[i];
         else if (type == 'z' || type == 'a') {
             args[i] = (uintptr_t)w16ui_scope_string(c,&scope,original[i],type == 'a');

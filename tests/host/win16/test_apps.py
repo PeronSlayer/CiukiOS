@@ -17,7 +17,7 @@ def production_binary():
     global _BINARY
     if _BINARY:return _BINARY
     sources=[ROOT/'tests/host/win16/app16_host_test.c',ROOT/'tests/host/win16/x86run.c',ROOT/'tests/host/dosvm_guest_cpu.c',
-        ROOT/'tests/host/win16/app16_lz_test.c',ROOT/'tests/host/win16/app16_files.c',ROOT/'tests/host/win16/app16_fold.c',ROOT/'tests/host/win16/app16_gdi.c',
+        ROOT/'tests/host/win16/app16_lz_test.c',ROOT/'tests/host/win16/app16_files.c',ROOT/'tests/host/win16/app16_gdi.c',
         *[ROOT/'sdk/win32/lz32'/n for n in ('lz32.c','decode.c')],
         *[ROOT/'sdk/win32/lz32/mspack'/n for n in ('kwajd.c','szddd.c','lzssd.c','mszipd.c')],
         ROOT/'sdk/win32/gdi32/native_font.c',ROOT/'sdk/libfont/font.c',
@@ -46,30 +46,6 @@ def setup_media():
     compressed+=b''.join(bytes([(1<<len(image[i:i+8]))-1])+image[i:i+8] for i in range(0,len(image),8))
     (OUT/'CIUKIDLL.DL_').write_bytes(compressed)
     return image
-def is5_authored_media(directory,files):
-    """fx-is5win16: authored stand-ins for the files an incomplete original
-    copy lacks (SETUP.LID languages, a SETUP.INS placeholder and an engine
-    archive in the installshield5-bootstrap.md format: 82-byte header
-    2a ab 79 d8 00 01, member count at 78, literal-only DCL streams as
-    tests/host/win32/installers/is5boot_test.c builds them)."""
-    def dcl(data):
-        bits=[]
-        for b in data:bits+=[0]+[(b>>i)&1 for i in range(8)]
-        bits+=[1]+[0]*7+[1]*8
-        out=bytearray([0,6])
-        for i in range(0,len(bits),8):out.append(sum(v<<j for j,v in enumerate(bits[i:i+8])))
-        return bytes(out)
-    pe=bytearray(64);pe[0:2]=b'MZ';pe[60]=64;pe+=b'PE\0\0'+struct.pack('<HHIIIHH',0x14c,0,0,0,0,0xe0,0x102)+bytes(0xe0)
-    members=[('INSTALL.EXE','_INS5576._MP',bytes(pe)),('zdata.dll','ZDataI51.dll',bytes(pe)),('WUTL95i.DLL','_WUTL951.DLL',bytes(pe))]
-    packed=[dcl(d) for _,_,d in members];header=bytearray(82);header[0:6]=bytes([0x2a,0xab,0x79,0xd8,0,1])
-    struct.pack_into('<I',header,78,len(members));at=82+sum(24+len(a)+len(b) for a,b,_ in members);entries=bytearray()
-    for (a,b,d),p in zip(members,packed):
-        entries+=struct.pack('<III',at,len(p),len(d))+bytes(8)+struct.pack('<H',len(a))+a.encode()+struct.pack('<H',len(b))+b.encode()
-        at+=len(p)
-    blobs={'SETUP.LID':b'[Languages]\r\nDefault=0x0009\r\ncount=1\r\nkey0=0x0009\r\n','SETUP.INS':b'authored script',
-           '_INST32I.EX_':bytes(header)+bytes(entries)+b''.join(packed)}
-    for name,data in blobs.items():
-        if name not in files:(directory/name).write_bytes(data)
 class Apps(unittest.TestCase):
     def test_production_apps(self):
         tools=app_fixtures.watcom()
@@ -367,108 +343,3 @@ class Apps(unittest.TestCase):
                      'GDI.159','GDI.160','SHELL.11','SHELL.12','SHELL.13'):
             self.assertIn(call,calls)
         disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
-
-    def test_installer_stub_api(self):
-        """fx-is5win16: the KERNEL/USER/GDI calls of the InstallShield 5
-        16-bit stub family with Windows 3.1 results (apps/compat16.c): the
-        ANSI text helpers, RECT16 helpers, DrawText/ExtTextOut, palettes,
-        window placement, IsDialogMessage dispatch, IsWindow of a destroyed
-        window, missing resources, LockSegment/SetErrorMode/GetDOSEnvironment/
-        GetFreeSpace, huge _hread/_hwrite/hmemcpy across 64 KiB, OpenFile
-        OF_EXIST/OF_DELETE and the Windows 3.1 search order (exit 88); then
-        DOS3Call AH=4Ch (42), FatalAppExit (255, its message box) and
-        FatalExit (33) end the task. The old host bound the 23 imports as
-        undefined dynalinks and failed at the first call."""
-        tools=app_fixtures.watcom()
-        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
-        exe=app_fixtures.build_app(tools,'compat16')
-        setup_media()
-        binary=production_binary()
-        for command,code in (('',88),('dos3call',42),('fatal',255),('fatalexit',33)):
-            with self.subTest(command=command):
-                log=OUT/f'compat16-{command or "checks"}.log'
-                with log.open('w') as f:
-                    r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=300,
-                        env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
-                            CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(exe),CIUKI_APP16_COMMAND=command,
-                            CIUKI_APP16_GUEST='C:\\APPS\\COMPAT16.EXE'))
-                text=log.read_text(errors='replace')
-                self.assertEqual(r.returncode,0,text[-5000:])
-                self.assertIn(f'status=0 exit={code} faults=0',text,text[-3000:])
-                calls=set(re.findall(r'^([A-Z0-9]+\.\d+) ',text,re.M))
-                if not command:
-                    for call in ('USER.85','USER.90','USER.118','USER.244','USER.282','USER.283','USER.370','USER.371',
-                                 'USER.373','USER.431','USER.432','USER.433','USER.437','USER.438','USER.472','USER.473',
-                                 'GDI.150','GDI.351','GDI.375','KERNEL.23','KERNEL.24','KERNEL.107','KERNEL.131',
-                                 'KERNEL.169','KERNEL.348','KERNEL.349','KERNEL.350'):
-                        self.assertIn(call,calls)
-                if command=='fatal':self.assertIn('APP16_MESSAGEBOX : woof',text)
-                shutil.rmtree(Path(re.search(r'APP16_FILES (.+)',text)[1]))
-
-    def test_installshield5_original_stubs(self):
-        """fx-is5win16 host trace: original InstallShield 5 16-bit stubs on
-        the production Win16 host, read in place (never copied into tracked
-        paths; the fixture disk lives under build/ and is removed). A stub
-        with complete media expands its 32-bit engine and starts it: the
-        hand-off is the Win32 launch of _INS*._MP (WinExec of a PE). The
-        owner's Worms Armageddon copy lacks the CD's layout files: its stub
-        loads _SETUP.DLL and stops at the media check with its own dialog.
-        CIUKI_IS5_ORIGINALS (os.pathsep-separated directories) overrides
-        the default local locations; an absent directory is skipped."""
-        configured=os.environ.get('CIUKI_IS5_ORIGINALS')
-        bases=[Path(p) for p in configured.split(os.pathsep)] if configured else \
-            [base/rel for base in (ROOT,ROOT.parent/'CiukiOS',Path.home()/'Desktop/CiukiOS')
-             for rel in ('legacy/local/worms-cd','build/win32-workloads/starcraft-shareware/cd/ISP/PRIMENET',
-                         'build/win32-workloads/starcraft-shareware/cd/ISP/ATT/NS3230E/DISK1',
-                         'third_party/mswin98rskt/APPS/IMAGINE_LE')]
-        seen=set();sets=[]
-        for base in bases:
-            if not base.is_dir() or base.name in seen:continue
-            files={p.name.upper():p for p in base.iterdir() if p.is_file()}
-            stub=files.get('SETUP.EXE') or files.get('INSTALL.EXE')
-            if not stub or '_SETUP.DLL' not in files:continue
-            seen.add(base.name);sets.append((base.name,stub,files))
-        if not sets:self.skipTest('no local InstallShield 5 original media')
-        setup_media()
-        binary=production_binary()
-        for name,stub,files in sets:
-            with self.subTest(media=name):
-                media=OUT/'is5-media'/name
-                if media.exists():shutil.rmtree(media)
-                media.mkdir(parents=True)
-                for upper,path in files.items():
-                    if path.stat().st_size<=8<<20:(media/upper).symlink_to(path)
-                complete='_INST32I.EX_' in files and 'SETUP.INS' in files
-                if not complete:is5_authored_media(media,files)
-                log=OUT/f'is5-{name}.log'
-                with log.open('w') as f:
-                    r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=600,
-                        env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
-                            CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(stub),CIUKI_APP16_COMMAND='',
-                            CIUKI_APP16_GUEST='A:\\'+stub.name.upper(),CIUKI_APP16_MEDIA=str(media),
-                            CIUKI_APP16_MEDIA_FILES=';'.join(sorted(p.name for p in media.iterdir()))))
-                text=log.read_text(errors='replace')
-                shutil.rmtree(media)
-                self.assertEqual(r.returncode,0,text[-5000:])
-                self.assertIn('faults=0',text,text[-3000:])
-                calls=set(re.findall(r'^([A-Z0-9]+\.\d+) ',text,re.M))
-                self.assertIn('KERNEL.91',calls)
-                launch=re.search(r'^APP16_LAUNCH_PE show=\d+ "([^"]+)"',text,re.M)
-                disk=Path(re.search(r'APP16_FILES (.+)',text)[1])
-                try:
-                    if complete:
-                        self.assertIsNotNone(launch,'no hand-off to the 32-bit engine')
-                        self.assertRegex(launch[1].upper(),r'\\_INS\d{4}\._MP$')
-                        engine=disk/launch[1][0]/launch[1][3:].replace('\\','/')
-                        data=next((p for p in engine.parent.iterdir() if p.name.upper()==engine.name.upper())).read_bytes()
-                        offset=int.from_bytes(data[60:64],'little')
-                        self.assertEqual((data[:2],data[offset:offset+4]),(b'MZ',b'PE\0\0'))
-                        self.assertIn('KERNEL.166',calls)
-                    else:
-                        # _SETUP.DLL loaded and initialised (its LibMain's
-                        # GetDOSEnvironment and LockSegment), then the
-                        # stub's own media dialog ends the run.
-                        for call in ('KERNEL.95','KERNEL.131','KERNEL.23','KERNEL.24'):self.assertIn(call,calls)
-                        self.assertIn('APP16_MESSAGEBOX',text)
-                finally:shutil.rmtree(disk)
-                print(f'{name}: complete={complete} handoff={launch[1] if launch else None}')

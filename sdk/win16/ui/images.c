@@ -17,12 +17,8 @@ int w16ui_image_export(struct w16ui *c,const struct w16ui_export *e,const uint32
     } else {
         const uint8_t *bytes;uint32_t size;
         unsigned type=e->ordinal==173?12:e->ordinal==174?14:2;
-        if(!c->ops.resource)return w16ui_fail(c,50,"win16-resource-manager-unbound");
-        /* fx-is5win16: an icon, cursor or bitmap the module does not have is
-         * a 0 handle: Wine 10.0 user.exe16 LoadIcon16, LoadCursor16 and
-         * LoadBitmap16 go through LoadImage16, which returns 0 when
-         * FindResource16 fails. */
-        if(!c->ops.resource(c->opaque,(uint16_t)a[0],type,a[1],&bytes,&size)){*out=0;return 1;}
+        if(!c->ops.resource || !c->ops.resource(c->opaque,(uint16_t)a[0],type,a[1],&bytes,&size))
+            return w16ui_fail(c,1814,"win16-image-resource");
         if(type==2) {
             if(size<40 || dword(bytes)!=40)return w16ui_fail(c,1814,"win16-bitmap-resource-header");
             unsigned bpp=word(bytes+14),colors=dword(bytes+32);

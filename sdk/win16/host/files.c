@@ -26,105 +26,24 @@ static int32_t dos(struct w16_host *h,unsigned i,uint16_t ax,uint16_t bx,uint16_
 static int32_t seek(struct w16_host *h,unsigned i,uint16_t fd,int32_t off,unsigned origin) {
     return dos(h,i,(uint16_t)(0x4200|origin),fd,(uint16_t)((uint32_t)off>>16),(uint16_t)off,0);
 }
-/* INT 21h with every register the DOS backend reads (DS:SI/ES:DI). */
-static uint32_t dos_call(struct w16_host *h,unsigned i,struct ciuki_w32_win16_args *r) {
-    if(!h->ops.dos)return 1;
-    uint32_t e=h->ops.dos(h->cookie,&h->tasks[i],r);
-    return e?e:(r->eflags&1)?(r->eax&65535):0;
-}
-struct dos_probe {struct w16_host *h;unsigned task;uint16_t buffer;uint8_t *bytes;uint32_t error;};
-/* An existing file (DOS 4300h, not a directory) named by its DOS TRUENAME
- * (INT 21h 60h), as GetFullPathName/SearchPath give it to Wine's OpenFile16. */
-static int dos_probe(void *p,const char *candidate,char *out,uint32_t cap) {
-    struct dos_probe *d=p;unsigned n=0;
-    while(candidate[n] && n<127){d->bytes[n]=(uint8_t)candidate[n];n++;}
-    if(candidate[n])return 0;
-    d->bytes[n]=0;
-    struct ciuki_w32_win16_args r={.eax=0x4300,.ds=d->buffer};
-    uint32_t e=dos_call(d->h,d->task,&r);
-    if(e){d->error=e;return 0;}
-    if(r.ecx&0x10){d->error=2;return 0;}
-    r=(struct ciuki_w32_win16_args){.eax=0x6000,.ds=d->buffer,.es=d->buffer,.edi=256};
-    if(dos_call(d->h,d->task,&r)){w16_copy(out,candidate,n+1<cap?n+1:cap);out[cap-1]=0;return 1;}
-    unsigned m=0;while(m+1<cap && m<127 && d->bytes[256+m]){out[m]=(char)d->bytes[256+m];m++;}
-    out[m]=0;return 1;
-}
-/* The task's directories for w16_search: its executable, the Windows and
- * system directories (KERNEL32) and PATH from the task's environment. */
-void w16_host_search_context(struct w16_host *h,unsigned i,char windows[W16_MODULE_PATH],char system[W16_MODULE_PATH],
-                             const char **application,const char **path) {
-    windows[0]=system[0]=0;*application=0;*path=0;
-    uintptr_t w=h->ops.resolve(h->cookie,"kernel32.dll","GetWindowsDirectoryA"),y=h->ops.resolve(h->cookie,"kernel32.dll","GetSystemDirectoryA");
-    typedef uint32_t (W32API *dir_fn)(char *,uint32_t);
-    if(w && ((dir_fn)w)(windows,W16_MODULE_PATH)>=W16_MODULE_PATH)windows[0]=0;
-    if(y && ((dir_fn)y)(system,W16_MODULE_PATH)>=W16_MODULE_PATH)system[0]=0;
-    if(i>=W16_TASKS_MAX || !(h->tasks[i].flags&W16_TASK_LIVE))return;
-    const struct w16_module *m=&h->loader.modules[h->state[i].slot];
-    if(m->state)*application=m->path;
-    uint32_t bytes;const char *env=h->state[i].env_block?(const char *)w16_global_pointer(&h->globals,h->state[i].env_block,&bytes):0;
-    for(uint32_t at=0;env && at<bytes && env[at];) {
-        if(at+5<bytes && (env[at]=='P' || env[at]=='p') && (env[at+1]=='A' || env[at+1]=='a') &&
-           (env[at+2]=='T' || env[at+2]=='t') && (env[at+3]=='H' || env[at+3]=='h') && env[at+4]=='='){*path=env+at+5;break;}
-        while(at<bytes && env[at])at++;
-        at++;
-    }
-}
-/* KERNEL.74 OpenFile (Windows 3.1 SDK; Wine 10.0 krnl386.exe16/file.c
- * OpenFile16): OF_PARSE (100h) only fills the OFSTRUCT; OF_CREATE (1000h)
- * creates; otherwise a name without a path (or any name with OF_SEARCH,
- * 400h, after the name as given) is looked for in the Windows 3.1 order,
- * and szPathName receives the fully qualified file. OF_DELETE (200h)
- * deletes and returns 1. OF_EXIST (4000h) closes the file and returns its
- * handle, as Windows and Wine do; Reserved1/Reserved2 receive the file's
- * DOS date and time; nErrCode is the DOS error of a failure. */
 int32_t w16_host_openfile(struct w16_host *h,unsigned i,uint32_t name,uint32_t of,unsigned mode) {
-    uint8_t record[136]={136};char path[128],found[128];
+    uint8_t record[136]={136};char path[128];
     if(mode&0x8000) {if(!transfer(h,of,record,sizeof(record),0))return -1;w16_copy(path,record+8,128);}
     else {
         unsigned n;for(n=0;n<128;n++) {if(!transfer(h,name+n,path+n,1,0))return -1;if(!path[n])break;}
         if(n==128)return -1;
     }
-    path[127]=0;w16_copy(record+8,path,128);record[0]=136;record[1]=1;record[2]=record[3]=0;
+    path[127]=0;w16_copy(record+8,path,128);record[0]=136;record[1]=1;
     /* Validate the complete output before any filesystem mutation. */
     if(!transfer(h,of,record,sizeof(record),1))return -1;
     uint16_t buffer;if(w16_global_alloc(&h->globals,0,4096,0,&buffer))return -1;
-    uint32_t size;uint8_t *bytes=w16_global_pointer(&h->globals,buffer,&size);
-    struct dos_probe probe={h,i,buffer,bytes,2};
-    int32_t fd=-1;uint32_t error=2;found[0]=0;
-    unsigned directory=0,base=0;for(unsigned n=0;path[n];n++)if(path[n]=='\\' || path[n]=='/' || path[n]==':'){directory=1;base=n+1;}
-    if(mode&0x1100) {
-        /* OF_PARSE and OF_CREATE qualify the name without a search. */
-        w16_copy(bytes,path,128);
-        struct ciuki_w32_win16_args r={.eax=0x6000,.ds=buffer,.es=buffer,.edi=256};
-        if(!dos_call(h,i,&r)){unsigned m=0;while(m<127 && bytes[256+m]){found[m]=(char)bytes[256+m];m++;}found[m]=0;}
-        else w16_copy(found,path,128);
-        if(mode&0x100){w16_copy(record+8,found,128);transfer(h,of,record,sizeof(record),1);w16_global_free(&h->globals,buffer);return 0;}
-    } else {
-        char windows[W16_MODULE_PATH],system[W16_MODULE_PATH];const char *application,*search;
-        w16_host_search_context(h,i,windows,system,&application,&search);
-        int ok=directory?dos_probe(&probe,path,found,sizeof(found)):0;
-        if(!ok && (!directory || (mode&0x400)))
-            ok=(int)w16_search(path+base,0,application,windows,system,search,dos_probe,&probe,found,sizeof(found));
-        if(!ok){error=probe.error?probe.error:2;goto failed;}
-    }
-    w16_copy(record+8,found,128);w16_copy(bytes,found,128);
-    if(mode&0x200) {
-        struct ciuki_w32_win16_args r={.eax=0x4100,.ds=buffer};
-        if((error=dos_call(h,i,&r)))goto failed;
-        fd=1;goto done;
-    }
-    {
-        struct ciuki_w32_win16_args r={.eax=(uint16_t)((mode&0x1000)?0x3c00:0x3d00|(mode&0x73)),.ds=buffer};
-        if((error=dos_call(h,i,&r)))goto failed;
-        fd=(int32_t)(r.eax&65535);
-        struct ciuki_w32_win16_args t={.eax=0x5700,.ebx=(uint16_t)fd};
-        if(!dos_call(h,i,&t)){w16_put16(record+4,(uint16_t)t.edx);w16_put16(record+6,(uint16_t)t.ecx);}
-        if(mode&0x4000)dos(h,i,0x3e00,(uint16_t)fd,0,0,0);
-    }
-    goto done;
-failed:
-    fd=-1;w16_put16(record+2,(uint16_t)(error?error:2));
-done:
+    uint32_t size;uint8_t *bytes=w16_global_pointer(&h->globals,buffer,&size);w16_copy(bytes,path,128);
+    int32_t fd;
+    if(mode&0x100)fd=0;
+    else if(mode&0x200)fd=dos(h,i,0x4100,0,0,0,buffer);
+    else fd=dos(h,i,(uint16_t)((mode&0x1000)?0x3c00:0x3d00|(mode&0x73)),0,0,0,buffer);
+    if(fd>=0 && (mode&0x4000) && !(mode&0x300)) {dos(h,i,0x3e00,(uint16_t)fd,0,0,0);fd=0;}
+    if(fd<0)w16_put16(record+2,2);
     transfer(h,of,record,sizeof(record),1);w16_global_free(&h->globals,buffer);return fd;
 }
 struct lz_file {uint8_t *data;uint32_t size,position;uint16_t raw,owner;};

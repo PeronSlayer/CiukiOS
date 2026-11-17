@@ -16,7 +16,6 @@ struct w32_diagnostic_state {
     struct w32_stub_record *demands;
     uint32_t demand_count;
     bool demand_started,demand_overflow;
-    bool is5_logged;   /* fx-is5win16: one IS5 fallback record per process */
     uint32_t warnings,suppressed,stub_count,mask,cw;
     uint32_t timestamp,image_size;
     uint32_t startup_stage;
@@ -153,10 +152,7 @@ void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnost
         !diag_cmp(event,"lookup") || !diag_cmp(event,"lookup-miss") ||
         !diag_cmp(event,"demand-begin") || !diag_cmp(event,"demand-overflow");
     bool startup=!diag_cmp(event,"startup");
-    /* fx-is5win16: the Win16 host's IS5 fallback (win16 main.c is5_check). */
-    bool is5=!diag_cmp(event,"is5");
-    if(is5 && !w32_win16_member(t->process))return;
-    if(!demand&&!startup&&!is5&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    if(!demand&&!startup&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
@@ -185,12 +181,6 @@ demand_overflow:
         return;
     }
     diag_name(module,sizeof(module),p+i+8);
-    if(is5){
-        if(s->is5_logged)return;
-        s->is5_logged=true;
-        klog("[win32] is5 path=fallback reason=%s module=%s pid=%u",reason,module,t->process->pid);
-        return;
-    }
     if(startup){
         /* Four bounded, ordered milestones per process. Kernel time/PID/TID
          * correlate loader mapping, graph binding and serialized TLS/DllMain

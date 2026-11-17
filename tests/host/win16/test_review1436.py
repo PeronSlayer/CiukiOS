@@ -45,5 +45,5 @@ class Review1436(unittest.TestCase):
     def test_argument_span(self):self.run_case('stack')
     def test_native_search(self):
         subprocess.run([*self.flags,'-ffunction-sections','-fdata-sections',str(ROOT/'tests/host/win16/native_open_test.c'),
-            str(ROOT/'sdk/win32/kernel32/paths.c'),str(ROOT/'sdk/win16/host/search.c'),'-Wl,--gc-sections','-o',str(OUT/'native-open')],check=True)
+            str(ROOT/'sdk/win32/kernel32/paths.c'),'-Wl,--gc-sections','-o',str(OUT/'native-open')],check=True)
         subprocess.run(['nice','-n','19',str(OUT/'native-open')],check=True)

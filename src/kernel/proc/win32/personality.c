@@ -63,8 +63,7 @@ void w32_thread_cleanup(struct proc_thread *t)
     }
 }
 
-/* fx-is5win16: an InstallShield 5 stub runs on the Win16 host; the
- * substitute bootstrap (is5boot.h) is the logged fallback. */
+/* Only the two IS5 stub operations are replaced; no Win16 code is run. */
 #include "is5boot.h"
 /* f5-19b P6: the single process-creation choke point classifies every MZ
  * image (w32_win16_classify, f5-19a names). A Windows NE launched by a
@@ -78,35 +77,10 @@ void w32_thread_cleanup(struct proc_thread *t)
 int w32_spawn(struct process *p, const struct ciuki_file *file, const struct proc_strings *s, uint64_t mask)
 {
     if (!s->argc || s->argc > 2) return -EINVAL;
-    /* fx-is5win16 (win16-subsystem-contract.md, original-execution gate):
-     * an admitted InstallShield 5 stub (SETUP.INS and an _INST32?.EX_
-     * beside a Windows NE, or _ISDEL.EXE with its cleanup record) is a
-     * Win16 program like any other. The substitute bootstrap starts only
-     * when this kernel cannot hand the stub to the Win16 host (refused
-     * image, member launch, no host image); the host itself falls back
-     * when a builtin import is missing (win16 main.c). Either way one
-     * record names the path: [win32] is5 path=win16|fallback reason=... */
-    int is5 = is5_admitted(p, file, s);
-    if (is5 < 0) return is5;
+    int bootstrap = is5_redirect(p, file, s, mask);
+    if (bootstrap != 1) return bootstrap;
     const char *rule = 0;
     int kind = w32_win16_classify(file, &rule);
-    if (!is5) {
-        const char *reason = 0;
-        struct process *parent = p->ppid ? proc_find(p->ppid) : 0;
-        struct ciuki_file probe = {0};
-        const struct ciuki_file_ops *probe_ops = proc_get_file_ops();
-        if (kind != W32_W16_CLASS_NE_WINDOWS) reason = "win16-refused";
-        else if (parent && w32_win16_member(parent)) reason = "win16-member-launch";
-        else if (!probe_ops || (file_image_open_as ? file_image_open_as(p->cwd, p->subject, W16_HOST_IMAGE, false, &probe) :
-                 probe_ops->open(p->cwd, W16_HOST_IMAGE, &probe))) reason = "win16-host-missing";
-        if (probe.close) probe.close(probe.cookie);
-        if (reason) {
-            klog("[win32] is5 path=fallback reason=%s rule=%s pid=%u", reason, rule ? rule : "-", p->pid);
-            int bootstrap = is5_redirect(p, file, s, mask);
-            return bootstrap == 1 ? -ENOEXEC : bootstrap;
-        }
-        klog("[win32] is5 path=win16 pid=%u", p->pid);
-    }
     if (kind == W32_W16_CLASS_REFUSED) {
         klog("[win32] load check=%s error=193", rule);
         w32_refusal_queue(p,W32_REFUSE_IMAGE,p->name,193);

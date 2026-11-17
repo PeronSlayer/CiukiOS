@@ -17,19 +17,6 @@ static uint32_t thunks(struct w16_host *,unsigned,const struct w16_export *);
 #define SND(o,n,b,r) {"SOUND",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)drivers}
 #define KBD(o,n,b,r) {"KEYBOARD",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)drivers}
 const struct w16_export w16_host_kernel_exports[]={
-    /* fx-is5win16: KERNEL exports of the InstallShield 5 16-bit stub and
-     * its _SETUP.DLL/_ISDEL.EXE (Wine 10.0 krnl386.exe16.spec ordinals and
-     * argument words; behaviour in kernel() below). */
-    K(1,"FatalExit",W16_CC_PASCAL,2,W16_RET_VOID),
-    K(23,"LockSegment",W16_CC_PASCAL,2,W16_RET_WORD),
-    K(24,"UnlockSegment",W16_CC_PASCAL,2,W16_RET_VOID),
-    K(107,"SetErrorMode",W16_CC_PASCAL,2,W16_RET_WORD),
-    K(131,"GetDOSEnvironment",W16_CC_PASCAL,0,W16_RET_LONG),
-    K(137,"FatalAppExit",W16_CC_PASCAL,6,W16_RET_VOID),
-    K(169,"GetFreeSpace",W16_CC_PASCAL,2,W16_RET_LONG),
-    K(348,"hmemcpy",W16_CC_PASCAL,12,W16_RET_VOID),
-    K(349,"_hread",W16_CC_PASCAL,10,W16_RET_LONG),
-    K(350,"_hwrite",W16_CC_PASCAL,10,W16_RET_LONG),
     K(4,"LocalInit",W16_CC_PASCAL,6,W16_RET_WORD),
     K(29,"Yield",W16_CC_PASCAL,0,W16_RET_WORD),
     K(30,"WaitEvent",W16_CC_PASCAL,2,W16_RET_WORD),
@@ -190,43 +177,6 @@ static int builtin_name(struct w16_host *h,const char *path) {
     if(same_text(name,"KRNL386") || same_text(name,"KRNL286"))w16_copy(name,"KERNEL",7);
     for(unsigned b=0;b<h->builtin_count;b++)if(same_text(name,h->builtins[b].name))return (int)b;
     return -1;
-}
-/* fx-is5win16: the first static import of an NE image that names a
- * builtin module (KERNEL, USER, GDI, ...) without the entry, as
- * "MODULE.ordinal" or "MODULE.NAME"; 0 when every builtin import binds, 1
- * with `out` set when one is missing, an error otherwise. Imports of other
- * NE modules are bound by the loader when those files are loaded. The IS5
- * primary/fallback decision (main.c) uses it before the stub runs, because
- * the loader binds a missing entry as an undefined dynalink instead of
- * refusing the image (Windows 3.x/9x behaviour, KB Q96336). */
-uint32_t w16_host_missing_import(struct w16_host *h,const uint8_t *bytes,uint32_t size,char *out,unsigned cap) {
-    if(!h || !bytes || !out || cap<16)return 87;
-    out[0]=0;
-    struct ne_image *n=h->memory->meta_alloc(h->memory_cookie,sizeof(*n));if(!n)return 8;
-    struct ne_error e;uint32_t result=0;
-    if(ne_parse(bytes,size,n,&e)){h->memory->meta_free(h->memory_cookie,n);return 11;}
-    uint32_t names=n->ne_offset+w16_get16(bytes+n->ne_offset+0x2a);
-    for(uint32_t r=0;r<n->reloc_count && !result;r++) {
-        const struct ne_reloc *x=&n->relocs[r];unsigned kind=x->flags&3;
-        if((kind!=1 && kind!=2) || !x->target1 || x->target1>n->module_count)continue;
-        const struct ne_string *m=&n->modules[x->target1-1];char module[W16_MODULE_NAME];unsigned length=0;
-        while(length<m->length && length+1<sizeof(module)){module[length]=(char)bytes[m->offset+length];length++;}
-        module[length]=0;
-        int b=builtin_name(h,module);if(b<0)continue;
-        const char *name=0;unsigned name_bytes=0;
-        if(kind==2) {
-            uint32_t at=names+x->target2;if(at>=size || at+1+bytes[at]>size)continue;
-            name=(const char *)bytes+at+1;name_bytes=bytes[at];
-        }
-        if(w16_exports_find(h->builtins[b].exports,h->builtins[b].count,kind==1?x->target2:0,name,name_bytes))continue;
-        unsigned at=0;const char *bn=h->builtins[b].name;
-        while(*bn && at+2<cap)out[at++]=*bn++;
-        if(at+2<cap)out[at++]='.';
-        if(kind==2)for(unsigned j=0;j<name_bytes && at+1<cap;j++)out[at++]=name[j];
-        else {char digits[6];unsigned d=0,v=x->target2;do{digits[d++]=(char)('0'+v%10);v/=10;}while(v);while(d && at+1<cap)out[at++]=digits[--d];}
-        out[at]=0;result=1;
-    }
-    h->memory->meta_free(h->memory_cookie,n);return result;
 }
 static uint32_t module_call(struct w16_host *h,unsigned i,unsigned slot,int wep,unsigned reason) {
     struct w16_module *m=&h->loader.modules[slot];
@@ -1030,36 +980,6 @@ static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_
     }
     return 0;
 }
-/* fx-is5win16: the address of byte `at` of a huge object (Windows 3.1
- * SDK, "huge pointers": the selector advances by __AHINCR per 64 KiB). */
-static uint32_t huge_at(uint32_t base,uint32_t at) {
-    uint32_t offset=(base&65535u)+at;
-    return ((uint32_t)((base>>16)+(offset>>16)*W16_HUGE_INCREMENT)<<16)|(offset&65535u);
-}
-static uint32_t huge_transfer(struct w16_host *h,unsigned i,unsigned ordinal,uint16_t handle,uint32_t target,
-                              uint32_t source,uint32_t count,uint32_t *value) {
-    uint32_t done=0,error=0;uint8_t chunk[1024];
-    while(done<count) {
-        uint32_t to=huge_at(target,done),n=count-done,room=65536u-(to&65535u);
-        if(n>room)n=room;
-        if(ordinal==348) {
-            uint32_t from=huge_at(source,done);if(n>65536u-(from&65535u))n=65536u-(from&65535u);
-            if(n>sizeof(chunk))n=sizeof(chunk);
-            if((error=memory(h,(uint16_t)(from>>16),from&65535u,chunk,n,0)) ||
-               (error=memory(h,(uint16_t)(to>>16),to&65535u,chunk,n,1)))return error;
-            done+=n;continue;
-        }
-        if(!h->ops.dos)return 50;
-        if(n>0x8000u)n=0x8000u;
-        struct ciuki_w32_win16_args dos=h->state[i].frame;
-        dos.eax=ordinal==349?0x3f00:0x4000;dos.ebx=handle;dos.ecx=n;dos.ds=(uint16_t)(to>>16);dos.edx=to&65535u;
-        error=h->ops.dos(h->cookie,&h->tasks[i],&dos);
-        if(error || (dos.eflags&1)){*value=done?done:UINT32_MAX;return 0;}
-        uint32_t moved=dos.eax&65535u;done+=moved;
-        if(moved<n)break;
-    }
-    *value=done;return 0;
-}
 static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e) {
     struct w16_host_state *s=&h->state[i];struct w16_task *t=&h->tasks[i];struct ciuki_w32_win16_args *f=&s->frame;
     uint16_t word=0,words[9];uint32_t pointer=0,value=0,error=0;
@@ -1090,69 +1010,6 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
         error=w16_local_init(heap,segment,bytes+1,sel,start,end);value=!error;break;
     }
     case 29:case 117:w16_host_yield(h,0);break;
-    /* fx-is5win16 (Wine 10.0 dlls/krnl386.exe16). KERNEL.1 FatalExit is a
-     * stub in Wine; Windows 3.1 SDK: debugging aid that ends the
-     * application. As KERNEL32 FatalExit (Wine kernel32: ExitProcess), the
-     * task ends with the given code. KERNEL.137 FatalAppExit (task.c
-     * FatalAppExit16): a system-modal MessageBoxA(0,text,NULL,MB_OK) unless
-     * the task set SEM_NOGPFAULTERRORBOX, then the task ends (ExitThread
-     * 0xff). w16_host_event finishes the task once `exiting` is set. */
-    case 1:s->exit_code=word;s->exiting=1;break;
-    case 137: {
-        if((error=args(h,f,0,&pointer,4)))return error;
-        char text[256]={0};
-        if(pointer && (error=guest_string(h,pointer,text,sizeof(text))) && error!=87)return error;
-        text[sizeof(text)-1]=0;
-        uintptr_t box=(s->error_mode&2u)?0:h->ops.resolve(h->cookie,"user32.dll","MessageBoxA");
-        if(box) {
-            uint32_t depth;w16_host_before_wait(h,&depth);
-            ((int (W32API *)(void *,const char *,const char *,unsigned))box)(0,text,0,0x1000u);
-            w16_host_after_wait(h,depth);if(h->dying)return 6;
-        }
-        error=0;s->exit_code=0xff;s->exiting=1;break;
-    }
-    /* KERNEL.23/24 LockSegment/UnlockSegment (global.c): -1 names the
-     * current DS; an invalid handle gives 0 and leaves nothing locked;
-     * otherwise the block's lock count changes and the handle returns. */
-    case 23:case 24: {
-        uint16_t segment=word==0xffffu?f->ds:word;
-        if(!w16_global_block_of(&h->globals,segment) || w16_global_fix(&h->globals,segment,e->ordinal==23))break;
-        value=segment;break;
-    }
-    /* KERNEL.107 SetErrorMode (task.c SetErrorMode16): kept per task and
-     * passed to KERNEL32 SetErrorMode, whose previous mode is returned. */
-    case 107: {
-        uint16_t previous=s->error_mode;s->error_mode=word;
-        uintptr_t mode=h->ops.resolve(h->cookie,"kernel32.dll","SetErrorMode");
-        value=mode?(uint16_t)((uint32_t (W32API *)(uint32_t))mode)(word):previous;break;
-    }
-    /* KERNEL.131 GetDOSEnvironment (task.c): a far pointer to the task's
-     * environment block (offset 0); w16_host_task ends it with the DOS
-     * program-name tail (word 1, path) as Wine's copy does. */
-    case 131:value=(uint32_t)s->env_block<<16;break;
-    /* KERNEL.169 GetFreeSpace (global.c GetFreeSpace16): GlobalMemoryStatus
-     * dwAvailVirtual, at most MAXLONG. */
-    case 169: {
-        uint32_t status[8]={sizeof(status)};uintptr_t address=h->ops.resolve(h->cookie,"kernel32.dll","GlobalMemoryStatus");
-        if(address)((void (W32API *)(uint32_t *))address)(status);
-        value=status[7]>0x7fffffffu?0x7fffffffu:status[7];break;
-    }
-    /* KERNEL.348 hmemcpy, 349 _hread, 350 _hwrite (file.c, global.c):
-     * huge transfers. A huge pointer advances by __AHINCR selectors per
-     * 64 KiB; _hread clamps the count to the buffer selector's limit
-     * (WIN16_hread). File transfers use the task's DOS handles in chunks. */
-    case 348:case 349:case 350: {
-        uint32_t count,target,source=0;uint16_t handle=0;
-        if((error=args(h,f,0,&count,4)) || (error=args(h,f,4,&target,4)))return error;
-        if(e->ordinal==348) {if((error=args(h,f,8,&source,4)))return error;uint32_t swap=source;source=target;target=swap;}
-        else if((error=args(h,f,8,&handle,2)))return error;
-        if((int32_t)count<0){value=UINT32_MAX;break;}
-        if(e->ordinal==349) {
-            uint32_t limit;if(w16_sel_get_limit(&h->selectors,(uint16_t)(target>>16),&limit) || limit<(target&65535)){value=UINT32_MAX;break;}
-            if(count>limit-(target&65535)+1)count=limit-(target&65535)+1;
-        }
-        error=huge_transfer(h,i,e->ordinal,handle,target,source,count,&value);break;
-    }
     case 45:case 95:case 166: {
         uint32_t name,parameters=0;
         if((error=args(h,f,e->ordinal==45?4:e->ordinal==166?2:0,&name,4)))return error;
@@ -1217,6 +1074,11 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
         value=error || (dos.eflags&1)?UINT32_MAX:e->ordinal==84?(dos.edx&65535)<<16|(dos.eax&65535):
             e->ordinal==81?0:e->ordinal==199?word:dos.eax&65535;
         error=0;break;
+    }
+    case 102: {
+        if(!h->ops.dos)return 50;
+        error=h->ops.dos(h->cookie,t,f);if(error){f->eax=(f->eax&0xffff0000u)|(error&65535);f->eflags|=1;}
+        return return16(h,f,0);
     }
     case 150:w16_host_yield(h,word);break;
     case 30: {
@@ -1500,21 +1362,10 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
         }
         if(e->kind!=W16_EXPORT_STUB)return fail(h,i,"win16-refused-export",127);
         if(h->ops.trace)h->ops.trace(h->cookie,e->module,e->ordinal,e->name);
-        /* fx-is5win16: KERNEL.102 DOS3Call is INT 21h (Windows 3.1 SDK:
-         * "DOS3Call ... instead of a direct INT 21h"). After its far return
-         * it takes the INT 21h path below, so AH=4Ch ends the task, AH=4Bh
-         * executes, 25h/35h use the task's vectors, 30h/48h/49h are the
-         * host's, and the rest reach the DOS backend, as a direct INT 21h. */
-        if(e->implementation==(void *)kernel && e->module[0]=='K' && e->ordinal==102) {
-            uint32_t error=return16(h,f,0);if(error)return fail(h,i,"win16-dos3call-return",error);
-            goto dos3call;
-        }
         if(e->implementation==(void *)kernel || e->implementation==(void *)winmem || e->implementation==(void *)drivers ||
            e->implementation==(void *)thunks) {
             uint32_t error=e->implementation==(void *)kernel?kernel(h,i,e):e->implementation==(void *)winmem?winmem(h,i,e):
                 e->implementation==(void *)thunks?thunks(h,i,e):drivers(h,i,e);
-            /* fx-is5win16: FatalExit/FatalAppExit end the task like INT 21h 4Ch. */
-            if(!error && s->exiting && e->implementation==(void *)kernel && (e->ordinal==1 || e->ordinal==137))*done=1;
             return error?(h->dying?error:fail(h,i,"win16-kernel-service",error)):0;
         }
         uint32_t sp=stack_offset(h,f),result=0,arguments=0;uint16_t alias=0;
@@ -1542,10 +1393,6 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
         return 0;
     }
     uint8_t instruction[2];int chained=0;unsigned vector=0;
-    if(0) {
-dos3call:
-        chained=1;vector=0x21;goto interrupt;
-    }
     if(f->vector==13 && f->error_code==W16_GP_ERROR_CODE(0xf1) && f->cs==h->interrupt_stubs &&
        f->eip<1024 && !(f->eip&3)) {
         vector=f->eip/4;uint16_t ret[3];uint32_t sp=stack_offset(h,f);

@@ -2609,17 +2609,3 @@ section "Round 4".
   freed while a frame pins it (GlobalFree of the block the caller's ES
   points at, inside a window procedure) is a freed selector for the round 3
   RUN-entry rule too: the data register becomes null.
-
-## Amendment fx-is5win16 (2026-11-17): IS5 stubs run on the host
-
-§1's original-execution rule now holds for InstallShield 5 stubs: the kernel
-hands an admitted stub to the Win16 host (`[win32] is5 path=win16`), and the
-substitute `is5boot.exe` is a logged fallback for a stub the host cannot
-run (`[win32] is5 path=fallback reason=…`), never a silent one. The Win16
-search order for a name without a path is the Windows 3.1 one (current
-directory, Windows, system, the task's directory, PATH; Windows 3.1
-Programmer's Reference Vol. 2, LoadLibrary/LoadModule/OpenFile/WinExec).
-Window-handle arguments of USER calls follow Wine's WIN_Handle32: a handle
-that names no live window reaches USER32 and fails there (IsWindow FALSE),
-and a resource a module lacks is the API's 0 result, not a task fault.
-Evidence: `docs/validation/fx-is5win16.md`.

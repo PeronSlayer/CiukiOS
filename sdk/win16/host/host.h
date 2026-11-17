@@ -57,9 +57,6 @@ struct w16_host_state {
     volatile uint32_t nudged;
     uint8_t ready, running, waiting, exiting;
     uint8_t escaped;
-    /* fx-is5win16: KERNEL.SetErrorMode's per-task mode (Wine 10.0 task.c
-     * keeps it in the TDB); FatalAppExit reads SEM_NOGPFAULTERRORBOX. */
-    uint16_t error_mode;
     uint16_t library_uses[W16_MODULES_MAX];
     /* Live 16->32 calls on this task's own native thread. Provider reentry
      * temporarily reacquires the token; unrelated workers cannot enter. */
@@ -162,16 +159,8 @@ uint32_t w16_host_event(struct w16_host *, unsigned, int *);
  * (linear addresses of its ThunkData32 and of its thunk-data name). */
 uint32_t w16_host_thunk_connect32(struct w16_host *, uint32_t, uint32_t, const char *, const char *, uint32_t, uint32_t);
 uint32_t w16_host_release_module(struct w16_host *,unsigned,unsigned);
-/* fx-is5win16 (run.c): the first builtin import an NE image cannot bind. */
-uint32_t w16_host_missing_import(struct w16_host *,const uint8_t *,uint32_t,char *,unsigned);
 uint32_t w16_host_lz(struct w16_host *,unsigned,unsigned,const uint32_t *);
 void w16_host_lz_close_task(struct w16_host *,unsigned);
 void w16_host_lz_destroy(struct w16_host *);
 int32_t w16_host_openfile(struct w16_host *,unsigned,uint32_t,uint32_t,unsigned);
-/* fx-is5win16 (search.c, files.c): the Windows 3.1 search order for a name without a
- * path (current directory, Windows, system, the task's directory, PATH). */
-typedef int (*w16_probe_fn)(void *,const char *,char *,uint32_t);
-uint32_t w16_search(const char *,const char *,const char *,const char *,const char *,const char *,
-                    w16_probe_fn,void *,char *,uint32_t);
-void w16_host_search_context(struct w16_host *,unsigned,char *,char *,const char **,const char **);
 #endif
