@@ -183,8 +183,14 @@ void arch_ldt_load_plain(const void *base, unsigned entries) { (void)base; (void
 uint32_t w32_display_call(struct proc_thread *t,struct ciuki_w32_display_args *a)
 { (void)t;(void)a;return W32_STATUS_NOT_IMPLEMENTED; }
 #include <ciuki/w32_core.h>
-/* Cwd conversion is independently exercised by kernel32_files.c. */
-uint32_t w32_native_path(struct process *p,const char *n,char *out,char *full){(void)p;(void)n;(void)out;(void)full;return 2;}
+/* Cwd conversion is independently exercised by kernel32_files.c. With
+ * native_path_root set, the stub completes a relative name against C:\ as
+ * the real service does for a process whose current directory is the root
+ * (fx-installcompat: CreateProcess names the found image fully qualified). */
+static bool native_path_root;
+uint32_t w32_native_path(struct process *p,const char *n,char *out,char *full){(void)p;
+    if(!native_path_root || !n[0] || n[1]==':' || n[0]=='\\' || n[0]=='/')return 2;
+    snprintf(full,FS_PATH_BYTES,"C:\\%s",n);snprintf(out,CIUKI_PATH_MAX,"/%s",n);return 0;}
 int px_chdir(struct process *p,const char *path){(void)p;(void)path;return -ENOENT;}
 #include "../../../src/kernel/proc/win32/process.c"
 uint32_t w32_file_call(struct proc_thread *t,struct ciuki_w32_file_args *a){(void)t;(void)a;return W32_STATUS_NOT_IMPLEMENTED;}
@@ -533,6 +539,42 @@ static void test_advpack_process_flags(struct proc_thread *parent)
         CHECK(!ua_read(child->memory,copied,p.command_line,sizeof(copied)) && !memcmp(copied,command,sizeof(command)));
         CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
         proc_discard(child);
+    }
+    /* fx-installcompat: a bare image name found by the CreateProcess search
+     * (here in the parent's current directory, the root) reaches the child
+     * fully qualified: PEB ImagePathName, GetModuleFileName and the source
+     * name the child's own searches and the IS5/Win16 admission read in the
+     * child's current directory. Before, the child kept "fixture.exe". */
+    {
+        const char bare[]="fixture.exe",bare_command[]="fixture.exe /bare";
+        CHECK(!ua_write(parent->process->memory,scratch.address+1024,bare,sizeof(bare)));
+        CHECK(!ua_write(parent->process->memory,scratch.address+1280,bare_command,sizeof(bare_command)));
+        /* The parent has no application directory, so the search reaches its
+         * current directory (a native-named parent's directory step already
+         * yields an absolute native name, which stays verbatim). */
+        char saved_source[sizeof(parent->process->w32_source_name)];
+        memcpy(saved_source,parent->process->w32_source_name,sizeof(saved_source));
+        parent->process->w32_source_name[0]=0;
+        for(unsigned qualified=0;qualified<2;qualified++){
+            native_path_root=qualified;
+            struct ciuki_w32_spawn_args a={.image=scratch.address+1024,.command=scratch.address+1280,
+                .environment=scratch.address+512,.environment_bytes=sizeof(env)};
+            CHECK(!w32_process_call(parent,&a) && !a.error && a.pid);
+            struct process *child=proc_find(a.pid);CHECK(child);
+            uint32_t parameters;struct ciuki_w32_parameters p;char image_path[64]={0},copied[sizeof(bare_command)];
+            CHECK(!ua_read(child->memory,&parameters,child->w32_peb+16,4));
+            CHECK(!ua_read(child->memory,&p,parameters,sizeof(p)));
+            CHECK(!ua_read(child->memory,image_path,p.image_path,sizeof("C:\\fixture.exe")));
+            /* The service completes it; a name it cannot complete keeps the searched spelling. */
+            const char *expected=qualified?"C:\\fixture.exe":"fixture.exe";
+            CHECK(!strcmp(image_path,expected) && !strcmp(child->w32_source_name,expected));
+            CHECK(!ua_read(child->memory,copied,p.command_line,sizeof(copied)) && !memcmp(copied,bare_command,sizeof(bare_command)));
+            CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+            proc_discard(child);
+        }
+        native_path_root=false;
+        memcpy(parent->process->w32_source_name,saved_source,sizeof(saved_source));
+        puts("PASS fx-installcompat CreateProcess: a searched bare image name reaches the child fully qualified, command line verbatim");
     }
     /* fx-bc-ax8: STARTF_USESTDHANDLES over native descriptors: the parent's
      * descriptors 5 and 6 become the child's 1 and 2; 0 keeps the default. */

@@ -954,8 +954,16 @@ static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_
     error=h->loader.open(h->loader.open_cookie,path,&bytes,&size,resolved,sizeof(resolved));if(error){*result=error<32?error:2;return 0;}
     uint32_t pe=size>=64?((uint32_t)bytes[60]|((uint32_t)bytes[61]<<8)|((uint32_t)bytes[62]<<16)|((uint32_t)bytes[63]<<24)):size;
     if(pe<=size && size-pe>=4 && bytes[pe]=='P' && bytes[pe+1]=='E') {
+        /* fx-installcompat: the Win32 child is the file the 16-bit search
+         * found (KERNEL.WinExec/LoadModule: current directory, Windows and
+         * system directories, the task's directory, PATH; Windows 3.1 SDK),
+         * named by its full path. Passing the typed name made CreateProcess
+         * search again in the Win32 order (Microsoft Learn, CreateProcessA:
+         * the host's application directory first), which can start another
+         * file or none; Windows 9x hands the file LoadModule opened to the
+         * 32-bit loader. Quoted, so a long name with spaces stays one token. */
         unsigned pos=0;command[pos++]='"';
-        for(unsigned j=0;path[j];j++)command[pos++]=path[j];command[pos++]='"';
+        for(unsigned j=0;resolved[j];j++)command[pos++]=resolved[j];command[pos++]='"';
         if(tail[0]){command[pos++]=' ';for(unsigned j=0;tail[j];j++)command[pos++]=tail[j];}
         command[pos]=0;*result=h->ops.launch_pe?h->ops.launch_pe(h->cookie,command,show):2;return 0;
     }

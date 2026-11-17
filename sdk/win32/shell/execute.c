@@ -317,28 +317,70 @@ static DWORD open_folder(const char *file,BOOL explore){
   }
   return 0;
 }
+/* fx-installcompat: a relative lpFile is looked for in lpDirectory first.
+ * Wine 10.0 dlls/shell32/shlexec.c SHELL_FindExecutable(lpPath=lpDirectory):
+ * a name with a directory part is PathCombine(lpDirectory, lpFile), a bare
+ * name is resolved over {lpDirectory, current directory}; an extensionless
+ * name tries the program extensions (dlls/shlwapi/path.c
+ * PathFileExistsDefExtW order .pif .com .exe .bat .lnk .cmd, of which the
+ * shell starts .com .exe .bat), and the found file is fully qualified
+ * (GetFullPathName). Its comment states the rule: "ShellExecute specifies the
+ * command from psei->lpDirectory if present. Not from the current dir as
+ * CreateProcess does". Autorun launchers and installers pass a bare
+ * "setup.exe" with lpDirectory set to its folder; CreateProcess alone
+ * searched the caller's directories and started another file or none. A
+ * name not in lpDirectory keeps the caller's spelling and the CreateProcess
+ * search, as before. Drive-, root- and UNC-qualified names and URLs are not
+ * relative. */
+static int directory_file(const char *file,const char *directory,char out[260]){
+  if(!directory || !*directory || !file || !*file)return 0;
+  if(file[0]=='\\' || file[0]=='/')return 0;
+  for(const char *p=file;*p;p++)if(*p==':' || *p=='"')return 0;
+  char joined[260];DWORD at=0;
+  if(!append(joined,sizeof(joined)-4,&at,directory))return 0;
+  if(joined[at-1]!='\\' && joined[at-1]!='/' && !append(joined,sizeof(joined)-4,&at,"\\"))return 0;
+  if(!append(joined,sizeof(joined)-4,&at,file))return 0;
+  static const char *const program[]={".com",".exe",".bat"};
+  int found=0;
+  if(!*extension(file))
+    for(unsigned i=0;i<3 && !found;i++){
+      w32_copy(joined+at,program[i],5);
+      DWORD attributes=GetFileAttributesA(joined);
+      found=attributes!=0xffffffffu && !(attributes&0x10);
+    }
+  if(!found){
+    joined[at]=0;
+    found=GetFileAttributesA(joined)!=0xffffffffu;
+  }
+  if(!found)return 0;
+  DWORD n=GetFullPathNameA(joined,260,out,0);
+  if(!n || n>=260)return shell_copy(out,260,joined);
+  return 1;
+}
 BOOL W32API ShellExecuteExA(SHELL_EXECUTE *a){
   if(!a || a->size!=sizeof(*a) || !a->file){SetLastError(87);return 0;}
   a->process=0;a->instance=0;
-  char action[64];DWORD e=association_verb(a->file,a->verb,action);
+  char located[260];
+  const char *file=directory_file(a->file,a->directory,located)?located:a->file;
+  char action[64];DWORD e=association_verb(file,a->verb,action);
   const char *verb=action;
-  if(!e)e=refused(a->file);
+  if(!e)e=refused(file);
   if(!e && (!w32_stricmp(verb,"open") || !w32_stricmp(verb,"explore"))){
-    DWORD attributes=GetFileAttributesA(a->file);
+    DWORD attributes=GetFileAttributesA(file);
     if(attributes!=0xffffffffu && (attributes&0x10)){
-      e=open_folder(a->file,!w32_stricmp(verb,"explore"));
+      e=open_folder(file,!w32_stricmp(verb,"explore"));
       if(!e){a->instance=(HANDLE)(uintptr_t)33;return 1;}
       SetLastError(e);a->instance=(HANDLE)(uintptr_t)(e==2 || e==3?e:e==5?5:31);return 0;
     }
   }
   char exe[260];char *command=0;
   if(!e){command=shell_alloc(32768);if(!command)e=8;}
-  if(!e)e=command_for(a->file,verb,a->parameters,exe,command);
+  if(!e)e=command_for(file,verb,a->parameters,exe,command);
   struct shell_dde *dde=shell_alloc(sizeof(*dde));
   if(!dde && !e)e=8;
   if(dde)w32_fill(dde,0,sizeof(*dde));
-  if(!e)e=dde_prepare(a->file,verb,exe,dde);
-  DWORD handled=!e?dde_execute(dde,a->file,a->parameters,0):0;
+  if(!e)e=dde_prepare(file,verb,exe,dde);
+  DWORD handled=!e?dde_execute(dde,file,a->parameters,0):0;
   if(handled>1)e=handled;
   if(!e && handled==1)a->instance=(HANDLE)(uintptr_t)33;
   if(!e && !handled){
@@ -346,8 +388,8 @@ BOOL W32API ShellExecuteExA(SHELL_EXECUTE *a){
     BOOL started=CreateProcessA(exe,command,0,0,0,0,0,a->directory,&s,&p);
     if(!started){
       e=GetLastError();
-      if((e==2 || e==3) && base(a->file)==a->file && !w32_strcmp(exe,a->file) && !w32_stricmp(verb,"open")){
-        char target[260],extra[2048];DWORD lookup=app_path(a->file,target,extra);
+      if((e==2 || e==3) && base(file)==file && !w32_strcmp(exe,file) && !w32_stricmp(verb,"open")){
+        char target[260],extra[2048];DWORD lookup=app_path(file,target,extra);
         if(!lookup){
           char *environment=0;e=command_for(target,verb,a->parameters,exe,command);
           if(!e)e=app_environment(extra,&environment);
@@ -360,7 +402,7 @@ BOOL W32API ShellExecuteExA(SHELL_EXECUTE *a){
       CloseHandle(p.thread);
       if(dde->instance) {
         DWORD begin=GetTickCount();
-        do { handled=dde_execute(dde,a->file,a->parameters,1);if(handled)break;Sleep(10); }
+        do { handled=dde_execute(dde,file,a->parameters,1);if(handled)break;Sleep(10); }
         while((DWORD)(GetTickCount()-begin)<30000);
         if(handled!=1)e=handled?handled:1156;
       }
@@ -392,7 +434,8 @@ HANDLE W32API ShellExecuteW(HANDLE owner,const WCHAR *verb,const WCHAR *file,con
   ShellExecuteExW(&a);return a.instance;
 }
 HANDLE W32API FindExecutableA(const char *file,const char *directory,char *out){
-  (void)directory;char *command=shell_alloc(32768);char exe[260];if(!command)return (HANDLE)(uintptr_t)8;
+  char located[260];if(file && directory_file(file,directory,located))file=located;
+  char *command=shell_alloc(32768);char exe[260];if(!command)return (HANDLE)(uintptr_t)8;
   DWORD e=refused(file);if(!e)e=command_for(file,"open",0,exe,command);
   shell_free(command);if(e || !shell_copy(out,260,exe))return (HANDLE)(uintptr_t)31;
   return (HANDLE)(uintptr_t)33;
