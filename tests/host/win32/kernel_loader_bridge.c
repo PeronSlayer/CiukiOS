@@ -339,6 +339,12 @@ void w32_kernel_model_spawn_edges(void){
     a=(struct ciuki_w32_spawn_args){.image=scratch.address,.command=scratch.address+256,.environment=scratch.address+512,.environment_bytes=sizeof(env),.flags=4};
     CHECK(!w32_process_call(model_thread,&a)&&a.error==120&&!a.pid);
     CHECK(!ua_write(model_process->memory,scratch.address,"/console.exe",13));
+    /* fx-updateux: the first load of an image name adds one entry to the caller's update-holder
+     * list (proc_update_image_used), kept until the process exits by design. Take the baseline
+     * after that first open so only a rollback leak moves it (fx-redfix2). */
+    a=(struct ciuki_w32_spawn_args){.image=scratch.address,.command=scratch.address+256,.environment=scratch.address+512,.environment_bytes=sizeof(env)};
+    CHECK(!w32_process_call(model_thread,&a)&&!a.error&&a.pid);
+    {struct process *warm=proc_find(a.pid);CHECK(warm);CHECK(!w32_handle_close(model_process,a.process_handle)&&!w32_handle_close(model_process,a.thread_handle));proc_discard(warm);}
     unsigned pages=pages_used,objects=w32_accounts.objects,handles=w32_accounts.handles,blocks=heap_blocks,failures=0;
     for(int fail=0;fail<100;fail++){
         a=(struct ciuki_w32_spawn_args){.image=scratch.address,.command=scratch.address+256,.environment=scratch.address+512,.environment_bytes=sizeof(env)};

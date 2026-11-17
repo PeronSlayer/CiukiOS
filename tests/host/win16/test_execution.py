@@ -48,7 +48,7 @@ class Execution(unittest.TestCase):
 
     def test_protected_dos_files(self):
         OUT.mkdir(parents=True,exist_ok=True)
-        units=['fs/fs_port','fs/blkreq','fs/cache','fs/path','fs/fat','fs/vfs','fs/fs_ro',
+        units=['fs/fs_port','fs/blkreq','fs/cache','fs/path','fs/fat','fs/vfs','fs/fs_ro','fs/native_namespace',
                'vm/dos_file','vm/dos_file_volume','vm/dos_unified','vm/dos_unified_ifs']
         binary=OUT/'dos-protected'
         subprocess.run(['nice','-n','19','clang','-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-std=c17',

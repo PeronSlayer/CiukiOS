@@ -32,7 +32,10 @@ int main(int argc,char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc==2);
     dosbox_profile_default(&window.profile,"C:\\GAMES\\DEMO.EXE");
-    db_properties(&window); frame(argv[1],"program-hidden");
+    /* fx-caretblink: the sheet shows its caret only in a focused window, in its visible phase
+     * (dosbox_settings arms both when the sheet opens, as the desktop focuses it). */
+    window.caret_focused=1;window.caret_blink_ms=530;
+    db_properties(&window);db_caret_restart(&window); frame(argv[1],"program-hidden");
     unsigned hide=DB_FIELD_COUNT;
     for (unsigned i=0;i<DB_FIELD_COUNT;i++) if (db_fields[i].offset==offsetof(struct dosbox_profile,hide_windows)) hide=i;
     assert(hide<DB_FIELD_COUNT && db_kind(hide)==DB_KIND_CHECK && window.draft.hide_windows);
