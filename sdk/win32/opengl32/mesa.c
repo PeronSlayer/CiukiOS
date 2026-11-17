@@ -27,18 +27,93 @@ struct mesa_state {
     uint64_t window_ms;
 };
 static struct shared_device *shared;
+static int open_error; /* fx-q3native: the kernel's answer to the last DRM_OPEN */
 static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload) {
     (void)unused;
     a->result=a->error=0;
 #ifdef W32_HOST_MODEL
     extern int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *,void *);
-    return gl_mesa_host_exchange(a,payload);
+    int e=gl_mesa_host_exchange(a,payload);
 #else
     extern DWORD w32r_gate(DWORD,DWORD,DWORD,DWORD);
     a->address=(uint32_t)(uintptr_t)payload;
     int e=(int32_t)w32r_gate(CIUKI_SYS_W32,(DWORD)(uintptr_t)a,sizeof(*a),0);
-    return e<0?e:a->error?-(int)a->error:a->result?0:-5;
+    e=e<0?e:a->error?-(int)a->error:a->result?0:-5;
 #endif
+    if(a->kind==CIUKI_DRM_OPEN) open_error=e;
+    return e;
+}
+/* fx-q3native: the device answers a DRM_OPEN with a transient refusal while
+ * the full-screen lease that the caller has just been granted is still being
+ * activated (2D engine initialization, the mode's 3D admission, a pinned
+ * preparation): EBUSY, ETIMEDOUT or EAGAIN. Provider selection is permanent
+ * for the HGLRC (GL state cannot move between providers once the program has
+ * used it), so it is made only on a definitive answer: retry within one
+ * bound, as a Windows ICD's DrvCreateContext/DrvSetContext completes after
+ * the driver's mode set instead of failing. Any other answer is final. */
+#define GL_MESA_OPEN_PAUSE_MS 10u
+#define GL_MESA_OPEN_BOUND_MS 5000u
+static int open_transient(int e) { return e==-16 || e==-110 || e==-11; }
+static void open_pause(void) {
+#ifdef W32_HOST_MODEL
+    extern void gl_test_pause_ms(unsigned) __attribute__((weak));
+    if(gl_test_pause_ms) gl_test_pause_ms(GL_MESA_OPEN_PAUSE_MS);
+#else
+    extern void *W32API GetModuleHandleA(const char *);
+    extern void *W32API GetProcAddress(void *,const char *);
+    static void (W32API *sleep)(DWORD);
+    static unsigned bound;
+    if(!bound) {
+        bound=1;
+        void *module=GetModuleHandleA("kernel32.dll");
+        if(module) sleep=(void (W32API *)(DWORD))GetProcAddress(module,"Sleep");
+    }
+    if(sleep) sleep(GL_MESA_OPEN_PAUSE_MS);
+#endif
+}
+static void open_record(int e,unsigned attempts,uint64_t waited) {
+    char line[128]; unsigned at=0;
+    static const char head[]="[gl] mesa phase=open result=";
+    for(unsigned i=0;head[i];i++) line[at++]=head[i];
+    const char *r=e?"refused":"opened";
+    while(*r) line[at++]=*r++;
+    static const char key[]=" error=";
+    for(unsigned i=0;key[i];i++) line[at++]=key[i];
+    unsigned n=e<0?(unsigned)-e:(unsigned)e; char digits[12]; unsigned count=0;
+    if(e<0) line[at++]='-';
+    do { digits[count++]=(char)('0'+n%10); n/=10; } while(n);
+    while(count) line[at++]=digits[--count];
+    static const char tries[]=" attempts=";
+    for(unsigned i=0;tries[i];i++) line[at++]=tries[i];
+    n=attempts; do { digits[count++]=(char)('0'+n%10); n/=10; } while(n);
+    while(count) line[at++]=digits[--count];
+    static const char ms[]=" waited_ms=";
+    for(unsigned i=0;ms[i];i++) line[at++]=ms[i];
+    uint64_t w=waited; do { digits[count++]=(char)('0'+w%10); w/=10; } while(w && count<12);
+    while(count) line[at++]=digits[--count];
+    line[at++]='\n'; line[at]=0; gl_debug_write(line,at);
+}
+static struct cm_device *open_device(struct gl_context *c,struct ciuki_w32_render3d_args *a) {
+    uint64_t start=gl_now_ms();
+    unsigned attempts=0;
+    struct cm_device *device=0;
+    for(;;) {
+        open_error=0; attempts++;
+        device=cm_device_open(exchange,0,a);
+        if(device || !open_transient(open_error)) break;
+        /* Frozen or absent clock: the attempt count carries the same bound. */
+        uint64_t now=gl_now_ms();
+        if(attempts>=GL_MESA_OPEN_BOUND_MS/GL_MESA_OPEN_PAUSE_MS ||
+           (start && now && now-start>=GL_MESA_OPEN_BOUND_MS)) break;
+        open_pause();
+        /* The lease can be revoked or replaced while waiting. */
+        struct ciuki_w32_render3d_args again;
+        if(!gl_mesa_lease(c,&again)) break;
+        *a=again;
+    }
+    uint64_t end=gl_now_ms();
+    open_record(device?0:open_error?open_error:-5,attempts,start && end>=start?end-start:0);
+    return device;
 }
 /* Private Wine capability enumeration: one bounded read-only layout query. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) {
@@ -82,7 +157,7 @@ int gl_mesa_bind(struct gl_context *c) {
     int fresh=!shared;
     if(fresh) {
         gl_hw_coherent(c); gl_hw_close(c);
-        struct cm_device *device=cm_device_open(exchange,0,&a);
+        struct cm_device *device=open_device(c,&a);
         if(!device) return 0;
         shared=gl_alloc(sizeof(*shared));
         if(!shared) { cm_device_close(device); return 0; }

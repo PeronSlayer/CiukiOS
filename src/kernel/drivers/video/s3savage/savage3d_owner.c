@@ -731,7 +731,39 @@ static void log_registers(const struct pci_func *pci)
         }
     }
 }
+/* fx-q3native: a client (the GL OPEN/DRM_OPEN of a full-screen game, on its
+ * own thread) that reaches a cached-functional revalidation while the
+ * lease's 2D activation still holds the display (fbdev answers -EBUSY:
+ * accel marker/initialization, a mode change, another preparation pin)
+ * waits for that activation in the same bound as the mode_ready path below,
+ * as a Windows ICD's context creation does not fail because the display
+ * driver is completing a mode set. Only the client waits; the display
+ * worker's attach keeps the immediate answer. A waiting client excludes
+ * other callers from the admission branches for its duration. */
+static bool revalidation_waiting;
+static int revalidation_pin(uint32_t generation)
+{
+    uint64_t started=probe_now();
+    int e=-EBUSY;
+    revalidation_waiting=true;
+    for (unsigned tries=0;tries<SAVAGE3D_MODE_READY_US/1000 && e==-EBUSY;tries++) {
+        const struct fb_device *fb=fbdev_get();
+        if (probe_active || device.lost || !fb || fb->generation!=generation ||
+            pending_fb.generation!=generation) { e=-ENODEV; break; }
+        if (probe_now()-started>=SAVAGE3D_MODE_READY_US) { e=-ETIMEDOUT; break; }
+        task_sleep_ms(1);
+        e=fbdev_render3d_prepare(generation);
+    }
+    if (e==-EBUSY) e=-ETIMEDOUT;
+    revalidation_waiting=false;
+    klog("[3d] probe phase=revalidate_wait generation=%u waited_us=%llu bound_us=%u result=%d",
+        generation,probe_now()-started,SAVAGE3D_MODE_READY_US,e);
+    return e;
+}
+static int owner_prepare(uint32_t generation,bool client);
 int savage3d_owner_prepare(uint32_t generation)
+{ return owner_prepare(generation,true); }
+static int owner_prepare(uint32_t generation,bool client)
 {
     if (device.lost || device.ge_pending || refused_boot || state_unreadable) return -ENODEV;
     if (device.qualified && !device.lost && !probe_active && generation==device.generation &&
@@ -786,7 +818,17 @@ int savage3d_owner_prepare(uint32_t generation)
         if (!done) client_wait_timeout=true;
         if (!done) return -ETIMEDOUT;
     }
-    if (layout_key.valid && (generation!=device.generation || !device.qualified) && !revalidation_pending && !probe_active) {
+    if (revalidation_waiting && !(device.qualified && generation==device.generation)) return client ? -EBUSY : -ENODEV;
+    /* fx-q3native (img55 trial log): a revalidation request belongs to the
+     * generation whose 2D activation reported it (pending_fb). The desktop
+     * restored after a DOS full-screen session reported one that no 3D
+     * client consumed; it suppressed this wait for the next lease's own
+     * generation, so Quake III's DRM_OPEN during that lease's 2D activation
+     * got -ENODEV, an open on a backend-less service (-EACCES) and the
+     * legacy encoder for the whole session. The display worker's attach
+     * keeps its earlier answer (no new wait on the worker). */
+    bool blocking_request=client ? revalidation_pending && generation==pending_fb.generation : revalidation_pending;
+    if (layout_key.valid && (generation!=device.generation || !device.qualified) && !blocking_request && !probe_active) {
         /* The full-screen lease can reach GL before the new mode's 2D
          * marker worker or first presentation. Wait without presenter for
          * that activation, then nominate the cached resource rebind ourselves. */
@@ -802,7 +844,9 @@ int savage3d_owner_prepare(uint32_t generation)
         }
         klog("[3d] probe phase=mode_ready generation=%u waited_us=%llu bound_us=%u result=%d",
             generation,probe_now()-started,SAVAGE3D_MODE_READY_US,ready);
-        if (ready) return -ENODEV;
+        /* A client's bounded wait that expired is transient: the game's
+         * OPEN reports ETIMEDOUT and retries instead of taking software. */
+        if (ready) return client && (ready==-ETIMEDOUT || ready==-EBUSY) ? -ETIMEDOUT : -ENODEV;
         const struct fb_device *fb=fbdev_get();
         if (!fb || fb->generation!=generation) return -ENODEV;
         savage3d_boot_diagnostic(device.engine,fb);
@@ -817,6 +861,7 @@ int savage3d_owner_prepare(uint32_t generation)
             !pending_engine->cpu_safe || pending_engine->event_pending ||
             device.lost || pending_regs.valid) return -ENODEV;
         int e=fbdev_render3d_prepare(generation);
+        if (e==-EBUSY && client) e=revalidation_pin(generation);
         if (e) { revalidation_pending=true; return e; }
         device.generation=generation; device.engine=pending_engine;
         e=cache_transfer(true);
@@ -847,7 +892,7 @@ int savage3d_owner_prepare(uint32_t generation)
 }
 int savage3d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {
-    int e=savage3d_owner_prepare(generation); if (e) return e;
+    int e=owner_prepare(generation,false); if (e) return e;
     if (device.consumer) return -EBUSY;
     render3d_init(s,host,generation,savage3d_backend(),&device,device.heap);
     device.consumer=s; return 0;
