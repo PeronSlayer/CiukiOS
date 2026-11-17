@@ -215,3 +215,5 @@ Documenti di design, validazione, fonti esterne.
 | [Immagine di prova img43 e chiusura di img42](2026-11-13-01-img43-consegna.md) | 13 novembre 2026 | integrazione, prova, consegna |
 | [Aggiornamenti img44, img45b e candidato img46 per la macchina di prova](2026-11-13-02-aggiornamenti-img44-img46.md) | 13-14 novembre 2026 | integrazione, prova hardware, correzione, decisione |
 | [img52a sulla macchina di prova, img53 e prima immagine nel layout nativo](2026-11-15-01-img52a-img53-layout-nativo.md) | 15 novembre 2026 | prova hardware, correzione, integrazione, decisione |
+| [img53M e img54, driver grafici completi e aggiornamenti della sera](2026-11-16-01-img54-driver-completi-aggiornamenti.md) | 16 novembre 2026 | prova hardware, integrazione, decisione |
+| [img55: correzioni della notte e immagine da 1 GiB](2026-11-17-01-img55-correzioni-notte.md) | 17 novembre 2026 | correzione, integrazione, prova QEMU, decisione |
