@@ -86,7 +86,7 @@ static void sf_build(struct cp_app *a)
     }
     w=add(a,DU_LISTVIEW,CP_SF_LIST,24,118,508,76,"");w->items=a->sf_items;w->count=a->sf.count;w->active=a->sf_selected;
     list_style(w,_("SoundFont"));w->column_count=5;
-    w->columns[0]=(struct du_column){_("SoundFont"),160,0};w->columns[1]=(struct du_column){_("Size"),86,0};
+    w->columns[0]=(struct du_column){_("SoundFont"),150,0};w->columns[1]=(struct du_column){_("Size"),86,0};
     w->columns[2]=(struct du_column){_("Presets"),62,0};w->columns[3]=(struct du_column){_("Installed for"),114,0};
     w->columns[4]=(struct du_column){_("Default"),82,0};
     const struct sf_entry *chosen=a->sf_selected<a->sf.count ? &a->sf.fonts[a->sf_selected] : NULL;

@@ -1,13 +1,13 @@
 {
-  "game-conflict.xrgb": "6fb5f23ed9f9bca3450642c9986e7df77d649b172a174240aaf27f84de7cbf3d",
-  "game-defaults.xrgb": "67c0f2c51a87439ee485f6edf9ff3f624ce8ccd58c13e02d5367372a7d89ff6d",
-  "game-file.xrgb": "7c88ccf117cb9d4267ec5038b7e6842e4302e3706c4f435437e2d671cdcc75ba",
-  "game-loading.xrgb": "2ad693e1ed77652a441788a4c1dd0cfb447bea6aa04e284047bd0f67fa8303be",
-  "game-missing.xrgb": "d81c1dc59921465610460892fa6799c0a7ad3032ef6a98abdc69310eed8ab424",
-  "game-raw.xrgb": "1f8d4b5107c7229d3accc86e066d410e5228ac21e86eca5a3919f0099c4556c9",
-  "game-save-error.xrgb": "34e7b147aa61e46393b2780063c4dc3612d8428ea65d90a5ec71a1a3a4ceffa7",
-  "game-saved.xrgb": "0e88a083a2d027a4f7c6fdfc9e06cfc24bacf1a288707b0453b172ea39aa54c4",
-  "game-second.xrgb": "1ebecb711d034975888d4cb6ec0a2fd9a52a2595832ed3cea6e25d58fd14623a",
-  "startup-enabled.xrgb": "501723f18f3ae04dfa8532f37ab47ba3aacab9a80113ab3de87c8ce386b7f572",
-  "startup-unavailable.xrgb": "4d7271bb9ffd0f751f2427c786eb562149008094eaddd4984198aa57cf0072c5"
+  "game-conflict.xrgb": "38bee2cce872c8d39490bd59f4450f3715ce697ce3646273a0c39b5742eae173",
+  "game-defaults.xrgb": "22687ff43d9bfbce4f23981ec9554de755401b238b7784deca707428dc9ff431",
+  "game-file.xrgb": "bfdcc5d79e1543a3c7f542872cf0f439dd0eb8ab90b807ff483e7aa1cd0e3bce",
+  "game-loading.xrgb": "1003d2a7462c57e2ba555d045268473315b5b74a1127f1fde83f898e3dcd7e70",
+  "game-missing.xrgb": "70e028a060edfbdd0ad5650fd0c037eb51405d971eacf181477036ab5112c8bf",
+  "game-raw.xrgb": "84c64ef6995bfb19455e133004078da94d20b1778e3f38571759103542da5f3f",
+  "game-save-error.xrgb": "fee4969563c36cf99d2bf7cbc483feb0f4f7192c178323821c8238efc49fdf24",
+  "game-saved.xrgb": "bbd4bd9686fab7a1f12b66ce7dd700ebf9248a543a7a3d220aa5233fb6374bd0",
+  "game-second.xrgb": "654776c8d2461f7cdbc53dec8977764c236bc9722bfd46905a032801f60b6e97",
+  "startup-enabled.xrgb": "759c1d3d08fa72e49fcb8473f59fc88234d85f4a494f06d5b8c5ea8dabddb83c",
+  "startup-unavailable.xrgb": "a847483411075ab523e9b4177392eca6d8581295c596ec0c496f765dcac0c446"
 }

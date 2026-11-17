@@ -91,7 +91,8 @@ static void startup_panel(const char *frames)
     assert(du_get(&ui,CP_STARTUP_LIST)->count==2 && du_get(&ui,CP_STARTUP_ENABLED)->value);
     frame(frames,"startup-enabled");
     click(CP_STARTUP_ENABLED); assert(!startup_setting && !app.startup[0].enabled);
-    cp_open(&app,CP_HOME); app.system_tab=6; cp_open(&app,CP_SYSTEM);
+    cp_open(&app,CP_HOME); cp_open(&app,CP_SYSTEM); /* fx-cpia3: from Home the applet opens on General */
+    assert(app.system_tab==0); app.system_tab=6; cp_open(&app,CP_SYSTEM); /* select the Startup tab */
     assert(!du_get(&ui,CP_STARTUP_ENABLED)->value);
     du_render(&ui); du_post(&ui,DU_EV_SELECT,CP_STARTUP_LIST,1);
     assert(du_get(&ui,CP_STARTUP_ENABLED)->value && app.startup_selected==1);

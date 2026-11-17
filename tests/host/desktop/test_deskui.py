@@ -52,10 +52,11 @@ TOOLKIT_FRAMES = {
     'deskui-view2.xrgb': '6bc256e43381e3175dbd6eb7db7adc7f6249dbcd3e11b527604ac1abec8d0a67',
 }
 # G15 help widget frames.
+# fx-suitesred (2026-11-17): help-tooltip re-pinned after review; the focused edit now shows the blinking caret (fx-caretblink), nothing else moved.
 HELP_TOOLKIT_FRAMES = {
     'help-dialog-button.xrgb': 'a6cd36f668060afff27e9250c7a4e377218f18e36ecf56d63ce149afa6b18aab',
     'help-dialog-whats-this.xrgb': '8dcf17399af218f5a5a0aca0d848b3326aff9fce0539db6eb8dea032523a56a2',
-    'help-tooltip.xrgb': '08b3246e79f06ba9f6dbcc6e8b27624291927698ce530a64e62c85d95b6f8b42',
+    'help-tooltip.xrgb': '7c2f5c54742427ce90c2e14ad52beb0fc52bebdd10c9ece1e3635cb8eb760733',
     'help-whats-this.xrgb': 'aec0b87a3abead1bf4a49be6f8b4a5e08138d1386dfd1b151db65d96994c04ea',
 }
 # fx-files-nav: Undo toolbar, Back/Forward arrows, address combo and Arrange Icons menu.

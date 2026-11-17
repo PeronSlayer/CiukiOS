@@ -1126,9 +1126,9 @@ void wp_layout_ui(struct wp_app *a)
     if (rw > lw) lw = rw;
     if (ow > nw) nw = ow;
     int ww = fit_width(W(a, W_FWORD), 92, 22);
-    /* The edit gives up width (down to 80) when the translated labels would push the close button off the window. */
+    /* The edit gives up width (down to 40: the Italian labels need the edit narrower than the old 80 px floor) when the translated labels would push the close button off the window. */
     int fw = 150, over = 6 + lw + 2 + 150 + 6 + nw + 4 + dw + 4 + cw + 4 + ww + 4 + 24 + 4 - w;
-    if (over > 0) fw -= over < 70 ? over : 70;
+    if (over > 0) fw -= over < 110 ? over : 110;
     int ex = 6 + lw + 2, nx = ex + fw + 6, dx = nx + nw + 4, cx = dx + dw + 4, wx = cx + cw + 4, xx = wx + ww + 4;
     W(a, W_FLABEL)->box = (struct du_rect){6, fy, lw, EDIT_H}; W(a, W_FIND)->box = (struct du_rect){ex, fy, fw, EDIT_H};
     W(a, W_FNEXT)->box = (struct du_rect){nx, fy, nw, EDIT_H}; W(a, W_FDIR)->box = (struct du_rect){dx, fy, dw, EDIT_H};

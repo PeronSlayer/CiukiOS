@@ -5672,8 +5672,12 @@ msgid "Disable virtual memory"
 msgstr "Disattiva memoria virtuale"
 
 #: apps/control/hardware.inc
-msgid "Minimum (KB)          Maximum (KB)"
-msgstr "Minimo (KB)           Massimo (KB)"
+msgid "Minimum (KB)"
+msgstr "Minimo (KB)"
+
+#: apps/control/hardware.inc
+msgid "Maximum (KB)"
+msgstr "Massimo (KB)"
 
 #: apps/control/hardware.inc
 msgid "Hard disk (C..Z):"

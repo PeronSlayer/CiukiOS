@@ -7,6 +7,7 @@
 #include "../../src/kernel/drivers/video/s3savage/savage3d.h"
 #include "../../src/kernel/drivers/video/s3savage/mesa_drm.h"
 #include "../../src/kernel/drivers/video/drm/frame_perf.h"
+#include "../../src/kernel/drivers/video/xddx/include/dri1.h"
 static uint64_t clock_us;
 static unsigned records;
 static char lines[9][256];

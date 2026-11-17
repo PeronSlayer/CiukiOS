@@ -602,7 +602,10 @@ static void perf_open(struct cp_app *a, int kind)
         char min[16], max[16]; snprintf(min, sizeof(min), "%u", p->min_kib); snprintf(max, sizeof(max), "%u", p->max_kib);
         du_property_control(a->ui, 7, DU_EDIT, 1788, (struct du_rect){24, 232, 90, 23}, min);
         du_property_control(a->ui, 8, DU_EDIT, 1789, (struct du_rect){180, 232, 90, 23}, max);
-        du_property_control(a->ui, 9, DU_LABEL, 1790, (struct du_rect){24, 208, 390, 18}, _("Minimum (KB)          Maximum (KB)"));
+        /* Two labels, each left-aligned over its own field (Windows 98 lays Initial/Maximum over the boxes); one label padded with
+         * spaces moved the second caption whenever the first one changed width or the font did. */
+        du_property_control(a->ui, 9, DU_LABEL, 1790, (struct du_rect){24, 208, 150, 18}, _("Minimum (KB)"));
+        du_property_control(a->ui, 14, DU_LABEL, 1797, (struct du_rect){180, 208, 150, 18}, _("Maximum (KB)"));
         char drive[2]={(char)('A'+p->swap_drive),0};
         du_property_control(a->ui,10,DU_LABEL,1791,(struct du_rect){24,264,160,23},_("Hard disk (C..Z):"));
         du_property_control(a->ui,11,DU_EDIT,1792,(struct du_rect){186,264,60,23},drive);
