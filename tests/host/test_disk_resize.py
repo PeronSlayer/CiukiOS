@@ -63,12 +63,30 @@ class RecipeTests(unittest.TestCase):
         with self.assertRaises(res.Refusal):
             acceptance.validate_case(extra, ROOT)
 
-    def test_the_two_boots_and_the_ui_order(self):
+    def test_the_three_boots_and_the_ui_order(self):
         names = [s['name'] for s in acceptance.expand_steps(dr.case_recipe()['steps'])]
         order = ['b1-desktop', 'd1-window', 'd1-apply', 'd1-online', 'c1-window', 'c1-apply', 'c1-scheduled',
-                 'c1-reset', 'b2-desktop', 'b2-startup', 'b2-power', 'b2-off']
+                 'c1-reset', 'b2-desktop', 'b2-startup', 'b2-restart', 'b2-power', 'b2-reset',
+                 'b3-loader', 'b3-kernel', 'b3-desktop', 'b3-volume', 'b3-quiet', 'b3-shutdown', 'b3-power', 'b3-off']
         positions = [names.index(n) for n in order]
         self.assertEqual(positions, sorted(positions))
+        self.assertEqual(len(set(names)), len(names))
+        # fx-ldrresize: the third start is the first whose loader reads the grown C:.
+        self.assertEqual(dr.case_recipe()['resets'], 2)
+        self.assertIn('resized-boot', dr.case_recipe()['items']['18'])
+
+    def test_third_start_records(self):
+        case = dr.case_recipe()
+        steps = {s['name']: s for s in acceptance.expand_steps(case['steps'])}
+        assertions = {a['name']: a for a in case['assertions']}
+        self.assertRegex('[loader] stage=handoff completed=1 stalled=0 failed=0', assertions['third-start-loader']['pattern'])
+        self.assertRegex('[storage] free_count clusters=261357 free=184599 elapsed_ms=177 source=background',
+                         steps['b3-volume']['wait'])
+        self.assertRegex('[resize] start-up disk=0 state=1: running the scheduled resize', steps['b3-volume']['fail'])
+        for fatal in ('L:FAT32', 'L:DISK', 'L:NO_VMM', 'L:ELF_RAM', 'L:LAYOUT_RECOVERY'):
+            self.assertTrue(any(re.search(p, fatal) for p in case['forbid']), fatal)
+        for fine in ('L:SELECT_ERROR', 'L:STARTUP=1', 'L:ROLLBACK', 'SELECT_READY'):
+            self.assertFalse(any(re.search(p, fine) for p in case['forbid']), fine)
 
     def test_typed_values(self):
         steps = {s['name']: s for s in dr.case_recipe()['steps'] if 'name' in s}

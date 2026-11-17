@@ -46,6 +46,9 @@ class BootConversionTests(unittest.TestCase):
                 def machine():
                     m=LoaderParserMachine(binary,SYMBOLS); m.budget=50000000
                     m.var('partition_field',start,32); m.write('dword [fs:0x7ca]',sectors,32)
+                    # fx-ldrresize: platform_collect's firmware scans used to leave FS on
+                    # the BIOS ROM segment; the 0:07CA partition length is never FS-relative.
+                    m.mem.extend(bytes(0x100000-len(m.mem))); m.write('fs',0xf000)
                     m.hooks[m.symbols['progress_require']]=lambda: None
                     # Qualify the assembled CRC independently below. Use the same
                     # IEEE polynomial's host implementation for large redo scans,

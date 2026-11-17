@@ -32,7 +32,10 @@ code and have not been run: the first QEMU run may need adjustment (screendumps 
 
 Kernel records (`src/kernel/fs/storage_resize.c`): `[resize] online disk=0 result=0` (D:), `[resize] scheduled disk=0
 2048+1046528 -> 2048+2095104 result=0` (C:), `[resize] start-up disk=0 result=0` after the restart, none with a
-negative result. A D: scheduled instead of resized online (free-space census still running: `v->fat.census`)
+negative result. fx-ldrresize: the second start (whose loader still read the old layout) restarts once more,
+and the third start's loader mounts the grown C:: `[loader] stage=handoff completed=1 stalled=0 failed=0` between
+`b2-reset` and `b3-quiet`, a `[storage] free_count` record, no further `[resize] start-up`, and no fatal loader
+code (`L:FAT32`, `L:DISK`, ...) anywhere in the case (`resets` 2). A D: scheduled instead of resized online (free-space census still running: `v->fat.census`)
 fails the step; the case waits for a background `[storage] free_count` record and 60 s first.
 After shutdown (`disk_resize.verify`, from the overlay): MBR entries C: 2048+2095104 and D: 2097152+6291456;
 BPB of both volumes (total sectors fit the partition, hidden sectors = start, FAT32); `fsck.fat -n` on both

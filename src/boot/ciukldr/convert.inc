@@ -16,7 +16,8 @@ cv_init:
     cmp eax, [sector+124]
     jne fat_error
     mov eax, [sector+112]
-    cmp eax, [fs:0x7ca]
+    call partition_sectors         ; fx-ldrresize: never FS-relative
+    cmp eax, ecx
     jne fat_error
     mov [cv_sectors], eax
     mov eax, [sector+116]

@@ -40,6 +40,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SUITE = 'tests/suites/acc-disk-resize.json'
 CASE_ID = 'acc-disk-resize'
 CHECK = 'resize-disk'
+# fx-ldrresize: any fatal loader code (src/boot/README.md) after the resize.
+LOADER_FATAL = r'^L:(?:A20|E820|DISK|FAT32|NO_VMM|ELF\w*|LAYOUT_RECOVERY)$'
 
 SECTOR = 512
 MIB = 2048                                  # sectors per MiB
@@ -183,25 +185,48 @@ def case_recipe():
     steps.append({'name': 'v1-shot', 'check': 'after-ui', 'required': False,
                   'actions': [{'screendump': 'resize-final'}, {'keys': 'alt+f4'}, {'sleep': 3}],
                   'note': 'Disk Management lists C: at about 1023 MiB and D: at 3072 MiB (reviewed by eye)'})
-    steps.append({'name': 'b2-shutdown', 'check': 'shutdown', 'arm': 'shutdown', 'settle': 3,
+    # -- fx-ldrresize: restart, so the loader itself mounts the resized C: (a
+    # third start). The second start's loader still read the old layout: the
+    # resize runs in the kernel. The trial machine refused the grown C: here
+    # with L:FAT32 while every earlier QEMU start passed.
+    steps.append({'name': 'b2-restart', 'check': 'restart', 'arm': 'reset', 'settle': 5,
+                  'actions': [{'keys': ['esc', 'esc', 'ctrl+esc', 'u'], 'pause': 1.0}, {'sleep': 2},
+                              {'keys': 'r', 'pause': 1.0}, {'keys': 'ret'}],
+                  'note': 'Start > Shut Down... > Restart (R) > Enter'})
+    steps.append({'name': 'b2-power', 'check': 'restart', 'timeout': 240,
+                  'wait': [r'^\[power\] reboot requested by pid \d+ attempt=\d+ progress=\d+ storage=\w+$',
+                           r'^\[storage\] completion drive=C kind=durable result=0 ',
+                           r'^\[power\] stage=reset fallback=8042-triple-fault$'],
+                  'fail': [r'^\[power\] native quiesce failed']})
+    steps.append({'name': 'b2-reset', 'check': 'restart', 'wait_event': 'RESET', 'timeout': 120})
+    # -- third boot: the loader reads the resized C: (BPB, SYSTEM, VMM.ELF)
+    steps.append({'template': 'boot', 'prefix': 'b3', 'check': 'resized-boot', 'settle': 10, 'timeout': 1800})
+    steps.append({'name': 'b3-volume', 'check': 'resized-boot', 'since': 'boot', 'timeout': 300,
+                  'wait': r'^\[storage\] free_count clusters=(?P<b3_clusters>\d+) free=\d+ elapsed_ms=\d+ source=background$',
+                  'fail': r'^\[resize\] start-up disk=\d+ state=\d+: running the scheduled resize$',
+                  'note': 'C: mounted at its new size; nothing left to resize'})
+    steps.append({'name': 'b3-quiet', 'check': 'resized-boot', 'settle': 20})
+    steps.append({'name': 'b3-shutdown', 'check': 'shutdown', 'arm': 'shutdown', 'settle': 3,
                   'actions': [{'keys': ['esc', 'esc', 'ctrl+esc', 'u'], 'pause': 1.0}, {'sleep': 2},
                               {'keys': 's', 'pause': 1.0}, {'keys': 'ret'}],
                   'note': 'Start > Shut Down... > Shut down (S) > Enter'})
-    steps.append({'name': 'b2-power', 'check': 'shutdown', 'timeout': 240,
+    steps.append({'name': 'b3-power', 'check': 'shutdown', 'timeout': 240,
                   'wait': [r'^\[power\] power off requested by pid \d+ attempt=\d+ progress=\d+ storage=\w+$',
                            r'^\[storage\] completion drive=C kind=durable result=0 ',
                            r'^\[power\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )'],
                   'fail': [r'^\[power\] no qualified soft-off provider', r'^\[power\] native quiesce failed']})
-    steps.append({'name': 'b2-off', 'check': 'shutdown', 'wait_event': 'SHUTDOWN', 'timeout': 120})
+    steps.append({'name': 'b3-off', 'check': 'shutdown', 'wait_event': 'SHUTDOWN', 'timeout': 120})
     resize_error = r'^\[resize\] (?:online|start-up) disk=\d+ result=-\d+ '
     return {
         'id': CASE_ID, 'kind': 'acceptance', 'probe': 'acceptance', 'profile': 'qemu-t23',
-        'timeout': 7000, 'item': 18, 'resets': 1, 'disk_resize': True,
+        'timeout': 7200, 'item': 18, 'resets': 2, 'disk_resize': True,
         'title': 'Disk Management Resize/Move: D: (FAT32) moved right by 512 MiB online, C: extended into the freed space '
-                 'at the next start, partitions and files checked on the overlay after shutdown',
+                 'at the next start, a third start whose loader mounts the grown C:, partitions and files checked on '
+                 'the overlay after shutdown',
         'expected': {'evidence_kind': 'acceptance'},
-        'items': {'18': ['ui', 'resize-start', 'restart', 'shutdown', CHECK]},
-        'forbid': [r'^\[resize\] (?:online|start-up) disk=\d+ result=-\d+ ', r'^\[resize\] republish drive=\w result=-?\d+'],
+        'items': {'18': ['ui', 'resize-start', 'restart', 'resized-boot', 'shutdown', CHECK]},
+        'forbid': [r'^\[resize\] (?:online|start-up) disk=\d+ result=-\d+ ', r'^\[resize\] republish drive=\w result=-?\d+',
+                   LOADER_FATAL],
         'steps': steps,
         'assertions': [
             {'name': 'online-d', 'check': 'ui', 'from': 'd1-apply', 'to': 'd1-online', 'min': 1,
@@ -214,6 +239,10 @@ def case_recipe():
              'pattern': r'^\[resize\] start-up disk=0 result=0 '},
             {'name': 'no-resize-error', 'check': 'resize-start', 'from': 'start', 'to': 'end', 'max': 0,
              'pattern': resize_error},
+            {'name': 'third-start-loader', 'check': 'resized-boot', 'from': 'b2-reset', 'to': 'b3-quiet', 'min': 1, 'max': 1,
+             'pattern': r'^\[loader\] stage=handoff completed=1 stalled=0 failed=0$'},
+            {'name': 'third-start-no-resize', 'check': 'resized-boot', 'from': 'b2-reset', 'to': 'b3-quiet', 'max': 0,
+             'pattern': r'^\[resize\] start-up disk=\d+ '},
         ],
     }
 

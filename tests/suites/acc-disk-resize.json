@@ -8,11 +8,11 @@
       "kind": "acceptance",
       "probe": "acceptance",
       "profile": "qemu-t23",
-      "timeout": 7000,
+      "timeout": 7200,
       "item": 18,
-      "resets": 1,
+      "resets": 2,
       "disk_resize": true,
-      "title": "Disk Management Resize/Move: D: (FAT32) moved right by 512 MiB online, C: extended into the freed space at the next start, partitions and files checked on the overlay after shutdown",
+      "title": "Disk Management Resize/Move: D: (FAT32) moved right by 512 MiB online, C: extended into the freed space at the next start, a third start whose loader mounts the grown C:, partitions and files checked on the overlay after shutdown",
       "expected": {
         "evidence_kind": "acceptance"
       },
@@ -21,13 +21,15 @@
           "ui",
           "resize-start",
           "restart",
+          "resized-boot",
           "shutdown",
           "resize-disk"
         ]
       },
       "forbid": [
         "^\\[resize\\] (?:online|start-up) disk=\\d+ result=-\\d+ ",
-        "^\\[resize\\] republish drive=\\w result=-?\\d+"
+        "^\\[resize\\] republish drive=\\w result=-?\\d+",
+        "^L:(?:A20|E820|DISK|FAT32|NO_VMM|ELF\\w*|LAYOUT_RECOVERY)$"
       ],
       "steps": [
         {
@@ -539,7 +541,75 @@
           "note": "Disk Management lists C: at about 1023 MiB and D: at 3072 MiB (reviewed by eye)"
         },
         {
-          "name": "b2-shutdown",
+          "name": "b2-restart",
+          "check": "restart",
+          "arm": "reset",
+          "settle": 5,
+          "actions": [
+            {
+              "keys": [
+                "esc",
+                "esc",
+                "ctrl+esc",
+                "u"
+              ],
+              "pause": 1.0
+            },
+            {
+              "sleep": 2
+            },
+            {
+              "keys": "r",
+              "pause": 1.0
+            },
+            {
+              "keys": "ret"
+            }
+          ],
+          "note": "Start > Shut Down... > Restart (R) > Enter"
+        },
+        {
+          "name": "b2-power",
+          "check": "restart",
+          "timeout": 240,
+          "wait": [
+            "^\\[power\\] reboot requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+            "^\\[storage\\] completion drive=C kind=durable result=0 ",
+            "^\\[power\\] stage=reset fallback=8042-triple-fault$"
+          ],
+          "fail": [
+            "^\\[power\\] native quiesce failed"
+          ]
+        },
+        {
+          "name": "b2-reset",
+          "check": "restart",
+          "wait_event": "RESET",
+          "timeout": 120
+        },
+        {
+          "template": "boot",
+          "prefix": "b3",
+          "check": "resized-boot",
+          "settle": 10,
+          "timeout": 1800
+        },
+        {
+          "name": "b3-volume",
+          "check": "resized-boot",
+          "since": "boot",
+          "timeout": 300,
+          "wait": "^\\[storage\\] free_count clusters=(?P<b3_clusters>\\d+) free=\\d+ elapsed_ms=\\d+ source=background$",
+          "fail": "^\\[resize\\] start-up disk=\\d+ state=\\d+: running the scheduled resize$",
+          "note": "C: mounted at its new size; nothing left to resize"
+        },
+        {
+          "name": "b3-quiet",
+          "check": "resized-boot",
+          "settle": 20
+        },
+        {
+          "name": "b3-shutdown",
           "check": "shutdown",
           "arm": "shutdown",
           "settle": 3,
@@ -567,7 +637,7 @@
           "note": "Start > Shut Down... > Shut down (S) > Enter"
         },
         {
-          "name": "b2-power",
+          "name": "b3-power",
           "check": "shutdown",
           "timeout": 240,
           "wait": [
@@ -581,7 +651,7 @@
           ]
         },
         {
-          "name": "b2-off",
+          "name": "b3-off",
           "check": "shutdown",
           "wait_event": "SHUTDOWN",
           "timeout": 120
@@ -629,6 +699,23 @@
           "to": "end",
           "max": 0,
           "pattern": "^\\[resize\\] (?:online|start-up) disk=\\d+ result=-\\d+ "
+        },
+        {
+          "name": "third-start-loader",
+          "check": "resized-boot",
+          "from": "b2-reset",
+          "to": "b3-quiet",
+          "min": 1,
+          "max": 1,
+          "pattern": "^\\[loader\\] stage=handoff completed=1 stalled=0 failed=0$"
+        },
+        {
+          "name": "third-start-no-resize",
+          "check": "resized-boot",
+          "from": "b2-reset",
+          "to": "b3-quiet",
+          "max": 0,
+          "pattern": "^\\[resize\\] start-up disk=\\d+ "
         }
       ]
     }
