@@ -36,6 +36,7 @@ struct model {
     unsigned count, status, maps, unmaps, calls, fail_at;
     uint32_t mmio[0x80000/4];
     uint8_t cr[2][256], sr[256], ci, si, misc, enable;
+    uint8_t dac[768]; unsigned dac_write; /* fx-q3front: the CLUT the DDX loads */
     bool expanded, frozen_status, fail_unmap, fail_save, gate_mmio, mmio_was_enabled;
     uint64_t delay;
 };
@@ -70,6 +71,8 @@ static void vout(struct model *m,unsigned p,uint8_t v)
     case 0x3c2:m->misc=v;break;
     case 0x3c4:m->si=v;break;
     case 0x3c5:m->sr[m->si]=v;break;
+    case 0x3c8:m->dac_write=v*3u;break;
+    case 0x3c9:m->dac[m->dac_write%768u]=v;m->dac_write=(m->dac_write+1)%768u;break;
     case 0x3d4:case 0x3b4:m->ci=v;break;
     case 0x3d5:case 0x3b5:m->cr[iga(m)][m->ci]=v;if(m->ci==0x40 && (v&1))m->mmio_was_enabled=true;break;
     }

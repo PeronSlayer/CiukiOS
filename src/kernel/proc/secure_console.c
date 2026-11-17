@@ -129,8 +129,13 @@ const struct security_grant_ops secure_console_ops = {
  * has been registered (sticky for the boot); the interim desktop keeps its
  * Task Manager behaviour. Never blocks: PID 1 performs the transition. */
 bool security_attention_armed(void) { return security_roles_active(); }
+extern void display_present_attention(void) __attribute__((weak));
 void security_attention_physical(void)
 {
+    /* fx-q3front: a full-screen present lease ends on the secure attention
+     * (display worker, not PID 1): Ctrl+Alt+Delete always reaches the
+     * trusted console even while a game holds the display. */
+    if (display_present_attention) display_present_attention();
     uint32_t f = irq_save();
     if (attention_pending != UINT32_MAX) attention_pending++;
     irq_restore(f);

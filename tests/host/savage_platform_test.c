@@ -57,7 +57,16 @@ bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags){(void)p
 void framebuffer_write_drain(void){}
 uint64_t deadline_after_ms(uint32_t ms){return g_ticks+ms;}
 bool deadline_passed(uint64_t d){return g_ticks>=d;}
-int udelay(uint32_t us){card_model.delay+=us;return 0;}
+/* The kernel's udelay (core/sync.c): a busy wait of at most 1000 us, -EINVAL
+ * above it without waiting (fx-q3front: the earlier mock accepted any length,
+ * so upstream's usleep(10000) in SavageGEReset never met the bound). */
+static unsigned delay_calls,fail_delay_at=UINT32_MAX;
+int udelay(uint32_t us)
+{
+    if(us>1000)return -EINVAL;
+    if(++delay_calls==fail_delay_at)return -EFAULT;
+    card_model.delay+=us;return 0;
+}
 void kpreempt_point(void){}
 int biosvm_video_prepare(void){return 0;}
 /* owner.c (linked for the shared savage2d symbols) and the platform glue log
@@ -198,6 +207,7 @@ static void panel_restore(void)
     panel_catalogue=false;pci.bar[0]=0xe1000000;pci.bar[1]=0xe0000000;pci.bar[2]=0xe2000000;pci.command=3;
 }
 static void panel_lease(void);
+static void q3front_cases(void);
 static void all_released(void)
 {for(unsigned i=1;i<ledger_count;i++)assert(ledger[i].state==RS_RELEASED);}
 int main(void)
@@ -245,6 +255,7 @@ int main(void)
     assert(strstr(klog_text,"[savage-ddx] step=vbe-info mode=273 error=-5"));assert(!savage_display_end());all_released();
     puts("Runtime Savage DDX: partial claims/maps, firmware failure and release quarantine PASS");
     panel_lease();
+    q3front_cases();
     reset_platform();for(unsigned i=0;i<allocation_count;i++)free(allocations[i]);return 0;
 }
 
@@ -292,4 +303,77 @@ static void panel_lease(void)
     }
     panel_restore();
     puts("Runtime Savage DDX: panel app leases 640x480/800x600/1024x768 at 16/32 bpp on a BIOS-desktop SuperSavage/IX PASS");
+}
+
+/* fx-q3front, trial log q3-upd5 / q3-stuck-boot1 (SuperSavage/IX, desktop
+ * 118h, Quake III lease 112h through the native DDX). */
+static void q3front_lease(uint16_t id,struct fb_device *next)
+{
+    panel_platform();struct fb_device f=current_fb;
+    assert(!savage_display_prepare(&f,id));klog_used=0;klog_text[0]=0;
+    if(savage_display_begin(id)){printf("%s",klog_text);abort();}
+    assert(!savage_display_publish(next));
+    current_fb=*next;current_fb.handle=0;current_fb.generation=44;
+    ledger[0].generation=44;ledger[0].end=ledger[0].start+next->size;
+    /* The 2D/3D engines ran during the lease: the graphics engine is
+     * enabled (CR66 bit 0), so upstream LeaveVT resets it (SavageGEReset,
+     * usleep(10000) per step) before restoring; status idle as on the
+     * trial machine (ALT_STATUS_WORD0 07e00000). */
+    card_model.cr[0][0x66]|=1;card_model.cr[1][0x66]|=1;card_model.mmio[0x48c60/4]=0x07e00000;
+    klog_used=0;klog_text[0]=0;
+}
+static void q3front_cases(void)
+{
+    /* 1. Black screen: a 32 bpp native mode enables the CLUT in the pixel
+     * path (SR1B=18h) and restores an all-black DAC; the TrueColor ramp
+     * must follow, as xf86HandleColormaps loads it under X. */
+    panel_platform();struct fb_device f=current_fb;
+    assert(!savage_display_prepare(&f,0x112));klog_used=0;klog_text[0]=0;
+    if(savage_display_begin(0x112)){printf("%s",klog_text);abort();}
+    assert((card_model.sr[0x1b]&0x18)==0x18);
+    for(unsigned i=0;i<256;i++)for(unsigned c=0;c<3;c++)if(card_model.dac[i*3+c]!=i){
+        printf("32 bpp lease CLUT entry %u channel %u = %u (expected the unit ramp)\n%s",i,c,card_model.dac[i*3+c],klog_text);abort();}
+    assert(strstr(klog_text,"[savage-ddx] step=colormap mode=274 bpp=32 kind=truecolor-ramp error=0"));
+    assert(!savage_display_end());savage_display_complete(true);all_released();
+    puts("Runtime Savage DDX: 32 bpp native lease loads the TrueColor ramp into the enabled CLUT PASS");
+
+    /* 2. LeaveVT after the engine ran: upstream usleep(10000) is waited in
+     * udelay-sized steps instead of failing -EINVAL (step=leave_vt -22). */
+    struct fb_device next;q3front_lease(0x112,&next);
+    uint64_t before=card_model.delay;
+    int e=savage_display_end();
+    if(e || !strstr(klog_text,"[savage-ddx] step=leave_vt mode=274 error=0")){printf("end=%d\n%s",e,klog_text);abort();}
+    assert(card_model.delay-before>=10000); /* the GE reset waited its 10 ms steps */
+    savage_display_complete(true);all_released();assert(!ddx && !strikes && !broker_refusals);
+    puts("Runtime Savage DDX: LeaveVT after 3D (CR66 GE reset, 10 ms upstream waits) restores the desktop PASS");
+
+    /* 3. A LeaveVT that still fails (a device fault in the restore) gives
+     * the desktop back through the video BIOS on the same pinned lease. */
+    q3front_lease(0x112,&next);delay_calls=0;fail_delay_at=1;
+    unsigned bios_before=card_model.count;
+    e=savage_display_end();fail_delay_at=UINT32_MAX;
+    if(e){printf("end=%d\n%s",e,klog_text);abort();}
+    assert(strstr(klog_text,"[savage-ddx] step=leave_vt mode=274 error=-14"));
+    assert(strstr(klog_text,"[savage-ddx] step=firmware-restore mode=280 ax=004f"));
+    bool restored=false;
+    for(unsigned i=bios_before;i<card_model.count;i++)
+        if(card_model.events[i].type==BIOS && card_model.events[i].offset==0x4f02 && card_model.events[i].width==(0x118u|0xc000u))restored=true;
+    assert(restored);
+    savage_display_complete(true);all_released();assert(!ddx && !broker_refusals);
+    puts("Runtime Savage DDX: failed native return falls back to the firmware desktop mode PASS");
+
+    /* 4. Neither restore works: the provider lets go of the head (resources
+     * quarantined) and answers -ENODEV, so the display recovery continues
+     * instead of retrying this end for ever (q3-stuck: end-claim -16 loop). */
+    q3front_lease(0x112,&next);delay_calls=0;fail_delay_at=1;fail_bios=bios_calls+1;
+    e=savage_display_end();fail_delay_at=UINT32_MAX;fail_bios=UINT32_MAX;
+    assert(e<0 && strstr(klog_text,"[savage-ddx] step=abandon mode=274"));
+    assert(!ddx && savage_display_end()==-ENODEV);
+    for(unsigned i=0;i<RESOURCE_COUNT;i++)assert(resources[i].handle<0 && !resources[i].mapped);
+    savage_display_complete(false);ddx=NULL;
+    /* The next lease starts clean. */
+    q3front_lease(0x112,&next);assert(!abandoned);
+    assert(!savage_display_end());savage_display_complete(true);
+    panel_restore();
+    puts("Runtime Savage DDX: unrecoverable native return abandons the head with -ENODEV for display recovery PASS");
 }

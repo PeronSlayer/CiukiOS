@@ -178,7 +178,20 @@ static bool port_owned(uint16_t port)
 }
 static uint8_t sv_in(void *ctx, uint16_t port) { (void)ctx; return port_owned(port) ? inb(port) : 0xff; }
 static void sv_out(void *ctx, uint16_t port, uint8_t value) { (void)ctx; if (port_owned(port)) outb(port, value); }
-static void sv_delay(void *ctx, unsigned us) { (void)ctx; (void)udelay(us); }
+/* fx-q3front (class of the Savage LeaveVT -22): upstream usleep(10000) in
+ * s3v_accel.c/s3v_driver.c exceeds udelay's 1000 us busy-wait bound, which
+ * answers -EINVAL without waiting. Wait the whole interval in steps. */
+static void sv_delay(void *ctx, unsigned us)
+{
+    (void)ctx;
+    while (us) {
+        unsigned part = us > 1000u ? 1000u : us;
+        int e = udelay(part);
+        if (e == -EINVAL && part > 50u) { part = 50u; e = udelay(part); }
+        if (e) return;
+        us -= part;
+    }
+}
 static uint64_t sv_now(void *ctx)
 {
     (void)ctx;

@@ -253,11 +253,11 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     kmutex_unlock(&lease_lock);
     if (summary.frames && retiring) present_log(&summary,"revoke",false);
     struct process *d=proc_find(pid);
-    int e=d ? (fallback ? display_recover_for_present(d,mode) : display_set_for_present(d,mode,true)) : -ESRCH;
+    int e=d ? display_return_for_present(d,mode,fallback) : -ESRCH;
     /* Admission did not program a mode. Keep its retry outside the budget
      * reserved for failed hardware transactions. */
     if (!fallback && restore_transient(e)) restore_attempts--;
-    if (e && !fallback && restore_attempts>=3 && d) e=display_recover_for_present(d,mode);
+    if (e && !fallback && restore_attempts>=3 && d) e=display_return_for_present(d,mode,true);
     if (!e) e=grants_display_suspend(false);
     if (!e) {
         struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
@@ -280,16 +280,32 @@ void display_present_process_exit(struct process *p)
     kmutex_unlock(&lease_lock);
     if (needed) (void)revoke(key,generation,pid);
 }
+/* fx-q3front: Windows 98/XP end an exclusive full-screen mode on the secure
+ * attention sequence (the display returns to the desktop before Winlogon's
+ * desktop or the Close Program dialog appears). The keyboard IRQ only
+ * counts the request; this worker revokes and records it, independently of
+ * PID 1 reaching secure_console_poll. */
+static volatile uint32_t attention_requests;
+static uint32_t attention_seen;
+static bool attention_revoke; /* lease lock */
+void display_present_attention(void) { attention_requests++; }
 void display_present_poll(void)
 {
+    uint32_t attention_now=attention_requests;
+    bool attention=attention_now!=attention_seen;
+    attention_seen=attention_now;
     kmutex_lock(&lease_lock);
     uint32_t key=token, generation=fb_generation, pid=holder;
-    bool needed=(restore_pending && deadline_passed(restore_retry_after)) ||
+    bool leased=active || restore_pending, was_active=active, was_pending=restore_pending;
+    if (attention && leased) attention_revoke=true;
+    bool needed=(attention_revoke && active) || (restore_pending && deadline_passed(restore_retry_after)) ||
         (active && (!owner_live(holder) || !owner_live(desktop_pid) ||
         !grants_display_owner(proc_find(desktop_pid)) ||
         !present_client(proc_find(desktop_pid),holder) ||
         (awaiting_first_frame && deadline_passed(first_frame_deadline))));
+    if (!active && !restore_pending) attention_revoke=false;
     kmutex_unlock(&lease_lock);
+    if (attention) klog("[display] present_lease=attention holder=%u active=%d restore_pending=%d",pid,(int)was_active,(int)was_pending);
     if (needed) (void)revoke(key,generation,pid);
 }
 extern int render3d_native_prepare(void) __attribute__((weak));

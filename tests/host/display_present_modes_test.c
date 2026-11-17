@@ -61,6 +61,46 @@ static void lease(uint16_t mode)
     g_ticks+=10000;display_watchdog_poll();
     assert(!switches && fbdev_get()->mode_id==0x118 && !awaiting_frame);
 }
+/* fx-q3front: grant a native packed 640x480 lease to the Win32 client. */
+static struct ciuki_w32_display_args q3front_grant(void)
+{
+    fixture(); is_supersavage=native_supported=prepare_failure=true;
+    g_boot.display.modes[1].pitch=1280;
+    acceleration=&test_acceleration; accel_ports_owned=true;
+    desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
+    struct proc_thread thread={.process=&desktop};
+    struct ciuki_w32_display_args a={.action=W32_DISPLAY_GRANT,.pid=other.pid,
+        .mode=0x111,.scale=1,.surface={640,480,2560,640*480*4,CIUKI_PRESENT_XRGB8888}};
+    assert(!w32_display_call(&thread,&a) && !a.error && a.result);
+    assert(display_present_active() && native_begins==1 && fbdev_get()->mode_id==0x111);
+    return a;
+}
+static void q3front_cases(void)
+{
+    /* 1. Ctrl+Alt+Delete under a full-screen lease: the trusted console
+     * conceals the user desktop (grants_display_owner false), and the kernel
+     * revoke must still restore the desktop mode instead of -EPERM for ever
+     * (restore_pending kept the trusted console waiting). */
+    (void)q3front_grant();
+    owner=false;
+    display_present_attention(); display_present_poll();
+    assert(!display_present_active() && !suspended && native_ends==1 && native_recovered);
+    assert(fbdev_get()->mode_id==0x118);
+    owner=true;
+    g_ticks+=10000;display_watchdog_poll();
+    /* 2. A provider that abandoned the head answers -ENODEV: the recovery
+     * continues to the firmware desktop instead of stopping at provider-stop
+     * (q3-stuck: provider-stop -16 every second, desktop never back). */
+    (void)q3front_grant();
+    native_end_error=-ENODEV; prepare_failure=false;
+    assert(!display_recover_for_present(&desktop,0x118));
+    assert(native_ends==1 && native_completes==1 && !native_recovered);
+    assert(fbdev_get()->present && fbdev_get()->mode_id==0x118);
+    native_end_error=0;
+    assert(display_present_revoke_kernel()==1 && !display_present_active() && !suspended);
+    g_ticks+=10000;display_watchdog_poll();
+    puts("PASS fx-q3front: Ctrl+Alt+Delete revokes a full-screen lease under the trusted console; abandoned native head recovers to the firmware desktop");
+}
 static unsigned probe_waits, probe_release_after=3;
 static bool probe_frozen_clock;
 static void finish_probe(void)
@@ -321,6 +361,7 @@ int DISPLAY_MODE_TEST_MAIN(void)
     suspended=true; present_step=500;
     assert(display_present_selftest(0x111,1,&l)==-EBUSY && l.suspend==-EBUSY && native_begins==1);
     suspended=false; present_step=0; present_wait=false;
+    q3front_cases();
     free(aperture);free(window);
     free(firmware_window);
     puts("PASS fx-selftest2 lease transaction: native packed set and restore, repaint request, refusals before any step");

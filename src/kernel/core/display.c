@@ -589,9 +589,21 @@ int display_worker_start(void)
     return 0;
 }
 
+/* fx-q3front: the kernel's own return of a full-screen present lease (revoke
+ * on Ctrl+Alt+Delete, holder exit, timeout). Under the trusted console
+ * (Winlogon desktop after the secure attention) grants_display_owner() is
+ * false for the user desktop by design, so the revoke could never restore
+ * the desktop mode: restore_pending stayed set, the trusted console waited
+ * for it (grants.c user_draining) and Ctrl+Alt+Delete never reached the
+ * security options. Only the kernel revoke task sets this; the desktop
+ * process identity is still required. */
+static struct task *lease_return_task;
+static bool lease_return_active;
+static bool display_owner_or_return(struct process *p)
+{ return grants_display_owner(p) || (lease_return_active && lease_return_task==g_current); }
 static int display_set_impl(struct process *p, uint16_t id, bool delegated)
 {
-    if (!p || p->pid != supervisor_desktop_pid() || !grants_display_owner(p)) return refuse(id, -EPERM);
+    if (!p || p->pid != supervisor_desktop_pid() || !display_owner_or_return(p)) return refuse(id, -EPERM);
     const struct ciuki_boot_display_mode *m = listed(id);
     if (!m) return refuse(id, -EINVAL);
     /* Window DOS VMs currently have private surfaces, never physical grants.
@@ -728,7 +740,7 @@ static uint16_t delegated_mode;
 static uint32_t delegated_refresh;
 int display_set_for_present(struct process *p,uint16_t id,bool delegated)
 {
-    if(!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p))return refuse(id,-EPERM);
+    if(!p || p->pid!=supervisor_desktop_pid() || !display_owner_or_return(p))return refuse(id,-EPERM);
     bool captured=delegated && !delegated_saved;
     if(captured){delegated_mode=fbdev_get()->mode_id;delegated_refresh=current_refresh_request;delegated_saved=true;}
     bool returning=delegated && delegated_saved && id==delegated_mode;
@@ -736,6 +748,14 @@ int display_set_for_present(struct process *p,uint16_t id,bool delegated)
     if(returning)requested_refresh=delegated_refresh;
     int e=display_set_impl(p,id,delegated);requested_refresh=request;
     if((!e && returning) || (e && captured))delegated_saved=false;
+    return e;
+}
+int display_return_for_present(struct process *p,uint16_t id,bool recover)
+{
+    struct task *was=lease_return_task; bool was_active=lease_return_active;
+    lease_return_task=g_current; lease_return_active=true;
+    int e=recover ? display_recover_for_present(p,id) : display_set_for_present(p,id,true);
+    lease_return_task=was; lease_return_active=was_active;
     return e;
 }
 static struct ciuki_display_recovery recovery={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(recovery)};
@@ -763,7 +783,7 @@ static int recovery_reset(bool *admitted)
 }
 int display_recover_for_present(struct process *p,uint16_t mode)
 {
-    if (!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p)) return -EPERM;
+    if (!p || p->pid!=supervisor_desktop_pid() || !display_owner_or_return(p)) return -EPERM;
     if (switching || fullscreen_display || check_display || grants_display_busy()) return -EBUSY;
     switching=true;
     /* Admission waits for initialization, then stops and proves the writer
@@ -788,8 +808,12 @@ int display_recover_for_present(struct process *p,uint16_t mode)
     if (present_provider) {
         e=present_provider->end();
         klog("[display] recovery step=provider-stop result=%d",e);
-        if (e) goto finished_recovery; /* provider still owns registers */
-        present_provider->complete(true); present_provider=0;
+        /* fx-q3front: -ENODEV, the provider abandoned the head (its restore
+         * and its firmware restore failed, resources quarantined): it owns
+         * no register any more, so the firmware/reset steps below run. */
+        if (e==-ENODEV) { present_provider->complete(false); present_provider=0; e=0; }
+        else if (e) goto finished_recovery; /* provider still owns registers */
+        else { present_provider->complete(true); present_provider=0; }
     }
     e=biosvm_video_prepare();
     if (!e) e=apply(mode,&next);

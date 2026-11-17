@@ -34,7 +34,7 @@ static void *linear_window;
 static unsigned linear_capacity;
 static volatile uint8_t *linear_mapping;
 static unsigned bpp;
-static bool published,away,power_saved;
+static bool published,away,power_saved,abandoned;
 static unsigned strikes;
 static int transaction_error;
 static uint16_t ids[257];
@@ -133,8 +133,27 @@ static int platform_write(void *arg,uint32_t at,unsigned width,uint32_t value)
     }
     return 0;
 }
+/* fx-q3front: upstream usleep() has no upper bound (SavageGEReset and
+ * ResetBCI2K wait 10 ms per step, xorg-server usleep sleeps that long). The
+ * kernel's udelay() busy-waits at most 1000 us (50 us with interrupts
+ * disabled) and answers -EINVAL above that, which the first-error latch
+ * turned into a failed LeaveVT (trial log: step=leave_vt mode=274
+ * error=-22 after the 3D engine ran, CR66 bit 0 set -> SavageGEReset).
+ * Wait the whole interval in udelay-sized steps, with the transaction
+ * deadline checked between steps, as owner.c hw_delay does. */
 static int platform_delay(void *arg,unsigned us)
-{ (void)arg;int e=platform_checkpoint();return e?e:udelay(us); }
+{
+    (void)arg;
+    while(us){
+        int e=platform_checkpoint();if(e)return e;
+        unsigned part=us>1000u?1000u:us;
+        e=udelay(part);
+        if(e==-EINVAL && part>50u){part=50u;e=udelay(part);} /* interrupts disabled: 50 us steps */
+        if(e)return e;
+        us-=part;
+    }
+    return platform_checkpoint();
+}
 static int platform_vinit(void *arg,const struct xddx_crtc_mode *m,struct xddx_vga *r)
 { (void)arg;int e=platform_checkpoint();if(!e)xddx_vga_mode(m,bpp,(unsigned)m->HDisplay*(bpp/8),r);return e; }
 static int platform_vsave(void *arg,struct xddx_vga *r,unsigned flags)
@@ -241,17 +260,33 @@ static int platform_alias(void)
     linear_mapping=linear_window?vmm_replace_framebuffer(linear_window,linear_capacity,desktop.phys,size):NULL;
     return linear_mapping?0:-ENOMEM;
 }
+/* fx-q3front: the colormap the X server loads after every ScreenInit,
+ * SwitchMode and EnterVT (xf86HandleColormaps with CMAP_RELOAD_ON_MODE_SWITCH
+ * | CMAP_PALETTED_TRUECOLOR, savage_driver.c SavageScreenInit). In a 32 bpp
+ * BIOS mode upstream SavageWriteMode enables the CLUT in the pixel path
+ * (SR1B = 18h, "Enable gamma correction") and restores the DAC from
+ * vgaHWInit's ModeReg, which vgaHWGetHWRec sets to all black; X then loads
+ * the TrueColor ramp (xf86cmap.c CMapRefreshColors, unit gamma: entry i =
+ * i). Without the ramp every 32 bpp native mode scans out black whatever
+ * the framebuffer holds (trial log: frame pixels non-zero, panel black).
+ * 16 bpp keeps SR1B = 10h (CLUT bypassed); 8 bpp loads the system palette. */
 static int platform_palette(void)
 {
-    if(scanout.bpp!=8)return 0;
+    if(scanout.bpp!=8 && scanout.bpp!=32)return 0;
     int bits=savage_ddx_dac_bits(ddx);if(bits!=8)return bits<0?bits:-EIO;
-    uint8_t colors[1024];ciuki_indexed_palette(colors);return savage_ddx_palette(ddx,0,256,colors);
+    uint8_t colors[1024];
+    if(scanout.bpp==8)ciuki_indexed_palette(colors);
+    else for(unsigned i=0;i<256;i++){colors[i*4]=colors[i*4+1]=colors[i*4+2]=(uint8_t)i;colors[i*4+3]=0;}
+    int e=savage_ddx_palette(ddx,0,256,colors);
+    klog("[savage-ddx] step=colormap mode=%u bpp=%u kind=%s error=%d",transaction_mode,scanout.bpp,
+        scanout.bpp==8?"system-palette":"truecolor-ramp",e);
+    return e;
 }
 int savage_display_begin(uint16_t id)
 {
     transaction_mode=id;
     if(!gpu || ddx || !store)return step("begin-busy",-EBUSY);
-    transaction_error=0;published=away=false;store->vga.fonts=false;
+    transaction_error=0;published=away=abandoned=false;store->vga.fonts=false;
     int e=step("claim",platform_claim());if(e){(void)platform_release();return e;}
     struct xddx_crtc_mode m;e=step("tuple",platform_tuple(id,&scanout,&m));if(e)goto failed;
     uint8_t info[XDDX_VBE_INFO_BYTES];
@@ -323,9 +358,40 @@ int savage_display_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
     int e=platform_firmware(NULL,&x,data,bytes);
     if(!e){r->eax=x.ax;r->ebx=x.bx;r->ecx=x.cx;r->edx=x.dx;r->esi=x.si;r->edi=x.di;}return e;
 }
+/* fx-q3front: a failed native return (LeaveVT) must still give the desktop
+ * back. Restore the saved desktop mode with the video BIOS (VBE 4F02h, LFB,
+ * memory kept: the desktop repaints) through the transaction's own pinned
+ * broker lease and bound, as the display service's firmware path would.
+ * Upstream SavageWriteMode leaves the CLUT in the 32 bpp pixel path
+ * (SR1B bit 3, "Enable gamma correction"); if the BIOS left it there, load
+ * the unit ramp so the desktop is not drawn through a black colormap. */
+static int firmware_desktop(void)
+{
+    if(!desktop.mode_id || desktop.mode_id<0x100){klog("[savage-ddx] step=firmware-restore mode=%u error=%d",desktop.mode_id,-EINVAL);return -EINVAL;}
+    for(unsigned i=0;i<4;i++)if(!xddx_resource_valid(&resources[i])){
+        klog("[savage-ddx] step=firmware-restore mode=%u error=%d reason=lease",desktop.mode_id,-EIO);return -EIO;}
+    bios_lease.deadline_ms=deadline_after_ms(4500);
+    struct xddx_regs r={.num=0x10,.ax=0x4f02,.bx=(uint16_t)(desktop.mode_id|0xc000u)};
+    int e=platform_int10(NULL,&r);
+    if(!e && (uint16_t)r.ax!=0x004f)e=-EIO;
+    unsigned sr1b=0;
+    if(!e){
+        platform_vout(NULL,0x3c4,0x1b);sr1b=platform_vin(NULL,0x3c5);
+        if((sr1b&0x18)==0x18){
+            platform_vout(NULL,0x3c6,0xff);platform_vout(NULL,0x3c8,0);
+            for(unsigned i=0;i<256;i++)for(unsigned c=0;c<3;c++)platform_vout(NULL,0x3c9,(uint8_t)i);
+        }
+        e=platform_checkpoint();
+    }
+    klog("[savage-ddx] step=firmware-restore mode=%u ax=%04x sr1b=%02x error=%d",desktop.mode_id,(unsigned)(uint16_t)r.ax,sr1b,e);
+    return e;
+}
 int savage_display_end(void)
 {
-    if(!ddx)return platform_release();
+    /* fx-q3front: after an abandoned head the provider owns nothing; -ENODEV
+     * tells the display service to continue its own recovery (qualified
+     * reset, firmware desktop) instead of waiting for this provider. */
+    if(!ddx)return abandoned?-ENODEV:platform_release();
     if(published && !resources[REGISTERS].mapped){
         /* fbdev committed a fresh lease generation after publish. Borrow
          * only that current stopped lease; the desktop snapshot is layout,
@@ -339,13 +405,31 @@ int savage_display_end(void)
     /* savage_ddx_close is the upstream LeaveVT (SavageLeaveVT restores the
      * desktop registers saved at ScreenInit) followed by the unmap. */
     int e=vt_step("leave_vt",savage_ddx_close(ddx));
+    if(e && !firmware_desktop()){
+        /* fx-q3front: the video BIOS restored the desktop mode on the same
+         * pinned transaction. The DDX snapshot is abandoned (its LeaveVT did
+         * not complete); the next lease opens a fresh context. */
+        e=0;
+    }
     if(!e){ddx=NULL;away=false;}
     else {
-        /* A failed partial snapshot/restore cannot authorize the generic
-         * firmware fallback beside this owner. Retain quarantine/ledger. */
+        /* A failed partial snapshot/restore that the firmware could not
+         * repair either cannot authorize the generic firmware fallback
+         * beside this owner: quarantine the resources. The provider itself
+         * lets go of the head (fx-q3front): the quarantined handles stay
+         * with the registry and the display service's recovery (qualified
+         * reset) takes over instead of retrying this end for ever. */
         (void)biosvm_xddx_quarantine(&bios_lease);
         for(unsigned i=CURSOR;i<RESOURCE_COUNT;i++)if(xddx_resource_valid(&resources[i]))
             registry_quarantine(resources[i].handle,resources[i].generation);
+        if(linear_mapping){vmm_revoke_mmio((void *)linear_mapping,linear_capacity);linear_mapping=NULL;}
+        for(unsigned i=0;i<RESOURCE_COUNT;i++){
+            if(resources[i].mapped){vmm_revoke_mmio((void *)resources[i].mapped,resources[i].bytes);resources[i].mapped=NULL;}
+            resources[i].handle=-1;
+        }
+        ddx=NULL;away=false;published=false;abandoned=true;
+        klog("[savage-ddx] step=abandon mode=%u error=%d",transaction_mode,e);
+        return e;
     }
     int released=step("end-release",platform_release());return e?e:released;
 }
@@ -389,6 +473,8 @@ int savage_display_power(const struct fb_device *f,bool resume)
     }
     if(!power_saved || !ddx || !away)return -EIO;
     bios_lease.deadline_ms=deadline_after_ms(4500);
-    int e=vt_step("enter_vt",savage_ddx_enter_vt(ddx));if(!e){away=false;e=step("commit",savage_ddx_commit(ddx));if(!e){ddx=NULL;e=step("power-release",platform_release());}}
+    int e=vt_step("enter_vt",savage_ddx_enter_vt(ddx));
+    if(!e)e=step("enter-palette",platform_palette()); /* CMapEnterVT: reload the colormap */
+    if(!e){away=false;e=step("commit",savage_ddx_commit(ddx));if(!e){ddx=NULL;e=step("power-release",platform_release());}}
     if(!e)power_saved=false;return e;
 }

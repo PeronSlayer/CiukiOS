@@ -18,6 +18,12 @@ int display_set(struct process *, uint16_t mode);
 int display_set_for_present(struct process *, uint16_t mode, bool delegated);
 /* Return 0 after qualified firmware/safe/text recovery, error if still unsafe. */
 int display_recover_for_present(struct process *, uint16_t mode);
+/* fx-q3front: the kernel's own lease return (revoke): the same mode set or
+ * recovery, admitted under the trusted console too. Kernel callers only. */
+int display_return_for_present(struct process *, uint16_t mode, bool recover);
+/* fx-q3front: a physical Ctrl+Alt+Delete (IRQ context, nonblocking): the
+ * display worker revokes a full-screen present lease at its next poll. */
+void display_present_attention(void);
 int display_recovery_query(struct ciuki_display_recovery *);
 struct ciuki_w32_display_args;
 uint32_t w32_display_call(struct proc_thread *, struct ciuki_w32_display_args *);

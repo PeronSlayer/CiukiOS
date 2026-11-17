@@ -58,7 +58,11 @@ int display_set_for_present(struct process *p,uint16_t mode,bool delegated){
     if(device.mode_id!=mode){device.mode_id=mode;device.generation++;}
     return 0;
 }
-static unsigned recovery_calls;
+static unsigned recovery_calls,kernel_returns;
+int display_recover_for_present(struct process *p,uint16_t mode);
+/* fx-q3front: the kernel's own lease return (display.c) */
+int display_return_for_present(struct process *p,uint16_t mode,bool recover)
+{ kernel_returns++; return recover ? display_recover_for_present(p,mode) : display_set_for_present(p,mode,true); }
 int display_recover_for_present(struct process *p,uint16_t mode)
 { recovery_calls++; return mode_fail_sticky ? -EBUSY : display_set_for_present(p,mode,true); }
 int display_recovery_query(struct ciuki_display_recovery *q)
@@ -470,6 +474,16 @@ int main(void)
     assert(!display_present_active() && !suspended && recovery_calls==6);
     complete();
     puts("PASS fx-displayfallback: three shared restore attempts, bounded recovery cadence, invalid frames fenced, late writer completion resumes desktop");
+    /* fx-q3front: Ctrl+Alt+Delete (keyboard IRQ count) ends a full-screen
+     * lease at the display worker's next poll, through the kernel return. */
+    a=grant_args();w32_display_call(&dt,&a);assert(!a.error && active);
+    unsigned returns_before=kernel_returns;
+    display_present_poll();assert(active && kernel_returns==returns_before);
+    display_present_attention();display_present_poll();
+    assert(!active && !display_present_active() && !suspended && kernel_returns==returns_before+1);
+    display_present_poll();assert(kernel_returns==returns_before+1);
+    complete();
+    puts("PASS fx-q3front: secure attention revokes the full-screen lease from the display worker");
     return 0;
 }
 #ifdef DESKTOP_ADAPTER_FIXTURE
