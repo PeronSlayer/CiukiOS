@@ -222,8 +222,9 @@ uint32_t acct_sys_pid(void) { return account_thread->process->pid; }
 int acct_sys_pids(uint32_t *pids, unsigned capacity) { return l_pids(NULL, pids, capacity); }
 uint64_t acct_sys_monotonic_ms(void) { return g_ticks; }
 static unsigned entropy_counter;
+static int entropy_busy; /* fx-safefirst: the kernel pool is still initialising (EAGAIN) */
 int acct_sys_entropy(void *buffer, size_t bytes)
-{ uint8_t *b = buffer; for (size_t i = 0; i < bytes; i++) b[i] = (uint8_t)(++entropy_counter * 7u); return 0; }
+{ if (entropy_busy) return -EAGAIN; uint8_t *b = buffer; for (size_t i = 0; i < bytes; i++) b[i] = (uint8_t)(++entropy_counter * 7u); return 0; }
 int acct_sys_boot_flags(uint32_t *flags) { *flags = boot_flags_value; return 0; }
 int acct_sys_bootstrap_material(uint64_t volume, void *buffer, size_t bytes)
 { if (!volume) return -EINVAL; return acct_sys_entropy(buffer,bytes); }
@@ -917,6 +918,45 @@ static void scenario_ready_boot_safe(void)
     puts("H10 Safe Mode ready image: no autologon, unset CiukiAdministrator stays hidden and refused PASS");
 }
 
+/* fx-safefirst (QEMU acc-safe-restart-shutdown, image 080f5cac): a Safe
+ * Mode first boot whose provisioning keeps being refused transiently (the
+ * entropy pool, a lost OWNER reply) for longer than LGN_UNAVAILABLE_MS.
+ * ACCOUNT answers EAGAIN ("starting") while it retries, never EIO; LOGON
+ * keeps the starting screen with the accounts-being-prepared text instead of
+ * the dead "Logon is not available" screen, and shows Welcome once the
+ * first boot commits. Before the fix ACCOUNT answered EIO and LOGON showed
+ * "unavailable" after 30 s. */
+static void scenario_safe_first_boot(void)
+{
+    boot_flags_value = CIUKI_BOOT_SAFE_MODE; g_boot.flags |= CBI_F_SAFE_MODE;
+    entropy_busy = 1;
+    boot(0);
+    uint64_t start = g_ticks; int replies = 0, unavailable = 0;
+    while (g_ticks - start < LGN_UNAVAILABLE_MS + 15000u) {
+        world();
+        unavailable |= logon.mode == LGN_MODE_UNAVAILABLE;
+        replies |= logon.preparing_at != 0;
+    }
+    CHECK(!acct_srv.opened && acct_srv.firstboot_pending && acct_server_closed_status(&acct_srv) == -EAGAIN);
+    CHECK(replies && !unavailable && logon.mode == LGN_MODE_STARTING && logon.error == -EAGAIN);
+    struct lgn_state st = state();
+    CHECK(st.mode == LGN_MODE_STARTING && st.error == -EAGAIN);
+    /* The provisioning step now succeeds: Welcome with the recovery account. */
+    entropy_busy = 0;
+    welcome();
+    CHECK(acct_srv.opened && logon.safe && !logon.preparing_at && !logon.error);
+    char names[ACCT_MAX][32]; unsigned n = ui_list(names); int admin = 0;
+    for (unsigned i = 0; i < n; i++) admin |= !strcmp(names[i], "CiukiAdministrator");
+    CHECK(n == 2 && admin);
+    /* A definitive refusal still reaches the unavailable screen. */
+    acct_srv.opened = 0; acct_srv.last_open_error = -EIO; acct_srv.next_open = UINT64_MAX;
+    CHECK(acct_server_closed_status(&acct_srv) == -EIO);
+    logon.accounts_ready = 0; logon.autologon_done = 0; logon.next_list = 0; logon.mode = LGN_MODE_STARTING;
+    RUN_UNTIL(logon.mode == LGN_MODE_UNAVAILABLE, 20000);
+    CHECK(logon.error == -EIO && !logon.preparing_at);
+    puts("H10 Safe Mode first boot: ACCOUNT answers EAGAIN while provisioning retries, LOGON stays starting (accounts being prepared) past 30 s, Welcome after the commit, EIO still unavailable PASS");
+}
+
 /* fx-bc-st2: while System Recovery is pending the logon gate waits: no
  * automatic logon this boot, a logon is refused with the recovery notice;
  * once the account service has finished the import a logon proceeds. */
@@ -1185,6 +1225,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "power-frame-timeout")) scenario_power_frame(0);
     else if (!strcmp(argv[1], "safe")) scenario_safe();
     else if (!strcmp(argv[1], "ready-safe")) scenario_ready_boot_safe();
+    else if (!strcmp(argv[1], "safe-first-boot")) scenario_safe_first_boot();   /* fx-safefirst */
     else if (!strcmp(argv[1], "recovery")) scenario_recovery();   /* fx-bc-st2 */
     else if (!strcmp(argv[1], "safe-ready-restart")) scenario_safe_power(1, LGN_NOTICE_RESTART);
     else if (!strcmp(argv[1], "safe-ready-shutdown")) scenario_safe_power(1, LGN_NOTICE_SHUTDOWN);

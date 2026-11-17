@@ -261,6 +261,10 @@ msgid "Connecting to the logon service."
 msgstr "Connessione al servizio di accesso in corso."
 
 #: apps/logon/ui.c
+msgid "CiukiOS is preparing the user accounts. The first start can take a few minutes."
+msgstr "CiukiOS sta preparando gli account utente. Il primo avvio può richiedere alcuni minuti."
+
+#: apps/logon/ui.c
 msgid "CiukiOS is preparing the logon."
 msgstr "CiukiOS sta preparando l'accesso."
 

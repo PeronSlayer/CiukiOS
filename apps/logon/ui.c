@@ -855,7 +855,10 @@ void lui_paint(struct lui *u, struct du_canvas *c)
     const char *head=NULL, *body=NULL; char line[400];
     switch (mode) {
     case 0: head=_("Please wait..."); body=_("Connecting to the logon service."); break;
-    case LGN_MODE_STARTING: head=_("Please wait..."); body=_("CiukiOS is preparing the logon."); break;
+    case LGN_MODE_STARTING: head=_("Please wait...");
+        /* fx-safefirst: ACCOUNT's first-boot provisioning is still running. */
+        body=u->state.error==-EAGAIN ? _("CiukiOS is preparing the user accounts. The first start can take a few minutes.") :
+                                       _("CiukiOS is preparing the logon."); break;
     case LGN_MODE_LOADING: head=_("Welcome"); body=_("Loading your personal settings..."); break;
     case LGN_MODE_ENDING: head=_("Logging off..."); body=_("Saving your settings and closing your programs."); break;
     case LGN_MODE_POWER: head=(u->state.flags&LGN_STATE_RESTART) ? _("CiukiOS is restarting...") : _("CiukiOS is shutting down...");

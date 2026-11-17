@@ -166,7 +166,7 @@ int acct_server_open(struct acct_server *s, uint64_t now)
          * resumes through recovery, which aborts the abandoned reservation
          * (OWNER ORPHANS) and bootstraps at the next generation. */
         if (acct_firstboot_transient(s->firstboot_result)) {
-            s->firstboot_pending=1;
+            s->firstboot_pending=1; s->last_open_error=0; /* fx-safefirst: starting again */
             if (s->firstboot_retries!=UINT64_MAX) s->firstboot_retries++;
             s->next_open=now+acct_firstboot_backoff_ms(s->firstboot_result,s->firstboot_backoff);
             if (s->firstboot_result!=-EAGAIN && s->firstboot_backoff<64) s->firstboot_backoff++;
@@ -184,7 +184,7 @@ int acct_server_open(struct acct_server *s, uint64_t now)
     }
     firstboot_refused(s,e);
     if (acct_firstboot_transient(e)) {
-        s->firstboot_result=e;
+        s->firstboot_result=e; s->last_open_error=0; /* fx-safefirst: starting again */
         if (s->firstboot_retries!=UINT64_MAX) s->firstboot_retries++;
         s->next_open=now+acct_firstboot_backoff_ms(e,s->firstboot_backoff);
         if (e!=-EAGAIN && s->firstboot_backoff<64) s->firstboot_backoff++;
@@ -209,6 +209,12 @@ void acct_server_accept(struct acct_server *s)
             break;
         }
 }
+/* fx-safefirst: while closed, EAGAIN says "starting": no open attempt was
+ * refused for good yet (first-boot provisioning or a transient refusal is
+ * being retried), so LOGON keeps its starting screen and clients retry;
+ * EIO only after a definitive refusal (last_open_error). */
+int acct_server_closed_status(const struct acct_server *s)
+{ return s->opened ? 0 : s->last_open_error ? -EIO : -EAGAIN; }
 void acct_server_serve(struct acct_server *s, int fd)
 {
     struct ciuki_message m;
@@ -216,7 +222,7 @@ void acct_server_serve(struct acct_server *s, int fd)
         int r=acct_sys_channel_recv(fd,&m,0);
         if (r==-EAGAIN) return;
         if (r<=0) { link_closed(s,fd); return; }
-        if (!s->opened) { if (request_complete(&m)) refuse(fd,m.data,-EIO); }
+        if (!s->opened) { if (request_complete(&m)) refuse(fd,m.data,acct_server_closed_status(s)); }
         else {
             int e=acct_frame(&s->transport,&s->service,fd,m.data,m.length,&s->response);
             if (e<0 && request_complete(&m)) refuse(fd,m.data,e);

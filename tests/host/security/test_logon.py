@@ -131,6 +131,9 @@ class LogonServiceTests(unittest.TestCase):
     def test_safe_mode_ready_image(self):
         self.run_scenario('ready-safe', ('H10 Safe Mode ready image:',))
 
+    def test_safe_mode_first_boot_starting(self):   # fx-safefirst
+        self.run_scenario('safe-first-boot', ('H10 Safe Mode first boot:',))
+
     def test_system_recovery_gate(self):   # fx-bc-st2
         self.run_scenario('recovery', ('H10 System Recovery pending:',))
 
