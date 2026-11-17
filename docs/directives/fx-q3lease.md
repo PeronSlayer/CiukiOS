@@ -1,62 +1,39 @@
-# fx-q3lease — full-screen 3D app modes on the upstream Savage DDX (regression of fx-integgfx)
+# fx-q3lease: Quake III full-screen display lease refused (EINVAL) on the hardware after img44
 
-Owner report 2026-11-16 23:39 on the trial machine (S3 SuperSavage/IX `5333:8c2e`, 1024x768 TFT panel,
-desktop mode 280 = 1024x768x32 set by the upstream Savage DDX at ScreenInit): Quake 3 Arena lags and
-runs in a window. Before fx-integgfx the same game ran full screen with hardware 3D.
+- **Lead:** Claude.
+- **Implementer:** Codex gpt-6.1-sol, effort xhigh.
+- **Date:** 2026-11-13 16:30.
+- **Base:** wt/beta-img44, the build installed on the owner's trial machine.
+- **Deadline:** report by 18:30 CET.
+- **Rules:**
+  - follow AGENTS.md (driver method, research first, sources in docs/validation/fx-q3lease.md);
+  - host tests that fail on the old code;
+  - no commit, no QEMU, no image builds;
+  - report in build/codex/fx-q3lease.md.
 
-Evidence (T23 log, `build/codex/q3lease-t23.log`, boot excerpt `build/codex/q3lease-boot.log`):
+## Evidence
 
-1. Q3 asks a 640x480x32 lease (mode 274 = 0x112), then 0x111 (273) twice. Each time
-   `[display] mode_path mode=27x path=native-driver result=-5`: `savage_display_begin` /
-   `publish` / the size check in `display_set_impl` (src/kernel/core/display.c ~line 592-700) return -EIO.
-   No line says which step failed. After three failures `strikes>=3` disables the provider.
-2. The fourth request goes `path=firmware-vbe` (VESA 0x111 640x480x16, `[vesa]` lines), succeeds, but then
-   `[accel] summary accelerated=0 driver=savage reason=framebuffer_absent` and
-   `[accel] savage quarantined reason=framebuffer_absent`: 2D/3D acceleration is gone in the leased mode,
-   the lease is revoked ~150 ms later (`display restore watchdog ... result=-110`), and Q3 falls back to a
-   window on the 1024x768 desktop where every frame is read back (`[3d] runtime ... downloads=`), hence the lag.
+- **Log:** `/home/peronslayer/Desktop/CiukiOS/build/lead-scratch/reports/q3lease-boot6.log`. It is private, so read it in place and never copy it into tracked files. The live netlog of the owner's machine after the img44 update.
+- **What fx-q3gl43 fixed:**
+  - Quake III Demo (pid 28) selects `[gl] path=render3d ... c=16 caps=7 width=640 height=480 depth=24 stencil=8`;
+  - `wgl create` and `make-current` succeed (log lines ~2045-2049).
+- **What still fails** (lines ~2055-2080):
 
-## Goal
+```
+[console] [win32] display request=refused pid=28 window=7 flags=2 size=640x480x16 error=-22 focus=3 requester=3 power=0 gate=0 menus=0 lease=0 holder=0
+[user 89] [user32] display phase=lease hwnd=1034 size=640x480x16 result=-1 error=87 foreground=1034
+[user 89] [user32] display phase=cds-lease hwnd=1034 size=640x480x16 result=-1 error=87 foreground=1034
+... the same for hwnd 1035 ...
+[user 89] [user32] display phase=cds-restore ...
+[win32] load check=missing-dll module=Glide3X
+```
 
-Q3 (and every Win32/OpenGL full-screen app) gets a full-screen lease at any listed mode (640x480,
-800x600, 1024x768; 16 and 32 bpp) on the Savage with hardware 3D, through the upstream DDX path, the way
-xf86-video-savage does it on a flat panel (SwitchMode/ModeInit with the panel: `UseBIOS`, BIOS mode
-match, panel expansion; see `savage_driver.c` SavageModeInit / SavageSetVESAMode / SavageSwitchMode in the
-ported tree under `third_party` and the glue in `src/kernel/drivers/video/s3savage/{platform.c,ddx.c}`).
+  Quake III's ChangeDisplaySettings(640x480, 16 bpp, CDS_FULLSCREEN), issued while its windows exist (Static class windows hwnd 1034/1035, then the main window), is refused with EINVAL. Quake III then falls back to Glide. The game never reaches its menu.
 
-## Required
+## Task
 
-1. Find the actual cause of -EIO for the app modes on a 1024x768 panel with the desktop already owned by
-   the DDX (likely suspects: `savage_display_supported` refuses while `ddx` is set, so the provider path is
-   entered in a state the glue does not expect; `platform_claim`/`platform_borrowed`; the published size
-   check against the panel-expanded mode; `platform_alias` extra-framebuffer claim). Reproduce it in a host
-   test of the glue (fake services), fix it in the glue, not by changing upstream logic. App modes must use the
-   upstream SwitchMode path (`savage_display_set_mode` / LeaveVT-EnterVT model of fx-xddx), never a
-   private reimplementation.
-2. Every failing step of `savage_display_begin`/`set_timing`/`publish`/`end` logs one durable line
-   (`[savage-ddx] step=<name> mode=<id> error=<e>`), so the next hardware log names the step.
-3. A firmware-VBE lease (the fallback, and DOS) must not leave the Savage quarantined as
-   `framebuffer_absent`: the 2D/3D owner revalidates against the leased framebuffer as it did before
-   fx-integgfx (compare with `wt/beta-img54` / commit before the fx-integgfx merge 673473ef4), so a 3D app on a
-   firmware mode keeps hardware 3D.
-4. A transient native failure must not permanently disable the provider for the session after 3 strikes
-   unless the DDX reports a real fault (`SAVAGE_DDX_FAULT`); a clean refusal falls back to firmware VBE
-   immediately for that request.
-5. Host tests: kernel display/savage glue suites green (`tests/host` relevant suites, frame-limit compile).
-   Do not build images or run QEMU. Do not commit. Write a report in `build/codex/fx-q3lease-report.md`
-   (cause, files changed, tests run, residual risk).
-
-## Amendment 1 (23:55) — same class: DOS full-screen return hangs the machine
-
-T23 crash at 23:45 (`build/codex/dosreturn-hang.log`, last lines of the boot log before the freeze): Duke Nukem 3D
-in VESA 800x600x8 (mode 259 = 0x103 via firmware, `provider=firmware`) full screen, hotkey return to the desktop:
-`fullscreen_watchdog ... cause=hotkey`, `guest-revoke`, `vga-capture`, `fullscreen_sr_restore guard=s3`,
-`fullscreen_step=desktop-restore result=0` and then nothing: the machine froze (no further log, no watchdog).
-Earlier returns in the same session from text mode logged `bios-call` 4F02 0x118, `bios-return` ~614 ms and
-`desktop-restored`. The desktop is owned by the upstream Savage DDX (`mode_driver=s3savage`).
-
-6. Make every DOS full-screen enter/return on a DDX-owned desktop follow the fx-xddx model (LeaveVT before the
-   firmware/guest owns the CRTC, EnterVT to restore the desktop mode, no firmware 4F02 against a CRTC state the
-   DDX still believes it owns), bounded by a deadline with a logged fallback, so a return can never freeze.
-   Log each step (`[savage-ddx] step=leave_vt|enter_vt ... error=`). Host-test the sequence (VESA 0x103 guest,
-   text-mode guest, repeated enter/return) with the fake services.
+1. Find which check refuses the request: the mode list, the bpp, the requester window, flags=2 or the focus/requester mismatch. Fix it so that Quake III's CDS_FULLSCREEN mode change and the GL lease succeed on the Savage. Follow what Windows 98 accepts:
+   - ChangeDisplaySettings succeeds for any listed mode;
+   - a 16 bpp mode with a 24-bit depth GL pixel format is normal on Savage, since the Savage4 driver handles 16 bpp colour with a 16 or 24 bit Z.
+2. Cover it in the Win32 display, user32 and render3d host suites, with a Quake-III-like request sequence.
+3. Report what the lead must check on the hardware.
