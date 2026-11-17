@@ -250,7 +250,9 @@ class RenderTests(unittest.TestCase):
         # 528d22de 1024x768 minimum whose 38 yields took 515 ms (qualified);
         # 64 the 863c29ad minimum spent in yields: contention, deferred, qualified.
         # 65: the owner's 2026-11-10 default, oracles off (trusted targets).
-        for variant in range(1,72):
+        # fx-q3native: 72 the img55 Quake III DRM_OPEN during the lease's 2D
+        # activation (client waits for the display pin, bounded timeout).
+        for variant in range(1,73):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

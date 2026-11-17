@@ -59,6 +59,27 @@ static void first_frame_record(uint32_t pid, uint32_t lease, const char *path)
     klog("[display] present_lease=first-frame pid=%u token=%u ms=%llu path=%s",
          pid,lease,(unsigned long long)(g_ticks-granted_ticks),path);
 }
+/* fx-q3native item 3: one record per lease naming how its first GPU frame
+ * reached the screen. blit: an engine copy inside VRAM to the leased scanout
+ * (render3d_scanout, or the DRM client's present: Mesa savageSwapBuffers'
+ * SAVAGE_CMD_SWAP then the copy to the scanout); copy: the frame was read
+ * back from VRAM and written by the CPU, with the reason the direct path was
+ * refused. Decided under lease_lock, logged after it. */
+static bool method_recorded;
+struct method_record { const char *method, *reason; uint32_t pid, token, generation; int error; };
+static bool method_take(struct method_record *out, const char *method, const char *reason,
+                        uint32_t pid, int error)
+{
+    if (method_recorded || !active) return false;
+    method_recorded=true;
+    *out=(struct method_record){method,reason,pid,token,fb_generation,error};
+    return true;
+}
+static void method_log(const struct method_record *m)
+{
+    klog("[3d] present method=%s reason=%s pid=%u token=%u generation=%u error=%d",
+         m->method,m->reason,m->pid,m->token,m->generation,m->error);
+}
 
 /* fx-swpresent: the CPU copy present works in bands of whole native rows.
  * acc-quake3 61ad9735 (beta-img10, TCG) measured 290-305 ms per 640x480x32
@@ -326,6 +347,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
         holder=a->pid; desktop_pid=d->pid; token=fresh; fb_generation=f->generation;
         scale=chosen; layout=a->surface; next_frame=0;
         awaiting_first_frame=true; first_frame_deadline=deadline_after_ms(10000); granted_ticks=g_ticks;
+        method_recorded=false;
         whole_frame=true; record=(struct present_record){0};
         for (unsigned i=0;i<256;++i) {
             palette[i]=0;
@@ -499,11 +521,16 @@ int display_present_render3d(void *service, uint32_t pid,
         s.height!=r->height || s.pitch!=r->pitch || s.size!=bytes)) e=-EOPNOTSUPP;
     bool direct=n==1 && s.width<=f.width && s.height<=f.height && service && render3d_scanout;
     const char *how="render3d-copy";
+    struct method_record method={0}; bool method_log_now=false;
+    if (!e && !pixels && !direct)
+        method_log_now=method_take(&method,"copy",n!=1 ? "scale" : !service || !render3d_scanout ?
+            "no-scanout" : "size",pid,-EOPNOTSUPP);
     if (!e && !pixels && !direct) e=-EOPNOTSUPP;
     cvp_format fmt=band_format(&f);
     if (!e && pixels && cvp_surface_lut_init(&band_lut,&s,palette,&gamma,&fmt)) e=-EINVAL;
     if (!e) frame_running=true;
     kmutex_unlock(&lease_lock);
+    if (method_log_now) method_log(&method);
     if (e) return e;
     struct band_plan plan;
     band_plan_init(&plan,&s,&f,n,NULL);
@@ -520,9 +547,16 @@ int display_present_render3d(void *service, uint32_t pid,
             for (unsigned i=0;i<256 && identity;i++)
                 if (gamma.red[i]!=i*257u || gamma.green[i]!=i*257u || gamma.blue[i]!=i*257u) identity=false;
             e=!valid(proc_find(pid),&a) ? -EACCES : !identity ? -EOPNOTSUPP : render3d_scanout(service,pid,r,&f);
+            /* A non-identity device gamma ramp (Quake III's overbright bits
+             * on SetDeviceGammaRamp) has no hardware LUT service here: the
+             * frame is read back and the CPU copy applies the ramp. */
+            if (!e) method_log_now=method_take(&method,"blit","render3d-scanout",pid,0);
+            else if (e==-EOPNOTSUPP)
+                method_log_now=method_take(&method,"copy",!identity ? "gamma" : "scanout-refused",pid,e);
             kmutex_unlock(&lease_lock);
             if (e!=-EBUSY) break;
         }
+        if (method_log_now) { method_log(&method); method_log_now=false; }
         if (e!=-EOPNOTSUPP || !pixels) { how="render3d"; goto complete; }
         e=0;
     }
@@ -582,12 +616,16 @@ int display_present_drm_control(void *opaque,uint32_t pid,struct ciuki_w32_rende
     kmutex_lock(&lease_lock);
     if(!e && !valid(proc_find(pid),&lease)) e=-EACCES;
     bool first=false;
+    struct method_record method={0}; bool method_log_now=false;
     if(!e && r->kind==CIUKI_DRM_PRESENT) {
         first=awaiting_first_frame; awaiting_first_frame=false; whole_frame=false;
         next_frame=cvp_present_deadline(g_ticks*UINT64_C(1000000));
     }
+    if(!e && (r->kind==CIUKI_DRM_PRESENT || r->kind==CIUKI_DRM_PRESENT_PLANE))
+        method_log_now=method_take(&method,"blit","drm-swap",pid,0);
     frame_running=false;
     kmutex_unlock(&lease_lock);
+    if(method_log_now) method_log(&method);
     if(first) first_frame_record(pid,lease.token,"mesa");
     return e;
 }

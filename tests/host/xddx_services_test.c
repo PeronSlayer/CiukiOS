@@ -48,6 +48,16 @@ static void broker_policy(void)
     r.eax=0x4f02;r.ebx=0xc118;assert(xddx_bios_request(&r,0));r.ebx=0x8118;assert(xddx_bios_request(&r,0));
     r.ebx=0xc200;assert(!xddx_bios_request(&r,0));r.eax=0x4f04;assert(!xddx_bios_request(&r,0));
     r.interrupt=0x13;assert(!xddx_bios_request(&r,0));
+    /* fx-q3native: the upstream SavageGetBIOSModes 0201h query reuses the
+     * registers of its 4F01h call (the broker returns DI=0800h, its scratch
+     * offset); DI is an output there. The set-refresh input stays bounded. */
+    r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f14,.ebx=0x0201,.ecx=0x112,.edi=0x800};
+    assert(xddx_bios_request(&r,0));r.ebx=0x0101;assert(xddx_bios_request(&r,0));
+    r.ebx=0x0001;assert(!xddx_bios_request(&r,0));r.edi=60;assert(xddx_bios_request(&r,0));
+    r.ebx=0x0201;r.ecx=0x200;assert(!xddx_bios_request(&r,0));
+    /* SavageSetTextMode: INT 10h AX=0083h (mode 3, memory kept). */
+    r=(struct biosvm_regs){.interrupt=0x10,.eax=0x83};assert(xddx_bios_request(&r,0));
+    assert(!xddx_bios_request(&r,4));r.eax=0x84;assert(!xddx_bios_request(&r,0));
     puts("Kernel display firmware: exact S3/VBE allowlist, scratch sizes, mode bounds, foreign service rejection PASS");
 }
 static void dri_test(void)

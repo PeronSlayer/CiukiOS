@@ -18,6 +18,8 @@ static uint64_t control_cpu_ns;
 static uint64_t mesa_clock_ms;
 static unsigned mesa_second_records;
 uint64_t gl_test_now_ms(void) { return mesa_clock_ms; }
+static unsigned mesa_open_records;
+static char mesa_open_last[128];
 void test_gl_diagnostic(const char *line)
 {
     if (!strncmp(line,"[gl] second",11)) {
@@ -25,6 +27,10 @@ void test_gl_diagnostic(const char *line)
             strstr(line," submissions=") && strstr(line," software_spans=0") &&
             strstr(line," vertex_bytes=") && strstr(line," upload_bytes=") && strstr(line," fallback=0"));
         mesa_second_records++;
+    }
+    if (!strncmp(line,"[gl] mesa phase=open ",21)) {
+        assert(strlen(line)<sizeof(mesa_open_last));
+        strcpy(mesa_open_last,line); mesa_open_records++;
     }
 }
 static uint64_t cpu_ns(void)
@@ -38,6 +44,7 @@ static struct {
     unsigned uploads,uploaded,reads,presents,opens,closes,events,waits;
     unsigned token,generation;
     int qualified,no_lease;
+    unsigned open_busy,pauses; /* fx-q3native */
     HDC dc;
     unsigned char *texture;
 } model;
@@ -86,8 +93,12 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
     memcpy(model.texture+at,data,bytes); model.uploads++;model.uploaded+=bytes;return 0;
 }
 static int present(void *p,const struct fb_device *fb) { assert(fb->generation==model.generation);assert(!async_wait(p,async_tail(p)));model.presents++;return 0; }
+void gl_test_pause_ms(unsigned ms) { model.pauses++; mesa_clock_ms+=ms; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
+    /* fx-q3native: img55 trial log, the game's DRM_OPEN during the lease's
+     * 2D activation answered EBUSY (w32_render3d_call native prepare). */
+    if(a->kind==CIUKI_DRM_OPEN && model.open_busy) { model.open_busy--; return -16; }
     int lease=a->token==model.token && a->generation==model.generation;
     return drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
 }
@@ -476,6 +487,27 @@ int main(int argc,char **argv) {
     assert(wglMakeCurrent(0,0) && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private && model.opens==2);
     w32_glDeleteTextures(1,&texture);w32_glDeleteLists(list,1);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+    /* fx-q3native: a transient DRM_OPEN refusal at wglMakeCurrent (the lease
+     * still activating) is retried before the provider choice is made
+     * permanent; the old bridge latched the legacy encoder for the HGLRC. */
+    model.open_busy=3;model.pauses=0;mesa_open_records=0;
+    rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+    assert(!model.open_busy && model.pauses==3 && model.opens==3 && mesa_open_records==1);
+    assert(strstr(mesa_open_last,"result=opened error=0 attempts=4 waited_ms=30"));
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && model.closes==3);
+    /* A display that never frees is bounded (5 s, 10 ms pauses); the context
+     * then keeps the legacy provider, as before. */
+    model.open_busy=UINT32_MAX;model.pauses=0;mesa_open_records=0;
+    rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private);
+    assert(model.pauses==499 && model.opens==3 && mesa_open_records==1 && strstr(mesa_open_last,"result=refused error=-16 attempts=500"));
+    model.open_busy=0;
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+    /* A definitive refusal (device not qualified: EACCES) is not retried. */
+    model.qualified=0;model.pauses=0;mesa_open_records=0;
+    rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private);
+    assert(!model.pauses && mesa_open_records==1 && strstr(mesa_open_last,"result=refused error=-13 attempts=1"));
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));model.qualified=1;
+    puts("fx-q3native: transient DRM_OPEN refusals retried within 5 s before the permanent provider choice; definitive refusal immediate PASS");
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     puts("WGL -> shared Mesa -> copied DRM verifier: Q3 states, 10 GPU frames, zero software spans, initial texture upload only, shared contexts, single/front flush with no back copy, permanent fallback provider/state across leases and rebinds PASS");
 }

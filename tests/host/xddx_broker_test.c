@@ -71,6 +71,14 @@ int main(void)
     assert(calls==1 && !disabled && !video_active && !locked && invalidations==1);
     r=(struct xddx_regs){.num=0x10,.ax=0x4f09,.cx=1};uint8_t palette[]={7,11,19,0};
     assert(!services.int10_data(services.ctx,&r,palette,sizeof(palette)));
+    /* fx-q3native: xf86-video-savage SavageGetBIOSModes, verbatim register
+     * reuse. 4F01h returns the broker scratch offset in DI; the following
+     * 4F14h/0201h refresh query (no SavageClearVM86Regs) must execute. */
+    uint8_t mode_info[256];r=(struct xddx_regs){.num=0x10,.ax=0x4f01,.cx=0x112,.es=0x1000};
+    assert(!services.int10_data(services.ctx,&r,mode_info,sizeof(mode_info)) && r.di==0x800 && !r.es);
+    unsigned before=calls;r.ax=0x4f14;r.bx=0x0201;r.cx=0x112;r.dx=0;
+    assert(!services.int10(services.ctx,&r) && calls==before+1 && !disabled);
+    r=(struct xddx_regs){.num=0x10,.ax=0x83};assert(!services.int10(services.ctx,&r) && calls==before+2);
     for(unsigned fault=0;fault<9;fault++){
         reset();r=(struct xddx_regs){.num=0x10,.ax=0x4f14,.bx=1,.cx=0x111};
         switch(fault){case 0:lease.generations[1]++;break;case 1:ledger[0].state=RS_QUIESCING;break;

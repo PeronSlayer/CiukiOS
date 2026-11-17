@@ -92,8 +92,16 @@ static void xf86ExecX86int10(xf86Int10InfoPtr r)
     unsigned function=r->ax;
     if (!d->error) {
         if (function==0x4f01 && d->bios_scratch_active) {
+            /* fx-q3native: the broker substitutes its own real-mode scratch
+             * for ES:DI and returns it (DI=0800h). VBE 4F01h changes only AX,
+             * so under xorg-server's int10 ES:DI still name the page the
+             * caller allocated (SEG_ADDR/SEG_OFF of xf86Int10AllocPages).
+             * Give upstream exactly that: SavageGetBIOSModes issues its next
+             * 4F14h/0201h without clearing the registers. */
+            uint16_t es=r->es;uint32_t di=r->di;
             memset(d->bios_scratch,0,256);
             failed(d,d->services.int10_data ? d->services.int10_data(d->services.ctx,r,d->bios_scratch,256) : -95);
+            r->es=es;r->di=di;
         } else failed(d,d->services.int10(d->services.ctx,r));
         /* fx-q3lease: only the transport (a refused, faulted or timed-out
          * firmware call) is an error here. A VBE status other than 004Fh is

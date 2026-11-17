@@ -113,13 +113,29 @@ static int panel_firmware(struct xddx_regs *r,void *data,unsigned bytes)
     if(r->ax==0x4f14 && r->bx==0x0001){int e=record(&card_model,BIOS,r->ax,r->bx,r->cx,r->dx);r->ax=0x14f;return e;}
     return bios(&card_model,r);
 }
+static unsigned broker_refusals;
+static int model_firmware(struct xddx_regs *r,void *data,unsigned bytes);
+/* fx-q3native: the register contract of the real broker (vm/biosvm.c
+ * biosvm_xddx_call): the request allowlist refuses with -EINVAL before any
+ * execution; a data call runs with ES:DI on the broker scratch (DI=0800h,
+ * which the BIOS preserves) and every segment register returns zero. The
+ * earlier mock asserted the allowlist on the caller's registers but left
+ * DI as the caller passed it, so the 4F01h -> 4F14h/0201h sequence of
+ * SavageGetBIOSModes never met the DI the hardware returned. */
 static int mock_firmware(void *arg,struct xddx_regs *r,void *data,unsigned bytes)
 {
     const struct xddx_bios_lease *l=arg;
     struct biosvm_regs call={.interrupt=r->num,.eax=r->ax,.ebx=r->bx,.ecx=r->cx,.edx=r->dx,.edi=r->di};
-    assert(xddx_bios_request(&call,bytes));assert(l->deadline_ms>g_ticks);
+    if(!xddx_bios_request(&call,bytes)){broker_refusals++;return -EINVAL;}
+    assert(l->deadline_ms>g_ticks);
     for(unsigned i=0;i<4;i++)assert(ledger[l->handles[i]].generation==l->generations[i] && ledger[l->handles[i]].state==RS_ACTIVE);
     if(++bios_calls==fail_bios)return -5;
+    if(bytes)r->di=0x800;
+    int e=model_firmware(r,data,bytes);
+    r->es=0;return e;
+}
+static int model_firmware(struct xddx_regs *r,void *data,unsigned bytes)
+{
     if(panel_catalogue)return panel_firmware(r,data,bytes);
     if(r->ax==0x4f00){
         uint8_t *p=data;memset(p,0,bytes);
@@ -255,6 +271,24 @@ static void panel_lease(void)
         assert(!savage_display_end());savage_display_complete(true);all_released();assert(!ddx && !strikes);
         char want[64];snprintf(want,sizeof(want),"[savage-ddx] step=leave_vt mode=%u error=0",id);
         assert(strstr(klog_text,want));
+        assert(!broker_refusals);
+    }
+    /* fx-q3native: img55 trial log, step=screen-init mode=274/280 error=-22.
+     * The same sequence with the desktop left in a text mode (saved CR31
+     * without bits 1/3): LeaveVT restores through SavageSetTextMode, whose
+     * AX=0083h the allowlist refused as well. */
+    panel_platform();card_model.cr[0][0x31]=0x04;
+    {
+        struct fb_device f=current_fb;
+        assert(!savage_display_prepare(&f,0x112));klog_used=0;klog_text[0]=0;
+        if(savage_display_begin(0x112)){printf("%s",klog_text);abort();}
+        unsigned before=bios_calls;klog_used=0;klog_text[0]=0;
+        assert(!savage_display_end());savage_display_complete(true);all_released();
+        assert(strstr(klog_text,"[savage-ddx] step=leave_vt mode=274 error=0") && bios_calls>before);
+        assert(!broker_refusals && !ddx && !strikes);
+        bool text=false;
+        for(unsigned i=0;i<card_model.count;i++)if(card_model.events[i].type==BIOS && card_model.events[i].offset==0x83)text=true;
+        assert(text);
     }
     panel_restore();
     puts("Runtime Savage DDX: panel app leases 640x480/800x600/1024x768 at 16/32 bpp on a BIOS-desktop SuperSavage/IX PASS");

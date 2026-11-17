@@ -82,7 +82,11 @@ void kmutex_lock(struct kmutex *m){
 void kmutex_unlock(struct kmutex *m){assert(m->owner);m->owner=0;assert(!pthread_mutex_unlock(&host_mutex));}
 /* fx-q3vise: the first frame of each grant is recorded once. */
 static unsigned first_frames;static char first_frame_line[160];
+static unsigned method_records;static char method_line[160];
 void klog(const char *fmt,...){
+    if(strstr(fmt,"[3d] present method=")){
+        va_list ap;va_start(ap,fmt);vsnprintf(method_line,sizeof(method_line),fmt,ap);va_end(ap);method_records++;return;
+    }
     if(!strstr(fmt,"present_lease=first-frame"))return;
     va_list ap;va_start(ap,fmt);vsnprintf(first_frame_line,sizeof(first_frame_line),fmt,ap);va_end(ap);first_frames++;
 }
@@ -236,9 +240,11 @@ static void render3d_native_frame(void)
     for (unsigned i=0;i<640*480;i++) native_frame[i]=0xff123456;
     struct ciuki_w32_render3d_args a={.context=1,.resource=2,.width=640,.height=480,.pitch=2560,
         .token=g.token,.generation=g.generation};
-    unsigned before=writes,gpu=gpu_presents;
+    unsigned before=writes,gpu=gpu_presents,methods=method_records;
     assert(!display_present_render3d((void *)1,game.pid,&a,native_frame,sizeof(native_frame)));
     assert(gpu_presents==gpu+1 && writes==before && !memcmp(scanout,native_frame,sizeof(scanout)));
+    /* fx-q3native item 3: one record per lease names the present method. */
+    assert(method_records==methods+1 && strstr(method_line,"[3d] present method=blit reason=render3d-scanout"));
     struct ciuki_w32_display_args shot=holder_args(&g,W32_DISPLAY_CAPTURE);shot.address=4;shot.count=sizeof(scanout);
     w32_display_call(&dt,&shot);assert(!shot.error && writes==before && gpu_presents==gpu+1);
     for(unsigned i=0;i<640*480;i++)assert(((uint32_t *)(user+4))[i]==0x123456);
@@ -255,6 +261,19 @@ static void render3d_native_frame(void)
     assert(gpu_presents==gpu+2 && writes==before && !frame_running);
     assert(!display_present_render3d((void *)1,game.pid,&a,native_frame,sizeof(native_frame)));
     assert(gpu_presents==gpu+2 && writes>before && !frame_running);
+    assert(method_records==methods+1); /* one record per lease */
+    assert(display_present_revoke_kernel()==1); complete();
+    /* A new lease whose program set a non-identity device ramp (Quake III's
+     * overbright bits) names the CPU copy and its reason. */
+    g=grant_args(); g.scale=1;
+    g.surface=(struct ciuki_present_surface){640,480,2560,sizeof(scanout),CIUKI_PRESENT_XRGB8888};
+    w32_display_call(&dt,&g); assert(!g.error);
+    a.token=g.token; a.generation=g.generation; gamma.red[0]=257;
+    assert(display_present_render3d((void *)1,game.pid,&a,0,sizeof(native_frame))==-EOPNOTSUPP);
+    assert(method_records==methods+2 && strstr(method_line,"[3d] present method=copy reason=gamma") &&
+        strstr(method_line,"error=-95"));
+    assert(!display_present_render3d((void *)1,game.pid,&a,native_frame,sizeof(native_frame)));
+    assert(method_records==methods+2);
     assert(display_present_revoke_kernel()==1); complete();
     puts("render3d lease scanout: authority before GPU, no CPU upload on native identity frame, GPU-resident direct-only call, 3 transient EBUSY retried, gamma -> read-back CPU path, stale token refusal PASS");
 }

@@ -47,6 +47,12 @@ is the full patch list; none is an unrecorded edit to the vendor tree.
    the BIOS refused is never published as set) (fx-q3lease: a panel
    BIOS that answers 014Fh for listed modes it does not drive faulted every
    ScreenInit when the status was latched as an error).
+   The firmware broker runs a data call (4F01h) on its own real-mode scratch
+   and returns DI=0800h; the port's `xf86ExecX86int10` restores the caller's
+   ES:DI afterwards, which is what the BIOS (it changes only AX) leaves under
+   xorg-server's int10. SavageGetBIOSModes issues its 4F14h/0201h refresh
+   query without clearing those registers (fx-q3native). No upstream source
+   line changes.
 6. **Wait and reset bounds.** Preserve original wait return values/iteration
    limits and stop on a latched service error. Exhaustion latches timeout.
    SavageGEReset's original up-to-nine attempts must report success before

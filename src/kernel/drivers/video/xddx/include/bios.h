@@ -37,7 +37,10 @@ static inline bool xddx_bios_request(const struct biosvm_regs *r,unsigned bytes)
     unsigned ax=(uint16_t)r->eax,bx=(uint16_t)r->ebx;
     if(xddx_guest_vbe_request(r,bytes))return ax==0x4f01 ? (uint16_t)r->ecx<0x200 : ax==0x4f0b ? (uint16_t)r->edx<0x200 : true;
     switch (ax) {
-    case 3: return !bytes; /* upstream text restoration */
+    /* Upstream text restoration: INT 10h AH=00h sets mode 3. Bit 7 of AL
+     * keeps video memory (IBM BIOS); xf86-video-savage 2.3.9 savage_vbe.c
+     * SavageSetTextMode issues AX=0083h (fx-q3native). */
+    case 3: case 0x83: return !bytes;
     case 0x4f00: return bytes==XDDX_VBE_INFO_BYTES;
     case 0x4f01: return bytes==256 && (uint16_t)r->ecx<0x200;
     case 0x4f02: return !bytes && (bx&0x3fff)<0x200;
@@ -47,8 +50,15 @@ static inline bool xddx_bios_request(const struct biosvm_regs *r,unsigned bytes)
     case 0x4f14:
         if (bytes) return false;
         switch (bx) {
-        case 0x0001: case 0x0101: case 0x0201:
+        /* fx-q3native: DI is the refresh rate the caller sets for 0001h and
+         * an output of 0101h/0201h (S3 BIOS: DI = refresh rate, DX = next
+         * index). Upstream SavageGetBIOSModes issues 0201h without clearing
+         * the registers its 4F01h call returned (DI = the mode-info buffer
+         * offset), so only the set-refresh input is bounded. */
+        case 0x0001:
             return (uint16_t)r->ecx<0x200 && r->edi<=255;
+        case 0x0101: case 0x0201:
+            return (uint16_t)r->ecx<0x200;
         case 0x0103: case 0x0004: return true;
         case 0x0003: return !(r->ecx&~0xafu);
         case 0x8003: return !(r->ecx&~0xafu) && (uint16_t)r->edx<0x200 && r->edi<=255;

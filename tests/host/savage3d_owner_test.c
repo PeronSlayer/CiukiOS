@@ -38,6 +38,8 @@ static unsigned page_attempts3, page_failures3, fail_page3=UINT32_MAX;
 static void (*worker3)(void *);
 static bool frame3, worker_running3;
 static uint64_t now3;
+/* fx-q3native: the img55 lease's 2D activation holds the display pin. */
+static unsigned busy72;
 static unsigned prepares3, paced_yields3, client_sleeps3, cost_queries3;
 static unsigned enumeration_queries;
 static ucontext_t mode_caller, mode_worker;
@@ -531,6 +533,7 @@ int fbdev_render3d_prepare_cancel(uint32_t generation,void (*cancel)(void))
     assert(!locked3 && !prepared3 && generation==fb3.generation);
     if (mode_bridge_active3) { int e=owner_mode_prepare_cancel(generation,cancel); if (e) return e; }
     if (variant3==19 && prepares3++<3) return -EBUSY;
+    if (variant3==72 && busy72) { busy72--; prepares3++; return -EBUSY; }
     prepared3=true; return 0;
 }
 int fbdev_render3d_prepare(uint32_t generation)
@@ -1027,6 +1030,39 @@ int main(int argc,char **argv)
             volume.readonly=true;
             uint64_t started=now3;
             savage3d_boot_diagnostic(&engine3,&fb3);
+            if (variant3==72 && cycle%2==0) {
+                /* fx-q3native, the img55 trial sequence. The generation just
+                 * reported is the desktop restored after a DOS full-screen
+                 * session: no 3D client consumes its revalidation request.
+                 * The Quake III lease then switches to a new generation and
+                 * the game's DRM_OPEN (wglMakeCurrent) arrives while that
+                 * lease's 2D activation still holds the display (accel
+                 * marker_write 1.58 s on the trial machine). The stale
+                 * request used to skip the mode_ready wait and answer
+                 * -ENODEV (then -EACCES from a backend-less service): the
+                 * legacy encoder for the whole session. Now the client
+                 * waits for the activation and nominates the cached rebind. */
+                assert(!savage3d_owner_stop(&engine3)); fb3.generation++;
+                busy72=3; prepares3=0; uint64_t before=now3;
+                assert(!savage3d_owner_prepare(fb3.generation));
+                assert(!busy72 && prepares3==3 && now3-before==3000 && engine3.render3d_qualified && !prepared3);
+                started=now3;
+            }
+            if (variant3==72 && cycle%2==1) {
+                /* The lease's own request whose display pin is still taken
+                 * (2D marker clear, another pin): the client waits for the
+                 * pin in the same bound; a pin never freed times out. */
+                if (cycle==1) {
+                    busy72=UINT32_MAX; uint64_t before=now3;
+                    assert(savage3d_owner_prepare(fb3.generation)==-ETIMEDOUT);
+                    assert(now3-before>=SAVAGE3D_MODE_READY_US && now3-before<=SAVAGE3D_MODE_READY_US+2000 &&
+                        !prepared3 && !engine3.render3d_qualified);
+                    busy72=0; started=now3;
+                }
+                busy72=3; prepares3=0; uint64_t before=now3;
+                assert(!savage3d_owner_prepare(fb3.generation));
+                assert(!busy72 && prepares3==3 && now3-before==3000 && engine3.render3d_qualified && !prepared3);
+            }
             assert(!savage3d_owner_attach(client,&host,fb3.generation));
             assert(!worker3 && !prepared3 && now3-started<=SAVAGE3D_MODE_READY_US);
             for (unsigned q=0;q<4;q++) assert(!savage3d_owner_prepare(fb3.generation));
@@ -1055,6 +1091,7 @@ int main(int argc,char **argv)
             savage3d_boot_diagnostic(&engine3,&fb3);
             assert(fault_messages3==1 && !worker3);
         }
+        if (variant3==72) puts("fx-q3native: game DRM_OPEN during the lease's 2D activation after a stale desktop revalidation waits and nominates the lease generation; busy lease pin waited, bounded timeout PASS");
         puts("fx-3dgate: functional boot, eight lease/mode/reset cycles, repeated QUERY/OPEN, no raster/marker I/O, bounded admission; timeout quarantines with reset message PASS");
         goto teardown;
     }
