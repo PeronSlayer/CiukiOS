@@ -6,7 +6,9 @@
  * the EBR holding the entry; slot 0..3) from old_start/old_count to
  * new_start/new_count. Supported, as Windows Disk Management and Partition
  * Magic offer them: Extend (same start, larger), Shrink (same start, smaller)
- * and moving the start right (shrinking from the front). Moving the start left
+ * and moving the start right (shrinking from the front). Moving the start left,
+ * moving the start of the active (boot) partition (fx-resizeowner: the
+ * installation's identity, crash recorder and boot status are bound to it)
  * and FAT type conversions are refused.
  *
  * Ordering (docs/validation/fx-diskresize.md): libparted's own sequence runs
@@ -38,15 +40,40 @@ struct fatresize_request {
     uint64_t old_start, old_count, new_start, new_count;
 };
 
+/* fx-resizeowner: the two file systems of one operation for the record
+ * services below. Sectors are relative to each file system's first sector.
+ * read_old: the old file system as the disk holds it until the commit (the
+ * resizer never overwrites a sector it uses before then). read_new and
+ * write_new: the new file system through the journal overlay; NULL while
+ * only the old one exists. A write_new to a sector the old file system uses
+ * is held and committed with the resize journal, any other write lands in
+ * space the old file system does not use: a power cut leaves the old layout
+ * with the old records or the new layout with the rewritten ones. */
+struct fatresize_view {
+    void *io;
+    uint64_t old_start, old_count, new_start, new_count;
+    int (*read_old)(void *io, uint64_t sector, uint32_t count, void *buffer);
+    int (*read_new)(void *io, uint64_t sector, uint32_t count, void *buffer);
+    int (*write_new)(void *io, uint64_t sector, uint32_t count, const void *buffer);
+};
+
 /* Optional caller services. precheck: a read-only consistency check of the
  * partition (CiukiOS ScanDisk) before anything is written; 0 to proceed.
  * report: progress 0..100 with a short phase name. cancelled: polled until
- * the commit point; afterwards the operation always completes. */
+ * the commit point; afterwards the operation always completes.
+ * check_records (fx-resizeowner): before anything is written, refuses
+ * (nonzero, English reason) when the volume holds a record bound to its
+ * physical layout that cannot follow the resize. relocate_records: after
+ * libparted built the new file system and before the commit, rewrites such
+ * records for the new layout inside the same journal; nonzero refuses and
+ * the old layout stays. */
 struct fatresize_services {
     void *ctx;
     int (*precheck)(void *ctx, struct blkdev *disk, uint64_t start, uint64_t count);
     void (*report)(void *ctx, unsigned percent, const char *phase);
     bool (*cancelled)(void *ctx);
+    int (*check_records)(void *ctx, const struct fatresize_view *view, char *reason, size_t reason_size);
+    int (*relocate_records)(void *ctx, const struct fatresize_view *view, char *reason, size_t reason_size);
 };
 
 struct fatresize_info {

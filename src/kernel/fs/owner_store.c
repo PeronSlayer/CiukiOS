@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "owner_internal.h"
 #include "native_layout_names.h"
-#define STORE_HEADER 224u
-#define RECORD_BYTES 160u
+#define STORE_HEADER OWNER_STORE_HEADER
+#define RECORD_BYTES OWNER_RECORD_BYTES
 #ifdef FS_HOST
 unsigned owner_host_alloc_fail;
 #endif
-#define STORE_MAX (STORE_HEADER+288u+RECORD_BYTES*(OWNER_PROFILES*2+OWNER_ROOTS)+OWNER_RECEIPTS*(32u+OWNER_REQUEST_MAX+32u*32u))
+#define STORE_MAX OWNER_STORE_MAX
 
 size_t owner_store_bound(void) { return STORE_MAX; }
 static void record_put(uint8_t *p,const struct owner_record *r)

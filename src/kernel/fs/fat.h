@@ -171,6 +171,12 @@ struct fat_volume {
     void (*identity_changed)(void *, struct fat_volume *, const struct fat_entry *,
                               const struct fat_entry *, enum fat_identity_change);
     void *identity_ctx;
+    /* fx-resizeowner: a directory whose first cluster is a durable identity
+     * (an OWNER record's proof, owner_system.c) is never relocated by the
+     * directory defragmenter, nor is any tree that contains one. Called
+     * under the volume reservation; true pins the directory. */
+    bool (*pinned_dir)(void *, const struct fat_volume *, uint32_t first);
+    void *pinned_ctx;
     struct fat_entry alias_scratch; /* serialized alias collision walk; saves kernel stack */
     uint64_t mutation_sequence;
     /* f1-89 Amendment 1 item 5: set only around a guarded lookup on the

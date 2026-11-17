@@ -60,6 +60,16 @@ static int defrag_directory_step(struct fat_volume *v,uint32_t ordinal,uint64_t 
         e=defrag_dir_add(v,&pages,f.first);
         stack[depth].dir=f.first;stack[depth++].cursor=0;
     }
+    /* fx-resizeowner: a tree holding a directory whose first cluster is a
+     * durable identity (OWNER proofs) stays where it is. The drive is
+     * reserved for this step, so no proof is taken of it meanwhile. */
+    bool pinned=false;
+    for(struct defrag_dir_page *p=pages;!e && !pinned && v->pinned_dir && p;p=p->next)
+        for(unsigned i=0;i<p->used && !pinned;i++) pinned=v->pinned_dir(v->pinned_ctx,v,p->dirs[i].old);
+    if(pinned) {
+        while(pages){struct defrag_dir_page *next=pages->next;fs_page_free(pages);pages=next;}
+        return 0;
+    }
     uint32_t total=0;
     for(struct defrag_dir_page *p=pages;!e && p;p=p->next)for(unsigned i=0;i<p->used;i++) {
         if(total>v->free_clusters || p->dirs[i].count>v->free_clusters-total){e=-FS_ENOSPC;break;}

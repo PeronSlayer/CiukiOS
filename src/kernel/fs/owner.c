@@ -14,13 +14,12 @@ void owner_object_proof(const struct fat_volume *v,const struct fat_entry *entry
      * all metadata updates; owner_root_finish records the new slot on rename.
      * Never use file clusters, length, attributes or user-settable birth times.
      * The sealed key/generation and namespace protocol fence deletion/reuse;
-     * this hash alone is not an ownership credential. */
-    uint8_t data[32]={0}; memcpy(data,"OWN2",4); fs_wr32(data+4,v->volume_serial);
-    fs_wr32(data+8,(uint32_t)v->start); fs_wr32(data+12,(uint32_t)(v->start>>32));
-    data[16]=entry->attr&FAT_ATTR_DIR;
-    if(data[16]) fs_wr32(data+20,entry->first);
-    else { fs_wr32(data+20,entry->parent); fs_wr32(data+24,entry->index); }
-    sha256(data,sizeof(data),proof);
+     * this hash alone is not an ownership credential.
+     * fx-resizeowner: cluster numbers and slots are physical layout; the
+     * FAT resizer renumbers them and rewrites these proofs in its own
+     * journal (owner_relocate.c), directory defragmentation leaves the
+     * directories they name in place (fat_defrag_dirs.inc). */
+    owner_proof_raw(v->volume_serial,v->start,(entry->attr&FAT_ATTR_DIR)!=0,entry->first,entry->parent,entry->index,proof);
 }
 
 static bool enter(struct owner_store *s)

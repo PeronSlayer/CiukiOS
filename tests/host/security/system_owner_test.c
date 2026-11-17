@@ -13,6 +13,8 @@
 #define CIUKI_DESKTOP_REAL_VFS
 #include "../proc/desktop_test.c"
 #include "../fs/fake.h"
+#include <ciuki/blkpart.h>
+#include "../../../src/kernel/fs/partition.h"
 #include "../../../src/kernel/fs/owner_internal.h"
 #include "../../../src/kernel/fs/owner_vfs.h"
 #include "../../../src/kernel/fs/owner_channel.h"
@@ -361,12 +363,25 @@ static int io_remove(void *ctx, const char *name)
 
 /* ---- fixture ---- */
 static struct fake *sys_disk; static struct block_cache *sys_cache; static struct fat_volume *system_volume; static uint64_t volume_id;
+/* fx-resizeowner: "disk.img@START@COUNT" mounts partition [START, +COUNT)
+ * of a whole-disk image through the kernel's partition view (blkpart), at
+ * file-system sector 0 like storage's mounts; a plain path is the volume. */
+static struct blkpart sys_partition;
 static void mount_image(const char *image)
 {
     sys_disk=calloc(1,sizeof(*sys_disk)); sys_cache=calloc(1,sizeof(*sys_cache)); volume_vfs=calloc(1,sizeof(*volume_vfs)); system_volume=calloc(1,sizeof(*system_volume));
     CHECK(sys_disk && sys_cache && volume_vfs && system_volume);
-    CHECK(!fake_open(sys_disk,image)); CHECK(!cache_init(sys_cache,0)); vfs_init(volume_vfs);
-    CHECK(!fat_mount(system_volume,sys_cache,&sys_disk->dev,0,sys_disk->dev.capacity,true)); CHECK(!vfs_attach(volume_vfs,2,system_volume));
+    char path[512]; unsigned long long start=0, count=0;
+    const char *at=strchr(image,'@');
+    CHECK(strlen(image)<sizeof(path)); strcpy(path,image);
+    if (at) { path[at-image]=0; CHECK(sscanf(at,"@%llu@%llu",&start,&count)==2 && start && count); }
+    CHECK(!fake_open(sys_disk,path)); CHECK(!cache_init(sys_cache,0)); vfs_init(volume_vfs);
+    struct blkdev *device=&sys_disk->dev;
+    if (at) {
+        struct partition part={.start=start,.count=count,.type=0x0c};
+        CHECK(!blkpart_init(&sys_partition,&sys_disk->dev,&part)); device=blkpart_device(&sys_partition);
+    }
+    CHECK(!fat_mount(system_volume,sys_cache,device,0,device->capacity,true)); CHECK(!vfs_attach(volume_vfs,2,system_volume));
     CHECK(!vfs_table_init(volume_vfs,&service_table,2));
     /* scripts/build_image.py volume_identity: partition LBA 2048 << 32 | BPB serial. */
     volume_id=(uint64_t)2048<<32|system_volume->volume_serial; CHECK(system_volume->volume_serial);
@@ -934,6 +949,61 @@ static void test_publication_closed(const char *scenario)
     acct_server_close(&service_server); owner_system_detach();
     printf("H15 sec-firstboot %s: uncertain publication closed, exact durable recovery, reboot clean PASS\n",scenario);
 }
+/* fx-resizeowner: a provisioned volume (retry:allocation's clean first boot)
+ * after a FAT resize or a directory defragmentation opens its OWNER store,
+ * binds its policy and opens the account database again. The negative
+ * controls run the resizer without its record services (resize:stale) or
+ * the defragmenter without the OWNER pin (resize:defrag-unpinned), the code
+ * as it was, and require the old lock-out: EIO at attach. */
+static unsigned defragment(void)
+{
+    unsigned moved_count=0;
+    for (uint32_t ordinal=0;ordinal<200000;ordinal++) {
+        bool moved=false;
+        int e=fat_defrag_step(system_volume,ordinal,system_volume->mutation_sequence,&moved);
+        if (moved) { vfs_lock(volume_vfs,0); vfs_chains_moved_locked(volume_vfs,system_volume); vfs_unlock(volume_vfs); moved_count++; }
+        if (e==1) return moved_count;
+        CHECK(!e);
+    }
+    CHECK(false); return 0;
+}
+static void test_resize(const char *scenario)
+{
+    bool defrag=!strncmp(scenario,"defrag",6), unpinned=!strcmp(scenario,"defrag-unpinned");
+    bool stale=!strcmp(scenario,"stale") || unpinned;
+    unsigned moved=0;
+    if (defrag) {
+        CHECK(!owner_system_attach(volume_vfs,2,volume_id,false) && owner_system_state()==OWNER_SYSTEM_OPEN);
+        if (unpinned) system_volume->pinned_dir=NULL;
+        moved=defragment();
+        owner_system_detach();
+    }
+    int e=owner_system_attach(volume_vfs,2,volume_id,false);
+    printf("fx-resizeowner %s: attach=%d state=%d moved=%u\n",scenario,e,owner_system_state(),moved);
+    if (stale) {
+        CHECK(e==-EIO && owner_system_state()==OWNER_SYSTEM_FAILED && !volume_vfs->policy[2]);
+        owner_system_detach();
+        printf("fx-resizeowner %s: lock-out reproduced (OWNER store EIO) PASS\n",scenario);
+        return;
+    }
+    CHECK(!e && owner_system_state()==OWNER_SYSTEM_OPEN && volume_vfs->policy[2]);
+    CHECK(!owner_system_provisioning() && volume_vfs->policy[2]->owners->profile_count==3);
+    static const uint32_t uids[3]={500,501,1000};
+    for (unsigned i=0;i<3;i++) {
+        struct ciuki_security_profile profile;
+        CHECK(!owner_system_profile(uids[i],&profile) && !security_owner_verify(&profile));
+    }
+    struct acct_store tables=service_tables();
+    CHECK(!acct_server_init(&service_server,&tables,0)); service_server.tree=&service_tree;
+    CHECK(acct_server_open(&service_server,0)==1 && service_server.service.available);
+    CHECK(service_server.firstboot_result==ACCT_FIRSTBOOT_NOTHING && service_server.service.db.generation>=1);
+    CHECK(service_server.service.db.count==3 && service_server.service.db.records[2].uid==1000);
+    acct_server_close(&service_server); owner_system_detach();
+    /* Once more: the relocated store is a normal store at every later boot. */
+    CHECK(!owner_system_attach(volume_vfs,2,volume_id,false) && owner_system_state()==OWNER_SYSTEM_OPEN);
+    owner_system_detach();
+    printf("fx-resizeowner %s: OWNER store open, policy bound, 3 profiles verified, account database available PASS\n",scenario);
+}
 int main(int argc, char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
@@ -942,7 +1012,8 @@ int main(int argc, char **argv)
     struct process *account; account_thread=role_fixture(CIUKI_SECURITY_ROLE_ACCOUNT,&account);
     account->actions[SIGCHLD].handler=SIG_IGN;
     mount_image(argv[1]);
-    if (!strcmp(argv[2],"retry:orphan-tree") || !strncmp(argv[2],"retry:recovery-",15)) test_recovery_firstboot(argv[2]+6);
+    if (!strncmp(argv[2],"resize:",7)) test_resize(argv[2]+7);
+    else if (!strcmp(argv[2],"retry:orphan-tree") || !strncmp(argv[2],"retry:recovery-",15)) test_recovery_firstboot(argv[2]+6);
     else if (!strcmp(argv[2],"retry:publish-error") || !strcmp(argv[2],"retry:publish-rename") ||
              !strcmp(argv[2],"retry:publish-barrier")) test_publication_closed(argv[2]+6);
     else if (!strncmp(argv[2],"retry:",6)) test_transient_firstboot(argv[2]+6);

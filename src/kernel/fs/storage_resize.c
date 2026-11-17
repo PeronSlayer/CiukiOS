@@ -25,6 +25,7 @@
 #include <ciuki/abi.h>
 #endif
 #include "fatresize.h"
+#include "resize_records.h"
 #include "scandisk.h"
 
 extern void klog(const char *, ...) __attribute__((weak));
@@ -79,7 +80,10 @@ static int precheck(void *ctx, struct blkdev *disk, uint64_t start, uint64_t cou
     fs_page_free(r); fs_page_free(view);
     return e;
 }
-static const struct fatresize_services services = { 0, precheck, report, cancelled };
+/* fx-resizeowner: records bound to the volume's layout follow it inside the
+ * journal or refuse the resize (resize_records.c). */
+static const struct fatresize_services services = { 0, precheck, report, cancelled,
+                                                    resize_records_check, resize_records_relocate };
 
 static void log_result(const char *what, unsigned disk, const struct fatresize_result *r)
 {
@@ -173,6 +177,16 @@ int storage_resize_locked(struct storage *s, unsigned disk, struct ciuki_disk_re
     if (!e && v && !v->fat.mounted) v = 0; /* an unmounted record: nothing to take offline */
     memset(res, 0, sizeof(*res));
     struct fatresize_request q = { 0, 0, r->start, r->sectors, r->new_start, r->new_sectors };
+    /* fx-resizeowner: the system volume's identity is its first LBA << 32 |
+     * serial (owner_system_boot, Setup's bootstrap.state, every ACCOUNT and
+     * OWNER record), and its reserved area holds the crash recorder and the
+     * boot status: its start never moves (Windows Disk Management extends
+     * and shrinks a volume at its end only). */
+    if (!e && system && (r->action == CIUKI_RESIZE_SCHEDULE || r->action == CIUKI_RESIZE_APPLY) &&
+        r->new_start != r->start) {
+        copy_text(res->reason, sizeof(res->reason), "the start of the system drive cannot move");
+        e = -FS_EOPNOTSUPP;
+    }
     if (!e && r->action == CIUKI_RESIZE_QUERY) {
         struct fatresize_info info;
         if (v) e = -FS_EBUSY; /* the mounted volume answers through the busy/restart flag below */

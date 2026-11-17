@@ -33,6 +33,9 @@ FAST = os.environ.get('FATRESIZE_FAST') == '1'
 PARTED = ROOT / 'third_party/parted-fatresize/libparted/fs/r'
 PARTED_SOURCES = sorted((PARTED / 'fat').glob('*.c')) + [PARTED / 'filesys.c',
                                                           ROOT / 'src/kernel/fs/fatresize/ped_shim.c']
+# fx-resizeowner: the resizer's record services (layout-bound records follow
+# the resize inside its journal or refuse it).
+RECORDS = ('resize_records', 'owner_relocate', 'fatview')
 PARTED_FLAGS = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                 '-Wno-sign-compare', '-Wno-pointer-sign', '-Wno-format', '-ffreestanding',
                 '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
@@ -53,6 +56,7 @@ def build():
                     '-D_POSIX_C_SOURCE=200809L', '-pthread', '-I', str(ROOT / 'src/kernel/include'),
                     '-I', str(ROOT / 'src/kernel/fs'), str(ROOT / 'tests/host/fs/fatresize_tool.c'),
                     str(ROOT / 'src/kernel/fs/fatresize.c'), str(ROOT / 'src/kernel/fs/scandisk.c'),
+                    *(str(ROOT / f'src/kernel/fs/{n}.c') for n in RECORDS), str(ROOT / 'src/kernel/lib/sha256.c'),
                     str(ROOT / 'src/kernel/fs/fs_port.c'), str(ROOT / 'src/kernel/lib/fmt.c'), *objects,
                     '-o', str(TOOL)], check=True, env=env)
     for obj in objects:
@@ -76,7 +80,7 @@ def build_stack():
         obj.unlink()
     binary = OUT / 'diskresize_stack'
     kernel = ['fs_port', 'blkreq', 'cache', 'partition', 'path', 'fat', 'vfs', 'fs_ro', 'iso9660', 'ntfs_ro',
-              'ntfs_fs', 'mount', 'disklease', 'pagefile', 'storage_resize', 'fatresize', 'scandisk']
+              'ntfs_fs', 'mount', 'disklease', 'pagefile', 'storage_resize', 'fatresize', 'scandisk', *RECORDS]
     subprocess.run(['clang', '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-std=c17', '-Wall', '-Wextra', '-Werror',
                     '-g', '-O1', '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-pthread',
                     '-Wno-macro-redefined', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
@@ -84,7 +88,7 @@ def build_stack():
                     '-I', str(ROOT / 'sdk/libdisk/include'),
                     *(str(ROOT / f'src/kernel/fs/{n}.c') for n in kernel),
                     str(ROOT / 'src/kernel/drivers/blkpart.c'), str(ROOT / 'src/kernel/lib/fmt.c'),
-                    str(ROOT / 'sdk/libdisk/disk.c'), str(ROOT / 'sdk/libdisk/format.c'), str(ROOT / 'sdk/libdisk/sha256.c'),
+                    str(ROOT / 'src/kernel/lib/sha256.c'), str(ROOT / 'sdk/libdisk/disk.c'), str(ROOT / 'sdk/libdisk/format.c'), str(ROOT / 'sdk/libdisk/sha256.c'),
                     str(ROOT / 'apps/systools/diskmgmt_model.c'), str(ROOT / 'tests/host/fs/fake.c'),
                     str(ROOT / 'tests/host/fs/test_diskresize_stack.c'), str(combined), '-o', str(binary)],
                    check=True, env=env)

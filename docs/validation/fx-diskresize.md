@@ -191,3 +191,42 @@ C: before mounting it.
 `scripts/test/host_fs_tests.sh --diskresize` (also in the full run as group
 `diskresize`), and the updated suites listed in
 `build/codex/fx-diskresize-report.md` with their results.
+
+## Amendment 1 (fx-resizeowner, 2026-11-17): layout-bound records follow the resize
+
+QEMU acceptance `acc-disk-resize` (image 6c767cdb) extended C: from 512 MiB to
+1023 MiB successfully, but the next start logged `[owner] store unavailable ...
+error=-5` and the logon screen stayed unavailable. Cause: an OWNER record's
+proof (`owner_object_proof`) names a directory by its first cluster; libparted
+renumbers every cluster when the FAT grows (`fat_construct_directory` maps each
+first cluster through `fat_op_context_map_cluster`), so `owner_open_resume`'s
+verify failed for every profile. Full analysis, the audit of every record that
+names the physical layout of a FAT volume, and the sources:
+`docs/validation/fx-resizeowner.md`.
+
+Decision (the directive's second option, the way libparted itself treats the
+directory entries it rewrites): records bound to the layout are rewritten by
+the resizer inside the same journalled transaction, or, when a record is a
+recovery record whose replay is still due, the resize is refused with the old
+layout untouched. `fatresize_services` gains `check_records` (before anything
+is written, ahead of ScanDisk) and `relocate_records` (after libparted built
+the new file system, before the journal is placed); writes made through
+`fatresize_view.write_new` are held and committed with the resize journal like
+libparted's own, so a power cut leaves old records with the old layout or new
+records with the new one. The production services are `fs/resize_records.c`
+(OWNER stores through `fs/owner_relocate.c`, the DOS base verification stamp;
+refusals for a pending defragmentation redo, a layout-migration journal and a
+scheduled FAT conversion) over the read-only reader `fs/fatview.c`.
+
+Also refused now: moving the start of the active (boot) partition
+(`validate`, "the start of the boot partition cannot move") and of the system
+volume (`storage_resize_locked`, "the start of the system drive cannot move").
+The installation's volume identity is the system partition's first LBA << 32 |
+serial (Setup's `bootstrap.state`, `machine.sid`, every OWNER and ACCOUNT
+record), and the resizer carries only the reserved-sector count of C:, not the
+crash recorder and boot status records it holds. Windows Disk Management
+likewise extends and shrinks a volume only at its end.
+
+Tests: `tests/host/security/test_resize_owner.py` (run by `--diskresize` and the
+full run's `diskresize` group), with negative controls that reproduce the
+lock-out on the code without the record services.

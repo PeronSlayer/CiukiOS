@@ -371,6 +371,30 @@ static int open_store(bool fresh,const uint32_t sid[3])
     if(!e) e=owner_open(&sys.store,&sys.io,sid,sys.volume,fresh);
     return finish_open(e,fresh);
 }
+/* fx-resizeowner: the directory defragmenter keeps every directory an OWNER
+ * record names by its first cluster (owner_object_proof) where it is. A
+ * store that exists but is not open (recovering, unreadable) pins every
+ * directory of the volume: its records cannot be read to tell them apart. */
+static bool pinned_dir(void *ctx,const struct fat_volume *v,uint32_t first)
+{
+    (void)ctx;
+    if(sys.state==OWNER_SYSTEM_RECOVERING || sys.state==OWNER_SYSTEM_FAILED) return true;
+    if(sys.state!=OWNER_SYSTEM_OPEN) return false;
+    uint8_t proof[32]; owner_proof_raw(v->volume_serial,v->start,true,first,0,0,proof);
+    const struct owner_store *s=&sys.store;
+    for(unsigned i=0;i<s->profile_count;i++) if(!memcmp(proof,s->profiles[i].proof,32)) return true;
+    for(unsigned i=0;i<s->root_count;i++) if(!memcmp(proof,s->roots[i].proof,32)) return true;
+    if(s->active) for(unsigned i=0;i<s->active->count && i<OWNER_PROFILES;i++) if(!memcmp(proof,s->pending[i].proof,32)) return true;
+    return false;
+}
+static void pin_hook(bool install)
+{
+    vfs_lock(sys.vfs,0);
+    struct fat_volume *v=sys.vfs->volumes[sys.drive];
+    if(v && install) { v->pinned_dir=pinned_dir; v->pinned_ctx=&sys; }
+    else if(v && v->pinned_dir==pinned_dir) { v->pinned_dir=0; v->pinned_ctx=0; }
+    vfs_unlock(sys.vfs);
+}
 int owner_system_attach(struct vfs *v,unsigned drive,uint64_t volume,bool readonly)
 {
     if(!v || drive>=26 || sys.vfs) return -EINVAL;
@@ -385,6 +409,7 @@ int owner_system_attach(struct vfs *v,unsigned drive,uint64_t volume,bool readon
     int e=vfs_table_init(v,&sys.table,drive);
     if(e) { sys.state=OWNER_SYSTEM_FAILED; sys.error=e; return e; }
     sys.table_ready=true;
+    pin_hook(true);
     uint32_t sid[3]; e=machine_sid(sid);
     int store=sec_absent("Owner/commit.0"); if(!store) store=sec_absent("Owner/commit.1");
     if(!e && store==-EEXIST) return open_store(false,sid);
@@ -414,7 +439,7 @@ void owner_system_detach(void)
     owner_service_dispatcher(0);
     if(sys.bound) { vfs_lock(sys.vfs,0); if(sys.vfs->policy[sys.drive]==&sys.policy) policy_unbind_locked(sys.vfs,sys.drive); vfs_unlock(sys.vfs); }
     if(sys.state==OWNER_SYSTEM_OPEN || sys.state==OWNER_SYSTEM_RECOVERING) owner_close(&sys.store);
-    if(sys.table_ready) vfs_table_destroy(&sys.table);
+    if(sys.table_ready) { pin_hook(false); vfs_table_destroy(&sys.table); }
     memset(&sys,0,sizeof(sys));
 }
 int owner_system_profile(uint32_t uid,struct ciuki_security_profile *out)

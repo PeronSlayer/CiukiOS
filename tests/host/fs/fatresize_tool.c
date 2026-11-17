@@ -12,9 +12,13 @@
  * lost). With "drop" every write since the last completed flush is undone
  * as well (a volatile write cache that lost its contents), "keep" leaves
  * them (the cache reached the media), "torn" also writes the first half of
- * the interrupted multi-sector command. Prints key=value lines.
+ * the interrupted multi-sector command. "norecords" runs without the
+ * production record services (fx-resizeowner, resize_records.c): the
+ * resizer as it was before them, for negative controls. Prints key=value
+ * lines.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,11 +26,17 @@
 #include <sys/stat.h>
 #include "../../../src/kernel/fs/fatresize.h"
 #include "../../../src/kernel/fs/scandisk.h"
+#include "../../../src/kernel/fs/resize_records.h"
 
 extern unsigned fs_host_contig_live; /* fs_port.c */
 static int fd;
+/* The kernel log of the record services (resize_records.c), one line each. */
+void klog(const char *format, ...)
+{
+    va_list ap; va_start(ap, format); printf("klog: "); vprintf(format, ap); putchar('\n'); va_end(ap);
+}
 static unsigned long long writes, flushes, cut_at, cancel_at, progress_calls;
-static int cut, drop, torn;
+static int cut, drop, torn, norecords;
 struct undo { unsigned long long lba; unsigned count; unsigned char *old; };
 static struct undo *undo; static size_t undo_n, undo_cap;
 
@@ -123,9 +133,11 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "drop")) drop = 1;
         else if (!strcmp(argv[i], "keep")) drop = 0;
         else if (!strcmp(argv[i], "torn")) { drop = 0; torn = 1; }
+        else if (!strcmp(argv[i], "norecords")) norecords = 1;
         else return 2;
     }
-    struct fatresize_services svc = { NULL, precheck, report, cancelled };
+    struct fatresize_services svc = { NULL, precheck, report, cancelled, resize_records_check, resize_records_relocate };
+    if (norecords) svc.check_records = svc.relocate_records = NULL;
     struct fatresize_result r; memset(&r, 0, sizeof(r));
     int e = 0;
     if (!strcmp(cmd, "query")) {

@@ -129,6 +129,7 @@ if [[ ${1:-} == --diskresize ]]; then
     ((missing == 0)) || exit 1
     python3 -B tests/host/fs/test_fatresize.py
     python3 -B tests/host/test_loader_resize.py
+    python3 -B tests/host/security/test_resize_owner.py
     exit 0
 fi
 if [[ ${1:-} == --scandisk-skip ]]; then
@@ -940,6 +941,9 @@ group_diskresize() {
 # with a restart, and the loader's replay of a committed journal.
 python3 -B tests/host/fs/test_fatresize.py
 python3 -B tests/host/test_loader_resize.py
+# fx-resizeowner: a provisioned C: (production ACCOUNT/OWNER) resized,
+# power-cut and defragmented keeps its OWNER store and accounts.
+python3 -B tests/host/security/test_resize_owner.py
 }
 host_run_group diskresize group_diskresize
 group_defrag() {

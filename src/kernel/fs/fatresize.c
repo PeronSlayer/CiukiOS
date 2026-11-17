@@ -505,6 +505,12 @@ static int validate(struct blkdev *d, const struct fatresize_request *q, uint8_t
             reason(r, "not a FAT16 or FAT32 partition"); e = -FS_EINVAL;
         }
         entry_make(h->new_entry, h->old_entry, q->new_start, self->logical ? self->table_lba : 0, q->new_count);
+        /* fx-resizeowner: the boot partition's start is the installation's
+         * volume identity (first LBA << 32 | serial), and its reserved area
+         * (crash recorder, boot status) is not carried to a new start. */
+        if (!e && !self->logical && (h->old_entry[0] & 0x80) && q->new_start != q->old_start) {
+            reason(r, "the start of the boot partition cannot move"); e = -FS_EOPNOTSUPP;
+        }
     }
     fs_page_free(t);
     return e;
@@ -540,6 +546,42 @@ int fatresize_query(struct blkdev *disk, uint64_t start, uint64_t count, struct 
     frp_close();
     r->error = e;
     return e;
+}
+
+/* ---- record services (fx-resizeowner) ----------------------------------- */
+static int view_read_old(void *ctx, uint64_t sector, uint32_t count, void *buffer)
+{
+    struct fr_io *io = ctx;
+    if (sector >= io->old_count || count > io->old_count - sector) return -FS_EINVAL;
+    if (cancelled(io)) return ECANCELED_FR;
+    return dev_read(io->disk, io->old_start + sector, count, buffer);
+}
+static int view_read_new(void *ctx, uint64_t sector, uint32_t count, void *buffer)
+{
+    struct fr_io *io = ctx;
+    if (sector >= io->new_count || count > io->new_count - sector) return -FS_EINVAL;
+    return fr_io_read(io, io->new_start + sector, count, buffer);
+}
+static int view_write_new(void *ctx, uint64_t sector, uint32_t count, const void *buffer)
+{
+    struct fr_io *io = ctx;
+    if (sector >= io->new_count || count > io->new_count - sector) return -FS_EINVAL;
+    return fr_io_write(io, io->new_start + sector, count, buffer);
+}
+static int records(struct fr_io *io, bool relocate)
+{
+    const struct fatresize_services *svc = io->svc;
+    int (*call)(void *, const struct fatresize_view *, char *, size_t) =
+        !svc ? NULL : relocate ? svc->relocate_records : svc->check_records;
+    if (!call) return 0;
+    struct fatresize_view view = { io, io->old_start, io->old_count, io->new_start, io->new_count, view_read_old,
+                                   relocate ? view_read_new : NULL, relocate ? view_write_new : NULL };
+    char text[96]; text[0] = 0;
+    int e = call(svc->ctx, &view, text, sizeof(text));
+    if (e && cancelled(io)) return ECANCELED_FR;
+    if (e) reason(io->res, text[0] ? text : relocate ? "the drive's records could not follow the new layout"
+                                                    : "the drive holds records that cannot follow a resize");
+    return e > 0 ? -FS_EIO : e;
 }
 
 static int commit_and_apply(struct fr_io *io, struct header *h, const struct fr_layout *nl, uint8_t *sector)
@@ -611,6 +653,9 @@ int fatresize_run(struct blkdev *disk, const struct fatresize_request *req,
         else if (found && existing.state == FATRESIZE_STATE_COMMITTED) { reason(r, "an earlier resize must be completed first"); e = -FS_EBUSY; }
     }
     report(&io, 0, "checking");
+    /* fx-resizeowner: records that cannot follow refuse first (cheap, and a
+     * pending redo would otherwise surface as a ScanDisk finding). */
+    if (!e) e = records(&io, false);
     if (!e && services && services->precheck && services->precheck(services->ctx, disk, req->old_start, req->old_count)) {
         reason(r, "ScanDisk found errors on the drive"); e = -FS_EUCLEAN;
     }
@@ -627,6 +672,8 @@ int fatresize_run(struct blkdev *disk, const struct fatresize_request *req,
     }
     if (!e && cancelled(&io)) e = ECANCELED_FR;
     if (!e && nl.fat_type != io.old.fat_type) { reason(r, "the FAT type would change"); e = -FS_EINVAL; }
+    if (!e) e = records(&io, true);
+    if (!e && cancelled(&io)) e = ECANCELED_FR;
     if (!e) e = commit_and_apply(&io, &h, &nl, sector);
     if (!e) report(&io, 100, "done");
     frp_close();

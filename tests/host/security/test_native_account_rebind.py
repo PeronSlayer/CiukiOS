@@ -41,7 +41,8 @@ class NativeAccountRebindTests(unittest.TestCase):
                       'src/kernel/probes/selector.c', 'src/kernel/fs/owner_layout_roots.c',
                       'src/kernel/fs/native_plan.c', 'src/kernel/fs/native_layout.c',
                       'src/kernel/fs/native_layout_io.c', 'src/kernel/fs/native_executor.c',
-                      'src/kernel/fs/native_namespace.c', 'src/kernel/fs/native_policy.c', *OWNER]
+                      'src/kernel/fs/native_namespace.c', 'src/kernel/fs/native_policy.c',
+                      'src/kernel/drivers/blkpart.c', 'src/kernel/fs/partition.c', *OWNER]
             program = tmp / 'native-rebind'
             wraps = ('main', 'owner_vfs_backend', 'owner_open', 'vfs_stat', 'vfs_rename',
                      'acct_frame_alloc', 'native_layout_active')

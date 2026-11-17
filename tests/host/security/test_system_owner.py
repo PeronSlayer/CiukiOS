@@ -36,6 +36,36 @@ def builder():
     return module
 
 
+def build_program(out=OUT):
+    """The H15 harness binary (also used by test_resize_owner.py)."""
+    out.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, TMPDIR=str(out))
+    include = ['-I', str(ROOT / 'apps/accounts'), '-I', str(ROOT / 'sdk/private'),
+               '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include')]
+    objects = []
+    user = [f'apps/accounts/{name}.c' for name in SERVICE]
+    user += ['apps/accounts/kernel_adapter.c', 'apps/accounts/server.c', 'apps/accounts/owner_kernel.c',
+             'apps/accounts/firstboot.c', 'sdk/private/accounts_link.c', 'apps/desktop/users.c']
+    for source in user:
+        obj = out / (source.replace('/', '_') + '.o')
+        subprocess.run(['clang', *WARN, '-D_POSIX_C_SOURCE=200809L', *SANITIZE, *include,
+                        '-c', str(ROOT / source), '-o', str(obj)], check=True, env=env)
+        objects.append(str(obj))
+    kernel = ['tests/host/security/system_owner_test.c', 'tests/host/proc/signal_legacy.c',
+              'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
+              'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
+              'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
+              'src/kernel/lib/sha256.c', 'src/kernel/lib/fmt.c', 'src/kernel/lib/tzrule.c',
+              'src/kernel/probes/selector.c', 'src/kernel/drivers/blkpart.c', 'src/kernel/fs/partition.c', *OWNER]
+    program = out / 'system_owner'
+    subprocess.run(['clang', *WARN, '-Wl,--gc-sections', '-Wl,--wrap=owner_vfs_backend',
+                    '-Wl,--wrap=owner_open', '-Wl,--wrap=vfs_stat', '-Wl,--wrap=vfs_rename',
+                    '-Wl,--wrap=acct_frame_alloc', '-Wl,--wrap=native_layout_active', *SANITIZE, '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L',
+                    '-pthread', '-Wno-unused-function', *include, '-I', str(ROOT / 'src/kernel/fs'),
+                    *[str(ROOT / s) for s in kernel], *objects, '-o', str(program)], check=True, env=env)
+    return program
+
+
 class SystemOwnerTests(unittest.TestCase):
     def volume(self):
         subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, capture_output=True)
@@ -64,29 +94,7 @@ class SystemOwnerTests(unittest.TestCase):
     def test_system_owner(self):
         image = self.volume()
         env = dict(os.environ, TMPDIR=str(OUT))
-        include = ['-I', str(ROOT / 'apps/accounts'), '-I', str(ROOT / 'sdk/private'),
-                   '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include')]
-        objects = []
-        user = [f'apps/accounts/{name}.c' for name in SERVICE]
-        user += ['apps/accounts/kernel_adapter.c', 'apps/accounts/server.c', 'apps/accounts/owner_kernel.c',
-                 'apps/accounts/firstboot.c', 'sdk/private/accounts_link.c', 'apps/desktop/users.c']
-        for source in user:
-            obj = OUT / (source.replace('/', '_') + '.o')
-            subprocess.run(['clang', *WARN, '-D_POSIX_C_SOURCE=200809L', *SANITIZE, *include,
-                            '-c', str(ROOT / source), '-o', str(obj)], check=True, env=env)
-            objects.append(str(obj))
-        kernel = ['tests/host/security/system_owner_test.c', 'tests/host/proc/signal_legacy.c',
-                  'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
-                  'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
-                  'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
-                  'src/kernel/lib/sha256.c', 'src/kernel/lib/fmt.c', 'src/kernel/lib/tzrule.c',
-                  'src/kernel/probes/selector.c', *OWNER]
-        program = OUT / 'system_owner'
-        subprocess.run(['clang', *WARN, '-Wl,--gc-sections', '-Wl,--wrap=owner_vfs_backend',
-                        '-Wl,--wrap=owner_open', '-Wl,--wrap=vfs_stat', '-Wl,--wrap=vfs_rename',
-                        '-Wl,--wrap=acct_frame_alloc', '-Wl,--wrap=native_layout_active', *SANITIZE, '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L',
-                        '-pthread', '-Wno-unused-function', *include, '-I', str(ROOT / 'src/kernel/fs'),
-                        *[str(ROOT / s) for s in kernel], *objects, '-o', str(program)], check=True, env=env)
+        program = build_program()
         cut = OUT / 'cut.img'
         shutil.copyfile(image, cut)
         result = subprocess.run([str(program), str(image), str(cut)], capture_output=True, text=True, env=env, timeout=300)

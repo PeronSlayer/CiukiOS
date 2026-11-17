@@ -9,6 +9,10 @@ libparted subset the code is written against (`src/kernel/fs/fatresize/`:
 `include/parted/*.h`, `ped_shim.c`, freestanding `libc/` headers) and the
 glue (`src/kernel/fs/fatresize.c`): block I/O on the whole disk through the
 resize journal, the partition-table entry, progress and cancellation.
+The glue also lets the caller rewrite records that name the volume's physical
+layout inside the same journal, after libparted built the new file system
+(fx-resizeowner: `fatresize_services.relocate_records`,
+`src/kernel/fs/resize_records.c`); libparted itself is unchanged by this.
 
 Changes to the upstream files (each marked `CiukiOS port note Cn`):
 
