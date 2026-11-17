@@ -88,6 +88,7 @@ void dd_native_stop(void);
 DDRESULT dd_native_window_mode(uintptr_t, DWORD, DWORD);
 DDRESULT dd_native_exclusive_window(uintptr_t, BOOL);
 BOOL dd_native_window_live(uintptr_t);
+void dd_native_record_modes(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
 DDRESULT dd_present(struct dd_surface *, BOOL, DWORD);
 DDRESULT dd_create_surface(DD *, const DDDESC *, DD **, void *);
 DDRESULT dd_create_palette(DD *, DWORD, PALETTEENTRY *, DD **, void *);

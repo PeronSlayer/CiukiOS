@@ -232,9 +232,15 @@ void desk_focus(struct desktop *d, int i)
     int revoke=0;
     if (d->v3_lease_state) {
         /* CDS can precede the drawable. Consume exactly one handoff from its
-         * marked carrier to a mode-sized popup, never to a composed dialog.
-         * After a frame the kernel watchdog no longer protects an invisible
-         * dialog, even when that dialog belongs to the lease's own process. */
+         * marked carrier to a mode-sized popup.
+         * fx-hlvideo: any other activation inside the lease holder's
+         * application keeps the lease as well (Windows 98 sends
+         * WM_ACTIVATEAPP, and DirectDraw leaves exclusive mode, only when
+         * activation crosses applications). USER draws that application's
+         * GDI windows on the leased screen (user32 display.c, the exclusive
+         * GDI presenter), so its dialogs stay visible. Half-Life's engine
+         * window took the activation from its DirectDraw launcher window
+         * and every such move revoked the 800x600x16 mode (trial upd6). */
         int handoff=0;
         if (d->v3_lease_state==1 && d->v3_lease_carrier==d->v3_lease_window &&
             d->v3_lease_carrier && d->focus>=0 &&
@@ -247,7 +253,7 @@ void desk_focus(struct desktop *d, int i)
                 (uint32_t)b.h/c->v3_scale==d->v3_lease_h;
         }
         if (handoff) d->v3_lease_carrier=0;
-        else revoke=1;
+        else if (d->v3_lease_state!=1 || !desk_lease_same_app(d,i,d->v3_lease_pid)) revoke=1;
     }
     desk_v3_pointer_release(d);
     struct ciuki_input_event e = { .monotonic_ns = d->now_ns };

@@ -129,6 +129,7 @@ static DDRESULT API enum_modes(DD *c, DWORD flags, const DDDESC *filter,
         modes[count++] = (struct dd_mode){width, height, b};
     }
   }
+  DWORD given = 0, stopped = 0;
   for (DWORD i = 0; i < count; i++) {
     struct dd_mode *m = &modes[i];
     if (filter &&
@@ -142,9 +143,18 @@ static DDRESULT API enum_modes(DD *c, DWORD flags, const DDDESC *filter,
     describe_mode(m, &desc, c->generation);
     if (!(flags & DDEDM_REFRESHRATES))
       desc.old.flags &= ~DDSD_REFRESHRATE;
-    if (!callback(&desc.old, context))
+    given++;
+    if (!callback(&desc.old, context)) {
+      stopped = 1;
       break;
+    }
   }
+  if (dd_backend == &dd_native_backend)
+    dd_native_record_modes(c->generation, flags,
+                           filter && (filter->flags & DDSD_WIDTH) ? filter->width : 0,
+                           filter && (filter->flags & DDSD_HEIGHT) ? filter->height : 0,
+                           filter && (filter->flags & DDSD_PIXELFORMAT) ? filter->pixel.bits : 0,
+                           given, stopped);
   return 0;
 }
 static DDRESULT API enum_surfaces(DD *c, DWORD flags, const DDDESC *filter,

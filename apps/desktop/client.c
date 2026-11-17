@@ -4152,6 +4152,19 @@ static void v2_lease_refused(struct desktop *d, int i, const struct desk_packet 
     desk_put32(b+68,(uint32_t)(error<0 && error>=-4095 ? error : -EIO));
     desk_queue(d,i,&m);
 }
+/* fx-hlvideo: Windows 98 activation belongs to an application, not to one
+ * of its windows. WM_ACTIVATEAPP is sent only when activation moves to a
+ * window of another application (Microsoft, WM_ACTIVATEAPP), and DirectDraw
+ * gives up exclusive mode only then (Wine 10.0 wined3d device.c
+ * device_process_message -> ddraw.c device_parent_activate). A full-screen
+ * lease therefore belongs to the active application: any of its windows may
+ * ask for the mode, and activating another of its windows keeps it. I is a
+ * client index, PID the application. */
+int desk_lease_same_app(const struct desktop *d, int i, uint32_t pid)
+{
+    return pid && i>=0 && i<DESK_CLIENTS && d->clients[i].window && !d->clients[i].internal &&
+        d->clients[i].pid==pid;
+}
 /* One lease request path for both envelopes; returns the signed error. */
 static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
 {
@@ -4159,12 +4172,16 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
     if (!p->flags) {
         c->v3_lease_wanted=0;
         if(d->v3_reactivate_pending==i+1)d->v3_reactivate_pending=0;
-        if (d->v3_lease_state && d->v3_lease_window!=c->window_id) error=-EPERM;
+        /* fx-hlvideo: a window that does not hold the lease has nothing to
+         * release (CDS(NULL) after the program's DirectDraw window took the
+         * mode). Success, never another window's revocation. */
+        if (d->v3_lease_state && d->v3_lease_window!=c->window_id) error=0;
         else if (d->v3_lease_state) { desk_v3_revoke(d); if (d->v3_lease_state) error=d->v3_lease_state==3 ? -EIO : -EBUSY; }
     }
     else if (d->v3_lease_state==3) error=-EIO; /* terminal recovery, not a prepare retry */
     else if (d->display_recovery_state!=CIUKI_DISPLAY_RECOVERY_NORMAL) error=-EBUSY;
-    else if (d->focus!=i || d->power.state || d->sh.user_gate || d->sh.levels || d->v3_lease_state) error=-EBUSY;
+    else if (!desk_lease_same_app(d,d->focus,c->pid) || d->power.state || d->sh.user_gate || d->sh.levels ||
+             d->v3_lease_state) error=-EBUSY;
     else if (p->flags==DESK_V3_LEASE_CARRIER &&
              !desk_v3_lease_carrier_valid(c->v3_style,c->owner_id)) error=-EINVAL;
     else if (!d->v3_lease) error=-ENOSYS;
@@ -5130,12 +5147,26 @@ int desk_v3_mode(const struct ciuki_display_info *info, unsigned w, unsigned h, 
     }
     return best>=0 ? info->modes[best].id : -ENODEV;
 }
+/* fx-hlvideo: the window of I's application that still wants a lease,
+ * I itself first; -1 if none. */
+static int c_lease_wanted(const struct desktop *d, int i)
+{
+    if (i<0 || i>=DESK_CLIENTS) return -1;
+    if (d->clients[i].v3_lease_wanted) return i;
+    for (int k=0;k<DESK_CLIENTS;k++)
+        if (k!=i && d->clients[k].v3_lease_wanted && desk_lease_same_app(d,k,d->clients[i].pid)) return k;
+    return -1;
+}
 void desk_v3_reactivate(struct desktop *d, int i)
 {
     if (d->display_recovery_state!=CIUKI_DISPLAY_RECOVERY_NORMAL) return;
     if (i<0 || d->v3_lease_state || d->power.state || d->sh.user_gate || d->sh.levels || d->sh.switcher || !d->v3_lease) return;
-    struct desk_client *c=&d->clients[i];
-    if (!c->v3_lease_wanted) {d->v3_reactivate_pending=0;return;}
+    /* fx-hlvideo: activating any window of the application regrants the
+     * mode one of its windows still wants (its DirectDraw window, while the
+     * program's own render window takes the activation). */
+    int j=c_lease_wanted(d,i);
+    if (j<0) {d->v3_reactivate_pending=0;return;}
+    struct desk_client *c=&d->clients[j];
     /* Finish the restored desktop frame before suspending it again. Otherwise
      * a rapid activation can strand the restoration watchdog behind a healthy
      * new exclusive lease. Failed repaint defers regrant to heartbeat recovery. */
@@ -5152,12 +5183,12 @@ void desk_v3_reactivate(struct desktop *d, int i)
     d->v3_lease_preferred_mode=c->v3_lease_mode;
     int error=d->v3_lease(d,c->pid,1,c->v3_lease_w,c->v3_lease_h,c->v3_lease_bpp,d->v3_lease_generation);
     d->v3_lease_preferred_mode=0;
-    if (error) {d->v3_lease_error=error;v3_lease_event(d,i,0);return;}
+    if (error) {d->v3_lease_error=error;v3_lease_event(d,j,0);return;}
     d->v3_lease_started=d->now_ns;
     desk_layout_cancel(d);
     d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
     exclusive_liveness(d);
     d->v3_lease_carrier=0;
     d->v3_lease_w=c->v3_lease_w; d->v3_lease_h=c->v3_lease_h; d->v3_lease_bpp=c->v3_lease_bpp;
-    v3_lease_event(d,i,1);
+    v3_lease_event(d,j,1);
 }

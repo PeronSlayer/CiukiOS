@@ -22,6 +22,8 @@ static struct {
   BOOL(API *show)(uintptr_t, int);
   BOOL(API *foreground)(uintptr_t);
   DWORD(API *window_thread)(uintptr_t, DWORD *);
+  uintptr_t(API *get_foreground)(void);
+  void(API *presented)(DWORD, DWORD);
 } user;
 static BOOL bind_user(void) {
   if (user.get_dc)
@@ -44,6 +46,8 @@ static BOOL bind_user(void) {
   user.show = GetProcAddress(module, "ShowWindow");
   user.foreground = GetProcAddress(module, "SetForegroundWindow");
   user.window_thread = GetProcAddress(module, "GetWindowThreadProcessId");
+  user.get_foreground = GetProcAddress(module, "GetForegroundWindow");
+  user.presented = GetProcAddress(module, "w32_user_display_presented");
   return user.get_dc && user.release_dc && user.client_to_screen;
 }
 static BOOL display(struct dd_display *out) {
@@ -92,6 +96,10 @@ static DDRESULT submit(DWORD action, const struct dd_lease *lease,
           0 ||
       a.error || !a.result)
     return a.error == 16 ? DDERR_WASSTILLDRAWING : DDERR_SURFACELOST;
+  /* fx-hlvideo: from now on USER's GDI presenter sends only what GDI draws
+   * over this program's frames. */
+  if (action == W32_DISPLAY_FRAME && user.presented)
+    user.presented(lease->token, lease->generation);
   return 0;
 }
 static DDRESULT frame(const struct dd_lease *lease, const struct w32_dib *dib) {
@@ -240,8 +248,13 @@ DDRESULT dd_native_window_mode(uintptr_t hwnd, DWORD width, DWORD height) {
 }
 
 /* DirectDraw may receive the hidden launcher before the rendering window.
- * Unless NOWINDOWCHANGES was requested, activate it through USER's normal
- * desktop protocol before asking for exclusive display ownership. */
+ * Unless NOWINDOWCHANGES was requested, show it (Wine 10.0 wined3d
+ * swapchain.c sets up the full-screen window with SWP_SHOWWINDOW |
+ * SWP_NOACTIVATE). fx-hlvideo: activate it only when the application is
+ * not already the active one; the desktop grants the mode to any window of
+ * the active application. Re-activating the cooperative window every time
+ * moved Half-Life's activation off its engine window and back, and each
+ * move cost the mode (trial upd6: 19 grants and revokes). */
 DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes) {
   extern DWORD API GetCurrentThreadId(void);
   if (!bind_user() || !user.show || !user.foreground || !user.window_thread || !user.get_window_long)
@@ -250,9 +263,49 @@ DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes) {
       (user.get_window_long(hwnd,-16) & 0x40000000u /* WS_CHILD */))
     return DDERR_INVALIDPARAMS;
   if (!changes) return 0;
+  uintptr_t active = user.get_foreground ? user.get_foreground() : 0;
+  DWORD pid = 0, own = 0;
+  user.window_thread(hwnd, &own); /* HWND belongs to this thread (checked above) */
+  if (active && user.window_thread(active, &pid) && own && pid == own) {
+    user.show(hwnd, 8 /* SW_SHOWNA */);
+    return 0;
+  }
   user.show(hwnd, 5 /* SW_SHOW */);
   return user.foreground(hwnd) ? 0 : DDERR_NOEXCLUSIVEMODE;
 }
 BOOL dd_native_window_live(uintptr_t hwnd) {
   return bind_user() && user.window_thread && user.window_thread(hwnd,0)!=0;
+}
+
+/* fx-hlvideo: one record per EnumDisplayModes call, so a trial log shows
+ * what a program asked for and how many modes it was given (Half-Life's
+ * Video modes list). Never per mode, never per frame. */
+static char *put_text(char *at, char *end, const char *text) {
+  while (*text && at < end)
+    *at++ = *text++;
+  return at;
+}
+static char *put_number(char *at, char *end, DWORD value) {
+  char digits[10];
+  unsigned n = 0;
+  do {
+    digits[n++] = (char)('0' + value % 10);
+    value /= 10;
+  } while (value && n < sizeof(digits));
+  while (n && at < end)
+    *at++ = digits[--n];
+  return at;
+}
+void dd_native_record_modes(DWORD generation, DWORD flags, DWORD width,
+                            DWORD height, DWORD bpp, DWORD given, DWORD stopped) {
+  char line[160], *at = line, *end = line + sizeof(line) - 1;
+  const char *names[] = {"[ddraw] enum-modes generation=", " flags=", " filter=", "x", "x",
+                         " given=", " stopped="};
+  DWORD values[] = {generation, flags, width, height, bpp, given, stopped};
+  for (unsigned i = 0; i < 7; i++) {
+    at = put_text(at, end, names[i]);
+    at = put_number(at, end, values[i]);
+  }
+  *at = 0;
+  w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, (DWORD)(at - line), 0);
 }
