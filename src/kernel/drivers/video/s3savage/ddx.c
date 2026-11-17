@@ -95,7 +95,15 @@ static void xf86ExecX86int10(xf86Int10InfoPtr r)
             memset(d->bios_scratch,0,256);
             failed(d,d->services.int10_data ? d->services.int10_data(d->services.ctx,r,d->bios_scratch,256) : -95);
         } else failed(d,d->services.int10(d->services.ctx,r));
-        if (!d->error && function>=0x4f00 && (r->ax&0xffff)!=0x004f) failed(d,-5);
+        /* fx-q3lease: only the transport (a refused, faulted or timed-out
+         * firmware call) is an error here. A VBE status other than 004Fh is
+         * the BIOS's answer and upstream reads it where it matters, exactly
+         * like xorg-server's xf86ExecX86int10: savage_vbe.c ignores it for
+         * SavageGetBIOSModes (4F01h per listed mode, 4F14h/0201h refresh
+         * query), SavageGetDevice (4F14h/0103h) and the refresh/device sets
+         * of SavageSetVESAMode, and VBESetVBEMode checks its own 4F02h. On a
+         * 1024x768 panel the S3 BIOS answers 014Fh for listed modes it does
+         * not drive; turning that into -EIO faulted every ScreenInit. */
     }
 }
 static Bool VBESetVBEMode(vbeInfoPtr vbe, int mode, void *crtc)

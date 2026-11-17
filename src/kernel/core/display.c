@@ -680,16 +680,29 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
                 present_provider=provider;
             } else if (e && provider) {
                 int recovered=provider->end();
-                if (!recovered) {
-                    recovered=fbdev_change_commit(&previous);
-                    if(!recovered)changed(); /* republish the new mapping generation after rollback */
-                }
-                if (recovered && !biosvm_video_prepare()) recovered=restore();
-                provider->complete(!recovered);
-                if (recovered) {
-                    present_previous=previous;
-                    present_provider=provider; /* retain recovery ownership */
-                    e=recovered;
+                if (!recovered && !biosvm_video_prepare()) {
+                    /* fx-q3lease item 4: the driver released the head (its
+                     * desktop snapshot is restored). As for a refused head,
+                     * the video BIOS sets this request now instead of
+                     * failing it; the driver alone decides whether its
+                     * failure was a fault that disables it. */
+                    provider->complete(true);
+                    provider=0;
+                    path="native-failed-firmware-vbe";
+                    e=apply(id,&next);
+                    if (e) restore();
+                } else {
+                    if (!recovered) {
+                        recovered=fbdev_change_commit(&previous);
+                        if(!recovered)changed(); /* republish the new mapping generation after rollback */
+                    }
+                    if (recovered && !biosvm_video_prepare()) recovered=restore();
+                    provider->complete(!recovered);
+                    if (recovered) {
+                        present_previous=previous;
+                        present_provider=provider; /* retain recovery ownership */
+                        e=recovered;
+                    }
                 }
             }
         }
@@ -1531,12 +1544,20 @@ int display_fullscreen_end(void)
     }
     if (fullscreen_tail>=0) {
         if (registry_quiesce(fullscreen_tail,fullscreen_tail_generation,fullscreen_tail_idle) ||
-            registry_release(fullscreen_tail,fullscreen_tail_generation)) { switching=false; return -EIO; }
+            registry_release(fullscreen_tail,fullscreen_tail_generation)) {
+            klog("[display] fullscreen_restore step=tail-release error=%d",-EIO);
+            switching=false; return -EIO;
+        }
         fullscreen_tail=-1;
     }
     uint8_t info[256]; struct fb_device next;
     int e, native_result=0, fallback_result=0;
     bool fallback=false;
+    /* fx-q3lease item 6 (trial machine, DOS VBE 800x600 return frozen with
+     * desktop-restore as the last durable record): one durable record
+     * between the local releases above and the owner that restores the
+     * desktop, so the next log names the step that did not finish. */
+    display_fullscreen_checkpoint(fullscreen_native ? "native-restore" : "firmware-restore",0);
     if (fullscreen_native) {
         e=native_result=fullscreen_provider->end();
         next=previous; /* only remap the saved layout after native proof */

@@ -1827,13 +1827,23 @@ static int ddx_leave_vt(void)
     return e ? -V86_EIO : 0;
 }
 
+/* fx-q3lease item 6: a full-screen return and its desktop restore fallback
+ * wait for the broker at most this long (the trial machine froze in a DOS
+ * return with no record after desktop-restore). A holder that never releases
+ * becomes a logged refusal and the machine keeps running. */
+#define FULLSCREEN_END_LOCK_MS (DDX_BUDGET_MS+2000u) /* longer than any legitimate holder: one bounded DDX transaction */
 int biosvm_video_switch_timing(uint16_t mode,const uint8_t crtc[59],uint8_t info[256],uint32_t *rate)
 {
     if (!info || mode < 0x100 || mode >= 0x200 || !g_current || g_current == vm_thread ||
         !(read_eflags() & V86_IF)) return -EINVAL;
     int e = biosvm_init_for(drivers_input_firmware());
     if (e) return e;
-    kmutex_lock(&request_mutex);
+    /* fx-q3lease item 6: also the desktop restore fallback of a full-screen
+     * return; never an unbounded wait on the display worker. */
+    if (!kmutex_lock_until(&request_mutex,deadline_after_ms(FULLSCREEN_END_LOCK_MS))) {
+        klog("[biosvm] step=switch state=broker-timeout mode=%x error=%d bound_ms=%u",mode,-V86_ETIMEDOUT,FULLSCREEN_END_LOCK_MS);
+        return -V86_ETIMEDOUT;
+    }
     if (fullscreen_video) { e=-EBUSY; goto done; }
     if (family_disabled(BIOS_VIDEO)) { e = -V86_EIO; goto done; }
     if ((e = video_owner("switch")) || (e = claim_video())) goto done;
@@ -2344,7 +2354,12 @@ void biosvm_xddx_services(const struct xddx_bios_lease *lease,struct xddx_servic
 int biosvm_video_fullscreen_end(uint16_t mode, uint8_t info[256])
 {
     if (!info || !g_current || g_current==vm_thread || !(read_eflags()&V86_IF)) return -EINVAL;
-    kmutex_lock(&request_mutex);
+    if (!kmutex_lock_until(&request_mutex,deadline_after_ms(FULLSCREEN_END_LOCK_MS))) {
+        struct task *holder=request_mutex.owner;
+        klog("[biosvm] step=fullscreen_end state=broker-timeout error=%d bound_ms=%u holder=%s",
+             -V86_ETIMEDOUT,FULLSCREEN_END_LOCK_MS,holder ? holder->name : "-");
+        return -V86_ETIMEDOUT;
+    }
     int e=-V86_EIO;
     if (family_disabled(BIOS_VIDEO)) {
         /* Execution returned and revoked its aperture. Drop transaction

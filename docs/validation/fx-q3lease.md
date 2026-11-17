@@ -87,3 +87,198 @@ The lead must verify CDS-ready at
 GPU RGB565/D24S8 drawing, Alt-Tab/restoration and exit on the Savage hardware.
 Host tests cannot prove
 physical mode programming or Quake III reaching its menu.
+
+## 2026-11-16 round: app modes and DOS returns on the upstream Savage DDX
+
+Directive: `docs/directives/fx-q3lease.md` (items 1-5 and Amendment 1, item 6).
+Hardware evidence: owner trial, 2026-11-16, S3 SuperSavage/IX `5333:8c2e`,
+1024x768 TFT panel without EDID, desktop mode 280 (118h), BIOS mode list of
+37 ids (28 admitted by the loader). The private log excerpts are not
+reproduced here.
+
+### Sources
+
+- xf86-video-savage 2.3.9, `src/savage_vbe.c` (vendored unmodified in
+  `third_party/xf86-video-savage-2.3.9/upstream/`): `SavageGetBIOSModes`
+  calls `xf86ExecX86int10` for 4F01h on every listed mode below 200h and for
+  the 4F14h/0201h refresh query, and decides on the returned mode-info fields
+  without reading the VBE status. `SavageGetDevice` (4F14h/0103h) and the
+  refresh and device sets of `SavageSetVESAMode` (4F14h/0001h, 0003h) also
+  ignore the status. `SavageSetVESAMode` only logs a failed `VBESetVBEMode`.
+  Release: https://www.x.org/releases/individual/driver/xf86-video-savage-2.3.9.tar.bz2
+- xorg-server 1.7.7 `hw/xfree86/vbe/vbe.c` (vendored as
+  `third_party/xorg-server-headers/src/vbe.c`): `VBESetVBEMode` returns
+  `R16(ax) == 0x4f`; `xf86ExecX86int10` itself executes the interrupt and does
+  not interpret the status.
+  Release: https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2
+- VESA BIOS Extension (VBE) Core Functions Standard 2.0/3.0, function return
+  status: AL=4Fh function supported, AH=00h successful, AH=01h failed (so
+  014Fh is a refusal by the BIOS, not a transport fault).
+- The fx-xddx VT model (`docs/design/xddx.md`): the DDX leaves the CRTC
+  (LeaveVT restores the state it saved) before the firmware or a guest owns
+  it, and restores the desktop on its return, as the X server does across a
+  VT switch.
+
+### Item 1: cause of -EIO for app modes
+
+`src/kernel/drivers/video/s3savage/ddx.c`, the glue's `xf86ExecX86int10`,
+turned any VBE status other than 004Fh into a latched -EIO for **every**
+firmware call. Upstream never does that. On the panel BIOS, ScreenInit's
+`savage_ddx_valid_mode` runs `SavageGetBIOSModes` over the whole 4F00h list.
+The first listed mode the BIOS refuses (status 014Fh) faulted the DDX before
+any mode set. The trial log matches:
+
+- the cursor mapping (`mtrr wc base=e8ebf000 size=4096`) happens after the
+  4F00h query and the layout;
+- no mapping of the new scanout size follows, so the failure is before
+  `platform_alias`;
+- the 3 MiB remap is the rollback recommit of the desktop;
+- the game thread blocked only about 28 ms in that second, so no 4F02h mode
+  set ran;
+- each attempt left the DDX in `SAVAGE_DDX_FAULT` and added one strike, so
+  exactly three failures disabled the provider and the fourth request went
+  `path=firmware-vbe`.
+
+The panel set-refresh call (4F14h/0001h) can answer 014Fh on a fixed-timing
+panel and was a second occurrence of the same class. The model fixture
+answered 004Fh to everything, so the defect was invisible on the host.
+
+Fix (whole class): the bridge latches only transport errors, the ones the
+service returns. The VBE status goes back to the caller as in xorg-server.
+`VBESetVBEMode` keeps its own 4F02h check. Upstream returns FALSE there and
+`SavageSetVESAMode` only logs it; the port latches it, so a mode the BIOS
+refused is never published as set. This deviation is recorded in
+`third_party/xf86-video-savage-2.3.9/PATCHES.md` item 5. The 4F01h scratch
+buffer is zeroed before each call, so a refused mode yields no match.
+Upstream would keep the previous mode's data.
+
+Regression: `tests/host/savage_platform_test.c` `panel_lease` models the
+trial machine: BAR0 MMIO, BAR1 LFB, no BAR2, 15532032 bytes of VRAM, the
+28-mode panel catalogue plus three ids answered 014Fh, and a fixed-refresh
+014Fh. It leases 112h/111h/115h/114h/118h/117h from a 118h desktop. On the
+old bridge it aborts with `panel lease 0x112 begin=-5`; with the fix all six
+publish the listed geometry and pitch, restore, and leave zero strikes.
+
+### Item 2: step records
+
+`platform.c` logs one `[savage-ddx] step=<name> mode=<id> error=<e> state=<ddx state>`
+record for each failing step:
+
+- `savage_display_begin`: claim, tuple, vbe-info, layout, cursor-space,
+  cursor-claim, cursor-map, cob-claim, open, screen-init, palette, sync,
+  alias.
+- `set_timing`/`set_mode`: set-borrowed, set-tuple, set-timing, switch-mode,
+  set-palette, set-sync, set-alias.
+- `publish`: publish-lfb, publish-release.
+- `end`: end-layout, end-claim, end-release.
+
+The VT transitions are always recorded, including success: `leave_vt` at end
+(`savage_ddx_close` is the upstream LeaveVT), and `leave_vt`/`enter_vt` on
+suspend/resume. Test: a firmware failure records `step=vbe-info mode=273
+error=-5`, and every panel lease records `step=leave_vt ... error=0`.
+
+### Item 3: firmware lease and `framebuffer_absent`
+
+The trial-log line `savage quarantined reason=framebuffer_absent` came from
+the owner's generic `decline()` wording. The engine was not quarantined: fbdev
+deferred the attempt (`attempt deferred stage=begin reason=mode_change`,
+fx-accelrace) because the next mode transaction (the lease revoke) was
+already in flight. The summary nevertheless flipped to `accelerated=0`.
+
+Decision: for this reason, `decline()` records `[accel] savage deferred
+reason=framebuffer_absent quarantined=0` and changes neither the session
+summary nor the quarantine. `fbdev_change_end` schedules the next attempt
+against the leased framebuffer as before. Test: `tests/host/savage2d_test.c`,
+the last case.
+
+Observation for the lead: in the trial log the firmware lease was revoked
+about 300 ms after the grant, when focus returned to the game's main window,
+with no `cds-restore` record and no `[3d] probe phase=mode_ready` request.
+The game left full screen before asking for a 3D context in the lease, so the
+deferral was not what put it in a window. With item 1 fixed, the request takes
+the native lease path.
+
+### Item 4: strikes and immediate fallback
+
+- Strikes count only a real DDX fault (`SAVAGE_DDX_FAULT`), now also in
+  `set_timing`, and a failed recovery (`complete(false)`). A clean refusal
+  never disables the provider.
+- `display_set_impl`: when the provider fails after `begin` and its `end`
+  released the head cleanly, the video BIOS sets the same request at once
+  (`path=native-failed-firmware-vbe`), as for a head refused before scanout.
+  The desktop is recommitted only if the BIOS cannot run, as before.
+  Test: `tests/host/display_test.c`, "fx-q3lease present".
+
+### Item 6 (Amendment 1): DOS full-screen return on a DDX-owned desktop
+
+Evidence: Duke Nukem 3D used VESA 101h then 103h through the firmware, went
+back to text mode 3, and was returned by the hotkey. The last durable record
+is `fullscreen_step=desktop-restore`; the next durable record of a good
+return is the `bios-call` checkpoint of the VESA driver's 4F02h 118h. The
+freeze is therefore between those two checkpoints, in one of:
+
+- the LFB tail release;
+- the firmware broker lock in `biosvm_video_fullscreen_end`;
+- the VESA driver's steps before its first BIOS call;
+- that checkpoint's own sync.
+
+The available records cannot narrow it further. In this session the Savage
+provider was disabled by the three strikes of item 1, which is why DOS VBE ran
+through the firmware.
+
+Decisions:
+
+1. **No unbounded wait.** `biosvm_video_fullscreen_end` and
+   `biosvm_video_switch_timing` (the restore fallback) take the broker with
+   `kmutex_lock_until`. The bound is `DDX_BUDGET_MS + 2000` ms, longer than
+   any legitimate holder (one bounded DDX transaction). On timeout they log
+   `[biosvm] step=fullscreen_end|switch state=broker-timeout ... holder=<task>`
+   and refuse. `display_fullscreen_end` then records `fullscreen_restore ...
+   primary_result=` and returns a result.
+2. **Name the owner that restores.** A durable checkpoint
+   `fullscreen_step=native-restore|firmware-restore` sits between the local
+   releases and the restoring owner. A failed tail release logs
+   `fullscreen_restore step=tail-release`.
+3. **LeaveVT before firmware.** On a DDX-owned desktop a VBE guest runs
+   through the DDX provider. A switch to a standard VGA mode ends the provider
+   (LeaveVT restores the desktop registers) before the firmware sets the
+   mode. Text guests never begin a DDX head. The return restores through the
+   firmware only when the DDX no longer owns the head. Host test
+   `fx-q3lease DOS return`: the trial sequence (101h, 103h, text, return)
+   three times, a text-only guest three times, and a broker timeout. It checks
+   that the provider end precedes every firmware mode set and that each
+   return names its restore owner.
+
+### Driver-lifetime storage (kernel boot-map headroom)
+
+The provider's DDX context and the two retained VGA snapshots (a
+`cvga_state` with the font planes in `platform.c` and `engine_ddx.c`) were
+static .bss: 567016 B inside the 16 MiB boot map. The integration head was
+12 KiB short of the build guard.
+
+The X server allocates the same records at run time:
+
+- `SavageGetRec`: `xnfcalloc` of `driverPrivate` (savage_driver.c);
+- `vgaHWGetHWRec`: `xnfcalloc` (xorg-server 1.7.7 vgaHW.c);
+- `vgaHWSaveFonts`: `xalloc` of the font and text buffers.
+
+`s3savage/permanent.h` takes them once from a permanent NORMAL-zone page run
+claimed `MM_KERNEL`, as fx-lowmem's `dosvm_init` does. The engine allocates
+at its first start. The provider allocates at driver start (`savage2d_init`)
+and again in `prepare`; a failure is a clean refusal, and the video BIOS
+serves the request. The two snapshots stay separate, because a native lease
+keeps the provider's saved desktop while the engine re-attaches. Measured on
+canonical i686 objects, .bss went from 300652 to 760 B (platform.o) and from
+267128 to 4 B (engine_ddx.o). `test_savage_ddx.py` guards both below 64 KiB.
+
+### Residual risk
+
+- The exact freeze point of the DOS return is not proven. The new
+  `firmware-restore` and broker-timeout records will name it on the next
+  occurrence.
+- After a broker timeout, the restore fallback needs the same broker. It
+  then fails with a logged result instead of hanging, and the desktop stays
+  in the DOS mode until a later restore succeeds.
+- The panel catalogue model reproduces the class of BIOS answers, not the
+  real BIOS's per-mode answers. The first native lease on hardware must be
+  checked with the records listed in the report.

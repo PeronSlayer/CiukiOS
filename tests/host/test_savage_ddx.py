@@ -70,6 +70,11 @@ def main():
         obj = OUT / (name + '.o')
         run(['clang', *canonical, '-I', ROOT / 'src/kernel/include', '-c', SOURCE.parent / name, '-o', obj])
         objects.append(obj)
+    # fx-q3lease: driver-lifetime DDX/VGA storage comes from permanent page
+    # runs at driver start, never from the kernel image's boot map.
+    for name in ('platform.c', 'engine_ddx.c'):
+        row = subprocess.check_output(['size', OUT / (name + '.o')], text=True).splitlines()[1].split()
+        assert int(row[2]) < 64 * 1024, (name, 'bss', row[2])
     for name in ('services.c','vga_mode.c','vgahw.c','resources.c','dri1.c'):
         obj=OUT/('xddx-'+name+'.o')
         run(['clang', *canonical, '-I', ROOT/'src/kernel/include', '-c', SOURCE.parent.parent/'xddx'/name, '-o', obj])
@@ -89,7 +94,7 @@ def main():
                 seen[fields[2]] = obj
     undefined = subprocess.check_output(['nm', '-u', OUT / 'ddx-kernel.o'], text=True)
     assert not re.search(r'__(?:add|sub|mul|div|float|fix|extend|trunc|cmp|eq|ne|lt|le|gt|ge)\w*(?:df|sf)', undefined), undefined
-    print('Savage DDX: i686 target, FPU audit, nm duplicate-symbol audit PASS', flush=True)
+    print('Savage DDX: i686 target, FPU audit, nm duplicate-symbol audit, provider/engine .bss below 64 KiB PASS', flush=True)
 
 
 if __name__ == '__main__':
