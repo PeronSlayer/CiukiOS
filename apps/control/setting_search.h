@@ -1568,8 +1568,9 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_PERFORMANCE, "Let me specify my own settings | Specifica impostazioni personalizzate"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Let the system manage virtual memory | Consenti al sistema di gestire la memoria virtuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Managed automatically by the system | Gestita automaticamente dal sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Maximum (KB) | Massimo (KB)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Memory: | Memoria:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PERFORMANCE, "Minimum (KB)          Maximum (KB) | Minimo (KB)           Massimo (KB)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Minimum (KB) | Minimo (KB)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Mobile or docking system | Sistema portatile o docking"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Network server | Server di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "None | Nessuna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */

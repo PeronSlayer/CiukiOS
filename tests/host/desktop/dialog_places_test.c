@@ -163,7 +163,8 @@ int main(int argc,char **argv)
     assert(!strcmp(p->entries[5].label,"Original tones (D:)") && !strcmp(p->entries[6].label,"CIUKI USB (E:)"));
     assert(p->rows[2].selected && !p->rows[1].selected && !p->rows[4].selected);
     assert(d->items[F_PLACES].box.x+d->items[F_PLACES].box.w<d->items[F_LIST].box.x);
-    assert(du_next_deadline(&u)==500000000ull);
+    assert(du_dialog_deadline(&u)==500000000ull); /* the Places poll; fx-caretblink adds the focused filename caret's own, earlier, blink deadline to du_next_deadline */
+    assert(du_next_deadline(&u)<=500000000ull);
     render(&u,argv[1],"places-open");
     const struct du_item *rows=d->items[F_PLACES].items;
     d->items[F_PLACES].scroll=1;
