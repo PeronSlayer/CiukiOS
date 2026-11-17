@@ -149,7 +149,9 @@ class RegistryTests(unittest.TestCase):
     def test_census_exports_and_builtin_store(self):
         self.assertEqual(stubs.verify_store(self.out/'builtin/builtin-store.json'),3)
         coverage=json.loads((self.out/'builtin/coverage.json').read_text())
-        self.assertEqual({k:len(v) for k,v in coverage.items()},{'advapi32.dll':38,'version.dll':7,'lz32.dll':3})
+        # fx-w32exports: 38 census names plus the 214 Windows 98 SE ADVAPI32 4.80
+        # exports the facade lacked (scripts/win32/win98_exports.py).
+        self.assertEqual({k:len(v) for k,v in coverage.items()},{'advapi32.dll':38+214,'version.dll':7,'lz32.dll':3})
         for dll,rows in coverage.items():
             exports={n for e in census.inspect((self.out/'builtin'/dll).read_bytes())['exports'] for n in e['names']}
             self.assertTrue(set(rows)<=exports)

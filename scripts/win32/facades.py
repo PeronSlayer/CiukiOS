@@ -10,7 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts.win32 import census, stubs, stub_signatures
+from scripts.win32 import census, stubs, stub_signatures, win98_exports
 
 CORE = ROOT / 'sdk/win32'
 CENSUS = ROOT / 'docs/design/research/win32-layer-2026-10-14.md'
@@ -23,6 +23,9 @@ def build(out):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     names = stubs.imports(CENSUS.read_text())
+    # fx-w32exports: every Windows 98 SE export of these DLLs (win98_exports).
+    for dll in DLLS:
+        names.setdefault(dll, set()).update(win98_exports.names(dll))
     required = out / 'required.txt'
     required.write_text('\n'.join(dll + '!' + name for dll in DLLS for name in sorted(names.get(dll, ()))) + '\n')
     stubs.generate([required], out)
@@ -63,7 +66,7 @@ def build(out):
         sources = [CORE/'services/bytes.c', CORE/'services/stack.S']
         if stem == 'advapi32':
             sources += [CORE/'advapi32'/n for n in ('registry.c','registry_ex.c','security.c','text.c','rpc.c','gate.S',
-                                                    'identity.c','unicode.c')]  # sec-user-05 token/SID/name facade
+                                                    'identity.c','unicode.c','trustee.c')]  # sec-user-05 token/SID/name facade; fx-w32exports trustees
         elif stem == 'version':
             sources += [CORE/'version/version.c', CORE/'version/install.c', CORE/'services/files.c', CORE/'advapi32/text.c']
         else:
@@ -89,7 +92,7 @@ def build(out):
             nm = subprocess.run(['llvm-nm','--defined-only',str(obj)],check=True,capture_output=True,text=True).stdout
             # Public facade implementations have stdcall decoration; helper
             # functions and the cdecl libmspack API never become PE exports.
-            if source.name in ('registry.c','registry_ex.c','security.c','identity.c','unicode.c','version.c','install.c','lz32.c'):
+            if source.name in ('registry.c','registry_ex.c','security.c','identity.c','unicode.c','trustee.c','version.c','install.c','lz32.c'):
                 implemented.update(re.findall(r'\b_([A-Za-z][A-Za-z0-9_]*)@\d+\b', nm))
                 for name,bytes_ in re.findall(r'\bT _([A-Za-z][A-Za-z0-9_]*W)@(\d+)\b',nm):
                     run(['llvm-objcopy','--redefine-sym',f'_{name}@{bytes_}=_w32_real_{name}@{bytes_}',obj])
@@ -101,6 +104,9 @@ def build(out):
         run(['clang',*flags,'-c',gates,'-o',obj]);objects.append(obj)
         # Windows version API language names share KERNEL32's NLS data.
         forwards = {n: 'kernel32.'+n for n in ('VerLanguageNameA','VerLanguageNameW')} if stem == 'version' else {}
+        lacking = win98_exports.implemented(dll) - implemented
+        if lacking:
+            raise ValueError(dll + ' lacks Windows 98 implementations: ' + ', '.join(sorted(lacking)))
         unresolved = names.get(dll,set()) - implemented - forwards.keys()
         source = out/(stem+'-stubs.c')
         bodies=[stub_signatures.body(dll,n,f'stub{i}',i) for i,n in enumerate(sorted(unresolved))]

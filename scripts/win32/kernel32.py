@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
-from scripts.win32 import stubs,stub_signatures
+from scripts.win32 import stubs,stub_signatures,win98_exports
 ROOT=Path(__file__).resolve().parents[2]
 FORWARDS={name:'ntdll.'+target for name,target in {
     'InitializeCriticalSection':'RtlInitializeCriticalSection',
@@ -65,15 +65,27 @@ def build(out,base,flags):
     imported=stubs.imports((ROOT/'docs/design/research/win32-layer-2026-10-14.md').read_text())['kernel32.dll']
     imported|=stubs.imports((ROOT/'docs/design/win32-census/fixtures.txt').read_text()).get('kernel32.dll',set())
     imported|=stubs.acceptance_imports('kernel32.dll')  # f5-15B
-    missing=sorted((imported|REQUIRED_VFS)-exports.keys()-FORWARDS.keys())
+    # fx-w32exports: every Windows 98 SE KERNEL32 export (win98_exports).
+    imported|=win98_exports.names('kernel32.dll')
+    lacking=win98_exports.implemented('kernel32.dll')-exports.keys()
+    if lacking:raise ValueError('kernel32 lacks Windows 98 implementations: '+', '.join(sorted(lacking)))
+    aliases={}
+    for name,target in win98_exports.KERNEL32_ALIASES.items():
+        if target not in exports:raise ValueError('kernel32 alias target missing: '+target)
+        aliases[name]=exports[target]
+    imported|=aliases.keys()
+    missing=sorted((imported|REQUIRED_VFS)-exports.keys()-FORWARDS.keys()-aliases.keys())
+    pins=win98_exports.KERNEL32_ORDINALS
+    pin=lambda name:f' @{pins[name]} NONAME' if name in pins else ''
     stub=['/* SPDX-License-Identifier: LGPL-2.1-or-later */',stub_signatures.DECLARATIONS]
     definitions=['; SPDX-License-Identifier: LGPL-2.1-or-later','LIBRARY kernel32.dll','EXPORTS']
-    definitions += ['    '+name+'='+value for name,value in sorted(exports.items())]
+    definitions += ['    '+name+'='+value+pin(name) for name,value in sorted(exports.items())]
     definitions += ['    '+name+'='+value for name,value in sorted(FORWARDS.items()) if name not in exports]
+    definitions += ['    '+name+'='+value for name,value in sorted(aliases.items())]
     for i,name in enumerate(missing):
         body,target,audit=stub_signatures.body('kernel32.dll',name,f'missing_{i}',i)
         stub.append(body)
-        definitions.append(f'    {name}={target}')
+        definitions.append(f'    {name}={target}'+pin(name))
     (out/'kernel32-remainder.c').write_text('\n'.join(stub)+'\n')
     obj=out/'kernel32-remainder.obj'
     subprocess.run(['clang',*flags,'-c',str(out/'kernel32-remainder.c'),'-o',str(obj)],check=True);objects.append(str(obj))
@@ -89,7 +101,8 @@ def build(out,base,flags):
     raw=image.read_bytes();pe=struct.unpack_from('<I',raw,60)[0];size=struct.unpack_from('<I',raw,pe+80)[0]
     coverage=[]
     for name in sorted(imported):
-        row={'name':name,'status':'W21 returning Unicode stub (120)' if name in UNICODE_STUBS else 'implemented' if name in exports else 'forwarder '+FORWARDS[name] if name in FORWARDS else 'W21 typed failure'}
+        row={'name':name,'status':'W21 returning Unicode stub (120)' if name in UNICODE_STUBS else 'implemented' if name in exports else 'forwarder '+FORWARDS[name] if name in FORWARDS else 'alias '+aliases[name] if name in aliases else 'W21 typed failure'}
+        if name in pins:row['ordinal']=pins[name]
         if name in missing:
             _,_,audit=stub_signatures.body('kernel32.dll',name,'audit',0)
             row['failure']=audit['failure'];row['abi']=audit

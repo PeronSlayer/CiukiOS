@@ -346,8 +346,10 @@ class KernelLoaderTests(unittest.TestCase):
         for source in ('docs/design/research/win32-layer-2026-10-14.md','docs/design/win32-census/fixtures.txt'):
             expected.update(stubs.imports((ROOT/source).read_text()).get('kernel32.dll',set()))
         expected.update(stubs.acceptance_imports('kernel32.dll'))  # f5-15B acceptance installers
+        from scripts.win32 import win98_exports  # fx-w32exports: Windows 98 SE KERNEL32 4.10
+        expected.update(win98_exports.names('kernel32.dll')|set(win98_exports.KERNEL32_ALIASES))
         self.assertEqual({e['name'] for e in coverage['exports']},expected)
-        self.assertTrue(expected<=exports)
+        self.assertTrue(expected-set(win98_exports.KERNEL32_ORDINALS)<=exports)
         self.assertTrue({'VerLanguageNameA','VerLanguageNameW','GetVersion','GetVersionExA','GetVersionExW'}<=exports)
         self.assertEqual(coverage['deferred_vfs'],[])
         self.assertEqual(set(coverage['required_vfs']),{'LockFile','LockFileEx','UnlockFile','UnlockFileEx'})

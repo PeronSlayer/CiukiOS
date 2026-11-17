@@ -1,0 +1,342 @@
+"""Windows 98 SE export obligations of the CiukiOS system DLLs (fx-w32exports).
+
+Every name below is an export of the Windows 98 SE DLL (or, where marked, one
+that period games and installers import) which the CiukiOS DLL lacked when
+the directive's inventory ran (docs/validation/fx-w32exports.md). The DLL
+builders add these names to the set they must export: a name the CiukiOS
+sources implement is exported as that implementation; any other name becomes
+a W21 stub with the failure convention given here, the convention Windows 98
+itself returns for an API it exports but does not implement
+(ERROR_CALL_NOT_IMPLEMENTED, 120, with the API's documented failure value).
+
+Sources:
+* KERNEL32 4.10 and ADVAPI32 4.80 export sets: Geoff Chappell, "KERNEL32
+  Functions" https://www.geoffchappell.com/studies/windows/win32/kernel32/api/
+  and "ADVAPI32 Functions" .../win32/advapi32/api/ (version columns 4.10 and
+  4.80 on the Windows line); ordinal-only KERNEL32 exports: Chappell
+  .../kernel32/history/ords410.htm and Wine 10.0 dlls/kernel32/kernel32.spec
+  ("win95 dlls import kernel32.dll by ordinal").
+* ABI widths: the pinned Wine 10.0 .spec files (stub_signatures.CATALOG).
+* DirectX 5 DSETUP.DLL ordinals: export directory of the DirectX 5
+  redistributable (metadata only, read from the private acceptance media).
+
+Conventions (stub_signatures): 0 FALSE/NULL/zero, 1 E_NOTIMPL,
+2 MMSYSERR_NOTSUPPORTED, 3 the error code 120 itself (LSTATUS/DWORD-error
+APIs), 4 -1 (INVALID_HANDLE_VALUE, INVALID_FILE_SIZE, HFILE_ERROR),
+None no defined failure value (the stub stops the program with
+STATUS_NOT_IMPLEMENTED when called; loading still succeeds).
+IMPL marks a name a CiukiOS source must implement; a build without it fails.
+"""
+# SPDX-License-Identifier: LGPL-2.1-or-later
+IMPL = 'impl'
+
+
+def _table(spec):
+    out = {}
+    for convention, names in spec:
+        for name in names.split():
+            if name in out:
+                raise ValueError('duplicate Windows 98 export obligation ' + name)
+            out[name] = convention
+    return out
+
+
+# Windows 95/98 KERNEL32 ordinal-only exports (no name in the export table).
+# Ordinals from Wine 10.0 kernel32.spec 1-100 and Chappell's 4.10 table
+# (101-122); names are Wine's where Wine has the entry (ABI widths).
+KERNEL32_ORDINALS = {
+    'VxDCall0': 1, 'VxDCall1': 2, 'VxDCall2': 3, 'VxDCall3': 4, 'VxDCall4': 5, 'VxDCall5': 6,
+    'VxDCall6': 7, 'VxDCall7': 8, 'VxDCall8': 9,
+    'k32CharToOemA': 10, 'k32CharToOemBuffA': 11, 'k32OemToCharA': 12, 'k32OemToCharBuffA': 13,
+    'k32LoadStringA': 14, 'k32wsprintfA': 15, 'k32wvsprintfA': 16, 'CommonUnimpStub': 17,
+    'GetProcessDword': 18, 'ThunkTheTemplateHandle': 19, 'DosFileHandleToWin32Handle': 20,
+    'Win32HandleToDosFileHandle': 21, 'DisposeLZ32Handle': 22, 'GDIReallyCares': 23,
+    'GlobalAlloc16': 24, 'GlobalLock16': 25, 'GlobalUnlock16': 26, 'GlobalFix16': 27,
+    'GlobalUnfix16': 28, 'GlobalWire16': 29, 'GlobalUnWire16': 30, 'GlobalFree16': 31,
+    'GlobalSize16': 32, 'HouseCleanLogicallyDeadHandles': 33, 'GetWin16DOSEnv': 34,
+    'LoadLibrary16': 35, 'FreeLibrary16': 36, 'GetProcAddress16': 37, 'AllocMappedBuffer': 38,
+    'FreeMappedBuffer': 39, 'OT_32ThkLSF': 40, 'ThunkInitLSF': 41, 'LogApiThkLSF': 42,
+    'ThunkInitLS': 43, 'LogApiThkSL': 44, 'Common32ThkLS': 45, 'ThunkInitSL': 46,
+    'LogCBThkSL': 47, 'ReleaseThunkLock': 48, 'RestoreThunkLock': 49, 'W32S_BackTo32': 51,
+    'GetThunkBuff': 52, 'GetThunkStuff': 53, 'K32WOWCallback16': 54, 'K32WOWCallback16Ex': 55,
+    'K32WOWGetVDMPointer': 56, 'K32WOWHandle32': 57, 'K32WOWHandle16': 58,
+    'K32WOWGlobalAlloc16': 59, 'K32WOWGlobalLock16': 60, 'K32WOWGlobalUnlock16': 61,
+    'K32WOWGlobalFree16': 62, 'K32WOWGlobalAllocLock16': 63, 'K32WOWGlobalUnlockFree16': 64,
+    'K32WOWGlobalLockSize16': 65, 'K32WOWYield16': 66, 'K32WOWDirectedYield16': 67,
+    'K32WOWGetVDMPointerFix': 68, 'K32WOWGetVDMPointerUnfix': 69, 'K32WOWGetDescriptor': 70,
+    'IsThreadId': 71, 'K32RtlLargeIntegerAdd': 72, 'K32RtlEnlargedIntegerMultiply': 73,
+    'K32RtlEnlargedUnsignedMultiply': 74, 'K32RtlEnlargedUnsignedDivide': 75,
+    'K32RtlExtendedLargeIntegerDivide': 76, 'K32RtlExtendedMagicDivide': 77,
+    'K32RtlExtendedIntegerMultiply': 78, 'K32RtlLargeIntegerShiftLeft': 79,
+    'K32RtlLargeIntegerShiftRight': 80, 'K32RtlLargeIntegerArithmeticShift': 81,
+    'K32RtlLargeIntegerNegate': 82, 'K32RtlLargeIntegerSubtract': 83,
+    'K32RtlConvertLongToLargeInteger': 84, 'K32RtlConvertUlongToLargeInteger': 85,
+    '_LeaveSysLevel_NoThk': 86, 'SSOnBigStack': 87, 'SSCall': 88, 'FT_PrologPrime': 89,
+    'QT_ThunkPrime': 90, 'PK16FNF': 91, 'GetPK16SysVar': 92, 'GetpWin16Lock': 93,
+    '_CheckNotSysLevel': 94, '_ConfirmSysLevel': 95, '_ConfirmWin16Lock': 96,
+    '_EnterSysLevel': 97, '_LeaveSysLevel': 98, 'RefreshDaylightInformation': 99,
+    'TerminateThreadEx': 100, 'BoostFileCache': 101, 'TlsAllocGlobal': 102, 'TlsFreeGlobal': 103,
+    'RPCHACKORAMA': 104, 'lstrtolW': 105, 'k32wcsicmp': 106, 'k32wcsupr': 107, 'lstrchrA': 108,
+    'lstrcspnA': 109, 'lstrncpyA': 110, 'lstrrchrA': 111, 'lstrstrA': 112, 'lstrchrW': 113,
+    'k32wcscmp': 114, 'k32wcsncmp': 115, 'lstrncpyW': 116, 'k32iswctype': 117, 'k32towupper': 118,
+    'GetCryptApiExponentValue': 120, 'ThunkConnect32NonLocking': 121, 'SetTaskmonControl': 122,
+}
+
+# Windows 98 exports these undecorated names as the ANSI functions (Chappell:
+# lstrcat, lstrcmp, ... "4.0 to 4.90 (Windows only)"); IsBadHuge*Ptr are the
+# 32-bit IsBad*Ptr (Wine kernel32.spec forwards them the same way).
+KERNEL32_ALIASES = {'lstrcat': 'lstrcatA', 'lstrcmp': 'lstrcmpA', 'lstrcmpi': 'lstrcmpiA',
+                    'lstrcpy': 'lstrcpyA', 'lstrcpyn': 'lstrcpynA', 'lstrlen': 'lstrlenA',
+                    'IsBadHugeReadPtr': 'IsBadReadPtr', 'IsBadHugeWritePtr': 'IsBadWritePtr'}
+
+KERNEL32 = _table([
+    (IMPL, '''AddAtomA AddAtomW FindAtomA FindAtomW GetAtomNameA GetAtomNameW DeleteAtom InitAtomTable
+        AreFileApisANSI SetFileApisToANSI SetFileApisToOEM FlushInstructionCache IsDebuggerPresent
+        FatalExit FatalAppExitA FatalAppExitW OpenMutexA OpenMutexW GetConsoleCP GetConsoleOutputCP
+        GetErrorMode ConvertToGlobalHandle MakeCriticalSectionGlobal ReinitializeCriticalSection
+        UninitializeCriticalSection RegisterServiceProcess GetProcessFlags OpenVxDHandle
+        VirtualQueryEx VirtualProtectEx CreateDirectoryExA CreateDirectoryExW
+        GetProfileIntW GetProfileSectionW GetPrivateProfileSectionW GetPrivateProfileSectionNamesW
+        WriteProfileStringW WriteProfileSectionW WritePrivateProfileSectionW
+        EnumResourceTypesA EnumResourceTypesW EnumResourceLanguagesA EnumResourceLanguagesW
+        GetProcessHeaps GetProcessShutdownParameters SetProcessShutdownParameters
+        SetThreadExecutionState GetSystemTimeAdjustment GetDaylightFlag IsSystemResumeAutomatic
+        OpenProfileUserMapping CloseProfileUserMapping GetCommProperties
+        DosFileHandleToWin32Handle Win32HandleToDosFileHandle
+        GetpWin16Lock _EnterSysLevel _LeaveSysLevel _LeaveSysLevel_NoThk _CheckNotSysLevel
+        _ConfirmSysLevel _ConfirmWin16Lock ReleaseThunkLock RestoreThunkLock
+        K32RtlLargeIntegerAdd K32RtlEnlargedIntegerMultiply K32RtlEnlargedUnsignedMultiply
+        K32RtlEnlargedUnsignedDivide K32RtlExtendedLargeIntegerDivide K32RtlExtendedMagicDivide
+        K32RtlExtendedIntegerMultiply K32RtlLargeIntegerShiftLeft K32RtlLargeIntegerShiftRight
+        K32RtlLargeIntegerArithmeticShift K32RtlLargeIntegerNegate K32RtlLargeIntegerSubtract
+        K32RtlConvertLongToLargeInteger K32RtlConvertUlongToLargeInteger
+        k32CharToOemA k32CharToOemBuffA k32OemToCharA k32OemToCharBuffA
+        OpenWaitableTimerA OpenWaitableTimerW InterlockedExchangeAdd SetCriticalSectionSpinCount'''),
+    # Windows 95/98/Me export these but do not support them (Microsoft Learn:
+    # "Windows 95/98/Me: Unsupported"); same Windows 98 result.
+    (0, '''CopyFileExA CopyFileExW GetProcessPriorityBoost GetThreadPriorityBoost ReadFileScatter
+        SetProcessPriorityBoost SetThreadPriorityBoost VirtualAllocEx VirtualFreeEx WriteFileGather'''),
+    (4, 'FindFirstFileExA FindFirstFileExW SetThreadIdealProcessor'),
+    # Windows 98 exports these, but implements them as ERROR_CALL_NOT_IMPLEMENTED
+    # stubs (NT-only features) or CiukiOS lacks the backing service: FALSE/NULL/0.
+    (0, '''BackupRead BackupSeek BackupWrite BeginUpdateResourceA BeginUpdateResourceW
+        BuildCommDCBA BuildCommDCBAndTimeoutsA BuildCommDCBAndTimeoutsW BuildCommDCBW
+        CommConfigDialogA CommConfigDialogW ContinueDebugEvent CreateIoCompletionPort
+        CreateRemoteThread DebugActiveProcess DefineDosDeviceA DefineDosDeviceW
+        EndUpdateResourceA EndUpdateResourceW EnumCalendarInfoA EnumCalendarInfoExA
+        EnumCalendarInfoExW EnumCalendarInfoW EnumDateFormatsA EnumDateFormatsExA EnumDateFormatsExW
+        EnumDateFormatsW EnumSystemCodePagesA EnumSystemCodePagesW EnumSystemLocalesW
+        EnumTimeFormatsA EnumTimeFormatsW FindCloseChangeNotification FindNextChangeNotification
+        FoldStringA FoldStringW GenerateConsoleCtrlEvent GetCPInfoExA GetCalendarInfoA
+        GetCalendarInfoW GetCommConfig GetDefaultCommConfigA GetDefaultCommConfigW
+        GetDevicePowerState GetMailslotInfo GetNumberOfConsoleMouseButtons GetProcessTimes
+        GetProcessWorkingSetSize GetQueuedCompletionStatus GetThreadSelectorEntry GetThreadTimes
+        Heap32First Heap32ListFirst Heap32ListNext Heap32Next PurgeComm QueryDosDeviceA
+        QueryDosDeviceW ReadConsoleOutputA ReadConsoleOutputAttribute ReadConsoleOutputCharacterW
+        ReadConsoleOutputW ReadDirectoryChangesW RequestDeviceWakeup RequestWakeupLatency
+        CancelDeviceWakeupRequest ScrollConsoleScreenBufferA ScrollConsoleScreenBufferW
+        SetCalendarInfoA SetCalendarInfoW SetCommConfig SetComputerNameA SetComputerNameW
+        SetConsoleActiveScreenBuffer SetConsoleCP SetConsoleOutputCP SetDefaultCommConfigA
+        SetDefaultCommConfigW SetLocaleInfoA SetLocaleInfoW SetMailslotInfo SetVolumeLabelW
+        SetProcessWorkingSetSize SetSystemPowerState SetSystemTimeAdjustment
+        SetThreadAffinityMask SetThreadLocale SetTimeZoneInformation Toolhelp32ReadProcessMemory
+        TransmitCommChar UpdateResourceA UpdateResourceW WaitCommEvent WaitForDebugEvent WriteConsoleInputW InvalidateNLSCache
+        GetHandleContext SetHandleContext CreateSocketHandle GetProcessDword
+        GlobalAlloc16 GlobalLock16 GlobalUnlock16 GlobalFix16 GlobalWire16 GlobalUnWire16
+        GlobalSize16 LoadLibrary16 GetProcAddress16 GetThunkBuff GetThunkStuff GetPK16SysVar
+        GetWin16DOSEnv ThunkInitLSF ThunkInitLS SSOnBigStack
+        K32WOWGetVDMPointer K32WOWGetVDMPointerFix K32WOWGlobalAlloc16 K32WOWGlobalLock16
+        K32WOWGlobalAllocLock16 K32WOWGlobalLockSize16 K32WOWHandle16 K32WOWHandle32
+        K32WOWGlobalUnlock16 MapHModuleLS MapHModuleSL'''),
+    (3, '''CreateTapePartition EraseTape GetTapeParameters GetTapePosition GetTapeStatus PrepareTape
+        SetTapeParameters SetTapePosition WriteTapemark GetWriteWatch ResetWriteWatch'''),
+    (4, '''CreateConsoleScreenBuffer CreateMailslotA CreateMailslotW FindFirstChangeNotificationA
+        FindFirstChangeNotificationW GetCompressedFileSizeA GetCompressedFileSizeW'''),
+    # Windows 95/98 internals (VxD, 16-bit thunks, Win32s, private string and
+    # callback helpers) without a failure value: exported so that an importer
+    # loads; a call stops with STATUS_NOT_IMPLEMENTED and one diagnostic.
+    (None, '''VxDCall0 VxDCall1 VxDCall2 VxDCall3 VxDCall4 VxDCall5 VxDCall6 VxDCall7 VxDCall8
+        k32LoadStringA k32wsprintfA k32wvsprintfA CommonUnimpStub ThunkTheTemplateHandle
+        DisposeLZ32Handle GDIReallyCares GlobalUnfix16 GlobalFree16 HouseCleanLogicallyDeadHandles
+        FreeLibrary16 AllocMappedBuffer FreeMappedBuffer OT_32ThkLSF LogApiThkLSF LogApiThkSL
+        Common32ThkLS ThunkInitSL LogCBThkSL W32S_BackTo32 K32WOWCallback16 K32WOWCallback16Ex
+        K32WOWGlobalFree16 K32WOWGlobalUnlockFree16 K32WOWYield16 K32WOWDirectedYield16
+        K32WOWGetVDMPointerUnfix K32WOWGetDescriptor IsThreadId SSCall FT_PrologPrime QT_ThunkPrime
+        PK16FNF RefreshDaylightInformation TerminateThreadEx BoostFileCache TlsAllocGlobal
+        TlsFreeGlobal RPCHACKORAMA lstrtolW k32wcsicmp k32wcsupr lstrchrA lstrcspnA lstrncpyA
+        lstrrchrA lstrstrA lstrchrW k32wcscmp k32wcsncmp lstrncpyW k32iswctype k32towupper
+        GetCryptApiExponentValue ThunkConnect32NonLocking SetTaskmonControl
+        AllocLSCallback AllocSLCallback FreeLSCallback FreeSLCallback GetLSCallbackTarget
+        GetLSCallbackTemplate GetSLCallbackTarget GetSLCallbackTemplate IsLSCallback IsSLCallback
+        Callback4 Callback8 Callback12 Callback16 Callback20 Callback24 Callback28 Callback32
+        Callback36 Callback40 Callback44 Callback48 Callback52 Callback56 Callback60 Callback64
+        MapHInstLS MapHInstLS_PN MapHInstSL MapHInstSL_PN UnMapLSFixArray CloseSystemHandle
+        CreateKernelThread GetBinaryType GetProductName HeapSetFlags K32_NtCreateFile
+        K32_RtlNtStatusToDosError NotifyNLSUserCache ResetNLSUserInfoCache RegisterSysMsgHandler
+        SignalSysMsgHandlers SetMessageWaitingIndicator SetDaylightFlag QueryNumberOfEventLogRecords
+        QueryOldestEventLogRecord TlsAllocInternal TlsFreeInternal _DebugOut _DebugPrintf dprintf'''),
+])
+
+# ADVAPI32 4.80 (Windows 98 SE): NT security, event log and service APIs that
+# Windows 98 exports as ERROR_CALL_NOT_IMPLEMENTED stubs.
+ADVAPI32 = _table([
+    (IMPL, '''BuildExplicitAccessWithNameA BuildExplicitAccessWithNameW BuildTrusteeWithNameA
+        BuildTrusteeWithNameW BuildTrusteeWithSidA BuildTrusteeWithSidW
+        BuildImpersonateTrusteeA BuildImpersonateTrusteeW
+        BuildImpersonateExplicitAccessWithNameA BuildImpersonateExplicitAccessWithNameW
+        GetTrusteeNameA GetTrusteeNameW GetTrusteeTypeA GetTrusteeTypeW
+        GetMultipleTrusteeA GetMultipleTrusteeW GetMultipleTrusteeOperationA
+        GetMultipleTrusteeOperationW MapGenericMask'''),
+    (0, '''AccessCheckAndAuditAlarmA AccessCheckAndAuditAlarmW AddAce AddAuditAccessAce
+        AdjustTokenGroups AllocateLocallyUniqueId AreAllAccessesGranted AreAnyAccessesGranted
+        BackupEventLogA BackupEventLogW CancelOverlappedAccess ClearEventLogA ClearEventLogW
+        CloseEventLog
+       
+       
+        CreatePrivateObjectSecurity CreateProcessAsUserA CryptAcquireContextW CryptContextAddRef
+        CryptDuplicateHash CryptDuplicateKey CryptEnumProviderTypesA CryptEnumProviderTypesW
+        CryptEnumProvidersA CryptEnumProvidersW CryptGetDefaultProviderA CryptGetDefaultProviderW
+        CryptSetProviderExA CryptSetProviderExW CryptSetProviderW CryptSignHashW
+        CryptVerifySignatureW DeleteAce DeregisterEventSource DestroyPrivateObjectSecurity
+        DuplicateToken DuplicateTokenEx EnumDependentServicesA EnumDependentServicesW
+        EnumServicesStatusA EnumServicesStatusW EqualPrefixSid FindFirstFreeAce GetAce
+        GetAclInformation GetCurrentHwProfileW GetKernelObjectSecurity GetNumberOfEventLogRecords
+        GetOldestEventLogRecord GetPrivateObjectSecurity
+        GetSecurityDescriptorControl GetSecurityDescriptorDacl GetSecurityDescriptorGroup
+        GetSecurityDescriptorOwner GetSecurityDescriptorSacl
+        GetServiceDisplayNameA GetServiceDisplayNameW GetServiceKeyNameA GetServiceKeyNameW
+        ImpersonateLoggedOnUser ImpersonateNamedPipeClient IsValidAcl IsValidSecurityDescriptor
+        LogonUserA LogonUserW LookupAccountNameA LookupAccountNameW LookupPrivilegeDisplayNameA
+        LookupPrivilegeDisplayNameW LookupPrivilegeNameA LookupPrivilegeNameW MakeAbsoluteSD
+        MakeSelfRelativeSD NotifyBootConfigStatus NotifyChangeEventLog ObjectCloseAuditAlarmA
+        ObjectCloseAuditAlarmW ObjectDeleteAuditAlarmA ObjectDeleteAuditAlarmW ObjectOpenAuditAlarmA
+        ObjectOpenAuditAlarmW ObjectPrivilegeAuditAlarmA ObjectPrivilegeAuditAlarmW
+        OpenBackupEventLogA OpenBackupEventLogW OpenEventLogA OpenEventLogW PrivilegeCheck
+        PrivilegedServiceAuditAlarmA PrivilegedServiceAuditAlarmW QueryServiceConfigA
+        QueryServiceLockStatusA QueryServiceLockStatusW QueryServiceObjectSecurity ReadEventLogA
+        ReadEventLogW RegisterEventSourceA RegisterEventSourceW RegisterServiceCtrlHandlerA
+        RegisterServiceCtrlHandlerW ReportEventA ReportEventW SetAclInformation
+        SetKernelObjectSecurity SetPrivateObjectSecurity SetSecurityDescriptorGroup
+        SetSecurityDescriptorSacl SetServiceBits SetServiceObjectSecurity SetServiceStatus
+        SetThreadToken SetTokenInformation StartServiceCtrlDispatcherA StartServiceCtrlDispatcherW
+        '''),
+    # Win32 error-code results (ERROR_CALL_NOT_IMPLEMENTED returned, not FALSE).
+    (3, '''BuildSecurityDescriptorA BuildSecurityDescriptorW GetAccessPermissionsForObjectA
+        GetAccessPermissionsForObjectW GetAuditedPermissionsFromAclA GetAuditedPermissionsFromAclW
+        GetEffectiveRightsFromAclA GetEffectiveRightsFromAclW GetExplicitEntriesFromAclA
+        GetExplicitEntriesFromAclW GetNamedSecurityInfoA GetNamedSecurityInfoExA
+        GetNamedSecurityInfoExW GetNamedSecurityInfoW GetSecurityInfo GetSecurityInfoExA
+        GetSecurityInfoExW LookupSecurityDescriptorPartsA LookupSecurityDescriptorPartsW
+        SetEntriesInAccessListA SetEntriesInAccessListW SetEntriesInAclA SetEntriesInAclW
+        SetEntriesInAuditListA SetEntriesInAuditListW SetNamedSecurityInfoA SetNamedSecurityInfoExA
+        SetNamedSecurityInfoExW SetNamedSecurityInfoW SetSecurityInfo SetSecurityInfoExA
+        SetSecurityInfoExW RegGetKeySecurity RegLoadKeyA RegLoadKeyW RegNotifyChangeKeyValue
+        RegQueryMultipleValuesA RegQueryMultipleValuesW RegReplaceKeyA
+        RegReplaceKeyW RegRestoreKeyA RegRestoreKeyW RegSaveKeyA RegSaveKeyW RegSetKeySecurity
+        RegUnLoadKeyA RegUnLoadKeyW ConvertAccessToSecurityDescriptorA
+        ConvertAccessToSecurityDescriptorW ConvertSecurityDescriptorToAccessA
+        ConvertSecurityDescriptorToAccessNamedA ConvertSecurityDescriptorToAccessNamedW
+        ConvertSecurityDescriptorToAccessW GetOverlappedAccessResults TrusteeAccessToObjectA
+        TrusteeAccessToObjectW'''),
+    # Undocumented; no defined failure value.
+    (None, 'RegRemapPreDefKey'),
+    # GetSecurityDescriptorLength returns the length; 0 for an invalid descriptor.
+    (0, 'GetSecurityDescriptorLength'),
+    # CryptoAPI 1.0 (ADVAPI32 "4.0 from Windows NT 4.0, and higher", so in
+    # 4.80): Windows 98 SE routes it to the Microsoft Base Cryptographic
+    # Provider, which CiukiOS does not ship; every call fails (FALSE, 120).
+    (0, '''CryptAcquireContextA CryptCreateHash CryptDecrypt CryptDeriveKey CryptDestroyHash
+        CryptDestroyKey CryptEncrypt CryptExportKey CryptGenKey CryptGenRandom CryptGetHashParam
+        CryptGetKeyParam CryptGetProvParam CryptGetUserKey CryptHashData CryptHashSessionKey
+        CryptImportKey CryptReleaseContext CryptSetHashParam CryptSetKeyParam CryptSetProvParam
+        CryptSetProviderA CryptSignHashA CryptVerifySignatureA'''),
+])
+
+# Windows 9x DirectDraw/DirectSound HAL exports used by DirectX 2-5 runtime
+# DLLs and vendor display-driver DLLs (Wine ddraw.spec lists them as stubs).
+DDRAW = _table([(IMPL, '''DDHAL32_VidMemAlloc DDHAL32_VidMemFree DDInternalLock DDInternalUnlock
+    DSoundHelp GetNextMipMap HeapVidMemAllocAligned InternalLock InternalUnlock
+    LateAllocateSurfaceMem VidMemAlloc VidMemAmountFree VidMemFini VidMemFree VidMemInit
+    VidMemLargestFree AcquireDDThreadLock ReleaseDDThreadLock D3DParseUnknownCommand
+    GetAliasedVidMem''')])
+
+GDI32 = _table([(IMPL, 'SetObjectOwner')])
+
+# USER32: the Windows 95/98 DDEML and input/shell exports that the Visual
+# Basic 5 runtime (MSVBVM50.DLL, shipped on game CDs next to VB setup
+# programs) and the Internet Explorer 4/5 SHDOCVW.DLL import. Without a
+# Windows 98 SE USER32 export table only importer-proven names are listed.
+USER32 = _table([(0, '''AttachThreadInput DdeAbandonTransaction DdePostAdvise DdeQueryConvInfo
+    DdeSetUserHandle DdeAddData DdeConnectList DdeDisconnectList DdeEnableCallback
+    DdeKeepStringHandle DdeQueryNextServer DdeReconnect GetShellWindow ShowWindowAsync''')])
+
+# WINMM 4.03 (Windows 98): multimedia exports the census and the trial media
+# import (RollerCoaster Tycoon writes saves with mmioCreateChunk/mmioWrite;
+# Unreal's Galaxy.dll queries aux/mixer devices; DirectInput 5 calls
+# joyConfigChanged).
+WINMM = _table([
+    (IMPL, '''mmioWrite mmioCreateChunk auxGetDevCapsA auxGetDevCapsW auxGetVolume auxSetVolume
+        auxOutMessage mixerGetDevCapsA mixerGetDevCapsW joyConfigChanged mmsystemGetVersion
+        waveOutGetErrorTextA waveOutGetErrorTextW midiOutGetErrorTextA midiOutGetErrorTextW
+        midiInGetErrorTextA midiInGetErrorTextW'''),
+    # Custom I/O procedures, renames and buffer changes of the MMIO layer.
+    (2, 'mmioSetBuffer mmioRenameA mmioRenameW'),
+    (0, 'mmioSendMessage mmioInstallIOProcA mmioInstallIOProcW'),
+])
+
+# DirectX 5 DSETUP.DLL export ordinals (DSETUP32.DLL imports 7, 12, 13, 14).
+DSETUP_ORDINALS = {'DirectXDeviceDriverSetupA': 1, 'DirectXDeviceDriverSetupW': 2,
+                   'DirectXRegisterApplicationA': 3, 'DirectXRegisterApplicationW': 4,
+                   'DirectXSetupA': 5, 'DirectXSetupIsJapan': 6, 'DirectXSetupIsJapanNec': 7,
+                   'DirectXSetupW': 8, 'DirectXUnRegisterApplication': 9,
+                   'DirectXSetupSetCallback': 10, 'DirectXSetupGetVersion': 11,
+                   'DirectXSetupCallback': 12, 'DirectXSetupGetFileVersion': 13,
+                   'DirectXLoadString': 14, 'DirectXSetup': 15}
+
+REQUIRED = {'kernel32.dll': KERNEL32, 'advapi32.dll': ADVAPI32, 'ddraw.dll': DDRAW,
+            'gdi32.dll': GDI32, 'user32.dll': USER32, 'winmm.dll': WINMM}
+ORDINALS = {'kernel32.dll': KERNEL32_ORDINALS, 'dsetup.dll': DSETUP_ORDINALS,
+            'dsetup32.dll': DSETUP_ORDINALS}
+# Stack widths (stdcall argument count) of obligations that the Wine 10.0
+# spec lists without arguments or not at all; from the Windows Platform SDK
+# prototypes (aclapi.h, accctrl.h, tlhelp32.h, winbase.h).
+ABI = {('kernel32.dll', 'Heap32First'): 3, ('kernel32.dll', 'Heap32ListNext'): 2,
+       ('kernel32.dll', 'Heap32Next'): 1, ('kernel32.dll', 'CancelDeviceWakeupRequest'): 1,
+       ('advapi32.dll', 'CancelOverlappedAccess'): 1,
+       ('advapi32.dll', 'ConvertAccessToSecurityDescriptorA'): 5,
+       ('advapi32.dll', 'ConvertAccessToSecurityDescriptorW'): 5,
+       ('advapi32.dll', 'ConvertSecurityDescriptorToAccessA'): 7,
+       ('advapi32.dll', 'ConvertSecurityDescriptorToAccessW'): 7,
+       ('advapi32.dll', 'ConvertSecurityDescriptorToAccessNamedA'): 7,
+       ('advapi32.dll', 'ConvertSecurityDescriptorToAccessNamedW'): 7,
+       ('advapi32.dll', 'GetOverlappedAccessResults'): 4,
+       ('advapi32.dll', 'ObjectDeleteAuditAlarmA'): 3,
+       ('advapi32.dll', 'TrusteeAccessToObjectA'): 6, ('advapi32.dll', 'TrusteeAccessToObjectW'): 6,
+       ('advapi32.dll', 'GetAccessPermissionsForObjectA'): 8,
+       ('advapi32.dll', 'GetAccessPermissionsForObjectW'): 8,
+       ('advapi32.dll', 'SetEntriesInAccessListA'): 6, ('advapi32.dll', 'SetEntriesInAccessListW'): 6,
+       ('advapi32.dll', 'SetEntriesInAuditListA'): 6, ('advapi32.dll', 'SetEntriesInAuditListW'): 6,
+       ('advapi32.dll', 'SetNamedSecurityInfoExA'): 9, ('advapi32.dll', 'SetNamedSecurityInfoExW'): 9,
+       ('advapi32.dll', 'SetSecurityInfoExA'): 9, ('advapi32.dll', 'SetSecurityInfoExW'): 9}
+_UNSET = object()
+
+
+def names(dll):
+    """Every obligation of DLL (implemented or stubbed), as a set."""
+    return set(REQUIRED.get(dll.lower(), {}))
+
+
+def implemented(dll):
+    return {n for n, c in REQUIRED.get(dll.lower(), {}).items() if c == IMPL}
+
+
+def convention(dll, name, default=_UNSET):
+    """The stub failure convention of NAME, or DEFAULT when it has no entry."""
+    value = REQUIRED.get(dll.lower(), {}).get(name, _UNSET)
+    if value is _UNSET or value == IMPL:
+        return None if default is _UNSET else default
+    return value
+
+
+def has(dll, name):
+    return name in REQUIRED.get(dll.lower(), {})

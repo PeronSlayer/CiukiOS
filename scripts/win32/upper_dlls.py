@@ -210,6 +210,24 @@ def source_audit(folder):
             'model': MEMORY_MODEL, 'original_title_census': 'absent; no acceptance-set claims'}
 
 
+# Decorated symbols of sdk/win32/upper/dsetup.c (DirectXSetup is the
+# DirectX 2 name of DirectXSetupA; DirectXSetupGetFileVersion is cdecl).
+DSETUP_SYMBOLS = {'DirectXSetup': '_DirectXSetupA@12', 'DirectXSetupA': '_DirectXSetupA@12',
+                  'DirectXSetupW': '_DirectXSetupW@12',
+                  'DirectXSetupGetVersion': '_DirectXSetupGetVersion@8',
+                  'DirectXDeviceDriverSetupA': '_DirectXDeviceDriverSetupA@16',
+                  'DirectXDeviceDriverSetupW': '_DirectXDeviceDriverSetupW@16',
+                  'DirectXRegisterApplicationA': '_DirectXRegisterApplicationA@8',
+                  'DirectXRegisterApplicationW': '_DirectXRegisterApplicationW@8',
+                  'DirectXUnRegisterApplication': '_DirectXUnRegisterApplication@8',
+                  'DirectXSetupIsJapan': '_DirectXSetupIsJapan@0',
+                  'DirectXSetupIsJapanNec': '_DirectXSetupIsJapanNec@0',
+                  'DirectXSetupSetCallback': '_DirectXSetupSetCallback@4',
+                  'DirectXSetupCallback': '_DirectXSetupCallback@20',
+                  'DirectXSetupGetFileVersion': 'DirectXSetupGetFileVersion',
+                  'DirectXLoadString': '_DirectXLoadString@12'}
+
+
 def build(out, base=0x73000000, flags=None):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -225,11 +243,11 @@ def build(out, base=0x73000000, flags=None):
     records = []
     for name in BUILTINS:
         definition = out / (name + '.def')
-        definition.write_text('LIBRARY ' + name + '\nEXPORTS\n'
-                              ' DirectXSetup=_DirectXSetupA@12\n'
-                              ' DirectXSetupA=_DirectXSetupA@12\n'
-                              ' DirectXSetupW=_DirectXSetupW@12\n'
-                              ' DirectXSetupGetVersion=_DirectXSetupGetVersion@8\n')
+        # fx-w32exports: the DirectX 5 DSETUP.DLL table at its ordinals.
+        from scripts.win32 import win98_exports
+        definition.write_text('LIBRARY ' + name + '\nEXPORTS\n' + ''.join(
+            f' {export}={DSETUP_SYMBOLS.get(export, export)} @{ordinal}\n'
+            for export, ordinal in sorted(win98_exports.DSETUP_ORDINALS.items(), key=lambda e: e[1])))
         image = out / name
         run(['lld-link', '/machine:x86', '/dll', '/entry:CiukiSetupDllMain@12',
              '/nodefaultlib', '/safeseh:no', '/timestamp:0', '/incremental:no',
@@ -341,6 +359,19 @@ STUB_ORDINAL_NAMES = {('shdocvw.dll', 218): 'IEParseDisplayNameWithBCW'}
 STUB_GENERATOR = Path(__file__).resolve()
 
 
+# fx-w32exports: names that period media import from these stub DLLs, beyond
+# the reused Wine DLLs' decided entries (which ABSENT_DELAYED mirrors). The
+# Internet Explorer 4/5 WININET.DLL that game CDs ship delay-loads the
+# CRYPT32 certificate store for HTTPS: no store, no certificate.
+MEDIA_STUBS = {
+    'crypt32.dll': {**{n: 'NULL' for n in ('CertDuplicateCertificateContext', 'CertFindCertificateInStore',
+                                           'CertFindRDNAttr', 'CertOpenSystemStoreA', 'CertRDNValueToStrA')},
+                    **{n: 'FALSE' for n in ('CertCloseStore', 'CertControlStore',
+                                            'CertGetCertificateContextProperty',
+                                            'CertSetCertificateContextProperty', 'CryptDecodeObject')}},
+}
+
+
 def absent_stub_sources(dll):
     """C source, .def and version script of one absent-DLL W21 stub."""
     from scripts.win32 import stub_signatures
@@ -349,7 +380,8 @@ def absent_stub_sources(dll):
          '__declspec(dllimport) unsigned w32_shim_stub(volatile unsigned *, const char *, const char *, unsigned);']
     definition = ['LIBRARY ' + dll, 'EXPORTS']
     exports = []
-    for index, (symbol, failure) in enumerate(sorted(ABSENT_DELAYED[dll].items())):
+    entries = {**MEDIA_STUBS.get(dll, {}), **ABSENT_DELAYED[dll]}
+    for index, (symbol, failure) in enumerate(sorted(entries.items())):
         ordinal = int(symbol[1:]) if symbol.startswith('#') else None
         name = STUB_ORDINAL_NAMES[(dll, ordinal)] if ordinal is not None else symbol
         sig = stub_signatures.signature(dll, name)

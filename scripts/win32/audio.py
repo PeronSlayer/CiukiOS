@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
-from scripts.win32 import stubs
+from scripts.win32 import stubs, stub_signatures, win98_exports
 ROOT=Path(__file__).resolve().parents[2]
 # Export inventory only, checked against the pinned dsound.spec. No Wine code.
 DS_ORDINALS={'DirectSoundCreate':1,'DirectSoundEnumerateA':2,'DirectSoundEnumerateW':3,
@@ -18,13 +18,15 @@ def build(out,base,flags):
     imported=stubs.imports((ROOT/'docs/design/research/win32-layer-2026-10-14.md').read_text())
     for dll in ('winmm.dll','dsound.dll'):  # f5-15B
         imported.setdefault(dll,set()).update(stubs.acceptance_imports(dll))
+        # fx-w32exports: Windows 98 WINMM export obligations.
+        imported[dll].update(win98_exports.names(dll))
     # Actual i386 import decoration. These are original kernel32 endpoints.
     imports={'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,'CreateThread':24,
              'CreateEventA':16,'ResetEvent':4,'WaitForSingleObject':8,
              'SetThreadPriority':8,'ResumeThread':4,'TerminateThread':8,'CloseHandle':4,
              'LoadLibraryA':4,'FreeLibrary':4,'GetTickCount':0,'Sleep':4,'GetModuleHandleA':4,'GetProcAddress':8,'SetEvent':4,'PulseEvent':4,
              'InitializeCriticalSection':4,'EnterCriticalSection':4,'LeaveCriticalSection':4,'GetCurrentThreadId':0,
-             'CreateFileA':28,'GetFileSize':8,'ReadFile':20,'SetFilePointer':16,
+             'CreateFileA':28,'GetFileSize':8,'ReadFile':20,'SetFilePointer':16,'WriteFile':20,
              'GlobalMemoryStatus':4,'CreateFileMappingA':24,'MapViewOfFile':20,
              'FindResourceA':12,'FindResourceW':12,'LoadResource':8,'LockResource':4,'SizeofResource':8,
              'GetPrivateProfileIntA':16,'GetFileInformationByHandle':8,'OutputDebugStringA':4}
@@ -37,7 +39,7 @@ def build(out,base,flags):
     result=[]
     # f5-12B: MCI core, string parser and the waveaudio/sequencer devices
     # live in winmm; avivideo is mciavi32.dll (build_mci_avi), loaded on use.
-    for dll,units in [('winmm.dll',['drivers','files','mix','runtime','wave','dscapture','timers','misc','joystick','mmio','playsound','midi','synth','mediaidle','mci','mcistr','mcitime','mciwave','mciseq','mcicd']),('dsound.dll',['dsound','mix'])]:
+    for dll,units in [('winmm.dll',['drivers','files','mix','runtime','wave','dscapture','timers','misc','compat98','joystick','mmio','playsound','midi','synth','mediaidle','mci','mcistr','mcitime','mciwave','mciseq','mcicd']),('dsound.dll',['dsound','mix'])]:
         objects=[];exports={};public=set()
         for unit in units:
             obj=out/f'audio-{unit}.obj'
@@ -59,6 +61,8 @@ def build(out,base,flags):
         objects.append(str(obj))
         if dll=='dsound.dll':objects.append(str(out/'audio-helpers.obj'))
         missing=sorted(imported.get(dll,set())-public)
+        lacking=win98_exports.implemented(dll)-public
+        if lacking:raise ValueError(dll+' lacks Windows 98 implementations: '+', '.join(sorted(lacking)))
         # f5-15B: winmm ordinal 2 is PlaySound (Wine 10.0 dlls/winmm/winmm.spec
         # line 2, "2 stdcall @(ptr long long) PlaySoundA"); the Diablo shareware
         # AUTORUN.EXE installer imports WINMM.dll!#2. Export the implemented
@@ -67,9 +71,17 @@ def build(out,base,flags):
         if dll=='winmm.dll' and '#2' in missing and 'PlaySoundA' in exports:
             missing.remove('#2');aliases=' PlaySound='+exports['PlaySoundA']+' @2\n'
         remainder=out/(dll+'-remainder.c')
-        remainder.write_text('__declspec(dllimport) void w32_stub_hit(volatile unsigned *,const char *,const char *);\n'+''.join(f'static volatile unsigned hit{i}; void missing{i}(void){{w32_stub_hit(&hit{i},"{dll}","{name}");__builtin_trap();}}\n' for i,name in enumerate(missing)))
+        # fx-w32exports: an obligation with a Windows 98 failure convention
+        # is a typed W21 stub; every other remainder name stays nonreturning.
+        typed={name:stub_signatures.body(dll,name,f'missing{i}',i) for i,name in enumerate(missing)
+               if win98_exports.convention(dll,name) is not None}
+        remainder.write_text(stub_signatures.DECLARATIONS+'\n'+''.join(
+            typed[name][0]+'\n' if name in typed else
+            f'static volatile unsigned hit{i}; void missing{i}(void){{w32_stub_hit(&hit{i},"{dll}","{name}");__builtin_trap();}}\n'
+            for i,name in enumerate(missing)))
+        target=lambda i,name:typed[name][1] if name in typed else f'missing{i}'
         obj=out/(dll+'-remainder.obj');subprocess.run(['clang',*flags,'-c',str(remainder),'-o',str(obj)],check=True);objects.append(str(obj))
-        definition=out/(dll+'.def');definition.write_text('LIBRARY '+dll+'\nEXPORTS\n'+aliases+''.join(f' {name}={symbol}'+(f' @{DS_ORDINALS[name]}' if dll=='dsound.dll' and name in DS_ORDINALS else '')+'\n' for name,symbol in sorted(exports.items()) if name!='_fltused')+''.join((f' ordinal_{name[1:]}=missing{i} @{name[1:]} NONAME' if name.startswith('#') else f' {name}=missing{i}')+'\n' for i,name in enumerate(missing)))
+        definition=out/(dll+'.def');definition.write_text('LIBRARY '+dll+'\nEXPORTS\n'+aliases+''.join(f' {name}={symbol}'+(f' @{DS_ORDINALS[name]}' if dll=='dsound.dll' and name in DS_ORDINALS else '')+'\n' for name,symbol in sorted(exports.items()) if name!='_fltused')+''.join((f' ordinal_{name[1:]}=missing{i} @{name[1:]} NONAME' if name.startswith('#') else f' {name}={target(i,name)}')+'\n' for i,name in enumerate(missing)))
         image=out/dll
         subprocess.run(['lld-link','/machine:x86','/dll','/entry:AudioDllMain@12' if dll=='winmm.dll' else '/noentry','/nodefaultlib','/safeseh:no','/timestamp:0','/incremental:no','/fixed','/base:'+hex(base),'/def:'+str(definition),'/out:'+str(image),*objects,str(out/'generated'/(dll[:-4]+'.res')),str(out/'ntdll.lib'),str(out/'audio-kernel32.lib'),*([str(out/'audio-winmm.lib')] if dll=='dsound.dll' else [])],check=True)
         raw=image.read_bytes()

@@ -228,6 +228,8 @@ class Gdi32Tests(unittest.TestCase):
             expected |= stubs.imports((ROOT/source).read_text()).get('gdi32.dll', set())
         self.assertEqual(len(expected), 93)
         expected |= stubs.acceptance_imports('gdi32.dll')
+        from scripts.win32 import win98_exports  # fx-w32exports
+        expected |= win98_exports.names('gdi32.dll')
         self.assertEqual({row['name'] for row in coverage}, expected)
         self.assertTrue({row['name'] for row in coverage} <= exports)
         self.assertTrue({row['status'] for row in coverage} <= {'implemented','W21 nonreturning stub'})

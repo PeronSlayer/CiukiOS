@@ -280,6 +280,120 @@ BOOL W32API EnumResourceNamesW(HANDLE h, const WCHAR *type, k32_name_proc proc,
                                intptr_t param) {
   return enum_names(h, type, proc, param, 1);
 }
+/* fx-w32exports: EnumResourceTypes and EnumResourceLanguages (Windows 98
+ * KERNEL32 exports them; Microsoft Learn, "EnumResourceTypesA" and
+ * "EnumResourceLanguagesA"). Same bounded walk as enum_names: the type
+ * directory is the resource root, the language directory is level 2 below a
+ * type and a name. String type names reach the ANSI callback in ACP 1252. */
+typedef BOOL(W32API *k32_type_proc)(HANDLE, void *, intptr_t);
+typedef BOOL(W32API *k32_lang_proc)(HANDLE, const void *, const void *, uint16_t, intptr_t);
+static const uint8_t *resource_dir(HANDLE h, const struct w32_resource_info *info, ULONG level,
+                                   const uint8_t **root, ULONG *size, ULONG *count) {
+  *size = 0;
+  *root = RtlImageDirectoryEntryToData(h, 1, 2, size);
+  if (!*root || *size < 16) {
+    SetLastError(1812);
+    return 0;
+  }
+  const uint8_t *dir = *root;
+  if (level) {
+    void *found = 0;
+    if (LdrFindResourceDirectory_U(h, info, level, &found) || !found) {
+      SetLastError(level == 1 ? 1813 : 1814);
+      return 0;
+    }
+    dir = found;
+  }
+  ULONG at = (ULONG)(dir - *root);
+  if (at > *size - 16) {
+    SetLastError(1812);
+    return 0;
+  }
+  *count = (ULONG)k32_u16(dir + 12) + k32_u16(dir + 14);
+  if (*count > (*size - at - 16) / 8) {
+    SetLastError(1812);
+    return 0;
+  }
+  return dir;
+}
+static BOOL enum_types(HANDLE h, k32_type_proc proc, intptr_t param, int wide) {
+  if (!proc) {
+    SetLastError(87);
+    return 0;
+  }
+  if (!h)
+    h = NtCurrentTeb()->ProcessEnvironmentBlock->ImageBaseAddress;
+  const uint8_t *root;
+  ULONG size, count;
+  const uint8_t *dir = resource_dir(h, 0, 0, &root, &size, &count);
+  if (!dir)
+    return 0;
+  for (ULONG i = 0; i < count; i++) {
+    ULONG id = k32_u32(dir + 16 + i * 8);
+    WCHAR wname[260];
+    char aname[260];
+    void *arg = (void *)(uintptr_t)(id & 0xffff);
+    if (id & 0x80000000u) {
+      ULONG off = id & 0x7fffffffu;
+      if (off > size - 2) {
+        SetLastError(1812);
+        return 0;
+      }
+      ULONG n = k32_u16(root + off);
+      if (n > 259 || n > (size - off - 2) / 2) {
+        SetLastError(1812);
+        return 0;
+      }
+      w32_copy(wname, root + off + 2, n * 2);
+      wname[n] = 0;
+      if (!wide) {
+        WideCharToMultiByte(1252, 0, wname, (int)n + 1, aname, sizeof(aname), 0, 0);
+        arg = aname;
+      } else
+        arg = wname;
+    }
+    if (!proc(h, arg, param))
+      break;
+  }
+  return 1;
+}
+BOOL W32API EnumResourceTypesA(HANDLE h, k32_type_proc proc, intptr_t param) {
+  return enum_types(h, proc, param, 0);
+}
+BOOL W32API EnumResourceTypesW(HANDLE h, k32_type_proc proc, intptr_t param) {
+  return enum_types(h, proc, param, 1);
+}
+static BOOL enum_languages(HANDLE h, const void *type, const void *name, k32_lang_proc proc,
+                           intptr_t param, int wide) {
+  WCHAR t[260], n[260];
+  uintptr_t tk, nk;
+  if (!proc) {
+    SetLastError(87);
+    return 0;
+  }
+  if (!h)
+    h = NtCurrentTeb()->ProcessEnvironmentBlock->ImageBaseAddress;
+  if (!resource_key(type, wide, t, &tk) || !resource_key(name, wide, n, &nk))
+    return 0;
+  struct w32_resource_info info = {tk, nk, 0};
+  const uint8_t *root;
+  ULONG size, count;
+  const uint8_t *dir = resource_dir(h, &info, 2, &root, &size, &count);
+  if (!dir)
+    return 0;
+  for (ULONG i = 0; i < count; i++)
+    if (!proc(h, type, name, (uint16_t)k32_u32(dir + 16 + i * 8), param))
+      break;
+  return 1;
+}
+BOOL W32API EnumResourceLanguagesA(HANDLE h, const char *type, const char *name,
+                                   k32_lang_proc proc, intptr_t param) {
+  return enum_languages(h, type, name, proc, param, 0);
+}
+BOOL W32API EnumResourceLanguagesW(HANDLE h, const WCHAR *type, const WCHAR *name,
+                                   k32_lang_proc proc, intptr_t param) {
+  return enum_languages(h, type, name, proc, param, 1);
+}
 HANDLE W32API FindResourceA(HANDLE h, const void *name, const void *type) {
   return resource(h, name, type, GetUserDefaultUILanguage());
 }
@@ -310,10 +424,12 @@ BOOL W32API FreeResource(HANDLE h) {
   (void)h;
   return 0;
 }
+static DWORD error_mode;
+/* fx-w32exports: Windows 9x KERNEL32 exports GetErrorMode (Chappell). */
+DWORD W32API GetErrorMode(void) { return error_mode; }
 DWORD W32API SetErrorMode(DWORD mode) {
-  static DWORD current;
-  DWORD old = current;
-  current = mode;
+  DWORD old = error_mode;
+  error_mode = mode;
   return old;
 }
 DWORD W32API SetHandleCount(DWORD n) { return n < 256 ? 256 : n; }
