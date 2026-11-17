@@ -476,21 +476,25 @@ static void production_lease_replay(void)
 {
     /* fx-q3lease: USER's captionless WS_EX_TOOLWINDOW carrier is a popup
      * with NOTASK, rather than the old captioned TOOL representation. */
-    for (unsigned path=0;path<6;path++) {
+    /* fx-hlvideo: path 5, CDS while another window of the same program is
+     * active, is granted (the application is active); path 6, while another
+     * program is active, stays BUSY. */
+    for (unsigned path=0;path<7;path++) {
         setup();presenter_adapter_init();int root=peer(10,42);
         int game=create_size(root,20,1,1,DESK_V3_POPUP,0,640,480);
         unsigned style=path==1 ? DESK_V3_TOOL : DESK_V3_POPUP|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT;
         if (path==2) style=DESK_V3_POPUP;
         if (path==3) style=DESK_V3_OVERLAPPED;
         int carrier=create_size(root,21,2,1,style,path==4 ? 1 : 0,32,32);
-        desk_focus(&d,path==5 ? game : carrier);
+        int foreign=path==6 ? create(peer(11,84),30,1,1,0,0) : -1;
+        desk_focus(&d,path==5 ? game : path==6 ? foreign : carrier);
         d.v3_lease=real_lease;d.ops.present=ordered_present;
         struct ciuki_message m;msg(&m,DESK_V3_LEASE,16,2,1);
         desk_put32(m.data+16,DESK_V3_LEASE_CARRIER);desk_put32(m.data+20,640);
         desk_put32(m.data+24,480);desk_put32(m.data+28,16);
         int error=desk_v3_receive(&d,root,&m);
-        if (path>=2) {
-            assert(error==(path==5 ? -EBUSY : -EINVAL));
+        if (path>=2 && path!=5) {
+            assert(error==(path==6 ? -EBUSY : -EINVAL));
             assert(!d.v3_lease_state && !presenter_adapter_suspended());
         } else {
             assert(!error && d.v3_lease_state==1 && presenter_adapter_suspended());
@@ -498,7 +502,7 @@ static void production_lease_replay(void)
             assert(held && d.v3_lease_tuple.surface.format==CIUKI_PRESENT_RGB565 &&
                 d.v3_lease_tuple.surface.pitch==1280 && d.v3_lease_bpp==16);
             desk_focus(&d,game);
-            assert(d.v3_lease_state==1 && d.v3_lease_tuple.token==held && !d.v3_lease_carrier);
+            assert(d.v3_lease_state==1 && d.v3_lease_tuple.token==held && (path==5 || !d.v3_lease_carrier));
             presenter_adapter_frame();
             msg(&m,DESK_V3_LEASE,16,2,1); /* CDS(NULL,0) releases the carrier */
             assert(!desk_v3_receive(&d,root,&m));
@@ -517,7 +521,11 @@ static void production_lease_replay(void)
     desk_put32(hl_request.data+24,480);desk_put32(hl_request.data+28,16);
     assert(!desk_v3_receive(&d,hl_root,&hl_request) && d.v3_lease_state==1);
     presenter_adapter_failure(1);
-    int prompt=create(hl_root,21,2,1,DESK_V3_OVERLAPPED,0);desk_focus(&d,prompt);
+    /* fx-hlvideo: the launcher's own dialog keeps the lease (same
+     * application); another program's window takes it. */
+    int own=create(hl_root,22,3,1,DESK_V3_OVERLAPPED,0);desk_focus(&d,own);
+    assert(d.v3_lease_state==1 && presenter_adapter_suspended());
+    int prompt=create(peer(11,84),21,2,1,DESK_V3_OVERLAPPED,0);desk_focus(&d,prompt);
     assert(d.v3_lease_state==2 && presenter_adapter_suspended());
     unsigned calls=presenter_adapter_mode_calls();
     for(unsigned n=0;n<4000;n++)desk_v3_revoke(&d);
@@ -561,11 +569,17 @@ static void production_lease_replay(void)
         }
         case 10:key(0x38,1);key(0x1c,1);break;
         }
+        /* fx-hlvideo: under the lease the Start button is not on screen; the
+         * click lands in the program's window, which keeps its
+         * application active and the lease held. */
+        if(path==4) {assert(d.v3_lease_state==1 && d.focus>=0 && d.clients[d.focus].pid==42);d.clients[a].v3_lease_wanted=0;desk_v3_revoke(&d);}
         assert(!d.v3_lease_state && !presenter_adapter_suspended());
         if(path==0) {
-            key(0x0f,0);key(0x38,0);flush();
-            uint32_t old=d.v3_lease_tuple.token;fake_fail_present=1;desk_focus(&d,a);
-            assert(!d.v3_lease_state && d.v3_reactivate_pending==a+1);
+            /* fx-hlvideo: the switcher commits to the program's other
+             * window; that reactivates the application and its mode. */
+            uint32_t old=d.v3_lease_tuple.token;fake_fail_present=1;key(0x0f,0);key(0x38,0);flush();
+            assert(d.focus>=0 && d.focus!=a && d.clients[d.focus].pid==42);
+            assert(!d.v3_lease_state && d.v3_reactivate_pending==d.focus+1);
             fake_fail_present=0;assert(!desk_redraw(&d));desk_heartbeat(&d,d.now_ns);
             assert(d.v3_lease_state==1 && d.v3_lease_tuple.token>old);
             desk_v3_revoke(&d);d.clients[a].v3_lease_wanted=0;
@@ -610,10 +624,18 @@ static void production_lease_replay(void)
         unsigned owner=style==DESK_V3_MODAL ? (path>=2 ? 2 : 1) : 0;
         int target_root=path==5 ? peer(11,84) : root;
         int other=create_size(target_root,22,3,1,style,owner,320,200);desk_focus(&d,other);
-        assert(!d.v3_lease_state && !presenter_adapter_suspended());
+        if (path==5) {
+            assert(!d.v3_lease_state && !presenter_adapter_suspended());
+        } else {
+            /* fx-hlvideo: Windows 98 keeps exclusive mode while activation
+             * stays inside the application; USER presents its GDI windows. */
+            assert(d.v3_lease_state==1 && d.v3_lease_tuple.token==held && presenter_adapter_suspended());
+            desk_v3_revoke(&d);
+            assert(!d.v3_lease_state && !presenter_adapter_suspended());
+        }
         assert(!desk_redraw(&d));cleanup();
     }
-    puts("PASS fx-q3hang review 1 focus: one CDS carrier handoff; same-process modal/error/popup restores composition after first frame");
+    puts("PASS fx-q3hang review 1 focus: one CDS carrier handoff; same-application modal/error/popup keeps the lease (fx-hlvideo), another program restores composition");
     setup();presenter_adapter_init();root=peer(10,42);create(root,20,1,1,0,0);d.v3_lease=real_lease;
     struct ciuki_message failure;msg(&failure,DESK_V3_LEASE,16,1,1);
     desk_put32(failure.data+16,1);desk_put32(failure.data+20,320);desk_put32(failure.data+24,200);desk_put32(failure.data+28,8);
@@ -1100,6 +1122,51 @@ static void context_help(void)
     flush(); cleanup();
     puts("PASS v3 context help: ? button in the minimise slot of DESK_V3_CONTEXTHELP windows (owned dialogs too), title code, HELP to the client on a click only, style changes by PLACE");
 }
+/* fx-hlvideo: the trial sequence of Half-Life on real hardware (upd6). The
+ * launcher window (DirectDraw cooperative window) holds 800x600x16; the
+ * engine's own window, owned by it, takes the activation. Windows 98 keeps
+ * exclusive mode while activation stays inside the application
+ * (WM_ACTIVATEAPP), grants the mode to the active application whichever of
+ * its windows asks, and CDS(NULL) of a window that holds nothing changes
+ * nothing. The old rules revoked on every such move (19 grants/revokes),
+ * refused the launcher's request with EBUSY while the engine or its own
+ * dialog was active, and the carrier's release with EPERM. */
+static void hl_application_lease(void)
+{
+    setup(); int root=peer(10,42);
+    int launcher=create(root,20,1,1,DESK_V3_POPUP|DESK_V3_TOPMOST,0);
+    int engine=create(root,21,2,1,DESK_V3_POPUP,1);
+    d.v3_lease=lease; leases=revokes=revoke_calls=0;
+    desk_focus(&d,launcher); request_lease(root,1);
+    assert(d.v3_lease_state==1 && leases==1);
+    uint32_t held=d.v3_lease_tuple.token;
+    desk_focus(&d,engine);
+    assert(d.focus==engine && d.v3_lease_state==1 && d.v3_lease_tuple.token==held && !revokes);
+    /* The program releases and asks again from its launcher window while the
+     * engine window is the active one: granted (the application is active). */
+    struct ciuki_message m; msg(&m,DESK_V3_LEASE,16,1,1); m.sender_pid=42;
+    assert(!desk_v3_receive(&d,root,&m) && !d.v3_lease_state && revokes==1);
+    request_lease(root,1); assert(d.v3_lease_state==1 && leases==2);
+    /* CDS(NULL) from a carrier that holds nothing: success, lease intact. */
+    int carrier=create(root,22,3,1,DESK_V3_POPUP|DESK_V3_NOTASK,0); (void)carrier;
+    desk_focus(&d,engine);
+    msg(&m,DESK_V3_LEASE,16,3,1); m.sender_pid=42;
+    assert(!desk_v3_receive(&d,root,&m) && d.v3_lease_state==1 && revokes==1);
+    /* The launcher's own dialog keeps the mode (USER presents it); a request
+     * from the launcher window while the dialog is active is granted. */
+    int dialog=create(root,23,4,1,DESK_V3_OVERLAPPED,1); desk_focus(&d,dialog);
+    assert(d.focus==dialog && d.v3_lease_state==1 && revokes==1);
+    msg(&m,DESK_V3_LEASE,16,1,1); m.sender_pid=42; assert(!desk_v3_receive(&d,root,&m) && revokes==2);
+    request_lease(root,1); assert(d.v3_lease_state==1 && leases==3);
+    /* Another program's window takes it; activating the engine window again
+     * regrants the mode the launcher window still wants. */
+    int other=create(peer(11,84),30,1,1,DESK_V3_OVERLAPPED,0); desk_focus(&d,other);
+    assert(!d.v3_lease_state && revokes==3);
+    desk_focus(&d,engine);
+    assert(d.v3_lease_state==1 && leases==4 && d.v3_lease_window==d.clients[launcher].window_id);
+    d.clients[launcher].v3_lease_wanted=0; desk_v3_revoke(&d); flush(); cleanup();
+    puts("PASS fx-hlvideo: lease belongs to the active application (engine window, own dialog, CDS(NULL) carrier, regrant from another window)");
+}
 static void input_and_lease(void)
 {
     setup(); int root=peer(10,42), a=create(root,20,1,1,0,0), b=create(root,21,2,1,0,0); desk_focus(&d,a); flush();
@@ -1117,8 +1184,12 @@ static void input_and_lease(void)
     unsigned before=fake_sent; desk_focus(&d,b); flush(); assert(!d.v3_pointer_window); assert(fake_sent>before);
     d.v3_lease=lease; desk_focus(&d,a); request_lease(root,1); assert(d.v3_lease_state==1);
     unsigned presents=fake_presents; assert(!desk_redraw(&d) && fake_presents==presents);
-    key(0x38,1); key(0x0f,1); assert(!d.v3_lease_state && revokes==1); key(0x0f,0); key(0x38,0); flush();
-    before=fake_sent; desk_focus(&d,a); assert(d.v3_lease_state==1 && leases==2); flush();
+    key(0x38,1); key(0x0f,1); assert(!d.v3_lease_state && revokes==1); key(0x0f,0);
+    /* fx-hlvideo: committing Alt+Tab to the program's other window
+     * reactivates the application (WM_ACTIVATEAPP TRUE) and regrants its
+     * mode; activating its DirectDraw window afterwards changes nothing. */
+    before=fake_sent; key(0x38,0); assert(d.focus==b && d.v3_lease_state==1 && leases==2); flush();
+    desk_focus(&d,a); assert(d.v3_lease_state==1 && leases==2 && revokes==1); flush();
     int lease_at=-1, active_at=-1;
     for (unsigned k=before;k<fake_sent;k++) {
         if (fake_messages[k].data[1]==DESK_V3_LEASE_EVENT && desk_get32(fake_messages[k].data+16)==1) lease_at=(int)k;
@@ -1872,6 +1943,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

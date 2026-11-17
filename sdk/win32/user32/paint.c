@@ -687,6 +687,10 @@ static void flush(BOOL force) {
         !IsWindowVisible(w->handle) || IsIconic(w->handle))
       continue;
     UINT sent = 0;
+    /* fx-hlvideo: while this process holds the full-screen lease, the same
+     * GDI updates also reach the leased screen (display.c). */
+    for (UINT k = 0; k < w->damage.n; k++)
+      u32_display_gdi_damage(w, w->damage.r[k]);
     for (; sent < w->damage.n; sent++) {
       RECT r = w->damage.r[sent];
       uint8_t data[16];
@@ -706,6 +710,7 @@ static void flush(BOOL force) {
   }
   if (any)
     next_frame = now + 17;
+  u32_display_gdi_present();
 }
 void u32_flush(void) { flush(0); }
 void u32_flush_now(void) { flush(1); }
