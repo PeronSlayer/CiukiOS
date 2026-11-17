@@ -54,6 +54,13 @@
  * chain and the f046 model takes over (kwork_current()).
  * SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
+/* Host system headers first: ciuki/abi.h (pulled in by the production headers) defines the
+ * siginfo and sysconf constants as macros, which break the enums of <signal.h>/<unistd.h>
+ * when those come after it. The kernel macros then override the host's, unused here. */
+#include <ucontext.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#pragma clang diagnostic ignored "-Wmacro-redefined"
 #define HOST_SYNC_TIMERS
 #define HOST_REAL_WORK
 #define main latency_fixture_main
