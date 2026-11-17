@@ -36,7 +36,7 @@ static void test_dos_placement(void)
     assert(fake_sent>first && fake_messages[first].data[1]==DESK_CONFIGURE);
     shutdown_cleanup();
     dm_setup();struct desktop *d=&shutdown_desktop;
-    struct ciuki_desktop_placement saved={0,DESK_BAR,80,90,3};
+    struct ciuki_desktop_placement saved={0,DESK_TOPBAR,80,90,3};
     int i=dp_create(&saved);struct desk_client *c=&d->clients[i];
     assert(c->zoomed && c->minimized && c->restore.x==80 && c->restore.y==90);
     struct ciuki_desktop_placement p=dp_state(i);assert(p.show==3 && p.normal_x==80 && p.normal_y==90);
@@ -49,7 +49,7 @@ static void test_dos_placement(void)
     desk_minimize(d,i);saved=dp_state(i);assert(saved.show==1);
     desk_drop_client(d,i);i=dp_create(&saved);p=dp_state(i);assert(p.show==1 && p.x==120 && p.y==130);
     desk_minimize(d,i);desk_move(d,i,99999,-99999);p=dp_state(i);
-    assert(p.x>=0 && p.x<640 && p.y==DESK_BAR);
+    assert(p.x>=0 && p.x<640 && p.y==DESK_TOPBAR);
     struct ciuki_message m;desk_message(&m,DESK_CONFIGURE,40);m.data[0]=2;m.data[2]=2;
     desk_put32(m.data+4,160);desk_put32(m.data+8,80);desk_put32(m.data+16,DESK_CONFIGURE_COMMITTED);
     desk_put32(m.data+36,4);struct desk_packet packet;assert(!desk_parse(&m,0,NULL,&packet));

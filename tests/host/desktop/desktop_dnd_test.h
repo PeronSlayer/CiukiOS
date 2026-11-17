@@ -16,7 +16,7 @@ static void dnd_move(int x, int y) { d.mouse_x=x; d.mouse_y=y; desk_shell_motion
 /* fx-deskicons: the grid cell nearest to an icon cell's corner (a tie goes to the upper-left cell). */
 static void dnd_cell(int x, int y, int *gx, int *gy)
 {
-    int cw=d.sh.icons[0].box.w,ch=d.sh.icons[0].box.h,top=DESK_BAR+10;
+    int cw=d.sh.icons[0].box.w,ch=d.sh.icons[0].box.h,top=DESK_TOPBAR+10;
     int c=x>8 ? (x-8+(cw-1)/2)/cw : 0, r=y>top ? (y-top+(ch-1)/2)/ch : 0;
     *gx=8+c*cw; *gy=top+r*ch;
 }

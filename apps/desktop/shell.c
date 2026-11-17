@@ -1282,7 +1282,7 @@ static void layout(struct desktop *d, struct sh_menu *m, int32_t x, int32_t y, i
     if (m->kind == SH_MENU_START && w < 184) w = 184;
     if (w < 150) w = 150;
     for (int k = 0; k < m->count; k++) h += item_h(m, k);
-    int32_t limit = (int32_t)d->height - (d->shell ? DESK_BAR : 0);
+    int32_t limit = (int32_t)d->height - (d->shell ? DESK_TASKBAR_H : 0);
     if (h>limit) { m->scroll_max=h-limit+24;h=limit; }
     if (above) y -= h;
     if (x + w > (int32_t)d->width) x = (int32_t)d->width - w;
@@ -1330,9 +1330,9 @@ void desk_menu_open(struct desktop *d, int kind, int32_t x, int32_t y)
     if (kind == SH_MENU_START) {
         desk_taskbar_raise(d);
         /* Drops from the Ciuki button at the left end of the top bar. */
-        /* The menu hangs below the protruding Ciuki orb, never under it. */
-        struct desk_box orb = desk_start_bounds(d);
-        layout(d, &d->sh.menus[0], orb.x, orb.y + orb.h > DESK_BAR ? orb.y + orb.h : DESK_BAR, 0);
+        /* fx-startbar: the menu hangs from the Start tab's bottom edge, flush
+         * with the screen's left edge, so the open tab joins it (draw_start). */
+        layout(d, &d->sh.menus[0], desk_start_button(d).x, DESK_TOPBAR, 0);
         if (!d->menu_open) { d->menu_focus = d->focus; desk_focus(d, -1); }
         d->menu_open = 1;
         if (d->shell_test && d->shell_stage == 0) d->shell_stage = 1;
@@ -1948,6 +1948,8 @@ static void mark_line(struct du_canvas *c, int32_t tx, int32_t ty, const struct 
     du_hline(c, tx + at, ty + DU_GLYPH_H + 2, w > 1 ? w : 1, colour);
 }
 static void check_mark(struct du_canvas *, int, int, uint32_t);
+static int start_joined(const struct desktop *);                                  /* fx-startbar */
+static void start_join(struct desktop *, struct du_canvas *, const struct sh_menu *);
 static void draw_menu(struct desktop *d, const struct sh_menu *m, struct desk_box clip)
 {
     struct desk_box b;
@@ -1959,8 +1961,12 @@ static void draw_menu(struct desktop *d, const struct sh_menu *m, struct desk_bo
     }
     struct desk_theme role; const struct desk_theme *saved=desk_theme_role(&role,AP_MENU);
     struct du_canvas c = canvas(d, b);
+    /* fx-startbar: the Start menu hanging from the tab casts no shadow up
+     * over the bar (light comes from above, and the tab joins it). */
+    if (m->kind == SH_MENU_START && start_joined(d)) c.clip = du_intersection(c.clip, (struct du_rect){0, m->box.y, (int)d->width, (int)d->height - m->box.y});
     popup_face(d, &c, m->box);
     if(!desk_surface_native(AP_MENU)) du_fill(&c,(struct du_rect){m->box.x+1,m->box.y+1,m->box.w-2,m->box.h-2},desk_appearance.item[AP_MENU].colour);
+    start_join(d, &c, m);
     int32_t banner = m->kind == SH_MENU_START ? SH_BANNER : 0;
     if (banner) draw_banner(&c, (struct desk_box){m->box.x + 2, m->box.y + 2, banner + 1, m->box.h - 4});
     int platinum = desk_theme->control_style == DESK_CONTROLS_PLATINUM;
@@ -2004,57 +2010,16 @@ static void draw_menu(struct desktop *d, const struct sh_menu *m, struct desk_bo
 }
 
 /* ---- clock and calendar ------------------------------------------------ */
-static void civil(uint64_t seconds, int *year, int *month, int *day, int *weekday)
-{
-    /* Days since 1970-01-01 to the proleptic Gregorian date (H. Hinnant's algorithm). */
-    int64_t z = (int64_t)(seconds / 86400u) + 719468;
-    *weekday = (int)((seconds / 86400u + 4) % 7);   /* 1970-01-01 was a Thursday */
-    int64_t era = z / 146097, doe = z - era * 146097;
-    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
-    *day = (int)(doy - (153 * mp + 2) / 5 + 1);
-    *month = (int)(mp < 10 ? mp + 3 : mp - 9);
-    *year = (int)(yoe + era * 400 + (*month <= 2));
-}
-static const char *const weekdays[] = {N_("Sunday"), N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday")};
-static const char *const months[] = {N_("January"), N_("February"), N_("March"), N_("April"), N_("May"), N_("June"), N_("July"),
-                                     N_("August"), N_("September"), N_("October"), N_("November"), N_("December")};
+/* fx-startbar: the calendar, its names and the date pictures live in
+ * compositor.c with the tray clock geometry that measures them. */
+#define civil desk_civil
+#define weekdays desk_weekday_names
+#define months desk_month_names
 /* G1: the tray shows local time (the system zone's current offset). */
 static uint64_t wall_seconds(const struct desktop *d) { return d->app_test ? 12 * 3600 : d->realtime_second + (uint64_t)(int64_t)d->local_offset; }
 static void clock_text(const struct desktop *d, char *out, size_t size)
 { desk_shell_clock_text_at(d, wall_seconds(d), out, size); }
-/* Expand a Regional Settings date picture (d dd ddd dddd, M MM MMM MMMM,
- * yy yyyy, 'quoted text'), as GetDateFormat does. 0 when it does not fit. */
-static int long_date_text(const char *picture, int y, int mo, int day, int wd, char *out, size_t size)
-{
-    size_t used=0; int quote=0;
-    if (!size) return 0;
-    while (*picture) {
-        char token=*picture++, part[64]; unsigned n=1; part[0]=0;
-        if (token=='\'') {
-            if (*picture=='\'') picture++;   /* '' is a literal quote */
-            else { quote=!quote; continue; }
-        } else if (!quote) while (*picture==token) { picture++; n++; }
-        if (!quote && token=='d') {
-            if (n<3) snprintf(part,sizeof(part),n==1 ? "%d" : "%02d",day);
-            else snprintf(part,sizeof(part),n==3 ? "%.3s" : "%s",_(weekdays[wd]));
-        } else if (!quote && token=='M') {
-            if (n<3) snprintf(part,sizeof(part),n==1 ? "%d" : "%02d",mo);
-            else snprintf(part,sizeof(part),n==3 ? "%.3s" : "%s",_(months[mo-1]));
-        } else if (!quote && token=='y') {
-            if (n<3) snprintf(part,sizeof(part),n==1 ? "%d" : "%02d",y%100);
-            else snprintf(part,sizeof(part),"%d",y);
-        } else {
-            if (n+1>sizeof(part)) return 0;
-            memset(part,token,n); part[n]=0;
-        }
-        size_t bytes=strlen(part);
-        if (bytes>=size-used) return 0;
-        memcpy(out+used,part,bytes); used+=bytes;
-    }
-    out[used]=0;
-    return used>0;
-}
+#define long_date_text desk_date_picture
 static void date_text(const struct desktop *d, char *out, size_t size, int long_form)
 {
     int y, mo, day, wd;
@@ -2090,13 +2055,13 @@ static struct desk_box tray_popup(const struct desktop *d, struct desk_box ancho
     int x = anchor.x + anchor.w - w;
     if (x < 0) x = 0;
     if (x + w > (int)d->width) x = (int)d->width - w;
-    int y = anchor.y < DESK_BAR ? DESK_BAR + SH_TRAY_GAP : anchor.y - SH_TRAY_GAP - h;
+    int y = anchor.y < DESK_TOPBAR ? DESK_TOPBAR + SH_TRAY_GAP : anchor.y - SH_TRAY_GAP - h;
     return (struct desk_box){x, y, w, h};
 }
 static unsigned media_count(const struct desktop *d)
 { unsigned n=0; for (unsigned i=3;i<26;i++) if (d->sh.media.removable_mask & (1u<<i)) n++; return n; }
 static unsigned media_rows(const struct desktop *d)
-{ unsigned n=media_count(d), max=((unsigned)d->height-2*DESK_BAR-32)/22; return n<max ? n : max; }
+{ unsigned n=media_count(d), max=((unsigned)d->height-DESK_BARS-32)/22; return n<max ? n : max; }
 static struct desk_box media_popup(const struct desktop *d)
 { return tray_popup(d, media_icon_box(d), 248, 28 + (int)media_rows(d) * 22); }
 void desk_shell_media_update(struct desktop *d,const struct ciuki_media_state *state)
@@ -2147,7 +2112,7 @@ void desk_shell_media_update(struct desktop *d,const struct ciuki_media_state *s
         state->generation[i]!=d->sh.media.generation[i]) d->sh.media_labels[i][0]=0;
     d->sh.media=*state; desk_folder_media_update(d); d->sh.media_scroll=0;
     if (!(state->removable_mask & ~7u)) d->sh.media_open=0;
-    damage(d, resized ? (struct desk_box){0,0,(int)d->width,DESK_BAR} : tray_box(d));
+    damage(d, resized ? (struct desk_box){0,0,(int)d->width,DESK_TOPBAR} : tray_box(d));
     if (d->sh.media_open) damage(d,outer(media_popup(d)));
 }
 void desk_shell_media_labels(struct desktop *d,const struct ciuki_media_volume volumes[26])
@@ -2291,7 +2256,7 @@ static struct desk_box tooltip_box(const struct desktop *d)
     if (w>360) w=360;
     if (w>(int)d->width-8) w=(int)d->width-8;
     int h=du_text_wrap(NULL,(struct du_rect){0,0,w-16,0},text,0)*line_h()+10;
-    if (h>(int)d->height-2*DESK_BAR-12) h=(int)d->height-2*DESK_BAR-12;
+    if (h>(int)d->height-DESK_BARS-12) h=(int)d->height-DESK_BARS-12;
     struct desk_box anchor=d->sh.tooltip>=256 ? program_tray_box(d,(unsigned)d->sh.tooltip-256) : d->sh.tooltip>=16 ? desk_task_button(d,d->sh.tooltip-16) :
         d->sh.tooltip==2 ? network_icon_box(d) : d->sh.tooltip==3 ? volume_icon_box(d) :
         d->sh.tooltip==4 ? media_icon_box(d) : d->sh.tooltip==5 ? notification_icon_box(d) :
@@ -2300,6 +2265,14 @@ static struct desk_box tooltip_box(const struct desktop *d)
         d->sh.tooltip==9 ? desk_shell_tray_icon_box(d, SH_TRAY_LANGUAGE) :
         d->sh.tooltip==10 ? desk_shell_tray_icon_box(d, SH_TRAY_ACCESS) : clock_box(d);
     struct desk_box result=tray_popup(d,anchor,w,h);
+    if (d->sh.tooltip==8) {
+        /* fx-startbar: "Click here to begin." hangs under the Start tab, left
+         * aligned with its caption (it fell back to the clock's anchor). */
+        struct desk_box s=desk_start_button(d);
+        result=(struct desk_box){s.x+DESK_START_TEXT_X-8,s.y+s.h+SH_TRAY_GAP,w,h};
+        if (result.x+w>(int)d->width) result.x=(int)d->width-w;
+        if (result.x<0) result.x=0;
+    }
     desk_theme=saved; return result;
 }
 static void damage_moved_popup(struct desktop *d, struct desk_box anchor, int dx, int w, int h)
@@ -2314,7 +2287,7 @@ void desk_shell_tray_damage(struct desktop *d, int previous_width)
     int dx = t.w - previous_width;
     if (!dx) { damage(d, t); return; }
     int left=t.x+(dx<0 ? dx : 0);
-    damage(d, (struct desk_box){left,0,(int)d->width-left,DESK_BAR});
+    damage(d, (struct desk_box){left,0,(int)d->width-left,DESK_TOPBAR});
     if (d->sh.volume_open) damage_moved_popup(d, volume_icon_box(d), dx, 92, 168);
     if (d->sh.network_open) damage_moved_popup(d, network_icon_box(d), dx, 272, 112);
     if (d->sh.media_open) damage_moved_popup(d, media_icon_box(d), dx, 248, 28 + (int)media_rows(d) * 22);
@@ -2841,16 +2814,20 @@ static void draw_tray(struct desktop *d, struct du_canvas *canvas)
         if (filled) du_fill(&c, (struct du_rect){ri.x, ri.y + SH_TRAY_ICON_SIZE - 3, filled, 3}, level_colors[level]);
     }
     if (!d->sh.cfg.taskbar_clock) return;
-    char clock[24];
+    /* fx-startbar: one line on the bar's centre line, the time then the
+     * Regional Settings short date, each right-aligned in its reserved
+     * column (desk_shell_clock_time_width/date_width), so neither moves
+     * while the clock runs. The date is a little quieter than the time. */
+    char clock[24], date[64];
     clock_text(d, clock, sizeof(clock));
+    desk_shell_date_text_at(d, wall_seconds(d), date, sizeof(date));
     struct desk_box cb = clock_box(d);
-    int width=du_text_width(clock);
-    bar_text(&c, cb.x + (cb.w-width)/2, cb.y, clock);
-    int year, month, day, weekday; char date[24];
-    civil(wall_seconds(d),&year,&month,&day,&weekday);
-    snprintf(date,sizeof(date),"%04d-%02d-%02d",year,month,day);
-    width=du_text_width(date);
-    bar_text(&c,cb.x+(cb.w-width)/2,cb.y+cb.h-text_h(),date);
+    int y = cb.y + (cb.h - text_h()) / 2, tw = desk_shell_clock_time_width(d);   /* time column, then the gap and the date column */
+    bar_text(&c, cb.x + tw - du_text_width(clock), y, clock);
+    const struct desk_theme *t = desk_theme;
+    uint32_t quiet = desk_mix(t->topbar_text, t->topbar, 205);
+    if (t->topbar_text > 0x808080u) du_text(&c, cb.x + cb.w - du_text_width(date), y + 1, date, desk_mix(0, t->topbar, 100));
+    du_text(&c, cb.x + cb.w - du_text_width(date), y, date, t->control_style == DESK_CONTROLS_PLATINUM ? quiet : t->topbar_text);
 }
 static void check_mark(struct du_canvas *c, int x, int y, uint32_t ink)
 {
@@ -3041,8 +3018,8 @@ struct icon_grid { int x0, y0, cw, ch, rows, cols; uint8_t used[512]; };
 static void grid_init(const struct desktop *d, struct icon_grid *g, int cw, int ch)
 {
     memset(g,0,sizeof(*g));
-    g->x0=8; g->y0=DESK_BAR+10; g->cw=cw>0 ? cw : 1; g->ch=ch>0 ? ch : 1;
-    g->rows=((int)d->height-DESK_BAR-4-g->y0)/g->ch;
+    g->x0=8; g->y0=DESK_TOPBAR+10; g->cw=cw>0 ? cw : 1; g->ch=ch>0 ? ch : 1;
+    g->rows=((int)d->height-DESK_TASKBAR_H-4-g->y0)/g->ch;
     if (g->rows<1) g->rows=1;
     if (g->rows>256) g->rows=256;
     g->cols=((int)d->width-g->x0)/g->cw;
@@ -3070,8 +3047,8 @@ static void icon_box_clamp(const struct desktop *d, struct desk_box *b)
 {
     if (b->x + b->w > (int)d->width) b->x = (int)d->width - b->w;
     if (b->x < 0) b->x = 0;
-    if (b->y + b->h > (int)d->height - DESK_BAR) b->y = (int)d->height - DESK_BAR - b->h;
-    if (b->y < DESK_BAR + 10) b->y = DESK_BAR + 10;
+    if (b->y + b->h > (int)d->height - DESK_TASKBAR_H) b->y = (int)d->height - DESK_TASKBAR_H - b->h;
+    if (b->y < DESK_TOPBAR + 10) b->y = DESK_TOPBAR + 10;
 }
 /* A drop (marked_only: the marked icons, moved by (dx,dy)) or Line Up Icons (every icon, where it is): the
  * icons go to the nearest free cells and every icon's position is saved, as a list view holds the position
@@ -3171,7 +3148,7 @@ void desk_shell_positions_keep(struct desktop *d, const struct ciuki_settings *u
 static int icons_layout(struct desktop *d)
 {
     d->sh.background_valid=0;
-    int32_t top = DESK_BAR + 10, bottom = (int32_t)d->height - DESK_BAR - 4;
+    int32_t top = DESK_TOPBAR + 10, bottom = (int32_t)d->height - DESK_TASKBAR_H - 4;
     int32_t x = 8, y = top;
     int *order=NULL, saved=1;
     struct ciuki_settings *positions=NULL;
@@ -3913,8 +3890,8 @@ static void band_begin(struct desktop *d, int x, int y)
 static void band_update(struct desktop *d, int x, int y)
 {
     struct desk_shell *s = &d->sh;
-    if (y < DESK_BAR) y = DESK_BAR;
-    if (y >= (int)d->height - DESK_BAR) y = (int)d->height - DESK_BAR - 1;
+    if (y < DESK_TOPBAR) y = DESK_TOPBAR;
+    if (y >= (int)d->height - DESK_TASKBAR_H) y = (int)d->height - DESK_TASKBAR_H - 1;
     if (x == s->band_x1 && y == s->band_y1) return;
     band_damage(d, band_box(d));
     s->band_x1 = x; s->band_y1 = y;
@@ -4077,7 +4054,7 @@ static void dnd_evaluate(struct desktop *d)
         const char *path=menu_folder>=0 && d->sh.custom ? d->sh.custom->folders[menu_folder] :
             menu_folder==SH_ROOT_PROGRAMS ? sh_programs_folder() : menu_folder==SH_ROOT_FAVORITES ? favorites : sh_start_folder();
         snprintf(destination,sizeof(destination),"%s",path);
-    } else if (y < DESK_BAR) kind = SH_DROP_NONE;
+    } else if (y < DESK_TOPBAR) kind = SH_DROP_NONE;
     else if (d->shell && desk_contains(desk_taskbar(d), x, y)) {
         for (int i = 0; i < DESK_CLIENTS; i++) if (desk_task_visible(&d->clients[i]) && desk_contains(desk_task_button(d, i), x, y)) task = i;
         kind = SH_DROP_TASK;
@@ -4705,7 +4682,7 @@ void desk_shell_background(struct desktop *d, struct desk_box clip)
             uint32_t *out=d->pixels; d->pixels=s->background;
             if (!s->background_valid) {
                 memcpy(s->background,s->wall,(size_t)d->width*d->height*4);
-                draw_icons(d,(struct desk_box){0,DESK_BAR,(int)d->width,(int)d->height-2*DESK_BAR});
+                draw_icons(d,(struct desk_box){0,DESK_TOPBAR,(int)d->width,(int)d->height-DESK_BARS});
                 s->background_rebuilds++; s->background_valid=1; s->background_serial++;
             } else if (s->background_selected!=s->icon_selected || s->background_outline!=outline) {
                 int changed[2]={s->background_selected,s->icon_selected};
@@ -4734,8 +4711,8 @@ void desk_shell_background(struct desktop *d, struct desk_box clip)
         du_fill(&c, R(clip), colour);
         if (d->portrait && strcmp(d->sh.cfg.wallpaper, "none")) {
             int32_t x0 = ((int32_t)d->width - DESK_PORTRAIT_SIZE) / 2;
-            int32_t y0 = DESK_BAR + ((int32_t)d->height - DESK_BAR - DESK_PORTRAIT_SIZE - 36) / 2;
-            if (y0 < DESK_BAR) y0 = DESK_BAR;
+            int32_t y0 = DESK_TOPBAR + ((int32_t)d->height - DESK_TOPBAR - DESK_PORTRAIT_SIZE - 36) / 2;
+            if (y0 < DESK_TOPBAR) y0 = DESK_TOPBAR;
             struct desk_box b;
             if (desk_intersect((struct desk_box){x0, y0, DESK_PORTRAIT_SIZE, DESK_PORTRAIT_SIZE}, clip, &b)) {
                 uint32_t *first_dst = d->pixels + (size_t)b.y * d->width + b.x;
@@ -4767,96 +4744,215 @@ static unsigned circle_coverage(int x, int y, int diameter)
     }
     return covered;
 }
-/* fx-t31-ui: the owner-approved Start button C2 (2026-11-08): an 86x26 pill
- * in the top bar with a vertical gradient, a gloss over the upper half
- * (normal and hover), a 1 px outer border and a 1 px inner line, the
- * approved Ciuki portrait in a round medallion and "Start" in white bold
- * with a soft shadow. Pressed (menu open, also by the Windows key or
- * Ctrl+Esc) changes only the gradient and the inner line: the medallion and
- * the text never move. Colours are the spec's (spec-c2.md); coverage is 4x4
- * supersampled like the round button before it. */
-static unsigned pill_coverage(int x, int y, int w, int h)
+/* ---- fx-startbar: the Start tab ------------------------------------------
+ * Owner request 2026-11-17 (sketch build/codex/5.png): a thinner top bar with
+ * the Start button integrated into it. The tab fills the bar's height from
+ * the screen's top-left corner; its right end is a semicircle of radius h/2
+ * whose 1 px outline is the bar's own bottom outline turning upwards (both
+ * meet tangentially, so the edge is one continuous line). Layers, from the
+ * bar up: a soft shadow (hover: a light glow) a few pixels beyond the curve,
+ * the face gradient with a gloss fading down the upper half, a 1 px light
+ * line just inside the curve and along the top edge (lit from above), a dark
+ * line above the bottom outline, the outline itself, the round portrait
+ * medallion and the caption. Coverage is 8x8 supersampled and computed once
+ * per size. Open (the Start menu hangs from the tab), the tab takes the
+ * menu's surface and loses its bottom outline, and draw_menu removes the
+ * menu's top edge under it: tab and menu read as one shape, the tab pressed
+ * in by a shadow along its top. Keyboard focus (Ctrl+Esc then Esc, or the
+ * menu opened by key) is a 2 px ring in the bar's accent colour following
+ * the whole outline. Nothing moves between states. High Contrast and the
+ * classic schemes draw the same shape flat. */
+struct tab_cell { uint8_t shape, inner, inner_open, light, ring, halo; };
+enum { TAB_MAX_W = 192, TAB_MAX_H = 48 };   /* up to 2x scaling (55 KB); larger sizes compute per pixel */
+static unsigned tab_isqrt(unsigned v)
 {
-    if (w<=0 || h<=0 || x<0 || y<0 || x>=w || y>=h) return 0;
-    int r=h*4, covered=0;          /* eighths of a pixel; radius h/2 */
-    for (int sy=1; sy<8; sy+=2) for (int sx=1; sx<8; sx+=2) {
-        int px=x*8+sx, py=y*8+sy;
-        int cx=px<r ? r : px>w*8-r ? w*8-r : px;
-        int dx=px-cx, dy=py-r;
-        covered+=dx*dx+dy*dy<=r*r;
-    }
-    return (unsigned)covered;
+    unsigned r=0, bit=1u<<30;
+    while (bit>v) bit>>=2;
+    while (bit) { if (v>=r+bit) { v-=r+bit; r=(r>>1)+bit; } else r>>=1; bit>>=2; }
+    return r;
 }
-static uint32_t start_grad(uint32_t top, uint32_t bottom, int y, int h)
-{ return desk_mix(bottom,top,h>1 ? (unsigned)(y*255/(h-1)) : 0); }
+/* 1/16 px sample (px, py) inside the tab of w x h shrunk by `top`, `left`,
+ * `bottom` (straight part) and `curve` pixels. */
+static int tab_inside(int px, int py, int w, int h, int top, int left, int bottom, int curve)
+{
+    int r=h*8, cx=w*16-r, cy=h*8;
+    if (px<left*16 || py<top*16) return 0;
+    if (px<=cx) return py<=h*16-bottom*16;
+    int dx=px-cx, dy=py-cy, rr=r-curve*16;
+    return rr>0 && dx*dx+dy*dy<=rr*rr;
+}
+static struct tab_cell tab_cell_at(int x, int y, int w, int h, int edge)
+{
+    struct tab_cell c={0};
+    unsigned halo=0;
+    for (int sy=0; sy<8; sy++) for (int sx=0; sx<8; sx++) {
+        int px=x*16+2*sx+1, py=y*16+2*sy+1;
+        if (tab_inside(px,py,w,h,0,0,0,0)) {
+            c.shape++;
+            c.inner+=tab_inside(px,py,w,h,0,0,1,1);
+            c.inner_open+=tab_inside(px,py,w,h,0,0,0,1);
+            c.light+=tab_inside(px,py,w,h,1,0,1,2);
+            c.ring+=tab_inside(px,py,w,h,2,2,2,2);
+        } else if (edge>0 && py<(h-1)*16) {
+            /* Distance beyond the curve (or the box's right end), falling
+             * off over `edge` pixels with a soft square law. */
+            int r=h*8, cx=w*16-r, cy=h*8, dx=px-cx, dy=py-cy;
+            int dist=px<=cx ? 0 : (int)tab_isqrt((unsigned)(dx*dx+dy*dy))-r;
+            if (dist<0) dist=0;
+            if (dist<edge*16) { unsigned f=(unsigned)(edge*16-dist); halo+=f*f*255u/(unsigned)(edge*16*edge*16); }
+        }
+    }
+    c.halo=(uint8_t)(halo/64u);
+    return c;
+}
+static const struct tab_cell *tab_cells(int w, int h, int edge)
+{
+    static struct tab_cell cells[TAB_MAX_W*TAB_MAX_H];
+    static int cw=-1, ch=-1, ce=-1;
+    if (w+edge>TAB_MAX_W || h>TAB_MAX_H) return NULL;
+    if (cw!=w || ch!=h || ce!=edge) {
+        for (int y=0; y<h; y++) for (int x=0; x<w+edge; x++) cells[y*(w+edge)+x]=tab_cell_at(x,y,w,h,edge);
+        cw=w; ch=h; ce=edge;
+    }
+    return cells;
+}
+static unsigned tab_luma(uint32_t c) { return ((c>>16&255)*77+(c>>8&255)*150+(c&255)*29)>>8; }
+/* The Start menu's surface (popup_face), whose top colour the open tab
+ * takes: desk_paint_bar's first face colour over the menu's base. */
+static uint32_t start_menu_surface(void)
+{
+    uint32_t base=desk_surface_native(AP_MENU) ? desk_mix(DU_HILITE,DU_FACE,60) : desk_appearance.item[AP_MENU].colour;
+    return desk_theme->control_style==DESK_CONTROLS_PLATINUM ? desk_mix(0xffffffu,base,20) : base;
+}
+static uint32_t start_menu_ink(void)
+{ return desk_surface_native(AP_MENU) ? DU_INK : desk_appearance.item[AP_MENU].text; }
+/* The menu hangs from the tab (desk_menu_open): their shapes join. */
+static int start_joined(const struct desktop *d)
+{
+    struct desk_box b=desk_start_button(d);
+    return d->menu_open && d->sh.levels && d->sh.menus[0].kind==SH_MENU_START &&
+        d->sh.menus[0].box.x==b.x && d->sh.menus[0].box.y==b.y+b.h;
+}
+/* Face colours of the tab, top and bottom of row y (fx-startbar): the
+ * runner's start_button_rows mirrors these mixes. */
+static void start_face(int state, uint32_t base, int y, int h, uint32_t *out)
+{
+    uint32_t top, bottom;
+    if (state==2) { top=desk_mix(0,base,28); bottom=base; }                         /* open: pressed in */
+    else if (state==1) { top=desk_mix(0xffffffu,base,76); bottom=desk_mix(0,base,10); }   /* hover */
+    else { top=desk_mix(0xffffffu,base,52); bottom=desk_mix(0,base,48); }
+    *out=desk_mix(bottom,top,h>1 ? (unsigned)(y*255/(h-1)) : 0);
+}
 static void draw_start(struct desktop *d, struct du_canvas *c)
 {
-    struct desk_box b = desk_start_button(d);
-    struct desk_paint p = painter(c);
-    int open = d->menu_open, hot = (d->sh.start_hot || (d->sh.taskbar_key && d->sh.task_pick == DESK_CLIENTS)) && !open;
-    uint32_t top = open ? 0x283e5eu : hot ? 0x7c9ec8u : 0x6888b0u;
-    uint32_t bottom = open ? 0x466288u : hot ? 0x385680u : 0x2e486cu;
-    uint32_t line = open ? 0x0a1424u : 0xaac4e4u; unsigned line_alpha = open ? 120u : 110u;
-    for (int y=0; y<b.h; y++) for (int x=0; x<b.w; x++) {
-        unsigned covered=pill_coverage(x,y,b.w,b.h);
-        if (!covered) continue;
-        uint32_t face=start_grad(top,bottom,y,b.h);
-        if (!open && y<b.h/2) {
-            unsigned gloss=pill_coverage(x-2,y-1,b.w-4,b.h-2);
-            if (gloss) face=desk_mix(0xffffffu,face,46u*gloss/16u);
+    const struct desk_theme *t=desk_theme;
+    struct desk_box b=desk_start_button(d);
+    struct desk_paint p=painter(c);
+    int open=d->menu_open, joined=open && start_joined(d);
+    int hot=(d->sh.start_hot || (d->sh.taskbar_key && d->sh.task_pick==DESK_CLIENTS)) && !open;
+    int focus=(d->sh.taskbar_key && d->sh.task_pick==DESK_CLIENTS) || (open && d->sh.start_keyboard);
+    int platinum=t->control_style==DESK_CONTROLS_PLATINUM;
+    int state=open ? 2 : hot ? 1 : 0, w=b.w, h=b.h, edge=platinum ? desk_scale(DESK_START_SHADOW) : 0;
+    uint32_t base=open ? start_menu_surface() : platinum ? t->start : hot ? t->hover : t->start;
+    uint32_t outline=desk_topbar_outline(t), ring=t->topbar_accent;
+    uint32_t ink=open ? start_menu_ink() : t->start_text;
+    if (!open && !platinum && hot && tab_luma(t->hover)>=128 && tab_luma(ink)>=128) ink=t->ink;
+    const struct tab_cell *cells=tab_cells(w,h,edge);
+    for (int y=0; y<h; y++) {
+        uint32_t face=base;
+        if (platinum) start_face(state,base,y,h,&face);
+        if (platinum && state<2 && y<h/2) face=desk_mix(0xffffffu,face,(unsigned)(state ? 40 : 30)*(unsigned)(h/2-y)/(unsigned)(h/2));
+        if (platinum && state==2 && y<5) face=desk_mix(0,face,(unsigned[]){80,48,26,12,4}[y]);
+        for (int x=0; x<w+edge; x++) {
+            struct tab_cell k=cells ? cells[y*(w+edge)+x] : tab_cell_at(x,y,w,h,edge);
+            if (k.shape<64 && k.halo) {
+                /* Outside the curve: a shadow cast on the bar, or the hover glow. */
+                unsigned a=k.halo*(64u-k.shape)/64u;
+                if (hot) desk_paint_blend(&p,b.x+x,b.y+y,1,1,0x9fd2ffu,a*190u/255u);
+                else if (!open) desk_paint_blend(&p,b.x+x,b.y+y,1,1,0,a*72u/255u);
+            }
+            if (!k.shape) continue;
+            uint32_t px=face;
+            if (platinum && hot) {
+                /* An elliptical glow rising from the bottom centre. */
+                int dx=(2*x+1-w)*64/w, dy=(2*(h-y)-1)*64/(2*h);
+                int g=4096-dx*dx-dy*dy;
+                if (g>0) px=desk_mix(0xbfe2ffu,px,(unsigned)g*70u/4096u);
+            }
+            if (platinum && k.inner>k.light) px=desk_mix(0xffffffu,px,(unsigned)(k.inner-k.light)*(open ? 40u : 120u-90u*(unsigned)y/(unsigned)h)/64u);
+            if (platinum && !open && y==h-2) px=desk_mix(0,px,36);
+            unsigned band=joined ? (unsigned)(k.shape-k.inner_open) : (unsigned)(k.shape-k.inner);
+            if (band) px=desk_mix(outline,px,band*255u/k.shape);
+            if (focus && k.shape>k.ring && (t->focus_style==DESK_FOCUS_RING || !((x+y)&1)))
+                px=desk_mix(ring,px,(unsigned)(k.shape-k.ring)*255u/k.shape);
+            desk_paint_blend(&p,b.x+x,b.y+y,1,1,px,k.shape*255u/64u);
         }
-        unsigned inner=pill_coverage(x-1,y-1,b.w-2,b.h-2), core=pill_coverage(x-2,y-2,b.w-4,b.h-4);
-        if (inner>core) face=desk_mix(line,face,line_alpha*(inner-core)/16u);
-        if (covered>inner) face=desk_mix(0x121e30u,face,255u*(covered-inner)/covered);
-        desk_paint_blend(&p,b.x+x,b.y+y,1,1,face,covered*255/16);
     }
-    /* The medallion: a disc of radius 11 at (13, 13), outlined, holding the
-     * approved portrait (deterministic area scaling, circular mask). */
-    int md=2*DESK_START_MEDALLION, mx=b.x+DESK_START_MEDALLION_X-DESK_START_MEDALLION, my=b.y+DESK_START_MEDALLION_Y-DESK_START_MEDALLION;
+    /* The medallion: a disc of radius 10 centred on the bar's face rows,
+     * outlined, holding the approved portrait (deterministic area scaling,
+     * circular mask). It never changes with the state. */
+    int md=2*DESK_START_MEDALLION, mx=b.x+DESK_START_MEDALLION_X-DESK_START_MEDALLION, my=b.y+(h-md)/2;
     for (int y=0; y<md; y++) for (int x=0; x<md; x++) {
         unsigned covered=circle_coverage(x,y,md);
         if (!covered) continue;
         unsigned inner=circle_coverage(x-1,y-1,md-2);
-        uint32_t face=desk_mix(0x121e30u,0xf0e4c8u,inner<covered ? 255u*(covered-inner)/covered : 0);
-        desk_paint_blend(&p,mx+x,my+y,1,1,face,covered*255/16);
+        uint32_t ringc=desk_mix(0x121e30u,0xf0e4c8u,inner<covered ? 255u*(covered-inner)/covered : 0);
+        desk_paint_blend(&p,mx+x,my+y,1,1,ringc,covered*255/16);
     }
     int mark_size=SH_START_MARK;
-    int x = b.x + DESK_START_MARK_X, y = b.y + DESK_START_MARK_Y;
+    int x0=mx+(md-mark_size)/2, y0=my+(md-mark_size)/2;
     const uint32_t *mark=desk_shell_icon("ciuki",mark_size);
     if (mark) for (int yy=0; yy<mark_size; yy++) for (int xx=0; xx<mark_size; xx++) {
         uint32_t src=mark[yy*mark_size+xx];
         unsigned coverage=circle_coverage(xx,yy,mark_size);
-        desk_paint_blend(&p,x+xx,y+yy,1,1,src,(src>>24)*coverage/16);
+        desk_paint_blend(&p,x0+xx,y0+yy,1,1,src,(src>>24)*coverage/16);
     }
-    /* "Start": rendered once into a mask, its shadow a [1,2,1]x[1,2,1] blur
-     * at (+1, +1), black at alpha 150, then the white text over it. */
-    enum { TW=64, TH=26 };
+    /* The caption, rendered once into a mask and centred on the face rows
+     * by its ink; light ink gets a soft dark shadow ([1,2,1]^2 blur at
+     * (+1, +1)), dark ink a 1 px light emboss below. */
+    enum { TW=64, TH=24 };
     static uint32_t text[TW*TH];
     memset(text,0,sizeof(text));
     struct du_canvas tc={text,TW,TH,{0,0,TW,TH}};
     /* fx-l10n: Windows 98 Italian names the button "Avvio"; the text mask
-     * (TW) and the 86 px pill hold either word. */
-    du_text_font(&tc,DESK_FONT_TITLE,0,0,C_("taskbar","Start"),0xffffffu);   /* fixed face: the pill is fixed (not the Appearance title font) */
+     * (TW) and the 84 px tab hold either word before the curve. */
+    du_text_font(&tc,DESK_FONT_TITLE,0,0,C_("taskbar","Start"),0xffffffu);   /* fixed face: the tab is fixed (not the Appearance title font) */
     int ink_top=TH, ink_bottom=-1;
     for (int yy=0; yy<TH; yy++) for (int xx=0; xx<TW; xx++) if (text[yy*TW+xx]&0xff) {
         if (yy<ink_top) ink_top=yy;
         if (yy>ink_bottom) ink_bottom=yy;
     }
     if (ink_bottom<0) return;
-    int tx=b.x+DESK_START_TEXT_X, ty=b.y+(b.h-(ink_bottom-ink_top+1))/2-ink_top;
+    int tx=b.x+DESK_START_TEXT_X, ty=b.y+(h-(ink_bottom-ink_top+1))/2-ink_top;
+    int light=tab_luma(ink)>=128;
     for (int yy=-1; yy<TH+1; yy++) for (int xx=-1; xx<TW+1; xx++) {
         unsigned sum=0;
-        for (int ky=-1; ky<=1; ky++) for (int kx=-1; kx<=1; kx++) {
-            int sx=xx+kx, sy=yy+ky;
-            if (sx>=0 && sy>=0 && sx<TW && sy<TH) sum+=(text[sy*TW+sx]&0xffu)*(unsigned)((2-(kx<0?-kx:kx))*(2-(ky<0?-ky:ky)));
+        if (light) {
+            for (int ky=-1; ky<=1; ky++) for (int kx=-1; kx<=1; kx++) {
+                int sx=xx+kx, sy=yy+ky;
+                if (sx>=0 && sy>=0 && sx<TW && sy<TH) sum+=(text[sy*TW+sx]&0xffu)*(unsigned)((2-(kx<0?-kx:kx))*(2-(ky<0?-ky:ky)));
+            }
+            unsigned a=sum*(platinum ? 150u : 0u)/(16u*255u);
+            if (a) desk_paint_blend(&p,tx+xx+1,ty+yy+1,1,1,0,a);
+        } else if (platinum && xx>=0 && yy>=0 && xx<TW && yy<TH && (text[yy*TW+xx]&0xffu)) {
+            desk_paint_blend(&p,tx+xx,ty+yy+1,1,1,0xffffffu,(text[yy*TW+xx]&0xffu)*110u/255u);
         }
-        unsigned a=sum*150u/(16u*255u);
-        if (a) desk_paint_blend(&p,tx+xx+1,ty+yy+1,1,1,0,a);
     }
     for (int yy=0; yy<TH; yy++) for (int xx=0; xx<TW; xx++) {
         unsigned a=text[yy*TW+xx]&0xffu;
-        if (a) desk_paint_blend(&p,tx+xx,ty+yy,1,1,0xffffffu,a);
+        if (a) desk_paint_blend(&p,tx+xx,ty+yy,1,1,ink,a);
     }
+}
+/* fx-startbar: the Start menu hanging from the open tab loses its top edge
+ * under the tab (up to where the curve begins), so the curve's outline runs
+ * on into the menu's top edge; the two rows take the tab's bottom colour. */
+static void start_join(struct desktop *d, struct du_canvas *c, const struct sh_menu *m)
+{
+    if (m->kind!=SH_MENU_START || !start_joined(d)) return;
+    struct desk_box b=desk_start_button(d);
+    int span=b.w-b.h/2;
+    if (span>m->box.w-1) span=m->box.w-1;
+    du_fill(c,(struct du_rect){m->box.x+1,m->box.y,span-1,2},start_menu_surface());
 }
 void desk_shell_bar(struct desktop *d,struct desk_box clip)
 {
@@ -4869,7 +4965,7 @@ void desk_shell_bar(struct desktop *d,struct desk_box clip)
 void desk_shell_topbar(struct desktop *d, struct desk_box clip)
 {
     /* Free space separates the orb and system status; captions stay in frames. */
-    struct desk_box bar = {0,0,(int32_t)d->width,DESK_BAR}, b;
+    struct desk_box bar = {0,0,(int32_t)d->width,DESK_TOPBAR}, b;
     if (!desk_intersect(bar,clip,&b)) return;
     bind_shell(d);
     struct du_canvas c = canvas(d,b);
@@ -5107,7 +5203,7 @@ static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32
     }
     }
     if (*w + 20 > d->width) *w = d->width > 40 ? d->width - 20 : 1;
-    if (*h + 2 * DESK_BAR + 30 > d->height) *h = d->height > (uint32_t)(2 * DESK_BAR + 60) ? d->height - 2 * DESK_BAR - 30 : 1;
+    if (*h + DESK_BARS + 30 > d->height) *h = d->height > (uint32_t)(DESK_BARS + 60) ? d->height - DESK_BARS - 30 : 1;
 }
 static int internal_find(const struct desktop *d, int kind)
 {
@@ -5166,7 +5262,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
     snprintf(c->title, sizeof(c->title), "%s", kind==DESK_INTERNAL_SHORTCUT_WIZARD ? _("Create Shortcut") : kind == DESK_INTERNAL_ABOUT ? _("About CiukiOS") : kind == DESK_INTERNAL_RUN ? C_("dialog title","Run") :
              kind == DESK_INTERNAL_SHUTDOWN ? _("Shut Down CiukiOS") : kind == DESK_INTERNAL_POWER ? _("Shutting down...") : kind == DESK_INTERNAL_AUTOPLAY ? _("AutoPlay") : kind==DESK_INTERNAL_PROGRAMS ? _("Programs") :
              kind==DESK_INTERNAL_END_TASK ? d->end_task.name : kind==DESK_INTERNAL_RUN_BROWSE ? _("Browse") : kind==DESK_INTERNAL_ACCESS_STATUS ? _("Accessibility Status") : d->sh.message_title);
-    c->frame = desk_frame(w, h, 0, DESK_BAR);
+    c->frame = desk_frame(w, h, 0, DESK_TOPBAR);
     if (kind == DESK_INTERNAL_ABOUT) { d->about = i; d->sh.about_tab = 0; d->sh.about_scroll = 0; d->sh.want_reload |= 2; }
     if (kind == DESK_INTERNAL_RUN) {
         d->sh.run_length=0; d->sh.run_text[0]=0;
@@ -5176,8 +5272,8 @@ static int internal_open(struct desktop *d, int kind, int notice)
     }
     if (kind == DESK_INTERNAL_RUN) { d->sh.prompt_mode=0; d->sh.run_length = 0; d->sh.run_text[0] = 0; }
     if (kind == DESK_INTERNAL_SHUTDOWN) { d->sh.shutdown_ui_window=0; d->sh.shutdown_choice = 0; d->sh.shutdown_sel = SD_SHUTDOWN; }
-    int32_t x = ((int32_t)d->width - c->frame.w) / 2, y = DESK_BAR + 20;
-    if (kind == DESK_INTERNAL_RUN) { x = 8; y = DESK_BAR + 8; }   /* under the Ciuki button and its menu */
+    int32_t x = ((int32_t)d->width - c->frame.w) / 2, y = DESK_TOPBAR + 20;
+    if (kind == DESK_INTERNAL_RUN) { x = 8; y = DESK_TOPBAR + 8; }   /* under the Ciuki button and its menu */
     else if (kind != DESK_INTERNAL_ABOUT) y = ((int32_t)d->height - c->frame.h) / 2 - 20;
     /* Keep message placement relative to the foreground as before, without
      * making a background service notice modal to that application. */
@@ -6266,7 +6362,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
         return 1;
     }
     struct desk_box bar = desk_taskbar(d);
-    if (y >= 0 && y < DESK_BAR && desk_hit(d,x,y)<0) {
+    if (y >= 0 && y < DESK_TOPBAR && desk_hit(d,x,y)<0) {
         if (d->sh.resources.visible && desk_contains(desk_shell_tray_icon_box(d, SH_TRAY_RESOURCES),x,y) && button == CIUKI_BUTTON_LEFT) {
             /* G30: the icon opens the running Resource Meter window, as double-clicking it does in Windows 98. */
             for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && !strcmp(d->clients[i].application,"resmeter")) { desk_task_switch(d,d->clients[i].window_id); break; }
@@ -6304,7 +6400,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
             return 1;
         }
         /* WM-12: the empty part of the bar opens the taskbar menu. */
-        if (button==CIUKI_BUTTON_RIGHT) { d->sh.menu_owner=-1; desk_menu_open(d, SH_MENU_TASKBAR, x, DESK_BAR); }
+        if (button==CIUKI_BUTTON_RIGHT) { d->sh.menu_owner=-1; desk_menu_open(d, SH_MENU_TASKBAR, x, DESK_TOPBAR); }
         return 1;
     }
     if (desk_contains(bar,x,y) && (desk_taskbar_front(d) || desk_hit(d,x,y)<0)) {
@@ -6511,11 +6607,11 @@ static void web_sync(struct desktop *d)
         /* The asynchronous launcher may not yet have created its window. */
         if(d->sh.web_started&(1u<<slot)) d->sh.web_started&=~(1u<<slot);
         int width=item->width<(int)d->width ? item->width : (int)d->width;
-        int height=item->height<(int)d->height-2*DESK_BAR ? item->height : (int)d->height-2*DESK_BAR;
+        int height=item->height<(int)d->height-DESK_BARS ? item->height : (int)d->height-DESK_BARS;
         if(width<300 || height<200) continue;
         int x=item->x,y=item->y;if(x+width>(int)d->width)x=(int)d->width-width;
-        if(y<DESK_BAR)y=DESK_BAR;
-        if(y+height>(int)d->height-DESK_BAR)y=(int)d->height-DESK_BAR-height;
+        if(y<DESK_TOPBAR)y=DESK_TOPBAR;
+        if(y+height>(int)d->height-DESK_TASKBAR_H)y=(int)d->height-DESK_TASKBAR_H-height;
         char geometry[80];snprintf(geometry,sizeof(geometry),"--desktop-web=%u,%d,%d,%d,%d",slot+1,x,y,width,height);
         const char *args[]={geometry,item->url};
         int e=desk_task_launch_args(d,"netsurf",args,2);
@@ -6667,7 +6763,7 @@ void desk_shell_clock_damage(struct desktop *d, uint64_t previous)
         /* Date text changes only at midnight; its right-aligned previous
          * width can differ, so clear the bounded date region at that edge. */
         if (now/86400!=previous/86400)
-            damage(d,(struct desk_box){(int)d->width-300,0,300,DESK_BAR});
+            damage(d,clock_box(d));   /* fx-startbar: the date shares the clock's one line */
         if (d->sh.tooltip==1 && now/86400!=previous/86400) {
             if(d->sh.tooltip_painted)damage(d,d->sh.tooltip_last);
             damage(d,tooltip_box(d));
@@ -7828,7 +7924,7 @@ int desk_shell_wallpaper_update(struct desktop *d)
     }
     /* Initial/resize placeholder only. The worker paints every selected
      * wallpaper, including procedural ones, before one complete publication. */
-    int r = desk_wallpaper_render_pattern(d->sh.wall, d->width, d->height, DESK_BAR, DESK_BAR,
+    int r = desk_wallpaper_render_pattern(d->sh.wall, d->width, d->height, DESK_TOPBAR, DESK_TASKBAR_H,
                                   d->sh.wallpaper_pending ? "none" : d->sh.cfg.wallpaper,
                                   d->sh.cfg.wallpaper_mode, desktop_colour(d), &d->sh.image, d->portrait,d->sh.cfg.wallpaper_pattern);
     d->sh.wall_valid = 1;

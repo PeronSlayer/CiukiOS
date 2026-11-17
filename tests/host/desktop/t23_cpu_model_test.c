@@ -238,7 +238,7 @@ static void music_drag(struct tally *t)
         if (desk_frame_due(&d,vnow) || vnow>=d.next_frame_ns) {
             struct desk_box f=d.clients[music].frame;
             if (f.x+dx<0 || f.x+f.w+dx>(int)d.width) dx=-dx;
-            if (f.y+dy<DESK_BAR || f.y+f.h+dy>(int)d.height-DESK_BAR) dy=-dy;
+            if (f.y+dy<DESK_TOPBAR || f.y+f.h+dy>(int)d.height-DESK_TASKBAR_H) dy=-dy;
             desk_move(&d,music,f.x+dx,f.y+dy);
             if (d.copy_pending && d.frame_valid) ram+=(uint64_t)d.copy_rect.width*d.copy_rect.height*4;
             assert(!desk_redraw(&d));
@@ -334,7 +334,7 @@ static void drag_with_dos(struct tally *t, uint64_t *worst_input_ns)
             /* PS/2 pointer at 100 Hz: the drag moves the window. */
             struct desk_box f=d.clients[web].frame;
             if (f.x+dx<0 || f.x+f.w+dx>(int)d.width) dx=-dx;
-            if (f.y+dy<DESK_BAR || f.y+f.h+dy>(int)d.height-DESK_BAR) dy=-dy;
+            if (f.y+dy<DESK_TOPBAR || f.y+f.h+dy>(int)d.height-DESK_TASKBAR_H) dy=-dy;
             desk_move(&d,web,f.x+dx,f.y+dy); events++;
             if (!pending_input) pending_input=vnow;
             next_input+=10000000ull;
@@ -384,7 +384,7 @@ static struct timed timed_drag(int w, int h, int dos_window, unsigned lateness_m
         while (vnow>=next_input) {
             struct desk_box f=d.clients[win].frame;
             if (f.x+dx<0 || f.x+f.w+dx>(int)d.width) dx=-dx;
-            if (f.y+dy<DESK_BAR || f.y+f.h+dy>(int)d.height-DESK_BAR) dy=-dy;
+            if (f.y+dy<DESK_TOPBAR || f.y+f.h+dy>(int)d.height-DESK_TASKBAR_H) dy=-dy;
             desk_move(&d,win,f.x+dx,f.y+dy);
             if (!pending) pending=next_input;
             next_input+=10000000ull;

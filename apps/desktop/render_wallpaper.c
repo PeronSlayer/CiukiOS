@@ -57,7 +57,7 @@ int main(int argc, char **argv)
     const uint32_t sizes[][2]={{800,600},{1024,768},{1280,800},{1280,1024},{1400,1050}};
     char *end; int64_t mtime=strtoll(argv[3],&end,10); if (!*argv[3] || *end) { desk_image_free(&image); return 2; }
     for (unsigned i=0;i<5;i++) {
-        struct desk_wall_request r={.width=sizes[i][0],.height=sizes[i][1],.top=DESK_BAR,.bottom=DESK_BAR,
+        struct desk_wall_request r={.width=sizes[i][0],.height=sizes[i][1],.top=DESK_TOPBAR,.bottom=DESK_TASKBAR_H,
             .colour=cfg.desktop_color==CFG_DESKTOP_COLOR ? desk_theme->desktop : cfg.desktop_color,.mode=cfg.wallpaper_mode};
         snprintf(r.path,sizeof(r.path),"%s",cfg.wallpaper);
         size_t bytes=(size_t)r.width*r.height*4;

@@ -39,8 +39,8 @@ static const struct desk_theme themes[] = {
         .name = "Ciuki Blue", .description = N_("Blue gradient captions, cool bevels and Ciuki's tan accent"),   /* l10n-ignore: identity */
         .desktop = 0x2b4a63u, .desktop_label = 0xf6dfb6u,
         .topbar = 0x203a50u, .topbar_edge = 0x0f1e2au, .topbar_text = 0xf5f8fbu, .topbar_accent = 0xf0c27au,
-        .taskbar = 0xb8c9d9u, .taskbar_text = 0x101a24u, .start = 0xe5c189u, .start_open = 0xd6ae6cu,
-        .start_text = 0x2a1a08u, .task_active = 0xb8cbddu, .task_active_text = 0x101a24u,
+        .taskbar = 0xb8c9d9u, .taskbar_text = 0x101a24u, .start = 0x3b6a9cu, .start_open = 0x2c5884u,
+        .start_text = 0xffffffu, .task_active = 0xb8cbddu, .task_active_text = 0x101a24u,
         .face = 0xdce4ecu, .light = 0xedf2f7u, .hilite = 0xffffffu, .shadow = 0x8193a5u, .dark = 0x41566bu,
         .outline = 0x2b3e50u, .face_top = 0xf5f8fbu, .face_bottom = 0xcbd7e3u, .hover = 0xe3eef8u,
         .window = 0xffffffu, .ink = 0x101a24u, .gray = 0x526475u, .select = 0x245780u, .select_ink = 0xffffffu,
@@ -446,6 +446,23 @@ void desk_paint_bar(struct desk_paint *p, int x, int y, int w, int h, uint32_t b
         uint32_t *dst=p->pixels+(size_t)yy*p->width;
         for (int xx=vx; xx<vx+vw; xx++) dst[xx]=surface_pixel(face,xx,yy,rgb565);
     }
+}
+
+/* fx-startbar: the top bar is desk_paint_bar's face with a 1 px outline as
+ * its bottom row; the same outline runs around the Start tab's curve
+ * (shell.c draw_start), so the bar's edge wraps the tab. A scheme whose
+ * frame edge does not stand out from the bar (High Contrast) outlines in
+ * the bar's text colour. */
+static unsigned theme_luma(uint32_t c) { return ((c>>16&255)*77+(c>>8&255)*150+(c&255)*29)>>8; }
+uint32_t desk_topbar_outline(const struct desk_theme *t)
+{
+    unsigned a=theme_luma(t->topbar_edge), b=theme_luma(t->topbar);
+    return (a>b ? a-b : b-a)>=24 ? t->topbar_edge : t->topbar_text;
+}
+void desk_paint_topbar(struct desk_paint *p, int w, int h, const struct desk_theme *t, int rgb565)
+{
+    desk_paint_bar(p,0,0,w,h,t->topbar,rgb565);
+    if (h>1) desk_paint_fill(p,0,h-1,w,1,desk_topbar_outline(t));
 }
 
 void desk_paint_shadow(struct desk_paint *p, int x, int y, int w, int h, int size, uint32_t colour)

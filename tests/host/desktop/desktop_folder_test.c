@@ -365,7 +365,7 @@ int main(int argc,char **argv)
     desk_menu_open(&d,SH_MENU_DESKTOP,500,300); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_ENTER);
     for (int a=0;a<d.sh.icon_count;a++) {
         struct desk_box b=d.sh.icons[a].box;
-        assert((b.x-8)%b.w==0 && (b.y-DESK_BAR-10)%b.h==0);
+        assert((b.x-8)%b.w==0 && (b.y-DESK_TOPBAR-10)%b.h==0);
         for (int c=0;c<a;c++) assert(b.x!=d.sh.icons[c].box.x || b.y!=d.sh.icons[c].box.y);
     }
     /* Arrange resets saved positions through the context action. */

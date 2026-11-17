@@ -92,8 +92,8 @@ int main(int argc,char **argv)
     desk_input(&desktop,&motion);roundtrip();
     struct desk_box user=desktop.clients[0].frame;
     desk_zoom(&desktop,0);roundtrip();assert(!desk_redraw(&desktop));check_frame();
-    assert(desktop.clients[0].frame.x==0 && desktop.clients[0].frame.y==32 &&
-        desktop.clients[0].frame.w==1024 && desktop.clients[0].frame.h==704);
+    assert(desktop.clients[0].frame.x==0 && desktop.clients[0].frame.y==DESK_TOPBAR &&
+        desktop.clients[0].frame.w==1024 && desktop.clients[0].frame.h==768-DESK_BARS);
     desk_collapse(&desktop,0);desk_collapse(&desktop,0); /* shade preserves zoom restore geometry */
     desk_zoom(&desktop,0);roundtrip();assert(!desk_redraw(&desktop));check_frame();
     assert(!memcmp(&user,&desktop.clients[0].frame,sizeof(user)));

@@ -45,8 +45,8 @@ static int fake_window(struct desktop *d, int slot, const char *title, uint32_t 
     c->window = 1; c->pixels = pixels; c->info.width = w; c->info.height = h; c->program = program;
     c->window_id = ++d->next_window_id; c->channel = -1; c->internal = 0;
     snprintf(c->title, sizeof(c->title), "%s", title);
-    c->frame = desk_frame(w, h, 0, DESK_BAR);
-    desk_move(d, slot, 160 + slot * 40, DESK_BAR + 40 + slot * 30);
+    c->frame = desk_frame(w, h, 0, DESK_TOPBAR);
+    desk_move(d, slot, 160 + slot * 40, DESK_TOPBAR + 40 + slot * 30);
     desk_focus(d, slot);
     return slot;
 }
@@ -154,7 +154,7 @@ int main(int argc,char **argv)
             fake_window(d,1,"CiukNote",360,220,0xffffffu,DESK_APP_NOTE);
             desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,d->clients[1].pid,0,"CiukNote");
         } else if (!strcmp(mode,"icon-menu")) {
-            hover(d,40,DESK_BAR+40); press(d,CIUKI_BUTTON_RIGHT);
+            hover(d,40,DESK_TOPBAR+40); press(d,CIUKI_BUTTON_RIGHT);
         } else if (!strcmp(mode,"window-menu")) {
             fake_window(d,1,"CiukNote",360,220,0xffffffu,DESK_APP_NOTE);
             struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x38,.value=1}; desk_input(d,&e);

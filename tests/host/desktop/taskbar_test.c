@@ -155,7 +155,7 @@ static unsigned key_messages(int i,int code)
     }
     return n;
 }
-static struct desk_box work(void) { return (struct desk_box){0,DESK_BAR,W,H-2*DESK_BAR}; }
+static struct desk_box work(void) { return (struct desk_box){0,DESK_TOPBAR,W,H-DESK_BARS}; }
 static int inside(struct desk_box f,struct desk_box w)
 { return f.x>=w.x && f.y>=w.y && f.x+f.w<=w.x+w.w && f.y+f.h<=w.y+w.h; }
 static int menu_item(const char *label)
@@ -342,13 +342,13 @@ static void taskbar_menu(void)
     struct desk_box t=desk_task_button(&d,b); right(t.x+4,t.y+4); assert(d.sh.levels && d.sh.menus[0].kind==SH_MENU_TASK); tap(DU_KEY_ESC);
     /* the empty part of the taskbar, and of the top bar between the Start button and the tray */
     right(empty_bar_x(),H-16);
-    assert(task_menu_visible() && d.sh.menus[0].box.y+d.sh.menus[0].box.h<=H-DESK_BAR);
+    assert(task_menu_visible() && d.sh.menus[0].box.y+d.sh.menus[0].box.h<=H-DESK_TASKBAR_H);
     const char *expected[]={"Cascade Windows","Tile Windows Horizontally","Tile Windows Vertically","Minimize All Windows"};
     for (unsigned k=0;k<4;k++) assert(!strcmp(d.sh.menus[0].items[k].label,expected[k]) && !(d.sh.menus[0].items[k].flags&SH_ITEM_DISABLED));
     assert(d.sh.menus[0].items[4].flags&SH_ITEM_SEPARATOR && !strcmp(d.sh.menus[0].items[5].label,"Properties"));
     frame_matches("taskbar menu");
     tap(DU_KEY_ESC);
-    right(300,10); assert(task_menu_visible() && d.sh.menus[0].box.y>=DESK_BAR); tap(DU_KEY_ESC);
+    right(300,10); assert(task_menu_visible() && d.sh.menus[0].box.y>=DESK_TOPBAR); tap(DU_KEY_ESC);
     /* the Start button and left clicks on the empty bar do nothing */
     left(empty_bar_x(),H-16); assert(!d.sh.levels);
     /* Cascade Windows by mouse; the menu then offers Undo Cascade */

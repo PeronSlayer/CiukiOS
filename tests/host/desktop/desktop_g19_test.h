@@ -157,8 +157,10 @@ static void g19_cases(void)
     assert(fake_lookup(DESK_FOLDER "/Shortcut to g19.txt.lnk")>=0 && fake_lookup(paths[0])>=0);
     assert(!desk_folder_link_read(&d,DESK_FOLDER "/Shortcut to g19.txt.lnk",&record) && !strcmp(record.target,paths[0]));
     /* Drop a document onto an executable: launch with quoted arguments, no move. */
-    assert(cfg_icon_move_at(&d.sh.cfg,"g19.txt",d.width,d.height,300,200));
-    assert(cfg_icon_move_at(&d.sh.cfg,"g19.exe",d.width,d.height,600,200)); desk_shell_apply(&d);
+    /* fx-startbar: both in a free column; with the 24 px bar the grid moved 8 px up and put dnd-a.txt
+     * and DndFolder under the old press and drop points (300,200) and (600,200). */
+    assert(cfg_icon_move_at(&d.sh.cfg,"g19.txt",d.width,d.height,820,420));
+    assert(cfg_icon_move_at(&d.sh.cfg,"g19.exe",d.width,d.height,820,200)); desk_shell_apply(&d);
     int ax,ay,bx,by; dnd_at("g19.txt",&ax,&ay); dnd_at("g19.exe",&bx,&by);
     dnd_click(ax,ay,0,1); d.now_ns+=1000000000ull; d.mouse_x=ax; d.mouse_y=ay; desk_shell_button(&d,1,1); dnd_move(bx,by);
     assert(d.sh.dnd.kind==SH_DROP_PROGRAM && d.sh.dnd.effect==FM_EFFECT_COPY);

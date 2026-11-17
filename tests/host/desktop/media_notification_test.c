@@ -171,7 +171,7 @@ static void replay(const char *dir,unsigned width,unsigned height,unsigned theme
      * (fx-notify N1: the 7x7 cross 16 px from the right, 9 px down, acting
      * on the release). */
     int panel_w=(int)width-16<300 ? (int)width-16 : 300;
-    d.mouse_x=(int)width-8-panel_w+panel_w-13; d.mouse_y=DESK_BAR+6+12;
+    d.mouse_x=(int)width-8-panel_w+panel_w-13; d.mouse_y=DESK_TOPBAR+6+12;
     assert(desk_shell_button(&d,CIUKI_BUTTON_LEFT,1));assert(desk_shell_button(&d,CIUKI_BUTTON_LEFT,0));
     /* The Disc inserted panel stacked below moves up; Esc dismisses it. */
     assert(d.sh.notification.active && strstr(d.sh.notification.text,"Disc inserted") && !d.sh.media_open);settle();redraw();

@@ -185,7 +185,7 @@ static void geometry(void)
     assert(d.frame_stats.scene_px<30000); /* only old/new outline strips */
     d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); assert(!d.animation.active); frame_matches();
 #endif
-    desk_move(&d,i,-500,-500); assert(c->frame.y>=32); desk_move(&d,i,5000,5000);
+    desk_move(&d,i,-500,-500); assert(c->frame.y>=DESK_TOPBAR); desk_move(&d,i,5000,5000);
     assert(c->frame.y<=568-DESK_TITLE); save("drag-reachable"); clean();
 }
 static void windows(void)
@@ -216,7 +216,7 @@ static void windows(void)
     assert(d.clients[modal].owner_id==d.clients[b].window_id);
     struct desk_box box=d.clients[modal].frame;
     int x=owner.x+(owner.w-box.w)/2, y=owner.y+(owner.h-box.h)/2;
-    if (y<32) y=32;
+    if (y<DESK_TOPBAR) y=DESK_TOPBAR;
     assert(box.x==x && box.y==y);
     desk_focus(&d,b); assert(d.focus==modal);
     chord(DU_KEY_ESC); assert(d.focus!=modal && d.clients[modal].order>d.clients[b].order);

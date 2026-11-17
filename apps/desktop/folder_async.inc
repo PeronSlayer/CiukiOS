@@ -353,7 +353,7 @@ static int folder_async_legacy_drop(struct desktop *d,int copy)
         a->drop_message.data[0]=(uint8_t)c->version; a->drop_message.data[2]=(uint8_t)c->minor;
         desk_put32(a->drop_message.data+4,copy ? 1u : 0u);
         desk_put32(a->drop_message.data+8,(uint32_t)(a->x-b.x)); desk_put32(a->drop_message.data+12,(uint32_t)(a->y-b.y));
-    } else if (target<0 && a->y>=DESK_BAR && a->y<(int)d->height-DESK_BAR) {
+    } else if (target<0 && a->y>=DESK_TOPBAR && a->y<(int)d->height-DESK_TASKBAR_H) {
         for (int k=3;k<d->sh.icon_count;k++) if ((unsigned)(k-3)<f->model.count && k!=d->sh.icon_selected &&
             f->model.entries[k-3].meta.type==FM_DIR && desk_contains(d->sh.icons[k].box,a->x,a->y)) {
             int e=desk_folder_capture_entry(d,(unsigned)(k-3),&a->destination);

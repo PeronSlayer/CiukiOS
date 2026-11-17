@@ -36,7 +36,7 @@ static int drawn(const char *s)
 static void render(void)
 {
     for (unsigned i = 0; i < d.width * d.height; i++) d.pixels[i] = desk_theme->topbar;
-    text_count = 0; desk_shell_topbar(&d,(struct desk_box){0,0,d.width,DESK_BAR}); desk_shell_overlay(&d, (struct desk_box){0, 0, d.width, d.height});
+    text_count = 0; desk_shell_topbar(&d,(struct desk_box){0,0,d.width,DESK_TOPBAR}); desk_shell_overlay(&d, (struct desk_box){0, 0, d.width, d.height});
 }
 static void click(int x, int y)
 {
@@ -85,7 +85,7 @@ int main(void)
     assert(d.damage.count && d.sh.notification.active && d.sh.notification.action==SH_NOTIFY_NETWORK);
     struct desk_box tray = desk_shell_tray_box(&d);
     struct desk_box expected = desk_shell_tray_box(&d);
-    assert(!memcmp(&tray, &expected, sizeof(tray)) && tray.y == 4 && tray.h == 25);
+    assert(!memcmp(&tray, &expected, sizeof(tray)) && tray.y == 2 && tray.h == DESK_TOPBAR - 4);
     render(); check_icon("network-offline", 0);
     hover(nx, ny); assert(drawn("Network: no cable"));
     click(nx, ny); render();
@@ -106,7 +106,7 @@ int main(void)
     assert(d.damage.count && d.damage.count<=DESK_DAMAGE_MAX);
     /* Preserve the exact union even where the popup shadow overlaps the
      * tray; bounding-box merging used to include clean corner pixels. */
-    struct desk_box popup={ni.x+ni.w-272-4,DESK_BAR+SH_TRAY_GAP-4,282,122};
+    struct desk_box popup={ni.x+ni.w-272-4,DESK_TOPBAR+SH_TRAY_GAP-4,282,122};
     for (int y=0;y<480;y++) for (int x=0;x<640;x++) {
         unsigned covered=0;
         for (unsigned i=0;i<d.damage.count;i++) covered+=(unsigned)desk_contains(d.damage.boxes[i],x,y);

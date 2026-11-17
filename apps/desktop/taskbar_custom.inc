@@ -72,8 +72,8 @@ static void bar_motion(struct desktop *d)
         case CFG_BAR_RIGHT: size-=x-s->bar_press_x;break;
         default: size-=y-s->bar_press_y;break;
         }
-        int limit=(s->bar_origin_edge>=CFG_BAR_LEFT ? (int)d->width : (int)d->height-DESK_BAR)/2;
-        if (size<DESK_BAR) size=DESK_BAR;
+        int limit=(s->bar_origin_edge>=CFG_BAR_LEFT ? (int)d->width : (int)d->height-DESK_TOPBAR)/2;
+        if (size<DESK_TASKBAR_H) size=DESK_TASKBAR_H;
         if (size>limit) size=limit;
         if (size>512) size=512;
         if (s->cfg.taskbar_size!=size) { s->cfg.taskbar_size=size;desk_shell_geometry(d); }

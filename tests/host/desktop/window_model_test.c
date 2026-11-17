@@ -385,7 +385,7 @@ static int on_icon(int x, int y)
 static int empty_point(int *x, int *y)
 {
     for (unsigned n=0;n<40;n++) {
-        int px=(int)rnd(d.width), py=DESK_BAR+(int)rnd(d.height-2*DESK_BAR);
+        int px=(int)rnd(d.width), py=DESK_TOPBAR+(int)rnd(d.height-DESK_BARS);
         if (desk_hit(&d,px,py)<0 && !on_icon(px,py) && !desk_start_contains(&d,px,py)) { *x=px; *y=py; return 1; }
     }
     return 0;
@@ -653,14 +653,14 @@ static void wm_fuzz(unsigned m, unsigned run)
                     turn(16666667ull); wm_frame(what);
                 }
                 if (rnd(3)) tap(DU_KEY_ESC);
-                else { pointer_to((int)rnd(d.width),(int)rnd(DESK_BAR)); press(button==2 ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT,0); }
+                else { pointer_to((int)rnd(d.width),(int)rnd(DESK_TOPBAR)); press(button==2 ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT,0); }
                 if (d.sh.dnd.active) tap(DU_KEY_ESC);
             } break;
         case 40: if ((a=random_app(APP_PAINTED))) app_accept_files(a,rnd(2)); break;
         case 41: if (d.sh.dnd.active || d.sh.band) turn(1100000000ull); break; /* taskbar hover during a drag */
         case 42: /* G4: the taskbar menu on the empty bar or the top bar; an item by arrow, access key, click or none */
             if (!d.sh.dnd.active) {
-                x=(int)rnd(d.width); y=rnd(2) ? (int)d.height-DESK_BAR+(int)rnd(DESK_BAR) : (int)rnd(DESK_BAR);
+                x=(int)rnd(d.width); y=rnd(2) ? (int)d.height-DESK_TASKBAR_H+(int)rnd(DESK_TASKBAR_H) : (int)rnd(DESK_TOPBAR);
                 click(x,y,CIUKI_BUTTON_RIGHT);
                 if (d.sh.levels && d.sh.menus[0].kind==SH_MENU_TASKBAR) {
                     static const int letters[]={0x2e,0x23,0x2f,0x32,0x16,0x13};
@@ -1090,7 +1090,7 @@ static void row_menus(unsigned m)
     }
     tap(DU_KEY_DOWN); step("menu key down"); tap(DU_KEY_RIGHT); step("menu key right"); tap(DU_KEY_LEFT); step("menu key left");
     tap(DU_KEY_ESC); tap(DU_KEY_ESC); step("menus closed");
-    click(560,300,CIUKI_BUTTON_RIGHT); step("desktop context menu"); click(560,10+DESK_BAR,CIUKI_BUTTON_LEFT); step("dismissed");
+    click(560,300,CIUKI_BUTTON_RIGHT); step("desktop context menu"); click(560,10+DESK_TOPBAR,CIUKI_BUTTON_LEFT); step("dismissed");
     struct desk_box t=desk_task_button(&d,a->slot); click(t.x+4,t.y+4,CIUKI_BUTTON_RIGHT); step("task button menu"); tap(DU_KEY_ESC); step("dismissed");
     wm_end();
 }
@@ -3090,7 +3090,7 @@ static void row_recovery(unsigned m)
     struct desk_box all={0,0,(int)d.width,(int)d.height};
     d.safe_mode=1; d.sh.background_valid=0; desk_damage_add(&d.damage,all,d.width,d.height);
     step("Safe mode labels in the four corners");
-    struct fake_app *a=app_open("files",300,200,0,DESK_BAR); step("a window over a corner label");
+    struct fake_app *a=app_open("files",300,200,0,DESK_TOPBAR); step("a window over a corner label");
     desk_move(&d,a->slot,200,200); step("the corner label exposed again");
     d.terminal_shell=1; d.sh.background_valid=0; desk_damage_add(&d.damage,all,d.width,d.height);
     step("command prompt only: no desktop icons");
@@ -3101,7 +3101,7 @@ static void row_recovery(unsigned m)
 static void row_startup_disk_tools(unsigned m)
 {
     row_name="startup disk tools"; wm_begin(m,1);
-    struct fake_app *a=app_open("files",560,400,0,DESK_BAR);
+    struct fake_app *a=app_open("files",560,400,0,DESK_TOPBAR);
     maintenance_ui_scenario(disk_ui_present,a);
     app_close(a); step("startup disk tools close"); wm_end();
 }

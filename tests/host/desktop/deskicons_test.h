@@ -33,14 +33,14 @@ static void di_click(const char *name, int modifier)
     if (modifier) di_event(CIUKI_INPUT_KEY,modifier,0,0);
 }
 static int di_col(int k) { return (d.sh.icons[k].box.x-8)/d.sh.icons[k].box.w; }
-static int di_row(int k) { return (d.sh.icons[k].box.y-DESK_BAR-10)/d.sh.icons[k].box.h; }
+static int di_row(int k) { return (d.sh.icons[k].box.y-DESK_TOPBAR-10)/d.sh.icons[k].box.h; }
 /* Every icon on a grid cell, inside the work area, no two in one cell. */
 static int di_grid_clean(void)
 {
     int clean=1;
     for (int i=0;i<d.sh.icon_count;i++) {
         struct desk_box b=d.sh.icons[i].box;
-        if (b.x<8 || b.y<DESK_BAR+10 || (b.x-8)%b.w || (b.y-DESK_BAR-10)%b.h || b.x+b.w>(int)d.width || b.y+b.h>(int)d.height-DESK_BAR) {
+        if (b.x<8 || b.y<DESK_TOPBAR+10 || (b.x-8)%b.w || (b.y-DESK_TOPBAR-10)%b.h || b.x+b.w>(int)d.width || b.y+b.h>(int)d.height-DESK_TASKBAR_H) {
             fprintf(stderr,"  off the grid: %s at %d,%d cell %dx%d\n",d.sh.icons[i].label,b.x,b.y,b.w,b.h); clean=0;
         }
         for (int j=0;j<i;j++) if (b.x==d.sh.icons[j].box.x && b.y==d.sh.icons[j].box.y) {
@@ -159,7 +159,7 @@ static void deskicons_cases(const char *frames, const char *portrait)
     ap_default(&d.sh.cfg.appearance,0); desk_skin_appearance(desk_theme,&d.sh.cfg.appearance,d.sh.cfg.desktop_color);
     d.sh.cfg.appearance.effects|=AP_LARGE_ICONS; d.sh.cfg.appearance_set=1; d.sh.icon_count=0; desk_shell_apply(&d);
     DI_CHECK(d.sh.icons[0].box.h>94);
-    for (int k=0;k<n;k++) DI_CHECK((di_col(k)==cols[k] && di_row(k)==rows[k]) || rows[k]>=((int)d.height-2*DESK_BAR-14)/d.sh.icons[0].box.h);   /* a row that no longer fits moves to the nearest free cell */
+    for (int k=0;k<n;k++) DI_CHECK((di_col(k)==cols[k] && di_row(k)==rows[k]) || rows[k]>=((int)d.height-DESK_BARS-14)/d.sh.icons[0].box.h);   /* a row that no longer fits moves to the nearest free cell */
     DI_CHECK(!di_overlap() && di_grid_clean()); di_frame("deskicons-07-large-icons");
     d.sh.cfg.appearance.effects&=~(unsigned)AP_LARGE_ICONS; d.sh.cfg.appearance.item[AP_ICON].size=32; d.sh.icon_count=0; desk_shell_apply(&d);
     DI_CHECK(!di_overlap() && di_grid_clean()); di_frame("deskicons-08-small-icons");

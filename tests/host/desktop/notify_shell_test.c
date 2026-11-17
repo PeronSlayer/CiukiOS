@@ -109,7 +109,7 @@ int main(int argc, char **argv)
     settle(); composite();
     struct desk_box b[8]; assert(panels(b)==2);
     struct desk_box net=b[0], upd=b[1];   /* newest on top */
-    assert(net.x==W-8-300 && net.y==DESK_BAR+6 && upd.y==net.y+net.h+8);
+    assert(net.x==W-8-300 && net.y==DESK_TOPBAR+6 && upd.y==net.y+net.h+8);
     assert(net.h>=62 && (net.h-32-30)%15==0 && upd.h>=62 && (upd.h-32-30)%15==0);   /* 32 + 15 per line + button row */
     for (unsigned k=0;k<2;k++) {
         struct desk_box p=k ? upd : net;

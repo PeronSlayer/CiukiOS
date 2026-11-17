@@ -74,6 +74,9 @@ void desk_paint_vgradient(struct desk_paint *, int x, int y, int w, int h, uint3
 void desk_paint_hgradient(struct desk_paint *, int x, int y, int w, int h, uint32_t left, uint32_t right);
 /* Shell surfaces; rgb565 enables screen-anchored ordered 4x4 quantization. */
 void desk_paint_bar(struct desk_paint *, int x, int y, int w, int h, uint32_t base, int rgb565);
+struct desk_theme;
+uint32_t desk_topbar_outline(const struct desk_theme *);      /* fx-startbar: bar and Start tab outline */
+void desk_paint_topbar(struct desk_paint *, int w, int h, const struct desk_theme *, int rgb565);
 enum { DESK_TASK_ACTIVE = 1, DESK_TASK_HOT = 2, DESK_TASK_MINIMIZED = 4 };
 void desk_paint_task(struct desk_paint *, int x, int y, int w, int h, unsigned state, int rgb565);
 /* Truncate by whole UTF-8 characters, including a U+2026 when it fits. */
@@ -164,13 +167,14 @@ int desk_item_font(int);
  * scheme) changed. An item whose size, font or colours equal the skin's own
  * appearance (desk_skin_appearance) is drawn by the skin's native path, so
  * "Ciuki Blue" chosen again in Display Properties is the original Ciuki Blue:
- * dark blue top bar, tan Start button, gradient faces, native fonts and
+ * dark blue top bar with its blue Start tab, gradient faces, native fonts and
  * metrics. docs/validation/fx-themes.md. */
 enum { DESK_NATIVE_SIZE = 1, DESK_NATIVE_FONT = 2, DESK_NATIVE_COLOUR = 4 };
 int desk_item_native(int item, unsigned what);               /* 1 also when no appearance is active */
 int desk_surface_native(int item);                           /* menu, message box, tooltip: paper and ink are the skin's */
-/* The shell bars are 32 px in every scheme: a scheme font taller than their rows (the large and extra large
- * schemes) is replaced there by the skin's face, so clock, date and task names stay inside the bar. */
+/* The shell bars keep their heights in every scheme (top bar 24 px, taskbar 32 px at 96 dpi): a scheme font
+ * taller than their rows (the large and extra large schemes) is replaced there by the skin's face, so the
+ * one-line clock and date and the task names stay inside the bar. */
 int desk_bar_font(int bold);
 void desk_appearance_apply(const struct appearance *);
 void desk_theme_logical(int);

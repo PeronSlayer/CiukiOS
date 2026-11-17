@@ -40,8 +40,10 @@ the `desk_theme` fields and their `DU_*` macros.
 | --- | --- | --- | --- |
 | Desktop | `desktop` | `#2b4a63` | Desktop background (deep slate blue). |
 | Desktop label | `desktop_label` | `#f6dfb6` | Icon captions on the desktop (Ciuki tan). |
-| Top bar | `topbar` / `topbar_text` | `#203a50` / `#f5f8fb` | Shell top bar with Start and tray. |
-| Start | `start` / `start_text` | `#e5c189` / `#2a1a08` | Ciuki tan Start button. |
+| Top bar | `topbar` / `topbar_text` | `#203a50` / `#f5f8fb` | Shell top bar with the Start tab and tray. |
+| Top bar outline | `topbar_edge` | `#0f1e2a` | 1 px bottom row of the top bar, continued around the Start tab's curve (`desk_topbar_outline`). |
+| Top bar accent | `topbar_accent` | `#f0c27a` | Ciuki tan: keyboard focus ring of the Start tab. |
+| Start | `start` / `start_text` | `#3b6a9c` / `#ffffff` | Start tab face (gradient base) and caption. |
 | Taskbar | `taskbar` / `taskbar_text` | `#b8c9d9` / `#101a24` | Task buttons strip. |
 | Face | `face` (`DU_FACE`) | `#dce4ec` | Window, dialog and page surfaces. |
 | Face gradient | `face_top` → `face_bottom` | `#f5f8fb` → `#cbd7e3` | Buttons, headers, tabs, bands (vertical gradient). |
@@ -113,6 +115,25 @@ control in a group box.
 | Menu bar / item | 20 px / 19 px, separator 9 px |
 | Scroll bar | 16 px |
 | Toolbar | 22 px icons, buttons with optional caption |
+
+### 5.1 Shell bars and the Start tab (fx-startbar, 2026-11-17)
+
+| Element | Metric (96 dpi; scaled with the bar) |
+| --- | --- |
+| Top bar | 24 px (`DESK_TOPBAR`), face rows 0-22 with `desk_paint_bar`'s gradient, row 23 the `topbar_edge` outline |
+| Bottom taskbar | 32 px minimum (`DESK_TASKBAR_H`), resizable as before |
+| Start tab | 84 x 24 at (0, 0): flush with the screen corner, straight left part, semicircular right end of radius 12 |
+| Start tab outline | 1 px, the bar's bottom outline turning up around the curve (tangent at both ends: one continuous line) |
+| Start tab layers | soft shadow 3 px beyond the curve; gradient `start` + 52/255 white to `start` + 48/255 black; gloss fading over the upper half (30/255); 1 px light line inside the curve and along the top; dark line above the outline |
+| Portrait medallion | radius 10 at (14, 12), 1 px ring, approved portrait 18 px |
+| Caption | Inter 13 Bold (fixed face) at x 30, centred on the bar by its ink; "Start" / "Avvio" end before the curve (x < 72) |
+| Hover | lighter gradient, an elliptical glow rising from the bottom centre and a light halo around the curve |
+| Open (menu shown) | the tab takes the Start menu's surface, a pressed-in shadow along its top and no bottom outline; the menu hangs at (0, 24) and loses its top edge under the tab, so tab and menu read as one shape |
+| Keyboard focus | 2 px ring in `topbar_accent` along the whole tab outline (Ctrl+Esc, Esc; or the menu opened by key); dotted in the classic and High Contrast schemes |
+| Hit area | the whole 84 x 24 box, including the corner pixel (0, 0) and the corners beside the curve |
+| Tooltip | "Click here to begin." under the tab, aligned with the caption |
+| Tray | band at y 2, 20 px high: 16 px icons at y 4 (centred), one-line clock "time  date" right-aligned in a time column (widest time of the format) and a date column (Regional Settings short date, measured on the current month with a two-digit day), 8 px apart |
+| Classic and High Contrast | the same shape drawn flat: `start` (hover: `hover`) face, outline in `topbar_edge` or, where it does not stand out, `topbar_text` |
 
 ## 6. Shape, borders and depth
 
@@ -238,3 +259,10 @@ The taxonomy and source inventory are in `control-panel-taxonomy.md`.
   panel (a tab control without tabs is not a tab stop).
 - The l10n lanes (`tests/host/l10n`) render the shell, libdeskui dialogs, the
   logon screens and the accessories in both languages.
+- `tests/host/desktop/test_start_orb.py` renders the Start tab in every state
+  (idle, hover, tooltip, open, open by key, focus) in Ciuki Blue, Platinum and
+  High Contrast Black, at 640x480 to 1280x1024, in English and Italian, and
+  runs the layout check (`tab_layout`): the bar outline continuous under and
+  around the tab, the curve continuous and symmetric, the caption before the
+  curve, the medallion clear of the caption, the tray clear of the tab and
+  inside the bar; no source file may use a shared bar height (`DESK_BAR`).

@@ -5,9 +5,14 @@
 #include "theme.h"
 struct ciuki_pointer_track;   /* fx-t31-ui: kernel ABI record (ciuki/abi.h) */
 #include "start-orb.h"
-/* Generated geometry remains the 96 dpi source of truth. */
-#undef DESK_BAR
-#define DESK_BAR desk_scale(32)
+/* Generated geometry remains the 96 dpi source of truth. fx-startbar: the
+ * two shell bars have their own heights; there is no shared DESK_BAR, so
+ * every placement names the bar it keeps clear of. DESK_TOPBAR is the top
+ * bar (Start tab, tray and clock); DESK_TASKBAR_H the bottom taskbar's
+ * minimum (desk_taskbar() gives its configured box on any edge). */
+#define DESK_TOPBAR desk_scale(DESK_TOPBAR_BASE)
+#define DESK_TASKBAR_H desk_scale(DESK_TASKBAR_BASE)
+#define DESK_BARS (DESK_TOPBAR+DESK_TASKBAR_H)
 #include "shell_link.h"
 #include "startup.h"
 #include "access.h"

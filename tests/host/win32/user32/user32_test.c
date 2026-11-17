@@ -4192,7 +4192,7 @@ static void test_spi(void) {
   dead_keys[16]=128;CHECK(ToAsciiEx(0xdd,0x0d,dead_keys,&composed,0,0x04100410u)==-1);
   dead_keys[16]=0;CHECK(ToAsciiEx('X',0x2d,dead_keys,&composed,0,0x04100410u)==2 && composed==('^'|('x'<<8)));
   RECT work = {0, 0, 0, 0}, set = {0, 0, 640, 400};
-  CHECK(SystemParametersInfoA(48, 0, &work, 0) && work.top == 32);
+  CHECK(SystemParametersInfoA(48, 0, &work, 0) && work.top == 24);   /* fx-startbar: below the 24 px top bar */
   CHECK(SystemParametersInfoA(47, 0, &set, 0) &&
         SystemParametersInfoA(48, 0, &work, 0) && work.bottom == 400);
   set.right = 5000;

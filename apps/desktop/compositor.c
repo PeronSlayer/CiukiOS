@@ -225,21 +225,21 @@ int desk_taskbar_front(const struct desktop *d)
 struct desk_box desk_taskbar(const struct desktop *d)
 {
     int size=d->sh.cfg.taskbar_size;
-    if (size<DESK_BAR) size=DESK_BAR;
+    if (size<DESK_TASKBAR_H) size=DESK_TASKBAR_H;
     int edge=d->sh.cfg.taskbar_edge;
-    int limit=(edge>=CFG_BAR_LEFT ? (int)d->width : (int)d->height-DESK_BAR)/2;
+    int limit=(edge>=CFG_BAR_LEFT ? (int)d->width : (int)d->height-DESK_TOPBAR)/2;
     if (size>limit) size=limit;
     if (d->sh.cfg.taskbar_autohide && d->sh.bar_hidden) size=2;
     switch (edge) {
-    case CFG_BAR_TOP: return (struct desk_box){0,DESK_BAR,(int)d->width,size};
-    case CFG_BAR_LEFT: return (struct desk_box){0,DESK_BAR,size,(int)d->height-DESK_BAR};
-    case CFG_BAR_RIGHT: return (struct desk_box){(int)d->width-size,DESK_BAR,size,(int)d->height-DESK_BAR};
+    case CFG_BAR_TOP: return (struct desk_box){0,DESK_TOPBAR,(int)d->width,size};
+    case CFG_BAR_LEFT: return (struct desk_box){0,DESK_TOPBAR,size,(int)d->height-DESK_TOPBAR};
+    case CFG_BAR_RIGHT: return (struct desk_box){(int)d->width-size,DESK_TOPBAR,size,(int)d->height-DESK_TOPBAR};
     default: return (struct desk_box){0,(int)d->height-size,(int)d->width,size};
     }
 }
 struct desk_box desk_work_area(const struct desktop *d)
 {
-    struct desk_box w={0,DESK_BAR,(int)d->width,(int)d->height-DESK_BAR};
+    struct desk_box w={0,DESK_TOPBAR,(int)d->width,(int)d->height-DESK_TOPBAR};
     if (!d->shell || (!d->sh.cfg.taskbar_top && !d->sh.cfg.taskbar_autohide)) return w;
     struct desk_box b=desk_taskbar(d);
     int size=d->sh.cfg.taskbar_autohide ? 2 : d->sh.cfg.taskbar_edge>=CFG_BAR_LEFT ? b.w : b.h;
@@ -265,14 +265,123 @@ void desk_shell_clock_text_at(const struct desktop *d, uint64_t s, char *out, si
         else snprintf(out, size, "%u:%02u %s", h12, m, h < 12 ? "AM" : "PM");
     }
 }
+/* fx-startbar: the date beside the time on the one-line tray clock. Civil
+ * date of a day count (Howard Hinnant, "chrono-Compatible Low-Level Date
+ * Algorithms", civil_from_days), weekday 0 = Sunday. */
+void desk_civil(uint64_t seconds, int *year, int *month, int *day, int *weekday)
+{
+    int64_t z = (int64_t)(seconds / 86400) + 719468, era = z / 146097;
+    unsigned doe = (unsigned)(z - era * 146097), yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    *weekday = (int)((seconds / 86400 + 4) % 7);
+    *day = (int)(doy - (153 * mp + 2) / 5 + 1);
+    *month = (int)(mp < 10 ? mp + 3 : mp - 9);
+    *year = (int)(yoe + era * 400 + (*month <= 2));
+}
+const char *const desk_weekday_names[7] = {N_("Sunday"), N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday")};
+const char *const desk_month_names[12] = {N_("January"), N_("February"), N_("March"), N_("April"), N_("May"), N_("June"), N_("July"),
+                                          N_("August"), N_("September"), N_("October"), N_("November"), N_("December")};
+/* Expand a Regional Settings date picture (d dd ddd dddd, M MM MMM MMMM,
+ * yy yyyy, 'quoted text'), as GetDateFormat does. 0 when it does not fit. */
+int desk_date_picture(const char *picture, int y, int mo, int day, int wd, char *out, size_t size)
+{
+    size_t used=0; int quote=0;
+    if (!size) return 0;
+    while (*picture) {
+        char token=*picture++, part[64]; unsigned n=1; part[0]=0;
+        if (token=='\'') {
+            if (*picture=='\'') picture++;   /* '' is a literal quote */
+            else { quote=!quote; continue; }
+        } else if (!quote) while (*picture==token) { picture++; n++; }
+        if (!quote && token=='d') {
+            if (n<3) snprintf(part,sizeof(part),n==1 ? "%d" : "%02d",day);
+            else snprintf(part,sizeof(part),n==3 ? "%.3s" : "%s",_(desk_weekday_names[wd]));
+        } else if (!quote && token=='M') {
+            if (n<3) snprintf(part,sizeof(part),n==1 ? "%d" : "%02d",mo);
+            else snprintf(part,sizeof(part),n==3 ? "%.3s" : "%s",_(desk_month_names[mo-1]));
+        } else if (!quote && token=='y') {
+            if (n<3) snprintf(part,sizeof(part),n==1 ? "%d" : "%02d",y%100);
+            else snprintf(part,sizeof(part),"%d",y);
+        } else {
+            if (n+1>sizeof(part)) return 0;
+            memset(part,token,n); part[n]=0;
+        }
+        size_t bytes=strlen(part);
+        if (bytes>=size-used) return 0;
+        memcpy(out+used,part,bytes); used+=bytes;
+    }
+    out[used]=0;
+    return used>0;
+}
+/* The Regional Settings short date (Windows 98: Regional Settings, Date,
+ * "Short date style"; en_US M/d/yy, it_IT dd/MM/yyyy); ISO 8601 when the
+ * stored picture is not a date picture. */
+static const char *short_date_picture(const struct desktop *d)
+{
+    const char *picture=d->sh.cfg.regional.value[REG_DATE];
+    return reg_picture(picture,0) ? picture : "yyyy-MM-dd";
+}
+void desk_shell_date_text_at(const struct desktop *d, uint64_t s, char *out, size_t size)
+{
+    int y, mo, day, wd;
+    desk_civil(s,&y,&mo,&day,&wd);
+    if (!desk_date_picture(short_date_picture(d),y,mo,day,wd,out,size) && size)
+        snprintf(out,size,"%04d-%02d-%02d",y,mo,day);
+}
+/* Width of a clock or date text with every digit drawn as the widest one,
+ * so the reserved column never changes while the clock runs. */
+static int stable_width(int font, const char *text)
+{
+    int widest=0;
+    for (char c='0'; c<='9'; c++) { char one[2]={c,0}; int w=desk_text_measure(font,one); if (w>widest) widest=w; }
+    char rest[64]; size_t n=0; int digits=0;
+    for (const char *t=text; *t && n+1<sizeof(rest); t++) { if (*t>='0' && *t<='9') digits++; else rest[n++]=*t; }
+    rest[n]=0;
+    return desk_text_measure(font,rest)+digits*widest;
+}
+/* Reserved columns: the widest time of the configured format over the 24
+ * hours and the widest date of the short date picture over the months and
+ * weekdays (two-digit days), measured once per format, face and language. */
+int desk_shell_clock_time_width(const struct desktop *d)
+{
+    static int cached=-1, cached_font=-1, cached_24h=-1, cached_seconds=-1;
+    int font=desk_bar_font(0);
+    if (cached>=0 && cached_font==font && cached_24h==!!d->sh.cfg.clock_24h && cached_seconds==!!d->sh.cfg.clock_seconds) return cached;
+    int widest=0;
+    for (unsigned h=0; h<24; h++) {
+        char text[24]; desk_shell_clock_text_at(d,(uint64_t)h*3600,text,sizeof(text));
+        int w=stable_width(font,text); if (w>widest) widest=w;
+    }
+    cached=widest; cached_font=font; cached_24h=!!d->sh.cfg.clock_24h; cached_seconds=!!d->sh.cfg.clock_seconds;
+    return widest;
+}
+/* The date column is measured on the current month with a two-digit day
+ * (the 28th), digits at their widest: it changes at most when the month
+ * changes, never with the day. */
+int desk_shell_clock_date_width_at(const struct desktop *d, uint64_t second)
+{
+    static int cached=-1, cached_font=-1, cached_year=-1, cached_month=-1;
+    static char cached_picture[REG_VALUE]; static const char *cached_language;
+    int font=desk_bar_font(0), y, mo, day, wd;
+    const char *picture=short_date_picture(d), *language=_(desk_month_names[0]);
+    desk_civil(second,&y,&mo,&day,&wd);
+    if (cached>=0 && cached_font==font && cached_language==language && cached_year==y && cached_month==mo &&
+        !strcmp(cached_picture,picture)) return cached;
+    int widest=0;
+    for (int k=0; k<7; k++) {
+        char text[64];
+        if (!desk_date_picture(picture,y,mo,28,k,text,sizeof(text))) snprintf(text,sizeof(text),"%04d-%02d-28",y,mo);
+        int w=stable_width(font,text); if (w>widest) widest=w;
+    }
+    cached=widest; cached_font=font; cached_language=language; cached_year=y; cached_month=mo;
+    snprintf(cached_picture,sizeof(cached_picture),"%s",picture);
+    return widest;
+}
+/* One line: time, SH_CLOCK_GAP, date. */
 int desk_shell_clock_width_at(const struct desktop *d, uint64_t second)
 {
     if (!d->sh.cfg.taskbar_clock) return 0;
-    char text[24]; desk_shell_clock_text_at(d, second, text, sizeof(text));
-    int w = desk_text_measure(desk_bar_font(0), text);
-    /* Reserve a stable second line for the ISO date, including rollover. */
-    int date = desk_text_measure(desk_bar_font(0), "0000-00-00");
-    return w > date ? w : date;
+    return desk_shell_clock_time_width(d) + SH_CLOCK_GAP + desk_shell_clock_date_width_at(d, second);
 }
 static int tray_width_at(const struct desktop *d, uint64_t second)
 {
@@ -286,12 +395,15 @@ static int tray_width_at(const struct desktop *d, uint64_t second)
 }
 struct desk_box desk_shell_tray_box(const struct desktop *d)
 {
-    int w = tray_width_at(d, d->app_test ? 12 * 3600 : d->realtime_second);
-    return (struct desk_box){(int32_t)d->width - w - 4, 4, w, DESK_BAR - 7};
+    int w = tray_width_at(d, d->app_test ? 12 * 3600 : d->realtime_second + (uint64_t)(int64_t)d->local_offset);
+    /* fx-startbar: the tray band is centred in the 24 px top bar (2 px above
+     * and below), so its 16 px icons and the one-line clock sit on the
+     * bar's centre line. */
+    return (struct desk_box){(int32_t)d->width - w - 4, 2, w, DESK_TOPBAR - 4};
 }
 struct desk_box desk_shell_clock_box(const struct desktop *d)
 {
-    int w = desk_shell_clock_width_at(d, d->app_test ? 12 * 3600 : d->realtime_second);
+    int w = desk_shell_clock_width_at(d, d->app_test ? 12 * 3600 : d->realtime_second + (uint64_t)(int64_t)d->local_offset);
     struct desk_box t = desk_shell_tray_box(d);
     return (struct desk_box){t.x + t.w - SH_TRAY_MARGIN - w, t.y, w, t.h};
 }
@@ -447,16 +559,22 @@ struct desk_box desk_quick_launch_button(const struct desktop *d)
 }
 int32_t desk_menu_row(const struct desktop *d)
 { return d->sh.cfg.start_small ? SH_SUB_ROW : SH_START_ROW; }
-/* The Ciuki (Start) button at the left end of the top bar. */
+/* The Ciuki (Start) button at the left end of the top bar. fx-startbar: a
+ * tab of the bar's full height, flush with the screen's top-left corner,
+ * scaled with the bar (the generated geometry is the 96 dpi source). */
 struct desk_box desk_start_button(const struct desktop *d)
-{ (void)d; return (struct desk_box){DESK_START_X,DESK_START_Y,DESK_START_W,DESK_START_H}; }   /* fx-t31-ui: fixed in the 32 px bar */
+{ (void)d; return (struct desk_box){DESK_START_X,DESK_START_Y,desk_scale(DESK_START_W),DESK_TOPBAR}; }
+/* The tab and its soft edge (shadow or hover glow) right of the curve. */
 struct desk_box desk_start_bounds(const struct desktop *d)
 {
     struct desk_box b=desk_start_button(d);
-    b.h+=DESK_START_SHADOW;
+    b.w+=desk_scale(DESK_START_SHADOW);
     return b;
 }
-/* fx-t31-ui: the C2 pill, a rectangle with fully rounded ends. */
+/* fx-startbar: the whole tab box is the target, including the corners
+ * beside the curve and the screen's corner pixel (Fitts's law: the pointer
+ * pushed into the top-left corner is on Start, as in Windows 98, whose
+ * Start button reaches the corner of a bottom taskbar). */
 int desk_start_contains(const struct desktop *d, int32_t x, int32_t y)
 {
     struct desk_box b=desk_start_button(d);
@@ -465,10 +583,7 @@ int desk_start_contains(const struct desktop *d, int32_t x, int32_t y)
     for (int i=0;i<DESK_CLIENTS;i++)
         if (desk_scene_visible(d,&d->clients[i]) && !desk_taskbar_above(d,i) &&
             inside(d->clients[i].frame,x,y)) return 0;
-    int r=b.h/2, px=2*(x-b.x)+1, py=2*(y-b.y)+1;
-    int cx=px<2*r ? 2*r : px>2*(b.w-r) ? 2*(b.w-r) : px;
-    int dx=px-cx, dy=py-2*r;
-    return dx*dx+dy*dy<=4*r*r;
+    return 1;
 }
 int desk_shell_chrome_intersects(const struct desktop *d, struct desk_box box)
 {
@@ -490,10 +605,10 @@ int desk_shell_chrome_intersects(const struct desktop *d, struct desk_box box)
 struct desk_box desk_menu_box(const struct desktop *d)
 {
     if (d->sh.levels && d->sh.menus[0].kind == SH_MENU_START) return d->sh.menus[0].box;
-    int32_t h = 6 + 6 * SH_START_ROW + SH_SEPARATOR, y = DESK_BAR, limit = (int32_t)d->height - DESK_BAR;
+    int32_t h = 6 + 6 * SH_START_ROW + SH_SEPARATOR, y = DESK_TOPBAR, limit = (int32_t)d->height - DESK_TASKBAR_H;
     if (h>limit) h=limit;
     if (y + h > limit) y = limit - h;
-    return (struct desk_box){DESK_START_X, y < 0 ? 0 : y, 184, h};
+    return (struct desk_box){desk_start_button(d).x, y < 0 ? 0 : y, 184, h};
 }
 static pixman_box32_t region_box(struct desk_box b)
 { return (pixman_box32_t){b.x,b.y,b.x+b.w,b.y+b.h}; }
@@ -649,8 +764,8 @@ static void portrait(struct desktop *d, struct desk_box clip)
 {
     if (!d->portrait) return;
     int32_t x0 = ((int32_t)d->width-DESK_PORTRAIT_SIZE)/2;
-    int32_t y0 = DESK_BAR + ((int32_t)d->height-DESK_BAR-DESK_PORTRAIT_SIZE-36)/2;
-    if (y0 < DESK_BAR) y0 = DESK_BAR;
+    int32_t y0 = DESK_TOPBAR + ((int32_t)d->height-DESK_TOPBAR-DESK_PORTRAIT_SIZE-36)/2;
+    if (y0 < DESK_TOPBAR) y0 = DESK_TOPBAR;
     struct desk_box b;
     /* The approved portrait is shown unchanged; its converted background is
      * the Platinum desktop colour, so other themes blend its edge pixels. */
@@ -1428,7 +1543,7 @@ void desk_stack_damage(struct desktop *d)
             (d->stack_order[i]<d->stack_bar_order)!=desk_taskbar_above(d,i)) {
             if (desk_intersect(desk_outer(c),desk_taskbar(d),&overlap))
                 desk_damage_add(&d->damage,overlap,d->width,d->height);
-            if (desk_intersect(desk_outer(c),(struct desk_box){0,0,(int)d->width,DESK_BAR},&overlap))
+            if (desk_intersect(desk_outer(c),(struct desk_box){0,0,(int)d->width,DESK_TOPBAR},&overlap))
                 desk_damage_add(&d->damage,overlap,d->width,d->height);
             if (desk_intersect(desk_outer(c),desk_start_bounds(d),&overlap))
                 desk_damage_add(&d->damage,overlap,d->width,d->height);
@@ -1562,7 +1677,7 @@ int desk_web_paint(struct desktop *d,struct desk_box clip)
 static int client_only(const struct desktop *d, struct desk_box clip)
 {
     if (d->geometry_outline || d->v3_outline_window || d->animation.active || d->menu_open || d->sh.levels || d->sh.volume_open || d->sh.network_open || d->sh.media_open || d->sh.tooltip || (d->sh.text_editor && d->sh.text_editor->popup) || desk_shell_chrome_intersects(d,clip) || d->sh.switcher ||
-        clip.y<DESK_BAR || (d->shell && !(clip.x+clip.w<=desk_taskbar(d).x || clip.x>=desk_taskbar(d).x+desk_taskbar(d).w || clip.y+clip.h<=desk_taskbar(d).y || clip.y>=desk_taskbar(d).y+desk_taskbar(d).h)))
+        clip.y<DESK_TOPBAR || (d->shell && !(clip.x+clip.w<=desk_taskbar(d).x || clip.x>=desk_taskbar(d).x+desk_taskbar(d).w || clip.y+clip.h<=desk_taskbar(d).y || clip.y>=desk_taskbar(d).y+desk_taskbar(d).h)))
         return -1;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i];
@@ -1581,16 +1696,18 @@ static void paint_bars(struct desktop *d, struct desk_box clip)
 {
     const struct desk_theme *t=desk_theme;
     struct desk_paint p=paint_of(d,clip);
-    desk_paint_bar(&p,0,0,(int)d->width,DESK_BAR,t->topbar,d->lfb_bytes_per_pixel==2);
+    desk_paint_topbar(&p,(int)d->width,DESK_TOPBAR,t,d->lfb_bytes_per_pixel==2);
+    /* fx-startbar: one baseline centring the cap height on the bar's face rows. */
+    int baseline=(DESK_TOPBAR-1+desk_font_cap(t->font_bold))/2;
     if (d->shell && desk_shell_topbar) DESK_PROFILE("bars_menus", desk_shell_topbar(d,clip));
     else {
-        portrait_at(d,clip,8,6,20);
-        desk_paint_text(&p,t->font_bold,34,20,"CiukiOS",t->topbar_text);   /* no tagline in the top bar (owner, 2026-10-12) */
+        portrait_at(d,clip,6,(DESK_TOPBAR-1-18)/2,18);
+        desk_paint_text(&p,t->font_bold,30,baseline,"CiukiOS",t->topbar_text);   /* no tagline in the top bar (owner, 2026-10-12) */
     }
     char clock[24];
     uint64_t s = d->now_ns / 1000000000ull;
     snprintf(clock,sizeof(clock),"%02u:%02u:%02u",(unsigned)(s/3600%100),(unsigned)(s/60%60),(unsigned)(s%60));
-    if (!d->shell) desk_paint_text(&p,t->font_ui,(int)d->width-12-desk_text_measure(t->font_ui,clock),20,clock,t->topbar_text);
+    if (!d->shell) desk_paint_text(&p,t->font_ui,(int)d->width-12-desk_text_measure(t->font_ui,clock),baseline,clock,t->topbar_text);
     if (d->shell && desk_shell_bar) desk_shell_bar(d,clip);
 }
 static void visible_start(struct desktop *d, int index, struct desk_box clip)
@@ -2305,7 +2422,7 @@ static int copy_occluders(struct desktop *d,int index,struct desk_box *out)
     if(d->shell) {
         struct desk_box boxes[SH_OVERLAYS];unsigned count=desk_shell_occluders ? desk_shell_occluders(d,boxes) : 0;
         out[n++]=desk_taskbar(d);
-        out[n++]=(struct desk_box){0,0,(int)d->width,DESK_BAR};
+        out[n++]=(struct desk_box){0,0,(int)d->width,DESK_TOPBAR};
         for(unsigned i=0;i<count;i++) {
             struct desk_box b=boxes[i];
             if(desk_theme->shadow_size) { b.x-=6;b.y-=6;b.w+=12;b.h+=12; }

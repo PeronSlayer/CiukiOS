@@ -712,7 +712,7 @@ void desk_folder_drop(struct desktop *d, int source, int copy)
         desk_message(&msg,DESK_FILE_DROP,16); msg.data[0]=(uint8_t)d->clients[target].version; msg.data[2]=(uint8_t)d->clients[target].minor;
         desk_put32(msg.data+4,copy ? 1u : 0u); desk_put32(msg.data+8,(uint32_t)(d->mouse_x-b.x)); desk_put32(msg.data+12,(uint32_t)(d->mouse_y-b.y));
         desk_queue(d,target,&msg);
-    } else if (!r && target<0 && d->mouse_y>=DESK_BAR && d->mouse_y<(int)d->height-DESK_BAR)
+    } else if (!r && target<0 && d->mouse_y>=DESK_TOPBAR && d->mouse_y<(int)d->height-DESK_TASKBAR_H)
         r=job(d,copy ? FM_COPY : FM_MOVE,NULL,0,&destination,1);
     if (r) error(d,r);
 }
@@ -769,7 +769,7 @@ static void positions_after(struct desktop *d, struct fm_job *j)
             { cfg_icon_forget(&d->sh.cfg,fm_basename(j->sources[i])); changed=1; }
     }
     if (!d->safe_mode && f->place && fm_same_path(j->destination,folder_path(d))) {
-        int top=DESK_BAR+10, cell_h=94, rows=((int)d->height-DESK_BAR-4-top)/cell_h;
+        int top=DESK_TOPBAR+10, cell_h=94, rows=((int)d->height-DESK_TASKBAR_H-4-top)/cell_h;
         if (rows<1) rows=1;
         /* fx-deskicons: the dropped files take the free grid cells nearest to the drop point. */
         int (*cells)[2]=j->created_count ? malloc(j->created_count*sizeof(*cells)) : NULL;

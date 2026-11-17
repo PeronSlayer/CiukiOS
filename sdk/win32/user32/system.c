@@ -4,6 +4,7 @@
 #include "../../../apps/desktop/sounds.h"
 #include "../../../apps/desktop/high_contrast.h"
 #include "../../../apps/desktop/serialkeys.h"
+#include "../../../apps/desktop/start-orb.h"   /* fx-startbar: the desktop's top bar height */
 static DWORD contrast_flags=0x7e;
 static unsigned contrast_scheme;
 static BOOL contrast_live;
@@ -684,7 +685,7 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
       return u32_fail(87);
     GetSystemMetrics(0);
     *(RECT *)out =
-        spi.work_set ? spi.work : (RECT){0, 32, u32_screen_w, u32_screen_h};
+        spi.work_set ? spi.work : (RECT){0, DESK_TOPBAR_BASE, u32_screen_w, u32_screen_h};   /* below the desktop's top bar */
     return 1;
   case 68: /* SPI_GETKEYBOARDPREF */
     return put_bool(out, spi.keyboard_pref);
