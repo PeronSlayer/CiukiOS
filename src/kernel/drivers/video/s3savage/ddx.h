@@ -18,8 +18,19 @@ struct savage_ddx_bios_mode {
     uint16_t width, height, number;
     uint8_t count, refresh[SAVAGE_DDX_MAX_REFRESH];
 };
-struct savage_ddx_layout { uint32_t cob,cob_bytes,cob_index,cursor,usable,threshold_lo,threshold_hi; };
+/* vram: the videoRambytes the layout was computed over (the DDX config's
+ * vram_bytes; above the firmware total only when the COB lies there). */
+struct savage_ddx_layout { uint32_t cob,cob_bytes,cob_index,cursor,usable,threshold_lo,threshold_hi,vram; };
 int savage_ddx_layout(uint16_t device,uint32_t vram,bool disable_cob,struct savage_ddx_layout *);
+/* fx-savagecob: installed memory as upstream PreInit probes it (CR36
+ * CONFG_REG1, CR68 for the Savage4 4x2Mx32 case), 0 when unknown. */
+uint32_t savage_ddx_installed_vram(uint16_t device,uint8_t cr36,uint8_t cr68);
+/* fx-savagecob: the upstream default layout (DisableCOB off) over the
+ * installed memory, the firmware total when the probe disagrees. Savage4-
+ * class parts fall back to DisableCOB only when no COB fits; Savage3D/MX
+ * and Savage2000 require one (error). The cursor and usable framebuffer
+ * never leave the firmware-reported memory. */
+int savage_ddx_cob_plan(uint16_t device,uint32_t firmware_vram,uint32_t installed_vram,struct savage_ddx_layout *);
 struct savage_ddx_config {
     uint16_t vendor, device;
     uint64_t bar[3];

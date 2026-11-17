@@ -208,6 +208,7 @@ static void panel_restore(void)
 }
 static void panel_lease(void);
 static void q3front_cases(void);
+static void savagecob_cases(void);
 static void all_released(void)
 {for(unsigned i=1;i<ledger_count;i++)assert(ledger[i].state==RS_RELEASED);}
 int main(void)
@@ -256,6 +257,7 @@ int main(void)
     puts("Runtime Savage DDX: partial claims/maps, firmware failure and release quarantine PASS");
     panel_lease();
     q3front_cases();
+    savagecob_cases();
     reset_platform();for(unsigned i=0;i<allocation_count;i++)free(allocations[i]);return 0;
 }
 
@@ -376,4 +378,47 @@ static void q3front_cases(void)
     assert(!savage_display_end());savage_display_complete(true);
     panel_restore();
     puts("Runtime Savage DDX: unrecoverable native return abandons the head with -ENODEV for display recovery PASS");
+}
+
+/* fx-savagecob: the trial machine's firmware reports 15532032 bytes; CR36
+ * CONFG_REG1 says 16 MiB (RamSavageMX code 3). Upstream PreInit sizes the
+ * memory from CR36 and leaves DisableCOB off, so the 128 KiB COB sits at
+ * 0xFE0000 (cobIndex 2) while the cursor and usable framebuffer keep their
+ * firmware-total placement. The old glue requested DisableCOB. */
+static void savagecob_cases(void)
+{
+    panel_platform();card_model.cr[0][0x36]=card_model.cr[1][0x36]=0x06;card_model.cr[0][0x38]=0x00;
+    struct fb_device f=current_fb;
+    assert(!savage_display_prepare(&f,0x112));klog_used=0;klog_text[0]=0;
+    if(savage_display_begin(0x112)){printf("%s",klog_text);abort();}
+    if(!strstr(klog_text,"[savage-ddx] step=cob mode=274 offset=00fe0000 entries=32768 index=2 installed=16777216 firmware=15532032 cr36=06")){
+        printf("%s",klog_text);abort();}
+    assert(card_model.mmio[0x48c14/4]==((0xfe0000u>>11)|(2u<<29)));
+    assert((card_model.mmio[0x48c18/4]&0x0cu)==0x0cu);
+    bool claimed=false,cursor=false;
+    for(unsigned i=1;i<ledger_count;i++){
+        if(ledger[i].owner && !strcmp(ledger[i].owner,"savage-ddx-cob")){
+            assert(ledger[i].start==0xe8000000u+0xfe0000u && ledger[i].end==ledger[i].start+0x20000u && ledger[i].state==RS_ACTIVE);
+            claimed=true;
+        }
+        /* The cursor page stays inside the firmware-reported memory. */
+        if(ledger[i].owner && !strcmp(ledger[i].owner,"savage-ddx-cursor") && ledger[i].state==RS_ACTIVE){
+            assert(ledger[i].end<=0xe8000000u+15532032u);cursor=true;
+        }
+    }
+    assert(claimed && cursor);
+    struct fb_device next;assert(!savage_display_publish(&next));
+    current_fb=next;current_fb.handle=0;current_fb.generation=44;
+    ledger[0].generation=44;ledger[0].end=ledger[0].start+next.size;
+    assert(!savage_display_end());savage_display_complete(true);all_released();assert(!ddx && !strikes);
+    /* A probe below the firmware total is not trusted: the firmware total
+     * gives no 4 MiB-aligned COB end, so DisableCOB (upstream option). */
+    panel_platform();card_model.cr[0][0x36]=card_model.cr[1][0x36]=0x00;f=current_fb;
+    assert(!savage_display_prepare(&f,0x112));klog_used=0;klog_text[0]=0;
+    if(savage_display_begin(0x112)){printf("%s",klog_text);abort();}
+    assert(strstr(klog_text,"[savage-ddx] step=cob mode=274 offset=00000000 entries=0 index=0 installed=2097152 firmware=15532032 cr36=00"));
+    assert(!(card_model.mmio[0x48c18/4]&4u));
+    assert(!savage_display_end());savage_display_complete(true);all_released();
+    panel_restore();
+    puts("Runtime Savage DDX: fx-savagecob upstream COB over the CR36-probed 16 MiB on a 15532032-byte firmware total, DisableCOB only when none fits PASS");
 }

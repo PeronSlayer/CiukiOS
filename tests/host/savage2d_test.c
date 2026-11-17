@@ -401,7 +401,9 @@ static __attribute__((unused)) void model_write(void *ctx,uint32_t offset,uint32
     if (offset>=SAVAGE_BCI && offset<SAVAGE_BCI+120*1024) {
         CHECK((p->reg[BCI_CONTROL/4]&8u)!=0);
         if (p->fifo_model && !p->replaying) {
-            if (++p->fifo_used>BCI_FIFO_WORDS) p->fifo_overflow++;
+            /* fx-savagecob: MM48C18 bit 2 enables the 128 KiB overflow buffer. */
+            unsigned capacity=BCI_FIFO_WORDS+((p->reg[BCI_CONTROL/4]&4u) ? SAVAGE_COB_BYTES/4u : 0u);
+            if (++p->fifo_used>capacity) p->fifo_overflow++;
             if (p->fifo_used>p->fifo_peak) p->fifo_peak=p->fifo_used;
         }
         if (p->image_active) { image_word(p,value); return; }
@@ -791,9 +793,16 @@ int main(void)
     boot_fixture_accel(false);g_boot.display.tag=CBI_DISPLAY_TAG;
     fbdev_accel_schedule(&settings_vfs);run_accel_init();
     CHECK(acceleration==&engine.ops && engine.active && engine.cpu_safe && !engine.quarantined);
-    CHECK(cob_claim<0 && cursor_claim>=0 && offscreen_claim>=0);
+    /* fx-savagecob: SuperSavage takes the upstream default COB (DisableCOB
+     * off): 128 KiB at the end of the 8 MiB, the cursor page below it, and
+     * the PIO credit includes it. The old glue requested DisableCOB. */
+    CHECK(cob_claim>=0 && cursor_claim>=0 && offscreen_claim>=0);
+    CHECK(engine.cob_offset==0x7e0000 && engine.cob_entries==SAVAGE_COB_BYTES/4u && engine.cursor_offset==0x7df000);
+    CHECK(binding_resources[5].start==device.phys+0x7e0000 && binding_resources[5].state==RS_ACTIVE);
+    CHECK(m.reg[0x48c14/4]==((0x7e0000u>>11)|(2u<<29)) && (m.reg[BCI_CONTROL/4]&0xcu)==0xcu);
+    CHECK(log_matches("savage cob offset=007e0000 entries=32768 index=2 installed=2097152 firmware=8388608")==1);
     CHECK(!acceleration->stop(acceleration->ctx));
-    for(unsigned i=1;i<=4;i++)CHECK(binding_resources[i].state==RS_RELEASED);
+    for(unsigned i=1;i<=5;i++)CHECK(binding_resources[i].state==RS_RELEASED);
     CHECK(!engine.active && !engine.ddx);finish();
     puts("Savage production accel_ops: upstream fill/copy and cursor conversion, 16/32-bit pixels, VT stop PASS");
     /* fx-q3lease item 3: an attempt that meets a mode transaction in flight

@@ -282,6 +282,19 @@ static int platform_palette(void)
         scanout.bpp==8?"system-palette":"truecolor-ramp",e);
     return e;
 }
+/* fx-savagecob: xf86-video-savage 2.3.9 SavagePreInit (savage_driver.c
+ * 1815-1821): "Unlock system registers" (CR38 = 48h), CR36 CONFG_REG1 and,
+ * on Savage4, CR68. The lock and CRTC index are given back. */
+static int platform_memory_config(enum savage_chip chip,uint8_t *cr36,uint8_t *cr68)
+{
+    int e=platform_checkpoint();if(e)return e;
+    uint8_t index=inb(0x3d4);
+    outb(0x3d4,0x38);uint8_t lock=inb(0x3d5);outb(0x3d5,0x48);
+    outb(0x3d4,0x36);*cr36=inb(0x3d5);
+    if(chip==SAVAGE_4){outb(0x3d4,0x68);*cr68=inb(0x3d5);}
+    outb(0x3d4,0x38);outb(0x3d5,lock);outb(0x3d4,index);
+    return platform_checkpoint();
+}
 int savage_display_begin(uint16_t id)
 {
     transaction_mode=id;
@@ -296,19 +309,25 @@ int savage_display_begin(uint16_t id)
     unsigned count=0;
     if((uint16_t)query.ax==0x004f) for(;count<256;count++){memcpy(&ids[count],info+512+count*2,2);if(ids[count]==0xffff)break;}
     uint32_t vram=g_boot.display.vram_bytes,cob=0;
-    /* The qualified shared Mesa/DRM PIO transport requires no COB on
-     * Savage4-class parts. Request the upstream DisableCOB option; early
-     * chips and Savage2000 retain the driver's mandatory overflow buffer. */
-    bool disable_cob=savage2d_chip(gpu->device)!=SAVAGE_3D && savage2d_chip(gpu->device)!=SAVAGE_MX && savage2d_chip(gpu->device)!=SAVAGE_2000;
-    struct savage_ddx_layout layout;e=step("layout",savage_ddx_layout(gpu->device,vram,disable_cob,&layout));if(e)goto failed;
-    enum savage_chip chip=savage2d_chip(gpu->device);
-    (void)chip;cob=layout.cob_bytes?layout.cob:0;
+    /* fx-savagecob: the upstream default, DisableCOB off ("3D requires the
+     * COB", xf86-video-savage 2.3.9 savage.man), laid out over the memory
+     * upstream PreInit probes (CR36). The owner's PIO transport credits the
+     * COB as Linux savage_bci_wait_fifo_s4 does. Savage4-class parts run
+     * without it only when none fits; early chips and Savage2000 require it. */
+    uint8_t cr36=0,cr68=0;e=step("memory-config",platform_memory_config(savage2d_chip(gpu->device),&cr36,&cr68));if(e)goto failed;
+    uint32_t installed=savage_ddx_installed_vram(gpu->device,cr36,cr68);
+    struct savage_ddx_layout layout;e=step("layout",savage_ddx_cob_plan(gpu->device,vram,installed,&layout));if(e)goto failed;
+    cob=layout.cob_bytes?layout.cob:0;
+    klog("[savage-ddx] step=cob mode=%u offset=%08x entries=%u index=%u installed=%u firmware=%u cr36=%02x",
+        transaction_mode,cob,cob && savage2d_chip(gpu->device)!=SAVAGE_2000 ? SAVAGE_COB_BYTES/4u : 0,
+        cob ? layout.cob_index : 0,installed,vram,cr36);
     unsigned cursor=layout.cursor;
     if(cursor<desktop.size || scanout.size>cursor){e=step("cursor-space",-ENOSPC);goto failed;}
     e=step("cursor-claim",xddx_claim(&resources[CURSOR],RES_MMIO,desktop.phys+cursor,PAGE_SIZE,"savage-ddx-cursor"));if(e)goto failed;
     e=step("cursor-map",xddx_map(&resources[CURSOR],true));if(e)goto failed;
+    if(cob && !xddx_extent(desktop.phys+cob,SAVAGE_COB_BYTES)){e=step("cob-space",-ENOSPC);goto failed;}
     if(cob){e=step("cob-claim",xddx_claim(&resources[COB],RES_MMIO,desktop.phys+cob,SAVAGE_COB_BYTES,"savage-ddx-cob"));if(e)goto failed;}
-    struct savage_ddx_config c={.vendor=gpu->vendor,.device=gpu->device,.vram_bytes=vram,
+    struct savage_ddx_config c={.vendor=gpu->vendor,.device=gpu->device,.vram_bytes=layout.vram,
         .usable_fb_bytes=layout.usable,.cursor_offset=cursor,.cob_offset=cob,.cob_index=layout.cob_index,.disable_cob=!cob,
         .bci_threshold_lo=layout.threshold_lo,.bci_threshold_hi=layout.threshold_hi,.use_bios=true,.disable_tile=true,
         .bios_mode_ids=ids,.bios_mode_id_count=count,.edid=g_boot.edid};

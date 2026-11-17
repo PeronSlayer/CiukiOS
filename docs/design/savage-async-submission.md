@@ -128,3 +128,38 @@ The additional synthetic frame timeline includes assumed 10 ms game/TNL CPU,
 5 us restore latency and 5/250/5000 us GPU work per observed submission,
 with uniform payload within each frame. Additional silicon FIFO stalls are
 unmodeled. Neither model is measured T23 frame time or a Linux parity claim.
+
+## Command overflow buffer (fx-savagecob, 2026-11-17)
+
+fx-q3async qualified this transport on an engine started with the upstream
+DisableCOB option. It assumed three things that change with the COB:
+
+- the shared 3D owner refused any engine with a COB (`s->cob_offset`);
+- each status read credited at most the 32 on-chip entries;
+- PIO bursts were capped at 32 words.
+
+The upstream path on SuperSavage is the COB with PIO ("fake DMA"):
+xf86-video-savage 2.3.9 leaves DisableCOB off ("3D requires the COB"),
+disables command and vertex DMA on SuperSavage (`savage_driver.c` 1598-1603),
+and Linux v6.1 `savage_bci.c` feeds the BCI from `savage_fake_dma_flush` with
+`savage_bci_wait_fifo_s4` admitting n words while
+`used <= cob_size + 32 - n`. The transport now does exactly that: the credit
+is `32 + 32768` entries when the engine has a COB (none on Savage2000, whose
+count is in COB-only qwords), and bursts are one Linux DMA page (1024 dwords)
+from the BCI window start.
+
+Why every guarantee above still holds:
+
+- Ordering and completion. The COB extends the same FIFO. WAIT_2D|WAIT_3D then
+  the event tag still proves the ordered prefix; tickets are unchanged.
+- CPU barriers. The idle proof (`00e1ffff/00e00000` on MM48C60) requires a
+  zero used count, which includes COB entries.
+- No bus retry. No word is written beyond the capacity a status read proved
+  free, as before.
+- Containment. Hang, reset (upstream SavageGEReset) and quarantine paths are
+  unchanged. The COB range is an exclusive registry claim, released with the
+  engine (stop) or quarantined if its release fails.
+- Deadlines. The deepest backlog is one COB (about 1.4 Quake III frames, tens
+  of ms of GPU work), far inside the 500 ms ticket bound.
+- Qualification. The 3D layout key includes the COB offset, so the boot
+  qualification runs again on the COB layout.

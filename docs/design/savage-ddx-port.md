@@ -98,9 +98,16 @@ a new generation. Restoration borrows that current generation; the retained
 desktop snapshot is layout, never authority to use the old lease.
 
 SuperSavage retains its upstream linear default. The owner supplies the
-upstream DisableTile option for its linear CPU surface and DisableCOB on
-Savage4-class parts because the existing qualified Mesa/DRM transport is PIO.
-Early Savage3D/MX and Savage2000 retain their mandatory upstream COB layout.
+upstream DisableTile option for its linear CPU surface. Since fx-savagecob
+(2026-11-17) every family keeps the upstream default DisableCOB off: the
+128 KiB COB is laid out by the original `SavageLayout` over the memory
+upstream PreInit probes from CR36 (`savage_ddx_cob_plan`), and the PIO
+transport credits it as Linux `savage_bci_wait_fifo_s4` does. When the COB
+lies above the firmware total (the trial machine: VBE 15532032 bytes, CR36
+16 MiB), the cursor and the usable framebuffer keep their firmware-total
+placement. Savage4-class parts fall back to the upstream DisableCOB option
+only when no COB fits; early Savage3D/MX and Savage2000 still require it.
+See `docs/validation/fx-savagecob.md`.
 There is no experimental 96-configuration descriptor search.
 
 ## Entry-point mapping

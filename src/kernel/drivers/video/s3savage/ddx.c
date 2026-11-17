@@ -722,7 +722,63 @@ int savage_ddx_layout(uint16_t device,uint32_t vram,bool disable_cob,struct sava
     SavageLayout(&sav);
     if(sav.CursorKByte<=0 || sav.endfb<=0 || (sav.cobSize && ((sav.cobOffset+sav.cobSize)&0x3fffff)))return -22;
     *out=(struct savage_ddx_layout){(uint32_t)sav.cobOffset,(uint32_t)sav.cobSize,(uint32_t)sav.cobIndex,
-        (uint32_t)sav.CursorKByte*1024,(uint32_t)sav.endfb,(uint32_t)sav.bciThresholdLo,(uint32_t)sav.bciThresholdHi};
+        (uint32_t)sav.CursorKByte*1024,(uint32_t)sav.endfb,(uint32_t)sav.bciThresholdLo,(uint32_t)sav.bciThresholdHi,vram};
+    return 0;
+}
+static int ddx_chipset(uint16_t device)
+{
+    for(const PciChipsets *p=SavagePciChipsets;p->PCIid>=0;p++)if(p->PCIid==device)return p->numChipset;
+    return 0;
+}
+/* fx-savagecob. xf86-video-savage 2.3.9 savage_driver.c SavagePreInit,
+ * "Next go on to detect amount of installed ram" (lines 1818-1871), and the
+ * identical Linux savagefb_driver.c savage_init_hw tables: CR36 CONFG_REG1
+ * selects the size; on Savage4, CR68 bits 7:6 = 01 turns the 4 MiB code
+ * into 8 MiB. Upstream patches its static RamSavage4 table for that case;
+ * here the substitution is per call. The VBE TotalMemory is upstream's
+ * fallback only when this probe yields nothing (lines 1885-1900). */
+uint32_t savage_ddx_installed_vram(uint16_t device,uint8_t cr36,uint8_t cr68)
+{
+    static const unsigned char RamSavage3D[] = { 8, 4, 4, 2 };
+    static const unsigned char RamSavage4[] =  { 2, 4, 8, 12, 16, 32, 64, 32 };
+    static const unsigned char RamSavageMX[] = { 2, 8, 4, 16, 8, 16, 4, 16 };
+    static const unsigned char RamSavageNB[] = { 0, 2, 4, 8, 16, 32, 16, 2 };
+    unsigned mb=0;
+    switch(ddx_chipset(device)) {
+    case S3_SAVAGE3D: mb=RamSavage3D[(cr36&0xC0)>>6]; break;
+    case S3_SAVAGE4:
+        mb=RamSavage4[(cr36&0xE0)>>5];
+        if(((cr36&0xE0)>>5)==1 && (cr68&0xC0)==(0x01<<6)) mb=8;
+        break;
+    case S3_SAVAGE2000: mb=RamSavage4[(cr36&0xE0)>>5]; break;
+    case S3_SAVAGE_MX: case S3_SUPERSAVAGE: mb=RamSavageMX[(cr36&0x0E)>>1]; break;
+    case S3_PROSAVAGE: case S3_PROSAVAGEDDR: case S3_TWISTER: mb=RamSavageNB[(cr36&0xE0)>>5]; break;
+    default: mb=0; break;
+    }
+    return (uint32_t)mb<<20;
+}
+/* fx-savagecob. Upstream SavagePreInit leaves DisableCOB off ("3D requires
+ * the COB", savage.man, ChangeLog 2005-01-31) and lays the 128 KiB COB at
+ * the end of the installed memory (savage_driver.c 1903-1946). The cursor
+ * and the usable framebuffer stay inside the firmware total: when the COB
+ * lies above it (trial machine: VBE 15532032 bytes, CR36 16 MiB) they keep
+ * the existing firmware-total placement; otherwise they sit below the COB
+ * exactly as upstream. */
+int savage_ddx_cob_plan(uint16_t device,uint32_t firmware_vram,uint32_t installed_vram,struct savage_ddx_layout *out)
+{
+    int chipset=ddx_chipset(device);
+    if(!out || !chipset)return -22;
+    bool optional=S3_SAVAGE4_SERIES(chipset) || chipset==S3_SUPERSAVAGE;
+    uint32_t vram=installed_vram>=firmware_vram && installed_vram<=32u*1024*1024 ? installed_vram : firmware_vram;
+    struct savage_ddx_layout cob;
+    int e=savage_ddx_layout(device,vram,false,&cob);
+    if(e && vram!=firmware_vram) { vram=firmware_vram; e=savage_ddx_layout(device,vram,false,&cob); }
+    if(e || !cob.cob_bytes) return optional ? savage_ddx_layout(device,firmware_vram,true,out) : (e ? e : -22);
+    if(cob.cob<firmware_vram) { *out=cob; return 0; }
+    struct savage_ddx_layout below;
+    e=savage_ddx_layout(device,firmware_vram,true,&below);
+    if(e || !optional) return e ? e : -22;
+    *out=cob; out->cursor=below.cursor; out->usable=below.usable;
     return 0;
 }
 

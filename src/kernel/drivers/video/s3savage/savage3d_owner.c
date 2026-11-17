@@ -31,6 +31,7 @@ static struct {
     uint16_t vendor, id;
     uint8_t revision;
     uint32_t lfb, alias, vram, cursor, generation;
+    uint32_t cob; /* fx-savagecob: the transport is qualified per COB layout */
 } layout_key;
 static struct target_result {
     uint32_t width, height;
@@ -42,7 +43,7 @@ static bool same_layout(const struct savage2d *engine,const struct fb_device *fb
     return layout_key.valid && engine && fb && pci && layout_key.vendor==pci->vendor &&
         layout_key.id==pci->device && layout_key.revision==pci->revision && layout_key.lfb==fb->phys &&
         layout_key.alias==(pci->bar[2]&~15u) && layout_key.vram==g_boot.display.vram_bytes &&
-        layout_key.cursor==engine->cursor_offset;
+        layout_key.cursor==engine->cursor_offset && layout_key.cob==engine->cob_offset;
 }
 static void save_target(unsigned i)
 {
@@ -1273,7 +1274,8 @@ static void qualification(void)
         if (!e) {
             bool same=layout_key.valid && layout_key.vendor==pci->vendor && layout_key.id==pci->device &&
                 layout_key.revision==pci->revision && layout_key.lfb==fb->phys && layout_key.alias==alias &&
-                layout_key.vram==g_boot.display.vram_bytes && layout_key.cursor==engine->cursor_offset;
+                layout_key.vram==g_boot.display.vram_bytes && layout_key.cursor==engine->cursor_offset &&
+                layout_key.cob==engine->cob_offset;
             if (!same) {
                 memset(targets,0,sizeof(targets));
                 layout_key.valid=false;
@@ -1322,7 +1324,7 @@ static void qualification(void)
                 if (!probe_cancelled && !budget_reason && !device.lost && !device.refused) {
                     layout_key.vendor=pci->vendor; layout_key.id=pci->device; layout_key.revision=pci->revision;
                     layout_key.lfb=fb->phys; layout_key.alias=alias; layout_key.vram=g_boot.display.vram_bytes;
-                    layout_key.cursor=engine->cursor_offset; layout_key.generation++;
+                    layout_key.cursor=engine->cursor_offset; layout_key.cob=engine->cob_offset; layout_key.generation++;
                     layout_key.valid=true;
                 }
             } else klog("[3d] probe phase=revalidate layout=%u generation=%u pitch=%u width=%u height=%u bound_us=%u engine_us=%llu elapsed_us=%llu",
@@ -1647,10 +1649,12 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
     klog_periodic("[3d] driver pid=%u control_us=%llu submit_us=%llu transfer_us=%llu present_us=%llu fence_poll_us=%llu fifo_wait_us=%llu",
         pid,m->control_us,m->submit_us-m->submit_base,m->transfer_us-m->transfer_base,
         m->present_us-m->present_base,s->poll_us-m->poll_base,s->fifo_wait_us-m->fifo_base);
-    klog_periodic("[3d] queue pid=%u transport=pio ring=%u ring_max=%u fifo_last=%u fifo_avg=%llu fifo_max=%u fifo_samples=%llu stalls=%llu dma=0 upload_bytes=%llu read_bytes=%llu",
+    /* fx-savagecob: cob_entries is the overflow buffer the PIO credit
+     * includes (Linux cob_size; 0 = the 32 on-chip entries only). */
+    klog_periodic("[3d] queue pid=%u transport=pio ring=%u ring_max=%u fifo_last=%u fifo_avg=%llu fifo_max=%u fifo_samples=%llu stalls=%llu dma=0 upload_bytes=%llu read_bytes=%llu cob_entries=%u",
         pid,s->drm_count,s->drm_high_water,s->fifo_used_last,
         s->fifo_samples ? s->fifo_used_sum/s->fifo_samples : 0,s->fifo_used_max,
-        s->fifo_samples,s->fifo_waits-m->stall_base,m->upload_bytes,m->read_bytes);
+        s->fifo_samples,s->fifo_waits-m->stall_base,m->upload_bytes,m->read_bytes,s->cob_entries);
     drm_frame_perf_reset(&m->perf,now);
     m->control_us=m->upload_bytes=m->read_bytes=0;
     m->submit_base=m->submit_us; m->transfer_base=m->transfer_us; m->present_base=m->present_us;
