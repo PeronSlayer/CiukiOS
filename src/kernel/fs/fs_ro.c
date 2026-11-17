@@ -100,6 +100,7 @@ static int sort_view(struct fs_ro_view *v) {
     return 0;
 }
 
+static bool v_ops_advisory(const struct fs_ro_volume *vol) { return vol->ops->flags & FS_RO_ALIAS_ADVISORY; }
 static int view(struct fs_ro_volume *vol, uint64_t dir, struct fs_ro_view **out)
 {
     int e = fs_ro_check(vol); if (e) return e;
@@ -135,7 +136,11 @@ static int view(struct fs_ro_volume *vol, uint64_t dir, struct fs_ro_view **out)
         fs_service(); if ((e=fs_request_check())) break;
         struct fs_ro_node *n = at(v, i); char alias[40];
         if (n->alias[0]) {
-            if (!fs_ro_short_name(n->alias, alias) || conflict(v, alias, i)) { e = -FS_EIO; break; }
+            if (!fs_ro_short_name(n->alias, alias) || conflict(v, alias, i)) {
+                if (v_ops_advisory(vol) && !(e = fs_request_check())) { n->alias[0] = 0; continue; }
+                if (!e) e = -FS_EIO;
+                break;
+            }
             memcpy(n->alias, alias, strlen(alias) + 1);
         }
     }
