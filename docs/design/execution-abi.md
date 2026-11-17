@@ -312,7 +312,10 @@ allowance, while retaining public priority encodings and R3 audio policy.
   A device/starvation turn is at most 2 ms. IRQ-off/unsafe kernel holds still
   defer switching; R1 bounds require qualified safe points.
 - The supervisor gives only the desktop's initial UI thread interactive
-  priority, before publication. Further native threads retain normal priority.
+  priority, before publication. Further native threads retain normal priority
+  unless the program lowers or (with administrator rights) raises them through
+  the POSIX priority calls, which map onto the Win32 thread priority steps
+  (fx-threadprio, call 104); those calls never change the compositor's class.
 - Interrupt handlers do the minimum (acknowledge, capture state) and defer
   the rest to a `device` thread. Handlers never call the scheduler directly
   except to mark a thread runnable.

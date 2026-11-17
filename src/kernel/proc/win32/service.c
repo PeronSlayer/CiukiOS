@@ -484,7 +484,8 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
         if (level < 0)
             a->error = 87;
         else {
-            task_set_base(t->task, P_NORMAL, (unsigned)level);
+            /* fx-threadprio: the shared table's class, as SetThreadPriority. */
+            task_set_base(t->task, proc_priority_kind(a->pid, (int32_t)a->endpoint), (unsigned)level);
             a->result = 1;
         }
     } else if (a->action == W32_SVC_FOCUS || a->action == W32_SVC_INPUT) {

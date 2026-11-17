@@ -60,8 +60,7 @@ uint64_t arch_w32_counter(void) { return w32_counter_sample(g_ticks, 1193, false
 #include "../../../src/kernel/lib/sha256.c"
 #include "../../../src/kernel/proc/surface.c"
 #include "../../../src/kernel/proc/channel.c"
-#include "../../../src/kernel/proc/priority.c"
-void task_set_base(struct task *t,enum task_prio p,unsigned level){t->prio=p;t->base_priority=(uint8_t)level;}
+/* priority.c and the task_set_base recorder come from proc_test.c (fx-threadprio). */
 uint32_t supervisor_desktop_pid(void){return fake_desktop_pid;}
 void grant_release(struct desktop_description *d){(void)d;}
 static bool registry_grant=true;

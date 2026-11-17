@@ -100,7 +100,11 @@ void kwait_wake_irq(struct kwait *q, bool io) { if(io) kwait_wake_io(q); else kw
 void task_device_deadline(struct task *t,uint64_t d) { t->service_deadline=d; }
 void task_set_audio_class(struct task *t) { t->audio_class=true; }
 void task_set_share_group(struct task *t,bool member) { t->share_group=member; }
-void task_set_class(struct task *t,enum task_prio p) { t->prio=p; }
+void task_set_class(struct task *t,enum task_prio p) { t->prio=p; t->configured_priority=0; }
+/* fx-threadprio: the class and level task.c task_set_base records. */
+static unsigned set_base_calls;
+void task_set_base(struct task *t,enum task_prio p,unsigned level)
+{ t->prio=p; t->configured_priority=(uint8_t)level; t->base_priority=(uint8_t)level; set_base_calls++; }
 static struct task *fixture_focus;
 unsigned fixture_inputs;
 void task_focus(struct task *t) {
@@ -194,6 +198,7 @@ void proc_test_signal_post(struct process *p, struct proc_thread *t, uint32_t si
 #include "../../../src/kernel/proc/waitword.c"
 #include "../../../src/kernel/proc/process.c"
 #include "../../../src/kernel/proc/security.c"
+#include "../../../src/kernel/proc/priority.c"
 #include "../../../src/kernel/proc/thread.c"
 #include "../../../src/kernel/proc/spawn.c"
 #define supervisor_desktop_pid proc_test_desktop_pid
@@ -1174,12 +1179,151 @@ static void test_update_holders(void)
     proc_discard(p);
     puts("PASS fx-updateux production process holders: executable, app assets, DLL, fonts, preparing, exited");
 }
+/* fx-threadprio: call 104 through the production dispatcher and thread
+ * table. Fails on the pre-change kernel (ENOSYS). */
+static int32_t prio_call(uint32_t op, uint32_t scope, uint32_t id, uint32_t encoding, int32_t value)
+{
+    struct trap_frame tf = { .eax = CIUKI_SYS_PRIORITY, .ebx = op, .ecx = scope, .edx = id,
+        .esi = encoding, .edi = (uint32_t)value };
+    return proc_syscall(&tf);
+}
+#define PG CIUKI_PRIORITY_GET
+#define PS CIUKI_PRIORITY_SET
+#define PPROC CIUKI_PRIORITY_PROCESS
+#define PTHR CIUKI_PRIORITY_THREAD
+#define PNICE CIUKI_PRIORITY_NICE
+#define PSTEP CIUKI_PRIORITY_STEP
+#define BIAS CIUKI_PRIORITY_GET_BIAS
+static int prio_create_thread(struct process *p)
+{
+    struct ciuki_thread_args args = { .size = sizeof(args), .entry = CIUKI_IMAGE_BASE,
+        .return_trampoline = CIUKI_IMAGE_BASE + 1, .stack_bytes = CIUKI_THREAD_STACK_MIN };
+    uint32_t va = CIUKI_IMAGE_BASE + PAGE_SIZE + 128;
+    CHECK(ua_write(p->memory, va, &args, sizeof(args)) == 0);
+    return proc_thread_create(va);
+}
+static void test_priority(void)
+{
+    struct process *p, *other, *same, *sysp, *child;
+    struct proc_thread *main_thread = make_process(proc_supervisor(), &p);
+    make_process(proc_supervisor(), &other); make_process(proc_supervisor(), &same);
+    make_process(proc_supervisor(), &sysp);
+    CHECK(security_system(sysp));
+    struct ciuki_credential ordinary = { .version = 1, .size = 64, .uid = 1000, .primary_gid = 545,
+        .session_id = 1, .flags = CIUKI_CRED_INTERACTIVE, .group_count = 1, .groups = { 545 } };
+    p->subject->credential = same->subject->credential = other->subject->credential = ordinary;
+    other->subject->credential.uid = 1001;
+    g_current = main_thread->task; g_current->state = T_RUNNING;
+    unsigned calls = set_base_calls;
+    int tid = prio_create_thread(p); CHECK(tid > 0);
+    struct proc_thread *worker = proc_thread_find(p, (uint32_t)tid);
+    CHECK(worker && !worker->nice && worker->task->prio == P_NORMAL && set_base_calls == calls);
+
+    /* Defaults and argument validation. */
+    CHECK(prio_call(PG, PPROC, 0, PNICE, 0) == BIAS && prio_call(PG, PTHR, (uint32_t)tid, PSTEP, 0) == BIAS);
+    CHECK(prio_call(PG, PTHR, 0, PNICE, 0) == BIAS);
+    CHECK(prio_call(2, PTHR, 0, PNICE, 0) == -EINVAL && prio_call(PG, 2, 0, PNICE, 0) == -EINVAL);
+    CHECK(prio_call(PG, PTHR, 0, 2, 0) == -EINVAL && prio_call(PG, PTHR, 0, PNICE, 1) == -EINVAL);
+    CHECK(prio_call(PS, PTHR, 0, PNICE, 20) == -EINVAL && prio_call(PS, PTHR, 0, PNICE, -21) == -EINVAL);
+    CHECK(prio_call(PS, PTHR, 0, PSTEP, 16) == -EINVAL && prio_call(PS, PTHR, 0, PSTEP, -16) == -EINVAL);
+    struct trap_frame bad = { .eax = CIUKI_SYS_PRIORITY, .ebp = 1 }; CHECK(proc_syscall(&bad) == -EINVAL);
+    CHECK(prio_call(PS, PTHR, 999999, PSTEP, -1) == -ESRCH);
+
+    /* pthread_setschedparam(worker, SCHED_OTHER, BELOW_NORMAL): the class
+     * and level SetThreadPriority gives a NORMAL_PRIORITY_CLASS thread. */
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, CIUKI_THREAD_PRIORITY_BELOW_NORMAL) == 0);
+    CHECK(worker->nice == 3 && worker->task->prio == P_NORMAL && worker->task->configured_priority == 6);
+    CHECK(prio_call(PG, PTHR, (uint32_t)tid, PSTEP, 0) == BIAS - 1 && prio_call(PG, PTHR, (uint32_t)tid, PNICE, 0) == BIAS + 3);
+    CHECK(!main_thread->task->configured_priority && !p->nice); /* only that thread */
+    /* Every unprivileged step against the Win32 table. */
+    const int lowered[] = { CIUKI_THREAD_PRIORITY_IDLE, CIUKI_THREAD_PRIORITY_LOWEST,
+        CIUKI_THREAD_PRIORITY_BELOW_NORMAL, CIUKI_THREAD_PRIORITY_NORMAL };
+    for (unsigned i = 0; i < 4; i++) {
+        CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, lowered[i]) == 0);
+        CHECK(worker->task->prio == proc_priority_kind(0x20, lowered[i]));
+        CHECK(worker->task->configured_priority == proc_priority_win32(0x20, lowered[i], false));
+        CHECK(prio_call(PG, PTHR, (uint32_t)tid, PSTEP, 0) == BIAS + lowered[i]);
+    }
+    /* pthreads-win32 rounding toward NORMAL inside the gaps. */
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, -10) == 0 && prio_call(PG, PTHR, (uint32_t)tid, PSTEP, 0) == BIAS - 2);
+    /* setpriority per thread: the nice value is kept exactly. */
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PNICE, 7) == 0 && worker->task->configured_priority == 5);
+    CHECK(prio_call(PG, PTHR, (uint32_t)tid, PNICE, 0) == BIAS + 7 && prio_call(PG, PTHR, (uint32_t)tid, PSTEP, 0) == BIAS - 2);
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PNICE, 19) == 0 && worker->task->prio == P_IDLE && worker->task->configured_priority == 1);
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PNICE, 0) == 0 && worker->task->prio == P_NORMAL && worker->task->configured_priority == 7);
+
+    /* Raising above normal needs an administrator (EACCES); nothing changes. */
+    calls = set_base_calls;
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PNICE, -1) == -EACCES);
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, CIUKI_THREAD_PRIORITY_ABOVE_NORMAL) == -EACCES);
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, CIUKI_THREAD_PRIORITY_TIME_CRITICAL) == -EACCES);
+    CHECK(prio_call(PS, PPROC, 0, PNICE, -20) == -EACCES);
+    CHECK(set_base_calls == calls && !worker->nice && !p->nice);
+    p->subject->credential.group_count = 2; p->subject->credential.groups[0] = 544; p->subject->credential.groups[1] = 545;
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, CIUKI_THREAD_PRIORITY_HIGHEST) == 0);
+    CHECK(worker->task->prio == P_NORMAL && worker->task->configured_priority == 9 && worker->nice == -5);
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, CIUKI_THREAD_PRIORITY_TIME_CRITICAL) == 0);
+    CHECK(worker->task->prio == P_INTERACTIVE && worker->task->configured_priority == SCHED_BOOST_CAP);
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, CIUKI_THREAD_PRIORITY_NORMAL) == 0); /* API class stays adjustable */
+    CHECK(worker->task->prio == P_NORMAL && worker->task->configured_priority == 7);
+    p->subject->credential = ordinary;
+
+    /* PRIO_PROCESS / nice(): every thread, and the threads created later. */
+    CHECK(prio_call(PS, PPROC, 0, PNICE, 10) == 0 && p->nice == 10 && prio_call(PG, PPROC, p->pid, PNICE, 0) == BIAS + 10);
+    CHECK(main_thread->nice == 10 && worker->nice == 10 && worker->task->configured_priority == 5 &&
+          main_thread->task->configured_priority == 5);
+    CHECK(prio_call(PS, PTHR, 0, PNICE, 1) == 0 && main_thread->nice == 1); /* the calling thread */
+    int later = prio_create_thread(p); CHECK(later > 0);
+    struct proc_thread *third = proc_thread_find(p, (uint32_t)later);
+    CHECK(third->nice == 1 && third->task->configured_priority == 6); /* the creator's value */
+    /* The compositor class is never a POSIX priority. */
+    task_set_class(third->task, P_INTERACTIVE);
+    CHECK(prio_call(PS, PTHR, (uint32_t)later, PNICE, 5) == -EPERM && third->nice == 1);
+    CHECK(prio_call(PS, PPROC, 0, PNICE, 12) == 0 && third->task->prio == P_INTERACTIVE &&
+          !third->task->configured_priority && worker->nice == 12);
+
+    /* Spawn: a lowered parent's nice is inherited, a raised one is not. */
+    CHECK(make_process(p, &child) && child->nice == 12);
+    struct proc_thread *child_main = proc_thread_slot(0);
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) if (proc_thread_slot(i) && proc_thread_slot(i)->process == child) child_main = proc_thread_slot(i);
+    CHECK(child_main->process == child && child_main->nice == 12 && child_main->task->configured_priority == 5);
+    child->subject->credential = ordinary;
+    /* Another process: GET is public, SET needs the same user or an
+     * administrator, SYSTEM only for SYSTEM, never PID 1. */
+    CHECK(prio_call(PG, PPROC, other->pid, PNICE, 0) == BIAS);
+    CHECK(prio_call(PS, PPROC, other->pid, PNICE, 5) == -EPERM && !other->nice);
+    CHECK(prio_call(PS, PPROC, same->pid, PNICE, 5) == 0 && same->nice == 5);
+    CHECK(prio_call(PS, PPROC, sysp->pid, PNICE, 5) == -EPERM && prio_call(PS, PPROC, 1, PNICE, 5) == -EPERM);
+    CHECK(prio_call(PG, PPROC, 999999, PNICE, 0) == -ESRCH);
+    CHECK(prio_call(PS, PTHR, child_main->tid, PNICE, 5) == -ESRCH); /* thread IDs are per process */
+    p->subject->credential.group_count = 2; p->subject->credential.groups[0] = 544; p->subject->credential.groups[1] = 545;
+    CHECK(prio_call(PS, PPROC, other->pid, PNICE, 4) == 0 && other->nice == 4);
+    CHECK(prio_call(PS, PPROC, sysp->pid, PNICE, 5) == -EPERM);
+    CHECK(prio_call(PS, PPROC, 0, PNICE, -5) == 0 && p->nice == -5);
+    struct process *raised; make_process(p, &raised); CHECK(!raised->nice);
+    p->subject->credential = ordinary;
+    /* Win32 processes use SetThreadPriority/SetPriorityClass. */
+    p->personality = PROC_WIN32;
+    CHECK(prio_call(PG, PPROC, 0, PNICE, 0) == -EPERM); p->personality = PROC_NATIVE;
+    same->personality = PROC_WIN32;
+    CHECK(prio_call(PG, PPROC, same->pid, PNICE, 0) == -EPERM); same->personality = PROC_NATIVE;
+
+    stop_collect(raised); stop_collect(child); stop_collect(sysp); stop_collect(same); stop_collect(other); stop_collect(p);
+    puts("fx-threadprio call 104: thread/process nice and Win32 steps through one table, rounding, raise needs administrator, compositor class kept, creator/spawn inheritance, cross-process rules PASS");
+}
+#undef PG
+#undef PS
+#undef PPROC
+#undef PTHR
+#undef PNICE
+#undef PSTEP
+#undef BIAS
 int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
     controller.state = T_RUNNING;
-    test_bounded_mapping(); test_elf(); test_elf_cooperative(); test_arena(); test_stack(); test_queue(); test_processes(); test_stopped_thread_creation(); test_creation_failure(); test_spawn_syscall(); test_limits(); test_enumeration(); test_update_holders();
+    test_bounded_mapping(); test_elf(); test_elf_cooperative(); test_arena(); test_stack(); test_queue(); test_processes(); test_stopped_thread_creation(); test_creation_failure(); test_spawn_syscall(); test_limits(); test_enumeration(); test_update_holders(); test_priority();
     if (argc == 2) test_real_payload(argv[1]);
     struct trap_frame tf = { .vector = 14, .cs = 8,
         .eip = (uint32_t)(uintptr_t)copy_user_fault_start };

@@ -96,6 +96,10 @@ int proc_prepare(struct process *parent, struct process **out)
     p->ppid = parent->pid;
     p->pgid = parent->pgid;
     p->state = PROC_PREPARING;
+    /* fx-threadprio: a child starts at a lowered parent's nice (Unix
+     * inherits nice; CreateProcess inherits an idle parent class), never
+     * at a raised one: a spawn does not carry the parent's privilege. */
+    p->nice = parent->nice > 0 ? parent->nice : 0;
     processes[slot] = p;                /* private reservation, not findable */
     kwait_init(&p->changed);
     int credential_error = security_process_prepare(p, parent);

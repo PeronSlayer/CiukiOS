@@ -318,6 +318,9 @@ int32_t proc_syscall(struct trap_frame *tf)
     case CIUKI_SYS_THREAD_DETACH: return proc_thread_detach(tf->ebx);
     case CIUKI_SYS_PROC_LIST: return proc_list(tf->ebx, tf->ecx);
     case CIUKI_SYS_PROC_TERMINATE: return proc_terminate(p, (int32_t)tf->ebx, tf->ecx, (int32_t)tf->edx);
+    case CIUKI_SYS_PRIORITY:
+        if (tf->ebp) return -EINVAL;
+        return proc_priority_call(p, tf->ebx, tf->ecx, tf->edx, tf->esi, (int32_t)tf->edi);
     default: return -ENOSYS;
     }
 }

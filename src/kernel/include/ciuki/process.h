@@ -30,6 +30,14 @@ enum proc_personality { PROC_NATIVE, PROC_WIN32 };
  * unsupported realtime policies/classes remain rejected by public APIs. */
 int proc_priority_posix(int policy, int priority, int nice_value);
 int proc_priority_win32(uint32_t priority_class, int relative, bool foreground);
+/* fx-threadprio: the one Win32/POSIX table (priority.c). Steps are the
+ * CIUKI_THREAD_PRIORITY_* values; nice values CIUKI_NICE_MIN..MAX. */
+#define PROC_PRIORITY_STEPS 7u
+bool proc_priority_step_valid(int relative);
+bool proc_priority_snap(int value, int *step);
+bool proc_priority_nice_step(int nice_value, int *step);
+bool proc_priority_step_nice(int relative, int *nice_value);
+enum task_prio proc_priority_kind(uint32_t priority_class, int relative);
 struct security_subject;
 struct w32_delivery;
 struct w32_process;
@@ -88,6 +96,10 @@ struct process {
     struct proc_launch launch;
     uint64_t launch_click_us;
     bool launch_pending;
+    /* fx-threadprio: POSIX process nice (setpriority PRIO_PROCESS), the
+     * value new threads of a native process start from. A child inherits a
+     * positive value at spawn, never a negative one. */
+    int8_t nice;
 };
 struct proc_thread {
     uint32_t tid, slot, value, tls, stack_base, stack_bytes;
@@ -106,6 +118,8 @@ struct proc_thread {
     void (*cleanup)(void *operation);
     void *operation;
     bool detached, exiting, stopped, retained, in_handler, interrupted, in_syscall;
+    /* fx-threadprio: the native thread's nice value (priority.c table). */
+    int8_t nice;
 };
 struct proc_ledger { uint32_t processes, threads, zombies, handles, extents, backing, tables; };
 
@@ -119,6 +133,10 @@ struct process *proc_reserved_at_slot(unsigned slot);
 struct proc_thread *proc_thread_for(const struct task *task);
 struct proc_thread *proc_thread_find(struct process *p, uint32_t tid);
 struct proc_thread *proc_thread_slot(unsigned slot);
+/* fx-threadprio: call 104 (CIUKI_SYS_PRIORITY), thread.c. */
+int proc_priority_thread_apply(struct proc_thread *t, int nice_value);
+int proc_priority_call(struct process *caller, uint32_t operation, uint32_t scope, uint32_t id,
+                       uint32_t encoding, int32_t value);
 struct process *proc_current(void);
 void proc_snapshot(struct proc_ledger *out);
 int proc_prepare(struct process *parent, struct process **out);

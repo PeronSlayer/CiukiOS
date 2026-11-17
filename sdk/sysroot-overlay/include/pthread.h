@@ -3,6 +3,7 @@
 #define _CIUKI_PTHREAD_H
 #include <sys/types.h>
 #include <time.h>
+#include <sched.h>
 typedef ciuki_pthread_t pthread_t;
 typedef struct ciuki_pthread_mutex pthread_mutex_t;
 typedef struct ciuki_pthread_cond pthread_cond_t;
@@ -59,4 +60,9 @@ void *pthread_getspecific(pthread_key_t);
 int pthread_setspecific(pthread_key_t,const void *);
 int pthread_sigmask(int,const sigset_t *,sigset_t *);
 int pthread_kill(pthread_t,int);
+/* fx-threadprio: SCHED_OTHER only; sched_priority is the Win32 thread
+ * priority step (<ciuki/priority.h>), range sched_get_priority_min/max. */
+int pthread_setschedparam(pthread_t,int,const struct sched_param *);
+int pthread_getschedparam(pthread_t,int *,struct sched_param *);
+int pthread_setschedprio(pthread_t,int);
 #endif

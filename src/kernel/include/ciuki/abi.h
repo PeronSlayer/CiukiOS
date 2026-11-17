@@ -994,7 +994,42 @@ enum ciuki_syscall {
     /* Reopen the caller's complete writable surface mapping, ebx=base;
      * ecx/edx=0. Returns a close-on-exec descriptor of that same backing. */
     CIUKI_SYS_SURFACE_REOPEN = 103,
+    /* fx-threadprio: native process/thread priority; see CIUKI_PRIORITY_*. */
+    CIUKI_SYS_PRIORITY = 104,
 };
+/* fx-threadprio: native priorities, syscall 104 (CIUKI_SYS_PRIORITY):
+ * ebx=operation (GET/SET), ecx=scope, edx=id, esi=encoding, edi=SET value;
+ * ebp=0. Scope PROCESS: id is a PID (0 = the caller's process); SET applies
+ * the value to every native thread of the process and to the threads it
+ * creates later. Scope THREAD: id is a thread ID of the caller's own process
+ * (0 = the calling thread). Encoding NICE: values CIUKI_NICE_MIN..MAX.
+ * Encoding STEP: the Win32 THREAD_PRIORITY_* step (the SCHED_OTHER
+ * sched_priority); values between IDLE and LOWEST or HIGHEST and
+ * TIME_CRITICAL are rounded toward NORMAL as pthreads-win32 does. Both
+ * encodings use one kernel table; a thread reports the nice value it was
+ * given, or the table's nice value for a step. GET returns the value plus
+ * CIUKI_PRIORITY_GET_BIAS (never in the error interval). Any nonnegative
+ * nice (NORMAL or lower) is unprivileged; a negative nice (ABOVE_NORMAL and
+ * higher) needs an administrator or SYSTEM caller (EACCES). Win32 processes
+ * use SetThreadPriority/SetPriorityClass instead (EPERM). Threads of a
+ * system class (the session compositor, device workers) keep their class:
+ * scope THREAD refuses them (EPERM), scope PROCESS leaves them unchanged. */
+#define CIUKI_PRIORITY_GET 0u
+#define CIUKI_PRIORITY_SET 1u
+#define CIUKI_PRIORITY_PROCESS 0u
+#define CIUKI_PRIORITY_THREAD 1u
+#define CIUKI_PRIORITY_NICE 0u
+#define CIUKI_PRIORITY_STEP 1u
+#define CIUKI_PRIORITY_GET_BIAS 32
+#define CIUKI_NICE_MIN (-20)
+#define CIUKI_NICE_MAX 19
+#define CIUKI_THREAD_PRIORITY_IDLE (-15)
+#define CIUKI_THREAD_PRIORITY_LOWEST (-2)
+#define CIUKI_THREAD_PRIORITY_BELOW_NORMAL (-1)
+#define CIUKI_THREAD_PRIORITY_NORMAL 0
+#define CIUKI_THREAD_PRIORITY_ABOVE_NORMAL 1
+#define CIUKI_THREAD_PRIORITY_HIGHEST 2
+#define CIUKI_THREAD_PRIORITY_TIME_CRITICAL 15
 /* GETENTROPY edx=1: sealed ACCOUNT only, ecx=28, esi/edi=volume low/high,
  * ebp=0. Non-secret first-boot SID (12 bytes) and empty-password salt (16).
  * EAGAIN for at most five seconds of entropy waiting, then labelled diversity
