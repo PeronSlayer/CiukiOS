@@ -55,6 +55,10 @@ struct fs_ro_space {
 };
 #define FS_RO_STREAM_SYNTAX 1u
 #define FS_RO_DRIVER_COLLATION 2u
+/* Driver-supplied aliases are hints (ISO 9660 PVD names): an alias the view
+ * refuses (not 8.3, or colliding) is dropped and a NAME~n alias generated,
+ * instead of failing the directory with EIO. */
+#define FS_RO_ALIAS_ADVISORY 4u
 /* fx-bc-ntfsw: optional mutation of a mounted volume (NTFS). The driver
  * sets fs_ro_volume.writable only for a read-write mount (clean volume,
  * device with a qualified flush); otherwise ro_reason names why it stayed
