@@ -1568,15 +1568,22 @@ class Host:
         finally:target.unlink(missing_ok=True)
     def file_digest(self,volume,directory,path):
         # Hash bytes, including NUL/non-UTF8, without decoding or logging content.
-        import resource
-        def limits():resource.setrlimit(resource.RLIMIT_FSIZE,(16*1024**2,16*1024**2))
-        target=directory/'digest-file.bin'
+        # Streamed into the hash (no host copy), bounded at 256 MiB: acc-disk-resize plants
+        # a 32 MiB file, which the former 16 MiB RLIMIT_FSIZE copy reported as missing.
+        import hashlib
+        cap=256*1024**2; digest=hashlib.sha256(); size=0
+        proc=subprocess.Popen(['mtype','-i',str(volume),'::'+path],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         try:
-            with target.open('wb') as output:
-                subprocess.run(['mtype','-i',str(volume),'::'+path],stdout=output,stderr=subprocess.PIPE,
-                               check=True,timeout=30,preexec_fn=limits)
-            return {'size':target.stat().st_size,'sha256':sha(target)}
-        finally:target.unlink(missing_ok=True)
+            while True:
+                chunk=proc.stdout.read(1<<20)
+                if not chunk:break
+                size+=len(chunk)
+                if size>cap:raise res.Refusal('digest file exceeds 256 MiB')
+                digest.update(chunk)
+            if proc.wait(timeout=30)!=0:raise subprocess.CalledProcessError(proc.returncode,'mtype')
+        finally:
+            if proc.poll() is None:proc.kill();proc.wait()
+        return {'size':size,'sha256':digest.hexdigest()}
     def overlay_read(self,overlay,offset,length):
         output=subprocess.check_output(['qemu-io','-r','-f','qcow2','-c',f'read -v {offset} {length}',str(overlay)],text=True,timeout=10)
         data=bytearray()
