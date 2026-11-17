@@ -536,12 +536,14 @@ int main(int argc, char **argv)
         if (w->kind==DU_LISTVIEW && w->box.x==248 && w->box.y==64) wall=w;
         if (w->kind==DU_TRACKBAR && w->box.x==292 && w->box.y==256) red=w;
     }
-    assert(wall && wall->count==16 && red && red->hi==255);
-    select(wall->id,8); assert(!strcmp(a.cfg.wallpaper,"pattern:0") && a.display_dirty);
+    /* fx-cpia3 (3fd690550): the Picture list holds pictures only (None, Ciuki, six built-ins
+     * here); a pattern is chosen in the Pattern control, enabled with no picture or Center. */
+    assert(wall && wall->count==8 && red && red->hi==255 && du_get(&u,CP_WALL_PATTERN) && !du_get(&u,CP_WALL_PATTERN)->disabled);
+    select(CP_WALL_PATTERN,1); assert(!strcmp(a.cfg.wallpaper,"none") && a.cfg.wallpaper_pattern==1 && a.display_dirty);
     struct du_event colour={.type=DU_EV_CHANGE,.id=red->id,.index=18}; u.event(&u,&colour,u.user);
     assert(a.cfg.desktop_color==0x125564u && a.display_dirty);
     at_click_widget(&u,CP_APPLY);
-    assert(strstr(saved,"wallpaper=pattern:0\n") && strstr(saved,"desktop_color=125564\n"));
+    assert(strstr(saved,"wallpaper=none\n") && strstr(saved,"wallpaper_pattern=bricks\n") && strstr(saved,"desktop_color=125564\n"));
     cp_detach(&a);
     init();a.host.monitor=native_monitor;
     info.modes[info.mode_count++]=(struct ciuki_display_mode){0x105,1024,768,8,1024,1,0};

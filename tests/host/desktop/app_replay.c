@@ -789,13 +789,27 @@ int rp_fcntl(int fd, int cmd, ...)
 {
     if (!fd_obj(cur, fd)) { errno = EBADF; return -1; }
     va_list ap; va_start(ap, cmd);
-    int arg = cmd == F_SETFD || cmd == F_SETFL ? va_arg(ap, int) : 0;
+    int arg = cmd == F_SETFD || cmd == F_SETFL || cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC ? va_arg(ap, int) : 0;
     va_end(ap);
     switch (cmd) {
     case F_GETFD: return cur->fd[fd].cloexec ? FD_CLOEXEC : 0;
     case F_SETFD: cur->fd[fd].cloexec = (arg & FD_CLOEXEC) != 0; return 0;
     case F_GETFL: return cur->fd[fd].flags;
     case F_SETFL: cur->fd[fd].flags = arg; return 0;
+    /* fx-deskgreen: the kernel's file_dup/desktop_dup (proc/fdtable.c, proc/surface.c):
+     * the lowest free number >= arg shares the object; only the CLOEXEC bit is new.
+     * libdeskui keeps a duplicate of each owned-window surface for its queued
+     * CREATE (fx-tgtray3); without these commands every pop-up and owned dialog
+     * failed with EINVAL here and the app-case replays fell back in-window. */
+    case F_DUPFD: case F_DUPFD_CLOEXEC:
+        if (arg < 0 || arg >= MAX_FDS) { errno = EINVAL; return -1; }
+        for (int n = arg; n < MAX_FDS; n++)
+            if (!cur->fd[n].o) {
+                struct obj *o = cur->fd[fd].o; o->refs++;
+                cur->fd[n] = (struct fdent){o, cmd == F_DUPFD_CLOEXEC, cur->fd[fd].flags};
+                return n;
+            }
+        errno = EMFILE; return -1;
     default: errno = EINVAL; return -1;
     }
 }

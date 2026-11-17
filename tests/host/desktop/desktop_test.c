@@ -1650,6 +1650,7 @@ static void power_sound(struct desktop *desktop, unsigned e) { (void)desktop; if
 struct power_call { unsigned action; uint32_t event, lparam; };
 static struct power_call power_calls[64]; static unsigned power_call_count;
 static uint32_t power_w32_state; static int power_standby_result, power_standbys;
+unsigned du_mnemonic(const char *);   /* libdeskui/internal.h */
 static unsigned power_hibernates;
 static int power_hibernate_seam(void){power_hibernates++;return 0;}
 static int power_w32(struct desktop *desktop, unsigned action, uint32_t event, uint32_t lparam, struct desk_w32_status *st)
@@ -1806,13 +1807,19 @@ static void test_power_policy(void)
     d.last_input_ns=d.now_ns;d.power_hibernate=power_hibernate_seam;power_hibernates=0;
     power_call_count=0;power_poll(p,3|CIUKI_POWER_CAN_STANDBY|CIUKI_POWER_CAN_HIBERNATE);power_drain();
     index=desk_internal_open(&d,DESK_INTERNAL_SHUTDOWN);assert(index>=0);
-    assert(desk_shell_key(&d,0x23,1) && d.sh.shutdown_sel==SD_HIBERNATE);
+    /* fx-deskgreen: H&ibernate (0x17 = I); the form's &Help button owns H. Every
+     * shown control has its own access key: a shared one only moves the focus. */
+    assert(desk_shell_key(&d,0x17,1) && d.sh.shutdown_sel==SD_HIBERNATE);
+    { const struct du_ui *su=d.sh.shutdown_ui; unsigned char seen[128]={0}; unsigned shown=0; assert(su);
+      for(unsigned k=0;k<su->dialog.count;k++){ unsigned m=su->dialog.items[k].hidden ? 0 : du_mnemonic(su->dialog.items[k].text);
+          if(m){ assert(m<128 && !seen[m]); seen[m]=1; shown++; } }
+      assert(shown>=5 && seen['h'] && seen['i'] && seen['b'] && seen['s'] && seen['r']); }
     assert(desk_shell_key(&d,DU_KEY_ENTER,1) && d.sh.want_standby==3);
     power_drain();assert(power_hibernates==1 && d.pbt.standby==DESK_STANDBY_IDLE && begins(PP_PBT_QUERYSUSPEND)==1 && begins(PP_PBT_SUSPEND)==1);
     power_call_count=0;d.sh.want_standby=4;power_drain();assert(power_hibernates==2 && begins(PP_PBT_QUERYSUSPEND)==1);
     for(unsigned i=0;i<power_call_count;i++)if(power_calls[i].event==PP_PBT_QUERYSUSPEND)assert(!power_calls[i].lparam);
     d.sh.power_cfg.hibernate=0;index=desk_internal_open(&d,DESK_INTERNAL_SHUTDOWN);assert(index>=0);
-    desk_shell_key(&d,0x23,1);assert(d.sh.shutdown_sel!=SD_HIBERNATE);desk_shell_key(&d,DU_KEY_ESC,1);
+    desk_shell_key(&d,0x17,1);assert(d.sh.shutdown_sel!=SD_HIBERNATE);desk_shell_key(&d,DU_KEY_ESC,1);
     cleanup();
     puts("PASS power policy desktop: meter tooltip and option, scheme and meter menus, alarms once per discharge with sound/message/action/Force, button and lid, APM sleep-request notice, Stand by button and sequence (query, deny, 20 s, suspend, resume, failure), idle standby, broadcast coalescing");
 }

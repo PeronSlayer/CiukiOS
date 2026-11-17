@@ -1120,6 +1120,11 @@ class AppCaseReplayTests(unittest.TestCase):
                                 # it with setlocale(), so keep machine-readable timings in C.
                                 capture_output=True, text=True, env={**self.env, "LC_ALL": "C"}, timeout=300)
         self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+        # fx-deskgreen: the virtual kernel must serve every call the toolkit makes for its owned
+        # windows (F_DUPFD_CLOEXEC since fx-tgtray3); a refused call puts menus, tips and dialogs
+        # back inside the window and the case no longer replays the guest's behaviour.
+        for line in (result.stdout + result.stderr).splitlines():
+            self.assertNotRegex(line, r"\[deskui\] .*window failed:", case_id)
         out = {"checkpoints": [], "system": [], "text": result.stdout}
         for line in result.stdout.splitlines():
             head, _, rest = line.partition(" ")

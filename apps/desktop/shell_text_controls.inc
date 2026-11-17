@@ -184,7 +184,9 @@ static struct du_ui *shutdown_ui(struct desktop *d,int index)
     struct desk_box content=desk_content(&d->clients[index]);
     if(!d->sh.shutdown_ui_window) {
         while(u->dialog.kind)du_dialog_close(u);
-        const char *buttons[]={_("OK"),_("Cancel"),_("&Help")};
+        /* fx-deskgreen: the buttons share the choices' context, so the catalogue
+         * check sees every access key of the dialog in both languages. */
+        const char *buttons[]={C_("dialog:shutdown","OK"),C_("dialog:shutdown","Cancel"),C_("dialog:shutdown","&Help")};
         du_form_dialog(u,1,_("Shut Down CiukiOS"),"",content.w,content.h,buttons,3,1);
         u->dialog.accept=shutdown_accept;u->dialog.accept_ctx=d;u->dialog.changed=shutdown_changed;u->dialog.sheet_ctx=d;
         for(int k=0;k<SD_CHOICES;k++) {

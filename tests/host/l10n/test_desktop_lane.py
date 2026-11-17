@@ -10,7 +10,7 @@ from their catalogs while English stays pixel-identical.
   panels and history, End Task, the libdeskui file dialog, message boxes and
   common dialogs, the logon screens) and identically in English with no
   catalog, an explicit English language or LC_ALL=C;
-* the dialog accelerators follow the label shown (Shut Down S/R/B/C/H in
+* the dialog accelerators follow the label shown (Shut Down S/R/B/C/I in
   English, A/R/B/C/O in Italian), and the logon status classes survive
   translation.
 CIUKI_L10N_SHOTS=<dir> keeps PNG review copies (build/codex/fx-l10n/desk)."""
@@ -200,10 +200,22 @@ class DesktopLaneTests(unittest.TestCase):
         self.assertNotIn('strncmp(u->status,"The user name or password is incorrect"', ui)
         po = {e.key: e.strs[0] for e in L10N.parse_po((ROOT / "apps/desktop/po/it.po").read_text()) if e.msgid}
         keys = {}
-        for label in ("Stand &by", "&Shut down", "&Restart", "Restart in &CiukiDOS mode", "&Hibernate"):
+        for label in ("Stand &by", "&Shut down", "&Restart", "Restart in &CiukiDOS mode", "H&ibernate"):
             text = po[("dialog:shutdown", label)]
             keys[label] = text[text.index("&") + 1].lower()
         self.assertEqual(len(set(keys.values())), 5, keys)
+        # fx-deskgreen: the buttons belong to the dialog's context, and no access
+        # key repeats in either language (a shared key only moves the focus, so
+        # &Help used to turn H for &Hibernate into a focus toggle).
+        self.assertIn('C_("dialog:shutdown","&Help")', shared)
+        cfg = L10N.load_config(ROOT)
+        _, messages, _ = L10N.check_domain(ROOT, cfg, "desktop")
+        labels = [m.msgid for m in messages if m.context == "dialog:shutdown"]
+        self.assertEqual(sorted(labels), sorted(["Stand &by", "&Shut down", "&Restart", "Restart in &CiukiDOS mode",
+                                                 "H&ibernate", "OK", "Cancel", "&Help"]))
+        for language, texts in (("en", labels), ("it", [po[("dialog:shutdown", label)] for label in labels])):
+            used = [k.lower() for text in texts for k in L10N.accelerators(text)]
+            self.assertEqual(len(used), len(set(used)), (language, texts))
 
 
 if __name__ == "__main__":

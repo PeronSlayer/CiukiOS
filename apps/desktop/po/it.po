@@ -612,14 +612,14 @@ msgstr "Ignora"
 msgid "ScanDisk was skipped for drive %c:.\nThe drive passed the quick consistency check and can be used normally. ScanDisk will offer to check it again at the next start."
 msgstr "Il controllo ScanDisk dell’unità %c: è stato ignorato.\nL’unità ha superato il controllo rapido di coerenza e può essere usata normalmente. ScanDisk proporrà di nuovo il controllo al prossimo avvio."
 
+#: apps/desktop/desktop.c apps/desktop/shell_notify.h
+msgid "ScanDisk"
+msgstr "ScanDisk"
+
 #: apps/desktop/desktop.c
 #, c-format
 msgid "ScanDisk was skipped for drive %c:.\nA quick consistency check is running - %u%%. The drive becomes writable when it finishes. Click ScanDisk to repair it instead."
 msgstr "Il controllo ScanDisk dell’unità %c: è stato ignorato.\nÈ in corso un controllo rapido di coerenza - %u%%. Al termine l’unità diventa scrivibile. Fare clic su ScanDisk per ripararla invece."
-
-#: apps/desktop/desktop.c apps/desktop/shell_notify.h
-msgid "ScanDisk"
-msgstr "ScanDisk"
 
 #: apps/desktop/desktop.c
 #, c-format
@@ -995,7 +995,7 @@ msgstr "Su"
 msgid "< Back"
 msgstr "< Indietro"
 
-#: apps/desktop/folder.c apps/desktop/shell.c apps/desktop/shell_text_controls.inc
+#: apps/desktop/folder.c apps/desktop/shell.c
 msgid "OK"
 msgstr "OK"
 
@@ -1003,7 +1003,7 @@ msgstr "OK"
 msgid "Next >"
 msgstr "Avanti >"
 
-#: apps/desktop/folder.c apps/desktop/logon.inc apps/desktop/shell.c apps/desktop/shell_g18.h apps/desktop/shell_text_controls.inc
+#: apps/desktop/folder.c apps/desktop/logon.inc apps/desktop/shell.c apps/desktop/shell_g18.h
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -3228,7 +3228,7 @@ msgstr "Riavvia in modalità &CiukiDOS"
 
 #: apps/desktop/shell.c
 msgctxt "dialog:shutdown"
-msgid "&Hibernate"
+msgid "H&ibernate"
 msgstr "S&ospensione"
 
 #: apps/desktop/shell.c
@@ -3700,6 +3700,17 @@ msgid "No driver is installed for %.200s. Install one from a driver pack in Devi
 msgstr "Nessun driver installato per %.200s. Installarne uno da un pacchetto driver in Gestione periferiche."
 
 #: apps/desktop/shell_text_controls.inc
+msgctxt "dialog:shutdown"
+msgid "OK"
+msgstr "OK"
+
+#: apps/desktop/shell_text_controls.inc
+msgctxt "dialog:shutdown"
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/desktop/shell_text_controls.inc
+msgctxt "dialog:shutdown"
 msgid "&Help"
 msgstr "&Guida"
 

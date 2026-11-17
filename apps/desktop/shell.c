@@ -5027,9 +5027,11 @@ const uint32_t *desk_shell_window_icon(struct desktop *d, int index, int size)
 }
 
 /* ---- built-in windows -------------------------------------------------- */
-/* fx-l10n: the Shut Down choices (SD_* order); their keys follow the label shown. */
+/* fx-l10n: the Shut Down choices (SD_* order); their keys follow the label shown.
+ * fx-deskgreen: every access key is unique in the dialog, buttons included
+ * (the form's &Help button took H from &Hibernate, so H only moved the focus). */
 static const char *const shutdown_names[] = {NC_("dialog:shutdown","Stand &by"), NC_("dialog:shutdown","&Shut down"), NC_("dialog:shutdown","&Restart"),
-                                             NC_("dialog:shutdown","Restart in &CiukiDOS mode"), NC_("dialog:shutdown","&Hibernate")};
+                                             NC_("dialog:shutdown","Restart in &CiukiDOS mode"), NC_("dialog:shutdown","H&ibernate")};
 /* fx-l10n: the letter of a scan code (the letter rows of the PC/AT set 1
  * layout) and whether it is the accelerator ('&') of a translated label, so
  * a dialog's letter keys follow the label it shows in either language. */
