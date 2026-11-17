@@ -298,9 +298,9 @@ int hr_format(const struct hr_source *s, char *out, size_t cap, size_t *length)
     if (h) value(&t,_("Kernel build: "),h->build_id,sizeof(h->build_id));
     build_identity(&t,s);
     add(&t,_("Image SHA-256: not stored in the image (an image cannot contain its own hash); quote it from the release page\n"));
-    add(&t,"\n[Boot log - privacy filtered, first 64 KiB maximum]\n"); log_text(&t,s->boot_log,s->boot_length>HR_LOG_MAX ? HR_LOG_MAX : s->boot_length,s->boot_error);
-    add(&t,"\n[Latest kernel records - privacy filtered disk ring, 64 KiB maximum]\n"); log_text(&t,s->latest_log,s->latest_length>HR_LOG_MAX ? HR_LOG_MAX : s->latest_length,s->latest_error);
-    add(&t,"\n[Pending kernel records - privacy filtered RAM snapshot, 4 KiB maximum]\n");
+    add(&t,"\n[Boot log - privacy filtered, first 64 KB maximum]\n"); log_text(&t,s->boot_log,s->boot_length>HR_LOG_MAX ? HR_LOG_MAX : s->boot_length,s->boot_error);
+    add(&t,"\n[Latest kernel records - privacy filtered disk ring, 64 KB maximum]\n"); log_text(&t,s->latest_log,s->latest_length>HR_LOG_MAX ? HR_LOG_MAX : s->latest_length,s->latest_error);
+    add(&t,"\n[Pending kernel records - privacy filtered RAM snapshot, 4 KB maximum]\n");
     if (h) {
         add(&t,"Disk sink active=%u write-position=%u dropped-records=%u\n",h->log_active,h->log_position,h->log_dropped); /* l10n-ignore: register-level record, keys stay English */
         log_text(&t,h->log_pending,h->log_pending_bytes,0);

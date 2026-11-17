@@ -1,5 +1,6 @@
 /* Disk Management on the shared toolkit. All disk I/O is worker-owned.
  * SPDX-License-Identifier: MIT */
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include "diskmgmt.h"
 #include "sysui.h"
 #include <errno.h>
@@ -32,14 +33,14 @@ static void controls(struct dm_app *a)
         du_get(a->ui,DMV_SIZE)->hidden=0; du_get(a->ui,DMV_SIZE)->disabled=0;
         du_get(a->ui,DMV_BEFORE)->disabled=a->pending.region.system;
         char hint[160];
-        snprintf(hint,sizeof(hint),_("Free space before (MiB), new size (MiB): from %u to %u MiB in all."),
+        snprintf(hint,sizeof(hint),_("Free space before (MB), new size (MB): from %u to %u MB in all."),
                  (a->snapshot.resize.min_sectors+2047u)/2048u,a->snapshot.resize.max_sectors/2048u);
         du_set_text(du_get(a->ui,DMV_HINT),hint);
     } else if (a->editing) {
         int creating=a->pending.op==DM_CREATE;
         for(int id=DMV_SIZE;id<=DMV_LOGICAL;id++) du_get(a->ui,id)->hidden=!creating;
         du_get(a->ui,DMV_LABEL)->hidden=creating; du_get(a->ui,DMV_QUICK)->hidden=creating;
-        du_set_text(du_get(a->ui,DMV_HINT),creating ? _("Size (MiB):") : _("FAT32 volume label:"));
+        du_set_text(du_get(a->ui,DMV_HINT),creating ? _("Size (MB):") : _("FAT32 volume label:"));
         du_get(a->ui,DMV_SIZE)->disabled=a->pending.op!=DM_CREATE;
         du_get(a->ui,DMV_PRIMARY)->disabled=a->pending.op!=DM_CREATE || a->pending.region.logical;
         du_get(a->ui,DMV_EXTENDED)->disabled=du_get(a->ui,DMV_PRIMARY)->disabled;
@@ -61,8 +62,8 @@ static void rows(struct dm_app *a)
         else if (r->filesystem==7) snprintf(c[3],64,"NTFS");
         else if (r->filesystem) snprintf(c[3],64,"FAT%u",r->filesystem);
         else snprintf(c[3],64,"%s",r->free || r->container ? "-" : _("Unknown"));
-        snprintf(c[4],64,"%u MiB",r->sectors/2048u);
-        if (r->space_known) snprintf(c[5],64,"%llu MiB",(unsigned long long)(r->available/1048576u));
+        ciuki_format_size(c[4],64,(uint64_t)r->sectors*512u);
+        if (r->space_known) ciuki_format_size(c[5],64,(uint64_t)r->available);
         else snprintf(c[5],64,"%s",r->free ? c[4] : C_("disk space", "Unknown"));
         snprintf(c[6],64,"%s",r->system ? (r->active ? _("System, Active") : _("System")) : r->active ? _("Active") : r->free ? _("Free") : r->mounted ? _("Healthy (mounted)") : r->container ? _("Container") : r->unformatted ? _("Unformatted") : _("Unmounted"));
         for(unsigned k=0;k<7;k++) a->items[i].text[k]=c[k];
@@ -140,7 +141,7 @@ static void paint(struct du_ui *u,void *ctx)
     for(unsigned d=0;d<DISK_SLOTS;d++) {
         const struct disk_entry *disk=&a->snapshot.disk[d]; int y=278+(int)d*33;
         if (!disk->present) continue;
-        char title[100]; snprintf(title,sizeof(title),_("Disk %u  %llu MiB  %.26s"),d,(unsigned long long)(disk->id.sectors/2048),disk->id.model);
+        char title[100],cap[32]; ciuki_format_size(cap,sizeof(cap),(uint64_t)disk->id.sectors*512u); snprintf(title,sizeof(title),_("Disk %u  %s  %.26s"),d,cap,disk->id.model);
         du_text_fit(c,12,y+1,725,title,DU_INK);
         struct du_rect bar={12,y+15,724,13}; du_fill(c,bar,DU_GRAY);
         uint64_t capacity=disk->id.sectors; if(!capacity)continue;
@@ -172,14 +173,14 @@ static void edit(struct dm_app *a,enum dm_operation op)
     du_set_text(du_get(a->ui,DMV_LABEL),r->label);
     du_get(a->ui,DMV_PRIMARY)->value=!r->logical; du_get(a->ui,DMV_LOGICAL)->value=r->logical; du_get(a->ui,DMV_EXTENDED)->value=0;
     du_get(a->ui,DMV_QUICK)->value=1;
-    snprintf(a->message,sizeof(a->message),"%s",op==DM_CREATE ? _("Size in MiB (default: all free space). Choose primary or extended/logical.") : _("FAT32 label (up to 11 characters). Clear Quick for a full surface check."));
+    snprintf(a->message,sizeof(a->message),"%s",op==DM_CREATE ? _("Size in MB (default: all free space). Choose primary or extended/logical.") : _("FAT32 label (up to 11 characters). Clear Quick for a full surface check."));
     controls(a);
 }
 static void confirm(struct dm_app *a)
 {
     char text[440]; const struct dm_request *q=&a->pending;
     if (q->op==DM_RESIZE) {
-        snprintf(text,sizeof(text),_("Resize/Move on disk %u: start LBA %u to %u, %u MiB to %u MiB?\n\n%s\nBack up important files before changing partitions."),
+        snprintf(text,sizeof(text),_("Resize/Move on disk %u: start LBA %u to %u, %u MB to %u MB?\n\n%s\nBack up important files before changing partitions."),
                  q->region.disk,q->region.start,q->new_start,q->region.sectors/2048u,q->sectors/2048u,
                  q->region.system ? _("C: is in use: CiukiOS resizes it the next time it starts, before anything else uses it.") :
                  _("The drive is taken offline while its data is moved; files on it stay as they are."));
@@ -188,9 +189,9 @@ static void confirm(struct dm_app *a)
         return;
     }
     const char *action=q->op==DM_CREATE ? C_("disk action","Create") : q->op==DM_FORMAT ? C_("disk action","Format") : C_("disk action","Delete");
-    snprintf(text,sizeof(text),q->op==DM_CREATE ? _("Create on disk %u, start LBA %u, %u MiB?\n\n%s\nBack up important files before changing partitions.") :
-        q->op==DM_FORMAT ? _("Format on disk %u, start LBA %u, %u MiB?\n\n%s\nBack up important files before changing partitions.") :
-        _("Delete on disk %u, start LBA %u, %u MiB?\n\n%s\nBack up important files before changing partitions."),
+    snprintf(text,sizeof(text),q->op==DM_CREATE ? _("Create on disk %u, start LBA %u, %u MB?\n\n%s\nBack up important files before changing partitions.") :
+        q->op==DM_FORMAT ? _("Format on disk %u, start LBA %u, %u MB?\n\n%s\nBack up important files before changing partitions.") :
+        _("Delete on disk %u, start LBA %u, %u MB?\n\n%s\nBack up important files before changing partitions."),
         q->region.disk,q->region.start,(q->op==DM_CREATE ? q->sectors : q->region.sectors)/2048,
         q->op==DM_CREATE ? _("Existing partitions will be preserved. New data partitions still need Format.") : _("ALL data on the selected partition will be lost."));
     const char *buttons[]={action,_("Cancel")};
@@ -255,7 +256,7 @@ void dmv_event(struct du_ui *u,const struct du_event *e,void *ctx)
             uint32_t max=a->pending.region.sectors;
             if (!*text || *text=='-' || *end || !mib || mib>(max+2047u)/2048u ||
                 (a->pending.kind!=PT_EXTENDED && mib<33)) {
-                sysui_box(u,DMV_RESULT,_("New Partition"),_("Enter a valid size (at least 33 MiB for FAT32) within this free region."),DU_DLG_ICON_ERROR); return;
+                sysui_box(u,DMV_RESULT,_("New Partition"),_("Enter a valid size (at least 33 MB for FAT32) within this free region."),DU_DLG_ICON_ERROR); return;
             }
             a->pending.sectors=mib==(max+2047u)/2048u ? max : (uint32_t)mib*2048u;
         } else {

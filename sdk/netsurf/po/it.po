@@ -305,8 +305,8 @@ msgstr "Download del file"
 
 #: sdk/netsurf/port/chrome.c
 #, c-format
-msgid "%s\n%llu of %llu bytes received (limit %zu MiB)"
-msgstr "%s\n%llu di %llu byte ricevuti (limite %zu MiB)"
+msgid "%s\n%llu of %llu bytes received (limit %zu MB)"
+msgstr "%s\n%llu di %llu byte ricevuti (limite %zu MB)"
 
 #: sdk/netsurf/port/chrome.c
 msgid "Save download"
@@ -389,8 +389,8 @@ msgid "HTTP URL credentials are unsupported."
 msgstr "Le credenziali nell'URL HTTP non sono supportate."
 
 #: sdk/netsurf/port/fetch_ciuki.c
-msgid "HTTP URL exceeds 4 KiB."
-msgstr "L'URL HTTP supera 4 KiB."
+msgid "HTTP URL exceeds 4 KB."
+msgstr "L'URL HTTP supera 4 KB."
 
 #: sdk/netsurf/port/fetch_ciuki.c
 msgid "Unable to allocate HTTP request URL."
@@ -521,8 +521,8 @@ msgid "Invalid HTTP chunk terminator."
 msgstr "Terminatore di blocco HTTP non valido."
 
 #: sdk/netsurf/port/http.c
-msgid "HTTP headers exceed 32 KiB."
-msgstr "Le intestazioni HTTP superano 32 KiB."
+msgid "HTTP headers exceed 32 KB."
+msgstr "Le intestazioni HTTP superano 32 KB."
 
 #: sdk/netsurf/port/http.c
 msgid "Invalid or oversized HTTP line."

@@ -69,7 +69,7 @@ static int fdisk(struct terminal *t,int n,char **a)
     if(!e) {
         information(t,p);
         if(n<3) {
-            if(p->id.sectors>1048576u)term_write(t,_("Do you wish to enable large disk support (Y/N)?\nRepeat FDISK with Y (FAT32; older DOS cannot read it) or N (FAT16, up to 2 GiB).\n"));
+            if(p->id.sectors>1048576u)term_write(t,_("Do you wish to enable large disk support (Y/N)?\nRepeat FDISK with Y (FAT32; older DOS cannot read it) or N (FAT16, up to 2 GB).\n"));
         } else if(!fm_same_path(a[2],"Y") && !fm_same_path(a[2],"N"))e=-EINVAL;
         else if(n>3) {
             p->large=fm_same_path(a[2],"Y");

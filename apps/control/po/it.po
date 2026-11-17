@@ -1798,8 +1798,8 @@ msgstr "Chip: %s"
 
 #: apps/control/app.c
 #, c-format
-msgid "Video memory: %u KiB"
-msgstr "Memoria video: %u KiB"
+msgid "Video memory: %s"
+msgstr "Memoria video: %s"
 
 #: apps/control/app.c
 #, c-format
@@ -4263,8 +4263,8 @@ msgstr "Pitch: %u byte per riga di scansione"
 
 #: apps/control/display.c
 #, c-format
-msgid "VBE: %x.%02x   Video memory: %u KiB"
-msgstr "VBE: %x.%02x   Memoria video: %u KiB"
+msgid "VBE: %x.%02x   Video memory: %s"
+msgstr "VBE: %x.%02x   Memoria video: %s"
 
 #: apps/control/display.c
 #, c-format
@@ -5312,8 +5312,8 @@ msgstr " (inventario troncato)"
 
 #: apps/control/hardware.inc
 #, c-format
-msgid "System summary\nVersion: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamily %u, model %u, stepping %u\nRAM: %llu KiB   Available at applet start: %llu KiB\nDevices: %u   Drivers: %u   Retained resource leases: %u\n\n"
-msgstr "Riepilogo di sistema\nVersione: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamiglia %u, modello %u, stepping %u\nRAM: %llu KiB   Disponibile all'avvio dell'applet: %llu KiB\nPeriferiche: %u   Driver: %u   Risorse assegnate trattenute: %u\n\n"
+msgid "System summary\nVersion: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamily %u, model %u, stepping %u\nRAM: %s   Available at applet start: %s\nDevices: %u   Drivers: %u   Retained resource leases: %u\n\n"
+msgstr "Riepilogo di sistema\nVersione: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamiglia %u, modello %u, stepping %u\nRAM: %s   Disponibile all'avvio dell'applet: %s\nPeriferiche: %u   Driver: %u   Risorse assegnate trattenute: %u\n\n"
 
 #: apps/control/hardware.inc
 #, c-format
@@ -5587,16 +5587,16 @@ msgid "Driver recorded. Restart to take effect."
 msgstr "Driver registrato. Riavviare per renderlo effettivo."
 
 #: apps/control/hardware.inc
-msgid "Enter minimum and maximum sizes in KiB."
-msgstr "Immettere le dimensioni minima e massima in KiB."
+msgid "Enter minimum and maximum sizes in KB."
+msgstr "Immettere le dimensioni minima e massima in KB."
 
 #: apps/control/hardware.inc
 msgid "Enter one drive letter, C through Z. The drive must be a writable fixed FAT volume."
 msgstr "Immettere una lettera di unità da C a Z. L'unità deve essere un volume FAT fisso e scrivibile."
 
 #: apps/control/hardware.inc
-msgid "Use 0 <= minimum <= maximum <= 1048576 KiB; maximum must be at least 4 KiB."
-msgstr "Usare 0 <= minimo <= massimo <= 1048576 KiB; il massimo deve essere almeno 4 KiB."
+msgid "Use 0 <= minimum <= maximum <= 1048576 KB; maximum must be at least 4 KB."
+msgstr "Usare 0 <= minimo <= massimo <= 1048576 KB; il massimo deve essere almeno 4 KB."
 
 #: apps/control/hardware.inc
 msgid "Only administrators can change performance settings."
@@ -5628,8 +5628,8 @@ msgid "Virtual Memory"
 msgstr "Memoria virtuale"
 
 #: apps/control/hardware.inc
-msgid "Typical role of this computer; read-ahead: None, 16, 32 or 64 KiB."
-msgstr "Ruolo tipico del computer; lettura anticipata: Nessuna, 16, 32 o 64 KiB."
+msgid "Typical role of this computer; read-ahead: None, 16, 32 or 64 KB."
+msgstr "Ruolo tipico del computer; lettura anticipata: Nessuna, 16, 32 o 64 KB."
 
 #: apps/control/hardware.inc
 msgid "Desktop computer"
@@ -5672,8 +5672,8 @@ msgid "Disable virtual memory"
 msgstr "Disattiva memoria virtuale"
 
 #: apps/control/hardware.inc
-msgid "Minimum (KiB)          Maximum (KiB)"
-msgstr "Minimo (KiB)           Massimo (KiB)"
+msgid "Minimum (KB)          Maximum (KB)"
+msgstr "Minimo (KB)           Massimo (KB)"
 
 #: apps/control/hardware.inc
 msgid "Hard disk (C..Z):"
@@ -5693,8 +5693,8 @@ msgstr "Configurata: memoria virtuale disattivata"
 
 #: apps/control/hardware.inc
 #, c-format
-msgid "Configured: %u..%u KiB"
-msgstr "Configurata: %u..%u KiB"
+msgid "Configured: %u..%u KB"
+msgstr "Configurata: %u..%u KB"
 
 #: apps/control/hardware.inc
 msgid "Managed automatically by the system"
@@ -5702,8 +5702,8 @@ msgstr "Gestita automaticamente dal sistema"
 
 #: apps/control/hardware.inc
 #, c-format
-msgid "Active on %c: %u KiB, %u KiB used"
-msgstr "Attiva su %c: %u KiB, %u KiB utilizzati"
+msgid "Active on %c: %u KB, %u KB used"
+msgstr "Attiva su %c: %u KB, %u KB utilizzati"
 
 #: apps/control/hardware.inc
 #, c-format
@@ -6263,8 +6263,8 @@ msgid "Proxy host (blank connects directly), port"
 msgstr "Host proxy (vuoto per la connessione diretta), porta"
 
 #: apps/control/internet.inc
-msgid "Memory cache (0 to 16 MiB)"
-msgstr "Cache in memoria (da 0 a 16 MiB)"
+msgid "Memory cache (0 to 16 MB)"
+msgstr "Cache in memoria (da 0 a 16 MB)"
 
 #: apps/control/internet.inc
 msgid "C&olors..."

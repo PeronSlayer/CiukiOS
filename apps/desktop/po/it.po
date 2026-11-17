@@ -3269,8 +3269,8 @@ msgstr "Memoria disponibile insufficiente. Salvare il lavoro e chiudere i progra
 
 #: apps/desktop/shell.c
 #, c-format
-msgid "\n%.31s: %llu KiB resident"
-msgstr "\n%.31s: %llu KiB residenti"
+msgid "\n%.31s: %s resident"
+msgstr "\n%.31s: %s residenti"
 
 #: apps/desktop/shell.c
 msgid "Out of disk space"
@@ -3387,8 +3387,8 @@ msgstr "non indicato (interfaccia CPUID non ancora disponibile)"
 
 #: apps/desktop/shell.c
 #, c-format
-msgid "Game data: %u bytes of %u MiB"
-msgstr "Dati del gioco: %u byte su %u MiB"
+msgid "Game data: %u bytes of %u MB"
+msgstr "Dati del gioco: %u byte su %u MB"
 
 #: apps/desktop/shell.c
 msgid "Reset this game's saved games, high scores and setup choices? This cannot be undone."

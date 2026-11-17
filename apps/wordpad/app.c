@@ -1377,7 +1377,7 @@ void wp_open_failure(struct wp_app *a, const char *path, int r)
         r == -ENOTSUP ? _("This kind of file cannot be opened.") :
         r == -EINVAL ? _("The file name or document data is not valid.") :
         r == -EILSEQ ? _("The text encoding is damaged or is not supported by this format.") :
-        r == -EFBIG ? _("The file exceeds WordPad's size limit (16 MiB file, 8 MiB text).") : ciuki_strerror(-r);
+        r == -EFBIG ? _("The file exceeds WordPad's size limit (16 MB file, 8 MB text).") : ciuki_strerror(-r);
     char shown[512];
     size_t bytes = strlen(path);
     if (bytes < sizeof(shown)) snprintf(shown, sizeof(shown), "%s", path);
@@ -2180,7 +2180,7 @@ static void help_box(struct wp_app *a)
         "Format: Ctrl+B Bold, Ctrl+I Italic, Ctrl+U Underline, Ctrl+L Left, Ctrl+E Center,\n"
         "Ctrl+R Right, Ctrl+J Justify, Bullet Style, Paragraph, Tabs\n"
         "Insert: Date and Time, Picture, Object\n"
-        "---\nFiles: Rich Text Format (.rtf), text (.txt), Word 6, 95 and 97 (.doc) and Write (.wri) up to 16 MiB."));
+        "---\nFiles: Rich Text Format (.rtf), text (.txt), Word 6, 95 and 97 (.doc) and Write (.wri) up to 16 MB."));
 }
 static void page_to_cp(const struct wp_page_setup *s, struct cp_page *p)
 {

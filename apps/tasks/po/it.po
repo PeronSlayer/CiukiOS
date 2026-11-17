@@ -315,8 +315,8 @@ msgstr "Composizione %llu us/frame  Presentazione %llu us/frame"
 
 #: apps/tasks/view.c
 #, c-format
-msgid "LFB %llu KiB  Input %llu us  Lag %llu us"
-msgstr "LFB %llu KiB  Input %llu us  Ritardo %llu us"
+msgid "LFB %llu KB  Input %llu us  Lag %llu us"
+msgstr "LFB %llu KB  Input %llu us  Ritardo %llu us"
 
 #: apps/tasks/view.c
 #, c-format

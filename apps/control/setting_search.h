@@ -539,7 +539,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DEVICES, "Selected class or device | Classe o periferica selezionata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Selected class: %s\n\n | Classe selezionata: %s\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Source | Origine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DEVICES, "System summary\nVersion: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamily %u, model %u, stepping %u\nRAM: %llu KiB   Available at applet start: %llu KiB\nDevices: %u   Drivers: %u   Retained resource leases: %u\n\n | Riepilogo di sistema\nVersione: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamiglia %u, modello %u, stepping %u\nRAM: %llu KiB   Disponibile all'avvio dell'applet: %llu KiB\nPeriferiche: %u   Driver: %u   Risorse assegnate trattenute: %u\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "System summary\nVersion: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamily %u, model %u, stepping %u\nRAM: %s   Available at applet start: %s\nDevices: %u   Drivers: %u   Retained resource leases: %u\n\n | Riepilogo di sistema\nVersione: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamiglia %u, modello %u, stepping %u\nRAM: %s   Disponibile all'avvio dell'applet: %s\nPeriferiche: %u   Driver: %u   Risorse assegnate trattenute: %u\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "System summary | Riepilogo di sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "The device is no longer in the inventory. Choose Refresh. | La periferica non è più presente nell'inventario. Scegliere Aggiorna."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "The driver for %.64s is installed. Device Manager shows its state. | Il driver per %.64s è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -738,7 +738,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Uses your account password; without one the saver only hides the screen. | Usa la password dell'account; senza password lo screen saver nasconde solo lo schermo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "VBE version: %x.%02x | Versione VBE: %x.%02x"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Vertical lines | Linee verticali"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DISPLAY, "Video memory: %u KiB | Memoria video: %u KiB"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Video memory: %s | Memoria video: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Wait: | Attesa:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Waiting for settings to finish saving... | Attesa del completamento del salvataggio delle impostazioni..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Wallpaper selected. Apply to publish it on the desktop. | Sfondo selezionato. Applicare per pubblicarlo sul desktop."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -966,7 +966,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Maximum: | Massimo:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Medium | Medio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Medium-low | Medio-bassa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Memory cache (0 to 16 MiB) | Cache in memoria (da 0 a 16 MiB)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Memory cache (0 to 16 MB) | Cache in memoria (da 0 a 16 MB)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Modem or cable | Modem o cavo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Multimedia | Multimedia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Name | Nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1268,6 +1268,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_MULTIMEDIA, "Install multimedia codec | Installa codec multimediale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Install multimedia driver | Installa driver multimediale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Install the SoundFont \"%s\" for your user account?\nIt can then be chosen as the default bank of the CiukiOS Wavetable Synth. | Installare il SoundFont \"%s\" per il proprio account utente?\nPotrà poi essere scelto come banco predefinito di CiukiOS Wavetable Synth."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MULTIMEDIA, "Install the full General MIDI bank from CD | Installa il banco General MIDI completo dal CD"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Install | Installa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Install... | Installa..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "Installed driver | Driver installato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1543,16 +1544,16 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NOTIFICATIONS, "Show again | Mostra di nuovo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NOTIFICATIONS, "Show notifications | Mostra notifiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "%s (RAM-only commit) | %s (solo RAM)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PERFORMANCE, "Active on %c: %u KiB, %u KiB used | Attiva su %c: %u KiB, %u KiB utilizzati"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Active on %c: %u KB, %u KB used | Attiva su %c: %u KB, %u KB utilizzati"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "An unavailable drive leaves virtual memory disabled. | Se l'unità non è disponibile, la memoria virtuale resta disattivata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Cannot save performance settings (error %d). | Impossibile salvare le impostazioni delle prestazioni (errore %d)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Changes to these settings take effect after restarting the computer. | Le modifiche a queste impostazioni diventano effettive dopo il riavvio del computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PERFORMANCE, "Configured: %u..%u KiB | Configurata: %u..%u KiB"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Configured: %u..%u KB | Configurata: %u..%u KB"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Configured: virtual memory disabled | Configurata: memoria virtuale disattivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Desktop computer | Computer desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Disable virtual memory | Disattiva memoria virtuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Disk Compression: | Compressione disco:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PERFORMANCE, "Enter minimum and maximum sizes in KiB. | Immettere le dimensioni minima e massima in KiB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Enter minimum and maximum sizes in KB. | Immettere le dimensioni minima e massima in KB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Enter one drive letter, C through Z. The drive must be a writable fixed FAT volume. | Immettere una lettera di unità da C a Z. L'unità deve essere un volume FAT fisso e scrivibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "File System Properties | Proprietà file system"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "File System... | File system..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1568,7 +1569,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_PERFORMANCE, "Let the system manage virtual memory | Consenti al sistema di gestire la memoria virtuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Managed automatically by the system | Gestita automaticamente dal sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Memory: | Memoria:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PERFORMANCE, "Minimum (KiB)          Maximum (KiB) | Minimo (KiB)           Massimo (KiB)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Minimum (KB)          Maximum (KB) | Minimo (KB)           Massimo (KB)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Mobile or docking system | Sistema portatile o docking"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Network server | Server di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "None | Nessuna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1585,9 +1586,9 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_PERFORMANCE, "Settings saved. Restart the computer to apply them. | Impostazioni salvate. Riavviare il computer per applicarle."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Settings | Impostazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "System Resources: | Risorse di sistema:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PERFORMANCE, "Typical role of this computer; read-ahead: None, 16, 32 or 64 KiB. | Ruolo tipico del computer; lettura anticipata: Nessuna, 16, 32 o 64 KiB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Typical role of this computer; read-ahead: None, 16, 32 or 64 KB. | Ruolo tipico del computer; lettura anticipata: Nessuna, 16, 32 o 64 KB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Unavailable | Non disponibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PERFORMANCE, "Use 0 <= minimum <= maximum <= 1048576 KiB; maximum must be at least 4 KiB. | Usare 0 <= minimo <= massimo <= 1048576 KiB; il massimo deve essere almeno 4 KiB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Use 0 <= minimum <= maximum <= 1048576 KB; maximum must be at least 4 KB. | Usare 0 <= minimo <= massimo <= 1048576 KB; il massimo deve essere almeno 4 KB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Virtual Memory | Memoria virtuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Virtual Memory... | Memoria virtuale..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Virtual Memory: | Memoria virtuale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1927,6 +1928,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_UNINSTALL, "Creating startup disk... | Creazione del disco di ripristino in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Details... | Dettagli..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "First | Inizio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_UNINSTALL, "Full General MIDI bank installed. Select it and click Set as default to use it. | Banco General MIDI completo installato. Selezionalo e fai clic su Imposta come predefinito per usarlo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Insert a floppy disk in drive A:. All files on that disk will be erased. Continue? | Inserire un disco floppy nell'unità A:. Tutti i file sul disco verranno cancellati. Continuare?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Insert the CiukiOS Setup CD, then choose Retry. | Inserire il CD di installazione di CiukiOS, quindi scegliere Riprova."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Install a program from removable media or CD-ROM | Installa un programma da supporto rimovibile o CD-ROM"}, /* l10n-ignore: bilingual index from marked source text; never displayed */

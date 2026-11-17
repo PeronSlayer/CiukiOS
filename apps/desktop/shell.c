@@ -6,6 +6,7 @@
  * colours, bevels and the anti-aliased Inter faces follow the current
  * theme (Platinum, Ciuki Blue). No file or kernel access here
  * (shell.h). Integer-only. */
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include "desktop.h"
 #include "numeric_alt.h"
 #include "utf8_match.h"
@@ -5385,8 +5386,9 @@ void desk_shell_lowres_present(struct desktop *d)
         snprintf(text,sizeof(text),_("There is not enough memory available. Save your work and close programs you are not using."));
         size_t n=strlen(text);
         for (unsigned i=0;i<s->largest_count && n<sizeof(text);i++) {
-            int used=snprintf(text+n,sizeof(text)-n,_("\n%.31s: %llu KiB resident"),s->largest[i].name,
-                              (unsigned long long)s->largest[i].resident_pages*4);
+            char resident[32]; ciuki_format_size_kb(resident,sizeof(resident),(unsigned long long)s->largest[i].resident_pages*4);
+            int used=snprintf(text+n,sizeof(text)-n,_("\n%.31s: %s resident"),s->largest[i].name,
+                              resident);
             if (used<0 || (size_t)used>=sizeof(text)-n) break;
             n+=(size_t)used;
         }
@@ -5725,7 +5727,7 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         char size[96];
         du_icon_blit(&c,content.x+14,content.y+16,desk_shell_icon("input-gaming",32),32,DU_ICON_NORMAL);
         bold(&c,content.x+60,content.y+16,desk_games[d->sh.save_game-1].title,SH_INK);
-        snprintf(size,sizeof(size),_("Game data: %u bytes of %u MiB"),d->sh.save_bytes,d->sh.save_quota/(1024u*1024u));
+        snprintf(size,sizeof(size),_("Game data: %u bytes of %u MB"),d->sh.save_bytes,d->sh.save_quota/(1024u*1024u));
         du_text(&c,content.x+14,content.y+62,size,SH_INK);
         du_text_wrap(&c,(struct du_rect){content.x+14,content.y+90,content.w-28,85},
             d->sh.save_confirm ? _("Reset this game's saved games, high scores and setup choices? This cannot be undone.") : d->sh.save_status,SH_INK);

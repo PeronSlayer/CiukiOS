@@ -4067,12 +4067,12 @@ msgid "Folder"
 msgstr "Cartella"
 
 #: apps/files/search_ui.inc
-msgid "Find - Check dates (DD/MM/YYYY) and size (KiB)"
-msgstr "Trova - Verificare date (GG/MM/AAAA) e dimensione (KiB)"
+msgid "Find - Check dates (DD/MM/YYYY) and size (KB)"
+msgstr "Trova - Verificare date (GG/MM/AAAA) e dimensione (KB)"
 
 #: apps/files/search_ui.inc
-msgid "Find - Check dates (YYYY-MM-DD) and size (KiB)"
-msgstr "Trova - Controllare le date (AAAA-MM-GG) e la dimensione (KiB)"
+msgid "Find - Check dates (YYYY-MM-DD) and size (KB)"
+msgstr "Trova - Controllare le date (AAAA-MM-GG) e la dimensione (KB)"
 
 #: apps/files/search_ui.inc
 msgid "&Find Now"
@@ -4164,8 +4164,8 @@ msgid "Of &type (a registered type, or .txt or *.txt):"
 msgstr "Di &tipo (un tipo registrato, oppure .txt o *.txt):"
 
 #: apps/files/search_ui.inc
-msgid "&Size in KiB (blank for any size):"
-msgstr "&Dimensione in KiB (vuoto: qualsiasi):"
+msgid "&Size in KB (blank for any size):"
+msgstr "&Dimensione in KB (vuoto: qualsiasi):"
 
 #: apps/files/search_ui.inc
 msgid "At &most (unchecked: at least)"

@@ -261,7 +261,7 @@ char *ped_unit_format (const PedDevice *dev, PedSector sector)
 {
     (void) dev;
     char *text = ped_malloc (32);
-    if (text) snprintf (text, 32, "%llu MiB", (unsigned long long) ((sector + 2047) / 2048));
+    if (text) snprintf (text, 32, "%llu MB", (unsigned long long) ((sector + 2047) / 2048));
     return text;
 }
 

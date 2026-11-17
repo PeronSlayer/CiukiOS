@@ -37,12 +37,14 @@ static int dm_report_text(struct cp_app *a, char *out, size_t cap, size_t *bytes
     REPORT(_("CiukiOS Device Manager\nInventory generation: %u%s\n\n"), a->devices.generation,
            a->devices.flags & CIUKI_DEVICES_TRUNCATED ? _(" (truncated inventory)") : "");
     if (a->dm_report_kind != 1) {
+        char ram_total[32], ram_free[32];
+        ciuki_format_size_kb(ram_total, sizeof(ram_total), a->host.mem_total_k); ciuki_format_size_kb(ram_free, sizeof(ram_free), a->host.mem_free_k);
         REPORT(_("System summary\nVersion: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\n"
-               "Family %u, model %u, stepping %u\nRAM: %llu KiB   Available at applet start: %llu KiB\n"
+               "Family %u, model %u, stepping %u\nRAM: %s   Available at applet start: %s\n"
                "Devices: %u   Drivers: %u   Retained resource leases: %u\n\n"),
                a->host.version, a->host.build, a->devices.cpu_brand, a->devices.cpu_vendor,
                a->devices.cpu_family, a->devices.cpu_model, a->devices.cpu_stepping,
-               (unsigned long long)a->host.mem_total_k, (unsigned long long)a->host.mem_free_k,
+               ram_total, ram_free,
                a->devices.count, a->devices.driver_count, a->devices.lease_count);
     }
     if (a->dm_report_kind) {
@@ -548,7 +550,7 @@ static int perf_accept(struct du_ui *u, int button, void *ctx)
         uint32_t min, max;
         if (!system_uint(d->items[7].text, strlen(d->items[7].text), 10, &min) ||
             !system_uint(d->items[8].text, strlen(d->items[8].text), 10, &max)) {
-            snprintf(d->text, sizeof(d->text), _("Enter minimum and maximum sizes in KiB.")); return 1;
+            snprintf(d->text, sizeof(d->text), _("Enter minimum and maximum sizes in KB.")); return 1;
         }
         p.min_kib = min; p.max_kib = max;
         const char *drive=d->items[11].text;
@@ -557,7 +559,7 @@ static int perf_accept(struct du_ui *u, int button, void *ctx)
         }
         p.swap_drive=(unsigned)(drive[0]-'A');
     }
-    if (!system_perf_valid(&p)) { snprintf(d->text, sizeof(d->text), _("Use 0 <= minimum <= maximum <= 1048576 KiB; maximum must be at least 4 KiB.")); return 1; }
+    if (!system_perf_valid(&p)) { snprintf(d->text, sizeof(d->text), _("Use 0 <= minimum <= maximum <= 1048576 KB; maximum must be at least 4 KB.")); return 1; }
     int e = a->host.perf_save ? a->host.perf_save(a->host.ctx, &p) : -ENOSYS;
     if (e == -EPERM) { snprintf(d->text, sizeof(d->text), _("Only administrators can change performance settings.")); return 1; } /* sec-sysvc2 */
     if (e) { snprintf(d->text, sizeof(d->text), _("Cannot save performance settings (error %d)."), e < 0 ? -e : e); return 1; }
@@ -576,7 +578,7 @@ static void perf_open(struct cp_app *a, int kind)
     d->accept = perf_accept; d->accept_ctx = a;
     const struct system_perf *p = &a->perf_settings;
     if (kind == H_PF_BTN_FILE) {
-        snprintf(d->text, sizeof(d->text), _("Typical role of this computer; read-ahead: None, 16, 32 or 64 KiB."));
+        snprintf(d->text, sizeof(d->text), _("Typical role of this computer; read-ahead: None, 16, 32 or 64 KB."));
         const char *names[] = {_("Desktop computer"), _("Mobile or docking system"), _("Network server")};
         for (unsigned i = 0; i < 3; i++) {
             struct du_widget *w = du_property_control(a->ui, 4 + i, DU_RADIO, 1780 + (int)i, (struct du_rect){24, 84 + (int)i * 28, 360, 22}, names[i]);
@@ -600,7 +602,7 @@ static void perf_open(struct cp_app *a, int kind)
         char min[16], max[16]; snprintf(min, sizeof(min), "%u", p->min_kib); snprintf(max, sizeof(max), "%u", p->max_kib);
         du_property_control(a->ui, 7, DU_EDIT, 1788, (struct du_rect){24, 232, 90, 23}, min);
         du_property_control(a->ui, 8, DU_EDIT, 1789, (struct du_rect){180, 232, 90, 23}, max);
-        du_property_control(a->ui, 9, DU_LABEL, 1790, (struct du_rect){24, 208, 390, 18}, _("Minimum (KiB)          Maximum (KiB)"));
+        du_property_control(a->ui, 9, DU_LABEL, 1790, (struct du_rect){24, 208, 390, 18}, _("Minimum (KB)          Maximum (KB)"));
         char drive[2]={(char)('A'+p->swap_drive),0};
         du_property_control(a->ui,10,DU_LABEL,1791,(struct du_rect){24,264,160,23},_("Hard disk (C..Z):"));
         du_property_control(a->ui,11,DU_EDIT,1792,(struct du_rect){186,264,60,23},drive);
@@ -645,12 +647,12 @@ static void perf_build(struct cp_app *a)
     }
     pf_summarize(&a->perf, &in);
     if (a->perf_settings.vm == 2) snprintf(a->perf.virtual_memory, sizeof(a->perf.virtual_memory), _("Configured: virtual memory disabled"));
-    else if (a->perf_settings.vm == 1) snprintf(a->perf.virtual_memory, sizeof(a->perf.virtual_memory), _("Configured: %u..%u KiB"), a->perf_settings.min_kib, a->perf_settings.max_kib);
+    else if (a->perf_settings.vm == 1) snprintf(a->perf.virtual_memory, sizeof(a->perf.virtual_memory), _("Configured: %u..%u KB"), a->perf_settings.min_kib, a->perf_settings.max_kib);
     else snprintf(a->perf.virtual_memory, sizeof(a->perf.virtual_memory), _("Managed automatically by the system"));
     struct ciuki_pager_status live;
     if (a->host.pager_status && !a->host.pager_status(a->host.ctx,&live)) {
         if (live.state==CIUKI_PAGER_ACTIVE && live.drive<26)
-            snprintf(a->perf.virtual_memory,sizeof(a->perf.virtual_memory),_("Active on %c: %u KiB, %u KiB used"),'A'+live.drive,live.capacity_pages*4,live.used_pages*4);
+            snprintf(a->perf.virtual_memory,sizeof(a->perf.virtual_memory),_("Active on %c: %u KB, %u KB used"),'A'+live.drive,live.capacity_pages*4,live.used_pages*4);
         else snprintf(a->perf.virtual_memory,sizeof(a->perf.virtual_memory),_("%s (RAM-only commit)"),live.state==CIUKI_PAGER_FAILED ? _("Pagefile unavailable") : _("Pagefile inactive"));
     }
     if (!total) snprintf(a->perf.resources, sizeof(a->perf.resources), _("Unavailable"));

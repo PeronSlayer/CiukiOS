@@ -417,8 +417,8 @@ msgid "The text encoding is damaged or is not supported by this format."
 msgstr "La codifica del testo è danneggiata o non è supportata da questo formato."
 
 #: apps/wordpad/app.c
-msgid "The file exceeds WordPad's size limit (16 MiB file, 8 MiB text)."
-msgstr "Il file supera il limite di WordPad (16 MiB per il file, 8 MiB per il testo)."
+msgid "The file exceeds WordPad's size limit (16 MB file, 8 MB text)."
+msgstr "Il file supera il limite di WordPad (16 MB per il file, 8 MB per il testo)."
 
 #: apps/wordpad/app.c
 #, c-format
@@ -830,8 +830,8 @@ msgid "WordPad Help"
 msgstr "Guida di WordPad"
 
 #: apps/wordpad/app.c
-msgid "File: Ctrl+N New, Ctrl+O Open, Ctrl+S Save, Ctrl+P Print, Print Preview, Page Setup\nEdit: Ctrl+Z Undo, Ctrl+Y Redo, Ctrl+X/C/V, Ctrl+A, Ctrl+F Find, F3 Next, Ctrl+H Replace\nFormat: Ctrl+B Bold, Ctrl+I Italic, Ctrl+U Underline, Ctrl+L Left, Ctrl+E Center,\nCtrl+R Right, Ctrl+J Justify, Bullet Style, Paragraph, Tabs\nInsert: Date and Time, Picture, Object\n---\nFiles: Rich Text Format (.rtf), text (.txt), Word 6, 95 and 97 (.doc) and Write (.wri) up to 16 MiB."
-msgstr "File: Ctrl+N Nuovo, Ctrl+O Apri, Ctrl+S Salva, Ctrl+P Stampa, Anteprima di stampa, Imposta pagina\nModifica: Ctrl+Z Annulla, Ctrl+Y Ripeti, Ctrl+X/C/V, Ctrl+A, Ctrl+F Trova, F3 Successivo, Ctrl+H Sostituisci\nFormato: Ctrl+B Grassetto, Ctrl+I Corsivo, Ctrl+U Sottolineato, Ctrl+L Sinistra, Ctrl+E Centro,\nCtrl+R Destra, Ctrl+J Giustificato, Stile elenco puntato, Paragrafo, Tabulazioni\nInserisci: Data e ora, Immagine, Oggetto\n---\nFile: Rich Text Format (.rtf), testo (.txt), Word 6, 95 e 97 (.doc) e Write (.wri) fino a 16 MiB."
+msgid "File: Ctrl+N New, Ctrl+O Open, Ctrl+S Save, Ctrl+P Print, Print Preview, Page Setup\nEdit: Ctrl+Z Undo, Ctrl+Y Redo, Ctrl+X/C/V, Ctrl+A, Ctrl+F Find, F3 Next, Ctrl+H Replace\nFormat: Ctrl+B Bold, Ctrl+I Italic, Ctrl+U Underline, Ctrl+L Left, Ctrl+E Center,\nCtrl+R Right, Ctrl+J Justify, Bullet Style, Paragraph, Tabs\nInsert: Date and Time, Picture, Object\n---\nFiles: Rich Text Format (.rtf), text (.txt), Word 6, 95 and 97 (.doc) and Write (.wri) up to 16 MB."
+msgstr "File: Ctrl+N Nuovo, Ctrl+O Apri, Ctrl+S Salva, Ctrl+P Stampa, Anteprima di stampa, Imposta pagina\nModifica: Ctrl+Z Annulla, Ctrl+Y Ripeti, Ctrl+X/C/V, Ctrl+A, Ctrl+F Trova, F3 Successivo, Ctrl+H Sostituisci\nFormato: Ctrl+B Grassetto, Ctrl+I Corsivo, Ctrl+U Sottolineato, Ctrl+L Sinistra, Ctrl+E Centro,\nCtrl+R Destra, Ctrl+J Giustificato, Stile elenco puntato, Paragrafo, Tabulazioni\nInserisci: Data e ora, Immagine, Oggetto\n---\nFile: Rich Text Format (.rtf), testo (.txt), Word 6, 95 e 97 (.doc) e Write (.wri) fino a 16 MB."
 
 #: apps/wordpad/app.c
 msgid "Printing is not available in this session."

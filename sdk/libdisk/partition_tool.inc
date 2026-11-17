@@ -92,7 +92,7 @@ int pt_create(struct pt_table *t,enum pt_kind kind,uint32_t start,uint32_t secto
     if(!t || kind>PT_LOGICAL || !sectors || start<2048)return pt_error(t,EINVAL,"invalid creation request");
     uint64_t limit=t->id.sectors<DISK_LBA28 ? t->id.sectors : DISK_LBA28;
     if(!pt_extent(start,sectors,2048,limit))return pt_error(t,EINVAL,"outside LBA28 disk");
-    if(kind!=PT_EXTENDED && ((!t->large && sectors>4194304u) || sectors<32768u))return pt_error(t,EINVAL,"FAT16 size limit (16 MiB to 2 GiB)");
+    if(kind!=PT_EXTENDED && ((!t->large && sectors>4194304u) || sectors<32768u))return pt_error(t,EINVAL,"FAT16 size limit (16 MB to 2 GB)");
     uint8_t type=t->large && sectors>=1048576u ? 0x0c : 0x0e;
     int slot=pt_extended(t); unsigned target=0;
     if(kind==PT_LOGICAL) {

@@ -614,7 +614,7 @@ static void test_large_files(void)
     /* a file beyond the 16 MiB read limit is refused with its reason */
     char *huge = malloc(WP_FILE_MAX + 2); memset(huge, 'x', WP_FILE_MAX + 1);
     add_file("/system/tests/huge.txt", huge, WP_FILE_MAX + 1);
-    assert(wp_open_path(&app, "/system/tests/huge.txt") == -EFBIG && dialog_is(D_INFO) && strstr(ui.dialog.text, "16 MiB")); ENTER;
+    assert(wp_open_path(&app, "/system/tests/huge.txt") == -EFBIG && dialog_is(D_INFO) && strstr(ui.dialog.text, "16 MB")); ENTER;
     /* a document at the 8 MiB text limit refuses more text and says so */
     char *limit = malloc(WP_LIMIT + 8); memset(limit, 'y', WP_LIMIT);
     add_file("/system/tests/limit.txt", limit, WP_LIMIT);

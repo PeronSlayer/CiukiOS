@@ -32,12 +32,12 @@ CertificateVerificationNeeded:Prima di caricare la pagina è necessario verifica
 UnacceptableType:Il server ha inviato un tipo di contenuto che NetSurf non è in grado di visualizzare.
 svgTitle:Immagine SVG
 NetSurf:NetSurf
-KiBytes: KiB
-MiBytes: MiB
-GiBytes: GiB
-TiBytes: TiB
-PiBytes: PiB
-EiBytes: EiB
+KiBytes: KB
+MiBytes: MB
+GiBytes: GB
+TiBytes: TB
+PiBytes: PB
+EiBytes: EB
 BadURL:Impossibile analizzare l'URL specificato.
 FetchFailedToFinish:Il recupero di questa risorsa non è stato completato.
 CiukiFetchFileError:Errore %d durante il recupero del file %s

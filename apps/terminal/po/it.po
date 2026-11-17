@@ -248,8 +248,8 @@ msgstr "Termina operazione richiesto.\n"
 
 #: apps/terminal/commands.c
 #, c-format
-msgid "Usable: %llu KiB  Free: %llu KiB\nKernel heap: %llu KiB (%u bytes)\n"
-msgstr "Utilizzabile: %llu KiB  Libera: %llu KiB\nHeap del kernel: %llu KiB (%u byte)\n"
+msgid "Usable: %llu KB  Free: %llu KB\nKernel heap: %llu KB (%u bytes)\n"
+msgstr "Utilizzabile: %llu KB  Libera: %llu KB\nHeap del kernel: %llu KB (%u byte)\n"
 
 #: apps/terminal/commands.c
 msgid "PID     PPID    Pages   Process\n"
@@ -341,8 +341,8 @@ msgid "FDISK disk [Y|N [PRIMARY|EXTENDED|LOGICAL start-LBA sectors YES]]\nFDISK 
 msgstr "FDISK disco [Y|N [PRIMARY|EXTENDED|LOGICAL LBA-iniziale settori YES]]\nFDISK disco Y|N DELETE|ACTIVE numero YES\nFDISK disco visualizza le informazioni. Numeri di disco: 0..3.\nLe modifiche alle partizioni rendono inaccessibili i dati interessati. Eseguire prima un backup.\n"
 
 #: apps/terminal/disktools.c
-msgid "Do you wish to enable large disk support (Y/N)?\nRepeat FDISK with Y (FAT32; older DOS cannot read it) or N (FAT16, up to 2 GiB).\n"
-msgstr "Attivare il supporto per i dischi di grandi dimensioni (Y/N)?\nRipetere FDISK con Y (FAT32; le versioni di DOS meno recenti non possono leggerlo) o N (FAT16, fino a 2 GiB).\n"
+msgid "Do you wish to enable large disk support (Y/N)?\nRepeat FDISK with Y (FAT32; older DOS cannot read it) or N (FAT16, up to 2 GB).\n"
+msgstr "Attivare il supporto per i dischi di grandi dimensioni (Y/N)?\nRipetere FDISK con Y (FAT32; le versioni di DOS meno recenti non possono leggerlo) o N (FAT16, fino a 2 GB).\n"
 
 #: apps/terminal/disktools.c
 msgid "No changes written. Add YES to confirm partition changes.\n"

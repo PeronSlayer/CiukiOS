@@ -269,7 +269,7 @@ static int system_cmd(struct terminal *t,int n,char **a)
         if(!buffer || !m) { free(buffer); free(m); return -ENOMEM; }
         tm_init(m); r=t->host.processes ? t->host.processes(t->host.ctx,buffer,TM_LIST_BYTES) : -ENOSYS;
         if(r>=0)r=tm_update(m,buffer,TM_LIST_BYTES,r);
-        if(!r && equal(c,"MEM"))term_printf(t,_("Usable: %llu KiB  Free: %llu KiB\nKernel heap: %llu KiB (%u bytes)\n"),
+        if(!r && equal(c,"MEM"))term_printf(t,_("Usable: %llu KB  Free: %llu KB\nKernel heap: %llu KB (%u bytes)\n"),
             (unsigned long long)m->system.usable_pages*4,(unsigned long long)m->system.free_pages*4,
             (unsigned long long)m->system.kheap_pages*4,m->system.kheap_bytes);
         else if(!r) { term_write(t,_("PID     PPID    Pages   Process\n")); for(unsigned i=0;i<m->count;i++)term_printf(t,"%-7u %-7u %-7u %s\n",m->processes[i].pid,m->processes[i].ppid,m->processes[i].pages,m->processes[i].name); }

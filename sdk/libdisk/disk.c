@@ -63,7 +63,7 @@ const char *disk_refusal_text(enum disk_refusal r)
     case DISK_REFUSE_ABSENT: return "no ATA disk in this slot";
     case DISK_REFUSE_NOT_DISK0: return "only ATA disk 0 (primary master) in this Beta";
     case DISK_REFUSE_SECTOR_SIZE: return "sectors are not 512 bytes";
-    case DISK_REFUSE_TOO_SMALL: return "smaller than 1 GiB";
+    case DISK_REFUSE_TOO_SMALL: return "smaller than 1 GB";
     case DISK_REFUSE_GPT: return "GPT (non-MBR) partition scheme";
     case DISK_REFUSE_OVERLAY: return "disk overlay software installed";
     case DISK_REFUSE_UNREADABLE: return "sector 0 cannot be read";

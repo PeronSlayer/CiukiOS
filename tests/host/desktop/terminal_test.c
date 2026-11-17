@@ -273,7 +273,7 @@ static void system_commands(void)
     command("AUDIO volume 101",-EINVAL,NULL); command("audio volume rubbish",-EINVAL,NULL);
     command("TASKS",0,"ciuknote"); command("TASKS KILL 42",0,NULL); assert(kills==1 && killed==42);
     command("TASKS KILL 1",-EPERM,NULL); command("TASKS KILL 0",-EINVAL,NULL); command("TASKS KILL -1",-EINVAL,NULL);
-    command("MEM",0,"131072 KiB"); command("DISPLAY",0,"1024x768 32 bpp"); command("DISPLAY",0,"0118");
+    command("MEM",0,"131072 KB"); command("DISPLAY",0,"1024x768 32 bpp"); command("DISPLAY",0,"0118");
     command("DATE",0,"2026-10-13"); command("TIME",0,":");
     device_error=-ENODEV; command("NET",-ENODEV,NULL); command("AUDIO",-ENODEV,NULL); command("TASKS",-ENODEV,NULL); command("DISPLAY",-ENODEV,NULL); device_error=0;
     assert(!term_execute(&app,"SHUTDOWN") && !powers && du_dialog_id(&ui)==50); at_tap(&ui,DU_KEY_ESC); assert(!powers);

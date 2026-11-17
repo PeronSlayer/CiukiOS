@@ -300,7 +300,7 @@ static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
         else { r.post=form;r.post_type=form_type; }
     }
     if(nsurl_has_component(url,NSURL_CREDENTIALS))f->error=_("HTTP URL credentials are unsupported.");
-    else if(strlen(nsurl_access(url))>CIUKI_HTTP_URL)f->error=_("HTTP URL exceeds 4 KiB.");
+    else if(strlen(nsurl_access(url))>CIUKI_HTTP_URL)f->error=_("HTTP URL exceeds 4 KB.");
     else if(nsurl_get(url,NSURL_PATH|NSURL_QUERY,&target,&length)!=NSERROR_OK)f->error=_("Unable to allocate HTTP request URL.");
     /* fx-bc-nw5: stored origin credentials for this URL's protection space
      * (urldb, filled by the core's about:query/auth form), unless the
