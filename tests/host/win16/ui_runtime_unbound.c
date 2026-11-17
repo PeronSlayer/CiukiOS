@@ -11,6 +11,7 @@ int w16ui_begin(struct w16ui *c,struct w16ui_scope *s,const struct w16ui_message
 }
 void w16ui_cancel(struct w16ui *c,struct w16ui_scope *s) { (void)c;(void)s;abort(); }
 int w16ui_handle32(struct w16ui *c,unsigned k,uint16_t h,uintptr_t *v) { (void)c;(void)k;(void)h;(void)v;abort(); }
+int w16ui_window32(struct w16ui *c,uint16_t h,uintptr_t *v) { (void)c;(void)h;(void)v;abort(); }
 int w16ui_handle16(struct w16ui *c,unsigned k,uintptr_t h,uint16_t *v) { (void)c;(void)k;(void)h;(void)v;abort(); }
 int w16ui_forget(struct w16ui *c,unsigned k,uint16_t h) { (void)c;(void)k;(void)h;abort(); }
 int w16ui_multimedia_poll(struct w16ui *c){(void)c;abort();}

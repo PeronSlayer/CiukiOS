@@ -317,6 +317,31 @@ static void review(struct fixture *f,struct w16_host *h,unsigned task) {
     review_thunks(f,h,task);
     review_descriptors(f,h,task);
 }
+/* fx-is5win16: the Windows 3.1 search order of w16_search (files.c):
+ * current directory, Windows, system, the task's directory, PATH; ".DLL"
+ * appended to a name without an extension; a name with a path probed only
+ * as given. The probe records each candidate and finds one of them. */
+static char probed[8][96];static unsigned probes;static const char *present;
+static int record_probe(void *p,const char *candidate,char *out,uint32_t cap) {
+    (void)p;if(probes<8){strncpy(probed[probes],candidate,95);probes++;}
+    if(present && !strcmp(candidate,present)){snprintf(out,cap,"%s",candidate);return 1;}
+    return 0;
+}
+static void search_order(void) {
+    char out[128];
+    const char *expected[]={"THUNK.DLL","C:\\WINDOWS\\THUNK.DLL","C:\\WINDOWS\\SYSTEM\\THUNK.DLL",
+        "D:\\GAME\\THUNK.DLL","E:\\BIN\\THUNK.DLL","F:\\THUNK.DLL"};
+    probes=0;present=0;
+    assert(!w16_search("THUNK",".DLL","D:\\GAME\\SETUP.EXE","C:\\WINDOWS","C:\\WINDOWS\\SYSTEM","E:\\BIN;F:\\",record_probe,0,out,sizeof(out)));
+    assert(probes==6);for(unsigned i=0;i<6;i++)assert(!strcmp(probed[i],expected[i]));
+    present="C:\\WINDOWS\\SYSTEM\\thunk.dll";probes=0;
+    assert(w16_search("thunk.dll",".DLL","D:\\GAME\\SETUP.EXE","C:\\WINDOWS","C:\\WINDOWS\\SYSTEM",0,record_probe,0,out,sizeof(out)));
+    assert(probes==3 && !strcmp(out,present));
+    probes=0;present=0;
+    assert(!w16_search("A:\\SETUP\\X.DLL",".DLL","D:\\GAME\\SETUP.EXE","C:\\WINDOWS","C:\\WINDOWS\\SYSTEM","E:\\BIN",record_probe,0,out,sizeof(out)));
+    assert(probes==1 && !strcmp(probed[0],"A:\\SETUP\\X.DLL"));
+    puts("PASS fx-is5win16 Win16 search order: current directory, Windows, system, task directory, PATH (Windows 3.1 SDK)");
+}
 int main(int argc,char **argv){
     assert(argc==4);FILE *file=fopen(argv[1],"rb");assert(file);fseek(file,0,SEEK_END);long n=ftell(file);rewind(file);
     uint8_t *image=malloc((size_t)n);assert(fread(image,1,(size_t)n,file)==(size_t)n);fclose(file);
@@ -370,6 +395,22 @@ int main(int argc,char **argv){
         assert((service(f,h,i,"KERNEL",166,exec,3)&65535)==33);
         assert(!strcmp(f->launched,"\"C:\\Game Setup\\PECHILD.EXE\" /s") && f->launched_show==3);
         puts("PASS fx-installcompat Win16 WinExec: a Win32 child is the file the 16-bit search found, quoted, tail and show kept");
+        search_order();
+        /* fx-is5win16: the IS5 primary/fallback decision. Every builtin
+         * import of the fixture binds; an ordinal USER does not export is
+         * named. The loader itself still binds it as an undefined dynalink. */
+        char missing[64];
+        assert(w16_host_missing_import(h,image,(uint32_t)n,missing,sizeof(missing))==0 && !missing[0]);
+        uint8_t *patched=malloc((size_t)n);assert(patched);memcpy(patched,image,(size_t)n);
+        unsigned replaced=0;
+        for(long at=0;at+8<=n;at++)
+            if(patched[at]==3 && patched[at+1]==1 && patched[at+4]==2 && !patched[at+5] && patched[at+6]==5 && !patched[at+7]) {
+                patched[at+6]=0xe7;patched[at+7]=3;replaced++;break;   /* USER.5 InitApp -> USER.999 */
+            }
+        assert(replaced==1);
+        assert(w16_host_missing_import(h,patched,(uint32_t)n,missing,sizeof(missing))==1 && !strcmp(missing,"USER.999"));
+        free(patched);
+        puts("PASS fx-is5win16 IS5 admission check: builtin imports bind, a missing USER ordinal is named");
     }
     memcpy(address(f,ds,600,10),"WINMEM32\0",9);
     memcpy(address(f,ds,640,20),"GetWinMem32Version",19);

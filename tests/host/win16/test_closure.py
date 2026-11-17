@@ -44,3 +44,28 @@ class Closure(unittest.TestCase):
         data=program();image=dict(census.inspect(data),sha256=hashlib.sha256(data).hexdigest(),role='engine')
         result=closure.close([image],[dict(sha256='f'*64,module='KERNEL',ordinal=3)])
         self.assertEqual(result['errors'],['trace-image-not-in-census'])
+
+    def test_installshield5_stub_import_set(self):
+        """fx-is5win16: the static imports of the InstallShield 5 16-bit stub
+        family (SETUP.EXE, _SETUP.DLL, _ISDEL.EXE of five local originals,
+        measured with census.py; ordinals of Wine 10.0's 16-bit specs) are
+        all exported. A synthetic stub carries exactly that set; KEYBOARD.6
+        also proves the SOUND/KEYBOARD driver rows are read (they use their
+        own macros in run.c and were reported missing before)."""
+        demands={'KERNEL':(1,23,24,107,131,137,169,349,350,348),
+                 'USER':(85,90,118,244,282,283,370,371,373,431,432,433,434,435,436,437,438,472,473),
+                 'GDI':(150,351,375),'KEYBOARD':(6,),'SOUND':(1,)}
+        modules=list(demands);code=bytearray();relocs=[]
+        for index,(module,ordinals) in enumerate(demands.items(),1):
+            for ordinal in ordinals:
+                relocs.append(dict(source=len(code)+1,type=3,flags=1,target1=index,target2=ordinal))
+                code+=b'\x9a\0\0\0\0'
+        code+=b'\xcb'
+        data=fixtures.synthetic({'model':{'modules':modules,'segments':[
+            {'flags':0x40,'hex':code.hex(),'allocation':len(code),'relocs':relocs},{'flags':0x41,'zero':True,'allocation':128}],
+            'resident':[['IS5STUB',0],['Main',1]]}})
+        image=dict(census.inspect(data),sha256=hashlib.sha256(data).hexdigest(),role='launcher')
+        result=closure.close([image])
+        self.assertEqual(result['static_demands'],sum(len(v) for v in demands.values()))
+        self.assertEqual(result['missing'],[],result)
+        self.assertTrue(result['closed'],result)

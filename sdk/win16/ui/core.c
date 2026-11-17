@@ -41,6 +41,25 @@ int w16ui_handle32(struct w16ui *c, unsigned kind, uint16_t guest, uintptr_t *na
     *native = c->handles[guest].native;
     return 1;
 }
+/* fx-is5win16: a window handle passed to a USER call. Wine 10.0
+ * user.exe16 expands any 16-bit HWND (WIN_Handle32/HWND_32) and lets USER32
+ * fail a handle that names no window: IsWindow16 returns FALSE, the other
+ * calls their failure value. A destroyed or never-created guest window
+ * therefore becomes a native handle no window has (window ids are never
+ * reused: w32srv wr_new_id; values with bit 31 set are never ids and none
+ * of them is HWND_BROADCAST/TOPMOST/NOTOPMOST/MESSAGE). The bridge's own
+ * identity checks keep using the strict w16ui_handle32. */
+int w16ui_window32(struct w16ui *c, uint16_t guest, uintptr_t *native) {
+    if (c->dying) return w16ui_fail(c, W16UI_INVALID_HANDLE, "win16-group-dying");
+    if (guest < W16UI_HANDLES && c->handles[guest].used == 1 && c->handles[guest].kind == W16UI_WINDOW &&
+        !c->group_handles && c->handles[guest].owner != c->owner)
+        return w16ui_fail(c, W16UI_INVALID_HANDLE, "win16-handle-type-or-lifetime");
+    if (!guest || guest == 0xffff || (guest < W16UI_HANDLES && c->handles[guest].used == 1 && c->handles[guest].kind == W16UI_WINDOW))
+        return w16ui_handle32(c, W16UI_WINDOW, guest, native);
+    *native = guest < W16UI_HANDLES && c->handles[guest].used == 2 && c->handles[guest].kind == W16UI_WINDOW &&
+              c->handles[guest].native < 0x80000000u ? c->handles[guest].native : 0x80000000u | guest;
+    return 1;
+}
 int w16ui_handle16(struct w16ui *c, unsigned kind, uintptr_t native, uint16_t *guest) {
     if (c->dying) return w16ui_fail(c, W16UI_INVALID_HANDLE, "win16-group-dying");
     if (!native) { *guest = 0; return 1; }

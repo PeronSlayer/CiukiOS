@@ -1092,3 +1092,40 @@ case 471: {
     typedef uint32_t (W32API *function)(int,int,uint32_t);
     value = (uintptr_t)((function)address)((int)args[0],(int)args[1],(uint32_t)args[2]);
     break; }
+case 472: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 473: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 474: {
+    typedef unsigned (W32API *function)(const char *);
+    value = (uintptr_t)((function)address)((const char *)args[0]);
+    break; }
+case 475: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 476: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 477: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 478: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 479: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 480: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 481: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 482: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 483: {
+    typedef int (W32API *function)(unsigned);
+    value = (uintptr_t)((function)address)((unsigned)args[0]);
+    break; }
+case 484: {
+    typedef int (W32API *function)(unsigned);
+    value = (uintptr_t)((function)address)((unsigned)args[0]);
+    break; }
+case 485: {
+    typedef int (W32API *function)(unsigned);
+    value = (uintptr_t)((function)address)((unsigned)args[0]);
+    break; }
+case 486: {
+    typedef int (W32API *function)(unsigned);
+    value = (uintptr_t)((function)address)((unsigned)args[0]);
+    break; }
+case 487: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 488: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 489: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 490: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 491: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 492: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 493: ok = w16ui_special(c,entry,original,&scope,&value); break;

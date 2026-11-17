@@ -13,6 +13,7 @@ static int write(struct w16ui *c, uint32_t p, const void *in, unsigned n) {
     return 1;
 }
 static int get_handle(struct w16ui *c, unsigned kind, uint32_t value, uintptr_t *native) {
+    if (kind == W16UI_WINDOW) return w16ui_window32(c,(uint16_t)value,native);   /* fx-is5win16 */
     return w16ui_handle32(c,kind,(uint16_t)value,native);
 }
 static int result_handle(struct w16ui *c, unsigned kind, uintptr_t native, uintptr_t *result) {
@@ -31,6 +32,7 @@ int w16ui_special(struct w16ui *c, const struct w16ui_export *e, const uint32_t 
                   struct w16ui_scope *scope, uintptr_t *result) {
     uintptr_t hwnd, instance;
     if(w16ui_transfer_owned(e))return w16ui_transfer_export(c,e,a,scope,result);
+    if(w16ui_compat_owned(e))return w16ui_compat_export(c,e,a,scope,result);
     if(e->module[0]=='K')return w16ui_kernel_export(c,e,a,scope,result);
     if(e->module[0]=='S')return w16ui_shell_export(c,e,a,scope,result);
     if(e->module[0]=='M')return w16ui_multimedia_export(c,e,a,scope,result);

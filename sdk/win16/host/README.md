@@ -68,3 +68,10 @@ QT_Thunk/FT_Thunk through the provider table of `w32/win16_thunk.h`);
 ThunkConnect32 accepts LS01. Watcom Win386 DLLs (w386dll.ext) load and run;
 data segment registers of suspended frames that name a freed selector become
 null at RUN entry. Fixtures: `test_flat_thunks` (LS part), `test_win386_dll`.
+
+fx-is5win16: InstallShield 5 stubs run here first. `main.c is5_check` checks
+the stub's and its `_SETUP.DLL`'s builtin imports (`w16_host_missing_import`)
+and starts `C:\System\Win32\is5boot.exe` only as the logged fallback
+(`[win32] is5 path=fallback reason=...`). `w16_search` (search.c) is the
+Windows 3.1 search order for modules, programs and OpenFile. DOS3Call takes
+the INT 21h path. See `docs/validation/fx-is5win16.md`.
