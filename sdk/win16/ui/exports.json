@@ -3190,7 +3190,7 @@
       "arguments": "",
       "stack_bytes": 0,
       "result": "l",
-      "backend": "user32.dll",
+      "backend": "kernel32.dll",
       "symbol": "GetTickCount",
       "status": "typed adapter; runtime binding required"
     },
@@ -3201,7 +3201,7 @@
       "arguments": "",
       "stack_bytes": 0,
       "result": "l",
-      "backend": "user32.dll",
+      "backend": "kernel32.dll",
       "symbol": "GetTickCount",
       "status": "typed adapter; runtime binding required"
     },

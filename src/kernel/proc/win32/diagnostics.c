@@ -17,6 +17,7 @@ struct w32_diagnostic_state {
     uint32_t demand_count;
     bool demand_started,demand_overflow;
     bool is5_logged;   /* fx-is5win16: one IS5 fallback record per process */
+    bool w16_stop_logged; /* fx-wormsw16: one Win16 host stop record per process */
     uint32_t warnings,suppressed,stub_count,mask,cw;
     uint32_t timestamp,image_size;
     uint32_t startup_stage;
@@ -156,7 +157,12 @@ void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnost
     /* fx-is5win16: the Win16 host's IS5 fallback (win16 main.c is5_check). */
     bool is5=!diag_cmp(event,"is5");
     if(is5 && !w32_win16_member(t->process))return;
-    if(!demand&&!startup&&!is5&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    /* fx-wormsw16: a Win16 host that stops before its program runs, or
+     * whose task cannot be executed, names the step and the error (main.c
+     * host_stop): never a silent exit code. Only the host itself. */
+    bool w16_stop=!diag_cmp(event,"win16-stop");
+    if(w16_stop && !w32_win16_host(t->process))return;
+    if(!demand&&!startup&&!is5&&!w16_stop&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
@@ -189,6 +195,12 @@ demand_overflow:
         if(s->is5_logged)return;
         s->is5_logged=true;
         klog("[win32] is5 path=fallback reason=%s module=%s pid=%u",reason,module,t->process->pid);
+        return;
+    }
+    if(w16_stop){
+        if(s->w16_stop_logged)return;
+        s->w16_stop_logged=true;
+        klog("[win32] win16 host-stop reason=%s module=%s pid=%u",reason,module,t->process->pid);
         return;
     }
     if(startup){

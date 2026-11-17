@@ -84,9 +84,14 @@ static uint32_t w16k_ldt_create(struct process *p, struct w16_host *h, uint32_t 
 {
     if (h->ldt) return W32_LDT_ERROR_ALREADY_EXISTS;
     if (capacity < W32_LDT_CAPACITY_MIN || capacity > W32_LDT_CAPACITY_MAX) return W32_LDT_ERROR_INVALID_PARAMETER;
-    uint64_t *ldt = kzalloc(capacity * sizeof(uint64_t));
-    uint8_t *allocated = ldt ? kzalloc(capacity) : 0;
-    if (!allocated) { if (ldt) kfree(ldt); return W32_LDT_ERROR_NO_MEMORY; }
+    /* fx-wormsw16: the tables come from w32_alloc, which serves requests
+     * above the small heap's 2040-byte payload (kheap_limits.h) from PMM
+     * runs. kzalloc refused the 8 KiB table of the host's 1,024 entries
+     * (W32_LDT_CAPACITY_DEFAULT), so every Win16 host on the real kernel
+     * failed W32_LDT_CREATE with 8 before its program ran. */
+    uint64_t *ldt = w32_alloc(capacity * (uint32_t)sizeof(uint64_t));
+    uint8_t *allocated = ldt ? w32_alloc(capacity) : 0;
+    if (!allocated) { if (ldt) w32_free(ldt, capacity * (uint32_t)sizeof(uint64_t)); return W32_LDT_ERROR_NO_MEMORY; }
     h->ldt = ldt; h->allocated = allocated; h->capacity = capacity;
     h->generation = 1; h->allocated_count = 0;
     /* Every thread of the host already points at the record; the running one
@@ -409,8 +414,8 @@ void w32_win16_process_cleanup(struct process *p)
             struct proc_thread *t = proc_thread_slot(i);
             if (t && t->task && t->task->w16_host == h) { t->task->w16_host = 0; t->task->w16_run = false; }
         }
-        if (h->ldt) kfree(h->ldt);
-        if (h->allocated) kfree(h->allocated);
+        if (h->ldt) w32_free(h->ldt, h->capacity * (uint32_t)sizeof(uint64_t));
+        if (h->allocated) w32_free(h->allocated, h->capacity);
         kfree(h);
         p->w32->w16_host = 0;
     }

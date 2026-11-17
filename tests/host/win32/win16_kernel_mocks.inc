@@ -9,8 +9,17 @@ void klog(const char *fmt, ...)
     vsnprintf(last_log, sizeof last_log, fmt, ap); va_end(ap);
     if (strlen(all_logs) + strlen(last_log) + 2 < sizeof all_logs) { strcat(all_logs, last_log); strcat(all_logs, "\n"); }
 }
-void *(kzalloc)(size_t n) { void *p = calloc(1, n); CHECK(p); return p; }
+/* fx-wormsw16: the production small heap refuses payloads above
+ * KHEAP_MAX_REQUEST (2040 bytes, kheap_limits.h); the mock refuses them too,
+ * so a kernel table sized for the production capacity fails here as it
+ * fails on the real kernel. w32_alloc (objects.c) serves larger requests
+ * from PMM runs; the mock counts its live bytes. */
+#include <ciuki/kheap_limits.h>
+static size_t kheap_refused, w32_live_bytes;
+void *(kzalloc)(size_t n) { if (n > KHEAP_MAX_REQUEST) { kheap_refused++; return 0; } void *p = calloc(1, n); CHECK(p); return p; }
 void (kfree)(void *p) { free(p); }
+void *w32_alloc(uint32_t n) { void *p = calloc(1, n ? n : 1); CHECK(p); w32_live_bytes += n; return p; }
+void w32_free(void *p, uint32_t n) { if (!p) return; CHECK(w32_live_bytes >= n); w32_live_bytes -= n; free(p); }
 struct task *g_current;
 static unsigned ldt_loads; static const void *ldt_loaded; static unsigned ldt_loaded_entries;
 void arch_ldt_load(const void *base, unsigned entries) { ldt_loads++; ldt_loaded = base; ldt_loaded_entries = entries; }

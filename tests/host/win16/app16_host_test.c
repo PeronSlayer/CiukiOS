@@ -29,6 +29,9 @@ void app16_files_init(void),app16_files_done(void),app16_gdi_init(void);
 void app16_files_put(const char *,const void *,size_t);
 unsigned app16_dos_path(unsigned,const char *);
 unsigned app16_dos_kind(const char *);
+int app16_dos_find(const char *,unsigned,unsigned,char [13],unsigned *,uint32_t *);
+/* fx-wormsw16: FindFirst patterns (the DTA's reserved bytes name a slot). */
+static char find_patterns[16][130];static unsigned find_next;
 uint8_t *app16_files_get(const char *,size_t *);
 uint32_t app16_printer_dc(void);
 uint32_t ui_kernel_tid(void);
@@ -282,6 +285,32 @@ static uint32_t dos(void *opaque,struct w16_task *task,struct ciuki_w32_win16_ar
             uint8_t *out=w16_mock_memory_ops.pointer(&a->mock,address,128);if(!out)return 487;
             snprintf((char *)out,128,"%s",full);r->eax&=~0xffffu;
         }
+    } else if(op==0x1a) {
+        /* fx-wormsw16: the DTA (MS-DOS 5 INT 21h 1Ah/2Fh/4Eh/4Fh) */
+        task->dos.dta_seg=r->ds;task->dos.dta_off=(uint16_t)r->edx;
+    } else if(op==0x2f) {
+        r->es=task->dos.dta_seg;r->ebx=(r->ebx&~0xffffu)|task->dos.dta_off;
+    } else if(op==0x4e || op==0x4f) {
+        uint8_t *dta=0;
+        if(!w16_linear32(&active->selectors,(struct w16_address32){task->dos.dta_off,task->dos.dta_seg,0},43,1,&address))
+            dta=w16_mock_memory_ops.pointer(&a->mock,address,43);
+        if(!dta)return 487;
+        unsigned slot,index,attributes;
+        if(op==0x4e) {
+            char name[129]={0};
+            if(w16_linear32(&active->selectors,(struct w16_address32){r->edx&65535,r->ds,0},1,0,&address))return 487;
+            for(unsigned i=0;i<128;i++){uint8_t *b=w16_mock_memory_ops.pointer(&a->mock,address+i,1);if(!b)return 487;name[i]=(char)*b;if(!*b)break;}
+            slot=find_next++%16;snprintf(find_patterns[slot],sizeof find_patterns[slot],"%s",name);
+            index=0;attributes=r->ecx&0xff;
+        } else {
+            if(dta[0]!=0x57 || dta[1]>=16){r->eflags|=1;r->eax=0x12;return 0;}
+            slot=dta[1];index=dta[2]|dta[3]<<8;attributes=dta[4];
+        }
+        char found[13];unsigned attribute;uint32_t bytes;
+        if(!app16_dos_find(find_patterns[slot],attributes,index,found,&attribute,&bytes)){r->eflags|=1;r->eax=op==0x4e?2:0x12;return 0;}
+        memset(dta,0,43);dta[0]=0x57;dta[1]=(uint8_t)slot;dta[2]=(uint8_t)(index+1);dta[3]=(uint8_t)((index+1)>>8);dta[4]=(uint8_t)attributes;
+        dta[0x15]=(uint8_t)attribute;dta[0x16]=0x00;dta[0x17]=0x60;dta[0x18]=0x71;dta[0x19]=0x26;   /* 12:00:00, 1999-03-17 */
+        memcpy(dta+0x1a,&bytes,4);memcpy(dta+0x1e,found,13);r->eax&=~0xffffu;
     } else if(op==0x57) {
         r->ecx=(r->ecx&~0xffffu)|0x6000;r->edx=(r->edx&~0xffffu)|0x2671;   /* 12:00:00, 1999-03-17 */
     } else if(op==0x30) {
@@ -320,6 +349,8 @@ static uint32_t launch_pe(void *p,const char *command,uint16_t show) {
 #define EXPORT(n) {#n,(uintptr_t)n}
 static uintptr_t resolve(void *p,const char *module,const char *name) {
     (void)p;
+    /* fx-wormsw16: the natives a run binds, for the production export closure */
+    if(getenv("CIUKI_APP16_LIVE"))fprintf(stderr,"RESOLVE %s %s\n",module,name);
     if(!strcmp(name,"lstrlenA"))return (uintptr_t)w32_strlen;
     if(!strcmp(module,"gdi32.dll")) {
         void *proc=host_gdi_proc(name);

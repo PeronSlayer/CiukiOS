@@ -292,3 +292,38 @@ uint32_t W32API mmioFlush(uintptr_t h, uint32_t f) {
   (void)f;
   return get(h) ? 0 : 5;
 }
+/* fx-wormsw16: mmioWrite and mmioCreateChunk (Win16 MMSYSTEM.1213/1225
+ * bind here). Every handle of this implementation is open for reading only
+ * (open_io refuses MMIO_WRITE and MMIO_READWRITE), so a write fails as a
+ * write to a read-only file does in Wine 10.0 dlls/winmm/mmio.c: mmioWrite
+ * returns -1 (0 for no bytes, -1 for an unknown handle); mmioCreateChunk
+ * sets ckid for MMIO_CREATERIFF/MMIO_CREATELIST, dwDataOffset and
+ * MMIO_DIRTY, its header write fails, the position is restored and it
+ * returns MMIOERR_CANNOTWRITE (MMIOERR_BASE + 6, mmsystem.h). */
+int32_t W32API mmioWrite(uintptr_t h, const char *in, int32_t n) {
+  (void)in;
+  if (!get(h))
+    return -1;
+  return n ? -1 : 0;
+}
+uint32_t W32API mmioCreateChunk(uintptr_t h, struct chunk *p, uint32_t f) {
+  struct io *s = get(h);
+  if (!s)
+    return 5;
+  if (!p)
+    return 11;
+  uint32_t at = s->position;
+  if (f == 0x40)
+    p->id = 0x5453494c; /* FOURCC_LIST */
+  else if (f == 0x20)
+    p->id = 0x46464952; /* FOURCC_RIFF */
+  uint32_t size = p->id == 0x46464952 || p->id == 0x5453494c ? 12 : 8;
+  p->offset = at + 8;
+  p->flags = 0x10000000; /* MMIO_DIRTY */
+  if (mmioWrite(h, (const char *)p, (int32_t)size) != (int32_t)size) {
+    s->position = at;
+    sync_info(s);
+    return 262; /* MMIOERR_CANNOTWRITE */
+  }
+  return 0;
+}
