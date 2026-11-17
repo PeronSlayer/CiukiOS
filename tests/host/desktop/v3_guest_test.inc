@@ -14,6 +14,11 @@ static unsigned guest_ms,guest_read,guest_surface,guest_frames,guest_seq;
 static unsigned guest_left,guest_returned;
 static void guest_alt_tab(int returning)
 {
+    /* fx-hlvideo: Alt+Tab among the guest's own windows keeps its
+     * application active (Windows 98 WM_ACTIVATEAPP), and so its lease. The
+     * guest leaves through the Start menu (Ctrl+Esc) and returns to its
+     * holder with Alt+Tab. */
+    if(!returning) {key(0x1d,1);key(1,1);key(1,0);key(0x1d,0);return;}
     key(0x38,1);key(0x0f,1);key(0x0f,0);
     if(returning) {
         int holder=-1;

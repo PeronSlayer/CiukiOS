@@ -474,6 +474,7 @@ static int lease_retry_error;
 static UINT lease_retry_count,lease_release_retries;
 static DWORD lease_hold_ms,lease_hold_until;
 static DWORD frames_seen, frames_refused, frame_token, frame_generation;
+static DWORD frame_first, frame_count, frame_address; /* fx-hlvideo */
 static uint64_t fake_ns;
 /* q3exec3: a test may add the desktop's own events around a request's
  * RESULT (a PING queued before the desktop read a DESK_CLOSE, the
@@ -686,6 +687,9 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     if (r->action == W32_DISPLAY_FRAME) {
       frame_token = r->token;
       frame_generation = r->generation;
+      frame_first = r->first;
+      frame_count = r->count;
+      frame_address = r->address;
       __atomic_add_fetch(&frames_seen, 1, __ATOMIC_SEQ_CST);
     }
     r->result = 1;
@@ -3449,6 +3453,63 @@ static void test_gl_failure(void) {
   puts("TRACE fx-q3hang production GL: EIO once, three composed red frames, sibling queue responsive");
 }
 #endif
+/* fx-hlvideo: Half-Life's launcher sets 640x480x16 through DirectDraw and
+ * draws its menu with GDI; it never presents a DirectDraw frame. On the
+ * trial machine the leased screen stayed uncomposed for 10 s, until the
+ * kernel's first-frame watchdog revoked the mode. USER now puts the
+ * process's GDI output on the leased screen, as GDI draws on a Windows 98
+ * primary surface: one complete composition after the grace period while
+ * no program frame has arrived, then only the rectangles GDI paints. */
+static void test_gdi_lease_presenter(void) {
+  BOOL saved_modules = host_modules;
+  host_modules = 1;
+  HWND g = CreateWindowExA(0, "USER fixture", "HalfLifeLauncher", WS_VISIBLE | WS_POPUP, 0, 0,
+                           640, 480, 0, 0, 0, 0);
+  CHECK(g);
+  ValidateRect(g, 0);
+  u32_pump();
+  struct u32_window *w = u32_window(g);
+  CHECK(w && w->surface.pixels && w->surface.width >= 640 && w->surface.height >= 480);
+  w->redraw = 1;
+  struct dd_lease l;
+  CHECK(w32_user_display_lease((uintptr_t)g, 640, 480, 16, &l) == 0 && l.active && l.bpp == 16 &&
+        l.pitch == 1280);
+  for (UINT y = 30; y < 40; y++)
+    for (UINT x = 20; x < 30; x++)
+      w32_put32((uint8_t *)w->surface.pixels + y * w->surface.pitch + x * 4, 0x00ff0000u);
+  u32_damage(w, (RECT){20, 30, 30, 40});
+  DWORD before = frames_seen;
+  u32_flush_now(); /* inside the grace period: the program may present first */
+  CHECK(frames_seen == before);
+  ui_kernel_pause(300); /* the grace period */
+  u32_flush_now();
+  CHECK(frames_seen == before + 1 && frame_token == l.token && frame_generation == l.generation);
+  CHECK(!frame_count); /* the complete composition */
+  const uint8_t *shadow = (const uint8_t *)(uintptr_t)frame_address;
+  CHECK(w32_u16(shadow + 35 * 1280 + 25 * 2) == 0xf800 && w32_u16(shadow + 300 * 1280 + 300 * 2) == 0);
+  /* Nothing new drawn, nothing sent. */
+  u32_flush_now();
+  CHECK(frames_seen == before + 1);
+  /* After a program frame only what GDI paints is sent, as a partial frame. */
+  w32_user_display_presented(l.token, l.generation);
+  for (UINT y = 100; y < 104; y++)
+    for (UINT x = 100; x < 110; x++)
+      w32_put32((uint8_t *)w->surface.pixels + y * w->surface.pitch + x * 4, 0x000000ffu);
+  u32_damage(w, (RECT){100, 100, 110, 104});
+  u32_flush_now();
+  CHECK(frames_seen == before + 2 && frame_first == (100u | 100u << 16) && frame_count == (10u | 4u << 16));
+  shadow = (const uint8_t *)(uintptr_t)frame_address;
+  CHECK(w32_u16(shadow + 101 * 1280 + 105 * 2) == 0x001f);
+  w32_user_display_release((uintptr_t)g);
+  /* No lease, no frame. */
+  u32_damage(w, (RECT){0, 0, 8, 8});
+  u32_flush_now();
+  CHECK(frames_seen == before + 2);
+  CHECK(DestroyWindow(g));
+  discard();
+  host_modules = saved_modules;
+  puts("TRACE fx-hlvideo: GDI output of a full-screen program reaches its leased screen (complete, then partial)");
+}
 static void test_display(void) {
   HWND g = CreateWindowExA(0, "USER fixture", "game", WS_VISIBLE | WS_POPUP, 0,
                            0, 320, 200, 0, 0, 0, 0);
@@ -5340,6 +5401,7 @@ static void run(void) {
   test_arrange();
   test_zoom_limits();
   test_display();
+  test_gdi_lease_presenter();
   test_quake3();
   test_production_gdi();
   /* Optional adapter replay shares the production USER/GDI transports. */

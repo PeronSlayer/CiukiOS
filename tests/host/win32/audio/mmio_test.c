@@ -80,7 +80,17 @@ int main(void) {
   assert(!mmioSetInfo(h, &info, 0));
   assert(mmioSeek(h, 0, 1) == 35);
   assert(mmioSeek(h, -99, 0) == -1);
+  /* fx-wormsw16: handles are read-only; a write fails as on a read-only
+   * file (Wine 10.0 mmio.c), the chunk header is not written and the
+   * position comes back. */
+  assert(mmioWrite(h, out, 4) == -1 && mmioWrite(h, out, 0) == 0);
+  struct chunk created = {.type = 0x45564157};
+  assert(mmioCreateChunk(h, &created, 0x20) == 262);
+  assert(created.id == 0x46464952 && created.offset == 35 + 8 && created.flags == 0x10000000);
+  assert(mmioSeek(h, 0, 1) == 35);
+  assert(mmioCreateChunk(h, 0, 0) == 11);
   assert(!mmioClose(h, 0));
+  assert(mmioWrite(h, out, 1) == -1 && mmioCreateChunk(h, &created, 0) == 5);
   assert(mmioRead(h, out, 1) == -1);
   w32_put32(bytes + 28, UINT32_MAX);
   info = (struct mmioinfo){.fourcc = 0x204d454d,

@@ -25,6 +25,9 @@ struct native_host {
     volatile uint32_t worker_count;
     uint32_t primary_thread,primary_exit;
     char application[W16_MODULE_PATH];
+    const char *tail;          /* the program's argument tail (entry's command line) */
+    int is5;                   /* an admitted InstallShield 5 stub (is5_image) */
+    volatile uint32_t launches; /* Win32 programs this host started (launch_pe) */
     uint16_t dos_backing;
     uint16_t dos_psp[W16_TASKS_MAX];
 };
@@ -289,6 +292,9 @@ static void after_block(void) {
     }
 }
 static const struct u32_wait_hooks hooks={1,before_block,after_block};
+static void host_record(const char *path,const char *step,uint32_t error,int is5);
+static void is5_fallback(const char *path,const char *tail,const char *reason);
+static void host_reason(char reason[48],const char *step,uint32_t error);
 static DWORD W32API worker_main(void *p) {
     /* The owner publishes tid and all task state before `start`. */
     struct {struct native_host *host;unsigned task;} *work=p;
@@ -296,7 +302,18 @@ static DWORD W32API worker_main(void *p) {
     while(!__atomic_load_n(&s->start,__ATOMIC_ACQUIRE))wait_word(work->host,&s->start,0);
     struct native_host *n=work->host;
     uint32_t error=w16_host_execute(&n->host,work->task);
-    if(error)ExitProcess(n->host.failure?0xc0000005u:error);
+    if(error) {
+        /* fx-wormsw16: the task could not run to its end (a refused RUN,
+         * callback depth, memory): the step and error are recorded, and an
+         * IS5 stub that has not started its 32-bit engine yet still gets
+         * the bootstrap; otherwise the process ends with the error. */
+        uint32_t code=n->host.failure?0xc0000005u:error;
+        host_record(n->application,"win16-execute",code,n->is5);
+        if(n->is5 && !__atomic_load_n(&n->launches,__ATOMIC_ACQUIRE)) {
+            char reason[48];host_reason(reason,"win16-execute",code);is5_fallback(n->application,n->tail,reason);
+        }
+        ExitProcess(code);
+    }
     uint32_t result=s->exit_code;
     if(tid(n)==n->primary_thread)n->primary_exit=result;
     __atomic_sub_fetch(&n->worker_count,1,__ATOMIC_RELEASE);
@@ -338,10 +355,11 @@ static void fault(void *p,const struct ciuki_w32_win16_args *f,const char *name)
     w32_ciuki_call(&report,sizeof(report));
 }
 static uint32_t launch_pe(void *p,const char *command,uint16_t show) {
-    (void)p;struct shell_startup startup={.size=sizeof(startup),.flags=1,.show=show};struct shell_process process;
+    struct native_host *host=p;struct shell_startup startup={.size=sizeof(startup),.flags=1,.show=show};struct shell_process process;
     char copy[512];unsigned n=0;while(command[n] && n+1<sizeof(copy)){copy[n]=command[n];n++;}copy[n]=0;
     if(command[n])return 2;
     if(!CreateProcessA(0,copy,0,0,0,0,0,0,&startup,&process))return GetLastError();
+    if(host)__atomic_add_fetch(&host->launches,1,__ATOMIC_RELEASE);
     CloseHandle(process.thread);CloseHandle(process.process);return 33;
 }
 /* fx-is5win16: an InstallShield 5 stub runs here, on the Win16 host
@@ -413,30 +431,44 @@ static int ansi(const UNICODE_STRING *text,char *out,unsigned capacity) {
  * fallback with the step and its error, never a silent exit:
  *   reason=win16-host-init:N | win16-host-bind:N | win16-open-error:N |
  *          win16-load-error:N | missing-import:MODULE.entry
- * Any other program keeps exiting with the error. */
-static void host_stop(int is5,const char *path,const char *tail,const char *step,uint32_t error) {
-    if(!is5)ExitProcess(error);
-    char reason[48];unsigned at=0;
+ * fx-wormsw16: every program, IS5 or not, first records the stop
+ *   [win32] win16 host-stop reason=STEP:N[:is5] module=NAME pid=P
+ * (kernel diagnostics.c, accepted once from a Win16 host): on the trial
+ * machine the IS5 stub's host exited with 8 and no record at all. */
+static void host_reason(char reason[48],const char *step,uint32_t error) {
+    unsigned at=0;
     while(step[at] && at<32){reason[at]=step[at];at++;}
     reason[at++]=':';
     char digits[10];unsigned d=0;uint32_t value=error;
     do{digits[d++]=(char)('0'+value%10);value/=10;}while(value);
     while(d)reason[at++]=digits[--d];
-    reason[at]=0;is5_fallback(path,tail,reason);
+    reason[at]=0;
+}
+static void host_record(const char *path,const char *step,uint32_t error,int is5) {
+    char reason[48];host_reason(reason,step,error);
+    if(is5){unsigned at=0;while(reason[at])at++;const char *mark=":is5";for(unsigned i=0;mark[i];i++)reason[at++]=mark[i];reason[at]=0;}
+    w32_diag("win16-stop",path,reason);
+}
+static void host_stop(int is5,const char *path,const char *tail,const char *step,uint32_t error) {
+    host_record(path,step,error,is5);
+    if(!is5)ExitProcess(error);
+    char reason[48];host_reason(reason,step,error);is5_fallback(path,tail,reason);
 }
 void W32API entry(void) {
     /* The program and its tail come first: the IS5 decision needs them
      * whatever the host's own state (fx-is5win16b). */
     struct w32_process_parameters *parameters=NtCurrentTeb()->ProcessEnvironmentBlock->ProcessParameters;
     char path[W16_MODULE_PATH],command[512],resolved[W16_MODULE_PATH];
-    if(!ansi(&parameters->ImagePathName,path,sizeof(path)) || !ansi(&parameters->CommandLine,command,sizeof(command)))ExitProcess(87);
+    if(!ansi(&parameters->ImagePathName,path,sizeof(path)) || !ansi(&parameters->CommandLine,command,sizeof(command))) {
+        host_record("win16host.exe","win16-parameters",87,0);ExitProcess(87);
+    }
     const char *tail=command;
     if(*tail=='"'){tail++;while(*tail && *tail!='"')tail++;if(*tail)tail++;}
     else while(*tail && *tail!=' ' && *tail!='\t')tail++;
     while(*tail==' ' || *tail=='\t')tail++;
     int is5=is5_image(path);
     struct native_host *n=HeapAlloc(GetProcessHeap(),8,sizeof(*n));if(!n)host_stop(is5,path,tail,"win16-host-init",8);
-    n->gate.gate=gate;
+    n->gate.gate=gate;n->tail=tail;n->is5=is5;
     struct w16_host_ops ops={.tid=tid,.wait=wait_word,.wake=wake_word,.pause=pause_cpu,.resolve=resolve,.probe=probe,
         .worker=worker,.queue_count=queue_count,.launch_pe=launch_pe,.fault=fault,.dos=dos,.trace=trace,.demand=demand,
         .nudge=nudge,.ack_nudge=ack_nudge,.reap=reap,
@@ -463,8 +495,13 @@ void W32API entry(void) {
     while((workers=__atomic_load_n(&n->worker_count,__ATOMIC_ACQUIRE)))wait_word(n,&n->worker_count,workers);
     for(unsigned i=0;i<W16_TASKS_MAX;i++)reap(n,i);
     uint32_t result=n->primary_exit;
+    /* fx-wormsw16: an IS5 stub that ended without starting its 32-bit
+     * engine is recorded with its exit code (its own dialog, a cancel, or
+     * a failure inside the stub); the bootstrap is not started, the stub
+     * has already run. */
+    if(is5 && !__atomic_load_n(&n->launches,__ATOMIC_ACQUIRE))host_record(path,"win16-stub-exit",result,1);
     ((void (W32API *)(const struct u32_wait_hooks *))hook)(0);active=0;
-    if(!w16_host_destroy(&n->host,0))ExitProcess(487);
+    if(!w16_host_destroy(&n->host,0)){host_record(path,"win16-destroy",487,is5);ExitProcess(487);}
     for(unsigned i=0;i<n->file_count;i++)VirtualFree((void *)n->files[i].bytes,0,0x8000);
     HeapFree(GetProcessHeap(),0,n);ExitProcess(result);
 }

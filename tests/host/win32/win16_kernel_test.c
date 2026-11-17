@@ -125,6 +125,36 @@ static void test_validator(struct proc_thread *t)
     CHECK(ldt(t, W32_LDT_FREE, sel, 1, 0, 0, 0) == 0);
 }
 
+/* fx-wormsw16: the Win16 host creates its LDT with W16_LDT_CAPACITY =
+ * W32_LDT_CAPACITY_DEFAULT (1,024 entries, an 8 KiB table). The tables
+ * used kzalloc, which refuses payloads above KHEAP_MAX_REQUEST (2040
+ * bytes): on the real kernel every host's CREATE failed with 8 and the
+ * process exited with 8 before its program ran (trial machine,
+ * "[win32] exit pid=29 code=00000008", no "win16 ldt create" record). The
+ * production capacity and the maximum now succeed and are released. */
+static void test_production_capacity(struct proc_thread *host)
+{
+    static const uint32_t capacities[] = { W32_LDT_CAPACITY_DEFAULT, W32_LDT_CAPACITY_MAX };
+    for (unsigned i = 0; i < 2; i++) {
+        static struct w16_host record;
+        memset(&record, 0, sizeof record);
+        host->process->w32->w16_host = &record; host->task->w16_host = &record;
+        size_t refused = kheap_refused;
+        CHECK(ldt(host, W32_LDT_CREATE, 0, capacities[i], 0, 0, 0) == 0);
+        CHECK(kheap_refused == refused && record.capacity == capacities[i]);
+        char expected[64]; snprintf(expected, sizeof expected, "win16 ldt create pid=1 capacity=%u", capacities[i]);
+        CHECK(strstr(last_log, expected));
+        CHECK(w32_live_bytes == capacities[i] * 9u);
+        struct ciuki_w32_ldt_args a;
+        CHECK(ldt(host, W32_LDT_ALLOC, 0, 256, 0, 0, &a) == 0 && a.selector == 0x07);
+        CHECK(ldt(host, W32_LDT_FREE, a.selector, 256, 0, 0, 0) == 0);
+        w32_free(record.ldt, record.capacity * 8u); w32_free(record.allocated, record.capacity);
+        CHECK(!w32_live_bytes);
+        memset(&record, 0, sizeof record);
+        host->process->w32->w16_host = 0; host->task->w16_host = 0;
+    }
+}
+
 static void test_ldt_state_machine(struct proc_thread *host, struct proc_thread *other)
 {
     struct ciuki_w32_ldt_args a;
@@ -407,8 +437,11 @@ static void test_ledger(void)
     w32_win16_process_cleanup(grandchild); CHECK(g->members == 2 && !grandchild->w32->w16_group);
     /* normal host exit: nothing is killed, the LDT goes away, the slot waits for the member */
     stops = 0; host->w32->exit_reason = W32_EXIT_NORMAL;
-    CHECK(ldt(&threads[1], W32_LDT_CREATE, 0, 32, 0, 0, 0) == 0);
+    /* fx-wormsw16: the production capacity, released by the cleanup */
+    CHECK(ldt(&threads[1], W32_LDT_CREATE, 0, W32_LDT_CAPACITY_DEFAULT, 0, 0, 0) == 0);
+    CHECK(w32_live_bytes == W32_LDT_CAPACITY_DEFAULT * 9u);
     w32_win16_process_cleanup(host);
+    CHECK(!w32_live_bytes);
     CHECK(stops == 0 && !host->w32->w16_host && !host->w32->w16_group && !threads[1].task->w16_host);
     CHECK(g->dying && g->host_pid == 0 && g->members == 1 && g->used);
     CHECK(strstr(all_logs, "win16 host-exit pid=101 group=1 gen=1 reason=normal attached=1"));
@@ -457,7 +490,9 @@ int main(void)
     test_ldt_state_machine(&threads[0], &threads[1]);
     test_validator(&threads[0]);
     test_run(&threads[0], &threads[1]);
-    free(record.ldt); free(record.allocated); memset(&record, 0, sizeof record);
+    w32_free(record.ldt, record.capacity * 8u); w32_free(record.allocated, record.capacity); memset(&record, 0, sizeof record);
+    CHECK(!w32_live_bytes);
+    test_production_capacity(&threads[0]);
     host->w32->w16_host = 0; threads[0].task->w16_host = 0;
     (void)other;
     test_classification();

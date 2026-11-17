@@ -2174,6 +2174,21 @@ BOOL W32API EnumWindows(WNDENUMPROC proc, LPARAM l) {
   u32_free(hs);
   return ok;
 }
+/* fx-wormsw16: AnyPopup, TRUE when a visible top-level window has an owner
+ * (Wine 10.0 user32/win.c AnyPopup over WIN_ListChildren(GetDesktopWindow())).
+ * Win16 USER.52 binds here as Wine's user.exe16 AnyPopup16 does. */
+BOOL W32API AnyPopup(void) {
+  U32_GUARD;
+  HWND *hs = u32_alloc(4096 * sizeof(*hs));
+  if (!hs)
+    return 0;
+  UINT n = top_level(hs);
+  BOOL found = 0;
+  for (UINT i = 0; n != UINT32_MAX && i < n && !found; i++)
+    found = IsWindowVisible(hs[i]) && GetWindow(hs[i], 4 /* GW_OWNER */);
+  u32_free(hs);
+  return found;
+}
 /* fx-winpos: EnumThreadWindows, the top-level windows of one thread in
  * the order of EnumWindows (Microsoft Learn, EnumThreadWindows; Wine 10.0
  * user32/win.c; Wine's user32 conformance test win.c test_enum_thread_windows:

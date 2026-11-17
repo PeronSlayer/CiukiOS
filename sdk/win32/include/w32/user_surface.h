@@ -62,6 +62,9 @@ int32_t W32API w32_user_display_lease(uintptr_t, DWORD, DWORD, DWORD, struct dd_
 void W32API w32_user_display_release(uintptr_t);
 void W32API w32_user_display_poll(uintptr_t, struct dd_lease *);
 int32_t W32API w32_user_display_clip(uintptr_t, RECT *, DWORD *);
+/* fx-hlvideo: a DirectDraw or OpenGL frame reached this lease token and
+ * generation; USER's GDI presenter then sends only what GDI draws. */
+void W32API w32_user_display_presented(DWORD, DWORD);
 /* f7 display settings (Windows 98 DEVMODEA layout, 124..156 bytes). */
 LONG W32API ChangeDisplaySettingsA(void *, DWORD);
 BOOL W32API EnumDisplaySettingsA(const char *, DWORD, void *);

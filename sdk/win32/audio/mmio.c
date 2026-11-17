@@ -14,7 +14,7 @@ extern HANDLE wa_file_open_mode(const void *, int, uint32_t, uint32_t);
 #define MMIO_CREATERIFF 0x20u
 #define MMIO_CREATELIST 0x40u
 #define MMIO_DIRTY 0x10000000u
-#define MMIOERR_CANNOTWRITE 260u
+#define MMIOERR_CANNOTWRITE 262u /* MMIOERR_BASE + 6, mmsystem.h */
 #define MMIOERR_CANNOTSEEK 263u
 struct mmioinfo {
   uint32_t flags, fourcc;
@@ -189,7 +189,14 @@ static int write_at(struct io *s, uint32_t offset, const void *in, uint32_t n) {
 }
 int32_t W32API mmioWrite(uintptr_t h, const char *in, int32_t n) {
   struct io *s = get(h);
-  if (!s || n < 0 || (!in && n) || !s->writable)
+  /* Wine 10.0 dlls/winmm/mmio.c: 0 bytes succeed on any open handle; a
+   * read-only handle fails the write with -1 (Win16 MMSYSTEM.1213 binds
+   * here too, fx-wormsw16). */
+  if (!s || n < 0 || (!in && n))
+    return -1;
+  if (!n)
+    return 0;
+  if (!s->writable)
     return -1;
   if (n && !write_at(s, s->position, in, (uint32_t)n))
     return -1;
@@ -204,8 +211,6 @@ uint32_t W32API mmioCreateChunk(uintptr_t h, struct chunk *p, uint32_t flags) {
     return 5;
   if (!p)
     return 11;
-  if (!s->writable)
-    return MMIOERR_CANNOTWRITE;
   uint8_t header[12];
   uint32_t n = 8;
   if (flags & MMIO_CREATERIFF)
@@ -218,11 +223,14 @@ uint32_t W32API mmioCreateChunk(uintptr_t h, struct chunk *p, uint32_t flags) {
     w32_put32(header + 8, p->type);
     n = 12;
   }
+  /* As Wine: ckid, dwDataOffset and MMIO_DIRTY are set before the header
+   * write; a failed write (read-only handle) keeps the position and
+   * returns MMIOERR_CANNOTWRITE (Win16 MMSYSTEM.1225 binds here too). */
   uint32_t at = s->position;
-  if (!write_at(s, at, header, n))
-    return MMIOERR_CANNOTWRITE;
   p->offset = at + 8;
   p->flags = MMIO_DIRTY;
+  if (!write_at(s, at, header, n))
+    return MMIOERR_CANNOTWRITE;
   s->position = at + n;
   return sync_info(s) ? 0 : MMIOERR_CANNOTWRITE;
 }

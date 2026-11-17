@@ -78,7 +78,8 @@ uint32_t W32API joyConfigChanged(uint32_t flags) { return flags ? JOYERR_PARMS :
 /* MMSYSTEM 3.10 (Wine playsound.c mmsystemGetVersion). */
 uint32_t W32API mmsystemGetVersion(void) { return 0x030a; }
 
-/* Error texts: Wine dlls/winmm/winmm.rc (the Windows wording). */
+/* waveOut error texts: Wine dlls/winmm/winmm.rc (the Windows wording); the
+ * MIDI ones are midi.c (fx-wormsw16). */
 static const char *const system_errors[] = {
     "The specified command was carried out.",
     "Undefined external error.",
@@ -103,20 +104,7 @@ static const char *const wave_errors[] = {
     "then try again.",
     "Cannot open the device without using the WAVE_ALLOWSYNC flag. Use the flag, and then try "
     "again."};
-static const char *const midi_errors[] = {
-    "The MIDI header was not prepared. Use the Prepare function to prepare the header, and "
-    "then try again.",
-    "Cannot perform this operation while media data is still playing. Reset the device, or "
-    "wait until the data is finished playing.",
-    "A MIDI map was not found. There may be a problem with the driver, or the MIDIMAP.CFG "
-    "file may be corrupt or missing.",
-    "The port is transmitting data to the device. Wait until the data has been transmitted, "
-    "and then try again.",
-    "The current MIDI Mapper setup refers to a MIDI device that is not installed on the "
-    "system.",
-    "The current MIDI setup is damaged. Copy the original MIDIMAP.CFG file to the Windows "
-    "SYSTEM directory, and then try again."};
-static uint32_t error_text(uint32_t error, void *out, uint32_t size, int wide, int midi) {
+static uint32_t error_text(uint32_t error, void *out, uint32_t size, int wide) {
   const char *text = 0;
   if (!out)
     return MMSYSERR_INVALPARAM;
@@ -124,10 +112,8 @@ static uint32_t error_text(uint32_t error, void *out, uint32_t size, int wide, i
     return MMSYSERR_NOERROR;
   if (error < sizeof(system_errors) / sizeof(*system_errors))
     text = system_errors[error];
-  else if (!midi && error >= 32 && error < 32 + sizeof(wave_errors) / sizeof(*wave_errors))
+  else if (error >= 32 && error < 32 + sizeof(wave_errors) / sizeof(*wave_errors))
     text = wave_errors[error - 32];
-  else if (midi && error >= 64 && error < 64 + sizeof(midi_errors) / sizeof(*midi_errors))
-    text = midi_errors[error - 64];
   if (!text)
     return MMSYSERR_BADERRNUM;
   uint32_t i = 0;
@@ -144,20 +130,8 @@ static uint32_t error_text(uint32_t error, void *out, uint32_t size, int wide, i
   return MMSYSERR_NOERROR;
 }
 uint32_t W32API waveOutGetErrorTextA(uint32_t e, char *out, uint32_t n) {
-  return error_text(e, out, n, 0, 0);
+  return error_text(e, out, n, 0);
 }
 uint32_t W32API waveOutGetErrorTextW(uint32_t e, WCHAR *out, uint32_t n) {
-  return error_text(e, out, n, 1, 0);
-}
-uint32_t W32API midiOutGetErrorTextA(uint32_t e, char *out, uint32_t n) {
-  return error_text(e, out, n, 0, 1);
-}
-uint32_t W32API midiOutGetErrorTextW(uint32_t e, WCHAR *out, uint32_t n) {
-  return error_text(e, out, n, 1, 1);
-}
-uint32_t W32API midiInGetErrorTextA(uint32_t e, char *out, uint32_t n) {
-  return error_text(e, out, n, 0, 1);
-}
-uint32_t W32API midiInGetErrorTextW(uint32_t e, WCHAR *out, uint32_t n) {
-  return error_text(e, out, n, 1, 1);
+  return error_text(e, out, n, 1);
 }

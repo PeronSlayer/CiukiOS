@@ -47,3 +47,12 @@ class Review1436(unittest.TestCase):
         subprocess.run([*self.flags,'-ffunction-sections','-fdata-sections',str(ROOT/'tests/host/win16/native_open_test.c'),
             str(ROOT/'sdk/win32/kernel32/paths.c'),str(ROOT/'sdk/win16/host/search.c'),'-Wl,--gc-sections','-o',str(OUT/'native-open')],check=True)
         subprocess.run(['nice','-n','19',str(OUT/'native-open')],check=True)
+    def test_host_stop_records(self):
+        """fx-wormsw16: every stop of the PE host (main.c host_stop) writes
+        the win16-stop record with its step and error, for every program;
+        an IS5 stub keeps the is5boot fallback after it. The trial machine's
+        stub exited with 8 and no record."""
+        subprocess.run([*self.flags,'-ffunction-sections','-fdata-sections',str(ROOT/'tests/host/win16/host_stop_test.c'),
+            str(ROOT/'sdk/win16/host/search.c'),'-Wl,--gc-sections','-o',str(OUT/'host-stop')],check=True)
+        out=subprocess.run(['nice','-n','19',str(OUT/'host-stop')],check=True,capture_output=True,text=True).stdout
+        self.assertIn('PASS win16 host stop records',out)

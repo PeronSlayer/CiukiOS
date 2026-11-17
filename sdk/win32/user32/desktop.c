@@ -116,9 +116,11 @@ retry:
                 request.error == -4 || request.error == -16) &&
       u32_window(hwnd) == w && w->wire == wire &&
       w->generation == generation && !w->closing && !u32_exiting &&
-      (request.error != -16 || !desk_get32(data) || u32_foreground == hwnd)) {
+      (request.error != -16 || !desk_get32(data) || u32_foreground)) {
     /* A release may finish an interrupted restore; a BUSY grant retries
-     * only while its window has focus, never stealing another app's lease.
+     * only while this application is active (fx-hlvideo: the desktop grants
+     * the mode to any window of the active application), never stealing
+     * another app's lease.
      * No application callbacks run here. Revalidate after dropping USER. */
     UINT saved = u32_suspend();
     u32_backend.pause(retries < 4 ? 10u << retries : 100u);
@@ -194,7 +196,9 @@ UINT u32_style(struct u32_window *w) {
                                           : DESK_V3_OVERLAPPED) |
          (w->exstyle & WS_EX_TOPMOST ? DESK_V3_TOPMOST : 0) |
          (w->exstyle & WS_EX_CONTEXTHELP ? DESK_V3_CONTEXTHELP : 0) |
-         (!(w->style & WS_SYSMENU) ? DESK_V3_NOICON : 0) |
+         /* NOICON is a caption property (protocol.h: caption without WS_SYSMENU): a captionless
+          * pop-up carries only its exact frame (fx-redfix2; fx-orbz had set it on every window). */
+         (border < 0 && !(w->style & WS_SYSMENU) ? DESK_V3_NOICON : 0) |
          /* a modal dialog's prompt, only with an owner the desktop knows (the protocol requires one) */
          (u32_dialog_modal(w) && u32_wire_owner(w) ? DESK_V3_MODAL : 0);
 }

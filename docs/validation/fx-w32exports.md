@@ -69,7 +69,8 @@ This is Windows 95/98 user-mode KERNEL32/USER32 behaviour inside a Win32 process
      arithmetic and `k32CharToOem*` ordinals, the Win16Lock system level (`GetpWin16Lock`,
      `_EnterSysLevel`, `_LeaveSysLevel`, `_ConfirmSysLevel`, `ReleaseThunkLock`, `RestoreThunkLock`),
      GDI `SetObjectOwner`, the ADVAPI32 trustee builders and `MapGenericMask`, WINMM aux devices (none),
-     `mixerGetDevCaps`, `joyConfigChanged`, `mmsystemGetVersion`, the error-text functions, the
+     `mixerGetDevCaps`, `joyConfigChanged`, `mmsystemGetVersion`, the waveOut error texts (the MIDI
+     ones are fx-wormsw16's `midi.c`, kept as the single implementation after the merge), the
      Windows 9x DirectDraw HAL/heap exports (allocation fails, release is a no-op), DirectX 5 DSETUP.
    - *real implementations* where importers need them: local atoms (`AddAtom`/`FindAtom`/`GetAtomName`/
      `DeleteAtom`), `OpenMutexA/W` (was a trapping stub), `OpenWaitableTimerA/W`,
@@ -77,7 +78,11 @@ This is Windows 95/98 user-mode KERNEL32/USER32 behaviour inside a Win32 process
      process, `CreateDirectoryEx`, the wide profile functions, `GetCommProperties`, `FatalAppExitA/W`,
      `FatalExit`, `DosFileHandleToWin32Handle`; MMIO writing (`mmioOpen` with `MMIO_WRITE`/
      `MMIO_READWRITE`/`MMIO_CREATE`, `mmioWrite`, `mmioCreateChunk`, size patch and pad on `mmioAscend`),
-     which RollerCoaster Tycoon needs for its saves.
+     which RollerCoaster Tycoon needs for its saves; on a read-only handle the calls fail as in Wine
+     10.0 `dlls/winmm/mmio.c` (`mmioWrite` -1, 0 bytes succeed; `mmioCreateChunk` sets ckid,
+     dwDataOffset and MMIO_DIRTY, keeps the position and returns MMIOERR_CANNOTWRITE 262), which is
+     the behaviour fx-wormsw16's Win16 MMSYSTEM.1213/1225 bindings assert. This replaced fx-wormsw16's
+     read-only-only `mmioWrite`/`mmioCreateChunk` in the merge.
    - *stub with the correct error*: what Windows 98 exports without implementing it (NT security, event
      log, services, tape, backup, debug, completion ports, `GetProcessTimes`, `SetThreadAffinityMask`,
      `CopyFileEx`, `FindFirstFileEx`, ...) or what needs a service CiukiOS lacks (CryptoAPI provider,

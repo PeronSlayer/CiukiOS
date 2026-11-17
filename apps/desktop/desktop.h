@@ -1159,6 +1159,7 @@ static inline int desk_scene_visible(const struct desktop *d,const struct desk_c
 { return c->window && !c->minimized && (!d->sh.desktop_raised || (c->v3_style&DESK_V3_TOPMOST) || (c->native_flags&DESK_NATIVE_TOPMOST)); }
 int desk_taskbar_above(const struct desktop *, int);
 void desk_v3_reactivate(struct desktop *, int);
+int desk_lease_same_app(const struct desktop *, int, uint32_t);
 void desk_v3_lease_failed(struct desktop *, int error);
 void desk_v3_restore_frame(struct desktop *,uint64_t now_ns);
 int desk_v3_restore_watchdog(struct desktop *,uint32_t now_ms,char *,size_t);

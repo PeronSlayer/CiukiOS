@@ -425,7 +425,8 @@ static bool loader_missing;
 static bool is5_siblings, is5_helper_missing, is5_cleanup_record, w16_host_present;
 /* fx-is5win16: the IS5 path record of the last spawn (klog formats). */
 static const char *is5_record;
-static void is5_klog(const char *fmt){if(!strncmp(fmt,"[win32] is5 path=",17))is5_record=fmt;}
+static const char *stop_record;
+static void is5_klog(const char *fmt){if(!strncmp(fmt,"[win32] is5 path=",17))is5_record=fmt;if(!strncmp(fmt,"[win32] win16 host-stop ",24))stop_record=fmt;}
 static bool dos_agent_missing;
 static uint8_t dos_batch[0x2400]="@ECHO OFF\r\nCOPY A.TXT B.TXT\r\n";
 static uint8_t is5_ini[0x2400]="[file0]\r\nmain=C:\\TEMP\\_INS1234._MP\r\nexeostype=1\r\nalt0=C:\\TEMP\\ZDataI51.dll\r\nalt1=C:\\TEMP\\_WUTL951.DLL\r\n";
@@ -518,6 +519,16 @@ static void test_is5_spawn(void) {
         is5_record=0;w32_diagnostic_record(t,&d);
         CHECK(is5_record && !strcmp(is5_record,"[win32] is5 path=fallback reason=%s module=%s pid=%u"));
         is5_record=0;w32_diagnostic_record(t,&d);CHECK(!is5_record);
+        /* fx-wormsw16: the host's stop record (step and error), accepted
+         * once from the host. The trial machine's stub exited with 8 and
+         * no record at all. */
+        struct ciuki_w32_diagnostic stop={.kind=1};
+        strcpy((char *)stop.payload,"win16-stop check=host-init:8:is5 module=SETUP.EXE");
+        struct w16_host *record=p->w32->w16_host;p->w32->w16_host=0;   /* not a host: refused */
+        stop_record=0;w32_diagnostic_record(t,&stop);CHECK(!stop_record);p->w32->w16_host=record;
+        stop_record=0;w32_diagnostic_record(t,&stop);
+        CHECK(stop_record && !strcmp(stop_record,"[win32] win16 host-stop reason=%s module=%s pid=%u"));
+        stop_record=0;w32_diagnostic_record(t,&stop);CHECK(!stop_record);
         /* fx-is5win16b: ntdll's CiukiProcessStart loads the image path as
          * its EXE (W32_LDR_OPEN, then W32_LDR_IMAGE). The retained snapshot
          * it receives is the host PE the kernel mapped, and binding it

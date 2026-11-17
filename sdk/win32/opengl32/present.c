@@ -18,6 +18,7 @@ static struct {
   BOOL(W32API *damage)(DWORD);
   int32_t(W32API *lease)(uintptr_t, DWORD, DWORD, DWORD, struct gl_lease *);
   void(W32API *release)(uintptr_t);
+  void(W32API *presented)(DWORD, DWORD); /* fx-hlvideo, optional */
 } user;
 static struct {
   DWORD(W32API *presenter)(BOOL);
@@ -53,10 +54,12 @@ static void bind_user(void) {
   extern BOOL w32_user_gl_damage(DWORD);
   extern int32_t w32_user_display_lease(uintptr_t, DWORD, DWORD, DWORD, struct gl_lease *);
   extern void w32_user_display_release(uintptr_t);
+  extern void w32_user_display_presented(DWORD, DWORD) __attribute__((weak));
   user.target = w32_user_gl_target;
   user.damage = w32_user_gl_damage;
   user.lease = w32_user_display_lease;
   user.release = w32_user_display_release;
+  user.presented = w32_user_display_presented;
 #else
   void *m = GetModuleHandleA("user32.dll");
   if (!m)
@@ -65,6 +68,7 @@ static void bind_user(void) {
   user.damage = GetProcAddress(m, "w32_user_gl_damage");
   user.lease = GetProcAddress(m, "w32_user_display_lease");
   user.release = GetProcAddress(m, "w32_user_display_release");
+  user.presented = GetProcAddress(m, "w32_user_display_presented");
 #endif
 }
 int gl_target(HDC dc, unsigned *w, unsigned *h, unsigned *window) {
@@ -305,7 +309,10 @@ BOOL gl_present(struct gl_context *c, int front) {
         lease.width, lease.height, lease.bpp, lease.pitch);
     if (gpu < 0) return 0;
     /* GPU frame: the attachments stay resident, nothing is read back. */
-    if (gpu > 0) { play_notify("opengl32.dll","frame"); size_log(c, w, h); frame_log(c, 1); return 1; }
+    if (gpu > 0) {
+      if (user.presented) user.presented(lease.token, lease.generation); /* fx-hlvideo */
+      play_notify("opengl32.dll","frame"); size_log(c, w, h); frame_log(c, 1); return 1;
+    }
     gl_hw_sync(c);
     /* FRAME copies the complete source synchronously. A packed XRGB target
      * already has its exact byte layout; keep it alive under the GL lock
@@ -336,6 +343,7 @@ BOOL gl_present(struct gl_context *c, int front) {
     gl_dealloc(copy);
     if (result < 0 || a.error || !a.result)
       return 0;
+    if (user.presented) user.presented(lease.token, lease.generation); /* fx-hlvideo */
     c->leased_window = window;
     play_notify("opengl32.dll","frame");
     size_log(c, w, h);

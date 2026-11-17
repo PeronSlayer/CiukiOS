@@ -307,6 +307,7 @@ HWND W32API FindWindowExA(HWND, HWND, const char *, const char *);
 HWND W32API GetParent(HWND);
 HWND W32API SetParent(HWND, HWND);
 HWND W32API GetWindow(HWND, UINT);
+BOOL W32API AnyPopup(void); /* fx-wormsw16 */
 HWND W32API GetTopWindow(HWND);
 HWND W32API GetLastActivePopup(HWND);
 BOOL W32API BringWindowToTop(HWND);

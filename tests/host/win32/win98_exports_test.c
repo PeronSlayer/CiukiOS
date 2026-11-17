@@ -290,7 +290,7 @@ uint32_t W32API auxGetDevCapsA(uintptr_t, void *, uint32_t);
 uint32_t W32API mixerGetDevCapsA(uintptr_t, void *, uint32_t);
 uint32_t W32API mixerGetDevCapsW(uintptr_t, void *, uint32_t);
 uint32_t W32API waveOutGetErrorTextA(uint32_t, char *, uint32_t);
-uint32_t W32API midiOutGetErrorTextW(uint32_t, WCHAR *, uint32_t);
+uint32_t W32API waveOutGetErrorTextW(uint32_t, WCHAR *, uint32_t);
 uint32_t W32API joyConfigChanged(uint32_t);
 uint32_t W32API mmsystemGetVersion(void);
 struct chunk {
@@ -449,7 +449,7 @@ static int winmm(void) {
   CHECK(waveOutGetErrorTextA(32, text, sizeof(text)) == 0 && !strcmp(text, "The specified f"));
   CHECK(waveOutGetErrorTextA(64, text, sizeof(text)) == 9);
   WCHAR wtext[8];
-  CHECK(midiOutGetErrorTextW(64, wtext, 8) == 0 && wtext[0] == 'T' && wtext[7] == 0);
+  CHECK(waveOutGetErrorTextW(33, wtext, 8) == 0 && wtext[0] == 'C' && wtext[7] == 0);
   CHECK(joyConfigChanged(0) == 0 && joyConfigChanged(1) == 165 && mmsystemGetVersion() == 0x030a);
   return 0;
 }
@@ -493,7 +493,11 @@ static int mmio_write(void) {
   CHECK(mmioDescend(h, &inner, &find, 0x10) == 0 && inner.size == 5);
   char got[6] = {0};
   CHECK(mmioRead(h, got, 5) == 5 && !strcmp(got, "abcde"));
-  CHECK(mmioWrite(h, "x", 1) == -1); /* read-only open */
+  CHECK(mmioWrite(h, "x", 1) == -1 && mmioWrite(h, "x", 0) == 0); /* read-only open */
+  struct chunk refused = {0, 0, 0x54534554, 0, 0};
+  int32_t at = mmioSeek(h, 0, 1);
+  CHECK(mmioCreateChunk(h, &refused, 0x20) == 262 && refused.flags == 0x10000000u &&
+        refused.offset == (uint32_t)at + 8 && mmioSeek(h, 0, 1) == at);
   CHECK(mmioClose(h, 0) == 0);
   unlink(path);
   return 0;

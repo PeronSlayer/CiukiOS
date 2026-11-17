@@ -33,6 +33,13 @@
  * policy. One scenario per process: production statics start clean.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
+/* Host system headers first: ciuki/abi.h (pulled in by the production headers) defines the
+ * siginfo and sysconf constants as macros, which break the enums of <signal.h>/<unistd.h>
+ * when those come after it. The kernel macros then override the host's, unused here. */
+#include <ucontext.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#pragma clang diagnostic ignored "-Wmacro-redefined"
 #define HOST_SYNC_TIMERS
 #define main latency_fixture_main
 #include "kernel_latency_test.c"
@@ -58,10 +65,12 @@ void klog(const char *fmt,...) { (void)fmt; }
 #define DPMI_RF_HWINT 2u
 struct dpmi_record { uint8_t flags; bool isr_measured; uint64_t isr_tsc, isr_tick; };
 struct dosvm { struct { unsigned state; } info; bool fullscreen_hold, fullscreen_suspended, fullscreen_parked, window_marking, clipboard_mark; /* G5/G17: a window mark selection also parks the VM */ struct kwait wake;
-    uint64_t fullscreen_park_tick; struct { struct { uint64_t tick; bool active; } rm[16]; } irq;
+    uint64_t fullscreen_park_tick, ticks, clock_ms, parked_ms; struct { struct { uint64_t tick; bool active; } rm[16]; } irq;
     struct { unsigned depth; struct dpmi_record rec[4]; } dpmi; };
 static uint64_t dosvm_perf_clock(void) { return 0; }
 static void dosvm_pit_sync(struct dosvm *v) { (void)v; }
+/* fx-duke3dsvga: the park silences and restores the virtual audio devices (modelled elsewhere). */
+static void dosvm_audio_suspend(struct dosvm *v,bool suspend) { (void)v;(void)suspend; }
 /* Peripheral clocks use their real implementations in the DOS VM harness;
  * this fixture models only the scheduling/full-screen transport. */
 static void dosvm_opl_sync(struct dosvm *v) { (void)v; }

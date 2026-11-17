@@ -28,6 +28,7 @@ uint32_t security_role(const struct process *p) { (void)p; return 1; }
 uint32_t security_role_generation(const struct process *p) { (void)p; return 1; }
 int security_service_allowed(const struct process *p,uint32_t s) { (void)p;(void)s;CHECK(false);return -EPERM; }
 uint32_t security_subject_role(const struct security_subject *s) { (void)s;return 1; }
+bool security_subject_ssh_profile(const struct security_subject *s) { (void)s; return false; }
 uint32_t security_subject_process_generation(const struct security_subject *s) { (void)s;return 1; }
 const struct ciuki_credential *security_subject_credential(const struct security_subject *s)
 { (void)s; static const struct ciuki_credential cred={.session_id=1};return &cred; }

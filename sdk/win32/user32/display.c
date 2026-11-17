@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
 #include <w32/services.h>
+#include <ciuki/present_abi.h>
 /* Startup/transition records only, never the per-frame cached lease path.
  * Preserve GetLastError: formatting/debug transport is not part of CDS. */
 static void display_record(const char *phase, HWND hwnd, DWORD width, DWORD height,
@@ -103,7 +104,14 @@ static void visible_area(struct u32_window *w, struct u32_region *visible) {
     }
   }
 }
+/* fx-hlvideo: set by u32_display_cache when a top-level window of this
+ * process holds an active full-screen lease (the GDI presenter's gate). */
+static BOOL gdi_leased;
 void u32_display_cache(void) {
+  gdi_leased = 0;
+  for (UINT i = 0; i < U32_WINDOWS; i++)
+    if (u32_windows[i].handle && !u32_windows[i].parent && u32_windows[i].lease.active)
+      gdi_leased = 1;
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     struct cached *c = &cached[i];
@@ -284,6 +292,215 @@ void u32_display_event(struct u32_window *w, const struct desk_packet *p) {
           u32_windows[i].lease.generation == before.generation)
         w32_fill(&u32_windows[i].lease, 0, sizeof(w->lease));
   u32_display_cache();
+}
+
+/* fx-hlvideo: the exclusive GDI presenter.
+ *
+ * Under Windows 98 a full-screen program owns the primary surface, which is
+ * the screen; GDI keeps drawing there. Programs that use DirectDraw only to
+ * set the mode and draw with GDI (Half-Life's launcher menu, 640x480x16,
+ * buttons and bitmaps in ordinary child windows), and the dialogs a
+ * full-screen program opens, appear on the leased screen in the program's
+ * mode (Microsoft, IDirectDraw7::SetCooperativeLevel and GetGDISurface:
+ * GDI output goes to the primary surface). CiukiOS composes windows in the
+ * desktop, which the lease suspends, so USER puts this process's own GDI
+ * output on the leased screen through the same W32_DISPLAY_FRAME the
+ * DirectDraw and OpenGL presenters use:
+ *  - a lease no DirectDraw/OpenGL frame has reached yet gets one complete
+ *    composition (black, then this process's visible top-level windows
+ *    bottom to top) 250 ms after the grant, so a GL or DirectDraw program
+ *    keeps presenting its own first frame;
+ *  - afterwards only the rectangles GDI drew are sent, as partial frames
+ *    over what is on the screen, the way GDI writes only the pixels it
+ *    paints on a Windows 98 primary surface.
+ * 8-bit leases are left to their program (a GDI colour needs the program's
+ * palette). The trial log showed 10 s of an uncomposed 640x480 mode until
+ * the kernel's first-frame watchdog revoked the launcher's lease. */
+#define GDI_RECTS 8
+#define GDI_GRACE_MS 250
+static struct {
+  DWORD token, generation, width, height, bpp, pitch, bytes, granted;
+  uint8_t *pixels;
+  BOOL full, busy, damaged;
+  UINT n;
+  RECT dirty[GDI_RECTS];
+} gdi;
+/* The last lease token/generation a DirectDraw or OpenGL frame reached
+ * (written by their presenting threads, read under USER). */
+static DWORD app_token, app_generation;
+void W32API w32_user_display_presented(DWORD token, DWORD generation) {
+  __atomic_store_n(&app_generation, generation, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&app_token, token, __ATOMIC_SEQ_CST);
+}
+static BOOL gdi_lease(struct dd_lease *out) {
+  if (!gdi_leased)
+    return 0;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    struct u32_window *w = &u32_windows[i];
+    if (w->handle && !w->parent && !w->destroying && w->lease.active && w->lease.token) {
+      *out = w->lease;
+      return 1;
+    }
+  }
+  return 0;
+}
+/* ROOT's damage R (root-surface coordinates) as screen pixels of the lease. */
+void u32_display_gdi_damage(struct u32_window *root, RECT r) {
+  if (!gdi_leased || !root || root->parent)
+    return;
+  POINT o = u32_surface_origin(root);
+  OffsetRect(&r, o.x, o.y);
+  if (IsRectEmpty(&r))
+    return;
+  gdi.damaged = 1;
+  /* Merge only while the union stays inside ROOT: a union across windows
+   * could cover pixels no GDI window owns (the program's own frame). */
+  RECT inside = {o.x, o.y, o.x + (LONG)root->surface.width, o.y + (LONG)root->surface.height};
+  for (UINT i = 0; i < gdi.n; i++) {
+    RECT both, cut;
+    UnionRect(&both, &gdi.dirty[i], &r);
+    if (IntersectRect(&cut, &both, &inside) && EqualRect(&cut, &both)) {
+      gdi.dirty[i] = both;
+      return;
+    }
+  }
+  if (gdi.n < GDI_RECTS)
+    gdi.dirty[gdi.n++] = r;
+  else
+    gdi.full = 1; /* too many separate updates: recompose the whole screen */
+}
+static DWORD gdi_pixel(DWORD p, DWORD bpp) {
+  return bpp == 32 ? p & 0xffffffu
+                   : ((p >> 8) & 0xf800u) | ((p >> 5) & 0x7e0u) | ((p >> 3) & 0x1fu);
+}
+/* Compose AREA (screen pixels inside the lease) from this process's visible
+ * top-level windows, bottom to top; with BLACK, uncovered pixels are black. */
+static void gdi_compose(RECT area, BOOL black) {
+  struct u32_window *order[U32_WINDOWS];
+  UINT n = 0;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    struct u32_window *w = &u32_windows[i];
+    if (!w->handle || w->parent || w->destroying || !w->surface.pixels || w->surface.format != 1 ||
+        !IsWindowVisible(w->handle) || IsIconic(w->handle))
+      continue;
+    UINT at = n++;
+    while (at && order[at - 1]->z > w->z) {
+      order[at] = order[at - 1];
+      at--;
+    }
+    order[at] = w;
+  }
+  UINT bytes = gdi.bpp / 8;
+  if (black)
+    for (LONG y = area.top; y < area.bottom; y++)
+      w32_fill(gdi.pixels + y * gdi.pitch + area.left * bytes, 0, (area.right - area.left) * bytes);
+  for (UINT k = 0; k < n; k++) {
+    struct u32_window *w = order[k];
+    POINT o = u32_surface_origin(w);
+    RECT r = {o.x, o.y, o.x + (LONG)w->surface.width, o.y + (LONG)w->surface.height}, cut;
+    if (!IntersectRect(&cut, &r, &area))
+      continue;
+    for (LONG y = cut.top; y < cut.bottom; y++) {
+      const uint8_t *src = (const uint8_t *)w->surface.pixels + (y - o.y) * w->surface.pitch + (cut.left - o.x) * 4;
+      uint8_t *dst = gdi.pixels + y * gdi.pitch + cut.left * bytes;
+      for (LONG x = cut.left; x < cut.right; x++, src += 4, dst += bytes) {
+        DWORD v = gdi_pixel(w32_u32(src), gdi.bpp);
+        if (bytes == 4) w32_put32(dst, v);
+        else w32_put16(dst, (uint16_t)v);
+      }
+    }
+  }
+}
+static BOOL gdi_submit(const RECT *area) {
+  struct ciuki_w32_display_args a = {.header = {1, sizeof(a), W32_DISPLAY, 0},
+                                     .action = W32_DISPLAY_FRAME,
+                                     .token = gdi.token,
+                                     .generation = gdi.generation,
+                                     .address = U32_PTR(gdi.pixels)};
+  if (area) {
+    a.first = (DWORD)area->left | (DWORD)area->top << 16;
+    a.count = (DWORD)(area->right - area->left) | (DWORD)(area->bottom - area->top) << 16;
+  }
+  gdi.busy = 1;
+  /* FRAME paces to the presenter's slot; never hold USER across it. The
+   * shadow belongs to this call while BUSY. */
+  UINT saved = u32_suspend();
+  int32_t r = (int32_t)u32_backend.gate(CIUKI_SYS_W32, U32_PTR(&a), sizeof(a), 0);
+  u32_resume(saved);
+  gdi.busy = 0;
+  return r >= 0 && !a.error && a.result;
+}
+void u32_display_gdi_present(void) {
+  struct dd_lease l;
+  if (gdi.busy)
+    return;
+  if (!gdi_lease(&l) || (l.bpp != 16 && l.bpp != 32) || l.width > 2048 || l.height > 2048 ||
+      l.pitch < l.width * (l.bpp / 8)) {
+    gdi.token = gdi.generation = 0;
+    gdi.n = 0;
+    gdi.damaged = 0;
+    if (gdi.pixels && !gdi_leased) { /* the lease ended: give the shadow back */
+      u32_free(gdi.pixels);
+      gdi.pixels = 0;
+      gdi.bytes = 0;
+    }
+    return;
+  }
+  if (l.token != gdi.token || l.generation != gdi.generation) {
+    DWORD bytes = l.pitch * l.height;
+    if (bytes > gdi.bytes) {
+      u32_free(gdi.pixels);
+      gdi.pixels = u32_alloc(bytes);
+      gdi.bytes = gdi.pixels ? bytes : 0;
+      if (!gdi.pixels)
+        return;
+    }
+    gdi.token = l.token; gdi.generation = l.generation;
+    gdi.width = l.width; gdi.height = l.height; gdi.bpp = l.bpp; gdi.pitch = l.pitch;
+    gdi.granted = u32_ticks();
+    gdi.full = 1; /* updates recorded since the grant are kept (GDI_DAMAGE runs first) */
+    /* A mode change repaints the whole screen with the windows' contents
+     * (Windows 98 redraws every window after it); the window surfaces
+     * already hold them, so the composition needs no new paint. */
+    gdi.damaged = 1;
+  }
+  BOOL app = __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == l.token &&
+             __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == l.generation;
+  RECT screen = {0, 0, (LONG)gdi.width, (LONG)gdi.height};
+  if (gdi.full && !app) {
+    /* A program that presents its own frames within the grace period
+     * keeps the screen for its first frame. */
+    if (!gdi.damaged || (int32_t)(u32_ticks() - gdi.granted) < GDI_GRACE_MS)
+      return;
+    gdi_compose(screen, 1);
+    if (gdi_submit(0)) {
+      gdi.full = 0;
+      gdi.n = 0;
+      gdi.damaged = 0;
+      display_record("gdi-frame", 0, gdi.width, gdi.height, gdi.bpp, 1, 0);
+    }
+    return;
+  }
+  if (gdi.full) { /* the program presents its own frames: from now on only new GDI paints */
+    gdi.full = 0;
+    gdi.n = 0;
+    gdi.damaged = 0;
+    return;
+  }
+  while (gdi.n) {
+    RECT r;
+    if (!IntersectRect(&r, &gdi.dirty[0], &screen)) {
+      gdi.dirty[0] = gdi.dirty[--gdi.n];
+      continue;
+    }
+    gdi_compose(r, 0);
+    if (!gdi_submit(&r))
+      return; /* keep the update for the next flush (refused/busy) */
+    if (gdi.n && gdi.token == l.token)
+      gdi.dirty[0] = gdi.dirty[--gdi.n];
+    else
+      break;
+  }
 }
 
 /* f7 (Quake III Arena): ChangeDisplaySettings and EnumDisplaySettings.
@@ -542,8 +759,12 @@ static BOOL enum_settings(const char *device, DWORD index, uint8_t *dm, const st
         if (mode_valid(&d, sizes[k][0], sizes[k][1], b) && n++ == index) {
           w = sizes[k][0]; h = sizes[k][1]; bpp = b;
         }
-    if (!bpp)
+    if (!bpp) {
+      /* fx-hlvideo: one record when a program reaches the end of the list:
+       * how many modes it was offered (result = INDEX). */
+      display_record("enum-settings", 0, d.width, d.height, desktop_bpp(&d), (LONG)index, 18);
       return u32_fail(18); /* ERROR_NO_MORE_FILES: past the last mode */
+    }
   }
   w32_put32(dm + l->fields, DM_BITSPERPEL_ | DM_PELSWIDTH_ | DM_PELSHEIGHT_ |
                                 DM_DISPLAYFLAGS_ | DM_DISPLAYFREQUENCY_);

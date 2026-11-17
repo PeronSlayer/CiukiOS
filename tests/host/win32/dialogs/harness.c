@@ -735,6 +735,23 @@ static void frame(const char *name) {
                                                    WM_PAINT, 1);
        guard++)
     DispatchMessageA(&pending);
+  /* fx-caretblink: a caret shows only in the foreground window that has the focus, as on the
+   * desktop, which activates the top-most captioned window. The frames show that window as the
+   * desktop would, so its focused edit draws its caret. */
+  {
+    struct u32_window *top = 0;
+    for (UINT i = 0; i < U32_WINDOWS; i++) {
+      struct u32_window *w = &u32_windows[i];
+      if (w->handle && !(w->style & WS_CHILD) && (w->style & WS_VISIBLE) && w->surface.pixels &&
+          (w->style & WS_CAPTION) == WS_CAPTION && (!top || w->z > top->z))
+        top = w;
+    }
+    if (top && u32_foreground != top->handle) {
+      CHECK(SetForegroundWindow(top->handle));
+      u32_activate(top, 1, 1);
+    }
+    u32_caret_sync();
+  }
   UINT sw = u32_screen_w, sh = u32_screen_h;
   uint32_t *screen = calloc((size_t)sw * sh, 4);
   CHECK(screen);

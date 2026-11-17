@@ -116,6 +116,7 @@ class Audio(unittest.TestCase):
         p=subprocess.run([exe],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('PASS MIDI tempo',p.stdout)
+        self.assertIn('PASS MIDI error texts',p.stdout)
 
     def test_mmio(self):
         out=ROOT/'build/host/win32/audio';out.mkdir(parents=True,exist_ok=True)
