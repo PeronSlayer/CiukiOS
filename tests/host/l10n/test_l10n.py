@@ -360,7 +360,9 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn('"/system/locale/"', image.split("SFC_INCLUDE =")[1].split("IMAGE_BYTES")[0])
         self.assertIn("l10n_payloads", image)
         make = load("make_update_l10n", ROOT / "scripts/make_update.py")
-        self.assertIn("/system/locale/", make.INCLUDE[:-4])
+        # The whole tuple: the baseline grows at its tail (dos bases, soundfonts), so a
+        # fixed slice from the end silently stops covering the locale entry.
+        self.assertIn("/system/locale/", make.INCLUDE)
 
     def test_check_runs_in_the_canonical_build(self):
         makefile = (ROOT / "Makefile").read_text()

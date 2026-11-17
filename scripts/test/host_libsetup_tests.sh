@@ -31,7 +31,8 @@ clang "${flags[@]}" -Dopen=st_native_open -Dread=st_native_read -Dwrite=st_nativ
     -Dtime=st_native_time -c sdk/libsetup/native.c -o "$out/native.o"
 clang "${flags[@]}" -Dopen=st_native_open -Dclose=st_native_close -c sdk/libsetup/native_media.c -o "$out/native_media.o"
 clang "${flags[@]}" -Dopen=st_native_open -Dwrite=st_native_write -Dfsync=st_native_sync -Dclose=st_native_close \
-    -Dmkdir=st_native_mkdir -Drename=st_native_rename -Dunlink=st_native_unlink -c apps/desktop/settings_io.c -o "$out/settings_io.o"
+    -Dmkdir=st_native_mkdir -Drename=st_native_rename -Dunlink=st_native_unlink \
+    -Dmkstemp=st_native_mkstemp -Dfcntl=st_native_fcntl -c apps/desktop/settings_io.c -o "$out/settings_io.o"
 ar rcs "$out/libsetup.a" "$out/txn.o" "$out/manifest.o" "$out/native.o" "$out/native_media.o" "$out/settings_io.o"
 clang "${flags[@]}" \
     src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \

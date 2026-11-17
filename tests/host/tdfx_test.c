@@ -460,7 +460,9 @@ static void lifecycle(const char *name)
     CHECK(live_ops && !memcmp(saved,pixels,sizeof(saved)) && fake.native_draws==5);
     CHECK(live_ops->capabilities(live_ops->ctx)==(!strcmp(name,"cursorless") ? 1u : 3u));
     CHECK(!memcmp(cursor_saved,cursor_page,sizeof(cursor_saved))); /* setup didn't overwrite unknown cursor */
-    tdfx_driver.record(); tdfx_driver.record(); CHECK(logs==1);
+    /* fx-vesaddx logs one "[display] mode_driver" record when the driver binds; the
+     * deduplication under test is that record() itself logs a state once. */
+    unsigned before_record=logs; tdfx_driver.record(); tdfx_driver.record(); CHECK(logs-before_record==1);
     struct ciuki_display_engine_info info;
     display_driver_refresh(); display_driver_info(&info);
     CHECK(info.ready && !info.native_used && !strcmp(info.driver_id,"tdfx") && !strcmp(info.display_name,tdfx_driver.name));

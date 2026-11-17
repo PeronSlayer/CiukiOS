@@ -711,8 +711,8 @@ static void test_authority(void)
     CHECK(ctl(0, DISK_LEASE_RELEASE, &bad, sizeof(bad)) == -EOPNOTSUPP);
     bad.version = 1; bad.size = 8; CHECK(ctl(0, DISK_LEASE_RELEASE, &bad, sizeof(bad)) == -EINVAL);
     CHECK(ctl(0, DISK_LEASE_RELEASE, &q, 8) == -EINVAL);
-    /* fx-diskmgmt reserves 0x4409..0x440c; 0x440d is unused. */
-    CHECK(ctl(0, 0x440d, &q, sizeof(q)) == -ENOTTY && ctl(0, 0x4301, &q, sizeof(q)) == -ENOTTY);
+    /* fx-diskmgmt/fx-diskresize use 0x4409..0x440d; 0x440e is unused. */
+    CHECK(ctl(0, 0x440e, &q, sizeof(q)) == -ENOTTY && ctl(0, 0x4301, &q, sizeof(q)) == -ENOTTY);
     /* Holder 42. */
     OK(acquire(0));
     CHECK(saw("[disk] lease disk=0 pid=42 state=held reason=acquire"));

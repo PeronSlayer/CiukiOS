@@ -259,6 +259,10 @@ MAP = {
         'CIUKI_SECURITY_SERVICE_ACCEPT': ('the registered server role', CRED + '::extended_call(server,13'),
         'CIUKI_SECURITY_SERVICE_CANCEL': ('the requesting endpoint, before first dequeue', CRED + '::extended_call(t,14'),
         'CIUKI_SECURITY_SERVICE_LISTEN': ('the registered server role; readiness re-checks the role (fx-acceptwake)', CRED + '::extended_call(at,15'),
+        'CIUKI_SECURITY_REGISTRY_CACHE_QUERY': ('any live process; no session id, no flags; reports the registry cache readiness bits (fx-regcache)',
+                                                'tests/host/security/registry_adapter_test.c::CIUKI_SECURITY_REGISTRY_CACHE_QUERY'),
+        'CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH': ('SYSTEM role with a registry cache bit only; begin/commit pair, EBUSY while writing (fx-regcache)',
+                                                  'tests/host/security/registry_adapter_test.c::CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH'),
         'CIUKI_SECURITY_SPAWN_REMOTE': ('SYSTEM hops of the SSH service lineage only; sessionless Administrators+Users template of the authenticated uid; pipe-only fd map; audited (fx-ota ssh)',
                                         CRED + '::test_security_remote_spawn'),
     },
@@ -439,6 +443,7 @@ MAP['devctl'] = {
     'DISK_PARTITION_ACQUIRE': (ADMIN + '; table-only lease preserving mounted/system extents', DEV + '::DISK_PARTITION_ACQUIRE'),
     'DISK_PARTITION_FORMAT': (ADMIN + '; lease holder, exact unmounted non-system FAT extent', 'tests/host/fs/test_diskmgmt.c::DISK_PARTITION_FORMAT'),
     'DISK_PARTITION_INFO': (ADMIN + '; exact extent, copied FAT family/label only', 'tests/host/fs/test_diskmgmt.c::DISK_PARTITION_INFO'),
+    'DISK_PARTITION_RESIZE': (ADMIN + '; lease holder, exact unmounted non-system FAT extent, journalled power-loss-safe apply (fx-diskresize)', 'tests/host/fs/test_diskresize_stack.c::DISK_PARTITION_RESIZE'),
     'DISK_PARTITION_RESCAN': (ADMIN + '; lease holder, exact selected extent; system disk requires restart', 'tests/host/fs/test_diskmgmt.c::DISK_PARTITION_RESCAN'),
     'INPUT_HID_GET_CAPS': (GRANT + ' (input owner)', 'tests/host/usb/hid_abi_test.c::INPUT_HID_GET_CAPS'),
     'INPUT_HID_GET_STATE': (GRANT + ' (input owner)', 'tests/host/usb/hid_abi_test.c::INPUT_HID_GET_STATE'),
@@ -568,7 +573,7 @@ def check_defaults(root):
         ('src/kernel/core/syscall.c', 'r = file_syscall(tf) ? (int32_t)tf->eax : desktop_fd_syscall(tf) ? (int32_t)tf->eax : proc_syscall(tf);',
          'native default routes file -> desktop fd -> process'),
         ('src/kernel/proc/syscalls_proc.c', 'default: return -ENOSYS;', 'proc_syscall default ENOSYS'),
-        ('src/kernel/proc/security.c', 'if (a.operation < 1 || a.operation > 16) return -EINVAL;', 'call 101 range'),
+        ('src/kernel/proc/security.c', 'if (a.operation < 1 || a.operation > CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH) return -EINVAL;', 'call 101 range'),
         ('src/kernel/proc/security.c', 'if (input.link.service<1 || input.link.service>6) return -EINVAL;', 'call 101 service range'),
         ('src/kernel/proc/syscalls_sysvc.c', 'default: return 0;', 'call 99 SYSTEM services: unknown op not serviced'),
         ('src/kernel/proc/syscalls_recovery.c', 'if (op != CIUKI_RECOVERY_SET && op != CIUKI_RECOVERY_ENABLE) return -EINVAL;', 'call 99 remaining ops EINVAL'),
@@ -601,8 +606,9 @@ def check_defaults(root):
         problems.append(f'channel.c max_op LOGON {bounds.get("LOGON")} differs from LGN_OP_ENROLL_SOURCE {lgn}')
     if bounds.get('OWNER') != 14 or not owner_last:
         problems.append('channel.c max_op OWNER differs from the OWNER query table (14)')
-    if len(call101(root)) != 16:
-        problems.append(f'security_syscall serves {len(call101(root))} operations, its range check says 16')
+    # The range check names the last operation, CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH (18).
+    if len(call101(root)) != 18:
+        problems.append(f'security_syscall serves {len(call101(root))} operations, its range check says 18')
     problems += check_unknown_probes(root)
     return problems
 

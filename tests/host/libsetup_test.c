@@ -213,6 +213,16 @@ int st_native_unlink(const char *full) {
     char d;const char *rel;int e=native_path(full,&d,&rel);char path[272];if(!e)path_of(path,sizeof(path),d,rel);
     if(!e)e=vfs_delete(&H.table,path);if(e){errno=-e;return -1;}return 0;
 }
+/* The atomic settings writer (cfg_write_at) creates its temporary with mkstemp and sets FD_CLOEXEC:
+ * both go to the model volume like every other call of that object. */
+int st_native_mkstemp(char *name)
+{
+    static unsigned counter; size_t n=strlen(name);
+    if(n<6 || strcmp(name+n-6,"XXXXXX")) { errno=EINVAL;return -1; }
+    snprintf(name+n-6,7,"%06u",++counter%1000000u);
+    return st_native_open(name,O_CREAT|O_EXCL|O_RDWR,0600);
+}
+int st_native_fcntl(int fd,int command,...) { (void)fd;(void)command;return 0; }
 long st_native_time(long *out) { if(out)*out=1792700000;return 1792700000; }
 int ciuki_devices(struct ciuki_devices_info *d) { d->count=0;return 0; }
 int st_test_devctl(int h,uint32_t op,void *data,uint32_t bytes)

@@ -415,7 +415,8 @@ static void failures_and_probe(void)
         CHECK(sis_sync(&engine)==-EIO && !engine.cpu_safe); presenter=0;
         setup(gen,32); CHECK(!attempt_begin(&volume_fs)); model.corrupt=true;
         CHECK(start_with_io(&display,&fake_io) && !engine.quarantined && marker_size && engine.cpu_safe);
-        CHECK(!attempt_end(&volume_fs) && !sis_stop(&engine));
+        /* sis_stop programs the card (cursor off, sequencer restore): presenter context only. */
+        CHECK(!attempt_end(&volume_fs)); presenter=1; CHECK(!sis_stop(&engine)); presenter=0;
     }
     for (unsigned failure=1;failure<=6;failure++) {
         setup(SIS_315,32); fs_failure=(int)failure;

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "settings.h"
+#include "wallpaper.h"
 #include "theme.h"
 static struct ciuki_settings a,b;
 static char text[CFG_TEXT_MAX],hex[AP_HEX_BYTES+1];
@@ -52,7 +53,8 @@ int main(void)
     n=cfg_format(&a,text,sizeof(text)); assert(n);
     cfg_defaults(&b); assert(!cfg_parse(&b,text,n));
     assert(!cfg_desktop_theme_use(&b,"my desktop",&restored));
-    assert(!strcmp(b.wallpaper,"pattern:3") && b.wallpaper_mode==CFG_WALL_TILE);
+    /* fx-cpia3: a "pattern:N" value is stored as the legacy pattern selection (wallpaper "none"). */
+    assert(!strcmp(b.wallpaper,"none") && b.wallpaper_pattern==DESK_WALL_LEGACY_FIRST+3 && b.wallpaper_mode==CFG_WALL_TILE);
     assert(b.saver_kind==2 && b.saver_seconds==120 && b.pointer_scheme==2 && b.document_icon==1 && b.recycle_icon==1);
     assert(restored.enabled && restored.volume==75 && !strcmp(restored.file[0],"startup.wav"));
     assert(!memcmp(&a.appearance,&b.appearance,sizeof(a.appearance)));

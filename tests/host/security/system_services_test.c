@@ -1104,7 +1104,7 @@ static void h13_native(void)
         H13_REFUSED(&alice, "unknown syscall", h13_proc(&alice, unknown_nr[i], USER, 64, 0), -ENOSYS, -ENOSYS);
     /* fx-census: probes stay unassigned (15 is SERVICE_LISTEN, call 99 op 13
      * UPDATE); policy_census.check_unknown_probes rejects a served number. */
-    static const uint32_t unknown_101[] = {0, 17, 64, 255, 0xffffffffu};
+    static const uint32_t unknown_101[] = {0, 19, 64, 255, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_101) / sizeof(*unknown_101); i++)
         H13_REFUSED(&alice, "unknown call-101 operation", h13_security(&alice, unknown_101[i], 0, 0), -EINVAL, -EINVAL);
     /* fx-ota ssh: 16 (SPAWN_REMOTE) is the SSH service lineage's alone. */

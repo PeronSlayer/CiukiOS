@@ -1475,7 +1475,7 @@ __attribute__((noinline)) static void test_menu_icons(void)
     desk_menu_open(&d,SH_MENU_NEW,0,0);assert(d.sh.menus[0].count==5);
     /* Start > Settings > Input > Keyboard keeps keyboard submenu traversal. */
     desk_menu_open(&d,SH_MENU_START,0,0);d.sh.menus[0].hot=item_at(&d.sh.menus[0],"Settings");key(&d,DU_KEY_RIGHT);
-    assert(d.sh.levels==2);d.sh.menus[1].hot=item_at(&d.sh.menus[1],"Input");key(&d,DU_KEY_RIGHT);
+    assert(d.sh.levels==2);d.sh.menus[1].hot=item_at(&d.sh.menus[1],"Hardware and Sound");key(&d,DU_KEY_RIGHT);
     assert(d.sh.levels==3); key(&d,DU_KEY_LEFT); assert(d.sh.levels==2);
     desk_menu_open(&d,SH_MENU_START,0,0);
     const char *run=d.sh.menus[0].items[item_at(&d.sh.menus[0],"Run...")].icon;

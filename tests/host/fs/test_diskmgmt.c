@@ -716,7 +716,7 @@ static void live_delete_boundaries(void)
     OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));
     printf("PASS live mounted-data deletion: %u power cuts across clean unmount and table commit, four persistence modes, exact old/new table, no system-data writes\n",cases);
 }
-static void background_open_identity(void)
+static void dirty_volume_mount(void)
 {
     storage_destroy(store);fake_reset(&media);media.reorder=false;slot=0;
     OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));
@@ -731,6 +731,10 @@ static void background_open_identity(void)
     }
     memset(bytes,0,512);memcpy(bytes,"EMPTY   BIN",11);bytes[11]=FAT_ATTR_ARCHIVE;fs_wr16(bytes+26,3);OK(fake_raw_write(&media,root,bytes));
     OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));
+}
+static void background_open_identity(void)
+{
+    dirty_volume_mount();uint8_t bytes[512];
     struct storage_volume *v=&store->volumes[3];CHECK(v->fat.mount_pending && v->fat.readonly);
     struct vfs_table handles;OK(vfs_table_init(&store->vfs,&handles,3));
     int empty=vfs_open(&handles,"D:/EMPTY.BIN",VFS_READ,VFS_DENY_NONE,0);CHECK(empty>=0);
@@ -743,13 +747,17 @@ static void background_open_identity(void)
     for(unsigned turn=0;turn<3000;turn++) { v->census_next_ms=0;(void)storage_census_service(store,fs_now_ms()); }
     CHECK(media.reads==reads && media.writes==writes && media.flush_calls==flushes);
     OK(storage_enable_write(store,3));
+    /* Transient conditions only: each one ends and the same recovery must
+     * still complete afterwards. A failed writer or a replaced medium is a
+     * terminal outcome (see background_terminal_outcomes). */
     for(unsigned mode=0;mode<7;mode++) {
-        store->setup_mode=mode==0;store->writer_error=mode==1 ? -FS_EIO : 0;
+        if(mode==1 || mode==5) continue;
+        store->setup_mode=mode==0;store->writer_error=0;
         store->vfs.volumes[3]=mode==2 ? 0 : &v->fat;
         store->raw[0].lease.state=mode==3 ? CIUKI_DISK_LEASE_HELD : CIUKI_DISK_LEASE_NONE;
         store->raw[1].dev=mode==4 ? &media.dev : 0;
         store->raw[1].lease.state=mode==4 ? CIUKI_DISK_LEASE_PUBLISHED : CIUKI_DISK_LEASE_NONE;
-        media.dev.media_generation=mode==5 ? 1 : 0;v->formatting=mode==6;
+        media.dev.media_generation=0;v->formatting=mode==6;
         for(unsigned turn=0;turn<3000;turn++) { v->census_next_ms=0;(void)storage_census_service(store,fs_now_ms()); }
         CHECK(media.reads==reads && media.writes==writes && media.flush_calls==flushes && v->fat.mount_pending);
     }
@@ -770,6 +778,27 @@ static void background_open_identity(void)
     OK(vfs_close(&handles,other));OK(vfs_close(&handles,empty));vfs_table_destroy(&handles);
     storage_destroy(store);fake_reset(&media);OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));
     puts("PASS background recovery ownership: zero I/O without write authorization, during Setup, writer failure, detach, own/alias lease, replacement media or format; open VFS metadata refreshed before cluster reuse");
+}
+/* fx-scandiskboot: a pending dirty-volume check whose write authorization can
+ * never arrive (writer failure, replaced medium) ends in the terminal FAILED
+ * state without a single read, write or flush, and the volume stays read-only
+ * instead of holding the mount gate forever. */
+static void background_terminal_outcomes(void)
+{
+    for(unsigned mode=0;mode<2;mode++) {
+        dirty_volume_mount();
+        struct storage_volume *v=&store->volumes[3];CHECK(v->fat.mount_pending && v->fat.readonly);
+        OK(storage_enable_write(store,3));
+        CHECK(v->write_requested);
+        unsigned reads=media.reads,writes=media.writes,flushes=media.flush_calls;
+        if(mode==0) store->writer_error=-FS_EIO; else media.dev.media_generation=1;
+        for(unsigned turn=0;turn<3000;turn++) { v->census_next_ms=0;(void)storage_census_service(store,fs_now_ms()); }
+        CHECK(media.reads==reads && media.writes==writes && media.flush_calls==flushes);
+        CHECK(!v->fat.mount_pending && v->fat.readonly && v->scan_state==CIUKI_SCAN_FAILED);
+        store->writer_error=0;media.dev.media_generation=0;
+        storage_destroy(store);fake_reset(&media);OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));
+    }
+    puts("PASS background recovery terminal outcomes: writer failure and replaced medium fail the pending check with zero I/O");
 }
 struct deletion_hold { bool entered, release; };
 static void *hold_second_drive(void *arg)
@@ -840,7 +869,7 @@ int main(int argc,char **argv)
     CHECK(argc==2);OK(fake_open(&media,argv[1]));media.undo_enabled=true;
     store=storage_get();OK(storage_setup(store,0));OK(storage_add_disk(store,0,&media.dev));CHECK(store->vfs.volumes[2]);
     OK(fake_raw_read(&media,0,original));table=malloc(sizeof(*table));CHECK(table);disk_set_backend(&backend);
-    background_open_identity();multi_volume_delete();live_delete_boundaries();all_table_boundaries();cut_primary();safety();cut_logical();logical();crafted_kernel_refusals();disk0_busy();race_exclusion();model_and_failures();
+    background_open_identity();background_terminal_outcomes();multi_volume_delete();live_delete_boundaries();all_table_boundaries();cut_primary();safety();cut_logical();logical();crafted_kernel_refusals();disk0_busy();race_exclusion();model_and_failures();
     /* Remount only the newly formatted non-system partition through the
      * same publication path. Reserve D: for an optical drive first. */
     storage_destroy(store);OK(storage_setup(store,0));slot=1;store->raw[1].dev=&media.dev;

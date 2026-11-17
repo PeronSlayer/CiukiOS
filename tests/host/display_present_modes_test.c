@@ -116,8 +116,10 @@ int DISPLAY_MODE_TEST_MAIN(void)
             struct proc_thread t={.process=&desktop};
             struct ciuki_w32_display_args a={.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x111,.scale=1,
                 .surface={640,480,2560,640*480*4,CIUKI_PRESENT_XRGB8888}};
-            /* The display service maps failed mode transactions to EIO. */
-            assert(!w32_display_call(&t,&a) && a.error==EIO && !a.result);
+            /* fx-hlmode: an unfinished BIOS preparation is a transient refusal; the
+             * delegated boundary preserves ETIMEDOUT so USER retries (only
+             * firmware programming/decode/commit errors become EIO). */
+            assert(!w32_display_call(&t,&a) && a.error==ETIMEDOUT && !a.result);
             assert(!display_present_active() && !suspended && !accel_stops && !switches && !native_begins);
             assert(fbdev_get()->present && fbdev_get()->mode_id==0x118 && render3d_preparing);
             fbdev_render3d_prepared(); probe_sleep=0;
@@ -157,7 +159,7 @@ int DISPLAY_MODE_TEST_MAIN(void)
         hl.action=W32_DISPLAY_REVOKE;
         assert(!w32_display_call(&thread,&hl));
         if (stuck) {
-            assert(hl.error==EIO && init_waits==5000 && display_present_active() && suspended);
+            assert(hl.error==ETIMEDOUT /* transient: the desktop retries */ && init_waits==5000 && display_present_active() && suspended);
             struct ciuki_w32_display_args frame=hl; frame.action=W32_DISPLAY_FRAME;
             assert(!w32_display_call(&thread,&frame) && frame.error==EACCES);
             /* No stale-token EACCES: the same invalidated tuple still owns
@@ -191,7 +193,12 @@ int DISPLAY_MODE_TEST_MAIN(void)
         g_ticks+=50; assert(!w32_display_call(&thread,&held) && held.error);
         g_ticks+=100; assert(!w32_display_call(&thread,&held));
         struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
-        assert(!display_recovery_query(&q) && q.desktop_mode==0x118);
+        assert(!display_recovery_query(&q));
+        /* fx-hlmode: a writer still initializing refuses with a transient
+         * ETIMEDOUT, which spends no hardware recovery budget: three timed
+         * attempts wait 5000 polls each, no safe mode, reset or text mode. */
+        if (failure==3) assert(q.state==CIUKI_DISPLAY_RECOVERY_NORMAL);
+        else assert(q.desktop_mode==0x118);
         if (!failure) {
             assert(!held.error && q.state==CIUKI_DISPLAY_RECOVERY_SAFE && q.current_mode==0x112);
             assert(fbdev_get()->present && fbdev_get()->width==640 && fbdev_get()->bpp==32 && !text_calls);
@@ -199,8 +206,10 @@ int DISPLAY_MODE_TEST_MAIN(void)
             assert(!held.error && q.state==CIUKI_DISPLAY_RECOVERY_TEXT && q.current_mode==3 && text_calls==1);
             assert(!fbdev_get()->present && !awaiting_frame);
         } else {
-            assert(held.error && q.state==CIUKI_DISPLAY_RECOVERY_BLOCKED && suspended && display_present_active());
-            if (failure==3) assert(init_waits==20000 && !text_calls && switches==1);
+            if (failure==3) {
+                assert(held.error==ETIMEDOUT && suspended && display_present_active());
+                assert(init_waits==15000 && !text_calls && switches==1);
+            } else assert(held.error && q.state==CIUKI_DISPLAY_RECOVERY_BLOCKED && suspended && display_present_active());
             fail_desktop_only=fail_safe_only=false; text_error=0; accel_initializing=false; probe_sleep=NULL;
             g_ticks+=1000; display_present_poll();
             assert(!display_present_active() && !suspended && fbdev_get()->mode_id==0x118);

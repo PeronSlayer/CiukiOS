@@ -301,7 +301,8 @@ static void nogate(void)
 {
     const struct render3d_host host={0,allocate,free_memory,software_clock,0};
     for (unsigned variant=0;variant<5;variant++) {
-        tdfx3d_precision_gate=variant==1;
+        /* Variant 4 (a Q1 colour difference) refuses only under the gate; gate off it is a diagnostic. */
+        tdfx3d_precision_gate=variant==1 || variant==4;
         texture_setup(0,8,R3D_ARGB4444,false);
         device.mode_width=96; device.mode_height=80;
         m.color_bias=variant<2 || variant==4 ? 24 : 0; m.bias_minimum=variant==4;

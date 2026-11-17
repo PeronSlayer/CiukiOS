@@ -452,14 +452,14 @@ static void qualification(void)
 static void nogate(void)
 {
     for (unsigned variant=0;variant<6;variant++) {
-        uc3d_precision_gate=variant==1;
+        uc3d_precision_gate=variant==1 || variant==5;
         uc_prepare(64,64);
         int err=uc3d_probe_minimum(&uc_device,&host); assert(!err);
         if (variant<2) uc_fake.color_bias=6;
         if (variant==2) uc_fake.hang_after_draw=true;
         if (variant==3) uc_fake.corrupt_guard=true;
         if (variant==4) uc_fake.force_affine=true;
-        if (variant==5) uc_fake.color_bias=6; /* before Q1: the minimum still decides */
+        if (variant==5) uc_fake.color_bias=6; /* before Q1, gate on: the minimum refuses (gate off it is a diagnostic, checked below) */
         if (variant==5) err=uc3d_probe(&uc_device,&host);
         else err=uc3d_probe_fullsize(&uc_device,&host,64,64);
         printf("VIA nogate variant=%u: err=%d mismatches=%u lost=%u expected=%08x actual=%08x\n",variant,err,
@@ -469,6 +469,12 @@ static void nogate(void)
         if (variant==2 || variant==3) assert(uc_device.lost && uc_engine.quarantined);
         uc_finish();
     }
+    /* Gate off (driver rule 1): a Q1 colour difference from the scalar model is
+     * a diagnostic; the minimum still refuses a hang or a guard overrun above. */
+    uc3d_precision_gate=false;
+    uc_prepare(64,64); uc_fake.color_bias=6;
+    assert(!uc3d_probe_minimum(&uc_device,&host) && !uc_device.lost && uc_device.oracle_mismatches);
+    uc_finish();
     /* The whole probe with the gate off: Q1, Q2 and Q4 qualify, no Q3. */
     uc3d_precision_gate=false;
     uc_prepare(64,64); uc_fake.force_affine=true;

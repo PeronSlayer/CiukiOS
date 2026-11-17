@@ -13,7 +13,8 @@ SYMBOLS = ('fat_mount', 'disk_raw', 'progress_require', 'fatal', 'boot_info',
            'sector', 'cv_init', 'cv_active', 'disk_read', 'system_cluster',
            'directory_find', 'file_open', 'file_getc', 'file_seek', 'found_size',
            'kernel_name', 'partition_field', 'fat_type', 'cluster_bytes', 'cv_crc',
-           'layout_floor_check')  # NDISASM sync after embedded ELF error strings
+           'layout_floor_check',   # NDISASM sync after embedded ELF error strings
+           'resize_replay')        # fx-diskresize: code follows the cv_* data words, NDISASM needs a seed
 
 class BootConversionTests(unittest.TestCase):
     def test_assembled_loader_and_real_redo(self):
