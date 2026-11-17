@@ -9,6 +9,17 @@
 #include "../../../src/kernel/fs/scandisk.h"
 #pragma clang diagnostic pop
 
+/* fx-diskresize: dosfstools' fsck.fat as the independent oracle, on the
+ * image file itself after an orderly shutdown (no changes, exit status 0). */
+static const char *image_path;
+static unsigned fsck_runs;
+static void fsck_clean(const char *when)
+{
+    char command[600];
+    snprintf(command,sizeof(command),"fsck.fat -n '%s' >/dev/null 2>&1",image_path);
+    if (system(command)!=0) { fprintf(stderr,"fsck.fat -n reports changes %s\n",when); exit(1); }
+    fsck_runs++;
+}
 static uint32_t fat_flags(struct fake *f, unsigned copy)
 {
     uint8_t b[512], sector[512]; OK(fake_raw_read(f,0,b));
@@ -43,14 +54,23 @@ static void skipped(bool lazy, bool hard, bool disabled, bool orphan, const char
     storage_scandisk_policy(s,disabled ? 0 : CBI_F_SCANDISK_SKIP,disabled);
     OK(storage_enable_write(s,2));
     storage_system_volume_settle(s,v);
-    CHECK(v->fat.readonly && !v->fat.writable_session && v->scan_state==CIUKI_SCAN_SKIPPED);
-    CHECK(!v->fat.dirty_recovered && !v->write_sequence);
+    /* fx-diskresize (owner lockout 2026-11-16): Skip omits the repair, not
+     * the proof; a consistent C: is writable before logon, dirty kept. */
+    CHECK(!v->fat.mount_pending && v->fat.scan_complete && !v->fat.readonly && v->fat.writable_session);
+    CHECK(v->fat.dirty_preserved && !v->fat.dirty_recovered && v->write_sequence>v->read_sequence);
     CHECK(!v->fat.repaired_lost && !v->fat.repaired_logs && !v->fat.repaired_copies);
+    if (!disabled || lazy) {
+        struct ciuki_scan_progress q={.action=CIUKI_SCAN_QUERY}; OK(storage_scan_progress(s,2,&q));
+        CHECK(q.state==CIUKI_SCAN_SKIPPED && q.percent==100 && !q.result);
+        char cause[80]; CHECK(!storage_readonly_info(2,cause,sizeof(cause)));
+    }
     if (orphan) {
         uint32_t value; OK(fat_get_cluster(&v->fat,lost,&value));
-        CHECK(value==0x0fffffffu);
+        CHECK(v->fat.lost_clusters && value==0x0fffffffu);
     }
-    CHECK(vfs_open(&table,"C:/SERVICE.CRS",VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0)==-FS_EROFS);
+    int fd=vfs_open(&table,"C:/SERVICE.CRS",VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0); CHECK(fd>=0);
+    size_t done; OK(vfs_write(&table,fd,"registry",8,&done)); CHECK(done==8);
+    OK(vfs_commit(&table,fd)); OK(vfs_close(&table,fd));
     stop(s,true);
     for (unsigned f=0;f<2;f++) {
         CHECK(!(fat_flags(&media[0],f)&0x08000000u));
@@ -63,8 +83,9 @@ static void skipped(bool lazy, bool hard, bool disabled, bool orphan, const char
     }
     s=start(); v=storage_volume(s,2); CHECK(v && v->fat.readonly);
     CHECK(v->fat.ro_reasons&FAT_RO_DIRTY); /* next boot still sees unclean state */
-    CHECK(vfs_open(&table,"C:/SERVICE.CRS",VFS_READ,VFS_DENY_NONE,0)==-FS_ENOENT);
-    stop(s,false);
+    fd=vfs_open(&table,"C:/SERVICE.CRS",VFS_READ,VFS_DENY_NONE,0); CHECK(fd>=0);
+    char data[8]; OK(vfs_read(&table,fd,data,8,&done)); CHECK(done==8 && !memcmp(data,"registry",8));
+    OK(vfs_close(&table,fd)); stop(s,false);
     struct ciuki_scandisk report={.flags=CIUKI_SCANDISK_FIX|(hard ? CIUKI_SCANDISK_THOROUGH : 0)};
     OK(scandisk_run(&media[0].dev,&report)); CHECK(report.flags&CIUKI_SCANDISK_RAN);
     /* Production boot remounts after ScanDisk, then the FAT write gate owns
@@ -73,6 +94,7 @@ static void skipped(bool lazy, bool hard, bool disabled, bool orphan, const char
     OK(storage_enable_write(s,2)); storage_system_volume_settle(s,v);
     CHECK(!v->fat.readonly && !v->fat.dirty_preserved); stop(s,true);
     for (unsigned f=0;f<2;f++) CHECK((fat_flags(&media[0],f)&0x0c000000u)==0x0c000000u);
+    fsck_clean("after Skip, the next start's ScanDisk and an orderly shutdown");
     reset();
 }
 static void refused(void)
@@ -157,6 +179,36 @@ static void unproved_tails(bool lazy)
         int fd=vfs_open(&table,"C:/PEER.BIN",VFS_READ,VFS_DENY_NONE,0); CHECK(fd>=0);
         char got[512]; OK(vfs_read(&table,fd,got,sizeof(got),&done));
         CHECK(done==sizeof(got) && !memcmp(got,bytes,sizeof(got))); OK(vfs_close(&table,fd));
+        /* fx-diskresize: the failed proof is reported (never a silent
+         * read-only C:) and the logon's "Run ScanDisk now" repairs it
+         * online, in this same start, with no reboot. */
+        struct ciuki_scan_progress q={.action=CIUKI_SCAN_QUERY}; OK(storage_scan_progress(s,2,&q));
+        CHECK(q.state==CIUKI_SCAN_FAILED && q.result<0);
+        char cause[80]; CHECK(storage_readonly_info(2,cause,sizeof(cause)));
+        if (!lazy) CHECK(!strncmp(cause,"unproved_tails",14));
+        if (kind&1) {
+            q.action=CIUKI_SCAN_START; OK(storage_scan_progress(s,2,&q));
+            CHECK(q.state==CIUKI_SCAN_CHECKING && q.percent==0);
+            unsigned turns=0;
+            while (v->fat.mount_pending && turns++<100000)
+                (void)storage_census_service(s,v->census_next_ms ? v->census_next_ms : (uint32_t)fs_now_ms());
+            q.action=CIUKI_SCAN_QUERY; OK(storage_scan_progress(s,2,&q));
+            CHECK(q.state==CIUKI_SCAN_READY && q.percent==100 && !v->fat.readonly && v->fat.writable_session);
+            CHECK(!storage_readonly_info(2,cause,sizeof(cause)));
+            OK(vfs_delete(&table,"C:/TAIL.BIN"));
+            OK(fat_get_cluster(&v->fat,peer,&value)); CHECK(value==0x0fffffffu);
+            stop(s,true);
+            s=start(); v=storage_volume(s,2); CHECK(v);
+            OK(storage_enable_write(s,2)); storage_system_volume_settle(s,v);
+            CHECK(!v->fat.readonly && !(v->fat.ro_reasons&FAT_RO_DIRTY));
+            CHECK(vfs_open(&table,"C:/TAIL.BIN",VFS_READ,VFS_DENY_NONE,0)==-FS_ENOENT);
+            fd=vfs_open(&table,"C:/PEER.BIN",VFS_READ,VFS_DENY_NONE,0); CHECK(fd>=0);
+            OK(vfs_read(&table,fd,got,sizeof(got),&done)); CHECK(done==sizeof(got) && !memcmp(got,bytes,sizeof(got)));
+            OK(vfs_close(&table,fd)); stop(s,true);
+            fsck_clean("after the online Run ScanDisk now repair");
+            reset();
+            continue;
+        }
         stop(s,false);
         /* Ordinary recovery still detaches the unsafe tail without
          * following/freeing the peer's proved cluster. */
@@ -167,13 +219,15 @@ static void unproved_tails(bool lazy)
         OK(fat_get_cluster(&v->fat,peer,&value)); CHECK(value==0x0fffffffu);
         fd=vfs_open(&table,"C:/PEER.BIN",VFS_READ,VFS_DENY_NONE,0); CHECK(fd>=0);
         OK(vfs_read(&table,fd,got,sizeof(got),&done)); CHECK(done==sizeof(got) && !memcmp(got,bytes,sizeof(got)));
-        OK(vfs_close(&table,fd)); stop(s,true); reset();
+        OK(vfs_close(&table,fd)); stop(s,true);
+        fsck_clean("after the next start's recovery");
+        reset();
     }
-    puts("PASS Skip gates unproved shared/empty/mirror-split tails before any write; normal recovery preserves peer data");
+    puts("PASS Skip gates unproved shared/empty/mirror-split tails before any write, reports them, online Start or normal recovery preserves peer data");
 }
 int main(int argc,char **argv)
 {
-    CHECK(argc==4); OK(fake_open(&media[0],argv[1]));
+    CHECK(argc==4); OK(fake_open(&media[0],argv[1])); image_path=argv[1];
     struct block_cache cache; struct fat_volume seed; struct fat_entry directory;
     OK(cache_init(&cache,128*1024));
     OK(fat_mount(&seed,&cache,&media[0].dev,0,media[0].dev.capacity,true));
@@ -188,6 +242,7 @@ int main(int argc,char **argv)
     skipped(lazy,false,false,true,NULL);
     unproved_tails(lazy);
     refused(); fake_close(&media[0]);
-    puts("PASS ScanDisk Skip: dirty fixed C: stays read-only, flags retained across shutdown/reboot, actual ScanDisk clears flags, hard gates and Setup retained");
+    printf("PASS fsck.fat -n clean at %u checkpoints (Skip then ScanDisk, online repair, next-start recovery)\n",fsck_runs);
+    puts("PASS ScanDisk Skip: consistent dirty C: writable after the proof (Windows 98 AutoScan), durable registry write, flags retained across shutdown/reboot, actual ScanDisk clears flags, unproved tails offer an online repair, hard gates and Setup retained");
     return 0;
 }

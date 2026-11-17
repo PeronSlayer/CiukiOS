@@ -2295,6 +2295,7 @@ _Static_assert(sizeof(struct ciuki_media_cd_position) == 48, "media cd position 
 #define DISK_PARTITION_FORMAT 0x440au /* ciuki_disk_format; leased unmounted FAT partition */
 #define DISK_PARTITION_RESCAN 0x440bu /* ciuki_disk_rescan; exact target only; system disk requires restart */
 #define DISK_PARTITION_INFO 0x440cu /* ciuki_disk_format; exact extent in, FAT family/label out */
+#define DISK_PARTITION_RESIZE 0x440du /* ciuki_disk_resize; fx-diskresize FAT resize/move */
 #define DISK_RECHECK 0x4408u        /* struct ciuki_disk_recheck */
 #define CIUKI_DISK_SLOTS 4u
 #define CIUKI_DISK_SECTOR 512u
@@ -2376,6 +2377,47 @@ struct ciuki_disk_request {
     uint32_t flags;
     uint32_t reserved;
 };
+/* fx-diskresize: Disk Management's Extend / Shrink / Resize-Move of a FAT
+ * partition (GNU parted's FAT resizer, fs/fatresize.h). QUERY, APPLY,
+ * SCHEDULE and CANCEL need the partition-editor lease; STATUS and ABORT only
+ * an administrator. The current extent must equal a table entry. APPLY
+ * resizes a data volume now (it is taken offline for the duration and
+ * published again under its letter); a system or busy volume answers EBUSY
+ * with CIUKI_RESIZE_RESTART, and SCHEDULE stores the request for the next
+ * start, which runs it before any volume is mounted. The start may only
+ * move right; the file system type never changes. */
+#define CIUKI_RESIZE_QUERY 0u
+#define CIUKI_RESIZE_APPLY 1u
+#define CIUKI_RESIZE_SCHEDULE 2u
+#define CIUKI_RESIZE_CANCEL 3u
+#define CIUKI_RESIZE_STATUS 4u
+#define CIUKI_RESIZE_ABORT 5u
+#define CIUKI_RESIZE_RESTART 1u      /* the volume needs SCHEDULE (system volume or in use) */
+#define CIUKI_RESIZE_CLEAN 2u        /* the FAT clean-shutdown and no-error bits are set */
+#define CIUKI_RESIZE_RUNNING 4u      /* STATUS: a resize is running now */
+#define CIUKI_RESIZE_SCHEDULED 1u    /* state: a request waits for the next start */
+#define CIUKI_RESIZE_COMMITTED 2u    /* state: an interrupted resize will complete at the next start */
+#define CIUKI_RESIZE_FAILED 3u       /* state: the request at the last start was refused (result) */
+struct ciuki_disk_resize {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;             /* CIUKI_RESIZE_* */
+    uint32_t start;              /* current extent: an exact table entry */
+    uint32_t sectors;
+    uint32_t new_start;          /* APPLY/SCHEDULE in; STATUS out: the pending request */
+    uint32_t new_sectors;
+    uint32_t flags;              /* out: CIUKI_RESIZE_RESTART/CLEAN/RUNNING */
+    uint32_t min_sectors;        /* QUERY out: the smallest size the resizer accepts */
+    uint32_t max_sectors;        /* QUERY out: the size reaching the next partition or the disk end */
+    uint32_t cluster_bytes;      /* QUERY out */
+    uint32_t fat_type;           /* QUERY out: 16 or 32 */
+    uint32_t state;              /* STATUS out: CIUKI_RESIZE_SCHEDULED/COMMITTED/FAILED, 0 none */
+    uint32_t percent;            /* STATUS out: progress of the running resize */
+    int32_t result;              /* out: 0 or -errno; STATUS: the error of a FAILED request */
+    uint32_t drive;              /* APPLY out: letter index published again, 0 when none */
+    char reason[64];             /* out: English diagnostic of a refusal */
+};
+_Static_assert(sizeof(struct ciuki_disk_resize) == 128, "disk resize ABI");
 /* ciuki_disk_lease.state */
 #define CIUKI_DISK_LEASE_NONE 0u
 #define CIUKI_DISK_LEASE_HELD 1u
@@ -3129,9 +3171,13 @@ struct ciuki_file_info {
 #define CIUKI_RECOVERY_REPORT 4u
 #define CIUKI_RECOVERY_SCAN_PROGRESS 14u
 /* Live fixed-volume integrity gate. QUERY is unprivileged. SKIP and START
- * require administrator/SYSTEM and storage broker permission. START resumes
- * a skipped check; it never overrides a hard read-only cause. No disk I/O
- * is performed by these controls; the storage worker owns bounded steps. */
+ * require administrator/SYSTEM and storage broker permission. SKIP omits the
+ * repair, not the read-only consistency proof: SKIPPED with percent 100 is a
+ * writable volume whose dirty indication is kept for the next start (Windows
+ * 98 AutoScan); a failed proof is FAILED. START repairs a skipped, running,
+ * failed or never-started check of a read-only volume; it never overrides a
+ * hard read-only cause. No disk I/O is performed by these controls; the
+ * storage worker owns bounded steps. */
 #define CIUKI_SCAN_PROGRESS_VERSION 1u
 #define CIUKI_SCAN_QUERY 0u
 #define CIUKI_SCAN_SKIP 1u

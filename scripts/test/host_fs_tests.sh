@@ -125,6 +125,12 @@ if [[ ${1:-} == --scandiskboot ]]; then
     python3 -B tests/host/fs/test_scandiskboot.py "${@:2}"
     exit 0
 fi
+if [[ ${1:-} == --diskresize ]]; then
+    ((missing == 0)) || exit 1
+    python3 -B tests/host/fs/test_fatresize.py
+    python3 -B tests/host/test_loader_resize.py
+    exit 0
+fi
 if [[ ${1:-} == --scandisk-skip ]]; then
     ((missing == 0)) || exit 1
     python3 -B tests/host/fs/test_scandisk_skip.py
@@ -928,6 +934,14 @@ group_diskmgmt() {
 bash scripts/test/host_diskmgmt_tests.sh
 }
 host_run_group diskmgmt group_diskmgmt
+group_diskresize() {
+# fx-diskresize: GNU parted 3.6's FAT resizer with the CiukiOS journal on
+# mkfs.fat images (fsck.fat -n, mtools), power cuts, the production stack
+# with a restart, and the loader's replay of a committed journal.
+python3 -B tests/host/fs/test_fatresize.py
+python3 -B tests/host/test_loader_resize.py
+}
+host_run_group diskresize group_diskresize
 group_defrag() {
 run_defrag_tests
 

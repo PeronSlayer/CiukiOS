@@ -162,6 +162,22 @@ enum lgn_notice {
 #define LGN_MSG_RO_REQUEST 18u
 #define LGN_MSG_RO_IO 19u
 #define LGN_MSG_RO_STATUS 20u
+/* fx-diskresize: C: read-only is never a dead end. RO_SCANNING: the
+ * online repair started by "Run ScanDisk now" is running (progress in
+ * UI_STATE u32@36, 0..100). RO_REPAIR: it could not repair C: online; the
+ * screen offers "Restart and repair" (thorough ScanDisk before start). */
+#define LGN_MSG_RO_SCANNING 21u
+#define LGN_MSG_RO_REPAIR 22u
+#define LGN_MSG_RO_LAST LGN_MSG_RO_REPAIR
+/* UI_STATE flags (bits 24-31 were reserved). SCANDISK: the welcome screen
+ * offers "Run ScanDisk now" (online repair of C:). REPAIR: it offers
+ * "Restart and repair" (the boot ScanDisk is scheduled, then Restart). */
+#define LGN_STATE_SCANDISK 0x01000000u
+#define LGN_STATE_REPAIR 0x02000000u
+/* UI_STATE commands (welcome screen, no session): start the online repair,
+ * or schedule the boot repair and restart through the power frame. */
+#define LGN_CMD_SCANDISK 12u
+#define LGN_CMD_SCANDISK_RESTART 13u
 #define LGN_CMD_OVERRIDE 9u
 #define LGN_CMD_OVERRIDE_CANCEL 10u
 /* fx-reboot43: LOGON_UI successfully presented the terminal power frame.
@@ -198,6 +214,7 @@ struct lgn_ui_command { uint32_t command, session, console; };
 struct lgn_state {
     uint32_t mode, flags, session, console, owner_uid, message;
     int32_t error;
+    uint32_t progress; /* u32@36: RO_SCANNING percent, else 0 */
     uint64_t generation;
     char owner_name[32];
 };

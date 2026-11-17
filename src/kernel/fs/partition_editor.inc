@@ -328,5 +328,34 @@ static int editor_rescan(struct storage *s,unsigned disk,const struct storage_ca
     }
     vfs_unlock(&s->vfs); fs_page_free(saved); fs_page_free(scan); return abi_error(e);
 }
+/* fx-diskresize: Resize/Move (fs/storage_resize.c). STATUS and ABORT need
+ * an administrator only; every other action the editor lease, as FORMAT. */
+int storage_resize_locked(struct storage *, unsigned, struct ciuki_disk_resize *) __attribute__((weak));
+int storage_resize_status(struct storage *, unsigned, struct ciuki_disk_resize *) __attribute__((weak));
+static int editor_resize(struct storage *s,unsigned disk,const struct storage_caller *c,struct ciuki_disk_resize *r)
+{
+    if (!storage_resize_locked || !storage_resize_status) return -EOPNOTSUPP;
+    r->flags=0; r->result=0; r->drive=0; r->state=0; r->percent=0; memset(r->reason,0,sizeof(r->reason));
+    if (r->action==CIUKI_RESIZE_STATUS || r->action==CIUKI_RESIZE_ABORT) {
+        if (!c || !c->pid || !c->administrator) return -EPERM;
+        vfs_lock(&s->vfs,0);
+        int e=s->raw[disk].dev ? storage_resize_status(s,disk,r) : -ENXIO;
+        vfs_unlock(&s->vfs);
+        return abi_error(e);
+    }
+    if (r->action>CIUKI_RESIZE_CANCEL) return -EINVAL;
+    vfs_lock(&s->vfs,0);
+    struct storage_disk *d=&s->raw[disk];
+    int e=authorize(s,disk,c);
+    if (!e && (!d->lease.partition_tool || d->lease.io_active)) e=-EBUSY;
+    if (!e) {
+        d->lease.io_active++;
+        d->lease.formatted=false;
+        e=storage_resize_locked(s,disk,r);
+        d->lease.io_active--;
+    }
+    vfs_unlock(&s->vfs);
+    return abi_error(e);
+}
 
 #undef EDITOR_IO

@@ -1,0 +1,32 @@
+GNU parted 3.6 - FAT file system resizer (libparted-fs-resize subset)
+=====================================================================
+
+Upstream:   GNU parted 3.6, released 2023-04-10
+Source:     https://ftp.gnu.org/gnu/parted/parted-3.6.tar.xz
+SHA-256:    3b43dbe33cca0f9a18601ebab56b7852b128ec1a3df3a9b30ccde5e73359e612
+Signature:  https://ftp.gnu.org/gnu/parted/parted-3.6.tar.xz.sig, verified on
+            2026-11-17 with the GNU keyring: "Good signature from Brian C. Lane
+            <bcl@redhat.com>", primary key fingerprint
+            B4C6 B451 E4FA 8B42 32CA 191E 117E 8C16 8EFE 3A7F.
+Copyright:  Copyright (C) 1998-2001, 2007-2014, 2019-2023 Free Software
+            Foundation, Inc. The FAT code was written by Andrew Clausen
+            (parted AUTHORS: "all FAT code (libparted/fs_fat)").
+License:    GNU General Public License, version 3 or (at your option) any
+            later version. The full text is COPYING in this directory.
+
+Files taken from the tarball (the libparted-fs-resize library of
+libparted/fs/Makefile.am, FAT part):
+
+    libparted/fs/r/filesys.c
+    libparted/fs/r/fat/{bootsector,calc,clstdup,context,count,fat,fatio,
+                        resize,table,traverse}.c and their headers
+
+UPSTREAM.sha256 lists the SHA-256 of every file as shipped in the tarball.
+libparted/labels/misc.h is a CiukiOS replacement of the upstream header of
+the same name (port note C7). Every change to upstream code is listed in
+PORTING.md and marked "CiukiOS port note Cn" in the source.
+
+Where CiukiOS uses it: src/kernel/fs/fatresize/ (the libparted subset this
+code is written against, build recipe) and src/kernel/fs/fatresize.c (block
+I/O, journal, partition table), for Disk Management's Resize/Move
+(docs/validation/fx-diskresize.md).

@@ -3043,6 +3043,9 @@ static int enable_write(struct fat_volume *v) {
     if (v->skip_recovery && v->unproved_tails) {
         v->readonly=true;
         v->diagnostic="read-only; ScanDisk skipped with unproved file tails";
+        /* fx-diskresize: a named cause for the logon/tray "Run ScanDisk
+         * now" offer; the next successful admission clears it. */
+        if (!v->readonly_reason) v->readonly_reason="unproved_tails";
         return -FS_EROFS;
     }
     if(v->defrag_redo_count && (e=defrag_redo_apply(v)))return e;

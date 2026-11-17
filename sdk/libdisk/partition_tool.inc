@@ -303,3 +303,35 @@ int pt_info(unsigned disk,uint32_t start,uint32_t sectors,unsigned *filesystem,c
     int e=b->devctl(b->ctx,h,DISK_PARTITION_INFO,&r,sizeof(r));b->close(b->ctx,h);
     if(!e) { *filesystem=r.filesystem;memcpy(label,r.label,12);label[11]=0; }return e;
 }
+
+/* fx-diskresize: Resize/Move through the kernel's GNU parted FAT resizer
+ * (DISK_PARTITION_RESIZE). Same lease discipline as pt_format_common: the
+ * table is revalidated under the lease, the record is returned unchanged in
+ * shape (the kernel fills limits, flags, result and reason). */
+int pt_resize(struct pt_table *t,struct ciuki_disk_resize *r)
+{
+    if (!t || !r || session.open) return pt_error(0,EINVAL,"resize arguments/session");
+    unsigned disk=t->disk;
+    const struct disk_backend *b=backend(); int h=b->open(b->ctx,disk,true);
+    if (h<0) return fail(DISK_ELEASE,h,disk,r->start,r->sectors,"open resizer");
+    struct ciuki_disk_info info={.version=CIUKI_DISK_VERSION,.size=sizeof(info)};
+    int e=b->devctl(b->ctx,h,DISK_PARTITION_ACQUIRE,&info,sizeof(info));
+    if (e) { b->close(b->ctx,h);return fail(DISK_ELEASE,e,disk,r->start,r->sectors,"partition lease"); }
+    session.open=true;session.leased=true;session.handle=h;session.disk=disk;
+    struct pt_table *current=malloc(sizeof(*current));
+    e=current ? pt_read(disk,current) : DISK_ENOMEM;
+    if (!e && memcmp(&current->id,&t->id,sizeof(t->id))) e=-EAGAIN;
+    free(current);
+    r->version=CIUKI_DISK_VERSION;r->size=sizeof(*r);
+    if (!e) e=b->devctl(b->ctx,h,DISK_PARTITION_RESIZE,r,sizeof(*r));
+    if (e && e!=-EAGAIN && e!=-EBUSY && e!=-ENOSPC && e!=-EINVAL) e=fail(DISK_EIO,e,disk,r->start,r->sectors,"partition resize");
+    struct disk_error_info saved=last;
+    int released=disk_release(disk);if(e)last=saved;return e ? e : released;
+}
+int pt_resize_status(unsigned disk,struct ciuki_disk_resize *r)
+{
+    if (!r) return -EINVAL;
+    const struct disk_backend *b=backend();int h=b->open(b->ctx,disk,false);if(h<0)return h;
+    r->version=CIUKI_DISK_VERSION;r->size=sizeof(*r);
+    int e=b->devctl(b->ctx,h,DISK_PARTITION_RESIZE,r,sizeof(*r));b->close(b->ctx,h);return e;
+}

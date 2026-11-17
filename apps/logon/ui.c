@@ -77,6 +77,35 @@ static void list(struct lui *u)
     u->list_valid=1; u->dirty=1;
     if (u->selected>=(int)u->count) u->selected=-1;
 }
+/* fx-diskresize: the read-only C: cause in one sentence, for the screens
+ * that add the offered action (Run ScanDisk now). */
+static const char *volume_cause_text(uint32_t m)
+{
+    switch (m) {
+    case LGN_MSG_RO_DISK: return _("C: is read-only because disk metadata is damaged.");
+    case LGN_MSG_RO_COPIES: return _("C: is read-only because its FAT copies disagree.");
+    case LGN_MSG_RO_CHECK: return _("C: is read-only because the disk check is incomplete.");
+    case LGN_MSG_RO_PENDING: return _("C: is read-only because its integrity check is still running.");
+    case LGN_MSG_RO_IO: return _("C: is read-only because of a disk I/O error.");
+    default: return _("C: is read-only.");
+    }
+}
+static int volume_text(const struct lgn_state *st, char *out, size_t bytes)
+{
+    if (st->message==LGN_MSG_RO_SCANNING) {
+        snprintf(out,bytes,_("ScanDisk is checking and repairing drive C: - %u%%. You can log on when it finishes."),st->progress);
+        return 1;
+    }
+    if (st->message==LGN_MSG_RO_REPAIR) {
+        snprintf(out,bytes,"%s",_("ScanDisk could not repair C: while CiukiOS is running. Click Restart and repair: ScanDisk will repair the disk before CiukiOS starts."));
+        return 1;
+    }
+    if ((st->flags&LGN_STATE_SCANDISK) && st->message>=LGN_MSG_RO_DISK && st->message<=LGN_MSG_RO_STATUS) {
+        snprintf(out,bytes,"%s %s",volume_cause_text(st->message),_("Click Run ScanDisk now to check and repair the disk, then log on."));
+        return 1;
+    }
+    return 0;
+}
 static const char *message_text(uint32_t m)
 {
     switch (m) {
@@ -124,6 +153,7 @@ static void enter_mode(struct lui *u, uint32_t mode)
 static int progress_mode(const struct lui *u)
 {
     uint32_t mode=u->state_valid ? u->state.mode : 0;
+    if (u->state_valid && u->state.message==LGN_MSG_RO_SCANNING) return 1;   /* fx-diskresize: live percent */
     return mode==LGN_MODE_STARTING || mode==LGN_MODE_LOADING || mode==LGN_MODE_ENDING ||
         (mode==LGN_MODE_POWER && !(u->state.flags&(LGN_STATE_POWER_STOPPED|LGN_STATE_POWER_UNCERTAIN))) ||
         (mode==LGN_MODE_ENROLL && !u->source_valid);
@@ -165,6 +195,7 @@ static int query(struct lui *u, uint32_t command)
     if (st.generation!=u->last_generation) { u->last_generation=st.generation; u->dirty=1; }
     const char *text=message_text(st.message);
     char refused[256], who[64];
+    if (volume_text(&st,refused,sizeof(refused))) text=refused;
     if (st.message==LGN_MSG_POWER_FAILED && du_power_refused_phrase(st.flags,who,sizeof(who))) {
         snprintf(refused,sizeof(refused),_("CiukiOS could not shut down: %s did not stop (error %d). Try again in a moment."),
                  who,-st.error);
@@ -175,7 +206,7 @@ static int query(struct lui *u, uint32_t command)
         /* Disk gates persist until the volume changes. Acknowledge only
          * one-shot notices; recursively acknowledging a retained notice
          * would keep receiving that same notice forever. */
-        if (command!=LGN_CMD_ACKNOWLEDGE && (st.message<LGN_MSG_RO_DISK || st.message>LGN_MSG_RO_STATUS))
+        if (command!=LGN_CMD_ACKNOWLEDGE && (st.message<LGN_MSG_RO_DISK || st.message>LGN_MSG_RO_LAST))
             (void)query(u,LGN_CMD_ACKNOWLEDGE);
     }
     return 0;
@@ -203,6 +234,15 @@ static void failed(struct lui *u, int status_code, uint32_t retry)
     if (status_code==-EACCES) status(u,_("The user name or password is incorrect. Check the name and type the password again."));
     else if (status_code==-EAGAIN || status_code==-EBUSY) status(u,_("Please wait a moment, then try again."));
     else if (status_code==LGN_STATUS_NO_PASSWORD && u->state.mode==LGN_MODE_LOCKED) status(u,"");
+    else if (status_code==-EROFS) {
+        /* fx-diskresize: a refused logon names the read-only C: and its
+         * offered repair, never a bare "not available". */
+        char text[256]; const char *m=message_text(u->state.message);
+        if (volume_text(&u->state,text,sizeof(text))) status(u,text);
+        else if (m && u->state.message>=LGN_MSG_RO_DISK) status(u,m);
+        else status(u,_("C: is read-only. Restart and let ScanDisk check the disk."));
+        u->next_query=0;
+    }
     else status(u,_("Logon is not available right now. Try again in a moment."));
     u->retry_until=now_of(u)+(retry ? retry : status_code==-EAGAIN ? 1000u : 0u);
 }
@@ -414,6 +454,8 @@ static void activate(struct lui *u, const struct lui_item *it)
         else if (u->state.mode==LGN_MODE_ENROLL) enroll_refresh(u);   /* sec-user-04: back to the enrollment step */
         u->focus=0; break;
     case LUI_DISMISS: u->status[0]=0; break;
+    case LUI_SCANDISK: command(u,LGN_CMD_SCANDISK); break;      /* fx-diskresize */
+    case LUI_REPAIR: command(u,LGN_CMD_SCANDISK_RESTART); break;
     /* sec-user-04 */
     case LUI_OVERRIDE: u->view=LUI_VIEW_OVERRIDE; u->focus=0; wipe_secret(u); lgn_wipe(u->name,sizeof(u->name)); u->status[0]=0; break;
     case LUI_OVERRIDE_OK: override_submit(u); break;
@@ -441,6 +483,9 @@ static void layout(struct lui *u)
         if (u->view==LUI_VIEW_LIST) {
             for (unsigned i=0;i<u->count && i<6;i++) add(u,LUI_TILE,(int)i,RIGHT_X,124+(int)i*44,RIGHT_W,38,u->accounts[i].name);
             add(u,LUI_TYPED,0,24,438,180,28,_("Type a user name"));
+            /* fx-diskresize: the read-only C: offer, under the portrait. */
+            if (u->state.flags&LGN_STATE_SCANDISK) add(u,LUI_SCANDISK,0,60,340,180,28,_("Run ScanDisk now"));
+            else if (u->state.flags&LGN_STATE_REPAIR) add(u,LUI_REPAIR,0,60,340,180,28,_("Restart and repair"));
         } else if (u->view==LUI_VIEW_PASSWORD) {
             add(u,LUI_FIELD_PASSWORD,0,RIGHT_X,168,212,24,NULL);
             add(u,LUI_OK,0,RIGHT_X+220,167,72,26,_("OK"));

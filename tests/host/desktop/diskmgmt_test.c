@@ -52,6 +52,34 @@ int main(int argc,char **argv)
     choose(a,1);at_click_widget(u,DMV_DELETE);confirm(u,0);snapshot.region[1].letter=0;snapshot.region[1].mounted=0;snapshot.region[1].free=1;
     settle(a);assert(!a->snapshot.region[1].letter);frame(a,folder,"diskmgmt-deleted");
     int before=calls;at_click_widget(u,DMV_REFRESH);assert(a->busy && calls==before+1 && request.op==DM_REFRESH);settle(a);
+    /* fx-diskresize: Resize/Move of a data partition (limits from the
+     * kernel's QUERY), moved right and shrunk; then the system volume, which
+     * keeps its start and is scheduled for the next start. */
+    snapshot.region[1]=(struct dm_region){.disk=0,.number=2,.start=1050624,.sectors=2097152,.filesystem=32,.letter='E',.mounted=1};strcpy(snapshot.region[1].label,"GAMES");
+    snapshot.region[2]=(struct dm_region){.disk=0,.start=3147776,.sectors=5240832,.free=1};
+    at_click_widget(u,DMV_REFRESH);settle(a);choose(a,1);assert(!du_get(u,DMV_RESIZE)->disabled);
+    at_click_widget(u,DMV_RESIZE);assert(a->busy && request.op==DM_RESIZE_QUERY && request.region.start==1050624);
+    snapshot.resize=(struct dm_resize_answer){.valid=1,.min_sectors=600000,.max_sectors=2097152+5240832,.fat_type=32,.cluster_bytes=4096};
+    settle(a);assert(a->editing && a->pending.op==DM_RESIZE && !strcmp(du_get(u,DMV_SIZE)->text,"1024") && !strcmp(du_get(u,DMV_BEFORE)->text,"0"));
+    assert(!du_get(u,DMV_BEFORE)->hidden && !du_get(u,DMV_BEFORE)->disabled && du_get(u,DMV_LABEL)->hidden);
+    frame(a,folder,"diskmgmt-resize");
+    du_set_text(du_get(u,DMV_SIZE),"100");before=calls;at_click_widget(u,DMV_APPLY);assert(calls==before && du_dialog_id(u)==DMV_RESULT);at_tap(u,DU_KEY_ENTER);
+    du_set_text(du_get(u,DMV_BEFORE),"100");du_set_text(du_get(u,DMV_SIZE),"800");at_click_widget(u,DMV_APPLY);assert(du_dialog_id(u)==DMV_CONFIRM);
+    frame(a,folder,"diskmgmt-resize-confirm");confirm(u,0);
+    assert(a->busy && request.op==DM_RESIZE && request.new_start==1050624+100*2048u && request.sectors==800*2048u);
+    snapshot.resize=(struct dm_resize_answer){.valid=1};settle(a);assert(du_dialog_id(u)==DMV_RESULT && strstr(a->message,"complete"));at_tap(u,DU_KEY_ENTER);
+    choose(a,0);at_click_widget(u,DMV_RESIZE);assert(request.op==DM_RESIZE_QUERY);
+    snapshot.resize=(struct dm_resize_answer){.valid=1,.min_sectors=900000,.max_sectors=1048576+2048,.flags=CIUKI_RESIZE_RESTART};settle(a);
+    assert(a->editing && du_get(u,DMV_BEFORE)->disabled);
+    du_set_text(du_get(u,DMV_BEFORE),"1");before=calls;at_click_widget(u,DMV_APPLY);assert(calls==before && du_dialog_id(u)==DMV_RESULT);at_tap(u,DU_KEY_ENTER);
+    du_set_text(du_get(u,DMV_BEFORE),"0");du_set_text(du_get(u,DMV_SIZE),"513");at_click_widget(u,DMV_APPLY);confirm(u,0);
+    assert(request.op==DM_RESIZE && request.new_start==2048 && request.sectors==1048576+2048);
+    restart=1;settle(a);assert(strstr(a->message,"scheduled"));frame(a,folder,"diskmgmt-resize-scheduled");at_tap(u,DU_KEY_ENTER);restart=0;
+    snapshot.resize_state[0]=CIUKI_RESIZE_FAILED;snapshot.resize_error[0]=-28;at_click_widget(u,DMV_REFRESH);settle(a);
+    assert(strstr(a->message,"could not run"));snapshot.resize_state[0]=0;snapshot.resize_error[0]=0;
+    snapshot.region[1]=(struct dm_region){.disk=0,.number=2,.start=1050624,.sectors=2097152,.filesystem=32};strcpy(snapshot.region[1].label,"GAMES");
+    snapshot.region[1].letter=0;snapshot.region[1].mounted=0;snapshot.region[1].free=1;
+    before=calls;at_click_widget(u,DMV_REFRESH);assert(a->busy && calls==before+1 && request.op==DM_REFRESH);settle(a);
     /* A free extended interval defaults to logical; it cannot become an
      * overlapping primary. Invalid input never starts a worker. */
     snapshot.region[2].logical=1;at_click_widget(u,DMV_REFRESH);settle(a);choose(a,2);at_click_widget(u,DMV_NEW);
@@ -62,5 +90,5 @@ int main(int argc,char **argv)
     a->host.administrator=0; /* Guest follows the same refused mutation route. */
     dmv_event(u,&(struct du_event){.type=DU_EV_DIALOG,.id=DMV_CONFIRM,.index=0},a);assert(calls==before);
     du_release(u);free(pixels);free(u);free(a);
-    puts("PASS diskmgmt UI: create primary/logical, size validation, format quick/full/label, destructive cancel/confirm, immediate letter/error, refresh, Standard/Guest refusal");return 0;
+    puts("PASS diskmgmt UI: create primary/logical, size validation, format quick/full/label, destructive cancel/confirm, immediate letter/error, refresh, Resize/Move limits/move/schedule/failed notice, Standard/Guest refusal");return 0;
 }

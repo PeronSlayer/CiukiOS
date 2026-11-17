@@ -34,7 +34,7 @@ int lgn_secret_syntax(const char *s) { return acct_rule_password(s); }
 
 int lgn_ui_command_encode(const struct lgn_ui_command *c, void *v, size_t n)
 {
-    if (!c || !v || n!=LGN_UI_COMMAND_BYTES || c->command>LGN_CMD_POWER_PRESENTED) return -EINVAL;
+    if (!c || !v || n!=LGN_UI_COMMAND_BYTES || c->command>LGN_CMD_SCANDISK_RESTART) return -EINVAL;
     int targeted=c->command==LGN_CMD_LOGOFF || c->command==LGN_CMD_TASKMGR || c->command==LGN_CMD_FORCE_LOGOFF ||
                  c->command==LGN_CMD_SET_PASSWORD || c->command==LGN_CMD_SHUTDOWN || c->command==LGN_CMD_RESTART ||
                  c->command==LGN_CMD_OVERRIDE; /* sec-user-04: bound to the locked session */
@@ -58,11 +58,13 @@ int lgn_state_encode(const struct lgn_state *s, void *v, size_t n)
 {
     /* sec-user-04: mode ENROLL, messages 8..10, flag OVERRIDE; fx-bc-st2: message 11. */
     if (!s || !v || n!=LGN_UI_STATE_BYTES || s->mode<LGN_MODE_STARTING || s->mode>LGN_MODE_ENROLL ||
-        s->message>LGN_MSG_RO_STATUS || s->error>0 || (s->flags&~(255u|LGN_STATE_REFUSED_MASK)) || !padded(s->owner_name,32)) return -EINVAL;
+        s->message>LGN_MSG_RO_LAST || s->error>0 || s->progress>100 ||
+        (s->progress && s->message!=LGN_MSG_RO_SCANNING) ||
+        (s->flags&~(255u|LGN_STATE_REFUSED_MASK|LGN_STATE_SCANDISK|LGN_STATE_REPAIR)) || !padded(s->owner_name,32)) return -EINVAL;
     uint8_t *p=v; memset(p,0,n);
     wr32(p,1); wr32(p+4,LGN_UI_STATE_BYTES); wr32(p+8,s->mode); wr32(p+12,s->flags); wr32(p+16,s->session);
     wr32(p+20,s->console); wr32(p+24,s->owner_uid); wr32(p+28,s->message); wr32(p+32,(uint32_t)s->error);
-    wr64(p+40,s->generation); memcpy(p+48,s->owner_name,32);
+    wr32(p+36,s->progress); wr64(p+40,s->generation); memcpy(p+48,s->owner_name,32);
     return 0;
 }
 int lgn_state_decode(struct lgn_state *s, const void *v, size_t n)
@@ -71,7 +73,7 @@ int lgn_state_decode(struct lgn_state *s, const void *v, size_t n)
     if (!s || !p || n!=LGN_UI_STATE_BYTES || rd32(p)!=1 || rd32(p+4)!=LGN_UI_STATE_BYTES) return -EINVAL;
     struct lgn_state t; memset(&t,0,sizeof(t));
     t.mode=rd32(p+8); t.flags=rd32(p+12); t.session=rd32(p+16); t.console=rd32(p+20); t.owner_uid=rd32(p+24);
-    t.message=rd32(p+28); t.error=(int32_t)rd32(p+32); t.generation=rd64(p+40); memcpy(t.owner_name,p+48,32);
+    t.message=rd32(p+28); t.error=(int32_t)rd32(p+32); t.progress=rd32(p+36); t.generation=rd64(p+40); memcpy(t.owner_name,p+48,32);
     uint8_t canonical[LGN_UI_STATE_BYTES];
     int e=lgn_state_encode(&t,canonical,sizeof(canonical));
     if (!e && memcmp(canonical,p,n)) e=-EINVAL;

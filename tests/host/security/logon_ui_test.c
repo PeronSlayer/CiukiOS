@@ -73,7 +73,7 @@ static int host_call(void *ctx, unsigned service, uint32_t op, const void *body,
     if (op == LGN_OP_UI_STATE) {
         struct lgn_ui_command c; CHECK(!lgn_ui_command_decode(&c, b, n));
         last_command = c.command; last_session = c.session; last_console = c.console;
-        if (c.command == LGN_CMD_ACKNOWLEDGE && (script.message<LGN_MSG_RO_DISK || script.message>LGN_MSG_RO_STATUS))
+        if (c.command == LGN_CMD_ACKNOWLEDGE && (script.message<LGN_MSG_RO_DISK || script.message>LGN_MSG_RO_LAST))
             script.message = LGN_MSG_NONE;
         if (c.command == LGN_CMD_ATTENTION && script.mode == LGN_MODE_HIDDEN) script.mode = LGN_MODE_SECURITY;
         if (c.command == LGN_CMD_LOGOFF || c.command == LGN_CMD_TASKMGR || c.command == LGN_CMD_SHUTDOWN ||
@@ -393,7 +393,29 @@ int main(int argc, char **argv)
         CHECK(strstr(ui.status,"C: is read-only because") && strstr(ui.status,"ScanDisk check the disk"));
         CHECK(script.message==message);
     }
-    script.message=LGN_MSG_NONE;
+    /* fx-diskresize: the offers. A refused logon keeps the cause on screen
+     * ("Run ScanDisk now"), never a bare "Logon is not available". */
+    script.message=LGN_MSG_RO_CHECK; script.flags=LGN_STATE_SCANDISK; script.error=-EROFS;
+    set_mode(LGN_MODE_WELCOME);
+    CHECK(strstr(ui.status,"disk check is incomplete") && strstr(ui.status,"Run ScanDisk now"));
+    CHECK(item(LUI_SCANDISK,0) && !item(LUI_REPAIR,0) && item(LUI_TILE,0));
+    frame("welcome-readonly-scandisk");
+    begin_status=-EROFS; press(LUI_TILE,0); begin_status=0;
+    if (item(LUI_FIELD_PASSWORD,0)) { press(LUI_OK,0); }
+    CHECK(strstr(ui.status,"Run ScanDisk now") && !strstr(ui.status,"not available"));
+    set_mode(LGN_MODE_WELCOME); ui.view=LUI_VIEW_LIST;
+    press(LUI_SCANDISK,0);
+    CHECK(last_command==LGN_CMD_SCANDISK && !last_session && !last_console);
+    script.message=LGN_MSG_RO_SCANNING; script.flags=0; script.progress=37;
+    set_mode(LGN_MODE_WELCOME);
+    CHECK(strstr(ui.status,"37%") && !item(LUI_SCANDISK,0) && !item(LUI_REPAIR,0));
+    script.message=LGN_MSG_RO_REPAIR; script.flags=LGN_STATE_REPAIR; script.progress=0;
+    set_mode(LGN_MODE_WELCOME);
+    CHECK(strstr(ui.status,"Restart and repair") && item(LUI_REPAIR,0) && !item(LUI_SCANDISK,0));
+    frame("welcome-readonly-repair");
+    press(LUI_REPAIR,0);
+    CHECK(last_command==LGN_CMD_SCANDISK_RESTART && !last_session && !last_console);
+    script.message=LGN_MSG_NONE; script.flags=0; script.error=0;
     puts("H10 UI read-only C: all disk causes include the volume and ScanDisk restart guidance PASS");
     press(LUI_POWER_MENU, 0); press(LUI_SHUTDOWN, 0);
     CHECK(last_event_op == LGN_OP_POWER_EVENT && last_event_action == LGN_EVENT_SHUTDOWN && !event_session && event_console == 12);

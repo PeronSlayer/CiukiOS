@@ -256,10 +256,17 @@ autoscan_check:
     jz .unclean
     or byte [B(flags)+2], CBI_F_SCANDISK_THOROUGH >> 16
 .unclean:
+    ; fx-diskresize: a check the user scheduled (ScanDisk's Check Now, the
+    ; logon's "Restart and repair") runs without the skippable message.
+    test byte [B(flags)+2], CBI_F_SCANDISK >> 16
+    jnz .done
     or byte [B(flags)+2], CBI_F_SCANDISK >> 16
     cmp byte [autoscan_mode], 2
     je .done
     mov byte [screen_quiet], 0
+    ; fx-diskresize: only an Esc typed after the message skips ScanDisk;
+    ; keys typed earlier (POST, menu) are discarded, not taken as the answer.
+    call autoscan_flush
     mov si, autoscan_text
     call print
     mov bp, 182 ; ten seconds
@@ -278,6 +285,19 @@ autoscan_check:
 .tick:
     call deadline_expired
     jnc .wait
+.done:
+    ret
+
+; Drain the BIOS keyboard type-ahead buffer (INT 16h AH=1 peek, AH=0 read).
+autoscan_flush:
+    sti
+.next:
+    mov ah, 1
+    int 0x16
+    jz .done
+    xor ah, ah
+    int 0x16
+    jmp .next
 .done:
     ret
 

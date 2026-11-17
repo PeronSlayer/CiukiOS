@@ -86,7 +86,13 @@ int dm_collect(struct dm_snapshot *s,int (*space)(char,uint64_t *))
             if (ext(p[4])) error=gaps(s,d,rd32(p+8)+1,rd32(p+8)+rd32(p+12),1,t);
         }
     }
-    qsort(s->region,s->count,sizeof(s->region[0]),order); free(t); return error;
+    qsort(s->region,s->count,sizeof(s->region[0]),order); free(t);
+    /* fx-diskresize: a request scheduled for, or refused at, the next start. */
+    for (unsigned d=0;d<DISK_SLOTS;d++) if (s->disk[d].present) {
+        struct ciuki_disk_resize r; memset(&r,0,sizeof(r)); r.action=CIUKI_RESIZE_STATUS;
+        if (!pt_resize_status(d,&r)) { s->resize_state[d]=r.state; s->resize_error[d]=r.result; }
+    }
+    return error;
 }
 int dm_execute(const struct dm_request *q,int administrator,char *letter,int *restart)
 {
@@ -113,6 +119,39 @@ int dm_execute(const struct dm_request *q,int administrator,char *letter,int *re
     } else if (!e && q->op==DM_DELETE) { e=pt_delete(t,q->region.number); if(!e)e=pt_commit(t); }
     else if (!e && q->op==DM_FORMAT) e=pt_format_attach(t,q->region.start,q->region.sectors,32,q->flags,q->label,letter);
     else if (!e) e=-EINVAL;
+    free(t);
+    return e;
+}
+
+/* fx-diskresize: Resize/Move. QUERY answers the limits; RESIZE applies a
+ * data volume now and schedules the system volume (or a busy data volume)
+ * for the next start, as Partition Magic does for a locked drive. The same
+ * extent as now withdraws a scheduled request. */
+int dm_execute_resize(const struct dm_request *q,int administrator,struct dm_resize_answer *answer,int *restart)
+{
+    if (!administrator) return -EPERM;
+    memset(answer,0,sizeof(*answer)); *restart=0;
+    if (!q || (q->op!=DM_RESIZE && q->op!=DM_RESIZE_QUERY) || q->region.disk>=DISK_SLOTS || q->region.free ||
+        q->region.container || (q->region.filesystem!=16 && q->region.filesystem!=32)) return -EINVAL;
+    struct pt_table *t=malloc(sizeof(*t)); if(!t)return -ENOMEM;
+    int e=pt_read(q->region.disk,t);
+    if (!e && memcmp(&q->identity,&t->id,sizeof(t->id))) e=-EAGAIN;
+    struct ciuki_disk_resize r; memset(&r,0,sizeof(r));
+    r.start=q->region.start; r.sectors=q->region.sectors; r.new_start=q->new_start; r.new_sectors=q->sectors;
+    if (q->op==DM_RESIZE_QUERY) r.action=CIUKI_RESIZE_QUERY;
+    else if (q->new_start==q->region.start && q->sectors==q->region.sectors) r.action=CIUKI_RESIZE_CANCEL;
+    else r.action=q->region.system ? CIUKI_RESIZE_SCHEDULE : CIUKI_RESIZE_APPLY;
+    if (!e) e=pt_resize(t,&r);
+    if (e==-EBUSY && r.action==CIUKI_RESIZE_APPLY && (r.flags&CIUKI_RESIZE_RESTART)) {
+        r.action=CIUKI_RESIZE_SCHEDULE;
+        e=pt_read(q->region.disk,t);
+        if (!e) e=pt_resize(t,&r);
+    }
+    if (!e && r.action==CIUKI_RESIZE_SCHEDULE) *restart=1;
+    answer->valid=!e || r.reason[0];
+    answer->min_sectors=r.min_sectors; answer->max_sectors=r.max_sectors; answer->flags=r.flags;
+    answer->cluster_bytes=r.cluster_bytes; answer->fat_type=r.fat_type; answer->drive=r.drive; answer->result=e;
+    memcpy(answer->reason,r.reason,sizeof(answer->reason)); answer->reason[sizeof(answer->reason)-1]=0;
     free(t);
     return e;
 }

@@ -136,6 +136,7 @@ fat_mount:
     inc ax
     mov [disk_heads], ax
 .bpb:
+    call resize_replay             ; fx-diskresize: before any sector of C:
     mov eax, [B(partition_lba)]
     cmp eax, 49                    ; the fixed 48-sector loader must fit
     jb fat_error

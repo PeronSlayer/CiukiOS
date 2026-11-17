@@ -1786,3 +1786,73 @@ msgstr "&Visualizza"
 msgctxt "menu:sysmon"
 msgid "&Options"
 msgstr "&Opzioni"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Resize/Move..."
+msgstr "Ridimensiona/Sposta..."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Resize/Move"
+msgstr "Ridimensiona/Sposta"
+
+#: apps/systools/diskmgmt_view.c
+msgctxt "disk action"
+msgid "Resize"
+msgstr "Ridimensiona"
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Free space before (MiB), new size (MiB): from %u to %u MiB in all."
+msgstr "Spazio libero prima (MiB), nuova dimensione (MiB): da %u a %u MiB in tutto."
+
+#: apps/systools/diskmgmt_view.c
+msgid "C: keeps its start. CiukiOS resizes it the next time it starts."
+msgstr "C: mantiene il suo inizio. CiukiOS la ridimensiona al prossimo avvio."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Move the start right with free space before; the data is kept."
+msgstr "Spostare l'inizio a destra con lo spazio libero prima; i dati vengono mantenuti."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Resizing... This can take several minutes. Do not turn off the computer."
+msgstr "Ridimensionamento in corso... Può richiedere diversi minuti. Non spegnere il computer."
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Resize/Move refused (%d): %s."
+msgstr "Ridimensionamento/spostamento rifiutato (%d): %s."
+
+#: apps/systools/diskmgmt_view.c
+msgid "The change is scheduled. CiukiOS resizes the partition the next time it starts: restart to complete it."
+msgstr "La modifica è pianificata. CiukiOS ridimensiona la partizione al prossimo avvio: riavviare per completarla."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Resize/Move complete. The data on the partition is unchanged."
+msgstr "Ridimensionamento/spostamento completato. I dati della partizione non sono cambiati."
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "The resize scheduled on disk %u could not run at the last start (%d). The partition is unchanged."
+msgstr "Il ridimensionamento pianificato sul disco %u non è stato eseguito all'ultimo avvio (%d). La partizione non è cambiata."
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "A resize on disk %u is scheduled for the next start."
+msgstr "Un ridimensionamento sul disco %u è pianificato per il prossimo avvio."
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Resize/Move on disk %u: start LBA %u to %u, %u MiB to %u MiB?\n\n%s\nBack up important files before changing partitions."
+msgstr "Ridimensionare/spostare sul disco %u: LBA iniziale da %u a %u, da %u MiB a %u MiB?\n\n%s\nEseguire il backup dei file importanti prima di modificare le partizioni."
+
+#: apps/systools/diskmgmt_view.c
+msgid "C: is in use: CiukiOS resizes it the next time it starts, before anything else uses it."
+msgstr "C: è in uso: CiukiOS la ridimensiona al prossimo avvio, prima che altro la usi."
+
+#: apps/systools/diskmgmt_view.c
+msgid "The drive is taken offline while its data is moved; files on it stay as they are."
+msgstr "L'unità viene scollegata mentre i suoi dati vengono spostati; i file restano come sono."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Enter free space before and a new size within the limits shown."
+msgstr "Immettere lo spazio libero prima e una nuova dimensione entro i limiti indicati."

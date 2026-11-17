@@ -152,9 +152,22 @@ static void begin_ending(struct lgn *g, uint32_t reason)
 }
 
 /* ---- session start ---------------------------------------------------- */
+/* fx-diskresize: causes ScanDisk cannot change (the device, a policy, a
+ * failed write path) offer no repair; every other cause offers "Run
+ * ScanDisk now", or "Restart and repair" when the volume is not mounted. */
+static int volume_fixed_cause(const char *cause)
+{
+    static const char *const fixed[]={"durability","write_protected","dmf_read_only","requested","active_fat_only",
+                                      "write_error","device_quarantined","status_unavailable"};
+    for (unsigned i=0;i<sizeof(fixed)/sizeof(fixed[0]);i++) if (!strncmp(cause,fixed[i],strlen(fixed[i]))) return 1;
+    return 0;
+}
+static int volume_unmounted_cause(const char *cause)
+{ return !strncmp(cause,"mount_failed",12) || !strncmp(cause,"metadata_unreadable",19); }
 static uint32_t volume_message(const char *cause)
 {
     if (!strncmp(cause,"status_unavailable",18)) return LGN_MSG_RO_STATUS;
+    if (!strncmp(cause,"scandisk_skipped",16) || !strncmp(cause,"unproved_tails",14)) return LGN_MSG_RO_CHECK;
     if (!strncmp(cause,"mount_failed",12)) return LGN_MSG_RO_CHECK;
     if (!strncmp(cause,"fat_copies",10)) return LGN_MSG_RO_COPIES;
     if (!strncmp(cause,"durability",10)) return LGN_MSG_RO_DURABILITY;
@@ -179,10 +192,37 @@ static int volume_closed(struct lgn *g, int force)
             if (!g->volume_message || strcmp(g->volume_reason,cause))
                 lgn_note(g,"[logon] session start blocked: C: read-only cause=%s error=%d",cause,-EROFS);
             memcpy(g->volume_reason,cause,sizeof(cause));
-            g->volume_message=volume_message(cause);
+            uint32_t message=volume_message(cause);
+            /* A cause ScanDisk cannot change withdraws both offers. */
+            if (volume_fixed_cause(cause) && (g->volume_scan || g->volume_repair)) {
+                g->volume_scan=0; g->volume_repair=0; g->volume_percent=0; changed(g);
+            }
+            if (g->volume_scan) {
+                /* The online repair this screen started: follow it. */
+                uint32_t state=0, percent=0; int32_t result=0;
+                int q=g->sys->scan ? g->sys->scan(g->sys->ctx,CIUKI_SCAN_QUERY,&state,&percent,&result) : -ENOSYS;
+                int finished=!q && (state==CIUKI_SCAN_READY || (state==CIUKI_SCAN_SKIPPED && percent>=100));
+                if (!q && (state==CIUKI_SCAN_CHECKING || (state==CIUKI_SCAN_SKIPPED && percent<100) || finished)) {
+                    /* A finished check is reported before the read-only
+                     * row clears: keep the progress until it does. */
+                    if (finished || percent>100) percent=100;
+                    if (percent!=g->volume_percent) { g->volume_percent=percent; changed(g); }
+                    message=LGN_MSG_RO_SCANNING;
+                } else {
+                    lgn_note(g,"[logon] ScanDisk could not repair C: online: state=%u result=%d error=%d; offering Restart and repair",
+                             state,result,q);
+                    g->volume_scan=0; g->volume_percent=0; g->volume_repair=1; changed(g);
+                }
+            }
+            if (!g->volume_scan && !g->volume_repair && volume_unmounted_cause(cause) && g->sys->scan_schedule) {
+                g->volume_repair=1; changed(g);
+            }
+            if (!g->volume_scan && g->volume_repair) message=LGN_MSG_RO_REPAIR;
+            g->volume_message=message;
         } else {
+            if (g->volume_scan || g->volume_repair) lgn_note(g,"[logon] C: is writable again; logon available");
             if (g->message==g->volume_message && g->volume_message) set_message(g,LGN_MSG_NONE,0);
-            g->volume_message=0; g->volume_reason[0]=0;
+            g->volume_message=0; g->volume_reason[0]=0; g->volume_scan=0; g->volume_repair=0; g->volume_percent=0;
         }
         g->volume_next=now+LGN_LIST_RETRY_MS;
     }
@@ -604,6 +644,12 @@ void lgn_state(const struct lgn *g, struct lgn_state *st)
     st->session=s->id; st->console=g->enter_reason ? 0 : current_console(g); st->owner_uid=s->phase ? s->uid : 0;
     st->message=g->message; st->error=g->error; st->generation=g->state_generation;
     memcpy(st->owner_name,s->name,31);
+    /* fx-diskresize: the read-only C: offers (welcome screen, no session). */
+    if (g->volume_message && !s->phase && g->message==g->volume_message) {
+        if (g->volume_scan) st->progress=g->volume_percent;
+        else if (g->volume_repair) st->flags|=g->sys->scan_schedule ? LGN_STATE_REPAIR : 0;
+        else if (g->sys->scan && !volume_fixed_cause(g->volume_reason)) st->flags|=LGN_STATE_SCANDISK;
+    }
 }
 static void begin_auth(struct lgn *g, unsigned i)
 {
@@ -803,6 +849,31 @@ static void ui_state(struct lgn *g, unsigned i)
         if (!e && (g->mode!=LGN_MODE_LOCKED || g->enter_reason)) e=-EBUSY;
         if (!e && !g->override) { g->override=1; changed(g); }
         break;
+    case LGN_CMD_SCANDISK: {
+        /* fx-diskresize: "Run ScanDisk now" on the welcome screen. */
+        struct lgn_state now_state; lgn_state(g,&now_state);
+        if (s->phase || g->mode!=LGN_MODE_WELCOME || !(now_state.flags&LGN_STATE_SCANDISK)) { e=-EBUSY; break; }
+        uint32_t state=0, percent=0; int32_t result=0;
+        int r=g->sys->scan(g->sys->ctx,CIUKI_SCAN_START,&state,&percent,&result);
+        if (!r) {
+            g->volume_scan=1; g->volume_percent=percent>100 ? 100 : percent;
+            lgn_note(g,"[logon] ScanDisk started on C: from the logon screen cause=%s",g->volume_reason);
+        } else {
+            g->volume_repair=1;
+            lgn_note(g,"[logon] ScanDisk could not start on C: error=%d; offering Restart and repair",r);
+        }
+        changed(g); (void)volume_closed(g,1);
+        break;
+    }
+    case LGN_CMD_SCANDISK_RESTART: {
+        struct lgn_state now_state; lgn_state(g,&now_state);
+        if (s->phase || g->mode!=LGN_MODE_WELCOME || !(now_state.flags&LGN_STATE_REPAIR)) { e=-EBUSY; break; }
+        int r=g->sys->scan_schedule(g->sys->ctx);
+        lgn_note(g,"[logon] Restart and repair: thorough ScanDisk scheduled for C: result=%d",r);
+        if (r) { e=r; break; }
+        g->power_action=LGN_EVENT_RESTART; g->power_session=0; set_screen(g,LGN_MODE_POWER);
+        break;
+    }
     case LGN_CMD_OVERRIDE_CANCEL:
         if (g->override) { g->override=0; changed(g); }
         break;

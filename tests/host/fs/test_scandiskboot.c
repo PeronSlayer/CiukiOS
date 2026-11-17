@@ -31,13 +31,14 @@ static uint64_t finish(struct storage *s,struct media *m,struct storage_volume *
         if (!proved && !v->fat.scan_complete) assert(m->writes==writes);
         struct ciuki_scan_progress r=progress(s,v->drive,CIUKI_SCAN_QUERY);
         assert(r.percent>=percent && r.percent<=100);percent=r.percent;
-        assert((r.percent==100)==(r.state==CIUKI_SCAN_READY));
+        assert((r.percent==100)==(r.state==CIUKI_SCAN_READY || (r.state==CIUKI_SCAN_SKIPPED && !v->fat.readonly)));
         uint32_t now=fs_now_ms();
         if ((int32_t)(v->census_next_ms-now)>0) delay+=v->census_next_ms-now;
     }
     struct ciuki_scan_progress r=progress(s,v->drive,CIUKI_SCAN_QUERY);
     assert(turns<10000 && !v->fat.mount_pending);
-    if (success) assert(r.state==CIUKI_SCAN_READY && !v->fat.readonly && r.percent==100);
+    if (success) assert((r.state==CIUKI_SCAN_READY || (r.state==CIUKI_SCAN_SKIPPED && v->fat.dirty_preserved)) &&
+                        !v->fat.readonly && r.percent==100);
     else assert(r.state==CIUKI_SCAN_FAILED && v->fat.readonly && r.result<0);
     printf("large dirty data volume: spc=%u clusters=%u turns=%u commands=%u sectors_read=%u command_ms=%llu delay_ms=%llu modeled_ms=%llu state=%u\n",
            m->spc,m->clusters,turns,m->reads,m->read_sectors,(unsigned long long)m->command_ms,
@@ -62,15 +63,26 @@ static void large_case(unsigned kind)
     assert(!storage_enable_write(s,3));
     if (kind==4) assert(progress(s,3,CIUKI_SCAN_QUERY).state==CIUKI_SCAN_SKIPPED);
     else for (unsigned i=0;i<10;i++) (void)storage_census_service(s,v->census_next_ms);
-    if (kind==2 || kind==4 || kind==5) {
+    if (kind==4) {
+        /* fx-diskresize: Skip at boot omits the repair, not the read-only
+         * proof; the worker keeps proving (no writes) and then admits the
+         * consistent volume with its dirty indication kept. */
+        unsigned writes=m.writes;
+        for (unsigned i=0;i<20;i++) (void)storage_census_service(s,v->census_next_ms);
+        assert(m.writes==writes && m.reads>unrequested_reads && v->fat.readonly);
+        assert(progress(s,3,CIUKI_SCAN_QUERY).state==CIUKI_SCAN_SKIPPED);
+    }
+    if (kind==2 || kind==5) {
         if (kind==5) {
             while (!v->fat.scan_complete) (void)storage_census_service(s,v->census_next_ms);
         }
-        assert(progress(s,3,CIUKI_SCAN_SKIP).state==CIUKI_SCAN_SKIPPED);
+        /* A started repair (proof complete, kind 5) finishes; before it,
+         * Skip turns the rest of the check into the proof only. */
+        unsigned skip_state=progress(s,3,CIUKI_SCAN_SKIP).state;
+        assert(skip_state==(kind==5 ? CIUKI_SCAN_CHECKING : CIUKI_SCAN_SKIPPED));
         unsigned reads=m.reads,writes=m.writes,flushes=m.flushes;
         assert(!storage_enable_write(s,3)); /* a repeated activation cannot undo Skip */
-        assert(progress(s,3,CIUKI_SCAN_QUERY).state==CIUKI_SCAN_SKIPPED);
-        for (unsigned i=0;i<20;i++) (void)storage_census_service(s,UINT32_MAX/2);
+        assert(progress(s,3,CIUKI_SCAN_QUERY).state==skip_state);
         assert(m.reads==reads && m.writes==writes && m.flushes==flushes && v->fat.readonly);
         assert(progress(s,3,CIUKI_SCAN_START).state==CIUKI_SCAN_CHECKING);
         assert(!storage_enable_write(s,3)); /* nor can autoscan=0 undo Start */
@@ -90,6 +102,7 @@ static void large_case(unsigned kind)
         uint32_t value;assert(!fat_get_cluster(&v->fat,m.far,&value) && !value);
         assert(v->fat.repaired_lost==1);
     }
+    if (kind==4) assert(v->fat.dirty_preserved && !v->fat.dirty_recovered && !v->fat.repaired_lost);
     storage_destroy(s);assert(!fs_host_memory_live());
 }
 
@@ -141,6 +154,6 @@ int main(void)
     setvbuf(stdout,NULL,_IONBF,0);
     for (unsigned kind=0;kind<6;kind++) large_case(kind);
     interrupted_device(false);interrupted_device(true);two_volumes();
-    puts("PASS ScanDisk boot: bounded large-volume check, proof before writes, progress, skip/resume, orphan repair, cross-link and I/O refusal, generation revocation, C:/D: ordering");
+    puts("PASS ScanDisk boot: bounded large-volume check, proof before writes, progress, skip (proof-only admission)/resume, orphan repair, cross-link and I/O refusal, generation revocation, C:/D: ordering");
     return 0;
 }

@@ -734,6 +734,17 @@ class StartupMenuTests(unittest.TestCase):
         m = self.autoscan(self.fat(clean=False, error_free=False), keys=[(30, 27, 1)])
         self.assertEqual(m.flags(), model.CBI_F_SCANDISK_SKIP)
         self.assertIn('ScanDisk skipped.', m.joined())
+        # fx-diskresize: an Esc already buffered before the message (POST
+        # or menu type-ahead) is discarded; ScanDisk is not skipped.
+        m = self.autoscan(self.fat(clean=False), keys=[(0, 27, 1), (0, 27, 1)])
+        self.assertEqual(m.flags(), model.CBI_F_SCANDISK)
+        self.assertNotIn('ScanDisk skipped.', m.joined())
+        m = self.autoscan(self.fat(clean=False), keys=[(0, 27, 1), (30, 27, 1)])
+        self.assertEqual(m.flags(), model.CBI_F_SCANDISK_SKIP)
+        # A scheduled check (bootstat request, already CBI_F_SCANDISK) runs
+        # without the skippable message, even on an unclean volume.
+        m = self.autoscan(self.fat(clean=False), flags=model.CBI_F_SCANDISK, keys=[(30, 27, 1)])
+        self.assertEqual((m.flags(), m.out), (model.CBI_F_SCANDISK, []))
         m = self.autoscan(self.fat(clean=False), keys=[(30, 13, 0x1c)])
         self.assertEqual((m.flags(), m.tick), (model.CBI_F_SCANDISK, 30))
         m = self.autoscan(self.fat(clean=False), mode=2)
