@@ -18,6 +18,11 @@ struct cm_display {
     int (*ioctl)(void *,unsigned,void *,size_t);
     int (*upload)(void *,uint32_t,const void *,uint32_t);
     int (*span)(void *,int);
+    /* fx-agpport: the client's AGP texture heap (kernel ciuki_drm_info):
+     * its GPU address, size and RAM shadow. upload() takes card offsets
+     * and addresses inside this heap. Zero bytes without AGP. */
+    uint32_t agp_texture,agp_texture_bytes;
+    unsigned char *agp;
 };
 void cm_platform_initialize(void);
 void cm_platform_shutdown(void);

@@ -1,0 +1,111 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-agpport: AGP GART, the Linux v6.1.100 agpgart core and chipset
+ * backends ported whole (third_party/linux-agpgart, docs/validation/
+ * fx-agpport.md). Two halves:
+ *
+ *  - the seam (drivers/agp/linux_port.c, linked with the unmodified Linux
+ *    sources into one object): bring-up through the original pci_driver
+ *    probes, and the DRM AGP calls of drivers/gpu/drm/drm_agpsupport.c that
+ *    libdrm's drmAgpAcquire/Enable/Alloc/Bind/Unbind/Free/Release reach on
+ *    Linux. Graphics drivers call these exactly where the X.Org DDX or the
+ *    Linux DRM module call libdrm/DRM.
+ *  - the platform (drivers/agpgart.c in the kernel, a modelled chipset in
+ *    host tests): PCI configuration cycles, physical pages, the CPU cache
+ *    write-back, MMIO mappings, MSRs, time and the log.
+ *
+ * Every seam entry point is weak: a kernel or fixture without the port
+ * sees NULL and keeps the local-memory path. A failed bring-up disables
+ * AGP for the boot; it never retries and never blocks. */
+#ifndef CIUKI_AGP_H
+#define CIUKI_AGP_H
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <stdarg.h>
+
+/* One PCI function as the CiukiOS inventory records it. */
+struct ciuki_agp_pci {
+    uint8_t bus, dev, fn, header_type;
+    uint16_t vendor, device, sub_vendor, sub_device;
+    uint8_t class_code, subclass, prog_if, revision;
+    uint32_t bar[6];
+};
+
+struct ciuki_agp_platform {
+    void *ctx;
+    unsigned (*pci_count)(void *ctx);
+    bool (*pci_get)(void *ctx, unsigned index, struct ciuki_agp_pci *out);
+    /* Configuration mechanism #1 cycles of 1, 2 or 4 bytes. */
+    uint32_t (*cfg_read)(void *ctx, uint8_t bus, uint8_t devfn, uint16_t where, unsigned bytes);
+    void (*cfg_write)(void *ctx, uint8_t bus, uint8_t devfn, uint16_t where, unsigned bytes, uint32_t value);
+    /* Physically contiguous pages below 4 GiB, zeroed when asked; 0 = none. */
+    uint32_t (*alloc_pages)(void *ctx, unsigned count, bool zero);
+    void (*free_pages)(void *ctx, uint32_t phys, unsigned count);
+    void *(*phys_to_virt)(void *ctx, uint32_t phys);
+    uint32_t (*virt_to_phys)(void *ctx, const volatile void *virt);
+    /* Zeroed kernel heap of any size; free accepts NULL. */
+    void *(*alloc)(void *ctx, size_t bytes);
+    void (*free)(void *ctx, void *p);
+    /* asm/agp.h flush_agp_cache(): wbinvd on the uniprocessor kernel. */
+    void (*flush_caches)(void *ctx);
+    void *(*ioremap)(void *ctx, uint32_t phys, uint32_t bytes);
+    void (*iounmap)(void *ctx, void *virt, uint32_t bytes);
+    uint64_t (*rdmsr)(void *ctx, uint32_t msr);
+    void (*wrmsr)(void *ctx, uint32_t msr, uint64_t value);
+    uint64_t (*now_us)(void *ctx);
+    void (*delay_us)(void *ctx, unsigned us);
+    uint32_t (*total_pages)(void *ctx);
+    /* CiukiOS resource ownership of the aperture window; 0 = granted. */
+    int (*claim_aperture)(void *ctx, uint32_t base, uint32_t bytes);
+    void (*release_aperture)(void *ctx);
+    int (*vformat)(char *buf, size_t size, const char *fmt, va_list ap);
+    void (*log)(void *ctx, const char *line);
+};
+
+struct ciuki_agp_status {
+    bool up;
+    const char *reason;            /* "up", or why AGP is disabled */
+    const char *chipset;           /* upstream chipset name (intel_agp_chipsets, via_agp_device_ids...) */
+    uint16_t vendor, device;       /* host bridge */
+    uint32_t aperture_base;        /* bus address (pci_bus_address BAR 0) */
+    uint32_t aperture_bytes;
+    uint32_t gatt_phys, gatt_entries;
+    uint32_t mode;                 /* bridge AGP status (agp_kern_info.mode) */
+    uint32_t max_pages;            /* agp_find_max */
+    unsigned major, minor;         /* AGP version of the bridge */
+};
+struct ciuki_agp_info {            /* drm_agp_info (include/uapi/drm/drm.h) */
+    uint32_t mode, aperture_base, aperture_bytes, memory_allowed, memory_used;
+    uint16_t bridge_vendor, bridge_device;
+    unsigned version_major, version_minor;
+};
+struct ciuki_agp_stats {
+    uint64_t allocs, frees, binds, unbinds, bound_pages, flushes, tlb_flushes, errors;
+    uint32_t command_bridge, command_device;  /* AGP command registers after enable */
+};
+
+/* Seam (drivers/agp/linux_port.c). The platform comes from
+ * ciuki_agp_platform_get(): the kernel's drivers/agpgart.c or a fixture. */
+const struct ciuki_agp_platform *ciuki_agp_platform_get(void) __attribute__((weak));
+int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_status *out) __attribute__((weak));
+void ciuki_agp_status_get(struct ciuki_agp_status *out) __attribute__((weak));
+void ciuki_agp_disable(const char *reason) __attribute__((weak));
+void ciuki_agp_shutdown(void) __attribute__((weak));
+/* drm_agpsupport.c, as reached by libdrm's drmAgp* calls. */
+int ciuki_agp_drm_acquire(void) __attribute__((weak));
+int ciuki_agp_drm_release(void) __attribute__((weak));
+int ciuki_agp_drm_info(struct ciuki_agp_info *out) __attribute__((weak));
+int ciuki_agp_drm_enable(uint32_t mode) __attribute__((weak));
+int ciuki_agp_drm_alloc(uint32_t bytes, uint32_t *handle) __attribute__((weak));
+int ciuki_agp_drm_bind(uint32_t handle, uint32_t offset, uint32_t *bus) __attribute__((weak));
+int ciuki_agp_drm_unbind(uint32_t handle) __attribute__((weak));
+int ciuki_agp_drm_free(uint32_t handle) __attribute__((weak));
+/* drm_savage savage_driver_load: pci_set_master on the requester. */
+int ciuki_agp_set_master(void) __attribute__((weak));
+/* Kernel upload path: CPU writes into bound pages, then one write-back of
+ * the CPU caches before the device may read them (asm/agp.h
+ * flush_agp_cache; Linux keeps these pages uncached instead). */
+int ciuki_agp_write(uint32_t handle, uint32_t offset, const void *data, uint32_t bytes) __attribute__((weak));
+int ciuki_agp_read(uint32_t handle, uint32_t offset, void *data, uint32_t bytes) __attribute__((weak));
+void ciuki_agp_stats_get(struct ciuki_agp_stats *out) __attribute__((weak));
+#endif

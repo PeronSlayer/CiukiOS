@@ -46,8 +46,14 @@ static int transfer(struct cm_device *d,unsigned plane,unsigned offset,void *dat
 }
 static int upload(void *opaque,uint32_t offset,const void *data,uint32_t bytes) {
     struct cm_device *d=opaque;
-    if(offset<d->info.texture || bytes>d->info.texture_bytes || offset-d->info.texture>d->info.texture_bytes-bytes) return -22;
-    return transfer(d,CIUKI_DRM_TEXTURE,offset-d->info.texture,(void *)data,bytes,1);
+    const struct ciuki_drm_info *i=&d->info;
+    if(offset>=i->texture && bytes<=i->texture_bytes && offset-i->texture<=i->texture_bytes-bytes)
+        return transfer(d,CIUKI_DRM_TEXTURE,offset-i->texture,(void *)data,bytes,1);
+    /* fx-agpport: a texture Mesa placed in its AGP heap (SAVAGE_AGP_HEAP). */
+    if(i->agp_texture_bytes && offset>=i->agp_texture && bytes<=i->agp_texture_bytes &&
+       offset-i->agp_texture<=i->agp_texture_bytes-bytes)
+        return transfer(d,CIUKI_DRM_AGP_TEXTURE,offset-i->agp_texture,(void *)data,bytes,1);
+    return -22;
 }
 static int spans(void *opaque,int write) {
     struct cm_device *d=opaque;
@@ -105,15 +111,22 @@ static struct cm_device *device_open(cm_exchange call,void *opaque,const struct 
         i->width!=request->width || i->height!=request->height || i->color_bits!=request->format ||
         i->depth_bits!=request->levels || !i->width || !i->height || i->width>2048 || i->height>2048 ||
         !i->aperture_pitch || i->aperture_pitch<i->width*4u || end>32u*1024u*1024u ||
-        alias>80u*1024u*1024u) { cm_device_close(d); return NULL; }
+        alias>80u*1024u*1024u || i->agp_texture_bytes>256u*1024u*1024u ||
+        (!i->agp_texture_bytes && i->agp_texture) || ((i->agp_texture|i->agp_texture_bytes)&4095u) ||
+        (uint64_t)i->agp_texture+i->agp_texture_bytes>0x100000000ull) { cm_device_close(d); return NULL; }
     d->display=(struct cm_display){.driver=i->driver,.chipset=i->chipset,.width=i->width,.height=i->height,
         .color_bits=i->color_bits,.depth_bits=i->depth_bits,.front=i->front,.back=i->back,.depth=i->depth,
         .color_pitch=i->color_pitch,.depth_pitch=i->depth_pitch,.texture=i->texture,.texture_bytes=i->texture_bytes,
         .framebuffer_bytes=(uint32_t)end,.aperture_bytes=(uint32_t)alias,.aperture_pitch=i->aperture_pitch,
-        .read_only=probe,.opaque=d,.ioctl=control,.upload=probe?NULL:upload,.span=probe?NULL:spans};
+        .read_only=probe,.opaque=d,.ioctl=control,.upload=probe?NULL:upload,.span=probe?NULL:spans,
+        .agp_texture=i->agp_texture,.agp_texture_bytes=i->agp_texture_bytes};
     d->display.framebuffer=calloc(1,(size_t)end);
     d->display.aperture=calloc(1,(size_t)alias); d->scratch=malloc(65536);
-    if(!d->display.framebuffer || !d->display.aperture || !d->scratch) { cm_device_close(d); return NULL; }
+    /* The RAM image of the AGP heap Mesa writes textures into; only
+     * dirty texture objects are copied to the kernel (cm_texture_update). */
+    if(i->agp_texture_bytes) d->display.agp=calloc(1,i->agp_texture_bytes);
+    if(!d->display.framebuffer || !d->display.aperture || !d->scratch ||
+       (i->agp_texture_bytes && !d->display.agp)) { cm_device_close(d); return NULL; }
     return d;
 }
 struct cm_device *cm_device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,0); }
@@ -122,7 +135,7 @@ void cm_device_close(struct cm_device *d) {
     if(!d) return;
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_CLOSE};
     if(!d->probe) (void)exchange(d,&a,NULL);
-    free(d->staging); free(d->scratch); free(d->display.aperture); free(d->display.framebuffer); free(d);
+    free(d->staging); free(d->scratch); free(d->display.agp); free(d->display.aperture); free(d->display.framebuffer); free(d);
 }
 struct cm_context *cm_device_context(struct cm_device *d,struct cm_context *share,int double_buffer,unsigned alpha,unsigned stencil) {
     if(!d) return NULL;

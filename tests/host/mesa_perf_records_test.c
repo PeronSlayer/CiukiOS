@@ -31,7 +31,10 @@ int main(void)
     struct savage2d engine={.poll_us=250,.fifo_wait_us=120,.fifo_waits=9,
         .drm_count=2,.drm_high_water=8,.fifo_samples=4,.fifo_used_sum=48,
         .fifo_used_max=32,.fifo_used_last=24,.cob_entries=32768,.io.now_us=clock_now};
-    struct savage3d_device device={.engine=&engine};
+    /* fx-agpport Part B: the last presentation's copy (ticket 5) is still
+     * in the ring at the first record and proven complete at the second. */
+    struct savage3d_device device={.engine=&engine,.present_ticket=5};
+    engine.drm_tail=6; engine.drm_done=4;
     struct savage_mesa_client m={.device=&device,.perf.start=100,
         .submit_us=5000,.transfer_us=2000,.present_us=3000,.control_us=10000,
         .poll_base=50,.fifo_base=20,.upload_bytes=65536,
@@ -46,7 +49,8 @@ int main(void)
     assert(strstr(lines[2],"[3d] control pid=77 controls=22 control_us=10000 submit_us=4000 event_wait_us=3500 verify_us=2500"));
     assert(strstr(lines[3],"transport=pio ring=2 ring_max=8 fifo_last=24 fifo_avg=12 fifo_max=32 fifo_samples=4 stalls=9 dma=0 upload_bytes=65536 read_bytes=0 cob_entries=32768"));
     /* GPU proven busy 850 ms of 1 s: the GPU bounds the frame rate. */
-    assert(strstr(lines[4],"[3d] gpu busy_us=850000 pending_us=930000 window_us=1000000 wait_us=300 frames=3 pid=77 bound=gpu"));
+    assert(strstr(lines[4],"[3d] gpu busy_us=850000 pending_us=930000 window_us=1000000 wait_us=300 frames=3 pid=77 bound=gpu inflight=1"));
+    engine.drm_done=5;
     assert(engine.poll_us==250 && m.submit_us==5000 && !m.control_us && !m.upload_bytes);
     assert(!m.controls && !m.control_submit_us && !m.event_wait_us && m.busy_base==851000 && m.pending_base==932000);
     assert(!engine.fifo_samples && !engine.fifo_used_sum && engine.drm_high_water==2);
@@ -56,7 +60,7 @@ int main(void)
     assert(strstr(lines[7],"controls=0 control_us=0 submit_us=0 event_wait_us=0 verify_us=0"));
     assert(strstr(lines[8],"fifo_samples=0 stalls=0 dma=0 upload_bytes=0 read_bytes=0"));
     /* An idle second: the GPU waits for the CPU. */
-    assert(strstr(lines[9],"[3d] gpu busy_us=0 pending_us=0 window_us=1000000 wait_us=0 frames=0 pid=77 bound=cpu"));
+    assert(strstr(lines[9],"[3d] gpu busy_us=0 pending_us=0 window_us=1000000 wait_us=0 frames=0 pid=77 bound=cpu inflight=0"));
     /* Busy below 80% but the CPU waited 30% of the second for the GPU. */
     engine.gpu_busy_us+=500000; engine.gpu_pending_us+=700000; engine.poll_us+=300000;
     clock_us=3000100;mesa_perf_emit(&m);assert(records==15);

@@ -316,6 +316,8 @@ MAP = {
         'CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC': (ADMIN + '; sealed /System/DOS/AUTOEXEC.BAT', SVC + '::CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC,"CALL C:\\\\EVIL'),
         'CIUKI_SYSTEM_SETTING_DOS_BOOT': (ADMIN + '; sealed one-shot DOSBOOT.CFG', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_DOS_BOOT'),
         'CIUKI_SYSTEM_SETTING_TRIAL': (ADMIN + '; trial.cfg read by update_boot.c (fx-ota)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_TRIAL'),
+        # fx-agpport: the 3D hardware-path switches read at boot by system_settings.c.
+        'CIUKI_SYSTEM_SETTING_DISPLAY3D': (ADMIN + '; display3d.cfg read by system_settings.c (fx-agpport)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_DISPLAY3D'),
     },
 }
 

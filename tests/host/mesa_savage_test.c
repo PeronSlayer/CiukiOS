@@ -176,12 +176,110 @@ static void rgb565_frame(void) {
     mesa_drm_destroy(m.drm); free(aperture); free(fb);
     printf("Mesa Savage RGB565/D16: complete driver at cpp=2, 16-bit destination/Z tiles, 16-bit texels, swap, no rejection PASS (%u words)\n",m.words);
 }
+/* fx-agpport: the complete Mesa 7.11.2 Savage driver with the AGP texture
+ * heap the DDX sets up on an AGP SuperSavage (savage_dri.c
+ * SAVAGEDRIAgpInit/SAVAGEDRIFinishScreenInit: agpTextureHandle = the AGP
+ * map, 16 MiB, log granularity 20), through the pinned Linux verifier with
+ * agp_textures set as savage_do_init_bci does. A 512-square RGBA texture
+ * does not fit the 256 KiB card heap: Mesa's driAllocateTexture puts it in
+ * SAVAGE_AGP_HEAP, savagetex.c ORs location bit 0, savage_verify_texaddr
+ * accepts it in the AGP map, and the upload names the AGP heap. Fails on
+ * the pre-fx-agpport port, which refused agp_textures_offset and AGP
+ * texture addresses. */
+struct agp_uploads { unsigned agp,card; uint32_t first,last; const unsigned char *shadow; uint32_t agp_texture; };
+struct agp_env { struct mock m; struct agp_uploads u; };
+static int capture_upload(void *opaque,uint32_t offset,const void *data,uint32_t bytes) {
+    struct agp_uploads *u=&((struct agp_env *)opaque)->u;
+    if(offset>=0xe0000000u) {
+        assert(offset+bytes<=0xe0000000u+(16u<<20));
+        assert(data==u->shadow+(offset-u->agp_texture));  /* the RAM image of the AGP map */
+        u->agp++; u->first=u->first?u->first:offset; u->last=offset+bytes;
+    } else u->card++;
+    return 0;
+}
+static int agp_control(void *ctx,unsigned cmd,void *arg,size_t bytes) { return control(&((struct agp_env *)ctx)->m,cmd,arg,bytes); }
+static void agp_heap_frame(void) {
+    static struct agp_env env;
+    env=(struct agp_env){0};
+    struct mesa_drm_config c=layout();
+    c.texture_bytes=0x40000; c.agp_texture=0xe0000000u; c.agp_texture_bytes=16u<<20;
+    struct mesa_drm_host host={&env.m,allocate,deallocate,submit,NULL,NULL};
+    env.m.drm=mesa_drm_create(&host,&c); assert(env.m.drm);
+    drm_savage_init_t i=init(&c);
+    assert(control(&env.m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i))==-22);             /* no AGP map named */
+    i.agp_textures_offset=c.agp_texture; i.dma_type=SAVAGE_DMA_AGP;
+    drm_savage_init_t wrong=i; wrong.agp_textures_offset+=4096u;
+    assert(control(&env.m,DRM_SAVAGE_BCI_INIT,&wrong,sizeof(wrong))==-22);     /* another map */
+    assert(!control(&env.m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i)));
+    unsigned rejected=env.m.rejected;
+    unsigned char *fb=calloc(1,0x1000000),*aperture=calloc(1,0x5000000),*agp=calloc(1,16u<<20);
+    assert(fb && aperture && agp);
+    env.u=(struct agp_uploads){.shadow=agp,.agp_texture=c.agp_texture};
+    struct cm_display d={.driver=1,.chipset=7,.width=640,.height=480,.color_bits=32,.depth_bits=24,
+        .double_buffer=1,.alpha_bits=8,.stencil_bits=8,
+        .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
+        .texture=c.texture,.texture_bytes=c.texture_bytes,.framebuffer=fb,.aperture=aperture,
+        .framebuffer_bytes=0x1000000,.aperture_bytes=0x5000000,.aperture_pitch=8192,.opaque=&env,.ioctl=agp_control,
+        .upload=capture_upload,.agp_texture=c.agp_texture,.agp_texture_bytes=c.agp_texture_bytes,.agp=agp};
+    struct cm_context *ctx=cm_create(&d,NULL); assert(ctx);
+    savageContextPtr s=SAVAGE_CONTEXT(_mesa_get_current_context());
+    assert(s->savageScreen->textureSize[SAVAGE_AGP_HEAP]==16u<<20 && s->lastTexHeap==2);
+    assert(s->savageScreen->texVirtual[SAVAGE_AGP_HEAP]==agp && s->textureHeaps[SAVAGE_AGP_HEAP]);
+    glViewport(0,0,640,480); glEnable(GL_DEPTH_TEST);
+    glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    GLuint texture; glGenTextures(1,&texture);
+    uint32_t *pixels=malloc(512*512*4); assert(pixels);
+    for(unsigned p=0;p<512*512;p++) pixels[p]=0xff000000u|(p*2654435761u>>8);
+    glActiveTextureARB(GL_TEXTURE0_ARB); glBindTexture(GL_TEXTURE_2D,texture);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,512,512,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE); glEnable(GL_TEXTURE_2D); free(pixels);
+    triangle(); glFinish(); assert(glGetError()==GL_NO_ERROR);
+    struct cm_cost cost; cm_get_cost(ctx,&cost);
+    assert(!cost.error && !cost.fallback_mask && !cost.software_spans && cost.draws);
+    assert(env.u.agp && env.u.first<=(env.m.state[SAVAGE_TEXADDR0_S4]&~7u) && env.u.last>(env.m.state[SAVAGE_TEXADDR0_S4]&~7u));
+    assert(env.m.triangles==1 && env.m.rejected==rejected);
+    uint32_t addr=env.m.state[SAVAGE_TEXADDR0_S4];
+    assert((addr&7u)==3u && (addr&~7u)>=c.agp_texture && (addr&~7u)<c.agp_texture+c.agp_texture_bytes);
+    /* The image Mesa tiled is in the AGP map's RAM image. */
+    unsigned nonzero=0; for(uint32_t at=(addr&~7u)-c.agp_texture,k=0;k<4096;k++) nonzero+=agp[at+k]!=0;
+    assert(nonzero);
+    assert(!cm_swap(ctx) && env.m.swaps==1 && env.m.rejected==rejected);
+    /* Verifier: an AGP footprint past the map, and AGP without a map. */
+    drm_savage_cmd_header_t cmds[3]={0};
+    struct drm_clip_rect box={0,0,640,480};
+    uint32_t vertices[30]={0};
+    drm_savage_cmdbuf_t b={.cmd_addr=cmds,.size=3,.box_addr=&box,.nbox=1,.vb_addr=vertices,.vb_size=sizeof(vertices),.vb_stride=10};
+    cmds[0].state.cmd=SAVAGE_CMD_STATE;cmds[0].state.start=0x22;cmds[0].state.count=1;
+    ((uint32_t *)(cmds+1))[0]=c.agp_texture+c.agp_texture_bytes-2048u+3u;
+    cmds[2].prim.cmd=SAVAGE_CMD_VB_PRIM;cmds[2].prim.count=3;
+    unsigned submits=env.m.submits;
+    assert(control(&env.m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22);
+    ((uint32_t *)(cmds+1))[0]=0xd0000000u+3u;   /* below the map */
+    assert(control(&env.m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && env.m.submits==submits);
+    glDeleteTextures(1,&texture); cm_destroy(ctx);
+    mesa_drm_destroy(env.m.drm);
+    /* The same address on a client without an AGP heap. */
+    struct mesa_drm_config local=layout();
+    struct mock m={0}; host.ctx=&m; m.drm=mesa_drm_create(&host,&local); assert(m.drm);
+    i=init(&local); assert(!control(&m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i)));
+    ((uint32_t *)(cmds+1))[0]=addr;
+    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && !m.submits);
+    struct mesa_drm_config bad=layout(); bad.agp_texture=0xe0000800u; bad.agp_texture_bytes=4096;
+    assert(!mesa_drm_create(&host,&bad));   /* unaligned map */
+    bad.agp_texture=0xe0000000u; bad.agp_texture_bytes=0;
+    assert(!mesa_drm_create(&host,&bad));   /* address without a heap */
+    mesa_drm_destroy(m.drm); free(agp); free(aperture); free(fb);
+    printf("Mesa Savage AGP heap: 512^2 texture in SAVAGE_AGP_HEAP (texAddr %08x, %u AGP uploads), verifier bounds, init map, swap PASS\n",addr,env.u.agp);
+}
 int main(int argc,char **argv) {
     setbuf(stdout,NULL);
     if(argc==2 && !strcmp(argv[1],"scissor")) { initial_scissor(); return 0; }
     if(argc==1) initial_scissor();
     if(argc==1) clear_frames();
     if(argc==1) rgb565_frame();
+    if(argc==1) agp_heap_frame();
     option_defaults();
     struct mock m={0}; struct mesa_drm_config c=layout();
     struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL};
@@ -231,6 +329,8 @@ int main(int argc,char **argv) {
     struct cm_cost cost; cm_get_cost(ctx,&cost);
     assert(!cost.error && !cost.fallback_mask && !cost.software_spans && cost.draws);
     assert(m.triangles==1 && m.states && !m.rejected);
+    /* fx-agpport: without an AGP heap every texture stays in card memory. */
+    assert((m.state[SAVAGE_TEXADDR0_S4]&7u)==2u && SAVAGE_CONTEXT(_mesa_get_current_context())->lastTexHeap==1);
     assert(!cm_swap(ctx)); assert(m.swaps);
     verifier_rejections(&m);
     unsigned q3words=m.words;

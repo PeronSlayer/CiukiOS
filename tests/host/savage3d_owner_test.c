@@ -17,6 +17,7 @@
 #include "../../src/kernel/drivers/video/s3savage/savage3d.h"
 #include "../../src/kernel/drivers/video/s3savage/mesa_drm.h"
 #include "../../src/kernel/drivers/video/drm/drm.h"
+#include <ciuki/agp.h>
 #define THREE_KEY "C:/system/settings/accel-3d-s3savage-5333-8c2e.cfg"
 struct ciuki_boot_info g_boot;
 static struct pci_func pci3={.vendor=0x5333,.device=0x8c2e,.revision=1,.command=3,
@@ -28,6 +29,8 @@ static struct resource claims3[64];
 static unsigned variant3, claimed3, released3, quarantined3, locked3, stores3, packets3, logs3;
 static bool prepared3, return_busy3;
 static bool mesa_client3,mesa_teardown3;
+/* fx-agpport (variant 74): the last [3d] mesa heaps record. */
+static char mesa_heaps74[256];
 /* fx-savage16 (variant 73): the last [3d] mesa open record. */
 static char mesa_open73[256];
 static unsigned mesa_fill_count3,mesa_fail_fill3;
@@ -279,12 +282,14 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] engine_hang ") || strstr(line,"[3d] stream ") || strstr(line,"[3d] engine_hang_cleanup ") ||
         strstr(line,"[3d] mesa open ") || strstr(line,"[3d] mesa close ") || strstr(line,"[3d] mesa close_refused ") ||
         strstr(line,"[3d] mesa cost ") || strstr(line,"[3d] diagnostic ") ||
+        strstr(line,"[3d] mesa heaps ") || strstr(line,"[3d] mesa agp ") || strstr(line,"[agp] switch ") ||
         strstr(line,"[3d] admission ") || strstr(line,"[3d] quarantined ");
     if (!known) fprintf(stderr,"Unexpected owner log (variant %u): %s\n",variant3,line);
     assert(known);
     if (strstr(line,"[3d] mesa ")) {
         assert(mesa_client3 && strlen(line)<254);
         if (strstr(line,"[3d] mesa open ")) memcpy(mesa_open73,line,strlen(line)+1);
+        if (strstr(line,"[3d] mesa heaps ")) memcpy(mesa_heaps74,line,strlen(line)+1);
         if (strstr(line,"[3d] mesa close_refused ")) assert(mesa_teardown3 && strstr(line,"error=-5"));
         if (strstr(line,"[3d] mesa close ")) assert(mesa_teardown3 && strstr(line,"error=0"));
     }
@@ -831,6 +836,54 @@ int __wrap_savage3d_color565_probe(struct savage3d_device *d,struct render3d_ser
 { if (variant3<21) return __real_savage3d_color565_probe(d,r); assert(r); return optional3(d,false); }
 int __wrap_savage3d_depth24_probe(struct savage3d_device *d,struct render3d_service *r)
 { if (variant3<21) return __real_savage3d_depth24_probe(d,r); assert(r); return optional3(d,true); }
+/* fx-agpport: a recording stand-in for the agpgart seam of
+ * include/ciuki/agp.h (the real Linux port and its bridges are tested by
+ * tests/host/test_agpgart.py). Variant 74 has AGP; every other variant
+ * sees a bring-up that finds no bridge, the local-only path. */
+static char agp_trace74[512];
+static uint32_t agp_mode74,agp_live74,agp_writes74,agp_sync_violations74;
+static unsigned char agp_heap74[16u<<20];
+static void agp_note74(const char *what) { strncat(agp_trace74,what,sizeof(agp_trace74)-strlen(agp_trace74)-1); }
+/* display3d.cfg switches: AGP on in 74 (bridge up) and 75 (no bridge). */
+bool system_agp_enabled(void) { return variant3==74 || variant3==75; }
+bool system_present_overlap_enabled(void) { return variant3==74; }
+int ciuki_agp_bringup(const struct ciuki_agp_pci *r,struct ciuki_agp_status *out)
+{
+    agp_note74("bringup;");
+    if (variant3!=74) { *out=(struct ciuki_agp_status){.reason="no_bridge"}; return -ENODEV; }
+    assert(r->vendor==0x5333 && r->device==0x8c2e && r->bus==pci3.bus && r->dev==pci3.dev);
+    *out=(struct ciuki_agp_status){.up=true,.reason="up",.vendor=0x8086,.device=0x3575,
+        .aperture_base=0xe0000000u,.aperture_bytes=256u<<20,.mode=0x1f000217u};
+    return 0;
+}
+int ciuki_agp_set_master(void) { agp_note74("master;"); return 0; }
+int ciuki_agp_drm_acquire(void) { agp_note74("acquire;"); return 0; }
+int ciuki_agp_drm_release(void) { agp_note74("release;"); return 0; }
+int ciuki_agp_drm_info(struct ciuki_agp_info *i)
+{
+    agp_note74("info;");
+    *i=(struct ciuki_agp_info){.mode=0x1f000217u,.aperture_base=0xe0000000u,.aperture_bytes=256u<<20,
+        .bridge_vendor=0x8086,.bridge_device=0x3575,.version_major=2};
+    return 0;
+}
+int ciuki_agp_drm_enable(uint32_t mode) { agp_note74("enable;"); agp_mode74=mode; return 0; }
+int ciuki_agp_drm_alloc(uint32_t bytes,uint32_t *handle)
+{ agp_note74("alloc;"); assert(bytes==16u<<20 && !agp_live74); agp_live74=1; *handle=7; return 0; }
+int ciuki_agp_drm_bind(uint32_t handle,uint32_t offset,uint32_t *bus)
+{ agp_note74("bind;"); assert(handle==7 && !offset); *bus=0xe0000000u; return 0; }
+int ciuki_agp_drm_free(uint32_t handle) { agp_note74("free;"); assert(handle==7 && agp_live74); agp_live74=0; return 0; }
+static int agp_access74(uint32_t handle,uint32_t offset,void *data,uint32_t bytes,bool write)
+{
+    assert(handle==7 && agp_live74);
+    /* The engine is proven idle before the CPU touches pages it reads. */
+    if (engine3.drm_count || !engine3.cpu_safe || engine3.event_pending) agp_sync_violations74++;
+    if (offset>sizeof(agp_heap74) || bytes>sizeof(agp_heap74)-offset) return -EINVAL;
+    if (write) { memcpy(agp_heap74+offset,data,bytes); agp_writes74++; } else memcpy(data,agp_heap74+offset,bytes);
+    return 0;
+}
+int ciuki_agp_write(uint32_t h,uint32_t o,const void *d,uint32_t n) { return agp_access74(h,o,(void *)d,n,true); }
+int ciuki_agp_read(uint32_t h,uint32_t o,void *d,uint32_t n) { return agp_access74(h,o,d,n,false); }
+void ciuki_agp_disable(const char *reason) { agp_note74("disable;"); (void)reason; }
 static void *owner_alloc3(void *ctx,size_t n) { (void)ctx; return backing_alloc3(n); }
 static void owner_free3(void *ctx,void *p) { (void)ctx; kfree(p); }
 static void mesa_stop3(void)
@@ -913,11 +966,48 @@ static void mesa_mode73(struct render3d_service *client)
     assert(info.texture_bytes>observed3->texture_bytes || cpp==4);
     char expect[64]; snprintf(expect,sizeof(expect)," cpp=%u zpp=%u heap_bytes=%u",cpp,zpp,info.heap_bytes);
     assert(strstr(mesa_open73,expect));
+    char heaps[160]; snprintf(heaps,sizeof(heaps)," card_bytes=%u agp_bytes=%u",info.texture_bytes,variant3==74 ? 16u<<20 : 0u);
+    assert(strstr(mesa_heaps74,heaps));
+    if (variant3==74) {
+        /* fx-agpport: SAVAGEDRIAgpInit once per boot (bring-up, savage
+         * pci_set_master, drmAgpAcquire, drmAgpGetMode, drmAgpEnable at 1x),
+         * then this client's drmAgpAlloc(16 MiB) and drmAgpBind(0). */
+        static bool screen_done;
+        const char *expected=screen_done ? "alloc;bind;" : "bringup;master;acquire;info;enable;alloc;bind;";
+        assert(!strcmp(agp_trace74,expected)); agp_trace74[0]=0; screen_done=true;
+        assert(agp_mode74==0x1f000211u && agp_live74);
+        assert(info.agp_texture==0xe0000000u && info.agp_texture_bytes==16u<<20);
+        assert(strstr(mesa_heaps74," agp_texture=e0000000 agp=on agp_switch=1 present_overlap=1"));
+        assert(observed3->present_overlap && engine3.drm_overlap);
+        /* An AGP texture upload: engine idle first, bounded to the heap. */
+        uint32_t texels[64]; for (unsigned i=0;i<64;i++) texels[i]=0x01010101u*i;
+        struct ciuki_w32_render3d_args up=a; up.kind=CIUKI_DRM_UPLOAD; up.format=CIUKI_DRM_AGP_TEXTURE;
+        up.resource=(16u<<20)-sizeof(texels); up.bytes=sizeof(texels);
+        unsigned writes=agp_writes74;
+        assert(!drm_dispatch(client,7,&up,texels,sizeof(texels),&fb3,true));
+        assert(agp_writes74==writes+1 && !memcmp(agp_heap74+up.resource,texels,sizeof(texels)) && !agp_sync_violations74);
+        up.resource+=4;
+        assert(drm_dispatch(client,7,&up,texels,sizeof(texels),&fb3,true)==-EINVAL);
+        uint32_t back[64]={0}; up.kind=CIUKI_DRM_READ; up.resource=(16u<<20)-sizeof(texels);
+        assert(!drm_dispatch(client,7,&up,back,sizeof(back),&fb3,true) && !memcmp(back,texels,sizeof(texels)));
+    } else {
+        /* 73: switch off (the default): not one agpgart call, so no bridge
+         * access. 75: switch on, no bridge found: local heap only. */
+        assert(!info.agp_texture && !info.agp_texture_bytes);
+        if (variant3==73) assert(strstr(mesa_heaps74," agp=switch_off agp_switch=0 present_overlap=0") && !agp_trace74[0]);
+        else { assert(strstr(mesa_heaps74," agp=no_bridge agp_switch=1 present_overlap=0"));
+               assert(!strcmp(agp_trace74,"bringup;")); }
+        assert(!observed3->present_overlap && !engine3.drm_overlap);
+        struct ciuki_w32_render3d_args up=a; up.kind=CIUKI_DRM_UPLOAD; up.format=CIUKI_DRM_AGP_TEXTURE;
+        uint32_t texel=1; up.resource=0; up.bytes=4;
+        assert(drm_dispatch(client,7,&up,&texel,4,&fb3,true)==-EINVAL);
+    }
     printf("fx-savage16 mode %ux%ux%u: Mesa texture heap %u bytes (owner encoder pool %u)\n",
         fb3.width,fb3.height,fb3.bpp,info.texture_bytes,observed3->texture_bytes);
     mesa_teardown3=true;
     assert(!drm_close_service(client) && !client->drm);
     mesa_teardown3=mesa_client3=false;
+    if (variant3==74) { assert(!strcmp(agp_trace74,"free;") && !agp_live74); agp_trace74[0]=0; }
 }
 int main(int argc,char **argv)
 {
@@ -1077,7 +1167,7 @@ int main(int argc,char **argv)
             assert(!savage3d_owner_stop(&engine3));
             fb3.width=cycle%2 ? 1024 : 640; fb3.height=cycle%2 ? 768 : 480;
             fb3.bpp=cycle%3 ? 32 : 16;
-            if (variant3==73) { fb3.width=modes73[cycle].w; fb3.height=modes73[cycle].h; fb3.bpp=modes73[cycle].bpp; }
+            if (variant3>=73 && variant3<=75) { fb3.width=modes73[cycle].w; fb3.height=modes73[cycle].h; fb3.bpp=modes73[cycle].bpp; }
             fb3.pitch=fb3.width*(fb3.bpp/8);
             fb3.size=fb3.pitch*fb3.height; fb3.generation++;
             engine3.width=fb3.width; engine3.height=fb3.height; engine3.rows=2048;
@@ -1122,7 +1212,7 @@ int main(int argc,char **argv)
             assert(!savage3d_owner_attach(client,&host,fb3.generation));
             assert(!worker3 && !prepared3 && now3-started<=SAVAGE3D_MODE_READY_US);
             for (unsigned q=0;q<4;q++) assert(!savage3d_owner_prepare(fb3.generation));
-            if (variant3==73) mesa_mode73(client);
+            if (variant3>=73 && variant3<=75) mesa_mode73(client);
             unsigned context;
             assert(!render3d_create_context(client,7,R3D_HARDWARE_REQUIRED,&context));
             assert(!render3d_destroy_context(client,7,context));
@@ -1133,7 +1223,7 @@ int main(int argc,char **argv)
             assert(!savage3d_owner_attach(client,&host,fb3.generation));
             assert(!render3d_close(client));
             /* Variant 73's Mesa clients clear and guard their heaps. */
-            assert(minimum_total3==minimum_before && (variant3==73 || (step==io_before && packets3==packets_before)) &&
+            assert(minimum_total3==minimum_before && (variant3==73 || variant3==74 || variant3==75 || (step==io_before && packets3==packets_before)) &&
                 engine3.render3d_qualified && claimed3==released3 && !quarantined3);
         }
         free(client);
@@ -1150,6 +1240,8 @@ int main(int argc,char **argv)
             assert(fault_messages3==1 && !worker3);
         }
         if (variant3==73) puts("fx-savage16: every mode the heap admits opens the complete Mesa driver after the 2026-11-10 minimum (512x384x16, 320x240x16, 400x300x32, 960x720x16, ...), RGB565 with D16 as upstream zpp=cpp, texture heap = what the planes leave, budgets at the mode's own bpp PASS");
+        if (variant3==75) puts("fx-agpport: agp=1 with no AGP bridge: one bring-up attempt, every mode opens Mesa on the card heap only PASS");
+        if (variant3==74) puts("fx-agpport: every mode opens Mesa with a 16 MiB AGP texture heap (SAVAGEDRIAgpInit once per boot, 1x, per-client alloc/bind, idle-proven uploads, free at close) beside the card heap PASS");
         if (variant3==72) puts("fx-q3native: game DRM_OPEN during the lease's 2D activation after a stale desktop revalidation waits and nominates the lease generation; busy lease pin waited, bounded timeout PASS");
         puts("fx-3dgate: functional boot, eight lease/mode/reset cycles, repeated QUERY/OPEN, no raster/marker I/O, bounded admission; timeout quarantines with reset message PASS");
         goto teardown;

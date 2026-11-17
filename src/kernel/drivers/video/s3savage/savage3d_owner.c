@@ -1629,6 +1629,8 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
 #include "../xddx/include/dri1.h"
 #include "../drm/drm.h"
 #include "../drm/frame_perf.h"
+#include <ciuki/agp.h>
+#include <ciuki/system_settings.h>
 struct savage_mesa_client {
     struct render3d_service *service;
     struct savage3d_device *device;
@@ -1648,6 +1650,11 @@ struct savage_mesa_client {
     /* fx-savage16: control_us split (event waits inside controls, number of
      * controls) and the engine's GPU busy bases for the [3d] gpu record. */
     uint64_t event_wait_us,controls,control_submit_us,busy_base,pending_base;
+    /* fx-agpport: the client's AGP texture heap (drm_agpsupport handle,
+     * 0 = none) and why it has none. */
+    uint32_t agp_handle;
+    const char *agp_reason;
+    uint64_t agp_upload_bytes;
 };
 static uint64_t mesa_clock(const struct savage_mesa_client *m)
 { return m->device->engine->io.now_us(m->device->engine->io.ctx); }
@@ -1708,9 +1715,13 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
     uint64_t window=now-m->perf.start;
     uint64_t busy=s->gpu_busy_us-m->busy_base,pending=s->gpu_pending_us-m->pending_base;
     uint64_t wait=(s->poll_us-m->poll_base)+(s->fifo_wait_us-m->fifo_base);
-    klog_periodic("[3d] gpu busy_us=%llu pending_us=%llu window_us=%llu wait_us=%llu frames=%llu pid=%u bound=%s",
+    /* fx-agpport Part B: frames= counts presentations queued in the window;
+     * inflight= is 1 while the last one's copy is not yet proven complete
+     * (at most one by construction: the next presentation waits for it). */
+    klog_periodic("[3d] gpu busy_us=%llu pending_us=%llu window_us=%llu wait_us=%llu frames=%llu pid=%u bound=%s inflight=%u",
         busy,pending,window,wait,m->perf.frames,pid,
-        busy*10>=window*8 ? "gpu" : wait*5<window ? "cpu" : "mixed");
+        busy*10>=window*8 ? "gpu" : wait*5<window ? "cpu" : "mixed",
+        m->device->present_ticket>s->drm_done ? 1u : 0u);
     m->busy_base=s->gpu_busy_us; m->pending_base=s->gpu_pending_us;
     drm_frame_perf_reset(&m->perf,now);
     m->control_us=m->upload_bytes=m->read_bytes=0;
@@ -1757,6 +1768,77 @@ static int dri_resume(void *ctx)
 static int dri_close(void *ctx)
 { struct savage_mesa_client *m=ctx;mesa_drm_destroy(m->drm);m->drm=NULL;return 0; }
 static const struct xddx_dri1_ops dri_ops={dri_screen,dri_finish,dri_resume,dri_close};
+/* fx-agpport: the AGP part of the X.Org DDX and Savage DRM, over the Linux
+ * v6.1.100 agpgart port (include/ciuki/agp.h). Sources, xf86-video-savage
+ * 2.3.9: savage_driver.c (psav->IsPCI from the AGP capability; AgpDMA on
+ * AGP cards; "DMA is not supported on SuperSavages" clears command and
+ * vertex DMA; agpMode SAVAGE_DEFAULT_AGP_MODE 1; agpSize 16 MiB),
+ * savage_dri.c SAVAGESetAgpMode and SAVAGEDRIAgpInit (drmAgpAcquire,
+ * mode = drmAgpGetMode & ~SAVAGE_AGP_MODE_MASK | SAVAGE_AGP_1X_MODE,
+ * drmAgpEnable, drmAgpAlloc(agp.size, type 0), drmAgpBind(handle, 0);
+ * without command DMA, vertex DMA or AGPforXv the texture map starts at
+ * offset 0 and takes the whole allocation), Linux savage_bci.c
+ * savage_driver_load (pci_set_master). The screen part runs once per boot
+ * on the first client, as the DDX runs it once per server; each client gets
+ * its own zeroed allocation and binding, freed after the idle proof of its
+ * close, as the private VRAM heap. Any failure leaves the local heap only
+ * ("[agp] AGP failed to initialize -- falling back to PCI mode"). */
+#define SAVAGE_AGP_BYTES (16u<<20)
+#define SAVAGE_AGP_1X_MODE 0x01u
+#define SAVAGE_AGP_MODE_MASK 0x07u
+static struct { bool tried, up; const char *reason; } savage_agp;
+static const char *savage_agp_screen(void)
+{
+    if (savage_agp.tried) return savage_agp.up ? NULL : savage_agp.reason;
+    savage_agp.tried=true; savage_agp.reason="absent";
+    /* display3d.cfg agp=1 (default 0). Off: no agpgart call, no bridge
+     * access, the local heap only, exactly as before fx-agpport. */
+    klog("[agp] switch agp=%u (C:\\SYSTEM\\SETTINGS\\display3d.cfg)",system_agp_switch() ? 1u : 0u);
+    if (!system_agp_switch()) return savage_agp.reason="switch_off";
+    if (!ciuki_agp_bringup || !ciuki_agp_drm_acquire || !ciuki_agp_drm_info || !ciuki_agp_drm_enable ||
+        !ciuki_agp_drm_alloc || !ciuki_agp_drm_bind || !ciuki_agp_drm_free || !ciuki_agp_write) return savage_agp.reason;
+    const struct pci_func *pci=display_driver_owner();
+    if (!pci) return savage_agp.reason="no_device";
+    struct ciuki_agp_pci requester={.bus=pci->bus,.dev=pci->dev,.fn=pci->fn,.header_type=pci->header_type,
+        .vendor=pci->vendor,.device=pci->device,.sub_vendor=pci->sub_vendor,.sub_device=pci->sub_device,
+        .class_code=pci->class_code,.subclass=pci->subclass,.prog_if=pci->prog_if,.revision=pci->revision};
+    for (unsigned i=0;i<6;i++) requester.bar[i]=pci->bar[i];
+    struct ciuki_agp_status status={0};
+    if (ciuki_agp_bringup(&requester,&status)) return savage_agp.reason=status.reason ? status.reason : "bringup";
+    if (ciuki_agp_set_master) (void)ciuki_agp_set_master();
+    if (ciuki_agp_drm_acquire()) return savage_agp.reason="acquire";
+    struct ciuki_agp_info agp;
+    if (ciuki_agp_drm_info(&agp)) return savage_agp.reason="info";
+    uint32_t mode=(agp.mode&~SAVAGE_AGP_MODE_MASK)|SAVAGE_AGP_1X_MODE;
+    if (ciuki_agp_drm_enable(mode)) {
+        if (ciuki_agp_drm_release) (void)ciuki_agp_drm_release();
+        return savage_agp.reason="enable";
+    }
+    klog("[3d] mesa agp screen mode=%08x aperture=%08x aperture_bytes=%u bridge=%04x:%04x",
+        mode,agp.aperture_base,agp.aperture_bytes,agp.bridge_vendor,agp.bridge_device);
+    savage_agp.up=true; savage_agp.reason="on";
+    return NULL;
+}
+static void savage_agp_client(struct savage_mesa_client *m)
+{
+    struct mesa_drm_config *c=&m->config;
+    m->agp_reason=savage_agp_screen();
+    if (m->agp_reason) return;
+    uint32_t handle=0,bus=0;
+    if (ciuki_agp_drm_alloc(SAVAGE_AGP_BYTES,&handle)) { m->agp_reason="alloc"; return; }
+    if (ciuki_agp_drm_bind(handle,0,&bus) || !bus) {
+        (void)ciuki_agp_drm_free(handle); m->agp_reason="bind"; return;
+    }
+    m->agp_handle=handle; m->agp_reason="on";
+    c->agp_texture=bus; c->agp_texture_bytes=SAVAGE_AGP_BYTES;
+}
+static int savage_agp_release(struct savage_mesa_client *m)
+{
+    if (!m->agp_handle) return 0;
+    int e=ciuki_agp_drm_free(m->agp_handle);   /* drm_legacy_agp_free unbinds first */
+    if (!e) m->agp_handle=0;
+    return e;
+}
 static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,
     struct ciuki_drm_info *info,void **out)
 {
@@ -1799,6 +1881,13 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         .color_pitch=c->color_pitch,.depth_pitch=c->depth_pitch,.texture=c->texture,.texture_bytes=c->texture_bytes,
         .aperture_pitch=8192};
     if(a->kind==CIUKI_DRM_QUERY) { *out=0; s->host.free(s->host.ctx,m); return 0; }
+    /* fx-agpport: SAVAGEDRIScreenInit runs SAVAGEDRIAgpInit before the
+     * kernel init that names the AGP texture map. */
+    savage_agp_client(m);
+    info->agp_texture=c->agp_texture; info->agp_texture_bytes=c->agp_texture_bytes;
+    /* fx-agpport Part B switch (display3d.cfg present_overlap=1, default
+     * 0): one frame in flight, or the synchronous presentation of before. */
+    d->present_overlap=system_present_overlap_switch(); d->engine->drm_overlap=d->present_overlap;
     int e=xddx_dri1_screen_init(&m->dri1,m,&dri_ops,s->generation);
     if(!e)e=xddx_dri1_finish_screen_init(&m->dri1);
     /* Zero the whole private heap with explicit offscreen linear 2D fills.
@@ -1811,7 +1900,12 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         if(!e) kpreempt_point();
     }
     if(!e) e=savage3d_mesa_guards(d,c,true);
-    if(e) { if(m->dri1.state)(void)xddx_dri1_close_screen(&m->dri1); s->host.free(s->host.ctx,m); return e; }
+    if(e) {
+        if(m->dri1.state)(void)xddx_dri1_close_screen(&m->dri1);
+        /* No AGP fetch was ever queued: only the heap clear and guards ran. */
+        if(savage_agp_release(m)) { klog("[3d] mesa agp release_failed handle=%u",m->agp_handle); }
+        s->host.free(s->host.ctx,m); return e;
+    }
     m->async_ready=true;
     m->scanouts_at_open=d->scanouts;
     m->idle_at_open=d->engine->idle_waits;m->poll_at_open=d->engine->poll_us;
@@ -1828,6 +1922,11 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     klog("[3d] mesa open width=%u height=%u color=%u depth=%u front=%08x back=%08x zbuf=%08x texture=%08x texture_bytes=%u pitch=%u cpp=%u zpp=%u heap_bytes=%u",
         c->width,c->height,c->color_bits,c->depth_bits,c->front,c->back,c->depth,c->texture,c->texture_bytes,c->color_pitch,
         c->color_bits/8,c->depth_bits==16 ? 2u : 4u,c->heap_bytes);
+    /* fx-agpport: the texture heaps Mesa gets at this mode (savage_xmesa.c
+     * textureSize[SAVAGE_CARD_HEAP] and [SAVAGE_AGP_HEAP]). */
+    klog("[3d] mesa heaps width=%u height=%u color=%u depth=%u card_bytes=%u agp_bytes=%u agp_texture=%08x agp=%s agp_switch=%u present_overlap=%u",
+        c->width,c->height,c->color_bits,c->depth_bits,c->texture_bytes,c->agp_texture_bytes,c->agp_texture,
+        m->agp_reason ? m->agp_reason : "off",system_agp_switch() ? 1u : 0u,d->present_overlap ? 1u : 0u);
     *out=m; return 0;
 }
 static void mesa_totals(const struct savage_mesa_client *m,const char *state,int error)
@@ -1849,10 +1948,27 @@ static int mesa_close(void *ctx)
     int e=savage3d_mesa_sync(m->device);
     if(!e) e=m->service->backend->idle(m->device);
     if(!e) e=savage3d_mesa_retire(m->device,&m->config);
-    if(e) { mesa_totals(m,"close_refused",e); return e; }
+    if(e) {
+        mesa_totals(m,"close_refused",e);
+        /* fx-agpport: the engine faulted with this client's AGP heap bound:
+         * no later client starts on AGP this boot. The heap stays bound
+         * until a later close proves the engine idle. */
+        if(m->agp_handle && (m->device->lost || m->device->engine->quarantined) && ciuki_agp_disable)
+            ciuki_agp_disable("savage_fault");
+        return e;
+    }
     mesa_totals(m,"close",0);
     struct render3d_service *s=m->service;
     e=xddx_dri1_close_screen(&m->dri1);if(e)return e;
+    /* fx-agpport: SAVAGEDRICloseScreen's drmAgpFree after the idle proof;
+     * the unbound entries point at the scratch page again. */
+    if(m->agp_handle) {
+        uint32_t handle=m->agp_handle;
+        int agp=savage_agp_release(m);
+        /* A refused free (never expected after bringup) leaves the pages
+         * bound behind the scratch-backed GART; the client still closes. */
+        klog("[3d] mesa agp close handle=%u upload_bytes=%llu error=%d",handle,m->agp_upload_bytes,agp);
+    }
     s->host.free(s->host.ctx,m); return 0;
 }
 static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes)
@@ -1878,7 +1994,20 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
 {
     struct savage_mesa_client *m=ctx;
     uint64_t start=mesa_clock(m);
-    int e=savage3d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
+    int e;
+    if(plane==CIUKI_DRM_AGP_TEXTURE) {
+        /* fx-agpport: the AGP heap is RAM the chip reads through the GART.
+         * As for the card heap, the engine is first proven idle (Mesa
+         * itself waits for idle before an upload, savagetex.c); then the
+         * kernel copies into the bound pages and writes the CPU caches
+         * back (ciuki_agp_write). No MMIO and no drawing claim. */
+        if(!m->agp_handle || !bytes || bytes>262144u) e=-EINVAL;
+        else {
+            e=savage3d_mesa_sync(m->device);
+            if(!e) e=write ? ciuki_agp_write(m->agp_handle,at,data,bytes) : ciuki_agp_read(m->agp_handle,at,data,bytes);
+        }
+        if(!e && write) m->agp_upload_bytes+=bytes;
+    } else e=savage3d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
     if (!e) { if (write) m->upload_bytes+=bytes; else m->read_bytes+=bytes; }
     m->transfer_us+=mesa_clock(m)-start;return e;
 }
@@ -1887,9 +2016,11 @@ static int mesa_present(void *ctx,const struct fb_device *fb)
     struct savage_mesa_client *m=ctx;
     uint64_t start=mesa_clock(m);
     /* fx-q3mesa2/3: sampled guards per frame (the complete pages are
-     * checked at open and at close). savage3d_mesa_present samples every
-     * plane and, after the copy, the front buffer's own pages, under one
-     * barrier and one claim. */
+     * checked at open and at close). fx-agpport Part B: the presentation
+     * waits only for the previous frame's copy (Mesa savageSwapBuffers
+     * lastSwap), samples every plane's guards at that proven moment and
+     * queues this frame's copy behind its SWAP; present_us is that wait
+     * plus the queueing, no longer the whole frame's GPU time. */
     int e=savage3d_mesa_present(m->device,&m->config,fb);
     m->present_us+=mesa_clock(m)-start;
     if (!e) drm_frame_perf_present(&m->perf,mesa_clock(m));

@@ -295,6 +295,11 @@ def desktop_license_payloads():
     sources["/system/licenses/Xorg-Server-1.7.7-UPSTREAM.json"] = ROOT / "third_party/xorg-server-headers/UPSTREAM.json"
     sources["/system/licenses/Savage-DRM-GPL-2.txt"] = ROOT / "third_party/linux-savage-drm/COPYING.GPL-2"
     sources["/system/licenses/Savage-DRM-UPSTREAM.json"] = ROOT / "third_party/linux-savage-drm/UPSTREAM.json"
+    # fx-agpport: Linux v6.1.100 agpgart, chipset backends and drm_agpsupport.c in the kernel.
+    sources["/system/licenses/AGPGART-NOTICE.txt"] = ROOT / "third_party/linux-agpgart/NOTICE.txt"
+    sources["/system/licenses/AGPGART-GPL-2.txt"] = ROOT / "third_party/linux-agpgart/COPYING.GPL-2"
+    sources["/system/licenses/AGPGART-UPSTREAM.json"] = ROOT / "third_party/linux-agpgart/UPSTREAM.json"
+    sources["/system/licenses/AGPGART-SHA256SUMS.txt"] = ROOT / "third_party/linux-agpgart/SHA256SUMS"
     sources["/system/licenses/Mesa-MGA-NOTICE.txt"] = ROOT / "third_party/mesa-7.11.2/MGA-NOTICE.txt"
     sources["/system/licenses/Mesa-MGA-UPSTREAM.json"] = ROOT / "third_party/mesa-7.11.2/MGA-UPSTREAM.json"
     sources["/system/licenses/MGA-DRM-NOTICE.txt"] = ROOT / "third_party/linux-dri1-drm/mga/NOTICE.txt"

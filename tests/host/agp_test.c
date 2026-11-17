@@ -1,0 +1,708 @@
+/* fx-agpport host test: the unmodified Linux v6.1.100 agpgart (core,
+ * intel-agp/intel-gtt, via-agp, nvidia-agp, drm_agpsupport) over
+ * src/kernel/drivers/agp/linux_port.c, on modelled host bridges of the
+ * hardware baseline (docs/design/hardware-baseline.md): Intel 830MP with an
+ * AGP S3 SuperSavage (trial laptop), 440BX, i815, i845, VIA KT266 and
+ * NVIDIA nForce2 desktops, plus the failure paths.
+ *
+ * The model keeps two copies of RAM: the CPU view (what the code writes
+ * through the write-back direct map) and the device view, updated only by
+ * the platform's write-back of the CPU caches. A bridge configuration write
+ * that hands it a GATT the device view does not yet hold, or AGP data the
+ * device cannot see, is a failure: that is the coherence contract that
+ * replaces Linux's uncached GATT and pages on CiukiOS.
+ *
+ * One scenario per process: ./agp_test <scenario>. */
+#include <ciuki/agp.h>
+#include <ciuki/system_settings.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
+
+/* ------------------------------------------------------------ RAM model */
+#define RAM_BASE 0x00400000u
+#define RAM_PAGES (48u * 256u)   /* 48 MiB */
+static unsigned char *cpu_ram, *dev_ram;
+static unsigned char used[RAM_PAGES];
+static unsigned live_pages, live_allocs, flushes, alloc_calls;
+static int fail_contig, fail_after = -1;
+static uint64_t clock_us;
+
+static uint32_t m_alloc_pages(void *ctx, unsigned count, bool zero)
+{
+    (void)ctx;
+    alloc_calls++;
+    if (fail_after >= 0 && (int)alloc_calls > fail_after) return 0;
+    if (count > 1 && fail_contig) return 0;
+    for (unsigned i = 0; i + count <= RAM_PAGES; i++) {
+        unsigned j = 0;
+        while (j < count && !used[i + j]) j++;
+        if (j < count) { i += j; continue; }
+        for (j = 0; j < count; j++) used[i + j] = 1;
+        /* Freed pages keep stale bytes, as real RAM does. */
+        if (zero) memset(cpu_ram + (size_t)i * 4096u, 0, (size_t)count * 4096u);
+        live_pages += count;
+        return RAM_BASE + i * 4096u;
+    }
+    return 0;
+}
+static void m_free_pages(void *ctx, uint32_t phys, unsigned count)
+{
+    (void)ctx;
+    CHECK(phys >= RAM_BASE && !(phys & 4095u));
+    unsigned i = (phys - RAM_BASE) / 4096u;
+    for (unsigned j = 0; j < count; j++) { CHECK(i + j < RAM_PAGES && used[i + j]); used[i + j] = 0; }
+    memset(cpu_ram + (size_t)i * 4096u, 0x5a, (size_t)count * 4096u);
+    live_pages -= count;
+}
+static void *m_p2v(void *ctx, uint32_t phys)
+{
+    (void)ctx;
+    CHECK(phys >= RAM_BASE && phys < RAM_BASE + RAM_PAGES * 4096u);
+    return cpu_ram + (phys - RAM_BASE);
+}
+static uint32_t m_v2p(void *ctx, const volatile void *v)
+{
+    (void)ctx;
+    const unsigned char *p = (const unsigned char *)v;
+    CHECK(p >= cpu_ram && p < cpu_ram + (size_t)RAM_PAGES * 4096u);
+    return RAM_BASE + (uint32_t)(p - cpu_ram);
+}
+static void *m_alloc(void *ctx, size_t bytes) { (void)ctx; live_allocs++; return calloc(1, bytes); }
+static void m_free(void *ctx, void *p) { (void)ctx; if (p) { live_allocs--; free(p); } }
+static void m_flush(void *ctx) { (void)ctx; flushes++; memcpy(dev_ram, cpu_ram, (size_t)RAM_PAGES * 4096u); }
+static uint32_t dev_read32(uint32_t phys) { uint32_t v; memcpy(&v, dev_ram + (phys - RAM_BASE), 4); return v; }
+static uint32_t cpu_read32(uint32_t phys) { uint32_t v; memcpy(&v, cpu_ram + (phys - RAM_BASE), 4); return v; }
+
+/* ------------------------------------------------------------ PCI model */
+struct fn {
+    uint8_t bus, dev, fn;
+    uint8_t cfg[256], wmask[256];
+    uint32_t bar0_size;
+    unsigned reads, writes;
+};
+static struct fn fns[16];
+static unsigned fn_count;
+static struct { unsigned fn; uint16_t where; unsigned bytes; uint32_t value; } wlog[4096];
+static unsigned wlog_count;
+static unsigned stale_gatt_writes;  /* config writes while the device GATT is stale */
+static uint32_t gatt_watch_base, gatt_watch_entries;
+static uint64_t msr[16]; static uint32_t msr_id[16]; static unsigned msr_count;
+static unsigned char aperture_mmio[33 * 4096];
+static int claim_error; static unsigned claims, releases;
+static char logbuf[1 << 16]; static size_t loglen;
+
+static struct fn *add_fn(uint8_t bus, uint8_t dev, uint8_t f, uint16_t vendor, uint16_t device,
+                         uint8_t cls, uint8_t sub, uint8_t hdr)
+{
+    struct fn *x = &fns[fn_count++];
+    memset(x, 0, sizeof(*x));
+    x->bus = bus; x->dev = dev; x->fn = f;
+    x->cfg[0] = (uint8_t)vendor; x->cfg[1] = (uint8_t)(vendor >> 8);
+    x->cfg[2] = (uint8_t)device; x->cfg[3] = (uint8_t)(device >> 8);
+    x->cfg[0x0a] = sub; x->cfg[0x0b] = cls; x->cfg[0x0e] = hdr;
+    x->cfg[0x04] = 0x06; /* memory + master as the firmware left a bridge */
+    memset(x->wmask, 0xff, sizeof(x->wmask));
+    for (unsigned i = 0; i < 0x0c; i++) x->wmask[i] = 0;
+    x->wmask[4] = 0xff; x->wmask[5] = 0xff; x->wmask[0x0d] = 0xff;
+    x->wmask[0x0e] = 0;
+    return x;
+}
+static void put32(struct fn *x, unsigned at, uint32_t v) { memcpy(x->cfg + at, &v, 4); }
+static uint32_t get32(const struct fn *x, unsigned at) { uint32_t v; memcpy(&v, x->cfg + at, 4); return v; }
+static void set_bar0(struct fn *x, uint32_t base, uint32_t size)
+{
+    put32(x, 0x10, base | 8u); x->bar0_size = size;
+    uint32_t m = ~(size - 1) & ~0xfu;
+    memcpy(x->wmask + 0x10, &m, 4);
+}
+static void add_agp_cap(struct fn *x, uint8_t at, uint32_t version_word, uint32_t status)
+{
+    x->cfg[0x06] |= 0x10; x->cfg[0x34] = at;
+    put32(x, at, version_word); put32(x, at + 4, status); put32(x, at + 8, 0);
+    memset(x->wmask + at, 0, 8);
+}
+static struct fn *find_fn(uint8_t bus, uint8_t devfn)
+{
+    for (unsigned i = 0; i < fn_count; i++)
+        if (fns[i].bus == bus && ((fns[i].dev << 3) | fns[i].fn) == devfn) return &fns[i];
+    return NULL;
+}
+static unsigned m_pci_count(void *ctx) { (void)ctx; return fn_count; }
+static bool m_pci_get(void *ctx, unsigned i, struct ciuki_agp_pci *o)
+{
+    (void)ctx;
+    if (i >= fn_count) return false;
+    const struct fn *x = &fns[i];
+    *o = (struct ciuki_agp_pci){ .bus = x->bus, .dev = x->dev, .fn = x->fn, .header_type = x->cfg[0x0e],
+        .vendor = (uint16_t)(x->cfg[0] | x->cfg[1] << 8), .device = (uint16_t)(x->cfg[2] | x->cfg[3] << 8),
+        .class_code = x->cfg[0x0b], .subclass = x->cfg[0x0a], .prog_if = x->cfg[0x09], .revision = x->cfg[0x08] };
+    for (unsigned b = 0; b < 6; b++) o->bar[b] = get32(x, 0x10 + b * 4);
+    return true;
+}
+static uint32_t m_cfg_read(void *ctx, uint8_t bus, uint8_t devfn, uint16_t where, unsigned bytes)
+{
+    (void)ctx;
+    struct fn *x = find_fn(bus, devfn);
+    if (!x) return bytes == 1 ? 0xffu : bytes == 2 ? 0xffffu : 0xffffffffu;
+    x->reads++;
+    uint32_t v = 0;
+    memcpy(&v, x->cfg + where, bytes);
+    return v;
+}
+/* A write naming the GATT to the bridge (base, control or TLB flush) must
+ * find the device view up to date. */
+static void check_gatt_published(void)
+{
+    for (uint32_t i = 0; i < gatt_watch_entries; i++)
+        if (dev_read32(gatt_watch_base + i * 4) != cpu_read32(gatt_watch_base + i * 4)) { stale_gatt_writes++; return; }
+}
+static void m_cfg_write(void *ctx, uint8_t bus, uint8_t devfn, uint16_t where, unsigned bytes, uint32_t v)
+{
+    (void)ctx;
+    struct fn *x = find_fn(bus, devfn);
+    CHECK(x);
+    x->writes++;
+    CHECK(wlog_count < 4096);
+    wlog[wlog_count++] = (__typeof__(wlog[0])){ (unsigned)(x - fns), where, bytes, v };
+    if (gatt_watch_entries) check_gatt_published();
+    for (unsigned i = 0; i < bytes; i++) {
+        uint8_t m = x->wmask[where + i];
+        x->cfg[where + i] = (uint8_t)((x->cfg[where + i] & ~m) | ((v >> (8 * i)) & m));
+    }
+}
+static void *m_ioremap(void *ctx, uint32_t phys, uint32_t bytes)
+{ (void)ctx; (void)phys; CHECK(bytes <= sizeof(aperture_mmio)); return aperture_mmio; }
+static void m_iounmap(void *ctx, void *v, uint32_t bytes) { (void)ctx; (void)v; (void)bytes; }
+static uint64_t *msr_slot(uint32_t id)
+{
+    for (unsigned i = 0; i < msr_count; i++) if (msr_id[i] == id) return &msr[i];
+    msr_id[msr_count] = id; msr[msr_count] = 0; return &msr[msr_count++];
+}
+static uint64_t m_rdmsr(void *ctx, uint32_t id) { (void)ctx; return *msr_slot(id); }
+static void m_wrmsr(void *ctx, uint32_t id, uint64_t v) { (void)ctx; *msr_slot(id) = v; }
+static uint64_t m_now(void *ctx) { (void)ctx; return clock_us += 10; }
+static void m_delay(void *ctx, unsigned us) { (void)ctx; clock_us += us; }
+static uint32_t m_total(void *ctx) { (void)ctx; return 256u * 256u; } /* 256 MiB, the trial laptop */
+static int m_claim(void *ctx, uint32_t base, uint32_t bytes) { (void)ctx; (void)base; (void)bytes; if (!claim_error) claims++; return claim_error; }
+static void m_release(void *ctx) { (void)ctx; releases++; }
+static void m_log(void *ctx, const char *line)
+{
+    (void)ctx;
+    size_t n = strlen(line);
+    if (loglen + n + 2 < sizeof(logbuf)) { memcpy(logbuf + loglen, line, n); loglen += n; logbuf[loglen++] = '\n'; logbuf[loglen] = 0; }
+    printf("%s\n", line);
+}
+static int m_vformat(char *b, size_t n, const char *f, va_list ap) { return vsnprintf(b, n, f, ap); }
+static bool no_platform;
+static struct ciuki_agp_platform model = {
+    .pci_count = m_pci_count, .pci_get = m_pci_get, .cfg_read = m_cfg_read, .cfg_write = m_cfg_write,
+    .alloc_pages = m_alloc_pages, .free_pages = m_free_pages, .phys_to_virt = m_p2v, .virt_to_phys = m_v2p,
+    .alloc = m_alloc, .free = m_free, .flush_caches = m_flush, .ioremap = m_ioremap, .iounmap = m_iounmap,
+    .rdmsr = m_rdmsr, .wrmsr = m_wrmsr, .now_us = m_now, .delay_us = m_delay, .total_pages = m_total,
+    .claim_aperture = m_claim, .release_aperture = m_release, .vformat = m_vformat, .log = m_log,
+};
+const struct ciuki_agp_platform *ciuki_agp_platform_get(void) { return no_platform ? NULL : &model; }
+
+/* ------------------------------------------------------------- helpers */
+static bool logged(const char *s) { return strstr(logbuf, s) != NULL; }
+static unsigned writes_to(const struct fn *x, uint16_t where, unsigned bytes, uint32_t value)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < wlog_count; i++)
+        if (&fns[wlog[i].fn] == x && wlog[i].where == where && wlog[i].bytes == bytes && wlog[i].value == value) n++;
+    return n;
+}
+static int last_write(const struct fn *x, uint16_t where)
+{
+    for (int i = (int)wlog_count - 1; i >= 0; i--) if (&fns[wlog[i].fn] == x && wlog[i].where == where) return i;
+    return -1;
+}
+static struct ciuki_agp_pci requester_of(const struct fn *x)
+{
+    struct ciuki_agp_pci p; CHECK(m_pci_get(NULL, (unsigned)(x - fns), &p)); return p;
+}
+static void setup(void)
+{
+    cpu_ram = calloc(RAM_PAGES, 4096); dev_ram = calloc(RAM_PAGES, 4096);
+    CHECK(cpu_ram && dev_ram);
+    memset(cpu_ram, 0xa5, (size_t)RAM_PAGES * 4096u);  /* stale RAM */
+    memcpy(dev_ram, cpu_ram, (size_t)RAM_PAGES * 4096u);
+}
+static void teardown_and_check_leaks(void)
+{
+    ciuki_agp_shutdown();
+    CHECK(live_pages == 0);
+    CHECK(live_allocs == 0);
+}
+
+/* The full sequence of xf86-video-savage 2.3.9 SAVAGEDRIAgpInit with the
+ * SuperSavage defaults (savage_driver.c: AgpDMA, no command/vertex DMA,
+ * agpMode SAVAGE_DEFAULT_AGP_MODE 1, agpSize 16 MiB) on any bridge. */
+struct client { uint32_t handle, bus, bytes; };
+static struct client savage_agp_init(uint32_t expect_base, uint32_t entry_mask)
+{
+    struct ciuki_agp_info info;
+    CHECK(!ciuki_agp_drm_acquire());
+    CHECK(!ciuki_agp_drm_info(&info));
+    CHECK(info.aperture_base == expect_base);
+    uint32_t mode = (info.mode & ~7u) | 1u;   /* SAVAGESetAgpMode, agpMode 1 */
+    CHECK(!ciuki_agp_drm_enable(mode));
+    CHECK(!ciuki_agp_set_master());
+    struct client c = { .bytes = 16u << 20 };
+    CHECK(!ciuki_agp_drm_alloc(c.bytes, &c.handle));
+    unsigned before = stale_gatt_writes;
+    CHECK(!ciuki_agp_drm_bind(c.handle, 0, &c.bus));
+    CHECK(stale_gatt_writes == before);
+    CHECK(c.bus == expect_base);
+    /* Every bound entry, as the device reads it, maps a distinct page. */
+    struct ciuki_agp_status st; ciuki_agp_status_get(&st);
+    for (uint32_t i = 0; i < c.bytes / 4096u; i++) {
+        uint32_t e = dev_read32(st.gatt_phys + i * 4u);
+        CHECK((e & 0xfffu) == entry_mask);
+        CHECK((e & ~0xfffu) >= RAM_BASE && (e & ~0xfffu) < RAM_BASE + RAM_PAGES * 4096u);
+        CHECK(used[((e & ~0xfffu) - RAM_BASE) / 4096u]);
+    }
+    return c;
+}
+/* The CPU writes a texture into bound pages; the device must read it. */
+static void texture_round_trip(const struct client *c, uint32_t gatt)
+{
+    static unsigned char tex[3 * 4096 + 77], back[sizeof(tex)];
+    for (unsigned i = 0; i < sizeof(tex); i++) tex[i] = (unsigned char)(i * 31u + 7u);
+    unsigned f = flushes;
+    CHECK(!ciuki_agp_write(c->handle, 4096u - 13u, tex, sizeof(tex)));
+    CHECK(flushes == f + 1);
+    CHECK(!ciuki_agp_read(c->handle, 4096u - 13u, back, sizeof(back)));
+    CHECK(!memcmp(tex, back, sizeof(tex)));
+    for (unsigned i = 0; i < sizeof(tex); i++) {
+        uint32_t ap = 4096u - 13u + i;  /* aperture offset */
+        uint32_t page = dev_read32(gatt + (ap / 4096u) * 4u) & ~0xfffu;
+        CHECK(dev_ram[page - RAM_BASE + ap % 4096u] == tex[i]);
+    }
+    CHECK(ciuki_agp_write(c->handle, c->bytes - 4u, tex, 8) == -22);   /* beyond the region */
+    CHECK(ciuki_agp_write(c->handle + 7u, 0, tex, 8) == -22);          /* unknown handle */
+}
+
+/* --------------------------------------------------------- scenarios */
+static struct fn *t23_bridge, *t23_savage, *t23_igd;
+static void model_t23(uint8_t apsize, uint32_t apbase)
+{
+    /* 830MP host bridge (82830 MCH, PCI_DEVICE_ID_INTEL_82830_HB), AGP 2.0
+     * capability, status 1x/2x/4x + SBA, RQ 31. Registers per
+     * intel-agp.h: NBXCFG 0x50, AGPCTRL 0xb0, APSIZE 0xb4, ATTBASE 0xb8,
+     * I830_ERRSTS 0x92. */
+    t23_bridge = add_fn(0, 0, 0, 0x8086, 0x3575, 0x06, 0x00, 0x00);
+    set_bar0(t23_bridge, apbase, 256u << 20);
+    add_agp_cap(t23_bridge, 0xa0, 0x00200002u, 0x1f000217u);
+    t23_bridge->cfg[0x50] = 0x10; t23_bridge->cfg[0xb4] = apsize;
+    add_fn(0, 1, 0, 0x8086, 0x3576, 0x06, 0x04, 0x01);       /* PCI-to-AGP bridge */
+    t23_igd = add_fn(0, 2, 0, 0x8086, 0x3577, 0x03, 0x00, 0x00); /* a display it must not touch */
+    add_fn(0, 31, 0, 0x8086, 0x248c, 0x06, 0x01, 0x80);      /* ICH3-M LPC */
+    /* S3 SuperSavage IX/C on the AGP bus: AGP 2.0, 1x/2x + SBA, RQ 31. */
+    t23_savage = add_fn(1, 0, 0, 0x5333, 0x8c2e, 0x03, 0x00, 0x00);
+    add_agp_cap(t23_savage, 0x80, 0x00200002u, 0x1f000203u);
+    t23_savage->cfg[0x04] = 0x03; t23_savage->cfg[0x0d] = 0;
+}
+static void scenario_t23(void)
+{
+    setup(); model_t23(0x00, 0xe0000000u);
+    struct ciuki_agp_pci req = requester_of(t23_savage);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    CHECK(st.up && st.vendor == 0x8086 && st.device == 0x3575 && !strcmp(st.chipset, "intel-agp"));
+    CHECK(st.aperture_base == 0xe0000000u && st.aperture_bytes == 256u << 20 && st.gatt_entries == 65536);
+    CHECK(st.major == 2 && st.minor == 0 && st.mode == 0x1f000217u);
+    CHECK(logged("[agp] linux: info 0000:00:00.0: Intel 830M Chipset"));
+    CHECK(logged("[agp] bridge vendor=8086 device=3575 driver=intel-agp aperture=e0000000 aperture_mb=256 gatt="));
+    CHECK(claims == 1);
+    /* intel_830mp_configure, in order (intel-agp.c v6.1.100). */
+    CHECK(writes_to(t23_bridge, 0xb4, 1, 0x00) == 1);
+    CHECK(writes_to(t23_bridge, 0xb8, 4, st.gatt_phys) == 1);
+    CHECK(writes_to(t23_bridge, 0xb0, 4, 0) == 1);
+    CHECK(writes_to(t23_bridge, 0x50, 2, 0x0210) == 1);
+    CHECK(writes_to(t23_bridge, 0x92, 2, 0x1c) == 1);
+    CHECK(last_write(t23_bridge, 0xb4) < last_write(t23_bridge, 0xb8));
+    CHECK(get32(t23_bridge, 0x10) == 0xe0000008u && last_write(t23_bridge, 0x10) < 0);  /* assigned BAR untouched */
+    /* The GATT was in device-visible memory before ATTBASE named it. */
+    for (uint32_t i = 0; i < st.gatt_entries; i++) CHECK(dev_read32(st.gatt_phys + i * 4u) == cpu_read32(st.gatt_phys + i * 4u));
+    uint32_t scratch = dev_read32(st.gatt_phys);
+    CHECK((scratch & 0xfffu) == 0x17u && scratch == dev_read32(st.gatt_phys + 4u * 65535u));
+    CHECK(t23_igd->reads == 0 && t23_igd->writes == 0);
+    gatt_watch_base = st.gatt_phys; gatt_watch_entries = st.gatt_entries;
+
+    struct client c = savage_agp_init(0xe0000000u, 0x17u);
+    /* agp_generic_enable: RQ min(31,31,31), SBA on all three, rate 1x,
+     * AGP_ENABLE, written to every AGP device (agp_device_command). */
+    CHECK(get32(t23_bridge, 0xa8) == 0x1f000301u && get32(t23_savage, 0x88) == 0x1f000301u);
+    CHECK(logged("[agp] enable requested=1f000211 bridge_command=1f000301 device_command=1f000301 rate=1x sba=1 fw=0"));
+    CHECK((t23_savage->cfg[0x04] & 4) && t23_savage->cfg[0x0d] == 64); /* savage_driver_load pci_set_master */
+    /* intel_8xx_tlbflush after the bind: clear bit 7, then set it. */
+    int clr = -1, set = -1;
+    for (int i = 0; i < (int)wlog_count; i++) if (&fns[wlog[i].fn] == t23_bridge && wlog[i].where == 0xb0) {
+        if (!(wlog[i].value & 0x80)) clr = i; else if (clr >= 0) set = i;
+    }
+    CHECK(clr >= 0 && set > clr);
+    CHECK(logged("[agp] bind handle=1 pg_start=0 pages=4096 bus=e0000000 binds=1 unbinds=0"));
+    texture_round_trip(&c, st.gatt_phys);
+
+    /* Upstream refusals: double bind, overlapping bind. */
+    CHECK(ciuki_agp_drm_bind(c.handle, 0, NULL) == -22);
+    uint32_t h2; CHECK(!ciuki_agp_drm_alloc(4096, &h2));
+    CHECK(ciuki_agp_drm_bind(h2, 4096, NULL) == -16);
+    CHECK(!ciuki_agp_drm_bind(h2, 16u << 20, NULL));
+    CHECK(!ciuki_agp_drm_free(h2));
+    CHECK(dev_read32(st.gatt_phys + 4096u * 4u) == scratch);
+
+    CHECK(!ciuki_agp_drm_unbind(c.handle));
+    for (uint32_t i = 0; i < 4096; i++) CHECK(dev_read32(st.gatt_phys + i * 4u) == scratch);
+    CHECK(ciuki_agp_drm_unbind(c.handle) == -22);
+    CHECK(!ciuki_agp_drm_free(c.handle));
+    CHECK(!ciuki_agp_drm_release());
+    struct ciuki_agp_stats s; ciuki_agp_stats_get(&s);
+    CHECK(s.allocs == 2 && s.frees == 2 && s.binds == 2 && s.unbinds == 2 && s.bound_pages == 0);
+    CHECK(stale_gatt_writes == 0);
+    gatt_watch_entries = 0;
+    teardown_and_check_leaks();
+    /* intel_8xx_cleanup: NBXCFG bit 9 off, previous aperture size. */
+    CHECK((t23_bridge->cfg[0x50] & 2) == 0 && writes_to(t23_bridge, 0xb4, 1, 0x00) == 2);
+    CHECK(releases == 1);
+    puts("AGP 830MP + SuperSavage: probe, GATT, enable 1x, 16 MiB bind/flush/unbind, coherence, cleanup PASS");
+}
+static void scenario_440bx(void)
+{
+    setup();
+    struct fn *b = add_fn(0, 0, 0, 0x8086, 0x7190, 0x06, 0x00, 0x00);
+    set_bar0(b, 0xe4000000u, 64u << 20);
+    add_agp_cap(b, 0xa0, 0x00100002u, 0x1f000203u);
+    b->cfg[0xb4] = 48;                  /* intel_generic_sizes: 64 MiB */
+    b->cfg[0x50] = 0x00; b->cfg[0x51] = 0x04;  /* NBXCFG bit 10 set */
+    add_fn(0, 1, 0, 0x8086, 0x7191, 0x06, 0x04, 0x01);
+    add_fn(0, 7, 0, 0x8086, 0x7110, 0x06, 0x01, 0x80);
+    struct fn *card = add_fn(1, 0, 0, 0x10de, 0x0020, 0x03, 0x00, 0x00); /* AGP TNT */
+    add_agp_cap(card, 0x44, 0x00100002u, 0x1f000003u);
+    struct ciuki_agp_pci req = requester_of(card);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    CHECK(st.device == 0x7190 && st.aperture_bytes == 64u << 20 && st.gatt_entries == 16384 && st.major == 1);
+    CHECK(logged("Intel 440BX Chipset"));
+    /* intel_configure */
+    CHECK(writes_to(b, 0xb4, 2, 48) == 1 && writes_to(b, 0xb8, 4, st.gatt_phys) == 1);
+    CHECK(writes_to(b, 0xb0, 4, 0x2280) == 1);
+    CHECK(writes_to(b, 0x50, 2, 0x0200) == 1);  /* bit 10 cleared, bit 9 set */
+    CHECK(writes_to(b, 0x92, 1, 7) == 1);        /* INTEL_ERRSTS + 1 */
+    gatt_watch_base = st.gatt_phys; gatt_watch_entries = st.gatt_entries;
+    struct client c = savage_agp_init(0xe4000000u, 0x17u);
+    CHECK(writes_to(b, 0xb0, 4, 0x2200) == 1 && writes_to(b, 0xb0, 4, 0x2280) == 2); /* intel_tlbflush */
+    /* No SBA on the card: SBA dropped; 1x. */
+    CHECK(get32(b, 0xa8) == 0x1f000101u && get32(card, 0x4c) == 0x1f000101u);
+    texture_round_trip(&c, st.gatt_phys);
+    CHECK(!ciuki_agp_drm_free(c.handle));       /* free unbinds first */
+    CHECK(!ciuki_agp_drm_release());
+    CHECK(stale_gatt_writes == 0);
+    gatt_watch_entries = 0;
+    teardown_and_check_leaks();
+    CHECK((b->cfg[0x51] & 2) == 0);
+    puts("AGP 440BX: probe, intel_configure, tlbflush, bind/free, cleanup PASS");
+}
+static void scenario_i815(void)
+{
+    setup();
+    struct fn *b = add_fn(0, 0, 0, 0x8086, 0x1130, 0x06, 0x00, 0x00);
+    set_bar0(b, 0xe8000000u, 64u << 20);
+    add_agp_cap(b, 0x88, 0x00200002u, 0x1f000207u);
+    b->cfg[0xb4] = 0x00;                 /* intel_815_sizes: 64 MiB */
+    put32(b, 0xb8, 0xa0000000u);         /* reserved ATTBASE bits 29-31 kept */
+    struct fn *card = add_fn(1, 0, 0, 0x1002, 0x5246, 0x03, 0x00, 0x00);
+    add_agp_cap(card, 0x50, 0x00200002u, 0xff000207u);
+    struct ciuki_agp_pci req = requester_of(card);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    CHECK(st.device == 0x1130 && st.aperture_bytes == 64u << 20);
+    CHECK(writes_to(b, 0xb8, 4, 0xa0000000u | st.gatt_phys) == 1 && writes_to(b, 0x51, 1, 2) == 1);
+    gatt_watch_base = st.gatt_phys; gatt_watch_entries = st.gatt_entries;
+    struct client c = savage_agp_init(0xe8000000u, 0x17u);
+    texture_round_trip(&c, st.gatt_phys);
+    CHECK(!ciuki_agp_drm_free(c.handle) && !ciuki_agp_drm_release());
+    CHECK(stale_gatt_writes == 0); gatt_watch_entries = 0;
+    teardown_and_check_leaks();
+    puts("AGP i815: probe, intel_815_configure (ATTBASE mask), bind/flush PASS");
+}
+static void scenario_i845(void)
+{
+    setup();
+    struct fn *b = add_fn(0, 0, 0, 0x8086, 0x1a30, 0x06, 0x00, 0x00);
+    set_bar0(b, 0xf0000000u, 128u << 20);
+    add_agp_cap(b, 0xa0, 0x00200002u, 0x1f000217u);
+    b->cfg[0xb4] = 32;                   /* intel_8xx_sizes: 128 MiB */
+    struct fn *card = add_fn(1, 0, 0, 0x10de, 0x0171, 0x03, 0x00, 0x00);
+    add_agp_cap(card, 0x60, 0x00200002u, 0x1f000217u);
+    struct ciuki_agp_pci req = requester_of(card);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    CHECK(st.device == 0x1a30 && st.aperture_bytes == 128u << 20);
+    CHECK(writes_to(b, 0xb0, 4, 0) == 1 && writes_to(b, 0x51, 1, 2) == 1 && writes_to(b, 0xc8, 2, 0x1c) == 1);
+    gatt_watch_base = st.gatt_phys; gatt_watch_entries = st.gatt_entries;
+    struct client c = savage_agp_init(0xf0000000u, 0x17u);
+    CHECK(get32(card, 0x68) == 0x1f000311u || get32(card, 0x68) == 0x1f000301u);
+    texture_round_trip(&c, st.gatt_phys);
+    CHECK(!ciuki_agp_drm_free(c.handle) && !ciuki_agp_drm_release());
+    CHECK(stale_gatt_writes == 0); gatt_watch_entries = 0;
+    teardown_and_check_leaks();
+    puts("AGP i845: probe, intel_845_configure, bind/flush PASS");
+}
+static void scenario_via(void)
+{
+    setup();
+    /* VIA KT266 (8367_0): AGP 2.0, registers per via-agp.c. */
+    struct fn *b = add_fn(0, 0, 0, 0x1106, 0x3099, 0x06, 0x00, 0x00);
+    set_bar0(b, 0xe0000000u, 64u << 20);
+    add_agp_cap(b, 0xa0, 0x00200002u, 0x1f000207u);
+    b->cfg[0x84] = 192;                  /* via_generic_sizes: 64 MiB */
+    add_fn(0, 1, 0, 0x1106, 0xb099, 0x06, 0x04, 0x01);
+    struct fn *card = add_fn(1, 0, 0, 0x10de, 0x0200, 0x03, 0x00, 0x00);
+    add_agp_cap(card, 0x60, 0x00200002u, 0x1f000207u);
+    struct ciuki_agp_pci req = requester_of(card);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    CHECK(st.vendor == 0x1106 && st.device == 0x3099 && !strcmp(st.chipset, "via-agp") && st.aperture_bytes == 64u << 20);
+    CHECK(logged("Detected VIA KT266/KY266x/KT333 chipset"));
+    CHECK(writes_to(b, 0x84, 1, 192) == 1 && writes_to(b, 0x80, 4, 0xf) == 1);
+    CHECK(writes_to(b, 0x88, 4, (st.gatt_phys & 0xfffff000u) | 3u) == 1);
+    gatt_watch_base = st.gatt_phys; gatt_watch_entries = st.gatt_entries;
+    struct client c = savage_agp_init(0xe0000000u, 0u);   /* via_driver: masks NULL */
+    CHECK(writes_to(b, 0x80, 4, 0x8f) == 1 && writes_to(b, 0x80, 4, 0xf) == 2);  /* via_tlbflush */
+    texture_round_trip(&c, st.gatt_phys);
+    CHECK(!ciuki_agp_drm_free(c.handle) && !ciuki_agp_drm_release());
+    CHECK(stale_gatt_writes == 0); gatt_watch_entries = 0;
+    teardown_and_check_leaks();
+    CHECK(writes_to(b, 0x84, 1, 192) == 2);  /* via_cleanup */
+    puts("AGP VIA KT266: probe, via_configure, tlbflush, bind/flush, cleanup PASS");
+}
+static void scenario_nforce2(void)
+{
+    setup();
+    struct fn *b = add_fn(0, 0, 0, 0x10de, 0x01e0, 0x06, 0x00, 0x00);
+    set_bar0(b, 0xd0000000u, 128u << 20);
+    add_agp_cap(b, 0x44, 0x00200002u, 0x1f000207u);
+    b->cfg[0x80] = 12;                   /* nvidia_generic_sizes: 128 MiB */
+    struct fn *d1 = add_fn(0, 0, 1, 0x10de, 0x01eb, 0x05, 0x00, 0x80);
+    d1->wmask[0xf3] = 0x7f;  /* WBC bit 31 reads back 0 once the write-back completed */
+    struct fn *d2 = add_fn(0, 0, 2, 0x10de, 0x01ee, 0x05, 0x00, 0x80);
+    struct fn *d3 = add_fn(0, 30, 0, 0x10de, 0x01e8, 0x06, 0x04, 0x01);
+    struct fn *card = add_fn(1, 0, 0, 0x10de, 0x0281, 0x03, 0x00, 0x00);
+    add_agp_cap(card, 0x60, 0x00200002u, 0x1f000207u);
+    struct ciuki_agp_pci req = requester_of(card);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    CHECK(!strcmp(st.chipset, "nvidia-agp") && st.aperture_bytes == 128u << 20);
+    CHECK(logged("Detected NVIDIA nForce2 chipset"));
+    CHECK(get32(d2, 0xd8) == 0xd0000000u && get32(d2, 0xdc) == 0xd7ffffffu && get32(d3, 0x50) == 0xd0000000u);
+    CHECK(get32(d2, 0xe0) == (st.gatt_phys | 1u) && get32(d2, 0xe4) == ((st.gatt_phys + 65536u) | 1u));
+    CHECK((get32(d2, 0xd0) & 0x11u) == 0x11u && (get32(b, 0x80) & 0x100u));
+    /* nvidia_init_iorr: the uppermost free IORR (IORR1 when both are free)
+     * gets base/mask, then SYSCFG bit 20 (AMD K7 MSRs). */
+    CHECK(*msr_slot(0xC0010018u) == (0xd0000000u | 0x18u));
+    CHECK(*msr_slot(0xC0010019u) == (((uint64_t)0xf << 32) | (((~((128u << 20) - 1)) & 0xfffff000u) + 0x800u)));
+    CHECK(*msr_slot(0xC0010010u) & 0x00100000u);
+    gatt_watch_base = st.gatt_phys; gatt_watch_entries = st.gatt_entries;
+    struct client c = savage_agp_init(0xd0000000u, 1u);   /* nvidia_generic_masks */
+    CHECK(writes_to(d1, 0xf0, 4, 0x80000000u) >= 1);       /* WBC flush requested */
+    texture_round_trip(&c, st.gatt_phys);
+    CHECK(!ciuki_agp_drm_free(c.handle) && !ciuki_agp_drm_release());
+    CHECK(stale_gatt_writes == 0); gatt_watch_entries = 0;
+    teardown_and_check_leaks();
+    puts("AGP nForce2: probe (secondary functions), nvidia_configure, IORR, WBC flush, bind PASS");
+}
+/* nvidia_tlbflush's write-back never completes: the CiukiOS hunk stops
+ * waiting after the upstream 3 s warning and disables AGP. */
+static uint32_t stuck_read(void *ctx, uint8_t bus, uint8_t devfn, uint16_t where, unsigned bytes)
+{
+    uint32_t v = m_cfg_read(ctx, bus, devfn, where, bytes);
+    return bus == 0 && devfn == 1 && where == 0xf0 ? v | 0x80000000u : v;
+}
+static void scenario_nforce2_stuck(void)
+{
+    setup();
+    struct fn *b = add_fn(0, 0, 0, 0x10de, 0x01e0, 0x06, 0x00, 0x00);
+    set_bar0(b, 0xd0000000u, 64u << 20);
+    add_agp_cap(b, 0x44, 0x00200002u, 0x1f000207u);
+    b->cfg[0x80] = 14;
+    add_fn(0, 0, 1, 0x10de, 0x01eb, 0x05, 0x00, 0x80)->wmask[0xf3] = 0x7f;
+    add_fn(0, 0, 2, 0x10de, 0x01ee, 0x05, 0x00, 0x80);
+    add_fn(0, 30, 0, 0x10de, 0x01e8, 0x06, 0x04, 0x01);
+    struct fn *card = add_fn(1, 0, 0, 0x10de, 0x0281, 0x03, 0x00, 0x00);
+    add_agp_cap(card, 0x60, 0x00200002u, 0x1f000207u);
+    struct ciuki_agp_pci req = requester_of(card);
+    CHECK(!ciuki_agp_bringup(&req, NULL));
+    model.cfg_read = stuck_read;
+    struct ciuki_agp_info info; CHECK(!ciuki_agp_drm_acquire() && !ciuki_agp_drm_info(&info));
+    CHECK(!ciuki_agp_drm_enable((info.mode & ~7u) | 1u));
+    uint32_t h; CHECK(!ciuki_agp_drm_alloc(1u << 20, &h));
+    uint64_t t0 = clock_us;
+    CHECK(ciuki_agp_drm_bind(h, 0, NULL) == -5);
+    CHECK(clock_us - t0 < 20000000u);    /* bounded */
+    CHECK(logged("TLB flush took more than 3 seconds") && logged("[agp] error op=bug condition=nforce_wbc_timeout"));
+    struct ciuki_agp_status st; ciuki_agp_status_get(&st);
+    CHECK(!st.up && !strcmp(st.reason, "nforce_wbc_timeout"));
+    CHECK(ciuki_agp_drm_alloc(4096, &h) == -19);  /* no new AGP memory */
+    model.cfg_read = m_cfg_read;
+    CHECK(!ciuki_agp_drm_free(1));
+    CHECK(!ciuki_agp_drm_release());
+    teardown_and_check_leaks();
+    puts("AGP nForce2 stuck write-back: bounded, bind refused, AGP disabled PASS");
+}
+static void expect_disabled(const struct fn *requester, const char *reason)
+{
+    struct ciuki_agp_pci req = requester_of(requester);
+    struct ciuki_agp_status st;
+    CHECK(ciuki_agp_bringup(&req, &st) == -19);
+    CHECK(!st.up && !strcmp(st.reason, reason));
+    char line[96]; snprintf(line, sizeof(line), "[agp] disabled reason=%s", reason);
+    CHECK(logged(line));
+    CHECK(live_pages == 0 && live_allocs == 0);
+    /* Never retried, no further hardware access. */
+    unsigned w = wlog_count, r = 0; for (unsigned i = 0; i < fn_count; i++) r += fns[i].reads;
+    CHECK(ciuki_agp_bringup(&req, &st) == -19);
+    unsigned r2 = 0; for (unsigned i = 0; i < fn_count; i++) r2 += fns[i].reads;
+    CHECK(wlog_count == w && r2 == r);
+    CHECK(ciuki_agp_drm_acquire() == -19);
+    uint32_t h; CHECK(ciuki_agp_drm_alloc(4096, &h) == -19);
+}
+static void scenario_unknown_bridge(void)
+{
+    setup();
+    struct fn *sis = add_fn(0, 0, 0, 0x1039, 0x0740, 0x06, 0x00, 0x00);   /* SiS 740: sis-agp is not in the baseline */
+    set_bar0(sis, 0xe0000000u, 64u << 20);
+    add_agp_cap(sis, 0xc0, 0x00300002u, 0x1f000a0bu);
+    struct fn *card = add_fn(1, 0, 0, 0x5333, 0x8c2e, 0x03, 0x00, 0x00);
+    add_agp_cap(card, 0x80, 0x00200002u, 0x1f000203u);
+    expect_disabled(card, "no_bridge");
+    CHECK(wlog_count == 0);
+    puts("AGP unknown bridge: no driver, no write, disabled once PASS");
+}
+static void scenario_bad_apsize(void)
+{
+    setup(); model_t23(0x3f, 0xe0000000u);       /* not in intel_830mp_sizes */
+    expect_disabled(t23_savage, "no_bridge");
+    CHECK(logged("can't determine aperture size"));
+    CHECK(writes_to(t23_bridge, 0xb8, 4, 0) == 0 && last_write(t23_bridge, 0xb8) < 0);
+    puts("AGP unknown aperture size: backend init refused, scratch page freed PASS");
+}
+static void scenario_no_gatt_memory(void)
+{
+    setup(); model_t23(0x00, 0xe0000000u); fail_contig = 1;
+    expect_disabled(t23_savage, "no_bridge");
+    CHECK(logged("can't get memory for graphics translation table"));
+    CHECK(last_write(t23_bridge, 0xb8) < 0);
+    puts("AGP GATT allocation failure at every aperture size: disabled, no leak PASS");
+}
+static void scenario_no_scratch(void)
+{
+    setup(); model_t23(0x00, 0xe0000000u); fail_after = 0;
+    expect_disabled(t23_savage, "no_bridge");
+    CHECK(logged("can't get memory for scratch page"));
+    puts("AGP scratch page allocation failure: disabled PASS");
+}
+static void scenario_bios_forgot(void)
+{
+    setup(); model_t23(0x00, 0);              /* aperture BAR left unassigned */
+    expect_disabled(t23_savage, "no_bridge");
+    CHECK(logged("can't assign resource 0"));
+    CHECK(writes_to(t23_bridge, 0x10, 4, 0xffffffffu) == 1 && get32(t23_bridge, 0x10) == 8u); /* sized, restored */
+    CHECK(last_write(t23_bridge, 0xb8) < 0 && last_write(t23_bridge, 0x50) < 0);  /* never configured */
+    puts("AGP unassigned aperture BAR: no allocator, disabled PASS");
+}
+static void scenario_conflict(void)
+{
+    setup(); model_t23(0x00, 0xe0000000u); claim_error = -16;
+    expect_disabled(t23_savage, "aperture_conflict");
+    /* The bridge was configured, then given back: intel_8xx_cleanup. */
+    CHECK((t23_bridge->cfg[0x50] & 2) == 0 && writes_to(t23_bridge, 0xb4, 1, 0) == 2);
+    puts("AGP aperture refused by the resource registry: bridge cleaned up, disabled PASS");
+}
+static void scenario_pci_card(void)
+{
+    setup(); model_t23(0x00, 0xe0000000u);
+    struct fn *pci = add_fn(2, 3, 0, 0x5333, 0x8a22, 0x03, 0x00, 0x00);  /* PCI Savage4, no AGP cap */
+    expect_disabled(pci, "requester_not_agp");
+    CHECK(wlog_count == 0);
+    puts("AGP requested by a PCI card: refused (savage_driver.c IsPCI) PASS");
+}
+static void scenario_no_platform(void)
+{
+    setup(); model_t23(0x00, 0xe0000000u); no_platform = true;
+    struct ciuki_agp_pci req = requester_of(t23_savage);
+    struct ciuki_agp_status st;
+    CHECK(ciuki_agp_bringup(&req, &st) == -19 && !strcmp(st.reason, "no_platform"));
+    CHECK(wlog_count == 0);
+    puts("AGP without a platform: disabled PASS");
+}
+static void scenario_runtime_fault(void)
+{
+    setup(); model_t23(0x00, 0xe0000000u);
+    struct ciuki_agp_pci req = requester_of(t23_savage);
+    CHECK(!ciuki_agp_bringup(&req, NULL));
+    struct client c = savage_agp_init(0xe0000000u, 0x17u);
+    ciuki_agp_disable("gpu_fault");
+    CHECK(logged("[agp] disabled reason=gpu_fault binds=1 unbinds=0"));
+    uint32_t h; CHECK(ciuki_agp_drm_alloc(4096, &h) == -19);
+    CHECK(ciuki_agp_bringup(&req, NULL) == -19);
+    /* The owner still frees what it holds after its idle proof. */
+    CHECK(!ciuki_agp_drm_free(c.handle) && !ciuki_agp_drm_release());
+    teardown_and_check_leaks();
+    puts("AGP runtime fault: new allocations refused, owner frees bound memory PASS");
+}
+
+/* display3d.cfg (system_settings.h): both switches default off; an unknown
+ * key or a value other than 0/1 invalidates the whole file. */
+static void scenario_switches(void)
+{
+    static const struct { const char *text; bool ok, agp, overlap; } cases[] = {
+        {"", true, false, false},
+        {"# fx-agpport switches\r\n", true, false, false},
+        {"agp=1\n", true, true, false},
+        {"present_overlap=1\n", true, false, true},
+        {"agp=1\r\npresent_overlap=1\r\n", true, true, true},
+        {"  agp=1  \n; comment\npresent_overlap=0\n", true, true, false},
+        {"agp=1\npresent_overlap=0\nagp=0", true, false, false},
+        {"agp=2\n", false, false, false},
+        {"agp=1\nssh=1\n", false, false, false},
+        {"agp\n", false, false, false},
+        {"agp=10\n", false, false, false},
+        {"AGP=1\n", false, false, false},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct system_display3d d = {true, true};
+        bool ok = system_display3d_parse(cases[i].text, strlen(cases[i].text), &d);
+        CHECK(ok == cases[i].ok);
+        if (ok) CHECK(d.agp == cases[i].agp && d.present_overlap == cases[i].overlap);
+        else CHECK(d.agp && d.present_overlap);  /* untouched: the caller keeps its defaults (off) */
+    }
+    /* Without the kernel's settings (weak, absent) both switches are off. */
+    CHECK(!system_agp_switch() && !system_present_overlap_switch());
+    puts("display3d.cfg switches: defaults off, agp/present_overlap 0|1, comments/CRLF, invalid file keeps both off PASS");
+}
+int main(int argc, char **argv)
+{
+    static const struct { const char *name; void (*run)(void); } cases[] = {
+        {"t23", scenario_t23}, {"440bx", scenario_440bx}, {"i815", scenario_i815}, {"i845", scenario_i845},
+        {"via", scenario_via}, {"nforce2", scenario_nforce2}, {"nforce2-stuck", scenario_nforce2_stuck},
+        {"unknown", scenario_unknown_bridge}, {"bad-apsize", scenario_bad_apsize},
+        {"no-gatt", scenario_no_gatt_memory}, {"no-scratch", scenario_no_scratch},
+        {"bios-forgot", scenario_bios_forgot}, {"conflict", scenario_conflict},
+        {"pci-card", scenario_pci_card}, {"no-platform", scenario_no_platform},
+        {"runtime-fault", scenario_runtime_fault}, {"switches", scenario_switches},
+    };
+    if (argc == 2 && !strcmp(argv[1], "list")) {
+        for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) puts(cases[i].name);
+        return 0;
+    }
+    for (unsigned i = 0; argc == 2 && i < sizeof(cases) / sizeof(cases[0]); i++)
+        if (!strcmp(argv[1], cases[i].name)) { cases[i].run(); return 0; }
+    fprintf(stderr, "usage: agp_test <scenario>|list\n");
+    return 2;
+}

@@ -122,6 +122,46 @@ static int trial(int argc, char **argv)
     printf("trial=written\n%s", text);
     return 0;
 }
+/* fx-agpport: `ciuki-update display3d [agp=0|1] [present_overlap=0|1]`
+ * rewrites C:\SYSTEM\SETTINGS\display3d.cfg through the SYSTEM setting
+ * service (administrators, as `trial`); a key not given keeps its current
+ * value (default 0). Read at the next boot ([settings] display3d ...). */
+static int display3d(int argc, char **argv)
+{
+    char values[2] = { '0', '0' };
+    static const char *const keys[] = { "agp", "present_overlap" };
+    FILE *f = fopen("/System/Settings/display3d.cfg", "r");
+    if (f) {
+        char line[128];
+        while (fgets(line, sizeof(line), f)) {
+            size_t n = strcspn(line, "\r\n"); line[n] = 0;
+            for (unsigned k = 0; k < 2; k++) {
+                size_t kl = strlen(keys[k]);
+                if (n == kl + 2 && !strncmp(line, keys[k], kl) && line[kl] == '=' && (line[kl + 1] == '0' || line[kl + 1] == '1'))
+                    values[k] = line[kl + 1];
+            }
+        }
+        fclose(f);
+    }
+    for (int i = 0; i < argc; i++) {
+        bool known = false;
+        for (unsigned k = 0; k < 2; k++) {
+            size_t kl = strlen(keys[k]);
+            if (!strncmp(argv[i], keys[k], kl) && argv[i][kl] == '=' && (argv[i][kl + 1] == '0' || argv[i][kl + 1] == '1') && !argv[i][kl + 2]) {
+                values[k] = argv[i][kl + 1]; known = true;
+            }
+        }
+        if (!known) return 2;
+    }
+    char text[64];
+    snprintf(text, sizeof(text), "agp=%c\npresent_overlap=%c\n", values[0], values[1]);
+    if (ciuki_system_setting_set(CIUKI_SYSTEM_SETTING_DISPLAY3D, text, strlen(text))) {
+        printf("display3d=refused error=%d\n", errno);
+        return 1;
+    }
+    printf("display3d=written (next boot)\n%s", text);
+    return 0;
+}
 int main(int argc, char **argv)
 {
     if (argc == 1 || (argc == 2 && !strcmp(argv[1], "status"))) return run(CIUKI_UPDATE_STATUS, 0);
@@ -130,6 +170,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "cancel")) return run(CIUKI_UPDATE_CANCEL, 0);
     if (argc == 2 && !strcmp(argv[1], "rollback")) return run(CIUKI_UPDATE_ROLLBACK, 0);
     if (argc >= 3 && !strcmp(argv[1], "trial")) return trial(argc - 2, argv + 2);
+    if (argc >= 2 && !strcmp(argv[1], "display3d")) return display3d(argc - 2, argv + 2);
     const char *package = argc == 3 && !strcmp(argv[1], "stage") ? argv[2] : argc == 2 && argv[1][0] == '/' ? argv[1] : 0;
     if (package) return run(CIUKI_UPDATE_STAGE, package);
     fprintf(stderr, _("usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | retry | trial on [key=value ...] | trial off\n"));

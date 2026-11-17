@@ -470,6 +470,16 @@ static int render3d_hang(struct savage2d *s)
     /* The failing wait's own last read, not the retained completed status. */
     s->hang_status = s->last_raw ? s->last_raw : s->status;
     s->hang_first = s->render3d_first; s->hang_end = s->render3d_end;
+    /* fx-agpport Part B: a ring that still holds an unproven presentation
+     * copy targets the scanout as well as the 3D heap. Widen the hung
+     * job's range so the offscreen-only proof (and the CPU desktop it
+     * allows) is never claimed for it. */
+    if (s->drm_visible > s->drm_done && s->fb && s->fb->pitch) {
+        uint32_t scanout_end = s->offset + s->fb->pitch * s->fb->height;
+        if (s->hang_end <= s->hang_first) { s->hang_first = s->offset; s->hang_end = scanout_end; }
+        if (s->offset < s->hang_first) s->hang_first = s->offset;
+        if (scanout_end > s->hang_end) s->hang_end = scanout_end;
+    }
     s->hang_offscreen = hang_target_offscreen(s);
     const char *why = s->reason ? s->reason : "idle_timeout";
     int e = -ENODEV;
@@ -790,6 +800,18 @@ int savage2d_drm_poll(struct savage2d *s)
         unsigned at=(s->drm_head+i)%SAVAGE_DRM_RING;
         s->drm_done=s->drm_ring[at].ticket; s->drm_observed=tag;
         s->drm_head=(at+1)%SAVAGE_DRM_RING; s->drm_count-=i+1;
+        /* fx-agpport Part B: with one frame in flight the ring is no longer
+         * drained at every presentation, so a batch can wait behind earlier
+         * ones for longer than its own bound without any fault. The engine
+         * has just proven progress: the new oldest batch could not start
+         * before this observation and gets the full completion bound from
+         * it. A poll that observes no progress never moves a deadline
+         * (Linux v6.1.100 savage_bci.c:158 savage_bci_wait_event_reg bounds
+         * each event wait from its own start, SAVAGE_EVENT_USEC_TIMEOUT). */
+        if (s->drm_overlap && s->drm_count) {
+            uint64_t bound=s->io.now_us(s->io.ctx)+RENDER3D_WAIT_US;
+            if (s->drm_ring[s->drm_head].deadline<bound) s->drm_ring[s->drm_head].deadline=bound;
+        }
     }
     s->event_pending=s->drm_count!=0;
     if (s->gpu_pending_open) gpu_ring_read(s,s->io.now_us(s->io.ctx));
@@ -856,8 +878,14 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
         s->drm_observed=(uint16_t)raw; s->event_tag=(uint16_t)raw;
     }
     uint16_t tag=(uint16_t)(s->event_tag+1u); if (!tag) tag=1;
+    /* fx-agpport Part B: this batch's own bound. It used to inherit the
+     * oldest pending batch's deadline, which chained every batch of a ring
+     * that never empties (one frame in flight) to the first one's: a false
+     * timeout 500 ms into any GPU-bound run. The oldest batch keeps its own
+     * deadline, checked by every poll (savage2d_drm_poll). */
     uint64_t start=s->io.now_us(s->io.ctx),deadline=start+RENDER3D_WAIT_US;
-    if (s->drm_count && s->drm_ring[s->drm_head].deadline<deadline)
+    /* Switch off (no frame in flight): the pre-Part B chaining, unchanged. */
+    if (!s->drm_overlap && s->drm_count && s->drm_ring[s->drm_head].deadline<deadline)
         deadline=s->drm_ring[s->drm_head].deadline;
     struct bci_budget budget={.untimed=true,.deadline=deadline,.yield_after=start+WAIT_US};
     s->stream=(struct savage_stream_record){.stage="feed",.total=n,.event_expected=tag};

@@ -32,7 +32,14 @@ int drmUnlock(int fd,drm_context_t context) {
 }
 int drmMap(int fd,drm_handle_t handle,drmSize size,drmAddressPtr address) {
     struct cm_dri_device *d=lookup(fd);
-    if(!d || !address || handle!=1 || size>d->display->aperture_bytes) return -EINVAL;
+    if(!d || !address) return -EINVAL;
+    /* fx-agpport: the AGP texture map (agpTextureHandle) is the RAM image
+     * of the client's AGP heap; the aperture handle stays 1. */
+    if(d->display->agp_texture_bytes && handle==d->display->agp_texture) {
+        if(size>d->display->agp_texture_bytes || !d->display->agp) return -EINVAL;
+        *address=d->display->agp; return 0;
+    }
+    if(handle!=1 || size>d->display->aperture_bytes) return -EINVAL;
     *address=d->display->aperture;return 0;
 }
 int drmUnmap(drmAddress address,drmSize size) { (void)address;(void)size;return 0; }

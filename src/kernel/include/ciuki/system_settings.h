@@ -113,6 +113,43 @@ static inline bool system_ssh_parse(const char *input, size_t size)
     }
     return false;
 }
+/* fx-agpport: the two hardware-path switches of the 3D driver work, read at
+ * boot from C:\SYSTEM\SETTINGS\display3d.cfg (the machine settings folder,
+ * as performance.cfg and trial.cfg; its own file, because trial.cfg accepts
+ * only the update lane's keys). Grammar of trial.cfg: one key=value per line,
+ * LF or CRLF, '#'/';' comments, blanks around a line tolerated. Keys:
+ *   agp=0|1              AGP GART bring-up and the Mesa AGP texture heap
+ *   present_overlap=0|1  3D presentation with one frame in flight
+ * Both default to 0. An unknown key or a value other than 0/1 makes the whole
+ * file invalid: both stay 0. With a switch at 0 the code path is the one
+ * before fx-agpport (no bridge is ever programmed; the presentation drains).
+ * Weak: fixtures without system_settings.c read both as off. */
+#define SYSTEM_DISPLAY3D_FILE "display3d.cfg"
+struct system_display3d { bool agp, present_overlap; };
+static inline bool system_display3d_parse(const char *input, size_t size, struct system_display3d *out)
+{
+    struct system_display3d d = {false, false};
+    for (size_t at = 0; at < size;) {
+        size_t first = at; while (at < size && input[at] != '\n') at++;
+        size_t n = at - first; if (at < size) at++;
+        const char *p = input + first;
+        while (n && (p[n - 1] == '\r' || p[n - 1] == ' ' || p[n - 1] == '\t')) n--;
+        while (n && (p[0] == ' ' || p[0] == '\t')) { p++; n--; }
+        if (!n || p[0] == '#' || p[0] == ';') continue;
+        size_t eq = 0; while (eq < n && p[eq] != '=') eq++;
+        if (eq + 2 != n || (p[n - 1] != '0' && p[n - 1] != '1')) return false;
+        bool on = p[n - 1] == '1';
+        if (system_key(p, eq, "agp")) d.agp = on;
+        else if (system_key(p, eq, "present_overlap")) d.present_overlap = on;
+        else return false;
+    }
+    *out = d; return true;
+}
+bool system_agp_enabled(void) __attribute__((weak));
+bool system_present_overlap_enabled(void) __attribute__((weak));
+static inline bool system_agp_switch(void) { return system_agp_enabled && system_agp_enabled(); }
+static inline bool system_present_overlap_switch(void)
+{ return system_present_overlap_enabled && system_present_overlap_enabled(); }
 static inline bool system_admit(uint32_t id, const char *driver)
 { return !system_device_allowed || system_device_allowed(id, driver); }
 static inline uint32_t system_pci_id(unsigned bus, unsigned dev, unsigned fn)

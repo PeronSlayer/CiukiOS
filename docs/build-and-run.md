@@ -317,6 +317,31 @@ ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-screenshot /D
 scp -O -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23:/Documents/shot.bmp .
 ```
 
+#### 3D hardware-path switches (fx-agpport)
+
+Two switches in `C:\SYSTEM\SETTINGS\display3d.cfg`, read at boot
+(`[settings] display3d agp= present_overlap= source=`), both **off** by
+default. Off is exactly the behaviour before fx-agpport.
+
+- `agp=1`: Linux agpgart brings up the AGP bridge at the first Mesa client.
+  Each client then gets a 16 MiB AGP texture heap. With `agp=0` the bridge
+  is never touched (`[agp] switch agp=0`, `[3d] mesa heaps ...
+  agp=switch_off`).
+- `present_overlap=1`: the 3D presentation keeps one frame in flight. With
+  `present_overlap=0` it drains the engine every frame, as before.
+
+Set them over SSH as an administrator. `ciuki-update display3d` goes
+through the SYSTEM setting service. A key you do not name keeps its value.
+Both changes take effect at the next boot.
+
+```bash
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d agp=1'
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d present_overlap=1'
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d agp=0 present_overlap=0'   # both off
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 reboot
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-logs boot' | grep -a 'display3d\|\[agp\]\|mesa heaps'
+```
+
 Shell built-ins: `help`, `whoami`, `ciuki-status` (build id, installed
 identity, base image, uptime, network), `ciuki-logs [list|boot|boot1|boot2|ssh|name]`,
 `dir`, `type`, `exit`, `ciuki-update …`, `ciuki-run <program> [args]`

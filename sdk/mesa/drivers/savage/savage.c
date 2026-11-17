@@ -104,7 +104,8 @@ static struct savage_loader_context *savage_loader_create(const struct cm_displa
         (d->depth_bits!=16 && d->depth_bits!=24) ||
         (d->alpha_bits && (d->alpha_bits!=8 || d->color_bits!=32)) ||
         (d->stencil_bits && d->stencil_bits!=8) ||
-        d->texture>d->framebuffer_bytes || d->texture_bytes>d->framebuffer_bytes-d->texture)
+        d->texture>d->framebuffer_bytes || d->texture_bytes>d->framebuffer_bytes-d->texture ||
+        (d->agp_texture_bytes && (!d->agp || !d->agp_texture)))
         return NULL;
     unsigned slot; for(slot=0;slot<16 && slots[slot];slot++) {}
     if (slot==16) return NULL;
@@ -120,6 +121,19 @@ static struct savage_loader_context *savage_loader_create(const struct cm_displa
         .bufferSize=65536,.frontOffset=d->front,.backOffset=d->back,.depthOffset=d->depth,
         .textureOffset=d->texture,.textureSize=d->texture_bytes,.logTextureGranularity=16,
         .apertureHandle=1,.apertureSize=d->aperture_bytes,.aperturePitch=d->aperture_pitch};
+    if(d->agp_texture_bytes) {
+        /* fx-agpport: xf86-video-savage 2.3.9 savage_dri.c
+         * SAVAGEDRIFinishScreenInit: agpMode (1x, savage_driver.c default),
+         * agpTextureHandle = the AGP texture map, logAgpTextureGranularity
+         * = max(mylog2(size / SAVAGE_NR_TEX_REGIONS), 16), size truncated
+         * to the granularity. */
+        unsigned n=d->agp_texture_bytes/SAVAGE_NR_TEX_REGIONS-1u,log2=1;
+        while(n>1) { n>>=1; log2++; }
+        if(log2<16) log2=16;
+        c->device.agpMode=1; c->device.agpTextureHandle=d->agp_texture;
+        c->device.logAgpTextureGranularity=(int)log2;
+        c->device.agpTextureSize=(d->agp_texture_bytes>>log2)<<log2;
+    }
     c->screen.DriverAPI=driDriverAPI;
     c->screen.ddx_version=(__DRIversion){2,0,0};
     c->screen.dri_version=(__DRIversion){4,0,0};
@@ -147,8 +161,11 @@ static struct savage_loader_context *savage_loader_create(const struct cm_displa
     savageScreenPrivate *screen=c->screen.private;
     /* Transport policy belongs to this family adapter, while the shared
      * option personality reads each driver's original schema defaults. */
+    /* fx-agpport: with an AGP heap the upstream default (texture_heaps
+     * DRI_CONF_TEXTURE_HEAPS_ALL: card heap, then AGP heap) applies, as on
+     * Linux. Without one, only the card heap exists either way. */
     if(!cm_option_set(&screen->optionCache,"enable_vdma",0) ||
-        !cm_option_set(&screen->optionCache,"texture_heaps",1)) goto fail;
+        (!d->agp_texture_bytes && !cm_option_set(&screen->optionCache,"texture_heaps",1))) goto fail;
     struct gl_config visual={.rgbMode=GL_TRUE,.doubleBufferMode=d->double_buffer?GL_TRUE:GL_FALSE,
         .redBits=d->color_bits==16?5:8,.greenBits=d->color_bits==16?6:8,
         .blueBits=d->color_bits==16?5:8,.alphaBits=d->alpha_bits,
@@ -213,10 +230,15 @@ void cm_texture_update(int fd,uint32_t offset,uint32_t bytes)
 {
     struct savage_loader_context *c=by_fd(fd);
     if(!c || c->cost.error) return;
-    if(offset<c->display.texture || bytes>c->display.texture_bytes ||
-       offset-c->display.texture>c->display.texture_bytes-bytes) { c->cost.error=-EINVAL; return; }
+    const unsigned char *image;
+    if(offset>=c->display.texture && bytes<=c->display.texture_bytes &&
+       offset-c->display.texture<=c->display.texture_bytes-bytes) image=c->display.framebuffer+offset;
+    else if(c->display.agp_texture_bytes && offset>=c->display.agp_texture && bytes<=c->display.agp_texture_bytes &&
+       offset-c->display.agp_texture<=c->display.agp_texture_bytes-bytes)
+        image=c->display.agp+(offset-c->display.agp_texture);  /* fx-agpport: SAVAGE_AGP_HEAP */
+    else { c->cost.error=-EINVAL; return; }
     if(c->display.upload) {
-        int e=c->display.upload(c->display.opaque,offset,c->display.framebuffer+offset,bytes);
+        int e=c->display.upload(c->display.opaque,offset,image,bytes);
         if(e) c->cost.error=e; else c->cost.upload_bytes+=bytes;
     }
 }
