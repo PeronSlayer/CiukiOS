@@ -68,7 +68,7 @@ static void row_g18_shortcuts(unsigned m)
     strcpy(d.v3_links[0].source,"/Users/Test/Start Menu/Programs/Vendor/Tools/Editor.lnk");
     strcpy(d.v3_links[1].source,"/Windows/Start Menu/Programs/Vendor/Viewer.lnk");
     strcpy(d.v3_links[2].source,"/Users/Test/Start Menu/Programs/Other/Tools/Viewer.lnk");
-    desk_menu_open(&d,SH_MENU_PROGRAMS,4,DESK_BAR); step("installed top-level folders");
+    desk_menu_open(&d,SH_MENU_PROGRAMS,4,DESK_TOPBAR); step("installed top-level folders");
     int vendor=0,other=0;
     for (int k=0;k<d.sh.menus[0].count;k++) {
         struct sh_item *it=&d.sh.menus[0].items[k];
@@ -192,7 +192,7 @@ static void row_g18_shortcuts(unsigned m)
     g18_menu_link(2,"/Users/Test/Start Menu/Programs/Games/Doom again.lnk","Doom again","/Programs/dosbox",
                   "\"--name=DOOM\" \"\\DOOM\\DOOM.EXE -config CIUKI.CFG\"");
     g18_menu_link(3,"/Users/Test/Start Menu/Programs/Games/Vendor Game.lnk","Vendor Game","C:\\Vendor\\GAME.EXE","");
-    desk_menu_open(&d,SH_MENU_PROGRAMS,4,DESK_BAR); step("merged Programs menu");
+    desk_menu_open(&d,SH_MENU_PROGRAMS,4,DESK_TOPBAR); step("merged Programs menu");
     assert(g18_menu_count(&d.sh.menus[0],"Games")==1);
     assert(!g18_menu_count(&d.sh.menus[0],"Programs folder"));
     desk_menu_open(&d,SH_MENU_GAMES,60,80); step("merged Games menu");

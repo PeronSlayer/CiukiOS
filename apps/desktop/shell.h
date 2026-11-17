@@ -46,6 +46,7 @@ void desk_shell_program_remove(struct desktop *, uint32_t);
 #define SH_TRAY_ICON_SIZE desk_scale(16)
 #define SH_TRAY_GAP desk_scale(4)
 #define SH_TRAY_MARGIN desk_scale(6)
+#define SH_CLOCK_GAP desk_scale(8)        /* fx-startbar: between the time and the date */
 /* Tray identifiers; geometry places Notifications next to the clock. */
 
 /* G30 Resource Meter: shown while a resmeter client has a window; levels as apps/systools rm_state (0 ok, 1 low, 2 critical). */
@@ -421,6 +422,14 @@ struct desk_box desk_shell_clock_box(const struct desktop *);
 void desk_shell_clock_text_at(const struct desktop *, uint64_t, char *, size_t);
 void desk_shell_tooltip_text(const struct desktop *, char *, size_t);   /* fx-w98audit: text of d->sh.tooltip */
 int desk_shell_clock_width_at(const struct desktop *, uint64_t);
+/* fx-startbar: the one-line clock "time  date" (compositor.c). */
+void desk_shell_date_text_at(const struct desktop *, uint64_t, char *, size_t);
+int desk_shell_clock_time_width(const struct desktop *);
+int desk_shell_clock_date_width_at(const struct desktop *, uint64_t);
+void desk_civil(uint64_t seconds, int *year, int *month, int *day, int *weekday);
+int desk_date_picture(const char *picture, int year, int month, int day, int weekday, char *out, size_t size);
+extern const char *const desk_weekday_names[7];
+extern const char *const desk_month_names[12];
 void desk_shell_tray_damage(struct desktop *, int previous_width);
 int desk_shell_power_update(struct desktop *, const struct ciuki_power_status *);
 /* G11: the power meter icon is shown (a valid record and "Show power meter

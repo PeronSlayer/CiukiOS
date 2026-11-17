@@ -1,34 +1,35 @@
 {
-  "bar_height": 32,
+  "bar_height": 24,
   "button_box": [
-    3,
-    3,
-    86,
-    26
+    0,
+    0,
+    84,
+    24
   ],
   "medallion": {
     "centre": [
-      13,
-      13
+      14,
+      12
     ],
-    "radius": 11
+    "radius": 10
   },
   "orb_box": [
-    3,
-    3,
-    86,
-    26
+    0,
+    0,
+    84,
+    24
   ],
   "portrait": {
     "offset": [
-      4,
-      4
+      5,
+      3
     ],
     "pressed_shift": 0,
     "size": 18
   },
-  "radius": 13,
-  "shadow": 0,
-  "text_x": 29,
-  "version": 2
+  "radius": 12,
+  "shadow": 3,
+  "taskbar_height": 32,
+  "text_x": 30,
+  "version": 3
 }

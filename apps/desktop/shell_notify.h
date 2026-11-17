@@ -73,7 +73,7 @@ static int nv_motion(void) { return !desk_appearance_active || (desk_appearance.
 static int nv_width(const struct desktop *d)
 { int w=(int)d->width-16; return w>NV_WIDTH ? NV_WIDTH : w<120 ? 120 : w; }
 static struct du_rect notification_area(const struct desktop *d)
-{ return (struct du_rect){0,DESK_BAR,(int)d->width,(int)d->height-2*DESK_BAR}; }
+{ return (struct du_rect){0,DESK_TOPBAR,(int)d->width,(int)d->height-DESK_BARS}; }
 static int nv_measure(int font, const char *s, size_t n)
 {
     char buffer[NC_BODY_MAX];
@@ -197,7 +197,7 @@ static int nv_offset(const struct desktop *d, const struct nc_note *n, int trave
 static struct desk_box nv_box(const struct desktop *d, unsigned k, struct nv_layout *out)
 {
     const struct nc_center *c=&d->sh.notify;
-    int y=DESK_BAR+NV_TOP;
+    int y=DESK_TOPBAR+NV_TOP;
     struct nv_layout L;
     for (unsigned j=0;j<c->visible_count;j++) {
         nv_layout(d,&c->visible[j],&L);
@@ -221,7 +221,7 @@ static struct desk_box nv_stack_bounds(const struct desktop *d)
 {
     const struct nc_center *c=&d->sh.notify;
     if (!c->visible_count) return (struct desk_box){0};
-    int y=DESK_BAR+NV_TOP, x=(int)d->width;
+    int y=DESK_TOPBAR+NV_TOP, x=(int)d->width;
     struct nv_layout L;
     for (unsigned j=0;j<c->visible_count;j++) {
         nv_layout(d,&c->visible[j],&L);
@@ -229,7 +229,7 @@ static struct desk_box nv_stack_bounds(const struct desktop *d)
         if (left<x) x=left;
         y+=L.h+NV_GAP;
     }
-    struct desk_box b={x-NV_OUTER_L,DESK_BAR+NV_TOP-NV_OUTER_L,0,0};
+    struct desk_box b={x-NV_OUTER_L,DESK_TOPBAR+NV_TOP-NV_OUTER_L,0,0};
     b.w=(int)d->width-b.x; b.h=y-NV_GAP+NV_OUTER_R-b.y;
     return b;
 }
@@ -238,7 +238,7 @@ static void nv_damage_stack(struct desktop *d) { damage(d,nv_stack_bounds(d)); }
 /* ---- history panel geometry ---- */
 static unsigned nv_history_rows(const struct desktop *d)
 {
-    unsigned room=(unsigned)(((int)d->height-2*DESK_BAR-16-NV_HIST_HEAD-8)/(NV_HIST_ROW+NV_HIST_ACTIONS));
+    unsigned room=(unsigned)(((int)d->height-DESK_BARS-16-NV_HIST_HEAD-8)/(NV_HIST_ROW+NV_HIST_ACTIONS));
     unsigned rows=d->sh.notify.history_count;
     if (rows>NV_HIST_ROWS) rows=NV_HIST_ROWS;
     if (room<1) room=1;

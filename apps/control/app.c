@@ -750,10 +750,12 @@ static void paint(struct du_ui *u, void *user)
         du_edge(c, (struct du_rect){30, 50, 196, 148}, DU_SUNKEN);
         preview_blit(c, 32, 52, a->preview);
         put(c, 108, 204, 40, 6, DU_SHADOW); put(c, 92, 210, 72, 4, DU_FACE); du_edge(c, (struct du_rect){92, 210, 72, 5}, DU_RAISED_THIN);
-        /* The chosen theme in miniature: top bar with the Ciuki button, taskbar and a window. */
+        /* The chosen theme in miniature: top bar with the Start tab (fx-startbar: flush left, full bar
+         * height, rounded right end), taskbar and a window. */
         const struct desk_theme *t = chosen(a);
         struct desk_paint pp = {c->pixels, c->width, c->height, c->clip.x, c->clip.y, c->clip.w, c->clip.h};
-        put(c, 32, 52, 192, 6, t->topbar); put(c, 32, 57, 192, 1, t->topbar_edge); put(c, 33, 53, 16, 4, t->start);
+        put(c, 32, 52, 192, 6, t->topbar); put(c, 32, 57, 192, 1, t->topbar_edge);
+        put(c, 32, 52, 15, 5, t->start); put(c, 47, 53, 1, 3, t->start);
         put(c, 32, 190, 192, 6, t->taskbar);
         put(c, 40, 132, 70, 50, t->face); du_outline(c, (struct du_rect){40, 132, 70, 50}, t->frame);
         if (t->title_style == DESK_TITLE_PINSTRIPE) {

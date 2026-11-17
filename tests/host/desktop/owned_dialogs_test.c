@@ -591,7 +591,7 @@ static void test_menu_outside(const char *dir)
     for (unsigned k = 0; k < 6; k++) { snprintf(labels[10 + k], sizeof(labels[10 + k]), "Sub %u", k + 1); sub_items[k] = (struct du_menu_item){labels[10 + k], 9450 + (int)k, 0, 0, 0}; }
     ui.submenu = test_submenu;
     struct desk_client *owner = &d->clients[anchor];
-    desk_move(d, anchor, 120, DESK_BAR + 40); pump();
+    desk_move(d, anchor, 120, DESK_TOPBAR + 40); pump();
     struct desk_box content = desk_content(owner);
     /* Near the owner's bottom right: the menu goes past its frame. */
     du_popup(&ui, menu_items, 10, ui.canvas.width - 40, ui.canvas.height - 30, 0);
@@ -647,7 +647,7 @@ static void test_menu_outside(const char *dir)
     assert(!ui.popup && popup_count() == 0);
     for (unsigned k = before; k < event_count; k++) assert(events[k].type != DU_EV_ACTIVATE);
     desk_focus(d, anchor); pump();
-    desk_move(d, anchor, 120, DESK_BAR + 40); pump();
+    desk_move(d, anchor, 120, DESK_TOPBAR + 40); pump();
     ui.submenu = NULL;
     puts("PASS menu outside the owner: owned no-activate pop-ups, past the owner's frame, opened up/left at the screen edge, cascade on the left, Esc, press outside");
 }
@@ -849,7 +849,7 @@ static void test_tool_window(const char *dir)
 {
     static const struct du_item fonts[] = {{.text = {"Arial"}}, {.text = {"Courier New"}}, {.text = {"Times New Roman"}}};
     struct desk_client *owner = &d->clients[anchor];
-    desk_move(d, anchor, 120, DESK_BAR + 40); pump();
+    desk_move(d, anchor, 120, DESK_TOPBAR + 40); pump();
     du_init(&tool_ui, NULL, 0, 0); tool_ui.event = tool_spy; tool_event_count = 0;
     assert(du_add(&tool_ui, DU_TOOLBUTTON, 41, (struct du_rect){4, 3, 24, 22}, "B"));
     struct du_widget *combo = du_add(&tool_ui, DU_COMBO, 42, (struct du_rect){32, 3, 140, 22}, "");

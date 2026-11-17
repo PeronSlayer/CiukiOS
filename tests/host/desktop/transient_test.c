@@ -79,7 +79,7 @@ static void interactions(const char *dir)
     desk_shell_notify(&d,"Network","The network cable is connected.",DU_DLG_ICON_INFO,SH_NOTIFY_NETWORK);
     assert(d.focus==-1); repaint();
     for (int i=0;i<5;i++) { d.now_ns+=40000000ull; desk_shell_tick(&d); repaint(); }
-    int top=DESK_BAR+SH_TRAY_GAP;
+    int top=DESK_TOPBAR+SH_TRAY_GAP;
     d.mouse_x=desk_shell_tray_icon_box(&d,SH_TRAY_NOTIFICATION).x-100; d.mouse_y=top+30;
     assert(desk_shell_button(&d,CIUKI_BUTTON_LEFT,1));
     assert(!d.sh.notification.active && d.sh.network_open && d.focus==-1); repaint();
@@ -128,7 +128,7 @@ static void interactions(const char *dir)
     hover(desk_task_button(&d,d.focus),16+d.focus);frame(dir,"tooltip-task");
     strcpy(d.clients[d.focus].title,"Short title");
     desk_damage_add(&d.damage,desk_outer(&d.clients[d.focus]),640,480);
-    desk_damage_add(&d.damage,(struct desk_box){0,0,640,DESK_BAR},640,480);
+    desk_damage_add(&d.damage,(struct desk_box){0,0,640,DESK_TOPBAR},640,480);
     desk_damage_add(&d.damage,desk_taskbar(&d),640,480);
     desk_shell_tick(&d); repaint(); /* erase the previous, wider title tip */
 }

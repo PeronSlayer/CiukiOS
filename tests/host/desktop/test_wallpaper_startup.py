@@ -21,7 +21,7 @@ GOLDENS = {
     "fill": "f3d1986340a988945887b639f71c9b83b70d84dfbbccad231a32fa4f53db5d09",
 }
 # f2-90b: the seeded frame is rendered with the default theme's desktop colour (2b4a63), as the desktop requests it.
-BUILD_FILL_GOLDEN = "4fda65bf5cd684d549057e9d2b3e4da4cfb7f8297f07d237829b67f97a056b0e"
+BUILD_FILL_GOLDEN = "e513016bffa65ca2bc499d7e81b19c0349c047900619f487c5d61fb464017c3a"   # fx-startbar: work area below the 24 px bar
 
 
 def image_module():
@@ -139,7 +139,7 @@ class WallpaperStartupTests(unittest.TestCase):
         self.assertEqual({(f["width"], f["height"]) for f in record["files"].values()}, set(image.WALLPAPER_SIZES))
         for name, frame in record["files"].items():
             identity = (f"wallpaper-v1\n/system/wallpapers/Ciuk2.png\n{record['inputs']['source_size']}\n"
-                        f"0\n{frame['width']}x{frame['height']}\n4\n2b4a63\n32,32\n")
+                        f"0\n{frame['width']}x{frame['height']}\n4\n2b4a63\n24,32\n")   # fx-startbar: top bar 24, taskbar 32
             self.assertEqual(name, hashlib.sha256(identity.encode()).hexdigest()[:8] +
                              f"-{frame['width']}x{frame['height']}-fill.raw")
             data = sources[f"/System/cache/wallpaper/{name}"].read_bytes()

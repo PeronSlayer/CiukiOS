@@ -239,7 +239,7 @@ static void foreground_notice(unsigned mode, int win32, int kind)
         assert(d.sh.notify_history_open);
         int panel_w=(int)d.width-8<320 ? (int)d.width-8 : 320, hx=tray.x+tray.w-panel_w;
         if (hx<0) hx=0;
-        click(hx+60,DESK_BAR+SH_TRAY_GAP+50,CIUKI_BUTTON_LEFT);
+        click(hx+60,DESK_TOPBAR+SH_TRAY_GAP+50,CIUKI_BUTTON_LEFT);
         assert(d.focus>=0 && d.clients[d.focus].internal==DESK_INTERNAL_MESSAGE &&
             !d.clients[d.focus].notice_flash_ns && d.sh.confirm==SH_CONFIRM_CLEANUP);
         tap(DU_KEY_ESC);

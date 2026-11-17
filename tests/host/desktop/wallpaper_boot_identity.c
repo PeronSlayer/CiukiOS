@@ -15,7 +15,7 @@ int main(int argc, char **argv)
     for (int i=2;i<argc;i++) for (unsigned k=0;k<5;k++) {
         struct desk_wall_request r={0};
         snprintf(r.path,sizeof(r.path),"%s",cfg.wallpaper);
-        r.width=sizes[k][0]; r.height=sizes[k][1]; r.top=r.bottom=DESK_BAR; r.mode=cfg.wallpaper_mode;
+        r.width=sizes[k][0]; r.height=sizes[k][1]; r.top=DESK_TOPBAR; r.bottom=DESK_TASKBAR_H; r.mode=cfg.wallpaper_mode;
         r.colour=cfg.desktop_color==CFG_DESKTOP_COLOR ? desk_theme->desktop : cfg.desktop_color;
         char name[DESK_WALL_NAME_MAX]; desk_wall_cache_name(name,&r,size,strtoll(argv[i],NULL,10));
         puts(name);

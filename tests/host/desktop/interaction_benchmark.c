@@ -291,7 +291,7 @@ int main(int argc, char **argv)
     struct sample menu = {0};
     motion(d, DESK_START_X + 10 - d->mouse_x, DESK_START_Y + 10 - d->mouse_y);
     frame(d, &s);
-    desk_menu_open(d, SH_MENU_START, DESK_START_X, DESK_BAR);
+    desk_menu_open(d, SH_MENU_START, DESK_START_X, DESK_TOPBAR);
     frame(d, &menu);
     struct desk_box mb = d->sh.menus[0].box;
     motion(d, mb.x + 30 - d->mouse_x, mb.y + 12 - d->mouse_y); frame(d, &menu);

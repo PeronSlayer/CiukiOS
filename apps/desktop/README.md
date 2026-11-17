@@ -44,7 +44,7 @@ title-button size, icon slots (16/22/32) and the font faces. Built-in
 themes: **Platinum** (platinum greys, blue accent, pinstriped
 active title bars, gradient bevels, rounded window tops, soft shadow),
 **Ciuki Blue** (default: horizontal slate-blue captions, cool 3D bevels,
-Ciuki's tan Start accent and dark inactive caption text). Frame
+a blue Start tab, Ciuki's tan accent and dark inactive caption text). Frame
 geometry (`DESK_BORDER` 3, `DESK_TITLE` 24, close/minimise hit boxes) is the
 same in every theme, so scripted coordinates never depend on the theme.
 
@@ -120,14 +120,18 @@ Frames and the Ciuki button (ui-polish, 2026-10-12):
   no stripes. Ciuki Blue: the same layout on a vertical slate-blue gradient
   with glassy buttons, tan hover outline and the window icon at the left.
   Hover follows the pointer (`desk_title_code`), pressed the held left button.
-- The Ciuki Start orb sits at (4, 4), 24x24 within the 32 px top bar.
-  Its circular radial gradient follows the theme accent; the exact approved
-  portrait uses the existing deterministic 18 px area average. Hover lights
-  the face; the open-menu state presses it in. Start drops from (4, 32), and
-  Win and Ctrl+Esc keep their keyboard behavior. The top right holds tray
-  icons, the notification anchor, and a two-line clock/date; no window title
-  appears in the bar. The bottom bar contains only left-aligned window
-  buttons, at most 160 px each. See [shell design](../../docs/design/desktop-shell.md).
+- The Start tab (fx-startbar) fills the 24 px top bar from the screen's
+  top-left corner: 84x24, a semicircular right end whose 1 px outline is the
+  bar's bottom outline turning upwards, the exact approved portrait (18 px,
+  deterministic area average) in a round medallion and "Start" ("Avvio").
+  Hover lights the face with a glow; the open menu hangs from (0, 24) and
+  joins the tab, which takes the menu's surface; keyboard focus is a tan
+  ring. Win and Ctrl+Esc keep their keyboard behavior. The top right holds
+  tray icons, the notification anchor, and a one-line clock with the
+  Regional Settings short date; no window title appears in the bar. The
+  bottom bar (32 px minimum) contains only left-aligned window buttons, at
+  most 160 px each. See [shell design](../../docs/design/desktop-shell.md)
+  and [design language](../../docs/design/ciukios-design-language.md) 5.1.
 Reference frames: `DesktopTests.test_look_reference_frames` builds
 `tests/host/desktop/look_capture.c` (desktop with a window of every control,
 dialogs, Start menu, one pair of 1024x768 frames per theme); with

@@ -27,6 +27,10 @@ static void parity(void)
     d.v3_cursor_hidden=1; fake_presents=0; assert(!desk_redraw(&d));
     uint32_t *copy=malloc(bytes); assert(copy); memcpy(copy,d.pixels,bytes);
     full();
+    if (memcmp(copy,d.pixels,bytes)) for (size_t k=0;k<bytes/4;k++) if (copy[k]!=d.pixels[k]) {
+        fprintf(stderr,"w98audit parity %s %ux%u at %zu,%zu incremental=%06x full=%06x\n",desk_theme->name,d.width,d.height,
+                k%d.width,k/d.width,copy[k],d.pixels[k]); break;
+    }
     assert(!memcmp(copy,d.pixels,bytes)); free(copy); d.damage.count=0; d.cursor_dirty=0;
 }
 static void frame(const char *state)
@@ -171,6 +175,7 @@ static void alt_print_screen(void)
 static void clock_tooltip(void)
 {
     char text[256];
+    int tray_width=desk_shell_tray_box(&d).w;
     d.app_test=0; d.local_offset=0; d.realtime_second=1794830400ull;   /* Monday 16 November 2026 12:00 UTC */
     reg_defaults(&d.sh.cfg.regional,0); d.sh.tooltip=1;
     desk_shell_tooltip_text(&d,text,sizeof(text)); assert(!strcmp(text,"Monday, November 16, 2026"));
@@ -182,7 +187,15 @@ static void clock_tooltip(void)
     desk_shell_tooltip_text(&d,text,sizeof(text)); assert(!strcmp(text,"Monday 16 November 2026"));
     d.sh.cfg.regional.value[REG_LONG_DATE][0]=0;   /* no picture: the translated fallback */
     desk_shell_tooltip_text(&d,text,sizeof(text)); assert(strstr(text,"November") && strstr(text,"2026"));
+    /* fx-startbar: the bar's one-line clock shows the Regional Settings short date. */
+    reg_defaults(&d.sh.cfg.regional,1);
+    desk_shell_date_text_at(&d,d.realtime_second,text,sizeof(text)); assert(!strcmp(text,"16/11/2026"));
     reg_defaults(&d.sh.cfg.regional,0); d.sh.tooltip=0;
+    desk_shell_date_text_at(&d,d.realtime_second,text,sizeof(text)); assert(!strcmp(text,"11/16/26"));
+    strcpy(d.sh.cfg.regional.value[REG_DATE],"not a date");   /* not a date picture: ISO 8601 */
+    desk_shell_date_text_at(&d,d.realtime_second,text,sizeof(text)); assert(!strcmp(text,"2026-11-16"));
+    reg_defaults(&d.sh.cfg.regional,0);
+    desk_shell_tray_damage(&d,tray_width);   /* the date column follows the month, as desktop.c does on a clock change */
     puts("PASS fx-w98audit clock tooltip: Regional Settings long date (dddd, MMMM dd, yyyy), pictures and fallback");
 }
 

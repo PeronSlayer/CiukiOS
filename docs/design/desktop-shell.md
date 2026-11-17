@@ -670,6 +670,16 @@ changes only the gradient and the inner line; the medallion and text never
 move (`start_orb_test.c` compares them across the states). The menu drops
 from y 32 at x 3. The paragraphs above describe the earlier orb.
 
+**Amendment fx-startbar (2026-11-17, owner request with sketch).** The top
+bar is 24 px (the bottom taskbar keeps its 32 px minimum) and the Start
+button is a tab integrated into it: 84x24 at the screen's corner, a
+semicircular right end of radius 12 whose 1 px outline continues the bar's
+bottom outline, hit-tested over its whole box (the corner pixel included).
+The menu hangs from (0, 24) and joins the open tab. Metrics, states and
+colours: [design language](ciukios-design-language.md) section 5.1; sources
+and decisions: `docs/validation/fx-startbar.md`. The pill described above is
+replaced.
+
 `convert_portrait.py --geometry` generates `start-orb.h` and `start-orb.json`
 from one geometry definition. The build validates both; the desktop uses
 the header and runner observers use the JSON for the orb and portrait boxes.

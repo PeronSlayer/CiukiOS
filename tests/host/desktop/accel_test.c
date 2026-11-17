@@ -458,7 +458,7 @@ static void cache_scenario(void)
     for (int k=0;k<6;k++) { desk_move(&d,a,40+k*23,60+k*11); redraw(); }
     desk_focus(&d,b); redraw(); desk_focus(&d,a); redraw();
     desk_move(&d,b,250,150); redraw();
-    desk_menu_open(&d,SH_MENU_START,DESK_START_X,DESK_BAR); redraw();
+    desk_menu_open(&d,SH_MENU_START,DESK_START_X,DESK_TOPBAR); redraw();
     desk_menu_close(&d); redraw();
     unsigned during=cache_copies;
     assert(during>before && d.stats.cache_rows>0);

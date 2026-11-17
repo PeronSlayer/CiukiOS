@@ -377,7 +377,7 @@ void desk_access_reconcile(struct desktop *d)
     }
     struct access_settings *s = &d->sh.cfg.access;
     mag_clamp(s);
-    int sw = (int)d->width, sh = (int)d->height, bottom = d->shell ? DESK_BAR : 0;
+    int sw = (int)d->width, sh = (int)d->height, bottom = d->shell ? DESK_TASKBAR_H : 0;
     /* Independent sources, selected by their last change. Missing text data
      * holds the last viewport; it never pretends the window center is a caret. */
     int mx=d->mouse_x,my=d->mouse_y;
@@ -403,12 +403,12 @@ void desk_access_reconcile(struct desktop *d)
             }
         }
     }
-    unsigned side = access_mag_side(sw, sh, DESK_BAR, bottom, s->mag_percent, s->mag_dock, s->mag_level, cx, cy);
-    struct access_mag_box panel = access_mag_panel(sw, sh, DESK_BAR, bottom, s->mag_percent, s->mag_dock, side != s->mag_dock), source;
+    unsigned side = access_mag_side(sw, sh, DESK_TOPBAR, bottom, s->mag_percent, s->mag_dock, s->mag_level, cx, cy);
+    struct access_mag_box panel = access_mag_panel(sw, sh, DESK_TOPBAR, bottom, s->mag_percent, s->mag_dock, side != s->mag_dock), source;
     /* The pointer is never under the panel (it is painted after the pointer): the panel goes to the other edge. */
     if (mx >= panel.x && mx < panel.x + panel.w && my >= panel.y && my < panel.y + panel.h) {
         side = side == ACC_DOCK_TOP ? ACC_DOCK_BOTTOM : ACC_DOCK_TOP;
-        panel = access_mag_panel(sw, sh, DESK_BAR, bottom, s->mag_percent, s->mag_dock, side != s->mag_dock);
+        panel = access_mag_panel(sw, sh, DESK_TOPBAR, bottom, s->mag_percent, s->mag_dock, side != s->mag_dock);
     }
     if (!access_mag_source(sw, sh, panel, s->mag_level, cx, cy, &source)) {
         if (x->mag_shown) { mag_damage(d, x->mag_panel); x->mag_shown = 0; }

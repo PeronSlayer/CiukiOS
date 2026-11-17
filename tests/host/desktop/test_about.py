@@ -20,11 +20,13 @@ W, H = 800, 600
 # (scroll extent and thumb); all four frames inspected before recording these pins.
 # fx-desk50: Twemoji/CLDR rows; before frames reproduce the old pins.
 # All four before/after PNG pairs reviewed under build/codex/fx-desk50/.
+# fx-startbar: the 24 px top bar with the Start tab and the one-line clock; four frames reviewed
+# (build/codex/fx-startbar-review/about).
 GOLDENS = {
-    "about-credits": "bf6702d4e4ec52be153071fd6870e5c4edfb2910153977bf97990720e56c8682",
-    "about-credits-end": "8e2f68e35d7ea6f48fa492447086137d5df2c96446c340c31c3275dcbd1c39f7",
-    "about-credits-pgdn": "6d8247e3b63e9a6d39500b77e15cca9f594f8ce2eb74f5471e9baa0f3f7b3899",
-    "about-credits-wheel": "346d32b8612081547afc464505d6e98fe9b83430358eb5b6d1b868c5f960bafb"
+    "about-credits": "ae30dcdcacaf3992c821e6ab40ac7d67fc58c5b0d74e33fdc6c1ebcaee10e6a9",
+    "about-credits-end": "1dd670d76feac58546c7b63701b4ba51afe05a3b39a4cec8bc7828bfdd84b978",
+    "about-credits-pgdn": "a9b3f61ce86993d6a1856b03dc7f3b288d5074ca1524f19deab03dab8410d4d7",
+    "about-credits-wheel": "036817e5e003d62bf811177f9b70aa57457e7044bea49372699a06c18abfa723"
 }
 
 

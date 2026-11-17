@@ -19,12 +19,12 @@ static int arrange_before(const char *a, const char *b)
 }
 static void arrange_grid(void)
 {
-    int rows=((int)d.height-DESK_BAR-4-(DESK_BAR+10))/d.sh.cfg.icon_spacing_y;
+    int rows=((int)d.height-DESK_TASKBAR_H-4-(DESK_TOPBAR+10))/d.sh.cfg.icon_spacing_y;
     if (rows<1) rows=1;
     for (int i=0;i<d.sh.icon_count;i++) {
         struct desk_box b=d.sh.icons[i].box;
-        assert(b.x>=8 && b.y>=DESK_BAR+10 && (b.x-8)%b.w==0 && (b.y-DESK_BAR-10)%b.h==0);
-        int rank=((b.x-8)/b.w)*rows+(b.y-DESK_BAR-10)/b.h;
+        assert(b.x>=8 && b.y>=DESK_TOPBAR+10 && (b.x-8)%b.w==0 && (b.y-DESK_TOPBAR-10)%b.h==0);
+        int rank=((b.x-8)/b.w)*rows+(b.y-DESK_TOPBAR-10)/b.h;
         assert(rank<d.sh.icon_count);
         for (int j=0;j<i;j++) assert(b.x!=d.sh.icons[j].box.x || b.y!=d.sh.icons[j].box.y);
     }
@@ -32,7 +32,7 @@ static void arrange_grid(void)
     const int system[]={0,1,network,2};
     for (int i=0;i<4;i++) {
         struct desk_box b=d.sh.icons[system[i]].box;
-        assert(b.x==8+(i/rows)*b.w && b.y==DESK_BAR+10+(i%rows)*b.h);
+        assert(b.x==8+(i/rows)*b.w && b.y==DESK_TOPBAR+10+(i%rows)*b.h);
     }
 }
 static void arrange_cases(void)

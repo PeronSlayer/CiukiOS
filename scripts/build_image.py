@@ -60,7 +60,7 @@ def wallpaper_cache_payloads(out=None):
     # the checkout time of the asset no longer affects the seeded file names.
     mtime = 0
     units = ("render_wallpaper.c", "wallpaper_io.c", "wallpaper.c", "image.c", "settings.c", "theme.c")
-    inputs = {"sources": {name: sha256(ROOT / "apps/desktop" / name) for name in (*units, "wallpaper_io.h", "wallpaper.h", "settings.h", "theme.h", "ui_fonts.h", "desktop.h", "shell.h", "credits.inc", "protocol.h")},
+    inputs = {"sources": {name: sha256(ROOT / "apps/desktop" / name) for name in (*units, "wallpaper_io.h", "wallpaper.h", "settings.h", "theme.h", "ui_fonts.h", "desktop.h", "start-orb.h", "shell.h", "credits.inc", "protocol.h")},
               "stb_sha256": sha256(ROOT / "third_party/stb/stb_image.h"),
               "source_sha256": sha256(source), "source_size": source.stat().st_size}
     manifest = out / "manifest.json"
@@ -101,7 +101,7 @@ def wallpaper_thumbnail_payloads(out=None):
     out = Path(out) if out is not None else DESKTOP / "wallpaper-cache/thumbnails"
     units = ("render_wallpaper.c", "wallpaper_io.c", "wallpaper.c", "image.c", "settings.c", "theme.c")
     inputs = {"sources": {name: sha256(ROOT / "apps/desktop" / name) for name in
-                         (*units, "wallpaper_io.h", "wallpaper.h", "settings.h", "theme.h", "ui_fonts.h", "desktop.h", "shell.h", "protocol.h")},
+                         (*units, "wallpaper_io.h", "wallpaper.h", "settings.h", "theme.h", "ui_fonts.h", "desktop.h", "start-orb.h", "shell.h", "protocol.h")},
               "stb_sha256": sha256(ROOT / "third_party/stb/stb_image.h"),
               "wallpapers": {name: sha256(ROOT / "assets/wallpapers/ciuki" / name) for name in WALLPAPERS},
               "format": "XRGB8888 little-endian B,G,R,0", "width": 192, "height": 144}

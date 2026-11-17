@@ -151,7 +151,7 @@ static void setup(struct desktop *d, const char *portrait, const char *store, co
     }
     d->order=4;
     d->focus = 3;
-    desk_menu_open(d, SH_MENU_START, DESK_START_X, DESK_BAR);
+    desk_menu_open(d, SH_MENU_START, DESK_START_X, DESK_TOPBAR);
     d->sh.menus[0].hot = 2;
     d->mouse_x = 790; d->mouse_y = 532;
     desk_composite(d, screen); /* warm the stable wallpaper/icon cache */
@@ -185,18 +185,18 @@ static void bounded_damage(struct desktop *d)
     desk_shell_clock_damage(d, previous);
     assert(d->damage.count == 1);
     struct desk_box b = d->damage.boxes[0];
-    assert(b.x > desk_shell_tray_box(d).x && b.y >= 0 && b.y+b.h <= DESK_BAR && b.w * b.h < 4096);
+    assert(b.x > desk_shell_tray_box(d).x && b.y >= 0 && b.y+b.h <= DESK_TOPBAR && b.w * b.h < 4096);
     d->sh.cfg.clock_seconds = 0; d->damage.count = 0;
     desk_shell_clock_damage(d, previous); assert(!d->damage.count);
     struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION,
         .value = DESK_START_X + 10 - d->mouse_x, .value2 = DESK_START_Y + 10 - d->mouse_y};
     desk_input(d, &e); assert(d->damage.count == 1);
     b = d->damage.boxes[0];
-    assert(b.x == DESK_START_X && b.y == DESK_START_Y && b.w == DESK_START_W && b.h == DESK_START_H+DESK_START_SHADOW);
+    assert(b.x == DESK_START_X && b.y == DESK_START_Y && b.w == DESK_START_W+DESK_START_SHADOW && b.h == DESK_TOPBAR);   /* fx-startbar: the tab and its soft edge */
     d->damage.count = 0;
     e.value = 120 - d->mouse_x; e.value2 = 16 - d->mouse_y;
     desk_input(d, &e); assert(d->damage.count == 1);
-    assert(d->damage.boxes[0].w * d->damage.boxes[0].h == DESK_START_W * (DESK_START_H+DESK_START_SHADOW));
+    assert(d->damage.boxes[0].w * d->damage.boxes[0].h == (DESK_START_W+DESK_START_SHADOW) * DESK_TOPBAR);
     d->damage.count = 0;
     e.value = W - 20 - d->mouse_x; e.value2 = H - 16 - d->mouse_y;
     desk_input(d, &e); assert(!d->damage.count);
@@ -262,14 +262,14 @@ static void drag_and_menu_damage(struct desktop *d)
            desk_theme->name,(unsigned long long)d->frame_stats.scene_px,(unsigned long long)area,W*H);
     e=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT}; desk_input(d,&e);
     redraw_exact(d);
-    desk_menu_open(d,SH_MENU_START,DESK_START_X,DESK_BAR);
+    desk_menu_open(d,SH_MENU_START,DESK_START_X,DESK_TOPBAR);
     struct desk_box menu=d->sh.menus[0].box;
     if (desk_theme->shadow_size) menu=(struct desk_box){menu.x-4,menu.y-4,menu.w+10,menu.h+10};
     regions[0]=menu; regions[1]=c->frame; regions[1].h=DESK_TITLE;
     regions[2]=(struct desk_box){c->frame.x,c->frame.y+DESK_TITLE,DESK_BORDER,c->frame.h-DESK_TITLE};
     regions[3]=regions[2]; regions[3].x=c->frame.x+c->frame.w-DESK_BORDER;
     regions[4]=(struct desk_box){c->frame.x,c->frame.y+c->frame.h-DESK_BORDER,c->frame.w,DESK_BORDER};
-    regions[5]=desk_task_button(d,3); regions[6]=(struct desk_box){0,0,W,DESK_BAR}; regions[7]=desk_start_bounds(d);
+    regions[5]=desk_task_button(d,3); regions[6]=(struct desk_box){0,0,W,DESK_TOPBAR}; regions[7]=desk_start_bounds(d);
     regions[8]=desk_taskbar(d); /* Start activates the shared topmost taskbar band. */
     area=damage_union(d,regions,9); redraw_exact(d);
     assert(d->frame_stats.scene_px==area && area<=W*H/4);

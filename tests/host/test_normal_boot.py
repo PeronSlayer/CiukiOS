@@ -78,11 +78,11 @@ def frame(width=1024, height=768, background=runner.DESK_BACKGROUND, top=runner.
     def fill(x, y, w, h, c):
         for row in range(y, y + h):
             pixels[(row * width + x) * 3:(row * width + x + w) * 3] = colour(c) * w
-    fill(0, 0, width, 32, top)
+    fill(0, 0, width, runner.DESK_BAR_ROWS, top)
     fill(*runner.DESK_START_BOX, button)
     fill(*runner.desktop_portrait_region(), 0x9a7a5a)
     fill((width - 256) // 2, 200, 256, 256, 0x9a7a5a)  # portrait stand-in
-    fill(0, height - 32, width, 32, taskbar)
+    fill(0, height - runner.DESK_TASKBAR_ROWS, width, runner.DESK_TASKBAR_ROWS, taskbar)
     fill(width - 64, 5, 48, 7, 0xf5f8fb)    # taskbar clock
     return b'P6\n%d %d\n255\n' % (width, height) + bytes(pixels)
 
@@ -303,7 +303,9 @@ class NormalBootUnitTests(unittest.TestCase):
         output = (ROOT / 'src/kernel/core/output.c').read_text()
         geometry_header = (ROOT / 'apps/desktop/start-orb.h').read_text()
         self.assertIn('#include "start-orb.h"', header)
-        self.assertIn('#define DESK_BAR %d' % runner.DESK_BAR_ROWS, geometry_header)
+        self.assertIn('#define DESK_TOPBAR_BASE %d\n' % runner.DESK_BAR_ROWS, geometry_header)
+        self.assertIn('#define DESK_TASKBAR_BASE %d\n' % runner.DESK_TASKBAR_ROWS, geometry_header)
+        self.assertIn('#define DESK_TOPBAR desk_scale(DESK_TOPBAR_BASE)', header)
         # DESK_BACKGROUND remains the saved-settings sentinel; screen colours
         # come from the selected default theme, independently of table order.
         theme_header = (ROOT / 'apps/desktop/theme.h').read_text()
@@ -314,26 +316,33 @@ class NormalBootUnitTests(unittest.TestCase):
         self.assertIn('.desktop = 0x%06xu,' % runner.DESK_BACKGROUND, default)
         self.assertIn('.topbar = 0x%06xu,' % runner.DESK_TOP_BAR, default)
         self.assertIn('.taskbar = 0x%06xu,' % runner.DESK_TASKBAR, default)
-        self.assertIn('desk_paint_bar(&p,0,0,(int)d->width,DESK_BAR,t->topbar,d->lfb_bytes_per_pixel==2);', compositor)
+        self.assertIn('.topbar_edge = 0x%06xu,' % runner.DESK_TOP_BAR_EDGE, default)
+        self.assertIn('.start = 0x%06xu,' % runner.DESK_START, default)
+        self.assertIn('.face = 0x%06xu,' % runner.DESK_MENU_FACE, default)
+        self.assertIn('desk_paint_topbar(&p,(int)d->width,DESK_TOPBAR,t,d->lfb_bytes_per_pixel==2);', compositor)
+        self.assertIn('if (h>1) desk_paint_fill(p,0,h-1,w,1,desk_topbar_outline(t));', theme)
         # The taskbar is painted by the shell (desk_shell_bar) with the theme's taskbar colour.
         self.assertIn('desk_paint_bar(&p,b.x,b.y,b.w,b.h,desk_theme->taskbar,d->lfb_bytes_per_pixel==2);',
                       (ROOT / 'apps/desktop/shell.c').read_text())
         # The Ciuki button: its box (desktop.h, compositor.c) and its face colours (shell.c draw_start).
         for name, value in zip(('X', 'Y'), runner.DESK_START_BOX[:2]):
             self.assertIn('#define DESK_START_%s %d\n' % (name, value), geometry_header)
-        # fx-t31 ui: the button is fixed in the 32 px bar (no desk_scale).
-        self.assertIn('{ (void)d; return (struct desk_box){DESK_START_X,DESK_START_Y,DESK_START_W,DESK_START_H}; }', compositor)
+        # fx-startbar: the tab fills the top bar from the screen's corner.
+        self.assertIn('{ (void)d; return (struct desk_box){DESK_START_X,DESK_START_Y,desk_scale(DESK_START_W),DESK_TOPBAR}; }', compositor)
         shell = (ROOT / 'apps/desktop/shell.c').read_text()
-        # fx-t31 ui: the C2 pill's normal/hover/pressed face gradients are draw_start constants
-        # (no longer the theme's topbar accent); the runner's reference faces mix the same pairs.
-        self.assertIn('uint32_t top = open ? 0x283e5eu : hot ? 0x7c9ec8u : 0x6888b0u;', shell)
-        self.assertIn('uint32_t bottom = open ? 0x466288u : hot ? 0x385680u : 0x2e486cu;', shell)
-        self.assertEqual(runner.DESK_START_BUTTON, (runner.desk_mix(0x2e486c, 0x6888b0, 127), runner.desk_mix(0x466288, 0x283e5e, 127)))
-        self.assertEqual(runner.DESK_START_GRADIENT[0], 0x6888b0)   # first row of the normal face: its top colour
+        # fx-startbar: the tab's closed and open face mixes (shell.c start_face, draw_start) are the
+        # runner's reference rows (start_button_rows).
+        self.assertIn('else { top=desk_mix(0xffffffu,base,52); bottom=desk_mix(0,base,48); }', shell)
+        self.assertIn('if (state==2) { top=desk_mix(0,base,28); bottom=base; }', shell)
+        self.assertIn('face=desk_mix(0xffffffu,face,(unsigned)(state ? 40 : 30)*(unsigned)(h/2-y)/(unsigned)(h/2));', shell)
+        self.assertIn('face=desk_mix(0,face,(unsigned[]){80,48,26,12,4}[y]);', shell)
+        self.assertIn('return desk_theme->control_style==DESK_CONTROLS_PLATINUM ? desk_mix(0xffffffu,base,20) : base;', shell)
+        self.assertIn('desk_mix(DU_HILITE,DU_FACE,60)', shell)
+        self.assertEqual(runner.DESK_START_GRADIENT[0], runner.desk_mix(0xffffff, runner.desk_mix(0xffffff, runner.DESK_START, 52), 30))
         for name, value in zip(('W', 'H'), runner.DESK_START_BOX[2:]):
             self.assertIn('#define DESK_START_%s %d\n' % (name, value), geometry_header)
-        # Bottom edge (the default): the taskbar is DESK_BAR rows at least (a configurable size since G9).
-        self.assertIn('if (size<DESK_BAR) size=DESK_BAR;', compositor)
+        # Bottom edge (the default): the taskbar is DESK_TASKBAR_H rows at least (a configurable size since G9).
+        self.assertIn('if (size<DESK_TASKBAR_H) size=DESK_TASKBAR_H;', compositor)
         self.assertIn('default: return (struct desk_box){0,(int)d->height-size,(int)d->width,size};', compositor)
         self.assertIn('fg = 0x%06X, bg = 0x%06X;' % (runner.CONSOLE_COLOURS[1], runner.CONSOLE_COLOURS[0]), console)
         self.assertIn('console_set_color(0xFFFFFF, 0x%06X);' % runner.CONSOLE_COLOURS[2], output)

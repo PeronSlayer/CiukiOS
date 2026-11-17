@@ -1154,18 +1154,23 @@ NORMAL_BOOT_NEGATIVE = (
 )
 NORMAL_BOOT_CASE_KEYS = {'id','kind','probe','profile','timeout','expected','attempt','boot_kind','_smoke','_run_id','usb','i8042'}
 NORMAL_BOOT_EXPECTED_KEYS = {'evidence_kind','settle_seconds','screen'}
-# Colours drawn by apps/desktop in its default theme (desktop.h DESK_BAR/
-# DESK_START_*; theme.c "Ciuki Blue" topbar, taskbar,
-# start/start_open, desktop, painted by compositor.c desk_composite and
-# desk_shell_draw and by shell.c draw_start, the Ciuki button at the left end
+# Colours drawn by apps/desktop in its default theme (start-orb.h
+# DESK_TOPBAR_BASE/DESK_TASKBAR_BASE/DESK_START_*; theme.c "Ciuki Blue" topbar,
+# topbar_edge, taskbar, start, desktop, painted by compositor.c desk_composite
+# and desk_shell_draw and by shell.c draw_start, the Start tab at the left end
 # of the top bar: a soft gradient within the tolerance of its base colour)
 # and by the kernel console (src/kernel/core/console.c fg/bg, output.c panic
 # background). test_normal_boot.py checks these literals against those
 # sources. A persisted non-default theme (/system/settings/desktop.cfg) is
 # outside this heuristic: test images carry no settings file.
+# fx-startbar: the top bar is 24 rows, the bottom taskbar 32 (its minimum).
 DESK_BAR_ROWS = desktop_orb_geometry()['bar_height']
+DESK_TASKBAR_ROWS = desktop_orb_geometry()['taskbar_height']
 DESK_TOP_BAR = 0x203a50
+DESK_TOP_BAR_EDGE = 0x0f1e2a
 DESK_TASKBAR = 0xb8c9d9
+DESK_START = 0x3b6a9c
+DESK_MENU_FACE = 0xdce4ec
 
 
 def desk_mix(a, b, alpha):
@@ -1178,10 +1183,11 @@ def desk_mix(a, b, alpha):
     return out
 
 
-def bar_surface_rows(base, rows):
+def bar_surface_rows(base, rows, outline=None):
     """The 32-bpp row colours of a shell bar painted by theme.c desk_paint_bar
     (f2-83): a two-stop gradient between base+20 % white and base+20 % black,
     a 28 % light top edge, a 28 % dark bottom edge and two inner shadow rows.
+    The top bar's bottom row is its outline (theme.c desk_paint_topbar).
     The RGB565 framebuffer dithers each row around these values within the
     per-channel tolerance."""
     top, bottom = desk_mix(0xffffff, base, 20), desk_mix(0, base, 20)
@@ -1189,31 +1195,42 @@ def bar_surface_rows(base, rows):
     for row in range(rows):
         face = desk_mix(bottom, top, row * 255 // (rows - 1) if rows > 1 else 0)
         if row == 0: face = desk_mix(0xffffff, face, 28)
-        elif row == rows - 1: face = desk_mix(0, face, 28)
+        elif row == rows - 1: face = outline if outline is not None else desk_mix(0, face, 28)
         elif row <= 2: face = desk_mix(0, face, 8 if row == 1 else 4)
         out.append(face)
     return tuple(out)
 
 
-DESK_TOP_BAR_SURFACE = bar_surface_rows(DESK_TOP_BAR, DESK_BAR_ROWS)
-DESK_TASKBAR_SURFACE = bar_surface_rows(DESK_TASKBAR, DESK_BAR_ROWS)
+DESK_TOP_BAR_SURFACE = bar_surface_rows(DESK_TOP_BAR, DESK_BAR_ROWS, DESK_TOP_BAR_EDGE)
+DESK_TASKBAR_SURFACE = bar_surface_rows(DESK_TASKBAR, DESK_TASKBAR_ROWS)
 DESK_START_BOX = tuple(desktop_orb_geometry()['orb_box'])
 def start_button_rows():
-    """fx-t31-ui: the C2 pill's face rows (apps/desktop/shell.c draw_start):
-    normal, hover and pressed vertical gradients over its 26 rows, with the
-    white gloss (alpha 46) on the upper half of normal and hover."""
+    """fx-startbar: the Start tab's face rows (apps/desktop/shell.c start_face
+    and draw_start): closed, a gradient from base+52/255 white to base+48/255
+    black with a gloss (white, 30/255 at the top) fading over the upper half;
+    open, the Start menu's surface (desk_paint_bar's top colour over the
+    menu base, HILITE 60/255 over FACE) darkened 28/255 at the top and pressed
+    in by 80, 48, 26, 12, 4/255 black over the first five rows."""
     h = DESK_START_BOX[3]; out = []
-    for top, bottom, gloss in ((0x6888b0, 0x2e486c, True), (0x7c9ec8, 0x385680, True), (0x283e5e, 0x466288, False)):
-        for y in range(h):
-            face = desk_mix(bottom, top, y*255//(h-1))
-            out.append(face)
-            if gloss and y < h//2: out.append(desk_mix(0xffffff, face, 46))
+    top, bottom = desk_mix(0xffffff, DESK_START, 52), desk_mix(0, DESK_START, 48)
+    for y in range(h):
+        face = desk_mix(bottom, top, y*255//(h-1))
+        if y < h//2: face = desk_mix(0xffffff, face, 30*(h//2-y)//(h//2))
+        out.append(face)
+    menu = desk_mix(0xffffff, desk_mix(0xffffff, DESK_MENU_FACE, 60), 20)
+    top = desk_mix(0, menu, 28)
+    for y in range(h):
+        face = desk_mix(menu, top, y*255//(h-1))
+        if y < 5: face = desk_mix(0, face, (80, 48, 26, 12, 4)[y])
+        out.append(face)
     return tuple(out)
 
 
 # Representative mid-row faces, menu closed / open.
-DESK_START_BUTTON = (desk_mix(0x2e486c, 0x6888b0, 127), desk_mix(0x466288, 0x283e5e, 127))
+DESK_START_BUTTON = (start_button_rows()[DESK_START_BOX[3]//2], start_button_rows()[DESK_START_BOX[3] + DESK_START_BOX[3]//2])
 DESK_START_GRADIENT = start_button_rows()
+
+
 DESK_BACKGROUND = 0x2b4a63
 CONSOLE_COLOURS = (0x10243c, 0xe8e8e8, 0x800000)  # console bg, fg, panic bg
 SCREEN_TOLERANCE = 8  # per channel: also accepts a 16-bpp (565) framebuffer
@@ -1342,18 +1359,20 @@ def normal_boot_regions(width, height):
     left = x+w+4; top = max(min(width,256),left+64)
     return (('top_bar',(left,0,top-left,DESK_BAR_ROWS),DESK_TOP_BAR_SURFACE,'min',0.5,1),
             ('console_absent',(left,0,top-left,DESK_BAR_ROWS),CONSOLE_COLOURS,'max',0.02,1),
-            ('taskbar',(0,height-DESK_BAR_ROWS,width,DESK_BAR_ROWS),DESK_TASKBAR_SURFACE,'min',0.5,1),
+            ('taskbar',(0,height-DESK_TASKBAR_ROWS,width,DESK_TASKBAR_ROWS),DESK_TASKBAR_SURFACE,'min',0.5,1),
             ('start_button',DESK_START_BOX,DESK_START_BUTTON+DESK_START_GRADIENT,'min',0.4,1),
             # Heuristic 3: the default wallpaper is the owner's Ciuk2 scene, so the
             # work area is only required to be free of the kernel console colours.
-            ('background',(0,DESK_BAR_ROWS,width,height-2*DESK_BAR_ROWS),CONSOLE_COLOURS,'max',0.02,2))
+            ('background',(0,DESK_BAR_ROWS,width,height-DESK_BAR_ROWS-DESK_TASKBAR_ROWS),CONSOLE_COLOURS,'max',0.02,2))
 
 
-def colour_fraction(pixels, width, box, colours, step=1, tolerance=SCREEN_TOLERANCE):
-    accepted = {(r,g,b) for c in colours
+def colour_fraction(pixels, width, box, colours, step=1, tolerance=SCREEN_TOLERANCE, exclude=()):
+    def near(cs):
+        return {(r,g,b) for c in cs
                 for r in range(max(0,(c>>16&255)-tolerance),min(255,(c>>16&255)+tolerance)+1)
                 for g in range(max(0,(c>>8&255)-tolerance),min(255,(c>>8&255)+tolerance)+1)
                 for b in range(max(0,(c&255)-tolerance),min(255,(c&255)+tolerance)+1)}
+    accepted = near(colours) - near(exclude)
     x0, y0, w, h = box; matched = total = 0
     for y in range(y0,y0+h,step):
         row = pixels[(y*width+x0)*3:(y*width+x0+w)*3]
@@ -1376,7 +1395,9 @@ def observe_normal_boot_screen(path, spec):
         observed['failures'].append(f'geometry {width}x{height} differs from declared {geometry[0]}x{geometry[1]}')
         return observed
     for name, box, colours, bound, limit, step in normal_boot_regions(width,height):
-        fraction = colour_fraction(pixels,width,box,colours,step)
+        # fx-startbar: the open Start tab is the light menu surface; pixels
+        # that could equally be console text never count for it.
+        fraction = colour_fraction(pixels,width,box,colours,step,exclude=CONSOLE_COLOURS if name == 'start_button' else ())
         observed['regions'][name] = {'box':list(box), 'colours':['%06x'%c for c in colours],
                                      bound:limit, 'fraction':round(fraction,4), 'sample_step':step}
         if bound == 'min' and fraction < limit or bound == 'max' and fraction > limit:

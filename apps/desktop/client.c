@@ -759,9 +759,9 @@ void desk_resize(struct desktop *d, int i, struct desk_box f)
     struct desk_box work=desk_work_area(d);
     int work_bottom=work.y+work.h;
     if (f.x<0 && !left) f.x=0;
-    if (f.y<DESK_BAR && !top) f.y=DESK_BAR;
+    if (f.y<DESK_TOPBAR && !top) f.y=DESK_TOPBAR;
     int available_w=(left ? right-work.x : work.x+work.w-f.x)-2*side;
-    int available_h=(top ? bottom-DESK_BAR : work_bottom-f.y)-head-foot;
+    int available_h=(top ? bottom-DESK_TOPBAR : work_bottom-f.y)-head-foot;
     uint32_t max_w=c->max_width, max_h=c->max_height;
     /* A client minimum can exceed a newly selected display. Honour that
      * minimum and keep its title reachable rather than sending invalid sizes. */
@@ -774,7 +774,7 @@ void desk_resize(struct desktop *d, int i, struct desk_box f)
     if (top) f.y=bottom-h-head-foot;
     f.w = w + 2 * side; f.h = h + head + foot;
     if (f.x < 0) f.x = 0;
-    if (f.y < DESK_BAR) f.y = DESK_BAR;
+    if (f.y < DESK_TOPBAR) f.y = DESK_TOPBAR;
     if (!memcmp(&f, &c->frame, sizeof(f))) return;
     desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
     c->frame = f;
@@ -903,9 +903,9 @@ void desk_display_relayout(struct desktop *d, uint32_t width, uint32_t height)
             }
         }
         desk_move(d, i, c->zoomed ? area.x : c->frame.x, c->zoomed ? area.y : c->frame.y);
-        int32_t max_x = (int32_t)width - c->restore.w, max_y = (int32_t)height - c->restore.h - (d->shell ? DESK_BAR : 0);
+        int32_t max_x = (int32_t)width - c->restore.w, max_y = (int32_t)height - c->restore.h - (d->shell ? DESK_TASKBAR_H : 0);
         if (max_x < 0) max_x = 0;
-        if (max_y < DESK_BAR) max_y = DESK_BAR;
+        if (max_y < DESK_TOPBAR) max_y = DESK_TOPBAR;
         if (c->restore.x > max_x) c->restore.x = max_x;
         if (c->restore.y > max_y) c->restore.y = max_y;
     }
@@ -944,10 +944,10 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
     struct desk_box work=desk_work_area(d);
     int32_t max_y=work.y+work.h-c->frame.h;
     if (max_x < 0) max_x = 0;
-    if (max_y < DESK_BAR) max_y = DESK_BAR;
+    if (max_y < DESK_TOPBAR) max_y = DESK_TOPBAR;
     if (x < 0) x = 0;
     if (x > max_x) x = max_x;
-    if (y < DESK_BAR) y = DESK_BAR;
+    if (y < DESK_TOPBAR) y = DESK_TOPBAR;
     if (y > max_y) y = max_y;
     if (c->frame.x == x && c->frame.y == y) return;
     if (d->shell_test && d->shell_stage == 3 && c->pid == d->shell_pid && d->drag == i)
@@ -1278,8 +1278,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         c->window_id = d->next_window_id;
         c->task_order=++d->next_task_order;
         memcpy(c->title, p.title, sizeof(c->title));
-        c->frame = desk_frame(s.width, s.height, 0, DESK_BAR);
-        if ((c->v3_style&3)==DESK_V3_POPUP) c->frame=(struct desk_box){0,DESK_BAR,(int32_t)s.width,(int32_t)s.height};
+        c->frame = desk_frame(s.width, s.height, 0, DESK_TOPBAR);
+        if ((c->v3_style&3)==DESK_V3_POPUP) c->frame=(struct desk_box){0,DESK_TOPBAR,(int32_t)s.width,(int32_t)s.height};
         if (c->owned_sub) {
             /* fx-owned-dialogs: centred on its owner, inside the work area
              * (DS_CENTER keeps a dialog in the work area); hidden while an
@@ -1290,7 +1290,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
                 if (d->clients[k].minimized) { c->minimized=1; c->owner_hidden=1; break; }
         } else {
             unsigned slot=d->cascade++%8;
-            desk_move(d, i, 20 + (int)slot * 18, DESK_BAR + 20 + (int)slot * 18);
+            desk_move(d, i, 20 + (int)slot * 18, DESK_TOPBAR + 20 + (int)slot * 18);
         }
         desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
         if(c->minor!=DESK_PLACEMENT_MINOR) configure(d,i,1);
@@ -2042,7 +2042,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     if (now / 1000000000ull != d->clock_second) {
         d->clock_second = now / 1000000000ull;
         if (!d->shell) desk_damage_add(&d->damage, (struct desk_box){(int32_t)d->width - 120,
-            0, 120, DESK_BAR}, d->width, d->height);
+            0, 120, DESK_TOPBAR}, d->width, d->height);
     }
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_client *c = &d->clients[i];

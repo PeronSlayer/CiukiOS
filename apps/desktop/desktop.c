@@ -1713,7 +1713,7 @@ static void wallpaper_load(struct desktop *d)
     memset(&wallpaper_request,0,sizeof(wallpaper_request));
     snprintf(wallpaper_request.path,sizeof(wallpaper_request.path),"%s",d->sh.cfg.wallpaper);
     wallpaper_request.width=d->width; wallpaper_request.height=d->height;
-    wallpaper_request.top=wallpaper_request.bottom=DESK_BAR;
+    wallpaper_request.top=DESK_TOPBAR; wallpaper_request.bottom=DESK_TASKBAR_H;
     wallpaper_request.mode=d->sh.cfg.wallpaper_mode;
     wallpaper_request.pattern=d->sh.cfg.wallpaper_pattern;
     wallpaper_request.colour=d->sh.cfg.desktop_color==CFG_DESKTOP_COLOR ? desk_theme->desktop : d->sh.cfg.desktop_color;
@@ -1814,9 +1814,9 @@ static void wallpaper_poll(struct desktop *d)
          * do not upload that same photograph a second time. */
         desktop_wait("wallpaper-compare");
         if (d->scanout_valid && d->sh.wall_valid && d->sh.background_valid && d->sh.wall &&
-            d->sh.wall_w==d->width && d->sh.wall_h==d->height && d->height>(uint32_t)(2*DESK_BAR))
-            changed=memcmp(d->sh.wall+(size_t)DESK_BAR*d->width,pixels+(size_t)DESK_BAR*d->width,
-                           (size_t)d->width*(d->height-2*DESK_BAR)*4)!=0;
+            d->sh.wall_w==d->width && d->sh.wall_h==d->height && d->height>(uint32_t)DESK_BARS)
+            changed=memcmp(d->sh.wall+(size_t)DESK_TOPBAR*d->width,pixels+(size_t)DESK_TOPBAR*d->width,
+                           (size_t)d->width*(d->height-DESK_BARS)*4)!=0;
         desktop_wait("wallpaper-publish");
         free(d->sh.wall); d->sh.wall=pixels; d->sh.wall_w=d->width; d->sh.wall_h=d->height;
         d->sh.wall_valid=1;
@@ -4574,12 +4574,12 @@ int main(int argc, char **argv)
             shell_stage_shown=d->tasks_test ? d->tasks_stage : d->shell_stage;
             snprintf(d->notice,sizeof(d->notice),"%s stage %u programs %u",d->tasks_test ? "tasks" : "shell", /* l10n-ignore: lead diagnostics, test stage text */
                      (unsigned)shell_stage_shown,d->program_count);
-            desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,DESK_BAR},d->width,d->height);
+            desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,DESK_TOPBAR},d->width,d->height);
         }
         if (d->app_test && d->app_checkpoint!=shell_stage_shown) {
             shell_stage_shown=d->app_checkpoint;
             snprintf(d->notice,sizeof(d->notice),"%s test checkpoint %d",   /* l10n-ignore: test record */d->app_test==DESK_APP_NOTE ? "CiukNote" : "Files",d->app_checkpoint);
-            desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,DESK_BAR},d->width,d->height);
+            desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,DESK_TOPBAR},d->width,d->height);
         }
         /* Interaction frames stay complete frames (the probe and the lead's pins hash them), but only when
          * something changed. Repainting the idle screen on every 1 ms loop made the desktop CPU-bound in

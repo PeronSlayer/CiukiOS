@@ -313,7 +313,7 @@ int desk_hit(const struct desktop *d, int32_t x, int32_t y)
         (desk_contains(d->clients[i].frame, x, y) || desk_resize_hit(&d->clients[i], x, y)) &&
         (best < 0 || desk_layer_above(&d->clients[i],&d->clients[best]))) best = i;
     if(best>=0 && desk_web_client(&d->clients[best]) && d->shell && desk_web_icon_hit && desk_web_icon_hit(d,x,y)) return -1;
-    if (d->shell && (desk_contains(desk_taskbar(d),x,y) || (y>=0 && y<DESK_BAR)) && desk_taskbar_above(d,best)) return -1;
+    if (d->shell && (desk_contains(desk_taskbar(d),x,y) || (y>=0 && y<DESK_TOPBAR)) && desk_taskbar_above(d,best)) return -1;
     return best;
 }
 unsigned desk_resize_hit(const struct desk_client *c, int32_t x, int32_t y)

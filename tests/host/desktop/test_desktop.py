@@ -43,18 +43,18 @@ SHELL_SOURCES = [ROOT / "apps/desktop" / n for n in ("shell.c", "autoplay.c", "a
 # F2-99: only the new software arrow/shadow footprint differs (integ-fix1 pixel comparison).
 # Fix C (2026-10-24): reviewed G16b/G28b dialogs in the G23 appearance tree; see build/codex/fixc-report.md.
 # fx-suitefix2: both complete frames visually reviewed after the integrated UI lanes.
-RUN_GOLDEN = "18e113f014efc2f59007f290d558949aa0e54231fe8e218c70fbd3a4f974d90b"
-SHUTDOWN_GOLDEN = "e237a40c3728470cec7550d8d1f5144f823d9d0a67d53f0cae32c662875b2bd6"
+RUN_GOLDEN = "d84a2e223438e2bb26a98354053825d1f795543663fc24cfd0493b35aad8a67a"   # fx-startbar: 24 px top bar, reviewed
+SHUTDOWN_GOLDEN = "04ca50f4c30cec207c97296f27adb7b9b1e4ff73f457a264b717f1a9f24ccf87"   # fx-startbar: 24 px top bar, reviewed
 # fx-w98audit: the two dialogs frames show the Start menu with "&Log Off..." (access key L), reviewed.
 LOOK_GOLDENS = {
-    "ciuki-blue-desktop.ppm": "04d5b3a1c8a26366400be21249dfd0a2b23d963d36a9a686c25df0ddf20789b6",
-    "ciuki-blue-dialogs.ppm": "306fa4c1558784644f172c70ceaf542c6589aea45c904666a1ee932b34fc8df7",
-    "ciuki-blue-tray-disabled.ppm": "58b53db9d02746b111befb7768fe2e19aafa6fd69f50329afca61cf2b295a2d9",
-    "ciuki-blue-tray-media.ppm": "6eef54e49fd301f45f0b6785244bb86d11d2dca4a90522ece51306727bc716d0",
-    "platinum-desktop.ppm": "8db6168f956d818c9952d0d3cf082893481331ab0d398b4caf4a9efa8a85b0e1",
-    "platinum-dialogs.ppm": "c84b4821c31dad394468fbfcb6d0f0f5f2dcc0082ec92566b9d932940c2d964d",
-    "platinum-tray-disabled.ppm": "5749eb33736fdf480bd30827f1dde89abd4bc5505ce0b89f697e3c0371cf0b60",
-    "platinum-tray-media.ppm": "86f5e264f38bdc26049d2b8fef3a1c3170997b53cf533b37acbed4d6d22a93fb"
+    "ciuki-blue-desktop.ppm": "45c814f5b27e64c1e6c5b1f20f7e244f26c2d786231055f313878fdb9b755825",
+    "ciuki-blue-dialogs.ppm": "fded04c04e66f9f2a4f6400edbb9729d28889c1926ed61b00de939f2a9401eab",
+    "ciuki-blue-tray-disabled.ppm": "d9c44abf9e17208d1d265942d75726ecfa7c0991e1e01248f5e0c7a56837cb3d",
+    "ciuki-blue-tray-media.ppm": "2434ff91cecb94269ca981026e6f00a913644905d4449535dcfb45bd478a46b9",
+    "platinum-desktop.ppm": "a4040395b758570ad321af5d05bfbbfee6009358a66a02671cbe59f83db0251c",
+    "platinum-dialogs.ppm": "df40f7f3b8a8c73c5d638a821a0ac499fa3b0cb8a3af2f99d1aa488e1a094aea",
+    "platinum-tray-disabled.ppm": "724b9cae2fbb1d21ee92f4f87a3b3e707dc1400aa135e8187f2887bfef80ed10",
+    "platinum-tray-media.ppm": "952ed1713ece11805b6b360ccfe25916c8d68f9da565308f95b01fa5bf64f451"
 }
 
 # Public set-1 codes the kernel reports for the QMP qcodes of the desktop cases (E0 keys | 0x100).
@@ -248,7 +248,8 @@ class DesktopTests(unittest.TestCase):
                     # F2-63: re-recorded for the pinned FreeType UI atlases.
                     # F2-99: original cursor silhouette and software shadow.
                     # fx-13: cursor set scaled to the classic 13x19 arrow.
-                    pinned = "2464f056067226c740da98119b0452da2daf386eaa67a47f4eab326e7e853f69"
+                    # fx-startbar: the plain compositor's top bar is 24 px with its outline row.
+                    pinned = "29c86cf6ea93bd4f92e8f97aec8dd6ce001ce22990aab879f052d39e06580102"
                     actual = hashlib.sha256(pixels).hexdigest()
                     self.assertEqual(actual, pinned)
                 else:
@@ -335,7 +336,7 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(digests, LOOK_GOLDENS)
 
     def check_icon_labels(self, icons_ppm, plain_ppm):
-        """shell.c draw_icons: 48 px icons in 96 x 94 cells from (8, 42) down the left edge; each label block (the
+        """shell.c draw_icons: 48 px icons in 96 x 94 cells from (8, 34) down the left edge; each label block (the
         cell's last 40 rows) holds white Inter 13 text over a soft dark halo blended into the wallpaper; the selected
         label (Documents) sits in a translucent rounded box; nothing is drawn outside the cells."""
         def pixels(path):
@@ -345,7 +346,9 @@ class DesktopTests(unittest.TestCase):
             return raster
         icons, plain = pixels(icons_ppm), pixels(plain_ppm)
         row = 1024 * 3
-        x0, y0, cw, ch, label_top, cells = 8, 42, 96, 94, 54, 4   # G19: Network Neighborhood is the fourth default icon
+        # fx-startbar: the grid starts 10 px below the 24 px top bar.
+        top = json.loads((ROOT / "apps/desktop/start-orb.json").read_text())["bar_height"] + 10
+        x0, y0, cw, ch, label_top, cells = 8, top, 96, 94, 54, 4   # G19: Network Neighborhood is the fourth default icon
         for y in range(768):
             a, b = icons[y * row:(y + 1) * row], plain[y * row:(y + 1) * row]
             if y0 <= y < y0 + cells * ch:
@@ -1227,14 +1230,16 @@ class AppCaseReplayTests(unittest.TestCase):
     def test_usb_shell_slow_poll_misses_start(self):
         """The evidence has 1.4--2.5 s between USB reports, versus 20--100 ms
         runner pauses. QEMU merges same-button motion before it is polled;
-        the move onto Start cancels the tail of the corner clamp, so stage 0
-        never opens the menu even though F12 and A are consumed.
+        the move onto Start cancels the tail of the corner clamp; the click
+        lands on the corner pixel, which the Start tab covers since fx-startbar.
         """
         _, out = self.replay("usb-input-uhci", "shell", "usb-slow",
                              ["--usb-poll-ms", "2000", "--start-delay-ms", "800", "--limit-s", "60", "--trace"])
         self.assertEqual(out["RESULT"]["success"], "0")
         self.assertEqual(out["DESKTOP"]["shell_test"], "1")
-        self.assertEqual(out["DESKTOP"]["shell_stage"], "0")
+        # fx-startbar: the Start tab reaches the screen's corner, so the merged click at (0, 0) now opens
+        # the Start menu (stage 1, Fitts's law); the later program clicks still miss.
+        self.assertEqual(out["DESKTOP"]["shell_stage"], "1")
         self.assertEqual(out["PROBE"]["keys"], "0")
         self.assertEqual(out["GATE"]["keys"], "2")
         self.assertEqual(out["USB"]["read_keys"], "4")

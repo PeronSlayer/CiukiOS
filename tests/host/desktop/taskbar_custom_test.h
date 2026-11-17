@@ -95,7 +95,7 @@ static void g20_dock(void)
 {
     setup();int w=window_new(211,"ciuknote");
     /* Each edge is reached with a real press/motion/release, then resized from its inner border. */
-    const int points[4][2]={{W/2,DESK_BAR+1},{1,H/2},{W-1,H/2},{W/2,H-1}};
+    const int points[4][2]={{W/2,DESK_TOPBAR+1},{1,H/2},{W-1,H/2},{W/2,H-1}};
     const int expected[4]={CFG_BAR_TOP,CFG_BAR_LEFT,CFG_BAR_RIGHT,CFG_BAR_BOTTOM};
     for (unsigned k=0;k<4;k++) {
         struct desk_box b=desk_taskbar(&d);int x=b.x+b.w-10,y=b.y+b.h-10;
@@ -116,7 +116,7 @@ static void g20_dock(void)
     assert(d.sh.bar_hidden && desk_taskbar(&d).h==2);frame_matches("G20 auto hide");
     point(W-1,H-1);assert(!d.sh.bar_hidden && desk_taskbar(&d).h>2);frame_matches("G20 edge reveal");
     d.sh.cfg.taskbar_autohide=0;d.sh.cfg.taskbar_top=0;desk_shell_geometry(&d);desk_zoom(&d,w);
-    assert(desk_work_area(&d).h==H-DESK_BAR);frame_matches("G20 Always on Top unchecked");
+    assert(desk_work_area(&d).h==H-DESK_TOPBAR);frame_matches("G20 Always on Top unchecked");
     d.sh.cfg.taskbar_top=1;desk_shell_geometry(&d);assert(desk_hit(&d,W-2,H-2)<0);frame_matches("G20 Always on Top restored");
     clean();
 }

@@ -448,7 +448,7 @@ static void test_resize(void)
     desk_put32(m.data+12,400);desk_put32(m.data+16,288);desk_put32(m.data+20,1);desk_receive(&d,i,&m);
     assert(!c->awaiting_frame && c->launch_frame_pending && c->surface<0 && !fake_fd_free(12) && fake_fd_free(11) && c->info.width==400 && c->applied_serial==1 && fake_live()==2);flush_all();
     struct desk_box user=c->frame;desk_zoom(&d,i);
-    assert(c->zoomed && !c->collapsed && c->frame.x==0 && c->frame.y==32 && c->frame.w<=800 && c->frame.h<=536);
+    assert(c->zoomed && !c->collapsed && c->frame.x==0 && c->frame.y==DESK_TOPBAR && c->frame.w<=800 && c->frame.h<=600-DESK_BARS);
     desk_collapse(&d,i);assert(c->collapsed);desk_collapse(&d,i);assert(!c->collapsed);
     desk_zoom(&d,i);assert(!c->zoomed && !memcmp(&user,&c->frame,sizeof(user)));
     /* Backpressure remembers a commit and the latest proposal separately. */
@@ -847,7 +847,7 @@ static void test_shell(void)
     assert(d.menu_open && d.focus<0);
     { struct desk_box m=desk_menu_box(&d), s=desk_start_button(&d);
       /* fx-t31-ui: the C2 pill lies inside the bar; the menu drops from the bar's edge */
-      assert(s.x==DESK_START_X && s.y+s.h<=DESK_BAR && s.w==86 && m.x==s.x && m.y==DESK_BAR && m.y+m.h<=448); }
+      assert(s.x==DESK_START_X && s.y+s.h<=DESK_TOPBAR && s.w==DESK_START_W && m.x==s.x && m.y==DESK_TOPBAR && m.y+m.h<=448); }
     event(CIUKI_INPUT_KEY,1,1,0); assert(!d.menu_open && d.focus==a);
     event(CIUKI_INPUT_BUTTON,1,0,0);
     /* Negotiated v2, request survives backlog. G3: no close deadline for a
@@ -1536,7 +1536,7 @@ static void test_volume_steps(void)
     d.sh.volume_open=1;d.sh.volume=50;
     /* The popup follows the volume icon, including the measured clock width. */
     struct desk_box icon=desk_shell_tray_icon_box(&d,SH_TRAY_VOLUME);
-    int track_top=DESK_BAR+SH_TRAY_GAP+30;
+    int track_top=DESK_TOPBAR+SH_TRAY_GAP+30;
     d.mouse_x=icon.x+icon.w-92+46;d.mouse_y=track_top+20;
     assert(desk_shell_button(&d,CIUKI_BUTTON_LEFT,1));
     assert(d.sh.volume_drag && d.sh.volume==80 && d.sh.want_mixer);
