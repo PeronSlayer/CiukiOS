@@ -126,11 +126,62 @@ static void event_wrap(struct mock *m) {
     puts("DRM logical completion: 65540 events, original 16-bit wrap/aging, zero redundant GPU fences PASS");
 }
 #include "mesa_savage_frames.inc"
+/* fx-savage16: the complete Mesa 7.11.2 Savage driver on a 16 bpp screen
+ * (savage_xmesa.c savageInitDriver cpp=2 -> frontFormat DV_PF_565,
+ * savageInitScreen offers depth 16 / stencil 0, savage_dri.c zpp=cpp),
+ * through the pinned Linux verifier at fb_bpp=16, depth_bpp=16: 64-pixel
+ * colour/Z tiles, 16-bit destination and Z formats, and the driconf
+ * texture_depth default (DRI_CONF_TEXTURE_DEPTH_FB) choosing 16-bit
+ * texels. This is the path the 512x384x16 trial mode now opens. */
+static void rgb565_frame(void) {
+    struct mock m={0};
+    struct mesa_drm_config c={.chipset=7,.width=640,.height=480,.color_bits=16,.depth_bits=16,
+        .heap_first=0x100000,.heap_bytes=0xf00000,.front=0x100000,.back=0x200000,.depth=0x300000,
+        .color_pitch=1280,.depth_pitch=1280,.texture=0x400000,.texture_bytes=0xb00000};
+    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL};
+    m.drm=mesa_drm_create(&host,&c); assert(m.drm);
+    drm_savage_init_t i=init(&c); i.depth_bpp=16;
+    assert(!control(&m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i)));
+    unsigned char *fb=calloc(1,0x1000000),*aperture=calloc(1,0x5000000); assert(fb && aperture);
+    struct cm_display d={.driver=1,.chipset=7,.width=640,.height=480,.color_bits=16,.depth_bits=16,
+        .double_buffer=1,.front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
+        .texture=c.texture,.texture_bytes=c.texture_bytes,.framebuffer=fb,.aperture=aperture,
+        .framebuffer_bytes=0x1000000,.aperture_bytes=0x5000000,.aperture_pitch=8192,.opaque=&m,.ioctl=control};
+    struct cm_context *ctx=cm_create(&d,NULL); assert(ctx);
+    glViewport(0,0,640,480); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
+    glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    GLuint textures[2]; glGenTextures(2,textures);
+    for(unsigned unit=0;unit<2;unit++) {
+        unsigned side=unit?8:256; uint32_t *pixels=malloc(side*side*4); assert(pixels);
+        for(unsigned p=0;p<side*side;p++) pixels[p]=0xff8040c0u;
+        glActiveTextureARB(GL_TEXTURE0_ARB+unit); glBindTexture(GL_TEXTURE_2D,textures[unit]);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGB,side,side,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+        glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+        glEnable(GL_TEXTURE_2D); free(pixels);
+    }
+    triangle(); glFinish(); assert(glGetError()==GL_NO_ERROR);
+    struct cm_cost cost; cm_get_cost(ctx,&cost);
+    assert(!cost.error && !cost.fallback_mask && !cost.software_spans && cost.draws);
+    assert(m.triangles==1 && !m.rejected);
+    /* Linux savage_verify_state_s4 inputs: 16-bit destination (bit 31
+     * clear, ten 64-pixel tiles) and 16-bit Z (bit 31 clear). */
+    uint32_t dest=m.state[SAVAGE_DESTCTRL_S4]&~0x80u,z=m.state[SAVAGE_ZBUFOFF_S4];
+    assert(dest==(((c.back>>11)<<8)|10u) && z==((c.depth>>11)|(10u<<25)));
+    unsigned format=(m.state[SAVAGE_TEXDESCR_S4]>>8)&15u;
+    assert(format==4 || format==5 || format==6); /* a 2-byte texel at texture_depth FB */
+    assert(!cm_swap(ctx) && m.swaps==1 && !m.rejected);
+    glDeleteTextures(2,textures); cm_destroy(ctx);
+    mesa_drm_destroy(m.drm); free(aperture); free(fb);
+    printf("Mesa Savage RGB565/D16: complete driver at cpp=2, 16-bit destination/Z tiles, 16-bit texels, swap, no rejection PASS (%u words)\n",m.words);
+}
 int main(int argc,char **argv) {
     setbuf(stdout,NULL);
     if(argc==2 && !strcmp(argv[1],"scissor")) { initial_scissor(); return 0; }
     if(argc==1) initial_scissor();
     if(argc==1) clear_frames();
+    if(argc==1) rgb565_frame();
     option_defaults();
     struct mock m={0}; struct mesa_drm_config c=layout();
     struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL};

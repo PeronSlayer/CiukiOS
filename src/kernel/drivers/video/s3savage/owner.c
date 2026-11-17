@@ -192,6 +192,57 @@ static bool ge_reset_idle(const struct savage2d *s, uint32_t raw)
     if (s->chip == SAVAGE_3D || s->chip == SAVAGE_MX) return (raw & 0x0008ffffu) == 0x00080000u;
     return (raw & 0x0081ffffu) == 0x00800000u;
 }
+/* fx-savage16: GPU busy estimate (savage2d.h). Each helper takes the time
+ * of a read the owner already made; none adds register access. */
+static void gpu_proof_close(struct savage2d *s)
+{
+    if (s->gpu_proof_open && s->gpu_proof_seen>s->gpu_proof_since)
+        s->gpu_busy_us+=s->gpu_proof_seen-s->gpu_proof_since;
+    s->gpu_proof_open=false;
+}
+/* A queue-count read (MM48C60 bits 16:0). Words still queued prove the
+ * engine busy since the previous proof: only this CPU adds words, and the
+ * first read of every batch precedes its first word. An empty queue ends
+ * the proof (the last command may still run, which is not proven). */
+static void gpu_queue_read(struct savage2d *s,uint32_t used,uint64_t now)
+{
+    if (!s->gpu_proof_open) return;
+    if (used) s->gpu_proof_seen=now;
+    else gpu_proof_close(s);
+}
+/* The ring's oldest pending event read at `now`: still pending proves the
+ * engine busy (its batch was fully queued before); complete ends both. */
+static void gpu_ring_read(struct savage2d *s,uint64_t now)
+{
+    if (s->drm_count) {
+        if (!s->gpu_proof_open) { s->gpu_proof_open=true; s->gpu_proof_since=now; }
+        s->gpu_proof_seen=now;
+        return;
+    }
+    gpu_proof_close(s);
+    if (s->gpu_pending_open && now>s->gpu_pending_since) s->gpu_pending_us+=now-s->gpu_pending_since;
+    s->gpu_pending_open=false;
+}
+static void gpu_ring_queued(struct savage2d *s,uint64_t now)
+{
+    if (!s->gpu_pending_open) { s->gpu_pending_open=true; s->gpu_pending_since=now; }
+    if (!s->gpu_proof_open) { s->gpu_proof_open=true; s->gpu_proof_since=now; }
+    s->gpu_proof_seen=now;
+}
+static void gpu_ring_reset(struct savage2d *s)
+{ gpu_proof_close(s); s->gpu_pending_open=false; }
+void savage2d_gpu_split(struct savage2d *s,uint64_t now)
+{
+    if (!s) return;
+    if (!s->active || s->quarantined) { gpu_ring_reset(s); return; }
+    if (s->gpu_proof_open) {
+        if (s->gpu_proof_seen>s->gpu_proof_since) s->gpu_busy_us+=s->gpu_proof_seen-s->gpu_proof_since;
+        s->gpu_proof_since=s->gpu_proof_seen;
+    }
+    if (s->gpu_pending_open && now>s->gpu_pending_since) {
+        s->gpu_pending_us+=now-s->gpu_pending_since; s->gpu_pending_since=now;
+    }
+}
 static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
 {
     s->idle_waits++;
@@ -211,6 +262,7 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
     const bool untimed = final_observation(budget);
     int result = -EIO;
     bool last_idle = false;
+    uint64_t busy_read = 0, done_read = 0; /* fx-savage16 */
     for (unsigned i = 0; i < polls; i++) {
         bool final = false;
         /* No pacing before the first read of a new idle check. Reset has
@@ -257,11 +309,18 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
         }
         if (idle && complete) {
             s->event_pending = false;
+            done_read = start + elapsed;
             result = 0; break;
         }
+        if (status != UINT32_MAX) busy_read = start + elapsed;
         if (status == UINT32_MAX || (!untimed && elapsed >= bound) || final) break;
     }
     s->poll_us += s->io.now_us(s->io.ctx) - start;
+    /* fx-savage16: a synchronous job, never beside an outstanding ring. */
+    if (busy_read && !s->gpu_pending_open) {
+        s->gpu_busy_us += busy_read - start;
+        s->gpu_pending_us += (done_read ? done_read : busy_read) - start;
+    }
     if (first && count) {
         klog("[accel] savage status reg=%05x raw=%08x", s->status_reg, samples[0].value);
         for (unsigned i = 0; i < count; i++)
@@ -514,6 +573,14 @@ static bool valid_rect(struct savage2d *s, const struct fb_rect *r)
  * savagefb's savage4_waitfifo too. Same deadline, pacing and slices as the
  * completion wait. */
 static bool fifo_busy; /* the last queue read showed used entries */
+/* A credit wait: every read in it showed the queue above the threshold, so
+ * the engine was busy throughout (fx-savage16; an outstanding ring already
+ * counts that time). */
+static void gpu_fifo_waited(struct savage2d *s,uint64_t us)
+{
+    s->fifo_wait_us+=us;
+    if (!s->gpu_pending_open) { s->gpu_busy_us+=us; s->gpu_pending_us+=us; }
+}
 static unsigned fifo_free; /* entries known free since that read */
 static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budget)
 {
@@ -545,13 +612,14 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
         s->last_raw = status;
         if (status == UINT32_MAX) { s->reason = "dead_mmio"; goto failed; }
         uint32_t used = status & s->fifo_mask;
+        if (s->gpu_proof_open) gpu_queue_read(s, used, s->io.now_us(s->io.ctx));
         s->fifo_used_last=used; s->fifo_used_sum+=used; s->fifo_samples++;
         if (used>s->fifo_used_max) s->fifo_used_max=used;
         fifo_busy = used != 0;
         const unsigned capacity = BCI_FIFO_WORDS + s->cob_entries;
         fifo_free = used < capacity ? capacity - used : 0;
         if (fifo_free >= need) {
-            if (waited) s->fifo_wait_us+=s->io.now_us(s->io.ctx)-start;
+            if (waited) gpu_fifo_waited(s, s->io.now_us(s->io.ctx)-start);
             return 0;
         }
         s->fifo_waits++;
@@ -560,7 +628,7 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
     }
     s->reason = "fifo_timeout";
 failed:
-    if (waited) s->fifo_wait_us+=s->io.now_us(s->io.ctx)-start;
+    if (waited) gpu_fifo_waited(s, s->io.now_us(s->io.ctx)-start);
     return -EIO;
 }
 /* Chunked BCI writes, each chunk from the window start like every packet
@@ -724,6 +792,7 @@ int savage2d_drm_poll(struct savage2d *s)
         s->drm_head=(at+1)%SAVAGE_DRM_RING; s->drm_count-=i+1;
     }
     s->event_pending=s->drm_count!=0;
+    if (s->gpu_pending_open) gpu_ring_read(s,s->io.now_us(s->io.ctx));
     /* Even an empty ring needs strict idle before CPU access/restoration. */
     if (s->drm_count && s->io.now_us(s->io.ctx)>=s->drm_ring[s->drm_head].deadline) {
         s->reason="event_timeout"; return render3d_hang(s);
@@ -816,6 +885,7 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
     s->drm_ring[slot].tag=tag; s->drm_ring[slot].ticket=++s->drm_tail;
     s->drm_ring[slot].deadline=deadline; s->drm_count++;
     if (s->drm_count>s->drm_high_water) s->drm_high_water=s->drm_count;
+    gpu_ring_queued(s,s->io.now_us(s->io.ctx));
     s->stream.stage="queued"; *done=at; return 0;
 }
 /* One window for the whole list: a list that does not fit is refused with
@@ -1079,7 +1149,7 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
         cursor_set,cursor_move,cursor_show,stop_engine,capabilities,cpu_ready,
         write_rect,offscreen_rows,set_pause,.verify_write=verify_write,.cursor_off=cursor_off,
         .command_bits=command_bits,.command=command,.queued_commands=false};
-    s->drm_head=s->drm_count=0;s->drm_observed=0;
+    s->drm_head=s->drm_count=0;s->drm_observed=0;gpu_ring_reset(s);
     s->event_pending=s->fault_owed=false;
     s->render3d_fault=s->render3d_hang=s->render3d_reset=false;
     s->hang_offscreen=s->lockup_confirmed=s->ge_idle=false;

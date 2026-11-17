@@ -28,6 +28,8 @@ static struct resource claims3[64];
 static unsigned variant3, claimed3, released3, quarantined3, locked3, stores3, packets3, logs3;
 static bool prepared3, return_busy3;
 static bool mesa_client3,mesa_teardown3;
+/* fx-savage16 (variant 73): the last [3d] mesa open record. */
+static char mesa_open73[256];
 static unsigned mesa_fill_count3,mesa_fail_fill3;
 static unsigned mesa_entries3;
 static unsigned take_busy3;
@@ -282,6 +284,7 @@ void klog(const char *fmt,...)
     assert(known);
     if (strstr(line,"[3d] mesa ")) {
         assert(mesa_client3 && strlen(line)<254);
+        if (strstr(line,"[3d] mesa open ")) memcpy(mesa_open73,line,strlen(line)+1);
         if (strstr(line,"[3d] mesa close_refused ")) assert(mesa_teardown3 && strstr(line,"error=-5"));
         if (strstr(line,"[3d] mesa close ")) assert(mesa_teardown3 && strstr(line,"error=0"));
     }
@@ -632,6 +635,7 @@ int savage2d_drm_poll(struct savage2d *s)
 { assert(mesa_client3 && locked3 && s==&engine3);return 0; }
 int savage2d_drm_finish(struct savage2d *s)
 { assert(mesa_client3 && locked3 && s==&engine3);s->drm_done=s->drm_tail;s->drm_count=0;s->event_pending=false;s->cpu_safe=true;return 0; }
+void savage2d_gpu_split(struct savage2d *s,uint64_t now) { (void)now; assert(s==&engine3); }
 void kpreempt_point(void)
 { assert(mesa_client3 && !mesa_teardown3); }
 /* Variants 21-23 test the owner's decisions after a restored, qualified
@@ -869,6 +873,52 @@ static void mesa_stop3(void)
     mesa_teardown3=mesa_client3=false;free(client);
     puts("Mesa owner stop: open healthy DRM client, retained async batch, revoked qualification/admission, cleanup resume without new entry, guards read, client/heap/claims released PASS");
 }
+/* fx-savage16: one Mesa DRM client at the current (untrusted-size) mode.
+ * Old code: select_target found no probe-sized target, Mesa OPEN answered
+ * -EOPNOTSUPP (trial log: 512x384x16 "mesa phase=open result=refused
+ * error=-95"), budgets assumed 32 bpp colour, and the texture pool was the
+ * owner encoder's budget instead of what the client's planes leave. */
+static void mesa_mode73(struct render3d_service *client)
+{
+    const unsigned cpp=fb3.bpp/8,zbits=fb3.bpp==16 ? 16 : 24,zpp=zbits==16 ? 2 : 4;
+    const uint32_t rows=(fb3.height+15)&~15u;
+    const uint32_t cp=(fb3.width*cpp+127)&~127u,dp=(fb3.width*zpp+127)&~127u;
+    const uint32_t color=(cp*rows+4095)&~4095u,depth=(dp*rows+4095)&~4095u;
+    /* Owner encoder budgets at this mode's own bpp (two colour planes,
+     * D24/S8 when it fits, guards and scratch). */
+    const uint32_t c16=(((fb3.width*2+127)&~127u)*rows+4095)&~4095u,c32=(((fb3.width*4+127)&~127u)*rows+4095)&~4095u;
+    const uint32_t mine=cpp==2 ? c16 : c32,d24=2*mine+c32+4*8192u+24576u;
+    assert(observed3->fullsize_qualified && observed3->color565_qualified && observed3->mode_width==fb3.width);
+    assert(observed3->depth24_qualified && observed3->texture_bytes==((observed3->heap.bytes-d24)&~4095u));
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=11,
+        .generation=fb3.generation,.width=fb3.width,.height=fb3.height,.format=fb3.bpp,.levels=zbits,.bytes=sizeof(info)};
+    mesa_client3=true;
+    if (cpp==2) {
+        /* Upstream offers RGB565 with a 16-bit Z only (savage_xmesa.c
+         * savageInitScreen: depth (cpp == 2) ? 16 : 24; savage_dri.c zpp=cpp). */
+        struct ciuki_w32_render3d_args d24req=a; d24req.levels=24;
+        assert(drm_dispatch(client,7,&d24req,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);
+    }
+    mesa_open73[0]=0;
+    int e=drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true);
+    if (e) fprintf(stderr,"variant 73 %ux%ux%u: Mesa open=%d\n",fb3.width,fb3.height,fb3.bpp,e);
+    assert(!e && client->drm);
+    assert(info.width==fb3.width && info.height==fb3.height && info.color_bits==fb3.bpp && info.depth_bits==zbits);
+    assert(info.color_pitch==cp && info.depth_pitch==dp && info.heap_first==client->heap_first);
+    assert(info.front==info.heap_first+4096 && info.back==info.front+color+8192 && info.depth==info.back+color+8192);
+    /* xf86-video-savage 2.3.9 SavageInitAccel: textures take the rest. */
+    assert(info.texture==info.depth+depth+8192);
+    assert(info.texture_bytes==((info.heap_first+info.heap_bytes-4096u-info.texture)&~4095u));
+    assert(info.texture_bytes>observed3->texture_bytes || cpp==4);
+    char expect[64]; snprintf(expect,sizeof(expect)," cpp=%u zpp=%u heap_bytes=%u",cpp,zpp,info.heap_bytes);
+    assert(strstr(mesa_open73,expect));
+    printf("fx-savage16 mode %ux%ux%u: Mesa texture heap %u bytes (owner encoder pool %u)\n",
+        fb3.width,fb3.height,fb3.bpp,info.texture_bytes,observed3->texture_bytes);
+    mesa_teardown3=true;
+    assert(!drm_close_service(client) && !client->drm);
+    mesa_teardown3=mesa_client3=false;
+}
 int main(int argc,char **argv)
 {
     assert(argc==2 || argc==3); variant3=(unsigned)atoi(argv[1]); reset();
@@ -1019,10 +1069,16 @@ int main(int argc,char **argv)
         /* The img54 sequence: qualified boot, desktop revoke, firmware mode
          * transition/reset, restore/2D activation, repeated GL QUERY/OPEN.
          * Retained/CLEAR -205 is diagnostic; no persistence is needed here. */
+        /* fx-savage16: Quake III's r_mode/r_colorbits table beyond the three
+         * probe sizes, 16 and 32 bpp (the trial machine's 512x384x16 first). */
+        static const struct { uint32_t w,h,bpp; } modes73[8]={{512,384,16},{320,240,16},{400,300,32},
+            {1024,768,16},{800,600,16},{640,480,32},{960,720,16},{1024,768,32}};
         for (unsigned cycle=0;cycle<8;cycle++) {
             assert(!savage3d_owner_stop(&engine3));
             fb3.width=cycle%2 ? 1024 : 640; fb3.height=cycle%2 ? 768 : 480;
-            fb3.bpp=cycle%3 ? 32 : 16; fb3.pitch=fb3.width*(fb3.bpp/8);
+            fb3.bpp=cycle%3 ? 32 : 16;
+            if (variant3==73) { fb3.width=modes73[cycle].w; fb3.height=modes73[cycle].h; fb3.bpp=modes73[cycle].bpp; }
+            fb3.pitch=fb3.width*(fb3.bpp/8);
             fb3.size=fb3.pitch*fb3.height; fb3.generation++;
             engine3.width=fb3.width; engine3.height=fb3.height; engine3.rows=2048;
             heap_first3=(fb3.size+4095)&~4095u;
@@ -1066,6 +1122,7 @@ int main(int argc,char **argv)
             assert(!savage3d_owner_attach(client,&host,fb3.generation));
             assert(!worker3 && !prepared3 && now3-started<=SAVAGE3D_MODE_READY_US);
             for (unsigned q=0;q<4;q++) assert(!savage3d_owner_prepare(fb3.generation));
+            if (variant3==73) mesa_mode73(client);
             unsigned context;
             assert(!render3d_create_context(client,7,R3D_HARDWARE_REQUIRED,&context));
             assert(!render3d_destroy_context(client,7,context));
@@ -1075,7 +1132,8 @@ int main(int argc,char **argv)
             savage3d_boot_diagnostic(&engine3,&fb3);
             assert(!savage3d_owner_attach(client,&host,fb3.generation));
             assert(!render3d_close(client));
-            assert(minimum_total3==minimum_before && step==io_before && packets3==packets_before &&
+            /* Variant 73's Mesa clients clear and guard their heaps. */
+            assert(minimum_total3==minimum_before && (variant3==73 || (step==io_before && packets3==packets_before)) &&
                 engine3.render3d_qualified && claimed3==released3 && !quarantined3);
         }
         free(client);
@@ -1091,6 +1149,7 @@ int main(int argc,char **argv)
             savage3d_boot_diagnostic(&engine3,&fb3);
             assert(fault_messages3==1 && !worker3);
         }
+        if (variant3==73) puts("fx-savage16: every mode the heap admits opens the complete Mesa driver after the 2026-11-10 minimum (512x384x16, 320x240x16, 400x300x32, 960x720x16, ...), RGB565 with D16 as upstream zpp=cpp, texture heap = what the planes leave, budgets at the mode's own bpp PASS");
         if (variant3==72) puts("fx-q3native: game DRM_OPEN during the lease's 2D activation after a stale desktop revalidation waits and nominates the lease generation; busy lease pin waited, bounded timeout PASS");
         puts("fx-3dgate: functional boot, eight lease/mode/reset cycles, repeated QUERY/OPEN, no raster/marker I/O, bounded admission; timeout quarantines with reset message PASS");
         goto teardown;
