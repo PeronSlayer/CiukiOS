@@ -1086,8 +1086,8 @@ int main(int argc, char **argv)
             /* fx-dosc: a window without a Games title holds the user's own
              * persistent C: (256 MiB journal), not a title's game data. */
             fullscreen_title=game ? _("Game data is full") : _("Drive C: is full");
-            if (game) snprintf(fullscreen_notice,sizeof(fullscreen_notice),_("Game data is full (64 MiB limit or disk space). Further writes are disabled. Export or reset data in Properties."));
-            else snprintf(fullscreen_notice,sizeof(fullscreen_notice),_("Drive C: is full (256 MiB limit or disk space). Further writes to C: are disabled."));
+            if (game) snprintf(fullscreen_notice,sizeof(fullscreen_notice),_("Game data is full (64 MB limit or disk space). Further writes are disabled. Export or reset data in Properties."));
+            else snprintf(fullscreen_notice,sizeof(fullscreen_notice),_("Drive C: is full (256 MB limit or disk space). Further writes to C: are disabled."));
             fullscreen_notice_until=now_ms()+8000; notice_painted=0;
             fs_auto.stopped=1;            /* the notice stays readable in the window */
             if (fullscreen) {

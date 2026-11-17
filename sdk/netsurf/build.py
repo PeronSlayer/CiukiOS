@@ -130,11 +130,17 @@ def inputs(host=False):
             "intl":{name:digest(ROOT / name) for name in INTL_RUNTIME}}
 
 
+# fx-winunits: the size labels of the download and status messages. Upstream says KiB/MiB/GiB; CiukiOS shows
+# KB/MB/GB as Windows does, so the supplement's value replaces the upstream line for these keys only.
+UNIT_KEYS = ("KiBytes", "MiBytes", "GiBytes", "TiBytes", "PiBytes", "EiBytes")
+
+
 def merge_messages(messages, supplement):
     """Add the supplement's keys that the upstream (gzip) Messages file lacks, deterministically (fx-shotfix1)."""
     import gzip
     raw = messages.read_bytes()
     text = (gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw).decode("utf-8")
+    text = "\n".join(line for line in text.split("\n") if line.split(":", 1)[0] not in UNIT_KEYS)
     have = {line.split(":", 1)[0] for line in text.splitlines() if ":" in line and not line.startswith("#")}
     extra = [line for line in supplement.read_text(encoding="utf-8").splitlines()
              if line and not line.startswith("#") and ":" in line and line.split(":", 1)[0] not in have]

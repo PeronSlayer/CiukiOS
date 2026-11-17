@@ -473,7 +473,7 @@ int main(int argc, char **argv)
     init(); info.mode_count = CIUKI_DISPLAY_MAX_MODES; /* maximum table: remaining entries have zero IDs */
     cp_display_refresh(&a); assert(a.area_count == 4); cp_detach(&a);
     init(); cp_open(&a, CP_ADAPTER); check_layout(); assert(!du_get(&u, CP_REFRESH)->hidden && du_get(&u, CP_AREA));
-    assert(strstr(a.adapter_lines[0], "1024 x 768") && strstr(a.adapter_lines[1], "4096") && strstr(a.adapter_lines[2], "2.00") && strstr(a.adapter_lines[2], "16384"));
+    assert(strstr(a.adapter_lines[0], "1024 x 768") && strstr(a.adapter_lines[1], "4096") && strstr(a.adapter_lines[2], "2.00") && strstr(a.adapter_lines[2], "16.0 MB"));
     assert(strstr(a.adapter_lines[4], "SuperSavage") && strstr(a.adapter_lines[9], "not detected"));
     du_render(&u); at_save(argv[1], "control-settings-adapter", &u);
     info.pci_vendor = 0x1002; info.pci_device = 0x4c52; at_click_widget(&u, CP_REFRESH); assert(strstr(a.adapter_lines[4], "ATI Rage Mobility"));

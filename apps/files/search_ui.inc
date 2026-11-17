@@ -81,7 +81,7 @@ static int find_accept(struct du_ui *u, int button, void *ctx)
         if (!a->find_edit.size_mode) a->find_edit.size_mode = 1;
         invalid |= !!fm_search_size(a->find_size, &a->find_edit.size_bytes);
     }
-    if (invalid) { snprintf(d->title, sizeof(d->title), "%s",ciuki_intl_language()==CIUKI_LANG_IT ? _("Find - Check dates (DD/MM/YYYY) and size (KiB)") : _("Find - Check dates (YYYY-MM-DD) and size (KiB)")); u->dirty = 1; return 1; }
+    if (invalid) { snprintf(d->title, sizeof(d->title), "%s",ciuki_intl_language()==CIUKI_LANG_IT ? _("Find - Check dates (DD/MM/YYYY) and size (KB)") : _("Find - Check dates (YYYY-MM-DD) and size (KB)")); u->dirty = 1; return 1; }
     return 0;
 }
 static void find_pair(struct files_app *a, unsigned index, const char *label, const char *text, int y)
@@ -129,7 +129,7 @@ static void find_dialog(struct files_app *a)
         const char *shown = a->find_edit.type[0] ? a->find_edit.type : a->find_type_count ? a->find_type_labels[0] : "";
         for (unsigned i=0;i<a->find_type_count;i++) if (!strcmp(a->find_edit.type,a->find_type_values[i])) shown=a->find_type_labels[i];
         du_set_text(type, shown);
-        find_pair(a, 5, _("&Size in KiB (blank for any size):"), a->find_size, 104);
+        find_pair(a, 5, _("&Size in KB (blank for any size):"), a->find_size, 104);
         bin_control(a, 7, DU_CHECKBOX, _("At &most (unchecked: at least)"), 16, 176, w-32, 24)->value = a->find_edit.size_mode == 2;
     }
     d->focus = 4; d->accept = find_accept; d->accept_ctx = a; a->ui->dirty = 1;

@@ -257,7 +257,7 @@ static void performance(void)
     assert(find(DU_LABEL, "System resources are low, which reduces performance.") && find(DU_LABEL, "7% free")); render("g30-performance-low");
     mem_free = 400 * 1024;
     app.host.pager_status=live_pager;tab(0);tab(4);
-    assert(find(DU_LABEL,"Active on D: 131072 KiB, 32768 KiB used"));
+    assert(find(DU_LABEL,"Active on D: 131072 KB, 32768 KB used"));
     render("g30-performance-live-pager");
     pager_state=CIUKI_PAGER_FAILED;tab(0);tab(4);
     assert(find(DU_LABEL,"Pagefile unavailable (RAM-only commit)"));

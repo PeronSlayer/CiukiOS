@@ -545,7 +545,7 @@ static void http_body_byte(int ch)
         if(ch!='\n') { fail("Invalid HTTP chunk framing."); return; }
         chunk_state=CH_SIZE; break;
     case CH_TRAILERS:
-        if(++trailer_bytes>1024) { fail("HTTP trailers exceed 1 KiB."); return; }
+        if(++trailer_bytes>1024) { fail("HTTP trailers exceed 1 KB."); return; }
         if(ch=='\n' && trailer_cr) {
             if(!trailer_line_len) chunk_state=CH_DONE;
             else { trailer_line_len=0; trailer_cr=0; }
@@ -560,7 +560,7 @@ static void http_consume(const u8 *data,u16 length)
     u16 i;
     for(i=0;i<length && state==S_HTTP;++i) {
         if(!headers_done) {
-            if(http_header_len>=sizeof http_header-1) { fail("HTTP response headers exceed 8 KiB."); return; }
+            if(http_header_len>=sizeof http_header-1) { fail("HTTP response headers exceed 8 KB."); return; }
             http_header[http_header_len++]=(char)data[i];
             if(http_header_len>=4 && http_header[http_header_len-4]=='\r' &&
                http_header[http_header_len-3]=='\n' && http_header[http_header_len-2]=='\r' &&

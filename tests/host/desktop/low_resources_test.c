@@ -161,7 +161,7 @@ static void delivery(unsigned mode)
     d.saver_active=1; desk_shell_lowres_present(&d); assert(s->memory_pending);
     d.saver_active=0; desk_shell_lowres_present(&d);
     assert(!s->memory_pending && !strcmp(d.sh.message_title,"Out of memory"));
-    assert(strstr(d.sh.message_text,"Big Program: 16384 KiB resident"));
+    assert(strstr(d.sh.message_text,"Big Program: 16.0 MB resident")||strstr(d.sh.message_text,"Big Program: 16,0 MB resident"));
     wm_frame("Out of memory with largest programs");
     tap(DU_KEY_ESC); tap(DU_KEY_ESC);
     lr_memory_sample(s,&s->memory); desk_shell_lowres_present(&d);

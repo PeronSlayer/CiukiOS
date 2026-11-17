@@ -14,6 +14,7 @@
 #include "../desktop/catalog.h"
 #include "../desktop/quickview.h"
 #include "../desktop/sounds.h"
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include <errno.h>
 #include <stdio.h>
 #include <locale.h>
@@ -291,14 +292,7 @@ static void group(char *out, size_t n, uint64_t v)
 
 void files_size_text(char *out, size_t n, uint64_t bytes)
 {
-    static const char *const units[] = {"KB", "MB", "GB", "TB"};
-    if (bytes < 1024) { snprintf(out, n, _("%llu bytes"), (unsigned long long)bytes); return; }
-    uint64_t scaled = bytes; unsigned u = 0;
-    while (scaled >= 1024 * 1024 && u < 3) { scaled /= 1024; u++; }
-    uint64_t hundredths = scaled * 100 / 1024;
-    if (hundredths < 1000) snprintf(out, n, "%llu%s%02llu %s", (unsigned long long)(hundredths / 100), localeconv()->decimal_point, (unsigned long long)(hundredths % 100), units[u]);
-    else if (hundredths < 10000) snprintf(out, n, "%llu%s%llu %s", (unsigned long long)(hundredths / 100), localeconv()->decimal_point, (unsigned long long)(hundredths % 100 / 10), units[u]);
-    else snprintf(out, n, "%llu %s", (unsigned long long)(hundredths / 100), units[u]);
+    ciuki_format_size_as(out, n, bytes, _("%llu bytes"));   /* fx-winunits: the shared Windows formatter */
 }
 
 static void kb_text(char *out, size_t n, uint64_t bytes)

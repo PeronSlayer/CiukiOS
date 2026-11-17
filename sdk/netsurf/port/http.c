@@ -187,7 +187,7 @@ bool ciuki_http_drain(struct ciuki_http *p)
             unsigned c=*s++;count--;
             /* RFC 9112 section 7.1: chunk-size lines frame the body. Bound
              * each line, but do not spend the response-header allowance. */
-            if(p->state!=CHUNK_SIZE && ++p->header_bytes>CIUKI_HTTP_HEADERS)return fail(p,_("HTTP headers exceed 32 KiB."));
+            if(p->state!=CHUNK_SIZE && ++p->header_bytes>CIUKI_HTTP_HEADERS)return fail(p,_("HTTP headers exceed 32 KB."));
             if(p->line_bytes>=CIUKI_HTTP_LINE+2 || !c || c==127 || (c<32 && c!='\t' && c!='\r' && c!='\n'))return fail(p,_("Invalid or oversized HTTP line."));
             if(c=='\n' && (!p->line_bytes || p->line[p->line_bytes-1]!='\r'))return fail(p,_("HTTP requires CRLF lines."));
             if(p->line_bytes && p->line[p->line_bytes-1]=='\r' && c!='\n')return fail(p,_("Invalid HTTP CRLF."));

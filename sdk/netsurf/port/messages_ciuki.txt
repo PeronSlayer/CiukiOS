@@ -40,3 +40,10 @@ CiukiPageLayoutSize:This page exceeds the browser's layout size limits.
 CiukiTextLayoutTime:This text needs more layout time than the browser allows for web content.
 CiukiTextLayoutSize:This text exceeds the browser's layout size limits.
 CiukiProfileUnavailable:Profile unavailable; changes cannot be saved.
+# fx-winunits: Windows size labels (KB/MB/GB, binary base) replace upstream KiB/MiB/GiB; build.py UNIT_KEYS.
+KiBytes: KB
+MiBytes: MB
+GiBytes: GB
+TiBytes: TB
+PiBytes: PB
+EiBytes: EB

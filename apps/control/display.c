@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Display mode selection and confirmation; all I/O belongs to cp_host.
  * The desktop owns mode switching. f1-23 owns the framebuffer relayout. */
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include "control.h"
 #include "../desktop/profile.h"
 #include <stdio.h>
@@ -125,8 +126,9 @@ static void info_lines(struct cp_app *a)
         const struct ciuki_display_info *d = &a->display;
         snprintf(a->adapter_lines[0], 160, _("Screen: %u x %u, %u-bit colour"), d->width, d->height, d->bpp);
         snprintf(a->adapter_lines[1], 160, _("Pitch: %u bytes per scanline"), d->pitch);
-        snprintf(a->adapter_lines[2], 160, _("VBE: %x.%02x   Video memory: %u KiB"), (unsigned)(d->vbe_version >> 8),
-                 (unsigned)(d->vbe_version & 255), (unsigned)(d->vram_bytes / 1024));
+        char vram[32]; ciuki_format_size(vram, sizeof(vram), d->vram_bytes);
+        snprintf(a->adapter_lines[2], 160, _("VBE: %x.%02x   Video memory: %s"), (unsigned)(d->vbe_version >> 8),
+                 (unsigned)(d->vbe_version & 255), vram);
         snprintf(a->adapter_lines[4],160,_("Adapter: %s"),a->adapter_name);
         snprintf(a->adapter_lines[5], 160, _("PCI: %04x:%04x"), d->pci_vendor, d->pci_device);
         snprintf(a->adapter_lines[6], 160, _("VBE OEM: %s"), d->oem[0] ? d->oem : _("Unavailable"));

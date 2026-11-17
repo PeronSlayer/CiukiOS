@@ -629,12 +629,12 @@ msgstr "Memoria"
 
 #: apps/setup/hw.c
 #, c-format
-msgid "%llu MiB usable (minimum 128 MiB)"
-msgstr "%llu MiB utilizzabili (minimo 128 MiB)"
+msgid "%llu MB usable (minimum 128 MB)"
+msgstr "%llu MB utilizzabili (minimo 128 MB)"
 
 #: apps/setup/hw.c
-msgid "Usable memory not reported (minimum 128 MiB)"
-msgstr "Memoria utilizzabile non segnalata (minimo 128 MiB)"
+msgid "Usable memory not reported (minimum 128 MB)"
+msgstr "Memoria utilizzabile non segnalata (minimo 128 MB)"
 
 #: apps/setup/hw.c
 msgid "Firmware"

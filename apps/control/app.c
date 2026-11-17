@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Control Panel pages (control.h). Settings I/O goes through cp_host; the
  * optional Fonts page reads its trusted store through libfont. */
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include "control.h"
 #include "../libdeskui/internal.h"
 #include "l10n.h"                  /* fx-l10n: the control text domain */
@@ -1496,9 +1497,9 @@ static void advanced_open(struct cp_app *a)
     w=du_property_control(a->ui,14,DU_COMBO,4157,(struct du_rect){24,248,280,26},"");
     for(unsigned i=0;i<a->rate_count;i++) {a->rate_items[i]=(struct du_item){0};a->rate_items[i].text[0]=a->rate_labels[i];if(a->rate_values[i]==a->cfg.display_refresh)w->value=(int)i;}
     w->items=a->rate_items;w->count=a->rate_count;w->disabled=a->rate_count<2;
-    const char *const formats[]={_("Adapter: %s"),_("Chip: %s"),_("Video memory: %u KiB"),_("VBE version: %x.%02x"),_("Driver: %s")};
+    const char *const formats[]={_("Adapter: %s"),_("Chip: %s"),_("Video memory: %s"),_("VBE version: %x.%02x"),_("Driver: %s")};
     for (unsigned i=0;i<5;i++) {
-        if(i==2) snprintf(label,sizeof(label),formats[i],a->display.vram_bytes/1024);
+        if(i==2) {char vram[32]; ciuki_format_size(vram,sizeof(vram),a->display.vram_bytes); snprintf(label,sizeof(label),formats[i],vram);}
         else if(i==3) snprintf(label,sizeof(label),formats[i],a->display.vbe_version>>8,a->display.vbe_version&255);
         else snprintf(label,sizeof(label),formats[i],i==0 ? a->adapter_name : i==1 ? a->chip_name : a->driver_name);
         du_property_control(a->ui,15+i,DU_LABEL,4160+(int)i,(struct du_rect){24,42+(int)i*row,472,row},label);

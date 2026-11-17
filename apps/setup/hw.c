@@ -173,8 +173,8 @@ void st_hw_evaluate(struct st_app *a)
                                      a->devices.cpu_family, a->devices.cpu_model, a->devices.cpu_stepping);
     else snprintf(text, sizeof(text), "i686-class processor"); /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
     row(a, ST_MARK_OK, N_("Processor"), N_("%s, CMOV present"), text);
-    if (a->mem_ok) row(a, ST_MARK_OK, N_("Memory"), N_("%llu MiB usable (minimum 128 MiB)"), (unsigned long long)(a->mem_kib / 1024));
-    else row(a, ST_MARK_WARN, N_("Memory"), N_("Usable memory not reported (minimum 128 MiB)"));
+    if (a->mem_ok) row(a, ST_MARK_OK, N_("Memory"), N_("%llu MB usable (minimum 128 MB)"), (unsigned long long)(a->mem_kib / 1024));
+    else row(a, ST_MARK_WARN, N_("Memory"), N_("Usable memory not reported (minimum 128 MB)"));
     row(a, ST_MARK_OK, N_("Firmware"), N_("BIOS with E820 map, INT 13h extensions, A20"));
     const struct st_disk *d = disk0(a);
     enum st_stop video = ST_STOP_NONE;
@@ -251,7 +251,7 @@ void st_hw_evaluate(struct st_app *a)
             }
         } else report(a, "\r\nBuild identity: not available on this medium.\r\n"); /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
     }
-    if (a->display_ok) report(a, "\r\nDisplay: %ux%ux%u VBE %04x vram=%u KiB oem=\"%.40s\" vendor=\"%.40s\" product=\"%.40s\" pci=%04x:%04x\r\n", /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
+    if (a->display_ok) report(a, "\r\nDisplay: %ux%ux%u VBE %04x vram=%u KB oem=\"%.40s\" vendor=\"%.40s\" product=\"%.40s\" pci=%04x:%04x\r\n", /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
                               a->display.width, a->display.height, a->display.bpp, a->display.vbe_version, a->display.vram_bytes / 1024,
                               a->display.oem, a->display.vendor, a->display.product, a->display.pci_vendor, a->display.pci_device);
     report(a, "\r\nDisks:\r\n");

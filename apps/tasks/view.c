@@ -266,7 +266,7 @@ void tv_update(struct tasks_view *v, const struct tm_model *m)
                  (unsigned long long)(p[4]/(p[0]?p[0]:1)/1000),
                  (unsigned long long)(p[5]/(p[0]?p[0]:1)/1000));
         changed_text(u,A_SYSTEM_TIME,text);
-        snprintf(text,sizeof(text),_("LFB %llu KiB  Input %llu us  Lag %llu us"),
+        snprintf(text,sizeof(text),_("LFB %llu KB  Input %llu us  Lag %llu us"),
                  (unsigned long long)(p[3]/1024),(unsigned long long)(p[6]/1000),(unsigned long long)(p[7]/1000));
         changed_text(u,A_SYSTEM_IO,text);
     }

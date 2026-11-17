@@ -3654,8 +3654,8 @@ msgstr "%.80s: non esiste un visualizzatore per questo tipo di file."
 
 #: apps/accessories/quickview_view.c
 #, c-format
-msgid "Partial preview: the first %u KiB of %llu bytes"
-msgstr "Anteprima parziale: primi %u KiB di %llu byte"
+msgid "Partial preview: the first %u KB of %llu bytes"
+msgstr "Anteprima parziale: primi %u KB di %llu byte"
 
 #: apps/accessories/quickview_view.c
 msgid "not a supported picture (BMP, PNG, JPEG, GIF)"

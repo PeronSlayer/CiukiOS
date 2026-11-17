@@ -352,7 +352,7 @@ static void internet_build(struct cp_app *a)
         add(a,DU_LABEL,1741,24,136,508,18,_("Proxy host (blank connects directly), port"));
         add(a,DU_EDIT,I_PROXY,24,158,380,24,a->internet.proxy);
         snprintf(number,sizeof(number),"%u",a->internet.port);add(a,DU_EDIT,I_PORT,416,158,116,24,number);
-        add(a,DU_LABEL,1742,24,196,508,18,_("Memory cache (0 to 16 MiB)"));
+        add(a,DU_LABEL,1742,24,196,508,18,_("Memory cache (0 to 16 MB)"));
         {   /* the same rule for the four appearance buttons ("Accesso facilitato..." needs 117 pixels) */
             static const struct internet_row_button looks[]={{I_COLORS,92,N_("C&olors...")},{I_FONTS,88,N_("Fo&nts...")},
                 {I_LANGUAGES,96,N_("&Languages...")},{I_ACCESSIBILITY,94,N_("Acc&essibility...")}};

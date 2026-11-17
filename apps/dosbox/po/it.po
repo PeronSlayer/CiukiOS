@@ -210,12 +210,12 @@ msgid "Drive C: is full"
 msgstr "L'unità C: è piena"
 
 #: apps/dosbox/dosbox.c
-msgid "Game data is full (64 MiB limit or disk space). Further writes are disabled. Export or reset data in Properties."
-msgstr "I dati del gioco sono pieni (limite di 64 MiB o spazio su disco esaurito). Le scritture successive sono disattivate. Esportare o reimpostare i dati in Proprietà."
+msgid "Game data is full (64 MB limit or disk space). Further writes are disabled. Export or reset data in Properties."
+msgstr "I dati del gioco sono pieni (limite di 64 MB o spazio su disco esaurito). Le scritture successive sono disattivate. Esportare o reimpostare i dati in Proprietà."
 
 #: apps/dosbox/dosbox.c
-msgid "Drive C: is full (256 MiB limit or disk space). Further writes to C: are disabled."
-msgstr "L'unità C: è piena (limite di 256 MiB o spazio su disco esaurito). Le scritture successive su C: sono disattivate."
+msgid "Drive C: is full (256 MB limit or disk space). Further writes to C: are disabled."
+msgstr "L'unità C: è piena (limite di 256 MB o spazio su disco esaurito). Le scritture successive su C: sono disattivate."
 
 #: apps/dosbox/dosbox.c
 msgid "Back in the window"

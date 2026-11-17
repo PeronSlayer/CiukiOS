@@ -25,7 +25,7 @@ static int run(lua_State *L)
 {
     struct terminal *t=owner(L); const char *s=luaL_checkstring(L,1); int error;
     char *out=term_capture(t,s,&error); if(!out)return luaL_error(L,"command capture failed (%d)",-error); /* l10n-ignore */
-    if(error==-EOVERFLOW) { free(out); return luaL_error(L,"command output exceeds 1 MiB"); } /* l10n-ignore */
+    if(error==-EOVERFLOW) { free(out); return luaL_error(L,"command output exceeds 1 MB"); } /* l10n-ignore */
     lua_pushstring(L,out); lua_pushinteger(L,error); free(out); return 2;
 }
 static int create(struct terminal *t)

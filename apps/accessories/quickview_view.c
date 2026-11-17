@@ -126,7 +126,7 @@ int qv_open(struct qv_app *a, const char *path)
         if (!err) { err = qv_text_set(&a->text, data, n, total); free(data); }
         if (!err) {
             a->content = QV_TEXT; relayout_text(a);
-            if (a->text.truncated) snprintf(a->note, sizeof(a->note), _("Partial preview: the first %u KiB of %llu bytes"),
+            if (a->text.truncated) snprintf(a->note, sizeof(a->note), _("Partial preview: the first %u KB of %llu bytes"),
                                             (unsigned)(a->text.len / 1024), (unsigned long long)total);
         }
     } else if (kind == DESK_QV_IMAGE) {
