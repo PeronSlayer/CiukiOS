@@ -511,9 +511,10 @@ static void production_tests(bool newer, const char *kind)
         assert(!guard->stop(guard->ctx) && releases==claims && revokes==maps);
         assert(marker_size && !truncates); return;
     }
-    if ((strstr(kind,"refusal") && strcmp(kind,"restore-refusal")) || !strcmp(kind,"comparison")) {
+    /* fx-3dgate / driver rule 1: a pixel-comparison difference from the software
+     * model is a diagnostic and never refuses the engine ("comparison" below). */
+    if (strstr(kind,"refusal") && strcmp(kind,"restore-refusal")) {
         assert(!ops);
-        if (!strcmp(kind,"comparison")) { struct ciuki_accel_info info; d->snapshot(&info); assert(info.quarantined); }
         assert(!d->attempt_failed(&volume_vfs) && marker_size && !truncates);
         const struct accel_ops *guard=d->fallback(); assert(!guard || guard->cpu_ready(guard->ctx));
         assert(releases==claims-(claim_fail_at ? 1 : 0)); return;

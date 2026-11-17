@@ -321,7 +321,8 @@ static struct desk_box dc_caret(struct desktop *d,int index)
   int y=v->state.info.dwCursorPosition.Y-(int)v->top;
   if(x<0 || x>=80 || y<0 || y>=25)return (struct desk_box){0};
   int height=(h*(int)v->state.cursor.dwSize+99)/100;
-  if(height<1)height=1;if(height>h)height=h;
+  if(height<1)height=1;
+  if(height>h)height=h;
   struct desk_box body=desk_content(&d->clients[index]);
   return (struct desk_box){body.x+x*w,body.y+28+(y+1)*h-height,w,height};
 }

@@ -213,6 +213,7 @@ static int slow_folder_list(void *ctx,const char *path,unsigned flags,fm_emit em
 static int slow_folder_stat(void *ctx,const char *path,struct fm_meta *meta)
 {
     (void)ctx; if (!strcmp(path,"/RECYCLED/INFO2")) return -ENOENT;   /* G2: the Recycle Bin icon's poll */
+    if (!strcmp(path,"/system/settings/files.undo")) return -ENOENT;   /* the Edit > Undo journal poll */
     assert(!strcmp(path,DESK_FOLDER)); slow_folder_pause(); *meta=(struct fm_meta){.type=FM_DIR}; return 0;
 }
 static void test_slow_stick_folder(void)

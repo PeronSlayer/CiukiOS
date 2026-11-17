@@ -46,6 +46,14 @@ const uint8_t font_cfn_latin1[96+96*32] = { 0 };     /* fx-doscp850 console Lati
 void serial_write(const char *s, size_t n) { CHECK(s && n); }
 void kpreempt_point(void) { }
 void task_sleep_ms(uint32_t ms) { CHECK(ms == 100); }
+/* fx-updateux: console_splash_update formats the "CiukiOS Update" caption. */
+int ksnprintf(char *buf, size_t size, const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(buf, size, fmt, ap);
+    va_end(ap);
+    return n;
+}
 /* f0-55b: the console worker's class while the splash is up. */
 void task_set_base(struct task *t, enum task_prio prio, unsigned level) { (void)t; (void)prio; (void)level; }
 static void *console_map(uint32_t phys, uint32_t size)
