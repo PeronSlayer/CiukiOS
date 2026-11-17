@@ -21,11 +21,14 @@
 
 /* Assembled from vbe_pm.inc. Each entry uses the DPMI monitor, including
  * selector validation and physical BIOS palette/retrace on non-VGA cards.
- * Every entry is relocatable and returns with a 32-bit near RET. */
+ * Every entry is relocatable and returns with a 32-bit near RET.
+ * fx-dosvesa2: entries far-call the host code segment's HLT stubs
+ * (DPMI_PM_VBE_*), never INT 10h, which the client's own protected-mode
+ * vector (DOS/4GW's) receives first and reflects to real mode. */
 static const uint8_t vbe_pm_table[]={
-    0x08,0x00,0x11,0x00,0x1A,0x00,0x23,0x00,0x50,0x66,0xB8,0x05,0x4F,0xCD,0x10,0x58,
-    0xC3,0x50,0x66,0xB8,0x4F,0xC1,0xCD,0x10,0x58,0xC3,0x50,0x66,0xB8,0x4F,0xC2,0xCD,
-    0x10,0x58,0xC3,0xFF,0xFF,0xFF,0xFF,
+    0x08,0x00,0x12,0x00,0x1C,0x00,0x26,0x00,0x50,0x9A,0x27,0x01,0x00,0x00,0xFF,0x1F,
+    0x58,0xC3,0x50,0x9A,0x28,0x01,0x00,0x00,0xFF,0x1F,0x58,0xC3,0x50,0x9A,0x29,0x01,
+    0x00,0x00,0xFF,0x1F,0x58,0xC3,0xFF,0xFF,0xFF,0xFF,
 };
 void dosvm_vbe_init(struct dosvm *v)
 {
@@ -284,8 +287,16 @@ static int vbe_set_start(struct dosvm *v,struct v86_frame *f,unsigned start,unsi
     vm_low(&f->tf.eax,0x004F);
     return 1;
 }
-/* Private DPMI INT 10h gateway used only by the relocatable PM table. The
- * PM ABI supplies DX:CX in dwords, unlike the BIOS's pixel coordinates. */
+/* fx-dosvesa2: the 4F0Ah window entry (host stub DPMI_PM_VBE_WINDOW). The
+ * same service as a real-mode INT 10h 4F05h, on the client's registers:
+ * BH/BL and DX, AX is the entry's own (VBE 2.0 Function 05h). */
+int dosvm_vbe_pm_window(struct dosvm *v,struct v86_frame *f)
+{
+    vm_low(&f->tf.eax,0x4F05);
+    return dosvm_vga_bios(v,f);
+}
+/* The 4F0Ah display-start entry (host stub DPMI_PM_VBE_START). The PM ABI
+ * supplies DX:CX in dwords, unlike the BIOS's pixel coordinates. */
 int dosvm_vbe_pm_start(struct dosvm *v,struct v86_frame *f)
 {
     unsigned bx=(uint16_t)f->tf.ebx,dx=(uint16_t)f->tf.edx;

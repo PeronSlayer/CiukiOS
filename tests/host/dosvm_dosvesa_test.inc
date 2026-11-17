@@ -262,8 +262,23 @@ static void vesa_linear_lease(struct dosvm *v,struct dosvm_key key)
     port_out(v,0x3C8,1,6);port_out(v,0x3C9,1,0x0A);port_out(v,0x3C9,1,0x0B);port_out(v,0x3C9,1,0x0C);
     g_current=&caller;
     CHECK(fs_status_reads==reads+1 && fs_card.dac[6][0]==0x0A && fs_card.dac[6][2]==0x0C && v->vga.dac[6][0]!=0x0A);
-    /* 4F07h keeps the profile; any other service reads the DAC back first. */
+    /* 4F07h keeps the profile; a service that uses the DAC reads it back first.
+     * fx-dosvesa2 (img55 trial: 03C9h/03DAh trapped under policy=linear):
+     * the PM display-start entry, bank, mode/scan-line queries and cursor
+     * services keep it too; before, each of them read the DAC back, trapped
+     * both ports again and, past FS_LINEAR_DAC_RECLAIMS, for the session. */
     (void)vesa_call(v,0x4F07,0,0,0); CHECK(linear_ports && linear_stale);
+    {
+        struct v86_frame pm=vf(0x4F07,0,(3*image>>2)&0xFFFF,3*image>>18);
+        CHECK(!dosvm_vbe_pm_start(v,&pm) && (uint16_t)pm.tf.eax==0x004F && v->vbe_start==3*image && fs_bios_start==3*image);
+        CHECK(linear_ports && linear_stale && !linear_reclaims);
+        (void)vesa_call(v,0x4F03,0,0,0); (void)vesa_call(v,0x4F01,0,0x103,0);
+        struct v86_frame q=vf(0x4F05,0,0,1); CHECK(!dosvm_vga_bios(v,&q) && (uint16_t)q.tf.eax==0x034F);
+        q=vf(0x0F00,0,0,0); CHECK(!dosvm_vga_bios(v,&q));
+        q=vf(0x0300,0,0,0); CHECK(!dosvm_vga_bios(v,&q));
+        CHECK(linear_ports && linear_stale && !linear_reclaims);
+        (void)vesa_call(v,0x4F07,0,0,0); CHECK(v->vbe_start==0);
+    }
     struct v86_frame read=vf(0x1015,5,0,0); CHECK(!dosvm_vga_bios(v,&read));
     CHECK(!linear_ports && !linear_stale && !memcmp(v->vga.dac[5],own,3) && v->vga.dac[6][1]==0x0B);
     CHECK((uint8_t)(read.tf.edx>>8)==0x11 && (uint8_t)(read.tf.ecx>>8)==0x22 && (uint8_t)read.tf.ecx==0x33);

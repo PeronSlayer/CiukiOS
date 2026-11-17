@@ -560,6 +560,22 @@ bool dosvm_vga_retry(struct dosvm *v, uint32_t address, uint32_t instruction, bo
     return true;
 }
 
+/* fx-dosvesa2: INT 10h services that neither read nor write the DAC nor
+ * set a mode (which reloads it). A full-screen VBE owner holding its DAC
+ * and Input Status 1 (Windows 98 VDD: the full-screen application owns the
+ * adapter) keeps them across these. Before, every service but 4F07h took
+ * them back: the DAC was read back and the ports trapped again on each
+ * reflected display start or bank switch, and after FS_LINEAR_DAC_RECLAIMS
+ * the session kept 03C9h/03DAh trapped (img55 trial: ~320 03C9h exits of
+ * ~670 us each per 5 s window under policy=linear dac=hardware). */
+static bool vga_bios_keeps_dac(unsigned ax)
+{
+    unsigned ah = ax >> 8, al = ax & 255;
+    if (ah == 0x4F) return al == 0x00 || al == 0x01 || al == 0x03 || al == 0x05 || al == 0x06 ||
+                           al == 0x07 || al == 0x0A || al == 0x0B || al == 0x15;
+    return ah == 0x02 || ah == 0x03 || ah == 0x0F;   /* cursor position, cursor read, mode read */
+}
+
 int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
 {
     /* Only full-screen BIOS operations synchronize the physical device;
@@ -569,8 +585,9 @@ int dosvm_vga_bios(struct dosvm *v, struct v86_frame *f)
     if (!function) v->video_read_window = false;
     if (function == 0x0E) dosvm_console_byte(v, (uint8_t)f->tf.eax);
     /* fx-dosvesa: a VBE owner holding the DAC gives it back to the model
-     * before any service but the display start (the per-frame 4F07h). */
-    if (hardware_mode && v->vbe_mode && (uint16_t)f->tf.eax != 0x4F07) dosvm_fullscreen_linear_reclaim(v);
+     * before a service that uses it (fx-dosvesa2: not before the display
+     * start, bank, scan line, query or cursor services). */
+    if (hardware_mode && v->vbe_mode && !vga_bios_keeps_dac((uint16_t)f->tf.eax)) dosvm_fullscreen_linear_reclaim(v);
     dosvm_vga_model(v);                          /* before any BIOS mutation, including VBE */
     if ((f->tf.eax & 0xFF00) == 0x4F00) return dosvm_vbe_bios(v,f);
     bool linear_mode=v->vbe_mode!=0;

@@ -961,6 +961,8 @@ struct ciuki_rect;
 void dosvm_vbe_init(struct dosvm *);
 bool dosvm_vbe_backing(struct dosvm *);
 int dosvm_vbe_bios(struct dosvm *, struct v86_frame *);
+/* fx-dosvesa2: the 4F0Ah entries, reached from the host stubs DPMI_PM_VBE_*. */
+int dosvm_vbe_pm_window(struct dosvm *, struct v86_frame *);
 int dosvm_vbe_pm_start(struct dosvm *, struct v86_frame *);
 int dosvm_vbe_pm_palette(struct dosvm *, struct v86_frame *);
 bool dosvm_fullscreen_vbe_status(struct dosvm *, uint8_t *);
