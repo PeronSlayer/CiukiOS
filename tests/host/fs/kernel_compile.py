@@ -36,6 +36,9 @@ sources += [root/'src/kernel/drivers/ata.c', root/'src/kernel/drivers/ata_dma.c'
             root/'src/kernel/proc/fdtable.c', root/'src/kernel/proc/syscalls_file.c', root/'src/kernel/proc/syscalls_proc.c']
 # fx-chaincache Amendment 1: compile the Win32 read-evidence owner too.
 sources += [root/'src/kernel/proc/win32/files.c']
+# fx-threadprio: the shared priority table, call 104 and the Win32 users of the table.
+sources += [root/'src/kernel/proc'/name for name in ('priority.c', 'thread.c')]
+sources += [root/'src/kernel/proc/win32'/name for name in ('system.c', 'process.c', 'service.c')]
 sources += [root/'src/kernel/probes/f2_probes_files.c']
 sources += [root/'src/kernel/probes/f2_probes_desktop.c', root/'src/kernel/probes/selector.c']
 sources += sorted((root/'src/kernel/usb').glob('*.c'))

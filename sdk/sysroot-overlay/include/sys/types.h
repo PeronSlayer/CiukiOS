@@ -18,6 +18,10 @@ typedef ciuki_clock_t clock_t;
 typedef ciuki_time_t time_t;
 typedef ciuki_sigset_t sigset_t;
 typedef int clockid_t;
+#ifndef _ID_T_DECLARED
+typedef __id_t id_t; /* fx-threadprio: getpriority/setpriority */
+#define _ID_T_DECLARED
+#endif
 typedef int timer_t;
 typedef unsigned int useconds_t;
 typedef int suseconds_t;

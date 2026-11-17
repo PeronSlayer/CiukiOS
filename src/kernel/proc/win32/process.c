@@ -323,7 +323,7 @@ uint32_t w32_process_call(struct proc_thread *t,
     /* FORCEOFF wins if both flags are supplied; each child owns its state. */
     if (startup.flags & 0x80u) child->w32->launch_feedback_until = 0;
     else if (startup.flags & 0x40u) child->w32->launch_feedback_until = w32_now() + 5000;
-    task_set_base(main->task, priority == 0x40 ? P_IDLE : P_NORMAL,
+    task_set_base(main->task, proc_priority_kind(priority, 0),
                   (unsigned)proc_priority_win32(priority, 0, false));
     if (pe && (a->flags & 4))
       main->w32->suspend = 1;

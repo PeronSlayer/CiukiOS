@@ -21,10 +21,8 @@ static void priority_apply(struct proc_thread *t) {
   int level = proc_priority_win32(cls, t->w32->relative_priority, false);
   if (level < 0)
     return;
-  enum task_prio kind = cls == 0x40 || t->w32->relative_priority == -15 ? P_IDLE
-                        : t->w32->relative_priority == 15 ? P_INTERACTIVE
-                                                          : P_NORMAL;
-  task_set_base(t->task, kind, (unsigned)level);
+  /* fx-threadprio: the class comes from the table the POSIX calls share. */
+  task_set_base(t->task, proc_priority_kind(cls, t->w32->relative_priority), (unsigned)level);
 }
 /* fx-exitproc: ExitProcess terminates every other thread of the process
  * before the DLL_PROCESS_DETACH notifications (Microsoft, ExitProcess

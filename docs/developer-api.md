@@ -1238,7 +1238,50 @@ ecx/edx=0. Returns a close-on-exec descriptor of that same backing.
 
 ```c
 CIUKI_SYS_SURFACE_REOPEN = 103,
+```
+
+fx-threadprio: native process/thread priority; see CIUKI_PRIORITY_*.
+
+```c
+CIUKI_SYS_PRIORITY = 104,
 };
+```
+
+fx-threadprio: native priorities, syscall 104 (CIUKI_SYS_PRIORITY):
+ebx=operation (GET/SET), ecx=scope, edx=id, esi=encoding, edi=SET value;
+ebp=0. Scope PROCESS: id is a PID (0 = the caller's process); SET applies
+the value to every native thread of the process and to the threads it
+creates later. Scope THREAD: id is a thread ID of the caller's own process
+(0 = the calling thread). Encoding NICE: values CIUKI_NICE_MIN..MAX.
+Encoding STEP: the Win32 THREAD_PRIORITY_* step (the SCHED_OTHER
+sched_priority); values between IDLE and LOWEST or HIGHEST and
+TIME_CRITICAL are rounded toward NORMAL as pthreads-win32 does. Both
+encodings use one kernel table; a thread reports the nice value it was
+given, or the table's nice value for a step. GET returns the value plus
+CIUKI_PRIORITY_GET_BIAS (never in the error interval). Any nonnegative
+nice (NORMAL or lower) is unprivileged; a negative nice (ABOVE_NORMAL and
+higher) needs an administrator or SYSTEM caller (EACCES). Win32 processes
+use SetThreadPriority/SetPriorityClass instead (EPERM). Threads of a
+system class (the session compositor, device workers) keep their class:
+scope THREAD refuses them (EPERM), scope PROCESS leaves them unchanged.
+
+```c
+#define CIUKI_PRIORITY_GET 0u
+#define CIUKI_PRIORITY_SET 1u
+#define CIUKI_PRIORITY_PROCESS 0u
+#define CIUKI_PRIORITY_THREAD 1u
+#define CIUKI_PRIORITY_NICE 0u
+#define CIUKI_PRIORITY_STEP 1u
+#define CIUKI_PRIORITY_GET_BIAS 32
+#define CIUKI_NICE_MIN (-20)
+#define CIUKI_NICE_MAX 19
+#define CIUKI_THREAD_PRIORITY_IDLE (-15)
+#define CIUKI_THREAD_PRIORITY_LOWEST (-2)
+#define CIUKI_THREAD_PRIORITY_BELOW_NORMAL (-1)
+#define CIUKI_THREAD_PRIORITY_NORMAL 0
+#define CIUKI_THREAD_PRIORITY_ABOVE_NORMAL 1
+#define CIUKI_THREAD_PRIORITY_HIGHEST 2
+#define CIUKI_THREAD_PRIORITY_TIME_CRITICAL 15
 ```
 
 GETENTROPY edx=1: sealed ACCOUNT only, ecx=28, esi/edi=volume low/high,
@@ -11592,6 +11635,58 @@ static inline int ciuki_present_choose_mode(const struct ciuki_display_info *inf
 #endif
 ```
 
+## `ciuki/priority.h`
+
+Source: `sdk/sysroot-overlay/include/ciuki/priority.h`.
+
+SPDX-License-Identifier: MIT
+
+```c
+#ifndef CIUKI_PRIORITY_H
+#define CIUKI_PRIORITY_H
+```
+
+Native thread and process priorities (fx-threadprio).
+
+CiukiOS schedules native threads with the Windows 98 model: a process
+class and seven thread priority steps relative to it. One kernel table
+serves both the Win32 SetThreadPriority/SetPriorityClass calls and the
+POSIX calls of the C library:
+
+| Step (sched_priority) | Win32 name | nice reported | nice set | level |
+| -15 | THREAD_PRIORITY_IDLE | 19 | 19 | 1, idle class |
+| -2 | THREAD_PRIORITY_LOWEST | 6 | 5..18 | 5 |
+| -1 | THREAD_PRIORITY_BELOW_NORMAL | 3 | 1..4 | 6 |
+| 0 | THREAD_PRIORITY_NORMAL | 0 | 0 | 7 |
+| 1 | THREAD_PRIORITY_ABOVE_NORMAL | -2 | -1..-3 | 8 |
+| 2 | THREAD_PRIORITY_HIGHEST | -5 | -4..-18 | 9 |
+| 15 | THREAD_PRIORITY_TIME_CRITICAL | -19 | -19..-20 | 15 |
+
+Levels are the scheduler's 32 levels for a normal-class process. Every
+thread of the process that owns the focused window gets +2 (levels 5..9
+become 7..11), except the idle and time-critical steps; the session
+compositor runs at 9 and its input boost at 11. A worker at
+THREAD_PRIORITY_BELOW_NORMAL or lower therefore never competes with the
+mouse pointer, even in the focused program.
+
+Calls (declared in their standard headers):
+- pthread_setschedparam(thread, SCHED_OTHER, &param): param.sched_priority
+  is the step; pthread_setschedprio(thread, step) is the same call;
+  pthread_getschedparam reports SCHED_OTHER and the step.
+- sched_get_priority_min/max: -15 and 15.
+- setpriority/getpriority(PRIO_PROCESS or PRIO_THREAD, id, nice), nice(n).
+
+Steps or nice values at or below normal are free; a raise above normal
+needs an administrator (EPERM from the pthread calls and nice, EACCES
+from setpriority; Windows requires a privilege only for the realtime class, Unix
+for any negative nice). The system call is CIUKI_SYS_PRIORITY in
+<ciuki/abi.h>.
+
+```c
+#include <ciuki/abi.h>
+#endif
+```
+
 ## `ciuki/proc.h`
 
 Source: `sdk/sysroot-overlay/include/ciuki/proc.h`.
@@ -14924,6 +15019,42 @@ uint32_t du3_power_reply(struct du3_connection *, uint32_t window,
 #endif
 ```
 
+## `sched.h`
+
+Source: `sdk/sysroot-overlay/include/sched.h`.
+
+SPDX-License-Identifier: MIT
+
+```c
+#ifndef _SCHED_H_
+#define _SCHED_H_
+```
+
+fx-threadprio: CiukiOS replaces newlib's <sched.h>, whose declarations
+this target never enabled. SCHED_OTHER is the only policy a thread can
+be given; its sched_priority is the Win32 thread priority step, from
+THREAD_PRIORITY_IDLE (-15) to THREAD_PRIORITY_TIME_CRITICAL (15), with
+0 normal (pthreads-win32 uses the same range). Values between IDLE and
+LOWEST (-2) or HIGHEST (2) and TIME_CRITICAL are rounded toward normal.
+sched_get_priority_min/max report this range for SCHED_OTHER, SCHED_FIFO
+and SCHED_RR (it is independent of the policy, as in pthreads-win32);
+pthread_setschedparam refuses SCHED_FIFO and SCHED_RR with ENOTSUP.
+Other policies are EINVAL. See <ciuki/priority.h>.
+
+```c
+#include <sys/types.h>
+#include <sys/sched.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+int sched_get_priority_max(int);
+int sched_get_priority_min(int);
+#ifdef __cplusplus
+}
+#endif
+#endif
+```
+
 ## `setup_inf.h`
 
 Source: `sdk/libsetup/include/setup_inf.h`.
@@ -15394,5 +15525,90 @@ int setup_txn_state(enum setup_phase *phase);
 after a failure or cancel: the documented state
 
 ```c
+#endif
+```
+
+## `sys/resource.h`
+
+Source: `sdk/sysroot-overlay/include/sys/resource.h`.
+
+SPDX-License-Identifier: MIT
+
+```c
+#ifndef _SYS_RESOURCE_H_
+#define _SYS_RESOURCE_H_
+```
+
+CiukiOS replaces newlib's <sys/resource.h> (fx-threadprio): the rusage
+declarations are unchanged; the priority calls are added.
+
+```c
+#include <sys/types.h>
+#include <sys/time.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RUSAGE_SELF 0
+```
+
+calling process
+
+```c
+#define RUSAGE_CHILDREN -1
+```
+
+terminated child processes
+
+```c
+#if __GNU_VISIBLE
+#define RUSAGE_THREAD 1
+#endif
+
+struct rusage {
+    struct timeval ru_utime;
+```
+
+user time used
+
+```c
+struct timeval ru_stime;
+```
+
+system time used
+
+```c
+};
+int getrusage(int, struct rusage *);
+```
+
+Nice values run from -20 (highest) to 19 (lowest), 0 normal. CiukiOS maps
+each one onto the seven Win32 thread priority steps (<ciuki/priority.h>):
+19 idle, 5..18 lowest, 1..4 below normal, 0 normal, -1..-3 above normal,
+-4..-18 highest, -19/-20 time critical. getpriority returns the value
+last set. Any value from 0 to 19 may be set by every user; a negative
+value needs an administrator (EACCES otherwise, as Linux without
+CAP_SYS_NICE).
+PRIO_PROCESS: who is a process ID, 0 the caller. Setting it changes every
+thread of the process and the threads it creates later; a spawned child
+starts at a positive parent value. Another process needs the same user or
+an administrator (EPERM); reading is open to all.
+PRIO_THREAD (CiukiOS): who is a thread ID (pthread_t) of the caller's own
+process, 0 the calling thread. New threads start at their creator's value.
+PRIO_PGRP and PRIO_USER are not supported (EINVAL). Win32 programs use
+SetThreadPriority/SetPriorityClass (EPERM). Threads with a system class
+(the session compositor, device workers) keep it.
+
+```c
+#define PRIO_PROCESS 0
+#define PRIO_PGRP 1
+#define PRIO_USER 2
+#define PRIO_THREAD 3
+int getpriority(int, id_t);
+int setpriority(int, id_t, int);
+
+#ifdef __cplusplus
+}
+#endif
 #endif
 ```

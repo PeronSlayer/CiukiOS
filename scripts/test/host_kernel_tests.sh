@@ -1031,6 +1031,8 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/proc/proc_test.c" \
     "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/proc_test"
 "$out/proc_test"
+# fx-threadprio: SDK priority wrappers on the public headers, call 104 ABI and the shared table.
+python3 -B "$root/tests/host/test_thread_priority.py"
 
 # fx-uafind: real extent mutations/index invariants and user-copy/fault costs.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \

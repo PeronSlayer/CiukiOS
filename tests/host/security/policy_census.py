@@ -200,6 +200,7 @@ MAP = {
         'CIUKI_SYS_SURFACE_MAP': (OWN, DESK + '::surface_create'),
         'CIUKI_SYS_SURFACE_INFO': (OWN, DESK),
         'CIUKI_SYS_SURFACE_REOPEN': ('own complete writable surface mapping only; foreign/read-only/partial refused', DESK),
+        'CIUKI_SYS_PRIORITY': ('own threads; other native process: same user or administrator, SYSTEM for SYSTEM, never PID 1; raise above normal: administrator; reads public; compositor/device class kept (fx-threadprio)', PROC + '::test_priority'),
         'CIUKI_SYS_PRESENT': (GRANT, DESK + '::present'),
         'CIUKI_SYS_INPUT_READ': (GRANT, DESK + '::input_read'),
         'CIUKI_SYS_CHANNEL_PAIR': (OWN, DESK + '::channel_pair'),

@@ -391,11 +391,39 @@ static void holder_dispatch_test(void)
 #include "../../src/kernel/proc/priority.c"
 static void mappings(void)
 {
-    CHECK(proc_priority_posix(0,0,0)==7 && proc_priority_posix(0,0,-20)==13 && proc_priority_posix(0,0,19)==1);
+    /* fx-threadprio: nice goes through the Win32 step table; nice -20 is
+     * TIME_CRITICAL (15) instead of the old private band (13). */
+    CHECK(proc_priority_posix(0,0,0)==7 && proc_priority_posix(0,0,-20)==15 && proc_priority_posix(0,0,19)==1);
     CHECK(proc_priority_posix(1,0,0)==-EPERM && proc_priority_posix(0,0,20)==-EINVAL);
     CHECK(proc_priority_win32(0x20,0,false)==7 && proc_priority_win32(0x20,0,true)==9);
     CHECK(proc_priority_win32(0x80,2,false)==15 && proc_priority_win32(0x40,-15,false)==1);
     CHECK(proc_priority_win32(0x100,0,false)==-EPERM && proc_priority_win32(0x20,3,false)==-EINVAL);
+    /* The shared class (proc_priority_kind) equals the expression the Win32
+     * SetThreadPriority path used before fx-threadprio, for every class and
+     * step: SetThreadPriority keeps its behaviour. */
+    const int steps[]={-15,-2,-1,0,1,2,15};
+    const uint32_t classes[]={0x40,0x20,0x80};
+    for (unsigned c=0;c<3;c++) for (unsigned s=0;s<7;s++) {
+        enum task_prio old=classes[c]==0x40 || steps[s]==-15 ? P_IDLE : steps[s]==15 ? P_INTERACTIVE : P_NORMAL;
+        CHECK(proc_priority_kind(classes[c],steps[s])==old && proc_priority_step_valid(steps[s]));
+    }
+    CHECK(!proc_priority_step_valid(3) && !proc_priority_step_valid(-3) && !proc_priority_step_valid(14));
+    /* Nice bands: every nice value maps to a step whose reported nice maps
+     * back to the same step; only nonzero nice leaves NORMAL. */
+    int step, back, nice_back;
+    for (int n=CIUKI_NICE_MIN;n<=CIUKI_NICE_MAX;n++) {
+        CHECK(proc_priority_nice_step(n,&step) && proc_priority_step_nice(step,&nice_back));
+        CHECK(proc_priority_nice_step(nice_back,&back) && back==step && (n==0)==(step==0));
+        CHECK(n>0 ? step<0 : n<0 ? step>0 : true);
+    }
+    CHECK(!proc_priority_nice_step(20,&step) && !proc_priority_nice_step(-21,&step));
+    const int nice_of[]={19,6,3,0,-2,-5,-19};
+    for (unsigned s=0;s<7;s++) CHECK(proc_priority_step_nice(steps[s],&nice_back) && nice_back==nice_of[s]);
+    /* pthreads-win32 rounding of sched_priority. */
+    CHECK(proc_priority_snap(-14,&step) && step==-2 && proc_priority_snap(-3,&step) && step==-2);
+    CHECK(proc_priority_snap(3,&step) && step==2 && proc_priority_snap(14,&step) && step==2);
+    CHECK(proc_priority_snap(-15,&step) && step==-15 && proc_priority_snap(15,&step) && step==15);
+    CHECK(!proc_priority_snap(16,&step) && !proc_priority_snap(-16,&step));
 }
 static uint64_t bench_cycles(void)
 {
@@ -622,6 +650,56 @@ static void idle_reader_inheritance_test(void)
            without==UINT32_MAX ? "never finishes in 2 s" : "finished", with);
     CHECK(without==UINT32_MAX && with<=40 && !g_starvation_boosts);
 }
+/* fx-threadprio: the compositor (P_INTERACTIVE user thread, base 9) beside
+ * a CPU-bound worker of the focused process. The worker's level comes from
+ * the shared table exactly as pthread_setschedparam/setpriority (thread.c
+ * proc_priority_thread_apply) and SetThreadPriority give it. The compositor
+ * wakes every 16 ms for 2 ms of work; the result is its worst dispatch delay
+ * and worst frame completion. A NORMAL worker runs at 7+2 = 9 beside it
+ * (round robin, up to a quantum); BELOW_NORMAL or lower stays below 9. */
+static void compositor_frames(int relative, unsigned *worst_wait, unsigned *worst_frame, unsigned *level)
+{
+    foreground_reset(); ui.process=&desk_process; priority_update(&ui);
+    task_focus(&middle);                 /* the application's UI thread, blocked */
+    task_set_base(&normal,proc_priority_kind(0x20,relative),(unsigned)proc_priority_win32(0x20,relative,false));
+    running(&normal); ui.state=T_BLOCKED; *worst_wait=*worst_frame=0; *level=normal.base_priority;
+    for (unsigned frame=0;frame<60;frame++) {
+        for (unsigned i=0;i<14;i++) { run_tick(0); kpreempt_point(); }
+        uint64_t start=g_ticks;
+        task_start(&ui); kpreempt_point();
+        while (g_current!=&ui && g_ticks-start<200) { run_tick(0); kpreempt_point(); }
+        CHECK(g_current==&ui);
+        unsigned wait=(unsigned)(g_ticks-start), work=2;
+        while (work) { if (g_current==&ui) work--; run_tick(0); kpreempt_point(); }
+        while (g_current!=&ui && g_ticks-start<400) { run_tick(0); kpreempt_point(); }
+        CHECK(g_current==&ui);
+        unsigned done=(unsigned)(g_ticks-start);
+        if (wait>*worst_wait) *worst_wait=wait;
+        if (done>*worst_frame) *worst_frame=done;
+        park();
+        CHECK(g_current==&normal);
+    }
+    task_focus(0); ui.process=0; priority_update(&ui);
+}
+static void lowered_worker_test(void)
+{
+    const int steps[]={CIUKI_THREAD_PRIORITY_IDLE,CIUKI_THREAD_PRIORITY_LOWEST,CIUKI_THREAD_PRIORITY_BELOW_NORMAL};
+    unsigned wait,frame,level;
+    for (unsigned i=0;i<3;i++) {
+        compositor_frames(steps[i],&wait,&frame,&level);
+        printf("fx-threadprio compositor beside a busy step %d worker of the focused process (level %u): worst dispatch %u ms, worst 2 ms frame %u ms\n",
+               steps[i],level,wait,frame);
+        CHECK(level<SCHED_FOREGROUND);
+        /* Within the 20 ms input-boost window by a wide margin: the compositor
+         * is dispatched at its wake and its frame is never interleaved. */
+        CHECK(wait==0 && frame<=3 && !g_starvation_boosts);
+    }
+    compositor_frames(CIUKI_THREAD_PRIORITY_NORMAL,&wait,&frame,&level);
+    printf("fx-threadprio negative control, NORMAL worker (level %u, the compositor's 9): worst dispatch %u ms, worst frame %u ms\n",
+           level,wait,frame);
+    CHECK(level==SCHED_FOREGROUND && frame>3);
+    puts("fx-threadprio lowered worker: BELOW_NORMAL/LOWEST/IDLE workers of the focused process never delay the compositor (dispatch 0 ms, frame <= 3 ms); a NORMAL worker shares its level PASS");
+}
 #ifndef SCHED_PRIORITIES_TEST_MAIN
 #define SCHED_PRIORITIES_TEST_MAIN main
 #endif
@@ -633,5 +711,6 @@ int SCHED_PRIORITIES_TEST_MAIN(int argc,char **argv)
     input_and_io();completion_test();inversion_test();withdrawal_tests();cycle_test();fifo_test();fifo_cancellation();combined_load();saturation_test();
     input_forwarding();dosvm_wait_dependency_test();dosvm_wait_combined_load();
     reservation_inheritance_test();holder_dispatch_test();idle_reader_inheritance_test();foreground_process_test();compositor_class_test();channel_request_lifetime();
+    lowered_worker_test();
     return 0;
 }

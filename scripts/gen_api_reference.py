@@ -24,6 +24,9 @@ def headers(root=ROOT):
     result["deskui/textarea.h"] = root / "apps/libdeskui/textarea.h"
     for name in ("setup_txn.h", "setup_inf.h"):
         result[name] = root / "sdk/libsetup/include" / name
+    # fx-threadprio: the CiukiOS replacements of the newlib priority headers.
+    for name in ("sched.h", "sys/resource.h"):
+        result[name] = root / "sdk/sysroot-overlay/include" / name
     return dict(sorted(result.items()))
 
 
