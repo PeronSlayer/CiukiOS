@@ -163,7 +163,14 @@ class SplashProgressTests(unittest.TestCase):
         savage = (ROOT / 'src/kernel/drivers/video/s3savage/owner.c').read_text()
         self.assertEqual(savage.count('klog("[accel] summary accelerated=%u driver=savage reason=%s used=%u"'), 1)
         decline = savage.split('static const struct accel_ops *decline(const char *reason)\n{', 1)[1]
-        self.assertTrue(decline.lstrip().startswith('summary(false, reason);'))
+        # fx-q3lease2 item 3: a framebuffer_absent decline during a mode
+        # transaction is a deferral (no quarantine, no session summary);
+        # every other reason records the unaccelerated summary first.
+        deferral, rest = decline.split('\n    }\n', 1)
+        self.assertTrue(deferral.lstrip().startswith('if (reason == framebuffer_absent) {'))
+        self.assertNotIn('summary(', deferral)
+        self.assertIn('return 0;', deferral)
+        self.assertTrue(rest.lstrip().startswith('summary(false, reason);'))
         ready = savage.split('klog("[accel] savage ready', 1)[1].split('return &engine.ops;', 1)[0]
         self.assertIn('summary(true, 0);', ready)
         console = (ROOT / 'src/kernel/core/console.c').read_text()
