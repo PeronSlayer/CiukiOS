@@ -569,7 +569,10 @@ class Media(unittest.TestCase):
             for name in names:
                 self.assertEqual(inventory[dll][name], 'implemented', dll + ' ' + name)
         census_winmm = json.loads((out / 'winmm.dll-coverage.json').read_text())
-        self.assertEqual({k for k, v in census_winmm.items() if v != 'implemented'}, {'#2'})
+        # fx-w32exports: plus the Windows 98 MMIO names that stay typed W21 stubs.
+        from scripts.win32 import win98_exports
+        self.assertEqual({k for k, v in census_winmm.items() if v != 'implemented'},
+                         {'#2'} | {n for n, c in win98_exports.WINMM.items() if c != win98_exports.IMPL})
         required = stubs.imports((ROOT / 'docs/design/research/win32-layer-2026-10-14.md').read_text())
         for name in required['msvfw32.dll']:
             self.assertEqual(inventory['msvfw32.dll'][name], 'implemented')

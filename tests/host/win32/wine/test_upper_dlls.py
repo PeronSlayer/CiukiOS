@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-from scripts.win32 import census, stubs, upper_dlls as upper
+from scripts.win32 import census, stubs, upper_dlls as upper, win98_exports
 from tests.host.win32.adapter import build as adapter
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -59,7 +59,10 @@ class UpperDLLs(unittest.TestCase):
             self.assertEqual(pe.u32(pe.opt - 16), 0)  # COFF timestamp
             self.assertEqual(stubs.image_version(raw), [4, 7, 0, 716])
             names = {n for e in pe.exports() for n in e['names']}
-            self.assertEqual(names, {'DirectXSetup', 'DirectXSetupA', 'DirectXSetupW', 'DirectXSetupGetVersion'})
+            # fx-w32exports: the DirectX 5 DSETUP.DLL table at its ordinals.
+            self.assertEqual(names, set(win98_exports.DSETUP_ORDINALS))
+            self.assertEqual({n: e['ordinal'] for e in pe.exports() for n in e['names']},
+                             win98_exports.DSETUP_ORDINALS)
             self.assertEqual(pe.imports() + pe.imports(True), [])
             self.assertTrue(upper.audit_passed(upper.audit_images(self.a, upper.BUILTINS)))
 

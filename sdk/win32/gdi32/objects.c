@@ -1121,3 +1121,11 @@ RECT gdi_rect(struct dc *d, RECT r) {
       p[0].x < p[1].x ? p[0].x : p[1].x, p[0].y < p[1].y ? p[0].y : p[1].y,
       p[0].x > p[1].x ? p[0].x : p[1].x, p[0].y > p[1].y ? p[0].y : p[1].y};
 }
+
+/* fx-w32exports: Windows 9x GDI32 exports SetObjectOwner, which hands a GDI
+ * object to another 16-bit task. CiukiOS objects belong to their process;
+ * Wine 10.0 dlls/gdi32/objects.c SetObjectOwner likewise does nothing. */
+void W32API SetObjectOwner(void *object, void *owner) {
+  (void)object;
+  (void)owner;
+}

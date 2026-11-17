@@ -122,6 +122,11 @@ def signature(dll,name):
     if name.startswith('#'):return None
     stem=dll if dll.endswith('.drv') else dll[:-4]
     path=CATALOG/stem/(stem+'.spec')
+    from scripts.win32 import win98_exports
+    words=win98_exports.ABI.get((dll,name))
+    if words is not None:
+        return {'calling':'stdcall','widths':[4]*words,'source':'scripts/win32/win98_exports.py ABI',
+                'convention':win98_exports.convention(dll,name)}
     if not path.exists():return None
     result=None
     for line in path.read_text().splitlines():
@@ -136,7 +141,12 @@ def signature(dll,name):
             else:return None
         result={'calling':match[1],'widths':widths,'source':str(path.relative_to(ROOT))}
     if not result:return None
-    if dll in ('crtdll.dll','msvcrt.dll') or name in FATAL:
+    from scripts.win32 import win98_exports
+    if win98_exports.has(dll,name):
+        # fx-w32exports: the Windows 98 failure convention of an export
+        # obligation (scripts/win32/win98_exports.py).
+        convention=win98_exports.convention(dll,name)
+    elif dll in ('crtdll.dll','msvcrt.dll') or name in FATAL:
         convention=None
     elif name in HRESULT:convention=1
     elif name in MMRESULT:convention=2

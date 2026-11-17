@@ -47,6 +47,11 @@ def build(out, base=0x72000000, flags=None):
     imports = stubs.imports((ROOT/'docs/design/research/win32-layer-2026-10-14.md').read_text()).get('gdi32.dll', set())
     imports |= stubs.imports((ROOT/'docs/design/win32-census/fixtures.txt').read_text()).get('gdi32.dll', set())
     imports |= stubs.acceptance_imports('gdi32.dll')  # f5-15B
+    from scripts.win32 import win98_exports
+    imports |= win98_exports.names('gdi32.dll')  # fx-w32exports
+    lacking = win98_exports.implemented('gdi32.dll') - exports.keys()
+    if lacking:
+        raise ValueError('gdi32 lacks Windows 98 implementations: ' + ', '.join(sorted(lacking)))
     missing = sorted(imports-exports.keys())
     source = out/'gdi32-remainder.c'
     source.write_text('__declspec(dllimport) void w32_stub_hit(volatile unsigned *,const char *,const char *);\n'+''.join(

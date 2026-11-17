@@ -19,6 +19,17 @@ DWORD W32API SetFilePointer(HANDLE h, LONG offset, LONG *high, DWORD origin) {
   file_position = (uint32_t)offset;
   return file_position;
 }
+/* fx-w32exports: the write path is covered by tests/host/win32/win98_exports_test.c;
+ * this read model refuses write opens and writes. */
+HANDLE wa_file_open_mode(const void *p, int wide, uint32_t access, uint32_t disposition) {
+  (void)p, (void)wide, (void)access, (void)disposition;
+  return K32_INVALID;
+}
+BOOL W32API WriteFile(HANDLE h, const void *p, DWORD n, DWORD *done, OVERLAPPED *ov) {
+  (void)h, (void)p, (void)n, (void)ov;
+  *done = 0;
+  return 0;
+}
 BOOL W32API CloseHandle(HANDLE h) {
   (void)h;
   return 1;

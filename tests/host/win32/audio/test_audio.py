@@ -94,6 +94,8 @@ class Audio(unittest.TestCase):
                     self.assertEqual(next(e['ordinal'] for e in exports if name in e['names']),ordinal)
             coverage=json.loads((out/(dll+'-coverage.json')).read_text())
             required=stubs.imports((ROOT/'docs/design/research/win32-layer-2026-10-14.md').read_text())[dll]
+            from scripts.win32 import win98_exports  # fx-w32exports: Windows 98 obligations
+            required|=win98_exports.names(dll)
             self.assertEqual(set(coverage),required)
             self.assertTrue(set(coverage.values())<={'implemented','W21 stub'})
             for imported in census.inspect((out/dll).read_bytes())['imports']:

@@ -8,9 +8,13 @@ import subprocess
 from scripts.win32 import stubs, gdi32
 from scripts import build_kernel
 ROOT=Path(__file__).resolve().parents[2]
-SOURCES=('objects.c','device.c','surface.c','blit.c','native.c')
+SOURCES=('objects.c','device.c','surface.c','blit.c','native.c','hal98.c')
 PUBLIC={'DirectDrawCreate','DirectDrawCreateEx','DirectDrawCreateClipper','DirectDrawEnumerateA',
         'DirectDrawEnumerateW','DirectDrawEnumerateExA','DirectDrawEnumerateExW'}
+
+# fx-w32exports: the Windows 98 DDRAW.DLL HAL/heap exports (hal98.c).
+from scripts.win32 import win98_exports
+HAL98=win98_exports.implemented('ddraw.dll')
 
 def build(out,base=0x73000000,flags=None):
     out=Path(out);out.mkdir(parents=True,exist_ok=True)
@@ -27,10 +31,11 @@ def build(out,base=0x73000000,flags=None):
         if source.parent.name=='ddraw':
             nm=subprocess.run(['llvm-nm','--defined-only',str(obj)],check=True,capture_output=True,text=True).stdout
             for name,arity in re.findall(r'\bT _([A-Za-z][A-Za-z0-9_]*)@(\d+)\s*$',nm,re.M):
-                if name in PUBLIC or name.startswith('w32_ddraw_'):exports[name]=f'_{name}@{arity}'
+                if name in PUBLIC or name.startswith('w32_ddraw_') or name in HAL98:exports[name]=f'_{name}@{arity}'
     imports=stubs.imports((ROOT/'docs/design/research/win32-layer-2026-10-14.md').read_text()).get('ddraw.dll',set())
     imports|=stubs.imports((ROOT/'docs/design/win32-census/fixtures.txt').read_text()).get('ddraw.dll',set())
     if imports-PUBLIC:raise ValueError('Unimplemented DirectDraw census imports: '+str(sorted(imports-PUBLIC)))
+    if HAL98-exports.keys():raise ValueError('ddraw lacks Windows 98 implementations: '+str(sorted(HAL98-exports.keys())))
     libraries=[]
     declarations={'ntdll':['w32_get_services','w32_shim_current','w32_diag','memcpy','memset'],
         'kernel32':['GetModuleHandleA@4','LoadLibraryA@4','GetProcAddress@8','CreateThread@24','WaitForSingleObject@8','CloseHandle@4','GetCurrentThreadId@0'],
