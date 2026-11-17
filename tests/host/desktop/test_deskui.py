@@ -187,7 +187,7 @@ class DeskuiTests(unittest.TestCase):
             binary = folder / name
             include = folder / "include/ciuki"
             include.mkdir(parents=True)
-            headers=("channel.h", "surface.h", "media.h", "fileinfo.h", "spawn.h", "dosvm.h") if name=="files-launch-transport" else ("channel.h", "surface.h")
+            headers=("channel.h", "surface.h", "media.h", "fileinfo.h", "spawn.h", "dosvm.h") if name=="files-launch-transport" else ("channel.h", "surface.h", "recovery.h") if name=="update-restart-transport" else ("channel.h", "surface.h")
             for header in headers:
                 shutil.copy2(ROOT / "sdk/sysroot-overlay/include/ciuki" / header, include / header)
             subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
@@ -391,6 +391,13 @@ class DeskuiTests(unittest.TestCase):
             "tests/host/desktop/files_launch_transport_test.c", "apps/desktop/protocol.c"],
             cflags=("-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
         self.assertIn("PASS Files native launch transport", stdout)
+
+    def test_update_restart_transport(self):
+        """fx-smallfix: Restart now from the Update window parses, is admitted and reports a refusal."""
+        stdout, _ = self.run_harness("update-restart-transport", [
+            "tests/host/desktop/update_restart_transport_test.c", "apps/desktop/protocol.c"],
+            cflags=("-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
+        self.assertIn("PASS CiukiOS Update restart transport", stdout)
 
     def test_numeric_alt_files(self):
         """Committed text reaches the production Files list without invoking Open."""

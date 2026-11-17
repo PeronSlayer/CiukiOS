@@ -1131,6 +1131,27 @@ static void input_and_lease(void)
     key(0x1d,1); key(0x38,1); key(0x153,1); key(0x153,0); key(0x38,0); key(0x1d,0); assert(!d.v3_lease_state);
     flush(); d.clients[a].v3_lease_wanted=0;
     cleanup();
+    /* fx-smallfix: Alt+F4 on a full-screen program that holds the display lease asks the program to close
+     * (CLOSE_REQUEST, which user32 posts as WM_SYSCOMMAND SC_CLOSE), whether the lease holder is focused or
+     * the focus was lost to the desktop; the lease is released so the program's prompt and the End Task
+     * dialog stay visible. A second Alt+F4 opens End Task at once, as without a lease. */
+    for (unsigned variant=0;variant<2;variant++) {
+        setup(); root=peer(10,42); a=create(root,20,1,1,0,0); d.v3_lease=lease; desk_focus(&d,a);
+        request_lease(root,1); assert(d.v3_lease_state==1); flush();
+        if (variant) { d.focus=-1; assert(d.v3_lease_state==1); }   /* focus lost while the lease stays */
+        before=fake_sent;
+        key(0x38,1); key(DU_KEY_F4,1); key(DU_KEY_F4,0); key(0x38,0); flush();
+        int closes=0;
+        for (unsigned k=before;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_CLOSE_REQUEST) closes++;
+        assert(closes==1 && d.clients[a].closing);
+        /* The program did not close (a prompt, a hang): the second Alt+F4 opens End Task, and the dialog must
+         * not stay hidden under the full-screen lease. */
+        d.now_ns+=1000000ull; d.clients[a].unresponsive=1; d.terminate=terminate;
+        key(0x38,1); key(DU_KEY_F4,1); key(DU_KEY_F4,0); key(0x38,0); flush();
+        assert(d.end_task.kind && d.end_task.window>=0 && !d.v3_lease_state);
+        cleanup();
+    }
+    puts("PASS fx-smallfix desktop: Alt+F4 under a full-screen lease sends the close request, the second one shows End Task above a released lease");
     setup(); root=peer(10,42); a=create(root,20,1,1,0,0); d.v3_lease=lease; request_lease(root,1);
     lease_error=-EBUSY; desk_v3_revoke(&d); assert(d.v3_lease_state==2 && d.v3_lease_pid==42 && !desk_redraw(&d));
     d.now_ns+=50000000ull; lease_error=0; desk_v3_revoke(&d); assert(!d.v3_lease_state && !d.v3_lease_pid && !d.v3_lease_tuple.token); cleanup();

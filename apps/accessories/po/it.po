@@ -4452,6 +4452,10 @@ msgid "The update was installed. No restart is needed."
 msgstr "L'aggiornamento è stato installato. Non è necessario riavviare."
 
 #: apps/accessories/update_view.c
+msgid "CiukiOS cannot restart now because the desktop is busy. Try again in a moment, or restart from Start > Shut Down."
+msgstr "Impossibile riavviare CiukiOS ora perché il desktop è occupato. Riprovare tra un momento oppure riavviare da Avvio > Chiudi sessione."
+
+#: apps/accessories/update_view.c
 msgid "CiukiOS could not restart now. Restart from Start > Shut Down to install the update."
 msgstr "Impossibile riavviare CiukiOS ora. Riavviare da Avvio > Chiudi sessione per installare l'aggiornamento."
 
