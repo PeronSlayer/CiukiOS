@@ -18,6 +18,10 @@ void *host_app_gdi_proc(const char *name) {
 #define E(n) if(!strcmp(name,#n))return (void *)n
     E(StartDocA);E(StartPage);E(EndPage);E(EndDoc);E(SetAbortProc);
     E(CreateMetaFileA);E(CloseMetaFile);E(PlayMetaFile);E(CopyMetaFileA);E(GetCurrentObject);E(PlayMetaFileRecord);
+    /* fx-is5win16: the GDI calls of compat31.c (USER.282/283, GDI.150/351/375). */
+    E(GetSystemPaletteEntries);E(UnrealizeObject);E(SelectPalette);E(RealizePalette);E(ExtTextOutA);
+    /* The typed GDI adapters an original setup stub reaches (SaveDC first). */
+    E(Arc);E(Chord);E(CreateEllipticRgn);E(CreateFontA);E(CreateHatchBrush);E(EqualRgn);E(FillRgn);E(FrameRgn);E(GetBkMode);E(GetMapMode);E(GetPixel);E(GetPolyFillMode);E(GetROP2);E(GetStretchBltMode);E(GetTextAlign);E(GetTextCharacterExtra);E(IntersectClipRect);E(InvertRgn);E(OffsetClipRgn);E(OffsetRgn);E(PaintRgn);E(Pie);E(PtInRegion);E(RectInRegion);E(RestoreDC);E(RoundRect);E(SaveDC);E(SelectClipRgn);E(SetMapMode);E(SetPixel);E(SetPolyFillMode);E(SetROP2);E(SetRectRgn);E(SetStretchBltMode);E(SetTextAlign);E(SetTextCharacterExtra);
 #undef E
     return 0;
 }

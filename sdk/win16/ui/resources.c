@@ -143,7 +143,14 @@ int w16ui_resource_export(struct w16ui *c,const struct w16ui_export *e,const uin
         if(locked)c->ops.global_unlock(c->opaque,locked);
         if(!ok)return w16ui_fail(c,487,"win16-indirect-template-range");
         bytes=copy;
-    } else if(!c->ops.resource(c->opaque,(uint16_t)a[0],(uint16_t)type,name,&bytes,&size) || !bytes || size>65536)
+    } else if(!c->ops.resource(c->opaque,(uint16_t)a[0],(uint16_t)type,name,&bytes,&size) || !bytes) {
+        /* fx-is5win16: a resource the module does not have is the API's
+         * failure value, not a fault of the task. Wine 10.0 user.exe16
+         * (LoadString16, LoadMenu16, LoadAccelerators16, DialogBoxParam16,
+         * CreateDialogParam16): FindResource16 fails, the call returns 0.
+         * Setup stubs probe optional strings and dialogs this way. */
+        *result=0;return 1;
+    } else if(size>65536)
         return w16ui_fail(c,1814,"win16-resource-not-found-or-size");
     if(type==6) {
         uint32_t at=0;
@@ -153,6 +160,7 @@ int w16ui_resource_export(struct w16ui *c,const struct w16ui_export *e,const uin
             if(n>size-at)return w16ui_fail(c,1814,"win16-string-resource-bounds");
             if(i==(a[1]&15)) {
                 int cap=(int16_t)a[3];
+                if(!a[2]){*result=n;return 1;}   /* Wine LoadString16: a NULL buffer gives the length */
                 if(cap<=0) {*result=0;return 1;}
                 if(n>=(unsigned)cap)n=(unsigned)cap-1;
                 uint8_t *copy=w16ui_scope_block(c,scope,n+1);

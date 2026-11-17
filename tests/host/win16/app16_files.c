@@ -25,12 +25,15 @@ uint32_t w32_server_exchange(const void *r,uint32_t n,void *out,uint32_t cap,uin
 int w32_copy_string(char *out,uint32_t cap,const char *in){size_t n=strlen(in);if(n>=cap)return 0;memcpy(out,in,n+1);return 1;}
 
 static FILE *files[128];
+/* fx-is5win16: the guest disk is FAT, names are case-insensitive
+ * (app16_fold.c, outside the W32 headers). */
+void app16_fold(char *,size_t);
 static void path(char out[1024],const char *in) {
     if(!strncmp(in,"C:\\WINDOWS\\FONTS\\",17)) {snprintf(out,1024,"assets/fonts/liberation/%s",in+17);return;}
-    size_t n=(size_t)snprintf(out,1024,"%s/",root);
+    size_t n=(size_t)snprintf(out,1024,"%s/",root),start=n;
     if(!strchr(in,':') && in[0]!='/' && in[0]!='\\') {memcpy(out+n,"C/",2);n+=2;}
     for(;*in && n<1023;in++)if(*in!=':')out[n++]=*in=='\\'?'/':*in;
-    out[n]=0;
+    out[n]=0;app16_fold(out,start);
 }
 static void parents(char *name) {for(char *p=name+1;*p;p++)if(*p=='/'){*p=0;mkdir(name,0700);*p='/';}}
 int host_app_file(unsigned op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t d,uintptr_t *out) {
@@ -96,6 +99,11 @@ DWORD W32API GetTempFileNameA(const char *dir,const char *prefix,DWORD unique,ch
     }
     SetLastError(80);return 0;
 }
+/* fx-is5win16: 0 absent, 1 file, 2 directory (INT 21h 4300h). */
+unsigned app16_dos_kind(const char *name) {
+    char p[1024];path(p,name);struct stat st;
+    if(stat(p,&st))return 0;return S_ISDIR(st.st_mode)?2:1;
+}
 unsigned app16_dos_path(unsigned op,const char *name) {
     char p[1024];path(p,name);struct stat st;
     if(op==0x39){if(!stat(p,&st))return 5;return mkdir(p,0700)?3:0;}
@@ -159,7 +167,7 @@ void app16_files_init(void) {
         char names[1024];snprintf(names,sizeof names,"%s",list);
         for(char *name=strtok(names,";");name;name=strtok(0,";")) {
             char from[1024],guest[300];snprintf(from,sizeof from,"%s/%s",media,name);snprintf(guest,sizeof guest,"A:\\%s",name);
-            FILE *f=fopen(from,"rb");assert(f);static uint8_t bytes[1<<20];size_t n=fread(bytes,1,sizeof bytes,f);assert(feof(f));fclose(f);
+            FILE *f=fopen(from,"rb");assert(f);static uint8_t bytes[8<<20];size_t n=fread(bytes,1,sizeof bytes,f);assert(feof(f));fclose(f);
             put_file(guest,bytes,n);
         }
     }
