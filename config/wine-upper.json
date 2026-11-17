@@ -3102,7 +3102,7 @@
   "core_pe_sha256": {
     "advapi32.dll": "6d40e19b3a2bbd3d731b1091e704f6026c8cb014372f8708549f8f3969691204",
     "avifil32.dll": "7002bfb838db2f3bfd4d67a60cbf301207050601e2e5e7d24a00ed71e420bbdd",
-    "ciukishell.dll": "686f8039ed7e4701c17a1b48d4f182a2245b73759f1addf4a50316a44bab4cc2",
+    "ciukishell.dll": "875dd78cc62adf0ffce5a47389a7f334a2347611c8b9f1fbcbff883bc12aa9fe",
     "comctl32.dll": "8d7eb0beb67752e31f5ff2bc5d51cebd0e1da19d496a029dcefec0909143d1e3",
     "comdlg32.dll": "859b99b4b82f4aa5bfe8cd8586c1d7743fc4c92131777990aef2561cbce79c8c",
     "crtdll.dll": "1c56dd2bb2f3de7bc972924b8beaa6dad647c77bc09f5a6a915006344aeb36b4",
@@ -3123,7 +3123,7 @@
     "imaadp32.acm": "5fac266cd736bf28ec1d0dd88e421df6896cf68277a2084b208c9bd089cd0206",
     "imm32.dll": "e3a5eaeb4209e156eb9cd6dde39ac297255c6a23fa49aa5d864e539b97df2724",
     "iphlpapi.dll": "c50fe937a3a4356c2c76c5c519f12bcbdb653a848df09ca6da46ed893d2961e0",
-    "kernel32.dll": "4064f56da1d26c739dfc706c4680d51e08fc51158b0b3aec90cdd8aa8575d165",
+    "kernel32.dll": "8c07c8751019ff8edaa080486a40dcd355602e8e0ebffd73a7a936f9d543dc95",
     "lz32.dll": "91bf51aeb5320ceea8dfda76033872e6f7801b80082d1485a76f3a39eff25249",
     "mciavi32.dll": "a499560db7f7ff6f938f563a260899bf36ae98151d606f8912b63eaaef8bf93a",
     "mediaobj.dll": "a61c7959bfb84bcfbbb55fec973d58243943c545f461a342a924a3eedf4380fb",
