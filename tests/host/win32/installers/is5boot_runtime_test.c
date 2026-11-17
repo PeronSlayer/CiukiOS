@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <setjmp.h>
 #define entry is5_pe_entry
 #include "../../../../sdk/win32/is5boot/main.c"
 #undef entry
@@ -99,11 +100,25 @@ HANDLE W32API CreateToolhelp32Snapshot(DWORD flags,DWORD pid){assert(flags==2 &&
 BOOL W32API Process32First(HANDLE h,struct process_entry *p){assert(h==(HANDLE)20);p->pid=99;copy(p->exe,"_INS1235._MP");return 1;}
 BOOL W32API Process32Next(HANDLE h,struct process_entry *p){(void)h;(void)p;last_error=18;return 0;}
 HANDLE W32API OpenProcess(DWORD access,BOOL inherit,DWORD pid){assert(access==0x100000 && !inherit && pid==99);return (HANDLE)12;}
-char *W32API GetCommandLineA(void){return "D:\\SETUP.EXE";}
+/* fx-installcompat: the helper's entry, with the stub named as the kernel
+ * passes it: qualified (CreateProcess names the found image fully) or, for
+ * a launcher that ran it by bare name, completed against the current
+ * directory (c2ef91ee4, Worms Armageddon's CD SETUP.EXE -> install.exe). */
+static const char *command_line="D:\\SETUP.EXE",*current_directory="D:\\";
+char *W32API GetCommandLineA(void){return (char *)command_line;}
+DWORD W32API GetFullPathNameA(const char *name,DWORD cap,char *out,char **part){
+    char full[IS5_PATH];
+    if(name[0] && name[1]==':' && (name[2]=='\\' || name[2]=='/'))snprintf(full,sizeof(full),"%s",name);
+    else snprintf(full,sizeof(full),"%s%s",current_directory,name);
+    if(part)*part=0;
+    if(len(full)>=cap)return len(full)+1;
+    copy(out,full);return len(out);
+}
+static jmp_buf exit_jump;static int exit_armed;static DWORD exit_code;
 int W32API MessageBoxA(HANDLE h,const char *text,const char *title,DWORD flags){
     assert(!h && text && *text && len(title)<sizeof(box_title));copy(box_title,title);box_flags=flags;boxes++;return 1;
 }
-void W32API ExitProcess(DWORD code){(void)code;abort();}
+void W32API ExitProcess(DWORD code){if(exit_armed){exit_armed=0;exit_code=code;longjmp(exit_jump,1);}abort();}
 static void put(uint8_t *p,unsigned v,unsigned n){for(unsigned i=0;i<n;i++)p[i]=(uint8_t)(v>>(8*i));}
 static unsigned bitpos;
 static void bits(uint8_t *p,unsigned v,unsigned n){for(unsigned i=0;i<n;i++,bitpos++)p[bitpos/8]|=((v>>i)&1)<<(bitpos%8);}
@@ -168,6 +183,16 @@ int main(void) {
     report(&s,failure,1);
     assert(equal(diag_reason,"is5-engine-file-3") && boxes==1 && box_flags==0x1010 && equal(box_title,"Authored Setup"));
     temp_path="C:\\TEMP\\";expect_engine="C:\\TEMP\\_INS1235._MP";expect_handoff="C:\\TEMP\\_INS0432.INI";
+    /* fx-installcompat: the entry point with a qualified and a bare stub name. */
+    expect_args="  -fD:\\SETUP.INS  -z1 -cx -xC:\\TEMP\\ -x1D:\\ -q10010 -s -f1\"C:\\a b.iss\" -SMS -zuser";
+    const char *commands[]={"\"D:\\SETUP.EXE\" -SMS -zuser","setup.exe -SMS -zuser"};
+    for(unsigned i=0;i<2;i++){
+        initialize();command_line=commands[i];current_directory="D:\\";exit_armed=1;
+        if(!setjmp(exit_jump))is5_pe_entry();
+        assert(!exit_armed && exit_code==77 && started==1 && waits==1);
+    }
+    command_line="D:\\SETUP.EXE";
+    puts("PASS fx-installcompat IS5 helper entry: qualified and bare stub names reach the engine from the stub's directory");
     puts("PASS production IS5 helper: collisions, handoffs, empty command/CD cwd, waited exit, rollback and confined cleanup; "
          "8.3 TEMP handoff, missing TEMP recorded with a system-modal error box (fx-hlis5)");
     return 0;

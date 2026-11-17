@@ -47,6 +47,38 @@ static int environment_directory(const char *text,unsigned n,char out[FS_PATH_BY
   }
   out[at]=0;return 0;
 }
+/* fx-installcompat: the image a search found is named by its fully
+ * qualified drive path, completed in the parent's context where the search
+ * opened it. Windows does the same: CreateProcess searches "the current
+ * directory for the parent process", and "the operating system may prepend
+ * a fully qualified path to an executable name that is provided without a
+ * fully qualified path" (Microsoft Learn, CreateProcessA); GetModuleFileNameA
+ * "retrieves the fully qualified path for the file".
+ * The resolved name becomes the child's image path (PEB ImagePathName,
+ * GetModuleFileName, the next CreateProcess "directory from which the
+ * application loaded", the IS5 bootstrap's sibling probes and the Win16
+ * host's application directory), all read in the child's own current
+ * directory, which lpCurrentDirectory may have changed. A relative name
+ * would then name another file or none: Worms Armageddon's CD SETUP.EXE runs
+ * "install.exe" with lpCurrentDirectory INSTALL\. Drive-qualified names and
+ * the builtin native namespace ("/System/...", a single leading slash) are
+ * already absolute and stay verbatim; a name the path service cannot
+ * complete keeps the searched spelling, as before. */
+static void qualified_image(struct process *p, char *resolved) {
+  if (resolved[0] && resolved[1] == ':' && (resolved[2] == '\\' || resolved[2] == '/'))
+    return;
+  if (resolved[0] == '/' && resolved[1] != '/' && resolved[1] != '\\')
+    return;
+  if ((resolved[0] == '\\' || resolved[0] == '/') && (resolved[1] == '\\' || resolved[1] == '/'))
+    return; /* UNC: already qualified */
+  char *native = w32_alloc(CIUKI_PATH_MAX + FS_PATH_BYTES);
+  if (!native)
+    return;
+  char *full = native + CIUKI_PATH_MAX;
+  if (!w32_native_path(p, resolved, native, full) && full[0] && strlen(full) < FS_PATH_BYTES)
+    memcpy(resolved, full, strlen(full) + 1);
+  w32_free(native, CIUKI_PATH_MAX + FS_PATH_BYTES);
+}
 static int executable(struct process *p, const char *image, const char *env,
                       char *resolved, struct ciuki_file *file) {
   char name[FS_PATH_BYTES];
@@ -155,6 +187,8 @@ uint32_t w32_process_call(struct proc_thread *t,
     err = -EINVAL;
   if (!err)
     err = executable(t->process, image, env, resolved, &file);
+  if (!err)
+    qualified_image(t->process, resolved);
   if (!err)
     err = proc_prepare(t->process, &child);
   /* fx-bc-ax8: STARTF_USESTDHANDLES over native descriptors (anonymous

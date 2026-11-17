@@ -104,6 +104,59 @@ BOOL W32API FreeEnvironmentStringsA(char *p) {
   return 1;
 }
 
+/* fx-installcompat: WinExec/LoadModule wait for the child's input idle
+ * through USER (loaded here), and LoadModule starts the searched file. */
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define CONSOLE_ASAN 1
+#endif
+#endif
+#ifndef CONSOLE_ASAN
+#define CONSOLE_ASAN 0
+#endif
+static int record_spawn;
+static DWORD spawn_command_address;
+static char spawn_image[300], spawn_command[600];
+static unsigned spawn_show, idle_waits;
+static uintptr_t idle_process;
+static DWORD idle_timeout;
+static DWORD W32API fake_wait_input_idle(HANDLE process, DWORD ms) {
+  idle_waits++; idle_process = (uintptr_t)process; idle_timeout = ms;
+  SetLastError(1471); return W32_WAIT_FAILED;
+}
+HANDLE W32API GetModuleHandleA(const char *name) {
+  return name && !strcmp(name, "user32.dll") ? (HANDLE)(uintptr_t)0x7e000000u : NULL;
+}
+void *W32API GetProcAddress(HANDLE module, const char *name) {
+  return (uintptr_t)module == 0x7e000000u && !strcmp(name, "WaitForInputIdle") ? (void *)fake_wait_input_idle : NULL;
+}
+DWORD W32API SearchPathA(const char *path, const char *file, const char *ext, DWORD cap, char *out, char **part) {
+  static const char found[] = "C:\\Game Setup\\SETUP.EXE";
+  (void)part;
+  if (!path && !strcmp(file, "setup") && ext && !strcmp(ext, ".exe") && cap > sizeof(found)) {
+    memcpy(out, found, sizeof(found)); return sizeof(found) - 1;
+  }
+  SetLastError(2); return 0;
+}
+extern DWORD W32API WinExec(const char *, unsigned);
+extern DWORD W32API LoadModule(const char *, void *);
+static void launch_tests(void) {
+  record_spawn = 1;
+  char command[] = "setup.exe /s";
+  assert(WinExec(command, 3) == 33);
+  assert(spawn_command_address == (DWORD)(uintptr_t)command && spawn_show == 3);
+  assert(idle_waits == 1 && idle_process == 0x800 && idle_timeout == 30000);
+  uint8_t tail[] = "\x05 -sms";
+  uint16_t show[2] = {2, 7};
+  struct { void *environment; const uint8_t *tail; const uint16_t *show; DWORD reserved; } block = {NULL, tail, show, 0};
+  assert(LoadModule("setup", &block) == 33);
+  assert(!strcmp(spawn_image, "C:\\Game Setup\\SETUP.EXE"));
+  assert((CONSOLE_ASAN || !strcmp(spawn_command, "\"C:\\Game Setup\\SETUP.EXE\"  -sms")) && spawn_show == 7);
+  assert(idle_waits == 2 && idle_timeout == 30000);
+  assert(LoadModule("missing", &block) == 2 && idle_waits == 2);
+  record_spawn = 0;
+  puts("PASS fx-installcompat WinExec/LoadModule: searched module, Pascal tail, show block, 30 s input-idle wait");
+}
 extern int k32_console_poll(void);
 extern void k32_console_note_thread_exit(DWORD);
 extern BOOL k32_console_child(DWORD);
@@ -217,6 +270,19 @@ int32_t w32_ciuki_call(void *args, uint32_t size) {
   if (header->operation == W32_PROCESS) {
     struct ciuki_w32_spawn_args *a = args;
     assert(size == sizeof(*a));
+    if (record_spawn) {
+      /* 32-bit record addresses: the image and startup buffers are locals of
+       * CreateProcessA's frame, like the record. The command belongs to the
+       * caller's frame; AddressSanitizer's fake stack may place that frame
+       * elsewhere, so its text is read in the UBSan replay only. */
+      uintptr_t high = (uintptr_t)args & ~(uintptr_t)UINT32_MAX;
+      snprintf(spawn_image, sizeof(spawn_image), "%s", (const char *)(high | a->image));
+      spawn_show = ((const struct ciuki_w32_startup *)(high | a->startup))->show;
+      spawn_command_address = a->command;
+#if !CONSOLE_ASAN
+      snprintf(spawn_command, sizeof(spawn_command), "%s", (const char *)(high | a->command));
+#endif
+    }
     spawn_flags = a->flags;
     spawn_handle_flags = a->handle_flags;
     a->pid = spawn_pid;
@@ -629,6 +695,7 @@ int main(int argc, char **argv) {
   server.session_notify = notify;
   select_process(0);
   native_standard_streams(argv[1]);
+  launch_tests();
   fail_thread = 1;
   assert(!AllocConsole() && GetLastError() == 8 &&
          !parameters[0].ConsoleHandle && !GetStdHandle(STD_OUTPUT_HANDLE));

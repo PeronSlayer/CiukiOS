@@ -42,7 +42,8 @@ class HalfLifeShortcutTests(unittest.TestCase):
             self.assertEqual([p.read_bytes() for p in sorted(records.iterdir())], original)
             self.run_fixture([binary, consumer, 'verify', records])
             spawns = (consumer / 'spawn.txt').read_text().splitlines()
-            self.assertEqual(len(spawns), 7)
+            # fx-installcompat: one more launch, hl.exe found in lpDirectory.
+            self.assertEqual(len(spawns), 8)
             for index, line in enumerate(spawns[:4]):
                 folder = r'E:\Sierra\Half-Life' if index < 2 else r'E:\Sierra Games\Half-Life'
                 self.assertIn('cwd=' + folder, line)

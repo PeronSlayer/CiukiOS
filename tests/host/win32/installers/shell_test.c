@@ -549,6 +549,33 @@ static void execute_dde(void) {
   puts("PASS FM-25 ShellExecute DDE: registered default verb, existing server without process, command launch plus ifexec, default application/System, refusal and bounded discovery timeout");
 }
 
+/* fx-installcompat: a relative lpFile is found in lpDirectory first and
+ * started by its full path (Wine shlexec.c SHELL_FindExecutable); before,
+ * CreateProcess received the bare name and searched the caller's own
+ * directories. A name absent there keeps the caller's spelling. */
+extern HANDLE W32API FindExecutableA(const char *,const char *,char *);
+static void execute_directory(void){
+  assert(shell_mkdirs("C:\\Media\\Install"));
+  host_put("C:\\Media\\Install\\setup.exe","MZ");host_put("C:\\Media\\Install\\readme.ciuki","r");
+  assert((uintptr_t)ShellExecuteA(0,"open","setup.exe","-s","C:\\Media\\Install",1)>32);
+  assert(!strcmp(host_last_exe,"C:\\Media\\Install\\setup.exe") && !strcmp(host_last_command,"\"C:\\Media\\Install\\setup.exe\" -s"));
+  strcpy(host_last_exe,"not-started");   /* extensionless: the program extensions, .exe found */
+  assert((uintptr_t)ShellExecuteA(0,0,"setup",0,"C:\\Media\\Install\\",1)>32 && !strcmp(host_last_exe,"C:\\Media\\Install\\setup.exe"));
+  strcpy(host_last_exe,"not-started");   /* a relative path below lpDirectory */
+  assert((uintptr_t)ShellExecuteA(0,0,"Install\\setup.exe",0,"C:\\Media",1)>32 && !strcmp(host_last_exe,"C:\\Media\\Install\\setup.exe"));
+  /* A document: the association gets the fully qualified %1. */
+  assert((uintptr_t)ShellExecuteA(0,0,"readme.ciuki",0,"C:\\Media\\Install",1)>32);
+  assert(strstr(host_last_command,"\"C:\\Media\\Install\\readme.ciuki\""));
+  /* Not in lpDirectory: the caller's name and the CreateProcess search, as before. */
+  assert((uintptr_t)ShellExecuteA(0,0,"other.exe",0,"C:\\Media\\Install",1)>32 && !strcmp(host_last_exe,"other.exe"));
+  /* Qualified names are never joined to lpDirectory. */
+  assert((uintptr_t)ShellExecuteA(0,0,"C:\\Media\\Install\\setup.exe",0,"E:\\",1)>32 && !strcmp(host_last_exe,"C:\\Media\\Install\\setup.exe"));
+  char found[260];
+  assert((uintptr_t)FindExecutableA("setup.exe","C:\\Media\\Install",found)>32 && !strcmp(found,"C:\\Media\\Install\\setup.exe"));
+  assert(DeleteFileA("C:\\Media\\Install\\setup.exe") && DeleteFileA("C:\\Media\\Install\\readme.ciuki"));
+  assert(RemoveDirectoryA("C:\\Media\\Install") && RemoveDirectoryA("C:\\Media"));
+  puts("PASS fx-installcompat ShellExecute/FindExecutable: relative lpFile found in lpDirectory and started fully qualified");
+}
 static void execute(void){
   host_registry("Software\\Classes\\.ciuki","","CiukiFixture");
   host_registry("Software\\Classes\\CiukiFixture\\shell\\open\\command","","\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\" \"%1\" %*");
@@ -600,6 +627,7 @@ static void execute(void){
   const char *folders[]={"C:\\Refused","E:\\Games","C:\\WINDOWS\\Start Menu\\Programs\\Ciuki Game\\Extras","C:\\WINDOWS\\Start Menu\\Programs\\Ciuki Game"};
   for(unsigned i=0;i<sizeof(folders)/sizeof(*folders);i++)assert(RemoveDirectoryA(folders[i]));
   puts("PASS ShellExecute folders: Files launch, Explorer-class window and title, reuse, explore, other drive, refusal");
+  execute_directory();
   execute_dde();
 }
 /* fx-installers: a 16-bit NE image carrying a Windows 3.1 VS_VERSION_INFO

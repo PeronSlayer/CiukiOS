@@ -8,7 +8,7 @@
 #include "../../../sdk/win16/host/host.h"
 struct fixture {struct w16_mock mock;uint32_t tid,calls,trace,waits,faults;
     const uint8_t *dll,*dep;uint32_t dll_bytes,dep_bytes;uint16_t dll_cs,dep_cs;uint16_t wep_order[128];unsigned lib_entries,weps,dos_closes;struct w16_host *host;unsigned task,native_calls;uint32_t expected_error;uint32_t nested;
-    uint16_t saved_selector;unsigned free_fails,path_tried;};
+    uint16_t saved_selector;unsigned free_fails,path_tried;char launched[512];uint16_t launched_show;};
 static void *alloc(uint32_t n){return calloc(1,n);}
 static uint32_t tid(void *p){return ((struct fixture *)p)->tid;}
 static void wait_word(void *p,volatile uint32_t *v,uint32_t expected){(void)v;(void)expected;((struct fixture *)p)->waits++;}
@@ -54,9 +54,19 @@ static int probe(void *p,uint32_t address,uint32_t bytes,int write){
 }
 static void fault(void *p,const struct ciuki_w32_win16_args *r,const char *name){(void)r;if(strcmp(name,"int80-from-16bit"))fprintf(stderr,"fault %s\n",name);((struct fixture *)p)->faults++;}
 static void trace(void *p,const char *m,unsigned o,const char *n){(void)m;(void)o;(void)n;((struct fixture *)p)->trace++;}
+/* fx-installcompat: a Win32 image the 16-bit search finds in another
+ * directory than the typed name says (an IS5/IS3 engine started by WinExec). */
+static const uint8_t pe_child[68]={'M','Z',[60]=64,[64]='P','E'};
+static uint32_t launch_pe(void *p,const char *command,uint16_t show){
+    struct fixture *f=p;assert(strlen(command)<sizeof(f->launched));strcpy(f->launched,command);f->launched_show=show;return 33;
+}
 static uint32_t open_dll(void *p,const char *name,const uint8_t **bytes,uint32_t *size,char *path,uint32_t capacity) {
     struct fixture *f=p;
     if(!strcmp(name,"C:\\Program Files\\App\\PATHDL.DLL")){f->path_tried++;return 126;}
+    if(!strcmp(name,"pechild.EXE")) {
+        static const char found[]="C:\\Game Setup\\PECHILD.EXE";assert(capacity>=sizeof(found));
+        *bytes=pe_child;*size=sizeof(pe_child);memcpy(path,found,sizeof(found));return 0;
+    }
     assert(capacity>10);int dep=strstr(name,"DEPDLL")!=0;assert(dep || strstr(name,"FIXDLL"));
     *bytes=dep?f->dep:f->dll;*size=dep?f->dep_bytes:f->dll_bytes;memcpy(path,dep?"DEPDLL.DLL":"FIXDLL.DLL",11);return 0;
 }
@@ -318,7 +328,7 @@ int main(int argc,char **argv){
     struct fixture *f=calloc(1,sizeof(*f));f->tid=0x12340007;f->dll=dll;f->dll_bytes=(uint32_t)dll_bytes;f->dep=dep;f->dep_bytes=(uint32_t)dep_bytes;uint8_t *space=calloc(1,W16_MOCK_LINEAR_BYTES);
     w16_mock_init(&f->mock,space,alloc,free);struct w16_host *h=calloc(1,sizeof(*h));
     struct w16_host_ops ops={.tid=tid,.wait=wait_word,.wake=wake_word,.pause=pause_cpu,.resolve=resolve,.probe=probe,.fault=fault,.trace=trace,.dos=dos,
-        .load32=load32,.free32=free32,.proc32=proc32,.call32=call32,.call_sl=call_sl};
+        .load32=load32,.free32=free32,.proc32=proc32,.call32=call32,.call_sl=call_sl,.launch_pe=launch_pe};
     const struct w16_run_ops runs={run};
     assert(!w16_host_init(h,&ops,f,&w16_mock_memory_ops,&f->mock,&w16_ldt_mock_ops,&f->mock,&runs,f,open_dll,f));
     unsigned i;
@@ -350,6 +360,17 @@ int main(int argc,char **argv){
     /* A callback enters the actual dispatcher and returns through stub 0. */
     assert(w16_host_enter(h,i));if(!cycle)review(f,h,i);uint32_t result;
     uint16_t ds=h->tasks[i].dgroup;
+    if(!cycle) {
+        /* fx-installcompat: KERNEL.WinExec of a Win32 image starts the file
+         * the 16-bit search found, by its full quoted path, with the tail and
+         * show command; before, CreateProcess got the typed "pechild.EXE"
+         * and searched again in the Win32 order. */
+        memcpy(address(f,ds,820,11),"pechild /s",11);
+        uint16_t exec[]={ds,820,3};
+        assert((service(f,h,i,"KERNEL",166,exec,3)&65535)==33);
+        assert(!strcmp(f->launched,"\"C:\\Game Setup\\PECHILD.EXE\" /s") && f->launched_show==3);
+        puts("PASS fx-installcompat Win16 WinExec: a Win32 child is the file the 16-bit search found, quoted, tail and show kept");
+    }
     memcpy(address(f,ds,600,10),"WINMEM32\0",9);
     memcpy(address(f,ds,640,20),"GetWinMem32Version",19);
     uint16_t get_module[]={ds,600};uint32_t module=service(f,h,i,"KERNEL",47,get_module,2)&65535;

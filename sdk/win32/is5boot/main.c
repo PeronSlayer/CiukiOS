@@ -278,10 +278,12 @@ void W32API entry(void) {
     stub[n]=0;
     /* A launcher may start the stub by bare name from its own directory:
      * Worms Armageddon's CD SETUP.EXE enters INSTALL\ and runs "install.exe"
-     * (lpCurrentDirectory). CreateProcess resolves such a name against the
-     * current directory (Microsoft Learn, CreateProcessA lpApplicationName /
-     * lpCommandLine search order), so the stub path is made absolute the
-     * same way before its directory is taken as the source. */
+     * (lpCurrentDirectory). The kernel's CreateProcess names every searched
+     * image fully qualified in the parent's context (fx-installcompat,
+     * src/kernel/proc/win32/process.c qualified_image), so the stub path
+     * normally arrives absolute; a name that still is relative (a native
+     * launch by bare name) is completed against this process's current
+     * directory before its directory is taken as the source. */
     if(n){
         char full[IS5_PATH];DWORD m=GetFullPathNameA(stub,sizeof(full),full,0);
         if(m && m<sizeof(full)){for(unsigned i=0;i<=m;i++)stub[i]=full[i];}

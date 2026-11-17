@@ -46,8 +46,17 @@ static void registry_launch(void)
     }
     DWORD h,type=0,n=260;char text[260];assert(!RegOpenKeyA(0x80000002u,"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\HalfLifeFixture",&h));
     assert(!RegQueryValueExA(h,"UninstallString",0,&type,text,&n) && strstr(text,"uninstall.exe\" /remove"));assert(!RegCloseKey(h));
+    /* fx-installcompat: a bare name present in lpDirectory is started from
+     * there, fully qualified, without App Paths (Wine shlexec.c
+     * SHELL_FindExecutable); App Paths is exercised from a directory that
+     * does not hold hl.exe, where the ordinary search fails. */
+    {
+        SHELL_EXECUTE run={.size=sizeof(run),.file="hl.exe",.parameters=arguments,.directory=folder,.show=1};
+        assert(ShellExecuteExA(&run) && !strcmp(host_last_exe,target) && !host_last_environment[0]);
+    }
+    const char *elsewhere="C:\\WINDOWS";
     for(unsigned i=0;i<2;i++) {
-        SHELL_EXECUTE run={.size=sizeof(run),.file=i?"hl":"hl.exe",.parameters=arguments,.directory=folder,.show=1};
+        SHELL_EXECUTE run={.size=sizeof(run),.file=i?"hl":"hl.exe",.parameters=arguments,.directory=elsewhere,.show=1};
         host_spawn_failures=1;host_spawn_error=2;assert(ShellExecuteExA(&run));
         assert(!strcmp(host_last_exe,target));
         assert(strstr(host_last_environment,"KEEP=unchanged\n"));
@@ -56,7 +65,7 @@ static void registry_launch(void)
     unsigned spawned=host_spawned;
     SHELL_EXECUTE run={.size=sizeof(run),.file=target,.parameters=arguments,.directory=folder,.show=1};
     host_spawn_failures=1;host_spawn_error=2;assert(!ShellExecuteExA(&run) && GetLastError()==2 && host_spawned==spawned);
-    run.file="hl.exe";host_spawn_failures=1;host_spawn_error=5;
+    run.file="hl.exe";run.directory=elsewhere;host_spawn_failures=1;host_spawn_error=5;
     assert(!ShellExecuteExA(&run) && GetLastError()==5 && host_spawned==spawned);
     assert(!RegOpenKeyA(0x80000002u,application,&h));assert(!RegDeleteValueA(h,"Path"));assert(!RegCloseKey(h));
     host_spawn_failures=1;host_spawn_error=2;assert(ShellExecuteExA(&run) && !host_last_environment[0]);

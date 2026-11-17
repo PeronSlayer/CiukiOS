@@ -248,6 +248,34 @@ void W32API GetStartupInfoW(struct startup_a *out) {
   out->title = (char *)p->WindowTitle.Buffer;
 }
 
+/* fx-installcompat: WinExec and LoadModule return once the child is ready
+ * for input. Microsoft Learn, WinExec: "The WinExec function returns when the
+ * started process calls the GetMessage function or a time-out limit is
+ * reached"; Wine 10.0 dlls/kernel32/process.c (WinExec, LoadModule,
+ * wait_input_idle) waits up to 30 seconds through USER's WaitForInputIdle
+ * when user32 is loaded in the caller. Installers and autorun launchers
+ * look for the child's window or start a DDE conversation right after
+ * the call. A child without a message queue answers at once
+ * (ERROR_NOT_GUI_PROCESS), as before. */
+/* Weak for the hosted kernel32 harnesses that link only this unit's peers. */
+extern HANDLE W32API GetModuleHandleA(const char *) __attribute__((weak));
+extern void *W32API GetProcAddress(HANDLE, const char *) __attribute__((weak));
+static void wait_input_idle(HANDLE process) {
+  HANDLE user = GetModuleHandleA && GetProcAddress ? GetModuleHandleA("user32.dll") : 0;
+  DWORD(W32API * wait)(HANDLE, DWORD) =
+      user ? (DWORD(W32API *)(HANDLE, DWORD))GetProcAddress(user, "WaitForInputIdle") : 0;
+  if (wait) {
+    DWORD error = GetLastError();
+    wait(process, 30000);
+    SetLastError(error);
+  }
+}
+static DWORD started(struct process_info *info) {
+  wait_input_idle(info->process);
+  CloseHandle(info->process);
+  CloseHandle(info->thread);
+  return 33;
+}
 DWORD W32API WinExec(const char *command, unsigned show) {
   struct startup_a startup = {
       .size = sizeof(startup), .flags = 1, .show = (uint16_t)show};
@@ -256,7 +284,63 @@ DWORD W32API WinExec(const char *command, unsigned show) {
     DWORD error = GetLastError();
     return error < 32 ? error : 11;
   }
-  CloseHandle(info.process);
-  CloseHandle(info.thread);
-  return 33;
+  return started(&info);
+}
+/* fx-installcompat: LoadModule (Microsoft Learn: "provided only for
+ * compatibility with 16-bit versions of Windows"; LOADPARMS32 = environment,
+ * Pascal-style command tail with its length byte, two-WORD show block,
+ * reserved; a name without a path is searched in the CreateProcess order).
+ * Wine 10.0 dlls/kernel32/process.c: the module is the first match of the
+ * CreateProcess search with ".exe", then the name as given; the command line
+ * is that name, a space and the tail; the show command applies when given.
+ * The resolved name is quoted so a long name with spaces stays one token
+ * (our CreateProcess takes the module from lpApplicationName either way). */
+struct load_parameters {
+  void *environment;
+  const uint8_t *tail;
+  const uint16_t *show;
+  DWORD reserved;
+};
+extern DWORD W32API SearchPathA(const char *, const char *, const char *, DWORD,
+                                char *, char **) __attribute__((weak));
+DWORD W32API LoadModule(const char *name, void *block) {
+  const struct load_parameters *parameters = block;
+  if (!name)
+    return 2;
+  if (!parameters || !parameters->tail)
+    return 87;
+  if (!SearchPathA)
+    return 2;
+  char file[260];
+  DWORD n = SearchPathA(0, name, ".exe", sizeof(file), file, 0);
+  if (!n || n >= sizeof(file))
+    n = SearchPathA(0, name, 0, sizeof(file), file, 0);
+  if (!n || n >= sizeof(file)) {
+    DWORD error = n ? 206 : GetLastError();
+    return error && error < 32 ? error : 2;
+  }
+  DWORD length = parameters->tail[0];
+  char command[sizeof(file) + 256 + 4];
+  command[0] = '"';
+  w32_copy(command + 1, file, n);
+  command[n + 1] = '"';
+  command[n + 2] = ' ';
+  w32_copy(command + n + 3, parameters->tail + 1, length);
+  command[n + 3 + length] = 0;
+  struct startup_a startup = {.size = sizeof(startup)};
+  if (parameters->show) {
+    startup.flags = 1;
+    startup.show = parameters->show[1];
+  }
+  struct process_info info;
+  DWORD result;
+  if (CreateProcessA(file, command, 0, 0, 0, 0, parameters->environment, 0,
+                     &startup, &info))
+    result = started(&info);
+  else {
+    result = GetLastError();
+    if (result >= 32)
+      result = 11;
+  }
+  return result;
 }
