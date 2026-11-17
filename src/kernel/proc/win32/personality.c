@@ -68,9 +68,9 @@ void w32_thread_cleanup(struct proc_thread *t)
 #include "is5boot.h"
 /* f5-19b P6: the single process-creation choke point classifies every MZ
  * image (w32_win16_classify, f5-19a names). A Windows NE launched by a
- * process outside any Win16 group starts the builtin host image with the NE
- * as the process's retained snapshot (its image path stays the NE's, so the
- * runtime opens it through W32_LOADER); the kernel marks the process as the
+ * process outside any Win16 group starts the builtin host image (also the
+ * retained snapshot ntdll binds as the EXE, fx-is5win16b); its image path
+ * stays the NE's, so the host opens the NE through W32_LOADER; the kernel marks the process as the
  * host of a new group and reserves the arena before anything else is mapped.
  * A launch by a member of a group is refused by name (error 50); a missing
  * host image keeps today's Win16 refusal dialog (fx-autorun) by name. */
@@ -202,8 +202,16 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
     uint32_t endpoints[2];
     if(!err)err=w32_services_attach(p,endpoints);
     if(!err){extended.desktop_endpoint=endpoints[0];extended.w32srv_endpoint=endpoints[1];}
-    if(!err)err=w32_loader_snapshot(p,file,&p->w32_source);
-    if(!err)p->w32_source_bytes=file->bytes;
+    /* fx-is5win16b: the retained one-shot source is the image this spawn
+     * validated and mapped as the main module. ntdll's CiukiProcessStart
+     * loads the image path as its EXE through W32_LDR_OPEN and binds the
+     * returned bytes to the seed view; for a Win16 host that is the host
+     * PE, never the NE (whose bytes failed the PE check with error 193:
+     * no Win16 program had ever started on the real kernel). The image
+     * path stays the NE's, so the host finds its program in ImagePathName
+     * and reads it through an ordinary, authorized W32_LDR_OPEN. */
+    if(!err)err=w32_loader_snapshot(p,image,&p->w32_source);
+    if(!err)p->w32_source_bytes=image->bytes;
     if(!err){
         unsigned n=0;
         do{err=ua_read(p->memory,p->w32_source_name+n,params->image_path+n,1);if(err)break;}

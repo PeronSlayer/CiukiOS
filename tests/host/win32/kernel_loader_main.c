@@ -457,6 +457,57 @@ static int unicode_paths(void) {
     CHECK(FreeLibrary(h));w32_ldr_shutdown(&loader);RtlDestroyHeap(host.peb.ProcessHeap);host.peb.ProcessHeap=0;
     puts("PASS kernel32 ACP1252 UTF8 module path round trip");return 0;
 }
+/* fx-is5win16b: a Windows NE (an InstallShield 5 stub) launched through
+ * the real CreateProcess transaction starts the Win16 host; the real
+ * ntdll start then binds the host's main module from that process's own
+ * W32_LOADER snapshot (CiukiProcessStart's order: builtin store, then
+ * w32_ciuki_start on the image path, command line and directory the
+ * kernel wrote). The host then reads its program by path and takes the
+ * IS5 fallback the way sdk/win16/host/main.c is5_fallback does: one
+ * kernel record and CreateProcessA of the bootstrap. The old kernel kept
+ * the NE as the snapshot: ntdll refused it with pe-signature/193. */
+extern void w32_kernel_model_win16_launch(const char *,const char *,char *,unsigned,char *,unsigned,
+                                          uint32_t *,uint32_t *,uint32_t *);
+extern void w32_kernel_model_win16_child(const char *,const char *);
+static int win16_host(const char *image) {
+    char path[778],command[1024];uint32_t pid,tid,host_image;
+    w32_kernel_model_win16_launch(image,"\"C:\\SETUP.EXE\" -SMS",path,sizeof(path),command,sizeof(command),
+                                  &pid,&tid,&host_image);
+    host.teb.ClientId.UniqueProcess=(void *)(uintptr_t)pid;
+    host.teb.ClientId.UniqueThread=(void *)(uintptr_t)tid;
+    struct w32_loader loader;w32_ldr_init(&loader,&host.services,&host.peb);
+    struct w32_file manifest;CHECK(w32_ciuki_store(&loader,&manifest));
+    struct w32_module *main=0;
+    NTSTATUS status=w32_ciuki_start(&loader,&host.peb,path,command,"C:\\","A=B\0\0",&main);
+    if(status){printf("REFUSE win16-host-start status=%08x\n",(unsigned)status);return 1;}
+    /* The main module is the host PE the kernel mapped (its seed view is
+     * reused, not a second copy) under the stub's own image path. */
+    CHECK(main && loader.main==main && (uint32_t)(uintptr_t)main->pe.image==host_image);
+    CHECK(host.peb.ImageBaseAddress==main->pe.image);
+    const UNICODE_STRING *name=&host.peb.ProcessParameters->ImagePathName;
+    CHECK(name->Length/2==w32_strlen(path));
+    for(unsigned i=0;path[i];i++)CHECK(name->Buffer[i]==(unsigned char)path[i]);
+    printf("PASS win16 host start main=%08x image=%s\n",host_image,path);
+    /* The host reads its NE by that path through an ordinary W32_LOADER
+     * open (main.c open_image). */
+    struct w32_file stub={0};
+    CHECK(host.services.open(host.services.opaque,path,&stub) && stub.size>=0x80);
+    uint32_t ne=w32_u32(stub.bytes+60);
+    CHECK(stub.bytes[0]=='M'&&stub.bytes[1]=='Z'&&ne+2<=stub.size&&stub.bytes[ne]=='N'&&stub.bytes[ne+1]=='E');
+    host.services.close(host.services.opaque,&stub);
+    puts("PASS win16 host reads its NE by path");
+    /* is5_fallback: the record, then the bootstrap as a CreateProcess child
+     * (the W32_PROCESS record kernel32 CreateProcessA sends; this H0 model
+     * cannot hand the kernel pointers into the host's native stack). */
+    w32_diag("is5",path,"win16-load-error:11");
+    char fallback[512];snprintf(fallback,sizeof(fallback),"\"%s\" -SMS",path);
+    w32_kernel_model_win16_child("C:\\System\\Win32\\is5boot.exe",fallback);
+    puts("PASS win16 host IS5 fallback record and bootstrap child");
+    w32_ldr_shutdown(&loader);
+    if(host.peb.ProcessHeap)RtlDestroyHeap(host.peb.ProcessHeap);
+    host.peb.ProcessHeap=0;
+    return 0;
+}
 int main(int argc, char **argv) {
     if (argc < 4)
         return 2;
@@ -522,6 +573,7 @@ int main(int argc, char **argv) {
         w32_kernel_model_finish();return 0;
     }
     if(!w32_strcmp(argv[2],"spawn-edges")){w32_kernel_model_spawn_edges();w32_kernel_model_finish();return 0;}
+    if(!w32_strcmp(argv[2],"win16-host")){int result=win16_host(argv[3]);w32_kernel_model_finish();return result;}
     if(!w32_strcmp(argv[2],"spawn")){w32_kernel_model_spawn_test();w32_kernel_model_finish();return 0;}
     if(!w32_strcmp(argv[2],"upper-store-baseline")||!w32_strcmp(argv[2],"upper-store-dsetup")||!w32_strcmp(argv[2],"upper-store-dsetup32")){
         const char *name=!w32_strcmp(argv[2],"upper-store-baseline")?0:

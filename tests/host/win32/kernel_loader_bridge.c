@@ -225,6 +225,9 @@ void w32_kernel_model_init(const char *root, uint32_t *pid, uint32_t *tid) {
     *tid = model_thread->tid;
     sync_from_kernel();
 }
+/* fx-is5win16b: the Win16 launch below moves the model into the spawned
+ * host process; its launcher is discarded with it at the end. */
+static struct process *model_launcher;
 void w32_kernel_model_finish(void) {
     sync_to_kernel();
     printf("KERNEL_MODEL peak_pages=%u peak_bytes=%u cow_credits=%u loader_calls=%u vm_calls=%u "
@@ -233,6 +236,7 @@ void w32_kernel_model_finish(void) {
            operations[W32_VM_ALLOC], operations[W32_VM_PROTECT], operations[W32_WORD]);
     g_current = &controller;
     proc_discard(model_process);
+    if (model_launcher) { proc_discard(model_launcher); model_launcher = 0; }
     for (unsigned i = 0; i < mirror_count; i++)
         CHECK(!munmap((void *)(uintptr_t)mirrors[i], PAGE_SIZE));
     mirror_count = 0;
@@ -357,4 +361,78 @@ void w32_kernel_model_spawn_edges(void){
     CHECK(pages_used==pages&&w32_accounts.objects==objects&&w32_accounts.handles==handles&&heap_blocks==blocks);
     struct ciuki_w32_vm release={.address=scratch.address,.flags=W32_MEM_RELEASE};CHECK(!w32_vm_free(model_process->memory,&release));
     sync_from_kernel();printf("PASS kernel32 search precedence=5 access-denied stop ELF suspension=120 spawn failures=%u handle/exit races rollback\n",failures);
+}
+
+/* fx-is5win16b: a Windows NE launched through the real CreateProcess
+ * transaction (W32_PROCESS -> process.c -> w32_spawn) by a process outside
+ * any Win16 group. The model then continues as the spawned Win16 host, so
+ * the caller runs the real ntdll start (w32_ciuki_start) over that
+ * process's own retained source, seed views and W32_LOADER, the way
+ * CiukiProcessStart does on the real kernel. */
+void w32_kernel_model_win16_launch(const char *image, const char *command, char *image_path,
+                                   unsigned path_cap, char *command_line, unsigned command_cap,
+                                   uint32_t *pid, uint32_t *tid, uint32_t *host_image) {
+    struct ciuki_w32_vm scratch={.bytes=4096,.flags=W32_MEM_RESERVE|W32_MEM_COMMIT,.protect=W32_PAGE_READWRITE};
+    CHECK(!w32_vm_alloc(model_process->memory,&scratch));
+    CHECK(strlen(image)<256 && strlen(command)<256);
+    CHECK(!ua_write(model_process->memory,scratch.address,image,(uint32_t)strlen(image)+1));
+    CHECK(!ua_write(model_process->memory,scratch.address+256,command,(uint32_t)strlen(command)+1));
+    CHECK(!ua_write(model_process->memory,scratch.address+512,"A=B\0\0",5));
+    struct ciuki_w32_spawn_args a={.image=scratch.address,.command=scratch.address+256,
+        .environment=scratch.address+512,.environment_bytes=5};
+    CHECK(!w32_process_call(model_thread,&a));
+    if(a.error){printf("REFUSE win16-launch error=%u\n",a.error);exit(1);}
+    struct process *child=proc_find(a.pid);
+    CHECK(child && child->published && child->personality==PROC_WIN32 && w32_win16_host(child));
+    CHECK(!w32_handle_close(model_process,a.process_handle)&&!w32_handle_close(model_process,a.thread_handle));
+    struct ciuki_w32_vm release={.address=scratch.address,.flags=W32_MEM_RELEASE};
+    CHECK(!w32_vm_free(model_process->memory,&release));
+    /* Mirrors belong to one address space: drop the launcher's first. */
+    sync_to_kernel();
+    for (unsigned i = 0; i < mirror_count; i++)
+        CHECK(!munmap((void *)(uintptr_t)mirrors[i], PAGE_SIZE));
+    mirror_count = 0;
+    model_launcher = model_process;
+    model_process = child;
+    model_thread = proc_thread_find(child, a.tid);
+    CHECK(model_thread);
+    g_current = model_thread->task;
+    g_current->state = T_RUNNING;
+    struct ciuki_w32_vm transport = {.address = 0x60000000, .bytes = 4096,
+                                     .flags = W32_MEM_RESERVE | W32_MEM_COMMIT, .protect = W32_PAGE_READWRITE};
+    CHECK(!w32_vm_alloc(child->memory, &transport));
+    record_va = transport.address;
+    uint32_t parameters=0;struct ciuki_w32_parameters core;
+    CHECK(!ua_read(child->memory,&parameters,child->w32_peb+0x10,4));
+    CHECK(!ua_read(child->memory,&core,parameters,sizeof(core)));
+    for(unsigned i=0;;i++){CHECK(i<path_cap&&!ua_read(child->memory,image_path+i,core.image_path+i,1));if(!image_path[i])break;}
+    for(unsigned i=0;;i++){CHECK(i<command_cap&&!ua_read(child->memory,command_line+i,core.command_line+i,1));if(!command_line[i])break;}
+    *pid=child->pid;*tid=model_thread->tid;*host_image=child->w32_image;
+    printf("WIN16_LAUNCH pid=%u image=%s host_image=%08x source_bytes=%u\n",child->pid,image_path,child->w32_image,child->w32_source_bytes);
+    sync_from_kernel();
+}
+/* The bootstrap a Win16 host starts (main.c is5_fallback): the record
+ * kernel32 CreateProcessA sends, from the host's thread. The child is a
+ * member of the host's group, never its host, never attached. */
+void w32_kernel_model_win16_child(const char *image, const char *command) {
+    struct ciuki_w32_vm scratch={.bytes=4096,.flags=W32_MEM_RESERVE|W32_MEM_COMMIT,.protect=W32_PAGE_READWRITE};
+    CHECK(!w32_vm_alloc(model_process->memory,&scratch));
+    CHECK(strlen(image)<256 && strlen(command)<1024);
+    CHECK(!ua_write(model_process->memory,scratch.address,image,(uint32_t)strlen(image)+1));
+    CHECK(!ua_write(model_process->memory,scratch.address+256,command,(uint32_t)strlen(command)+1));
+    CHECK(!ua_write(model_process->memory,scratch.address+2048,"A=B\0\0",5));
+    struct ciuki_w32_spawn_args a={.image=scratch.address,.command=scratch.address+256,
+        .environment=scratch.address+2048,.environment_bytes=5};
+    CHECK(!w32_process_call(model_thread,&a));
+    if(a.error){printf("REFUSE is5-fallback spawn error=%u\n",a.error);exit(1);}
+    struct process *child=proc_find(a.pid);
+    CHECK(child && child->published && child->personality==PROC_WIN32);
+    CHECK(child->ppid==model_process->pid && w32_win16_member(child) && !w32_win16_host(child));
+    CHECK(child->w32->w16_group==model_process->w32->w16_group && !child->w32->w16_attached);
+    printf("WIN16_CHILD pid=%u image=%s member=1 host=0\n",child->pid,child->w32_source_name);
+    CHECK(!w32_handle_close(model_process,a.process_handle)&&!w32_handle_close(model_process,a.thread_handle));
+    proc_discard(child);
+    struct ciuki_w32_vm release={.address=scratch.address,.flags=W32_MEM_RELEASE};
+    CHECK(!w32_vm_free(model_process->memory,&release));
+    sync_from_kernel();
 }

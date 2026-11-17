@@ -407,45 +407,58 @@ static int ansi(const UNICODE_STRING *text,char *out,unsigned capacity) {
     int n=WideCharToMultiByte(0,0,text->Buffer,text->Length/2,out,(int)capacity-1,0,0);
     if(n<0 || (!n && text->Length))return 0;out[n]=0;return 1;
 }
+/* fx-is5win16b: every way this host can stop before an admitted
+ * InstallShield 5 stub runs (host initialisation or USER binding refused,
+ * the stub unreadable, the Win16 loader refusing it) takes the logged
+ * fallback with the step and its error, never a silent exit:
+ *   reason=win16-host-init:N | win16-host-bind:N | win16-open-error:N |
+ *          win16-load-error:N | missing-import:MODULE.entry
+ * Any other program keeps exiting with the error. */
+static void host_stop(int is5,const char *path,const char *tail,const char *step,uint32_t error) {
+    if(!is5)ExitProcess(error);
+    char reason[48];unsigned at=0;
+    while(step[at] && at<32){reason[at]=step[at];at++;}
+    reason[at++]=':';
+    char digits[10];unsigned d=0;uint32_t value=error;
+    do{digits[d++]=(char)('0'+value%10);value/=10;}while(value);
+    while(d)reason[at++]=digits[--d];
+    reason[at]=0;is5_fallback(path,tail,reason);
+}
 void W32API entry(void) {
-    struct native_host *n=HeapAlloc(GetProcessHeap(),8,sizeof(*n));if(!n)ExitProcess(8);
+    /* The program and its tail come first: the IS5 decision needs them
+     * whatever the host's own state (fx-is5win16b). */
+    struct w32_process_parameters *parameters=NtCurrentTeb()->ProcessEnvironmentBlock->ProcessParameters;
+    char path[W16_MODULE_PATH],command[512],resolved[W16_MODULE_PATH];
+    if(!ansi(&parameters->ImagePathName,path,sizeof(path)) || !ansi(&parameters->CommandLine,command,sizeof(command)))ExitProcess(87);
+    const char *tail=command;
+    if(*tail=='"'){tail++;while(*tail && *tail!='"')tail++;if(*tail)tail++;}
+    else while(*tail && *tail!=' ' && *tail!='\t')tail++;
+    while(*tail==' ' || *tail=='\t')tail++;
+    int is5=is5_image(path);
+    struct native_host *n=HeapAlloc(GetProcessHeap(),8,sizeof(*n));if(!n)host_stop(is5,path,tail,"win16-host-init",8);
     n->gate.gate=gate;
     struct w16_host_ops ops={.tid=tid,.wait=wait_word,.wake=wake_word,.pause=pause_cpu,.resolve=resolve,.probe=probe,
         .worker=worker,.queue_count=queue_count,.launch_pe=launch_pe,.fault=fault,.dos=dos,.trace=trace,.demand=demand,
         .nudge=nudge,.ack_nudge=ack_nudge,.reap=reap,
         .load32=load32,.free32=free32,.proc32=proc32,.call32=call32,.call_sl=call_sl};
     uint32_t error=w16_host_init(&n->host,&ops,n,&memory,n,&w16_ldt_real_ops,&n->gate,&w16_run_real_ops,&n->gate,open_image,n);
-    if(error){fault(n,0,"win16-host-authority-or-initialization");ExitProcess(error);}
+    if(error){fault(n,0,"win16-host-authority-or-initialization");host_stop(is5,path,tail,"win16-host-init",error);}
     active=n;
     uintptr_t provider=resolve(n,"kernel32.dll","CiukiSetWin16ThunkProvider");
     if(provider)((void (W32API *)(const struct ciuki_win16_thunk_provider *))provider)(&thunk_provider);
     uintptr_t hook=resolve(n,"user32.dll","CiukiUserSetWaitHooks");
-    if(!hook || !w16ui_bind_controls(&n->host.ui))ExitProcess(127);
+    if(!hook || !w16ui_bind_controls(&n->host.ui))host_stop(is5,path,tail,"win16-host-bind",127);
     ((void (W32API *)(const struct u32_wait_hooks *))hook)(&hooks);
-    struct w32_process_parameters *parameters=NtCurrentTeb()->ProcessEnvironmentBlock->ProcessParameters;
-    char path[W16_MODULE_PATH],command[512],resolved[W16_MODULE_PATH];
-    if(!ansi(&parameters->ImagePathName,path,sizeof(path)) || !ansi(&parameters->CommandLine,command,sizeof(command)))ExitProcess(87);
     w16_copy(n->application,path,sizeof(path));
-    const char *tail=command;
-    if(*tail=='"'){tail++;while(*tail && *tail!='"')tail++;if(*tail)tail++;}
-    else while(*tail && *tail!=' ' && *tail!='\t')tail++;
-    while(*tail==' ' || *tail=='\t')tail++;
     const uint8_t *bytes;uint32_t size;error=open_image(n,path,&bytes,&size,resolved,sizeof(resolved));
-    if(error)ExitProcess(error);
-    int is5=is5_image(path);
+    if(error)host_stop(is5,path,tail,"win16-open-error",error);
     if(is5)is5_check(n,path,bytes,size,tail);
     char *environment=GetEnvironmentStringsA();unsigned task;
     error=w16_host_task(&n->host,bytes,size,path,tail,environment,(uint16_t)parameters->ShowWindowFlags,&task);
     if(environment)FreeEnvironmentStringsA(environment);
     /* A stub the Win16 loader refuses (no code, a refused segment) also
      * keeps the bootstrap path, named by the loader's error. */
-    if(error && is5) {
-        char reason[32]="win16-load-error:";unsigned at=17,value=error;char digits[10];unsigned d=0;
-        do{digits[d++]=(char)('0'+value%10);value/=10;}while(value);
-        while(d)reason[at++]=digits[--d];
-        reason[at]=0;is5_fallback(path,tail,reason);
-    }
-    if(error)ExitProcess(error);
+    if(error)host_stop(is5,path,tail,"win16-load-error",error);
     uint32_t workers;
     while((workers=__atomic_load_n(&n->worker_count,__ATOMIC_ACQUIRE)))wait_word(n,&n->worker_count,workers);
     for(unsigned i=0;i<W16_TASKS_MAX;i++)reap(n,i);

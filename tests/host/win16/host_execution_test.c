@@ -367,6 +367,18 @@ int main(int argc,char **argv){
         assert(!ne_load_policy_ex(plan,NE_POLICY_USE32,&error));
         assert(w16_host_task(h,priority,(uint32_t)n,"PRIORITY.EXE","","A=B\0",1,&i)==11);
         free(plan);free(priority);
+        /* fx-is5win16b: the acc-installshield5 stub (scripts/test/
+         * iso_fixtures.py is5_ne_stub: a 256-byte Windows NE header, no
+         * segments, no entry point) has no missing builtin import, and the
+         * Win16 loader refuses it, so the host takes the logged
+         * win16-load-error fallback (main.c) and starts no task. */
+        uint8_t stub[256]={0};stub[0]='M';stub[1]='Z';put(stub+60,4,0x80);stub[0x80]='N';stub[0x81]='E';
+        put(stub+0x80+36,2,64);put(stub+0x80+64,2,4);stub[0x80+54]=2;
+        char none[64];
+        assert(w16_host_missing_import(h,stub,sizeof(stub),none,sizeof(none))!=1);
+        unsigned refused=W16_TASKS_MAX;uint32_t load=w16_host_task(h,stub,sizeof(stub),"D:\\SETUP.EXE","","A=B\0",1,&refused);
+        assert(load);for(unsigned t=0;t<W16_TASKS_MAX;t++)assert(!(h->tasks[t].flags&W16_TASK_LIVE));
+        printf("PASS fx-is5win16b header-only IS5 stub: no missing import, Win16 load error %u (host fallback)\n",load);
     }
     assert(!w16_host_task(h,image,(uint32_t)n,"FIXTURE.EXE"," /fixture","A=B\0",1,&i));
     f->host=h;f->task=i;

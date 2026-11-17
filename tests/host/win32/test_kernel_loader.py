@@ -219,6 +219,39 @@ class KernelLoaderTests(unittest.TestCase):
         builtins.build(self.images/'System/Win32')
         self.assertIn("PASS kernel32 kernel CreateProcess",self.command("spawn",self.images/'console.exe'))
 
+    def test_win16_host_starts_on_kernel_spawn_and_takes_is5_fallback(self):
+        """fx-is5win16b: a Windows NE launched through the real CreateProcess
+        transaction starts the Win16 host, and the real ntdll start binds
+        the host PE from that process's retained snapshot (the old kernel
+        kept the NE there: pe-signature, error 193, "SETUP.EXE is not a
+        valid Win32 application", acc-installshield5). The host then reads
+        its NE by path and takes the IS5 fallback: one record, is5boot as
+        a child of the host, member of its group."""
+        import shutil
+        from scripts.win16 import host as win16host
+        builtins.build(self.images/'System/Win32')
+        root=self.out/'win16-root';shutil.rmtree(root,ignore_errors=True)
+        shutil.copytree(self.images/'System/Win32',root/'System/Win32')
+        win16host.build(self.out/'win16-host')
+        (root/'System/Win16').mkdir(parents=True)
+        shutil.copyfile(self.out/'win16-host/win16host.exe',root/'System/Win16/win16host.exe')
+        shutil.copyfile(self.images/'console.exe',root/'System/Win32/is5boot.exe')
+        # The acc-installshield5 medium itself: a header-only Windows NE
+        # (no code) beside SETUP.INS and an _INST32I.EX_ engine archive.
+        from scripts.test import iso_fixtures
+        for name,data in iso_fixtures.is5_files().items():(root/name).write_bytes(data)
+        out=self.command('win16-host',root/'SETUP.EXE',root=root)
+        self.assertRegex(out,r'\[win32\] is5 path=win16 pid=\d+')
+        self.assertRegex(out,r'\[win32\] win16 host pid=\d+ group=\d+ gen=\d+ arena=00010000\+90000')
+        self.assertIn('PASS win16 host start main=00400000 image=/SETUP.EXE',out)
+        self.assertIn('PASS win16 host reads its NE by path',out)
+        self.assertRegex(out,r'\[win32\] is5 path=fallback reason=win16-load-error:11 module=SETUP.EXE pid=\d+')
+        self.assertIn('WIN16_CHILD',out)
+        self.assertIn('PASS win16 host IS5 fallback record and bootstrap child',out)
+        self.assertNotIn('pe-signature',out)
+        self.assertNotIn('error=193',out)
+        shutil.rmtree(root,ignore_errors=True)
+
     def test_kernel32_search_and_spawn_exit_races(self):
         builtins.build(self.images/'System/Win32')
         source=self.out/'native-child.c';source.write_text('void _start(void) { for (;;) {} }\n')

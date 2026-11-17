@@ -351,3 +351,15 @@ caller sees the same lifetime as before. Host traces of original stubs
 `[CommandLine]` section, or the engine arguments on its command line; the
 original stub writes whichever its version uses. See
 `docs/validation/fx-is5win16.md`.
+
+## The Win16 host on the real kernel (fx-is5win16b, 2026-11-17)
+
+QEMU acceptance showed that no Win16 program had ever started on the real
+kernel: the spawn retained the NE as the process's loader snapshot, ntdll
+loaded it as the EXE and refused it (`pe-signature`, error 193, "SETUP.EXE
+is not a valid Win32 application"). The retained snapshot is now the host
+image the kernel mapped; the image path stays the stub's. The host also takes
+the fallback when it stops before the stub runs, naming the step:
+`reason=win16-host-init:N`, `win16-host-bind:N`, `win16-open-error:N`,
+besides `win16-load-error:N` and `missing-import:MODULE.entry`. See
+`docs/validation/fx-is5win16b.md`.

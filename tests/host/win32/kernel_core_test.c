@@ -427,8 +427,11 @@ static bool is5_siblings, is5_helper_missing, is5_cleanup_record, w16_host_prese
 static const char *is5_record;
 static void is5_klog(const char *fmt){if(!strncmp(fmt,"[win32] is5 path=",17))is5_record=fmt;}
 static uint8_t is5_ini[0x2400]="[file0]\r\nmain=C:\\TEMP\\_INS1234._MP\r\nexeostype=1\r\nalt0=C:\\TEMP\\ZDataI51.dll\r\nalt1=C:\\TEMP\\_WUTL951.DLL\r\n";
+/* fx-is5win16b: the stub as the host process reopens it by its path. */
+static const uint8_t *is5_stub;
 static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
     (void)cwd;
+    if(is5_stub && !strcmp(path,"/setup.exe")){*out=(struct ciuki_file){(void *)is5_stub,0x2400,pe_read,0};return 0;}
     if(!strcmp(path,"/WINDOWS/_delis43.ini")) {
         if(!is5_cleanup_record)return -ENOENT;
         *out=(struct ciuki_file){is5_ini,(uint32_t)strlen((char *)is5_ini),pe_read,0};return 0;
@@ -505,6 +508,27 @@ static void test_is5_spawn(void) {
         is5_record=0;w32_diagnostic_record(t,&d);
         CHECK(is5_record && !strcmp(is5_record,"[win32] is5 path=fallback reason=%s module=%s pid=%u"));
         is5_record=0;w32_diagnostic_record(t,&d);CHECK(!is5_record);
+        /* fx-is5win16b: ntdll's CiukiProcessStart loads the image path as
+         * its EXE (W32_LDR_OPEN, then W32_LDR_IMAGE). The retained snapshot
+         * it receives is the host PE the kernel mapped, and binding it
+         * reuses that seed view; the NE stays the image path and the host
+         * reads it by a second, ordinary open. The old kernel retained the
+         * NE here: ntdll refused it (pe-signature, error 193, "not a valid
+         * Win32 application") and no Win16 program ever started. */
+        struct task *saved=g_current;enum task_state state=t->task->state;
+        g_current=t->task;t->task->state=T_RUNNING;
+        struct ciuki_w32_loader_args exe={.action=W32_LDR_OPEN,.path=params.image_path};
+        CHECK(!w32_loader_call(t,&exe)&&exe.address&&exe.bytes==sizeof(pe_data)&&!p->w32_source);
+        uint8_t head[0x84];CHECK(!ua_read(p->memory,head,exe.address,sizeof(head)));
+        CHECK(head[0]=='M'&&head[1]=='Z'&&!memcmp(head+0x80,"PE\0\0",4));
+        struct ciuki_w32_loader_args bind={.action=W32_LDR_IMAGE,.source=exe.address,.bytes=exe.bytes};
+        CHECK(!w32_loader_call(t,&bind)&&bind.address==p->w32_image);
+        is5_stub=ne;
+        struct ciuki_w32_loader_args stub={.action=W32_LDR_OPEN,.path=params.image_path};
+        CHECK(!w32_loader_call(t,&stub)&&stub.address&&stub.address!=exe.address&&stub.bytes==sizeof(ne));
+        CHECK(!ua_read(p->memory,head,stub.address,sizeof(head)));
+        CHECK(head[0]=='M'&&head[1]=='Z'&&head[0x80]=='N'&&head[0x81]=='E');
+        is5_stub=0;t->task->state=state;g_current=saved;
     }
     proc_stop(p,0,0);proc_collect();
     w16_host_present=false;is5_helper_missing=false;on_klog=0;
