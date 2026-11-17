@@ -213,9 +213,45 @@ static void vbe_window_function_cpu(void)
         }
         CHECK(v->vbe_start==644*480+relocated && cur.tf.eax==0x12345678);
     }
+    /* fx-dosvesa2 (img55 trial, Duke Nukem 3D 800x600 under DOS/4GW:
+     * flips=0, the PM INT 10h counted once on the client path and once more
+     * in the real-mode BIOS as AX=C14Fh). The client owns its protected-mode
+     * INT 10h vector: DOS/4GW hooks it and passes VESA functions to real mode
+     * untranslated. Here the hook counts and IRETDs. BUILD's VES2.H
+     * setvisualpage calls the in-place entry with EAX=4F07h, EBX=0,
+     * ECX=start>>2 (all 32 bits), EDX=start>>18; vesasetactive the window
+     * entry with EAX=4F05h, EBX=0, EDX=bank. Both must reach the monitor
+     * without the client's vector (the old INT 10h entries left vbe_start
+     * and the bank unchanged here). */
+    static const uint8_t hook[] = {0xFF, 0x05, 0x00, 0x07, 0x03, 0x00,    /* inc dword [30700h] */
+                                   0xCF};                                 /* iretd */
+    uint32_t hooked = 0;
+    CHECK(!dosvm_write(v, 0x30500, hook, sizeof(hook)) && !dosvm_write(v, 0x30700, &hooked, 4));
+    struct dpmi_vec saved10 = v->dpmi.vec[0x10];
+    v->dpmi.vec[0x10] = (struct dpmi_vec){0x30500, DPMI_SEL(900)};
+    for (unsigned page = 0; page < 4; page++) {
+        uint32_t start = 644u * 480u * (page & 1 ? 2u : 1u), starts = v->video_starts;
+        unsigned entry = page < 2 ? 2 : 0;
+        if (page == 2) int10(v, 0x4F02, 0x0101, 0, 0);       /* a banked mode for the window entry */
+        pm_push(v, 0x30300);
+        cur.tf.cs = DPMI_SEL(900); cur.tf.eip = 0xF0000 + DOSVM_VBE_PM_TABLE + vm_u16(table + entry);
+        cur.tf.ds = DPMI_SEL(901); cur.tf.es = DPMI_SEL(901);
+        cur.tf.eax = entry ? 0x4F07 : 0x4F05; cur.tf.ebx = 0;
+        cur.tf.ecx = entry ? start >> 2 : 0; cur.tf.edx = entry ? start >> 18 : 2 + page;
+        for (traps = 0;;) {
+            struct gcpu_event ev; CHECK(if_cpu_run(v, &ev) == GCPU_TRAP && (ev.vector == 13 || ev.vector == 1) && ++traps < 32);
+            if (cur.tf.eip == 0x30300 && ev.vector == 13) break;
+            if (ev.vector == 1) debug_dr6 = ev.dr6;
+            step(v, ev.vector, ev.err);
+        }
+        CHECK(!dosvm_read(v, 0x30700, &hooked, 4) && !hooked && cur.tf.eax == (entry ? 0x4F07u : 0x4F05u));
+        if (entry) CHECK(v->vbe_start == start && v->video_starts == starts + 1);
+        else CHECK(v->vbe_bank == 2 + page);
+    }
+    v->dpmi.vec[0x10] = saved10;
     destroy(v, true); empty(); gcpu_done(); if_cpu_vm = 0;
     puts("PASS war2vbe WinFuncPtr on the CPU model: BH/BL/DX far call moves window A, A000h stores reach bank 3; "
-         "4F0Ah SetPrimaryPalette writes the DAC from a 32-bit client");
+         "4F0Ah SetPrimaryPalette writes the DAC from a 32-bit client; 4F0Ah start/window entries bypass a client INT 10h hook (fx-dosvesa2)");
 }
 #endif
 /* T23 c42f556e (docs/validation/t23-war2-fullscreen-2026-10-25.md): the
@@ -476,15 +512,19 @@ static void test_vbe_window(void)
     uint8_t rom[sizeof(stub) + 4]; CHECK(!dosvm_read(v, 0xF0100, rom, sizeof(rom)));
     CHECK(rom[0] == 0xCD && rom[1] == 0xFE && rom[2] == 0xCF && !memcmp(rom + 4, stub, sizeof(stub)));
     /* 4F0Ah: the real-mode pointer and length of the protected-mode table:
-     * SetWindow at 8, SetDisplayStart at 11h, SetPrimaryPalette at 1Ah, no
-     * ports/memory sub-table. BL other than 0 fails. */
+     * SetWindow at 8, SetDisplayStart at 12h, SetPrimaryPalette at 1Ch, no
+     * ports/memory sub-table. BL other than 0 fails. fx-dosvesa2: each entry
+     * far-calls its host stub (CALL 1FFFh:127h/128h/129h), never INT 10h. */
     f = vf(0x4F0A, 0, 0, 0); f.es = 0x1234; f.tf.edi = 0x5678;
     CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && f.es == 0xF000 &&
           (uint16_t)f.tf.edi == DOSVM_VBE_PM_TABLE && (uint16_t)f.tf.ecx == sizeof(vbe_pm_table));
     uint8_t pm[sizeof(vbe_pm_table)]; CHECK(!dosvm_read(v, 0xF0000 + DOSVM_VBE_PM_TABLE, pm, sizeof(pm)));
-    CHECK(vm_u16(pm) == 8 && vm_u16(pm + 2) == 0x11 && vm_u16(pm + 4) == 0x1A && vm_u16(pm + 6) == sizeof(vbe_pm_table)-4);
-    static const uint8_t set_window[] = {0x50, 0x66, 0xB8, 0x05, 0x4F, 0xCD, 0x10, 0x58, 0xC3};
-    CHECK(!memcmp(pm + 8, set_window, sizeof(set_window)) && pm[0x11] == 0x50 && pm[sizeof(vbe_pm_table)-5] == 0xC3);
+    CHECK(vm_u16(pm) == 8 && vm_u16(pm + 2) == 0x12 && vm_u16(pm + 4) == 0x1C && vm_u16(pm + 6) == sizeof(vbe_pm_table)-4);
+    static const uint8_t set_window[] = {0x50, 0x9A, 0x27, 0x01, 0x00, 0x00, 0xFF, 0x1F, 0x58, 0xC3};
+    CHECK(!memcmp(pm + 8, set_window, sizeof(set_window)) && pm[0x12] == 0x50 && pm[sizeof(vbe_pm_table)-5] == 0xC3);
+    CHECK(vm_u16(pm + 0x13 + 1) == DPMI_PM_VBE_START && vm_u16(pm + 0x13 + 5) == DPMI_HOST_CS &&
+          vm_u16(pm + 0x1D + 1) == DPMI_PM_VBE_PALETTE && vm_u16(pm + 0x1D + 5) == DPMI_HOST_CS);
+    for (unsigned i = 0; i + 1 < sizeof(vbe_pm_table); i++) CHECK(pm[i] != 0xCD || pm[i + 1] != 0x10);
     f = vf(0x4F0A, 1, 0, 0); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x014F);
     /* No window yet: 4F05h fails outside a VBE mode. */
     f = vf(0x4F05, 0, 0, 1); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x014F);

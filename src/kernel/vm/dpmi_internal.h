@@ -77,6 +77,12 @@ _Static_assert(((uint32_t)DPMI_TLB_SEG << 4) == (uint32_t)DPMI_TLB_PAGE << 12, "
 #define DPMI_PM_SAVE 0x124u             /* state save/restore (CALL FAR) */
 #define DPMI_PM_SOFTRET 0x125u          /* INT 1Ch/23h/24h reflected from real mode */
 #define DPMI_PM_MSDOS 0x126u            /* MS-DOS API extension (CALL FAR) */
+/* fx-dosvesa2: the VBE 4F0Ah protected-mode entries (vbe_pm.inc) far-call
+ * these from the client's own 32-bit code segment; the selector and offsets
+ * are assembled into the relocatable ROM table. */
+#define DPMI_PM_VBE_WINDOW 0x127u       /* Function 05h (CALL FAR, 32-bit) */
+#define DPMI_PM_VBE_START 0x128u        /* Function 07h, DX:CX dword offset */
+#define DPMI_PM_VBE_PALETTE 0x129u      /* Function 09h, ES:EDI selector */
 #define DPMI_PM_LIMIT 0x1FFu
 
 enum dpmi_kind { DPMI_FREE, DPMI_CLIENT, DPMI_FIXED, DPMI_DOS, DPMI_ALIAS, DPMI_HOST };

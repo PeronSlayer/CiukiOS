@@ -430,6 +430,29 @@ static int pmint_return(struct dosvm *v, struct v86_frame *f)
     return 0;
 }
 
+/* fx-dosvesa2: a VBE Function 0Ah entry (vbe_pm.inc) far-called its host
+ * stub from the client's 32-bit code segment, in place in the ROM or from a
+ * copy. Like a real VBE ROM's protected-mode code it bypasses the client's
+ * INT 10h vector: DOS/4GW hooks that vector and passes VESA functions to
+ * real mode untranslated, where the old private AX=C14Fh display start was
+ * an unknown function (Duke Nukem 3D at 800x600, img55 trial: flips=0).
+ * The entry is assembled for a 32-bit segment, so its far return is two
+ * dwords whatever the client's default width (VBE Core 3.0, p. 58). */
+_Static_assert(DPMI_HOST_CS == 0x1FFFu, "vbe_pm.inc HOST_CS");
+static int vbe_entry(struct dosvm *v, struct v86_frame *f, uint32_t off)
+{
+    struct v86_frame n = *f;
+    uint32_t eip, cs;
+    if (!dpmi_pop(v, &n, &eip, 4) || !dpmi_pop(v, &n, &cs, 4)) return dpmi_exception(v, f, 12, 0);
+    n.tf.eip = eip;
+    n.tf.cs = (uint16_t)cs;
+    int e = off == DPMI_PM_VBE_WINDOW ? dosvm_vbe_pm_window(v, &n) :
+            off == DPMI_PM_VBE_START ? dosvm_vbe_pm_start(v, &n) : dosvm_vbe_pm_palette(v, &n);
+    if (e < 0) return e;
+    *f = n;
+    return 0;
+}
+
 int dpmi_stub_trap(struct dosvm *v, struct v86_frame *f, uint32_t off)
 {
     if (off < DPMI_PM_INT + 256) return dpmi_default_int(v, f, (uint8_t)off, true);
@@ -445,6 +468,7 @@ int dpmi_stub_trap(struct dosvm *v, struct v86_frame *f, uint32_t off)
     case DPMI_PM_RAW: return dpmi_raw_to_real(v, f);
     case DPMI_PM_SAVE: return dpmi_far_return(v, f);
     case DPMI_PM_MSDOS: return msdos_entry(v, f);
+    case DPMI_PM_VBE_WINDOW: case DPMI_PM_VBE_START: case DPMI_PM_VBE_PALETTE: return vbe_entry(v, f, off);
     default: return dpmi_exception(v, f, 13, 0);
     }
 }
