@@ -251,7 +251,7 @@ static int root_node(struct fs_ro_volume *v, struct fs_ro_node *out)
     if (!e) { out->parent = out->id; memcpy(out->name, "/", 2); }
     return e;
 }
-static int readdir_raw(struct fs_ro_volume *v, uint64_t directory, struct fs_ro_cursor *c, struct fs_ro_node *out)
+static __attribute__((noinline)) int readdir_raw(struct fs_ro_volume *v, uint64_t directory, struct fs_ro_cursor *c, struct fs_ro_node *out)
 {
     struct iso_record dir; int e = record(v, directory, &dir); if (e) return e;
     if (!(dir.flags & 2)) return -FS_ENOTDIR;
@@ -302,7 +302,7 @@ static int readdir_raw(struct fs_ro_volume *v, uint64_t directory, struct fs_ro_
 struct iso_dir { uint32_t extent, bytes; };
 struct iso_p { uint32_t extent, size; uint8_t dir; char name[48]; };
 struct iso_j { uint32_t extent, size; uint8_t dir; const char *name; };
-static int dir_at(struct fs_ro_volume *v, uint32_t extent, struct iso_dir *d)
+static __attribute__((noinline)) int dir_at(struct fs_ro_volume *v, uint32_t extent, struct iso_dir *d)
 {
     uint8_t buf[ISO_BLOCK]; int e = block(v, extent, buf); if (e) return e;
     if (buf[0] < 34 || !(buf[25] & 2) || fs_rd32(buf + 2) != extent) return -FS_EIO;
@@ -322,7 +322,7 @@ static void p_name(const uint8_t *id, unsigned n, bool dir, char out[48])
     memcpy(out, id, n); out[n] = 0;
 }
 /* Next real record of a directory, one logical entry per record. */
-static int p_next(struct fs_ro_volume *v, const struct iso_dir *d, bool joliet, uint64_t *off, struct iso_p *o)
+static __attribute__((noinline)) int p_next(struct fs_ro_volume *v, const struct iso_dir *d, bool joliet, uint64_t *off, struct iso_p *o)
 {
     uint8_t buf[ISO_BLOCK];
     uint64_t span = ((uint64_t)d->bytes + ISO_BLOCK - 1) / ISO_BLOCK * ISO_BLOCK;
@@ -346,7 +346,7 @@ static int p_next(struct fs_ro_volume *v, const struct iso_dir *d, bool joliet, 
         return 0;
     }
 }
-static uint64_t dir_signature(struct fs_ro_volume *v, const struct iso_dir *d, bool joliet)
+static __attribute__((noinline)) uint64_t dir_signature(struct fs_ro_volume *v, const struct iso_dir *d, bool joliet)
 {
     uint64_t sum = 0, off = 0; struct iso_p p;
     for (unsigned n = 0; n < 4096 && !p_next(v, d, joliet, &off, &p); n++) {
@@ -355,7 +355,7 @@ static uint64_t dir_signature(struct fs_ro_volume *v, const struct iso_dir *d, b
     }
     return sum;
 }
-static bool match_child(struct fs_ro_volume *v, const struct iso_dir *jd, const struct iso_dir *pd,
+static __attribute__((noinline)) bool match_child(struct fs_ro_volume *v, const struct iso_dir *jd, const struct iso_dir *pd,
                         const struct iso_j *j, struct iso_p *hit)
 {
     struct iso_p p; uint64_t off = 0; bool found = false;
@@ -414,7 +414,7 @@ static void map_add(struct iso_state *s, uint32_t j, const struct iso_dir *p)
 /* Directory '..' records are not trusted (some masters write the directory's
  * own extent there, Linux isofs ignores them too), so the PVD counterpart of
  * each directory is recorded while its parent's entries are listed. */
-static void primary_alias(struct fs_ro_volume *v, uint64_t directory, struct fs_ro_node *n)
+static __attribute__((noinline)) void primary_alias(struct fs_ro_volume *v, uint64_t directory, struct fs_ro_node *n)
 {
     struct iso_state *s = v->state; struct iso_record dr, er; struct iso_dir pd;
     if (!s->pairing || record(v, directory, &dr) || dr.extended || record(v, n->id, &er) || er.extended) return;
