@@ -200,6 +200,7 @@ int w16ui_fail(struct w16ui *, uint32_t, const char *);
 uint8_t w16ui_ansi(uint16_t);
 int w16ui_handle32(struct w16ui *, unsigned, uint16_t, uintptr_t *);
 int w16ui_handle16(struct w16ui *, unsigned, uintptr_t, uint16_t *);
+int w16ui_window32(struct w16ui *, uint16_t, uintptr_t *);
 int w16ui_forget(struct w16ui *, unsigned, uint16_t);
 int w16ui_callback32(struct w16ui *, uint32_t, uint16_t, uintptr_t *);
 int w16ui_callback32_as(struct w16ui *,uint32_t,uint16_t,unsigned,uintptr_t *);
@@ -274,6 +275,9 @@ void w16ui_guest_free(struct w16ui *,uint16_t);
 uint32_t w16ui_native_size(struct w16ui *,uintptr_t);
 int w16ui_transfer_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
 int w16ui_transfer_owned(const struct w16ui_export *);
+/* fx-is5win16 (compat31.c): Windows 3.1 setup-stub USER/GDI exports. */
+int w16ui_compat_owned(const struct w16ui_export *);
+int w16ui_compat_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
 int w16ui_dde16(struct w16ui *,const struct w16ui_call *,struct w16ui_message *);
 void w16ui_dde_finish(struct w16ui *,const struct w16ui_call *);
 void w16ui_dde_shutdown(struct w16ui *);

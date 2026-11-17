@@ -152,3 +152,9 @@ metafile adapters (123-127, 151, 159, 160, 175, 176, 196, 410). `version.c`
 answers VER queries for the builtin system modules with the Windows 98 SE
 version while SYSTEM has no file of that name; `kernel.c` adds
 GetTempDrive/GetTempFileName.
+
+fx-is5win16: `compat31.c` holds the USER/GDI exports of Windows 3.1 setup
+stubs (DrawText, IsDialogMessage, ExtTextOut, palettes, window placement,
+RECT16 and ANSI helpers). Window arguments of USER calls use
+`w16ui_window32` (a handle naming no live window fails in USER32, as Wine's
+WIN_Handle32); missing NE resources return 0 from the Load*/Dialog calls.

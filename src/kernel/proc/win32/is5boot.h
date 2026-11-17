@@ -31,6 +31,36 @@ static bool is5_cleanup_evidence(struct process *p,const char *source) {
     if(f.close)f.close(f.cookie);
     return matched;
 }
+/* fx-is5win16: admission and substitution are separate. is5_admitted()
+ * names an InstallShield 5 stub (0) or any other image (1); the original
+ * stub runs on the Win16 host (personality.c w32_spawn), and is5_redirect()
+ * starts the substitute bootstrap only as the logged fallback. */
+static int is5_admitted(struct process *p,const struct ciuki_file *file,const struct proc_strings *s) {
+    uint8_t dos[64],ne[64];
+    if(file->bytes<64 || file->read(file->cookie,0,dos,64) || is5_word(dos)!=0x5a4d)return 1;
+    uint32_t h=is5_word(dos+60)|(uint32_t)is5_word(dos+62)<<16;
+    if(h<64 || h>file->bytes || file->bytes-h<64 || file->read(file->cookie,h,ne,64) ||
+       is5_word(ne)!=0x454e || ne[54]!=2 || (is5_word(ne+12)&0x8000))return 1;
+    char *buffer=w32_alloc(FS_PATH_BYTES*2);
+    if(!buffer)return -ENOMEM;
+    char *source=buffer,*sibling=source+FS_PATH_BYTES;
+    int err=is5_kernel_string(s,s->argv[0],source,FS_PATH_BYTES);
+    unsigned prefix=0;
+    if(!err)for(unsigned i=0;source[i];i++)if(source[i]=='/' || source[i]=='\\')prefix=i+1;
+    const char *names[]={"SETUP.INS","_INST32I.EX_","_INST32A.EX_","_INST32M.EX_","_INST32P.EX_"};
+    bool script=false,archive=false;
+    for(unsigned i=0;!err && i<ARRAY_SIZE(names);i++) {
+        if(prefix+strlen(names[i])+1>FS_PATH_BYTES){err=-ENAMETOOLONG;break;}
+        memcpy(sibling,source,prefix);memcpy(sibling+prefix,names[i],strlen(names[i])+1);
+        struct ciuki_file f={0};
+        if(!w32_loader_open(p,sibling,&f)) {
+            if(i)archive=true;else script=true;
+            if(f.close)f.close(f.cookie);
+        }
+    }
+    int result=err?err:(script && archive) || is5_cleanup_evidence(p,source)?0:1;
+    w32_free(buffer,FS_PATH_BYTES*2);return result;
+}
 static int is5_redirect(struct process *p,const struct ciuki_file *file,
                         const struct proc_strings *s,uint64_t mask) {
     uint8_t dos[64],ne[64];

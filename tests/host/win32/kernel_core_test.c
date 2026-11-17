@@ -422,7 +422,10 @@ static void make_pe(uint8_t *b,bool dll){memset(b,0,0x2400);put16(b,0x5a4d);put3
     }
 }
 static bool loader_missing;
-static bool is5_siblings, is5_helper_missing, is5_cleanup_record;
+static bool is5_siblings, is5_helper_missing, is5_cleanup_record, w16_host_present;
+/* fx-is5win16: the IS5 path record of the last spawn (klog formats). */
+static const char *is5_record;
+static void is5_klog(const char *fmt){if(!strncmp(fmt,"[win32] is5 path=",17))is5_record=fmt;}
 static uint8_t is5_ini[0x2400]="[file0]\r\nmain=C:\\TEMP\\_INS1234._MP\r\nexeostype=1\r\nalt0=C:\\TEMP\\ZDataI51.dll\r\nalt1=C:\\TEMP\\_WUTL951.DLL\r\n";
 static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
     (void)cwd;
@@ -443,7 +446,10 @@ static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
     if(!strcmp(path,"/fixture.dll")){*out=(struct ciuki_file){dll_data,sizeof(dll_data),pe_read,0};return 0;}
     /* f5-19b: the Win16 host image is not installed in this fixture, so a
      * Windows NE keeps the named Win16 refusal (win16-host-missing). */
-    if(!strcmp(path,"/System/Win16/win16host.exe"))return -ENOENT;
+    if(!strcmp(path,"/System/Win16/win16host.exe")) {
+        if(!w16_host_present)return -ENOENT;
+        *out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;
+    }
     CHECK(!strcmp(path,"/System/Win32/ntdll.dll"));if(loader_missing)return -ENOENT;
     *out=(struct ciuki_file){loader_data,sizeof(loader_data),pe_read,0};return 0;
 }
@@ -464,16 +470,44 @@ static void test_is5_spawn(void) {
     CHECK(w32_fault_count==1&&w32_fault_queue[w32_fault_head].kind==W32_REPORT_REFUSE&&
           w32_fault_queue[w32_fault_head].code==W32_REFUSE_WIN16&&w32_fault_queue[w32_fault_head].offset==193);
     w32_fault_count=0;
+    /* fx-is5win16: without the Win16 host image the kernel falls back to
+     * the substitute bootstrap, with one named record. */
+    on_klog=is5_klog;is5_record=0;
     is5_siblings=true;is5_helper_missing=true;
     CHECK(proc_spawn_file(proc_supervisor(),&f,s,0,0,0,0,&p)==-ENOENT);
-    is5_helper_missing=false;
+    CHECK(is5_record && !strcmp(is5_record,"[win32] is5 path=fallback reason=%s rule=%s pid=%u"));
+    is5_helper_missing=false;is5_record=0;
     CHECK(proc_spawn_file(proc_supervisor(),&f,s,0,0,0,0,&p)>0);
+    CHECK(is5_record && !strcmp(is5_record,"[win32] is5 path=fallback reason=%s rule=%s pid=%u"));
     uint32_t at=0;struct ciuki_w32_parameters params;char text[128];
     CHECK(!ua_read(p->memory,&at,p->w32_peb+16,4));CHECK(!ua_read(p->memory,&params,at,sizeof(params)));
     CHECK(!ua_read(p->memory,text,params.image_path,28));CHECK(!strcmp(text,"C:\\System\\Win32\\is5boot.exe"));
     CHECK(!ua_read(p->memory,text,params.command_line,sizeof(command)));CHECK(!strcmp(text,command));
     CHECK(!ua_read(p->memory,text,params.environment,5));CHECK(!memcmp(text,"A=B\0\0",5));
     proc_stop(p,0,0);proc_collect();
+    /* fx-is5win16: with the Win16 host installed the original stub is a
+     * Win16 program: the process maps the host and keeps the stub's name;
+     * the bootstrap helper is not involved (Win16 contract, original
+     * execution gate). The old kernel always substituted is5boot here. */
+    w16_host_present=true;is5_helper_missing=true;is5_record=0;
+    CHECK(proc_spawn_file(proc_supervisor(),&f,s,0,0,0,0,&p)>0);
+    CHECK(is5_record && !strcmp(is5_record,"[win32] is5 path=win16 pid=%u"));
+    CHECK(w32_win16_host(p));
+    CHECK(!ua_read(p->memory,&at,p->w32_peb+16,4));CHECK(!ua_read(p->memory,&params,at,sizeof(params)));
+    CHECK(!ua_read(p->memory,text,params.image_path,11));CHECK(!strcmp(text,"/setup.exe"));
+    CHECK(!ua_read(p->memory,text,params.command_line,sizeof(command)));CHECK(!strcmp(text,command));
+    /* The host's own fallback (missing import, refused stub) is one record
+     * of this Win16 host, accepted once; other processes cannot forge it. */
+    {
+        struct proc_thread *t=0;for(unsigned i=0;i<CIUKI_THREAD_MAX;i++)if(proc_thread_slot(i)&&proc_thread_slot(i)->process==p){t=proc_thread_slot(i);break;}
+        CHECK(t);struct ciuki_w32_diagnostic d={.kind=1};
+        strcpy((char *)d.payload,"is5 check=missing-import:USER.85 module=SETUP.EXE");
+        is5_record=0;w32_diagnostic_record(t,&d);
+        CHECK(is5_record && !strcmp(is5_record,"[win32] is5 path=fallback reason=%s module=%s pid=%u"));
+        is5_record=0;w32_diagnostic_record(t,&d);CHECK(!is5_record);
+    }
+    proc_stop(p,0,0);proc_collect();
+    w16_host_present=false;is5_helper_missing=false;on_klog=0;
     w32_fault_count=0;
     ne[128+54]=1;CHECK(proc_spawn_file(proc_supervisor(),&f,s,0,0,0,0,&p)==-ENOEXEC);
     CHECK(w32_fault_count==1&&w32_fault_queue[w32_fault_head].code==W32_REFUSE_IMAGE); /* OS/2 NE: not Windows */
