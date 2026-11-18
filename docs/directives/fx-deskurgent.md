@@ -17,3 +17,11 @@
 
 Rules: AGENTS.md; CiukiOS design language; host tests and frame goldens; no QEMU/image builds; report
 build/codex/fx-deskurgent-report.md with what the lead must check on the T23.
+
+## Amendment (owner 22:56)
+
+3. **Brightness slider.** The owner wants a slider to adjust the screen brightness: in the tray battery/power popup
+   (`sh.power_open`) and in Control Panel (Display or Power options page), dragging and keyboard arrows, live update
+   through the existing backlight path (`pp_backlight_usable`, the levels of `struct ciuki_backlight`, same writes as
+   the Fn keys so the OSD and the slider agree), the value persisted per user like the other power settings, hidden
+   when the machine has no controllable backlight. EN/IT strings.
