@@ -24,9 +24,17 @@ SOURCES = [ROOT / 'tests/host/win32/installers/dxredist_test.c', ROOT / 'sdk/win
 def build_driver():
     OUT.mkdir(parents=True, exist_ok=True)
     binary = OUT / 'dxredist-test'
-    subprocess.run(['clang', '-std=c17', '-g', '-O1', '-Wall', '-Wextra', '-Werror', '-DW32_HOST_MODEL',
-                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                    '-I' + str(ROOT / 'sdk/win32/include'), *map(str, SOURCES), '-o', str(binary)], check=True)
+    common = ['-std=c17', '-g', '-O1', '-Wall', '-Wextra', '-Werror', '-DW32_HOST_MODEL',
+              '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I' + str(ROOT / 'sdk/win32/include')]
+    mspack = ['-DMSPACK_NO_DEFAULT_SYSTEM', '-DSIZEOF_OFF_T=8', '-I' + str(ROOT / 'sdk/win32/lz32/compat'),
+              '-I' + str(ROOT / 'sdk/win32/lz32/mspack')]
+    objects = []
+    for source, extra in ((SOURCES[0], []), (SOURCES[1], []), (ROOT / 'sdk/win32/services/cab_lzx.c', mspack),
+                          (ROOT / 'sdk/win32/lz32/mspack/lzxd.c', mspack + ['-Wno-unused-parameter', '-Wno-sign-compare'])):
+        obj = OUT / (source.stem + '.o')
+        subprocess.run(['clang', *common, *extra, '-c', str(source), '-o', str(obj)], check=True)
+        objects.append(str(obj))
+    subprocess.run(['clang', '-fsanitize=address,undefined', *objects, '-o', str(binary)], check=True)
     return binary
 
 
@@ -65,6 +73,24 @@ def checksum(body, size, usize):
     return xor(struct.pack('<HH', size, usize), xor(body, 0))
 
 
+def lzx_uncompressed_frame(data, at):
+    """Payload of the CFDATA block of frame `at`: LZX holds the whole folder as one
+    UNCOMPRESSED block (type 3): intel bit 0, 3-bit type, 24-bit length, aligned to
+    16 bits, R0..R2 as 12 bytes, then raw bytes (a pad byte after an odd length);
+    later frames carry only raw bytes."""
+    chunk = data[at:at + 32768]
+    if at:
+        body = chunk
+    else:
+        bits = '0' + '011' + format(len(data), '024b')
+        bits += '0' * (-len(bits) % 16)
+        header = b''.join(struct.pack('<H', int(bits[i:i + 16], 2)) for i in range(0, len(bits), 16))
+        body = header + struct.pack('<III', 1, 1, 1) + chunk
+    if at + 32768 >= len(data) and len(data) & 1:
+        body += b'\0'
+    return body
+
+
 def cabinet(files, method='mszip', flags=0, folders=1):
     """Single-folder CAB with the cabinet SDK layout; reserve fields as in the
     real redistributable (flags 4: cbCFHeader 12, cbCFFolder 0, cbCFData 0)."""
@@ -73,7 +99,9 @@ def cabinet(files, method='mszip', flags=0, folders=1):
     window = b''
     for at in range(0, len(data), 32768):
         chunk = data[at:at + 32768]
-        if method == 'mszip':
+        if method == 'lzx':
+            body = lzx_uncompressed_frame(data, at)
+        elif method == 'mszip':
             c = zlib.compressobj(6, zlib.DEFLATED, -15, 8, zlib.Z_DEFAULT_STRATEGY, window[-32768:] or None) \
                 if window else zlib.compressobj(6, zlib.DEFLATED, -15)
             body = b'CK' + c.compress(chunk) + c.flush(zlib.Z_FINISH)
@@ -94,7 +122,7 @@ def cabinet(files, method='mszip', flags=0, folders=1):
         offset += len(content)
     files_at = folder_off + 8
     data_at = files_at + len(file_table)
-    folder = struct.pack('<IHH', data_at, len(blocks), {'mszip': 1, 'stored': 0}[method])
+    folder = struct.pack('<IHH', data_at, len(blocks), {'mszip': 1, 'stored': 0, 'lzx': 0x1503}[method])
     body = b''.join(struct.pack('<IHH', checksum(b, len(b), u), len(b), u) + b for b, u in blocks)
     total = data_at + len(body)
     head = b'MSCF' + struct.pack('<IIIIIBBHHHHH', 0, total, 0, files_at, 0, 3, 1, 1, len(files), flags, 1234, 0)
@@ -122,9 +150,10 @@ class DxRedistTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def run_install(self, source, system, protected=None):
+    def run_install(self, source, system, protected=None, env=None):
         args = [self.binary, 'install', str(source), str(system)] + ([protected] if protected else [])
-        p = subprocess.run(list(map(str, args)), capture_output=True, text=True, timeout=60)
+        p = subprocess.run(list(map(str, args)), capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, **(env or {})))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         notes = {}
         for line in p.stdout.splitlines():
@@ -236,11 +265,64 @@ class DxRedistTests(unittest.TestCase):
         lzx = bytearray(cabinet([('d3dx9_30.dll', self.d3dx30)]))
         struct.pack_into('<H', lzx, 36 + 6, 0x1503)  # LZX window 21
         (src / 'lzx.cab').write_bytes(bytes(lzx))
-        notes, _ = self.run_install(src, system)
+        notes, _ = self.run_install(src, system, env={'DXR_NO_LZX': '1'})  # a build without the LZX decoder
         self.assertEqual(notes['xinput1_3.dll'], [('installed', (9 << 48) | (18 << 32) | (944 << 16))])
         self.assertEqual(notes['d3dx9_30.dll'][0][0], 'unsupported-compression')
         self.assertNotIn('d3dx9_31.dll', notes)
         self.assertEqual(sorted(p.name for p in system.iterdir()), ['xinput1_3.dll'])
+        # with the decoder, the MSZIP payload relabelled as LZX is garbage: refused, nothing written
+        src2, system2 = self.folders()
+        (src2 / 'lzx.cab').write_bytes(bytes(lzx))
+        notes, _ = self.run_install(src2, system2)
+        self.assertEqual(notes['d3dx9_30.dll'][0][0], 'bad-cabinet')
+        self.assertEqual(list(system2.iterdir()), [])
+
+    def test_lzx_folder_through_the_pinned_libmspack_decoder(self):
+        src, system = self.folders()
+        # d3dx9_30 spans three 32 KiB frames and an odd total length; xinput1_3 follows in the same folder
+        (src / 'Dec2006_d3dx9_x86.cab').write_bytes(cabinet(
+            [('d3dx9_30.dll', self.d3dx30), ('d3dx9_30_x86.inf', b'i'), ('xinput1_3.dll', self.xinput)],
+            method='lzx', flags=4))
+        notes, result = self.run_install(src, system)
+        self.assertEqual(notes['d3dx9_30.dll'], [('installed', (9 << 48) | (28 << 32) | (1886 << 16))])
+        self.assertEqual((system / 'd3dx9_30.dll').read_bytes(), self.d3dx30)
+        self.assertEqual((system / 'xinput1_3.dll').read_bytes(), self.xinput)
+        self.assertIn('installed=2', result)
+        # a corrupted frame is caught by the CFDATA checksum before the decoder sees it
+        raw = bytearray((src / 'Dec2006_d3dx9_x86.cab').read_bytes())
+        raw[-9000] ^= 0x40
+        src2, system2 = self.folders()
+        (src2 / 'bad.cab').write_bytes(bytes(raw))
+        notes, _ = self.run_install(src2, system2)
+        self.assertEqual({v[0][0] for v in notes.values()}, {'bad-cabinet'})
+        self.assertEqual(list(system2.iterdir()), [])
+
+    def test_private_2007_2010_style_lzx_cabinets_decode_exactly(self):
+        """The real x64 LZX cabinets of the December 2006 redistributable (private sample): the
+        decoded 64-bit DLL carries the version of its x86 twin (the LZX data and the CFDATA
+        checksums both verified; the image itself is refused as not-x86)."""
+        sample = ROOT.parent.parent / 'CiukiOS/legacy/local/installers/dx9c/directx_dec2006_redist.exe'
+        if not sample.is_file():
+            sample = Path('/home/peronslayer/Desktop/CiukiOS/legacy/local/installers/dx9c/directx_dec2006_redist.exe')
+        if not sample.is_file() or not shutil.which('cabextract'):
+            self.skipTest('private DirectX 9.0c redistributable absent')
+        work = Path(tempfile.mkdtemp(dir=OUT))
+        self.addCleanup(shutil.rmtree, work, True)
+        subprocess.run(['cabextract', '-q', '-d', str(work), '-F', 'DEC2006_d3dx9_32_x64.cab', '-F', 'DEC2006_d3dx9_32_x86.cab',
+                        '-F', 'DEC2006_XACT_x64.cab', str(sample)], check=True)
+        x64, x86 = work / 'x64', work / 'x86'
+        x64.mkdir()
+        x86.mkdir()
+        shutil.move(work / 'DEC2006_d3dx9_32_x64.cab', x64 / 'renamed.cab')   # the name filter would skip it
+        shutil.move(work / 'DEC2006_XACT_x64.cab', x64 / 'renamed2.cab')
+        shutil.move(work / 'DEC2006_d3dx9_32_x86.cab', x86 / 'x86.cab')
+        out64, _ = self.run_install(x64, work / 's64')
+        out86, _ = self.run_install(x86, work / 's86')
+        self.assertEqual(out64['d3dx9_32.dll'][0][0], 'not-x86')
+        self.assertEqual(out64['d3dx9_32.dll'][0][1], out86['d3dx9_32.dll'][0][1])
+        self.assertNotEqual(out64['d3dx9_32.dll'][0][1], 0)
+        self.assertEqual(out64['xactengine2_5.dll'][0][0], 'not-x86')
+        self.assertGreater(out64['xactengine2_5.dll'][0][1], 0)
 
     def test_damaged_cabinets_never_crash_or_write_garbage(self):
         src, system = self.folders()
@@ -257,6 +339,19 @@ class DxRedistTests(unittest.TestCase):
         self.run_install(src, system)
         for p in system.iterdir():  # whatever was written is a complete intact original
             self.assertIn(p.read_bytes(), (self.d3dx30, self.xinput), p.name)
+
+    def test_dsound_ordinal_9_get_device_id(self):
+        exe = OUT / 'deviceid'
+        subprocess.run(['clang', '-std=gnu17', '-O1', '-g', '-DW32_HOST_MODEL', '-fno-stack-protector',
+                        '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'src/kernel/include'),
+                        str(ROOT / 'tests/host/win32/installers/dsound_deviceid_test.c'),
+                        str(ROOT / 'sdk/win32/audio/dsound.c'), '-static', '-Wl,--unresolved-symbols=ignore-all', '-o', str(exe)],
+                       check=True)
+        p = subprocess.run([exe], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('PASS GetDeviceID', p.stdout)
+        source = (ROOT / 'scripts/win32/audio.py').read_text()
+        self.assertIn("'GetDeviceID':9", source)
 
     def test_single_directx_level_definition(self):
         from scripts.win32 import dx_level

@@ -19,10 +19,16 @@ def build(out=None):
            '-O1','-Wall','-Wextra','-Werror','-I'+str(core/'include'),'-I'+str(ROOT/'src/kernel/include')]
     objects=[]
     sources=sorted((core/'ldr').glob('*.c'))+sorted((core/'ntdll').glob('*.c'))+[
-        core/'ntdll/context.S',core/'ntdll/runtime.S',core/'services/ciuki.c',core/'services/start.c']
+        core/'ntdll/context.S',core/'ntdll/runtime.S',core/'services/ciuki.c',core/'services/start.c',
+        # fx-inst-dxredist: LZX cabinet folders through the pinned libmspack decoder (memory-only system).
+        core/'services/cab_lzx.c',core/'lz32/mspack/lzxd.c']
     for source in sources:
         obj=out/(source.parent.name+'-'+source.stem+'.obj')
-        subprocess.run(['clang',*flags,'-c',str(source),'-o',str(obj)],check=True);objects.append(str(obj))
+        mspack=[]
+        if source.name in ('cab_lzx.c','lzxd.c'):
+            mspack=['-DMSPACK_NO_DEFAULT_SYSTEM','-DSIZEOF_OFF_T=8','-I'+str(core/'lz32/compat'),'-I'+str(core/'lz32/mspack')]
+            if source.name=='lzxd.c':mspack+=['-Wno-unused-parameter','-Wno-sign-compare']
+        subprocess.run(['clang',*flags,*mspack,'-c',str(source),'-o',str(obj)],check=True);objects.append(str(obj))
     subprocess.run(['llvm-rc','/fo',str(out/'version.res'),str(core/'ntdll/version.rc')],check=True)
     subprocess.run(['lld-link','/machine:x86','/dll','/entry:CiukiDllMain@12','/nodefaultlib','/safeseh:no',
         '/base:0x70000000','/subsystem:windows,4.0','/osversion:4.0','/timestamp:0','/incremental:no',

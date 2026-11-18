@@ -10,7 +10,8 @@ ROOT=Path(__file__).resolve().parents[2]
 # Export inventory only, checked against the pinned dsound.spec. No Wine code.
 DS_ORDINALS={'DirectSoundCreate':1,'DirectSoundEnumerateA':2,'DirectSoundEnumerateW':3,
              'DirectSoundCaptureCreate':6,'DirectSoundCaptureEnumerateA':7,
-             'DirectSoundCaptureEnumerateW':8,'DirectSoundCreate8':11,'DirectSoundCaptureCreate8':12}
+             'DirectSoundCaptureEnumerateW':8,'GetDeviceID':9,'DirectSoundCreate8':11,
+             'DirectSoundCaptureCreate8':12}
 
 def build(out,base,flags):
     out=Path(out)
@@ -70,6 +71,13 @@ def build(out,base,flags):
         aliases=''
         if dll=='winmm.dll' and '#2' in missing and 'PlaySoundA' in exports:
             missing.remove('#2');aliases=' PlaySound='+exports['PlaySoundA']+' @2\n'
+        # fx-inst-dxredist: dsound.spec ordinal 9 is GetDeviceID (Wine 10.0
+        # dlls/dsound/dsound.spec; DirectX 8+ XACT engines import DSOUND!#9):
+        # an implemented export under its ordinal, never an opaque stub.
+        aliased=set()
+        if dll=='dsound.dll':
+            for name,ordinal in DS_ORDINALS.items():
+                if f'#{ordinal}' in missing and name in exports:missing.remove(f'#{ordinal}');aliased.add(f'#{ordinal}')
         remainder=out/(dll+'-remainder.c')
         # fx-w32exports: an obligation with a Windows 98 failure convention
         # is a typed W21 stub; every other remainder name stays nonreturning.
@@ -88,7 +96,7 @@ def build(out,base,flags):
         from scripts.win32.census import PE
         size=PE(raw).size
         result.append({'name':dll,'path':dll,'base':base,'size':size,'sha256':hashlib.sha256(raw).hexdigest(),'version':stubs.image_version(raw)})
-        (out/(dll+'-coverage.json')).write_text(json.dumps({n:'implemented' if n in public else 'W21 stub' for n in sorted(imported.get(dll,set()))},indent=2)+'\n')
+        (out/(dll+'-coverage.json')).write_text(json.dumps({n:'implemented' if n in public or n in aliased else 'W21 stub' for n in sorted(imported.get(dll,set()))},indent=2)+'\n')
         base+=(size+65535)&~65535
     return result
 

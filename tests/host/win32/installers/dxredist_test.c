@@ -78,6 +78,8 @@ static uint8_t *slurp(const char *path, uint32_t *n) {
 int main(int argc, char **argv) {
     if (argc >= 4 && !strcmp(argv[1], "install")) {
         guard = argc > 4 ? argv[4] : 0;
+        if (!getenv("DXR_NO_LZX"))
+            w32_dxredist_lzx = w32_cab_lzx;
         struct w32_dxr_io io = {0, a, r, list, size, rd, wr, prot, note};
         struct w32_dxr_result res;
         int n = w32_dxredist_install(&io, argv[2], argv[3], &res);

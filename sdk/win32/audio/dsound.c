@@ -1108,6 +1108,32 @@ int32_t API DirectSoundCreate8(const struct guid *id, struct com **out,
                                void *outer) {
   return create_initialized(id, out, outer, 1);
 }
+/* fx-inst-dxredist: dsound.spec ordinal 9 (DirectX 8): GetDeviceID(src, dest)
+ * turns a default-device GUID into the GUID of the device that serves it and
+ * passes every other GUID through (Wine 10.0 dlls/dsound/dsound_main.c;
+ * Microsoft DirectX 8 SDK, GetDeviceID). CiukiOS has one render and one
+ * capture device and ds_initialize/DirectSoundCaptureCreate accept the
+ * default GUIDs as its identity, so the voice defaults map to the plain
+ * defaults. */
+int32_t API GetDeviceID(const struct guid *src, struct guid *dest) {
+  static const struct guid playback = {
+      0xdef00000, 0x9c6d, 0x47ed, {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
+  static const struct guid capture = {
+      0xdef00001, 0x9c6d, 0x47ed, {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
+  static const struct guid voice_playback = {
+      0xdef00002, 0x9c6d, 0x47ed, {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
+  static const struct guid voice_capture = {
+      0xdef00003, 0x9c6d, 0x47ed, {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
+  if (!src || !dest)
+    return DSERR_INVALIDPARAM;
+  const struct guid *result = src;
+  if (equal(src, &playback) || equal(src, &voice_playback))
+    result = &playback;
+  else if (equal(src, &capture) || equal(src, &voice_capture))
+    result = &capture;
+  *dest = *result;
+  return 0;
+}
 int32_t API DirectSoundEnumerateA(int(API *callback)(const struct guid *,
                                                      const char *, const char *,
                                                      void *),

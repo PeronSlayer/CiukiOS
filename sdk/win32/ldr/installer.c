@@ -91,7 +91,7 @@ struct k32 {
   void *(W32API *first)(const char *,void *);
   int (W32API *next)(void *,void *);
   int (W32API *done)(void *);
-  char installed[16][48];ULONG installed_count;
+  char installed[64][48];ULONG installed_count;
 };
 #define INVALID ((void *)(uintptr_t)0xffffffffu)
 static void *k_alloc(void *c,uint32_t n){struct k32 *k=c;return k->loader->services->alloc(k->loader->services->opaque,n);}
@@ -140,7 +140,7 @@ static void k_note(void *c,const char *file,const char *status,uint64_t version)
   text[at++]=' ';for(const char *p=status;*p&&at<120;p++)text[at++]=*p;
   text[at++]=' ';hex(text+at,version);
   w32_diag("installer","dxsetup-file",text);
-  if(!w32_strcmp(status,"installed")&&k->installed_count<16&&w32_strlen(file)<48)
+  if(!w32_strcmp(status,"installed")&&k->installed_count<64&&w32_strlen(file)<48)
     w32_copy_string(k->installed[k->installed_count++],48,file);
 }
 static void *resolve(struct w32_loader *l,struct w32_module *k32,const char *name){
