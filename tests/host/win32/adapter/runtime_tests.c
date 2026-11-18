@@ -70,8 +70,10 @@ static int heap_stress(void) {
             return 0;
         else
             slot[i] = 0;
-    /* Everything free: only the initial segment remains. */
-    if (!RtlValidateHeap(h, 0, 0) || host.allocations != start)
+    /* Everything free: the initial segment plus the wholly free growth segments the production heap
+     * retains (fx-q3mesa round 2, at most RETAINED_FREE = 1 MiB, so at most 256 pages-mappings);
+     * RtlDestroyHeap returns all of them (heaps() checks the baseline after it). */
+    if (!RtlValidateHeap(h, 0, 0) || host.allocations < start || host.allocations - start > 256)
         return 0;
     return !RtlDestroyHeap(h);
 }
