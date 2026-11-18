@@ -159,7 +159,7 @@ static int display3d(int argc, char **argv)
         printf("display3d=refused error=%d\n", errno);
         return 1;
     }
-    printf("display3d=written (next boot)\n%s", text);
+    printf("display3d=written (next boot)\n%s", text); /* l10n-ignore: machine-readable CLI record */
     return 0;
 }
 int main(int argc, char **argv)
