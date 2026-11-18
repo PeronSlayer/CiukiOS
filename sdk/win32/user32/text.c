@@ -196,6 +196,29 @@ char *W32API CharNextA(const char *s) {
 char *W32API CharPrevA(const char *start, const char *s) {
   return (char *)(s > start ? s - 1 : start);
 }
+/* fx-inst-sysfacts round 2: the code-page forms (Windows 98 USER32 exports;
+ * NSIS's makensis imports CharNextExA). Wine 10.0 dlls/kernelbase/string.c
+ * CharNextExA/CharPrevExA: a lead byte of CODEPAGE followed by a trail byte
+ * is one character; the terminating NUL is not stepped over. */
+extern BOOL W32API IsDBCSLeadByteEx(DWORD, uint8_t);
+char *W32API CharNextExA(uint16_t codepage, const char *s, DWORD flags) {
+  (void)flags;
+  if (!*s)
+    return (char *)s;
+  if (IsDBCSLeadByteEx(codepage, (uint8_t)s[0]) && s[1])
+    return (char *)(s + 2);
+  return (char *)(s + 1);
+}
+char *W32API CharPrevExA(uint16_t codepage, const char *start, const char *s, DWORD flags) {
+  (void)flags;
+  while (*start && start < s) {
+    const char *next = CharNextExA(codepage, start, 0);
+    if (next >= s)
+      break;
+    start = next;
+  }
+  return (char *)start;
+}
 WCHAR *W32API CharNextW(const WCHAR *s) {
   return (WCHAR *)(s && *s ? s + 1 : s);
 }

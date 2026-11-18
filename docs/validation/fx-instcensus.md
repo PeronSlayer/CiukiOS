@@ -209,3 +209,37 @@ Inno Setup 4.2.7 and 5.2.3 load their setup program and run the wizard; there is
 its `COMCAT.DLL` (relocated) and then ends with exit 43, which is lane 2's next item. Every other family is unchanged
 from the table above. The full tables before and after are in `build/codex/fx-instcensus-report.md`, and the real-installer
 regression tests are in `tests/host/win32/installers/test_census_media.py`.
+
+## Round 2 (fx-inst-sysfacts-r2, 2026-11-18)
+
+The unresolved Windows 98 SE imports listed above are implemented, following Wine 10.0 (the directive's reference) and
+the Microsoft documentation of each call. Sources: Wine 10.0 `dlls/win32u/dc.c` (`set_graphics_mode`,
+`NtGdiGetTransform`, `DC_UpdateXforms`), `dlls/win32u/mapping.c` (`NtGdiModifyWorldTransform`, `combine_transform`),
+`dlls/gdi32/enhmetafile.c` (`GetEnhMetaFileW`), `dlls/gdi32/icm.c` (`GetICMProfileA/W`),
+`dlls/kernelbase/string.c` (`CharNextExA`, `CharPrevExA`), `dlls/user32/uitools.c` (`DrawAnimatedRects`),
+`dlls/winspool.drv/info.c` (`DeletePrinter`, `DeletePrinterDriverExW`, `DeletePortW`, `DeleteMonitorW`,
+`GetPrinterDriverDirectoryW`).
+
+| Export | Behaviour | Code | Test |
+| --- | --- | --- | --- |
+| GDI32 `GetGraphicsMode`, `SetGraphicsMode` | GM_COMPATIBLE (1) default, GM_ADVANCED (2); other values fail; returns the previous mode; going back to GM_COMPATIBLE keeps the world transform (Wine comment, same as Windows) | `sdk/win32/gdi32/objects.c` | `engine_test.c` `world_and_profiles` |
+| GDI32 `GetWorldTransform`, `SetWorldTransform`, `ModifyWorldTransform` | XFORM kept as the caller's IEEE single bits and as 16.16 fixed point (GDI32 has no FPU); SetWorldTransform needs GM_ADVANCED and a non-zero determinant; MWT_IDENTITY, LEFTMULTIPLY (xform x world), RIGHTMULTIPLY (world x xform); the transform applies in `gdi_transform` (every drawing call) and `LPtoDP`/`DPtoLP` | same | same |
+| GDI32 `GetEnhMetaFileA/W` | opens the file read-only, requires an EMR_HEADER with the ` EMF` signature, copies it into a metafile object; anything else fails | `sdk/win32/gdi32/metafile.c` | same (round trip byte for byte, non-EMF and missing file fail) |
+| GDI32 `GetICMProfileA/W` | the sRGB profile in `C:\WINDOWS\SYSTEM\COLOR`; Wine's buffer rules (no buffer: size and FALSE; short: size, ERROR_INSUFFICIENT_BUFFER) | `sdk/win32/gdi32/upper.c` | same |
+| USER32 `CharNextExA`, `CharPrevExA` | lead byte of the code page plus a trail byte is one character; NUL is not stepped over (kernel32 `IsDBCSLeadByteEx`) | `sdk/win32/user32/text.c`, `scripts/win32/user32.py` | `user32_test.c` `win98_text_surface` |
+| USER32 `DrawAnimatedRects` | draws nothing and succeeds (Wine does the same; the desktop animates its own windows) | `sdk/win32/user32/classic.c` | same |
+| WINSPOOL `GetPrinterDriverDirectoryA/W` | `C:\WINDOWS\SYSTEM`, level 1 only (124), sizes in bytes, 122 for a short buffer, 1805 for another environment | `sdk/win32/gdi32/printing.c`, `sdk/win32/include/w32/printing.h` | `printing_test.c` |
+| WINSPOOL `DeletePrinter` | removes the printer the handle names, passes the default to the first remaining one | same | same |
+| WINSPOOL `DeletePrinterDriverA/W`, `DeletePortA/W`, `DeleteMonitorA/W` | the native driver, ports and monitor are system components: 3001 while in use, 5 for the native port/monitor, 1797/1796/3000 for unknown names, 1801 for a remote server | same | same |
+
+WINSPOOL.DRV forwarders come from the names in `printing.h`, so the header is the export list.
+
+**Decision recorded.** Windows 98 itself fails `SetGraphicsMode(GM_ADVANCED)` and the world-transform calls (the
+2026-11-18 status above says so); the directive says to follow Wine 10.0, which supports them. They are implemented as
+Wine does. Programs that probe the mode and fall back on failure then take the NT path.
+
+**Uninstaller fixture.** `test_original_uninstaller_copies_launches_and_exits` expected the older
+duplicates-dropped `WritePrivateProfileString` rule; since `fx-installers` (2026-11-16, `docs/validation/fx-installers.md`,
+Wine `profile.c`) only the first matching key is rewritten, so the `NUL=<directory>` line stays in WININIT.INI. The
+fixture's exact-bytes expectation (`flow_driver.py`) now describes that rule; the failure was the stale expectation,
+not the product code.

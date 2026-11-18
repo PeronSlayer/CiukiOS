@@ -364,6 +364,27 @@ void w32_diag(const char *a, const char *b, const char *c) {
 /* This shared USER fixture models the English installation. The focused
  * OEM fixture links the real KERNEL32 selector for both installations. */
 DWORD W32API GetOEMCP(void) { return 437; }
+/* fx-inst-sysfacts round 2: kernel32's lead-byte ranges for CharNextExA
+ * (sdk/win32/kernel32/text.c: 932 Shift-JIS; 1252 has none). */
+BOOL W32API IsDBCSLeadByteEx(DWORD cp, uint8_t ch) {
+  return cp == 932 && ((ch >= 0x81 && ch <= 0x9f) || (ch >= 0xe0 && ch <= 0xfc));
+}
+extern char *W32API CharNextExA(uint16_t, const char *, DWORD);
+extern char *W32API CharPrevExA(uint16_t, const char *, const char *, DWORD);
+extern BOOL W32API DrawAnimatedRects(HWND, int, const RECT *, const RECT *);
+static void win98_text_surface(void) {
+  static const char sjis[] = "\x82\xa0" "a", latin[] = "\x82\xa0";
+  CHECK(CharNextExA(932, sjis, 0) == sjis + 2 && CharNextExA(932, sjis + 2, 0) == sjis + 3);
+  CHECK(CharNextExA(932, sjis + 3, 0) == sjis + 3);              /* NUL is not stepped over */
+  CHECK(CharNextExA(1252, latin, 0) == latin + 1);
+  static const char lone[] = "\x82";                              /* lead byte before the NUL */
+  CHECK(CharNextExA(932, lone, 0) == lone + 1);
+  CHECK(CharPrevExA(932, sjis, sjis + 2, 0) == sjis && CharPrevExA(932, sjis, sjis + 3, 0) == sjis + 2);
+  CHECK(CharPrevExA(932, sjis, sjis, 0) == sjis);
+  RECT a = {0, 0, 10, 10}, b = {5, 5, 50, 50};
+  CHECK(DrawAnimatedRects(0, 3, &a, &b));
+  puts("PASS Windows 98 SE text surface: CharNextExA/CharPrevExA, DrawAnimatedRects");
+}
 int W32API MultiByteToWideChar(DWORD page, DWORD flags, const char *s, int n,
                                WCHAR *out, int cap) {
   (void)page;
@@ -5572,6 +5593,7 @@ static void test_gaps_events(void)
   puts("PASS fx-gaps-a external accessibility callbacks: ordered deferred delivery, emitter identity, filters and unhook cancellation");
 }
 static void run(void) {
+  win98_text_surface();
   puts("STEP init");
   ui_kernel_init();
   puts("STEP server");
