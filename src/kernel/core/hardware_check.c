@@ -133,7 +133,7 @@ static void input_window(bool mouse,uint64_t until,struct hw_check_result *out)
         }
         struct input_event e;
         for (unsigned count=0;count<INPUT_CAPACITY && input_read(&e);count++) {
-            bool relevant=mouse ? e.source==INPUT_USB && (e.type==INPUT_REL || e.type==INPUT_BTN) :
+            bool relevant=mouse ? e.source==INPUT_USB && (e.type==INPUT_REL || e.type==INPUT_BTN || e.type==INPUT_POINTER_ABS) :
                 e.source==INPUT_NATIVE && e.type==INPUT_KEY;
             if (!relevant) continue;
             events++;
@@ -141,7 +141,10 @@ static void input_window(bool mouse,uint64_t until,struct hw_check_result *out)
                 char msg[112];
                 if (mouse && e.type==INPUT_REL)
                     ksnprintf(msg,sizeof(msg),"mouse axis=%s delta=%d tick=%llu",
-                        e.code==INPUT_X ? "X" : e.code==INPUT_Y ? "Y" : "Wheel",e.value,e.tick);
+                        e.code==INPUT_X ? "X" : e.code==INPUT_Y ? "Y" : e.code==INPUT_HWHEEL ? "HWheel" : "Wheel",e.value,e.tick);
+                else if (mouse && e.type==INPUT_POINTER_ABS)
+                    ksnprintf(msg,sizeof(msg),"mouse absolute x=%u y=%u tick=%llu",
+                        (unsigned)e.value&0xffffu,(unsigned)e.value>>16,e.tick);
                 else if (mouse)
                     ksnprintf(msg,sizeof(msg),"mouse button=%s state=%s tick=%llu",
                         e.code==INPUT_LEFT ? "Left" : e.code==INPUT_RIGHT ? "Right" : "Middle",

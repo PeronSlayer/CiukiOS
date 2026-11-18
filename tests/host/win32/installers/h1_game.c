@@ -1714,6 +1714,12 @@ static int game_raise(void *opaque, struct w32_exception *r, struct w32_context 
  * words) release the lock too. W32_S_THREAD_EXIT ends the Linux thread. */
 #define THREADS 32
 #define THREAD_HANDLE 0x6f000000u
+/* fx-inst-msi: a whole TEB (struct w32_teb, at most two pages): its
+ * CoreDebug buffers lie past the first page (offset 0x1018), and a Wine DLL's
+ * ERR/FIXME debugstr on a worker thread (MSI's script custom action thread)
+ * faulted in __wine_dbg_strdup with a one-page TEB. */
+#define H1_TEB_BYTES 8192u
+_Static_assert(sizeof(struct w32_teb) <= H1_TEB_BYTES, "H1 thread TEB");
 struct game_thread {
     volatile uint32_t state;   /* 0 free, 1 suspended, 2 running, 3 exited */
     volatile uint32_t suspend;
@@ -1837,20 +1843,16 @@ static int create_thread(struct ciuki_w32_thread *a) {
     if (t->state == 3) { /* reuse an exited thread's slot */
         for (unsigned h = 0; h < 256; h++) if (thread_handles[h] == i + 1) return (int)0xC000009Au;
         host.services.free(&host, t->stack, t->stack_bytes);
-        host.services.free(&host, t->teb, CIUKI_W32_TEB_SIZE);
+        host.services.free(&host, t->teb, H1_TEB_BYTES);
     }
     uint32_t bytes = a->stack_bytes > (1u << 20) ? (a->stack_bytes + 65535) & ~65535u : 1u << 20;
     w32_fill(t, 0, sizeof(*t));
     t->stack = host.services.alloc(&host, bytes);
-    /* fx-inst-ikernel: the kernel maps CIUKI_W32_TEB_SIZE (8 KiB) per thread
-     * (personality.c); the core's private TEB tail (CoreDebug: ntdll's
-     * __wine_dbg_strdup buffers) lies past the first page, and a one-page
-     * worker TEB faulted in the first TRACE string of an RPC thread. */
-    t->teb = host.services.alloc(&host, CIUKI_W32_TEB_SIZE);
+    t->teb = host.services.alloc(&host, H1_TEB_BYTES);
     if (!t->stack || !t->teb) return (int)0xC0000017u; /* STATUS_NO_MEMORY */
     t->stack_bytes = bytes; t->entry = a->entry; t->argument = a->argument; t->suspend = 1; t->state = 1;
     struct w32_teb *teb = t->teb;
-    w32_fill(teb, 0, CIUKI_W32_TEB_SIZE);
+    w32_fill(teb, 0, H1_TEB_BYTES);
     teb->Tib.ExceptionList = (void *)~(uintptr_t)0;
     teb->Tib.StackBase = t->stack + bytes;
     teb->Tib.StackLimit = t->stack;
@@ -2069,13 +2071,13 @@ int h1_game_kernel(void *record, uint32_t size, int32_t *status) {
         last_activity = now_ms();
     if (h->operation == W32_SERVICE && size == sizeof(struct ciuki_w32_service_args)) {
         struct ciuki_w32_service_args *a = record;
-        /* fx-inst-ikernel: USER polls session notifications at every message
-         * dispatch (user32/session.c u32_session_pump); the kernel answers
-         * "none pending" (proc/win32/service.c) and so does this host. Before,
-         * every pump logged a KERNEL ENOSYS record and a long-running
-         * installer's log filled its capture with them. */
-        if (a->action == W32_SVC_SESSION && a->service == W32_SERVICE_W32SRV && !a->pid && !a->endpoint) {
-            a->result = 0; a->error = 0; *status = 0;
+        /* fx-wormsauto: USER polls its session notifications (shell, fonts)
+         * at every message pump (session.c); H1 has none to give. Answered
+         * here, the poll no longer prints a KERNEL ENOSYS record per pump,
+         * which filled the run's log budget within seconds and cut the
+         * dialogs and default presses of a GUI installer from the record. */
+        if (a->action == W32_SVC_SESSION && a->service == W32_SERVICE_W32SRV) {
+            a->result = 0; a->pid = 0; a->error = 0; *status = 0;
             return 1;
         }
         if (a->action != W32_SVC_CONNECT || a->service != W32_SERVICE_DESKTOP)

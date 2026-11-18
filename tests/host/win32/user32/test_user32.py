@@ -130,6 +130,8 @@ class User32Tests(unittest.TestCase):
         self.assertEqual(code,0,output)
         self.assertIn('TRACE fx-q3hang production GL',output)
         self.assertIn('TRACE fx-q3lease GL:',output)
+        for mode in ('640x480x16','800x600x16','800x600x32'):
+            self.assertIn('TRACE fx-hlfix OpenGL renderer '+mode+':',output)
         self.assertIn('[user32] display phase=cds-ready',output)
         self.assertIn('[user32] display phase=cds-lease',output)
         self.assertIn('[gl] wgl phase=create reason=ready',output)
@@ -144,6 +146,9 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release',output)
         self.assertIn('PASS USER production kernel queues and teardown',output)
         self.assertIn('TRACE fx-q3lease USER:',output)
+        for mode in ('640x480x16','800x600x16','800x600x32'):
+            self.assertIn('TRACE fx-hlfix GDI presenter '+mode+':',output)
+            self.assertIn('TRACE fx-hlfix DirectDraw software renderer '+mode+':',output)
         self.assertIn('PASS IMM production USER:',output)
         self.assertNotIn('imm32.dll!',output)
         self.assertIn('[win32] exit pid=',output)
@@ -170,6 +175,9 @@ class User32Tests(unittest.TestCase):
             self.assertIn('TRACE fx-winpos '+part+':',output)
         self.assertIn('PASS fx-winpos WM_WINDOWPOSCHANGING/CHANGED, WM_GETMINMAXINFO, EnumThreadWindows',output)
         self.assertIn('TRACE fx-wormsw16 AnyPopup: visible owned top-level window only',output)
+        self.assertIn('TRACE fx-wormsauto foreign windows: GetWindow desktop walk across processes in EnumWindows order',output)
+        self.assertIn('TRACE fx-wormsauto held DC resize: surface resized at once',output)
+        self.assertIn('owner and first child across processes',output)
         self.assertIn('TRACE Fonts machine notification: two processes, three owning UI threads, top-level only, zero parameters, coalesced',output)
         for line in ('idle requests=0 elapsed_ms=1000 wait_enrollments=1',
                      'timer=10 latency_ms=0', 'timer=55 latency_ms=0',
@@ -199,7 +207,8 @@ class User32Tests(unittest.TestCase):
             '_Static_assert(sizeof(struct u32_surface)==24,"surface");\n'
             '_Static_assert(__builtin_offsetof(struct u32_gdi,window_pixel_format)==36,"GDI v1 prefix");\n'
             '_Static_assert(__builtin_offsetof(struct u32_gdi,visible)==40,"GDI v2 prefix");\n'
-            '_Static_assert(sizeof(struct u32_gdi)==44,"GDI v3 interface");\n')
+            '_Static_assert(__builtin_offsetof(struct u32_gdi,retarget)==44,"GDI v3 prefix");\n'
+            '_Static_assert(sizeof(struct u32_gdi)==48,"GDI v4 interface (fx-wormsauto retarget)");\n')
         subprocess.run(['clang','--target=i686-pc-windows-msvc','-ffreestanding','-Wall','-Wextra','-Werror',
             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
             '-c',str(source),'-o',str(out/'layout.obj')],check=True)

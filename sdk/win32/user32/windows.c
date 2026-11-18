@@ -585,34 +585,70 @@ BOOL W32API IsChild(HWND p, HWND h) {
   }
   return 0;
 }
+/* fx-wormsauto: another process's window answers from its window
+ * directory record, whose flags are the style its USER last published
+ * (u32_sync_window): Windows answers these for any window handle (Wine
+ * 10.0 win32u/window.c is_window_visible/is_window_enabled read the
+ * server's style). Before, every foreign window was invisible, disabled,
+ * neither iconic nor zoomed. */
+static BOOL foreign_style(HWND h, DWORD *style, HWND *parent) {
+  struct w32r_window v;
+  if (u32_window(h) || !h || !u32_directory_window(h, &v, 0))
+    return 0;
+  *style = v.flags;
+  if (parent)
+    *parent = (HWND)(uintptr_t)v.parent;
+  return 1;
+}
 BOOL W32API IsWindowVisible(HWND h) {
   U32_GUARD;
   if (h == U32_DESKTOP)
     return 1;
   struct u32_window *w = u32_window(h);
-  for (UINT i = 0; w && i < U32_WINDOWS; i++) {
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    if (!w) {
+      DWORD style;
+      HWND parent;
+      if (!foreign_style(h, &style, &parent) || !(style & WS_VISIBLE))
+        return 0;
+      if (!parent || parent == U32_DESKTOP)
+        return 1;
+      h = parent;
+      w = u32_window(h);
+      continue;
+    }
     if (!(w->style & WS_VISIBLE))
       return 0;
     if (!w->parent)
       return 1;
-    w = u32_window(w->parent);
+    h = w->parent;
+    w = u32_window(h);
   }
   return 0;
 }
 BOOL W32API IsWindowEnabled(HWND h) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
-  return w && !(w->style & WS_DISABLED);
+  DWORD style;
+  if (!w)
+    return foreign_style(h, &style, 0) && !(style & WS_DISABLED);
+  return !(w->style & WS_DISABLED);
 }
 BOOL W32API IsIconic(HWND h) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
-  return w && !!(w->style & WS_MINIMIZE);
+  DWORD style;
+  if (!w)
+    return foreign_style(h, &style, 0) && (style & WS_MINIMIZE);
+  return !!(w->style & WS_MINIMIZE);
 }
 BOOL W32API IsZoomed(HWND h) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
-  return w && !!(w->style & WS_MAXIMIZE);
+  DWORD style;
+  if (!w)
+    return foreign_style(h, &style, 0) && (style & WS_MAXIMIZE);
+  return !!(w->style & WS_MAXIMIZE);
 }
 BOOL W32API EnableWindow(HWND h, BOOL enabled) {
   U32_GUARD;
@@ -1994,7 +2030,7 @@ static int title_length(HWND h) {
 static int title_copy(HWND h, char *out, int n);
 int W32API GetWindowTextLengthA(HWND h) {
   U32_GUARD;
-  if (u32_window(h))
+  if (u32_window(h) && u32_window(h)->pid == u32_pid()) /* fx-wormsauto: see GetWindowTextA */
     return (int)SendMessageA(h, WM_GETTEXTLENGTH, 0, 0);
   return title_length(h);
 }
@@ -2002,7 +2038,14 @@ int W32API GetWindowTextA(HWND h, char *out, int n) {
   U32_GUARD;
   if (!out || n <= 0)
     return 0;
-  if (u32_window(h)) {
+  /* fx-wormsauto: "If the target window is owned by the current process,
+   * GetWindowText causes a WM_GETTEXT message to be sent ... If the target
+   * window is owned by another process ... GetWindowText retrieves the
+   * window text" without a message (Microsoft Learn, GetWindowTextA; Wine
+   * 10.0 user32/win.c GetWindowTextA uses the server's text for other
+   * processes), so a hung or busy program never blocks the caller. */
+  struct u32_window *w = u32_window(h);
+  if (w && w->pid == u32_pid()) {
     out[0] = 0;
     return (int)SendMessageA(h, WM_GETTEXT, (WPARAM)n, (LPARAM)out);
   }
@@ -2117,7 +2160,7 @@ static UINT directory_list(HWND *hs, BOOL all) {
   UINT n = 0;
   for (; n < 4096; n++) {
     struct w32r_reply r;
-    uint8_t data[1045];
+    uint8_t data[sizeof(struct w32r_window) + W32R_NAME];
     if (!u32_directory(W32R_WINDOW_ENUM, 0, n, 0, all ? 1 : 0, "", 0, 0, &r,
                        data, sizeof(data))) {
       if (GetLastError() != 259)
@@ -2143,7 +2186,19 @@ static UINT top_level(HWND *hs) {
   for (UINT i = 0; i < n && next < count; i++)
     if (u32_window(hs[i]) && !u32_window(hs[i])->parent)
       hs[i] = local[next++];
-  return n;
+  /* fx-wormsauto: a window is listed once. A directory record of this
+   * process that USER no longer keeps at top level (reparented, or not yet
+   * republished) left a later slot holding a window already placed, and
+   * GetWindow(GW_HWNDNEXT) then cycled between the two copies. */
+  UINT kept = 0;
+  for (UINT i = 0; i < n; i++) {
+    BOOL seen = 0;
+    for (UINT j = 0; j < kept && !seen; j++)
+      seen = hs[j] == hs[i];
+    if (!seen)
+      hs[kept++] = hs[i];
+  }
+  return kept;
 }
 /* Each listed window that still exists goes to PROC until it returns
  * FALSE; RESULT is what an empty list returns (Wine 10.0 user32/win.c
@@ -2284,10 +2339,48 @@ HWND W32API FindWindowA(const char *c, const char *t) {
   U32_GUARD;
   return FindWindowExA(0, 0, c, t);
 }
+/* fx-wormsauto: the top-level windows are the desktop's children for every
+ * process, in the EnumWindows order (top_level). GW_HWNDFIRST, LAST, NEXT
+ * and PREV of a top-level window and GW_CHILD of the desktop walk that one
+ * list, whichever process owns the window (Microsoft Learn, GetWindow:
+ * "the window at the top of the Z order" among windows "of the same type";
+ * Wine 10.0 win32u/window.c get_window_relative asks the server's tree,
+ * which holds every process's windows). Before, the walk saw only this
+ * process's windows, so the Visual Basic runtime's AppActivate
+ * (MSVBVM50 rtcAppActivate: GetWindow(GetDesktopWindow(), GW_CHILD), then
+ * GW_HWNDNEXT and GetWindowText) never found another program's window: the
+ * second instance of the Worms Armageddon CD autorun said "Switching to
+ * existing Setup" and switched to nothing. */
+static HWND top_level_step(HWND h, UINT cmd) {
+  HWND *hs = u32_alloc(4096 * sizeof(*hs));
+  if (!hs)
+    return 0;
+  UINT n = top_level(hs);
+  HWND result = 0;
+  if (n != UINT32_MAX && n) {
+    if (cmd == 0)
+      result = hs[0];
+    else if (cmd == 1)
+      result = hs[n - 1];
+    else
+      for (UINT i = 0; i < n; i++)
+        if (hs[i] == h) {
+          if (cmd == 2 && i + 1 < n)
+            result = hs[i + 1];
+          if (cmd == 3 && i)
+            result = hs[i - 1];
+          break;
+        }
+  }
+  u32_free(hs);
+  return result;
+}
 HWND W32API GetTopWindow(HWND p) {
   U32_GUARD;
   if (p == U32_DESKTOP)
     p = 0;
+  if (!p)
+    return top_level_step(0, 0);
   HWND hs[U32_WINDOWS];
   return list(p, hs, 0) ? hs[0] : 0;
 }
@@ -2296,12 +2389,36 @@ HWND W32API GetWindow(HWND h, UINT cmd) {
   if (h == U32_DESKTOP)
     return cmd == 5 ? GetTopWindow(0) : 0; /* GW_CHILD: the top window */
   struct u32_window *w = u32_window(h);
-  if (!w)
-    return 0;
+  if (!w) {
+    /* fx-wormsauto: another process's window, from the window directory. */
+    struct w32r_window v;
+    if (!u32_directory_window(h, &v, 0))
+      return u32_fail(1400), (HWND)0;
+    if (!v.parent && cmd <= 3)
+      return top_level_step(h, cmd);
+    if (cmd == 4) /* GW_OWNER: the owner its USER published */
+      return (HWND)(uintptr_t)v.owner;
+    if (cmd == 5) { /* GW_CHILD: its first child in the directory */
+      HWND *hs = u32_alloc(4096 * sizeof(*hs));
+      HWND first = 0;
+      if (hs) {
+        UINT n = directory_list(hs, 1);
+        struct w32r_window c;
+        for (UINT i = 0; n != UINT32_MAX && i < n && !first; i++)
+          if (u32_directory_window(hs[i], &c, 0) && c.parent == U32_PTR(h))
+            first = hs[i];
+        u32_free(hs);
+      }
+      return first;
+    }
+    return 0; /* the siblings of another process's child windows are its process's */
+  }
   if (cmd == 4)
     return w->owner;
   if (cmd == 5)
     return GetTopWindow(h);
+  if (!w->parent && cmd <= 3)
+    return top_level_step(h, cmd);
   HWND hs[U32_WINDOWS];
   UINT n = list(w->parent, hs, 0);
   if (!n)

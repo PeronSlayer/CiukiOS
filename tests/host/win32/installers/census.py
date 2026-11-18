@@ -65,6 +65,9 @@ FAMILIES = {
     'wise-32': ('Wise Installation System 32-bit', PRIVATE / 'wise-python22', 'Python-2.2.exe', 300),
     'wise-uplink': ('Wise Installation System 32-bit (game)', WORKLOADS / 'half-life-uplink', 'hluplink.exe', 300),
     'msi-20': ('Windows Installer 2.0 redistributable (IExpress + MSI)', PRIVATE / 'msi-redist', 'instmsia.exe', 240),
+    # fx-inst-msi: a Windows Installer package opened as Explorer opens it
+    # (Msi.Package "Open": msiexec /i), the reused Wine 10.0 MSI engine.
+    'msi-python24': ('Windows Installer package (Python 2.4, 2004)', PRIVATE / 'msi-python24', 'python-2.4.msi', 300),
     'vb6-runtime': ('IExpress (VB6 SP6 runtime, advpack INF)', PRIVATE / 'vb6-runtime', 'vbrun60sp6.exe', 240),
     'dx81': ('DirectX 8.1 redistributable (WinZip SE + DXSETUP)', PRIVATE / 'dx81', 'DX81Redist.exe', 300),
     'dx9c': ('DirectX 9.0c redistributable (IExpress + DXSETUP)', PRIVATE / 'dx9c', 'directx_dec2006_redist.exe', 300),
@@ -99,6 +102,8 @@ def image_kind(path):
     """'PE', 'NE', 'MZ' or '?' from the headers only."""
     with open(path, 'rb') as f:
         dos = f.read(64)
+        if dos[:8] == bytes.fromhex('d0cf11e0a1b11ae1') and path.suffix.lower() in ('.msi', '.msp'):
+            return 'MSI'  # MS-CFB compound file: a Windows Installer package
         if len(dos) < 64 or dos[:2] != b'MZ':
             return '?'
         f.seek(struct.unpack_from('<I', dos, 60)[0])
@@ -118,12 +123,81 @@ def own_records(text):
     return list(dict.fromkeys(lines))
 
 
+# fx-inst-shellreboot: which shell, restart and system-fact calls an installer
+# makes, read from the H1 service trace (every kernel request a confined
+# installer sent: FILE paths and actions, registry path/name, PROGMAN and
+# SHUTDOWN requests). Only CiukiOS-defined names are kept (registry key
+# components of keys opened or created and the Microsoft-defined Uninstall value names, categories,
+# counts); no installer text, title or file name.
+FILE_REQUEST, REGISTRY_OPEN, REGISTRY_CREATE, REGISTRY_SET = 0x109, 1, 2, 4
+SHUTDOWN_REQUEST, PROGMAN_EXECUTE, PROGMAN_REQUEST, PROGMAN_OPEN = 22, 0x140, 0x141, 0x143
+FILE_OPEN, FILE_MOVE, FILE_MKDIR, FILE_DISK = 1, 11, 12, 19   # w32_file_action (src/kernel/include/ciuki/w32_core.h)
+REGISTRY_AREAS = (('uninstall', 'uninstall'), ('shared_dlls', 'shareddlls'), ('run_once_ex', 'runonceex'),
+                  ('run_once', 'runonce'), ('run_services_once', 'runservicesonce'),
+                  ('run_services', 'runservices'), ('run', 'run'), ('fonts', 'fonts'),
+                  ('app_paths', 'app paths'), ('shell_folders', 'shell folders'))
+UNINSTALL_VALUES = ('displayname', 'uninstallstring', 'displayicon')
+
+
+def shell_facts(trace):
+    """Counts of the audited calls in an H1 service trace (list of tuples)."""
+    facts = {'disk_queries': 0, 'progman': {'open': 0, 'execute': 0, 'request': 0}, 'shutdown_requests': 0,
+             'registry_keys': {}, 'uninstall_values': set(), 'wininit_ini': 0, 'autorun_inf': 0,
+             'links': set(), 'start_menu_dirs': set()}
+    for event in trace:
+        if not event or event[0] != 'reply' or len(event) < 6 or event[3] != 0:
+            continue
+        operation, detail = event[2], event[5]
+        match = re.search(r' op=0x([0-9a-f]+) action=(\d+)', operation)
+        path = re.search(r" path='((?:[^'\\]|\\.)*)'", detail)
+        if match and int(match.group(1), 16) == FILE_REQUEST:
+            action = int(match.group(2))
+            named = path.group(1).replace('\\\\', '\\').lower() if path else ''
+            if action == FILE_DISK:
+                facts['disk_queries'] += 1
+            if named.endswith('wininit.ini'):
+                facts['wininit_ini'] += 1
+            if named.endswith('autorun.inf'):
+                facts['autorun_inf'] += 1
+            if named.endswith('.lnk') and action in (FILE_OPEN, FILE_MOVE):
+                facts['links'].add(named)
+            if action == FILE_MKDIR and 'start menu' in named:
+                facts['start_menu_dirs'].add(named)
+            continue
+        match = re.search(r' registry_op=(\d+)', operation)
+        if not match:
+            continue
+        op = int(match.group(1))
+        if op == SHUTDOWN_REQUEST:
+            facts['shutdown_requests'] += 1
+        elif op in (PROGMAN_OPEN, PROGMAN_EXECUTE, PROGMAN_REQUEST):
+            facts['progman'][{PROGMAN_OPEN: 'open', PROGMAN_EXECUTE: 'execute', PROGMAN_REQUEST: 'request'}[op]] += 1
+        elif op in (REGISTRY_OPEN, REGISTRY_CREATE):
+            reg = re.search(r" path='((?:[^'\\]|\\.)*)'", detail)
+            parts = reg.group(1).replace('\\\\', '\\').lower().split('\\') if reg else []
+            for area, component in REGISTRY_AREAS:
+                if component in parts:
+                    facts['registry_keys'][area] = facts['registry_keys'].get(area, 0) + 1
+                    break
+        elif op == REGISTRY_SET:   # a SET carries the key handle, so only the value name is known
+            name = re.search(r" name='((?:[^'\\]|\\.)*)'", detail)
+            if name and name.group(1).lower() in UNINSTALL_VALUES:
+                facts['uninstall_values'].add(name.group(1).lower())
+    return {'disk_queries': facts['disk_queries'], 'progman': facts['progman'],
+            'shutdown_requests': facts['shutdown_requests'], 'registry_keys': facts['registry_keys'],
+            'uninstall_values': sorted(facts['uninstall_values']), 'wininit_ini_requests': facts['wininit_ini'],
+            'autorun_inf_requests': facts['autorun_inf'], 'links': len(facts['links']),
+            'start_menu_dirs': len(facts['start_menu_dirs'])}
+
+
 class _Case(unittest.TestCase):
     def runTest(self):  # pragma: no cover - a container for cd_services' addCleanup/skipTest
         pass
 
 
 def run_one(name, seconds=None, options='defaults=4000,60'):
+    # Local diagnosis only (CIUKI_CENSUS_OPTIONS): extra H1 game-exec settings.
+    options = (options + ' ' + os.environ.get('CIUKI_CENSUS_OPTIONS', '')).strip()
     family, medium, entry, limit = FAMILIES[name]
     result = {'id': name, 'family': family}
     path = medium / entry
@@ -131,7 +205,7 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
         result['stage'] = 'absent'
         return result
     result['kind'] = image_kind(path)
-    if result['kind'] != 'PE':
+    if result['kind'] not in ('PE', 'MSI'):
         result['stage'] = 'not-run (%s: Win16/DOS host, see closure)' % result['kind']
         return result
     from . import test_is5boot
@@ -142,11 +216,41 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
     try:
         with patch.object(test_is5boot, 'CD', medium), patch.object(test_is5boot, 'OUT', OUT):
             service = test_is5boot.cd_services(case, Path(scratch.name) / 'root', options, (4 << 30, 8 << 30))
+            keep = os.environ.get('CIUKI_CENSUS_KEEP')
+            if keep:
+                # Local diagnosis only: every image a process is started from
+                # (an unpacked setup engine is often deleted on exit), for an
+                # offline import closure; never copied into tracked files.
+                original_start = service.start
+                def start(image, command, *args, **kwargs):
+                    try:
+                        source = test_is5boot.host_services.Session(service, 0, 'C:\\').path(image)
+                        folder = Path(keep) / name
+                        folder.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(source, folder / source.name)
+                    except OSError:
+                        pass
+                    return original_start(image, command, *args, **kwargs)
+                service.start = start
             if name in WRITABLE:
                 folder = service.root / 'C/DOWNLOAD'
                 folder.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, folder / entry)
                 child = service.start('C:\\DOWNLOAD\\' + entry, '"C:\\DOWNLOAD\\' + entry + '"', 'C:\\DOWNLOAD\\')
+            elif result['kind'] == 'MSI':
+                # The Msi.Package Open verb (apps/w32srv/msi_defaults.inc): the
+                # image stages MSIEXEC.EXE in C:\\WINDOWS\\SYSTEM; so does H1.
+                from scripts.win32 import wine_upper
+                shutil.copyfile(wine_upper.CACHE / 'pe/msiexec.exe', service.root / 'C/WINDOWS/SYSTEM/msiexec.exe')
+                # Script custom actions (types 5/6, 37/38) instantiate the
+                # ActiveScript engines the image stages in C:\\WINDOWS\\SYSTEM
+                # (scripts/win32/wsh.py; registered by apps/w32srv/wsh_defaults.inc).
+                engines = ROOT / 'build/win32/wsh/pe'
+                for engine in ('vbscript.dll', 'jscript.dll', 'scrrun.dll'):
+                    if (engines / engine).is_file():
+                        shutil.copyfile(engines / engine, service.root / 'C/WINDOWS/SYSTEM' / engine)
+                child = service.start('C:\\WINDOWS\\SYSTEM\\msiexec.exe',
+                                      'C:\\WINDOWS\\SYSTEM\\msiexec.exe /i "D:\\' + entry + '"', 'D:\\')
             else:
                 child = service.start('D:\\' + entry, '"D:\\' + entry + '"', 'D:\\')
             deadline = began + (seconds or limit)
@@ -171,6 +275,7 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
                     'log_lines': len(log.splitlines())})
                 records += own_records(log) if not os.environ.get('CIUKI_CENSUS_RAW') else log.splitlines()
             result['processes'] = procs
+            result['shell'] = shell_facts(list(service.trace))
             quiet = ('[win32] lookup ', '[win32] play ', '[win32] startup ', '[win32] demand-')
             result['records'] = [r for r in dict.fromkeys(records) if r.startswith(
                 ('REFUSE', 'FAULT', 'fault', 'REPORT', '[win32]', 'GAME exit')) and not r.startswith(quiet)][:60]
@@ -179,12 +284,26 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
             written = [p for p in (service.root / 'C').rglob('*') if p.is_file()
                        and 'System' not in p.relative_to(service.root / 'C').parts[:1]]
             temp = [p for p in written if 'TEMP' in p.parts]
-            program = [p for p in written if 'Program Files' in p.parts]
+            # Installed files: anything outside TEMP and the WINDOWS tree (a
+            # game may install to C:\\Program Files or its own C:\\GAMES folder).
+            program = [p for p in written if 'TEMP' not in p.parts and 'WINDOWS' not in p.parts]
+            installed = [p for p in written if 'TEMP' not in p.parts and p.relative_to(service.root / 'C').parts[0]
+                         not in ('WINDOWS', 'System', 'Program Files')]
             result['written'] = {'files': len(written), 'bytes': sum(p.stat().st_size for p in written),
                                  'temp_files': len(temp), 'program_files': len(program),
                                  'program_bytes': sum(p.stat().st_size for p in program),
                                  'system_files': len([p for p in written if 'SYSTEM' in p.parts or 'SYSTEM32' in p.parts]),
-                                 'links': len([p for p in written if p.suffix.lower() in ('.lnk', '.pif')])}
+                                 'links': len([p for p in written if p.suffix.lower() in ('.lnk', '.pif')]),
+                                 'other_installed_files': len(installed)}
+            keep = os.environ.get('CIUKI_CENSUS_KEEP')
+            if keep:
+                # Local diagnosis only: the PE images the installer unpacked
+                # (for an offline import closure); never copied into tracked files.
+                folder = Path(keep) / name
+                folder.mkdir(parents=True, exist_ok=True)
+                for path in written:
+                    if path.suffix.lower() in ('.exe', '.dll', '.tmp', '.ocx', '.e32') and path.stat().st_size > 64:
+                        shutil.copyfile(path, folder / path.name)
             hives = sorted((service.root / 'hives').rglob('*'))
             result['hives_bytes'] = sum(p.stat().st_size for p in hives if p.is_file())
             result['dialogs'] = sum(1 for p in procs if p['dialogs'])

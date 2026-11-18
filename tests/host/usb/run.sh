@@ -38,6 +38,19 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -DCIUKI_USB_HOST -ffunction-sections
     -o "$out/input_grant_test"
 ASAN_OPTIONS=detect_leaks=0 "$out/input_grant_test"
 
+# fx-usbhid: the Linux v6.12 HID core port alone (real descriptors, fuzz),
+# then end to end through usb_hid.c, the production queue and a user grant.
+bash "$root/tests/host/usb/hid_linux_run.sh"
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -DCIUKI_USB_HOST -ffunction-sections -fdata-sections \
+    -Wl,--gc-sections -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -DCIUKI_HID_LINUX_E2E -I "$root/src/kernel/include" -I "$root/tests/host/usb" "$root/tests/host/usb/input_grant_test.c" \
+    "$root/tests/host/usb/input_queue.c" "$root/src/kernel/usb/usb_hid.c" "$root/src/kernel/usb/hid_report.c" \
+    "$root/src/kernel/usb/hid_input.c" "$root/src/kernel/lib/sha256.c" "$root/tests/host/usb/hid_support.c" \
+    "$root/tests/host/proc/signal_legacy.c" "$root/src/kernel/lib/fmt.c" \
+    "$root/src/kernel/probes/selector.c" "$root"/build/host/hid-linux/hid-*.o "$root/build/host/hid-linux/linux_port.o" \
+    -o "$out/input_grant_linux_test"
+ASAN_OPTIONS=detect_leaks=0 "$out/input_grant_linux_test" --linux
+
 # f1-52: both real packet engines, BOT waiting and the real merged input queue.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-unused-function \
     -DCIUKI_USB_HOST -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread \

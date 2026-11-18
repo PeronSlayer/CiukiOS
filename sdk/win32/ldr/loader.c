@@ -145,6 +145,26 @@ static int open_join(struct w32_loader *l, const char *dir, const char *name, ch
     w32_copy(path + a, name, b + 1);
     return l->services->open(l->services->opaque, path, file);
 }
+/* fx-d3dinteg: the builtin store file that provides module BASE. The
+ * ddraw-wined3d shim gives the process Wine 9's DirectDraw (Direct3D 1-7 over
+ * WineD3D), stored as the builtin wineddraw.dll; the module keeps the name
+ * ddraw.dll, so imports, GetModuleHandle and GetProcAddress see one
+ * DirectDraw, as with Wine's per-application DllOverrides. Without the shim,
+ * or without that builtin, the authored DirectDraw stays. With an importer
+ * list (ddraw-wined3d@1(hw.dll)) only those modules' static ddraw.dll imports
+ * bind to the separate module wineddraw.dll (w32_ldr_import_name), so the
+ * executable's own DirectDraw (Half-Life's launcher and software renderer)
+ * stays the authored one. */
+const char *w32_ldr_store_name(const struct w32_loader *l, const char *base) {
+    if (!l || !base || w32_stricmp(base, "ddraw.dll") ||
+        !(w32_shim_current()->mask & W32_SHIM_BIT(W32_SH_DDRAW_WINED3D)) ||
+        w32_shim_current()->ddraw_importers[0])
+        return base;
+    for (ULONG i = 0; i < l->builtin_count; i++)
+        if (!w32_stricmp(l->builtins[i].name, "wineddraw.dll"))
+            return "wineddraw.dll";
+    return base;
+}
 static int locate(struct w32_loader *l, const char *name, char *path, struct w32_file *file,
                   const struct w32_builtin **builtin) {
     char base[W32_PATH_MAX];
@@ -154,13 +174,15 @@ static int locate(struct w32_loader *l, const char *name, char *path, struct w32
     if(!w32_stricmp(base,"mscoree.dll")){
         w32_report_refusal(W32_REFUSE_RUNTIME,base,193);return error(l,193,"unsupported-runtime",base,0);
     }
-    if(!w32_stricmp(base,"msi.dll")||!w32_stricmp(base,"msiexec.exe")){
-        w32_report_refusal(W32_REFUSE_MSI,base,120);
-        return error(l,120,"msi",base,0);
-    }
     if(!fullpath(name)&&w32_shim_native(base)&&open_join(l,l->exe_directory,base,path,file))return 1;
+    const char *store = w32_ldr_store_name(l, base);
+    if (store != base)
+        w32_diag("load", "ddraw.dll", "wineddraw.dll");
+    else if (!w32_stricmp(base, "ddraw.dll") &&
+             (w32_shim_current()->mask & W32_SHIM_BIT(W32_SH_DDRAW_WINED3D)))
+        w32_diag("load", "ddraw.dll", "wined3d-unavailable");
     for (ULONG i = 0; i < l->builtin_count; i++)
-        if (!w32_stricmp(l->builtins[i].name, base)) {
+        if (!w32_stricmp(l->builtins[i].name, store)) {
             *builtin = &l->builtins[i];
             w32_copy_string(path, W32_PATH_MAX, (*builtin)->path);
             if (l->services->open(l->services->opaque, path, file))
@@ -339,9 +361,20 @@ struct import_binding {
     struct w32_module *module, *dependency;
     ULONG depth;
 };
+/* fx-d3dinteg: the module a static import of IMPORTER binds to. */
+const char *w32_ldr_import_name(const struct w32_loader *l, const char *importer, const char *module) {
+    if (!module || w32_stricmp(module, "ddraw.dll") || !w32_shim_ddraw_importer(importer))
+        return module;
+    for (ULONG i = 0; l && i < l->builtin_count; i++)
+        if (!w32_stricmp(l->builtins[i].name, "wineddraw.dll"))
+            return "wineddraw.dll";
+    return module;
+}
 static int bind_descriptor(void *opaque,const struct pe_import *i) {
     struct import_binding *b=opaque;
-    b->dependency=load_one(b->loader,i->module,0,b->depth+1);
+    const char *name=w32_ldr_import_name(b->loader,b->module->name,i->module);
+    if(name!=i->module)w32_diag("load",b->module->name,"ddraw.dll=wineddraw.dll");
+    b->dependency=load_one(b->loader,name,0,b->depth+1);
     return b->dependency && dependency(b->loader,b->module,b->dependency);
 }
 static int bind_symbol(void *opaque,const struct pe_import *i) {
@@ -516,13 +549,33 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
         ULONG preferred = (flags & W32_LOAD_DATAFILE) ? 0 : m->pe.preferred;
         int exact =
             !(flags & W32_LOAD_DATAFILE) && (builtin || !m->pe.dirs[5].size || (m->pe.flags & 1));
+        /* fx-inst-sysfacts: a relocatable application DLL whose preferred
+         * base lies outside the region CiukiOS gives applications (at or
+         * above the builtin region, 0x70000000) is placed elsewhere and
+         * relocated, as Windows relocates a DLL whose preferred base is
+         * unavailable (PE/COFF base relocations). Microsoft's system DLLs
+         * shipped by setups (COMCAT.DLL with the VB6 runtime, SHFOLDER.DLL
+         * as Inno Setup's _shfoldr.dll) prefer such bases and were refused
+         * with image-address-range. Images without relocations still need
+         * their exact base and are refused there. */
+        if (!(flags & W32_LOAD_DATAFILE) && !builtin && !exact &&
+            (preferred < 0x10000 || preferred >= 0x70000000 || m->pe.size > 0x70000000 - preferred)) {
+            w32_diag("load", m->name, "relocated-from-reserved-base");
+            preferred = 0;
+        }
         /* Preferred bases outside the contract's user region are not mapped. */
-        if (!(flags & W32_LOAD_DATAFILE) &&
+        /* fx-wormsauto (merged with fx-inst-sysfacts): an image still preferring the builtin region here needs its
+         * exact base (no relocations or exact load) and is refused below; others were relocated above. */
+        int reserved = !builtin && (preferred >= 0x70000000 || m->pe.size > 0x70000000 - preferred);
+        if (!(flags & W32_LOAD_DATAFILE) && preferred &&
             (preferred < 0x10000 || preferred >= 0x7ffe0000 ||
-             m->pe.size > 0x7ffe0000 - preferred ||
-             (!builtin && (preferred >= 0x70000000 || m->pe.size > 0x70000000 - preferred))))
+             m->pe.size > 0x7ffe0000 - preferred || (reserved && exact)))
             ok = error(l, 193, "image-address-range", name, 0);
         else {
+            if (!(flags & W32_LOAD_DATAFILE) && reserved) {
+                w32_diag("load", name, "relocated-from-system-range");
+                preferred = 0;
+            }
             void *image = l->services->image
                 ? l->services->image(l->services->opaque, &f, preferred, exact, (builtin?1:0)|((flags&W32_LOAD_DATAFILE)?2:0))
                 : l->services->map(l->services->opaque, preferred, m->pe.size, exact);
@@ -989,8 +1042,7 @@ NTSTATUS w32_ldr_start_process(struct w32_loader *l, const char *exe, struct w32
         return STATUS_SUCCESS;
     char message[W32_PATH_MAX * 2];
     (void)message;
-    uint32_t refusal=l->error.code==126?W32_REFUSE_MISSING_DLL:l->error.code==127?W32_REFUSE_EXPORT:
-        l->error.code==120?W32_REFUSE_MSI:W32_REFUSE_IMAGE;
+    uint32_t refusal=l->error.code==126?W32_REFUSE_MISSING_DLL:l->error.code==127?W32_REFUSE_EXPORT:W32_REFUSE_IMAGE;
     if(l->error.reason&&(!w32_strcmp(l->error.reason,"unsupported-runtime")||!w32_strcmp(l->error.reason,"machine-not-i386")||!w32_strcmp(l->error.reason,"optional-magic-not-pe32")||!w32_strcmp(l->error.reason,"unsupported-subsystem")))refusal=W32_REFUSE_RUNTIME;
     char failure_module[64]={0};const char *failed=basename(l->error.module);unsigned count=0;
     while(failed[count]&&count+1<sizeof(failure_module)){failure_module[count]=failed[count];count++;}

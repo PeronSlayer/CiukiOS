@@ -67,7 +67,7 @@ static void files(void){
         if(action==W32_F_CHDIR)assert(a.error==3); /* directory was removed */
         else if(action==W32_F_FIRST)assert(a.error==2);
         else if(action==W32_F_NEXT)assert(a.error==6);
-        else if(action>=W32_F_LOCK)assert(a.error==6); /* fx-inst-ikernel: locks exist; handle 0 names none */
+        else if(action>=W32_F_LOCK)assert(a.error==6); /* fx-inst-msi: byte-range locks need a file handle */
         else assert(!a.error);
     }
     char protected[]="C:\\System\\protected.txt";
@@ -79,8 +79,11 @@ static void files(void){
         a.header=HEADER(W32_FILE,a);call(&a,sizeof(a));assert(a.error==5);
     }
     close_handle(handle);
+    /* fx-inst-msi: FILE_FLAG_DELETE_ON_CLOSE removes the file at its last close. */
     a=(struct ciuki_w32_file_args){.action=W32_F_OPEN,.path=PTR(path),.access=0x40000000,.disposition=2,.flags=0x04000000};
-    a.header=HEADER(W32_FILE,a);call(&a,sizeof(a));assert(a.error==120);
+    a.header=HEADER(W32_FILE,a);call(&a,sizeof(a));assert(!a.error);close_handle(a.result);
+    a=(struct ciuki_w32_file_args){.action=W32_F_OPEN,.path=PTR(path),.access=0x80000000,.share=7,.disposition=3};
+    a.header=HEADER(W32_FILE,a);call(&a,sizeof(a));assert(a.error==2);
 }
 static void objects(void){
     WCHAR name[]={'C','i','u','k','i',0};

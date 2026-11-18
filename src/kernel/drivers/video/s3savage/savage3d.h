@@ -35,6 +35,9 @@ int savage3d_mesa_retire(struct savage3d_device *,const struct mesa_drm_config *
 int savage3d_mesa_submit(struct savage3d_device *,const struct mesa_drm_config *,const uint32_t *,unsigned);
 int savage3d_mesa_transfer(struct savage3d_device *,const struct mesa_drm_config *,unsigned,uint32_t,void *,uint32_t,bool);
 int savage3d_mesa_present(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *);
+/* CIUKI_DRM_PRESENT_PLANE: the same copy from the named drawable plane
+ * (CIUKI_DRM_FRONT or CIUKI_DRM_BACK); neither plane is written. */
+int savage3d_mesa_present_plane(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *,uint32_t);
 const struct render3d_backend *savage3d_backend(void);
 #define SAVAGE3D_ALIAS_BYTES (1024u * 8192u)
 #define SAVAGE3D_MESA_HOLD_US 20000u

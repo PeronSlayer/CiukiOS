@@ -45,7 +45,8 @@ def build(out,base=0x73000000,flags=None):
         definition=directory/(dll+'.def');definition.write_text('LIBRARY '+dll+'.dll\nEXPORTS\n'+''.join(' '+n+'\n' for n in names))
         lib=directory/(dll+'.lib');subprocess.run(['llvm-dlltool','-m','i386','-k','-d',str(definition),'-l',str(lib)],check=True);libraries.append(str(lib))
     definition=out/'ddraw.def';definition.write_text('LIBRARY ddraw.dll\nEXPORTS\n'+''.join(f' {name}={target}\n' for name,target in sorted(exports.items())))
-    rc=directory/'version.rc';rc.write_text('1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\nBLOCK "040904E4"\nBEGIN\nVALUE "FileDescription", "CiukiOS DirectDraw\\0"\nEND\nEND\nEND\n')
+    from scripts.win32 import win98_versions  # fx-inst-sysfacts
+    rc=directory/'version.rc';rc.write_text(win98_versions.apply('ddraw.dll','1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\nBLOCK "040904E4"\nBEGIN\nVALUE "FileDescription", "CiukiOS DirectDraw\\0"\nEND\nEND\nEND\n'))
     res=directory/'version.res';subprocess.run(['llvm-rc','/fo',str(res),str(rc)],check=True)
     image=out/'ddraw.dll'
     subprocess.run(['lld-link','/machine:x86','/dll','/entry:DDrawDllMain@12','/nodefaultlib','/safeseh:no','/timestamp:0',

@@ -1,8 +1,8 @@
 /* Original bounded compatibility database. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/shims.h>
-const char *const w32_shim_names[12]={"version","ddraw-555","ddraw-scale","ddraw-windowed",
-    "heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs"};
-const uint32_t w32_shim_versions[12]={1,1,1,1,1,1,1,1,1,1,1,1};
+const char *const w32_shim_names[W32_SHIM_COUNT]={"version","ddraw-555","ddraw-scale","ddraw-windowed",
+    "heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs","ddraw-wined3d"};
+const uint32_t w32_shim_versions[W32_SHIM_COUNT]={1,1,1,1,1,1,1,1,1,1,1,1,1};
 struct ciuki_w32_compat w32_shims;
 const struct ciuki_w32_compat *w32_shim_current(void){return &w32_shims;}
 static int compare_n(const char *a,const char *b,unsigned n,int fold){
@@ -61,6 +61,9 @@ static int parameter(unsigned id,char *p,struct ciuki_w32_compat *c) {
         if(!number(p+5,&c->width)||!number(x,&c->height)||c->width<320||c->width>2048||c->height<200||c->height>2048)return 0;return 1;}
     case W32_SH_DLL_NATIVE:return names(p,1)&&w32_copy_string(c->native_dlls,sizeof(c->native_dlls),p);
     case W32_SH_W_STUBS:return names(p,0)&&w32_copy_string(c->w_exports,sizeof(c->w_exports),p);
+    /* fx-d3dinteg: no parameter, the whole process; (a.dll|b.dll), only the
+     * static ddraw.dll imports of those modules (Half-Life's hw.dll). */
+    case W32_SH_DDRAW_WINED3D:return !*p||(names(p,1)&&w32_copy_string(c->ddraw_importers,sizeof(c->ddraw_importers),p));
     default:return !*p;
     }
 }
@@ -74,8 +77,8 @@ int w32_shim_list(const char *s,struct ciuki_w32_compat *out) {
         char version[16];n=0;
         while(*s&&*s!='('&&*s!=','){if(n+1>=sizeof(version))return 0;version[n++]=*s++;}version[n]=0;
         uint32_t v;if(!number(version,&v))return 0;
-        unsigned id=0;while(id<12&&w32_strcmp(name,w32_shim_names[id]))id++;
-        if(id==12||v!=w32_shim_versions[id]||(c.mask&W32_SHIM_BIT(id)))return 0;
+        unsigned id=0;while(id<W32_SHIM_COUNT&&w32_strcmp(name,w32_shim_names[id]))id++;
+        if(id==W32_SHIM_COUNT||v!=w32_shim_versions[id]||(c.mask&W32_SHIM_BIT(id)))return 0;
         n=0;arg[0]=0;
         if(*s=='('){s++;while(*s&&*s!=')'){if(n+1>=sizeof(arg))return 0;arg[n++]=*s++;}arg[n]=0;if(*s++!=')')return 0;}
         if(!parameter(id,arg,&c))return 0;c.mask|=W32_SHIM_BIT(id);
@@ -145,18 +148,24 @@ static int in_list(const char *list,const char *name,int fold){
     }return 0;
 }
 int w32_shim_native(const char *name){return in_list(w32_shims.native_dlls,name,1);}
+/* fx-d3dinteg: 1 when MODULE's ddraw.dll imports go to Wine's DirectDraw. */
+int w32_shim_ddraw_importer(const char *module){
+    return (w32_shims.mask&W32_SHIM_BIT(W32_SH_DDRAW_WINED3D))&&module&&
+        w32_shims.ddraw_importers[0]&&in_list(w32_shims.ddraw_importers,module,1);
+}
 int w32_shim_w_stub(const char *name){return in_list(w32_shims.w_exports,name,0);}
 static int add(char *out,uint32_t cap,unsigned *at,const char *s){unsigned n=w32_strlen(s);if(*at>=cap||n>=cap-*at)return 0;w32_copy(out+*at,s,n+1);*at+=n;return 1;}
 static void decimal(char out[16],uint32_t n){char tmp[16];unsigned k=0,j=0;do{tmp[k++]=(char)('0'+n%10);n/=10;}while(n);while(k)out[j++]=tmp[--k];out[j]=0;}
 int w32_shim_format(const struct ciuki_w32_compat *c,char *out,uint32_t cap){
     unsigned at=0;if(!cap)return 0;out[0]=0;
-    for(unsigned i=0;i<12;i++)if(c->mask&W32_SHIM_BIT(i)){
+    for(unsigned i=0;i<W32_SHIM_COUNT;i++)if(c->mask&W32_SHIM_BIT(i)){
         if(at&&!add(out,cap,&at,","))return 0;
         if(!add(out,cap,&at,w32_shim_names[i])||!add(out,cap,&at,"@1"))return 0;
         char n[16];const char *p=0;
         if(i==W32_SH_VERSION){const char *v[]={"","95","me","nt4","2000","xp"};if(c->version>5)return 0;p=v[c->version];}
         else if(i==W32_SH_DLL_NATIVE)p=c->native_dlls;
         else if(i==W32_SH_W_STUBS)p=c->w_exports;
+        else if(i==W32_SH_DDRAW_WINED3D&&c->ddraw_importers[0])p=c->ddraw_importers;
         else if(i==W32_SH_HEAP_PAD||i==W32_SH_MEMSTATUS_CAP||i==W32_SH_FPU_CW){decimal(n,i==W32_SH_HEAP_PAD?c->heap_pad:i==W32_SH_MEMSTATUS_CAP?c->memory_mib:c->fpu_cw);p=n;}
         else if(i==W32_SH_DDRAW_SCALE){
             if(c->scale){decimal(n,c->scale);p=n;}

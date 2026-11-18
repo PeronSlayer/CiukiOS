@@ -2,6 +2,8 @@
  * window storage and all GL/GDI rendering are CiukiOS production code.
  * SPDX-License-Identifier: MIT */
 #include "wined3d_private.h"
+/* fx-d3dhl: the display mode of the fixture (default 320x240; --mode=WxH). */
+unsigned d3d_mode_w=320,d3d_mode_h=240;
 #include "wined3d_gl.h"
 extern void *WINAPI d3d8_native_Direct3DCreate8(UINT);
 extern void *WINAPI d3d9_native_Direct3DCreate9(UINT);
@@ -110,7 +112,7 @@ LRESULT WINAPI DefWindowProcA(HWND w, UINT m, WPARAM p, LPARAM l) { (void)w; (vo
 LRESULT WINAPI DefWindowProcW(HWND w, UINT m, WPARAM p, LPARAM l) { return DefWindowProcA(w,m,p,l); }
 BOOL WINAPI AdjustWindowRect(RECT *r, DWORD s, BOOL menu) { (void)r; (void)s; (void)menu; return TRUE; }
 BOOL WINAPI AdjustWindowRectEx(RECT *r, DWORD s, BOOL menu, DWORD ex) { (void)ex; return AdjustWindowRect(r,s,menu); }
-BOOL WINAPI GetClientRect(HWND window, RECT *r) { (void)window; *r = (RECT){0,0,320,240}; return TRUE; }
+BOOL WINAPI GetClientRect(HWND window, RECT *r) { (void)window; *r = (RECT){0,0,(LONG)d3d_mode_w,(LONG)d3d_mode_h}; return TRUE; }
 BOOL WINAPI GetWindowRect(HWND window, RECT *r) { return GetClientRect(window,r); }
 BOOL WINAPI ClientToScreen(HWND w, POINT *p) { (void)w; (void)p; return TRUE; }
 BOOL WINAPI ScreenToClient(HWND w, POINT *p) { return ClientToScreen(w,p); }
@@ -129,7 +131,7 @@ BOOL WINAPI EnumDisplayDevicesW(const WCHAR *name, DWORD index, DISPLAY_DEVICEW 
     d->StateFlags=DISPLAY_DEVICE_ATTACHED_TO_DESKTOP|DISPLAY_DEVICE_PRIMARY_DEVICE; return TRUE; }
 BOOL WINAPI EnumDisplaySettingsExW(const WCHAR *name, DWORD index, DEVMODEW *m, DWORD flags)
 { (void)name; (void)flags; if (index != ENUM_CURRENT_SETTINGS && index != ENUM_REGISTRY_SETTINGS && index) return FALSE;
-    memset(m,0,sizeof(*m)); m->dmSize=sizeof(*m); m->dmPelsWidth=320; m->dmPelsHeight=240;
+    memset(m,0,sizeof(*m)); m->dmSize=sizeof(*m); m->dmPelsWidth=d3d_mode_w; m->dmPelsHeight=d3d_mode_h;
     m->dmBitsPerPel=d3d_native_color_bits(); m->dmDisplayFrequency=60; m->dmFields=DM_PELSWIDTH|DM_PELSHEIGHT|DM_BITSPERPEL|DM_DISPLAYFREQUENCY;
     return TRUE; }
 LONG WINAPI ChangeDisplaySettingsExW(const WCHAR *n, DEVMODEW *m, HWND w, DWORD f, void *p)
@@ -137,7 +139,7 @@ LONG WINAPI ChangeDisplaySettingsExW(const WCHAR *n, DEVMODEW *m, HWND w, DWORD 
 HMONITOR WINAPI MonitorFromPoint(POINT p, DWORD flags) { (void)p; (void)flags; return (HMONITOR)1; }
 HMONITOR WINAPI MonitorFromWindow(HWND w, DWORD flags) { (void)w; (void)flags; return (HMONITOR)1; }
 BOOL WINAPI GetMonitorInfoW(HMONITOR h, MONITORINFO *m)
-{ (void)h; m->rcMonitor=m->rcWork=(RECT){0,0,320,240}; m->dwFlags=MONITORINFOF_PRIMARY; return TRUE; }
+{ (void)h; m->rcMonitor=m->rcWork=(RECT){0,0,(LONG)d3d_mode_w,(LONG)d3d_mode_h}; m->dwFlags=MONITORINFOF_PRIMARY; return TRUE; }
 /* Only the modeled Windows boundary is below. Unsupported facilities return
  * their documented failure; a path which would require SEH cannot recover in
  * this native fixture. PE32 retains CiukiOS's real exception implementation. */
@@ -164,16 +166,16 @@ BOOL WINAPI GetVersionExW(OSVERSIONINFOW *v)
 { v->dwMajorVersion=4; v->dwMinorVersion=10; v->dwBuildNumber=2222; v->dwPlatformId=VER_PLATFORM_WIN32_WINDOWS; v->szCSDVersion[0]=0; return TRUE; }
 BOOL WINAPI SystemParametersInfoW(UINT action, UINT p, void *out, UINT flags)
 { (void)p; (void)flags; if (action==SPI_GETSCREENSAVEACTIVE) { *(BOOL *)out=FALSE; return TRUE; }
-    if (action==SPI_GETWORKAREA) { *(RECT *)out=(RECT){0,0,320,240}; return TRUE; }
+    if (action==SPI_GETWORKAREA) { *(RECT *)out=(RECT){0,0,(LONG)d3d_mode_w,(LONG)d3d_mode_h}; return TRUE; }
     if (action==SPI_SETSCREENSAVEACTIVE) return TRUE; return FALSE; }
 BOOL WINAPI EnumDisplaySettingsW(const WCHAR *n, DWORD i, DEVMODEW *m) { return EnumDisplaySettingsExW(n,i,m,0); }
 BOOL WINAPI EnumDisplayMonitors(HDC dc, RECT *clip, MONITORENUMPROC fn, LPARAM p)
-{ RECT r={0,0,320,240}; if (clip && !IntersectRect(&r,&r,clip)) return TRUE; return fn((HMONITOR)1,dc,&r,p); }
+{ RECT r={0,0,(LONG)d3d_mode_w,(LONG)d3d_mode_h}; if (clip && !IntersectRect(&r,&r,clip)) return TRUE; return fn((HMONITOR)1,dc,&r,p); }
 BOOL WINAPI IntersectRect(RECT *r, const RECT *a, const RECT *b)
 { LONG l=max(a->left,b->left), t=max(a->top,b->top), x=min(a->right,b->right), y=min(a->bottom,b->bottom);
     if (l>=x || t>=y) { memset(r,0,sizeof(*r)); return FALSE; } *r=(RECT){l,t,x,y}; return TRUE; }
 int WINAPI GetSystemMetrics(int which)
-{ switch(which) { case SM_CXSCREEN:return 320; case SM_CYSCREEN:return 240; case SM_CMONITORS:return 1; default:return 0; } }
+{ switch(which) { case SM_CXSCREEN:return (int)d3d_mode_w; case SM_CYSCREEN:return (int)d3d_mode_h; case SM_CMONITORS:return 1; default:return 0; } }
 HWND WINAPI GetDesktopWindow(void) { return (HWND)1; }
 HWND WINAPI GetForegroundWindow(void) { return foreground_window; }
 void d3d_native_focus(int active) {
@@ -252,6 +254,9 @@ int d3d_unbound_flip;
 unsigned d3d_texture_format=21, d3d_depth_format=80;
 #include "legacy_texenv.inc"
 extern void scene7(void),scene8(void),scene9(void);
+extern void scene6(void); /* fx-d3dhl: Half-Life-class DirectX 6 sequence */
+extern void scene5(void); /* fx-d3dhl: its software renderer under the same DirectDraw */
+extern unsigned d3d_native_driver(void);
 int main(int argc,char **argv) {
     assert(argc>=2);int version=atoi(argv[1]);setbuf(stdout,NULL);
     for(int i=2;i<argc;i++) {
@@ -263,6 +268,10 @@ int main(int argc,char **argv) {
         else if(!strcmp(argv[i],"--unbound-flip"))d3d_unbound_flip=1;
         else if(!strncmp(argv[i],"--texture=",10))d3d_texture_format=strtoul(argv[i]+10,NULL,0);
         else if(!strncmp(argv[i],"--depth=",8))d3d_depth_format=strtoul(argv[i]+8,NULL,0);
+        else if(!strncmp(argv[i],"--mode=",7)) {
+            char *x;d3d_mode_w=strtoul(argv[i]+7,&x,10);assert(*x=='x');d3d_mode_h=strtoul(x+1,NULL,10);
+            assert(d3d_mode_w>=320 && d3d_mode_w<=1024 && d3d_mode_h>=240 && d3d_mode_h<=768);
+        }
         else if(!strncmp(argv[i],"--scene=",8)) { d3d_selected_scene=atoi(argv[i]+8);assert(d3d_selected_scene>=0 && d3d_selected_scene<=2); }
         else { fprintf(stderr,"Unknown fixture option: %s\n",argv[i]);return 2; }
     }
@@ -274,7 +283,9 @@ int main(int argc,char **argv) {
     legacy_texenv_checks();
     windows[7].proc=DefWindowProcA;windows[7].style=WS_OVERLAPPEDWINDOW|WS_VISIBLE;
     d3d_native_surface_open(1);
-    if(version==7)scene7();else if(version==8)scene8();else {assert(version==9);scene9();}
+    /* Only the Savage boundary models other modes (its kernel layout rule). */
+    assert((d3d_mode_w==320 && d3d_mode_h==240) || d3d_native_driver()==1);
+    if(version==5)scene5();else if(version==6)scene6();else if(version==7)scene7();else if(version==8)scene8();else {assert(version==9);scene9();}
     d3d_native_surface_close(1);
     for(unsigned i=0;i<ARRAY_SIZE(locks);i++)if(locks[i].key)DeleteCriticalSection((void *)locks[i].key);
     return 0;

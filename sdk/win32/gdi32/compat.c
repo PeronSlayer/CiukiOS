@@ -85,3 +85,33 @@ BOOL W32API GetTextExtentPointA(HDC h, const char *s, int n, SIZE *out) {
 BOOL W32API GetTextExtentPointW(HDC h, const WCHAR *s, int n, SIZE *out) {
   return GetTextExtentPoint32W(h, s, n, out);
 }
+/* fx-inst-sysfacts: LineDDA, a Windows 95/98 GDI32 export (Platform SDK
+ * "LineDDA"; Delphi's Graphics unit imports it statically, so every Inno
+ * Setup 2-5 setup program was refused at load without it). It calls the
+ * callback for each point of the line from the start to the end point,
+ * the end point excluded; the integer DDA is Wine 10.0
+ * dlls/gdi32/objects.c LineDDA. No device context is involved. */
+typedef void(W32API *GDI_LINEDDAPROC)(int, int, intptr_t); /* LINEDDAPROC: x, y, LPARAM */
+BOOL W32API LineDDA(int x, int y, int x_end, int y_end, GDI_LINEDDAPROC callback, intptr_t data) {
+  int xadd = 1, yadd = 1, dx = x_end - x, dy = y_end - y, err, erradd;
+  if (!callback)
+    return 0;
+  if (dx < 0) { dx = -dx; xadd = -1; }
+  if (dy < 0) { dy = -dy; yadd = -1; }
+  if (dx > dy) {          /* more horizontal */
+    err = 2 * dy - dx; erradd = 2 * dy - 2 * dx;
+    for (int n = 0; n < dx; n++) {
+      callback(x, y, data);
+      if (err > 0) { y += yadd; err += erradd; } else err += 2 * dy;
+      x += xadd;
+    }
+  } else {                /* more vertical */
+    err = 2 * dx - dy; erradd = 2 * dx - 2 * dy;
+    for (int n = 0; n < dy; n++) {
+      callback(x, y, data);
+      if (err > 0) { x += xadd; err += erradd; } else err += 2 * dx;
+      y += yadd;
+    }
+  }
+  return 1;
+}

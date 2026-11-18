@@ -40,7 +40,15 @@ MODULES = ('comctl32', 'comdlg32', 'shell32', 'shlwapi', 'ole32', 'combase',
            # fx-bc-oleoop: the standard proxies of IServiceProvider and the other
            # ActiveX interfaces; a local server's class object reaches its
            # client through IServiceProvider (combase rpc_get_local_class_object).
-           'actxprxy')
+           'actxprxy',
+           # fx-inst-msi: Windows Installer 2.0 (the whole Wine engine; the
+           # custom action server is MSIEXEC.EXE, PROGRAMS) with the two helper
+           # DLLs Windows 98 SE carries for it: MSPATCHA (patch deltas, which
+           # InstMsiA 2.0 installs) and ODBCCP32 (ODBC driver/data source setup,
+           # MDAC 2.1 of Windows 98 SE), and the rest of InstMsiA 2.0's file set:
+           # MSIMSG (the engine's message resources) and MSISIP (the MSI
+           # signature SIP provider).
+           'msi', 'mspatcha', 'odbccp32', 'msimsg', 'msisip')
 # fx-bc-oleoop: 0001 keeps rpcrt4's local transports (ncacn_np, ncalrpc) over
 # the Win32 named pipes; 0002 starts RPCSS as the Windows 9x process.
 PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patch',
@@ -66,15 +74,20 @@ PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patc
            # fx-inst-ikernel: an STA's IPIDs name it by a per-process tag, not a
            # truncated 32-bit thread id (out-of-process calls into IKernel.exe).
            '0040-combase-apartment-ipid-tag.patch',
+           # fx-inst-msi: MSI/MSIEXEC as Windows Installer 2.0 for Windows 9x.
+           '0041-msi-windows-installer-2.patch',
            # fx-inst-ikernel: IClassFactory::LockServer through a proxy is sent as
            # RemoteLockServer (unknwn.idl call_as), not answered E_NOTIMPL.
-           '0041-ole32-classfactory-lockserver.patch')
+           '0042-ole32-classfactory-lockserver.patch')
            # fx-dlgdir 0039-comdlg32-destination-browse.patch is held out until the lead re-records
            # config/wine-upper.json (two identical builds) and requalifies comdlg32 (H1 evidence).
 # fx-bc-oleoop: Wine programs built with the upper DLLs. RPCSS.EXE (the COM
 # class table, running object table and endpoint mapper) runs from the
 # Windows 9x system directory, C:\WINDOWS\SYSTEM, as on Windows 98.
-PROGRAMS = ('rpcss',)
+PROGRAMS = ('rpcss',
+            # fx-inst-msi: the Windows Installer front end and custom action
+            # server, in C:\WINDOWS\SYSTEM as InstMsiA 2.0 installs it.
+            'msiexec')
 # fx-inst-ikernel: the OLE Automation type libraries, Wine's data-only
 # stdole32.tlb (version 1.0, widl --oldtlb) and stdole2.tlb (2.0), installed
 # where Windows 98 keeps them. Every typelib-marshalled (PSOAInterface)
@@ -336,7 +349,7 @@ def program_record(path, install=None):
 
 
 # Where each built program is installed in the image (Windows 98 locations).
-PROGRAM_INSTALL = {'rpcss.exe': '/WINDOWS/SYSTEM/RPCSS.EXE'}
+PROGRAM_INSTALL = {'rpcss.exe': '/WINDOWS/SYSTEM/RPCSS.EXE', 'msiexec.exe': '/WINDOWS/SYSTEM/MSIEXEC.EXE'}
 
 
 RECORD = ROOT / 'config/wine-upper.json'
@@ -402,8 +415,10 @@ RULES = {
     'w21-nt-security': 'NT token/ACL services (file ACLs, privileges, user tokens, SID '
                        'strings) are absent from Windows 9x and FAT; Windows 9x fails with '
                        'ERROR_CALL_NOT_IMPLEMENTED; W21 stub with that failure.',
-    'w21-msi': 'Windows Installer descriptors (advertised shortcuts) need MSI, which '
-               'CiukiOS refuses (W32_REFUSE_MSI); W21 stub returning ERROR_CALL_NOT_IMPLEMENTED.',
+    'w21-msi': 'Windows Installer descriptors (advertised shortcuts): the reused Wine 10.0 MSI '
+               '(fx-inst-msi) creates advertised shortcuts as ordinary links to the key file '
+               '(action.c ITERATE_CreateShortcuts) and stubs MsiProvideComponentFromDescriptor, '
+               'so CommandLineFromMsiDescriptor stays a W21 stub returning ERROR_CALL_NOT_IMPLEMENTED.',
     'w21-dpi': 'Per-monitor DPI internals (Windows 8.1+) reached only through SHCORE '
                'forwarders; W21 stub failing, callers fall back to 96 DPI.',
     'core-security-structures': 'Security descriptors and ACLs are plain data structures: '

@@ -133,8 +133,8 @@ int W32API WideCharToMultiByte(DWORD cp, DWORD f, const WCHAR *s, int n, char *o
 { (void)cp; (void)f; (void)d; (void)u; int i = 0; for (; (n < 0 || i < n) && i < cap; i++) { o[i] = (char)s[i]; if (n < 0 && !s[i]) return i + 1; } return i; }
 int W32API MultiByteToWideChar(DWORD cp, DWORD f, const char *s, int n, WCHAR *o, int cap)
 { (void)cp; (void)f; int i = 0; for (; (n < 0 || i < n) && i < cap; i++) { o[i] = (uint8_t)s[i]; if (n < 0 && !s[i]) return i + 1; } return i; }
-/* GetTempPath reads the process environment (TMP, TEMP, USERPROFILE) as
- * kernel32/files.c does; the value under test comes from start.c above. */
+/* GetTempPath answers the existing TMP or TEMP directory (kernel32/dirs.c,
+ * Windows 98 rule); the value under test comes from start.c above. */
 static char temp_value[200];
 DWORD W32API GetTempPathA(DWORD n, char *out)
 {

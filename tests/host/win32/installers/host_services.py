@@ -340,6 +340,7 @@ class Services:
         self.registry = Registry(library, self.root)
         self.sessions, self.children, self.failures, self.trace = [], [], [], []
         self.named = {}
+        self.locks = {}                     # fx-inst-msi: path -> [(description, start, length, exclusive)]
         self.metadata = {}
         self.lock = threading.RLock()
         self.next_pid = 100
@@ -669,6 +670,17 @@ class Session:
         h = self.handles.pop(handle)
         if h.kind == 7:
             os.close(h.value)
+            # The description's byte-range locks end with it (Windows
+            # releases a handle's locks when it is closed).
+            locks = self.service.locks.get(h.name, [])
+            locks[:] = [lock for lock in locks if lock[0] != id(h)]
+            if h.flags & 0x04000000 and not any(other.kind == 7 and other.name == h.name
+                                                 for session in self.service.sessions
+                                                 for other in session.handles.values()):
+                try:
+                    os.unlink(h.name)
+                except FileNotFoundError:
+                    pass
         if h.kind in (3, 4) and h.name:
             if not any(other.value is h.value for session in self.service.sessions
                        for other in session.handles.values()):
@@ -883,6 +895,19 @@ class Session:
         writing = action in (8, 9, 10, 11, 12, 13) or (action == 1 and
             (bool(a[10] & 0x40000000) or a[12] in (1, 2, 4, 5)))
         name = self.string(raw, path)
+        # As the kernel (src/kernel/proc/win32/files.c open_always_read,
+        # fx-installers): OPEN_ALWAYS (4) for reading an existing file opens
+        # it without writing, also on a read-only CD; only creating a missing
+        # file writes. Setup self-extractors open their own image this way
+        # (fx-instcensus: InstallShield SFX on D: failed with 19).
+        open_always_read = (action == 1 and a[12] == 4 and not a[10] & 0x40010000 and
+                            not a[13] & 0x04000000 and name is not None)
+        if open_always_read:
+            try:
+                open_always_read = self.path(name, False).exists()
+            except OSError:
+                open_always_read = False
+            writing = writing and not open_always_read
         p = self.path(name, writing) if name is not None else None
         def output(data):
             if not offset or offset > len(raw) or len(data) > count or count > len(raw) - offset:
@@ -890,9 +915,10 @@ class Session:
             raw[offset:offset + len(data)] = data
         a[16], a[17] = 0, 0
         if action == 1:
-            if a[13] & 0x04000000:
-                a[17] = 120  # H1 explicitly refuses FILE_FLAG_DELETE_ON_CLOSE.
-                return
+            # fx-instcensus: FILE_FLAG_DELETE_ON_CLOSE as the kernel does
+            # (files.c delete_on_close): the file goes when its last handle
+            # closes. NSIS 2.x opens its unpacked data block that way; the
+            # earlier refusal (120) ended every NSIS setup with exit 2.
             access, share, disposition = a[10:13]
             exists = p.exists()
             if disposition not in range(1, 6):
@@ -906,7 +932,7 @@ class Session:
                         return
             flags = os.O_RDWR if access & 0x40000000 and access & 0x80000000 else os.O_WRONLY if access & 0x40000000 else os.O_RDONLY
             flags |= {1: os.O_CREAT | os.O_EXCL, 2: os.O_CREAT | os.O_TRUNC,
-                      3: 0, 4: os.O_CREAT, 5: os.O_TRUNC}[disposition]
+                      3: 0, 4: 0 if open_always_read else os.O_CREAT, 5: os.O_TRUNC}[disposition]
             try:
                 fd = os.open(p, flags, 0o600)
             except FileExistsError:
@@ -1008,50 +1034,55 @@ class Session:
         elif action in (17, 18):
             if action == 17:
                 pattern = p.name.casefold()
+                wanted = '*' if pattern == '*.*' else pattern
                 # Win32 *.* also matches names with no dot.
-                matches = sorted((q for q in p.parent.iterdir() if fnmatch.fnmatchcase(q.name.casefold(),
-                    '*' if pattern == '*.*' else pattern)), key=lambda q: q.name.casefold())
+                matches = sorted(((q.name, q) for q in p.parent.iterdir() if fnmatch.fnmatchcase(q.name.casefold(),
+                    wanted)), key=lambda q: q[0].casefold())
+                # fx-wormsauto: a FAT subdirectory lists "." and ".." first
+                # (the kernel's vfs_find_first returns its directory entries);
+                # a search of an empty subdirectory therefore never fails.
+                # IMAGEHLP's SearchTreeForFile stops at the first failing
+                # FindFirstFile, so without them the Worms CD autorun never
+                # found the installed Flash Player under C:\WINDOWS.
+                if p.parent.parent != self.service.root:
+                    matches = [(dot, p.parent) for dot in ('.', '..') if fnmatch.fnmatchcase(dot, wanted)] + matches
                 if not matches: a[17] = 2; return
                 handle = self.add(Handle(13, iter(matches)))
                 a[16] = handle
-            try: entry = next(self.handles[handle].value)
+            try: name, entry = next(self.handles[handle].value)
             except StopIteration: a[17] = 18; return
-            output(self.info(entry.stat(), entry.name))
+            output(self.info(entry.stat(), name))
         elif action in (20, 21):
-            # fx-inst-ikernel: LockFile/LockFileEx/UnlockFile (W32_F_LOCK, W32_F_UNLOCK;
-            # src/kernel/proc/win32/files.c). ole32's compound-file storage
-            # (StgCreateDocfile, InstallShield 6's IKernel.exe extracting its
-            # support files) locks byte ranges of the file it creates; Wine's
-            # FileLockBytes answered STG_E_INVALIDFUNCTION on error 120.
-            # Locks belong to the file handle: another handle of the same file
-            # conflicts when either lock is exclusive (a[13] bit 2); a request
-            # that conflicts fails with ERROR_LOCK_VIOLATION (33), and so does
-            # the waiting form (no second thread of this fixture could release
-            # the range while the caller blocks); an unlock must name a held
-            # range (ERROR_NOT_LOCKED, 158). Locks end with their handle.
+            # fx-inst-msi: W32_F_LOCK/W32_F_UNLOCK (LockFile[Ex]/UnlockFile[Ex]),
+            # byte-range locks of one open file description as the kernel
+            # keeps them (src/kernel/proc/win32/files.c): flags bit 1
+            # exclusive; a lock overlapping another description's
+            # exclusive lock, or an exclusive lock overlapping any other,
+            # fails with ERROR_LOCK_VIOLATION (H1 never blocks, as with
+            # LOCKFILE_FAIL_IMMEDIATELY); unlock names an exact range or fails
+            # with ERROR_NOT_LOCKED. Structured storage (OLE32 StgCreateDocfile,
+            # StgOpenStorage) takes these locks on every compound file.
             h = self.handles[handle]
             if h.kind != 7:
                 raise KeyError(handle)
             if not h.access & 0xc0000000 or a[13] & ~3:
                 a[17] = 87
                 return
-            st = os.fstat(h.value)
-            key, start, length = (st.st_dev, st.st_ino), a[14] | a[15] << 32, a[9] | a[11] << 32
-            end = start + length
-            live = {id(x) for session in self.service.sessions for x in session.handles.values()}
-            locks = self.service.__dict__.setdefault('range_locks', [])
-            locks[:] = [x for x in locks if x[0] in live]
+            start, length = a[14] | a[15] << 32, count | a[11] << 32
+            locks = self.service.locks.setdefault(h.name, [])
             if action == 21:
-                held = [x for x in locks if x[0] == id(h) and x[1:4] == (key, start, end)]
-                if held: locks.remove(held[0])
-                else: a[17] = 158
-            else:
-                exclusive = bool(a[13] & 2)
-                if any(x[1] == key and x[0] != id(h) and x[2] < end and start < x[3] and (exclusive or x[4])
-                       for x in locks):
-                    a[17] = 33
-                elif length:
-                    locks.append((id(h), key, start, end, exclusive))
+                for lock in locks:
+                    if lock[:3] == (id(h), start, length):
+                        locks.remove(lock)
+                        return
+                a[17] = 158
+                return
+            exclusive = bool(a[13] & 2)
+            if length and any(start < s + n and s < start + length and (exclusive or other)
+                              for _, s, n, other in locks if n):
+                a[17] = 33
+                return
+            locks.append((id(h), start, length, exclusive))
         elif action == 19:
             free = 128 * 1024 * 1024
             output(struct.pack('<10I64s16s', 12, 3, 0x4349554b, 4096, 512, 255,
@@ -1078,9 +1109,19 @@ class Session:
     def object(self, a, raw):
         action, kind, handle = a[4:7]
         a[15] = 0
-        if action in (1, 2) and kind in (3, 4):
+        if action in (1, 2) and kind in (3, 4, 5):
             name = self.string(raw, a[11])
             value = {'set': bool(a[12]) or kind == 4, 'manual': bool(a[13]) or kind == 4}
+            if kind == 5:
+                # fx-wormsauto: semaphores as the kernel keeps them
+                # (src/kernel/proc/win32/objects.c: 0 < maximum <= INT32_MAX,
+                # initial <= maximum; signaled while the count is positive).
+                # The Visual Basic 5 runtime creates its App.PrevInstance
+                # semaphore at start-up and quits without it.
+                if action == 1 and (not a[13] or a[13] > 0x7fffffff or a[12] > a[13]):
+                    a[15] = 87
+                    return
+                value = {'set': a[12] > 0, 'manual': True, 'count': a[12], 'maximum': a[13]}
             if name:
                 key = (kind, name.casefold())
                 if action == 2 and key not in self.service.named:
@@ -1100,6 +1141,14 @@ class Session:
                 code = h.value.process.poll()
                 a[14], a[16] = 259 if code is None else code & 0xffffffff, h.value.process.pid
             else: a[14] = 0
+        elif action == 8 and self.handles[handle].kind == 5:
+            h = self.handles[handle].value
+            if not a[12] or a[12] > h['maximum'] - h['count']:
+                a[15] = 298  # ERROR_TOO_MANY_POSTS
+                return
+            a[14] = h['count']
+            h['count'] += a[12]
+            h['set'] = True
         elif action in (5, 6, 8):
             h = self.handles[handle]
             h.value['set'] = action != 6
@@ -1139,6 +1188,9 @@ class Session:
                     h = handles[index]
                     if h.kind in (1, 2): h.value.finish(10)
                     if h.kind == 3 and not h.value['manual']: h.value['set'] = False
+                    if h.kind == 5:
+                        h.value['count'] -= 1
+                        h.value['set'] = h.value['count'] > 0
                 a[11], a[12] = selected[0], 0
                 self.service.trace.append(('wait', self.pid, selected[0]))
                 return

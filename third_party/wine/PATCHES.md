@@ -354,3 +354,37 @@ two patches of the F5-14B list are replaced (new names, same positions):
    joins the w32srv OLE defaults.
 
 Sources and decisions: `docs/validation/fx-bc-oleoop.md`.
+
+## fx-inst-msi: Windows Installer 2.0 (2026-11-18)
+
+Changes made by CiukiOS on 2026-11-18, under LGPL-2.1-or-later.
+`patches/0041-msi-windows-installer-2.patch` (upper recipe, after 0025) adds
+the whole Wine 10.0 Windows Installer to the reused set: MSI.DLL (database,
+SQL, streams and storages, costing, file/registry/shortcut/COM/font/ODBC
+actions, custom actions of every type, patching, automation),
+MSIEXEC.EXE (front end and custom action server), MSPATCHA.DLL and
+ODBCCP32.DLL. Every upstream implementation unit is compiled; the changes:
+
+- MSI, MSIEXEC, MSPATCHA and ODBCCP32 link the system MSVCRT (as 0004).
+- MSI's helpers for URL sources, Win32 assemblies, BindImage, patch deltas,
+  ODBC setup and signatures are delay imports (`DELAYIMPORTS = urlmon wininet
+  sxs imagehlp mspatcha odbccp32 wintrust crypt32`); MSPATCHA and ODBCCP32
+  are reused PEs, the others resolve to the CiukiOS W21 stubs only when an
+  action that needs them runs.
+- Windows Installer 2.0 as InstMsiA 2.0 installs it on Windows 98: MSI.DLL
+  and MSIEXEC.EXE version resources 2.0.2600.2, `MSI_MAJORVERSION` 2 /
+  `MSI_BUILDNUMBER` 2600 (DllGetVersion, VersionDatabase 200), VersionMsi
+  "2.00" (two-digit minor version, as Windows Installer formats it) and the
+  MsiServer `DllVersion` registry value 2.0.2600.
+- Windows 98 facts without NT-only calls: GetVersionExW instead of
+  RtlGetVersion (WindowsBuild is the low word of the 9x build number,
+  ServicePackLevel 0), GetSystemInfo instead of GetNativeSystemInfo and
+  IsWow64Process2 (32-bit x86 only), GetBinaryTypeW instead of NT section
+  objects for custom action DLLs.
+- The custom action server (`msiexec -Embedding`) starts with CreateProcessW:
+  Windows 9x has no access tokens (no elevated linked token) and no WOW64.
+
+The process model, RPC interface and all actions remain upstream. Sources,
+decisions and the CiukiOS core additions MSI needs (ADVAPI32 MD5 and
+ConvertSidToStringSid, NTDLL RtlComputeCrc32) are recorded in
+`docs/validation/fx-inst-msi.md`.

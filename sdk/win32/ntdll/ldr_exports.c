@@ -15,6 +15,7 @@ int w32_builtin_version(const char *path,uint16_t out[4]) {
     if(!loader || !path || !out)return 0;
     const char *base=path;for(const char *p=path;*p;p++)if(*p=='/' || *p=='\\')base=p+1;
     if(w32_shim_native(base))return 0;
+    base=w32_ldr_store_name(loader,base); /* fx-d3dinteg: the selected DirectDraw */
     for(ULONG i=0;i<loader->builtin_count;i++)if(!w32_stricmp(base,loader->builtins[i].name)){
         w32_copy(out,loader->builtins[i].version,8);return 1;
     }

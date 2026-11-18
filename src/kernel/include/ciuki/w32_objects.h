@@ -206,7 +206,6 @@ bool w32_io_emulate(struct proc_thread *, struct trap_frame *, const uint8_t *, 
 uint32_t w32_initial_cw(struct process *);
 void w32_log(const char *, ...);
 void w32_refusal_queue(struct process *, uint32_t, const char *, uint32_t);
-bool w32_refuse_image_name(struct process *, const char *);
 int w32_diagnostic_image(struct process *,uint32_t,uint32_t);
 /* f5-19b (win16.c): the Win16 host's LDT and RUN operations, the trap and
  * resume rules, the scheduler's LDT choice, launch classification and the

@@ -27,6 +27,19 @@ void ui_gl_open_565_d24(DWORD dc)
     context=wglCreateContext(dc);
     assert(context && wglMakeCurrent(dc,context));
 }
+/* fx-hlfix: Half-Life's hw.dll asks for the mode's colour depth and a
+ * 16-bit depth buffer (ChoosePixelFormat closest match). */
+void ui_gl_open_hl(DWORD dc, DWORD colour)
+{
+    assert(!context);
+    PIXELFORMATDESCRIPTOR p={.nSize=sizeof(p),.nVersion=1,
+        .dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
+        .iPixelType=PFD_TYPE_RGBA,.cColorBits=(unsigned char)colour,.cDepthBits=16};
+    int format=ChoosePixelFormat(dc,&p);
+    assert(format && SetPixelFormat(dc,format,&p));
+    context=wglCreateContext(dc);
+    assert(context && wglMakeCurrent(dc,context));
+}
 BOOL ui_gl_frame(DWORD dc)
 {
     if (!context) {

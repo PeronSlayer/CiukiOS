@@ -459,6 +459,17 @@ _Static_assert(__builtin_offsetof(struct ciuki_font_classification,selection)==1
 _Static_assert(W32R_CALLER == 4u, "fx-q3resp caller attribution packet kind");
 _Static_assert(W32R_PROCESS_OWNER == 26u, "Recycle Bin process identity RPC");
 _Static_assert(W32R_PRINT_NOTIFY == 27u, "print worker notification RPC");
+/* fx-wormsauto: the window directory record gains its owner (GW_OWNER of another
+ * process's window); six 32-bit fields became seven. */
+_Static_assert(sizeof(struct w32r_window)==28,"w32r_window size");
+_Static_assert(_Alignof(struct w32r_window)==4,"w32r_window alignment");
+_Static_assert(__builtin_offsetof(struct w32r_window,hwnd)==0,"w32r_window.hwnd");
+_Static_assert(__builtin_offsetof(struct w32r_window,pid)==4,"w32r_window.pid");
+_Static_assert(__builtin_offsetof(struct w32r_window,tid)==8,"w32r_window.tid");
+_Static_assert(__builtin_offsetof(struct w32r_window,parent)==12,"w32r_window.parent");
+_Static_assert(__builtin_offsetof(struct w32r_window,class_atom)==16,"w32r_window.class_atom");
+_Static_assert(__builtin_offsetof(struct w32r_window,flags)==20,"w32r_window.flags");
+_Static_assert(__builtin_offsetof(struct w32r_window,owner)==24,"w32r_window.owner");
 _Static_assert(sizeof(((struct ciuki_security_launch *)0)->reserved)==8,"ciuki_security_launch reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_console *)0)->reserved)==12,"ciuki_security_console reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_link *)0)->reserved)==8,"ciuki_security_link reserved extent");
@@ -1579,6 +1590,36 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_pointer_track.clip_y", __builtin_offsetof(struct ciuki_pointer_track,clip_y), 48u},
     {"offsetof.ciuki_pointer_track.clip_w", __builtin_offsetof(struct ciuki_pointer_track,clip_w), 52u},
     {"offsetof.ciuki_pointer_track.clip_h", __builtin_offsetof(struct ciuki_pointer_track,clip_h), 56u},
+    /* fx-dinputdirect: mouse input routed to the full-screen lease holder. */
+    {"constant.INPUT_LEASE_ROUTE", INPUT_LEASE_ROUTE, 0x490Cu},
+    {"constant.CIUKI_INPUT_LEASE_FD", (uint32_t)CIUKI_INPUT_LEASE_FD, 0xfffffffeu},
+    {"constant.CIUKI_INPUT_SOURCE_LEASE", CIUKI_INPUT_SOURCE_LEASE, 7u},
+    {"constant.CIUKI_INPUT_LEASE_ARM", CIUKI_INPUT_LEASE_ARM, 1u},
+    {"constant.CIUKI_INPUT_LEASE_RELATIVE", CIUKI_INPUT_LEASE_RELATIVE, 2u},
+    {"constant.CIUKI_INPUT_LEASE_CLIP", CIUKI_INPUT_LEASE_CLIP, 4u},
+    {"constant.CIUKI_INPUT_LEASE_SWAP", CIUKI_INPUT_LEASE_SWAP, 8u},
+    {"sizeof.ciuki_input_lease", sizeof(struct ciuki_input_lease), 80u},
+    {"alignof.ciuki_input_lease", _Alignof(struct ciuki_input_lease), 4u},
+    {"offsetof.ciuki_input_lease.size", __builtin_offsetof(struct ciuki_input_lease,size), 0u},
+    {"offsetof.ciuki_input_lease.flags", __builtin_offsetof(struct ciuki_input_lease,flags), 4u},
+    {"offsetof.ciuki_input_lease.holder", __builtin_offsetof(struct ciuki_input_lease,holder), 8u},
+    {"offsetof.ciuki_input_lease.buttons", __builtin_offsetof(struct ciuki_input_lease,buttons), 12u},
+    {"offsetof.ciuki_input_lease.x", __builtin_offsetof(struct ciuki_input_lease,x), 16u},
+    {"offsetof.ciuki_input_lease.y", __builtin_offsetof(struct ciuki_input_lease,y), 20u},
+    {"offsetof.ciuki_input_lease.rx", __builtin_offsetof(struct ciuki_input_lease,rx), 24u},
+    {"offsetof.ciuki_input_lease.ry", __builtin_offsetof(struct ciuki_input_lease,ry), 28u},
+    {"offsetof.ciuki_input_lease.width", __builtin_offsetof(struct ciuki_input_lease,width), 32u},
+    {"offsetof.ciuki_input_lease.height", __builtin_offsetof(struct ciuki_input_lease,height), 36u},
+    {"offsetof.ciuki_input_lease.speed", __builtin_offsetof(struct ciuki_input_lease,speed), 40u},
+    {"offsetof.ciuki_input_lease.clip_x", __builtin_offsetof(struct ciuki_input_lease,clip_x), 44u},
+    {"offsetof.ciuki_input_lease.clip_y", __builtin_offsetof(struct ciuki_input_lease,clip_y), 48u},
+    {"offsetof.ciuki_input_lease.clip_w", __builtin_offsetof(struct ciuki_input_lease,clip_w), 52u},
+    {"offsetof.ciuki_input_lease.clip_h", __builtin_offsetof(struct ciuki_input_lease,clip_h), 56u},
+    {"offsetof.ciuki_input_lease.origin_x", __builtin_offsetof(struct ciuki_input_lease,origin_x), 60u},
+    {"offsetof.ciuki_input_lease.origin_y", __builtin_offsetof(struct ciuki_input_lease,origin_y), 64u},
+    {"offsetof.ciuki_input_lease.scale", __builtin_offsetof(struct ciuki_input_lease,scale), 68u},
+    {"offsetof.ciuki_input_lease.delivered", __builtin_offsetof(struct ciuki_input_lease,delivered), 72u},
+    {"offsetof.ciuki_input_lease.lost", __builtin_offsetof(struct ciuki_input_lease,lost), 76u},
     {"constant.INPUT_TOUCHPAD_SET", INPUT_TOUCHPAD_SET, 0x4907u},
     {"sizeof.ciuki_audio_endpoint", sizeof(struct ciuki_audio_endpoint), 96u},
     {"alignof.ciuki_audio_endpoint", _Alignof(struct ciuki_audio_endpoint), 4u},
@@ -5541,6 +5582,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_INPUT_WHEEL", (uint32_t)(CIUKI_INPUT_WHEEL), 6u},
     /* sec-k07 */
     {"constant.CIUKI_INPUT_ATTENTION", (uint32_t)(CIUKI_INPUT_ATTENTION), 13u},
+    {"constant.CIUKI_INPUT_HWHEEL", (uint32_t)(CIUKI_INPUT_HWHEEL), 14u},
+    {"constant.CIUKI_INPUT_ABSOLUTE", (uint32_t)(CIUKI_INPUT_ABSOLUTE), 15u},
     {"constant.CIUKI_BUS_USB", (uint32_t)(CIUKI_BUS_USB), 3u},
     {"constant.CIUKI_INPUT_RESYNC", (uint32_t)(CIUKI_INPUT_RESYNC), 5u},
     {"constant.CIUKI_KEY_VALUE_UP", (uint32_t)(CIUKI_KEY_VALUE_UP), 0u},

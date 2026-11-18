@@ -49,9 +49,26 @@ struct ptrack_publish {
 
 static inline int32_t ptrack_clamp(int64_t v, int32_t lo, int32_t hi)
 { return v < lo ? lo : v > hi ? hi : (int32_t)v; }
+/* fx-usbhid: an absolute position (USB tablet), x | y << 16 on 0..65535,
+ * scaled to the screen exactly as the desktop does (apps/desktop/input.c
+ * CIUKI_INPUT_ABSOLUTE): no speed, the remainders stay. */
+#ifndef PTRACK_ABSOLUTE
+#define PTRACK_ABSOLUTE 2u
+#endif
+static inline int32_t ptrack_absolute_axis(uint32_t normalized, int32_t size)
+{ return size > 1 ? (int32_t)((int64_t)(normalized & 0xffffu) * (size - 1) / 65535) : 0; }
 /* One relative motion of one axis (0 x, 1 y), as the desktop applies it. */
 static inline void ptrack_apply(struct ptrack *t, unsigned axis, int32_t delta)
 {
+    if (axis == PTRACK_ABSOLUTE) {
+        t->x = ptrack_absolute_axis((uint32_t)delta, t->width);
+        t->y = ptrack_absolute_axis((uint32_t)delta >> 16, t->height);
+        if (t->clip) {
+            t->x = ptrack_clamp(t->x, t->clip_x, t->clip_x + t->clip_w - 1);
+            t->y = ptrack_clamp(t->y, t->clip_y, t->clip_y + t->clip_h - 1);
+        }
+        return;
+    }
     int32_t d = delta;
     if (t->num != 8) {
         int32_t *r = axis ? &t->ry : &t->rx;
@@ -81,7 +98,7 @@ static inline void ptrack_log(struct ptrack *t, unsigned axis, int32_t delta, ui
 static inline bool ptrack_motion(struct ptrack *t, unsigned axis, int32_t delta, uint32_t sequence)
 {
     ptrack_log(t, axis, delta, sequence);
-    if (!t->armed || !delta) return false;
+    if (!t->armed || (!delta && axis != PTRACK_ABSOLUTE)) return false;
     int32_t x = t->x, y = t->y;
     ptrack_apply(t, axis, delta);
     if (x == t->x && y == t->y) return false;
@@ -118,7 +135,7 @@ static inline void ptrack_set(struct ptrack *t, const struct ptrack_publish *p)
         if (t->armed && !lost)
             for (unsigned k = 0; k < t->count; k++) {
                 const struct ptrack_entry *e = &t->log[(t->head + k) % PTRACK_LOG];
-                if (ptrack_after(e->sequence, p->sequence) && e->delta) ptrack_apply(t, e->axis, e->delta);
+                if (ptrack_after(e->sequence, p->sequence) && (e->delta || e->axis == PTRACK_ABSOLUTE)) ptrack_apply(t, e->axis, e->delta);
             }
     }
     t->serial++;

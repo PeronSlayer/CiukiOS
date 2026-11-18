@@ -1167,6 +1167,74 @@ static void hl_application_lease(void)
     d.clients[launcher].v3_lease_wanted=0; desk_v3_revoke(&d); flush(); cleanup();
     puts("PASS fx-hlvideo: lease belongs to the active application (engine window, own dialog, CDS(NULL) carrier, regrant from another window)");
 }
+/* fx-q3perf4: the lease record names what the desktop serves while a
+ * full-screen program holds the display (messages of the holder by opcode,
+ * of other clients, input events), once per sample, nothing without a lease. */
+static void lease_cost_trace(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); d.v3_lease=lease; desk_focus(&d,a);
+    char line[200];
+    (void)desk_lease_record_line(line,sizeof(line),2000000000ull);           /* forget the setup */
+    key(0x1e,1); key(0x1e,0);
+    assert(!desk_lease_record_line(line,sizeof(line),2000000000ull));         /* no lease: nothing */
+    request_lease(root,1); assert(d.v3_lease_state==1);
+    (void)desk_lease_record_line(line,sizeof(line),2000000000ull);
+    key(0x1e,1); key(0x1e,0); key(0x1e,1); key(0x1e,0);
+    struct ciuki_message m; msg(&m,DESK_V3_LEASE,16,1,1); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,1); desk_put32(m.data+20,320); desk_put32(m.data+24,200); desk_put32(m.data+28,8);
+    (void)desk_v3_receive(&d,root,&m);   /* a repeated request from the holder (it may revoke) */
+    int n=desk_lease_record_line(line,sizeof(line),2000000000ull);
+    char want[64]; snprintf(want,sizeof(want),"top=%u:1,",(unsigned)DESK_V3_LEASE);
+    if(!n || !strstr(line,"[desktop] lease window_ms=2000 holder_msgs=1 others=0 inputs=4 ") || !strstr(line,want)){printf("%s",line);abort();}
+    assert(!desk_lease_record_line(line,sizeof(line),2000000000ull));         /* counters reset */
+    cleanup();
+    puts("PASS fx-q3perf4 desktop: the lease record counts the holder's messages by opcode, other clients and input per sample");
+}
+/* fx-dinputdirect: the desktop arms the kernel's mouse route while the
+ * full-screen lease holder has the pointer captured, renews it only on a
+ * change of what the kernel applies, does not retry a refusal every turn,
+ * and takes the kernel's final pointer state back when the route ends. */
+static struct ciuki_input_lease route_calls[8];
+static unsigned route_count; static int route_error;
+static int fake_lease_route(struct desktop *dd, struct ciuki_input_lease *s)
+{
+    (void)dd; assert(route_count<8); route_calls[route_count++]=*s;
+    if (route_error) return route_error;
+    if (s->flags&CIUKI_INPUT_LEASE_ARM) { s->x=123; s->y=45; }
+    else { s->x=321; s->y=99; s->rx=5; s->buttons=0; }
+    return 0;
+}
+static void lease_route_tick_test(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    desk_lease_route_tick(&d); assert(!route_count);                  /* no lease, no capture */
+    d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
+    desk_lease_route_tick(&d); assert(!route_count);                  /* no captured pointer yet */
+    struct ciuki_message m; msg(&m,DESK_V3_POINTER,20,1,1);
+    desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_CLIP|DESK_V3_RELATIVE|DESK_V3_HIDDEN);
+    desk_put32(m.data+28,30); desk_put32(m.data+32,20); assert(!desk_v3_receive(&d,root,&m));
+    desk_lease_route_tick(&d);
+    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_ARM) && (route_calls[0].flags&CIUKI_INPUT_LEASE_RELATIVE) &&
+           (route_calls[0].flags&CIUKI_INPUT_LEASE_CLIP) && route_calls[0].holder==42 && route_calls[0].width==800 &&
+           route_calls[0].speed>=1 && route_calls[0].scale>=1 && d.lease_route_arms==1);
+    desk_lease_route_tick(&d); desk_lease_route_tick(&d); assert(route_count==1);   /* armed: no call per turn */
+    /* A revoke (Alt+Tab) ends the route; the kernel's final state is the desktop's. */
+    key(0x38,1); key(0x0f,1); key(0x0f,0); key(0x38,0); assert(d.v3_lease_state!=1);
+    desk_lease_route_tick(&d);
+    assert(route_count==2 && !(route_calls[1].flags&CIUKI_INPUT_LEASE_ARM) && d.mouse_x==321 && d.mouse_y==99);
+    desk_lease_route_tick(&d); assert(route_count==2);
+    /* A refused arm (the kernel's authority) is not retried every turn. */
+    cleanup(); setup(); root=peer(10,42); a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=-EPERM;
+    d.v3_lease=lease; request_lease(root,1);
+    msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_RELATIVE);
+    assert(!desk_v3_receive(&d,root,&m));
+    desk_lease_route_tick(&d); desk_lease_route_tick(&d); desk_lease_route_tick(&d);
+    assert(route_count==1 && d.lease_route_errors==1);
+    route_error=0; cleanup();
+    puts("PASS fx-dinputdirect desktop: route armed for the captured lease holder only, once; revoke takes the kernel's pointer back; refusals not retried");
+}
 static void input_and_lease(void)
 {
     setup(); int root=peer(10,42), a=create(root,20,1,1,0,0), b=create(root,21,2,1,0,0); desk_focus(&d,a); flush();
@@ -1420,6 +1488,8 @@ static void userr7_protocol(void)
     }
     cleanup(); puts("PASS fx-userr7 desktop opposite UI threads, exact popup frame widths and independent sizing");
 }
+static int uninstall_probe(const char *path)
+{ return !strcmp(path,"C:\\WINDOWS\\SYSTEM\\MsiExec.exe") || !strcmp(path,"C:\\WINDOWS\\RunDll32.exe"); }
 static void links(void)
 {
     static struct desk_launch_record r={.label="Game",.target="C:\\Games\\A game.exe",.arguments="-data \"A B\"",.directory="C:\\Games",.icon="C:\\Games\\icon.ico",.show=3,.icon_index=-2}, out;
@@ -1433,6 +1503,15 @@ static void links(void)
     assert(!strcmp(out.target,"C:\\Program Files\\Game\\uninstall.exe") && !strcmp(out.arguments,"/remove \"A B\""));
     assert(!desk_uninstall_command("\"C:\\bad.exe /remove",&out)); assert(!desk_uninstall_command("uninstall.exe",&out)); assert(!desk_uninstall_command("C:\\Program Files\\uninstall.exe",&out));
     puts("PASS counted links retain launch metadata; malformed links and ambiguous uninstall paths fail closed");
+    /* fx-inst-msi: Windows Installer's UninstallString "MsiExec.exe /X{...}"
+     * and IExpress's "RunDll32 advpack.dll,..." name bare programs that
+     * CreateProcess finds in the system, then the Windows directory. */
+    assert(desk_uninstall_command_in("MsiExec.exe /X{C10C1000-0029-4000-8000-000000000001}",&out,uninstall_probe));
+    assert(!strcmp(out.target,"C:\\WINDOWS\\SYSTEM\\MsiExec.exe") && !strcmp(out.arguments,"/X{C10C1000-0029-4000-8000-000000000001}"));
+    assert(desk_uninstall_command_in("RunDll32 advpack.dll,LaunchINFSection C:\\WINDOWS\\INF\\x.inf,Uninstall",&out,uninstall_probe));
+    assert(!strcmp(out.target,"C:\\WINDOWS\\RunDll32.exe") && !strcmp(out.arguments,"advpack.dll,LaunchINFSection C:\\WINDOWS\\INF\\x.inf,Uninstall"));
+    assert(!desk_uninstall_command_in("uninstall.exe",&out,uninstall_probe) && !desk_uninstall_command_in("MsiExec.exe /X",&out,NULL));
+    puts("PASS fx-inst-msi bare uninstall programs resolve in SYSTEM then WINDOWS only");
 }
 static unsigned link_stale, link_started;
 static int list_links(struct desktop *p,struct desk_link_entry *out,unsigned cap)
@@ -1967,6 +2046,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); abort(); } } while (0)
 static unsigned checks;
 _Thread_local struct w32_teb *w32_model_teb;
@@ -79,6 +80,24 @@ DWORD W32API GetWindowsDirectoryA(char *, DWORD);
 DWORD W32API GetTempPathW(DWORD, WCHAR *);
 DWORD W32API ExpandEnvironmentStringsA(const char *, char *, DWORD);
 DWORD W32API ExpandEnvironmentStringsW(const WCHAR *, WCHAR *, DWORD);
+/* fx-inst-shellreboot: the file-system view GetTempPath checks (Windows 98 uses a
+ * TMP/TEMP directory only when it exists). dirs.c is linked without files.c. */
+static const char *existing[8];
+static void directories_exist(const char *a, const char *b)
+{ existing[0] = a; existing[1] = b; existing[2] = 0; }
+DWORD W32API GetFileAttributesA(const char *name)
+{
+    for (unsigned i = 0; existing[i]; i++) if (!strcasecmp(existing[i], name)) return 0x10;
+    last_error = 2; return 0xffffffffu;
+}
+DWORD W32API GetDriveTypeA(const char *root) { return !strcasecmp(root, "C:\\") ? 3 : 1; }
+DWORD W32API GetCurrentDirectoryA(DWORD n, char *out)
+{ static const char cwd[] = "C:\\WORK"; if (n <= sizeof(cwd) - 1) return sizeof(cwd); memcpy(out, cwd, sizeof(cwd)); return sizeof(cwd) - 1; }
+DWORD W32API GetFullPathNameA(const char *name, DWORD n, char *out, char **file)
+{
+    (void)file; const char *full = !strcasecmp(name, "C:") ? "C:\\WORK" : name;
+    DWORD len = (DWORD)strlen(full); if (n <= len) return len + 1; memcpy(out, full, len + 1); return len;
+}
 static void session(const char *native)
 {
     static struct w32_loader l;
@@ -148,6 +167,7 @@ int main(void)
         /* GetTempPath: the private Temp with a trailing backslash; the
          * length excludes the terminator, a short buffer gets length+1. */
         static const char temp[] = "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\\";
+        directories_exist("C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp", 0);
         CHECK(GetTempPathA(sizeof(a), a) == sizeof(temp) - 1 && !strcmp(a, temp));
         CHECK(GetTempPathA(sizeof(temp) - 1, a) == sizeof(temp) && GetTempPathA(0, 0) == sizeof(temp));
         CHECK(GetTempPathW(400, w) == sizeof(temp) - 1 && wide_is(w, temp) && GetTempPathW(4, w) == sizeof(temp));
@@ -163,11 +183,37 @@ int main(void)
     expands("%windir%;%ProgramFiles%;%APPDATA%;%ALLUSERSPROFILE%", "%windir%;%ProgramFiles%;%APPDATA%;%ALLUSERSPROFILE%");
     expands("%TEMP%", "C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp");
     directories();
+    directories_exist("C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp", 0);
     CHECK(GetTempPathA(sizeof(a), a) == 50 && !strcmp(a, "C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp\\"));
+    /* 4. fx-inst-shellreboot, Windows 95/98 GetTempPath (Platform SDK Remarks):
+     *    TMP when it names an existing directory, else TEMP, else the current
+     *    directory; never USERPROFILE or the Windows directory (those are
+     *    Windows NT/2000 steps). A missing variable is the default Windows 98
+     *    environment's tmp=temp=c:\windows\temp (Resource Kit chapter 5). */
     session("PATH=C:\\TOOLS\0\0");
     expands("%windir%;%TEMP%", "%windir%;C:\\WINDOWS\\TEMP");
     directories();
+    directories_exist("C:\\WINDOWS\\TEMP", 0);
     CHECK(GetTempPathA(sizeof(a), a) == 16 && !strcmp(a, "C:\\WINDOWS\\TEMP\\"));
+    directories_exist(0, 0);   /* the default directory is absent: the current directory */
+    CHECK(GetTempPathA(sizeof(a), a) == 8 && !strcmp(a, "C:\\WORK\\"));
+    CHECK(GetTempPathA(8, a) == 9 && GetTempPathA(0, 0) == 9);
+    session("USERPROFILE=C:\\Users\\X\0\0");   /* start.c derives TEMP/TMP from it: no NT fallback is needed */
+    directories_exist(0, 0);                  /* the derived Temp is absent (a fresh profile): current directory */
+    CHECK(GetTempPathA(sizeof(a), a) == 8 && !strcmp(a, "C:\\WORK\\"));
+    session("TMP=C:\\GONE\0TEMP=C:\\REAL\0\0");   /* TMP absent on disk: TEMP is used */
+    directories_exist("C:\\REAL", 0);
+    CHECK(GetTempPathA(sizeof(a), a) == 8 && !strcmp(a, "C:\\REAL\\"));
+    session("TMP=C:\\REAL\\\0TEMP=C:\\OTHER\0\0");   /* TMP wins; its trailing backslash is not doubled */
+    directories_exist("C:\\REAL", "C:\\OTHER");
+    CHECK(GetTempPathA(sizeof(a), a) == 8 && !strcmp(a, "C:\\REAL\\"));
+    session("TMP=C:\\\0\0");                          /* a drive root */
+    CHECK(GetTempPathA(sizeof(a), a) == 3 && !strcmp(a, "C:\\"));
+    CHECK(GetTempPathW(400, w) == 3 && wide_is(w, "C:\\"));
+    session("TMP=C:\0\0");                            /* a bare drive: that drive's current directory */
+    CHECK(GetTempPathA(sizeof(a), a) == 8 && !strcmp(a, "C:\\WORK\\"));
+    session("TMP=D:\\\0TEMP=C:\\REAL\0\0");           /* an absent drive is not a directory */
+    CHECK(GetTempPathA(sizeof(a), a) == 8 && !strcmp(a, "C:\\REAL\\"));
     meta_release_all();
     printf("fx-layout L5 native session Win32 environment: checks=%u PASS\n", checks);
     return 0;

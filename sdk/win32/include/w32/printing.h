@@ -350,6 +350,16 @@ BOOL W32API SetPrinterA(void *, DWORD, void *, DWORD);
 BOOL W32API SetPrinterW(void *, DWORD, void *, DWORD);
 BOOL W32API GetPrinterDriverA(void *, char *, DWORD, void *, DWORD, DWORD *);
 BOOL W32API GetPrinterDriverW(void *, WCHAR *, DWORD, void *, DWORD, DWORD *);
+/* fx-inst-sysfacts round 2: Windows 98 SE WINSPOOL deletions and driver directory. */
+BOOL W32API DeletePrinter(void *);
+BOOL W32API DeletePrinterDriverA(char *, char *, char *);
+BOOL W32API DeletePrinterDriverW(WCHAR *, WCHAR *, WCHAR *);
+BOOL W32API DeletePortA(char *, void *, char *);
+BOOL W32API DeletePortW(WCHAR *, void *, WCHAR *);
+BOOL W32API DeleteMonitorA(char *, char *, char *);
+BOOL W32API DeleteMonitorW(WCHAR *, WCHAR *, WCHAR *);
+BOOL W32API GetPrinterDriverDirectoryA(char *, char *, DWORD, void *, DWORD, DWORD *);
+BOOL W32API GetPrinterDriverDirectoryW(WCHAR *, WCHAR *, DWORD, void *, DWORD, DWORD *);
 LONG W32API DocumentPropertiesA(void *, void *, char *, void *, void *, DWORD);
 LONG W32API DocumentPropertiesW(void *, void *, WCHAR *, void *, void *, DWORD);
 int W32API DeviceCapabilitiesA(const char *, const char *, uint16_t, char *, const void *);

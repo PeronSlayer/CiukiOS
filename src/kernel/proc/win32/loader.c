@@ -5,16 +5,10 @@
 #include <ciuki/files.h>
 /* Translate only the loader's Windows namespace; native open stays unchanged.
  * /mnt/<letter> is the existing VFS view, never a hardcoded disk identity. */
-bool w32_refuse_image_name(struct process *p,const char *name){
-    const char *base=name;for(const char *q=name;*q;q++)if(*q=='/'||*q=='\\')base=q+1;
-    unsigned len=(unsigned)strlen(base);
-    bool msi=len>=4&&path_upper((uint8_t)base[len-4])=='.'&&path_upper((uint8_t)base[len-3])=='M'&&path_upper((uint8_t)base[len-2])=='S'&&path_upper((uint8_t)base[len-1])=='I';
-    char lower[16];unsigned k=0;for(;base[k]&&k+1<sizeof(lower);k++)lower[k]=(char)path_upper((uint8_t)base[k]);lower[k]=0;
-    if(msi||!strncmp(lower,"MSIEXEC.EXE",12)||!strncmp(lower,"MSI.DLL",8)){
-        w32_refusal_queue(p,W32_REFUSE_MSI,base,120);return true;
-    }
-    return false;
-}
+/* fx-inst-msi: no image is refused by its name. Windows Installer is the
+ * reused Wine 10.0 MSI.DLL/MSIEXEC.EXE (Windows Installer 2.0); an .msi
+ * package is a document opened through its Msi.Package association, and a
+ * file that is not an image fails the PE checks like any other. */
 /* sec-k03: weak only for the personality RAM fixtures, which model their
  * own image store; the kernel links fdtable.c (H04 checks it). */
 extern int file_image_open_as(struct px_node *, const struct security_subject *, const char *, bool,
@@ -25,7 +19,6 @@ extern void proc_update_image_used(struct process *,const char *) __attribute__(
 /* Every image/DLL open is authorized as the loading process (READ|EXEC on
  * the resolved object) before a snapshot exists. */
 int w32_loader_open(struct process *p, const char *name, struct ciuki_file *out) {
-    if(w32_refuse_image_name(p,name))return -ENOSYS;
     const struct ciuki_file_ops *ops = proc_get_file_ops();
     if (!ops)
         return -ENOENT;
@@ -151,7 +144,7 @@ uint32_t w32_loader_call(struct proc_thread *t, struct ciuki_w32_loader_args *a)
         /* sec-k03: the retained source snapshot is bytes, not a grant: the
          * path is authorized again as this process before it is handed out. */
         char native[CIUKI_PATH_MAX];
-        err = w32_refuse_image_name(p, path) ? -ENOSYS : loader_native_path(p, path, native);
+        err = loader_native_path(p, path, native);
         if (!err && file_image_authorize) err = file_image_authorize(p->cwd, p->subject, native);
         if (err)
             return w32_status(err);

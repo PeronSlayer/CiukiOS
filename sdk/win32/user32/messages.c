@@ -89,6 +89,8 @@ LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return 0;
   LRESULT dde_result;
   if(m==WM_COPYDATA && u32_dde_raw_message(h,wp,lp,&dde_result))return dde_result;
+  if (m == U32_FOREGROUND)
+    return u32_foreground_request(h);
   if (m == U32_DESTROY) {
     /* Private, system-range message: an application cannot forge it. */
     if (!w->destroy_request)
@@ -605,19 +607,29 @@ LRESULT W32API DispatchMessageA(const MSG *m) {
   u32_dispatch_after(m);
   return r;
 }
+/* fx-inst-msi: later headers widen QS_ALLINPUT with input classes Windows 98
+ * lacks: QS_RAWINPUT (0x400, Windows XP), QS_TOUCH (0x800) and QS_POINTER
+ * (0x1000, Windows 8), so QS_ALLINPUT is 0x4FF in XP-era programs and
+ * 0x1CFF in the reused Wine 10.0 DLLs (include/winuser.h; MSI's custom
+ * action waits in dialog.c msi_dialog_check_messages, COMBASE's
+ * CoWaitForMultipleHandles). Those classes select nothing here and are
+ * accepted, not refused; QS_ALLPOSTMESSAGE (0x100) wakes for posted
+ * messages as QS_POSTMESSAGE does. */
+#define QS_NEWER_INPUT 0x1c00u
+#define QS_ALLPOSTMESSAGE_BIT 0x100u
+static DWORD u32_queue_mask(DWORD mask) {
+  if (mask & QS_ALLPOSTMESSAGE_BIT)
+    mask = (mask & ~QS_ALLPOSTMESSAGE_BIT) | QS_POSTMESSAGE;
+  return mask & ~QS_NEWER_INPUT;
+}
 DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
                                          DWORD ms, DWORD mask, DWORD flags) {
   U32_GUARD;
-  if (n > 63 || (n && !handles) || (mask & ~(QS_ALLINPUT | QS_ALLPOSTMESSAGE)) || (flags & ~7u)) {
+  mask = u32_queue_mask(mask);
+  if (n > 63 || (n && !handles) || (mask & ~QS_ALLINPUT) || (flags & ~7u)) {
     u32_fail(87);
     return W32_WAIT_FAILED;
   }
-  /* fx-inst-ikernel: COM's single-threaded apartment waits with
-   * QS_SENDMESSAGE | QS_ALLPOSTMESSAGE | QS_PAINT (Wine 10.0 combase.c
-   * CoWaitForMultipleHandles); refusing the bit failed every outgoing
-   * cross-process call of an STA client with E_INVALIDARG. */
-  if (mask & QS_ALLPOSTMESSAGE)
-    mask = (mask & ~QS_ALLPOSTMESSAGE) | QS_POSTMESSAGE;
   DWORD values[63];
   for (UINT i = 0; i < n; i++)
     values[i] = U32_PTR(handles[i]);
@@ -646,6 +658,15 @@ DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
     /* fx-claude-w32ui: never block with a paced frame still unpublished. */
     if (slice && !check_only)
       u32_flush_now();
+    /* fx-hlfix: the full-screen GDI presenter's grace composition or frame
+     * retry falls due without any message: bound the wait by it, read after
+     * the flush (which may have just started a lease's presenter). At least
+     * 1 ms, so the next pass flushes and the retry delay paces the loop. */
+    if (slice && !check_only) {
+      DWORD due = u32_display_gdi_due();
+      if (due != 0xffffffffu && (due ? due : 1) < slice)
+        slice = due ? due : 1;
+    }
     struct ciuki_w32_wait_args a = {
         .header = K32_HEADER(W32_WAIT, a),
         .handles = U32_PTR(values),
@@ -685,13 +706,12 @@ DWORD W32API MsgWaitForMultipleObjects(DWORD n, const HANDLE *h, BOOL all,
 }
 DWORD W32API GetQueueStatus(UINT mask) {
   U32_GUARD;
+  UINT all_post = mask & QS_ALLPOSTMESSAGE, requested = mask & ~QS_NEWER_INPUT;
+  mask = u32_queue_mask(mask);
   if (!mask)
     return 0;
   u32_pump();
   u32_mark();
-  UINT all_post = mask & QS_ALLPOSTMESSAGE, requested = mask;
-  if (all_post)
-    mask = (mask & ~QS_ALLPOSTMESSAGE) | QS_POSTMESSAGE;
   struct ciuki_w32_message_args a = {.action = W32_MSG_STATUS, .bits = mask};
   if (mask & ~QS_ALLINPUT || !u32_message(&a))
     return 0;

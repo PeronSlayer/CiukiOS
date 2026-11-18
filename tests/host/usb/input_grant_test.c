@@ -241,8 +241,14 @@ static void joystick_grant_test(struct process *p,int fd)
         event[0].generation==42 && event[0].source==INPUT_NATIVE && event[0].value==16384);
     puts("PASS F1-113 input-grant headers/extent/user ranges/authority, common controls, stale provider and native analog event locator");
 }
+#ifdef CIUKI_HID_LINUX_E2E
+#include "input_grant_linux.inc"
+#endif
 int main(int argc, char **argv)
 {
+#ifdef CIUKI_HID_LINUX_E2E
+    if (argc == 2 && !strcmp(argv[1], "--linux")) return linux_main();
+#endif
     bool exact_only = argc == 2 && !strcmp(argv[1], "--exact");
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
     controller.state = T_RUNNING; g_current = &controller; proc_init();

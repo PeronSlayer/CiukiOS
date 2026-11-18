@@ -54,6 +54,7 @@ static struct {
   DWORD(W32API *compatible_dc)(DWORD);
   BOOL(W32API *stretch)(DWORD, int, int, int, int, DWORD, int, int, int, int, DWORD);
   void(W32API *palette_hook)(void (*)(void *, DWORD, UINT), void *);
+  BOOL(W32API *bind_surface)(DWORD, const struct gdi_dib *);
 } g;
 struct binding {
   DWORD dc;
@@ -276,10 +277,30 @@ static BOOL visible(HDC dc, const RECT *r, UINT n) {
     }
   return 0;
 }
-static const struct u32_gdi adapter = {3,          acquire,     release,
+/* fx-wormsauto: a DC a program still holds when its window is resized
+ * draws into the new surface (f5-10B w32_gdi_bind_surface), as a Windows DC
+ * keeps working across a SetWindowPos of its window. */
+static BOOL retarget(HDC dc, const struct u32_surface *s) {
+  if (!g.bind_surface || !s || !s->pixels)
+    return 0;
+  for (UINT i = 0; i < 64; i++)
+    if (bindings[i].dc && bindings[i].dc == U32_PTR(dc)) {
+      struct gdi_dib dib = {.bits = s->pixels,
+                            .width = s->width,
+                            .height = s->height,
+                            .pitch = s->pitch,
+                            .size = s->pitch * s->height,
+                            .bpp = 32,
+                            .top_down = 1,
+                            .masks = {0xff0000, 0xff00, 0xff}};
+      return g.bind_surface(bindings[i].dc, &dib);
+    }
+  return 0;
+}
+static const struct u32_gdi adapter = {4,          acquire,     release,
                                        fill,       icon,        rects,
                                        set_region, bitmap_view, create_bitmap, window_pixel_format,
-                                       visible};
+                                       visible,    retarget};
 /* CF_BITMAP synthesised from CF_DIB (Microsoft GetClipboardData/CreateDIBitmap):
  * the DIB's depth, colour table, BI_BITFIELDS masks and orientation are
  * converted by the gdi32 engine into a display-compatible bitmap. The USER
@@ -404,6 +425,8 @@ void u32_gdi_ensure(void) {
   RESOLVE(stretch, "StretchBlt");
   RESOLVE(palette_hook, "w32_gdi_palette_hook");
 #undef RESOLVE
+  /* Optional: without it a held DC keeps deferring its window's resize. */
+  *(void **)(&g.bind_surface) = GetProcAddress(module, "w32_gdi_bind_surface");
   u32_set_gdi(&adapter);
   g.palette_hook(palette_notify, 0);
 }

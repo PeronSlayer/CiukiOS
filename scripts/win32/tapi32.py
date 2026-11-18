@@ -8,7 +8,7 @@ from pathlib import Path
 import hashlib
 import re
 import subprocess
-from scripts.win32 import census, gdi32
+from scripts.win32 import census, gdi32, stubs
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'sdk/win32/tapi32'
 EXPORT = re.compile(r'\bT _((?:line|phone|tapi|internal)\w+)@(\d+)\s*$', re.M)
@@ -74,7 +74,8 @@ def import_libraries(out, objects, prefix, own=None):
 
 def version_resource(out, name):
     rc = out / (name + '-version.rc')
-    rc.write_text('LANGUAGE 9,1\n1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nEND\n')
+    from scripts.win32 import win98_versions  # fx-inst-sysfacts
+    rc.write_text(win98_versions.apply(name + '.dll', 'LANGUAGE 9,1\n1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nEND\n'))
     resource = rc.with_suffix('.res')
     subprocess.run(['llvm-rc', '/fo', str(resource), str(rc)], check=True)
     return resource
@@ -106,7 +107,7 @@ def build(out, base, flags):
         '/def:' + str(definition), '/out:' + str(image), *units, resource, *libraries])), check=True)
     raw = image.read_bytes()
     return {'name': image.name, 'path': image.name, 'base': base, 'size': census.PE(raw).size,
-            'sha256': hashlib.sha256(raw).hexdigest(), 'version': [0, 0, 0, 0]}
+            'sha256': hashlib.sha256(raw).hexdigest(), 'version': stubs.image_version(raw)}
 
 
 def resolve(image, dlls):

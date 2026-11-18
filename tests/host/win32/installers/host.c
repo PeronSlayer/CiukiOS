@@ -313,7 +313,7 @@ HANDLE W32API LoadLibraryExA(const char *name,HANDLE file,DWORD flags)
 { (void)file;(void)flags;return !strcmp(name,"comdlg32.dll")?(HANDLE)1:0; }
 BOOL W32API FreeLibrary(HANDLE library){(void)library;return 1;}
 void *W32API GetProcAddress(HANDLE h,const char *name){(void)h;return !strcmp(name,"GetOpenFileNameW")?(void *)host_choose_link:0;}
-void w32_report_refusal(uint32_t why,const char *name,uint32_t code){(void)name;assert(why==W32_REFUSE_MSI && code==120);host_refusals++;}
+void w32_report_refusal(uint32_t why,const char *name,uint32_t code){(void)why;(void)name;(void)code;host_refusals++;}
 void *w32r_alloc(uint32_t n){return malloc(n?n:1);}
 void w32r_free(void *p){free(p);}
 void w32r_pause(void){}

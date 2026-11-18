@@ -75,10 +75,24 @@ class HostServiceTests(unittest.TestCase):
         duplicate, _ = call(s, h.FILE, {4: 1, 10: 0x40000000, 11: 7, 12: 1},
                             [(6, 'c:\\windows\\temp\\LONG NAME.TXT')])
         self.assertEqual(duplicate[17], 80)
+        # fx-wormsauto: a subdirectory lists "." and ".." first, as FAT does.
         first, raw = call(s, h.FILE, {4: 17, 9: 832}, [(6, 'C:\\WINDOWS\\TEMP\\*.*')], bytes(832))
         self.assertEqual(first[17], 0)
-        self.assertIn(b'Long name.txt\0', raw[first[8]:])
-        self.assertEqual(call(s, h.FILE, {4: 18, 5: first[16], 9: 832}, buffer=bytes(832))[0][17], 18)
+        self.assertEqual(raw[first[8] + 24:first[8] + 26], b'.\0')
+        names = []
+        while True:
+            entry, raw = call(s, h.FILE, {4: 18, 5: first[16], 9: 832}, buffer=bytes(832))
+            if entry[17]:
+                self.assertEqual(entry[17], 18)
+                break
+            names.append(raw[entry[8] + 24:].split(b'\0')[0])
+        self.assertEqual(names, [b'..', b'Long name.txt'])
+        empty_dir = s.path('C:\\WINDOWS\\SYSTEM32', True)
+        empty_dir.mkdir(parents=True, exist_ok=True)
+        dots, raw = call(s, h.FILE, {4: 17, 9: 832}, [(6, 'C:\\WINDOWS\\SYSTEM32\\*.*')], bytes(832))
+        self.assertEqual(dots[17], 0)  # an empty subdirectory still has "."
+        root, raw = call(s, h.FILE, {4: 17, 9: 832}, [(6, 'C:\\*.*')], bytes(832))
+        self.assertNotEqual(raw[root[8] + 24:root[8] + 26], b'.\0')  # a drive root has none
         self.service.disk_full = True
         self.assertEqual(call(s, h.FILE, {4: 3, 5: handle, 9: 1}, buffer=b'x')[0][17], 112)
         ro, _ = call(s, h.FILE, {4: 1, 10: 0x40000000, 12: 2}, [(6, 'D:\\ro.txt')])
@@ -173,12 +187,50 @@ class HostServiceTests(unittest.TestCase):
         self.assertEqual(call(s, h.FILE, {4: 8, 5: opened[16], 13: 1})[0][17], 0)
         self.assertFalse(s.path('C:\\WINDOWS\\TEMP\\literal (deleted)').stat().st_mode & 0o222)
 
-    def test_delete_on_close_is_explicitly_refused(self):
-        reply, _ = call(self.session, h.FILE, {4: 1, 10: 0x40000000, 12: 2, 13: 0x04000000},
+    def test_delete_on_close_removes_the_file_with_its_last_handle(self):
+        # fx-instcensus: as the kernel (files.c delete_on_close); NSIS 2.x
+        # opens its unpacked data block this way.
+        reply, _ = call(self.session, h.FILE, {4: 1, 10: 0xc0000000, 12: 2, 13: 0x04000000},
                         [(6, 'C:\\WINDOWS\\TEMP\\delete-on-close')])
-        self.assertEqual(reply[17], 120)
-        self.assertFalse(self.session.path('C:\\WINDOWS\\TEMP\\delete-on-close').exists())
+        self.assertEqual(reply[17], 0)
+        path = self.session.path('C:\\WINDOWS\\TEMP\\delete-on-close')
+        self.assertTrue(path.exists())
+        self.assertEqual(call(self.session, h.OBJECT, {4: 3, 6: reply[16]})[0][15], 0)
+        self.assertFalse(path.exists())
         self.assertFalse(self.session.handles)
+
+    def test_named_semaphore_counts_like_the_kernel(self):
+        # fx-wormsauto: the Visual Basic 5 runtime creates its App.PrevInstance
+        # semaphore at start-up and quits ("Unexpected error; quitting") without it.
+        s = self.session
+        created, _ = call(s, h.OBJECT, {4: 1, 5: 5, 12: 0, 13: 0x7fffffff}, [(11, 'D:?SETUP.NOW.EXE')])
+        self.assertEqual(created[15], 0)
+        again, _ = call(s, h.OBJECT, {4: 1, 5: 5, 12: 0, 13: 0x7fffffff}, [(11, 'd:?setup.now.exe')])
+        self.assertEqual(again[15], 183)  # ERROR_ALREADY_EXISTS: the previous instance
+        self.assertEqual(call(s, h.OBJECT, {4: 1, 5: 5, 12: 3, 13: 2})[0][15], 87)
+        released, _ = call(s, h.OBJECT, {4: 8, 6: created[14], 12: 2})
+        self.assertEqual((released[15], released[14]), (0, 0))
+        self.assertEqual(call(s, h.OBJECT, {4: 8, 6: created[14], 12: 0x7fffffff})[0][15], 298)
+        for handle in (created[14], again[14]):
+            self.assertEqual(call(s, h.OBJECT, {4: 3, 6: handle})[0][15], 0)
+
+    def test_byte_range_locks_of_a_description(self):
+        # fx-inst-msi: W32_F_LOCK/W32_F_UNLOCK (20/21) as the kernel keeps them.
+        name = [(6, 'C:\\WINDOWS\\TEMP\\locked')]
+        first, _ = call(self.session, h.FILE, {4: 1, 10: 0xc0000000, 11: 7, 12: 2}, name)
+        second, _ = call(self.session, h.FILE, {4: 1, 10: 0xc0000000, 11: 7, 12: 3}, name)
+        self.assertEqual((first[17], second[17]), (0, 0))
+        lock = lambda handle, action, flags, start, length: call(
+            self.session, h.FILE, {4: action, 5: handle, 9: length, 13: flags, 14: start})[0][17]
+        self.assertEqual(lock(first[16], 20, 3, 100, 10), 0)      # exclusive
+        self.assertEqual(lock(second[16], 20, 1, 105, 1), 33)     # shared over it: ERROR_LOCK_VIOLATION
+        self.assertEqual(lock(second[16], 20, 1, 110, 5), 0)      # adjacent: allowed
+        self.assertEqual(lock(second[16], 21, 0, 110, 4), 158)    # not the locked range: ERROR_NOT_LOCKED
+        self.assertEqual(lock(first[16], 21, 0, 100, 10), 0)
+        self.assertEqual(lock(second[16], 20, 1, 105, 1), 0)
+        self.session.close_handle(second[16])                     # closing releases its locks
+        self.assertEqual(lock(first[16], 20, 3, 100, 20), 0)
+        self.session.close_handle(first[16])
 
     def test_teardown_continues_after_child_and_tree_cleanup_errors(self):
         child_path = self.session.path('C:/WINDOWS/TEMP/child.exe')

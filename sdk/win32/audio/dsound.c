@@ -1108,6 +1108,185 @@ int32_t API DirectSoundCreate8(const struct guid *id, struct com **out,
                                void *outer) {
   return create_initialized(id, out, outer, 1);
 }
+/* fx-inst-dxredist: dsound.spec ordinal 9 (DirectX 8): GetDeviceID(src, dest)
+ * turns a default-device GUID into the GUID of the device that serves it and
+ * passes every other GUID through (Wine 10.0 dlls/dsound/dsound_main.c;
+ * Microsoft DirectX 8 SDK, GetDeviceID). CiukiOS has one render and one
+ * capture device and ds_initialize/DirectSoundCaptureCreate accept the
+ * default GUIDs as its identity, so the voice defaults map to the plain
+ * defaults. */
+int32_t API GetDeviceID(const struct guid *src, struct guid *dest) {
+  static const struct guid playback = {
+      0xdef00000, 0x9c6d, 0x47ed, {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
+  static const struct guid capture = {
+      0xdef00001, 0x9c6d, 0x47ed, {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
+  static const struct guid voice_playback = {
+      0xdef00002, 0x9c6d, 0x47ed, {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
+  static const struct guid voice_capture = {
+      0xdef00003, 0x9c6d, 0x47ed, {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
+  if (!src || !dest)
+    return DSERR_INVALIDPARAM;
+  const struct guid *result = src;
+  if (equal(src, &playback) || equal(src, &voice_playback))
+    result = &playback;
+  else if (equal(src, &capture) || equal(src, &voice_capture))
+    result = &capture;
+  *dest = *result;
+  return 0;
+}
+/* fx-inst-dxredist round 3: dsound.spec ordinal 10, DirectSoundFullDuplexCreate,
+ * and IDirectSoundFullDuplex (Wine 10.0 dlls/dsound/duplex.c; DirectX 8 SDK).
+ * The object owns one DirectSound8 render device and one DirectSoundCapture8
+ * device built on the existing implementations: Initialize creates the render
+ * device (default or named GUID), applies the cooperative level, creates the
+ * render buffer, then creates the capture device and its buffer, and hands back
+ * IDirectSoundBuffer8 / IDirectSoundCaptureBuffer8. A second Initialize is
+ * DSERR_ALREADYINITIALIZED; a failure leaves nothing created. */
+struct duplex {
+  const void *const *vt;
+  uint32_t refs;
+  struct com *render;
+  void *capture;
+};
+static const void *const duplex_vt[];
+static const struct guid iid_duplex = {
+    0xedcb4c7a, 0xdaab, 0x4216, {0xa4, 0x2e, 0x6c, 0x50, 0x59, 0x6d, 0xdc, 0x1d}};
+static const struct guid iid_capture_buffer8 = {
+    0x990df4, 0xdbb, 0x4872, {0x83, 0x3e, 0x6d, 0x30, 0x3e, 0x80, 0xae, 0xb6}};
+static int32_t API duplex_query(struct duplex *d, const struct guid *id, void **out) {
+  if (!out)
+    return DSERR_INVALIDPARAM;
+  *out = 0;
+  if (!id)
+    return DSERR_INVALIDPARAM;
+  if (!equal(id, &iid_unknown) && !equal(id, &iid_duplex))
+    return E_NOINTERFACE;
+  *out = d;
+  CiukiAudioLock();
+  d->refs++;
+  CiukiAudioUnlock();
+  return 0;
+}
+static uint32_t API duplex_add(struct duplex *d) {
+  CiukiAudioLock();
+  uint32_t r = ++d->refs;
+  CiukiAudioUnlock();
+  return r;
+}
+typedef uint32_t(API *release_fn)(void *);
+#define VSLOT(o, n) ((*(const void *const *const *)(o))[n])
+static uint32_t API duplex_release(struct duplex *d) {
+  CiukiAudioLock();
+  uint32_t r = --d->refs;
+  struct com *render = 0;
+  void *capture = 0;
+  if (!r) {
+    render = d->render;
+    capture = d->capture;
+    live_devices--;
+    wa_free(d);
+  }
+  CiukiAudioUnlock();
+  if (!r) { /* devices are released outside the audio lock, as they take it */
+    if (capture)
+      ((release_fn)VSLOT(capture, 2))(capture);
+    if (render)
+      release(render);
+  }
+  return r;
+}
+static int32_t API duplex_initialize(struct duplex *d, const struct guid *capture_id,
+                                     const struct guid *render_id, const void *capture_desc,
+                                     const struct desc *render_desc, void *hwnd,
+                                     uint32_t level, void **capture_buffer,
+                                     struct com **render_buffer) {
+  typedef int32_t(API * create_capture_fn)(void *, const void *, void **, void *);
+  if (!capture_buffer || !render_buffer)
+    return DSERR_INVALIDPARAM;
+  *capture_buffer = 0;
+  *render_buffer = 0;
+  if (!capture_desc || !render_desc)
+    return DSERR_INVALIDPARAM;
+  CiukiAudioLock();
+  int initialized = d->render != 0;
+  CiukiAudioUnlock();
+  if (initialized)
+    return DSERR_ALREADYINITIALIZED;
+  struct com *render = 0, *rbuf = 0;
+  void *capture = 0, *cbuf = 0, *cbuf8 = 0;
+  int32_t r = create_initialized(render_id, &render, 0, 1);
+  if (!r)
+    r = cooperative(render, hwnd, level);
+  if (!r)
+    r = create_buffer(render, render_desc, &rbuf, 0);
+  if (!r)
+    r = CiukiCaptureCreate(capture_id, &capture, 0, 1);
+  if (!r)
+    r = ((create_capture_fn)VSLOT(capture, 3))(capture, capture_desc, &cbuf, 0);
+  if (!r) {
+    typedef int32_t(API * query_fn)(void *, const struct guid *, void **);
+    r = ((query_fn)VSLOT(cbuf, 0))(cbuf, &iid_capture_buffer8, &cbuf8);
+  }
+  if (cbuf) /* the 8 interface (when obtained) keeps the buffer alive */
+    ((release_fn)VSLOT(cbuf, 2))(cbuf);
+  if (r) {
+    if (cbuf8)
+      ((release_fn)VSLOT(cbuf8, 2))(cbuf8);
+    if (capture)
+      ((release_fn)VSLOT(capture, 2))(capture);
+    if (rbuf)
+      release(rbuf);
+    if (render)
+      release(render);
+    return r;
+  }
+  CiukiAudioLock();
+  d->render = render;
+  d->capture = capture;
+  CiukiAudioUnlock();
+  *capture_buffer = cbuf8;
+  *render_buffer = rbuf;
+  return 0;
+}
+static const void *const duplex_vt[] = {V(duplex_query), V(duplex_add), V(duplex_release),
+                                        V(duplex_initialize)};
+static int32_t duplex_object(struct duplex **out) {
+  *out = 0;
+  CiukiAudioLock();
+  struct duplex *d = wa_alloc(sizeof(*d));
+  if (!d) {
+    CiukiAudioUnlock();
+    return E_OUTOFMEMORY;
+  }
+  d->vt = duplex_vt;
+  d->refs = 1;
+  live_devices++;
+  *out = d;
+  CiukiAudioUnlock();
+  return 0;
+}
+int32_t API DirectSoundFullDuplexCreate(const struct guid *capture_id, const struct guid *render_id,
+                                        const void *capture_desc, const struct desc *render_desc,
+                                        void *hwnd, uint32_t level, struct duplex **out,
+                                        void **capture_buffer, struct com **render_buffer,
+                                        void *outer) {
+  if (!out)
+    return DSERR_INVALIDPARAM;
+  *out = 0;
+  if (outer)
+    return (int32_t)0x80040110; /* CLASS_E_NOAGGREGATION */
+  struct duplex *d;
+  int32_t r = duplex_object(&d);
+  if (r)
+    return r;
+  r = duplex_initialize(d, capture_id, render_id, capture_desc, render_desc, hwnd, level,
+                        capture_buffer, render_buffer);
+  if (r)
+    duplex_release(d);
+  else
+    *out = d;
+  return r;
+}
 int32_t API DirectSoundEnumerateA(int(API *callback)(const struct guid *,
                                                      const char *, const char *,
                                                      void *),
@@ -1189,6 +1368,15 @@ static int32_t API factory_create(struct ds_factory *f, void *outer,
     return (int32_t)0x80040110;
   if (!id)
     return DSERR_INVALIDPARAM;
+  if (f->capture == 2) { /* CLSID_DirectSoundFullDuplex */
+    struct duplex *d;
+    int32_t r = duplex_object(&d);
+    if (r)
+      return r;
+    r = duplex_query(d, id, out);
+    duplex_release(d);
+    return r;
+  }
   if (f->capture)
     return CiukiCaptureObject(id, out, f->version8);
   struct com *object = 0;
@@ -1220,7 +1408,9 @@ static struct ds_factory factories[] = {
     {factory_vt, {0xb0210780, 0x89cd, 0x11d0,
                  {0xaf, 8, 0, 0xa0, 0xc9, 0x25, 0xcd, 0x16}}, 1, 0, 0},
     {factory_vt, {0xe4bcac13, 0x7f99, 0x4908,
-                 {0x9a, 0x8e, 0x74, 0xe3, 0xbf, 0x24, 0xb6, 0xe1}}, 1, 1, 0}};
+                 {0x9a, 0x8e, 0x74, 0xe3, 0xbf, 0x24, 0xb6, 0xe1}}, 1, 1, 0},
+    {factory_vt, {0xfea4300c, 0x7959, 0x4147,
+                 {0xb2, 0x6a, 0x23, 0x77, 0xb9, 0xe7, 0xa9, 0x1d}}, 2, 1, 0}};
 int32_t API DllGetClassObject(const struct guid *clsid, const struct guid *id,
                               void **out) {
   if (!out)

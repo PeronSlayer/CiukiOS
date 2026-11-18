@@ -295,6 +295,16 @@ def main() -> int:
         run(["clang", *CFLAGS, *agp_recipe["flags"](), *agp_recipe["includes"](), "-c", str(c), "-o", str(o)])
         agp_objs.append(o)
     objs.append(agp_recipe["combine"](run, agp_objs, OBJ / "agpgart_linux.o"))
+    # fx-usbhid: the Linux v6.12 HID core, HID input mapping, hid-generic and
+    # the quirk table, unmodified, over usb/hid_linux/linux_port.c; one object
+    # exporting only the ciuki_hid_* seam. The transport is usb/usb_hid.c.
+    hid_recipe = runpy.run_path(str(SRC / "usb/hid_linux/build.py"))
+    hid_objs = []
+    for c in hid_recipe["sources"]():
+        o = OBJ / ("hidlinux_" + c.stem.replace("-", "_") + ".o")
+        run(["clang", *CFLAGS, *hid_recipe["flags"](), *hid_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        hid_objs.append(o)
+    objs.append(hid_recipe["combine"](run, hid_objs, OBJ / "hid_linux.o"))
     # fx-s3virge: the X.Org S3 ViRGE DDX and the shared X server service layer
     # (drivers/video/xddx), compiled with the kernel's code-generation flags
     # into one object that exports only the driver's port interface.

@@ -39,6 +39,8 @@ static int has_extension(const char *list,const char *name) {
     return 0;
 }
 void d3d_native_start_scene(void) { scene_errors=0; }
+unsigned d3d_native_gl_errors(void) { return scene_errors; } /* fx-d3dhl: 2D scenes */
+unsigned d3d_native_attachment_bytes(void) { return (unsigned)(attachment_read_bytes+attachment_write_bytes); }
 static GLenum W32API d3d_scene_gl_error(void) { GLenum e=w32_glGetError();if(e)scene_errors++;return e; }
 unsigned d3d_native_color_bits(void) { return D3D_COLOR_BITS; }
 unsigned d3d_native_presents(void) { return model.presents; }
@@ -78,7 +80,8 @@ static void capability_guard(void) {
     model.no_lease=0;
     puts("PASS capability enumeration without lease/client; core and extension rendering refused");
 }
-static uint32_t pixels[320*240];
+extern unsigned d3d_mode_w,d3d_mode_h; /* fx-d3dhl: platform.c --mode */
+static uint32_t *pixels;
 static unsigned selected_presents, selected_plane;
 static int fail_selected_present;
 static int present_plane(void *p,const struct fb_device *fb,uint32_t plane) {
@@ -107,7 +110,11 @@ void d3d_native_check_flip(unsigned before,int back) {
 }
 void d3d_native_check_draw(int back) {
 #ifdef D3D_DRAW_OFFSET
+#ifdef D3D_PLANE_OFFSET
+    unsigned expected=D3D_PLANE_OFFSET(back);
+#else
     unsigned expected=back?layout().back:layout().front;
+#endif
     if(D3D_DRAW_OFFSET()!=expected) {
         GLint buffer=0;w32_glGetIntegerv(GL_DRAW_BUFFER,&buffer);
         fprintf(stderr,"draw plane offset=%x expected=%x GL_DRAW_BUFFER=%x\n",D3D_DRAW_OFFSET(),expected,buffer);
@@ -120,13 +127,15 @@ void d3d_native_check_draw(int back) {
 unsigned int d3d_native_surface_dc(void) { return model.dc; }
 void d3d_native_surface_open(int hardware) {
     assert(hardware);model.token=11;model.generation=12;model.qualified=1;
-    static const struct drm_driver driver={D3D_DRIVER_ID,open_device,close_device,command,transfer,present,present_plane};
+    static const struct drm_driver driver={.id=D3D_DRIVER_ID,.open=open_device,.close=close_device,
+        .control=command,.transfer=transfer,.present=present,.present_plane=present_plane};
     static const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
     model.service->host=(struct render3d_host){.ctx=&model.gpu,.alloc=allocate,.free=deallocate};
     model.texture=calloc(1,D3D_TEXTURE_BYTES);assert(model.texture);
-    struct w32_dib dib=test_dib(pixels,320,240,D3D_COLOR_BITS,0,1);
+    pixels=calloc((size_t)d3d_mode_w*d3d_mode_h,4);assert(pixels);
+    struct w32_dib dib=test_dib(pixels,d3d_mode_w,d3d_mode_h,D3D_COLOR_BITS,0,1);
     model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);
     capability_guard();
 }
@@ -165,7 +174,7 @@ void d3d_native_surface_close(int hardware) {
     assert(DeleteDC(model.dc));model.dc=0;
     printf("D3D_MESA teardown opens=%u closes=%u presents=%u uploads=%u\n",model.opens,model.closes,model.presents,model.uploads);
     D3D_EXTRA_CLEANUP
-    free(model.texture);free(model.service);test_reset();gl_mesa_shutdown();
+    free(model.texture);free(model.service);free(pixels);pixels=0;test_reset();gl_mesa_shutdown();
 }
 extern HGLRC W32API w32_gl_caps_context(HDC);
 extern BOOL W32API w32_gl_caps_format(HDC,int);
@@ -524,8 +533,8 @@ void *d3d_mesa_proc(const char *name) {
 
 unsigned d3d_host_window_create(void) {
     for(unsigned i=0;i<16;i++)if(!extra_dc[i]) {
-        extra_pixels[i]=calloc(320*240,4);assert(extra_pixels[i]);
-        struct w32_dib dib=test_dib(extra_pixels[i],320,240,D3D_COLOR_BITS,0,1);
+        extra_pixels[i]=calloc((size_t)d3d_mode_w*d3d_mode_h,4);assert(extra_pixels[i]);
+        struct w32_dib dib=test_dib(extra_pixels[i],d3d_mode_w,d3d_mode_h,D3D_COLOR_BITS,0,1);
         extra_dc[i]=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(extra_dc[i]);return i+8;
     }
     abort();

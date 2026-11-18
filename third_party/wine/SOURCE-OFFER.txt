@@ -28,8 +28,10 @@ distributes sixteen reused P4 PEs built from Wine 10.0: advpack.dll,
 cabinet.dll, combase.dll, comctl32.dll, comdlg32.dll, coml2.dll, msvcrt.dll,
 ole32.dll, oleaut32.dll, riched20.dll, riched32.dll, rpcrt4.dll, setupapi.dll,
 shcore.dll, shell32.dll and shlwapi.dll under /System/Win32 (with the later
-qualified additions recorded in config/wine-upper.json, such as actxprxy.dll),
-and rpcss.exe under /WINDOWS/SYSTEM (fx-bc-oleoop). Their complete
+qualified additions recorded in config/wine-upper.json, such as actxprxy.dll,
+and msi.dll, mspatcha.dll and odbccp32.dll, which are also copied to
+/WINDOWS/SYSTEM), and rpcss.exe (fx-bc-oleoop) and msiexec.exe (fx-inst-msi)
+under /WINDOWS/SYSTEM. Their complete
 corresponding source consists of the exact Wine 10.0 archive (SHA-256 in
 config/wine-pin.json), third_party/wine/patches/ (applied in the order of
 PATCHES.md; 0006 is the recorded SHELL32 icon filter, applied by

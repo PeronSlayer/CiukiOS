@@ -39,6 +39,10 @@ struct u32_gdi {
    * (surface coordinates; no rectangles = nothing visible). Never read for
    * a v1 or v2 table. */
   BOOL (*visible)(HDC, const RECT *, UINT);
+  /* v4 tail (fx-wormsauto): point a DC USER acquired at the window's new
+   * surface after a resize (its visible region is set again with visible).
+   * Never read for a v1 to v3 table. */
+  BOOL (*retarget)(HDC, const struct u32_surface *);
 };
 /* Install before USER use; the table and callbacks outlive the process. Host
  * adapters replace transport only; public USER APIs execute the same code. */

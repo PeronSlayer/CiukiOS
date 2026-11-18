@@ -34,6 +34,14 @@ void u32_clip_render_all(HWND, BOOL);
 #define U32_TIMERS 128
 #define U32_RECTS 64
 #define U32_DESTROY 0x7fffffffu /* private, same-process sent request */
+/* fx-wormsauto: private, cross-process notify: activate this top-level
+ * window for SetForegroundWindow called in another process (Wine 10.0
+ * WM_WINE_SETACTIVEWINDOW). */
+#define U32_FOREGROUND 0x7ffffffeu
+LRESULT u32_foreground_request(HWND h);
+struct u32_window;
+BOOL u32_dcs_movable(struct u32_window *root);
+void u32_dcs_retarget(struct u32_window *root);
 #define U32_PTR(x) ((DWORD)(uintptr_t)(x))
 struct u32_region {
   RECT r[U32_RECTS];
@@ -323,6 +331,7 @@ void u32_display_event(struct u32_window *, const struct desk_packet *);
 void u32_display_cache(void);
 void u32_display_gdi_damage(struct u32_window *, RECT); /* fx-hlvideo */
 void u32_display_gdi_present(void);
+DWORD u32_display_gdi_due(void); /* fx-hlfix: ms until due presenter work, or 0xffffffff */
 BOOL u32_resize(struct u32_window *);
 void u32_clipboard_owned_clear(void);
 void u32_clipboard_changed(DWORD);

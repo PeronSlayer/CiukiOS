@@ -219,15 +219,10 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
         const struct ciuki_w32_render3d_args *a=record;
         return render3d_wire_valid(a) ? 0 : -EINVAL;
     }
-    case W32_DISPLAY: {
-        const struct ciuki_w32_display_args *a=record;
-        if (a->result || a->error || a->action<1 || a->action>W32_DISPLAY_CAPTURE) return -EINVAL;
-        if (a->action==W32_DISPLAY_GRANT) return a->token || a->generation || a->address || a->first || a->count ? -EINVAL : 0;
-        if (a->mode || a->scale || !zero_bytes(&a->surface,sizeof(a->surface))) return -EINVAL;
-        if (a->action==W32_DISPLAY_CAPTURE) return a->first || (!a->address && a->count) ? -EINVAL : 0;
-        if (a->action!=W32_DISPLAY_PALETTE && (a->first || a->count)) return -EINVAL;
-        return a->action==W32_DISPLAY_REVOKE && a->address ? -EINVAL : 0;
-    }
+    case W32_DISPLAY:
+        /* fx-hlfix: one rule with the presenters' fixtures (present_abi.h);
+         * a damaged FRAME is valid, its bounds are the FRAME handler's. */
+        return ciuki_w32_display_record_valid(record) ? 0 : -EINVAL;
     default: return 0;
     }
 }

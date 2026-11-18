@@ -459,6 +459,7 @@ MAP['devctl'] = {
     'INPUT_POINTER_SET': (GRANT + ' (active input owner; generation and screen bounds)', 'tests/host/security/logon_service_test.c::INPUT_POINTER_SET'),
     'INPUT_FORCE_CONTROL': (GRANT + ' (input owner; force feedback of the owned device)', 'tests/host/security/input_devices_test.c::INPUT_FORCE_CONTROL'),
     'INPUT_POINTER_TRACK': (GRANT + ' (live input owner; generation, screen, hotspot, speed and clip bounds; fx-t31-ui)', 'tests/host/desktop/pointer_track_test.c::INPUT_POINTER_TRACK'),
+    'INPUT_LEASE_ROUTE': (GRANT + ' (active session desktop, not the trusted grant; the holder must own the active present lease, live Win32, same session; fx-dinputdirect)', 'tests/host/security/logon_service_test.c::INPUT_LEASE_ROUTE'),
     'LPT_GET_CONFIG': ('own-session port owner (LPT fd)', 'tests/host/lpt_test.c::lpt_devctl'),
     'LPT_GET_STATUS': ('own-session port owner (LPT fd)', FILES + '::LPT_GET_STATUS'),
     'LPT_SET_CONFIG': ('writable port owner', 'tests/host/lpt_test.c::LPT_SET_CONFIG'),

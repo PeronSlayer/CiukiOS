@@ -47,6 +47,8 @@ def build(out):
     imports.update(GetWindowsDirectoryA=8,CreateDirectoryA=8,GetSystemTimeAsFileTime=4,WriteFile=20)
     # fx-installers: VerInstallFile's temporary file in the destination directory (VERxxxx.TMP, renamed into place).
     imports.update(MoveFileA=8,SetFileAttributesA=8,GetTickCount=0)
+    # fx-inst-msi: ConvertSidToStringSid returns a LocalAlloc block (LocalFree releases it).
+    imports.update(LocalAlloc=8)
     definition = out / 'kernel32-imports.def'
     definition.write_text('LIBRARY kernel32.dll\nEXPORTS\n' + ''.join(f' {n}@{a}\n' for n, a in imports.items()))
     run(['llvm-dlltool', '-m', 'i386', '-k', '-d', definition, '-l', out/'kernel32.lib'])
@@ -60,13 +62,16 @@ def build(out):
     run(['llvm-dlltool', '-m', 'i386', '-k', '-d', definition, '-l', out/'ntdll.lib'])
     store = {'schema': 1, 'dlls': []}
     coverage = {}
+    implemented_by = {}
     base = 0x71000000
     for dll in DLLS:
         stem = dll[:-4]
         sources = [CORE/'services/bytes.c', CORE/'services/stack.S']
         if stem == 'advapi32':
             sources += [CORE/'advapi32'/n for n in ('registry.c','registry_ex.c','security.c','text.c','rpc.c','gate.S',
-                                                    'identity.c','unicode.c','trustee.c')]  # sec-user-05 token/SID/name facade; fx-w32exports trustees
+                                                    'identity.c','unicode.c','trustee.c',
+                                                    # fx-inst-msi: MD5 (RFC 1321) and SID strings for Wine MSI
+                                                    'md5.c','sidstring.c')]  # sec-user-05 token/SID/name facade; fx-w32exports trustees
         elif stem == 'version':
             sources += [CORE/'version/version.c', CORE/'version/install.c', CORE/'services/files.c', CORE/'advapi32/text.c']
         else:
@@ -74,6 +79,9 @@ def build(out):
             sources += [CORE/'lz32/mspack'/n for n in ('kwajd.c','szddd.c','lzssd.c','mszipd.c')]
         objects = []
         implemented = set()
+        # Names defined outside security.c, whose bodies include the typed
+        # W21 failures of the decided NT-only entry points.
+        implemented_by[dll] = set()
         wide = []
         for i, source in enumerate(sources):
             obj = out/f'{stem}-{i}.obj'
@@ -92,8 +100,11 @@ def build(out):
             nm = subprocess.run(['llvm-nm','--defined-only',str(obj)],check=True,capture_output=True,text=True).stdout
             # Public facade implementations have stdcall decoration; helper
             # functions and the cdecl libmspack API never become PE exports.
-            if source.name in ('registry.c','registry_ex.c','security.c','identity.c','unicode.c','trustee.c','version.c','install.c','lz32.c'):
+            if source.name in ('registry.c','registry_ex.c','security.c','identity.c','unicode.c','trustee.c','version.c','install.c','lz32.c',
+                               'md5.c','sidstring.c'):
                 implemented.update(re.findall(r'\b_([A-Za-z][A-Za-z0-9_]*)@\d+\b', nm))
+                if source.name != 'security.c':
+                    implemented_by[dll].update(re.findall(r'\bT _([A-Za-z][A-Za-z0-9_]*)@\d+\b', nm))
                 for name,bytes_ in re.findall(r'\bT _([A-Za-z][A-Za-z0-9_]*W)@(\d+)\b',nm):
                     run(['llvm-objcopy','--redefine-sym',f'_{name}@{bytes_}=_w32_real_{name}@{bytes_}',obj])
                     wide.append((name,int(bytes_)))
@@ -135,7 +146,7 @@ def build(out):
         if not set(coverage[dll]) <= actual:
             raise ValueError('missing census exports')
         store['dlls'].append({'name':dll,'path':dll,'base':base,'size':pe.size,
-                              'sha256':hashlib.sha256(raw).hexdigest(),'version':[0,0,0,0]})
+                              'sha256':hashlib.sha256(raw).hexdigest(),'version':stubs.image_version(raw)})
         base += (pe.size+65535)&~65535
     (out/'builtin-store.json').write_text(json.dumps(store,indent=2,sort_keys=True)+'\n')
     # f5-20A: every decision of config/wine-upper.json owned by these DLLs.
@@ -147,7 +158,10 @@ def build(out):
         for row in kernel32.upper_decisions(dll):
             if row['name'] not in actual:
                 raise ValueError(dll + ' lacks the decided reused-DLL export ' + row['name'])
-            upper[dll].append(dict(row, status='W21 typed failure' if row['action'] == 'core-w21-stub' else 'implemented'))
+            # fx-inst-msi: a decided W21 export the facade now implements
+            # (ConvertSidToStringSidW) is bound to the implementation.
+            w21 = row['action'] == 'core-w21-stub' and row['name'] not in implemented_by[dll]
+            upper[dll].append(dict(row, status='W21 typed failure' if w21 else 'implemented'))
     (out/'upper-coverage.json').write_text(json.dumps(upper, indent=2, sort_keys=True)+'\n')
     (out/'coverage.json').write_text(json.dumps(coverage,indent=2,sort_keys=True)+'\n')
     stubs.verify_store(out/'builtin-store.json')

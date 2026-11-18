@@ -120,7 +120,8 @@ def generate(inputs,out,implemented=None,extra=None):
                             'implementation':implementation,'diagnostic':name,'audit':audit})
         (out/(stem+'.c')).write_text('\n'.join(c)+'\n')
         (out/(stem+'.def')).write_text('\n'.join(definition)+'\n')
-        (out/(stem+'.rc')).write_text(
+        from scripts.win32 import win98_versions  # fx-inst-sysfacts
+        (out/(stem+'.rc')).write_text(win98_versions.apply(dll,
             '// SPDX-License-Identifier: LGPL-2.1-or-later\n'
             'LANGUAGE 9, 1\n1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\n'
             'FILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nFILESUBTYPE 0\n'
@@ -128,7 +129,7 @@ def generate(inputs,out,implemented=None,extra=None):
             f'   VALUE "FileDescription", "CiukiOS placeholder {dll}\\0"\n'
             '   VALUE "FileVersion", "0.0.0.0\\0"\n   VALUE "ProductName", "CiukiOS\\0"\n'
             '   VALUE "ProductVersion", "0.0.0.0\\0"\n  END\n END\n'
-            ' BLOCK "VarFileInfo"\n BEGIN\n  VALUE "Translation", 0x409, 1252\n END\nEND\n')
+            ' BLOCK "VarFileInfo"\n BEGIN\n  VALUE "Translation", 0x409, 1252\n END\nEND\n'))
         manifest['dlls'].append({'name':dll,'exports':entries})
     (out/'stubs.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n')
     return manifest
@@ -147,7 +148,7 @@ def build(out,ntdll_import_library,start=0x70100000):
         raw=image.read_bytes();pe=int.from_bytes(raw[60:64],'little');size=int.from_bytes(raw[pe+24+56:pe+24+60],'little')
         if start+size>0x7ffe0000: raise ValueError('builtin region exhausted')
         store['dlls'].append({'name':name,'path':name,'base':start,'size':size,'sha256':hashlib.sha256(raw).hexdigest(),
-                              'version':[0,0,0,0]})
+                              'version':image_version(raw)})  # fx-inst-sysfacts: the resource's own version
         start+=(size+65535)&~65535
     (out/'builtin-store.json').write_text(json.dumps(store,sort_keys=True,indent=2)+'\n')
     return store

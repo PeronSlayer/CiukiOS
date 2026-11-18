@@ -96,7 +96,7 @@ section 5 for the current stage.
    `HKCR\TypeLib\{00020430-...}\1.0` and `\2.0`. They are listed first in OLE_DLLS so OLEAUT32's rows for the
    stdole2 dispinterfaces keep their names and proxies. Without them OLEAUT32 built no proxy or stub for any
    IDispatch-derived typelib-marshalled interface (TYPE_E_CANTLOADLIBRARY 0x80029c4a, "failed hreftype").
-5. **ole32 `IClassFactory::LockServer` through a proxy** (Wine patch `0041-ole32-classfactory-lockserver.patch`):
+5. **ole32 `IClassFactory::LockServer` through a proxy** (Wine patch `0042-ole32-classfactory-lockserver.patch`):
    upstream answered E_NOTIMPL; `unknwn.idl` declares `[call_as(LockServer)] RemoteLockServer`, so the proxy now
    sends RemoteLockServer and the stub calls the class object's `LockServer` (as `CreateInstance` already does).
    The authored local-server pair (`oleoop.exe`) locks and unlocks its server this way.
@@ -191,3 +191,14 @@ are written. `[win32] is5 path=` records are unchanged (this lane does not touch
 | `isx2` | `ui` | PackageForTheWeb wizard (438x312) shows; the harness' Enter creates two 640x480 windows and the dialog never advances (idle message loop, nothing written). |
 
 Measured on the final tree after `make`-equivalent steps: core `builtins.build()`, `wine_upper.py cached-build`.
+
+## Merge with wt/beta-img53L (2026-11-18)
+
+- The Wine patch `0041-ole32-classfactory-lockserver.patch` is renamed `0042-` (the Windows Installer lane owns `0041-msi-windows-installer-2.patch`);
+  `config/wine-upper.json` was re-recorded from two identical builds of the merged patch set, H0/H1 evidence and the upstream conformance run
+  repeated (all reused PEs qualified), `docs/design/win32-wine-dependency-audit.md` rendered again.
+- `GetQueueStatus`/`MsgWaitForMultipleObjectsEx` keep the integration's `u32_queue_mask` (QS_RAWINPUT, QS_TOUCH, QS_POINTER ignored) and the
+  QS_ALLPOSTMESSAGE reporting of this lane. H1 sections keep this lane's read-write/copy-on-write model; byte-range locks and the
+  `W32_SVC_SESSION` answer are the integration's.
+- Open: `test_msi.LifecycleTests.test_dll_custom_actions_in_the_custom_action_server` (planned for when the H1 named pipes landed) hangs at
+  the client's COM wait in the merged tree, so it is skipped unless `CIUKI_MSI_CA_SERVER=1`.

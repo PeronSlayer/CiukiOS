@@ -16,7 +16,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts.win32 import census, stubs, wine_audit
+from scripts.win32 import census, dx_level, stubs, wine_audit, win98_versions
 
 WINE_MODULES = ('comctl32', 'comdlg32', 'shell32', 'shlwapi', 'ole32',
                 'combase', 'oleaut32', 'rpcrt4', 'riched20', 'riched32',
@@ -235,8 +235,8 @@ def build(out, base=0x73000000, flags=None):
     obj = out / 'dsetup.obj'
     run(['clang', *flags, '-c', ROOT / 'sdk/win32/upper/dsetup.c', '-o', obj])
     rc = out / 'dsetup-version.rc'
-    rc.write_text('LANGUAGE 9,1\n1 VERSIONINFO\nFILEVERSION 4,7,0,716\n'
-                  'PRODUCTVERSION 4,7,0,716\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\n'
+    rc.write_text('LANGUAGE 9,1\n1 VERSIONINFO\nFILEVERSION ' + dx_level.file_version() + '\n'
+                  'PRODUCTVERSION ' + dx_level.file_version() + '\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\n'
                   'FILEOS 0x40004\nFILETYPE 2\nBEGIN\nEND\n')
     resource = out / 'dsetup-version.res'
     run(['llvm-rc', '/fo', resource, rc])
@@ -310,7 +310,13 @@ ABSENT_DELAYED = {
         'GdipGetImageDimension', 'GdipGetImageThumbnail', 'GdipLoadImageFromFile')},
     'iphlpapi.dll': {'GetAdaptersInfo': 'ERROR_NOT_SUPPORTED',
                     'GetAdaptersAddresses': 'ERROR_NOT_SUPPORTED'},
-    'crypt32.dll': {**{n:'NULL' for n in ('CertCreateCertificateContext', 'CertDuplicateCertificateChain')},
+    # fx-inst-msi: CertDuplicateCertificateContext for MSI's signature query;
+    # MSISIP registers its SIP with CryptSIPAdd/RemoveProvider (no provider
+    # store without Authenticode: the registration fails, as on a Windows 98
+    # without the IE crypto update).
+    'crypt32.dll': {**{n:'NULL' for n in ('CertCreateCertificateContext', 'CertDuplicateCertificateChain',
+                                          'CertDuplicateCertificateContext')},
+                    **{n:'FALSE' for n in ('CryptSIPAddProvider', 'CryptSIPRemoveProvider')},
                     **{n:'FALSE' for n in ('CertFreeCertificateChain', 'CertFreeCertificateContext', 'CertNameToStrA')}},
     'cryptui.dll': {'CryptUIDlgViewCertificateW':'FALSE'},
     'dhcpcsvc.dll': {'DhcpRequestParams':'ERROR_NOT_SUPPORTED'},
@@ -323,7 +329,15 @@ ABSENT_DELAYED = {
     # SHELL32 binds ordinal 218 (IEParseDisplayNameWithBCW, NONAME upstream).
     'shdocvw.dll': {'#218': 'E_NOTIMPL'},
     'urlmon.dll': {n: 'E_NOTIMPL' for n in ('CoInternetParseUrl', 'CreateFormatEnumerator',
-                                            'CreateURLMoniker', 'RegisterFormatEnumerator')},
+                                            'CreateURLMoniker', 'RegisterFormatEnumerator',
+                                            # fx-inst-msi: MSI's URL package sources (package.c).
+                                            'URLDownloadToCacheFileW')},
+    # fx-inst-msi: delay imports of the reused MSI that Windows 98 has no DLL
+    # for. Win32 side-by-side assemblies are Windows XP's (MsiAssembly rows:
+    # assembly.c fails its cache and installs nothing into it); BindImage is
+    # an optimisation whose failure MSI only logs (action.c).
+    'sxs.dll': {'CreateAssemblyCache': 'E_NOTIMPL'},
+    'imagehlp.dll': {'BindImage': 'FALSE'},
     'uxtheme.dll': {**{n: 'E_HANDLE' for n in (
         'CloseThemeData', 'DrawThemeBackground', 'DrawThemeEdge', 'DrawThemeText', 'DrawThemeTextEx',
         'GetThemeBackgroundContentRect', 'GetThemeBackgroundExtent', 'GetThemeColor',
@@ -336,7 +350,12 @@ ABSENT_DELAYED = {
     'windowscodecs.dll': {'WICConvertBitmapSource': 'E_NOTIMPL'},
     'wintrust.dll': {'CryptCATAdminAcquireContext': 'FALSE', 'CryptCATAdminAddCatalog': 'NULL',
                      'CryptCATAdminReleaseCatalogContext': 'FALSE',
-                     'CryptCATAdminReleaseContext': 'FALSE'},
+                     'CryptCATAdminReleaseContext': 'FALSE',
+                     # fx-inst-msi: MsiGetFileSignatureInformation (msi.c) and the
+                     # MsiDigitalSignature check: no trust provider, as Windows 98
+                     # without Authenticode answers.
+                     'WinVerifyTrustEx': 'E_NOTIMPL', 'WTHelperGetProvSignerFromChain': 'NULL',
+                     'WTHelperGetProvCertFromChain': 'NULL'},
 }
 # fx-bc-w32q (lead decision 2026-11-11): exports of an absent DLL that no
 # reused Wine DLL imports but that programs look up with GetProcAddress once
@@ -369,6 +388,13 @@ MEDIA_STUBS = {
                     **{n: 'FALSE' for n in ('CertCloseStore', 'CertControlStore',
                                             'CertGetCertificateContextProperty',
                                             'CertSetCertificateContextProperty', 'CryptDecodeObject')}},
+    # fx-wormsauto: the Macromedia Flash Player ActiveX control (SWFlash.ocx,
+    # installed by the Worms Armageddon CD's Shockwave setup) imports these
+    # URLMON entries statically; without them the control never loads, so
+    # neither its DllRegisterServer nor its hosting can run. There is no URL
+    # moniker engine (contract N6): both fail as Wine 10.0's urlmon does for an
+    # unsupported request (E_NOTIMPL), and a local movie needs neither.
+    'urlmon.dll': {n: 'E_NOTIMPL' for n in ('HlinkSimpleNavigateToMoniker', 'RegisterBindStatusCallback')},
 }
 
 
@@ -449,6 +475,9 @@ def build_absent_stubs(out, base, flags=None):
 
 # The cached upper build of make build-full (make upper; scripts/win32/wine_upper.py cached-build).
 UPPER_PE = ROOT / 'build/win32/upper/pe'
+# fx-inst-msi: reused DLLs that Windows 98 keeps as files in C:\WINDOWS\SYSTEM
+# (the Windows Installer 2.0 set InstMsiA installs), staged there as well.
+SYSTEM_DIRECTORY_DLLS = ('msi.dll', 'mspatcha.dll', 'odbccp32.dll', 'msimsg.dll', 'msisip.dll')
 STAGED_ORIGIN = 'Wine 10.0 reused upper DLL (LGPL-2.1-or-later)'
 
 
@@ -525,7 +554,7 @@ def stage_reused(folder, store, pe_dir=None):
         shutil.copyfile(source, out / name)
         raw = (out / name).read_bytes()
         row = {'name': name, 'path': name, 'base': entry['base'], 'size': entry['size_of_image'],
-               'sha256': entry['sha256'], 'version': pe_version(raw),
+               'sha256': entry['sha256'], 'version': win98_versions.staged(name, pe_version(raw)),
                'license': entry['license'], 'wine_reused': True, 'origin': STAGED_ORIGIN}
         if name in replaced:
             row['replaces_census_placeholder_sha256'] = replaced[name]

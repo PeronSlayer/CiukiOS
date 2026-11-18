@@ -993,10 +993,36 @@ static void indexed(const char *folder,const char *recording_path) {
   indexed_capture=0;
   puts("PASS indexed generations=1,2,4,7 sizes=320x200,640x480 rounds=80 allocation_baseline=0");
 }
+/* fx-hlfix: the word-wide XRGB1555->RGB565 present conversion equals the
+ * DIB engine's per-pixel path (w32_dib_rgb then w32_dib_encode) for all
+ * 65536 inputs, and the row helper writes exactly WIDTH pixels. */
+static void convert555_exhaustive(void) {
+  static uint16_t source[65536], fast[65536 + 2], slow[65536];
+  for (unsigned v = 0; v < 65536; v++) source[v] = (uint16_t)v;
+  struct w32_dib from = {.bits = (uint8_t *)source, .width = 65536, .height = 1,
+                         .pitch = 65536 * 2, .size = 65536 * 2};
+  dd_set_format(&from, 16);
+  from.masks[0] = 0x7c00; from.masks[1] = 0x3e0; from.masks[2] = 0x1f;
+  struct w32_dib to = {.bits = (uint8_t *)slow, .width = 65536, .height = 1,
+                       .pitch = 65536 * 2, .size = 65536 * 2};
+  dd_set_format(&to, 16);
+  assert(to.masks[0] == 0xf800 && to.masks[1] == 0x7e0 && to.masks[2] == 0x1f);
+  for (int x = 0; x < 65536; x++)
+    w32_dib_put(&to, x, 0, w32_dib_encode(&to, w32_dib_rgb(&from, x, 0)));
+  fast[65536] = fast[65537] = 0xa5a5;
+  dd_555_to_565_row((uint8_t *)fast, (const uint8_t *)source, 65536);
+  for (unsigned v = 0; v < 65536; v++) {
+    assert(fast[v] == slow[v]);
+    assert(dd_555_to_565((uint16_t)v) == slow[v]);
+  }
+  assert(fast[65536] == 0xa5a5 && fast[65537] == 0xa5a5);
+  puts("PASS fx-hlfix 555 shim: word-wide conversion equals the DIB engine for all 65536 values");
+}
 int main(int argc, char **argv) {
   assert(argc >= 2);
   w32_ddraw_set_backend(&backend);
-  if (!strcmp(argv[1], "indexed")) { assert(argc==4); indexed(argv[2],argv[3]); }
+  if (!strcmp(argv[1], "convert555")) convert555_exhaustive();
+  else if (!strcmp(argv[1], "indexed")) { assert(argc==4); indexed(argv[2],argv[3]); }
   else if (!strcmp(argv[1],"edid")) edid_modes();
   else if (!strcmp(argv[1],"failed-mode")) failed_mode();
   else if (!strcmp(argv[1], "clipboard")) clipboard_capture();
