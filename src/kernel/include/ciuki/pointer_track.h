@@ -7,7 +7,12 @@
 struct ciuki_pointer_track;
 struct ciuki_pointer_track_stats { uint32_t publications, motions, moves, refused, disarms; };
 /* A relative motion (axis 0 x, 1 y) queued for the desktop, with its input
- * sequence; any context, interrupts may be off. */
+ * sequence; any context, interrupts may be off. fx-usbhid: axis
+ * PTRACK_ABSOLUTE carries an absolute position, delta = x | y << 16 on
+ * 0..65535 (input.h INPUT_POINTER_ABS). */
+#ifndef PTRACK_ABSOLUTE
+#define PTRACK_ABSOLUTE 2u
+#endif
 void pointer_track_motion(unsigned axis, int32_t delta, uint32_t sequence);
 /* Thread context, the desktop's input grant checked by the caller. */
 int pointer_track_publish(const struct ciuki_pointer_track *);

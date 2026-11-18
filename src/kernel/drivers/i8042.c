@@ -72,6 +72,9 @@
 /* fx-t31-ui: weak, so the host replays linking this decoder alone keep
  * building without the tracker. */
 extern void pointer_track_motion(unsigned, int32_t, uint32_t) __attribute__((weak));
+#ifndef PTRACK_ABSOLUTE
+#define PTRACK_ABSOLUTE 2u   /* ciuki/pointer_track.h: the absolute-position axis */
+#endif
 extern void pointer_track_disarm(void) __attribute__((weak));
 #include <ciuki/init.h>
 #include <ciuki/timing.h>
@@ -352,6 +355,9 @@ static void enqueue(struct controller *c, uint16_t type, uint16_t code, int32_t 
      * time); drivers/pointer_track.c. */
     if (c==&native && type==INPUT_REL && code<=INPUT_Y && pointer_track_motion)
         pointer_track_motion(code==INPUT_Y, value, c->queue.sequence);
+    /* fx-usbhid: an absolute pointer moves the hardware pointer the same way. */
+    if (c==&native && type==INPUT_POINTER_ABS && pointer_track_motion)
+        pointer_track_motion(PTRACK_ABSOLUTE, value, c->queue.sequence);
 }
 
 static void key_emit(struct controller *c, uint16_t code, bool down, uint64_t tick)
@@ -507,6 +513,8 @@ static void input_external_event(uint16_t type, uint16_t code, int32_t value, ge
         masked_refs = *refs;
     } else if (type == INPUT_REL && code <= INPUT_HWHEEL && value)   /* fx-usbhid: HWHEEL */
         enqueue(&native, INPUT_REL, code, value, tick);
+    else if (type == INPUT_POINTER_ABS && !code)   /* fx-usbhid: USB tablets */
+        enqueue(&native, INPUT_POINTER_ABS, 0, value, tick);
     native.event_source = 0; native.event_generation = 0;
     irq_restore(f);
     /* Diagnostics must not hold the queue's IRQ exclusion across serial I/O. */

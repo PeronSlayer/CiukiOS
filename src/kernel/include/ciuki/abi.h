@@ -739,6 +739,11 @@ struct ciuki_npipe_args {
 /* fx-usbhid: horizontal wheel (USB HID AC Pan, Linux REL_HWHEEL): value =
  * signed detents, positive to the right (Windows WM_MOUSEHWHEEL sign). */
 #define CIUKI_INPUT_HWHEEL 14
+/* fx-usbhid: absolute pointer position (USB tablet, digitizer, touch screen):
+ * value = x, value2 = y, each 0..65535 across the screen (Windows
+ * MOUSEEVENTF_ABSOLUTE normalized coordinates). The desktop moves the
+ * pointer there and gives programs ordinary motion. */
+#define CIUKI_INPUT_ABSOLUTE 15
 #define CIUKI_KEY_VALUE_UP 0
 #define CIUKI_KEY_VALUE_DOWN 1
 #define CIUKI_KEY_VALUE_REPEAT 2

@@ -102,5 +102,104 @@ static int linux_main(void)
     (void)drain(p, grants[1], e, 16);
     usb_hid_release(&keyboard, &keyboard.hid[0]);
     puts("PASS fx-usbhid e2e 046d:c52b interface 0: key and text through the grant, Caps Lock LED by SET_REPORT through Linux's LED worker");
+
+    /* QEMU usb-tablet (hw/usb/dev-hid.c v9.2.0): absolute positions reach
+     * the grant as CIUKI_INPUT_ABSOLUTE on 0..65535. */
+    static const uint8_t tablet[] = {
+        0x05,0x01,0x09,0x02,0xa1,0x01,0x09,0x01,0xa1,0x00,0x05,0x09,0x19,0x01,0x29,0x03,0x15,0x00,0x25,0x01,
+        0x95,0x03,0x75,0x01,0x81,0x02,0x95,0x01,0x75,0x05,0x81,0x01,0x05,0x01,0x09,0x30,0x09,0x31,0x15,0x00,
+        0x26,0xff,0x7f,0x35,0x00,0x46,0xff,0x7f,0x75,0x10,0x95,0x02,0x81,0x02,0x05,0x01,0x09,0x38,0x15,0x81,
+        0x25,0x7f,0x35,0x00,0x45,0x00,0x75,0x08,0x95,0x01,0x81,0x06,0xc0,0xc0};
+    struct usb_device pad = { .host = &host, .address = 3, .generation = 74, .vendor = 0x0627, .product = 0x0001,
+        .hid = {{ .protocol = 2, .endpoint = 1, .packet = 8, .interval = 1, .boot_capable = false }} };
+    hid_fixture = tablet; hid_fixture_length = sizeof(tablet);
+    CHECK(!usb_hid_attach(&pad, &pad.hid[0], sizeof(tablet)) && pad.hid[0].linux_hid && !pad.hid[0].assembly);
+    static const uint8_t centre[6] = {0x01, 0xff, 0x3f, 0xff, 0x3f, 0};
+    poll_report(&pad, centre, 6);
+    n = drain(p, grants[1], e, 16);
+    unsigned absolute = 0, pressed = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (e[i].type == CIUKI_INPUT_ABSOLUTE) { absolute++; CHECK(e[i].value == 0x3fff * 65535 / 0x7fff && e[i].value2 == 0x3fff * 65535 / 0x7fff && !e[i].code); }
+        if (e[i].type == CIUKI_INPUT_BUTTON) { pressed++; CHECK(e[i].code == CIUKI_BUTTON_LEFT && e[i].value == 1); }
+    }
+    CHECK(absolute == 1 && pressed == 1);
+    usb_hid_release(&pad, &pad.hid[0]);
+    (void)drain(p, grants[1], e, 16);
+    puts("PASS fx-usbhid e2e QEMU usb-tablet: absolute position and button through the production queue and grant");
+
+    /* A combined keyboard + gamepad interface: Linux delivers the keys, the
+     * joystick layer the gamepad (HID extension events), nothing twice. */
+    static const uint8_t combo[] = {
+        0x05,0x01,0x09,0x06,0xa1,0x01,0x85,0x01,
+        0x05,0x07,0x19,0xe0,0x29,0xe7,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x08,0x81,0x02,
+        0x95,0x06,0x75,0x08,0x15,0x00,0x25,0x65,0x19,0x00,0x29,0x65,0x81,0x00,0xc0,
+        0x05,0x01,0x09,0x05,0xa1,0x01,0x85,0x02,
+        0x05,0x09,0x19,0x01,0x29,0x08,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x08,0x81,0x02,
+        0x05,0x01,0x09,0x30,0x09,0x31,0x15,0x81,0x25,0x7f,0x75,0x08,0x95,0x02,0x81,0x02,0xc0};
+    struct usb_device both = { .host = &host, .address = 4, .generation = 75, .vendor = 0x1234, .product = 0x5678,
+        .hid = {{ .protocol = 0, .endpoint = 1, .packet = 8, .interval = 1 }} };
+    hid_fixture = combo; hid_fixture_length = sizeof(combo);
+    CHECK(!usb_hid_attach(&both, &both.hid[0], sizeof(combo)) && both.hid[0].linux_hid && both.hid[0].reports &&
+          (both.hid[0].reports->caps.classes & CIUKI_HID_JOYSTICK));
+    (void)drain(p, grants[1], e, 16);   /* the HID extension's device attach */
+    static const uint8_t key_a[8] = {1, 0, 0x04}, keys_up[8] = {1}, buttons[4] = {2, 0x01, 0x10, 0x00};
+    poll_report(&both, key_a, 8);
+    n = drain(p, grants[1], e, 16);
+    CHECK(n == 2 && e[0].type == CIUKI_INPUT_KEY && e[0].code == 0x1e && e[0].value == 1 && e[1].type == CIUKI_INPUT_TEXT);
+    poll_report(&both, keys_up, 8);
+    n = drain(p, grants[1], e, 16);
+    CHECK(n == 1 && e[0].type == CIUKI_INPUT_KEY && !e[0].value);   /* no CIUKI_INPUT_USAGE copy from the joystick layer */
+    poll_report(&both, buttons, 4);
+    n = drain(p, grants[1], e, 16);
+    unsigned joy_buttons = 0, joy_axes = 0, keys = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (e[i].type == CIUKI_INPUT_JOY_BUTTON) { joy_buttons++; CHECK(e[i].code == 1 && e[i].value == 1); }
+        if (e[i].type == CIUKI_INPUT_JOY_AXIS) joy_axes++;
+        if (e[i].type == CIUKI_INPUT_KEY || e[i].type == CIUKI_INPUT_BUTTON) keys++;
+    }
+    CHECK(joy_buttons == 1 && joy_axes >= 1 && !keys);
+    usb_hid_release(&both, &both.hid[0]);
+    CHECK(!both.hid[0].linux_hid && !both.hid[0].active);   /* the joystick record is retained, as for any HID device */
+    (void)drain(p, grants[1], e, 16);
+    puts("PASS fx-usbhid e2e keyboard+gamepad interface: keys from Linux, gamepad from the joystick layer, no duplicates");
+
+    /* A report longer than the 8-byte packet (report 1: 16 buttons, 16-bit
+     * X/Y/wheel/pan, 11 bytes): assembled from a full packet and the short
+     * packet that ends the transfer, as usbhid's interrupt URB does. */
+    static const uint8_t wide[] = {
+        0x05,0x01,0x09,0x02,0xa1,0x01,0x85,0x01,0x09,0x01,0xa1,0x00,
+        0x05,0x09,0x19,0x01,0x29,0x10,0x15,0x00,0x25,0x01,0x95,0x10,0x75,0x01,0x81,0x02,
+        0x05,0x01,0x16,0x01,0x80,0x26,0xff,0x7f,0x75,0x10,0x95,0x03,0x09,0x30,0x09,0x31,0x09,0x38,0x81,0x06,
+        0x05,0x0c,0x0a,0x38,0x02,0x95,0x01,0x81,0x06,0xc0,0xc0};
+    struct usb_device big = { .host = &host, .address = 5, .generation = 76, .vendor = 0x1234, .product = 0x9999,
+        .hid = {{ .protocol = 2, .endpoint = 1, .packet = 8, .interval = 1, .boot_capable = true }} };
+    hid_fixture = wide; hid_fixture_length = sizeof(wide);
+    CHECK(!usb_hid_attach(&big, &big.hid[0], sizeof(wide)) && big.hid[0].linux_hid && big.hid[0].assembly &&
+          big.hid[0].assembly_cap == 11);
+    static const uint8_t first[8] = {1, 0x02, 0x00, 0x05, 0x00, 0xfd, 0xff, 0x01}, second[3] = {0x00, 0xff, 0xff};
+    poll_report(&big, first, 8);
+    CHECK(grant_input_read(p, grants[1], BUFFER, 16) == -EAGAIN && big.hid[0].assembled == 8);   /* the transfer continues */
+    poll_report(&big, second, 3);
+    n = drain(p, grants[1], e, 16);
+    unsigned rights = 0, mx = 0, my = 0, wh = 0, hw = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (e[i].type == CIUKI_INPUT_BUTTON && e[i].code == CIUKI_BUTTON_RIGHT && e[i].value == 1) rights++;
+        if (e[i].type == CIUKI_INPUT_MOTION && e[i].value == 5) mx++;
+        if (e[i].type == CIUKI_INPUT_MOTION && e[i].value2 == -3) my++;
+        if (e[i].type == CIUKI_INPUT_WHEEL && e[i].value == 1) wh++;
+        if (e[i].type == CIUKI_INPUT_HWHEEL && e[i].value == -1) hw++;
+    }
+    CHECK(rights == 1 && mx == 1 && my == 1 && wh == 1 && hw == 1 && !big.hid[0].assembled);
+    /* A zero-length packet ends a transfer whose report filled whole packets. */
+    static const uint8_t eight[8] = {1, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00};
+    poll_report(&big, eight, 8);
+    CHECK(grant_input_read(p, grants[1], BUFFER, 16) == -EAGAIN);
+    poll_report(&big, eight, 0);
+    n = drain(p, grants[1], e, 16);
+    CHECK(n >= 2 && e[0].type == CIUKI_INPUT_BUTTON && !e[0].value);
+    usb_hid_release(&big, &big.hid[0]);
+    CHECK(!big.hid[0].assembly);
+    (void)drain(p, grants[1], e, 16);
+    puts("PASS fx-usbhid e2e 11-byte reports over 8-byte packets: assembled at the short packet and at a zero-length packet");
     return 0;
 }

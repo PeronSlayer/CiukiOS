@@ -48,6 +48,10 @@ void input_hid_event(uint16_t type, uint16_t code, int32_t value, uint32_t devic
  * filter and only while the queue feeds the trusted domain; code is the
  * CIUKI_SECURITY_SECURE_* reason. Grants deliver it to LOGON_UI alone. */
 enum { INPUT_ATTENTION = 13 };
+/* fx-usbhid: an absolute pointer position (USB tablet, digitizer): value =
+ * x | y << 16, each 0..65535 over the screen (Windows MOUSEEVENTF_ABSOLUTE
+ * normalized coordinates). USB/serial producers only. */
+enum { INPUT_POINTER_ABS = 14 };
 bool input_secure_trusted(void);
 void input_secure_domain(bool trusted, uint32_t attention);
 void input_secure_stats(uint64_t *discarded, uint64_t *attentions);

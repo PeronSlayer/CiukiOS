@@ -643,6 +643,9 @@ void desktop_input_event(const struct input_event *in, uint32_t lost, uint32_t b
     case INPUT_RESYNC:
         out->type = CIUKI_INPUT_RESYNC; out->lost_count = lost; out->value = (int32_t)(buttons & 31); break;
     case INPUT_ATTENTION: out->type = CIUKI_INPUT_ATTENTION; out->code = in->code; break; /* sec-k07 */
+    case INPUT_POINTER_ABS:   /* fx-usbhid: USB tablet, x and y on 0..65535 */
+        out->type = CIUKI_INPUT_ABSOLUTE; out->value = (int32_t)((uint32_t)in->value & 0xffffu);
+        out->value2 = (int32_t)((uint32_t)in->value >> 16); break;
     }
 }
 

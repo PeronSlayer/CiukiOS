@@ -90,18 +90,39 @@ The service headers (`src/kernel/usb/hid_linux/include/ciuki_hid_linux.h`) and
 ## The USB transport (`usb/usb_hid.c`)
 
 `usb_hid_attach` reads the report descriptor and hands every HID interface to
-`ciuki_hid_create`, as usbhid and hid-generic do in Linux. The interface goes
-to the CiukiOS path in three cases:
-- **Game controller.** If the mapping finds one, the interface keeps the
-  bounded CiukiOS joystick layer (`hid_report.c`/`hid_input.c`). That layer
-  owns the DirectInput capabilities, calibration, force feedback and the DOS
-  game-port projection. Linux's joystick events are not used.
-- **Report larger than the endpoint packet.** One poll carries one packet.
-- **SET_PROTOCOL(report) refused** by the device.
+`ciuki_hid_create`, as usbhid and hid-generic do in Linux. Three cases change
+the path:
+- **Only a game controller.** The interface keeps the bounded CiukiOS joystick
+  layer (`hid_report.c`/`hid_input.c`). That layer owns the DirectInput
+  capabilities, calibration, force feedback and the DOS game-port projection.
+  This is round 1's behaviour.
+- **A game controller combined with keyboard, pointer, consumer or tablet
+  collections** (round 2). Both run on the same interface:
+  - Linux delivers everything except the game controller; its joystick
+    events are dropped in the bridge.
+  - The joystick layer parses the same descriptor and, from the same report,
+    publishes only axes, hats and buttons. Its keyboard and consumer values
+    are cleared before `usb_hid_publish`, so nothing is delivered twice.
+  - Record: `[usb] hid linux addr= interface= joystick_layer=1|0`. 0 means the
+    bounded parser refused the descriptor: the gamepad part is then not
+    available, and the rest still works.
+- **SET_PROTOCOL(report) refused** by the device. The interface takes the
+  existing CiukiOS path, with the boot protocol fallback.
 
-In each case the existing CiukiOS path runs exactly as before, with the boot
-protocol fallback, and the decision is logged:
+The decision is logged:
 `[usb] hid linux addr= interface= result= classes= path=ciukios reason=...`.
+
+**Reports longer than one packet** (round 2). Linux usbhid's interrupt URB is
+as long as the longest input report (`hid->bufsize`). The host controller
+ends the transfer at a short packet (a zero-length packet included) or when
+the buffer is full (USB 2.0 5.7.3, 8.5.3.2). `usb_hid_poll` reproduces this:
+- every packet is appended to a buffer sized for the longest report
+  (`usb_hid.assembly`, at most 2040 bytes);
+- a packet of the full endpoint size that leaves the report incomplete
+  continues the transfer;
+- anything else completes it, and the assembled report is processed;
+- a zero-length packet on a Linux interface ends the transfer and is not a
+  report.
 
 A Linux device logs:
 `[usb] hid linux addr= interface= classes= keys= pointer= wheel= hwheel= consumer= leds=`.
@@ -129,6 +150,35 @@ through `ciuki_hid_set_leds`, which runs Linux's LED worker.
 - Win32 (`user32/input.c`): WM_MOUSEHWHEEL (0x020E) exists from Windows Vista
   on. An image whose MajorSubsystemVersion is below 6 never receives it, as on
   Windows 98/2000/XP. Newer images receive it as Vista sends it.
+
+## Absolute pointers (round 2)
+
+USB tablets (QEMU, VirtualBox and VMware usb-tablet), digitizers and touch
+screens are absolute pointers. hid-input maps them to `ABS_X`/`ABS_Y` with
+their logical range. The bridge treats an input device as an absolute pointer
+when it reports both axes together with pointer buttons, `BTN_TOUCH` or a
+digitizer tool (`abs_pointer`). It sends the pair once per report (`EV_SYN`)
+as `CIUKI_HID_EV_ABS`, normalized to 0..65535: Windows' `MOUSEEVENTF_ABSOLUTE`
+coordinates. Tip, barrel and second barrel (`BTN_TOUCH`, `BTN_STYLUS`,
+`BTN_STYLUS2`) press left, right and middle, as Windows' pen and touch mouse
+emulation does.
+
+How the position travels:
+- **Kernel.** `INPUT_POINTER_ABS` (14) carries x | y << 16. It moves the
+  hardware pointer through `pointer_track` axis `PTRACK_ABSOLUTE`, scaled as
+  `x*(width-1)/65535` with no speed, and clipped; the replay log includes it.
+  The grant delivers it as `CIUKI_INPUT_ABSOLUTE` (15) with value = x and
+  value2 = y.
+- **Desktop.** `route_input` turns the position into the motion to that
+  point, before every consumer: the power card, the logon gate, the shell
+  and programs. It uses the same arithmetic as the kernel and applies no
+  Control Panel speed.
+- **Programs and DOS.** Programs, Win32 included, receive ordinary mouse
+  motion. Windows does the same: USER positions the cursor from an absolute
+  device and posts WM_MOUSEMOVE. A program reading relative motion
+  (DirectInput, the relative-pointer mode) receives the difference. A DOS
+  full-screen session takes no absolute events; a windowed DOS session gets
+  the desktop's motion.
 
 ## Brightness keys
 
@@ -172,6 +222,19 @@ AT set-1 position, and keypad extras.
     - Saitek and Asus gamepads (joystick class);
   - 3000 mutated descriptors with random reports under ASan/UBSan: no crash,
     no leak, every event in range.
+- Round 2:
+  - `hid_linux_test`: the QEMU v9.2.0 usb-tablet descriptor (absolute
+    position, buttons, wheel); a keyboard plus gamepad interface (keys
+    delivered, gamepad left to the joystick layer).
+  - `input_grant_test --linux`:
+    - the tablet's position reaches the grant as `CIUKI_INPUT_ABSOLUTE`;
+    - the combined interface delivers keys from Linux and `CIUKI_INPUT_JOY_*`
+      from the joystick layer, with no duplicate key or usage;
+    - an 11-byte report over 8-byte packets is assembled at the short packet
+      and at a zero-length packet.
+  - `pointer_track_core_test`: absolute positions scaled, clipped, replayed,
+    with no speed.
+  - `desktop_test` (`test_rclick`): absolute positions on the desktop.
 - `tests/host/usb/run.sh`, `input_grant_linux_test --linux`: end to end
   through `usb_hid_attach`/`usb_hid_poll`, the production merged queue and a
   real input grant:

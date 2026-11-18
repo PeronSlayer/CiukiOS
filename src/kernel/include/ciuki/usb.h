@@ -175,6 +175,10 @@ struct usb_hid {
     /* fx-usbhid: the Linux HID core's device for this interface, or NULL. */
     struct ciuki_hid *linux_hid;
     struct usb_device *linux_owner;
+    /* fx-usbhid: a report longer than one packet, collected until the
+     * transfer's short packet (NULL when every report fits one packet). */
+    uint8_t *assembly;
+    uint16_t assembly_cap, assembled;
 };
 struct usb_storage_trace {
     struct usb_packet_trace packet;

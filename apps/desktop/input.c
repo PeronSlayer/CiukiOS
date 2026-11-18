@@ -526,6 +526,22 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
 {
     struct ciuki_input_event e = *in;
     uint64_t stamp=in->monotonic_ns ? in->monotonic_ns : d->now_ns;
+    int absolute=0;
+    if (e.type==CIUKI_INPUT_ABSOLUTE) {
+        /* fx-usbhid: a USB tablet's position (0..65535 across the screen,
+         * Windows MOUSEEVENTF_ABSOLUTE) becomes the motion to that point,
+         * for every consumer below (power card, logon gate, shell, programs).
+         * Windows scales it to the screen and applies no pointer speed;
+         * programs see ordinary mouse moves, and one reading relative
+         * motion sees the difference, as DirectInput reports it. The kernel
+         * moves the hardware pointer with the same arithmetic
+         * (drivers/pointer_track_core.h ptrack_absolute_axis). */
+        if (e.value<0 || e.value>65535 || e.value2<0 || e.value2>65535) return;
+        int32_t tx=d->width>1 ? (int32_t)((int64_t)e.value*(int32_t)(d->width-1)/65535) : 0;
+        int32_t ty=d->height>1 ? (int32_t)((int64_t)e.value2*(int32_t)(d->height-1)/65535) : 0;
+        e.type=CIUKI_INPUT_MOTION; e.value=tx-d->mouse_x; e.value2=ty-d->mouse_y;
+        absolute=1;
+    }
     if (d->sh.want_power && !d->sh.gate && !d->power.state) return;
     /* fx-sessionend: the session-end card takes its keys and clicks (End
      * Now, Cancel, Force, OK); motion still moves the pointer below. */
@@ -534,7 +550,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
         if (e.type==CIUKI_INPUT_MOTION) {
             d->cursor_dirty=1;
             int32_t dx=e.value, dy=e.value2;
-            desk_shell_scale_motion(d,&dx,&dy);
+            if (!absolute) desk_shell_scale_motion(d,&dx,&dy);
             d->mouse_x=axis(d->mouse_x,dx,d->width); d->mouse_y=axis(d->mouse_y,dy,d->height);
         }
         desk_track_sources(d);
@@ -711,7 +727,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
         d->cursor_dirty=1;
         {
             int32_t dx = e.value, dy = e.value2;
-            if (e.source != DESK_ACCESS_SOURCE) desk_shell_scale_motion(d, &dx, &dy);   /* Control Panel mouse speed; 1:1 by default; MouseKeys steps are exact pixels */
+            if (e.source != DESK_ACCESS_SOURCE && !absolute) desk_shell_scale_motion(d, &dx, &dy);   /* Control Panel mouse speed; 1:1 by default; MouseKeys steps are exact pixels */
             d->mouse_x = axis(d->mouse_x, dx, d->width);
             d->mouse_y = axis(d->mouse_y, dy, d->height);
         }

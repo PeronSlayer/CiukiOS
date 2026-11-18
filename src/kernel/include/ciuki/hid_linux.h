@@ -17,6 +17,7 @@ enum ciuki_hid_event {
     CIUKI_HID_EV_REL,          /* code: CIUKI_HID_REL_*; value: signed count */
     CIUKI_HID_EV_CONSUMER,     /* code: CIUKI_CONSUMER_* action (abi.h); value 0/1 */
     CIUKI_HID_EV_SYNC,         /* end of one report's events */
+    CIUKI_HID_EV_ABS,          /* absolute pointer: code = X, value = Y, both 0..65535 (MOUSEEVENTF_ABSOLUTE) */
 };
 enum { CIUKI_HID_REL_X, CIUKI_HID_REL_Y, CIUKI_HID_REL_WHEEL, CIUKI_HID_REL_HWHEEL };
 /* What the mapping produced at connect time (ciuki_hid_classes). */
@@ -27,7 +28,7 @@ enum { CIUKI_HID_REL_X, CIUKI_HID_REL_Y, CIUKI_HID_REL_WHEEL, CIUKI_HID_REL_HWHE
 #define CIUKI_HID_HAS_CONSUMER 16u  /* media/consumer/system keys */
 #define CIUKI_HID_HAS_LEDS 32u
 #define CIUKI_HID_HAS_JOYSTICK 64u  /* game controller axes/buttons (fed by the CiukiOS joystick layer) */
-#define CIUKI_HID_HAS_ABSOLUTE 128u /* absolute pointer (tablet, digitizer): mapped, not delivered */
+#define CIUKI_HID_HAS_ABSOLUTE 128u /* absolute pointer (USB tablet, digitizer, touch screen) */
 
 struct ciuki_hid_params {
     const uint8_t *descriptor;
